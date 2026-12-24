@@ -1,0 +1,78 @@
+/// Experimental (Settings → Experimental → Comment on several lines): one comment on a run of
+/// lines of a diff. A press on a line's number dragged up or down over other lines picks them, and
+/// so does a Shift-click on another number; letting go opens the comment box under the last of
+/// them.
+///
+/// The gesture is the diff view's own (`kit.DiffView.press_line`). What's kept here is the range of
+/// the comment being written, which outlives the lines being picked: it's of a file's lines, by
+/// their numbers, and is checked against the diff again when the comment is posted. A range keeps
+/// to one side and one hunk, since GitHub takes a comment only on lines of one hunk.
+namespace mrow.detail.ranges
+
+@derive(Copy, Eq, Show)
+pub struct Span { pub old: bool, pub from: i64, pub to: i64 }
+
+pub fn words(old: bool, from: i64, to: i64) -> str { "${if old { "Old lines" } else { "Lines" }} $from–$to" }
+
+@derive(Eq, Show)
+pub struct Written { pub key: data.DraftKey, pub first: data.DraftKey, pub span: Span }
+
+@derive(std.Default)
+pub struct State {
+    pub written: Option<Written> = .None
+}
+
+pub fn State.new() -> State { State {} }
+
+priv fn number(line: data.DiffLine, old: bool) -> Option<i64> { if old { line.old_number } else { line.new_number } }
+
+pub fn State.alone(mut s: State) { s.written = .None }
+
+pub fn State.forget(mut s: State, key: data.DraftKey) {
+    if s.written is .Some(w) && w.key == key { s.alone() }
+}
+
+pub fn State.pick(mut s: State, item: str, file: data.FileDiff, old: bool, start: u64, end: u64) -> Option<data.DraftKey> {
+    if start >= file.lines.len() { return .None }
+    let top: u64 = 0
+    for l in 0..start { if file.lines[l].kind == .Hunk { top = l + 1 } }
+    let bottom = file.lines.len()
+    for l in start..file.lines.len() { if file.lines[l].kind == .Hunk { bottom = l; break } }
+    let from = std.num.max(std.num.min(start, end), top)
+    let until = std.num.min(std.num.max(start, end) + 1, bottom)
+    let ends: Option<(u64, u64)> = .None
+    for l in from..std.num.max(until, from) {
+        if number(file.lines[l], old).is_none() { continue }
+        ends = .Some((if ends is .Some(e) { e.0 } else { l }, l))
+    }
+    let .Some((first, last)) = ends else { return .None }
+    if first >= last { return .None }
+    let key = data.DraftKey.Line(item.clone(), file.id(), last)
+    s.written = .Some(Written { key: key.clone(), first: .Line(item.clone(), file.id(), first), span: Span { old, from: number(file.lines[first], old)?, to: number(file.lines[last], old)? } })
+    .Some(move key)
+}
+
+pub fn State.range(s: State, key: data.DraftKey, file: data.FileDiff) -> Result<Option<data.CommentRange>, bool> {
+    let .Some(w) = s.written else { return .Ok(.None) }
+    if w.key != key { return .Ok(.None) }
+    let .Line(_, id, first) = w.first else { return .Err(false) }
+    let .Line(_, _, last) = key else { return .Err(false) }
+    if id != file.id() || first >= last || last >= file.lines.len() ||
+        number(file.lines[first], w.span.old) != .Some(w.span.from) ||
+        number(file.lines[last], w.span.old) != .Some(w.span.to) || !one_hunk(file, first, last) { return .Err(false) }
+    .Ok(.Some(data.CommentRange { first: file.lines[first].clone(), old_side: w.span.old }))
+}
+
+pub fn one_hunk(file: data.FileDiff, a: u64, b: u64) -> bool {
+    let to = std.num.max(a, b)
+    if to >= file.lines.len() { return false }
+    for i in std.num.min(a, b)..to + 1 { if file.lines[i].kind == .Hunk { return false } }
+    true
+}
+
+pub fn enabled(app: mrow.App) -> bool { app.store.prefs.experimental_line_ranges }
+
+pub fn posting(app: mrow.App, key: data.DraftKey, file: data.FileDiff) -> Result<Option<data.CommentRange>, bool> {
+    if !enabled(app) { return .Ok(.None) }
+    app.line_range.range(key, file)
+}

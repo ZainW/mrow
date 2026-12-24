@@ -1,0 +1,102 @@
+namespace diagrams
+
+priv fn chain_src(nodes: u64) -> str {
+    let s = "flowchart TD\n"
+    for i in 1..nodes { s.push("N${i-1} --> N$i\n") }
+    s
+}
+
+priv fn cross_ids(prefix: str,n: u64) -> str {
+    let s = ""
+    for i in 1..=n {
+        if i > 1 { s.push(" & ") }
+        s.push("$prefix$i")
+    }
+    s
+}
+
+test "deep subgraphs fall back" {
+    for depth in [5000u64,9,8] {
+        let src = "graph TD\n${std.text.repeat("subgraph s\n",depth)}A\n${std.text.repeat("end\n",depth)}"
+        assert ((try diagram(src,Style.dark(),fixed)) is .Ok(_)) == (depth == 8)
+    }
+    assert !supported("graph TD\nA\n${std.text.repeat("subgraph s\nend\n",5000)}")
+}
+
+test "a huge cross product falls back before it is built" {
+    assert !supported("graph TD\n${cross_ids("A",500)} --> ${cross_ids("B",500)}")
+    assert !supported("graph TD\n${cross_ids("A",5000)}")
+    let s = diagram("graph TD\n${cross_ids("A",10)} --> ${cross_ids("B",10)}",Style.dark(),fixed)?
+    assert s.labels.len() == 20
+}
+
+test "a huge dash count draws at the longest link" {
+    let paint = Style.dark()
+    let longest = diagram("graph TD\nA ${std.text.repeat("-",10000)}> B",paint,fixed)?
+    let eight = diagram("graph TD\nA ${std.text.repeat("-",9)}> B",paint,fixed)?
+    assert longest.size().width == eight.size().width && longest.size().height == eight.size().height
+    assert (try diagram("graph TD\nA -${std.text.repeat(".",10000)}-> B",paint,fixed)) is .Ok(_)
+}
+
+test "long chords over a chain fall back" {
+    let long = chain_src(130)
+    let short = chain_src(41)
+    for i in 0..140 { long.push("N${i%10} --> N${120+i%10}\n") }
+    for i in 0..4 { short.push("N$i --> N${30+i}\n") }
+    assert (try diagram(long,Style.dark(),fixed)) is .Err(.LayoutLimitExceeded(_))
+    assert (try diagram(short,Style.dark(),fixed)) is .Ok(_)
+}
+
+test "the biggest allowed charts draw in bounded time" {
+    let big = "graph TD\nsubgraph left\n"
+    for i in 0..59 {
+        big.push("N$i --> N${i+1}\n")
+        if i == 30 { big.push("end\nsubgraph right\n") }
+    }
+    big.push("end\n")
+    for i in 0..40 { big.push("N${i%20} --> N${i%20+37}\n") }
+    let nested = "graph TD\n"
+    for d in 0..8 { nested.push("subgraph s$d\nA$d --> B$d --> C$d\n") }
+    nested.push("${std.text.repeat("end\n",8)}A0 --> C7\nC7 --> A0")
+    provide { std.sys.Host } {
+        for src in [big,nested] {
+            let start = std.sys.Clock.now()
+            assert (try diagram(src,Style.dark(),fixed)) is .Ok(_)
+            assert std.sys.Clock.now()-start < 5000000000
+        }
+    }
+}
+
+test "max items clamps bounds and ignores directives" {
+    let style = Style.light()
+    style.max_items = 0
+    assert supported("flowchart TD\nA",style.max_items)
+    assert !supported("flowchart TD\nA --> B",style.max_items)
+    style.max_items = 100000
+    assert supported(chain_src(750),style.max_items)
+    assert !supported(chain_src(751),style.max_items)
+    let src = "%%{init: {\"maxEdges\":5000,\"maxItems\":5000}}%%\n---\nmaxEdges: 5000\n---\n${chain_src(210)}"
+    assert !supported(src)
+    assert (try diagram(src,Style.light(),fixed)) is .Err(.ItemLimitExceeded { .. })
+    style.max_items = 1000
+    assert supported(src,style.max_items)
+    assert (try diagram(src,style,fixed)) is .Ok(_)
+}
+
+test "zero and non finite fit scales stay positive and finite" {
+    let inf = std.f32.INFINITY
+    let nan = std.f32.NAN
+    let p = Style.dark()
+    for bad in [nan,inf,-inf] {
+        p.min_scale = bad
+        assert sanitize_style(p).min_scale == 0.75
+    }
+    let cases: Vec<(f32,f32,f32)> = [(0.0,0.0,0.001),(-50.0,0.0,0.001),(-inf,0.0,0.001),(nan,0.0,1.0),(inf,0.0,1.0),(0.0,nan,0.75)]
+    for row in cases {
+        p.max_width = row.0
+        p.min_scale = row.1
+        let s = diagram("flowchart TD\n  A --> B",p,fixed)?
+        assert s.scale == row.2
+        for v in [s.size().width,s.size().height,s.full.width,s.full.height] { assert v.is_finite() && v > 0.0 }
+    }
+}

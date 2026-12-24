@@ -1,0 +1,443 @@
+/// A line of code set in cells: where it wraps, and drawing it with its colours, marks, strikes and
+/// selection. Geist Mono gives every letter one cell and a wide one two, so a line of plain ASCII
+/// is placed by counting, without asking the host how wide anything is.
+namespace kit.code
+
+pub const CELL: f32 = 7.2
+pub const LEADING: f32 = 18.0
+priv const HANG: f32 = 14.0
+priv const TAB: u64 = 4
+
+/// Where `code` writes an operator of two characters or more (`->`, `!=`, `||`, `/*`). A line
+/// wraps at a space before it cuts a word, but it also takes the break Unicode allows after a
+/// hyphen, a bar or a bang, which put `-` at one line's end and `>` at the next's start.
+pub fn operators(code: str) -> Vec<kit.Range> {
+    let runs: Vec<kit.Range> = []
+    let n = code.len()
+    let at: u64 = 0
+    while at < n {
+        let from = at
+        while at < n && is_operator(code.byte(at)) { at += 1 }
+        if at - from > 1 { runs.push(kit.Range { from, to: at }) }
+        at = std.num.max(at, from + 1)
+    }
+    runs
+}
+
+@inline
+priv fn is_operator(b: u8) -> bool {
+    b is '-' | '=' | '!' | '<' | '>' | '|' | '&' | '+' | '*' | '/' | '%' | '^' | '~' | '?' | ':' | '.'
+}
+
+@derive(Copy, Eq, Show)
+pub struct Row { pub from: u64, pub to: u64 }
+
+/// A stretch the font shapes as one (Arabic, Hebrew, Thai), as wide as the host says.
+@derive(Copy)
+priv struct Shaped { priv from: u64, priv to: u64, priv w: f32 }
+
+@derive(Copy)
+pub struct Setting { pub hang: f32 = HANG, pub leading: f32 = LEADING, pub inside: bool = false }
+
+pub struct Set {
+    priv how: Setting = Setting {}
+    priv x: Vec<f32> = []
+    priv shaped: Vec<Shaped> = []
+    pub rows: Vec<Row> = []
+}
+
+pub fn Set.height(s: Set) -> f32 { s.rows.len().to_f32() * s.how.leading }
+
+@inline
+priv fn Set.along(s: Set, at: u64) -> f32 { if s.x.is_empty() { at.to_f32() * CELL } else { s.x[at] } }
+
+pub fn Set.x_at(s: Set, row: u64, at: u64) -> f32 {
+    s.along(at) - s.along(s.rows[row].from) + (if row > 0 { s.how.hang } else { 0.0 })
+}
+
+priv fn plain(code: str) -> bool {
+    for i in 0..code.len() {
+        let b = code.byte(i)
+        if b < 32 || b > 126 { return false }
+    }
+    true
+}
+
+pub fn set(code: str, width: f32, set: Setting, measure: |str| -> f32) -> Set {
+    let s = Set { how: set }
+    if !plain(code) { place(code, mut s, measure) }
+    wrap(code, width, mut s)
+    s
+}
+
+// Scripts whose letters join or stack, which Rune leaves at the width the font shapes them to.
+priv fn is_shaped(c: std.text.Char) -> bool {
+    (c >= 0x0530 && c < 0x1100) || (c >= 0x1200 && c < 0x1AB0) || (c >= 0x1B00 && c < 0x1C80)
+        || (c >= 0xA800 && c < 0xA960) || (c >= 0xA980 && c < 0xAB30) || (c >= 0xABC0 && c < 0xAC00)
+        || (c >= 0xFB1D && c < 0xFE00) || (c >= 0xFE70 && c < 0xFEFF) || (c >= 0x10800 && c < 0x11000)
+}
+
+priv fn is_right_to_left(c: std.text.Char) -> bool {
+    (c >= 0x0590 && c < 0x0900) || (c >= 0xFB1D && c < 0xFE00) || (c >= 0xFE70 && c < 0xFEFF) || (c >= 0x10800 && c < 0x11000)
+}
+
+priv fn place(code: str, mut s: Set, measure: |str| -> f32) {
+    let n = code.len()
+    s.x = Vec.with_capacity(n + 1)
+    let x: f32 = 0.0
+    let column: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let b = code.byte(i)
+        if b < 128 {
+            let cells: u64 = if b == '\t' { TAB - column % TAB } else if b < 32 || b == 127 { 0 } else { 1 }
+            s.x.push(x)
+            x += cells.to_f32() * CELL
+            column += cells
+            i += 1
+            continue
+        }
+        let c = code.decode_char(i).c
+        if is_shaped(c) {
+            let to = shaped_end(code, i)
+            let w = measure(code[i..to].clone())
+            for _ in i..to { s.x.push(x) }
+            s.shaped.push(Shaped { from: i, to, w })
+            x += w
+            column += std.text.grapheme_count(code[i..to])
+            i = to
+            continue
+        }
+        let cluster = std.text.cluster_at(code, i)
+        for _ in i..cluster.end { s.x.push(x) }
+        x += cluster.width.to_f32() * CELL
+        column += cluster.width
+        i = cluster.end
+    }
+    s.x.push(x)
+}
+
+// A run of one script, with the spaces and marks between two words that are read right to left:
+// the host sets those in their own order only when it gets them whole.
+priv fn shaped_end(code: str, from: u64) -> u64 {
+    let end = from
+    let i = from
+    let rtl = is_right_to_left(code.decode_char(from).c)
+    while i < code.len() {
+        let d = code.decode_char(i)
+        let joins = is_shaped(d.c) || std.text.char_width(d.c) == 0 && d.c >= 128
+        if !joins && !(rtl && d.c is ' ' | ',' | '.' | '-') { break }
+        i += d.len
+        if joins { end = i }
+    }
+    end
+}
+
+priv fn wrap(code: str, width: f32, mut s: Set) {
+    let n = code.len()
+    let room = std.num.max(width, CELL) + 0.01
+    if s.along(n) <= room {
+        s.rows.push(Row { from: 0, to: n })
+        return
+    }
+    let ops = operators(code)
+    let op: u64 = 0
+    let from: u64 = 0
+    let soft: u64 = 0
+    let hard: u64 = 0
+    let shaped: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let next = i + 1
+        while shaped < s.shaped.len() && s.shaped[shaped].to <= i { shaped += 1 }
+        if shaped < s.shaped.len() && s.shaped[shaped].from == i { next = s.shaped[shaped].to }
+        else if code.byte(i) >= 128 { next = std.text.next_grapheme(code, i) }
+        if i > from {
+            while op < ops.len() && ops[op].to <= i { op += 1 }
+            let whole = op < ops.len() && ops[op].from < i
+            if !whole && (breaks_before(code, i) || (s.how.inside && breaks_inside(code, i))) { soft = i } else { hard = i }
+        }
+        let start = if s.rows.is_empty() { 0.0 } else { s.how.hang }
+        if !(code.byte(i) is ' ' | '\t') && start + s.along(next) - s.along(from) > room && (soft > from || hard > from) {
+            let cut = if soft > from { soft } else { hard }
+            s.rows.push(Row { from, to: cut })
+            from = cut
+            i = cut
+            while op > 0 && ops[op - 1].to > cut { op -= 1 }
+            while shaped > 0 && s.shaped[shaped - 1].to > cut { shaped -= 1 }
+            continue
+        }
+        i = next
+    }
+    s.rows.push(Row { from, to: n })
+}
+
+priv fn breaks_inside(code: str, i: u64) -> bool { code.byte(i - 1) is '.' | '(' | '[' | '/' && !(code.byte(i) is ' ' | '\t') }
+
+/// Whether a line may wrap before byte `i`: at a space, and where Chromium's table lets ASCII.
+priv fn breaks_before(code: str, i: u64) -> bool {
+    let c = code.byte(i)
+    let p = code.byte(i - 1)
+    if c is ' ' | '\t' { return false }
+    if p is ' ' | '\t' { return true }
+    if c >= 128 || p >= 128 { return breaks_between(code.decode_char(std.text.prev_grapheme(code, i)).c, code.decode_char(i).c) }
+    if p == '-' && std.text.is_ascii_digit(c) { return i > 1 && std.text.is_ascii_alnum(code.byte(i - 2)) }
+    if std.text.is_ascii_alnum(p) || p is '$' | '\'' | '(' | '/' | '<' | '@' | '[' | '^' | '_' | '`' | '{' { return false }
+    if c is ')' | ',' | '.' | '/' | ':' | ';' | '?' | ']' | '}' | '!' { return false }
+    if p == '?' { return !(c is '"' | '\'') }
+    if p == '-' { return c != '$' }
+    c is '(' | '<' | '[' | '{'
+}
+
+// The same past ASCII, where Unicode's line breaking says: around a wide letter, but never before
+// a mark that closes or after one that opens; either side of a dash.
+priv fn breaks_between(p: std.text.Char, c: std.text.Char) -> bool {
+    if c is 0x3001 | 0x3002 | 0xFF0C | 0xFF0E | 0xFF1A | 0xFF1B | 0xFF01 | 0xFF1F | 0x3009 | 0x300B | 0x300D | 0x300F | 0x3011 | 0x3015
+        | 0xFF09 | 0xFF3D | 0xFF5D | 0x30FC | 0x3005 | 0x2026 | 0x2019 | 0x201D | 0xA0 | 0x200B { return false }
+    if p is 0x3008 | 0x300A | 0x300C | 0x300E | 0x3010 | 0x3014 | 0xFF08 | 0xFF3B | 0xFF5B | 0x2018 | 0x201C | 0xA0 { return false }
+    if c < 128 && !std.text.is_ascii_alnum(c.to_u8()) && !(c is '(' | '[' | '{' | '<') { return false }
+    if p < 128 && !std.text.is_ascii_alnum(p.to_u8()) && !(p is ')' | ']' | '}' | '>') { return false }
+    if p == 0x2014 || c == 0x2014 { return p != c }
+    if p is 0x2013 | 0x2010 | 0x200B { return true }
+    std.text.char_width(p) == 2 || std.text.char_width(c) == 2
+}
+
+pub fn Set.byte_at(s: Set, code: str, x: f32, y: f32) -> u64 {
+    let row = if y <= 0.0 { 0 } else { std.num.min((y / s.how.leading).to_u64(), s.rows.len() - 1) }
+    let r = s.rows[row]
+    let at = r.from
+    while at < r.to {
+        let next = std.text.next_grapheme(code, at)
+        if x < (s.x_at(row, at) + s.x_at(row, next)) / 2.0 { return at }
+        at = next
+    }
+    at
+}
+
+priv const CODE_TYPE: kit.Type = kit.Type { size: 12.0, family: kit.Family.Mono, lh: 18.0 }
+
+@derive(Copy)
+pub struct Ink { pub from: u64, pub to: u64, pub color: ui.Color }
+
+@derive(Copy)
+pub struct Mark { pub from: u64, pub to: u64, pub fill: ui.Color, pub strike: Option<ui.Color> = .None }
+
+pub struct Paint {
+    pub inks: Vec<Ink> = []
+    pub marks: Vec<Mark> = []
+}
+
+@derive(Copy)
+pub struct Found { pub from: u64, pub to: u64, pub fill: ui.Color, pub ring: Option<ui.Color> = .None, pub ink: Option<ui.Color> = .None }
+
+pub fn Found.on(f: Found, ground: ui.Color) -> ui.Color { if f.fill.a >= 1.0 { f.fill } else { laid(f.fill, f.fill.a, ground) } }
+
+// Half a point: a device pixel at 2x, where Rune lands its washes and rules.
+@inline
+priv fn snapped(at: f32) -> f32 { std.f32.round(at * 2.0) / 2.0 }
+
+pub fn Set.across(s: Set, row: u64, from: u64, to: u64) -> Option<(f32, f32)> {
+    let r = s.rows[row]
+    let a = std.num.max(r.from, from)
+    let b = std.num.min(r.to, to)
+    if a >= b { return .None }
+    .Some((s.x_at(row, a), s.x_at(row, b)))
+}
+
+pub fn paint<Msg>(mut v: ui.View<Msg>, code: str, s: Set, look: Paint, color: ui.Color, picked: kit.Range, lit: ui.Color, found: [Found], ground: ui.Color, x: f32, y: f32, over_ink: Option<ui.Color> = .None) {
+    let quiet = over_ink is .Some(_) && picked.from < picked.to
+    let recolours = quiet || found.any({ f => f.ink is .Some(_) })
+    let over_inks: Vec<Ink> = if recolours { inks_over(look.inks, found) } else { [] }
+    if quiet { over_inks = inks_over(over_inks, [Found { from: picked.from, to: picked.to, fill: ui.Color.clear(), ink: over_ink }]) }
+    let inks: [Ink] = if recolours { over_inks.view_of() } else { look.inks.view_of() }
+    let over = (s.how.leading - LEADING) / 2.0
+    for row in 0..s.rows.len() {
+        let top = y + row.to_f32() * s.how.leading + over
+        for m in look.marks {
+            if s.across(row, m.from, m.to) is .Some(at) {
+                let l = snapped(x + at.0)
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(l, top + 1.5, snapped(x + at.1) - l, 16.0), fill: m.fill, radius: 4.0 })
+            }
+        }
+        for f in found { found_on(mut v, f, ground, look.marks, s, s.rows[row], row, x, top) }
+        if picked.from < picked.to && s.across(row, picked.from, picked.to) is .Some(at) {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + at.0, top - over, at.1 - at.0, s.how.leading), fill: lit, radius: kit.WASH_RADIUS })
+        }
+        for m in look.marks {
+            if m.strike is .Some(c) && s.across(row, m.from, m.to) is .Some(at) {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + at.0, top + 9.0, at.1 - at.0, 1.0), fill: c })
+            }
+        }
+    }
+    let ink: u64 = 0
+    for row in 0..s.rows.len() {
+        let r = s.rows[row]
+        let top = y + row.to_f32() * s.how.leading + over
+        let at = r.from
+        while at < r.to {
+            while ink < inks.len() && inks[ink].to <= at { ink += 1 }
+            let to = r.to
+            let c = color
+            if ink < inks.len() {
+                let next = inks[ink]
+                if next.from <= at {
+                    c = next.color
+                    to = std.num.min(to, next.to)
+                } else { to = std.num.min(to, next.from) }
+            }
+            stretch(mut v, code, s, row, at, to, c, x, top)
+            at = to
+        }
+    }
+}
+
+priv fn found_on<Msg>(mut v: ui.View<Msg>, f: Found, ground: ui.Color, marks: [Mark], s: Set, upto: Row, row: u64, x: f32, top: f32) {
+    if s.across(row, f.from, std.num.min(f.to, upto.to)) is .Some(at) {
+        let l = x + at.0 - 1.5
+        let r = x + at.1 + 1.5
+        let edge: f32 = if f.ring is .Some(_) { 1.0 } else { 0.0 }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(l, top, r - l, 17.5), fill: f.on(ground), radius: 4.0, border_w: edge, border_color: f.ring ?? ui.Color.clear() })
+        if f.fill.a >= 1.0 { return }
+        for m in marks {
+            if s.across(row, m.from, m.to) is .Some(word) {
+                let a = std.num.max(l + edge, snapped(x + word.0))
+                let b = std.num.min(r - edge, snapped(x + word.1))
+                if b > a { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(a, top + 1.5, b - a, 16.0 - edge), fill: f.on(m.fill), radius: 3.0 }) }
+            }
+        }
+    }
+}
+
+priv fn inks_over(inks: [Ink], found: [Found]) -> Vec<Ink> {
+    let out: Vec<Ink> = inks.to_vec()
+    for f in found {
+        let .Some(c) = f.ink else { continue }
+        let next: Vec<Ink> = []
+        for i in out {
+            if i.to <= f.from || i.from >= f.to { next.push(i); continue }
+            if i.from < f.from { next.push(Ink { to: f.from, ..i }) }
+            if i.to > f.to { next.push(Ink { from: f.to, ..i }) }
+        }
+        next.push(Ink { from: f.from, to: f.to, color: c })
+        next.sort_by() { a, b => a.from.cmp(b.from) }
+        out = move next
+    }
+    out
+}
+
+// Bytes `from..to`, all on `row` and in one colour. Letters past ASCII can come from another font,
+// so each is set in the middle of its own cells and never moves the one after it.
+priv fn stretch<Msg>(mut v: ui.View<Msg>, code: str, s: Set, row: u64, from: u64, to: u64, color: ui.Color, x: f32, top: f32) {
+    let at = from
+    while at < to {
+        let b = code.byte(at)
+        if b is ' ' | '\t' {
+            at += 1
+            continue
+        }
+        let end = at
+        if b < 128 {
+            while end < to && code.byte(end) < 128 && code.byte(end) != '\t' { end += 1 }
+            let last = end
+            while last > at && code.byte(last - 1) == ' ' { last -= 1 }
+            run(mut v, code[at..last], color, x + s.x_at(row, at), top, s.along(last) - s.along(at), .Left)
+        } else if s.shaped_from(at) is .Some(r) {
+            end = std.num.min(r.to, to)
+            run(mut v, code[at..end], color, x + s.x_at(row, at), top, r.w, .Left)
+        } else {
+            end = std.num.min(std.text.next_grapheme(code, at), to)
+            let left = s.x_at(row, at)
+            run(mut v, code[at..end], color, x + left - 6.0, top, s.along(end) - s.along(at) + 12.0, .Center)
+        }
+        at = end
+    }
+}
+
+priv fn Set.shaped_from(s: Set, at: u64) -> Option<Shaped> {
+    for r in s.shaped { if r.from <= at && at < r.to { return .Some(r) } }
+    .None
+}
+
+@inline
+priv fn run<Msg>(mut v: ui.View<Msg>, text: str, color: ui.Color, x: f32, y: f32, w: f32, align: ui.TextAlign) {
+    // A point of slack: the host cuts a run that comes out a hair wider than its box.
+    let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(x, y, if align is .Left { w + 1.0 } else { w }, LEADING), color, font: ui.Font.aligned(12.0, CODE_TYPE.face(), align) })
+}
+
+/// `c` at opacity `a` over the opaque `ground`, mixed in sRGB as Rune does.
+pub fn laid(c: ui.Color, a: f32, ground: ui.Color) -> ui.Color {
+    ui.Color { r: between(ground.r, c.r, a), g: between(ground.g, c.g, a), b: between(ground.b, c.b, a), a: 1.0 }
+}
+
+priv fn between(from: f32, to: f32, t: f32) -> f32 { linear(encoded(from) * (1.0 - t) + encoded(to) * t) }
+
+priv fn encoded(v: f32) -> f32 {
+    let c = ui.clamp01(v)
+    if c <= 0.0031308 { c * 12.92 } else { 1.055 * std.f32.pow(c, 1.0 / 2.4) - 0.055 }
+}
+
+priv fn linear(v: f32) -> f32 { if v <= 0.04045 { v / 12.92 } else { std.f32.pow((v + 0.055) / 1.055, 2.4) } }
+
+pub fn washed(c: ui.Color, a: f32, ground: ui.Color) -> ui.Color {
+    let to = laid(c, a, ground)
+    let cover = std.num.max(a, std.num.max(reach(ground.r, to.r), std.num.max(reach(ground.g, to.g), reach(ground.b, to.b))))
+    if cover <= 0.0 { return ui.Color.clear() }
+    ui.Color { r: under(ground.r, to.r, cover), g: under(ground.g, to.g, cover), b: under(ground.b, to.b, cover), a: cover }
+}
+
+priv fn under(from: f32, to: f32, cover: f32) -> f32 { ui.clamp01((to - from * (1.0 - cover)) / cover) }
+
+priv fn reach(from: f32, to: f32) -> f32 {
+    if to < from { 1.0 - to / from } else if to > from { (to - from) / (1.0 - from) } else { 0.0 }
+}
+
+@derive(Copy)
+pub struct Inks { pub fill: ui.Color, pub base: ui.Color, pub of: [ui.Color; 17] }
+
+pub fn Inks.tagged(i: Inks, tag: u32) -> ui.Color { i.of[std.num.min(tag.to_u64(), 16)] }
+
+pub fn color_bits(c: ui.Color) -> u64 {
+    (c.r.to_bits().to_u64() << 32 | c.g.to_bits().to_u64()) ^ (c.b.to_bits().to_u64() << 32 | c.a.to_bits().to_u64()).wrapping_mul(std.hash.FNV_PRIME)
+}
+
+pub fn Inks.stamp(i: Inks) -> u64 {
+    let h = color_bits(i.fill) ^ color_bits(i.base).wrapping_mul(std.hash.FNV_PRIME)
+    for c in i.of { h = (h ^ color_bits(c)).wrapping_mul(std.hash.FNV_PRIME) }
+    h
+}
+
+pub fn layered(runs: [kit.DiffRun], marks: [kit.Range], line: Inks, word: Inks) -> Paint {
+    let out = Paint {}
+    for r in marks { if r.from < r.to { out.marks.push(Mark { from: r.from, to: r.to, fill: word.fill }) } }
+    let at: u64 = 0
+    for k in runs {
+        let from = k.from.to_u64()
+        let to = k.to.to_u64()
+        bare(mut out, marks, at, from, word.base)
+        let pos = from
+        for r in marks {
+            if r.to <= pos || r.from >= r.to { continue }
+            if r.from >= to { break }
+            if r.from > pos {
+                out.inks.push(Ink { from: pos, to: r.from, color: line.tagged(k.tag) })
+                pos = r.from
+            }
+            let end = std.num.min(r.to, to)
+            out.inks.push(Ink { from: pos, to: end, color: word.tagged(k.tag) })
+            pos = end
+        }
+        if pos < to { out.inks.push(Ink { from: pos, to, color: line.tagged(k.tag) }) }
+        at = std.num.max(at, to)
+    }
+    bare(mut out, marks, at, std.u64.MAX, word.base)
+    out
+}
+
+priv fn bare(mut out: Paint, marks: [kit.Range], from: u64, to: u64, color: ui.Color) {
+    if from >= to { return }
+    for r in marks {
+        let a = std.num.max(r.from, from)
+        let b = std.num.min(r.to, to)
+        if a < b { out.inks.push(Ink { from: a, to: b, color }) }
+    }
+}

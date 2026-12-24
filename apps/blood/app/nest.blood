@@ -1,0 +1,58 @@
+namespace mrow
+
+/// Where the windows' thread sleeps while there's nothing to do. The host's own wait is in C, and
+/// Blood's task pool takes a thread that's in C for a running one: it looks after it four times a
+/// second for as long as the app is open. A wait of Blood's own says that it sleeps, and can be for
+/// every window at once, where the host's is for one and looks at the others 60 times a second.
+/// It looks up once a second, to see whether its scope is cancelled (README.md, "At rest").
+pub struct Nest {
+    priv poll: std.sys.Poller
+    priv hosts: Vec<u64>
+    priv seen: Vec<std.sys.PollEvent>
+}
+
+/// Shorter waits are the host's, which keeps the clocks of animations and held keys.
+priv const SHORTEST: u64 = 100
+priv const FOREVER: u64 = 2_147_483_647
+
+pub fn Nest.new() -> Nest needs { std.sys.Poll } fails { std.sys.IoError } { Nest { poll: std.sys.Poll.open()?, hosts: [], seen: [] } }
+pub fn Nest.close(mut n: Nest) needs { std.sys.Poll } { std.sys.Poll.close(mut n.poll) ?? () }
+
+pub fn Nest.nap(mut n: Nest, mut r: ui.app.Runner<u64, Msg>, seats: [Seat], rest: u64) needs { ui.WindowHost, Native, std.sys.Poll } {
+    let most = r.idle_ms()
+    if most == 0 { r.wake_now(); return }
+    if most < SHORTEST { return }
+    if rest != 0 { most = std.num.min(most, std.num.max(rest.saturating_sub(r.now_ns()) / 1_000_000, SHORTEST)) }
+    let hosts: Vec<u64> = []
+    for seat in seats {
+        let host = r.window_handle(seat.id)
+        if host != 0 { hosts.push(host) }
+    }
+    if hosts.is_empty() || hosts.len() != r.open_count() { return }
+    let fds: Vec<i32> = []
+    for host in hosts {
+        let pair: [i32; 2] = [-1, -1]
+        if Native.sleep_begin(host, mut pair) == 0 { break }
+        fds.push(pair[0])
+        fds.push(pair[1])
+    }
+    let held = fds.len() / 2
+    let slept = held == hosts.len() && (try n.wait(hosts, fds, most)).is_ok()
+    for i in 0..held { Native.sleep_end(hosts[i], if slept && n.readable(i) { 1 } else { 0 }) }
+    if slept { r.wake_now() }
+}
+
+priv fn Nest.wait(mut n: Nest, hosts: [u64], fds: [i32], most: u64) needs { std.sys.Poll } fails { std.sys.IoError } {
+    if n.hosts.view_of() != hosts {
+        std.sys.Poll.close(mut n.poll) ?? ()
+        n.hosts.clear()
+        n.poll = std.sys.Poll.open()?
+        for i in 0..fds.len() { std.sys.Poll.register(mut n.poll, fds[i], std.sys.Token { raw: i }, std.sys.Interest.of(.Readable))? }
+        for host in hosts { n.hosts.push(host) }
+    }
+    let _ = std.sys.Poll.wait(mut n.poll, mut n.seen, if most == FOREVER { .None } else { .Some(most * 1_000_000) })?
+}
+
+priv fn Nest.readable(n: Nest, i: u64) -> bool {
+    n.seen.any({ e => e.token.raw == i * 2 && (e.readable || e.hangup || e.error) })
+}

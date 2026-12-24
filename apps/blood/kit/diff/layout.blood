@@ -1,0 +1,317 @@
+namespace kit
+
+@derive(Copy, Eq, Show)
+pub enum DiffRow {
+    File(u64)
+    Note(u64)
+    Gap { f: u64, gap: u64 }
+    Ctx { f: u64, old: i64, new: i64 }
+    Line { f: u64, i: u64 }
+    Pair { f: u64, del: u64, add: u64 }
+    Merged { f: u64, del: u64, add: u64 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum DiffLayout { Unified, Inline, Split }
+
+pub fn DiffRow.file(r: kit.DiffRow) -> u64 {
+    match r { .File(f) | .Note(f) => f, .Gap { f, .. } => f, .Ctx { f, .. } => f, .Line { f, .. } => f, .Pair { f, .. } => f, .Merged { f, .. } => f }
+}
+
+pub fn DiffRow.is_line(r: kit.DiffRow) -> bool { r is .Ctx { .. } | .Line { .. } | .Pair { .. } | .Merged { .. } }
+
+const CELL_FILE: u32 = 0
+const CELL_NOTE: u32 = 1
+const CELL_GAP: u32 = 2
+const CELL_CTX: u32 = 3
+const CELL_LINE: u32 = 4
+const CELL_PAIR: u32 = 5
+const CELL_MERGED: u32 = 6
+const CELL_SHIFT: u32 = 28
+const CELL_MASK: u32 = 268435455u32
+
+@derive(Copy, Eq)
+struct DiffCell { head: u32, a: u32, b: u32 }
+
+fn DiffCell.of(kind: u32, f: u64, a: u64, b: u64) -> DiffCell { DiffCell { head: (kind << CELL_SHIFT) | f.to_u32(), a: a.to_u32(), b: b.to_u32() } }
+fn DiffCell.kind(c: DiffCell) -> u32 { c.head >> CELL_SHIFT }
+fn DiffCell.file(c: DiffCell) -> u64 { (c.head & CELL_MASK).to_u64() }
+fn DiffCell.is_line(c: DiffCell) -> bool { c.kind() >= CELL_CTX }
+
+pub const DIFF_STEP: i64 = 20
+
+@derive(Copy, Eq, Show)
+pub enum DiffExpand { Up, Down, All }
+
+@derive(Copy, Eq, Show)
+struct DiffGap { old: i64, new: i64, len: i64 }
+
+@derive(Copy, Eq, Show)
+enum DiffFold {
+    Folded { top: i64, bottom: i64 }
+    Pending { top: i64, bottom: i64, how: kit.DiffExpand }
+    Expanded
+}
+
+fn DiffGap.known(g: DiffGap) -> Option<i64> { if g.len < 0 { .None } else { .Some(g.len) } }
+
+fn DiffFold.shown(f: DiffFold, len: i64) -> (i64, i64) {
+    let (top, bottom): (i64, i64) = match f {
+        .Expanded => return (std.num.max(len, 0), 0)
+        .Folded { top, bottom } => (top, bottom)
+        .Pending { top, bottom, .. } => (top, bottom)
+    }
+    if len < 0 { (0, 0) } else if top + bottom >= len { (len, 0) } else { (top, bottom) }
+}
+
+fn DiffFold.hidden(f: DiffFold, len: i64) -> Option<i64> {
+    if len < 0 { return .None }
+    let (top, bottom) = f.shown(len)
+    .Some(std.num.max(len - top - bottom, 0))
+}
+
+fn opened(top: i64, bottom: i64, how: kit.DiffExpand, len: i64, last: bool) -> DiffFold {
+    if len < 0 { return .Folded { top, bottom } }
+    let hidden = std.num.max(len - top - bottom, 0)
+    if hidden == 0 || how == .All { return .Expanded }
+    let step = std.num.min(hidden, DIFF_STEP)
+    let at_top = how == .Down || last
+    let t = if at_top { top + step } else { top }
+    let b = if at_top { bottom } else { bottom + step }
+    if t + b >= len { .Expanded } else { .Folded { top: t, bottom: b } }
+}
+
+@derive(Eq)
+pub struct DiffOpened { folds: Vec<DiffFold> = [], text: i64 = -1 }
+
+@derive(Copy)
+struct DiffSeek { row: u64, top: i64 }
+
+fn low(k: u64) -> u64 { 1u64 << k.trailing_zeros() }
+
+fn high(n: u64) -> u64 { if n == 0 { 0 } else { 1u64 << (63 - n.leading_zeros()) } }
+
+fn splice_cells(mut v: Vec<DiffCell>, at: u64, was: u64, now: [DiffCell]) {
+    let n = now.len()
+    let len = v.len()
+    if n > was {
+        for _ in 0..n - was { v.push(DiffCell { head: 0, a: 0, b: 0 }) }
+        v.copy_within(at + n, at + was, len - at - was)
+    } else if n < was {
+        v.copy_within(at + n, at + was, len - at - was)
+        v.truncate(len - (was - n))
+    }
+    for k in 0..n { v[at + k] = now[k] }
+}
+
+fn splice_heights(mut v: Vec<i32>, at: u64, was: u64, now: [i32]) {
+    let n = now.len()
+    let len = v.len()
+    if n > was {
+        for _ in 0..n - was { v.push(0i32) }
+        v.copy_within(at + n, at + was, len - at - was)
+    } else if n < was {
+        v.copy_within(at + n, at + was, len - at - was)
+        v.truncate(len - (was - n))
+    }
+    for k in 0..n { v[at + k] = now[k] }
+}
+
+struct DiffLaid {
+    cells: Vec<DiffCell> = []
+    each: Vec<i32> = []
+    tree: Vec<i64> = []
+    starts: Vec<u32> = [0u32]
+    sums: Vec<i64> = []
+    over: Vec<i64> = [0i64]
+}
+
+fn DiffLaid.len(l: DiffLaid) -> u64 { l.cells.len() }
+fn DiffLaid.files(l: DiffLaid) -> u64 { l.sums.len() }
+fn DiffLaid.start(l: DiffLaid, f: u64) -> u64 { l.starts[f].to_u64() }
+fn DiffLaid.end(l: DiffLaid, f: u64) -> u64 { l.starts[f + 1].to_u64() }
+
+fn DiffLaid.plant(mut l: DiffLaid, f: u64) -> i64 {
+    let a = l.start(f)
+    let n = l.end(f) - a
+    let total: i64 = 0
+    for k in 0..n {
+        let h = l.each[a + k].to_i64()
+        l.tree[a + k] = h
+        total += h
+    }
+    for k in 1..n + 1 {
+        let up = k + low(k)
+        if up <= n { l.tree[a + up - 1] += l.tree[a + k - 1] }
+    }
+    total
+}
+
+fn DiffLaid.crown(mut l: DiffLaid) {
+    let n = l.sums.len()
+    l.over.clear()
+    l.over.push(0i64)
+    for f in 0..n { l.over.push(l.sums[f]) }
+    for k in 1..n + 1 {
+        let up = k + low(k)
+        if up <= n { l.over[up] += l.over[k] }
+    }
+}
+
+fn DiffLaid.reset(mut l: DiffLaid, move cells: Vec<DiffCell>, move each: Vec<i32>, move starts: Vec<u32>) {
+    l.cells = move cells
+    l.each = move each
+    l.starts = move starts
+    let zero: i64 = 0
+    l.tree = Vec.filled(l.cells.len(), zero)
+    let files = l.starts.len() - 1
+    l.sums = Vec.with_capacity(files)
+    for f in 0..files {
+        let total = l.plant(f)
+        l.sums.push(total)
+    }
+    l.crown()
+}
+
+fn DiffLaid.bump(mut l: DiffLaid, f: u64, delta: i64) {
+    l.sums[f] += delta
+    let n = l.sums.len()
+    let k = f + 1
+    while k <= n {
+        l.over[k] += delta
+        k += low(k)
+    }
+}
+
+fn DiffLaid.splice(mut l: DiffLaid, f: u64, cells: [DiffCell], each: [i32]) {
+    let a = l.start(f)
+    let was = l.end(f) - a
+    let n = cells.len()
+    splice_cells(mut l.cells, a, was, cells)
+    splice_heights(mut l.each, a, was, each)
+    let zero: i64 = 0
+    if n > was {
+        let len = l.tree.len()
+        for _ in 0..n - was { l.tree.push(zero) }
+        l.tree.copy_within(a + n, a + was, len - a - was)
+    } else if n < was {
+        let len = l.tree.len()
+        l.tree.copy_within(a + n, a + was, len - a - was)
+        l.tree.truncate(len - (was - n))
+    }
+    if n != was {
+        for k in f + 1..l.starts.len() { l.starts[k] = (l.starts[k].to_u64() + n - was).to_u32() }
+    }
+    let total = l.plant(f)
+    l.bump(f, total - l.sums[f])
+}
+
+fn DiffLaid.before(l: DiffLaid, f: u64) -> i64 {
+    let total: i64 = 0
+    let k = f
+    while k > 0 {
+        total += l.over[k]
+        k -= low(k)
+    }
+    total
+}
+
+fn DiffLaid.within(l: DiffLaid, f: u64, r: u64) -> i64 {
+    let a = l.start(f)
+    let total: i64 = 0
+    let k = r
+    while k > 0 {
+        total += l.tree[a + k - 1]
+        k -= low(k)
+    }
+    total
+}
+
+fn DiffLaid.total(l: DiffLaid) -> i64 { l.before(l.sums.len()) }
+
+fn DiffLaid.height(l: DiffLaid, row: u64) -> i64 { l.each[row].to_i64() }
+
+fn DiffLaid.top(l: DiffLaid, row: u64) -> i64 {
+    if row >= l.cells.len() { return l.total() }
+    let f = l.cells[row].file()
+    l.before(f) + l.within(f, row - l.start(f))
+}
+
+fn DiffLaid.set(mut l: DiffLaid, row: u64, h: i64) -> bool {
+    let old = l.each[row].to_i64()
+    let delta = h - old
+    if delta == 0 { return false }
+    l.each[row] = h.to_i32()
+    let f = l.cells[row].file()
+    let a = l.start(f)
+    let n = l.end(f) - a
+    let k = row - a + 1
+    while k <= n {
+        l.tree[a + k - 1] += delta
+        k += low(k)
+    }
+    l.bump(f, delta)
+    true
+}
+
+fn DiffLaid.descend(l: DiffLaid, y: i64, upper: bool) -> (u64, i64, u64, i64) {
+    let files = l.sums.len()
+    let fpos: u64 = 0
+    let facc: i64 = 0
+    let bit = high(files)
+    while bit != 0 {
+        let k = fpos + bit
+        if k <= files {
+            let next = facc + l.over[k]
+            if (if upper { next <= y } else { next < y }) { fpos = k; facc = next }
+        }
+        bit = bit >> 1
+    }
+    if fpos >= files { return (files, facc, 0, 0) }
+    let a = l.start(fpos)
+    let n = l.end(fpos) - a
+    let left = y - facc
+    let pos: u64 = 0
+    let acc: i64 = 0
+    let b = high(n)
+    while b != 0 {
+        let k = pos + b
+        if k <= n {
+            let next = acc + l.tree[a + k - 1]
+            if (if upper { next <= left } else { next < left }) { pos = k; acc = next }
+        }
+        b = b >> 1
+    }
+    (fpos, facc, pos, acc)
+}
+
+fn DiffLaid.last(l: DiffLaid) -> DiffSeek {
+    let n = l.cells.len()
+    DiffSeek { row: n - 1, top: l.top(n - 1) }
+}
+
+fn DiffLaid.seek(l: DiffLaid, y: i64) -> DiffSeek {
+    let rows = l.cells.len()
+    if rows == 0 || y <= 0 { return DiffSeek { row: 0, top: 0 } }
+    let (f, facc, pos, acc) = l.descend(y, false)
+    if f >= l.sums.len() { return l.last() }
+    let a = l.start(f)
+    if pos >= l.end(f) - a { return if l.end(f) >= rows { l.last() } else { DiffSeek { row: l.end(f), top: facc + acc } } }
+    let row = a + pos
+    if facc + acc + l.each[row].to_i64() == y {
+        if row + 1 >= rows { l.last() } else { DiffSeek { row: row + 1, top: y } }
+    } else { DiffSeek { row, top: facc + acc } }
+}
+
+fn DiffLaid.seek_upper(l: DiffLaid, y: i64) -> DiffSeek {
+    let rows = l.cells.len()
+    if rows == 0 { return DiffSeek { row: 0, top: 0 } }
+    if y < 0 { return DiffSeek { row: 0, top: 0 } }
+    let (f, facc, pos, acc) = l.descend(y, true)
+    if f >= l.sums.len() { return l.last() }
+    let a = l.start(f)
+    if pos >= l.end(f) - a { return l.last() }
+    DiffSeek { row: a + pos, top: facc + acc }
+}
+
+fn DiffLaid.bytes(l: DiffLaid) -> u64 { l.cells.len() * 24 + l.starts.len() * 4 + l.sums.len() * 16 }

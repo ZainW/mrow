@@ -1,0 +1,218 @@
+namespace mrow.lightbox
+
+@derive(Copy, Eq)
+pub struct Bounds {
+    priv fitted: ui.Size
+    priv body: ui.Size
+    priv ratio: f32
+}
+
+priv fn viewport(window: ui.Size) -> ui.Size {
+    let side = std.num.clamp<f32>(window.w * 0.03, 8.0, 36.0)
+    ui.Size { w: std.num.max<f32>(window.w - 2.0 * side, 1.0), h: std.num.max<f32>(window.h - 88.0, 1.0) }
+}
+
+priv fn measure(window: ui.Size, natural: ui.Size) -> Bounds {
+    let body = viewport(window)
+    let w = std.num.max<f32>(natural.w, 1.0)
+    let h = std.num.max<f32>(natural.h, 1.0)
+    let ratio = std.num.min<f32>(1.0, std.num.min(std.num.max<f32>(body.w - 24.0, 1.0) / w,
+        std.num.max<f32>(body.h - 24.0, 1.0) / h))
+    Bounds { body, ratio, fitted: ui.Size { w: w*ratio, h: h*ratio } }
+}
+
+priv fn room(window: ui.Size) -> ui.Size {
+    let body = viewport(window)
+    ui.Size { w: std.num.max<f32>(120.0, body.w - 28.0), h: std.num.max<f32>(120.0, body.h - 44.0) }
+}
+
+@derive(Copy, Eq)
+priv struct Pose { priv scale: f32 = 1.0, priv x: f32 = 0.0, priv y: f32 = 0.0 }
+
+priv fn axis(x: f32, size: f32, body: f32) -> f32 {
+    let limit = std.num.max<f32>(0.0, (size - body) * 0.5)
+    std.num.clamp(x, -limit, limit)
+}
+
+priv fn clamped(p: Pose, b: Bounds) -> Pose {
+    let scale = std.num.clamp<f32>(p.scale, 1.0, 8.0 / b.ratio)
+    Pose { scale, x: axis(p.x, b.fitted.w*scale, b.body.w), y: axis(p.y, b.fitted.h*scale, b.body.h) }
+}
+
+priv fn Pose.zoom_at(p: Pose, b: Bounds, target: f32, x: f32, y: f32) -> Pose {
+    let scale = std.num.clamp<f32>(target, 1.0, 8.0 / b.ratio)
+    let r = scale / p.scale
+    clamped(Pose { scale, x: x - (x-p.x)*r, y: y - (y-p.y)*r }, b)
+}
+
+priv fn Pose.hits(p: Pose, b: Bounds, x: f32, y: f32) -> bool {
+    (x-p.x).abs()*2.0 <= b.fitted.w*p.scale && (y-p.y).abs()*2.0 <= b.fitted.h*p.scale
+}
+
+@derive(Copy)
+priv struct Glide {
+    priv last: u64
+    priv target: Pose
+    priv velocity: Pose = Pose { scale: 0.0 }
+}
+
+@derive(Copy)
+priv struct Press {
+    priv x: f32
+    priv y: f32
+    priv backdrop: bool
+    priv double: bool
+    priv pan: bool
+}
+
+pub struct Zoom {
+    priv pose: Pose = Pose {}
+    priv glide: Option<Glide> = .None
+    priv press: Option<Press> = .None
+}
+
+priv fn Zoom.goal(z: Zoom) -> Pose {
+    if z.glide is .Some(g) { g.target } else { z.pose }
+}
+
+priv fn Zoom.snap(mut z: Zoom, p: Pose) {
+    z.glide = .None
+    z.pose = p
+    if p.scale <= 1.0 && z.press is .Some(d) && d.pan { z.press = .None }
+}
+
+priv fn ease(mut app: mrow.App, to: Pose) {
+    app.lightbox.zoom.press = .None
+    if app.reduced { app.lightbox.zoom.snap(to); return }
+    let g = app.lightbox.zoom.glide ?? Glide { last: app.now, target: to }
+    g.target = to
+    app.lightbox.zoom.glide = .Some(g)
+    app.deadline = .Some(app.now)
+}
+
+/// Rune's critically damped 300 ms glide. Another key changes its destination, not its velocity.
+priv fn spring(x: f32, goal: f32, mut velocity: f32, t: f32, decay: f32) -> f32 {
+    let w: f32 = 20.943951
+    let d = x-goal
+    let next = goal + decay * ((1.0+w*t)*d + t*velocity)
+    velocity = decay * ((1.0-w*t)*velocity - w*w*t*d)
+    let epsilon = std.num.max<f32>(0.005, std.num.max(goal.abs(), next.abs()) * 0.0001)
+    if (next - goal).abs() < epsilon && velocity.abs() < 4.0*epsilon { velocity = 0.0; goal } else { next }
+}
+
+pub fn poll(mut app: mrow.App) -> bool {
+    if app.lightbox.shown.is_none() { return false }
+    let .Some(g) = app.lightbox.zoom.glide else { return false }
+    let t = std.num.min<f32>(0.1, (app.now - std.num.min(app.now, g.last)).to_f32() * 1.0e-9)
+    let decay = std.f32.exp(-20.943951*t)
+    let p = app.lightbox.zoom.pose
+    let goal = g.target
+    p.scale = spring(p.scale, goal.scale, mut g.velocity.scale, t, decay)
+    p.x = spring(p.x, goal.x, mut g.velocity.x, t, decay)
+    p.y = spring(p.y, goal.y, mut g.velocity.y, t, decay)
+    if p == goal || app.reduced { app.lightbox.zoom.snap(goal) }
+    else {
+        g.last = app.now
+        app.lightbox.zoom.pose = p
+        app.lightbox.zoom.glide = .Some(g)
+        let due = app.now + 8_333_333
+        app.deadline = .Some(std.num.min(due, app.deadline ?? due))
+    }
+    true
+}
+
+@derive(Copy, Eq)
+pub enum Control { Copy, Previous, Next, Out, Fit, In, Close }
+
+@derive(Copy)
+pub enum Msg {
+    OpenDiagram(u64, bool, ui.Id)
+    OpenPicture(u64, bool, ui.Id)
+    Step(i64, ui.Id)
+    Escape
+    Close
+    Copy
+    CopyKey
+    Fit
+    Increment(Bounds, bool)
+    Down(Bounds, f32, f32, bool)
+    Move(Bounds, f32, f32)
+    Up(Bounds, f32, f32)
+    Cancel
+    Pan(Bounds, f32, f32)
+    Pinch(Bounds, f32, f32, f32)
+    Tip(Control, ui.Id, ui.Rect, u64, bool)
+    Hide(ui.Id, u64)
+}
+
+priv fn pan(mut z: Zoom, b: Bounds, dx: f32, dy: f32) {
+    let p = clamped(z.pose, b)
+    z.snap(clamped(Pose { scale: p.scale, x: p.x + dx, y: p.y + dy }, b))
+}
+
+priv fn release(mut app: mrow.App, b: Bounds, x: f32, y: f32, mut fx: mrow.Fx) {
+    let .Some(d) = app.lightbox.zoom.press else { return }
+    app.lightbox.zoom.press = .None
+    if d.backdrop && !clamped(app.lightbox.zoom.pose, b).hits(b, x, y) { close(mut app, mut fx); return }
+    if !d.double { return }
+    let goal = clamped(app.lightbox.zoom.goal(), b)
+    let actual = 1.0 / b.ratio
+    let scale = if goal.scale > 1.0 { 1.0 } else if actual >= 1.5 { actual } else { 2.0 }
+    ease(mut app, goal.zoom_at(b, scale, x, y))
+}
+
+pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    if !(m is .Tip(_, _, _, _, _) | .Hide(_, _)) { app.lightbox.tips.dismiss() }
+    match m {
+        .OpenDiagram(key, in_thread, home) | .OpenPicture(key, in_thread, home) => pick(mut app, key, in_thread, home, mut fx)
+        .Close => close(mut app, mut fx)
+        .Escape => if app.lightbox.zoom.goal().scale > 1.0 { ease(mut app, Pose {}) } else { close(mut app, mut fx) }
+        .Step(by, home) => {
+            let .Some(g) = std.mem.take(mut app.lightbox.shown) else { return }
+            if g.step(by) {
+                g.home = home
+                app.lightbox.zoom = Zoom {}
+            }
+            app.lightbox.shown = .Some(move g)
+        }
+        .Copy => copy(mut app, mut fx)
+        .CopyKey => {
+            if app.images.documents.selection.lookup(fx.window) is .Some(s) && s.anchor != s.cursor {
+                let before = fx.effects.len()
+                mrow.markdown.on(mut app, .Copy(s.id), mut fx)
+                if fx.effects.len() > before { return }
+            }
+            copy(mut app, mut fx)
+        }
+        .Fit => ease(mut app, Pose {})
+        .Increment(b, up) => {
+            let goal = clamped(app.lightbox.zoom.goal(), b)
+            let step: f32 = 1.41421356
+            ease(mut app, goal.zoom_at(b, if up { goal.scale * step } else { goal.scale / step }, 0.0, 0.0))
+        }
+        .Down(b, x, y, double) => {
+            let p = clamped(app.lightbox.zoom.pose, b)
+            let body = x.abs()*2.0 <= b.body.w && y.abs()*2.0 <= b.body.h
+            app.lightbox.zoom.press = .Some(Press { x, y, double: double && body, pan: body && p.scale > 1.0,
+                backdrop: !body || !p.hits(b, x, y) })
+        }
+        .Move(b, x, y) => {
+            let .Some(d) = app.lightbox.zoom.press else { return }
+            if !d.pan || (x == d.x && y == d.y) { return }
+            app.lightbox.zoom.press = .Some(Press { x, y, pan: true, double: false, backdrop: false })
+            pan(mut app.lightbox.zoom, b, x-d.x, y-d.y)
+        }
+        .Up(b, x, y) => release(mut app, b, x, y, mut fx)
+        .Cancel => app.lightbox.zoom.press = .None
+        .Pan(b, dx, dy) => pan(mut app.lightbox.zoom, b, dx, dy)
+        .Pinch(b, x, y, factor) => {
+            let p = clamped(app.lightbox.zoom.pose, b)
+            app.lightbox.zoom.snap(p.zoom_at(b, p.scale*factor, x, y))
+        }
+        .Tip(control, key, anchor, at_ns, focus) => {
+            let (text, keys) = help(app, control)
+            app.lightbox.tips.apply(.Show { id: key.bits, anchor, text, keys, at_ns, focus })
+        }
+        .Hide(key, at_ns) => app.lightbox.tips.apply(.Hide { id: key.bits, at_ns })
+    }
+}

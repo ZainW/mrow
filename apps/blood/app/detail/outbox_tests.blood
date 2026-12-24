@@ -1,0 +1,109 @@
+namespace mrow.detail.outbox
+
+priv fn file(path: str) -> data.FileDiff {
+    data.FileDiff { old_path: path.clone(), new_path: path.clone(), diff: "@@ -1,3 +1,3 @@\n a\n-b\n+c\n d\n" }.prepared()
+}
+
+priv fn pending(id: i64, body: str, move position: Option<data.Position>) -> data.Discussion {
+    data.Discussion { id: "d$id", individual_note: position.is_none(), notes: [
+        data.Note { id, body: body.clone(), author: data.Person.new("robin", "Robin"), created_at: data.Date.from_seconds(0),
+            system: false, position, pending: true }
+    ] }
+}
+
+priv fn at(path: str, line: i64) -> Option<data.Position> {
+    .Some(data.Position { new_path: .Some(path.clone()), old_path: .Some(path.clone()), new_line: .Some(line) })
+}
+
+test "comments follow the files then their lines and the request comes last" {
+    let files = [file("a.rs"), file("b.rs")]
+    let threads = [
+        pending(1, "whole", .None),
+        pending(2, "b line 3", at("b.rs", 3)),
+        pending(3, "gone file", at("zzz.rs", 4)),
+        pending(4, "a line 3", at("a.rs", 3)),
+        pending(5, "a line 1", at("a.rs", 1)),
+        pending(6, "a stale", at("a.rs", 90)),
+    ]
+    let order: Vec<i64> = []
+    for row in entries(threads, .None, files, false) { order.push(row.note) }
+    assert order == [5, 4, 6, 2, 3, 1]
+}
+
+test "a line the diff no longer has is marked and goes to its file" {
+    let threads = [pending(1, "ok", at("a.rs", 2)), pending(2, "moved", at("a.rs", 90)),
+        pending(3, "gone", at("x.rs", 1)), pending(4, "all", .None)]
+    let list = entries(threads, .None, [file("a.rs")], false)
+    assert list.len() == 4
+    assert list[0].note == 1 && !list[0].stale && list[0].placed && list[0].target() == .Line("d1")
+    assert list[1].note == 2 && list[1].stale && list[1].target() == .File(0)
+    assert list[2].note == 3 && list[2].stale && list[2].target() == .Thread("d3")
+    assert list[3].note == 4 && !list[3].stale && list[3].path.is_none() && list[3].target() == .Thread("d4")
+}
+
+test "an outdated thread is stale though its line number exists" {
+    let .Some(pos) = at("a.rs", 2) else { assert false; return }
+    pos.head_sha = .Some("old")
+    let threads = [pending(1, "old version", .Some(move pos))]
+    let files = [file("a.rs")]
+    assert entries(threads, .Some("new"), files, false)[0].stale
+    assert !entries(threads, .Some("old"), files, false)[0].stale
+}
+
+test "only held comments are listed" {
+    let posted = pending(1, "sent", at("a.rs", 2))
+    posted.notes[0].pending = false
+    assert entries([posted], .None, [file("a.rs")], false).is_empty()
+}
+
+test "an excerpt is the first two lines that say something" {
+    assert excerpt("\n  one \n\ntwo\nthree") == "one two"
+    assert excerpt("x".repeat(300)) == "${"x".repeat(239)}…"
+    assert excerpt("é".repeat(300)) == "${"é".repeat(239)}…"
+}
+
+test "an excerpt is words without their markdown" {
+    assert excerpt("`written` counts rows, so rename it `rows_written`?") == "written counts rows, so rename it rows_written?"
+    assert excerpt("**Must** fix: see [the docs](https://example.com/a_b) and ~~not~~ *this*") == "Must fix: see the docs and not this"
+    assert excerpt("> quoted\n- an item\n") == "quoted an item"
+    assert excerpt("## A heading\n#42 is not one") == "A heading #42 is not one"
+    assert excerpt("2 * 3 stays, `*ptr` and `a__b` too, snake_case too") == "2 * 3 stays, *ptr and a__b too, snake_case too"
+    assert excerpt("an [unclosed bracket and a ![picture](x.png)") == "an [unclosed bracket and a picture"
+}
+
+test "the summary grows to fewer lines in a short window" {
+    assert summary_lines(.None, true) == 8u32
+    assert summary_lines(.Some(700.0), true) == 8u32
+    assert summary_lines(.Some(380.0), true) == 3u32
+    assert summary_lines(.Some(440.0), true) == 6u32
+    assert summary_lines(.Some(380.0), false) == 5u32
+    assert summary_lines(.Some(100.0), true) == 3u32
+}
+
+test "coverage says what was viewed hidden and unshown" {
+    assert coverage(16, 12, 3, 0) == .Some("12 of 16 files viewed · 3 hidden")
+    assert coverage(1, 0, 0, 0) == .Some("0 of 1 file viewed")
+    assert coverage(16, 16, 0, 1) == .Some("16 of 16 files viewed · 1 diff too large to show")
+    assert coverage(9, 2, 1, 2) == .Some("2 of 9 files viewed · 1 hidden · 2 diffs too large to show")
+    assert coverage(0, 0, 0, 0).is_none()
+}
+
+test "verdict keys need cmd and return" {
+    assert verdict_of(.Enter, ui.Mods { cmd: true }) == .Some(.Comment)
+    assert verdict_of(.Enter, ui.Mods { cmd: true, shift: true }) == .Some(.Approve)
+    assert verdict_of(.Enter, ui.Mods { cmd: true, opt: true }) == .Some(.RequestChanges)
+    assert verdict_of(.Enter, ui.Mods { cmd: true, shift: true, opt: true }).is_none()
+    assert verdict_of(.Enter, ui.Mods {}).is_none()
+    assert verdict_of(.Enter, ui.Mods { shift: true }).is_none()
+    assert verdict_of(.Char { ch: 97u32 }, ui.Mods {}).is_none()
+}
+
+test "a verdict needs what it needs" {
+    assert !allowed(.Comment, true, false, false)
+    assert allowed(.Comment, true, true, true)
+    assert allowed(.Approve, true, false, false)
+    assert !allowed(.Approve, true, true, true)
+    assert !allowed(.RequestChanges, true, false, false)
+    assert !allowed(.RequestChanges, true, true, true)
+    assert !allowed(.Approve, false, true, false)
+}

@@ -1,0 +1,405 @@
+namespace kit.tests
+
+fn old_at(line: i64) -> kit.DiffAt { kit.DiffAt { side: .Old, line } }
+
+fn job(layout: kit.DiffLayout) -> kit.DiffView {
+    let b = kit.DiffBuilder.new()
+    b.file(.None)
+    b.hunk(0, 10, 10, "")
+    b.line(.Context, .Some(10), .Some(10), 1, "pub struct ExportJob {")
+    b.line(.Context, .Some(11), .Some(11), 2, "    ledger: LedgerId,")
+    b.line(.Removed, .Some(12), .None, 3, "    cursor: Option<RowId>,")
+    b.line(.Added, .None, .Some(12), 4, "    cursor: Cursor,")
+    b.line(.Added, .None, .Some(13), 5, "    batch: Batch,")
+    b.line(.Context, .Some(13), .Some(14), 6, "}")
+    b.hunk(7, 40, 41, "")
+    b.line(.Context, .Some(40), .Some(41), 8, "impl ExportJob {")
+    b.line(.Removed, .Some(41), .None, 9, "    // Not yet.")
+    b.line(.Context, .Some(42), .Some(42), 10, "}")
+    let d = kit.DiffView.new(b.finish(), layout, kit.DiffSizes {})
+    d.set_view(2000.0)
+    d
+}
+
+fn rows_of(d: kit.DiffView) -> str {
+    let out = ""
+    for i in 0..d.len() {
+        out.push(match d.row(i) {
+            .Some(.File(_)) => "F"
+            .Some(.Note(_)) => "N"
+            .Some(.Gap { .. }) => "G"
+            .Some(.Ctx { .. }) => "C"
+            .Some(.Line { .. }) => "L"
+            .Some(.Pair { .. }) => "P"
+            .Some(.Merged { .. }) => "M"
+            .None => "?"
+        })
+    }
+    out
+}
+
+fn numbered(n: i64) -> str { "line $n" }
+
+fn all_of(mut d: kit.DiffView) -> str {
+    assert d.select_all({ _, n => numbered(n) })
+    d.copied({ _, n => numbered(n) }) ?? ""
+}
+
+fn end_in(row: u64, at: u64, new: bool = false) -> kit.DiffEnd { kit.DiffEnd { row, new, at } }
+
+fn press(mut d: kit.DiffView, at: kit.DiffEnd) { d.press_text(at, false, 1, { _, n => numbered(n) }) }
+
+fn drag(mut d: kit.DiffView, at: kit.DiffEnd) { d.drag_text(at, { _, n => numbered(n) }) }
+
+fn taken(d: kit.DiffView) -> str { d.copied({ _, n => numbered(n) }) ?? "" }
+
+test "inline puts an edited line on one row with what it replaced and leaves the rest as unified has them" {
+    assert rows_of(job(.Unified)) == "FGLLLLLLGLLL"
+    assert rows_of(job(.Inline)) == "FGLLMLLGLLL"
+    assert rows_of(job(.Split)) == "FGLLPLLGLLL"
+    let b = kit.DiffBuilder.new()
+    b.file(.None)
+    b.hunk(0, 1, 1, "")
+    b.line(.Removed, .Some(1), .None, 1, "    let total = price * count")
+    b.line(.Added, .None, .Some(1), 2, "// The bill.")
+    let apart = kit.DiffView.new(b.finish(), .Inline, kit.DiffSizes {})
+    assert rows_of(apart) == "FLL"
+}
+
+test "the words taken out stand before what replaced them, and a change of spaces alone marks nothing" {
+    let d = job(.Inline)
+    let .Some(.Merged { del, add, .. }) = d.row(4) else { assert false; return }
+    let m = d.diff.merge_of(del, add)
+    assert m.text == "    cursor: Option<RowId>Cursor,"
+    assert m.removed == [kit.Range { from: 12, to: 25 }]
+    assert !m.whitespace && !m.apart
+    assert m.shift(12, true) == 25 && m.shift(12, false) == 12 && m.shift(18, false) == 31
+    assert m.unshift(25) == 12 && m.unshift(20) == 12 && m.unshift(31) == 18
+    let spaced = kit.diff_words("a  = 1", "a = 1")
+    let .Some(w) = spaced else { assert false; return }
+    let only = kit.diff_merge("a  = 1", "a = 1", w.removed, w.inserted)
+    assert only.whitespace && only.text == "a = 1" && only.removed.is_empty()
+}
+
+test "an edited line has both its numbers, and a thread on either of its lines is under it" {
+    let d = job(.Inline)
+    let .Some(r) = d.row(4) else { assert false; return }
+    assert d.line_of(r, .Old) == .Some(12) && d.line_of(r, .New) == .Some(12)
+    assert d.row_of(0, old_at(12)) == .Some(4) && d.row_of(0, new_at(12)) == .Some(4)
+    assert !d.has_notes(r)
+    d.set_notes([kit.DiffNote { file: 0, at: old_at(12), id: "was" }])
+    assert d.has_notes(r)
+    d.set_notes([kit.DiffNote { file: 0, at: new_at(12), id: "now" }, kit.DiffNote { file: 0, at: old_at(12), id: "was" }])
+    assert d.has_notes(r) && d.notes_at(0, old_at(12)).len() == 1 && d.notes_at(0, new_at(12)).len() == 1
+    let u = job(.Unified)
+    assert u.row_of(0, old_at(12)) == .Some(4) && u.row_of(0, new_at(12)) == .Some(5)
+}
+
+test "return on an edited line comments on the new one" {
+    let d = job(.Inline)
+    let none = ui.Mods {}
+    for _ in 0..3 { let _ = d.key(.Down, none) }
+    assert d.cursor_row() == .Some(4)
+    assert d.key(.Enter, none) == .Comment(kit.DiffRange.line(0, new_at(12)))
+    let _ = d.key(.Down, none)
+    assert d.cursor() == .Some(kit.DiffPlace { file: 0, at: new_at(13) })
+    let _ = d.key(.Down, none)
+    assert d.cursor() == .Some(kit.DiffPlace { file: 0, at: new_at(14) })
+}
+
+test "a copy has every line in unified, the new text without struck words in inline, and one column in split" {
+    let both = "pub struct ExportJob {\n    ledger: LedgerId,\n    cursor: Option<RowId>,\n    cursor: Cursor,\n    batch: Batch,\n}\nimpl ExportJob {\n    // Not yet.\n}"
+    let after = "pub struct ExportJob {\n    ledger: LedgerId,\n    cursor: Cursor,\n    batch: Batch,\n}\nimpl ExportJob {\n    // Not yet.\n}"
+    let now = "pub struct ExportJob {\n    ledger: LedgerId,\n    cursor: Cursor,\n    batch: Batch,\n}\nimpl ExportJob {\n}"
+    let before = "pub struct ExportJob {\n    ledger: LedgerId,\n    cursor: Option<RowId>,\n}\nimpl ExportJob {\n    // Not yet.\n}"
+    assert all_of(mut job(.Unified)) == both
+    assert all_of(mut job(.Inline)) == after
+    let s = job(.Split)
+    assert all_of(mut s) == now
+    press(mut s, end_in(4, 0))
+    s.release_text()
+    assert s.selects_old() && all_of(mut s) == before
+}
+
+test "a selection takes the lines it crosses, a removed one it ends in and the breaks at its ends" {
+    let d = job(.Unified)
+    press(mut d, end_in(3, 4))
+    drag(mut d, end_in(4, 10))
+    d.release_text()
+    assert taken(d) == "ledger: LedgerId,\n    cursor"
+    press(mut d, end_in(4, 10))
+    drag(mut d, end_in(3, 4))
+    assert taken(d) == "ledger: LedgerId,\n    cursor"
+    press(mut d, end_in(2, 22))
+    drag(mut d, end_in(4, 0))
+    assert taken(d) == "\n    ledger: LedgerId,\n"
+    let i = job(.Inline)
+    press(mut i, end_in(4, 4))
+    drag(mut i, end_in(4, 31))
+    assert taken(i) == "cursor: Cursor"
+    press(mut i, end_in(4, 14))
+    drag(mut i, end_in(4, 27))
+    assert taken(i) == "Cu"
+}
+
+test "a split selection keeps to the column it began in wherever the pointer goes" {
+    let d = job(.Split)
+    press(mut d, end_in(3, 0, true))
+    drag(mut d, end_in(5, 100, true))
+    assert !d.selects_old() && taken(d) == "    ledger: LedgerId,\n    cursor: Cursor,\n    batch: Batch,"
+    drag(mut d, end_in(5, 3))
+    assert !d.selects_old()
+    drag(mut d, end_in(5, 100, true))
+    assert taken(d) == "    ledger: LedgerId,\n    cursor: Cursor,\n    batch: Batch,"
+    press(mut d, end_in(3, 0))
+    drag(mut d, end_in(5, 100))
+    assert d.selects_old() && taken(d) == "    ledger: LedgerId,\n    cursor: Option<RowId>,"
+    press(mut d, end_in(0, 0, true))
+    drag(mut d, end_in(d.len() - 1, 100, true))
+    assert !d.selects_old()
+}
+
+test "select all of a diff that only removes takes the old column" {
+    let b = kit.DiffBuilder.new()
+    b.file(.None)
+    b.hunk(0, 1, 1, "")
+    b.line(.Removed, .Some(1), .None, 1, "one")
+    b.line(.Removed, .Some(2), .None, 2, "two")
+    let d = kit.DiffView.new(b.finish(), .Split, kit.DiffSizes {})
+    assert all_of(mut d) == "one\ntwo" && d.selects_old()
+}
+
+test "lines opened between two changes are numbered and copied by the new side in every layout" {
+    for layout in [kit.DiffLayout.Unified, .Inline, .Split] {
+        let d = job(layout)
+        d.attach_text(0, 60)
+        assert !d.expand(0, 1, .All)
+        let .Some(first) = d.row_of(0, new_at(15)) else { assert false; return }
+        assert d.row(first) == .Some(.Ctx { f: 0, old: 14, new: 15 })
+        assert d.row_of(0, old_at(14)) == .Some(first) && d.row_of(0, new_at(40)) == .Some(first + 25)
+        assert d.hidden(0, 1) == .Some(0)
+        let all = all_of(mut d)
+        assert all.contains("}\nline 15\nline 16\n") && all.contains("line 40\nimpl ExportJob {") && !all.contains("line 14\n")
+        if layout != .Split { continue }
+        press(mut d, end_in(first, 0))
+        d.release_text()
+        let old = all_of(mut d)
+        assert d.selects_old() && old.contains("}\nline 15\nline 16\n") && old.contains("line 40\nimpl ExportJob {\n    // Not yet.") && !old.contains("line 14\n")
+    }
+}
+
+test "another layout keeps the line at the top, a fold as far open as it was, and the lines picked" {
+    let d = job(.Unified)
+    d.set_view(60.0)
+    d.attach_text(0, 60)
+    assert !d.expand(0, 1, .Up)
+    let hidden = d.hidden(0, 1)
+    assert hidden == .Some(6)
+    let .Some(at) = d.row_of(0, new_at(13)) else { assert false; return }
+    d.go_to(at)
+    let .Some(top) = d.row(d.first()) else { assert false; return }
+    let line = d.line_of(top, .New)
+    assert line == .Some(11)
+    d.set_selection(.Some(kit.DiffRange.line(0, new_at(13))))
+    for layout in [kit.DiffLayout.Inline, .Split, .Unified] {
+        assert d.set_layout(layout) && d.layout() == layout
+        assert d.row(d.first()) is .Some(r) && d.line_of(r, .New) == line
+        assert d.hidden(0, 1) == hidden
+        assert d.selection() == .Some(kit.DiffRange.line(0, new_at(13)))
+    }
+}
+
+test "a search reads an edited line's struck words apart from the line that replaced them" {
+    let d = job(.Inline)
+    let read = d.read(0)
+    let at = read.find_index({ r => r.site == .Struck(3) })
+    let .Some(i) = at else { assert false; return }
+    assert read[i].struck == "Option<RowId>" && read[i].row == 4
+    assert read[i + 1].site == .Line(4) && read[i + 1].row == 4 && read[i + 1].struck.is_empty()
+    let u = job(.Unified).read(0)
+    assert u.any({ r => r.site == .Line(3) && r.row == 4 }) && u.any({ r => r.site == .Line(4) && r.row == 5 }) && !u.any({ r => r.site is .Struck(_) })
+    let s = job(.Split).read(0)
+    let .Some(k) = s.find_index({ r => r.site == .Line(3) }) else { assert false; return }
+    assert s[k].row == 4 && s[k + 1].site == .Line(4) && s[k + 1].row == 4
+}
+
+test "a file that may go on under its last change has a row for it until its length says otherwise" {
+    let d = job(.Unified)
+    let rows = d.len()
+    assert d.hidden(0, 2).is_none()
+    d.offer_tails([true])
+    assert d.len() == rows + 1 && d.row(rows) == .Some(.Gap { f: 0, gap: 2 }) && d.hidden(0, 2).is_none()
+    d.attach_text(0, 50)
+    assert d.len() == rows + 1 && d.hidden(0, 2) == .Some(8)
+    let ends = job(.Unified)
+    ends.offer_tails([true])
+    ends.attach_text(0, 42)
+    assert ends.len() == rows && ends.hidden(0, 2) == .Some(0)
+}
+
+fn count_of(part: str) -> i64 {
+    let digits = ""
+    for i in 1..part.len() { if part.byte(i) == ',' { break } else { digits.push(part[i..i + 1]) } }
+    (std.num.parse_u64(digits) ?? 0).to_i64()
+}
+
+fn patched(patch: str, layout: kit.DiffLayout) -> kit.DiffView {
+    let b = kit.DiffBuilder.new()
+    b.file(.None)
+    let old: i64 = 0
+    let new: i64 = 0
+    let at: u64 = 0
+    for line in patch.split("\n") {
+        if line.is_empty() { continue }
+        if line.starts_with("@@") {
+            let parts = line.split(" ")
+            old = count_of(parts[1])
+            new = count_of(parts[2])
+            b.hunk(at, old, new, "")
+        } else if line.starts_with("\\") { b.no_newline() } else if line.starts_with("-") {
+            b.line(.Removed, .Some(old), .None, at, line[1..line.len()])
+            old += 1
+        } else if line.starts_with("+") {
+            b.line(.Added, .None, .Some(new), at, line[1..line.len()])
+            new += 1
+        } else {
+            b.line(.Context, .Some(old), .Some(new), at, line[1..line.len()])
+            old += 1
+            new += 1
+        }
+        at += 1
+    }
+    let d = kit.DiffView.new(b.finish(), layout, kit.DiffSizes {})
+    d.set_view(2000.0)
+    d
+}
+
+fn written(d: kit.DiffView) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..d.len() {
+        let .Some(r) = d.row(i) else { continue }
+        if !r.is_line() { continue }
+        let old = d.line_of(r, .Old) ?? 0
+        let new = d.line_of(r, .New) ?? 0
+        match r {
+            .Merged { add, .. } => out.push("~ $old $new ${d.diff.text_of(add)}")
+            .Line { i: l, .. } => out.push("${if old == 0 { "+" } else if new == 0 { "-" } else { " " }} $old $new ${d.diff.text_of(l)}")
+            _ => {}
+        }
+    }
+    out
+}
+
+test "inline writes an edited line once with both its numbers" {
+    let d = patched("@@ -5,3 +7,3 @@\n keep\n-let total = price * count;\n+let total = price * quantity;\n tail\n", .Inline)
+    assert written(d) == ["  5 7 keep", "~ 6 8 let total = price * quantity;", "  7 9 tail"]
+}
+
+test "inline keeps the extras of a block on either side" {
+    let removed = patched("@@ -1,4 +1,3 @@\n-let a = 1;\n-let b = 2;\n-let c = 3;\n+let a = 10;\n+let b = 20;\n end\n", .Inline)
+    assert written(removed) == ["~ 1 1 let a = 10;", "~ 2 2 let b = 20;", "- 3 0 let c = 3;", "  4 3 end"]
+    let added = patched("@@ -1,2 +1,3 @@\n-let a = 1;\n+let a = 10;\n+let b = 20;\n end\n", .Inline)
+    assert written(added) == ["~ 1 1 let a = 10;", "+ 0 2 let b = 20;", "  2 3 end"]
+    let apart = patched("@@ -1,3 +1,3 @@\n-let a = 1;\n-abc\n-let c = 3;\n+let a = 10;\n+xyz completely different\n+let c = 30;\n", .Inline)
+    assert written(apart) == ["~ 1 1 let a = 10;", "- 2 0 abc", "+ 0 2 xyz completely different", "~ 3 3 let c = 30;"]
+    let shifted = patched("@@ -1 +1,3 @@\n-let total = 1;\n+// what it comes to\n+// in cents\n+let total = 10;\n", .Inline)
+    assert written(shifted) == ["+ 0 1 // what it comes to", "+ 0 2 // in cents", "~ 1 3 let total = 10;"]
+}
+
+test "inline merges a last line with no newline after it" {
+    let both = patched("@@ -1 +1 @@\n-let a = 1;\n\\ No newline at end of file\n+let a = 10;\n\\ No newline at end of file\n", .Inline)
+    assert written(both) == ["~ 1 1 let a = 10;"]
+    let new = patched("@@ -1 +1 @@\n-let a = 1;\n+let a = 10;\n\\ No newline at end of file\n", .Inline)
+    assert written(new) == ["~ 1 1 let a = 10;"]
+    let .Some(.Merged { add, .. }) = new.row(1) else { assert false; return }
+    assert new.diff.lines[add].no_newline
+}
+
+fn marked(text: str, ranges: [kit.Range]) -> Vec<str> { [text[r.from..r.to].clone() for r in ranges] }
+
+test "each changed word has a mark of its own and two unlike lines have none" {
+    let old = "let total = price(count, tax);"
+    let new = "let sum = price(quantity, tax);"
+    let .Some(w) = kit.diff_words(old, new) else { assert false; return }
+    assert marked(old, w.removed) == ["total", "count"] && marked(new, w.inserted) == ["sum", "quantity"]
+    assert kit.diff_words("old", "new").is_none()
+}
+
+fn edited(old: str, new: str) -> str {
+    let .Some(w) = kit.diff_words(old, new) else { return "" }
+    let m = kit.diff_merge(old, new, w.removed, w.inserted)
+    let out = ""
+    let at: u64 = 0
+    for r in m.removed {
+        out.push(m.text[at..r.from])
+        out.push("[")
+        out.push(m.text[r.from..r.to])
+        out.push("]")
+        at = r.to
+    }
+    out.push(m.text[at..m.text.len()])
+    out
+}
+
+test "removed words go back just before their replacement" {
+    assert edited("    cursor: Option<RowId>,", "    cursor: Cursor,") == "    cursor: [Option<RowId>]Cursor,"
+    assert edited("new(a: A) -> Self {", "new(a: A, b: B) -> Self {") == "new(a: A, b: B) -> Self {"
+    assert edited("😀 é a", "😀 é b") == "😀 é [a]b"
+    assert edited("let count = old_total + 1;", "let count = new_total - 1;") == "let count = [old_total +]new_total - 1;"
+    assert edited("a =é=", " é") == "[a] [=]é[=]"
+    assert edited(" =é", "ab é é") == "ab [=]é é"
+}
+
+test "a split selection is drawn in its own column alone" {
+    let d = job(.Split)
+    press(mut d, end_in(3, 0, true))
+    drag(mut d, end_in(5, 100, true))
+    for row in 3..6u64 {
+        assert !d.lit(row, true, 100).is_empty()
+        assert d.lit(row, false, 100).is_empty()
+    }
+    assert d.lit(2, true, 100).is_empty() && d.lit(6, true, 100).is_empty()
+    press(mut d, end_in(4, 100))
+    drag(mut d, end_in(5, 100))
+    assert taken(d) == ""
+}
+
+fn painted(old: str, new: str, on_new: kit.Range, on_struck: kit.Range) -> (str, Vec<str>) {
+    let .Some(w) = kit.diff_words(old, new) else { return ("", []) }
+    let m = kit.diff_merge(old, new, w.removed, w.inserted)
+    let fill = ui.Color { r: 1.0, g: 0.8, b: 0.0, a: 1.0 }
+    let over: Vec<kit.code.Found> = []
+    kit.diff_found_around(mut over, kit.code.Found { from: on_new.from, to: on_new.to, fill }, m)
+    kit.diff_struck_found(mut over, [kit.code.Found { from: on_struck.from, to: on_struck.to, fill }], m)
+    (m.text.clone(), [m.text[f.from..f.to].clone() for f in over])
+}
+
+test "a match is painted around the struck words and in them" {
+    let (line, parts) = painted("price(count, tax)", "price(quantity, tax)", kit.Range { from: 5, to: 14 }, kit.Range { from: 1, to: 3 })
+    assert line == "price(countquantity, tax)" && parts == ["(", "ou", "quantity"]
+    let new = "é = sum(b) + 2"
+    let (all, each) = painted("é = sum(a) + 1", new, kit.Range { from: 0, to: new.len() }, kit.Range { from: 2, to: 3 })
+    assert all == "é = sum(ab) + 12" && each == ["é = sum(", "b) + ", "1", "2"]
+}
+
+test "whether two lines are one row is what their merge says" {
+    let pairs = [("price(count, tax)", "price(quantity, tax)"), ("a = 1", "a  =  1"), ("é = sum(a) + 1", "é = sum(b) + 2"), ("let total = store.count();", "let total = store.len();"),
+        ("\treturn x", "    return x"), ("if a { b }", "if a && c { b } else { d }")]
+    let apart: u64 = 0
+    for (old, new) in pairs {
+        let .Some(w) = kit.diff_words(old, new) else { assert false; return }
+        let whole = kit.diff_merge(old, new, w.removed, w.inserted)
+        assert kit.diff_merges(old, new, w.removed, w.inserted) == !whole.apart
+        let off = [kit.Range { from: 1, to: old.len() + 4 }]
+        assert !kit.diff_merges(old, new, off, w.inserted) && kit.diff_merge(old, new, off, w.inserted).apart
+        if whole.apart { apart += 1 }
+    }
+    assert apart == 0 && kit.diff_words("x", "y").is_none()
+}
+
+test "long words are told apart by how they are spelled" {
+    let found = kit.diff_words("let configuration = load_settings(path);", "let configuration = read_settings(path, defaults);")
+    assert found == .Some(kit.DiffWords { removed: [kit.Range { from: 20, to: 33 }], inserted: [kit.Range { from: 20, to: 33 }, kit.Range { from: 38, to: 48 }] })
+    let swapped = kit.diff_words("alpha_beta_gamma(first_argument, second_argument)", "alpha_beta_gamma(second_argument, first_argument)")
+    assert swapped == .Some(kit.DiffWords { removed: [kit.Range { from: 17, to: 31 }, kit.Range { from: 33, to: 48 }], inserted: [kit.Range { from: 17, to: 32 }, kit.Range { from: 34, to: 48 }] })
+}

@@ -1,0 +1,160 @@
+/// Fills whose colour changes from pixel to pixel: the shape is drawn as coverage first, then each
+/// pixel it covers is given its colour.
+namespace svg
+
+/// A radial gradient in its own space, from the circle at (`fx`, `fy`) with radius `fr`, a step
+/// `dx`, `dy`, `dr` to the one around it.
+@derive(Copy)
+priv struct Radial {
+    fx: f64
+    fy: f64
+    fr: f64
+    dx: f64
+    dy: f64
+    dr: f64
+    a: f64
+}
+
+priv const NO_COLORS: [u32; 1] = [0u32]
+
+@derive(Copy, Eq)
+priv enum ShadeKind { Solid, Linear, Radial, Tile }
+
+/// How a pixel gets its colour. `inv` takes the device to the gradient's space.
+priv struct Shade {
+    kind: ShadeKind
+    solid: u32
+    spread: SpreadMethod
+    inv: Transform
+    gx: f64
+    gy: f64
+    g0: f64
+    radial: Radial
+    /// A pattern's tile, where it lies, and the rows drawn in it. `solid` is its opacity then.
+    tile: Canvas
+    tile_box: TileBox
+    tile_rows: (u64, u64)
+}
+
+priv fn solid_shade(color: u32) -> Shade {
+    Shade {
+        kind: .Solid, solid: color, spread: .Pad, inv: tf_identity(), gx: 0.0, gy: 0.0, g0: 0.0,
+        radial: Radial { fx: 0.0, fy: 0.0, fr: 0.0, dx: 0.0, dy: 0.0, dr: 0.0, a: 0.0 },
+        tile: canvas_empty(), tile_box: no_tile(), tile_rows: (0, 0),
+    }
+}
+
+/// The colours of `g`'s radial gradient over a shape with box `bbox`. None when it has nowhere to be.
+priv fn radial_shade(g: LinearGradient, ctm: Transform, bbox: BBox, ref_w: f64, ref_h: f64, last: u32) -> Option<Shade> {
+    let boxed = g.units is .ObjectBoundingBox
+    let space = tf_mul(ctm, g.transform)
+    if boxed {
+        if !bbox.valid || !(bbox.max_x > bbox.min_x) || !(bbox.max_y > bbox.min_y) { return .None }
+        space = tf_mul(tf_mul(ctm, bbox_tf(bbox)), g.transform)
+    }
+    let out = solid_shade(last)
+    let .Some(inv) = space.invert() else { return .Some(out) }
+    let diag = if boxed { 1.0 } else { safe_diag(ref_w, ref_h) }
+    let refs = [if boxed { 1.0 } else { ref_w }, if boxed { 1.0 } else { ref_h }, diag, if boxed { 1.0 } else { ref_w }, if boxed { 1.0 } else { ref_h }, diag]
+    let v = [0.5f64, 0.5, 0.5, 0.0, 0.0, 0.0]
+    for i in 0..6 {
+        let bit = 1u8 << i.to_u8()
+        if (g.rad_has & bit) != 0u8 { v[i] = if (g.rad_pct & bit) != 0u8 { g.rad[i] * 0.01 * refs[i] } else { g.rad[i] } }
+        else if i < 3 { v[i] = 0.5 * refs[i] }
+        else if i < 5 { v[i] = v[i - 3] }
+    }
+    let r = v[2]
+    if !(r > 0.0) { return .Some(out) }
+    let fr = std.f64.max(v[5], 0.0)
+    let fx = v[3]
+    let fy = v[4]
+    if fr <= 0.0 {
+        // A focus outside the circle is moved just inside it.
+        let far = std.f64.hypot(fx - v[0], fy - v[1])
+        if far > r {
+            let k = r * 0.99999 / far
+            fx = v[0] + (fx - v[0]) * k
+            fy = v[1] + (fy - v[1]) * k
+        }
+    }
+    let rad = Radial { fx, fy, fr, dx: v[0] - fx, dy: v[1] - fy, dr: r - fr, a: 0.0 }
+    rad.a = rad.dx * rad.dx + rad.dy * rad.dy - rad.dr * rad.dr
+    if !rad.a.is_finite() || !rad.fx.is_finite() || !rad.fy.is_finite() { return .Some(out) }
+    out.kind = .Radial
+    out.spread = g.spread
+    out.inv = inv
+    out.radial = rad
+    .Some(out)
+}
+
+/// How far along the gradient a point is. NaN where it isn't painted, infinity for the last colour.
+@inline
+priv fn radial_t(r: Radial, x: f64, y: f64) -> f64 {
+    let px = x - r.fx
+    let py = y - r.fy
+    let b = -(px * r.dx + py * r.dy + r.fr * r.dr)
+    let c = px * px + py * py - r.fr * r.fr
+    if std.f64.abs(r.a) < 1e-12 {
+        return if std.f64.abs(b) < 1e-12 { std.f64.INFINITY } else { -c / (2.0 * b) }
+    }
+    let disc = b * b - r.a * c
+    if !(disc >= 0.0) { return std.f64.NAN }
+    let sq = std.f64.sqrt(disc)
+    let t1 = (-b - sq) / r.a
+    let t2 = (-b + sq) / r.a
+    let far = if t1 > t2 { t1 } else { t2 }
+    if r.fr + far * r.dr >= 0.0 { return far }
+    let near = if t1 > t2 { t2 } else { t1 }
+    if r.fr + near * r.dr >= 0.0 { near } else { std.f64.NAN }
+}
+
+/// What a pixel of `s` costs.
+priv fn shade_cost(s: Shade) -> u64 {
+    match s.kind { .Solid => 8, .Linear => 16, .Tile => 32, .Radial => 48 }
+}
+
+@inline
+priv fn shade_at(s: Shade, lut: [u32], x: f64, y: f64) -> u32 {
+    match s.kind {
+        .Solid => s.solid
+        .Linear => lut[grad_lut_index(s.spread, s.gx * x + s.gy * y + s.g0)]
+        .Tile => tile_at(s, x, y)
+        .Radial => {
+            let t = radial_t(s.radial, s.inv.a * x + s.inv.c * y + s.inv.e, s.inv.b * x + s.inv.d * y + s.inv.f)
+            if t.is_nan() { 0u32 } else if t.is_infinite() { s.solid } else { lut[grad_lut_index(s.spread, t)] }
+        }
+    }
+}
+
+/// Paints `s` on `canvas` as far as `cover` covers it, in the box given.
+@overflow(wrap)
+priv fn shade_cover(mut canvas: Canvas, cover: Canvas, s: Shade, lut: [u32], crisp: bool, x0: u64, y0: u64, x1: u64, y1: u64) {
+    if ((s.kind is .Linear) || (s.kind is .Radial)) && lut.len < 256 { return }
+    let w = canvas.width
+    let n = std.num.min(canvas.pixels.len(), cover.pixels.len())
+    if x0 >= x1 || x1 > w || y1 * w * 4 > n { return }
+    let dst = canvas.pixels.slice_mut(0, n)
+    let cov = cover.pixels.view_of()[0..n]
+    for y in y0..y1 {
+        let off = (y * w + x0) * 4
+        let py = y.to_i32().to_f64() + 0.5
+        for x in x0..x1 {
+            let c = std.bytes.load_u32_le(cov, off) >> 24u32
+            if crisp { c = if c >= 128u32 { 255u32 } else { 0u32 } }
+            if c != 0u32 {
+                let col = shade_at(s, lut, x.to_i32().to_f64() + 0.5, py)
+                let src = if c == 255u32 { col } else { scale_premul(col, c) }
+                std.bytes.store_u32_le_slice(mut dst, off, blend_over(std.bytes.load_u32_le(dst, off), src))
+            }
+            off += 4
+        }
+    }
+}
+
+/// The pixels a box touches, within `limit`.
+priv fn pixel_range(min: f64, max: f64, limit: u64) -> (u64, u64) {
+    let most = limit.to_f64()
+    let a = clamp_f64(std.f64.floor(min) - 1.0, 0.0, most)
+    let b = clamp_f64(std.f64.ceil(max) + 1.0, 0.0, most)
+    (a.to_u64(), b.to_u64())
+}

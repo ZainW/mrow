@@ -1,0 +1,113 @@
+namespace tree_sitter
+
+// The external scanner tree-sitter-typescript's two grammars share, from its common/scanner.h. The
+// tokens are JavaScript's and in the same order, with one more. It has no state.
+
+/// The semicolon after a function's signature, which isn't there before a `{`.
+priv const TS_SIGNATURE_SEMICOLON: u16 = 8
+
+priv fn ts_scan(valid: u32, mut lex: ExtLexer, src: [u8]) -> bool {
+    if ext_wants(valid, JS_TEMPLATE_CHARS) {
+        if ext_wants(valid, JS_AUTOMATIC_SEMICOLON) { return false }
+        return js_scan_template_chars(mut lex, src)
+    }
+    if ext_wants(valid, JS_JSX_TEXT) && js_scan_jsx_text(mut lex, src) { return true }
+    if ext_wants(valid, JS_AUTOMATIC_SEMICOLON) || ext_wants(valid, TS_SIGNATURE_SEMICOLON) {
+        let scanned_comment = false
+        if ts_scan_semicolon(valid, mut lex, src, mut scanned_comment) { return true }
+        return !scanned_comment && ext_wants(valid, JS_TERNARY_QMARK) && lex.lookahead == '?' && ts_scan_question_mark(mut lex, src)
+    }
+    if ext_wants(valid, JS_TERNARY_QMARK) { return ts_scan_question_mark(mut lex, src) }
+    if ext_wants(valid, JS_HTML_COMMENT) && !ext_wants(valid, JS_LOGICAL_OR) && !ext_wants(valid, JS_ESCAPE_SEQUENCE) && !ext_wants(valid, JS_REGEX_PATTERN) {
+        return js_scan_html_comment(mut lex, src)
+    }
+    false
+}
+
+priv fn ts_skip_space(mut lex: ExtLexer, src: [u8]) {
+    while is_c_wspace(lex.lookahead) { ext_advance(mut lex, src, true) }
+}
+
+/// False at a `/` that starts no comment.
+priv fn ts_skip_space_and_comments(mut lex: ExtLexer, src: [u8], mut scanned_comment: bool) -> bool {
+    loop {
+        ts_skip_space(mut lex, src)
+        if lex.lookahead != '/' { return true }
+        ext_advance(mut lex, src, true)
+        if lex.lookahead == '/' {
+            while lex.lookahead != 0 && lex.lookahead != '\n' { ext_advance(mut lex, src, true) }
+            scanned_comment = true
+        } else if lex.lookahead == '*' {
+            ext_advance(mut lex, src, true)
+            while lex.lookahead != 0 {
+                let star = lex.lookahead == '*'
+                ext_advance(mut lex, src, true)
+                if star && lex.lookahead == '/' {
+                    ext_advance(mut lex, src, true)
+                    break
+                }
+            }
+        } else {
+            return false
+        }
+    }
+}
+
+/// Whether a semicolon that was left out goes here: at the end, before a `}`, or after a line feed
+/// unless what follows carries the statement on.
+priv fn ts_scan_semicolon(valid: u32, mut lex: ExtLexer, src: [u8], mut scanned_comment: bool) -> bool {
+    lex.result_symbol = JS_AUTOMATIC_SEMICOLON
+    ext_mark_end(mut lex)
+    while lex.lookahead != '\n' {
+        if lex.lookahead == 0 { return true }
+        if lex.lookahead == '}' {
+            // In `type F = ({a}: {a: number}) => number` the `}` ends a pattern with a type, not a
+            // statement. In a ternary it's still a statement's.
+            ext_advance(mut lex, src, true)
+            ts_skip_space(mut lex, src)
+            return lex.lookahead != ':' || ext_wants(valid, JS_LOGICAL_OR)
+        }
+        if !is_c_wspace(lex.lookahead) { return false }
+        ext_advance(mut lex, src, true)
+    }
+    ext_advance(mut lex, src, true)
+    if !ts_skip_space_and_comments(mut lex, src, mut scanned_comment) { return false }
+
+    let c = lex.lookahead
+    if c == '`' || c == ',' || c == '.' || c == ';' || c == '*' || c == '%' || c == '>' || c == '<' || c == '=' || c == '?' || c == '^' || c == '|' || c == '&' || c == '/' || c == ':' { return false }
+    if c == '{' { return !ext_wants(valid, TS_SIGNATURE_SEMICOLON) }
+    // Whether `||` may follow tells an expression, which these carry on, from a type.
+    if c == '(' || c == '[' { return !ext_wants(valid, JS_LOGICAL_OR) }
+    // `--` and `++` start a statement, a binary `+` or `-` doesn't.
+    if c == '+' || c == '-' {
+        ext_advance(mut lex, src, true)
+        return lex.lookahead == c
+    }
+    if c == '!' {
+        ext_advance(mut lex, src, true)
+        return lex.lookahead != '='
+    }
+    if c != 'i' { return true }
+    // `in` and `instanceof` carry on, any other name doesn't.
+    ext_advance(mut lex, src, true)
+    if lex.lookahead != 'n' { return true }
+    ext_advance(mut lex, src, true)
+    if !is_c_walpha(lex.lookahead) { return false }
+    if !js_match_keyword_tail(mut lex, src, "stanceof") { return true }
+    is_c_walpha(lex.lookahead)
+}
+
+/// The `?` of `a ? b : c`, told from `?.`, `??` and an optional parameter's.
+priv fn ts_scan_question_mark(mut lex: ExtLexer, src: [u8]) -> bool {
+    ts_skip_space(mut lex, src)
+    if lex.lookahead != '?' { return false }
+    ext_advance(mut lex, src, false)
+    if lex.lookahead == '?' || lex.lookahead == '.' { return false }
+    ext_mark_end(mut lex)
+    lex.result_symbol = JS_TERNARY_QMARK
+    while is_c_wspace(lex.lookahead) { ext_advance(mut lex, src, false) }
+    if lex.lookahead == ':' || lex.lookahead == ')' || lex.lookahead == ',' { return false }
+    if lex.lookahead != '.' { return true }
+    ext_advance(mut lex, src, false)
+    is_c_wdigit(lex.lookahead)
+}

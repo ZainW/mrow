@@ -1,0 +1,137 @@
+namespace ui
+
+/// Scale about a fraction of the group's resting box, after layout.
+@derive(Copy)
+pub struct Transform {
+    scale: f32 = 1.0
+    opacity: f32 = 1.0
+    x: f32 = 0.5
+    y: f32 = 0.5
+}
+
+/// Declare before the group's children, like `paint_rect`.
+pub fn View.transform<Msg>(mut v: View<Msg>, fx: Transform) {
+    let .Some(node) = v.paint_group() else { return }
+    if !(fx.scale > 0.0) || !std.f32.is_finite(fx.scale) { return }
+    v.memo_edit(node.to_u64())
+    v.decl.transforms.push(ui.engine.TransformAt { node: node.to_u64(), fx })
+}
+
+/// Shrinks the control to `to` about its centre while the pointer holds it, as Rune's
+/// `El::press_scale` does. It only paints: nothing is drawn again, layout and the clickable area
+/// stay as they were, and there's none of it without full motion. Declare it like `transform`.
+pub fn View.press_scale<Msg>(mut v: View<Msg>, to: f32) {
+    let .Some(node) = v.paint_group() else { return }
+    if !(to > 0.0) || !std.f32.is_finite(to) || to == 1.0 { return }
+    v.memo_edit(node.to_u64())
+    v.decl.transforms.push(ui.engine.TransformAt { node: node.to_u64(), fx: Transform {}, press: .Some(to) })
+}
+
+namespace ui.engine
+
+@derive(Copy)
+pub struct TransformAt {
+    node: u64
+    end: u64 = 0
+    base: u64 = 0
+    fx: ui.Transform
+    presence: Option<ui.Presence> = .None
+    press: Option<f32> = .None
+    dx: f32 = 0.0
+    dy: f32 = 0.0
+}
+
+@budget(max_heap_allocs: 0)
+fn TransformAt.map(t: TransformAt, r: ui.Rect) -> ui.Rect {
+    let z = t.fx.scale
+    ui.Rect.new(r.x * z + t.dx, r.y * z + t.dy, r.w * z, r.h * z)
+}
+
+@budget(max_heap_allocs: 0)
+fn Shown.zoom(s: Shown, i: u64) -> f32 {
+    let z: f32 = 1.0
+    for t in s.transforms {
+        if t.node > i { break }
+        if i < t.end { z *= t.fx.scale }
+    }
+    z
+}
+
+@budget(max_heap_allocs: 0)
+fn Shown.rest_box(s: Shown, i: u64) -> ui.Rect {
+    for t in s.transforms {
+        if t.node > i { break }
+        if i < t.end { return s.unscaled[t.base + (i - t.node)] }
+    }
+    s.presented[i]
+}
+
+/// Where node `i` takes the pointer: where it's shown, but at full size while it's pressed, so a
+/// press on its very edge is still over it when it's let go.
+@budget(max_heap_allocs: 0)
+fn Shown.touch_box(s: Shown, i: u64) -> ui.Rect {
+    for t in s.transforms {
+        if t.node > i { break }
+        if t.press is .Some(_) && i < t.end { return s.unscaled[t.base + (i - t.node)] }
+    }
+    s.presented[i]
+}
+
+@budget(max_heap_allocs: 0)
+fn Shown.place_text(s: Shown, i: u64, r: ui.Rect) -> ui.Rect {
+    let at = r
+    for t in s.transforms {
+        if t.node > i { break }
+        if i < t.end { at = t.map(at) }
+    }
+    at
+}
+
+@budget(max_heap_allocs: 0)
+priv fn scale_style(mut st: ui.Style, z: f32) {
+    st.radius *= z
+    st.border_w *= z
+    st.shadow_blur *= z
+    st.shadow_dy *= z
+    if st.radii is .Some(r) {
+        st.radii = .Some(ui.CornerRadii.new(r.tl*z, r.tr*z, r.br*z, r.bl*z))
+    }
+}
+
+@budget(max_heap_allocs: 0)
+fn apply_transform(d: Decl, item: TransformAt, mut s: Shown) {
+    let first = item.node
+    let live = first < d.len()
+    let end = if live { d.end[first].to_u64() } else { item.end }
+    let r = s.presented[first]
+    let z = item.fx.scale
+    let alpha = ui.clamp01(item.fx.opacity)
+    let t = TransformAt {
+        end
+        base: s.unscaled.len()
+        dx: (r.x + r.w * item.fx.x) * (1.0 - z)
+        dy: (r.y + r.h * item.fx.y) * (1.0 - z)
+        ..item
+    }
+    if z != 1.0 || alpha != 1.0 { s.transforms.push(t) }
+    for i in first..end {
+        s.alpha[i] *= alpha
+        s.unscaled.push(s.presented[i])
+        s.presented[i] = t.map(s.presented[i])
+        scale_style(mut s.style[i], z)
+        if i == first { continue }
+        let p = if live { d.parent[i] } else { s.kept[item.base + (i-first)].parent }.to_u64()
+        let clip = s.clip[p]
+        let radii = s.clip_radii_at(p)
+        let clips = if live { d.clips_children(p) || d.kind[p] is .Scroll | .List { at: _ } }
+            else { s.kept[item.base + (p-first)].clips }
+        if clips {
+            let (inner, own) = inner_clip_box(s.style[p], s.presented[p])
+            let (c, cr) = clip_rounded_to(clip, radii, inner, own)
+            clip = c
+            radii = cr
+        }
+        s.clip[i] = clip
+        s.clip_radii[i] = radii
+    }
+}

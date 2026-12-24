@@ -1,0 +1,68 @@
+namespace kit
+
+@derive(Copy)
+priv struct Axis {
+    slot: f32
+    pad_before: f32
+    pad_after: f32
+    held: f32
+    outer: u8
+    inner: u8
+}
+
+priv fn axis_of(len: f32, before: f32, after: f32) -> Axis {
+    let over_before = std.num.max<f32>(-before, 0.0)
+    let over_after = std.num.max<f32>(-after, 0.0)
+    let both = over_before > 0.0 && over_after > 0.0
+    Axis {
+        slot: std.num.max<f32>(len + before + after, 0.0)
+        pad_before: std.num.max<f32>(before, 0.0)
+        pad_after: std.num.max<f32>(after, 0.0)
+        held: if both { len + std.f32.abs(over_before - over_after) } else { len }
+        outer: if both { 1u8 } else if over_before > 0.0 { 2u8 } else { 0u8 }
+        inner: if both && over_after > over_before { 2u8 } else { 0u8 }
+    }
+}
+
+priv fn justify_at(at: u8) -> ui.Justify { if at == 1u8 { .Center } else if at == 2u8 { .End } else { .Start } }
+priv fn align_at(at: u8) -> ui.Align { if at == 1u8 { .Center } else if at == 2u8 { .End } else { .Start } }
+
+/// The toolkit lays nothing outside a slot unless it knows how large it is, which is why the
+/// size is asked for: a margin of nought or more on something that hugs is `kit.margin`.
+pub fn overhang<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, m: ui.Insets, body: |mut ui.View<Msg>| -> ()) {
+    let x = axis_of(size.w, m.left, m.right)
+    let y = axis_of(size.h, m.top, m.bottom)
+    let pad = ui.Insets { left: x.pad_before, right: x.pad_after, top: y.pad_before, bottom: y.pad_after }
+    v.row(key, ui.Box { w: .Fixed(x.slot), h: .Fixed(y.slot), pad, justify: justify_at(x.outer), align: align_at(y.outer) }) { mut v =>
+        v.row("held", ui.Box { w: .Fixed(x.held), h: .Fixed(y.held), justify: justify_at(x.inner), align: align_at(y.inner) }) { mut v =>
+            v.row("in", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v => body(mut v) }
+        }
+    }
+}
+
+pub fn margin<Msg>(mut v: ui.View<Msg>, key: str, m: ui.Insets, body: |mut ui.View<Msg>| -> ()) {
+    let pad = ui.Insets {
+        left: std.num.max<f32>(m.left, 0.0), right: std.num.max<f32>(m.right, 0.0)
+        top: std.num.max<f32>(m.top, 0.0), bottom: std.num.max<f32>(m.bottom, 0.0)
+    }
+    v.row(key, ui.Box { w: .Hug, h: .Hug, pad }) { mut v => body(mut v) }
+}
+
+pub fn shares(width: f32, gap: f32, parts: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let n = parts.len()
+    if n == 0 { return out }
+    let room = std.num.max<f32>(width - gap * (n - 1).to_f32(), 0.0)
+    let whole: f32 = 0.0
+    for part in parts { whole += std.num.max<f32>(part, 0.0) }
+    let used: f32 = 0.0
+    let last: u64 = 0
+    for i in 0u64..n { if parts[i] > 0.0 { last = i } }
+    for i in 0u64..n {
+        let part = std.num.max<f32>(parts[i], 0.0)
+        let share = if whole <= 0.0 || part <= 0.0 { 0.0 } else if i == last { std.num.max<f32>(room - used, 0.0) } else { std.f32.floor(room * part / whole * 2.0) / 2.0 }
+        used += share
+        out.push(share)
+    }
+    out
+}

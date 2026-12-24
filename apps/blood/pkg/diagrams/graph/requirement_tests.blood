@@ -1,0 +1,69 @@
+namespace diagrams
+
+priv fn test_requirements(src: str, limit: u64 = MAX_ITEMS) -> Requirements fails { Error } {
+    let d = parse(src, limit)?
+    let .Requirement(r) = d.model else { fail .InternalError }
+    r
+}
+
+test "blocks fields and relationships" {
+    let d = test_requirements("""
+        requirementDiagram
+            direction LR
+            requirement test_req {
+            id: 1
+            text: the test text.
+            risk: high
+            verifymethod: test
+            }
+            functionalRequirement "Fast start":::hot {
+            id: 1.1
+            risk: LOW }
+            element test_entity {
+            type: simulation
+            docref: reqs/test_entity
+            }
+            test_entity - satisfies -> test_req
+            test_req - contains -> "Fast start"
+            test_req <- copies - other
+            a - likes -> b
+            classDef hot fill:#f96
+        """)?
+    assert d.dir == .Right
+    let names = [n.name.clone() for n in d.nodes]
+    assert names == ["test_req", "Fast start", "test_entity", "other"]
+    assert d.nodes[0].fields == ["ID: 1", "Text: the test text.", "Risk: High", "Verification: Test"]
+    assert d.nodes[1].kind == "Functional Requirement"
+    assert d.nodes[1].fields == ["ID: 1.1", "Risk: Low"]
+    assert d.nodes[2].fields == ["Type: simulation", "Doc Ref: reqs/test_entity"]
+    assert d.nodes[3].kind == ""
+    assert d.nodes[1].style.fill.is_some()
+    assert d.edges.len() == 3
+    assert (d.edges[0].from, d.edges[0].to, d.edges[0].label.clone()) == (2, 0, .Some("«satisfies»"))
+    assert (d.edges[1].start, d.edges[1].line) == (.Contains, .Solid)
+    assert (d.edges[2].from, d.edges[2].to, d.edges[2].end) == (3, 0, .Arrow)
+    assert !supported("requirementDiagram\n    direction TB")
+}
+
+test "draws each box with its fields" {
+    let s = diagram("requirementDiagram\nrequirement r {\nid: 7\n}\nelement e {\ntype: code\n}\ne - verifies -> r", Style.light(), fixed)?
+    for t in ["«Requirement»", "r", "ID: 7", "«Element»", "Type: code", "«verifies»"] {
+        assert s.labels.any { l => l.text == t }
+    }
+}
+
+test "requirement fields enforce member budget" {
+    let src = "requirementDiagram\n  requirement r {\n    unknown: ignored\n"
+    for i in 0..8 { src.push("    id: $i\n") }
+    src.push("  }\n")
+    let r = test_requirements(src, 2)?
+    assert r.nodes[0].fields.len() == 8
+
+    let over = src.replace("  }\n", "    text: one too many\n  }\n")
+    assert reason(over, 2) == .ItemLimitExceeded { diagram:"requirementDiagram", limit:8, kind:"members" }
+}
+
+test "requirement field titles preserve multi-scalar case mappings" {
+    let r = test_requirements("requirementDiagram\nrequirement r {\nrisk: ßİ\nverifymethod: \u{1f87}Σ\n}")?
+    assert r.nodes[0].fields == ["Risk: SSi\u{307}", "Verification: \u{1f0f}Ισ"]
+}

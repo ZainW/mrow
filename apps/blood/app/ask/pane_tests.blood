@@ -1,0 +1,843 @@
+namespace mrow.ask
+
+priv fn tool(kind: str, title: str, id: str = "") -> ask.Entry {
+    ask.Entry { id: 1, kind: .Tool { kind: kind.clone(), done: .None }, text: title.clone(),
+        tool_id: if id.is_empty() { .None } else { .Some(id.clone()) }, started: 0.0, finished: 0.0 }
+}
+
+test "a running command is named once" {
+    assert live_label(tool("execute", "Run cargo test")) == "Running cargo test"
+    assert live_label(tool("execute", "cargo test --test hooks")) == "Running cargo test --test hooks"
+    assert live_label(tool("execute", "cd app &&\ncargo build")) == "Running cd app &&"
+    assert summary([tool("execute", "cargo test"), tool("other", "Read a command's output")]) == "Ran 1 command and used 1 tool"
+}
+
+test "declined calls aren't counted as done" {
+    let refused = tool("edit", "Declined a change outside this folder", "t1")
+    refused.kind = .Declined
+    let ran = [tool("edit", "Edit /etc/hosts", "t1"), move refused, tool("edit", "Edit /etc/hosts", "t2"), tool("execute", "Edit /etc/hosts", "t3")]
+    assert summary(ran) == "Made 1 change, ran 1 command, and declined 1 request"
+}
+
+priv fn choices(items: [kit.MenuItem], mut seen: Set<u32>, mut checked: Set<u32>) {
+    for item in items {
+        if !item.sub.is_empty() { choices(item.sub, mut seen, mut checked) }
+        else if !item.rule && item.enabled {
+            assert seen.insert(item.id)
+            if item.ticked { let _ = checked.insert(item.id) }
+        }
+    }
+}
+
+test "a failed refresh explains what happened alongside the cached models and effort" {
+    let r = ask.Roster { model: "a/b", models: [ask.model.AgentModel.new("a/b", "Model B")] }
+    r.efforts.insert("a/b", .{})
+    let menu = model_menu(.Pi, r, ask.Catalog { error: .Some("pi stopped.") })
+    assert menu.items.any({ i => i.checked && i.id == "m:a/b" })
+    assert menu.items.any({ i => i.title == "pi stopped." && !i.enabled })
+    assert menu.items.any({ i => i.id == "refresh" && i.enabled })
+}
+
+test "a long model list makes a menu Rune takes" {
+    let r = ask.Roster { model: "claude-sonnet-3", recent: ["claude-sonnet-7"] }
+    for i in 1..15 { r.models.push(ask.model.AgentModel.new("claude-sonnet-$i", "Sonnet $i")) }
+    let menu = model_menu(.Cursor, r, ask.Catalog {})
+    let s = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    mrow.menus.show(mut s, "test", move menu)
+    let .Some(p) = s.popup else { assert false; return }
+    let seen = Set.new<u32>()
+    let checked = Set.new<u32>()
+    choices(p.rows, mut seen, mut checked)
+    let ids = Set.new<str>()
+    for item in p.menu.items {
+        if item.enabled { assert ids.insert(item.id.clone()) }
+    }
+    assert seen.len() == ids.len()
+    for id in ["m:claude-sonnet-3", "all:claude-sonnet-3"] {
+        let n = p.menu.items.find_index({ k => k.id == id }).get()?
+        assert checked.contains(n.to_u32())
+        assert picked_model(p.menu.items[n].id) == .Some("claude-sonnet-3")
+    }
+}
+
+priv struct Pane {
+    app: mrow.App
+    w: ui.Scene<mrow.Msg>
+    id: str
+}
+
+priv fn dispatch(mut app: mrow.App, move msg: mrow.Msg, move cmds: ui.Cmds<mrow.Msg>) -> ui.Cmds<mrow.Msg> {
+    let fx = mrow.Fx {}
+    mrow.on(mut app, move msg, mut fx)
+    for effect in move fx.effects {
+        if effect is .Focus(key) { cmds.focus(key) } else { app.pending.push(move effect) }
+    }
+    move cmds
+}
+
+priv fn frame(mut d: Pane, count: u64 = 6) {
+    provide { std.sys.MemFs } {
+        for _ in 0..count {
+            d.w.input_with(mut d.app, .Tick(d.w.now_ns + 16_666_667), display, dispatch)
+            let _ = settle(mut d.app)
+            d.w.invalidate()
+            let _ = d.w.step_with(d.app, mut ui.FakeShell {}, ui.OutlineText { advance: 7.0 }, display)
+            d.app.focused = d.w.focused()
+            let _ = laid(mut d.app, d.w)
+            if mrow.detail.walk.laid(mut d.app, mrow.MAIN, d.w) is .Some(to) { d.w.input_with(mut d.app, .Focus { id: to }, display, dispatch) }
+            if mrow.landing.step(mut d.app, mrow.MAIN, mut d.w) is .Land { to: id, .. } {
+                d.w.input_with(mut d.app, .Focus { id }, display, dispatch)
+            }
+        }
+    }
+}
+
+priv fn pane(name: str) -> Pane {
+    let app = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    assert (try mrow.scenes.prepare(mut app, name)) is .Ok(.Ready)
+    let _ = mrow.detail.settle(mut app)
+    let id = app.store.selected_id.clone() ?? ""
+    let w = ui.Scene.open<mrow.Msg>(512, 1240.0, 820.0)
+    w.prefer(.Instant)
+    let d = Pane { app: move app, w: move w, id: move id }
+    frame(mut d)
+    d
+}
+
+priv fn viewport(d: Pane) -> ui.Id { panel_id().child("ask-transcript-${d.id}") }
+priv fn row_at(d: Pane, i: u64) -> ui.Id { viewport(d).child("col").child("rows").index(i).child("space") }
+priv fn row_id(d: Pane, i: u64) -> ui.Id { row_at(d, i).child(key(d.app.chat_view.page.rows[i])) }
+priv fn head_id(d: Pane, i: u64) -> ui.Id {
+    let .Activity(a, _) = d.app.chat_view.page.rows[i] else { assert false; return ui.NO_KEY }
+    row_at(d, i).child("act-${a.id}-trigger")
+}
+priv fn input_id() -> ui.Id { panel_id().child("dock").child("ask-composer").child("ask-field").child("ask-composer-input") }
+priv fn controls() -> ui.Id { panel_id().child("dock").child("ask-composer").child("controls") }
+priv fn header_id() -> ui.Id { panel_id().child("ask-header") }
+priv fn rect(d: Pane, id: ui.Id) -> ui.Rect {
+    let .Some(r) = d.w.rect_of(id) else { assert false; return ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+    r
+}
+priv fn press(mut d: Pane, key: ui.KeyIn, back: bool = false) {
+    d.w.input_with(mut d.app, .Key { key, mods: ui.Mods { shift: back } }, display, dispatch)
+    frame(mut d, 3)
+}
+
+priv fn type_keys(mut d: Pane, text: str) needs { ui.WindowHost } {
+    let sh = ui.Window.headless(.Dark)
+    defer sh.close()
+    for b in std.bytes.of_str(text) {
+        let space = b == ' '
+        let ev = ui.engine.HostEvent { kind: if space { ui.engine.EV_KEY } else { ui.engine.EV_TEXT },
+            a: if space { ui.engine.HOST_KEY_SPACE } else { 0 }, b: if space { 0 } else { b.to_i32() },
+            mods: 0u32, t_ns: d.w.now_ns + 1 }
+        assert sh.route_event_with(ev, mut d.w, mut d.app, display, dispatch)
+        frame(mut d, 1)
+    }
+}
+priv fn focus(mut d: Pane, id: ui.Id) {
+    d.w.input_with(mut d.app, .Focus { id }, display, dispatch)
+    frame(mut d, 2)
+    assert d.w.focused() == id
+}
+priv fn key_on(mut d: Pane, id: ui.Id, key: ui.KeyIn) {
+    focus(mut d, id)
+    press(mut d, key)
+}
+priv fn wheel(mut d: Pane, dy: f32) {
+    let r = rect(d, viewport(d))
+    assert r.x == 832.0
+    assert r.y == 81.0
+    d.w.input_with(mut d.app, .Wheel { x: 1030.0, y: 400.0, dy }, display, dispatch)
+    frame(mut d)
+}
+priv fn scrolled(d: Pane) -> f32 { d.app.chat_view.page.list.offset() }
+priv fn most(d: Pane) -> f32 { d.app.chat_view.page.list.total() - d.app.chat_view.page.list.view }
+priv fn at_end(d: Pane) -> bool { std.f32.abs(scrolled(d) - most(d)) < 0.01 }
+priv fn new_turn(mut d: Pane) {
+    d.app.ask.insert_fixture(d.id, .Some("/Users/robin/code/ledger"), [
+        (.Question, "Is the cursor safe if the job restarts?", 2.0), (.Answer, "", 0.0)
+    ], .Working, ask.unix_seconds(d.app.wall))
+    frame(mut d)
+}
+priv fn say(mut d: Pane, text: str = "The job writes its cursor after each batch, so a restart reads the batch again. ") {
+    let _ = change(mut d.app, d.id, .Stream(text.clone()), 0.0)
+    frame(mut d, 2)
+}
+
+test "only the rows near the view are built" {
+    let d = pane("ask-long")
+    defer d.w.close()
+    let .Some(chat) = d.app.ask.chat(d.id) else { assert false; return }
+    let rows = rows_of(chat.entries)
+    assert rows.len() >= 180
+    let made: u64 = 0
+    let questions: u64 = 0
+    for i in 0..rows.len() {
+        if d.w.rect_of(row_at(d, i)).is_some() {
+            made += 1
+            if rows[i] is .Question(_, _) { questions += 1 }
+        }
+    }
+    assert made > 0 && made <= 40 && questions > 0 && questions <= 15
+    assert d.w.rect_of(row_id(d, rows.len() - 1)).is_some() && d.w.rect_of(row_id(d, 0)).is_none()
+}
+
+test "a long chat opens at its end and follows an answer as it arrives" {
+    let d = pane("ask-long")
+    defer d.w.close()
+    assert at_end(d) && most(d) > 1000.0
+    new_turn(mut d)
+    assert at_end(d)
+    let before = most(d)
+    for _ in 0..40 { say(mut d); assert at_end(d) }
+    assert most(d) > before + 300.0
+    let view = rect(d, viewport(d))
+    let answer = rect(d, row_id(d, d.app.chat_view.page.entries - 1))
+    assert std.f32.abs(answer.y + answer.h - view.y - view.h) <= 12.0
+}
+
+test "a reader who scrolled up stays there while the answer arrives" {
+    let d = pane("ask-long")
+    defer d.w.close()
+    wheel(mut d, -900.0)
+    assert !at_end(d)
+    let was = scrolled(d)
+    let reading: Option<(ui.Id, f32)> = .None
+    for i in 0..d.app.chat_view.page.entries {
+        if d.app.chat_view.page.rows[i] is .Question(_, _) && d.w.rect_of(row_id(d, i)) is .Some(r) && r.y > 140.0 {
+            reading = .Some((row_id(d, i), r.y))
+            break
+        }
+    }
+    let (key, y) = reading.get()?
+    new_turn(mut d)
+    for _ in 0..40 { say(mut d) }
+    frame(mut d)
+    assert !at_end(d) && std.f32.abs(scrolled(d) - was) < 0.01 && rect(d, key).y == y
+    wheel(mut d, 100_000.0)
+    assert at_end(d)
+    say(mut d, "Nothing is skipped. ")
+    assert at_end(d)
+}
+
+priv fn drawn(d: Pane) -> Vec<(str, f32, f32)> {
+    let view = rect(d, viewport(d))
+    let out: Vec<(str, f32, f32)> = []
+    let page = d.app.chat_view.page
+    for i in 0..page.entries {
+        if !(page.rows[i] is .Question(_, _) | .Answer(_)) { continue }
+        if d.w.rect_of(row_id(d, i)) is .Some(r) && r.y + r.h > view.y && r.y < view.y + view.h {
+            out.push((key(page.rows[i]), r.y, r.h))
+        }
+    }
+    out
+}
+
+test "a long chat has the same height however it is read" {
+    let d = pane("ask-long")
+    defer d.w.close()
+    let before = drawn(d)
+    assert !before.is_empty()
+    for _ in 0..80 { wheel(mut d, -600.0) }
+    assert scrolled(d) == 0.0
+    assert rect(d, row_id(d, 0)).y == rect(d, viewport(d)).y + 16.0
+    let whole = most(d)
+    for _ in 0..80 { wheel(mut d, 600.0) }
+    assert at_end(d) && most(d) == whole
+    let after = drawn(d)
+    assert after.len() == before.len()
+    for i in 0..after.len() {
+        assert after[i].0 == before[i].0 && after[i].2 == before[i].2 && std.f32.abs(after[i].1 - before[i].1) < 0.05
+    }
+}
+
+test "a turn's steps open and close from the keyboard and say which" {
+    let d = pane("ask-chat")
+    defer d.w.close()
+    let head = head_id(d, 1)
+    let label = "Thought for 52s, read job.rs, and searched the code"
+    button(d, head, label)
+    assert !d.w.a11y.speak(head).contains("expanded")
+    key_on(mut d, head, .Enter)
+    assert d.w.a11y.speak(head).contains("expanded") && d.app.ask_open.len() == 1
+    let named = d.w.a11y.speak(row_id(d, 1))
+    assert named.contains("region") && named.contains(label)
+    key_on(mut d, head, .Space)
+    assert d.app.ask_open.len() == 0
+    assert !d.w.a11y.speak(head).contains("expanded") && d.app.ask_open.is_empty()
+}
+
+test "opening a turn's steps keeps the chat where it is" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = mrow.stage("ask-long")?
+        defer d.close()
+        d.send(.Wheel { x: 1030.0, y: 400.0, dy: -900.0 })
+        let was = d.app.chat_view.page.list.offset()
+        let list = list_id(d.selected())
+        let v = d.w.rect_of(list).get()?
+        let pair: Option<(ui.Id, ui.Id)> = .None
+        let last = ui.NO_KEY
+        let rows = d.app.chat_view.page.rows
+        for i in 1..rows.len() {
+            let .Activity(a, _) = rows[i] else { continue }
+            last = list.index(i).child("space").child("act-${a.id}-trigger")
+            let .Some(r) = d.w.rect_of(last) else { continue }
+            if pair.is_none() && r.y > v.y + 40.0 && r.y < v.y + v.h - 40.0 {
+                assert rows[i-1] is .Question(_, _)
+                pair = .Some((last, list.index(i-1).child("space").child(key(rows[i-1]))))
+            }
+        }
+        let (head, question) = pair.get()?
+        assert was > 0.0 && !d.app.chat_view.page.follow
+        let top = d.w.rect_of(head).get()?.y
+        let above = d.w.rect_of(question).get()?.y
+        d.focus(head)
+        for expanded in [true, false] {
+            d.hit(.Enter)
+            assert d.w.a11y.speak(head).contains("expanded") == expanded
+            assert std.f32.abs(d.app.chat_view.page.list.offset() - was) < 0.01
+            assert d.w.rect_of(head).get()?.y == top && d.w.rect_of(question).get()?.y == above
+        }
+        d.send(.Wheel { x: 1030.0, y: 400.0, dy: 100_000.0 })
+        assert d.app.chat_view.page.follow
+        d.focus(last)
+        d.hit(.Enter)
+        assert d.w.a11y.speak(last).contains("expanded")
+        let page = d.app.chat_view.page
+        assert page.follow && std.f32.abs(page.list.offset() + page.list.view - page.list.total()) < 0.01
+    }
+}
+
+test "the Ask benchmark replays every chunk and keystroke" {
+    let text = streamed_answer()
+    let streamed = chunks(text)
+    assert streamed.len() == 333 && std.text.join(streamed, "") == text
+    let counts: [u64; 7] = [0; 7]
+    for (lane, _) in plan() { counts[lane] += 1 }
+    assert counts[1] == 60 && counts[2] == 333 && counts[3] == 78 && counts[4] == 600 && counts[5] == 600 && counts[6] == 120
+}
+
+priv fn heard(d: Pane) -> Vec<str> { [d.w.a11y.speak(n.id) for n in d.w.a11y.curr.nodes] }
+
+priv fn button(d: Pane, id: ui.Id, name: str) {
+    assert d.w.a11y.speak(id).starts_with("$name, button")
+    assert d.w.routing.displayed.tabs.any({ t => t.owner.key == id.bits })
+}
+
+priv fn click(mut d: Pane, x: f32, y: f32) {
+    d.w.input_with(mut d.app, .Move { x, y }, display, dispatch)
+    d.w.input_with(mut d.app, .Down { x, y }, display, dispatch)
+    d.w.input_with(mut d.app, .Up { x, y }, display, dispatch)
+    frame(mut d)
+}
+
+priv fn copied(mut d: Pane) -> str {
+    for e in move std.mem.take(mut d.app.pending) {
+        if e is .Copy(mrow.MAIN, text) { return text.clone() }
+    }
+    assert false
+    ""
+}
+
+priv fn command_key(mut d: Pane, key: ui.KeyIn) {
+    d.w.input_with(mut d.app, .Key { key, mods: ui.Mods { cmd: true } }, display, dispatch)
+    frame(mut d)
+}
+
+test "the word Copy copies as its icon does" {
+    let d = pane("ask-comment")
+    defer d.w.close()
+    let buttons = row_id(d, 2).child("buttons")
+    let icon = buttons.child("copy-answer-4")
+    let word = rect(d, buttons.child("copy-word-4"))
+    let r = rect(d, icon)
+    assert word.x >= r.x + r.w && word.h == r.h
+    click(mut d, word.x + word.w / 2.0, word.y + word.h / 2.0)
+    assert copied(mut d).starts_with("One on the cursor")
+    button(d, icon, "Copied")
+}
+
+test "a question can be selected and copied without its context" {
+    let d = pane("ask-chat")
+    defer d.w.close()
+    wheel(mut d, -10000.0)
+    let r = rect(d, row_id(d, 0).child("body").child("text"))
+    click(mut d, r.x + 8.0, r.y + 6.0)
+    command_key(mut d, .Char('a'))
+    command_key(mut d, .Char('c'))
+    let body = copied(mut d)
+    assert d.app.ask.chat(d.id) is .Some(c) && body == c.entries[0].text
+}
+
+test "Return opens the agent and model menus and Escape dismisses them" {
+    let d = pane("ask")
+    defer d.w.close()
+    for id in [header_id().child("ask-agent"), controls().child("ask-model")] {
+        let before = rect(d, id)
+        key_on(mut d, id, .Enter)
+        assert d.app.popup is .Some(p) && p.state.open && !p.rows.is_empty() && p.state.anchor == before
+        assert rect(d, id) == before
+        press(mut d, .Escape)
+        assert d.app.popup.is_none() && d.app.ask_visible
+    }
+    key_on(mut d, controls().child("ask-clone"), .Enter)
+    assert d.app.picks.any({ p => p.request == d.id && p.title.starts_with("Choose your local clone of ") })
+}
+
+test "the model command opens Ask for a request without a previous chat" {
+    let d = pane("ask")
+    defer d.w.close()
+    d.app.chat_view = State {}
+    d.app.set_ask_visible(false)
+    command(mut d.app, d.id, .ChooseModel, mut mrow.Fx {})
+    frame(mut d)
+    assert d.app.ask_visible && d.app.popup is .Some(p) && p.state.open && p.state.anchor == rect(d, controls().child("ask-model"))
+}
+
+test "picking another agent starts a new chat and puts the caret in the composer" {
+    let d = pane("ask-chat")
+    defer d.w.close()
+    key_on(mut d, header_id().child("ask-agent"), .Enter)
+    press(mut d, .Home)
+    press(mut d, .Down)
+    press(mut d, .Enter)
+    assert d.app.popup.is_none() && d.app.ask.agent_for(d.id) == ask.ALL[1]
+    assert d.app.ask.chat(d.id) is .Some(c) && c.entries.is_empty()
+    assert d.w.focused() == input_id()
+    assert d.app.images.controls.copies.get_view(copy_id(d.id, 6)).is_none()
+    assert d.app.images.documents.docs.get_view(doc_id("ask-${d.id}-6-0")).is_none()
+}
+
+test "read-only Ask offers Claude and pi and keeps the draft until a supported agent is picked" {
+    let d = pane("ask")
+    defer d.w.close()
+    d.app.only_read()
+    frame(mut d)
+    focus(mut d, input_id())
+    provide { ui.WindowHost } { type_keys(mut d, "What changed?") }
+    press(mut d, .Enter)
+    assert d.app.ask.chat(d.id) is .Some(c) && c.draft == "What changed?" && c.pending.is_none()
+    key_on(mut d, header_id().child("ask-agent"), .Enter)
+    let .Some(menu) = d.app.popup else { assert false; return }
+    assert menu.menu.items.len() == 2 && menu.menu.items[0].id == "claude" && menu.menu.items[1].id == "pi"
+    press(mut d, .Home)
+    press(mut d, .Enter)
+    press(mut d, .Enter)
+    assert d.app.ask.chat(d.id) is .Some(c) && c.agent == .Claude && c.reach == .Read && c.pending is .Some(q) && q.question == "What changed?"
+}
+
+test "Return on a suggestion and a steer send their words to the offline chat" {
+    let d = pane("ask")
+    defer d.w.close()
+    let stops = walk(mut d, false)
+    key_on(mut d, stops[2], .Enter)
+    assert d.app.ask.chat(d.id) is .Some(c) && !c.entries.is_empty() && c.entries[0].text == suggestions(false)[0].2
+    let live = pane("ask-chat")
+    defer live.w.close()
+    focus(mut live, input_id())
+    provide { ui.WindowHost } { type_keys(mut live, "Just the cursor.") }
+    frame(mut live)
+    button(live, controls().child("ask-send"), "Steer")
+    key_on(mut live, controls().child("ask-send"), .Enter)
+    assert live.app.ask.chat(live.id) is .Some(c) && c.draft.is_empty() && c.steer == .Some("Just the cursor.")
+}
+
+test "the Ask box takes every Linux key including Space and review shortcuts" {
+    let d = pane("ask")
+    defer d.w.close()
+    let field = rect(d, panel_id().child("dock").child("ask-composer").child("ask-field"))
+    click(mut d, field.x + 4.0, field.y + 3.0)
+    assert d.w.focused() == input_id()
+    let words = "the quick brown fox jumps over a lazy dog 0123456789 /?[]"
+    provide { ui.WindowHost } { type_keys(mut d, words) }
+    assert d.app.store.is_selected(d.id) && d.w.focused() == input_id()
+    assert d.app.chat_view.editor.text == words
+    assert d.app.ask.chat(d.id) is .Some(c) && c.draft == words && c.entries.is_empty()
+}
+
+test "Shift Return inserts a line and Return submits the question in the offline chat" {
+    let d = pane("ask")
+    defer d.w.close()
+    assert d.w.a11y.node(input_id()) is .Some(field) && field.role is .TextField && field.value_len == 0u32
+    focus(mut d, input_id())
+    provide { ui.WindowHost } { type_keys(mut d, "First") }
+    press(mut d, .Enter, true)
+    provide { ui.WindowHost } { type_keys(mut d, "Second") }
+    frame(mut d)
+    assert d.app.ask.chat(d.id) is .Some(c) && c.draft == "First\nSecond" && c.entries.is_empty()
+    assert d.w.a11y.node(input_id()) is .Some(typed) && typed.aria.multiline && typed.selection.caret == 12 && typed.value_len == 12u32
+    assert d.w.a11y.speak(input_id()).ends_with("First\nSecond")
+    press(mut d, .Enter)
+    assert d.app.ask.chat(d.id) is .Some(c) && c.draft.is_empty() && c.entries[0].text == "First\nSecond"
+    key_on(mut d, header_id().child("ask-new"), .Enter)
+    assert d.app.ask.chat(d.id) is .Some(c) && c.entries.is_empty()
+    assert d.w.focused() == input_id()
+}
+
+test "Alt Return inserts a line and Escape stops a pending question without closing Ask" {
+    let d = pane("ask")
+    defer d.w.close()
+    focus(mut d, input_id())
+    provide { ui.WindowHost } { type_keys(mut d, "First") }
+    d.w.input_with(mut d.app, .Key { key: .Enter, mods: ui.Mods { opt: true } }, display, dispatch)
+    provide { ui.WindowHost } { type_keys(mut d, "Second") }
+    frame(mut d)
+    assert d.app.ask.chat(d.id) is .Some(c) && c.draft == "First\nSecond" && c.entries.is_empty()
+    press(mut d, .Enter)
+    assert d.app.ask.chat(d.id) is .Some(c) && c.pending.is_some()
+    press(mut d, .Escape)
+    assert d.app.ask_visible && d.w.focused() == input_id()
+    assert d.app.ask.chat(d.id) is .Some(c) && c.phase == .Idle && c.pending.is_none() && c.entries[1].text == "Stopped"
+}
+
+test "a queued steer stays above the composer as the earlier answer grows" {
+    let d = pane("ask-steer")
+    defer d.w.close()
+    let steer = row_id(d, d.app.chat_view.page.rows.len() - 1)
+    let view = rect(d, viewport(d))
+    let queued = rect(d, steer)
+    assert std.f32.abs(queued.y + queued.h + 12.0 - view.y - view.h) < 0.5
+    d.app.ask.insert_fixture(d.id, .None, [(.Answer, "Still working", 0.0)], .Working, ask.unix_seconds(d.app.wall))
+    frame(mut d)
+    say(mut d)
+    let moved = rect(d, row_id(d, d.app.chat_view.page.rows.len() - 1))
+    assert at_end(d) && std.f32.abs(moved.y + moved.h + 12.0 - view.y - view.h) < 0.5
+}
+
+test "an answer's selection is still copied after reading elsewhere" {
+    let d = pane("ask-long")
+    defer d.w.close()
+    let last = row_id(d, d.app.chat_view.page.entries - 1)
+    let .Answer(a) = d.app.chat_view.page.rows[d.app.chat_view.page.entries - 1] else { assert false; return }
+    let line = rect(d, last.child("content").child("ask-${d.id}-${a.id}-0"))
+    click(mut d, line.x + 4.0, line.y + 8.0)
+    command_key(mut d, .Char('a'))
+    command_key(mut d, .Char('c'))
+    let whole = copied(mut d)
+    assert whole.starts_with("In round 60 the place") && whole.contains("fail the job when they differ") && !whole.contains("round 59")
+    for _ in 0..12 { wheel(mut d, -600.0) }
+    assert d.w.rect_of(last).is_none()
+    command_key(mut d, .Char('c'))
+    assert copied(mut d) == whole
+    wheel(mut d, 100_000.0)
+    command_key(mut d, .Char('c'))
+    assert copied(mut d) == whole
+}
+
+test "a long thought shows whole and folds again with the keyboard kept in place" {
+    let d = pane("ask-chat")
+    defer d.w.close()
+    let long = ""
+    for _ in 0..12 { long.push("The job now holds a cursor across batches. ") }
+    d.app.ask.insert_fixture(d.id, .None, [(.Thought, long, 3.0)], .Working, ask.unix_seconds(d.app.wall))
+    let _ = d.app.ask_open.insert("${d.id}|8")
+    frame(mut d)
+    let more = row_id(d, 4).child("step-9").child("thought").child("show-9")
+    button(d, more, "Show all")
+    assert !d.w.a11y.speak(more).contains("expanded")
+    key_on(mut d, more, .Enter)
+    assert d.w.focused() == more && d.w.a11y.speak(more).starts_with("Show less, button, expanded")
+    key_on(mut d, more, .Enter)
+    assert !d.w.a11y.speak(more).contains("expanded")
+}
+
+test "a failure is said aloud and offers another try" {
+    let d = pane("load-failed")
+    defer d.w.close()
+    let failure = row_id(d, 1)
+    assert d.w.a11y.speak(failure).contains("alert")
+    assert d.app.chat_view.announcement is .Some(text) && !text.is_empty()
+    d.app.chat_view.announcement = .None
+    frame(mut d)
+    assert d.app.chat_view.announcement.is_none()
+    button(d, failure.child("body").child("ask-retry"), "Try Again")
+    assert d.app.store.discussions.get_view(d.id) is .Some(.Failed(_))
+    let said = heard(d)
+    assert said.any({ w => w.contains("Couldn") && w.contains("t load the conversation: ") })
+    assert said.count({ w => w.contains("alert") }) == 2
+    key_on(mut d, failure.child("body").child("ask-retry"), .Enter)
+    assert d.app.ask.chat(d.id) is .Some(c) && c.pending is .Some(p) && p.question == c.entries[0].text
+}
+
+priv fn nothing_pending(mut d: Pane) {
+    let .Some(.Loaded(threads)) = d.app.store.discussions.remove(d.id) else { assert false; return }
+    let list = threads.clone()
+    for i in 0..list.len() {
+        for j in 0..list[i].notes.len() { list[i].notes[j].pending = false }
+    }
+    d.app.store.discussions.insert(d.id.clone(), .Loaded(move list))
+    frame(mut d)
+}
+
+priv fn cards(d: Pane) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(chat) = d.app.ask.chat(d.id) else { assert false; return [] }
+    for part in segments(chat.entries[3].text) {
+        if part is .Comment(c) { out.push(c.key(d.id)) }
+    }
+    assert out.len() == 2
+    out
+}
+
+priv fn action(d: Pane, key: str, which: str) -> ui.Id {
+    row_id(d, 2).child("content").child("proposal-$key").child("actions").child("$which-$key")
+}
+
+priv fn check_action(d: Pane, item: data.MergeRequest, expected: mrow.detail.ReviewAction) {
+    assert card_action(d.app, item, .Whole(.None)) == expected
+    assert card_action(d.app, item, .Waiting) == expected
+}
+
+test "a drafted comment can join the review and leads when one is under way" {
+    let d = pane("ask-comment")
+    defer d.w.close()
+    let .Some(item) = d.app.store.selected() else { assert false; return }
+    let request = item.to_owned()
+    check_action(d, request, .AddToReview)
+    for k in cards(d) {
+        button(d, action(d, k, "hold"), "Add to Review")
+        button(d, action(d, k, "post"), "Post Now")
+    }
+    nothing_pending(mut d)
+    check_action(d, request, .StartReview)
+    for k in cards(d) {
+        button(d, action(d, k, "hold"), "Start a Review")
+        button(d, action(d, k, "post"), "Post")
+    }
+    request.state = "merged"
+    check_action(d, request, .PostOnly(.None))
+}
+
+test "a drafted comment offers what a comment box does on my own request too" {
+    let d = pane("ask-comment")
+    defer d.w.close()
+    nothing_pending(mut d)
+    let .Some(theirs) = d.app.store.selected() else { assert false; return }
+    let mine = d.app.store.at(d.app.store.mine()[0])
+    assert mine.is_open() && d.app.store.is_mine(mine) && !d.app.store.is_mine(theirs)
+    assert !mrow.detail.offers_review(d.app, mine)
+    for item in [mine.to_owned(), theirs.to_owned()] {
+        assert card_action(d.app, item, .Waiting) == .StartReview
+        assert mrow.detail.review_action(d.app, .Line(item.id.clone(), "src/export/job.rs", 3)) == .StartReview
+        assert item.is_open() && !d.app.store.has_pending_review(item)
+    }
+}
+
+priv fn fill(d: Pane, id: ui.Id) -> Option<ui.Color> {
+    let .Some(i) = d.w.slab.shown.find(id) else { assert false; return .None }
+    d.w.slab.shown.style[i].bg
+}
+
+test "the chat is read once for an answer however many comments it drafts" {
+    let app = mrow.stage_app("ask")?
+    let .Some(item) = app.store.selected() else { assert false; return }
+    let text = ""
+    for line in 1..=40 { text.push("```comment src/a.rs:$line\nUse the cursor.\n```\n") }
+    for (body, expected) in [("Plain answer.", 0u64), (text, 1)] {
+        let e = ask.Entry { id: 1, kind: .Answer, text: body.clone(), started: 0.0, finished: 1.0 }
+        let chat = ask.Chat { id: item.id.clone(), entries: [e.clone()] }
+        let rows: u64 = 0
+        let reads: u64 = 0
+        let w = ui.Scene.open<mrow.Msg>(512, 420.0, 820.0)
+        defer w.close()
+        let shell = ui.FakeShell {}
+        let _ = w.step_with(app, mut shell, ui.OutlineText {}) { s, mut v =>
+            rows += 1
+            answer(s, item, false, kit.Pal.new(false), e, 0, 420.0, mut v) { =>
+                reads += 1
+                first_unposted(s, chat)
+            }
+        }
+        assert rows > 0 && reads == rows * expected
+    }
+}
+
+test "only the first card still to post leads and Start a Review says what it starts" {
+    let d = pane("ask-comment")
+    defer d.w.close()
+    let keys = cards(d)
+    let .Some(chat) = d.app.ask.chat(d.id) else { assert false; return }
+    assert first_unposted(d.app, chat) == .Some(keys[0].clone())
+    let next = action(d, keys[1], "hold")
+    let neutral = fill(d, next)
+    assert keys.len() == 2 && fill(d, action(d, keys[0], "hold")) != neutral
+    for k in keys { assert fill(d, action(d, k, "post")) == neutral }
+    d.app.proposal_states.insert(keys[0].clone(), .Held)
+    frame(mut d)
+    let .Some(held) = d.app.ask.chat(d.id) else { assert false; return }
+    assert first_unposted(d.app, held) == .Some(keys[1].clone())
+    assert d.w.rect_of(action(d, keys[0], "hold")).is_none()
+    focus(mut d, next)
+    assert d.app.tips.text == "Add this comment to your pending review on GitLab. It posts when you finish the review."
+    nothing_pending(mut d)
+    button(d, next, "Start a Review")
+    let said = heard(d)
+    assert said.count({ w => w.starts_with("Start a Review, button") }) == 1
+    assert !said.any({ w => w.starts_with("Add to Review, button") })
+    focus(mut d, input_id())
+    focus(mut d, next)
+    assert d.app.tips.text == "Start a review on GitLab with this comment. It posts when you finish the review."
+}
+
+test "correcting a drafted comment changes its editor and leaves it unsent" {
+    let d = pane("ask-comment")
+    defer d.w.close()
+    let key = cards(d)[0].clone()
+    d.app.store.prefs.experimental_spellcheck = true
+    mrow.spelling.land(mut d.app, 0, mrow.spelling.dictionary()?)
+    key_on(mut d, action(d, key, "edit"), .Enter)
+    let fx = mrow.Fx {}
+    let n = d.app.proposal_edits.lookup(key).get()?.len()
+    on(mut d.app, .Card(key.clone(), .Type(kit.EditAct { kind: .Put { from: 0, to: n, text: "helo world", typed: false } })), mut fx)
+    frame(mut d)
+    let field = d.w.focused()
+    let r = rect(d, field)
+    d.w.input_button_with(mut d.app, .Down { x: r.x + 18.0, y: r.y + 17.0 }, .Right, display, dispatch)
+    assert d.app.spelling.target is .Some(t) && t.key is .Proposal(k) && k == key
+    let ix = d.app.spelling.items.find_index({ i => i.title == "hello" }).get()?
+    mrow.spelling.on(mut d.app, .Menu(.Press { level: 0, ix }), mut fx)
+    frame(mut d)
+    assert d.w.focused() == field && d.app.landing.is_none()
+    assert d.app.proposal_edits.lookup(key) == .Some("hello world")
+    assert d.app.chat_view.edits.get_view(key) is .Some(e) && e.text == "hello world" && e.caret == 5
+    assert d.app.proposal_editing.contains(key) && d.app.store.jobs.is_empty()
+}
+
+test "a drafted comment's field takes the caret and Escape keeps what was typed" {
+    let d = pane("ask-comment")
+    defer d.w.close()
+    let key = cards(d)[0].clone()
+    let edit = action(d, key, "edit")
+    key_on(mut d, edit, .Enter)
+    assert d.app.proposal_editing.contains(key)
+    let group = row_id(d, 2).child("content").child("proposal-$key").child("editing")
+    assert d.w.focused() == group.child("proposal-edit-$key")
+    assert d.w.a11y.node(d.w.focused()) is .Some(field) && field.role is .TextField
+    let ix = d.w.slab.shown.find(group.child("hint")).get()?
+    let decl = d.w.slab.v.decl
+    let from = decl.text_at[ix].to_u64()
+    let hint = std.text.from_utf8_lossy(decl.bytes[from..from + decl.text_len[ix].to_u64()])
+    assert hint.ends_with("to add to your review · esc to finish")
+    provide { ui.WindowHost } { type_keys(mut d, " More detail!") }
+    frame(mut d)
+    let typed = d.app.proposal_edits.lookup(key) ?? ""
+    assert typed.contains(" More detail!")
+    press(mut d, .Escape)
+    assert !d.app.proposal_editing.contains(key) && d.app.proposal_edits.lookup(key) == .Some(typed.clone())
+    assert d.w.focused() == edit && d.app.ask_visible
+    key_on(mut d, edit, .Enter)
+    command_key(mut d, .Enter)
+    assert d.app.proposal_states.lookup(key) is .Some(.Holding) | .Some(.Failed)
+    assert !d.app.proposal_editing.contains(key)
+}
+
+priv fn walk(mut d: Pane, back: bool) -> Vec<ui.Id> {
+    focus(mut d, input_id())
+    let stops: Vec<ui.Id> = []
+    for _ in 0..600 {
+        press(mut d, .Tab, back)
+        let next = d.w.focused()
+        assert !next.is_none()
+        assert !stops.contains(next)
+        if next == input_id() { break }
+        let panel = d.w.slab.shown.find(panel_id()) ?? 0
+        let node = d.w.slab.shown.find(next) ?? 0
+        assert panel != 0 && node != 0
+        if node <= panel || node >= d.w.slab.v.decl.end[panel].to_u64() { break }
+        stops.push(next)
+    }
+    stops
+}
+
+test "every control in the panel is a Tab stop that Return presses" {
+    let d = pane("ask-comment")
+    defer d.w.close()
+    let clone = controls().child("ask-clone")
+    let model = controls().child("ask-model")
+    let send = controls().child("ask-send")
+    let idle: Vec<ui.Id> = [clone, model]
+    let active: Vec<ui.Id> = [clone, model, send]
+    assert walk(mut d, false) == idle
+    d.app.ask.chat_mut(d.id) { mut c => c.draft = "And if the job restarts?" }
+    frame(mut d)
+    assert walk(mut d, false) == active
+    let live = pane("ask-chat")
+    defer live.w.close()
+    assert walk(mut live, false) == active
+    let up = walk(mut live, true)
+    let buttons = row_id(live, 2).child("buttons")
+    let comment = buttons.child("comment-6")
+    assert up.contains(comment) && up.contains(buttons.child("copy-answer-6"))
+    assert up[up.len()-3].bits == header_id().child("ask-close").bits
+    assert up[up.len()-2].bits == header_id().child("ask-new").bits
+    assert up[up.len()-1].bits == header_id().child("ask-agent").bits
+    for (id, name) in [(header_id().child("ask-agent"), "Ask Cursor"), (clone, "ledger"), (model, "Model"), (send, "Stop"), (comment, "Comment")] {
+        button(live, id, name)
+    }
+    assert live.app.draft_text(.Comment(live.id.clone())).is_empty()
+    key_on(mut live, comment, .Enter)
+    assert !live.app.draft_text(.Comment(live.id.clone())).is_empty()
+}
+
+test "the greeting's suggestions and an attachment are Tab stops" {
+    let d = pane("ask")
+    defer d.w.close()
+    let stops = walk(mut d, false)
+    assert stops[0] == controls().child("ask-clone") && stops[1] == controls().child("ask-model")
+    assert stops.len() == 2 + suggestions(false).len()
+    for i in 2..stops.len() { button(d, stops[i], suggestions(false)[i - 2].0) }
+    let review = pane("ask-review")
+    defer review.w.close()
+    let attachment = panel_id().child("dock").child("ask-composer").child("context").child("ask-attachment")
+    assert review.app.ask.chat(review.id) is .Some(c) && c.attachment.is_some()
+    assert walk(mut review, true)[0] == attachment
+    key_on(mut review, attachment, .Enter)
+    assert review.app.ask.chat(review.id) is .Some(c) && c.attachment.is_none()
+    assert review.w.focused() == input_id()
+}
+
+test "Tab walks a long chat through the rows not built yet" {
+    let d = pane("ask-long")
+    defer d.w.close()
+    assert d.w.rect_of(row_id(d, 0)).is_none()
+    let up = walk(mut d, true)
+    let steps: u64 = 0
+    let copies: u64 = 0
+    for i in 0..d.app.chat_view.page.entries {
+        match d.app.chat_view.page.rows[i] {
+            .Activity(_, _) => if up.contains(head_id(d, i)) { steps += 1 }
+            .Answer(a) => if up.contains(row_id(d, i).child("buttons").child("copy-answer-${a.id}")) { copies += 1 }
+            _ => {}
+        }
+    }
+    assert steps == 60
+    assert copies == 60
+    let close = header_id().child("ask-close")
+    assert up[up.len()-3..] == [close, header_id().child("ask-new"), header_id().child("ask-agent")]
+    assert up.find_index({ k => k == close }) == .Some(up.len()-3)
+    for i in 0..(up.len()-3) {
+        assert up[i] != controls().child("ask-clone") && up[i] != controls().child("ask-model") && up[i] != controls().child("ask-send")
+    }
+    focus(mut d, close)
+    for j in 0..(up.len()-3) {
+        press(mut d, .Tab)
+        assert d.w.focused() == up[up.len()-4-j]
+    }
+    press(mut d, .Tab)
+    assert d.w.focused() == input_id()
+    assert at_end(d) || most(d) - scrolled(d) < 40.0
+}
+
+test "the copy button says copied and is reached by the keyboard" {
+    let d = pane("ask-chat")
+    defer d.w.close()
+    let copy = row_id(d, 2).child("buttons").child("copy-answer-6")
+    let r = rect(d, copy)
+    assert (r.w, r.h) == (22.0, 22.0)
+    button(d, copy, "Copy Answer")
+    assert walk(mut d, true).contains(copy)
+    key_on(mut d, copy, .Enter)
+    assert !copied(mut d).is_empty()
+    button(d, copy, "Copied")
+}

@@ -1,0 +1,218 @@
+namespace ask
+
+// IoChild keeps its descriptors private. The runner needs one readiness queue for
+// all sessions, including child exit when a descendant still holds the pipes.
+pub shareable extern service Exits {
+    /// `std.sys.actions_dir` in Blood 0.0.21 can't be reached from another package's layer.
+    @target(os: "linux")
+    fn start_in(mut actions: std.sys.SpawnActions, path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "posix_spawn_file_actions_addchdir_np";
+    @target(os: "linux")
+    fn pidfd_open(pid: i32, flags: u32) -> i32 fails { std.os.Errno } = "pidfd_open";
+    @target(os: "macos")
+    fn kqueue() -> i32 fails { std.os.Errno } = "kqueue";
+    @target(os: "macos")
+    fn kevent64(queue: i32, change: std.os.Kevent64, changes: i32, mut events: std.os.Kevent64, room: i32, flags: u32, timeout: Option<std.os.Timespec>) -> i32 fails { std.os.Errno } = "kevent64";
+}
+
+priv const EVFILT_PROC: i16 = -5
+priv const NOTE_EXIT: u32 = 0x80000000
+priv const SPAWN_CLOEXEC_DEFAULT: i16 = 0x4000
+
+priv linear struct Pipes {
+    pid: i32 = 0
+    exit: i32 = -1
+    input: i32 = -1
+    out: i32 = -1
+    err: i32 = -1
+    writing: bool = false
+}
+
+priv fn check(code: i32) fails { std.os.Errno } {
+    if code != 0 { fail std.os.Errno { code } }
+}
+
+/// A pipe whose ends no program started from here inherits.
+pub fn make_pipe(mut pair: std.sys.PipePair) needs { std.sys.ProcSys, std.os.Libc } fails { std.os.Errno } {
+    if std.os.target() is .MacOs {
+        // macOS has no pipe2, so no other child may start between the pipe and its flags.
+        let held = std.sys.WatchedSpawn.hold()
+        defer std.sys.WatchedSpawn.release(move held)
+        let _ = std.sys.ProcSys.pipe(mut pair)?
+        for fd in [pair.read, pair.write] {
+            std.sys.close_on_exec(fd) catch { std.os.Errno { code } => {
+                std.sys.close_raw(pair.read)
+                std.sys.close_raw(pair.write)
+                fail std.os.Errno { code }
+            } }
+        }
+    } else {
+        let _ = std.sys.ProcSys.pipe2(mut pair, std.os.O_CLOEXEC)?
+    }
+}
+
+priv fn change(queue: i32, change: std.os.Kevent64) needs { Exits } fails { std.os.Errno } {
+    if !(std.os.target() is .MacOs) { fail std.os.Errno { code: std.os.ENOSYS } }
+    let none = std.os.Kevent64.zero()
+    let _ = Exits.kevent64(queue, change, 1, mut none, 0, 0, .None)?
+}
+
+// A queue that holds only the child's end, and turns readable with it as a pidfd does.
+priv fn watch_exit(queue: i32, pid: i32) needs { Exits, std.os.Libc } fails { std.os.Errno } {
+    std.sys.close_on_exec(queue)?
+    change(queue, .{ ident: pid.to_u64(), filter: EVFILT_PROC, flags: std.os.EV_ADD, fflags: NOTE_EXIT, udata: 0 }) catch {
+        std.os.Errno { code } => {
+            if code != std.os.ESRCH { fail std.os.Errno { code } }
+            // It ended before it could be watched.
+            change(queue, .{ ident: 0, filter: std.os.EVFILT_USER, flags: std.os.EV_ADD, udata: 0 })?
+            change(queue, .{ ident: 0, filter: std.os.EVFILT_USER, flags: 0, fflags: std.os.NOTE_TRIGGER, udata: 0 })?
+        }
+    }
+}
+
+priv fn pipe(mut parent: i32, write: bool) -> i32 needs { std.sys.ProcSys, std.os.Libc } fails { std.os.Errno } {
+    let pair = std.sys.PipePair { read: -1, write: -1 }
+    make_pipe(mut pair)?
+    parent = if write { pair.write } else { pair.read }
+    let other = if write { pair.read } else { pair.write }
+    let _ = std.os.Libc.fcntl(parent, std.os.F_SETFL, std.os.O_NONBLOCK) catch {
+        std.os.Errno { code } => {
+            std.sys.close_raw(other)
+            fail std.os.Errno { code }
+        }
+    }
+    other
+}
+
+priv fn Pipes.spawn(mut p: Pipes, cmd: std.sys.Command) needs { std.sys.ProcSys, std.os.Libc, Exits } fails { std.os.Errno } {
+    let stdin = pipe(mut p.input, true)?
+    defer std.sys.close_raw(stdin)
+    let stdout = pipe(mut p.out, false)?
+    defer std.sys.close_raw(stdout)
+    let stderr = pipe(mut p.err, false)?
+    defer std.sys.close_raw(stderr)
+    let actions = std.sys.SpawnActions { words: [0; 12] }
+    check(std.sys.ProcSys.actions_init(mut actions))?
+    defer destroy_actions(mut actions)
+    check(std.sys.ProcSys.actions_dup(mut actions, stdin, 0))?
+    check(std.sys.ProcSys.actions_dup(mut actions, stdout, 1))?
+    check(std.sys.ProcSys.actions_dup(mut actions, stderr, 2))?
+    if !cmd.cwd.is_empty() {
+        if std.os.target() is .MacOs {
+            check(std.sys.ProcSys.actions_dir(mut actions, cmd.cwd)?)?
+        } else {
+            provide { std.mem.Arena } {
+                let at = std.ffi.CStr.from_str(cmd.cwd) catch { _ => fail std.os.Errno { code: std.os.EINVAL } }
+                check(Exits.start_in(mut actions, at)?)?
+            }
+        }
+    }
+    let attrs = std.sys.SpawnAttrs { words: [0; 48] }
+    check(std.sys.ProcSys.attrs_init(mut attrs))?
+    defer destroy_attrs(mut attrs)
+    let flags = std.sys.SPAWN_SETPGROUP | std.sys.SPAWN_SETSIGDEF
+    if std.os.target() is .MacOs { flags = flags | SPAWN_CLOEXEC_DEFAULT }
+    check(std.sys.ProcSys.attrs_flags(mut attrs, flags))?
+    let signals = std.sys.SigSet { words: [0; 16] }
+    signals.words[0] = 1u64 << 12
+    check(std.sys.ProcSys.attrs_sigdefault(mut attrs, mut signals))?
+    let pid = std.sys.SpawnPid { value: 0 }
+    let argv: Vec<str> = [cmd.program.clone()]
+    argv.append_move(cmd.args.clone())
+    let env = cmd.env.clone() ?? std.sys.inherited_env()
+    check(std.sys.ProcSys.spawn_attrs(mut pid, cmd.program, .Some(actions), .Some(attrs), argv, env)?)?
+    p.pid = pid.value
+    if std.os.target() is .MacOs {
+        p.exit = Exits.kqueue()?
+        watch_exit(p.exit, p.pid)?
+    } else {
+        p.exit = Exits.pidfd_open(p.pid, 0)?
+    }
+}
+
+priv fn destroy_actions(mut actions: std.sys.SpawnActions) needs { std.sys.ProcSys } {
+    let _ = std.sys.ProcSys.actions_destroy(mut actions)
+}
+
+priv fn destroy_attrs(mut attrs: std.sys.SpawnAttrs) needs { std.sys.ProcSys } {
+    let _ = std.sys.ProcSys.attrs_destroy(mut attrs)
+}
+
+priv fn watch(mut poll: std.sys.Poller, fd: i32, flag: std.sys.InterestFlag) needs { std.sys.Poll } fails { std.sys.IoError } {
+    std.sys.Poll.register(mut poll, fd, std.sys.Token { raw: 1 }, std.sys.Interest.of(flag))?
+}
+
+priv fn open_pipes(cmd: std.sys.Command, mut poll: std.sys.Poller) -> Pipes needs { std.sys.Poll, std.sys.ProcSys, std.os.Libc, Exits } fails { std.sys.IoError } {
+    if cmd.program.contains("\u{0}") || cmd.cwd.contains("\u{0}") || cmd.args.any({ a => a.contains("\u{0}") }) ||
+        (cmd.env is .Some(vars) && vars.any({ v => v.contains("\u{0}") || !v.contains("=") || v.starts_with("=") })) {
+        fail std.sys.io(.Invalid, cmd.program)
+    }
+    let child = Pipes {}
+    child.spawn(cmd) catch { std.os.Errno { code } => {
+        abort_child(move child)
+        fail std.sys.io_of(code, cmd.program)
+    } }
+    for fd in [child.out, child.err, child.exit] {
+        watch(mut poll, fd, .Readable) catch { std.sys.IoError { kind, path } => {
+            abort_child(move child)
+            fail std.sys.io(kind, path)
+        } }
+    }
+    child
+}
+
+priv fn close_pipe(mut fd: i32) needs { std.os.Libc } {
+    if fd < 0 { return }
+    std.sys.close_raw(fd)
+    fd = -1
+}
+
+priv fn abort_child(move p: Pipes) needs { std.os.Libc, std.sys.ProcSys } {
+    let Pipes { input, out, err, exit, pid, .. } = move p
+    close_pipe(mut input)
+    close_pipe(mut out)
+    close_pipe(mut err)
+    close_pipe(mut exit)
+    if pid <= 0 { return }
+    let _ = std.sys.ProcSys.kill(-pid, 9)
+    let status = std.sys.SpawnStatus { value: 0 }
+    while (try std.sys.ProcSys.wait(pid, mut status, 0)) is .Err(e) && e.code == std.os.EINTR {}
+}
+
+priv fn child_exited(p: Pipes) -> bool needs { std.sys.ProcSys } {
+    !((try std.sys.peek_child_exit(p.pid)) is .Ok(.None))
+}
+
+priv fn flush(mut p: Pipes, mut bytes: std.bytes.Bytes, mut poll: std.sys.Poller) needs { std.sys.Poll, std.os.Libc } {
+    if bytes.len() == 0 { return }
+    if p.input >= 0 {
+        let sent = std.os.Libc.write(p.input, bytes.view_of()) catch {
+            std.os.Errno { code } => {
+                if code != std.os.EAGAIN && code != std.os.EINTR { close_pipe(mut p.input) }
+                0i64
+            }
+        }
+        bytes.consume(sent.to_u64())
+    }
+    if p.input < 0 { bytes.clear(); return }
+    let pending = bytes.len() > 0
+    if pending == p.writing { return }
+    if pending {
+        watch(mut poll, p.input, .Writable) catch { std.sys.IoError { .. } => close_pipe(mut p.input) }
+    } else {
+        std.sys.Poll.deregister(mut poll, p.input) catch { std.sys.IoError { .. } => { close_pipe(mut p.input); return } }
+    }
+    p.writing = pending
+}
+
+priv fn read_pipe(fd: i32, mut into: std.bytes.Bytes) -> Option<u64> needs { std.os.Libc } {
+    if fd < 0 { return .None }
+    let buf: [u8; 16384] = [0; 16384]
+    let n = std.sys.read_raw(fd, mut buf) catch {
+        std.os.Errno { code } => {
+            if code == std.os.EAGAIN || code == std.os.EINTR { return .None }
+            0u64
+        }
+    }
+    into.push_bytes(buf[..n])
+    .Some(n)
+}

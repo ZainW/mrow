@@ -1,0 +1,317 @@
+/// Settings and small bits of state, kept in one JSON file, the same JSON the Rust app writes.
+/// There's no global: the store holds a `Prefs`, a change marks it dirty, and the loop saves it
+/// as a job (`Job.SavePrefs`).
+///
+/// On macOS the Swift app's defaults (`com.zain.mrow`) are imported when there's no file yet, so
+/// hosts, paths, tabs, read state and viewed files carry over.
+namespace data
+
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Prefs {
+    pub glab_path: str = "",
+    pub hostname: str = "",
+    pub gh_path: str = "",
+    pub github_host: str = "",
+    pub gitlab_enabled: bool = true,
+    pub github_enabled: bool = true,
+    pub active_forge: Forge = .Gitlab,
+    pub all_accounts: bool = false,
+    pub done_days: i64 = 14,
+    pub refresh_minutes: i64 = 5,
+    pub show_drafts: bool = true,
+    pub experimental_guided_review: bool = false,
+    pub reading_order: bool = true,
+    /// The list of files or commits over the diff is folded to its toolbar.
+    pub files_hidden: bool = false,
+    pub experimental_tab_reorder: bool = false,
+    pub experimental_insights: bool = false,
+    pub experimental_hover_cards: bool = false,
+    pub experimental_windows: bool = false,
+    pub experimental_line_ranges: bool = false,
+    /// Experimental: the Changes tab's diffs drawn by rune-kit's `DiffView` (`ui::detail::kit_diff`).
+    /// Local comparison anchors. Older settings don't say which action saved these, so they
+    /// remain usable in Guided review without being treated as submitted verdicts.
+    pub review_checkpoints: Map<str, str> = Map.new<str, str>(),
+    pub reviewed_revisions: Map<str, data.since.ReviewedRevision> = Map.new<str, data.since.ReviewedRevision>(),
+    pub diff_mode: DiffMode = .Unified,
+    pub oldest_first: bool = false,
+    pub notify: bool = true,
+    pub inbox_levels: data.inbox.Levels = data.inbox.Levels.new(),
+    pub inbox: Vec<data.inbox.Event> = [],
+    pub inbox_snapshot: Option<data.inbox.Snapshot> = .None,
+    pub favourite_reviewers: Map<str, data.reviewers.Favourites> = Map.new<str, data.reviewers.Favourites>(),
+    pub snoozed: Map<str, data.snooze.Snooze> = Map.new<str, data.snooze.Snooze>(),
+    pub moved_back: Map<str, data.turn.MovedBack> = Map.new<str, data.turn.MovedBack>(),
+    pub auto_update: bool = true,
+    pub sidebar_width: f64 = 300.0,
+    pub ask_width: f64 = 400.0,
+    pub ask_visible: bool = false,
+    pub sidebar_visible: bool = true,
+    pub appearance: data.prefs.Appearance = .System,
+    pub light_theme: str = "mrow",
+    pub dark_theme: str = "mrow",
+    pub agent_path: str = "",
+    pub agent_commands: Map<str, str> = Map.new<str, str>(),
+    pub ask_posted: Names = Names.new(),
+    pub ask_agent: str = "",
+    pub ask_can_edit: bool = false,
+    pub ask_rosters: Map<str, std.json.Value> = Map.new<str, std.json.Value>(),
+    pub last_seen: Map<str, f64> = Map.new<str, f64>(),
+    pub tabs: Vec<str> = [],
+    pub viewed_files: Map<str, Map<str, i64>> = Map.new<str, Map<str, i64>>(),
+    pub commits_mode: bool = false,
+    pub quick_filter_hidden: Vec<str> = [],
+    pub experimental_snooze_date: bool = false,
+    pub experimental_log_search: bool = false,
+    pub experimental_shortcuts: bool = false,
+    pub shortcuts: Map<str, str> = Map.new<str, str>(),
+    pub experimental_find: bool = false,
+    pub experimental_file_filter: bool = false,
+    pub commit_marks: Map<str, Map<str, CommitMark>> = Map.new<str, Map<str, CommitMark>>(),
+    pub known_requests: Names = Names.new(),
+    pub known_requests_initialized: bool = false,
+    pub checkouts: Map<str, str> = Map.new<str, str>(),
+    pub ask_sessions: Map<str, str> = Map.new<str, str>(),
+    pub ask_model: str = "",
+    pub ask_recent_models: Vec<str> = [],
+    pub ask_efforts: Map<str, str> = Map.new<str, str>(),
+    pub ask_models: Vec<std.json.Value> = [],
+    pub ask_models_fetched: f64 = 0.0,
+    pub ask_effort_options: Map<str, std.json.Value> = Map.new<str, std.json.Value>(),
+    pub whats_new_seen: str = "",
+    /// The window's frame when it last moved, to open it there again. None before the first, and
+    /// on Wayland, which keeps a window's place to itself.
+    pub window_frame: Option<data.window_frame.WindowFrame> = .None,
+    pub experimental_spellcheck: bool = false,
+    pub experimental_image_diff: bool = false,
+    pub picture_mode: data.prefs.PictureMode = .Side,
+}
+
+pub fn Prefs.is_enabled(p: Prefs, forge: Forge) -> bool { if forge == .Gitlab { p.gitlab_enabled } else { p.github_enabled } }
+
+pub fn Prefs.enabled_forges(p: Prefs) -> Vec<Forge> {
+    let out: Vec<Forge> = []
+    for forge in FORGES {
+        if p.is_enabled(forge) { out.push(forge) }
+    }
+    out
+}
+
+pub fn Prefs.quick_hide(p: Prefs) -> data.file_category.Hide { data.file_category.Hide.from_keys(p.quick_filter_hidden) }
+
+pub fn Prefs.tools(p: Prefs) -> Tools {
+    Tools { glab_path: p.glab_path.clone(), hostname: p.hostname.clone(), gh_path: p.gh_path.clone(), github_host: p.github_host.clone() }
+}
+
+pub fn Prefs.fold_default_hosts(mut p: Prefs) -> bool {
+    let folded: bool = false
+    for forge in FORGES {
+        if p.favourite_reviewers.remove("${forge.raw()}:${forge.default_host()}") is .Some(starred) {
+            let blank: str = "${forge.raw()}:"
+            let kept = p.favourite_reviewers.lookup(blank) ?? data.reviewers.Favourites.new()
+            kept.merge(starred)
+            p.favourite_reviewers.insert(blank, kept)
+            folded = true
+        }
+    }
+    folded
+}
+
+impl std.Show for Prefs {
+    fn show(x: Self, mut s: str) { s.push(x.encode()) }
+}
+
+pub fn Prefs.decode(text: str) -> Prefs fails { std.json.Bad } {
+    try { std.json.decode<Prefs>(text)? } catch {
+        e => {
+            let whole = std.json.Value.parse(text)?
+            let .Some(frame) = whole.get_view("windowFrame") else { fail e }
+            if data.models.of_value<data.window_frame.WindowFrame>(frame) is .Some(_) { fail e }
+            std.json.decode<Prefs>(data.prefs.without(whole, "windowFrame").encode())?
+        },
+    }
+}
+
+priv const LONGEST_DAYS: i64 = 7_300
+
+pub fn Prefs.days_back(p: Prefs) -> i64 { std.num.clamp(p.done_days, -LONGEST_DAYS, LONGEST_DAYS) }
+
+/// The file's text, indented as the Rust app writes it.
+pub fn Prefs.encode(p: Prefs) -> str { std.json.encode_pretty(p) }
+
+namespace data.prefs
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Appearance {
+    System
+    Light
+    Dark
+}
+
+pub fn Appearance.name(a: Appearance) -> str {
+    match a {
+        .System => "System",
+        .Light => "Light",
+        .Dark => "Dark",
+    }
+}
+
+@derive(Copy, Eq, Hash, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum PictureMode {
+    Side
+    Swipe
+    Onion
+}
+
+pub const PICTURE_MODES: [PictureMode; 3] = [.Side, .Swipe, .Onion]
+
+pub fn PictureMode.title(m: PictureMode) -> str {
+    match m {
+        .Side => "Side by Side",
+        .Swipe => "Swipe",
+        .Onion => "Onion",
+    }
+}
+
+pub const SIDEBAR_WIDTH: f64 = 300.0
+pub const ASK_WIDTH: f64 = 400.0
+
+priv fn without(whole: std.json.Value, key: str) -> std.json.Value {
+    let out = std.json.object()
+    if whole is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] != key { out.push(keys[i], values[i].clone()) }
+        }
+    }
+    out.finish()
+}
+
+pub struct Loaded {
+    pub prefs: data.Prefs,
+    pub fresh: bool = false,
+    pub unsaved: bool = false,
+}
+
+pub fn file() -> str needs { std.sys.Env } { std.path.join(data.paths.config_dir(), "settings.json") }
+
+pub fn load() -> Loaded needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let missing: bool = false
+    let read: Option<data.Prefs> = try { .Some(data.Prefs.decode(std.sys.Fs.read_text(file())?)?) } catch {
+        std.sys.IoError { kind, .. } => {
+            missing = kind == .NotFound
+            .None
+        },
+        std.Malformed { .. } => .None,
+        std.json.Bad { .. } => .None,
+    }
+    if read is .Some(prefs) {
+        if prefs.sidebar_width == 340.0 { prefs.sidebar_width = SIDEBAR_WIDTH }
+        let folded: bool = prefs.fold_default_hosts()
+        return Loaded { prefs, unsaved: folded }
+    }
+    if swift_defaults() is .Some(prefs) { return Loaded { prefs, unsaved: true } }
+    Loaded { prefs: data.Prefs {}, fresh: missing, unsaved: true }
+}
+
+pub fn save(prefs: data.Prefs) needs { std.sys.Env, std.sys.Fs } fails { data.Failed } {
+    try {
+        std.sys.Fs.make_dir_all(data.paths.config_dir())?
+        let tmp: str = "${file()}.tmp"
+        std.sys.Fs.write(tmp, std.bytes.of_str(prefs.encode()))?
+        std.sys.Fs.rename(tmp, file())?
+    } catch {
+        std.sys.IoError { kind, .. } => fail data.Failed.new("Couldn’t save the settings: ${kind.message()}"),
+    }
+}
+
+/// The Swift app's UserDefaults, as JSON through `defaults export` and `plutil`. Only macOS had
+/// it, so elsewhere there's nothing to import.
+priv fn swift_defaults() -> Option<data.Prefs> needs { std.sys.Process } {
+    if !(std.os.target() is .MacOs) { return .None }
+    let argv: Vec<str> = ["-c", "/usr/bin/defaults export com.zain.mrow - | /usr/bin/plutil -convert json -o - -- -"]
+    try {
+        let out = std.sys.Process.run(std.sys.Command { args: argv, ..std.sys.command("/bin/sh") })?
+        .Some(from_swift(std.json.Value.parse(out.stdout)?))
+    } catch {
+        std.sys.IoError { .. } => .None,
+        std.sys.Nonzero { .. } => .None,
+        std.json.Bad { .. } => .None,
+    }
+}
+
+pub fn from_swift(v: std.json.Value) -> data.Prefs {
+    let p = data.Prefs {}
+    p.glab_path = text(v, "glabPath") ?? p.glab_path
+    p.hostname = text(v, "hostname") ?? p.hostname
+    p.gh_path = text(v, "ghPath") ?? p.gh_path
+    p.github_host = text(v, "githubHost") ?? p.github_host
+    p.agent_path = text(v, "agentPath") ?? p.agent_path
+    p.gitlab_enabled = flag(v, "gitlabEnabled") ?? p.gitlab_enabled
+    p.github_enabled = flag(v, "githubEnabled") ?? p.github_enabled
+    p.show_drafts = flag(v, "showDrafts") ?? p.show_drafts
+    p.oldest_first = flag(v, "oldestFirst") ?? p.oldest_first
+    p.notify = flag(v, "notify") ?? p.notify
+    p.ask_visible = flag(v, "askVisible") ?? p.ask_visible
+    p.known_requests_initialized = flag(v, "knownRequestsInitialized") ?? p.known_requests_initialized
+    if number(v, "doneDays") is .Some(n) { p.done_days = n.to_i64() }
+    if number(v, "refreshMinutes") is .Some(n) { p.refresh_minutes = n.to_i64() }
+    p.sidebar_width = number(v, "sidebarWidth") ?? p.sidebar_width
+    p.ask_width = number(v, "askWidth") ?? p.ask_width
+    p.active_forge = data.Forge.from_raw(text(v, "activeForge") ?? "") ?? p.active_forge
+    p.appearance = match text(v, "appearance") ?? "" {
+        "light" => .Light,
+        "dark" => .Dark,
+        _ => .System,
+    }
+    if v.get_view("lastSeen") is .Some(seen) && seen is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if values[i].as_f64() is .Some(at) { p.last_seen.insert(keys[i].clone(), at) }
+        }
+    }
+    p.tabs = texts(v, "tabs")
+    p.known_requests = data.Names.of(texts(v, "knownRequests"))
+    if v.get_view("viewedFiles") is .Some(viewed) && viewed is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if values[i] is .Object { keys: names, values: digests } {
+                let files = Map.new<str, i64>()
+                for f in 0..names.len() {
+                    if digests[f].as_i64() is .Some(digest) { files.insert(names[f].clone(), digest) }
+                }
+                p.viewed_files.insert(keys[i].clone(), files)
+            }
+        }
+    }
+    p.checkouts = text_map(v, "checkouts")
+    p.ask_sessions = text_map(v, "askSessions")
+    p.ask_efforts = text_map(v, "askEfforts")
+    p.ask_model = text(v, "askModel") ?? p.ask_model
+    p.ask_recent_models = texts(v, "askRecentModels")
+    p
+}
+
+priv fn text(v: std.json.Value, key: str) -> Option<str> { if v.get_view(key) is .Some(x) { x.as_str() } else { .None } }
+priv fn flag(v: std.json.Value, key: str) -> Option<bool> { if v.get_view(key) is .Some(x) { x.as_bool() } else { .None } }
+priv fn number(v: std.json.Value, key: str) -> Option<f64> { if v.get_view(key) is .Some(x) { x.as_f64() } else { .None } }
+
+priv fn texts(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if v.get_view(key) is .Some(list) && list is .List { items } {
+        for i in 0..items.len() {
+            if items[i].as_str() is .Some(x) { out.push(x) }
+        }
+    }
+    out
+}
+
+priv fn text_map(v: std.json.Value, key: str) -> Map<str, str> {
+    let out = Map.new<str, str>()
+    if v.get_view(key) is .Some(map) && map is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if values[i].as_str() is .Some(x) { out.insert(keys[i].clone(), x) }
+        }
+    }
+    out
+}

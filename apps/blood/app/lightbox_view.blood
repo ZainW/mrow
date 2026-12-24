@@ -1,0 +1,268 @@
+namespace mrow.lightbox
+
+pub fn thumbnail(mut v: ui.View<mrow.Msg>, app: mrow.App, entry: Entry, size: ui.Size, image: ui.ImageId, window: u64, in_thread: bool) {
+    if showing(app) == .Some(entry.id.clone()) {
+        v.spacer("${entry.id}-away", .Fixed(size.w), .Fixed(size.h))
+        v.decorative()
+        return
+    }
+    let st = v.style(ui.Style { fade_enter: app.reduced, transition: if app.lightbox.shown.is_some() { .Snap } else { .Inherit } })
+    v.stack(entry.id, ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: st }) { mut v =>
+        // Under Reduce Motion too, unlike the viewer's half: `step` finds where the keyboard goes back to by this tag.
+        v.shared(entry.id, true)
+        let home = v.scope_id()
+        let name = entry.name()
+        kit.press(mut v, .Lightbox(window, .OpenPicture(tag(entry.id), in_thread, home)), "Open Image: $name", 0, "")
+        v.image("picture", size, image)
+        v.role(.Image)
+        v.name(name)
+    }
+}
+
+priv fn help(app: mrow.App, control: Control) -> (str, Vec<str>) {
+    match control {
+        .Copy => {
+            let what = if app.lightbox.shown is .Some(g) && g.current() is .Some(e) { copies(app, e) } else { Copies.NotYet }
+            copy_tip(what, app.mac_keys)
+        }
+        .Previous => ("Previous Image", ["←"])
+        .Next => ("Next Image", ["→"])
+        .Out => ("Zoom Out", [])
+        .Fit => ("Zoom to Fit", [])
+        .In => ("Zoom In", [])
+        .Close => ("Close", [])
+    }
+}
+
+priv fn step(v: ui.View<mrow.Msg>, g: Shown, by: i64) -> Msg {
+    let key = ui.key(g.entries[g.neighbor(by)].id)
+    for share in v.decl.shares {
+        if share.tag == key { return .Step(by, v.decl.id[share.node.to_u64()]) }
+    }
+    .Step(by, ui.Id.none())
+}
+
+priv fn keys(mut v: ui.View<mrow.Msg>, g: Shown, b: Bounds) {
+    let win = g.window
+    let cmd = ui.Mods { cmd: true }
+    v.key(.Char('c'), cmd, .Lightbox(win, .CopyKey))
+    v.key(.Left, ui.Mods {}, .Lightbox(win, step(v, g, -1)))
+    v.key(.Right, ui.Mods {}, .Lightbox(win, step(v, g, 1)))
+    v.key(.Escape, ui.Mods {}, .Lightbox(win, .Escape))
+    v.key(.Char('0'), ui.Mods {}, .Lightbox(win, .Fit))
+    v.key(.Char('0'), cmd, .Lightbox(win, .Fit))
+    for mods in [cmd, ui.Mods { cmd: true, shift: true }] {
+        v.key(.Char('+'), mods, .Lightbox(win, .Increment(b, true)))
+        v.key(.Char('='), mods, .Lightbox(win, .Increment(b, true)))
+        v.key(.Char('-'), mods, .Lightbox(win, .Increment(b, false)))
+        v.key(.Char('_'), mods, .Lightbox(win, .Increment(b, false)))
+    }
+}
+
+priv fn pointer(move e: ui.InputEvent, win: u64, b: Bounds, pressed: bool) -> ui.Reply<mrow.Msg> {
+    let x = e.x - e.rect.w/2.0
+    let y = e.y - e.rect.h/2.0
+    let m: Msg = match e.kind {
+        .Down { button: .Left, clicks } => .Down(b, x, y, clicks == 2)
+        .Up { button: .Left } => .Up(b, x, y)
+        .Move if pressed => .Move(b, x, y)
+        .Cancel => .Cancel
+        .Pinch(factor) => {
+            if x.abs()*2.0 > b.body.w || y.abs()*2.0 > b.body.h { return .Take }
+            .Pinch(b, x, y, factor)
+        }
+        .Wheel { dx, dy, .. } => {
+            if x.abs()*2.0 > b.body.w || y.abs()*2.0 > b.body.h { return .Take }
+            if !std.f32.is_finite(dx) || !std.f32.is_finite(dy) { return .Take }
+            // Blood uses scroll coordinates; Rune's deltas move the content.
+            if (e.mods.cmd || e.mods.ctrl) && !e.mods.opt {
+                .Pinch(b, x, y, std.f32.exp(-std.num.clamp<f32>(dy, -30.0, 30.0) / 100.0))
+            } else { .Pan(b, -dx, -dy) }
+        }
+        _ => return .Pass
+    }
+    .Send(.Lightbox(win, m))
+}
+
+priv fn button(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, win: u64, key: str, control: Control, action: Msg, level: u64 = 0) {
+    let (tip, caps) = help(app, control)
+    let disabled = control == .Copy && caps.is_empty()
+    let label = if disabled { copy_label(.NotYet) } else { tip.clone() }
+    let more = if disabled || control == .Fit { tip.clone() } else { "" }
+    let ink = if disabled { kit.alpha(p.text, 0.4) } else { p.text }
+    let st = v.style(ui.Style { radius: kit.RADIUS_SM, hover_bg: if disabled { .None } else { .Some(p.hover) },
+        pressed_bg: if disabled { .None } else { .Some(p.line) } })
+    let w: f32 = if control == .Fit { 68.0 } else { 24.0 }
+    let id = v.scope_id().child(key)
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(24.0), style: st, align: .Center, justify: .Center }) { mut v =>
+        kit.press(mut v, .Lightbox(win, action), label, if disabled { ui.DISABLED } else { 0u8 }, more)
+        if !caps.is_empty() { v.shortcut(std.text.join(caps, if app.mac_keys { "" } else { "+" })) }
+        match control {
+            .Fit => kit.face(mut v, "level", "$level%", kit.sans(13.0, kit.REGULAR).tabular(), p.secondary, p.text)
+            .Out | .In | .Close => v.canvas_static("icon", ui.Size { w: 16.0, h: 16.0 }) { mut c =>
+                let stroke = ui.canvas.StrokeStyle { ink, width: 1.0 }
+                if control == .Close {
+                    c.line(ui.canvas.Pt.new(4.25, 4.25), ui.canvas.Pt.new(11.75, 11.75), stroke)
+                    c.line(ui.canvas.Pt.new(4.25, 11.75), ui.canvas.Pt.new(11.75, 4.25), stroke)
+                } else {
+                    let d: f32 = if control == .In { 5.0 } else { 4.0 }
+                    c.line(ui.canvas.Pt.new(8.0-d, 8.0), ui.canvas.Pt.new(8.0+d, 8.0), stroke)
+                    if control == .In { c.line(ui.canvas.Pt.new(8.0, 3.0), ui.canvas.Pt.new(8.0, 13.0), stroke) }
+                }
+            }
+            .Previous | .Next => v.canvas_static("icon", ui.Size { w: 16.0, h: 16.0 }) { mut c =>
+                let stroke = ui.canvas.StrokeStyle { ink, width: 1.5, caps: ui.CAP_ROUND }
+                let sign: f32 = if control == .Previous { 1.0 } else { -1.0 }
+                let tip = ui.canvas.Pt.new(8.0 - 1.8*sign, 8.0)
+                for y in [4.5f32, 11.5f32] { c.line(ui.canvas.Pt.new(8.0 + 1.7*sign, y), tip, stroke) }
+            }
+            .Copy => {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(8.55, 8.55, 9.6, 9.6), fill: ui.Color.clear(),
+                    radius: 2.45, border_w: 1.3, border_color: ink })
+                v.canvas_static("icon", ui.Size { w: 16.0, h: 16.0 }) { mut c =>
+                    let stroke = ui.canvas.StrokeStyle { ink, width: 1.3, caps: ui.CAP_ROUND }
+                    c.quad_bezier(ui.canvas.Pt.new(10.6, 3.4), ui.canvas.Pt.new(10.35, 2.5), ui.canvas.Pt.new(9.2, 2.5), stroke)
+                    c.line(ui.canvas.Pt.new(9.2, 2.5), ui.canvas.Pt.new(4.0, 2.5), stroke)
+                    c.quad_bezier(ui.canvas.Pt.new(4.0, 2.5), ui.canvas.Pt.new(2.5, 2.5), ui.canvas.Pt.new(2.5, 4.0), stroke)
+                    c.line(ui.canvas.Pt.new(2.5, 4.0), ui.canvas.Pt.new(2.5, 9.2), stroke)
+                    c.quad_bezier(ui.canvas.Pt.new(2.5, 9.2), ui.canvas.Pt.new(2.5, 10.35), ui.canvas.Pt.new(3.4, 10.6), stroke)
+                }
+            }
+        }
+    }
+    if !disabled { control_tip(mut v, app, win, control, id, true) }
+}
+
+priv fn control_tip(mut v: ui.View<mrow.Msg>, app: mrow.App, win: u64, control: Control, id: ui.Id, keyboard: bool) {
+    let mine = app.lightbox.tips.target == id.bits
+    let by_focus = app.lightbox.tips.by_focus
+    v.on_input { move e =>
+        match e.kind {
+            .Move if !mine => .Send(.Lightbox(win, .Tip(control, id, e.rect, e.time_ns, false)))
+            .Focus if keyboard && !mine => .Send(.Lightbox(win, .Tip(control, id, e.rect, e.time_ns, true)))
+            .Leave if mine && !by_focus => .Send(.Lightbox(win, .Hide(id, e.time_ns)))
+            .Blur if mine => .Send(.Lightbox(win, .Hide(id, e.time_ns)))
+            _ => .Pass
+        }
+    }
+}
+
+priv fn controls(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, g: Shown, b: Bounds) {
+    let win = g.window
+    let count = g.entries.len()
+    let level = (clamped(app.lightbox.zoom.pose, b).scale * b.ratio * 100.0).round().to_u64()
+    let st = ui.Style { bg: .Some(p.layer(1)), radius: 8.0, shadow_dy: 4.0, shadow_blur: 14.0, shadow_alpha: 0.3 }
+    let pill = ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), pad: ui.Insets.all(2.0), style: v.style(st), align: .Center }
+    v.col("bottom", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
+        v.row("bar", ui.Box { h: .Fixed(28.0), gap: 8.0 }) { mut v =>
+            v.row("image-preview-leading", ui.Box { h: .Fill, justify: .End, gap: 8.0 }) { mut v =>
+                v.row("lightbox-copy", pill) { mut v => button(mut v, app, p, win, "copy", .Copy, .Copy) }
+                if help(app, .Copy).1.is_empty() {
+                    let id = v.scope_id().child("lightbox-copy")
+                    v.focus_by_keys()
+                    v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
+                    control_tip(mut v, app, win, .Copy, id, false)
+                }
+                if count > 1 {
+                    let prev = step(v, g, -1)
+                    v.row("lightbox-previous", pill) { mut v => button(mut v, app, p, win, "prev", .Previous, prev) }
+                }
+            }
+            v.row("image-preview-controls", ui.Box { w: .Fixed(157.0), gap: 2.0, style: v.style(ui.Style { radius: kit.RADIUS_LG, ..st }), ..pill }) { mut v =>
+                button(mut v, app, p, win, "image-preview-zoom-out", .Out, .Increment(b, false))
+                button(mut v, app, p, win, "image-preview-zoom-level", .Fit, .Fit, level)
+                button(mut v, app, p, win, "image-preview-zoom-in", .In, .Increment(b, true))
+                v.row("space", ui.Box { w: .Fixed(5.0), h: .Fixed(16.0), justify: .Center }) { mut v =>
+                    let line = v.style(ui.Style { bg: .Some(kit.over(p.line, p.layer(1))) })
+                    v.rect("image-preview-divider", ui.Box { w: .Fixed(1.0), h: .Fill, style: line })
+                }
+                button(mut v, app, p, win, "image-preview-close", .Close, .Close)
+            }
+            v.row("image-preview-trailing", ui.Box { h: .Fill, align: .Center, gap: 10.0 }) { mut v =>
+                if count > 1 {
+                    let next = step(v, g, 1)
+                    v.row("lightbox-next", pill) { mut v => button(mut v, app, p, win, "next", .Next, next) }
+                    let counter = "${g.at + 1} of $count"
+                    kit.label(mut v, "counter", counter, kit.sans(13.0, kit.MEDIUM).tabular(), kit.glow(0.82))
+                    v.name("Image $counter")
+                    v.aria(ui.Aria { role: .Some(.Status), live: .Polite })
+                }
+            }
+        }
+    }
+}
+
+priv fn body(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, entry: Entry, g: Shown) -> Bounds {
+    let window = v.vp()
+    let texture: Option<ui.ImageId> = .None
+    let natural = ui.Size { w: 480.0, h: 320.0 }
+    if entry.source() is .Some(source) && mrow.images.pixels(app, source) is .Some(pixels) {
+        texture = mrow.images.ready_source(app, source, g.window)
+        if texture.is_some() { natural = ui.Size { w: pixels.w.to_f32(), h: pixels.h.to_f32() } }
+    }
+    let b = measure(window, natural)
+    let pose = clamped(app.lightbox.zoom.pose, b)
+    let size = ui.Size { w: b.fitted.w*pose.scale, h: b.fitted.h*pose.scale }
+    let diagram = entry.shot is .Diagram(_)
+    if diagram { pose = app.lightbox.zoom.pose }
+    let w = if diagram { window.w*pose.scale } else { size.w }
+    let h = if diagram { window.h*pose.scale } else { size.h }
+    let dx = pose.x.abs()
+    let dy = pose.y.abs()
+    let st = v.style(ui.Style { fade_enter: !g.stepped, fade_exit: true,
+        transition: if g.stepped { .Snap } else { .Inherit }, radius: if diagram { kit.RADIUS_MD*pose.scale } else { 0.0 } })
+    let pad = ui.Insets { left: dx+pose.x, right: dx-pose.x, top: dy+pose.y, bottom: dy-pose.y }
+    v.col("center", ui.Box { h: .Fill, align: .Center, style: v.style(ui.Style { clip_children: pose.scale > 1.0 }) }) { mut v =>
+        v.row("pan", ui.Box { w: .Fixed(w+2.0*dx), h: .Fill, align: .Center }) { mut v =>
+            v.col("place", ui.Box { h: .Fixed(h+2.0*dy), align: .Center, justify: .Center, pad }) { mut v =>
+                if entry.shot is .Diagram(source) {
+                    v.col("${entry.id}-large", ui.Box { w: .Hug, h: .Hug, style: st }) { mut v =>
+                        if !app.reduced { v.shared(entry.id) }
+                        let hot = app.diagram_hot.lookup(g.window) ?? ui.Id.none()
+                        if mrow.diagram_view.preview(mut v, p, source, room(window), pose.scale, hot) is .Some(fitted) {
+                            b = measure(window, fitted)
+                        }
+                    }
+                } else if texture is .Some(image) {
+                    v.image_styled("${entry.id}-large", size, image, st)
+                    if !app.reduced { v.shared(entry.id) }
+                    v.role(.Image)
+                    v.name(entry.name())
+                } else {
+                    let wait = v.style(ui.Style { bg: .Some(p.layer(1)), radius: kit.RADIUS_MD, fade_enter: true, fade_exit: true })
+                    v.row("${entry.id}-loading", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: wait, align: .Center, justify: .Center }) { mut v =>
+                        v.name("Loading Image")
+                        v.role(.Image)
+                        kit.spinner(mut v, "spinner", 18.0, p.text)
+                    }
+                }
+            }
+        }
+    }
+    b
+}
+
+pub fn view(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) {
+    let .Some(g) = app.lightbox.shown else { return }
+    if g.window != layout.window { return }
+    let .Some(entry) = g.current() else { return }
+    let p = kit.pal_for(app.dark, if app.dark { app.store.prefs.dark_theme } else { app.store.prefs.light_theme })
+    let layer = v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: true, fade_exit: true,
+        bg: .Some(kit.shade(if p.dark { 0.86 } else { 0.82 })) })
+    v.stack("lightbox", ui.Box { h: .Fill, style: layer }) { mut v =>
+        v.describe_dialog()
+        v.name(entry.name())
+        let b = measure(v.vp(), ui.Size { w: 1.0, h: 1.0 })
+        let window = v.vp()
+        let area = viewport(window)
+        let margin = ui.Insets.xy((window.w-area.w)*0.5, (window.h-area.h)*0.5)
+        v.stack("image-preview", ui.Box { h: .Fill, pad: margin }) { mut v =>
+            b = body(mut v, app, p, entry, g)
+        }
+        let pressed = app.lightbox.zoom.press.is_some()
+        v.on_input { move e => pointer(move e, g.window, b, pressed) }
+        keys(mut v, g, b)
+        controls(mut v, app, p, g, b)
+    }
+    kit.tips(mut v, p, app.lightbox.tips)
+}

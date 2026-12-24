@@ -1,0 +1,53 @@
+namespace data.review
+
+pub const NOT_LOADED: str = "The changes haven’t loaded yet, so there’s nothing to approve."
+
+pub const NOT_LOADED_FAILED: str = "The changes didn’t load, so there’s nothing to approve."
+
+pub const NO_COMMIT: str = "The changes moved while loading, so your approval wasn’t sent. They’re loading again."
+
+pub const HEAD_MOVED: str = "New changes arrived, so your approval wasn’t sent. Read them, then approve again."
+
+pub const MERGE_MOVED: str = "New changes arrived, so it wasn’t merged. Read them, then merge again."
+
+pub const AUTO_MERGE_MOVED: str = "New changes arrived, so auto-merge wasn’t turned on. Read them, then try again."
+
+pub const NO_HEAD: str = "Mrow doesn’t know which commit it would merge. Refresh, then try again."
+
+pub fn pending_elsewhere(forge: data.Forge) -> str {
+    "Your pending comments were written on a different commit from the one you’ve read, so your approval wasn’t sent. Send them with Comment, then approve the ${forge.noun()}."
+}
+
+pub fn head_moved_or(forge: data.Forge, error: str) -> str {
+    if forge.pending_elsewhere(error) { pending_elsewhere(forge) } else { said_moved(forge, error, HEAD_MOVED) }
+}
+
+pub fn said_moved(forge: data.Forge, error: str, moved: str) -> str { if forge.head_moved(error) { moved.clone() } else { error.clone() } }
+
+pub fn stopped_message(forge: data.Forge, verdict: data.Verdict, stop: data.Stopped, summary: bool) -> str {
+    let ends: bool = stop.error.ends_with(".") || stop.error.ends_with("!") || stop.error.ends_with("?")
+    let why: str = if ends { stop.error.clone() } else { "${stop.error}." }
+    let sent = stop.sent
+    if stop.at == .Comments && verdict == .Approve && sent.verdict {
+        let also: str = if summary { ", and your summary is still in the box" } else { "" }
+        return "Approved, but your comments couldn’t be posted: $why They’re still pending$also."
+    }
+    if stop.at == .Summary {
+        if verdict == .Approve && sent.verdict { return "Approved, but your summary couldn’t be posted: $why It’s still in the box." }
+        if verdict == .RequestChanges && sent.comments {
+            return "Your comments were posted, but your summary couldn’t be, so changes weren’t requested: $why The summary is still in the box."
+        }
+        if sent.comments { return "Your comments were posted, but your summary couldn’t be: $why It’s still in the box." }
+    }
+    if stop.at == .Verdict && verdict == .RequestChanges && (sent.comments || sent.summary) {
+        let out: str = if sent.comments && sent.summary {
+            "Your comments and summary were posted"
+        } else if sent.comments {
+            "Your comments were posted"
+        } else {
+            "Your summary was posted"
+        }
+        return "$out, but changes couldn’t be requested: $why"
+    }
+    head_moved_or(forge, stop.error)
+}

@@ -1,0 +1,296 @@
+namespace kit.tests
+
+struct Desk {
+    side: kit.Pane = kit.Pane.new(120.0, 80.0, 200.0, 120.0)
+    ed: kit.Editor = kit.Editor.of("some words to select")
+    name: str = "mara"
+    opened: u32 = 0u32
+}
+
+enum DeskMsg { Side(kit.PaneAct), Edit(kit.EditAct), Name(str), Open(u32), Nop }
+
+const DESK_TEXT: str = "Reviewed in !214 and again after the push."
+
+fn desk_spans(p: kit.Pal) -> Vec<kit.Span> {
+    [kit.Span { from: 12, to: 16, ty: kit.sans(13.0, kit.MEDIUM), color: p.accent, link: 214u32 }]
+}
+
+fn desk_draw(s: Desk, mut v: ui.View<DeskMsg>) {
+    let p = kit.Pal.new(false)
+    v.row("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.spacer("side", .Fixed(s.side.width), .Fill)
+        kit.divider(mut v, p, "edge", s.side, "Sidebar width", "") { a => DeskMsg.Side(a) }
+        v.col("card", ui.Box { w: .Fixed(320.0), h: .Fill, gap: 10.0, pad: ui.Insets.all(10.0) }) { mut v =>
+            kit.text_input(mut v, p, "name", kit.Field { label: "Name", clear: true, width: 300.0 }, s.name) { move t => DeskMsg.Name(move t) }
+            kit.editor(mut v, p, "ed", s.ed, kit.EditorLook { label: "Comment", width: 300.0 }) { move a => DeskMsg.Edit(move a) }
+            kit.link(mut v, "link", "Open on GitLab", kit.sans(13.0, kit.REGULAR), p.accent, p.text, DeskMsg.Nop)
+            let _ = kit.rich_links(mut v, "para", DESK_TEXT, desk_spans(p), kit.sans(13.0, kit.REGULAR), p.text, 300.0) { n => DeskMsg.Open(n) }
+            let _ = kit.para(mut v, "plain", "Nothing to press here.", kit.sans(13.0, kit.REGULAR), p.text, 300.0)
+        }
+    }
+}
+
+fn desk_on(mut s: Desk, move m: DeskMsg, move c: ui.Cmds<DeskMsg>) -> ui.Cmds<DeskMsg> {
+    match move m {
+        .Side(a) => { let _ = s.side.apply(a, false) }
+        .Edit(a) => {
+            let did = s.ed.apply(move a)
+            if !did.copy.is_empty() { c.copy_text(did.copy.clone()) }
+        }
+        .Name(t) => { s.name = move t }
+        .Open(n) => { s.opened = n }
+        .Nop => {}
+    }
+    move c
+}
+
+fn desk_step(mut w: ui.Scene<DeskMsg>, s: Desk) {
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, desk_draw)
+}
+
+fn desk_open() -> (ui.Scene<DeskMsg>, Desk) {
+    let w = ui.Scene.open<DeskMsg>(256, 600.0, 400.0)
+    w.prefer(.Instant)
+    let s = Desk {}
+    desk_step(mut w, s)
+    desk_step(mut w, s)
+    (move w, move s)
+}
+
+fn desk_over(mut w: ui.Scene<DeskMsg>, mut s: Desk, x: f32, y: f32) -> ui.PointerCursor {
+    w.input_with(mut s, .Move { x, y }, desk_draw, desk_on)
+    desk_step(mut w, s)
+    w.cursor()
+}
+
+fn desk_mid(w: ui.Scene<DeskMsg>, id: ui.Id) -> (f32, f32) {
+    let .Some(r) = w.rect_of(id) else { return (-1.0, -1.0) }
+    (r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+test "the pointer is an I-beam over text boxes, arrows over a divider and a hand over links" {
+    let (w, s) = desk_open()
+    let card = ui.key("root").child("card")
+    assert w.cursor() == ui.PointerCursor.Default
+    let (ex, ey) = desk_mid(w, ui.key("root").child("edge"))
+    assert ex > 0.0 && desk_over(mut w, mut s, ex, ey) == ui.PointerCursor.ResizeEW
+    let (nx, ny) = desk_mid(w, card.child("name"))
+    assert nx > 0.0 && desk_over(mut w, mut s, nx, ny) == ui.PointerCursor.Text
+    let (xx, xy) = desk_mid(w, card.child("name").child("x"))
+    assert xx > 0.0 && desk_over(mut w, mut s, xx, xy) == ui.PointerCursor.Default
+    let (dx, dy) = desk_mid(w, card.child("ed"))
+    assert dx > 0.0 && desk_over(mut w, mut s, dx, dy) == ui.PointerCursor.Text
+    let (lx, ly) = desk_mid(w, card.child("link"))
+    assert lx > 0.0 && desk_over(mut w, mut s, lx, ly) == ui.PointerCursor.Pointer
+    let .Some(para) = w.rect_of(card.child("para")) else { assert false; return }
+    let (ax, ay) = desk_mid(w, card.child("para").index(1).child("a"))
+    assert ax > para.x && ax < para.x + 150.0
+    assert desk_over(mut w, mut s, ax, ay) == ui.PointerCursor.Pointer
+    assert desk_over(mut w, mut s, para.x + 280.0, ay) == ui.PointerCursor.Default
+    let (px, py) = desk_mid(w, card.child("plain"))
+    assert desk_over(mut w, mut s, px, py) == ui.PointerCursor.Default
+    assert desk_over(mut w, mut s, 590.0, 390.0) == ui.PointerCursor.Default
+}
+
+test "a divider's arrows stay while it is dragged over other things" {
+    let (w, s) = desk_open()
+    let (ex, ey) = desk_mid(w, ui.key("root").child("edge"))
+    let _ = desk_over(mut w, mut s, ex, ey)
+    w.input_with(mut s, .Down { x: ex, y: ey }, desk_draw, desk_on)
+    assert s.side.held
+    assert desk_over(mut w, mut s, ex + 60.0, 30.0) == ui.PointerCursor.ResizeEW
+    assert s.side.width == 180.0
+    w.input_with(mut s, .Up { x: ex + 60.0, y: 30.0 }, desk_draw, desk_on)
+    desk_step(mut w, s)
+    assert !s.side.held
+}
+
+test "a paragraph's link is pressed, and is a Tab stop a screen reader calls a link" {
+    let (w, s) = desk_open()
+    let a = ui.key("root").child("card").child("para").index(1).child("a")
+    let (ax, ay) = desk_mid(w, a)
+    w.input_with(mut s, .Move { x: ax, y: ay }, desk_draw, desk_on)
+    w.input_with(mut s, .Down { x: ax, y: ay }, desk_draw, desk_on)
+    w.input_with(mut s, .Up { x: ax, y: ay }, desk_draw, desk_on)
+    assert s.opened == 214u32
+    assert w.control(a) is .Some(_)
+}
+
+test "an editor's Copy goes to the clipboard from `on`" {
+    let (w, s) = desk_open()
+    w.input_with(mut s, .Focus { id: ui.key("root").child("card").child("ed") }, desk_draw, desk_on)
+    desk_step(mut w, s)
+    w.input_with(mut s, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } }, desk_draw, desk_on)
+    desk_step(mut w, s)
+    w.input_with(mut s, .Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } }, desk_draw, desk_on)
+    assert w.copied() == "some words to select"
+}
+
+test "a drag scrolls faster the further past the edge the pointer is, and not at all inside" {
+    assert kit.edge_speed(200.0, 400.0) == 0.0
+    assert kit.edge_speed(2.0, 400.0) == 0.0 && kit.edge_speed(398.0, 400.0) == 0.0
+    assert kit.edge_speed(400.0, 400.0) == 80.0 && kit.edge_speed(0.0, 400.0) == -80.0
+    assert kit.edge_speed(399.5, 400.0) == 80.0
+    assert kit.edge_speed(430.0, 400.0) == 300.0 && kit.edge_speed(-30.0, 400.0) == -300.0
+    assert kit.edge_speed(4000.0, 400.0) == 4000.0 && kit.edge_speed(-4000.0, 400.0) == -4000.0
+    assert kit.edge_speed(10.0, 0.0) == 0.0
+}
+
+test "an edge scroll asks for one tick at a time and stops when the pointer comes back" {
+    let e = kit.EdgeScroll {}
+    assert !e.moved(50.0, 200.0, 400.0) && !e.active()
+    assert e.step() == 0.0
+    assert e.moved(50.0, 450.0, 400.0) && e.active()
+    assert !e.moved(52.0, 460.0, 400.0)
+    let dy = e.step()
+    assert std.f32.abs(dy - 600.0 * 0.016) < 0.001
+    assert e.again(true)
+    assert !e.moved(52.0, 470.0, 400.0)
+    assert !e.moved(52.0, 300.0, 400.0) && !e.active()
+    assert e.step() == 0.0
+    assert e.moved(52.0, 450.0, 400.0)
+    e.stop()
+    assert !e.moved(52.0, -20.0, 400.0) && e.active()
+    assert e.step() < 0.0
+    assert !e.again(false) && !e.active()
+    assert e.step() == 0.0
+    assert e.moved(52.0, -21.0, 400.0)
+}
+
+struct Long {
+    rows: kit.Rows
+    edge: kit.EdgeScroll = kit.EdgeScroll {}
+    held: bool = false
+    reached: u64 = 0
+    ticks: u64 = 0
+}
+
+enum LongMsg { Rows(kit.RowsAct), Down { x: f32, y: f32 }, Move { x: f32, y: f32 }, Up, Edge }
+
+fn long_body(mut v: ui.View<LongMsg>, i: u64) { v.spacer("gap", .Fill, .Fixed(20.0)) }
+
+fn long_draw(s: Long, mut v: ui.View<LongMsg>) {
+    let p = kit.Pal.new(true)
+    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: 50.0, bottom: 50.0 } }) { mut v =>
+        let held = s.held
+        v.col("pane", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { cursor: .Some(.Text) }) }) { mut v =>
+            kit.rows_input(mut v, p, "list", s.rows, kit.RowsLook { pin: false }, { move a => LongMsg.Rows(move a) }, { mut v, i, _pinned => long_body(mut v, i) }) { move e =>
+                match e.kind {
+                    .Down { button: .Left, .. } => ui.Reply.Send(LongMsg.Down { x: e.x, y: e.y })
+                    .Move => if held { ui.Reply.Send(LongMsg.Move { x: e.x, y: e.y }) } else { ui.Reply.Pass }
+                    .Up { .. } => ui.Reply.Send(LongMsg.Up)
+                    _ => ui.Reply.Pass
+                }
+            }
+        }
+    }
+}
+
+fn long_row(s: Long, y: f32) -> u64 {
+    let at = std.num.max<f32>(s.rows.offset() + std.num.min<f32>(std.num.max<f32>(y, 0.0), s.rows.view - 1.0), 0.0)
+    std.num.min<u64>((at / 20.0).to_u64(), s.rows.len() - 1)
+}
+
+fn long_on(mut s: Long, move m: LongMsg, move c: ui.Cmds<LongMsg>) -> ui.Cmds<LongMsg> {
+    match move m {
+        .Rows(a) => { let _ = s.rows.apply(move a) }
+        .Down { x: _, y } => {
+            s.held = true
+            s.reached = long_row(s, y)
+        }
+        .Move { x, y } => {
+            s.reached = long_row(s, y)
+            if s.edge.moved(x, y, s.rows.view) { c.after(kit.edge_tick(), LongMsg.Edge) }
+        }
+        .Edge => {
+            s.ticks += 1
+            if s.rows.edge_scroll(mut s.edge) {
+                s.reached = long_row(s, s.edge.y)
+                c.after(kit.edge_tick(), LongMsg.Edge)
+            }
+        }
+        .Up => {
+            s.held = false
+            s.edge.stop()
+        }
+    }
+    move c
+}
+
+fn long_step(mut w: ui.Scene<LongMsg>, s: Long) {
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, long_draw)
+}
+
+fn long_wait(mut w: ui.Scene<LongMsg>, mut s: Long, ms: u64) {
+    for _ in 0u64..(ms / 4) {
+        w.input_with(mut s, .Tick { now_ns: w.now_ns + 4000000 }, long_draw, long_on)
+        long_step(mut w, s)
+    }
+}
+
+fn long_open(n: u64) -> (ui.Scene<LongMsg>, Long) {
+    let w = ui.Scene.open<LongMsg>(1024, 300.0, 400.0)
+    w.prefer(.Instant)
+    let s = Long { rows: kit.Rows.even(n, 20.0) }
+    w.invalidate()
+    for _ in 0u64..6 {
+        long_step(mut w, s)
+        w.input_with(mut s, .Tick { now_ns: w.now_ns }, long_draw, long_on)
+    }
+    long_step(mut w, s)
+    (move w, move s)
+}
+
+test "a drag held past a list's foot scrolls it and carries the drag on, until it is let go" {
+    let (w, s) = long_open(400)
+    assert s.rows.view == 300.0 && s.rows.offset() == 0.0
+    w.input_with(mut s, .Down { x: 40.0, y: 50.0 + 70.0 }, long_draw, long_on)
+    long_step(mut w, s)
+    assert s.held && s.reached == 3
+    w.input_with(mut s, .Move { x: 40.0, y: 50.0 + 250.0 }, long_draw, long_on)
+    long_step(mut w, s)
+    assert s.reached == 12 && !s.edge.active()
+    long_wait(mut w, mut s, 100)
+    assert s.rows.offset() == 0.0 && s.ticks == 0
+    w.input_with(mut s, .Move { x: 40.0, y: 50.0 + 330.0 }, long_draw, long_on)
+    long_step(mut w, s)
+    assert s.edge.active() && s.reached == 14
+    assert w.cursor() == ui.PointerCursor.Text
+    long_wait(mut w, mut s, 400)
+    let went = s.rows.offset()
+    assert went > 90.0 && went < 150.0
+    assert s.reached == ((went + 299.0) / 20.0).to_u64()
+    w.input_with(mut s, .Move { x: 40.0, y: 50.0 + 500.0 }, long_draw, long_on)
+    long_wait(mut w, mut s, 400)
+    assert s.rows.offset() - went > 600.0
+    w.input_with(mut s, .Move { x: 40.0, y: 50.0 + 100.0 }, long_draw, long_on)
+    long_wait(mut w, mut s, 40)
+    let rest = s.rows.offset()
+    let ticks = s.ticks
+    long_wait(mut w, mut s, 200)
+    assert s.rows.offset() == rest && s.ticks == ticks && !s.edge.active()
+    w.input_with(mut s, .Wheel { x: 40.0, y: 50.0 + 100.0, dx: 0.0, dy: 40.0 }, long_draw, long_on)
+    long_wait(mut w, mut s, 8)
+    assert s.rows.offset() == rest + 40.0
+    let rest = s.rows.offset()
+    w.input_with(mut s, .Move { x: 40.0, y: 50.0 - 100.0 }, long_draw, long_on)
+    long_wait(mut w, mut s, 200)
+    assert s.rows.offset() < rest - 100.0
+    w.input_with(mut s, .Up { x: 40.0, y: 50.0 - 100.0 }, long_draw, long_on)
+    long_wait(mut w, mut s, 40)
+    let after = s.rows.offset()
+    long_wait(mut w, mut s, 200)
+    assert s.rows.offset() == after && !s.held
+}
+
+test "an edge scroll stops at the list's end and wakes nothing while it waits there" {
+    let (w, s) = long_open(20)
+    w.input_with(mut s, .Down { x: 40.0, y: 50.0 + 70.0 }, long_draw, long_on)
+    w.input_with(mut s, .Move { x: 40.0, y: 50.0 + 800.0 }, long_draw, long_on)
+    long_wait(mut w, mut s, 400)
+    assert s.rows.offset() == 100.0 && s.reached == 19
+    assert !s.edge.active()
+    let ticks = s.ticks
+    long_wait(mut w, mut s, 400)
+    assert s.ticks == ticks
+}

@@ -1,0 +1,223 @@
+namespace data.gitlab
+
+priv fn empty() -> std.json.Value { std.json.object().finish() }
+
+priv fn text(key: str, value: str) -> std.json.Value {
+    let body = std.json.object()
+    body.push(key, .Str(value.clone()))
+    body.finish()
+}
+
+priv fn send(item: data.MergeRequest, method: str, path: str, body: std.json.Value) needs { data.Cli } fails { data.Failed } {
+    let _ = data.cli.send(item.tool(), path, method, body)?
+}
+
+/// Approves the commit `sha`: GitLab refuses with a 409 when it isn't the head any more.
+pub fn approve(item: data.MergeRequest, sha: str) needs { data.Asking } fails { data.Failed } {
+    send(item, "POST", "${base(item)}/approve", text("sha", sha))?
+}
+
+pub fn unapprove(item: data.MergeRequest) needs { data.Asking } fails { data.Failed } {
+    send(item, "POST", "${base(item)}/unapprove", empty())?
+}
+
+/// Merges the commit `sha` with the merge request's own settings (squash, removing the source
+/// branch). GitLab refuses with a 409 when it isn't the head any more.
+pub fn merge(item: data.MergeRequest, sha: str) needs { data.Asking } fails { data.Failed } {
+    send(item, "PUT", "${base(item)}/merge", text("sha", sha))?
+}
+
+/// Has GitLab merge the commit `at` once its checks pass, or with none turns that off. Both
+/// spellings of the option are sent; GitLab 17.11 renamed it and ignores the one it doesn't know.
+pub fn set_auto_merge(item: data.MergeRequest, at: Option<str>) needs { data.Asking } fails { data.Failed } {
+    if at is .Some(sha) {
+        let body = std.json.object()
+        body.push("auto_merge", .Bool(true))
+        body.push("merge_when_pipeline_succeeds", .Bool(true))
+        body.push("sha", .Str(sha.clone()))
+        send(item, "PUT", "${base(item)}/merge", body.finish())?
+    } else {
+        send(item, "POST", "${base(item)}/cancel_merge_when_pipeline_succeeds", empty())?
+    }
+}
+
+pub fn mark_ready(item: data.MergeRequest) needs { data.Asking } fails { data.Failed } {
+    let query = r"mutation($path: ID!, $iid: String!) { mergeRequestSetDraft(input: { projectPath: $path, iid: $iid, draft: false }) { errors } }"
+    mutate(item, query, "mergeRequestSetDraft")?
+}
+
+priv fn mutate(item: data.MergeRequest, query: str, field: str) needs { data.Cli } fails { data.Failed } {
+    let payload = data.cli.graphql<std.json.Value>(item.tool(), query,
+        [.Text("path", .Some(item.project_path.clone())), .Text("iid", .Some(item.iid.clone()))])?
+    let errors: Vec<str> = []
+    if payload.get_view(field) is .Some(result) && result.get_view("errors") is .Some(list) && list is .List { items } {
+        for i in 0..items.len() {
+            if items.get(i).as_str() is .Some(message) { errors.push(message) }
+        }
+    }
+    if !errors.is_empty() { fail data.Failed.new(std.text.join(errors, "\n")) }
+}
+
+pub fn retarget(item: data.MergeRequest, branch: str) needs { data.Asking } fails { data.Failed } {
+    send(item, "PUT", base(item), text("target_branch", branch))?
+}
+
+pub fn set_open(item: data.MergeRequest, open: bool) needs { data.Asking } fails { data.Failed } {
+    send(item, "PUT", base(item), text("state_event", if open { "reopen" } else { "close" }))?
+}
+
+/// `version` is the `lock_version` the title and description were read at: GitLab answers 409 when
+/// either has changed since. It came with GitLab 19.7
+/// (https://docs.gitlab.com/api/merge_requests/#update-a-merge-request); an older one doesn't say a
+/// version, and so is sent none.
+pub fn edit(item: data.MergeRequest, title: Option<str>, description: Option<str>, version: Option<i64>) needs { data.Asking } fails { data.Failed } {
+    let body = std.json.object()
+    if description is .Some(d) { body.push("description", .Str(d.clone())) }
+    if title is .Some(t) { body.push("title", .Str(t.clone())) }
+    if version is .Some(n) { body.push("lock_version", std.json.Value.from_i64(n)) }
+    send(item, "PUT", base(item), body.finish())?
+}
+
+/// APPEND or REMOVE instead of a whole list, so a change made on the web isn't overwritten.
+priv fn set_reviewers(item: data.MergeRequest, username: str, mode: str) needs { data.Cli } fails { data.Failed } {
+    let query = "mutation($$path: ID!, $$iid: String!) { mergeRequestSetReviewers(input: { projectPath: $$path, iid: $$iid, reviewerUsernames: [${std.json.encode(username)}], operationMode: $mode }) { errors } }"
+    mutate(item, query, "mergeRequestSetReviewers")?
+}
+
+pub fn add_reviewer(item: data.MergeRequest, username: str) needs { data.Asking } fails { data.Failed } {
+    set_reviewers(item, username, "APPEND")?
+}
+
+pub fn remove_reviewer(item: data.MergeRequest, reviewer: data.Reviewer) needs { data.Asking } fails { data.Failed } {
+    set_reviewers(item, reviewer.person.username, "REMOVE")?
+}
+
+@derive(std.Json)
+priv struct Found {
+    user: Option<UserId>,
+}
+
+@derive(std.Json)
+priv struct UserId {
+    id: str,
+}
+
+pub fn ask_again(item: data.MergeRequest, reviewer: data.Reviewer) needs { data.Asking } fails { data.Failed } {
+    let username = reviewer.person.username.clone()
+    let found = data.cli.graphql<Found>(item.tool(), r"query($username: String!) { user(username: $username) { id } }", [.Text("username", .Some(username.clone()))])?
+    let .Some(user) = found.user else { fail data.Failed.new("GitLab doesn’t know @$username.") }
+    let query = "mutation($$path: ID!, $$iid: String!) { mergeRequestReviewerRereview(input: { projectPath: $$path, iid: $$iid, userId: ${std.json.encode(user.id)} }) { errors } }"
+    mutate(item, query, "mergeRequestReviewerRereview")?
+}
+
+@derive(std.Json)
+priv struct Progress {
+    rebase_in_progress: Option<bool>,
+    merge_error: Option<str>,
+}
+
+/// GitLab rebases in the background. Wait up to a minute so the refresh sees the new commits.
+pub fn update_branch(item: data.MergeRequest) needs { data.Asking } fails { data.Failed } {
+    send(item, "PUT", "${base(item)}/rebase", empty())?
+    for _ in 0..40 {
+        std.sys.Clock.sleep(std.time.Duration { ns: 1_500_000_000 })
+        let now = data.cli.api_json<Progress>(item.tool(), "${base(item)}?include_rebase_in_progress=true")?
+        if now.rebase_in_progress == .Some(true) { continue }
+        if now.merge_error is .Some(e) && !data.is_blank(e) { fail data.Failed.new("GitLab couldn’t rebase it: $e") }
+        break
+    }
+}
+
+pub fn retry_job(item: data.MergeRequest, job: data.CiJob) needs { data.Asking } fails { data.Failed } {
+    let verb = if job.status == .Manual { "play" } else { "retry" }
+    send(item, "POST", "${job_path(item, job)}/$verb", empty())?
+}
+
+pub fn comment(item: data.MergeRequest, body: str) needs { data.Asking } fails { data.Failed } {
+    send(item, "POST", "${base(item)}/notes", text("body", body))?
+}
+
+pub fn comment_on_line(item: data.MergeRequest, file: data.FileDiff, line: data.DiffLine, from: Option<data.CommentRange>, refs: data.DiffRefs, body: str) needs { data.Asking } fails { data.Failed } {
+    let payload = std.json.object()
+    payload.push("body", .Str(body.clone()))
+    payload.push("position", line_position(file, line, from, refs))
+    send(item, "POST", "${base(item)}/discussions", payload.finish())?
+}
+
+pub fn reply(item: data.MergeRequest, thread: data.Discussion, body: str) needs { data.Asking } fails { data.Failed } {
+    send(item, "POST", "${base(item)}/discussions/${thread.id}/notes", text("body", body))?
+}
+
+pub fn set_resolved(item: data.MergeRequest, thread: data.Discussion, resolved: bool) needs { data.Asking } fails { data.Failed } {
+    let payload = std.json.object()
+    payload.push("resolved", .Bool(resolved))
+    send(item, "PUT", "${base(item)}/discussions/${thread.id}", payload.finish())?
+}
+
+// A note is addressed by its own id under the merge request, in a thread or not.
+pub fn edit_note(item: data.MergeRequest, _thread: data.Discussion, note: data.Note, body: str) needs { data.Asking } fails { data.Failed } {
+    send(item, "PUT", "${base(item)}/notes/${note.id}", text("body", body))?
+}
+
+pub fn delete_note(item: data.MergeRequest, _thread: data.Discussion, note: data.Note) needs { data.Asking } fails { data.Failed } {
+    let _ = data.cli.api(item.tool(), ["-X", "DELETE", "${base(item)}/notes/${note.id}"], .None)?
+}
+
+pub fn draft_comment(item: data.MergeRequest, body: str) needs { data.Asking } fails { data.Failed } {
+    send(item, "POST", "${base(item)}/draft_notes", text("note", body))?
+}
+
+pub fn draft_reply(item: data.MergeRequest, thread: data.Discussion, body: str) -> data.Drafted needs { data.Asking } fails { data.Failed } {
+    let payload = std.json.object()
+    payload.push("in_reply_to_discussion_id", .Str(thread.id.clone()))
+    payload.push("note", .Str(body.clone()))
+    let response = data.cli.send(item.tool(), "${base(item)}/draft_notes", "POST", payload.finish())?
+    let draft = data.cli.decode<RestDraft>(item.tool(), response)?
+    data.Drafted { id: draft.id }
+}
+
+pub fn draft_on_line(item: data.MergeRequest, file: data.FileDiff, line: data.DiffLine, from: Option<data.CommentRange>, refs: data.DiffRefs, body: str) needs { data.Asking } fails { data.Failed } {
+    let payload = std.json.object()
+    payload.push("note", .Str(body.clone()))
+    payload.push("position", line_position(file, line, from, refs))
+    send(item, "POST", "${base(item)}/draft_notes", payload.finish())?
+}
+
+pub fn edit_draft(item: data.MergeRequest, note: data.Note, body: str) needs { data.Asking } fails { data.Failed } {
+    send(item, "PUT", "${base(item)}/draft_notes/${note.id}", text("note", body))?
+}
+
+pub fn delete_draft(item: data.MergeRequest, note: data.Note) needs { data.Asking } fails { data.Failed } {
+    send(item, "DELETE", "${base(item)}/draft_notes/${note.id}", empty())?
+}
+
+/// An approval goes first: it names the commit, so it's the one step GitLab refuses when the
+/// author has pushed. Request Changes goes last (older hosts may lack the mutation). Comment
+/// sets no state of its own. A step that fails says what the ones before it made public.
+pub fn submit_review(item: data.MergeRequest, verdict: data.Verdict, body: str, sha: Option<str>) needs { data.Asking } fails { data.Stopped } {
+    let sent = data.Sent {}
+    let at = data.ReviewStep.Verdict
+    try {
+        let held = drafts(item)?
+        if verdict == .Approve {
+            let .Some(head) = sha else { fail data.Failed.new(data.review.NOT_LOADED.clone()) }
+            approve(item, head)?
+            sent.verdict = true
+        }
+        if !held.is_empty() {
+            at = .Comments
+            send(item, "POST", "${base(item)}/draft_notes/bulk_publish", empty())?
+            sent.comments = true
+        }
+        if !data.is_blank(body) {
+            at = .Summary
+            comment(item, body)?
+            sent.summary = true
+        }
+        if verdict == .RequestChanges {
+            at = .Verdict
+            let query = r"mutation($path: ID!, $iid: String!) { mergeRequestRequestChanges(input: { projectPath: $path, iid: $iid }) { errors } }"
+            mutate(item, query, "mergeRequestRequestChanges")?
+        }
+    } catch { data.Failed { message } => fail data.Stopped { at, sent, error: message } }
+}

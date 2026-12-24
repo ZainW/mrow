@@ -1,0 +1,55 @@
+namespace kit
+
+/// Soft Radar, from rune-kit-core's feedback/radar.rs. Each ring goes clockwise
+/// from twelve o'clock. These are its rounded angles in turns, and the resting
+/// levels Rune computes at 0.22 turns using the unrounded angles.
+priv const PHASE: [f32; 25] = [
+    0.875, 0.926, 0.00, 0.074, 0.125,
+    0.824, 0.875, 0.00, 0.125, 0.176,
+    0.750, 0.750, 0.00, 0.250, 0.250,
+    0.676, 0.625, 0.50, 0.375, 0.324,
+    0.625, 0.574, 0.50, 0.426, 0.375
+]
+priv const STILL: [f32; 25] = [
+    0.225, 0.254, 0.337, 0.496, 0.591,
+    0.208, 0.225, 0.337, 0.591, 0.831,
+    0.200, 0.200, 0.640, 1.000, 1.000,
+    0.200, 0.200, 0.200, 0.200, 0.200,
+    0.200, 0.200, 0.200, 0.200, 0.200
+]
+
+priv fn half_gap(i: u64, ahead: bool) -> f32 {
+    match i {
+        0 | 4 | 20 | 24 => 0.0255
+        2 | 10 | 14 | 22 => 0.037
+        1 | 9 | 15 | 23 => if ahead { 0.037 } else { 0.0255 }
+        3 | 5 | 19 | 21 => if ahead { 0.0255 } else { 0.037 }
+        _ => 0.0625
+    }
+}
+
+priv fn radar(i: u64) -> ui.PaintCycle {
+    let on = 1.0 - half_gap(i, false)
+    let start = half_gap(i, true)
+    let level: f32 = if start < 0.03 { 0.634 } else if start < 0.04 { 0.627 } else { 0.613 }
+    ui.PaintCycle { fps: 30, period: 1.8, phase: PHASE[i], still: STILL[i], stops: [
+        (start, 1.0), (start + 0.015, level),
+        (0.08, 0.611), (0.12, 0.558), (0.16, 0.463), (0.20, 0.369), (0.24, 0.305),
+        (0.28, 0.263), (0.32, 0.236), (0.36, 0.218), (0.40, 0.207), (0.44, 0.202),
+        (0.48, 0.2), (on - 0.015, 0.2), (on, 1.0), (1.0, 1.0)
+    ] }
+}
+
+pub fn spinner<Msg>(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
+    let u = size / 16.0
+    v.stack(key, ui.Box { w: .Fixed(size), h: .Fixed(size) }) { mut v =>
+        kit.say(mut v, "Loading", 0u8, "progress bar")
+        for i in 0..25u64 {
+            let x = (1 + 3 * (i % 5)).to_f32() * u
+            let y = (1 + 3 * (i / 5)).to_f32() * u
+            let mark = ui.PaintRect { at: ui.Rect.new(x, y, 2.0 * u, 2.0 * u), radius: 0.48 * u, fill: color }
+            if i == 12 { let _ = v.paint_rect(ui.PaintRect { fill: kit.alpha(color, color.a * 0.64), ..mark }) }
+            else { v.paint_cycle(mark, radar(i)) }
+        }
+    }
+}

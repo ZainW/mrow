@@ -1,0 +1,176 @@
+namespace kit.tests
+
+fn changed(mut b: kit.DiffBuilder, from: i64) {
+    b.hunk(0, from, from, "")
+    b.line(.Context, .Some(from), .Some(from), 1, "a")
+    b.line(.Removed, .Some(from + 1), .None, 2, "let b = 1")
+    b.line(.Added, .None, .Some(from + 1), 3, "let b = 2")
+    b.line(.Added, .None, .Some(from + 2), 4, "let c = 3")
+    b.line(.Context, .Some(from + 2), .Some(from + 3), 5, "d")
+}
+
+fn two_files(split: bool) -> kit.DiffView {
+    let b = kit.DiffBuilder.new()
+    b.file(.None)
+    changed(mut b, 10)
+    changed(mut b, 60)
+    b.file(.Some(.New))
+    b.hunk(0, 0, 1, "")
+    b.line(.Added, .None, .Some(1), 1, "")
+    b.line(.Added, .None, .Some(2), 2, "")
+    let d = kit.DiffView.new(b.finish(), if split { .Split } else { .Unified }, kit.DiffSizes {})
+    d.set_view(200.0)
+    d
+}
+
+fn new_at(line: i64) -> kit.DiffAt { kit.DiffAt { side: .New, line } }
+
+test "as many old lines as new go beside each other in order and the rest by likeness" {
+    let b = kit.DiffBuilder.new()
+    b.file(.None)
+    b.hunk(0, 1, 1, "")
+    b.line(.Removed, .Some(1), .None, 1, "    let total = price * count")
+    b.line(.Added, .None, .Some(1), 2, "// The bill.")
+    b.line(.Added, .None, .Some(2), 3, "let tax = 1")
+    b.line(.Added, .None, .Some(3), 4, "let total = price * count + tax")
+    let d = b.finish()
+    let kinds: Vec<u32> = [l.at for l in d.lines]
+    assert kinds == [2u32, 3u32, 1u32, 4u32]
+    assert d.lines[2].pair == 3 && d.lines[3].pair == 2 && d.lines[0].pair == kit.NO_LINE
+}
+
+fn paired(texts: [str]) -> Vec<u32> {
+    let b = kit.DiffBuilder.new()
+    b.file(.None)
+    b.hunk(0, 1, 1, "")
+    b.line(.Removed, .Some(1), .None, 1, texts[0])
+    for k in 1..texts.len() { b.line(.Added, .None, .Some(k.to_i64()), k + 1, texts[k]) }
+    let d = b.finish()
+    [l.at for l in d.lines]
+}
+
+test "likeness counts letters, whatever script they are in and whatever space is between them" {
+    let plain = ["  total = price * count", "# The bill.", "tax = 1", "total = price * count + tax"]
+    let wide = ["  somme = prix * quantité", "# L'addition.", "taxe = 1", "somme = prix * quantité + taxe"]
+    let spaced = ["\u{3000}somme\u{A0}=\u{A0}prix * quantité", "# L'addition.", "taxe = 1", "somme = prix * quantité + taxe"]
+    assert paired(plain) == [2u32, 3u32, 1u32, 4u32]
+    assert paired(wide) == paired(plain) && paired(spaced) == paired(plain)
+    assert paired(["abcéé", "q", "abczz"]) == [2u32, 1u32, 3u32]
+    assert paired(["abcxx", "q", "abczz"]) == [2u32, 1u32, 3u32]
+}
+
+test "a fold stands for the lines over a hunk and opens by twenty or whole" {
+    let d = two_files(false)
+    assert d.hidden(0, 0) == .Some(9) && d.hidden(0, 1) == .Some(47) && d.hidden(0, 2).is_none()
+    assert d.row(1) == .Some(.Gap { f: 0, gap: 0 })
+    let n = d.len()
+    assert d.expand(0, 1, .Up)
+    assert d.is_pending(0, 1) && d.len() == n
+    d.attach_text(0, 100)
+    assert !d.is_pending(0, 1) && d.hidden(0, 1) == .Some(27)
+    assert d.hidden(0, 2) == .Some(37) && d.len() == n + 21
+    assert !d.expand(0, 1, .All)
+    assert d.hidden(0, 1) == .Some(0) && d.row_of(0, new_at(30)).is_some()
+}
+
+test "a fold whose text cannot be had goes back to what it was" {
+    let d = two_files(false)
+    assert d.expand(0, 0, .All)
+    d.fail_text(0)
+    assert !d.is_pending(0, 0) && d.hidden(0, 0) == .Some(9)
+}
+
+test "split puts a changed line beside what it was and an added file in one column" {
+    let d = two_files(true)
+    assert d.row(3) == .Some(.Pair { f: 0, del: 1, add: 2 })
+    assert d.single(0).is_none() && d.single(1) == .Some(.New)
+    assert d.set_layout(.Unified) && !d.set_layout(.Unified)
+    assert d.single(1).is_none() && d.row(3) == .Some(.Line { f: 0, i: 1 })
+}
+
+test "arrows step over folds and shift picks lines" {
+    let d = two_files(false)
+    let none = ui.Mods {}
+    let shift = ui.Mods { shift: true }
+    assert d.key(.Down, none) == .Handled
+    assert d.cursor() == .Some(kit.DiffPlace { file: 0, at: new_at(10) })
+    assert d.key(.Down, shift) == .Select
+    assert d.selection() == .Some(kit.DiffRange { file: 0, start: new_at(10), end: kit.DiffAt { side: .Old, line: 11 } })
+    assert d.key(.Escape, none) == .Select && d.selection().is_none()
+    assert d.key(.Escape, none) == .Ignored
+    for _ in 0..4 { let _ = d.key(.Down, none) }
+    assert d.cursor() == .Some(kit.DiffPlace { file: 0, at: new_at(60) })
+    assert d.key(.End, none) == .Handled && d.cursor() == .Some(kit.DiffPlace { file: 1, at: new_at(2) })
+    assert d.key(.Enter, none) == .Comment(kit.DiffRange.line(1, new_at(2)))
+}
+
+test "left and right change the side only where a row has both" {
+    let d = two_files(true)
+    let none = ui.Mods {}
+    let _ = d.key(.Down, none)
+    let _ = d.key(.Down, none)
+    assert d.key(.Left, none) == .Handled && d.cursor() == .Some(kit.DiffPlace { file: 0, at: kit.DiffAt { side: .Old, line: 11 } })
+    assert d.key(.Left, none) == .Ignored
+    assert d.key(.Right, none) == .Handled
+}
+
+test "a press on the picked line lets go of it and a drag picks from it" {
+    let d = two_files(false)
+    d.press_line(0, new_at(10), false)
+    d.release_line()
+    assert d.selection() == .Some(kit.DiffRange.line(0, new_at(10)))
+    d.press_line(0, new_at(10), false)
+    d.drag_line(0, new_at(12))
+    d.release_line()
+    assert d.selection() == .Some(kit.DiffRange { file: 0, start: new_at(10), end: new_at(12) })
+    assert d.range_for(0, new_at(11)).end == new_at(12) && d.range_for(0, new_at(13)) == kit.DiffRange.line(0, new_at(13))
+    d.press_line(0, new_at(60), false)
+    d.cancel_line()
+    assert d.selection() == .Some(kit.DiffRange { file: 0, start: new_at(10), end: new_at(12) })
+    d.drag_line(1, new_at(1))
+    d.set_selection(.Some(kit.DiffRange.line(0, new_at(60))))
+    d.press_line(0, new_at(60), false)
+    d.release_line()
+    assert d.selection().is_none()
+}
+
+test "a jump unfolds its file and opens the lines it is among" {
+    let d = two_files(false)
+    d.attach_text(0, 100)
+    let _ = d.set_collapsed([true, false])
+    assert d.collapsed(0) && d.row_of(0, new_at(60)).is_none()
+    d.to_line(0, new_at(30))
+    assert !d.collapsed(0)
+    let r = d.row_of(0, new_at(30)).get()?
+    let (a, b) = d.on_screen()
+    assert a < r && r < b
+    assert a + 3 == r && d.stuck() == .Some(0)
+}
+
+test "what is at the top stays there when lines are shown over it" {
+    let d = two_files(false)
+    d.attach_text(0, 100)
+    d.to_file(1)
+    let top = d.row(d.on_screen().0)
+    let _ = d.expand(0, 1, .All)
+    assert d.row(d.on_screen().0) == top
+}
+
+test "a row told its height ahead is that tall, what is at the top stays there, and what is not known is left" {
+    let d = two_files(false)
+    let _ = d.apply(.Scroll { dy: 120.0, precise: true })
+    let at = d.on_screen().0
+    assert at > 3
+    let top = d.row(at)
+    let within = d.offset() - d.top_of(at)
+    let line = d.height(2)
+    assert !d.foresee(2, [-1.0, line])
+    assert d.foresee(1, [line * 2.0, -1.0, line * 3.0])
+    assert d.height(1) == line * 2.0 && d.height(2) == line && d.height(3) == line * 3.0
+    assert d.on_screen().0 == at && d.row(at) == top
+    assert std.f32.abs(d.offset() - d.top_of(at) - within) < 0.01
+    assert !d.foresee(d.len(), [line])
+    assert d.foresee(1, [line])
+    assert d.height(1) == line
+    assert d.on_screen().0 == at && std.f32.abs(d.offset() - d.top_of(at) - within) < 0.01
+}

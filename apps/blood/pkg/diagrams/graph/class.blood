@@ -1,0 +1,313 @@
+namespace diagrams
+
+priv struct ClassNode {
+    priv id: str
+    priv label: str
+    priv stereo: Option<str> = .None
+    priv fields: Vec<str> = []
+    priv methods: Vec<str> = []
+    priv r#namespace: Option<u64>
+    priv style: NodeStyle = NodeStyle {}
+}
+
+priv struct ClassNamespace { priv title: str }
+
+priv struct ClassDiagram {
+    priv title: Option<str> = .None
+    priv dir: Dir = .Down
+    priv classes: Vec<ClassNode> = []
+    priv edges: Vec<Edge> = []
+    priv namespaces: Vec<ClassNamespace> = []
+}
+
+// The first match wins, so a token stands before any that it starts with.
+priv const CLASS_RELS: [(str, Head, Head, Line); 16] = [
+    ("<|..", .OpenTriangle, .None, .Dotted),
+    ("..|>", .None, .OpenTriangle, .Dotted),
+    ("<|--", .OpenTriangle, .None, .Solid),
+    ("--|>", .None, .OpenTriangle, .Solid),
+    ("*--", .DiamondFilled, .None, .Solid),
+    ("--*", .None, .DiamondFilled, .Solid),
+    ("o--", .DiamondOpen, .None, .Solid),
+    ("--o", .None, .DiamondOpen, .Solid),
+    ("<-->", .Arrow, .Arrow, .Solid),
+    ("<..>", .Arrow, .Arrow, .Dotted),
+    ("-->", .None, .Arrow, .Solid),
+    ("<--", .Arrow, .None, .Solid),
+    ("..>", .None, .Arrow, .Dotted),
+    ("<..", .Arrow, .None, .Dotted),
+    ("--", .None, .None, .Solid),
+    ("..", .None, .None, .Dotted)
+]
+
+priv struct ClassParser {
+    priv d: ClassDiagram = ClassDiagram {}
+    priv ids: Map<str, u64> = Map.new()
+    priv active_class: Option<u64> = .None
+    priv active_ns: Option<u64> = .None
+    priv styles: StyleSheet = StyleSheet {}
+    priv members: u64 = 0
+    priv kind: str
+    priv max_items: u64
+}
+
+priv fn parse_class(kind: str, header: SourceLine, body: [SourceLine], max_items: u64) -> ClassDiagram fails { Error } {
+    let p = ClassParser { kind: kind.clone(), max_items }
+    let reader = Reader {}
+    class_line(mut p, mut reader, header)?
+    for line in body { class_line(mut p, mut reader, line)? }
+    if p.d.classes.is_empty() { fail reader.no_items(kind) }
+    for node in mut p.d.classes { node.style = StyleSheet.get(p.styles, node.id) }
+    p.d
+}
+
+priv fn class_line(mut p: ClassParser, mut reader: Reader, line: SourceLine) fails { Error } {
+    for s in statements(line.text) {
+        if reader.skip(s) { continue }
+        let classes = p.d.classes.len()
+        let edges = p.d.edges.len()
+        if class_statement(mut p, s)? { continue }
+        for i in classes..p.d.classes.len() { let _ = p.ids.remove(p.d.classes[i].id) }
+        p.d.classes.truncate(classes)
+        p.d.edges.truncate(edges)
+        reader.reject(line.line, s)
+    }
+}
+
+priv fn class_budget(p: ClassParser) fails { Error } {
+    if p.d.classes.len() + p.d.edges.len() + p.d.namespaces.len() >= p.max_items {
+        fail item_limit(p.kind, p.max_items)
+    }
+}
+
+priv fn class_statement(mut p: ClassParser, s: str) -> bool fails { Error } {
+    if p.active_class is .Some(idx) {
+        if s == "}" { p.active_class = .None }
+        else { class_member(mut p, idx, s)? }
+        return true
+    }
+    if s == "}" {
+        if p.active_ns.is_none() { return false }
+        p.active_ns = .None
+        return true
+    }
+    let key = keyword(s)
+    let rest: view str = s[key.len()..]
+    match key {
+        "title" => {
+            if parse_title_rest(s) is .Some(t) { p.d.title = .Some(t) }
+        },
+        "direction" => {
+            let .Some(dir) = Dir.parse(trim_unicode(rest)) else { return false }
+            if p.d.edges.is_empty() { p.d.dir = dir }
+        },
+        "namespace" => {
+            let name = trim_unicode(rest)
+            if p.active_ns.is_some() || !name.ends_with("{") { return false }
+            class_budget(p)?
+            p.active_ns = .Some(p.d.namespaces.len())
+            p.d.namespaces.push(ClassNamespace { title: clean_quoted(trim_unicode(name[..name.len() - 1])) })
+        },
+        "class" => return class_decl(mut p, trim_unicode(rest))?,
+        "note" | "Note" | "link" | "click" | "callback" | "accTitle" | "accDescr" => {},
+        "classDef" => { let _ = p.styles.class_def(rest) },
+        "cssClass" => class_css(mut p.styles, trim_unicode(rest)),
+        "style" => { let _ = p.styles.style(rest) },
+        _ if s.starts_with("<<") && s.contains(">>") => {
+            let end = s.find(">>") ?? return false
+            let .Some(idx) = ensure_class(mut p, trim_unicode(s[end + 2..]))? else { return false }
+            p.d.classes[idx].stereo = .Some(clean(s[2..end]))
+        },
+        _ => {
+            if class_relation(mut p, s)? { return true }
+            let at = s.find(":") ?? return false
+            let .Some(id) = p.styles.strip_inline(s[..at]) else { return false }
+            let .Some(idx) = ensure_class(mut p, id)? else { return false }
+            class_member(mut p, idx, s[at + 1..])?
+        }
+    }
+    true
+}
+
+priv fn class_css(mut styles: StyleSheet, s: str) {
+    let i = s.len()
+    while i > 0 {
+        let at = s.floor_char_boundary(i - 1)
+        if std.text.is_whitespace(s.decode_char(at).c) {
+            let cls = trim_unicode(s[i..]).to_owned().trim_matches("\"")
+            let targets = trim_unicode(s[..at]).to_owned().trim_matches("\"")
+            for id in targets.split(",") { styles.add_class(trim_unicode(id), cls) }
+            return
+        }
+        i = at
+    }
+}
+
+priv fn class_decl(mut p: ClassParser, rest: str) -> bool fails { Error } {
+    let opens = rest.ends_with("{")
+    let end = if opens { rest.len() - 1 } else { rest.len() }
+    let core = trim_unicode(rest[..end])
+    let stereo: Option<str> = .None
+    let at = core.find("<<") ?? core.len()
+    if at < core.len() {
+        let close = core.find_from(">>", at + 2) ?? return false
+        stereo = .Some(clean(core[at + 2..close]))
+    }
+    let .Some(name) = p.styles.strip_inline(core[..at]) else { return false }
+    let bracket = name.find("[") ?? name.len()
+    let alias = name.find(" as ") ?? name.len()
+    let (id, label): (str, Option<str>) = if bracket < name.len() && name.ends_with("]") {
+        (trim_unicode(name[..bracket]).to_owned(), .Some(clean_quoted(name[bracket + 1..name.len() - 1])))
+    } else if alias < name.len() {
+        (trim_unicode(name[..alias]).to_owned(), .Some(clean_quoted(name[alias + 4..])))
+    } else { (name, .None) }
+
+    // `class A,B` declares multiple empty classes on one line.
+    if !opens && label.is_none() && id.contains(",") {
+        for raw in id.split(",") {
+            let part = trim_unicode(raw)
+            if part.is_empty() { continue }
+            let .Some(idx) = ensure_class(mut p, part)? else { return false }
+            if stereo.is_some() { p.d.classes[idx].stereo = stereo.clone() }
+        }
+        return true
+    }
+    let .Some(idx) = ensure_class(mut p, id)? else { return false }
+    if label is .Some(l) { p.d.classes[idx].label = l }
+    if stereo.is_some() { p.d.classes[idx].stereo = stereo }
+    if opens { p.active_class = .Some(idx) }
+    true
+}
+
+priv fn class_member(mut p: ClassParser, idx: u64, raw: str) fails { Error } {
+    let t = trim_unicode(raw)
+    if t.is_empty() { return }
+    if t.starts_with("<<") && t.ends_with(">>") {
+        p.d.classes[idx].stereo = .Some(clean(t[2..t.len() - 2]))
+        return
+    }
+    p.members += 1
+    let max_members = if p.max_items > std.u64.MAX / 4 { std.u64.MAX } else { p.max_items * 4 }
+    if p.members > max_members { fail item_limit(p.kind, max_members, "members") }
+    let member = clean(tilde_generics(t))
+    if member.contains("(") && member.contains(")") { p.d.classes[idx].methods.push(member) }
+    else { p.d.classes[idx].fields.push(member) }
+}
+
+priv fn class_relation(mut p: ClassParser, s: str) -> bool fails { Error } {
+    let colon = class_label_at(s) ?? s.len()
+    let lhs: view str = s[..colon]
+    let .Some((pos, len, start, end, line)) = find_class_rel(lhs) else { return false }
+    let .Some((left, left_card)) = class_side(lhs[..pos], true) else { return false }
+    let .Some((right, right_card)) = class_side(lhs[pos + len..], false) else { return false }
+    let .Some(left_id) = p.styles.strip_inline(left) else { return false }
+    let .Some(right_id) = p.styles.strip_inline(right) else { return false }
+    let .Some(from) = ensure_class(mut p, left_id)? else { return false }
+    let .Some(to) = ensure_class(mut p, right_id)? else { return false }
+    class_budget(p)?
+    let text: Option<str> = if colon < s.len() { .Some(clean_quoted(s[colon + 1..])) } else { .None }
+    let parts: Vec<str> = []
+    for part in [left_card, text, right_card] {
+        if part is .Some(t) && !t.is_empty() { parts.push(t.clone()) }
+    }
+    let label: Option<str> = if parts.is_empty() { .None } else { .Some(std.text.join(parts, " · ")) }
+    if end == .OpenTriangle && start == .None {
+        p.d.edges.push(Edge { from: to, to: from, label, line, start: .OpenTriangle })
+    } else {
+        p.d.edges.push(Edge { from, to, label, line, start, end })
+    }
+    true
+}
+
+priv fn ensure_class(mut p: ClassParser, raw: str) -> Option<u64> fails { Error } {
+    // `A~` has no closing tilde, but `A~~` has a valid empty generic.
+    let at = raw.find("~") ?? raw.len()
+    let generic = at > 0 && at + 1 < raw.len() && raw.ends_with("~")
+    let end = if generic { at } else { raw.len() }
+    let id = trim_unicode(raw[..end]).to_owned().trim_matches("`")
+    if !valid_class_id(id) { return .None }
+    if p.ids.lookup(id) is .Some(idx) {
+        if p.d.classes[idx].r#namespace.is_none() { p.d.classes[idx].r#namespace = p.active_ns }
+        if generic { p.d.classes[idx].label = "$id<${raw[at + 1..raw.len() - 1]}>" }
+        return .Some(idx)
+    }
+    class_budget(p)?
+    let label = if generic { "$id<${raw[at + 1..raw.len() - 1]}>" } else { id.clone() }
+    let idx = p.d.classes.len()
+    p.d.classes.push(ClassNode { id: id.clone(), label, r#namespace: p.active_ns })
+    p.ids.insert(id, idx)
+    .Some(idx)
+}
+
+priv fn valid_class_id(s: str) -> bool {
+    for ch in s.chars() {
+        if !(ch is '_' | '-' | '.') && !std.text.is_alphanumeric(std.text.Char(ch)) { return false }
+    }
+    !s.is_empty()
+}
+
+priv fn tilde_generics(s: str) -> str {
+    let out = ""
+    let open = false
+    for ch in s.chars() {
+        if ch == '~' {
+            out.push(if open { ">" } else { "<" })
+            open = !open
+        } else { out.push_char(std.text.Char(ch)) }
+    }
+    out
+}
+
+priv fn class_label_at(s: str) -> Option<u64> {
+    let quoted = false
+    for (i, ch) in s.char_indices() {
+        if ch == '"' { quoted = !quoted }
+        else if ch == ':' && !quoted && (i + 1 == s.len() || s.byte(i + 1) != ':') &&
+                (i == 0 || s.byte(i - 1) != ':') { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_class_rel(s: str) -> Option<(u64, u64, Head, Head, Line)> {
+    let quoted = false
+    for (i, ch) in s.char_indices() {
+        if ch == '"' { quoted = !quoted }
+        if quoted || !(ch is '<' | '.' | '-' | '*' | 'o') { continue }
+        for (tok, start, end, line) in CLASS_RELS {
+            if !s[i..].starts_with(tok) { continue }
+            // Don't split an identifier at `--` between two alphanumeric characters.
+            let after = i + tok.len()
+            if tok == "--" && i > 0 && after < s.len() &&
+                    std.text.is_alphanumeric(std.text.Char(s.decode_char(s.floor_char_boundary(i - 1)).c)) &&
+                    std.text.is_alphanumeric(std.text.Char(s.decode_char(after).c)) { break }
+            return .Some((i, tok.len(), start, end, line))
+        }
+    }
+    .None
+}
+
+priv fn class_side(raw: str, left: bool) -> Option<(str, Option<str>)> {
+    let s = trim_unicode(raw)
+    if s.is_empty() { return .None }
+    if left && s.ends_with("\"") {
+        let end = s.len() - 1
+        let q = s[..end].rfind("\"") ?? return .None
+        return .Some((trim_unicode(s[..q]).to_owned(), .Some(clean(s[q + 1..end]))))
+    }
+    if !left && s.starts_with("\"") {
+        let q = s.find_from("\"", 1) ?? return .None
+        return .Some((trim_unicode(s[q + 1..]).to_owned(), .Some(clean(s[1..q]))))
+    }
+    .Some((s.to_owned(), .None))
+}
+
+priv fn draw_class(d: ClassDiagram, paint: Style, metric: Run -> Size) -> Option<Scene> {
+    let nodes: Vec<DrawNode> = []
+    for c in d.classes {
+        nodes.push(class_box(c.stereo, c.label, c.fields, c.methods, c.r#namespace, c.style, paint, metric))
+    }
+    let clusters: Vec<ClusterSpec> = []
+    for ns in d.namespaces { clusters.push(ClusterSpec { title: ns.title.clone(), parent: .None }) }
+    let spacing = Spacing { node: 38.0, rank: 48.0, cluster: 16.0 }
+    draw_layered(d.dir, nodes, d.edges, clusters, spacing, paint, metric)
+}

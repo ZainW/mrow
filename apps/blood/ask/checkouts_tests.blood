@@ -1,0 +1,13 @@
+namespace ask
+
+test "checkouts match remotes" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        std.sys.Fs.make_dir_all(t.join(".git"))?
+        std.sys.write_text(t.join(".git/config"), "[remote \"origin\"]\n\turl = git@gitlab.com:Fieldnotes/Ledger.git\n")?
+        assert data.checkouts.matches(t.path(), "fieldnotes/ledger")
+        assert !data.checkouts.matches(t.path(), "fieldnotes/hooks")
+        assert data.checkouts.find("fieldnotes/ledger", .Some(t.path().clone())) == .Some(t.path().clone())
+    }
+}

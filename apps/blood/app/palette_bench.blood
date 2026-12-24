@@ -1,0 +1,92 @@
+namespace mrow
+
+priv struct PaletteTimes { priv name: str, priv samples: Vec<f64> = [] }
+
+priv fn crowd(mut s: App, n: u64) {
+    let words = ["Export", "retry", "webhook", "ledger", "Rotate", "signing", "cache", "Paginate", "audit", "trail", "runner", "Flaky"]
+    let had: u64 = 0
+    for a in s.store.accounts { had += a.open.len() + a.done.len() + a.mine.len() }
+    for i in had..n {
+        let a = i % s.store.accounts.len()
+        let m = s.store.accounts[0].open[0].clone()
+        m.forge = s.store.accounts[a].forge
+        m.id = "bench-$i"
+        m.iid = "${3000 + i}"
+        m.title = "${words[i % 12]} the ${words[(i / 12) % 12]} ${words[(i / 7) % 12]} for service $i"
+        match i % 3 {
+            0 => s.store.accounts[a].open.push(move m)
+            1 => s.store.accounts[a].done.push(move m)
+            _ => s.store.accounts[a].mine.push(move m)
+        }
+    }
+}
+
+priv fn timed(mut stats: Vec<PaletteTimes>, name: str, mut s: App, mut w: ui.Scene<Msg>, mut sh: ui.Window, mut now: u64, move ev: ui.Input)
+    needs { std.sys.Clock, ui.WindowHost, Native } {
+    now += 16_666_667
+    let start = std.sys.Clock.now()
+    if poll(mut s, now) { w.invalidate() }
+    input(mut w, mut s, MAIN, .Tick(now))
+    input(mut w, mut s, MAIN, move ev)
+    show_frame(mut s, mut w, mut sh)
+    let ms = (std.sys.Clock.now() - start).to_f64() / 1.0e6
+    for _i in 0..4 {
+        now += 16_666_667
+        input(mut w, mut s, MAIN, .Tick(now))
+        show_frame(mut s, mut w, mut sh)
+    }
+    if name.is_empty() { return }
+    if stats.find_index({ one => one.name == name }) is .Some(i) { stats[i].samples.push(ms) }
+    else { stats.push(PaletteTimes { name: name.clone(), samples: [ms] }) }
+}
+
+priv fn bench_count(args: Vec<str>, i: u64, or: u64) -> u64 { if args.len() > i { std.num.parse_u64(args[i]) ?? or } else { or } }
+
+priv fn noted(round: u64, name: str) -> str { if round == 0 { "" } else { name.clone() } }
+
+priv fn quantile(sorted: Vec<f64>, q: f64) -> f64 { sorted[((sorted.len() - 1).to_f64() * q).to_u64()] }
+
+priv fn two(ms: f64) -> str {
+    let n = (ms * 100.0 + 0.5).to_u64()
+    "${n / 100}.${(n / 10) % 10}${n % 10}"
+}
+
+priv fn show_frame(mut s: App, mut w: ui.Scene<Msg>, mut sh: ui.Window) needs { ui.WindowHost, Native } {
+    let kind = w.step_host_with(s, mut sh) { app, v => draw(MAIN, app, mut v) }
+    if !(kind is .Idle) { let _ = sh.present_offscreen(mut w, kind, false) }
+    if laid(mut s, MAIN, mut w) { w.invalidate() }
+}
+
+fn time_palette(requests: u64, repeats: u64) -> u8 needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, ui.WindowHost, Native } fails { data.Failed } {
+    let .Ok(fonts) = try fonts_here() else { std.sys.Stdio.eprintln("No fonts."); return 1 }
+    let s = App { offline: true }
+    let _ = mrow.scenes.prepare(mut s, "all-accounts")?
+    crowd(mut s, requests)
+    let held: u64 = s.store.listed_everywhere().len()
+    Native.scale(2.0)
+    let sh = ui.Window.open(1280.0, 820.0, "Mrow", .Light, .Headless { scale: .Retina2x })
+    if !sh.is_open() || !kit.register_fonts(mut sh, fonts.dir, fonts.icons) { std.sys.Stdio.eprintln("No window or no fonts."); return 1 }
+    let w = ui.Scene.open<Msg>(1024, 1280.0, 820.0)
+    let stats: Vec<PaletteTimes> = []
+    let now: u64 = 0
+    for _i in 0..8 { timed(mut stats, "", mut s, mut w, mut sh, mut now, .Tick(now)) }
+    for r in 0..repeats {
+        timed(mut stats, noted(r, "open"), mut s, mut w, mut sh, mut now, .Key { key: .Char('p'), mods: ui.Mods { cmd: true, shift: true } })
+        for _i in 0..12 { timed(mut stats, noted(r, "down"), mut s, mut w, mut sh, mut now, .Key { key: .Down, mods: ui.Mods {} }) }
+        timed(mut stats, noted(r, "end"), mut s, mut w, mut sh, mut now, .Key { key: .End, mods: ui.Mods {} })
+        for c in ["e", "x", "p", "o", "r", "t"] { timed(mut stats, noted(r, "type “$c” of export"), mut s, mut w, mut sh, mut now, .Key { key: .Char { ch: c.byte(0).to_u32() } }) }
+        for _i in 0..12 { timed(mut stats, noted(r, "down among found"), mut s, mut w, mut sh, mut now, .Key { key: .Down, mods: ui.Mods {} }) }
+        for _i in 0..6 { timed(mut stats, noted(r, "backspace"), mut s, mut w, mut sh, mut now, .Key { key: .Backspace, mods: ui.Mods {} }) }
+        timed(mut stats, noted(r, "close"), mut s, mut w, mut sh, mut now, .Key { key: .Escape, mods: ui.Mods {} })
+        if s.palette.open { std.sys.Stdio.eprintln("The palette didn’t close."); return 1 }
+    }
+    std.sys.Stdio.eprintln("$held requests, 1280x820 at 2x, ms from the event to its frame")
+    for one in stats {
+        let ms = one.samples.clone()
+        ms.sort_by() { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+        std.sys.Stdio.eprintln("${one.name}: least ${two(quantile(ms, 0.0))} median ${two(quantile(ms, 0.5))} p95 ${two(quantile(ms, 0.95))} most ${two(quantile(ms, 1.0))} (${ms.len()})")
+    }
+    w.close()
+    sh.close()
+    0
+}

@@ -1,0 +1,233 @@
+namespace data.analysis
+
+priv fn repository(what: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, data.Failed } {
+    let dir = "/tmp/mrow-blood-analysis-$what-${std.sys.Process.pid()}"
+    std.sys.Fs.remove_tree(dir)?
+    std.sys.Fs.create_dir_mode(dir, 0o700)?
+    let _ = git(dir, ["init", "-q"])?
+    dir
+}
+
+priv fn write(dir: str, path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("$dir/$path", std.bytes.of_str(text))?
+}
+
+priv fn commit(dir: str) -> str needs { std.sys.Env, std.sys.Process } fails { data.Failed } {
+    let _ = git(dir, ["add", "-A"])?
+    commit_index(dir)?
+}
+
+priv fn commit_index(dir: str) -> str needs { std.sys.Env, std.sys.Process } fails { data.Failed } {
+    let _ = git(dir, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "Fixture"])?
+    std.text.from_utf8_lossy(git(dir, ["rev-parse", "HEAD"])?).trim()
+}
+
+priv fn label(c: Comparison, path: str, i: u64) -> str {
+    let notes = c.notes.lookup_str(path) ?? []
+    if i < notes.len() { notes[i].label.clone() } else { "" }
+}
+
+priv fn diff_of(c: Comparison, path: str) -> str {
+    for f in c.files {
+        if f.path() == path { return f.diff.clone() }
+    }
+    "no such file"
+}
+
+priv fn refused(r: Result<Comparison, data.Failed>) -> str {
+    match r {
+        .Ok(_) => ""
+        .Err(failed) => failed.message.clone()
+    }
+}
+
+test "compares committed blobs and ignores dirty worktree" {
+    provide { std.sys.Host } {
+        let repo = repository("dirty")?
+        defer { let _ = try std.sys.Fs.remove_tree(repo) }
+        write(repo, "old.rs", "pub fn load(x: i32) -> i32 { x + 10 }\n")?
+        let from = commit(repo)?
+        std.sys.Fs.remove("$repo/old.rs")?
+        write(repo, "new file.rs", "pub fn fetch(x: i32) -> i32 { x + 10 }\n")?
+        write(repo, "caller.rs", "fn test() { fetch(1); }\n")?
+        write(repo, "api.ts", "export function setup() { return 42; }\n")?
+        let to = commit(repo)?
+        write(repo, "caller.rs", "uncommitted")?
+        let range = Range { id: "test", from: from.clone(), to: to.clone() }
+        let result = compare(repo, range)?
+        assert result.files.len() == 4
+        assert label(result, "new file.rs", 0) == "Changed old.rs · load → new file.rs · fetch"
+        assert label(result, "api.ts", 0) == "Added setup"
+        assert label(result, "new file.rs", 1) == "fetch called from caller.rs:1"
+        assert std.sys.Fs.read_text("$repo/caller.rs")? == "uncommitted"
+        assert range.label() == "${from[..8]} → ${to[..8]}"
+        assert compare(repo, Range { id: "test", from: to.clone(), to: to.clone() })?.files.is_empty()
+        assert refused(try compare(repo, Range { id: "test", from: "--help", to: to.clone() })) == "Missing a complete commit ID. Refresh the request."
+        assert refused(try compare(repo, Range { id: "test", from: "a".repeat(40), to: to.clone() })) == UNREADABLE
+        assert refused(try compare("/nowhere", range)) == UNREADABLE
+    }
+}
+
+test "source replaced by a submodule keeps the regular side and other files" {
+    provide { std.sys.Host } {
+        let repo = repository("submodule")?
+        defer { let _ = try std.sys.Fs.remove_tree(repo) }
+        write(repo, "vendor.ts", "export function vendor() { return 42; }\n")?
+        let from = commit(repo)?
+        write(repo, "worker.rs", "fn work() {}\n")?
+        let _ = git(repo, ["add", "worker.rs"])?
+        // A submodule's commit need not exist in the parent repository.
+        let _ = git(repo, ["update-index", "--cacheinfo", "160000", "a".repeat(from.len()), "vendor.ts"])?
+        let to = commit_index(repo)?
+        for forward in [true, false] {
+            let range = if forward { Range { id: "test", from: from.clone(), to: to.clone() } } else { Range { id: "test", from: to.clone(), to: from.clone() } }
+            let result = compare(repo, range)?
+            assert result.files.len() == 2
+            assert diff_of(result, "vendor.ts").contains("Subproject commit")
+            assert label(result, "vendor.ts", 0) == if forward { "Removed vendor" } else { "Added vendor" }
+            assert label(result, "worker.rs", 0) == if forward { "Added work" } else { "Removed work" }
+        }
+    }
+}
+
+test "keeps patches and blobs with their paths across skipped files" {
+    provide { std.sys.Host } {
+        let repo = repository("skipped")?
+        defer { let _ = try std.sys.Fs.remove_tree(repo) }
+        let path = "a\nliteral [1].rs"
+        let large = "// unchanged\n".repeat(80_000)
+        write(repo, path, "fn count() -> usize { 1 }\n")?
+        write(repo, "big.rs", "${large}fn before() {}\n")?
+        write(repo, "link", "old\n")?
+        let from = commit(repo)?
+        write(repo, path, "fn count() -> usize { 2 }")?
+        write(repo, "big.rs", "${large}fn after() {}\n")?
+        std.sys.Fs.write("$repo/binary.ts", [0, 255, 10])?
+        std.sys.Fs.remove("$repo/link")?
+        std.sys.Fs.symlink(path, "$repo/link")?
+        write(repo, "patch.txt", "diff --git a/x b/x\n")?
+        write(repo, "run.rs", "fn run() { count(); }\n")?
+        let to = commit(repo)?
+        let result = compare(repo, Range { id: "test", from, to })?
+        assert result.files.len() == 6
+        assert diff_of(result, path).contains("+fn count() -> usize { 2 }")
+        assert diff_of(result, "big.rs").contains("+fn after()")
+        assert diff_of(result, "binary.ts") == ""
+        assert diff_of(result, "patch.txt").contains("+diff --git a/x b/x")
+        for f in result.files { assert f.new_file == (f.path() == "run.rs" || f.path() == "patch.txt" || f.path() == "binary.ts") }
+        assert result.skipped == 3
+        assert label(result, path, 0) == "Changed count"
+        assert label(result, path, 1) == "count called from run.rs:1"
+        assert label(result, "run.rs", 0) == "Added run"
+    }
+}
+
+test "call limit applies in file order" {
+    let report = blank_report()
+    let reader = grammars.Reader.new()
+    for _ in 0..CALLS - 2 { report.calls.push(Call { name: "", file: "", line: 1 }) }
+    for one in [("first.rs", "fn a() { first(); }"), ("second.rs", "fn b() { second(); second(); }"), ("third.rs", "fn c() { third(); }")] {
+        add_source(mut report, mut reader, .New, one.0, one.1, .Rust)
+    }
+    assert report.calls.len() == CALLS
+    assert report.calls[CALLS - 2].name == "first"
+    assert report.calls[CALLS - 1].name == "second"
+    assert report.skipped == 2
+    assert report.new.len() == 2
+}
+
+test "separates hunks and preserves both line numbers" {
+    let report = blank_report()
+    add_patch(mut report, "a.ts", "@@ -1 +1 @@\n-a\n+b\n@@ -99 +100 @@\n-old\n+new\n")?
+    assert report.hunks == 2
+    assert report.files[0].diff == "@@ -1 +1 @@\n-a\n+b\n@@ -99 +100 @@\n-old\n+new"
+    assert report.files[0].lines[4].old_number == .Some(99) && report.files[0].lines[5].new_number == .Some(100)
+}
+
+test "a line too long to read, or ended as Windows does, is told apart from a patch" {
+    let report = blank_report()
+    add_patch(mut report, "a.ts", "diff --git a/a.ts b/a.ts\r\ndeleted file mode 100644\n@@ -1 +0,0 @@\r\n-a\r\n")?
+    assert report.files[0].diff == "@@ -1 +0,0 @@\n-a" && report.files[0].deleted_file && !report.files[0].new_file
+    add_patch(mut report, "b.ts", "x".repeat(16_384))?
+    let long: Option<()> = try add_patch(mut report, "c.ts", "x".repeat(16_385))
+    assert long is .None && report.files.len() == 2
+}
+
+test "the sample says what its three files changed" {
+    let c = sample()?
+    assert c.files.len() == 3 && c.skipped == 0
+    assert label(c, "src/export/job.rs", 0) == "Changed batch_size"
+    assert label(c, "src/export/job.rs", 1) == "batch_size called from tests/export_paging.rs:2"
+    assert label(c, "src/export/cursor.rs", 0) == "Changed next_page → advance"
+    assert label(c, "tests/export_paging.rs", 0) == "Added empty_batch"
+    assert (c.notes.lookup_str("src/export/job.rs") ?? [])[0].line == .Some(17)
+}
+
+test "a function moved between files is one change, and a name in two is counted, not guessed" {
+    let r = blank_report()
+    let reader = grammars.Reader.new()
+    add_source(mut r, mut reader, .Old, "a.rs", "fn moved() { work(1) }\nfn tiny() {}\nfn gone() { 1 }", .Rust)
+    add_source(mut r, mut reader, .New, "b.rs", "fn moved() { work(1) }\nfn small() {}\nfn twice() { 2 }", .Rust)
+    add_source(mut r, mut reader, .New, "c.rs", "fn twice() { 3 }\nfn uses() { twice(); moved(); other(); }", .Rust)
+    let c = concluded(move r)
+    assert label(c, "b.rs", 0) == "Added twice" && label(c, "b.rs", 1) == "Added small"
+    assert label(c, "b.rs", 2) == "Changed a.rs · moved → b.rs · moved"
+    assert label(c, "b.rs", 3) == "moved called from c.rs:2"
+    assert label(c, "a.rs", 0) == "Removed gone" && label(c, "a.rs", 1) == "Removed tiny"
+    assert c.skipped == 1
+}
+
+priv fn dump(path: str, bytes: [u8]) -> str {
+    let .Some(language) = language(path) else { return "$path: no language\n" }
+    let read: Option<str> = try std.text.from_utf8_slice(bytes)
+    let .Some(text) = read else { return "$path: not text\n" }
+    let out = ""
+    let reader = grammars.Reader.new()
+    for side in [Side.Old, .New] {
+        let r = blank_report()
+        add_source(mut r, mut reader, side, path, text, language)
+        out.push("$path side ${if side == .Old { "0" } else { "1" }} skipped ${r.skipped}\n")
+        for f in r.old { out.push("fn ${f.name} ${f.line} ${f.substantial} ${std.enc.hex_32(f.body)} ${std.enc.hex_32(f.code)}\n") }
+        for f in r.new { out.push("fn ${f.name} ${f.line} ${f.substantial} ${std.enc.hex_32(f.body)} ${std.enc.hex_32(f.code)}\n") }
+        for c in r.calls { out.push("call ${c.name} ${c.line}\n") }
+    }
+    out
+}
+
+priv fn fixtures() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let root: str = "."
+    for _ in 0..12 {
+        for at in ["$root/data/fixtures/analysis", "$root/apps/blood/data/fixtures/analysis"] {
+            if std.sys.Fs.exists(at)? { return at.clone() }
+        }
+        root.push("/..")
+    }
+    fail std.sys.IoError { kind: .NotFound, path: "data/fixtures/analysis" }
+}
+
+test "finds the functions and calls the Rust app finds, in its order" {
+    provide { std.sys.Host } {
+        let dir = fixtures()?
+        let found = ""
+        for entry in std.sys.Fs.list(dir)? {
+            if entry.name != "expected.txt" { found.push(dump(entry.name, std.sys.Fs.read("$dir/${entry.name}")?)) }
+        }
+        assert found == std.sys.Fs.read_text("$dir/expected.txt")?
+    }
+}
+
+priv const PIECES: [str; 14] = [":100644 100644 ", ":", "000000 ", "160000 ", "aaaa ", "bbbb ", "M", "T", "A", "\0", "\0", "a.rs", " ", "é\n"]
+
+test "no output of Git's stops the reader" (seed: u64) {
+    verify.property(seed: seed, trials: 100) { mut t =>
+        let raw = if t.pick(2) == 0 { ":100644 100644 aaaa bbbb M\0a.rs\0" } else { "" }
+        for _ in 0..t.pick(12) { raw.push(PIECES[t.pick(PIECES.len())]) }
+        let listed: Option<Vec<Change>> = try changes(std.bytes.of_str(raw))
+        let found = listed ?? []
+        let patches = ""
+        for _ in 0..t.pick(4) { patches.push(["diff --git a/a.rs b/a.rs\n", "@@ -1 +1 @@\n", "-a\r\n", "\n", "+é"][t.pick(5)]) }
+        let report = blank_report()
+        let sources: Option<Vec<Source>> = try add_patches(mut report, found, std.bytes.of_str(patches))
+        sources is .None || report.files.len() == found.len()
+    }
+}

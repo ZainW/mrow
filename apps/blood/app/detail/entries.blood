@@ -1,0 +1,79 @@
+namespace mrow.detail
+
+@derive(Copy, Eq, Show)
+pub enum Entry { Section(u64), File(u64) }
+
+@derive(Copy, Eq, Show)
+pub struct Seat { pub e: u64 }
+
+@derive(Copy, Eq, Show)
+pub struct Rank { pub n: u64 }
+
+priv const NO_SEAT: u32 = std.u32.MAX
+
+@derive(Eq)
+pub struct Entries {
+    priv list: Vec<Entry> = []
+    priv seats: Vec<u32> = []
+    priv ranks: Vec<u32> = []
+}
+
+pub fn Entries.none() -> Entries { Entries {} }
+
+pub fn Entries.of_files(order: [u64], files: u64) -> Entries {
+    let out = Entries { list: Vec.with_capacity(order.len()), seats: Vec.filled(files, NO_SEAT), ranks: Vec.filled(files, NO_SEAT) }
+    for f in order {
+        if f >= files { continue }
+        out.seats[f] = out.list.len().to_u32()
+        out.ranks[f] = out.list.len().to_u32()
+        out.list.push(.File(f))
+    }
+    out
+}
+
+pub fn Entries.of_commits(set: data.CommitSet, folded: [bool]) -> Entries {
+    let out = Entries { seats: Vec.filled(set.files.len(), NO_SEAT), ranks: Vec.filled(set.files.len(), NO_SEAT) }
+    let rank: u32 = 0
+    for c in 0..set.commits.len() {
+        out.list.push(.Section(c))
+        if c < folded.len() && folded[c] { continue }
+        for f in set.spans[c].start..set.spans[c].end {
+            out.seats[f] = out.list.len().to_u32()
+            out.ranks[f] = rank
+            rank += 1
+            out.list.push(.File(f))
+        }
+    }
+    out
+}
+
+pub fn Entries.len(s: Entries) -> u64 { s.list.len() }
+pub fn Entries.is_empty(s: Entries) -> bool { s.list.is_empty() }
+
+pub fn Entries.at(s: Entries, seat: Seat) -> Option<Entry> { if seat.e < s.list.len() { .Some(s.list[seat.e]) } else { .None } }
+
+pub fn Entries.file(s: Entries, seat: Seat) -> Option<u64> { if s.at(seat) is .Some(.File(f)) { .Some(f) } else { .None } }
+
+pub fn Entries.seat(s: Entries, f: u64) -> Option<Seat> {
+    if f < s.seats.len() && s.seats[f] != NO_SEAT { .Some(Seat { e: s.seats[f].to_u64() }) } else { .None }
+}
+
+pub fn Entries.section(s: Entries, c: u64) -> Option<Seat> {
+    if s.list.find_index({ x => x == .Section(c) }) is .Some(e) { .Some(Seat { e }) } else { .None }
+}
+
+pub fn Entries.rank(s: Entries, f: u64) -> Option<Rank> {
+    if f < s.ranks.len() && s.ranks[f] != NO_SEAT { .Some(Rank { n: s.ranks[f].to_u64() }) } else { .None }
+}
+
+pub fn Entries.order(s: Entries) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(s.list.len())
+    for e in s.list { if e is .File(f) { out.push(f) } }
+    out
+}
+
+pub fn Entries.stamp(s: Entries) -> u64 {
+    let h: u64 = s.list.len()
+    for e in s.list { h = std.hash.mix64(h ^ (match e { .Section(c) => c.wrapping_mul(2) + 1, .File(f) => f.wrapping_mul(2) })) }
+    h
+}

@@ -1,0 +1,285 @@
+namespace mrow
+
+priv const CTRL: ui.Mods = ui.Mods { cmd: true }
+priv const CTRL_ALT: ui.Mods = ui.Mods { cmd: true, opt: true }
+
+priv fn retype(mut t: Trial, text: str) {
+    t.key_with(.Char('a'), CTRL)
+    t.types(text)
+}
+
+priv fn on_a(t: Trial, role: str, name: str) -> bool { t.seen().any({ e => e.focused && e.role == role && e.label == name }) }
+
+priv fn setting_chosen(t: Trial, role: str, name: str) -> bool {
+    t.seen().any({ e => e.role == role && e.label == name && e.selected })
+}
+
+priv fn go(mut t: Trial, id: ui.Id) {
+    for _i in 0..60 {
+        if t.w.focused() == id { return }
+        t.key(.Tab)
+    }
+    assert t.w.focused() == id
+}
+
+priv fn click_days(mut t: Trial) {
+    let .Some(r) = t.rect("done-days") else { assert false; return }
+    t.press_at(r.x + 14.0, r.y + r.h / 2.0)
+}
+
+priv fn shown(t: Trial) -> bool { t.seen().any({ e => e.role == "spinbutton" && e.text == t.app.settings.done_days }) }
+
+priv fn default_of(t: Trial, scope: str) -> str {
+    let .Some(f) = t.app.store.prefs.favourite_reviewers.lookup(scope) else { return "" }
+    if f.default_person() is .Some(p) { p.username.clone() } else { "" }
+}
+
+priv fn tick_box(mut t: Trial, label: str) {
+    let .Some(i) = mrow.settings.EXPERIMENTS.find_index({ e => e.1 == label }) else { assert false; return }
+    go(mut t, mrow.settings.pane_id(.Experimental).child("experiments").child("experiment-$i").child("check"))
+    assert t.on() == label
+    t.key(.Space)
+}
+
+priv fn every_pal() -> Vec<kit.Pal> {
+    let out: Vec<kit.Pal> = [kit.Pal.new(false), kit.Pal.new(true)]
+    for i in 0..kit.rex.COUNT { out.push(kit.Pal.from_rex(kit.rex.THEMES[i])) }
+    out
+}
+
+test "the clis default is never mistaken for a named host" {
+    assert mrow.settings.scope_label("github:") == "GitHub (CLI default)"
+    assert mrow.settings.scope_label("github:github.com") == "GitHub"
+    assert mrow.settings.scope_label("gitlab:") == "GitLab (CLI default)"
+    assert mrow.settings.scope_label("gitlab:gitlab.example.com:8443") == "gitlab.example.com:8443"
+}
+
+test "the default reviewer menu opens and can set and clear it" {
+    let t = trial("settings-queue", 1240.0, 820.0)?
+    let scope = ""
+    for s in t.app.store.prefs.favourite_reviewers.keys() { if scope.is_empty() { scope = s.clone() } }
+    assert !scope.is_empty()
+    let ids: Vec<str> = []
+    if t.app.store.prefs.favourite_reviewers.lookup(scope) is .Some(f) { ids = mrow.settings.default_menu(f).0 }
+    assert ids.len() > 1 && ids[0] == mrow.settings.NOBODY
+    go(mut t, mrow.settings.choice_id(.Reviewer(scope.clone())))
+    t.key(.Enter)
+    assert t.app.settings_ui.menu.is_some() && t.shows("settings-menu")
+    t.key(.Home)
+    t.key(.Enter)
+    assert t.app.settings_ui.menu.is_none() && default_of(t, scope) == ""
+    assert t.on().starts_with("Default reviewer on")
+    t.key(.Enter)
+    t.key(.Home)
+    t.key(.Down)
+    t.key(.Enter)
+    assert default_of(t, scope) == ids[1]
+    t.press("default-reviewer-$scope")
+    assert t.app.settings_ui.menu.is_some()
+    t.key(.Home)
+    t.key(.Enter)
+    assert default_of(t, scope) == ""
+}
+
+test "the arrows move between the settings tabs" {
+    let t = trial("settings", 1240.0, 820.0)?
+    assert t.has("tablist", "Settings sections")
+    t.press("settings-tab-accounts")
+    assert t.focus_in(mrow.settings.nav_id()) && setting_chosen(t, "tab", "Accounts")
+
+    t.key(.Down)
+    assert t.app.settings_tab == .Queue
+    assert t.focus_in(mrow.settings.nav_id()) && setting_chosen(t, "tab", "Queue")
+    assert t.shows("refresh-every")
+    t.key(.Down)
+    assert t.app.settings_tab == .Notifications
+    t.key(.Up)
+    assert t.app.settings_tab == .Queue
+
+    t.key(.End)
+    assert t.app.settings_tab == .Experimental
+    t.key(.Down)
+    assert t.app.settings_tab == .Accounts
+    t.key(.Up)
+    assert t.app.settings_tab == .Experimental
+    t.key(.Home)
+    assert t.app.settings_tab == .Accounts
+
+    t.press("settings-tab-updates")
+    assert t.app.settings_tab == .Updates
+    assert t.app.settings_open
+}
+
+test "done days can be typed and stepped and stay in range" {
+    let t = trial("settings-queue", 1240.0, 820.0)?
+    assert t.app.store.prefs.done_days == 14
+    assert t.has("spinbutton", "Days Done looks back")
+    click_days(mut t)
+    assert on_a(t, "spinbutton", "Days Done looks back")
+
+    t.key(.Up)
+    assert t.app.store.prefs.done_days == 15
+    t.key(.Down)
+    t.key(.Down)
+    assert t.app.store.prefs.done_days == 13
+    t.key(.PageUp)
+    assert t.app.store.prefs.done_days == 23
+    assert t.app.settings_dirty
+
+    retype(mut t, "30")
+    assert t.app.store.prefs.done_days == 23
+    t.key(.Enter)
+    assert t.app.store.prefs.done_days == 30
+
+    retype(mut t, "500")
+    t.key(.Enter)
+    assert t.app.store.prefs.done_days == 90
+    t.key(.Up)
+    assert t.app.store.prefs.done_days == 90
+    retype(mut t, "0")
+    t.key(.Enter)
+    assert t.app.store.prefs.done_days == 1
+    t.key(.Down)
+    assert t.app.store.prefs.done_days == 1
+
+    retype(mut t, "x")
+    t.key(.Enter)
+    assert t.app.store.prefs.done_days == 1
+    t.key_with(.Char('a'), CTRL)
+    t.key(.Backspace)
+    t.key(.Enter)
+    assert t.app.store.prefs.done_days == 1
+
+    retype(mut t, "45")
+    assert t.app.store.prefs.done_days == 1
+    t.press("settings-tab-queue")
+    assert t.app.store.prefs.done_days == 45
+
+    let less = t.rect("decrement") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    let more = t.rect("increment") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    assert less.w >= 22.0 && less.h >= 22.0 && more.w >= 22.0 && more.h >= 22.0
+    assert less.x + less.w <= more.x
+    let field = t.rect("done-days") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    assert more.x + more.w <= field.x + field.w && less.y >= field.y && less.y + less.h <= field.y + field.h
+    t.press("increment")
+    assert t.app.store.prefs.done_days == 46
+    t.press("decrement")
+    t.press("decrement")
+    assert t.app.store.prefs.done_days == 44
+
+    click_days(mut t)
+    retype(mut t, "7")
+    assert t.app.settings.done_days == "7" && shown(t)
+    t.key(.Escape)
+    assert !t.app.settings_open
+    assert t.app.store.prefs.done_days == 44
+    t.app.settings_open = true
+    t.w.invalidate()
+    t.settle()
+    assert t.app.settings.done_days == "44" && shown(t)
+
+    click_days(mut t)
+    retype(mut t, "21")
+    t.press("close-settings")
+    assert !t.app.settings_open
+    assert t.app.store.prefs.done_days == 21
+}
+
+test "a ticked box is the accent with a check that reads on it in every theme" {
+    for p in every_pal() {
+        assert kit.contrast(mrow.settings.on_accent(p), p.accent) >= 3.0
+        let (on, off) = (mrow.settings.box_look(p, true), mrow.settings.box_look(p, false))
+        assert on.bg == .Some(p.accent) && on.border == .Some(p.accent)
+        assert off.bg.is_none() && off.border == .Some(p.secondary)
+    }
+    for p in [kit.Pal.new(false), kit.Pal.new(true)] {
+        assert mrow.settings.on_accent(p) == p.paper
+        assert kit.contrast(p.paper, p.accent) >= 4.5
+    }
+}
+
+test "an experiments commands are in the menu bar as soon as it is switched on" {
+    let t = trial("settings-experimental", 1240.0, 820.0)?
+    for (label, id) in [("Insights", mrow.actions.Cmd.Insights), ("Snooze until a date", .SnoozeDate), ("Find in a review", .FindNext), ("Find in job logs", .FindPrevious)] {
+        assert !t.app.actions.menu.any({ i => i.id == .Some(id) })
+        tick_box(mut t, label)
+        assert t.app.actions.menu.any({ i => i.id == .Some(id) })
+        tick_box(mut t, label)
+        assert !t.app.actions.menu.any({ i => i.id == .Some(id) })
+    }
+}
+
+test "the arrows choose among the theme swatches" {
+    let t = trial("settings-appearance", 1240.0, 820.0)?
+    let themes = kit.theme_options(true)
+    let light = t.app.store.prefs.light_theme.clone()
+    assert t.has("radiogroup", "Dark themes")
+    go(mut t, mrow.settings.set_id(.Dark))
+    t.key(.Home)
+    assert t.app.store.prefs.dark_theme == kit.MROW_THEME
+    assert t.focus_in(mrow.settings.set_id(.Dark)) && setting_chosen(t, "radio", "Mrow")
+
+    t.key(.Right)
+    assert t.app.store.prefs.dark_theme == themes[1].id
+    assert t.focus_in(mrow.settings.set_id(.Dark)) && setting_chosen(t, "radio", themes[1].name)
+    t.key(.Down)
+    assert t.app.store.prefs.dark_theme == themes[2].id
+    t.key(.Left)
+    t.key(.Up)
+    assert t.app.store.prefs.dark_theme == kit.MROW_THEME
+    t.key(.Left)
+    assert t.app.store.prefs.dark_theme == themes[themes.len() - 1].id
+    assert t.app.store.prefs.light_theme == light
+}
+
+test "the sheet is opened, changed and closed from the keyboard, which goes back where it was" {
+    let t = trial("to-review", 1240.0, 820.0)?
+    go(mut t, ui.key("root").child("header").child("more"))
+    let before = t.w.focused()
+    assert before != ui.NO_KEY
+    t.key_with(.Char(','), CTRL)
+    assert t.app.settings_open && t.focus_in(mrow.settings.nav_id())
+
+    t.key(.Home)
+    t.key(.Down)
+    let drafts = t.app.store.prefs.show_drafts
+    for _i in 0..20 {
+        if t.on() == "Show drafts in To review" { break }
+        t.key(.Tab)
+    }
+    assert t.on() == "Show drafts in To review"
+    t.key(.Space)
+    assert t.app.store.prefs.show_drafts != drafts
+
+    go(mut t, mrow.settings.choice_id(.Refresh))
+    t.key(.Enter)
+    t.key(.Home)
+    t.key(.Enter)
+    assert "${t.app.store.prefs.refresh_minutes}" == mrow.settings.REFRESH[0].0
+    t.key(.Escape)
+    assert !t.app.settings_open
+    assert "${t.on()} ${t.w.focused().bits}" == "More ${before.bits}"
+}
+
+priv fn every_theme() -> Vec<kit.Pal> {
+    let out: Vec<kit.Pal> = [kit.Pal.new(false), kit.Pal.new(true)]
+    for i in 0..kit.rex.COUNT { out.push(kit.Pal.from_rex(kit.rex.THEMES[i])) }
+    out
+}
+
+test "a field that edges itself takes the edge the sheets other fields have" {
+    for p in every_theme() {
+        let (field, bad) = (kit.field_shell(p, false, kit.RADIUS_MD), kit.field_shell(p, true, kit.RADIUS_MD))
+        assert field.border == .Some(p.strong_line) && field.bg == bad.bg && field.bg == .Some(p.paper)
+        assert field.pressed_border == .Some(mrow.settings.shortcuts.edge_of(p, .Listening))
+        assert kit.field_shell(p, false, kit.RADIUS_MD).border == .Some(mrow.settings.shortcuts.edge_of(p, .Idle))
+        assert kit.field_shell(p, true, kit.RADIUS_MD).border == .Some(mrow.settings.shortcuts.edge_of(p, .Refusing))
+    }
+}
+
+test "a light themes scrim is its own ink and a dark ones is black" {
+    for p in every_theme() {
+        if p.dark { assert p.scrim() == kit.shade(0.25) }
+        else { assert p.scrim() == kit.on(p.text, 0.3, p.chrome) }
+    }
+}

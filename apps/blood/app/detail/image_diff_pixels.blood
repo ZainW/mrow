@@ -1,0 +1,64 @@
+namespace mrow.images
+
+pub fn Loaded.diff_icon(loaded: Loaded) -> Option<view data.images.Picture> from { loaded } {
+    if loaded.picture is .Some(p) && p.w <= 96 && p.h <= 96 { .Some(p) } else { .None }
+}
+
+priv fn onion_key(s: State, old: data.images.Source, new: data.images.Source, amount: f32, dark: bool, tiles: f32) -> Option<str> {
+    let a = s.loaded.get_view(old.key())?.version
+    let b = s.loaded.get_view(new.key())?.version
+    .Some("onion|$a|$b|${amount.to_bits()}|$dark|${tiles.to_bits()}")
+}
+
+pub fn onion(s: State, window: u64, old: data.images.Source, new: data.images.Source, amount: f32, dark: bool, tiles: f32) -> Option<ui.ImageId> {
+    let key = onion_key(s, old, new, amount, dark, tiles)?
+    let t = s.textures.lookup((window, key))?
+    if t.image.is_none() { .None } else { .Some(t.image) }
+}
+
+/// Rune composites in sRGB. Keep a blended texture while this slider value is
+/// on screen. Large or animated pictures stay on the GPU to bound work on drag.
+pub fn prepare_onion(mut s: State, old: data.images.Source, new: data.images.Source, amount: f32, dark: bool, tiles: f32) {
+    let .Some(key) = onion_key(s, old, new, amount, dark, tiles) else { return }
+    if !s.loaded.contains(key) {
+        let .Some(a) = s.loaded.get_view(old.key()) else { return }
+        let .Some(b) = s.loaded.get_view(new.key()) else { return }
+        let .Some(first) = a.picture else { return }
+        let .Some(last) = b.picture else { return }
+        let .Some(picture) = blend(first, last, amount, dark, tiles) else { return }
+        s.serial += 1
+        let side = Side.Ready { size:(picture.w.to_f32(),picture.h.to_f32()), bytes:picture.pixels.len(), text_lost:false }
+        s.loaded.insert(key.clone(), Loaded { side, picture:.Some(move picture), version:s.serial })
+    }
+    let _ = s.visible.insert(key.clone())
+    let _ = s.shown.insert((s.window,key))
+}
+
+priv fn blend(a: data.images.Picture, b: data.images.Picture, amount: f32, dark: bool, tiles: f32) -> Option<data.images.Picture> {
+    if a.motion.is_some() || b.motion.is_some() || a.size != (a.w.to_f64(),a.h.to_f64()) || b.size != (b.w.to_f64(),b.h.to_f64()) { return .None }
+    let w = std.num.max(a.w,b.w).to_u64()
+    let h = std.num.max(a.h,b.h).to_u64()
+    if w*h > 256*1024 { return .None }
+    let checks = checks(dark)
+    let pixels = Vec.with_capacity<u8>(w*h*4)
+    for y in 0..h {
+        let row = ((y.to_f32()+0.5)*tiles).to_u64()
+        for x in 0..w {
+            let i = (y*a.w.to_u64()+x)*4
+            let j = (y*b.w.to_u64()+x)*4
+            let under = x < a.w.to_u64() && y < a.h.to_u64()
+            let over = x < b.w.to_u64() && y < b.h.to_u64()
+            let top = if over { b.pixels[j+3].to_f32()*amount/255.0 } else { 0.0 }
+            let base = if under { a.pixels[i+3].to_f32()*(1.0-top)/255.0 } else { 0.0 }
+            let tile = (row + ((x.to_f32()+0.5)*tiles).to_u64())%2*4
+            for k in 0..3u64 {
+                let c = checks[tile+k].to_f32()*(1.0-top-base)
+                if under { c += a.pixels[i+k].to_f32()*base }
+                if over { c += b.pixels[j+k].to_f32()*top }
+                pixels.push(c.round().clamp(0.0,255.0).to_u8())
+            }
+            pixels.push(if base+top == 0.0 { 0u8 } else { 255u8 })
+        }
+    }
+    .Some(data.images.Picture { size:(w.to_f64(),h.to_f64()), w:w.to_u32(), h:h.to_u32(), pixels, text_lost:false, motion:.None })
+}

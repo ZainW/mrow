@@ -1,0 +1,78 @@
+/// The structs of webgpu.h and wgpu.h, field for field. A pointer or handle is a `u64`, where 0 is `NULL`.
+namespace webgpu
+
+@repr(C) @derive(Copy) pub struct StringView { data: u64, length: u64 }
+@repr(C) @derive(Copy) struct Chained { next: u64, s_type: u32 }
+@repr(C) @derive(Copy) struct Extent { width: u32, height: u32, layers: u32 }
+@repr(C) @derive(Copy) struct Origin { x: u32, y: u32, z: u32 }
+
+/// Every callback info but that of uncaptured errors, which has no `mode`.
+@repr(C) @derive(Copy) pub struct CallbackInfo { next: u64, mode: u32, callback: u64, user1: u64, user2: u64 }
+@repr(C) @derive(Copy) struct ErrorCallbackInfo { next: u64, callback: u64, user1: u64, user2: u64 }
+
+@repr(C) @derive(Copy) struct InstanceDesc { next: u64, feature_count: u64, features: u64, limits: u64 }
+/// Only the start of it: the rest is for other systems.
+@repr(C) @derive(Copy) struct InstanceExtras { chain: Chained, backends: u64, flags: u64 }
+@repr(C) @derive(Copy) struct AdapterOptions { next: u64, level: u32, power: u32, fallback: u32, backend: u32, surface: u64 }
+@repr(C) @derive(Copy) struct AdapterFacts {
+    next: u64, vendor: StringView, architecture: StringView, device: StringView, description: StringView,
+    backend: u32, kind: u32, vendor_id: u32, device_id: u32, subgroup_min: u32, subgroup_max: u32,
+}
+@repr(C) @derive(Copy) struct DeviceDesc {
+    next: u64, label: StringView, feature_count: u64, features: u64, limits: u64,
+    queue_next: u64, queue_label: StringView, lost: CallbackInfo, error: ErrorCallbackInfo,
+}
+
+@repr(C) @derive(Copy) struct SurfaceDesc { next: u64, label: StringView }
+@repr(C) @derive(Copy) struct WaylandSource { chain: Chained, display: u64, surface: u64 }
+@repr(C) @derive(Copy) struct XcbSource { chain: Chained, connection: u64, window: u32 }
+@repr(C) @derive(Copy) pub struct SurfaceCaps {
+    next: u64, usages: u64, format_count: u64, formats: u64, present_count: u64, present_modes: u64, alpha_count: u64, alpha_modes: u64,
+}
+@repr(C) @derive(Copy) struct SurfaceConfig {
+    next: u64, device: u64, format: u32, usage: u64, width: u32, height: u32, view_count: u64, views: u64, alpha: u32, present: u32,
+}
+@repr(C) @derive(Copy) struct SurfaceFrame { next: u64, texture: u64, status: u32 }
+
+@repr(C) @derive(Copy) struct BufferDesc { next: u64, label: StringView, usage: u64, size: u64, mapped: u32 }
+@repr(C) @derive(Copy) struct TextureDesc {
+    next: u64, label: StringView, usage: u64, dimension: u32, size: Extent, format: u32, mips: u32, samples: u32, view_count: u64, views: u64,
+}
+@repr(C) @derive(Copy) struct ViewDesc {
+    next: u64, label: StringView, format: u32, dimension: u32, base_mip: u32, mips: u32, base_layer: u32, layers: u32, aspect: u32, usage: u64,
+}
+@repr(C) @derive(Copy) struct SamplerDesc {
+    next: u64, label: StringView, u: u32, v: u32, w: u32, mag: u32, min: u32, mipmap: u32, lod_min: f32, lod_max: f32, compare: u32, anisotropy: u16,
+}
+@repr(C) @derive(Copy) struct ShaderDesc { next: u64, label: StringView }
+@repr(C) @derive(Copy) struct WgslSource { chain: Chained, code: StringView }
+
+@repr(C) @derive(Copy) struct BufferSlot { next: u64, kind: u32, dynamic: u32, min_size: u64 }
+@repr(C) @derive(Copy) struct SamplerSlot { next: u64, kind: u32 }
+@repr(C) @derive(Copy) struct TextureSlot { next: u64, sample: u32, dimension: u32, multisampled: u32 }
+@repr(C) @derive(Copy) struct StorageSlot { next: u64, access: u32, format: u32, dimension: u32 }
+@repr(C) @derive(Copy) struct LayoutEntry {
+    next: u64, binding: u32, visibility: u64, array_size: u32, buffer: BufferSlot, sampler: SamplerSlot, texture: TextureSlot, storage: StorageSlot,
+}
+@repr(C) @derive(Copy) struct LayoutDesc { next: u64, label: StringView, count: u64, entries: u64 }
+@repr(C) @derive(Copy) struct GroupEntry { next: u64, binding: u32, buffer: u64, offset: u64, size: u64, sampler: u64, view_: u64 }
+@repr(C) @derive(Copy) struct GroupDesc { next: u64, label: StringView, layout: u64, count: u64, entries: u64 }
+@repr(C) @derive(Copy) struct PipelineLayoutDesc { next: u64, label: StringView, count: u64, layouts: u64, immediate_size: u32 }
+
+@repr(C) @derive(Copy) struct Blend { operation: u32, src: u32, dst: u32 }
+@repr(C) @derive(Copy) struct BlendPair { color: Blend, alpha: Blend }
+@repr(C) @derive(Copy) struct Target { next: u64, format: u32, blend: u64, mask: u64 }
+/// `WGPUVertexState` and `WGPUFragmentState`: `items` are vertex buffers in one and targets in the other.
+@repr(C) @derive(Copy) struct Stage { next: u64, module: u64, entry: StringView, constant_count: u64, constants: u64, count: u64, items: u64 }
+@repr(C) @derive(Copy) struct Primitive { next: u64, topology: u32, strip: u32, front: u32, cull: u32, unclipped: u32 }
+@repr(C) @derive(Copy) struct Multisample { next: u64, count: u32, mask: u32, alpha_to_coverage: u32 }
+@repr(C) @derive(Copy) struct PipelineDesc {
+    next: u64, label: StringView, layout: u64, vertex: Stage, primitive: Primitive, depth: u64, multisample: Multisample, fragment: u64,
+}
+
+@repr(C) @derive(Copy) struct Color { r: f64, g: f64, b: f64, a: f64 }
+@repr(C) @derive(Copy) struct Attachment { next: u64, view_: u64, slice: u32, resolve: u64, load: u32, store: u32, clear: Color }
+@repr(C) @derive(Copy) struct PassDesc { next: u64, label: StringView, count: u64, colors: u64, depth: u64, occlusion: u64, timestamps: u64 }
+@repr(C) @derive(Copy) struct CopyLayout { offset: u64, bytes_per_row: u32, rows: u32 }
+@repr(C) @derive(Copy) struct CopyBuffer { layout: CopyLayout, buffer: u64 }
+@repr(C) @derive(Copy) struct CopyTexture { texture: u64, mip: u32, origin: Origin, aspect: u32 }

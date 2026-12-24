@@ -1,0 +1,12 @@
+namespace mrow.images
+
+test "onion mixes sRGB bytes at the shared origin and keeps the checks outside both pictures" {
+    let a = data.images.Picture { w:2, h:1, size:(2.0,1.0), pixels:[255,0,0,255, 0,255,0,255], text_lost:false, motion:.None }
+    let b = data.images.Picture { w:1, h:2, size:(1.0,2.0), pixels:[0,0,255,255, 0,0,0,255], text_lost:false, motion:.None }
+    let mixed = blend(a,b,0.5,false,0.125).get()?
+    assert mixed.w == 2 && mixed.h == 2
+    assert mixed.pixels[0..4] == [128u8,0,128,255]
+    assert mixed.pixels[4..8] == [0u8,255,0,255]
+    assert mixed.pixels[8..12] == [128u8,128,128,255]
+    assert mixed.pixels[15] == 0
+}

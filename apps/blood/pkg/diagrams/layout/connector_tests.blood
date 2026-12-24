@@ -1,0 +1,36 @@
+namespace diagrams
+
+test "a connector draws its shaft then its end and start markers" {
+    let paint = Style.light()
+    let c = Canvas {}
+    let a = pt(10.0, 30.0)
+    let b = pt(70.0, 30.0)
+    let tips = ((a, pt(-1.0, 0.0)), (b, pt(1.0, 0.0)))
+    let e = Edge { from:0, to:1, start:.DiamondOpen, end:.Arrow, line:.Thick }
+    connector(mut c, [[pt(22.0, 30.0), pt(65.1, 30.0)]], tips, e, paint)
+    assert c.ops.len() == 4
+    assert !c.ops[0].fill && c.ops[0].width == 2.75
+    assert c.ops[1].fill && c.ops[1].points.len() == 3
+    assert c.ops[1].points[0].x == 70.0
+    assert c.ops[2].fill && c.ops[2].points.len() == 4
+    assert c.ops[2].points[0].x == 10.0
+    assert !c.ops[3].fill && c.ops[3].closed && c.ops[3].width == 2.75
+    connector(mut c, [[a, b]], tips, Edge { line:.Invisible, ..e }, paint)
+    assert c.ops.len() == 4
+}
+
+test "crow feet show minimum cardinality away from the entity" {
+    let c = Canvas {}
+    let a = pt(0.0, 20.0)
+    let b = pt(80.0, 20.0)
+    let e = Edge { from:0, to:1, start:.OnlyOne, end:.ZeroOrMore }
+    connector(mut c, [[a, b]], ((a, pt(-1.0, 0.0)), (b, pt(1.0, 0.0))), e, Style.dark())
+    assert c.ops.len() == 7
+    assert c.ops[1].points[0].x == 68.0
+    assert c.ops[1].points[1].y == 26.5
+    assert c.ops[2].points[1].y == 13.5
+    assert c.ops[3].fill && c.ops[4].closed
+    for p in c.ops[3].points { assert p.x >= 56.0 && p.x <= 64.0 }
+    assert c.ops[5].points[0].x == 5.0
+    assert c.ops[6].points[0].x == 10.0
+}

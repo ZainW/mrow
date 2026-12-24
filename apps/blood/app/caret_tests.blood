@@ -1,0 +1,70 @@
+namespace mrow
+
+priv fn draft_of(d: Stage) -> str {
+    d.app.draft_text(.Comment(d.app.store.selected_id.clone() ?? ""))
+}
+
+test "c puts the caret in the comment box from any tab" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for scene in ["to-review", "changes", "discussion"] {
+            let d = stage(scene)?
+            defer d.close()
+            d.settle()
+            d.hit(.Char('c'))
+            d.typed("Looks right.")
+            assert draft_of(d) == "Looks right."
+            assert d.app.landing.is_none()
+        }
+    }
+}
+
+test "a key pressed before the box shows ends the wait for it" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("to-review")?
+        defer d.close()
+        mrow.landing.tagged(mut d.app, MAIN, "a box that never comes")
+        d.settle()
+        assert d.app.landing.is_some()
+        d.hit(.Char('j'))
+        assert d.app.landing.is_none()
+    }
+}
+
+const EVERY_KEY: str = "the quick brown fox jumps over a lazy dog 0123456789 /?[]"
+
+test "a comment box takes every key it is typed with" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("to-review")?
+        defer d.close()
+        let id = d.app.store.selected_id.clone()
+        d.hit(.Char('c'))
+        d.typed(EVERY_KEY)
+        assert draft_of(d) == EVERY_KEY
+        assert d.app.store.selected_id == id
+    }
+}
+
+test "a field on one line takes the letters that are commands elsewhere" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("to-review")?
+        defer d.close()
+        d.press(.Char('k'), ui.Mods { cmd: true })
+        d.typed(EVERY_KEY)
+        assert d.app.store.filter == EVERY_KEY
+    }
+}
+
+test "return is a new line in a comment box" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("to-review")?
+        defer d.close()
+        d.hit(.Char('c'))
+        for (word, mods) in [("one", ui.Mods {}), ("two", ui.Mods { shift: true })] {
+            d.typed(word)
+            d.press(.Enter, mods)
+        }
+        d.typed("three")
+        assert draft_of(d) == "one\ntwo\nthree"
+        assert d.app.store.busy.is_none() && d.app.store.jobs.is_empty()
+    }
+}

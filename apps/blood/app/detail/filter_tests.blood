@@ -1,0 +1,81 @@
+namespace mrow.detail
+
+test "j and k step over the files the quick filter hides" {
+    let shown: Vec<u64> = [0, 2, 3, 6]
+    let late: Vec<u64> = [2, 3]
+    let none: Vec<u64> = []
+    assert step_shown(shown, .None, 1) == .Some(0)
+    assert step_shown(shown, .Some(0), 1) == .Some(2)
+    assert step_shown(shown, .Some(3), 1) == .Some(6)
+    assert step_shown(shown, .Some(6), 1) == .Some(6)
+    assert step_shown(shown, .Some(6), -1) == .Some(3)
+    assert step_shown(shown, .Some(0), -1) == .None
+    assert step_shown(shown, .Some(5), 1) == .Some(6)
+    assert step_shown(shown, .Some(5), -1) == .Some(3)
+    assert step_shown(shown, .Some(1), -1) == .Some(0)
+    assert step_shown(shown, .Some(1), 1) == .Some(2)
+    assert step_shown(shown, .Some(9), 1) == .Some(6)
+    assert step_shown(shown, .Some(9), -1) == .Some(6)
+    assert step_shown(late, .Some(0), -1) == .None
+    assert step_shown(late, .Some(0), 1) == .Some(2)
+    assert step_shown(none, .None, 1) == .None
+    assert step_shown(none, .Some(4), -1) == .None
+}
+
+priv fn filtered_app(head_sha: Option<str>) -> mrow.App fails { data.Failed } {
+    let app = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let _ = mrow.scenes.prepare(mut app, "changes")?
+    let id = app.store.selected_id.clone() ?? ""
+    app.pending_jump = .None
+    app.detail_tabs.insert(id.clone(), .Changes)
+    app.store.diffs.insert(id.clone(), .Loaded(mrow.fixtures.filter_files(["src/export.rs", "src/export.test.ts", "web/Button.stories.tsx", "pnpm-lock.yaml"])))
+    let some: Vec<data.Discussion> = []
+    if app.store.threads(id) is .Some(threads) { some.push(threads[0].clone()) }
+    for thread in mut some {
+        for note in mut thread.notes {
+            note.position = .Some(data.Position { new_path: .Some("src/export.test.ts"), old_path: .Some("src/export.test.ts"), new_line: .Some(2), head_sha: head_sha.clone() })
+        }
+    }
+    app.store.discussions.insert(id, .Loaded(move some))
+    move app
+}
+
+priv fn hiding(tests: bool, commits: bool) -> data.Prefs {
+    data.Prefs { quick_filter_hidden: if tests { ["tests"] } else { [] }, commits_mode: commits }
+}
+
+test "n and p in commits mode see the threads on hidden files" {
+    let app = filtered_app(.None)?
+    let id = app.store.selected_id.clone() ?? ""
+    app.store.prefs = hiding(true, false)
+    assert thread_places(app, id, .Changes).len() == 0
+    app.store.prefs = hiding(false, false)
+    assert thread_places(app, id, .Changes).len() == 1
+    app.store.prefs = hiding(true, true)
+    assert thread_places(app, id, .Changes).len() == 1
+    mrow.detail.filter.reveal(mut app, id, 1)
+    assert !app.revealed.holds(id, "src/export.test.ts")
+    assert app.revealed.version() == 0
+}
+
+test "the hidden threads are counted by their file outdated or not" {
+    let app = filtered_app(.Some("0ld5ha"))?
+    let id = app.store.selected_id.clone() ?? ""
+    app.store.diff_refs.insert(id.clone(), data.DiffRefs { base_sha: "b", start_sha: "s", head_sha: "n3wh3ad" })
+    app.store.prefs = hiding(true, false)
+    let _ = settle(mut app)
+    let .Some(page) = app.pages.page(id) else { assert false; return }
+    assert mrow.detail.filter.summary(app, page) == "1 hidden · 1 open thread"
+}
+
+test "j and k with nothing hidden step as without the filter" {
+    assert step_file(.Some(7), -1, 3) == .Some(1)
+    assert step_file(.Some(7), 1, 3) == .Some(2)
+    assert step_file(.None, 1, 3) == .Some(0)
+    assert step_file(.None, 1, 0) == .None
+    let app = filtered_app(.None)?
+    let id = app.store.selected_id.clone() ?? ""
+    app.store.prefs = hiding(false, false)
+    let _ = settle(mut app)
+    assert next_file(app, id, 1) == step_file(if app.spies.get_view(id) is .Some(s) { s.top } else { .None }, 1, 4)
+}

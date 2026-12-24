@@ -1,0 +1,286 @@
+namespace mrow
+
+fn Stage.find_in(d: Stage, within: str, key: str) -> Option<ui.Id> {
+    let n: view ui.engine.Decl = d.w.slab.v.decl
+    for i in 1..n.id.len() {
+        if n.id[i] == n.id[n.parent[i].to_u64()].child(key) && (within.is_empty() || under(d.w, i, within)) { return .Some(n.id[i]) }
+    }
+    .None
+}
+fn Stage.fill(d: Stage, id: ui.Id) -> ui.Color {
+    let n: view ui.engine.Decl = d.w.slab.v.decl
+    if n.find(id) is .Some(i) { return n.style_of(i.to_u64()).bg ?? ui.Color.clear() }
+    ui.Color.clear()
+}
+fn same_ink(a: ui.Color, b: ui.Color) -> bool {
+    std.f32.abs(a.r - b.r) + std.f32.abs(a.g - b.g) + std.f32.abs(a.b - b.b) + std.f32.abs(a.a - b.a) < 0.004
+}
+fn Stage.tip(d: Stage) -> str {
+    let t: view kit.Tips = d.app.tips
+    if t.target == 0 || t.quiet { return "" }
+    let out = t.text.clone()
+    for k in t.keys { out = "$out $k" }
+    out
+}
+fn Stage.rest_on(mut d: Stage, id: ui.Id) needs { ui.WindowHost } {
+    let .Some(r) = d.w.rect_of(id) else { assert false; return }
+    d.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0)
+    d.move_to(r.x + r.w / 2.0 + 1.0, r.y + r.h / 2.0)
+    d.wait(800)
+}
+fn Stage.key_of(d: Stage) -> str {
+    let n: view ui.engine.Decl = d.w.slab.v.decl
+    let .Some(i) = n.find(d.w.focused()) else { return "" }
+    let up = n.id[n.parent[i.to_u64()].to_u64()]
+    for k in ["fold", "viewed", "show-line", "reply", "resolve"] { if up.child(k) == d.w.focused() { return k.clone() } }
+    ""
+}
+
+test "tab down a long diff opens no tip at each file and the pointer still gets vieweds" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("big-diff")?
+        defer d.close()
+        d.app.pending_jump = .Some(.File(.Some(0)))
+        d.settle()
+        let .Some(fold) = d.find_in("", "fold") else { assert false; return }
+        d.focus(fold)
+        let heads: Vec<str> = []
+        for _ in 0..9u64 {
+            d.hit(.Tab)
+            d.wait(700)
+            heads.push(d.key_of())
+            assert d.tip() == ""
+        }
+        assert heads == ["viewed", "fold", "viewed", "fold", "viewed", "fold", "viewed", "fold", "viewed"]
+        for _ in 0..4u64 {
+            d.press(.Tab, ui.Mods { shift: true })
+            d.wait(700)
+            assert d.tip() == ""
+        }
+        assert d.key_of() == "viewed"
+        let viewed = d.w.focused()
+        d.rest_on(viewed)
+        assert d.tip() == "Mark as viewed and fold the file V"
+        assert d.node(viewed) is .Some(e) && e.role == "checkbox" && e.description == "Mark as viewed and fold the file, V"
+        let .Some(r) = d.w.rect_of(viewed) else { assert false; return }
+        d.click(r.x + 10.0, r.y + 10.0)
+        assert d.app.collapsed.len() == 1
+    }
+}
+
+test "a threads place keeps its tip for the pointer and resolve names e on the picked thread" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("discussion")?
+        defer d.close()
+        let .Some(place) = d.find_in("thread-t1", "show-line") else { assert false; return }
+        d.focus(place)
+        d.wait(700)
+        assert d.tip() == ""
+        d.rest_on(place)
+        assert d.tip() == "Show this line in the changes"
+        d.move_to(700.0, 816.0)
+        let .Some(resolve) = d.find_in("thread-t1", "resolve") else { assert false; return }
+        d.focus(resolve)
+        d.wait(700)
+        assert d.tip() == ""
+        let jump = mrow.detail.pick_thread(mut d.app, .Conversation, "t1")
+        assert jump.is_some()
+        d.app.pending_jump = move jump
+        d.settle()
+        let .Some(reply) = d.find_in("thread-t1", "reply") else { assert false; return }
+        d.focus(reply)
+        d.hit(.Tab)
+        d.wait(700)
+        assert d.key_of() == "resolve" && d.tip() == "Resolve Thread E"
+    }
+}
+
+test "every viewed mark is the same green" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for scene in ["commits", "start-file"] {
+            let d = stage(scene)?
+            defer d.close()
+            let p = kit.pal_for(true, d.app.store.prefs.dark_theme)
+            let n: view ui.engine.Decl = d.w.slab.v.decl
+            let on: Vec<u64> = []
+            let open: Vec<u64> = []
+            for i in 1..n.id.len() {
+                if n.id[i] != n.id[n.parent[i].to_u64()].child("viewed") || !(d.node(n.id[i]) is .Some(e) && e.role == "checkbox") { continue }
+                if d.fill(n.id[i]).a == 0.0 { open.push(i) }
+                if same_ink(d.fill(n.id[i]), p.hover) { on.push(i) }
+            }
+            assert on.len() == 1 && open.len() > 0
+            let marks: u64 = 0
+            let elsewhere: u64 = 0
+            let quiet: u64 = 0
+            assert !same_ink(d.fill(n.id[on[0]]), p.accent_soft)
+            for i in 1..n.id.len() {
+                let .Some(ink) = n.style_of(i).color else { continue }
+                let up = i
+                while up > 0 && up != on[0] && !open.contains(up) { up = n.parent[up].to_u64() }
+                if up == on[0] { assert !same_ink(ink, p.accent) }
+                if up == on[0] && same_ink(ink, p.green) { marks += 1 }
+                if up != on[0] && same_ink(ink, p.green) { elsewhere += 1 }
+                if open.contains(up) && n.id[i] == n.id[n.parent[i].to_u64()].child("mark") {
+                    assert same_ink(ink, p.tertiary)
+                    quiet += 1
+                }
+            }
+            assert marks > 0 && elsewhere > 0 && quiet > 0
+        }
+    }
+}
+
+fn approving(pending: bool, draft: bool, pipeline: Option<data.PipelineStatus>) -> Stage needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } {
+    let app = stage_app("to-review")?
+    let id = app.store.selected_id.clone() ?? ""
+    if !pending { app.store.discussions.insert(id.clone(), .Loaded([])) }
+    for a in mut app.store.accounts { for m in mut a.open { if m.id == id { m.draft = draft; m.pipeline = pipeline } } }
+    stage_on(move app, 1240.0, 820.0)?
+}
+
+test "approve is not the filled button on a draft or under a failed pipeline" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let ready = approving(false, false, .Some(.Success))?
+        defer ready.close()
+        let p = kit.pal_for(true, ready.app.store.prefs.dark_theme)
+        let .Some(id) = ready.find_in("", "approve") else { assert false; return }
+        assert same_ink(ready.fill(id), p.accent)
+        assert ready.node(id) is .Some(e) && e.label == "Approve" && e.description.is_empty() && e.shortcut == mrow.actions.keys_label(ready.app, .Approve)
+        let quiet: [(bool, data.PipelineStatus, str); 3] = [(true, .Success, "Still a draft"), (false, .Failed, "Its pipeline failed"), (true, .Failed, "Still a draft")]
+        for (draft, pipeline, said) in quiet {
+            let d = approving(false, draft, .Some(pipeline))?
+            defer d.close()
+            let .Some(at) = d.find_in("", "approve") else { assert false; return }
+            assert same_ink(d.fill(at), p.elevated)
+            assert d.node(at) is .Some(e) && e.label == "Approve" && e.description == said && e.shortcut == mrow.actions.keys_label(d.app, .Approve) && e.focusable
+            d.rest_on(at)
+            assert d.tip() == mrow.here("Approve Ctrl Shift A", "Approve ⇧ ⌘ A") && d.app.tips.more == [(said.clone(), [])]
+            let id = d.app.store.selected_id.clone() ?? ""
+            d.app.store.diff_refs.insert(id.clone(), data.DiffRefs { base_sha: "0".repeat(40), start_sha: "0".repeat(40), head_sha: "a".repeat(40) })
+            d.app.store.stage_sends()
+            let .Some(r) = d.w.rect_of(at) else { assert false; return }
+            d.click(r.x + r.w / 2.0, r.y + r.h / 2.0)
+            assert d.app.store.answer_send(.Ok(()), .Nothing, d.app.wall).is_some()
+            assert d.app.store.item(id) is .Some(m) && m.my_state == .Approved
+        }
+        let d = approving(true, true, .Some(.Failed))?
+        defer d.close()
+        let .Some(review) = d.find_in("review-button", "button") else { assert false; return }
+        let .Some(approve) = d.find_in("", "approve") else { assert false; return }
+        assert same_ink(d.fill(review), p.accent) && same_ink(d.fill(approve), p.elevated)
+        assert d.node(approve) is .Some(e) && e.label == "Approve…" && e.description.starts_with("Opens your review")
+        d.rest_on(approve)
+        assert d.tip().starts_with("Opens your review")
+        let item = mrow.fixtures.load(data.Date.from_seconds(1772539200)).accounts[0].open[0].clone()
+        let states: Vec<Option<data.PipelineStatus>> = [.None, .Some(.Success), .Some(.Running), .Some(.Pending), .Some(.Canceled)]
+        for s in states {
+            item.draft = false
+            item.pipeline = s
+            assert mrow.detail.approve_is_quiet(item).is_none()
+        }
+    }
+}
+
+test "a conversation on its way shows its outline and a lost one is said aloud" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let app = stage_app("discussion")?
+        let id = app.store.selected_id.clone() ?? ""
+        app.store.discussions.insert(id.clone(), .Loading)
+        let d = stage_on(move app, 1240.0, 820.0)?
+        defer d.close()
+        assert d.elements().any({ e => e.role == "status" && e.label == "Loading the conversation…" })
+        d.app.store.discussions.insert(id, .Failed("no network."))
+        d.settle()
+        assert d.find_in("", "threads-loading").is_none()
+        assert d.elements().any({ e => e.text.contains("Couldn’t load the conversation: no network.") || e.label.contains("Couldn’t load the conversation: no network.") })
+        assert d.elements().any({ e => e.role == "alert" })
+    }
+}
+
+test "a captured diff says a short line and its sign once" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("file-keys")?
+        defer d.close()
+        let nodes = d.elements()
+        for word in ["+", "}"] {
+            let lines = Set.new<i64>()
+            for e in nodes {
+                if e.text.trim() == word && e.rect[1] > 80.0 && e.rect[1] < 820.0 {
+                    assert lines.insert(std.f64.floor(e.rect[1]).to_i64())
+                }
+            }
+            assert !lines.is_empty()
+        }
+    }
+}
+
+test "a comment under a line copies its own words" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let app = stage_app("changes")?
+        let id = app.store.selected_id.clone() ?? ""
+        app.thread_folds.insert("$id|t4", true)
+        let d = stage_on(move app, 1240.0, 820.0)?
+        defer d.close()
+        let at: Option<ui.Rect> = .None
+        for _ in 0..40u64 {
+            for e in d.elements() { if e.role == "text" && e.text.starts_with("It backs off") && e.rect[1] > 200.0 && e.rect[1] < 700.0 { at = .Some(at_of(e)) } }
+            if at.is_some() { break }
+            d.send(.Wheel { x: 800.0, y: 500.0, dy: 200.0, precise: true })
+        }
+        let .Some(r) = at else { assert false; return }
+        d.quick(.Move { x: r.x + 0.5, y: r.y + 8.0 })
+        d.quick(.Down { x: r.x + 0.5, y: r.y + 8.0 })
+        d.quick(.Move { x: r.x + r.w - 1.0, y: r.y + 8.0 })
+        d.quick(.Up { x: r.x + r.w - 1.0, y: r.y + 8.0 })
+        d.press(.Char { ch: 'c' }, ui.Mods { cmd: true })
+        assert d.app.pending.any({ e => e is .Copy(_, text) && text == "It backs off to ten seconds after the first minute." })
+    }
+}
+
+test "a comment's buttons stand over the middle of its first line" {
+    let r = rig("discussion")?
+    let edits: u64 = 0
+    let deletes: u64 = 0
+    let seen = tree(r.w, r.s, Options {}).elements
+    for e in seen {
+        if e.role != "button" { continue }
+        if e.label == "Edit" { edits += 1 }
+        else if e.label == "Delete" || e.label == "Delete from Review" { deletes += 1 }
+        else { continue }
+        let middle = e.rect[1] + e.rect[3] / 2.0
+        let near = seen.any({ t => t.role == "text" && t.text == "Robin Okafor" && std.f64.abs(t.rect[1] + t.rect[3] / 2.0 - middle) <= 0.5 })
+        assert near
+    }
+    assert edits >= 2 && deletes >= 2
+}
+
+test "a file row's notes are written whole, a thread's reason after another note too" {
+    let r = rig("since-review")?
+    let seen = tree(r.w, r.s, Options {}).elements
+    let .Some(exported) = seen.find_index({ e => e.role == "text" && e.text == "4 exported" }) else { assert false; return }
+    let .Some(reply) = seen.find_index({ e => e.role == "text" && e.text == "Unseen reply" }) else { assert false; return }
+    let .Some(button) = seen.find_index({ e => e.label.starts_with("Show thread: Unseen reply, src/export/job.rs") }) else { assert false; return }
+    let letter = seen[exported].rect[2] / 10.0
+    assert std.f64.abs(seen[reply].rect[2] - letter * 12.0) < 0.1
+    assert std.f64.abs(seen[button].rect[2] - seen[reply].rect[2] - 23.0) < 0.1
+    let end = seen[exported].rect[0] + seen[exported].rect[2]
+    assert std.f64.abs(seen[button].rect[0] - end - (6.0 + letter + 2.0)) < 0.1
+}
+
+test "approve pressed over an open review panel with nothing pending approves" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = approving(false, false, .Some(.Success))?
+        defer d.close()
+        let id = d.app.store.selected_id.clone() ?? ""
+        d.app.store.diff_refs.insert(id.clone(), data.DiffRefs { base_sha: "0".repeat(40), start_sha: "0".repeat(40), head_sha: "a".repeat(40) })
+        d.app.store.stage_sends()
+        d.app.review_panel = .Some(id.clone())
+        d.settle()
+        let .Some(at) = d.find_in("", "approve") else { assert false; return }
+        let .Some(r) = d.w.rect_of(at) else { assert false; return }
+        d.click(r.x + r.w / 2.0, r.y + r.h / 2.0)
+        assert d.app.store.answer_send(.Ok(()), .Nothing, d.app.wall).is_some()
+        assert d.app.store.item(id) is .Some(m) && m.my_state == .Approved
+    }
+}

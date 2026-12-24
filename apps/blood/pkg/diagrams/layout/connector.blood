@@ -1,0 +1,202 @@
+namespace diagrams
+
+priv const ARROW: f32 = 7.0
+
+priv fn label_box(m: Measured) -> Point {
+    pt(m.size.x + 12.0, m.size.y + 6.0)
+}
+
+priv fn title_box(m: Measured, at: Point) -> Rect {
+    rect(at.x - 4.0, at.y - 4.0, at.x + m.size.x + 4.0, at.y + m.size.y + 4.0)
+}
+
+priv fn inset(h: Head) -> f32 {
+    match h {
+        .None | .OnlyOne | .ZeroOrOne | .OneOrMore | .ZeroOrMore => 0.0,
+        .Arrow => ARROW * 0.7,
+        .Circle => 8.0,
+        .Contains | .DiamondFilled | .DiamondOpen => 12.0,
+        .Cross => 4.0,
+        .OpenTriangle => 10.0
+    }
+}
+
+priv fn edge_pen(e: Edge, paint: Style) -> (Color, f32) {
+    let width: f32 = e.style.width ?? if e.line == .Thick { 2.75 } else { 1.5 }
+    let line = paint.palette.line
+    let color = if e.style.stroke is .Some(col) {
+        adapt_stroke(line, col, paint.palette.node_fill.to_oklab().0 < 0.5)
+    } else { line }
+    (color, width)
+}
+
+priv fn edge_gap(label: Option<Measured>, pos: Option<Point>) -> Option<Rect> {
+    let .Some(m) = label else { return .None }
+    let .Some(at) = pos else { return .None }
+    let s = label_box(m)
+    .Some(rect(at.x - s.x / 2.0, at.y - s.y / 2.0, at.x + s.x / 2.0, at.y + s.y / 2.0))
+}
+
+priv fn draw_edges(mut c: Canvas, ctx: Ctx, edges: [Edge], labels: [Option<Measured>],
+                   backs: [Color], titles: [Rect], flip: bool, font: Font, paint: Style) {
+    let routes: Vec<Option<(Route, Option<Rect>)>> = []
+    let gaps: Vec<(u64, Rect)> = []
+    for i in 0..edges.len() {
+        if ctx.placed.paths[i].len() <= 1 {
+            routes.push(.None)
+            continue
+        }
+        let r = ctx.route(i, flip, pt(inset(edges[i].start), inset(edges[i].end)))
+        let gap = edge_gap(labels[i], r.label)
+        if gap is .Some(g) { gaps.push((i, g)) }
+        routes.push(.Some((r, gap)))
+    }
+
+    let ink = paint.palette.text.alpha(paint.palette.text.a * 0.86)
+    for i in 0..edges.len() {
+        let e: view Edge = edges[i]
+        c.part(.Some(.Index(.Edge, i)))
+        let start = c.ops.len()
+        let color = edge_pen(e, paint).0
+        let back = if i < backs.len() { backs[i] } else { paint.palette.surface }
+        let lit: Option<(u64, Rect, Color)> = .None
+        if routes[i] is .Some(pair) {
+            let r: view Route = pair.0
+            let gap = pair.1
+            let runs = edge_runs(r.curve, gap, titles, gaps, i)
+            let tips = ((r.tip_start, r.dir_start), (r.tip_end, r.dir_end))
+            connector(mut c, runs, tips, e, paint)
+            if labels[i] is .Some(m) && r.label is .Some(at) && gap is .Some(g) {
+                let chip = rounded_rect(g.x0 + 1.0, g.y0 + 1.0, g.x1 - 1.0, g.y1 - 1.0, 4.0)
+                c.fill(move chip, over_linear(paint.palette.text.alpha(0.05), back))
+                lit = .Some((c.labels.len(), g, back))
+                c.label(m, at, font, ink, .Center)
+            }
+        } else {
+            let ctr = ctx.screen(ctx.placed.centers[e.from])
+            let size = ctx.sizes[e.from]
+            let anchor_x = pt(ctx.right_outline_x(e.from, ctr.y - size.y / 4.0),
+                              ctx.right_outline_x(e.from, ctr.y + size.y / 4.0))
+            let at = self_loop(mut c, e, ctr, size, anchor_x, paint)
+            if labels[i] is .Some(m) {
+                let b = label_box(m)
+                let g = rect(at.x, at.y - b.y / 2.0, at.x + b.x, at.y + b.y / 2.0)
+                lit = .Some((c.labels.len(), g, back))
+                c.label(m, pt(at.x + b.x / 2.0, at.y), font, ink, .Center)
+            }
+        }
+        if lit is .Some(l) && l.0 >= c.labels.len() { lit = .None }
+        c.trace(e.from, e.to, start, color, lit)
+    }
+    c.part(.None)
+}
+
+priv fn edge_intersects(b: Rect, g: Rect) -> bool {
+    b.x1 >= g.x0 && b.x0 <= g.x1 && b.y1 >= g.y0 && b.y0 <= g.y1
+}
+
+priv fn edge_runs(curve: Vec<Point>, gap: Option<Rect>, titles: [Rect],
+                  gaps: [(u64, Rect)], i: u64) -> Vec<Vec<Point>> {
+    let b = ink_bounds(curve)
+    let runs: Vec<Vec<Point>> = if gap is .Some(g) && edge_intersects(b, g) {
+        outside(curve, g)
+    } else { [curve.clone()] }
+    let cut: Vec<Vec<Point>> = []
+    for j in 0..titles.len()+gaps.len() {
+        let g = if j < titles.len() {
+            titles[j]
+        } else {
+            let other = gaps[j - titles.len()]
+            if other.0 == i { continue }
+            other.1
+        }
+        if !edge_intersects(b, g) { continue }
+        for run in runs { cut.append_move(outside(run, g)) }
+        std.mem.swap(mut runs, mut cut)
+        cut.clear()
+    }
+    runs
+}
+
+priv fn connector(mut c: Canvas, runs: [Vec<Point>], tips: ((Point, Point), (Point, Point)), e: Edge, paint: Style) {
+    if e.line == .Invisible { return }
+    let (color, width) = edge_pen(e, paint)
+    for run in runs {
+        if e.line == .Dotted {
+            c.dashed(run, width, color, 3.0, 3.0)
+        } else {
+            c.stroke(run.clone(), false, width, color)
+        }
+    }
+    edge_head(mut c, e.end, tips.1.0, tips.1.1, width, color, paint)
+    edge_head(mut c, e.start, tips.0.0, tips.0.1, width, color, paint)
+}
+
+priv fn edge_back(tip: Point, d: Point, by: f32) -> Point {
+    pt(tip.x - d.x * by, tip.y - d.y * by)
+}
+
+priv fn edge_bar(mut c: Canvas, at: Point, n: Point, width: f32, color: Color) {
+    c.stroke([pt(at.x + n.x * 6.0, at.y + n.y * 6.0), pt(at.x - n.x * 6.0, at.y - n.y * 6.0)],
+             false, width, color)
+}
+
+priv fn edge_head(mut c: Canvas, h: Head, tip: Point, d: Point, width: f32, color: Color, paint: Style) {
+    let fill = paint.palette.node_fill
+    match h {
+        .None => {},
+        .Arrow => c.fill(arrowhead(tip, d, ARROW + width, 5.0 + width * 1.6), color),
+        .OpenTriangle => c.shape(arrowhead(tip, d, 10.0, 9.0), fill, color, width),
+        .DiamondFilled => c.fill(diamond_head(tip, d, 12.0, 8.0), color),
+        .DiamondOpen => c.shape(diamond_head(tip, d, 12.0, 8.0), fill, color, width),
+        .Circle => c.shape(ellipse(edge_back(tip, d, 4.0), 4.0, 4.0), fill, color, width),
+        .Contains => {
+            let m = edge_back(tip, d, 6.0)
+            c.shape(ellipse(m, 6.0, 6.0), fill, color, width)
+            c.stroke([edge_back(tip, d, 0.0), edge_back(tip, d, 12.0)], false, width, color)
+            edge_bar(mut c, m, pt(-d.y, d.x), width, color)
+        },
+        .Cross => {
+            let m = edge_back(tip, d, 4.0)
+            let k: f32 = 3.5 / 1.4142135623730951
+            for a in [pt(d.x + d.y, d.y - d.x), pt(d.x - d.y, d.y + d.x)] {
+                c.stroke([pt(m.x - a.x * k, m.y - a.y * k), pt(m.x + a.x * k, m.y + a.y * k)],
+                         false, width, color)
+            }
+        },
+        .OnlyOne | .ZeroOrOne | .OneOrMore | .ZeroOrMore => crow(mut c, h, tip, d, width, color, paint)
+    }
+}
+
+// The minimum cardinality is the mark furthest from the entity.
+priv fn crow(mut c: Canvas, h: Head, tip: Point, d: Point, width: f32, color: Color, paint: Style) {
+    let n = pt(-d.y, d.x)
+    let many = h is .OneOrMore | .ZeroOrMore
+    if many {
+        let heel = edge_back(tip, d, 12.0)
+        for side in [1.0f32, -1.0f32] {
+            c.stroke([heel, pt(tip.x + n.x * 6.5 * side, tip.y + n.y * 6.5 * side)], false, width, color)
+        }
+    } else {
+        edge_bar(mut c, edge_back(tip, d, 5.0), n, width, color)
+    }
+    let inner: f32 = if many { 16.0 } else { 10.0 }
+    if h is .OnlyOne | .OneOrMore {
+        edge_bar(mut c, edge_back(tip, d, inner), n, width, color)
+    } else {
+        c.shape(ellipse(edge_back(tip, d, inner + 4.0), 4.0, 4.0), paint.palette.surface, color, width)
+    }
+}
+
+priv fn self_loop(mut c: Canvas, e: Edge, ctr: Point, size: Point, anchor_x: Point, paint: Style) -> Point {
+    let x = ctr.x + size.x / 2.0
+    let a = pt(anchor_x.x, ctr.y - size.y / 4.0)
+    let b = pt(anchor_x.y, ctr.y + size.y / 4.0)
+    let path: Vec<Point> = [a, pt(x + 18.0, a.y - 4.0), pt(x + 26.0, ctr.y), pt(x + 18.0, b.y + 4.0), b]
+    let dir_end = unit(path[3], b)
+    let dir_start = unit(path[1], a)
+    path[4] = edge_back(b, dir_end, inset(e.end))
+    path[0] = edge_back(a, dir_start, inset(e.start))
+    connector(mut c, [smooth(path)], ((a, dir_start), (b, dir_end)), e, paint)
+    pt(x + 30.0, ctr.y)
+}

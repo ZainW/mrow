@@ -1,0 +1,230 @@
+namespace data.words
+
+@derive(Eq)
+pub struct Changes { pub removed: Vec<data.Range> = [], pub inserted: Vec<data.Range> = [] }
+
+pub struct Merge {
+    pub text: str = ""
+    pub cuts: Vec<(u64,u64)> = []
+    pub removed: Vec<data.Range> = []
+    pub whitespace: bool = false
+    pub apart: bool = false
+}
+
+pub fn Merge.shift(m: Merge, at: u64, start: bool) -> u64 {
+    let pos = at
+    for cut in m.cuts { if cut.0 < at || (start && cut.0 == at) { pos += cut.1 } }
+    pos
+}
+
+priv fn valid(s: str, spans: [data.Range]) -> bool {
+    let last: u64 = 0
+    for r in spans {
+        if r.start < last || r.start > r.end || r.end > s.len() || !s.is_char_boundary(r.start) || !s.is_char_boundary(r.end) { return false }
+        last = r.end
+    }
+    true
+}
+
+priv fn blank(s: str, spans: [data.Range]) -> bool {
+    for r in spans { if !data.is_blank(s[r.start..r.end]) { return false } }
+    true
+}
+
+pub fn merge_words(old: str, new: str, removed: [data.Range], inserted: [data.Range]) -> Merge {
+    if !valid(old,removed) || !valid(new,inserted) { return Merge { text:new.clone(),apart:true } }
+    if blank(old,removed) && blank(new,inserted) { return Merge { text:new.clone(), whitespace:true } }
+    let out = Merge {}
+    let last: u64 = 0
+    let gone: u64 = 0
+    let added: u64 = 0
+    let j: u64 = 0
+    for r in removed {
+        let kept = r.start-gone
+        gone += r.end-r.start
+        if data.is_blank(old[r.start..r.end]) { continue }
+        while j < inserted.len() && kept > inserted[j].start-added {
+            added += inserted[j].end-inserted[j].start
+            j += 1
+        }
+        let pos = std.num.min(new.len(),kept+added)
+        if pos < last || !new.is_char_boundary(pos) { return Merge { text:new.clone(),apart:true } }
+        out.text.push(new[last..pos])
+        last = pos
+        let start = out.text.len()
+        out.text.push(old[r.start..r.end])
+        out.removed.push(data.Range { start,end:out.text.len() })
+        out.cuts.push((pos,r.end-r.start))
+    }
+    out.text.push(new[last..])
+    out
+}
+
+priv fn kind(c: std.text.Char, kit: bool) -> u8 {
+    if c == '_' || (c < 128 && std.text.is_ascii_alnum(c.to_u8())) { return 2 }
+    if !kit {
+        if c >= 128 { return 2 }
+        if c is ' ' | '\t' { return 1 }
+        return 0
+    }
+    if c == 173 || (c >= 192 && c <= 214) || (c >= 216 && c <= 246) || (c >= 248 && c <= 710) || (c >= 712 && c <= 727) || (c >= 734 && c <= 767) || (c >= 7680 && c <= 7935) { return 2 }
+    if c == 0xfeff || (std.text.is_whitespace(c) && !(c is 0x85 | '\r' | '\n')) { return 1 }
+    0
+}
+
+priv fn tokens(s: str, kit: bool) -> Vec<data.Range> {
+    let out: Vec<data.Range> = []
+    let i: u64 = 0
+    let prev: u8 = 0
+    while i < s.len() {
+        let ch = s.decode_char(i)
+        let k = kind(ch.c,kit)
+        let end = i+ch.len
+        if kit && ch.c == '\r' && end < s.len() && s.byte(end) == '\n' { end += 1 }
+        if k != 0 && k == prev {
+            let last = out.len()-1
+            out[last].end = end
+        } else { out.push(data.Range { start:i,end }) }
+        prev = k
+        i = end
+    }
+    out
+}
+
+priv fn same(a: str, x: data.Range, b: str, y: data.Range) -> bool {
+    a[x.start..x.end] == b[y.start..y.end]
+}
+
+priv fn isolated(keep: [bool], i: u64) -> bool {
+    i > 0 && i+1 < keep.len() && !keep[i-1] && !keep[i+1]
+}
+
+priv fn collect_ranges(words: [data.Range], keep: [bool]) -> Vec<data.Range> {
+    let out: Vec<data.Range> = []
+    for i in 0..words.len() {
+        if keep[i] { continue }
+        let n = out.len()
+        if n > 0 && out[n-1].end == words[i].start { out[n-1].end = words[i].end }
+        else { out.push(words[i]) }
+    }
+    out
+}
+
+priv fn spoken(s: str, words: [data.Range]) -> u64 {
+    let count: u64 = 0
+    for r in words { if !std.text.is_ascii_space(s.byte(r.start)) { count += 1 } }
+    count
+}
+
+pub fn changed_ranges(a: str, b: str) -> Option<Changes> {
+    if a.is_empty() || b.is_empty() || a.len() > 1000 || b.len() > 1000 || a == b { return .None }
+    let wa = tokens(a,false)
+    let wb = tokens(b,false)
+    let head: u64 = 0
+    while head < wa.len() && head < wb.len() && same(a,wa[head],b,wb[head]) { head += 1 }
+    let ea = wa.len()
+    let eb = wb.len()
+    while ea > head && eb > head && same(a,wa[ea-1],b,wb[eb-1]) { ea -= 1
+                                                                eb -= 1 }
+    let x = wa.view_of()[head..ea]
+    let y = wb.view_of()[head..eb]
+    let n = x.len()
+    let m = y.len()
+    let left = Vec.filled(n,false)
+    let right = Vec.filled(m,false)
+    let pairs: Vec<(u64,u64)> = []
+    if n*m > 0 && n*m <= 40000 {
+        let w = m+1
+        let dp: Vec<u32> = Vec.filled((n+1)*w,0)
+        for ii in 0..n {
+            let i = n-1-ii
+            for jj in 0..m {
+                let j = m-1-jj
+                let at = i*w+j
+                dp[at] = if same(a,x[i],b,y[j]) { dp[at+w+1]+1 } else { std.num.max(dp[at+w],dp[at+1]) }
+            }
+        }
+        let i: u64 = 0
+        let j: u64 = 0
+        while i < n && j < m {
+            if same(a,x[i],b,y[j]) {
+                left[i] = true
+                right[j] = true
+                pairs.push((i,j))
+                i += 1
+                j += 1
+            } else if dp[(i+1)*w+j] >= dp[i*w+j+1] { i += 1 } else { j += 1 }
+        }
+    }
+    let kept = spoken(a,wa.view_of()[..head])+spoken(a,wa.view_of()[ea..])
+    let joins: Vec<(u64,u64)> = []
+    for pair in pairs {
+        let r = x[pair.0]
+        if !std.text.is_ascii_space(a.byte(r.start)) { kept += 1 }
+        if a[r.start..r.end] == " " && isolated(left,pair.0) && isolated(right,pair.1) { joins.push(pair) }
+    }
+    if kept*2 < std.num.min(spoken(a,wa),spoken(b,wb)) { return .None }
+    for pair in joins { left[pair.0] = false
+                        right[pair.1] = false }
+    let removed = collect_ranges(x,left)
+    let inserted = collect_ranges(y,right)
+    let bytes = a.len()
+    for r in removed { bytes -= r.end-r.start }
+    if bytes.to_f64() < std.num.min(a.len(),b.len()).to_f64()*0.4 { return .None }
+    .Some(Changes { removed,inserted })
+}
+
+@derive(Copy)
+priv struct Path { priv x: u64 = 0, priv old: Option<data.Range> = .None, priv new: Option<data.Range> = .None }
+
+priv fn include(first: Option<data.Range>, next: data.Range) -> Option<data.Range> {
+    .Some(data.Range { start: (first ?? next).start, end: next.end })
+}
+
+priv fn too_long(s: str) -> bool {
+    if s.len() <= 1000 { return false }
+    let units: u64 = 0
+    for c in s.chars() {
+        units += if c > 65535 { 2 } else { 1 }
+        if units > 1000 { return true }
+    }
+    false
+}
+
+// Rune's experimental view wants only the enclosing ranges. Each Myers
+// diagonal can carry them directly, without retaining the complete edit path.
+pub fn word_diff(a: str, b: str) -> (Option<data.Range>,Option<data.Range>) {
+    if a == b || too_long(a) || too_long(b) { return (.None,.None) }
+    let x = tokens(a,true)
+    let y = tokens(b,true)
+    let off = x.len()+y.len()+1
+    let best: Vec<Option<Path>> = Vec.filled(2*off+1,.None)
+    for distance in 0..off {
+        let i = off-distance
+        while i <= off+distance {
+            let d = i
+            i += 2
+            let p = Path {}
+            if distance > 0 {
+                let remove = best[d-1]
+                let add = best[d+1]
+                best[d] = .None
+                let can_remove = remove is .Some(r) && r.x < x.len()
+                if add is .Some(q) && q.x+off > d && q.x+off-d <= y.len() && (!can_remove || (remove ?? p).x < q.x) {
+                    p = q
+                    p.new = include(p.new,y[p.x+off-d-1])
+                } else if can_remove {
+                    p = remove ?? continue
+                    p.old = include(p.old,x[p.x])
+                    p.x += 1
+                } else { continue }
+            }
+            let j = p.x+off-d
+            while p.x < x.len() && j < y.len() && same(a,x[p.x],b,y[j]) { p.x += 1
+                                                                          j += 1 }
+            if p.x == x.len() && j == y.len() { return (p.old,p.new) }
+            best[d] = .Some(p)
+        }
+    }
+    (.None,.None)
+}

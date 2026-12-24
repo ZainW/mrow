@@ -1,0 +1,62 @@
+namespace data.list_samples
+
+pub fn now() -> data.Date { data.samples.now() }
+
+pub fn hours_ago(hours: i64) -> data.Date { now().plus(-hours * data.HOUR_MS) }
+
+pub fn mine(iid: str, title: str, source: str, target: str) -> data.MergeRequest {
+    let m = data.samples.request(iid)
+    m.title = title.clone()
+    m.author = data.Person.new("me", "Me Myself")
+    m.created_at = now()
+    m.updated_at = now()
+    m.source_branch = source.clone()
+    m.target_branch = target.clone()
+    m.comment_count = 0
+    m.reviewers = []
+    m.additions = 0
+    m.deletions = 0
+    m.file_count = 0
+    m.pipeline = .Some(.Success)
+    m.requested_at = now()
+    m.first_requested_at = now()
+    m.requested_at_is_guess = true
+    m.my_state = .Unknown
+    m.unresolved_threads = .Some(0)
+    m
+}
+
+pub fn reviewer(name: str, state: data.ReviewState) -> data.Reviewer {
+    data.Reviewer { person: data.Person.new(name.lower(), name), state, approved: state == .Approved, kind: .Person }
+}
+
+pub fn file(old: str, new: str, diff: str, added: bool) -> data.FileDiff {
+    (data.FileDiff { old_path: old.clone(), new_path: new.clone(), diff: diff.clone(), new_file: added }).prepared()
+}
+
+pub fn files(paths: [str]) -> Vec<data.FileDiff> {
+    let out: Vec<data.FileDiff> = []
+    for i in 0..paths.len() {
+        let path: str = paths[i].clone()
+        let extra: u64 = 2 + i * 7 % 9
+        let diff: str = "@@ -1,4 +1,${4 + extra} @@\n // $path\n-const BATCH = 500;\n+const BATCH = 2000;\n"
+        for line in 0..extra { diff.push("+const step$line = cursor.after(rows[$line]);\n") }
+        diff.push(" export {};\n")
+        out.push(file(path, path, diff, path.contains("RetryBanner")))
+    }
+    out
+}
+
+pub fn note(id: i64, who: str, body: str, at: data.Date) -> data.Note {
+    data.Note { id, body: body.clone(), author: data.Person.new(who, who), created_at: at, system: false }
+}
+
+pub fn thread(id: str, move notes: Vec<data.Note>) -> data.Discussion { data.Discussion { id: id.clone(), individual_note: false, notes } }
+
+pub fn asked_rust(name: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out: Vec<str> = []
+    for line in std.sys.Fs.read_text("data/testdata/lists/$name.json")?.split("\n") {
+        if line.len() > 1 { out.push(if line.ends_with(",") { line[0..line.len() - 1].clone() } else { line.clone() }) }
+    }
+    out
+}

@@ -1,0 +1,97 @@
+namespace mrow
+
+test "the first-run heading fits one line at 760 points" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for scene in ["first-run", "first-run-one"] {
+            let d = stage_on(stage_app(scene)?, 760.0, 820.0)?
+            defer d.close()
+            let nodes = d.elements()
+            assert nodes.any({ e => e.role == "heading" && e.rect[3] == 31.0 })
+            assert nodes.any({ e => e.text.starts_with("Mrow reads your reviews") && e.rect[1] == 159.0 })
+        }
+    }
+}
+
+test "each forge says where it stands and what to type" {
+    let t = trial("first-run", 1240.0, 820.0)?
+    assert t.has("heading", "Connect a forge to start reviewing")
+    assert t.says("glab is installed, but not signed in")
+    assert t.says("glab auth login --hostname git.fieldnotes.example")
+    assert t.says("gh is installed, but not signed in")
+    assert t.seen().any({ e => e.text == "gh auth login" })
+    assert t.says("Mrow never sees a token")
+    assert !t.says("Pick a")
+
+    let one = trial("first-run-one", 1240.0, 820.0)?
+    assert one.says("gh isn’t installed.")
+    assert !one.seen().any({ e => e.text == "gh auth login" })
+    assert one.says("glab auth login")
+    let command = if std.os.macos() { "brew install gh" } else { "https://github.com/cli/cli#installation" }
+    assert one.seen().any({ e => e.text == command })
+}
+
+test "a forge switched off says so and opens its settings" {
+    let t = trial("first-run", 1240.0, 820.0)?
+    t.app.store.prefs.github_enabled = false
+    t.w.invalidate()
+    t.settle()
+    assert t.says("GitHub is switched off in Settings.")
+    assert t.shows("first-run-gitlab") && t.shows("command-sign-in-gitlab")
+    assert !t.shows("command-sign-in-github")
+    t.app.settings_tab = .Queue
+    t.press("open-accounts-github")
+    assert t.app.settings_open && t.app.settings_tab == .Accounts
+}
+
+test "every control is a tab stop with a name" {
+    let t = trial("first-run-one", 1240.0, 820.0)?
+    let stops: Vec<str> = []
+    for _i in 0..40 {
+        t.key(.Tab)
+        let name = t.on()
+        if name.is_empty() { continue }
+        if stops.contains(name) { break }
+        stops.push(move name)
+    }
+    assert stops.contains("Copy the GitLab sign-in command")
+    assert stops.any({ s => s == "Copy the GitHub install command" || s.starts_with("Copy the link") })
+    assert stops.contains("Check Again")
+}
+
+test "copying puts the command on the clipboard" {
+    let t = trial("first-run", 1240.0, 820.0)?
+    t.press("copy-sign-in-gitlab")
+    assert t.copied() == "glab auth login --hostname git.fieldnotes.example"
+    t.press("copy-sign-in-github")
+    assert t.copied() == "gh auth login"
+}
+
+test "the headers search still opens the palette with no account" {
+    let t = trial("first-run", 1240.0, 820.0)?
+    assert t.shows("first-run")
+    t.press("search")
+    assert t.app.palette.open
+    let offered = mrow.actions.listed(t.app)
+    assert offered.any({ c => c.title.starts_with("Settings") })
+    assert !offered.any({ c => c.title == "Filter the List" })
+}
+
+test "the view goes as soon as one account works" {
+    let t = trial("first-run", 1240.0, 820.0)?
+    assert t.shows("first-run")
+    for i in 0..t.app.store.accounts.len() {
+        if t.app.store.accounts[i].forge == .Gitlab {
+            t.app.store.accounts[i].error = .None
+            t.app.store.accounts[i].me = .Some(data.Person.new("robin", "Robin"))
+        }
+    }
+    t.w.invalidate()
+    t.settle()
+    assert !t.shows("first-run")
+    let looking = trial("first-run", 1240.0, 820.0)?
+    looking.app.store.accounts.clear()
+    looking.app.store.is_loading = true
+    looking.w.invalidate()
+    looking.settle()
+    assert !looking.shows("first-run")
+}

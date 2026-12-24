@@ -1,0 +1,235 @@
+namespace mrow
+
+priv const USAGE: str = """
+    usage: mrow [--scene NAME] [--theme dark|light] [--size WxH]
+      --list-scenes       print the scene names and exit
+      --list-windows      print the scene’s window keys and exit
+      --window KEY        select a window for capture (default main)
+      --snap OUT.png      render offscreen to a PNG
+      --tree OUT.json     write the laid-out elements in points
+      --script FILE       replay timed JSON input offscreen
+      --bench-page [LINES] time a review's page on a made-up diff
+      --bench-viewer big|huge [RUNS] [model] time Rune's diff view on a made-up diff, as lines a script reads; `model` leaves the scrolling out
+      --bench DIR [LABEL] replay a recorded queue and write results-LABEL.json
+      --scale N           pixels per point (default 2)
+      --at SECONDS        virtual capture time (default 0)
+      --settle            settle layout before capture
+      --queue FORGE       read a gitlab or github queue
+      --ask-models [QUESTION] [--agent cursor|claude|opencode|pi]
+      --bench-ask FOLDER [LABEL] [TURNS]
+      --banner            check notification delivery
+      --release-notes VERSION [DEMO_URL]
+      --demo-timing [VERSION]
+      --update            check for and install an update
+      --read-only         change nothing on GitLab or GitHub (or MROW_READ_ONLY=1)
+      --version           print the version and exit
+      --help              show this usage
+    """
+
+priv struct Options {
+    priv scene: str = ""
+    priv theme: str = ""
+    priv window: str = "main"
+    priv list_windows: bool = false
+    priv size: Option<ui.app.Size> = .None
+    priv scale: f64 = 2.0
+    priv snap: str = ""
+    priv tree: str = ""
+    priv script: str = ""
+    priv settle: bool = false
+    priv at: f64 = 0.0
+}
+
+priv struct Invalid { priv message: str }
+
+priv fn parse(args: Vec<str>) -> Options fails { Invalid } {
+    let opt = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        let flag = args[i]
+        i += 1
+        if flag == "--settle" { opt.settle = true; continue }
+        if flag == "--list-windows" { opt.list_windows = true; continue }
+        if flag == "--read-only" { continue }
+        if i == args.len() || args[i].is_empty() || args[i].starts_with("--") {
+            fail Invalid { message: "Unexpected or incomplete option: $flag" }
+        }
+        let arg = args[i]
+        i += 1
+        match flag {
+            "--scene" => opt.scene = arg.clone()
+            "--theme" if arg == "dark" || arg == "light" => opt.theme = arg.clone()
+            "--window" => opt.window = arg.clone()
+            "--snap" => opt.snap = arg.clone()
+            "--tree" => opt.tree = arg.clone()
+            "--script" => opt.script = arg.clone()
+            "--at" => {
+                opt.at = std.num.parse_f64(arg) ?? -1.0
+                if !std.f64.is_finite(opt.at) || opt.at < 0.0 || opt.at > 1.0e9 {
+                    fail Invalid { message: "Invalid capture time: $arg" }
+                }
+            }
+            "--scale" => {
+                opt.scale = std.num.parse_f64(arg) ?? 0.0
+                if !(opt.scale >= 0.25 && opt.scale <= 16.0) { fail Invalid { message: "Invalid scale: $arg" } }
+            }
+            "--size" => {
+                let parts = arg.split("x")
+                let w = std.num.parse_u64(parts[0]) ?? 0
+                let h = if parts.len() == 2 { std.num.parse_u64(parts[1]) ?? 0 } else { 0 }
+                if w == 0 || h == 0 || w > 16384 || h > 16384 { fail Invalid { message: "Invalid size: $arg" } }
+                opt.size = .Some(ui.app.Size.new(w.to_f32(), h.to_f32()))
+            }
+            _ => fail Invalid { message: "Invalid option: $flag $arg" }
+        }
+    }
+    opt
+}
+
+priv struct Fonts { priv dir: str, priv icons: str }
+
+priv fn fonts_here() -> Fonts needs { std.sys.Fs, std.sys.Process } fails { Invalid } { fonts_of(data.update.running_exe() ?? "")? }
+
+priv fn fonts_of(exe: str) -> Fonts needs { std.sys.Fs } fails { Invalid } {
+    let bin = std.path.parent(exe) ?? "."
+    let beside = if std.os.macos() { "../Resources/fonts" } else { "fonts" }
+    for dir in [std.path.join(bin, beside), std.path.join(bin, "../../desktop/assets/fonts"),
+                "apps/desktop/assets/fonts", "../desktop/assets/fonts", "../../desktop/assets/fonts"] {
+        if !(std.sys.Fs.exists(std.path.join(dir, "InterVariable.ttf")) ?? false) { continue }
+        for assets in [dir.clone(), std.path.join(bin, "../kit/assets"), std.path.join(dir, "../../../blood/kit/assets")] {
+            let icons = std.path.join(assets, "mrow-icons.ttf")
+            if std.sys.Fs.exists(icons) ?? false { return Fonts { dir: dir.clone(), icons: move icons } }
+        }
+    }
+    fail Invalid { message: "Can’t find Mrow’s fonts. Put fonts/ next to the executable." }
+}
+
+priv fn start(args: Vec<str>) -> u8 needs { std.os.Libc, std.sys.Poll, std.sys.Net, dbus.Dial, std.sys.Stdio, std.sys.Fs, std.sys.Env,
+    ui.WindowHost, Native, Wake, Loader, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.ProcSys, ask.Exits, desktop.Mac }
+    fails { Invalid, std.sys.IoError, data.Failed } {
+    if args.contains("--version") { std.sys.Stdio.write_out("mrow ${data.update.running()}\n")?; return 0 }
+    if args.contains("--help") { std.sys.Stdio.write_out("$USAGE\n")?; return 0 }
+    if args.contains("--bench-page") {
+        let lines = std.num.parse_u64(argument(args, "--bench-page", 1) ?? "20000") ?? 20000
+        for worker in [false, true] { let _ = bench_page(lines, worker)? }
+        return 0
+    }
+    if args.contains("--bench-viewer") {
+        let runs = std.num.parse_u64(argument(args, "--bench-viewer", 2) ?? "30") ?? 30
+        return bench_viewer(argument(args, "--bench-viewer", 1) ?? "big", std.num.max(runs, 2), argument(args, "--bench-viewer", 3) != .Some("model"))?
+    }
+    if args.contains("--bench") {
+        let .Some(folder) = argument(args, "--bench", 1) else { tell("usage: mrow --bench <folder> [label]\n"); return 2 }
+        return bench(folder, argument(args, "--bench", 2) ?? "blood")?
+    }
+    if args.contains("--update") {
+        return data.update.run_cli(data.update.running_exe()) { line => tell("$line\n") }
+    }
+    if args.contains("--banner") { return if std.os.macos() { mac_banner_check()? } else { banner_check()? } }
+    if args.contains("--queue") { return dump_queue(argument(args, "--queue", 1) ?? "")? }
+    if args.contains("--ask-models") { return dump_models(args) }
+    if args.contains("--bench-ask") {
+        let .Some(dir) = argument(args, "--bench-ask", 1) else { fail Invalid { message: "Give --bench-ask an output folder." } }
+        let label = argument(args, "--bench-ask", 2) ?? "blood"
+        let turns = std.text.parse_u64(argument(args, "--bench-ask", 3) ?? "60") ?? 60
+        let fonts = fonts_here()?
+        return mrow.ask.benchmark(dir, label, turns, fonts.dir, fonts.icons)?
+    }
+    if args.contains("--release-notes") || args.contains("--demo-timing") {
+        std.sys.Stdio.write_out(notes_output(args, std.sys.Env.var("MROW_WHATS_NEW"))?)?
+        return 0
+    }
+    if args.contains("--list-scenes") {
+        std.sys.Stdio.write_out("${std.text.join(mrow.scenes.names(), "\n")}\n")?
+        return 0
+    }
+    let opt = parse(args)?
+    if std.os.linux() { skip_absent_drivers() }
+    let headless = !opt.tree.is_empty() || !opt.snap.is_empty() || !opt.script.is_empty() || opt.list_windows
+    let offline = headless || !opt.scene.is_empty()
+    let exe = data.update.running_exe()
+    let read_only = data.read_only.on()
+    if !offline && data.update.ENABLED { data.update.await_previous() }
+    // macOS keeps one copy of an app running by itself, and has no bus to claim a name on.
+    let line: Option<desktop.Line> = if offline || std.os.macos() { .None } else { claim(!read_only)? }
+    defer let_go(move line)
+    if !offline && line.is_none() && !std.os.macos() {
+        if !read_only { return 0 }
+        std.sys.Stdio.eprintln("Mrow is already running. Quit it, then start it read-only.")
+        return 1
+    }
+    let locale = mrow.snooze_date.locale_of([std.sys.Env.var("LANGUAGE") ?? "", std.sys.Env.var("LC_ALL") ?? "",
+        std.sys.Env.var("LC_MESSAGES") ?? "", std.sys.Env.var("LANG") ?? ""])
+    let zone = data.local_zone()
+    let app: App = if offline {
+        let a = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+        a.locale = move locale
+        a
+    } else {
+        let _ = data.update.sweep(exe)
+        let loaded = data.prefs.load()
+        let a = App.new(move loaded.prefs, zone.clone(), std.sys.Env.var("HOME") ?? "", false)
+        a.locale = move locale
+        a.exe = move exe
+        a.fresh = loaded.fresh
+        if loaded.unsaved { a.store.settings_changed() }
+        a.wall = data.Date.now()
+        let path = data.drafts.path_in(data.paths.config_dir())
+        let draft_text = data.drafts.read(path)
+        a.drafts_save = data.drafts.Saver.open(path, draft_text, mut a.drafts, a.wall)
+        restore_review(mut a, data.cache.Disk.standard())
+        a
+    }
+    let scene = mrow.scenes.prepare(mut app, opt.scene)?
+    if offline && std.sys.Env.var("MROW_SCENE_REDUCED_MOTION") == .Some("1") { app.reduced = true }
+    if read_only { app.only_read() }
+    if opt.scene == "whats-new" && std.sys.Env.var("MROW_WHATS_NEW") is .Some(version) {
+        mrow.whats_new.select_version(mut app,version)
+    }
+    if opt.scene == "bench" && std.sys.Env.var("MROW_BENCH_DIR") is .Some(dir) {
+        let rec = recording(dir)?
+        fill_recording(mut app, rec, decode_diffs(rec))
+    }
+    if offline && data.spelling.on(app.store.prefs) { mrow.spelling.land(mut app, 0, spell.load([])) }
+    if offline && std.sys.Env.var("MROW_SCENE_THEME") is .Some(theme) {
+        app.store.prefs.light_theme = theme.clone()
+        app.store.prefs.dark_theme = move theme
+    }
+    app.system_dark = opt.theme == "dark" || (opt.theme.is_empty() && headless)
+    app.dark = match app.store.prefs.appearance { .Dark => true, .Light => false, .System => app.system_dark }
+    app.system_theme = opt.theme.is_empty() && app.store.prefs.appearance == .System
+    app.mac_keys = writes_mac_keys(headless, std.sys.Env.var("MROW_SCENE_KEYS") ?? "")
+    if scene is .Unknown { fail Invalid { message: "Unknown scene: ${opt.scene}" } }
+    if opt.list_windows {
+        for seat in app.seats { std.sys.Stdio.write_out("${seat.key}\n")? }
+        return 0
+    }
+    let fonts = fonts_here()?
+    let log = mrow.diagnostics.listen()
+    let dir = data.paths.cache_dir()
+    if headless {
+        defer {
+            mrow.diagnostics.stop(log.write)
+            mrow.diagnostics.record(log.read, dir, zone)
+        }
+        let .Some(i) = app.seats.find_index({ seat => seat.key == opt.window }) else {
+            fail Invalid { message: "Unknown window: ${opt.window}" }
+        }
+        let id = app.seats[i].id
+        let size = opt.size ?? app.seats[i].size
+        return capture(mut app, id, size, opt, fonts)?
+    }
+    run(mut app, opt, fonts, line, log.read, log.write, dir, zone)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, dbus.Kernel, ui.WindowHost, Native, Wake, Loader, std.sys.ProcSys, ask.Exits, desktop.Mac } {
+        provide { dbus.Dial.Live } {
+            try { start(std.os.args())? } catch {
+                Invalid { message } => { std.sys.Stdio.eprintln(message); 2 }
+                data.Failed { message } => { std.sys.Stdio.eprintln(message); 1 }
+                std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("Mrow: $path: $kind"); 1 }
+            }
+        }
+    }
+}

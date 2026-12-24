@@ -1,0 +1,220 @@
+namespace data.file_tree
+
+pub const FLAT_UP_TO: u64 = 8
+pub const ROW_BUDGET: u64 = 14
+
+@derive(Copy, Eq, Show)
+pub enum Node {
+    Folder(u64)
+    File(u64)
+}
+
+@derive(Eq, Show)
+pub struct Folder {
+    pub path: str,
+    pub label_at: u64,
+    pub depth: u64,
+    pub children: Vec<Node> = [],
+    pub files: Vec<u64> = [],
+    pub added: u64 = 0,
+    pub removed: u64 = 0,
+}
+
+@derive(Eq, Show)
+pub struct FileTree {
+    pub folders: Vec<Folder> = [],
+    pub roots: Vec<Node> = [],
+    pub label_at: Vec<u64> = [],
+    pub depth: Vec<u64> = [],
+    pub open_depth: u64 = 0,
+}
+
+@derive(Copy, Eq, Show)
+pub struct Count {
+    pub added: u64,
+    pub removed: u64,
+}
+
+priv struct Raw {
+    order: Vec<Node> = [],
+    dirs: Map<str, u64> = Map.new<str, u64>(),
+    end: u64 = 0,
+}
+
+pub fn FileTree.new(files: [data.FileDiff]) -> FileTree {
+    let paths: Vec<str> = []
+    let counts: Vec<Count> = []
+    for i in 0..files.len() {
+        paths.push(files[i].path())
+        counts.push(Count { added: files[i].added, removed: files[i].removed })
+    }
+    FileTree.of(paths, counts)
+}
+
+pub fn FileTree.of_kept(files: [data.FileDiff], keep: [u64]) -> FileTree {
+    let paths: Vec<str> = []
+    let counts: Vec<Count> = []
+    for f in keep {
+        paths.push(files[f].path())
+        counts.push(Count { added: files[f].added, removed: files[f].removed })
+    }
+    let tree = FileTree.of(paths, counts)
+    real(mut tree.roots, keep)
+    for folder in mut tree.folders {
+        real(mut folder.children, keep)
+        for i in 0..folder.files.len() { folder.files[i] = keep[folder.files[i]] }
+    }
+    let label_at: Vec<u64> = zeros(files.len())
+    let depth: Vec<u64> = zeros(files.len())
+    for i in 0..keep.len() {
+        label_at[keep[i]] = tree.label_at[i]
+        depth[keep[i]] = tree.depth[i]
+    }
+    tree.label_at = label_at
+    tree.depth = depth
+    tree
+}
+
+priv fn real(mut nodes: [Node], keep: [u64]) {
+    for node in mut nodes {
+        if node is .File(f) { node = .File(keep[f]) }
+    }
+}
+
+priv fn zeros(n: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for _ in 0..n { out.push(0) }
+    out
+}
+
+pub fn FileTree.of(paths: [str], counts: [Count]) -> FileTree {
+    let tree = FileTree { label_at: zeros(paths.len()), depth: zeros(paths.len()) }
+    if paths.len() <= FLAT_UP_TO {
+        for f in 0..paths.len() { tree.roots.push(.File(f)) }
+        return tree
+    }
+    let raw: Vec<Raw> = [Raw {}]
+    for f in 0..paths.len() {
+        let path: view str = paths[f]
+        let at: u64 = 0
+        let from: u64 = 0
+        loop {
+            let slash: u64 = std.bytes.find_byte(path, from, path.len(), '/')
+            if slash == path.len() { break }
+            let name: view str = path[from..slash]
+            from = slash + 1
+            if raw[at].dirs.lookup_str(name) is .Some(dir) {
+                at = dir
+                continue
+            }
+            let dir: u64 = raw.len()
+            raw[at].dirs.insert(name.to_owned(), dir)
+            raw[at].order.push(.Folder(dir))
+            raw.push(Raw { end: from })
+            at = dir
+        }
+        raw[at].order.push(.File(f))
+    }
+    tree.roots = tree.children(raw, paths, counts, 0, 0, 0, .None)
+    tree.open_depth = tree.fitting_depth()
+    tree
+}
+
+pub fn FileTree.opens(t: FileTree, d: u64) -> bool { t.folders[d].depth < t.open_depth }
+
+pub fn FileTree.rows(t: FileTree, open: u64 -> bool) -> Vec<Node> { t.rows_of(open, { _ => true }) }
+
+pub fn FileTree.rows_of(t: FileTree, open: u64 -> bool, keep: u64 -> bool) -> Vec<Node> {
+    let rows: Vec<Node> = []
+    t.push_rows(t.roots, open, keep, mut rows)
+    rows
+}
+
+priv fn FileTree.push_rows(t: FileTree, nodes: [Node], open: u64 -> bool, keep: u64 -> bool, mut rows: Vec<Node>) {
+    for node in nodes {
+        match node {
+            .File(f) => if keep(f) { rows.push(node) },
+            .Folder(d) => {
+                if !t.folders[d].files.any({ f => keep(f) }) { continue }
+                rows.push(node)
+                if open(d) { t.push_rows(t.folders[d].children, open, keep, mut rows) }
+            },
+        }
+    }
+}
+
+pub fn FileTree.depth_of(t: FileTree, node: Node) -> u64 {
+    match node {
+        .Folder(d) => t.folders[d].depth,
+        .File(f) => t.depth[f],
+    }
+}
+
+priv fn FileTree.fitting_depth(t: FileTree) -> u64 {
+    let deepest: u64 = 0
+    for folder in t.folders { deepest = std.num.max(deepest, folder.depth + 1) }
+    let fits: u64 = 0
+    while fits < deepest && t.rows({ d => t.folders[d].depth < fits + 1 }).len() <= ROW_BUDGET { fits += 1 }
+    fits
+}
+
+priv fn FileTree.children(mut t: FileTree, raw: [Raw], paths: [str], counts: [Count], at: u64, label_at: u64, depth: u64, parent: Option<u64>) -> Vec<Node> {
+    let nodes: Vec<Node> = []
+    for child in raw[at].order {
+        nodes.push(match child {
+            .File(f) => t.file(f, label_at, depth),
+            .Folder(dir) => t.dir(raw, paths, counts, dir, label_at, depth),
+        })
+    }
+    let .Some(p) = parent else { return nodes }
+    for node in nodes {
+        match node {
+            .File(f) => {
+                t.folders[p].files.push(f)
+                t.folders[p].added += counts[f].added
+                t.folders[p].removed += counts[f].removed
+            },
+            .Folder(d) => {
+                for i in 0..t.folders[d].files.len() {
+                    let f: u64 = t.folders[d].files[i]
+                    t.folders[p].files.push(f)
+                }
+                let (added, removed): (u64, u64) = (t.folders[d].added, t.folders[d].removed)
+                t.folders[p].added += added
+                t.folders[p].removed += removed
+            },
+        }
+    }
+    nodes
+}
+
+priv fn FileTree.file(mut t: FileTree, f: u64, label_at: u64, depth: u64) -> Node {
+    t.label_at[f] = label_at
+    t.depth[f] = depth
+    .File(f)
+}
+
+priv fn FileTree.dir(mut t: FileTree, raw: [Raw], paths: [str], counts: [Count], from: u64, label_at: u64, depth: u64) -> Node {
+    let dir: u64 = from
+    while raw[dir].order.len() == 1 {
+        match raw[dir].order[0] {
+            .Folder(only) => { dir = only },
+            .File(only) => return t.file(only, label_at, depth),
+        }
+    }
+    let end: u64 = raw[dir].end
+    let d: u64 = t.folders.len()
+    t.folders.push(Folder { path: paths[first_file(raw, dir)][0..end].clone(), label_at, depth })
+    t.folders[d].children = t.children(raw, paths, counts, dir, end, depth + 1, .Some(d))
+    .Folder(d)
+}
+
+priv fn first_file(raw: [Raw], from: u64) -> u64 {
+    let dir: u64 = from
+    loop {
+        match raw[dir].order[0] {
+            .File(f) => return f,
+            .Folder(d) => { dir = d },
+        }
+    }
+}

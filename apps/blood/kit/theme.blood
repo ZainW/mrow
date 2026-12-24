@@ -1,0 +1,250 @@
+namespace kit
+
+pub const HEADER_HEIGHT: f32 = 40.0
+pub const GUTTER: f32 = 8.0
+pub const CARD_RADIUS: f32 = 12.0
+pub const TRAFFIC_LIGHTS_WIDTH: f32 = if std.os.macos() { 76.0 } else { 8.0 }
+pub const READING_WIDTH: f32 = 640.0
+pub const ACTION_HEIGHT: f32 = 30.0
+pub const ACTION_PRESS: f32 = 0.98
+pub const CHIP_PRESS: f32 = 0.97
+pub const CHROME_HEIGHT: f32 = 28.0
+pub const BAR_HEIGHT: f32 = 4.0
+pub const RADIUS_XS: f32 = 4.0
+pub const RADIUS_SM: f32 = 6.0
+pub const RADIUS_MD: f32 = 8.0
+pub const RADIUS_LG: f32 = 10.0
+pub const RADIUS_XL: f32 = 12.0
+
+pub const MROW_THEME: str = "mrow"
+
+@derive(Copy, Eq)
+pub struct Pal {
+    pub dark: bool
+    pub chrome: ui.Color
+    pub paper: ui.Color
+    pub elevated: ui.Color
+    pub well: ui.Color
+    pub text: ui.Color
+    pub secondary: ui.Color
+    pub tertiary: ui.Color
+    pub line: ui.Color
+    pub strong_line: ui.Color
+    pub hover: ui.Color
+    pub selected: ui.Color
+    pub accent: ui.Color
+    pub accent_soft: ui.Color
+    pub green: ui.Color
+    pub red: ui.Color
+    pub amber: ui.Color
+    pub blue: ui.Color
+    pub added_line: ui.Color
+    pub removed: ui.Color
+    pub removed_line: ui.Color
+    pub added_word: ui.Color
+    pub removed_word: ui.Color
+}
+
+@inline
+pub fn hex(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+@inline
+pub fn alpha(c: ui.Color, a: f32) -> ui.Color { ui.Color { r: c.r, g: c.g, b: c.b, a } }
+
+pub fn mix(a: ui.Color, b: ui.Color, t: f32) -> ui.Color {
+    ui.Color { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: a.a + (b.a - a.a) * t }
+}
+
+pub fn luminance(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
+
+pub fn contrast(a: ui.Color, b: ui.Color) -> f32 {
+    let la = luminance(a)
+    let lb = luminance(b)
+    (std.num.max<f32>(la, lb) + 0.05) / (std.num.min<f32>(la, lb) + 0.05)
+}
+
+/// `top` laid over an opaque `bottom`: the colour a translucent fill comes to on a surface. Laid
+/// in sRGB, as Rune and CSS lay it and as a kit window does (`register_fonts`), so this is the
+/// pixel itself: `over(alpha(c, 0.11), p.paper)` is a tint drawn opaque.
+pub fn over(top: ui.Color, bottom: ui.Color) -> ui.Color {
+    ui.Color { r: laid(top.r, bottom.r, top.a), g: laid(top.g, bottom.g, top.a), b: laid(top.b, bottom.b, top.a), a: 1.0 }
+}
+
+fn laid(top: f32, bottom: f32, a: f32) -> f32 { dec(enc(bottom) + (enc(top) - enc(bottom)) * a) }
+
+fn enc(v: f32) -> f32 {
+    let c = ui.clamp01(v)
+    if c <= 0.0031308 { c * 12.92 } else { 1.055 * std.f32.pow(c, 1.0 / 2.4) - 0.055 }
+}
+
+fn dec(v: f32) -> f32 {
+    let c = ui.clamp01(v)
+    if c <= 0.04045 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) }
+}
+
+/// `c` at opacity `a` over `bg`: `alpha(c, a)`, whatever `bg` is. Rune lays one colour over
+/// another in sRGB, as CSS does, and Mrow's washes (a hover, a hairline, a diff tint) were chosen
+/// there. A kit window blends the same way (`register_fonts` asks the host to), so a wash is
+/// written as Rune writes it and comes to the same pixel on any surface, another wash included:
+/// nothing is solved for what it lies on. For the opaque colour it comes to on `bg`,
+/// `over(alpha(c, a), bg)`.
+@inline
+pub fn on(c: ui.Color, a: f32, _bg: ui.Color) -> ui.Color { alpha(c, a) }
+
+pub fn shade(a: f32) -> ui.Color { ui.Color { r: 0.0, g: 0.0, b: 0.0, a } }
+
+pub fn glow(a: f32) -> ui.Color { ui.Color { r: 1.0, g: 1.0, b: 1.0, a } }
+
+fn ink(a: f32) -> ui.Color { alpha(hex(0x3C2D1E), a) }
+
+fn rgba(c: kit.rex.Rgba) -> ui.Color { ui.Color.from_rgb(c.rgb, c.a) }
+
+pub fn Pal.new(dark: bool) -> kit.Pal {
+    if dark {
+        kit.Pal {
+            dark: true
+            chrome: hex(0x131313), paper: hex(0x1B1B1B), elevated: hex(0x242424), well: hex(0x161616)
+            text: hex(0xECECEC), secondary: hex(0xA3A3A3), tertiary: hex(0x8E8E8E)
+            line: glow(0.08), strong_line: glow(0.14), hover: glow(0.05), selected: glow(0.12)
+            accent: hex(0xE08A66), accent_soft: alpha(hex(0xE08A66), 0.16)
+            green: hex(0x7BC48D), red: hex(0xF16F87), amber: hex(0xD9AE5C), blue: hex(0x86AEDB)
+            added_line: alpha(hex(0x5FBF77), 0.11), removed: hex(0xE5847A), removed_line: alpha(hex(0xE5655A), 0.11)
+            added_word: alpha(hex(0x5FBF77), 0.22), removed_word: alpha(hex(0xE5655A), 0.22)
+        }
+    } else {
+        kit.Pal {
+            dark: false
+            chrome: hex(0xF3F1EB), paper: hex(0xFDFCF9), elevated: hex(0xFFFFFF), well: hex(0xF5F3ED)
+            text: hex(0x1E1C19), secondary: hex(0x5E5951), tertiary: hex(0x716B62)
+            line: ink(0.1), strong_line: ink(0.16), hover: ink(0.05), selected: ink(0.12)
+            accent: hex(0xA64B26), accent_soft: alpha(hex(0xB95A33), 0.12)
+            green: hex(0x3F7D4E), red: hex(0xB34157), amber: hex(0x9A6B12), blue: hex(0x3C6A9E)
+            added_line: alpha(hex(0x3F9A55), 0.11), removed: hex(0xB4443A), removed_line: alpha(hex(0xC9483C), 0.09)
+            added_word: alpha(hex(0x3F9A55), 0.22), removed_word: alpha(hex(0xC9483C), 0.2)
+        }
+    }
+}
+
+pub fn Pal.from_rex(t: kit.rex.Theme) -> kit.Pal {
+    let bg = rgba(t.bg)
+    let sidebar = rgba(t.sidebar)
+    let raised = rgba(t.raised)
+    let pane = rgba(t.pane)
+    let success = rgba(t.success)
+    let danger = rgba(t.danger)
+    kit.Pal {
+        dark: t.dark
+        chrome: if t.dark { bg } else { sidebar }
+        paper: if t.dark { sidebar } else { raised }
+        elevated: if t.dark { raised } else { mix(raised, hex(0xFFFFFF), 0.5) }
+        well: if t.dark { pane } else { mix(sidebar, raised, 0.5) }
+        text: rgba(t.text), secondary: rgba(t.text_secondary), tertiary: rgba(t.text_tertiary)
+        line: rgba(t.border), strong_line: rgba(t.border_strong), hover: rgba(t.hover), selected: rgba(t.selected)
+        accent: rgba(t.accent), accent_soft: rgba(t.accent_dim)
+        green: success, red: danger, amber: rgba(t.warning), blue: rgba(t.info)
+        added_line: alpha(success, 0.11), removed: danger
+        removed_line: alpha(danger, if t.dark { 0.11 } else { 0.09 })
+        added_word: alpha(success, 0.22)
+        removed_word: alpha(danger, if t.dark { 0.22 } else { 0.2 })
+    }
+}
+
+pub fn pal_for(dark: bool, id: str) -> kit.Pal {
+    if id.is_empty() || id == MROW_THEME { return kit.Pal.new(dark) }
+    for i in 0u64..kit.rex.COUNT {
+        if kit.rex.THEMES[i].dark == dark && kit.rex.id(i) == id { return kit.Pal.from_rex(kit.rex.THEMES[i]) }
+    }
+    kit.Pal.new(dark)
+}
+
+pub struct ThemeOption { pub id: str, pub name: str }
+
+pub fn theme_options(dark: bool) -> Vec<kit.ThemeOption> {
+    let out: Vec<kit.ThemeOption> = [kit.ThemeOption { id: MROW_THEME, name: "Mrow" }]
+    for i in 0u64..kit.rex.COUNT {
+        if kit.rex.THEMES[i].dark == dark { out.push(kit.ThemeOption { id: kit.rex.id(i), name: kit.rex.name(i) }) }
+    }
+    out
+}
+
+pub fn Pal.scrim(p: kit.Pal) -> ui.Color {
+    if p.dark { shade(0.25) } else { alpha(p.text, 0.3) }
+}
+
+pub fn Pal.selection(p: kit.Pal) -> ui.Color { alpha(p.accent, 0.3) }
+
+pub fn Pal.quiet_selection(p: kit.Pal) -> (ui.Color, ui.Color) { (p.selection(), p.text) }
+
+pub fn Pal.focus(p: kit.Pal) -> ui.Color { alpha(p.accent, 0.55) }
+
+pub fn Pal.state_bg(p: kit.Pal, tone: ui.Color) -> ui.Color { mix(p.paper, tone, 0.12) }
+
+pub fn Pal.danger_bg(p: kit.Pal) -> ui.Color { if p.dark { mix(p.paper, p.red, 0.02) } else { p.state_bg(p.red) } }
+
+pub fn Pal.state_border(p: kit.Pal, tone: ui.Color) -> ui.Color { mix(p.paper, tone, 0.35) }
+
+pub fn Pal.label_colors(p: kit.Pal, label: ui.Color) -> (ui.Color, ui.Color) {
+    let fill = mix(p.paper, label, 0.12)
+    if contrast(label, fill) >= 4.5 { return (fill, label) }
+    let low: f32 = 0.0
+    let high: f32 = 1.0
+    for _ in 0u64..24u64 {
+        let mid = (low + high) * 0.5
+        if contrast(mix(label, p.text, mid), fill) >= 4.5 { high = mid } else { low = mid }
+    }
+    (fill, mix(label, p.text, high))
+}
+
+pub fn parse_hex(s: str) -> Option<ui.Color> {
+    if s.len() == 0 || s.byte(0) != 35u8 { return .None }
+    let n = s.len() - 1
+    if n != 3 && n != 6 { return .None }
+    let rgb: u32 = 0u32
+    for i in 0u64..n {
+        let ch = s.byte(i + 1)
+        let d: u32 = if ch >= 48u8 && ch <= 57u8 { (ch - 48u8).to_u32() } else if ch >= 97u8 && ch <= 102u8 { (ch - 87u8).to_u32() } else if ch >= 65u8 && ch <= 70u8 { (ch - 55u8).to_u32() } else { return .None }
+        rgb = if n == 3 { rgb * 256u32 + d * 17u32 } else { rgb * 16u32 + d }
+    }
+    .Some(hex(rgb))
+}
+
+fn to_oklab(c: ui.Color) -> [f32; 3] {
+    let l = std.f32.cbrt(0.4122214708 * c.r + 0.5363325363 * c.g + 0.0514459929 * c.b)
+    let m = std.f32.cbrt(0.2119034982 * c.r + 0.6806995451 * c.g + 0.1073969566 * c.b)
+    let s = std.f32.cbrt(0.0883024619 * c.r + 0.2817188376 * c.g + 0.6299787005 * c.b)
+    [0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+     1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+     0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s]
+}
+
+fn from_oklab(lab: [f32; 3]) -> ui.Color {
+    let l0 = lab[0] + 0.3963377774 * lab[1] + 0.2158037573 * lab[2]
+    let m0 = lab[0] - 0.1055613458 * lab[1] - 0.0638541728 * lab[2]
+    let s0 = lab[0] - 0.0894841775 * lab[1] - 1.2914855480 * lab[2]
+    let l = l0 * l0 * l0
+    let m = m0 * m0 * m0
+    let s = s0 * s0 * s0
+    ui.Color {
+        r: ui.clamp01(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s)
+        g: ui.clamp01(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s)
+        b: ui.clamp01(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s)
+        a: 1.0
+    }
+}
+
+pub fn Pal.lift(p: kit.Pal, dl: f32) -> ui.Color {
+    let bg = to_oklab(p.paper)
+    let fg = to_oklab(p.text)
+    let cb = std.f32.sqrt(bg[1] * bg[1] + bg[2] * bg[2])
+    let cf = std.f32.sqrt(fg[1] * fg[1] + fg[2] * fg[2])
+    let tint = if cb >= cf { bg } else { fg }
+    let base = if p.dark { std.num.max<f32>(bg[0], 0.145) } else { bg[0] }
+    let l = if p.dark { base + dl } else { base - dl }
+    from_oklab([ui.clamp01(l), tint[1], tint[2]])
+}
+
+pub fn Pal.layer(p: kit.Pal, n: u8) -> ui.Color {
+    let steps: [f32; 4] = if p.dark { [0.04, 0.07, 0.10, 0.13] } else { [0.02, 0.045, 0.065, 0.10] }
+    let i: u64 = if n < 1u8 { 0 } else if n > 4u8 { 3 } else { n.to_u64() - 1 }
+    p.lift(steps[i])
+}

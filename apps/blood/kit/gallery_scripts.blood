@@ -1,0 +1,69 @@
+namespace kit.gallery
+
+fn chosen<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, text: str, ty: kit.Type, width: f32, from: u64, to: u64) {
+    let wrap = kit.Wrap { width }
+    let l = kit.lay(mut v, text, [], ty, wrap)
+    let (cx, line) = kit.place_of(mut v, text, [], ty, l, to)
+    v.col(key, ui.Box { w: .Fixed(width), h: .Fixed(l.height()) }) { mut v =>
+        kit.paint_laid(mut v, text, [], ty, p.text, l, 0.0, 0.0, kit.Range { from, to }, p.accent_soft)
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(cx, line.to_f32() * l.lh, 1.5, l.lh), fill: p.accent })
+    }
+}
+
+fn scripts_page<Msg>(mut v: ui.View<Msg>, p: kit.Pal) {
+    let body = kit.sans(13.0, kit.REGULAR)
+    head(mut v, p, "h-scripts", "SCRIPTS")
+    kit.label(mut v, "zh", "审查这个合并请求", body, p.text)
+    kit.label(mut v, "ja", "レビューをお願いします", body, p.text)
+    kit.label(mut v, "ko", "검토 부탁드립니다", body, p.text)
+    kit.label(mut v, "ar", "مراجعة طلب الدمج", body, p.text)
+    kit.label(mut v, "he", "בדיקת בקשת מיזוג", body, p.text)
+    kit.label(mut v, "th", "ตรวจสอบคำขอนี้", body, p.text)
+    kit.label(mut v, "hi", "समीक्षा करें", body, p.text)
+    kit.label(mut v, "ru", "Проверьте этот запрос, e\u{301} a\u{308} n\u{303}", body, p.text)
+    kit.label(mut v, "mixed", "Fix تسجيل الدخول for v2.1 (urgent)", body, p.text)
+
+    head(mut v, p, "h-style", "WEIGHT, SLANT AND SIZE")
+    v.row("w", ui.Box { gap: 14.0, align: .End }) { mut v =>
+        kit.label(mut v, "a", "合并请求", kit.sans(13.0, kit.REGULAR), p.text)
+        kit.label(mut v, "b", "合并请求", kit.sans(13.0, kit.BOLD), p.text)
+        kit.label(mut v, "c", "طلب الدمج", kit.sans(13.0, kit.BOLD), p.text)
+        kit.label(mut v, "d", "בקשת מיזוג", kit.sans(13.0, kit.REGULAR).slanted(), p.text)
+        kit.label(mut v, "e", "导出账本", kit.serif(20.0, kit.SEMIBOLD), p.text)
+    }
+
+    head(mut v, p, "h-emoji", "EMOJI")
+    kit.label(mut v, "e1", "👍🏽 🇨🇦 👨\u{200D}👩\u{200D}👧 1\u{FE0F}\u{20E3} ❤\u{FE0F} 🎉 🏳\u{FE0F}\u{200D}🌈", body, p.text)
+    kit.label(mut v, "e2", "Ship it 🚀 now ✅ done ⭐ 4.5 ☂ ✈\u{FE0E} ❤", body, p.secondary)
+    kit.label(mut v, "e3", "🎉 Merged 👩🏾\u{200D}💻", kit.sans(20.0, kit.SEMIBOLD), p.text)
+
+    head(mut v, p, "h-code", "ON THE GRID")
+    let code = kit.mono(12.0, kit.REGULAR)
+    kit.label(mut v, "c1", "let name = \"value\";  // 0123456789", code, p.text)
+    kit.label(mut v, "c2", "let 名前 = \"值\";    // 0123456789", code, p.text)
+    kit.label(mut v, "c3", "ok 👍 → done ✓      // 0123456789", code, p.text)
+
+    head(mut v, p, "h-wrap", "PARAGRAPHS")
+    let arabic = "تقوم عملية التصدير بقراءة الدفتر كله في الذاكرة قبل أن تكتب صفًا واحدًا. هذا التغيير يبثه على دفعات من خمسمئة صف من نسخة للقراءة."
+    let both = "The exporter (المصدّر) reads the whole ledger into memory before it writes a row, and مراجعة طلب الدمج is what we call a review."
+    let chinese = "导出程序在写入任何一行之前会将整个账本读入内存。此更改改为从只读副本分批流式传输，每批五百行。"
+    let _ = kit.para(mut v, "p-ar", arabic, body, p.text, 300.0)
+    v.spacer("s1", .Fill, .Fixed(6.0))
+    let _ = kit.para(mut v, "p-both", both, body, p.text, 300.0)
+    v.spacer("s2", .Fill, .Fixed(6.0))
+    let _ = kit.para(mut v, "p-zh", chinese, body, p.text, 300.0)
+    v.spacer("s3", .Fill, .Fixed(6.0))
+    let _ = kit.para_clamped(mut v, "p-cut", arabic, body, p.secondary, 300.0, 2u32)
+
+    head(mut v, p, "h-sel", "SELECTED, WITH A CARET AT ITS END")
+    chosen(mut v, p, "s-lat", "Stream ledger exports from a read replica", body, 300.0, 7u64, 21u64)
+    chosen(mut v, p, "s-ar", "مراجعة طلب الدمج اليوم", body, 300.0, at("مراجعة طلب الدمج اليوم", "طلب"), at("مراجعة طلب الدمج اليوم", " اليوم"))
+    chosen(mut v, p, "s-mix", "Fix تسجيل الدخول for v2.1", body, 300.0, 0u64, at("Fix تسجيل الدخول for v2.1", " الدخول"))
+    chosen(mut v, p, "s-th", "ตรวจสอบคำขอนี้ 👨\u{200D}👩\u{200D}👧 ok", body, 300.0, 9u64, at("ตรวจสอบคำขอนี้ 👨\u{200D}👩\u{200D}👧 ok", " ok"))
+
+    head(mut v, p, "h-cut", "CUT TO FIT")
+    kit.line(mut v, "l1", arabic, body, p.text, .Fixed(220.0))
+    kit.line(mut v, "l2", both, body, p.text, .Fixed(220.0))
+    kit.line(mut v, "l3", chinese, body, p.text, .Fixed(220.0))
+    kit.line_middle(mut v, "l4", chinese, body, p.text, 220.0)
+}

@@ -1,0 +1,554 @@
+namespace data.update
+
+priv layer Shelf(move files: Map<str, Vec<u8>>): Download {
+    fn get(url: str, limit: u64) -> Vec<u8> fails { data.Failed } {
+        match files.lookup_str(url) {
+            .Some(bytes) => if bytes.len() > limit { fail data.Failed.new("the release is larger than it should be") } else { bytes }
+            .None => fail data.Failed.new("no release is published yet")
+        }
+    }
+}
+
+priv const FEED_URL: str = "https://example.com/latest"
+priv const ARCHIVE_URL: str = "https://example.com/v9.9.9/mrow-blood-9.9.9-linux-x86_64.tar.gz"
+priv const SEED: [u8; 32] = [7; 32]
+priv const STRANGER: [u8; 32] = [8; 32]
+
+priv fn source() -> Source {
+    Source { feed: FEED_URL.clone(), key: std.enc.hex_32(std.crypto.ed25519_public(SEED)), running: "0.7.1", system: "linux", arch: "x86_64", cache: "/cache/mrow-blood" }
+}
+
+priv fn bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_str(s)
+    out
+}
+
+priv fn scratch(what: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let dir = "/tmp/mrow-blood-test-$what-${std.sys.Process.pid()}"
+    std.sys.Fs.remove_tree(dir)?
+    std.sys.Fs.create_dir_mode(dir, 0o700)?
+    dir
+}
+
+priv fn refusal(r: Result<(), data.Failed>) -> str {
+    match r {
+        .Ok(_) => ""
+        .Err(failed) => failed.message.clone()
+    }
+}
+
+priv fn file(path: str, body: str, mode: u32) -> (tar.Header, str) {
+    let h = tar.Header.file(path, body.len())
+    h.mode = mode
+    (h, body.clone())
+}
+
+priv fn packed(entries: [(tar.Header, str)]) -> Vec<u8> fails { tar.Error } {
+    let plain: Vec<u8> = []
+    let w = tar.Writer.for_format(.Pax, tar.Options.raw())
+    for e in entries { w.write_entry(e.0, bytes(e.1), mut plain)? }
+    w.finish(mut plain)?
+    std.compress.gzip.compress(plain)
+}
+
+priv fn app() -> Vec<(tar.Header, str)> {
+    [
+        (tar.Header.dir("mrow-blood-linux-x86_64"), ""),
+        file("mrow-blood-linux-x86_64/bin/mrow-blood", "new binary", 0o755),
+        file("mrow-blood-linux-x86_64/bin/lib/libwgpu_native.so", "new library", 0o644),
+        file("mrow-blood-linux-x86_64/bin/fonts/Inter.ttf", "new font", 0o644),
+        file("mrow-blood-linux-x86_64/share/mrow-blood.desktop", "[Desktop Entry]", 0o644),
+    ]
+}
+
+priv fn manifest(version: str, key: str, url: str, archive: [u8]) -> str {
+    let sum = std.enc.hex_32(std.crypto.sha256(archive))
+    r#"{"version":"@V","notes_url":"https://example.com/notes","assets":{"linux-x86_64":{"url":"https://example.com/v9.9.9/mrow-9.9.9-linux-x86_64.tar.gz","sha256":"00"},"@K":{"url":"@U","sha256":"@S"}}}"#
+        .replace("@V", version).replace("@K", key).replace("@U", url).replace("@S", sum)
+}
+
+priv fn shelf(manifest: str, seed: [u8; 32], archive: [u8]) -> Map<str, Vec<u8>> {
+    let files: Map<str, Vec<u8>> = Map.new()
+    files.insert("$FEED_URL/latest.json", bytes(manifest))
+    files.insert("$FEED_URL/latest.json.sig", bytes(std.enc.hex_str(std.crypto.ed25519_sign_bytes(seed, bytes(manifest)))))
+    let whole: Vec<u8> = []
+    whole.push_bytes(archive)
+    files.insert(ARCHIVE_URL.clone(), whole)
+    files
+}
+
+priv fn check(from: Source) -> Phase needs { Download, std.sys.Fs } {
+    let found: Result<Option<Release>, data.Failed> = try look(from)
+    match found {
+        .Ok(.Some(release)) => match (try take(from, release)) {
+            .Ok(ready) => .Ready { ready }
+            .Err(failed) => .Failed { error: failed.message }
+        }
+        .Ok(.None) => .Current
+        .Err(failed) => .Failed { error: failed.message }
+    }
+}
+
+priv fn checked(archive: [u8]) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let shelf = shelf(manifest("9.9.9", "blood-9.9.9-linux-x86_64", ARCHIVE_URL, archive), SEED, archive)
+    provide { Shelf(move shelf) } {
+        let ended = check(source())
+        match ended {
+            .Failed { error } => if std.sys.Fs.exists("/cache/mrow-blood/updates/9.9.9")? { "left something behind: $error" } else { error.clone() }
+            .Ready { ready } => "ready ${ready.version}"
+            _ => "nothing newer"
+        }
+    }
+}
+
+test "versions compare as numbers" {
+    assert newer("0.10.0", "0.9.9")
+    assert newer("v1.0.0", "0.99.0")
+    assert !newer("0.1.0", "0.1.0")
+    assert !newer("0.1.0", "0.2.0")
+    assert !newer("0.2", "0.1.0")
+    assert !newer("0.2.0-beta", "0.1.0")
+    assert !newer("0.2.0-", "0.1.0") && !newer("0.2.0-1-1", "0.1.0") && !newer("0.2.0-1/../..", "0.1.0")
+    assert !newer("0.2.0.1", "0.1.0") && !newer("../../0.2.0", "0.1.0") && !newer("99999999999999999999.0.0", "0.1.0")
+}
+
+test "a second build of a version is newer than the first, and every build than the version's own" {
+    let order = ["0.7.0-12", "0.7.1", "0.7.1-1", "0.7.1-2", "0.7.1-10", "0.7.2", "0.7.2-1"]
+    for a in 0..order.len() {
+        for b in 0..order.len() { assert newer(order[a], order[b]) == (a > b) }
+    }
+    assert named("0.7.1", 0) == "0.7.1" && named("0.7.1", 2) == "0.7.1-2"
+    assert running() == VERSION
+}
+
+test "a copy of the first build takes the second, and the second has nothing newer" {
+    let archive = packed(app())?
+    let url = "https://github.com/ZainW/mrow/releases/download/blood-experimental/mrow-blood-0.7.1-2-linux-x86_64.tar.gz"
+    let shelf = shelf(manifest("0.7.1-2", "blood-0.7.1-2-linux-x86_64", url, archive), SEED, archive)
+    provide { std.sys.MemFs, Shelf(move shelf) } {
+        let first = Source { running: "0.7.1-1", ..source() }
+        let .Some(release) = look(first)? else { assert false; return }
+        assert release.version == "0.7.1-2" && release.url == url
+        let ready = take(first, Release { url: ARCHIVE_URL.clone(), ..release })?
+        assert ready.version == "0.7.1-2" && ready.payload == "/cache/mrow-blood/updates/0.7.1-2/mrow-blood-linux-x86_64/bin"
+        assert check(Source { running: "0.7.1-2", ..source() }) == .Current
+    }
+}
+
+test "the key is 32 bytes" {
+    let key: [u8; 32] = [0; 32]
+    assert unhex(data.embedded.UPDATE_KEY, mut key)
+}
+
+test "a forged manifest is refused" {
+    let bad = bytes("00".repeat(64))
+    let forged = refusal(try check_signature(data.embedded.UPDATE_KEY, b"{\"version\":\"9.9.9\"}", bad))
+    assert !forged.is_empty()
+    let junk = refusal(try check_signature(data.embedded.UPDATE_KEY, b"{}", b"not hex"))
+    assert !junk.is_empty()
+}
+
+test "a signed file verifies, as openssl signs it" {
+    // RFC 8032's third test vector.
+    let key = "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025"
+    let sig = "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a"
+    check_signature(key, b"\xaf\x82", bytes(sig))?
+    // The workflow writes no newline, but an editor might, and case is nothing in hex.
+    check_signature(key, b"\xaf\x82", bytes("$sig\n"))?
+    check_signature(key, b"\xaf\x82", bytes(std.text.upper(sig)))?
+    let tampered = refusal(try check_signature(key, b"\xaf\x82 ", bytes(sig)))
+    assert tampered == "the release’s signature didn’t check out"
+    let short = refusal(try check_signature(key, b"\xaf\x82", bytes(sig[2..])))
+    assert !short.is_empty()
+}
+
+test "hex round trips" {
+    let four: [u8; 4] = [0; 4]
+    assert std.enc.hex_str([0, 1, 0xab, 0xff]) == "0001abff"
+    assert unhex("0001abff", mut four) && four == [0, 1, 0xab, 0xff]
+    assert !unhex("abc", mut four) && !unhex("0001abfg", mut four) && !unhex("0001abff00", mut four)
+}
+
+test "checksums match the standard vectors" {
+    assert std.enc.hex_32(std.crypto.sha256(b"")) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert std.enc.hex_32(std.crypto.sha256(b"abc")) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert std.enc.hex_32(std.crypto.sha256(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")) == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+    assert std.enc.hex_32(std.crypto.sha256(b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu")) == "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1"
+    assert std.enc.hex_32(std.crypto.sha256(bytes("a".repeat(1_000_000)))) == "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+}
+
+test "a newer release is downloaded, checked, unpacked and put in place with its libraries" {
+    let archive = packed(app())?
+    let shelf = shelf(manifest("9.9.9", "blood-9.9.9-linux-x86_64", ARCHIVE_URL, archive), SEED, archive)
+    provide { std.sys.MemFs, Shelf(move shelf) } {
+        let .Some(release) = look(source())? else { assert false; return }
+        assert release.version == "9.9.9" && release.url == ARCHIVE_URL
+        assert !std.sys.Fs.exists("/cache/mrow-blood")?
+        let ready = take(source(), release)?
+        assert ready.version == "9.9.9" && ready.notes_url == "https://example.com/notes"
+        old_app("/home/me/.local/lib/mrow-blood")?
+        std.sys.Fs.write("/home/me/.local/lib/other", bytes("somebody else's"))?
+        install(ready, .Some("/home/me/.local/lib/mrow-blood/mrow-blood"))?
+        assert std.sys.Fs.read_text("/home/me/.local/lib/mrow-blood/mrow-blood")? == "new binary"
+        assert std.sys.Fs.read_text("/home/me/.local/lib/mrow-blood/lib/libwgpu_native.so")? == "new library"
+        assert std.sys.Fs.read_text("/home/me/.local/lib/mrow-blood/fonts/Inter.ttf")? == "new font"
+        assert !std.sys.Fs.exists("/home/me/.local/lib/mrow-blood/lib/old.so")?
+        assert std.sys.Fs.read_text("/home/me/.local/lib/other")? == "somebody else's"
+        assert std.sys.Fs.read_text("/home/me/.local/lib/.mrow-blood.incoming/mrow-blood")? == "old binary"
+        assert tidy("/cache/mrow-blood", .Some("/home/me/.local/lib/mrow-blood/mrow-blood"))
+        assert std.sys.Fs.list("/home/me/.local/lib")?.len() == 2 && !std.sys.Fs.exists("/cache/mrow-blood/updates")?
+    }
+}
+
+priv fn old_app(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$dir/lib")?
+    std.sys.Fs.write("$dir/mrow-blood", bytes("old binary"))?
+    std.sys.Fs.write("$dir/lib/libwgpu_native.so", bytes("old library"))?
+    std.sys.Fs.write("$dir/lib/old.so", bytes("old library"))?
+}
+
+test "a build from source leaves the unpacked updates alone" {
+    let env = std.sys.EnvMap.from([("HOME", "/home/me"), ("XDG_CACHE_HOME", "/cache")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        let kept = staging_root(data.paths.cache_dir())
+        std.sys.Fs.make_dir_all("$kept/9.9.9")?
+        std.sys.Fs.make_dir_all("/apps/.mrow.incoming")?
+        assert !sweep(.Some("/apps/mrow/mrow"))
+        assert std.sys.Fs.exists("/apps/.mrow.incoming")?
+        assert std.sys.Fs.exists("$kept/9.9.9")?
+        assert discard(kept)
+        assert !std.sys.Fs.exists(kept)?
+    }
+}
+
+priv fn put_new() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/new/bin/lib")?
+    std.sys.Fs.write("/new/bin/mrow-blood", bytes("new binary"))?
+    std.sys.Fs.write("/new/bin/lib/libwgpu_native.so", bytes("new library"))?
+}
+
+test "an update that can't be copied leaves the old app where it was" {
+    provide { std.sys.Host } {
+        let dir = scratch("copy")?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        old_app("$dir/apps/mrow")?
+        std.sys.Fs.make_dir_all("$dir/bin/lib")?
+        std.sys.Fs.write("$dir/bin/lib/libwgpu_native.so", bytes("new library"))?
+        write_new("$dir/bin/mrow-blood", bytes("new binary"), true)?
+        let _ = std.sys.Process.run(std.sys.Command { args: ["000", "$dir/bin/mrow-blood"], ..std.sys.command("/bin/chmod") })?
+        let ready = Ready { version: "9.9.9", notes_url: "", payload: "$dir/bin" }
+        let put = refusal(try install(ready, .Some("$dir/apps/mrow/mrow-blood")))
+        assert put == "Mrow can’t write to $dir/apps. Download 9.9.9 from the releases page instead."
+        assert std.sys.Fs.read_text("$dir/apps/mrow/mrow-blood")? == "old binary"
+        assert std.sys.Fs.read_text("$dir/apps/mrow/lib/libwgpu_native.so")? == "old library"
+        assert std.sys.Fs.list("$dir/apps")?.len() == 1
+        let nowhere = refusal(try install(ready, .None))
+        assert nowhere == "couldn’t tell where Mrow is running from"
+    }
+}
+
+test "a disk that can't swap two folders gets the new one all the same" {
+    provide { std.sys.MemFs } {
+        old_app("/apps/mrow")?
+        put_new()?
+        copy_folder("/new/bin", incoming_for("/apps/mrow"))?
+        swap_in_steps(incoming_for("/apps/mrow"), "/apps/mrow")?
+        assert std.sys.Fs.read_text("/apps/mrow/mrow-blood")? == "new binary"
+        assert std.sys.Fs.read_text("/apps/.mrow.incoming/mrow-blood")? == "old binary"
+        assert std.sys.Fs.list("/apps")?.len() == 2
+        let none: Result<(), std.sys.IoError> = try swap_in_steps("/apps/nothing", "/apps/mrow")
+        assert none is .Err(_)
+        assert std.sys.Fs.read_text("/apps/mrow/mrow-blood")? == "new binary"
+    }
+}
+
+test "a copy that shares its folder is never swapped away with what's beside it" {
+    provide { std.sys.MemFs } {
+        old_app("/home/me/.local/bin")?
+        std.sys.Fs.write("/home/me/.local/bin/mrow", bytes("the Rust app"))?
+        put_new()?
+        let ready = Ready { version: "9.9.9", notes_url: "", payload: "/new/bin" }
+        let put = refusal(try install(ready, .Some("/home/me/.local/bin/mrow-blood")))
+        assert put == "Mrow shares /home/me/.local/bin with mrow, so it can’t replace itself there. Install the new version from the releases page."
+        assert std.sys.Fs.read_text("/home/me/.local/bin/mrow-blood")? == "old binary"
+        assert std.sys.Fs.list("/home/me/.local")?.len() == 1
+    }
+}
+
+test "what's signed by someone else, changed since, or not a manifest is refused" {
+    provide { std.sys.MemFs } {
+        let archive = packed(app())?
+        let good = manifest("9.9.9", "blood-9.9.9-linux-x86_64", ARCHIVE_URL, archive)
+        let signature = "the release’s signature didn’t check out"
+
+        let strangers = shelf(good, STRANGER, archive)
+        provide { Shelf(move strangers) } { assert check(source()) == .Failed { error: signature.clone() } }
+
+        let tampered = shelf(good, SEED, archive)
+        tampered.insert("$FEED_URL/latest.json", bytes(good.replace("9.9.9", "9.9.8")))
+        provide { Shelf(move tampered) } { assert check(source()) == .Failed { error: signature.clone() } }
+
+        let unsigned = shelf(good, SEED, archive)
+        unsigned.insert("$FEED_URL/latest.json.sig", bytes(""))
+        provide { Shelf(move unsigned) } { assert check(source()) == .Failed { error: signature.clone() } }
+
+        let odd = shelf("{\"version\":9}", SEED, archive)
+        provide { Shelf(move odd) } {
+            let .Failed { error } = check(source()) else { assert false; return }
+            assert error.starts_with("the release’s manifest didn’t read: ")
+        }
+
+        let swapped = shelf(good, SEED, packed([file("mrow-blood-linux-x86_64/bin/mrow-blood", "someone else's", 0o755)])?)
+        provide { Shelf(move swapped) } { assert check(source()) == .Failed { error: "the download didn’t match its checksum" } }
+        assert !std.sys.Fs.exists("/cache/mrow-blood/updates")?
+    }
+}
+
+test "a release with only the Rust app's archives has no build for this one" {
+    provide { std.sys.MemFs } {
+        let archive = packed(app())?
+        let none = "9.9.9 has no build for linux-x86_64"
+        let rust = shelf(manifest("9.9.9", "macos-aarch64", "https://example.com/v9.9.9/mrow-9.9.9-macos-aarch64.tar.gz", archive), SEED, archive)
+        provide { Shelf(move rust) } { assert check(source()) == .Failed { error: none.clone() } }
+        let mixed = shelf(manifest("9.9.9", "blood-9.9.9-linux-x86_64", "https://example.com/v9.9.9/mrow-9.9.9-linux-x86_64.tar.gz", archive), SEED, archive)
+        provide { Shelf(move mixed) } { assert check(source()) == .Failed { error: none.clone() } }
+        let arm = Source { arch: "aarch64", ..source() }
+        let intel = shelf(manifest("9.9.9", "blood-9.9.9-linux-x86_64", ARCHIVE_URL, archive), SEED, archive)
+        provide { Shelf(move intel) } { assert check(arm) == .Failed { error: "9.9.9 has no build for linux-aarch64" } }
+    }
+}
+
+test "the same version or an older one is nothing to do" {
+    provide { std.sys.MemFs } {
+        for version in ["0.7.1", "0.7.0"] {
+            let shelf = shelf(manifest(version, "blood-$version-linux-x86_64", ARCHIVE_URL, b""), SEED, b"")
+            provide { Shelf(move shelf) } { assert check(source()) == .Current }
+        }
+        let empty: Map<str, Vec<u8>> = Map.new()
+        provide { Shelf(move empty) } { assert check(source()) == .Failed { error: "no release is published yet" } }
+    }
+}
+
+test "an archive cut short, or not one, is refused and leaves nothing" {
+    provide { std.sys.MemFs } {
+        let archive = packed(app())?
+        let damaged = "couldn’t unpack the download: it’s damaged"
+        assert checked(archive[..archive.len() / 2])? == damaged
+        assert checked(archive[..archive.len() - 1])? == damaged
+        assert checked(b"")? == damaged
+        assert checked(b"<html>Not found</html>")? == damaged
+        let plain = std.compress.gzip.decompress(archive, UNPACKED_CAP)?
+        assert checked(std.compress.gzip.compress(plain[..plain.len() - 1024]))? == damaged
+        assert checked(std.compress.gzip.compress(plain[..1024 + 5]))? == damaged
+    }
+}
+
+test "names that climb out, links and doubles are refused and nothing is written outside" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/home/me")?
+        std.sys.Fs.write("/home/me/.bashrc", bytes("mine"))?
+        let binary = file("mrow-blood-linux-x86_64/bin/mrow-blood", "new binary", 0o755)
+        let unsafe_name = "couldn’t unpack the download: a name in it isn’t safe"
+        for name in ["../../../home/me/.bashrc", "/home/me/.bashrc", "mrow-blood-linux-x86_64/../../x", "mrow-blood-linux-x86_64/..", "a\\..\\b"] {
+            assert checked(packed([binary.clone(), file(name, "theirs", 0o644)])?)? == unsafe_name
+        }
+        assert checked(packed([binary.clone(), (tar.Header.symlink("mrow-blood-linux-x86_64/lib", "/home/me"), "")])?)? != "ready 9.9.9"
+        assert checked(packed([binary.clone(), (tar.Header.symlink("mrow-blood-linux-x86_64/lib", "bin"), "")])?)? == "couldn’t unpack the download: it holds a link, mrow-blood-linux-x86_64/lib"
+        assert checked(packed([binary.clone(), (tar.Header.hardlink("mrow-blood-linux-x86_64/again", "mrow-blood-linux-x86_64/bin/mrow-blood"), "")])?)? != "ready 9.9.9"
+        assert checked(packed([binary.clone(), binary.clone()])?)? != "ready 9.9.9"
+        assert std.sys.Fs.read_text("/home/me/.bashrc")? == "mine"
+        assert std.sys.Fs.list("/home/me")?.len() == 1 && std.sys.Fs.list("/cache/mrow-blood/updates")?.is_empty()
+    }
+}
+
+test "an archive without the app is refused, and the Rust app's is" {
+    provide { std.sys.MemFs } {
+        let none = "the download didn’t hold the app"
+        assert checked(packed([file("README.md", "hello", 0o644)])?)? == none
+        assert checked(packed([file("mrow-linux-x86_64/bin/mrow", "the Rust app", 0o755)])?)? == none
+        assert checked(packed([(tar.Header.dir("mrow-blood-linux-x86_64/bin/mrow-blood"), "")])?)? == none
+        assert checked(packed(app())?)? == "ready 9.9.9"
+    }
+}
+
+test "a mac's update is its bundle, which goes in whole wherever the app is" {
+    let body = "Mrow (Blood).app/Contents"
+    let archive = packed([
+        file("$body/MacOS/mrow-blood", "new binary", 0o755),
+        file("$body/Resources/fonts/Inter.ttf", "new font", 0o644),
+        file("$body/_CodeSignature/CodeResources", "new seal", 0o644),
+    ])?
+    let url = "https://example.com/v9.9.9/mrow-blood-9.9.9-macos-aarch64.tar.gz"
+    let files = shelf(manifest("9.9.9", "blood-9.9.9-macos-aarch64", url, archive), SEED, archive)
+    let whole: Vec<u8> = []
+    whole.push_bytes(archive)
+    files.insert(url, whole)
+    provide { std.sys.MemFs, Shelf(move files) } {
+        let ended = check(Source { system: "macos", arch: "aarch64", ..source() })
+        assert ended is .Ready { .. }
+        let .Ready { ready } = ended else { return }
+        assert ready.payload == "/cache/mrow-blood/updates/9.9.9/Mrow (Blood).app"
+        // Beside other apps, and with a file only the old one had.
+        let app = "/Applications/Mrow (Blood).app"
+        let exe = "$app/Contents/MacOS/mrow-blood"
+        for (path, said) in [(exe.clone(), "old binary"), ("$app/Contents/Resources/old.png", "old"), ("/Applications/Mrow.app/Contents/MacOS/Mrow", "the Rust app")] {
+            std.sys.Fs.make_dir_all(parent(path))?
+            std.sys.Fs.write(path, bytes(said))?
+        }
+        assert refusal(try install(ready, .Some("/home/me/blood/bin/mrow-blood"))) == "Mrow isn’t running from an app bundle"
+        install(ready, .Some(exe.clone()))?
+        assert std.sys.Fs.read_text(exe)? == "new binary"
+        assert std.sys.Fs.read_text("$app/Contents/_CodeSignature/CodeResources")? == "new seal"
+        assert !std.sys.Fs.exists("$app/Contents/Resources/old.png")?
+        assert std.sys.Fs.read_text("/Applications/Mrow.app/Contents/MacOS/Mrow")? == "the Rust app"
+        assert tidy("/cache/mrow-blood", .Some(exe))
+        let left: Vec<str> = []
+        for entry in std.sys.Fs.list("/Applications")? { left.push(entry.name.clone()) }
+        left.sort()
+        assert left == ["Mrow (Blood).app", "Mrow.app"]
+    }
+}
+
+test "a build from source never checks, and says why when asked" {
+    let u = Updater.new()
+    assert u.poll(100.0, true) == Due {}
+    assert u.check_now() == Asked { start: false, say: .Some("This copy of Mrow was built from source, so it updates from git.") }
+    assert u.phase == .Idle
+}
+
+test "a release build checks twenty seconds in, then every six hours" {
+    let u = Updater { enabled: true, ..Updater.new() }
+    assert u.poll(5.0, true) == Due { wake: .Some(25.0) }
+    assert u.poll(24.0, true) == Due { wake: .Some(25.0) }
+    assert u.poll(25.0, true) == Due { changed: true, start: true, wake: .Some(21_625.0) }
+    assert u.busy()
+    assert u.found(.Ok(.None)) == Found {}
+    assert u.poll(21_625.0, true).start
+    assert u.found(.Err(data.Failed.new("no release is published yet"))) == Found {}
+    assert u.poll(43_225.0, true).start
+    let release = Release { version: "9.9.9", notes_url: "", url: "", sha256: "" }
+    assert u.found(.Ok(.Some(release.clone()))) == Found { fetch: .Some(release.clone()) }
+    assert u.phase == .Downloading { version: "9.9.9" } && u.busy()
+    assert !u.poll(64_825.0, true).start
+    let ready = Ready { version: "9.9.9", notes_url: "", payload: "" }
+    assert u.fetched(.Ok(ready.clone())) == .Some("Mrow 9.9.9 is ready. Restart to update.")
+    assert !u.poll(90_000.0, true).start
+    assert u.fetched(.Ok(ready)) is .None
+    assert u.check_now() == Asked { start: false, say: .Some("Mrow 9.9.9 is ready. Restart to update.") }
+    let off = Updater { enabled: true, ..Updater.new() }
+    assert off.poll(5.0, false) == Due {} && off.poll(50.0, false) == Due {}
+    let headless = Updater { enabled: true, offline: true, ..Updater.new() }
+    assert headless.poll(5.0, true) == Due {}
+}
+
+test "a check that was asked for says how it ended, once" {
+    let u = Updater { enabled: true, ..Updater.new() }
+    assert u.check_now() == Asked { start: true, say: .None }
+    assert u.check_now() == Asked { start: false, say: .None }
+    assert u.found(.Ok(.None)).say == .Some("Mrow $VERSION is the latest version.")
+    assert u.found(.Ok(.None)) == Found {}
+    assert u.check_now().start
+    assert u.found(.Err(data.Failed.new("no release is published yet"))).say == .Some("Couldn’t check for updates: no release is published yet")
+    assert u.found(.Err(data.Failed.new("again"))) == Found {}
+    assert u.check_now().start
+    assert u.found(.Ok(.Some(Release { version: "9.9.9", notes_url: "", url: "", sha256: "" }))).say is .None
+    assert u.fetched(.Err(data.Failed.new("the download didn’t match its checksum"))) == .Some("Couldn’t check for updates: the download didn’t match its checksum")
+}
+
+test "the new copy starts with this one's arguments and is told which process to wait for" {
+    provide { std.sys.Host } {
+        let dir = scratch("update")?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        let script = "#!/bin/sh\necho \"$$MROW_RELAUNCH_AFTER $$*\" >\"$dir/said.part\" && mv \"$dir/said.part\" \"$dir/said\"\n"
+        write_new("$dir/next", bytes(script), true)?
+        start_replacement(.Some("$dir/next"), ["--scene", "two words"])?
+        for _ in 0..500 {
+            if std.sys.Fs.exists("$dir/said")? { break }
+            std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
+        }
+        assert std.sys.Fs.read_text("$dir/said")? == "${std.sys.Process.pid()} --scene two words\n"
+        let gone = refusal(try start_replacement(.Some("$dir/nothing"), []))
+        assert !gone.is_empty()
+        std.sys.Fs.copy_file("$dir/next", "$dir/copy")?
+        assert std.sys.Fs.stat("$dir/copy")?.mode & 0o777 == std.sys.Fs.stat("$dir/next")?.mode & 0o777
+        assert std.sys.Fs.stat("$dir/next")?.mode & 0o100 != 0
+    }
+}
+
+test "updates come from the experimental builds' own release, on either system" {
+    let none = std.sys.EnvMap.empty()
+    provide { std.sys.Env.Fixed(move none) } {
+        assert Source.here().feed == "https://github.com/ZainW/mrow/releases/download/blood-experimental"
+    }
+}
+
+test "a file:// release stands in for the published one, and nothing but it can be read" {
+    let dir = provide { std.sys.Host } { scratch("feed")? }
+    let feed = std.sys.EnvMap.from([("MROW_UPDATE_FEED", "file://$dir")])?
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Fixed(move feed), Curl } {
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        std.sys.Fs.write("$dir/latest.json", bytes("{}"))?
+        assert Source.here().feed == "file://$dir"
+        assert Download.get("file://$dir/latest.json", 10)? == bytes("{}")
+        let large: Result<Vec<u8>, data.Failed> = try Download.get("file://$dir/latest.json", 1)
+        assert large == .Err(data.Failed.new("the release is larger than it should be"))
+        let plain: Result<Vec<u8>, data.Failed> = try Download.get("http://localhost/latest.json", 10)
+        assert plain is .Err(_)
+    }
+    let none = std.sys.EnvMap.empty()
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Fixed(move none), Curl } {
+        let file: Result<Vec<u8>, data.Failed> = try Download.get("file:///etc/hostname", 1000)
+        assert file is .Err(_)
+    }
+}
+
+test "no manifest stops the reader" (seed: u64) {
+    let whole = bytes(manifest("9.9.9", "blood-9.9.9-linux-x86_64", ARCHIVE_URL, b""))
+    verify.property(seed: seed, trials: 100) { mut t =>
+        let damaged = whole.clone()
+        for _ in 0..1 + t.pick(4) { damaged[t.pick(damaged.len())] = t.draw<u8>() }
+        damaged.truncate(t.pick(damaged.len() + 1))
+        let read: Result<Manifest, data.Failed> = try read_manifest(damaged)
+        match read {
+            .Ok(m) => newer(m.version, "0.7.1") || !newer(m.version, "0.7.1")
+            .Err(failed) => failed.message.starts_with("the release’s manifest didn’t read: ")
+        }
+    }
+}
+
+priv fn only(dir: str, name: str) -> bool needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { kind, .. } => return kind == .NotFound }
+    for e in entries {
+        if e.name != name { return false }
+    }
+    true
+}
+
+priv const NAMES: [str; 14] = ["..", ".", "/", "/", "/", "a", "b", "bin", "\\", "é", " ", "mrow-blood", "C:", "\0"]
+
+test "no archive writes outside its folder" (seed: u64) {
+    verify.property(seed: seed, trials: 30) { mut t =>
+        provide { std.sys.MemFs } {
+            let entries: Vec<(tar.Header, str)> = []
+            for _ in 0..1 + t.pick(4) {
+                let name = "x"
+                if t.pick(4) != 0 {
+                    name = ""
+                    for _ in 0..1 + t.pick(7) { name.push(NAMES[t.pick(NAMES.len())]) }
+                }
+                entries.push(match t.pick(6) {
+                    0 => (tar.Header.symlink(name, "/outside"), "")
+                    1 => (tar.Header.hardlink(name, "x"), "")
+                    2 => (tar.Header.dir(name), "")
+                    _ => file(name, "theirs", 0o644)
+                })
+            }
+            let made: Option<Vec<u8>> = try packed(entries)
+            let archive = made ?? bytes("not one")
+            if t.pick(3) == 0 && !archive.is_empty() { archive[t.pick(archive.len())] = t.draw<u8>() }
+            let _: Option<str> = try unpack(source(), "9.9.9", archive)
+            only("/", "cache") && only("/cache", "mrow-blood") && only("/cache/mrow-blood", "updates") && only("/cache/mrow-blood/updates", "9.9.9")
+        }
+    }
+}

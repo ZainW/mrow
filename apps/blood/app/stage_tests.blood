@@ -1,0 +1,159 @@
+namespace mrow
+
+struct Stage { app: App, w: ui.Scene<Msg>, sh: ui.Window }
+
+fn stage_app(scene: str) -> App fails { data.Failed } {
+    let app = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let _ = mrow.scenes.prepare(mut app, scene)?
+    app.dark = true
+    move app
+}
+
+/// What a test expects of keys on this system: as Linux has them, or as a Mac does.
+fn here(linux: str, mac: str) -> str { if std.os.macos() { mac.clone() } else { linux.clone() } }
+/// Control itself: what `ui.Mods.cmd` is on Linux, and a key of its own on a Mac.
+const CONTROL: ui.Mods = if std.os.macos() { ui.Mods { ctrl: true } } else { ui.Mods { cmd: true } }
+/// What copies and selects all.
+const EDITS: ui.Mods = if std.os.macos() { ui.Mods { cmd: true } } else { ui.Mods { ctrl: true } }
+/// What the accounts' numbers are held with.
+const ACCOUNTS: ui.Mods = if std.os.macos() { ui.Mods { ctrl: true } } else { ui.Mods { opt: true } }
+
+/// The fonts of a checkout, found from the folder this runs in.
+fn font_paths() -> Fonts needs { std.sys.Fs } fails { Invalid } { fonts_of("")? }
+
+fn stage_on(move app: App, width: f32, height: f32) -> Stage needs { ui.WindowHost, std.sys.Fs } fails { Invalid } {
+    let sh = ui.Window.open(width, height, "Mrow", .Dark, .Headless { scale: .Scale1x })
+    if !sh.is_open() { fail Invalid { message: "no window" } }
+    let fonts = font_paths()?
+    if !kit.register_fonts(mut sh, fonts.dir, fonts.icons) { fail Invalid { message: "no fonts" } }
+    let d = Stage { app: move app, w: ui.Scene.open<Msg>(256, width, height), sh: move sh }
+    d.w.prefer(.Instant)
+    d.settle()
+    move d
+}
+
+fn stage(scene: str) -> Stage needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } {
+    stage_on(stage_app(scene)?, 1240.0, 820.0)?
+}
+
+fn Stage.tick(mut d: Stage, ms: u64) needs { ui.WindowHost } {
+    let now = d.w.now_ns + ms * 1_000_000
+    if poll(mut d.app, now) { d.w.invalidate() }
+    input(mut d.w, mut d.app, MAIN, .Tick { now_ns: now })
+    provide { std.sys.MemFs } {
+        if mrow.ask.settle(mut d.app) { d.w.invalidate() }
+    }
+    let _ = d.w.step_host_with(d.app, mut d.sh) { s, v => draw(MAIN, s, mut v) }
+    if laid(mut d.app, MAIN, mut d.w) { d.w.invalidate() }
+}
+
+fn Stage.settle(mut d: Stage) needs { ui.WindowHost } {
+    d.w.invalidate()
+    for _ in 0..6u64 { d.tick(17) }
+}
+
+fn Stage.wait(mut d: Stage, ms: u64) needs { ui.WindowHost } {
+    let left = ms
+    while left > 0 {
+        let step = std.num.min<u64>(left, 16)
+        d.tick(step)
+        left -= step
+    }
+}
+
+fn Stage.sight(mut d: Stage, on: bool) needs { ui.WindowHost } {
+    let (w, h) = (d.w.slab.v.vw, d.w.slab.v.vh)
+    dispatch_event(mut d.w, mut d.app, MAIN, .Changed(MAIN, ui.WindowInfo { w, h, focused: on, hidden: !on }))
+    d.tick(0)
+}
+
+fn Stage.quick(mut d: Stage, move ev: ui.Input) needs { ui.WindowHost } {
+    input(mut d.w, mut d.app, MAIN, move ev)
+    d.tick(0)
+}
+fn Stage.send(mut d: Stage, move ev: ui.Input) needs { ui.WindowHost } {
+    input(mut d.w, mut d.app, MAIN, move ev)
+    d.settle()
+}
+fn Stage.press(mut d: Stage, key: ui.KeyIn, mods: ui.Mods) needs { ui.WindowHost } { d.send(.Key { key, mods }) }
+fn Stage.hit(mut d: Stage, key: ui.KeyIn) needs { ui.WindowHost } { d.press(key, ui.Mods {}) }
+fn Stage.typed(mut d: Stage, text: str) needs { ui.WindowHost } {
+    for (key, mods) in strokes(text) { d.quick(.Key { key, mods }) }
+    d.settle()
+}
+fn Stage.held(mut d: Stage, key: ui.KeyIn, mods: ui.Mods, n: u64) needs { ui.WindowHost } {
+    for i in 0..n + 1 { hear(mut d.w, mut d.app, MAIN, stroke(key, mods, i > 0), ""); d.tick(0) }
+    d.settle()
+}
+fn Stage.pasted(mut d: Stage, text: str) needs { ui.WindowHost } { pastes(mut d.w, mut d.app, MAIN, text); d.settle() }
+fn Stage.hears(mut d: Stage, ev: ui.engine.HostEvent) needs { ui.WindowHost } { hear(mut d.w, mut d.app, MAIN, ev, ""); d.settle() }
+fn Stage.composed(mut d: Stage, steps: Vec<str>, word: str) needs { ui.WindowHost } {
+    for s in steps { composes(mut d.w, mut d.app, MAIN, s, s.len()); d.tick(0) }
+    settles_on(mut d.w, mut d.app, MAIN, word)
+    d.settle()
+}
+fn Stage.focus(mut d: Stage, id: ui.Id) needs { ui.WindowHost } { d.send(.Focus { id }) }
+fn Stage.move_to(mut d: Stage, x: f32, y: f32) needs { ui.WindowHost } { d.quick(.Move { x, y }) }
+fn Stage.click(mut d: Stage, x: f32, y: f32) needs { ui.WindowHost } {
+    d.quick(.Move { x, y })
+    d.quick(.Down { x, y })
+    d.send(.Up { x, y })
+}
+
+fn Stage.button(mut d: Stage, x: f32, y: f32, button: ui.Button) needs { ui.WindowHost } {
+    d.quick(.Move { x, y })
+    for ev in [ui.Input.Down { x, y }, ui.Input.Up { x, y }] {
+        d.w.input_button_with(mut d.app, ev, button, { s, v => draw(MAIN, s, mut v) }) { s, move msg, move cmds =>
+            update(mut s, move msg, mut cmds)
+            move cmds
+        }
+    }
+    d.settle()
+}
+fn Stage.glide(mut d: Stage, from: (f32, f32), to: (f32, f32)) needs { ui.WindowHost } {
+    for step in 1u64..=10 {
+        let k = step.to_f32() / 10.0
+        input(mut d.w, mut d.app, MAIN, .Move { x: from.0 + (to.0 - from.0) * k, y: from.1 + (to.1 - from.1) * k })
+        d.tick(17)
+    }
+}
+
+fn Stage.elements(d: Stage) -> Vec<Element> { tree(d.w, d.app, Options {}).elements }
+fn Stage.under(d: Stage, id: ui.Id) -> Vec<Element> {
+    let mark = "#${id.bits}"
+    let out: Vec<Element> = []
+    for e in move d.elements() { if e.path.contains(mark) { out.push(move e) } }
+    out
+}
+fn Stage.node(d: Stage, id: ui.Id) -> Option<Element> {
+    let mark = "#${id.bits}"
+    for e in move d.elements() { if e.path.ends_with(mark) { return .Some(move e) } }
+    .None
+}
+fn Stage.named(d: Stage, role: str, label: str) -> Option<Element> {
+    for e in move d.elements() { if e.role == role && e.label.contains(label) { return .Some(move e) } }
+    .None
+}
+fn Stage.selected(d: Stage) -> str { d.app.store.selected_id.clone() ?? "" }
+fn Stage.close(mut d: Stage) needs { ui.WindowHost } {
+    d.w.close()
+    d.sh.close()
+}
+
+fn Stage.place_of(d: Stage, e: Element) -> (u64, u64) {
+    for n in d.w.a11y.curr.nodes { if e.path.ends_with("#${n.id.bits}") { return (n.pos_in_set, n.set_size) } }
+    (0, 0)
+}
+fn Stage.inside(d: Stage, of: Element) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in move d.elements() {
+        if !e.path.starts_with("${of.path}/") { continue }
+        for n in d.w.a11y.curr.nodes { if e.path.ends_with("#${n.id.bits}") {
+            let says = if e.label.is_empty() { e.text.clone() } else { e.label.clone() }
+            if !says.is_empty() { out.push(move says) }
+        } }
+    }
+    out
+}
+
+fn at_of(e: Element) -> ui.Rect { ui.Rect.new(e.rect[0].to_f32(), e.rect[1].to_f32(), e.rect[2].to_f32(), e.rect[3].to_f32()) }

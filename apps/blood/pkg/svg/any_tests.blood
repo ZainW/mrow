@@ -1,0 +1,148 @@
+/// Any bytes at all, and documents made of every element with any attribute and references that go
+/// anywhere, round in circles too.
+namespace svg
+
+/// Numbers that go on for as long as a document needs. A trial's own run out, and all that follows
+/// them is nought, which makes documents with next to nothing in them.
+@derive(Copy)
+priv struct Dice { state: u64 }
+
+@overflow(wrap)
+priv fn Dice.pick(mut d: Dice, n: u64) -> u64 {
+    d.state += 0x9E37_79B9_7F4A_7C15
+    let z = d.state
+    z = (z ^ (z >> 30)) * 0xBF58_476D_1CE4_E5B9
+    z = (z ^ (z >> 27)) * 0x94D0_49BB_1331_11EB
+    (z ^ (z >> 31)) % n
+}
+
+/// What may be in anything, then what's only of use in one kind of parent.
+priv const TAGS: [str; 26] = [
+    "g", "g", "svg", "switch", "symbol", "use", "use", "use", "rect", "rect", "rect", "circle", "ellipse", "line", "path", "path", "polygon",
+    "linearGradient", "radialGradient", "clipPath", "clipPath", "mask", "pattern", "marker", "image", "filter",
+]
+priv const STEPS: [str; 10] = [
+    "feGaussianBlur", "feOffset", "feColorMatrix", "feFlood", "feMerge", "feBlend", "feComposite", "feDropShadow", "feImage", "feTile",
+]
+priv const NAMES: [str; 54] = [
+    "href", "href", "fill", "fill", "fill", "stroke", "stroke", "clip-path", "clip-path", "mask", "mask", "filter", "filter", "marker-start", "marker-mid",
+    "marker-end", "x", "y", "rx", "ry", "cx", "cy", "fx", "fr", "x2", "y2", "transform", "patternTransform", "gradientTransform", "viewBox",
+    "preserveAspectRatio", "stroke-width", "stroke-dasharray", "stroke-dashoffset", "opacity", "style", "class", "offset", "stop-color", "overflow",
+    "patternUnits", "patternContentUnits", "maskUnits", "maskContentUnits", "clipPathUnits", "markerUnits", "filterUnits", "primitiveUnits",
+    "vector-effect", "shape-rendering", "paint-order", "refX", "orient", "display",
+]
+priv const STEP_NAMES: [str; 16] = [
+    "stdDeviation", "stdDeviation", "dx", "dy", "in", "in", "in2", "result", "result", "values", "type", "mode", "operator", "flood-color", "href", "href",
+]
+priv const WORDS: [str; 44] = [
+    "red", "none", "currentColor", "userSpaceOnUse", "objectBoundingBox", "50%", "-3", "0", "1", "7", "24", "1e9", "1e300", "-1e38", "1e-300", "nan", ".5",
+    "0 0 9 9", "0 0 0 0", "xMidYMid slice", "scale(3)", "rotate(30) skewX(40)", "scale(0)", "matrix(1e200 0 0 1e200 0 0)", "translate(1e30)", "1 2 .1", ".001",
+    "M0 0L9 9 20 3z", "M1 1C9 0 0 9 30 30S1 1 9 5", "M0 0A5 5 0 1 0 9 9", "mix-blend-mode:overlay", "filter:blur(2px) drop-shadow(1px 1px 2px red)",
+    "fill:url(#pattern2);opacity:.5", "marker:url(#marker2)", "hsl(20 50% 50%)", "SourceAlpha", "saturate", "matrix", "in", "visible", "0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1",
+    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'%3E%3Ccircle r='5'/%3E%3C/svg%3E", "data:image/png;base64,iVBORw0KGgo=", "1e3",
+]
+priv const MARKS: [u8; 28] = ['<', '<', '>', '>', '/', '=', '\'', '"', '#', '&', ';', ':', '(', ')', '{', '}', ' ', ' ', 'g', 'd', 'r', 'M', '0', '9', '.', '-', 'e', '%']
+
+/// Where a reference in `name` goes, as a rule to what it's for. Ids are an element's name and 0 to 2.
+priv fn any_id(name: str, mut t: Dice) -> str {
+    let n = t.pick(3)
+    if t.pick(8) == 0 { return "${TAGS[t.pick(TAGS.len)]}$n" }
+    if name == "clip-path" { return "clipPath$n" }
+    if name == "mask" || name == "filter" { return "$name$n" }
+    if name.starts_with("marker") { return "marker$n" }
+    if name == "href" { return "${["g", "symbol", "rect", "path", "svg", "use", "pattern", "filter"][t.pick(8)]}$n" }
+    "${["pattern", "pattern", "linearGradient", "radialGradient"][t.pick(4)]}$n"
+}
+
+priv fn any_value(name: str, mut t: Dice) -> str {
+    let id = any_id(name, mut t)
+    match t.pick(6) {
+        0 | 1 | 2 => if name == "href" { "#$id" } else { "url(#$id)" }
+        3 => "${t.pick(60)}"
+        _ => WORDS[t.pick(WORDS.len)].clone()
+    }
+}
+
+/// Up to six attributes from `names`, none twice.
+priv fn any_attrs(mut out: str, names: [str], mut t: Dice) {
+    let had: Vec<u64> = []
+    for _ in 0..t.pick(7) {
+        let i = t.pick(names.len)
+        let again = false
+        for h in had { if names[h] == names[i] { again = true } }
+        if again { continue }
+        had.push(i)
+        let value = any_value(names[i], mut t)
+        out.push(" ${names[i]}=\"$value\"")
+    }
+}
+
+priv fn any_element(mut out: str, tag: str, n: u64, mut left: u64, depth: u64, mut t: Dice) {
+    out.push("<$tag id='$tag$n' width='${1 + t.pick(40)}' height='${1 + t.pick(40)}' r='${1 + t.pick(20)}' d='M0 0L9 ${t.pick(40)} 30 3 20 20z' points='0 0 9 9 20 ${t.pick(40)}'")
+    any_attrs(mut out, NAMES, mut t)
+    out.push(">")
+    if tag == "filter" {
+        for _ in 0..1 + t.pick(5) {
+            let step = STEPS[t.pick(STEPS.len)]
+            out.push("<$step")
+            any_attrs(mut out, STEP_NAMES, mut t)
+            out.push(if step == "feMerge" { "><feMergeNode/><feMergeNode in='SourceGraphic'/></feMerge>" } else { "/>" })
+        }
+    } else if tag.ends_with("Gradient") {
+        out.push("<stop stop-color='red'/><stop offset='.7' stop-color='blue' stop-opacity='.5'/>")
+    } else if depth < 6 && t.pick(4) > 0 { any_elements(mut out, mut left, depth + 1, mut t) }
+    out.push("</$tag>")
+}
+
+priv fn any_elements(mut out: str, mut left: u64, depth: u64, mut t: Dice) {
+    for _ in 0..1 + t.pick(5) {
+        if left == 0 { return }
+        left -= 1
+        let tag = TAGS[t.pick(TAGS.len)]
+        let n = t.pick(3)
+        any_element(mut out, tag, n, mut left, depth, mut t)
+    }
+}
+
+/// Draws `doc` and says whether it kept to its limits and put everything back as it was.
+priv fn stays_in_bounds(doc: [u8], w: u64, h: u64) -> bool {
+    let ctx = svg_context_new()
+    let vp: Option<Viewport> = try probe_svg_viewport(doc, w, h)
+    let .Some(v) = vp else { return true }
+    let made: Option<Canvas> = try canvas_try_new(v.width, v.height)
+    let .Some(canvas) = made else { return true }
+    render_svg_into(doc, v, 0u32, false, mut canvas, mut ctx)
+    canvas.pixels.len() == v.width * v.height * 4 && ctx.work <= MAX_WORK && ctx.visit_count <= MAX_ELEMENT_VISITS + 1
+        && ctx.layers.len() == 0 && ctx.layer_fx.len() == 0 && ctx.layer_bytes == 0 && ctx.refs.len() == 0 && ctx.nesting == 0
+        && ctx.layer_alloc_bytes <= MAX_RENDER_LAYER_ALLOC_BYTES
+}
+
+test "svg: no bytes stop the renderer" (seed: u64) {
+    verify.property(seed: seed, trials: 40) { mut tape =>
+        let t = Dice { state: tape.draw<u64>() }
+        let doc: Vec<u8> = []
+        doc.push_bytes(std.bytes.of_str("<svg width='9' height='9'>"))
+        for _ in 0..t.pick(200) {
+            if t.pick(3) == 0 { doc.push(t.pick(256).to_u8()) } else { doc.push(MARKS[t.pick(MARKS.len)]) }
+        }
+        stays_in_bounds(doc, 0, 0)
+    }
+}
+
+test "svg: no document made of real parts stops the renderer or passes its limits" (seed: u64) {
+    verify.property(seed: seed, trials: 25) { mut tape =>
+        let t = Dice { state: tape.draw<u64>() }
+        let out = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'>"
+        if t.pick(3) == 0 { out.push("<style>g rect{fill:url(#pattern0)}.a,#g1{filter:url(#filter1);mask:url(#mask1)}path{marker:url(#marker1)}</style>") }
+        for tag in ["pattern", "mask", "clipPath", "marker", "filter", "linearGradient", "radialGradient", "symbol"] {
+            for n in 0..2 {
+                let within = 1 + t.pick(5)
+                any_element(mut out, tag, n, mut within, 4, mut t)
+            }
+        }
+        let left = 1 + t.pick(40)
+        while left > 0 { any_elements(mut out, mut left, 0, mut t) }
+        out.push("</svg>")
+        stays_in_bounds(std.bytes.of_str(out), 1 + t.pick(48), 1 + t.pick(48))
+    }
+}

@@ -1,0 +1,96 @@
+namespace ui.watch_tests
+
+priv enum Msg {
+    Heard { tag: u8 }
+}
+
+priv struct App {
+    /// 0: the row passes through a handler, 1: it watches, 2: it watches and has a handler too.
+    row: u8
+    heard: Vec<u8> = []
+}
+
+priv fn tag_of(e: ui.InputEvent) -> u8 {
+    match e.kind {
+        .Move => 1u8,
+        .Down { .. } => 2u8,
+        .Up { .. } => 3u8,
+        .Wheel { .. } => 4u8,
+        .Leave => 5u8,
+        _ => 0u8,
+    }
+}
+
+priv fn draw(s: App, mut v: ui.View<Msg>) {
+    let row = s.row
+    v.col("root", ui.Box { w: .Fixed(200.0), h: .Fixed(100.0) }, |mut v| {
+        v.col("list", ui.Box { w: .Fixed(200.0), h: .Fixed(80.0) }, |mut v| {
+            v.col("row", ui.Box { w: .Fixed(200.0), h: .Fixed(20.0) }, |mut v| {
+                v.text("t", "a line", ui.StyleId.none())
+            })
+            if row == 0u8 { v.on_input(|move _e| .Pass) }
+            if row == 1u8 { v.watch() }
+            if row == 2u8 {
+                v.watch()
+                v.on_input(|move e| .Send(.Heard { tag: 10u8 + tag_of(e) }))
+            }
+        })
+        v.on_input(|move e| .Send(.Heard { tag: tag_of(e) }))
+    })
+}
+
+priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg { .Heard { tag } => s.heard.push(tag) }
+    cmds
+}
+
+priv fn opened(row: u8) -> (App, ui.Scene<Msg>) {
+    let text = ui.OutlineText {}
+    let sh = ui.Window.headless(.Dark)
+    let app = App { row }
+    let w = ui.Scene.open<Msg>(32u64, 200.0, 100.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(app, mut sh, text, draw)
+    (move app, move w)
+}
+
+priv fn played(row: u8) -> (Vec<u8>, bool) {
+    let (app, w) = opened(row)
+    w.input_with(mut app, .Move { x: 50.0, y: 10.0 }, draw, on)
+    let over = w.eph.input_hover is .Some(t) && t.owner.key == ui.key("root").child("list").child("row").bits
+    w.input_with(mut app, .Wheel { x: 50.0, y: 10.0, dy: 30.0, precise: true }, draw, on)
+    w.input_with(mut app, .Down { x: 50.0, y: 10.0 }, draw, on)
+    w.input_with(mut app, .Up { x: 50.0, y: 10.0 }, draw, on)
+    w.input_with(mut app, .Move { x: 50.0, y: 60.0 }, draw, on)
+    (app.heard.clone(), over)
+}
+
+test "a node that watches is under the pointer as one whose handler passes is, and what is under it hears the same" {
+    let (passed, passed_over) = played(0u8)
+    let (watched, watched_over) = played(1u8)
+    assert passed_over && watched_over
+    assert passed.len() > 0
+    assert passed == watched
+}
+
+test "an event for a node that only watches is passed on without a draw, and a handler beside the watch is still asked" {
+    let (_pa, wp) = opened(0u8)
+    let (dp, pp) = ui.engine.InputDriver.begin_input(mut wp, .Wheel { x: 50.0, y: 10.0, dy: 30.0, precise: true }, 0u64)
+    assert pp is .Draw && !dp.skips_draw()
+    dp.abort(mut wp)
+
+    let (_wa, ww) = opened(1u8)
+    let (dw, pw) = ui.engine.InputDriver.begin_input(mut ww, .Wheel { x: 50.0, y: 10.0, dy: 30.0, precise: true }, 0u64)
+    assert pw is .Draw && dw.skips_draw()
+    dw.abort(mut ww)
+
+    let (_ba, wb) = opened(2u8)
+    let (db, pb) = ui.engine.InputDriver.begin_input(mut wb, .Wheel { x: 50.0, y: 10.0, dy: 30.0, precise: true }, 0u64)
+    assert pb is .Draw && !db.skips_draw()
+    db.abort(mut wb)
+
+    let (both, _over) = played(2u8)
+    let asked = false
+    for t in both.view_of() { if t == 14u8 { asked = true } }
+    assert asked
+}

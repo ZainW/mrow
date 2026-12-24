@@ -1,0 +1,69 @@
+namespace data
+
+@derive(Eq, Show)
+pub struct Names {
+    priv items: Vec<str>,
+}
+
+pub fn Names.new() -> Names { Names { items: [] } }
+
+pub fn Names.of(names: [str]) -> Names {
+    let out = Names.new()
+    for i in 0..names.len() { let _ = out.add(names[i]) }
+    out
+}
+
+pub fn Names.add(mut n: Names, name: str) -> bool {
+    let at: u64 = n.place(name)
+    if at < n.items.len() && n.items[at] == name { return false }
+    n.items.push(name.clone())
+    let i: u64 = n.items.len() - 1
+    while i > at {
+        n.items.swap(i, i - 1)
+        i -= 1
+    }
+    true
+}
+
+pub fn Names.remove(mut n: Names, name: str) -> bool {
+    let at: u64 = n.place(name)
+    if at >= n.items.len() || n.items[at] != name { return false }
+    let _ = try { n.items.remove(at)? } catch { NotFound {} => return false }
+    true
+}
+
+pub fn Names.has(n: Names, name: str) -> bool {
+    let at: u64 = n.place(name)
+    at < n.items.len() && n.items[at] == name
+}
+
+pub fn Names.len(n: Names) -> u64 { n.items.len() }
+
+pub fn Names.list(n: Names) -> Vec<str> { n.items.clone() }
+
+pub fn Names.within(n: Names, other: Names) -> bool {
+    for i in 0..n.items.len() {
+        if !other.has(n.items[i]) { return false }
+    }
+    true
+}
+
+priv fn Names.place(n: Names, name: str) -> u64 {
+    let low: u64 = 0
+    let high: u64 = n.items.len()
+    while low < high {
+        let mid: u64 = (low + high) / 2
+        if n.items[mid].cmp(name) == .Less { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
+impl std.Json for Names {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(x.items, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Names fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Names fails { std.json.Bad } {
+        let items: Vec<str> = std.Json.from_json_at(bytes, mut at, depth)?
+        Names.of(items)
+    }
+    fn absent() -> Names fails { std.json.Bad } { fail data.models.missing("a list of names") }
+}

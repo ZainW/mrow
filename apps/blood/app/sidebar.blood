@@ -1,0 +1,750 @@
+namespace mrow.sidebar
+
+pub struct State {
+    pub lines: Vec<Line> = []
+    pub counts: Counts = Counts {}
+    pub filtering: bool = false
+    pub rows: kit.Rows = no_rows()
+    pub keys: Vec<u64> = []
+    pub mode: data.QueueMode = .ToReview
+    pub held: Option<(u64, u64)> = .None
+}
+
+fn no_rows() -> kit.Rows { kit.Rows.new([], []) }
+
+pub enum Msg {
+    Mode(data.QueueMode)
+    Accounts(ui.Rect)
+    Authors(ui.Rect)
+    Everyone
+    Sort
+    Typed(str)
+    ClearFilter
+    LeaveFilter
+    IntoFilter
+    ToList { next: bool }
+    Filtering(bool)
+    Select(u64)
+    Open { row: u64, keep: bool }
+    Menu { row: u64, x: f32, y: f32 }
+    Toggle(u64)
+    Act(u64)
+    Key { head: u64, key: ui.KeyIn }
+    Rows(kit.RowsAct)
+    Held { row: u64, on: bool }
+    Keep
+    Past { row: u64, back: bool }
+    Around { back: bool }
+    Back
+    Command(Command)
+    AccountTip(kit.TipAct)
+    Refresh
+    Appearance
+    Restart
+}
+
+@derive(Copy, Eq)
+pub enum Command { Inbox, Settings }
+
+const FILTER_INSET: f32 = 10.0
+const FILTER_END: f32 = 6.0
+const FILTER_GAP: f32 = 2.0
+const FILTER_GLYPH: f32 = 12.0
+const FILTER_KEYS_CLEAR: f32 = 12.0
+const FIELD_PAD: f32 = 8.0
+const UP_ROOM: f32 = 28.0
+const RESTART: str = "Restart to Update"
+const OUTLINED: u64 = 6
+
+pub fn id() -> ui.Id { ui.key("root").child("panes").child("sidebar-slot").child("sidebar") }
+pub fn list_id() -> ui.Id { id().child("queue") }
+pub fn filter_id() -> ui.Id { id().child("filter-row").child("filter").child("input") }
+fn sort_id() -> ui.Id { id().child("filter-row").child("sort") }
+fn everyone_id() -> ui.Id { id().child("author-row").child("author-chip").child("everyone") }
+fn settings_id() -> ui.Id { id().child("footer").child("settings") }
+
+pub fn message(layout: mrow.layout.Layout, move m: Msg) -> mrow.Msg { .Sidebar(layout.window, move m) }
+
+pub fn tip(mut v: ui.View<mrow.Msg>, app: mrow.App, layout: mrow.layout.Layout, words: str, command: Option<mrow.actions.Cmd>) {
+    let window = layout.window
+    let keys: Vec<str> = if command is .Some(c) { caps(app, c) } else { [] }
+    kit.tip(mut v, app.tips, words, keys) { move act => .Frame(window, .Tip(move act)) }
+}
+
+pub fn caps(app: mrow.App, command: mrow.actions.Cmd) -> Vec<str> {
+    let keys = mrow.actions.keys_for(app, command)
+    let out: Vec<str> = []
+    if keys.is_empty() { return out }
+    let own = if app.mac_keys && !std.os.macos() { mrow.actions.on_a_mac(keys) } else { move keys }
+    for one in own.split("+") { out.push(mrow.actions.written(one, app.mac_keys)) }
+    out
+}
+
+pub fn on(mut s: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    match move m {
+        .Mode(mode) => s.store.set_mode(mode, s.wall)
+        .AccountTip(act) => {
+            let shows = act is .Show { .. }
+            s.tips.apply(move act)
+            let forges = s.store.forges()
+            if shows && forges.len() > 1 {
+                for i in 0..std.num.min<u64>(forges.len(), 2) {
+                    let keys = caps(s, if i == 0 { .FirstAccount } else { .SecondAccount })
+                    s.tips.row(forges[i].name(), move keys)
+                }
+                let keys = caps(s, .AllAccounts)
+                s.tips.row("All accounts", move keys)
+            }
+        }
+        .Accounts(at) => {
+            mrow.menus.accounts(mut s)
+            hang(mut s, at)
+        }
+        .Authors(at) => {
+            authors_menu(mut s)
+            hang(mut s, at)
+        }
+        .Everyone => s.store.author_filter = .None
+        .Sort => {
+            s.store.prefs.oldest_first = !s.store.prefs.oldest_first
+            s.store.settings_changed()
+        }
+        .Typed(words) => {
+            s.filter = words.clone()
+            s.store.filter = move words
+        }
+        .ClearFilter => {
+            clear_filter(mut s)
+            fx.push(.FocusQuietly(filter_id()))
+        }
+        .LeaveFilter => {
+            clear_filter(mut s)
+            fx.push(.FocusQuietly(list_id()))
+        }
+        .IntoFilter => fx.push(.FocusQuietly(filter_id()))
+        .ToList { next } => {
+            if next { s.store.select_offset(1, s.wall) }
+            fx.push(.FocusQuietly(list_id()))
+        }
+        .Filtering(on) => s.sidebar.filtering = on
+        .Select(row) => {
+            if request(s, row) is .Some(id) { s.store.select_here(.Some(id), s.wall) }
+            fx.push(.FocusQuietly(list_id()))
+        }
+        .Open { row, keep } => {
+            if request(s, row) is .Some(id) { s.store.open_tab(id, keep, s.wall) }
+            fx.push(.FocusQuietly(list_id()))
+        }
+        .Menu { row, x, y } => if request(s, row) is .Some(id) { mrow.menus.row(mut s, id, (x, y)) }
+        .Toggle(row) => for stop in stops(s) {
+            if stop is .Head(h) && hash(h.row) == row {
+                h.folds.set_open(mut s.store, !h.open)
+                break
+            }
+        }
+        .Act(row) => if request(s, row) is .Some(id) {
+            if s.store.hold_of(id).is_some() { s.store.unsnooze(id) } else { s.store.review_again(id, s.wall) }
+        }
+        .Key { head, key } => press(mut s, head, key, mut fx)
+        .Rows(act) => { let _ = s.sidebar.rows.apply(move act) }
+        .Held { row, on } => if on { s.sidebar.held = place(s, row) } else if s.sidebar.held is .Some(h) && h.0 == row { s.sidebar.held = .None }
+        .Keep => keep(mut s, mut fx)
+        .Past { row, back } => past(s, row, back, mut fx)
+        .Around { back } => fx.push(.Focus(if back { filter_id() } else { list_id() }))
+        .Back => past(s, FROM_FOOTER, true, mut fx)
+        .Command(c) => mrow.actions.dispatch(mut s, if c == .Inbox { .Inbox } else { .Settings }, mut fx)
+        .Refresh => s.store.refresh()
+        .Appearance => {
+            s.store.prefs.appearance = if s.dark { .Light } else { .Dark }
+            s.dark = !s.dark
+            s.system_theme = false
+            s.store.settings_changed()
+        }
+        .Restart => mrow.actions.on(mut s, .RestartToUpdate, mut fx)
+    }
+}
+
+fn clear_filter(mut s: mrow.App) {
+    s.filter = ""
+    s.store.filter = ""
+}
+
+fn hang(mut s: mrow.App, at: ui.Rect) { mrow.menus.anchor(mut s, at) }
+
+/// The author menu's ids. No username starts with a dash.
+const EVERYONE: str = "-everyone"
+const AUTHOR: str = "author:"
+
+fn authors_menu(mut s: mrow.App) {
+    let menu = mrow.menus.State { kind: .Authors }
+    menu.items.push(mrow.menus.Item { id: EVERYONE.clone(), title: "Everyone", checked: s.store.author_filter.is_none() })
+    menu.separator()
+    for a in s.store.authors() {
+        let on = s.store.author_filter == .Some(a.person.username.clone())
+        menu.items.push(mrow.menus.Item { id: "$AUTHOR${a.person.username}", title: "${a.person.name}  ${a.count}", checked: on })
+    }
+    mrow.menus.show(mut s, "", move menu)
+}
+
+pub fn pick_author(mut s: mrow.App, id: str) {
+    if id == EVERYONE { s.store.author_filter = .None }
+    else if id.starts_with(AUTHOR) { s.store.author_filter = .Some(id[AUTHOR.len()..].clone()) }
+}
+
+pub fn view(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) {
+    let p = kit.pal_for(app.dark, if app.dark { app.store.prefs.dark_theme } else { app.store.prefs.light_theme })
+    let st = v.style(ui.Style { bg: .Some(p.chrome), clip_children: true, ..mrow.panes.presence() })
+    v.col("sidebar", ui.Box { w: .Fixed(layout.sidebar), h: .Fill, style: st }) { mut v =>
+        if mrow.first_run.showing(app) {
+            v.row("account-bar", ui.Box { h: .Fixed(46.0), pad: ui.Insets { left: 8.0, right: 8.0, top: 2.0, bottom: 6.0 } }) { mut v =>
+                account_head(app.store, p, mut v)
+            }
+            v.spacer("queue", .Fill, .Fill)
+        } else {
+            v.row("account-bar", ui.Box { h: .Fixed(46.0), gap: 2.0, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0, top: 2.0, bottom: 6.0 } }) { mut v =>
+                account_switcher(app, layout, p, mut v)
+                bell(app, layout, p, mut v)
+            }
+            mode_bar(app, layout, p, app.sidebar.counts, mut v)
+            filter_row(app, layout, p, app.sidebar.counts, mut v)
+            list(app, layout, p, mut v)
+        }
+        kit.rule(mut v, p, "rule")
+        footer(app, layout, p, mut v)
+    }
+}
+
+fn account_words(store: data.Store, forge: data.Forge) -> str {
+    let who = if store.me_of(forge) is .Some(me) { "@${me.username}" } else { forge.name() }
+    if is_down(store, forge) { "$who offline" } else { who }
+}
+
+fn is_down(store: data.Store, forge: data.Forge) -> bool {
+    if !store.is_offline(forge) { return false }
+    if store.account(forge) is .Some(a) && a.error is .Some(e) { !data.limits.is_slow_down(e) } else { false }
+}
+
+fn accounts_said(store: data.Store, down: bool) -> str {
+    let out: Vec<str> = []
+    for f in store.forges() { if is_down(store, f) == down { out.push(account_words(store, f)) } }
+    std.text.join(out, " · ")
+}
+
+pub fn combined_subtitle(store: data.Store) -> str {
+    let down = accounts_said(store, true)
+    let up = accounts_said(store, false)
+    if down.is_empty() { up } else if up.is_empty() { down } else { "$down · $up" }
+}
+
+fn small() -> kit.Type { kit.sans(12.0, kit.REGULAR) }
+
+fn width<Msg>(mut v: ui.View<Msg>, words: str, ty: kit.Type) -> f32 { kit.width_of(mut v, words, ty) }
+
+fn account_subtitle(app: mrow.App, p: kit.Pal, room: f32, mut v: ui.View<mrow.Msg>) {
+    let store = app.store
+    if store.combined() {
+        let down = accounts_said(store, true)
+        let up = accounts_said(store, false)
+        v.row("subtitle", ui.Box { w: .Hug, h: .Fixed(15.0), gap: 4.0, align: .Center }) { mut v =>
+            v.decorative()
+            let left = room
+            if !down.is_empty() {
+                kit.label(mut v, "down", down, small(), p.red)
+                left -= width(mut v, down, small())
+                if up.is_empty() { return }
+                left -= width(mut v, "·", small()) + 8.0
+                if left < UP_ROOM { return }
+                kit.label(mut v, "dot", "·", small(), p.tertiary)
+            }
+            kit.line(mut v, "up", up, small(), p.tertiary, .Fixed(std.num.min<f32>(width(mut v, up, small()), left)))
+        }
+        return
+    }
+    if warned(store) {
+        kit.label(mut v, "subtitle", "Offline", small(), p.red)
+        return
+    }
+    let host = store.forge.tool().host(store.prefs.tools())
+    let words = if store.me() is .Some(me) { if host.is_empty() { "@${me.username}" } else { "@${me.username} · $host" } }
+        else if host.is_empty() { "\u{a0}" } else { host.clone() }
+    kit.line(mut v, "subtitle", words, small(), p.tertiary, .Fixed(std.num.min<f32>(width(mut v, words, small()), room)))
+}
+
+fn warned(store: data.Store) -> bool { if store.error() is .Some(e) { !data.limits.is_slow_down(e) } else { false } }
+
+fn account_head(store: data.Store, p: kit.Pal, mut v: ui.View<mrow.Msg>) {
+    v.row("account", ui.Box { h: .Fixed(38.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        mrow.components.forge_mark(mut v, p, "mark", store.forge, 20.0)
+        v.col("names", ui.Box { w: .Hug }) { mut v =>
+            kit.label(mut v, "name", store.forge.name(), kit.sans(13.0, kit.SEMIBOLD), p.text)
+            kit.label(mut v, "subtitle", "Not signed in", small(), p.secondary)
+        }
+    }
+}
+
+pub fn both_marks(mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str, forges: [data.Forge], size: f32) {
+    let little = std.f32.round(size * 0.55)
+    let steps = std.num.max<u64>(forges.len(), 2) - 1
+    v.stack(key, ui.Box { w: .Fixed(size), h: .Fixed(size) }) { mut v =>
+        v.decorative()
+        for i in 0..forges.len() {
+            let at = (size - little) * i.to_f32() / steps.to_f32()
+            let ring = v.style(ui.Style { bg: .Some(p.chrome), radius: little * 0.3 })
+            v.col_ix(i, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: at, top: at } }) { mut v =>
+                v.row("ring", ui.Box { w: .Fixed(little + 2.0), h: .Fixed(little + 2.0), align: .Center, justify: .Center, style: ring }) { mut v =>
+                    mrow.components.forge_mark(mut v, p, "mark", forges[i], little)
+                }
+            }
+        }
+    }
+}
+
+fn bell_width(app: mrow.App, mut v: ui.View<mrow.Msg>) -> f32 {
+    let n = app.store.news_count()
+    if n == 0 { return kit.CHROME_HEIGHT }
+    let count = if n > 99 { "99+" } else { "$n" }
+    6.5 + 15.0 + 4.0 + std.num.max<f32>(std.f32.ceil(width(mut v, count, kit.sans(11.0, kit.SEMIBOLD).tabular())) + 8.0, 16.0) + 6.0
+}
+
+fn bell(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, mut v: ui.View<mrow.Msg>) {
+    let n = app.store.news_count()
+    kit.chrome_button(mut v, p, "inbox-bell", kit.ChromeButton {
+        title: if n > 0 { "Inbox, $n new" } else { "Inbox" }, icon: .Some(kit.icons.BELL), icon_size: 15.0
+        badge: n, has_badge: n > 0, on: app.inbox_open, opens: true, keys_said: mrow.actions.keys_label(app, .Inbox)
+    }, message(layout, .Command(.Inbox)))
+    tip(mut v, app, layout, "Inbox", .Some(.Inbox))
+}
+
+pub fn account_switcher(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, mut v: ui.View<mrow.Msg>) {
+    let store = app.store
+    let forge = store.forge
+    let combined = store.combined()
+    let forges = store.forges()
+    let title = if combined { "All accounts" } else { forge.name() }
+    let said = if combined { "Accounts: all, ${combined_subtitle(store)}" } else { "Account: ${forge.name()}" }
+    let count_type = kit.sans(11.0, kit.SEMIBOLD).tabular()
+    let around: f32 = 16.0 + 20.0 + 10.0 + 24.0
+    if !combined {
+        for f in forges {
+            let n = store.waiting_count(f)
+            if f == forge || n == 0 { continue }
+            said.push(", $n waiting in ${f.name()}")
+            around += 8.0 + 25.0 + width(mut v, "$n", count_type)
+        }
+    }
+    let room = std.num.max<f32>(layout.sidebar - 16.0 - 2.0 - bell_width(app, mut v) - around, 1.0)
+    let more = "Switch account."
+    if forges.len() > 1 {
+        for i in 0..std.num.min<u64>(forges.len(), 2) {
+            let keys = mrow.actions.keys_label(app, if i == 0 { .FirstAccount } else { .SecondAccount })
+            more.push(" ${forges[i].name()} $keys.")
+        }
+        let keys = mrow.actions.keys_label(app, .AllAccounts)
+        more.push(" All accounts $keys")
+    }
+    let window = layout.window
+    let st = v.style(ui.Style { radius: 8.0, hover_bg: .Some(p.hover), pressed_bg: .Some(p.hover) })
+    v.row("account", ui.Box { h: .Fixed(38.0), gap: 8.0, align: .Center, style: st, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        kit.press(mut v, message(layout, .Accounts(ui.Rect.new(8.0, 42.0, layout.sidebar - 16.0, 38.0))), said, 0u8, more)
+        if combined { both_marks(mut v, p, "marks", forges, 20.0) } else { mrow.components.forge_mark(mut v, p, "marks", forge, 20.0) }
+        v.col("names", ui.Box { w: .Hug }) { mut v =>
+            v.decorative()
+            kit.label(mut v, "name", title, kit.sans(13.0, kit.SEMIBOLD), p.text)
+            account_subtitle(app, p, room, mut v)
+        }
+        kit.icon(mut v, "chevron", kit.icons.CHEVRON_UP_DOWN, 10.0, p.tertiary)
+        v.spacer("spring", .Fill, .Fixed(1.0))
+        if !combined {
+            for i in 0..forges.len() {
+                let n = store.waiting_count(forges[i])
+                if forges[i] == forge || n == 0 { continue }
+                let pill = v.style(ui.Style { bg: .Some(p.accent_soft), radius: 9.0 })
+                v.row_ix(i, ui.Box { w: .Hug, h: .Fixed(18.0), gap: 4.0, align: .Center, style: pill, pad: ui.Insets { left: 3.0, right: 6.0 } }) { mut v =>
+                    v.decorative()
+                    mrow.components.forge_mark(mut v, p, "mark", forges[i], 12.0)
+                    kit.label(mut v, "n", "$n", count_type, p.accent)
+                }
+                tip(mut v, app, layout, "$n waiting in ${forges[i].name()}", .None)
+            }
+        }
+    }
+    kit.tip(mut v, app.tips, "Switch account", []) { move act => .Sidebar(window, .AccountTip(move act)) }
+}
+
+@derive(Copy, Eq, Show)
+struct Rung { pad: f32, gap: f32 }
+
+const MODE_RUNGS: [Rung; 5] = [Rung { pad: 7.0, gap: 2.0 }, Rung { pad: 6.0, gap: 2.0 }, Rung { pad: 5.0, gap: 2.0 },
+    Rung { pad: 4.0, gap: 2.0 }, Rung { pad: 4.0, gap: 1.0 }]
+const MODE_INSET: f32 = 8.0
+const MODE_INSET_TIGHT: f32 = 5.0
+const MODES: [data.QueueMode; 4] = [.ToReview, .Reviewed, .Mine, .Done]
+
+@derive(Copy, Eq)
+enum Counted { All, Waiting, Open, None }
+
+fn tab_words(counts: [u64], open: data.QueueMode, short: bool, counted: Counted) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..MODES.len() {
+        let mode = MODES[i]
+        let shown = match counted { .All => true, .Waiting => mode != .Reviewed, .Open => mode == open, .None => false }
+        let name = if short && mode == .ToReview { "Review" } else { mode.title() }
+        out.push(if shown && counts[i] > 0 && mode != .Done { "$name ${counts[i]}" } else { name })
+    }
+    out
+}
+
+fn tabs_width(mut v: ui.View<mrow.Msg>, words: [str], rung: Rung) -> f32 {
+    let w = rung.gap * (words.len() - 1).to_f32()
+    for one in words { w += width(mut v, one, kit.sans(13.0, kit.MEDIUM).tabular()) + 2.0 * rung.pad }
+    w
+}
+
+struct Tabs { words: Vec<str>, rung: Rung, inset: f32 }
+
+fn fit_tabs(mut v: ui.View<mrow.Msg>, sidebar: f32, counts: [u64], open: data.QueueMode) -> Tabs {
+    let room = sidebar - 2.0 * MODE_INSET
+    for step in 0..3u64 {
+        let words = tab_words(counts, open, step > 0, if step == 2 { .Waiting } else { .All })
+        let from: u64 = if step == 0 { 0 } else { 1 }
+        let to: u64 = if step == 0 { 2 } else { MODE_RUNGS.len() }
+        for r in from..to {
+            if tabs_width(mut v, words, MODE_RUNGS[r]) <= room { return Tabs { words, rung: MODE_RUNGS[r], inset: MODE_INSET } }
+        }
+    }
+    let rung = MODE_RUNGS[MODE_RUNGS.len() - 1]
+    for counted in [Counted.Waiting, Counted.Open] {
+        let words = tab_words(counts, open, true, counted)
+        if tabs_width(mut v, words, rung) <= sidebar - 2.0 * MODE_INSET_TIGHT { return Tabs { words, rung, inset: MODE_INSET_TIGHT } }
+    }
+    Tabs { words: tab_words(counts, open, true, .None), rung, inset: MODE_INSET_TIGHT }
+}
+
+pub struct Counts { pub modes: Vec<u64> = [0, 0, 0, 0], pub standing: Vec<u64> = [0, 0, 0, 0] }
+
+fn Counts.of(app: mrow.App) -> Counts {
+    let store = app.store
+    let standing: Vec<u64> = [0, 0, 0, 0]
+    let on_me: u64 = 0
+    for s in store.mine_standings(app.wall) {
+        if s.on_me() { on_me += 1 }
+        for i in 0..data.mine.FILTERS.len() { if data.mine.FILTERS[i] == s.group() { standing[i] += 1 } }
+    }
+    let modes: Vec<u64> = []
+    for mode in MODES { modes.push(if mode == .Mine { on_me } else { store.count(mode, app.wall) }) }
+    Counts { modes, standing }
+}
+
+fn mode_bar(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, all: Counts, mut v: ui.View<mrow.Msg>) {
+    let store = app.store
+    let counts = all.modes[..]
+    let fit = fit_tabs(mut v, layout.sidebar, counts, store.mode)
+    v.row("modes", ui.Box { h: .Fixed(kit.CHROME_HEIGHT), gap: fit.rung.gap, align: .Center, pad: ui.Insets.xy(fit.inset, 0.0) }) { mut v =>
+        for i in 0..MODES.len() {
+            let mode = MODES[i]
+            let title = if counts[i] > 0 && mode != .Done { "${mode.title()} ${counts[i]}" } else { mode.title() }
+            let counted = your_move(mode, counts[i])
+            kit.chrome_button(mut v, p, "mode-$i", kit.ChromeButton {
+                title, shown: fit.words[i].clone(), style: kit.Chrome.Text, pad: fit.rung.pad, on: store.mode == mode
+                says: counted.clone() ?? "", keys_said: mrow.actions.keys_label(app, mrow.actions.list(mode))
+            }, message(layout, .Mode(mode)))
+            tip(mut v, app, layout, if counted is .Some(c) { "${mode.title()}\n$c" } else { mode.title() }, .Some(mrow.actions.list(mode)))
+        }
+    }
+}
+
+fn your_move(mode: data.QueueMode, count: u64) -> Option<str> {
+    if mode != .Mine || count == 0 { return .None }
+    .Some(if count == 1 { "1 is your move" } else { "$count are your move" })
+}
+
+fn filter_room(sidebar: f32, mode: data.QueueMode) -> f32 {
+    let after = if mode == .Mine { FILTER_INSET } else { FILTER_END + 2.0 * (FILTER_GAP + kit.CHROME_HEIGHT) }
+    sidebar - FILTER_INSET - after
+}
+
+fn filter_words(store: data.Store) -> str { "Filter ${if store.combined() { "requests" } else { store.forge.plural_noun() }}" }
+
+fn filter_keys(app: mrow.App, words: str, room: f32, mut v: ui.View<mrow.Msg>) -> Vec<str> {
+    if !app.filter.is_empty() || app.sidebar.filtering { return [] }
+    let keys = caps(app, .Filter)
+    if keys.is_empty() { return keys }
+    let needed = 2.0 * FIELD_PAD + FILTER_GLYPH + 6.0 + width(mut v, words, kit.sans(13.0, kit.REGULAR)) + FILTER_KEYS_CLEAR + kit.keycaps_width(mut v, keys)
+    if needed <= room { keys } else { [] }
+}
+
+fn filter_row(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, counts: Counts, mut v: ui.View<mrow.Msg>) {
+    let store = app.store
+    let mine = store.mode == .Mine
+    let room = filter_room(layout.sidebar, store.mode)
+    v.row("filter-row", ui.Box { h: .Fixed(38.0), gap: FILTER_GAP, align: .Center, pad: ui.Insets { left: FILTER_INSET, top: 10.0 } }) { mut v =>
+        filter_box(app, layout, p, room, mut v)
+        if !mine {
+            let on = store.author_filter.is_some()
+            kit.chrome_button(mut v, p, "author", kit.ChromeButton {
+                title: "Filter by Author", icon: .Some(if on { kit.icons.PERSON_FILL } else { kit.icons.PERSON }), icon_size: 13.0, on
+            }, message(layout, .Authors(ui.Rect.new(FILTER_INSET + room + FILTER_GAP, 124.0, kit.CHROME_HEIGHT, kit.CHROME_HEIGHT))))
+            tip(mut v, app, layout, "Filter by Author", .None)
+            let oldest = store.prefs.oldest_first
+            let says = if oldest { "Oldest first. Click for newest first" } else { "Newest first. Click for oldest first" }
+            kit.chrome_button(mut v, p, "sort", kit.ChromeButton {
+                title: says.clone(), icon: .Some(if oldest { kit.icons.SORT_UP } else { kit.icons.SORT_DOWN }), icon_size: 13.0, on: oldest
+            }, message(layout, .Sort))
+            tip(mut v, app, layout, says, .None)
+        }
+    }
+    if mine { mrow.mine.filters(app, layout, p, counts, mut v) }
+    else if store.author_filter is .Some(username) { author_chip(app, layout, p, username, mut v) }
+}
+
+fn filter_box(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, room: f32, mut v: ui.View<mrow.Msg>) {
+    let words = filter_words(app.store)
+    let keys = filter_keys(app, words, room, mut v)
+    let field = v.scope_id().child("filter").child("input")
+    let st = v.style(ui.Style { bg: .Some(p.hover), radius: 7.0, focus_for: field, focus_ring: kit.FIELD_RING })
+    v.row("filter", ui.Box { w: .Fixed(room), h: .Fixed(28.0), gap: 6.0, align: .Center, style: st, pad: ui.Insets { left: FIELD_PAD, right: if app.filter.is_empty() { FIELD_PAD } else { 0.0 } } }) { mut v =>
+        kit.icon(mut v, "glyph", kit.icons.FILTER, FILTER_GLYPH, p.tertiary)
+        let window = layout.window
+        let ink = v.style(ui.Style {
+            bg: .Some(ui.Color.clear()), pad: ui.Insets.zero(), caret_ink: .Some(p.text), font: kit.sans(13.0, kit.REGULAR).font()
+            color: .Some(if app.filter.is_empty() { p.tertiary } else { p.text })
+        })
+        v.field("input", words, app.filter, ui.FieldSpec { w: .Fill, h: .Fixed(28.0), style: ink }) { move text => .Sidebar(window, .Typed(move text)) }
+        v.name(words)
+        v.shortcut(mrow.actions.keys_label(app, .Filter))
+        v.on_input { move e => match e.kind {
+            .Key { key: .Escape, .. } => ui.Reply.Send(.Sidebar(window, .LeaveFilter))
+            .Key { key: .Down, .. } => ui.Reply.Send(.Sidebar(window, .ToList { next: true }))
+            .Key { key: .Enter, .. } => ui.Reply.Send(.Sidebar(window, .ToList { next: false }))
+            .Focus => ui.Reply.Send(.Sidebar(window, .Filtering(true)))
+            .Blur => ui.Reply.Send(.Sidebar(window, .Filtering(false)))
+            .Down { button: .Right, .. } => .Send(.Menus(window, .Filter((e.rect.x + e.x, e.rect.y + e.y))))
+            _ => ui.Reply.Pass
+        } }
+        if !app.filter.is_empty() {
+            kit.clear_button(mut v, p, "clear", .Sidebar(window, .ClearFilter), "Clear the filter", 28.0)
+        }
+        mrow.components.field_caps(mut v, p, "filter-keys", keys)
+    }
+    let window = layout.window
+    let typed = !app.filter.is_empty()
+    v.on_input { move e => if e.kind is .Down { .. } && !(typed && e.x >= FIELD_PAD + FILTER_GLYPH) {
+        ui.Reply.Send(.Sidebar(window, .IntoFilter))
+    } else { ui.Reply.Pass } }
+}
+
+fn author_chip(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, username: str, mut v: ui.View<mrow.Msg>) {
+    let person = data.Person.new(username, username)
+    for a in app.store.open_view() { if app.store.at(a).author.username == username { person = app.store.at(a).author.clone(); break } }
+    for a in app.store.done_view() { if app.store.at(a).author.username == username { person = app.store.at(a).author.clone(); break } }
+    v.col("author-row", ui.Box { pad: ui.Insets { left: 10.0, right: 10.0, top: 8.0 } }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(p.accent_soft), radius: 7.0 })
+        v.row("author-chip", ui.Box { h: .Fixed(26.0), gap: 7.0, align: .Center, style: st, pad: ui.Insets { left: 7.0, right: 4.0 } }) { mut v =>
+            mrow.components.avatar(mut v, app, p, "face", person, 16.0, layout.window, false)
+            kit.line(mut v, "by", "By ${person.name}", kit.sans(12.0, kit.MEDIUM), p.text, .Fill)
+            let x = v.style(ui.Style { hover_bg: .Some(p.hover), radius: 6.0 })
+            v.row("everyone", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), style: x, align: .Center, justify: .Center }) { mut v =>
+                kit.press(mut v, message(layout, .Everyone), "Show everyone’s", 0u8, "")
+                kit.icon(mut v, "x", kit.icons.SMALL_X, 12.0, p.secondary)
+            }
+            tip(mut v, app, layout, "Show everyone’s", .None)
+        }
+    }
+}
+
+pub fn row_height(store: data.Store) -> f32 { if store.mode == .Mine { mrow.mine.ROW_HEIGHT } else { ROW_HEIGHT } }
+
+fn first_load(store: data.Store) -> bool { store.is_loading && store.last_refreshed().is_none() }
+
+fn list(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, mut v: ui.View<mrow.Msg>) {
+    let store = app.store
+    let title = store.mode.title()
+    if first_load(store) {
+        v.col("queue", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            v.name(title)
+            loading(store, layout, p, mut v)
+        }
+        return
+    }
+    let all = app.sidebar.lines[..]
+    if all.is_empty() {
+        v.col("queue", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.name(title)
+            v.role(.ListBox)
+            empty_state(app, layout, p, mut v)
+        }
+        let window = layout.window
+        v.on_input { move e => match e.kind {
+            .Key { .. } | .Text { .. } => typed(e, window, 0)
+            _ => ui.Reply.Pass
+        } }
+        return
+    }
+    let window = layout.window
+    if app.sidebar.held is .Some(h) && place(app, h.0) != app.sidebar.held { v.tell(message(layout, .Keep)) }
+    v.col("queue", ui.Box { h: .Fill, style: v.style(ui.Style { focus_ring: .Never }) }) { mut v =>
+        v.name(title)
+        v.role(.ListBox)
+        rows(app, layout, p, all, mut v)
+    }
+    v.on_input { move e => match e.kind {
+        .Key { .. } | .Text { .. } => typed(e, window, 0)
+        _ => ui.Reply.Pass
+    } }
+}
+
+fn loading(store: data.Store, layout: mrow.layout.Layout, p: kit.Pal, mut v: ui.View<mrow.Msg>) {
+    let tall = row_height(store)
+    let line = meta_line(layout.sidebar)
+    let seconds: [f32; 3] = [0.62, 0.84, 0.44]
+    let references: [f32; 3] = [74.0, 58.0, 86.0]
+    let authors: [f32; 3] = [96.0, 72.0, 110.0]
+    v.col("queue-loading", ui.Box { pad: ui.Insets { bottom: 8.0 } }) { mut v =>
+        v.name("Asking ${store.forge.name()}…")
+        v.describe(0u8, "status")
+        v.col("title", ui.Box { h: .Fixed(if store.mode == .Mine { 35.0 } else { 33.0 }), justify: .End, pad: ui.Insets { left: 18.0, bottom: 7.0 } }) { mut v =>
+            kit.skeleton(mut v, p, "bar", 64.0, 9.0, 3.0)
+        }
+        for i in 0..OUTLINED {
+            let gap = (tall - 1.0 - 22.0 - 29.0) / 2.0
+            v.col_ix(i, ui.Box { h: .Fixed(tall), gap, pad: ui.Insets { left: 32.0, top: 11.0 } }) { mut v =>
+                v.row("a", ui.Box { h: .Fixed(10.0), gap: 10.0, align: .Center }) { mut v =>
+                    kit.skeleton(mut v, p, "t", line - 28.0, 10.0, 3.0)
+                    kit.skeleton(mut v, p, "w", 18.0, 9.0, 3.0)
+                }
+                kit.skeleton(mut v, p, "b", line * seconds[i % 3], 10.0, 3.0)
+                v.row("c", ui.Box { h: .Fixed(9.0), gap: 8.0, align: .Center }) { mut v =>
+                    kit.skeleton(mut v, p, "r", references[i % 3], 9.0, 3.0)
+                    kit.skeleton(mut v, p, "n", authors[i % 3], 9.0, 3.0)
+                }
+            }
+        }
+    }
+}
+
+fn empty_words(app: mrow.App) -> (Option<kit.Icon>, str) {
+    let store = app.store
+    if store.mode == .Mine && store.filter.is_empty() && store.mine_filter.is_some() && !store.mine_view().is_empty() {
+        return (.None, "None of yours stand like that.")
+    }
+    if !store.filter.is_empty() { return (.None, "Nothing matches “${store.filter}”") }
+    if store.author_filter.is_some() { return (.None, "Nothing from this author here.") }
+    match store.mode {
+        .ToReview => (.Some(kit.icons.SEAL_CHECK), "No reviews waiting on you.")
+        .Reviewed => (.Some(kit.icons.TRAY), "Nothing you’ve reviewed is still open.")
+        .Mine => if store.mine_error() is .Some(e) { (.Some(kit.icons.WARNING), "Couldn’t load yours: $e") } else {
+            (.Some(kit.icons.TRAY), "None of your ${if store.combined() { "requests" } else { store.forge.plural_noun() }} are open.")
+        }
+        .Done => (.Some(kit.icons.TRAY), "Nothing merged or closed in the last ${store.prefs.done_days} days.")
+    }
+}
+
+fn empty_state(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, mut v: ui.View<mrow.Msg>) {
+    if app.store.error() is .Some(e) && app.store.last_refreshed().is_none() {
+        // The forge's tool writes the command to run in backticks, which nothing here sets as code.
+        mrow.components.message_with(mut v, p, "message", .Some(kit.icons.WARNING), [e.replace("`", "")], layout.sidebar) { mut v =>
+            kit.chrome_button(mut v, p, "try-again", kit.ChromeButton { title: "Try Again", icon: .Some(kit.icons.REFRESH), icon_size: 13.0, style: kit.Chrome.Field },
+                message(layout, .Refresh))
+        }
+        return
+    }
+    let (glyph, words) = empty_words(app)
+    mrow.components.message(mut v, p, "message", glyph, [words], layout.sidebar)
+}
+
+@derive(Eq, Show)
+struct Refreshed { label: str, warning: bool, tip: str }
+
+fn refresh_status(app: mrow.App) -> Option<Refreshed> {
+    let store = app.store
+    let .Some(last) = store.last_refreshed() else { return .None }
+    let down: Vec<str> = []
+    if store.combined() { for f in store.forges() { if is_down(store, f) { down.push(f.name()) } } }
+    let offline = warned(store)
+    let at = last.clock(store.zone)
+    let ago = mrow.components.short_time(last, app.wall, store.zone)
+    let digit = !ago.is_empty() && ago.byte(ago.len() - 1) >= 48u8 && ago.byte(ago.len() - 1) <= 57u8
+    let label = if offline { "Offline" }
+        else if !down.is_empty() { "${std.text.join(down, " and ")} offline" }
+        else if store.from_cache() && ago != "now" && !digit { "Updated $ago ago" }
+        else { "Updated $ago" }
+    let tip = if offline { store.error() ?? "" }
+        else if !down.is_empty() { "Its rows are as the last fetch left them, at $at." }
+        else if store.from_cache() { "Saved at $at, from the last time Mrow ran. Refreshing…" }
+        else { at }
+    .Some(Refreshed { label, warning: offline || !down.is_empty(), tip })
+}
+
+fn update_type() -> kit.Type { kit.sans(12.0, kit.SEMIBOLD) }
+
+@derive(Eq, Show)
+struct FooterFit { word: bool, pill: str }
+
+fn fit_footer(mut v: ui.View<mrow.Msg>, room: f32, status: Option<Refreshed>, ready: bool) -> FooterFit {
+    if !ready { return FooterFit { word: true, pill: "" } }
+    let said = if status is .Some(r) { 4.0 + std.f32.ceil(width(mut v, r.label, small())) } else { 0.0 }
+    let settings = 20.0 + 13.0 + 7.0 + std.f32.ceil(width(mut v, "Settings", kit.sans(13.0, kit.MEDIUM)))
+    for one in [(true, RESTART.clone()), (true, "Update"), (false, "Update")] {
+        let pill = 18.0 + std.f32.ceil(width(mut v, one.1, update_type()))
+        if (if one.0 { settings } else { 28.0 }) + 4.0 + said + 4.0 + pill + 4.0 + 28.0 <= room { return FooterFit { word: one.0, pill: one.1.clone() } }
+    }
+    FooterFit { word: false, pill: "Update" }
+}
+
+fn footer(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, mut v: ui.View<mrow.Msg>) {
+    slowed_note(app, layout, p, mut v)
+    mrow.read_only.line(app, layout, p, mut v)
+    let ready = app.updater.ready()
+    let status = refresh_status(app)
+    if status is .Some(r) && ready.is_some() && !r.warning { status = .None }
+    let fit = fit_footer(mut v, layout.sidebar - 16.0, status, ready.is_some())
+    let wide = fit.word && fit.pill.is_empty() && layout.sidebar >= 280.0
+    let shortcut = if wide { caps(app, .Settings) } else { [] }
+    v.row("footer", ui.Box { h: .Fixed(44.0), gap: 4.0, align: .Center, pad: ui.Insets.all(8.0) }) { mut v =>
+        kit.chrome_button(mut v, p, "settings", kit.ChromeButton {
+            title: "Settings", icon: .Some(kit.icons.GEAR), icon_size: 13.0, style: if fit.word { kit.Chrome.Text } else { kit.Chrome.Icon }
+            keys: shortcut.clone(), keys_said: mrow.actions.keys_label(app, .Settings)
+        }, message(layout, .Command(.Settings)))
+        v.on_key(.Tab, ui.Mods { shift: true }, message(layout, .Back))
+        if !wide { tip(mut v, app, layout, "Settings", .Some(.Settings)) }
+        v.spacer("spring", .Fill, .Fixed(1.0))
+        if status is .Some(r) {
+            let words = std.f32.ceil(width(mut v, r.label, small()))
+            let room = if shortcut.is_empty() { words } else {
+                layout.sidebar - 16.0 - 12.0 - 28.0 - 68.0 - width(mut v, "Settings", kit.sans(13.0, kit.MEDIUM).tabular()) - kit.keycaps_width(mut v, shortcut)
+            }
+            kit.line(mut v, "refresh-status", r.label, small(), if r.warning { p.red } else { p.tertiary },
+                if room < words { .Fixed(std.num.max<f32>(room, 0.0)) } else { .Hug })
+            tip(mut v, app, layout, r.tip, .None)
+            if !fit.pill.is_empty() { v.spacer("apart", .Fixed(0.0), .Fixed(1.0)) }
+        }
+        if ready is .Some(r) {
+            let st = v.style(ui.Style { bg: .Some(p.accent_soft), radius: 11.0,
+                hover_bg: .Some(kit.on(p.accent, 0.22, p.accent_soft)), pressed_bg: .Some(kit.on(p.accent, 0.28, p.accent_soft)) })
+            v.row("restart-update", ui.Box { w: .Hug, h: .Fixed(22.0), align: .Center, style: st, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+                kit.press(mut v, message(layout, .Restart), RESTART, 0u8, "")
+                kit.face(mut v, "words", fit.pill, update_type(), p.accent, p.accent)
+            }
+            tip(mut v, app, layout, "Mrow ${r.version} is downloaded. Restarting puts it in place.", .None)
+        }
+        kit.chrome_button(mut v, p, "appearance", kit.ChromeButton { title: "Switch Appearance", icon: .Some(kit.icons.APPEARANCE) }, message(layout, .Appearance))
+        tip(mut v, app, layout, "Switch Appearance", .None)
+    }
+}
+
+fn slowed_note(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, mut v: ui.View<mrow.Msg>) {
+    let .Some(w) = app.store.slowed_down(app.wall) else { return }
+    let at = data.limits.time_of_day(w.until, app.store.zone)
+    let head = "${w.forge.name()} asked Mrow to slow down · "
+    let tail = "trying again at $at"
+    let room = layout.sidebar - 32.0
+    let whole = width(mut v, "$head$tail", small()) <= room
+    let line = "$head$tail"
+    v.col("slowed-down", ui.Box { pad: ui.Insets { left: 16.0, right: 16.0, top: 8.0 } }) { mut v =>
+        v.name(line)
+        v.describe(0u8, "status")
+        let _ = kit.para(mut v, "words", if whole { line } else { "${head.trim_end()}\n$tail" }, small(), p.tertiary, room)
+        v.decorative()
+    }
+    tip(mut v, app, layout, "${w.forge.name()} asked Mrow to slow down, so its refreshes wait until $at. Refresh asks now.", .None)
+}

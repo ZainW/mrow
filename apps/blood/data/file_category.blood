@@ -1,0 +1,331 @@
+/// What kind of skimmable file a changed file is, if any: a test, a Storybook story, or output
+/// nobody wrote. Read from the path, and from the forge's own word where it gives one (GitLab's
+/// `generated_file`; GitHub's file list has none). One category a file, so the categories' counts
+/// add up to the number hidden.
+///
+/// The Changes tab's quick filter hides whole categories: `Hide` is which, and
+/// `Filtered` what that leaves of one request's files.
+namespace data.file_category
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Category {
+    Tests
+    Stories
+    Generated
+}
+
+pub const CATEGORIES: [Category; 3] = [Category.Tests, Category.Stories, Category.Generated]
+
+pub fn Category.key(c: Category) -> str {
+    match c {
+        .Tests => "tests"
+        .Stories => "stories"
+        .Generated => "generated"
+    }
+}
+
+pub fn Category.from_key(key: str) -> Option<Category> {
+    for c in CATEGORIES {
+        if c.key() == key { return .Some(c) }
+    }
+    .None
+}
+
+pub fn Category.name(c: Category) -> str {
+    match c {
+        .Tests => "Tests"
+        .Stories => "Stories"
+        .Generated => "Generated"
+    }
+}
+
+pub fn Category.counted(c: Category, n: u64) -> str {
+    match c {
+        .Tests => if n == 1 { "1 test" } else { "$n tests" }
+        .Stories => if n == 1 { "1 story" } else { "$n stories" }
+        .Generated => "$n generated"
+    }
+}
+
+priv fn Category.index(c: Category) -> u64 {
+    match c {
+        .Tests => 0
+        .Stories => 1
+        .Generated => 2
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Hide {
+    priv categories: [bool; 3] = [false, false, false]
+    pub only_exports: bool = false
+}
+
+pub const EXPORTED_CHANGES: str = "exported-changes"
+
+pub fn Hide.none() -> Hide { Hide {} }
+
+pub fn Hide.from_keys(keys: [str]) -> Hide {
+    let hide = Hide {}
+    for key in keys {
+        if key == EXPORTED_CHANGES {
+            hide.only_exports = true
+        } else if Category.from_key(key) is .Some(c) {
+            hide.categories[c.index()] = true
+        }
+    }
+    hide
+}
+
+pub fn Hide.keys(h: Hide) -> Vec<str> {
+    let keys: Vec<str> = []
+    for c in CATEGORIES {
+        if h.hides(c) { keys.push(c.key()) }
+    }
+    if h.only_exports { keys.push(EXPORTED_CHANGES.clone()) }
+    keys
+}
+
+pub fn Hide.hides(h: Hide, c: Category) -> bool { h.categories[c.index()] }
+
+pub fn Hide.toggled(h: Hide, c: Category) -> Hide {
+    let next = h
+    next.categories[c.index()] = !h.categories[c.index()]
+    next
+}
+
+pub fn Hide.excludes(h: Hide, category: Option<Category>, exported: bool) -> bool {
+    if category is .Some(c) && h.hides(c) { return true }
+    h.only_exports && !exported
+}
+
+@derive(Eq, Show)
+pub struct Filtered {
+    priv hidden: Vec<bool>
+    priv tally: [u64; 3] = [0, 0, 0]
+    pub exported: u64 = 0
+    priv only_exports: bool = false
+}
+
+pub fn Filtered.off(files: u64) -> Filtered {
+    let hidden: Vec<bool> = []
+    for _ in 0..files { hidden.push(false) }
+    Filtered { hidden }
+}
+
+pub fn Filtered.new(categories: [Option<Category>], exports: [Vec<u64>], hide: Hide, shown_anyway: [u64]) -> Filtered {
+    let out = Filtered { hidden: [], only_exports: hide.only_exports }
+    for f in 0..std.num.min(categories.len(), exports.len()) {
+        if categories[f] is .Some(c) { out.tally[c.index()] += 1 }
+        let changed = !exports[f].is_empty()
+        if changed { out.exported += 1 }
+        let asked = false
+        for shown in shown_anyway { asked = asked || shown == f }
+        out.hidden.push(hide.excludes(categories[f], changed) && !asked)
+    }
+    out
+}
+
+pub fn Filtered.is_hidden(r: Filtered, f: u64) -> bool { f < r.hidden.len() && r.hidden[f] }
+
+pub fn Filtered.hidden_count(r: Filtered) -> u64 {
+    let n: u64 = 0
+    for hidden in r.hidden {
+        if hidden { n += 1 }
+    }
+    n
+}
+
+pub fn Filtered.shown(r: Filtered) -> Vec<u64> {
+    let left: Vec<u64> = []
+    for f in 0..r.hidden.len() {
+        if !r.hidden[f] { left.push(f) }
+    }
+    left
+}
+
+pub fn Filtered.files(r: Filtered) -> u64 { r.hidden.len() }
+
+pub fn Filtered.count(r: Filtered, c: Category) -> u64 { r.tally[c.index()] }
+
+pub fn Filtered.offers(r: Filtered) -> bool { r.tally[0] + r.tally[1] + r.tally[2] > 0 || r.offers_exports() }
+
+pub fn Filtered.offers_exports(r: Filtered) -> bool { r.exported > 0 || r.only_exports }
+
+@derive(Default)
+pub struct Revealed {
+    priv files: Map<str, Vec<str>>
+    priv version: u64
+}
+
+pub fn Revealed.new() -> Revealed { Revealed { files: Map.new(), version: 0 } }
+
+pub fn Revealed.insert(mut r: Revealed, request: str, file: str) {
+    if r.holds(request, file) { return }
+    let at = r.files.ensure_default(request.clone())
+    r.files.push_at(at, file.clone())
+    r.version += 1
+}
+
+pub fn Revealed.clear(mut r: Revealed) {
+    if r.files.is_empty() { return }
+    r.files.clear()
+    r.version += 1
+}
+
+pub fn Revealed.holds(r: Revealed, request: str, file: str) -> bool {
+    if r.files.get_view_str(request) is .Some(files) {
+        for i in 0..files.len() {
+            if files[i] == file { return true }
+        }
+    }
+    false
+}
+
+pub fn Revealed.version(r: Revealed) -> u64 { r.version }
+
+pub fn category(file: data.FileDiff) -> Option<Category> {
+    if file.generated_file { .Some(.Generated) } else { category_of_path(file.path()) }
+}
+
+priv const GENERATED_NAMES: [str; 25] = [
+    "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "deno.lock", "Cargo.lock", "Gemfile.lock",
+    "poetry.lock", "uv.lock", "Pipfile.lock", "composer.lock", "go.sum", "go.work.sum", "Gopkg.lock", "Podfile.lock", "Package.resolved",
+    "flake.lock", "mix.lock", "pubspec.lock", "packages.lock.json", ".terraform.lock.hcl", "graphql.schema.json", "routeTree.gen.ts",
+]
+
+priv const GENERATED_FOLDERS: [str; 2] = [
+    "__generated__", "node_modules",
+]
+
+priv const GENERATED_ENDINGS: [str; 17] = [
+    ".pb.go", ".pb.gw.go", "_generated.go", "_pb2.py", "_pb2.pyi", "_pb2_grpc.py", "_pb.js", "_pb.d.ts", ".min.js", ".min.css", ".js.map",
+    ".css.map", ".g.dart", ".freezed.dart", ".g.cs", ".designer.cs", ".Designer.cs",
+]
+
+priv const CODE: [str; 31] = [
+    "ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "vue", "svelte", "py", "rb", "go", "rs", "java", "kt", "kts", "swift", "cs", "scala",
+    "php", "dart", "ex", "exs", "c", "cc", "cpp", "m", "mm", "clj", "hs",
+]
+
+priv const JS: [str; 10] = [
+    "ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "vue", "svelte",
+]
+
+priv const CLASS_TESTS: [str; 9] = [
+    "java", "kt", "kts", "swift", "cs", "scala", "php", "m", "mm",
+]
+
+priv const WORKSPACES: [str; 7] = [
+    "apps", "packages", "libs", "services", "crates", "plugins", "modules",
+]
+
+priv fn among(word: str, words: [str]) -> bool {
+    for w in words {
+        if w == word { return true }
+    }
+    false
+}
+
+priv fn test_source(folders: [str]) -> bool {
+    if test_folder(folders, "") { return true }
+    for i in 0..folders.len() {
+        let f = folders[i]
+        if i == 0 {
+            if f.ends_with("Tests") { return true }
+            continue
+        }
+        let project = match folders[i - 1] {
+            "Tests" | "tests" | "test" => f.ends_with("Tests")
+            "src" => f.ends_with(".Tests") || f.ends_with("Test")
+            _ => false
+        }
+        if project { return true }
+    }
+    false
+}
+
+priv fn test_folder(folders: [str], extension: str) -> bool {
+    let names = ["test", "tests", "Tests"]
+    let dart_lib = extension == "dart" && among("lib", folders)
+    project_folder(folders, names) || (under_src(folders, names) && !dart_lib) || (extension == "py" && among("tests", folders))
+}
+
+priv fn under_src(folders: [str], wanted: [str]) -> bool {
+    for i in 1..folders.len() {
+        if folders[i - 1] == "src" && among(folders[i], wanted) { return true }
+    }
+    false
+}
+
+priv fn project_folder(folders: [str], wanted: [str]) -> bool {
+    for i in 0..folders.len() {
+        let place = i == 0 || (i == 2 && among(folders[0], WORKSPACES))
+        if place && among(folders[i], wanted) && !among("src", folders[i + 1..]) { return true }
+    }
+    false
+}
+
+priv fn around_last(s: str, mark: u8) -> Option<(str, str)> {
+    let at = s.len()
+    while at > 0 {
+        at -= 1
+        if s.byte(at) == mark { return .Some((s[..at].clone(), s[at + 1..].clone())) }
+    }
+    .None
+}
+
+pub fn category_of_path(path: str) -> Option<Category> {
+    let (above, name) = around_last(path, '/') ?? ("", path.clone())
+    let folders: Vec<str> = []
+    if !above.is_empty() {
+        for f in above.split("/") { folders.push(f.clone()) }
+    }
+    let (stem, extension) = around_last(name, '.') ?? (name.clone(), "")
+    let (_, part) = around_last(stem, '.') ?? ("", "")
+    let mark = if among("routes", folders) || among("pages", folders) { "" } else { part }
+    let code = among(extension, CODE)
+    let js = among(extension, JS)
+    let graphql = extension == "graphql" || extension == "gql"
+
+    let generated = among(name, GENERATED_NAMES)
+        || inside(folders, GENERATED_FOLDERS)
+        || project_folder(folders, ["generated"])
+        || under_src(folders, ["generated"])
+        || ends_any(name, GENERATED_ENDINGS)
+        || name.starts_with("zz_generated")
+        || ((code || graphql) && (mark == "generated" || mark == "gen"))
+    if generated { return .Some(.Generated) }
+    if among("__stories__", folders) || ((code || extension == "mdx") && (mark == "stories" || mark == "story")) { return .Some(.Stories) }
+    let js_test = js && (mark == "test" || mark == "spec" || mark == "e2e" || (mark == "cy" && among("cypress", folders)))
+    let named_test = js_test || match extension {
+        "go" | "exs" => stem.ends_with("_test")
+        "py" => stem.starts_with("test_") || stem == "conftest" || (stem.ends_with("_test") && test_folder(folders, extension))
+        "c" | "cc" | "cpp" => stem.ends_with("_unittest") || stem.ends_with("_browsertest") || (stem.ends_with("_test") && test_folder(folders, extension))
+        "dart" => stem.ends_with("_test") && project_folder(folders, ["test", "integration_test"])
+        "rb" => stem.ends_with("_spec") && among("spec", folders)
+        _ => false
+    }
+    let in_test_source = among(extension, CLASS_TESTS) && (stem.ends_with("Test") || stem.ends_with("Tests")) && test_source(folders)
+    let lower = std.text.ascii_lower_str(stem)
+    let api_description = lower.starts_with("openapi") || lower.starts_with("swagger") || lower.starts_with("asyncapi")
+    let in_tests = inside(folders, ["__tests__", "__snapshots__", "__mocks__", "__fixtures__", "testdata"])
+        || test_folder(folders, extension)
+        || (code && project_folder(folders, ["e2e"]))
+        || ((extension == "rb" || js) && !api_description && project_folder(folders, ["spec"]))
+    if named_test || in_test_source || in_tests { .Some(.Tests) } else { .None }
+}
+
+priv fn inside(folders: [str], wanted: [str]) -> bool {
+    for f in folders {
+        if among(f, wanted) { return true }
+    }
+    false
+}
+
+priv fn ends_any(name: str, endings: [str]) -> bool {
+    for end in endings {
+        if name.ends_with(end) { return true }
+    }
+    false
+}

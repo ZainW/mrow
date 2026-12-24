@@ -1,0 +1,259 @@
+namespace mrow.atspi
+
+pub struct Node {
+    pub id: u64 = 0
+    pub parent: u64 = 0
+    pub role: ui.engine.Role = .Group
+    pub name: str = ""
+    pub description: str = ""
+    pub shortcut: str = ""
+    pub placeholder: str = ""
+    pub url: str = ""
+    pub row: u64 = 0
+    pub column: u64 = 0
+    pub rows: u64 = 0
+    pub columns: u64 = 0
+    pub scroll: Option<(f32,f32)> = .None
+    pub scroller: u64 = 0
+    pub text: str = ""
+    pub action: str = ""
+    pub alternate: str = ""
+    pub group_choice: bool = false
+    pub flags: u8 = 0
+    pub aria: ui.Aria = ui.Aria {}
+    pub selection: ui.FieldSelection = ui.FieldSelection {}
+    pub pos: u64 = 0
+    pub size: u64 = 0
+    pub focusable: bool = false
+    pub focused: bool = false
+    pub showing: bool = true
+    pub rect: ui.Rect = ui.Rect.zero()
+    pub children: Vec<u64> = []
+    pub index: u64 = 0
+}
+
+pub struct Tree {
+    pub window: u64
+    pub revision: u64
+    pub nodes: Vec<Node> = []
+    pub by_id: Map<u64,u64> = Map.new<u64,u64>()
+}
+
+pub fn Tree.find(t: Tree, id: u64) -> Option<view Node> from { t } {
+    let i = t.by_id.lookup(id)?
+    .Some(t.nodes[i])
+}
+
+fn Tree.push(mut t: Tree, move n: Node) {
+    let i = t.nodes.len()
+    if t.by_id.contains(n.id) { return }
+    if i != 0 {
+        let parent = t.by_id.lookup(n.parent) ?? 0
+        n.parent = t.nodes[parent].id
+        n.index = t.nodes[parent].children.len()
+        t.nodes[parent].children.push(n.id)
+    }
+    t.by_id.insert(n.id, i)
+    t.nodes.push(move n)
+}
+
+fn span(bytes: Vec<u8>, part: (u32,u32)) -> str {
+    std.text.from_utf8_lossy(bytes[part.0.to_u64()..part.0.to_u64()+part.1.to_u64()])
+}
+
+pub fn role_from_description(mut n: Node) {
+    let end = n.description.find(", ") ?? n.description.len()
+    let kind = n.description[..end]
+    n.role = match kind {
+        "radio group" | "choose one" => .RadioGroup
+        "radio" => .Radio
+        "checkbox" => .Checkbox
+        "progress bar" => .ProgressBar
+        "separator" => .Separator
+        "tab" => .Tab
+        "tab list" => .TabList
+        "tab panel" => .TabPanel
+        "list box" => .ListBox
+        "option" => .Option
+        "tree item" => .TreeItem
+        "list item" => .ListItem
+        "image" => .Image
+        "link" => .Link
+        "status" => .Status
+        "region" => .Region
+        "complementary" => .Complementary
+        "note" => .Note
+        "alert" => .Alert
+        "grid" => .Grid
+        "row" => .Row
+        "cell" => .Cell
+        "grid cell" => .GridCell
+        "column header" => .ColumnHeader
+        "heading" => .Heading
+        "number" => .SpinButton
+        "collapsed" => { n.aria.expandable = true; n.role }
+        _ => return
+    }
+    n.description = if end == n.description.len() { "" } else { n.description[end+2..].clone() }
+    if n.role == .Status { n.aria.live = .Polite }
+    if n.role == .Alert { n.aria.live = .Assertive }
+    details(mut n)
+}
+
+fn details(mut n: Node) {
+    if n.role == .TreeItem && (try n.description.find("level ")) is .Ok(at) {
+        n.aria.expandable = n.description.starts_with("folder")
+        n.aria.level = std.num.min(65535u64,std.num.parse_u64(n.description[at+6..]) ?? 0).to_u16()
+        n.description = ""
+    }
+    if n.role == .ProgressBar && n.description.ends_with("%") {
+        if (try std.num.parse_f64(n.description[..n.description.len()-1])) is .Ok(now) {
+            n.aria.range = .Some(ui.AccessibleRange { min: 0.0, max: 100.0, now: now.to_f32() })
+        }
+    }
+}
+
+fn node(s: ui.engine.Sem, bytes: Vec<u8>, rect: ui.Rect, focus: ui.Id) -> Node {
+    let n = Node { id: s.id.bits, parent: s.parent.bits, role: s.role, name: span(bytes,(s.label_at,s.label_len)),
+        flags: s.flags, aria: s.aria, selection: s.selection, pos: s.pos_in_set, size: s.set_size, focusable: s.focusable,
+        focused: s.id == focus, showing: !s.offscreen, rect, shortcut: span(bytes,s.shortcut),
+        description: span(bytes,s.description), action: span(bytes,s.custom),
+        url: span(bytes,s.url), placeholder: span(bytes,s.placeholder) }
+    let value = span(bytes,(s.value_at,s.value_len))
+    if s.role == .TextField {
+        n.text = move value
+        if n.description.starts_with("number, ") {
+            role_from_description(mut n)
+            let parts = n.description.split(", ")
+            let limits = parts[parts.len()-1].split(" to ")
+            if limits.len() == 2 && (try std.num.parse_f64(limits[0])) is .Ok(lo) &&
+                (try std.num.parse_f64(limits[1])) is .Ok(hi) && (try std.num.parse_f64(n.text)) is .Ok(now) {
+                n.aria.range = .Some(ui.AccessibleRange { min: lo.to_f32(), max: hi.to_f32(), now: now.to_f32(), step: 1.0 })
+            }
+        }
+    }
+    else {
+        if n.description.is_empty() { n.description = move value }
+        if s.aria.role.is_none() { role_from_description(mut n) } else { details(mut n) }
+        if !n.shortcut.is_empty() && s.description.1 == 0 {
+            if n.description == n.shortcut { n.description = "" }
+            else if n.description.ends_with(", ${n.shortcut}") {
+                n.description = n.description[..n.description.len()-n.shortcut.len()-2].clone()
+            }
+        }
+        if n.role == .Group && n.name.is_empty() && !n.description.is_empty() {
+            n.role = .Label
+            n.name = std.mem.take(mut n.description)
+        }
+        if n.role == .Label { n.text = n.name.clone() }
+    }
+    if n.role == .Dialog { n.aria.modal = true }
+    if n.role == .ListBox { n.aria.vertical = true }
+    if n.role == .Heading && n.aria.level == 0 { n.aria.level = 2 }
+    if n.role == .Option && n.flags & ui.SELECTABLE == 0 { n.focusable = false }
+    if n.focused { n.focusable = true }
+    if s.clickable || n.role is .TextField | .SpinButton {
+        n.alternate = std.mem.take(mut n.action)
+        n.action = "click"
+    }
+    if n.role == .Radio && n.flags & ui.SELECTED != 0 { n.flags = (n.flags ^ ui.SELECTED) | ui.CHECKED }
+    if (s.flags & ui.DISABLED) != 0 { n.action = ""; n.alternate = "" }
+    n
+}
+
+pub fn scene_tree<Msg>(window: u64, scene: ui.Scene<Msg>, active: bool, title: str = "Mrow") -> Tree {
+    let vp = scene.vp()
+    let tree = snapshot(window,scene.a11y,ui.Rect.new(0.0,0.0,vp.w,vp.h),active,title)
+    for i in 1..tree.nodes.len() {
+        let id = ui.Id { bits: tree.nodes[i].id }
+        if scene.scroll_range_for(id.bits) is .Some(range) {
+            tree.nodes[i].scroll = .Some((scene.scroll_of(id),range.most))
+        }
+        if tree.by_id.lookup(tree.nodes[i].parent) is .Some(p) {
+            tree.nodes[i].scroller = if tree.nodes[p].scroll.is_some() { tree.nodes[p].id } else { tree.nodes[p].scroller }
+        }
+    }
+    tree
+}
+
+pub fn snapshot(window: u64, access: ui.engine.Access, bounds: ui.Rect, active: bool, title: str = "Mrow") -> Tree {
+    let t = Tree { window, revision: access.revision }
+    t.push(Node { role: .Window, name: title.clone(), rect: bounds })
+    let sem = access.curr
+    let modal = ui.Id.none()
+    let targets = Set.new<u64>()
+    for s in sem.nodes {
+        if s.role == .Dialog || s.aria.modal { modal = s.id }
+        for id in [s.aria.controls,s.aria.active_descendant,s.aria.labelled_by,s.aria.described_by] {
+            if !id.is_none() { let _ = targets.insert(id.bits) }
+        }
+    }
+    let rects: Vec<ui.Rect> = []
+    let parents: Vec<u64> = []
+    for s in sem.nodes {
+        let rect = s.bounds
+        let parent: u64 = 0
+        if sem.find(s.parent) is .Some(i) && i < rects.len() {
+            rect.x += rects[i].x
+            rect.y += rects[i].y
+            parent = parents[i]
+        }
+        rects.push(rect)
+        parents.push(parent)
+        if !modal.is_none() && s.id != modal && parent == 0 {
+            if s.id != kit.toasts_id() || !t.by_id.contains(modal.bits) { continue }
+            parent = modal.bits
+        }
+        let n = node(s, sem.bytes, rect, if active { access.focus } else { ui.Id.none() })
+        if n.role == .Presentation { continue }
+        let p = t.by_id.lookup(parent) ?? 0
+        let owner = t.nodes[p].role
+        if !n.focused && !targets.contains(n.id) {
+            if owner == .ListBox && n.name.is_empty() && n.role is .List | .ListItem | .Group { continue }
+            if owner == .TabList && n.name.is_empty() && n.role == .Group { continue }
+            if owner == .Option && n.role is .Label | .Group { continue }
+            if n.role == .Group && n.name.is_empty() && !n.focusable && n.action.is_empty() &&
+                n.flags == 0 && n.aria.role.is_none() && owner == .Group { continue }
+        }
+        n.parent = parent
+        if n.role == .Row && owner is .Grid | .Table {
+            n.row = t.nodes[p].children.len() + 1
+            t.nodes[p].rows = n.row
+        } else if owner == .Row && n.role is .Cell | .GridCell | .ColumnHeader | .RowHeader {
+            n.row = t.nodes[p].row
+            n.column = t.nodes[p].children.len() + 1
+            if t.by_id.lookup(t.nodes[p].parent) is .Some(grid) {
+                t.nodes[grid].columns = std.num.max(t.nodes[grid].columns,n.column)
+            }
+        }
+        if !s.clickable && n.flags & ui.DISABLED == 0 && t.nodes[p].focusable &&
+            ((n.role == .Radio && owner == .RadioGroup) || (n.role == .Tab && owner == .TabList)) {
+            n.group_choice = true
+            n.action = "click"
+            n.focusable = true
+            n.focused = n.focused || (t.nodes[p].focused && n.flags & (ui.CHECKED | ui.SELECTED) != 0)
+            if n.focused { t.nodes[p].focused = false }
+        }
+        if (n.role == .Option && owner == .ListBox) || (n.role == .ListItem && owner == .List) || (n.role == .Tab && owner == .TabList) ||
+            (n.role == .Radio && owner == .RadioGroup) {
+            t.nodes[p].size = std.num.max(t.nodes[p].size,n.size)
+            if n.role == .Option && n.flags & ui.SELECTED != 0 { t.nodes[p].aria.active_descendant = s.id }
+        }
+        parents[parents.len()-1] = n.id
+        t.push(move n)
+    }
+    for i in 0..t.nodes.len() {
+        if t.nodes[i].role == .TabList && t.nodes[i].children.len() >= 2 &&
+            t.find(t.nodes[i].children[0]) is .Some(first) && t.find(t.nodes[i].children[1]) is .Some(second) &&
+            first.rect.y + first.rect.h <= second.rect.y && first.rect.h > 0.0 {
+            t.nodes[i].aria.vertical = true
+        }
+        if t.nodes[i].role is .RadioGroup | .TabList { t.nodes[i].focusable = t.nodes[i].focused }
+        let target = t.nodes[i].aria.controls
+        if !target.is_none() && t.by_id.lookup(target.bits) is .Some(j) && t.nodes[j].role == .ListBox {
+            let active_row = t.nodes[j].aria.active_descendant
+            t.nodes[i].aria.active_descendant = active_row
+        }
+    }
+    t
+}

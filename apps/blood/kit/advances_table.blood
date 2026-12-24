@@ -1,0 +1,83 @@
+namespace kit.tests
+
+const ADVANCE_STRINGS: [str; 8] = [
+    "Stream ledger exports in batches on a read replica"
+    "Maya Lindqvist requested your review 3 hours ago"
+    "AVATAR Wave To Type; LT, P. Yo-yo \"quoted\" (fj)"
+    "office affluent fjord difficult waffle"
+    "0123456789 +31 −9 · 3 files 12:45"
+    "fieldnotes/ledger!214 maya/batched-exports -> main"
+    "Tomás Varga, Žofia Ångström & Łukasz: naïve café"
+    "fn export(rows: &[Row]) -> Result<usize> { 0 }"
+]
+
+@derive(Copy)
+struct AdvanceRow {
+    family: u8
+    size: f32
+    weight: f32
+    italic: bool
+    track: f32
+    tnum: bool
+    rune: [f32; 8]
+}
+
+const ADVANCE_ROWS: [AdvanceRow; 57] = [
+    AdvanceRow { family: 0u8, size: 10.0, weight: 400.0, italic: false, track: 0.0, tnum: false, rune: [238.428, 238.892, 230.488, 160.542, 159.741, 248.340, 240.063, 218.042] }
+    AdvanceRow { family: 0u8, size: 10.0, weight: 500.0, italic: false, track: 0.0, tnum: false, rune: [240.513, 241.274, 232.852, 162.847, 161.426, 251.689, 242.666, 220.249] }
+    AdvanceRow { family: 0u8, size: 10.0, weight: 600.0, italic: false, track: 0.0, tnum: false, rune: [242.515, 243.623, 235.229, 165.117, 163.071, 254.980, 245.239, 222.451] }
+    AdvanceRow { family: 0u8, size: 11.0, weight: 400.0, italic: false, track: 0.0, tnum: false, rune: [262.271, 262.781, 253.537, 176.596, 175.715, 273.174, 264.070, 239.846] }
+    AdvanceRow { family: 0u8, size: 11.0, weight: 500.0, italic: false, track: 0.0, tnum: false, rune: [264.564, 265.402, 256.137, 179.131, 177.568, 276.858, 266.933, 242.274] }
+    AdvanceRow { family: 0u8, size: 11.0, weight: 600.0, italic: false, track: 0.0, tnum: false, rune: [266.766, 267.985, 258.752, 181.629, 179.378, 280.479, 269.763, 244.696] }
+    AdvanceRow { family: 0u8, size: 11.5, weight: 400.0, italic: false, track: 0.0, tnum: false, rune: [274.192, 274.725, 265.062, 184.623, 183.702, 285.591, 276.073, 250.748] }
+    AdvanceRow { family: 0u8, size: 11.5, weight: 500.0, italic: false, track: 0.0, tnum: false, rune: [276.590, 277.466, 267.779, 187.274, 185.640, 289.443, 279.066, 253.286] }
+    AdvanceRow { family: 0u8, size: 11.5, weight: 600.0, italic: false, track: 0.0, tnum: false, rune: [278.892, 280.166, 270.514, 189.885, 187.532, 293.228, 282.025, 255.819] }
+    AdvanceRow { family: 0u8, size: 12.0, weight: 400.0, italic: false, track: 0.0, tnum: false, rune: [286.113, 286.670, 276.586, 192.650, 191.689, 298.008, 288.076, 261.650] }
+    AdvanceRow { family: 0u8, size: 12.0, weight: 500.0, italic: false, track: 0.0, tnum: false, rune: [288.615, 289.529, 279.422, 195.416, 193.711, 302.027, 291.199, 264.299] }
+    AdvanceRow { family: 0u8, size: 12.0, weight: 600.0, italic: false, track: 0.0, tnum: false, rune: [291.018, 292.348, 282.275, 198.141, 195.686, 305.977, 294.287, 266.941] }
+    AdvanceRow { family: 0u8, size: 12.5, weight: 400.0, italic: false, track: 0.0, tnum: false, rune: [298.035, 298.615, 288.110, 200.677, 199.677, 310.425, 300.079, 272.553] }
+    AdvanceRow { family: 0u8, size: 12.5, weight: 500.0, italic: false, track: 0.0, tnum: false, rune: [300.641, 301.593, 291.064, 203.558, 201.782, 314.612, 303.333, 275.311] }
+    AdvanceRow { family: 0u8, size: 12.5, weight: 600.0, italic: false, track: 0.0, tnum: false, rune: [303.143, 304.529, 294.037, 206.396, 203.839, 318.726, 306.549, 278.064] }
+    AdvanceRow { family: 0u8, size: 13.0, weight: 400.0, italic: false, track: 0.0, tnum: false, rune: [309.956, 310.559, 299.635, 208.705, 207.664, 322.842, 312.083, 283.455] }
+    AdvanceRow { family: 0u8, size: 13.0, weight: 500.0, italic: false, track: 0.0, tnum: false, rune: [312.666, 313.657, 302.707, 211.701, 209.854, 327.196, 315.466, 286.324] }
+    AdvanceRow { family: 0u8, size: 13.0, weight: 600.0, italic: false, track: 0.0, tnum: false, rune: [315.269, 316.710, 305.798, 214.652, 211.993, 331.475, 318.811, 289.187] }
+    AdvanceRow { family: 0u8, size: 14.0, weight: 400.0, italic: false, track: 0.0, tnum: false, rune: [333.799, 334.448, 322.684, 224.759, 223.638, 347.676, 336.089, 305.259] }
+    AdvanceRow { family: 0u8, size: 14.0, weight: 500.0, italic: false, track: 0.0, tnum: false, rune: [336.718, 337.784, 325.992, 227.985, 225.996, 352.365, 339.732, 308.349] }
+    AdvanceRow { family: 0u8, size: 14.0, weight: 600.0, italic: false, track: 0.0, tnum: false, rune: [339.521, 341.072, 329.321, 231.164, 228.300, 356.973, 343.335, 311.432] }
+    AdvanceRow { family: 0u8, size: 16.0, weight: 400.0, italic: false, track: 0.0, tnum: false, rune: [377.766, 378.578, 364.805, 253.766, 253.438, 393.594, 380.344, 345.328] }
+    AdvanceRow { family: 0u8, size: 16.0, weight: 500.0, italic: false, track: 0.0, tnum: false, rune: [381.430, 382.703, 368.789, 257.781, 256.156, 399.266, 384.758, 349.172] }
+    AdvanceRow { family: 0u8, size: 16.0, weight: 600.0, italic: false, track: 0.0, tnum: false, rune: [385.195, 386.906, 372.836, 261.852, 258.961, 404.961, 389.273, 353.047] }
+    AdvanceRow { family: 0u8, size: 13.0, weight: 700.0, italic: false, track: 0.0, tnum: false, rune: [317.935, 319.789, 308.845, 217.610, 214.138, 335.829, 322.150, 291.992] }
+    AdvanceRow { family: 0u8, size: 13.0, weight: 400.0, italic: true, track: 0.0, tnum: false, rune: [309.956, 310.559, 299.635, 208.705, 207.664, 322.842, 312.083, 283.455] }
+    AdvanceRow { family: 0u8, size: 11.0, weight: 500.0, italic: false, track: 0.0, tnum: true, rune: [264.736, 265.783, 258.521, 179.217, 188.697, 281.784, 266.433, 241.758] }
+    AdvanceRow { family: 0u8, size: 11.0, weight: 600.0, italic: false, track: 0.0, tnum: true, rune: [268.227, 269.382, 262.018, 182.359, 189.165, 285.543, 270.161, 244.256] }
+    AdvanceRow { family: 0u8, size: 12.0, weight: 500.0, italic: false, track: 0.0, tnum: true, rune: [288.803, 289.945, 282.023, 195.510, 205.852, 307.400, 290.654, 263.736] }
+    AdvanceRow { family: 0u8, size: 13.0, weight: 500.0, italic: false, track: 0.0, tnum: true, rune: [312.870, 314.107, 305.525, 211.802, 223.006, 333.017, 314.875, 285.714] }
+    AdvanceRow { family: 0u8, size: 5.0, weight: 700.0, italic: false, track: -0.2, tnum: false, rune: [112.283, 113.396, 109.387, 76.096, 75.761, 119.365, 114.304, 103.305] }
+    AdvanceRow { family: 0u8, size: 6.0, weight: 700.0, italic: false, track: -0.2, tnum: false, rune: [136.739, 137.995, 133.144, 92.836, 92.233, 145.198, 139.085, 125.766] }
+    AdvanceRow { family: 0u8, size: 8.0, weight: 700.0, italic: false, track: -0.2, tnum: false, rune: [185.652, 187.193, 180.659, 126.314, 125.177, 196.864, 188.646, 170.688] }
+    AdvanceRow { family: 0u8, size: 10.0, weight: 700.0, italic: false, track: -0.2, tnum: false, rune: [234.566, 236.391, 228.173, 159.793, 158.122, 248.530, 238.208, 215.609] }
+    AdvanceRow { family: 1u8, size: 10.0, weight: 400.0, italic: false, track: 0.0, tnum: false, rune: [300.000, 288.000, 282.000, 228.000, 198.000, 300.000, 288.000, 276.000] }
+    AdvanceRow { family: 1u8, size: 10.0, weight: 500.0, italic: false, track: 0.0, tnum: false, rune: [300.000, 288.000, 282.000, 228.000, 198.000, 300.000, 288.000, 276.000] }
+    AdvanceRow { family: 1u8, size: 10.0, weight: 600.0, italic: false, track: 0.0, tnum: false, rune: [300.000, 288.000, 282.000, 228.000, 198.000, 300.000, 288.000, 276.000] }
+    AdvanceRow { family: 1u8, size: 11.0, weight: 400.0, italic: false, track: 0.0, tnum: false, rune: [330.000, 316.800, 310.200, 250.800, 217.800, 330.000, 316.800, 303.600] }
+    AdvanceRow { family: 1u8, size: 11.0, weight: 500.0, italic: false, track: 0.0, tnum: false, rune: [330.000, 316.800, 310.200, 250.800, 217.800, 330.000, 316.800, 303.600] }
+    AdvanceRow { family: 1u8, size: 11.0, weight: 600.0, italic: false, track: 0.0, tnum: false, rune: [330.000, 316.800, 310.200, 250.800, 217.800, 330.000, 316.800, 303.600] }
+    AdvanceRow { family: 1u8, size: 11.5, weight: 400.0, italic: false, track: 0.0, tnum: false, rune: [345.000, 331.200, 324.300, 262.200, 227.700, 345.000, 331.200, 317.400] }
+    AdvanceRow { family: 1u8, size: 11.5, weight: 500.0, italic: false, track: 0.0, tnum: false, rune: [345.000, 331.200, 324.300, 262.200, 227.700, 345.000, 331.200, 317.400] }
+    AdvanceRow { family: 1u8, size: 11.5, weight: 600.0, italic: false, track: 0.0, tnum: false, rune: [345.000, 331.200, 324.300, 262.200, 227.700, 345.000, 331.200, 317.400] }
+    AdvanceRow { family: 1u8, size: 12.0, weight: 400.0, italic: false, track: 0.0, tnum: false, rune: [360.000, 345.600, 338.400, 273.600, 237.600, 360.000, 345.600, 331.200] }
+    AdvanceRow { family: 1u8, size: 12.0, weight: 500.0, italic: false, track: 0.0, tnum: false, rune: [360.000, 345.600, 338.400, 273.600, 237.600, 360.000, 345.600, 331.200] }
+    AdvanceRow { family: 1u8, size: 12.0, weight: 600.0, italic: false, track: 0.0, tnum: false, rune: [360.000, 345.600, 338.400, 273.600, 237.600, 360.000, 345.600, 331.200] }
+    AdvanceRow { family: 2u8, size: 16.0, weight: 400.0, italic: false, track: 0.0, tnum: false, rune: [355.602, 359.617, 356.211, 246.320, 258.773, 383.336, 360.734, 356.320] }
+    AdvanceRow { family: 2u8, size: 16.0, weight: 500.0, italic: false, track: 0.0, tnum: false, rune: [355.602, 359.617, 356.211, 246.320, 258.773, 383.336, 360.734, 356.320] }
+    AdvanceRow { family: 2u8, size: 16.0, weight: 700.0, italic: false, track: 0.0, tnum: false, rune: [382.938, 386.516, 376.773, 265.367, 269.039, 410.156, 385.867, 381.219] }
+    AdvanceRow { family: 2u8, size: 16.0, weight: 400.0, italic: true, track: 0.0, tnum: false, rune: [333.148, 336.516, 345.016, 231.547, 254.281, 361.180, 344.508, 342.844] }
+    AdvanceRow { family: 2u8, size: 20.0, weight: 600.0, italic: false, track: 0.0, tnum: false, rune: [478.672, 483.145, 470.967, 331.709, 336.299, 512.695, 482.334, 476.523] }
+    AdvanceRow { family: 2u8, size: 22.0, weight: 600.0, italic: false, track: 0.0, tnum: false, rune: [526.539, 531.459, 518.063, 364.880, 369.929, 563.965, 530.567, 524.176] }
+    AdvanceRow { family: 2u8, size: 24.0, weight: 600.0, italic: false, track: 0.0, tnum: false, rune: [574.406, 579.773, 565.160, 398.051, 403.559, 615.234, 578.801, 571.828] }
+    AdvanceRow { family: 2u8, size: 27.0, weight: 600.0, italic: false, track: 0.0, tnum: false, rune: [646.207, 652.245, 635.805, 447.807, 454.003, 692.139, 651.151, 643.307] }
+    AdvanceRow { family: 2u8, size: 30.0, weight: 600.0, italic: false, track: 0.0, tnum: false, rune: [718.008, 724.717, 706.450, 497.563, 504.448, 769.043, 723.501, 714.785] }
+    AdvanceRow { family: 2u8, size: 24.0, weight: 600.0, italic: false, track: -0.2, tnum: false, rune: [564.406, 570.173, 555.760, 390.544, 396.958, 605.234, 569.201, 562.628] }
+    AdvanceRow { family: 2u8, size: 27.0, weight: 600.0, italic: false, track: -0.2, tnum: false, rune: [636.207, 642.645, 626.405, 440.312, 447.403, 682.138, 641.551, 634.106] }
+]

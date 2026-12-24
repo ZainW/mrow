@@ -1,0 +1,257 @@
+namespace tables
+
+pub struct Bad {
+    pub what: str
+    pub at: u64
+}
+
+@derive(Copy, Eq)
+priv enum Kind {
+    End
+    Name
+    Number
+    Text
+    Mark
+}
+
+@derive(Copy)
+priv struct Token {
+    kind: Kind
+    from: u64
+    to: u64
+    value: u32
+}
+
+pub struct Reader {
+    priv text: str
+    priv at: u64
+    priv names: Map<str, u32>
+    priv entries: Vec<u32>
+}
+
+pub fn Reader.new(move text: str) -> Reader {
+    let names: Map<str, u32> = Map.new()
+    names.insert("true", 1)
+    names.insert("false", 0)
+    names.insert("NULL", 0)
+    names.insert("ts_builtin_sym_end", 0)
+    Reader { text: move text, at: 0, names: move names, entries: [] }
+}
+
+priv fn is_name(b: u8) -> bool {
+    b == '_' || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || is_digit(b)
+}
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// The next word, without passing it. Comments aren't expected: a generated parser has one, on its
+/// first line.
+priv fn peek(r: Reader) -> Token fails { Bad } {
+    let len = r.text.len()
+    let at = r.at
+    while at < len && (r.text.byte(at) == ' ' || r.text.byte(at) == '\n' || r.text.byte(at) == '\r' || r.text.byte(at) == '\t') { at += 1 }
+    if at >= len { return Token { kind: .End, from: len, to: len, value: 0 } }
+    let first = r.text.byte(at)
+    let end = at + 1
+    if is_digit(first) {
+        while end < len && is_name(r.text.byte(end)) { end += 1 }
+        return Token { kind: .Number, from: at, to: end, value: number(r.text, at, end)? }
+    }
+    if is_name(first) {
+        while end < len && is_name(r.text.byte(end)) { end += 1 }
+        return Token { kind: .Name, from: at, to: end, value: 0 }
+    }
+    if first == '"' || first == '\'' {
+        while end < len && r.text.byte(end) != first { end += if r.text.byte(end) == '\\' { 2 } else { 1 } }
+        if end >= len { fail Bad { what: "a quote with no end", at } }
+        if first == '"' { return Token { kind: .Text, from: at, to: end + 1, value: 0 } }
+        return Token { kind: .Number, from: at, to: end + 1, value: character(r.text, at + 1, end)? }
+    }
+    if end < len {
+        let second = r.text.byte(end)
+        if (second == '=' && (first == '=' || first == '!' || first == '<' || first == '>')) || (second == first && (first == '&' || first == '|')) { end += 1 }
+    }
+    Token { kind: .Mark, from: at, to: end, value: 0 }
+}
+
+priv fn next(mut r: Reader) -> Token fails { Bad } {
+    let token = peek(r)?
+    r.at = token.to
+    token
+}
+
+priv fn number(text: str, from: u64, to: u64) -> u32 fails { Bad } {
+    let hex = to - from > 2 && (text.byte(from + 1) == 'x' || text.byte(from + 1) == 'X')
+    let base: u32 = if hex { 16 } else { 10 }
+    let out: u32 = 0
+    for i in (if hex { from + 2 } else { from })..to {
+        let b = text.byte(i)
+        let digit: u32 = if is_digit(b) { (b - '0').to_u32() } else if hex && b >= 'a' && b <= 'f' { (b - 'a').to_u32() + 10 } else if hex && b >= 'A' && b <= 'F' { (b - 'A').to_u32() + 10 } else { fail Bad { what: "not a number", at: i } }
+        out = out * base + digit
+    }
+    out
+}
+
+/// The character between two quotes, which tree-sitter writes only for ASCII.
+priv fn character(text: str, from: u64, to: u64) -> u32 fails { Bad } {
+    let first = text.byte(from)
+    if to == from + 1 && first < 128 { return first.to_u32() }
+    if to != from + 2 || first != '\\' { fail Bad { what: "an unknown character", at: from } }
+    match text.byte(from + 1) {
+        'n' => 10
+        't' => 9
+        'r' => 13
+        'f' => 12
+        'v' => 11
+        '0' => 0
+        '\\' => 92
+        '\'' => 39
+        '"' => 34
+        _ => fail Bad { what: "an unknown escape", at: from }
+    }
+}
+
+priv fn unquoted(r: Reader, token: Token) -> str fails { Bad } {
+    let out = std.bytes.Bytes.new()
+    let at = token.from + 1
+    while at + 1 < token.to {
+        let b = r.text.byte(at)
+        if b != '\\' {
+            out.push_byte(b)
+            at += 1
+            continue
+        }
+        // Only an escape of one letter turns up: `\?` is how C is kept from seeing a trigraph.
+        if r.text.byte(at + 1) == '?' { out.push_byte('?') } else { out.push_byte(character(r.text, at, at + 2)?.to_u8()) }
+        at += 2
+    }
+    out.to_str() catch { _ => fail Bad { what: "a name that isn't UTF-8", at: token.from } }
+}
+
+priv fn is(r: Reader, token: Token, word: str) -> bool { r.text[token.from..token.to] == word }
+
+priv fn took(mut r: Reader, word: str) -> bool fails { Bad } {
+    let token = peek(r)?
+    if !is(r, token, word) { return false }
+    r.at = token.to
+    true
+}
+
+priv fn expect(mut r: Reader, word: str) fails { Bad } {
+    if !took(mut r, word)? { fail Bad { what: "expected $word", at: r.at } }
+}
+
+priv fn value(mut r: Reader) -> u32 fails { Bad } {
+    let token = next(mut r)?
+    if token.kind == .Number { return token.value }
+    if is(r, token, "-") { return std.u32.MAX - value(mut r)? + 1 }
+    if is(r, token, "(") {
+        if took(mut r, "TSStateId")? {
+            expect(mut r, ")")?
+            return value(mut r)? & 65535
+        }
+        let inside = value(mut r)?
+        expect(mut r, ")")?
+        return inside
+    }
+    if token.kind != .Name { fail Bad { what: "expected a number", at: token.from } }
+    if is(r, token, "ACTIONS") {
+        expect(mut r, "(")?
+        let index = value(mut r)?.to_u64()
+        expect(mut r, ")")?
+        return r.entries.get_cloned(index) ?? { fail Bad { what: "no such entry", at: token.from } }
+    }
+    if is(r, token, "STATE") {
+        expect(mut r, "(")?
+        let state = value(mut r)?
+        expect(mut r, ")")?
+        return state
+    }
+    if is(r, token, "SMALL_STATE") {
+        expect(mut r, "(")?
+        let state = value(mut r)?
+        expect(mut r, ")")?
+        return state - named(r, "LARGE_STATE_COUNT")?
+    }
+    named(r, r.text[token.from..token.to])?
+}
+
+pub fn named(r: Reader, name: str) -> u32 fails { Bad } {
+    r.names.get_cloned(name) ?? { fail Bad { what: "$name has no value", at: r.at } }
+}
+
+/// Learns every `#define` of a number and every `enum`, which are all at the start of a line.
+pub fn learn(mut r: Reader) fails { Bad } {
+    let from: u64 = 0
+    while (try r.text.find_from("\n#define ", from)).ok() is .Some(at) {
+        r.at = at + 9
+        from = r.at
+        let name = next(mut r)?
+        let number = peek(r)?
+        if number.kind == .Number { r.names.insert(r.text[name.from..name.to].clone(), number.value) }
+    }
+    from = 0
+    while (try r.text.find_from("\nenum ", from)).ok() is .Some(at) {
+        r.at = at + 6
+        let _ = next(mut r)?
+        expect(mut r, "{")?
+        while !took(mut r, "}")? {
+            let name = next(mut r)?
+            expect(mut r, "=")?
+            let number = value(mut r)?
+            r.names.insert(r.text[name.from..name.to].clone(), number)
+            let _ = took(mut r, ",")?
+        }
+        from = r.at
+    }
+}
+
+pub fn open(mut r: Reader, name: str, mut size: u64) -> bool fails { Bad } {
+    let from: u64 = 0
+    while (try r.text.find_from(name, from)).ok() is .Some(at) {
+        from = at + name.len()
+        let line = at
+        while line > 0 && r.text.byte(line - 1) != '\n' { line -= 1 }
+        if !r.text[line..at].starts_with("static ") || r.text.byte(at - 1) != ' ' && r.text.byte(at - 1) != '*' || is_name(r.text.byte(from)) { continue }
+        r.at = from
+        if took(mut r, "[")? && !took(mut r, "]")? {
+            size = value(mut r)?.to_u64()
+            expect(mut r, "]")?
+        }
+        while !took(mut r, "{")? { let _ = next(mut r)? }
+        return true
+    }
+    false
+}
+
+pub fn element(mut r: Reader, mut next: u64) -> Option<u64> fails { Bad } {
+    let _ = took(mut r, ",")?
+    if took(mut r, "}")? { return .None }
+    if took(mut r, "[")? {
+        next = value(mut r)?.to_u64()
+        expect(mut r, "]")?
+        expect(mut r, "=")?
+    }
+    next += 1
+    .Some(next - 1)
+}
+
+pub fn record(mut r: Reader, keys: [str]) -> Vec<u32> fails { Bad } {
+    let out = Vec.filled<u32>(keys.len(), 0)
+    expect(mut r, "{")?
+    let place: u64 = 0
+    while !took(mut r, "}")? {
+        if took(mut r, ".")? {
+            let key = next(mut r)?
+            place = 0
+            while place < keys.len() && !is(r, key, keys[place]) { place += 1 }
+            if place == keys.len() { fail Bad { what: "an unknown field", at: key.from } }
+            expect(mut r, "=")?
+        }
+        if place >= keys.len() { fail Bad { what: "too many fields", at: r.at } }
+        out[place] = value(mut r)?
+        place += 1
+        let _ = took(mut r, ",")?
+    }
+    out
+}

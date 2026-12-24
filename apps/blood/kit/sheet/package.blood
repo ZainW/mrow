@@ -1,0 +1,9 @@
+Package {
+    name: "kit.sheet"
+    entry: "kit.sheet.main"
+    caps: [.Fs, .Env, .Clock, .Stdio]
+    deps: [
+        Dep { name: "kit", allow_ffi: true }
+        Dep { name: "ui", allow_ffi: true }
+    ]
+}

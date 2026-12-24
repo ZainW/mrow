@@ -1,0 +1,281 @@
+namespace mrow.detail.since
+
+pub fn of(app: mrow.App, item: data.MergeRequest, history: bool, me: Option<str>) -> Option<data.since.Since> {
+    if !history { return .None }
+    let files = app.store.all_files(item.id)
+    let head: Option<str> = if app.store.diff_refs.get_view(item.id) is .Some(r) { .Some(r.head_sha.clone()) } else { .None }
+    let complete = if files is .Some(f) { f.len().to_i64() == item.file_count } else { false }
+    let since = data.since.compare(
+        app.store.prefs.reviewed_revisions.get_view(item.web_url),
+        data.since.Changes { head, files, complete },
+        app.store.viewed_files.get_view(item.id),
+        app.store.threads(item.id), me, { note => app.store.is_fresh(item, note) })
+    if since is .SameHead { .None } else { .Some(since) }
+}
+
+pub fn rows(since: Option<data.since.Since>, item: data.MergeRequest) -> Vec<mrow.detail.Row> {
+    if since is .Some(s) {
+        match s {
+            .Updated(_) => return [.SinceHead]
+            .NoVerdict => if item.pushed_since_review.is_some() { return [.SinceNote] }
+            .UnknownHead => return [.SinceNote]
+            .SameHead => {}
+        }
+    }
+    []
+}
+
+pub fn marks_files(since: Option<data.since.Since>) -> bool { if since is .Some(s) && s is .Updated(u) { !u.files.is_empty() } else { false } }
+
+pub fn of_file(since: Option<data.since.Since>, path: str) -> Option<view data.since.File> from { since } {
+    if since is .Some(s) && s is .Updated(u) { return u.files.get_view(path) }
+    .None
+}
+
+priv fn files_word(n: u64) -> str { if n == 1 { "1 file" } else { "$n files" } }
+
+pub fn sentence(since: data.since.Since) -> str {
+    match since {
+        .NoVerdict => "New changes since your review. It wasn’t sent from this device, so Mrow can’t say which files they touch."
+        .UnknownHead => "Mrow couldn’t work out what changed since your review."
+        .SameHead => ""
+        .Updated(update) => {
+            let revisit: u64 = 0
+            let gone: u64 = 0
+            for (_, file) in update.files.entries() { if file.current.is_some() { revisit += 1 } else { gone += 1 } }
+            let unchanged = match update.unchanged { 0 => "", 1 => "1 viewed patch is unchanged", n => "$n viewed patches are unchanged" }
+            let lead = if revisit == 0 {
+                match gone {
+                    0 => "New changes since your review"
+                    1 => "New changes since your review; 1 file is no longer in the diff"
+                    n => "New changes since your review; $n files are no longer in the diff"
+                }
+            } else if gone > 0 { "${files_word(revisit)} to revisit, $gone no longer in the diff" }
+            else if unchanged.is_empty() { "${files_word(revisit)} to revisit since your review" }
+            else { "${files_word(revisit)} to revisit" }
+            if unchanged.is_empty() { "$lead." } else { "$lead; $unchanged." }
+        }
+    }
+}
+
+priv fn detail(update: data.since.Update) -> str {
+    let notes: Vec<str> = []
+    if !update.files_loaded { notes.push("The changes aren’t loaded yet.") }
+    else if !update.files_complete { notes.push("The full file list couldn’t be confirmed.") }
+    if !update.has_marks { notes.push("No Viewed marks were saved, so Mrow can’t compare patches.") }
+    if !update.paths_recorded { notes.push("The earlier file list wasn’t saved, so new or dropped files can’t be identified.") }
+    if !update.threads_loaded { notes.push("The conversation isn’t loaded yet.") }
+    let out = ""
+    for n in notes { if !out.is_empty() { out.push(" ") }; out.push(n) }
+    out
+}
+
+priv const GAP: f32 = 14.0
+priv const HEAD_HEIGHT: f32 = 36.0
+
+pub fn estimate(page: mrow.detail.Page, at: mrow.detail.At, row: mrow.detail.Row) -> f32 {
+    if row == .SinceNote { return 15.0 + GAP }
+    if at.room == .Wide { return HEAD_HEIGHT + GAP }
+    let noted = if page.since is .Some(s) && s is .Updated(u) { !detail(u).is_empty() } else { false }
+    16.0 + 24.0 + 2.0 + 16.25 + (if noted { 2.0 + 15.0 } else { 0.0 }) + GAP
+}
+
+pub fn note(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
+    let .Some(since) = page.since else { return }
+    v.col("note", ui.Box { w: .Fixed(at.width), h: .Hug, pad: ui.Insets { bottom: GAP } }) { mut v =>
+        let _ = kit.para(mut v, "said", sentence(since), kit.sans(12.0, kit.REGULAR), at.p.tertiary, at.width)
+    }
+}
+
+pub fn head(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
+    let .Some(since) = page.since else { return }
+    heading(mut v, at, since, GAP, app.file_list.to_all)
+}
+
+priv fn all_changes(mut v: ui.View<mrow.Msg>, at: mrow.detail.At, wanted: bool) {
+    let me = v.scope_id().child("since-all")
+    mrow.detail.moved.strip_button(mut v, at.p, "since-all", .None, "All Changes", "All Changes", .Detail(at.window, .SinceAll(me)))
+    if wanted { v.tell(.Detail(at.window, .SinceShown(me))) }
+}
+
+pub fn heading(mut v: ui.View<mrow.Msg>, at: mrow.detail.At, since: data.since.Since, gap: f32, wanted: bool = false) {
+    let p = at.p
+    let wide = at.room == .Wide
+    let noted = if since is .Updated(u) { detail(u) } else { "" }
+    let said = sentence(since)
+    let title = kit.sans(13.0, kit.SEMIBOLD)
+    let small = kit.sans(12.0, kit.REGULAR)
+    let words = kit.sans(13.0, kit.REGULAR)
+    let button = mrow.detail.moved.button_width(mut v, "All Changes", false)
+    let st = v.style(ui.Style { bg: .Some(p.well), border: .Some(p.line), border_w: 1.0, radius: kit.RADIUS_LG })
+    v.col("card", ui.Box { w: .Fixed(at.width), h: .Hug, pad: ui.Insets { bottom: gap } }) { mut v =>
+        let inner = at.width - 14.0 - 6.0
+        if wide {
+            let room = inner - button - 12.0
+            let widths: Vec<f32> = [kit.width_of(mut v, "Since your review", title), std.num.min(kit.width_of(mut v, said, words) + 0.1, room)]
+            if !noted.is_empty() { widths.push(std.num.min(kit.width_of(mut v, noted, small) + 0.1, room)) }
+            v.row("line", ui.Box { w: .Fixed(at.width), h: .Hug, gap: 12.0, align: .Center, style: st, pad: ui.Insets { left: 14.0, right: 6.0, top: 6.0, bottom: 6.0 } }) { mut v =>
+                mrow.detail.wrapped(mut v, "words", widths, room, (10.0, 2.0), 0.0) { mut v, i =>
+                    if i == 0 { kit.label(mut v, "title", "Since your review", title, p.text); v.role(.Heading) }
+                    else if i == 1 { let _ = kit.para(mut v, "said", said, words, p.text, widths[1]) }
+                    else { let _ = kit.para(mut v, "noted", noted, small, p.secondary, widths[2]) }
+                }
+                all_changes(mut v, at, wanted)
+            }
+        } else {
+            v.col("lines", ui.Box { w: .Fixed(at.width), h: .Hug, gap: 2.0, style: st, pad: ui.Insets { left: 14.0, right: 6.0, top: 8.0, bottom: 8.0 } }) { mut v =>
+                v.row("top", ui.Box { w: .Fixed(inner), h: .Fixed(24.0), gap: 12.0, align: .Center }) { mut v =>
+                    kit.label(mut v, "title", "Since your review", title, p.text)
+                    v.role(.Heading)
+                    v.spacer("room", .Fill, .Fixed(1.0))
+                    all_changes(mut v, at, wanted)
+                }
+                let _ = kit.para(mut v, "said", said, words, p.text, inner)
+                if !noted.is_empty() { let _ = kit.para(mut v, "noted", noted, small, p.secondary, inner) }
+            }
+        }
+    }
+}
+
+pub fn says(reason: data.since.Reason) -> str {
+    match reason {
+        .Reply => "Unseen reply"
+        .Changed => "Changed again"
+        .OlderThread => "Thread on older lines"
+        .New => "New in the diff"
+        .Gone => "No longer in the diff"
+        .Unviewed => "Not marked viewed"
+        .Unavailable => "Patch unavailable to compare"
+    }
+}
+
+fn written(file: data.since.File) -> Vec<data.since.Reason> { file.reasons().filter({ r => r != .Unviewed }) }
+
+fn shown(file: data.since.File, wide: bool) -> Vec<data.since.Reason> {
+    let all = written(file)
+    if wide { all.truncate(2); return all }
+    for r in all { if file.thread(r).is_some() { return [r] } }
+    all.truncate(1)
+    all
+}
+
+pub fn stops(file: data.since.File) -> bool { file.reply.is_some() || file.older_thread.is_some() }
+
+pub fn says_changed(file: data.since.File) -> bool { file.patch == .Some(data.since.Patch.Changed) }
+
+pub fn spoken(file: data.since.File) -> str {
+    let out = ""
+    for r in file.reasons() { if !out.is_empty() { out.push(", ") }; out.push(std.text.lower(says(r))) }
+    out
+}
+
+pub fn has_marks(file: data.since.File) -> bool { !written(file).is_empty() }
+
+priv const MARK_GLYPH: f32 = 15.0
+priv const WASH: f32 = 4.0
+
+pub fn marks_width(mut v: ui.View<mrow.Msg>, at: mrow.detail.At, file: data.since.File) -> f32 {
+    let ty = mrow.detail.note_type()
+    let dot = 12.0 + kit.width_of(mut v, "·", ty)
+    let some = shown(file, at.room == .Wide)
+    let w = lead(file, at.room == .Wide)
+    for i in 0..some.len() {
+        if i > 0 { w += dot }
+        w += kit.width_of(mut v, says(some[i]), ty) + (if file.thread(some[i]).is_some() { MARK_GLYPH } else { 0.0 })
+    }
+    let rest = written(file).len() - some.len()
+    if rest > 0 { w += dot + kit.width_of(mut v, "$rest more", ty) }
+    w
+}
+
+pub fn lead(file: data.since.File, wide: bool) -> f32 {
+    let some = shown(file, wide)
+    if !some.is_empty() && file.thread(some[0]).is_some() { WASH } else { 0.0 }
+}
+
+pub fn marks(app: mrow.App, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, f: u64, path: str, file: data.since.File) {
+    let p = at.p
+    let ty = mrow.detail.note_type()
+    let all = written(file)
+    let some = shown(file, at.room == .Wide)
+    v.row("since", ui.Box { w: .Fixed(marks_width(mut v, at, file)), h: .Fixed(18.0), align: .Center }) { mut v =>
+        let near = false
+        for i in 0..some.len() {
+            let r = some[i]
+            let thread = file.thread(r).is_some()
+            if i > 0 { dot(mut v, p, "$i", if near { WASH } else { 0.0 }, if thread { WASH } else { 0.0 }) }
+            near = thread
+            if thread { thread_mark(mut v, at, f, path, r); continue }
+            kit.label(mut v, "why-$i", says(r), ty, p.secondary)
+            if r == .Changed { mrow.detail.pointer_tip(mut v, app, at, "Its patch isn’t the one you viewed. A rebase can change a patch too.") }
+        }
+        if all.len() > some.len() {
+            dot(mut v, p, "rest", if near { WASH } else { 0.0 }, 0.0)
+            kit.label(mut v, "since-rest", "${all.len() - some.len()} more", ty, p.secondary)
+            let every = "Since your review"
+            for r in all { every.push("\n${says(r)}") }
+            mrow.detail.pointer_tip(mut v, app, at, every)
+        }
+    }
+}
+
+pub fn dot(mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str, before: f32, after: f32) {
+    v.spacer("before-$key", .Fixed(6.0 - before), .Fixed(1.0))
+    mrow.detail.note_dot(mut v, p, "dot-$key")
+    v.spacer("after-$key", .Fixed(6.0 - after), .Fixed(1.0))
+}
+
+priv fn thread_mark(mut v: ui.View<mrow.Msg>, at: mrow.detail.At, f: u64, path: str, reason: data.since.Reason) {
+    let p = at.p
+    let fresh = reason == .Reply
+    let window = at.window
+    let st = v.style(ui.Style { hover_bg: .Some(kit.over(p.hover, p.well)), pressed_bg: .Some(kit.over(p.selected, p.well)), radius: 4.0 })
+    v.row(if fresh { "reply" } else { "older" }, ui.Box { w: .Hug, h: .Fixed(18.0), gap: 4.0, align: .Center, style: st, pad: ui.Insets.xy(WASH, 0.0) }) { mut v =>
+        kit.press(mut v, .Detail(window, .SinceThread { f, reply: fresh }), "Show thread: ${says(reason)}, $path", 0u8, "")
+        kit.ring_radius(mut v, 4.0)
+        kit.icon(mut v, "i", kit.icons.BUBBLE_LINE_12, 11.0, if fresh { p.accent } else { p.secondary })
+        kit.label(mut v, "t", says(reason), kit.sans(11.5, kit.REGULAR), p.text)
+    }
+}
+
+pub fn show_files(mut app: mrow.App, mut fx: mrow.Fx, id: str) {
+    if app.store.selected_id != .Some(id.clone()) { return }
+    mrow.detail.history.remember(mut app)
+    if app.store.prefs.commits_mode { mrow.detail.set_commits_mode(mut app, false) }
+    app.store.compared = .None
+    mrow.detail.forget_place(mut app, id)
+    mrow.detail.go_untracked(mut app, mut fx, .File(.None))
+}
+
+pub fn show_thread(mut app: mrow.App, mut fx: mrow.Fx, id: str, f: u64, reply: bool) {
+    if app.store.selected_id != .Some(id.clone()) { return }
+    let named: Option<str> = .None
+    if app.pages.page(id) is .Some(page) {
+        let files = mrow.detail.files_of(app, page)
+        if f < files.len() && of_file(page.since, files[f].path()) is .Some(file) { named = file.thread(if reply { .Reply } else { .OlderThread }) }
+    }
+    let .Some(thread) = named else { return }
+    mrow.detail.history.remember(mut app)
+    if app.store.prefs.commits_mode { mrow.detail.set_commits_mode(mut app, false) }
+    app.store.compared = .None
+    let jump = mrow.detail.pick_thread(mut app, .Changes, thread)
+    if jump.is_none() { jump = mrow.detail.pick_thread(mut app, .Conversation, thread) }
+    mrow.detail.go_untracked(mut app, mut fx, jump ?? .File(.Some(f)))
+}
+
+pub fn hidden(app: mrow.App, page: mrow.detail.Page) -> str {
+    let files = mrow.detail.files_of(app, page)
+    let changed: u64 = 0
+    let new: u64 = 0
+    let replies: u64 = 0
+    for f in 0..files.len() {
+        if !page.filter.is_hidden(f) { continue }
+        let .Some(why) = of_file(page.since, files[f].path()) else { continue }
+        for r in why.reasons() { match r { .Changed => changed += 1, .New => new += 1, .Reply => replies += 1, _ => {} } }
+    }
+    let out = ""
+    if changed > 0 { out.push("$changed changed again") }
+    if new > 0 { out.push("${if out.is_empty() { "" } else { " · " }}$new new") }
+    if replies > 0 { out.push("${if out.is_empty() { "" } else { " · " }}$replies ${if replies == 1 { "unseen reply" } else { "unseen replies" }}") }
+    out
+}

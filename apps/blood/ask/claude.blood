@@ -1,0 +1,245 @@
+namespace ask.claude
+
+pub struct State {
+    pub waiting: Map<str, (str, str)> = Map.new<str, (str, str)>()
+    pub models: Vec<std.json.Value> = []
+    pub model: str = "default"
+    pub effort: str = ""
+    pub message: str = ""
+    pub streamed: Set<str> = Set.new<str>()
+    pub stale: u64 = 0
+}
+
+pub fn permission_mode(reach: ask.Reach, auto: bool) -> str {
+    if reach == .Edit && auto { "auto" } else { "default" }
+}
+
+pub fn options(s: State) -> ask.model.Config {
+    let config = ask.model.Config { current: .Some(s.model.clone()) }
+    for m in s.models {
+        let .Some(id) = ask.field(m, "value").as_str() else { continue }
+        config.models.push(.{ id: id.clone(), name: ask.field(m, "displayName").as_str() ?? id.clone(), detail: ask.string(m, "description") })
+        if id == s.model {
+            let effort = ask.model.levels("effort", s.effort, ask.array(m, "supportedEffortLevels"))
+            if !effort.values.is_empty() { config.effort = effort }
+        }
+    }
+    config
+}
+
+priv fn control(mut p: ask.Protocol, key: str, value: str, request: str, mut out: ask.Output) {
+    p.next += 1
+    let id = "mrow_${p.next}"
+    if key != "interrupt" { p.claude.waiting.insert(id.clone(), (key.clone(), value.clone())) }
+    out.lines.push("{\"type\":\"control_request\",\"request_id\":\"$id\",\"request\":$request}")
+}
+
+pub fn initialize(mut p: ask.Protocol, mut out: ask.Output) {
+    control(mut p, "initialize", "", r#"{"subtype":"initialize","hooks":null}"#, mut out)
+}
+
+pub fn command(mut p: ask.Protocol, cmd: ask.Command, mut out: ask.Output) {
+    match cmd {
+        .Prompt(parts) => {
+            let text = ask.quote(std.text.join(parts, "\n\n"))
+            out.lines.push("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":$text},\"parent_tool_use_id\":null,\"session_id\":${ask.quote(p.start.session)}}")
+        }
+        .Set(key, value) => match key {
+            "model" => control(mut p, key, value, "{\"subtype\":\"set_model\",\"model\":${ask.quote(value)}}", mut out)
+            "effort" => control(mut p, key, value, "{\"subtype\":\"apply_flag_settings\",\"settings\":{\"effortLevel\":${ask.quote(value)}}}", mut out)
+            _ => out.events.push(.SettingFailed("Claude has no $key setting."))
+        }
+        .Steer | .Interrupt => control(mut p, "interrupt", "", r#"{"subtype":"interrupt"}"#, mut out)
+        .Stop => {}
+    }
+}
+
+pub fn describe(name: str, input: std.json.Value) -> (str, str) {
+    match name {
+        "Read" | "NotebookRead" => ("read", "Read ${ask.string(input, "file_path")}")
+        "Glob" => ("search", "Find ${ask.string(input, "pattern")}")
+        "Grep" => ("search", "Search for ${ask.string(input, "pattern")}")
+        "LS" => ("search", "List ${ask.string(input, "path")}")
+        "Edit" | "MultiEdit" | "NotebookEdit" => ("edit", "Edit ${ask.string(input, "file_path")}")
+        "Write" => ("edit", "Write ${ask.string(input, "file_path")}")
+        "Bash" => ("execute", ask.string(input, "command"))
+        "BashOutput" => ("execute", "Read a command’s output")
+        "KillShell" => ("execute", "Stop a command")
+        "WebFetch" => ("fetch", "Fetch ${ask.string(input, "url")}")
+        "WebSearch" => ("fetch", "Search the web for ${ask.string(input, "query")}")
+        "TodoWrite" => ("think", "Plan")
+        "Task" | "Agent" => ("delegate", ask.string(input, "description"))
+        _ => ("other", name.clone())
+    }
+}
+
+pub fn permission(id: str, request: std.json.Value) -> ask.Permission {
+    let input = ask.field(request, "input")
+    let (kind, _) = describe(ask.string(request, "tool_name"), input)
+    let check = ask.Permission {
+        id: id.clone(), tool: ask.string(request, "tool_use_id"), input: if request.get_view("input").is_some() { input.encode() } else { "{}" },
+        otherwise: kind is "execute" | "fetch" | "search", kind: kind.clone()
+    }
+    if kind is "execute" | "fetch" { return check }
+    for key in ["file_path", "path", "notebook_path"] {
+        if ask.field(input, key).as_str() is .Some(path) { check.paths.push(path.clone()) }
+    }
+    let pattern = ask.string(input, "pattern")
+    if pattern.starts_with("/") || pattern.starts_with("~") { check.paths.push(pattern) }
+    check
+}
+
+pub fn respond(c: ask.Permission, reach: ask.Reach, allowed: bool, mut out: ask.Output) {
+    let reason = if reach == .Read {
+        "Mrow doesn't allow this here: only reading and searching this folder."
+    } else { "Mrow doesn't allow this here: only changes inside this folder." }
+    let response = if allowed { "{\"behavior\":\"allow\",\"updatedInput\":${c.input}}" }
+        else { "{\"behavior\":\"deny\",\"message\":${ask.quote(reason)}}" }
+    out.lines.push("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":${ask.quote(c.id)},\"response\":$response}}")
+}
+
+priv fn assistant(message: std.json.Value, streamed: bool, replaying: bool, mut out: ask.Output) {
+    for b in ask.array(message, "content") {
+        match ask.string(b, "type") {
+            "tool_use" => {
+                let name = ask.string(b, "name")
+                let (kind, title) = describe(name, ask.field(b, "input"))
+                if name is "BashOutput" | "KillShell" { kind = "other" }
+                out.events.push(.Update(.Tool(.Some(ask.string(b, "id")), kind, title, if replaying { .Some(true) } else { .None })))
+            }
+            "text" | "thinking" if !streamed => {
+                let key = ask.string(b, "type")
+                let text = ask.string(b, key)
+                if !text.is_empty() { out.events.push(.Update(.Chunk(if key == "text" { .Answer } else { .Thought }, text))) }
+            }
+            _ => {}
+        }
+    }
+}
+
+priv fn results(message: std.json.Value, mut out: ask.Output) {
+    for block in ask.array(message, "content") {
+        if ask.string(block, "type") != "tool_result" { continue }
+        let id = ask.string(block, "tool_use_id")
+        let failed = ask.flag(block, "is_error")
+        out.events.push(.Update(.Change(id.clone(), .None, .Some(!failed))))
+        if failed {
+            let text = ask.string(block, "content")
+            for part in ask.array(block, "content") { text.push("\n${ask.string(part, "text")}") }
+            if text.contains("denied by the Claude Code auto mode classifier") { out.events.push(.Update(.Declined(id, "", true))) }
+        }
+    }
+}
+
+pub fn replay(transcript: str, mut out: ask.Output) {
+    for line in transcript.split("\n") {
+        let .Ok(v) = try std.json.Value.parse(line) else { continue }
+        if ask.flag(v, "isSidechain") || ask.flag(v, "isMeta") { continue }
+        let msg = ask.field(v, "message")
+        match ask.string(v, "type") {
+            "user" => {
+                let texts: Vec<str> = []
+                if ask.field(msg, "content").as_str() is .Some(t) { texts.push(t.clone()) }
+                for block in ask.array(msg, "content") {
+                    if ask.string(block, "type") == "text" && ask.field(block, "text").as_str() is .Some(t) { texts.push(t.clone()) }
+                }
+                for text in move texts {
+                    if !text.starts_with("[Request interrupted") { out.events.push(.Update(.Chunk(.Question, text))) }
+                }
+                results(msg, mut out)
+            }
+            "assistant" => assistant(msg, false, true, mut out)
+            _ => {}
+        }
+    }
+}
+
+priv fn stream(mut s: State, event: std.json.Value, mut out: ask.Output) {
+    match ask.string(event, "type") {
+        "message_start" => s.message = ask.string(ask.field(event, "message"), "id")
+        "content_block_delta" => {
+            let delta = ask.field(event, "delta")
+            let kind = ask.string(delta, "type")
+            let text = match kind {
+                "text_delta" => ask.string(delta, "text")
+                "thinking_delta" => ask.string(delta, "thinking")
+                _ => return
+            }
+            if !text.is_empty() {
+                let _ = s.streamed.insert(s.message.clone())
+                out.events.push(.Update(.Chunk(if kind == "text_delta" { .Answer } else { .Thought }, text)))
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn result(mut p: ask.Protocol, v: std.json.Value, mut out: ask.Output) {
+    p.claude.streamed = []
+    if p.claude.stale > 0 {
+        p.claude.stale -= 1
+        return
+    }
+    if ask.transition(p.stage, .Finish).is_none() { return }
+    let subtype = ask.string(v, "subtype")
+    if subtype == "error_max_turns" { p.finish("max_turn_requests", mut out) }
+    else if ask.flag(v, "is_error") || subtype.starts_with("error") {
+        let text = ask.string(v, "result")
+        if text.is_empty() {
+            let errors: Vec<str> = []
+            for e in ask.array(v, "errors") { if e.as_str() is .Some(s) { errors.push(s.clone()) } }
+            text = if errors.is_empty() { "Claude Code stopped with an error." } else { std.text.join(errors, " ") }
+        }
+        p.failed(text, mut out)
+    } else {
+        let reason = ask.string(v, "stop_reason")
+        p.finish(if reason is "max_tokens" | "refusal" { reason } else { "end_turn" }, mut out)
+    }
+}
+
+priv fn response(mut p: ask.Protocol, r: std.json.Value, mut out: ask.Output) {
+    let .Some((key, value)) = p.claude.waiting.remove(ask.string(r, "request_id")) else { return }
+    if ask.string(r, "subtype") == "error" {
+        if key == "initialize" { p.failed(ask.field(r, "error").as_str() ?? "Claude Code refused.", mut out) }
+        else { p.setting_failed(ask.string(r, "error"), mut out) }
+        return
+    }
+    if key == "initialize" {
+        p.claude.models = ask.array(ask.field(r, "response"), "models")
+        if p.start.resume { replay(p.start.transcript, mut out) }
+        p.start.transcript = ""
+        let config = options(p.claude)
+        p.ready(move config, mut out)
+    } else {
+        if key == "model" {
+            p.claude.model = value
+            if options(p.claude).effort.option(p.claude.effort).is_none() { p.claude.effort = "" }
+        } else { p.claude.effort = value }
+        out.events.push(.Options(options(p.claude)))
+    }
+}
+
+pub fn receive(mut p: ask.Protocol, v: std.json.Value, mut out: ask.Output) {
+    let top = ask.field(v, "parent_tool_use_id").is_null() && p.claude.stale == 0 && ask.transition(p.stage, .Update).is_some()
+    match ask.string(v, "type") {
+        "control_response" => response(mut p, ask.field(v, "response"), mut out)
+        "control_request" => {
+            let r = ask.field(v, "request")
+            let id = ask.string(v, "request_id")
+            let subtype = ask.string(r, "subtype")
+            if subtype == "can_use_tool" { out.checks.push(permission(id, r)) }
+            else {
+                let error = ask.quote("Mrow doesn’t handle $subtype.")
+                out.lines.push("{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":${ask.quote(id)},\"error\":$error}}")
+            }
+        }
+        "stream_event" if top => stream(mut p.claude, ask.field(v, "event"), mut out)
+        "assistant" if top => {
+            let msg = ask.field(v, "message")
+            assistant(msg, p.claude.streamed.contains(ask.string(msg, "id")), false, mut out)
+        }
+        "user" if top => results(ask.field(v, "message"), mut out)
+        "result" => result(mut p, v, mut out)
+        _ => {}
+    }
+}

@@ -1,0 +1,160 @@
+namespace diagrams
+
+priv struct Ranked {
+    priv nodes: Vec<LNode>
+    priv reversed: Vec<bool>
+    priv edge_chain: Vec<Vec<u64>>
+}
+
+priv fn layer_back_edges(g: Graph) -> Vec<bool> {
+    let n = g.sizes.len()
+    let out: Vec<Vec<u64>> = Vec.filled(n, [])
+    for i in 0..g.edges.len() {
+        let e = g.edges[i]
+        if e.from != e.to { out[e.from].push(i) }
+    }
+    let reversed = Vec.filled(g.edges.len(), false)
+    let state: Vec<u8> = Vec.filled(n, 0)
+    let stack: Vec<(u64, u64)> = []
+    for root in 0..n {
+        if state[root] != 0 { continue }
+        stack.push((root, 0))
+        state[root] = 1
+        while !stack.is_empty() {
+            let top = stack.len() - 1
+            let (v, k) = stack[top]
+            if k == out[v].len() {
+                state[v] = 2
+                stack.truncate(top)
+                continue
+            }
+            let i = out[v][k]
+            stack[top] = (v, k + 1)
+            let w = g.edges[i].to
+            if state[w] == 0 {
+                state[w] = 1
+                stack.push((w, 0))
+            } else if state[w] == 1 {
+                reversed[i] = true
+            }
+        }
+    }
+    reversed
+}
+
+@derive(Copy)
+priv struct RankEdge { priv index: u64, priv a: u64, priv b: u64, priv span: u64 }
+
+priv fn layer_propagate(topo: [u64], pred: [Vec<RankEdge>], mut rank: Vec<u64>) {
+    for v in topo {
+        for e in pred[v] {
+            rank[v] = std.num.max(rank[v], rank[e.a] + e.span)
+        }
+    }
+}
+
+priv fn lift_into_clusters(g: Graph, chains: [Vec<u64>], live: [RankEdge],
+                           pred: [Vec<RankEdge>], topo: [u64], mut rank: Vec<u64>) {
+    if g.clusters.is_empty() { return }
+    let entry = Vec.filled(g.clusters.len(), std.u64.MAX)
+    for e in live {
+        let src = layer_bucket(g.node_cluster[e.a])
+        for c in chains[layer_bucket(g.node_cluster[e.b])] {
+            if !chains[src].contains(c) { entry[c] = std.num.min(entry[c], rank[e.b]) }
+        }
+    }
+    let lifted = false
+    for v in 0..rank.len() {
+        if !pred[v].is_empty() { continue }
+        for c in chains[layer_bucket(g.node_cluster[v])] {
+            if entry[c] != std.u64.MAX && entry[c] > rank[v] {
+                rank[v] = entry[c]
+                lifted = true
+            }
+        }
+    }
+    if lifted { layer_propagate(topo, pred, mut rank) }
+}
+
+priv fn rank_layers(g: Graph, chains: [Vec<u64>]) -> Option<Ranked> {
+    let n = g.sizes.len()
+    let reversed = layer_back_edges(g)
+    let live: Vec<RankEdge> = Vec.with_capacity(g.edges.len())
+    let succ: Vec<Vec<RankEdge>> = Vec.filled(n, [])
+    let pred: Vec<Vec<RankEdge>> = Vec.filled(n, [])
+    let indeg: Vec<u64> = Vec.filled(n, 0)
+    for i in 0..g.edges.len() {
+        let e = g.edges[i]
+        if e.from == e.to { continue }
+        let (a, b) = if reversed[i] { (e.to, e.from) } else { (e.from, e.to) }
+        let link = RankEdge { index: i, a, b, span: 2 * std.num.clamp(e.minlen, 1, MAX_MINLEN) }
+        live.push(link)
+        succ[a].push(link)
+        pred[b].push(link)
+        indeg[b] += 1
+    }
+    let topo: Vec<u64> = Vec.with_capacity(n)
+    let ready: Vec<u64> = []
+    for v in 0..n {
+        if indeg[v] == 0 { ready.push(v) }
+    }
+    ready.reverse()
+    while (try ready.pop()).ok() is .Some(v) {
+        topo.push(v)
+        for k in 0..succ[v].len() {
+            let b = succ[v][succ[v].len() - 1 - k].b
+            indeg[b] -= 1
+            if indeg[b] == 0 { ready.push(b) }
+        }
+    }
+    for v in 0..n {
+        if indeg[v] != 0 { topo.push(v) }
+    }
+    let rank: Vec<u64> = Vec.filled(n, 0)
+    layer_propagate(topo, pred, mut rank)
+    for k in 0..topo.len() {
+        let v = topo[topo.len() - 1 - k]
+        if !pred[v].is_empty() || succ[v].is_empty() { continue }
+        let first = std.u64.MAX
+        for e in succ[v] { first = std.num.min(first, rank[e.b] - e.span) }
+        rank[v] = first
+    }
+    lift_into_clusters(g, chains, live, pred, topo, mut rank)
+
+    let dummies: u64 = 0
+    for e in live {
+        dummies += rank[e.b] - rank[e.a] - 1
+        if dummies > MAX_DUMMIES { return .None }
+    }
+    let nodes: Vec<LNode> = Vec.with_capacity(n + dummies)
+    for v in 0..n {
+        nodes.push(LNode { kind: .Real, rank: rank[v], size: g.sizes[v], cluster: g.node_cluster[v] })
+    }
+    let edge_chain: Vec<Vec<u64>> = Vec.filled(g.edges.len(), [])
+    for e in live {
+        let ca = layer_bucket(g.node_cluster[e.a])
+        let cb = layer_bucket(g.node_cluster[e.b])
+        let common = layer_common(chains[ca], chains[cb])
+        let cluster: Option<u64> = if common > 0 { .Some(chains[ca][common - 1]) } else { .None }
+        let mid = rank[e.a] + (rank[e.b] - rank[e.a]) / 2
+        let prev = e.a
+        let chain: Vec<u64> = Vec.with_capacity(rank[e.b] - rank[e.a] + 1)
+        chain.push(prev)
+        for r in rank[e.a] + 1..rank[e.b] {
+            let label: Option<Point> = if r == mid { g.edges[e.index].label } else { .None }
+            let id = nodes.len()
+            nodes.push(LNode {
+                kind: .Dummy { edge: e.index, labelled: label.is_some() }, rank: r,
+                size: label ?? pt(0.0, 0.0), cluster, preds: [prev]
+            })
+            nodes[prev].succs.push(id)
+            chain.push(id)
+            prev = id
+        }
+        nodes[prev].succs.push(e.b)
+        nodes[e.b].preds.push(prev)
+        chain.push(e.b)
+        edge_chain[e.index] = chain
+    }
+    .Some(Ranked { nodes, reversed, edge_chain })
+}

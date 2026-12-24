@@ -1,0 +1,226 @@
+namespace mrow.scenes
+
+priv const PREVIOUS: str = "a8b3741d15492c59b33704e76549ea14f3d65593"
+priv const CURRENT: str = "5e1f0a9c2b7db84372a1520bd84e2ba9a29f0491"
+
+priv fn refs(base: str, head: str) -> data.DiffRefs {
+    data.DiffRefs { base_sha: base.clone(), start_sha: base.clone(), head_sha: head.clone() }
+}
+
+priv fn guide(mut s: Setup, item: data.MergeRequest) fails { data.Failed } {
+    s.store.prefs.experimental_guided_review = true
+    s.store.prefs.review_checkpoints.insert(item.web_url.clone(), PREVIOUS.clone())
+    for m in mut s.store.accounts[0].open {
+        if m.id == item.id {
+            m.file_count = 5
+            m.description = "Stream one batch at a time and keep the export cursor on the replica.\n\n## Review guide\n- `src/export/cursor.rs` — Check how the cursor advances\n- `tests/export_paging.rs` — Verify the empty batch case"
+        }
+    }
+    let sample = data.analysis.sample()?
+    let list = sample.files.clone()
+    list.append_move(mrow.fixtures.filter_files(["web/src/exports.ts", "README.md"]))
+    let was = list[0].clone()
+    was.diff.push("+previous\n")
+    s.store.set_viewed(true, was.prepared(), item)
+    s.store.diffs.insert(item.id.clone(), .Loaded(list))
+    s.store.diff_refs.insert(item.id.clone(), refs("0".repeat(40), CURRENT))
+    let .Some(range) = s.store.comparison_range(item.id) else { fail data.Failed.new("Missing comparison range") }
+    if s.name == "guide-ask" {
+        let attachment = guide_attachment(sample.files[0])
+        conversation(mut s)
+        s.ask.chat_mut(item.id) { mut c => c.attachment = .Some(attachment.clone()) }
+    }
+    s.store.scoped_files = .Some(.Loaded(std.mem.replace(mut sample.files, [])))
+    s.store.comparison = .Some(data.Compared { range, state: .Loaded(sample) })
+    if s.name == "guide" { return }
+    s.store.compare(true)
+    s.pending_jump = .Some(.Tab(.Changes))
+    if s.name == "functions" || s.name == "impact" { let _ = s.store.expanded_notes.insert("${item.id}|src/export/job.rs") }
+    if s.name == "impact" { s.pending_jump = .Some(.File(0)) }
+}
+
+priv fn guide_attachment(file: data.FileDiff) -> ask.Attachment {
+    let excerpt = "${file.path()}\n"
+    let number: Option<i64> = .None
+    for i in 0..std.num.min(file.lines.len(), 80) {
+        let line = file.lines[i]
+        if i > 0 && line.kind == .Hunk { break }
+        if number is .None && line.kind == .Added { number = line.new_number }
+        let sign = match line.kind { .Added => "+", .Removed => "-", _ => " " }
+        excerpt.push("$sign${ask.first(line.text, 240)}\n")
+    }
+    let name = std.path.file_name(file.path()) ?? file.path()
+    let at = if number is .Some(n) { ":$n" } else { "" }
+    ask.Attachment { label: "$name$at · since ${PREVIOUS[..8]}", excerpt }
+}
+
+priv fn revisit(mut s: Setup, item: data.MergeRequest) {
+    let id = item.id.clone()
+    if s.name != "overview-first" { s.pending_jump = .Some(.Tab(.Changes)) }
+    if s.name == "overview-return" { s.pending_jump = .Some(.Tab(.Overview)) }
+    if s.name != "since-review" {
+        for m in mut s.store.accounts[0].open {
+            if m.id == id {
+                m.description = "Stream one batch at a time and keep the export cursor on the replica.\n\n## Review guide\n- `web/src/exports.ts` — Start with the client: it asks for one batch at a time\n- `src/export/job.rs` — Check how the job resumes"
+            }
+        }
+    }
+    if s.name == "overview-first" || s.name == "changes-reading" { return }
+    let list = files(s, id)
+    let talk = threads(s, id)
+    let (review, updated) = mrow.fixtures.since_review(s.now, list, mut talk)
+    s.store.prefs.reviewed_revisions.insert(item.web_url.clone(), review)
+    for i in 0..2 { s.store.set_viewed(true, list[i], item) }
+    if s.name == "changes-stacked" || s.name == "files-hidden" { updated.push(mrow.fixtures.new_test_file()) }
+    for m in mut s.store.accounts[0].open { if m.id == id { m.file_count = updated.len().to_i64() } }
+    s.store.diffs.insert(id.clone(), .Loaded(updated))
+    s.store.discussions.insert(id.clone(), .Loaded(talk))
+    s.store.diff_refs.insert(id.clone(), refs("0".repeat(40), CURRENT))
+    if s.name == "changes-stacked" || s.name == "files-hidden" {
+        s.store.prefs.files_hidden = s.name == "files-hidden"
+        s.store.set_head(id, "c41d7e0a9b3f5d2e8a6c1b0f7e9d4a3c2b1f0e8d")
+        s.store.prefs.quick_filter_hidden = [data.file_category.Category.Tests.key()]
+    }
+}
+
+priv fn detail(mut s: Setup, item: data.MergeRequest) {
+    let id = item.id.clone()
+    if s.name.ends_with("-inline") { s.store.prefs.diff_mode = .Inline }
+    if s.name.ends_with("-split") { s.store.prefs.diff_mode = .Split }
+    s.pending_jump = .Some(.Tab(.Changes))
+    match s.name {
+        "changes-exports" => {
+            let list = mrow.fixtures.exported_changes()
+            s.expanded_exports = .Some("$id|${list[0].id()}")
+            s.store.diffs.insert(id, .Loaded(list))
+            s.store.prefs.quick_filter_hidden = [data.file_category.EXPORTED_CHANGES.clone()]
+        },
+        "head-moved" => {
+            s.store.diff_refs.insert(id.clone(), refs("0".repeat(40), "a".repeat(40)))
+            s.store.set_head(id, "b".repeat(40))
+        },
+        "hunk-mark" | "hunk-mark-split" => s.pending_jump = .Some(.Hunk(0, 0)),
+        "discussion" => s.pending_jump = .Some(.Tab(.Conversation)),
+        "start-file" => {
+            s.store.set_viewed(true, files(s, id)[0], item)
+            s.pending_jump = .Some(.File(1))
+        },
+        "thread-line" | "thread-line-inline" | "thread-line-split" => s.pending_jump = .Some(.Line("t1")),
+        "thread-fold" | "thread-fold-inline" | "thread-fold-split" => {
+            let list = threads(s, id)
+            list.push(mrow.fixtures.read_thread(s.now))
+            s.store.discussions.insert(id, .Loaded(list))
+            s.pending_jump = .Some(.File(1))
+        },
+        "file-keys" => s.pending_jump = .Some(.File(1)),
+        "talk-keys" => { s.picked_thread = .Some("t4"); s.pending_jump = .Some(.Thread("t4")) },
+        "thread-keys" | "line-range-thread" => {
+            if s.name == "line-range-thread" { range_thread(mut s, id) }
+            s.picked_thread = .Some("t1")
+            s.pending_jump = .Some(.Line("t1"))
+        },
+        _ => {}
+    }
+}
+
+priv fn range_thread(mut s: Setup, id: str) {
+    s.store.prefs.experimental_line_ranges = true
+    let list = threads(s, id)
+    for t in mut list {
+        if t.id != "t1" { continue }
+        for n in mut t.notes {
+            if n.position is .Some(p) {
+                let pos = p.clone()
+                pos.line_range = .Some(data.LineRange {
+                    start: data.RangeEnd { kind: .Some("new"), new_line: .Some(24) },
+                    end: data.RangeEnd { kind: .Some("new"), new_line: .Some(28) },
+                })
+                n.position = .Some(pos)
+            }
+        }
+    }
+    s.store.discussions.insert(id.clone(), .Loaded(list))
+}
+
+priv fn filtered(mut s: Setup, id: str) {
+    s.pending_jump = .Some(.Tab(.Changes))
+    let empty = s.name == "changes-filtered-empty"
+    let paths: Vec<str> = []
+    if empty {
+        for path in mrow.fixtures.FILTER_ONLY_SKIMMABLE { paths.push(path.clone()) }
+        for c in data.file_category.CATEGORIES { s.store.prefs.quick_filter_hidden.push(c.key()) }
+    } else {
+        for path in mrow.fixtures.FILTER_PATHS { paths.push(path.clone()) }
+        if s.name != "changes-filter-open" {
+            s.store.prefs.quick_filter_hidden = [data.file_category.Category.Tests.key(), data.file_category.Category.Stories.key()]
+        }
+    }
+    let first = threads(s, id)[0].clone()
+    for path in paths {
+        if !path.ends_with("cursor_test.go") { continue }
+        for note in mut first.notes {
+            note.position = .Some(data.Position { new_path: .Some(path.clone()), old_path: .Some(path.clone()), new_line: .Some(2) })
+        }
+        break
+    }
+    s.store.discussions.insert(id.clone(), .Loaded([first]))
+    s.store.diffs.insert(id.clone(), .Loaded(mrow.fixtures.filter_files(paths)))
+    if s.name == "changes-filtered-thread" { s.pending_jump = .Some(.Line("t1")) }
+    if s.name == "changes-filtered-narrow" { s.sidebar_width = .Some(520.0) }
+}
+
+priv fn find(mut s: Setup) {
+    s.store.prefs.experimental_find = true
+    let search = match s.name {
+        "find-discussion" => Find { tab: .Conversation, query: "the", current: 1 },
+        "find-empty" => Find { tab: .Changes, query: "ledger_v2", current: 0 },
+        _ => Find { tab: .Changes, query: "cursor", current: 2 },
+    }
+    s.pending_jump = .Some(.Tab(search.tab))
+    s.find = .Some(search)
+}
+
+priv fn big(mut s: Setup, item: data.MergeRequest) {
+    s.pending_jump = .Some(.Tab(.Changes))
+    s.expand_all_folders = s.name == "huge-diff"
+    let list = if s.expand_all_folders { mrow.fixtures.big_diff(1000, 20) } else { mrow.fixtures.big_diff(40, 300) }
+    if s.name == "big-diff-viewed" || s.name == "changes-tree-cursor" {
+        s.folders = ["src/", "src/export/", "src/db/", "web/"]
+        for f in list {
+            if f.new_path.starts_with("src/db/") || f.new_path.starts_with("src/export/csv/") || f.new_path == "src/export/job.rs" {
+                s.store.set_viewed(true, f, item)
+            }
+        }
+        if s.name == "changes-tree-cursor" { s.file_cursor = .Some("src/export/cursor.rs") }
+    }
+    if s.name == "changes-file-filter" { s.store.prefs.experimental_file_filter = true; s.file_filter = "export" }
+    s.store.diffs.insert(item.id.clone(), .Loaded(list))
+}
+
+priv fn commits(mut s: Setup, item: data.MergeRequest) {
+    s.pending_jump = .Some(.Tab(.Changes))
+    s.store.prefs.commits_mode = true
+    let list = mrow.fixtures.commits(s.now)
+    if s.name == "commits-partial" {
+        list[1].set_files([])
+        list[1].files_read = .Failed("HTTP 502")
+        list[2].files_read = .Capped
+    }
+    let set = data.CommitSet.new(list)
+    if s.name == "commits-partial" { set.cut = .Some(.Oldest) }
+    if s.name == "commits" {
+        s.store.set_commit_mark(item, set.commits[0].sha, .Some(.Viewed))
+        s.store.set_commit_mark(item, set.commits[1].sha, .Some(.Skipped))
+    }
+    s.store.commits.insert(item.id.clone(), .Loaded(set))
+}
+
+priv fn context(mut s: Setup, item: data.MergeRequest) {
+    let list = files(s, item.id)
+    let wide = mrow.fixtures.job_rs_wide()
+    list[0] = wide.clone()
+    s.store.diffs.insert(item.id.clone(), .Loaded(list))
+    s.store.diff_refs.insert(item.id.clone(), refs("a07c3e", mrow.fixtures.HEAD))
+    s.store.insert_file_text(mrow.fixtures.HEAD, wide.new_path, mrow.fixtures.JOB_RS)
+    s.pending_jump = .Some(.Gap(0, 1))
+}

@@ -1,0 +1,393 @@
+namespace data.images
+
+/// Bits, the lowest first, as GIF's codes and WebP's both go.
+priv struct Bits { bytes: Vec<u8> = [], held: u64 = 0, count: u64 = 0 }
+
+priv fn Bits.put(mut b: Bits, v: u64, long: u64) {
+    b.held |= v << b.count
+    b.count += long
+    while b.count >= 8 {
+        b.bytes.push((b.held & 255).to_u8())
+        b.held >>= 8
+        b.count -= 8
+    }
+}
+
+priv fn Bits.close(mut b: Bits) { if b.count > 0 { b.put(0, 8 - b.count) } }
+
+priv fn push_u16_le(mut v: Vec<u8>, n: u64) { for shift in [0u64, 8] { v.push(((n >> shift) & 255).to_u8()) } }
+
+priv fn push_u24_le(mut v: Vec<u8>, n: u64) { for shift in [0u64, 8, 16] { v.push(((n >> shift) & 255).to_u8()) } }
+
+priv fn made(x: u64, y: u64, k: u64, seed: u64) -> u8 { ((x * 37 + y * 61 + x * y * 7 + k * 83 + seed * 29) % 256).to_u8() }
+
+/// A GIF's frame. With `colours` it has a palette of its own that large, as a power of two.
+@derive(Copy)
+priv struct Shot { rect: Rect, dispose: u8, delay: u64, clear: Option<u8> = Option.None, colours: Option<u64> = Option.None, woven: bool = false }
+
+priv fn push_palette(mut file: Vec<u8>, power: u64, seed: u64) { for i in 0..1u64 << power { for k in 0..3 { file.push(made(i, 5, k, seed)) } } }
+
+/// Indices as GIF packs them: LZW, its codes growing with its table.
+priv fn packed(indices: [u8], bits: u64) -> Vec<u8> {
+    let clear = 1u64 << bits
+    let out = Bits {}
+    let table: Map<u64, u64> = Map.new()
+    let next = clear + 2
+    let wide = bits + 1
+    out.put(clear, wide)
+    let run = indices[0].to_u64()
+    for i in 1..indices.len() {
+        let key = run * 256 + indices[i].to_u64()
+        let known: Option<u64> = try table.get(key)
+        if known is .Some(code) { run = code; continue }
+        out.put(run, wide)
+        table.insert(key, next)
+        if next == 1u64 << wide && wide < 12 { wide += 1 }
+        next += 1
+        run = indices[i].to_u64()
+    }
+    out.put(run, wide)
+    if next == 1u64 << wide && wide < 12 { wide += 1 }
+    out.put(clear + 1, wide)
+    out.close()
+    out.bytes
+}
+
+/// A frame's rows in the order they're kept, which skips about when they're interlaced.
+priv fn rows_kept(h: u64, woven: bool) -> Vec<u64> {
+    let rows: Vec<u64> = []
+    for (start, step) in (if woven { [(0u64, 8u64), (4, 8), (2, 4), (1, 2)] } else { [(0u64, 1u64), (h, 1), (h, 1), (h, 1)] }) {
+        let y = start
+        while y < h { rows.push(y); y += step }
+    }
+    rows
+}
+
+priv fn gif_of(again: Option<u64>, shots: [Shot]) -> Vec<u8> {
+    let file = b"GIF89a\x18\x00\x12\x00\xf2\x00\x00".to_vec()
+    push_palette(mut file, 3, 1)
+    if again is .Some(n) {
+        file.push_bytes(b"\x21\xff\x0bNETSCAPE2.0\x03\x01")
+        push_u16_le(mut file, n)
+        file.push(0)
+    }
+    for i in 0..shots.len() {
+        let s = shots[i]
+        file.push_bytes(b"\x21\xf9\x04")
+        file.push(s.dispose << 2 | (if s.clear is .Some(_) { 1u8 } else { 0u8 }))
+        push_u16_le(mut file, s.delay)
+        file.push(s.clear ?? 0)
+        file.push(0)
+        file.push(0x2c)
+        for side in [s.rect.x, s.rect.y, s.rect.w, s.rect.h] { push_u16_le(mut file, side) }
+        let weave: u8 = if s.woven { 0x40 } else { 0 }
+        let bits = s.colours ?? 3
+        file.push(weave | (if s.colours is .Some(_) { 0x80u8 | (bits - 1).to_u8() } else { 0u8 }))
+        if s.colours is .Some(_) { push_palette(mut file, bits, i + 2) }
+        let indices: Vec<u8> = []
+        for y in rows_kept(s.rect.h, s.woven) { for x in 0..s.rect.w { indices.push(((x / 3 + y / 2 * 3 + x * y / 11 + i) % (1 << bits)).to_u8()) } }
+        let bits = std.num.max(bits, 2)
+        file.push(bits.to_u8())
+        let data = packed(indices, bits)
+        let at: u64 = 0
+        while at < data.len() {
+            let n = std.num.min(255, data.len() - at)
+            file.push(n.to_u8())
+            file.push_bytes(data.view_of()[at..at + n])
+            at += n
+        }
+        file.push(0)
+    }
+    file.push(0x3b)
+    file
+}
+
+priv fn shots(dispose: u8) -> Vec<Shot> {
+    let all = Rect { x: 0, y: 0, w: 24, h: 18 }
+    [
+        Shot { rect: all, dispose, delay: 5, clear: .Some(0) }
+        Shot { rect: Rect { x: 3, y: 2, w: 14, h: 12 }, dispose, delay: 1, clear: .Some(2) }
+        Shot { rect: Rect { x: 10, y: 5, w: 9, h: 7 }, dispose, delay: 20, colours: .Some(1) }
+        Shot { rect: all, dispose, delay: 0, clear: .Some(3), colours: .Some(5) }
+        Shot { rect: Rect { x: 15, y: 11, w: 9, h: 7 }, dispose, delay: 10, colours: .Some(2) }
+        Shot { rect: all, dispose, delay: 7, clear: .Some(4), colours: .Some(8) }
+    ]
+}
+
+@derive(Copy)
+priv struct Card { rect: Rect, delay: (u64, u64), dispose: u8, over: bool }
+
+/// Rows a PNG keeps, packed. Every other one is kept as what it is above the one before it. A
+/// quarter of the pixels are clear, a quarter whole and the rest between.
+priv fn card_data(rect: Rect, seed: u64, indexed: bool) -> Vec<u8> {
+    let raw: Vec<u8> = []
+    let wide: u64 = if indexed { 1 } else { 4 }
+    let last: Vec<u8> = []
+    for _ in 0..rect.w * wide { last.push(0) }
+    for y in 0..rect.h {
+        let up = y % 2 == 1
+        raw.push(if up { 2 } else { 0 })
+        for x in 0..rect.w * wide {
+            let v = made(x / wide, y, x % wide, seed)
+            if indexed { v = v % 8 } else if x % wide == 3 { v = if v < 64 { 0 } else if v >= 192 { 255 } else { v } }
+            raw.push(if up { v.wrapping_sub(last[x]) } else { v })
+            last[x] = v
+        }
+    }
+    std.compress.deflate.deflate_zlib(raw)
+}
+
+priv fn png_of(count: u64, plays: u64, cards: [Card], hidden: bool, indexed: bool) -> Vec<u8> {
+    let file = PNG_SIGNATURE.to_vec()
+    push_chunk(mut file, b"IHDR", if indexed { b"\x00\x00\x00\x0c\x00\x00\x00\x0a\x08\x03\x00\x00\x00" } else { b"\x00\x00\x00\x0c\x00\x00\x00\x0a\x08\x06\x00\x00\x00" })
+    let head: Vec<u8> = []
+    push_be32(mut head, count)
+    push_be32(mut head, plays)
+    push_chunk(mut file, b"acTL", head)
+    if indexed {
+        let colours: Vec<u8> = []
+        push_palette(mut colours, 3, 9)
+        push_chunk(mut file, b"PLTE", colours)
+        push_chunk(mut file, b"tRNS", [0, 90, 255, 200])
+    }
+    let all = Rect { x: 0, y: 0, w: 12, h: 10 }
+    if hidden { push_chunk(mut file, b"IDAT", card_data(all, 40, indexed)) }
+    let turn: u64 = 0
+    for i in 0..cards.len() {
+        let c = cards[i]
+        let step: Vec<u8> = []
+        for n in [turn, c.rect.w, c.rect.h, c.rect.x, c.rect.y] { push_be32(mut step, n) }
+        turn += 1
+        for n in [c.delay.0, c.delay.1] { step.push((n >> 8).to_u8()); step.push((n & 255).to_u8()) }
+        step.push(c.dispose)
+        step.push(if c.over { 1 } else { 0 })
+        push_chunk(mut file, b"fcTL", step)
+        let data = card_data(c.rect, i, indexed)
+        if i == 0 && !hidden { push_chunk(mut file, b"IDAT", data); continue }
+        let body: Vec<u8> = []
+        push_be32(mut body, turn)
+        turn += 1
+        body.push_bytes(data)
+        push_chunk(mut file, b"fdAT", body)
+    }
+    push_chunk(mut file, b"IEND", b"")
+    file
+}
+
+priv fn cards(dispose: u8, over: bool) -> Vec<Card> {
+    [
+        Card { rect: Rect { x: 0, y: 0, w: 12, h: 10 }, delay: (1, 10), dispose: 0, over: false }
+        Card { rect: Rect { x: 2, y: 3, w: 5, h: 4 }, delay: (3, 0), dispose, over }
+        Card { rect: Rect { x: 4, y: 4, w: 6, h: 5 }, delay: (1, 1000), dispose, over }
+        Card { rect: Rect { x: 0, y: 0, w: 12, h: 10 }, delay: (2, 50), dispose, over }
+        Card { rect: Rect { x: 1, y: 1, w: 3, h: 3 }, delay: (1, 7), dispose, over }
+    ]
+}
+
+priv fn mixed_cards() -> Vec<Card> {
+    let out: Vec<Card> = []
+    for (i, dispose, over) in [(0u64, 2u8, false), (1, 1, true), (2, 2, true), (3, 0, true), (4, 2, false), (2, 1, false), (5, 0, true)] {
+        let rect = if i == 0 { Rect { x: 0, y: 0, w: 12, h: 10 } } else { Rect { x: i, y: i % 4, w: 6, h: 6 } }
+        out.push(Card { rect, delay: (1, 10), dispose, over })
+    }
+    out
+}
+
+@derive(Copy)
+priv struct Leaf { rect: Rect, delay: u64, clears: bool, over: bool }
+
+/// A lossless picture whose every channel has two values, so its codes are a bit each.
+priv fn leaf_data(rect: Rect, seed: u64) -> Vec<u8> {
+    let out = Bits {}
+    out.put(0x2f, 8)
+    out.put(rect.w - 1, 14)
+    out.put(rect.h - 1, 14)
+    // It has alpha; it's the first version; and no transform, cache of colours or second set of codes.
+    out.put(1, 1)
+    out.put(0, 3)
+    out.put(0, 3)
+    // Green, red, blue and alpha, the smaller value first, and distances, which are never used.
+    let low: [u64; 4] = [20 + seed * 9, 7, 60 + seed * 5, if seed % 2 == 0 { 0 } else { 96 }]
+    let high: [u64; 4] = [200, 150 + seed * 11, 243, if seed % 3 == 2 { 180 } else { 255 }]
+    for k in 0..4 {
+        out.put(1, 1)
+        out.put(1, 1)
+        out.put(1, 1)
+        out.put(low[k], 8)
+        out.put(high[k], 8)
+    }
+    out.put(1, 1)
+    out.put(0, 3)
+    for y in 0..rect.h { for x in 0..rect.w { for k in 0..4 { out.put((made(x, y, k, seed) >> 6).to_u64() & 1, 1) } } }
+    out.close()
+    out.bytes
+}
+
+priv fn webp_of(plays: u64, leaves: [Leaf]) -> Vec<u8> {
+    let body = b"WEBPVP8X\x0a\x00\x00\x00\x12\x00\x00\x00\x17\x00\x00\x11\x00\x00ANIM\x06\x00\x00\x00\xff\xff\xff\xff".to_vec()
+    push_u16_le(mut body, plays)
+    for i in 0..leaves.len() {
+        let l = leaves[i]
+        let data = leaf_data(l.rect, i)
+        let odd = data.len() & 1
+        body.push_bytes(b"ANMF")
+        push_u32_le(mut body, 24 + data.len() + odd)
+        for n in [l.rect.x / 2, l.rect.y / 2, l.rect.w - 1, l.rect.h - 1, l.delay] { push_u24_le(mut body, n) }
+        body.push((if l.over { 0u8 } else { 2u8 }) | (if l.clears { 1u8 } else { 0u8 }))
+        body.push_bytes(b"VP8L")
+        push_u32_le(mut body, data.len())
+        body.push_bytes(data)
+        if odd == 1 { body.push(0) }
+    }
+    let file = b"RIFF".to_vec()
+    push_u32_le(mut file, body.len())
+    file.push_bytes(body)
+    file
+}
+
+priv fn leaves(clears: bool, over: bool) -> Vec<Leaf> {
+    [
+        Leaf { rect: Rect { x: 0, y: 0, w: 24, h: 18 }, delay: 50, clears, over }
+        Leaf { rect: Rect { x: 6, y: 4, w: 12, h: 11 }, delay: 100, clears, over }
+        Leaf { rect: Rect { x: 2, y: 2, w: 11, h: 8 }, delay: 7, clears: false, over }
+        Leaf { rect: Rect { x: 0, y: 0, w: 18, h: 15 }, delay: 200, clears, over: true }
+        Leaf { rect: Rect { x: 8, y: 6, w: 12, h: 11 }, delay: 33, clears, over }
+    ]
+}
+
+priv fn reels() -> Vec<(str, Vec<u8>)> {
+    let all = Rect { x: 0, y: 0, w: 24, h: 18 }
+    let small = Rect { x: 4, y: 3, w: 9, h: 7 }
+    let woven = Shot { rect: all, dispose: 0, delay: 7, clear: .Some(1), woven: true }
+    let out: Vec<(str, Vec<u8>)> = [
+        ("g-none.gif", gif_of(.Some(0), shots(1)))
+        ("g-background.gif", gif_of(.Some(0), shots(2)))
+        ("g-previous.gif", gif_of(.Some(0), shots(3)))
+        ("g-mix.gif", gif_of(.Some(1), [
+            Shot { rect: all, dispose: 3, delay: 7 }
+            Shot { rect: small, dispose: 2, delay: 7, colours: .Some(1) }
+            Shot { rect: Rect { x: 8, y: 6, ..small }, dispose: 1, delay: 7, clear: .Some(1) }
+            Shot { rect: Rect { x: 12, y: 1, ..small }, dispose: 3, delay: 7, colours: .Some(2) }
+            Shot { rect: all, dispose: 3, delay: 7, clear: .Some(6) }
+        ]))
+        ("g-woven.gif", gif_of(.None, [woven, Shot { rect: small, colours: .Some(4), ..woven }, woven]))
+        ("g-still.gif", gif_of(.None, [Shot { rect: all, dispose: 1, delay: 10, clear: .Some(0) }]))
+        ("p-kept.apng", png_of(5, 0, cards(0, true), false, false))
+        ("p-cleared.apng", png_of(5, 1, cards(1, false), false, false))
+        ("p-previous.apng", png_of(5, 2, cards(2, true), false, false))
+        ("p-mix.apng", png_of(7, 0, mixed_cards(), false, false))
+        ("p-few.apng", png_of(2, 0, cards(0, true), false, false))
+        ("p-hidden.apng", png_of(5, 0, cards(1, true), true, false))
+        ("p-indexed.apng", png_of(5, 3, cards(0, true), false, true))
+        ("w-kept.webp", webp_of(0, leaves(false, true)))
+        ("w-cleared.webp", webp_of(3, leaves(true, true)))
+        ("w-over.webp", webp_of(1, leaves(false, false)))
+    ]
+    let whole = gif_of(.Some(0), shots(2))
+    out.push(("g-cut.gif", whole.view_of()[..whole.len() - 40].to_vec()))
+    let whole = png_of(7, 0, mixed_cards(), false, false)
+    out.push(("p-cut.apng", whole.view_of()[..whole.len() * 3 / 5].to_vec()))
+    out
+}
+
+/// A picture as `data/fixtures/motion/rune.txt` has it: its frames, how often it plays, and each frame's pixels, hashed,
+/// with when it ends. Rune gives a still an end of its own, which nothing asks for.
+priv fn told(name: str, bytes: [u8]) -> str {
+    let .Some(p) = decode(bytes, 1.0) else { return "$name none" }
+    let motion = p.motion
+    let count: u64 = if motion is .Some(m) { m.rest.len() + 1 } else { 1 }
+    let plays: u32 = if motion is .Some(m) { m.plays ?? 0 } else { 0 }
+    let out = "$name $count plays=$plays"
+    for i in 0..count {
+        let h = std.hash.Fnv64.new()
+        h.update(p.frame(i))
+        let end = if motion is .Some(m) { m.ends[i] } else { 0.1 }
+        out.push(" ${std.text.fmt_hex_u64(h.finish(), 16)}@${std.text.fmt_f64_fixed(end, 3)}")
+    }
+    out
+}
+
+test "animated pictures play as they do in the Rust app, frame for frame" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let lines = std.sys.Fs.read_text("${fixture_dir("motion")?}/rune.txt")?
+        let files = reels()
+        if std.sys.Env.var("MROW_PICTURES") is .Some(out) { for (name, bytes) in files { std.sys.Fs.write("$out/$name", bytes)? } }
+        let ours: Vec<str> = []
+        for (name, bytes) in files { ours.push(told(name, bytes)) }
+        ours.sort()
+        let theirs: Vec<str> = []
+        for line in lines.trim().split("\n") { theirs.push(line.clone()) }
+        assert ours == theirs && ours.len() == 18
+    }
+}
+
+test "the frame that's due is the one showing, and the next is when it ends" {
+    let ends = [0.1f64, 0.3, 0.35]
+    assert due_at(ends, .None, 0.0) == Due { frame: 0, next: .Some(0.1) }
+    assert due_at(ends, .None, 0.05) == Due { frame: 0, next: .Some(0.1) }
+    assert due_at(ends, .None, 0.1) == Due { frame: 1, next: .Some(0.3) }
+    assert due_at(ends, .None, 0.34) == Due { frame: 2, next: .Some(0.35) }
+    let again = due_at(ends, .None, 0.75)
+    assert again.frame == 0 && again.next is .Some(at) && at > 0.75 && at < 0.81
+    assert due_at(ends, .Some(2), 0.36).next is .Some(_)
+    assert due_at(ends, .Some(2), 0.71) == Due { frame: 2, next: .None }
+    assert due_at(ends, .Some(1), 1.0e300) == Due { frame: 2, next: .None }
+    assert due_at(ends, .None, -4.0) == due_at(ends, .None, 0.0)
+    assert due_at(ends, .None, std.f64.NAN) == due_at(ends, .None, 0.0)
+    assert due_at(ends, .None, std.f64.INFINITY) == due_at(ends, .None, 0.0)
+    assert due_at([], .None, 1.0) == Due { frame: 0, next: .None }
+}
+
+test "a delay of ten milliseconds or less is a tenth of a second" {
+    assert seconds(0.0) == 0.1 && seconds(10.0) == 0.1 && seconds(std.f64.NAN) == 0.1
+    assert seconds(20.0) == 0.02 && seconds(11.0) == 0.011
+    let m = Motion { rest: [[], []], ends: [0.1, 0.3, 0.35], plays: .None }
+    assert m.delay(0) == 0.1 && std.f64.abs(m.delay(1) - 0.2) < 1e-9 && m.delay(9) == 0.0
+}
+
+test "an animation too large to hold shows its first frame, still" {
+    // 7,000 pixels square is 260 MB as Rune counts it: room for one frame and not for two.
+    let reel = Reel { w: 7_000, h: 7_000, frames: [], ends: [], canvas: [] }
+    assert reel.fits()
+    reel.show([1], 40.0)
+    assert !reel.fits()
+    assert reel.done(false) is .Some(p) && p.motion is .None && p.pixels == [1]
+    assert Reel.new(8_193, 1) is .None && Reel.new(0, 4) is .None
+}
+
+test "a file of one-pixel frames is a still picture long before it fills memory" {
+    let reel = Reel { w: 1, h: 1, frames: [], ends: [], canvas: [] }
+    while reel.fits() && reel.frames.len() < 300_000 { reel.show([1, 2, 3, 4], 20.0) }
+    assert reel.frames.len() < 300_000 && !reel.fits()
+    assert reel.done(false) is .Some(p) && p.motion.is_none() && p.pixels == [1, 2, 3, 4]
+}
+
+test "a small animation of several thousand frames still plays" {
+    let reel = Reel { w: 100, h: 100, frames: [], ends: [], canvas: [] }
+    for _ in 0..4_500 { assert reel.fits(); reel.show([], 40.0) }
+    assert reel.done(true) is .Some(p) && p.motion is .Some(m) && m.ends.len() == 4_500
+}
+
+test "no damage to an animation stops the reader" (seed: u64) {
+    let whole = reels()
+    verify.property(seed: seed, trials: 40) { mut t =>
+        let damaged = whole[t.pick(whole.len())].1.clone()
+        for _ in 0..t.pick(5) { damaged[t.pick(damaged.len())] = t.draw<u8>() }
+        if t.pick(3) == 0 { damaged.truncate(t.pick(damaged.len() + 1)) }
+        match decode(damaged, 1.0) {
+            .Some(p) => {
+                let long = p.w.to_u64() * p.h.to_u64() * 4
+                let good = p.pixels.len() == long
+                if p.motion is .Some(m) {
+                    good = good && m.ends.len() == m.rest.len() + 1 && m.plays != .Some(0)
+                    for i in 0..m.ends.len() { good = good && m.delay(i) > 0.0 && p.frame(i).len() == long }
+                    let at = t.pick(100_000).to_f64() / 1000.0
+                    let due = m.due(at)
+                    good = good && due.frame < m.ends.len() && (due.next is .None || due.next is .Some(next) && next >= at - 1e-6)
+                }
+                good
+            }
+            .None => true
+        }
+    }
+}

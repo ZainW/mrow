@@ -1,0 +1,383 @@
+namespace data
+
+@derive(Copy, Eq, Show)
+pub struct Rail {
+    pub first: bool = false,
+    pub last: bool = false,
+}
+
+@derive(Copy, Eq, Show)
+pub struct PlaceInStack {
+    pub at: u64,
+    pub of: u64,
+}
+
+@derive(Eq, Show)
+pub enum MineLine {
+    Header(str)
+    Item { item: Place, status: data.mine.Status, rail: Option<Rail>, place: Option<PlaceInStack> }
+    StackHead { key: str, name: str, count: u64, open: bool, merging: bool }
+    Folded { key: str, text: str, rail: Rail }
+    Whole { key: str, name: str, text: str }
+}
+
+@derive(Eq, Show)
+pub struct StackParts {
+    pub stack: data.mine.Stack,
+    pub parts: Vec<Place>,
+}
+
+priv const WALK_PATIENCE_MINUTES: i64 = 45
+
+priv fn mine_listed(store: Store) -> Vec<Place> {
+    let items: Vec<Place> = store.mine_view()
+    items.retain { p =>
+        let m: view MergeRequest = store.at(p)
+        m.is_open() && !store.is_held(m)
+    }
+    items
+}
+
+pub fn Store.mine_error(store: Store) -> Option<str> {
+    for forge in store.viewed_forges() {
+        if store.account(forge) is .Some(a) && a.mine_error is .Some(e) { return .Some(e.clone()) }
+    }
+    .None
+}
+
+pub fn Store.is_mine(store: Store, item: MergeRequest) -> bool { if store.account(item.forge) is .Some(a) { index_in(a.mine, item.id) is .Some(_) } else { false } }
+
+priv fn open_in(store: Store, forge: Forge) -> Vec<Place> {
+    let out: Vec<Place> = []
+    push_shelf(store, forge, .Mine, mut out)
+    push_shelf(store, forge, .Open, mut out)
+    out
+}
+
+priv fn with_requests<R>(store: Store, places: [Place], f: |[view MergeRequest]| -> R) -> R {
+    let all: Vec<view MergeRequest> = []
+    for i in 0..places.len() {
+        let one: view MergeRequest = store.at(places[i])
+        all.push(one)
+    }
+    f(all)
+}
+
+pub fn Store.status_of(store: Store, item: MergeRequest, now: Date) -> data.mine.Status {
+    with_requests(store, open_in(store, item.forge)) { all => data.mine.status(item, data.mine.below(item, all), now) }
+}
+
+priv fn owned(store: Store, listed: [Place], now: Date) -> Vec<Own> {
+    with_requests(store, listed) { items =>
+        let gitlab = with_requests(store, open_in(store, .Gitlab)) { all => statuses(items, all, .Gitlab, now) }
+        let github = with_requests(store, open_in(store, .Github)) { all => statuses(items, all, .Github, now) }
+        let out: Vec<Own> = []
+        for i in 0..listed.len() {
+            let status: Option<data.mine.Status> = if items[i].forge == .Gitlab { gitlab[i].clone() } else { github[i].clone() }
+            if status is .Some(s) { out.push(Own { item: listed[i], status: move s }) }
+        }
+        out
+    }
+}
+
+priv fn statuses(items: [view MergeRequest], all: [view MergeRequest], forge: Forge, now: Date) -> Vec<Option<data.mine.Status>> {
+    let under = data.mine.unders(items, all)
+    let out: Vec<Option<data.mine.Status>> = []
+    for i in 0..items.len() {
+        if items[i].forge != forge { out.push(.None); continue }
+        let one: Option<view MergeRequest> = if under[i] is .Some(at) { .Some(all[at]) } else { .None }
+        out.push(.Some(data.mine.status(items[i], one, now)))
+    }
+    out
+}
+
+pub fn Store.mine_standings(store: Store, now: Date) -> Vec<data.mine.Standing> {
+    let out: Vec<data.mine.Standing> = []
+    for one in owned(store, mine_listed(store), now) { out.push(one.status.standing) }
+    out
+}
+
+pub fn Store.stack_of(store: Store, item: MergeRequest) -> Option<StackParts> {
+    let places: Vec<Place> = open_in(store, item.forge)
+    for stack in with_requests(store, places, { all => data.mine.stacks(all) }) {
+        if !stack.ids.contains(item.id) { continue }
+        let parts: Vec<Place> = []
+        for id in stack.ids {
+            if places.find_index({ p => store.at(p).id == id }) is .Some(i) { parts.push(places[i]) }
+        }
+        return .Some(StackParts { stack: stack.clone(), parts })
+    }
+    .None
+}
+
+pub fn Store.mine_count(store: Store, filter: data.mine.Standing, now: Date) -> u64 {
+    let n: u64 = 0
+    for p in mine_listed(store) {
+        if store.status_of(store.at(p), now).standing.group() == filter { n += 1 }
+    }
+    n
+}
+
+pub fn Store.toggle_stack(mut store: Store, key: str) {
+    if !store.open_stacks.remove(key) { let _ = store.open_stacks.insert(key.clone()) }
+}
+
+pub fn Store.unfold_stacks(mut store: Store, open: bool) {
+    let stacks: Vec<data.mine.Stack> = with_requests(store, store.mine_view(), { all => data.mine.stacks(all) })
+    let keys: Vec<str> = []
+    for s in stacks {
+        if store.selected_id is .Some(id) && s.ids.contains(id) {
+            keys = [s.key.clone()]
+            break
+        }
+        keys.push(s.key.clone())
+    }
+    for key in keys {
+        if open { let _ = store.open_stacks.insert(key.clone()) } else { let _ = store.open_stacks.remove(key) }
+    }
+}
+
+priv struct Own {
+    item: Place,
+    status: data.mine.Status,
+}
+
+priv struct Unit {
+    parts: Vec<u64>,
+    stack: Option<u64>,
+}
+
+priv fn own_order(store: Store, a: Own, b: Own) -> Ordering {
+    let x: u64 = a.status.standing.rank()
+    let y: u64 = b.status.standing.rank()
+    if x == y { store.at(b.item).updated_at.cmp(store.at(a.item).updated_at) } else { x.cmp(y) }
+}
+
+priv fn best_of(store: Store, all: [Own], unit: Unit) -> u64 {
+    let best: u64 = unit.parts[0]
+    for i in unit.parts {
+        if own_order(store, all[i], all[best]) == .Less { best = i }
+    }
+    best
+}
+
+priv fn mine_section(s: data.mine.Standing) -> str {
+    if s.on_me() { return "Your move" }
+    if s == .Draft { "Drafts" } else { "Waiting on reviewers" }
+}
+
+priv fn tally(all: [Own], parts: [u64]) -> str {
+    let words: Vec<str> = []
+    let counts: Vec<u64> = []
+    for p in 0..parts.len() {
+        let word: str = all[parts[p]].status.standing.word()
+        if words.find_index({ w => w == word }) is .Some(i) {
+            counts[i] += 1
+        } else {
+            words.push(word)
+            counts.push(1)
+        }
+    }
+    let out: str = ""
+    for i in 0..words.len() {
+        if i > 0 { out.push(", ") }
+        out.push("${counts[i]} ${words[i]}")
+    }
+    out
+}
+
+pub fn Store.mine_lines(store: Store, now: Date) -> Vec<MineLine> {
+    let query: str = lowercase(trim(store.filter))
+    let listed: Vec<Place> = mine_listed(store)
+    let all: Vec<Own> = owned(store, listed, now)
+    let stacks: Vec<data.mine.Stack> = with_requests(store, listed, { refs => data.mine.stacks(refs) })
+    let lines: Vec<MineLine> = []
+
+    if store.mine_filter is .Some(_) || !query.is_empty() {
+        let found: Vec<Own> = []
+        for one in all {
+            if store.mine_filter is .Some(f) && one.status.standing.group() != f { continue }
+            if !query.is_empty() && !request_matches(store.at(one.item), query) { continue }
+            found.push(one.clone())
+        }
+        found.sort_by { a, b => own_order(store, a, b) }
+        if !found.is_empty() { lines.push(.Header(if store.mine_filter is .Some(f) { f.label() } else { "Matches" })) }
+        for one in found {
+            lines.push(.Item { item: one.item, status: one.status.clone(), rail: .None, place: place_in(stacks, store.at(one.item).id) })
+        }
+        return lines
+    }
+
+    let units: Vec<Unit> = []
+    for s in 0..stacks.len() {
+        let parts: Vec<u64> = []
+        for id in stacks[s].ids {
+            if all.find_index({ one => store.at(one.item).id == id }) is .Some(i) { parts.push(i) }
+        }
+        if !parts.is_empty() { units.push(Unit { parts, stack: .Some(s) }) }
+    }
+    for i in 0..all.len() {
+        if place_in(stacks, store.at(all[i].item).id) is .None { units.push(Unit { parts: [i], stack: .None }) }
+    }
+    units.sort_by { a, b => own_order(store, all[best_of(store, all, a)], all[best_of(store, all, b)]) }
+    let title: str = ""
+    for unit in units {
+        let named: str = mine_section(all[best_of(store, all, unit)].status.standing)
+        if named != title {
+            title = named
+            lines.push(.Header(title.clone()))
+        }
+        if unit.stack is .Some(s) {
+            push_stack(store, all, unit.parts, stacks[s], mut lines)
+        } else {
+            let one: view Own = all[unit.parts[0]]
+            lines.push(.Item { item: one.item, status: one.status.clone(), rail: .None, place: .None })
+        }
+    }
+    lines
+}
+
+priv fn place_in(stacks: [data.mine.Stack], id: str) -> Option<PlaceInStack> {
+    for s in 0..stacks.len() {
+        if stacks[s].ids.find_index({ i => i == id }) is .Some(at) { return .Some(PlaceInStack { at: at + 1, of: stacks[s].ids.len() }) }
+    }
+    .None
+}
+
+priv fn push_stack(store: Store, all: [Own], parts: Vec<u64>, stack: data.mine.Stack, mut lines: Vec<MineLine>) {
+    let open: bool = store.open_stacks.contains(stack.key)
+    let shown: Vec<bool> = []
+    for i in parts { shown.push(open || all[i].status.standing.on_me() || store.is_selected(store.at(all[i].item).id)) }
+    if !shown.contains(true) {
+        lines.push(.Whole { key: stack.key.clone(), name: stack.name.clone(), text: "Stack of ${parts.len()} · ${tally(all, parts)}" })
+        return
+    }
+    let merging: bool = false
+    for id in stack.ids { merging = merging || store.walk_of(id) is .Some(_) }
+    lines.push(.StackHead { key: stack.key.clone(), name: stack.name.clone(), count: parts.len(), open, merging })
+    let i: u64 = 0
+    while i < parts.len() {
+        let first: bool = i == 0
+        if shown[i] {
+            let one: view Own = all[parts[i]]
+            i += 1
+            lines.push(.Item { item: one.item, status: one.status.clone(), rail: .Some(Rail { first, last: i == parts.len() }), place: .None })
+        } else {
+            let run: Vec<u64> = []
+            while i < parts.len() && !shown[i] {
+                run.push(parts[i])
+                i += 1
+            }
+            lines.push(.Folded { key: stack.key.clone(), text: "${run.len()} more · ${tally(all, run)}", rail: Rail { first, last: i == parts.len() } })
+        }
+    }
+}
+
+pub fn Store.merge_stack(mut store: Store, bottom: MergeRequest, now: Date) {
+    let .Some(found) = store.stack_of(bottom) else { return }
+    if store.at(found.parts[0]).id != bottom.id || store.status_of(bottom, now).standing != .Ready {
+        store.show("Start from the bottom of the stack, once it’s ready to merge.")
+        return
+    }
+    let ids: Vec<str> = []
+    let heads: Map<str, str> = Map.new<str, str>()
+    for p in found.parts {
+        let m: view MergeRequest = store.at(p)
+        if !store.is_mine(m) { break }
+        ids.push(m.id.clone())
+        if m.head_sha is .Some(sha) { heads.insert(m.id.clone(), sha.clone()) }
+    }
+    let .Some(sha) = head_to_merge(mut store, bottom, data.review.MERGE_MOVED) else { return }
+    heads.insert(bottom.id.clone(), sha)
+    store.walks.retain { w => !(w.ids.find_index { id => ids.contains(id) } is .Some(_)) }
+    store.walks.push(Walk { ids, heads, target: bottom.target_branch.clone(), forge: bottom.forge, moved_at: now })
+    advance_walks(mut store, now)
+}
+
+pub fn Store.walk_of(store: Store, id: str) -> Option<view Walk> from { store } {
+    for i in 0..store.walks.len() {
+        if store.walks[i].ids.contains(id) { return .Some(store.walks[i]) }
+    }
+    .None
+}
+
+pub fn Store.stop_walk(mut store: Store, id: str) {
+    store.walks.retain { w => !w.ids.contains(id) }
+    store.show("Stopped merging the stack")
+}
+
+pub fn Store.walking(store: Store) -> bool { !store.walks.is_empty() }
+
+priv fn end_walk(mut store: Store, at: u64, move why: str) {
+    drop_at(mut store.walks, at)
+    store.show(why)
+}
+
+priv fn advance_walks(mut store: Store, now: Date) {
+    if store.refreshing { return }
+    let at: u64 = 0
+    while at < store.walks.len() {
+        if store.busy is .Some(_) { return }
+        let walk: Walk = store.walks[at].clone()
+        let known: bool = if store.account(walk.forge) is .Some(a) { a.error is .None && a.mine_error is .None } else { false }
+        if !known {
+            at += 1
+            continue
+        }
+        let left: Vec<str> = []
+        let gone: bool = false
+        let next: Option<MergeRequest> = .None
+        if store.account(walk.forge) is .Some(a) {
+            for id in walk.ids {
+                if index_in(a.mine, id) is .Some(i) {
+                    if left.is_empty() { next = .Some(a.mine[i].clone()) }
+                    left.push(id.clone())
+                } else {
+                    gone = gone || !walk.merged.contains(id)
+                }
+            }
+        }
+        if gone {
+            end_walk(mut store, at, "Stopped merging the stack: a part was closed or merged somewhere else")
+            continue
+        }
+        store.walks[at].ids = left
+        let .Some(part) = next else {
+            end_walk(mut store, at, "The stack is merged")
+            continue
+        }
+        let step: data.mine.WalkStep = with_requests(store, open_in(store, walk.forge)) { all => data.mine.walk_step(.Some(part), walk.target, all, now) }
+        let waited: i64 = now.minutes_since(walk.moved_at)
+        let asked: Option<str> = walk.heads.lookup(part.id)
+        let same: bool = asked is .Some(_) && (part.head_sha is .None || part.head_sha == asked)
+        if step is .Retarget(_) | .Merge && !same {
+            let why: str = if asked is .Some(_) { data.review.MERGE_MOVED.clone() } else { data.review.NO_HEAD.clone() }
+            end_walk(mut store, at, "Stopped merging the stack at ${part.reference()}: $why")
+            continue
+        }
+        match step {
+            .Done => end_walk(mut store, at, "The stack is merged"),
+            .Stop(why) => end_walk(mut store, at, "Stopped merging the stack at ${part.reference()}: $why"),
+            .Wait => {
+                if waited >= WALK_PATIENCE_MINUTES {
+                    end_walk(mut store, at, "Stopped merging the stack: ${part.reference()} still isn’t ready after $waited minutes")
+                } else {
+                    at += 1
+                }
+            },
+            .Retarget(branch) => {
+                store.walks[at].moved_at = now
+                let shown = on_item(part, .Retargeted(branch.clone()))
+                let _ = perform(mut store, part, "Moving ${part.reference()} onto $branch…", "Moved ${part.reference()} onto $branch", true, false, shown, .Retarget { branch: branch.clone() })
+                return
+            },
+            .Merge => {
+                let .Some(sha) = asked else { return }
+                store.walks[at].moved_at = now
+                store.walks[at].merged.push(part.id.clone())
+                send_merge(mut store, part, sha)
+                return
+            },
+        }
+    }
+}

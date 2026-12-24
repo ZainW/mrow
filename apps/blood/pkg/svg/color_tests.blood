@@ -1,0 +1,37 @@
+/// `hsl()` and `color()`, against what CSS Color 4 gives.
+namespace svg
+
+priv fn hex_of(s: str) -> str {
+    let .Some(c) = parse_color(s, Span { start: 0, end: s.len() }) else { return "none" }
+    let bits = (c.r.to_u64() << 24) | (c.g.to_u64() << 16) | (c.b.to_u64() << 8) | c.a.to_u64()
+    std.text.fmt_hex_u64(bits, 8)
+}
+
+test "hsl colours in every unit, order and separator" {
+    assert hex_of("hsl(0, 100%, 50%)") == "ff0000ff"
+    assert hex_of("hsl(120 100% 25%)") == "008000ff"
+    assert hex_of("hsla(240, 100%, 50%, 0.5)") == "0000ff80"
+    assert hex_of("HSL(60deg 100% 50% / 25%)") == "ffff0040"
+    assert hex_of("hsl(0.5turn 100% 50%)") == "00ffffff"
+    assert hex_of("hsl(200grad 100% 50%)") == "00ffffff"
+    assert hex_of("hsl(-60 100% 50%)") == "ff00ffff"
+    assert hex_of("hsl(780, 100%, 50%)") == "ffff00ff"
+    assert hex_of("hsl(none 0% 60%)") == "999999ff"
+    assert hex_of("hsl(210, 200%, -4%)") == "000000ff"
+    for bad in ["hsl(", "hsl()", "hsl(0, 100%)", "hsl(0 1 2 3 4)", "hsl(0px 1% 2%)", "hsl(0,,1%,2%)", "hsl(1e400 1% 2%)", "hsl(0 1% 2% /)", "hsl(0 1% 2%) x"] {
+        assert hex_of(bad) == "none"
+    }
+}
+
+test "color() in srgb and display-p3" {
+    assert hex_of("color(srgb 1 0.5 0)") == "ff8000ff"
+    assert hex_of("color(srgb 100% 50% 0% / 0.5)") == "ff800080"
+    assert hex_of("color(display-p3 1 1 1)") == "ffffffff"
+    assert hex_of("color(display-p3 0.5 0.5 0.5)") == "808080ff"
+    // Out of what sRGB reaches: it stops at the edge.
+    assert hex_of("color(display-p3 1 0 0)") == "ff0000ff"
+    assert hex_of("color(display-p3 0 0.4 0.9)") == "0068eeff"
+    for bad in ["color(lab 1 1 1)", "color(srgb 1 1)", "color(srgb 1 1 1 1)", "color(srgb a b c)"] {
+        assert hex_of(bad) == "none"
+    }
+}

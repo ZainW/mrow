@@ -1,0 +1,98 @@
+namespace mrow.detail.exports
+
+@derive(Copy)
+pub enum Msg {
+    Turn(u64)
+    Line(u64, u64)
+}
+
+pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    let .Some(id) = app.store.selected_id.clone() else { return }
+    match m {
+        .Turn(f) => {
+            let key = ""
+            if app.store.review_files(id) is .Some(load) && load.value() is .Some(files) && f < files.len() { key = app.fold_key(id, files[f].id()) }
+            if key.is_empty() { return }
+            app.pages.free(id)
+            if !app.expanded_exports.remove(key) { let _ = app.expanded_exports.insert(key) }
+        }
+        .Line(f, l) => mrow.detail.open_diff_line(mut app, id, f, l)
+    }
+}
+
+pub const HEAD_HEIGHT: f32 = 28.0
+pub const ITEM_HEIGHT: f32 = 26.0
+
+pub fn expanded(app: mrow.App, item: data.MergeRequest, files: [data.FileDiff]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if app.expanded_exports.is_empty() { return out }
+    for f in 0..files.len() { if app.expanded_exports.contains(app.fold_key(item.id, files[f].id())) { out.push(f) } }
+    out
+}
+
+pub fn mark(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, f: u64) {
+    let lines = page.exported[f].view_of()
+    if lines.is_empty() { return }
+    let file: view data.FileDiff = mrow.detail.files_of(app, page)[f]
+    let tip = "Exported changes"
+    for i in 0..std.num.min(lines.len(), 8) { tip.push("\n${data.trim(file.lines[lines[i]].text)}") }
+    if lines.len() > 8 { tip.push("\nand ${lines.len() - 8} more") }
+    v.row("exports-mark", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center }) { mut v =>
+        kit.label(mut v, "n", "${lines.len()} exported", mrow.detail.note_type(), at.p.secondary)
+    }
+    mrow.detail.pointer_tip(mut v, app, at, tip)
+}
+
+pub fn mark_width(mut v: ui.View<mrow.Msg>, page: mrow.detail.Page, f: u64) -> f32 {
+    let n = page.exported[f].len()
+    if n == 0 { 0.0 } else { kit.width_of(mut v, "$n exported", mrow.detail.note_type()) }
+}
+
+pub fn disclosure(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, f: u64) {
+    let n = page.exported[f].len()
+    let open = app.expanded_exports.contains(app.fold_key(page.id, mrow.detail.files_of(app, page)[f].id()))
+    let notes = mrow.detail.guide.has_annotations(app, page, f)
+    let g = mrow.detail.guide.annotation_surface(mut v, at)
+    let width = at.width - 24.0
+    v.row("head", ui.Box { h: .Fixed(HEAD_HEIGHT), gap: 12.0, pad: mrow.detail.guide.HEADS }) { mut v =>
+        mrow.detail.guide.disclosure(app, mut v, at, "exports-$f", "$n exported ${if n == 1 { "item" } else { "items" }} changed",
+            "Changed lines beginning with pub in Rust or export in JavaScript and TypeScript. A declaration edited in place can appear on both sides.", open, if notes { 180.0 } else { width }, .DetailExports(at.window, .Turn(f)))
+        if notes { mrow.detail.guide.annotation_head(app, page, mut v, at, f, width - 192.0) }
+    }
+    if notes { mrow.detail.guide.annotation_list(app, page, mut v, at, f) }
+    v.end(move g)
+}
+
+pub fn item(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, f: u64, l: u64) {
+    let p = at.p
+    let line = mrow.detail.files_of(app, page)[f].lines[l]
+    let added = line.kind == .Added
+    let at_line = if added { line.new_number } else { line.old_number }
+    let number: str = if at_line is .Some(n) { "$n" } else { "" }
+    let title = data.trim(line.text)
+    let code = kit.mono(12.0, kit.REGULAR)
+    let gutter = 7.0 * digits(mrow.detail.files_of(app, page)[f]).to_f32()
+    let room = std.num.max(at.width - 24.0 - 16.0 - gutter - 8.0 - 16.0, 1.0)
+    let g = mrow.detail.guide.annotation_surface(mut v, at)
+    v.row("in", ui.Box { h: .Hug, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        let st = v.style(ui.Style { hover_bg: .Some(kit.over(p.hover, p.well)), radius: 5.0 })
+        v.row("export-jump-$f-$l", ui.Box { h: .Fixed(ITEM_HEIGHT), gap: 8.0, align: .Center, style: st, pad: ui.Insets { left: 12.0, right: 4.0 } }) { mut v =>
+            kit.press_within(mut v, .DetailExports(at.window, .Line(f, l)), "$title, jump to ${if added { "new" } else { "old" }} line $number", 0u8, "")
+            v.row("number", ui.Box { w: .Fixed(gutter), h: .Hug, justify: .End }) { mut v => kit.label(mut v, "n", number, kit.mono(11.0, kit.REGULAR).tabular(), p.secondary); v.decorative() }
+            v.row("sign", ui.Box { w: .Fixed(8.0), h: .Hug }) { mut v => kit.label(mut v, "s", if added { "+" } else { "−" }, code, if added { p.green } else { p.red }); v.decorative() }
+            let cut = kit.width_of(mut v, title, code) > room
+            if cut { kit.line(mut v, "t", title, code, p.text, .Fixed(room)) } else { kit.label(mut v, "t", title, code, p.text) }
+            v.decorative()
+            if cut { mrow.detail.pointer_tip(mut v, app, at, title) }
+        }
+    }
+    v.end(move g)
+}
+
+priv fn digits(file: data.FileDiff) -> u64 {
+    let most: i64 = 0
+    for l in file.lines { most = std.num.max(most, std.num.max(l.old_number ?? 0, l.new_number ?? 0)) }
+    let n: u64 = 1
+    while most >= 10 { most = most / 10; n += 1 }
+    n
+}

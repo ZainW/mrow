@@ -1,0 +1,772 @@
+namespace data
+
+@derive(Eq, Hash, Show, std.Json)
+pub struct Person {
+    pub username: str,
+    pub name: str,
+    pub avatar_url: Option<str> = .None,
+}
+
+pub fn Person.new(username: str, name: str) -> Person { Person { username: username.clone(), name: name.clone() } }
+
+pub fn Person.initials(p: Person) -> str {
+    let letters: str = ""
+    let taken: u64 = 0
+    for part in p.name.split(" ") {
+        if part.is_empty() || taken == 2 { continue }
+        letters.push(data.models.first_char(part))
+        taken += 1
+    }
+    std.text.upper(if letters.is_empty() { data.models.first_char(p.username) } else { letters })
+}
+
+/// A reviewer's progress, as GitLab reports it per reviewer.
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum ReviewState {
+    Unreviewed
+    ReviewStarted
+    Reviewed
+    RequestedChanges
+    Approved
+    Unapproved
+    Unknown
+}
+
+pub fn ReviewState.from_gitlab(raw: str) -> ReviewState {
+    match raw {
+        "UNREVIEWED" => .Unreviewed,
+        "REVIEW_STARTED" => .ReviewStarted,
+        "REVIEWED" => .Reviewed,
+        "REQUESTED_CHANGES" => .RequestedChanges,
+        "APPROVED" => .Approved,
+        "UNAPPROVED" => .Unapproved,
+        _ => .Unknown,
+    }
+}
+
+pub fn ReviewState.needs_review(s: ReviewState) -> bool { s is .Unreviewed | .ReviewStarted | .Unapproved | .Unknown }
+
+pub fn ReviewState.label(s: ReviewState) -> str {
+    match s {
+        .Unreviewed => "Not reviewed",
+        .ReviewStarted => "Reviewing",
+        .Reviewed => "Commented",
+        .RequestedChanges => "Requested changes",
+        .Approved => "Approved",
+        .Unapproved => "Approval reset",
+        .Unknown => "Unknown",
+    }
+}
+
+@derive(Eq, Hash, Show, std.Json)
+pub struct Reviewer {
+    pub person: Person,
+    pub state: ReviewState,
+    pub approved: bool,
+    pub kind: ReviewerKind = .Unknown,
+}
+
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum ReviewerKind {
+    Person
+    /// A team asked to review (GitHub). Its slug may match someone's username.
+    Team
+    Unknown
+}
+
+@derive(Eq, Hash, Show, std.Json)
+pub struct Label {
+    pub title: str,
+    pub color: str,
+    pub text_color: str,
+}
+
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum PipelineStatus {
+    Success
+    Failed
+    Running
+    Pending
+    Canceled
+    Skipped
+    Manual
+}
+
+pub fn PipelineStatus.from_gitlab(raw: str) -> Option<PipelineStatus> {
+    match raw {
+        "SUCCESS" => .Some(.Success),
+        "FAILED" => .Some(.Failed),
+        "RUNNING" | "CANCELING" => .Some(.Running),
+        "CANCELED" => .Some(.Canceled),
+        "SKIPPED" => .Some(.Skipped),
+        "MANUAL" => .Some(.Manual),
+        "PENDING" | "CREATED" | "PREPARING" | "SCHEDULED" | "WAITING_FOR_RESOURCE" | "WAITING_FOR_CALLBACK" => .Some(.Pending),
+        _ => .None,
+    }
+}
+
+/// A GitLab job's REST status ("failed", "waiting_for_resource"…).
+pub fn PipelineStatus.from_gitlab_job(raw: str) -> PipelineStatus { PipelineStatus.from_gitlab(std.text.upper(raw)) ?? .Pending }
+
+/// A GitHub check run's `status` and, once completed, its `conclusion`.
+pub fn PipelineStatus.from_check_run(status: str, conclusion: Option<str>) -> PipelineStatus {
+    match status {
+        "completed" => match conclusion ?? "" {
+            "success" => .Success,
+            "cancelled" => .Canceled,
+            "skipped" | "neutral" | "stale" => .Skipped,
+            _ => .Failed,
+        },
+        "in_progress" => .Running,
+        _ => .Pending,
+    }
+}
+
+pub fn PipelineStatus.label(s: PipelineStatus) -> str {
+    match s {
+        .Success => "Passed",
+        .Failed => "Failed",
+        .Running => "Running",
+        .Canceled => "Canceled",
+        .Skipped => "Skipped",
+        .Manual => "Manual",
+        .Pending => "Pending",
+    }
+}
+
+@derive(Eq, Show, std.Json)
+pub struct MergeRequest {
+    pub id: str,
+    pub iid: str,
+    pub title: str,
+    pub web_url: str,
+    pub project_path: str,
+    pub project_name: str,
+    pub author: Person,
+    pub created_at: Date,
+    pub updated_at: Date,
+    pub merged_at: Option<Date> = .None,
+    pub closed_at: Option<Date> = .None,
+    pub state: str,
+    pub draft: bool,
+    pub source_branch: str,
+    pub target_branch: str,
+    pub merge_status: Option<str> = .None,
+    pub comment_count: i64,
+    pub description: str,
+    pub reviewers: Vec<Reviewer>,
+    pub approved_by: Vec<str>,
+    pub additions: i64,
+    pub deletions: i64,
+    pub file_count: i64,
+    pub pipeline: Option<PipelineStatus> = .None,
+    pub labels: Vec<Label>,
+    pub requested_at: Date,
+    pub first_requested_at: Date,
+    pub requested_by: Option<Person> = .None,
+    pub requested_at_is_guess: bool,
+    pub my_state: ReviewState,
+    pub forge: Forge,
+    pub unresolved_threads: Option<i64> = .None,
+    pub failed_job: Option<str> = .None,
+    pub auto_merge: bool = false,
+    /// GitHub: how this repository merges for me ("merge", "squash" or "rebase").
+    pub merge_method: Option<str> = .None,
+    pub my_review_at: Option<Date> = .None,
+    pub pushed_since_review: Option<Date> = .None,
+    pub head_sha: Option<str> = .None,
+    pub source_project: Option<str> = .None,
+    pub default_branch: Option<str> = .None,
+    pub host: Option<str> = .None,
+}
+
+@derive(Eq, Hash, Show)
+pub struct RequestKey {
+    pub forge: Forge,
+    pub host: str,
+    pub id: str,
+}
+
+/// A request's description on its host, read just now, and the version a save of it can name
+/// (GitLab's `lock_version`), where the host counts them.
+@derive(Eq, Show)
+pub struct Described {
+    pub text: str,
+    pub version: Option<i64> = .None,
+}
+
+@derive(Eq, Show)
+pub struct ReviewRequests {
+    pub open: bool,
+    pub people: Vec<str>,
+}
+
+pub fn ReviewRequests.has(r: ReviewRequests, username: str) -> bool {
+    for p in r.people {
+        if std.text.eq_ignore_ascii_case(p, username) { return true }
+    }
+    false
+}
+
+pub fn MergeRequest.key(m: MergeRequest) -> RequestKey { RequestKey { forge: m.forge, host: m.host.clone() ?? "", id: m.id.clone() } }
+
+pub fn MergeRequest.has_key(m: MergeRequest, key: RequestKey) -> bool { m.id == key.id && m.forge == key.forge && (m.host ?? "") == key.host }
+
+pub fn MergeRequest.is_open(m: MergeRequest) -> bool { m.state == "opened" }
+
+pub fn MergeRequest.tool(m: MergeRequest) -> Tool { m.forge.tool().on(m.host) }
+
+pub fn MergeRequest.was_re_requested(m: MergeRequest) -> bool { m.requested_at.seconds_since(m.first_requested_at) > 60 }
+
+pub fn MergeRequest.short_reference(m: MergeRequest) -> str { "${m.project_name}${m.forge.reference_mark()}${m.iid}" }
+
+pub fn MergeRequest.full_reference(m: MergeRequest) -> str { "${m.project_path}${m.forge.reference_mark()}${m.iid}" }
+
+pub fn MergeRequest.reference(m: MergeRequest) -> str { "${m.forge.reference_mark()}${m.iid}" }
+
+pub fn MergeRequest.project_url(m: MergeRequest) -> Option<str> {
+    let at: Option<u64> = data.models.either(data.models.find(m.web_url, "/-/merge_requests/"), data.models.find(m.web_url, "/pull/"))
+    if at is .Some(i) { .Some("${m.web_url[0..i]}/") } else { .None }
+}
+
+pub fn MergeRequest.project_id(m: MergeRequest) -> str { data.project_id(m.project_path) }
+
+pub fn MergeRequest.merge_status_label(m: MergeRequest) -> Option<str> {
+    match m.merge_status ?? "" {
+        "mergeable" => .Some("Ready to merge"),
+        "conflict" => .Some("Has conflicts"),
+        "need_rebase" => .Some("Needs rebase"),
+        "not_approved" => .Some("Awaiting approval"),
+        "discussions_not_resolved" => .Some("Unresolved threads"),
+        "ci_must_pass" | "ci_still_running" => .Some("Waiting on pipeline"),
+        "draft_status" => .Some("Draft"),
+        "blocked_status" => .Some("Blocked"),
+        _ => .None,
+    }
+}
+
+pub fn MergeRequest.finished_at(m: MergeRequest) -> Date { m.merged_at ?? m.closed_at ?? m.updated_at }
+
+@derive(Eq, Show)
+pub struct FileDiff {
+    pub old_path: str,
+    pub new_path: str,
+    pub diff: str = "",
+    pub new_file: bool = false,
+    pub renamed_file: bool = false,
+    pub deleted_file: bool = false,
+    pub too_large: bool = false,
+    pub collapsed: bool = false,
+    pub generated_file: bool = false,
+    pub lines: Vec<DiffLine> = [],
+    pub added: u64 = 0,
+    pub removed: u64 = 0,
+    pub digest: i64 = 0,
+}
+
+pub fn FileDiff.id(f: FileDiff) -> str { "${f.old_path}→${f.new_path}" }
+
+pub fn FileDiff.path(f: FileDiff) -> str { if f.new_path.is_empty() { f.old_path.clone() } else { f.new_path.clone() } }
+
+pub fn FileDiff.prepared(move f: FileDiff) -> FileDiff {
+    f.lines = DiffLine.parse(f.diff)
+    f.digest = fnv1a(f.diff)
+    f.added = 0
+    f.removed = 0
+    for i in 0..f.lines.len() {
+        if f.lines[i].kind == .Added { f.added += 1 }
+        if f.lines[i].kind == .Removed { f.removed += 1 }
+    }
+    f
+}
+
+@derive(Eq, Show)
+pub struct Commit {
+    pub sha: str,
+    pub title: str,
+    pub body: str,
+    pub author: Person,
+    pub authored_at: Date,
+    pub added: u64 = 0,
+    pub removed: u64 = 0,
+    pub files: Vec<FileDiff> = [],
+    pub files_read: FilesRead = .Whole,
+}
+
+@derive(Eq, Show)
+pub enum FilesRead {
+    Whole
+    Capped
+    Failed(str)
+}
+
+@derive(Copy, Eq, Show)
+pub enum Cut {
+    /// The first commits are read (GitHub lists oldest first).
+    Newest
+    /// The latest commits are read (GitLab lists newest first).
+    Oldest
+}
+
+pub fn Commit.new(sha: str, message: str, move author: Person, authored_at: Date, move files: Vec<FileDiff>) -> Commit {
+    let whole: str = data.trim(message)
+    let title: str = whole.clone()
+    let body: str = ""
+    if data.models.find(whole, "\n") is .Some(at) {
+        title = data.trim(whole[0..at].clone())
+        body = data.trim(whole[at + 1..].clone())
+    }
+    let commit = Commit { sha: sha.clone(), title, body, author, authored_at }
+    commit.set_files(files)
+    commit
+}
+
+pub fn Commit.set_files(mut c: Commit, move files: Vec<FileDiff>) {
+    c.added = 0
+    c.removed = 0
+    for i in 0..files.len() {
+        c.added += files[i].added
+        c.removed += files[i].removed
+    }
+    c.files = files
+}
+
+pub fn Commit.short(c: Commit) -> str { if c.sha.len() > 7 && c.sha.is_char_boundary(7) { c.sha[0..7].clone() } else { c.sha.clone() } }
+
+@derive(Copy, Eq, Hash, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum CommitMark {
+    Viewed
+    Skipped
+}
+
+@derive(Copy, Eq, Show)
+pub struct Range {
+    pub start: u64,
+    pub end: u64,
+}
+
+pub fn Range.len(r: Range) -> u64 { r.end - r.start }
+
+@derive(Eq, Show)
+pub struct CommitSet {
+    pub commits: Vec<Commit> = [],
+    pub files: Vec<FileDiff> = [],
+    pub spans: Vec<Range> = [],
+    pub owner: Vec<u64> = [],
+    pub cut: Option<Cut> = .None,
+}
+
+pub fn CommitSet.new(move commits: Vec<Commit>) -> CommitSet {
+    let set = CommitSet {}
+    for c in 0..commits.len() {
+        let files: Vec<FileDiff> = std.mem.take(mut commits[c].files)
+        let start: u64 = set.files.len()
+        set.spans.push(Range { start, end: start + files.len() })
+        for _ in 0..files.len() { set.owner.push(c) }
+        files.drain_with { move file => set.files.push(file) }
+    }
+    set.commits = commits
+    set
+}
+
+pub fn project_id(path: str) -> str {
+    let out: str = ""
+    for i in 0..path.len() {
+        let b: u8 = path.byte(i)
+        if b < 128 && std.text.is_ascii_alnum(b) { out.push_byte(b) } else { data.models.push_escaped(mut out, b) }
+    }
+    out
+}
+
+/// FNV-1a over the UTF-8 bytes, as the Swift app stored it (so viewed marks carry over).
+@overflow(wrap)
+pub fn fnv1a(text: str) -> i64 {
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    for i in 0..text.len() {
+        hash = (hash ^ text.byte(i).to_u64()) * 0x100_0000_01b3
+    }
+    hash.to_i64()
+}
+
+@derive(Eq, Hash, Show, std.Json)
+pub struct DiffRefs {
+    pub base_sha: str,
+    pub start_sha: str,
+    pub head_sha: str,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Discussion {
+    pub id: str,
+    pub individual_note: bool,
+    pub notes: Vec<Note>,
+    /// What the forge resolves it by, when that isn't `id`: GitHub's review thread node.
+    pub node_id: Option<str> = .None,
+}
+
+pub fn Discussion.position(d: Discussion) -> Option<Position> { if d.notes.is_empty() { .None } else { d.notes[0].position.clone() } }
+
+@derive(Eq, Hash, Show)
+pub struct Position {
+    pub new_path: Option<str> = .None,
+    pub old_path: Option<str> = .None,
+    pub new_line: Option<i64> = .None,
+    pub old_line: Option<i64> = .None,
+    pub head_sha: Option<str> = .None,
+    pub line_range: Option<LineRange> = .None,
+}
+
+/// The lines a comment is on, an end each, in GitLab's own words for them (`position[line_range]`),
+/// so its answers read straight in; GitHub's `start_line` and `start_side` are put the same way.
+@derive(Eq, Hash, Show, std.Json)
+pub struct LineRange {
+    pub start: RangeEnd,
+    pub end: RangeEnd,
+}
+
+@derive(Eq, Hash, Show, std.Json)
+pub struct RangeEnd {
+    pub line_code: Option<str> = .None,
+    /// "new" for a line on the new side, "old" for one on the old; GitLab leaves it out for an
+    /// unchanged line.
+    @std.Json(rename: "type")
+    pub kind: Option<str> = .None,
+    pub old_line: Option<i64> = .None,
+    pub new_line: Option<i64> = .None,
+}
+
+priv fn RangeEnd.old_side(e: RangeEnd) -> bool { (e.kind ?? "") == "old" }
+
+priv fn RangeEnd.number(e: RangeEnd, old: bool) -> Option<i64> { if old { data.models.either(e.old_line, e.new_line) } else { data.models.either(e.new_line, e.old_line) } }
+
+@derive(Copy, Eq, Show)
+pub struct Lines {
+    pub old_side: bool,
+    pub first: i64,
+    pub last: i64,
+}
+
+/// The lines of a comment on several: whether they're the old side's, the first and the
+/// last. The side is its last line's; a first line that's only on the other side (a range
+/// from a removed line to an added one, which the forges' unified views allow) is named by
+/// the number it has. None for a comment on one line, which GitLab also writes as a range.
+pub fn Position.lines(p: Position) -> Option<Lines> {
+    let .Some(range) = p.line_range else { return .None }
+    let old: bool = range.end.old_side()
+    let .Some(first) = range.start.number(old) else { return .None }
+    let .Some(last) = range.end.number(old) else { return .None }
+    if first == last { return .None }
+    .Some(Lines { old_side: old, first: std.num.min(first, last), last: std.num.max(first, last) })
+}
+
+@derive(Eq, Show)
+pub struct CommentRange {
+    pub first: DiffLine,
+    pub old_side: bool,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Note {
+    pub id: i64,
+    pub body: str,
+    pub author: Person,
+    pub created_at: Date,
+    pub system: bool,
+    pub resolvable: Option<bool> = .None,
+    pub resolved: Option<bool> = .None,
+    pub position: Option<Position> = .None,
+    pub pending: bool = false,
+    /// GitHub's GraphQL id, which editing or deleting a pending comment needs.
+    pub node_id: Option<str> = .None,
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Verdict {
+    Comment
+    Approve
+    RequestChanges
+}
+
+pub const VERDICTS: [Verdict; 3] = [.Comment, .RequestChanges, .Approve]
+
+pub fn Verdict.title(v: Verdict) -> str {
+    match v {
+        .Comment => "Comment",
+        .Approve => "Approve",
+        .RequestChanges => "Request Changes",
+    }
+}
+
+/// GitHub's name for it, in a review's `event`.
+pub fn Verdict.event(v: Verdict) -> str {
+    match v {
+        .Comment => "COMMENT",
+        .Approve => "APPROVE",
+        .RequestChanges => "REQUEST_CHANGES",
+    }
+}
+
+/// The steps of sending a review. GitHub takes them in one call; GitLab takes one call each.
+@derive(Copy, Eq, Show)
+pub enum ReviewStep {
+    Verdict
+    Comments
+    Summary
+}
+
+@derive(Copy, Eq, Show)
+pub struct Sent {
+    pub verdict: bool = false,
+    pub comments: bool = false,
+    pub summary: bool = false,
+}
+
+@derive(Eq, Show)
+pub struct Stopped {
+    pub at: ReviewStep,
+    pub sent: Sent,
+    pub error: str,
+}
+
+pub fn Stopped.whole(move error: str) -> Stopped { Stopped { at: .Verdict, sent: Sent {}, error } }
+
+@derive(Eq, Show, std.Json)
+pub struct CiJob {
+    pub id: i64,
+    pub name: str,
+    /// GitLab's stage; on GitHub, the app that ran the check ("GitHub Actions").
+    pub stage: str,
+    pub status: PipelineStatus,
+    pub web_url: str,
+    pub started_at: Option<Date> = .None,
+    pub finished_at: Option<Date> = .None,
+    pub allow_failure: bool,
+    pub retryable: bool,
+    /// Its log can be read here (GitHub keeps only Actions' logs).
+    pub has_log: bool,
+    /// GitLab: the project the pipeline ran in, when it isn't the merge request's own (a fork's
+    /// merge request runs its pipeline in the fork).
+    pub project: Option<i64> = .None,
+}
+
+pub fn CiJob.active(j: CiJob) -> bool { j.status is .Running | .Pending }
+
+pub fn CiJob.failed_hard(j: CiJob) -> bool { j.status == .Failed && !j.allow_failure }
+
+pub fn CiJob.offers_retry(j: CiJob) -> bool { j.retryable && (j.status is .Failed | .Canceled) }
+
+pub fn CiJob.offers_run(j: CiJob) -> bool { j.retryable && j.status == .Manual }
+
+pub fn CiJob.seconds(j: CiJob, now: Date) -> Option<i64> {
+    let .Some(start) = j.started_at else { return .None }
+    .Some(std.num.max((j.finished_at ?? now).seconds_since(start), 0))
+}
+
+pub fn duration_label(seconds: i64) -> str {
+    if seconds < 60 { return "${seconds}s" }
+    if seconds < 3600 { return "${seconds / 60}m ${seconds % 60}s" }
+    "${seconds / 3600}h ${seconds % 3600 / 60}m"
+}
+
+pub fn by_stage(jobs: Vec<CiJob>) -> Vec<CiJob> {
+    let stages: Vec<str> = []
+    for i in 0..jobs.len() {
+        if !stages.contains(jobs[i].stage) { stages.push(jobs[i].stage.clone()) }
+    }
+    let out: Vec<CiJob> = []
+    for s in 0..stages.len() {
+        for i in 0..jobs.len() {
+            if jobs[i].stage == stages[s] { out.push(jobs[i].clone()) }
+        }
+    }
+    out
+}
+
+@derive(Eq, Show)
+pub struct JobLog {
+    pub lines: data.ansi.Log = data.ansi.Log {},
+    pub cut: bool = false,
+    pub reading: u64 = 0,
+}
+
+pub const LOG_LINES: u64 = 200
+
+pub fn JobLog.tail(raw: [u8], lines: u64) -> JobLog {
+    let text: str = std.text.from_utf8_lossy(raw)
+    let kept: str = ""
+    let end: u64 = 0
+    let first: bool = true
+    for whole in text.split("\n") {
+        let line: str = data.models.strip_timestamp(if whole.ends_with("\r") { whole[0..whole.len() - 1].clone() } else { whole.clone() })
+        let bare: str = if line.contains("\u{1b}") { strip_ansi(line) } else { line.clone() }
+        if bare.ends_with("\r") { bare = bare[0..bare.len() - 1].clone() }
+        // What a carriage return wrote over is gone on a terminal too (GitLab's section
+        // markers sit in front of one).
+        let seen: str = bare.clone()
+        if data.models.rfind(bare, "\r") is .Some(at) { seen = bare[at + 1..].clone() }
+        if seen.starts_with("section_end:") || seen.starts_with("section_start:") { continue }
+        if !first { kept.push("\n") }
+        first = false
+        kept.push(line)
+        if !data.is_blank(seen) { end = kept.len() }
+    }
+    let log = data.ansi.read(kept[0..end].clone(), lines)
+    let cut: bool = log.evicted > 0
+    JobLog { lines: log, cut }
+}
+
+pub fn strip_ansi(text: str) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    let n: u64 = text.len()
+    while at < n {
+        let next: u64 = std.bytes.find_byte(text, at, n, 0x1B)
+        out.push(text[at..next])
+        at = next + 1
+        if at >= n { break }
+        let b: u8 = text.byte(at)
+        if b == '[' {
+            at += 1
+            while at < n && !(text.byte(at) >= 0x40 && text.byte(at) <= 0x7E) { at += 1 }
+            at += 1
+        } else if b == ']' {
+            at += 1
+            while at < n {
+                if text.byte(at) == 0x07 { at += 1; break }
+                if text.byte(at) == 0x1B && at + 1 < n && text.byte(at + 1) == '\\' { at += 2; break }
+                at += 1
+            }
+        } else {
+            at += 1
+            while at < n && !text.is_char_boundary(at) { at += 1 }
+        }
+    }
+    out
+}
+
+namespace data.models
+
+/// GitHub starts each line of an Actions log with when it was written.
+priv fn strip_timestamp(move line: str) -> str {
+    let .Some(at) = find(line, " ") else { return line }
+    if at < 20 || line.byte(at - 1) != 'Z' || data.Date.parse(line[0..at].clone()) is .None { return line }
+    line[at + 1..].clone()
+}
+
+pub fn either<T: Clone>(a: Option<T>, b: Option<T>) -> Option<T> { if a is .None { b.clone() } else { a.clone() } }
+
+pub fn find(text: str, needle: str) -> Option<u64> { try { .Some(text.find(needle)?) } catch { NotFound {} => .None } }
+
+pub fn rfind(text: str, needle: str) -> Option<u64> { try { .Some(text.rfind(needle)?) } catch { NotFound {} => .None } }
+
+pub fn first_char(text: str) -> str {
+    if text.is_empty() { return "" }
+    let at: u64 = 1
+    while at < text.len() && !text.is_char_boundary(at) { at += 1 }
+    text[0..at].clone()
+}
+
+pub fn push_escaped(mut out: str, b: u8) {
+    out.push("%")
+    std.text.push_hex_u64_upper(mut out, b.to_u64(), 2)
+}
+
+@derive(std.Json)
+priv struct SavedFile {
+    old_path: str,
+    new_path: str,
+    diff: str,
+    new_file: bool,
+    renamed_file: bool,
+    deleted_file: bool,
+    too_large: bool,
+    collapsed: bool,
+    generated_file: bool,
+}
+
+@derive(std.Json)
+priv struct SavedPosition {
+    new_path: Option<str>,
+    old_path: Option<str>,
+    new_line: Option<i64>,
+    old_line: Option<i64>,
+    head_sha: Option<str>,
+    line_range: std.json.Value = std.json.Value.Null,
+}
+
+impl std.Json for data.FileDiff {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, "{\"old_path\":")
+        std.json.put_str(mut out, mut at, x.old_path)
+        std.json.put(mut out, mut at, ",\"new_path\":")
+        std.json.put_str(mut out, mut at, x.new_path)
+        std.json.put(mut out, mut at, ",\"diff\":")
+        std.json.put_str(mut out, mut at, x.diff)
+        std.json.put(mut out, mut at, ",\"new_file\":")
+        std.json.put(mut out, mut at, if x.new_file { "true" } else { "false" })
+        std.json.put(mut out, mut at, ",\"renamed_file\":")
+        std.json.put(mut out, mut at, if x.renamed_file { "true" } else { "false" })
+        std.json.put(mut out, mut at, ",\"deleted_file\":")
+        std.json.put(mut out, mut at, if x.deleted_file { "true" } else { "false" })
+        std.json.put(mut out, mut at, ",\"too_large\":")
+        std.json.put(mut out, mut at, if x.too_large { "true" } else { "false" })
+        std.json.put(mut out, mut at, ",\"collapsed\":")
+        std.json.put(mut out, mut at, if x.collapsed { "true" } else { "false" })
+        std.json.put(mut out, mut at, ",\"generated_file\":")
+        std.json.put(mut out, mut at, if x.generated_file { "true" } else { "false" })
+        std.json.put(mut out, mut at, "}")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> data.FileDiff fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> data.FileDiff fails { std.json.Bad } {
+        let f: SavedFile = std.Json.from_json_at(bytes, mut at, depth)?
+        data.FileDiff {
+            old_path: f.old_path,
+            new_path: f.new_path,
+            diff: f.diff,
+            new_file: f.new_file,
+            renamed_file: f.renamed_file,
+            deleted_file: f.deleted_file,
+            too_large: f.too_large,
+            collapsed: f.collapsed,
+            generated_file: f.generated_file,
+        }
+    }
+    fn absent() -> data.FileDiff fails { std.json.Bad } { fail missing("a file")  }
+}
+
+impl std.Json for data.Position {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        std.Json.to_json(SavedPosition {
+            new_path: x.new_path.clone(),
+            old_path: x.old_path.clone(),
+            new_line: x.new_line,
+            old_line: x.old_line,
+            head_sha: x.head_sha.clone(),
+            line_range: value_of(x.line_range),
+        }, mut out, mut at)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> data.Position fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> data.Position fails { std.json.Bad } {
+        let p: SavedPosition = std.Json.from_json_at(bytes, mut at, depth)?
+        data.Position {
+            new_path: p.new_path.clone(),
+            old_path: p.old_path.clone(),
+            new_line: p.new_line,
+            old_line: p.old_line,
+            head_sha: p.head_sha.clone(),
+            line_range: if p.line_range.is_null() { .None } else { of_value(p.line_range) },
+        }
+    }
+    fn absent() -> data.Position fails { std.json.Bad } { fail missing("a position") }
+}
+
+pub fn missing(expected: str) -> std.json.Bad { std.json.Bad { at: 0, field: .None, expected: expected.clone(), found: .Missing } }
+
+pub fn value_of<T: std.Json>(x: T) -> std.json.Value {
+    try { std.json.Value.parse(std.json.encode(x))? } catch { std.json.Bad { .. } => std.json.Value.Null }
+}
+
+pub fn of_value<T: std.Json>(value: std.json.Value) -> Option<T> {
+    try { .Some(std.json.decode<T>(value.encode())?) } catch { std.json.Bad { .. } => .None }
+}

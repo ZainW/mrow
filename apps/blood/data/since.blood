@@ -1,0 +1,153 @@
+namespace data.since
+
+@derive(Eq, Show, std.Json)
+pub struct ReviewedRevision {
+    pub head: Option<str> = .None,
+    pub paths: Option<data.Names> = .None,
+}
+
+pub struct Changes {
+    pub head: Option<str>,
+    pub files: Option<[data.FileDiff]>,
+    pub complete: bool,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Patch {
+    Changed
+    New
+    Gone
+    Unviewed
+    Unavailable
+}
+
+@derive(Eq, Show)
+pub struct File {
+    pub patch: Option<Patch> = .None,
+    pub current: Option<u64> = .None,
+    pub reply: Option<str> = .None,
+    pub older_thread: Option<str> = .None,
+}
+
+@derive(Copy, Eq, Ord, Show)
+pub enum Reason {
+    Reply
+    Changed
+    OlderThread
+    New
+    Gone
+    Unviewed
+    Unavailable
+}
+
+pub fn File.reasons(f: File) -> Vec<Reason> {
+    let reasons: Vec<Reason> = []
+    if f.reply is .Some(_) { reasons.push(.Reply) }
+    if f.patch is .Some(patch) {
+        reasons.push(match patch {
+            .Changed => .Changed,
+            .New => .New,
+            .Gone => .Gone,
+            .Unviewed => .Unviewed,
+            .Unavailable => .Unavailable,
+        })
+    }
+    if f.older_thread is .Some(_) { reasons.push(.OlderThread) }
+    reasons.sort()
+    reasons
+}
+
+pub fn File.thread(f: File, reason: Reason) -> Option<str> {
+    match reason {
+        .Reply => f.reply.clone(),
+        .OlderThread => f.older_thread.clone(),
+        _ => .None,
+    }
+}
+
+@derive(Eq, Show)
+pub enum Since {
+    NoVerdict
+    UnknownHead
+    SameHead
+    Updated(Update)
+}
+
+@derive(Eq, Show)
+pub struct Update {
+    pub files: Map<str, File> = Map.new<str, File>(),
+    pub unchanged: u64 = 0,
+    pub has_marks: bool = false,
+    pub files_loaded: bool = false,
+    pub files_complete: bool = false,
+    pub paths_recorded: bool = false,
+    pub threads_loaded: bool = false,
+}
+
+pub fn compare(
+    review: Option<view ReviewedRevision>,
+    changes: Changes,
+    viewed: Option<view Map<str, i64>>,
+    threads: Option<[data.Discussion]>,
+    me: Option<str>,
+    fresh: data.Note -> bool,
+) -> Since {
+    let .Some(reviewed) = review else { return .NoVerdict }
+    let .Some(before) = reviewed.head else { return .UnknownHead }
+    let .Some(head) = changes.head else { return .UnknownHead }
+    if before == head { return .SameHead }
+    let update = Update {
+        has_marks: if viewed is .Some(marks) { !marks.is_empty() } else { false },
+        files_loaded: changes.files is .Some(_),
+        files_complete: changes.complete,
+        paths_recorded: reviewed.paths is .Some(_),
+        threads_loaded: threads is .Some(_),
+    }
+    let current = Map.new<str, u64>()
+    let unread: i64 = data.fnv1a("")
+    if changes.files is .Some(files) {
+        for i in 0..files.len() { current.insert(files[i].path(), i) }
+        for i in 0..files.len() {
+            let file: view data.FileDiff = files[i]
+            let was: Option<i64> = if viewed is .Some(marks) { marks.lookup(file.id()) } else { .None }
+            let available: bool = !file.diff.is_empty() && !file.too_large && !file.collapsed && was != .Some(unread)
+            if available && was == .Some(file.digest) {
+                update.unchanged += 1
+                continue
+            }
+            let added: bool = if reviewed.paths is .Some(paths) { !paths.has(file.path()) } else { false }
+            let patch: Patch = if added { .New } else if !available { .Unavailable } else if was is .Some(_) { .Changed } else { .Unviewed }
+            update.files.insert(file.path(), File { patch: .Some(patch), current: .Some(i) })
+        }
+    }
+    if changes.complete && reviewed.paths is .Some(paths) {
+        for path in paths.list() {
+            if !current.contains(path) { update.files.insert(path.clone(), File { patch: .Some(.Gone) }) }
+        }
+    }
+    if me is .Some(name) && threads is .Some(all) {
+        for i in 0..all.len() { note_thread(mut update.files, all[i], name, head, current, fresh) }
+    }
+    let found = std.mem.replace(mut update.files, Map.new<str, File>()).into_entries()
+    found.sort_by { a, b => a.0.cmp(b.0) }
+    for (path, file) in move found { update.files.insert(path, file) }
+    .Updated(update)
+}
+
+priv fn note_thread(mut files: Map<str, File>, thread: data.Discussion, me: str, head: str, current: Map<str, u64>, fresh: data.Note -> bool) {
+    let .Some(first) = thread.notes.find_index({ n => !n.system }) else { return }
+    let .Some(position) = thread.notes[first].position else { return }
+    let .Some(path) = data.models.either(position.new_path, position.old_path) else { return }
+    let .Some(mine) = thread.notes.find_index({ n => !n.system && !n.pending && n.author.username == me }) else { return }
+    let reply: bool = false
+    for i in mine + 1..thread.notes.len() {
+        let n: view data.Note = thread.notes[i]
+        if !n.system && !n.pending && n.author.username != me && fresh(n) { reply = true }
+    }
+    let older: bool = if position.head_sha is .Some(at) { at != head } else { false }
+    if !reply && !older { return }
+    let file: File = files.lookup(path) ?? File { current: current.lookup(path) }
+    if reply && file.reply is .None { file.reply = .Some(thread.id.clone()) }
+    if older && file.older_thread is .None { file.older_thread = .Some(thread.id.clone()) }
+    files.insert(path.clone(), file)
+}

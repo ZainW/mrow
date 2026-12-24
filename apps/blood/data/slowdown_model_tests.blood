@@ -1,0 +1,68 @@
+namespace data.limits
+
+@derive(Copy, Eq, Hash)
+priv struct Pauses {
+    lab: u64 = 0
+    hub: u64 = 0
+    wrong: bool = false
+}
+
+@derive(Copy)
+priv enum Reply { Limited(data.Forge), Success(data.Forge) }
+
+@derive(Copy)
+priv struct Accounts { clear_both: bool = false }
+
+priv fn deadline(n: u64) -> Option<data.Date> {
+    let minutes: [i64; 7] = [0, 1, 2, 4, 8, 16, 30]
+    if n == 0 { .None } else { .Some(data.Date.from_ms(minutes[n] * data.MINUTE_MS)) }
+}
+
+impl verify.Model<Pauses, Reply> for Accounts {
+    fn init(_m: Self, mut out: Vec<Pauses>) { out.push(.{}) }
+
+    fn actions(_m: Self, s: Pauses, mut out: Vec<Reply>) {
+        if s.lab < 6 { out.push(.Limited(.Gitlab)) }
+        if s.hub < 6 { out.push(.Limited(.Github)) }
+        for f in data.FORGES { out.push(.Success(f)) }
+    }
+
+    fn step(m: Self, s: Pauses, reply: Reply) -> Option<Pauses> {
+        let now = data.Date.from_ms(0)
+        let held = Slowdowns.new()
+        for _ in 0..s.lab { held.hit(.Gitlab, .None, now) }
+        for _ in 0..s.hub { held.hit(.Github, .None, now) }
+        let n = s
+        match reply {
+            .Limited(f) => {
+                held.hit(f, .None, now)
+                if f == .Gitlab { n.lab += 1 } else { n.hub += 1 }
+            }
+            .Success(f) => {
+                held.succeeded(f)
+                if m.clear_both { held = Slowdowns.new() }
+                if f == .Gitlab { n.lab = 0 } else { n.hub = 0 }
+            }
+        }
+        let first = if n.lab == 0 || (n.hub > 0 && n.hub < n.lab) { n.hub } else { n.lab }
+        n.wrong = held.until(.Gitlab, now) != deadline(n.lab) || held.until(.Github, now) != deadline(n.hub) ||
+            held.next_end(now) != deadline(first)
+        .Some(n)
+    }
+
+    fn check(_m: Self, s: Pauses, mut broken: Vec<verify.FailureId>) {
+        if s.wrong { broken.push(verify.FailureId.invariant("refresh", .Custom("wrong pause"))) }
+    }
+}
+
+test "the next refresh wakes for the earlier account in every reply order" {
+    let found = verify.spec<Accounts, Pauses, Reply>(Accounts {}).try_explore(.{ name: "pauses" })
+    found.verdict.assert_proved()
+    assert found.space.states_len() == 49
+    assert found.space.generated_edges() == 182
+}
+
+test "the refresh model catches a success that clears both pauses" {
+    let found = verify.spec<Accounts, Pauses, Reply>(Accounts { clear_both: true }).try_explore(.{ name: "reset" })
+    verify.breaks("reset", found.verdict, kind: .Some(.Custom("wrong pause"))).assert_caught()
+}

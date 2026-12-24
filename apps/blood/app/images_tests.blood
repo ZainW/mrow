@@ -1,0 +1,183 @@
+namespace mrow.images
+
+test "a request keeps its pictures in each window showing it across cached frames" {
+    let app = mrow.App.new(data.Prefs {},time.TimeZone.utc(),"",true)
+    let _ = mrow.scenes.prepare(mut app,"window-review")?
+    let id = app.store.windowed[0].clone()
+    let window = app.seats[1].id
+    let author = app.store.item(id).get()?.author.clone()
+    let url = mrow.components.avatar_url(author,app.store.prefs.hostname).get()?
+    let src = data.images.Source.resolve(url,.None).get()?
+    app.images.begin()
+    let _ = mrow.detail.settle(mut app)
+    assert app.images.shown.contains((window,src.key()))
+    app.store.selected_id = .Some(id.clone())
+    app.images.begin()
+    let _ = mrow.detail.settle(mut app)
+    assert app.images.shown.contains((mrow.MAIN,src.key()))
+    assert app.images.shown.contains((window,src.key()))
+    assert mrow.windows.swap(mut app,window)
+    app.images.begin()
+    let _ = mrow.detail.settle(mut app)
+    assert app.images.shown.contains((mrow.MAIN,src.key()))
+    assert app.images.shown.contains((window,src.key()))
+    assert mrow.windows.swap(mut app,window)
+    app.store.selected_id = .None
+    app.images.begin()
+    let _ = mrow.detail.settle(mut app)
+    assert !app.images.shown.contains((mrow.MAIN,src.key()))
+    assert app.images.shown.contains((window,src.key()))
+}
+
+priv fn ask_built(mut app: mrow.App) {
+    let id = app.store.selected_id.clone() ?? ""
+    let tab = app.tab(id)
+    let rows = if app.pages.page(id) is .Some(page) { page.rows[tab.index()].len() } else { 0u64 }
+    mrow.markdown.prepare_page(mut app, id, tab, ui.ListAt { end: rows, count: rows, ..ui.ListAt.none() })
+}
+
+test "a cached thread renews the pictures in its Markdown" {
+    let app = mrow.App.new(data.Prefs {},time.TimeZone.utc(),"",true)
+    let _ = mrow.scenes.prepare(mut app,"lightbox-thread")?
+    app.images.begin()
+    let _ = mrow.detail.settle(mut app)
+    ask_built(mut app)
+    let shown: Vec<(u64,str)> = []
+    for key in app.images.shown.items_view() { shown.push(key.clone()) }
+    assert shown.len() >= 2
+    app.images.begin()
+    let _ = mrow.detail.settle(mut app)
+    ask_built(mut app)
+    for key in shown { assert app.images.shown.contains(key) }
+}
+
+test "a still never wakes; an animation changes only at its own deadlines" {
+    let m = data.images.Motion { rest: [[1,2,3,255]], ends: [0.05,0.15], plays: .Some(1u32) }
+    let start: u64 = 9_000_000_000
+    assert due(.None,start,start) == (0,.None)
+    assert due(.Some(m.clone()),start,start+20_000_000) == (0,.Some(start+50_000_000))
+    assert due(.Some(m.clone()),start,start+50_000_000) == (1,.Some(start+150_000_000))
+    assert due(.Some(m),start,start+160_000_000) == (1,.None)
+}
+
+test "a late reply for a scrolled-away row costs no decode or retained bytes" {
+    let app = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", false)
+    let src = data.images.Source.Web("https://example.com/p.png")
+    let _ = side(mut app,src)
+    let ticket = app.images.pending.lookup(src.key()).get()?
+    app.images.begin()
+    app.images.reads.insert(ticket,.Bytes([1,2,3]))
+    assert app.images.take_jobs(1.0).is_empty()
+    app.images.finish()
+    assert app.images.reads.is_empty() && !app.images.asked(src)
+}
+
+test "an SVG preloaded before the cache keeps its size and reports missing text" {
+    let app = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let source = data.images.Source.Web("https://example.invalid/early.svg")
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="6"><text x="1" y="5">hi</text></svg>"#
+    app.images.reads.insert(source.key(),.Bytes(std.bytes.of_str(svg)))
+    assert app.images.take_jobs(2.0).is_empty()
+    assert side(mut app,source) is .Loading
+    let jobs = app.images.take_jobs(2.0)
+    assert app.images.land(decode(jobs.pop()?))
+    assert side(mut app,source) is .Ready { size, bytes, text_lost: true } && size == (8.0,6.0) && bytes == svg.len()
+    assert app.store.jobs.is_empty()
+}
+
+test "a visible picture requests once, waits for its own reply and keeps the pixels while there's room" {
+    let app = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", false)
+    let src = data.images.Source.Web("https://example.com/dashboard.png")
+    assert peek(app, src) is .Loading && !app.images.asked(src)
+    assert side(mut app, src) is .Loading
+    assert side(mut app, src) is .Loading && app.store.jobs.len() == 1
+    let .Picture { key, source } = app.store.jobs[0] else { assert false; return }
+    assert source == src
+    app.images.reads.insert(key.clone(), .Failed("Refused"))
+    assert app.images.take_jobs(1.0).is_empty()
+    assert side(mut app, src) is .Failed(why) && why == "Refused"
+    assert app.store.jobs.len() == 1
+    retry(mut app, src)
+    assert side(mut app, src) is .Loading && app.store.jobs.len() == 2
+    let ticket = app.images.pending.lookup(src.key()).get()?
+    let bytes = mrow.fixtures.pictures()[3].2.clone()
+    let n = bytes.len()
+    app.images.reads.insert(ticket, .Bytes(bytes))
+    let jobs = app.images.take_jobs(1.0)
+    assert jobs.len() == 1
+    assert app.images.land(decode(jobs.pop()?))
+    assert peek(app, src) is .Ready { size, bytes: len, text_lost: false } && size == (16.0,16.0) && len == n
+    app.images.begin()
+    app.images.finish()
+    assert side(mut app, src) is .Ready { .. } && app.store.jobs.len() == 2
+    app.images.begin()
+    app.images.trim(0)
+    assert !app.images.asked(src)
+}
+
+test "pictures out of view are let go oldest first once they outgrow their room" {
+    let app = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", false)
+    let sources = [data.images.Source.Web("https://example.com/$n.png") for n in ["first", "second", "third"]]
+    let one: u64 = 40 * 25 * 4
+    for src in sources {
+        let picture = data.images.Picture { size: (40.0, 25.0), w: 40, h: 25, pixels: Vec.filled(one, 0u8), text_lost: false, motion: .None }
+        app.images.loaded.insert(src.key(), Loaded { side: .Ready { size: (40.0, 25.0), bytes: 9, text_lost: false }, picture: .Some(move picture) })
+        app.images.begin()
+        let _ = side(mut app, src)
+        app.images.trim(3 * one)
+    }
+    app.images.begin()
+    let _ = side(mut app, sources[0])
+    app.images.trim(3 * one)
+    assert sources.all({ src => app.images.asked(src) })
+    app.images.begin()
+    app.images.trim(2 * one)
+    assert app.images.asked(sources[0]) && !app.images.asked(sources[1]) && app.images.asked(sources[2])
+    app.images.begin()
+    let _ = side(mut app, sources[2])
+    app.images.trim(0)
+    assert !app.images.asked(sources[0]) && app.images.asked(sources[2])
+    let motion = data.images.Motion { rest: [Vec.filled(one, 0u8), Vec.filled(one, 0u8)], ends: [0.1, 0.2, 0.3], plays: .None }
+    assert data.images.Picture { size: (40.0, 25.0), w: 40, h: 25, pixels: Vec.filled(one, 0u8), text_lost: false, motion: .Some(move motion) }.memory() == 3 * one
+}
+
+test "an offline row distinguishes absent, held, too large, and bad bytes" {
+    let app = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let src = data.images.Source.Web("https://example.com/dashboard.png")
+    assert side(mut app, src) is .Offline && lost_source(app, src)
+    let _ = app.images.held.insert(src.key())
+    assert peek(app, src) is .Loading
+    retry(mut app, src)
+    app.images.reads.insert(src.key(), .TooLarge)
+    assert side(mut app, src) is .TooLarge
+    retry(mut app, src)
+    app.images.reads.insert(src.key(), .Bytes([1,2,3]))
+    let jobs = app.images.take_jobs(1.0)
+    let stale = decode(jobs.pop()?)
+    retry(mut app, src)
+    assert !app.images.land(move stale)
+    app.images.reads.insert(src.key(), .Bytes([4,5,6]))
+    let next = app.images.take_jobs(1.0)
+    assert app.images.land(decode(next.pop()?))
+    assert peek(app, src) is .NotPicture
+    assert app.store.jobs.is_empty()
+    assert checks(true).len() == 16
+}
+
+test "a side that fails is too large or is no picture says which and is not read again" {
+    for case in 0..3u64 {
+        let app = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", false)
+        let src = data.images.Source.Web("https://example.com/logo.png")
+        assert side(mut app, src) is .Loading && app.store.jobs.len() == 1
+        let ticket = app.images.pending.lookup(src.key()).get()?
+        app.images.reads.insert(ticket, match case { 0 => .Failed("404 Not Found"), 1 => .TooLarge, _ => .Bytes(std.bytes.of_str("placeholder\n")) })
+        let jobs = app.images.take_jobs(1.0)
+        assert jobs.len() == (if case == 2 { 1 } else { 0 })
+        if case == 2 { assert app.images.land(decode(jobs.pop()?)) }
+        for _ in 0..4u64 {
+            let now = side(mut app, src)
+            assert match case { 0 => now is .Failed(why) && why == "404 Not Found", 1 => now is .TooLarge, _ => now is .NotPicture }
+        }
+        assert app.store.jobs.len() == 1 && app.images.take_jobs(1.0).is_empty()
+    }
+}

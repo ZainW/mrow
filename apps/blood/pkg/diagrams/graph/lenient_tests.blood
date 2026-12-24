@@ -1,0 +1,28 @@
+namespace diagrams
+
+priv fn read_words(src: [str],limit: u64) -> Vec<str> fails { Error } {
+    let r = Reader {}
+    let items: Vec<str> = []
+    for i in 0..src.len() {
+        let s = src[i]
+        if r.skip(s) { continue }
+        let mark = items.len()
+        items.push(s.clone())
+        if s.starts_with("!") {
+            if limit > 0 && items.len() > limit { fail item_limit("words",limit) }
+            items.truncate(mark)
+            r.reject(i+1,s)
+        }
+    }
+    items
+}
+
+test "an unreadable statement is undone with its body and the bodies inside it" {
+    let src = ["a","!bad {","inner {","x","}","y","}","b","!also bad","c"]
+    assert read_words(src,0)? == ["a","b","c"]
+}
+
+test "past the bounds the whole diagram stays source" {
+    let result = try read_words(["a","b","!c","d"],2)
+    assert result is .Err(e) && e == item_limit("words",2)
+}

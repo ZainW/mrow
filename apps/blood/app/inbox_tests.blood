@@ -1,0 +1,262 @@
+namespace mrow
+
+priv fn inbox_stage(scene: str, more: i64) -> Stage needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } {
+    let app = stage_app(scene)?
+    let last = app.store.inbox[app.store.inbox.len() - 1].clone()
+    for n in 0..more {
+        let e = last.clone()
+        e.id = "${last.id}-$n"
+        e.request = "${last.request}-$n"
+        e.title = "Pipeline passed, run $n"
+        e.at = last.at.plus(-(n + 1) * 3_600_000)
+        e.done = true
+        app.store.inbox.push(move e)
+    }
+    let d = stage_on(move app, 1240.0, 820.0)?
+    d.focus(mrow.inbox.list_id())
+    move d
+}
+
+priv fn events_of(d: Stage) -> Vec<str> { [g.lead.request.clone() for g in data.inbox.groups(d.app.store.inbox)] }
+
+priv fn stand(mut d: Stage, at: u64) needs { ui.WindowHost } {
+    mrow.inbox.stand_on(mut d.app, at)
+    d.settle()
+}
+
+priv fn event_at(d: Stage) -> u64 {
+    if d.w.focused() != mrow.inbox.list_id() { return 998 }
+    let on = d.app.inbox.at.clone() ?? ""
+    events_of(d).find_index({ id => id == on }) ?? 999
+}
+
+priv fn event_row(d: Stage, id: str) -> Option<Element> {
+    for e in move d.under(mrow.inbox.list_id()) {
+        if e.role == "option" && e.label.contains(id) { return .Some(move e) }
+    }
+    .None
+}
+
+priv fn event_in_view(d: Stage) -> bool {
+    let .Some(list) = d.w.rect_of(mrow.inbox.list_id()) else { return false }
+    let i = event_at(d)
+    let all = data.inbox.groups(d.app.store.inbox)
+    if i >= all.len() { return false }
+    let .Some(e) = event_row(d, mrow.inbox.request_label(all[i], true)) else { return false }
+    e.rect[1] >= list.y.to_f64() - 0.5 && e.rect[1] + e.rect[3] <= (list.y + list.h).to_f64() + 0.5
+}
+
+test "a long inbox builds the events in view and the keys reach them all" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = inbox_stage("inbox", 200)?
+        let all = events_of(d)
+        assert all.len() > 200
+        let built: u64 = 0
+        for e in move d.under(mrow.inbox.list_id()) { if e.role == "option" { built += 1 } }
+        assert built > 0 && built < 60
+
+        assert event_at(d) == 0
+        d.hit(.Down)
+        d.typed("j")
+        assert event_at(d) == 2
+        d.typed("k")
+        d.hit(.Up)
+        d.hit(.Up)
+        assert event_at(d) == 0
+
+        let page = mrow.inbox.page(d.app.inbox)
+        assert page > 1
+        d.hit(.PageDown)
+        assert event_at(d) == page && event_in_view(d)
+        d.hit(.End)
+        assert event_at(d) == all.len() - 1 && event_in_view(d)
+        d.hit(.PageUp)
+        assert event_at(d) == all.len() - 1 - page
+        d.hit(.Home)
+        assert event_at(d) == 0 && event_in_view(d)
+        d.close()
+    }
+}
+
+test "delete marks an event done and moves on and return opens its request" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = inbox_stage("inbox-grouped", 0)?
+        let all = events_of(d)
+        let new = d.app.store.news_count()
+        let index: u64 = 0
+        {
+            let grouped = data.inbox.groups(d.app.store.inbox)
+            index = grouped.find_index({ g => g.lead.kind is .Reply }) ?? 999
+            assert index + 1 < new
+            assert grouped[index].summary() == .Some("New commits")
+        }
+        let of_it = d.app.store.inbox.filter({ e => e.request == all[index] && !e.done })
+        assert of_it.len() == 2
+        stand(mut d, index)
+        d.hit(.Delete)
+        assert d.app.store.inbox.all({ e => e.request != all[index] || e.done })
+        assert d.app.store.news_count() == new - 1
+        assert events_of(d)[index] == all[index + 1]
+        assert event_at(d) == index
+        stand(mut d, 0)
+        d.hit(.Backspace)
+        assert d.app.store.news_count() == new - 2
+        assert event_at(d) == 0
+        stand(mut d, new - 2)
+        let before = d.app.store.inbox.clone()
+        d.hit(.Delete)
+        assert d.app.store.inbox == before
+
+        stand(mut d, 0)
+        let first = events_of(d)[0].clone()
+        d.hit(.Enter)
+        assert !d.app.inbox_open
+        assert d.selected() == first
+        assert d.app.store.inbox.all({ e => e.request != first || e.done })
+        assert d.w.focused() == mrow.sidebar.list_id()
+        d.close()
+    }
+}
+
+test "an event reads as an option with its place in the list" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = inbox_stage("inbox-grouped", 0)?
+        let all = data.inbox.groups(d.app.store.inbox)
+        let index = all.find_index({ g => g.lead.kind is .Reply }) ?? 999
+        let .Some(list) = d.node(mrow.inbox.list_id()) else { assert false; return }
+        assert list.role == "listbox" && list.label == "Requests"
+        assert list.active_descendant != 0 && d.elements().any({ e =>
+            e.path.ends_with("/#${list.active_descendant}") && e.label == mrow.inbox.request_label(all[0], true)
+        })
+        let .Some(row) = event_row(d, "cli#42") else { assert false; return }
+        assert row.label == "Ines replied to you. ${all[index].lead.subject}, cli#42 on GitHub. New commits, new"
+        assert d.place_of(row) == (index + 1, all.len())
+        let inside = d.inside(row)
+        assert inside == ["Mark Done"]
+        let earlier = d.app.store.news_count()
+        let .Some(done) = event_row(d, all[earlier].lead.reference) else { assert false; return }
+        assert d.place_of(done) == (earlier + 1, all.len())
+        assert d.inside(done).is_empty()
+        let caption = d.under(mrow.inbox.list_id()).filter({ e => e.label == "New" })
+        assert caption.len() == 1 && caption[0].role == "group"
+        assert d.place_of(caption[0]) == (0, 0)
+        d.close()
+    }
+}
+
+priv fn stands_at(d: Stage, words: str) -> f32 {
+    for e in d.elements() { if e.rect[0] > 400.0 && (e.text.contains(words) || e.label.contains(words)) { return at_of(e).y } }
+    -1.0
+}
+
+test "inbox pipeline target opens and reveals the failed job" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = inbox_stage("inbox-grouped", 0)?
+        let i = d.app.store.inbox.find_index({ e => e.kind is .PipelineFailed }) ?? 999
+        let event = d.app.store.inbox[i].clone()
+        let request = event.request.clone()
+        let .Some(.Loaded(jobs)) = d.app.store.ci_jobs.get_view(request) else { assert false; return }
+        let failed = jobs.find_index({ j => j.failed_hard() }) ?? 999
+        let name = jobs[failed].name.clone()
+        let key = data.log_key(request, jobs[failed].id)
+        d.app.store.job_logs.insert(key.clone(), .Loaded(data.JobLog.tail(std.bytes.of_str(mrow.fixtures.JOB_LOG), data.LOG_LINES)))
+        event.target = .Pipeline(.Some(name.clone()))
+        event.done = false
+        d.app.store.inbox = [event]
+        d.app.detail_tabs.insert(request.clone(), .Changes)
+        d.settle()
+        stand(mut d, 0)
+        d.hit(.Enter)
+        assert d.selected() == request
+        assert d.app.tab(request) == .Overview
+        assert d.app.detail_destination.is_none()
+        assert d.app.store.open_logs.contains(key)
+        d.wait(500)
+        let y = stands_at(d, "Log of $name")
+        assert y >= 70.0 && y < 420.0
+        d.close()
+    }
+}
+
+test "inbox personal events go to the thread even if another one is open" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = inbox_stage("inbox", 0)?
+        let i = d.app.store.inbox.find_index({ e => e.reference == "ledger!214" }) ?? 999
+        let event = d.app.store.inbox[i].clone()
+        event.kind = .Mention
+        event.target = .Thread("t4")
+        event.done = false
+        d.app.store.inbox = [event.clone()]
+        d.settle()
+        stand(mut d, 0)
+        d.hit(.Enter)
+        assert d.selected() == event.request
+        assert d.app.tab(event.request) == .Conversation
+        let .Some(threads) = d.app.store.threads(event.request) else { assert false; return }
+        let .Some(n) = threads.find_index({ one => one.id == "t4" }) else { assert false; return }
+        let words = threads[n].notes[0].body.clone()
+        assert d.app.detail_destination.is_none()
+        d.wait(500)
+        let y = stands_at(d, words.lines()[0])
+        assert y >= 70.0 && y < 420.0
+        d.close()
+    }
+}
+
+test "tab goes round the panel's two stops and escape gives the keyboard back to the bell it was on" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = inbox_stage("to-review", 0)?
+        d.focus(mrow.inbox.bell_id())
+        d.hit(.Enter)
+        assert d.app.inbox_open && d.w.focused() == mrow.inbox.all_done_id()
+        d.hit(.Tab)
+        assert d.w.focused() == mrow.inbox.list_id()
+        d.hit(.Tab)
+        d.hit(.Enter)
+        assert d.app.store.news_count() == 0
+        assert d.w.focused() == mrow.inbox.list_id()
+        assert d.w.rect_of(mrow.inbox.all_done_id()).is_none()
+        d.hit(.Escape)
+        assert !d.app.inbox_open
+        assert d.w.focused() == mrow.inbox.bell_id()
+        d.close()
+    }
+}
+
+test "a refresh keeps the keyboard on its event and the view on its row" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = inbox_stage("inbox", 60)?
+        stand(mut d, 40)
+        let on = events_of(d)[40].clone()
+        let .Some(before) = event_row(d, ", run 3") else { assert false; return }
+        let fresh = d.app.store.inbox[0].clone()
+        fresh.id = "fresh"
+        fresh.request = "gitlab:fieldnotes/hooks!999"
+        fresh.at = fresh.at.plus(60_000)
+        fresh.done = false
+        let all: Vec<data.inbox.Event> = [move fresh]
+        for e in d.app.store.inbox { all.push(e.clone()) }
+        d.app.store.inbox = move all
+        d.settle()
+        assert event_at(d) == 41 && events_of(d)[41] == on
+        let .Some(after) = event_row(d, before.label) else { assert false; return }
+        assert after.rect[1] == before.rect[1]
+        d.close()
+    }
+}
+
+test "opening the inbox over settings closes them as their own close does" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("settings")?
+        assert d.app.settings_open
+        d.app.settings_dirty = true
+        d.app.settings.done_days = "3x"
+        dispatch_event(mut d.w, mut d.app, MAIN, .Sidebar(MAIN, .Command(.Inbox)))
+        d.settle()
+        assert d.app.inbox_open && !d.app.settings_open
+        assert !d.app.settings_dirty && d.app.settings.done_days == "${d.app.store.prefs.done_days}"
+        let news = d.app.store.news_count()
+        assert declared(d.w, if news > 0 { "Inbox, $news new" } else { "Inbox" }) == ui.EXPANDED
+        d.close()
+    }
+}

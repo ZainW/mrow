@@ -1,0 +1,220 @@
+/// `clip-path`: the shapes of a `<clipPath>` as coverage, and the guard every reference goes through.
+namespace svg
+
+/// How many clips, masks, patterns and markers may be inside one another.
+priv const MAX_REF_DEPTH: u64 = 16
+
+/// Starts on the element opened at `at`, which something refers to. False when it's already being
+/// drawn, or too many are.
+priv fn enter_ref(at: u64, mut ctx: Context) -> bool {
+    if ctx.refs.len() >= MAX_REF_DEPTH || u64_slice_contains(ctx.refs.view_of(), at) || spent(ctx) { return false }
+    ctx.refs.push(at)
+    let _ = spend(mut ctx, 256)
+    true
+}
+
+priv fn leave_ref(mut ctx: Context) { ctx.refs.truncate(ctx.refs.len() - 1) }
+
+/// The id in a `url(#id)`, or an empty span.
+priv fn url_id(data: [u8], v: Span) -> Span {
+    if parse_paint(data, v) is .Some(paint) {
+        if paint is .Url(id) { return id }
+    }
+    span_empty()
+}
+
+/// The open event of the element with an id, when it's a `tag`.
+priv fn find_ref(data: [u8], events: [XmlEvent], id: Span, tag: str, ctx: Context) -> u64 {
+    if id.is_empty() { return NO_EVENT }
+    let .Some(at) = find_id_start(data, ctx.ids.view_of(), ctx.id_index.view_of(), id) else { return NO_EVENT }
+    let .Open { name, self_close: _, attr_start: _, attr_len: _ } = events[at] else { return NO_EVENT }
+    if span_eq(data, local_name(data, name), tag) { at } else { NO_EVENT }
+}
+
+priv fn attrs_at(events: [XmlEvent], at: u64) -> (u64, u64) {
+    let .Open { name: _, self_close: _, attr_start, attr_len: count } = events[at] else { return (0, 0) }
+    (attr_start, attr_start + count)
+}
+
+/// Whether an attribute says `userSpaceOnUse` or `objectBoundingBox`, or `fallback`.
+priv fn units_of(data: [u8], attrs: [XmlAttr], name: str, fallback: GradUnits) -> GradUnits {
+    let .Some(raw) = find_attr(data, attrs, name) else { return fallback }
+    let v = trim_span(data, raw)
+    if span_eq(data, v, "userSpaceOnUse") { .UserSpaceOnUse }
+    else if span_eq(data, v, "objectBoundingBox") { .ObjectBoundingBox }
+    else { fallback }
+}
+
+/// The attributes of a pattern or a filter and of the ones it refers to, each from the first to
+/// have it.
+priv struct InheritedAttrs {
+    attrs: Vec<XmlAttr>
+    /// The open event of the one whose contents are drawn, or `NO_EVENT`.
+    content: u64
+}
+
+priv fn inherited_attrs(data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], at: u64, tag: str, ctx: Context) -> InheritedAttrs {
+    let out = InheritedAttrs { attrs: [], content: NO_EVENT }
+    let seen: Vec<u64> = []
+    let node = at
+    while node != NO_EVENT && seen.len() < MAX_GRAD_HREF_DEPTH && !u64_slice_contains(seen, node) {
+        seen.push(node)
+        let (from, to) = attrs_at(events, node)
+        let next = NO_EVENT
+        for a in event_attrs[from..to] {
+            let name = local_name(data, a.name)
+            if span_eq(data, name, "href") {
+                let v = trim_span(data, a.val)
+                if !v.is_empty() && data[v.start] == '#' { next = find_ref(data, events, Span { start: v.start + 1, end: v.end }, tag, ctx) }
+                continue
+            }
+            let is_new = out.attrs.len() < 64
+            for b in out.attrs {
+                if spans_eq(data, b.name, name) { is_new = false }
+            }
+            if is_new { out.attrs.push(XmlAttr { name, val: a.val }) }
+        }
+        if out.content == NO_EVENT && ctx.sheet.nodes[node].end > node + 1 { out.content = node }
+        node = next
+    }
+    out
+}
+
+/// Maps the unit square to `b`.
+priv fn bbox_tf(b: BBox) -> Transform {
+    if !b.valid { return tf_identity() }
+    Transform { a: b.max_x - b.min_x, b: 0.0, c: 0.0, d: b.max_y - b.min_y, e: b.min_x, f: b.min_y }
+}
+
+/// Raises each pixel of `into` to `from`'s, over rows `y0..y1`. Both are coverage, in white.
+priv fn unite_cover(mut into: Canvas, from: Canvas, y0: u64, y1: u64) {
+    let i = y0 * into.width * 4
+    let end = std.num.min(y1 * into.width * 4, std.num.min(into.pixels.len(), from.pixels.len()))
+    if i >= end { return }
+    let d = into.pixels.slice_mut(0, end)
+    let s = from.pixels.view_of()
+    while i + 4 <= end {
+        let v = std.bytes.load_u32_le(s, i)
+        if v > std.bytes.load_u32_le(d, i) { std.bytes.store_u32_le_slice(mut d, i, v) }
+        i += 4
+    }
+}
+
+/// What a clip, a mask or a filter is applied for: the element's transform, its box and viewport.
+priv struct Owner {
+    tf: Transform
+    box: BBox
+    ref_w: f64
+    ref_h: f64
+    font_size: f64
+    color: Rgba8
+}
+
+/// The state of what's inside a clip, mask, pattern or marker, which inherits nothing but a colour.
+priv fn state_for(o: Owner) -> RenderState {
+    let st = default_state()
+    st.transform = o.tf
+    st.ref_w = o.ref_w
+    st.ref_h = o.ref_h
+    st.font_size = o.font_size
+    st.color = o.color
+    st
+}
+
+/// Clips rows `y0..y1` of `layer` to the `<clipPath>` opened at `at`. False when it can't, and
+/// nothing of the layer is to be drawn.
+priv fn apply_clip(
+    data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], at: u64, o: Owner,
+    mut layer: Canvas, y0: u64, y1: u64, mut ctx: Context,
+) -> bool {
+    if u64_slice_contains(ctx.refs.view_of(), at) { return true }
+    if !enter_ref(at, mut ctx) { return false }
+    let done = clip_layer(data, events, event_attrs, at, o, mut layer, y0, y1, mut ctx)
+    leave_ref(mut ctx)
+    done
+}
+
+priv fn clip_layer(
+    data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], at: u64, o: Owner,
+    mut layer: Canvas, y0: u64, y1: u64, mut ctx: Context,
+) -> bool {
+    let (from, to) = attrs_at(events, at)
+    let attrs = event_attrs[from..to]
+    let base = state_for(o)
+    let whole = o.tf
+    if find_attr(data, attrs, "transform") is .Some(t) { whole = tf_mul(whole, parse_transform(data, t)) }
+    if units_of(data, attrs, "clipPathUnits", .UserSpaceOnUse) is .ObjectBoundingBox { whole = tf_mul(whole, bbox_tf(o.box)) }
+    if !whole.is_finite() { return false }
+    apply_element(data, at, attrs, mut base, mut ctx)
+    base.transform = whole
+    let around = find_ref(data, events, base.clip, "clipPath", ctx)
+    let .Some(cover) = take_canvas(layer.width, layer.height, mut ctx) else { return false }
+    let c0 = layer.height
+    let c1: u64 = 0
+    let ok = true
+    let end = ctx.sheet.nodes[at].end
+    let i = at + 1
+    while i < end && ok && !spent(ctx) {
+        ok = clip_child(data, events, event_attrs, i, base, mut cover, mut c0, mut c1, mut ctx)
+        i = ctx.sheet.nodes[i].end + 1
+    }
+    if ok && around != NO_EVENT && c0 < c1 {
+        ok = apply_clip(data, events, event_attrs, around, o, mut cover, c0, c1, mut ctx)
+    }
+    if ok {
+        multiply_alpha(mut layer, cover, y0, y1)
+        let _ = spend(mut ctx, (y1 - y0) * layer.width * 4)
+    }
+    give_canvas(move cover, c0, c1, mut ctx)
+    ok
+}
+
+/// Adds the shape opened at `at`, or the one a `<use>` there refers to, to `cover`.
+priv fn clip_child(
+    data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], at: u64, base: RenderState,
+    mut cover: Canvas, mut c0: u64, mut c1: u64, mut ctx: Context,
+) -> bool {
+    let st = base.clone()
+    let node = at
+    for _ in 0..MAX_USE_DEPTH {
+        ctx.visit_count += 1
+        let .Open { name, self_close: _, attr_start, attr_len: count } = events[node] else { return true }
+        let attrs = event_attrs[attr_start..attr_start + count]
+        let tag = local_name(data, name)
+        let kind = element_kind(data, tag)
+        if !(kind is .Use) && !(kind is .Shape) { return true }
+        apply_element(data, node, attrs, mut st, mut ctx)
+        if st.display_none || !st.transform.is_finite() { return true }
+        if kind is .Use {
+            let .Some(raw) = find_attr(data, attrs, "href") else { return true }
+            let href = trim_span(data, raw)
+            if href.is_empty() || data[href.start] != '#' { return true }
+            let id = Span { start: href.start + 1, end: href.end }
+            let .Some(target) = find_id_start(data, ctx.ids.view_of(), ctx.id_index.view_of(), id) else { return true }
+            if !enter_use(data, events, event_attrs, attrs, target, mut st) { return true }
+            node = target
+            continue
+        }
+        if !st.visible || !build_shape_into(data, tag, attrs, st, mut ctx.path, mut ctx.entity_buf) { return true }
+        if ctx.path.is_empty() || !spend(mut ctx, ctx.path.cmds.len() * 8) { return true }
+        let inner = find_ref(data, events, st.clip, "clipPath", ctx)
+        let box = path_bbox(ctx.path)
+        let path = std.mem.replace(mut ctx.path, path_buf_new(0))
+        let drawn = cover_of(path, st.transform, st.clip_rule, cover.width, cover.height, mut ctx)
+        ctx.path = move path
+        let .Some((one, y0, y1)) = drawn else { return false }
+        let ok = true
+        if inner != NO_EVENT && y0 < y1 {
+            let o = Owner { tf: st.transform, box, ref_w: st.ref_w, ref_h: st.ref_h, font_size: st.font_size, color: st.color }
+            ok = apply_clip(data, events, event_attrs, inner, o, mut one, y0, y1, mut ctx)
+        }
+        if ok && y0 < y1 {
+            unite_cover(mut cover, one, y0, y1)
+            c0 = std.num.min(c0, y0)
+            c1 = std.num.max(c1, y1)
+        }
+        give_canvas(move one, y0, y1, mut ctx)
+        return ok
+    }
+    true
+}

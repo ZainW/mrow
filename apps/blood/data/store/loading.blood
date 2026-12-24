@@ -1,0 +1,417 @@
+namespace data
+
+priv const MINE_PAGE_FLOOR: u64 = 60
+
+priv struct Fresh {
+    forge: Forge,
+    ended: Vec<MergeRequest>,
+}
+
+pub fn Store.refresh(mut store: Store) {
+    if store.offline { return }
+    if store.refreshing {
+        store.refresh_again = true
+        return
+    }
+    let forges: Vec<Forge> = store.forges()
+    refresh_forges(mut store, forges)
+}
+
+pub fn Store.refresh_auto(mut store: Store, now: Date) {
+    if store.offline || store.refreshing { return }
+    let forges: Vec<Forge> = store.auto_forges(now)
+    if !forges.is_empty() { refresh_forges(mut store, forges) }
+}
+
+pub fn Store.auto_forges(store: Store, now: Date) -> Vec<Forge> {
+    let forges: Vec<Forge> = store.forges()
+    forges.retain { f => !store.slowdowns.is_waiting(f, now) }
+    forges
+}
+
+pub fn Store.slowed_down(store: Store, now: Date) -> Option<data.limits.Waiting> {
+    if store.slowdowns.waiting(store.forge, now) is .Some(w) && store.prefs.is_enabled(w.forge) { .Some(w) } else { .None }
+}
+
+pub fn Store.slowdown_ends(store: Store, now: Date) -> Option<Date> { store.slowdowns.next_end(now) }
+
+priv fn refresh_forges(mut store: Store, move forges: Vec<Forge>) {
+    let fetch: u64 = start_refresh(mut store)
+    store.is_loading = true
+    let enabled: Vec<Forge> = store.forges()
+    store.accounts.retain { a => enabled.contains(a.forge) }
+    if !enabled.contains(store.forge) && !enabled.is_empty() { set_forge(mut store, enabled[0]) }
+    store.jobs.push(.Queue { fetch, forges, done_days: store.prefs.days_back() })
+}
+
+priv fn start_refresh(mut store: Store) -> u64 {
+    store.refreshing = true
+    store.refresh_gen += 1
+    store.refresh_gen
+}
+
+pub fn Store.is_refreshing(store: Store) -> bool { store.refreshing }
+
+priv fn landed_queue(mut store: Store, fetch: u64, move results: Vec<ForgeQueue>, now: Date) {
+    store.refreshing = false
+    store.is_loading = false
+    let fresh: Vec<Fresh> = []
+    let loaded: Vec<Forge> = []
+    for i in 0..results.len() {
+        if results[i].result is .Ok(_) { loaded.push(results[i].forge) }
+    }
+    let accounts: Vec<Forge> = loaded.clone()
+    for a in store.accounts { accounts.push(a.forge) }
+    store.overlays.retain { o => accounts.contains(o.key.forge) && !(o.saving is .None && fetch >= o.from && loaded.contains(o.key.forge)) }
+    for landed in move results {
+        let ForgeQueue { forge, result } = move landed
+        let at: u64 = account_slot(mut store, forge)
+        match move result {
+            .Ok(q) => {
+                let QueueResult { setting, me, open, done, mine, mine_error } = move q
+                // A search can lag a merge by a few seconds and still list it.
+                let still: Vec<MergeRequest> = []
+                let ended: Vec<MergeRequest> = []
+                for m in move mine {
+                    if m.is_open() { still.push(m) } else { ended.push(m) }
+                }
+                store.accounts[at] = Account { forge, setting, me: .Some(me), open, done, mine: still, mine_error, last_refreshed: .Some(now) }
+                fresh.push(Fresh { forge, ended })
+                store.saved.restored.retain { f => f != forge }
+                store.slowdowns.succeeded(forge)
+            },
+            .Err(e) => {
+                if data.limits.is_slow_down(e.message) { store.slowdowns.hit(forge, data.limits.resume_at(e.message, now, store.zone), now) }
+                store.accounts[at].error = .Some(e.message.clone())
+            },
+        }
+    }
+    if store.refresh_again {
+        store.refresh_again = false
+        store.refresh()
+    }
+    let _ = std.mem.trim_heap()
+    if loaded.is_empty() { return }
+    let every_loaded: bool = true
+    for forge in store.forges() {
+        let has: bool = if store.account(forge) is .Some(a) { a.last_refreshed is .Some(_) } else { false }
+        every_loaded = every_loaded && has
+    }
+    let known = live_ids(store)
+    let gone: bool = false
+    for t in store.tabs { gone = gone || !known.contains(t) }
+    if every_loaded && gone {
+        store.tabs.retain { t => known.contains(t) }
+        save_tabs(mut store)
+    }
+    if store.selected() is .None { open_first(mut store, now) }
+    forget_stale(mut store)
+    if store.selected() is .Some(found) {
+        let item: MergeRequest = found.to_owned()
+        load_on_screen(mut store, item, now)
+    }
+    for id in store.windowed.clone() {
+        if store.is_selected(id) { continue }
+        if store.item(id) is .Some(found) {
+            let item: MergeRequest = found.to_owned()
+            load_on_screen(mut store, item, now)
+        }
+    }
+    wake_holds(mut store, now)
+    note_changes(mut store, fresh, every_loaded, now)
+    prune_holds(mut store, fresh, now)
+    prune_moved_back(mut store, loaded)
+    let overlays: Vec<Overlay> = std.mem.take(mut store.overlays)
+    for o in mut overlays {
+        if !loaded.contains(o.key.forge) { continue }
+        if o.saving is .Some(edit) && store.item(o.key.id) is .Some(m) && m.has_key(o.key) { o.saving = .Some(OnItsWay { ticket: edit.ticket, was: m.to_owned() }) }
+        change_request(mut store, o.key, o.change, now)
+    }
+    store.overlays = overlays
+    advance_walks(mut store, now)
+    store.save_now(now)
+    store.effects.badge = .Some(badge(store))
+}
+
+priv fn open_first(mut store: Store, now: Date) {
+    let next: Option<str> = first_of(store, store.forge, now)
+    if next is .Some(id) { start_visit(mut store, id) }
+    store.selected_id = next
+    if store.selected() is .Some(found) {
+        let item: MergeRequest = found.to_owned()
+        load_review_stack(mut store, item)
+    }
+}
+
+priv fn forget_stale(mut store: Store) {
+    let selected: Option<str> = store.selected_id.clone()
+    let kept: Vec<str> = store.windowed.clone()
+    if selected is .Some(id) { kept.push(id.clone()) }
+    store.fetched_ahead.clear()
+    let gone: Vec<str> = store.diffs.keys()
+    gone.append_move(store.discussions.keys())
+    for id in gone {
+        if kept.contains(id) { continue }
+        let _ = start_request(mut store, diffs_key(id))
+        let _ = start_request(mut store, threads_key(id))
+    }
+    store.diffs.retain { id, _ => kept.contains(id) }
+    store.discussions.retain { id, _ => kept.contains(id) }
+    store.pending_reviews.retain { id => kept.contains(id) && store.discussions.contains(id) }
+    store.settled.retain { s => store.discussions.contains(s.id) }
+    store.saved.forget(selected)
+    forget_jobs(mut store)
+    forget_file_texts(mut store, kept)
+}
+
+priv fn load_on_screen(mut store: Store, item: MergeRequest, now: Date) {
+    mark_seen(mut store, item, now)
+    if !store.changes_moved(item) { load_diffs(mut store, item) }
+    load_discussions(mut store, item)
+}
+
+priv fn badge(store: Store) -> u64 {
+    let n: u64 = 0
+    for a in store.accounts {
+        for m in a.open {
+            if store.turn_of(m).to_review() && !m.draft && !store.is_held(m) { n += 1 }
+        }
+    }
+    n
+}
+
+pub fn Store.load_details_if_needed(mut store: Store, item: MergeRequest) {
+    if store.offline { return }
+    let files: bool = store.diffs.contains(item.id)
+    let threads: bool = store.discussions.contains(item.id)
+    if !files { load_diffs(mut store, item) }
+    if !threads { load_discussions(mut store, item) }
+    if !files && !threads { read_saved_detail(mut store, item) }
+}
+
+pub fn Store.reload_details(mut store: Store, item: MergeRequest) {
+    if store.diffs.get_view(item.id) is .Some(l) && l is .Failed(_) { load_diffs(mut store, item) }
+    if store.discussions.get_view(item.id) is .Some(l) && l is .Failed(_) { load_discussions(mut store, item) }
+}
+
+priv fn load_diffs(mut store: Store, item: MergeRequest) {
+    if store.offline { return }
+    if store.files(item.id) is .None { put_files(mut store, item.id, .Loading) }
+    let key: str = diffs_key(item.id)
+    let request: u64 = start_request(mut store, key)
+    store.saved.asked.insert(key, item.updated_at)
+    store.jobs.push(.Diffs { item: item.clone(), request })
+}
+
+priv fn load_discussions(mut store: Store, item: MergeRequest) {
+    if store.offline { return }
+    if store.threads(item.id) is .None { put_threads(mut store, item.id, .Loading) }
+    let key: str = threads_key(item.id)
+    let request: u64 = start_request(mut store, key)
+    store.settled.retain { s => s.id != item.id }
+    store.saved.asked.insert(key, item.updated_at)
+    store.jobs.push(.Threads { item: item.clone(), request })
+}
+
+priv fn landed_diffs(mut store: Store, id: str, request: u64, move result: Result<Diffs, Failed>) {
+    if !is_wanted(store, diffs_key(id), request) { return }
+    match move result {
+        .Ok(read) => {
+            let Diffs { files, refs } = move read
+            let moved: bool = if store.diff_refs.get_view(id) is .Some(was) { !(refs is .Some(r) && r == was) } else { false }
+            if moved { drop_commits(mut store, id) }
+            put_refs(mut store, id, refs)
+            put_files(mut store, id, .Loaded(files))
+            store.saved.landed(diffs_key(id))
+            keep_detail(mut store, id)
+            let _ = std.mem.trim_heap()
+        },
+        .Err(e) => if store.files(id) is .None { put_files(mut store, id, .Failed(e.message.clone())) },
+    }
+}
+
+priv fn put_refs(mut store: Store, id: str, move refs: Option<DiffRefs>) {
+    match move refs {
+        .Some(r) => store.diff_refs.insert(id.clone(), r),
+        .None => { let _ = store.diff_refs.remove(id) },
+    }
+}
+
+priv fn landed_threads(mut store: Store, id: str, request: u64, move result: Result<Threads, Failed>) {
+    if !is_wanted(store, threads_key(id), request) { return }
+    match move result {
+        .Ok(read) => {
+            let Threads { threads, pending_review } = move read
+            if pending_review { let _ = store.pending_reviews.insert(id.clone()) } else { let _ = store.pending_reviews.remove(id) }
+            store.personal.append_move(thread_events(store, id, threads))
+            threads.retain { t => !all_system(t) }
+            show_threads(mut store, id, threads, true)
+            store.saved.landed(threads_key(id))
+            keep_detail(mut store, id)
+            let _ = std.mem.trim_heap()
+        },
+        .Err(e) => if store.threads(id) is .None { put_threads(mut store, id, .Failed(e.message.clone())) },
+    }
+}
+
+priv fn all_system(t: Discussion) -> bool {
+    for n in t.notes {
+        if !n.system { return false }
+    }
+    true
+}
+
+priv fn commits_key(id: str) -> str { "commits $id" }
+
+pub fn Store.load_commits_if_needed(mut store: Store, item: MergeRequest) {
+    if store.offline || store.commits.contains(item.id) { return }
+    if store.commit_crawl.clone() is .Some(other) { drop_commits(mut store, other) }
+    store.commits.insert(item.id.clone(), .Loading)
+    let request: u64 = start_request(mut store, commits_key(item.id))
+    store.crawl += 1
+    store.commit_crawl = .Some(item.id.clone())
+    store.jobs.push(.Commits { item: item.clone(), request, crawl: store.crawl, held: store.commit_cache.shas() })
+}
+
+pub fn Store.reload_commits(mut store: Store, item: MergeRequest) {
+    drop_commits(mut store, item.id)
+    store.load_commits_if_needed(item)
+}
+
+priv fn drop_commits(mut store: Store, id: str) {
+    let _ = store.commits.remove(id)
+    let _ = start_request(mut store, commits_key(id))
+    if store.commit_crawl is .Some(crawl) && crawl == id {
+        store.commit_crawl = .None
+        store.crawl += 1
+    }
+}
+
+priv fn landed_commits(mut store: Store, id: str, request: u64, move result: Result<data.commits.Read, Failed>) {
+    let wanted: bool = is_wanted(store, commits_key(id), request)
+    if wanted && store.commit_crawl is .Some(crawl) && crawl == id { store.commit_crawl = .None }
+    match move result {
+        .Ok(read) => {
+            let cut: Option<Cut> = read.cut
+            let filled: Option<Vec<Commit>> = store.commit_cache.fill(read)
+            if !wanted { return }
+            match move filled {
+                .Some(commits) => {
+                    let set = CommitSet.new(commits)
+                    set.cut = cut
+                    store.commits.insert(id.clone(), .Loaded(set))
+                },
+                .None => {
+                    let .Some(found) = store.item(id) else { return }
+                    let item: MergeRequest = found.to_owned()
+                    store.reload_commits(item)
+                },
+            }
+        },
+        .Err(e) => if wanted { store.commits.insert(id.clone(), .Failed(e.message.clone())) },
+    }
+}
+
+priv const AHEAD: u64 = 2
+
+priv const AHEAD_FRESH_SECONDS: i64 = 120
+
+pub fn stale_ahead(at: Date, now: Date) -> bool { now.seconds_since(at) > AHEAD_FRESH_SECONDS }
+
+priv fn is_settled<T>(all: Map<str, Loadable<T>>, id: str) -> bool { if all.get_view(id) is .Some(l) { l is .Loaded(_) | .Failed(_) } else { false } }
+
+priv fn is_on_its_way<T>(all: Map<str, Loadable<T>>, id: str) -> bool { if all.get_view(id) is .Some(l) { l is .Loading } else { false } }
+
+pub fn Store.ahead(store: Store, now: Date) -> Vec<Place> {
+    let near: Vec<u64> = [0]
+    if store.selected_id is .Some(id) && (!is_settled(store.diffs, id) || !is_settled(store.discussions, id)) { return [] }
+    let items: Vec<Place> = store.visible_items(now)
+    if store.selected_id is .Some(id) {
+        let .Some(at) = (items.find_index { p => store.at(p).id == id }) else { return [] }
+        near = [at + 1]
+        if at > 0 { near.push(at - 1) }
+    }
+    let loading: u64 = 0
+    for id in store.fetched_ahead.keys_view() {
+        if is_on_its_way(store.diffs, id) || is_on_its_way(store.discussions, id) { loading += 1 }
+    }
+    let out: Vec<Place> = []
+    for i in near {
+        if i >= items.len() || loading + out.len() >= AHEAD { continue }
+        let id: view str = store.at(items[i]).id
+        if !store.diffs.contains(id) && !store.discussions.contains(id) { out.push(items[i]) }
+    }
+    out
+}
+
+priv fn fetch_ahead(mut store: Store, now: Date) {
+    if store.offline || (store.refreshing && !store.saved.restored.is_empty()) { return }
+    let next: Vec<MergeRequest> = []
+    for p in store.ahead(now) { next.push(store.at(p).to_owned()) }
+    for item in next {
+        load_diffs(mut store, item)
+        load_discussions(mut store, item)
+        store.fetched_ahead.insert(item.id.clone(), now)
+    }
+}
+
+pub fn Store.asked_to_review(store: Store, item: MergeRequest) -> bool {
+    let .Some(a) = store.account(item.forge) else { return false }
+    let key: RequestKey = item.key()
+    for m in a.open {
+        if m.has_key(key) { return true }
+    }
+    for m in a.done {
+        if m.has_key(key) { return true }
+    }
+    false
+}
+
+pub fn Store.loaded_stack_part(store: Store, item: MergeRequest, part: data.stack.Part) -> Option<Place> {
+    let places: Vec<Place> = []
+    push_shelf(store, item.forge, .Open, mut places)
+    push_shelf(store, item.forge, .Done, mut places)
+    push_shelf(store, item.forge, .Mine, mut places)
+    for p in places {
+        if store.at(p).iid == part.iid && data.stack.same_project(item, store.at(p)) { return .Some(p) }
+    }
+    .None
+}
+
+priv fn loaded_parts(store: Store, item: MergeRequest) -> Vec<data.stack.Part> {
+    let places: Vec<Place> = open_in_reviews_first(store, item.forge)
+    push_shelf(store, item.forge, .Done, mut places)
+    let out: Vec<data.stack.Part> = []
+    for p in places {
+        if data.stack.same_project(item, store.at(p)) { out.push(data.stack.Part.new(store.at(p))) }
+    }
+    out
+}
+
+priv fn open_in_reviews_first(store: Store, forge: Forge) -> Vec<Place> {
+    let places: Vec<Place> = []
+    push_shelf(store, forge, .Open, mut places)
+    push_shelf(store, forge, .Mine, mut places)
+    places
+}
+
+pub fn Store.review_stack(store: Store, item: MergeRequest) -> data.stack.Chain {
+    let parts: Vec<data.stack.Part> = loaded_parts(store, item)
+    for key in store.review_stacks.keys_view() {
+        let .Some(read) = store.review_stacks.get_view(key) else { continue }
+        let .Some(root) = store.item(key.id) else { continue }
+        if !root.has_key(key) || root.updated_at != read.at || !data.stack.same_project(item, root) { continue }
+        for p in read.parts { parts.push(p.clone()) }
+    }
+    data.stack.chain(data.stack.Part.new(item), parts, item.default_branch)
+}
+
+priv fn load_review_stack(mut store: Store, item: MergeRequest) {
+    if store.offline || !store.asked_to_review(item) || store.is_mine(item) { return }
+    let key: RequestKey = item.key()
+    if store.review_stacks.get_view(key) is .Some(read) && read.at == item.updated_at { return }
+    let loaded: Vec<data.stack.Part> = loaded_parts(store, item)
+    if !data.stack.should_lookup(item, loaded) { return }
+    store.review_stacks.insert(key, StackRead { at: item.updated_at, parts: [] })
+    store.jobs.push(.ReviewStack { item: item.clone(), loaded })
+}

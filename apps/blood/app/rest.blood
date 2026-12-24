@@ -1,0 +1,59 @@
+namespace mrow.rest
+
+pub struct State {
+    pub showing: Option<str> = .None
+    pub due: u64 = 0
+    pub trim: bool = false
+}
+
+pub fn showing(app: mrow.App) -> Set<str> {
+    let keys = Set.new<str>()
+    for id in mrow.windows.on_screen(app) {
+        if app.store.all_files(id) is .Some(files) {
+            for file in files { let _ = keys.insert(mrow.code.file_key(file)) }
+        }
+        if app.store.review_files(id) is .Some(load) && load.value() is .Some(files) {
+            for file in files.view_of() { let _ = keys.insert(mrow.code.file_key(file)) }
+        }
+        if data.loaded(app.store.commits, id) is .Some(set) {
+            for file in set.files.view_of() { let _ = keys.insert(mrow.code.file_key(file)) }
+        }
+    }
+    keys
+}
+
+pub fn trim(mut app: mrow.App) -> u64 {
+    let heads: Vec<str> = []
+    for id in mrow.windows.on_screen(app) {
+        if app.store.diff_refs.get_view(id) is .Some(r) { heads.push(r.head_sha.clone()) }
+    }
+    let keys = showing(app)
+    mrow.code.forget_all_but(mut app.code, keys, heads)
+}
+
+pub fn rest(mut app: mrow.App) {
+    let _ = trim(mut app)
+    let _ = std.mem.trim_heap()
+    app.rest.due = 0
+    app.rest.trim = true
+    let shown = mrow.windows.on_screen(app)
+    app.kit_diff.shown.retain { id, _ => shown.contains(id) }
+}
+
+pub fn follow(mut app: mrow.App) {
+    if app.rest.showing == app.store.selected_id { return }
+    let left = std.mem.replace(mut app.rest.showing, app.store.selected_id.clone())
+    if left is .Some(id) && !app.store.tabs.contains(id) && !app.store.windowed.contains(id) &&
+        data.loaded(app.store.diffs, id) is .Some(files) {
+        let lines: u64 = 0
+        for file in files.view_of() {
+            lines += file.lines.len()
+            if lines >= 5000 {
+                let _ = trim(mut app)
+                let _ = std.mem.trim_heap()
+                app.rest.trim = true
+                break
+            }
+        }
+    }
+}

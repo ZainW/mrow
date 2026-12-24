@@ -1,0 +1,262 @@
+/// SVG 1.1 color representation, premultiplication, and parser (hex, rgb/rgba,
+/// none, currentColor, and all 148 standard SVG 1.1 named colors via binary search).
+namespace svg
+
+@derive(Copy, Eq)
+pub struct Rgba8 {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+}
+
+pub fn rgba(r: u8, g: u8, b: u8, a: u8) -> Rgba8 { Rgba8 { r, g, b, a } }
+
+pub fn rgba_black() -> Rgba8 { Rgba8 { r: 0, g: 0, b: 0, a: 255 } }
+pub fn rgba_transparent() -> Rgba8 { Rgba8 { r: 0, g: 0, b: 0, a: 0 } }
+
+/// Exact rounded division by 255 for `x in 0..=65025`.
+@inline
+priv fn div255(x: u32) -> u32 {
+    let t = x + 128
+    (t + (t >> 8)) >> 8
+}
+
+/// Converts straight RGBA8 (scaled by `opacity` in `[0, 1]`) into packed
+/// premultiplied little-endian `0xAABBGGRR`.
+@inline
+pub fn pack_premul(c: Rgba8, opacity: f64) -> u32 {
+    let a = (c.a.to_f64() * clamp_f64(opacity, 0.0, 1.0) + 0.5).to_i32().to_u8()
+    pack_premul_rgba(Rgba8 { a, ..c })
+}
+
+@inline
+pub fn pack_premul_rgba(c: Rgba8) -> u32 {
+    let a = c.a.to_u32()
+    if a == 0 { return 0 }
+    if a == 255 {
+        return c.r.to_u32() | (c.g.to_u32() << 8) | (c.b.to_u32() << 16) | 0xFF00_0000
+    }
+    let pr = div255(c.r.to_u32() * a)
+    let pg = div255(c.g.to_u32() * a)
+    let pb = div255(c.b.to_u32() * a)
+    pr | (pg << 8) | (pb << 16) | (a << 24)
+}
+
+@inline
+priv fn clamp_f64(v: f64, lo: f64, hi: f64) -> f64 {
+    if !(v >= lo) { lo } else if v > hi { hi } else { v }
+}
+
+@derive(Copy, Eq)
+pub enum PaintRef {
+    None,
+    Color(Rgba8),
+    CurrentColor,
+    Url(Span),
+}
+
+/// What a paint falls back to when nothing has the id its `url()` names.
+priv fn paint_fallback(data: [u8], raw: Span) -> Span {
+    let s = trim_span(data, raw)
+    if !span_starts_with_lower(data, s, "url(") { return span_empty() }
+    let close = std.bytes.find_byte(data, s.start, s.end, ')')
+    if close >= s.end { span_empty() } else { trim_span(data, Span { start: close + 1, end: s.end }) }
+}
+
+/// Parses an SVG `fill` / `stroke` paint value.
+pub fn parse_paint(data: [u8], raw: Span) -> Option<PaintRef> {
+    let s = trim_span(data, raw)
+    if s.is_empty() { return .None }
+    if span_eq_ascii_lower(data, s, "none") { return .Some(.None) }
+    if span_eq_ascii_lower(data, s, "currentcolor") { return .Some(.CurrentColor) }
+    if span_starts_with_lower(data, s, "url(") {
+        let close = std.bytes.find_byte(data, s.start + 4, s.end, ')')
+        if close >= s.end {
+            return .None
+        }
+        let tail = trim_span(data, Span { start: close + 1, end: s.end })
+        if !tail.is_empty() &&
+            !span_eq_ascii_lower(data, tail, "none") &&
+            !span_eq_ascii_lower(data, tail, "currentcolor") &&
+            parse_color(data, tail) is .None {
+            return .None
+        }
+        let inner = trim_span(data, Span { start: s.start + 4, end: close })
+        if !inner.is_empty() && (data[inner.start] == '"' || data[inner.start] == 39) {
+            let quote = data[inner.start]
+            if inner.len() < 3 || data[inner.end - 1] != quote {
+                return .None
+            }
+            inner = Span { start: inner.start + 1, end: inner.end - 1 }
+        }
+        if inner.len() >= 2 && data[inner.start] == '#' {
+            return .Some(.Url(Span { start: inner.start + 1, end: inner.end }))
+        }
+        return .None
+    }
+    if parse_color(data, s) is .Some(c) {
+        return .Some(.Color(c))
+    }
+    .None
+}
+
+@inline
+priv fn rgba_from_u32(bits: u32) -> Rgba8 {
+    Rgba8 {
+        r: ((bits >> 24) & 0xFF).to_u8(),
+        g: ((bits >> 16) & 0xFF).to_u8(),
+        b: ((bits >> 8) & 0xFF).to_u8(),
+        a: (bits & 0xFF).to_u8(),
+    }
+}
+
+/// The arguments of a colour function: up to five, split at commas or spaces, with the one after a
+/// `/` last. `count` counts those before the slash.
+priv struct ColorArgs {
+    args: [Span; 5]
+    count: u64
+    alpha: Span
+}
+
+/// Splits what's between the parentheses of `s`, whose last byte closes them.
+priv fn color_args(data: [u8], s: Span) -> Option<ColorArgs> {
+    let open = std.bytes.find_byte(data, s.start, s.end, '(')
+    if open >= s.end || s.len() > 128 || data[s.end - 1] != ')' { return .None }
+    let end = s.end - 1
+    let slash = std.bytes.find_byte(data, open + 1, end, '/')
+    let out = ColorArgs { args: [span_empty(); 5], count: 0, alpha: span_empty() }
+    if slash < end {
+        out.alpha = trim_span(data, Span { start: slash + 1, end })
+        if out.alpha.is_empty() { return .None }
+        end = slash
+    }
+    let commas = std.bytes.find_byte(data, open + 1, end, ',') < end
+    let i = open + 1
+    while i < end {
+        let from = i
+        while i < end && (if commas { data[i] != ',' } else { !is_xml_ws(data[i]) }) { i += 1 }
+        let arg = trim_span(data, Span { start: from, end: i })
+        i += 1
+        if arg.is_empty() {
+            if commas { return .None }
+            continue
+        }
+        if out.count >= 5 { return .None }
+        out.args[out.count] = arg
+        out.count += 1
+    }
+    .Some(out)
+}
+
+/// A number with an optional unit: its value and what follows it. `none` is 0.
+priv fn color_number(data: [u8], s: Span) -> Option<(f64, Span)> {
+    if span_eq_ascii_lower(data, s, "none") { return .Some((0.0, span_empty())) }
+    let pair = parse_f64_at(data, s.start, s.end)?
+    .Some((pair.0, trim_span(data, Span { start: pair.1, end: s.end })))
+}
+
+priv fn is_percent(data: [u8], unit: Span) -> bool { unit.len() == 1 && data[unit.start] == '%' }
+
+/// A fraction, or a percentage of one, as a byte.
+priv fn color_alpha(data: [u8], s: Span) -> Option<u8> {
+    let n = color_number(data, s)?
+    if !n.1.is_empty() && !is_percent(data, n.1) { return .None }
+    .Some(unit_byte(if is_percent(data, n.1) { n.0 / 100.0 } else { n.0 }))
+}
+
+priv fn unit_byte(v: f64) -> u8 { (clamp_f64(v, 0.0, 1.0) * 255.0 + 0.5).to_u8() }
+
+/// `hsl()` and `hsla()`, whose alpha comes after a comma or a slash.
+priv fn parse_hsl(data: [u8], s: Span) -> Option<Rgba8> {
+    let c = color_args(data, s)?
+    if c.count < 3 || c.count > 4 { return .None }
+    let hue = color_number(data, c.args[0])?
+    let turn = if hue.1.is_empty() || span_eq(data, hue.1, "deg") { 1.0 }
+        else if span_eq(data, hue.1, "grad") { 0.9 }
+        else if span_eq(data, hue.1, "rad") { 180.0 / std.f64.PI }
+        else if span_eq(data, hue.1, "turn") { 360.0 }
+        else { return .None }
+    let sat = color_number(data, c.args[1])?
+    let light = color_number(data, c.args[2])?
+    for unit in [sat.1, light.1] {
+        if !unit.is_empty() && !is_percent(data, unit) { return .None }
+    }
+    let a: u8 = if !c.alpha.is_empty() { color_alpha(data, c.alpha)? } else if c.count == 4 { color_alpha(data, c.args[3])? } else { 255 }
+    let raw = hue.0 * turn / 360.0
+    if !raw.is_finite() { return .None }
+    let h = (raw - std.f64.floor(raw)) * 6.0
+    let l = clamp_f64(light.0 / 100.0, 0.0, 1.0)
+    let chroma = (1.0 - std.f64.abs(2.0 * l - 1.0)) * clamp_f64(sat.0 / 100.0, 0.0, 1.0)
+    let x = chroma * (1.0 - std.f64.abs(h - 2.0 * std.f64.floor(h / 2.0) - 1.0))
+    let m = l - chroma * 0.5
+    let rgb: (f64, f64, f64) = if h < 1.0 { (chroma, x, 0.0) }
+        else if h < 2.0 { (x, chroma, 0.0) }
+        else if h < 3.0 { (0.0, chroma, x) }
+        else if h < 4.0 { (0.0, x, chroma) }
+        else if h < 5.0 { (x, 0.0, chroma) }
+        else { (chroma, 0.0, x) }
+    .Some(Rgba8 { r: unit_byte(rgb.0 + m), g: unit_byte(rgb.1 + m), b: unit_byte(rgb.2 + m), a })
+}
+
+/// `color(srgb …)` and `color(display-p3 …)`, which Figma writes after a fill's hex.
+priv fn parse_color_fn(data: [u8], s: Span) -> Option<Rgba8> {
+    let c = color_args(data, s)?
+    if c.count != 4 { return .None }
+    let wide = span_eq_ascii_lower(data, c.args[0], "display-p3")
+    if !wide && !span_eq_ascii_lower(data, c.args[0], "srgb") { return .None }
+    let v = [0.0f64; 3]
+    for i in 0..3 {
+        let n = color_number(data, c.args[i + 1])?
+        if !n.1.is_empty() && !is_percent(data, n.1) { return .None }
+        v[i] = clamp_f64(if is_percent(data, n.1) { n.0 / 100.0 } else { n.0 }, -1.0e6, 1.0e6)
+    }
+    let a: u8 = if c.alpha.is_empty() { 255 } else { color_alpha(data, c.alpha)? }
+    if !wide { return .Some(Rgba8 { r: unit_byte(v[0]), g: unit_byte(v[1]), b: unit_byte(v[2]), a }) }
+    let r = srgb_decode(v[0])
+    let g = srgb_decode(v[1])
+    let b = srgb_decode(v[2])
+    .Some(Rgba8 {
+        r: srgb_encode(r + 0.2249401762805596 * (r - g))
+        g: srgb_encode(g + 0.0420569547096881 * (g - r))
+        b: srgb_encode(b + 0.0196375545903344 * (b - r) + 0.0786360455506318 * (b - g))
+        a
+    })
+}
+
+priv fn srgb_decode(v: f64) -> f64 {
+    let m = std.f64.abs(v)
+    let lin = if m <= 0.04045 { m / 12.92 } else { std.f64.pow((m + 0.055) / 1.055, 2.4) }
+    if v < 0.0 { -lin } else { lin }
+}
+
+priv fn srgb_encode(linear: f64) -> u8 {
+    let c = clamp_f64(linear, 0.0, 1.0)
+    unit_byte(if c <= 0.0031308 { 12.92 * c } else { 1.055 * std.f64.pow(c, 1.0 / 2.4) - 0.055 })
+}
+
+/// Parses a color value: `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, `hsl()`,
+/// `hsla()`, `color(srgb …)`, `color(display-p3 …)` or a name.
+pub fn parse_color(data: [u8], raw: Span) -> Option<Rgba8> {
+    let s = trim_span(data, raw)
+    if s.is_empty() { return .None }
+    let slice = data[s.start..s.end]
+    if slice[0] == '#' {
+        return if color.parse_hex(slice) is .Some(bits) { .Some(rgba_from_u32(bits)) } else { .None }
+    }
+    if span_starts_with_lower(data, s, "rgb(") || span_starts_with_lower(data, s, "rgba(") {
+        return if color.parse_rgb(slice) is .Some(bits) { .Some(rgba_from_u32(bits)) } else { .None }
+    }
+    if span_starts_with_lower(data, s, "hsl(") || span_starts_with_lower(data, s, "hsla(") { return parse_hsl(data, s) }
+    if span_starts_with_lower(data, s, "color(") { return parse_color_fn(data, s) }
+    if span_eq_ascii_lower(data, s, "transparent") {
+        return .Some(rgba_transparent())
+    }
+    lookup_named_color(data, s)
+}
+
+/// Binary search over all 148 standard SVG 1.1 / CSS3 named colors (sorted ASCII).
+pub fn lookup_named_color(data: [u8], s: Span) -> Option<Rgba8> {
+    if s.is_empty() { return .None }
+    if color.lookup_named(data[s.start..s.end]) is .Some(bits) { .Some(rgba_from_u32(bits)) } else { .None }
+}

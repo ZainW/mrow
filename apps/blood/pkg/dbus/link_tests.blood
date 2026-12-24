@@ -1,0 +1,210 @@
+namespace dbus
+
+priv const LONG: u64 = 5_000_000_000
+
+priv fn private_bus(folder: std.r#test.TempDir, listen: str) -> std.sys.PipeChild
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let conf = "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\" \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\"><busconfig><type>session</type><listen>$listen</listen><auth>EXTERNAL</auth><policy context=\"default\"><allow send_destination=\"*\"/><allow receive_sender=\"*\"/><allow own=\"*\"/></policy></busconfig>"
+    let file = folder.join("bus.conf")?
+    std.sys.write_text(file, conf)?
+    let cmd = std.sys.command("sh")
+    cmd.args = ["-c", "dbus-daemon --config-file=\"$$1\" --nofork --nopidfile & read -r _; kill $$!; wait", "sh", file]
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    std.sys.spawn_stdin(cmd)?
+}
+
+priv fn newcomer() -> Client needs { std.sys.Clock } {
+    Client.new(std.os.current_euid() ?? 0, std.sys.Clock.now(), LONG, MAX_MESSAGE)
+}
+
+priv fn stop(move daemon: std.sys.PipeChild) needs { std.sys.Process } { let _ = try daemon.close_exit() }
+
+bundle System = {
+    std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live
+}
+
+priv fn attach(mut l: Link, places: [Place])
+    needs { Dial, std.sys.Poll, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    for _ in 0..500 {
+        let found = Dial.dial(places)
+        match move found {
+            .Some(fd) => {
+                l.attach(move fd)?
+                return
+            }
+            .None => std.sys.Clock.sleep(std.time.millis(10))
+        }
+    }
+    fail std.sys.io(.NotFound, "no bus")
+}
+
+priv fn next(mut l: Link, mut c: Client) -> Event needs { std.sys.Poll, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    loop {
+        let events = c.events()
+        for e in move events {
+            if !(e is .Signal(_)) { return e }
+        }
+        l.turn(mut c, .None)?
+    }
+}
+
+test "over a pair of sockets, a call goes out and its answer comes in" {
+    provide { std.sys.Host } {
+        let l = Link.open()?
+        defer l.close()
+        let (ours, theirs) = std.sys.Unix.pair_nonblocking()?
+        defer std.sys.Net.close_quiet(move theirs)
+        l.attach(move ours)?
+        let c = newcomer()
+        l.turn(mut c, .Some(0))?
+        let got = std.bytes.Bytes.new()
+        let _ = std.sys.Net.recv_upto(theirs, mut got, 1000)?
+        assert std.bytes.starts_with(got.view_of(), b"\0AUTH EXTERNAL ")
+        std.sys.Net.send(theirs, b"OK 0\r\n")?
+        l.turn(mut c, .None)?
+        got.clear()
+        let _ = std.sys.Net.recv_upto(theirs, mut got, 1000)?
+        assert Message.decode(got.view_of()[7..])?.member == "Hello"
+        std.sys.Net.send(theirs, reply_to(1, BUS, [text(":1.5")]).encode(1)?)?
+        assert next(mut l, mut c)? is .Ready(":1.5")
+        let id = ask(mut c, "com.example.A")
+        std.sys.Net.shutdown_write(theirs)?
+        assert next(mut l, mut c)? is .Answered { id: 2, answer: .Lost } && id == 2
+        assert !l.is_attached() && c.is_closed()
+    }
+}
+
+test "a bus that doesn't read is written to when it has room" {
+    provide { std.sys.Host } {
+        let l = Link.open()?
+        defer l.close()
+        let (ours, theirs) = std.sys.Unix.pair_nonblocking()?
+        defer std.sys.Net.close_quiet(move theirs)
+        l.attach(move ours)?
+        let c = open_client()
+        let _ = c.events()
+        c.sent(c.unsent().len())
+        let big = signal("/a", "a.b", "C").with([.Bytes([7 for _ in 0..3_000_000])])?
+        c.send(big)?
+        l.turn(mut c, .Some(0))?
+        assert l.writing && c.unsent().len() > 0
+        let got = std.bytes.Bytes.new()
+        while c.unsent().len() > 0 || got.len() < 3_000_000 {
+            let _ = try std.sys.Net.recv_upto(theirs, mut got, 1_000_000)
+            l.turn(mut c, .Some(0))?
+        }
+        assert !l.writing
+        assert same(Message.decode(got)?.values()?, big.values()?)
+    }
+}
+
+test "a turn sleeps until the time or a waker" {
+    provide { std.sys.Host } {
+        let l = Link.open()?
+        defer l.close()
+        let (ours, theirs) = std.sys.Unix.pair_nonblocking()?
+        defer std.sys.Net.close_quiet(move theirs)
+        l.attach(move ours)?
+        let c = open_client()
+        let _ = c.events()
+        let start = std.sys.Clock.now()
+        let id = c.call(call("a.b", "/a", "a.b", "C"), start, 60_000_000)?
+        assert next(mut l, mut c)? is .Answered { answer: .Timeout, .. } && id == 2
+        assert std.sys.Clock.now() - start >= 60_000_000
+        let waker = l.waker()?
+        defer waker.release()
+        waker.wake()
+        l.turn(mut c, .None)?
+    }
+}
+
+priv fn meet(listen: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, Dial, std.test.Asserts } fails { std.sys.IoError, Bad } {
+    let folder = std.r#test.TempDir.new_in("/tmp", "mrow-dbus")?
+    defer folder.close_quiet()
+    let at = listen.replace("FOLDER", folder.path())
+    let l = Link.open()?
+    defer l.close()
+    let l2 = Link.open()?
+    defer l2.close()
+    let daemon = private_bus(folder, at)?
+    defer stop(move daemon)
+    attach(mut l, places(at))?
+    let c = newcomer()
+    attach(mut l2, places(at))?
+    let c2 = newcomer()
+    talk(mut l, mut c, mut l2, mut c2)?
+    daemon.close_stdin()
+    assert next(mut l2, mut c2)? is .Closed(.HungUp) && !l2.is_attached()
+}
+
+priv fn talk(mut l: Link, mut c: Client, mut l2: Link, mut c2: Client)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts } fails { std.sys.IoError, Bad } {
+    let .Ready(name) = next(mut l, mut c)? else { assert false }
+    let .Ready(name2) = next(mut l2, mut c2)? else { assert false }
+    assert is_unique(name) && is_unique(name2) && name != name2
+
+    let now = std.sys.Clock.now()
+    let take = bus().call("RequestName").with([text("com.example.Ledger"), .U32(4)])?
+    let _ = c.call(take, now, LONG)?
+    let .Answered { answer: .Reply(first), .. } = next(mut l, mut c)? else { assert false }
+    assert same(first.values()?, [.U32(1)])
+    let _ = c2.call(take, now, LONG)?
+    let .Answered { answer: .Reply(second), .. } = next(mut l2, mut c2)? else { assert false }
+    assert same(second.values()?, [.U32(3)])
+
+    let ledger = Remote { name: "com.example.Ledger", path: "/com/example/Ledger", interface: "com.example.Ledger" }
+    let asked = c2.call(ledger.call("Add").with(every_type())?, now, LONG)?
+    l2.turn(mut c2, .Some(0))?
+    let .Called(m) = next(mut l, mut c)? else { assert false }
+    assert m.sender == name2 && m.member == "Add" && same(m.values()?, every_type())
+    c.send(m.reply().with([text("done")])?)?
+    l.turn(mut c, .Some(0))?
+    let .Answered { id, answer: .Reply(done) } = next(mut l2, mut c2)? else { assert false }
+    assert id == asked && done.sender == name && same(done.values()?, [text("done")])
+
+    let rule = Rule { sender: "com.example.Ledger", interface: "com.example.Ledger", arg0: .Some("it's") }
+    let _ = c2.call(bus().call("AddMatch").with([text(rule.text())])?, now, LONG)?
+    assert next(mut l2, mut c2)? is .Answered { answer: .Reply(_), .. }
+    c.send(signal(ledger.path, ledger.interface, "Changed").with([text("other")])?)?
+    c.send(signal(ledger.path, ledger.interface, "Changed").with([text("it's")])?)?
+    l.turn(mut c, .Some(0))?
+    let heard = false
+    while !heard {
+        let events = c2.events()
+        for e in events {
+            if e is .Signal(s) && s.member == "Changed" {
+                assert s.sender == name && same(s.values()?, [text("it's")])
+                heard = true
+            }
+        }
+        if !heard { l2.turn(mut c2, .None)? }
+    }
+
+    let _ = c2.call(Remote { name: "com.example.Nobody", ..ledger.clone() }.call("Add"), now, LONG)?
+    let .Answered { answer: .Error(none), .. } = next(mut l2, mut c2)? else { assert false }
+    assert none.error == "org.freedesktop.DBus.Error.ServiceUnknown"
+    let _ = c2.call(ledger.call("Never"), std.sys.Clock.now(), 50_000_000)?
+    assert next(mut l2, mut c2)? is .Answered { answer: .Timeout, .. }
+}
+
+test "two programs meet on a real bus" {
+    provide { System, Dial.Live, Kernel, std.os.Libc } { meet("unix:path=FOLDER/bus")? }
+}
+
+test "a real bus with a name only the kernel knows is reached" {
+    provide { System, Dial.Live, Kernel, std.os.Libc } { meet("unix:abstract=FOLDER/bus")? }
+}
+
+test "a bus that isn't there is none" {
+    provide { System, Dial.Live, Kernel, std.os.Libc } {
+        let found = Dial.dial(places("unix:path=/nonexistent/bus;unix:abstract=mrow-no-such-bus"))
+        match move found {
+            .Some(fd) => {
+                std.sys.Net.close(move fd)?
+                assert false
+            }
+            .None => assert true
+        }
+    }
+}

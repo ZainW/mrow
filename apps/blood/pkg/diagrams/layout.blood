@@ -1,0 +1,57 @@
+namespace diagrams
+
+pub fn diagram(src: str,style: Style,metric: Run -> Size) -> Scene fails { Error } {
+    layout(parse(src,style.max_items)?,style,metric)?
+}
+
+pub fn layout(d: Diagram,style: Style,metric: Run -> Size) -> Scene fails { Error } {
+    let paint = sanitize_style(style)
+    let invalid = false
+    let scene = draw_model(d,paint,|run| {
+        let size = metric(run)
+        if !size.width.is_finite() || !size.height.is_finite() || size.width < 0.0 || size.height < 0.0 {
+            invalid = true
+            Size { width:0.0,height:0.0 }
+        } else { size }
+    })
+    if invalid { fail .InternalError }
+    let .Some(s) = scene else {
+        if d.model is .Flowchart(_) | .State(_) | .Class(_) | .Er(_) | .Requirement(_) | .C4(_) {
+            fail .LayoutLimitExceeded(d.kind.clone())
+        }
+        fail .NoItems { diagram:d.kind.clone(),line:.None,statement:.None }
+    }
+    s
+}
+
+priv fn draw_model(d: Diagram,paint: Style,metric: Run -> Size) -> Option<Scene> {
+    let drawn = match d.model {
+        .Flowchart(m) => draw_flowchart(m,paint,metric),
+        .Sequence(m) => draw_sequence(m,paint,metric),
+        .State(m) => draw_state(m,paint,metric),
+        .Class(m) => draw_class(m,paint,metric),
+        .Er(m) => draw_er(m,paint,metric),
+        .Gantt(m) => draw_gantt(m,paint,metric),
+        .Pie(m) => draw_pie(m,paint,metric),
+        .Mindmap(m) => draw_mindmap(m,paint,metric),
+        .Timeline(m) => draw_timeline(m,paint,metric),
+        .Journey(m) => draw_journey(m,paint,metric),
+        .Git(m) => draw_git(m,paint,metric),
+        .Quadrant(m) => draw_quadrant(m,paint,metric),
+        .XyChart(m) => draw_xychart(m,paint,metric),
+        .Sankey(m) => draw_sankey(m,paint,metric),
+        .Block(m) => draw_block(m,paint,metric),
+        .Requirement(m) => draw_requirement(m,paint,metric),
+        .C4(m) => draw_c4(m,paint,metric)
+    }
+    let .Some(s) = drawn else { return .None }
+    if d.title is .Some(t) {
+        let font = title_font(paint)
+        let m = measure(t,font,metric)
+        s.title = .Some(Label {
+            text:t.clone(),at:pt(0.0,0.0),size:Size { width:m.size.x,height:m.size.y },
+            font,color:paint.palette.text,anchor:.Center,wrap:m.wrap,whole_code:false
+        })
+    }
+    .Some(s)
+}

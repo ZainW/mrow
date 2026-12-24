@@ -1,0 +1,84 @@
+namespace data.gitlab
+
+priv fn changed(mut t: std.Tape, sample: str) -> str {
+    let at = sample.floor_char_boundary(t.pick(sample.len()))
+    let end = sample.floor_char_boundary(t.uint_span(at, sample.len()))
+    let value = match t.pick(7) {
+        0 => "null",
+        1 => "[]",
+        2 => "{}",
+        3 => "${t.draw<i64>()}",
+        4 => std.json.encode(t.utf8(40)),
+        5 => "false",
+        _ => t.utf8(60),
+    }
+    "${sample[..at]}$value${sample[end..]}"
+}
+
+test "no JSON from the tool traps a parser" (seed: u64, mut t: std.Tape) {
+    let samples = [node(HAS_BOTH), GITLAB, FILES, GITLAB_DRAFTS, GITLAB_COMMITS, GITLAB_JOBS, MEMBERS]
+    let raw = changed(mut t, samples[seed % samples.len()])
+    let _ = try discussions_from_json(raw)
+    let _ = try file_diffs_from_json(raw)
+    let _ = try decode<Vec<RestCommit>>(raw)
+    let _ = try decode<Vec<RestMember>>(raw)
+    let _ = try decode<Vec<RestDraft>>(raw)
+    let _ = try decode<Vec<RestPipeline>>(raw)
+    let _ = try decode<Vec<Request>>(raw)
+    let _ = try decode<NotesPayload>(raw)
+    let _ = try decode<Now>(raw)
+    let _ = try decode<Progress>(raw)
+    let _ = try decode<Found>(raw)
+    let _ = try decode<Refs>(raw)
+    if (try decode<Vec<RestJob>>(raw)) is .Ok(js) { let _ = gitlab_jobs(js, .None) }
+    if (try decode<MrNode>(raw)) is .Ok(mr) { let _ = build(mr, "robin", mr.notes.nodes, "") }
+    let text = t.utf8(64)
+    let start = if seed == 0 { std.i64.MAX } else { t.draw<i64>() }
+    let diff = "@@ -$start +$start @@\n $text\n+added\n"
+    let json = "[{\"old_path\":\"a\",\"new_path\":\"a\",\"new_file\":false,\"deleted_file\":false,\"renamed_file\":false,\"diff\":${std.json.encode(diff)}}]"
+    let files = file_diffs_from_json(json)?
+    assert files.len() == 1 && files[0].diff == diff
+    let _ = requested("requested review from @alex$text", "alex")
+    let _ = is_push("added $text")
+}
+
+priv fn nullable(mut t: std.Tape, names: [str]) -> str {
+    let fields: str = ""
+    for name in names {
+        if t.bool() { fields.push(",\"$name\":null") }
+    }
+    fields
+}
+
+test "missing or null fields give the same defaults as Rust" (seed: u64, mut t: std.Tape) {
+    let fields = nullable(mut t, [
+        "mergedAt", "closedAt", "diffHeadSha", "detailedMergeStatus", "userNotesCount", "description",
+        "sourceProject", "author", "approvedBy", "diffStatsSummary", "headPipeline", "labels",
+        "resolvableDiscussionsCount", "resolvedDiscussionsCount", "autoMergeEnabled",
+    ])
+    let mr = decode<MrNode>(node("$NEITHER$fields"))?
+    let item = build(mr, "robin", [], "")
+    let created = data.Date.parse("2026-03-01T09:00:00Z") ?? data.samples.now()
+    assert item == data.MergeRequest {
+        id: "gid://gitlab/MergeRequest/1", iid: "7", title: "Round totals once",
+        web_url: "https://gitlab.example/fieldnotes/ledger/-/merge_requests/7", project_path: "fieldnotes/ledger", project_name: "ledger",
+        author: data.Person.new("ghost", "Unknown"), created_at: created, updated_at: created.plus(data.DAY_MS),
+        state: "opened", draft: false, source_branch: "round-once", target_branch: "main",
+        comment_count: 0, description: "", reviewers: [], approved_by: [], additions: 0, deletions: 0, file_count: 0, labels: [],
+        requested_at: created, first_requested_at: created, requested_at_is_guess: true, my_state: .Unknown, forge: .Gitlab, host: .Some(""),
+    }
+    let flags = nullable(mut t, ["too_large", "collapsed", "generated_file"])
+    let diff = r#"[{"old_path":"a","new_path":"b","diff":"","new_file":false,"renamed_file":true,"deleted_file":false"#
+    assert file_diffs_from_json("$diff$flags}]")? == [(data.FileDiff { old_path: "a", new_path: "b", renamed_file: true }).prepared()]
+    let job = r#"[{"id":1,"name":"test","status":"waiting_for_resource""#
+    let times = nullable(mut t, ["stage", "web_url", "started_at", "finished_at"])
+    let js = gitlab_jobs(decode<Vec<RestJob>>("$job$times}]")?, .None)
+    assert js == [data.CiJob { id: 1, name: "test", stage: "", status: .Pending, web_url: "", allow_failure: false, retryable: false, has_log: false }]
+    // serde(default) applies only to an absent key.
+    assert (try decode<Vec<RestJob>>("$job,\"allow_failure\":null}]")).is_err()
+    let position = nullable(mut t, ["new_path", "old_path", "old_line", "new_line", "head_sha", "line_range"])
+    let raw = "[{\"id\":$seed,\"note\":\"Held\",\"position\":{\"position_type\":\"text\"$position}}]"
+    let threads: Vec<data.Discussion> = []
+    with_drafts(mut threads, decode<Vec<RestDraft>>(raw)?, item.author, created)
+    assert threads[0].individual_note && threads[0].position().is_none()
+}

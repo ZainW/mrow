@@ -1,0 +1,143 @@
+namespace data.markup
+
+priv struct Open { priv start: u64, priv style: Style, priv url: str = "" }
+priv struct Builder {
+    priv line: Inline = Inline {}
+    priv open: Vec<Open> = []
+    priv lift: bool = false
+    priv image: Option<(str,str)> = .None
+    priv parts: Vec<Block> = []
+    priv email_from: u64 = 0
+    priv math_from: u64 = 0
+    priv prose: str = ""
+}
+
+priv fn flush(mut b: Builder) {
+    let text = std.mem.replace(mut b.line.text,"")
+    if !text.ends_with("\u{2069}\u{202f}\u{202f}") { text = data.trim_end(text) }
+    if !text.is_empty() {
+        for s in mut b.line.spans { s.end = std.num.min(s.end,text.len()); s.start = std.num.min(s.start,s.end) }
+        for link in mut b.line.links { link.end = std.num.min(link.end,text.len()); link.start = std.num.min(link.start,link.end) }
+        b.line.text = text
+        b.parts.push(.Para(std.mem.replace(mut b.line,Inline {})))
+    }
+    b.line = Inline {}
+}
+
+priv fn span(mut line: Inline,start: u64,style: Style) {
+    line.spans.push(Span { start,end:line.text.len(),style })
+}
+
+priv fn inline_code(mut b: Builder, text: str) {
+    let linked = false
+    for o in b.open { if o.style is .Link { linked = true } }
+    let start = b.line.text.len()
+    if !linked && break_before(b.line.text,text) { b.line.text.push("\u{200b}") }
+    b.line.text.push(if linked { "\u{2066}" } else { "\u{202f}\u{202f}\u{2066}" })
+    span(mut b.line,start,.CodePad)
+    let a = b.line.text.len()
+    b.line.text.push(text)
+    span(mut b.line,a,.Code)
+    let end = b.line.text.len()
+    b.line.text.push(if linked { "\u{2069}" } else { "\u{2069}\u{202f}\u{202f}" })
+    span(mut b.line,end,.CodePad)
+}
+
+priv fn flush_prose(mut b: Builder, source: str) {
+    if b.prose.is_empty() { return }
+    let s = std.mem.replace(mut b.prose,"")
+    break_after(mut b,s)
+    if s.contains("$$") || s.contains("(") || s.contains("[") { math_prose(mut b,source,s) }
+    else { b.line.text.push(s) }
+}
+
+/// What the definitions of a text may come to, each counted for every link and picture that uses it,
+/// when that's more than the text itself. An address written once can serve any number of them, and
+/// each keeps its own copy. GitHub's parser and GitLab's stop at the same.
+pub const SHARED: u64 = 100_000
+
+priv fn kept(mut room: u64, written: [u8]) -> str {
+    if written.len() > room { return "" }
+    room -= written.len()
+    (written.to_str() ?? "").clone()
+}
+
+priv fn piece(mut b: Builder, event: md.Inline, source: str, mut room: u64) {
+    if !(event is .Text { .. }) { flush_prose(mut b,source) }
+    let start = b.line.text.len()
+    match event {
+        .Text { text } => b.prose.push((text.to_str() ?? "").replace("\x00","�")),
+        .Html { .. } => (),
+        .Code { text } => {
+            let code = text.to_str() ?? ""
+            if (code.contains("$$") || code.contains("\\")) && (try source.find_from(code,b.math_from)) is .Ok(at) {
+                b.math_from = at+code.len()
+            }
+            inline_code(mut b,code)
+        },
+        .Break { kind } => {
+            if kind is .Hard { b.line.text.push("\n") } else if start > 0 { b.line.text.push(" ") }
+        },
+        .Open { tag } => {
+            let style: Style = match tag { .Em => .Em, .Strong => .Strong, .Del => .Strike }
+            b.open.push(Open { start,style })
+        },
+        .Link { dest,.. } => b.open.push(Open { start,style:.Link,url:kept(mut room,dest) }),
+        .Close { .. } | .EndLink => {
+            let o = b.open.pop() ?? return
+            span(mut b.line,o.start,o.style)
+            if o.style is .Link { b.line.links.push(Link { start:o.start,end:start,url:o.url }) }
+        },
+        .Autolink { kind,text,.. } => {
+            let label = text.to_str() ?? ""
+            b.line.text.push(label)
+            if kind is .Email {
+                let at = source.find_from(label,b.email_from) ?? return
+                b.email_from = at+label.len()
+                if at == 0 || source.byte(at-1) != '<' || b.email_from == source.len() || source.byte(b.email_from) != '>' { return }
+            }
+            let url = if kind is .Www { "http://$label" } else { label.clone() }
+            span(mut b.line,start,.Link)
+            b.line.links.push(Link { start,end:b.line.text.len(),url })
+        },
+        .Image { dest,title,.. } => {
+            if !b.lift || !b.open.is_empty() { return }
+            let src = kept(mut room,dest)
+            if src.is_empty() { return }
+            flush(mut b)
+            b.image = .Some((src,if title is .Some(t) { kept(mut room,t) } else { "" }))
+        },
+        .EndImage => {
+            if b.image is .Some(pair) {
+                b.parts.push(.Image { src:pair.0.clone(),alt:b.line.text.clone(),title:pair.1.clone() })
+                b.line = Inline {}
+                b.image = .None
+            }
+        }
+    }
+}
+
+priv fn cell(data: [u8], mut sc: md.Inlines, mut room: u64) -> Inline {
+    let b = Builder {}
+    let source = data.to_str() ?? ""
+    sc.parse_cell(data,|ev| { piece(mut b,ev,source,mut room) })
+    flush_prose(mut b,source)
+    b.line
+}
+
+priv fn paragraph(data: [u8], mut sc: md.Inlines, level: u64, mut out: Vec<Block>, mut room: u64) {
+    let b = Builder { lift:level == 0 }
+    let source = data.to_str() ?? ""
+    if level == 0 && display(source) is .Some(body) {
+        out.push(.Code { lang:"math",text:body.clone() })
+        return
+    }
+    sc.parse(data,|ev| { piece(mut b,ev,source,mut room) })
+    flush_prose(mut b,source)
+    if level > 0 {
+        if !b.line.text.is_empty() { out.push(.Heading(level,b.line)) }
+    } else {
+        flush(mut b)
+        for i in 0..b.parts.len() { out.push(b.parts.replace(i,.Rule) ?? break) }
+    }
+}

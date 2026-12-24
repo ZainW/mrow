@@ -1,0 +1,188 @@
+namespace mrow
+
+priv const HELD: ui.Mods = ui.Mods { cmd: true }
+priv const HELD_ALT: ui.Mods = ui.Mods { cmd: true, opt: true }
+
+priv fn recorders(on: bool, mine: [(str, str)]) -> Trial fails { data.Failed } {
+    let t = trial("settings-experimental", 1240.0, 820.0)?
+    t.app.store.prefs.experimental_shortcuts = on
+    for (id, keys) in mine { let _ = t.app.store.prefs.shortcuts.insert(id.clone(), keys.clone()) }
+    t.app.settings_tab = .Shortcuts
+    t.w.invalidate()
+    t.settle()
+    t
+}
+
+priv fn mine(t: Trial, id: str) -> Option<str> { t.app.store.prefs.shortcuts.lookup(id) }
+priv fn listening(t: Trial) -> str { if t.app.shortcuts.recording is .Some(c) { c.id() } else { "" } }
+
+priv fn shut_sheet(mut t: Trial) {
+    t.app.settings_open = false
+    t.app.settings_ui.shown = false
+    t.w.invalidate()
+    t.settle()
+}
+
+priv fn commands_drawn(t: Trial) -> Vec<(str, ui.Rect)> {
+    let out: Vec<(str, ui.Rect)> = []
+    for b in mrow.actions.bindings(t.app) {
+        if !b.fixed && t.rect("shortcut-row-${b.id.id()}") is .Some(r) { out.push((b.id.id(), r)) }
+    }
+    out
+}
+
+test "new keys run the command at once and the old ones stop" {
+    let t = recorders(true, [])?
+    assert mrow.actions.keys_for(t.app, .Settings) == here("ctrl+comma", "super+comma")
+
+    t.press("shortcut-settings")
+    assert listening(t) == "settings"
+    t.key_with(.Char('g'), HELD_ALT)
+    assert mrow.actions.keys_for(t.app, .Settings) == here("ctrl+alt+g", "alt+super+g")
+    assert mine(t, "settings") == .Some(here("ctrl+alt+g", "alt+super+g"))
+    assert listening(t) == ""
+    assert t.shows("shortcut-reset-settings")
+
+    assert mrow.settings.shortcuts.heard(.Char('g'), HELD_ALT, true, .Idle, here("ctrl+alt+g", "alt+super+g")) is .Kept
+    assert mrow.settings.shortcuts.heard(.Char('g'), HELD_ALT, false, .Idle, here("ctrl+alt+g", "alt+super+g")) is .Theirs
+    assert t.focus_in(mrow.settings.shortcuts.recorder_id(t.app, .Settings))
+
+    shut_sheet(mut t)
+    t.key_with(.Char(','), HELD)
+    assert !t.app.settings_open
+    t.key_with(.Char('g'), HELD_ALT)
+    assert t.app.settings_open
+}
+
+test "keys another command has are refused by name and change nothing" {
+    let t = recorders(true, [])?
+    let before = commands_drawn(t)
+    t.press("shortcut-find")
+    t.key_with(.Char('k'), HELD)
+    assert t.has("alert", here("Ctrl+K already runs Filter the List.", "⌘K already runs Filter the List."))
+    let after = commands_drawn(t)
+    assert before.len() == after.len()
+    let nowhere = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    let (note, field) = (t.rect("shortcut-note-find") ?? nowhere, t.rect("shortcut-find") ?? nowhere)
+    let lines = std.f32.round(note.h / mrow.settings.shortcuts.NOTE_HEIGHT)
+    assert lines >= 1.0
+    let grown: Vec<str> = []
+    for i in 0..before.len() {
+        if std.f32.abs(after[i].1.h - before[i].1.h) > 0.5 {
+            grown.push(before[i].0.clone())
+            assert std.f32.abs(after[i].1.h - before[i].1.h - (mrow.settings.shortcuts.NOTE_GAP + lines * mrow.settings.shortcuts.NOTE_HEIGHT)) < 0.5
+        }
+    }
+    assert grown == ["find"]
+    let (own, next) = (t.rect("shortcut-row-find") ?? nowhere, t.rect("shortcut-find-next") ?? nowhere)
+    assert std.f32.abs(note.y - (field.y + field.h + mrow.settings.shortcuts.NOTE_GAP)) < 0.5 && std.f32.abs(note.x - field.x) < 0.5
+    assert note.y + note.h <= own.y + own.h + 0.5
+    assert note.y + note.h + mrow.settings.shortcuts.NOTE_HEIGHT <= next.y + 0.5
+    assert t.has("alert", here("Ctrl+K already runs Filter the List.", "⌘K already runs Filter the List."))
+    assert mrow.actions.keys_for(t.app, .Find) == here("ctrl+f", "super+f")
+    assert t.app.store.prefs.shortcuts.len() == 0
+
+    t.key_with(.Char('c'), HELD)
+    assert t.has("alert", here("Ctrl+C already runs Copy.", "⌘C already runs Copy."))
+    t.key(.Char('j'))
+    assert t.has("alert", "J already runs Next File.")
+    t.key(.Char('x'))
+    assert t.has("alert", here("Add Ctrl, Alt or Super.", "Add ⌘, ⌃ or ⌥."))
+    assert t.app.store.prefs.shortcuts.len() == 0
+
+    t.key(.Escape)
+    assert listening(t) == ""
+    assert t.app.settings_open
+    assert !t.has("alert", here("Add Ctrl, Alt or Super.", "Add ⌘, ⌃ or ⌥."))
+}
+
+test "backspace takes a commands keys away and reset gives them back" {
+    let t = recorders(true, [])?
+    t.press("shortcut-settings")
+    t.key(.Backspace)
+    assert mrow.actions.keys_for(t.app, .Settings) == ""
+    assert mine(t, "settings") == .Some("")
+    shut_sheet(mut t)
+    t.key_with(.Char(','), HELD)
+    assert !t.app.settings_open
+
+    t.app.settings_open = true
+    t.w.invalidate()
+    t.settle()
+    t.press("shortcut-reset-settings")
+    assert mrow.actions.keys_for(t.app, .Settings) == here("ctrl+comma", "super+comma")
+    assert t.app.store.prefs.shortcuts.len() == 0
+    assert !t.shows("shortcut-reset-settings")
+}
+
+test "reset all takes a second press" {
+    let t = recorders(true, [("settings", here("ctrl+alt+g", "alt+super+g")), ("find", "")])?
+    t.press("shortcuts-reset-all")
+    assert t.app.shortcuts.resetting
+    assert t.app.store.prefs.shortcuts.len() == 2
+    t.press("settings-tab-experimental")
+    assert !t.app.shortcuts.resetting
+    t.press("settings-tab-shortcuts")
+
+    t.press("shortcuts-reset-all")
+    t.press("shortcuts-reset-all-confirm")
+    assert t.app.store.prefs.shortcuts.len() == 0
+    assert !t.app.shortcuts.resetting
+    assert mrow.actions.keys_for(t.app, .Settings) == here("ctrl+comma", "super+comma")
+    assert mrow.actions.keys_for(t.app, .Find) == here("ctrl+f", "super+f")
+}
+
+test "the tab is there only while custom shortcuts is on" {
+    let t = recorders(false, [("settings", here("ctrl+alt+g", "alt+super+g"))])?
+    assert !t.shows("settings-tab-shortcuts")
+    assert !t.shows("shortcut-settings")
+    shut_sheet(mut t)
+    t.key_with(.Char('g'), HELD_ALT)
+    assert !t.app.settings_open
+    t.key_with(.Char(','), HELD)
+    assert t.app.settings_open
+
+    let kept = recorders(true, [("settings", here("ctrl+alt+g", "alt+super+g"))])?
+    assert kept.shows("settings-tab-shortcuts")
+    assert kept.shows("shortcut-settings")
+    assert mrow.actions.keys_for(kept.app, .Settings) == here("ctrl+alt+g", "alt+super+g")
+}
+
+test "a shortcut is recorded and reset from the keyboard alone" {
+    let t = recorders(true, [])?
+    let field = mrow.settings.shortcuts.recorder_id(t.app, .WhatsNew)
+    for _i in 0..20 {
+        if t.w.focused() == field { break }
+        t.key(.Tab)
+    }
+    assert t.w.focused() == field
+    t.key(.Enter)
+    assert listening(t) == "whats-new"
+    t.key_with(.Char('y'), HELD_ALT)
+    assert mine(t, "whats-new") == .Some(here("ctrl+alt+y", "alt+super+y")) && t.w.focused() == field
+    t.key(.Tab)
+    t.key(.Enter)
+    assert mine(t, "whats-new") is .None && t.w.focused() == field
+    let last = ""
+    for b in mrow.actions.bindings(t.app) { if !b.fixed && b.menu == "Window" { last = b.id.id() } }
+    let foot = mrow.settings.shortcuts.recorder_id(t.app, mrow.actions.named(last) ?? .Undo)
+    for _i in 0..120 {
+        if t.w.focused() == foot { break }
+        t.key(.Tab)
+    }
+    assert t.w.focused() == foot
+}
+
+test "the menu bar is built again with my keys while the app runs" {
+    // Wayland has no menu bar to hand them to: the commands' keys are declared again with every
+    // view, so a change is heard at once and the old keys are let go.
+    let t = trial("to-review", 1240.0, 820.0)?
+    t.app.store.prefs.experimental_shortcuts = true
+    let _ = t.app.store.prefs.shortcuts.insert("palette", here("ctrl+shift+y", "shift+super+y"))
+    t.w.invalidate()
+    t.settle()
+    t.key_with(.Char('p'), ui.Mods { cmd: true, shift: true })
+    assert !t.app.palette.open
+    t.key_with(.Char('y'), ui.Mods { cmd: true, shift: true })
+    assert t.app.palette.open
+}

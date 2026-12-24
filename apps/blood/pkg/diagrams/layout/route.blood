@@ -1,0 +1,499 @@
+namespace diagrams
+
+priv const NODE_GAP: f32 = 5.0
+priv const CLUSTER_GAP: f32 = 2.0
+priv const LABEL_GAP: f32 = 2.0
+
+priv struct Route {
+    priv curve: Vec<Point>
+    priv tip_start: Point
+    priv tip_end: Point
+    priv dir_start: Point
+    priv dir_end: Point
+    priv label: Option<Point>
+}
+
+priv struct CachedRoute {
+    priv anchors: Vec<Point> = []
+    priv label: Option<Point> = .None
+}
+
+pub struct Ctx {
+    priv placed: Placed
+    priv sizes: Vec<Point>
+    priv shapes: Vec<NodeShape>
+    priv labels: Vec<Option<Point>>
+    priv across: bool
+    priv ends: Vec<(u64,u64)>
+    priv centers: Vec<Point>
+    priv outlines: Vec<Vec<Point>>
+    priv slots: Vec<(Option<f32>,Option<f32>)> = []
+    priv homes: Vec<Vec<u64>> = []
+    priv stops: Vec<u64> = []
+    priv twins: Vec<bool>
+    priv node_boxes: Vec<Rect>
+    priv node_grid: Grid
+    priv label_rects: Vec<(u64,Rect)>
+    priv label_grid: Grid
+    priv cluster_rects: Vec<(u64,Rect)>
+    priv cluster_grid: Grid
+    priv cached_flip: bool = false
+    priv cached: Vec<CachedRoute> = []
+}
+
+priv fn route_axes(p: Point, across: bool) -> Point {
+    if across { pt(p.y,p.x) } else { p }
+}
+
+priv fn route_swap(mut points: Vec<Point>, across: bool) {
+    if across {
+        for p in mut points { p = pt(p.y,p.x) }
+    }
+}
+
+priv fn route_nonempty(r: Rect) -> bool {
+    r.x0 != 0.0 || r.y0 != 0.0 || r.x1 != 0.0 || r.y1 != 0.0
+}
+
+priv fn compute_twins(ends: [(u64,u64)]) -> Vec<bool> {
+    let first: Map<(u64,u64),u64> = Map.new()
+    let twins = Vec.filled(ends.len(),false)
+    for i in 0..ends.len() {
+        let (a,b) = ends[i]
+        let pair = if a <= b { (a,b) } else { (b,a) }
+        if first.lookup(pair) is .Some(j) {
+            twins[i] = true
+            twins[j] = true
+        } else {
+            first.insert(pair,i)
+        }
+    }
+    twins
+}
+
+pub fn Ctx.new(move placed: Placed, sizes: [Point], shapes: Vec<NodeShape>, labels: Vec<Option<Point>>,
+               across: bool, ends: Vec<(u64,u64)>, rect_radius: f32) -> Ctx {
+    let centers = placed.centers.clone()
+    let outlines: Vec<Vec<Point>> = Vec.with_capacity(sizes.len())
+    let node_boxes: Vec<Rect> = Vec.with_capacity(sizes.len())
+    for v in 0..sizes.len() {
+        let c = centers[v]
+        let polygon = outline_with_radius(shapes[v],route_axes(c,across),sizes[v],rect_radius)
+        route_swap(mut polygon,across)
+        outlines.push(move polygon)
+        let s = route_axes(sizes[v],across)
+        node_boxes.push(rect(c.x - s.x / 2.0 - NODE_GAP,c.y - s.y / 2.0 - NODE_GAP,
+                             c.x + s.x / 2.0 + NODE_GAP,c.y + s.y / 2.0 + NODE_GAP))
+    }
+    let label_rects: Vec<(u64,Rect)> = []
+    for j in 0..labels.len() {
+        if placed.labels[j] is .Some(at) && labels[j] is .Some(s) {
+            label_rects.push((j,rect(at.x - s.x / 2.0,at.y - s.y / 2.0,at.x + s.x / 2.0,at.y + s.y / 2.0)))
+        }
+    }
+    let cluster_rects: Vec<(u64,Rect)> = []
+    for c in 0..placed.clusters.len() {
+        let b = placed.clusters[c]
+        if route_nonempty(b) {
+            cluster_rects.push((c,rect(b.x0 - CLUSTER_GAP,b.y0 - CLUSTER_GAP,b.x1 + CLUSTER_GAP,b.y1 + CLUSTER_GAP)))
+        }
+    }
+    let node_grid = grid_mapped(node_boxes) { r => r }
+    let label_grid = grid_mapped(label_rects) { item => item.1 }
+    let cluster_grid = grid_mapped(cluster_rects) { item => item.1 }
+    Ctx {
+        placed, sizes:sizes.to_vec(), shapes:shapes.clone(), labels:labels.clone(), across, ends:ends.clone(),
+        centers, outlines, twins:compute_twins(ends), node_boxes, node_grid, label_rects, label_grid,
+        cluster_rects, cluster_grid
+    }
+}
+
+pub fn Ctx.screen(ctx: Ctx, p: Point) -> Point { route_axes(p,ctx.across) }
+
+priv fn route_size(ctx: Ctx, v: u64) -> Point { ctx.screen(ctx.sizes[v]) }
+
+pub fn Ctx.cluster_ends(mut ctx: Ctx, on: [(Option<u64>,Option<u64>)]) {
+    let boxes: Map<u64,u64> = Map.new()
+    for i in 0..std.num.min(on.len(),ctx.ends.len()) {
+        for k in 0..2 {
+            let .Some(c) = (if k == 0 { on[i].0 } else { on[i].1 }) else { continue }
+            if c >= ctx.placed.clusters.len() { continue }
+            let b = ctx.placed.clusters[c]
+            if !route_nonempty(b) { continue }
+            let v = if boxes.lookup(c) is .Some(idx) { idx } else {
+                let idx = ctx.sizes.len()
+                let center = pt((b.x0 + b.x1) / 2.0,(b.y0 + b.y1) / 2.0)
+                let size = ctx.screen(pt(b.x1 - b.x0,b.y1 - b.y0))
+                let polygon = outline(.Rect,ctx.screen(center),size)
+                route_swap(mut polygon,ctx.across)
+                ctx.outlines.push(move polygon)
+                ctx.centers.push(center)
+                ctx.sizes.push(size)
+                ctx.shapes.push(.Rect)
+                ctx.stops.push(c)
+                boxes.insert(c,idx)
+                idx
+            }
+            if k == 0 { ctx.ends[i].0 = v } else { ctx.ends[i].1 = v }
+        }
+    }
+    if boxes.len() != 0 { ctx.twins = compute_twins(ctx.ends) }
+}
+
+/// Call after `cluster_ends`, or an edge that stops on a subgraph is routed around that subgraph.
+pub fn Ctx.homes(mut ctx: Ctx, nodes: Vec<Vec<u64>>, chains: [Vec<u64>]) {
+    ctx.homes = nodes.clone()
+    for c in ctx.stops { ctx.homes.push(chains[c].clone()) }
+}
+
+priv fn Ctx.in_home(ctx: Ctx, v: u64, cluster: u64) -> bool {
+    v < ctx.homes.len() && ctx.homes[v].contains(cluster)
+}
+
+pub fn Ctx.titles(mut ctx: Ctx, titles: Vec<Rect>) {
+    let before = ctx.label_rects.len()
+    ctx.label_rects.retain { item => item.0 != std.u64.MAX }
+    for r in titles {
+        ctx.label_rects.push((std.u64.MAX,if ctx.across { rect(r.y0,r.x0,r.y1,r.x1) } else { r }))
+    }
+    if !titles.is_empty() || before != ctx.label_rects.len() {
+        ctx.label_grid = grid_mapped(ctx.label_rects) { item => item.1 }
+    }
+}
+
+priv fn route_slot(ctx: Ctx, i: u64) -> (Option<f32>,Option<f32>) {
+    if i < ctx.slots.len() { ctx.slots[i] } else { (.None,.None) }
+}
+
+priv fn Ctx.flat_side(ctx: Ctx, v: u64) -> bool {
+    match ctx.shapes[v] {
+        .Cylinder | .LinedCylinder => !ctx.across,
+        s => NodeShape.flat(s)
+    }
+}
+
+priv fn Ctx.shape_reach(ctx: Ctx, v: u64) -> f32 {
+    let size = route_size(ctx,v)
+    let half = size.x / 2.0
+    if ctx.flat_side(v) { return (half - 10.0).max(half * 0.5) }
+    match ctx.shapes[v] {
+        .Stadium if !ctx.across => (half - size.y / 2.0 - 2.0).max(half * 0.4),
+        .Hexagon if !ctx.across => (half - size.y / 4.0 - 6.0).max(half * 0.4),
+        .Diamond | .Hexagon => half * 0.6,
+        _ => half * 0.45
+    }
+}
+
+priv fn port_reach(ctx: Ctx, v: u64) -> f32 {
+    if ctx.across && v < ctx.sizes.len() - ctx.stops.len() { 0.0 } else { ctx.shape_reach(v) }
+}
+
+priv fn Ctx.fan_reach(ctx: Ctx, v: u64) -> f32 {
+    let reach = ctx.shape_reach(v)
+    if ctx.flat_side(v) { reach.max(route_size(ctx,v).x / 2.0 - 6.0) } else { reach }
+}
+
+priv fn port_within(ctx: Ctx, v: u64, aim: f32, s: f32) -> Point {
+    let c = ctx.centers[v]
+    let reach = ctx.fan_reach(v)
+    let x = aim.clamp(c.x - reach,c.x + reach)
+    let poly = ctx.outlines[v].view_of()
+    let best: Option<f32> = .None
+    for i in 0..poly.len() {
+        let a = poly[i]
+        let b = poly[(i + 1) % poly.len()]
+        if (a.x - x) * (b.x - x) > 0.0 || (a.x - b.x).abs() < 0.0001 { continue }
+        let y = a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x)
+        if best is .Some(y0) && (y - y0) * s <= 0.0 { continue }
+        best = .Some(y)
+    }
+    if best is .Some(y) && (y - c.y) * s >= 0.0 { return pt(x,y) }
+    ctx.screen(boundary(ctx.shapes[v],ctx.screen(c),ctx.sizes[v],ctx.screen(pt(x,c.y + s * 10000.0))))
+}
+
+pub fn Ctx.right_outline_x(ctx: Ctx, v: u64, y: f32) -> f32 {
+    let poly = ctx.outlines[v].view_of()
+    let best: Option<f32> = .None
+    for i in 0..poly.len() {
+        let a = ctx.screen(poly[i])
+        let b = ctx.screen(poly[(i + 1) % poly.len()])
+        if (a.y - y) * (b.y - y) > 0.0 || (a.y - b.y).abs() < 0.0001 { continue }
+        let x = a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y)
+        if best is .Some(x0) && x <= x0 { continue }
+        best = .Some(x)
+    }
+    best ?? (ctx.screen(ctx.centers[v]).x + ctx.sizes[v].x / 2.0)
+}
+
+priv fn Ctx.clear_of(ctx: Ctx, v: u64, p: Point, gap: f32) -> bool {
+    let c = ctx.centers[v]
+    let size = route_size(ctx,v)
+    if (p.x - c.x).abs() > size.x / 2.0 + gap || (p.y - c.y).abs() > size.y / 2.0 + gap { return true }
+    let poly = ctx.outlines[v].view_of()
+    if contains_polygon(poly,p) { return false }
+    for k in 0..poly.len() {
+        if seg_dist(p,poly[k],poly[(k + 1) % poly.len()]) <= gap { return false }
+    }
+    true
+}
+
+priv fn route_add_box(mut boxes: Vec<Rect>, r: Rect) {
+    for b in boxes {
+        if b.x0 == r.x0 && b.y0 == r.y0 && b.x1 == r.x1 && b.y1 == r.y1 { return }
+    }
+    boxes.push(r)
+}
+
+priv fn Ctx.clear_segment(ctx: Ctx, i: u64, a: Point, b: Point, m0: f32, m1: f32) -> bool {
+    let q = rect(a.x.min(b.x) - 0.001,a.y.min(b.y) - 0.001,a.x.max(b.x) + 0.001,a.y.max(b.y) + 0.001)
+    let (from,to) = ctx.ends[i]
+    let nodes: Vec<u64> = []
+    let _ = grid_query(ctx.node_grid,q) { v =>
+        if v != from && v != to && grid_overlaps(ctx.node_boxes[v],q) { nodes.push(v) }
+        true
+    }
+    if nodes.len() > 1 {
+        nodes.sort()
+        nodes.dedup()
+    }
+    let boxes: Vec<Rect> = []
+    let _ = grid_query(ctx.label_grid,q) { idx =>
+        let (j,r) = ctx.label_rects[idx]
+        if j != i && grid_overlaps(r,q) { route_add_box(mut boxes,r) }
+        true
+    }
+    let _ = grid_query(ctx.cluster_grid,q) { idx =>
+        let (c,r) = ctx.cluster_rects[idx]
+        if grid_overlaps(r,q) && !ctx.in_home(from,c) && !ctx.in_home(to,c) { route_add_box(mut boxes,r) }
+        true
+    }
+    if nodes.is_empty() && boxes.is_empty() { return true }
+    samples_ok(a,b,m0,m1) { p =>
+        for v in nodes {
+            if !ctx.clear_of(v,p,NODE_GAP) { return false }
+        }
+        for r in boxes {
+            if p.x >= r.x0 && p.x <= r.x1 && p.y >= r.y0 && p.y <= r.y1 { return false }
+        }
+        true
+    }
+}
+
+priv fn route_clear(ctx: Ctx, i: u64, a: Point, b: Point) -> bool {
+    ctx.clear_segment(i,a,b,0.0,0.0)
+}
+
+priv fn Ctx.curve_for(ctx: Ctx, i: u64, anchors: [Point]) -> Vec<Point> {
+    let slopes = anchor_slopes(anchors)
+    for k in 1..anchors.len() {
+        if (slopes[k - 1] != 0.0 || slopes[k] != 0.0)
+            && !ctx.clear_segment(i,anchors[k - 1],anchors[k],slopes[k - 1],slopes[k]) {
+            slopes[k - 1] = 0.0
+            slopes[k] = 0.0
+        }
+    }
+    curve_with_slopes(anchors,slopes)
+}
+
+priv fn Ctx.end_port(ctx: Ctx, v: u64, slot: Option<f32>, aim: f32, s: f32) -> Point {
+    if slot is .Some(x) { return port_within(ctx,v,x,s) }
+    let c = ctx.centers[v].x
+    let r = port_reach(ctx,v)
+    port_within(ctx,v,aim.clamp(c - r,c + r),s)
+}
+
+priv fn Ctx.near(ctx: Ctx, i: u64, v: u64, toward: Point, s: f32, slot: Option<f32>) -> Option<Point> {
+    if slot is .Some(x) {
+        let p = port_within(ctx,v,x,s)
+        if route_clear(ctx,i,p,toward) { return .Some(p) }
+    }
+    let c = ctx.centers[v].x
+    let r = port_reach(ctx,v)
+    let (span,aim) = if r > 0.0 { (r,toward.x) } else { (ctx.shape_reach(v),c) }
+    let xs: [f32;10] = [0.0;10]
+    for k in 0..9 { xs[k] = c - span + 2.0 * span * k.to_f32() / 8.0 }
+    xs[9] = aim.clamp(c - span,c + span)
+    std.slice.sort_by(mut xs) { a,b =>
+        let order = route_cmp((a - aim).abs(),(b - aim).abs())
+        if order is .Equal { route_cmp(a,b) } else { order }
+    }
+    for x in xs {
+        let p = port_within(ctx,v,x,s)
+        if route_clear(ctx,i,p,toward) { return .Some(p) }
+    }
+    .None
+}
+
+priv fn Ctx.anchors(ctx: Ctx, i: u64, path: [Point], all: bool, at: Option<u64>) -> Vec<Point> {
+    let (from,to) = ctx.ends[i]
+    let n = path.len()
+    let s0 = (path[1].y - path[0].y).signum()
+    let s1 = (path[n - 1].y - path[n - 2].y).signum()
+    if !all && at.is_none() && route_direct(ctx,i,path,s0,s1) is .Some((a,b)) { return [a,b] }
+    let (slot0,slot1) = route_slot(ctx,i)
+    let start = ctx.end_port(from,slot0,path[1].x,s0)
+    let end = ctx.end_port(to,slot1,path[n - 2].x,-s1)
+    if !all && at.is_none() && s0 == s1 {
+        let lane = single_lane(ctx,i,path,start,end,s0)
+        if lane.is_some() { return lane ?? [] }
+    }
+    let out: Vec<Point> = Vec.with_capacity(n)
+    out.push(start)
+    let k: u64 = 0
+    while k < n - 1 {
+        let stop = if all { k + 1 } else if at is .Some(j) && j > k { j } else { n - 1 }
+        let next = stop
+        let p = if next == n - 1 { end } else { path[next] }
+        while next > k + 1 && !route_clear(ctx,i,out[out.len() - 1],p) {
+            next -= 1
+            p = path[next]
+        }
+        out.push(p)
+        k = next
+    }
+    let m = out.len()
+    if ctx.near(i,from,out[1],s0,slot0) is .Some(a) { out[0] = a }
+    if ctx.near(i,to,out[m - 2],-s1,slot1) is .Some(b) { out[m - 1] = b }
+    out
+}
+
+priv fn route_point_index(points: [Point], p: Point) -> Option<u64> {
+    for k in 0..points.len() {
+        if points[k].x == p.x && points[k].y == p.y { return .Some(k) }
+    }
+    .None
+}
+
+priv fn Ctx.label_x(ctx: Ctx, i: u64, l: Point, size: Point, prev: Point, next: Point, s: f32, h: f32) -> f32 {
+    let overshoot = l.x < prev.x.min(next.x) - 0.5 || l.x > prev.x.max(next.x) + 0.5
+    let xs: [f32;2] = [next.x,prev.x]
+    for x in xs {
+        if ((l.x - x).abs() <= 8.0 || overshoot)
+            && (l.y - h - prev.y) * s > 4.0 && (next.y - (l.y + h)) * s > 4.0
+            && label_fits(ctx,i,pt(x,l.y),size)
+            && route_clear(ctx,i,prev,pt(x,l.y - h)) && route_clear(ctx,i,pt(x,l.y + h),next) {
+            return x
+        }
+    }
+    l.x
+}
+
+priv fn Ctx.path_anchors(ctx: Ctx, i: u64, path: [Point]) -> CachedRoute {
+    let label = ctx.placed.labels[i]
+    let anchors = ctx.anchors(i,path,ctx.twins[i],.None)
+    if !ctx.twins[i] && label is .Some(l) && ctx.labels[i] is .Some(size) {
+        let line = ctx.curve_for(i,anchors)
+        if route_along(line,l.y) is .Some(x) {
+            if route_along(line,l.y - size.y / 2.0) is .Some(a)
+                && route_along(line,l.y + size.y / 2.0) is .Some(b)
+                && (a - b).abs() < 1.0 && label_fits(ctx,i,pt(x,l.y),size) {
+                return CachedRoute { anchors, label:.Some(pt(x,l.y)) }
+            }
+        }
+        anchors = ctx.anchors(i,path,false,route_point_index(path,l))
+        if route_point_index(anchors,l) is .Some(k) && k > 0 && k + 1 < anchors.len() {
+            let prev = anchors[k - 1]
+            let next = anchors[k + 1]
+            let s = (next.y - prev.y).signum()
+            let h = size.y / 2.0 * s
+            let x = ctx.label_x(i,l,size,prev,next,s,h)
+            anchors[k] = pt(x,l.y - h)
+            let inserted = try anchors.insert_copy(k + 1,pt(x,l.y + h))
+            assert inserted.is_ok()
+            return CachedRoute { anchors, label:.Some(pt(x,l.y)) }
+        }
+    }
+    CachedRoute { anchors, label }
+}
+
+priv fn Ctx.route_anchors(ctx: Ctx, i: u64, flip: bool) -> CachedRoute {
+    if !flip { return ctx.path_anchors(i,ctx.placed.paths[i]) }
+    let path = ctx.placed.paths[i].clone()
+    path.reverse()
+    ctx.path_anchors(i,path)
+}
+
+pub fn Ctx.fanned(mut ctx: Ctx, flip: bool) {
+    let count = ctx.ends.len()
+    let natural: Vec<Point> = Vec.filled(count,pt(0.0,0.0))
+    let sides: Vec<(i8,i8)> = Vec.filled(count,(0,0))
+    let cached: Vec<CachedRoute> = Vec.from_fn(count) { _ => CachedRoute {} }
+    ctx.slots = Vec.filled(count,(.None,.None))
+    let ends: Vec<FanEnd> = Vec.with_capacity(count * 2)
+    for pass in 0..2 {
+        ends.clear()
+        for i in 0..count {
+            let (from,to) = ctx.ends[i]
+            if from == to || i >= ctx.placed.paths.len() || ctx.placed.paths[i].len() < 2 { continue }
+            if cached[i].anchors.is_empty() { cached[i] = ctx.route_anchors(i,flip) }
+            let anchors = cached[i].anchors.view_of()
+            let n = anchors.len()
+            if pass == 0 {
+                let s0 = (anchors[1].y - anchors[0].y).signum()
+                let s1 = (anchors[n - 1].y - anchors[n - 2].y).signum()
+                sides[i] = (if -s0 > 0.0 { -1 } else { 1 },if s1 > 0.0 { -1 } else { 1 })
+                natural[i] = pt(anchors[0].x,anchors[n - 1].x)
+            }
+            ends.push(FanEnd { node:from, side:sides[i].0, natural:natural[i].x,
+                               target:departure(anchors,true), edge:i, start:true })
+            ends.push(FanEnd { node:to, side:sides[i].1, natural:natural[i].y,
+                               target:departure(anchors,false), edge:i, start:false })
+        }
+        ends.sort_by { a,b =>
+            if a.node != b.node { a.node.cmp(b.node) }
+            else if a.side != b.side { a.side.cmp(b.side) }
+            else { route_cmp(a.natural,b.natural) }
+        }
+        let changed = false
+        let first: u64 = 0
+        while first < ends.len() {
+            let node = ends[first].node
+            let end = first + 1
+            while end < ends.len() && ends[end].node == node && ends[end].side == ends[first].side {
+                end += 1
+            }
+            let xs = spread(ends.view_of()[first..end],ctx.centers[node].x,ctx.fan_reach(node))
+            for k in first..end {
+                let e = ends[k]
+                let i = e.edge
+                let x = xs[k - first]
+                let prev = (if e.start { ctx.slots[i].0 } else { ctx.slots[i].1 }) ?? e.natural
+                if end - first > 1 || (x - e.natural).abs() > 0.5 {
+                    if e.start { ctx.slots[i].0 = .Some(x) } else { ctx.slots[i].1 = .Some(x) }
+                }
+                if (x - prev).abs() > 0.5 {
+                    cached[i] = CachedRoute {}
+                    changed = true
+                }
+            }
+            first = end
+        }
+        if !changed { break }
+    }
+    ctx.cached_flip = flip
+    ctx.cached = cached
+}
+
+pub fn Ctx.route(ctx: Ctx, i: u64, flip: bool, insets: Point) -> Route {
+    let cached = if flip == ctx.cached_flip && i < ctx.cached.len() && !ctx.cached[i].anchors.is_empty() {
+        ctx.cached[i].clone()
+    } else {
+        ctx.route_anchors(i,flip)
+    }
+    let label = cached.label.map { move p => ctx.screen(p) }
+    let anchors = cached.anchors
+    let n = anchors.len()
+    let s0 = (anchors[1].y - anchors[0].y).signum()
+    let s1 = (anchors[n - 1].y - anchors[n - 2].y).signum()
+    let tip_start = ctx.screen(anchors[0])
+    let tip_end = ctx.screen(anchors[n - 1])
+    if (anchors[1].y - anchors[0].y).abs() > insets.x + 4.0 {
+        anchors[0].y += s0 * insets.x
+    }
+    if (anchors[n - 1].y - anchors[n - 2].y).abs() > insets.y + 4.0 {
+        anchors[n - 1].y -= s1 * insets.y
+    }
+    let curve = ctx.curve_for(i,anchors)
+    route_swap(mut curve,ctx.across)
+    Route { curve, tip_start, tip_end, dir_start:ctx.screen(pt(0.0,-s0)), dir_end:ctx.screen(pt(0.0,s1)), label }
+}

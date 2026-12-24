@@ -1,0 +1,333 @@
+namespace mrow.insights
+
+@derive(Copy,Eq)
+pub enum Chart { Ages, Authors, Mine, Pace }
+
+@derive(Copy)
+pub struct State {
+    pub hover: Option<(Chart, u64)> = .None
+}
+
+@derive(Copy)
+pub enum Msg { Close, Leader, Hover(Chart,Option<u64>) }
+
+fn close_id() -> ui.Id { ui.key("root").child("insights").child("mid").child("sheet").child("header").child("close-insights") }
+
+pub fn is_open(s: mrow.App) -> bool { s.insights.is_some() && s.store.prefs.experimental_insights }
+
+pub fn show(mut s: mrow.App, mut fx: mrow.Fx) {
+    if !s.store.prefs.experimental_insights { s.store.show("Turn on Insights in Settings → Experimental."); return }
+    mrow.settings.close(mut s)
+    s.insights = .Some(State {})
+    fx.push(.FocusQuietly(close_id()))
+}
+
+pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    let .Some(state) = app.insights else { return }
+    match m {
+        .Close => app.insights = .None
+        .Leader => {
+            let r = read(app.store,app.wall)
+            if r.who.leader() is .Some(a) {
+                app.insights = .None
+                app.store.author_filter = .Some(a.person.username.clone())
+                app.store.set_mode(.ToReview,app.wall)
+            }
+        }
+        .Hover(chart,at) => {
+            if at is .Some(i) { app.insights = .Some(State { hover: .Some((chart,i)) }) }
+            else if state.hover is .Some(h) && h.0 == chart { app.insights = .Some(State {}) }
+        }
+    }
+}
+
+pub struct Reading {
+    pub noun: str
+    pub account: str
+    pub updated: str
+    pub unloaded: str
+    pub ages: data.insights.Ages
+    pub who: data.insights.Authors
+    pub snoozed: u64
+    pub mine: data.insights.Standings
+    pub mine_error: Option<str>
+    pub window: i64
+    pub pace: Option<data.insights.Pace>
+}
+
+priv fn sentence(error: str) -> str {
+    let n = error.len()
+    while n > 0 && error.byte(n-1) == 46u8 { n -= 1 }
+    "${error[..n]}."
+}
+
+pub fn read(store: data.Store, now: data.Date) -> Reading {
+    let asked: Vec<data.insights.Asked> = []
+    for place in store.items(.ToReview) {
+        let item = store.at(place)
+        let since = if store.came_back_at(item) is .Some(c) { c.at } else { item.requested_at }
+        asked.push(data.insights.Asked { item,since })
+    }
+    let standings: Vec<data.mine.Standing> = []
+    for place in store.items(.Mine) { standings.push(store.status_of(store.at(place),now).standing) }
+    let reviews: Vec<data.Date> = []
+    let snoozed = 0u64
+    let open = store.open()
+    let done = store.done()
+    for place in open {
+        let item = store.at(place)
+        if store.is_held(item) && store.turn_of(item).to_review() { snoozed += 1 }
+        if item.my_review_at is .Some(at) { reviews.push(at) }
+    }
+    for place in done { if store.at(place).my_review_at is .Some(at) { reviews.push(at) } }
+    let account = store.forge.name()
+    let last = store.last_refreshed()
+    let updated = ""
+    let unloaded = ""
+    if last is .Some(at) {
+        let ago = data.relative(at,now)
+        updated = if ago == "now" { "updated just now" } else { "updated $ago" }
+    } else if open.is_empty() && done.is_empty() && standings.is_empty() {
+        unloaded = if store.error() is .Some(e) { "The $account queue couldn’t be loaded: ${sentence(e)}" }
+            else { "The $account queue hasn’t loaded yet, so there is nothing to count." }
+    }
+    let window = store.prefs.days_back()
+    Reading { noun: store.forge.noun(), account,updated,unloaded,snoozed,window,
+        ages: data.insights.ages(asked,now,store.zone), who: data.insights.authors(asked,5),
+        mine: data.insights.standings(standings), mine_error: store.mine_error(),
+        pace: data.insights.pace(reviews,window,last ?? now,store.zone) }
+}
+
+pub fn included(r: Reading) -> str {
+    let noun = r.noun
+    let out = "Counted from the ${r.account} queue Mrow already holds"
+    if !r.updated.is_empty() { out.push(", ${r.updated}") }
+    out.push(". Nothing more is fetched and nothing is estimated.")
+    if r.ages.total()>0 { out.push(" A wait runs in calendar days from the last time you were asked, or from when the $noun came back after your review.") }
+    match r.ages.guessed {
+        0 => {}
+        1 => out.push(" One has no request date, so its wait runs from when it was opened.")
+        n => out.push(" $n have no request date, so their wait runs from when they were opened.")
+    }
+    match r.snoozed {
+        0 => {}
+        1 => out.push(" One snoozed $noun is left out.")
+        n => out.push(" $n snoozed ${noun}s are left out.")
+    }
+    if r.pace is .Some(p) && p.total()>0 {
+        out.push(" Each $noun sits on the day of your latest review of it, so a second round moves it instead of adding one. Finished ${noun}s are loaded ${r.window} days back (Settings → Queue), which is as far as the days go.")
+    }
+    move out
+}
+
+pub fn day_name(day: i64) -> str {
+    let weekdays = ["Thu","Fri","Sat","Sun","Mon","Tue","Wed"]
+    let months = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
+    let d = std.time.civil_from_days(day)
+    let num: u8 = d.day
+    let month: u8 = d.month
+    "${weekdays[((day%7+7)%7).to_u64()]} $num ${months[month.to_u64()-1]}"
+}
+
+priv struct Section {
+    priv key: str
+    priv about: str
+    priv finding: str
+    priv note: str = ""
+    priv follow: str = ""
+    priv kind: Chart
+    priv chart: kit.Chart
+    priv figures: Vec<kit.Sample> = []
+    priv height: f32 = 0.0
+}
+
+priv fn section(r: Reading, kind: Chart, state: State) -> Section {
+    let (key,about,id) = match kind {
+        .Ages => ("insights-waiting","Waiting on you","insights-ages")
+        .Authors => ("insights-who","Who is waiting","insights-authors")
+        .Mine => ("insights-mine-row","Your own","insights-mine")
+        .Pace => ("insights-pace-row","Your reviews, day by day","insights-pace")
+    }
+    let c = kit.Chart { key: id,label: "" }
+    if state.hover is .Some(h) && h.0 == kind { c.hover = .Some(h.1) }
+    let noun = r.noun
+    let finding = ""
+    let follow = ""
+    let note = ""
+    let figures: Vec<kit.Sample> = []
+    match kind {
+        .Ages => {
+            finding = r.ages.headline(noun) ?? "Nothing is waiting on your review."
+            if r.ages.total()>0 {
+                for i in 0..data.insights.AGES.len() {
+                    c.values.push(kit.Sample { name: data.insights.AGES[i].label(), count: r.ages.counts[i] })
+                }
+                c.marks = r.ages.marks()
+            }
+        }
+        .Authors => {
+            finding = r.who.headline(noun) ?? ""
+            for a in r.who.top { c.values.push(kit.Sample { name: a.person.name.clone(), count: a.count }) }
+            c.marks = r.who.marks()
+            note = r.who.rest_line() ?? ""
+            if r.who.leader() is .Some(a) { follow = "Show ${a.first_name()}’s in To review" }
+        }
+        .Mine => {
+            finding = r.mine.headline(noun) ?? if r.mine_error is .Some(e) { "Your own ${noun}s couldn’t be loaded: ${sentence(e)}" }
+                else { "You have no open ${noun}s." }
+            for pair in r.mine.counts { c.values.push(kit.Sample { name: pair.standing.label(), count: pair.count }) }
+            c.marks = r.mine.marks()
+        }
+        .Pace => if r.pace is .Some(pace) {
+            finding = pace.headline(noun) ?? "None of the loaded ${noun}s has a review of yours in the last ${pace.days.len()} days."
+            if pace.total()>0 {
+                c.series = "Reviewed"
+                c.marks = pace.marks()
+                let most = 0u64
+                let fewest = std.u64.MAX
+                for d in pace.days {
+                    c.values.push(kit.Sample { name: day_name(d.day),count: d.count })
+                    most = std.num.max(most,d.count)
+                    fewest = std.num.min(fewest,d.count)
+                }
+                figures = [kit.Sample { name: "Most in a day",count: most }, kit.Sample { name: "Fewest",count: fewest }, c.values[c.values.len()-1].clone()]
+            }
+        } else {
+            let days = if r.window == 1 { "one day" } else { "${r.window} days" }
+            finding = "Finished ${noun}s are loaded $days back, too few to draw a pace from. Settings → Queue sets how far Done looks."
+        }
+    }
+    for s in c.values { c.top = std.num.max(c.top,s.count) }
+    if kind == .Ages || kind == .Pace { c.top = data.insights.axis_top(c.top) }
+    c.label = "$about. $finding"
+    Section { key,about,finding,note,follow,kind,chart: move c,figures }
+}
+
+priv fn finding_type() -> kit.Type { kit.serif(16.0,kit.REGULAR).lines(1.4) }
+priv fn note_type() -> kit.Type { kit.sans(12.0,kit.REGULAR).lines(1.45) }
+
+priv fn measure(mut v: ui.View<mrow.Msg>, mut part: Section) {
+    let width = if part.chart.values.is_empty() { 560.0f32 } else { 264.0f32 }
+    let height = 21.0f32+kit.lay(mut v,part.finding,[],finding_type(),kit.Wrap { width }).height()
+    if !part.note.is_empty() { height += 8.0+kit.lay(mut v,part.note,[],note_type(),kit.Wrap { width }).height() }
+    if !part.follow.is_empty() { height += 42.0 }
+    if !part.chart.values.is_empty() {
+        let plot: f32 = match part.kind {
+            .Ages => 142.0
+            .Pace => 170.0
+            _ => part.chart.values.len().to_f32()*20.0-4.0
+        }
+        height = std.num.max(height,plot)
+    }
+    part.height = height+40.0
+}
+
+priv fn evidence(mut v: ui.View<mrow.Msg>, p: kit.Pal, part: Section, width: f32, names: f32, id: u64) {
+    let c = part.chart
+    if part.kind == .Mine || part.kind == .Authors {
+        kit.horizontal_bars(mut v,p,c,width,names) { at => mrow.Msg.Insights(id,.Hover(part.kind,at)) }
+        return
+    }
+    let description = if part.kind == .Pace { kit.figures(part.figures) } else { kit.figures(c.values) }
+    kit.plot(mut v,p,c,width,104.0,description) { at => mrow.Msg.Insights(id,.Hover(part.kind,at)) }
+    if part.figures.is_empty() { return }
+    v.row("insights-pace-figures",ui.Box { gap: 16.0, pad: ui.Insets { top: 8.0 } }) { mut v =>
+        v.decorative()
+        for i in 0..part.figures.len() {
+            let s = part.figures[i]
+            v.row("pair-$i",ui.Box { w: .Hug,gap: 5.0 }) { mut v =>
+                kit.label(mut v,"name",s.name,kit.chart_type(),p.tertiary)
+                kit.label(mut v,"count","${s.count}",kit.chart_type(),p.text)
+            }
+        }
+    }
+}
+
+priv fn row(app: mrow.App, mut v: ui.View<mrow.Msg>, p: kit.Pal, part: Section, width: f32, names: f32, id: u64) {
+    let chart = !part.chart.values.is_empty()
+    let claim = if chart { 264.0f32 } else {
+        std.num.min(560.0f32,std.num.max(kit.width_of(mut v,part.about,kit.sans(12.0,kit.MEDIUM)),kit.width_of(mut v,part.finding,finding_type())))
+    }
+    kit.rule(mut v,p,"${part.key}-rule")
+    v.row(part.key,ui.Box { gap: 32.0, h: .Fixed(part.height),pad: ui.Insets { top: 18.0,bottom: 22.0 } }) { mut v =>
+        v.col("claim",ui.Box { w: .Fixed(claim) }) { mut v =>
+            kit.line(mut v,"about",part.about,kit.sans(12.0,kit.MEDIUM),p.tertiary,.Fill)
+            v.spacer("gap",.Fill,.Fixed(6.0))
+            mrow.markdown.paragraph(mut v,app,p,"finding",part.finding,finding_type(),p.text,claim,id)
+            if !part.note.is_empty() {
+                v.spacer("before-note",.Fill,.Fixed(6.0))
+                mrow.components.prose(mut v,"note",part.note,note_type(),p.secondary,claim,2.0)
+            }
+            if !part.follow.is_empty() {
+                v.spacer("before-leader",.Fill,.Fixed(12.0))
+                mrow.components.action_button(mut v,p,"insights-show-leader",kit.ActionButton { title: part.follow.clone() },.Insights(id,.Leader))
+            }
+        }
+        if chart {
+            v.col("evidence",ui.Box {}) { mut v => evidence(mut v,p,part,width-296.0,names,id) }
+        }
+    }
+}
+
+pub fn view(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) {
+    if !is_open(app) { return }
+    let .Some(state) = app.insights else { return }
+    let p = kit.pal_for(app.dark,if app.dark { app.store.prefs.dark_theme } else { app.store.prefs.light_theme })
+    let id = layout.window
+    let r = read(app.store,app.wall)
+    let subtitle = if r.updated.is_empty() { r.account.clone() } else { "${r.account} · ${r.updated}" }
+    let width = std.num.min(800.0f32,v.vp().w-32.0)-56.0
+    let parts: Vec<Section> = []
+    let names = 0.0f32
+    let height = 80.0f32
+    let body = included(r)
+    let ty = kit.sans(12.5,kit.REGULAR).lines(1.45)
+    if !r.unloaded.is_empty() {
+        height += 47.0+kit.lay(mut v,r.unloaded,[],finding_type(),kit.Wrap { width: 560.0 }).height()
+    } else {
+        for kind in [Chart.Ages,Chart.Authors,Chart.Mine,Chart.Pace] {
+            let part = section(r,kind,state)
+            if part.finding.is_empty() { continue }
+            measure(mut v,mut part)
+            height += 1.0+part.height
+            if kind == .Authors || kind == .Mine {
+                for s in part.chart.values { names = std.num.max(names,kit.width_of(mut v,s.name,kit.chart_type())) }
+            }
+            parts.push(move part)
+        }
+        height += 60.0+kit.lay(mut v,body,[],ty,kit.Wrap { width: 540.0 }).height()
+    }
+    let viewport = std.num.min(height,v.vp().h-32.0)-80.0
+    kit.sheet(mut v,p,"insights","Insights",800.0,height,mrow.Msg.Insights(id,.Close)) { mut v =>
+        mrow.paging.keys(id, mut v)
+        v.row("header",ui.Box { h: .Fixed(64.0), pad: ui.Insets { left: 12.0,right: 12.0,top: 4.0 } }) { mut v =>
+            v.col("titles",ui.Box { gap: 4.0 }) { mut v =>
+                kit.line(mut v,"title","Insights",kit.serif(20.0,kit.SEMIBOLD),p.text,.Fill)
+                kit.line(mut v,"account",subtitle,kit.sans(12.0,kit.REGULAR).tabular(),p.secondary,.Fill)
+            }
+            kit.chrome_button(mut v,p,"close-insights",kit.ChromeButton { title: "Close",icon: .Some(kit.icons.CLOSE),icon_size: 13.0 },mrow.Msg.Insights(id,.Close))
+            kit.tip(mut v, app.tips, "Close", []) { move act => .Frame(id, .Tip(move act)) }
+        }
+        v.scroll("insights-page",ui.Box { h: .Fixed(viewport) }) { mut v =>
+            v.col("page",ui.Box { pad: ui.Insets { left: 12.0,right: 12.0,bottom: if r.unloaded.is_empty() { 28.0 } else { 0.0 } } }) { mut v =>
+                if !r.unloaded.is_empty() {
+                    kit.rule(mut v,p,"rule")
+                    v.col("insights-unloaded",ui.Box { pad: ui.Insets { top: 18.0,bottom: 28.0 } }) { mut v =>
+                        v.describe(0u8,"status")
+                        let room = std.num.min(560.0f32,kit.width_of(mut v,r.unloaded,finding_type()))
+                        mrow.components.prose(mut v,"why",r.unloaded,finding_type(),p.text,room)
+                    }
+                } else {
+                    for part in parts { row(app,mut v,p,part,width,names,id) }
+                    v.col("insights-colophon",ui.Box {}) { mut v =>
+                        kit.rule(mut v,p,"rule")
+                        v.spacer("above",.Fill,.Fixed(3.0))
+                        mrow.components.prose(mut v,"about","What’s included",kit.sans(12.0,kit.MEDIUM),p.text,width,10.0)
+                        v.spacer("below",.Fill,.Fixed(3.0))
+                        mrow.markdown.paragraph(mut v,app,p,"included",body,ty,p.secondary,540.0,id,true)
+                    }
+                }
+            }
+        }
+    }
+}

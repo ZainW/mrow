@@ -1,0 +1,254 @@
+namespace diagrams
+
+@derive(Copy, Eq, Show)
+priv enum C4Base { Person, System, Container, Component }
+
+@derive(Copy, Eq, Show)
+priv enum C4Store { Plain, Db, Queue }
+
+priv struct C4Element {
+    priv base: C4Base
+    priv store: C4Store
+    priv external: bool
+    priv label: str
+    priv techn: str
+    priv descr: str
+    priv boundary: Option<u64>
+}
+
+priv struct C4 {
+    priv title: Option<str> = .None
+    priv elements: Vec<C4Element> = []
+    priv boundaries: Vec<ClusterSpec> = []
+    priv edges: Vec<Edge> = []
+}
+
+priv struct C4Rel {
+    priv from: str
+    priv to: str
+    priv label: str
+    priv techn: str
+    priv both: bool
+    priv way: C4Way
+}
+
+// Rel_U puts the target above the source. Rel_Back points at the source.
+@derive(Copy)
+priv enum C4Way { Down, Up, Back }
+
+priv fn parse_c4(kind: str, _header: SourceLine, body: [SourceLine], max_items: u64) -> C4 fails { Error } {
+    let d = C4 {}
+    let ids: Map<str, u64> = []
+    let rels: Vec<C4Rel> = []
+    let stack: Vec<u64> = []
+    let skipped = Skipped {}
+    for line in body {
+        let s = line.text
+        if s.starts_with("}") {
+            if (try stack.pop()).is_err() { skipped.record(line.line, s) }
+            continue
+        }
+        if word(s, "title") is .Some(rest) {
+            let t = clean_quoted(rest)
+            d.title = if t.is_empty() { .None } else { .Some(t) }
+            continue
+        }
+        let open = s.find("(") ?? s.len()
+        let close = s.rfind(")") ?? 0
+        if open >= close {
+            skipped.record(line.line, s)
+            continue
+        }
+        let name = trim_unicode(s[..open])
+        let (args, named) = c4_args(s[open+1..close])
+        let parent: Option<u64> = if stack.is_empty() { .None } else { .Some(stack[stack.len()-1]) }
+        if c4_boundary(name) is .Some(default_type) {
+            if stack.len() >= MAX_DEPTH { fail depth_limit(kind) }
+            let ty = args.get_cloned(2) ?? ""
+            if ty.is_empty() { ty = default_type }
+            let title = args.get_cloned(1) ?? args.get_cloned(0) ?? ""
+            if !ty.is_empty() { title.push("\n[$ty]") }
+            d.boundaries.push(ClusterSpec { title, parent })
+            if trim_unicode(s[close+1..]).starts_with("{") {
+                stack.push(d.boundaries.len()-1)
+            }
+        } else if c4_element(name) is .Some((base, store, external)) {
+            if args.is_empty() || args[0].is_empty() {
+                skipped.record(line.line, s)
+                continue
+            }
+            let has_tech = base is .Container | .Component
+            let techn = named.remove("techn") ?? if has_tech { args.get_cloned(2) ?? "" } else { "" }
+            let descr = named.remove("descr") ?? args.get_cloned(if has_tech { 3 } else { 2 }) ?? ""
+            ids.insert(args[0].clone(), d.elements.len())
+            d.elements.push(C4Element {
+                base, store, external, label:args.get_cloned(1) ?? "", techn, descr, boundary:parent
+            })
+        } else if c4_relation(name) is .Some((both, way, indexed)) {
+            let i: u64 = if indexed { 1 } else { 0 }
+            rels.push(C4Rel {
+                from:args.get_cloned(i) ?? "",
+                to:args.get_cloned(i+1) ?? "",
+                label:args.get_cloned(i+2) ?? "",
+                techn:named.remove("techn") ?? args.get_cloned(i+3) ?? "",
+                both, way
+            })
+        } else if !name.starts_with("Update") {
+            skipped.record(line.line, s)
+        }
+        if d.elements.len() + d.boundaries.len() + rels.len() > max_items { fail item_limit(kind, max_items) }
+    }
+    // Resolve aliases after all declarations. Only resolved steps get a number.
+    for r in rels {
+        let .Some(a) = ids.lookup(r.from) else { continue }
+        let .Some(b) = ids.lookup(r.to) else { continue }
+        let label = if kind == "C4Dynamic" { "${d.edges.len()+1}: ${r.label}" } else { r.label.clone() }
+        if !r.techn.is_empty() { label.push("\n[${r.techn}]") }
+        let other: Head = if r.both { .Arrow } else { .None }
+        let (from, to, start, end): (u64, u64, Head, Head) = match r.way {
+            .Down => (a, b, other, .Arrow),
+            .Up => (b, a, .Arrow, other),
+            .Back => (a, b, .Arrow, other)
+        }
+        d.edges.push(Edge {
+            from, to, start, end, label:if trim_unicode(label).is_empty() { .None } else { .Some(label) }
+        })
+    }
+    if d.elements.is_empty() { fail skipped.no_items(kind) }
+    d
+}
+
+// Commas in quoted values belong to the argument. Named arguments don't use a position.
+priv fn c4_args(s: str) -> (Vec<str>, Map<str, str>) {
+    let pos: Vec<str> = []
+    let named: Map<str, str> = []
+    let quoted = false
+    let start: u64 = 0
+    for i in 0..=s.len() {
+        if i < s.len() {
+            if s.byte(i) == '"' { quoted = !quoted }
+            if quoted || s.byte(i) != ',' { continue }
+        }
+        let p = trim_unicode(s[start..i])
+        if p.starts_with("$") {
+            if (try p[1..].split_once("=")) is .Ok(pair) {
+                named.insert(trim_unicode(pair.before).to_owned(), clean_quoted(pair.after))
+            }
+        } else {
+            pos.push(clean_quoted(p))
+        }
+        start = i+1
+    }
+    (pos, named)
+}
+
+// The type shown on the boundary when none was specified.
+priv fn c4_boundary(name: str) -> Option<str> {
+    match name {
+        "Boundary" | "Deployment_Node" | "Node" | "Node_L" | "Node_R" => .Some(""),
+        "Enterprise_Boundary" => .Some("Enterprise"),
+        "System_Boundary" => .Some("System"),
+        "Container_Boundary" => .Some("Container"),
+        _ => .None
+    }
+}
+
+priv fn c4_element(raw: str) -> Option<(C4Base, C4Store, bool)> {
+    let external = raw.ends_with("_Ext")
+    let end = if external { raw.len()-4 } else { raw.len() }
+    let name: view str = raw[..end]
+    for (prefix, base) in [
+        ("Person", C4Base.Person), ("System", C4Base.System),
+        ("Container", C4Base.Container), ("Component", C4Base.Component)
+    ] {
+        if !name.starts_with(prefix) { continue }
+        let store: C4Store = match name[prefix.len()..] {
+            "" => .Plain,
+            "Db" if base != .Person => .Db,
+            "Queue" if base != .Person => .Queue,
+            _ => return .None
+        }
+        return .Some((base, store, external))
+    }
+    .None
+}
+
+priv fn c4_relation(name: str) -> Option<(bool, C4Way, bool)> {
+    let both = name.starts_with("BiRel")
+    if !both && !name.starts_with("Rel") { return .None }
+    let i: u64 = if both { 5 } else { 3 }
+    match name[i..] {
+        "Index" => .Some((both, .Down, true)),
+        "_Back" => .Some((both, .Back, false)),
+        "_U" | "_Up" => .Some((both, .Up, false)),
+        "" | "_D" | "_Down" | "_L" | "_Left" | "_R" | "_Right" | "_Neighbor" => .Some((both, .Down, false)),
+        _ => .None
+    }
+}
+
+priv fn c4_stereotype(e: C4Element) -> str {
+    let base = match e.base {
+        .Person => "person",
+        .System => "system",
+        .Container => "container",
+        .Component => "component"
+    }
+    let store = match e.store {
+        .Plain => "",
+        .Db => "_db",
+        .Queue => "_queue"
+    }
+    let prefix = if e.external { "external_" } else { "" }
+    "«$prefix$base$store»"
+}
+
+priv fn c4_fill(e: C4Element) -> Color {
+    if e.external { return oklch(if e.base == .Person { 0.46 } else { 0.64 }, 0.0, 0.0) }
+    let l: f32 = match e.base {
+        .Person => 0.36,
+        .System => 0.48,
+        .Container => 0.6,
+        .Component => 0.76
+    }
+    oklch(l, 0.11 - (l - 0.36) * 0.12, 252.0)
+}
+
+priv const C4_SPACING: Spacing = Spacing { node:44.0, rank:64.0, cluster:20.0 }
+
+priv fn draw_c4(d: C4, paint: Style, metric: Run -> Size) -> Option<Scene> {
+    let note = small(paint)
+    let italic = Font { italic:true, ..note }
+    let heading = bold(paint.font)
+    let nodes: Vec<DrawNode> = []
+    for e in d.elements {
+        let techn = if e.techn.is_empty() { "" } else { "[${e.techn}]" }
+        let lines: Vec<(Measured, Font)> = []
+        let w: f32 = 0.0
+        let h: f32 = 0.0
+        for (t, font) in [
+            (c4_stereotype(e), italic), (e.label.clone(), heading), (techn, italic), (e.descr.clone(), note)
+        ] {
+            if t.is_empty() { continue }
+            let m = measure_wrap(t, font, 190.0, metric)
+            w = w.max(m.size.x)
+            h += m.size.y + 3.0
+            lines.push((m, font))
+        }
+        let shape: NodeShape = match e.store {
+            .Plain => .Round,
+            .Db => .Cylinder,
+            .Queue => .HCylinder
+        }
+        let person = e.base == .Person
+        w += if shape == .HCylinder { 52.0 } else { 32.0 }
+        w = w.max(150.0)
+        h = h + 22.0 + if person { PERSON } else { 0.0 }
+        if shape == .Cylinder { h += 3.0 * rim(w) }
+        let fill = c4_fill(e)
+        let border = oklch((fill.to_oklab().0 - 0.1).max(0.2), 0.06, 252.0)
+        nodes.push(.Card(CardNode {
+            shape, lines, size:pt(w, h.max(64.0)), cluster:e.boundary, colors:(fill, border, ink(fill)), person
+        }))
+    }
+    draw_layered(.Down, nodes, d.edges, d.boundaries, C4_SPACING, paint, metric)
+}

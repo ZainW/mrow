@@ -1,0 +1,53 @@
+namespace mrow
+
+@derive(std.Json)
+priv struct HoverPoint { x: f64, y: f64, says: str, focus: bool, reveal: bool }
+
+@derive(std.Json)
+priv struct HoverScene { name: str, width: f64, height: f64, points: Vec<HoverPoint> }
+
+priv fn probe_tips(part: u64) needs { ui.WindowHost, std.sys.Fs } fails { Invalid, std.sys.IoError, std.json.Bad, std.Malformed, data.Failed } {
+    let scenes = std.json.decode<Vec<HoverScene>>(std.sys.Fs.read_text("@DIR@/scenes.json")?)?
+    let out = ""
+    for i in 0..scenes.len() {
+        if i % 4 != part { continue }
+        let s = scenes[i]
+        let app = stage_app(s.name)?
+        // A tip pinned for a screenshot would cover every other target in that scene.
+        app.tip_held = .None
+        let d = stage_on(move app, s.width.to_f32(), s.height.to_f32())?
+        defer d.close()
+        if d.app.lightbox.shown.is_some() {
+            mrow.lightbox.prepare(mut d.app)
+            for job in move d.app.images.take_jobs(1.0) { assert d.app.images.land(mrow.images.decode(move job)) }
+            let _ = mrow.images.upload(mut d.app, MAIN, mut d.sh)
+            d.settle()
+        }
+        for h in s.points {
+            d.quick(.Move { x: 0.0, y: 0.0 })
+            d.app.tips = kit.Tips {}
+            d.app.lightbox.tips = kit.Tips {}
+            d.app.pipeline.tips.clear()
+            if h.focus {
+                let edge = if h.x < s.width / 2.0 { "sidebar-edge" } else { "ask-edge" }
+                d.focus(ui.key("root").child("panes").child(edge).child("divider"))
+            } else {
+                let x = h.x.to_f32()
+                let y = h.y.to_f32()
+                // Enter the row first so its hover-only buttons become hit targets.
+                if h.reveal { d.move_to(x + 1.0, y); d.tick(17) }
+                d.move_to(x, y)
+            }
+            d.tick(750)
+            let got = tip_words(d)
+            let want = h.says.replace("\n", "|")
+            out.push("${s.name}\t${h.x.round()},${h.y.round()}\t$want\t$got\n")
+        }
+    }
+    std.sys.write_text("@DIR@/out-$part.tsv", out)?
+}
+
+test "Rune tips 0" { provide { ui.WindowHost, std.sys.SystemFs } { probe_tips(0)? } }
+test "Rune tips 1" { provide { ui.WindowHost, std.sys.SystemFs } { probe_tips(1)? } }
+test "Rune tips 2" { provide { ui.WindowHost, std.sys.SystemFs } { probe_tips(2)? } }
+test "Rune tips 3" { provide { ui.WindowHost, std.sys.SystemFs } { probe_tips(3)? } }

@@ -1,0 +1,63 @@
+namespace diagrams
+
+test "an empty polygon contains nothing" {
+    let empty: Vec<Point> = []
+    assert !contains_polygon(empty, pt(0.0, 0.0))
+    assert !contains_polygon([pt(0.0, 0.0)], pt(0.0, 0.0))
+}
+
+test "polygon membership follows the even odd rule" {
+    let square = [pt(0.0, 0.0), pt(10.0, 0.0), pt(10.0, 10.0), pt(0.0, 10.0)]
+    assert contains_polygon(square, pt(5.0, 5.0))
+    assert !contains_polygon(square, pt(15.0, 5.0))
+    assert !contains_polygon(square, pt(-1.0, 5.0))
+    let ell = [pt(0.0, 0.0), pt(6.0, 0.0), pt(6.0, 2.0), pt(2.0, 2.0), pt(2.0, 6.0), pt(0.0, 6.0)]
+    assert contains_polygon(ell, pt(1.0, 1.0))
+    assert !contains_polygon(ell, pt(4.0, 4.0))
+}
+
+test "a cubic hits its ends and midpoint" {
+    let a = pt(0.0, 0.0)
+    let c1 = pt(0.0, 4.0)
+    let c2 = pt(10.0, 6.0)
+    let b = pt(10.0, 10.0)
+    let start = bezier(a, c1, c2, b, 0.0)
+    let end = bezier(a, c1, c2, b, 1.0)
+    let mid = bezier(a, c1, c2, b, 0.5)
+    assert start.x == a.x && start.y == a.y
+    assert end.x == b.x && end.y == b.y
+    assert mid.x == 5.0 && mid.y == 5.0
+}
+
+test "smoothing preserves short paths and passes through the knots" {
+    let a = pt(0.0, 0.0)
+    let b = pt(8.0, 0.0)
+    let c = pt(8.0, 8.0)
+    let short = smooth([a, b])
+    assert short.len() == 2 && dist(short[0], a) == 0.0 && dist(short[1], b) == 0.0
+    let curve = smooth([a, b, c])
+    assert curve.len() > 3
+    assert dist(curve[0], a) == 0.0
+    assert dist(curve[curve.len() - 1], c) == 0.0
+    let passes = false
+    for p in curve {
+        if p.x == b.x && p.y == b.y { passes = true }
+    }
+    assert passes
+}
+
+test "arrow and diamond heads point along a directed edge" {
+    let a = pt(0.0, 0.0)
+    let b = pt(10.0, 0.0)
+    let tip = lerp(a, b, 0.8)
+    let dir = unit(a, b)
+    let arrow = arrowhead(tip, dir, 6.0, 4.0)
+    assert arrow.len() == 3 && arrow[0].x == 8.0 && arrow[0].y == 0.0
+    assert arrow[1].x == 2.0 && arrow[1].y == 2.0
+    assert arrow[2].x == 2.0 && arrow[2].y == -2.0
+    let diamond = diamond_head(tip, dir, 6.0, 4.0)
+    assert diamond.len() == 4 && diamond[0].x == 8.0 && diamond[0].y == 0.0
+    assert diamond[1].x == 5.0 && diamond[1].y == 2.0
+    assert diamond[2].x == 2.0 && diamond[2].y == 0.0
+    assert diamond[3].x == 5.0 && diamond[3].y == -2.0
+}

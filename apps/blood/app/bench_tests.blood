@@ -1,0 +1,58 @@
+namespace mrow
+
+test "a Swift recording drives the queue, changes, busiest discussion and filter offline" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = if std.sys.Fs.exists("app/bench/fixture/queue.json")? { "app/bench/fixture" } else { "apps/blood/app/bench/fixture" }
+        let rec = recording(dir)?
+        let first = "gitlab:fieldnotes/ledger!214"
+        let second = "gitlab:fieldnotes/ledger!203"
+        assert rec.ids == [first.clone(), second.clone()]
+        let item = rec.queue.open[0]
+        assert item.web_url.ends_with("/214") && item.forge == .Gitlab
+        assert item.created_at.ms == 1773307200250 && item.pipeline == .Some(.Success)
+        assert item.my_state == .ReviewStarted && item.reviewers[0].state == .ReviewStarted
+        assert rec.queue.done[0].merged_at == .Some(data.Date.from_seconds(1772308200))
+        let s = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+        let stats: Vec<Stat> = []
+        bench_data(mut stats, rec, mut s)?
+        assert stats.len() == 7 && stats.all({ stat => stat.unit == "ms" && stat.samples.len() == 7 })
+        assert stats[1].name == "highlight every diff (2 files, 6 lines)"
+        assert stats[5].name == "parse markdown (3 descriptions and notes)"
+        let frames = plan(s, rec)
+        assert frames.len() == 542
+        assert frames[32].step is .Show(id, .Overview, false) && id == first
+        for i in 0..5u64 {
+            assert frames[33 + i * 2].step is .Show(id, .Changes, true) && id == first
+            assert frames[504 + i * 2].step is .Show(id, .Conversation, false) && id == second
+        }
+        for i in 0..400u64 {
+            assert frames[43 + i].step is .Scroll(id, y) && id == first && y == 240.0 * (i + 1).to_f32()
+        }
+        for frame in frames {
+            bench_step(mut s, frame.step)
+            if frame.step is .Show(id, tab, _) { assert s.store.is_selected(id) && s.tab(id) == tab }
+            if frame.step is .Filter(text) { assert s.store.filter == text && s.filter == text }
+        }
+        assert s.store.offline && s.store.jobs.is_empty()
+        assert std.json.decode<Vec<Stat>>(std.json.encode(stats))?.len() == 7
+    }
+}
+
+test "the scroll steps take the changes to their end" {
+    let r = rig("big-diff")?
+    let id = r.id()
+    let total = r.view()?.total()
+    assert total > 20.0 * r.view()?.len().to_f32() * 0.9
+    for i in 1..41u64 {
+        bench_step(mut r.s, .Scroll(id.clone(), 240.0 * i.to_f32()))
+        r.frames(1)
+    }
+    // Each step moves the diff itself.
+    assert r.view()?.on_screen().0 > 100 && std.f32.abs(r.offset() - 9600.0) < 1.0 && !mrow.detail.kit_diff.at_end(r.s, id)
+    for i in 1..21u64 {
+        bench_step(mut r.s, .Scroll(id.clone(), 20_000.0 * i.to_f32()))
+        r.frames(1)
+    }
+    assert r.view()?.on_screen().1 == r.view()?.len() && mrow.detail.kit_diff.at_end(r.s, id)
+    assert std.f32.abs(r.offset() + r.view()?.view - r.view()?.total()) < 1.0
+}

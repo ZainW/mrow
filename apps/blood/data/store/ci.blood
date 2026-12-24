@@ -1,0 +1,178 @@
+namespace data
+
+priv const JOBS_EVERY_MS: i64 = 15_000
+
+@derive(Copy, Eq, Show)
+pub struct Ticked {
+    pub changed: bool = false,
+    pub next: Option<Date> = .None,
+}
+
+pub fn log_key(id: str, job: i64) -> str { "$id|$job" }
+
+priv fn jobs_key(id: str) -> str { "jobs $id" }
+
+priv fn log_load_key(key: str) -> str { "log $key" }
+
+pub fn Store.tick_jobs(mut store: Store, now: Date, shown: Option<str>) -> Ticked {
+    if store.offline { return Ticked {} }
+    let .Some(id) = shown else { return Ticked {} }
+    let .Some(found) = store.item(id) else { return Ticked {} }
+    let soon: Date = now.plus(JOBS_EVERY_MS)
+    if !store.ci_jobs.contains(id) {
+        if found.pipeline is .None { return Ticked {} }
+        let item: MergeRequest = found.to_owned()
+        store.load_jobs(item)
+        store.jobs_poll = .Some(JobsPoll { id: id.clone(), due: .Some(soon) })
+        return Ticked { changed: true }
+    }
+    let .Some(jobs) = loaded(store.ci_jobs, id) else { return Ticked {} }
+    let forced: bool = false
+    let due: Date = soon
+    if store.jobs_poll is .Some(poll) && poll.id == id {
+        if poll.due is .Some(at) { due = at } else { forced = true }
+    }
+    let active: bool = false
+    for i in 0..jobs.len() { active = active || jobs[i].active() }
+    if !forced && !active {
+        store.jobs_poll = .None
+        return Ticked {}
+    }
+    if !forced && now < due {
+        store.jobs_poll = .Some(JobsPoll { id: id.clone(), due: .Some(due) })
+        return Ticked { next: .Some(due) }
+    }
+    let item: MergeRequest = found.to_owned()
+    let growing: Vec<CiJob> = []
+    for i in 0..jobs.len() {
+        let j: view CiJob = jobs[i]
+        let key: str = log_key(id, j.id)
+        if j.active() && store.open_logs.contains(key) && !store.polling.contains(log_load_key(key)) { growing.push(j.to_owned()) }
+    }
+    if !store.polling.contains(jobs_key(id)) { store.load_jobs(item) }
+    for j in growing { load_log(mut store, item, j) }
+    store.jobs_poll = .Some(JobsPoll { id: id.clone(), due: .Some(soon) })
+    Ticked { changed: true, next: .Some(soon) }
+}
+
+priv fn forget_jobs(mut store: Store) {
+    let selected: Option<str> = store.selected_id.clone()
+    let id: str = if selected is .Some(s) { s.clone() } else { "" }
+    let logs: str = "$id|"
+    store.ci_jobs.retain { k, l => selected is .Some(_) && k == id && l is .Loaded(_) }
+    store.job_logs.retain { k, _ => selected is .Some(_) && k.starts_with(logs) }
+    store.open_logs.retain { k => selected is .Some(_) && k.starts_with(logs) }
+    if store.ci_jobs.contains(id) { store.jobs_poll = .Some(JobsPoll { id, due: .None }) }
+}
+
+pub fn Store.load_jobs(mut store: Store, item: MergeRequest) {
+    if store.offline { return }
+    if loaded(store.ci_jobs, item.id) is .None { store.ci_jobs.insert(item.id.clone(), .Loading) }
+    let key: str = jobs_key(item.id)
+    let request: u64 = start_request(mut store, key)
+    store.polling.insert(key, request)
+    store.jobs.push(.CiJobs { item: item.clone(), request })
+}
+
+priv fn landed_jobs(mut store: Store, id: str, request: u64, move result: Result<Vec<CiJob>, Failed>) {
+    landed_poll(mut store, jobs_key(id), request)
+    if !is_wanted(store, jobs_key(id), request) { return }
+    match move result {
+        .Ok(jobs) => store.ci_jobs.insert(id.clone(), .Loaded(jobs)),
+        .Err(e) => if loaded(store.ci_jobs, id) is .None { store.ci_jobs.insert(id.clone(), .Failed(e.message.clone())) },
+    }
+}
+
+pub fn Store.retry_job(mut store: Store, item: MergeRequest, job: CiJob) {
+    if store.offline || !show_job_status(mut store, item.id, job.id, .Pending) { return }
+    let _ = start_request(mut store, jobs_key(item.id))
+    store.jobs.push(.Retry { item: item.clone(), job: job.clone() })
+}
+
+priv fn landed_retry(mut store: Store, id: str, job: i64, name: str, was: PipelineStatus, result: Result<(), Failed>) {
+    let run: bool = was == .Manual
+    if result is .Err(e) {
+        let _ = show_job_status(mut store, id, job, was)
+        let verb: str = if run { "run" } else { "retry" }
+        store.show("Couldn’t $verb $name: ${e.message}")
+        return
+    }
+    store.show(if run { "Started $name" } else { "Retrying $name" })
+    let key: str = log_key(id, job)
+    let _ = store.open_logs.remove(key)
+    let _ = store.job_logs.remove(key)
+    let .Some(found) = store.item(id) else { return }
+    let item: MergeRequest = found.to_owned()
+    store.load_jobs(item)
+}
+
+priv fn show_job_status(mut store: Store, id: str, job: i64, status: PipelineStatus) -> bool {
+    let .Some(at) = store.ci_jobs.index_of_opt(id) else { return false }
+    let shown: bool = false
+    let all = store.ci_jobs.values_view_mut()
+    match move std.mem.replace(mut all[at], .Idle) {
+        .Loaded(jobs) => {
+            for j in mut jobs {
+                if j.id != job { continue }
+                j.status = status
+                if status == .Pending {
+                    j.started_at = .None
+                    j.finished_at = .None
+                }
+                shown = true
+                break
+            }
+            all[at] = .Loaded(jobs)
+        },
+        other => { all[at] = other },
+    }
+    shown
+}
+
+pub fn Store.failed_job(store: Store, item: MergeRequest) -> Option<view CiJob> from { store } {
+    let .Some(jobs) = loaded(store.ci_jobs, item.id) else { return .None }
+    let named: Option<u64> = .None
+    let first: Option<u64> = .None
+    for i in 0..jobs.len() {
+        if !jobs[i].failed_hard() { continue }
+        if first is .None { first = .Some(i) }
+        if named is .None && item.failed_job is .Some(name) && jobs[i].name == name { named = .Some(i) }
+    }
+    if data.models.either(named, first) is .Some(i) && jobs[i].offers_retry() { .Some(jobs[i]) } else { .None }
+}
+
+pub fn Store.toggle_log(mut store: Store, item: MergeRequest, job: CiJob) {
+    let key: str = log_key(item.id, job.id)
+    if store.open_logs.remove(key) { return }
+    let here: bool = if store.job_logs.get_view(key) is .Some(l) { l is .Loaded(_) | .Loading } else { false }
+    let _ = store.open_logs.insert(key)
+    if !here || job.active() { load_log(mut store, item, job) }
+}
+
+priv fn landed_poll(mut store: Store, key: str, request: u64) {
+    if store.polling.lookup(key) == .Some(request) { let _ = store.polling.remove(key) }
+}
+
+priv fn load_log(mut store: Store, item: MergeRequest, job: CiJob) {
+    if store.offline { return }
+    let key: str = log_key(item.id, job.id)
+    if loaded(store.job_logs, key) is .None { store.job_logs.insert(key.clone(), .Loading) }
+    let load: str = log_load_key(key)
+    let request: u64 = start_request(mut store, load)
+    store.polling.insert(load, request)
+    store.jobs.push(.JobLog { key, item: item.clone(), job: job.clone(), request })
+}
+
+priv fn landed_log(mut store: Store, key: str, request: u64, move result: Result<JobLog, Failed>) {
+    let load: str = log_load_key(key)
+    landed_poll(mut store, load, request)
+    if !is_wanted(store, load, request) { return }
+    match move result {
+        .Ok(log) => {
+            store.last_version += 1
+            log.reading = store.last_version
+            store.job_logs.insert(key.clone(), .Loaded(log))
+        },
+        .Err(e) => store.job_logs.insert(key.clone(), .Failed(e.message.clone())),
+    }
+}

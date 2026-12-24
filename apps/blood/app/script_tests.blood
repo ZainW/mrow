@@ -1,0 +1,319 @@
+namespace mrow
+
+test "scripted magnification zooms the picture around the pointer" {
+    provide { ui.WindowHost } {
+        let s = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+        let _ = mrow.scenes.prepare(mut s, "lightbox")?
+        let sh = ui.Window.open(1240.0, 820.0, "Mrow", .Dark, .Headless { scale: .Scale1x })
+        defer sh.close()
+        let w = ui.Scene.open<Msg>(512, 1240.0, 820.0)
+        defer w.close()
+        w.prefer(.Instant)
+        mrow.lightbox.prepare(mut s)
+        for job in move s.images.take_jobs(2.0) { assert s.images.land(mrow.images.decode(move job)) }
+        let _ = mrow.images.upload(mut s, MAIN, mut sh)
+        let key = mrow.lightbox.showing(s).get()?
+        window_frame(mut s, MAIN, mut w)
+        let picture = target(w, "$key-large")?
+        let fit = w.rect_of(picture).get()?
+        assert fit.w == 1144.0
+        for e in script("""
+            [{"type":"magnify","x":520,"y":410,"delta":0.25,"phase":"moved"}]
+            """)? {
+            play(mut w, mut s, MAIN, e.action)?
+            window_frame(mut s, MAIN, mut w)
+        }
+        let zoom = w.rect_of(picture).get()?
+        assert zoom.w == 1430.0 && zoom.x == -70.0
+    }
+}
+
+test "a cancelled drag stays cancelled and a secondary click never presses the button" {
+    let s = reviews()?
+    let w = ui.Scene.open<Msg>(512, 1240.0, 820.0)
+    defer w.close()
+    let state = Replay {}
+    window_frame(mut s, MAIN, mut w)
+    let events = script("""
+        [{"type":"secondary-click","key":"more"},
+         {"t":0.1,"type":"drag","x":420,"y":500,"dy":100,"dur":0.2},
+         {"t":0.2,"type":"cancel"},{"t":0.21,"type":"move","x":30,"y":60}]
+        """)?
+    for event in events {
+        input(mut w, mut s, MAIN, .Tick(event.at))
+        replay(mut w, mut s, MAIN, mut state, event.action) { _d, mut _w, _passes => false }?
+        window_frame(mut s, MAIN, mut w)
+        assert s.popup.is_none()
+    }
+    assert w.eph.pointer_x == 30.0 && w.eph.pointer_y == 60.0 && state.origin.is_none()
+}
+
+test "physical keys repeats releases and input method edits reach the focused field" {
+    let s = App {}
+    let _ = mrow.scenes.prepare(mut s, "reviewers")?
+    let w = ui.Scene.open<Msg>(512, 1240.0, 820.0)
+    defer w.close()
+    let state = Replay {}
+    manage_frame(mut s, mut w)
+    assert picker_focus(w)
+    let events = script("""
+        [{"physical":"mod+a"},{"type":"ime","preedit":"中","cursor":[0,3]},
+         {"type":"ime","commit":"中文a"},{"type":"key","name":"Backspace","repeat":true},
+         {"type":"key-up","name":"Backspace"},{"type":"ime","select":[0,3]},{"type":"ime","commit":"英"}]
+        """)?
+    for event in events {
+        replay(mut w, mut s, MAIN, mut state, event.action) { _d, mut _w, _passes => false }?
+        manage_frame(mut s, mut w)
+    }
+    assert s.people_filter == "英文"
+}
+
+test "scripted IME clauses mark the target independently of the cursor and clear on commit" {
+    let s = App {}
+    let _ = mrow.scenes.prepare(mut s, "reviewers")?
+    let w = ui.Scene.open<Msg>(512, 1240.0, 820.0)
+    defer w.close()
+    w.prefer(.Instant)
+    let state = Replay {}
+    manage_frame(mut s, mut w)
+    assert s.people_filter == "ma"
+    input(mut w, mut s, MAIN, .Key { key: .Char('a'), mods: HELD_CTRL })
+    let events = script("""
+        [{"type":"ime","preedit":"日本語","cursor":[9,9],"clauses":[[0,6],[6,9,true]]},
+         {"type":"ime","preedit":"日本語","cursor":[9,9],"clauses":[[0,6,true],[6,9]]},
+         {"type":"ime","commit":"日本語"}]
+        """)?
+    for i in 0..2u64 {
+        replay(mut w, mut s, MAIN, mut state, events[i].action) { _d, mut _w, _passes => false }?
+        manage_frame(mut s, mut w)
+        assert s.people_filter == "ma"
+        let marks = w.slab.shown.field_paints
+        assert marks.len() == 3
+        assert marks[i].mark.at.h == 1.0 && marks[1-i].mark.at.h == 2.0
+        assert marks[0].mark.at.right() < marks[1].mark.at.x
+    }
+    replay(mut w, mut s, MAIN, mut state, events[2].action) { _d, mut _w, _passes => false }?
+    manage_frame(mut s, mut w)
+    assert s.people_filter == "日本語" && w.eph.clauses.is_empty()
+}
+
+test "file drags wait for their target, hover, drop or leave without reading paths" {
+    let events = script("""
+        [{"drop_files":{"paths":["a b","c"],"key":"more","wait_s":1,"hover":0.2}},
+         {"t":0.3,"drag_files":{"paths":["z"],"at":[80,16]}},{"t":0.4,"drag_files":"leave"}]
+        """)?
+    assert events.len() == 5 && events[0].action is .Await("more", 1_000_000_000)
+    assert events[1].action is .Files(.Hover, _, "more", _, _)
+    assert events[2].at == 200_000_000 && events[2].action is .Files(.Drop, files, "more", _, _) && files == ["a b","c"]
+    assert events[3].action is .Files(.Hover, _, "", x, y) && x == 80.0 && y == 16.0
+    assert events[4].action is .Files(.Leave, _, _, _, _)
+    assert (try script("[{\"drop_files\":{\"paths\":[1],\"key\":\"more\"}}]")).is_err()
+    assert (try script("[{\"drag_files\":{\"paths\":[\"a\"]}}]")).is_err()
+}
+
+test "an eased resize lands exactly and a press interrupts wheel momentum" {
+    let s = reviews()?
+    let w = ui.Scene.open<Msg>(512, 1240.0, 820.0)
+    defer w.close()
+    let state = Replay {}
+    let events = script("""
+        [{"type":"resize","dw":-180,"dh":-120,"dur":0.1},
+         {"t":0.12,"type":"wheel","x":400,"y":300,"phase":"ended","momentum_phase":"began","dy":-90},
+         {"t":0.15,"type":"scroll","dy":-140,"fling":true},{"t":0.4,"type":"down","x":20,"y":24}]
+        """)?
+    let coast_seen = false
+    for event in events {
+        input(mut w, mut s, MAIN, .Tick(event.at))
+        window_frame(mut s, MAIN, mut w)
+        coast(mut w, mut s, MAIN, mut state, event.at)
+        if state.momentum is .Some(c) { assert c.vy < 0.0 && c.vy > -350.0; coast_seen = true }
+        replay(mut w, mut s, MAIN, mut state, event.action) { _d, mut _w, _passes => false }?
+    }
+    assert w.vp().w == 1060.0 && w.vp().h == 700.0 && coast_seen && state.momentum.is_none()
+    assert (try script("[{\"type\":\"wheel\",\"phase\":\"bad\"}]")).is_err()
+    assert (try script("[{\"focus_key\":\"more\",\"wait_s\":-1}]")).is_err()
+}
+
+test "a script can cancel or answer the clone picker without launching a dialog" {
+    let t = trial("ask", 1240.0, 820.0)?
+    defer t.w.close()
+    let id = t.app.store.selected_id.clone().get()?
+    let before = t.app.ask.chat(id).get()?.checkout.clone()
+    let events = script("""
+        [{"type":"file-dialog-cancel"},{"type":"file-dialog","paths":["/fiction/ledger"]}]
+        """)?
+    for i in 0..2u64 {
+        t.press("ask-clone")
+        play(mut t.w, mut t.app, MAIN, events[i].action)?
+        t.settle()
+        let after = t.app.ask.chat(id).get()?.checkout.clone()
+        if i == 0 { assert after == before } else { assert after == .Some("/fiction/ledger") }
+        assert (try play(mut t.w, mut t.app, MAIN, events[i].action)).is_err()
+    }
+    assert (try script("[{\"type\":\"file-dialog\",\"path\":\"a\",\"paths\":[]}]")).is_err()
+    assert (try script("[{\"open_files\":[0]}]")).is_err()
+    assert (try script("[{\"power\":\"bad\"}]")).is_err()
+}
+
+test "the side buttons keep their identity through press and release" {
+    let events = script("[{\"type\":\"click\",\"button\":\"back\"},{\"t\":1,\"type\":\"click\",\"button\":\"forward\"}]")?
+    assert events.len() == 4
+    assert events[0].action is .Pointer("back-down", _, _, _, _, _) && events[1].action is .Pointer("back-up", _, _, _, _, _)
+    assert events[2].action is .Pointer("forward-down", _, _, _, _, _) && events[3].action is .Pointer("forward-up", _, _, _, _, _)
+    for side in [ui.Button.Back, .Forward] {
+        for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
+            let e = button(kind, 1.0, 2.0, side, HELD_SHIFT, 10)
+            assert e.meta(0).button == side && e.meta(0).mods.shift
+        }
+    }
+}
+
+test "a physical key keeps its position across a layout change, repeats and release" {
+    let events = script("""
+        [{"type":"key","name":"a","code":"KeyQ","repeat":true},{"physical":"ctrl+7"}]
+        """)?
+    assert events.len() == 5
+    let .Press(k, mods, code, repeat) = events[0].action else { assert false; return }
+    let ev = physical_stroke(k, mods, repeat, code)
+    assert ev.meta(0).physical == 16 && ev.meta(0).text_scalar == 'a' && ev.meta(0).repeat
+    assert events[1].action is .Release(.Char('a'), _, 16)
+    assert events[2].action is .Press(.Char('7'), _, 8, false)
+    assert events[3].action is .Release(.Char('7'), _, 8)
+    assert events[4].action is .Modifiers(_)
+}
+
+test "script events keep their order at a shared timestamp" {
+    let events = script("{\"events\":[{\"t\":0.4,\"type\":\"mark\",\"name\":\"typed\"},{\"type\":\"tap\",\"x\":12,\"y\":9},{\"type\":\"key\",\"name\":\"f\",\"ctrl\":true}]}")?
+    assert events[events.len() - 1].action is .Mark("typed")
+    assert events.len() == 4 && events[0].action is .Pointer("down", _, _, _, _, _)
+    assert events[1].action is .Input(.Key { key: .Char('f'), mods }) && mods.cmd
+    assert events[2].at == 80_000_000 && events[3].at == 400_000_000
+    assert (try script("{}")).is_err()
+    assert (try script("[{\"t\":-1}]")).is_err()
+}
+
+test "script keys dispatch through the frame" {
+    let s = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let w = ui.Scene.open<Msg>(256, 900.0, 600.0)
+    defer w.close()
+    let events = script("[{\"shortcut\":\"mod+shift+p\"},{\"type\":\"key\",\"name\":\"escape\"}]")?
+    provide { ui.WindowHost } {
+        let sh = ui.Window.headless(.Light)
+        defer sh.close()
+        let text = ui.OutlineText { advance: 8.5 }
+        let _ = w.step_with(s, mut sh, text) { app, v => draw(MAIN, app, mut v) }
+        play(mut w, mut s, MAIN, events[0].action)?
+        assert s.palette.open
+        let _ = w.step_with(s, mut sh, text) { app, v => draw(MAIN, app, mut v) }
+        play(mut w, mut s, MAIN, events[1].action)?
+        assert !s.palette.open
+    }
+}
+
+test "a script pastes through the host and picks an item in Settings" {
+    let t = trial("to-review", 1240.0, 820.0)?
+    defer t.w.close()
+    t.press("filter")
+    for e in script("[{\"paste\":{\"text\":\"ledger\"}}]")? { play(mut t.w, mut t.app, MAIN, e.action)? }
+    t.settle()
+    assert t.app.filter == "ledger" && t.w.clipboard == "ledger"
+    for e in script("[{\"clipboard\":\"s\"}]")? { play(mut t.w, mut t.app, MAIN, e.action)? }
+    assert t.app.filter == "ledger" && t.w.clipboard == "s"
+    play(mut t.w, mut t.app, MAIN, .Input(.Key { key: .Char('v'), mods: ui.Mods { cmd: true } }))?
+    t.settle()
+    assert t.app.filter == "ledgers"
+    let p = trial("settings-queue", 1240.0, 820.0)?
+    defer p.w.close()
+    p.press("sort-order")
+    play(mut p.w, mut p.app, MAIN, .Pick("oldest"))?
+    p.settle()
+    assert p.app.store.prefs.oldest_first && p.app.settings_open && p.app.settings_ui.menu.is_none()
+}
+
+test "the header menu opens below its button and the first arrow goes to its ticked row" {
+    let s = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let w = ui.Scene.open<Msg>(256, 1240.0, 820.0)
+    defer w.close()
+    window_frame(mut s, MAIN, mut w)
+    let before = s.store.prefs.show_drafts
+    for event in script("[{\"type\":\"tap\",\"key\":\"more\"},{\"t\":0.2,\"type\":\"key\",\"name\":\"down\"}]")? {
+        play(mut w, mut s, MAIN, event.action)?
+        window_frame(mut s, MAIN, mut w)
+    }
+    let .Some(p) = s.popup else { assert false; return }
+    assert p.state.anchor.x > 1100.0 && p.state.anchor.y < kit.HEADER_HEIGHT
+    assert tree(w, s, Options {}).elements.any({ e => e.label == "Show Drafts" && e.rect[0] > 900.0 && e.rect[1] < 100.0 })
+    input(mut w, mut s, MAIN, .Key { key: .Enter })
+    assert s.popup.is_none() && before != s.store.prefs.show_drafts
+}
+
+test "a menu pick hands the keyboard to the reviewer search" {
+    let s = App {}
+    let _ = mrow.scenes.prepare(mut s, "reviewers")?
+    s.reviewer_picker = .None
+    s.landing = .None
+    let w = ui.Scene.open<Msg>(256, 1240.0, 820.0)
+    defer w.close()
+    window_frame(mut s, MAIN, mut w)
+    play(mut w, mut s, MAIN, .Menu("edit-reviewers"))?
+    window_frame(mut s, MAIN, mut w)
+    input(mut w, mut s, MAIN, .Tick(17_000_000))
+    window_frame(mut s, MAIN, mut w)
+    assert picker_focus(w)
+    input(mut w, mut s, MAIN, .Key { key: .Escape })
+    assert s.reviewer_picker.is_none()
+}
+
+test "a script changes windows without losing the main selection" {
+    let s = two_windows()?
+    let first = s.store.selected_id.clone()
+    let second = s.store.windowed[0].clone()
+    let w = ui.Scene.open<Msg>(256, 1240.0, 820.0)
+    defer w.close()
+    let others: Vec<OtherWindow> = []
+    defer close_others(move others)
+    let current = MAIN
+    let state = Replay {}
+    let events = script("[{\"window\":\"review:$second\",\"menu\":\"go-changes\"},{\"window\":\"main\"},{\"menu\":\"go-conversation\"},{\"type\":\"window\",\"key\":\"review:$second\"},{\"shortcut\":\"mod+w\"}]")?
+    for event in events {
+        if event.action is .Window(key) { switch_to(mut s, mut w, mut state, mut others, mut current, key)? }
+        else {
+            let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}) { app, v => draw(current, app, mut v) }
+            play(mut w, mut s, current, event.action)?
+        }
+    }
+    switch_to(mut s, mut w, mut state, mut others, mut current, "main")?
+    assert s.store.selected_id == first && s.windows.turn.is_none()
+    assert s.tab(second) == .Changes && s.tab(first ?? "") == .Conversation
+    assert s.seats.len() == 1 && s.store.windowed.is_empty() && w.vp().w == 1240.0
+}
+
+test "script gestures have bounded duration and preserve their distance" {
+    assert (try script("[{\"type\":\"drag\",\"dur\":601}]")).is_err()
+    assert (try script("[{\"type\":\"drag\",\"to\":\"more\",\"dx\":32}]")).is_err()
+    let events = script("[{\"type\":\"scroll\",\"dy\":121}]")?
+    assert events.len() == 25 && events[24].at == 200_000_000
+    let delta = 0.0
+    for event in events {
+        if event.action is .Pointer("wheel", _, _, _, _, dy) { delta += dy }
+    }
+    assert std.f32.abs(delta - 121.0) < 0.001
+}
+
+priv fn aimed(x: f32) -> f32 needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } {
+    let d = stage("commits")?
+    defer d.close()
+    let words = "sqlx 0.8 gives us the streaming fetch the export job needs."
+    let .Some(e) = d.elements().find({ e => e.text.starts_with(words) }) else { fail Invalid { message: "no message" } }
+    let r = at_of(e)
+    replay(mut d.w, mut d.app, MAIN, mut Replay {}, .Pointer("down", "", r.x + x, r.y + 6.0, 0.0, 0.0)) { d, mut w, passes => d.draws_again_live(mut w, passes) }?
+    let .Some(s) = d.app.picking.get_view(MAIN) else { fail Invalid { message: "nothing pressed" } }
+    let ty = kit.sans(13.0, kit.REGULAR)
+    d.sh.measure_text(words[0..s.pick.anchor.byte], ty.size, ty.face(), "") - x
+}
+
+test "a script's press lands on the letter under it, as a window's does" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for x in [40.0f32, 150.0, 290.0] { assert aimed(x)?.abs() <= 6.0 }
+    }
+}

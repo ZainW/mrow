@@ -1,0 +1,119 @@
+namespace data
+
+priv fn online() -> Store {
+    let store = data.store_samples.store()
+    store.offline = false
+    store
+}
+
+priv fn there(mut accounts: Vec<Account>, id: str, change: |mut MergeRequest| -> ()) {
+    for a in mut accounts { for m in mut a.mine { if m.id == id { change(mut m) } } }
+}
+
+priv fn retitle(mut store: Store, item: MergeRequest, title: str) { let _ = store.edit_request(item, Wording.of(item), title, item.description) }
+
+priv fn title_of(store: Store, id: str) -> str { if store.item(id) is .Some(m) { m.title.clone() } else { "" } }
+
+priv fn times_asked(store: Store, id: str, who: str) -> u64 {
+    let n: u64 = 0
+    if store.item(id) is .Some(m) { for r in m.reviewers { if r.person.username == who { n += 1 } } }
+    n
+}
+
+test "a saved title stands over lists read before it" {
+    let store = online()
+    let item = data.store_samples.item(store, .Gitlab, "231")
+    let before = store.accounts.clone()
+    let stale = start_refresh(mut store)
+    retitle(mut store, item, "Mine")
+    assert answer(mut store, .None) && last_said(mut store) == "Saved"
+    land_queue(mut store, stale, queue_of(before))
+    assert title_of(store, item.id) == "Mine"
+    let fresh = start_refresh(mut store)
+    land_queue(mut store, fresh, queue_of(before))
+    assert title_of(store, item.id) == item.title
+}
+
+test "a title being saved stands over lists read before it" {
+    let store = online()
+    let item = data.store_samples.item(store, .Gitlab, "231")
+    let before = store.accounts.clone()
+    let stale = start_refresh(mut store)
+    retitle(mut store, item, "Mine")
+    land_queue(mut store, stale, queue_of(before))
+    assert title_of(store, item.id) == "Mine"
+    assert answer(mut store, .None)
+    assert title_of(store, item.id) == "Mine"
+}
+
+test "a closed request stays closed over lists read before it" {
+    let store = online()
+    let item = data.store_samples.item(store, .Gitlab, "231")
+    let before = store.accounts.clone()
+    let stale = start_refresh(mut store)
+    store.set_open(item, false, data.samples.now())
+    assert answer(mut store, .None)
+    land_queue(mut store, stale, queue_of(before))
+    assert store.item(item.id) is .Some(m) && !m.is_open()
+}
+
+test "the second of two people asked in a row stays asked" {
+    let store = online()
+    let item = data.store_samples.item(store, .Gitlab, "231")
+    store.add_reviewer(item, Person.new("zed", "Zed Zhao"))
+    assert answer(mut store, .None)
+    let before = store.accounts.clone()
+    let stale = start_refresh(mut store)
+    store.add_reviewer(data.store_samples.item(store, .Gitlab, "231"), Person.new("ivy", "Ivy Ito"))
+    assert answer(mut store, .None)
+    land_queue(mut store, stale, queue_of(before))
+    assert times_asked(store, item.id, "zed") == 1 && times_asked(store, item.id, "ivy") == 1
+}
+
+test "threads left loading before a refresh load again when next opened" {
+    let store = online()
+    let now = data.samples.now()
+    let first = data.store_samples.item(store, .Gitlab, "214")
+    let other = data.store_samples.item(store, .Github, "42")
+    let _ = store.discussions.remove(first.id)
+    store.select(.Some(first.id.clone()), now)
+    let old: Option<u64> = .None
+    for j in store.jobs { if j is .Threads { item, request } && item.id == first.id { old = .Some(request) } }
+    store.select(.Some(other.id), now)
+    let fetch = start_refresh(mut store)
+    land_queue(mut store, fetch, queue_of(store.accounts))
+    store.land(.Threads { id: first.id.clone(), request: old.get()?, result: .Ok(Threads { threads: [] }) }, now)
+    assert store.threads(first.id) is .None
+    store.jobs = []
+    store.select(.Some(first.id.clone()), now)
+    assert store.jobs.any({ j => j is .Threads { item, .. } && item.id == first.id })
+}
+
+test "a refused title goes back to what the forge last said" {
+    let store = online()
+    let item = data.store_samples.item(store, .Gitlab, "231")
+    let lists = store.accounts.clone()
+    there(mut lists, item.id, { mut m => m.title = "Theirs" })
+    let fetch = start_refresh(mut store)
+    retitle(mut store, item, "Mine")
+    land_queue(mut store, fetch, queue_of(lists))
+    assert answer(mut store, .Some("no"))
+    assert title_of(store, item.id) == "Theirs"
+    let next = start_refresh(mut store)
+    land_queue(mut store, next, queue_of(lists))
+    assert title_of(store, item.id) == "Theirs"
+}
+
+test "a refused ask leaves someone a refresh found already asked" {
+    let store = online()
+    let item = data.store_samples.item(store, .Gitlab, "231")
+    let zed = Reviewer { person: Person.new("zed", "Zed Zhao"), state: .Approved, approved: true, kind: .Person }
+    let lists = store.accounts.clone()
+    there(mut lists, item.id, { mut m => m.reviewers.push(zed.clone()) })
+    let fetch = start_refresh(mut store)
+    store.add_reviewer(item, zed.person)
+    land_queue(mut store, fetch, queue_of(lists))
+    assert answer(mut store, .Some("no"))
+    assert times_asked(store, item.id, "zed") == 1
+    assert store.item(item.id) is .Some(m) && m.reviewers.any({ r => r.person.username == "zed" && r.approved })
+}

@@ -1,0 +1,153 @@
+namespace diagrams
+
+priv fn route_ok_ramp(ctx: Ctx, i: u64, p: Point, dir: f32, q: Point) -> bool {
+    route_clear(ctx,i,p,q) && route_clear(ctx,i,pt(p.x,p.y + dir * 6.0),q)
+}
+
+priv fn route_ramp(ctx: Ctx, i: u64, p: Point, x: f32, dir: f32, cap: f32) -> Option<f32> {
+    let dx = (x - p.x).abs()
+    let lo = (0.75 * dx).max(20.0).min(cap)
+    let hi = (2.8 * dx).max(52.0).min(cap)
+    if hi < lo - 0.001 { return .None }
+    for n in 0..12 {
+        let step = 11 - n
+        let d = lo + (hi - lo) * step.to_f32() / 11.0
+        if !route_ok_ramp(ctx,i,p,dir,pt(x,p.y + dir * d)) { continue }
+        let eased = (d * 0.92).max(lo)
+        if step < 11 && route_ok_ramp(ctx,i,p,dir,pt(x,p.y + dir * eased)) {
+            return .Some(eased)
+        }
+        return .Some(d)
+    }
+    .None
+}
+
+priv fn single_lane(ctx: Ctx, i: u64, path: [Point], a: Point, b: Point, s: f32) -> Option<Vec<Point>> {
+    let span = (b.y - a.y) * s
+    if span < 24.0 || path.len() < 3 { return .None }
+    if (b.x - a.x).abs() >= 0.5 {
+        let best: Option<(f32,Point)> = .None
+        if route_ramp(ctx,i,b,a.x,-s,span - 4.0) is .Some(d) {
+            let p = pt(a.x,b.y - s * d)
+            if route_clear(ctx,i,a,p) { best = .Some((d,p)) }
+        }
+        if route_ramp(ctx,i,a,b.x,s,span - 4.0) is .Some(d) {
+            let p = pt(b.x,a.y + s * d)
+            if route_clear(ctx,i,p,b) {
+                if best is .Some((prev,q)) && prev > d { return .Some([a,q,b]) }
+                return .Some([a,p,b])
+            }
+        }
+        if best is .Some((_,p)) { return .Some([a,p,b]) }
+    }
+
+    let bends = path[1..path.len() - 1]
+    let lanes: Vec<f32> = Vec.from_fn(bends.len()) { k => bends[k].x }
+    // Stable sort keeps the path order when the detours cost the same.
+    lanes.sort_by { x,y =>
+        route_cmp((x - a.x).abs() + (x - b.x).abs(),(y - a.x).abs() + (y - b.x).abs())
+    }
+    lanes.dedup_by { x,y => (x - y).abs() < 1.0 }
+    for x in lanes {
+        if (x - a.x).abs() < 0.5 || (x - b.x).abs() < 0.5 { continue }
+        let lo = std.f32.MAX
+        let hi = std.f32.MIN
+        for p in bends {
+            if (p.x - x).abs() < 2.0 {
+                let u = ((p.y - a.y) * s).clamp(0.0,span)
+                lo = lo.min(u)
+                hi = hi.max(u)
+            }
+        }
+        let mid = if lo <= hi { (lo + hi) * 0.5 } else { span * 0.5 }
+        let .Some(d1) = route_ramp(ctx,i,a,x,s,mid.max(24.0).min(span * 0.8)) else { continue }
+        let .Some(d2) = route_ramp(ctx,i,b,x,-s,(span - mid).max(24.0).min(span * 0.8)) else { continue }
+        if d1 + d2 > span {
+            let k = span / (d1 + d2)
+            d1 *= k
+            d2 *= k
+        }
+        let p1 = pt(x,a.y + s * d1)
+        let p2 = pt(x,b.y - s * d2)
+        if route_ok_ramp(ctx,i,a,s,p1) && route_ok_ramp(ctx,i,b,-s,p2) && route_clear(ctx,i,p1,p2) {
+            if (p2.y - p1.y).abs() < 1.0 { return .Some([a,p1,b]) }
+            return .Some([a,p1,p2,b])
+        }
+    }
+    .None
+}
+
+priv fn route_port_x(mut xs: Vec<f32>, x: f32, center: f32, reach: f32) {
+    let a = x.clamp(center - reach,center + reach)
+    for v in xs {
+        if v.to_bits() == a.to_bits() { return }
+    }
+    xs.push(a)
+}
+
+priv fn route_direct(ctx: Ctx, i: u64, path: [Point], s0: f32, s1: f32) -> Option<(Point,Point)> {
+    let (from,to) = ctx.ends[i]
+    let c0 = ctx.centers[from].x
+    let c1 = ctx.centers[to].x
+    let r0 = port_reach(ctx,from)
+    let r1 = port_reach(ctx,to)
+    let (slot0,slot1) = route_slot(ctx,i)
+    let xa: Vec<f32> = []
+    let xb: Vec<f32> = []
+    let extra: [f32;6] = [c0,c1,c0 - r0,c0 + r0,c1 - r1,c1 + r1]
+    let bends = path.len() - 2
+    for k in 0..bends + 6 {
+        let x = if k < bends { path[k + 1].x } else { extra[k - bends] }
+        route_port_x(mut xa,x,c0,r0)
+        route_port_x(mut xb,x,c1,r1)
+    }
+    let pairs: Vec<(f32,f32,f32)> = Vec.with_capacity(xa.len() * xb.len())
+    for x0 in xa {
+        let a = slot0 ?? x0
+        for x1 in xb {
+            let b = slot1 ?? x1
+            let cost = (a - b).abs() * 4.0 + (a - c0).abs() + (b - c1).abs()
+            pairs.push((a,b,cost))
+        }
+    }
+    pairs.sort_by { p,q => route_cmp(p.2,q.2) }
+    pairs.dedup_by { p,q => (p.0 - q.0).abs() < 0.5 && (p.1 - q.1).abs() < 0.5 }
+    for k in 0..std.num.min(pairs.len(),16) {
+        let a = port_within(ctx,from,pairs[k].0,s0)
+        let b = port_within(ctx,to,pairs[k].1,-s1)
+        if route_clear(ctx,i,a,b) { return .Some((a,b)) }
+    }
+    .None
+}
+
+priv fn label_fits(ctx: Ctx, i: u64, p: Point, size: Point) -> bool {
+    let hw = size.x / 2.0 + LABEL_GAP
+    let hh = size.y / 2.0 + LABEL_GAP
+    let box = rect(p.x - hw,p.y - hh,p.x + hw,p.y + hh)
+    let corners: [Point;5] = [pt(box.x0,box.y0),pt(box.x1,box.y0),pt(box.x1,box.y1),pt(box.x0,box.y1),p]
+    let nodes_ok = grid_query(ctx.node_grid,box) { v =>
+        let c = ctx.centers[v]
+        let s = route_size(ctx,v)
+        if (p.x - c.x).abs() > hw + s.x / 2.0 || (p.y - c.y).abs() > hh + s.y / 2.0 { return true }
+        for q in corners {
+            if contains_polygon(ctx.outlines[v],q) { return false }
+        }
+        for q in ctx.outlines[v] {
+            if (q.x - p.x).abs() <= hw && (q.y - p.y).abs() <= hh { return false }
+        }
+        true
+    }
+    if !nodes_ok { return false }
+    let borders_ok = grid_query(ctx.cluster_grid,box) { idx =>
+        !straddles(box,ctx.placed.clusters[ctx.cluster_rects[idx].0])
+    }
+    if !borders_ok { return false }
+    let packed = ctx.placed.labels[i] ?? p
+    let reach = size.x / 2.0 + (p.x - packed.x).abs().max(LABEL_GAP)
+    let swept = rect(p.x - reach,box.y0,p.x + reach,box.y1)
+    grid_query(ctx.label_grid,swept) { idx =>
+        let (j,r) = ctx.label_rects[idx]
+        let reserved = if j == std.u64.MAX { box } else { swept }
+        j == i || !grid_overlaps(reserved,r)
+    }
+}

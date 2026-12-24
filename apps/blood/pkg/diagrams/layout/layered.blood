@@ -1,0 +1,379 @@
+namespace diagrams
+
+priv const MAX_MINLEN: u64 = 8
+priv const MAX_DUMMIES: u64 = 3000
+
+priv struct Graph {
+    priv sizes: Vec<Point>
+    priv edges: Vec<GEdge>
+    priv node_cluster: Vec<Option<u64>>
+    priv clusters: Vec<GCluster>
+    priv across: bool
+}
+
+@derive(Copy)
+priv struct GEdge {
+    priv from: u64
+    priv to: u64
+    priv label: Option<Point>
+    priv minlen: u64
+}
+
+@derive(Copy)
+priv struct GCluster {
+    priv parent: Option<u64>
+    priv lead: Point
+    priv min_span: Point
+}
+
+@derive(Copy)
+priv struct Spacing { priv node: f32, priv rank: f32, priv cluster: f32 }
+
+priv struct Placed {
+    priv centers: Vec<Point>
+    priv paths: Vec<Vec<Point>>
+    priv labels: Vec<Option<Point>>
+    priv clusters: Vec<Rect>
+}
+
+@derive(Copy)
+priv enum LayerKind { Real, Dummy { edge: u64, labelled: bool } }
+
+priv struct LNode {
+    priv kind: LayerKind
+    priv rank: u64
+    priv size: Point
+    priv cluster: Option<u64>
+    priv preds: Vec<u64> = []
+    priv succs: Vec<u64> = []
+}
+
+priv fn layer_drawn(node: LNode) -> bool {
+    node.kind is .Real | .Dummy { labelled: true, .. }
+}
+
+priv fn layer_bucket(c: Option<u64>) -> u64 {
+    if c is .Some(i) { i + 1 } else { 0 }
+}
+
+priv fn layer_chains(g: Graph) -> Vec<Vec<u64>> {
+    let chains: Vec<Vec<u64>> = [[]]
+    for c in 0..g.clusters.len() {
+        let chain: Vec<u64> = []
+        let at: Option<u64> = .Some(c)
+        while at is .Some(i) {
+            if chain.len() > g.clusters.len() { break }
+            chain.push(i)
+            at = g.clusters[i].parent
+        }
+        chain.reverse()
+        chains.push(move chain)
+    }
+    chains
+}
+
+priv fn layer_common(a: [u64], b: [u64]) -> u64 {
+    let k: u64 = 0
+    while k < a.len() && k < b.len() && a[k] == b[k] { k += 1 }
+    k
+}
+
+priv fn layered(g: Graph, sp: Spacing, turned: bool = false) -> Option<Placed> {
+    let chains = layer_chains(g)
+    let ranked = rank_layers(g, chains)?
+    let ranks: u64 = 0
+    for node in ranked.nodes { ranks = std.num.max(ranks, node.rank + 1) }
+    let layers = order_layers(ranked.nodes, g.sizes.len(), ranks, chains, g.clusters, turned)
+    let (x, offsets) = layer_along(g, sp, ranked.nodes, layers, chains)
+    let depths = layer_depths(g, sp, ranked.nodes, layers, chains, x)
+    let order: Vec<u64> = Vec.from_fn(g.clusters.len()) { i => i }
+    order.sort_by { a, b => chains[b + 1].len().cmp(chains[a + 1].len()) }
+    if !order.is_empty() {
+        layer_separate(g, sp, ranked.nodes, layers, chains, order, depths, offsets, mut x)
+    }
+    let boxes = layer_boxes(g, sp, ranked.nodes, order, x, depths.y)
+    .Some(layer_normalize(g, ranked, x, depths.y, move boxes))
+}
+
+priv struct LayerDepths {
+    priv y: Vec<f32>
+    priv first: Vec<u64>
+    priv last: Vec<u64>
+}
+
+priv fn layer_slide(g: Graph, node: LNode) -> f32 {
+    if !g.across && node.kind is .Real { node.size.x / 4.0 } else { 0.0 }
+}
+
+priv fn layer_depths(g: Graph, sp: Spacing, nodes: [LNode], layers: [Vec<u64>],
+                     chains: [Vec<u64>], x: [f32]) -> LayerDepths {
+    let first = Vec.filled(g.clusters.len(), std.u64.MAX)
+    let last: Vec<u64> = Vec.filled(g.clusters.len(), 0)
+    for v in 0..g.sizes.len() {
+        for c in chains[layer_bucket(nodes[v].cluster)] {
+            first[c] = std.num.min(first[c], nodes[v].rank)
+            last[c] = std.num.max(last[c], nodes[v].rank)
+        }
+    }
+    let ranks = layers.len()
+    let heights: Vec<f32> = Vec.filled(ranks, 0.0)
+    for node in nodes { heights[node.rank] = heights[node.rank].max(node.size.y) }
+    let opening: Vec<f32> = Vec.filled(ranks, 0.0)
+    let closing: Vec<u64> = Vec.filled(ranks, 0)
+    for c in 0..g.clusters.len() {
+        if first[c] == std.u64.MAX { continue }
+        opening[first[c]] += sp.cluster + g.clusters[c].lead.y
+        closing[last[c]] += 1
+    }
+    let y: Vec<f32> = Vec.with_capacity(ranks)
+    let at: f32 = 0.0
+    for r in 0..ranks {
+        if r > 0 {
+            at += heights[r - 1] / 2.0 + sp.rank / 2.0 + closing[r - 1].to_f32() * sp.cluster
+        }
+        at += opening[r]
+        if r > 0 || opening[r] > 0.0 { at += heights[r] / 2.0 } else { at = heights[0] / 2.0 }
+        y.push(at)
+    }
+    let grown: f32 = 0.0
+    let previous: f32 = 0.0
+    for r in 0..ranks {
+        let need: f32 = 0.0
+        for v in layers[r] {
+            if !layer_drawn(nodes[v]) { continue }
+            for u in nodes[v].preds {
+                if !layer_drawn(nodes[u]) { continue }
+                let dx = (x[u] - x[v]).abs() - layer_slide(g, nodes[u]) - layer_slide(g, nodes[v])
+                let dy = (y[r] - nodes[v].size.y / 2.0) - (previous + nodes[u].size.y / 2.0)
+                need = need.max(2.0 * dx - dy)
+            }
+        }
+        previous = y[r]
+        grown += need.clamp(0.0, sp.rank)
+        y[r] += grown
+    }
+    LayerDepths { y, first, last }
+}
+
+priv fn layer_rect(node: LNode, x: f32, y: [f32]) -> Rect {
+    let cy = y[node.rank]
+    rect(x - node.size.x / 2.0, cy - node.size.y / 2.0, x + node.size.x / 2.0, cy + node.size.y / 2.0)
+}
+
+priv fn layer_include(mut b: Rect, r: Rect) {
+    b.x0 = b.x0.min(r.x0)
+    b.y0 = b.y0.min(r.y0)
+    b.x1 = b.x1.max(r.x1)
+    b.y1 = b.y1.max(r.y1)
+}
+
+priv fn layer_boxes(g: Graph, sp: Spacing, nodes: [LNode], order: [u64], x: [f32], y: [f32]) -> Vec<Rect> {
+    let boxes = Vec.filled(g.clusters.len(), rect(std.f32.MAX, std.f32.MAX, std.f32.MIN, std.f32.MIN))
+    for v in 0..nodes.len() {
+        if nodes[v].cluster is .Some(c) && layer_drawn(nodes[v]) {
+            layer_include(mut boxes[c], layer_rect(nodes[v], x[v], y))
+        }
+    }
+    for c in order {
+        let b = boxes[c]
+        if b.x0 > b.x1 { continue }
+        let cl = g.clusters[c]
+        let padded = rect(b.x0 - sp.cluster - cl.lead.x, b.y0 - sp.cluster - cl.lead.y,
+                          b.x1 + sp.cluster, b.y1 + sp.cluster)
+        let w = padded.x1 - padded.x0
+        let h = padded.y1 - padded.y0
+        if w < cl.min_span.x {
+            let extra = (cl.min_span.x - w) / 2.0
+            padded.x0 -= extra
+            padded.x1 += extra
+        }
+        if h < cl.min_span.y {
+            let extra = (cl.min_span.y - h) / 2.0
+            padded.y0 -= extra
+            padded.y1 += extra
+        }
+        boxes[c] = padded
+        if cl.parent is .Some(p) { layer_include(mut boxes[p], padded) }
+    }
+    boxes
+}
+
+priv struct LayerMembers {
+    priv groups: Vec<Vec<u64>>
+    priv spans: Vec<(u64, u64, u64)>
+    priv first: Vec<u64>
+    priv pos: Vec<u64>
+}
+
+priv fn layer_members(nodes: [LNode], layers: [Vec<u64>], chains: [Vec<u64>]) -> LayerMembers {
+    let groups: Vec<Vec<u64>> = Vec.filled(chains.len() - 1, [])
+    for v in 0..nodes.len() {
+        for c in chains[layer_bucket(nodes[v].cluster)] { groups[c].push(v) }
+    }
+    let pos: Vec<u64> = Vec.filled(nodes.len(), 0)
+    layer_positions(layers, mut pos)
+    let first: Vec<u64> = []
+    let spans: Vec<(u64, u64, u64)> = Vec.with_capacity(groups.len())
+    for group in groups {
+        let start = first.len()
+        if group.is_empty() {
+            spans.push((0, start, 0))
+            continue
+        }
+        let lo = std.u64.MAX
+        let hi: u64 = 0
+        for v in group {
+            lo = std.num.min(lo, nodes[v].rank)
+            hi = std.num.max(hi, nodes[v].rank)
+        }
+        for _ in lo..=hi { first.push(std.u64.MAX) }
+        for v in group {
+            let slot = start + nodes[v].rank - lo
+            if first[slot] == std.u64.MAX { first[slot] = v }
+        }
+        spans.push((lo, start, hi - lo + 1))
+    }
+    LayerMembers { groups, spans, first, pos }
+}
+
+priv fn layer_on_rank(m: LayerMembers, c: u64, r: u64) -> Option<u64> {
+    let (lo, start, len) = m.spans[c]
+    if r < lo || r - lo >= len { return .None }
+    let v = m.first[start + r - lo]
+    if v == std.u64.MAX { .None } else { .Some(v) }
+}
+
+@derive(Copy)
+priv enum LayerSibling { Cluster(u64), Node(u64) }
+
+priv fn layer_push_pair(m: LayerMembers, nodes: [LNode], gap: f32, a: u64, ba: Rect,
+                        b: LayerSibling, bb: Rect, mut shift: Vec<f32>) -> bool {
+    if ba.y0 >= bb.y1 || bb.y0 >= ba.y1 { return false }
+    let left = ba.x0 + ba.x1 <= bb.x0 + bb.x1
+    for u in m.groups[a] {
+        let r = nodes[u].rank
+        let other: Option<u64> = match b {
+            .Cluster(c) => layer_on_rank(m, c, r),
+            .Node(v) => if nodes[v].rank == r { .Some(v) } else { .None }
+        }
+        if other is .Some(w) {
+            left = m.pos[u] < m.pos[w]
+            break
+        }
+    }
+    let d = if left { ba.x1 + gap - bb.x0 } else { bb.x1 + gap - ba.x0 }
+    if d <= 0.5 { return false }
+    let delta = if left { d / 2.0 } else { -d / 2.0 }
+    for v in m.groups[a] { shift[v] -= delta }
+    match b {
+        .Cluster(c) => { for v in m.groups[c] { shift[v] += delta } },
+        .Node(v) => { shift[v] += delta }
+    }
+    true
+}
+
+priv fn layer_separate(g: Graph, sp: Spacing, nodes: [LNode], layers: [Vec<u64>],
+                       chains: [Vec<u64>], order: [u64], depths: LayerDepths,
+                       offsets: [Vec<f32>], mut x: Vec<f32>) {
+    let m = layer_members(nodes, layers, chains)
+    let loose: Vec<Vec<u64>> = Vec.filled(chains.len(), [])
+    let siblings: Vec<Vec<u64>> = Vec.filled(chains.len(), [])
+    for v in 0..g.sizes.len() { loose[layer_bucket(g.node_cluster[v])].push(v) }
+    for c in 0..g.clusters.len() {
+        if !m.groups[c].is_empty() { siblings[layer_bucket(g.clusters[c].parent)].push(c) }
+    }
+    let gap = sp.node / 2.0
+    let blocks: Vec<LayerBlock> = []
+    let shift: Vec<f32> = Vec.filled(nodes.len(), 0.0)
+    for _ in 0u64..12 {
+        let boxes = layer_boxes(g, sp, nodes, order, x, depths.y)
+        let moved = false
+        for p in 0..siblings.len() {
+            for i in 0..siblings[p].len() {
+                let a = siblings[p][i]
+                for b in siblings[p][i + 1..] {
+                    if layer_push_pair(m, nodes, gap, a, boxes[a], .Cluster(b), boxes[b], mut shift) { moved = true }
+                }
+                for v in loose[p] {
+                    let bb = layer_rect(nodes[v], x[v], depths.y)
+                    if layer_push_pair(m, nodes, gap, a, boxes[a], .Node(v), bb, mut shift) { moved = true }
+                }
+            }
+        }
+        for c in 0..boxes.len() {
+            let b = boxes[c]
+            if b.x0 > b.x1 { continue }
+            let start = if depths.first[c] > 0 { depths.first[c] - 1 } else { 0u64 }
+            let end = std.num.min(depths.last[c] + 2, layers.len())
+            let lo = b.x0 - gap
+            let hi = b.x1 + gap
+            for r in start..end {
+                for v in layers[r] {
+                    if v < g.sizes.len() || x[v] <= lo || x[v] >= hi { continue }
+                    let .Dummy { edge: i, .. } = nodes[v].kind else { continue }
+                    let edge = g.edges[i]
+                    if chains[layer_bucket(nodes[edge.from].cluster)].contains(c)
+                        || chains[layer_bucket(nodes[edge.to].cluster)].contains(c) { continue }
+                    let left = if layer_on_rank(m, c, r) is .Some(w) { m.pos[v] < m.pos[w] }
+                               else { x[v] < (b.x0 + b.x1) / 2.0 }
+                    shift[v] += if left { lo - x[v] } else { hi - x[v] }
+                    moved = true
+                }
+            }
+        }
+        if !moved { break }
+        for v in 0..x.len() {
+            x[v] += shift[v]
+            shift[v] = 0.0
+        }
+        for r in 0..layers.len() {
+            layer_isotonic(layers[r], offsets[r], mut x, mut blocks, nodes, false, false)
+        }
+    }
+}
+
+priv fn layer_normalize(g: Graph, ranked: Ranked, x: [f32], y: [f32], move boxes: Vec<Rect>) -> Placed {
+    let lo = pt(std.f32.MAX, std.f32.MAX)
+    for v in 0..ranked.nodes.len() {
+        let b = layer_rect(ranked.nodes[v], x[v], y)
+        lo.x = lo.x.min(b.x0)
+        lo.y = lo.y.min(b.y0)
+    }
+    for b in boxes {
+        if b.x0 <= b.x1 {
+            lo.x = lo.x.min(b.x0)
+            lo.y = lo.y.min(b.y0)
+        }
+    }
+    if lo.x == std.f32.MAX { lo = pt(0.0, 0.0) }
+    for b in mut boxes {
+        if b.x0 <= b.x1 {
+            b = rect(b.x0 - lo.x, b.y0 - lo.y, b.x1 - lo.x, b.y1 - lo.y)
+        } else {
+            b = rect(0.0, 0.0, 0.0, 0.0)
+        }
+    }
+    let centers: Vec<Point> = Vec.with_capacity(g.sizes.len())
+    for v in 0..g.sizes.len() { centers.push(pt(x[v] - lo.x, y[ranked.nodes[v].rank] - lo.y)) }
+    let paths: Vec<Vec<Point>> = Vec.with_capacity(g.edges.len())
+    let labels: Vec<Option<Point>> = Vec.with_capacity(g.edges.len())
+    for i in 0..g.edges.len() {
+        let e = g.edges[i]
+        if e.from == e.to {
+            paths.push([centers[e.from]])
+            labels.push(.None)
+            continue
+        }
+        let pts: Vec<Point> = Vec.with_capacity(ranked.edge_chain[i].len())
+        let label: Option<Point> = .None
+        for v in ranked.edge_chain[i] {
+            let p = pt(x[v] - lo.x, y[ranked.nodes[v].rank] - lo.y)
+            pts.push(p)
+            if ranked.nodes[v].kind is .Dummy { labelled: true, .. } { label = .Some(p) }
+        }
+        labels.push(label)
+        if ranked.reversed[i] { pts.reverse() }
+        paths.push(move pts)
+    }
+    Placed { centers, paths, labels, clusters: boxes }
+}

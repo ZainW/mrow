@@ -1,0 +1,106 @@
+namespace diagrams
+
+priv fn test_er(src: str) -> ErDiagram fails { Error } {
+    let parsed = parse(src)?
+    let .Er(d) = parsed.model else { fail .InternalError }
+    d
+}
+
+priv fn assert_er_ends(d: ErDiagram, i: u64, a: str, start: Head, line: Line, end: Head, b: str) {
+    let e: view Edge = d.edges[i]
+    assert d.entities[e.from].id == a
+    assert e.start == start
+    assert e.line == line
+    assert e.end == end
+    assert d.entities[e.to].id == b
+}
+
+test "entities attributes and crows feet" {
+    let d = test_er("""
+        erDiagram
+        CUSTOMER ||--o{ ORDER : places
+        ORDER ||--|{ LINE-ITEM : contains
+        CUSTOMER }|..|{ DELIVERY-ADDRESS : uses
+        PERSON |o--o| SEAT : "sits in"
+        CUSTOMER {
+          string name
+          string custNumber PK "the key"
+          list~string~ tags
+          int orderId FK, UK
+        }
+        p["A person"] { string first }
+        """)?
+    assert d.dir == .Down
+    assert_er_ends(d, 0, "CUSTOMER", .OnlyOne, .Solid, .ZeroOrMore, "ORDER")
+    assert_er_ends(d, 1, "ORDER", .OnlyOne, .Solid, .OneOrMore, "LINE-ITEM")
+    assert_er_ends(d, 2, "CUSTOMER", .OneOrMore, .Dotted, .OneOrMore, "DELIVERY-ADDRESS")
+    assert_er_ends(d, 3, "PERSON", .ZeroOrOne, .Solid, .ZeroOrOne, "SEAT")
+    assert d.edges[3].label == .Some("sits in")
+    let customer = d.entities.find_index { e => e.id == "CUSTOMER" } ?? fail Error.InternalError
+    let c: view Entity = d.entities[customer]
+    assert c.attrs.len() == 4
+    assert c.attrs[1] == Attr { ty:"string", name:"custNumber", keys:"PK", comment:"the key" }
+    assert c.attrs[2].ty == "list<string>"
+    assert c.attrs[3].keys == "FK, UK"
+    let person = d.entities.find_index { e => e.id == "p" } ?? fail Error.InternalError
+    assert d.entities[person].label == "A person"
+    assert d.entities[person].attrs.len() == 1
+}
+
+test "worded cardinalities and direction" {
+    let d = test_er("""
+        erDiagram
+        direction LR
+        CAR 1 to zero or more NAMED-DRIVER : allows
+        PERSON many(0) optionally to 1+ "Club House" : joins
+        """)?
+    assert d.dir == .Right
+    assert_er_ends(d, 0, "CAR", .OnlyOne, .Solid, .ZeroOrMore, "NAMED-DRIVER")
+    assert_er_ends(d, 1, "PERSON", .ZeroOrMore, .Dotted, .OneOrMore, "Club House")
+}
+
+test "last token splits after multibyte whitespace" {
+    assert er_last_token("zero or more DRIVER") == .Some(("zero or more ", "DRIVER"))
+    assert er_last_token("zero or more\u{00A0}DRIVER") == .Some(("zero or more\u{00A0}", "DRIVER"))
+    assert er_last_token("zero or more\u{3000}DRIVER") == .Some(("zero or more\u{3000}", "DRIVER"))
+    assert er_last_token("DRIVER").is_none()
+}
+
+test "worded relation with multibyte whitespace before target" {
+    for ws in ["\u{00A0}", "\u{3000}"] {
+        let d = test_er("erDiagram\n  CAR 1 to zero or more${ws}NAMED-DRIVER : allows")?
+        assert_er_ends(d, 0, "CAR", .OnlyOne, .Solid, .ZeroOrMore, "NAMED-DRIVER")
+        assert d.edges[0].label == .Some("allows")
+    }
+}
+
+test "bad lines and blocks are skipped" {
+    let d = test_er("""
+        erDiagram
+        A ||--o{ B : ok
+        this is not a relation
+        C ??--?? D : nope
+        E bad name {
+          string x
+        }
+        B {
+          string fine
+          not-an-attribute
+        }
+        """)?
+    assert d.entities.len() == 2
+    assert d.entities[0].id == "A"
+    assert d.entities[1].id == "B"
+    assert d.entities[1].attrs.len() == 1
+    assert (try parse("erDiagram\n  nothing here at all")).is_err()
+}
+
+test "draws tables and feet" {
+    let s = diagram("erDiagram\nCUSTOMER ||--o{ ORDER : places\nCUSTOMER {\n string name PK\n}", Style.light(), fixed)?
+    let texts: Vec<str> = []
+    for label in s.labels { texts.push(label.text.clone()) }
+    for t in ["CUSTOMER", "ORDER", "places", "string", "name", "PK"] { assert texts.contains(t) }
+    let budget = "erDiagram"
+    for i in 0..MAX_ITEMS { budget.push("\nE$i ||--o{ F$i : r") }
+    assert (try parse(budget)).is_err()
+}

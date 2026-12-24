@@ -1,0 +1,119 @@
+namespace mrow
+
+priv struct Sent {
+    id: u64
+    title: str
+    revision: u64
+    focus: ui.Id
+    active: bool
+}
+
+priv struct ScreenReader {
+    frames: u64 = 0
+    started: bool = false
+    listening: bool = false
+    sent: Vec<Sent> = []
+}
+
+priv fn reader_turn(mut reader: ScreenReader, line: mrow.atspi.Line, mut app: App, mut r: ui.app.Runner<u64,Msg>) -> bool needs { ui.WindowHost } {
+    let changed = false
+    while line.answers.try_recv() is .Ok(answer) {
+        match move answer {
+            .Listen(on) => { reader.listening = on; reader.sent.clear() }
+            .Act(req) => {
+                if !reader.listening || (req.window == MAIN && app.main_hidden) { continue }
+                let .Some(ix) = r.find_slot(req.window) else { continue }
+                let .Some(slot) = r.take_slot(ix) else { continue }
+                if reader_action(mut app,mut slot.session.scene,move req) { slot.session.invalidate(); changed = true }
+                r.restore_slot(ix,move slot)
+            }
+        }
+    }
+    if !reader.listening { return changed }
+    reader.sent.retain { s =>
+        if r.is_open(s.id) && !(s.id == MAIN && app.main_hidden) { true }
+        else { line.frame(mrow.atspi.Tree { window: s.id, revision: 0 }); false }
+    }
+    for seat in app.seats {
+        let id = seat.id
+        if id == MAIN && app.main_hidden { continue }
+        let .Some(info) = r.window(id) else { continue }
+        let .Some(ix) = r.find_slot(id) else { continue }
+        let .Some(slot) = r.take_slot(ix) else { continue }
+        let a = slot.session.scene.a11y
+        let at = reader.sent.find_index({ old => old.id == id })
+        if !(at is .Some(i) && reader.sent[i].revision == a.revision && reader.sent[i].focus == a.focus &&
+             reader.sent[i].active == info.focused && reader.sent[i].title == seat.title) {
+            let sent = Sent { id, title: seat.title.clone(), revision: a.revision, focus: a.focus, active: info.focused }
+            line.frame(mrow.atspi.scene_tree(id,slot.session.scene,info.focused,seat.title))
+            reader.frames += 1
+            if at is .Some(i) { reader.sent[i] = sent } else { reader.sent.push(sent) }
+        }
+        r.restore_slot(ix,move slot)
+    }
+    // A message may have arrived while the registry was still answering Embed.
+    if reader.frames > 0 && !reader.started {
+        reader.started = true
+        for item in app.toasts.stack.items {
+            if !app.pending.any({ e => e is .Announce(id,text) && id == MAIN && text == item.text }) {
+                line.say(MAIN,item.text)
+            }
+        }
+    }
+    changed
+}
+
+priv fn reader_action(mut app: App, mut w: ui.Scene<Msg>, move req: mrow.atspi.Request) -> bool {
+    let id = ui.Id { bits: req.id }
+    let window = req.window
+    if !req.current(window,w.a11y.revision) { return false }
+    let .Some(n) = w.a11y.node(id) else { return false }
+    if n.flags & ui.DISABLED != 0 { return false }
+    match move req.op {
+        .Focus => input(mut w,mut app,window,.Focus { id })
+        .Scroll(y) => app.pending.push(.ScrollTo(window,id,y))
+        .Choose => {
+            let .Some(area) = w.rect_of(id) else { return false }
+            let x = area.x + area.w * 0.5
+            let y = area.y + area.h * 0.5
+            let .Some(pick) = w.pick(.Control,x,y) else { return false }
+            if pick.target.owner.key != n.parent.bits || w.eph.input_grip.is_some() { return false }
+            input(mut w,mut app,window,.Down { x,y })
+            input(mut w,mut app,window,.Up { x,y })
+        }
+        .Alternate => {
+            let target = ui.Id { bits: n.action_id }
+            if n.custom.1 == 0 || w.control(target).is_none() { return false }
+            if w.a11y.node(target) is .Some(button) && (!button.clickable || button.flags & ui.DISABLED != 0) { return false }
+            input(mut w,mut app,window,.Activate { id: target })
+        }
+        .Click => {
+            if n.role == .TextField {
+                input(mut w,mut app,window,.Focus { id })
+            } else if n.role == .Status && n.custom.1 > 0 {
+                dispatch_event(mut w,mut app,window,.Toasts(window,.Stack(.Dismiss { id: n.action_id, at_ns: app.now })))
+            } else { input(mut w,mut app,window,.Activate { id }) }
+        }
+        .Adjust(value) => {
+            let .Some(range) = n.aria.range else { return false }
+            if n.role == .Separator {
+                let ask = id == ui.key("root").child("panes").child("ask-edge").child("divider")
+                let by = if ask { range.now - value } else { value - range.now }
+                let l = mrow.layout.settled(app,window,w.vp().w)
+                dispatch_event(mut w,mut app,window,.Panes(window,.Act(ask,.Step { by },l)))
+            } else if n.role == .Slider {
+                dispatch_event(mut w,mut app,window,.DetailImageDiff(window,.Change(n.action_id,value)))
+            } else { return false }
+        }
+        .Edit(change) => {
+            if w.focused() != id { input(mut w,mut app,window,.Focus { id }) }
+            if !mrow.windows.swap(mut app,window) { return false }
+            defer { let _ = mrow.windows.swap(mut app,window) }
+            return w.edit_field_with(mut app,id,change,{ s,v => draw(window,s,mut v) }) { s,move m,move cmds =>
+                update(mut s,move m,mut cmds)
+                move cmds
+            }
+        }
+    }
+    true
+}

@@ -1,0 +1,445 @@
+namespace data.gitlab
+
+priv const MR_FIELDS: str = r"
+    id iid title webUrl createdAt updatedAt mergedAt closedAt state draft
+    sourceBranch targetBranch diffHeadSha detailedMergeStatus userNotesCount description
+    project { fullPath name repository { rootRef } }
+    sourceProject { fullPath name }
+    author { username name avatarUrl }
+    reviewers { nodes { username name avatarUrl mergeRequestInteraction { reviewState approved } } }
+    approvedBy { nodes { username } }
+    diffStatsSummary { additions deletions fileCount }
+    headPipeline { status }
+    labels { nodes { title color textColor } }
+    notes(filter: ONLY_ACTIVITY, last: 100) {
+      pageInfo { hasPreviousPage startCursor }
+      nodes { body createdAt author { username name avatarUrl } }
+    }"
+
+priv const MINE_FIELDS: str = r"
+    resolvableDiscussionsCount resolvedDiscussionsCount autoMergeEnabled
+    headPipeline { jobs(statuses: FAILED, first: 3) { nodes { name } } }"
+
+/// Without either optional field a host would reject the whole query and with it the queue.
+priv fn queue_query(mine: bool, lacking: data.Names) -> str {
+    let list = if mine { "authoredMergeRequests" } else { "reviewRequestedMergeRequests" }
+    let extra = if mine { MINE_FIELDS.clone() } else { "" }
+    let fields = MR_FIELDS.clone()
+    if lacking.has("diffHeadSha") { fields = fields.replace(" diffHeadSha", "") }
+    if lacking.has("rootRef") { fields = fields.replace(" repository { rootRef }", "") }
+    let query = "query($$state: MergeRequestState!, $$after: String, $$updatedAfter: Time) {\n"
+    query.push("      currentUser {\n        username name\n        list: $list(\n")
+    query.push("          state: $$state, first: 40, after: $$after, updatedAfter: $$updatedAfter, sort: UPDATED_DESC\n")
+    query.push("        ) {\n          pageInfo { hasNextPage endCursor }\n          nodes { $fields $extra }\n        }\n      }\n    }")
+    query
+}
+
+priv const MORE_NOTES: str = r"query($path: ID!, $iid: String!, $before: String) {
+      project(fullPath: $path) {
+        mergeRequest(iid: $iid) {
+          notes(filter: ONLY_ACTIVITY, last: 100, before: $before) {
+            pageInfo { hasPreviousPage startCursor }
+            nodes { body createdAt author { username name avatarUrl } }
+          }
+        }
+      }
+    }"
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct PageInfo {
+    has_next_page: Option<bool>,
+    end_cursor: Option<str>,
+    has_previous_page: Option<bool>,
+    start_cursor: Option<str>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Connection<T> {
+    page_info: Option<PageInfo>,
+    nodes: Vec<T>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Author {
+    username: str,
+    name: str,
+    avatar_url: Option<str>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ActivityNote {
+    body: str,
+    created_at: data.Date,
+    author: Option<Author>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct QueuePayload {
+    current_user: Option<QueueUser>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct QueueUser {
+    username: str,
+    name: str,
+    list: Connection<MrNode>,
+}
+
+@derive(std.Json)
+priv struct NotesPayload {
+    project: Option<NotesProject>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct NotesProject {
+    merge_request: Option<NotesMr>,
+}
+
+@derive(std.Json)
+priv struct NotesMr {
+    notes: Connection<ActivityNote>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct MrNode {
+    id: str,
+    iid: str,
+    title: str,
+    web_url: str,
+    created_at: data.Date,
+    updated_at: data.Date,
+    merged_at: Option<data.Date>,
+    closed_at: Option<data.Date>,
+    state: str,
+    draft: bool,
+    source_branch: str,
+    target_branch: str,
+    diff_head_sha: Option<str>,
+    detailed_merge_status: Option<str>,
+    user_notes_count: Option<i64>,
+    description: Option<str>,
+    project: ProjectNode,
+    source_project: Option<ProjectNode>,
+    author: Option<Author>,
+    reviewers: Connection<ReviewerNode>,
+    approved_by: Option<Connection<Username>>,
+    diff_stats_summary: Option<DiffStats>,
+    head_pipeline: Option<Pipeline>,
+    labels: Option<Connection<LabelNode>>,
+    notes: Connection<ActivityNote>,
+    resolvable_discussions_count: Option<i64>,
+    resolved_discussions_count: Option<i64>,
+    auto_merge_enabled: Option<bool>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ProjectNode {
+    full_path: str,
+    name: str,
+    repository: Option<Repository>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Repository {
+    root_ref: Option<str>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ReviewerNode {
+    username: str,
+    name: str,
+    avatar_url: Option<str>,
+    merge_request_interaction: Option<Interaction>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Interaction {
+    review_state: Option<str>,
+    approved: Option<bool>,
+}
+
+@derive(std.Json)
+priv struct Username {
+    username: str,
+}
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct DiffStats {
+    additions: i64,
+    deletions: i64,
+    file_count: i64,
+}
+
+@derive(std.Json)
+priv struct Pipeline {
+    status: str,
+    jobs: Option<Connection<JobNode>>,
+}
+
+@derive(std.Json)
+priv struct JobNode {
+    name: Option<str>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct LabelNode {
+    title: str,
+    color: str,
+    text_color: str,
+}
+
+priv struct List {
+    user: Option<data.Person> = .None,
+    nodes: Vec<MrNode> = [],
+}
+
+priv const MAX_MISSING: u64 = 12
+
+pub fn queue(done_days: i64) -> data.QueueResult needs { data.Asking } fails { data.Failed } {
+    let since = data.Date.from_seconds(data.Date.now().seconds() - done_days * 86400).rfc3339()
+    let tool = data.Forge.Gitlab.tool()
+    let host = data.Cli.host(tool)
+    let on = tool.on(.Some(host.clone()))
+    let (a, b, c, authored) = all {
+        try fetch(on, "opened", .None, 5, false),
+        try fetch(on, "merged", .Some(since.clone()), 2, false),
+        try fetch(on, "closed", .Some(since.clone()), 1, false),
+        try fetch(on, "opened", .None, 3, true),
+    }
+    let closed = result_of(c)?
+    let merged = result_of(b)?
+    let opened = result_of(a)?
+    let .Some(me) = opened.user else { fail data.Failed.new("glab isn’t signed in.") }
+    let done = merged.nodes
+    done.append_move(closed.nodes)
+    let missing: Vec<Missing> = []
+    find_missing(mut missing, opened.nodes, me.username)
+    find_missing(mut missing, done, me.username)
+    let extra = std.tasks.for_n_bounded<Older>(missing.len(), MAX_MISSING, { i => older_notes(on, missing[i]) })
+    let mine: Vec<data.MergeRequest> = []
+    let mine_error: Option<str> = .None
+    match authored {
+        .Ok(list) => mine = build_all(list.nodes, me.username, [], host),
+        .Err(e) => mine_error = .Some(e.message.clone()),
+    }
+    let open = build_all(opened.nodes, me.username, extra, host)
+    let finished = build_all(done, me.username, extra, host)
+    data.QueueResult { setting: host, me, open, done: finished, mine, mine_error }
+}
+
+priv fn result_of<T>(move result: Result<T, data.Failed>) -> T fails { data.Failed } {
+    match move result { .Ok(value) => value, .Err(e) => fail e }
+}
+
+priv fn fetch(tool: data.Tool, state: str, since: Option<str>, pages: u64, mine: bool) -> List needs { data.Cli } fails { data.Failed } {
+    let list = List {}
+    let cursor: Option<str> = .None
+    for _ in 0..pages {
+        let payload = data.cli.graphql_sparing<QueuePayload>(tool, ["diffHeadSha", "rootRef"], { lacking => queue_query(mine, lacking) },
+            [.Text("state", .Some(state.clone())), .Text("after", cursor.clone()), .Text("updatedAfter", since.clone())])?
+        let .Some(u) = payload.current_user else { break }
+        list.user = .Some(data.Person.new(u.username, u.name))
+        list.nodes.append_move(u.list.nodes)
+        let .Some(info) = u.list.page_info else { break }
+        if info.has_next_page != .Some(true) || info.end_cursor is .None { break }
+        cursor = info.end_cursor
+    }
+    list
+}
+
+priv struct Missing {
+    id: str,
+    path: str,
+    iid: str,
+    before: Option<str>,
+}
+
+priv struct Older {
+    id: str,
+    notes: Vec<ActivityNote>,
+}
+
+/// Busy merge requests can have more than the newest 100 activity notes that come with the queue.
+priv fn find_missing(mut missing: Vec<Missing>, nodes: Vec<MrNode>, me: str) {
+    for n in nodes {
+        if missing.len() == MAX_MISSING { break }
+        if n.notes.page_info is .Some(info) && info.has_previous_page == .Some(true) && !n.notes.nodes.any({ note => requested(note.body, me) }) {
+            missing.push(Missing { id: n.id.clone(), path: n.project.full_path.clone(), iid: n.iid.clone(), before: info.start_cursor.clone() })
+        }
+    }
+}
+
+priv fn older_notes(tool: data.Tool, m: Missing) -> Older needs { data.Cli } {
+    let notes: Vec<ActivityNote> = []
+    let cursor = m.before.clone()
+    for _ in 0..5 {
+        if cursor is .None { break }
+        let .Ok(payload) = (try data.cli.graphql<NotesPayload>(tool, MORE_NOTES,
+            [.Text("path", .Some(m.path.clone())), .Text("iid", .Some(m.iid.clone())), .Text("before", cursor.clone())])) else { break }
+        let .Some(project) = payload.project else { break }
+        let .Some(mr) = project.merge_request else { break }
+        notes.append_move(mr.notes.nodes)
+        let .Some(info) = mr.notes.page_info else { break }
+        if info.has_previous_page != .Some(true) { break }
+        cursor = info.start_cursor
+    }
+    Older { id: m.id.clone(), notes }
+}
+
+priv fn build_all(nodes: Vec<MrNode>, me: str, extra: Vec<Older>, host: str) -> Vec<data.MergeRequest> {
+    let out: Vec<data.MergeRequest> = []
+    for n in nodes {
+        let notes = n.notes.nodes.clone()
+        for i in 0..extra.len() {
+            let older = extra[extra.len() - i - 1]
+            if older.id == n.id {
+                notes.append_cloned(older.notes)
+                break
+            }
+        }
+        out.push(build(n, me, notes, host))
+    }
+    out
+}
+
+/// "requested review from @a and @me", but not "removed review request for @me".
+priv fn requested(body: str, me: str) -> bool {
+    let phrase = "requested review from"
+    let .Some(start) = data.models.find(body, phrase) else { return false }
+    let tail: view str = body[start + phrase.len()..]
+    let end = tail.find("removed review request") ?? tail.len()
+    let lower = tail[..end].lower()
+    let handle = "@${me.lower()}"
+    let at: u64 = 0
+    while at < lower.len() {
+        let .Some(i) = (try lower.find_from(handle, at)).ok() else { break }
+        at = i + handle.len()
+        if at == lower.len() { return true }
+        let c = lower.byte(at)
+        if c == '_' || c == '-' || std.text.is_alphanumeric(std.text.decode_char(lower, at).c) { continue }
+        if c != '.' || at + 1 == lower.len() || !std.text.is_alphanumeric(std.text.decode_char(lower, at + 1).c) { return true }
+    }
+    false
+}
+
+priv fn is_push(body: str) -> bool {
+    if !body.starts_with("added ") { return false }
+    let words = data.split_whitespace(body[6..])
+    if words.len() < 2 || !words[1].starts_with("commit") { return false }
+    let digits: view str = if words[0].starts_with("+") { words[0][1..] } else { words[0][..] }
+    let count: Option<u32> = try std.num.parse_u32(digits)
+    count.is_some()
+}
+
+priv fn review_activity(notes: [ActivityNote], me: str) -> (Option<data.Date>, Option<data.Date>) {
+    let reviewed: Option<data.Date> = .None
+    let pushed: Option<data.Date> = .None
+    for note in notes {
+        let body = data.trim(note.body).lower()
+        if note.author is .Some(a) && a.username.eq_ignore_ascii_case(me) && (body == "requested changes" || body.starts_with("approved this merge request")) {
+            reviewed = .Some(note.created_at.max(reviewed ?? note.created_at))
+        }
+        if is_push(body) { pushed = .Some(note.created_at.max(pushed ?? note.created_at)) }
+    }
+    if reviewed is .Some(at) && pushed is .Some(last) && last > at { return (reviewed, pushed) }
+    (reviewed, .None)
+}
+
+priv fn person(a: Author) -> data.Person { data.Person { username: a.username.clone(), name: a.name.clone(), avatar_url: a.avatar_url.clone() } }
+
+priv fn build(n: MrNode, me: str, notes: Vec<ActivityNote>, host: str) -> data.MergeRequest {
+    let first: Option<data.Date> = .None
+    let last: Option<data.Date> = .None
+    let requested_by: Option<data.Person> = .None
+    for note in notes {
+        if !requested(note.body, me) { continue }
+        first = .Some(note.created_at.min(first ?? note.created_at))
+        if note.created_at >= (last ?? note.created_at) {
+            last = .Some(note.created_at)
+            requested_by = if note.author is .Some(a) { .Some(person(a)) } else { .None }
+        }
+    }
+    let reviewers: Vec<data.Reviewer> = []
+    let mine: Option<data.ReviewState> = .None
+    for r in n.reviewers.nodes {
+        let state = if r.merge_request_interaction is .Some(i) { data.ReviewState.from_gitlab(i.review_state ?? "") } else { data.ReviewState.Unknown }
+        if mine is .None && r.username.eq_ignore_ascii_case(me) { mine = .Some(state) }
+        reviewers.push(data.Reviewer {
+            kind: .Person, state,
+            person: data.Person { username: r.username.clone(), name: r.name.clone(), avatar_url: r.avatar_url.clone() },
+            approved: if r.merge_request_interaction is .Some(i) { i.approved ?? false } else { false },
+        })
+    }
+    let approved_by: Vec<str> = []
+    if n.approved_by is .Some(c) { for u in c.nodes { approved_by.push(u.username.clone()) } }
+    let labels: Vec<data.Label> = []
+    if n.labels is .Some(c) {
+        for l in c.nodes { labels.push(data.Label { title: l.title.clone(), color: l.color.clone(), text_color: l.text_color.clone() }) }
+    }
+    let pipeline: Option<data.PipelineStatus> = .None
+    let failed_job: Option<str> = .None
+    if n.head_pipeline is .Some(p) {
+        pipeline = data.PipelineStatus.from_gitlab(p.status)
+        if p.jobs is .Some(jobs) {
+            for j in jobs.nodes {
+                if j.name is .Some(_) { failed_job = j.name.clone(); break }
+            }
+        }
+    }
+    let unresolved_threads: Option<i64> = .None
+    if n.resolvable_discussions_count is .Some(total) {
+        let resolved = n.resolved_discussions_count ?? 0
+        unresolved_threads = .Some(std.num.max(total.wrapping_sub(resolved), 0))
+    }
+    let (my_review_at, pushed_since_review) = review_activity(notes, me)
+    data.MergeRequest {
+        id: n.id.clone(), iid: n.iid.clone(), title: n.title.clone(), web_url: n.web_url.clone(),
+        project_path: n.project.full_path.clone(), project_name: n.project.name.clone(),
+        author: if n.author is .Some(a) { person(a) } else { data.Person.new("ghost", "Unknown") },
+        created_at: n.created_at, updated_at: n.updated_at, merged_at: n.merged_at, closed_at: n.closed_at,
+        state: n.state.clone(), draft: n.draft, source_branch: n.source_branch.clone(), target_branch: n.target_branch.clone(),
+        merge_status: n.detailed_merge_status.clone(), comment_count: n.user_notes_count ?? 0, description: n.description.clone() ?? "",
+        approved_by, reviewers, labels, pipeline, failed_job, unresolved_threads,
+        additions: if n.diff_stats_summary is .Some(d) { d.additions } else { 0 },
+        deletions: if n.diff_stats_summary is .Some(d) { d.deletions } else { 0 },
+        file_count: if n.diff_stats_summary is .Some(d) { d.file_count } else { 0 },
+        requested_at: last ?? n.created_at, first_requested_at: first ?? n.created_at, requested_by,
+        requested_at_is_guess: last is .None, my_state: mine ?? .Unknown, forge: .Gitlab,
+        auto_merge: n.auto_merge_enabled ?? false, my_review_at, pushed_since_review,
+        head_sha: n.diff_head_sha.clone(), host: .Some(host.clone()),
+        source_project: if n.source_project is .Some(p) { .Some(p.full_path.clone()) } else { .None },
+        default_branch: if n.project.repository is .Some(r) { r.root_ref.clone() } else { .None },
+    }
+}
+
+/// Whether GitLab refused an approval because the head isn't the commit's: "409 Conflict",
+/// "SHA does not match HEAD of source branch". An edit of a version that's been changed is the first
+/// of those: "409 Conflict: Resource lock".
+pub fn head_moved(error: str) -> bool {
+    let said: str = error.lower()
+    said.contains("sha does not match") || said.contains("http 409") || said.contains("409 conflict")
+}
+
+/// What `glab api` is given for the bytes of `path` as it stands at `rev` (a commit, a branch or
+/// a tag) in the project `id`, its number or its escaped path. With `lfs` a file kept in Git LFS
+/// comes as itself instead of its pointer, which is what a picture needs and a diff's lines don't.
+pub fn file_args(id: str, path: str, rev: str, lfs: bool) -> Vec<str> {
+    let file: str = data.encode_path(path, false)
+    let at: str = data.encode_path(rev, false)
+    let whole: str = if lfs { "&lfs=true" } else { "" }
+    ["projects/$id/repository/files/$file/raw?ref=$at$whole"]
+}

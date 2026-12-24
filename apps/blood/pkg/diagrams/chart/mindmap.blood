@@ -1,0 +1,231 @@
+namespace diagrams
+
+@derive(Copy, Eq, Show)
+priv enum MindLook { Plain, Square, Rounded, Circle, Bang, Cloud, Hexagon }
+
+priv struct MindNode {
+    priv text: str
+    priv look: MindLook
+    priv depth: u64
+    priv children: Vec<u64> = []
+}
+
+priv struct Mindmap {
+    priv nodes: Vec<MindNode>
+}
+
+priv fn parse_mindmap(kind: str, _header: SourceLine, body: [SourceLine], max_items: u64) -> Mindmap fails { Error } {
+    let nodes: Vec<MindNode> = []
+    let stack: Vec<(u64, u64)> = []
+    let skipped = Skipped {}
+    for line in body {
+        let l = line.text
+        if l.starts_with("::icon(") || l.starts_with(":::") || l.starts_with("accTitle") || l.starts_with("accDescr") {
+            continue
+        }
+        let .Some(pair) = mind_node(l) else {
+            skipped.record(line.line, l)
+            continue
+        }
+        let id = nodes.len()
+        if id >= max_items { fail item_limit(kind, max_items) }
+        while stack.len() > 1 && stack[stack.len() - 1].0 >= line.indent {
+            stack.truncate(stack.len() - 1)
+        }
+        let depth = stack.len()
+        if depth > MAX_DEPTH { fail depth_limit(kind) }
+        if depth > 0 {
+            let parent = stack[depth - 1].1
+            nodes[parent].children.push(id)
+        }
+        nodes.push(MindNode { text: pair.0, look: pair.1, depth })
+        stack.push((line.indent, id))
+    }
+    if nodes.is_empty() { fail skipped.no_items(kind) }
+    Mindmap { nodes }
+}
+
+priv const MIND_SHAPES: [(str, str, MindLook); 7] = [
+    ("((", "))", .Circle), ("))", "((", .Bang), ("{{", "}}", .Hexagon),
+    (")", "(", .Cloud), ("(", ")", .Rounded), ("[", "]", .Square), ("{", "}", .Rounded)
+]
+
+priv fn mind_node(line: str) -> Option<(str, MindLook)> {
+    let end = line.rfind(":::") ?? line.len()
+    let suffix: view str = line[end..line.len()]
+    let l: view str = if suffix.contains(")") || suffix.contains("]") || suffix.contains("}") {
+        line
+    } else {
+        trim_unicode(line[0..end])
+    }
+    if l.is_empty() { return .None }
+    for i in 0..l.len() {
+        if !(l.byte(i) is '[' | '(' | ')' | '{') { continue }
+        let rest: view str = l[i..l.len()]
+        for shape in MIND_SHAPES {
+            if rest.len() > shape.0.len() + shape.1.len() && rest.starts_with(shape.0) && rest.ends_with(shape.1) {
+                return .Some((clean_quoted(rest[shape.0.len()..rest.len() - shape.1.len()]), shape.2))
+            }
+        }
+        break
+    }
+    .Some((clean_quoted(l), .Plain))
+}
+
+priv const MIND_GAP_X: f32 = 40.0
+priv const MIND_GAP_Y: f32 = 10.0
+priv const MIND_WRAP: f32 = 150.0
+priv const MIND_COLS: u64 = MAX_DEPTH + 1
+
+priv struct MindPlaced {
+    priv label: Measured
+    priv look: MindLook
+    priv size: Point
+    priv side: f32 = 0.0
+    priv branch: u64 = 0
+    priv at: Point = pt(0.0, 0.0)
+}
+
+priv struct MindSide {
+    priv sign: f32
+    priv roots: Vec<u64> = []
+    priv cols: Vec<f32> = Vec.filled(MIND_COLS, 0.0)
+}
+
+priv fn draw_mindmap(m: Mindmap, paint: Style, metric: Run -> Size) -> Option<Scene> {
+    let n = m.nodes.len()
+    let placed: Vec<MindPlaced> = Vec.with_capacity(n)
+    for i in 0..n {
+        let node = m.nodes[i]
+        let font = if i == 0 { bold(paint.font) } else { paint.font }
+        let label = measure_wrap(node.text, font, MIND_WRAP, metric)
+        let look: MindLook = if i == 0 && node.look == .Plain { .Rounded } else { node.look }
+        let size = mind_size(look, label.size)
+        placed.push(MindPlaced { label, look, size })
+    }
+    let block: Vec<f32> = Vec.filled(n, 0.0)
+    for j in 0..n {
+        let i = n - 1 - j
+        block[i] = placed[i].size.y.max(mind_stacked(m.nodes[i].children, block))
+    }
+
+    let total: f32 = 0.0
+    for k in m.nodes[0].children { total += block[k] }
+    let right = MindSide { sign: 1.0 }
+    let left = MindSide { sign: -1.0 }
+    let held: f32 = 0.0
+    for b in 0..m.nodes[0].children.len() {
+        let k = m.nodes[0].children[b]
+        if right.roots.is_empty() || held + block[k] / 2.0 <= total / 2.0 {
+            held += block[k]
+            right.roots.push(k)
+            mind_mark(m, mut placed, k, b, mut right)
+        } else {
+            left.roots.push(k)
+            mind_mark(m, mut placed, k, b, mut left)
+        }
+    }
+    for side in [right, left] {
+        let y = -mind_stacked(side.roots, block) / 2.0
+        for k in side.roots {
+            mind_place(m, mut placed, block, side.cols, k, y)
+            y += block[k] + MIND_GAP_Y
+        }
+    }
+
+    let c = Canvas {}
+    for i in 0..n {
+        let p = placed[i]
+        for k in m.nodes[i].children {
+            let q = placed[k]
+            let a = pt(p.at.x + q.side * p.size.x / 2.0, p.at.y)
+            let b = pt(q.at.x - q.side * q.size.x / 2.0, q.at.y)
+            let width = (3.5 - m.nodes[i].depth.to_f32() * 0.75).max(1.25)
+            c.stroke(s_curve(a, b, false), false, width, solid(paint, hue(q.branch + 1)))
+        }
+    }
+    for i in 0..n {
+        let p = placed[i]
+        let h = hue(p.branch + 1)
+        let depth = m.nodes[i].depth
+        let (fill, border) = match depth {
+            0 => (solid(paint, hue(0)), strong(paint, hue(0))),
+            1 => (soft(paint, h), strong(paint, h)),
+            _ => (over_linear(soft(paint, h).alpha(0.55), paint.palette.surface), strong(paint, h).alpha(0.7))
+        }
+        let text = if depth == 0 { ink(fill) } else { paint.palette.text }
+        let font = if i == 0 { bold(paint.font) } else { paint.font }
+        draw_mind_node(mut c, p, (fill, border, text), font)
+    }
+    c.finish_fit(paint)
+}
+
+priv fn mind_stacked(kids: [u64], block: [f32]) -> f32 {
+    if kids.len() == 0 { return 0.0 }
+    let sum: f32 = 0.0
+    for k in kids { sum += block[k] }
+    sum + MIND_GAP_Y * (kids.len() - 1).to_f32()
+}
+
+priv fn mind_mark(m: Mindmap, mut placed: Vec<MindPlaced>, i: u64, branch: u64, mut side: MindSide) {
+    placed[i].side = side.sign
+    placed[i].branch = branch
+    let depth = m.nodes[i].depth
+    side.cols[depth] = side.cols[depth].max(placed[i].size.x)
+    for k in m.nodes[i].children {
+        mind_mark(m, mut placed, k, branch, mut side)
+    }
+}
+
+priv fn mind_place(m: Mindmap, mut placed: Vec<MindPlaced>, block: [f32], col: [f32], i: u64, top: f32) {
+    let node = m.nodes[i]
+    let inner: f32 = 0.0
+    for d in 1..node.depth { inner += col[d] + MIND_GAP_X }
+    inner = inner + placed[0].size.x / 2.0 + MIND_GAP_X
+    placed[i].at = pt(placed[i].side * (inner + placed[i].size.x / 2.0), top + block[i] / 2.0)
+    let y = top + (block[i] - mind_stacked(node.children, block)) / 2.0
+    for k in node.children {
+        mind_place(m, mut placed, block, col, k, y)
+        y += block[k] + MIND_GAP_Y
+    }
+}
+
+priv fn mind_shape(look: MindLook) -> Option<NodeShape> {
+    match look {
+        .Circle => .Some(.Circle),
+        .Bang => .Some(.Bang),
+        .Cloud => .Some(.Cloud),
+        .Hexagon => .Some(.Hexagon),
+        .Plain | .Square | .Rounded => .None
+    }
+}
+
+priv fn mind_size(look: MindLook, t: Point) -> Point {
+    let .Some(shape) = mind_shape(look) else {
+        return pt(t.x + 24.0, (t.y + 14.0).max(32.0))
+    }
+    let size = node_size(shape, t)
+    if look == .Hexagon { pt(size.x, (t.y + 16.0).max(34.0)) } else { size }
+}
+
+priv fn draw_mind_node(mut c: Canvas, p: MindPlaced, colors: (Color, Color, Color), font: Font) {
+    let (fill, border, text) = colors
+    let x0 = p.at.x - p.size.x / 2.0
+    let y0 = p.at.y - p.size.y / 2.0
+    let x1 = p.at.x + p.size.x / 2.0
+    let y1 = p.at.y + p.size.y / 2.0
+    match p.look {
+        .Plain => {
+            c.fill(rounded_rect(x0, y0, x1, y1, 4.0), fill)
+            c.stroke([pt(x0, y1), pt(x1, y1)], false, 2.0, border)
+        },
+        .Square => c.shape(rounded_rect(x0, y0, x1, y1, 0.0), fill, border, 1.0),
+        .Rounded => c.shape(rounded_rect(x0, y0, x1, y1, 10.0), fill, border, 1.0),
+        _ => {
+            if mind_shape(p.look) is .Some(shape) {
+                c.shape(outline(shape, p.at, p.size), fill, border, 1.0)
+            }
+        }
+    }
+    c.label(p.label, p.at, font, text, .Center)
+}

@@ -1,0 +1,153 @@
+namespace tree_sitter
+
+// Reading a tree node by node, as tree-sitter's `ts_node_*` (lib/src/node.c) read one: a hidden
+// node isn't there, and what's in it belongs to the node over it.
+
+/// A node, and where it is. Good for the tree it came from.
+@derive(Copy, Eq, Show)
+pub struct Place {
+    priv id: u32
+    /// Where its text starts, after the space before it.
+    pub from: u32
+    /// The line that's on, the first being 0.
+    pub row: u32
+    /// The name the node over it gives it, or 0.
+    priv alias: u16
+}
+
+/// The whole tree. None if nothing was parsed.
+pub fn tree_place(tree: Tree) -> Option<Place> {
+    if tree.root == NODE_NONE { return .None }
+    let n = tree.nodes[tree.root.to_u64()]
+    .Some(Place { id: tree.root, from: n.pad_bytes, row: node_point_extent(tree, n).pad_row, alias: 0 })
+}
+
+/// Where its text ends.
+pub fn Place.to(p: Place, tree: Tree) -> u32 { p.from + tree.nodes[p.id.to_u64()].size_bytes }
+
+/// The number the grammar has for its kind.
+pub fn Place.symbol(p: Place, tree: Tree) -> u16 { if p.alias != 0 { p.alias } else { tree.nodes[p.id.to_u64()].symbol } }
+
+/// Whether it's an error, or has one in it.
+pub fn Place.has_error(p: Place, tree: Tree) -> bool { node_has_error(tree.nodes[p.id.to_u64()]) }
+
+/// Goes through the nodes right under one, hidden ones too.
+@derive(Copy)
+priv struct Steps {
+    at: u64
+    end: u64
+    from: u32
+    row: u32
+    production: u16
+    /// How many so far count for the production: comments, which can be anywhere, don't.
+    counted: u32
+}
+
+priv fn steps(tree: Tree, over: Place) -> Steps {
+    let n = tree.nodes[over.id.to_u64()]
+    if n.child_count == 0 { return Steps { at: 0, end: 0, from: 0, row: 0, production: 0, counted: 0 } }
+    // The space before the first is the space before the node over it.
+    let first = tree.nodes[tree.children[node_children_start(n)].to_u64()]
+    let at = node_children_start(n)
+    Steps { at, end: at + node_child_count(tree, n).to_u64(), from: over.from - first.pad_bytes, row: over.row - node_point_extent(tree, first).pad_row, production: n.production_id, counted: 0 }
+}
+
+priv fn Steps.next(mut s: Steps, tree: Tree, lang: Language) -> Option<Place> {
+    if s.at == s.end { return .None }
+    let id = tree.children[s.at]
+    let n = tree.nodes[id.to_u64()]
+    let extent = node_point_extent(tree, n)
+    let out = Place { id, from: s.from + n.pad_bytes, row: s.row + extent.pad_row, alias: 0 }
+    if !node_is_extra(n) {
+        out.alias = lookup_child_alias(lang, s.production, lang.max_alias_seq_len, s.counted, n.symbol)
+        s.counted += 1
+    }
+    s.at += 1
+    s.from = out.from + n.size_bytes
+    s.row = out.row + extent.size_row
+    .Some(out)
+}
+
+priv fn Place.is_visible(p: Place, tree: Tree) -> bool { p.alias != 0 || node_is_visible(tree.nodes[p.id.to_u64()]) }
+
+priv fn Place.is_named(p: Place, tree: Tree, lang: Language) -> bool {
+    if p.alias != 0 { (lang.symbol_meta[p.alias.to_u64()] & META_NAMED) != 0 } else { node_is_named(tree.nodes[p.id.to_u64()]) }
+}
+
+/// Adds the named nodes under one to `out`, the first of them first.
+pub fn named_children(tree: Tree, lang: Language, over: Place, mut out: Vec<Place>) {
+    let inside: Vec<Steps> = []
+    let now = steps(tree, over)
+    loop {
+        if now.next(tree, lang) is .Some(child) {
+            if child.is_visible(tree) {
+                if child.is_named(tree, lang) { out.push(child) }
+            } else if tree.nodes[child.id.to_u64()].child_count > 0 {
+                inside.push(now)
+                now = steps(tree, child)
+            }
+        } else {
+            now = inside.pop() catch { NotFound => return }
+        }
+    }
+}
+
+/// The first visible node under one.
+priv fn first_visible(tree: Tree, lang: Language, over: Place) -> Option<Place> {
+    let now = steps(tree, over)
+    while now.next(tree, lang) is .Some(child) {
+        if child.is_visible(tree) { return .Some(child) }
+        if visible_children(tree, child) > 0 { now = steps(tree, child) }
+    }
+    .None
+}
+
+/// How many visible nodes a hidden one stands for.
+priv fn visible_children(tree: Tree, p: Place) -> u32 {
+    let n = tree.nodes[p.id.to_u64()]
+    if n.child_count > 0 && (n.flags & FLAG_HAS_VIS_COUNT) != 0 { hidden_vis_child_count(tree, n) } else { 0 }
+}
+
+/// The node a field of this one names, `field` being from `language_field`.
+pub fn child_by_field(tree: Tree, lang: Language, over: Place, field: u16) -> Option<Place> {
+    let production = tree.nodes[over.id.to_u64()].production_id
+    if field == 0 || production.to_u32() >= lang.production_id_count { return .None }
+    let slice = lang.field_map_slices[production.to_u64()]
+    // The production's entries for this field, which are together.
+    let entry = slice.index.to_u64()
+    let end = entry + slice.length.to_u64()
+    while entry < end && lang.field_map_entries[entry].field_id < field { entry += 1 }
+    while entry < end && lang.field_map_entries[end - 1].field_id > field { end -= 1 }
+    let now = steps(tree, over)
+    while entry < end && now.next(tree, lang) is .Some(child) {
+        let wanted = lang.field_map_entries[entry]
+        if node_is_extra(tree.nodes[child.id.to_u64()]) || now.counted - 1 < wanted.child_index.to_u32() { continue }
+        if wanted.inherited != 0 {
+            // The field is one of a hidden node's.
+            let found = child_by_field(tree, lang, child, field)
+            if found is .Some(_) { return found }
+        } else if child.is_visible(tree) { return .Some(child) } else if visible_children(tree, child) > 0 { return first_visible(tree, lang, child) }
+        entry += 1
+    }
+    .None
+}
+
+/// Whether a symbol's nodes are named `name`. Several symbols can have one name.
+pub fn symbol_is(lang: Language, symbol: u16, name: str) -> bool {
+    let i = symbol.to_u64()
+    if i >= lang.sym_names.len() || (lang.symbol_meta[i] & META_NAMED) == 0 { return false }
+    let at = lang.sym_names[i].off.to_u64()
+    std.bytes.eq(lang.str_pool.view_of()[at..at + lang.sym_names[i].len.to_u64()], name)
+}
+
+/// How many symbols a grammar has.
+pub fn symbol_count(lang: Language) -> u16 { lang.sym_names.len().to_u16() }
+
+/// The number of a field, or 0 if the grammar has none of that name.
+pub fn language_field(lang: Language, name: str) -> u16 {
+    for i in 1..lang.field_names.len() {
+        let at = lang.field_names[i].off.to_u64()
+        if std.bytes.eq(lang.str_pool.view_of()[at..at + lang.field_names[i].len.to_u64()], name) { return i.to_u16() }
+    }
+    0
+}

@@ -1,0 +1,554 @@
+/// What the Rust app's own serde writes for these types (Mrow 0.7.1, `serde_json`), kept word for
+/// word to test against. Made by a throwaway test in a copy of `apps/desktop`; the data is made up.
+namespace data.serde
+
+priv const PREFS_FULL: str = r##"{
+  "glabPath": "/a/glab",
+  "hostname": "gitlab.example.com",
+  "ghPath": "/a/gh",
+  "githubHost": "git.example.com",
+  "gitlabEnabled": false,
+  "githubEnabled": false,
+  "activeForge": "github",
+  "allAccounts": true,
+  "doneDays": 30,
+  "refreshMinutes": 10,
+  "showDrafts": false,
+  "experimentalGuidedReview": true,
+  "readingOrder": false,
+  "filesHidden": true,
+  "experimentalTabReorder": true,
+  "experimentalInsights": true,
+  "experimentalHoverCards": true,
+  "experimentalWindows": true,
+  "experimentalLineRanges": true,
+  "reviewCheckpoints": {
+    "a": "sha"
+  },
+  "reviewedRevisions": {
+    "a": {
+      "head": "h",
+      "paths": [
+        "a.rs",
+        "z.rs"
+      ]
+    },
+    "b": {
+      "head": null,
+      "paths": null
+    }
+  },
+  "diffMode": "split",
+  "oldestFirst": true,
+  "notify": false,
+  "inboxLevels": {
+    "askedAgain": "off",
+    "pipelineFailed": "inbox"
+  },
+  "inbox": [
+    {
+      "id": "e1",
+      "request": "gitlab:fieldnotes/ledger!214",
+      "forge": "gitlab",
+      "kind": "reviewAsked",
+      "title": "Pipeline failed · test",
+      "subject": "S",
+      "reference": "ledger!214",
+      "url": "https://x",
+      "at": "2026-06-09T10:13:20.001Z",
+      "target": "request",
+      "done": true
+    },
+    {
+      "id": "e2",
+      "request": "gitlab:fieldnotes/ledger!214",
+      "forge": "gitlab",
+      "kind": "pipelineFailed",
+      "title": "Pipeline failed · test",
+      "subject": "S",
+      "reference": "ledger!214",
+      "url": "https://x",
+      "at": "2026-06-09T10:13:20.001Z",
+      "target": {
+        "pipeline": "test"
+      },
+      "done": false
+    },
+    {
+      "id": "e3",
+      "request": "gitlab:fieldnotes/ledger!214",
+      "forge": "gitlab",
+      "kind": "closed",
+      "title": "Pipeline failed · test",
+      "subject": "S",
+      "reference": "ledger!214",
+      "url": "https://x",
+      "at": "2026-06-09T10:13:20.001Z",
+      "target": {
+        "pipeline": null
+      },
+      "done": false
+    },
+    {
+      "id": "e4",
+      "request": "gitlab:fieldnotes/ledger!214",
+      "forge": "gitlab",
+      "kind": "mention",
+      "title": "Pipeline failed · test",
+      "subject": "S",
+      "reference": "ledger!214",
+      "url": "https://x",
+      "at": "2026-06-09T10:13:20.001Z",
+      "target": {
+        "thread": "t1"
+      },
+      "done": false
+    },
+    {
+      "id": "e5",
+      "request": "gitlab:fieldnotes/ledger!214",
+      "forge": "gitlab",
+      "kind": "threads",
+      "title": "Pipeline failed · test",
+      "subject": "S",
+      "reference": "ledger!214",
+      "url": "https://x",
+      "at": "2026-06-09T10:13:20.001Z",
+      "target": "openThread",
+      "done": false
+    },
+    {
+      "id": "e6",
+      "request": "gitlab:fieldnotes/ledger!214",
+      "forge": "gitlab",
+      "kind": "pushed",
+      "title": "Pipeline failed · test",
+      "subject": "S",
+      "reference": "ledger!214",
+      "url": "https://x",
+      "at": "2026-06-09T10:13:20.001Z",
+      "target": "newCommits",
+      "done": false
+    }
+  ],
+  "inboxSnapshot": {
+    "reviewForges": [
+      "gitlab",
+      "github"
+    ],
+    "mineForges": [
+      "gitlab"
+    ],
+    "reviews": {
+      "r": {
+        "forge": "gitlab",
+        "at": 5
+      }
+    },
+    "mine": {
+      "m": {
+        "forge": "github",
+        "standing": "NeedsYou",
+        "approvedBy": [
+          "a",
+          "b"
+        ],
+        "changesBy": [
+          "c"
+        ],
+        "failed": true,
+        "threads": 1,
+        "title": "t",
+        "reference": "r",
+        "url": "u"
+      }
+    },
+    "pushed": {
+      "p": {
+        "forge": "github",
+        "at": 6
+      }
+    }
+  },
+  "favouriteReviewers": {
+    "gitlab:": {
+      "people": [
+        {
+          "username": "maya",
+          "name": "Maya Lindqvist",
+          "avatar_url": null
+        }
+      ],
+      "default": "maya"
+    }
+  },
+  "snoozed": {
+    "a": {
+      "forge": "gitlab",
+      "hold": {
+        "until": "time",
+        "at": "2026-06-10T00:06:40Z"
+      },
+      "since": "2026-06-09T10:13:20Z",
+      "mine": false,
+      "mark": {
+        "asked": 1781000200,
+        "comments": 3,
+        "size": [
+          10,
+          4,
+          2
+        ],
+        "approvedBy": [
+          "core"
+        ],
+        "reviews": {
+          "core": "Unreviewed",
+          "sam": "RequestedChanges"
+        },
+        "failed": true,
+        "threads": 2
+      },
+      "missingSince": null
+    },
+    "b": {
+      "forge": "gitlab",
+      "hold": {
+        "until": "change"
+      },
+      "since": "2026-06-09T10:13:20Z",
+      "mine": true,
+      "mark": {
+        "asked": 1781000200,
+        "comments": 3,
+        "size": [
+          10,
+          4,
+          2
+        ],
+        "approvedBy": [
+          "core"
+        ],
+        "reviews": {
+          "core": "Unreviewed",
+          "sam": "RequestedChanges"
+        },
+        "failed": true,
+        "threads": 2
+      },
+      "missingSince": "2026-06-10T14:00:00Z"
+    },
+    "c": {
+      "forge": "gitlab",
+      "hold": {
+        "until": "mute"
+      },
+      "since": "2026-06-09T10:13:20Z",
+      "mine": false,
+      "mark": {
+        "asked": 1781000200,
+        "comments": 3,
+        "size": [
+          10,
+          4,
+          2
+        ],
+        "approvedBy": [
+          "core"
+        ],
+        "reviews": {
+          "core": "Unreviewed",
+          "sam": "RequestedChanges"
+        },
+        "failed": true,
+        "threads": 2
+      },
+      "missingSince": null
+    }
+  },
+  "movedBack": {
+    "a": {
+      "forge": "gitlab",
+      "at": "2026-06-09T10:13:20Z",
+      "review": 1781000300
+    }
+  },
+  "autoUpdate": false,
+  "sidebarWidth": 320.5,
+  "askWidth": 410.0,
+  "askVisible": true,
+  "sidebarVisible": false,
+  "appearance": "dark",
+  "lightTheme": "alpine-milk",
+  "darkTheme": "abyssal-trench",
+  "agentPath": "/a/agent",
+  "agentCommands": {
+    "claude": "claude --x"
+  },
+  "askPosted": [
+    "k1",
+    "k2"
+  ],
+  "askAgent": "claude",
+  "askCanEdit": true,
+  "askRosters": {
+    "cursor": {
+      "models": [
+        {
+          "id": "a",
+          "n": 1.5
+        }
+      ],
+      "pick": null
+    }
+  },
+  "lastSeen": {
+    "a": 1781000000.25,
+    "b": 1781000001.0
+  },
+  "tabs": [
+    "b",
+    "a"
+  ],
+  "viewedFiles": {
+    "a": {
+      "x→x": -42,
+      "y→y": -9223372036854775808
+    }
+  },
+  "commitsMode": true,
+  "quickFilterHidden": [
+    "tests",
+    "exported-changes"
+  ],
+  "experimentalSnoozeDate": true,
+  "experimentalLogSearch": true,
+  "experimentalShortcuts": true,
+  "shortcuts": {
+    "approve": "ctrl+shift+y",
+    "refresh": ""
+  },
+  "experimentalFind": true,
+  "experimentalFileFilter": true,
+  "commitMarks": {
+    "a": {
+      "s1": "viewed",
+      "s2": "skipped"
+    }
+  },
+  "knownRequests": [
+    "a@1",
+    "b@2"
+  ],
+  "knownRequestsInitialized": true,
+  "checkouts": {
+    "p": "/c"
+  },
+  "askSessions": {
+    "a": "claude\ts"
+  },
+  "askModel": "m",
+  "askRecentModels": [
+    "m"
+  ],
+  "askEfforts": {
+    "m": "high"
+  },
+  "askModels": [
+    {
+      "id": "m"
+    }
+  ],
+  "askModelsFetched": 12.5,
+  "askEffortOptions": {
+    "m": [
+      "low",
+      "high"
+    ]
+  },
+  "whatsNewSeen": "0.7.1",
+  "windowFrame": {
+    "position": [
+      -1800,
+      240
+    ],
+    "size": [
+      2480,
+      1640
+    ],
+    "scale": 2.0,
+    "maximized": true,
+    "fullScreen": false
+  },
+  "experimentalSpellcheck": true,
+  "experimentalImageDiff": true,
+  "pictureMode": "onion"
+}"##
+
+/// A fresh install's settings.
+priv const PREFS_DEFAULT: str = r##"{
+  "glabPath": "",
+  "hostname": "",
+  "ghPath": "",
+  "githubHost": "",
+  "gitlabEnabled": true,
+  "githubEnabled": true,
+  "activeForge": "gitlab",
+  "allAccounts": false,
+  "doneDays": 14,
+  "refreshMinutes": 5,
+  "showDrafts": true,
+  "experimentalGuidedReview": false,
+  "readingOrder": true,
+  "filesHidden": false,
+  "experimentalTabReorder": false,
+  "experimentalInsights": false,
+  "experimentalHoverCards": false,
+  "experimentalWindows": false,
+  "experimentalLineRanges": false,
+  "reviewCheckpoints": {},
+  "reviewedRevisions": {},
+  "diffMode": "unified",
+  "oldestFirst": false,
+  "notify": true,
+  "inboxLevels": {},
+  "inbox": [],
+  "inboxSnapshot": null,
+  "favouriteReviewers": {},
+  "snoozed": {},
+  "movedBack": {},
+  "autoUpdate": true,
+  "sidebarWidth": 300.0,
+  "askWidth": 400.0,
+  "askVisible": false,
+  "sidebarVisible": true,
+  "appearance": "system",
+  "lightTheme": "mrow",
+  "darkTheme": "mrow",
+  "agentPath": "",
+  "agentCommands": {},
+  "askPosted": [],
+  "askAgent": "",
+  "askCanEdit": false,
+  "askRosters": {},
+  "lastSeen": {},
+  "tabs": [],
+  "viewedFiles": {},
+  "commitsMode": false,
+  "quickFilterHidden": [],
+  "experimentalSnoozeDate": false,
+  "experimentalLogSearch": false,
+  "experimentalShortcuts": false,
+  "shortcuts": {},
+  "experimentalFind": false,
+  "experimentalFileFilter": false,
+  "commitMarks": {},
+  "knownRequests": [],
+  "knownRequestsInitialized": false,
+  "checkouts": {},
+  "askSessions": {},
+  "askModel": "",
+  "askRecentModels": [],
+  "askEfforts": {},
+  "askModels": [],
+  "askModelsFetched": 0.0,
+  "askEffortOptions": {},
+  "whatsNewSeen": "",
+  "windowFrame": null,
+  "experimentalSpellcheck": false,
+  "experimentalImageDiff": false,
+  "pictureMode": "side"
+}"##
+
+/// A request with every optional field present.
+priv const REQUEST: str = r##"{"id":"gitlab:fieldnotes/ledger!214","iid":"214","title":"Quotes \"here\", a tab\tand → é 😀","web_url":"https://gitlab.example.com/fieldnotes/ledger/-/merge_requests/214","project_path":"fieldnotes/ledger","project_name":"ledger","author":{"username":"maya","name":"Maya Lindqvist","avatar_url":"https://example.com/a.png"},"created_at":"2026-06-09T10:13:20Z","updated_at":"2026-06-09T10:15:23.250Z","merged_at":"2026-06-09T10:21:40.007Z","closed_at":null,"state":"opened","draft":true,"source_branch":"a/b","target_branch":"main","merge_status":"conflict","comment_count":3,"description":"line one\nline two\\ \u0001","reviewers":[{"person":{"username":"sam","name":"Sam","avatar_url":null},"state":"RequestedChanges","approved":false,"kind":"Person"},{"person":{"username":"core","name":"Core","avatar_url":null},"state":"Unreviewed","approved":true,"kind":"Team"}],"approved_by":["core"],"additions":10,"deletions":4,"file_count":2,"pipeline":"Failed","labels":[{"title":"bug","color":"#d73a4a","text_color":"#ffffff"}],"requested_at":"2026-06-09T10:16:40Z","first_requested_at":"2026-06-09T10:15:00Z","requested_by":{"username":"ann","name":"Ann","avatar_url":null},"requested_at_is_guess":false,"my_state":"ReviewStarted","forge":"gitlab","unresolved_threads":2,"failed_job":"test:integration","auto_merge":true,"merge_method":"squash","my_review_at":"2026-06-09T10:18:20Z","pushed_since_review":"2026-06-09T10:20:00Z","head_sha":"abc123","source_project":"fork/ledger","default_branch":"main","host":""}"##
+
+/// The same with every optional field null.
+priv const REQUEST_PLAIN: str = r##"{"id":"gitlab:fieldnotes/ledger!214","iid":"214","title":"Quotes \"here\", a tab\tand → é 😀","web_url":"https://gitlab.example.com/fieldnotes/ledger/-/merge_requests/214","project_path":"fieldnotes/ledger","project_name":"ledger","author":{"username":"maya","name":"Maya Lindqvist","avatar_url":"https://example.com/a.png"},"created_at":"2026-06-09T10:13:20Z","updated_at":"2026-06-09T10:15:23.250Z","merged_at":null,"closed_at":null,"state":"opened","draft":true,"source_branch":"a/b","target_branch":"main","merge_status":null,"comment_count":3,"description":"line one\nline two\\ \u0001","reviewers":[],"approved_by":[],"additions":10,"deletions":4,"file_count":2,"pipeline":null,"labels":[],"requested_at":"2026-06-09T10:16:40Z","first_requested_at":"2026-06-09T10:15:00Z","requested_by":null,"requested_at_is_guess":false,"my_state":"ReviewStarted","forge":"github","unresolved_threads":null,"failed_job":null,"auto_merge":false,"merge_method":null,"my_review_at":null,"pushed_since_review":null,"head_sha":null,"source_project":null,"default_branch":null,"host":null}"##
+
+/// A pipeline's job.
+priv const CI_JOB: str = r##"{"id":7,"name":"test","stage":"check","status":"Manual","web_url":"w","started_at":"2026-06-09T10:13:20Z","finished_at":null,"allow_failure":true,"retryable":true,"has_log":false,"project":4}"##
+
+/// The saved queue.
+priv const QUEUE: str = r##"{"version":1,"saved_at":"2026-06-09T10:13:20Z","selected":"gitlab:fieldnotes/ledger!214","accounts":{"gitlab":{"host":"","me":{"username":"me","name":"Me","avatar_url":null},"open":[{"id":"gitlab:fieldnotes/ledger!214","iid":"214","title":"Quotes \"here\", a tab\tand → é 😀","web_url":"https://gitlab.example.com/fieldnotes/ledger/-/merge_requests/214","project_path":"fieldnotes/ledger","project_name":"ledger","author":{"username":"maya","name":"Maya Lindqvist","avatar_url":"https://example.com/a.png"},"created_at":"2026-06-09T10:13:20Z","updated_at":"2026-06-09T10:15:23.250Z","merged_at":"2026-06-09T10:21:40.007Z","closed_at":null,"state":"opened","draft":true,"source_branch":"a/b","target_branch":"main","merge_status":"conflict","comment_count":3,"description":"line one\nline two\\ \u0001","reviewers":[{"person":{"username":"sam","name":"Sam","avatar_url":null},"state":"RequestedChanges","approved":false,"kind":"Person"},{"person":{"username":"core","name":"Core","avatar_url":null},"state":"Unreviewed","approved":true,"kind":"Team"}],"approved_by":["core"],"additions":10,"deletions":4,"file_count":2,"pipeline":"Failed","labels":[{"title":"bug","color":"#d73a4a","text_color":"#ffffff"}],"requested_at":"2026-06-09T10:16:40Z","first_requested_at":"2026-06-09T10:15:00Z","requested_by":{"username":"ann","name":"Ann","avatar_url":null},"requested_at_is_guess":false,"my_state":"ReviewStarted","forge":"gitlab","unresolved_threads":2,"failed_job":"test:integration","auto_merge":true,"merge_method":"squash","my_review_at":"2026-06-09T10:18:20Z","pushed_since_review":"2026-06-09T10:20:00Z","head_sha":"abc123","source_project":"fork/ledger","default_branch":"main","host":""}],"done":[],"mine":[],"mine_error":"no","refreshed_at":"2026-06-09T10:13:20Z"}}}"##
+
+/// A saved request's changes and threads.
+priv const DETAIL: str = r##"{"version":1,"id":"gitlab:fieldnotes/ledger!214","updated_at":"2026-06-09T10:15:23.250Z","files":[{"old_path":"a.rs","new_path":"a.rs","diff":"@@ -1 +1 @@\n-a\n+b\n","new_file":false,"renamed_file":true,"deleted_file":false,"too_large":false,"collapsed":true,"generated_file":true}],"refs":{"base_sha":"b","start_sha":"s","head_sha":"h"},"threads":[{"id":"d1","individual_note":false,"notes":[{"id":1,"body":"b","author":{"username":"maya","name":"Maya","avatar_url":null},"created_at":"2026-06-09T10:13:20Z","system":false,"resolvable":true,"resolved":null,"position":{"new_path":"a.rs","old_path":"a.rs","new_line":12,"old_line":null,"head_sha":"h","line_range":{"start":{"line_code":"c_1_2","type":null,"old_line":9,"new_line":10},"end":{"line_code":"c_1_2","type":"new","old_line":null,"new_line":12}}},"pending":true,"node_id":"N"},{"id":2,"body":"b","author":{"username":"maya","name":"Maya","avatar_url":null},"created_at":"2026-06-09T10:13:20Z","system":false,"resolvable":true,"resolved":null,"position":{"new_path":"a.rs","old_path":"a.rs","new_line":12,"old_line":null,"head_sha":"h","line_range":null},"pending":true,"node_id":"N"},{"id":3,"body":"b","author":{"username":"maya","name":"Maya","avatar_url":null},"created_at":"2026-06-09T10:13:20Z","system":false,"resolvable":true,"resolved":null,"position":null,"pending":true,"node_id":"N"}],"node_id":null}]}"##
+
+test "a request written by the Rust app reads whole and is written back byte for byte" {
+    for text in [REQUEST, REQUEST_PLAIN, CI_JOB] {
+        if text == CI_JOB {
+            assert std.json.encode(std.json.decode<data.CiJob>(text)?) == text
+        } else {
+            assert std.json.encode(std.json.decode<data.MergeRequest>(text)?) == text
+        }
+    }
+    let m = std.json.decode<data.MergeRequest>(REQUEST)?
+    assert m.title == "Quotes \"here\", a tab\tand → é \u{1F600}"
+    assert m.description == "line one\nline two\\ \u{1}"
+    assert m.updated_at == data.Date.from_ms(1_781_000_123_250)
+    assert m.reviewers[1].kind == .Team && m.reviewers[0].state == .RequestedChanges
+    assert m.pipeline == .Some(.Failed) && m.forge == .Gitlab && m.my_state == .ReviewStarted
+    assert m.host == .Some("") && m.default_branch == .Some("main")
+    let plain = std.json.decode<data.MergeRequest>(REQUEST_PLAIN)?
+    assert plain.host is .None && plain.merged_at is .None && plain.forge == .Github
+}
+
+priv fn same(a: std.json.Value, b: std.json.Value) -> bool {
+    match (a, b) {
+        (.Object { keys, values }, .Object { keys: other, .. }) => {
+            if keys.len() != other.len() { return false }
+            for i in 0..keys.len() {
+                let .Some(v) = b.get_view(keys[i]) else { return false }
+                if !same(values[i], v) { return false }
+            }
+            true
+        },
+        (.List { items }, .List { items: other }) => {
+            if items.len() != other.len() { return false }
+            for i in 0..items.len() {
+                if !same(items[i], other[i]) { return false }
+            }
+            true
+        },
+        _ => if a.as_f64() is .Some(x) && b.as_f64() is .Some(y) { x == y } else { a.encode() == b.encode() },
+    }
+}
+
+test "settings written by the Rust app read whole and say the same when written back" {
+    for text in [PREFS_FULL, PREFS_DEFAULT] {
+        let prefs = data.Prefs.decode(text)?
+        assert same(std.json.Value.parse(prefs.encode())?, std.json.Value.parse(text)?)
+    }
+    assert data.Prefs.decode(PREFS_DEFAULT)? == (data.Prefs {})
+    let p = data.Prefs.decode(PREFS_FULL)?
+    assert p.active_forge == .Github && p.diff_mode == .Split && p.appearance == .Dark && p.picture_mode == .Onion && p.files_hidden
+    assert p.inbox_levels.level(.AskedAgain) == .Off && p.inbox_levels.level(.PipelineFailed) == .Inbox
+    assert p.inbox[1].target == .Pipeline(.Some("test")) && p.inbox[2].target == .Pipeline(.None)
+    assert p.inbox[3].target == .Thread("t1") && p.inbox[5].target == .NewCommits
+    let held = p.snoozed.lookup("a").get()?
+    assert held.hold == .Time(data.Date.from_ms(1_781_050_000_000))
+    assert held.mark.size == (data.snooze.Size { additions: 10, deletions: 4, files: 2 })
+    let files = p.viewed_files.lookup("a").get()?
+    assert files.lookup("x→x") == .Some(-42) && files.lookup("y→y") == .Some(i64.MIN)
+    let stars = p.favourite_reviewers.lookup("gitlab:").get()?
+    assert stars.default_person() is .Some(who) && who.name == "Maya Lindqvist"
+}
+
+test "the lists and details the Rust app kept on disk read whole" {
+    let queue = std.json.decode<data.cache.SavedQueue>(QUEUE)?
+    assert same(std.json.Value.parse(std.json.encode(queue))?, std.json.Value.parse(QUEUE)?)
+    assert queue.accounts.gitlab is .Some(a) && a.open.len() == 1 && a.open[0].iid == "214"
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let disk = data.cache.Disk { dir: "/saved" }
+        let id = "gitlab:fieldnotes/ledger!214"
+        let at = data.Date.from_ms(1_781_000_123_250)
+        std.sys.Fs.make_dir_all(disk.details_dir())?
+        std.sys.Fs.write("${disk.details_dir()}/6cdbbbbbbb28a0b1.json", std.bytes.of_str(DETAIL))?
+        let detail = disk.read_detail(id, at).get()?
+        assert detail.files[0].added == 1 && detail.files[0].generated_file && detail.files[0].collapsed
+        assert detail.threads[0].position() is .Some(p) && p.lines() is .Some(l) && l.first == 10 && l.last == 12
+        disk.write_detail(id, detail)?
+        assert same(std.json.Value.parse(std.sys.Fs.read_text(disk.detail_file(id))?)?, std.json.Value.parse(DETAIL)?)
+    }
+}

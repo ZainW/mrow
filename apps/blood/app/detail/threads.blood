@@ -1,0 +1,228 @@
+namespace mrow.detail.threads
+
+pub enum Msg {
+    Line(str)
+    Reply(str)
+    Resolve(str)
+    Fold(str, bool)
+    ToggleLine(u64, u64)
+    Edit(str, i64)
+    Delete(str, i64)
+    Confirm(str, i64)
+    Cancel
+}
+
+priv fn find(s: mrow.App, id: str, thread: str) -> Option<view data.Discussion> from { s } {
+    let .Some(ts) = s.store.threads(id) else { return .None }
+    let .Some(i) = ts.find_index({ t => t.id == thread }) else { return .None }
+    .Some(ts[i])
+}
+
+pub fn on(mut s: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    let .Some(id) = s.store.selected_id.clone() else { return }
+    if m is .Fold(_, _) | .ToggleLine(_, _) { s.pages.free(id) }
+    match move m {
+        .Line(thread) => mrow.detail.go(mut s, mut fx, .Line(move thread))
+        .Reply(thread) => {
+            let .Some(t) = find(s, id, thread) else { return }
+            if !mrow.detail.takes_replies(t) { return }
+            unfold(mut s, id, thread)
+            let _ = s.replying.insert("$id|$thread")
+            mrow.detail.focus_draft(mut s, fx, .Reply(id, thread))
+        }
+        .Resolve(thread) => {
+            let .Some(item) = s.store.item(id) else { return }
+            let .Some(t) = find(s, id, thread) else { return }
+            let .Some(done) = mrow.detail.resolved(t) else { return }
+            let next = !done
+            if !item.is_open() || !mrow.detail.takes_replies(t) { return }
+            let open = shows_open(s, item, t)
+            let it = item.to_owned()
+            let th = t.to_owned()
+            set_open(mut s, id, thread, open)
+            s.store.set_resolved(it, th, next)
+        }
+        .Fold(thread, open) => set_open(mut s, id, thread, open)
+        .ToggleLine(f, l) => {
+            let .Some(page) = s.pages.page(id) else { return }
+            let .Some(item) = s.store.item(id) else { return }
+            let threads = mrow.detail.threads_of(s, page)
+            let ids: Vec<str> = []
+            let open = false
+            for i in page.placed.on(f, l) {
+                ids.push(threads[i].id.clone())
+                if shows_open(s, item, threads[i]) { open = true }
+            }
+            for thread in ids { set_open(mut s, id, thread, !open) }
+        }
+        .Cancel => cancel_delete(mut s, fx.window)
+        .Edit(thread, n) => change_note(mut s, mut fx, id, thread, n, true)
+        .Delete(thread, n) => change_note(mut s, mut fx, id, thread, n, false)
+        .Confirm(thread, n) => if s.store.busy.is_none() && s.confirm_delete == .Some((id.clone(), thread.clone(), n)) {
+            s.delete_posted(id, thread, n)
+        }
+    }
+}
+
+pub fn cancel_delete(mut s: mrow.App, window: u64) {
+    if std.mem.replace(mut s.confirm_delete, .None) is .Some(c) { mrow.landing.tagged(mut s, window, "delete-${c.2}", .On) }
+}
+
+priv fn change_note(mut s: mrow.App, mut fx: mrow.Fx, id: str, thread: str, n: i64, edit: bool) {
+    if s.store.busy.is_some() || s.saving_note(id, thread, n) { return }
+    let .Some(item) = s.store.item(id) else { return }
+    let .Some(t) = find(s, id, thread) else { return }
+    let .Some(i) = t.notes.find_index({ note => note.id == n && !note.system }) else { return }
+    let note = t.notes[i].clone()
+    if note.pending && item.is_open() {
+        if !edit {
+            let it = item.to_owned()
+            let _ = s.store.delete_draft(it, note)
+            return
+        }
+        s.edit_pending(id, note)
+    } else if s.store.wrote(item, note) {
+        if !edit {
+            if !item.forge.deletes_note(t) { return }
+            s.confirm_delete = .Some((id.clone(), thread.clone(), n))
+            mrow.landing.tagged(mut s, fx.window, "cancel-delete-$n", .On)
+            return
+        }
+        s.edit_posted(id, thread, n)
+    } else { return }
+    if s.editing.clone() is .Some(key) { mrow.detail.focus_draft(mut s, fx, key) }
+}
+
+pub fn unfold(mut app: mrow.App, id: str, thread: str) {
+    let .Some(item) = app.store.item(id) else { return }
+    let .Some(t) = find(app, id, thread) else { return }
+    if !shows_open(app, item, t) { set_open(mut app, id, thread, true) }
+}
+
+pub fn wants_eyes(s: mrow.App, item: data.MergeRequest, t: data.Discussion) -> bool {
+    t.notes.any({ n => !n.system && (n.pending || s.store.is_fresh(item, n)) })
+}
+
+pub fn starts_open(s: mrow.App, item: data.MergeRequest, t: data.Discussion) -> bool {
+    mrow.detail.resolved(t) != .Some(true) || wants_eyes(s, item, t) || s.is_replying(item, t)
+}
+
+pub fn shows_open(s: mrow.App, item: data.MergeRequest, t: data.Discussion) -> bool {
+    s.thread_folds.lookup("${item.id}|${t.id}") ?? starts_open(s, item, t)
+}
+
+pub fn set_open(mut s: mrow.App, id: str, thread: str, open: bool) {
+    let key = "$id|$thread"
+    if s.thread_folds.lookup(key) == .Some(open) { return }
+    s.thread_folds.insert(move key, open)
+    s.thread_folds_version += 1
+}
+
+pub fn toggle_picked(mut app: mrow.App, mut fx: mrow.Fx) {
+    let .Some(item) = app.store.selected() else { return }
+    let id = item.id.clone()
+    if app.tab(id) == .Changes && mrow.detail.picked_thread(app, id) is .Some(thread) && find(app, id, thread) is .Some(t) {
+        let open = shows_open(app, item, t)
+        set_open(mut app, id, thread, !open)
+    } else { app.store.show("Press N to pick a thread on the changes to fold.") }
+}
+
+pub fn set_all(mut app: mrow.App, mut fx: mrow.Fx, open: bool) {
+    let .Some(id) = app.store.selected_id.clone() else { return }
+    let .Some(page) = app.pages.page(id) else { return }
+    let threads = mrow.detail.threads_of(app, page)
+    let ids: Vec<str> = []
+    for i in 0..page.conversation.at.len() {
+        if page.conversation.at[i].is_some() { ids.push(threads[i].id.clone()) }
+    }
+    for thread in ids { set_open(mut app, id, thread, open) }
+}
+
+pub fn resolve_picked(mut app: mrow.App, mut fx: mrow.Fx) {
+    let .Some(id) = app.store.selected_id else { return }
+    if mrow.detail.cannot_resolve(app) is .Some(why) { app.store.show(move why); return }
+    if mrow.detail.picked_thread(app, id) is .Some(thread) { on(mut app, .Resolve(move thread), mut fx) }
+}
+
+pub fn line_box(app: mrow.App, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, key: data.DraftKey, number: i64) {
+    let width = std.num.max(std.num.min<f32>(760.0, at.width - 44.0), 1.0)
+    let style = v.style(ui.Style { bg: .Some(at.p.well) })
+    v.col("line-comment", ui.Box { style, pad: ui.Insets { left: 30.0, right: 14.0, top: 10.0, bottom: 10.0 } }) { mut v =>
+        let title = "Comment on line $number. Markdown works."
+        if app.store.prefs.experimental_line_ranges && app.line_range.written is .Some(w) && w.key == key {
+            mrow.detail.range_caption(mut v, at.p, w.span.old, w.span.from, w.span.to)
+            v.spacer("gap", .Fill, .Fixed(6.0))
+            title = "Comment on lines ${w.span.from}–${w.span.to}. Markdown works."
+        }
+        v.col("box", ui.Box { w: .Fixed(width) }) { mut v =>
+            mrow.detail.composer.view(app, mut v, at, key, title, "Comment", true, width)
+        }
+    }
+}
+
+pub fn named(t: data.Discussion) -> str {
+    let .Some(pos) = t.position() else { return "a line" }
+    let path = pos.new_path.clone() ?? pos.old_path.clone() ?? ""
+    if pos.lines() is .Some(r) { "$path lines ${r.first} to ${r.last}" }
+    else { "$path line ${pos.new_line ?? pos.old_line ?? 0}" }
+}
+
+pub fn fold_mark(app: mrow.App, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, t: data.Discussion) {
+    let p = at.p
+    v.col("fold-mark", ui.Box { w: .Fixed(30.0), h: .Hug, pad: ui.Insets { left: 6.0, top: 14.0 } }) { mut v =>
+        let st = v.style(ui.Style { hover_bg: .Some(kit.over(p.hover, p.well)), radius: kit.RADIUS_XS })
+        v.row("fold", ui.Box { w: .Fixed(18.0), h: .Fixed(18.0), align: .Center, justify: .Center, style: st }) { mut v =>
+            kit.press_within(mut v, .DetailThreads(at.window, .Fold(t.id.clone(), false)), "Fold the thread on ${named(t)}", ui.EXPANDED | ui.NO_TAB, "")
+            kit.icon(mut v, "arrow", kit.icons.CHEVRON_DOWN, 10.0, p.tertiary)
+        }
+        mrow.detail.pointer_tip(mut v, app, at, "Fold the thread")
+    }
+}
+
+pub fn folded(s: mrow.App, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, item: data.MergeRequest, t: data.Discussion) {
+    let p = at.p
+    let people: Vec<data.Person> = []
+    let count: u64 = 0
+    let first = ""
+    let pending = false
+    let fresh = false
+    for n in t.notes {
+        if n.system { continue }
+        if count == 0 {
+            for line in n.body.lines() { if !data.is_blank(line) { first = data.trim(line); break } }
+        }
+        count += 1
+        if people.len() < 3 && !people.any({ a => a.username == n.author.username }) { people.push(n.author.clone()) }
+        if n.pending { pending = true }
+        if s.store.is_fresh(item, n) { fresh = true }
+    }
+    let here = mrow.detail.picked_thread(s, item.id) == .Some(t.id.clone())
+    let edge = if here { kit.on(p.accent, 0.55, p.paper) } else { p.strong_line }
+    let style = v.style(ui.Style { bg: .Some(p.paper), border: .Some(edge), border_w: 1.0, radius: 8.0, hover_bg: .Some(p.hover) })
+    v.row("fold", ui.Box { style, h: .Fixed(30.0), pad: ui.Insets.xy(10.0, 0.0), gap: 8.0, align: .Center }) { mut v =>
+        kit.press_within(mut v, .DetailThreads(at.window, .Fold(t.id.clone(), true)), "Show the thread on ${named(t)}: $first", 0u8, "collapsed")
+        kit.icon(mut v, "arrow", kit.icons.CHEVRON_RIGHT, 10.0, p.tertiary)
+        v.row("people", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
+            for person in people { mrow.detail.note_face(s, mut v, at, person, 16.0) }
+        }
+        kit.line(mut v, "first", first, kit.sans(13.0, kit.REGULAR), p.secondary, .Fill)
+        if count > 1 {
+            let replies = if count == 2 { "1 reply" } else { "${count - 1} replies" }
+            kit.line(mut v, "replies", replies, kit.sans(12.0, kit.REGULAR), p.tertiary, .Hug)
+        }
+        if pending { kit.line(mut v, "pending", "Pending", kit.sans(12.0, kit.SEMIBOLD), p.accent, .Hug) }
+        if fresh { mrow.detail.fresh(mut v, p) }
+        if mrow.detail.resolved(t) == .Some(true) {
+            v.row("done", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                kit.icon(mut v, "check", kit.icons.CHECK, 11.0, p.green)
+                kit.line(mut v, "resolved", "Resolved", kit.sans(12.0, kit.MEDIUM), p.green, .Hug)
+            }
+        }
+    }
+    mrow.detail.pointer_tip(mut v, s, at, "Show the thread")
+}
+
+pub fn card(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, t: u64, linked: bool) {
+    let .Some(item) = app.store.item(page.id) else { return }
+    mrow.detail.thread_card(app, mut v, at, item, mrow.detail.threads_of(app, page)[t], if linked { .Link } else { .Place })
+}

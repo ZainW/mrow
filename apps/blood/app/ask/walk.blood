@@ -1,0 +1,54 @@
+namespace mrow.ask
+
+pub fn composer_id() -> ui.Id { panel_id().child("dock").child("ask-composer").child("ask-field").child("ask-composer-input") }
+pub fn model_id() -> ui.Id { panel_id().child("dock").child("ask-composer").child("controls").child("ask-model") }
+
+pub fn return_to_composer(mut s: mrow.App) { mrow.landing.on(mut s, mrow.MAIN, composer_id(), .Off) }
+
+/// The engine tabs only through controls in the viewport. The rows built
+/// just outside it supply the next stop and how far to scroll to show it.
+@derive(Copy, Eq)
+priv struct Walk {
+    here: ui.Id = ui.Id.none()
+    before: Option<(ui.Id, f32)> = .None
+    after: Option<(ui.Id, f32)> = .None
+}
+
+pub fn goes_back(s: mrow.App) -> bool {
+    s.asking() && s.chat_view.walk.here == s.focused && s.chat_view.walk.before.is_some()
+}
+
+priv fn follow_keys(mut s: mrow.App, w: ui.Scene<mrow.Msg>) -> bool {
+    let here = s.focused
+    let next = Walk { here }
+    if !here.is_none() && !s.chat_view.page.rows.is_empty() {
+        next = neighbours(s.chat_view.page, w, here, s.ask.chat(s.chat_view.page.id) is .Some(c) && c.attachment.is_some())
+    }
+    if next == s.chat_view.walk { return false }
+    s.chat_view.walk = next
+    true
+}
+
+priv fn neighbours(page: Page, w: ui.Scene<mrow.Msg>, here: ui.Id, attached: bool) -> Walk {
+    let list = list_id(page.id)
+    let shown = w.slab.shown
+    let .Some(ix) = shown.find(list) else { return Walk {} }
+    let vp = shown.presented[ix]
+    let d: view ui.engine.Decl = w.slab.v.decl
+    let close = panel_id().child("ask-header").child("ask-close")
+    let dock = panel_id().child("dock").child("ask-composer")
+    let field = if attached { dock.child("context").child("ask-attachment") } else { composer_id() }
+    let stops: Vec<(ui.Id, f32)> = [(close, 0.0)]
+    for i in (ix + 1)..d.end[ix].to_u64() {
+        if d.msg[i].is_none() { continue }
+        if d.marks.any({ m => m.node.to_u64() == i && m.decorative }) { continue }
+        let r = shown.presented[i]
+        let dy = if r.y < vp.y { r.y - vp.y - 16.0 }
+            else if r.y + r.h > vp.y + vp.h { r.y + r.h - vp.y - vp.h + 16.0 } else { 0.0 }
+        stops.push((d.id[i], dy))
+    }
+    stops.push((field, 0.0))
+    let .Some(i) = stops.find_index({ t => t.0 == here }) else { return Walk { here } }
+    Walk { here, before: if i > 0 { .Some(stops[i-1]) } else { .None },
+        after: if i+1 < stops.len() { .Some(stops[i+1]) } else { .None } }
+}

@@ -1,0 +1,18 @@
+namespace ui.srgb_table_tests
+
+test "a colour found in the table comes back as the byte the curve gives" {
+    for b in 0u64..256 {
+        let v = ui.srgb_u8_to_linear(b.to_u8())
+        assert ui.linear_to_srgb_u8_worked(v) == b.to_u8()
+        assert ui.linear_to_srgb_u8(v) == b.to_u8()
+    }
+}
+
+test "a colour between the table's, or outside it, is worked out as before" {
+    for i in 0u64..20001 {
+        let v = (i.to_f32() - 2000.0) / 16000.0
+        assert ui.linear_to_srgb_u8(v) == ui.linear_to_srgb_u8_worked(v)
+    }
+    assert ui.linear_to_srgb_u8(-0.0) == 0u8
+    assert ui.linear_to_srgb_u8(std.f32.NAN) == ui.linear_to_srgb_u8_worked(std.f32.NAN)
+}

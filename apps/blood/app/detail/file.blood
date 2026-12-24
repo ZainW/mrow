@@ -1,0 +1,140 @@
+namespace mrow.detail
+
+const GAP_HEIGHT: f32 = 30.0
+const SMALL_GAP: i64 = 20
+const NOTE_PAD: f32 = 8.0
+const NOTE_LABEL: f32 = 12.0
+const NOTE_GAP: f32 = 3.0
+const NOTE_WORDS: f32 = 13.0
+const AUTHORS_NOTE: f32 = 2.0 * NOTE_PAD + NOTE_GAP + (NOTE_LABEL + NOTE_WORDS) * 1.25
+const BAND_RULE: f32 = 1.0
+
+fn folded(app: mrow.App, page: Page, f: u64) -> bool {
+    if app.store.item(page.id) is .Some(item) { app.is_collapsed(item, files_of(app, page)[f].id()) } else { false }
+}
+
+fn author_note(app: mrow.App, page: Page, f: u64) -> Option<str> {
+    let .Some(item) = app.store.item(page.id) else { return .None }
+    if !mrow.detail.guide.guided(app, item) { return .None }
+    if page.steps.of.get_view(files_of(app, page)[f].path()) is .Some(step) && !step.note.is_empty() { .Some(step.note.clone()) } else { .None }
+}
+
+priv fn has_exports(page: Page, f: u64) -> bool { f < page.exported.len() && !page.exported[f].is_empty() }
+
+fn is_picked(app: mrow.App, page: Page, f: u64) -> bool {
+    if app.spies.get_view(page.id) is .Some(spy) && spy.file is .Some(picked) { picked.what == f } else { false }
+}
+
+fn note_band(app: mrow.App, mut v: ui.View<mrow.Msg>, at: At, path: str, note: str, ruled: bool) {
+    let p = at.p
+    let g = slab(mut v, "note", at.width, ui.Box { h: .Hug }, .Middle, p.well, p.strong_line)
+    v.col("words", ui.Box { h: .Hug, gap: NOTE_GAP, pad: ui.Insets.xy(12.0, NOTE_PAD) }) { mut v =>
+        kit.label(mut v, "label", "Author’s note", kit.sans(NOTE_LABEL, kit.MEDIUM), p.secondary)
+        let _ = mrow.select.para(mut v, app, p, at.window, "said", "note|$path", note, [], kit.sans(NOTE_WORDS, kit.REGULAR), p.text, kit.Wrap { width: at.width - 24.0 })
+    }
+    if ruled { kit.rule(mut v, p, "rule") }
+    v.end(move g)
+}
+
+fn file_bar(app: mrow.App, page: Page, mut v: ui.View<mrow.Msg>, at: At, f: u64, open: bool) {
+    let .Some(item) = app.store.item(page.id) else { return }
+    let p = at.p
+    let file = files_of(app, page)[f]
+    let state = mrow.detail.guide.viewed(app, file, item)
+    let box_width = viewed_width(mut v, at, state)
+    let width = at.width - box_width - 7.0
+    v.row("bar", ui.Box { w: .Fixed(at.width), h: .Fixed(FILE_HEAD), align: .Center }) { mut v =>
+        v.row("fold", ui.Box { w: .Fixed(width), h: .Fixed(FILE_HEAD), gap: 8.0, align: .Center, pad: ui.Insets { left: 12.0, right: 10.0 } }) { mut v =>
+            kit.press_within(mut v, send(at, .Fold(f)), file.new_path, if open { ui.EXPANDED } else { 0u8 }, if open { "" } else { "collapsed" })
+            kit.icon(mut v, "arrow", if open { kit.icons.CHEVRON_DOWN } else { kit.icons.CHEVRON_RIGHT }, 11.0, p.tertiary)
+            fold_face(app, page, item, mut v, at, f, width - 22.0 - 19.0)
+        }
+        viewed_toggle(app, mut v, at, f, state, box_width)
+    }
+}
+
+priv fn fold_face(app: mrow.App, page: Page, item: data.MergeRequest, mut v: ui.View<mrow.Msg>, at: At, f: u64, room: f32) {
+    let p = at.p
+    let file = files_of(app, page)[f]
+    let threads = page.placed.by_file[f].len()
+    let fresh = false
+    for t in page.placed.by_file[f] { if app.store.has_fresh(item, threads_of(app, page)[t]) { fresh = true } }
+    let chips: Vec<(str, ui.Color)> = []
+    if file.new_file { chips.push(("New", p.green)) }
+    if file.deleted_file { chips.push(("Deleted", p.removed)) }
+    if file.generated_file { chips.push(("Generated", p.secondary)) }
+    let taken = 8.0 + 8.0 + counts_width(mut v, file.added, file.removed)
+    if threads > 0 { taken += 8.0 + 15.0 + kit.width_of(mut v, "$threads", kit.mono(12.0, kit.MEDIUM).tabular()) }
+    for c in chips { taken += 8.0 + 16.0 + kit.width_of(mut v, c.0, kit.sans(12.0, kit.MEDIUM)) }
+    let left = std.num.max(room - taken, 0.0)
+    if file.renamed_file && file.old_path != file.new_path {
+        let quiet = kit.mono(12.0, kit.REGULAR)
+        let arrow = kit.width_of(mut v, "→", kit.sans(12.0, kit.REGULAR)) + 16.0
+        let old = kit.width_of(mut v, file.old_path, quiet)
+        let new = path_width(mut v, file.path())
+        let over = std.num.max(old + new + arrow - left, 0.0)
+        let w = std.num.max(old - over * old / std.num.max(old + new, 1.0), 0.0)
+        kit.line_head(mut v, "old", file.old_path, quiet, p.tertiary, w)
+        kit.label(mut v, "to", "→", kit.sans(12.0, kit.REGULAR), p.tertiary)
+        file_path(app, mut v, at, file.path(), left - arrow - w)
+    } else { file_path(app, mut v, at, file.path(), left) }
+    for c in chips { kit.chip(mut v, p, "chip-${c.0}", .None, c.0, c.1, ui.Color.clear(), false) }
+    v.spacer("room", .Fill, .Fixed(1.0))
+    mrow.components.comment_count(mut v, p, "threads", threads, fresh)
+    if threads > 0 { pointer_tip(mut v, app, at, mrow.components.thread_label(threads, fresh)) }
+    counts(mut v, p, file.added, file.removed)
+}
+
+priv fn name_from(path: str) -> u64 { try { path.rfind("/")? + 1 } catch { std.NotFound { .. } => 0 } }
+
+priv fn path_width(mut v: ui.View<mrow.Msg>, path: str) -> f32 {
+    let at = name_from(path)
+    kit.width_of(mut v, path[0..at], kit.mono(12.0, kit.REGULAR)) + kit.width_of(mut v, path[at..], kit.mono(12.0, kit.MEDIUM))
+}
+
+pub fn file_path(app: mrow.App, mut v: ui.View<mrow.Msg>, at: At, path: str, room: f32) {
+    let quiet = kit.mono(12.0, kit.REGULAR)
+    let w = path_width(mut v, path)
+    let cut = w > room + 0.5
+    let shown = if cut { kit.fit_head(mut v, path, quiet, room) } else { path.clone() }
+    let spans = [kit.Span { from: name_from(shown), to: shown.len(), ty: kit.mono(12.0, kit.MEDIUM), color: at.p.text }]
+    let _ = kit.para_with(mut v, "path", shown, spans, quiet, at.p.secondary, kit.Wrap { width: std.num.min(w + 0.5, std.num.max(room, 1.0)), single: true })
+    if cut { v.describe(0u8, path); pointer_tip(mut v, app, at, path) }
+}
+
+priv fn viewed_words(at: At, state: data.Viewed) -> str {
+    if state != .Changed { "Viewed" } else if at.room == .Wide { "Changed since viewed" } else { "Changed" }
+}
+
+priv fn viewed_width(mut v: ui.View<mrow.Msg>, at: At, state: data.Viewed) -> f32 { 14.0 + 13.0 + 5.0 + kit.width_of(mut v, viewed_words(at, state), kit.sans(12.0, kit.MEDIUM)) }
+
+priv fn viewed_toggle(app: mrow.App, mut v: ui.View<mrow.Msg>, at: At, f: u64, state: data.Viewed, width: f32) {
+    let on = state == .Yes
+    let does = if on { "Mark as not viewed" } else { "Mark as viewed and fold the file" }
+    viewed_box(mut v, at.p, "viewed", on, width, if state == .Changed { "Changed since viewed" } else { "Viewed" }, state == .Changed, viewed_words(at, state), told(app, does, .ToggleViewed), send(at, .Viewed(f)))
+    pointer_tip(mut v, app, at, does, .Some(.ToggleViewed))
+}
+
+pub fn viewed_box(mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str, on: bool, width: f32, said: str, mixed: bool, words: str, does: str, move msg: mrow.Msg) {
+    let st = v.style(ui.Style { bg: if on { .Some(p.hover) } else { .None }, hover_bg: .Some(p.hover), radius: kit.RADIUS_SM })
+    v.row(key, ui.Box { w: .Fixed(width), h: .Fixed(24.0), gap: 5.0, align: .Center, style: st, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
+        kit.press(mut v, move msg, said, if on { ui.CHECKED } else { 0u8 }, does)
+        v.aria(ui.Aria { role: .Some(.Checkbox), mixed })
+        if on { mrow.components.filled_mark(mut v, "mark", kit.icons.ROUNDED_FILL, kit.icons.SMALL_CHECK, p.green, p.paper, 13.0) }
+        else { kit.icon(mut v, "mark", kit.icons.SQUARE, 13.0, p.tertiary) }
+        kit.label(mut v, "t", words, kit.sans(12.0, kit.MEDIUM), if mixed { p.amber } else { p.secondary })
+    }
+}
+
+fn notice(app: mrow.App, page: Page, mut v: ui.View<mrow.Msg>, at: At, f: u64, why: Unshown) {
+    let p = at.p
+    let words = why.words(if app.store.item(page.id) is .Some(item) { item.forge } else { .Gitlab })
+    let waits = why is .Waits(_)
+    let g = slab(mut v, "notice", at.width, ui.Box { h: .Fixed(43.0), pad: ui.Insets.xy(1.0, 0.0) }, .Middle, p.paper, p.strong_line)
+    let st = v.style(ui.Style { hover_bg: if waits { .Some(kit.over(p.hover, p.paper)) } else { .None } })
+    v.row(if waits { "show-diff" } else { "why" }, ui.Box { w: .Fixed(at.width - 2.0), h: .Fixed(43.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        if waits { kit.press_within(mut v, send(at, .ShowDiff(f)), words, 0u8, "") }
+        kit.label(mut v, "t", words, kit.sans(12.0, kit.REGULAR), if waits { p.accent } else { p.secondary })
+    }
+    v.end(move g)
+}

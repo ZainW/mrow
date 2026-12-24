@@ -1,0 +1,289 @@
+namespace mrow.ask
+
+@derive(Copy, Eq)
+priv struct At { index: u64, id: u64 }
+
+priv fn entry(chat: ask.Chat, at: At) -> Option<view ask.Entry> from { chat } {
+    if at.index < chat.entries.len() && chat.entries[at.index].id == at.id { .Some(chat.entries[at.index]) } else { .None }
+}
+
+@derive(Copy, Eq)
+priv enum Row {
+    Question(At, Option<At>)
+    Activity(At, At)
+    Answer(At)
+    Note(At)
+    Failure(At)
+    Working
+    Steer
+}
+
+priv fn key(row: Row) -> str {
+    match row {
+        .Question(q, _) => "q-${q.id}"
+        .Activity(first, _) => "steps-${first.id}"
+        .Answer(a) => "a-${a.id}"
+        .Note(n) => "n-${n.id}"
+        .Failure(f) => "f-${f.id}"
+        .Working => "ask-working"
+        .Steer => "ask-steer"
+    }
+}
+
+priv fn is_step(e: ask.Entry) -> bool { e.kind is .Thought | .Tool { .. } | .Declined }
+
+priv fn rows_of(entries: Vec<ask.Entry>) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let steps: Option<(At, At)> = .None
+    for i in 0..entries.len() {
+        let e = entries[i]
+        let at = At { index: i, id: e.id }
+        if is_step(e) {
+            steps = .Some((if steps is .Some(pair) { pair.0 } else { at }, at))
+            continue
+        }
+        if e.kind == .Context || (e.kind == .Answer && data.is_blank(e.text)) { continue }
+        if steps is .Some(pair) { rows.push(.Activity(pair.0, pair.1)); steps = .None }
+        let row: Row = match e.kind {
+            .Question => {
+                let context: Option<At> = if i > 0 && entries[i - 1].kind == .Context && (i < 2 || entries[i - 2].kind != .Question) {
+                    .Some(.{ index: i - 1, id: entries[i - 1].id })
+                } else if i + 1 < entries.len() && entries[i + 1].kind == .Context {
+                    .Some(.{ index: i + 1, id: entries[i + 1].id })
+                } else { .None }
+                .Question(at, context)
+            }
+            .Answer => .Answer(at)
+            .Note => .Note(at)
+            _ => .Failure(at)
+        }
+        rows.push(row)
+    }
+    if steps is .Some(pair) { rows.push(.Activity(pair.0, pair.1)) }
+    rows
+}
+
+priv fn ends_turn(rows: Vec<Row>, index: u64, working: bool) -> bool {
+    for i in (index + 1)..rows.len() {
+        if rows[i] is .Answer(_) { return false }
+        if rows[i] is .Question(_, _) { return true }
+    }
+    !working
+}
+
+priv fn estimate(row: Row, chat: ask.Chat, width: f32) -> f32 {
+    let wide = std.num.max(20u64, ((width - 34.0) / 7.5).to_u64())
+    match row {
+        .Question(q, c) => 22.0 + 20.0 * (chat.entries[q.index].text.len() / wide + 1).to_f32() + (if c.is_some() { 27.0 } else { 0.0 })
+        .Answer(a) => 21.0 * (chat.entries[a.index].text.len() / wide + 1).to_f32()
+        .Failure(_) | .Steer => 60.0
+        _ => 16.0
+    }
+}
+
+priv struct Page {
+    id: str = ""
+    width: f32 = 0.0
+    entries: u64 = 0
+    rows: Vec<Row> = []
+    list: kit.Rows = kit.Rows.even(0, 40.0)
+    follow: bool = true
+}
+
+priv fn bottom(mut page: Page) {
+    page.follow = true
+    let _ = page.list.scroll_to(page.list.total())
+}
+
+priv fn scroll(mut page: Page, move action: kit.RowsAct) {
+    let keep = action is .Laid { .. } && page.follow
+    let _ = page.list.apply(move action)
+    let list = page.list
+    let first = list.first()
+    if first < list.len() {
+        let last = list.index.rows.seek(ui.engine.units(list.offset() + list.view)).row
+        let margin = std.num.max(list.height(first), list.height(last)) + 120.0
+        page.list.index.set_view(list.view, std.num.max(list.view, margin))
+    }
+    if keep { bottom(mut page) }
+    else { page.follow = page.list.offset() + page.list.view >= page.list.total() - 0.5 }
+}
+
+pub fn nudge(mut s: mrow.App, by: f32) -> f32 {
+    let was = s.chat_view.page.list.offset()
+    scroll(mut s.chat_view.page, .Scroll { dy: by, precise: true })
+    s.chat_view.page.list.offset() - was
+}
+
+priv fn sync_rows(mut page: Page, chat: ask.Chat, width: f32) {
+    let rows = rows_of(chat.entries)
+    let n = rows.len()
+    if chat.phase != .Idle && (n == 0 || !(rows[n - 1] is .Activity(_, _) | .Answer(_))) { rows.push(.Working) }
+    if chat.steer.is_some() { rows.push(.Steer) }
+    page.entries = n
+    if page.id != chat.id { page = Page { id: chat.id.clone(), entries: n } }
+    if page.rows == rows && page.width == width { return }
+    let heights: Vec<f32> = []
+    for i in 0..rows.len() {
+        let pad = if i + 1 == rows.len() { 12.0 } else { 16.0 }
+        let top = if i == 0 { 16.0 } else { 0.0 }
+        if page.width == width && i + 1 < page.rows.len() && i + 1 < rows.len() && page.rows[i] == rows[i] {
+            heights.push(page.list.height(i))
+        } else { heights.push(estimate(rows[i], chat, width) + top + pad) }
+    }
+    let first = page.list.first()
+    page.list.reset(heights, [], first)
+    page.rows = move rows
+    page.width = width
+    if page.follow { bottom(mut page) }
+}
+
+priv fn transcript(s: mrow.App, item: data.MergeRequest, chat: ask.Chat, p: kit.Pal, mut v: ui.View<mrow.Msg>) {
+    let page = s.chat_view.page
+    if page.id != chat.id { return }
+    let name = "ask-transcript-${chat.id}"
+    let thumb = page.list.held || v.hover_within(v.scope_id().child(name))
+    let shift = kit.snap_shift(-ui.engine.points(page.list.index.anchor.within), s.window_scale(mrow.MAIN))
+    kit.rows(mut v, p, name, page.list, kit.RowsLook { pin: false, thumb, shift },
+        { move act => message(Msg.Scroll(move act)) }) { mut v, i, _pinned =>
+        spaced(s, item, chat, p, i, mut v)
+    }
+    mrow.select.listen(s, mut v, mrow.MAIN, .Ask, v.scope_id().child(name))
+}
+
+pub fn transcript_id(id: str) -> ui.Id { panel_id().child("ask-transcript-$id") }
+priv fn list_id(id: str) -> ui.Id { transcript_id(id).child("col").child("rows") }
+
+pub fn laid(mut s: mrow.App, w: ui.Scene<mrow.Msg>) -> bool {
+    if !s.asking() { return false }
+    let changed = follow_keys(mut s, w)
+    if s.chat_view.model_requested is .Some(id) {
+        let model = model_id()
+        if !s.store.is_selected(id) { s.chat_view.model_requested = .None }
+        else if w.rect_of(model) is .Some(anchor) && anchor.w > 0.0 {
+            let request = id.clone()
+            s.chat_view.model_requested = .None
+            open_menu(mut s, request, true, anchor)
+            changed = true
+        }
+    }
+    let page = s.chat_view.page
+    if page.rows.is_empty() { return changed }
+    let .Some(ix) = w.slab.shown.find(list_id(page.id)) else { return changed }
+    let view = w.slab.laid.target[ix].h
+    if view > 0.0 && std.f32.abs(view - page.list.view) > 0.25 {
+        s.chat_view.page.list.set_view(view)
+        changed = true
+    }
+    if !s.chat_view.page.list.index.measured(w.slab.v.decl, w.slab.laid, ix.to_u32()) && !changed { return false }
+    if s.chat_view.page.follow { bottom(mut s.chat_view.page) }
+    true
+}
+
+priv fn spaced(s: mrow.App, item: data.MergeRequest, chat: ask.Chat, p: kit.Pal, i: u64, mut v: ui.View<mrow.Msg>) {
+    let page = s.chat_view.page
+    let pad = ui.Insets { left: if page.rows[i] is .Answer(_) { 11.0 } else { 16.0 }, right: 16.0, top: if i == 0 { 16.0 } else { 0.0 },
+                          bottom: if i + 1 == page.rows.len() { 12.0 } else { 16.0 } }
+    v.col("space", ui.Box { pad }) { mut v =>
+        chat_row(s, item, chat, p, page, i, mut v)
+    }
+}
+
+priv fn chat_row(s: mrow.App, item: data.MergeRequest, chat: ask.Chat, p: kit.Pal, page: Page, i: u64, mut v: ui.View<mrow.Msg>) {
+    let row = page.rows[i]
+    let width = page.width - 32.0
+    let last = i + 1 == page.entries
+    let live = chat.phase != .Idle
+    match row {
+        .Question(q, context) => if entry(chat, q) is .Some(e) {
+            let shared = if context is .Some(c) && entry(chat, c) is .Some(t) { t.text.clone() } else { "" }
+            question(s, p, item, key(row), e.text, shared, false, width, mut v)
+        }
+        .Steer => if chat.steer is .Some(text) {
+            question(s, p, item, key(row), text, "Interrupting ${chat.agent.name()}…", true, width, mut v)
+        }
+        .Activity(first, end) => if entry(chat, first).is_some() && entry(chat, end).is_some() {
+            activity(s, p, chat, first, end, live && last, width, mut v)
+        }
+        .Answer(a) => if entry(chat, a) is .Some(e) {
+            answer(s, item, live, p, e, i, width, mut v) { => first_unposted(s, chat) }
+        }
+        .Note(n) => if entry(chat, n) is .Some(e) {
+            v.row(key(row), ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                let icon = if e.text == "Stopped" || e.text == "Interrupted" { kit.icons.STOP } else { kit.icons.EXCLAIM_CIRCLE }
+                kit.icon(mut v, "icon", icon, 12.0, p.tertiary)
+                let _ = kit.para(mut v, "text", e.text, kit.sans(12.0, 400.0), p.tertiary, width - 18.0)
+            }
+        }
+        .Failure(f) => if entry(chat, f) is .Some(e) {
+            let wash = if p.dark { kit.mix(p.paper, p.red, 0.02) } else { p.state_bg(p.red) }
+            let style = v.style(ui.Style { radius: 8.0, bg: .Some(wash), border_w: 1.0, border: .Some(p.state_border(p.red)) })
+            v.row(key(row), ui.Box { style, gap: 10.0, pad: ui.Insets.xy(13.0, 11.0) }) { mut v =>
+                v.describe(0u8, if last && !live { "alert" } else { "note" })
+                v.col("icon", ui.Box { w: .Fixed(16.0), h: .Fixed(20.0), justify: .Center }) { mut v =>
+                    kit.icon(mut v, "glyph", kit.icons.CLOSED_CIRCLE, 16.0, p.red)
+                }
+                v.col("body", ui.Box { gap: 8.0 }) { mut v =>
+                    selectable(s, p, mut v, "message", e.text, kit.sans(13.0, 400.0).lines(1.4), p.text, width - 52.0)
+                    if last && !live {
+                        mrow.components.action_button(mut v, p, "ask-retry", kit.ActionButton { title: "Try Again", glyph: .Some(kit.icons.REFRESH) }, message(.Retry))
+                    }
+                }
+            }
+        }
+        .Working => {
+            let label = if chat.reopening { "Opening the earlier chat" } else if chat.preparing() { "Checking out ${item.source_branch}" }
+                else if chat.phase == .Starting { "Starting ${chat.agent.name()}" } else { verb(chat.turn_started) }
+            v.row("ask-working", ui.Box { gap: 7.0, align: .Center }) { mut v =>
+                v.name("$label…")
+                v.describe(0u8, "status")
+                spark(s, p, 13.0, true, mut v)
+                kit.label(mut v, "what", "$label…", kit.sans(13.0, kit.MEDIUM), p.secondary)
+                if !chat.reopening { elapsed(s, p, chat, chat.stoppable(), mut v) }
+            }
+        }
+    }
+}
+
+priv fn question(s: mrow.App, p: kit.Pal, item: data.MergeRequest, key: str, text: str, shared: str, steer: bool, width: f32, mut v: ui.View<mrow.Msg>) {
+    let style = v.style(ui.Style { radius: 10.0, bg: if steer { .None } else { .Some(kit.on(p.well, 0.55, p.paper)) }, border_w: 1.0, border: .Some(p.line) })
+    v.col(key, ui.Box { style }) { mut v =>
+        if steer { v.name("${shared.strip_suffix("…") ?? shared} to send: $text"); v.describe(0u8, "status") }
+        if !shared.is_empty() {
+            v.row("context", ui.Box { h: .Fixed(26.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                if steer { kit.icon(mut v, "stop", kit.icons.STOP, 10.0, p.tertiary) }
+                else {
+                    kit.icon(mut v, "pull", kit.icons.PULL, 10.0, p.accent)
+                    kit.label(mut v, "ref", item.reference(), kit.mono(12.0, kit.MEDIUM), p.secondary)
+                }
+                let ty = kit.sans(12.0, 400.0)
+                let room = width - 40.0 - (if steer { 0.0 } else { 6.0 + kit.width_of(mut v, item.reference(), kit.mono(12.0, kit.MEDIUM)) })
+                let words = kit.fit_end(mut v, shared, ty, room)
+                kit.label(mut v, "shared", words, ty, p.tertiary)
+            }
+            if !steer {
+                let tip = "Shared with the first question: $shared"
+                v.describe(0u8, tip)
+                help(s, mut v, tip)
+            }
+            kit.rule(mut v, p, "line")
+        }
+        v.col("body", ui.Box {}) { mut v =>
+            let ty = kit.sans(14.0, 400.0).lines(1.4)
+            selectable(s, p, mut v, "text", text, ty, if steer { p.secondary } else { p.text }, width,
+                0u32, ui.Insets.xy(12.0, 10.0), !steer)
+        }
+    }
+}
+
+priv fn selectable(s: mrow.App, p: kit.Pal, mut v: ui.View<mrow.Msg>, key: str, text: str, ty: kit.Type, ink: ui.Color,
+                   width: f32, max_lines: u32 = 0u32, pad: ui.Insets = ui.Insets.zero(), enabled: bool = true) {
+    let id = v.scope_id().child(key).bits
+    let wrap = kit.Wrap { width: width - pad.left - pad.right, max_lines }
+    if enabled { let _ = mrow.select.para(mut v, s, p, mrow.MAIN, key, "ask|$id", text, [], ty, ink, wrap, pad, ink != p.text); return }
+    let lines = kit.lay(mut v, text, [], ty, wrap)
+    v.col(key, ui.Box { w: .Fixed(width), h: .Fixed(lines.height() + pad.top + pad.bottom) }) { mut v =>
+        kit.paint_laid(mut v, text, [], ty, ink, lines, pad.left, pad.top, kit.Range {}, ui.Color.clear())
+    }
+    v.describe(0u8, text)
+}

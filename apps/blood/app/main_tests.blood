@@ -1,0 +1,118 @@
+namespace mrow
+
+test "a clicked banner shows its request" {
+    let app = App { offline: true }
+    let _ = mrow.scenes.prepare(mut app, "to-review")?
+    let _ = poll(mut app, 1)
+    let mine = app.store.at(app.store.items(.Mine)[0]).id.clone()
+    assert app.store.mode == .ToReview && !app.store.is_selected(mine)
+    open_clicked(mut app, mine)
+    let _ = poll(mut app, 2)
+    assert app.store.mode == .Mine && app.store.is_selected(mine)
+    app.store.inbox = mrow.fixtures.events(app.wall)
+    app.store.inbox[0].request = "gone"
+    app.store.inbox[0].url = "https://example.org/review"
+    open_clicked(mut app, "gone")
+    let _ = poll(mut app, 3)
+    assert app.store.is_selected(mine)
+    assert app.pending[0] is .Link(url) && url == "https://example.org/review"
+}
+
+test "a click that started the app waits for its lists" {
+    let app = App { offline: true }
+    app.store.inbox = mrow.fixtures.events(app.wall)
+    let q = mrow.fixtures.load(app.wall)
+    let .Some(i) = q.accounts[0].mine.find_index({ item => app.store.has_news(item.id) }) else { assert false; return }
+    let mine = q.accounts[0].mine[i].id.clone()
+    open_clicked(mut app, mine)
+    assert !app.started && app.store.accounts.is_empty() && app.store.has_news(mine) && app.store.selected_id.is_none()
+    app.store.load_fixture(move q.accounts, move q.diffs, move q.threads)
+    app.store.forge = .Gitlab
+    assert poll(mut app, 1)
+    assert app.store.mode == .Mine && app.store.is_selected(mine) && !app.store.has_news(mine)
+}
+
+test "a review window keeps its own palette and routes Ask to the main window" {
+    let app = App.new(data.Prefs { experimental_windows: true }, time.TimeZone.utc(), "", true)
+    let item = mrow.fixtures.pushed_review(app.wall)
+    let request = item.id.clone()
+    app.store.load_fixture([data.Account { forge: .Gitlab, open: [move item] }], Map.new(), Map.new())
+    app.store.select(.Some(request.clone()), app.wall)
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut app, .Actions(MAIN, .Run(.OpenWindow)), mut cmds)
+    update(mut app, .Actions(MAIN, .Run(.OpenWindow)), mut cmds)
+    assert app.seats.len() == 2
+    assert app.seats[1].key == "review:$request"
+    let id = app.seats[1].id
+    app.store.selected_id = .None
+    update(mut app, .Actions(id, .Run(.Palette)), mut cmds)
+    assert !app.palette.open && app.seats[1].stage.palette.open
+    assert app.store.selected_id.is_none() && app.windows.turn.is_none()
+    update(mut app, .Actions(id, .Run(.Ask)), mut cmds)
+    assert app.windows.for_main[0] == (.Some(.Ask), .Some(request.clone()))
+    update(mut app, .Changed(id, ui.WindowInfo { focused: true }), mut cmds)
+    assert app.front == id
+    say(mut app, id, "Copied")
+    assert app.toasts.is_empty() && app.seats[1].stage.toasts.stack.items[0].text == "Copied"
+    update(mut app, .Close(id), mut cmds)
+    assert app.front == MAIN && app.seats.len() == 1 && cmds.is_empty()
+    assert !app.store.windowed.contains(request)
+}
+
+test "a refresh waits for its deadline and a scene never schedules it" {
+    let app = App.new(data.Prefs { refresh_minutes: 5 }, time.TimeZone.utc(), "", false)
+    assert poll(mut app, 5)
+    assert app.store.jobs.any({ j => j is .Queue { fetch: 1, .. } }) && app.store.is_loading
+    assert app.next_refresh == 300_000_000_005
+    app.store.jobs.clear()
+    app.store.land(.Queue { fetch: 1, results: [] }, app.wall)
+    assert poll(mut app, 6)
+    let _ = poll(mut app, 300_000_000_004)
+    assert !app.store.jobs.any({ j => j is .Queue { .. } })
+    assert poll(mut app, 300_000_000_005)
+    assert app.store.jobs.any({ j => j is .Queue { fetch: 2, .. } })
+    let scene = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    assert !poll(mut scene, 300_000_000_006) && scene.store.jobs.is_empty() && scene.deadline.is_none()
+}
+
+test "only the space beside the tabs starts a window move" {
+    let t = trial("to-review", 1240.0, 820.0)?
+    defer t.w.close()
+    let strip = t.rect("strip").get()?
+    let tab = t.rect("tab").get()?
+    t.press_at(tab.x + tab.w * 0.5, tab.y + tab.h * 0.5)
+    t.press("toggle-sidebar")
+    assert !t.app.sidebar_visible && !t.app.pending.any({ e => e is .MoveWindow(_) })
+    input(mut t.w, mut t.app, MAIN, .Down { x: strip.x + strip.w - 20.0, y: strip.y + strip.h * 0.5 })
+    assert t.app.pending.any({ e => e is .MoveWindow(MAIN) })
+}
+
+test "the placeholder is not a port of a named scene" {
+    let app = App {}
+    assert mrow.scenes.prepare(mut app, "")? is .Ready
+    assert mrow.scenes.prepare(mut app, "nonexistent")? is .Unknown
+    assert mrow.scenes.prepare(mut app, "changes")? is .Ready
+    assert app.pending_jump is .Some(.Tab(.Changes))
+    assert app.store.selected().is_some() && app.store.offline && app.store.jobs.is_empty()
+}
+
+test "turning the refresh off keeps when the next was due" {
+    let app = App.new(data.Prefs { refresh_minutes: 5 }, time.TimeZone.utc(), "", false)
+    let _ = poll(mut app, 5)
+    app.store.land(.Queue { fetch: 1, results: [] }, app.wall)
+    let due = app.next_refresh
+    app.store.prefs.refresh_minutes = 0
+    let _ = poll(mut app, 10)
+    assert app.next_refresh == due && !app.store.is_refreshing()
+    app.store.prefs.refresh_minutes = 5
+    let _ = poll(mut app, due + 1)
+    assert app.store.is_refreshing()
+}
+
+test "a copy speaks only when it failed" {
+    let app = App.new(data.Prefs {}, time.TimeZone.utc(), "", false)
+    copied(mut app, MAIN, true)
+    assert app.toasts.stack.items.is_empty()
+    copied(mut app, MAIN, false)
+    assert app.toasts.stack.items[0].text == "Couldn’t copy the text."
+}

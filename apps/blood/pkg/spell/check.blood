@@ -1,0 +1,364 @@
+namespace spell
+
+// Each entry of PROPERTIES is where a range starts, over the bits its characters share.
+priv const RANGE_SHIFT: u32 = 11
+priv const BITS: u32 = 2047
+priv const WORD_BREAK: u32 = 31
+priv const PICTOGRAPHIC: u32 = 32
+priv const UPPERCASE: u32 = 64
+priv const LOWERCASE: u32 = 128
+priv const ALPHABETIC: u32 = 256
+priv const CASED: u32 = 512
+priv const CASE_IGNORABLE: u32 = 1024
+
+priv fn properties(c: u32) -> u32 {
+    let lo: u64 = 0
+    let hi = PROPERTIES.len()
+    while lo < hi {
+        let mid = (lo+hi)/2
+        if (PROPERTIES[mid] >> RANGE_SHIFT) <= c { lo = mid+1 } else { hi = mid }
+    }
+    if lo == 0 { 0 } else { PROPERTIES[lo-1] & BITS }
+}
+
+priv fn exception(c: u32, mappings: [(u32,str)]) -> Option<str> {
+    let lo: u64 = 0
+    let hi = mappings.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if mappings[mid].0 == c { return .Some(mappings[mid].1.clone()) }
+        if mappings[mid].0 < c { lo = mid + 1 } else { hi = mid }
+    }
+    .None
+}
+
+priv fn push_upper(mut out: str, c: std.text.Char) {
+    if c >= 128 && exception(c,UPPER_EXCEPTIONS) is .Some(mapped) { out.push(mapped) }
+    else { out.push_char(std.text.upper_char(c)) }
+}
+
+priv fn uppercase(s: str) -> str {
+    if s.is_ascii() { return s.upper() }
+    let out = ""
+    for c in s.chars() { push_upper(mut out,c) }
+    out
+}
+
+// İ is the only lowercase expansion. The other exceptions are newer
+// characters that had no case mapping in the reference Unicode version.
+priv fn lower_scalar(c: std.text.Char) -> std.text.Char {
+    if c >= 0xa7dd && exception(c,LOWER_EXCEPTIONS).is_some() { return c }
+    std.text.lower_char(c)
+}
+
+priv fn lowercase(s: str) -> str {
+    if s.is_ascii() { return s.lower() }
+    let out = ""
+    let preceded = false
+    let i: u64 = 0
+    for c in s.chars() {
+        i += std.text.scalar_len(s.byte(i))
+        if c == 0x3a3 && preceded {
+            let final_sigma = true
+            for next in s[i..].chars() {
+                let props = properties(next)
+                if props & CASE_IGNORABLE != 0 { continue }
+                final_sigma = props & CASED == 0
+                break
+            }
+            out.push(if final_sigma { "ς" } else { "σ" })
+        } else if c == 0x130 { out.push("i\u{307}") }
+        else { out.push_char(lower_scalar(c)) }
+        let props = properties(c)
+        if props & CASE_IGNORABLE == 0 { preceded = props & CASED != 0 }
+    }
+    out
+}
+
+@derive(Copy, Eq)
+priv enum Case { Lower, Title, Upper, Mixed }
+
+priv fn classify(s: str) -> Case {
+    let first = false
+    let later = false
+    let lower = false
+    let start = true
+    for c in s.chars() {
+        if c < 128 {
+            if c >= 'A' && c <= 'Z' { if start { first = true } else { later = true } }
+            else if c >= 'a' && c <= 'z' { lower = true }
+        } else {
+            let props = properties(c)
+            if (props & UPPERCASE) != 0 { if start { first = true } else { later = true } }
+            else if (props & LOWERCASE) != 0 { lower = true }
+        }
+        start = false
+    }
+    if !first && !later { .Lower } else if !lower { .Upper } else if first && !later { .Title } else { .Mixed }
+}
+
+priv fn title(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if out.is_empty() { push_upper(mut out,c) }
+        else if c == 0x130 { out.push("i\u{307}") }
+        else { out.push_char(lower_scalar(c)) }
+    }
+    out
+}
+
+// In addition to Rune's per-stage limits, bound nested searches across one call.
+@derive(Copy)
+priv struct Work { left: u64 = 2_000_000 }
+priv fn spend(mut w: Work) -> bool {
+    if w.left == 0 { return false }
+    w.left -= 1
+    true
+}
+
+priv fn convert(s: str, rules: [Change], mut work: Work) -> str {
+    if rules.is_empty() { return s.clone() }
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let best = rules.len()
+        for j in 0..rules.len() {
+            if !spend(mut work) { return "" }
+            if rules[j].end && rules[j].pattern.len() != s.len()-i { continue }
+            if !s[i..].starts_with(rules[j].pattern) { continue }
+            if best == rules.len() || rules[j].pattern.len() > rules[best].pattern.len()
+                || (rules[j].pattern.len() == rules[best].pattern.len() && rules[j].end && !rules[best].end) { best = j }
+        }
+        if best == rules.len() {
+            let ch = s.decode_char(i)
+            out.push_char(ch.c)
+            i += ch.len
+        } else {
+            if rules[best].to.len()+out.len() > MAX_WORD { return "" }
+            out.push(rules[best].to)
+            i += rules[best].pattern.len()
+        }
+        if out.len() > MAX_WORD { return "" }
+    }
+    out
+}
+
+priv fn clean(a: Aff, word: str, mut work: Work) -> str {
+    if word.len() > MAX_WORD || word.is_empty() { return "" }
+    unignore(convert(word,a.iconv,mut work),a.ignore)
+}
+
+@derive(Copy, Eq)
+priv enum Hit { Miss, Valid, Forbidden }
+@derive(Copy, Eq)
+priv enum Position { Alone, Begin, Middle, End, Any, Flag(u32) }
+@derive(Copy)
+priv struct Options { folded: bool = false, suggest: bool = false, pos: Position = .Alone }
+@derive(Copy)
+priv struct Link { first: u32 = ABSENT, second: u32 = ABSENT, a: u64 = 0, b: u64 = 0 }
+
+priv fn carries(f: Flags, id: u64, link: Link, flag: u32) -> bool {
+    has(f,id,flag) || has(f,link.a,flag) || has(f,link.b,flag)
+}
+
+priv fn lookup(d: Dictionary, words: Words, word: str, opts: Options, link: Link, mut work: Work) -> Hit {
+    let hit = Hit.Miss
+    let start = lower_bound(words,word,0)
+    for i in start..words.entries.len() {
+        let e = words.entries[i]
+        if entry_stem(words,e) != word || !spend(mut work) { break }
+        let id = e.flags.to_u64()
+        if link.first != ABSENT && !has(d.flags,id,link.first) { continue }
+        if link.second != ABSENT && !has(d.flags,id,link.second) { continue }
+        if carries(d.flags,id,link,d.aff.forbidden) { return .Forbidden }
+        if link.first == ABSENT && has(d.flags,id,d.aff.need) { continue }
+        if opts.suggest && has(d.flags,id,d.aff.nosuggest) { continue }
+        if opts.folded && carries(d.flags,id,link,d.aff.keep) { continue }
+        let allowed = match opts.pos {
+            .Alone => !carries(d.flags,id,link,d.aff.only),
+            .Any => true,
+            .Flag(flag) => carries(d.flags,id,link,flag),
+            _ => {
+                let role = match opts.pos { .Begin => d.aff.begin, .Middle => d.aff.middle, _ => d.aff.end }
+                carries(d.flags,id,link,d.aff.compound) || carries(d.flags,id,link,role)
+            },
+        }
+        if allowed { hit = .Valid }
+    }
+    hit
+}
+
+priv fn match_stem(d: Dictionary, word: str, opts: Options, link: Link, mut work: Work) -> Hit {
+    if !d.added.entries.is_empty() {
+        let added = lookup(d,d.added,word,opts,link,mut work)
+        if added != .Miss { return added }
+    }
+    lookup(d,d.base,word,opts,link,mut work)
+}
+
+priv fn matches(ops: [Op], stem: str, prefix: bool) -> bool {
+    let at = if prefix { 0 } else { stem.len() }
+    for i in 0..ops.len() {
+        if (prefix && at == stem.len()) || (!prefix && at == 0) { return false }
+        if !prefix { at = stem.char_start_before(at) }
+        let ch = stem.decode_char(at)
+        if prefix { at += ch.len }
+        let j = if prefix { i } else { ops.len()-i-1 }
+        match ops[j] {
+            .Any => (),
+            .Literal(c) => if c != ch.c { return false },
+            .Class(group,neg) => if (try group.binary_search(ch.c)).is_ok() == neg { return false },
+        }
+    }
+    true
+}
+
+priv fn transform(s: str, r: Rule, prefix: bool, full: bool, expand: bool) -> Option<str> {
+    let cut = if expand { r.strip[..] } else { r.add[..] }
+    let put = if expand { r.add[..] } else { r.strip[..] }
+    if prefix && !s.starts_with(cut) || !prefix && !s.ends_with(cut) { return .None }
+    if cut.len() == s.len() && !r.strip.is_empty() && !full { return .None }
+    if expand && (s.len()-cut.len()+put.len() > MAX_WORD || !matches(r.cond,s,prefix)) { return .None }
+    let word = if prefix { "$put${s[cut.len()..]}" } else { "${s[..s.len()-cut.len()]}$put" }
+    if !expand && !matches(r.cond,word,prefix) { return .None }
+    .Some(move word)
+}
+
+priv fn table(a: view Aff, prefix: bool) -> view Table {
+    if prefix { a.prefixes } else { a.suffixes }
+}
+
+priv fn bucket(t: Table, word: str, prefix: bool, empty: bool) -> (u64,u64) {
+    if t.rules.is_empty() || (!empty && word.is_empty()) { return (0,0) }
+    t.buckets[if empty { 256 } else { edge(word,prefix) }]
+}
+
+@derive(Copy, Eq)
+priv enum Derive { One, Cross, Same }
+
+priv fn inner_hit(d: Dictionary, mid: str, outer: Rule, prefix: bool, cross: bool, opts: Options, mut budget: u64, mut work: Work) -> Hit {
+    let t = table(d.aff,prefix)
+    for empty in [false,true] {
+        let range = bucket(t,mid,prefix,empty)
+        for i in range.0..range.1 {
+            if !spend(mut work) || budget == 0 { return .Miss }
+            if cross && !t.rules[i].cross { continue }
+            budget -= 1
+            let cont = t.rules[i].cont
+            if has(d.flags,cont,d.aff.circum) != has(d.flags,outer.cont,d.aff.circum) { continue }
+            let linked = has(d.flags,cont,outer.flag)
+            if !cross && !linked || opts.suggest && has(d.flags,cont,d.aff.nosuggest) { continue }
+            if transform(mid,t.rules[i],prefix,d.aff.fullstrip,false) is .Some(word) {
+                let link = Link { first:t.rules[i].flag,second:if linked { ABSENT } else { outer.flag },a:cont,b:outer.cont }
+                let hit = match_stem(d,word,opts,link,mut work)
+                if hit != .Miss { return hit }
+            }
+        }
+    }
+    .Miss
+}
+
+priv fn affixed(d: Dictionary, word: str, prefix: bool, mode: Derive, opts: Options, mut budget: u64, mut work: Work) -> Hit {
+    let t = table(d.aff,prefix)
+    if t.rules.is_empty() || mode == .Same && !t.continuation || mode == .Cross && table(d.aff,!prefix).rules.is_empty() { return .Miss }
+    for empty in [false,true] {
+        let range = bucket(t,word,prefix,empty)
+        for i in range.0..range.1 {
+            if !spend(mut work) || budget == 0 { return .Miss }
+            let cont = t.rules[i].cont
+            if mode == .Cross && !t.rules[i].cross || mode != .Cross && has(d.flags,cont,d.aff.circum) { continue }
+            if has(d.flags,cont,d.aff.need) || opts.suggest && has(d.flags,cont,d.aff.nosuggest) { continue }
+            if transform(word,t.rules[i],prefix,d.aff.fullstrip,false) is .Some(mid) {
+                let hit = if mode == .One {
+                    match_stem(d,mid,opts,Link { first:t.rules[i].flag,a:cont },mut work)
+                } else {
+                    inner_hit(d,mid,t.rules[i],prefix != (mode == .Cross),mode == .Cross,opts,mut budget,mut work)
+                }
+                if hit != .Miss { return hit }
+            }
+        }
+    }
+    .Miss
+}
+
+priv fn single_word(d: Dictionary, word: str, opts: Options, mut work: Work) -> Hit {
+    if !spend(mut work) { return .Miss }
+    let direct = match_stem(d,word,opts,Link {},mut work)
+    if direct != .Miss { return direct }
+    if !d.aff.prefixes.rules.is_empty() || !d.aff.suffixes.rules.is_empty() {
+        let budget: u64 = 4096
+        for mode in [Derive.One,Derive.Cross,Derive.Same] {
+            for first in [true,false] {
+                let hit = affixed(d,word,first != (mode == .Same),mode,opts,mut budget,mut work)
+                if hit != .Miss { return hit }
+            }
+        }
+    }
+    if opts.pos == .Alone && compound(d,word,opts,mut work) { return .Valid }
+    .Miss
+}
+
+priv fn with_case(d: Dictionary, word: str, suggest: bool, mut work: Work) -> Hit {
+    let exact = single_word(d,word,Options { suggest },mut work)
+    if exact != .Miss { return exact }
+    let kind = classify(word)
+    if kind == .Lower || kind == .Mixed { return .Miss }
+    let opts = Options { folded:true,suggest }
+    if kind == .Upper {
+        let titled = title(word)
+        if titled != word {
+            let hit = single_word(d,titled,opts,mut work)
+            if hit != .Miss { return hit }
+        }
+    }
+    single_word(d,lowercase(word),opts,mut work)
+}
+
+priv fn piece(d: Dictionary, s: str, suggest: bool, start: bool, end: bool, depth: u64, mut steps: u64, mut work: Work) -> Hit {
+    let exact = with_case(d,s,suggest,mut work)
+    if exact != .Miss || depth >= 10 || steps == 0 || s.is_empty() { return exact }
+    for left in [true,false] {
+        if left && !start || !left && !end { continue }
+        for rule in d.aff.breaks {
+            if !spend(mut work) || steps == 0 { return .Miss }
+            let n = rule.pattern.len()
+            if n >= s.len() { continue }
+            if left && (!rule.start || !s.starts_with(rule.pattern)) { continue }
+            if !left && (!rule.end || !s.ends_with(rule.pattern)) { continue }
+            steps -= 1
+            let rest = if left { s[n..] } else { s[..s.len()-n] }
+            let hit = piece(d,rest,suggest,start,end,depth+1,mut steps,mut work)
+            if hit != .Miss { return hit }
+        }
+    }
+    for rule in d.aff.breaks {
+        if rule.start || rule.end { continue }
+        let at: u64 = 0
+        while at < s.len() {
+            if !spend(mut work) || steps == 0 { return .Miss }
+            let i = s.find_from(rule.pattern,at) ?? break
+            at = i+rule.pattern.len()
+            if i == 0 || at == s.len() { continue }
+            steps -= 1
+            let lhs = if start { piece(d,s[..i],suggest,true,false,depth+1,mut steps,mut work) }
+                      else { with_case(d,s[..i],suggest,mut work) }
+            if lhs == .Forbidden { return lhs }
+            if lhs == .Miss { continue }
+            let hit = piece(d,s[at..],suggest,false,end,depth+1,mut steps,mut work)
+            if hit != .Miss { return hit }
+        }
+    }
+    .Miss
+}
+
+priv fn converted(d: Dictionary, word: str, suggest: bool, mut work: Work) -> bool {
+    let steps: u64 = 64
+    !word.is_empty() && word.len() <= MAX_WORD && piece(d,word,suggest,true,true,0,mut steps,mut work) == .Valid
+}
+
+pub fn Dictionary.check(d: Dictionary, word: str) -> bool {
+    let work = Work {}
+    if d.aff.iconv.is_empty() && d.aff.ignore.is_empty() { return converted(d,word,false,mut work) }
+    let s = clean(d.aff,word,mut work)
+    converted(d,s,false,mut work)
+}

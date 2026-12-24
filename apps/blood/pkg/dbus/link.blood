@@ -1,0 +1,170 @@
+namespace dbus
+
+priv const SOCKET: std.sys.Token = std.sys.Token { raw: 1 }
+priv const WOKEN: std.sys.Token = std.sys.Token { raw: 2 }
+
+priv const READ: u64 = 65_536
+priv const READS: u64 = 16
+
+pub linear struct Link {
+    priv poll: std.sys.Poller
+    priv fd: Option<std.os.Fd>
+    priv writing: bool
+    priv seen: Vec<std.sys.PollEvent>
+}
+
+/// `struct sockaddr_un`, for a name that starts with a NUL.
+@repr(C)
+priv struct Address { priv bytes: [u8; 110] }
+
+/// `connect` for the names `std.os.unix_connect` doesn't take.
+@target(os: "linux")
+pub shareable extern service Kernel {
+    fn connect(fd: i32, to: Address, len: u32) -> i32 fails { std.os.Errno } = "connect"
+}
+
+priv fn connect_abstract(name: [u8]) -> std.os.Fd needs { Kernel, std.os.Libc } fails { std.os.Errno } {
+    if !std.os.linux() { fail std.os.Errno { code: std.os.ENOSYS } }
+    if name.len() > 107 { fail std.os.Errno { code: std.os.ENAMETOOLONG } }
+    let to = Address { bytes: [0; 110] }
+    to.bytes[0] = std.os.AF_UNIX.to_u8()
+    let _ = std.slice.copy_bytes(mut to.bytes[3..3 + name.len()], name)
+    let kind = std.os.SOCK_STREAM | std.os.SOCK_CLOEXEC | std.os.SOCK_NONBLOCK
+    let fd = std.os.from_raw(std.os.Libc.socket(std.os.AF_UNIX, kind, 0)?)
+    let done = try Kernel.connect(fd.borrow().raw_fd(), to, (3 + name.len()).to_u32())
+    if done is .Err(why) {
+        std.os.close_quiet(move fd)
+        fail why
+    }
+    fd
+}
+
+pub shareable service Dial default Dial.Live {
+    fn dial(places: [Place]) -> Option<std.os.Fd> from {}
+}
+
+pub layer Dial.Live: Dial needs { Kernel, std.os.Libc } {
+    fn dial(places: [Place]) -> Option<std.os.Fd> {
+        for place in places {
+            let done = match place {
+                .File(path) => try std.os.unix_connect_nonblocking(path)
+                .Abstract(name) => try connect_abstract(name)
+            }
+            match move done {
+                .Ok(fd) => return .Some(move fd)
+                .Err(_) => {}
+            }
+        }
+        .None
+    }
+}
+
+pub fn Link.open() -> Link needs { std.sys.Poll } fails { std.sys.IoError } {
+    Link { poll: std.sys.Poll.open()?, fd: .None, writing: false, seen: [] }
+}
+
+/// Ends the wait of [[Link.turn]] from any thread. A wake with nobody waiting is kept for the next.
+pub fn Link.waker(mut l: Link) -> std.sys.Waker fails { std.sys.IoError } { l.poll.waker(WOKEN)? }
+
+pub fn Link.attach(mut l: Link, move fd: std.os.Fd) needs { std.sys.Poll, std.sys.Net } fails { std.sys.IoError } {
+    l.detach()
+    let done = try std.sys.Poll.register_fd(mut l.poll, fd.borrow(), SOCKET, std.sys.Interest.of(.Readable))
+    if done is .Err(why) {
+        std.sys.Net.close_quiet(move fd)
+        fail why
+    }
+    l.writing = false
+    let none = std.mem.replace(mut l.fd, .Some(move fd))
+    match move none {
+        .Some(old) => std.sys.Net.close_quiet(move old)
+        .None => {}
+    }
+}
+
+pub fn Link.is_attached(l: Link) -> bool { l.fd is .Some(_) }
+
+pub fn Link.detach(mut l: Link) needs { std.sys.Poll, std.sys.Net } {
+    let held = std.mem.replace(mut l.fd, .None)
+    match move held {
+        .Some(fd) => {
+            std.sys.Poll.deregister_fd(mut l.poll, fd.borrow()) ?? ()
+            std.sys.Net.close_quiet(move fd)
+        }
+        .None => {}
+    }
+}
+
+pub fn Link.close(move l: Link) needs { std.sys.Poll, std.sys.Net } {
+    l.detach()
+    let Link { poll, fd, .. } = move l
+    match move fd {
+        .Some(left) => std.sys.Net.close_quiet(move left)
+        .None => {}
+    }
+    std.sys.Poll.close(mut poll) ?? ()
+}
+
+priv fn flush(mut l: Link, mut c: Client) needs { std.sys.Poll, std.sys.Net } {
+    let full = false
+    if l.fd is .Some(fd) {
+        while c.outgoing.len() > 0 {
+            let done = try std.sys.Net.send_from(fd, c.outgoing, 0)
+            match done {
+                .Ok(n) => c.sent(n)
+                .Err(why) => {
+                    if why.is_interrupted() { continue }
+                    if why.kind is .WouldBlock { full = true } else { c.close(.HungUp) }
+                    break
+                }
+            }
+        }
+        if full != l.writing {
+            let want = if full { std.sys.Interest.of(.Readable).with(.Writable) } else { std.sys.Interest.of(.Readable) }
+            if (try std.sys.Poll.modify_fd(mut l.poll, fd.borrow(), SOCKET, want)).is_err() { c.close(.HungUp) }
+            l.writing = full
+        }
+    }
+}
+
+priv fn read(mut l: Link, mut c: Client) needs { std.sys.Net } {
+    if l.fd is .Some(fd) {
+        let bytes = std.bytes.Bytes.new()
+        for _ in 0..READS {
+            bytes.clear()
+            let done = try std.sys.Net.recv_upto(fd, mut bytes, READ)
+            match done {
+                .Ok(0) => c.close(.HungUp)
+                .Ok(_) => c.feed(bytes)
+                .Err(why) => {
+                    if why.is_interrupted() { continue }
+                    if !(why.kind is .WouldBlock) { c.close(.HungUp) }
+                    break
+                }
+            }
+            if c.is_closed() { break }
+        }
+    }
+}
+
+pub fn Link.turn(mut l: Link, mut c: Client, until: Option<u64>)
+    needs { std.sys.Poll, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    flush(mut l, mut c)
+    let now = std.sys.Clock.now()
+    let due = std.num.min(until ?? std.u64.MAX, c.due() ?? std.u64.MAX)
+    let wait: Option<u64> = if c.events.len() != 0 {
+        .Some(0)
+    } else if due == std.u64.MAX {
+        .None
+    } else {
+        .Some(std.u64.saturating_sub(due, now))
+    }
+    let _ = std.sys.Poll.wait(mut l.poll, mut l.seen, wait)?
+    let came = false
+    for e in l.seen {
+        if e.token == SOCKET && (e.readable || e.hangup || e.error) { came = true }
+    }
+    if came { read(mut l, mut c) }
+    flush(mut l, mut c)
+    c.tick(std.sys.Clock.now())
+    if c.is_closed() { l.detach() }
+}

@@ -1,0 +1,275 @@
+namespace mrow.detail.hunks
+
+@derive(Copy, Eq)
+pub struct Cursor {
+    pub top: Option<(u64, u64)> = .None
+    pub aim: Option<((u64, u64), u64)> = .None
+}
+
+pub fn Cursor.current(c: Cursor) -> Option<(u64, u64)> { if c.aimed().is_some() { c.aimed() } else { c.top } }
+pub fn Cursor.aimed(c: Cursor) -> Option<(u64, u64)> { if c.aim is .Some(a) { .Some(a.0) } else { .None } }
+pub fn Cursor.clear(mut c: Cursor) { c.top = .None; c.aim = .None }
+pub fn Cursor.follow(mut c: Cursor, to: |(u64, u64)| -> Option<(u64, u64)>) {
+    c.top = if c.top is .Some(p) { to(p) } else { .None }
+    c.aim = if c.aim is .Some(a) && to(a.0) is .Some(p) { .Some((p, a.1)) } else { .None }
+}
+pub fn Cursor.restore(mut c: Cursor, place: Option<(u64, u64)>, turn: u64) {
+    c.clear()
+    if place is .Some(p) { c.aim = .Some((p, turn)) }
+}
+
+pub fn Cursor.observe(mut c: Cursor, top: Option<(u64, u64)>, turn: u64) -> bool {
+    let before = c.current()
+    c.top = top
+    if c.aim is .Some(a) && (top == .Some(a.0) || a.1 != turn) { c.aim = .None }
+    before != c.current()
+}
+
+pub fn aim_at_line(mut app: mrow.App, id: str, f: u64, l: u64) {
+    let place: Option<(u64, u64)> = .None
+    if app.store.review_files(id) is .Some(load) && load.value() is .Some(files) && f < files.len() {
+        for i in 0..std.num.min(l + 1, files[f].lines.len()) { if files[f].lines[i].kind == .Hunk { place = .Some((f, i)) } }
+    }
+    let turns = mrow.detail.turns(app, id)
+    mrow.detail.with_spy(mut app, id) { mut spy => spy.hunks.restore(place, turns) }
+}
+
+pub fn is_current(app: mrow.App, id: str, f: u64, l: u64) -> bool {
+    if app.spies.get_view(id) is .Some(spy) { spy.hunks.current() == .Some((f, l)) } else { false }
+}
+
+priv struct Changes { priv id: str, priv commits: bool, priv none: Vec<data.FileDiff> = [] }
+
+priv fn read(app: mrow.App) -> Result<Changes, str> {
+    let .Some(item) = app.store.selected() else { return .Err("Open a review first.") }
+    if app.tab(item.id) != .Changes { return .Err("Open the Changes tab first.") }
+    let commits = app.store.prefs.commits_mode
+    if commits { if data.loaded(app.store.commits, item.id).is_none() { return .Err("The commits haven’t loaded yet.") } }
+    else if app.store.review_files(item.id) is .Some(load) && load.value().is_some() {}
+    else { return .Err("The changes haven’t loaded yet.") }
+    .Ok(Changes { id: item.id.clone(), commits })
+}
+
+priv fn files(app: mrow.App, c: Changes) -> [data.FileDiff] from { app, c } {
+    if c.commits {
+        if data.loaded(app.store.commits, c.id) is .Some(set) { return set.files.view_of() }
+    } else if app.store.review_files(c.id) is .Some(load) && load.value() is .Some(list) { return list.view_of() }
+    c.none.view_of()
+}
+
+priv fn file_index(app: mrow.App, c: Changes) -> Option<u64> {
+    let .Some(spy) = app.spies.get_view(c.id) else { return .None }
+    let f: Option<u64> = if spy.hunks.current() is .Some(h) { .Some(h.0) }
+        else if c.commits { spy.top }
+        else if spy.file is .Some(p) { .Some(p.what) }
+        else if spy.aimed.is_some() { spy.aimed } else { spy.top }
+    if f is .Some(i) && i < files(app, c).len() { f } else { .None }
+}
+
+priv fn file(app: mrow.App, c: Changes) -> Result<u64, str> {
+    if file_index(app, c) is .Some(f) { .Ok(f) } else { .Err("Move to a changed file first.") }
+}
+
+priv fn hunk(app: mrow.App, c: Changes) -> Result<(u64, u64), str> {
+    if app.spies.get_view(c.id) is .Some(spy) && spy.hunks.current() is .Some(h) {
+        let all = files(app, c)
+        if h.0 < all.len() && h.1 < all[h.0].lines.len() && all[h.0].lines[h.1].kind == .Hunk { return .Ok(h) }
+    }
+    .Err("Move to a hunk first.")
+}
+
+pub fn current(app: mrow.App) -> Result<(u64, u64), str> {
+    match read(app) { .Ok(c) => hunk(app, c), .Err(e) => .Err(e) }
+}
+
+priv fn order(app: mrow.App, c: Changes) -> Result<Vec<u64>, str> {
+    if c.commits {
+        let .Some(set) = data.loaded(app.store.commits, c.id) else { return .Err("The commits haven’t loaded yet.") }
+        if set.commits.is_empty() { return .Err("There are no commits to review.") }
+        let on: u64 = 0
+        if app.spies.get_view(c.id) is .Some(spy) {
+            on = if spy.hunks.aimed() is .Some(h) && h.0 < set.owner.len() { set.owner[h.0] } else { spy.commit_aimed ?? spy.commit ?? 0 }
+        }
+        let out: Vec<u64> = []
+        if on < set.spans.len() { for f in set.spans[on].start..set.spans[on].end { out.push(f) } }
+        return .Ok(out)
+    }
+    if app.pages.page(c.id) is .Some(page) { return .Ok(page.entries.order()) }
+    let .Some(item) = app.store.item(c.id) else { return .Err("Open a review first.") }
+    let all = files(app, c)
+    let filter = mrow.detail.filter.current(app, item, all)
+    .Ok(if mrow.detail.guide.guided(app, item) && mrow.detail.guide.applies(app, item, all) { mrow.detail.guide.order(app, item, all, filter) } else { filter.shown() })
+}
+
+priv fn next(app: mrow.App, forward: bool) -> Result<(u64, u64), str> {
+    let c = match read(app) { .Ok(c) => c, .Err(e) => return .Err(e) }
+    let walk = match order(app, c) { .Ok(o) => o, .Err(e) => return .Err(e) }
+    if !forward { walk.reverse() }
+    let from = file_index(app, c)
+    let here: Option<(u64, u64)> = if hunk(app, c) is .Ok(h) { .Some(h) } else { .None }
+    let start: u64 = if from is .Some(f) && walk.find_index({ x => x == f }) is .Some(i) { i } else if forward { 0 } else { walk.len() }
+    let all = files(app, c)
+    for i in start..walk.len() {
+        let f = walk[i]
+        if mrow.detail.unshown(all[f]).is_some() { continue }
+        let on: Option<u64> = if here is .Some(h) && h.0 == f { .Some(h.1) } else { .None }
+        let n = all[f].lines.len()
+        for step in 0..n {
+            let l = if forward { step } else { n - 1 - step }
+            if all[f].lines[l].kind != .Hunk { continue }
+            let past = if forward { if on is .Some(at) { l > at } else { true } } else { from != .Some(f) || (if on is .Some(at) { l < at } else { false }) }
+            if past { return .Ok((f, l)) }
+        }
+    }
+    .Err(if forward { "No hunks further down." } else { "No hunks further up." })
+}
+
+pub fn land_hunk(mut app: mrow.App, id: str, f: u64, l: u64) {
+    let c = match read(app) { .Ok(c) => c, .Err(_) => return }
+    let waits = false
+    let key = ""
+    let open = ""
+    {
+        let all = files(app, c)
+        if f >= all.len() { return }
+        waits = mrow.detail.waits_for_click(all[f])
+        if c.commits {
+            if data.loaded(app.store.commits, id) is .Some(set) {
+                key = mrow.detail.commits.expand_key(id, set, f)
+                open = "$id|${set.commits[set.owner[f]].sha}"
+            }
+        } else { key = app.fold_key(id, all[f].id()) }
+    }
+    if c.commits { let _ = app.commits_open.insert(move open) } else { mrow.detail.filter.reveal(mut app, id, f) }
+    let _ = app.collapsed.remove(key)
+    if waits { let _ = app.expanded_large.insert(move key) }
+    let turns = mrow.detail.turns(app, id)
+    mrow.detail.with_spy(mut app, id) { mut spy =>
+        spy.aimed = .None
+        spy.file = .None
+        spy.hunks.restore(.Some((f, l)), turns)
+    }
+    mrow.detail.kit_diff.go(mut app, id, .Hunk(f, l))
+}
+
+priv enum Action {
+    Step(u64, u64)
+    Fold { f: u64, key: str, folded: bool }
+    Context(u64, Vec<(u64, data.diff.Reveal)>)
+    Comment(u64, u64)
+    CopyPath(str)
+}
+
+priv fn action(app: mrow.App, command: mrow.actions.Cmd) -> Result<Action, str> {
+    if command == .NextHunk || command == .PreviousHunk {
+        return match next(app, command == .NextHunk) { .Ok(h) => .Ok(.Step(h.0, h.1)), .Err(e) => .Err(e) }
+    }
+    let c = match read(app) { .Ok(c) => c, .Err(e) => return .Err(e) }
+    let .Some(item) = app.store.item(c.id) else { return .Err("Open a review first.") }
+    let all = files(app, c)
+    match command {
+        .FoldFile | .UnfoldFile => {
+            if c.commits { return .Err("Switch the Changes tab to Files to fold individual files.") }
+            let f = match file(app, c) { .Ok(f) => f, .Err(e) => return .Err(e) }
+            let folded = command == .FoldFile
+            let key = app.fold_key(c.id, all[f].id())
+            let waits = mrow.detail.waits_for_click(all[f]) && !app.expanded_large.contains(key)
+            if (app.collapsed.contains(key) || waits) == folded {
+                return .Err(if folded { "This file is already folded." } else { "This file is already unfolded." })
+            }
+            .Ok(.Fold { f, key, folded })
+        }
+        .CopyFilePath => match file(app, c) { .Ok(f) => .Ok(.CopyPath(all[f].path())), .Err(e) => .Err(e) }
+        .CommentHunk => {
+            if !item.is_open() { return .Err("This review is closed.") }
+            if c.commits || app.store.scoped(c.id) { return .Err("Show All Changes in Files to comment on a line.") }
+            let h = match hunk(app, c) { .Ok(h) => h, .Err(e) => return .Err(e) }
+            let lines = all[h.0].lines.view_of()
+            for l in h.1 + 1..lines.len() {
+                if lines[l].kind == .Hunk { break }
+                if lines[l].kind is .Added | .Removed { return .Ok(.Comment(h.0, l)) }
+            }
+            .Err("This hunk has no changed lines.")
+        }
+        .ContextAbove | .ContextBelow | .ContextAll => context(app, c, item, command)
+        _ => .Err("")
+    }
+}
+
+pub const SMALL_GAP: i64 = 20
+
+priv fn context(app: mrow.App, c: Changes, item: data.MergeRequest, command: mrow.actions.Cmd) -> Result<Action, str> {
+    if c.commits || app.store.scoped(c.id) { return .Err("Show All Changes in Files to reveal unchanged lines.") }
+    let f = match file(app, c) { .Ok(f) => f, .Err(e) => return .Err(e) }
+    let file: data.FileDiff = files(app, c)[f]
+    if !app.store.expandable(item, file) { return .Err("Unchanged lines aren’t available for this file.") }
+    let at: Option<u64> = .None
+    if command != .ContextAll {
+        let h = match hunk(app, c) { .Ok(h) => h, .Err(e) => return .Err(e) }
+        let l = h.1
+        if command == .ContextBelow { l += 1; while l < file.lines.len() && file.lines[l].kind != .Hunk { l += 1 } }
+        at = .Some(l)
+    }
+    let read = false
+    if app.store.file_text(item, file) is .Some(source) {
+        if source is .Loading { return .Err("The file’s unchanged lines are loading.") }
+        read = source.value().is_some()
+    }
+    if app.store.offline && !read { return .Err("The file’s unchanged lines aren’t available offline.") }
+    let planned: Vec<(u64, data.diff.Reveal)> = []
+    for gap in app.store.gaps(item, file) {
+        if at is .Some(l) && gap.at != l { continue }
+        let place: u64 = 0
+        for l in 0..std.num.min(gap.at, file.lines.len()) { if file.lines[l].kind == .Hunk { place += 1 } }
+        let hidden = mrow.detail.kit_diff.hidden(app, c.id, f, place)
+        if hidden == .Some(0) { continue }
+        let small = if hidden is .Some(n) { n <= SMALL_GAP } else { false }
+        planned.push((place, if small { .All } else if command == .ContextAbove { .Up } else if command == .ContextBelow { .Down } else { .All }))
+    }
+    if !planned.is_empty() { return .Ok(.Context(f, planned)) }
+    .Err(match command {
+        .ContextAbove => "No hidden context above this hunk."
+        .ContextBelow => "No hidden context below this hunk."
+        _ => "No hidden context in this file."
+    })
+}
+
+pub fn unavailable(app: mrow.App, command: mrow.actions.Cmd) -> Option<str> {
+    if action(app, command) is .Err(why) { .Some(why) } else { .None }
+}
+
+pub fn run(mut app: mrow.App, mut fx: mrow.Fx, command: mrow.actions.Cmd) {
+    let what = match action(app, command) {
+        .Ok(a) => a
+        .Err(why) => { app.store.show(why); return }
+    }
+    let .Some(id) = app.store.selected_id.clone() else { return }
+    match what {
+        .Step(f, l) => mrow.detail.go(mut app, mut fx, .Hunk(f, l))
+        .Fold { f, key, folded } => if folded {
+            let _ = app.collapsed.insert(key.clone())
+            mrow.detail.with_spy(mut app, id) { mut spy =>
+                spy.hunks.clear()
+                spy.file = .Some(mrow.detail.Picked { what: f })
+            }
+            mrow.detail.kit_diff.go(mut app, id, .File(f))
+        } else {
+            let _ = app.collapsed.remove(key)
+            let _ = app.expanded_large.insert(key.clone())
+        }
+        .Context(f, gaps) => {
+            let here: Option<(u64, u64)> = if current(app) is .Ok(h) { .Some(h) } else { .None }
+            let _ = mrow.detail.kit_diff.reveal(mut app, id, f, gaps)
+            let turns = mrow.detail.turns(app, id)
+            mrow.detail.with_spy(mut app, id) { mut spy => spy.hunks.restore(here, turns) }
+        }
+        .Comment(f, l) => {
+            mrow.detail.open_diff_line(mut app, id, f, l)
+            mrow.detail.comment_on_line(mut app, mut fx, id, f, l)
+        }
+        .CopyPath(path) => {
+            fx.push(.Copy(fx.window, path.clone()))
+            app.store.show("Copied")
+        }
+    }
+}

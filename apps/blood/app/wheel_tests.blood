@@ -1,0 +1,106 @@
+namespace mrow
+
+priv fn offset(d: Stage) -> f32 {
+    let .Some(id) = d.app.store.selected_id else { return -1.0 }
+    mrow.detail.kit_diff.offset(d.app, id) ?? -1.0
+}
+
+priv fn Stage.wheel_turn(mut d: Stage, dy: f32, phase: ui.ScrollPhase = .None) needs { ui.WindowHost } {
+    d.quick(.Wheel { x: 800.0, y: 500.0, dy, phase, precise: !(phase is .None) })
+}
+
+test "a notch eases, retargets without losing distance, and yields to the keyboard" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("changes")?
+        defer d.close()
+        d.w.prefer(.Full)
+        d.wheel_turn(120.0)
+        d.tick(17)
+        assert offset(d) > 10.0 && offset(d) < 25.0
+        d.wheel_turn(120.0)
+        d.wait(450)
+        assert std.f32.abs(offset(d) - 240.0) < 0.25
+        d.wheel_turn(120.0)
+        d.hit(.Home)
+        assert offset(d) == 0.0
+        d.wheel_turn(120.0)
+        d.wheel_turn(-105.0)
+        assert offset(d) > 12.0 && offset(d) <= 15.0
+        d.tick(30)
+        assert offset(d) <= 15.0
+        d.wait(450)
+        assert std.f32.abs(offset(d) - 15.0) < 0.1
+        d.hit(.Home)
+        d.w.prefer(.Reduced)
+        d.wheel_turn(120.0)
+        assert offset(d) == 120.0
+    }
+}
+
+test "fingers move a review directly, coast on lift, and stop after a hold or under Reduce Motion" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("changes")?
+        defer d.close()
+        for pref in [ui.MotionPref.Full, .Reduced] {
+            d.w.prefer(pref)
+            d.wheel_turn(20.0, .Began)
+            d.tick(20)
+            d.wheel_turn(20.0, .Changed)
+            assert offset(d) == 40.0
+            d.wheel_turn(0.0, .Ended)
+            d.tick(100)
+            if pref is .Full { assert std.f32.abs(offset(d) - 130.63) < 0.2 }
+            else { assert offset(d) == 40.0 }
+            d.hit(.Home)
+            d.wheel_turn(20.0, .Began)
+            d.tick(20)
+            d.wheel_turn(20.0, .Changed)
+            d.tick(110)
+            d.wheel_turn(0.0, .Ended)
+            d.tick(100)
+            assert offset(d) == 40.0
+            d.hit(.Home)
+        }
+    }
+}
+
+test "the body of a sheet eases a notch and rebounds from a pull at the top" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage_on(stage_app("whats-new-long")?, 1024.0, 560.0)?
+        defer d.close()
+        d.w.prefer(.Full)
+        let i = d.w.routing.displayed.scrolls.find_index({ r => r.most > 0.5 }).get()?
+        let id = ui.Id { bits: d.w.routing.displayed.scrolls[i].key }
+        let r = d.w.rect_of(id).get()?
+        let x = r.x + 30.0
+        let y = r.y + 30.0
+        d.quick(.Wheel { x, y, dy: -48.0, phase: .Began, precise: true })
+        assert std.f32.abs(d.w.scroll_of(id) + 24.26) < 0.1
+        d.quick(.Wheel { x: -1.0, y: -1.0, dy: 0.0, phase: .Ended, precise: true })
+        d.tick(900)
+        assert d.w.scroll_of(id) == 0.0
+        d.quick(.Wheel { x, y, dy: -48.0, phase: .Began, precise: true })
+        d.w.prefer(.Reduced)
+        assert d.w.scroll_of(id) == 0.0
+        d.w.prefer(.Full)
+        d.quick(.Wheel { x, y, dy: 120.0, precise: false })
+        d.tick(17)
+        assert d.w.scroll_of(id) > 0.0 && d.w.scroll_of(id) < 25.0
+    }
+}
+
+test "turns that arrive together before a picture all count, though the row under them has gone" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("big-diff")?
+        defer d.close()
+        d.w.prefer(.Full)
+        d.wait(500)
+        for precise in [true, false] {
+            d.hit(.Home)
+            d.wait(500)
+            for _ in 0..40u64 { input(mut d.w, mut d.app, MAIN, .Wheel { x: 800.0, y: 500.0, dy: 120.0, precise }) }
+            d.wait(800)
+            assert std.f32.abs(offset(d) - 4800.0) < 0.25
+        }
+    }
+}

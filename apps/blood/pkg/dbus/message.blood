@@ -1,0 +1,201 @@
+namespace dbus
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Call
+    Return
+    Error
+    Signal
+    /// A kind from a later version of the protocol, to be ignored.
+    Unknown
+}
+
+pub const NO_REPLY: u8 = 1
+/// Don't start the program that owns the name, if it isn't running.
+pub const NO_AUTO_START: u8 = 2
+
+/// Every name that isn't there is empty, which no name on the wire can be.
+pub struct Message {
+    pub kind: Kind
+    pub flags: u8 = 0
+    pub serial: u32 = 0
+    pub path: str = ""
+    pub interface: str = ""
+    pub member: str = ""
+    pub error: str = ""
+    pub reply_to: u32 = 0
+    pub destination: str = ""
+    /// Filled in by the bus, so it can be trusted.
+    pub sender: str = ""
+    pub signature: str = ""
+    priv big: bool = false
+    priv body: Vec<u8> = []
+}
+
+pub struct Remote {
+    pub name: str
+    pub path: str
+    pub interface: str
+}
+
+pub fn Remote.call(r: Remote, member: str) -> Message {
+    Message {
+        kind: .Call, destination: r.name.clone(), path: r.path.clone(),
+        interface: r.interface.clone(), member: member.clone()
+    }
+}
+
+pub fn signal(path: str, interface: str, member: str) -> Message {
+    Message { kind: .Signal, path: path.clone(), interface: interface.clone(), member: member.clone() }
+}
+
+pub fn Message.reply(m: Message) -> Message {
+    Message { kind: .Return, reply_to: m.serial, destination: m.sender.clone() }
+}
+
+pub fn Message.refuse(m: Message, name: str, words: str) -> Message fails { Bad } {
+    Message { kind: .Error, error: name.clone(), ..m.reply() }.with([text(words)])?
+}
+
+pub fn Message.with(move m: Message, values: [Value]) -> Message fails { Bad } {
+    m.signature = signature_of(values)
+    m.body = pack(values, false)?
+    m.big = false
+    m
+}
+
+pub fn Message.values(m: Message) -> Vec<Value> fails { Bad } { unpack(m.body, m.signature, m.big)? }
+
+pub fn message_size(head: [u8]) -> u64 fails { Bad } {
+    if head.len() < 16 { fail .Short }
+    let big = match head[0] {
+        'l' => false
+        'B' => true
+        _ => fail .Header
+    }
+    if head[3] != 1 { fail .Header }
+    let r = Reader { bytes: head[0..16], big, at: 4, values: 0 }
+    let body = read_u32(mut r)?.to_u64()
+    let _ = read_u32(mut r)?
+    let fields = read_u32(mut r)?.to_u64()
+    if fields > MAX_ARRAY { fail .Size }
+    let size = 16 + fields + padding(fields, 8) + body
+    if size > MAX_MESSAGE { fail .Size }
+    size
+}
+
+priv fn set_field(mut m: Message, code: u8, v: Value) fails { Bad } {
+    match code {
+        0 => fail .Header
+        1 => {
+            let .Path(path) = v else { fail .Header }
+            m.path = path.clone()
+        }
+        2 | 3 | 4 | 6 | 7 => {
+            let .Str(name) = v else { fail .Header }
+            let ok = match code {
+                2 | 4 => is_interface(name)
+                3 => is_member(name)
+                _ => is_bus_name(name)
+            }
+            if !ok { fail .Name }
+            match code {
+                2 => m.interface = name.clone()
+                3 => m.member = name.clone()
+                4 => m.error = name.clone()
+                6 => m.destination = name.clone()
+                _ => m.sender = name.clone()
+            }
+        }
+        5 => {
+            let .U32(serial) = v else { fail .Header }
+            if serial == 0 { fail .Header }
+            m.reply_to = serial
+        }
+        8 => {
+            let .Signature(codes) = v else { fail .Header }
+            m.signature = codes.clone()
+        }
+        // Descriptors are never asked for at login, so none can have come along.
+        9 => if !(v is .U32(0)) { fail .Header }
+        _ => {}
+    }
+}
+
+priv fn is_whole(m: Message) -> bool {
+    match m.kind {
+        .Call => !m.path.is_empty() && !m.member.is_empty()
+        .Return => m.reply_to != 0
+        .Error => m.reply_to != 0 && !m.error.is_empty()
+        .Signal => !m.path.is_empty() && !m.member.is_empty() && !m.interface.is_empty()
+        .Unknown => true
+    }
+}
+
+pub fn Message.decode(bytes: [u8]) -> Message fails { Bad } {
+    if message_size(bytes)? != bytes.len() { fail .Extra }
+    let kind: Kind = match bytes[1] {
+        0 => fail .Header
+        1 => .Call
+        2 => .Return
+        3 => .Error
+        4 => .Signal
+        _ => .Unknown
+    }
+    let r = Reader { bytes, big: bytes[0] == 'B', at: 4, values: MAX_VALUES }
+    let body = read_u32(mut r)?.to_u64()
+    let m = Message { kind, flags: bytes[2], serial: read_u32(mut r)?, big: r.big }
+    if m.serial == 0 { fail .Header }
+    let end = array_end(mut r, '(')?
+    let one = Shape.single("v")?
+    let seen: Set<u8> = Set.new()
+    while r.at < end {
+        skip_padding(mut r, 8)?
+        let code = bytes[take(mut r, 1)?]
+        if !seen.insert(code) { fail .Header }
+        let .Variant(v) = read_value(mut r, one, 0, 2)? else { fail .Header }
+        set_field(mut m, code, v[0])?
+    }
+    if r.at != end { fail .Size }
+    skip_padding(mut r, 8)?
+    if !is_whole(m) || m.signature.is_empty() && body != 0 { fail .Header }
+    m.body = bytes[r.at..].to_vec()
+    m
+}
+
+pub fn Message.encode(m: Message, serial: u32) -> Vec<u8> fails { Bad } {
+    if serial == 0 || !is_whole(m) { fail .Header }
+    let kind: u8 = match m.kind {
+        .Call => 1
+        .Return => 2
+        .Error => 3
+        .Signal => 4
+        .Unknown => fail .Header
+    }
+    if !m.interface.is_empty() && !is_interface(m.interface) { fail .Name }
+    if !m.member.is_empty() && !is_member(m.member) { fail .Name }
+    if !m.error.is_empty() && !is_interface(m.error) { fail .Name }
+    if !m.destination.is_empty() && !is_bus_name(m.destination) { fail .Name }
+    if !m.sender.is_empty() && !is_bus_name(m.sender) { fail .Name }
+    let fields: Vec<Value> = []
+    if !m.path.is_empty() { fields.push(field(1, .Path(m.path.clone()))) }
+    if !m.interface.is_empty() { fields.push(field(2, text(m.interface))) }
+    if !m.member.is_empty() { fields.push(field(3, text(m.member))) }
+    if !m.error.is_empty() { fields.push(field(4, text(m.error))) }
+    if m.reply_to != 0 { fields.push(field(5, .U32(m.reply_to))) }
+    if !m.destination.is_empty() { fields.push(field(6, text(m.destination))) }
+    if !m.sender.is_empty() { fields.push(field(7, text(m.sender))) }
+    if !m.signature.is_empty() { fields.push(field(8, .Signature(m.signature.clone()))) }
+    let head: [Value] = [
+        .Byte(if m.big { 'B' } else { 'l' }), .Byte(kind), .Byte(m.flags), .Byte(1),
+        .U32(m.body.len().to_u32()), .U32(serial), .Array { item: "(yv)", items: fields }
+    ]
+    if m.body.len() > MAX_MESSAGE { fail .Size }
+    let out = pack(head, m.big)?
+    for _ in 0..padding(out.len(), 8) { out.push(0) }
+    out.append_copy(m.body)
+    if out.len() > MAX_MESSAGE { fail .Size }
+    out
+}
+
+priv fn field(code: u8, move v: Value) -> Value { .Struct([.Byte(code), variant(move v)]) }

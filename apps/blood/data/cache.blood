@@ -1,0 +1,216 @@
+namespace data.cache
+
+pub const VERSION: i64 = 1
+pub const MAX_DETAILS: u64 = 20
+pub const MAX_DETAIL_BYTES: u64 = 67_108_864
+pub const MAX_DETAIL_FILE: u64 = 8_388_608
+priv const STALE_NS: i64 = 600_000_000_000
+
+@derive(Eq, Show)
+pub struct Disk {
+    pub dir: str,
+}
+
+pub fn Disk.standard() -> Disk needs { std.sys.Env } { Disk { dir: std.path.join(data.paths.cache_dir(), "saved") } }
+
+pub fn Disk.queue_file(d: Disk) -> str { std.path.join(d.dir, "queue.json") }
+
+pub fn Disk.details_dir(d: Disk) -> str { std.path.join(d.dir, "details") }
+
+pub fn Disk.detail_file(d: Disk, id: str) -> str { std.path.join(d.details_dir(), "${std.text.fmt_hex_u64(data.fnv1a(id).to_u64(), 16)}.json") }
+
+@derive(Eq, Show, std.Json)
+pub struct SavedAccount {
+    pub host: str,
+    pub me: data.Person,
+    pub open: Vec<data.MergeRequest>,
+    pub done: Vec<data.MergeRequest>,
+    pub mine: Vec<data.MergeRequest>,
+    pub mine_error: Option<str> = .None,
+    pub refreshed_at: data.Date,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SavedAccounts {
+    @std.Json(omit_empty: true)
+    pub gitlab: Option<SavedAccount> = .None,
+    @std.Json(omit_empty: true)
+    pub github: Option<SavedAccount> = .None,
+}
+
+pub fn SavedAccounts.get(a: SavedAccounts, forge: data.Forge) -> Option<SavedAccount> { if forge == .Gitlab { a.gitlab.clone() } else { a.github.clone() } }
+
+pub fn SavedAccounts.set(mut a: SavedAccounts, forge: data.Forge, move account: SavedAccount) {
+    if forge == .Gitlab { a.gitlab = .Some(account) } else { a.github = .Some(account) }
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SavedQueue {
+    pub version: i64 = VERSION,
+    pub saved_at: data.Date,
+    pub selected: Option<str> = .None,
+    pub accounts: SavedAccounts,
+}
+
+priv fn read(path: str) -> Option<str> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .Some(""),
+    }
+}
+
+/// The file's queue when it is this version's, or nothing: one decode, checked after.
+pub fn Disk.read_queue(d: Disk) -> Option<SavedQueue> needs { std.sys.Fs } {
+    let .Some(text) = read(d.queue_file()) else { return .None }
+    try {
+        let queue = std.json.decode<SavedQueue>(text)?
+        if queue.version != VERSION { return .None }
+        .Some(queue)
+    } catch { std.json.Bad { .. } => .None }
+}
+
+pub fn Disk.write_queue(d: Disk, queue: SavedQueue) needs { std.sys.Fs } fails { data.Failed } { write_atomic(d.queue_file(), std.json.encode(queue))? }
+
+@derive(Eq, Show)
+pub struct Detail {
+    pub updated_at: data.Date,
+    pub files: Vec<data.FileDiff>,
+    pub refs: Option<data.DiffRefs> = .None,
+    pub threads: Vec<data.Discussion>,
+}
+
+@derive(std.Json)
+priv struct SavedDetail {
+    @std.Json(rename: "version")
+    file_version: i64,
+    id: str,
+    updated_at: data.Date,
+    files: Vec<data.FileDiff>,
+    refs: Option<data.DiffRefs>,
+    threads: Vec<data.Discussion>,
+}
+
+pub fn Disk.read_detail(d: Disk, id: str, updated_at: data.Date) -> Option<Detail> needs { std.sys.Fs } {
+    let path: str = d.detail_file(id)
+    let .Some(text) = read(path) else { return .None }
+    let saved: Option<SavedDetail> = try {
+        let s = std.json.decode<SavedDetail>(text)?
+        if s.file_version != VERSION { .None } else { .Some(s) }
+    } catch { std.json.Bad { .. } => .None }
+    let .Some(saved) = saved else {
+        let _ = remove(path)
+        return .None
+    }
+    if saved.id != id || saved.updated_at != updated_at { return .None }
+    let _ = touch(path)
+    let SavedDetail { files: raw, refs, threads, .. } = saved
+    let files: Vec<data.FileDiff> = []
+    for file in move raw { files.push(file.prepared()) }
+    .Some(Detail { updated_at, files, refs, threads })
+}
+
+pub fn Disk.write_detail(d: Disk, id: str, detail: Detail) needs { std.sys.Fs, std.sys.Clock } fails { data.Failed } {
+    let text: str = std.json.encode(SavedDetail {
+        file_version: VERSION,
+        id: id.clone(),
+        updated_at: detail.updated_at,
+        files: detail.files.clone(),
+        refs: detail.refs.clone(),
+        threads: detail.threads.clone(),
+    })
+    let path: str = d.detail_file(id)
+    if text.len() > MAX_DETAIL_FILE {
+        let _ = remove(path)
+        return
+    }
+    write_atomic(path, text)?
+    prune(d.details_dir(), MAX_DETAILS, MAX_DETAIL_BYTES)
+}
+
+@derive(Eq)
+priv struct Kept {
+    path: str,
+    used: i64,
+    len: u64,
+}
+
+pub fn prune(dir: str, count: u64, bytes: u64) needs { std.sys.Fs, std.sys.Clock } {
+    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
+    let now: i64 = std.time.wall_ns()
+    let files: Vec<Kept> = []
+    for entry in entries {
+        let path: str = std.path.join(dir, entry.name)
+        let stat = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => continue }
+        if entry.name.ends_with(".json") {
+            files.push(Kept { path, used: stat.modified.ns, len: stat.len })
+        } else if entry.name.contains("tmp") && now - stat.modified.ns > STALE_NS {
+            let _ = remove(path)
+        }
+    }
+    files.sort_by { (a: Kept, b: Kept) -> Ordering => if a.used == b.used { a.path.cmp(b.path) } else { b.used.cmp(a.used) } }
+    let total: u64 = 0
+    for i in 0..files.len() {
+        total += files[i].len
+        if i >= count || total > bytes { let _ = remove(files[i].path) }
+    }
+}
+
+priv fn write_atomic(path: str, text: str) needs { std.sys.Fs } fails { data.Failed } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+        std.sys.Fs.write_atomic(path, text)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail data.Failed.new("Couldn’t save what’s on screen: ${kind.message()}"),
+    }
+}
+
+priv fn remove(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+priv fn touch(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.set_times(path, .Omit, .Now)? } catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+@derive(Eq, Show)
+pub struct Saved {
+    pub disk: Option<Disk> = .None,
+    pub restored: Vec<data.Forge> = [],
+    pub asked: Map<str, data.Date> = Map.new<str, data.Date>(),
+    pub basis: Map<str, data.Date> = Map.new<str, data.Date>(),
+    pub kept: Map<str, i64> = Map.new<str, i64>(),
+}
+
+pub fn Saved.landed(mut s: Saved, key: str) { if s.asked.lookup(key) is .Some(at) { s.basis.insert(key.clone(), at) } }
+
+pub fn Saved.forget(mut s: Saved, selected: Option<str>) {
+    s.asked.retain { key, _ => is_about(key, selected) }
+    s.basis.retain { key, _ => is_about(key, selected) }
+    s.kept.retain { id, _ => is_the(id, selected) }
+}
+
+priv fn is_the(id: str, selected: Option<str>) -> bool { if selected is .Some(s) { s == id } else { false } }
+
+priv fn is_about(key: str, selected: Option<str>) -> bool {
+    let .Some(id) = selected else { return false }
+    let .Some(at) = data.models.find(key, " ") else { return false }
+    key[at + 1..] == id
+}
+
+pub fn fingerprint(detail: Detail) -> i64 {
+    let refs: Option<view data.DiffRefs> = if detail.refs is .Some(r) { .Some(r) } else { .None }
+    fingerprint_of(detail.updated_at, detail.files, refs, detail.threads)
+}
+
+pub fn fingerprint_of(updated_at: data.Date, files: [data.FileDiff], refs: Option<view data.DiffRefs>, threads: [data.Discussion]) -> i64 {
+    let text: str = "${updated_at.ms}|"
+    if refs is .Some(r) { text.push(std.json.encode(r)) } else { text.push("null") }
+    for i in 0..files.len() {
+        let f: view data.FileDiff = files[i]
+        text.push("|${f.id()}:${f.digest}:${f.too_large}${f.collapsed}")
+    }
+    for i in 0..threads.len() { text.push(std.json.encode(threads[i])) }
+    data.fnv1a(text)
+}

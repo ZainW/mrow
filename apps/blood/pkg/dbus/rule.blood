@@ -1,0 +1,30 @@
+namespace dbus
+
+pub struct Rule {
+    pub sender: str = ""
+    pub path: str = ""
+    pub path_under: str = ""
+    pub interface: str = ""
+    pub member: str = ""
+    pub arg0: Option<str> = .None
+    pub arg0_under: str = ""
+}
+
+priv fn add(mut out: str, key: str, value: str) {
+    out.push(",$key='")
+    // A quote can't stand inside quotes: close them, escape it, and open them again.
+    out.push(value.replace("'", r"'\''"))
+    out.push("'")
+}
+
+pub fn Rule.text(r: Rule) -> str {
+    let out = "type='signal'"
+    if !r.sender.is_empty() { add(mut out, "sender", r.sender) }
+    if !r.path.is_empty() { add(mut out, "path", r.path) }
+    if !r.path_under.is_empty() { add(mut out, "path_namespace", r.path_under) }
+    if !r.interface.is_empty() { add(mut out, "interface", r.interface) }
+    if !r.member.is_empty() { add(mut out, "member", r.member) }
+    if r.arg0 is .Some(v) { add(mut out, "arg0", v) }
+    if !r.arg0_under.is_empty() { add(mut out, "arg0namespace", r.arg0_under) }
+    out
+}

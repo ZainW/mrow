@@ -1,0 +1,115 @@
+namespace ask
+
+priv layer Signal(notices: std.sync.Channel<bool>): Wake {
+    fn notify() { let _ = notices.try_send(true) }
+}
+
+test "a second chat uses the live ACP process even after the executable disappears" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys, Exits } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let home = temp.path().clone()
+        let env = std.sys.EnvMap.from([("HOME", home.clone()), ("SHELL", "/usr/bin/true"), ("PATH", "/bin")])?
+        std.sys.Fs.symlink("/bin/sh", "$home/program")?
+        std.sys.write_text("$home/script", """
+            read -r init
+            echo '{"id":1,"result":{}}'
+            read -r first
+            echo '{"id":2,"result":{"sessionId":"a"}}'
+            read -r prompt
+            rm "$home/program"
+            echo '{"id":3,"result":{"stopReason":"end_turn"}}'
+            read -r second
+            echo '{"id":4,"result":{"sessionId":"b"}}'
+            read -r prompt
+            echo '{"id":5,"result":{"stopReason":"end_turn"}}'
+            read -r quit
+            """)?
+        let prefs = data.Prefs { ask_agent: "opencode" }
+        prefs.agent_commands.insert("opencode", "$home/program script")
+        let s = AskStore.new(prefs, home, false)
+        let notices = std.sync.Channel.unbounded<bool>()
+        provide { std.sys.Env.Fixed(move env), Signal(notices), Live } {
+            with_workers { w =>
+                for id in ["a", "b"] {
+                    s.ask(id, "fictional", 0.0)
+                    let _ = s.poll(id, .None, [], [], true, 1.0)
+                    for _ in 0..16 {
+                        if !w.dispatch(mut s) || notices.recv_timeout(3_000_000_000).is_err() { break }
+                        let _ = w.drain(mut s, 2.0)
+                        if s.chat(id) is .Some(c) && c.phase == .Idle { break }
+                    }
+                }
+            }
+        }
+        notices.release()
+        assert !std.sys.Fs.exists("$home/program")?
+        for id in ["a", "b"] {
+            let c = s.chats.get(id)?
+            assert c.phase == .Idle && c.session == .Some(id.clone()) && c.entries.len() == 1
+        }
+    }
+}
+
+priv layer Script: Runner needs { Wake } {
+    fn serve(input: Requests, output: std.sync.Channel<Message>) {
+        while (try input.queue.recv()) is .Ok(r) {
+            let key = r.key.clone()
+            let events: Vec<Event> = []
+            match r.input {
+                .Attach(o) => events.push(.NeedProcess(o.clone()))
+                .Start(l) => {
+                    if l.start.reach == .Read && l.command.program == "/usr/bin/true" {
+                        events.push(.Ready("fictional", .{ current: .Some("auto"), models: [.{ id: "auto" }, .{ id: "claude-sonnet-5-5" }] }))
+                    } else { events.push(.Failed("unexpected launch")) }
+                }
+                .Send(.Set("model", id)) => events.push(.Options(.{ current: .Some(id.clone()), effort: .{
+                    config_id: "thought", current: "low", values: [.{ value: "medium", name: "Medium" }]
+                } }))
+                .Send(.Set("thought", "medium")) => events.push(.Options(.{ current: .Some("claude-sonnet-5-5") }))
+                .Send(.Prompt(parts)) => {
+                    events.push(.Working)
+                    events.push(.Update(.Chunk(.Answer, std.text.join(parts, "\n"))))
+                }
+                .Send(.Steer) | .Send(.Interrupt) => events.push(.Answered("cancelled"))
+                .Send(.Stop) => events.push(.Exited)
+                _ => events.push(.Failed("unexpected command"))
+            }
+            for event in move events { let _ = output.send(.{ key: key.clone(), event }) }
+            Wake.notify()
+        }
+    }
+}
+
+test "workers wake the window, configure the model, steer, stop and shut down" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let env = std.sys.EnvMap.empty().set("HOME", temp.path())?.set("SHELL", "/usr/bin/true")?
+        let s = AskStore.new(data.Prefs { agent_path: "/usr/bin/true", ask_models: [std.json.Value.parse(r#"{"id":"claude-sonnet-5-5","name":"Sonnet"}"#)?] }, "", false)
+        let notices = std.sync.Channel.new<bool>(0)
+        let turns: u64 = 0
+        provide { std.sys.Env.Fixed(move env), Signal(notices), Script } {
+          with_workers { w =>
+            s.ask("x", "Where?", 0.0)
+            let _ = s.poll("x", .None, [], [], true, 1.0)
+            for _ in 0..12 {
+                if !w.dispatch(mut s) || notices.recv_timeout(5_000_000_000).is_err() { break }
+                let _ = w.drain(mut s, 2.0)
+                if s.chat("x") is .Some(c) && c.phase == .Working {
+                    turns += 1
+                    if turns == 1 { s.steer("x", "Which file?") }
+                    else { s.stop("x", 3.0) }
+                }
+                let _ = s.poll("x", .None, [], [], true, 3.0)
+                if turns == 2 && s.requests.is_empty() { break }
+            }
+          }
+        }
+        notices.release()
+        let c = s.chats.get("x")?
+        assert turns == 2 && c.phase == .Idle && c.session == .Some("fictional")
+        assert c.entries.map({ e => e.text.clone() }) == ["Where?", "Where?", "Interrupted", "Which file?", "Which file?", "Stopped"]
+        assert c.generation == 0 && c.entries[4].kind == .Answer
+    }
+}

@@ -1,0 +1,99 @@
+namespace ask.lifecycle
+
+@derive(Copy, Eq, Hash)
+priv struct State {
+    phase: ask.Stage = .Starting
+    issued: u8 = 0
+    delivered: u8 = 0
+    queue: u8 = 0
+    count: u8 = 0
+    late: bool = false
+    reordered: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum Step { Agent(ask.Action), Deliver, LateLine }
+
+@derive(Copy)
+priv struct Session { drop_on_exit: bool = false }
+
+impl verify.Model<State, Step> for Session {
+    fn init(_m: Self, mut out: Vec<State>) { out.push(.{}) }
+
+    fn actions(_m: Self, s: State, mut out: Vec<Step>) {
+        if s.count > 0 { out.push(.Deliver) }
+        if s.phase is .Stopping | .Exited { out.push(.LateLine) }
+        let actions: Vec<ask.Action> = [.Ready, .Prompt, .Steer, .Interrupt, .Finish, .Stop, .Exit, .Restart, .Update]
+        for a in actions {
+            if s.count == 2 && a == .Update { continue }
+            if ask.transition(s.phase, a).is_some() { out.push(.Agent(a)) }
+        }
+    }
+
+    fn step(m: Self, s: State, a: Step) -> Option<State> {
+        let n = s
+        match a {
+            .Agent(action) => {
+                n.phase = ask.transition(s.phase, action)?
+                if action == .Update {
+                    n.queue |= (s.issued & 1) << s.count
+                    n.issued = (s.issued + 1) % 4
+                    n.count += 1
+                    n.late = s.phase is .Stopping | .Exited
+                }
+                if m.drop_on_exit && action == .Exit { n.count = 0 }
+            }
+            .Deliver => {
+                if s.count == 0 { return .None }
+                n.reordered = (s.queue & 1) != (s.delivered & 1)
+                n.queue >>= 1
+                n.count -= 1
+                n.delivered = (s.delivered + 1) % 4
+            }
+            .LateLine => n.late = ask.transition(s.phase, .Update).is_some()
+        }
+        .Some(n)
+    }
+
+    fn check(_m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if s.count != (s.issued + 4 - s.delivered) % 4 || s.reordered {
+            broken.push(verify.FailureId.invariant("events", .Custom("lost or reordered")))
+        }
+        if s.late { broken.push(verify.FailureId.invariant("stop", .Custom("late answer"))) }
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Predicate { Stopping, Exited, Pending(u8), Delivered(u8) }
+
+impl verify.Temporal<State, Step, Predicate, bool> for Session {
+    fn holds(_m: Self, p: Predicate, s: State) -> bool {
+        match p {
+            .Stopping => s.phase == .Stopping
+            .Exited => s.phase == .Exited
+            .Pending(n) => s.count > 0 && s.delivered == n
+            .Delivered(n) => s.delivered == (n + 1) % 4
+        }
+    }
+    fn law(_m: Self, a: Step) -> Option<bool> {
+        match a { .Agent(.Exit) => .Some(true), .Deliver => .Some(false), _ => .None }
+    }
+    fn law_bit(_m: Self, exit: bool) -> u8 { if exit { 1 } else { 0 } }
+    fn properties(_m: Self, mut props: Vec<verify.Property<Predicate>>, mut fair: Vec<verify.Fairness<bool>>) {
+        props.push(.LeadsTo { trigger: .Stopping, response: .Exited })
+        for n in 0u8..4u8 { props.push(.LeadsTo { trigger: .Pending(n), response: .Delivered(n) }) }
+        fair.push(.Weak(true))
+        fair.push(.Weak(false))
+    }
+}
+
+test "stop ends and a stopped session never answers or loses queued events" {
+    let spec = verify.spec<Session, State, Step>(Session {})
+    let space = spec.explore(.{ deadlock: true })
+    assert space.states_len() == 84
+    assert space.generated_edges() == 360
+    spec.liveness(space, .{})
+    let mutant = verify.spec<Session, State, Step>(Session { drop_on_exit: true })
+    let bad = mutant.try_explore(.{ deadlock: true })
+    verify.breaks("exit drops an event", bad.verdict, kind: .Some(.Custom("lost or reordered"))).assert_caught()
+}

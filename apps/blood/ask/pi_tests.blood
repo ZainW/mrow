@@ -1,0 +1,23 @@
+namespace ask.pi
+
+test "pi tool calls read like the others" {
+    assert tool_line("read", std.json.Value.parse(r#"{"path":"src/x.rs"}"#)?) == ("Read src/x.rs", "read")
+    assert tool_line("grep", std.json.Value.parse(r#"{"pattern":"fn main","path":"src"}"#)?) == ("Grep \"fn main\" in src", "search")
+    assert tool_line("ls", std.json.Value.parse("{}")?) == ("List", "search")
+}
+
+test "pi waits for acknowledgement and settlement in either order" {
+    let p = ask.Protocol { start: .{ agent: .Pi, folder: "/clone" } }
+    assert p.begin().lines[0].contains("get_state")
+    assert p.line(r#"{"type":"response","id":"m0","success":true,"data":{"sessionFile":"s"}}"#).lines[0].contains("get_state")
+    assert p.line(r#"{"type":"response","id":"m1","success":true,"data":{"model":{"id":"a","provider":"x"},"thinkingLevel":"off"}}"#).lines[0].contains("get_available_models")
+    assert p.line(r#"{"type":"response","id":"m2","success":true,"data":{"models":[{"id":"a","provider":"x"}]}}"#).lines[0].contains("get_available_thinking_levels")
+    assert p.line(r#"{"type":"response","id":"m3","success":true,"data":{"levels":["off","xhigh"]}}"#).events[0] is .Ready("s", c) && c.current == .Some("x/a") && c.effort.values[1].name == "Extra High"
+    assert p.command(.Prompt(["why"])).events[0] is .Working
+    assert p.line(r#"{"type":"agent_settled","aborted":true}"#).events.is_empty()
+    assert p.line(r#"{"type":"response","id":"m4","success":true}"#).events[0] is .Answered("cancelled")
+    assert p.command(.Prompt(["where"])).events[0] is .Working
+    assert p.line(r#"{"type":"response","id":"m5","success":true}"#).events.is_empty()
+    assert p.line(r#"{"type":"message_end","message":{"role":"assistant","stopReason":"length"}}"#).events.is_empty()
+    assert p.line(r#"{"type":"agent_settled"}"#).events[0] is .Answered("max_tokens")
+}

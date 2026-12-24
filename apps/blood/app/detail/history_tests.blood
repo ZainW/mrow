@@ -1,0 +1,73 @@
+namespace mrow
+
+priv fn Rig.back_to(mut r: Rig, tab: mrow.detail.Tab, y: f32) {
+    assert r.cannot("go-back") == ""
+    r.run("go-back")
+    r.frames(8)
+    assert r.tab_now() == tab
+    assert std.f32.abs(r.offset() - y) < 1.0
+}
+
+priv fn Rig.scroll_to(mut r: Rig, y: f32) {
+    let id = r.id()
+    let t = r.tab_now().index()
+    if r.in_kit() { mrow.detail.kit_diff.go(mut r.s, id, .Offset(y)) }
+    else { r.s.pages.change(id) { mut kept => kept.scrolls[t].go_to(y) } }
+    r.frames(6)
+}
+
+test "go back after the thread link and thread keys" {
+    let r = rig("discussion")?
+    r.frames(4)
+    let talk = r.offset()
+    r.click(r.find("", "show-line"))
+    assert r.tab_now() == .Changes
+    r.back_to(.Conversation, talk)
+    assert r.cannot("go-back") == "No earlier place in this review."
+    r.go(.Tab(.Changes))
+    assert r.in_kit()
+    let keys: [(u32, f32); 2] = [('n', 0.0), ('p', 10000.0)]
+    for (key, y) in keys {
+        r.scroll_to(y)
+        let before = r.offset()
+        r.letter(key)
+        r.back_to(.Changes, before)
+    }
+}
+
+test "go back after since your review and an outbox row" {
+    let r = rig("since-review")?
+    let since = r.offset()
+    r.click(r.find("since", "reply"))
+    assert r.tab_now() != .Changes || r.offset() != since
+    r.back_to(.Changes, since)
+    let o = rig("review-outbox")?
+    let tab = o.tab_now()
+    let y = o.offset()
+    o.click(o.find("", "outbox-22"))
+    assert o.s.review_panel.is_none()
+    o.back_to(tab, y)
+}
+
+test "go back after find steps to a match and keeps only sixteen places" {
+    let r = rig("changes")?
+    r.s.store.prefs.experimental_find = true
+    r.frames(2)
+    assert r.in_kit()
+    r.run("find")
+    input(mut r.w, mut r.s, MAIN, .Commit { text: "exportStatus" })
+    r.frames(10)
+    r.scroll_to(0.0)
+    r.run("find-next")
+    assert r.offset() != 0.0
+    r.back_to(.Changes, 0.0)
+    let id = r.id()
+    r.s.review_history.past.clear()
+    for i in 0..20u64 {
+        r.scroll_to(i.to_f32())
+        mrow.detail.history.remember(mut r.s)
+    }
+    let .Some(past) = r.s.review_history.past.get_view(id) else { assert false; return }
+    assert past.len() == mrow.detail.history.LIMIT
+    assert past[0].y == 4.0 && past[past.len() - 1].y == 19.0
+}

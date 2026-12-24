@@ -1,0 +1,283 @@
+namespace data.gitlab
+
+priv const MR: str = "projects/fieldnotes%2Fledger/merge_requests/214"
+priv const DRAFT: str = r#"[{"id":7,"note":"Held."}]"#
+priv const READ_DRAFTS: str = "api projects/fieldnotes%2Fledger/merge_requests/214/draft_notes?per_page=100&page=1"
+priv const CHANGES: str = r"mutation($path: ID!, $iid: String!) { mergeRequestRequestChanges(input: { projectPath: $path, iid: $iid }) { errors } }"
+
+priv fn glab(said: str) -> data.cli.Asked { data.cli.Asked { name: "glab", said: said.clone() } }
+
+priv fn write_call(method: str, path: str, input: str) -> data.cli.Asked {
+    data.cli.Asked { name: "glab", said: "api -X $method -H Content-Type: application/json --input - $path", input: input.clone() }
+}
+
+priv fn mutation(query: str) -> data.cli.Asked { glab("api graphql -f query=$query -f iid=214 -f path=fieldnotes/ledger") }
+
+test "gitlab names the commit it approves" {
+    let tape = data.cli.Tape.new([data.cli.Reply.ok("/approve", "{}")])
+    defer Shared.release_mutex(move tape)
+    provide { data.Cli.Tape(tape), std.sys.Clock.Test, std.tasks.Tasks.Deterministic } { approve(request(), "abc")? }
+    assert data.cli.heard(tape) == [write_call("POST", "$MR/approve", r#"{"sha":"abc"}"#)]
+    assert head_moved("glab: SHA does not match HEAD of source branch (HTTP 409)")
+    assert head_moved("409 Conflict")
+    assert !head_moved("glab: 401 Unauthorized (HTTP 401)")
+}
+
+test "gitlab approves before it posts the comments and the summary" {
+    let moved = "glab: SHA does not match HEAD of source branch (HTTP 409)"
+    let tape = data.cli.Tape.new([
+        data.cli.Reply.ok("draft_notes?", DRAFT), data.cli.Reply.err("/approve", moved), data.cli.Reply.ok("", "{}"),
+    ])
+    defer Shared.release_mutex(move tape)
+    let result = provide { data.Cli.Tape(tape), std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        try submit_review(request(), .Approve, "Fine.", .Some("abc"))
+    }
+    assert data.cli.heard(tape) == [glab(READ_DRAFTS), write_call("POST", "$MR/approve", r#"{"sha":"abc"}"#)]
+    assert result is .Err(e) && e == data.Stopped.whole(moved.clone())
+    assert result is .Err(e) && data.review.stopped_message(.Gitlab, .Approve, e, true) == data.review.HEAD_MOVED
+}
+
+test "an approval needs both the drafts and the commit before anything is sent" {
+    for loaded in [false, true] {
+        let reply = if loaded { data.cli.Reply.err("draft_notes?", "offline") } else { data.cli.Reply.ok("draft_notes?", DRAFT) }
+        let tape = data.cli.Tape.new([reply])
+        defer Shared.release_mutex(move tape)
+        let result = provide { data.Cli.Tape(tape), std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+            try submit_review(request(), .Approve, "Fine.", if loaded { .Some("abc") } else { .None })
+        }
+        assert result is .Err(e) && e == data.Stopped.whole(if loaded { "offline" } else { data.review.NOT_LOADED.clone() })
+        assert data.cli.heard(tape) == [glab(READ_DRAFTS)]
+    }
+}
+
+test "a successful approval publishes held comments before the summary" {
+    let tape = data.cli.Tape.new([data.cli.Reply.ok("draft_notes?", DRAFT), data.cli.Reply.ok("", "{}")])
+    defer Shared.release_mutex(move tape)
+    provide { data.Cli.Tape(tape), std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        submit_review(request(), .Approve, " Fine.\n", .Some("abc"))?
+    }
+    assert data.cli.heard(tape) == [
+        glab(READ_DRAFTS), write_call("POST", "$MR/approve", r#"{"sha":"abc"}"#),
+        write_call("POST", "$MR/draft_notes/bulk_publish", "{}"), write_call("POST", "$MR/notes", r#"{"body":" Fine.\n"}"#),
+    ]
+}
+
+test "an approval with a summary of unicode spaces posts no comment" {
+    let tape = data.cli.Tape.new([data.cli.Reply.ok("draft_notes?", "[]"), data.cli.Reply.ok("", "{}")])
+    defer Shared.release_mutex(move tape)
+    provide { data.Cli.Tape(tape), std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        submit_review(request(), .Approve, "\u{3000}\u{a0}", .Some("abc"))?
+    }
+    assert data.cli.heard(tape) == [glab(READ_DRAFTS), write_call("POST", "$MR/approve", r#"{"sha":"abc"}"#)]
+}
+
+test "an approval whose comments then fail says so and keeps them pending" {
+    let down = "glab: 500 Internal Server Error (HTTP 500)"
+    let tape = data.cli.Tape.new([data.cli.Reply.ok("draft_notes?", DRAFT), data.cli.Reply.err("bulk_publish", down), data.cli.Reply.ok("", "{}")])
+    defer Shared.release_mutex(move tape)
+    let result = provide { data.Cli.Tape(tape), std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        try submit_review(request(), .Approve, "Fine.", .Some("abc"))
+    }
+    assert data.cli.heard(tape) == [
+        glab(READ_DRAFTS), write_call("POST", "$MR/approve", r#"{"sha":"abc"}"#), write_call("POST", "$MR/draft_notes/bulk_publish", "{}"),
+    ]
+    assert result is .Err(e) && e.at == .Comments && e.sent == data.Sent { verdict: true } && e.error == down
+    assert result is .Err(e) && data.review.stopped_message(.Gitlab, .Approve, e, true) ==
+        "Approved, but your comments couldn’t be posted: glab: 500 Internal Server Error (HTTP 500). They’re still pending, and your summary is still in the box."
+}
+
+test "a verdict sent again never posts the summary twice" {
+    let old = "Field 'mergeRequestRequestChanges' doesn't exist on type 'Mutation'"
+    let tape = data.cli.Tape.new([data.cli.Reply.ok("draft_notes?", DRAFT), data.cli.Reply.err("mergeRequestRequestChanges", old), data.cli.Reply.ok("", "{}")])
+    defer Shared.release_mutex(move tape)
+    provide { data.Cli.Tape(tape), std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        let result = try submit_review(request(), .RequestChanges, "Not yet.", .None)
+        assert data.cli.heard(tape) == [
+            glab(READ_DRAFTS), write_call("POST", "$MR/draft_notes/bulk_publish", "{}"),
+            write_call("POST", "$MR/notes", r#"{"body":"Not yet."}"#), mutation(CHANGES),
+        ]
+        assert result is .Err(e) && e.at == .Verdict && e.sent == data.Sent { comments: true, summary: true } && e.error == old
+        assert result is .Err(e) && data.review.stopped_message(.Gitlab, .RequestChanges, e, true) ==
+            "Your comments and summary were posted, but changes couldn’t be requested: Field 'mergeRequestRequestChanges' doesn't exist on type 'Mutation'."
+        Shared.with_mutex(tape, { t => {
+            t.asked.clear()
+            t.replies = [data.cli.Reply.ok("draft_notes?", "[]"), data.cli.Reply.ok("mergeRequestRequestChanges", r#"{"data":{"mergeRequestRequestChanges":{"errors":[]}}}"#)]
+        } })
+        submit_review(request(), .RequestChanges, "", .None)?
+        assert data.cli.heard(tape) == [glab(READ_DRAFTS), mutation(CHANGES)]
+    }
+}
+
+test "a summary that fails after the comments stays in its box" {
+    let tape = data.cli.Tape.new([data.cli.Reply.ok("draft_notes?", DRAFT), data.cli.Reply.err("/notes", "glab: 502 Bad Gateway (HTTP 502)"), data.cli.Reply.ok("", "{}")])
+    defer Shared.release_mutex(move tape)
+    let result = provide { data.Cli.Tape(tape), std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        try submit_review(request(), .Comment, "A thought.", .None)
+    }
+    assert data.cli.heard(tape) == [
+        glab(READ_DRAFTS), write_call("POST", "$MR/draft_notes/bulk_publish", "{}"), write_call("POST", "$MR/notes", r#"{"body":"A thought."}"#),
+    ]
+    assert result is .Err(e) && e.at == .Summary && e.sent == data.Sent { comments: true }
+    assert result is .Err(e) && data.review.stopped_message(.Gitlab, .Comment, e, true) ==
+        "Your comments were posted, but your summary couldn’t be: glab: 502 Bad Gateway (HTTP 502). It’s still in the box."
+}
+
+test "my own requests panel stays for a summary that failed after the comments" {
+    let item = data.samples.request("90")
+    item.project_path = "fieldnotes/ledger"
+    let down = "glab: 502 Bad Gateway (HTTP 502)"
+    let tape = data.cli.Tape.new([data.cli.Reply.ok("draft_notes?", DRAFT), data.cli.Reply.err("/90/notes", down), data.cli.Reply.ok("", "{}")])
+    defer Shared.release_mutex(move tape)
+    let read = glab("api projects/fieldnotes%2Fledger/merge_requests/90/draft_notes?per_page=100&page=1")
+    let post = write_call("POST", "projects/fieldnotes%2Fledger/merge_requests/90/notes", r#"{"body":"Both notes are for me."}"#)
+    provide { data.Cli.Tape(tape), std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        let result = try submit_review(item, .Comment, "Both notes are for me.", .None)
+        assert result is .Err(e) && e == data.Stopped { at: .Summary, sent: data.Sent { comments: true }, error: down.clone() }
+        assert result is .Err(e) && data.review.stopped_message(.Gitlab, .Comment, e, true) ==
+            "Your comments were posted, but your summary couldn’t be: glab: 502 Bad Gateway (HTTP 502). It’s still in the box."
+        assert data.cli.heard(tape) == [
+            read.clone(), write_call("POST", "projects/fieldnotes%2Fledger/merge_requests/90/draft_notes/bulk_publish", "{}"), post.clone(),
+        ]
+        Shared.with_mutex(tape, { t => {
+            t.asked.clear()
+            t.replies = [data.cli.Reply.ok("draft_notes?", "[]"), data.cli.Reply.ok("/90/notes", "{}")]
+        } })
+        submit_review(item, .Comment, "Both notes are for me.", .None)?
+        assert data.cli.heard(tape) == [read, post]
+    }
+}
+
+test "gitlab replies use the discussion id without a diff position" {
+    let tape = data.cli.Tape.new([data.cli.Reply.ok("/draft_notes", r#"{"id":44,"note":"That works.\nThanks!"}"#)])
+    defer Shared.release_mutex(move tape)
+    let thread = data.Discussion { id: "t1", individual_note: false, notes: [] }
+    let held = provide { data.Cli.Tape(tape), std.sys.Clock.Test, std.tasks.Tasks.Deterministic } { draft_reply(request(), thread, "That works.\nThanks!")? }
+    assert held == data.Drafted { id: 44 }
+    assert data.cli.heard(tape) == [write_call("POST", "$MR/draft_notes", r#"{"in_reply_to_discussion_id":"t1","note":"That works.\nThanks!"}"#)]
+}
+
+test "published notes and held comments use their own paths and bodies" {
+    let tape = data.cli.Tape.new([data.cli.Reply.ok("", "{}")])
+    defer Shared.release_mutex(move tape)
+    let item = request()
+    let thread = discussions_from_json(GITLAB_THREADS)?[0].clone()
+    let note = thread.notes[0].clone()
+    provide { data.Cli.Tape(tape), std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        comment(item, "Hi\n\"Sam\"")?
+        reply(item, thread, "One.")?
+        set_resolved(item, thread, true)?
+        set_resolved(item, thread, false)?
+        edit_note(item, thread, note, "Two.")?
+        delete_note(item, thread, note)?
+        draft_comment(item, "Three.")?
+        edit_draft(item, note, "Four.")?
+        delete_draft(item, note)?
+    }
+    assert data.cli.heard(tape) == [
+        write_call("POST", "$MR/notes", r#"{"body":"Hi\n\"Sam\""}"#),
+        write_call("POST", "$MR/discussions/d1/notes", r#"{"body":"One."}"#),
+        write_call("PUT", "$MR/discussions/d1", r#"{"resolved":true}"#),
+        write_call("PUT", "$MR/discussions/d1", r#"{"resolved":false}"#),
+        write_call("PUT", "$MR/notes/1", r#"{"body":"Two."}"#),
+        glab("api -X DELETE $MR/notes/1"),
+        write_call("POST", "$MR/draft_notes", r#"{"note":"Three."}"#),
+        write_call("PUT", "$MR/draft_notes/1", r#"{"note":"Four."}"#),
+        write_call("DELETE", "$MR/draft_notes/1", "{}"),
+    ]
+}
+
+test "gitlab merges rebases retargets and edits only the fields supplied" {
+    let tape = data.cli.Tape.new([data.cli.Reply.ok("", "{}")])
+    defer Shared.release_mutex(move tape)
+    let item = request()
+    provide { data.Cli.Tape(tape), std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic } {
+        unapprove(item)?
+        merge(item, "abc")?
+        set_auto_merge(item, .Some("abc"))?
+        set_auto_merge(item, .None)?
+        retarget(item, "next/v2")?
+        set_open(item, false)?
+        set_open(item, true)?
+        edit(item, .Some("T"), .Some("D"), .None)?
+        edit(item, .None, .Some(""), .Some(7))?
+        edit(item, .Some("T"), .None, .None)?
+        update_branch(item)?
+    }
+    assert data.cli.heard(tape) == [
+        write_call("POST", "$MR/unapprove", "{}"),
+        write_call("PUT", "$MR/merge", r#"{"sha":"abc"}"#),
+        write_call("PUT", "$MR/merge", r#"{"auto_merge":true,"merge_when_pipeline_succeeds":true,"sha":"abc"}"#),
+        write_call("POST", "$MR/cancel_merge_when_pipeline_succeeds", "{}"),
+        write_call("PUT", MR, r#"{"target_branch":"next/v2"}"#),
+        write_call("PUT", MR, r#"{"state_event":"close"}"#),
+        write_call("PUT", MR, r#"{"state_event":"reopen"}"#),
+        write_call("PUT", MR, r#"{"description":"D","title":"T"}"#),
+        write_call("PUT", MR, r#"{"description":"","lock_version":7}"#),
+        write_call("PUT", MR, r#"{"title":"T"}"#),
+        write_call("PUT", "$MR/rebase", "{}"), glab("api $MR?include_rebase_in_progress=true"),
+    ]
+}
+
+test "rebase waits up to a minute and says why it failed" {
+    for running in [true, false] {
+        let answer = if running { r#"{"rebase_in_progress":true}"# } else { r#"{"rebase_in_progress":false,"merge_error":"conflicts"}"# }
+        let tape = data.cli.Tape.new([data.cli.Reply.ok("", answer)])
+        defer Shared.release_mutex(move tape)
+        let result = provide { data.Cli.Tape(tape), std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic } { try update_branch(request()) }
+        if running { assert result.is_ok() } else { assert result is .Err(e) && e.message == "GitLab couldn’t rebase it: conflicts" }
+        let calls = data.cli.heard(tape)
+        assert calls.len() == (if running { 41 } else { 2 })
+        assert calls[0] == write_call("PUT", "$MR/rebase", "{}")
+        for i in 1..calls.len() { assert calls[i] == glab("api $MR?include_rebase_in_progress=true") }
+    }
+}
+
+test "mark ready and changes to reviewers name the project and request" {
+    let tape = data.cli.Tape.new([
+        data.cli.Reply.ok("user(username:", r#"{"data":{"user":{"id":"gid://gitlab/User/9"}}}"#),
+        data.cli.Reply.ok("mutation", r#"{"data":{}}"#),
+    ])
+    defer Shared.release_mutex(move tape)
+    let item = request()
+    provide { data.Cli.Tape(tape), std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        mark_ready(item)?
+        add_reviewer(item, "a\"b")?
+        remove_reviewer(item, item.reviewers[0])?
+        ask_again(item, item.reviewers[0])?
+    }
+    assert data.cli.heard(tape) == [
+        mutation(r"mutation($path: ID!, $iid: String!) { mergeRequestSetDraft(input: { projectPath: $path, iid: $iid, draft: false }) { errors } }"),
+        mutation(r#"mutation($path: ID!, $iid: String!) { mergeRequestSetReviewers(input: { projectPath: $path, iid: $iid, reviewerUsernames: ["a\"b"], operationMode: APPEND }) { errors } }"#),
+        mutation(r#"mutation($path: ID!, $iid: String!) { mergeRequestSetReviewers(input: { projectPath: $path, iid: $iid, reviewerUsernames: ["sam"], operationMode: REMOVE }) { errors } }"#),
+        glab(r"api graphql -f query=query($username: String!) { user(username: $username) { id } } -f username=sam"),
+        mutation(r#"mutation($path: ID!, $iid: String!) { mergeRequestReviewerRereview(input: { projectPath: $path, iid: $iid, userId: "gid://gitlab/User/9" }) { errors } }"#),
+    ]
+}
+
+test "mutation errors and unknown reviewers are said as gitlab gave them" {
+    let tape = data.cli.Tape.new([
+        data.cli.Reply.ok("mergeRequestSetDraft", r#"{"data":{"mergeRequestSetDraft":{"errors":["first",null,"second"]}}}"#),
+        data.cli.Reply.ok("user(username:", r#"{"data":{"user":null}}"#),
+    ])
+    defer Shared.release_mutex(move tape)
+    let item = request()
+    provide { data.Cli.Tape(tape), std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        assert (try mark_ready(item)) is .Err(e) && e.message == "first\nsecond"
+        assert (try ask_again(item, item.reviewers[0])) is .Err(e) && e.message == "GitLab doesn’t know @sam."
+    }
+    assert data.cli.heard(tape).len() == 2
+}
+
+test "gitlab plays a manual job and retries a failed job in its own project" {
+    let tape = data.cli.Tape.new([data.cli.Reply.ok("", "{}")])
+    defer Shared.release_mutex(move tape)
+    let got = gitlab_jobs(decode<Vec<RestJob>>(GITLAB_JOBS)?, .Some(42))
+    provide { data.Cli.Tape(tape), std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        retry_job(request(), got[1])?
+        retry_job(request(), got[5])?
+    }
+    assert data.cli.heard(tape) == [
+        write_call("POST", "projects/42/jobs/306/retry", "{}"),
+        write_call("POST", "projects/42/jobs/307/play", "{}"),
+    ]
+}

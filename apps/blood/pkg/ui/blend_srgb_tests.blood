@@ -1,0 +1,45 @@
+/// `Window.blend_srgb`: the Linux host lays one colour over another in linear light unless a
+/// window asks for sRGB, the space CSS blends in.
+namespace ui.blend_srgb_tests
+
+/// The middle pixel of a frame that is white at half opacity over black: blue, green, red, alpha.
+priv fn half_white(mut sh: ui.Window) -> [u8; 4] needs { ui.WindowHost } {
+    sh.core.fb.clear()
+    let all = ui.Rect.new(0.0, 0.0, 16.0, 16.0)
+    sh.core.fb.quads.push(ui.engine.quad(all, ui.Rect.zero(), ui.engine.QUAD_RECT, 0u32, 0.0, 0.0, ui.Color.srgb(0u8, 0u8, 0u8, 1.0), ui.Color.clear(), 0.0, 0.0, 0.0, 1.0))
+    sh.core.fb.quads.push(ui.engine.quad(all, ui.Rect.zero(), ui.engine.QUAD_RECT, 0u32, 0.0, 0.0, ui.Color.srgb(255u8, 255u8, 255u8, 0.5), ui.Color.clear(), 0.0, 0.0, 0.0, 1.0))
+    let none: Vec<u8> = []
+    let _ = sh.flush_offscreen(none.view_of(), ui.engine.FrameKind.Paint, false)
+    let size = sh.pixel_size()
+    let n = size.w.to_u64() * size.h.to_u64() * 4u64
+    let px: buf<u8> = std.buf.filled<u8>(n, 0u8)
+    let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, n)
+    assert n > 0u64 && sh.read_pixels(mut dst) == n
+    let at = ((size.h.to_u64() / 2u64) * size.w.to_u64() + size.w.to_u64() / 2u64) * 4u64
+    [dst[at], dst[at + 1u64], dst[at + 2u64], dst[at + 3u64]]
+}
+
+test "blend_srgb: a window asked to lays colours in sRGB, and goes back when asked" {
+    provide { ui.WindowHost } {
+        // A window that is not open cannot be asked.
+        let closed = ui.Window.headless(ui.tokens.Theme.Dark)
+        assert !closed.blend_srgb(true)
+        if !ui.host_capabilities().is_empty() && std.os.target() is .Linux {
+            let sh = ui.Window.open(16.0, 16.0, "blend-srgb", .Dark, .Headless {})
+            defer sh.close()
+            assert sh.is_open()
+            // Half of white's light is level 188.
+            let linear = half_white(mut sh)
+            assert linear[0u64] >= 187u8 && linear[0u64] <= 189u8 && linear[3u64] == 255u8
+            // Half of white's level is 128, as a browser shows it.
+            assert sh.blend_srgb(true)
+            let css = half_white(mut sh)
+            assert css[0u64] >= 127u8 && css[0u64] <= 128u8 && css[1u64] == css[0u64] && css[2u64] == css[0u64] && css[3u64] == 255u8
+            // Asking twice changes nothing.
+            assert sh.blend_srgb(true)
+            assert half_white(mut sh)[0u64] == css[0u64]
+            assert sh.blend_srgb(false)
+            assert half_white(mut sh)[0u64] == linear[0u64]
+        }
+    }
+}

@@ -1,0 +1,337 @@
+namespace mrow.detail.commits
+
+@derive(Copy)
+pub enum Msg {
+    Go(u64)
+    Viewed(u64)
+    Skip(u64)
+    Fold(u64)
+}
+
+pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    if m is .Go(c) { mrow.detail.go(mut app, mut fx, .Commit(.Some(c))); return }
+    let .Some(id) = app.store.selected_id.clone() else { return }
+    if m is .Viewed(_) | .Skip(_) | .Fold(_) { app.pages.free(id) }
+    match m {
+        .Go(_) => {}
+        .Viewed(c) => toggle_mark(mut app, id, c, .Viewed)
+        .Skip(c) => toggle_mark(mut app, id, c, .Skipped)
+        .Fold(c) => {
+            let key = ""
+            if data.loaded(app.store.commits, id) is .Some(set) && c < set.commits.len() { key = "$id|${set.commits[c].sha}" }
+            if key.is_empty() { return }
+            if !app.commits_open.remove(key) { let _ = app.commits_open.insert(key) }
+        }
+    }
+}
+
+pub fn choose(mut app: mrow.App, on: bool) {
+    if app.store.prefs.commits_mode == on { return }
+    mrow.detail.set_commits_mode(mut app, on)
+    let .Some(found) = app.store.selected() else { return }
+    let item = found.to_owned()
+    mrow.detail.forget_place(mut app, item.id)
+    if on {
+        if app.store.commits.get_view(item.id) is .Some(load) && load is .Failed(_) { app.store.reload_commits(item) }
+        else { app.store.load_commits_if_needed(item) }
+    }
+    mrow.detail.land(mut app, item.id, .Changes, .Top, 0.0)
+}
+
+priv fn toggle_mark(mut app: mrow.App, id: str, c: u64, want: data.CommitMark) {
+    let .Some(found) = app.store.item(id) else { return }
+    let item = found.to_owned()
+    let sha = ""
+    if data.loaded(app.store.commits, id) is .Some(set) && c < set.commits.len() { sha = set.commits[c].sha.clone() }
+    if sha.is_empty() { return }
+    let now: Option<data.CommitMark> = if app.store.commit_mark(item, sha) == .Some(want) { .None } else { .Some(want) }
+    app.store.set_commit_mark(item, sha, now)
+    let _ = app.commits_open.remove("$id|$sha")
+}
+
+pub fn expand_key(id: str, set: data.CommitSet, f: u64) -> str {
+    "$id|${set.commits[set.owner[f]].sha}|${set.files[f].id()}"
+}
+
+pub fn folded(app: mrow.App, item: data.MergeRequest, set: data.CommitSet, c: u64) -> bool {
+    let sha: view str = set.commits[c].sha
+    app.store.commit_mark(item, sha).is_some() && !app.commits_open.contains("${item.id}|$sha")
+}
+
+pub fn view_state(app: mrow.App, item: data.MergeRequest, set: data.CommitSet) -> Vec<u8> {
+    let state: Vec<u8> = []
+    if app.store.commit_marks.contains(item.id) {
+        for c in 0..set.commits.len() { state.push(if folded(app, item, set, c) { 1 } else { 0 }) }
+    }
+    let mine = "${item.id}|"
+    if app.expanded_large.items_view().any({ k => k.starts_with(mine) }) {
+        state.push(2)
+        for f in 0..set.files.len() { state.push(if app.expanded_large.contains(expand_key(item.id, set, f)) { 1 } else { 0 }) }
+    }
+    state
+}
+
+pub fn rows(set: data.CommitSet, mut out: Vec<mrow.detail.Row>) {
+    if set.commits.is_empty() { out.push(.ModeBar); out.push(.Empty(.Commits)); return }
+    out.push(.CommitHead)
+    for c in 0..set.commits.len() { out.push(.CommitEntry(c)) }
+    out.push(.ListEnd)
+}
+
+priv fn here(app: mrow.App, id: str) -> Option<u64> {
+    let .Some(spy) = app.spies.get_view(id) else { return .None }
+    if spy.hunks.aimed() is .Some(h) && data.loaded(app.store.commits, id) is .Some(set) && h.0 < set.owner.len() { return .Some(set.owner[h.0]) }
+    if spy.commit_aimed.is_some() { spy.commit_aimed } else { spy.commit }
+}
+
+pub fn step(mut app: mrow.App, mut fx: mrow.Fx, by: i64) {
+    let .Some(id) = app.store.selected_id.clone() else { return }
+    if !app.store.prefs.commits_mode { return }
+    if app.tab(id) != .Changes {
+        if by > 0 { mrow.detail.go(mut app, mut fx, .Tab(.Changes)) }
+        return
+    }
+    let n: u64 = 0
+    if data.loaded(app.store.commits, id) is .Some(set) { n = set.commits.len() } else { return }
+    let to = mrow.detail.step_file(here(app, id), by, n)
+    mrow.detail.go(mut app, mut fx, .Commit(to))
+}
+
+pub fn toggle_viewed(mut app: mrow.App, id: str) {
+    let n: u64 = 0
+    if data.loaded(app.store.commits, id) is .Some(set) { n = set.commits.len() } else { return }
+    let at = here(app, id)
+    if at is .Some(c) && n > 0 { toggle_mark(mut app, id, std.num.min(c, n - 1), .Viewed) } else { app.store.show("Press ] to go to a commit first.") }
+}
+
+pub const ENTRY_HEIGHT: f32 = 28.0
+
+pub fn head_height(app: mrow.App, page: mrow.detail.Page) -> f32 {
+    if mrow.detail.list_hidden(app, page) { return 6.0 + 34.0 }
+    6.0 + 34.0 + 9.0 + (if data.loaded(app.store.commits, page.id) is .Some(set) && set.cut.is_some() { 26.0 } else { 0.0 })
+}
+
+pub fn mode_bar(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
+    v.row("mode-bar", ui.Box { h: .Fixed(54.0), align: .Center, pad: ui.Insets { left: 13.0, right: 13.0, top: 6.0, bottom: 14.0 } }) { mut v =>
+        mrow.detail.mode_switch(app, mut v, at)
+        v.spacer("room", .Fill, .Fixed(1.0))
+        mrow.detail.diff_switch(app, mut v, at)
+    }
+}
+
+pub fn head(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
+    let .Some(item) = app.store.item(page.id) else { return }
+    let .Some(set) = data.loaded(app.store.commits, page.id) else { return }
+    let p = at.p
+    let counts = app.store.commit_counts(item, set)
+    let total = set.commits.len()
+    let reviewed = counts.viewed + counts.skipped
+    let narrow = at.room != .Wide
+    let said = if narrow { "$reviewed/$total reviewed" } else { "$reviewed of $total commits reviewed" }
+    if counts.skipped > 0 && !narrow { said.push(" · ${counts.skipped} skipped") }
+    let ink = if reviewed == total && total > 0 { p.green } else { p.secondary }
+    let g = mrow.detail.slab(mut v, "head", at.width, ui.Box { h: .Hug, pad: ui.Insets { left: 1.0, right: 1.0, top: 6.0 } }, .Top, p.well, p.line)
+    v.row("toolbar", ui.Box { h: .Fixed(34.0), gap: if narrow { 8.0 } else { 12.0 }, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        mrow.detail.mode_switch(app, mut v, at)
+        v.row("progress", ui.Box { w: .Hug, h: .Fixed(15.0), gap: 8.0, align: .Center }) { mut v =>
+            kit.label(mut v, "status", said, kit.sans(12.0, kit.MEDIUM).tabular(), ink)
+            kit.progress_bar(mut v, p, "bar", reviewed.to_f32() / std.num.max(total, 1).to_f32(), if narrow { 36.0 } else { 54.0 }, false)
+        }
+        v.row("end", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center, justify: .End }) { mut v =>
+            mrow.detail.list_toggle(app, page, mut v, at, narrow)
+            if narrow { mrow.detail.diff_menu(app, mut v, at) } else { mrow.detail.diff_switch(app, mut v, at) }
+        }
+    }
+    if mrow.detail.list_hidden(app, page) { v.end(move g); return }
+    v.col("under", ui.Box { h: .Fixed(9.0), pad: ui.Insets { left: 12.0, right: 12.0, top: 4.0 } }) { mut v => kit.rule(mut v, p, "rule") }
+    if set.cut is .Some(cut) {
+        v.row("cut", ui.Box { h: .Fixed(26.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => quiet(mut v, p, "said", cut_said(cut, total)) }
+    }
+    v.end(move g)
+}
+
+priv fn cut_said(cut: data.Cut, shown: u64) -> str {
+    match cut { .Newest => "Showing the first $shown commits", .Oldest => "Showing the latest $shown commits" }
+}
+
+priv fn files_note(commit: data.Commit, n: u64) -> Option<str> {
+    match commit.files_read {
+        .Whole => .None
+        .Capped => .Some("Showing the first $n files of this commit")
+        .Failed(_) => .Some("Couldn’t load this commit’s files")
+    }
+}
+
+priv fn small() -> kit.Type { kit.sans(12.0, kit.REGULAR) }
+priv fn quiet(mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str, said: str) { kit.label(mut v, key, said, small(), p.tertiary) }
+priv fn files_said(n: u64) -> str { if n == 1 { "1 file" } else { "$n files" } }
+
+priv fn skip_button(app: mrow.App, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, c: u64, mark: Option<data.CommitMark>) {
+    let p = at.p
+    let label = skip_label(mark)
+    let st = v.style(ui.Style { hover_bg: .Some(p.hover), pressed_bg: .Some(p.selected), radius: 6.0 })
+    v.row("skip", ui.Box { w: .Hug, h: .Fixed(22.0), align: .Center, style: st, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+        kit.press(mut v, .DetailCommits(at.window, .Skip(c)), "$label this commit", 0u8, "")
+        kit.face(mut v, "t", label, kit.sans(12.0, kit.MEDIUM), p.secondary, p.secondary)
+    }
+    mrow.detail.tip(mut v, app, at, if mark == .Some(.Skipped) { "Count it as not skipped" } else { "Set it aside: it folds, and counts as reviewed" })
+}
+
+priv fn skip_label(mark: Option<data.CommitMark>) -> str { if mark == .Some(.Skipped) { "Unskip" } else { "Skip" } }
+
+pub fn entry(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, c: u64) {
+    let .Some(item) = app.store.item(page.id) else { return }
+    let .Some(set) = data.loaded(app.store.commits, page.id) else { return }
+    let p = at.p
+    let commit = set.commits[c]
+    let mark = app.store.commit_mark(item, commit.sha)
+    let n = set.spans[c].len()
+    let files: str = match commit.files_read { .Whole => files_said(n), .Capped => "$n+ files", .Failed(_) => "" }
+    let wide = at.room == .Wide
+    let room = std.num.max(at.width - 2.0 - 24.0 - 12.0 - 58.0 - 104.0 - 46.0 - 32.0 - (if wide { 16.0 + 88.0 + 54.0 + 24.0 } else { 0.0 }), 1.0)
+    let g = mrow.detail.slab(mut v, "edge", at.width, ui.Box { h: .Fixed(ENTRY_HEIGHT), pad: ui.Insets.xy(1.0, 0.0) }, .Middle, p.well, p.line)
+    let st = v.style(ui.Style { hover_bg: .Some(kit.over(p.hover, p.well)) })
+    v.row("commit-entry-$c", ui.Box { h: .Fixed(ENTRY_HEIGHT), gap: 8.0, align: .Center, style: st, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        kit.press(mut v, .DetailCommits(at.window, .Go(c)), "${commit.short()}, ${commit.title}", 0u8, "")
+        let viewed = mark == .Some(.Viewed)
+        mrow.detail.viewed_mark(mut v, p, if viewed { .Yes } else { .No }, p.well)
+        mrow.detail.pointer_tip(mut v, app, at, if viewed { "Viewed" } else { "Not viewed yet" })
+        kit.line(mut v, "sha", commit.short(), kit.mono(12.0, kit.REGULAR), p.tertiary, .Fixed(58.0))
+        title(app, mut v, at, c, commit, mark, small(), room, false)
+        let dim = v.style(ui.Style { opacity: if mark.is_some() { 0.6 } else { 1.0 } })
+        if wide {
+            v.row("who", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), style: dim }) { mut v => mrow.components.avatar(mut v, app, p, "face", commit.author, 16.0, at.window) }
+            mrow.detail.pointer_tip(mut v, app, at, commit.author.name)
+            kit.line(mut v, "when", data.relative(commit.authored_at, app.wall), small(), p.tertiary, .Fixed(88.0))
+            cell(mut v, "files", 54.0) { mut v => kit.label(mut v, "n", files, small().tabular(), p.tertiary) }
+        }
+        v.row("end", ui.Box { w: .Fixed(158.0), h: .Hug, align: .Center }) { mut v =>
+            cell(mut v, "lines", 104.0) { mut v => mrow.detail.count_columns(mut v, p, commit.added, commit.removed, mark.is_some()) }
+            v.spacer("room", .Fill, .Fixed(1.0))
+            skip_button(app, mut v, at, c, mark)
+        }
+    }
+    v.end(move g)
+}
+
+priv fn cell(mut v: ui.View<mrow.Msg>, key: str, width: f32, body: |mut ui.View<mrow.Msg>| -> ()) {
+    v.row(key, ui.Box { w: .Fixed(width), h: .Hug, align: .Center, justify: .End }) { mut v => body(mut v) }
+}
+
+priv fn words_id(commit: data.Commit, title: bool) -> str { if title { "commit-title|${commit.sha}" } else { "commit-body|${commit.sha}" } }
+
+priv fn title(app: mrow.App, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, c: u64, commit: data.Commit, mark: Option<data.CommitMark>, ty: kit.Type, width: f32, wraps: bool) {
+    let ink = if mark.is_some() { at.p.tertiary } else { at.p.text }
+    if !wraps && mark != .Some(.Skipped) {
+        kit.line(mut v, "title", commit.title, ty, ink, .Fixed(width))
+        if kit.width_of(mut v, commit.title, ty) > width { mrow.detail.pointer_tip(mut v, app, at, commit.title) }
+        return
+    }
+    let shown = if wraps { commit.title.clone() } else { kit.fit_end(mut v, commit.title, ty, width) }
+    let spans: Vec<kit.Span> = []
+    if mark == .Some(.Skipped) { spans.push(kit.Span { from: 0, to: shown.len(), ty, color: ink, strike: true }) }
+    v.col("title", ui.Box { w: .Fixed(width), h: .Hug }) { mut v =>
+        if wraps { let _ = mrow.select.para(mut v, app, at.p, at.window, "t", words_id(commit, true), shown, spans, ty, ink, kit.Wrap { width }, ui.Insets.zero(), true) }
+        else { let _ = kit.para_with(mut v, "t", shown, spans, ty, ink, kit.Wrap { width, single: true }) }
+    }
+    if shown != commit.title { mrow.detail.pointer_tip(mut v, app, at, commit.title) }
+}
+
+pub fn section(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, c: u64) {
+    let .Some(item) = app.store.item(page.id) else { return }
+    let .Some(set) = data.loaded(app.store.commits, page.id) else { return }
+    let p = at.p
+    let commit = set.commits[c]
+    let mark = app.store.commit_mark(item, commit.sha)
+    let fold = folded(app, item, set, c)
+    let n = set.spans[c].len()
+    let width = at.width - 28.0
+    let word = kit.sans(12.0, kit.MEDIUM)
+    let st = v.style(ui.Style { bg: .Some(p.paper) })
+    v.col("commit-$c", ui.Box { h: .Hug, gap: 10.0, style: st, pad: ui.Insets.xy(14.0, 12.0) }) { mut v =>
+        let on = mark == .Some(.Viewed)
+        let check = 32.0 + kit.width_of(mut v, "Viewed", word)
+        let room = width - 16.0 - kit.width_of(mut v, commit.short(), kit.mono(12.0, kit.REGULAR)) - check - 12.0 - kit.width_of(mut v, skip_label(mark), word) - 30.0
+        v.row("top", ui.Box { w: .Fixed(width), h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            kit.chip(mut v, p, "sha", .None, commit.short(), p.secondary, ui.Color.clear(), true)
+            title(app, mut v, at, c, commit, mark, kit.sans(14.0, kit.SEMIBOLD), std.num.max(room, 1.0), true)
+            let does = if on { "Mark as not viewed" } else { "Mark as viewed and fold the commit" }
+            mrow.detail.viewed_box(mut v, p, "viewed", on, check, "Viewed", false, "Viewed", mrow.detail.told(app, does, .ToggleViewed), .DetailCommits(at.window, .Viewed(c)))
+            mrow.detail.pointer_tip(mut v, app, at, does, .Some(.ToggleViewed))
+            skip_button(app, mut v, at, c, mark)
+        }
+        if !commit.body.is_empty() {
+            let _ = mrow.select.para(mut v, app, p, at.window, "body", words_id(commit, false), commit.body, [], kit.sans(13.0, kit.REGULAR).lines(1.45), p.secondary, kit.Wrap { width: std.num.min(width, 760.0) }, ui.Insets.zero(), true)
+        }
+        v.row("by", ui.Box { w: .Fixed(width), h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            mrow.components.avatar(mut v, app, p, "face", commit.author, 16.0, at.window, false, true)
+            mrow.detail.pointer_tip(mut v, app, at, commit.author.name)
+            let most = std.num.max(width - 330.0, 60.0)
+            if kit.width_of(mut v, commit.author.name, small()) <= most { kit.label(mut v, "name", commit.author.name, small(), p.secondary) }
+            else { kit.line(mut v, "name", commit.author.name, small(), p.secondary, .Fixed(most)) }
+            quiet(mut v, p, "dot", "·")
+            kit.label(mut v, "when", data.relative(commit.authored_at, app.wall), small(), p.secondary)
+            if !(commit.files_read is .Failed(_)) {
+                quiet(mut v, p, "dot-files", "·")
+                kit.label(mut v, "files", files_said(n), small(), p.secondary)
+            }
+            if commit.added + commit.removed > 0 { mrow.detail.counts(mut v, p, commit.added, commit.removed) }
+        }
+        if files_note(commit, n) is .Some(note) {
+            quiet(mut v, p, "note", note)
+            if commit.files_read is .Failed(e) { mrow.detail.pointer_tip(mut v, app, at, e) }
+        }
+        if mark.is_some() {
+            let said: Vec<str> = []
+            if mark == .Some(.Skipped) { said.push("Skipped") }
+            if fold && n > 0 { said.push("${files_said(n)} folded") }
+            if !said.is_empty() || n > 0 {
+                v.row("dealt", ui.Box { w: .Hug, h: .Fixed(22.0), gap: 10.0, align: .Center }) { mut v =>
+                    if !said.is_empty() { kit.label(mut v, "said", std.text.join(said, " · "), small(), p.secondary) }
+                    if n > 0 { files_link(mut v, at, c, fold) }
+                }
+            }
+        }
+    }
+}
+
+priv fn files_link(mut v: ui.View<mrow.Msg>, at: mrow.detail.At, c: u64, fold: bool) {
+    let p = at.p
+    let words = if fold { "Show Files" } else { "Hide Files" }
+    let ty = kit.sans(12.0, kit.MEDIUM)
+    let st = v.style(ui.Style { radius: kit.RADIUS_XS })
+    let line = v.style(ui.Style { hover_bg: .Some(p.accent), inherit_hover: true })
+    let w = kit.width_of(mut v, words, ty)
+    v.row("fold", ui.Box { w: .Hug, h: .Fixed(15.0), align: .Center, style: st }) { mut v =>
+        kit.press(mut v, .DetailCommits(at.window, .Fold(c)), words, if fold { 0u8 } else { ui.EXPANDED }, if fold { "collapsed" } else { "" })
+        v.stack("words", ui.Box { w: .Hug, h: .Fixed(15.0) }) { mut v =>
+            kit.face(mut v, "t", words, ty, p.accent, p.accent)
+            v.col("under", ui.Box { w: .Fixed(w), h: .Fixed(15.0), justify: .End }) { mut v => v.rect("line", ui.Box { w: .Fixed(w), h: .Fixed(1.0), style: line }) }
+        }
+    }
+}
+
+pub fn file_bar(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, f: u64) {
+    let p = at.p
+    let file = mrow.detail.files_of(app, page)[f]
+    let quiet = kit.mono(12.0, kit.REGULAR)
+    let chip: Option<(str, ui.Color)> = if file.new_file { .Some(("New", p.green)) } else if file.deleted_file { .Some(("Deleted", p.removed)) } else { .None }
+    v.row("bar", ui.Box { h: .Fixed(mrow.detail.FILE_HEAD), gap: 8.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+        let room = at.width - 28.0 - 16.0 - mrow.detail.counts_width(mut v, file.added, file.removed)
+        if chip is .Some(said) { room -= 24.0 + kit.width_of(mut v, said.0, kit.sans(12.0, kit.MEDIUM)) }
+        if file.renamed_file && file.old_path != file.new_path {
+            let arrow = kit.width_of(mut v, "→", small()) + 16.0
+            let old = kit.width_of(mut v, file.old_path, quiet)
+            let new = kit.width_of(mut v, file.path(), quiet)
+            let over = std.num.max(old + new + arrow - room, 0.0)
+            let w = std.num.max(old - over * old / std.num.max(old + new, 1.0), 0.0)
+            kit.line_head(mut v, "old", file.old_path, quiet, p.tertiary, w)
+            kit.label(mut v, "to", "→", small(), p.tertiary)
+            room -= arrow + w
+        }
+        mrow.detail.file_path(app, mut v, at, file.path(), std.num.max(room, 1.0))
+        if chip is .Some(said) { kit.chip(mut v, p, "kind", .None, said.0, said.1, ui.Color.clear(), false) }
+        v.spacer("room", .Fill, .Fixed(1.0))
+        mrow.detail.counts(mut v, p, file.added, file.removed)
+    }
+}

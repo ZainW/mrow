@@ -1,0 +1,218 @@
+namespace mrow
+
+pub fn App.wake_at(mut s: App, at: u64) {
+    if at < (s.deadline ?? std.u64.MAX) { s.deadline = .Some(at) }
+}
+
+priv fn at_date(s: App, date: data.Date) -> u64 {
+    s.now.saturating_add(std.num.max(0i64, date.since(s.wall)).to_u64().saturating_mul(1_000_000))
+}
+
+priv fn restore_review(mut app: App, move disk: data.cache.Disk) needs { std.sys.Fs } {
+    let queue = disk.read_queue()
+    app.store.restore(move disk, move queue, app.wall)
+    let _ = fold_viewed(mut app)
+}
+
+priv fn fold_viewed(mut s: App) -> bool {
+    let .Some(item) = s.store.selected() else { return false }
+    let id = item.id.clone()
+    if s.folded_viewed.contains(id) { return false }
+    let .Some(files) = data.loaded(s.store.diffs, id) else { return false }
+    let changed = false
+    for f in files.view_of() {
+        if s.store.viewed(f, item) == .Yes {
+            let _ = s.collapsed.insert("$id|${f.id()}")
+            changed = true
+        }
+    }
+    let _ = s.folded_viewed.insert(id.clone())
+    changed
+}
+
+priv fn review_load(mut s: App) -> bool {
+    let .Some(item) = s.store.selected() else { return false }
+    let id = item.id.clone()
+    let changed = fold_viewed(mut s)
+    if s.store.prefs.commits_mode && s.tab(id) == .Changes && !s.store.commits.contains(id) {
+        let request = item.to_owned()
+        s.store.load_commits_if_needed(request)
+        if s.store.commits.contains(id) { changed = true }
+    }
+    changed
+}
+
+priv fn settled<T>(loads: Map<str, data.Loadable<T>>, id: str) -> bool {
+    if loads.get_view(id) is .Some(l) { l is .Loaded(_) | .Failed(_) } else { false }
+}
+
+priv fn ask_turn(mut s: App) {
+    let now = ask.unix_seconds(s.wall)
+    if s.ask_visible && s.store.selected() is .Some(found) {
+        let item = found.to_owned()
+        s.ask.prepare(item, s.store.is_mine(item))
+        if s.ask.chat(item.id) is .Some(c) && !c.entries.is_empty() { s.store.load_details_if_needed(item) }
+        let agent = s.ask.agent_for(item.id)
+        s.ask.load_models(agent, false, now)
+    }
+    for id in s.ask.take_detail_requests() {
+        if s.store.item(id) is .Some(found) {
+            let item = found.to_owned()
+            s.store.load_details_if_needed(item)
+        }
+    }
+    let waiting: Vec<str> = []
+    for id in s.ask.chats.keys() {
+        if s.ask.chat(id) is .Some(c) && c.pending.is_some() { waiting.push(id.clone()) }
+    }
+    for id in waiting {
+        let empty_files: Vec<data.FileDiff> = []
+        let empty_threads: Vec<data.Discussion> = []
+        let files: view Vec<data.FileDiff> = if data.loaded(s.store.diffs, id) is .Some(f) { f } else { empty_files }
+        let threads: view Vec<data.Discussion> = if data.loaded(s.store.discussions, id) is .Some(t) { t } else { empty_threads }
+        let ready = settled(s.store.diffs, id) && settled(s.store.discussions, id)
+        if s.ask.poll(id, s.store.item(id), files, threads, ready, now) is .Some(at) {
+            s.wake_at(s.now + (std.num.max(at - now, 0.05) * 1.0e9).to_u64())
+        }
+    }
+}
+
+priv fn change_at(store: data.Store, i: u64) -> Option<data.drafts.Changes> from { store } {
+    let id: view str = store.diffs.keys_view()[i]
+    let .Some(files) = data.loaded(store.diffs, id) else { return .None }
+    let head: Option<view str> = if store.diff_refs.get_view(id) is .Some(r) { .Some(r.head_sha) } else { .None }
+    .Some(data.drafts.Changes { id, files: files.view_of(), head })
+}
+
+priv fn changes(store: data.Store) -> Vec<data.drafts.Changes> from { store } {
+    let out: Vec<data.drafts.Changes> = []
+    for i in 0..store.diffs.len() {
+        if change_at(store, i) is .Some(c) { out.push(move c) }
+    }
+    out
+}
+
+priv fn drafts_turn(mut s: App) -> bool {
+    let open = Set.new<data.DraftKey>()
+    let busy = Set.new<data.DraftKey>()
+    for key in s.posting.values() { let _ = busy.insert(key.clone()) }
+    for key in s.drafts.keys() {
+        let shown = match key {
+            .Reply(id, t) => s.replying.contains("$id|$t")
+            .Comment(id) => s.store.is_selected(id) || s.store.windowed.contains(id)
+            .Summary(id) => s.review_panel == .Some(id.clone()) || s.seats.any({ seat => seat.stage.review_panel == .Some(id.clone()) })
+            .Line(_, _, _) | .Context(_, _, _) => s.line_comment == .Some(key.clone())
+            _ => s.editing == .Some(key.clone())
+        }
+        if shown { let _ = open.insert(key.clone()) }
+    }
+    let step = s.drafts_save.step(mut s.drafts, changes(s.store), move open, busy, s.now, s.wall)
+    mrow.detail.follow_lines(mut s, step)
+    if step.due is .Some(at) { s.wake_at(at) }
+    if s.line_comment is .Some(key) {
+        let next = step.open_box(s.line_comment)
+        if next != s.line_comment { s.line_range.forget(key) }
+        s.line_comment = move next
+    }
+    if step.save is .Some(job) { s.store.jobs.push(move job) }
+    step.changed
+}
+
+priv fn save_ask(mut s: App) {
+    match (try s.ask.save(mut s.store.prefs)) {
+        .Ok(saved) => if saved { s.store.settings_changed() }
+        .Err(_) => s.store.show("Couldn’t save Ask settings.")
+    }
+}
+
+priv fn follow_panels(mut s: App) -> bool {
+    let changed = false
+    if !s.settings_open && s.settings_ui.menu.is_some() && s.windows.turn.is_none() {
+        s.settings_ui.menu = .None
+        changed = true
+    }
+    if mrow.lightbox.follow(mut s, false) { changed = true }
+    if mrow.lightbox.poll(mut s) { changed = true }
+    if s.review_panel.is_some() && (s.review_panel != s.store.selected_id ||
+        !(s.store.selected() is .Some(item) && mrow.detail.offers_review(s, item))) {
+        s.review_panel = .None
+        changed = true
+    }
+    if s.reviewer_picker.is_some() && (s.reviewer_picker != s.store.selected_id ||
+        !(s.store.selected() is .Some(item) && item.is_open())) {
+        s.reviewer_picker = .None
+        s.reviewer_removing = .None
+        changed = true
+    }
+    if s.find is .Some(f) && !s.store.is_selected(f.item) { s.find = .None; changed = true }
+    if s.popup is .Some(p) && (p.over.0 != s.store.forge || p.over.1 != s.store.selected_id) { s.popup = .None; changed = true }
+    if mrow.menus.hover(mut s) { changed = true }
+    changed
+}
+
+priv fn follow_window(mut s: App, window: u64) -> bool {
+    let changed = review_load(mut s)
+    if follow_panels(mut s) { changed = true }
+    if s.copied is .Some(c) {
+        if c.1 <= s.now { s.copied = .None; changed = true } else { s.wake_at(c.1) }
+    }
+    if window == MAIN { return changed }
+    let .Some(item) = s.store.selected() else { return changed }
+    let title = mrow.windows.title_of(item)
+    let wants_jobs = item.pipeline.is_some() && s.tab(item.id) == .Overview && !s.store.ci_jobs.contains(item.id)
+    let id = item.id.clone()
+    if wants_jobs && s.store.tick_jobs(s.wall, .Some(id)).changed { changed = true }
+    if s.seats.find_index({ seat => seat.id == window }) is .Some(i) && s.seats[i].title != title {
+        s.seats[i].title = move title
+        changed = true
+    }
+    changed
+}
+
+priv fn tick(mut s: App) -> bool {
+    let p = s.store.poll(s.wall)
+    let changed = p.changed
+    if mrow.spelling.poll(mut s) { changed = true }
+    if s.settle_posts() { changed = true }
+    if mrow.windows.each(mut s, { mut one, window => follow_window(mut one, window) }) { changed = true }
+    if s.store.find_default_reviewer() { changed = true }
+    ask_turn(mut s)
+    for notice in move std.mem.take(mut s.ask.notices) { s.store.show(move notice) }
+    if p.effects.badge is .Some(count) && s.badge != .Some(count) {
+        s.pending.push(.Badge(count))
+        s.badge = .Some(count)
+    }
+    for n in p.effects.notify { s.pending.push(.Notify(n.request.clone(), n.title.clone(), n.body.clone())) }
+    if p.effects.wake_at is .Some(at) { s.wake_at(at_date(s, at)) }
+    let due = s.updater.poll(s.now.to_f64() / 1.0e9, s.store.prefs.auto_update)
+    if due.changed { changed = true }
+    if due.start { s.store.jobs.push(.FindUpdate) }
+    if due.wake is .Some(at) { s.wake_at((at * 1.0e9).to_u64()) }
+    if s.store.walking() {
+        if s.now >= s.walk_refresh {
+            if s.walk_refresh != 0 { s.store.refresh_auto(s.wall); changed = true }
+            s.walk_refresh = s.now + 20_000_000_000
+        }
+        s.wake_at(s.walk_refresh)
+    } else { s.walk_refresh = 0 }
+    let shown: Option<str> = if !s.main_hidden && s.store.selected_id is .Some(id) && s.tab(id) == .Overview { .Some(id.clone()) } else { .None }
+    let ci = s.store.tick_jobs(s.wall, shown)
+    if ci.changed { changed = true }
+    if ci.next is .Some(at) { s.wake_at(at_date(s, at)) }
+    let minutes = s.store.prefs.refresh_minutes
+    if minutes > 0 {
+        if s.now >= s.next_refresh {
+            if s.next_refresh != 0 { s.store.refresh_auto(s.wall); changed = true }
+            s.next_refresh = s.now.saturating_add(minutes.to_u64().saturating_mul(60_000_000_000))
+        }
+        if s.store.slowdown_ends(s.wall) is .Some(at) {
+            s.next_refresh = std.num.min(s.next_refresh, at_date(s, at).saturating_add(1_000_000_000))
+        }
+        s.wake_at(s.next_refresh)
+    }
+    if drafts_turn(mut s) { changed = true }
+    save_ask(mut s)
+    mrow.placement.settle(mut s)
+    s.store.save_settings()
+    changed
+}

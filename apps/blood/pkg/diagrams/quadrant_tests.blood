@@ -1,0 +1,5 @@
+namespace diagrams
+
+test "quadrant scenes agree with Rune" {
+    provide { std.sys.Host } { corpus("quadrant")? }
+}

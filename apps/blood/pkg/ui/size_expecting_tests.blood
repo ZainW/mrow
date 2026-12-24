@@ -1,0 +1,68 @@
+namespace ui.size_expecting_tests
+
+@derive(Copy, Eq)
+priv enum Msg {
+    Noop
+}
+
+@derive(Copy)
+priv struct App {
+    h: f32
+    guess: f32
+    plain: bool = false
+    more: bool = false
+}
+
+priv fn draw(s: App, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { w: .Fixed(200.0), h: .Fixed(200.0) }, |mut v| {
+        let me = v.scope_id()
+        let said = if s.plain { v.size_of(me.child("a")) } else { v.size_expecting(me.child("a"), s.guess) }
+        v.rect("a", ui.Box { w: .Fixed(50.0), h: .Fixed(s.h) })
+        if s.more {
+            let _ = v.size_expecting(me.child("b"), s.guess)
+            v.rect("b", ui.Box { w: .Fixed(50.0), h: .Fixed(s.h) })
+        }
+        if said is .Some(sz) && std.f32.abs(sz.h - s.h) < 0.01 { v.text("known", "k", ui.StyleId.none()) }
+    })
+}
+
+priv fn known(w: ui.Scene<Msg>) -> bool { w.slab.shown.find(ui.key("root").child("known")) is .Some(_) }
+
+test "size_of draws again for a node it had no answer for, size_expecting only when layout made it another height" {
+    let text = ui.OutlineText {}
+    let sh = ui.FakeShell {}
+
+    let plain = App { h: 20.0, guess: 20.0, plain: true }
+    let wp = ui.Scene.open<Msg>(64u64, 240.0, 240.0)
+    wp.prefer(.Instant)
+    assert wp.step_with(plain, mut sh, text, draw) is ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Open }
+    assert wp.step_with(plain, mut sh, text, draw) is ui.engine.FrameKind.Rebuild { .. }
+    assert known(wp)
+    assert wp.step_with(plain, mut sh, text, draw) is ui.engine.FrameKind.Idle
+
+    let right = App { h: 20.0, guess: 20.0 }
+    let wr = ui.Scene.open<Msg>(64u64, 240.0, 240.0)
+    wr.prefer(.Instant)
+    assert wr.step_with(right, mut sh, text, draw) is ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Open }
+    assert wr.step_with(right, mut sh, text, draw) is ui.engine.FrameKind.Idle
+    assert !known(wr)
+    // The answer is there for whichever draw comes next.
+    wr.invalidate()
+    assert wr.step_with(right, mut sh, text, draw) is ui.engine.FrameKind.Rebuild { .. }
+    assert known(wr)
+    assert wr.step_with(right, mut sh, text, draw) is ui.engine.FrameKind.Idle
+
+    // A second node coming in at the height expected, as a row scrolled into view does.
+    right.more = true
+    wr.invalidate()
+    assert wr.step_with(right, mut sh, text, draw) is ui.engine.FrameKind.Rebuild { .. }
+    assert wr.step_with(right, mut sh, text, draw) is ui.engine.FrameKind.Idle
+
+    let wrong = App { h: 36.0, guess: 20.0 }
+    let ww = ui.Scene.open<Msg>(64u64, 240.0, 240.0)
+    ww.prefer(.Instant)
+    assert ww.step_with(wrong, mut sh, text, draw) is ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Open }
+    assert ww.step_with(wrong, mut sh, text, draw) is ui.engine.FrameKind.Rebuild { .. }
+    assert known(ww)
+    assert ww.step_with(wrong, mut sh, text, draw) is ui.engine.FrameKind.Idle
+}

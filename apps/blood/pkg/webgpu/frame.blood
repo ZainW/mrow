@@ -1,0 +1,320 @@
+/// What a frame does: surfaces, encoders, passes and the queue.
+namespace webgpu
+
+/// `WGPUSType_SurfaceSourceWaylandSurface` and `WGPUSType_SurfaceSourceXCBWindow`.
+priv const WAYLAND: u32 = 7
+priv const XCB: u32 = 9
+
+@export("wgpuInstanceCreateSurface")
+pub fn create_surface(h: u64, desc: u64) -> u64 {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        let next = load<SurfaceDesc>(desc).next
+        if next == 0 { return 0 }
+        let target = match load<Chained>(next).s_type {
+            WAYLAND => {
+                let w = load<WaylandSource>(next)
+                bgpu_core.WindowHandle { display: .Some(.Wayland { display: w.display }), window: .Wayland { surface: w.surface } }
+            }
+            XCB => {
+                let x = load<XcbSource>(next)
+                bgpu_core.WindowHandle { display: .Some(.Xcb { connection: x.connection, screen: 0 }), window: .Xcb { window: x.window } }
+            }
+            _ => return 0,
+        }
+        let instance = with_box(h, INSTANCE, |mut b: InstanceBox| -> bgpu_core.Instance { b.it.share() })
+        let .Some(i) = move instance else { return 0 }
+        let made: u64 = 0
+        if move try { i.create_surface(target)? } is .Ok(s) {
+            match move std.hot.try_box_new_shared_with_key<SurfaceBox>(move SurfaceBox { it: move s, device: 0, has_frame: false }, SURFACE) {
+                .Ok(x) => made = x,
+                .Err(b) => SurfaceBox.close(move b),
+            }
+        }
+        bgpu_core.Instance.close(move i)
+        made
+    } }
+}
+
+priv fn SurfaceBox.close(move b: SurfaceBox) needs { bgpu_hal.Gpu, std.Log } {
+    let SurfaceBox { it, .. } = move b
+    bgpu_core.Surface.close(move it)
+}
+
+@export("wgpuSurfaceRelease")
+pub fn release_surface(h: u64) {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        if move std.hot.try_box_into_inner<SurfaceBox>(h) is .Some(b) { SurfaceBox.close(move b) }
+    } }
+}
+
+@export("wgpuSurfaceGetCapabilities")
+pub fn surface_capabilities(h: u64, adapter: u64, out: u64) -> u32 {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        let .Some(s) = move share_surface(h) else { return 2 }
+        let found = with_box(adapter, ADAPTER, |mut a: AdapterBox| -> Option<bgpu_types.SurfaceCapabilities> { if try { s.get_capabilities(a.it)? } is .Ok(c) { .Some(c) } else { .None } })
+        bgpu_core.Surface.close(move s)
+        let .Some(.Some(caps)) = move found else { return 2 }
+        let formats: Vec<u32> = []
+        for f in caps.formats { if format_number(f) is .Some(n) { formats.push(n) } }
+        let modes: Vec<u32> = []
+        for m in caps.present_modes { if present_number(m) is .Some(n) { modes.push(n) } }
+        let alphas = [alpha_number(a) for a in caps.alpha_modes]
+        let c = load<SurfaceCaps>(out)
+        store(out, SurfaceCaps {
+            next: c.next, usages: caps.usages.to_u64(), format_count: formats.len(), formats: heap_numbers(formats),
+            present_count: modes.len(), present_modes: heap_numbers(modes), alpha_count: alphas.len(), alpha_modes: heap_numbers(alphas),
+        })
+        1
+    } }
+}
+
+@export("wgpuSurfaceCapabilitiesFreeMembers")
+pub fn free_surface_capabilities(move c: SurfaceCaps) {
+    provide { std.Unsafe } { provide { C } {
+        C.free(c.formats)
+        C.free(c.present_modes)
+        C.free(c.alpha_modes)
+    } }
+}
+
+priv fn share_surface(h: u64) -> Option<bgpu_core.Surface> { with_box(h, SURFACE, |mut b: SurfaceBox| -> bgpu_core.Surface { b.it.share() }) }
+
+@export("wgpuSurfaceConfigure")
+pub fn configure_surface(h: u64, config: u64) {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        let c = load<SurfaceConfig>(config)
+        let .Some(d) = move use_device(c.device) else { return }
+        let format = format_of(c.format)
+        let surface = share_surface(h)
+        if move surface is .Some(s) {
+            if format is .Some(f) {
+                let view_formats: Vec<bgpu_types.TextureFormat> = []
+                for i in 0..c.view_count { if format_of(load_at<u32>(c.views, i)) is .Some(v) { view_formats.push(v) } }
+                s.configure(d.it, bgpu_types.SurfaceConfiguration {
+                    usage: c.usage.to_u32(), format: f, width: c.width, height: c.height, present_mode: present_mode(c.present), alpha_mode: alpha_mode(c.alpha), view_formats: move view_formats,
+                })
+                let _ = with_box(h, SURFACE, |mut b: SurfaceBox| { b.device = c.device; b.has_frame = false })
+            } else { d.refuse(2, "a surface format that isn't carried to bgpu") }
+            bgpu_core.Surface.close(move s)
+        }
+        d.done()
+    } }
+}
+
+@export("wgpuSurfaceUnconfigure")
+pub fn unconfigure_surface(h: u64) {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let .Some(s) = move share_surface(h) else { return }
+        s.unconfigure()
+        bgpu_core.Surface.close(move s)
+        let _ = with_box(h, SURFACE, |mut b: SurfaceBox| { b.has_frame = false })
+    } }
+}
+
+@export("wgpuSurfaceGetCurrentTexture")
+pub fn current_texture(h: u64, out: u64) {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        let frame = load<SurfaceFrame>(out)
+        frame.texture = 0
+        frame.status = 6
+        if move share_surface(h) is .Some(s) {
+            if move try { s.get_current_texture()? } is .Ok(got) {
+                frame.status = surface_status(got.status)
+                if got.texture is .Some(id) {
+                    let device = with_box(h, SURFACE, |mut b: SurfaceBox| -> u64 { b.has_frame = true; b.device }) ?? 0
+                    frame.texture = named_texture(device, id, h)
+                }
+            }
+            bgpu_core.Surface.close(move s)
+        }
+        store(out, frame)
+    } }
+}
+
+@export("wgpuSurfacePresent")
+pub fn present(h: u64) -> u32 {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        let device = with_box(h, SURFACE, |mut b: SurfaceBox| -> u64 { b.has_frame = false; b.device }) ?? 0
+        let .Some(d) = move use_device(device) else { return 2 }
+        let status: bgpu_types.SurfaceStatus = .Validation
+        if move share_surface(h) is .Some(s) {
+            status = s.present(d.it, [])
+            bgpu_core.Surface.close(move s)
+        }
+        d.done()
+        // As wgpu-native has it: an outdated surface was still presented, and the next acquire tells of it.
+        if status is .Validation { 2 } else { 1 }
+    } }
+}
+
+/// Discards the frame of a surface, if there is one that wasn't presented.
+fn give_back(h: u64) needs { bgpu_hal.Gpu, std.Log } {
+    let has_frame = with_box(h, SURFACE, |mut b: SurfaceBox| -> bool { std.mem.replace(mut b.has_frame, false) }) ?? false
+    if !has_frame { return }
+    let .Some(s) = move share_surface(h) else { return }
+    s.discard()
+    bgpu_core.Surface.close(move s)
+}
+
+@export("wgpuDeviceCreateCommandEncoder")
+pub fn create_encoder(h: u64, _desc: u64) -> u64 {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        let .Some(d) = move use_device(h) else { return 0 }
+        let e = alone(move EncoderBox { it: d.it.create_command_encoder(""), device: h })
+        d.done()
+        match move std.hot.try_box_new_shared_with_key<Vec<EncoderBox>>(move e, ENCODER) {
+            .Ok(x) => x,
+            .Err(b) => { EncoderBox.close(move b); 0 }
+        }
+    } }
+}
+
+priv fn EncoderBox.close(move b: Vec<EncoderBox>) needs { bgpu_hal.Gpu, std.Log } {
+    b.drain_with(|move e: EncoderBox| {
+        let EncoderBox { it, .. } = move e
+        bgpu_core.CommandEncoder.close(move it)
+    })
+}
+
+@export("wgpuCommandEncoderRelease")
+pub fn release_encoder(h: u64) {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        if move std.hot.try_box_into_inner<Vec<EncoderBox>>(h) is .Some(b) { EncoderBox.close(move b) }
+    } }
+}
+
+@export("wgpuCommandEncoderBeginRenderPass")
+pub fn begin_pass(h: u64, desc: u64) -> u64 {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        let p = load<PassDesc>(desc)
+        if p.depth != 0 || p.occlusion != 0 || p.timestamps != 0 { return 0 }
+        let colors: Vec<Option<bgpu_core.RenderPassColorAttachment>> = []
+        for i in 0..p.count {
+            let a = load_at<Attachment>(p.colors, i)
+            if a.view_ == 0 {
+                colors.push(.None)
+                continue
+            }
+            let clear = bgpu_types.Color { r: a.clear.r, g: a.clear.g, b: a.clear.b, a: a.clear.a }
+            colors.push(.Some(bgpu_core.RenderPassColorAttachment {
+                view: id_at<bgpu_core.TextureViewId>(a.view_), depth_slice: if a.slice == UNDEFINED { .None } else { .Some(a.slice) },
+                resolve_target: if a.resolve == 0 { .None } else { .Some(id_at<bgpu_core.TextureViewId>(a.resolve)) },
+                load: if a.load == 1 { .Load } else { .Clear(clear) }, store: if a.store == 2 { .Discard } else { .Store },
+            }))
+        }
+        let label = text(p.label)
+        let pass = with_box(h, ENCODER, |mut e: Vec<EncoderBox>| -> bgpu_core.RenderPass { e[0].it.begin_render_pass(bgpu_core.RenderPassDescriptor { label, color_attachments: colors }) })
+        let .Some(it) = move pass else { return 0 }
+        match move std.hot.try_box_new_shared_with_key<Vec<PassBox>>(move alone(move PassBox { it: move it, encoder: h }), PASS) {
+            .Ok(x) => x,
+            .Err(b) => { PassBox.close(move b); 0 }
+        }
+    } }
+}
+
+priv fn PassBox.close(move b: Vec<PassBox>) needs { bgpu_hal.Gpu, std.Log } {
+    b.drain_with(|move p: PassBox| {
+        let PassBox { it, .. } = move p
+        bgpu_core.RenderPass.close(move it)
+    })
+}
+
+@export("wgpuRenderPassEncoderRelease")
+pub fn release_pass(h: u64) {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        if move std.hot.try_box_into_inner<Vec<PassBox>>(h) is .Some(b) { PassBox.close(move b) }
+    } }
+}
+
+@export("wgpuRenderPassEncoderSetPipeline")
+pub fn set_pipeline(h: u64, pipeline: u64) {
+    provide { std.Unsafe } {
+        let id = id_at<bgpu_core.RenderPipelineId>(pipeline)
+        let _ = with_box(h, PASS, |mut p: Vec<PassBox>| { p[0].it.set_pipeline(id) })
+    }
+}
+
+@export("wgpuRenderPassEncoderSetBindGroup")
+pub fn set_group(h: u64, index: u32, group: u64, offset_count: u64, offsets: u64) {
+    provide { std.Unsafe } {
+        let id: Option<bgpu_core.BindGroupId> = if group == 0 { .None } else { .Some(id_at<bgpu_core.BindGroupId>(group)) }
+        let dynamic: Vec<u32> = []
+        for i in 0..offset_count { dynamic.push(load_at<u32>(offsets, i)) }
+        let _ = with_box(h, PASS, |mut p: Vec<PassBox>| { p[0].it.set_bind_group(index, id, dynamic) })
+    }
+}
+
+@export("wgpuRenderPassEncoderDraw")
+pub fn draw(h: u64, vertices: u32, instances: u32, first_vertex: u32, first_instance: u32) {
+    let _ = with_box(h, PASS, |mut p: Vec<PassBox>| { p[0].it.draw(vertices, instances, first_vertex, first_instance) })
+}
+
+@export("wgpuRenderPassEncoderEnd")
+pub fn end_pass(h: u64) {
+    let _ = with_box(h, PASS, |mut p: Vec<PassBox>| {
+        let _ = with_box(p[0].encoder, ENCODER, |mut e: Vec<EncoderBox>| { p[0].it.end(mut e[0].it) })
+    })
+}
+
+@export("wgpuCommandEncoderCopyTextureToBuffer")
+pub fn copy_texture_to_buffer(h: u64, from_: u64, to: u64, size: u64) {
+    provide { std.Unsafe } {
+        let source = copy_texture(load<CopyTexture>(from_))
+        let b = load<CopyBuffer>(to)
+        let target = bgpu_types.TexelCopyBufferInfo { buffer: load<NamedBuffer>(b.buffer).id, layout: copy_layout(b.layout) }
+        let whole = extent(load<Extent>(size))
+        let _ = with_box(h, ENCODER, |mut e: Vec<EncoderBox>| { e[0].it.copy_texture_to_buffer(source, target, whole) })
+    }
+}
+
+priv fn copy_texture(t: CopyTexture) -> bgpu_types.TexelCopyTextureInfo<bgpu_core.TextureId> needs { std.Unsafe } {
+    bgpu_types.TexelCopyTextureInfo {
+        texture: load<NamedTexture>(t.texture).id, mip_level: t.mip, origin: bgpu_types.Origin3d { x: t.origin.x, y: t.origin.y, z: t.origin.z }, aspect: aspect(t.aspect),
+    }
+}
+
+@export("wgpuCommandEncoderFinish")
+pub fn finish_encoder(h: u64, _desc: u64) -> u64 {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        let done = with_box(h, ENCODER, |mut e: Vec<EncoderBox>| -> Named<bgpu_core.CommandBufferId> { Named { device: e[0].device, id: e[0].it.finish("") } })
+        let .Some(n) = done else { return 0 }
+        named(n.device, n.id)
+    } }
+}
+
+@export("wgpuCommandBufferRelease")
+pub fn release_commands(h: u64) {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        drop_named<bgpu_core.CommandBufferId>(h, |d: view bgpu_core.Device, id: bgpu_core.CommandBufferId| { d.drop_command_buffer(id) })
+    } }
+}
+
+@export("wgpuQueueSubmit")
+pub fn submit(h: u64, count: u64, commands: u64) {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        let ids: Vec<bgpu_core.CommandBufferId> = []
+        for i in 0..count { ids.push(id_at<bgpu_core.CommandBufferId>(load_at<u64>(commands, i))) }
+        let .Some(d) = move use_device(h) else { return }
+        let _ = d.it.submit(ids)
+        d.done()
+    } }
+}
+
+/// A mistake in this or the next is told of by the submission that follows.
+@export("wgpuQueueWriteBuffer")
+pub fn write_buffer(h: u64, buffer: u64, offset: u64, data: [u8]) {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let .Some(d) = move use_device(h) else { return }
+        d.it.write_buffer(load<NamedBuffer>(buffer).id, offset, data)
+        d.drop()
+    } }
+}
+
+@export("wgpuQueueWriteTexture")
+pub fn write_texture(h: u64, to: u64, data: [u8], layout: u64, size: u64) {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let .Some(d) = move use_device(h) else { return }
+        d.it.write_texture(copy_texture(load<CopyTexture>(to)), data, copy_layout(load<CopyLayout>(layout)), extent(load<Extent>(size)))
+        d.drop()
+    } }
+}

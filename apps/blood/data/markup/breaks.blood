@@ -1,0 +1,46 @@
+namespace data.markup
+
+priv fn cjk(c: u32) -> bool {
+    (c >= 0x1100 && c <= 0x11ff) || (c >= 0x3005 && c <= 0x3007) ||
+    (c >= 0x3040 && c <= 0x318f) || (c >= 0x31a0 && c <= 0x31bf) ||
+    (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff) ||
+    (c >= 0xac00 && c <= 0xd7af) || (c >= 0xf900 && c <= 0xfaff) ||
+    (c >= 0xff66 && c <= 0xff9f) || (c >= 0x20000 && c <= 0x323af)
+}
+
+priv fn after(c: u32) -> bool {
+    cjk(c) || "、。，．：；！？）］｝」』】》〉〕〗〙〛〞〟・･｡｣､〜～／｜—…".contains(std.text.from_scalar(c))
+}
+
+priv fn before(c: u32) -> bool {
+    let ch = std.text.from_scalar(c)
+    if "（［｛「『【《〈〔〖〘〚〝｢".contains(ch) { return true }
+    cjk(c) && !"々ゝゞヽヾー・･ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶｧｨｩｪｫｯｬｭｮｰ".contains(ch)
+}
+
+priv fn previous(s: str, end: u64) -> std.text.Char {
+    s.decode_char(s.floor_char_boundary(end-1)).c
+}
+
+priv fn break_before(text: str, code: str) -> bool {
+    if text.is_empty() { return false }
+    let c = previous(text,text.len())
+    if std.text.is_whitespace(c) || c == '-' || c == 0x2013 { return false }
+    if after(c) { return true }
+    !code.is_empty() && before(code.decode_char(0).c) && !"([{<\"'“‘¡¿（［｛「『【《〈〔〖〘〚〝｢".contains(std.text.from_scalar(c))
+}
+
+priv fn break_after(mut b: Builder, next: str) {
+    let n = b.line.text.len()
+    if next.is_empty() || !b.line.text.ends_with("\u{2069}\u{202f}\u{202f}") { return }
+    let c = next.decode_char(0).c
+    if !before(c) && c != 0x2014 && !(c < 128 && std.text.is_ascii_alnum(c.to_u8()) && n > 9 && after(previous(b.line.text,n-9))) { return }
+    for span in mut b.line.spans {
+        if span.style is .CodePad && span.end == n && span.start == n-9 {
+            b.line.text.push("\u{200b}")
+            span.end += 3
+            for o in mut b.open { if o.start == n { o.start += 3 } }
+            break
+        }
+    }
+}

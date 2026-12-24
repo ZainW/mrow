@@ -1,0 +1,46 @@
+namespace data
+
+test "a settings file keeps the refresh and Done numbers it was written with" {
+    for n in [0i64, 1, 5, 7, 60, 90, 120, -3, 1_000_000_000, std.i64.MAX, std.i64.MIN] {
+        let raw = "{\"refreshMinutes\":$n,\"doneDays\":$n,\"hostname\":\"keep\"}"
+        for p in [Prefs.decode(raw)?, data.prefs.from_swift(std.json.Value.parse(raw)?)] {
+            assert p.hostname == "keep" && p.refresh_minutes == n && p.done_days == n
+        }
+    }
+}
+
+test "Done looks back as many days as the file says, up to twenty years" {
+    for (written, looks) in [(120i64, 120i64), (1, 1), (0, 0), (-3, -3), (std.i64.MAX, 7_300), (std.i64.MIN, -7_300)] {
+        assert (Prefs { done_days: written }).days_back() == looks
+    }
+}
+
+test "Insights draws at most twenty years of days" {
+    let p = Prefs.decode(r#"{"doneDays":1000000000,"experimentalInsights":true}"#)?
+    assert data.insights.pace([], p.days_back(), data.samples.now(), time.TimeZone.utc()) is .Some(x) && x.days.len() == 7_300
+}
+
+namespace data.inbox
+
+test "a saved ask with a time past counting is the same ask, not news" {
+    let m = data.list_samples.mine("1", "Request 1", "branch-1", "main")
+    m.my_state = .Unreviewed
+    m.requested_at_is_guess = false
+    for (at, news) in [(std.i64.MAX, 0u64), (std.i64.MIN, 1)] {
+        let saved = data.Prefs.decode("{\"inboxSnapshot\":{\"reviewForges\":[\"gitlab\"],\"reviews\":{\"${m.id}\":{\"forge\":\"gitlab\",\"at\":$at}}}}")?
+        let look = Look { forge: .Gitlab, me: "me", open: [m.clone()], mine: .Some([]), mine_capped: false, ended: [] }
+        let found = detect(saved.inbox_snapshot ?? Snapshot {}, [look], Set.new<str>(), data.samples.now())
+        assert found.events.len() == news && found.snapshot.reviews.contains(m.id)
+    }
+}
+
+namespace data.snooze
+
+test "a held request whose saved ask is past counting stays held until it's asked for again" {
+    let m = data.samples.request("1")
+    for (asked, back) in [(std.i64.MAX, false), (std.i64.MIN, true)] {
+        let hold = Snooze.new(m, .Change, false, data.samples.now())
+        hold.mark.asked = .Some(asked)
+        assert wakes(hold, .Some(m), data.samples.now()).is_some() == back
+    }
+}

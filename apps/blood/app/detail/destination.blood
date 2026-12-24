@@ -1,0 +1,59 @@
+namespace mrow.detail.destination
+
+@derive(Eq)
+pub enum Place { Thread(Option<str>), Pipeline(Option<str>) }
+@derive(Eq)
+pub struct Pending { pub request: str, pub place: Place }
+
+priv fn tab_of(p: Place) -> mrow.detail.Tab { match p { .Thread(_) => .Conversation, .Pipeline(_) => .Overview } }
+
+pub fn thread(mut app: mrow.App, mut fx: mrow.Fx, id: Option<str>) { jump(mut app, mut fx, .Thread(id.clone())) }
+
+pub fn pipeline(mut app: mrow.App, mut fx: mrow.Fx, name: Option<str>) { jump(mut app, mut fx, .Pipeline(name.clone())) }
+
+priv fn jump(mut app: mrow.App, mut fx: mrow.Fx, place: Place) {
+    let .Some(id) = app.store.selected_id.clone() else { return }
+    mrow.detail.history.remember(mut app)
+    mrow.detail.go_untracked(mut app, mut fx, .Tab(tab_of(place)))
+    app.detail_destination = .Some(Pending { request: id, place: place.clone() })
+    let _ = settle(mut app)
+}
+
+pub fn settle(mut app: mrow.App) -> bool {
+    let .Some(found) = app.detail_destination else { return false }
+    let to = found.clone()
+    if app.store.selected_id != .Some(to.request.clone()) || app.tab(to.request) != tab_of(to.place) {
+        app.detail_destination = .None
+        return false
+    }
+    match to.place {
+        .Thread(id) => {
+            let load = app.store.discussions.get_view(to.request)
+            let waits = !(load is .Some(.Loaded(_)) | .Some(.Failed(_)))
+            if waits && !app.store.offline { return false }
+            let at = open_thread(app, to.request, id)
+            let loaded = app.store.threads(to.request).is_some()
+            app.detail_destination = .None
+            if at is .Some(t) { mrow.detail.land(mut app, to.request, .Conversation, .At(.Thread(t)), 0.0) }
+            else if loaded { mrow.detail.land(mut app, to.request, .Conversation, .Top, 0.0) }
+        }
+        .Pipeline(name) => {
+            let .Some(item) = app.store.item(to.request) else { return false }
+            let load = app.store.ci_jobs.get_view(to.request)
+            let in_hand = load is .Some(.Loaded(_)) | .Some(.Failed(_))
+            if !in_hand && !app.store.offline && item.pipeline.is_some() { return false }
+            app.detail_destination = .None
+            mrow.detail.land(mut app, to.request, .Overview, .At(.Pipeline), 0.0)
+            if mrow.pipeline.open_failed(mut app, to.request, name) is .Some(at) { app.pages.job = .Some((to.request.clone(), at)) }
+        }
+    }
+    true
+}
+
+priv fn open_thread(app: mrow.App, request: str, id: Option<str>) -> Option<u64> {
+    let .Some(threads) = app.store.threads(request) else { return .None }
+    let .Some(item) = app.store.item(request) else { return .None }
+    if id is .Some(want) && threads.find_index({ t => t.id == want }) is .Some(t) { return .Some(t) }
+    if threads.find_index({ t => mrow.detail.is_open(t) }) is .Some(t) { return .Some(t) }
+    threads.find_index({ t => app.store.has_fresh(item, t) })
+}

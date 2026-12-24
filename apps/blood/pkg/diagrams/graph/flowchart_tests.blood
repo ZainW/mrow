@@ -1,0 +1,546 @@
+namespace diagrams
+
+priv fn test_flow(src: str) -> Flowchart fails { Error } {
+    let d = parse(src)?
+    let .Flowchart(f) = d.model else { fail .InternalError }
+    f
+}
+
+priv fn flow_edges(f: Flowchart) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for e in f.edges { out.push((f.nodes[e.from].id.clone(), f.nodes[e.to].id.clone())) }
+    out
+}
+
+priv fn flow_shapes(f: Flowchart) -> Vec<(str, str, NodeShape)> {
+    let out: Vec<(str, str, NodeShape)> = []
+    for n in f.nodes { out.push((n.id.clone(), n.label.clone(), n.shape)) }
+    out
+}
+
+test "directions shapes and labels" {
+    let f = test_flow("""
+        flowchart LR
+          A[Start] --> B(Round)
+          B --> C([Stadium]) --> D[[Sub]]
+          D --> E[(Database)] & F((Circle))
+          F --> G>Flag] --> H{Decide?} --> I{{Hex}}
+          I --> J[/Lean/] --> K[/Trap\\]
+          K --> L[\\Back\\] --> M[\\Top/] --> N(((Stop)))
+        """)?
+    assert f.dir == .Right
+    assert flow_shapes(f) == [
+        ("A", "Start", .Rect), ("B", "Round", .Round), ("C", "Stadium", .Stadium),
+        ("D", "Sub", .Subroutine), ("E", "Database", .Cylinder), ("F", "Circle", .Circle),
+        ("G", "Flag", .Asymmetric), ("H", "Decide?", .Diamond), ("I", "Hex", .Hexagon),
+        ("J", "Lean", .LeanRight), ("K", "Trap", .TrapBottom), ("L", "Back", .LeanLeft),
+        ("M", "Top", .TrapTop), ("N", "Stop", .DoubleCircle)
+    ]
+    assert flow_edges(f).slice(3, 5) == [("D", "E"), ("D", "F")]
+}
+
+test "v11 at shapes subgraph endpoints and link styles" {
+    let f = test_flow("""
+        flowchart TD
+        App[Viewer] --> core
+        subgraph core [Rune Core]
+          El[El tree] --> Store@{ shape: cyl, label: "AnimationStore" }
+        end
+        core --> GPU@{ shape: hex, label: "wgpu" }
+        linkStyle 0 stroke:#22c55e,stroke-width:2px
+        """)?
+    assert f.nodes.len() == 4
+    assert flow_edges(f) == [("App", "El"), ("El", "Store"), ("Store", "GPU")]
+    assert f.nodes[2].shape == .Cylinder && f.nodes[2].label == "AnimationStore"
+    assert f.edges[0].style.stroke.is_some()
+    assert f.edges[0].style.width == .Some(2.0)
+    assert f.edges[0].on_cluster == (.None, .Some(0))
+    assert f.edges[2].on_cluster == (.Some(0), .None)
+}
+
+test "icons and images draw as their frame" {
+    let f = test_flow("""
+        flowchart TD
+          A@{ icon: "fa:user", form: "circle", label: "User" }
+          B@{ img: "https://example.com/a.png", label: "Pic" }
+          A --> B
+        """)?
+    assert flow_shapes(f) == [("A", "User", .Circle), ("B", "Pic", .Rect)]
+}
+
+test "named edges and their settings add no nodes" {
+    let f = test_flow("flowchart LR\n  A e1@--> B\n  B e2@-.-> C\n  e1@{ animate: true }\n  e2@{ animation: fast }")?
+    assert flow_edges(f) == [("A", "B"), ("B", "C")]
+    assert f.edges[1].line == .Dotted
+    assert f.nodes.len() == 3
+}
+
+test "link styles heads lengths and labels" {
+    let f = test_flow("""
+        graph TD
+        A --> B
+        A --- C
+        A -.-> D
+        A ==> E
+        A -- yes --> F
+        A -->|no| G
+        A <--> H
+        A --o I
+        A --x J
+        A ---> K
+        A -. maybe .-> L
+        A == sure ==> M
+        A ~~~ N
+        A-->O;O-->P
+        """)?
+    assert flow_edges(f) == [
+        ("A", "B"), ("A", "C"), ("A", "D"), ("A", "E"), ("A", "F"),
+        ("A", "G"), ("A", "H"), ("A", "I"), ("A", "J"), ("A", "K"),
+        ("A", "L"), ("A", "M"), ("A", "N"), ("A", "O"), ("O", "P")
+    ]
+    assert f.edges[0].line == .Solid && f.edges[0].end == .Arrow && f.edges[0].minlen == 1
+    assert f.edges[1].line == .Solid && f.edges[1].end == .None
+    assert f.edges[2].line == .Dotted && f.edges[2].end == .Arrow
+    assert f.edges[3].line == .Thick && f.edges[3].end == .Arrow
+    assert f.edges[4].label == .Some("yes")
+    assert f.edges[5].label == .Some("no")
+    assert f.edges[6].start == .Arrow && f.edges[6].end == .Arrow
+    assert f.edges[7].end == .Circle
+    assert f.edges[8].end == .Cross
+    assert f.edges[9].minlen == 2
+    assert f.edges[10].line == .Dotted && f.edges[10].label == .Some("maybe")
+    assert f.edges[11].line == .Thick && f.edges[11].label == .Some("sure")
+    assert f.edges[12].line == .Invisible
+}
+
+test "quoted edge labels nested brackets and styles" {
+    let f = test_flow("""
+        flowchart LR
+        A[Audio] --> B[Parakeet writes text<br/>'went to the capuchin']
+        B --> C{Any word that looks<br/>or sounds like a term?}
+        C -- no --> F[Paste as is]
+        C -- "capuchin ≈ Cappuccino" --> D[Score the same audio twice:<br/>as 'capuchin' and as 'Cappuccino']
+        D --> E(Call fn(x)) --> G[items[0]]
+        G -->|"a | b"| F
+        style D fill:#dcf5dc
+        """)?
+    assert f.nodes[f.edges[3].to].id == "D" && f.edges[3].label == .Some("capuchin ≈ Cappuccino")
+    assert f.nodes[f.edges[6].to].id == "F" && f.edges[6].label == .Some("a | b")
+    assert f.nodes[5].id == "E" && f.nodes[5].label == "Call fn(x)"
+    assert f.nodes[6].id == "G" && f.nodes[6].label == "items[0]"
+    assert f.nodes[f.edges[3].to].style.fill.is_some()
+}
+
+test "subgraphs nest and claim nodes" {
+    let f = test_flow("""
+        graph TB
+          c1-->a2
+          subgraph one [The first]
+            a1-->a2
+            subgraph inner
+              x1
+            end
+          end
+          subgraph "two"
+            b1-->b2
+          end
+          classDef hot fill:#f00
+          class a1 hot
+          style b1 fill:#0f0
+          click b2 callback
+          a1:::hot --> b1
+        """)?
+    let titles: Vec<str> = []
+    for sg in f.subgraphs { titles.push(sg.title.clone()) }
+    assert titles == ["The first", "inner", "two"]
+    assert f.subgraphs[1].parent == .Some(0)
+    assert f.nodes[0].id == "c1" && f.nodes[0].cluster.is_none()
+    assert f.nodes[1].id == "a2" && f.nodes[1].cluster == .Some(0)
+    assert f.nodes[3].id == "x1" && f.nodes[3].cluster == .Some(1)
+    assert f.nodes[5].id == "b2" && f.nodes[5].cluster == .Some(2)
+    assert f.nodes[2].id == "a1" && f.nodes[2].style.fill.is_some()
+    assert f.nodes[4].id == "b1" && f.nodes[4].style.fill.is_some()
+}
+
+test "quoted labels breaks and dashed ids" {
+    let f = test_flow("graph TD\n  web-server[\"Web (edge) server\"] --> db[(\"Postgres<br/>primary\")]")?
+    assert f.nodes[0].id == "web-server"
+    assert f.nodes[0].label == "Web (edge) server"
+    assert f.nodes[1].label == "Postgres\nprimary"
+}
+
+test "only sources where nothing reads are rejected" {
+    for src in ["graph TD", "graph TD\nend", "graph TD\n-->", "graph LR\n  this is not valid", "graph TD\n%% just a comment", "notADiagram\nA --> B"] {
+        assert (try parse(src)).is_err()
+    }
+}
+
+test "flowchart a statement that does not read is skipped" {
+    for (src, a, b) in [
+        ("graph XY\nA-->B", "A", "B"),
+        ("graph TD\nA -- --> B\nC --> D", "C", "D"),
+        ("graph TD\nA -->|unclosed B\nC --> D", "C", "D"),
+        ("graph TD\nA - B\nC --> D", "C", "D"),
+        ("graph TD\nsubgraph open\n  A --> B", "A", "B"),
+        ("graph TD\nend\nA --> B\nend", "A", "B"),
+        ("graph TD\nA --> \nC --> D", "C", "D")
+    ] {
+        let f = test_flow(src)?
+        assert flow_edges(f) == [(a.clone(), b.clone())]
+        assert f.nodes.len() == 2 && f.nodes[0].id == a && f.nodes[1].id == b
+    }
+}
+
+test "going past the bounds still rejects" {
+    let deep = "graph TD"
+    for d in 0..=MAX_DEPTH { deep.push("\nsubgraph s$d\nA$d") }
+    assert (try test_flow(deep)) is .Err(.DepthLimitExceeded { limit: MAX_DEPTH, .. })
+    let wide = "graph TD"
+    for i in 0..MAX_ITEMS { wide.push("\nN$i --> M$i") }
+    assert (try test_flow(wide)) is .Err(.ItemLimitExceeded { limit: MAX_ITEMS, .. })
+}
+
+test "flowchart charges every edge in a fan against the item budget" {
+    let left: Vec<str> = []
+    let right: Vec<str> = []
+    for i in 0..29 { left.push("a$i") }
+    for i in 0..49 { right.push("b$i") }
+    let src = "flowchart TD\n${std.text.join(left, " & ")} --> ${std.text.join(right, " & ")}\nextra"
+    let d = parse(src, 1500)?
+    let .Flowchart(f) = d.model else { fail Error.InternalError }
+    assert f.nodes.len() == 79 && f.edges.len() == 1421
+    assert (try parse(src, 1499)) is .Err(.ItemLimitExceeded { limit: 1499, .. })
+    assert (try parse(src, 1498)) is .Err(.ItemLimitExceeded { limit: 1498, .. })
+}
+
+test "flowchart keeps unicode identifiers and quoted delimiters in v11 labels" {
+    let f = test_flow("""
+        flowchart XY; direction RL
+        title "Queues"
+        一-二@{ shape: "CYL", label: "x, y } z" } --> α["a \\"quoted\\" word"]
+        direction LR
+        α --> 一-二
+        linkStyle default stroke:#111,stroke-width:2px
+        linkStyle 1 stroke-width:4px
+        """)?
+    assert f.title == .Some("Queues") && f.dir == .Left
+    assert flow_shapes(f) == [("一-二", "x, y } z", .Cylinder), ("α", "a \"quoted\" word", .Rect)]
+    assert flow_edges(f) == [("一-二", "α"), ("α", "一-二")]
+    assert f.edges[0].style.width == .Some(2.0) && f.edges[1].style.width == .Some(4.0)
+    assert_flow_hex(f.edges[1].style.stroke, "#111")
+}
+
+test "entity semicolons stay intact in pipe and inline edge labels" {
+    let f = test_flow("""
+        flowchart LR
+        A -->|read &amp; write #59; sync| B
+        B -- &lt;ok&gt; &quot;hi&quot; &apos;x&apos; #apos;y#apos; #quot;z#quot; #35;1 --> C
+        A &B; C --> D
+        """)?
+    assert flow_edges(f) == [("A", "B"), ("B", "C"), ("C", "D")]
+    assert f.edges[0].label == .Some("read & write ; sync")
+    assert f.edges[1].label == .Some("<ok> \"hi\" 'x' 'y' \"z\" #1")
+    assert f.edges[2].label.is_none()
+    assert statements("A &B; C --> D") == ["A &B", "C --> D"]
+    assert statements("A -->|&AMP;| B") == ["A -->|&AMP;| B"]
+    assert statements("café; #123456; #1234567; #;") == ["café", "#123456; #1234567", "#"]
+}
+
+priv fn assert_flow_hex(actual: Option<Color>, hex: str) needs { std.r#test.Asserts } {
+    assert actual is .Some(c) && color_hex(hex) is .Some(want) && same_color(c, want)
+}
+
+test "numeric hex colours do not swallow following statements" {
+    for hex in ["#333", "#123456"] {
+        let f = test_flow("flowchart LR\n  style A fill:$hex; A --> B")?
+        assert flow_edges(f) == [("A", "B")]
+        assert_flow_hex(f.nodes[0].style.fill, hex)
+    }
+    let cls = test_flow("flowchart LR\n  classDef c fill:#000000,stroke:#111; A:::c --> B")?
+    assert flow_edges(cls) == [("A", "B")]
+    assert_flow_hex(cls.nodes[0].style.fill, "#000000")
+    assert_flow_hex(cls.nodes[0].style.stroke, "#111")
+    let linked = test_flow("flowchart LR\n  linkStyle 0 stroke:#222; A --> B")?
+    assert flow_edges(linked) == [("A", "B")]
+    assert_flow_hex(linked.edges[0].style.stroke, "#222")
+    let labelled = test_flow("flowchart LR\n  style\tA fill:#333; A -->|a #59; #35;1 &amp; b| B")?
+    assert flow_edges(labelled) == [("A", "B")]
+    assert_flow_hex(labelled.nodes[0].style.fill, "#333")
+    assert labelled.edges[0].label == .Some("a ; #1 & b")
+    assert statements("CLASSDEF c fill:#123456; A --> B") == ["CLASSDEF c fill:#123456", "A --> B"]
+    assert statements("style A fill:#f00; stroke:#333; A --> B") == ["style A fill:#f00", "stroke:#333", "A --> B"]
+    assert statements("background-color: #1234; A --> B") == ["background-color: #1234", "A --> B"]
+    assert statements("style A&amp;B fill:#333; A --> B") == ["style A&amp;B fill:#333", "A --> B"]
+    for stmt in ["Idle --> Busy : step #59; 2", "A -->|color:#59; #35;1| B", "Busy :#333; ok", "mycolor:#333; ok", "cafécolor:#333; ok"] {
+        assert statements(stmt) == [stmt.clone()]
+    }
+}
+
+test "every v11 shape name reads and draws" {
+    let names: Vec<(str, NodeShape)> = [
+        ("rect", .Rect), ("event", .Round), ("pill", .Stadium), ("subproc", .Subroutine),
+        ("db", .Cylinder), ("circ", .Circle), ("dbl-circ", .DoubleCircle), ("odd", .Asymmetric),
+        ("question", .Diamond), ("prepare", .Hexagon), ("in-out", .LeanRight), ("out-in", .LeanLeft),
+        ("priority", .TrapBottom), ("manual", .TrapTop), ("start", .SmallCircle), ("junction", .FilledCircle),
+        ("stop", .FramedCircle), ("summary", .CrossedCircle), ("bang", .Bang), ("cloud", .Cloud),
+        ("card", .Card), ("collate", .Hourglass), ("com-link", .Bolt), ("comment", .BraceLeft),
+        ("brace-r", .BraceRight), ("braces", .Braces), ("delay", .Delay), ("das", .HCylinder),
+        ("disk", .LinedCylinder), ("display", .CurvedTrapezoid), ("div-proc", .DividedRect),
+        ("document", .Document), ("lin-doc", .LinedDocument), ("docs", .Documents), ("tag-doc", .TaggedDocument),
+        ("extract", .Triangle), ("manual-file", .FlippedTriangle), ("join", .Fork), ("internal-storage", .WindowPane),
+        ("shaded-process", .LinedRect), ("loop-limit", .NotchedPentagon), ("manual-input", .SlopedRect),
+        ("processes", .StackedRect), ("paper-tape", .Flag), ("stored-data", .BowRect),
+        ("tag-rect", .TaggedRect), ("text", .Text)
+    ]
+    let src = "flowchart TD\n"
+    for i in 0..names.len() {
+        src.push("  n$i@{ shape: ${names[i].0}, label: \"Step $i\" }\n")
+        if i > 0 { src.push("  n${i - 1} --> n$i\n") }
+    }
+    let f = test_flow(src)?
+    assert f.nodes.len() == names.len()
+    for i in 0..names.len() {
+        assert f.nodes[i].shape == names[i].1
+        assert f.nodes[i].label == "Step $i"
+    }
+    let _ = diagram(src, Style.light(), fixed)?
+}
+
+test "an unclosed shape is a rectangle with its text as written" {
+    let src = "flowchart LR\n  A[List + count] --> B[/items split view]\n  B --> C[Details]\n  C --> D[Pause / Resume / Delete]"
+    let f = test_flow(src)?
+    assert flow_shapes(f) == [
+        ("A", "List + count", .Rect), ("B", "/items split view", .Rect),
+        ("C", "Details", .Rect), ("D", "Pause / Resume / Delete", .Rect)
+    ]
+    assert flow_edges(f) == [("A", "B"), ("B", "C"), ("C", "D")]
+    let _ = diagram(src, Style.dark(), fixed)?
+    for (line, label) in [
+        ("A[\\back slash]", "\\back slash"),
+        ("A(open round", "open round"),
+        ("A[unclosed --> B", "unclosed --> B"),
+        ("A{\"quote never closes} --> B", "\"quote never closes} --> B"),
+        ("A@{ unclosed --> B", "A")
+    ] {
+        let chart = test_flow("graph TD\n$line")?
+        assert chart.nodes[0].label == label && chart.nodes[0].shape == .Rect
+    }
+    let unknown = test_flow("graph TD\nA@{ shape: not_a_shape } --> B")?
+    assert unknown.nodes[0].shape == .Rect
+}
+
+test "punctuation in labels is plain text" {
+    let src = "flowchart LR\n  a[setting.some_name] --> b[run_* + /go]\n  c[(store -> row)] --> d[Item.Worker]\n  d --> e[/api/v2/item]"
+    let f = test_flow(src)?
+    assert flow_shapes(f) == [
+        ("a", "setting.some_name", .Rect), ("b", "run_* + /go", .Rect),
+        ("c", "store -> row", .Cylinder), ("d", "Item.Worker", .Rect), ("e", "/api/v2/item", .Rect)
+    ]
+    assert flow_edges(f) == [("a", "b"), ("c", "d"), ("d", "e")]
+    let _ = diagram(src, Style.light(), fixed)?
+}
+
+test "every prefix of a source parses or falls back without panicking" {
+    let src = "flowchart TD\n  A[Start] -->|go| B{Ok?}\n  B -- yes --> C([Done])\n  B -.->|no| A\n  subgraph s [Group]\n    C --> D[(Store)]\n  end"
+    assert_prefixes_never_panic(src, false)
+}
+
+test "nested and mutual subgraph placeholders redirect only to kept members" {
+    let nested = test_flow("flowchart TD\nStart --> outer\nsubgraph outer\n  inner\n  subgraph inner\n    Leaf[Leaf]\n  end\nend")?
+    for n in nested.nodes { assert n.id != "outer" && n.id != "inner" }
+    assert flow_edges(nested) == [("Start", "Leaf")]
+    assert nested.edges[0].on_cluster == (.None, .Some(0))
+    assert draw_flowchart(nested, Style.dark(), fixed).is_some()
+    let empty = test_flow("flowchart TD\nStart --> outer\nsubgraph outer\n  inner\n  subgraph inner\n  end\nend")?
+    assert empty.nodes.len() == 3
+    assert flow_edges(empty) == [("Start", "outer")]
+    let mutual = test_flow("flowchart TD\nStart --> a\nsubgraph a\n  b\nend\nsubgraph b\n  a\nend")?
+    assert mutual.nodes.any({ n => n.id == "a" })
+    assert mutual.nodes.any({ n => n.id == "b" })
+    for e in mutual.edges { assert e.from < mutual.nodes.len() && e.to < mutual.nodes.len() }
+    assert flow_edges(mutual) == [("Start", "a")]
+    assert draw_flowchart(mutual, Style.light(), fixed).is_some()
+    let bare = test_flow("flowchart TD\nsubgraph a\n  b\nend\nsubgraph b\n  a\nend\na --> b")?
+    assert flow_edges(bare) == [("a", "b")]
+    assert draw_flowchart(bare, Style.light(), fixed).is_some()
+}
+
+test "boundary points sit on the outline" {
+    let c = pt(0.0, 0.0)
+    let tall = boundary(.Rect, c, pt(100.0, 40.0), pt(0.0, 100.0))
+    let wide = boundary(.Rect, c, pt(100.0, 40.0), pt(100.0, 0.0))
+    assert tall.x == 0.0 && tall.y == 20.0
+    assert wide.x == 50.0 && wide.y == 0.0
+    let d = boundary(.Diamond, c, pt(100.0, 40.0), pt(100.0, 40.0))
+    assert (d.x.abs() / 50.0 + d.y.abs() / 20.0 - 1.0).abs() < 0.0001
+    let e = boundary(.Circle, c, pt(40.0, 40.0), pt(30.0, 40.0))
+    assert (dist(c, e) - 20.0).abs() < 0.0001
+}
+
+priv fn flow_bounds(points: [Point]) -> Rect {
+    let b = rect(points[0].x, points[0].y, points[0].x, points[0].y)
+    for p in points {
+        b.x0 = b.x0.min(p.x)
+        b.x1 = b.x1.max(p.x)
+        b.y0 = b.y0.min(p.y)
+        b.y1 = b.y1.max(p.y)
+    }
+    b
+}
+
+priv fn flow_grid_gaps(c: Canvas) -> Point {
+    let a = flow_bounds(c.regions[0])
+    let b = flow_bounds(c.regions[1])
+    let other = flow_bounds(c.regions[2])
+    let gap = if a.x0 <= other.x0 { other.x0 - a.x1 } else { a.x0 - other.x1 }
+    pt(gap, b.y0 - a.y1)
+}
+
+priv fn flow_geometry(p: Style) -> Vec<f32> {
+    [p.rect_min_width, p.rect_min_height, p.rect_pad_x, p.rect_pad_y, p.rect_radius, p.node_spacing, p.rank_spacing]
+}
+
+priv fn test_flow_canvas(f: Flowchart, paint: Style) -> Canvas fails { Error } {
+    flowchart_canvas(f, paint, fixed) ?? fail .InternalError
+}
+
+priv fn assert_flow_paths(a: Scene, b: Scene) needs { std.r#test.Asserts } {
+    assert a.size().width == b.size().width && a.size().height == b.size().height
+    assert a.paths.len() == b.paths.len()
+    for i in 0..a.paths.len() {
+        let x: view Path = a.paths[i]
+        let y: view Path = b.paths[i]
+        assert x.fill == y.fill && x.closed == y.closed && x.width == y.width && x.cap == y.cap
+        assert same_color(x.color, y.color)
+        assert x.points.len() == y.points.len()
+        for j in 0..x.points.len() {
+            assert x.points[j].x == y.points[j].x && x.points[j].y == y.points[j].y
+        }
+    }
+}
+
+test "flowchart geometry default matches baseline dimensions radius and spacing" {
+    let base = Style.light()
+    let explicit = Style {
+        rect_min_width: 60.0, rect_min_height: 36.0, rect_pad_x: 14.0, rect_pad_y: 8.0,
+        rect_radius: 3.0, node_spacing: 36.0, rank_spacing: 44.0, ..base.clone()
+    }
+    assert flow_geometry(base) == flow_geometry(explicit)
+    let src = "flowchart TD\n  A[Hi] --> B[Left]\n  C[Hi] --> D[Right]"
+    let s0 = diagram(src, base, fixed)?
+    let s1 = diagram(src, explicit, fixed)?
+    assert_flow_paths(s0, s1)
+    assert s0.full.width == s1.full.width && s0.full.height == s1.full.height
+    assert s0.labels.len() == s1.labels.len()
+    for i in 0..s0.labels.len() {
+        let x: view Label = s0.labels[i]
+        let y: view Label = s1.labels[i]
+        assert x.key == y.key && x.text == y.text && x.anchor == y.anchor && x.wrap == y.wrap
+        assert x.at.x == y.at.x && x.at.y == y.at.y
+        assert x.size.width == y.size.width && x.size.height == y.size.height
+        assert x.font.size == y.font.size && x.font.weight == y.font.weight
+        assert x.font.line_height == y.font.line_height && x.font.italic == y.font.italic
+        assert same_color(x.color, y.color)
+        assert x.whole_code == y.whole_code && x.code.is_empty() && y.code.is_empty()
+    }
+    let f = test_flow(src)?
+    let c = test_flow_canvas(f, base)?
+    let a = flow_bounds(c.regions[0])
+    assert (a.x1 - a.x0 - 60.0).abs() < 0.001
+    assert (a.y1 - a.y0 - 36.0).abs() < 0.001
+    assert c.regions[0].len() == 28
+    assert (a.x1 - c.regions[0][0].x - 3.0).abs() < 0.001
+    let gaps = flow_grid_gaps(c)
+    assert (gaps.x - 36.0).abs() < 0.001 && (gaps.y - 44.0).abs() < 0.001
+}
+
+priv fn flow_poly_distance(p: Point, poly: [Point]) -> f32 {
+    let best = std.f32.INFINITY
+    for i in 0..poly.len() {
+        let a = poly[i]
+        let b = poly[(i + 1) % poly.len()]
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let len2 = dx * dx + dy * dy
+        let t = if len2 > 1e-9 { (((p.x - a.x) * dx + (p.y - a.y) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 }
+        best = best.min(dist(p, pt(a.x + dx * t, a.y + dy * t)))
+    }
+    best
+}
+
+test "flowchart geometry overrides rect size padding radius and independent spacing" {
+    let base = Style.light()
+    let custom = Style {
+        rect_min_width: 120.0, rect_min_height: 28.0, rect_pad_x: 12.0, rect_pad_y: 4.0,
+        rect_radius: 6.0, ..base.clone()
+    }
+    let f = test_flow("flowchart TD\n  A[Hi] --> B[SuperLongUnbrokenNodeLabelIdentifier<br/>Second line]\n  A --> C(Round)\n  A --> D{Decide}")?
+    let original = test_flow_canvas(f, base)?
+    let c = test_flow_canvas(f, custom)?
+    let a = flow_bounds(c.regions[0])
+    let b = flow_bounds(c.regions[1])
+    assert (a.x1 - a.x0 - 120.0).abs() < 0.001 && (a.y1 - a.y0 - 28.0).abs() < 0.001
+    assert b.x1 - b.x0 > 120.0 && b.y1 - b.y0 > 28.0
+    assert c.regions[0].len() == 28
+    assert (a.x1 - c.regions[0][0].x - 6.0).abs() < 0.001
+    for l in c.labels { assert l.font.size == base.font.size }
+    for i in 2..4 {
+        let old = flow_bounds(original.regions[i])
+        let now = flow_bounds(c.regions[i])
+        assert ((now.x1 - now.x0) - (old.x1 - old.x0)).abs() < 0.001
+        assert ((now.y1 - now.y0) - (old.y1 - old.y0)).abs() < 0.001
+    }
+    let sharp = test_flow_canvas(f, Style { rect_radius: 0.0, ..custom.clone() })?
+    assert sharp.regions[0].len() == 4
+    let pill = test_flow_canvas(f, Style { rect_radius: 999.0, ..custom.clone() })?
+    assert (flow_bounds(pill.regions[0]).x1 - pill.regions[0][0].x - 14.0).abs() < 0.001
+
+    let lf = test_flow("flowchart TD\n  A[Hi] --> A")?
+    let lc = test_flow_canvas(lf, Style { rect_radius: 14.0, ..custom.clone() })?
+    let box = flow_bounds(lc.regions[0])
+    assert !lc.ops[0].fill && !lc.ops[0].closed && lc.ops[1].fill
+    for i in 0..2 {
+        let p = lc.ops[i].points[0]
+        assert p.x < box.x1 - 1.5
+        assert flow_poly_distance(p, lc.regions[0]) < 0.01
+    }
+    let grid = test_flow("flowchart TD\n  A[Hi] --> B[Lo]\n  C[Hi] --> D[Lo]")?
+    let wide = test_flow_canvas(grid, Style { node_spacing: 72.0, ..base.clone() })?
+    let tight = test_flow_canvas(grid, Style { rank_spacing: 20.0, ..base.clone() })?
+    let w = flow_grid_gaps(wide)
+    let t = flow_grid_gaps(tight)
+    assert (w.x - 72.0).abs() < 0.001 && (w.y - 44.0).abs() < 0.001
+    assert (t.x - 36.0).abs() < 0.001 && (t.y - 20.0).abs() < 0.001
+    for other in ["stateDiagram-v2\n  Idle --> Running", "sequenceDiagram\n  A->>B: ping"] {
+        let normal = diagram(other, base, fixed)?
+        let changed = diagram(other, custom, fixed)?
+        assert_flow_paths(normal, changed)
+    }
+}
+
+test "flowchart geometry sanitizes non finite and negative inputs and keys cache" {
+    let base = Style.light()
+    let bad = Style {
+        rect_min_width: std.f32.NAN, rect_min_height: -12.0, rect_pad_x: std.f32.INFINITY, rect_pad_y: -std.f32.INFINITY,
+        rect_radius: std.f32.NAN, node_spacing: -5.0, rank_spacing: std.f32.INFINITY, ..base.clone()
+    }
+    let zero = Style {
+        rect_min_width: 0.0, rect_min_height: 0.0, rect_pad_x: -0.0, rect_pad_y: 0.0,
+        rect_radius: -4.0, node_spacing: -0.0, rank_spacing: 0.0, ..base.clone()
+    }
+    assert flow_geometry(sanitize_style(bad)) == flow_geometry(sanitize_style(zero))
+    let src = "flowchart TD\n  A[Alpha] --> B[Beta]"
+    let sc = diagram(src, bad, fixed)?
+    assert sc.size().width.is_finite() && sc.size().height.is_finite()
+    for l in sc.labels { assert l.at.x.is_finite() && l.at.y.is_finite() }
+    let huge = Style {
+        rect_min_width: 1e30, rect_min_height: 1e30, rect_pad_x: 1e30, rect_pad_y: 1e30,
+        rect_radius: 1e30, node_spacing: 1e30, rank_spacing: 1e30, ..base.clone()
+    }
+    let big = diagram(src, huge, fixed)?
+    assert big.size().width.is_finite() && big.size().height.is_finite()
+    let d = parse(src)?
+    let regular = layout(d, base, fixed)?
+    let wide = layout(d, Style { rect_min_width: 160.0, ..base }, fixed)?
+    assert wide.full.width > regular.full.width
+}

@@ -1,0 +1,9 @@
+apps/blood/pkg/ui/** linguist-vendored
+apps/blood/pkg/abi/** linguist-vendored
+apps/blood/pkg/svg/** linguist-vendored
+apps/blood/pkg/tree_sitter/** linguist-vendored
+apps/blood/pkg/bgpu/** linguist-vendored
+apps/blood/pkg/webgpu/include/** linguist-vendored
+apps/blood/pkg/grammars/** linguist-generated
+apps/blood/pkg/highlights/module.blood linguist-generated
+apps/blood/data/embedded.blood linguist-generated

@@ -1,0 +1,238 @@
+namespace mrow.detail.filter
+
+@derive(Copy, Eq)
+pub enum Choice { Hide(data.file_category.Category), Exports }
+
+@derive(Copy)
+pub enum Msg {
+    Chip(Choice)
+    ShowAll
+}
+
+pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    match m {
+        .Chip(.Hide(c)) => change(mut app, mut fx, { h => h.toggled(c) })
+        .Chip(.Exports) => change(mut app, mut fx, { h => with_exports(h) })
+        .ShowAll => show_all(mut app, mut fx)
+    }
+}
+
+pub fn hide(app: mrow.App) -> Option<data.file_category.Hide> {
+    if app.store.prefs.commits_mode { .None } else { .Some(app.store.prefs.quick_hide()) }
+}
+
+pub fn filtered(files: [data.FileDiff], hide: data.file_category.Hide, revealed: [u64]) -> data.file_category.Filtered {
+    let kinds: Vec<Option<data.file_category.Category>> = []
+    for f in files { kinds.push(data.file_category.category(f)) }
+    data.file_category.Filtered.new(kinds, data.exports.by_file(files), hide, revealed)
+}
+
+pub fn revealed(app: mrow.App, item: data.MergeRequest, files: [data.FileDiff]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if app.revealed.version() == 0 { return out }
+    for f in 0..files.len() { if app.revealed.holds(item.id, files[f].id()) { out.push(f) } }
+    out
+}
+
+pub fn current(app: mrow.App, item: data.MergeRequest, files: [data.FileDiff]) -> data.file_category.Filtered {
+    if hide(app) is .Some(h) && h != data.file_category.Hide.none() { filtered(files, h, revealed(app, item, files)) }
+    else { data.file_category.Filtered.off(files.len()) }
+}
+
+pub fn reveal(mut app: mrow.App, id: str, f: u64) {
+    let .Some(h) = hide(app) else { return }
+    let .Some(load) = app.store.review_files(id) else { return }
+    let .Some(files) = load.value() else { return }
+    if f >= files.len() { return }
+    let exported = h.only_exports && !data.exports.declarations(files[f]).is_empty()
+    if !h.excludes(data.file_category.category(files[f]), exported) { return }
+    let file = files[f].id()
+    app.revealed.insert(id, file)
+}
+
+pub fn threads_on_hidden(files: [data.FileDiff], threads: [data.Discussion], filter: data.file_category.Filtered) -> u64 {
+    let n: u64 = 0
+    for thread in threads {
+        if !mrow.detail.is_open(thread) { continue }
+        let .Some(i) = thread.notes.find_index({ note => !note.system }) else { continue }
+        let .Some(at) = thread.notes[i].position else { continue }
+        for named in [at.new_path.clone(), at.old_path.clone()] {
+            let .Some(path) = named else { continue }
+            if path.is_empty() { continue }
+            if files.find_index({ f => f.new_path == path || f.old_path == path }) is .Some(f) {
+                if filter.is_hidden(f) { n += 1 }
+                break
+            }
+        }
+    }
+    n
+}
+
+priv fn with_exports(h: data.file_category.Hide) -> data.file_category.Hide {
+    let next = h
+    next.only_exports = !h.only_exports
+    next
+}
+
+priv fn change(mut app: mrow.App, mut fx: mrow.Fx, to: |data.file_category.Hide| -> data.file_category.Hide) {
+    app.store.prefs.quick_filter_hidden = to(app.store.prefs.quick_hide()).keys()
+    app.store.settings_changed()
+    app.revealed.clear()
+    let .Some(id) = app.store.selected_id.clone() else { return }
+    if app.spies.contains(id) {
+        mrow.detail.with_spy(mut app, id) { mut spy =>
+            spy.file = .None
+            spy.aimed = .None
+            spy.hunks.clear()
+        }
+    }
+    let n: u64 = 0
+    if app.store.item(id) is .Some(item) && app.store.review_files(id) is .Some(load) && load.value() is .Some(files) {
+        n = current(app, item, files.view_of()).hidden_count()
+    }
+    fx.push(.Announce(fx.window, if n == 0 { "Showing every file" } else { "${files_word(n)} hidden" }))
+}
+
+pub fn show_all(mut app: mrow.App, mut fx: mrow.Fx) { change(mut app, mut fx, { _ => data.file_category.Hide.none() }) }
+
+priv fn open_threads(n: u64) -> str { if n == 1 { "1 open thread" } else { "$n open threads" } }
+
+priv fn files_word(n: u64) -> str { if n == 1 { "1 file" } else { "$n files" } }
+
+priv fn describes(c: data.file_category.Category) -> str {
+    match c {
+        .Tests => "Test files, snapshots and fixtures"
+        .Stories => "Storybook stories"
+        .Generated => "Lockfiles, generated code, and files the forge marks as generated"
+    }
+}
+
+pub fn shows_bar(page: mrow.detail.Page) -> bool { !page.commits && page.filter.offers() }
+
+priv const CHIP_GAP: f32 = 6.0
+priv const CHIP_INSIDE: f32 = 7.0 + 16.0 + 6.0 + 6.0 + 9.0
+
+priv fn word_type() -> kit.Type { kit.sans(12.0, kit.REGULAR) }
+
+priv struct Part { priv word: str = "", priv choice: Choice, priv n: u64 }
+
+priv fn parts(page: mrow.detail.Page) -> Vec<Part> {
+    let out: Vec<Part> = []
+    for c in data.file_category.CATEGORIES {
+        let n = page.filter.count(c)
+        if n > 0 { out.push(Part { word: if out.is_empty() { "Hide" } else { "" }, choice: .Hide(c), n }) }
+    }
+    if page.filter.offers_exports() { out.push(Part { word: "Only", choice: .Exports, n: page.filter.exported }) }
+    out
+}
+
+priv fn title_of(c: Choice) -> str { match c { .Hide(of) => of.name(), .Exports => "Exported changes" } }
+
+priv fn part_width(part: Part) -> f32 {
+    let title: f32 = match part.choice { .Hide(.Tests) => 31.0, .Hide(.Stories) => 40.4, .Hide(.Generated) => 60.3, .Exports => 104.4 }
+    let word: f32 = match part.word { "" => 0.0, "Hide" => 26.5 + CHIP_GAP, _ => 26.5 + CHIP_GAP }
+    word + CHIP_INSIDE + title + 7.8 * "${part.n}".len().to_f32()
+}
+
+pub fn chips_width(page: mrow.detail.Page) -> f32 {
+    let w: f32 = 0.0
+    let all = parts(page)
+    for i in 0..all.len() { w += part_width(all[i]) + (if i > 0 { CHIP_GAP } else { 0.0 }) }
+    w
+}
+
+pub fn chips(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
+    if !shows_bar(page) { return }
+    if mrow.detail.chips_on_toolbar(app, page, at).is_some() { lines(app, page, mut v, at, 100_000.0); return }
+    v.col("filter-rule", ui.Box { h: .Fixed(5.0), pad: ui.Insets { left: 12.0, right: 12.0, top: 4.0 } }) { mut v => kit.rule(mut v, at.p, "rule") }
+    v.row("filter-row", ui.Box { h: .Hug, min_h: 38.0, align: .Center, pad: ui.Insets.xy(12.0, 6.0) }) { mut v => lines(app, page, mut v, at, at.width - 26.0) }
+}
+
+priv fn lines(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, room: f32) {
+    let all = parts(page)
+    let hide = app.store.prefs.quick_hide()
+    let widths: Vec<f32> = []
+    for part in all { widths.push(part_width(part)) }
+    v.col("quick-filter-chips", ui.Box { w: .Hug, h: .Hug, gap: CHIP_GAP }) { mut v =>
+        v.name("Filter files")
+        for line in mrow.detail.lines_of(widths, CHIP_GAP, room) {
+            v.row("line-${line.0}", ui.Box { w: .Hug, h: .Hug, gap: CHIP_GAP, align: .Center }) { mut v =>
+                for i in line.0..line.1 {
+                    if !all[i].word.is_empty() { kit.label(mut v, "word-$i", all[i].word, word_type(), at.p.tertiary) }
+                    chip(app, mut v, at, all[i], match all[i].choice { .Hide(c) => hide.hides(c), .Exports => hide.only_exports })
+                }
+            }
+        }
+    }
+}
+
+priv fn chip(app: mrow.App, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, part: Part, on: bool) {
+    let p = at.p
+    let (key, label, says): (str, str, str) = match part.choice {
+        .Hide(c) => (c.key(), "Hide ${std.text.lower(c.name())}", describes(c))
+        .Exports => (data.file_category.EXPORTED_CHANGES.clone(), "Show only files with exported changes",
+            "Show only files with changed Rust, JavaScript or TypeScript export declarations")
+    }
+    let skin = kit.Skin { fill: if on { p.paper } else { ui.Color.clear() }, hover: p.hover, press: p.selected, ink: p.text, border: if on { p.strong_line } else { ui.Color.clear() } }
+    let st = v.style(skin.style(7.0, true))
+    v.row("quick-filter-$key", ui.Box { w: .Hug, h: .Fixed(26.0), gap: 6.0, align: .Center, style: st, pad: ui.Insets { left: 7.0, right: 9.0 } }) { mut v =>
+        kit.press(mut v, .DetailFilter(at.window, .Chip(part.choice)), "$label, ${files_word(part.n)}", if on { ui.CHECKED } else { 0u8 }, "")
+        let mark = v.style(ui.Style { bg: if on { .Some(p.accent) } else { .None }, border_w: 1.0, border: .Some(if on { p.accent } else { p.secondary }), radius: kit.RADIUS_SM })
+        v.row("mark", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), style: mark, align: .Center, justify: .Center }) { mut v =>
+            if on { kit.icon(mut v, "check", kit.icons.CHECK, 10.0, if kit.contrast(p.paper, p.accent) >= kit.contrast(p.text, p.accent) { p.paper } else { p.text }) }
+        }
+        let ink = if on { p.text } else { p.secondary }
+        kit.face(mut v, "title", title_of(part.choice), kit.sans(12.0, kit.MEDIUM), ink, ink)
+        kit.face(mut v, "n", "${part.n}", word_type().tabular(), p.tertiary, p.tertiary)
+    }
+    mrow.detail.tip(mut v, app, at, says)
+}
+
+pub fn has_status(page: mrow.detail.Page) -> bool { page.filter.hidden_count() > 0 }
+pub fn status(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
+    if !has_status(page) { return }
+    let says = summary(app, page)
+    mrow.detail.moved.strip(mut v, at, "quick-filter-status", "") { mut v =>
+        let action = mrow.detail.moved.button_width(mut v, "Show All", false)
+        mrow.detail.moved.strip_words(app, mut v, at, says, action)
+        mrow.detail.moved.strip_button(mut v, at.p, "quick-filter-show-all", .None, "Show All", "Show all files", .DetailFilter(at.window, .ShowAll))
+    }
+}
+
+pub fn summary(app: mrow.App, page: mrow.detail.Page) -> str {
+    let said: Vec<str> = ["${page.filter.hidden_count()} hidden"]
+    let looks = mrow.detail.since.hidden(app, page)
+    if !looks.is_empty() { said.push(move looks) }
+    if page.placed.on_hidden > 0 { said.push(open_threads(page.placed.on_hidden)) }
+    std.text.join(said, " · ")
+}
+
+pub fn all_hidden(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
+    let p = at.p
+    let filter = page.filter
+    let kinds: Vec<str> = []
+    for c in data.file_category.CATEGORIES { if filter.count(c) > 0 { kinds.push(c.counted(filter.count(c))) } }
+    let threads = page.placed.on_hidden
+    let g = mrow.detail.slab(mut v, "edge", at.width, ui.Box { h: .Hug, pad: ui.Insets.xy(1.0, 0.0) }, .Middle, p.well, p.line)
+    v.col("all-hidden", ui.Box { h: .Hug, align: .Center, pad: ui.Insets.xy(0.0, 28.0) }) { mut v =>
+        kit.label(mut v, "title", if filter.files() == 1 { "The one file is hidden" } else { "All ${filter.files()} files are hidden" }, kit.sans(13.0, kit.MEDIUM).tabular(), p.text)
+        if !kinds.is_empty() {
+            v.spacer("a", .Fill, .Fixed(6.0))
+            kit.label(mut v, "kinds", std.text.join(kinds, " · "), word_type().tabular(), p.secondary)
+        }
+        if threads > 0 {
+            v.spacer("b", .Fill, .Fixed(6.0))
+            v.row("threads", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                kit.icon(mut v, "i", kit.icons.BUBBLE_LINE_12, 12.0, p.accent)
+                kit.label(mut v, "t", "${open_threads(threads)} in them", kit.sans(12.0, kit.MEDIUM), p.text)
+            }
+        }
+        v.spacer("c", .Fill, .Fixed(14.0))
+        kit.action_button(mut v, p, "quick-filter-show-all-empty", kit.ActionButton { title: "Show All" }, .DetailFilter(at.window, .ShowAll))
+    }
+    v.end(move g)
+}
+
+pub fn show_all_button(mut v: ui.View<mrow.Msg>, at: mrow.detail.At, key: str) {
+    kit.action_button(mut v, at.p, key, kit.ActionButton { title: "Show All" }, .DetailFilter(at.window, .ShowAll))
+}

@@ -1,0 +1,598 @@
+namespace data.drafts
+
+const A: str = "src/a.rs→src/a.rs"
+const FILE: str = "/kept/drafts.json"
+const MR: str = "gitlab:a!1"
+const TWO_LINES: str = "@@ -1,2 +1,2 @@\n a\n-b\n+c\n"
+const THREE: str = "@@ -1,1 +1,4 @@\n a\n+one()\n+two()\n+three()\n"
+const THREE_LOWER: str = "@@ -1,1 +1,5 @@\n a\n+added()\n+one()\n+two()\n+three()\n"
+
+priv fn now() -> data.Date { data.Date.from_seconds(1_800_000_000) }
+
+priv fn later(ms: i64) -> data.Date { now().plus(ms) }
+
+priv fn at(ms: u64) -> u64 { ms * 1_000_000 }
+
+priv struct Disk {
+    text: str = "",
+}
+
+priv fn Disk.keep(mut d: Disk, save: Option<data.Job>) {
+    if save is .Some(job) && job is .SaveText { path, text } {
+        assert path == FILE
+        d.text = text.clone()
+    }
+}
+
+priv fn Disk.open(d: Disk, mut drafts: Map<data.DraftKey, str>, when: data.Date) -> Saver { Saver.open(FILE, .Some(d.text.clone()), mut drafts, when) }
+
+priv fn Disk.kept(d: Disk, when: data.Date) -> Vec<SavedDraft> { decode(d.text, seconds(when)) }
+
+priv fn Disk.texts(d: Disk, when: data.Date) -> Vec<str> {
+    let out: Vec<str> = []
+    for draft in d.kept(when) { out.push(draft.text.clone()) }
+    out
+}
+
+priv fn poll(mut s: Saver, mut drafts: Map<data.DraftKey, str>, store: Store, mut disk: Disk, ms: u64, when: data.Date) -> Step {
+    let changes = store.changes()
+    let step = s.step(mut drafts, changes, none(), none(), at(ms), when)
+    disk.keep(step.save)
+    step
+}
+
+priv fn quit(mut s: Saver, mut drafts: Map<data.DraftKey, str>, store: Store, mut disk: Disk, when: data.Date) {
+    let changes = store.changes()
+    disk.keep(s.save_now(mut drafts, changes, when))
+}
+
+priv fn none() -> Set<data.DraftKey> { Set.new<data.DraftKey>() }
+
+priv fn no_drafts() -> Map<data.DraftKey, str> { Map.new<data.DraftKey, str>() }
+
+priv struct Store {
+    id: str = "mr",
+    files: Option<Vec<data.FileDiff>> = .None,
+    head: Option<str> = .None,
+}
+
+priv fn store_with(diff: str) -> Store { Store { files: .Some([file(diff)]) } }
+
+priv fn at_head(diff: str, head: str) -> Store { Store { files: .Some([file(diff)]), head: .Some(head.clone()) } }
+
+priv fn Store.changes(s: Store) -> Vec<Changes> from { s } {
+    let .Some(files) = s.files else { return [] }
+    let head: Option<view str> = if s.head is .Some(h) { .Some(h) } else { .None }
+    [Changes { id: s.id, files, head }]
+}
+
+priv fn file(diff: str) -> data.FileDiff { data.list_samples.file("src/a.rs", "src/a.rs", diff, false) }
+
+priv fn line(index: u64) -> data.DraftKey { .Line("mr", A, index) }
+
+priv fn on_lines(drafts: Map<data.DraftKey, str>) -> Vec<(u64, str)> {
+    let found: Vec<(u64, str)> = []
+    drafts.for_each { key, text => if key is .Line(_, _, index) { found.push((index, text.clone())) } }
+    found.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    found
+}
+
+priv fn drafts_of(entries: [(data.DraftKey, str)]) -> Map<data.DraftKey, str> {
+    let out = no_drafts()
+    for i in 0..entries.len() { out.insert(entries[i].0.clone(), entries[i].1.clone()) }
+    out
+}
+
+priv fn plain(key: SavedKey, text: str, updated_at: f64) -> SavedDraft { SavedDraft { key: key.clone(), text: text.clone(), updated_at } }
+
+test "a draft round trips through save and load" {
+    let disk = Disk {}
+    let context: data.DraftKey = .Context(MR, A, 42)
+    let drafts = drafts_of([(.Comment(MR), "A new comment"), (.Reply(MR, "t1"), "A reply"), (.Summary(MR), "Looks good"), (context.clone(), "On a context line")])
+    let store = at_head(TWO_LINES, "head-a")
+    store.id = MR
+    let saver = disk.open(mut drafts, now())
+    let first = poll(mut saver, mut drafts, store, mut disk, 0, now())
+    assert disk.kept(now()).is_empty()
+    assert first.due == .Some(at(1000))
+    let _ = poll(mut saver, mut drafts, store, mut disk, 1000, later(1000))
+    assert disk.kept(later(1000)).len() == 4
+
+    let back = no_drafts()
+    let restored = disk.open(mut back, later(2000))
+    assert back.len() == 3
+    let step = poll(mut restored, mut back, store, mut disk, 0, later(2000))
+    assert step.changed && back.len() == 4
+    for (key, text) in drafts.entries() { assert back.lookup(key) == .Some(text.clone()) }
+    assert back.contains(.Comment(MR))
+    assert back.contains(context)
+}
+
+test "edit drafts are not saved" {
+    let disk = Disk {}
+    let drafts = drafts_of([(.Comment(MR), "Keep me"), (.Edit(MR, 7), "An edit of a pending comment"), (.Revise(MR, "t1", 8), "An edit of a posted comment")])
+    let saver = disk.open(mut drafts, now())
+    let _ = poll(mut saver, mut drafts, Store {}, mut disk, 0, now())
+    let _ = poll(mut saver, mut drafts, Store {}, mut disk, 1000, later(1000))
+    let saved = disk.kept(later(1000))
+    assert saved.len() == 1
+    assert saved[0].key == .Comment { item: MR }
+    assert saved[0].text == "Keep me"
+}
+
+test "an empty draft is removed" {
+    let key: data.DraftKey = .Comment("gitlab:a!1")
+    let disk = Disk {}
+    let drafts = drafts_of([(key.clone(), "To be emptied")])
+    let saver = disk.open(mut drafts, now())
+    let _ = poll(mut saver, mut drafts, Store {}, mut disk, 0, now())
+    let _ = poll(mut saver, mut drafts, Store {}, mut disk, 1000, later(1000))
+    assert disk.kept(later(1000)).len() == 1
+
+    drafts.insert(key, "  \n\t ")
+    let _ = poll(mut saver, mut drafts, Store {}, mut disk, 2000, later(2000))
+    assert disk.kept(later(2000)).is_empty()
+}
+
+test "the 200 and 30 day limits hold" {
+    let day: f64 = 24.0 * 3600.0
+    let wall: f64 = seconds(now())
+    let raw: Vec<SavedDraft> = []
+    for i in 0..205 { raw.push(plain(.Comment { item: "gitlab:a!$i" }, "draft $i", wall - (205 - i).to_f64())) }
+    raw.push(plain(.Comment { item: "gitlab:a!9999" }, "draft 9999", wall - 31.0 * day))
+    let disk = Disk { text: std.json.encode(SavedFile { version: VERSION, drafts: raw.clone() }) }
+    let read = disk.kept(now())
+    assert read.len() == MAX_DRAFTS
+    assert !read.any({ d => d.key == .Comment { item: "gitlab:a!9999" } })
+    assert read.all({ d => d.updated_at >= wall - 30.0 * day })
+    assert read.any({ d => d.key == .Comment { item: "gitlab:a!204" } })
+    assert !read.any({ d => d.key == .Comment { item: "gitlab:a!0" } })
+
+    disk.text = encode([plain(.Comment { item: "gitlab:a!huge" }, std.text.repeat("x", MAX_DRAFT_BYTES + 100), wall)], wall)
+    let capped = disk.kept(now())
+    assert capped.len() == 1
+    assert capped[0].text.len() == MAX_DRAFT_BYTES
+    disk.text = encode([plain(.Comment { item: "gitlab:a!huge" }, std.text.repeat("→", MAX_DRAFT_BYTES / 3 + 2), wall)], wall)
+    assert disk.kept(now())[0].text.len() == MAX_DRAFT_BYTES - 1
+
+    let drafts = no_drafts()
+    let _ = disk.open(mut drafts, now())
+    assert drafts.len() == 1
+    drafts.clear()
+    raw.truncate(205)
+    disk.text = encode(raw, wall)
+    let _ = disk.open(mut drafts, now())
+    assert drafts.len() == MAX_DRAFTS
+}
+
+test "a corrupt file loads as no drafts and does not crash" {
+    let drafts = no_drafts()
+    for text in ["{ not json at all", "", "[]", "{\"version\":1}", "{\"version\":1,\"drafts\":[{\"key\":{\"kind\":\"other\"}}]}"] {
+        let disk = Disk { text: text.clone() }
+        assert disk.kept(now()).is_empty()
+        let saver = disk.open(mut drafts, now())
+        assert drafts.is_empty()
+        assert saver.pending.is_empty() && saver.tracked.is_empty()
+    }
+    let other = Disk { text: std.json.encode(SavedFile { version: VERSION + 1, drafts: [plain(.Comment { item: "a" }, "x", seconds(now()))] }) }
+    assert other.kept(now()).is_empty()
+}
+
+test "line drafts save the line and what it said and come back on it" {
+    let disk = Disk {}
+    let store = store_with(TWO_LINES)
+    let key = line(3)
+    let drafts = drafts_of([(key.clone(), "On the added line")])
+    let saver = disk.open(mut drafts, now())
+    let _ = poll(mut saver, mut drafts, store, mut disk, 0, now())
+    let _ = poll(mut saver, mut drafts, store, mut disk, 1000, later(1000))
+
+    let saved = disk.kept(later(1000))
+    assert saved.len() == 1
+    assert saved[0].key == .Line { item: "mr", file: A, side: .New, line: 2 }
+    assert saved[0].text == "On the added line" && saved[0].line_text == .Some("c") && !saved[0].unplaced
+
+    let back = no_drafts()
+    let next = disk.open(mut back, later(2000))
+    assert back.is_empty()
+    let _ = poll(mut next, mut back, store, mut disk, 0, later(2000))
+    assert back.lookup(key) == .Some("On the added line")
+}
+
+priv fn saved_on_c(when: data.Date) -> Disk {
+    let disk = Disk {}
+    let drafts = drafts_of([(line(3), "Why c and not b?")])
+    let saver = disk.open(mut drafts, when)
+    quit(mut saver, mut drafts, store_with(TWO_LINES), mut disk, when)
+    disk
+}
+
+test "a saved line draft never comes back on other code that took its number" {
+    let disk = saved_on_c(now())
+    let words: Vec<str> = ["Why c and not b?"]
+    let store = store_with("@@ -1,2 +1,2 @@\n a\n-b\n+something_else()\n")
+    let back = no_drafts()
+    let saver = disk.open(mut back, later(2000))
+    let _ = poll(mut saver, mut back, store, mut disk, 0, later(2000))
+    assert on_lines(back).is_empty()
+    assert disk.texts(later(2000)) == words
+    let shown: Vec<Unplaced> = [Unplaced { path: "src/a.rs", line: 2, text: "Why c and not b?" }]
+    assert saver.unplaced("mr") == shown
+    assert saver.unplaced("another").is_empty()
+    let again = no_drafts()
+    let next = disk.open(mut again, later(3000))
+    let _ = poll(mut next, mut again, store_with(TWO_LINES), mut disk, 0, later(3000))
+    assert again.is_empty() && next.unplaced("mr").len() == 1
+    next.discard_unplaced("mr", shown[0])
+    let _ = poll(mut next, mut again, store, mut disk, 100, later(3100))
+    assert next.unplaced("mr").is_empty() && disk.kept(later(3100)).is_empty()
+}
+
+test "a saved line draft follows its line when only one line says the same" {
+    let disk = saved_on_c(now())
+    let store = store_with("@@ -1,2 +1,4 @@\n a\n-b\n+one()\n+two()\n+c\n")
+    let back = no_drafts()
+    let saver = disk.open(mut back, later(2000))
+    let _ = poll(mut saver, mut back, store, mut disk, 0, later(2000))
+    let there: Vec<(u64, str)> = [(5, "Why c and not b?")]
+    assert on_lines(back) == there
+    assert saver.unplaced("mr").is_empty()
+    quit(mut saver, mut back, store, mut disk, later(3000))
+    assert disk.kept(later(3000))[0].key == .Line { item: "mr", file: A, side: .New, line: 4 }
+
+    let twice = saved_on_c(now())
+    let none_of_them = no_drafts()
+    let other = twice.open(mut none_of_them, later(2000))
+    let _ = poll(mut other, mut none_of_them, store_with("@@ -1,2 +1,4 @@\n a\n-b\n+one()\n+c\n+c\n"), mut twice, 0, later(2000))
+    assert none_of_them.is_empty()
+    assert other.unplaced("mr").len() == 1
+}
+
+test "a line is only found on its own side" {
+    let files: Vec<data.FileDiff> = [file("@@ -1,3 +1,3 @@\n a\n-gone()\n+kept()\n-kept()\n+other()\n")]
+    assert find_line(files, A, .Old, 3, .Some("kept()"), false) == .Some(4)
+    assert find_line(files, A, .New, 9, .Some("kept()"), false) == .Some(3)
+    assert find_line(files, A, .Old, 2, .Some("was_here()"), true) is .None
+    assert find_line(files, "src/b.rs→src/b.rs", .New, 2, .Some("kept()"), true) is .None
+}
+
+test "a file is known by its id without writing it out" {
+    let f = data.FileDiff { old_path: "a→b", new_path: "c" }
+    assert is_file(f, f.id()) && is_file(f, "a→b→c") && !is_file(f, "a→b-->c") && !is_file(f, "a→b→d") && !is_file(f, "")
+    assert path_in("/kept") == FILE
+    assert path_of("a.rs→") == "a.rs" && path_of("→b.rs") == "b.rs" && path_of("a.rs→b.rs") == "b.rs" && path_of("plain") == "plain"
+}
+
+test "a draft saved without its lines text still loads and is only placed at the same head" {
+    let old: str = "{ \"version\": 1, \"drafts\": [{ \"key\": { \"kind\": \"line\", \"item\": \"mr\", \"file\": \"src/a.rs→src/a.rs\", \"side\": \"new\", \"line\": 2 }, \"text\": \"From before\", \"updatedAt\": 1800000000.0 }] }"
+    let with_head: str = old.replace("\"text\": \"From before\"", "\"text\": \"From before\", \"head\": \"head-a\"")
+    let disk = Disk { text: old }
+    let back = no_drafts()
+    let saver = disk.open(mut back, later(1000))
+    let _ = poll(mut saver, mut back, at_head(TWO_LINES, "head-a"), mut disk, 0, later(1000))
+    assert back.is_empty()
+    let shown: Vec<Unplaced> = [Unplaced { path: "src/a.rs", line: 2, text: "From before" }]
+    assert saver.unplaced("mr") == shown
+    let same = Disk { text: with_head.clone() }
+    let saver_same = same.open(mut back, later(1000))
+    let _ = poll(mut saver_same, mut back, at_head(TWO_LINES, "head-a"), mut same, 0, later(1000))
+    let there: Vec<(u64, str)> = [(3, "From before")]
+    assert on_lines(back) == there
+    let moved = Disk { text: with_head }
+    let after = no_drafts()
+    let saver_moved = moved.open(mut after, later(1000))
+    let _ = poll(mut saver_moved, mut after, at_head(TWO_LINES, "head-b"), mut moved, 0, later(1000))
+    assert after.is_empty() && saver_moved.unplaced("mr").len() == 1
+}
+
+test "a draft on a line outside the diff stands only while the head does" {
+    let disk = Disk {}
+    let key: data.DraftKey = .Context("mr", A, 42)
+    let drafts = drafts_of([(key.clone(), "Does this still hold?")])
+    let saver = disk.open(mut drafts, now())
+    quit(mut saver, mut drafts, at_head(TWO_LINES, "head-a"), mut disk, now())
+    assert disk.kept(now())[0].head == .Some("head-a")
+    let back = no_drafts()
+    let next = disk.open(mut back, later(1000))
+    assert back.is_empty()
+    let _ = poll(mut next, mut back, store_with(TWO_LINES), mut disk, 0, later(1000))
+    assert back.is_empty() && next.pending.len() == 1
+    let _ = poll(mut next, mut back, at_head(TWO_LINES, "head-a"), mut disk, 0, later(1000))
+    assert back.lookup(key) == .Some("Does this still hold?")
+    let step = poll(mut next, mut back, at_head(TWO_LINES, "head-b"), mut disk, 100, later(1100))
+    assert back.is_empty()
+    let gone: Vec<Moved> = [Moved { from: key.clone(), to: .None }]
+    assert step.moved == gone && step.open_box(.Some(key)) is .None
+    let shown: Vec<Unplaced> = [Unplaced { path: "src/a.rs", line: 42, text: "Does this still hold?" }]
+    assert next.unplaced("mr") == shown
+    let words: Vec<str> = ["Does this still hold?"]
+    assert disk.texts(later(1100)) == words
+}
+
+priv fn on_c(text: str, wall: f64, ago: f64) -> SavedDraft {
+    SavedDraft { key: .Line { item: "mr", file: A, side: .New, line: 2 }, text: text.clone(), updated_at: wall - ago, line_text: .Some("c"), head: .Some("head-a"), unplaced: true }
+}
+
+test "unplaced drafts keep to the limits and never stand in for each other" {
+    let wall: f64 = seconds(now())
+    let drafts: Vec<SavedDraft> = [on_c("first", wall, 5.0), on_c("second", wall, 4.0), on_c("first", wall, 3.0), on_c("placed", wall, 2.0)]
+    drafts[3].unplaced = false
+    drafts.push(on_c("old", wall, 31.0 * 24.0 * 3600.0))
+    drafts.push(on_c(std.text.repeat("x", MAX_DRAFT_BYTES + 10), wall, 1.0))
+    sanitize(mut drafts, wall)
+    let texts: Vec<str> = []
+    for d in drafts { texts.push(if d.text.len() > 20 { "long" } else { d.text.clone() }) }
+    let want: Vec<str> = ["second", "first", "placed", "long"]
+    assert texts == want
+    assert drafts.all({ d => d.text.len() <= MAX_DRAFT_BYTES })
+}
+
+test "a saved line draft whose line is gone is kept" {
+    let disk = saved_on_c(now())
+    let back = no_drafts()
+    let saver = disk.open(mut back, later(2000))
+    let _ = poll(mut saver, mut back, store_with("@@ -1,1 +1,1 @@\n a\n"), mut disk, 0, later(2000))
+    assert back.is_empty()
+    let words: Vec<str> = ["Why c and not b?"]
+    assert disk.texts(later(2000)) == words
+}
+
+test "a draft being written stays with its line when the changes are read again" {
+    let disk = Disk {}
+    let drafts = drafts_of([(line(3), "Why c and not b?")])
+    let saver = disk.open(mut drafts, now())
+    let _ = poll(mut saver, mut drafts, store_with(TWO_LINES), mut disk, 0, now())
+    let step = poll(mut saver, mut drafts, store_with("@@ -1,2 +1,3 @@\n a\n-b\n+new_line()\n+c\n"), mut disk, 100, later(100))
+    let followed: Vec<(u64, str)> = [(4, "Why c and not b?")]
+    assert on_lines(drafts) == followed
+    let with_it: Vec<Moved> = [Moved { from: line(3), to: .Some(line(4)) }]
+    assert step.moved == with_it
+    let rewritten = poll(mut saver, mut drafts, store_with("@@ -1,2 +1,3 @@\n a\n-b\n+new_line()\n+d\n"), mut disk, 200, later(200))
+    assert drafts.is_empty()
+    let closed: Vec<Moved> = [Moved { from: line(4), to: .None }]
+    assert rewritten.moved == closed
+    let shown: Vec<Unplaced> = [Unplaced { path: "src/a.rs", line: 3, text: "Why c and not b?" }]
+    assert saver.unplaced("mr") == shown
+    let words: Vec<str> = ["Why c and not b?"]
+    assert disk.texts(later(200)) == words
+    assert disk.kept(later(200))[0].unplaced
+    let sending = drafts_of([(line(4), "Sent")])
+    let empty = Disk {}
+    let sender = empty.open(mut sending, now())
+    let _ = poll(mut sender, mut sending, store_with("@@ -1,2 +1,3 @@\n a\n-b\n+new_line()\n+c\n"), mut empty, 0, now())
+    let busy = none()
+    busy.insert(line(4))
+    let other = store_with("@@ -1,2 +1,2 @@\n a\n-b\n+zzz\n")
+    let changes = other.changes()
+    let sent = sender.step(mut sending, changes, none(), busy, at(100), later(100))
+    assert sent.moved.is_empty() && sending.contains(line(4))
+}
+
+const ORDERS: [[u64; 3]; 6] = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]
+
+test "drafts on neighbouring lines each follow their own line" {
+    let each: [(u64, str); 3] = [(2, "About one"), (3, "About two"), (4, "About three")]
+    for order in ORDERS {
+        let disk = Disk {}
+        let drafts = no_drafts()
+        for i in order { drafts.insert(line(each[i].0), each[i].1.clone()) }
+        let saver = disk.open(mut drafts, now())
+        let _ = poll(mut saver, mut drafts, store_with(THREE), mut disk, 0, now())
+        let step = poll(mut saver, mut drafts, store_with(THREE_LOWER), mut disk, 100, later(100))
+        let placed: Vec<(u64, str)> = [(3, "About one"), (4, "About two"), (5, "About three")]
+        assert on_lines(drafts) == placed
+        assert saver.unplaced("mr").is_empty()
+        assert step.moved.len() == 3
+        for i in 2..5 { assert step.moved.any({ m => m.from == line(i) && m.to == .Some(line(i + 1)) }) }
+        let _ = poll(mut saver, mut drafts, store_with(THREE), mut disk, 200, later(200))
+        let back: Vec<(u64, str)> = [(2, "About one"), (3, "About two"), (4, "About three")]
+        assert on_lines(drafts) == back
+        assert saver.unplaced("mr").is_empty()
+    }
+}
+
+test "two drafts that would end on one line both go on none" {
+    let before = store_with("@@ -1,1 +1,4 @@\n a\n+same()\n+between()\n+same()\n")
+    let after = store_with("@@ -1,1 +1,5 @@\n a\n+x()\n+y()\n+z()\n+same()\n")
+    let first: (data.DraftKey, str) = (line(2), "The first same")
+    let second: (data.DraftKey, str) = (line(4), "The second same")
+    let orders: [Map<data.DraftKey, str>; 2] = [drafts_of([first.clone(), second.clone()]), drafts_of([second.clone(), first.clone()])]
+    for order in orders {
+        let drafts = order.clone()
+        let disk = Disk {}
+        let saver = disk.open(mut drafts, now())
+        let _ = poll(mut saver, mut drafts, before, mut disk, 0, now())
+        let _ = poll(mut saver, mut drafts, after, mut disk, 100, later(100))
+        assert drafts.is_empty()
+        let kept = saver.unplaced("mr")
+        assert kept.len() == 2 && kept[0].text == "The first same" && kept[1].text == "The second same"
+    }
+    let disk = Disk {}
+    let drafts = drafts_of([first, second])
+    let saver = disk.open(mut drafts, now())
+    quit(mut saver, mut drafts, before, mut disk, now())
+    let back = no_drafts()
+    let next = disk.open(mut back, later(1000))
+    let _ = poll(mut next, mut back, after, mut disk, 0, later(1000))
+    assert back.is_empty()
+    assert next.unplaced("mr").len() == 2
+}
+
+test "the open box follows its own draft among neighbours" {
+    for second_first in [false, true] {
+        let disk = Disk {}
+        let one: (data.DraftKey, str) = (line(2), "About one")
+        let two: (data.DraftKey, str) = (line(3), "About two")
+        let drafts = if second_first { drafts_of([two, one]) } else { drafts_of([one, two]) }
+        let saver = disk.open(mut drafts, now())
+        let _ = poll(mut saver, mut drafts, store_with("@@ -1,1 +1,3 @@\n a\n+one()\n+two()\n"), mut disk, 0, now())
+        let step = poll(mut saver, mut drafts, store_with("@@ -1,1 +1,4 @@\n a\n+added()\n+one()\n+two()\n"), mut disk, 100, later(100))
+        assert step.open_box(.Some(line(2))) == .Some(line(3))
+        assert drafts.lookup(line(3)) == .Some("About one")
+        assert step.open_box(.Some(line(9))) == .Some(line(9)) && step.open_box(.None) is .None
+    }
+}
+
+test "posted and cancelled drafts leave the file on the next write" {
+    let disk = Disk {}
+    let drafts = drafts_of([(.Comment("mr"), "posted"), (.Summary("mr"), "summary")])
+    let saver = disk.open(mut drafts, now())
+    let _ = poll(mut saver, mut drafts, Store {}, mut disk, 0, now())
+    let _ = poll(mut saver, mut drafts, Store {}, mut disk, 1000, later(1000))
+    assert disk.kept(later(1000)).len() == 2
+
+    let _ = drafts.remove(.Comment("mr"))
+    let _ = drafts.remove(.Summary("mr"))
+    let _ = poll(mut saver, mut drafts, Store {}, mut disk, 1100, later(1100))
+    assert disk.kept(later(1100)).is_empty()
+
+    drafts.insert(.Comment("mr"), "half typed")
+    quit(mut saver, mut drafts, Store {}, mut disk, later(1200))
+    assert disk.kept(later(1200)).len() == 1
+}
+
+test "closing a box writes before the second is up" {
+    let key: data.DraftKey = .Reply("mr", "t1")
+    let disk = Disk {}
+    let drafts = drafts_of([(key.clone(), "a reply")])
+    let saver = disk.open(mut drafts, now())
+    let open = none()
+    open.insert(key.clone())
+    disk.keep(saver.step(mut drafts, [], open, none(), at(0), now()).save)
+    assert disk.kept(now()).is_empty()
+    let _ = poll(mut saver, mut drafts, Store {}, mut disk, 200, later(200))
+    assert disk.kept(later(200)).len() == 1
+    assert drafts.lookup(key) == .Some("a reply")
+}
+
+test "a saver with no file keeps nothing" {
+    let drafts = drafts_of([(.Comment("mr"), "words")])
+    let saver = Saver {}
+    let step = saver.step(mut drafts, [], none(), none(), at(0), now())
+    assert !step.changed && step.due is .None && step.save is .None
+    assert saver.save_now(mut drafts, [], now()) is .None
+    saver.set_unplaced("mr", "src/a.rs", 7, "Set down", now())
+    assert saver.unplaced("mr")[0].line == 7
+}
+
+priv fn any_diff(mut t: std.Tape) -> str {
+    let out: str = "@@ -${t.uint_span(1, 4)},9 +${t.uint_span(1, 4)},9 @@\n"
+    for _ in 0..t.uint_span(0, 9) {
+        let sign: str = match t.pick(3) {
+            0 => " ",
+            1 => "+",
+            _ => "-",
+        }
+        out.push("${sign}line${t.pick(6)}()\n")
+    }
+    if t.pick(4) == 0 { out.push("@@ -40,2 +41,2 @@\n line${t.pick(6)}()\n+line${t.pick(6)}()\n") }
+    out
+}
+
+test "a draft is never on two lines nor lost whatever the diff becomes" (seed: u64, mut t: std.Tape) {
+    let disk = Disk {}
+    let drafts = no_drafts()
+    let saver = disk.open(mut drafts, now())
+    let store = at_head(any_diff(mut t), "head-0")
+    let said = Map.new<str, Option<str>>()
+    let ms: u64 = 0
+    for round in 0..5u64 {
+        for n in 0..t.uint_span(0, 3) {
+            let lines: view Vec<data.DiffLine> = if store.files is .Some(files) { files[0].lines } else { break }
+            let index: u64 = t.pick(lines.len())
+            let outside: bool = t.pick(5) == 0
+            let key: data.DraftKey = if outside { .Context("mr", A, 100 + index.to_i64()) } else { line(index) }
+            if drafts.contains(key) || side_of(lines[index]) is .None { continue }
+            let words: str = "draft $round.$n"
+            said.insert(words.clone(), if outside { .None } else { .Some(lines[index].text.clone()) })
+            drafts.insert(key, words)
+        }
+        ms += 1
+        let _ = poll(mut saver, mut drafts, store, mut disk, ms, later(ms.to_i64()))
+        if t.pick(4) == 0 {
+            quit(mut saver, mut drafts, store, mut disk, later(ms.to_i64()))
+            assert disk.kept(later(ms.to_i64())).len() == said.len()
+            drafts = no_drafts()
+            saver = disk.open(mut drafts, later(ms.to_i64()))
+        }
+        store = match t.pick(5) {
+            0 => store,
+            1 => Store {},
+            _ => at_head(any_diff(mut t), "head-${t.pick(4)}"),
+        }
+        ms += 1
+        let _ = poll(mut saver, mut drafts, store, mut disk, ms, later(ms.to_i64()))
+        let found = Set.new<str>()
+        for (key, words) in drafts.entries() {
+            assert found.insert(words.clone())
+            if key is .Line(_, _, index) && store.files is .Some(files) {
+                assert index < files[0].lines.len()
+                assert said.lookup(words) == .Some(.Some(files[0].lines[index].text.clone()))
+            }
+        }
+        for u in saver.unplaced("mr") { assert found.insert(u.text.clone()) }
+        for d in saver.pending { assert found.insert(d.text.clone()) }
+        assert found.len() == said.len()
+    }
+}
+
+const ONE_FILE: str = "a.rs→a.rs"
+
+priv fn placed(drafts: Map<data.DraftKey, str>) -> str {
+    let out: Vec<str> = []
+    drafts.for_each { key, text =>
+        match key {
+            .Line(_, _, index) => out.push("$index:$text"),
+            .Context(_, _, number) => out.push("c$number:$text"),
+            _ => out.push("?"),
+        }
+    }
+    out.sort()
+    std.text.join(out, " ")
+}
+
+test "every draft ends up where the rust app puts it" {
+    provide { std.sys.SystemFs } {
+        let n: u64 = 0
+        for case in data.list_samples.asked_rust("drafts")? {
+            let bytes = std.bytes.of_str(case)
+            let c = std.json.Cursor.new(bytes)
+            let steps = c.field("steps")?
+            let disk = Disk {}
+            let drafts = no_drafts()
+            let when = now()
+            let saver = disk.open(mut drafts, when)
+            for i in 0u64..4 {
+                let s = steps.index(i)?
+                let f = data.FileDiff { old_path: "a.rs", new_path: "a.rs", diff: s.index(0)?.as_str()? }
+                let head: Option<str> = s.index(1)?.decode()?
+                let store = Store { files: if head is .Some(_) { .Some([f.prepared()]) } else { .None }, head }
+                if s.index(2)?.as_u64()? == 1 {
+                    quit(mut saver, mut drafts, Store {}, mut disk, when)
+                    drafts.clear()
+                    saver = disk.open(mut drafts, when)
+                }
+                when = when.plus(1000)
+                let _ = poll(mut saver, mut drafts, store, mut disk, i * 10_000, when)
+                let typed = s.index(3)?
+                while typed.next_elem()? is .Some(t) {
+                    let at_line: i64 = t.index(0)?.as_i64()?
+                    let words: str = t.index(1)?.as_str()?
+                    let k: u64 = std.num.parse_u64(words[2..])?
+                    drafts.insert(if t.index(2)?.as_u64()? == 1 { .Context("mr", ONE_FILE, at_line) } else { .Line("mr", ONE_FILE, at_line.to_u64()) }, words)
+                    when = when.plus(1000)
+                    let _ = poll(mut saver, mut drafts, store, mut disk, i * 10_000 + 1000 + k * 1000, when)
+                }
+                assert placed(drafts) == s.index(4)?.as_str()?
+                let off: Vec<str> = []
+                for u in saver.unplaced("mr") { off.push("${u.line}:${u.text}") }
+                assert std.text.join(off, " ") == s.index(5)?.as_str()?
+            }
+            quit(mut saver, mut drafts, Store {}, mut disk, when)
+            let file: Option<Vec<SavedDraft>> = c.field("file")?.decode()?
+            if file is .Some(want) { assert disk.kept(when) == want }
+            n += 1
+        }
+        assert n > 20
+    }
+}

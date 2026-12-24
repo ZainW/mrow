@@ -1,0 +1,26 @@
+namespace data.diff
+
+test "a hunk with no representable following line has no context to expand" {
+    let lines = data.DiffLine.parse("@@ -1 +9223372036854775807 @@\n+new\n")
+    assert gaps(lines,.None).is_empty()
+    let empty = data.DiffLine.parse("@@ -9223372036854775807,0 +1 @@\n+new")
+    assert gaps(empty, .Some(2)).is_empty()
+    let high = data.DiffLine.parse("@@ -9223372036854775805 +2 @@\n context")
+    assert gaps(high, .Some(8)).is_empty()
+    let gap = Gap { at: 1, old_start: std.i64.MAX - 2, new_start: 5, len: .Some(2) }
+    assert gap.old_number(6) == std.i64.MAX - 1
+}
+
+test "arbitrary hunk headers never produce an overflowing gap" (seed: u64, mut t: std.Tape) {
+    let starts = [std.i64.MAX, std.i64.MIN, 0i64, 1i64, t.draw<i64>()]
+    let old = starts[seed%starts.len()]
+    let new = starts[t.pick(starts.len())]
+    let patch = "@@ -$old +$new @@\n-old\n+new\n@@ -9 +10 @@\n context\n${t.utf8(80)}"
+    let lines = data.DiffLine.parse(patch)
+    assert lines[1].old_number == .Some(old) && lines[2].new_number == .Some(new)
+    for gap in gaps(lines,.Some(100)) {
+        let n = gap.len.get()?
+        assert n > 0 && gap.new_start > 0 && gap.old_start > 0
+        assert gap.old_number(gap.new_start+n-1) >= gap.old_start
+    }
+}

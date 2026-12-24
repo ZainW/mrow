@@ -1,0 +1,277 @@
+/// `<image>`: a picture or another SVG written in the file itself as a `data:` URL. Nothing else is
+/// ever read: no file, no address.
+namespace svg
+
+/// The most pixels an embedded picture may have, and the most kept decoded between uses.
+priv const MAX_PICTURE_PIXELS: u64 = 16_777_216
+priv const MAX_KEPT_PIXELS: u64 = 16_777_216
+priv const MAX_SUB_SVG_BYTES: u64 = 262_144
+/// How many SVGs may be inside one another, and how many a drawing may hold in all.
+priv const MAX_SUB_SVG_DEPTH: u64 = 2
+priv const MAX_SUB_SVGS: u64 = 32
+/// The side an embedded SVG is measured at, large enough that rounding it to pixels doesn't show.
+priv const SUB_SVG_SIDE: u64 = 4_096
+
+/// A decoded picture, by where its URL starts.
+priv struct KeptPicture {
+    at: u64
+    picture: Canvas
+}
+
+/// What a `data:` URL holds.
+priv struct Embedded {
+    is_svg: bool
+    bytes: Vec<u8>
+}
+
+priv fn read_data_url(data: [u8], raw: Span) -> Option<Embedded> {
+    let v = trim_span(data, raw)
+    if !span_starts_with_lower(data, v, "data:") { return .None }
+    let comma = std.bytes.find_byte(data, v.start, v.end, ',')
+    if comma >= v.end { return .None }
+    let mime = span_empty()
+    let base64 = false
+    let i = v.start + 5
+    while i <= comma {
+        let stop = std.num.min(std.bytes.find_byte(data, i, comma, ';'), comma)
+        let part = trim_span(data, Span { start: i, end: stop })
+        if span_eq_ascii_lower(data, part, "base64") { base64 = true }
+        else if i == v.start + 5 { mime = part }
+        i = stop + 1
+    }
+    let is_svg = span_eq_ascii_lower(data, mime, "image/svg+xml")
+    if !is_svg && !mime.is_empty() && !span_eq_ascii_lower(data, mime, "text/plain") && !span_starts_with_lower(data, mime, "image/") { return .None }
+    let body = Span { start: comma + 1, end: v.end }
+    let bytes = if base64 { base64_bytes(data, body)? } else { percent_bytes(data, body) }
+    .Some(Embedded { is_svg, bytes })
+}
+
+priv fn base64_digit(c: u8) -> u32 {
+    match c {
+        x if x >= 'A' && x <= 'Z' => (c - 'A').to_u32()
+        x if x >= 'a' && x <= 'z' => (c - 'a').to_u32() + 26
+        x if x >= '0' && x <= '9' => (c - '0').to_u32() + 52
+        '+' | '-' => 62
+        '/' | '_' => 63
+        _ => 255
+    }
+}
+
+/// The bytes of base64 text, whatever white space it's broken by. None when it isn't base64.
+priv fn base64_bytes(data: [u8], s: Span) -> Option<Vec<u8>> {
+    let out: Vec<u8> = Vec.with_capacity(s.len() / 4 * 3 + 3)
+    let acc: u32 = 0
+    let held: u32 = 0
+    let padded = false
+    for i in s.start..s.end {
+        let c = data[i]
+        if is_xml_ws(c) { continue }
+        if c == '=' { padded = true; continue }
+        let d = base64_digit(c)
+        if d == 255 || padded { return .None }
+        acc = ((acc & 0x3FFFF) << 6u32) | d
+        held += 6
+        if held >= 8 {
+            held -= 8
+            out.push(((acc >> held) & 255).to_u8())
+        }
+    }
+    .Some(out)
+}
+
+priv fn hex_digit(c: u8) -> u8 {
+    match c {
+        x if x >= '0' && x <= '9' => c - '0'
+        x if x >= 'a' && x <= 'f' => c - 'a' + 10
+        x if x >= 'A' && x <= 'F' => c - 'A' + 10
+        _ => 255
+    }
+}
+
+priv fn percent_bytes(data: [u8], s: Span) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(s.len())
+    let i = s.start
+    while i < s.end {
+        if data[i] == '%' && i + 2 < s.end {
+            let hi = hex_digit(data[i + 1])
+            let lo = hex_digit(data[i + 2])
+            if hi < 16 && lo < 16 {
+                out.push(hi * 16 + lo)
+                i += 3
+                continue
+            }
+        }
+        out.push(data[i])
+        i += 1
+    }
+    out
+}
+
+/// Decodes a PNG, JPEG, GIF or WebP, whatever its URL calls it, with its colours premultiplied.
+priv fn decode_picture(bytes: [u8], mut ctx: Context) -> Option<Canvas> {
+    let caps = image.Caps { max_pixels: MAX_PICTURE_PIXELS, ..image.Caps.default() }
+    let header = image.probe(bytes, caps)?
+    match header.format {
+        .Png | .Jpeg | .Gif | .Webp => {}
+        _ => return .None
+    }
+    if !spend(mut ctx, header.w.to_u64() * header.h.to_u64() * 16) { return .None }
+    let decoded: Option<image.Image> = try image.decode(bytes, caps)
+    let found = decoded?
+    let w = found.w.to_u64()
+    let h = found.h.to_u64()
+    let pixels = found.pixels
+    if w == 0 || h == 0 || pixels.len() != w * h * 4 { return .None }
+    let i: u64 = 0
+    while i < pixels.len() {
+        let a = pixels[i + 3].to_u32()
+        if a != 255u32 {
+            for k in 0..3 { pixels[i + k] = div255(pixels[i + k].to_u32() * a).to_u8() }
+        }
+        i += 4
+    }
+    .Some(Canvas { width: w, height: h, pixels })
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mix_px(a: u32, b: u32, f: u32) -> u32 {
+    let g = 256u32 - f
+    let lo = ((a & 0x00FF00FFu32) * g + (b & 0x00FF00FFu32) * f + 0x00800080u32) >> 8u32
+    let hi = ((a >> 8u32) & 0x00FF00FFu32) * g + ((b >> 8u32) & 0x00FF00FFu32) * f + 0x00800080u32
+    (lo & 0x00FF00FFu32) | (hi & 0xFF00FF00u32)
+}
+
+/// The colour of `c` at a point, between the four pixels nearest it.
+@inline
+priv fn sample(c: Canvas, x: f64, y: f64) -> u32 {
+    if c.width == 0 || c.height == 0 || c.pixels.len() != c.width * c.height * 4 { return 0u32 }
+    let sx = clamp_f64(x - 0.5, 0.0, (c.width - 1).to_f64())
+    let sy = clamp_f64(y - 0.5, 0.0, (c.height - 1).to_f64())
+    let x0 = sx.to_u64()
+    let y0 = sy.to_u64()
+    let x1 = std.num.min(x0 + 1, c.width - 1)
+    let y1 = std.num.min(y0 + 1, c.height - 1)
+    let fx = ((sx - x0.to_f64()) * 256.0 + 0.5).to_u32()
+    let fy = ((sy - y0.to_f64()) * 256.0 + 0.5).to_u32()
+    let px = c.pixels.view_of()
+    let top = mix_px(std.bytes.load_u32_le(px, (y0 * c.width + x0) * 4), std.bytes.load_u32_le(px, (y0 * c.width + x1) * 4), fx)
+    let low = mix_px(std.bytes.load_u32_le(px, (y1 * c.width + x0) * 4), std.bytes.load_u32_le(px, (y1 * c.width + x1) * 4), fx)
+    mix_px(top, low, fy)
+}
+
+/// Where an `<image>` is, once the size of what's in it is known.
+priv fn image_rect(data: [u8], attrs: [XmlAttr], st: RenderState, w: f64, h: f64) -> Option<ClipRect> {
+    let r = ClipRect {
+        on: true, tf: st.transform,
+        x: attr_len(data, attrs, "x", st.ref_w, st.font_size, 0.0),
+        y: attr_len(data, attrs, "y", st.ref_h, st.font_size, 0.0),
+        w: attr_len(data, attrs, "width", st.ref_w, st.font_size, w),
+        h: attr_len(data, attrs, "height", st.ref_h, st.font_size, h),
+    }
+    if r.w > 0.0 && r.h > 0.0 && r.x.is_finite() && r.y.is_finite() && r.w.is_finite() && r.h.is_finite() { .Some(r) } else { .None }
+}
+
+priv fn rect_box(r: ClipRect) -> BBox { BBox { valid: true, min_x: r.x, min_y: r.y, max_x: r.x + r.w, max_y: r.y + r.h } }
+
+/// Draws an `<image>`.
+priv fn draw_image(data: [u8], attrs: [XmlAttr], st: RenderState, op: f64, mut canvas: Canvas, mut ctx: Context) {
+    let .Some(href) = find_attr(data, attrs, "href") else { return }
+    let kept = ctx.pictures.len()
+    for i in 0..kept {
+        if ctx.pictures[i].at == href.start { kept = i }
+    }
+    if kept < ctx.pictures.len() {
+        let picture = std.mem.replace(mut ctx.pictures[kept].picture, canvas_empty())
+        draw_picture(data, attrs, picture, st, op, mut canvas, mut ctx)
+        ctx.pictures[kept].picture = move picture
+        return
+    }
+    if !spend(mut ctx, href.len()) { return }
+    let .Some(found) = read_data_url(data, href) else { return }
+    if found.is_svg {
+        draw_sub_svg(data, attrs, found.bytes, st, op, mut canvas, mut ctx)
+        return
+    }
+    let .Some(picture) = decode_picture(found.bytes, mut ctx) else { return }
+    draw_picture(data, attrs, picture, st, op, mut canvas, mut ctx)
+    let pixels = picture.width * picture.height
+    for k in ctx.pictures { pixels += k.picture.width * k.picture.height }
+    if pixels <= MAX_KEPT_PIXELS { ctx.pictures.push(KeptPicture { at: href.start, picture }) }
+}
+
+/// Whether `v` is from `min` to `max`, with an edge that falls on a pixel's middle taken in.
+@inline
+priv fn is_within(v: f64, min: f64, max: f64) -> bool { v >= min - 1e-6 && v <= max + 1e-6 }
+
+priv fn draw_picture(data: [u8], attrs: [XmlAttr], picture: Canvas, st: RenderState, op: f64, mut canvas: Canvas, mut ctx: Context) {
+    let w = picture.width.to_f64()
+    let h = picture.height.to_f64()
+    let .Some(r) = image_rect(data, attrs, st, w, h) else { return }
+    record_box(mut ctx, rect_box(r), st.transform)
+    let fit = compute_viewbox_tf(data, find_attr(data, attrs, "preserveAspectRatio"), 0.0, 0.0, w, h, r.w, r.h)
+    let .Some(to_local) = st.transform.invert() else { return }
+    let .Some(to_picture) = tf_mul(tf_mul(st.transform, tf_translate(r.x, r.y)), fit).invert() else { return }
+    let on = bbox_map(rect_box(r), st.transform)
+    if !on.valid { return }
+    let (x0, x1) = pixel_range(on.min_x, on.max_x, canvas.width)
+    let (y0, y1) = pixel_range(on.min_y, on.max_y, canvas.height)
+    if x0 >= x1 || y0 >= y1 || !spend(mut ctx, (x1 - x0) * (y1 - y0) * 32) { return }
+    let cov = (clamp_f64(op, 0.0, 1.0) * 255.0 + 0.5).to_u32()
+    if y1 * canvas.width * 4 > canvas.pixels.len() { return }
+    for y in y0..y1 {
+        let py = y.to_f64() + 0.5
+        for x in x0..x1 {
+            let px = x.to_f64() + 0.5
+            let at = to_local.apply(px, py)
+            if !is_within(at.x, r.x, r.x + r.w) || !is_within(at.y, r.y, r.y + r.h) { continue }
+            let from = to_picture.apply(px, py)
+            if !is_within(from.x, 0.0, w) || !is_within(from.y, 0.0, h) { continue }
+            let src = scale_premul(sample(picture, from.x, from.y), cov)
+            let off = (y * canvas.width + x) * 4
+            put_px_buf(mut canvas.pixels, off, blend_over(std.bytes.load_u32_le(canvas.pixels, off), src))
+        }
+    }
+    mark_dirty(mut ctx, y0, y1)
+}
+
+/// Draws an SVG inside this one, with what's left of this one's limits.
+priv fn draw_sub_svg(data: [u8], attrs: [XmlAttr], bytes: [u8], st: RenderState, op: f64, mut canvas: Canvas, mut ctx: Context) {
+    if ctx.sub_depth >= MAX_SUB_SVG_DEPTH || ctx.sub_svgs >= MAX_SUB_SVGS || bytes.len() > MAX_SUB_SVG_BYTES { return }
+    ctx.sub_svgs += 1
+    if !spend(mut ctx, bytes.len() * 16) { return }
+    let natural: Option<Viewport> = try probe_svg_viewport(bytes, 0, 0)
+    let .Some(own) = natural else { return }
+    let wide: Option<Viewport> = try probe_svg_viewport(bytes, SUB_SVG_SIDE, 0)
+    let sized: Option<Viewport> = if wide is .None { try probe_svg_viewport(bytes, 0, SUB_SVG_SIDE) } else { move wide }
+    let .Some(vp) = sized else { return }
+    let .Some(r) = image_rect(data, attrs, st, own.width.to_f64(), own.height.to_f64()) else { return }
+    let fit = compute_viewbox_tf(data, find_attr(data, attrs, "preserveAspectRatio"), 0.0, 0.0, vp.width.to_f64(), vp.height.to_f64(), r.w, r.h)
+    vp.root_tf = tf_mul(tf_mul(tf_mul(st.transform, tf_translate(r.x, r.y)), fit), vp.root_tf)
+    if !vp.root_tf.is_finite() { return }
+    record_box(mut ctx, rect_box(r), st.transform)
+    let fx = layer_fx(st)
+    fx.rect = move r
+    if !begin_canvas(canvas.width, canvas.height, op, true, move fx, mut canvas, mut ctx) { return }
+    run_sub_svg(bytes, vp, mut canvas, mut ctx)
+    close_layer(data, [], [], mut canvas, mut ctx)
+}
+
+/// Draws `bytes` where `vp` puts it, with a context of its own.
+priv fn run_sub_svg(bytes: [u8], vp: Viewport, mut canvas: Canvas, mut ctx: Context) {
+    let sub = svg_context_new()
+    sub.sub_depth = ctx.sub_depth + 1
+    sub.sub_svgs = ctx.sub_svgs
+    sub.work = ctx.work
+    sub.visit_count = ctx.visit_count
+    sub.nesting = ctx.nesting
+    sub.layer_bytes = ctx.layer_bytes
+    sub.layer_alloc_bytes = ctx.layer_alloc_bytes
+    sub.dirty_min = canvas.height
+    render_doc(bytes, vp, mut canvas, mut sub)
+    ctx.sub_svgs = sub.sub_svgs
+    ctx.work = sub.work
+    ctx.visit_count = sub.visit_count
+    ctx.layer_alloc_bytes = sub.layer_alloc_bytes
+    if sub.dirty_min < sub.dirty_max { mark_dirty(mut ctx, sub.dirty_min, sub.dirty_max) }
+}

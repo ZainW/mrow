@@ -1,0 +1,73 @@
+namespace desktop
+
+/// AppKit and UserNotifications, in the toolkit's host (`pkg/ui/mac/desk_mac.m`). The window's
+/// thread calls it, and what happens wakes that thread's loop from there.
+@target(os: "macos")
+pub shareable extern service Mac {
+    fn start() = "blood_mac_desk_start"
+    /// Reads the font files the first picture needs on another thread: a newline after each, and in it
+    /// the path and the weight with a NUL between them.
+    fn warm(faces: [u8]) = "blood_mac_desk_warm"
+    fn post(request: [u8], title: [u8], body: [u8]) = "blood_mac_desk_post"
+    fn close(request: [u8]) = "blood_mac_desk_close"
+    fn badge(count: u64) = "blood_mac_desk_badge"
+    fn pick(request: [u8], title: [u8], folder: [u8]) = "blood_mac_desk_pick"
+    fn stop_picking(request: [u8]) = "blood_mac_desk_stop_picking"
+    /// The app's items for the menu bar, which it replaces: a newline after each, and in it the menu
+    /// (empty for the app's own), the id (empty for a separator), the title and the keys, with a NUL
+    /// between them.
+    fn menu(items: [u8]) = "blood_mac_desk_menu"
+    /// The next thing that happened, as [[happened]] reads it: its length, 0 for nothing. One
+    /// longer than `out` stays where it is.
+    fn next(mut out: [u8]) -> u64 = "blood_mac_desk_next"
+    /// Lets AppKit run for a while in a program without a window.
+    fn wait(ms: u64) = "blood_mac_desk_wait"
+}
+
+/// Each asks which system it's on, though only a Mac is given this layer: a build for another one
+/// leaves out the branch a function takes, never the function. It has to ask with `target()`, which
+/// the compiler folds. A dev build only calls `macos()`, and refuses what's behind it.
+pub layer Desk.Native: Desk needs { Mac } {
+    fn quit() {}
+    fn post(note: Note) { if std.os.target() is .MacOs { Mac.post(note.request, note.title, note.body) } }
+    fn close(request: str) { if std.os.target() is .MacOs { Mac.close(request) } }
+    fn badge(count: u64) { if std.os.target() is .MacOs { Mac.badge(count) } }
+    fn pick_folder(p: Pick) { if std.os.target() is .MacOs { Mac.pick(p.request, p.title, p.folder) } }
+    fn stop_picking(request: str) { if std.os.target() is .MacOs { Mac.stop_picking(request) } }
+    fn events() -> Vec<Event> {
+        let out: Vec<Event> = []
+        if std.os.target() is .MacOs {
+            provide { std.mem.Arena } {
+                let room: [u8] = std.slice.new<u8>(FIRST, 0)
+                loop {
+                    let n = Mac.next(mut room)
+                    if n == 0 { break }
+                    if n > room.len { room = std.slice.new<u8>(n, 0); continue }
+                    if happened(room[..n]) is .Some(e) { out.push(move e) }
+                }
+            }
+        }
+        out
+    }
+}
+
+priv const FIRST: u64 = 1024
+
+/// One event as the host writes it: a letter for its kind, then its words with a NUL between them.
+fn happened(bytes: [u8]) -> Option<Event> {
+    if bytes.len == 0 { return .None }
+    let words = std.text.from_utf8_lossy(bytes[1..]).split("\u{0}")
+    match bytes[0] {
+        'd' => .Some(.Dark(words[0] == "1"))
+        'r' => .Some(.Reduced(words[0] == "1"))
+        'b' => .Some(.Caret(std.num.parse_u32(words[0]) catch { _ => return .None }))
+        'a' => .Some(.Activated(""))
+        'm' => .Some(.Command(words[0].clone()))
+        'q' => .Some(.Quit)
+        'c' => .Some(.Clicked { request: words[0].clone(), token: "" })
+        'f' if words.len() == 2 => .Some(.Picked { request: words[0].clone(), choice: .Folder(words[1].clone()) })
+        'x' => .Some(.Picked { request: words[0].clone(), choice: .Cancelled })
+        'e' => .Some(.Picked { request: words[0].clone(), choice: .Failed })
+        _ => .None
+    }
+}

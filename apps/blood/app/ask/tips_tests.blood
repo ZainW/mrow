@@ -1,0 +1,66 @@
+namespace mrow
+
+priv fn ask_tip(mut d: Stage, id: ui.Id) -> str needs { ui.WindowHost } {
+    let .Some(r) = d.w.rect_of(id) else { assert false; return "" }
+    d.move_to(12.0, 12.0)
+    d.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0)
+    d.tick(650)
+    assert d.app.tips.target == id.bits && !d.app.tips.quiet
+    let all = d.app.tips.text.clone()
+    for row in d.app.tips.more { all = "$all\n${row.0}" }
+    all
+}
+
+test "Ask tips give the title, the whole shared context and the current model shortcut" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("ask-edit")?
+        defer d.close()
+        let id = d.selected()
+        let panel = ui.key("root").child("panes").child("ask-slot").child("ask-column").child("ask")
+        let title = d.app.store.selected().get()?.title.clone()
+        let shared = "Description, 24 changed files, 12 threads and one comment on an earlier revision"
+        d.app.ask.chat_mut(id) { mut c => c.entries[1].text = shared.clone() }
+        d.app.store.prefs.experimental_shortcuts = true
+        d.app.store.prefs.shortcuts.insert("choose-model", "ctrl+alt+g")
+        d.settle()
+        assert ask_tip(mut d, panel.child("ask-header").child("ref")) == title
+        let context = panel.child("ask-transcript-$id").child("col").child("rows").index(0).child("space").child("q-1").child("context")
+        assert ask_tip(mut d, context) == "Shared with the first question: $shared"
+        let model = mrow.ask.model_id()
+        assert ask_tip(mut d, model) == "Choose the model and effort"
+        assert d.app.tips.keys == mrow.actions.caps("ctrl+alt+g", d.app.mac_keys) && !d.app.tips.keys.is_empty()
+        let r = d.w.rect_of(model).get()?
+        d.click(r.x + 5.0, r.y + 5.0)
+        assert d.app.popup is .Some(p) && p.state.open && p.state.anchor == r
+    }
+}
+
+test "the clone tip says where and how the agent can work" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("ask-edit-new")?
+        defer d.close()
+        let id = d.selected()
+        let chip = ui.key("root").child("panes").child("ask-slot").child("ask-column").child("ask").child("dock").child("ask-composer").child("controls").child("ask-clone")
+        d.app.ask = ask.AskStore.new(d.app.store.prefs, "/Users/robin", true)
+        d.app.ask.choose_agent(.Claude, .None, ask.unix_seconds(d.app.wall))
+        d.app.ask.insert_fixture(id, .Some("/Users/robin/code/hooks"), [], .Idle, 0.0)
+        d.app.ask.chat_mut(id) { mut c => c.mine = true }
+        d.settle()
+        let fresh = ask_tip(mut d, chip)
+        assert fresh.contains("made when you ask") && fresh.contains("run commands in this checkout.") && !fresh.contains("auto mode")
+        d.app.ask.edits_in_auto_mode = true
+        d.app.ask.chat_mut(id) { mut c => c.workspace = .Some(.{ folder: "/Users/robin/worktree" }) }
+        d.settle()
+        let edit = ask_tip(mut d, chip)
+        assert edit.contains("Claude works in ~/worktree") && edit.contains("Claude runs in auto mode, which holds back pushes and deletions you didn’t ask for.")
+        d.app.store.prefs.ask_can_edit = false
+        d.app.ask.chat_mut(id) { mut c => c.workspace = .None }
+        d.settle()
+        let read = ask_tip(mut d, chip)
+        assert read.contains("Claude reads ~/code/hooks") && read.contains("It can’t edit them or run commands. It doesn’t post to ")
+        d.app.ask.chat_mut(id) { mut c => c.checkout = .None }
+        d.settle()
+        let none = ask_tip(mut d, chip)
+        assert none.starts_with("No clone of ") && none.contains("It can’t edit them or run commands. It doesn’t post to ")
+    }
+}

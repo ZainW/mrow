@@ -1,0 +1,89 @@
+namespace mrow
+
+struct Trial {
+    w: ui.Scene<Msg>
+    app: App
+    now: u64 = 1_000_000_000
+}
+
+fn trial(name: str, w: f32, h: f32) -> Trial fails { data.Failed } {
+    let app = App { offline: true }
+    app.locale = "en_US"
+    let _ = mrow.scenes.prepare(mut app, name)?
+    trial_of(move app, w, h)
+}
+
+fn trial_of(move app: App, w: f32, h: f32) -> Trial {
+    let scene = ui.Scene.open<Msg>(1024, w, h)
+    scene.prefer(.Instant)
+    kit.focus_ring(mut scene, app.pal())
+    let t = Trial { w: move scene, app: move app }
+    t.settle()
+    t
+}
+
+fn Trial.settle(mut t: Trial) { t.turns(12) }
+fn Trial.turns(mut t: Trial, n: u64) {
+    let sh = ui.FakeShell {}
+    for _i in 0..n {
+        t.now += 16_666_667
+        if poll(mut t.app, t.now) { t.w.invalidate() }
+        input(mut t.w, mut t.app, MAIN, .Tick(t.now))
+        let _ = t.w.step_with(t.app, mut sh, ui.OutlineText { advance: 7.0 }) { s, v => draw(MAIN, s, mut v) }
+        if laid(mut t.app, MAIN, mut t.w) { t.w.invalidate() }
+    }
+}
+
+fn Trial.key_with(mut t: Trial, key: ui.KeyIn, mods: ui.Mods) {
+    input(mut t.w, mut t.app, MAIN, .Key { key, mods })
+    t.settle()
+}
+fn Trial.key(mut t: Trial, key: ui.KeyIn) { t.key_with(key, ui.Mods {}) }
+
+fn Trial.types(mut t: Trial, text: str) {
+    for (key, mods) in strokes(text) { t.key_with(key, mods) }
+}
+fn Trial.repeats(mut t: Trial, key: ui.KeyIn) {
+    hear(mut t.w, mut t.app, MAIN, stroke(key, ui.Mods {}, true), "")
+    t.settle()
+}
+
+fn Trial.press_at(mut t: Trial, x: f32, y: f32) {
+    input(mut t.w, mut t.app, MAIN, .Move { x, y })
+    input(mut t.w, mut t.app, MAIN, .Down { x, y })
+    input(mut t.w, mut t.app, MAIN, .Up { x, y })
+    t.settle()
+}
+
+fn Trial.rect(t: Trial, key: str) -> Option<ui.Rect> {
+    try { t.w.rect_of(target(t.w, key)?) } catch { Invalid { .. } => .None }
+}
+fn Trial.shows(t: Trial, key: str) -> bool { t.rect(key).is_some() }
+
+fn Trial.press(mut t: Trial, key: str) {
+    let .Some(r) = t.rect(key) else { assert "no element $key" == ""; return }
+    t.press_at(r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+fn Trial.seen(t: Trial) -> Vec<Element> { tree(t.w, t.app, Options {}).elements }
+fn Trial.says(t: Trial, needle: str) -> bool { t.seen().any({ e => e.text.contains(needle) }) }
+fn Trial.has(t: Trial, role: str, name: str) -> bool { t.seen().any({ e => e.role == role && (e.label == name || (e.label.is_empty() && e.text == name)) }) }
+
+fn Trial.on(t: Trial) -> str {
+    for e in t.seen() { if e.focused { return e.label.clone() } }
+    ""
+}
+fn Trial.focus_in(t: Trial, id: ui.Id) -> bool { t.w.focused() == id }
+
+fn Trial.copied(t: Trial) -> str {
+    let out = ""
+    for e in t.app.pending { if e is .Copy(_, text) { out = text.clone() } }
+    out
+}
+
+fn Trial.told(t: Trial) -> str {
+    let n = t.app.store.said.len()
+    if n > 0 { return t.app.store.said[n - 1].text.clone() }
+    let m = t.app.toasts.stack.items.len()
+    if m > 0 { t.app.toasts.stack.items[m - 1].text.clone() } else { "" }
+}

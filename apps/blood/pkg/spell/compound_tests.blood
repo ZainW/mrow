@@ -1,0 +1,119 @@
+namespace spell
+
+test "compoundrule ordinals onlyincompound forbidden and nosuggest" {
+    let d = read_pair(ORDINAL)?
+    assert accepts(d,["1st","2nd","10th","11th","20th","21st","22nd","100th","111th","201st","1000th","21ST"],
+        ["1th","11st","21th","2th","12nd","22st","0st","10st","211st"])
+    assert accepts(read_pair(TEENS)?,["11th","111th"],["1th"])
+    let banned = read_pair(ORD_FORBIDDEN)?
+    assert !banned.check("21st") && banned.check("22nd")
+    banned.add("21st")?
+    assert banned.check("21st")
+    let quiet = read_pair(ORD_NOSUGGEST)?
+    assert quiet.check("21st") && quiet.suggest("21stx").is_empty()
+    assert d.suggest("21stx") == ["21st"]
+}
+
+test "compoundrule flag modes quantifiers and affixes" {
+    assert accepts(read_pair(PAIRS)?,["foobar","bazqux"],["barfoo","fooqux"])
+    assert accepts(read_pair(PAIR_LONG)?,["foobar"],["barfoo"])
+    assert accepts(read_pair(QUANT)?,["bc","ac","abc","aabc","de"],["abbc","ed","cc","ab"])
+    assert accepts(read_pair(QUANT_NUM)?,["xz","yz","xyz","xxz"],["xyyz","zx"])
+    assert accepts(read_pair(QUANT_UTF)?,["cafébar","cafécafébar"],["barcafé"])
+    assert accepts(read_pair(ONLY)?,["foobar","foobaz","foobarbaz"],["foo","foobarbazbaz"])
+    assert accepts(read_pair(MANY)?,["foofoo","foofoofoo"],["foo"])
+    assert accepts(read_pair(CATS)?,["catsdog"],["catdog"])
+    assert accepts(read_pair(KEEP)?,["foobar"],["Foobar","FOOBAR"])
+    assert accepts(read_pair(MIN)?,["abccde"],["abcde"])
+    assert read_pair(BARE)?.check("hello")
+}
+
+test "compoundrule malformed patterns and bounds" {
+    let head = "COMPOUNDRULE 1\nCOMPOUNDRULE "
+    for bad in ["(a","a)",")","*a","?a","a**","a*?","a??",""] {
+        assert (try Dictionary.new("$head$bad\n","0\n")).err() == .Some(.InvalidDirective(2))
+    }
+    assert (try Dictionary.new("${head}()\n","0\n")).err() == .Some(.InvalidFlag(2))
+    assert (try Dictionary.new("FLAG long\n${head}ABC\n","0\n")).err() == .Some(.InvalidFlag(3))
+    assert (try Dictionary.new("FLAG long\n${head}a*\n","0\n")).err() == .Some(.InvalidDirective(3))
+    for raw in ["100","(100,200)"] {
+        assert (try Dictionary.new("FLAG num\n$head$raw\n","0\n")).err() == .Some(.InvalidFlag(3))
+    }
+    let row = "a".repeat(256)
+    assert (try Dictionary.new("$head$row\n","0\n")).is_ok()
+    assert (try Dictionary.new("$head${row}a\n","0\n")).err() == .Some(.LimitExceeded)
+    let lines = "COMPOUNDRULE a\n".repeat(4096)
+    assert (try Dictionary.new("COMPOUNDRULE 4096\n$lines","0\n")).is_ok()
+    assert (try Dictionary.new("COMPOUNDRULE 4097\n${lines}COMPOUNDRULE a\n","0\n")).err() == .Some(.LimitExceeded)
+    let atoms = "COMPOUNDRULE $row\n".repeat(257)
+    assert (try Dictionary.new("COMPOUNDRULE 257\n$atoms","0\n")).err() == .Some(.LimitExceeded)
+    let stars = "a*".repeat(64)
+    let d = Dictionary.new("COMPOUNDMIN 1\n$head$stars\n","1\na/a\n")?
+    assert d.check("a".repeat(60)) && !d.check("a".repeat(65))
+    let prefix = "a".repeat(63)
+    assert !d.check("${prefix}b")
+}
+
+test "stage1 extended edits and nosplitsugs" {
+    let d = read_pair(EXTENDED)?
+    for pair in [("pacer","caper"),("lorwd","world"),("kpars","spark"),("restaraunt","restaurant"),
+                 ("uabcde","abcude"),("éabcd","abécd"),("rememember","remember"),("bananana","banana"),("abcabcdef","abcdef")] {
+        assert d.suggest(pair.0) == [pair.1.clone()]
+    }
+    assert d.suggest("lparso").is_empty()
+    assert read_pair(SPLIT)?.suggest("helloworld") == ["hello world"]
+    assert read_pair(NO_SPLIT)?.suggest("helloworld").is_empty()
+    assert read_pair(WITH_FALLBACK)?.suggest("tommorow") == ["tom morow","tomorrow","morow"]
+}
+
+test "ngram suggest issue 8885 and case adaptation" {
+    let d = read_pair(TYPOS)?
+    for pair in [("tommorow","tomorrow"),("dissapoint","disappoint"),("restaraunt","restaurant"),("rythym","rhythm"),
+                 ("brigde","bridge"),("wednsday","Wednesday"),("Tommorow","Tomorrow"),("TOMMOROW","TOMORROW")] {
+        assert d.suggest(pair.0) == [pair.1.clone()]
+    }
+    assert d.suggest("zzzzzz").is_empty()
+    assert read_pair(TYPO_KEEP)?.suggest("TOMMOROW") == ["tomorrow"]
+}
+
+test "ngram suggest directives affixes filters and bounds" {
+    assert read_pair(OFF)?.suggest("tommorow").is_empty()
+    assert read_pair(ONE)?.suggest("tommorow") == ["tomorrow"]
+    assert read_pair(STRICT)?.suggest("tommorow").is_empty()
+    assert read_pair(FALLBACK)?.suggest("tommorow") == ["tomorrow"]
+    assert (try read_pair(CLAMP)).is_ok()
+    for invalid in ["MAXDIFF abc","MAXDIFF -1","MAXNGRAMSUGS abc"] {
+        assert (try Dictionary.new("$invalid\n",CLAMP.1)).err() == .Some(.InvalidNumber(1))
+    }
+    let filtered = read_pair(FILTER)?
+    for typo in ["tommorow","dissapoint","rythym"] { assert filtered.suggest(typo).is_empty() }
+    filtered.add("tomorrow")?
+    assert filtered.suggest("tommorow") == ["tomorrow"]
+    filtered.add("tomorrow/!")?
+    assert filtered.suggest("tommorow").is_empty()
+    let base = read_pair(BASE)?
+    base.add("tomorrow/!")?
+    assert base.suggest("tommorow").is_empty()
+    let expanded = read_pair(EXPAND)?
+    assert expanded.suggest("dissapointed") == ["disappointed","disappoint"]
+    assert expanded.suggest("unndoabll") == ["undoable"]
+    assert expanded.suggest("lengnagyb") == ["legnagybb"]
+    assert read_pair(OUTPUT)?.suggest("tommorow") == ["tømørrøw"]
+    assert expanded.suggest("a".repeat(65)).is_empty()
+    assert expanded.suggest("İ".repeat(64)).is_empty()
+    assert read_pair(BIG)?.suggest("alhpa99xx") == ["alpha99s0","alpha99s1","alpha99s2","alpha99s3"]
+}
+
+test "twofold pfx sfx validates outer conditions and fullstrip per derivation order" {
+    assert accepts(read_pair(OUTER)?,["unas","mas","vay"],["as","uas","was","kay"])
+    assert accepts(read_pair(NO_FULL)?,["rey","zo","rq"],["y","rez","pq","mb"])
+    assert accepts(read_pair(WITH_FULL)?,["rez","zo","pq"],["mb"])
+    assert accepts(read_pair(OVERLAP)?,["rey","ac"],["ey"])
+}
+
+test "ignore chars in affix conditions match before and after ignore directive" {
+    for pair in [BEFORE,AFTER] {
+        assert accepts(read_pair(pair)?,["cafes","caf\u{ad}e\u{64e}s","cats","ca\u{64e}ts","betas","birds","paxs","lbs","unkind","un\u{ad}k\u{64e}ind"],
+            ["cars","betbs","dogs","dog\u{ad}s","pas","as","las","unbind"])
+    }
+}

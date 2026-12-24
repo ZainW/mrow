@@ -1,0 +1,270 @@
+namespace mrow.pipeline
+
+priv fn sample(words: str = mrow.fixtures.JOB_LOG) -> data.JobLog {
+    data.JobLog.tail(std.bytes.of_str(words), data.LOG_LINES)
+}
+
+test "a search finds every match whatever its case and steps around them" {
+    let log = sample()
+    let f = Find {}
+    f.query.set("failed")
+    search(mut f, .Some(log), false)
+    let found: Vec<str> = []
+    for h in f.matches { found.push(log.lines.lines[h.cell].text[h.range.start..h.range.end].clone()) }
+    assert found == ["FAILED", "failed", "FAILED", "failed", "failed", "failed"]
+    assert f.at == .Some(0)
+    step(mut f, false)
+    assert f.at == .Some(5)
+    step(mut f, true)
+    step(mut f, true)
+    assert f.at == .Some(1)
+    for i in 0..2u64 {
+        let h = f.matches[i]
+        let row = Row { cell: h.cell, start: 0, end: log.lines.lines[h.cell].text.len() }
+        assert highlights(f, row) == [Highlight { range: h.range, active: i == 1 }]
+    }
+    assert highlights(f, Row { cell: 0, start: 0, end: log.lines.lines[0].text.len() }).is_empty()
+    f.query.set("no such words")
+    search(mut f, .Some(log), false)
+    assert f.matches.is_empty() && f.at.is_none()
+    step(mut f, true)
+    assert f.at.is_none()
+}
+
+test "a log read again keeps the reader near their match" {
+    let log = sample()
+    let f = Find {}
+    f.query.set("ok")
+    search(mut f, .Some(log), false)
+    assert f.matches.len() >= 5
+    step(mut f, false)
+    let shorter = sample("ok\nok")
+    search(mut f, .Some(shorter), true)
+    assert f.matches.len() == 2 && f.at == .Some(1)
+}
+
+priv fn draw_test(app: mrow.App, mut v: ui.View<mrow.Msg>) {
+    v.col("root", ui.Box { h: .Fill, align: .Center }) { mut v =>
+        if app.store.selected() is .Some(item) {
+            jobs_section(app, mrow.MAIN, kit.Pal.new(app.dark), item, mrow.layout.frame(app, mrow.MAIN, v.width()).card_width, mut v)
+        }
+    }
+}
+
+priv fn event(mut app: mrow.App, move msg: mrow.Msg, move cmds: ui.Cmds<mrow.Msg>) -> ui.Cmds<mrow.Msg> {
+    let fx = mrow.Fx {}
+    mrow.on(mut app, move msg, mut fx)
+    for e in move fx.effects {
+        match move e {
+            .Focus(id) => cmds.focus(id)
+            .FocusQuietly(id) => cmds.focus_quietly(id)
+            other => app.pending.push(move other)
+        }
+    }
+    move cmds
+}
+
+priv fn pipeline(enabled: bool) -> mrow.App fails { data.Failed } {
+    let app = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    mrow.scenes.apply(mut app, mrow.scenes.setup("pipeline", data.Date.from_seconds(1772539200))?)
+    app.store.prefs.experimental_log_search = enabled
+    move app
+}
+
+priv fn card() -> ui.Id {
+    ui.Id.root().child("root").child("pipeline").child("stages").child("stage-test").child("jobs")
+        .child("job-9104").child("job-log-9104").child("card")
+}
+
+priv fn button_id() -> ui.Id { card().child("foot").child("log-search") }
+priv fn field_id() -> ui.Id { card().child("log-find").child("log-query") }
+
+priv fn frame(mut w: ui.Scene<mrow.Msg>, app: mrow.App) {
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText { advance: 7.2 }, draw_test)
+}
+
+priv fn send(mut w: ui.Scene<mrow.Msg>, mut app: mrow.App, input: ui.Input) {
+    w.input_with(mut app, input, draw_test, event)
+    frame(mut w, app)
+}
+
+priv fn click(mut w: ui.Scene<mrow.Msg>, mut app: mrow.App, r: ui.Rect) {
+    send(mut w, mut app, .Down { x: r.x + 4.0, y: r.y + 4.0 })
+    send(mut w, mut app, .Up { x: r.x + 4.0, y: r.y + 4.0 })
+}
+
+priv fn shown(w: ui.Scene<mrow.Msg>, prefix: str) -> Option<ui.Rect> {
+    let d = w.slab.v.decl
+    for i in 0..d.id.len() {
+        let at = d.text_at[i].to_u64()
+        let s = std.text.from_utf8_lossy(d.bytes[at..at + d.text_len[i].to_u64()])
+        if s.starts_with(prefix) { return .Some(w.slab.shown.presented[i]) }
+    }
+    .None
+}
+
+priv fn first_visible(w: ui.Scene<mrow.Msg>) -> bool {
+    let .Some(r) = shown(w, "test settings::caches_per_request") else { return false }
+    let .Some(lines) = w.rect_of(card().child("log-lines")) else { return false }
+    r.y >= lines.y && r.y + r.h <= lines.y + lines.h
+}
+
+test "an open log draws its lines in colour and copies as plain text" {
+    let app = pipeline(false)?
+    let w = ui.Scene.open<mrow.Msg>(512, 1240.0, 2300.0)
+    defer w.close()
+    frame(mut w, app)
+    assert w.rect_of(button_id()).is_none() && w.rect_of(field_id()).is_none()
+    let reader = mrow.atspi.scene_tree(mrow.MAIN,w,true)
+    let link = reader.find(card().child("foot").child("full-log").bits).get()?
+    assert link.role == .Link && link.url == "https://gitlab.example.com/fieldnotes/hooks/-/jobs/9104"
+    let result = shown(w, "test result:").get()?
+    let d = w.slab.v.decl
+    let text = std.text.from_utf8_lossy(d.bytes)
+    assert !text.contains("\u{1b}") && !text.contains("section_end")
+    let failed = for i in 0..d.id.len() {
+        let at = d.text_at[i].to_u64()
+        if std.text.from_utf8_lossy(d.bytes[at..at + d.text_len[i].to_u64()]) == "FAILED" { break d.style_of(i).color }
+    } else { .None }
+    assert failed == .Some(kit.Pal.new(app.dark).red)
+    click(mut w, mut app, result)
+    for c in "ac".chars() { send(mut w, mut app, .Key { key: .Char(c), mods: ui.Mods { cmd: true } }) }
+    assert app.pending.len() == 1
+    let .Copy(_, copied) = app.pending[0] else { assert false; return }
+    assert copied.contains("test settings::caches_per_request ... FAILED\n")
+    assert copied.contains("12:01:44.611 ERROR hooks::settings")
+    assert !copied.contains("\u{1b}")
+}
+
+test "the search opens in a log counts steps and closes back to its button" {
+    let app = pipeline(true)?
+    let key = app.store.open_logs.items_view()[0].clone()
+    let w = ui.Scene.open<mrow.Msg>(512, 1240.0, 2300.0)
+    defer w.close()
+    frame(mut w, app)
+    assert w.rect_of(button_id()).is_some() && w.rect_of(field_id()).is_none()
+    assert w.a11y.speak(button_id()).starts_with("Find, toggle button")
+    assert w.a11y.node(button_id()) is .Some(closed) && closed.flags & ui.CHECKED == 0
+    let button = w.rect_of(button_id()).get()?
+    click(mut w, mut app, button)
+    assert w.a11y.node(button_id()) is .Some(open) && open.flags & ui.CHECKED != 0
+    assert w.a11y.speak(field_id()).contains("Find in this log")
+    assert app.log_finds.len() == 1 && w.focused() == field_id()
+    for c in "failed".chars() { send(mut w, mut app, .Key { key: .Char(c) }) }
+    let f = app.log_finds.get(key)?
+    assert f.query.value == "failed" && f.matches.len() == 6 && f.at == .Some(0)
+    assert shown(w, "1 of 6").is_some()
+    send(mut w, mut app, .Key { key: .Enter })
+    assert app.log_finds.get(key)?.at == .Some(1)
+    for _i in 0..2u64 { send(mut w, mut app, .Key { key: .Enter, mods: ui.Mods { shift: true } }) }
+    assert app.log_finds.get(key)?.at == .Some(5)
+    assert shown(w, "6 of 6").is_some()
+    assert !first_visible(w)
+    send(mut w, mut app, .Key { key: .Enter })
+    assert app.log_finds.get(key)?.at == .Some(0)
+    assert first_visible(w)
+    send(mut w, mut app, .Key { key: .Escape })
+    assert app.log_finds.is_empty() && w.rect_of(field_id()).is_none()
+    assert w.focused() == button_id()
+    assert app.store.open_logs.contains(key)
+}
+
+test "find next and previous step a logs search whatever find in a review is set to" {
+    let app = pipeline(true)?
+    assert !app.store.prefs.experimental_find
+    let key = app.store.open_logs.items_view()[0].clone()
+    let w = ui.Scene.open<mrow.Msg>(512, 1240.0, 2300.0)
+    defer w.close()
+    frame(mut w, app)
+    let button = w.rect_of(button_id()).get()?
+    click(mut w, mut app, button)
+    for (key, mods) in mrow.strokes("failed") { send(mut w, mut app, .Key { key, mods }) }
+    assert app.log_finds.get(key)?.at == .Some(0)
+    send(mut w, mut app, .Key { key: .Char('g'), mods: ui.Mods { cmd: true } })
+    assert app.log_finds.get(key)?.at == .Some(1)
+    for _i in 0..2u64 { send(mut w, mut app, .Key { key: .Char('g'), mods: ui.Mods { cmd: true, shift: true } }) }
+    assert app.log_finds.get(key)?.at == .Some(5)
+    app.store.prefs.experimental_find = true
+    w.invalidate()
+    frame(mut w, app)
+    send(mut w, mut app, .Key { key: .Char('f'), mods: ui.Mods { cmd: true } })
+    assert app.log_finds.get(key)?.query.selected() == "failed"
+}
+
+test "a search goes with its log and with the setting" {
+    let app = pipeline(true)?
+    let key = app.store.open_logs.items_view()[0].clone()
+    let w = ui.Scene.open<mrow.Msg>(512, 1240.0, 2300.0)
+    defer w.close()
+    open_find(mut app, key, "error")
+    frame(mut w, app)
+    assert w.rect_of(field_id()).is_some()
+    let was = app.log_finds.get(key)?.matches.len()
+    let longer = sample("${mrow.fixtures.JOB_LOG}one more error\n")
+    longer.reading = 1
+    app.store.job_logs.insert(key.clone(), .Loaded(move longer))
+    assert follow(mut app)
+    assert !follow(mut app)
+    assert app.log_finds.get(key)?.matches.len() == was + 1
+    app.store.prefs.experimental_log_search = false
+    assert follow(mut app)
+    w.invalidate()
+    frame(mut w, app)
+    assert app.log_finds.is_empty() && w.rect_of(field_id()).is_none() && w.rect_of(button_id()).is_none()
+    app.store.prefs.experimental_log_search = true
+    open_find(mut app, key, "error")
+    let _ = app.store.open_logs.remove(key)
+    assert follow(mut app) && app.log_finds.is_empty()
+}
+
+test "dragging over a soft wrap copies only the original line breaks and a reload retires the selection" {
+    let app = pipeline(false)?
+    let key = app.store.open_logs.items_view()[0].clone()
+    let w = ui.Scene.open<mrow.Msg>(512, 1240.0, 2300.0)
+    defer w.close()
+    frame(mut w, app)
+    let header = shown(w, "test:integration").get()?
+    click(mut w, mut app, header)
+    assert !app.store.open_logs.contains(key)
+    let text = "0123456789"
+    let log = sample("$text$text$text$text$text$text$text$text αβγδ\nnext")
+    log.reading = 17
+    app.store.job_logs.insert(key.clone(), .Loaded(move log))
+    click(mut w, mut app, header)
+    let first = shown(w, text).get()?
+    let last = shown(w, "next").get()?
+    assert last.y - first.y == 36.0
+    send(mut w, mut app, .Down { x: first.x + 78.0 * CELL, y: first.y + 5.0 })
+    send(mut w, mut app, .Move { x: last.x + 2.0 * CELL, y: last.y + 5.0 })
+    send(mut w, mut app, .Up { x: last.x + 2.0 * CELL, y: last.y + 5.0 })
+    send(mut w, mut app, .Key { key: .Char('c'), mods: ui.Mods { cmd: true } })
+    assert app.pending.len() == 1
+    let .Copy(_, copied) = app.pending[0] else { assert false; return }
+    assert copied == "89 αβγδ\nne"
+    let new_log = sample("done")
+    new_log.reading = 18
+    app.store.job_logs.insert(key.clone(), .Loaded(move new_log))
+    let _ = follow(mut app)
+    w.invalidate()
+    frame(mut w, app)
+    assert shown(w, "done").is_some() && shown(w, text).is_none()
+    send(mut w, mut app, .Key { key: .Char('c'), mods: ui.Mods { cmd: true } })
+    assert app.pending.len() == 1
+}
+
+priv fn failed(app: mrow.App, mut v: ui.View<mrow.Msg>) {
+    v.col("card", ui.Box { w: .Fixed(400.0) }) { mut v => failure(kit.Pal.new(app.dark), "Couldn’t load the pipeline: timed out", 400.0, mut v) }
+}
+
+test "a failure is set out as rune-kit's callout" {
+    let app = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let w = ui.Scene.open<mrow.Msg>(64, 400.0, 200.0)
+    defer w.close()
+    let _ = w.step_with(app, mut ui.FakeShell {}, ui.OutlineText {}, failed)
+    let root = ui.Id.root().child("card").child("failure")
+    let icon = w.rect_of(root.child("lead").child("mark")).get()?
+    let words = w.rect_of(root.child("error")).get()?
+    assert icon.x == 13.0 && icon.y == 13.0 && icon.w == 16.0
+    assert words.x == 39.0 && words.y == 11.0
+}

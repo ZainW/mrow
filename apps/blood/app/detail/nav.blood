@@ -1,0 +1,577 @@
+namespace mrow.detail
+
+@derive(Eq)
+pub enum Jump {
+    Tab(Tab)
+    File(Option<u64>)
+    Whole(u64)
+    Commit(Option<u64>)
+    Hunk(u64, u64)
+    Gap(u64, u64)
+    Line(str)
+    Thread(str)
+    Composer
+}
+
+pub fn Jump.tab(j: Jump) -> Tab {
+    match j {
+        .Tab(t) => t
+        .File(_) | .Whole(_) | .Commit(_) | .Hunk(_, _) | .Gap(_, _) | .Line(_) => .Changes
+        .Thread(_) | .Composer => .Conversation
+    }
+}
+
+pub struct Spy {
+    pub hunks: mrow.detail.hunks.Cursor = mrow.detail.hunks.Cursor {}
+    pub top: Option<u64> = .None
+    pub bottom: bool = false
+    pub aimed: Option<u64> = .None
+    pub file: Option<Picked<u64>> = .None
+    pub commit: Option<u64> = .None
+    pub commit_aimed: Option<u64> = .None
+    pub first: [(u64, u64); 2] = starts()
+    pub thread: [Option<Picked<str>>; 2] = [.None, .None]
+}
+
+priv fn starts() -> [(u64, u64); 2] { [(0, 0), (0, 0)] }
+
+priv fn moved(was: [(str, i64)], now: [(str, i64)], f: Option<u64>) -> Option<u64> {
+    let at = f?
+    if at >= was.len() { return .None }
+    now.find_index({ n => n.0 == was[at].0 })
+}
+
+pub fn Spy.follow(mut spy: Spy, was: [(str, i64)], now: [(str, i64)]) {
+    spy.top = moved(was, now, spy.top)
+    spy.aimed = moved(was, now, spy.aimed)
+    spy.file = if spy.file is .Some(p) && moved(was, now, .Some(p.what)) is .Some(to) { .Some(Picked { what: to, shown: p.shown, on: p.on }) } else { .None }
+    spy.hunks.follow({ p => if moved(was, now, .Some(p.0)) is .Some(to) && now[to].1 == was[p.0].1 { .Some((to, p.1)) } else { .None } })
+}
+
+@derive(Copy)
+pub struct Picked<T> { pub what: T, pub shown: bool = false, pub on: Option<(u64, u64)> = .None }
+
+pub fn Picked.stays<T>(mut p: Picked<T>, here: bool) -> bool {
+    if here { p.shown = true }
+    here || !p.shown
+}
+
+pub fn slot(tab: Tab) -> u64 { if tab == .Changes { 0 } else { 1 } }
+
+priv const END: u64 = std.u64.MAX
+
+priv fn before(a: (u64, u64), b: (u64, u64)) -> bool { a.0 < b.0 || (a.0 == b.0 && a.1 < b.1) }
+
+pub fn thread_after(order: [((u64, u64), u64)], on: Option<((u64, u64), u64)>, top: (u64, u64), forward: bool) -> Option<u64> {
+    let last: Option<u64> = .None
+    for o in order {
+        let past = if on is .Some(at) { if forward { before(at.0, o.0) || (at.0 == o.0 && o.1 > at.1) } else { !(before(o.0, at.0) || (at.0 == o.0 && o.1 < at.1)) } }
+            else { !before(o.0, top) }
+        if past { return if forward { .Some(o.1) } else { last } }
+        last = .Some(o.1)
+    }
+    if forward { .None } else { last }
+}
+
+pub fn next_unviewed(viewed: [bool], from: u64) -> Option<u64> {
+    for f in from + 1..viewed.len() { if !viewed[f] { return .Some(f) } }
+    for f in 0..std.num.min(from, viewed.len()) { if !viewed[f] { return .Some(f) } }
+    .None
+}
+
+fn talk_place(rows: [Row], i: u64) -> (u64, u64) {
+    if i >= rows.len() { return (0, 0) }
+    match rows[i] { .Thread(t) => (t, 0), .Composer => (END, 0), _ => (0, 0) }
+}
+
+pub fn step_file(from: Option<u64>, by: i64, files: u64) -> Option<u64> {
+    let at: i64 = if from is .Some(f) { std.num.min(f, if files == 0 { 0 } else { files - 1 }).to_i64() + 1 } else { 0 }
+    let to = std.num.clamp(at + by, 0, files.to_i64())
+    if to == 0 { .None } else { .Some(to.to_u64() - 1) }
+}
+
+pub fn step_shown(shown: [u64], from: Option<u64>, by: i64) -> Option<u64> {
+    let .Some(f) = from else { return if step_file(.None, by, shown.len()) is .Some(i) { .Some(shown[i]) } else { .None } }
+    if shown.find_index({ s => s == f }) is .Some(at) {
+        return if step_file(.Some(at), by, shown.len()) is .Some(i) { .Some(shown[i]) } else { .None }
+    }
+    let past: i64 = 0
+    for s in shown { if s < f { past += 1 } }
+    let to = if by > 0 { past + by - 1 } else { past + by }
+    if to < 0 || shown.is_empty() { return .None }
+    .Some(shown[std.num.min(to.to_u64(), shown.len() - 1)])
+}
+
+pub fn step_to(shown: Option<Vec<u64>>, files: u64, from: Option<u64>, by: i64) -> Option<u64> {
+    if shown is .Some(list) { step_shown(list, from, by) } else { step_file(from, by, files) }
+}
+
+pub fn go(mut app: mrow.App, mut fx: mrow.Fx, jump: Jump) {
+    if !(jump is .Tab(_)) { mrow.detail.history.remember(mut app) }
+    go_untracked(mut app, mut fx, jump)
+}
+
+pub fn go_untracked(mut app: mrow.App, mut fx: mrow.Fx, jump: Jump) {
+    let .Some(id) = app.store.selected_id.clone() else { return }
+    app.detail_destination = .None
+    app.detail_tabs.insert(id.clone(), jump.tab())
+    if jump is .Line(_) | .Whole(_) { app.store.compared = .None }
+    if jump is .File(.Some(_)) | .Whole(_) | .Line(_) && app.store.prefs.commits_mode {
+        set_commits_mode(mut app, false)
+    }
+    if jump.tab() == .Changes { mrow.detail.kit_diff.settle(mut app, id) }
+    let jump: Jump = if jump is .Whole(f) { .File(.Some(f)) } else { jump }
+    match jump {
+        .Tab(_) => {}
+        .Whole(_) => {}
+        .File(to) => {
+            if to is .Some(f) { mrow.detail.filter.reveal(mut app, id, f) }
+            let file: Option<str> = if to is .Some(f) { file_id(app, id, f) } else { .None }
+            with_spy(mut app, id) { mut spy =>
+                spy.hunks.clear()
+                spy.aimed = to
+                spy.file = if file.is_some() && to is .Some(f) { .Some(Picked { what: f }) } else { .None }
+            }
+            if file is .Some(name) && to is .Some(f) {
+                let _ = app.collapsed.remove(app.fold_key(id, name))
+                mrow.detail.kit_diff.go(mut app, id, .File(f))
+            } else { to_top(mut app, id) }
+        }
+        .Commit(to) => {
+            with_spy(mut app, id) { mut spy =>
+                spy.hunks.clear()
+                spy.commit_aimed = to
+            }
+            if to is .Some(c) { mrow.detail.kit_diff.go(mut app, id, .Commit(c)) } else { to_top(mut app, id) }
+        }
+        .Hunk(f, l) => mrow.detail.hunks.land_hunk(mut app, id, f, l)
+        .Gap(f, gap) => { let _ = mrow.detail.kit_diff.reveal(mut app, id, f, [(gap, data.diff.Reveal.Up)]) }
+        .Line(thread) => {
+            let .Some(place) = place_of(app, id, thread) else { return }
+            mrow.detail.threads.unfold(mut app, id, thread)
+            to_line(mut app, id, place.0, place.1)
+        }
+        .Thread(thread) => {
+            let threads: Option<[data.Discussion]> = app.store.threads(id)
+            if threads is .Some(list) && list.find_index({ t => t.id == thread }) is .Some(t) {
+                land(mut app, id, .Conversation, .At(.Thread(t)), 0.0)
+            }
+        }
+        .Composer => {
+            land(mut app, id, .Conversation, .At(.Composer), 0.0)
+            mrow.detail.composer.focus(mut app, mut fx, .Comment(id.clone()))
+        }
+    }
+}
+
+priv fn to_line(mut app: mrow.App, id: str, f: u64, l: u64) {
+    mrow.detail.filter.reveal(mut app, id, f)
+    let .Some(files) = app.store.review_files(id) else { return }
+    let .Some(list) = files.value() else { return }
+    if f >= list.len() { return }
+    let waits = waits_for_click(list[f])
+    let key = app.fold_key(id, list[f].id())
+    with_spy(mut app, id) { mut spy => spy.file = .Some(Picked { what: f }) }
+    mrow.detail.hunks.aim_at_line(mut app, id, f, l)
+    let _ = app.collapsed.remove(key)
+    if waits { let _ = app.expanded_large.insert(key) }
+    mrow.detail.kit_diff.go(mut app, id, .Line(f, l))
+}
+
+pub fn to_top(mut app: mrow.App, id: str) {
+    mrow.detail.kit_diff.go(mut app, id, .Top)
+    land(mut app, id, .Changes, .Top, 0.0)
+}
+
+pub fn open_source(mut app: mrow.App, mut fx: mrow.Fx, f: u64, line: Option<i64>) {
+    let .Some(id) = app.store.selected_id.clone() else { return }
+    let at: Option<u64> = .None
+    if app.store.review_files(id) is .Some(load) && load.value() is .Some(files) {
+        if f >= files.len() { return }
+        if line is .Some(n) { at = files[f].lines.find_index({ l => l.new_number == .Some(n) }) }
+    } else { return }
+    if at is .Some(l) { open_diff_line(mut app, id, f, l) } else { go(mut app, mut fx, .File(.Some(f))) }
+}
+
+pub fn open_diff_line(mut app: mrow.App, id: str, f: u64, l: u64) {
+    mrow.detail.history.remember(mut app)
+    if app.store.prefs.commits_mode { set_commits_mode(mut app, false) }
+    app.detail_tabs.insert(id.clone(), .Changes)
+    to_line(mut app, id, f, l)
+}
+
+pub fn land(mut app: mrow.App, id: str, tab: Tab, to: Landed, at: f32) {
+    app.pages.landing = .Some(Landing { id: id.clone(), tab, to, at })
+    app.pages.job = .None
+}
+
+const JOB_ROOM: f32 = 16.0
+
+fn land_on_job(mut app: mrow.App, id: str, scene: ui.Scene<mrow.Msg>) -> bool {
+    if !(app.pages.job is .Some(to) && to.0 == id) { return false }
+    let .Some(page) = app.pages.page(id) else { return false }
+    let .Some(i) = page.rows[0].find_index({ r => r == .Pipeline }) else { return false }
+    let row = mrow.detail.list.row_id(page_id(), Tab.Overview.list_key(), i)
+    let .Some(top) = scene.rect_of(row) else { return false }
+    let drawn = row.child(Row.Pipeline.key(page.no_files.view_of(), page.no_threads.view_of())).child("row")
+    let job: Option<ui.Rect> = if app.pages.job is .Some(to) { scene.rect_of(mrow.pipeline.job_id(drawn, to.1)) } else { .None }
+    let .Some(at) = job else { return false }
+    land(mut app, id, .Overview, .At(.Pipeline), JOB_ROOM - (at.y - top.y))
+    land_now(mut app)
+}
+
+priv fn land_now(mut app: mrow.App) -> bool {
+    let .Some(to) = app.pages.landing else { return false }
+    let landing = Landing { id: to.id.clone(), tab: to.tab, to: to.to, at: to.at }
+    let .Some(k) = app.pages.kept.index_of_opt(landing.id) else { return false }
+    app.pages.landing = .None
+    app.pages.kept.with_value_mut(k) { mut kept => settle_on(mut kept, landing) }
+    true
+}
+
+priv fn settle_on(mut kept: Kept, landing: Landing) {
+    let t = landing.tab.index()
+    match landing.to {
+        .Top => kept.scrolls[t].go_to(0.0)
+        .Offset(y) => kept.scrolls[t].go_to(y)
+        .At(row) => if kept.page.rows[t].find_index({ r => r == row }) is .Some(i) { kept.scrolls[t].land(i, landing.at) }
+    }
+}
+
+pub fn set_commits_mode(mut app: mrow.App, on: bool) {
+    app.store.prefs.commits_mode = on
+    app.store.settings_changed()
+}
+
+pub fn forget_place(mut app: mrow.App, id: str) {
+    let _ = app.spies.remove(id)
+    for seat in mut app.seats { let _ = seat.stage.spies.remove(id) }
+}
+
+pub fn with_spy(mut app: mrow.App, id: str, change: |mut Spy| -> ()) {
+    if !app.spies.contains(id) { app.spies.insert(id.clone(), Spy {}) }
+    let .Some(i) = app.spies.index_of_opt(id) else { return }
+    app.spies.with_value_mut(i, change)
+}
+
+pub fn turns(app: mrow.App, id: str) -> u64 { mrow.detail.kit_diff.turns(app, id) ?? 0 }
+
+pub fn comment_on_shown(mut app: mrow.App, mut fx: mrow.Fx, id: str, f: u64, new: i64) {
+    let .Some(file) = file_id(app, id, f) else { return }
+    let key = data.DraftKey.Context(id.clone(), file, new)
+    app.line_range.alone()
+    app.line_comment = .Some(key.clone())
+    mrow.detail.composer.focus(mut app, mut fx, key)
+}
+
+pub fn comment_on_line(mut app: mrow.App, mut fx: mrow.Fx, id: str, f: u64, l: u64) {
+    let .Some(file) = file_id(app, id, f) else { return }
+    let key = data.DraftKey.Line(id.clone(), file, l)
+    app.line_range.alone()
+    app.line_comment = .Some(key.clone())
+    mrow.detail.composer.focus(mut app, mut fx, key)
+}
+
+fn file_id(app: mrow.App, id: str, f: u64) -> Option<str> {
+    let .Some(load) = app.store.review_files(id) else { return .None }
+    let .Some(files) = load.value() else { return .None }
+    if f < files.len() { .Some(files[f].id()) } else { .None }
+}
+
+priv fn head_of(app: mrow.App, id: str) -> Option<str> {
+    if app.store.diff_refs.get_view(id) is .Some(r) { .Some(r.head_sha.clone()) } else { .None }
+}
+
+priv fn place_of(app: mrow.App, id: str, thread: str) -> Option<(u64, u64)> {
+    let .Some(threads) = app.store.threads(id) else { return .None }
+    let .Some(files) = app.store.all_files(id) else { return .None }
+    let .Some(t) = threads.find_index({ t => t.id == thread }) else { return .None }
+    line_of(threads[t], head_of(app, id), files)
+}
+
+pub fn resolved(thread: data.Discussion) -> Option<bool> {
+    let first = true
+    let done = true
+    for n in thread.notes {
+        if n.system || n.pending { continue }
+        if first && n.resolvable != .Some(true) { return .None }
+        first = false
+        if n.resolved != .Some(true) { done = false }
+    }
+    if first { .None } else { .Some(done) }
+}
+
+pub fn is_open(thread: data.Discussion) -> bool { resolved(thread) == .Some(false) }
+
+pub fn step(mut app: mrow.App, mut fx: mrow.Fx, by: i64) {
+    if app.store.prefs.commits_mode { mrow.detail.commits.step(mut app, mut fx, by); return }
+    let .Some(id) = app.store.selected_id.clone() else { return }
+    if app.tab(id) != .Changes {
+        if by > 0 {
+            mrow.detail.history.remember(mut app)
+            go(mut app, mut fx, .Tab(.Changes))
+        }
+        return
+    }
+    let to = next_file(app, id, by)
+    go(mut app, mut fx, .File(to))
+}
+
+priv fn next_file(app: mrow.App, id: str, by: i64) -> Option<u64> {
+    let from: Option<u64> = .None
+    if app.spies.get_view(id) is .Some(spy) {
+        from = if spy.hunks.aimed() is .Some(h) { .Some(h.0) } else if spy.aimed.is_some() { spy.aimed } else { spy.top }
+    }
+    let .Some(page) = app.pages.page(id) else { return .None }
+    let order = page.entries.order()
+    if from is .Some(f) && page.entries.rank(f).is_none() { return step_shown(order, from, by) }
+    let at: Option<u64> = if from is .Some(f) && page.entries.rank(f) is .Some(rank) { .Some(rank.n) } else { .None }
+    if step_file(at, by, order.len()) is .Some(i) { .Some(order[i]) } else { .None }
+}
+
+@derive(Copy, Eq)
+pub enum Among { All, Open }
+
+pub fn step_thread(mut app: mrow.App, mut fx: mrow.Fx, forward: bool, among: Among) {
+    let open = among == .Open
+    let .Some(id) = app.store.selected_id.clone() else { return }
+    let tab: Tab = if app.tab(id) == .Changes { .Changes } else { .Conversation }
+    let places = thread_places(app, id, tab)
+    let found = after_here(app, id, tab, places, forward, open)
+    match found {
+        .Found(t, thread) => {
+            pick(mut app, id, tab, thread, places, t)
+            go(mut app, mut fx, if tab == .Changes { .Line(thread) } else { .Thread(thread) })
+        }
+        .Past(none) => {
+            let kind = if open { "open threads" } else { "threads" }
+            app.store.show(if none && tab == .Changes { "No $kind on the changed lines" } else if none { "No $kind" }
+                else { "No $kind further ${if forward { "down" } else { "up" }}" })
+        }
+    }
+}
+
+priv enum Onward { Found(u64, str), Past(bool) }
+
+priv fn after_here(app: mrow.App, id: str, tab: Tab, places: [((u64, u64), u64)], forward: bool, open: bool) -> Onward {
+    let .Some(threads) = app.store.threads(id) else { return .Past(true) }
+    let first: (u64, u64) = if tab == .Changes { top_of_changes(app, id, forward) } else if app.spies.get_view(id) is .Some(spy) { spy.first[1] } else { (0, 0) }
+    let picked: Option<str> = if app.spies.get_view(id) is .Some(spy) && spy.thread[slot(tab)] is .Some(p) { .Some(p.what.clone()) } else { .None }
+    let order: Vec<((u64, u64), u64)> = []
+    for p in places { if !open || is_open(threads[p.1]) { order.push(p) } }
+    let on: Option<((u64, u64), u64)> = .None
+    if picked is .Some(what) { for o in places { if threads[o.1].id == what { on = .Some(o); break } } }
+    if thread_after(order, on, first, forward) is .Some(t) { .Found(t, threads[t].id.clone()) } else { .Past(order.is_empty()) }
+}
+
+priv fn drawn_at(rank: Rank, row: u64) -> (u64, u64) { (rank.n, row) }
+
+priv fn whole_order(app: mrow.App, id: str) -> Entries {
+    if app.pages.page(id) is .Some(page) && page.threaded { return page.entries.clone() }
+    let .Some(files) = app.store.all_files(id) else { return Entries.none() }
+    let .Some(item) = app.store.item(id) else { return Entries.none() }
+    let filter = mrow.detail.filter.current(app, item, files)
+    let order = if mrow.detail.guide.guided(app, item) && mrow.detail.guide.applies(app, item, files) { mrow.detail.guide.order(app, item, files, filter) } else { filter.shown() }
+    Entries.of_files(order, files.len())
+}
+
+priv fn top_of_changes(app: mrow.App, id: str, forward: bool) -> (u64, u64) {
+    let away: (u64, u64) = if forward { (0, 0) } else { (END, 0) }
+    let .Some(page) = app.pages.page(id) else { return if app.store.prefs.commits_mode || app.store.scoped(id) { away } else { (0, 0) } }
+    if !page.threaded { return away }
+    let .Some(spy) = app.spies.get_view(id) else { return (0, 0) }
+    let .Some(f) = spy.top else { return (0, 0) }
+    if page.entries.rank(f) is .Some(rank) { drawn_at(rank, spy.first[0].1) } else { (0, 0) }
+}
+
+fn thread_places(app: mrow.App, id: str, tab: Tab) -> Vec<((u64, u64), u64)> {
+    let places: Vec<((u64, u64), u64)> = []
+    let .Some(threads) = app.store.threads(id) else { return places }
+    if tab != .Changes {
+        for t in 0..threads.len() { places.push(((t, 0), t)) }
+        return places
+    }
+    let .Some(files) = app.store.all_files(id) else { return places }
+    let head = head_of(app, id)
+    let order = whole_order(app, id)
+    for t in 0..threads.len() {
+        let .Some(at) = line_of(threads[t], head, files) else { continue }
+        let .Some(rank) = order.rank(at.0) else { continue }
+        places.push((drawn_at(rank, mrow.detail.kit_diff.row_in_file(app, id, at.0, at.1)), t))
+    }
+    places.sort()
+    places
+}
+
+priv fn pick(mut app: mrow.App, id: str, tab: Tab, thread: str, places: [((u64, u64), u64)], t: u64) {
+    let on: Option<(u64, u64)> = if tab == .Changes { line_of_thread(app, id, t) } else { .None }
+    with_spy(mut app, id) { mut spy => spy.thread[slot(tab)] = .Some(Picked { what: thread.clone(), on }) }
+}
+
+priv fn line_of_thread(app: mrow.App, id: str, t: u64) -> Option<(u64, u64)> {
+    let .Some(threads) = app.store.threads(id) else { return .None }
+    let .Some(files) = app.store.all_files(id) else { return .None }
+    line_of(threads[t], head_of(app, id), files)
+}
+
+pub fn pick_thread(mut app: mrow.App, tab: Tab, thread: str) -> Option<Jump> {
+    let .Some(id) = app.store.selected_id.clone() else { return .None }
+    let places = thread_places(app, id, tab)
+    let found: Option<u64> = .None
+    if app.store.threads(id) is .Some(threads) { for p in places { if threads[p.1].id == thread { found = .Some(p.1) } } }
+    let .Some(t) = found else { return .None }
+    pick(mut app, id, tab, thread, places, t)
+    .Some(if tab == .Changes { .Line(thread.clone()) } else { .Thread(thread.clone()) })
+}
+
+pub fn picked_thread(app: mrow.App, id: str) -> Option<str> {
+    let tab = app.tab(id)
+    if tab == .Overview { return .None }
+    let .Some(spy) = app.spies.get_view(id) else { return .None }
+    if spy.thread[slot(tab)] is .Some(p) { .Some(p.what.clone()) } else { .None }
+}
+
+pub fn first_unviewed(app: mrow.App, item: data.MergeRequest) -> Option<u64> {
+    let .Some(load) = app.store.review_files(item.id) else { return .None }
+    let .Some(list) = load.value() else { return .None }
+    let files = list.view_of()
+    let filter = mrow.detail.filter.current(app, item, files)
+    if mrow.detail.guide.applies(app, item, files) { return mrow.detail.guide.plan(app, item, files, filter).first() }
+    for f in 0..files.len() { if !filter.is_hidden(f) && mrow.detail.guide.viewed(app, files[f], item) != .Yes { return .Some(f) } }
+    .None
+}
+
+pub fn toggle_viewed(mut app: mrow.App, mut fx: mrow.Fx) {
+    let .Some(id) = app.store.selected_id.clone() else { return }
+    if app.tab(id) != .Changes { return }
+    if app.store.prefs.commits_mode { mrow.detail.commits.toggle_viewed(mut app, id); return }
+    if mrow.detail.files.toggle_viewed(mut app, id) { return }
+    match viewing(app, id) {
+        .Nothing => {}
+        .Start(to) => if to is .Some(f) { go(mut app, mut fx, .File(.Some(f))) } else { say_every(mut app, id) }
+        .On { f, now, ordered } => {
+            let planned: Option<u64> = if now && ordered { planned_after(app, id, f) } else { .None }
+            set_viewed(mut app, id, f, now)
+            if now && ordered {
+                if planned.is_some() { go(mut app, mut fx, .File(planned)) }
+                else { go(mut app, mut fx, .Tab(.Overview)); say_every(mut app, id) }
+                return
+            }
+            let next: Option<u64> = if now { unviewed_after(app, id, f) } else { .Some(f) }
+            go(mut app, mut fx, .File(.Some(next ?? f)))
+            if next.is_none() {
+                if file_id(app, id, f) is .Some(name) { let _ = app.collapsed.insert(app.fold_key(id, name)) }
+                say_every(mut app, id)
+            }
+        }
+    }
+}
+
+@derive(Copy)
+priv enum Viewing { Nothing, Start(Option<u64>), On { f: u64, now: bool, ordered: bool } }
+
+priv fn viewing(app: mrow.App, id: str) -> Viewing {
+    let .Some(item) = app.store.item(id) else { return .Nothing }
+    let .Some(load) = app.store.review_files(id) else { return .Nothing }
+    let .Some(list) = load.value() else { return .Nothing }
+    if list.is_empty() { return .Nothing }
+    let files = list.view_of()
+    let filter = mrow.detail.filter.current(app, item, files)
+    let on: Option<u64> = .None
+    if app.spies.get_view(id) is .Some(spy) {
+        on = if spy.hunks.aimed() is .Some(h) { .Some(h.0) } else if spy.file is .Some(p) { .Some(p.what) }
+            else if spy.aimed.is_some() { spy.aimed } else { spy.top }
+    }
+    if on is .Some(at) {
+        let f = std.num.min(at, files.len() - 1)
+        if !filter.is_hidden(f) {
+            return .On { f, now: mrow.detail.guide.viewed(app, files[f], item) != .Yes, ordered: mrow.detail.guide.applies(app, item, files) }
+        }
+    }
+    .Start(first_unviewed(app, item))
+}
+
+priv fn planned_after(app: mrow.App, id: str, f: u64) -> Option<u64> {
+    let .Some(item) = app.store.item(id) else { return .None }
+    let .Some(load) = app.store.review_files(id) else { return .None }
+    let .Some(files) = load.value() else { return .None }
+    mrow.detail.guide.plan(app, item, files.view_of(), mrow.detail.filter.current(app, item, files.view_of())).after(f)
+}
+
+priv fn unviewed_after(app: mrow.App, id: str, f: u64) -> Option<u64> {
+    let .Some(item) = app.store.item(id) else { return .None }
+    let .Some(load) = app.store.review_files(id) else { return .None }
+    let .Some(files) = load.value() else { return .None }
+    let shown = mrow.detail.filter.current(app, item, files.view_of()).shown()
+    let viewed: Vec<bool> = []
+    for o in shown { viewed.push(mrow.detail.guide.viewed(app, files[o], item) == .Yes) }
+    let .Some(at) = shown.find_index({ o => o == f }) else { return .None }
+    if next_unviewed(viewed, at) is .Some(i) { .Some(shown[i]) } else { .None }
+}
+
+priv fn say_every(mut app: mrow.App, id: str) {
+    let hidden: u64 = 0
+    if app.store.item(id) is .Some(item) && app.store.review_files(id) is .Some(load) && load.value() is .Some(files) {
+        hidden = mrow.detail.filter.current(app, item, files.view_of()).hidden_count()
+    }
+    app.store.show(if hidden == 0 { "You’ve viewed every file." }
+        else { "You’ve viewed every file shown. $hidden ${if hidden == 1 { "file is" } else { "files are" }} hidden by the quick filter." })
+}
+
+pub fn set_viewed(mut app: mrow.App, id: str, f: u64, now: bool) {
+    let .Some(found) = app.store.item(id) else { return }
+    let item = found.to_owned()
+    let .Some(load) = app.store.review_files(id) else { return }
+    let .Some(files) = load.value() else { return }
+    if f >= files.len() { return }
+    let file = files[f].clone()
+    let name = file.id()
+    let key = app.fold_key(id, name)
+    if app.store.scoped(id) {
+        app.store.viewed_revision += 1
+        if now { let _ = app.store.scoped_marks.insert(name.clone()) } else { let _ = app.store.scoped_marks.remove(name) }
+        let same = if app.store.files(id) is .Some(whole) && whole.named(name) is .Some(x) { x.digest == file.digest } else { false }
+        if same { app.store.set_viewed(now, file, item) }
+    } else { app.store.set_viewed(now, file, item) }
+    if now { let _ = app.collapsed.insert(move key) } else { let _ = app.collapsed.remove(key) }
+}
+
+pub fn reply_to_picked(mut app: mrow.App, mut fx: mrow.Fx) {
+    let .Some(id) = app.store.selected_id.clone() else { return }
+    let .Some(thread) = picked_thread(app, id) else {
+        app.store.show("Press N to pick a thread to reply to.")
+        return
+    }
+    let why: Option<str> = .None
+    if app.store.item(id) is .Some(item) && app.store.threads(id) is .Some(threads) {
+        let .Some(t) = threads.find_index({ t => t.id == thread }) else { return }
+        if !takes_replies(threads[t]) {
+            let limit: Option<str> = if threads[t].individual_note { item.forge.draft_reply_limit(threads[t]) } else { .None }
+            why = .Some(limit ?? "This thread takes no replies.")
+        }
+    } else { return }
+    if why is .Some(said) { app.store.show(said.clone()); return }
+    mrow.detail.threads.unfold(mut app, id, thread)
+    let _ = app.replying.insert("$id|$thread")
+    mrow.detail.composer.focus(mut app, mut fx, .Reply(id, thread))
+}
+
+pub fn takes_replies(thread: data.Discussion) -> bool {
+    let .Some(i) = thread.notes.find_index({ n => !n.system }) else { return false }
+    thread.notes.any({ n => !n.system && !n.pending }) && (!thread.individual_note || thread.notes[i].position.is_some())
+}
+
+priv fn observe(mut spy: Spy, page: Page, threads: [data.Discussion], scroll: mrow.detail.list.Scroll) -> bool {
+    let rows = page.rows[Tab.Conversation.index()].view_of()
+    let (first, end) = scroll.on_screen()
+    if rows.is_empty() || end > rows.len() { return false }
+    let unmarked = false
+    let thread = std.mem.replace(mut spy.thread[1], .None)
+    if move thread is .Some(taken) {
+        let p = move taken
+        let here = rows[first..end].any({ r => r is .Thread(t) && t < threads.len() && threads[t].id == p.what })
+        if p.stays(here) { spy.thread[1] = .Some(move p) } else { unmarked = true }
+    }
+    spy.first[1] = talk_place(rows, first)
+    unmarked
+}

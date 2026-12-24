@@ -1,0 +1,232 @@
+namespace desktop
+
+priv const LONGEST: u64 = 4_194_304
+priv const LOGIN: u64 = 5 * SECOND
+
+pub linear struct Station {
+    priv brain: Brain
+    priv client: dbus.Client
+    priv link: dbus.Link
+    priv places: Vec<dbus.Place>
+    priv lock: Option<std.os.Fd>
+}
+
+pub struct Line {
+    /// Where the thread takes the station from: a fork can't be given one any other way.
+    priv hand: std.sync.Channel<Station>
+    priv orders: std.sync.Channel<Order>
+    priv events: std.sync.Channel<Event>
+    priv waker: std.sys.Waker
+}
+
+priv fn in_sandbox() -> bool needs { std.sys.Env, std.sys.Fs } {
+    for name in ["FLATPAK_ID", "SNAP"] {
+        if !(std.sys.Env.var(name) ?? "").is_empty() { return true }
+    }
+    std.sys.Fs.exists("/.flatpak-info") ?? false
+}
+
+pub fn Station.open(app: App) -> Station
+    needs { std.sys.Env, std.sys.Fs, std.sys.Poll } fails { std.sys.IoError } {
+    let token = std.sys.Env.var("XDG_ACTIVATION_TOKEN") ?? ""
+    if token.is_empty() { token = std.sys.Env.var("DESKTOP_STARTUP_ID") ?? "" }
+    let brain = Brain.new(app, in_sandbox(), token)
+    brain.reader = Reader.new(std.sys.Env.var("AT_SPI_BUS_ADDRESS") ?? "")
+    let client = dbus.Client.new(0, 0, 0, 0)
+    client.close(.Asked)
+    let _ = client.events()
+    Station { brain: move brain, client: move client, link: dbus.Link.open()?, places: dbus.session(), lock: .None }
+}
+
+priv fn dial(mut s: Station) -> bool
+    needs { dbus.Dial, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if s.places.is_empty() {
+        s.brain.no_bus()
+        return false
+    }
+    let found = dbus.Dial.dial(s.places)
+    let connected = match move found {
+        .Some(fd) => (try s.link.attach(move fd)).is_ok()
+        .None => false
+    }
+    if connected { s.client = dbus.Client.new(std.os.current_euid() ?? 0, now, LOGIN, LONGEST) }
+    s.brain.dialled(connected, now)
+    connected
+}
+
+priv fn think(mut s: Station) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let came = s.client.events()
+    for e in move came { s.brain.hear(mut s.client, move e, now) }
+    s.brain.tick(mut s.client, now)
+}
+
+pub fn Station.claim(mut s: Station, tell: bool) -> bool
+    needs { dbus.Dial, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    if !dial(mut s) {
+        let free = lock(mut s)
+        if free { s.brain.go_first() }
+        return free
+    }
+    s.brain.tell = tell
+    let until = std.sys.Clock.now() + HANDOVER
+    loop {
+        think(mut s)
+        if s.brain.is_first() is .Some(first) {
+            if first && (try s.link.turn(mut s.client, .Some(0))).is_err() { break }
+            return first
+        }
+        if s.client.is_closed() || (std.sys.Clock.now() >= until && !s.brain.is_handing_over()) { break }
+        let end: Option<u64> = if s.brain.is_handing_over() { .None } else { .Some(until) }
+        if (try s.link.turn(mut s.client, end)).is_err() { break }
+    }
+    s.brain.go_first()
+    true
+}
+
+pub fn Station.join(mut s: Station) {
+    s.brain.independent = true
+    s.brain.go_first()
+}
+
+priv fn lock(mut s: Station) -> bool needs { std.os.Libc, std.sys.Env, std.sys.Fs } {
+    let folder = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if folder.is_empty() { return true }
+    let path = std.path.OsPath.from_str(std.path.join(folder, "${s.brain.app.id}.lock"))
+    let opened = try std.sys.Fs.open_os(path, .ReadWriteCreateNoFollow)
+    match move opened {
+        .Ok(fd) => {
+            let taken = (try std.os.Libc.flock(fd.borrow().raw_fd(), std.os.LOCK_EX | std.os.LOCK_NB)).is_ok()
+            let before = std.mem.replace(mut s.lock, .Some(move fd))
+            match move before {
+                .Some(old) => std.os.close_quiet(move old)
+                .None => {}
+            }
+            taken
+        }
+        .Err(_) => true
+    }
+}
+
+pub fn Station.line(move s: Station) -> Line needs { std.os.Libc, std.sys.Poll, std.sys.Net } fails { std.sys.IoError } {
+    let made = try s.link.waker()
+    match move made {
+        .Ok(waker) => {
+            let line = Line {
+                hand: std.sync.Channel.unbounded<Station>(), orders: std.sync.Channel.unbounded<Order>(),
+                events: std.sync.Channel.unbounded<Event>(), waker: move waker
+            }
+            match line.hand.send(move s) {
+                .Ok(_) => {}
+                .Err(.Closed { item } | .Full { item }) => item.close()
+            }
+            line
+        }
+        .Err(why) => {
+            s.close()
+            fail why
+        }
+    }
+}
+
+pub fn Line.serve(line: Line)
+    needs { Nudge, dbus.Dial, std.os.Libc, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    let given = try line.hand.recv()
+    match move given {
+        .Ok(s) => {
+            attend(mut s, line)
+            s.close()
+        }
+        .Err(_) => {}
+    }
+}
+
+priv fn attend(mut s: Station, line: Line) needs { Nudge, dbus.Dial, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    loop {
+        while line.orders.try_recv() is .Ok(o) { s.brain.order(mut s.client, move o, std.sys.Clock.now()) }
+        think(mut s)
+        let news = s.brain.events()
+        if !news.is_empty() {
+            for e in move news { let _ = line.events.send(real(move e)) }
+            Nudge.nudge()
+        }
+        if s.brain.is_done() || std.tasks.scope_cancelled() { break }
+        if s.brain.wants_dial(std.sys.Clock.now()) { let _ = dial(mut s) }
+        if (try s.link.turn(mut s.client, s.brain.due())).is_err() { break }
+    }
+    line.orders.close()
+}
+
+/// Only a folder will do, and a portal can answer with a file. The disk is asked here, where a slow one holds up
+/// no window.
+priv fn real(move e: Event) -> Event needs { std.sys.Fs } {
+    if e is .Picked { request, choice: .Folder(path) } {
+        let there = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(st) && st.kind == .Dir
+        if !there { return .Picked { request: request.clone(), choice: .Failed } }
+    }
+    move e
+}
+
+pub fn Station.close(move s: Station) needs { std.os.Libc, std.sys.Poll, std.sys.Net } {
+    let Station { link, lock, .. } = move s
+    link.close()
+    match move lock {
+        .Some(fd) => std.os.close_quiet(move fd)
+        .None => {}
+    }
+}
+
+priv fn send(line: Line, move o: Order) {
+    // It only fails once the thread has ended, and then there's no desktop to tell.
+    // Send, then wake, or the thread can go back to sleep on the order.
+    if line.orders.send(move o) is .Ok(_) { line.waker.wake() }
+}
+
+pub fn Line.quit(line: Line) { send(line, .Quit) }
+
+pub fn Line.release(move line: Line) needs { std.os.Libc, std.sys.Poll, std.sys.Net } {
+    let Line { hand, orders, events, waker } = move line
+    hand.close_drain { move s => s.close() }
+    orders.release()
+    events.release()
+    waker.release()
+}
+
+pub layer Desk.Live(line: Line): Desk {
+    fn quit() { line.quit() }
+    fn post(note: Note) { send(line, .Post(note.clone())) }
+    fn close(request: str) { send(line, .Close(request.clone())) }
+    fn badge(count: u64) { send(line, .Badge(count)) }
+    fn pick_folder(p: Pick) { send(line, .PickFolder(p.clone())) }
+    fn stop_picking(request: str) { send(line, .StopPicking(request.clone())) }
+    fn events() -> Vec<Event> {
+        let out: Vec<Event> = []
+        let _ = line.events.drain(mut out)
+        out
+    }
+}
+
+pub layer Desk.Off: Desk {
+    fn quit() {}
+    fn post(_note: Note) {}
+    fn close(_request: str) {}
+    fn badge(_count: u64) {}
+    fn pick_folder(_p: Pick) {}
+    fn stop_picking(_request: str) {}
+    fn events() -> Vec<Event> { [] }
+}
+
+pub layer Desk.Scripted(orders: std.sync.Channel<Order>, events: std.sync.Channel<Event>): Desk {
+    fn quit() { let _ = orders.send(.Quit) }
+    fn post(note: Note) { let _ = orders.send(.Post(note.clone())) }
+    fn close(request: str) { let _ = orders.send(.Close(request.clone())) }
+    fn badge(count: u64) { let _ = orders.send(.Badge(count)) }
+    fn pick_folder(p: Pick) { let _ = orders.send(.PickFolder(p.clone())) }
+    fn stop_picking(request: str) { let _ = orders.send(.StopPicking(request.clone())) }
+    fn events() -> Vec<Event> {
+        let out: Vec<Event> = []
+        let _ = events.drain(mut out)
+        out
+    }
+}

@@ -1,0 +1,399 @@
+namespace mrow.fixtures
+
+priv const MAYA: (str, str) = ("maya.lind", "Maya Lindqvist")
+priv const SAM: (str, str) = ("sam", "Samuel Achterberg")
+priv const TOMAS: (str, str) = ("tomas.v", "Tomás Varga")
+priv const DEV: (str, str) = ("dev.k", "Devika Rao")
+priv const INES: (str, str) = ("ines.b", "Inês Barros")
+priv const KOFI: (str, str) = ("kofi", "Kofi Mensah")
+priv const ROBIN: (str, str) = ("robin", "Robin Okafor")
+
+priv fn ago(now: data.Date, hours: i64) -> data.Date { now.plus(-hours * data.HOUR_MS) }
+
+priv fn person(who: (str, str)) -> data.Person {
+    let p = data.Person.new(who.0, who.1)
+    if who.0 == "maya.lind" { p.avatar_url = .Some("https://www.gravatar.com/avatar/6f1c2a?d=identicon&s=64") }
+    p
+}
+
+pub fn people() -> Vec<data.Person> {
+    [person(ROBIN), person(MAYA), person(SAM), person(DEV), person(TOMAS),
+     person(("marta.n", "Marta Nowak")), person(("amari", "Amari Mensah")), person(("jonah.ek", "Jonah Ek")), person(("mathilde", "Mathilde Arnaud"))]
+}
+
+priv fn reviewer(who: (str, str), state: data.ReviewState) -> data.Reviewer {
+    data.Reviewer { person: person(who), state, approved: state == .Approved, kind: .Person }
+}
+
+priv struct Spec {
+    forge: data.Forge = .Gitlab,
+    iid: str,
+    title: str,
+    project: str,
+    author: (str, str),
+    hours: i64,
+    state: str = "opened",
+    draft: bool = false,
+    my_state: data.ReviewState = .Unreviewed,
+    pipeline: Option<data.PipelineStatus> = .Some(.Success),
+    branch: str = "topic",
+    counts: (i64, i64, i64),
+}
+
+priv fn mr(now: data.Date, move s: Spec, description: str) -> data.MergeRequest {
+    let author = person(s.author)
+    let host = if s.forge == .Gitlab { "gitlab.example.com" } else { "github.com" }
+    let path = if s.forge == .Gitlab { "-/merge_requests" } else { "pull" }
+    let approved = s.my_state == .Approved
+    data.MergeRequest {
+        id: "${s.forge.raw()}:${s.project}!${s.iid}", web_url: "https://$host/${s.project}/$path/${s.iid}",
+        project_name: std.path.file_name(s.project) ?? s.project.clone(), project_path: s.project,
+        author: author.clone(), title: s.title, created_at: ago(now, s.hours + 20), updated_at: ago(now, std.num.max(s.hours - 1, 0)),
+        merged_at: if s.state == "merged" { .Some(ago(now, s.hours)) } else { .None },
+        closed_at: if s.state == "closed" { .Some(ago(now, s.hours)) } else { .None },
+        draft: s.draft, source_branch: s.branch, target_branch: "main",
+        merge_status: .Some(if s.state == "opened" { "can_be_merged" } else { "unchecked" }), state: s.state,
+        comment_count: 3, description: description.clone(),
+        reviewers: [reviewer(ROBIN, s.my_state), reviewer(TOMAS, .Approved)],
+        approved_by: if approved { ["robin", "tomas.v"] } else { ["tomas.v"] },
+        additions: s.counts.0, deletions: s.counts.1, file_count: s.counts.2, pipeline: s.pipeline,
+        labels: if s.iid == "214" { [
+            data.Label { title: "backend", color: "#3C6A9E", text_color: "#FFFFFF" },
+            data.Label { title: "needs-qa", color: "#E9D8A6", text_color: "#1E1C19" },
+        ] } else { [] },
+        requested_at: ago(now, s.hours), first_requested_at: ago(now, s.hours + if s.iid == "88" { 72 } else { 0 }),
+        requested_by: .Some(author), requested_at_is_guess: false, my_state: s.my_state, forge: s.forge,
+        my_review_at: if s.my_state == .Unreviewed { .None } else { .Some(ago(now, s.hours * 3 / 4)) },
+        iid: s.iid, host: .Some(host),
+    }
+}
+
+priv const DESCRIPTION: str = r#"Ledger exports used to stream every row through one writer, so a 2 GB export held the lock for minutes and the dashboard timed out behind it.
+
+This moves the export onto its own **read replica** connection and writes CSV in batches of `5_000` rows. The API answers with a job id at once; the file lands in the bucket when it’s ready.
+
+## What changed
+
+- `ExportJob` owns the cursor and the batch size
+- The writer flushes after each batch instead of each row
+- Failed jobs keep their partial file for an hour, then go
+
+```rust
+let job = ExportJob::new(ledger, Batch::rows(5_000));
+queue.push(job).await?;
+```
+
+| Rows | Before | After |
+| ---: | -----: | ----: |
+| 10k | 1.2 s | 0.3 s |
+| 1M | 94 s | 11 s |
+
+<details>
+<summary>How I tested it</summary>
+
+Ran the export against a copy of the staging ledger (about 1.4M rows) with the dashboard open in another tab. It stayed responsive the whole time.
+
+</details>
+
+> Follow-up: the import side has the same single-writer problem.
+>
+> This was the slow half of #12; the import half is still open.
+"#
+
+priv struct Own {
+    iid: str,
+    title: str,
+    project: str,
+    branches: (str, str),
+    minutes: i64,
+    draft: bool,
+    merge: str,
+    pipeline: data.PipelineStatus,
+    reviewers: Vec<data.Reviewer>,
+    threads: i64 = 0,
+    failed: Option<str> = .None,
+}
+
+priv fn own_request(now: data.Date, move o: Own, forge: data.Forge) -> data.MergeRequest {
+    let m = mr(now, Spec {
+        forge, iid: o.iid, title: o.title, project: o.project, author: ROBIN.clone(), hours: o.minutes / 60, draft: o.draft,
+        my_state: .Unknown, pipeline: .Some(o.pipeline), branch: o.branches.0, counts: (48, 12, 4),
+    }, "Cursor paging for the ledger, in parts small enough to review in one sitting.")
+    m.target_branch = o.branches.1
+    m.updated_at = now.plus(-o.minutes * data.MINUTE_MS)
+    m.merge_status = .Some(o.merge)
+    m.reviewers = o.reviewers
+    m.approved_by.clear()
+    for r in m.reviewers { if r.approved { m.approved_by.push(r.person.username.clone()) } }
+    m.labels.clear()
+    m.requested_by = .None
+    m.requested_at_is_guess = true
+    m.unresolved_threads = .Some(o.threads)
+    m.failed_job = o.failed
+    m
+}
+
+priv fn mine(now: data.Date) -> Vec<data.MergeRequest> {
+    let both: Vec<data.Reviewer> = [reviewer(MAYA, .Approved), reviewer(SAM, .Approved)]
+    let own: Vec<Own> = [
+        Own {
+            iid: "231",
+            title: "Drop the legacy export endpoint",
+            project: "fieldnotes/ledger",
+            branches: ("robin/drop-legacy-export", "main"),
+            minutes: 12,
+            draft: false,
+            merge: "mergeable",
+            pipeline: .Success,
+            reviewers: [reviewer(TOMAS, .Approved), reviewer(SAM, .Approved)],
+            threads: 0,
+            failed: .None,
+        },
+        Own {
+            iid: "240",
+            title: "Ledger paging 1: add cursor columns",
+            project: "fieldnotes/ledger",
+            branches: ("robin/paging-1", "main"),
+            minutes: 25,
+            draft: false,
+            merge: "mergeable",
+            pipeline: .Success,
+            reviewers: both.clone(),
+            threads: 0,
+            failed: .None,
+        },
+        Own {
+            iid: "241",
+            title: "Ledger paging 2: paginate the endpoint",
+            project: "fieldnotes/ledger",
+            branches: ("robin/paging-2", "robin/paging-1"),
+            minutes: 190,
+            draft: false,
+            merge: "mergeable",
+            pipeline: .Success,
+            reviewers: both.clone(),
+            threads: 0,
+            failed: .None,
+        },
+        Own {
+            iid: "242",
+            title: "Ledger paging 3: switch the client to cursors",
+            project: "fieldnotes/ledger",
+            branches: ("robin/paging-3", "robin/paging-2"),
+            minutes: 26 * 60,
+            draft: false,
+            merge: "not_approved",
+            pipeline: .Success,
+            reviewers: [reviewer(SAM, .Unreviewed)],
+            threads: 0,
+            failed: .None,
+        },
+        Own {
+            iid: "243",
+            title: "Ledger paging 4: remove offset paging",
+            project: "fieldnotes/ledger",
+            branches: ("robin/paging-4", "robin/paging-3"),
+            minutes: 27 * 60,
+            draft: true,
+            merge: "draft_status",
+            pipeline: .Success,
+            reviewers: [],
+            threads: 0,
+            failed: .None,
+        },
+        Own {
+            iid: "92",
+            title: "Cache tenant settings per request",
+            project: "fieldnotes/hooks",
+            branches: ("robin/tenant-cache", "main"),
+            minutes: 40,
+            draft: false,
+            merge: "ci_must_pass",
+            pipeline: .Failed,
+            reviewers: [reviewer(DEV, .Unreviewed)],
+            threads: 0,
+            failed: .Some("test:integration"),
+        },
+        Own {
+            iid: "90",
+            title: "Verify webhook signatures before queueing",
+            project: "fieldnotes/hooks",
+            branches: ("robin/verify-signatures", "main"),
+            minutes: 130,
+            draft: false,
+            merge: "discussions_not_resolved",
+            pipeline: .Success,
+            reviewers: [reviewer(MAYA, .RequestedChanges), reviewer(TOMAS, .Approved)],
+            threads: 2,
+            failed: .None,
+        },
+        Own {
+            iid: "307",
+            title: "Stream audit log exports",
+            project: "fieldnotes/billing",
+            branches: ("robin/audit-stream", "main"),
+            minutes: 3 * 24 * 60 + 90,
+            draft: false,
+            merge: "not_approved",
+            pipeline: .Success,
+            reviewers: [reviewer(TOMAS, .Unreviewed)],
+            threads: 0,
+            failed: .None,
+        },
+        Own {
+            iid: "61",
+            title: "Exports rework 1: move the job to the worker",
+            project: "fieldnotes/desktop",
+            branches: ("robin/exports-1", "main"),
+            minutes: 5 * 60,
+            draft: false,
+            merge: "not_approved",
+            pipeline: .Running,
+            reviewers: [reviewer(DEV, .Unreviewed)],
+            threads: 0,
+            failed: .None,
+        },
+        Own {
+            iid: "62",
+            title: "Exports rework 2: drop the synchronous path",
+            project: "fieldnotes/desktop",
+            branches: ("robin/exports-2", "robin/exports-1"),
+            minutes: 5 * 60 + 10,
+            draft: true,
+            merge: "draft_status",
+            pipeline: .Success,
+            reviewers: [],
+            threads: 0,
+            failed: .None,
+        },
+        Own {
+            iid: "233",
+            title: "Spike: move sessions to Redis",
+            project: "fieldnotes/ledger",
+            branches: ("robin/redis-sessions", "main"),
+            minutes: 28 * 60,
+            draft: true,
+            merge: "draft_status",
+            pipeline: .Success,
+            reviewers: [],
+            threads: 0,
+            failed: .None,
+        },
+    ]
+    let items: Vec<data.MergeRequest> = []
+    for o in move own { items.push(own_request(now, o, .Gitlab)) }
+    items
+}
+
+pub fn pushed_review(now: data.Date) -> data.MergeRequest {
+    let item = mr(now, Spec {
+        iid: "181", title: "Batch the nightly reconciliation job", project: "fieldnotes/ledger", author: MAYA.clone(),
+        hours: 70, my_state: .RequestedChanges, branch: "maya/reconcile-batches", counts: (96, 41, 5),
+    }, "Reconciles in batches of 500 so a failure retries one batch, not the night.")
+    item.pushed_since_review = .Some(ago(now, 2))
+    item
+}
+
+pub fn more_reviews(now: data.Date) -> Vec<data.MergeRequest> {
+    [
+        mr(now, Spec { iid: "97", title: "Rate-limit webhook replays per tenant", project: "fieldnotes/hooks", author: SAM.clone(), hours: 20, counts: (35, 6, 2) }, ""),
+        mr(now, Spec { iid: "312", title: "Bump the PDF renderer to 4.2", project: "fieldnotes/billing", author: DEV.clone(), hours: 52, counts: (3, 3, 1) }, ""),
+        mr(now, Spec { iid: "58", title: "Rename the tray icon assets", project: "fieldnotes/desktop", author: DEV.clone(), hours: 9 * 24, counts: (0, 0, 14) }, ""),
+    ]
+}
+
+pub fn holds(now: data.Date, items: [data.MergeRequest], picks: [(str, data.snooze.Hold)], mine: bool) -> Map<str, data.snooze.Snooze> {
+    let out = Map.new<str, data.snooze.Snooze>()
+    for pick in picks {
+        for item in items {
+            if item.iid == pick.0 {
+                out.insert(item.id.clone(), data.snooze.Snooze.new(item, pick.1, mine, ago(now, 1)))
+                break
+            }
+        }
+    }
+    out
+}
+
+pub fn tomorrow(now: data.Date, zone: time.TimeZone) -> data.snooze.Hold { .Time(data.snooze.morning_after(now, zone)) }
+
+priv fn file(old: str, new: str, diff: str, new_file: bool) -> data.FileDiff {
+    (data.FileDiff { old_path: old.clone(), new_path: new.clone(), diff: diff.clone(), new_file }).prepared()
+}
+
+priv fn note(now: data.Date, id: i64, who: (str, str), body: str, hours: i64, move position: Option<data.Position>) -> data.Note {
+    data.Note { id, body: body.clone(), author: person(who), created_at: ago(now, hours), system: false, resolvable: .Some(true), resolved: .Some(false), position }
+}
+
+priv fn draft(now: data.Date, id: i64, body: str, move position: Option<data.Position>) -> data.Note {
+    data.Note { id, body: body.clone(), author: person(ROBIN), created_at: now, system: false, pending: true, position }
+}
+
+priv fn resolved(move n: data.Note) -> data.Note { n.resolved = .Some(true); n }
+
+priv fn at(path: str, line: i64) -> data.Position {
+    data.Position { new_path: .Some(path.clone()), old_path: .Some(path.clone()), new_line: .Some(line) }
+}
+
+priv fn event(now: data.Date, forge: data.Forge, project: str, iid: str, kind: data.inbox.Kind, title: str, subject: str, minutes: i64, done: bool) -> data.inbox.Event {
+    let request = "${forge.raw()}:$project!$iid"
+    let at = now.plus(-minutes * data.MINUTE_MS)
+    let host = if forge == .Gitlab { "https://gitlab.example.com" } else { "https://github.com" }
+    let tag = kind.key()
+    data.inbox.Event {
+        id: "$request|${tag[..1].upper()}${tag[1..]}|${at.seconds()}", request, forge, kind, title: title.clone(), subject: subject.clone(),
+        reference: "${std.path.file_name(project) ?? project.clone()}${forge.reference_mark()}$iid", url: "$host/$project/-/merge_requests/$iid", at, done,
+    }
+}
+
+pub fn events(now: data.Date) -> Vec<data.inbox.Event> {
+    [
+        event(now, .Gitlab, "fieldnotes/ledger", "231", .Ready, "Ready to merge", "Drop the legacy export endpoint", 12, false),
+        event(now, .Gitlab, "fieldnotes/hooks", "92", .PipelineFailed, "Pipeline failed · test:integration", "Cache tenant settings per request", 40, false),
+        event(now,
+            .Gitlab,
+            "fieldnotes/hooks",
+            "90",
+            .ChangesRequested,
+            "Maya Lindqvist asked for changes",
+            "Verify webhook signatures before queueing",
+            130,
+            false,
+        ),
+        event(now,
+            .Gitlab,
+            "fieldnotes/ledger",
+            "214",
+            .ReviewAsked,
+            "Maya Lindqvist asked for your review",
+            "Stream ledger exports in batches on a read replica",
+            180,
+            false,
+        ),
+        event(now, .Gitlab, "fieldnotes/hooks", "90", .Threads, "2 new threads", "Verify webhook signatures before queueing", 150, true),
+        event(now, .Gitlab, "fieldnotes/ledger", "240", .Approved, "Samuel Achterberg approved", "Ledger paging 1: add cursor columns", 300, true),
+        event(now, .Github, "fieldnotes/cli", "42", .ReviewAsked, "Jo Whitfield asked for your review", "Add a --dry-run flag to the import command", 360, true),
+        event(now, .Gitlab, "fieldnotes/ledger", "229", .Closed, "Merged", "Rename the export settings", 22 * 60, true),
+        event(now, .Gitlab, "fieldnotes/hooks", "88", .AskedAgain, "Devika Rao asked again", "Retry webhook deliveries with jittered backoff", 30 * 60, true),
+    ]
+}
+
+pub fn grouped_events(now: data.Date) -> Vec<data.inbox.Event> {
+    let list = events(now)
+    list[1].target = .Pipeline(.Some("test:integration"))
+    list[6].done = false
+    list[6].at = list[6].at.plus(5 * data.HOUR_MS)
+    let reply = list[6].clone()
+    reply.id = "${reply.request}|reply"
+    reply.kind = .Reply
+    reply.title = "Ines replied to you"
+    reply.target = .Thread("t1")
+    reply.at = reply.at.plus(10 * data.MINUTE_MS)
+    list[6].kind = .Pushed
+    list[6].title = "Jo pushed new commits"
+    list[6].target = .NewCommits
+    list[4].done = false
+    list[4].target = .OpenThread
+    list.push(reply)
+    list
+}

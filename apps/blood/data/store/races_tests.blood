@@ -1,0 +1,749 @@
+namespace data
+
+@derive(Copy, Eq, Show)
+priv enum Turn {
+    Pick(u64)
+    Account(Forge)
+    Both
+    List(QueueMode)
+    Refresh
+    Close
+    Retitle
+    Approve
+    Ask
+    Resolve
+    Snooze
+    TakeBack
+    TheyMerge
+    TheyRetitle
+    Serve(u64)
+    Land(u64)
+    Refuse(u64)
+}
+
+@derive(Copy, Eq, Show)
+priv enum Planted {
+    Nothing
+    NoTickets
+    NoOverlays
+    NoUndo
+    NoRelease
+    NoSettled
+}
+
+priv struct Rules {
+    person: Vec<Turn>,
+    turns: u64,
+    others: Vec<Turn> = [],
+    other_turns: u64 = 0,
+    slow_loads: bool = false,
+    early_reads: bool = false,
+    failures: bool = false,
+    planted: Planted = .Nothing,
+}
+
+priv struct Flight {
+    job: Job,
+    served: Option<u64> = .None,
+    read: Vec<Account> = [],
+    left: str = "",
+    stale: bool = false,
+}
+
+priv struct World {
+    store: Store,
+    forge: Vec<Account>,
+    resolved: bool = false,
+    clock: u64 = 0,
+    flights: Vec<Flight> = [],
+    said: Map<str, str> = Map.new<str, str>(),
+    said_at: Map<str, u64> = Map.new<str, u64>(),
+    listed: Vec<Vec<str>>,
+    asked: Map<str, u64> = Map.new<str, u64>(),
+    undo: Option<Reversal> = .None,
+    held: bool = false,
+    turns: u64,
+    other_turns: u64,
+    broken: str = "",
+}
+
+priv struct Seen {
+    key: str,
+    at: World,
+    next: Vec<Turn>,
+    broken: str,
+}
+
+impl std.Eq for Seen {
+    fn eq(a: Self, b: Self) -> bool { a.key == b.key }
+}
+
+impl std.Hash for Seen {
+    fn hash(s: Self) -> u64 { s.key.hash() }
+}
+
+const REVIEW: str = "gitlab:fieldnotes/ledger!214"
+
+const MINE: str = "gitlab:fieldnotes/ledger!231"
+
+const NEWS: str = "news"
+
+priv fn small() -> Vec<Account> {
+    let all = data.store_samples.accounts()
+    let mine: MergeRequest = all[0].mine[0].clone()
+    all[0].open = [all[0].open[0].clone(), all[0].open[1].clone()]
+    all[0].mine = [mine]
+    all[0].done = []
+    all
+}
+
+const STAYED: str = "a refused change stayed"
+
+const NOT_SAID: str = "what shows isn't what the forge last said"
+
+const LATE: str = "a late answer was taken"
+
+const OLD: str = "an answer from before a refresh was kept"
+
+const TWICE: str = "two changes to a thread are on their way at once"
+
+const HOLD: str = "a hold isn't as it was left"
+
+const FIELDS: u64 = 4
+
+priv fn face(m: MergeRequest) -> Vec<str> { [m.state.clone(), "${m.my_state}", m.title.clone(), "${m.reviewers.len()} asked"] }
+
+priv fn ids_of(a: Account) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in a.open { out.push(m.id.clone()) }
+    for m in a.done { out.push(m.id.clone()) }
+    for m in a.mine { out.push(m.id.clone()) }
+    out.sort()
+    out
+}
+
+priv fn changes_of(id: str) -> Diffs { Diffs { files: [data.samples.file(id)], refs: .Some(DiffRefs { base_sha: BASE, start_sha: BASE, head_sha: "head of $id" }) } }
+
+priv fn threads_on(id: str, resolved: bool) -> Vec<Discussion> {
+    let note: Note = data.store_samples.note(1, data.store_samples.maya(), id, 2, .None)
+    note.resolvable = .Some(true)
+    note.resolved = .Some(resolved && id == REVIEW)
+    [data.store_samples.thread("thread of $id", false, [note])]
+}
+
+priv fn World.start(r: Rules) -> World {
+    let now = data.samples.now()
+    let forge = small()
+    let store = Store.new(data.store_samples.prefs(), time.TimeZone.utc())
+    let listed: Vec<Vec<str>> = []
+    for a in forge { listed.push(ids_of(a)) }
+    store.accounts = forge.clone()
+    let news: data.inbox.Event = data.store_samples.events()[3].clone()
+    news.id = NEWS
+    store.inbox = [news]
+    let w = World { store, forge: forge.clone(), listed, turns: r.turns, other_turns: r.other_turns }
+    for a in forge {
+        for m in a.open { w.hear_all(m, 0) }
+        for m in a.done { w.hear_all(m, 0) }
+        for m in a.mine { w.hear_all(m, 0) }
+    }
+    w.store.refresh()
+    let quick = Rules { person: [], turns: 0 }
+    w.board(quick)
+    w.serve(0)
+    w.land(quick, 0, false)
+    w.store.select(.Some(REVIEW), now)
+    w.settle(quick)
+    if r.slow_loads {
+        w.store.diffs = Map.new<str, Loadable<Vec<FileDiff>>>()
+        w.store.discussions = Map.new<str, Loadable<Vec<Discussion>>>()
+        w.store.fetched_ahead = Map.new<str, Date>()
+        w.store.select(.Some(REVIEW), now)
+        w.settle(r)
+    }
+    w
+}
+
+priv fn World.settle(mut w: World, r: Rules) {
+    for _ in 0..12 {
+        let _ = w.store.poll(data.samples.now())
+        w.board(r)
+        if w.store.jobs.is_empty() { break }
+    }
+    for s in w.store.take_said() {
+        if s.undo is .Some(u) { w.undo = .Some(u.clone()) }
+    }
+}
+
+priv fn World.board(mut w: World, r: Rules) {
+    let jobs: Vec<Job> = std.mem.take(mut w.store.jobs)
+    for job in jobs {
+        if job is .Diffs { item, request } { w.asked.insert(diffs_key(item.id), request) }
+        if job is .Threads { item, request } { w.asked.insert(threads_key(item.id), request) }
+        let load: bool = job is .Diffs { .. } | .Threads { .. }
+        if load && !r.slow_loads {
+            w.store.land(w.loaded(job, r, w.resolved, false), data.samples.now())
+        } else if load || job is .Queue { .. } || is_write(job) {
+            let left: str = if r.early_reads && job is .Threads { .. } { "${w.resolved}" } else { "" }
+            w.flights.push(Flight { job: job.clone(), left })
+        }
+    }
+}
+
+priv fn World.loaded(w: World, job: Job, r: Rules, resolved: bool, fails: bool) -> Landed {
+    let down = Failed.new("The forge is down")
+    match job {
+        .Diffs { item, request } => .Diffs {
+            id: item.id.clone(),
+            request: if r.planted == .NoTickets { w.store.requests.lookup(diffs_key(item.id)) ?? request } else { request },
+            result: if fails { .Err(down) } else { .Ok(changes_of(item.id)) },
+        },
+        .Threads { item, request } => .Threads {
+            id: item.id.clone(),
+            request: if r.planted == .NoTickets { w.store.requests.lookup(threads_key(item.id)) ?? request } else { request },
+            result: if fails { .Err(down) } else { .Ok(Threads { threads: threads_on(item.id, resolved) }) },
+        },
+        _ => .Saved { what: .Prefs, result: .Ok(()) },
+    }
+}
+
+priv fn written_on(job: Job) -> str {
+    match job {
+        .Act { item, .. } => item.id.clone(),
+        .Edit { item, .. } => item.id.clone(),
+        .Resolve { item, .. } => item.id.clone(),
+        _ => "",
+    }
+}
+
+priv fn World.serve(mut w: World, at: u64) {
+    w.clock += 1
+    w.flights[at].served = .Some(w.clock)
+    let job: Job = w.flights[at].job.clone()
+    if job is .Queue { .. } {
+        w.flights[at].read = w.forge.clone()
+        return
+    }
+    if job is .Resolve { resolved, .. } {
+        w.resolved = resolved
+        return
+    }
+    let id: str = written_on(job)
+    let closed: bool = false
+    let field: u64 = field_of(job)
+    let left: str = ""
+    for a in mut w.forge {
+        for m in mut a.open {
+            if m.id == id && job is .Act { .. } {
+                m.my_state = .Approved
+                left = face(m)[field].clone()
+            }
+        }
+        for m in mut a.done {
+            if m.id == id && job is .Act { .. } {
+                m.my_state = .Approved
+                left = face(m)[field].clone()
+            }
+        }
+        for m in mut a.mine {
+            if m.id != id { continue }
+            if job is .Edit { edit, .. } {
+                match edit {
+                    .SetOpen(open) => {
+                        m.state = if open { "opened" } else { "closed" }
+                    },
+                    .AddReviewer { username } => {
+                        m.reviewers.push(Reviewer { person: Person.new(username, username), state: .Unreviewed, approved: false, kind: .Person })
+                    },
+                    .Text { title, .. } => {
+                        if title is .Some(t) { m.title = t.clone() }
+                    },
+                    _ => {},
+                }
+                left = face(m)[field].clone()
+            }
+            closed = !m.is_open()
+        }
+    }
+    w.flights[at].left = left
+    if closed { w.forge[0].mine = [] }
+}
+
+priv fn field_of(job: Job) -> u64 {
+    match job {
+        .Edit { edit, .. } => match edit {
+            .SetOpen(_) => 0,
+            .AddReviewer { .. } => 3,
+            _ => 2,
+        },
+        _ => 1,
+    }
+}
+
+priv fn field_key(id: str, field: u64) -> str { "$id $field" }
+
+priv fn World.hear(mut w: World, id: str, field: u64, what: str, at: u64) {
+    let key: str = field_key(id, field)
+    if at < (w.said_at.lookup(key) ?? 0) { return }
+    w.said.insert(key.clone(), what.clone())
+    w.said_at.insert(key, at)
+}
+
+priv fn World.hear_all(mut w: World, m: MergeRequest, at: u64) {
+    let all = face(m)
+    for i in 0..FIELDS { w.hear(m.id, i, all[i], at) }
+}
+
+priv fn World.word_on(w: World, id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..FIELDS { out.push(w.said.lookup(field_key(id, i)) ?? "") }
+    out
+}
+
+priv fn World.land(mut w: World, r: Rules, at: u64, refused: bool) {
+    let now = data.samples.now()
+    let f: Flight = w.flights[at].clone()
+    drop_at(mut w.flights, at)
+    let before: str = w.screen()
+    let loads: str = w.loads("")
+    if f.job is .Queue { fetch, forges, .. } {
+        let results: Vec<ForgeQueue> = []
+        for forge in forges {
+            let slot: u64 = if forge == .Gitlab { 0 } else { 1 }
+            if refused {
+                results.push(ForgeQueue { forge, result: .Err(Failed.new("The forge is down")) })
+                continue
+            }
+            w.listed[slot] = ids_of(f.read[slot])
+            results.append_move(queue_of([f.read[slot].clone()]))
+            let served: u64 = f.served ?? 0
+            for m in f.read[slot].open { w.hear_all(m, served) }
+            for m in f.read[slot].done { w.hear_all(m, served) }
+            for m in f.read[slot].mine { w.hear_all(m, served) }
+        }
+        if r.planted == .NoOverlays { w.store.overlays = [] }
+        w.store.land(.Queue { fetch, results }, now)
+        if !refused {
+            for other in mut w.flights {
+                let on: str = match other.job {
+                    .Diffs { item, .. } => item.id.clone(),
+                    .Threads { item, .. } => item.id.clone(),
+                    _ => continue,
+                }
+                if !w.store.is_selected(on) { other.stale = true }
+            }
+        }
+        w.settle(r)
+        return
+    }
+    if is_write(f.job) {
+        let id: str = written_on(f.job)
+        if r.planted == .NoUndo && refused { w.store.overlays.retain { o => o.saving is .None } }
+        if !refused && !(f.job is .Resolve { .. }) { w.hear(id, field_of(f.job), f.left, f.served ?? 0) }
+        w.store.land(answered(f.job.clone(), if refused { .Some("No.") } else { .None }, .Nothing), now)
+        if refused && !(f.job is .Resolve { .. }) && w.store.item(id) is .Some(m) && face(m)[field_of(f.job)] != w.word_on(id)[field_of(f.job)] {
+            w.broken = STAYED
+        }
+        if refused && f.job is .Resolve { resolved, .. } && w.shows_resolved() == .Some(resolved) && w.resolved != resolved { w.broken = STAYED }
+        w.settle(r)
+        if w.screen() != before && w.broken.is_empty() { w.broken = "a write's answer moved the person" }
+        return
+    }
+    let id: str = match f.job {
+        .Diffs { item, .. } => item.id.clone(),
+        .Threads { item, .. } => item.id.clone(),
+        _ => "",
+    }
+    let late: bool = match f.job {
+        .Diffs { item, request } => w.asked.lookup(diffs_key(item.id)) != .Some(request),
+        .Threads { item, request } => w.asked.lookup(threads_key(item.id)) != .Some(request),
+        _ => false,
+    }
+    let others: str = w.loads(id)
+    if r.planted == .NoSettled { w.store.settled = [] }
+    w.store.land(w.loaded(f.job, r, if r.early_reads { f.left == "true" } else { w.resolved }, refused), now)
+    if w.loads(id) != others { w.broken = "an answer landed on another request" }
+    if late && w.loads("") != loads { w.broken = LATE }
+    if f.stale && !w.store.is_selected(id) && w.loads("") != loads { w.broken = OLD }
+    w.settle(r)
+    if w.screen() != before { w.broken = "a load moved the person" }
+}
+
+priv fn World.screen(w: World) -> str { "${w.store.selected_id ?? "nothing"} ${w.store.forge} ${w.store.mode} ${w.store.all_accounts}" }
+
+priv fn World.resolves(w: World) -> u64 {
+    let n: u64 = 0
+    for f in w.flights { if f.job is .Resolve { .. } { n += 1 } }
+    n
+}
+
+priv fn World.shows_resolved(w: World) -> Option<bool> {
+    let .Some(threads) = w.store.threads(REVIEW) else { return .None }
+    threads[0].notes[0].resolved
+}
+
+priv fn World.loads(w: World, except: str) -> str {
+    let out: str = ""
+    for id in everyone() {
+        if id == except { continue }
+        out.push(" $id:")
+        if w.store.diffs.get_view(id) is .Some(l) {
+            match l {
+                .Loaded(files) => out.push(if files[0].new_path == id { "changes" } else { "SOMEONE ELSE'S" }),
+                .Failed(_) => out.push("no changes"),
+                _ => out.push("changes?"),
+            }
+        }
+        if w.store.discussions.get_view(id) is .Some(l) {
+            match l {
+                .Loaded(threads) => out.push(if threads[0].id != "thread of $id" { " SOMEONE ELSE'S" } else if threads[0].notes[0].resolved == .Some(true) { " resolved" } else { " open" }),
+                .Failed(_) => out.push(" no threads"),
+                _ => out.push(" threads?"),
+            }
+        }
+    }
+    out
+}
+
+priv fn everyone() -> Vec<str> { [REVIEW, "gitlab:fieldnotes/hooks!88", MINE, "github:fieldnotes/cli!42"] }
+
+priv fn World.mine(w: World, id: str) -> Option<MergeRequest> {
+    if w.store.item(id) is .Some(m) && m.is_open() { .Some(m.to_owned()) } else { .None }
+}
+
+priv fn World.can(w: World, t: Turn) -> bool {
+    let idle: bool = w.store.busy is .None
+    match t {
+        .Pick(i) => !w.store.is_selected(everyone()[i]) && w.store.item(everyone()[i]) is .Some(_),
+        .Account(f) => w.store.forge != f || w.store.all_accounts,
+        .Both => !w.store.all_accounts,
+        .List(mode) => w.store.mode != mode,
+        .Refresh => true,
+        .Close | .Retitle => idle && w.mine(MINE) is .Some(_),
+        .Ask => idle && w.mine(MINE) is .Some(m) && m.reviewers.len() < 3,
+        .Approve => idle && w.mine(REVIEW) is .Some(m) && m.my_state != .Approved && w.store.read_head(m) is .Some(_),
+        .Resolve => w.shows_resolved() is .Some(_),
+        .Snooze => w.mine(REVIEW) is .Some(m) && w.store.can_snooze(m) && !w.store.is_held(m),
+        .TakeBack => w.undo is .Some(_),
+        .TheyMerge => w.forge[0].open.len() == 2,
+        .TheyRetitle => !w.forge[0].mine.is_empty() && w.forge[0].mine[0].title != "Theirs",
+        _ => false,
+    }
+}
+
+priv fn World.turn(mut w: World, r: Rules, t: Turn) {
+    let now = data.samples.now()
+    match t {
+        .Serve(at) => {
+            w.serve(at)
+            return
+        },
+        .Land(at) => {
+            w.land(r, at, false)
+            return
+        },
+        .Refuse(at) => {
+            w.land(r, at, true)
+            return
+        },
+        .TheyMerge => {
+            w.other_turns -= 1
+            let m: MergeRequest = w.forge[0].open[0].clone()
+            drop_at(mut w.forge[0].open, 0)
+            m.state = "merged"
+            m.merged_at = .Some(now)
+            w.forge[0].done.push(m)
+            return
+        },
+        .TheyRetitle => {
+            w.other_turns -= 1
+            w.forge[0].mine[0].title = "Theirs"
+            return
+        },
+        .Pick(i) => w.store.select(.Some(everyone()[i].clone()), now),
+        .Account(f) => w.store.switch_forge(f, now),
+        .Both => w.store.set_all_accounts(true, now),
+        .List(mode) => w.store.set_mode(mode, now),
+        .Refresh => w.store.refresh(),
+        .Close => if w.mine(MINE) is .Some(m) { w.store.set_open(m, false, now) },
+        .Retitle => if w.mine(MINE) is .Some(m) { let _ = w.store.edit_request(m, Wording.of(m), "Mine", m.description) },
+        .Ask => if w.mine(MINE) is .Some(m) { w.store.add_reviewer(m, Person.new("zed", "Zed Zhao")) },
+        .Approve => if w.mine(REVIEW) is .Some(m) { w.store.approve(m) },
+        .Resolve => if w.store.item(REVIEW) is .Some(found) {
+            let m: MergeRequest = found.to_owned()
+            let done: bool = w.shows_resolved() ?? false
+            w.store.set_resolved(m, threads_on(REVIEW, done)[0], !done)
+        },
+        .Snooze => {
+            w.store.snooze(REVIEW, .Mute, now)
+            w.held = true
+        },
+        .TakeBack => w.take_back(r),
+    }
+    w.turns -= 1
+    w.settle(r)
+}
+
+priv fn World.take_back(mut w: World, r: Rules) {
+    let now = data.samples.now()
+    let .Some(undo) = std.mem.replace(mut w.undo, .None) else { return }
+    let was: Option<str> = w.store.selected_id.clone()
+    let holds: bool = w.store.holds.contains(REVIEW)
+    let done: bool = w.store.undo(undo, now)
+    if r.planted == .NoRelease && undo.set is .Some(s) && done && w.mine(REVIEW) is .Some(m) { w.store.holds.insert(REVIEW.clone(), data.snooze.Snooze.new(m, s.hold, false, now)) }
+    if !done {
+        if holds { w.broken = "an undo did nothing with the hold still there" }
+        return
+    }
+    w.held = false
+    let listed: bool = w.store.item(REVIEW) is .Some(_)
+    if undo.moved_to is .Some(to) && to == was && listed && !w.store.is_selected(REVIEW) { w.broken = "an undo left the selection where the snooze put it" }
+    for e in w.store.inbox {
+        if undo.news.contains(e.id) && e.done { w.broken = "an undo left the news dealt with" }
+    }
+}
+
+priv fn World.check(mut w: World) {
+    if !w.broken.is_empty() { return }
+    if w.loads("").contains("SOMEONE") { w.broken = "something landed on another request" }
+    for i in 0..2 {
+        if ids_of(w.store.accounts[i]) != w.listed[i] { w.broken = "a request was lost or doubled in its account" }
+    }
+    let mode: QueueMode = w.store.mode
+    let shown: Vec<str> = []
+    for m in QUEUE_MODES {
+        w.store.mode = m
+        for p in w.store.items(m) { shown.push(w.store.at(p).id.clone()) }
+        for p in w.store.waiting_items() { shown.push(w.store.at(p).id.clone()) }
+        for h in w.store.held_items(data.samples.now()) { shown.push(w.store.at(h.item).id.clone()) }
+    }
+    w.store.mode = mode
+    shown.sort()
+    let want: Vec<str> = []
+    for i in 0..2 {
+        if !w.store.viewed_forges().contains(w.store.accounts[i].forge) { continue }
+        for id in w.listed[i] {
+            if w.store.item(id) is .Some(m) && !(id == MINE && !m.is_open()) { want.push(id.clone()) }
+        }
+    }
+    want.sort()
+    if shown != want { w.broken = "a request was lost or doubled between the lists" }
+    if w.mine(REVIEW) is .Some(m) && w.store.turn_of(m).to_review() && w.store.is_held(m) != w.held { w.broken = HOLD }
+    if w.resolves() > 1 { w.broken = TWICE }
+    if !w.flights.is_empty() { return }
+    if w.store.is_refreshing() || w.store.busy is .Some(_) { w.broken = "it waits for nothing" }
+    for i in 0..2 {
+        for id in w.listed[i] {
+            if w.store.item(id) is .Some(m) && face(m) != w.word_on(id) { w.broken = NOT_SAID }
+        }
+    }
+    if w.shows_resolved() is .Some(shows) && shows != w.resolved { w.broken = NOT_SAID }
+    if w.loads("").contains("?") { w.broken = "something loads forever" }
+}
+
+priv fn World.key(w: World) -> str {
+    let out: str = "${w.screen()} |${w.loads("")} |"
+    for a in w.store.accounts {
+        for m in a.open { out.push(" ${m.id} ${face(m)} ${m.approved_by.len()} ${m.my_review_at is .Some(_)}") }
+        out.push(" done")
+        for m in a.done { out.push(" ${m.id} ${face(m)}") }
+        out.push(" mine")
+        for m in a.mine { out.push(" ${m.id} ${face(m)}") }
+        out.push(" ${a.error is .Some(_)}")
+    }
+    out.push(" | forge")
+    for a in w.forge {
+        for m in a.open { out.push(" ${m.id} ${face(m)}") }
+        for m in a.done { out.push(" ${m.id} ${face(m)}") }
+        for m in a.mine { out.push(" ${m.id} ${face(m)}") }
+    }
+    out.push(" ${w.resolved} | said")
+    for id in everyone() { out.push(" ${w.word_on(id)}") }
+    out.push(" ${w.listed} |")
+    for o in w.store.overlays { out.push(" ${o.key.id} ${o.change} ${o.from > w.store.refresh_gen} ${if o.saving is .Some(e) { face(e.was) } else { [] }}") }
+    for a in w.store.resolving { out.push(" ${a.has} to ${a.want}") }
+    for s in w.store.settled { out.push(" took ${s.id} ${s.resolved}") }
+    out.push(" ${w.store.refreshing} ${w.store.refresh_again} ${w.store.busy ?? ""} | ahead")
+    let ahead: Vec<str> = w.store.fetched_ahead.keys()
+    ahead.sort()
+    out.push(" $ahead | held ${w.store.holds.len()} ${w.held} ${w.undo is .Some(_)}")
+    if w.undo is .Some(u) { out.push(" ${u.moved_to} ${u.news} ${u.set is .Some(_)}") }
+    for e in w.store.inbox { out.push(" ${e.id} ${e.done}") }
+    for id in everyone() { out.push(" ${w.store.last_seen.contains(id)}${w.store.seen_before.contains(id)}${w.store.diff_refs.contains(id)}") }
+    out.push(" | ${w.turns} ${w.other_turns} |")
+    let flights: Vec<str> = []
+    for f in w.flights { flights.push(w.flying(f)) }
+    flights.sort()
+    out.push("$flights")
+    out
+}
+
+priv fn World.flying(w: World, f: Flight) -> str {
+    let out: str = match f.job {
+        .Queue { fetch, .. } => {
+            let covered: str = ""
+            for o in w.store.overlays { covered.push(if o.saving is .None && fetch >= o.from { "past " } else { "under " }) }
+            "queue $covered"
+        },
+        .Diffs { item, request } => "changes ${item.id} ${w.asked.lookup(diffs_key(item.id)) == .Some(request)} ${is_wanted(w.store, diffs_key(item.id), request)}",
+        .Threads { item, request } => "threads ${item.id} ${w.asked.lookup(threads_key(item.id)) == .Some(request)} ${is_wanted(w.store, threads_key(item.id), request)}",
+        .Edit { item, edit, .. } => "edit ${item.id} $edit",
+        .Resolve { resolved, .. } => "resolve $resolved",
+        _ => "approve",
+    }
+    out.push(" ${f.stale} ${f.left}")
+    let .Some(at) = f.served else { return out }
+    for a in f.read {
+        for m in a.open { out.push(" ${m.id} ${face(m)}") }
+        for m in a.done { out.push(" ${m.id} ${face(m)}") }
+        for m in a.mine { out.push(" ${m.id} ${face(m)}") }
+    }
+    for id in everyone() {
+        for i in 0..FIELDS { out.push(if (w.said_at.lookup(field_key(id, i)) ?? 0) > at { " old" } else { " new" }) }
+    }
+    for g in w.flights {
+        if g.served is .Some(other) && other > at { out.push(" before") }
+    }
+    out
+}
+
+priv fn World.next(w: World, r: Rules) -> Vec<Turn> {
+    let out: Vec<Turn> = []
+    if w.turns > 0 {
+        for t in r.person { if w.can(t) { out.push(t) } }
+    }
+    if w.other_turns > 0 {
+        for t in r.others { if w.can(t) { out.push(t) } }
+    }
+    for i in 0..w.flights.len() {
+        let f: view Flight = w.flights[i]
+        let served: bool = f.served is .Some(_)
+        if f.job is .Diffs { .. } | .Threads { .. } {
+            out.push(.Land(i))
+            if r.failures { out.push(.Refuse(i)) }
+        } else if served {
+            out.push(.Land(i))
+        } else {
+            out.push(.Serve(i))
+            if is_write(f.job) || r.failures { out.push(.Refuse(i)) }
+        }
+    }
+    out
+}
+
+impl verify.Model<Seen, Turn> for Rules {
+    fn init(m: Self, mut out: Vec<Seen>) { out.push(seen(m, World.start(m))) }
+
+    fn actions(_m: Self, s: Seen, mut out: Vec<Turn>) { out.append_copy(s.next) }
+
+    fn step(m: Self, s: Seen, a: Turn) -> Option<Seen> {
+        if !s.next.contains(a) { return .None }
+        let w = s.at.clone()
+        w.turn(m, a)
+        .Some(seen(m, move w))
+    }
+
+    fn check(_m: Self, s: Seen, mut broken: Vec<verify.FailureId>) {
+        if !s.broken.is_empty() { broken.push(verify.FailureId.invariant("state", .Custom(s.broken.clone()))) }
+    }
+}
+
+impl verify.Named<Turn> for Rules {
+    fn action_name(_m: Self, a: Turn) -> str { "$a" }
+}
+
+priv fn seen(r: Rules, move w: World) -> Seen {
+    w.check()
+    Seen { key: w.key(), next: w.next(r), broken: w.broken.clone(), at: w }
+}
+
+priv fn holds(name: str, move r: Rules, states: u64, edges: u64) needs { std.test.Asserts } {
+    let found = verify.spec<Rules, Seen, Turn>(r).try_explore(.{ name: name.clone() })
+    found.verdict.assert_proved()
+    assert found.space.states_len() == states
+    assert found.space.generated_edges() == edges
+}
+
+priv fn catches(name: str, move r: Rules, wrong: str) needs { std.test.Asserts } {
+    let found = verify.spec<Rules, Seen, Turn>(r).try_explore(.{ name: name.clone(), max_states: .Some(20_000) })
+    verify.breaks(name, found.verdict, kind: .Some(.Custom(wrong.clone()))).assert_caught()
+}
+
+test "loads landing late or out of order stay with the request they're of" {
+    holds("switching", Rules { person: [.Pick(0), .Pick(1), .Pick(3)], turns: 3, slow_loads: true }, 595, 2090)
+}
+
+test "loads land right around a refresh" {
+    holds("refreshing", Rules { person: [.Pick(0), .Pick(1), .Refresh], turns: 2, slow_loads: true }, 1406, 5864)
+}
+
+test "loads and refreshes that fail lose nothing" {
+    holds("failing", Rules { person: [.Pick(1), .Refresh], turns: 1, slow_loads: true, failures: true }, 758, 3021)
+}
+
+test "switching accounts and lists loses no request" {
+    let person: Vec<Turn> = [.Pick(0), .Pick(1), .Pick(2), .Pick(3), .Account(.Gitlab), .Account(.Github), .Both, .List(.ToReview), .List(.Mine), .List(.Reviewed), .List(.Done), .Refresh]
+    holds("where", Rules { person, turns: 4, others: [.TheyMerge], other_turns: 1, failures: true }, 7735, 21448)
+}
+
+test "a refused change goes back whatever refresh has landed" {
+    holds("changing", Rules { person: [.Close, .Retitle, .Ask, .Approve, .Refresh, .Pick(2)], turns: 3, others: [.TheyMerge], other_turns: 1 }, 6199, 14488)
+}
+
+test "an approval stands over an older refresh until a newer one" {
+    holds("approving", Rules { person: [.Approve, .Refresh, .Snooze, .TakeBack], turns: 4, others: [.TheyMerge, .TheyRetitle], other_turns: 2, failures: true }, 3828, 10501)
+}
+
+test "an accepted edit stands over an older refresh when the next one fails" {
+    holds("edit then down", Rules { person: [.Close, .Retitle, .Ask, .Refresh], turns: 3, failures: true }, 977, 2197)
+}
+
+test "a refused title goes back to one that a refresh brought" {
+    holds("their title", Rules { person: [.Retitle, .Refresh], turns: 3, others: [.TheyRetitle], other_turns: 1 }, 301, 732)
+}
+
+test "undo works after a refresh and after a refusal" {
+    holds("undoing", Rules { person: [.Snooze, .TakeBack, .Approve, .Close, .Refresh, .Pick(1), .Pick(0)], turns: 4, others: [.TheyMerge], other_turns: 1 }, 6422, 17078)
+}
+
+test "a refused resolve goes back while threads load" {
+    holds("resolving", Rules { person: [.Resolve, .Refresh, .Pick(1)], turns: 2, slow_loads: true }, 1949, 7910)
+}
+
+test "a thread resolved again before the forge answers ends as the forge has it" {
+    holds("hasty", Rules { person: [.Resolve], turns: 4 }, 42, 72)
+}
+
+test "threads read during a resolve still show that it went through" {
+    holds("crossed", Rules { person: [.Resolve, .Refresh], turns: 2 }, 30, 48)
+}
+
+test "threads read before a resolve lands dont undo it" {
+    holds("read before", Rules { person: [.Resolve, .Refresh, .Pick(1)], turns: 3, slow_loads: true, early_reads: true }, 21530, 116199)
+}
+
+test "long walks through all of it at once hold too" {
+    let person: Vec<Turn> = [.Pick(0), .Pick(1), .Pick(2), .Pick(3), .Account(.Gitlab), .Account(.Github), .Both, .List(.ToReview), .List(.Mine), .Refresh, .Close, .Retitle, .Ask, .Approve, .Resolve, .Snooze, .TakeBack]
+    verify.spec<Rules, Seen, Turn>(Rules { person, turns: 20, others: [.TheyMerge], other_turns: 1, slow_loads: true, early_reads: true }).campaign(.{ name: "walks", trials: 200, max_steps: 60 })
+}
+
+test "it catches a load that lands without its ticket" {
+    catches("no tickets", Rules { person: [.Refresh], turns: 2, slow_loads: true, planted: .NoTickets }, LATE)
+    catches("no tickets, left", Rules { person: [.Pick(0), .Pick(1), .Refresh], turns: 2, slow_loads: true, planted: .NoTickets }, OLD)
+}
+
+test "it catches an approval that an older refresh takes back" {
+    catches("no overlays", Rules { person: [.Approve, .Refresh], turns: 2, failures: true, planted: .NoOverlays }, NOT_SAID)
+}
+
+test "it catches a refused edit that stays" {
+    catches("no undo", Rules { person: [.Retitle, .Refresh], turns: 2, planted: .NoUndo }, STAYED)
+}
+
+test "it catches threads read before a resolve that undo it" {
+    catches("no settled", Rules { person: [.Resolve, .Refresh], turns: 2, slow_loads: true, early_reads: true, planted: .NoSettled }, NOT_SAID)
+}
+
+test "it catches an undo that leaves the hold" {
+    catches("no release", Rules { person: [.Snooze, .TakeBack], turns: 2, planted: .NoRelease }, HOLD)
+}

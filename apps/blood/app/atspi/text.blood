@@ -1,0 +1,91 @@
+namespace mrow.atspi
+
+/// AT-SPI counts Unicode scalars, independent of UTF-8 width and shaping clusters.
+pub fn offset(text: str, byte: u64) -> i32 {
+    let count: i32 = 0
+    for i in 0..std.num.min(byte,text.len()) { if text.is_char_boundary(i) { count += 1 } }
+    count
+}
+
+fn byte_at(text: str, at: i32) -> u64 {
+    let count: i32 = 0
+    for i in 0..text.len() {
+        if text.is_char_boundary(i) {
+            if count >= at { return i }
+            count += 1
+        }
+    }
+    text.len()
+}
+
+fn delimiter(stop: str, b: u8) -> bool {
+    for i in 0..stop.len() { if stop.byte(i) == b { return true } }
+    false
+}
+
+fn text_call(t: Tree, n: Node, m: dbus.Message, args: [dbus.Value], mut requests: Vec<Request>) -> Option<Vec<dbus.Value>> {
+    let text = n.text
+    let count = offset(text,text.len())
+    let i = get_int(args,0)
+    let j = get_int(args,1)
+    let sel = n.selection
+    let start = i
+    let end = j
+    let change = ui.FieldChange { operation: .Select, selection: ui.FieldSelection {} }
+    if m.interface == EDIT {
+        change.operation = .Commit
+        match m.member {
+            "SetTextContents" if m.signature == "s" => { start = 0; end = count; change.text = get_str(args,0) }
+            "InsertText" if m.signature == "isi" => {
+                end = i
+                let value = get_str(args,1)
+                let limit = get_int(args,2)
+                change.text = if limit < 0 { value.clone() } else { value[..byte_at(value,limit)].clone() }
+            }
+            "DeleteText" if m.signature == "ii" => change.operation = .ForwardDelete
+            "CutText" | "CopyText" | "PasteText" => return .Some([.Bool(false)])
+            _ => return .None
+        }
+    } else {
+        match m.member {
+            "GetText" => {
+                let from = byte_at(text,i)
+                let to = if j < 0 { text.len() } else { byte_at(text,j) }
+                return .Some([.Str(text[from..std.num.max(from,to)].clone())])
+            }
+            "GetCharacterAtOffset" => {
+                if i >= 0 && i < count { for c in text[byte_at(text,i)..].chars() { return .Some([.I32((c + 0u32).to_i32())]) } }
+                return .Some([.I32(-1)])
+            }
+            "GetStringAtOffset" | "GetTextAtOffset" | "GetTextBeforeOffset" | "GetTextAfterOffset" => {
+                let unit = if args.len() > 1 { args[1].as_u32() ?? 0 } else { 0 }
+                let at = std.num.clamp(i,0,count)
+                if m.member == "GetTextBeforeOffset" { at = std.num.max(0,at-1) }
+                if m.member == "GetTextAfterOffset" { at = std.num.min(count,at+1) }
+                let lo = byte_at(text,at)
+                let hi = byte_at(text,at+1)
+                if unit > 0 {
+                    let stop = if unit == 1 { " \n\t" } else if unit == 2 { ".!?\n" } else { "\n" }
+                    while lo > 0 && !delimiter(stop,text.byte(lo-1)) { lo -= 1 }
+                    while hi < text.len() && !delimiter(stop,text.byte(hi)) { hi += 1 }
+                }
+                return .Some([.Str(text[lo..hi].clone()),.I32(offset(text,lo)),.I32(offset(text,hi))])
+            }
+            "GetNSelections" => return .Some([.I32(if sel.empty() { 0 } else { 1 })])
+            "GetSelection" => return .Some([.I32(offset(text,sel.start())),.I32(offset(text,sel.end()))])
+            "GetDefaultAttributes" | "GetDefaultAttributeSet" => return .Some([.Dict { pair: "ss", entries: [] }])
+            "GetAttributes" | "GetAttributeRun" => return .Some([.Dict { pair: "ss", entries: [] },.I32(0),.I32(count)])
+            "GetAttributeValue" => return .Some([.Str("")])
+            "SetCaretOffset" => end = start
+            "AddSelection" if sel.empty() => {}
+            "SetSelection" if i == 0 => { start = j; end = get_int(args,2) }
+            "RemoveSelection" if i == 0 && !sel.empty() => { start = offset(text,sel.caret); end = start }
+            _ => return .None
+        }
+    }
+    if !(n.role is .TextField | .SpinButton) || start < 0 || end < start || end > count || (change.operation is .ForwardDelete && start == end) {
+        return .Some([.Bool(false)])
+    }
+    change.selection = ui.FieldSelection { anchor: byte_at(text,start), caret: byte_at(text,end) }
+    .Some([.Bool(ask(t,n,.Edit(move change),mut requests))])
+}

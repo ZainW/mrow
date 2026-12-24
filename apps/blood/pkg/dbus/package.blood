@@ -1,0 +1,8 @@
+Package {
+    name: "dbus"
+    caps: [.Clock, .Env, .Net]
+    test_caps: [.Fs, .Process]
+    // `connect`, for a socket with a name only the kernel knows, which std doesn't take.
+    ffi: .Some { value: Ffi { symbols: ["connect"] } }
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

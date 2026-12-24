@@ -1,0 +1,315 @@
+namespace dbus
+
+priv const NAMES: [str; 5] = ["a", "café", "", "two words", "/not/a/path"]
+priv const PATHS: [str; 3] = ["/", "/a", "/com/example/Ledger_1"]
+priv const BASIC: [str; 12] = ["y", "b", "n", "q", "i", "u", "x", "t", "d", "s", "o", "g"]
+
+priv fn any_type(mut t: std.Tape, room: u64) -> str {
+    let kind = t.pick(if room == 0 { 13 } else { 17 })
+    if kind < 12 { return BASIC[kind].clone() }
+    match kind {
+        12 => "v"
+        13 => "ay"
+        14 => "a${any_type(mut t, room - 1)}"
+        15 => "a{${BASIC[t.pick(12)]}${any_type(mut t, room - 1)}}"
+        _ => {
+            let fields = "("
+            for _ in 0..1 + t.pick(3) { fields.push(any_type(mut t, room - 1)) }
+            fields.push(")")
+            fields
+        }
+    }
+}
+
+priv fn any_value(mut t: std.Tape, shape: Shape, i: u64, room: u64) -> Value {
+    let code = shape.codes[i]
+    match code {
+        'y' => .Byte(t.uint_span(0, 255).to_u8())
+        'b' => .Bool(t.bool())
+        'n' => .I16(t.uint_span(0, 65535).to_i16())
+        'q' => .U16(t.uint_span(0, 65535).to_u16())
+        'i' => .I32(t.uint_span(0, 0xffff_ffff).to_i32())
+        'u' => .U32(t.uint_span(0, 0xffff_ffff).to_u32())
+        'x' => .I64(t.uint_span(0, std.u64.MAX).to_i64())
+        't' => .U64(t.uint_span(0, std.u64.MAX))
+        'd' => .F64(std.f64.from_bits(t.uint_span(0, std.u64.MAX)))
+        's' => text(NAMES[t.pick(5)])
+        'o' => .Path(PATHS[t.pick(3)].clone())
+        'g' => .Signature(any_type(mut t, 1))
+        'v' => {
+            let inner = Shape.of(any_type(mut t, if room == 0 { 0 } else { room - 1 })) ?? Shape { codes: [], ends: [] }
+            variant(any_value(mut t, inner, 0, if room == 0 { 0 } else { room - 1 }))
+        }
+        'a' => {
+            let n = t.pick(4)
+            if shape.codes[i + 1] == 'y' {
+                .Bytes([t.uint_span(0, 255).to_u8() for _ in 0..n])
+            } else if shape.codes[i + 1] == '{' {
+                let second = shape.ends[i + 2].to_u64()
+                let entries: Vec<Entry> = []
+                for _ in 0..n {
+                    let key = any_value(mut t, shape, i + 2, 0)
+                    entries.push(Entry { key: move key, value: any_value(mut t, shape, second, 0) })
+                }
+                .Dict { pair: codes_text(shape, i + 2, shape.ends[i + 1].to_u64() - 1), entries }
+            } else {
+                let items: Vec<Value> = []
+                for _ in 0..n { items.push(any_value(mut t, shape, i + 1, 0)) }
+                .Array { item: codes_text(shape, i + 1, shape.ends[i].to_u64()), items }
+            }
+        }
+        _ => {
+            let fields: Vec<Value> = []
+            let next = i + 1
+            while shape.codes[next] != ')' {
+                fields.push(any_value(mut t, shape, next, 0))
+                next = shape.ends[next].to_u64()
+            }
+            .Struct(move fields)
+        }
+    }
+}
+
+priv fn any_values(mut t: std.Tape) -> Vec<Value> {
+    let out: Vec<Value> = []
+    for _ in 0..t.pick(4) {
+        let shape = Shape.of(any_type(mut t, 3)) ?? Shape { codes: [], ends: [] }
+        out.push(any_value(mut t, shape, 0, 3))
+    }
+    out
+}
+
+test "any values come back the same in both byte orders" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    for _ in 0..20 {
+        let values = any_values(mut t)
+        let big = t.bool()
+        let bytes = pack(values, big)?
+        assert same(unpack(bytes, signature_of(values), big)?, values)
+        if bytes.len() > 0 {
+            assert (try unpack(bytes.view_of()[..bytes.len() - 1], signature_of(values), big)).is_err()
+        }
+    }
+}
+
+test "a message comes back the same" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    for _ in 0..10 {
+        let values = any_values(mut t)
+        let m = call("com.example.Ledger", PATHS[t.pick(3)], "com.example.Ledger", "Add").with(values)?
+        let bytes = m.encode(7)?
+        assert message_size(bytes)? == bytes.len()
+        let back = Message.decode(bytes)?
+        assert back.serial == 7 && back.path == m.path && back.member == "Add"
+        assert same(back.values()?, values)
+    }
+}
+
+test "a damaged message is read or refused" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let m = signal("/a", "com.example.Ledger", "Changed").with(any_values(mut t))?
+    let bytes = m.encode(1)?
+    for _ in 0..200 {
+        let bad = bytes.clone()
+        for _ in 0..1 + t.pick(3) { bad[t.pick(bad.len())] = t.uint_span(0, 255).to_u8() }
+        let read: Option<Message> = (try Message.decode(bad)).ok()
+        if read is .Some(back) {
+            if (try back.values()).ok() is .Some(values) {
+                assert signature_of(values) == back.signature
+            }
+        }
+    }
+}
+
+priv fn random_bytes(mut t: std.Tape, times: u64) needs { std.test.Asserts } {
+    for _ in 0..times {
+        let bytes: Vec<u8> = [if t.bool() { 0 } else { t.uint_span(0, 255).to_u8() } for _ in 0..t.pick(80)]
+        let codes = any_type(mut t, 3)
+        let values = unpack(bytes, codes, t.bool()) ?? []
+        assert values.is_empty() || signature_of(values) == codes
+    }
+}
+
+test "random bytes under any signature are read or refused" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    random_bytes(mut t, 100)
+}
+
+/// The same for `--fuzz` to steer, a few at a time: it runs on the VM, which has 64 MB for a case.
+test "random bytes under any signature are read or refused, searched" (seed: u64, mut t: std.Tape) { random_bytes(mut t, 4) }
+
+priv fn refused(bytes: [u8], codes: str) -> Bad {
+    let got: Option<Bad> = try {
+        let _ = unpack(bytes, codes, false)?
+        .None
+    } catch { why => .Some(why) }
+    let .Some(why) = got else { assert false }
+    why
+}
+
+test "values that break a rule are refused, each for its reason" {
+    assert refused(b"\x02\x00\x00\x00", "b") == .Boolean
+    assert refused(b"\x01\x01\x02\x00", "yq") == .Padding
+    assert refused(b"\x01\x00\x00\x00\xff\x00", "s") == .Text
+    assert refused(b"\x02\x00\x00\x00a\x00\x00", "s") == .Text
+    assert refused(b"\x01\x00\x00\x00aa", "s") == .Text
+    assert refused(b"\xff\xff\xff\xffa\x00", "s") == .Short
+    assert refused(b"\x02\x00\x00\x00a/\x00", "o") == .Path
+    assert refused(b"\x02a{\x00", "g") == .Signature
+    assert refused(b"\x02uu\x00\x00\x00\x00\x00", "v") == .Signature
+    assert refused(b"\x00\x00", "v") == .Signature
+    assert refused(b"\x01\x00\x00\x04", "ay") == .Size
+    assert refused(b"\x04\x00\x00\x00\x00", "ay") == .Short
+    assert refused(b"\x03\x00\x00\x00\x00\x00\x00\x00", "au") == .Size
+    assert refused(b"\x00\x00\x00\x00\x07", "u") == .Extra
+}
+
+// The padding before the first item is there even when there is no item.
+test "an empty array of pairs has its padding" {
+    let empty: [Value] = [options([]), .Byte(0xaa)]
+    let bytes = pack(empty, false)?
+    assert bytes.view_of().eq(b"\x00\x00\x00\x00\x00\x00\x00\x00\xaa")
+    assert same(unpack(bytes, "a{sv}y", false)?, empty)
+}
+
+test "a struct starts at eight and has nothing after it" {
+    let bytes = pack([.Byte(1), .Struct([.Byte(2), .U16(3)]), .Byte(4)], false)?
+    assert bytes.view_of().eq(b"\x01\x00\x00\x00\x00\x00\x00\x00\x02\x00\x03\x00\x04")
+}
+
+priv fn nested_variants(n: u64) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    for _ in 1..n { bytes.push_str("\x01v\0") }
+    bytes.push_str("\x01y\0*")
+    bytes
+}
+
+test "sixty-four containers are read, and one more isn't" {
+    assert unpack(nested_variants(64), "v", false)?.len() == 1
+    assert refused(nested_variants(65), "v") == .Depth
+    let deep: Value = .Byte('*')
+    for _ in 0..64 { deep = variant(move deep) }
+    assert pack([deep.clone()], false)?.view_of().eq(nested_variants(64))
+    let deeper = variant(move deep)
+    assert (try pack([deeper], false)) is .Err(.Depth)
+}
+
+test "signatures keep to the rules" {
+    let good: [str] = ["", "sa{sv}as", "((so)(so)(so)iiassusau)", "a{s(iv)}", "aaaay", "h"]
+    let bad: [str] = [
+        "()", "{sv}", "a{vs}", "a{sv", "a", "(", ")", "a{}", "a{s}", "a{sss}", "(u", "z", "é", "a{(s)s}", "a{ass}"
+    ]
+    for s in good { assert is_signature(s) }
+    for s in bad { assert !is_signature(s) }
+    let arrays = ""
+    let structs = ""
+    let ends = ""
+    for _ in 0..32 {
+        arrays.push("a")
+        structs.push("(")
+        ends.push(")")
+    }
+    assert is_signature("${arrays}y") && !is_signature("a${arrays}y")
+    assert is_signature("${structs}y${ends}") && !is_signature("(${structs}y${ends})")
+    assert is_signature("${arrays}${structs}y${ends}")
+    let long = ""
+    for _ in 0..255 { long.push("y") }
+    assert is_signature(long) && !is_signature("${long}y")
+    assert (try Shape.single("us")).is_err() && (try Shape.single("")).is_err()
+}
+
+test "names and paths keep to the rules" {
+    for s in ["/", "/org/a11y/atspi", "/_/0"] { assert is_path(s) }
+    for s in ["", "org/a11y", "/org/", "//", "/org//a", "/bad-dash", "/é"] { assert !is_path(s) }
+    for s in ["org.a11y", "_a._1b"] { assert is_interface(s) }
+    for s in ["", "org", ".org.a", "org..a", "org.a.", "org.1a", "org.a-b", "org.é"] { assert !is_interface(s) }
+    assert is_member("Notify") && !is_member("") && !is_member("a.b") && !is_member("1a") && !is_member("a-b")
+    assert is_bus_name("com.zain.mrow-blood") && is_bus_name(":1.42")
+    for s in ["", ":", ":1", "com", "com.1a", ":1..2"] { assert !is_bus_name(s) }
+    let long = "a."
+    while long.len() < 255 { long.push("b") }
+    assert is_interface(long) && !is_interface("${long}b")
+}
+
+test "a value that isn't what its container says is refused" {
+    let odd: [Value] = [
+        .Array { item: "", items: [] }, .Array { item: "us", items: [] },
+        .Array { item: "u", items: [text("no")] }, .Array { item: "u", items: [variant(.U32(1))] },
+        .Dict { pair: "s", entries: [] }, .Dict { pair: "sss", entries: [] }, .Dict { pair: "vs", entries: [] },
+        .Dict { pair: "ass", entries: [] }, .Dict { pair: "su", entries: [Entry { key: .U32(1), value: .U32(2) }] },
+        .Dict { pair: "su", entries: [Entry { key: text("k"), value: text("v") }] },
+        .Struct([]), .Variant([]), .Variant([.Byte(1), .Byte(2)]),
+        text("a\0b"), .Path("a"), .Signature("a")
+    ]
+    for v in odd { assert (try pack([v.clone()], false)).is_err() }
+}
+
+test "a body with too many values is refused" {
+    let bytes: Vec<u8> = []
+    bytes.push_u32_le((MAX_VALUES + 1).to_u32() * 2)
+    for _ in 0..MAX_VALUES + 1 { bytes.push_u16_le(1) }
+    assert refused(bytes, "aq") == .Size
+    let fine: Vec<u8> = []
+    fine.push_u32_le(MAX_VALUES.to_u32() * 2)
+    for _ in 0..MAX_VALUES { fine.push_u16_le(1) }
+    assert refused(fine, "aq") == .Size
+    fine.clear()
+    fine.push_u32_le((MAX_VALUES - 1).to_u32() * 2)
+    for _ in 1..MAX_VALUES { fine.push_u16_le(1) }
+    assert unpack(fine, "aq", false)?.len() == 1
+}
+
+priv fn header(kind: u8, fields: [Value]) -> Vec<u8> {
+    let head: [Value] = [
+        .Byte('l'), .Byte(kind), .Byte(0), .Byte(1), .U32(0), .U32(1), .Array { item: "(yv)", items: fields.to_vec() }
+    ]
+    let bytes = pack(head, false) ?? []
+    while bytes.len() % 8 != 0 { bytes.push(0) }
+    bytes
+}
+
+test "a header without what it needs, or with what it can't have, is refused" {
+    let path = field(1, .Path("/p"))
+    let name = field(2, text("com.example.Ledger"))
+    let member = field(3, text("Ping"))
+    assert (try Message.decode(header(4, [path.clone(), name.clone(), member.clone()]))).is_ok()
+    let bad: [Vec<u8>] = [
+        header(4, [path.clone(), member.clone()]), header(1, [member.clone()]), header(2, []), header(3, [field(5, .U32(1))]),
+        header(0, [path.clone(), member.clone()]), header(2, [field(5, .U32(0))]),
+        header(1, [path.clone(), member.clone(), path.clone()]), header(1, [path.clone(), member.clone(), field(0, .U32(1))]),
+        header(1, [field(1, text("/p")), member.clone()]), header(1, [path.clone(), field(3, variant(text("Ping")))]),
+        header(1, [path.clone(), field(3, text("a.b"))]), header(1, [path.clone(), member.clone(), field(9, .U32(1))]),
+        header(1, [path.clone(), member.clone(), field(7, text("nobody"))]),
+        header(1, [path.clone(), member.clone(), field(200, .U32(1)), field(200, .U32(2))])
+    ]
+    for bytes in bad { assert (try Message.decode(bytes)).is_err() }
+    assert Message.decode(header(2, [field(5, .U32(7)), field(200, .U32(1))]))?.reply_to == 7
+    // A kind from a later version isn't an error.
+    assert Message.decode(header(9, []))?.kind == .Unknown
+}
+
+test "a message past the limits is refused by its first sixteen bytes" {
+    let bytes = header(1, [field(1, .Path("/p")), field(3, text("Ping"))])
+    let sizes: [(u64, u32)] = [(4, 0xffff_ffff), (4, 134_217_728), (12, 67_108_865), (12, 0xffff_ffff)]
+    for (at, n) in sizes {
+        let bad: std.bytes.Bytes = std.bytes.Bytes.from_vec(bytes.clone())
+        bad.put_u32_le(at, n)
+        assert (try message_size(bad)) is .Err(.Size)
+    }
+    let wrong = bytes.clone()
+    wrong[3] = 2
+    assert (try message_size(wrong)).is_err()
+    wrong[3] = 1
+    wrong[0] = 'x'
+    assert (try message_size(wrong)).is_err()
+    assert (try message_size(bytes.view_of()[..15])).is_err()
+}
+
+test "a value is found by its key, out of its variants" {
+    let d = options([entry("a", .U32(1)), entry("b", variant(text("x"))), entry("a", .U32(2))])
+    let .Some(a) = d.lookup("a") else { assert false }
+    let .Some(b) = d.lookup("b") else { assert false }
+    assert a.as_u32() is .Some(2)
+    assert b.as_str() is .Some("x")
+    assert d.lookup("c") is .None && text("a").lookup("a") is .None
+}

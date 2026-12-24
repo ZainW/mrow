@@ -1,0 +1,115 @@
+namespace mrow.heir
+
+@derive(Copy)
+priv struct Near { id: ui.Id, level: u64, after: bool, sibling: bool }
+
+pub struct Stood {
+    window: u64
+    who: ui.Id
+    priv made: u64
+    priv stop: bool
+    priv modal: Option<ui.Id>
+    priv row: Option<(ui.Id, u64)> = .None
+    priv up: Vec<ui.Id> = []
+    priv near: Vec<Near> = []
+}
+
+pub fn forget(mut s: mrow.App, window: u64) { s.stood.retain { o => o.window != window } }
+
+priv fn takes(d: ui.engine.Decl, id: ui.Id) -> bool {
+    let .Some(node) = d.find(id) else { return false }
+    let i = node.to_u64()
+    ui.engine.is_focusable_node(d, i) && !ui.engine.only_listens(d, i) && !ui.engine.node_in_disabled_subtree(d, i)
+}
+
+priv fn has_role(d: ui.engine.Decl, i: u64, role: ui.engine.Role) -> bool {
+    d.marks.any({ m => m.node.to_u64() == i && m.aria is .Some(a) && a.role == .Some(role) })
+}
+
+pub fn note(mut s: mrow.App, window: u64, scene: ui.Scene<mrow.Msg>, modal: Option<ui.Id>) {
+    let who = scene.focused()
+    let d: view ui.engine.Decl = scene.slab.v.decl
+    let .Some(node) = d.find(who) else { return }
+    let at = node.to_u64()
+    let stop = !ui.engine.tab_goes_past(d, at)
+    let made = scene.live_routes_hash
+    if s.stood.any({ o => o.window == window && o.who == who && o.made == made && o.stop == stop && o.modal == modal }) { return }
+    let one = Stood { window, who, made, stop, modal }
+    let chain: Vec<u64> = []
+    let strip: Option<u64> = .None
+    let i = at
+    while i > 0 {
+        let up = d.parent[i].to_u64()
+        if up >= i { break }
+        if one.row is .None && d.kind[up] is .List { at: ix } {
+            let list = d.lists[ix.to_u64()]
+            for r in list.first..list.end { if d.id[up].index(r) == d.id[i] { one.row = .Some((d.id[up], r)) } }
+        }
+        i = up
+        chain.push(i)
+        one.up.push(d.id[i])
+        if strip is .None && has_role(d, i, .TabList) { strip = .Some(i) }
+    }
+    for j in 1..d.id.len() {
+        if j == at || !ui.engine.is_focusable_node(d, j) || ui.engine.only_listens(d, j) { continue }
+        let .Some(level) = chain.find_index({ c => j > c && j < d.end[c].to_u64() }) else { continue }
+        let sibling = strip is .Some(t) && j > t && j < d.end[t].to_u64() && has_role(d, j, .Tab)
+        one.near.push(Near { id: d.id[j], level, after: j > at, sibling })
+    }
+    forget(mut s, window)
+    s.stood.push(move one)
+}
+
+@derive(Copy, Eq)
+priv enum Pass { Siblings, Stops, Any }
+
+priv fn fits(scene: ui.Scene<mrow.Msg>, id: ui.Id, pass: Pass) -> bool {
+    let d: view ui.engine.Decl = scene.slab.v.decl
+    let .Some(node) = d.find(id) else { return false }
+    let i = node.to_u64()
+    if !takes(d, id) || scene.routing.displayed.is_occluded(id) || !(scene.slab.shown.alpha[i] > 0.0) { return false }
+    if d.marks.any({ m => m.node == node && m.decorative }) { return false }
+    pass != .Stops || (!ui.engine.tab_goes_past(d, i) && !has_role(d, i, .Tab))
+}
+
+@derive(Copy)
+priv enum Found { Here(ui.Id), Claimed }
+
+priv fn nearest(mut s: mrow.App, scene: ui.Scene<mrow.Msg>, was: Stood, pass: Pass) -> Option<Found> {
+    let d: view ui.engine.Decl = scene.slab.v.decl
+    for level in 0..was.up.len() {
+        if d.find(was.up[level]).is_none() { continue }
+        let ring: Vec<ui.Id> = []
+        let before: Vec<ui.Id> = []
+        for n in was.near {
+            if n.level > level || (pass == .Siblings && !n.sibling) || !fits(scene, n.id, pass) { continue }
+            if n.after { ring.push(n.id) } else { before.push(n.id) }
+        }
+        for i in 0..before.len() { ring.push(before[before.len() - 1 - i]) }
+        if pass != .Siblings && fits(scene, was.up[level], pass) { ring.push(was.up[level]) }
+        for id in ring {
+            if scene.control(id).is_some() { return .Some(.Here(id)) }
+            if mrow.detail.walk.claim(mut s, scene, id) { return .Some(.Claimed) }
+        }
+    }
+    .None
+}
+
+pub fn of(mut s: mrow.App, window: u64, scene: ui.Scene<mrow.Msg>, modal: Option<ui.Id>) -> Option<ui.Id> {
+    if !s.stood.any({ o => o.window == window }) { return .None }
+    let mine: Option<Stood> = .None
+    for o in move std.mem.take(mut s.stood) { if o.window == window { mine = .Some(move o) } else { s.stood.push(move o) } }
+    let .Some(was) = move mine else { return .None }
+    let d: view ui.engine.Decl = scene.slab.v.decl
+    if takes(d, was.who) || was.modal != modal || s.pages.walk.away || s.pages.walk.waits() { return .None }
+    if was.row is .Some((list, r)) && d.find(list) is .Some(node) && d.kind[node.to_u64()] is .List { at } {
+        let now = d.lists[at.to_u64()]
+        if r < now.count && (r < now.first || r >= now.end) { return .None }
+    }
+    if modal is .Some(m) { return mrow.landing.first_in(scene, m) }
+    for pass in [Pass.Siblings, .Stops, .Any] {
+        if pass == .Stops && !was.stop { continue }
+        if nearest(mut s, scene, was, pass) is .Some(found) { return if found is .Here(id) { .Some(id) } else { .None } }
+    }
+    .None
+}

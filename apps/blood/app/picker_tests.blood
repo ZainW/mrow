@@ -1,0 +1,23 @@
+namespace mrow
+
+test "a folder that's chosen is the chat's clone, cancelling says nothing, and no picker says so" {
+    provide { std.sys.Host } {
+        let orders = std.sync.Channel.unbounded<desktop.Order>()
+        defer orders.release()
+        let events = std.sync.Channel.unbounded<desktop.Event>()
+        defer events.release()
+        for (choice, clone, words) in [(desktop.Choice.Folder("/home/me/ledger"), "/home/me/ledger", ""), (.Cancelled, "", ""), (.Failed, "", NO_PICKER)] {
+            let app = stage_app("ask")?
+            let id = app.store.selected_id.clone() ?? ""
+            app.ask.chat_mut(id) { mut c => c.checkout = .None }
+            let _ = app.store.take_said()
+            assert events.send(.Picked { request: id.clone(), choice: choice.clone() }).is_ok()
+            let access: Option<mrow.atspi.Line> = .None
+            provide { desktop.Desk.Scripted(orders, events) } { assert desktop_events(mut app, access) }
+            if move access is .Some(line) { line.release() }
+            let found = if app.ask.chat(id) is .Some(c) { c.checkout.clone() ?? "" } else { "" }
+            let said = app.store.take_said()
+            assert found == clone && (if said.is_empty() { "" } else { said[0].text.clone() }) == words
+        }
+    }
+}

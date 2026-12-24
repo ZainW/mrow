@@ -1,0 +1,240 @@
+namespace diagrams
+
+priv fn test_sequence(src: str) -> Sequence fails { Error } {
+    let .Sequence(s) = parse(src)?.model else { fail .InternalError }
+    s
+}
+
+test "participants messages and activation" {
+    let s = test_sequence("""
+        sequenceDiagram
+          autonumber
+          actor U as User
+          participant A as API server
+          U->>+A: GET /items
+          A-->>-U: 200 OK
+          A->B: plain
+          B-->A: dotted
+          A-xB: lost
+          B--)A: async
+          A<<->>B: both
+          A->>A: think
+        """)?
+    assert s.autonumber
+    let names: Vec<(str, str, ParticipantKind)> = []
+    for p in s.participants { names.push((p.id.clone(), p.label.clone(), p.kind)) }
+    assert names == [("U", "User", .Actor), ("A", "API server", .Box), ("B", "B", .Box)]
+    let msgs: Vec<SequenceMessage> = []
+    for e in s.events {
+        if e is .Message(m) { msgs.push(m.clone()) }
+    }
+    assert (msgs[0].from, msgs[0].to) == (0, 1)
+    assert msgs[0].text == "GET /items" && msgs[0].activate
+    assert (msgs[1].dotted, msgs[1].tip, msgs[1].deactivate) == (true, .Filled, true)
+    assert (msgs[2].dotted, msgs[2].tip) == (false, .None)
+    assert (msgs[3].dotted, msgs[3].tip) == (true, .None)
+    assert msgs[4].tip == .Cross
+    assert (msgs[5].dotted, msgs[5].tip) == (true, .Open)
+    assert msgs[6].both
+    assert (msgs[7].from, msgs[7].to) == (1, 1)
+}
+
+test "notes frames boxes and explicit activation" {
+    let s = test_sequence("""
+        sequenceDiagram
+        title Frame commit
+        box rgb(30, 60, 90) Desk
+          participant web-app
+        end
+        box Storage
+          participant db
+        end
+        Note right of web-app: thinks
+        note over web-app,db: shared<br>two lines
+        loop Every minute
+          web-app->>db: ping
+        end
+        alt ok
+          activate db
+          db-->>web-app: rows
+          deactivate db
+        else error
+          db-->>web-app: 500
+        end
+        rect rgb(40, 80, 60)
+          opt maybe
+            web-app->db: x
+          end
+        end
+        """)?
+    assert s.title == .Some("Frame commit")
+    assert s.boxes.len() == 2
+    assert s.boxes[0].title == "Desk"
+    assert s.boxes[0].color.is_some()
+    assert s.participants[0].group == .Some(0)
+    assert s.participants[1].group == .Some(1)
+    assert s.participants[0].id == "web-app"
+    assert s.events[0] is .Note(.Right(0), "thinks")
+    assert s.events[1] is .Note(.Over(0, 1), "shared\ntwo lines")
+    assert s.events[2] is .Open { kind: .Some("loop"), label: "Every minute", .. }
+    assert s.events.any { e => e is .Else("error") }
+    assert s.events.any { e => e is .Activate(1) }
+    assert s.events.any { e => e is .Open { kind: .None, fill: .Some(_), .. } }
+    let ends: u64 = 0
+    for e in s.events {
+        if e is .End { ends += 1 }
+    }
+    assert ends == 4
+    assert draw_sequence(s, Style.dark(), fixed).is_some()
+}
+
+test "sequence only sources where nothing reads are rejected" {
+    for src in ["sequenceDiagram", "sequenceDiagram\nA something B", "sequenceDiagram\n->>B: no sender\nend\nelse x"] {
+        assert (try parse(src)).is_err()
+    }
+}
+
+test "a line that does not read is skipped" {
+    for src in [
+        "sequenceDiagram\nA something B\nA->>B: hi",
+        "sequenceDiagram\n->>B: no sender\nA->>B: hi",
+        "sequenceDiagram\nA->>: no receiver\nA->>B: hi",
+        "sequenceDiagram\nend\nelse x\nA->>B: hi",
+        "sequenceDiagram\nNote sideways of A: x\nNote over A no colon\nA->>B: hi"
+    ] {
+        let s = test_sequence(src)?
+        let messages: u64 = 0
+        for e in s.events {
+            if e is .Message(_) { messages += 1 }
+        }
+        assert messages == 1
+        assert s.participants.len() == 2
+    }
+    let s = test_sequence("sequenceDiagram\nloop unclosed\n  A->>B: hi\nbox unclosed\n  participant C")?
+    assert s.events[s.events.len()-1] is .End
+    assert s.participants[2].group == .Some(0)
+    let db = test_sequence("sequenceDiagram\nparticipant A@{ \"type\": \"database\" }\nA->>B: hi")?
+    assert db.participants[0].label == "A"
+}
+
+test "participant types draw their own heads" {
+    let s = test_sequence("""
+        sequenceDiagram
+          participant W@{ "type": "boundary" }
+          participant C@{ "type" : "control" }
+          participant E@{ "type": "entity" }
+          participant D@{ "type": "database" }
+          participant L@{ "type": "collections" }
+          participant Q@{ "type": "queue" }
+          participant P@{ "type": "mystery" }
+          W->>C: a
+          C->>E: b
+          E->>D: c
+          D->>L: d
+          L->>Q: e
+          Q->>P: f
+        """)?
+    let kinds: Vec<ParticipantKind> = []
+    for p in s.participants { kinds.push(p.kind) }
+    assert kinds == [.Boundary, .Control, .Entity, .Database, .Collections, .Queue, .Box]
+    assert draw_sequence(s, Style.light(), fixed).is_some()
+}
+
+test "create destroy and numbering" {
+    let s = test_sequence("""
+        sequenceDiagram
+          autonumber 10 5
+          A->>B: hello
+          create participant C
+          B->>C: make
+          destroy C
+          C-->>B: bye
+          autonumber off
+          A->>B: quiet
+        """)?
+    assert s.events.any { e => e is .Number(.Some((10, 5))) }
+    assert s.events.any { e => e is .Number(.None) }
+    assert s.events.any { e => e is .Create(2) }
+    assert s.events.any { e => e is .Destroy(2) }
+    let paint = Style.light()
+    let .Some(scene) = draw_sequence(s, paint, fixed) else { fail Error.InternalError }
+    let both = diagram("sequenceDiagram\n  A->>B: hello\n  B->>C: make\n  C-->>B: bye\n  A->>B: quiet", paint, fixed)?
+    assert scene.size().height > both.size().height
+    assert (try parse("sequenceDiagram\n  autonumber many\n  A->>B: hi")).is_ok()
+}
+
+test "nesting past the bound still rejects" {
+    let src = "sequenceDiagram\n"
+    for _ in 0..=MAX_DEPTH { src.push("loop x\n") }
+    src.push("A->>B: hi")
+    assert (try parse(src)).is_err()
+}
+
+test "sequence every prefix draws or falls back without panicking" {
+    assert_prefixes_never_panic(
+        "sequenceDiagram\n  autonumber\n  actor U as User\n  U->>+A: hi\n  loop retry\n    A->>B: call\n    B--xA: fail\n  end\n  Note left of U: waits\n  A-->>-U: done",
+        true
+    )
+}
+
+test "long messages widen their gap" {
+    let paint = Style.light()
+    let narrow = diagram("sequenceDiagram\nA->>B: hi", paint, fixed)?
+    let wide = diagram("sequenceDiagram\nA->>B: a much longer message that needs room", paint, fixed)?
+    assert wide.size().width > narrow.size().width + 100.0
+}
+
+priv fn sequence_head_x(scene: Scene, key: str) -> f32 fails { Error } {
+    for part in scene.parts {
+        if part.key == key { return part.at.x }
+    }
+    fail .InternalError
+}
+
+priv fn sequence_gap(scene: Scene, i: u64) -> f32 fails { Error } {
+    sequence_head_x(scene, "n:p${i+1}")? - sequence_head_x(scene, "n:p$i")?
+}
+
+test "self messages advance autonumber and duplicate create or many boxes stay safe" {
+    let paint = Style.light()
+    let numbered = diagram("sequenceDiagram\n  autonumber\n  A->>B: first\n  B->>B: self\n  B->>A: last", paint, fixed)?
+    for text in ["1", "2", "3"] { assert numbered.labels.any { l => l.text == text } }
+
+    let plain = diagram("sequenceDiagram\n  participant A\n  participant B\n  A->>A: check local session cache hit now", paint, fixed)?
+    let auto = diagram("sequenceDiagram\n  autonumber\n  participant A\n  participant B\n  A->>A: check local session cache hit now", paint, fixed)?
+    assert sequence_gap(auto, 0)? > sequence_gap(plain, 0)? + 15.0
+
+    let dup = test_sequence("sequenceDiagram\n  create participant A\n  create participant A\n  A->>B: hi\n  create actor B")?
+    let creates: Vec<u64> = []
+    for e in dup.events {
+        if e is .Create(i) { creates.push(i) }
+    }
+    assert creates == [0]
+    assert draw_sequence(dup, paint, fixed).is_some()
+
+    let nested = test_sequence("sequenceDiagram\n  box Outer\n  box Inner\n  participant A\n  end\n  A->>B: hi")?
+    assert nested.boxes.len() == 1
+    assert nested.participants[0].group == .Some(0)
+    assert nested.participants[1].group == .None
+
+    let many = "sequenceDiagram\n"
+    for _ in 0..4 { many.push("  box\n  end\n") }
+    many.push("  A->>B: hi\n")
+    assert reason(many, 4) is .ItemLimitExceeded { limit: 4, kind: "items", .. }
+    assert (try parse(many, 5)).is_ok()
+
+    let narrow_note = diagram("sequenceDiagram\n  A->>B: x\n  B->>C: y\n  Note over B: ok", paint, fixed)?
+    let wide_note = diagram("sequenceDiagram\n  A->>B: x\n  B->>C: y\n  Note over B: a wide note with many short words in it so it sits wide", paint, fixed)?
+    assert sequence_gap(wide_note, 0)? > sequence_gap(narrow_note, 0)? + 20.0
+    assert sequence_gap(wide_note, 1)? > sequence_gap(narrow_note, 1)? + 20.0
+
+    let narrow_span = diagram("sequenceDiagram\n  A->>B: x\n  Note over A, B: ok", paint, fixed)?
+    let wide_span = diagram("sequenceDiagram\n  A->>B: x\n  Note over B, A: a wide note with many short words in it so it spans wide", paint, fixed)?
+    assert sequence_gap(wide_span, 0)? > sequence_gap(narrow_span, 0)? + 20.0
+}
+
+test "auto closed frames count toward item limit" {
+    let src = "sequenceDiagram\n  box Group\n    participant A\n  end\n  loop unclosed\n"
+    assert reason(src, 2) is .ItemLimitExceeded { limit: 2, kind: "items", .. }
+    assert (try parse(src, 3)).is_ok()
+}

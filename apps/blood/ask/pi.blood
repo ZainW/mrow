@@ -1,0 +1,194 @@
+namespace ask.pi
+
+pub struct State {
+    pub waiting: Map<str, str> = Map.new<str, str>()
+    pub config: ask.model.Config = ask.model.Config {}
+    pub thinking: str = ""
+    pub stop: str = ""
+    pub error: Option<str> = .None
+    pub accepted: bool = false
+    pub settled: Option<bool> = .None
+}
+
+priv fn request(mut p: ask.Protocol, kind: str, fields: str, mut out: ask.Output) {
+    let id = "m${p.next}"
+    p.next += 1
+    p.pi.waiting.insert(id.clone(), kind.clone())
+    out.lines.push("{\"id\":\"$id\",\"type\":\"$kind\"$fields}")
+}
+
+pub fn initialize(mut p: ask.Protocol, mut out: ask.Output) {
+    let kind = if p.start.resume { "get_messages" } else { "get_state" }
+    request(mut p, kind, "", mut out)
+}
+
+pub fn command(mut p: ask.Protocol, cmd: ask.Command, mut out: ask.Output) {
+    match cmd {
+        .Prompt(parts) => {
+            p.pi.stop = ""
+            p.pi.error = .None
+            p.pi.accepted = false
+            p.pi.settled = .None
+            request(mut p, "prompt", ",\"message\":${ask.quote(std.text.join(parts, "\n\n"))}", mut out)
+        }
+        .Set(key, value) => {
+            if key == "model" {
+                if (try value.find("/")) is .Ok(i) && i > 0 && i + 1 < value.len() {
+                    request(mut p, "set_model", ",\"provider\":${ask.quote(value[..i])},\"modelId\":${ask.quote(value[i + 1..])}", mut out)
+                } else { out.events.push(.SettingFailed("pi names models as provider/model.")) }
+            } else if key == "thinking" {
+                request(mut p, "set_thinking_level", ",\"level\":${ask.quote(value)}", mut out)
+            } else { out.events.push(.SettingFailed("pi has no $key setting.")) }
+        }
+        .Steer | .Interrupt => out.lines.push(r#"{"type":"abort"}"#)
+        .Stop => {}
+    }
+}
+
+pub fn tool_line(name: str, args: std.json.Value) -> (str, str) {
+    let path = ask.string(args, "path")
+    let pattern = ask.string(args, "pattern")
+    match name {
+        "read" => (data.trim("Read $path"), "read")
+        "grep" => {
+            let place = if path.is_empty() { "" } else { " in $path" }
+            ("Grep \"$pattern\"$place", "search")
+        }
+        "find" => (data.trim("Find $pattern"), "search")
+        "ls" => (data.trim("List $path"), "search")
+        "bash" => ("Run ${ask.string(args, "command")}", "execute")
+        "edit" | "write" => ("Edit $path", "edit")
+        _ => (name.clone(), "other")
+    }
+}
+
+priv fn replay(data: std.json.Value, mut out: ask.Output) {
+    for message in ask.array(data, "messages") {
+        let role = ask.string(message, "role")
+        if role != "user" && role != "assistant" { continue }
+        let kind = if role == "user" { ask.EntryKind.Question } else { ask.EntryKind.Answer }
+        if ask.field(message, "content").as_str() is .Some(text) { out.events.push(.Update(.Chunk(kind.clone(), text.clone()))) }
+        for block in ask.array(message, "content") {
+            match ask.string(block, "type") {
+                "text" => out.events.push(.Update(.Chunk(kind.clone(), ask.string(block, "text"))))
+                "thinking" if role == "assistant" => out.events.push(.Update(.Chunk(.Thought, ask.string(block, "thinking"))))
+                "toolCall" if role == "assistant" => {
+                    let (title, tool) = tool_line(ask.field(block, "name").as_str() ?? "tool", ask.field(block, "arguments"))
+                    out.events.push(.Update(.Tool(ask.field(block, "id").as_str(), tool, title, .Some(true))))
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+priv fn model_id(m: std.json.Value) -> Option<str> {
+    let provider = ask.field(m, "provider").as_str()?
+    let id = ask.field(m, "id").as_str()?
+    .Some("$provider/$id")
+}
+
+// agent_settled can precede the command's acknowledgement.
+priv fn settle(mut p: ask.Protocol, mut out: ask.Output) {
+    if !p.pi.accepted { return }
+    let .Some(aborted) = p.pi.settled else { return }
+    p.pi.accepted = false
+    if aborted { p.finish("cancelled", mut out) }
+    else if std.mem.take(mut p.pi.error) is .Some(error) { p.failed(error, mut out) }
+    else {
+        let reason = match p.pi.stop { "length" => "max_tokens", "aborted" => "cancelled", _ => "end_turn" }
+        p.finish(reason, mut out)
+    }
+}
+
+priv fn response(mut p: ask.Protocol, v: std.json.Value, mut out: ask.Output) {
+    let .Some(kind) = p.pi.waiting.remove(ask.string(v, "id")) else { return }
+    if !ask.flag(v, "success") {
+        if p.stage == .Starting || kind == "prompt" { p.failed(ask.string(v, "error"), mut out) }
+        else { p.setting_failed(ask.string(v, "error"), mut out) }
+        return
+    }
+    let data = ask.field(v, "data")
+    match kind {
+        "prompt" => {
+            if ask.string(data, "disposition") == "handled" { p.finish("end_turn", mut out) }
+            else {
+                p.pi.accepted = true
+                settle(mut p, mut out)
+            }
+        }
+        "get_messages" => {
+            replay(data, mut out)
+            request(mut p, "get_state", "", mut out)
+        }
+        "set_model" | "set_thinking_level" => request(mut p, "get_state", "", mut out)
+        "get_state" => {
+            if p.next == 1 && !p.start.resume {
+                let key = if data.get_view("sessionFile").is_some() { "sessionFile" } else { "sessionId" }
+                let .Some(session) = ask.field(data, key).as_str() else {
+                    p.failed("pi didn’t start a session.", mut out)
+                    return
+                }
+                p.start.session = session.clone()
+                request(mut p, "get_state", "", mut out)
+                return
+            }
+            p.pi.config = .{ current: .Some(model_id(ask.field(data, "model")) ?? "") }
+            p.pi.thinking = ask.string(data, "thinkingLevel")
+            request(mut p, "get_available_models", "", mut out)
+        }
+        "get_available_models" => {
+            for m in ask.array(data, "models") {
+                if model_id(m) is .Some(id) {
+                    p.pi.config.models.push(.{ id: id.clone(), name: ask.field(m, "name").as_str() ?? id.clone() })
+                }
+            }
+            request(mut p, "get_available_thinking_levels", "", mut out)
+        }
+        "get_available_thinking_levels" => {
+            let config = std.mem.replace(mut p.pi.config, ask.model.Config {})
+            let levels = ask.model.levels("thinking", p.pi.thinking, ask.array(data, "levels"))
+            if levels.values.any({ v => v.value != "off" }) { config.effort = levels }
+            if p.stage == .Starting { p.ready(move config, mut out) } else { out.events.push(.Options(config)) }
+        }
+        _ => {}
+    }
+}
+
+pub fn receive(mut p: ask.Protocol, v: std.json.Value, mut out: ask.Output) {
+    let kind = ask.string(v, "type")
+    if kind == "response" { response(mut p, v, mut out) }
+    else if kind == "extension_ui_request" {
+        if ask.string(v, "method") is "select" | "confirm" | "input" | "editor" {
+            if v.get_view("id") is .Some(id) { out.lines.push("{\"type\":\"extension_ui_response\",\"id\":${id.encode()},\"cancelled\":true}") }
+        }
+    } else if kind == "agent_settled" {
+        p.pi.settled = .Some(ask.flag(v, "aborted"))
+        settle(mut p, mut out)
+    } else if ask.transition(p.stage, .Update).is_some() {
+        match kind {
+            "message_update" => {
+                let event = ask.field(v, "assistantMessageEvent")
+                let text = ask.string(event, "delta")
+                match ask.string(event, "type") {
+                    "text_delta" => out.events.push(.Update(.Chunk(.Answer, text)))
+                    "thinking_delta" => out.events.push(.Update(.Chunk(.Thought, text)))
+                    _ => {}
+                }
+            }
+            "tool_execution_start" => {
+                let (title, tool) = tool_line(ask.field(v, "toolName").as_str() ?? "tool", ask.field(v, "args"))
+                out.events.push(.Update(.Tool(ask.field(v, "toolCallId").as_str(), tool, title, .None)))
+            }
+            "tool_execution_end" => out.events.push(.Update(.Change(ask.string(v, "toolCallId"), .None, .Some(!ask.flag(v, "isError")))))
+            "message_end" => {
+                let msg = ask.field(v, "message")
+                if ask.string(msg, "role") == "assistant" {
+                    p.pi.stop = ask.string(msg, "stopReason")
+                    if p.pi.stop == "error" { p.pi.error = .Some(ask.field(msg, "errorMessage").as_str() ?? "The model returned an error.") }
+                }
+            }
+            _ => {}
+        }
+    }
+}

@@ -1,0 +1,60 @@
+namespace kit.tests
+
+fn pictures_draw(have: bool, mut v: ui.View<BoardMsg>) {
+    let p = kit.Pal.new(false)
+    v.col("root", ui.Box { pad: ui.Insets.all(10.0), gap: 10.0 }) { mut v =>
+        let picture: Option<ui.ImageId> = if have { .Some(ui.ImageId.none()) } else { .None }
+        kit.avatar(mut v, p, "maya", "Maya Lindqvist", "ML", picture, 24.0)
+        kit.tile(mut v, "forge", "GL", 18.0, p.accent, p.paper, ui.Color.clear())
+        let drew = kit.picture(mut v, "shot", "Screenshot of the export dialog", ui.ImageId.none(), ui.Size { w: 800.0, h: 400.0 }, ui.Size { w: 200.0, h: 0.0 }, 6.0)
+        let waits = kit.picture_waiting(mut v, p, "late", ui.Size { w: 800.0, h: 400.0 }, ui.Size { w: 200.0, h: 0.0 }, 6.0)
+        if drew.w != waits.w || drew.h != waits.h { v.rect("moved", ui.Box { w: .Fixed(1.0), h: .Fixed(1.0) }) }
+    }
+}
+
+test "a picture is shrunk to the room it's given, keeps its shape, and is never blown up" {
+    let wide = ui.Size { w: 800.0, h: 400.0 }
+    let a = kit.fit(wide, ui.Size { w: 200.0, h: 300.0 })
+    assert a.w == 200.0 && a.h == 100.0
+    let b = kit.fit(wide, ui.Size { w: 600.0, h: 150.0 })
+    assert b.w == 300.0 && b.h == 150.0
+    let c = kit.fit(wide, ui.Size { w: 0.0, h: 100.0 })
+    assert c.w == 200.0 && c.h == 100.0
+    let d = kit.fit(wide, ui.Size { w: 2000.0, h: 2000.0 })
+    assert d.w == 800.0 && d.h == 400.0
+    let none = kit.fit(ui.Size { w: 0.0, h: 40.0 }, ui.Size { w: 200.0, h: 200.0 })
+    assert none.w == 0.0 && none.h == 0.0
+    let e = kit.fill_fit(ui.Size { w: 40.0, h: 20.0 }, ui.Size { w: 200.0, h: 300.0 })
+    assert e.w == 200.0 && e.h == 100.0
+    let f = kit.fill_fit(wide, ui.Size { w: 0.0, h: 300.0 })
+    assert f.w == 0.0 && f.h == 0.0
+    assert kit.initials_size(24.0) == 10.0 && kit.initials_size(18.0) == 8.0 && kit.initials_size(32.0) == 13.0
+}
+
+test "an avatar is an image with the person's name, with their picture or without, and nothing in it is read twice" {
+    for have in [false, true] {
+        let w = ui.Scene.open<BoardMsg>(128, 500.0, 400.0)
+        let _ = w.step_with(have, mut ui.FakeShell {}, ui.OutlineText {}, pictures_draw)
+        let root = ui.key("root")
+        let face = root.child("maya")
+        assert w.a11y.speak(face) == "Maya Lindqvist, image"
+        assert w.a11y.speak(face.child("initials")).is_empty()
+        assert w.a11y.speak(face.child("picture")).is_empty()
+        assert w.a11y.speak(face.child("ring")).is_empty()
+        let at = w.rect_of(face) ?? ui.Rect.zero()
+        assert at.w == 24.0 && at.h == 24.0
+        let ring = w.rect_of(face.child("ring")) ?? ui.Rect.zero()
+        assert ring.x == at.x && ring.y == at.y && ring.w == 24.0 && ring.h == 24.0
+        let pixels = w.rect_of(face.child("picture"))
+        assert (pixels is .Some(_)) == have
+        assert w.a11y.speak(root.child("forge")).is_empty()
+        assert w.a11y.speak(root.child("forge").child("letters")).is_empty()
+        let shot = root.child("shot")
+        assert w.a11y.speak(shot) == "Screenshot of the export dialog, image"
+        let drawn = w.rect_of(shot) ?? ui.Rect.zero()
+        assert drawn.w == 200.0 && drawn.h == 100.0
+        let late = w.rect_of(root.child("late")) ?? ui.Rect.zero()
+        assert late.w == 200.0 && late.h == 100.0
+        assert w.rect_of(root.child("moved")) is .None
+    }
+}

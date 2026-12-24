@@ -1,0 +1,210 @@
+namespace kit.sheet
+
+@derive(Copy)
+enum Msg { Nop }
+
+struct Row {
+    id: str
+    ty: kit.Type
+    wrap: f32
+    text: str
+    icon: Option<u64> = .None
+}
+
+struct State {
+    rows: Vec<Row>
+    dark: bool
+    width: f32
+}
+
+const LEFT: f32 = 20.0
+const GAP: f32 = 6.0
+
+fn number(s: str) -> f32 {
+    let got = try { std.num.parse_f64(s)? } catch { std.Malformed { .. } => 0.0 }
+    got.to_f32()
+}
+
+fn rows_of(spec: str) -> Vec<Row> {
+    let out: Vec<Row> = []
+    for line in std.text.lines(spec) {
+        let f = std.text.splitn(line, "\t", 9u64)
+        if f.len() < 9u64 { continue }
+        let size = number(f[2u64].clone())
+        let weight = number(f[3u64].clone())
+        let ty = if f[1u64] == "mono" { kit.mono(size, weight) } else if f[1u64] == "serif" { kit.serif(size, weight) } else { kit.sans(size, weight) }
+        if f[4u64] == "1" { ty = ty.slanted() }
+        if f[6u64] == "1" { ty = ty.tabular() }
+        let track = number(f[5u64].clone())
+        if track != 0.0 { ty = ty.tracking(track) }
+        let icon: Option<u64> = .None
+        if f[1u64] == "icon" {
+            for i in 0..kit.icons.COUNT { if kit.icons.name(i) == f[8u64] { icon = .Some(i) } }
+        }
+        out.push(Row { id: f[0u64].clone(), ty, wrap: number(f[7u64].clone()), text: f[8u64].clone(), icon })
+    }
+    out
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let p = kit.Pal.new(s.dark)
+    let st = v.style(ui.Style { bg: .Some(p.chrome) })
+    v.col("sheet", ui.Box { w: .Fill, h: .Fill, gap: GAP, style: st, pad: ui.Insets.all(LEFT) }) { mut v =>
+        for i in 0..s.rows.len() {
+            v.col_ix(i, ui.Box { w: .Hug }) { mut v =>
+                if s.rows[i].icon is .Some(n) {
+                    kit.icon(mut v, "t", kit.icons.ALL[n], s.rows[i].ty.size, p.text)
+                } else if s.rows[i].wrap > 0.0 {
+                    let _ = kit.para(mut v, "t", s.rows[i].text.clone(), s.rows[i].ty, p.text, s.rows[i].wrap)
+                } else {
+                    kit.label(mut v, "t", s.rows[i].text.clone(), s.rows[i].ty, p.text)
+                }
+            }
+        }
+    }
+}
+
+fn stops_of(text: str) -> Vec<u64> {
+    let bytes = std.bytes.of_str(text)
+    let out: Vec<u64> = []
+    let at: u64 = 0u64
+    while at < bytes.len() {
+        out.push(at)
+        let next = std.text.next_grapheme_bytes(bytes.view_of(), at)
+        at = if next > at { next } else { bytes.len() }
+    }
+    out.push(bytes.len())
+    out
+}
+
+fn run(a: Vec<str>) -> u8 needs { ui.WindowHost, std.sys.Fs } {
+    let spec = std.sys.Fs.read_text(a[0u64].clone()) ?? ""
+    let all = rows_of(spec)
+    if all.len() == 0u64 { return 1 }
+    let dark = a.len() > 5u64 && a[5u64] == "dark"
+    let width: f32 = 900.0
+    let height: f32 = if a.len() > 6u64 { number(a[6u64].clone()) } else { 2600.0 }
+    let scale = if a.len() > 7u64 && a[7u64] == "1x" { ui.BackingScale.Scale1x } else { ui.BackingScale.Retina2x }
+    let sh = ui.Window.open(width, height, "Mrow kit sheet", ui.tokens.Theme.Light, ui.SurfaceMode.Headless { scale })
+    if !sh.is_open() { return 2 }
+    if !kit.register_fonts(mut sh, a[3u64].clone(), a[4u64].clone()) { return 3 }
+    let w = ui.Scene.open<Msg>(8192, width, height)
+    w.prefer(.Instant)
+    let s = State { rows: all, dark, width }
+    let _ = w.step_host_with(s, mut sh, draw)
+    w.invalidate()
+    let kind = w.step_host_with(s, mut sh, draw)
+    let _ = sh.present_offscreen(mut w, kind, w.wants_frame())
+    let ok = sh.screenshot(a[1u64].clone())
+
+    let table = ""
+    let sheet = ui.Id.root().child("sheet")
+    for i in 0..s.rows.len() {
+        let ty = s.rows[i].ty
+        let text = s.rows[i].text.clone()
+        let at = w.rect_of(sheet.index(i)) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        if s.rows[i].icon is .Some(_) {
+            table.push("${s.rows[i].id}\t${at.x}\t${at.y}\t${at.w}\t${at.h}\t0\n")
+            continue
+        }
+        let advance = sh.measure_text(text, ty.size, ty.face(), "")
+        let stops = stops_of(text)
+        let xs: Vec<f32> = []
+        let got = ui.host_field_offsets(sh.host_handle(), std.bytes.of_str(text), ty.size, ty.face().to_u64(), stops, mut xs)
+        table.push("${s.rows[i].id}\t${at.x}\t${at.y}\t${at.w}\t${at.h}\t${advance}")
+        if got == stops.len() {
+            for k in 0..stops.len() { table.push("\t${stops[k]}:${xs[k]}") }
+        }
+        table.push("\n")
+    }
+    let wrote = try { std.sys.Fs.write(a[2u64].clone(), std.bytes.of_str(table))?; true } catch { std.sys.IoError { .. } => false }
+    sh.close()
+    if ok && wrote { 0 } else { 5 }
+}
+
+struct Page {
+    lines: Vec<str>
+    paras: Vec<str>
+}
+
+fn page_draw(s: Page, mut v: ui.View<Msg>) {
+    let p = kit.Pal.new(false)
+    let st = v.style(ui.Style { bg: .Some(p.chrome) })
+    v.col("page", ui.Box { w: .Fill, h: .Fill, gap: 2.0, style: st, pad: ui.Insets.all(LEFT) }) { mut v =>
+        for i in 0..s.lines.len() {
+            v.col_ix(i, ui.Box { w: .Hug }) { mut v =>
+                let ty = if i % 4u64 == 0u64 { kit.sans(13.0, kit.SEMIBOLD) } else if i % 4u64 == 1u64 { kit.mono(12.0, kit.REGULAR) } else if i % 4u64 == 2u64 { kit.serif(16.0, kit.REGULAR) } else { kit.sans(13.0, kit.REGULAR) }
+                kit.label(mut v, "t", s.lines[i].clone(), ty, p.text)
+            }
+        }
+        for i in 0..s.paras.len() {
+            v.col_ix(1000u64 + i, ui.Box { w: .Hug }) { mut v =>
+                let _ = kit.para(mut v, "t", s.paras[i].clone(), kit.sans(13.0, kit.REGULAR), p.secondary, 420.0)
+            }
+        }
+    }
+}
+
+fn page_of(turn: u64) -> Page {
+    let lines: Vec<str> = []
+    let paras: Vec<str> = []
+    for i in 0u64..48u64 {
+        lines.push("Stream ledger exports from a read replica, row ${i} of turn ${turn}: fn main() -> u8 { 0 }")
+    }
+    for i in 0u64..6u64 {
+        paras.push("Exports ran on the primary and held a table lock for as long as the customer had rows (${turn}, ${i}). This streams them in batches of five hundred from a read replica instead, and writes each batch as it arrives, so a large account no longer times out and the primary stays free for writes.")
+    }
+    Page { lines, paras }
+}
+
+fn report(name: str, mut ms: Vec<f64>) -> bool needs { std.sys.Stdio } {
+    ms.sort()
+    let sum: f64 = 0.0
+    for x in ms { sum = sum + x }
+    let n = ms.len()
+    let line = "${name}: ${n} frames, least ${ms[0u64]} ms, p10 ${ms[n / 10u64]} ms, p50 ${ms[n / 2u64]} ms, p95 ${ms[n * 95u64 / 100u64]} ms, mean ${sum / n.to_f64()} ms\n"
+    try { std.sys.Stdio.write_out(line)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+fn time(a: Vec<str>) -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio } {
+    let width: f32 = 900.0
+    let height: f32 = 1400.0
+    let sh = ui.Window.open(width, height, "Mrow kit sheet", ui.tokens.Theme.Light, ui.SurfaceMode.Headless)
+    if !sh.is_open() { return 2 }
+    if !kit.register_fonts(mut sh, a[1u64].clone(), a[2u64].clone()) { return 3 }
+    let w = ui.Scene.open<Msg>(8192, width, height)
+    w.prefer(.Instant)
+    let same = page_of(0u64)
+    for _ in 0u64..20u64 {
+        w.invalidate()
+        let kind = w.step_host_with(same, mut sh, page_draw)
+        let _ = sh.present_offscreen(mut w, kind, w.wants_frame())
+    }
+    let steady: Vec<f64> = []
+    for _ in 0u64..400u64 {
+        let t0 = std.sys.Clock.now()
+        w.invalidate()
+        let kind = w.step_host_with(same, mut sh, page_draw)
+        let _ = sh.present_offscreen(mut w, kind, w.wants_frame())
+        steady.push((std.sys.Clock.now() - t0).to_f64() / 1.0e6)
+    }
+    let fresh: Vec<f64> = []
+    for turn in 1u64..201u64 {
+        let page = page_of(turn)
+        let t0 = std.sys.Clock.now()
+        w.invalidate()
+        let kind = w.step_host_with(page, mut sh, page_draw)
+        let _ = sh.present_offscreen(mut w, kind, w.wants_frame())
+        fresh.push((std.sys.Clock.now() - t0).to_f64() / 1.0e6)
+    }
+    let said = report("same text", mut steady) && report("new text", mut fresh)
+    sh.close()
+    if said { 0 } else { 4 }
+}
+
+pub fn main() -> u8 {
+    let a = provide { std.sys.Host } { std.os.args() }
+    if a.len() == 3u64 && a[0u64] == "--time" { return provide { std.sys.Host, ui.WindowHost } { time(a) } }
+    if a.len() < 5u64 { return 1 }
+    provide { std.sys.Host, ui.WindowHost } { run(a) }
+}

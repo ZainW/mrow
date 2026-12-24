@@ -1,0 +1,124 @@
+namespace mrow
+
+priv fn lines_round(t: Trial, at: ui.Rect) -> Vec<(ui.Rect, f32)> {
+    let fb = ui.engine.FrameBuffers.new()
+    ui.engine.encode_gpu(t.w.slab.v.decl, t.w.slab.shown, if t.app.pal().dark { .Dark } else { .Light }, mut fb)
+    let accent = t.app.pal().accent
+    let like = std.simd.f16x4.to_array(ui.engine.quad(at, at, ui.engine.QUAD_RECT, 0u32, 0.0, 1.0, accent, accent, 0.0, 0.0, 0.0, 1.0).second_ink)
+    let out: Vec<(ui.Rect, f32)> = []
+    for q in fb.quads {
+        let r = std.simd.f32x4.to_array(q.rect)
+        let ink = std.simd.f16x4.to_array(q.second_ink)
+        let wide = std.simd.f16x4.to_array(q.border)[0u64].to_f32()
+        let a = ink[3u64].to_f32()
+        if q.kind != ui.engine.QUAD_RECT || wide <= 0.0 || a < 0.1 { continue }
+        let same = true
+        for i in 0u64..3u64 { if (ink[i].to_f32() / a - like[i].to_f32()).abs() > 0.02 { same = false } }
+        let rect = ui.Rect.new(r[0u64], r[1u64], r[2u64], r[3u64])
+        if same && rect.x <= at.x + 0.6 && rect.y <= at.y + 0.6 && rect.right() >= at.right() - 0.6 && rect.bottom() >= at.bottom() - 0.6 { out.push((rect, wide)) }
+    }
+    out
+}
+
+priv fn field_at(t: Trial) -> Option<ui.Rect> { t.w.rect_of(t.w.focused()) }
+
+priv fn faults(scene: str, label: str, lines: u64, mut wrong: Vec<str>) fails { data.Failed } {
+    for by_key in [false, true] {
+        let t = trial(scene, 1240.0, 820.0)?
+        defer t.w.close()
+        let found = false
+        for e in t.seen() {
+            if e.label != label || !(e.role == "textbox" || e.role == "spinbutton") { continue }
+            found = true
+            t.press_at((e.rect[0] + 12.0).to_f32(), (e.rect[1] + std.num.min<f64>(e.rect[3] / 2.0, 16.0)).to_f32())
+            break
+        }
+        if by_key { t.types("a") }
+        let how = if by_key { "typing" } else { "a press" }
+        let .Some(at) = field_at(t) else { wrong.push("$scene: $label: not in it after $how (found: $found)"); continue }
+        let drawn = lines_round(t, at)
+        if drawn.len() != lines { wrong.push("$scene: $label: ${drawn.len()} lines after $how"); continue }
+        for (r, w) in drawn { if w != 1.0 { wrong.push("$scene: $label: a line $w wide after $how") } }
+    }
+}
+
+test "a text box with the keyboard in it has one line round it, a point wide" {
+    let wrong: Vec<str> = []
+    for (scene, label) in [("to-review", "Filter merge requests"), ("settings", "glab path"), ("settings-queue", "Days Done looks back")
+        ("changes-file-filter", "Filter changed files"), ("edit-request", "Title of the merge request"), ("edit-request", "Description of the merge request")
+        ("line-comment", "Comment on line 18. Markdown works."), ("edit-comment", "Edit your comment…")
+        ("review-outbox", "Sum up your review, if you like. Markdown works.")] {
+        faults(scene, label, 1, mut wrong)?
+    }
+    provide { std.sys.SystemStdio } { for w in wrong { std.sys.Stdio.eprintln(w) } }
+    assert wrong.is_empty()
+}
+
+test "a panel's own search has a caret and no line round it" {
+    let wrong: Vec<str> = []
+    faults("reviewers", "Find people to ask for a review", 0, mut wrong)?
+    faults("find-changes", "Find in review", 0, mut wrong)?
+    provide { std.sys.SystemStdio } { for w in wrong { std.sys.Stdio.eprintln(w) } }
+    assert wrong.is_empty()
+}
+
+test "C puts one line round the comment box, and Ctrl+K one round the filter" {
+    for (scene, key, mods) in [("discussion", ui.KeyIn.Char('c'), ui.Mods {}), ("to-review", ui.KeyIn.Char('k'), ui.Mods { cmd: true })] {
+        let t = trial(scene, 1240.0, 820.0)?
+        defer t.w.close()
+        t.key_with(key, mods)
+        // The box's line is its own: C moves the keyboard without a ring, as Rust's does.
+        assert t.w.focus_visible() == mods.cmd
+        assert lines_round(t, field_at(t).get()?).len() == 1
+    }
+}
+
+test "the filter's clear button is square, as tall as the field and at its very end" {
+    let t = trial("to-review", 1240.0, 820.0)?
+    defer t.w.close()
+    t.press("filter")
+    t.types("ledger")
+    let box = t.rect("filter").get()?
+    let clear = t.rect("clear").get()?
+    assert (clear.w, clear.h) == (28.0, 28.0) && clear.right() == box.right() && clear.y == box.y
+    t.press("clear")
+    assert t.app.filter.is_empty() && !t.shows("clear")
+}
+
+test "a title emptied by hand keeps its red line and gets none in the accent" {
+    let t = trial("edit-request", 1240.0, 820.0)?
+    defer t.w.close()
+    t.press("edit-title")
+    t.key_with(.Char('a'), ui.Mods { cmd: true })
+    t.key(.Backspace)
+    assert t.says("A merge request needs a title.") && t.w.focus_visible()
+    assert lines_round(t, field_at(t).get()?).is_empty()
+}
+
+priv fn after_press(scene: str, key: str, across: f32, down: f32) -> str fails { data.Failed } {
+    let t = trial(scene, 1240.0, 820.0)?
+    defer t.w.close()
+    let .Some(r) = t.rect(key) else { return "no $key" }
+    t.press_at(r.x + across, r.y + r.h * down)
+    t.types("7")
+    for e in t.seen() { if e.focused { return e.text.clone() } }
+    "nothing has the keyboard"
+}
+
+test "a press anywhere in a field's box puts the caret at the nearest of its words" {
+    assert after_press("settings-queue", "done-days", 3.0, 0.5)? == "714"
+    assert after_press("settings-queue", "done-days", 50.0, 0.5)? == "147"
+    assert after_press("settings-queue", "done-days", 75.0, 0.1)? == "147"
+    assert after_press("changes-file-filter", "file-filter", 12.0, 0.5)? == "7export"
+    assert after_press("find-changes", "find-bar", 3.0, 0.5)? == "7cursor"
+    let title = after_press("edit-request", "edit-title", 3.0, 0.05)?
+    assert title.starts_with("7Drop")
+}
+
+test "a press on a button in a field's box is the button's alone" {
+    let t = trial("settings-queue", 1240.0, 820.0)?
+    defer t.w.close()
+    t.press("increment")
+    assert t.app.store.prefs.done_days == 15
+    assert !t.seen().any({ e => e.focused && e.role == "spinbutton" })
+}

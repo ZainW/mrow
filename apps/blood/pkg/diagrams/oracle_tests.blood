@@ -1,0 +1,83 @@
+namespace diagrams
+
+priv fn bit(yes: bool) -> u64 { if yes { 1 } else { 0 } }
+
+priv fn nums(mut s: str, values: [f32]) {
+    for x in values {
+        s.push(" ")
+        std.text.push_i64(mut s,(x*100.0).round().to_i64())
+    }
+}
+
+priv fn rgba(mut s: str, c: Color) { nums(mut s,[c.r,c.g,c.b,c.a]) }
+
+priv fn paths(mut out: str, items: [Path]) {
+    for path in items {
+        let flags = bit(!path.fill)+2*bit(path.closed)+4*bit(path.cap is .Butt)
+        out.push("\np$flags")
+        nums(mut out,[path.width])
+        rgba(mut out,path.color)
+        for pt in path.points { nums(mut out,[pt.x,pt.y]) }
+    }
+}
+
+priv fn record(s: Scene) -> str {
+    let out = ""
+    nums(mut out,[s.full.width,s.full.height,s.scale,bit(s.turned).to_f32()])
+    rgba(mut out,s.pill)
+    rgba(mut out,s.lit)
+    if s.title is .Some(t) {
+        out.push("\nt${t.text}")
+        nums(mut out,[t.size.width,t.size.height,t.font.size,t.font.weight,t.font.line_height,bit(t.wrap).to_f32()])
+    }
+    for k in s.parts {
+        out.push("\nk${k.key} ${k.count}")
+        nums(mut out,[k.at.x,k.at.y,k.size.width,k.size.height])
+    }
+    paths(mut out,s.paths)
+    for l in s.labels {
+        let anchor: u64 = match l.anchor { .Start => 0, .Center => 1, .End => 2 }
+        let flags = anchor+4*bit(l.wrap)+8*bit(l.whole_code)+32*bit(l.font.italic)
+        out.push("\nl${l.key} ${l.text} $flags")
+        nums(mut out,[l.at.x,l.at.y,l.size.width,l.size.height,l.font.size,l.font.weight,l.font.line_height])
+        rgba(mut out,l.color)
+        for r in l.code { out.push(" ${r.start}:${r.end}") }
+    }
+    for h in s.hovers {
+        out.push("\nh${h.key}")
+        nums(mut out,[h.at.x,h.at.y,h.size.width,h.size.height])
+        for i in h.labels { out.push(" $i") }
+        paths(mut out,h.paths)
+    }
+    out
+}
+
+priv fn actual(src: str,style: Style) -> str {
+    let d = try { parse(src)? } catch { e => return "parse ${e.message()}" }
+    let s = try { layout(d,style,fixed)? } catch { e => return "layout ${e.message()}" }
+    record(s)
+}
+
+priv fn corpus(kind: str) needs { std.r#test.Asserts, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.compress.deflate.Error, std.json.Bad } {
+    let cases = std.json.decode<Vec<Vec<str>>>(std.sys.Fs.read_text("pkg/diagrams/testdata/$kind.json")?)?
+    assert cases.len() == 9
+    for i in 0..cases.len() {
+        let got = actual(cases[i][0],if i%2 == 0 { Style.light() } else { Style.dark() })
+        if cases[i][1].starts_with("sha256:") {
+            let sum = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(got)))
+            assert "$kind $i sha256:$sum" == "$kind $i ${cases[i][1]}"
+            continue
+        }
+        let packed = std.enc.base64_decode_vec(std.bytes.of_str(cases[i][1]),.Standard)?
+        let want = std.compress.deflate.inflate_zlib(packed,std.compress.deflate.Options { max_out:2000000 })?.to_str()?
+        if got != want {
+            let j: u64 = 0
+            while j < got.len() && j < want.len() && got.byte(j) == want.byte(j) { j += 1 }
+            let start = got.floor_char_boundary(j-std.num.min(64u64,j))
+            let a = got[start..got.floor_char_boundary(std.num.min(got.len(),j+100))]
+            let b = want[start..want.floor_char_boundary(std.num.min(want.len(),j+100))]
+            assert "$kind $i at byte $j: $a" == "$kind $i at byte $j: $b"
+            assert got == want
+        }
+    }
+}

@@ -1,0 +1,26 @@
+namespace diagrams
+
+test "timing" {
+    provide { std.sys.Host } {
+        let report = ""
+        let style = Style.light()
+        for name in std.sys.Fs.read_text("cases")?.lines() {
+            let src = std.sys.Fs.read_text(name)?
+            let d = parse(src)?
+            let reference = layout(d,style,fixed)?
+            assert record(reference) == std.sys.Fs.read_text("${name}.scene")?
+            for full in [false,true] {
+                let samples: Vec<u64> = []
+                for _ in 0..25 {
+                    let start = std.sys.Clock.now()
+                    let s = if full { diagram(src,style,fixed)? } else { layout(d,style,fixed)? }
+                    samples.push(std.sys.Clock.now()-start)
+                    assert s.paths.len() == reference.paths.len() && s.labels.len() == reference.labels.len()
+                }
+                samples.sort()
+                report.push("$name ${samples[12]}\n")
+            }
+        }
+        std.sys.Fs.write("times",std.bytes.of_str(report))?
+    }
+}

@@ -1,0 +1,267 @@
+namespace mrow.settings.shortcuts
+
+pub struct State {
+    pub recording: Option<mrow.actions.Cmd> = .None
+    pub held: ui.Mods = ui.Mods {}
+    pub refused: Option<str> = .None
+    pub resetting: bool = false
+}
+
+pub enum Msg {
+    Record(mrow.actions.Cmd)
+    Held(ui.Mods)
+    Keys(str)
+    Clear
+    Cancel
+    Restore(mrow.actions.Cmd)
+    ResetAll
+    ConfirmReset
+    Unarm
+}
+
+priv const RECORDER_WIDTH: f32 = 190.0
+priv const RESET_WIDTH: f32 = 28.0
+priv const ROW_HEIGHT: f32 = 32.0
+const NOTE_HEIGHT: f32 = 16.0
+const NOTE_GAP: f32 = 4.0
+
+priv const NAMED: [str; 25] = ["bracketleft", "bracketright", "comma", "period", "slash", "backslash", "minus", "equal", "semicolon", "quote",
+    "backquote", "tab", "space", "enter", "delete", "backspace", "home", "end", "pageup", "pagedown", "left", "right", "up", "down", "escape"]
+
+fn without_shift(ch: u32) -> u32 { if ch >= 65u32 && ch <= 90u32 { ch + 32u32 } else { ch } }
+
+fn chord_of(key: ui.KeyIn, mods: ui.Mods) -> str {
+    let name: str = match key {
+        .Char { ch } => {
+            let at = without_shift(ch)
+            let one: str = ""
+            if (at >= 97u32 && at <= 122u32) || (at >= 48u32 && at <= 57u32) { one.push_byte(at.to_u8()) }
+            one
+        }
+        .F { n } => "f$n"
+        _ => ""
+    }
+    if name.is_empty() {
+        for one in NAMED { if mrow.actions.chord(one) is .Some((k, _)) && k == key { name = one.clone(); break } }
+    }
+    if name.is_empty() { "" } else { "${std.text.join(held(mods), "")}$name" }
+}
+
+fn typed_chord(text: str, mods: ui.Mods) -> str {
+    for c in text.chars() {
+        return if std.text.from_scalar(c) == text { chord_of(.Char { ch: c }, mods) } else { "" }
+    }
+    ""
+}
+
+priv fn held(m: ui.Mods) -> Vec<str> {
+    let mac = std.os.macos()
+    let out: Vec<str> = []
+    if if mac { m.ctrl } else { m.cmd } { out.push("ctrl+") }
+    if m.opt { out.push("alt+") }
+    if m.shift { out.push("shift+") }
+    if if mac { m.cmd } else { m.ctrl } { out.push("super+") }
+    out
+}
+
+priv fn stands_alone(keys: str) -> bool { keys.len() > 1 && keys.byte(0) == 102u8 && (std.num.parse_u64(keys[1..].clone()) ?? 0) > 0 }
+priv fn has_modifier(keys: str) -> bool { keys.contains("ctrl+") || keys.contains("alt+") || keys.contains("super+") }
+
+fn refusal(s: mrow.App, id: mrow.actions.Cmd, keys: str) -> str {
+    let written = mrow.actions.written(if s.mac_keys && !std.os.macos() { mrow.actions.on_a_mac(keys) } else { keys.clone() }, s.mac_keys)
+    if keys.is_empty() { return "That key can’t be part of a shortcut." }
+    if mrow.actions.holder(s, id, keys) is .Some(who) { return "$written already runs $who." }
+    if !has_modifier(keys) { return if std.os.macos() { "Add ⌘, ⌃ or ⌥." } else { "Add Ctrl, Alt or Super." } }
+    "$written is already in use."
+}
+
+pub fn refuse(mut s: mrow.App, id: mrow.actions.Cmd, move keys: str) {
+    s.shortcuts.recording = .Some(id)
+    s.shortcuts.refused = .Some(move keys)
+}
+
+priv fn stop(mut s: mrow.App) { s.shortcuts = State {} }
+
+priv fn take(mut s: mrow.App, move keys: str) {
+    let .Some(id) = s.shortcuts.recording else { return }
+    if keys != mrow.actions.keys_for(s, id) {
+        if !has_modifier(keys) && !stands_alone(keys) { s.shortcuts.refused = .Some(move keys); return }
+        if mrow.actions.rebind(mut s, id, keys) is .Err(_) { s.shortcuts.refused = .Some(move keys); return }
+    }
+    stop(mut s)
+}
+
+pub fn on(mut s: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    match move m {
+        .Record(id) => s.shortcuts = State { recording: .Some(id) }
+        .Held(mods) => {
+            let was = s.shortcuts.held
+            if (mods.cmd && !was.cmd) || (mods.ctrl && !was.ctrl) || (mods.opt && !was.opt) || (mods.shift && !was.shift) { s.shortcuts.refused = .None }
+            s.shortcuts.held = mods
+        }
+        .Keys(keys) => take(mut s, move keys)
+        .Clear => {
+            let .Some(id) = s.shortcuts.recording else { return }
+            let _ = mrow.actions.rebind(mut s, id, "")
+            stop(mut s)
+        }
+        .Cancel => { s.shortcuts.recording = .None; s.shortcuts.refused = .None; s.shortcuts.held = ui.Mods {} }
+        .Restore(id) => {
+            stop(mut s)
+            let .Some(own) = own_keys(s, id) else { return }
+            if mrow.actions.rebind(mut s, id, own) is .Err(_) { s.store.show("Those keys run another command now. Reset that one first."); return }
+            fx.push(.Focus(recorder_id(s, id)))
+        }
+        .ResetAll => { stop(mut s); s.shortcuts.resetting = true; fx.push(.FocusQuietly(confirm_id())) }
+        .ConfirmReset => if s.shortcuts.resetting {
+            mrow.actions.reset_shortcuts(mut s)
+            stop(mut s)
+            fx.push(.Focus(mrow.settings.nav_id()))
+        }
+        .Unarm => s.shortcuts.resetting = false
+    }
+}
+
+priv fn own_keys(s: mrow.App, id: mrow.actions.Cmd) -> Option<str> {
+    for b in mrow.actions.bindings(s) { if b.id == id { return .Some(b.own.clone()) } }
+    .None
+}
+
+priv const SECTIONS: [(str, str); 5] = [("", "Mrow"), ("File", "File"), ("View", "View"), ("Review", "Review"), ("Window", "Window")]
+
+priv fn pane_id() -> ui.Id { mrow.settings.pane_id(.Shortcuts) }
+fn confirm_id() -> ui.Id { pane_id().child("shortcuts-head").child("shortcuts-reset-all-confirm") }
+fn recorder_id(s: mrow.App, id: mrow.actions.Cmd) -> ui.Id {
+    let menu: str = ""
+    for b in mrow.actions.bindings(s) { if b.id == id { menu = b.menu.clone() } }
+    pane_id().child("shortcuts-${if menu.is_empty() { "Mrow" } else { menu }}").child("shortcut-row-${id.id()}").child("controls").child("shortcut-${id.id()}")
+}
+
+fn pane(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, w: u64, room: f32) {
+    let bindings = mrow.actions.bindings(app)
+    let any = bindings.any({ b => b.changed() })
+    v.row("shortcuts-head", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center, pad: ui.Insets { left: mrow.settings.NOTES_PAD } }) { mut v =>
+        let button = if app.shortcuts.resetting { kit.width_of(mut v, "Reset All?", kit.sans(13.0, kit.MEDIUM)) } else { kit.width_of(mut v, "Reset All", kit.sans(13.0, kit.SEMIBOLD)) }
+        let clears = if app.mac_keys { "Delete" } else { "Backspace" }
+        v.col("how", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            mrow.settings.small(mut v, p, "t", "Click a shortcut, then press the new keys. $clears takes its keys away; Esc leaves them as they were.", room - 16.0 - 24.0 - button)
+        }
+        reset_all(mut v, app, p, any, w)
+    }
+    for (menu, heading) in SECTIONS {
+        v.col("shortcuts-$heading", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: mrow.settings.NOTES_PAD } }) { mut v =>
+            mrow.settings.subheading(mut v, p, heading, 24.25)
+            for b in bindings { if b.menu == menu && !b.fixed { binding_row(mut v, app, p, b, w, room) } }
+        }
+    }
+    v.col("shortcuts-letters", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets { left: mrow.settings.NOTES_PAD } }) { mut v =>
+        mrow.settings.subheading(mut v, p, "Through a review", 18.25)
+        v.col("about", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { bottom: 2.0 } }) { mut v =>
+            mrow.settings.small(mut v, p, "t", "Keys that work while no text field has the keyboard. They stay as they are.", room)
+        }
+        for b in bindings {
+            if !b.fixed { continue }
+            v.row("shortcut-row-${b.id.id()}", ui.Box { w: .Fill, h: .Fixed(26.0), gap: 8.0, align: .Center }) { mut v =>
+                kit.line(mut v, "title", b.title, kit.sans(13.0, kit.REGULAR), p.text, .Fill)
+                v.row("keys", ui.Box { w: .Fixed(RECORDER_WIDTH + 8.0 + RESET_WIDTH), h: .Hug }) { mut v => kit.keycaps(mut v, p, "k", caps(app, b.keys), false) }
+            }
+        }
+    }
+}
+
+priv fn caps(s: mrow.App, keys: str) -> Vec<str> {
+    if keys.is_empty() { return [] }
+    mrow.actions.caps(if s.mac_keys && !std.os.macos() { mrow.actions.on_a_mac(keys) } else { keys.clone() }, s.mac_keys)
+}
+
+priv fn reset_all(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, any: bool, w: u64) {
+    if !app.shortcuts.resetting {
+        kit.action_button(mut v, p, "shortcuts-reset-all", kit.ActionButton { title: "Reset All", enabled: any }, .SettingsShortcuts(w, .ResetAll))
+        return
+    }
+    let skin = kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.red, border: p.strong_line }
+    let st = v.style(skin.style(7.0, true))
+    v.row("shortcuts-reset-all-confirm", ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, style: st, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        kit.press_taking_focus(mut v, .SettingsShortcuts(w, .ConfirmReset), "Reset every shortcut", 0u8, "Press again to give every command back its own keys")
+        kit.face(mut v, "t", "Reset All?", kit.sans(13.0, kit.MEDIUM), p.red, p.red)
+    }
+    v.on_input { move e => if e.kind is .Blur { .Send(.SettingsShortcuts(w, .Unarm)) } else { .Pass } }
+}
+
+priv fn binding_row(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, b: mrow.actions.Binding, w: u64, room: f32) {
+    let recording = app.shortcuts.recording is .Some(r) && r == b.id
+    let refused: Option<str> = if recording { app.shortcuts.refused.clone() } else { .None }
+    v.col("shortcut-row-${b.id.id()}", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.row("controls", ui.Box { w: .Fill, h: .Fixed(ROW_HEIGHT), gap: 8.0, align: .Center }) { mut v =>
+            let ty = kit.sans(13.0, kit.REGULAR)
+            let fits = kit.width_of(mut v, b.title, ty) <= room - RECORDER_WIDTH - RESET_WIDTH - 16.0
+            kit.line(mut v, "title", b.title, ty, p.text, if fits { .Hug } else { .Fill })
+            if fits { v.spacer("gap", .Fill, .Fixed(1.0)) }
+            recorder(mut v, app, p, b, recording, refused, w)
+            if b.changed() {
+                let to = if b.own.is_empty() { "no shortcut" } else { mrow.actions.written(if app.mac_keys && !std.os.macos() { mrow.actions.on_a_mac(b.own) } else { b.own.clone() }, app.mac_keys) }
+                kit.chrome_button(mut v, p, "shortcut-reset-${b.id.id()}", kit.ChromeButton { title: "Reset ${b.title} to $to", icon: .Some(kit.icons.UNDO), icon_size: 13.0 }, .SettingsShortcuts(w, .Restore(b.id)))
+                kit.tip(mut v, app.tips, "Reset ${b.title} to $to", []) { move act => .Frame(w, .Tip(move act)) }
+            } else { v.spacer("no-reset", .Fixed(RESET_WIDTH), .Fixed(RESET_WIDTH)) }
+        }
+        if refused is .Some(keys) {
+            let wide = RECORDER_WIDTH + 8.0 + RESET_WIDTH
+            v.row("note", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets { top: NOTE_GAP } }) { mut v =>
+                let words = refusal(app, b.id, keys)
+                let _ = kit.para(mut v, "shortcut-note-${b.id.id()}", words, kit.sans(12.0, kit.MEDIUM).lh_pt(NOTE_HEIGHT), p.red, wide)
+                kit.say(mut v, words, 0u8, "alert")
+            }
+        }
+        v.spacer("room", .Fill, .Fixed(NOTE_HEIGHT))
+    }
+}
+
+enum Heard { Theirs, Kept, Does(Msg) }
+
+fn heard(key: ui.KeyIn, mods: ui.Mods, repeat: bool, look: Look, now: str) -> Heard {
+    if look == .Idle { return if repeat && chord_of(key, mods) == now { .Kept } else { .Theirs } }
+    if repeat { return .Kept }
+    match key {
+        .Escape => .Does(.Cancel)
+        .Backspace => .Does(.Clear)
+        _ => .Does(.Keys(chord_of(key, mods)))
+    }
+}
+
+priv fn recorder(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, b: mrow.actions.Binding, recording: bool, refused: Option<str>, w: u64) {
+    let shown: Vec<str> = []
+    if refused is .Some(keys) { shown = caps(app, keys) }
+    else if recording { for m in held(app.shortcuts.held) { for c in caps(app, m[..m.len() - 1]) { shown.push(c.clone()) } } }
+    else { shown = caps(app, b.keys) }
+    let edge = edge_of(p, if refused.is_some() { .Refusing } else if recording { .Listening } else { .Idle })
+    let id = v.scope_id().child("shortcut-${b.id.id()}")
+    let st = v.style(ui.Style { bg: .Some(p.paper), border_w: 1.0, border: .Some(edge), radius: kit.RADIUS_MD, focus_for: id })
+    v.row("shortcut-${b.id.id()}", ui.Box { w: .Fixed(RECORDER_WIDTH), h: .Fixed(ROW_HEIGHT), align: .Center, style: st, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        let keys = if shown.is_empty() { if recording { "Press shortcut" } else { "Record shortcut" } } else { std.text.join(shown, " ") }
+        kit.press_taking_focus(mut v, .SettingsShortcuts(w, .Record(b.id)), b.title, 0u8, if recording { "$keys, Press a shortcut. Escape cancels; Backspace clears." } else { keys.clone() })
+        if shown.is_empty() { kit.face(mut v, "none", keys, kit.sans(13.0, kit.REGULAR).lh_pt(16.0), p.tertiary, p.tertiary) }
+        else { kit.keycaps(mut v, p, "k", shown, false) }
+    }
+    let now = b.keys.clone()
+    v.on_input { move e =>
+        match e.kind {
+            .Blur => if recording { .Send(.SettingsShortcuts(w, .Cancel)) } else { .Pass }
+            .Mods => if recording { .Send(.SettingsShortcuts(w, .Held(e.mods))) } else { .Pass }
+            // A character with neither Ctrl nor Super arrives as text: J, or Alt+G.
+            .Text { text } => if recording { .Send(.SettingsShortcuts(w, .Keys(typed_chord(text, e.mods)))) } else { .Pass }
+            // Ctrl+V, which the toolkit gives as what's on the clipboard.
+            .Paste { .. } => if recording { .Send(.SettingsShortcuts(w, .Keys("ctrl+v"))) } else { .Pass }
+            .Key { key, repeat } => match heard(key, e.mods, repeat, if recording { .Listening } else { .Idle }, now) {
+                .Theirs => .Pass
+                .Kept => .Take
+                .Does(m) => .Send(.SettingsShortcuts(w, m))
+            }
+            _ => .Pass
+        }
+    }
+}
+
+@derive(Copy, Eq)
+enum Look { Idle, Listening, Refusing }
+
+fn edge_of(p: kit.Pal, look: Look) -> ui.Color { match look { .Refusing => p.red, .Listening => p.focus(), .Idle => p.strong_line } }

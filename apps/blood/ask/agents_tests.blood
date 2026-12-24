@@ -1,0 +1,161 @@
+namespace ask.agents
+
+priv fn launch(move o: ask.Open, custom: str, cache: str, login: str) -> Launch needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } fails { data.Failed } {
+    let d = Discovery { login: .Some(login.clone()) }
+    d.launch(move o, custom, cache)?
+}
+
+test "a command installed as a link keeps its name and arguments" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let program = temp.join("agent with spaces")?
+        std.sys.Fs.symlink("/usr/bin/true", program)?
+        assert is_executable(program)
+        let discovery = Discovery.new()
+        let found = discovery.command(.Cursor, program)?
+        assert found.program == program && found.args == ["acp"]
+        std.sys.Fs.symlink("/missing/agent", temp.join("gone"))?
+        assert !is_executable(temp.join("gone")?)
+    }
+}
+
+test "every launch signs the forge clients out and limits tools before spawning" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let cache = temp.join("mrow-blood")?
+        for agent in ask.ALL {
+            let job = launch(.{ agent, folder: temp.path().clone() }, "/usr/bin/true", cache, "")?
+            let env = job.command.env ?? []
+            for key in ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GITLAB_TOKEN", "GLAB_TOKEN"] {
+                assert env.contains("$key=$SIGNED_OUT")
+                assert env.filter({ line => line.starts_with("$key=") }).len() == 1
+            }
+            assert env.contains("GH_CONFIG_DIR=$cache/signed-out") && env.contains("GLAB_CONFIG_DIR=$cache/signed-out")
+            if agent == .Claude { assert job.command.args.contains("Read,NotebookRead,Grep,Glob,LS") && job.start.session.len() == 36 }
+            if agent == .Pi { assert job.command.args.contains("read,grep,find,ls") }
+            if agent == .Cursor { assert job.command.args == ["acp"] }
+            if agent == .Opencode {
+                assert job.start.additional == .Some(temp.path().clone())
+                let cfg = std.json.Value.parse(std.sys.Fs.read_text("${job.start.folder}/opencode.json")?)?
+                assert ask.string(ask.field(cfg, "permission"), "*") == "deny"
+            }
+        }
+    }
+}
+
+// Command::env inherits every other pair. Compare the entire environment so an extra
+// removal (in particular an SSH or Git setting) fails just like an extra override.
+test "the Rust agents signed_out and per-agent launch arguments and environment" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let cache = temp.join("mrow-blood")?
+        let home = temp.path().clone()
+        let dir = temp.join("checkout")?
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.make_dir_all("$home/.claude/projects/test")?
+        std.sys.write_text("$home/.claude/projects/test/saved.jsonl", "fixture")?
+        std.sys.Fs.symlink("$home/.claude/projects/test/saved.jsonl", "$dir/pi-session")?
+        let inherited = ["SSH_AUTH_SOCK", "MROW_ACP_LOG", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
+            "GIT_ALLOW_PROTOCOL", "GIT_TERMINAL_PROMPT", "GITLAB_ACCESS_TOKEN", "GITLAB_OAUTH_TOKEN", "CI_JOB_TOKEN", "OTHER"]
+        let tokens = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GITLAB_TOKEN", "GLAB_TOKEN"]
+        let env = std.sys.EnvMap.from([("HOME", home.clone()), ("PATH", "/bin"), ("CLAUDECODE", "yes"), ("CLAUDE_AGENT_SDK_CLIENT_APP", "old"),
+            ("NO_COLOR", "0"), ("GH_CONFIG_DIR", "gh"), ("GLAB_CONFIG_DIR", "glab")])?
+        for key in inherited { env = env.set(key, "fixture")? }
+        for key in tokens { env = env.set(key, "fixture")? }
+        provide { std.sys.Env.Fixed(move env) } {
+            for agent in ask.ALL {
+                for reach in [ask.Reach.Read, ask.Reach.Edit] {
+                    let l = launch(.{ agent, reach, folder: dir.clone() }, if agent == .Opencode { "/usr/bin/true acp" } else { "/usr/bin/true" }, cache, "/login")?
+                    let expected: Vec<str> = ["HOME=$home", "PATH=/usr/bin:${data.paths.child_path()}:/login", "NO_COLOR=1",
+                        "GH_CONFIG_DIR=$cache/signed-out", "GLAB_CONFIG_DIR=$cache/signed-out"]
+                    for key in inherited { expected.push("$key=fixture") }
+                    for key in tokens { expected.push("$key=signed-out-by-mrow") }
+                    if agent == .Claude { expected.push("CLAUDE_AGENT_SDK_CLIENT_APP=Mrow") }
+                    else { expected.append_move(["CLAUDECODE=yes", "CLAUDE_AGENT_SDK_CLIENT_APP=old"]) }
+                    let vars = l.command.env ?? []
+                    vars.sort()
+                    expected.sort()
+                    assert vars == expected
+                    assert l.command.program == "/usr/bin/true"
+                    if agent is .Opencode | .Cursor { assert l.command.cwd == home } else { assert l.command.cwd == dir }
+                    let edit = reach == .Edit
+                    let args: Vec<str> = match agent {
+                        .Cursor | .Opencode => ["acp"]
+                        .Pi => ["--mode", "rpc", "--tools", if edit { "read,grep,find,ls,edit,write,bash" } else { "read,grep,find,ls" }, "--session-dir", "$cache/pi-sessions"]
+                        .Claude => ["--output-format", "stream-json", "--input-format", "stream-json", "--verbose",
+                            "--permission-prompt-tool", "stdio", "--permission-mode", if edit { "auto" } else { "default" },
+                            "--tools", if edit { "Read,NotebookRead,Grep,Glob,LS,WebFetch,WebSearch,Edit,Write,MultiEdit,NotebookEdit,Bash,BashOutput,KillShell" } else { "Read,NotebookRead,Grep,Glob,LS" },
+                            "--setting-sources=", "--strict-mcp-config", "--mcp-config", r#"{"mcpServers":{}}"#,
+                            "--include-partial-messages", "--thinking", "adaptive", "--thinking-display", "summarized", "--session-id=${l.start.session}"]
+                    }
+                    assert l.command.args == args
+                    let session = if agent == .Pi { "$dir/pi-session" } else { "saved" }
+                    let resumed = launch(.{ agent, reach, folder: dir.clone(), resume: true, session: session.clone() },
+                        if agent == .Opencode { "/usr/bin/true acp" } else { "/usr/bin/true" }, cache, "/login")?
+                    if agent == .Claude {
+                        let _ = args.pop()?
+                        args.append_move(["--resume", "saved"])
+                        assert resumed.start.transcript == "fixture"
+                    }
+                    if agent == .Pi { args.append_move(["--session", session]) }
+                    assert resumed.command.args == args && resumed.command.cwd == l.command.cwd
+                    let vars = resumed.command.env ?? []
+                    vars.sort()
+                    assert vars == expected
+                }
+            }
+        }
+    }
+}
+
+test "read-only holds an agent to reading, with no way in to a forge" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let cache = temp.join("mrow-blood")?
+        let dir = temp.path().clone()
+        let env = std.sys.EnvMap.from([("HOME", dir.clone()), ("PATH", "/bin"), ("MROW_READ_ONLY", "1"), ("OTHER", "kept"), ("SSH_AUTH_SOCK", "/run/agent"),
+            ("SSH_AGENT_PID", "7"), ("GITLAB_ACCESS_TOKEN", "secret"), ("GITLAB_OAUTH_TOKEN", "secret"), ("CI_JOB_TOKEN", "secret"), ("GH_TOKEN", "secret"),
+            ("GIT_CONFIG_PARAMETERS", "'credential.helper'='store'"), ("GIT_CONFIG_COUNT", "9"), ("GIT_ASKPASS", "/bin/ask"), ("GIT_ALLOW_PROTOCOL", "https"),
+            ("GIT_SSH_VARIANT", "ssh"), ("GIT_PROXY_COMMAND", "/bin/proxy")])?
+        provide { std.sys.Env.Fixed(move env) } {
+            for agent in [ask.AgentKind.Claude, .Pi] {
+                for reach in [ask.Reach.Read, .Edit] {
+                    let l = launch(.{ agent, reach, folder: dir.clone() }, "/usr/bin/true", cache, "/login")?
+                    assert l.start.reach == .Read
+                    let words = std.text.join(l.command.args, " ")
+                    for tool in ["Bash", "bash", "Edit", "edit", "Write", "write", "auto"] { assert !words.contains(tool) }
+                    assert (agent == .Pi) == words.contains("--no-mcp --no-extensions --no-approve")
+                    let vars = l.command.env ?? []
+                    for line in vars { assert !line.contains("secret") }
+                    for name in ["SSH_AUTH_SOCK", "SSH_AGENT_PID", "GIT_CONFIG_PARAMETERS", "GIT_SSH_VARIANT", "GIT_PROXY_COMMAND"] {
+                        assert vars.filter({ line => line.starts_with("$name=") }) == []
+                    }
+                    for (key, value) in CUT_OFF { assert vars.filter({ line => line.starts_with("$key=") }) == ["$key=$value"] }
+                    assert vars.contains("OTHER=kept") && vars.contains("GH_TOKEN=$SIGNED_OUT")
+                }
+                assert (try launch(.{ agent, folder: dir.clone() }, "/usr/bin/true --tools Bash", cache, "")) is .Err(_)
+            }
+            for agent in [ask.AgentKind.Cursor, .Opencode] {
+                assert (try launch(.{ agent, folder: dir.clone() }, "/usr/bin/true", cache, "")) is .Err(e) && e.message.starts_with("Read-only: ${agent.name()}")
+            }
+        }
+    }
+}
+
+test "tools follow one list" {
+    assert std.text.join(tools(.Pi, .Read), ",") == "read,grep,find,ls"
+    assert std.text.join(tools(.Pi, .Edit), ",") == "read,grep,find,ls,edit,write,bash"
+    let claude = tools(.Claude, .Read)
+    assert !claude.contains("Bash") && !claude.contains("Edit") && claude.contains("Read")
+    assert tools(.Claude, .Edit).contains("Edit")
+    assert ask.Reach.from_params(std.json.Value.parse(r#"{"_meta":{"mrow":{"reach":"edit"}}}"#)?) == .Edit
+    assert ask.Reach.from_params(std.json.Value.parse(r#"{"cwd":"/"}"#)?) == .Read
+    assert !ask.Reach.Edit.allows("delegate")
+    let oc = std.json.Value.parse(opencode_permissions())?
+    assert ask.string(oc, "*") == "deny" && oc.get_view("bash").is_none() && ask.string(oc, "grep") == "allow"
+    assert ask.string(ask.field(oc, "read"), "*.env") == "deny"
+}

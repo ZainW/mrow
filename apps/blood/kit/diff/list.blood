@@ -1,0 +1,69 @@
+namespace kit
+
+pub fn diff_rows<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, d: kit.DiffView, look: kit.RowsLook, stop: str, wrap: |move kit.DiffAct| -> Msg,
+    row: |mut ui.View<Msg>, u64, bool| -> (), input: |move ui.InputEvent| -> ui.Reply<Msg>) {
+    let shown = d.shown()
+    let n = d.len()
+    let end = std.num.min<u64>(shown.end, n)
+    let first = std.num.min<u64>(shown.first, end)
+    let total = d.total()
+    let pulled = v.wheel_port(v.scope_id().child(key), d.offset(), total - d.view)
+    let at = ui.ListAt { first, end, anchor: std.num.min<u64>(shown.anchor, if n == 0 { 0 } else { n - 1 }), top: shown.top - pulled + look.shift, sticky: .None, count: n }
+    v.stack(key, ui.Box { w: look.w, h: look.h }) { mut v =>
+        let me = v.scope_id()
+        if !stop.is_empty() { v.name(stop); v.describe(0u8, "group") }
+        let view = if v.size_of(me) is .Some(sz) { sz.h } else { -1.0 }
+        v.col("col", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.list("rows", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
+                if !look.label.is_empty() { v.name(look.label) }
+                let list = v.scope_id()
+                let off = std.f32.abs(view - d.view) > 0.25 && view > 0.0
+                if !off {
+                    for i in first..end {
+                        if v.size_expecting(list.index(d.row_key(i)), d.height(i)) is .Some(sz) && sz.h >= 0.0 && ui.engine.height_units(sz.h) != ui.engine.height_units(d.height(i)) { off = true; break }
+                    }
+                }
+                if off {
+                    let heights: Vec<f32> = Vec.with_capacity(end - first)
+                    for i in first..end { heights.push(if v.size_of(list.index(d.row_key(i))) is .Some(sz) { sz.h } else { -1.0 }) }
+                    v.tell(wrap(kit.DiffAct.Laid { view, rev: d.rev, first, heights: move heights }))
+                }
+                for i in first..end {
+                    v.col_ix(d.row_key(i), ui.Box { w: .Fill, h: .Hug }) { mut v => row(mut v, i, false) }
+                }
+            }
+        }
+        if look.thumb && total > d.view + 0.5 && d.view > 0.0 {
+            let th = thumb_height(d.view, total, d.view)
+            let y = (d.view - th) * std.num.min<f32>(d.offset() / (total - d.view), 1.0)
+            v.row("track", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+                v.col("bar", ui.Box { w: .Fixed(10.0), h: .Fill, pad: ui.Insets { top: y, left: 2.0, right: 2.0 } }) { mut v =>
+                    v.decorative()
+                    let ink = v.style(ui.Style { bg: .Some(kit.alpha(p.text, if d.held { 0.45 } else { 0.22 })), radius: 3.0 })
+                    v.rect("thumb", ui.Box { w: .Fill, h: .Fixed(th), style: ink })
+                }
+                let held = d.held
+                v.on_input { move e =>
+                    match e.kind {
+                        .Down { button, clicks: _ } => if button == ui.Button.Left { ui.Reply.Send(wrap(kit.DiffAct.Thumb { y: e.y, track: e.rect.h, press: true })) } else { ui.Reply.Pass }
+                        .Move => if held { ui.Reply.Send(wrap(kit.DiffAct.Thumb { y: e.y, track: e.rect.h, press: false })) } else { ui.Reply.Pass }
+                        .Up { button: _ } => ui.Reply.Send(wrap(kit.DiffAct.Release))
+                        .Cancel => ui.Reply.Send(wrap(kit.DiffAct.Release))
+                        _ => ui.Reply.Pass
+                    }
+                }
+            }
+        }
+    }
+    v.on_input { move e =>
+        let (dy, precise) = match e.kind {
+            .Wheel { dx: _, dy, precise } => (dy, precise)
+            _ => (0.0f32, false)
+        }
+        match input(move e) {
+            .Send(m) => ui.Reply.Send(move m)
+            .Take => ui.Reply.Take
+            .Pass => if dy != 0.0 { ui.Reply.Send(wrap(kit.DiffAct.Scroll { dy, precise })) } else { ui.Reply.Pass }
+        }
+    }
+}

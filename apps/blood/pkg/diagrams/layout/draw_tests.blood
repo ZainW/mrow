@@ -1,0 +1,448 @@
+namespace diagrams
+
+priv const DRAW_CHAT: str = """
+    flowchart LR
+      subgraph Thing["The chat (task): has a history"]
+        H1[your point] --> H2[result 1] --> H3[your reply] --> H4[result 2]
+      end
+      H4 -->|"newest turn is a question"| N[Needs you]
+      H4 -->|"newest turn is a result you haven't read"| R[Ready]
+      Note[(Note: lasts, has versions)] -.linked.- Thing
+    """
+
+// Rune's fixtures/plan.mmd
+priv const DRAW_PLAN: str = """
+    flowchart LR
+      classDef done fill:#1f3d2a,stroke:#3fb950,color:#e6edf3
+      classDef doing fill:#3d3416,stroke:#d29922,color:#e6edf3
+      classDef waiting fill:#162a3d,stroke:#58a6ff,color:#e6edf3
+      classDef blocked fill:#21262d,stroke:#6e7681,color:#c9d1d9
+
+      subgraph PREP["Prep, done"]
+        t12["t12 tokens carry byte spans"]:::done
+        t07["t07 grammar table in groups"]:::done
+      end
+
+      subgraph S2["Stage 2: first pass on the new parser (the pilot)"]
+        t31["t31 cache sees grammar edits"]:::waiting
+        t35["t35 baseline = pinned release, built from source"]:::doing
+        t44["t44 lint_unused, the pass rewritten"]:::doing
+        t11["t11 old-vs-new compare hook"]:::doing
+        t36["t36 link the new parser into the old tool"]:::blocked
+        t37["t37 PILOT: the pass runs in the new build"]:::blocked
+      end
+
+      subgraph IR["AST track: the new parser reads the old tool's syntax trees"]
+        t84["t84 formatter stops using the old evaluator"]:::doing
+        t33["t33 AST binary format + reader"]:::blocked
+        t34["t34 generate both sides from the grammar table"]:::blocked
+        t38["t38 AST verifier, rewritten"]:::blocked
+      end
+
+      subgraph S3["Stage 3: formatter on the new parser"]
+        t39["t39 layout, spacing, names"]:::blocked
+        t40["t40 comments, literals, source maps"]:::blocked
+        t41["t41 functions and core forms"]:::blocked
+        t42["t42 imports and exports"]:::blocked
+        t43["t43 macros, attribute glue"]:::blocked
+        t45["t45 byte-exact match with the old one, at most 2x slower"]:::blocked
+        t46["t46 the tool formats itself identically"]:::blocked
+        t47["t47 delete the old formatter"]:::blocked
+      end
+
+      t31 --> t35 --> t36
+      t84 --> t33 --> t34
+      t33 --> t36
+      t36 --> t37
+      t11 --> t37
+      t44 --> t37
+
+      t34 --> t38
+      t36 --> t38
+      t34 --> t39
+      t34 --> t40
+      t39 --> t41
+      t40 --> t41
+      t41 --> t42
+      t41 --> t43
+      t42 --> t45
+      t43 --> t45
+      t36 --> t45
+      t11 --> t45
+      t45 --> t46 --> t47
+
+      subgraph KEY["Key"]
+        k1["done"]:::done
+        k2["building now"]:::doing
+        k3["built, waiting to land"]:::waiting
+        k4["not started"]:::blocked
+      end
+    """
+
+priv fn draw_test_paint(dark: bool, max_width: f32) -> Style {
+    let paint = if dark { Style.dark() } else { Style.light() }
+    paint.max_width = max_width
+    paint.hover_color = .Some(paint.palette.text)
+    paint
+}
+
+priv fn draw_test_canvas(src: str, paint: Style) -> Canvas fails { Error } {
+    let f = test_flow(src)?
+    let .Some(c) = flowchart_canvas(f, paint, fixed) else { fail .InternalError }
+    c
+}
+
+priv fn draw_test_label(c: Canvas, text: str) -> Label fails { NotFound } {
+    for l in c.labels {
+        if l.text == text { return l.clone() }
+    }
+    fail NotFound {}
+}
+
+priv fn draw_label_rect(l: Label) -> Rect {
+    rect(l.at.x, l.at.y, l.at.x + l.size.width, l.at.y + l.size.height)
+}
+
+priv fn draw_test_cluster(c: Canvas) -> Rect {
+    assert c.ops[0].fill
+    ink_bounds(c.ops[0].points)
+}
+
+priv fn draw_test_boxes(c: Canvas) -> Vec<Rect> {
+    let boxes: Vec<Rect> = []
+    for op in c.ops {
+        if op.fill && op.points.len() > 8 { boxes.push(ink_bounds(op.points)) }
+    }
+    boxes
+}
+
+priv fn draw_inside(p: Point, r: Rect) -> bool {
+    p.x > r.x0 && p.x < r.x1 && p.y > r.y0 && p.y < r.y1
+}
+
+priv fn assert_draw_clear(c: Canvas, r: Rect) {
+    for op in c.ops {
+        if op.fill || op.closed { continue }
+        for i in 1..op.points.len() {
+            for k in 0..=16 {
+                let p = lerp(op.points[i-1], op.points[i], k.to_f32() / 16.0)
+                assert !draw_inside(p, r)
+            }
+        }
+    }
+}
+
+test "no edge crosses a subgraph title" {
+    for dark in [false, true] {
+        for width in [680.0f32, 420.0f32, 2000.0f32] {
+            let c = draw_test_canvas(DRAW_CHAT, draw_test_paint(dark, width))?
+            assert_draw_clear(c, draw_label_rect(draw_test_label(c, "The chat (task): has a history")?))
+        }
+    }
+}
+
+test "subgraph titles keep a band of their own" {
+    let titles: Vec<str> = [
+        "Prep, done", "Stage 2: first pass on the new parser (the pilot)",
+        "AST track: the new parser reads the old tool's syntax trees", "Stage 3: formatter on the new parser", "Key"
+    ]
+    for dir in ["LR", "TD"] {
+        let src = DRAW_PLAN.replace("flowchart LR", "flowchart $dir")
+        for width in [680.0f32, 4000.0f32] {
+            let c = draw_test_canvas(src, draw_test_paint(true, width))?
+            let boxes = draw_test_boxes(c)
+            for t in titles {
+                let l = draw_test_label(c, t)?
+                let r = draw_label_rect(l)
+                assert !l.wrap
+                let smallest: Option<Rect> = .None
+                for b in boxes {
+                    if b.x0 > r.x0 || b.x1 < r.x1 || b.y0 > r.y0 || b.y1 < r.y1 { continue }
+                    if smallest is .Some(s) && b.x1 - b.x0 >= s.x1 - s.x0 { continue }
+                    smallest = .Some(b)
+                }
+                let .Some(b) = smallest else { fail NotFound {} }
+                assert r.x0 >= b.x0 + 11.5 && r.y0 <= b.y0 + 8.0
+                for n in c.labels {
+                    if titles.contains(n.text) { continue }
+                    let o = draw_label_rect(n)
+                    assert o.x0 >= b.x1 || o.x1 <= b.x0 || o.y0 >= r.y1 || o.y1 <= b.y0
+                }
+                assert_draw_clear(c, r)
+            }
+        }
+    }
+}
+
+priv fn assert_draw_separation(points: [Point], gap: f32) {
+    for i in 0..points.len() {
+        for j in i+1..points.len() {
+            assert dist(points[i], points[j]) >= gap
+        }
+    }
+}
+
+test "edges sharing an end fan out" {
+    for dir in ["LR", "TD"] {
+        let fan = """
+            flowchart $dir
+              A[one source] --> C[where they meet]
+              B[another source] --> C
+              X[far] --> C
+              C --> D[next]
+              C --> E[and next]
+            """
+        for src in [DRAW_PLAN.replace("flowchart LR", "flowchart $dir"), fan] {
+            for width in [680.0f32, 4000.0f32] {
+                let paint = draw_test_paint(true, width)
+                let c = draw_test_canvas(src, paint)?
+                let tips: Vec<Point> = []
+                let starts: Vec<Point> = []
+                for op in c.ops {
+                    if op.fill && op.points.len() == 3 && ink_same_color(op.color, paint.palette.line) {
+                        tips.push(op.points[0])
+                    }
+                    if !op.fill && !op.closed { starts.push(op.points[0]) }
+                }
+                assert tips.len() >= 5 && starts.len() >= 5
+                assert_draw_separation(tips, 11.5)
+                assert_draw_separation(starts, 6.0)
+            }
+        }
+    }
+}
+
+priv fn draw_within(f: Flowchart, v: u64, k: u64) -> bool {
+    let next = f.nodes[v].cluster
+    while next is .Some(i) {
+        if i == k { return true }
+        next = f.subgraphs[i].parent
+    }
+    false
+}
+
+priv fn draw_enclosing_box(boxes: [Rect], members: [Rect]) -> Option<Rect> {
+    let smallest: Option<Rect> = .None
+    for b in boxes {
+        let fits = true
+        for m in members {
+            if b.x0 >= m.x0 - 4.0 || b.y0 >= m.y0 - 4.0 || b.x1 <= m.x1 + 4.0 || b.y1 <= m.y1 + 4.0 {
+                fits = false
+                break
+            }
+        }
+        if !fits { continue }
+        if smallest is .Some(s) && (s.x1 - s.x0) * (s.y1 - s.y0) <= (b.x1 - b.x0) * (b.y1 - b.y0) {
+            continue
+        }
+        smallest = .Some(b)
+    }
+    smallest
+}
+
+test "edges route around subgraphs they do not belong to" {
+    let past = """
+        flowchart TD
+          A[start] --> B[finish]
+          subgraph S[In between]
+            M1[one] --> M2[two] --> M3[three]
+          end
+          A --> M1
+          M3 --> B
+          A --> C[aside] --> B
+        """
+    for dir in ["LR", "TD"] {
+        for src in [DRAW_PLAN.replace("flowchart LR", "flowchart $dir"), past.replace("flowchart TD", "flowchart $dir")] {
+            let f = test_flow(src)?
+            for width in [680.0f32, 4000.0f32] {
+                let c = draw_test_canvas(src, draw_test_paint(true, width))?
+                let boxes = draw_test_boxes(c)
+                assert c.traces.len() == f.edges.len()
+                for k in 0..f.subgraphs.len() {
+                    let members: Vec<Rect> = []
+                    for v in 0..f.nodes.len() {
+                        if draw_within(f, v, k) { members.push(ink_bounds(c.regions[v])) }
+                    }
+                    let .Some(b) = draw_enclosing_box(boxes, members) else { continue }
+                    let inner = rect(b.x0 + 1.5, b.y0 + 1.5, b.x1 - 1.5, b.y1 - 1.5)
+                    for t in c.traces {
+                        if draw_within(f, t.ends.0, k) || draw_within(f, t.ends.1, k) { continue }
+                        for p in t.line { assert !draw_inside(p, inner) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "an edge to a subgraph stops on its border" {
+    let c = draw_test_canvas(DRAW_CHAT, Style.light())?
+    let b = draw_test_cluster(c)
+    let inner = rect(b.x0 + 0.5, b.y0 + 0.5, b.x1 - 0.5, b.y1 - 0.5)
+    let near = std.f32.MAX
+    let dashes: u64 = 0
+    for op in c.ops {
+        if op.fill || op.cap != .Butt { continue }
+        dashes += 1
+        for p in op.points {
+            assert !draw_inside(p, inner)
+            let dx = (b.x0 - p.x).max(p.x - b.x1).max(0.0)
+            let dy = (b.y0 - p.y).max(p.y - b.y1).max(0.0)
+            near = near.min(dx.max(dy))
+        }
+    }
+    assert dashes > 0
+    assert near < 1.5
+}
+
+priv fn draw_title_gap(dir: str) -> f32 fails { Error, NotFound } {
+    let src = "flowchart $dir\n  subgraph S[A title]\n    A[One] --> B[Two]\n  end"
+    let c = draw_test_canvas(src, draw_test_paint(false, 4000.0))?
+    let t = draw_label_rect(draw_test_label(c, "A title")?)
+    let top = std.f32.MAX
+    for outline in c.regions {
+        for p in outline { top = top.min(p.y) }
+    }
+    top - t.y1
+}
+
+test "a subgraph title keeps the same gap above its nodes either way" {
+    let down = draw_title_gap("TD")?
+    let right = draw_title_gap("LR")?
+    assert (down - right).abs() < 0.5
+    assert (down - 14.0).abs() < 0.5
+}
+
+test "edges leave a subgraph steeply" {
+    for width in [680.0f32, 2000.0f32] {
+        let c = draw_test_canvas(DRAW_CHAT, draw_test_paint(false, width))?
+        let b = draw_test_cluster(c)
+        let turned = b.y1 - b.y0 > b.x1 - b.x0
+        let edge = if turned { b.y1 } else { b.x1 }
+        let low = if turned { b.x0 } else { b.y0 }
+        let high = if turned { b.x1 } else { b.y1 }
+        let crossings: u64 = 0
+        for op in c.ops {
+            if op.fill || op.closed { continue }
+            for i in 1..op.points.len() {
+                let a = op.points[i-1]
+                let z = op.points[i]
+                let (along, across) = if turned { (a.y, a.x) } else { (a.x, a.y) }
+                let (end, offset) = if turned { (z.y, z.x) } else { (z.x, z.y) }
+                if (along - edge) * (end - edge) < 0.0 && across > low && across < high {
+                    crossings += 1
+                    assert (offset - across).abs() / (end - along).abs() < 0.6
+                }
+            }
+        }
+        assert crossings == 2
+    }
+}
+
+test "a chart that fits its card keeps its direction" {
+    let wide = draw_test_cluster(draw_test_canvas(DRAW_CHAT, draw_test_paint(false, 2000.0))?)
+    let narrow = draw_test_cluster(draw_test_canvas(DRAW_CHAT, draw_test_paint(false, 300.0))?)
+    assert wide.y1 - wide.y0 <= wide.x1 - wide.x0
+    assert narrow.y1 - narrow.y0 > narrow.x1 - narrow.x0
+}
+
+test "an edge runs straight through its label" {
+    for width in [420.0f32, 680.0f32, 2000.0f32] {
+        let c = draw_test_canvas(DRAW_CHAT, draw_test_paint(false, width))?
+        for text in ["newest turn is a question", "newest turn is a result you haven't read"] {
+            let r = draw_label_rect(draw_test_label(c, text)?)
+            let ends: Vec<Point> = []
+            for op in c.ops {
+                if op.fill || op.closed { continue }
+                for p in [op.points[0], op.points[op.points.len() - 1]] {
+                    let off = (r.x0 - p.x).max(p.x - r.x1).max(r.y0 - p.y).max(p.y - r.y1)
+                    if off > -0.5 && off < 10.0 { ends.push(p) }
+                }
+            }
+            assert ends.len() == 2
+            assert (ends[0].x - ends[1].x).abs() < 1.0 || (ends[0].y - ends[1].y).abs() < 1.0
+        }
+    }
+}
+
+priv const DRAW_PACKAGES: str = """
+    flowchart LR
+      subgraph Server["packages/server"]
+        WD["workerd.ts"]
+      end
+      subgraph Env["packages/core/src/environment"]
+        EH["host.ts ★"]
+        EV["environment.ts (available)"]
+        EL["local.ts + files.ts (stream, realpath)"]
+      end
+      subgraph Consumers["packages/core/src"]
+        FS["filesystem.ts (unified read)"]
+        LP["location + project + worktree"]
+        VM["vcs + mcp/pool"]
+      end
+      WD -->|"unavailableLayer"| EH
+      EH --> LP
+      EH --> VM
+      EV --> FS
+      EL --> FS
+    """
+
+priv fn draw_label_rank(c: Canvas, text: str) -> f32 fails { NotFound } {
+    for l in c.labels {
+        if l.text.replace("\n", " ") == text {
+            if c.turned { return (l.at.y * 2.0 + l.size.height) / 2.0 }
+            return (l.at.x * 2.0 + l.size.width) / 2.0
+        }
+    }
+    fail NotFound {}
+}
+
+test "chained subgraphs sit one after another" {
+    for width in [680.0f32, 4000.0f32] {
+        let paint = draw_test_paint(true, width)
+        let c = draw_test_canvas(DRAW_PACKAGES, paint)?
+        let boxes: Vec<Rect> = []
+        for op in c.ops {
+            if op.fill && ink_same_color(op.color, paint.palette.cluster_fill) { boxes.push(ink_bounds(op.points)) }
+        }
+        assert boxes.len() == 3
+        for i in 1..boxes.len() {
+            if c.turned { assert boxes[i-1].y1 < boxes[i].y0 }
+            else { assert boxes[i-1].x1 < boxes[i].x0 }
+        }
+        let host = draw_label_rank(c, "host.ts ★")?
+        for name in ["environment.ts (available)", "local.ts + files.ts (stream, realpath)"] {
+            assert (draw_label_rank(c, name)? - host).abs() < 1.0
+        }
+        for t in ["packages/server", "packages/core/src/environment", "packages/core/src"] {
+            assert_draw_clear(c, draw_label_rect(draw_test_label(c, t)?))
+        }
+    }
+}
+
+test "a class box keeps both member sections below the stereotype and heading" {
+    let paint = Style.light()
+    let node = class_box(.Some("interface"), "Reader", ["+name"], ["+read()"], .None, NodeStyle {}, paint, fixed)
+    let spacing = Spacing { node:36.0, rank:44.0, cluster:14.0 }
+    let .Some(scene) = draw_layered(.Down, [node], [], [], spacing, paint, fixed) else { fail NotFound {} }
+    assert scene.labels.len() == 4
+    assert scene.labels[0].text == "«interface»" && scene.labels[0].font.italic
+    assert scene.labels[1].text == "Reader" && scene.labels[1].font.weight == 600.0
+    assert scene.labels[2].text == "+name" && scene.labels[2].anchor == .Start
+    assert scene.labels[3].text == "+read()" && scene.labels[3].anchor == .Start
+    assert scene.labels[2].at.x == scene.labels[3].at.x
+    assert scene.labels[2].at.y - scene.labels[1].at.y == 32.0
+    assert scene.labels[3].at.y - scene.labels[2].at.y == 28.0
+}
+
+test "a labelled self loop stays on the right and can be highlighted" {
+    let c = draw_test_canvas("flowchart BT\n  A[Step] -->|retry| A", Style.dark())?
+    let b = ink_bounds(c.regions[0])
+    let l = draw_test_label(c, "retry")?
+    assert l.at.x == b.x1 + 36.0
+    assert l.at.y + l.size.height / 2.0 == (b.y0 + b.y1) / 2.0
+    assert c.traces.len() == 1 && !c.traces[0].line.is_empty()
+    let .Some(pair) = c.traces[0].label else { fail NotFound {} }
+    assert c.labels[pair.0].text == "retry"
+    assert pair.1.x0 == b.x1 + 30.0
+}

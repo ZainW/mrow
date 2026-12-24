@@ -1,0 +1,81 @@
+namespace diagrams
+
+pub struct Diagram {
+    pub kind: str
+    pub title: Option<str>
+    priv model: Model
+}
+
+priv enum Model {
+    Flowchart(Flowchart)
+    Sequence(Sequence)
+    State(StateDiagram)
+    Class(ClassDiagram)
+    Er(ErDiagram)
+    Gantt(Gantt)
+    Pie(Pie)
+    Mindmap(Mindmap)
+    Timeline(Timeline)
+    Journey(Journey)
+    Git(GitGraph)
+    Quadrant(Quadrant)
+    XyChart(XyChart)
+    Sankey(Sankey)
+    Block(BlockDiagram)
+    Requirement(Requirements)
+    C4(C4)
+}
+
+pub fn parse(src: str,limit: u64 = MAX_ITEMS) -> Diagram fails { Error } {
+    let cap = std.num.max(1u64,std.num.min(limit,MAX_ITEMS_CEILING))
+    let (front_title,lines) = cleaned(src)
+    if lines.is_empty() { fail .Empty }
+    let (kind,rest) = split_header(lines[0].text)
+    let header = SourceLine { line:lines[0].line,text:rest }
+    let body = lines[1..lines.len()]
+    let model: Model = match kind {
+        "graph" | "flowchart" => .Flowchart(parse_flowchart(kind,header,body,cap)?),
+        "sequenceDiagram" => .Sequence(parse_sequence(kind,header,body,cap)?),
+        "stateDiagram" | "stateDiagram-v2" => .State(parse_state(kind,header,body,cap)?),
+        "classDiagram" => .Class(parse_class(kind,header,body,cap)?),
+        "erDiagram" => .Er(parse_er(kind,header,body,cap)?),
+        "gantt" => .Gantt(parse_gantt(kind,header,body,cap)?),
+        "pie" => .Pie(parse_pie(kind,header,body,cap)?),
+        "mindmap" => .Mindmap(parse_mindmap(kind,header,body,cap)?),
+        "timeline" => .Timeline(parse_timeline(kind,header,body,cap)?),
+        "journey" => .Journey(parse_journey(kind,header,body,cap)?),
+        "gitGraph" | "gitGraph:" => .Git(parse_git(kind,header,body,cap)?),
+        "quadrantChart" => .Quadrant(parse_quadrant(kind,header,body,cap)?),
+        "xychart-beta" | "xychart" => .XyChart(parse_xychart(kind,header,body,cap)?),
+        "sankey-beta" | "sankey" => .Sankey(parse_sankey(kind,header,body,cap)?),
+        "block-beta" | "block" => .Block(parse_block(kind,header,body,cap)?),
+        "requirementDiagram" => .Requirement(parse_requirement(kind,header,body,cap)?),
+        "C4Context" | "C4Container" | "C4Component" | "C4Dynamic" | "C4Deployment" =>
+            .C4(parse_c4(kind,header,body,cap)?),
+        _ => fail .UnsupportedDiagram(kind)
+    }
+    let title = body_title(model)
+    Diagram { kind,title:if title.is_some() { title } else { front_title },model }
+}
+
+priv fn body_title(model: Model) -> Option<str> {
+    match model {
+        .Flowchart(m) => m.title.clone(),
+        .Sequence(m) => m.title.clone(),
+        .State(m) => m.title.clone(),
+        .Class(m) => m.title.clone(),
+        .Er(m) => m.title.clone(),
+        .Gantt(m) => m.title.clone(),
+        .Pie(m) => m.title.clone(),
+        .Mindmap(_) | .Git(_) | .Sankey(_) | .Block(_) | .Requirement(_) => .None,
+        .Timeline(m) => m.title.clone(),
+        .Journey(m) => m.title.clone(),
+        .Quadrant(m) => m.title.clone(),
+        .XyChart(m) => m.title.clone(),
+        .C4(m) => m.title.clone()
+    }
+}
+
+pub fn supported(src: str,limit: u64 = MAX_ITEMS) -> bool {
+    (try parse(src,limit)) is .Ok(_)
+}

@@ -1,0 +1,92 @@
+namespace mrow.diagram_view
+
+priv const FLOW: str = "flowchart LR\nA[One] -->|use `two`| B[Three]"
+
+priv fn sample(app: mrow.App, mut v: ui.View<mrow.Msg>) {
+    v.col("page", ui.Box.fill()) { v =>
+        let _ = diagram(mut v, app, kit.Pal.new(app.dark), 0, "doc", FLOW, 380.0, true)
+    }
+}
+
+priv fn zoomed(app: mrow.App, mut v: ui.View<mrow.Msg>) {
+    v.stack("page", ui.Box.fill()) { v =>
+        let _ = preview(mut v, kit.Pal.new(app.dark), FLOW, ui.Size { w:380.0, h:280.0 }, app.now.to_f32())
+    }
+}
+
+test "a measured diagram replays every shape, span and label" {
+    let app = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let w = ui.Scene.open<mrow.Msg>(64, 380.0, 280.0)
+    defer w.close()
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, sample)
+    let d = w.slab.v.decl
+    assert !d.tris.is_empty() && !d.strokes.is_empty()
+    assert d.paint_texts.len() >= 4 && !d.paints.is_empty()
+    for c in d.canvases { assert c.dropped == 0 }
+    let (tris, strokes, labels) = (d.tris.len(), d.strokes.len(), d.paint_texts.len())
+    w.invalidate()
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, sample)
+    assert w.slab.v.decl.tris.len() == tris
+    assert w.slab.v.decl.strokes.len() == strokes
+    assert w.slab.v.decl.paint_texts.len() == labels
+}
+
+test "moving over a diagram lights its hit region and leaving clears it" {
+    let app = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let w = ui.Scene.open<mrow.Msg>(64, 380.0, 280.0)
+    defer w.close()
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, sample)
+    let card = ui.key("page").child(mrow.lightbox.diagram("doc",FLOW).id)
+    let hits = w.slab.v.decl.find(card.child("diagram-hits")).get()?.to_u64()
+    let r = w.slab.shown.presented[hits+2]
+    assert r.w > 0.0 && r.h > 0.0
+    for inside in [true,false] {
+        let x = if inside { r.x+r.w/2.0 } else { 1.0 }
+        let y = if inside { r.y+r.h/2.0 } else { 1.0 }
+        w.input_with(mut app,.Move { x,y },sample) { _a,move _msg,move cmds => cmds }
+        assert follow(mut app,0,w)
+        let hot = app.diagram_hot.lookup(0).get()?
+        assert hot.is_none() != inside
+        w.invalidate()
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, sample)
+        assert !follow(mut app,0,w)
+    }
+}
+
+test "zoom scales the fitted drawing without accumulating the last zoom" {
+    let app = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let w = ui.Scene.open<mrow.Msg>(64, 380.0, 280.0)
+    defer w.close()
+    let sh = ui.FakeShell {}
+    app.now = 1
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, zoomed)
+    let initial = w.slab.v.decl.paint_texts[0].size_pt
+    let point = std.simd.f32x2.to_array(w.slab.v.decl.tris[0].tri.a)[0]
+    let line = std.simd.f32x4.to_array(w.slab.v.decl.strokes[0].end_w)[2]
+    assert initial > 0.0 && point > 0.0 && line > 0.0
+    for factor in [2.0f32, 3.0, 1.0] {
+        app.now = factor.to_u64()
+        w.invalidate()
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, zoomed)
+        assert w.slab.v.decl.paint_texts[0].size_pt == initial * factor
+        assert std.simd.f32x2.to_array(w.slab.v.decl.tris[0].tri.a)[0] == point * factor
+        assert std.simd.f32x4.to_array(w.slab.v.decl.strokes[0].end_w)[2] == line * factor
+    }
+}
+
+priv fn bad(app: mrow.App, mut v: ui.View<mrow.Msg>) {
+    v.col("page", ui.Box.fill()) { v =>
+        let _ = diagram(mut v, app, kit.Pal.new(false), 0, "doc", "unsupported", 380.0, false)
+    }
+}
+
+test "a rejected fence leaves Markdown the entire space for its code block" {
+    let app = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let w = ui.Scene.open<mrow.Msg>(64, 380.0, 280.0)
+    defer w.close()
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, bad)
+    assert w.slab.v.decl.len() == 1
+}

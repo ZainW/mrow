@@ -1,0 +1,144 @@
+namespace mrow
+
+test "the keyboard asked onto a control scrolled out of its pane scrolls to it and lands" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("settings-experimental")?
+        let last: Option<Element> = .None
+        for e in d.elements() { if e.role == "checkbox" { last = .Some(e.clone()) } }
+        let far = last.get()?
+        assert far.rect[1] > 820.0
+        let id = ui.Id { bits: std.num.parse_u64(far.path[(far.path.rfind("#")? + 1)..].clone())? }
+        assert d.w.control(id).is_none()
+        mrow.landing.on(mut d.app, MAIN, id)
+        d.settle()
+        assert d.w.focused() == id && d.app.landing.is_none()
+        let r = d.w.rect_of(id).get()?
+        assert r.y > 0.0 && r.y + r.h < 820.0
+        d.close()
+    }
+}
+
+test "the keyboard asked under a sheet waits there until the sheet is gone" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("changes")?
+        let list = mrow.sidebar.list_id()
+        d.press(.Char('p'), ui.Mods { cmd: true, shift: true })
+        assert d.app.palette.open
+        mrow.landing.on(mut d.app, MAIN, list)
+        d.settle()
+        assert d.w.focused() != list && d.app.landing.is_some()
+        d.app.palette = mrow.palette.State {}
+        d.settle()
+        assert d.w.focused() == list && d.app.landing.is_none()
+        d.close()
+    }
+}
+
+test "any key ends the wait, a command's or not" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for key in [ui.KeyIn.Tab, .Char('j'), .Char('x')] {
+            let d = stage("changes")?
+            mrow.landing.tagged(mut d.app, MAIN, "a box that never comes")
+            d.settle()
+            assert d.app.landing.is_some()
+            d.hit(key)
+            assert d.app.landing.is_none()
+            d.close()
+        }
+    }
+}
+
+test "Escape in Insights, What’s New and the reviewer picker hands the keyboard back to what had it" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for cmd in [mrow.actions.Cmd.Insights, .WhatsNew, .EditReviewers] {
+            let d = stage(if cmd == .EditReviewers { "mine" } else { "to-review" })?
+            d.app.store.prefs.experimental_insights = true
+            mrow.landing.on(mut d.app, MAIN, ui.key("root").child("header").child("more"))
+            d.settle()
+            let had = d.w.focused()
+            assert !had.is_none()
+            let fx = Fx {}
+            mrow.actions.dispatch(mut d.app, cmd, mut fx)
+            d.settle()
+            assert d.app.insights.is_some() || d.app.whats_new.is_some() || d.app.reviewer_picker.is_some()
+            assert d.w.focused() != had
+            d.press(.Escape, ui.Mods {})
+            d.settle()
+            assert d.app.insights.is_none() && d.app.whats_new.is_none() && d.app.reviewer_picker.is_none()
+            assert "${cmd.id()} ${focused_on(d)}" == "${cmd.id()} More"
+            d.close()
+        }
+    }
+}
+
+test "Escape in Ask's box lets go of the keyboard and leaves what was typed" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("ask")?
+        d.focus(mrow.ask.composer_id())
+        d.typed("why")
+        d.hit(.Escape)
+        assert d.w.focused().is_none() && d.app.ask_visible
+        d.typed("j")
+        assert d.app.ask.chat(d.selected()) is .Some(c) && c.draft == "why"
+        d.close()
+    }
+}
+
+test "a letter command answers its capital, as Shift and Caps Lock type it" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for (key, mods) in [(ui.KeyIn.Char('P'), HELD_SHIFT), (.Char('N'), HELD_SHIFT), (.Char('N'), PLAIN)] {
+            let d = stage("mine")?
+            d.hears(stroke(key, mods, false))
+            assert d.elements().any({ e => e.label.starts_with("No threads") || e.label.starts_with("No open threads") })
+            d.close()
+        }
+    }
+}
+
+test "a box of several lines leaves Alt and Shift's commands alone" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("ask")?
+        let id = d.selected()
+        d.focus(mrow.ask.composer_id())
+        d.typed("why")
+        d.hears(stroke(.Char('x'), ui.Mods { opt: true }, false))
+        // On a Mac, Option with a letter is a letter.
+        assert d.app.ask.chat(id) is .Some(c) && c.draft == here("why", "whyx")
+        d.hears(stroke(.Char('a'), ui.Mods { cmd: true, shift: true }, false))
+        assert d.app.review_panel.is_some()
+        d.close()
+        let e = stage("ask")?
+        e.focus(mrow.ask.composer_id())
+        e.hears(stroke(.Char('2'), ACCOUNTS, false))
+        assert e.selected() != id
+        e.close()
+    }
+}
+
+test "the inbox opens with no ring round its button until a key moves on" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("to-review")?
+        d.press(.Char('i'), ui.Mods { cmd: true, shift: true })
+        assert d.app.inbox_open && focused_on(d) == "Mark All Done" && d.w.eph.pointer_focus
+        d.hit(.Tab)
+        assert !d.w.eph.pointer_focus
+        d.close()
+    }
+}
+
+test "Tab goes from a field past the button that clears it" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("to-review")?
+        d.press(.Char('f'), ui.Mods { cmd: true })
+        d.typed("e")
+        assert d.named("button", "Clear the filter") is .Some(_)
+        d.hit(.Tab)
+        assert focused_on(d).starts_with("Filter by Author")
+        d.close()
+    }
+}
+
+priv fn focused_on(d: Stage) -> str {
+    for e in d.elements() { if e.focused { return e.label.clone() } }
+    "nothing"
+}

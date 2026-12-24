@@ -1,0 +1,82 @@
+namespace diagrams
+
+priv fn canvas_keys(src: str) -> Vec<str> fails { Error } {
+    let paint = Style.dark()
+    paint.hover_color = .Some(paint.palette.text)
+    let scene = layout(parse(src)?, paint, fixed)?
+    let keys: Vec<str> = []
+    for p in scene.parts { keys.push(p.key.clone()) }
+    for l in scene.labels { keys.push(l.key.clone()) }
+    keys
+}
+
+priv fn assert_canvas_keys(keys: Vec<str>, want: [str]) {
+    for k in want { assert keys.contains(k) }
+}
+
+test "flowchart pieces are keyed by mermaid id across rebuilds" {
+    let a = canvas_keys("graph TD\n  A[Start] --> B{Ok?}\n")?
+    assert_canvas_keys(a, ["n:A", "n:B", "e:A>B", "n:A.t0", "n:B.t0"])
+    let b = canvas_keys("graph TD\n  A[Start] --> B{Ok?}\n  B -->|yes| C[Done]\n  B --> C\n")?
+    assert_canvas_keys(b, a)
+    assert_canvas_keys(b, ["n:C", "e:B>C", "e:B>C~1", "e:B>C.t0"])
+    let c = canvas_keys("graph TD\n  subgraph core [Core]\n    A --> B\n  end\n  B --> C\n")?
+    assert_canvas_keys(c, ["g:core", "g:core.t0", "n:A", "n:B", "n:C", "e:A>B", "e:B>C"])
+}
+
+test "sequence and state pieces keep their keys as lines arrive" {
+    let a = canvas_keys("sequenceDiagram\n  participant A\n  participant B\n  A->>B: hi\n")?
+    assert_canvas_keys(a, ["n:p0", "n:p1", "n:p0.end", "g:life0", "e:m0", "e:m0.t0"])
+    let b = canvas_keys("sequenceDiagram\n  participant A\n  participant B\n  A->>B: hi\n  B-->>A: hello\n  Note over A,B: done\n")?
+    assert_canvas_keys(b, a)
+    assert_canvas_keys(b, ["e:m1", "n:note2"])
+    let s = canvas_keys("stateDiagram-v2\n  [*] --> Idle\n  Idle --> Busy : go\n")?
+    assert_canvas_keys(s, ["n:Idle", "n:Busy", "e:Idle>Busy", "e:Idle>Busy.t0"])
+}
+
+test "edges take their names from their ends and number only parallel edges" {
+    let edges: Vec<Edge> = [
+        Edge { from: 0, to: 1 }, Edge { from: 1, to: 0 },
+        Edge { from: 0, to: 1 }, Edge { from: 2, to: 3 }
+    ]
+    let c = Canvas { names: Names.new(["A", "B"], edges, ["core"]) }
+    for i in 0..edges.len() {
+        c.part(.Some(.Index(.Edge, i)))
+        c.stroke([pt(1.0, 2.0), pt(10.0, 9.0)], false, 1.0, Style.dark().palette.line)
+    }
+    let .Some(s) = c.finish_fit(Style.dark()) else { assert false; return }
+    assert s.parts.len() == 4
+    assert s.parts[0].key == "e:A>B" && s.parts[1].key == "e:B>A"
+    assert s.parts[2].key == "e:A>B~1" && s.parts[3].key == "e:#2>#3"
+}
+
+test "appending a canvas shifts path and hover label indices and keeps distinct runs" {
+    let paint = Style.dark()
+    let ink = paint.palette.text
+    let m = Measured { text: "go", size: pt(12.0, 18.0) }
+    let c = Canvas { hover: .Some((.Edges, ink)) }
+    c.part(.Some(.Key(.Frame, "life0")))
+    c.stroke([pt(0.0, 0.0), pt(10.0, 0.0)], false, 1.0, ink)
+    c.label_at(m, pt(0.0, 0.0), paint.font, ink, .Start)
+    let other = Canvas { hover: c.hover }
+    other.label_at(m, pt(20.0, 0.0), paint.font, ink, .Start)
+    other.part(.Some(.Key(.Edge, "m0")))
+    other.stroke([pt(10.0, 40.0), pt(90.0, 40.0)], false, 1.0, ink)
+    other.label(m, pt(50.0, 40.0), paint.font, ink, .Center)
+    other.trace(0, 1, 0, ink, .Some((1, rect(40.0, 29.0, 60.0, 51.0), paint.palette.surface)))
+    other.part(.None)
+    other.label_at(m, pt(90.0, 0.0), paint.font, ink, .End)
+    other.part(.Some(.Key(.Frame, "life0")))
+    other.stroke([pt(90.0, 0.0), pt(90.0, 40.0)], false, 1.0, ink)
+    c.append(move other)
+    let .Some(s) = c.finish_fit(paint) else { assert false; return }
+    assert s.parts.len() == 3
+    assert s.parts[0].key == "g:life0" && s.parts[1].key == "e:m0" && s.parts[2].key == "g:life0~1"
+    for i in 0..3 { assert s.parts[i].first == i && s.parts[i].count == 1 }
+    assert s.labels.len() == 4
+    assert s.labels[0].key == "g:life0.t0" && s.labels[1].key == "t0"
+    assert s.labels[2].key == "e:m0.t0" && s.labels[3].key == "t1"
+    assert !s.hovers.is_empty()
+    for spot in s.hovers { assert spot.labels.len() == 1 && spot.labels[0] == 2 }
+    assert s.hovers[s.hovers.len() - 1].key == "hover:e:m0.t"
+}

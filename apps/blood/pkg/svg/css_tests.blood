@@ -1,0 +1,92 @@
+/// Stylesheets: what each selector matches, and which declaration wins.
+namespace svg
+
+/// Draws `body` in a 4x4 picture under `css` and answers the pixel at (1, 1).
+priv fn styled(css: str, body: str) -> u32 fails { Error } {
+    let doc = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"><style>${css}</style>${body}</svg>"
+    let c = render_svg_test(doc, 0, 0, 0)?
+    px_at(c, 1, 1)
+}
+
+priv const GREEN: u32 = 0xFF00_FF00
+priv const RED: u32 = 0xFF00_00FF
+priv const BLACK: u32 = 0xFF00_0000
+
+test "css selectors match what usvg matches" {
+    let box = "<g id=\"outer\" class=\"a b\"><rect id=\"r\" class=\"one two\" data-k=\"en-GB\" width=\"4\" height=\"4\"/></g>"
+    for sel in [
+        "rect", "*", "#r", ".two", ".one.two", "rect#r.one", "g rect", "g > rect", ".a.b > .one", "svg g rect", "[data-k]",
+        "[data-k=en-GB]", "[data-k='en-GB']", "[data-k|=en]", "[data-k^=en]", "[data-k$=GB]", "[data-k*=n-G]", "[class~=two]",
+        "rect:first-child", "rect:last-child", "path, rect",
+    ] {
+        assert styled("${sel} { fill: lime }", box)? == GREEN
+    }
+    for sel in [
+        "circle", "#other", ".three", ".one.three", "svg > rect", "rect g", "[data-j]", "[data-k=en]", "[data-k~=en]", "rect:hover",
+        "rect::before", "rect:not(.x)", "rect >", "> rect", ".", "[data-k", "rect:nth-child(1)", "g + rect",
+    ] {
+        assert styled("${sel} { fill: lime }", box)? == BLACK
+    }
+    let two = "<circle r=\"0\"/><path d=\"\"/><rect width=\"4\" height=\"4\"/>"
+    for sel in ["path + rect", "circle ~ rect", "circle + path + rect", "rect:last-child"] {
+        assert styled("${sel} { fill: lime }", two)? == GREEN
+    }
+    for sel in ["circle + rect", "rect ~ path", "rect:first-child"] {
+        assert styled("${sel} { fill: lime }", two)? == BLACK
+    }
+}
+
+test "css declarations win by importance, then inline, then weight, then order" {
+    let box = "<rect id=\"r\" class=\"c\" fill=\"red\" width=\"4\" height=\"4\"/>"
+    assert styled("rect { fill: lime }", box)? == GREEN
+    assert styled(".c { fill: lime } rect { fill: red }", box)? == GREEN
+    assert styled("#r { fill: lime } .c.c { fill: red }", box)? == GREEN
+    assert styled("rect { fill: red } rect { fill: lime }", box)? == GREEN
+    assert styled("rect { fill: lime !important } #r { fill: red }", box)? == GREEN
+    let inline = "<rect id=\"r\" style=\"fill: lime\" width=\"4\" height=\"4\"/>"
+    assert styled("#r { fill: red }", inline)? == GREEN
+    assert styled("#r { fill: blue ! important }", inline)? == 0xFFFF_0000
+    let both = "<rect id=\"r\" style=\"fill: lime !important\" width=\"4\" height=\"4\"/>"
+    assert styled("#r { fill: red !important }", both)? == GREEN
+}
+
+test "css comments, at-rules, cdata, entities and broken blocks are read as a browser would" {
+    let box = "<rect class=\"c\" width=\"4\" height=\"4\"/>"
+    assert styled("/* .c { fill: red } */ .c /* x */ { fill: /* y */ lime; }", box)? == GREEN
+    assert styled("@import url(x.css); @media print { .c { fill: red } } .c { fill: lime }", box)? == GREEN
+    assert styled("<![CDATA[ svg > .c { fill: lime } ]]>", box)? == GREEN
+    assert styled("svg &gt; .c { fill: lime }", box)? == GREEN
+    assert styled(".c { FILL: LIME; ; bogus; stroke }", box)? == GREEN
+    assert styled(".c { fill: lime", box)? == GREEN
+    assert styled("} .c { fill: lime }", box)? == GREEN
+    assert styled(".c { fill: lime; fill: nonsense }", box)? == GREEN
+    assert styled(".c { fill: \"}\"; fill: lime }", box)? == GREEN
+}
+
+test "css reaches gradient stops, and a style of another type is ignored" {
+    let doc = "<svg width=\"4\" height=\"4\"><style>stop { stop-color: lime }</style><linearGradient id=\"g\"><stop/></linearGradient><rect width=\"4\" height=\"4\" fill=\"url(#g)\"/></svg>"
+    assert px_at(render_svg_test(doc, 0, 0, 0)?, 1, 1) == GREEN
+    let less = "<svg width=\"4\" height=\"4\"><style type=\"text/less\">rect { fill: red }</style><rect width=\"4\" height=\"4\" fill=\"lime\"/></svg>"
+    assert px_at(render_svg_test(less, 0, 0, 0)?, 1, 1) == GREEN
+    let quoted = "<svg width=\"4\" height=\"4\"><linearGradient id=\"g\"><stop stop-color=\"lime\"/></linearGradient><rect width=\"4\" height=\"4\" style=\"font-family:&quot;A&quot;;fill:url(&quot;#g&quot;)\"/></svg>"
+    assert px_at(render_svg_test(quoted, 0, 0, 0)?, 1, 1) == GREEN
+}
+
+test "css limits stop the work and keep the picture" {
+    let css = std.bytes.Bytes.with_capacity(4096)
+    // Many rules that each walk every ancestor, over many nested elements.
+    css.push_str("<svg width=\"4\" height=\"4\"><style>")
+    for _ in 0..1500 { css.push_str("g g g g g g path{fill:red}") }
+    css.push_str("</style>")
+    for _ in 0..300 { css.push_str("<g>") }
+    css.push_str("<rect width=\"4\" height=\"4\" fill=\"lime\"/>")
+    for _ in 0..300 { css.push_str("</g>") }
+    css.push_str("</svg>")
+    let ctx = svg_context_new()
+    let vp = probe_svg_viewport(css.view_of(), 0, 0)?
+    let c = canvas_try_new(vp.width, vp.height)?
+    render_svg_into(css.view_of(), vp, 0, false, mut c, mut ctx)
+    assert px_at(c, 1, 1) == GREEN
+    assert ctx.sheet.rules.len() == MAX_CSS_RULES
+    assert ctx.sheet.work <= MAX_CSS_WORK + 64
+}

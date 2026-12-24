@@ -1,0 +1,184 @@
+namespace data.since
+
+priv fn changes(head: str, files: [data.FileDiff]) -> Changes from { files } { Changes { head: .Some(head.clone()), files: .Some(files), complete: true } }
+
+priv fn review(paths: [str]) -> ReviewedRevision { ReviewedRevision { head: .Some("before"), paths: .Some(data.Names.of(paths)) } }
+
+priv fn updated(reviewed: ReviewedRevision, now: Changes, viewed: Option<view Map<str, i64>>) -> Update {
+    match compare(.Some(reviewed), now, viewed, .None, .None, { _ => false }) {
+        .Updated(update) => update.clone(),
+        _ => Update { unchanged: 999 },
+    }
+}
+
+priv fn marks(files: [data.FileDiff]) -> Map<str, i64> {
+    let out = Map.new<str, i64>()
+    for i in 0..files.len() { out.insert(files[i].id(), files[i].digest) }
+    out
+}
+
+priv fn patch(update: Update, path: str) -> Option<Patch> { if update.files.get_view(path) is .Some(file) { file.patch } else { .None } }
+
+test "nothing recorded cannot be compared" {
+    let files = data.list_samples.files(["src/a.rs"])
+    assert compare(.None, changes("now", files), .None, .None, .None, { _ => false }) == .NoVerdict
+    let missing = ReviewedRevision {}
+    assert compare(.Some(missing), changes("now", files), .None, .None, .None, { _ => false }) == .UnknownHead
+}
+
+test "the same head is not a return after a push" {
+    let files = data.list_samples.files(["src/a.rs"])
+    let was = review(["src/a.rs"])
+    assert compare(.Some(was), changes("before", files), .None, .None, .None, { _ => false }) == .SameHead
+}
+
+test "distinguishes changed new gone and unchanged patches" {
+    let files = data.list_samples.files(["a.rs", "b.rs", "c.rs"])
+    let seen = marks(files.view_of()[0..2])
+    let changed = files[0].clone()
+    changed.diff.push("+another line\n")
+    files[0] = changed.prepared()
+    let update = updated(review(["a.rs", "b.rs", "gone.rs"]), changes("now", files), .Some(seen))
+    assert update.unchanged == 1
+    let paths: Vec<str> = ["a.rs", "c.rs", "gone.rs"]
+    assert update.files.keys() == paths
+    assert patch(update, "a.rs") == .Some(.Changed)
+    assert patch(update, "c.rs") == .Some(.New)
+    assert patch(update, "gone.rs") == .Some(.Gone)
+    assert update.files.lookup("gone.rs").get()?.current is .None
+}
+
+test "there is no guess when viewed marks or the file inventory are missing" {
+    let files = data.list_samples.files(["a.rs"])
+    let update = updated(ReviewedRevision { head: .Some("before") }, changes("now", files), .None)
+    assert !update.has_marks && !update.paths_recorded
+    assert patch(update, "a.rs") == .Some(.Unviewed)
+    assert update.unchanged == 0
+}
+
+test "a new file leaves the list once its patch is viewed" {
+    let files = data.list_samples.files(["a.rs"])
+    let seen = marks(files)
+    let update = updated(review([]), changes("now", files), .Some(seen))
+    assert update.files.is_empty()
+    assert update.unchanged == 1
+}
+
+test "a rebase that changes all patch digests reopens all viewed patches" {
+    let paths: [str; 3] = ["a.rs", "b.rs", "c.rs"]
+    let files = data.list_samples.files(paths)
+    let seen = marks(files)
+    let rebased: Vec<data.FileDiff> = []
+    for file in files {
+        let moved = file.clone()
+        moved.diff = moved.diff.replace("@@ -1,4 +1,", "@@ -2,4 +2,")
+        rebased.push(moved.prepared())
+    }
+    let update = updated(review(paths), changes("rebased", rebased), .Some(seen))
+    assert update.unchanged == 0
+    assert update.files.len() == 3
+    for path in paths { assert patch(update, path) == .Some(.Changed) }
+}
+
+test "an unseen reply and older thread share the files row" {
+    let files = data.list_samples.files(["src/export/job.rs"])
+    let first = data.list_samples.note(1, "robin", "Does this hold the lock?", data.list_samples.hours_ago(9))
+    first.position = .Some(data.Position { new_path: .Some("src/export/job.rs"), new_line: .Some(3), head_sha: .Some("before") })
+    let threads: Vec<data.Discussion> = [
+        data.list_samples.thread("t1", [first, data.list_samples.note(42, "maya.lind", "I’ve pushed the retry.", data.list_samples.hours_ago(1))]),
+    ]
+    let was = review(["src/export/job.rs"])
+    let .Updated(update) = compare(.Some(was), changes("now", files), .None, .Some(threads), .Some("robin"), { n => n.id == 42 }) else { fail NotFound {} }
+    let file = update.files.lookup("src/export/job.rs").get()?
+    assert file.reply == .Some("t1")
+    assert file.older_thread == .Some("t1")
+    let .Updated(seen) = compare(.Some(was), changes("now", files), .None, .Some(threads), .Some("robin"), { _ => false }) else { fail NotFound {} }
+    assert seen.files.lookup("src/export/job.rs").get()?.reply is .None
+}
+
+test "a files reasons come most pressing first" {
+    let both = File { patch: .Some(.Changed), current: .Some(0), reply: .Some("t1"), older_thread: .Some("t1") }
+    let first: Vec<Reason> = [.Reply, .Changed, .OlderThread]
+    assert both.reasons() == first
+    assert both.thread(.Reply) == .Some("t1")
+    assert both.thread(.Changed) is .None
+    let second: Vec<Reason> = [.OlderThread, .New]
+    assert (File { patch: .Some(.New), current: .Some(0), older_thread: .Some("t1") }).reasons() == second
+    let third: Vec<Reason> = [.Reply, .Unviewed]
+    assert (File { patch: .Some(.Unviewed), current: .Some(0), reply: .Some("t1") }).reasons() == third
+    assert (File {}).reasons().is_empty()
+}
+
+test "legacy comparison anchors and viewed marks load without inventing a verdict" {
+    let prefs = data.Prefs.decode("{\"reviewCheckpoints\":{\"request-url\":\"before\"},\"viewedFiles\":{\"request-id\":{\"a.rs→a.rs\":123}}}")?
+    assert prefs.review_checkpoints.lookup("request-url") == .Some("before")
+    assert prefs.viewed_files.lookup("request-id").get()?.lookup("a.rs→a.rs") == .Some(123)
+    assert prefs.reviewed_revisions.is_empty()
+}
+
+const POOL: [str; 5] = ["a.rs", "b.rs", "c.rs", "d/e.rs", "f.png"]
+
+priv fn versioned(row: [u64]) -> data.FileDiff {
+    let path: str = POOL[row[0]].clone()
+    let diff: str = if row[2] == 1 { "" } else { "@@ -1 +1 @@\n-old\n+v${row[1]}\n" }
+    (data.FileDiff { old_path: path.clone(), new_path: path, diff, too_large: row[2] == 2, collapsed: row[2] == 3 }).prepared()
+}
+
+test "every return visit reads as it does in the rust app" {
+    provide { std.sys.SystemFs } {
+        let n: u64 = 0
+        for case in data.list_samples.asked_rust("since")? {
+            let bytes = std.bytes.of_str(case)
+            let c = std.json.Cursor.new(bytes)
+            let now_rows: Vec<Vec<u64>> = c.index(0)?.decode()?
+            let files: Vec<data.FileDiff> = []
+            for row in now_rows { files.push(versioned(row)) }
+            let marked: Option<Vec<Vec<u64>>> = c.index(1)?.decode()?
+            let seen = Map.new<str, i64>()
+            if marked is .Some(rows) {
+                for row in rows {
+                    let f = versioned(row)
+                    seen.insert(f.id(), f.digest)
+                }
+            }
+            let recorded: Option<Vec<u64>> = c.index(2)?.decode()?
+            let paths: Option<data.Names> = .None
+            if recorded is .Some(places) {
+                let names = data.Names.new()
+                for p in places { let _ = names.add(POOL[p]) }
+                paths = .Some(names)
+            }
+            let threads: Vec<data.Discussion> = []
+            let rows = c.index(4)?
+            while rows.next_elem()? is .Some(t) {
+                let notes: Vec<data.Note> = []
+                let kinds: str = t.index(2)?.as_str()?
+                for k in 0..kinds.len() {
+                    let kind = kinds[k..k + 1]
+                    let made = data.list_samples.note(if kind == "n" { 1 } else { 0 }, if kind == "m" || kind == "p" { "me" } else { "jo" }, "", data.samples.now())
+                    made.system = kind == "s"
+                    made.pending = kind == "p"
+                    made.position = .Some(data.Position { new_path: .Some(POOL[t.index(0)?.as_u64()?].clone()), new_line: .Some(1), head_sha: .Some(if t.index(1)?.as_u64()? == 1 { "before" } else { "now" }) })
+                    notes.push(made)
+                }
+                threads.push(data.list_samples.thread("t${threads.len()}", notes))
+            }
+            let was = ReviewedRevision { head: .Some("before"), paths }
+            let loaded = Changes { head: .Some("now"), files: .Some(files), complete: c.index(3)?.as_u64()? == 1 }
+            let viewed: Option<view Map<str, i64>> = if marked is .Some(_) { .Some(seen) } else { .None }
+            let .Updated(update) = compare(.Some(was), loaded, viewed, .Some(threads), .Some("me"), { x => x.id == 1 }) else { fail NotFound {} }
+            let said: Vec<str> = []
+            for (path, f) in update.files.entries() {
+                let reasons: Vec<str> = []
+                for r in f.reasons() { reasons.push("$r".replace("Reason.", "")) }
+                let place: str = if f.current is .Some(i) { "$i" } else { "-1" }
+                said.push("$path [${std.text.join(reasons, ", ")}] $place ${f.reply ?? "-"} ${f.older_thread ?? "-"}")
+            }
+            let want: Vec<str> = c.index(5)?.decode()?
+            assert said == want
+            assert update.unchanged == c.index(6)?.as_u64()?
+            n += 1
+        }
+        assert n > 20
+    }
+}

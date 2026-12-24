@@ -1,0 +1,337 @@
+namespace dbus.model
+
+@derive(Eq, Hash, Copy)
+priv enum Call {
+    Unmade
+    Out(u8)
+    Replied
+    Failed
+    TimedOut
+    Lost
+    Wrong
+}
+
+@derive(Eq, Hash, Copy)
+priv enum Link { Login(u8), Open, Closed }
+
+@derive(Eq, Hash, Copy)
+priv struct State { priv link: Link, priv calls: [Call; 3] }
+
+@derive(Eq, Hash, Copy)
+priv enum Act {
+    LogIn
+    Make(u8)
+    Reply(u8)
+    Fail(u8)
+    Forge(u8)
+    Stray
+    Tick
+    HangUp
+    Close
+}
+
+@derive(Eq, Copy)
+priv enum Bug {
+    None
+    Oldest
+    NoTime
+    Forgets
+    Trusting
+}
+
+@derive(Copy)
+priv struct Calls { priv bug: Bug }
+
+priv const LEFT: [u8; 3] = [1, 2, 2]
+priv const LOGIN: u8 = 2
+
+priv fn closed(s: State, bug: Bug) -> State {
+    let n = s
+    n.link = .Closed
+    if bug == .Forgets { return n }
+    for i in 0..3 {
+        if n.calls[i] is .Out(_) { n.calls[i] = .Lost }
+    }
+    n
+}
+
+priv fn answered(s: State, i: u8, end: Call, bug: Bug) -> State {
+    let n = s
+    if bug == .Oldest {
+        for k in 0..3 {
+            if n.calls[k] is .Out(_) {
+                n.calls[k] = if k == i.to_u64() { end } else { .Wrong }
+                return n
+            }
+        }
+        return n
+    }
+    if n.calls[i.to_u64()] is .Out(_) { n.calls[i.to_u64()] = end }
+    n
+}
+
+priv fn ticked(s: State, bug: Bug) -> State {
+    let n = s
+    match s.link {
+        .Login(left) => {
+            if left == 1 { return closed(s, bug) }
+            n.link = .Login(left - 1)
+        }
+        _ => {}
+    }
+    if bug == .NoTime { return n }
+    for i in 0..3 {
+        if n.calls[i] is .Out(left) { n.calls[i] = if left == 1 { .TimedOut } else { .Out(left - 1) } }
+    }
+    n
+}
+
+impl verify.Model<State, Act> for Calls {
+    fn init(_m: Self, mut out: Vec<State>) {
+        out.push(State { link: .Login(LOGIN), calls: [.Unmade, .Unmade, .Unmade] })
+    }
+
+    fn actions(_m: Self, s: State, mut out: Vec<Act>) {
+        out.push(.Tick)
+        for i in 0..3 {
+            if s.calls[i] is .Unmade { out.push(.Make(i.to_u8())) }
+        }
+        if s.link is .Closed { return }
+        out.push(.HangUp)
+        out.push(.Close)
+        if s.link is .Login(_) {
+            out.push(.LogIn)
+            return
+        }
+        out.push(.Stray)
+        for i in 0..3 {
+            if s.calls[i] is .Unmade { continue }
+            out.push(.Reply(i.to_u8()))
+            out.push(.Fail(i.to_u8()))
+            out.push(.Forge(i.to_u8()))
+        }
+    }
+
+    fn step(m: Self, s: State, a: Act) -> Option<State> {
+        let n = s
+        match a {
+            .LogIn => n.link = .Open
+            .Make(i) => n.calls[i.to_u64()] = if s.link is .Closed { .Lost } else { .Out(LEFT[i.to_u64()]) }
+            .Reply(i) => n = answered(s, i, .Replied, m.bug)
+            .Fail(i) => n = answered(s, i, .Failed, m.bug)
+            .Forge(i) => if m.bug == .Trusting { n = answered(s, i, .Wrong, m.bug) }
+            .Stray => {}
+            .Tick => n = ticked(s, m.bug)
+            .HangUp | .Close => n = closed(s, m.bug)
+        }
+        .Some(n)
+    }
+
+    fn check(_m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        for i in 0..3 {
+            if s.calls[i] is .Wrong { broken.push(verify.FailureId.invariant("answer", .Custom("wrong call"))) }
+            if s.calls[i] is .Out(_) && s.link is .Closed {
+                broken.push(verify.FailureId.invariant("close", .Custom("left out")))
+            }
+        }
+    }
+}
+
+impl verify.Named<Act> for Calls {
+    fn action_name(_m: Self, a: Act) -> str {
+        match a {
+            .LogIn => "log in"
+            .Make(i) => "make $i"
+            .Reply(i) => "reply $i"
+            .Fail(i) => "fail $i"
+            .Forge(i) => "forge $i"
+            .Stray => "stray"
+            .Tick => "tick"
+            .HangUp => "hang up"
+            .Close => "close"
+        }
+    }
+}
+
+@derive(Eq, Copy)
+priv enum Fact { Made(u8), Ended(u8), Settled }
+
+@derive(Eq, Copy)
+priv enum Law { Time }
+
+impl verify.Temporal<State, Act, Fact, Law> for Calls {
+    fn holds(_m: Self, p: Fact, s: State) -> bool {
+        match p {
+            .Made(i) => !(s.calls[i.to_u64()] is .Unmade)
+            .Ended(i) => !(s.calls[i.to_u64()] is .Unmade | .Out(_))
+            .Settled => !(s.link is .Login(_))
+        }
+    }
+
+    fn law(_m: Self, a: Act) -> Option<Law> { if a is .Tick { .Some(.Time) } else { .None } }
+
+    fn properties(_m: Self, mut props: Vec<verify.Property<Fact>>, mut fair: Vec<verify.Fairness<Law>>) {
+        for i in 0..3 { props.push(.LeadsTo { trigger: .Made(i.to_u8()), response: .Ended(i.to_u8()) }) }
+        props.push(.Eventually { pred: .Settled })
+        fair.push(.Weak { law: .Time })
+    }
+}
+
+test "each call ends once, by its own answer, in every order" {
+    let spec = verify.spec<Calls, State, Act>(Calls { bug: .None })
+    let space = spec.explore(.{ name: "dbus_calls", deadlock: true })
+    spec.liveness(space, .{ name: "dbus_calls" })
+    assert space.states_len() > 200
+}
+
+priv fn verdict(bug: Bug) -> verify.Proof<Act> {
+    let spec = verify.spec<Calls, State, Act>(Calls { bug })
+    let found = spec.try_explore(.{ name: "dbus_calls", deadlock: true })
+    if !(found.verdict is .Proved { .. }) { return found.verdict.clone() }
+    spec.try_liveness(found.space, .{ name: "dbus_calls" })
+}
+
+test "the model notices each planted bug" {
+    verify.assert_all_break([
+        verify.breaks("answers the oldest", verdict(.Oldest), op: .Some("answer"), kind: .None),
+        verify.breaks("trusts anyone", verdict(.Trusting), op: .Some("answer"), kind: .None),
+        verify.breaks("forgets on close", verdict(.Forgets), op: .Some("close"), kind: .None),
+        verify.breaks("no timeouts", verdict(.NoTime), op: .None, kind: .Some(.Liveness))
+    ])
+}
+
+priv struct Real {
+    priv bug: Bug
+    priv client: dbus.Client
+    priv now: u64
+    priv link: Link
+    priv ids: [u32; 3]
+    priv calls: [Call; 3]
+}
+
+priv fn fresh(bug: Bug) -> Real {
+    let client = dbus.Client.new(1000, 0, LOGIN.to_u64(), dbus.MAX_MESSAGE)
+    Real { bug, client, now: 0, link: .Login(LOGIN), ids: [0, 0, 0], calls: [.Unmade, .Unmade, .Unmade] }
+}
+
+priv fn who(i: u64) -> str { ":1.${i + 10}" }
+
+priv fn deliver(mut r: Real, move m: dbus.Message) {
+    let bytes = m.encode(5) ?? []
+    r.client.feed(bytes)
+}
+
+priv fn hear(mut r: Real) {
+    let events = r.client.events()
+    for e in events {
+        match e {
+            .Ready(_) => r.link = .Open
+            .Closed(_) => r.link = .Closed
+            .Answered { id, answer } => {
+                for i in 0..3 {
+                    if r.ids[i] != id || r.calls[i] is .Unmade { continue }
+                    let end: Call = match answer {
+                        .Reply(m) => if said(m) == i { .Replied } else { .Wrong }
+                        .Error(m) => if said(m) == i { .Failed } else { .Wrong }
+                        .Timeout => .TimedOut
+                        .Lost => .Lost
+                    }
+                    r.calls[i] = if r.calls[i] is .Out(_) { end } else { .Wrong }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+priv fn said(m: dbus.Message) -> u64 {
+    let values = m.values() ?? []
+    if values.len() == 1 && values[0].as_u32() is .Some(n) { n.to_u64() } else { 99 }
+}
+
+priv fn answer_to(serial: u32, sender: str) -> dbus.Message {
+    let asked = dbus.Remote { name: "a.b", path: "/a", interface: "a.b" }.call("C")
+    asked.serial = serial
+    let m = asked.reply()
+    m.sender = sender.clone()
+    m
+}
+
+priv fn answer(mut r: Real, i: u64, sender: str, bad: bool) {
+    let to = r.ids[i]
+    if r.bug == .Oldest {
+        for k in 0..3 {
+            if r.calls[2 - k] is .Out(_) { to = r.ids[2 - k] }
+        }
+    }
+    let m = answer_to(to, sender)
+    if bad {
+        m.kind = .Error
+        m.error = "com.example.No"
+    }
+    let .Ok(whole) = try m.with([.U32(i.to_u32())]) else { return }
+    deliver(mut r, move whole)
+}
+
+impl verify.Sut<State, Act> for Real {
+    fn reset(mut sut: Self) { sut = fresh(sut.bug) }
+
+    fn apply(mut sut: Self, a: Act) fails { verify.Refused } {
+        match a {
+            .LogIn => {
+                sut.client.feed(b"OK 0\r\n")
+                let hello = answer_to(1, dbus.BUS)
+                let named = hello.with([dbus.text(":1.5")]) catch { _ => fail verify.Refused {} }
+                deliver(mut sut, move named)
+            }
+            .Make(k) => {
+                let i = k.to_u64()
+                let m = dbus.Remote { name: who(i), path: "/a", interface: "a.b" }.call("C")
+                sut.calls[i] = .Out(LEFT[i])
+                sut.ids[i] = sut.client.call(m, sut.now, LEFT[i].to_u64()) catch { _ => fail verify.Refused {} }
+            }
+            .Reply(i) => answer(mut sut, i.to_u64(), who(i.to_u64()), false)
+            .Fail(i) => answer(mut sut, i.to_u64(), who(i.to_u64()), true)
+            .Forge(i) => answer(mut sut, i.to_u64(), if sut.bug == .Trusting { who(i.to_u64()) } else { ":1.66" }, false)
+            .Stray => deliver(mut sut, answer_to(7777, who(0)))
+            .Tick => {
+                sut.now += 1
+                if sut.link is .Login(left) { sut.link = .Login(left - 1) }
+                for i in 0..3 {
+                    if sut.calls[i] is .Out(left) && left > 1 { sut.calls[i] = .Out(left - 1) }
+                }
+                if sut.bug != .NoTime { sut.client.tick(sut.now) }
+            }
+            .HangUp => sut.client.close(.HungUp)
+            .Close => sut.client.close(.Asked)
+        }
+        if sut.bug == .Forgets && (a is .Close | .HangUp) {
+            let _ = sut.client.events()
+            sut.link = .Closed
+        }
+        hear(mut sut)
+    }
+
+    fn observe(sut: Self) -> State { State { link: sut.link, calls: sut.calls } }
+}
+
+priv fn run(bug: Bug) -> verify.Proof<Act> needs { std.test.Asserts } {
+    let spec = verify.spec<Calls, State, Act>(Calls { bug: .None })
+    let space = spec.explore(.{ name: "dbus_client", deadlock: true })
+    let real = fresh(bug)
+    spec.try_conform(space, mut real, .{ name: "dbus_client" })
+}
+
+test "the real client does what the model says, on every edge" {
+    let proof = run(.None)
+    proof.assert_proved()
+}
+
+test "the same bugs planted in front of the real client are caught" {
+    verify.assert_all_break([
+        verify.breaks("answers the oldest", run(.Oldest), op: .None, kind: .Some(.ConformDrift)),
+        verify.breaks("trusts anyone", run(.Trusting), op: .None, kind: .Some(.ConformDrift)),
+        verify.breaks("forgets on close", run(.Forgets), op: .None, kind: .Some(.ConformDrift)),
+        verify.breaks("no timeouts", run(.NoTime), op: .None, kind: .Some(.ConformDrift))
+    ])
+}

@@ -1,0 +1,123 @@
+namespace mrow
+
+priv fn review_frames(mut app: App, mut w: ui.Scene<Msg>, window: u64) {
+    for _ in 0..30u64 {
+        let _ = poll(mut app, app.now + 16_666_667)
+        assert mrow.windows.swap(mut app, window)
+        input(mut w, mut app, window, .Tick(app.now))
+        w.invalidate()
+        let _ = w.step_with(app, mut ui.FakeShell {}, ui.OutlineText {}) { s, v => draw(window, s, mut v) }
+        let _ = laid(mut app, window, mut w)
+        assert mrow.windows.swap(mut app, window)
+    }
+}
+
+priv fn next_changes(mut s: App, mut w: ui.Scene<Msg>) -> str {
+    let rows = s.store.visible_items(s.wall)
+    let .Some(at) = rows.find_index({ p => s.store.is_selected(s.store.at(p).id) }) else { assert false; return "" }
+    let next = s.store.at(rows[at + 1]).id.clone()
+    s.store.diffs.insert(next.clone(), .Loaded(mrow.fixtures.big_diff(3, 40)))
+    s.store.select(.Some(next.clone()), s.wall)
+    s.pending_jump = .Some(.Tab(.Changes))
+    review_frames(mut s, mut w, MAIN)
+    next
+}
+
+priv fn drawn_key(w: ui.Scene<Msg>, key: str) -> bool { (try target(w, key)).is_ok() }
+
+test "at rest only the request on screen keeps its colours" {
+    let s = App {}
+    let _ = mrow.scenes.prepare(mut s, "changes")?
+    let w = ui.Scene.open<Msg>(512, 1240.0, 820.0)
+    defer w.close()
+    review_frames(mut s, mut w, MAIN)
+    let first = mrow.code.kept(s.code).0
+    assert first > 0
+    let _ = next_changes(mut s, mut w)
+    let both = mrow.code.kept(s.code).0
+    assert both > first
+    let before = drawn_key(w, "changes-rows")
+    mrow.rest.rest(mut s)
+    assert both - mrow.code.kept(s.code).0 == first
+    assert mrow.code.kept(s.code).0 == both - first
+    review_frames(mut s, mut w, MAIN)
+    assert mrow.code.kept(s.code).0 == both - first
+    assert drawn_key(w, "changes-rows") == before
+    assert mrow.rest.trim(mut s) == 0
+}
+
+priv fn line_count(s: App, id: str) -> u64 {
+    let .Some(files) = s.store.all_files(id) else { assert false; return 0 }
+    let lines: u64 = 0
+    for f in files { lines += f.lines.len() }
+    lines
+}
+
+test "a very large diff is given back as its left unless its in a tab" {
+    let s = App {}
+    let _ = mrow.scenes.prepare(mut s, "big-diff")?
+    let w = ui.Scene.open<Msg>(512, 1240.0, 820.0)
+    defer w.close()
+    review_frames(mut s, mut w, MAIN)
+    let big = s.store.selected_id.clone() ?? ""
+    assert line_count(s, big) >= 5000
+    let coloured = mrow.code.kept(s.code).0
+    assert coloured > 0
+    s.store.open_tab(big, false, s.wall)
+    let next = next_changes(mut s, mut w)
+    assert mrow.code.kept(s.code).0 > coloured
+    s.store.select(.Some(big.clone()), s.wall)
+    s.store.close_tab(big, s.wall)
+    s.store.select(.Some(big.clone()), s.wall)
+    review_frames(mut s, mut w, MAIN)
+    s.store.select(.Some(next.clone()), s.wall)
+    review_frames(mut s, mut w, MAIN)
+    let keys = mrow.rest.showing(s)
+    assert !keys.is_empty() && mrow.code.kept(s.code).0 <= keys.len()
+}
+
+test "a small diff is kept until the window rests" {
+    let s = App {}
+    let _ = mrow.scenes.prepare(mut s, "changes")?
+    let w = ui.Scene.open<Msg>(512, 1240.0, 820.0)
+    defer w.close()
+    review_frames(mut s, mut w, MAIN)
+    assert line_count(s, s.store.selected_id.clone() ?? "") < 5000
+    let coloured = mrow.code.kept(s.code).0
+    let _ = next_changes(mut s, mut w)
+    assert mrow.code.kept(s.code).0 > coloured
+}
+
+test "a requests commits count as on screen" {
+    let s = App {}
+    let _ = mrow.scenes.prepare(mut s, "commits-fresh")?
+    let w = ui.Scene.open<Msg>(512, 1240.0, 820.0)
+    defer w.close()
+    review_frames(mut s, mut w, MAIN)
+    let keys = mrow.rest.showing(s)
+    let .Some(set) = data.loaded(s.store.commits, s.store.selected_id.clone() ?? "") else { assert false; return }
+    assert !set.files.is_empty()
+    for f in set.files.view_of() { assert keys.contains(mrow.code.file_key(f)) }
+    review_frames(mut s, mut w, MAIN)
+    let coloured = mrow.code.kept(s.code).0
+    assert coloured > 0
+    let _ = mrow.rest.trim(mut s)
+    assert mrow.code.kept(s.code).0 == coloured
+}
+
+test "the request left behind gives its diff back and the one on screen keeps its own" {
+    let s = App {}
+    let _ = mrow.scenes.prepare(mut s, "big-diff")?
+    let w = ui.Scene.open<Msg>(512, 1240.0, 820.0)
+    defer w.close()
+    review_frames(mut s, mut w, MAIN)
+    let first = s.store.selected_id.clone() ?? ""
+    assert line_count(s, first) >= 5000
+    assert s.kit_diff.of(first) is .Some(d) && d.len() > 5000
+    let next = next_changes(mut s, mut w)
+    assert s.kit_diff.of(first).is_none()
+    // Nothing on screen changes.
+    mrow.rest.rest(mut s)
+    review_frames(mut s, mut w, MAIN)
+    assert s.kit_diff.of(next) is .Some(d) && d.len() > 0
+}

@@ -1,0 +1,89 @@
+namespace diagrams
+
+@derive(Copy)
+priv struct LayerBlock { priv mean: f32, priv weight: f32, priv count: u64 }
+
+priv fn layer_pool(mut blocks: Vec<LayerBlock>, value: f32, weight: f32) {
+    let b = LayerBlock { mean: value, weight: weight.max(0.001), count: 1 }
+    while !blocks.is_empty() {
+        let top = blocks.len() - 1
+        let prev = blocks[top]
+        if prev.mean <= b.mean { break }
+        blocks.truncate(top)
+        let total = prev.weight + b.weight
+        b.mean = (prev.mean * prev.weight + b.mean * b.weight) / total
+        b.weight = total
+        b.count += prev.count
+    }
+    blocks.push(b)
+}
+
+priv fn layer_isotonic(layer: [u64], offsets: [f32], mut x: Vec<f32>, mut blocks: Vec<LayerBlock>,
+                       nodes: [LNode], preds: bool, succs: bool) {
+    blocks.clear()
+    for i in 0..layer.len() {
+        let v = layer[i]
+        let sum: f32 = 0.0
+        let count: u64 = 0
+        if preds {
+            for u in nodes[v].preds { sum += x[u] }
+            count += nodes[v].preds.len()
+        }
+        if succs {
+            for u in nodes[v].succs { sum += x[u] }
+            count += nodes[v].succs.len()
+        }
+        let aim = if count == 0 { x[v] } else { sum / count.to_f32() }
+        let weight: f32 = if !preds && !succs {
+            1.0
+        } else if count == 0 {
+            0.1
+        } else {
+            let pull: f32 = if nodes[v].kind is .Real { 1.0 } else { 4.0 }
+            pull * count.to_f32()
+        }
+        layer_pool(mut blocks, aim - offsets[i], weight)
+    }
+    let i: u64 = 0
+    for b in blocks {
+        for _ in 0..b.count {
+            x[layer[i]] = b.mean + offsets[i]
+            i += 1
+        }
+    }
+}
+
+priv fn layer_separation(a: LNode, b: LNode, g: Graph, sp: Spacing, chains: [Vec<u64>]) -> f32 {
+    let gap = if layer_drawn(a) && layer_drawn(b) { sp.node } else { sp.node / 2.0 }
+    let ca = layer_bucket(a.cluster)
+    let cb = layer_bucket(b.cluster)
+    let common = layer_common(chains[ca], chains[cb])
+    let closing = (chains[ca].len() - common).to_f32() * sp.cluster
+    let opening: f32 = 0.0
+    for c in chains[cb][common..] { opening += sp.cluster + g.clusters[c].lead.x }
+    (a.size.x + b.size.x) / 2.0 + gap + closing + opening
+}
+
+priv fn layer_along(g: Graph, sp: Spacing, nodes: [LNode], layers: [Vec<u64>],
+                    chains: [Vec<u64>]) -> (Vec<f32>, Vec<Vec<f32>>) {
+    let offsets: Vec<Vec<f32>> = Vec.with_capacity(layers.len())
+    let x: Vec<f32> = Vec.filled(nodes.len(), 0.0)
+    for row in layers {
+        let at: f32 = 0.0
+        let gaps: Vec<f32> = Vec.with_capacity(row.len())
+        for i in 0..row.len() {
+            if i > 0 { at += layer_separation(nodes[row[i - 1]], nodes[row[i]], g, sp, chains) }
+            gaps.push(at)
+            x[row[i]] = at
+        }
+        offsets.push(move gaps)
+    }
+    let blocks: Vec<LayerBlock> = []
+    for it in 0u64..24 {
+        for step in 0..layers.len() {
+            let r = if it % 2 == 0 { step } else { layers.len() - 1 - step }
+            layer_isotonic(layers[r], offsets[r], mut x, mut blocks, nodes, it % 3 != 1, it % 3 != 0)
+        }
+    }
+    (x, offsets)
+}

@@ -1,0 +1,438 @@
+namespace mrow.detail.files
+
+pub struct State {
+    pub cursor: Map<str, str> = Map.new<str, str>()
+    pub find: Map<str, str> = Map.new<str, str>()
+    pub closed: Map<str, Set<str>> = Map.new<str, Set<str>>()
+    pub show: bool = false
+    pub to_all: bool = false
+    pub focused: Option<data.file_tree.Node> = .None
+}
+
+pub enum Msg {
+    Press(data.file_tree.Node)
+    Key { on: data.file_tree.Node, key: ui.KeyIn, held: bool }
+    On(data.file_tree.Node)
+    Off(data.file_tree.Node)
+    Typed(str)
+    Into
+    Shown
+    Clear
+}
+
+pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    let .Some(id) = app.store.selected_id.clone() else { return }
+    match move m {
+        .Press(node) => {
+            press(mut app, mut fx, id, node)
+            fx.push(.Focus(ui.Id.none()))
+        }
+        .Key { on, key, held } => keyed(mut app, mut fx, id, on, key, held)
+        .On(node) => app.file_list.focused = .Some(node)
+        .Off(node) => if app.file_list.focused == .Some(node) { app.file_list.focused = .None }
+        .Typed(words) => {
+            app.file_list.find.insert(id.clone(), move words)
+            changed(mut app, mut fx, id)
+        }
+        .Into => if Listing.now(app, id) is .Some(list) { list.go(mut app, mut fx, id, list.at(app, id)) }
+        .Shown => if app.file_list.show {
+            app.file_list.show = false
+            if Listing.now(app, id) is .Some(list) { list.go(mut app, mut fx, id, list.at(app, id)) }
+        }
+        .Clear => clear(mut app, mut fx, id)
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Tally { pub files: u64 = 0, pub viewed: u64 = 0, pub changed: bool = false, pub added: u64 = 0, pub removed: u64 = 0 }
+
+@derive(Eq, Show)
+pub struct Listed {
+    pub states: Vec<data.Viewed> = []
+    pub viewed: u64 = 0
+    pub folders: Vec<Tally> = []
+    pub guided: bool = false
+    pub offers: bool = false
+    pub mix: mrow.detail.guide.Mix = mrow.detail.guide.Mix {}
+}
+
+pub fn listed(app: mrow.App, item: data.MergeRequest, files: [data.FileDiff], page: mrow.detail.Page) -> Listed {
+    let out = Listed { guided: mrow.detail.guide.guided(app, item) }
+    let marks: Vec<data.Viewed> = []
+    let scoped = app.store.scoped(item.id)
+    for f in files {
+        let mark = app.store.viewed(f, item)
+        marks.push(mark)
+        if mark == .Yes { out.viewed += 1 }
+        let state = if scoped { mrow.detail.guide.viewed(app, f, item) } else { mark }
+        if out.guided && (state == .Changed || page.steps.of.contains(f.path())) { out.offers = true }
+        out.states.push(state)
+    }
+    for folder in page.tree.folders {
+        let of = Tally {}
+        for f in folder.files {
+            if !keeps(page, f) { continue }
+            of.files += 1
+            of.added += files[f].added
+            of.removed += files[f].removed
+            if out.states[f] == .Yes { of.viewed += 1 }
+            if marks[f] == .Changed { of.changed = true }
+        }
+        out.folders.push(of)
+    }
+    for f in page.filter.shown() {
+        match out.states[f] {
+            .Yes => {}
+            .Changed => out.mix.again += 1
+            .No => if page.steps.of.contains(files[f].path()) { out.mix.steps += 1 } else { out.mix.other += 1 }
+        }
+    }
+    out
+}
+
+@derive(Eq)
+pub struct Narrowing { pub words: str, pub closed: Vec<str> }
+
+pub fn enabled(app: mrow.App) -> bool { !app.store.prefs.commits_mode && app.store.prefs.experimental_file_filter }
+
+pub fn narrowing(app: mrow.App, id: str) -> Option<Narrowing> {
+    if !enabled(app) { return .None }
+    let .Some(typed) = app.file_list.find.get_view(id) else { return .None }
+    let words = data.trim(typed)
+    if words.is_empty() { return .None }
+    let closed: Vec<str> = if app.file_list.closed.get_view(id) is .Some(set) { closed_in(set) } else { [] }
+    closed.sort()
+    .Some(Narrowing { words, closed })
+}
+
+priv fn closed_in(set: Set<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for path in set.items_view() { out.push(path.clone()) }
+    out
+}
+
+pub fn matching(files: [data.FileDiff], find: Narrowing) -> Vec<bool> {
+    let fold = data.find.Fold {}
+    let out: Vec<bool> = []
+    for f in files { out.push(!fold.find(f.path(), find.words).is_empty()) }
+    out
+}
+
+pub fn is_open(app: mrow.App, id: str, tree: data.file_tree.FileTree, d: u64) -> bool {
+    let path: view str = tree.folders[d].path
+    if narrowing(app, id) is .Some(n) { return !n.closed.contains(path) }
+    app.folders.lookup("$id|$path") ?? tree.opens(d)
+}
+
+pub fn rows(app: mrow.App, item: data.MergeRequest, page: mrow.detail.Page, guided: Option<[u64]>, mut out: Vec<mrow.detail.Row>) {
+    let before = out.len()
+    if guided is .Some(order) {
+        for f in order { if keeps(page, f) { out.push(.Entry(f)) } }
+    } else {
+        for node in page.tree.rows_of({ d => is_open(app, item.id, page.tree, d) }, { f => keeps(page, f) }) {
+            out.push(match node { .Folder(d) => .Folder(d), .File(f) => .Entry(f) })
+        }
+    }
+    if out.len() == before && page.kept.is_some() && !page.tree.roots.is_empty() { out.push(.NoMatch) }
+}
+
+priv fn keeps(page: mrow.detail.Page, f: u64) -> bool { if page.kept is .Some(kept) { kept[f] } else { true } }
+
+@derive(Copy, Eq, Show)
+pub struct Seat {
+    pub on: bool = false
+    pub stop: bool = false
+}
+
+priv fn path_of(app: mrow.App, page: mrow.detail.Page, row: mrow.detail.Row) -> Option<str> {
+    match row {
+        .Folder(d) => .Some(page.tree.folders[d].path.clone())
+        .Entry(f) => .Some(mrow.detail.files_of(app, page)[f].path())
+        _ => .None
+    }
+}
+
+pub fn seat(app: mrow.App, page: mrow.detail.Page, i: u64) -> Seat {
+    let rows = page.rows[1].view_of()
+    let cursor = app.file_list.cursor.lookup(page.id)
+    let on = cursor.is_some() && path_of(app, page, rows[i]) == cursor
+    if on { return Seat { on, stop: true } }
+    if i == 0 || rows[i - 1] != .ListHead { return Seat {} }
+    if cursor.is_some() {
+        for at in i..rows.len() {
+            let path = path_of(app, page, rows[at])
+            if path.is_none() { break }
+            if path == cursor { return Seat {} }
+        }
+    }
+    Seat { stop: true }
+}
+
+priv fn node_of(page: mrow.detail.Page, i: u64) -> Option<data.file_tree.Node> {
+    match page.rows[1][i] { .Folder(d) => .Some(.Folder(d)), .Entry(f) => .Some(.File(f)), _ => .None }
+}
+
+pub fn stops(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, seat: Seat) {
+    let .Some(node) = node_of(page, at.i) else { return }
+    if app.file_list.show && (!page.shows_diff() || mrow.detail.kit_diff.holds(app, page.id)) && app.pages.scroll(page.id, .Changes) is .Some(list) && list.view() > 0.0 {
+        v.tell(.DetailFiles(at.window, .Shown))
+    }
+    v.on_click(.DetailFiles(at.window, .Press(node)))
+    if !seat.stop { v.past_tab() }
+}
+
+pub fn hears(page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
+    let .Some(node) = node_of(page, at.i) else { return }
+    let window = at.window
+    let narrowed = page.kept.is_some()
+    v.on_input { move e => heard(e, window, node, narrowed) }
+}
+
+priv fn heard(e: ui.InputEvent, window: u64, node: data.file_tree.Node, narrowed: bool) -> ui.Reply<mrow.Msg> {
+    match e.kind {
+        .Focus => .Send(.DetailFiles(window, .On(node)))
+        .Blur => .Send(.DetailFiles(window, .Off(node)))
+        .Text { text } => if text == "/" { .Send(.DetailFiles(window, .Key { on: node, key: .Char { ch: '/' }, held: false })) } else { .Pass }
+        .Key { key, repeat } => {
+            if e.mods.cmd || e.mods.ctrl || e.mods.opt || e.mods.shift { return .Pass }
+            match key {
+                // A keyboard's plain letter is its press; an input method's comes as text.
+                .Char { ch } => if ch == '/' { .Send(.DetailFiles(window, .Key { on: node, key, held: repeat })) } else { .Pass }
+                .Up | .Down | .Left | .Right | .Home | .End | .Enter | .Space => .Send(.DetailFiles(window, .Key { on: node, key, held: repeat }))
+                .Escape => if narrowed { .Send(.DetailFiles(window, .Key { on: node, key, held: repeat })) } else { .Pass }
+                _ => .Pass
+            }
+        }
+        _ => .Pass
+    }
+}
+
+priv struct Listing { priv nodes: Vec<data.file_tree.Node>, priv rows: Vec<kit.TreeRow>, priv paths: Vec<str>, priv first: u64 }
+
+priv fn Listing.now(app: mrow.App, id: str) -> Option<Listing> {
+    let .Some(page) = app.pages.page(id) else { return .None }
+    let rows = page.rows[1].view_of()
+    let .Some(head) = rows.find_index({ r => r == .ListHead }) else { return .None }
+    let out = Listing { nodes: [], rows: [], paths: [], first: head + 1 }
+    for i in head + 1..rows.len() {
+        let .Some(path) = path_of(app, page, rows[i]) else { break }
+        out.paths.push(move path)
+        match rows[i] {
+            .Folder(d) => {
+                out.nodes.push(.Folder(d))
+                out.rows.push(kit.TreeRow { depth: page.tree.folders[d].depth.to_u32(), folder: true, open: is_open(app, id, page.tree, d) })
+            }
+            .Entry(f) => {
+                out.nodes.push(.File(f))
+                out.rows.push(kit.TreeRow { depth: if page.ordered { 0u32 } else { page.tree.depth[f].to_u32() } })
+            }
+            _ => {}
+        }
+    }
+    if out.nodes.is_empty() { .None } else { .Some(out) }
+}
+
+priv fn Listing.at(l: Listing, app: mrow.App, id: str) -> u64 {
+    let .Some(cursor) = app.file_list.cursor.lookup(id) else { return 0 }
+    l.paths.find_index({ p => p == cursor }) ?? 0
+}
+
+priv fn Listing.go(l: Listing, mut app: mrow.App, mut fx: mrow.Fx, id: str, r: u64) {
+    app.file_list.cursor.insert(id.clone(), l.paths[r].clone())
+    let i = l.first + r
+    app.pages.change(id) { mut kept => kept.scrolls[1].reveal(i, 0.0) }
+    fx.push(.Focus(row_id(app, id, i)))
+}
+
+pub fn row_id(app: mrow.App, id: str, i: u64) -> ui.Id { drawn_at(app, id, i).child("edge").child("item") }
+
+fn drawn_at(app: mrow.App, id: str, i: u64) -> ui.Id {
+    let .Some(p) = app.pages.page(id) else { return ui.Id.none() }
+    let shows = p.shows_diff() && mrow.detail.kit_diff.holds(app, id)
+    if shows && i < p.listed_rows().0 { return mrow.detail.page_id().child("over").index(i) }
+    let row = mrow.detail.list.row_id(if shows { mrow.detail.page_id().child("files") } else { mrow.detail.page_id() }, mrow.detail.Tab.Changes.list_key(), i)
+    let key = if i < p.rows[1].len() { p.rows[1][i].key(mrow.detail.files_of(app, p), mrow.detail.threads_of(app, p)) } else { "" }
+    row.child(key).child("row")
+}
+
+priv fn keyed(mut app: mrow.App, mut fx: mrow.Fx, id: str, node: data.file_tree.Node, key: ui.KeyIn, held: bool) {
+    let .Some(list) = Listing.now(app, id) else { return }
+    if key is .Escape { clear(mut app, mut fx, id); return }
+    if key is .Char { .. } {
+        if enabled(app) { fx.push(.Focus(field_id(app, id))) }
+        return
+    }
+    let at = list.nodes.find_index({ n => n == node }) ?? list.at(app, id)
+    if key is .Enter | .Space {
+        if held { return }
+        press(mut app, mut fx, id, node)
+        if node is .File(_) { fx.push(.Focus(ui.Id.none())) }
+        return
+    }
+    if (key is .Up && at == 0) || (key is .Down && at + 1 == list.nodes.len()) { return }
+    let .Some(to) = kit.tree_key(key, ui.Mods {}, held, at, list.rows, 1) else { return }
+    match to {
+        .To(r) => list.go(mut app, mut fx, id, r)
+        .Open(r) => set_open(mut app, id, list.paths[r], true)
+        .Close(r) => set_open(mut app, id, list.paths[r], false)
+    }
+}
+
+priv fn press(mut app: mrow.App, mut fx: mrow.Fx, id: str, node: data.file_tree.Node) {
+    let path = ""
+    let open = false
+    if app.pages.page(id) is .Some(page) {
+        match node {
+            .Folder(d) => { path = page.tree.folders[d].path.clone(); open = is_open(app, id, page.tree, d) }
+            .File(f) => path = mrow.detail.files_of(app, page)[f].path()
+        }
+    } else { return }
+    app.file_list.cursor.insert(id.clone(), path.clone())
+    match node {
+        .Folder(_) => set_open(mut app, id, path, !open)
+        .File(f) => mrow.detail.go(mut app, mut fx, .File(.Some(f)))
+    }
+}
+
+pub fn set_open(mut app: mrow.App, id: str, path: str, open: bool) {
+    if narrowing(app, id).is_some() {
+        let closed = app.file_list.closed.remove(id) ?? Set.new<str>()
+        if open { let _ = closed.remove(path) } else { let _ = closed.insert(path.clone()) }
+        app.file_list.closed.insert(id.clone(), move closed)
+    } else { app.folders.insert("$id|$path", open) }
+    if !open && app.file_list.cursor.lookup(id) is .Some(at) && at.len() > path.len() && at.starts_with(path) {
+        app.file_list.cursor.insert(id.clone(), path.clone())
+    }
+}
+
+pub fn toggle_viewed(mut app: mrow.App, id: str) -> bool {
+    let .Some(node) = app.file_list.focused else { return false }
+    let .File(f) = node else { return true }
+    let now = true
+    if app.pages.page(id) is .Some(page) {
+        if f >= page.listed.states.len() { return false }
+        now = page.listed.states[f] != .Yes
+    } else { return false }
+    mrow.detail.set_viewed(mut app, id, f, now)
+    true
+}
+
+priv fn changed(mut app: mrow.App, mut fx: mrow.Fx, id: str) {
+    let _ = app.file_list.closed.remove(id)
+    let said = "Showing every file"
+    if narrowing(app, id) is .Some(find) {
+        let .Some(item) = app.store.item(id) else { return }
+        let .Some(load) = app.store.review_files(id) else { return }
+        let .Some(files) = load.value() else { return }
+        let keep = matching(files.view_of(), find)
+        let n: u64 = 0
+        for f in mrow.detail.filter.current(app, item, files.view_of()).shown() { if keep[f] { n += 1 } }
+        said = match n { 0 => "No file matches", 1 => "1 file matches", _ => "$n files match" }
+    }
+    fx.push(.Announce(fx.window, said))
+}
+
+priv fn clear(mut app: mrow.App, mut fx: mrow.Fx, id: str) {
+    app.file_list.find.insert(id.clone(), "")
+    changed(mut app, mut fx, id)
+}
+
+pub struct Name {
+    pub ty: kit.Type
+    pub ink: ui.Color
+    pub width: f32
+    pub whole: str
+    pub middle: bool = false
+}
+
+priv fn marked(path: str, label_at: u64, words: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for found in (data.find.Fold {}).find(path, words) {
+        if found.end > label_at { out.push((std.num.max(found.start, label_at) - label_at, found.end - label_at)) }
+    }
+    out
+}
+
+pub fn name(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, path: str, label_at: u64, n: Name) {
+    let label = path[label_at..].clone()
+    let width = std.num.max(n.width, 1.0)
+    let shown = if n.middle { kit.fit_middle(mut v, label, n.ty, width) } else { kit.fit_head(mut v, label, n.ty, width) }
+    let spans: Vec<kit.Span> = []
+    let bg = kit.on(at.p.accent, 0.22, at.p.well)
+    if page.kept.is_some() && app.file_list.find.get_view(page.id) is .Some(typed) {
+        let cut = shown.len() != label.len() || shown != label
+        let head = if cut { shown.find("…") ?? 0 } else { label.len() }
+        let gone = if cut { label.len() + "…".len() - shown.len() } else { 0 }
+        for part in marked(path, label_at, data.trim(typed)) {
+            let (from, to) = part
+            if from >= head {
+                if to <= head + gone { continue }
+                from = std.num.max(from, head + gone) - gone + "…".len()
+                to = to - gone + "…".len()
+            } else { to = std.num.min(to, head) }
+            if from < to { spans.push(kit.Span { from, to, ty: n.ty.weighted(650.0), color: at.p.text, bg, bleed: 1.0 }) }
+        }
+    }
+    let _ = kit.para_with(mut v, "name", shown, spans, n.ty, n.ink, kit.Wrap { width, single: true })
+    if label_at > 0 || n.whole != path || shown != label { mrow.detail.pointer_tip(mut v, app, at, n.whole) }
+}
+
+pub const FIELD_WIDTH: f32 = 190.0
+
+pub fn field_id(app: mrow.App, id: str) -> ui.Id {
+    let head: Option<u64> = if app.pages.page(id) is .Some(page) { page.rows[1].find_index({ r => r == .ListHead }) } else { .None }
+    let .Some(i) = head else { return ui.Id.none() }
+    drawn_at(app, id, i).child("head").child("toolbar").child("file-filter").child("f")
+}
+
+pub fn field(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
+    if !enabled(app) || mrow.detail.files_of(app, page).is_empty() { return }
+    let p = at.p
+    let window = at.window
+    let value = app.file_list.find.lookup(page.id) ?? ""
+    let look = kit.Field { label: "Filter changed files", placeholder: "Filter files", width: FIELD_WIDTH, height: 26.0, ty: kit.sans(12.0, kit.REGULAR),
+        icon: .Some(kit.icons.FILTER), end: if value.is_empty() { 8.0 } else { 0.0 } }
+    let said = ""
+    let spoken = ""
+    if page.kept is .Some(kept) {
+        let all: u64 = 0
+        let found: u64 = 0
+        for f in 0..kept.len() { if !page.filter.is_hidden(f) { all += 1; if kept[f] { found += 1 } } }
+        said = "$found of $all"
+        spoken = if found == 1 { "1 of $all files matches" } else { "$found of $all files match" }
+    }
+    kit.text_input_ending(mut v, p, "file-filter", look, value, { move words => .DetailFiles(window, .Typed(move words)) }, { mut v =>
+        if !value.is_empty() { v.on_key(.Escape, ui.Mods {}, .DetailFiles(window, .Clear)) }
+        v.on_key(.Down, ui.Mods {}, .DetailFiles(window, .Into))
+        v.on_key(.Enter, ui.Mods {}, .DetailFiles(window, .Into))
+    }) { mut v => field_tail(app, mut v, at, value, said, spoken) }
+}
+
+priv fn field_tail(app: mrow.App, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, value: str, said: str, spoken: str) {
+    if value.is_empty() { return }
+    let p = at.p
+    let window = at.window
+    v.row("tail", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 2.0 } }) { mut v =>
+        if !said.is_empty() {
+            kit.label(mut v, "found", said, kit.sans(11.5, kit.REGULAR).tabular(), p.tertiary)
+            v.name(spoken)
+        }
+        let st = v.style(ui.Style { hover_bg: .Some(p.hover), pressed_bg: .Some(p.selected), radius: kit.RADIUS_MD })
+        v.row("clear", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), style: st, align: .Center, justify: .Center }) { mut v =>
+            kit.press(mut v, .DetailFiles(window, .Clear), "Clear the filter", 0u8, "")
+            v.past_tab()
+            kit.icon_lit(mut v, "i", kit.icons.CLOSE, 16.0, p.tertiary, p.text)
+        }
+        mrow.detail.tip(mut v, app, at, "Clear the filter")
+    }
+}
+
+pub fn no_match(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
+    let words = if app.file_list.find.get_view(page.id) is .Some(typed) { data.trim(typed) } else { "" }
+    let g = mrow.detail.slab(mut v, "edge", at.width, ui.Box { h: .Hug, pad: ui.Insets.xy(1.0, 0.0) }, .Middle, at.p.well, at.p.line)
+    v.row("files-no-match", ui.Box { h: .Fixed(mrow.detail.LIST_ROW), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        v.aria(ui.Aria { role: .Some(.Status), live: .Polite })
+        kit.line(mut v, "said", "No changed file has “$words” in its path.", kit.sans(12.0, kit.REGULAR), at.p.tertiary, .Fill)
+    }
+    v.end(move g)
+}

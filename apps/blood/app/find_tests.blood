@@ -1,0 +1,538 @@
+namespace mrow
+
+struct Page { app: App, w: ui.Scene<Msg>, sh: ui.Window }
+
+fn page_on(scene: str, set: |mut data.Prefs| -> ()) -> Page needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } {
+    let app = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let _ = mrow.scenes.prepare(mut app, scene)?
+    app.dark = true
+    set(mut app.store.prefs)
+    page_of(move app)?
+}
+
+fn page_of(move app: App) -> Page needs { ui.WindowHost, std.sys.Fs } fails { Invalid } { page_tall(move app, 820.0)? }
+
+fn page_tall(move app: App, height: f32) -> Page needs { ui.WindowHost, std.sys.Fs } fails { Invalid } {
+    let sh = ui.Window.open(1240.0, height, "Mrow", .Dark, .Headless { scale: .Scale1x })
+    if !sh.is_open() { fail Invalid { message: "no window" } }
+    let fonts = font_paths()?
+    if !kit.register_fonts(mut sh, fonts.dir, fonts.icons) { fail Invalid { message: "no fonts" } }
+    let d = Page { app: move app, w: ui.Scene.open<Msg>(256, 1240.0, height), sh: move sh }
+    d.w.prefer(.Instant)
+    d.settle()
+    move d
+}
+
+fn Page.frame(mut d: Page) needs { ui.WindowHost } {
+    d.app.now = d.w.now_ns
+    let _ = poll(mut d.app, d.w.now_ns)
+    let _ = mrow.detail.settle(mut d.app)
+    input(mut d.w, mut d.app, MAIN, .Tick { now_ns: d.w.now_ns + 16_666_667 })
+    let _ = d.w.step_host_with(d.app, mut d.sh) { s, v => draw(MAIN, s, mut v) }
+    let changed = laid(mut d.app, MAIN, mut d.w)
+    if changed { d.w.invalidate() }
+}
+
+fn Page.settle(mut d: Page) needs { ui.WindowHost } {
+    d.w.invalidate()
+    for _ in 0..12u64 { d.frame() }
+}
+
+fn Page.send(mut d: Page, move ev: ui.Input) needs { ui.WindowHost } {
+    input(mut d.w, mut d.app, MAIN, move ev)
+    d.settle()
+}
+
+fn Page.close(mut d: Page) needs { ui.WindowHost } {
+    d.w.close()
+    d.sh.close()
+}
+
+fn Page.run(mut d: Page, cmd: mrow.actions.Cmd) needs { ui.WindowHost } {
+    d.tell(.Actions(MAIN, .Run(cmd)))
+}
+
+fn Page.tell(mut d: Page, move msg: Msg) needs { ui.WindowHost } {
+    let cmds = ui.Cmds.new<Msg>()
+    d.app.focused = d.w.focused()
+    update(mut d.app, move msg, mut cmds)
+    let to: Option<ui.Id> = .None
+    while cmds.pop() is .Some(e) { match e { .Focus { key } | .FocusQuietly { key } => to = .Some(key), _ => {} } }
+    d.settle()
+    if to is .Some(id) { d.send(.Focus { id }) }
+}
+
+fn Page.press(mut d: Page, key: ui.KeyIn, shift: bool) needs { ui.WindowHost } { d.send(.Key { key, mods: ui.Mods { shift } }) }
+
+fn Page.type_in(mut d: Page, text: str) needs { ui.WindowHost } {
+    for (key, mods) in strokes(text) {
+        input(mut d.w, mut d.app, MAIN, .Key { key, mods })
+        d.frame()
+    }
+    d.settle()
+}
+
+fn Page.drawn(d: Page) -> Vec<Element> { tree(d.w, d.app, Options {}).elements }
+
+/// Whether `e` is the line of a diff whose code is `code`.
+fn is_line(e: Element, code: str) -> bool {
+    e.role == "listitem" && (e.label.ends_with(": $code") || e.label.contains(": $code, was: ") || e.label.ends_with(", was: $code"))
+}
+
+fn Page.on_screen(d: Page, line: str) -> bool {
+    d.drawn().any({ e => (e.text == line || is_line(e, line)) && e.rect[1] > 100.0 && e.rect[1] + e.rect[3] < 820.0 })
+}
+
+fn Page.id(d: Page) -> str { d.app.store.selected_id.clone() ?? "" }
+
+priv fn window(on: bool, scene: str) -> Page needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } {
+    page_on(scene) { mut p => p.experimental_find = on }?
+}
+
+priv fn Page.total(d: Page) -> u64 { if d.app.find is .Some(f) { f.found.total() } else { 0 } }
+priv fn Page.current(d: Page) -> Option<u64> { if d.app.find is .Some(f) { f.current } else { .None } }
+priv fn Page.query(d: Page) -> str { if d.app.find is .Some(f) { f.query.clone() } else { "" } }
+
+priv fn bar_mark() -> str { "#${mrow.detail.find.bar_id().bits}" }
+priv fn Page.has_bar(d: Page) -> bool { d.drawn().any({ e => e.path.contains(bar_mark()) }) }
+
+priv fn Page.status(d: Page) -> str {
+    let bar = bar_mark()
+    let all = d.drawn()
+    if all.find_index({ e => e.role == "status" && e.path.contains(bar) }) is .Some(i) { all[i].label.clone() } else { "" }
+}
+
+priv fn Page.find_title(d: Page) -> str { mrow.actions.title(d.app, mrow.actions.COMMANDS[mrow.actions.COMMANDS.find_index({ c => c.id == .Some(.Find) }) ?? 0]) }
+
+priv fn Page.marked(d: Page) -> Option<(f64, f64)> {
+    let words: Vec<str> = []
+    if d.app.find is .Some(f) && f.found is .Code(c) && f.current is .Some(at) {
+        let cell = c.cells[c.hits[at].cell].clone()
+        if cell.site is .Line(l) && data.loaded(d.app.store.diffs, d.id()) is .Some(files) { words.push(files[cell.f].lines[l].text.clone()) }
+        else { words.push(cell.text.clone()) }
+    }
+    for e in d.drawn() {
+        if words.any({ w => e.text == w || is_line(e, w) }) || e.text == "current match" { return .Some((e.rect[1], e.rect[1] + e.rect[3])) }
+    }
+    .None
+}
+
+test "find doesn’t open behind what floats over the review" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let covers = ["inbox", "review", "palette", "whats-new", "lightbox"]
+        for what in covers {
+            let d = if what == "lightbox" { window(true, "lightbox")? } else { window(true, "changes")? }
+            defer d.close()
+            if what != "lightbox" { assert mrow.detail.find.offered(d.app) }
+            match what {
+                "inbox" => d.app.inbox_open = true
+                "review" => d.app.review_panel = d.app.store.selected_id.clone()
+                "palette" => d.app.palette.open = true
+                "whats-new" => d.run(.WhatsNew)
+                _ => {}
+            }
+            d.settle()
+            d.run(.Find)
+            assert d.app.find.is_none() && !d.has_bar()
+        }
+        let d = window(true, "changes")?
+        defer d.close()
+        d.run(.Palette)
+        assert d.app.palette.open && !mrow.detail.find.offered(d.app)
+        assert d.find_title() == "Find in Review"
+        d.run(.Palette)
+        d.run(.Find)
+        assert d.app.find.is_some()
+    }
+}
+
+test "with the experiment off find is the queue’s filter as it was" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = window(false, "changes")?
+        defer d.close()
+        assert d.find_title() == "Find in the List"
+        d.run(.Find)
+        assert d.app.find.is_none()
+        assert d.w.focused() == mrow.sidebar.filter_id()
+        assert !d.has_bar()
+    }
+}
+
+test "find counts the matches in the changes and steps round them" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = window(true, "changes")?
+        defer d.close()
+        assert d.find_title() == "Find in Review"
+        d.run(.Find)
+        assert d.app.find.is_some()
+        assert d.status() == ""
+        assert d.w.focused() == mrow.detail.find.field_id()
+        d.type_in("CURSOR")
+        assert d.query() == "CURSOR"
+        let total = d.total()
+        assert total > 2
+        assert d.current() == .Some(0)
+        assert d.status() == "1 of $total"
+        d.press(.Enter, false)
+        assert d.status() == "2 of $total"
+        d.press(.Enter, true)
+        d.press(.Enter, true)
+        assert d.status() == "$total of $total"
+        d.run(.FindNext)
+        assert d.status() == "1 of $total"
+        d.run(.FindPrevious)
+        assert d.current() == .Some(total - 1)
+        d.run(.Find)
+        d.type_in("zzzz")
+        assert d.query() == "zzzz"
+        assert d.current().is_none()
+        assert d.status() == "No matches"
+        d.press(.Escape, false)
+        assert d.app.find.is_none()
+        assert !d.has_bar()
+    }
+}
+
+test "the current match is marked apart from the others" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = window(true, "changes")?
+        defer d.close()
+        d.run(.Find)
+        d.type_in("cursor")
+        let text = ""
+        if d.app.find is .Some(f) && f.found is .Code(c) {
+            let cell = c.cells[c.hits[0].cell].clone()
+            let files = data.loaded(d.app.store.diffs, d.id()) ?? Vec.new<data.FileDiff>()
+            if cell.site is .Line(l) { text = files[cell.f].lines[l].text.clone() }
+            assert text[c.hits[0].range.start..c.hits[0].range.end].lower() == "cursor"
+        }
+        assert !text.is_empty() && d.on_screen(text)
+        assert d.marked().is_some()
+        let page = d.app.pages.page(d.id()).get()?
+        let p = kit.Pal.new(true)
+        let marks: Vec<kit.code.Found> = []
+        let files = mrow.detail.files_of(d.app, page)
+        for f in 0..files.len() { for l in 0..files[f].lines.len() { for m in mrow.detail.find.on_line(d.app, page, p, f, .Line(l)) { marks.push(m) } } }
+        assert marks.len() == d.total()
+        let strong = mrow.detail.find.highlight(p, 0, 1, true).fill
+        let n: u64 = 0
+        for m in marks { if m.fill == strong { n += 1 } }
+        assert n == 1
+    }
+}
+
+test "stepping reaches a folded file and rows not built yet" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = window(true, "big-diff")?
+        defer d.close()
+        let id = d.id()
+        let files = data.loaded(d.app.store.diffs, id) ?? Vec.new<data.FileDiff>()
+        let last = files.len() - 1
+        let unique = ""
+        for l in files[last].lines { if l.text.contains("fn entry_") { unique = l.text.clone() } }
+        let needle = data.trim(unique[..unique.find("(") ?? unique.len()])
+        let wanted: u64 = 0
+        let first = files.len()
+        for f in 0..files.len() {
+            for l in files[f].lines { if l.text.contains(needle) { wanted += 1; first = std.num.min(first, f) } }
+        }
+        assert first < last && wanted > 1
+        let folds = [d.app.fold_key(id, files[first].id()), d.app.fold_key(id, files[last].id())]
+        for key in folds { let _ = d.app.collapsed.insert(key.clone()) }
+        d.settle()
+        d.run(.Find)
+        d.type_in(needle)
+        assert d.total() == wanted
+        assert d.current() == .Some(0)
+        assert d.app.collapsed.contains(folds[0])
+        d.press(.Enter, false)
+        assert d.current() == .Some(0)
+        assert !d.app.collapsed.contains(folds[0])
+        assert d.marked().is_some()
+        d.press(.Enter, true)
+        assert d.current() == .Some(wanted - 1)
+        assert !d.app.collapsed.contains(folds[1])
+        assert d.on_screen(unique)
+        assert d.status() == "$wanted of $wanted"
+    }
+}
+
+priv fn Page.walk(mut d: Page, query: str) -> u64 needs { ui.WindowHost, std.r#test.Asserts } {
+    d.run(.Find)
+    d.type_in(query)
+    let total = d.total()
+    assert total > 0
+    for i in 0..total {
+        assert d.current() == .Some(i)
+        let at = d.marked()
+        assert at.is_some()
+        if at is .Some(r) { assert r.0 > 90.0 && r.0 < 820.0 }
+        d.press(.Enter, false)
+    }
+    assert d.current() == .Some(0)
+    total
+}
+
+test "every match is marked in each diff view" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for mode in [data.DiffMode.Unified, .Inline, .Split] {
+            let d = window(true, "changes")?
+            defer d.close()
+            d.app.store.prefs.diff_mode = mode
+            d.settle()
+            let _ = d.walk("cursor")
+        }
+    }
+}
+
+test "find reads the new text past struck words, and the struck words apart" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for (query, status) in [("price(&quantity)", "1 of 1"), ("countquantity", "No matches"), ("count", "1 of 1"), ("return x", "1 of 1")] {
+            let app = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+            let _ = mrow.scenes.prepare(mut app, "changes")?
+            app.dark = true
+            app.store.prefs.experimental_find = true
+            app.store.prefs.diff_mode = .Inline
+            let id = app.store.selected_id.clone() ?? ""
+            app.store.discussions.insert(id.clone(), .Loaded([]))
+            app.store.diffs.insert(id, .Loaded(edits()))
+            let d = page_of(move app)?
+            defer d.close()
+            d.run(.Find)
+            d.type_in(query)
+            assert d.status() == status
+        }
+    }
+}
+
+test "lines shown from a gap are searched as the diff’s own are" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = window(true, "diff-context")?
+        defer d.close()
+        let view = d.app.kit_diff.of(d.id()).get()?
+        let opened = false
+        for e in 0..3u64 { if view.opened_in(e).is_some() { opened = true } }
+        assert opened
+        let _ = d.walk("self")
+        let shown = false
+        if d.app.find is .Some(f) && f.found is .Code(c) { shown = c.hits.any({ h => c.cells[h.cell].site is .Shown(_) }) }
+        assert shown
+    }
+}
+
+test "find in the conversation marks every match in the comments" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = window(true, "discussion")?
+        defer d.close()
+        let _ = d.walk("the")
+        assert d.app.find is .Some(f) && f.found is .Prose(_)
+    }
+}
+
+test "find on the overview reads the description and opens a folded section" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = window(true, "to-review")?
+        defer d.close()
+        assert d.app.details.is_empty()
+        let total = d.walk("the")
+        let folded: u64 = 0
+        if d.app.find is .Some(f) && f.found is .Prose(p) {
+            for h in p.hits {
+                if d.app.images.documents.docs.get_view(p.texts[h.0].doc) is .Some(doc) && !doc.parts[doc.cells[h.1.cell].part].inside.is_empty() { folded += 1 }
+            }
+        }
+        assert folded > 0 && folded < total
+        let open = false
+        for key in d.app.details.keys() { if d.app.details.lookup(key) == .Some(true) { open = true } }
+        assert open
+    }
+}
+
+test "closing hands the keyboard back" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = window(true, "changes")?
+        defer d.close()
+        d.run(.Filter)
+        let before = d.w.focused()
+        assert before == mrow.sidebar.filter_id()
+        d.send(.Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true } })
+        assert d.app.find.is_some()
+        assert d.w.focused() == mrow.detail.find.field_id()
+        d.press(.Escape, false)
+        assert d.app.find.is_none()
+        assert d.w.focused() == before
+        d.run(.Find)
+        assert mrow.actions.not_now(d.app, .FindNext).is_none()
+        d.send(.Focus { id: ui.NO_KEY })
+        d.press(.Escape, false)
+        assert d.app.find.is_none()
+        assert d.w.focused().is_none()
+    }
+}
+
+test "find closes when the review changes or the experiment is turned off" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = window(true, "changes")?
+        defer d.close()
+        d.run(.Find)
+        d.type_in("cursor")
+        let other = ""
+        for place in d.app.store.visible_items(d.app.wall) { if d.app.store.at(place).id != d.id() { other = d.app.store.at(place).id.clone(); break } }
+        d.app.store.select(.Some(other), d.app.wall)
+        d.settle()
+        assert d.app.find.is_none()
+        d.run(.Find)
+        assert d.app.find.is_some()
+        d.app.store.prefs.experimental_find = false
+        d.settle()
+        assert d.app.find.is_none()
+    }
+}
+
+test "find follows the reader to the conversation and marks its comments" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = window(true, "discussion")?
+        defer d.close()
+        let word = ""
+        let .Some(threads) = d.app.store.threads(d.id()) else { fail Invalid { message: "no threads" } }
+        for t in threads {
+            for n in t.notes {
+                if n.system || !word.is_empty() { continue }
+                let run = ""
+                for c in n.body.lower().chars() {
+                    if c >= 'a' && c <= 'z' { run.push_char(c) } else { if run.len() > 5 && word.is_empty() { word = run.clone() }; run = "" }
+                }
+            }
+        }
+        assert !word.is_empty()
+        d.run(.Find)
+        d.type_in(word)
+        assert d.app.find is .Some(f) && f.found is .Prose(p) && !p.hits.is_empty()
+        assert d.status() == "1 of ${d.total()}"
+        d.app.pending_jump = .Some(.Tab(.Changes))
+        d.settle()
+        if d.app.find is .Some(f) {
+            assert f.found is .Code(_) | .Nothing
+            assert f.tab == .Changes
+        }
+        assert d.query() == word
+    }
+}
+
+priv fn Page.log_field(d: Page) -> Option<Element> {
+    for e in move d.drawn() { if e.role == "textbox" && e.label == "Find in this log" { return .Some(move e) } }
+    .None
+}
+priv fn Page.in_log(d: Page) -> bool { if d.log_field() is .Some(e) { e.focused } else { false } }
+priv fn Page.shown(d: Page, words: str) -> bool { d.drawn().any({ e => e.text == words || e.label == words }) }
+
+test "a job logs search keeps its keys while the caret is in it" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let app = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+        let _ = mrow.scenes.prepare(mut app, "pipeline-log-search")?
+        app.store.prefs.experimental_find = true
+        let d = page_tall(move app, 2300.0)?
+        defer d.close()
+        assert d.shown("2 of 6")
+        let at = d.log_field().get()?.rect
+        let to = ((at[0] + 4.0).to_f32(), (at[1] + 4.0).to_f32())
+        d.drag(to, to)
+        assert d.in_log()
+
+        d.send(.Key { key: .Char { ch: 'g' }, mods: ui.Mods { cmd: true } })
+        assert d.shown("3 of 6")
+        d.send(.Key { key: .Char { ch: 'g' }, mods: ui.Mods { cmd: true, shift: true } })
+        assert d.shown("2 of 6")
+        d.send(.Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true } })
+        assert d.app.find.is_none() && d.in_log()
+
+        let fx = Fx { window: MAIN }
+        mrow.detail.find.open(mut d.app, mut fx)
+        assert d.app.find.is_some()
+        d.settle()
+        let again = d.log_field().get()?.rect
+        let back = ((again[0] + 4.0).to_f32(), (again[1] + 4.0).to_f32())
+        d.drag(back, back)
+        d.press(.Escape, false)
+        assert d.app.log_finds.is_empty()
+        assert d.app.find.is_some()
+        d.send(.Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true } })
+        assert d.w.focused() == mrow.detail.find.field_id()
+        d.press(.Escape, false)
+        assert d.app.find.is_none()
+    }
+}
+
+test "the match the reader is on stands out in every dark theme" {
+    let all: Vec<kit.Pal> = [kit.Pal.new(true)]
+    for i in 0..kit.rex.COUNT { if kit.rex.THEMES[i].dark { all.push(kit.Pal.from_rex(kit.rex.THEMES[i])) } }
+    assert all.len() > 1
+    for p in all {
+        let (on, other) = (mrow.detail.find.highlight(p, 0, 1, true), mrow.detail.find.highlight(p, 0, 1, false))
+        assert on.fill.a == 1.0 && other.fill.a < 0.5
+        let .Some(ink) = on.ink else { assert false; return }
+        assert kit.contrast(ink, on.fill) >= 4.5
+        for under in [p.paper, p.well] { assert kit.contrast(on.fill, under) >= 3.0 }
+    }
+}
+
+fn Page.tip_on(mut d: Page, r: ui.Rect) -> (str, Vec<str>) needs { ui.WindowHost } {
+    d.now(.Move { x: 2.0, y: 815.0 })
+    d.settle()
+    d.now(.Move { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 })
+    d.settle()
+    if d.app.tips.target == 0 { ("", []) } else { (d.app.tips.text.clone(), d.app.tips.keys.clone()) }
+}
+
+fn Page.place_of(d: Page, role: str, words: str) -> Option<ui.Rect> {
+    for e in d.drawn() { if e.role == role && (e.label == words || e.text == words) && e.rect[1] > 60.0 && e.rect[1] + e.rect[3] < 820.0 { return .Some(ui.Rect.new(e.rect[0].to_f32(), e.rect[1].to_f32(), e.rect[2].to_f32(), e.rect[3].to_f32())) } }
+    .None
+}
+
+test "the bars buttons say the keys the commands have now" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = page_on("find-changes") { mut p =>
+            p.experimental_find = true
+            p.experimental_shortcuts = true
+            p.shortcuts.insert("find-next", "ctrl+alt+n")
+            p.shortcuts.insert("find-previous", "")
+        }?
+        defer d.close()
+        assert d.tip_on(d.place_of("button", "Next match").get()?) == ("Next match", [here("Ctrl", "⌃"), here("Alt", "⌥"), "N"])
+        assert d.tip_on(d.place_of("button", "Previous match").get()?) == ("Previous match", [])
+        assert d.tip_on(d.place_of("button", "Close").get()?) == ("Close", [here("Esc", "⎋")])
+        d.app.store.prefs.experimental_shortcuts = false
+        assert d.tip_on(d.place_of("button", "Previous match").get()?) == ("Previous match", [here("Ctrl", "⇧"), here("Shift", "⌘"), "G"])
+    }
+}
+
+test "a cut header says itself under the pointer" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let app = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+        let _ = mrow.scenes.prepare(mut app, "changes")?
+        let id = app.store.selected_id.clone() ?? ""
+        let files: Vec<data.FileDiff> = []
+        if data.loaded(app.store.diffs, id) is .Some(list) { files = list.to_owned() }
+        let long = "@@ -1,2 +1,2 @@ fn ${"a_long_name_".repeat(20)}()"
+        files[0].diff = "$long\n fn one()\n-fn two()\n+fn three()\n"
+        app.store.diffs.insert(id, .Loaded([f.clone().prepared() for f in files]))
+        let d = page_of(move app)?
+        defer d.close()
+        assert [e.text.clone() for e in d.drawn() if e.text.starts_with("@@")].contains(long)
+        assert d.tip_on(d.place_of("text", long).get()?).0 == long
+    }
+}
+
+test "a pending comments mark says who can see it" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = page_on("discussion") { mut _p => }?
+        defer d.close()
+        let at: Option<ui.Rect> = .None
+        for _ in 0..12u64 {
+            at = d.place_of("text", "Pending")
+            if at.is_some() { break }
+            d.send(.Wheel { x: 800.0, y: 500.0, dy: 300.0, precise: true })
+        }
+        assert d.tip_on(at.get()?).0 == "Only you can see this until you submit your review"
+    }
+}

@@ -1,0 +1,56 @@
+namespace diagrams
+
+priv fn test_pie(src: str) -> Pie fails { Error } {
+    let d = parse(src)?
+    let .Pie(p) = d.model else { fail .InternalError }
+    p
+}
+
+test "slices titles and show data" {
+    let p = test_pie("pie showData title Pets adopted\n\"Dogs\" : 386\n\"Cats\" : 85.5\nRats : 15\n\"Bad\" : -3\n\"Zero\" : 0\nnot a slice\n\"x\" : lots")?
+    assert p.title == .Some("Pets adopted")
+    assert p.show_data
+    assert p.slices.len() == 3
+    assert p.slices[0].0 == "Dogs" && p.slices[0].1 == 386.0
+    assert p.slices[1].0 == "Cats" && p.slices[1].1 == 85.5
+    assert p.slices[2].0 == "Rats" && p.slices[2].1 == 15.0
+    let with_colon = test_pie("pie\n  title Key: value\n  \"A: one\" : 1")?
+    assert with_colon.title == .Some("Key: value")
+    assert with_colon.slices[0].0 == "A: one"
+    assert !with_colon.show_data
+    assert !supported("pie title Empty")
+}
+
+test "numbers print short" {
+    assert number(386.0) == "386"
+    assert number(85.5) == "85.5"
+    assert number(1.0 / 3.0) == "0.33"
+}
+
+test "draws percentages and a legend" {
+    let s = diagram("pie showData\n\"Dogs\" : 70\n\"Cats\" : 26\n\"Fish\" : 4", Style.light(), fixed)?
+    let texts: Vec<str> = []
+    for label in s.labels { texts.push(label.text.clone()) }
+    for t in ["70%", "26%", "Dogs", "Cats", "Fish", "70", "4"] {
+        assert texts.contains(t)
+    }
+    assert !texts.contains("4%")
+    let budget = "pie"
+    for i in 0..=MAX_ITEMS { budget.push("\n\"s$i\" : 1") }
+    assert !supported(budget)
+}
+
+test "draws huge equal slices as fifty percent" {
+    let paint = Style.light()
+    let s = diagram("pie\n\"A\" : 1e308\n\"B\" : 1e308", paint, fixed)?
+    let size = s.size()
+    assert size.width.is_finite() && size.width > 0.0
+    assert size.height.is_finite() && size.height > 0.0
+    let fifties: u64 = 0
+    for label in s.labels {
+        if label.text == "50%" { fifties += 1 }
+    }
+    assert fifties == 2
+    let zero = Pie { slices: [("Z", 0.0)] }
+    assert draw_pie(zero, paint, fixed).is_none()
+}

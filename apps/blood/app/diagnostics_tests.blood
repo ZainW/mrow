@@ -1,0 +1,74 @@
+namespace mrow.diagnostics
+
+test "a diagnostic is added to the log" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("mrow_log")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = td.join("cache")?
+        append(dir, "one")?
+        append(dir, "two")?
+        assert std.sys.Fs.read_text("$dir/rune.log")? == "one\ntwo\n"
+    }
+}
+
+test "a full log starts over rather than growing" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("mrow_log")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = td.join("cache")?
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("$dir/rune.log", "x".repeat(LOG_LIMIT + 1))?
+        append(dir, "the newest line")?
+        assert std.sys.Fs.read_text("$dir/rune.log")? == "the newest line\n"
+    }
+}
+
+test "exactly 64 KiB still takes the next line" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("mrow_log")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = td.join("cache")?
+        std.sys.Fs.make_dir_all(dir)?
+        let before = "x".repeat(65536)
+        std.sys.write_text("$dir/rune.log", before)?
+        append(dir, "last")?
+        assert std.sys.Fs.read_text("$dir/rune.log")? == "${before}last\n"
+    }
+}
+
+test "a graphics diagnostic names the local second, severity and code" {
+    let at = data.Date.from_seconds(1772539200).local(time.TimeZone.utc())
+    assert line(at, "gpu_device_lost", "lost") == "2026-03-03 12:00:00 error gpu_device_lost: lost"
+}
+
+test "a repeated frame error is said once and device losses count separately" {
+    let seen = Map.new<str, Vec<str>>()
+    for i in 0..16u64 {
+        assert notice(mut seen, "gpu_device_lost", "lost").is_some()
+        assert notice(mut seen, "gpu_uncaptured_error", "frame $i").is_some()
+        assert notice(mut seen, "gpu_uncaptured_error", "frame $i").is_none()
+    }
+    for code in ["gpu_device_lost", "gpu_uncaptured_error"] {
+        assert notice(mut seen, code, "another") is .Some((kind, _)) && kind == "diagnostics_muted"
+        assert notice(mut seen, code, "again").is_none()
+    }
+}
+
+test "reports are written as they come, and the writer ends with the pipe" {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys } {
+        let td = std.r#test.TempDir.with_prefix("mrow_log")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let pair = std.sys.PipePair { read: -1, write: -1 }
+        ask.make_pipe(mut pair)?
+        for word in ["first", "second"] {
+            let report: [u8; 545] = [0; 545]
+            for i in 0..4u64 { report[i] = std.bytes.of_str("code")[i] }
+            for i in 0..word.len() { report[32 + i] = std.bytes.of_str(word)[i] }
+            assert std.os.Libc.write(pair.write, report[..])? == 545
+        }
+        std.sys.close_raw(pair.write)
+        record(pair.read, td.join("cache")?, time.TimeZone.utc())
+        let log = std.sys.Fs.read_text("${td.join("cache")?}/rune.log")?
+        assert log.contains("error code: first\n") && log.contains("error code: second\n")
+    }
+}

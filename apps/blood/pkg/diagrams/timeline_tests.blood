@@ -1,0 +1,5 @@
+namespace diagrams
+
+test "timeline scenes agree with Rune" {
+    provide { std.sys.Host } { corpus("timeline")? }
+}

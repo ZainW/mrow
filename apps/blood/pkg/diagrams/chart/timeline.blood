@@ -1,0 +1,198 @@
+namespace diagrams
+
+priv struct TimelinePeriod {
+    priv time: str
+    priv events: Vec<str>
+    priv section: Option<u64>
+}
+
+priv struct Timeline {
+    priv title: Option<str> = .None
+    priv sections: Vec<str> = []
+    priv periods: Vec<TimelinePeriod> = []
+    priv down: bool
+}
+
+priv fn parse_timeline(kind: str, header: SourceLine, body: [SourceLine], max_items: u64) -> Timeline fails { Error } {
+    let direction = trim_unicode(header.text)
+    let t = Timeline { down: direction == "TD" || direction == "TB" }
+    let items: u64 = 0
+    let skipped = Skipped {}
+    for line in body {
+        if word(line.text, "title") is .Some(rest) {
+            let title = clean(rest)
+            t.title = if title.is_empty() { .None } else { .Some(title) }
+            continue
+        }
+        if word(line.text, "section") is .Some(rest) {
+            if items + 1 > max_items { fail item_limit(kind, max_items) }
+            t.sections.push(clean(rest))
+            items += 1
+            continue
+        }
+        if line.text.starts_with("accTitle") || line.text.starts_with("accDescr") { continue }
+        let parts = line.text.split_views(":")
+        let time = clean(parts[0])
+        let events: Vec<str> = []
+        for i in 1..parts.len() {
+            let event = clean(parts[i])
+            if !event.is_empty() { events.push(move event) }
+        }
+        items += events.len()
+        if !time.is_empty() { items += 1 }
+        if items > max_items { fail item_limit(kind, max_items) }
+        if time.is_empty() {
+            let n = t.periods.len()
+            if n > 0 {
+                t.periods[n - 1].events.append_move(move events)
+            } else {
+                skipped.record(line.line, line.text)
+            }
+            continue
+        }
+        let section: Option<u64> = if t.sections.is_empty() { .None } else { .Some(t.sections.len() - 1) }
+        t.periods.push(TimelinePeriod { time, events, section })
+    }
+    if t.periods.is_empty() { fail skipped.no_items(kind) }
+    t
+}
+
+priv const TIMELINE_COL: f32 = 136.0
+priv const TIMELINE_GAP: f32 = 12.0
+priv const TIMELINE_PAD: Point = Point { x: 10.0, y: 7.0 }
+
+priv fn timeline_x(i: u64) -> f32 { i.to_f32() * (TIMELINE_COL + TIMELINE_GAP) }
+
+priv fn period_hue(t: Timeline, i: u64) -> f32 { hue(t.periods[i].section ?? i) }
+
+priv fn draw_timeline(t: Timeline, paint: Style, metric: Run -> Size) -> Option<Scene> {
+    let n = t.periods.len().to_f32()
+    let plot_room = chart_room(paint, 0.0)
+    if t.down || n * TIMELINE_COL + (n - 1.0) * TIMELINE_GAP > plot_room / 0.75 {
+        return draw_timeline_down(t, paint, metric)
+    }
+    let head = bold(paint.font)
+    let note = small(paint)
+    let inner = TIMELINE_COL - 2.0 * TIMELINE_PAD.x
+    let times: Vec<Measured> = []
+    let box_h: f32 = 0.0
+    for p in t.periods {
+        let m = measure_wrap(p.time, head, inner, metric)
+        box_h = box_h.max(m.size.y)
+        times.push(move m)
+    }
+    box_h += 2.0 * TIMELINE_PAD.y
+    let events: Vec<Vec<Measured>> = []
+    for p in t.periods {
+        let column: Vec<Measured> = []
+        for e in p.events { column.push(measure_wrap(e, note, inner, metric)) }
+        events.push(move column)
+    }
+
+    let c = Canvas {}
+    let y: f32 = 0.0
+    if !t.sections.is_empty() {
+        let titles: Vec<Measured> = []
+        let band: f32 = 0.0
+        for s in t.sections {
+            let m = measure_wrap(s, head, 4.0 * TIMELINE_COL, metric)
+            band = band.max(m.size.y)
+            titles.push(move m)
+        }
+        band += 2.0 * TIMELINE_PAD.y
+        section_bands(mut c, titles, t.periods.len(), { i => t.periods[i].section }, timeline_x, TIMELINE_COL, 0.0, band, head, paint)
+        y = band + 10.0
+    }
+    let line_y = y + box_h + 18.0
+    for i in 0..times.len() {
+        let h = period_hue(t, i)
+        let x = timeline_x(i)
+        let mid = x + TIMELINE_COL / 2.0
+        let ey = line_y + 18.0
+        let end = line_y
+        let boxes: Vec<(f32, f32)> = []
+        for e in events[i] {
+            let eh = e.size.y + 2.0 * TIMELINE_PAD.y
+            boxes.push((ey, eh))
+            end = ey + eh / 2.0
+            ey += eh + 8.0
+        }
+        c.dashed([pt(mid, y + box_h), pt(mid, end)], 1.0, strong(paint, h).alpha(0.6), 4.0, 3.0)
+        c.shape(rounded_rect(x, y, x + TIMELINE_COL, y + box_h, 6.0), soft(paint, h), strong(paint, h), 1.0)
+        c.label(times[i], pt(mid, y + box_h / 2.0), head, paint.palette.text, .Center)
+        for k in 0..boxes.len() {
+            let (top, eh) = boxes[k]
+            c.shape(rounded_rect(x + 6.0, top, x + TIMELINE_COL - 6.0, top + eh, 5.0),
+                    paint.palette.node_fill, strong(paint, h).alpha(0.55), 1.0)
+            c.label(events[i][k], pt(mid, top + eh / 2.0), note, paint.palette.text, .Center)
+        }
+    }
+    let right = timeline_x(t.periods.len() - 1) + TIMELINE_COL + 14.0
+    c.stroke([pt(-6.0, line_y), pt(right - 8.0, line_y)], false, 2.0, paint.palette.line)
+    c.fill(arrowhead(pt(right, line_y), pt(1.0, 0.0), 10.0, 9.0), paint.palette.line)
+    c.finish_fit(sanitize_fit_paint(paint))
+}
+
+priv fn draw_timeline_down(t: Timeline, paint: Style, metric: Run -> Size) -> Option<Scene> {
+    let head = bold(paint.font)
+    let note = small(paint)
+    let times: Vec<Measured> = []
+    let tw: f32 = 0.0
+    for p in t.periods {
+        let m = measure_wrap(p.time, head, 140.0, metric)
+        tw = tw.max(m.size.x)
+        times.push(move m)
+    }
+    let spine = tw + 18.0
+    let x0 = spine + 18.0
+    let x1 = chart_room(paint, 0.0).max(x0 + 160.0)
+    let c = Canvas {}
+    let y: f32 = 0.0
+    let section: Option<u64> = .None
+    for i in 0..t.periods.len() {
+        let p = t.periods[i]
+        let m = times[i]
+        if p.section != section && p.section is .Some(s) {
+            section = .Some(s)
+            let title = measure_wrap(t.sections[s], head, x1 - 2.0 * TIMELINE_PAD.x, metric)
+            let band = title.size.y + 2.0 * TIMELINE_PAD.y
+            let fill = solid(paint, hue(s))
+            c.fill(rounded_rect(0.0, y, x1, y + band, 6.0), fill)
+            c.label_at(title, pt(TIMELINE_PAD.x, y + TIMELINE_PAD.y), head, ink(fill), .Start)
+            y += band + 10.0
+        }
+        let h = period_hue(t, i)
+        let chips: Vec<Measured> = []
+        let at: Vec<Point> = []
+        let cx = x0
+        let cy = y
+        let row_h: f32 = 0.0
+        for e in p.events {
+            let chip = measure_wrap(e, note, (x1 - x0 - 2.0 * TIMELINE_PAD.x).max(24.0), metric)
+            let w = chip.size.x + 2.0 * TIMELINE_PAD.x
+            if cx > x0 && cx + w > x1 {
+                cx = x0
+                cy += row_h + 6.0
+                row_h = 0.0
+            }
+            at.push(pt(cx, cy))
+            cx += w + 6.0
+            row_h = row_h.max(chip.size.y + 2.0 * TIMELINE_PAD.y)
+            chips.push(move chip)
+        }
+        let row_bottom = (cy + row_h).max(y + m.size.y + 2.0 * TIMELINE_PAD.y)
+        let mid = y + (m.size.y + 2.0 * TIMELINE_PAD.y) / 2.0
+        c.label_at(m, pt(spine - 14.0 - m.size.x, mid - m.size.y / 2.0), head, paint.palette.text, .End)
+        c.stroke([pt(spine, y - 5.0), pt(spine, row_bottom + 5.0)], false, 2.0, paint.palette.line)
+        c.shape(ellipse(pt(spine, mid), 5.0, 5.0), solid(paint, h), paint.palette.surface, 2.0)
+        for k in 0..chips.len() {
+            let a = at[k]
+            let w = chips[k].size.x + 2.0 * TIMELINE_PAD.x
+            let ch = chips[k].size.y + 2.0 * TIMELINE_PAD.y
+            c.shape(rounded_rect(a.x, a.y, a.x + w, a.y + ch, 5.0), soft(paint, h), strong(paint, h).alpha(0.6), 1.0)
+            c.label_at(chips[k], pt(a.x + TIMELINE_PAD.x, a.y + TIMELINE_PAD.y), note, paint.palette.text, .Start)
+        }
+        y = row_bottom + 10.0
+    }
+    c.finish(1.0, paint)
+}

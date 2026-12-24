@@ -1,0 +1,240 @@
+namespace ui.transform_tests
+
+priv struct Card { image: ui.ImageId, scale: f32, nested: bool = false, moving: bool = false, open: bool = true }
+
+priv fn draw(c: Card, mut v: ui.View<u64>) {
+    let white = ui.Color.srgb(255,255,255,1.0)
+    let black = ui.Color.srgb(0,0,0,1.0)
+    let bg = v.style(ui.Style { bg: .Some(white) })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
+        if !c.open { return }
+        let st = v.style(ui.Style { bg: .Some(black), clip_children: true, radius: 24.0,
+            shadow_alpha: 1.0, shadow_blur: 8.0, shadow_dy: 8.0 })
+        v.col("panel", ui.Box { w: .Fixed(160.0), h: .Fixed(120.0), style: st }) { mut v =>
+            if c.moving {
+                v.presence(ui.Presence { from: ui.Transform { scale: 0.5, opacity: 0.0, x: 1.0, y: 0.0 },
+                    enter: .Spring(0.20), exit: .Spring(0.15) })
+            } else { v.transform(ui.Transform { scale: c.scale, x: 1.0, y: 0.0 }) }
+            v.stack("picture", ui.Box { w: .Fill, h: .Fixed(60.0) }) { mut v =>
+                if c.nested { v.transform(ui.Transform { scale: 0.5, opacity: 0.5, x: 0.0, y: 0.0 }) }
+                v.image("red", ui.Size { w: 160.0, h: 60.0 }, c.image)
+                v.on_click(1)
+            }
+            let ink = v.style(ui.Style { color: .Some(white) })
+            v.text_box("title", "MMMMMMMM", .Fill, .Fixed(24.0), ink)
+            v.canvas_static("marks", ui.Size { w: 160.0, h: 30.0 }) { mut ctx =>
+                ctx.line(ui.canvas.Pt.new(8.0, 12.0), ui.canvas.Pt.new(66.0, 12.0), ui.canvas.StrokeStyle { ink: white, width: 8.0 })
+                ctx.tri(ui.canvas.Pt.new(80.0, 2.0), ui.canvas.Pt.new(140.0, 2.0), ui.canvas.Pt.new(80.0, 28.0), white, white, white, 0)
+            }
+        }
+        v.rect("sibling", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), style: st })
+    }
+}
+
+priv fn frame(mut w: ui.Scene<u64>, mut sh: ui.Window, c: Card, ms: u64, rebuild: bool) needs { ui.WindowHost } {
+    w.now_ns = ms * 1_000_000
+    if rebuild { w.invalidate() } else { w.pending = .Paint }
+    let kind = w.step_host_with(c, mut sh, draw)
+    if !rebuild { assert kind is .Paint }
+    let _ = sh.present_offscreen(mut w, kind, true)
+}
+
+test "the exiting layer keeps its pixels and velocity but no hit or layout slot" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(200.0, 160.0, "Exit", .Dark, .Headless { scale: .Scale1x })
+        defer sh.close()
+        assert sh.is_open()
+        let red: [u8; 4] = [255,0,0,255]
+        let c = Card { image: sh.upload_image(red, 1, 1), scale: 1.0, moving: true, open: false }
+        let w = ui.Scene.open<u64>(32, 200.0, 160.0)
+        let id = ui.key("root").child("panel")
+        frame(mut w, mut sh, c, 0, true)
+        c.open = true
+        frame(mut w, mut sh, c, 100, true)
+        assert w.rect_of(id).get()?.w == 80.0 && w.wants_frame_now()
+        frame(mut w, mut sh, c, 170, false)
+        let width = w.rect_of(id).get()?.w
+        assert width > 120.0 && width < 160.0
+        c.open = false
+        frame(mut w, mut sh, c, 170, true)
+        assert w.rect_of(id).is_none() && w.slab.out.hits.is_empty()
+        assert (w.slab.shown.presented[1].w - width).abs() < 0.001
+        frame(mut w, mut sh, c, 172, false)
+        assert w.slab.shown.presented[1].w > width
+        frame(mut w, mut sh, c, 200, false)
+        let exit_w = w.slab.shown.presented[1].w
+        assert exit_w < width
+        let bytes = std.buf.filled<u8>(200*160*4, 0u8)
+        let p = std.buf.slice_u8_mut(mut bytes, 0, 200*160*4)
+        assert sh.read_pixels(mut p) == 200*160*4
+        assert p[(15*200+120)*4+2] > p[(15*200+120)*4+1]
+        assert sh.core.fb.runs.len() == 1 && sh.core.fb.images.len() == 1
+        assert sh.core.fb.tris.len() == 1 && sh.core.fb.strokes.len() == 1
+        c.open = true
+        frame(mut w, mut sh, c, 200, true)
+        assert (w.rect_of(id).get()?.w - exit_w).abs() < 0.001
+        frame(mut w, mut sh, c, 202, false)
+        assert w.rect_of(id).get()?.w < exit_w
+        frame(mut w, mut sh, c, 900, false)
+        assert w.rect_of(id).get()?.w == 160.0
+        c.open = false
+        frame(mut w, mut sh, c, 901, true)
+        frame(mut w, mut sh, c, 1500, false)
+        assert w.slab.shown.id.len() == 1 && !w.wants_frame_now()
+    }
+}
+
+priv fn pixel(p: [u8], x: u64, y: u64) -> u64 {
+    let at = (y * 200 + x) * 4
+    p[at].to_u64() + p[at+1].to_u64() + p[at+2].to_u64()
+}
+
+priv fn orange(scale: f32, mut v: ui.View<u64>) {
+    let bg = v.style(ui.Style { bg: .Some(ui.Color.srgb(0,0,0,1.0)) })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
+        v.col("panel", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.transform(ui.Transform { scale })
+            let ink = v.style(ui.Style { color: .Some(ui.Color.srgb(255,255,255,1.0)) })
+            v.text_box("line", "🍊", .Fill, .Fixed(32.0), ink)
+        }
+    }
+}
+
+test "a colour glyph keeps its own ink when scaled and when its resting quads are reused" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(96.0, 64.0, "Colour", .Dark, .Headless { scale: .Scale1x })
+        defer sh.close()
+        assert sh.is_open()
+        let w = ui.Scene.open<u64>(16, 96.0, 64.0)
+        defer w.close()
+        for scale in [1.0f32, 0.9f32, 0.8f32] {
+            w.invalidate()
+            let kind = w.step_host_with(scale, mut sh, orange)
+            let _ = sh.present_offscreen(mut w, kind, true)
+            let bytes = std.buf.filled<u8>(96*64*4, 0u8)
+            let p = std.buf.slice_u8_mut(mut bytes, 0, 96*64*4)
+            assert sh.read_pixels(mut p) == 96*64*4
+            let coloured: u64 = 0
+            for i in 0..6144u64 {
+                if p[i*4+2].to_u64() > p[i*4].to_u64() + 40 { coloured += 1 }
+            }
+            // A host without a colour emoji face has monochrome text even at rest.
+            if scale == 1.0 && coloured == 0 { return }
+            assert coloured > 5
+        }
+    }
+}
+
+test "a scaled subtree paints its clipped picture, glyphs and shadow and moves only its own hits" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(200.0, 160.0, "Transform", .Dark, .Headless { scale: .Scale1x })
+        defer sh.close()
+        assert sh.is_open()
+        let red: [u8; 4] = [255,0,0,255]
+        let image = sh.upload_image(red, 1, 1)
+        assert !image.is_none()
+        let w = ui.Scene.open<u64>(32, 200.0, 160.0)
+        let c = Card { image, scale: 1.0 }
+        let root = ui.key("root")
+        let pic = root.child("panel").child("picture").child("red")
+        for step in 0..3u64 {
+            c.scale = if step == 0 { 1.0 } else { 0.5 }
+            c.nested = step == 2
+            w.invalidate()
+            let kind = w.step_host_with(c, mut sh, draw)
+            let _ = sh.present_offscreen(mut w, kind, true)
+            let bytes = std.buf.filled<u8>(200*160*4, 0u8)
+            let p = std.buf.slice_u8_mut(mut bytes, 0, 200*160*4)
+            assert sh.read_pixels(mut p) == 200*160*4
+            assert w.rect_of(root.child("sibling")).get()?.y == 120.0
+            let r = w.rect_of(pic).get()?
+            let hit = w.slab.out.hits.find_index({ h => h.id == pic }).get()?
+            assert w.slab.out.hits[hit].at == r
+            if step == 0 {
+                assert r == ui.Rect.new(0.0, 0.0, 160.0, 60.0)
+                assert pixel(p, 40, 15) == 255
+                continue
+            }
+            assert pixel(p, 40, 15) == 765
+            assert pixel(p, 80, 0) > 700
+            assert pixel(p, 120, 63) < 750
+            assert pixel(p, 120, 85) == 765
+            assert pixel(p, 100, 48) > 700 && pixel(p, 128, 46) > 700
+            if step == 1 {
+                assert r == ui.Rect.new(80.0, 0.0, 80.0, 30.0)
+                assert pixel(p, 90, 10) == 255
+            } else {
+                assert r == ui.Rect.new(80.0, 0.0, 40.0, 15.0)
+                assert pixel(p, 90, 10) > 50 && pixel(p, 90, 10) < 240
+                assert pixel(p, 130, 10) == 0
+            }
+            let lit: u64 = 0
+            for y in 30..42u64 {
+                for x in 80..155u64 {
+                    if pixel(p, x, y) > 100 { lit += 1; assert x < 132 }
+                }
+            }
+            assert lit > 30
+        }
+    }
+}
+
+priv fn squeezed(s: u64, mut v: ui.View<u64>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(20.0) }) { mut v =>
+        v.row("button", ui.Box { w: .Fixed(100.0), h: .Fixed(40.0) }) { mut v =>
+            v.press_scale(0.9)
+            v.on_click(1)
+        }
+    }
+}
+
+priv fn count(mut s: u64, move m: u64, move c: ui.Cmds<u64>) -> ui.Cmds<u64> { s += m; move c }
+
+/// Paints at `ms` without drawing again, and says how wide the button is shown.
+priv fn width_at(mut w: ui.Scene<u64>, s: u64, ms: u64) -> f32 {
+    w.now_ns = ms * 1_000_000
+    w.pending = w.pending.join(.Paint)
+    assert w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, squeezed) is .Paint
+    (w.rect_of(ui.key("root").child("button")) ?? ui.Rect.zero()).w
+}
+
+test "a pressed control shrinks on Rune's springs, takes a press on its edge, and never draws again" {
+    let w = ui.Scene.open<u64>(16, 200.0, 160.0)
+    let clicks: u64 = 0
+    let _ = w.step_with(clicks, mut ui.FakeShell {}, ui.OutlineText {}, squeezed)
+    // Its left edge, which the shrunk button is 5 points clear of.
+    let (x, y): (f32, f32) = (20.5, 40.0)
+    w.input_with(mut clicks, .Move { x, y }, squeezed, count)
+    assert width_at(mut w, clicks, 1000) == 100.0
+    w.input_with(mut clicks, .Down { x, y }, squeezed, count)
+    assert width_at(mut w, clicks, 1000) == 100.0
+    let down = ui.motion.sample(ui.motion.Spring { duration: 0.1, bounce: 0.0 }, 1.0, 0.0, 0.9, 0.05)
+    assert (width_at(mut w, clicks, 1050) - 100.0 * down.x).abs() < 0.01
+    assert (width_at(mut w, clicks, 1600) - 90.0).abs() < 0.01
+    let button = ui.key("root").child("button")
+    let hit = w.slab.out.hits.find_index({ h => h.id == button }).get()?
+    assert w.slab.out.hits[hit].at == ui.Rect.new(20.0, 20.0, 100.0, 40.0)
+    // Off the button it lets go, and back over it, it's held again.
+    w.input_with(mut clicks, .Move { x: 150.0, y }, squeezed, count)
+    let _ = width_at(mut w, clicks, 1600)
+    let up = ui.motion.sample(ui.motion.Spring { duration: 0.25, bounce: 0.15 }, 0.9, 0.0, 1.0, 0.1)
+    assert (width_at(mut w, clicks, 1700) - 100.0 * up.x).abs() < 0.01
+    assert width_at(mut w, clicks, 3000) == 100.0 && !w.wants_frame_now()
+    w.input_with(mut clicks, .Move { x, y }, squeezed, count)
+    let _ = width_at(mut w, clicks, 3000)
+    assert (width_at(mut w, clicks, 3600) - 90.0).abs() < 0.01 && clicks == 0
+    w.input_with(mut clicks, .Up { x, y }, squeezed, count)
+    assert clicks == 1
+}
+
+test "a pressed control keeps its size without full motion" {
+    for pref in [ui.MotionPref.Reduced, ui.MotionPref.Instant] {
+        let w = ui.Scene.open<u64>(16, 200.0, 160.0)
+        w.prefer(pref)
+        let clicks: u64 = 0
+        let _ = w.step_with(clicks, mut ui.FakeShell {}, ui.OutlineText {}, squeezed)
+        w.input_with(mut clicks, .Move { x: 60.0, y: 40.0 }, squeezed, count)
+        w.input_with(mut clicks, .Down { x: 60.0, y: 40.0 }, squeezed, count)
+        for ms in [1000u64, 1050u64, 1600u64] { assert width_at(mut w, clicks, ms) == 100.0 }
+    }
+}

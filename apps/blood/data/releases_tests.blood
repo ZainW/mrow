@@ -1,0 +1,80 @@
+namespace data.releases
+
+priv fn note(version: str, headline: str) -> Release { Release { version: version.clone(), headline: headline.clone(), hero: .None, features: [], also: [] } }
+
+priv fn shown(running: str, seen: str, fresh: bool) -> str {
+    let notes: Vec<Release> = [note("0.4.0", "Four"), note("0.2.0", "Two")]
+    if due(notes, running, seen, fresh) is .Some(r) { r.version.clone() } else { "" }
+}
+
+test "a fresh install shows nothing" {
+    assert shown("0.4.0", "", true) == ""
+}
+
+test "an update from before the sheet existed shows the notes" {
+    assert shown("0.4.0", "", false) == "0.4.0"
+}
+
+test "notes already seen stay closed" {
+    assert shown("0.4.0", "0.4.0", false) == ""
+}
+
+test "a version with no notes shows nothing new" {
+    assert shown("0.4.1", "0.4.0", false) == ""
+    assert shown("0.4.1", "0.3.1", false) == "0.4.0"
+    assert shown("0.3.1", "", false) == "0.2.0"
+    assert shown("0.1.0", "", false) == ""
+}
+
+test "what's seen only moves forward" {
+    assert seen_now("") == data.update.VERSION
+    assert seen_now("0.0.1") == data.update.VERSION
+    assert seen_now("999.0.0") == "999.0.0"
+}
+
+test "the changelog link matches the site's anchors" {
+    assert changelog_url("0.4.0") == "https://mrow.wania.app/changelog#v0-4-0"
+}
+
+test "the release page gets the sheet's words with the demo under its title" {
+    let notes = all()?
+    let .Some(r) = entry(notes, "0.4.0") else { assert false; return }
+    let .Some(hero) = r.hero else { assert false; return }
+    let md = markdown(r, .Some("https://example.com/demo.gif"))
+    assert md.starts_with("## ${r.headline}\n\n### ${hero.title}\n\n![")
+    assert md.contains("(https://example.com/demo.gif)\n\n")
+    for f in r.features { assert md.contains("### ${f.title}\n\n${f.body}\n") }
+    assert md.contains("- ${r.also[0]}\n")
+    assert !markdown(r, .None).contains("![")
+    assert entry(notes, "0.0.1") is .None
+}
+
+test "the table is newest first with a demo per hero" {
+    let notes = all()?
+    for i in 1..notes.len() { assert data.update.newer(notes[i - 1].version, notes[i].version) }
+    for r in notes {
+        assert r.hero.is_some() || !r.features.is_empty()
+        if r.hero is .Some(hero) { assert !hero.demo.chapters().is_empty() }
+    }
+    for demo in [Demo.CommitByCommit, .ReturnVisit] {
+        let played = false
+        for r in notes {
+            if r.hero is .Some(hero) && hero.demo == demo { played = true }
+        }
+        assert played
+    }
+}
+
+test "the json parses with valid versions newest first" {
+    let notes = all()?
+    assert !notes.is_empty()
+    for r in notes {
+        let parts = r.version.split(".")
+        assert parts.len() == 3
+        for part in parts {
+            let number: Option<u64> = try std.num.parse_u64(part)
+            assert number is .Some(_)
+        }
+    }
+    for i in 1..notes.len() { assert data.update.newer(notes[i - 1].version, notes[i].version) }
+}

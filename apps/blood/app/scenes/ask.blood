@@ -1,0 +1,101 @@
+namespace mrow.scenes
+
+priv fn conversation(mut s: Setup) {
+    s.ask_visible = true
+    let editing = s.name == "ask-edit" || s.name == "ask-edit-new"
+    if editing {
+        s.store.set_mode(.Mine, s.now)
+        s.store.prefs.ask_can_edit = true
+        let _ = s.ask.settings(s.store.prefs)
+        select(mut s, "90")
+    }
+    let .Some(id) = s.store.selected_id.clone() else { return }
+    let checkout = if editing { "/Users/robin/code/hooks" } else { "/Users/robin/code/ledger" }
+    let working = s.name == "ask-chat" || s.name == "ask-steer"
+    let entries: Vec<(ask.EntryKind, str, f64)> = match s.name {
+        "ask-long" | "ask-bench" => mrow.fixtures.long_chat(60),
+        "ask-chat" | "ask-steer" => [
+            (.Question, "What could break, and where should I look first?", 60.0),
+            (.Context, "Description, 3 changed files, 2 threads", 60.0),
+            (.Thought, "The job now holds a cursor across batches. If the replica lags, a batch could miss rows written after the cursor was taken, so the export would be short without any error.", 52.0),
+            (.Tool { kind: "read", done: .Some(true) }, "Read src/export/job.rs (1 - 80)", 40.0),
+            (.Tool { kind: "search", done: .Some(true) }, "Grep \"Cursor::after\" in src", 30.0),
+            (.Answer, "Two places deserve a look first.\n\n1. **Replica lag.** `ExportJob` takes its cursor from the replica, so rows written in the last second or two can be skipped. Nothing reports it, the file is just short.\n2. **The batch size.** `Batch::rows(5_000)` is fixed; a ledger with very wide rows could still hold the connection for a while.\n\n```src/export/job.rs lines 28–31\nlet rows = replica.rows(self.ledger, self.cursor.after(), self.batch)?;\nwriter.write_all(&rows)?;\nself.cursor = rows.last_cursor();\n```\n\nI’d add a check that compares the exported count with the primary’s once the job ends.", 20.0),
+            (.Question, "Is there a test for the empty ledger case?", 6.0),
+            (.Tool { kind: "read", done: .None }, "Read tests/export_test.rs", 2.0),
+        ],
+        "load-failed" => [
+            (.Question, "What could break, and where should I look first?", 60.0),
+            (.Failure, "Cursor stopped answering: the connection closed before the reply ended.", 50.0),
+        ],
+        "ask-comment" => [
+            (.Question, "Draft comments for the replica lag problem.", 40.0),
+            (.Context, "Description, 3 changed files, 2 threads", 40.0),
+            (.Tool { kind: "read", done: .Some(true) }, "Read src/export/job.rs (1 - 80)", 30.0),
+            (
+                .Answer,
+                "One on the cursor, and one for the whole change:\n\n```comment src/export/job.rs:15\nThe cursor comes from the replica, so rows written in the last second or two before a batch can be skipped. Could the job take its first cursor from the primary?\n```\n\n```comment\nThe export can come out short without an error when the replica lags. A check that compares the exported row count with the primary's when the job ends would catch it.\n```",
+                10.0,
+            ),
+        ],
+        "ask-edit" => [
+            (.Question, "Address the open review threads: make the changes, then run the relevant tests", 90.0),
+            (.Context, "Description, 2 changed files, 2 threads", 90.0),
+            (.Thought, "Maya wants the signature compared in constant time, and the second thread asks for a test with a stale timestamp.", 84.0),
+            (.Tool { kind: "read", done: .Some(true) }, "Read src/hooks/receive.rs", 80.0),
+            (.Tool { kind: "edit", done: .Some(true) }, "Edit src/hooks/receive.rs", 70.0),
+            (.Tool { kind: "edit", done: .Some(true) }, "Edit tests/hooks.rs", 60.0),
+            (.Tool { kind: "execute", done: .Some(true) }, "cargo test --test hooks", 50.0),
+            (.Answer, "Both threads are addressed.\n\n- **Constant-time compare.** `verify` now checks the signature with `subtle::ConstantTimeEq` instead of `==`.\n- **Stale timestamps.** A new test, `rejects_a_stale_timestamp`, sends a delivery signed six minutes ago and expects a 401.\n\nI ran `cargo test --test hooks`: all 9 tests pass. Nothing is committed yet.", 20.0),
+        ],
+        _ => [],
+    }
+    s.ask.insert_fixture(id, .Some(checkout), entries, if working { .Working } else { .Idle }, s.now.ms.to_f64() / 1000.0)
+    if editing { s.ask.chat_mut(id) { mut c => c.mine = true } }
+    match s.name {
+        "load-failed" => {
+            s.store.discussions.insert(id, .Failed("the forge answered 502 Bad Gateway."))
+            s.pending_jump = .Some(.Tab(.Conversation))
+        },
+        "ask-edit" => {
+            s.ask.chat_mut(id) { mut c =>
+                c.reach = .Edit
+                c.workspace = .Some(ask.workspace.Workspace {
+                    folder: "/Users/robin/Library/Application Support/Mrow/worktrees/fieldnotes-hooks/robin-verify-signatures-5c1e09ab",
+                    detached_from: .Some("origin"), at_tip: true,
+                })
+            }
+        },
+        "ask-steer" => s.ask.steer(id, "Skip the tests for now. Is the cursor safe if the job restarts halfway?"),
+        "hunk-ask" => s.pending_jump = .Some(.Tab(.Changes)),
+        "ask-review" => {
+            s.pending_jump = .Some(.Tab(.Changes))
+            let pending = held(threads(s, id))
+            s.ask.chat_mut(id) { mut c =>
+                c.attachment = ask.review.attachment(pending)
+                c.draft = ask.review.CHECK_REVIEW.clone()
+            }
+        },
+        _ => {}
+    }
+}
+
+priv fn held(list: Vec<data.Discussion>) -> Vec<ask.review.Held> {
+    let out: Vec<ask.review.Held> = []
+    for t in list {
+        let reply: Option<str> = .None
+        for n in t.notes {
+            if !n.pending {
+                if !n.system && reply is .None { reply = .Some(n.author.username.clone()) }
+                continue
+            }
+            let h = ask.review.Held { body: n.body.clone(), reply_to: reply.clone() }
+            if n.position is .Some(p) {
+                h.path = p.new_path.clone()
+                if p.new_line is .Some(number) { h.line = .Some(":$number") }
+            }
+            out.push(h)
+        }
+    }
+    out
+}

@@ -1,0 +1,90 @@
+namespace mrow.diagnostics
+
+priv const LOG_LIMIT: u64 = 64 * 1024
+
+priv fn append(dir: str, line: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let path = std.path.join(dir, "rune.log")
+    let full = (try std.sys.Fs.stat(path)) is .Ok(info) && info.len > LOG_LIMIT
+    let file = std.sys.Fs.open(path, if full { .Truncate } else { .Append })?
+    let wrote = try std.sys.Fs.write_all(file, "$line\n")
+    std.sys.Fs.close(move file)?
+    wrote?
+}
+
+priv fn line(at: std.time.DateTime, code: str, message: str) -> str {
+    let severity = match code {
+        "gpu_software_fallback" | "diagnostics_muted" => "degraded"
+        "gpu_surface_give_up" => "fatal"
+        _ => "error"
+    }
+    "${std.time.format_civil(at, "%Y-%m-%d %H:%M:%S")} $severity $code: $message"
+}
+
+pub fn listen() -> std.sys.PipePair needs { std.sys.ProcSys, std.os.Libc, mrow.Native } {
+    let pair = std.sys.PipePair { read: -1, write: -1 }
+    if (try ask.make_pipe(mut pair)).is_err() { return pair }
+    // Only the writer is nonblocking: a driver callback must never wait for disk.
+    if (try std.os.Libc.fcntl(pair.write, std.os.F_SETFL, std.os.O_NONBLOCK)).is_err() {
+        std.sys.close_raw(pair.read)
+        std.sys.close_raw(pair.write)
+        return std.sys.PipePair { read: -1, write: -1 }
+    }
+    mrow.Native.diagnostics(pair.write)
+    pair
+}
+
+pub fn stop(fd: i32) needs { std.os.Libc, mrow.Native } {
+    if fd < 0 { return }
+    mrow.Native.diagnostics(-1)
+    std.sys.close_raw(fd)
+}
+
+priv fn field(bytes: [u8]) -> str {
+    let n: u64 = 0
+    while n < bytes.len && bytes[n] != 0 { n += 1 }
+    std.text.from_utf8_lossy(bytes[..n])
+}
+
+/// Rune bounds each code separately. Device losses are events, even when the reason repeats.
+priv fn notice(mut seen: Map<str, Vec<str>>, code: str, message: str) -> Option<(str, str)> {
+    let discrete = code == "gpu_device_lost"
+    let count: u64 = 0
+    if seen.get_view(code) is .Some(lines) {
+        count = lines.len()
+        if count > 16 || (!discrete && lines.contains(message)) { return .None }
+    } else { seen.insert(code.clone(), []) }
+    let _ = seen.modify(code) { mut lines => lines.push(message.clone()) }
+    if count == 16 {
+        let kind = if discrete { "" } else { " distinct" }
+        return .Some(("diagnostics_muted", "16$kind `$code` diagnostics emitted; further diagnostics for this code are muted"))
+    }
+    .Some((code.clone(), message.clone()))
+}
+
+pub fn record(fd: i32, dir: str, zone: time.TimeZone) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Poll, std.sys.Stdio } {
+    if fd < 0 { return }
+    defer std.sys.close_raw(fd)
+    let .Ok(poll) = try std.sys.Poll.open() else { return }
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    if (try std.sys.Poll.register(mut poll, fd, std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))).is_err() { return }
+    let events: Vec<std.sys.PollEvent> = []
+    let seen = Map.new<str, Vec<str>>()
+    // wgpu_linux.c: 32 bytes of code and up to 512 bytes of message plus its terminator.
+    let report: [u8; 545] = [0; 545]
+    loop {
+        // Sleep here and not in the read: the task pool looks after a thread in a blocking read several times a second.
+        while (try std.sys.Poll.wait(mut poll, mut events, .None)) is .Ok(0) {}
+        let n: u64 = 0
+        while n < 545 {
+            let got = std.sys.read_raw(fd, mut report[n..]) ?? 0
+            if got == 0 { return }
+            n += got
+        }
+        let .Some((code, message)) = notice(mut seen, field(report[..32]), field(report[32..])) else { continue }
+        let text = line(data.Date.now().local(zone), code, message)
+        let saved = try append(dir, text)
+        let suffix = if saved.is_err() { " (couldn’t write rune.log)" } else { "" }
+        if (try std.sys.Stdio.write_err_bytes_no_sigpipe("rune: $text$suffix\n")).is_err() { continue }
+    }
+}

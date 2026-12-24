@@ -1,0 +1,95 @@
+namespace kit
+
+pub const DIFF_CHUNK: u64 = 128
+pub const DIFF_RUNS_ENTRIES: u64 = 512
+pub const DIFF_RUNS_BYTES: u64 = 1572864
+
+@derive(Copy, Eq, Show)
+pub struct DiffRun { pub from: u32, pub to: u32, pub tag: u32 }
+
+struct DiffChunk { starts: Vec<u32>, runs: Vec<kit.DiffRun> }
+
+fn DiffChunk.bytes(c: DiffChunk) -> u64 { 48 + c.starts.len() * 4 + c.runs.len() * 12 }
+
+pub struct DiffRuns {
+    chunks: Map<u64, DiffChunk> = Map.new<u64, DiffChunk>()
+    order: Vec<u64> = []
+    held: u64 = 0
+    pub max_entries: u64 = DIFF_RUNS_ENTRIES
+    pub max_bytes: u64 = DIFF_RUNS_BYTES
+    pub dropped: u64 = 0
+    none: Vec<kit.DiffRun> = []
+}
+
+pub fn DiffRuns.with_limits(max_entries: u64, max_bytes: u64) -> kit.DiffRuns { kit.DiffRuns { max_entries, max_bytes } }
+
+pub fn diff_chunk_key(file: u64, text: bool, line: u64) -> u64 { (file << 33) | ((if text { 1u64 } else { 0u64 }) << 32) | (line / DIFF_CHUNK) }
+
+pub fn DiffRuns.len(r: kit.DiffRuns) -> u64 { r.order.len() }
+pub fn DiffRuns.bytes(r: kit.DiffRuns) -> u64 { r.held }
+pub fn DiffRuns.has(r: kit.DiffRuns, key: u64) -> bool { r.chunks.contains(key) }
+
+fn DiffRuns.drop_first(mut r: kit.DiffRuns, n: u64) {
+    if n == 0 { return }
+    for i in 0..n {
+        if r.chunks.remove(r.order[i]) is .Some(c) { r.held -= c.bytes() }
+    }
+    r.order = r.order[n..].to_vec()
+    r.dropped += n
+}
+
+pub fn DiffRuns.begin(mut r: kit.DiffRuns, key: u64) -> kit.DiffPacker {
+    r.forget(key)
+    kit.DiffPacker { key }
+}
+
+pub struct DiffPacker { key: u64, starts: Vec<u32> = [0u32], runs: Vec<kit.DiffRun> = [] }
+
+pub fn DiffPacker.run(mut p: kit.DiffPacker, from: u64, to: u64, tag: u32) { p.runs.push(kit.DiffRun { from: from.to_u32(), to: to.to_u32(), tag }) }
+
+pub fn DiffPacker.end_line(mut p: kit.DiffPacker) { p.starts.push(p.runs.len().to_u32()) }
+
+pub fn DiffRuns.keep(mut r: kit.DiffRuns, move p: kit.DiffPacker) {
+    let key = p.key
+    let chunk = DiffChunk { starts: move p.starts, runs: move p.runs }
+    let size = chunk.bytes()
+    if size > r.max_bytes || r.max_entries == 0 { return }
+    let over: u64 = 0
+    let free = r.held
+    while over < r.order.len() && (r.order.len() - over >= r.max_entries || free + size > r.max_bytes) {
+        if r.chunks.get_view(r.order[over]) is .Some(c) { free -= c.bytes() }
+        over += 1
+    }
+    r.drop_first(over)
+    r.held += size
+    r.chunks.insert(key, move chunk)
+    r.order.push(key)
+}
+
+pub fn DiffRuns.forget(mut r: kit.DiffRuns, key: u64) {
+    if r.chunks.remove(key) is .Some(c) {
+        r.held -= c.bytes()
+        r.order = [k for k in r.order if k != key]
+    }
+}
+
+pub fn DiffRuns.clear(mut r: kit.DiffRuns) {
+    r.chunks = Map.new<u64, DiffChunk>()
+    r.order = []
+    r.held = 0
+}
+
+pub fn DiffRuns.keep_only(mut r: kit.DiffRuns, near: |u64| -> bool) {
+    let stay: Vec<u64> = []
+    for k in r.order {
+        if near(k) { stay.push(k) } else if r.chunks.remove(k) is .Some(c) { r.held -= c.bytes(); r.dropped += 1 }
+    }
+    r.order = move stay
+}
+
+pub fn DiffRuns.line(r: kit.DiffRuns, key: u64, line: u64) -> [kit.DiffRun] from { r } {
+    let .Some(c) = r.chunks.get_view(key) else { return r.none.view_of() }
+    let i = line % DIFF_CHUNK
+    if i + 1 >= c.starts.len() { return c.runs[0..0] }
+    c.runs[c.starts[i].to_u64()..c.starts[i + 1].to_u64()]
+}

@@ -1,0 +1,10 @@
+namespace data
+
+@derive(Eq, Show)
+pub struct Failed {
+    pub message: str,
+}
+
+pub fn Failed.new(move message: str) -> Failed {
+    Failed { message }
+}

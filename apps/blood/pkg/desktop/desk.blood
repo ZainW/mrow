@@ -1,0 +1,72 @@
+namespace desktop
+
+pub struct App {
+    pub id: str
+    pub name: str
+}
+
+/// Where the app answers calls: its id as a path, the way desktop entries expect it.
+pub fn App.path(a: App) -> str { "/${a.id.replace(".", "/").replace("-", "_")}" }
+
+pub struct Note {
+    pub request: str
+    pub title: str
+    pub body: str
+}
+
+pub struct Pick {
+    pub request: str
+    pub title: str
+    pub folder: str = ""
+    /// The window it belongs to as the portal names one (`wayland:` and the compositor's handle),
+    /// or empty.
+    pub parent: str = ""
+}
+
+@derive(Eq, Show)
+pub enum Choice {
+    Folder(str)
+    Cancelled
+    Failed
+}
+
+pub enum Order {
+    Post(Note)
+    Close(str)
+    Badge(u64)
+    PickFolder(Pick)
+    StopPicking(str)
+    Quit
+}
+
+@derive(Eq, Show)
+pub enum Event {
+    Reader(str)
+    Dark(bool)
+    Reduced(bool)
+    /// Half a blink of the text caret in milliseconds, 0 for one that doesn't blink. Said only
+    /// when it isn't the half second a desktop that names nothing gets.
+    Caret(u32)
+    /// `token` is what the compositor wants before a window may come forward. It can be empty.
+    Clicked { request: str, token: str }
+    Activated(str)
+    Picked { request: str, choice: Choice }
+    /// An item of a menu bar outside the window, by its id.
+    Command(str)
+    /// The system or its menu bar asked the app to quit.
+    Quit
+}
+
+pub shareable service Desk {
+    fn quit()
+    fn post(note: Note)
+    fn close(request: str)
+    fn badge(count: u64)
+    fn pick_folder(p: Pick)
+    fn stop_picking(request: str)
+    fn events() -> Vec<Event>
+}
+
+pub shareable service Nudge {
+    fn nudge()
+}

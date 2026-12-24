@@ -1,0 +1,286 @@
+namespace mrow.whats_new.demo.returning
+
+pub fn files() -> Vec<data.FileDiff> {
+    [
+        mrow.whats_new.demo.file("src/export/job.rs","@@ -28,3 +28,4 @@ async fn run(&mut self, out: &mut Writer) -> Result<usize> {\n-    while let Some(row) = self.next_row().await? {\n+    while let Some(rows) = self.next_batch().await? {\n+        written += rows.len();\n         out.flush().await?;\n     }\n"),
+        mrow.whats_new.demo.file("web/src/exports.ts","@@ -4,2 +4,2 @@ export async function exportLedger(id: string) {\n-  const file = await startExport(id);\n+  const job = await startExport(id);\n   return poll(job);\n"),
+        mrow.whats_new.demo.file("tests/export_retry.rs","@@ -0,0 +1,3 @@\n+#[tokio::test]\n+async fn a_dropped_batch_is_sent_again() {\n+    let job = ExportJob::new(ledger());\n",true),
+        mrow.whats_new.demo.file("docs/exports.md","@@ -6,1 +6,2 @@\n Exports run on a read replica.\n+Partial files are kept for an hour.\n")
+    ]
+}
+
+priv const ASKED: str = "Does this flush after every batch?"
+priv const ANSWERED: str = "Yes, so a slow reader never holds the writer for long."
+
+priv fn face(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, maya: bool, size: f32) {
+    let name = if maya { "Maya Lindqvist" } else { "Robin Okafor" }
+    mrow.components.avatar(mut v,app,p,name,data.Person.new("",name),size)
+}
+
+priv fn note(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, maya: bool) {
+    v.row(if maya { "reply" } else { "question" },ui.Box { pad: ui.Insets.all(14.0),gap: 10.0 }) { mut v =>
+        face(mut v,app,p,maya,22.0)
+        v.col("copy",ui.Box { gap: 6.0 }) { mut v =>
+            v.row("meta",ui.Box { gap: 6.0,align: .Center }) { mut v =>
+                kit.label(mut v,"name",if maya { "Maya Lindqvist" } else { "Robin Okafor" },kit.sans(13.0,kit.SEMIBOLD),p.text)
+                kit.label(mut v,"when",if maya { "2 hours ago" } else { "3 days ago" },kit.sans(12.0,kit.REGULAR),p.tertiary)
+                if maya {
+                    mrow.detail.fresh(mut v,p)
+                }
+            }
+            kit.line(mut v,"words",if maya { ANSWERED } else { ASKED },kit.sans(14.0,kit.REGULAR).lines(1.5),p.text,.Fill)
+        }
+    }
+}
+
+priv fn thread(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, resolved: bool) {
+    let style = mrow.whats_new.demo.outline(mut v,p)
+    if resolved {
+        v.row("folded",ui.Box { style,h: .Fixed(30.0),pad: ui.Insets.xy(10.0,0.0),align: .Center,gap: 8.0 }) { mut v =>
+            kit.icon(mut v,"fold",kit.icons.CHEVRON_RIGHT,10.0,p.tertiary)
+            v.row("people",ui.Box { w: .Hug,gap: 2.0 }) { mut v =>
+                face(mut v,app,p,false,16.0)
+                face(mut v,app,p,true,16.0)
+            }
+            kit.line(mut v,"first",ASKED,kit.sans(13.0,kit.REGULAR),p.secondary,.Fill)
+            kit.label(mut v,"replies","1 reply",kit.sans(12.0,kit.REGULAR),p.tertiary)
+            v.row("status",ui.Box { w: .Hug,gap: 4.0,align: .Center }) { mut v =>
+                kit.icon(mut v,"check",kit.icons.CHECK,11.0,p.green)
+                kit.label(mut v,"state","Resolved",kit.sans(12.0,kit.MEDIUM),p.green)
+            }
+        }
+        return
+    }
+    v.col("thread",ui.Box { style }) { mut v =>
+        note(mut v,app,p,false)
+        v.col("indent",ui.Box { pad: ui.Insets { left: 46.0 } }) { mut v => kit.rule(mut v,p,"between") }
+        note(mut v,app,p,true)
+        kit.rule(mut v,p,"edge")
+        v.row("actions",ui.Box { h: .Fixed(32.0),pad: ui.Insets.xy(14.0,0.0),gap: 6.0,align: .Center }) { mut v =>
+            kit.icon(mut v,"undo",kit.icons.UNDO,11.0,p.secondary)
+            kit.label(mut v,"reply","Reply",kit.sans(12.0,kit.MEDIUM),p.secondary)
+            v.spacer("gap",.Fill,.Hug)
+            kit.icon(mut v,"check",kit.icons.CHECK,11.0,p.secondary)
+            kit.label(mut v,"resolve","Resolve",kit.sans(12.0,kit.MEDIUM),p.secondary)
+        }
+    }
+}
+
+priv fn hung(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, resolved: bool) {
+    let style = v.style(ui.Style { bg: .Some(p.well) })
+    let pad = if resolved { 4.0f32 } else { 8.0f32 }
+    v.col("hung",ui.Box { style,pad: ui.Insets { left: 30.0,top: pad,bottom: pad,right: 14.0 } }) { mut v => thread(mut v,app,p,resolved) }
+}
+
+priv fn bar(mut v: ui.View<mrow.Msg>, app: mrow.App, at: mrow.detail.At, f: data.FileDiff, index: u64, resolved: bool) {
+    let p = at.p
+    v.row("bar",ui.Box { h: .Fixed(36.0),pad: ui.Insets { left: 12.0,right: 7.0 },gap: 8.0,align: .Center }) { mut v =>
+        kit.icon(mut v,"fold",kit.icons.CHEVRON_DOWN,11.0,p.tertiary)
+        mrow.detail.file_path(app,mut v,at,f.new_path,at.width/2.0)
+        if f.new_file { kit.chip(mut v,p,"new",.None,"New",p.green,ui.Color.clear(),false) }
+        v.spacer("space",.Fill,.Hug)
+        if index == 0 { mrow.components.comment_count(mut v,p,"threads",1,!resolved) }
+        mrow.whats_new.demo.counts(mut v,p,f)
+        let words = if index<2 { "Changed since viewed" } else { "Viewed" }
+        let width = 32.0+kit.width_of(mut v,words,kit.sans(12.0,kit.MEDIUM))
+        v.row("toggle",ui.Box { w: .Hug,pad: ui.Insets { left: 3.0 } }) { mut v =>
+            mrow.detail.viewed_box(mut v,p,"viewed",false,width,words,index<2,words,"",.Tick)
+        }
+    }
+}
+
+priv fn page(mut v: ui.View<mrow.Msg>, app: mrow.App, at: mrow.detail.At, s: mrow.whats_new.demo.Stage, index: u64, discussion: bool, resolved: bool) {
+    let p = at.p
+    let f = s.files[index]
+    let still: view mrow.detail.kit_diff.Still = s.stills[index]
+    let look = mrow.detail.kit_diff.still_look(s.code,p,still,at.width)
+    let style = mrow.whats_new.demo.outline(mut v,p)
+    v.col("page-$index",ui.Box { style }) { mut v =>
+        bar(mut v,app,at,f,index,resolved)
+        mrow.whats_new.demo.rule(mut v,p)
+        let drawn = 0u64
+        for i in 0..still.len() {
+            if mrow.detail.kit_diff.still_row(s.code,still,look,mut v,i,false) == 0.0 { continue }
+            if discussion && still.new_line(i) == .Some(28i64) {
+                hung(mut v,app,p,resolved)
+                if !resolved { break }
+            }
+            drawn += 1
+            if !discussion && drawn == 3 { break }
+        }
+    }
+}
+
+priv fn comparison(files: [data.FileDiff], viewed: u64) -> data.since.Since {
+    let u = data.since.Update { has_marks: true, files_loaded: true, files_complete: true, paths_recorded: true, threads_loaded: true }
+    for i in 0..files.len() {
+        if i < viewed || i == 3 { u.unchanged += 1; continue }
+        u.files.insert(files[i].new_path.clone(),data.since.File {
+            current: .Some(i),patch: .Some(if files[i].new_file { .New } else { .Changed }),
+            reply: if i == 0 { .Some("reply") } else { .None }
+        })
+    }
+    .Updated(move u)
+}
+
+priv fn file_list(mut v: ui.View<mrow.Msg>, app: mrow.App, at: mrow.detail.At, files: [data.FileDiff], changes: data.since.Since) {
+    let .Updated(u) = changes else { return }
+    let p = at.p
+    let style = v.style(ui.Style { bg: .Some(p.well),border: .Some(p.line),border_w: 1.0,radius: 10.0 })
+    v.col("list",ui.Box { style,pad: ui.Insets.xy(0.0,3.0) }) { mut v =>
+        for i in 0..files.len() {
+            let f = files[i]
+            let quiet = !u.files.contains(f.new_path)
+            v.row_ix(i,ui.Box { h: .Fixed(26.0),gap: 8.0,pad: ui.Insets.xy(12.0,0.0),align: .Center }) { mut v =>
+                v.row("kind",ui.Box { w: .Fixed(14.0),justify: .Center }) { mut v =>
+                    kit.icon(mut v,"icon",if f.new_file { kit.icons.DOC_PLUS } else { kit.icons.PENCIL_SQUARE },12.0,if f.new_file { p.green } else { p.tertiary })
+                }
+                kit.line(mut v,"path",f.new_path,kit.mono(12.0,kit.REGULAR),if quiet { p.tertiary } else { p.text },.Fill)
+                if u.files.get_view(f.new_path) is .Some(why) { mrow.detail.since.marks(app,mut v,at,i,f.new_path,why) }
+                mrow.detail.count_columns(mut v,p,f.added,f.removed,quiet)
+                mrow.detail.viewed_mark(mut v,p,if quiet { .Yes } else if f.new_file { .No } else { .Changed },p.well)
+            }
+        }
+    }
+}
+
+priv fn finish(mut v: ui.View<mrow.Msg>, at: mrow.detail.At, files: [data.FileDiff], sent: bool) {
+    let p = at.p
+    if sent {
+        let style = v.style(ui.Style { bg: .Some(p.elevated),border: .Some(p.line),border_w: 1.0,radius: 18.0,shadow_blur: 18.0,shadow_dy: 6.0,shadow_alpha: if p.dark { 0.4 } else { 0.12 } })
+        v.col("said",ui.Box { h: .Fill,align: .Center,justify: .End }) { mut v =>
+            v.row("message",ui.Box { style,w: .Hug,h: .Fixed(36.0),align: .Center,pad: ui.Insets.xy(16.0,0.0) }) { mut v =>
+                kit.label(mut v,"label","Approved ledger!214",kit.sans(13.0,kit.REGULAR),p.text)
+            }
+        }
+        return
+    }
+    let comments = [(":29","Count the rows after the flush, so a failed one isn’t counted."),(":5","poll could give up after a minute.")]
+    let width = std.num.min(at.width,mrow.detail.outbox.WIDTH)
+    let style = v.style(ui.Style { bg: .Some(p.elevated),border: .Some(p.strong_line),border_w: 1.0,radius: 12.0,shadow_blur: 24.0,shadow_dy: 8.0,shadow_alpha: if p.dark { 0.45 } else { 0.14 } })
+    v.col("over",ui.Box { h: .Fill,align: .End }) { mut v =>
+        v.col("panel",ui.Box { style,w: .Fixed(width) }) { mut v =>
+            v.col("body",ui.Box { pad: ui.Insets.all(14.0),gap: 10.0 }) { mut v =>
+                kit.line(mut v,"title","Finish your review",kit.sans(13.0,kit.SEMIBOLD),p.text,.Fill)
+                let small = kit.sans(12.0,kit.REGULAR)
+                kit.line(mut v,"description",mrow.detail.outbox.description(comments.len(),false),small,p.secondary,.Fill)
+                v.col("listed",ui.Box { gap: 6.0 }) { mut v =>
+                    let edge = v.style(ui.Style { radius: 8.0,border: .Some(p.line),border_w: 1.0 })
+                    v.col("comments",ui.Box { style: edge }) { mut v =>
+                        for i in 0..comments.len() {
+                            if i>0 { kit.rule(mut v,p,"between") }
+                            let entry = mrow.detail.outbox.Entry { note: i.to_i64(),thread: "demo-$i",path: .Some(files[i].new_path.clone()),
+                                line: .Some(comments[i].0.clone()),excerpt: comments[i].1.clone(),stale: false,file: .Some(i),placed: true,order: 0 }
+                            mrow.detail.outbox.entry_row(mut v,at,entry,width-124.0,true,"",1u32) { mut _ => }
+                        }
+                    }
+                    if mrow.detail.outbox.coverage(files.len(),files.len(),0,0) is .Some(words) { kit.line(mut v,"coverage",words,small,p.secondary,.Fill) }
+                }
+            }
+            mrow.detail.outbox.demo_buttons(mut v,at)
+        }
+    }
+}
+
+priv fn overview(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, s: mrow.whats_new.demo.Stage, width: f32) {
+    let item = s.queue[0]
+    let mono = kit.mono(12.0,kit.REGULAR)
+    let card = mrow.whats_new.demo.review_card(mut v,p,14.0)
+    card.pad = ui.Insets { top: 30.0,left: 26.0,right: 26.0 }
+    v.col("overview",card) { mut v =>
+        v.row("place",ui.Box { gap: 8.0 }) { mut v =>
+            kit.label(mut v,"project",item.project_path,mono,p.tertiary)
+            kit.label(mut v,"number","${item.forge.reference_mark()}${item.iid}",kit.mono(12.0,kit.MEDIUM),p.secondary)
+        }
+        let ty = kit.serif(24.0,kit.SEMIBOLD).lines(1.15)
+        mrow.detail.tracked(mut v,"headline",item.title,ty,p.text,width-52.0,-0.2)
+        v.row("who",ui.Box { align: .Center,gap: 8.0 }) { mut v =>
+            face(mut v,app,p,true,22.0)
+            let ty = kit.sans(13.0,kit.REGULAR)
+            let author = kit.Span { from: 0,to: item.author.name.len(),ty: ty.weighted(kit.SEMIBOLD),color: p.text }
+            let rest = " requested your review 3 hours ago"
+            let measured = kit.width_of(mut v,item.author.name,author.ty)+kit.width_of(mut v,rest,ty)
+            let room = width-52.0-22.0-8.0
+            let wrap = kit.Wrap { width: std.num.min(room,measured),single: measured<=room,max_lines: 1u32 }
+            let _ = kit.para_with(mut v,"asked","${item.author.name}$rest",[author],ty,p.secondary,wrap)
+        }
+        let style = v.style(ui.Style { bg: .Some(p.hover),radius: 6.0 })
+        let chip = ui.Box { style,w: .Hug,h: .Fixed(22.0),align: .Center,gap: 6.0,pad: ui.Insets.xy(8.0,0.0) }
+        v.col("chips",ui.Box { gap: 6.0 }) { mut v =>
+            v.row("branch",ui.Box { gap: 6.0 }) { mut v =>
+                kit.chip(mut v,p,"ref",.Some(kit.icons.BRANCH),"exports-batch → main",p.secondary,p.hover,true)
+                v.row("counts",chip) { mut v =>
+                    let added = 0u64
+                    let removed = 0u64
+                    for f in s.files { added += f.added; removed += f.removed }
+                    kit.label(mut v,"added","+$added",mono,p.green)
+                    kit.label(mut v,"removed","−$removed",mono,p.removed)
+                    kit.label(mut v,"files","· ${s.files.len()} files",mono,p.secondary)
+                }
+            }
+            if item.pipeline is .Some(status) {
+                v.row("pipeline",chip) { mut v =>
+                    mrow.components.pipeline_dot(mut v,p,"dot",status)
+                    kit.label(mut v,"status","Pipeline ${std.text.lower(status.label())}",kit.sans(12.0,kit.MEDIUM),p.secondary)
+                }
+            }
+        }
+    }
+}
+
+priv fn accounts(mut v: ui.View<mrow.Msg>, p: kit.Pal, s: mrow.whats_new.demo.Stage, width: f32, all: bool) {
+    let model = mrow.App.new(data.Prefs { github_enabled: true,gitlab_enabled: true },time.TimeZone.utc(),"",true)
+    model.wall = data.Date { ms: 0 }
+    model.store.all_accounts = all
+    model.store.selected_id = .Some(s.queue[0].id.clone())
+    for i in [0u64,3u64] { model.store.last_seen.insert(s.queue[i].id.clone(),0.0) }
+    model.store.set_account(data.Account { forge: .Gitlab,me: .Some(data.Person.new("robin","Robin Okafor")) })
+    model.store.set_account(data.Account { forge: .Github,me: .Some(data.Person.new("rokafor","Robin Okafor")),open: [s.queue[1].clone(),s.queue[3].clone()] })
+    let layout = mrow.layout.Layout { window: mrow.MAIN,sidebar: 284.0,compact: false,ask: 0.0,card_width: width-284.0-kit.GUTTER }
+    v.row("window",ui.Box { h: .Fill,gap: kit.GUTTER }) { mut v =>
+        v.col("sidebar",ui.Box { w: .Fixed(layout.sidebar) }) { mut v =>
+            v.col("switcher",ui.Box { pad: ui.Insets.xy(8.0,0.0) }) { mut v =>
+                mrow.sidebar.account_switcher(model,layout,p,mut v)
+            }
+            v.spacer("gap",.Hug,.Fixed(6.0))
+            for i in 0..s.queue.len() {
+                if !all && s.queue[i].forge == .Github { continue }
+                v.col_ix(i,ui.Box {}) { mut v =>
+                    mrow.sidebar.sidebar_row(model,layout,p,s.queue[i],(i+1,s.queue.len()),mut v)
+                }
+            }
+        }
+        overview(mut v,model,p,s,layout.card_width)
+    }
+}
+
+pub fn draw(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, s: mrow.whats_new.demo.Stage, i: u64, beat: u64, width: f32) {
+    if i == 3 { accounts(mut v,p,s,width,beat>0) }
+    else {
+        let card = mrow.whats_new.demo.review_card(mut v,p,8.0)
+        let at = mrow.detail.At { window: mrow.MAIN,p,room: .Wide,tab: .Changes,card: width,width: width-28.0,wash: kit.over(p.hover,p.well) }
+        v.col("return",card) { mut v =>
+            if i == 0 {
+                let changes = comparison(s.files,beat)
+                mrow.detail.since.heading(mut v,at,changes,0.0)
+                file_list(mut v,app,at,s.files,changes)
+                page(mut v,app,at,s,beat,false,false)
+            } else if i == 1 { page(mut v,app,at,s,0,true,beat>0) }
+            else {
+                v.stack("finish",ui.Box { h: .Fill }) { mut v =>
+                    file_list(mut v,app,at,s.files,comparison(s.files,s.files.len()))
+                    finish(mut v,at,s.files,beat>0)
+                }
+            }
+        }
+    }
+}
+
+pub fn key_tag(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, i: u64, beat: u64, group: ui.Id) {
+    let cmd = [mrow.actions.Cmd.ToggleViewed,.ResolveThread,.Approve,.AllAccounts][i]
+    let keys = mrow.actions.keys_for(app,cmd)
+    if app.mac_keys && !std.os.macos() { keys = mrow.actions.on_a_mac(keys) }
+    let label = ["Viewed, next file","Resolve Thread","Approve","All Accounts"][i]
+    let caps = if i == 2 { mrow.detail.outbox.caps(.Approve,app.mac_keys) } else { mrow.actions.caps(keys,app.mac_keys) }
+    mrow.whats_new.demo.tag(mut v,p,beat,caps,label,group)
+}

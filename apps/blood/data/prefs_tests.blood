@@ -1,0 +1,181 @@
+namespace data.prefs
+
+priv const BARE: str = "{\"hostname\":\"gitlab.example.com\"}"
+
+test "the quick filter hides nothing in settings that never heard of it" {
+    assert data.Prefs.decode(BARE)?.quick_hide() == data.file_category.Hide.none()
+}
+
+test "snoozing until a date is off in settings that never heard of it" {
+    assert !data.Prefs.decode(BARE)?.experimental_snooze_date
+    assert !(data.Prefs {}).experimental_snooze_date
+}
+
+test "comparing pictures is off and side by side in settings that never heard of it" {
+    let p = data.Prefs.decode(BARE)?
+    assert !p.experimental_image_diff && !(data.Prefs {}).experimental_image_diff
+    assert p.picture_mode == .Side
+    let json: str = std.json.encode(data.Prefs { experimental_image_diff: true, picture_mode: .Onion })
+    assert json.contains("\"experimentalImageDiff\":true") && json.contains("\"pictureMode\":\"onion\"")
+    let back = data.Prefs.decode(json)?
+    assert back.experimental_image_diff
+    assert back.picture_mode == .Onion
+}
+
+test "the reading order is on and the old guided review switch keeps its key" {
+    let p = data.Prefs.decode("{\"hostname\":\"gitlab.example.com\",\"experimentalGuidedReview\":true}")?
+    assert p.reading_order
+    assert p.experimental_guided_review
+    let off = data.Prefs.decode("{\"readingOrder\":false}")?
+    assert !off.reading_order && !off.experimental_guided_review
+}
+
+test "find in a review is off in settings that never heard of it" {
+    assert !data.Prefs.decode(BARE)?.experimental_find
+}
+
+test "what it hides is saved and an old experiment switch still loads" {
+    let tests = data.file_category.Hide.none().toggled(.Tests)
+    let p = data.Prefs { quick_filter_hidden: ["tests", "from-the-future"] }
+    assert data.Prefs.decode(p.encode())?.quick_hide() == tests
+    let old = data.Prefs.decode("{\"hostname\":\"gitlab.example.com\",\"experimentalQuickFilter\":true,\"quickFilterHidden\":[\"tests\"]}")?
+    assert old.quick_hide() == tests
+}
+
+test "settings from before custom shortcuts load with none and mine come back" {
+    let p = data.Prefs.decode("{\"hostname\":\"gitlab.example.com\",\"experimentalShape\":true}")?
+    assert !p.experimental_shortcuts
+    assert p.shortcuts.is_empty()
+    assert p.hostname == "gitlab.example.com"
+
+    p.experimental_shortcuts = true
+    p.shortcuts.insert("approve", "ctrl+shift+y")
+    p.shortcuts.insert("refresh", "")
+    let saved: str = std.json.encode(p)
+    assert !saved.contains("experimentalShape")
+    assert saved.contains("\"experimentalShortcuts\":true")
+    assert saved.contains("\"shortcuts\":{\"approve\":\"ctrl+shift+y\",\"refresh\":\"\"}")
+    let back = data.Prefs.decode(saved)?
+    assert back.experimental_shortcuts
+    assert back.shortcuts == p.shortcuts
+}
+
+test "spelling isnt checked in settings that never heard of it" {
+    assert !data.Prefs.decode(BARE)?.experimental_spellcheck
+    let json: str = std.json.encode(data.Prefs { experimental_spellcheck: true })
+    assert json.contains("\"experimentalSpellcheck\":true")
+    assert data.Prefs.decode(json)?.experimental_spellcheck
+}
+
+test "the windows frame is kept and settings from before it still load" {
+    let old = data.Prefs.decode("{\"hostname\":\"gitlab.example.com\",\"sidebarWidth\":320}")?
+    assert old.window_frame is .None
+    assert old.sidebar_width == 320.0
+    let frame = data.window_frame.WindowFrame {
+        position: data.window_frame.Point { x: -1800, y: 240 },
+        size: data.window_frame.Size { w: 2480, h: 1640 },
+        scale: 2.0,
+        maximized: true,
+    }
+    let json: str = std.json.encode(data.Prefs { window_frame: .Some(frame) })
+    assert json.contains("\"windowFrame\"")
+    assert data.Prefs.decode(json)?.window_frame.get()? == frame
+    let odd: [str; 4] = ["null", "\"left\"", "{\"position\":[1,2]}", "{\"position\":\"here\",\"size\":[9,9],\"scale\":1}"]
+    for text in odd {
+        let p = data.Prefs.decode("{\"hostname\":\"h\",\"windowFrame\":$text}")?
+        assert p.window_frame is .None
+        assert p.hostname == "h"
+    }
+}
+
+test "favourites saved under the clis own host fold into the blank scope" {
+    let p = data.Prefs {}
+    let starred = data.reviewers.Favourites.new()
+    starred.toggle(data.Person.new("maya", "Maya Lindqvist"))
+    starred.set_default(.Some("maya"))
+    p.favourite_reviewers.insert("github:github.com", starred)
+    p.favourite_reviewers.insert("gitlab:gitlab.example.com", data.reviewers.Favourites.new())
+
+    assert p.fold_default_hosts()
+    let folded = p.favourite_reviewers.lookup("github:").get()?
+    assert folded.default_person().get()?.username == "maya"
+    assert !p.favourite_reviewers.contains("github:github.com")
+    assert p.favourite_reviewers.contains("gitlab:gitlab.example.com")
+    assert !p.fold_default_hosts()
+}
+
+test "swift defaults import" {
+    let v = std.json.decode<std.json.Value>("{\"hostname\":\"gitlab.example.com\",\"githubEnabled\":false,\"doneDays\":30,\"activeForge\":\"github\",\"tabs\":[\"a\",\"b\"],\"lastSeen\":{\"a\":1.5},\"viewedFiles\":{\"a\":{\"x→x\":-42}},\"appearance\":\"dark\"}")?
+    let p = from_swift(v)
+    assert p.hostname == "gitlab.example.com"
+    assert !p.github_enabled && p.gitlab_enabled
+    assert p.done_days == 30
+    assert p.active_forge == .Github
+    let tabs: Vec<str> = ["a", "b"]
+    assert p.tabs == tabs
+    assert p.last_seen.lookup("a").get()? == 1.5
+    assert p.viewed_files.lookup("a").get()?.lookup("x→x").get()? == -42
+    assert p.appearance == .Dark
+}
+
+test "prefs round trip theme ids" {
+    let p = data.Prefs {}
+    assert p.light_theme == "mrow" && p.dark_theme == "mrow"
+    assert data.Prefs.decode("{}")?.dark_theme == "mrow"
+    p.light_theme = "alpine-milk"
+    p.dark_theme = "abyssal-trench"
+    let back = data.Prefs.decode(p.encode())?
+    assert back.light_theme == "alpine-milk" && back.dark_theme == "abyssal-trench"
+}
+
+test "commit marks persist by request and sha" {
+    let p = data.Prefs { commits_mode: true }
+    let marks: Map<str, data.CommitMark> = Map.new<str, data.CommitMark>()
+    marks.insert("abc", .Skipped)
+    p.commit_marks.insert("gitlab:a/b!1", marks)
+    let back = data.Prefs.decode(p.encode())?
+    assert back.commits_mode
+    assert back.commit_marks.lookup("gitlab:a/b!1").get()?.lookup("abc").get()? == .Skipped
+    assert !(data.Prefs {}).commits_mode
+}
+
+test "the old key names one account and old files still read" {
+    let old = data.Prefs.decode("{\"activeForge\":\"github\"}")?
+    assert old.active_forge == .Github
+    assert !old.all_accounts
+}
+
+test "legacy comparison anchors and viewed marks load without inventing a verdict" {
+    let p = data.Prefs.decode("{\"reviewCheckpoints\":{\"request-url\":\"before\"},\"viewedFiles\":{\"request-id\":{\"a.rs→a.rs\":123}}}")?
+    assert p.review_checkpoints.lookup("request-url").get()? == "before"
+    assert p.viewed_files.lookup("request-id").get()?.lookup("a.rs→a.rs").get()? == 123
+    assert p.reviewed_revisions.is_empty()
+}
+
+test "settings are written where they're read from" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.SystemProcess } {
+        save(data.Prefs { hostname: "gitlab.example.com", done_days: 7 })?
+        assert file().contains("mrow-blood")
+        let back = load()
+        assert back.prefs.hostname == "gitlab.example.com" && back.prefs.done_days == 7
+    }
+}
+
+namespace data.file_category
+
+test "hidden categories survive the round trip through settings" {
+    let hide = Hide.none().toggled(.Generated).toggled(.Tests)
+    let keys: Vec<str> = ["tests", "generated"]
+    assert hide.keys() == keys
+    assert Hide.from_keys(hide.keys()) == hide
+    assert Hide.from_keys(["stories", "from-the-future"]) == Hide.none().toggled(.Stories)
+}
+
+namespace data.inbox
+
+test "old events keep the original request landing" {
+    let stored: str = "{\"id\":\"e\",\"request\":\"gitlab:a/b!1\",\"forge\":\"gitlab\",\"kind\":\"pipelineFailed\",\"title\":\"Pipeline failed\",\"subject\":\"S\",\"reference\":\"b!1\",\"url\":\"\",\"at\":\"2026-01-05T00:00:00Z\",\"done\":false}"
+    let event = std.json.decode<Event>(stored)?
+    assert event.kind == .PipelineFailed
+    assert event.target == .Request
+}

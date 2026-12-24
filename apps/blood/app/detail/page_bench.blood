@@ -1,0 +1,147 @@
+namespace mrow
+
+priv struct Turn { priv name: str, priv work: Vec<f64> = [], priv whole: Vec<f64> = [], priv ran: Vec<f64> = [], priv frames: Vec<Cost> = [] }
+
+@derive(Copy)
+priv struct Cost {
+    priv poll: f64 = 0.0
+    priv draw: f64 = 0.0
+    priv laid: f64 = 0.0
+    priv picture: f64 = 0.0
+    priv ran: f64 = 0.0
+    priv waited: f64 = 0.0
+    priv allocs: u64 = 0
+    priv rows: u64 = 0
+    priv fresh: u64 = 0
+    priv coloured: u64 = 0
+}
+
+priv fn Cost.work(c: Cost) -> f64 { c.poll + c.draw + c.laid }
+
+priv fn Cost.say(c: Cost) -> str {
+    "${ms(c.work())} ms (poll ${ms(c.poll)}, build and lay out ${ms(c.draw)}, after ${ms(c.laid)}; picture ${ms(c.picture)}); ran ${ms(c.ran)}, waited ${ms(c.waited)}; ${c.rows} rows, ${c.fresh} new, ${c.coloured} files coloured, ${c.allocs} allocations"
+}
+
+priv fn ms(x: f64) -> f64 { std.f64.round(x * 100.0) / 100.0 }
+
+priv fn processor() -> (f64, f64) needs { std.sys.Fs } {
+    let read: Option<str> = try std.sys.Fs.read_text("/proc/thread-self/schedstat")
+    let parts = (read ?? "").split(" ")
+    if parts.len() < 2 { return (0.0, 0.0) }
+    ((std.num.parse_u64(parts[0]) ?? 0).to_f64() / 1.0e6, (std.num.parse_u64(parts[1]) ?? 0).to_f64() / 1.0e6)
+}
+
+priv fn drawn_rows(s: App) -> (u64, u64) {
+    let .Some(id) = s.store.selected_id else { return (0, 0) }
+    if s.pages.scroll(id, s.tab(id)) is .Some(at) { at.on_screen() } else { (0, 0) }
+}
+
+priv fn page_turn(mut s: App, mut w: ui.Scene<Msg>, mut sh: ui.Window, now: u64, mut was: (u64, u64)) -> Cost needs { std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    let before = processor()
+    let styled = mrow.code.kept(s.code).0
+    let heap = std.perf.heap_allocs()
+    let start = std.sys.Clock.now()
+    let _ = poll(mut s, now)
+    input(mut w, mut s, MAIN, .Tick(now))
+    w.invalidate()
+    let polled = std.sys.Clock.now()
+    let kind = w.step_host_with(s, mut sh) { app, v => draw(MAIN, app, mut v) }
+    let stepped = std.sys.Clock.now()
+    let _ = laid(mut s, MAIN, mut w)
+    let worked = std.sys.Clock.now()
+    let allocs = std.perf.heap_allocs() - heap
+    if !(kind is .Idle) { let _ = sh.present_offscreen(mut w, kind, false) }
+    let done = std.sys.Clock.now()
+    let after = processor()
+    let (from, to) = drawn_rows(s)
+    let fresh: u64 = 0
+    for i in from..to { if i < was.0 || i >= was.1 { fresh += 1 } }
+    was = (from, to)
+    Cost {
+        poll: (polled - start).to_f64() / 1.0e6, draw: (stepped - polled).to_f64() / 1.0e6
+        laid: (worked - stepped).to_f64() / 1.0e6, picture: (done - worked).to_f64() / 1.0e6
+        ran: after.0 - before.0, waited: after.1 - before.1, allocs
+        rows: to.saturating_sub(from), fresh, coloured: mrow.code.kept(s.code).0.saturating_sub(styled)
+    }
+}
+
+priv fn Turn.add(mut t: Turn, c: Cost) { t.work.push(c.work()); t.whole.push(c.work() + c.picture); t.ran.push(c.ran); t.frames.push(c) }
+
+priv fn say_times(name: str, samples: [f64]) -> str {
+    let all = samples.to_vec()
+    all.sort_by() { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let n = all.len()
+    if n == 0 { return "$name: none" }
+    let of = [all[n / 2], all[n * 95 / 100], all[n - 1]]
+    let said: Vec<str> = []
+    for x in of { said.push("${std.f64.round(x * 100.0) / 100.0}") }
+    "$name: median ${said[0]} ms, 95th ${said[1]} ms, worst ${said[2]} ms of $n"
+}
+
+fn bench_page(lines: u64, worker: bool) -> u8 needs { std.sys.Clock, ui.WindowHost, std.sys.Fs, std.sys.Process, std.sys.Stdio, Native } fails { Invalid, std.sys.IoError, data.Failed } {
+    let s = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let _ = mrow.scenes.prepare(mut s, "changes")?
+    let id = s.store.selected_id.clone() ?? ""
+    s.store.diffs.insert(id.clone(), .Loaded(mrow.fixtures.big_diff(std.num.max(lines / 300, 1), 300)))
+    s.detail_tabs.insert(id.clone(), .Changes)
+    s.pending_jump = .None
+    s.offline = !worker
+    Native.scale(2.0)
+    defer Native.scale(0.0)
+    let sh = ui.Window.open(1240.0, 820.0, "Mrow", .Dark, .Headless { scale: .Retina2x })
+    defer sh.close()
+    let fonts = fonts_here()?
+    if !sh.is_open() || !kit.register_fonts(mut sh, fonts.dir, fonts.icons) { fail Invalid { message: "Couldn’t open benchmark window." } }
+    let w = ui.Scene.open<Msg>(512, 1240.0, 820.0)
+    defer w.close()
+    let now: u64 = 0
+    let was: (u64, u64) = (0, 0)
+    let first = Turn { name: "first frame of the diff" }
+    let opened = page_turn(mut s, mut w, mut sh, now, mut was)
+    first.add(opened)
+    for _ in 0..12u64 { now += 16_666_667; let _ = page_turn(mut s, mut w, mut sh, now, mut was) }
+    let rows: u64 = if s.pages.page(id) is .Some(page) { page.rows[1].len() } else { 0 }
+
+    let scroll = Turn { name: "scroll" }
+    for _ in 0..5000u64 {
+        if s.pages.scroll(id, .Changes) is .Some(at) && at.at_end() { break }
+        now += 16_666_667
+        input(mut w, mut s, MAIN, .Wheel { x: 800.0, y: 500.0, dy: 380.0, precise: true })
+        let t = page_turn(mut s, mut w, mut sh, now, mut was)
+        scroll.add(t)
+    }
+    let back = Turn { name: "scroll back, colours kept" }
+    for _ in 0..600u64 {
+        now += 16_666_667
+        input(mut w, mut s, MAIN, .Wheel { x: 800.0, y: 500.0, dy: -380.0, precise: true })
+        let t = page_turn(mut s, mut w, mut sh, now, mut was)
+        back.add(t)
+    }
+    let switch = Turn { name: "tab switch" }
+    for i in 0..60u64 {
+        now += 16_666_667
+        let fx = Fx {}
+        mrow.detail.go(mut s, mut fx, .Tab(if i % 2 == 0 { .Conversation } else { .Changes }))
+        let t = page_turn(mut s, mut w, mut sh, now, mut was)
+        switch.add(t)
+        for _ in 0..3u64 { now += 16_666_667; let _ = page_turn(mut s, mut w, mut sh, now, mut was) }
+    }
+    let jump = Turn { name: "J to a file far away" }
+    let files: u64 = std.num.max(lines / 300, 1)
+    for i in 0..60u64 {
+        now += 16_666_667
+        let fx = Fx {}
+        mrow.detail.go(mut s, mut fx, .File(.Some(i * 37 % files)))
+        let t = page_turn(mut s, mut w, mut sh, now, mut was)
+        jump.add(t)
+    }
+    std.sys.Stdio.write_out("${files * 300} lines of diff, $rows rows${if worker { ", long files coloured elsewhere" } else { "" }}\n")?
+    for t in [first, scroll, back, switch, jump] {
+        std.sys.Stdio.write_out("${say_times(t.name, t.work)}\n    ${say_times("with the picture drawn", t.whole)}\n")?
+        std.sys.Stdio.write_out("    ${say_times("of it this program running", t.ran)}\n")?
+        let slowest = t.frames.clone()
+        slowest.sort_by() { a, b => if a.work() > b.work() { .Less } else if a.work() < b.work() { .Greater } else { .Equal } }
+        for i in 0..std.num.min(slowest.len(), 5) { std.sys.Stdio.write_out("    ${slowest[i].say()}\n")? }
+    }
+    0
+}

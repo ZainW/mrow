@@ -1,0 +1,2 @@
+/// Linux spelling, ported from rune-hunspell and rune-spell at ebedb25.
+Package { name: "spell" }

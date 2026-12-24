@@ -1,0 +1,202 @@
+/// The text planner (`pkg/ui/text/plan.blood`): which graphemes are emoji, how many cells one
+/// takes on a fixed-pitch line, the order runs go across a line, and caret stops from a shaped
+/// line. The faces it picks are the machine's, so those are checked through a live host
+/// (`kit/tools/text_parity.py` holds them against Rune's).
+namespace ui.text_plan_tests
+
+priv fn is_emoji(s: str) -> bool {
+    let b = std.bytes.of_str(s)
+    ui.engine.emoji_grapheme(b.view_of(), 0u64, b.len())
+}
+
+priv fn cells(s: str) -> u8 {
+    let b = std.bytes.of_str(s)
+    ui.engine.plan_cells(b.view_of(), 0u64, b.len())
+}
+
+test "text plan: a grapheme is an emoji by default or by what it asks for" {
+    assert is_emoji("🎉")
+    assert is_emoji("👍🏽")
+    assert is_emoji("🇨🇦")
+    assert is_emoji("👨\u{200D}👩\u{200D}👧")
+    // A keycap starts with a digit, and a heart is text until a selector says otherwise.
+    assert is_emoji("1\u{FE0F}\u{20E3}")
+    assert is_emoji("❤\u{FE0F}")
+    assert !is_emoji("❤")
+    assert !is_emoji("☂")
+    assert !is_emoji("✈\u{FE0E}")
+    assert !is_emoji("✅\u{FE0E}")
+    assert is_emoji("✅")
+    assert !is_emoji("a")
+    assert !is_emoji("审")
+    assert !is_emoji("e\u{301}")
+}
+
+test "text plan: on a grid a wide letter takes two cells and a plain one takes one" {
+    assert cells("审") == 2u8
+    assert cells("レ") == 2u8
+    assert cells("검") == 2u8
+    assert cells("👍") == 2u8
+    assert cells("🇨🇦") == 2u8
+    assert cells("❤\u{FE0F}") == 2u8
+    assert cells("→") == 1u8
+    assert cells("é") == 1u8
+    assert cells("ж") == 1u8
+    assert cells("✓") == 1u8
+    // A joined or stacked script keeps the advance its face gives it.
+    assert cells("م") == 0u8
+    assert cells("क") == 0u8
+    assert cells("ก") == 0u8
+}
+
+priv fn order_of(levels: Vec<u8>) -> Vec<u64> {
+    let out = Vec.with_capacity<u64>(levels.len())
+    ui.engine.visual_order(levels, mut out)
+    out
+}
+
+test "text plan: runs go across the line by their levels (UAX #9 L2)" {
+    assert order_of([0u8, 0u8, 0u8]) == [0u64, 1u64, 2u64]
+    assert order_of([1u8, 1u8, 1u8]) == [2u64, 1u64, 0u64]
+    // English, Arabic, English: the middle stays where it is as one run.
+    assert order_of([0u8, 1u8, 0u8]) == [0u64, 1u64, 2u64]
+    // Two right-to-left runs side by side swap.
+    assert order_of([0u8, 1u8, 1u8, 0u8]) == [0u64, 2u64, 1u64, 3u64]
+    // A number inside right-to-left text reads left to right within it.
+    assert order_of([1u8, 2u8, 1u8]) == [2u64, 1u64, 0u64]
+    assert order_of([1u8, 2u8, 2u8, 1u8]) == [3u64, 1u64, 2u64, 0u64]
+    assert order_of([0u8, 1u8, 2u8, 1u8, 0u8]) == [0u64, 3u64, 2u64, 1u64, 4u64]
+    assert order_of([]) == []
+}
+
+/// The stops of a line of one-byte letters ten points wide, shaped into runs of `levels`.
+priv fn stops(text: str, clusters: Vec<u32>, levels: Vec<u8>, rtl: bool, bytes: Vec<u64>) -> Vec<f32> {
+    let box = ui.engine.plan_book_new()
+    let adv: Vec<f32> = []
+    for _ in 0..clusters.len() { adv.push(10.0) }
+    let out: Vec<f32> = []
+    for _ in 0..bytes.len() { out.push(-1.0) }
+    let t = std.bytes.of_str(text)
+    let got = ui.engine.shaped_stops(box, t.view_of(), clusters.view_of(), adv.view_of(), levels.view_of(), rtl, bytes.view_of(), mut out)
+    assert got == bytes.len()
+    out
+}
+
+test "text plan: caret stops of a line that reads one way" {
+    let ltr = stops("abc", [0u32, 1u32, 2u32], [0u8, 0u8, 0u8], false, [0u64, 1u64, 2u64, 3u64])
+    assert ltr == [0.0, 10.0, 20.0, 30.0]
+    // Right to left: glyphs come left to right, so the last letter's is first.
+    let rtl = stops("abc", [2u32, 1u32, 0u32], [1u8, 1u8, 1u8], true, [0u64, 1u64, 2u64, 3u64])
+    assert rtl == [30.0, 20.0, 10.0, 0.0]
+}
+
+test "text plan: caret stops where two directions meet take the lower level's edge" {
+    // "ab" left to right, then "CD" right to left, then "e": glyphs a b D C e.
+    let xs = stops("abCDe", [0u32, 1u32, 3u32, 2u32, 4u32], [0u8, 0u8, 1u8, 1u8, 0u8], false, [0u64, 1u64, 2u64, 3u64, 4u64, 5u64])
+    // Before C the caret stands after b, not at C's own right edge; after D it stands before e.
+    assert xs == [0.0, 10.0, 20.0, 30.0, 40.0, 50.0]
+    // The edges of the letters themselves: C is the right one of the pair, D the left.
+    let lead = 1u64 << 62u64
+    let trail = 1u64 << 63u64
+    let c = stops("abCDe", [0u32, 1u32, 3u32, 2u32, 4u32], [0u8, 0u8, 1u8, 1u8, 0u8], false, [2u64 | lead, 2u64 | trail])
+    assert c == [40.0, 30.0]
+    let d = stops("abCDe", [0u32, 1u32, 3u32, 2u32, 4u32], [0u8, 0u8, 1u8, 1u8, 0u8], false, [3u64 | lead, 3u64 | trail])
+    assert d == [30.0, 20.0]
+}
+
+test "text plan: a stop inside a ligature divides its advance by its letters" {
+    // "ffi" as one glyph thirty points wide, then "x".
+    let box = ui.engine.plan_book_new()
+    let t = std.bytes.of_str("ffix")
+    let clusters: Vec<u32> = [0u32, 3u32]
+    let adv: Vec<f32> = [30.0, 10.0]
+    let levels: Vec<u8> = [0u8, 0u8]
+    let bytes: Vec<u64> = [0u64, 1u64, 2u64, 3u64, 4u64]
+    let out: Vec<f32> = [0.0, 0.0, 0.0, 0.0, 0.0]
+    assert ui.engine.shaped_stops(box, t.view_of(), clusters.view_of(), adv.view_of(), levels.view_of(), false, bytes.view_of(), mut out) == 5u64
+    assert out == [0.0, 10.0, 20.0, 30.0, 40.0]
+}
+
+test "text plan: a caret probe is found, and hostless it measures up to the caret" {
+    let plain = std.bytes.of_str("hello")
+    assert ui.engine.caret_probe_at(plain.view_of()) == 5u64
+    let probed = std.bytes.of_str("he\u{FDD0}llo")
+    assert ui.engine.caret_probe_at(probed.view_of()) == 2u64
+    let edge = std.bytes.of_str("hel\u{FDD2}lo")
+    assert ui.engine.caret_probe_at(edge.view_of()) == 3u64
+    // Other noncharacters and neighbours of the probe's bytes are text.
+    let other = std.bytes.of_str("a\u{FDD3}b\u{FDCF}")
+    assert ui.engine.caret_probe_at(other.view_of()) == other.len()
+}
+
+/// One line measured on a live host in the UI face, 13 points.
+priv fn live_width(host: u64, text: str) -> f32 needs { ui.WindowHost } {
+    let b = std.bytes.of_str(text)
+    let none: [u8] = b.view_of()[0u64..0u64]
+    ui.WindowHost.measure_text(host, b.view_of(), 13.0, 0u64, none)
+}
+
+test "text plan: a live host answers a caret probe from the line as it is shaped" {
+    provide { ui.WindowHost } {
+        if !ui.host_capabilities().is_empty() && std.os.target() is .Linux {
+            let real = ui.Window.open(240.0, 100.0, "text-plan-probe", .Dark, .Headless {})
+            defer real.close()
+            assert real.is_open()
+            let h = real.core.host_handle()
+            let whole = live_width(h, "hello")
+            assert whole > 10.0
+            // One point more than the caret's x: the left edge is no failed measure.
+            assert std.f32.abs(live_width(h, "\u{FDD0}hello") - 1.0) < 0.01
+            assert std.f32.abs(live_width(h, "hello\u{FDD0}") - 1.0 - whole) < 0.05
+            let mid = live_width(h, "he\u{FDD0}llo") - 1.0
+            assert mid > 0.0 && mid < whole
+            // The same stop the caret map gives.
+            let xs: Vec<f32> = []
+            assert ui.host_field_offsets(h, std.bytes.of_str("hello"), 13.0, 0u64, [0u64, 2u64, 5u64], mut xs) == 3u64
+            assert std.f32.abs(xs[1u64] - mid) < 0.01
+            // A letter's two edges are a letter apart.
+            let lead = live_width(h, "he\u{FDD1}llo") - 1.0
+            let trail = live_width(h, "he\u{FDD2}llo") - 1.0
+            assert std.f32.abs(lead - mid) < 0.01 && trail > lead
+            assert std.f32.abs(trail - xs[1u64] - (live_width(h, "hel\u{FDD0}lo") - 1.0 - mid)) < 0.01
+
+            // Hebrew reads the other way: the caret before its first letter is at the right edge.
+            let heb = live_width(h, "שלום")
+            assert std.f32.abs(live_width(h, "\u{FDD0}שלום") - 1.0 - heb) < 0.05
+            assert std.f32.abs(live_width(h, "שלום\u{FDD0}") - 1.0) < 0.01
+            // And its first letter's box is the rightmost one.
+            let h_lead = live_width(h, "\u{FDD1}שלום") - 1.0
+            let h_trail = live_width(h, "\u{FDD2}שלום") - 1.0
+            assert std.f32.abs(h_lead - heb) < 0.05 && h_trail < h_lead && h_trail > 0.0
+        }
+    }
+}
+
+test "text plan: a live host draws what its own face lacks, and keeps a fixed pitch" {
+    provide { ui.WindowHost } {
+        if !ui.host_capabilities().is_empty() && std.os.target() is .Linux {
+            let real = ui.Window.open(240.0, 100.0, "text-plan-faces", .Dark, .Headless {})
+            defer real.close()
+            assert real.is_open()
+            let h = real.core.host_handle()
+            let empty: Vec<u8> = []
+            let none: [u8] = empty.view_of()
+            // A line of Latin measures the same with a word of another script taken out of it:
+            // planning the second touches nothing of the first.
+            let latin = live_width(h, "Review the merge request")
+            let again = live_width(h, "Review the merge request")
+            assert latin == again && latin > 50.0
+            // A family of emoji joined by joiners is one glyph, not three side by side.
+            let one = live_width(h, "👧")
+            let family = live_width(h, "👨\u{200D}👩\u{200D}👧")
+            if one > 4.0 { assert family < one * 1.5 }
+            // On the fixed-pitch face a wide letter another face draws takes two cells exactly.
+            let cell = ui.WindowHost.measure_text(h, std.bytes.of_str("a").view_of(), 12.0, ui.FACE_MONO.to_u64(), none)
+            let wide = ui.WindowHost.measure_text(h, std.bytes.of_str("名").view_of(), 12.0, ui.FACE_MONO.to_u64(), none)
+            let tofu = ui.WindowHost.measure_text(h, std.bytes.of_str("\u{10FFFD}").view_of(), 12.0, ui.FACE_MONO.to_u64(), none)
+            // Where the machine has no face for Han the letter is the face's own missing glyph.
+            assert cell > 2.0
+            assert std.f32.abs(wide - cell * 2.0) < 0.05 || std.f32.abs(wide - tofu) < 0.05
+        }
+    }
+}

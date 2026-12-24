@@ -1,0 +1,259 @@
+namespace diagrams
+
+priv struct NodeRef {
+    priv id: str
+    priv shape: Option<(Option<str>, NodeShape)>
+    priv class: Option<str>
+}
+
+priv fn group(mut c: Cur) -> Option<Vec<NodeRef>> {
+    let nodes: Vec<NodeRef> = []
+    loop {
+        let id = ident(mut c)?
+        let form = shape(mut c)
+        let class: Option<str> = if c.eat(":::") { .Some(ident(mut c)?) } else { .None }
+        nodes.push(NodeRef { id, shape: form, class })
+        c.skip_ws()
+        if !c.eat("&") { return .Some(nodes) }
+        c.skip_ws()
+    }
+}
+
+priv fn flow_word(ch: u32) -> bool {
+    ch == '_' || std.text.is_alphanumeric(std.text.Char(ch))
+}
+
+priv fn ident(mut c: Cur) -> Option<str> {
+    let start = c.i
+    while c.peek() is .Some(ch) {
+        if !flow_word(ch) {
+            if ch != '-' || c.i == start || !flow_word(c.peek2() ?? 0) { break }
+        }
+        c.bump()
+    }
+    if c.i > start { .Some(c.s[start..c.i].clone()) } else { .None }
+}
+
+priv const FLOW_SHAPES: [(str, str, NodeShape); 10] = [
+    ("(((", ")))", .DoubleCircle),
+    ("([", "])", .Stadium),
+    ("[[", "]]", .Subroutine),
+    ("[(", ")]", .Cylinder),
+    ("((", "))", .Circle),
+    ("{{", "}}", .Hexagon),
+    (">", "]", .Asymmetric),
+    ("[", "]", .Rect),
+    ("(", ")", .Round),
+    ("{", "}", .Diamond)
+]
+
+// Ignore delimiters inside quoted text. Only the single paired brackets can nest.
+priv fn flow_find(s: str, close: str, open: str = "") -> Option<u64> {
+    let nested = open.len() == 1 && close.len() == 1 && open != ">"
+    let depth: u64 = 1
+    let quoted = false
+    let escaped = false
+    for (i, ch) in s.char_indices() {
+        if escaped {
+            escaped = false
+        } else if quoted && ch == '\\' {
+            escaped = true
+        } else if ch == '"' {
+            quoted = !quoted
+        } else if !quoted {
+            if s[i..].starts_with(close) {
+                depth -= 1
+                if depth == 0 { return .Some(i) }
+            } else if nested && s[i..].starts_with(open) {
+                depth += 1
+            }
+        }
+    }
+    .None
+}
+
+priv fn flow_quoted(s: str) -> Option<(str, u64)> {
+    let out = ""
+    let start: u64 = 0
+    let escaped = false
+    for (i, ch) in s.char_indices() {
+        if escaped {
+            escaped = false
+        } else if ch == '\\' {
+            out.push(s[start..i])
+            start = i + 1
+            escaped = true
+        } else if ch == '"' {
+            out.push(s[start..i])
+            return .Some((out, i + 1))
+        }
+    }
+    .None
+}
+
+// Mermaid v11 `@{ shape: cyl, label: "Postgres" }`. An unknown shape leaves a rectangle.
+priv fn flow_at_shape(mut c: Cur) -> Option<(Option<str>, NodeShape)> {
+    let end = flow_find(c.rest(), "}", "{")?
+    let inner: view str = c.rest()[..end]
+    let kind = NodeShape.Rect
+    let label: Option<str> = .None
+    let start: u64 = 0
+    while start < inner.len() {
+        let stop = start + (flow_find(inner[start..], ",") ?? (inner.len() - start))
+        let part: view str = inner[start..stop]
+        start = stop + 1
+        let colon = part.find(":") ?? continue
+        let v = trim_unicode(part[colon + 1..]).to_owned()
+        match trim_unicode(part[..colon]) {
+            "shape" => kind = NodeShape.named(v.trim_matches("\"").ascii_lower_str()) ?? .Rect,
+            "label" => label = .Some(clean_quoted(v)),
+            // Icons and images draw as their frame with the label.
+            "form" if kind == .Rect => {
+                kind = match v.trim_matches("\"") {
+                    "circle" => .Circle,
+                    "rounded" => .Round,
+                    _ => .Rect
+                }
+            },
+            _ => {}
+        }
+    }
+    c.i += end + 1
+    .Some((label, kind))
+}
+
+priv fn shape(mut c: Cur) -> Option<(Option<str>, NodeShape)> {
+    if !c.rest().starts_with("@{") && !(c.peek()? is '[' | '(' | '{' | '>') {
+        return .None
+    }
+    let start = c.i
+    if flow_exact_shape(mut c) is .Some(found) { return .Some(found) }
+    // An unmatched opener is a rectangle with the original text, e.g. `[/route]`.
+    c.i = start
+    let at = c.eat("@{")
+    let (open, close) = if at { ("{", "}") } else {
+        let ch = c.peek()?
+        c.bump()
+        match ch {
+            '(' => ("(", ")"),
+            '{' => ("{", "}"),
+            '>' => (">", "]"),
+            _ => ("[", "]")
+        }
+    }
+    let end = flow_find(c.rest(), close, open) ?? c.rest().len()
+    let label = clean_quoted(c.rest()[..end])
+    c.i += end
+    c.eat(close)
+    if at || label.is_empty() { .Some((.None, .Rect)) } else { .Some((.Some(label), .Rect)) }
+}
+
+priv fn flow_exact_shape(mut c: Cur) -> Option<(Option<str>, NodeShape)> {
+    if c.eat("@{") { return flow_at_shape(mut c) }
+    for open in ["[/", "[\\"] {
+        if !c.eat(open) { continue }
+        let end = flow_find(c.rest(), "]", "[")?
+        if end == 0 { return .None }
+        let close = c.rest().byte(end - 1)
+        if close != '/' && close != '\\' { return .None }
+        let label = clean_quoted(c.rest()[..end - 1])
+        c.i += end + 1
+        let kind: NodeShape = match (open, close) {
+            ("[/", '/') => .LeanRight,
+            ("[/", _) => .TrapBottom,
+            (_, '/') => .TrapTop,
+            _ => .LeanLeft
+        }
+        return .Some((.Some(label), kind))
+    }
+    for (open, close, kind) in FLOW_SHAPES {
+        if !c.eat(open) { continue }
+        c.skip_ws()
+        let label = if c.eat("\"") {
+            let (text, used) = flow_quoted(c.rest())?
+            c.i += used
+            c.skip_ws()
+            if !c.eat(close) { return .None }
+            clean(text)
+        } else {
+            let end = flow_find(c.rest(), close, open)?
+            let text = clean(c.rest()[..end])
+            c.i += end + close.len()
+            text
+        }
+        return .Some((.Some(label), kind))
+    }
+    .None
+}
+
+priv fn flow_run(mut c: Cur) -> str {
+    let start = c.i
+    while c.peek() is .Some('-' | '=' | '.' | '~') { c.bump() }
+    c.s[start..c.i].clone()
+}
+
+priv fn flow_end_head(mut c: Cur) -> Head {
+    if c.eat(">") { return .Arrow }
+    if c.peek() is .Some(ch) && (ch == 'o' || ch == 'x') {
+        let next = c.peek2() ?? '|'
+        if next == '|' || std.text.is_whitespace(std.text.Char(next)) {
+            c.bump()
+            return if ch == 'o' { .Circle } else { .Cross }
+        }
+    }
+    .None
+}
+
+priv fn link(mut c: Cur) -> Option<Link> {
+    // A v11 edge id, `A e1@--> B`, names the edge for a later `e1@{ … }`.
+    let save = c.i
+    let id: Option<str> = .None
+    if ident(mut c) is .Some(name) && c.eat("@") && (c.peek() is .Some('-' | '=' | '.' | '~' | '<' | 'o' | 'x')) {
+        id = .Some(name)
+    } else {
+        c.i = save
+    }
+    let start: Head = if c.eat("<") {
+        .Arrow
+    } else if (c.peek() is .Some('o' | 'x')) && (c.peek2() is .Some('-' | '=')) {
+        let circle = c.peek() is .Some('o')
+        c.bump()
+        if circle { .Circle } else { .Cross }
+    } else { .None }
+    let body = flow_run(mut c)
+    if body.len() < 2 { return .None }
+    let end = flow_end_head(mut c)
+    let label: Option<str> = .None
+    if end == .None && (body is "--" | "==" | "-.") {
+        let close = if body == "-." { ".-" } else { body.clone() }
+        let at = flow_find(c.rest(), close)?
+        let text = clean_quoted(c.rest()[..at])
+        if text.is_empty() { return .None }
+        label = .Some(text)
+        c.i += at
+        body = flow_run(mut c)
+        end = flow_end_head(mut c)
+    }
+    let line: Line = if body.contains("~") { .Invisible }
+        else if body.contains("=") { .Thick }
+        else if body.contains(".") { .Dotted }
+        else { .Solid }
+    let dots: u64 = 0
+    for ch in body.chars() {
+        if ch == '.' { dots += 1 }
+    }
+    let skip: u64 = if end == .None { 2 } else { 1 }
+    let length = if line == .Dotted { dots } else { std.num.max(body.len() - dots, skip) - skip }
+    let minlen = std.num.clamp(length, 1, MAX_MINLEN)
+    let before_pipe = c.i
+    c.skip_ws()
+    if c.eat("|") {
+        let at = flow_find(c.rest(), "|")?
+        let text = clean_quoted(c.rest()[..at])
+        c.i += at + 1
+        if !text.is_empty() { label = .Some(text) }
+    } else {
+        c.i = before_pipe
+    }
+    .Some(Link { id, line, start, end, minlen, label })
+}

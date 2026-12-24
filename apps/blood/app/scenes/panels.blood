@@ -1,0 +1,175 @@
+namespace mrow.scenes
+
+priv fn settings(mut s: Setup) {
+    let tab: Settings = match s.name {
+        "settings-queue" => { favourites(mut s); .Queue },
+        "settings-notifications" => .Notifications,
+        "settings-ask" => .Ask,
+        "settings-appearance" => {
+            s.store.prefs.dark_theme = "basalt-shore"
+            s.store.prefs.appearance = .Dark
+            .Appearance
+        },
+        "settings-updates" => .Updates,
+        "settings-accounts-long" => {
+            s.hostname = .Some("gitlab.platform-engineering.internal.fieldnotes.example.com:8443")
+            s.glab_path = .Some("/home/robin/.local/share/toolchains/forge-clis/2026.11/bin/glab")
+            s.store.accounts[1].me = .None
+            s.store.accounts[1].error = .Some("gh couldn’t reach github.com: the token in the keyring has expired and the device flow timed out. Run “gh auth login” in a terminal.")
+            .Accounts
+        },
+        "settings-experimental" | "settings-experimental-on" => {
+            if s.name == "settings-experimental-on" {
+                s.store.prefs.experimental_guided_review = true
+                s.store.prefs.experimental_snooze_date = true
+                s.store.prefs.experimental_insights = true
+            }
+            .Experimental
+        },
+        "settings-shortcuts" => {
+            s.store.prefs.experimental_shortcuts = true
+            s.store.prefs.shortcuts.insert("settings", "ctrl+alt+comma")
+            s.shortcut_conflict = .Some((.Find, .Filter))
+            .Shortcuts
+        },
+        "update" => { s.update_version = .Some("0.2.0"); .Accounts },
+        _ => .Accounts,
+    }
+    s.settings = .Some(tab)
+}
+
+priv fn messages(mut s: Setup) {
+    if s.name.starts_with("tooltip") {
+        if s.name == "tooltip-custom" {
+            s.store.prefs.experimental_shortcuts = true
+            s.store.prefs.shortcuts.insert("refresh", "ctrl+alt+shift+u")
+        }
+        s.tip_held = .Some(.Refresh)
+        return
+    }
+    s.store.show("Copied maya/batched-exports")
+    if s.name == "toast" { return }
+    let ids = visible_ids(s)
+    let morning = mrow.fixtures.tomorrow(s.now, s.store.zone)
+    s.store.snooze(ids[1], .Mute, s.now)
+    s.store.snooze(ids[0], morning, s.now)
+    if s.name == "toast-over-sheet" { s.settings = .Some(.Accounts) }
+    if s.name == "toast-over-panel" { s.inbox_open = true }
+}
+
+priv fn tour(mut s: Setup) fails { data.Failed } {
+    if s.name == "whats-new-long" {
+        s.whats_new = .Some(Tour { release: mrow.fixtures.long_release() })
+        return
+    }
+    let at: Option<(data.releases.Demo, u64)> = match s.name {
+        "whats-new-inline" => .Some((.CommitByCommit, 1)),
+        "whats-new-split" => .Some((.CommitByCommit, 2)),
+        "whats-new-commits" => .Some((.CommitByCommit, 3)),
+        "whats-new-revisit" => .Some((.ReturnVisit, 0)),
+        "whats-new-threads" => .Some((.ReturnVisit, 1)),
+        "whats-new-finish" => .Some((.ReturnVisit, 2)),
+        "whats-new-accounts" => .Some((.ReturnVisit, 3)),
+        _ => .None,
+    }
+    let releases = data.releases.all() catch { std.json.Bad { .. } => fail data.Failed.new("Invalid embedded releases") }
+    for release in move releases {
+        if s.name == "whats-new-latest" { s.whats_new = .Some(Tour { release }); return }
+        let .Some(hero) = release.hero else { continue }
+        if at is .Some(pick) {
+            if hero.demo != pick.0 { continue }
+            s.whats_new = .Some(Tour { release, chapter: .Some(pick.1) })
+        } else { s.whats_new = .Some(Tour { release }) }
+        return
+    }
+}
+
+priv fn lightbox(mut s: Setup, item: data.MergeRequest) {
+    if s.name == "lightbox-diagram" {
+        select(mut s, "88")
+        s.lightbox = .Some(.Diagram)
+        return
+    }
+    let list = threads(s, item.id)
+    list.push(mrow.fixtures.screenshots_thread(s.now))
+    s.store.discussions.insert(item.id.clone(), .Loaded(list))
+    for shot in mrow.fixtures.SCREENSHOTS {
+        if data.images.Source.resolve(shot.0, item.project_url()) is .Some(source) {
+            s.images.push((source, .Bytes(std.bytes.of_str(shot.1))))
+        }
+    }
+    s.pending_jump = .Some(.Thread("t-shots"))
+    if s.name == "lightbox" { s.lightbox = .Some(.Picture) }
+}
+
+priv fn picture_side(item: data.MergeRequest, path: str, new: bool) -> data.images.Source {
+    data.images.Source.file(item, path, if new { mrow.fixtures.HEAD } else { mrow.fixtures.PICTURES_BASE })
+}
+
+priv fn pictures(mut s: Setup, item: data.MergeRequest) {
+    s.store.prefs.experimental_image_diff = true
+    s.store.prefs.picture_mode = match s.name {
+        "image-diff-swipe" => { s.swipe = 0.36; .Swipe },
+        "image-diff-onion" => { s.onion = 0.7; .Onion },
+        _ => .Side,
+    }
+    let at: u64 = match s.name { "image-diff-added" => 1, "image-diff-svg" => 3, _ => 0 }
+    s.pending_jump = .Some(.File(at))
+    s.store.diffs.insert(item.id.clone(), .Loaded(mrow.fixtures.picture_files()))
+    s.store.diff_refs.insert(item.id.clone(), refs(mrow.fixtures.PICTURES_BASE, mrow.fixtures.HEAD))
+    if s.name == "image-diff-loading" {
+        for new in [false, true] { s.images.push((picture_side(item, "assets/brand/logo.png", new), .Loading)) }
+        return
+    }
+    for (path, new, bytes) in move mrow.fixtures.pictures() {
+        let state: Picture = if s.name == "image-diff-failed" && path == "assets/brand/logo.png" && !new {
+            .Failed("GitLab said 404 Not Found: the file isn’t at that commit.")
+        } else if s.name == "image-diff-failed" && path == "docs/img/export-banner.png" && new {
+            .TooLarge
+        } else { .Bytes(bytes) }
+        s.images.push((picture_side(item, path, new), state))
+    }
+}
+
+priv fn hover(mut s: Setup, item: data.MergeRequest) {
+    s.store.prefs.experimental_hover_cards = true
+    if s.name == "hover-person" {
+        for r in item.reviewers {
+            if r.person.username != "tomas.v" { continue }
+            data.reviewers.toggle(mut s.store.prefs, item, r.person)
+            s.hover = .Some(("hover-person-reviewer-${r.person.username}", .Person(r.person.clone())))
+            return
+        }
+    }
+    let thread = mrow.fixtures.references_thread(s.now)
+    let n = thread.notes[0]
+    let anchor = mrow.hover.reference_key("note-${n.id}", "!240", 0)
+    let list = threads(s, item.id)
+    list.push(thread)
+    s.store.discussions.insert(item.id.clone(), .Loaded(list))
+    s.pending_jump = .Some(.Thread("t-refs"))
+    for p in s.store.mine() {
+        if s.store.at(p).iid == "240" { s.hover = .Some((anchor, .Request(s.store.at(p).id.clone()))); return }
+    }
+}
+
+priv fn window(mut s: Setup, id: str) {
+    s.store.prefs.experimental_windows = true
+    select(mut s, "88")
+    s.store.show_in_window(id, s.now)
+    let title = if s.store.item(id) is .Some(item) { mrow.windows.title_of(item) } else { id.clone() }
+    let w = Window { request: id.clone(), key: "review:$id", title, tab: .Overview }
+    if s.name == "window-review-changes" || s.name == "window-review-find" { w.tab = .Changes }
+    if s.name == "window-review-find" {
+        s.store.prefs.experimental_find = true
+        w.find = .Some(Find { tab: .Changes, query: "cursor", current: 2 })
+    }
+    if s.name == "window-review-gone" {
+        for account in mut s.store.accounts {
+            let open = std.mem.take(mut account.open)
+            open.retain { m => m.id != id }
+            account.open = open
+        }
+    }
+    s.window = .Some(w)
+}

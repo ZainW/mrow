@@ -1,0 +1,195 @@
+namespace ask.workspace
+
+@derive(Eq)
+pub struct Workspace {
+    pub folder: str
+    pub detached_from: Option<str> = .None
+    pub at_tip: bool = false
+}
+
+pub struct Branch {
+    pub project: str
+    pub source: Option<str> = .None
+    pub branch: str
+}
+
+priv fn from_fork(b: Branch) -> bool {
+    b.source is .Some(s) && s.ascii_lower_str() != b.project.ascii_lower_str()
+}
+
+priv fn safe(name: str) -> str {
+    let out = ""
+    for c in name.chars() {
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' {
+            out.push(std.text.from_scalar(c))
+        } else { out.push("-") }
+    }
+    out
+}
+
+priv fn mrow_folder(root: str, repo: str, b: Branch) -> str needs { std.sys.Fs } {
+    let real = std.path.resolve(repo) ?? repo.clone()
+    let hash = data.fnv1a("$real\n${b.project}\n${b.branch}").to_u64() & 0xffffffff
+    std.path.join(std.path.join(root, safe(b.project)), "${safe(b.branch)}-${std.text.fmt_hex_u64(hash, 8)}")
+}
+
+priv fn same(a: str, b: str) -> bool needs { std.sys.Fs } {
+    if a == b { return true }
+    let .Ok(x) = try std.path.resolve(a) else { return false }
+    (try std.path.resolve(b)) is .Ok(y) && x == y
+}
+
+priv fn batch_ssh(env_set: bool, configured: str) -> bool { !env_set && data.is_blank(configured) }
+
+priv fn run_git(dir: str, args: Vec<str>, batch: bool) -> str needs { std.sys.Process, std.sys.Env } fails { data.Failed } {
+    if data.read_only.on() && !data.read_only.allows_git(args) { fail data.Failed.new(data.read_only.REFUSED.clone()) }
+    let env: Vec<(str, str)> = [("PATH", data.paths.child_path()), ("GIT_TERMINAL_PROMPT", "0")]
+    if batch { env.push(("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")) }
+    let cmd = std.sys.command("git")
+    cmd.args = ["-C", dir.clone()]
+    cmd.args.append_cloned(args)
+    cmd.env = .Some(ask.agents.environment(env, []))
+    cmd.timeout_ns = 60000000000
+    let out = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail data.Failed.new("git ${args.get(0) ?? ""} didn’t finish within a minute.")
+        std.sys.IoError { kind, .. } => fail data.Failed.new(kind.message())
+    }
+    if !(out.status is .Code(0)) { fail data.Failed.new(out.stderr) }
+    out.stdout
+}
+
+priv fn git(dir: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Env } fails { data.Failed } {
+    run_git(dir, args, false)?
+}
+
+priv fn remote_file(folder: str) -> Option<str> needs { std.sys.Process, std.sys.Env } {
+    let dir = (try git(folder, ["rev-parse", "--absolute-git-dir"])).ok()?
+    .Some(std.path.join(data.trim(dir), "mrow-remote"))
+}
+
+priv fn remote_of(folder: str) -> Option<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let path = remote_file(folder)?
+    let name = data.trim(std.sys.Fs.read_text(path) ?? "")
+    if name.is_empty() { .None } else { .Some(name) }
+}
+
+priv fn keep_remote(folder: str, remote: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let .Some(path) = remote_file(folder) else { return }
+    std.sys.write_text(path, "$remote\n") catch { std.sys.IoError { .. } => return }
+}
+
+pub fn fits(root: str, folder: str, repo: Option<str>, b: Branch) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if repo is .Some(c) && same(folder, mrow_folder(root, c, b)) {
+        return (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("$folder/.git"))) is .Ok(st) && st.kind == .File
+    }
+    if from_fork(b) { return false }
+    let .Ok(st) = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(folder)) else { return false }
+    st.kind == .Dir && (try git(folder, ["symbolic-ref", "--quiet", "--short", "HEAD"])) is .Ok(head) && data.trim(head) == b.branch
+}
+
+pub fn reopen(root: str, folder: str, repo: Option<str>, b: Branch) -> Option<Workspace> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if !fits(root, folder, repo, b) { return .None }
+    .Some(.{ folder: folder.clone(), detached_from: remote_of(folder) })
+}
+
+priv struct Worktree { priv path: str, priv branch: Option<str> = .None }
+
+priv fn worktrees(listing: str) -> Vec<Worktree> needs { std.sys.Fs } {
+    let out: Vec<Worktree> = []
+    for block in listing.split("\n\n") {
+        let lines = block.lines()
+        if lines.is_empty() { continue }
+        let .Ok(path) = try lines[0].strip_prefix("worktree ") else { continue }
+        if !(std.sys.Fs.exists(path) ?? false) { continue }
+        let tree = Worktree { path }
+        let prunable = false
+        for line in lines {
+            if line.starts_with("prunable") { prunable = true }
+            if (try line.strip_prefix("branch refs/heads/")) is .Ok(branch) { tree.branch = .Some(branch.clone()) }
+        }
+        if !prunable { out.push(tree) }
+    }
+    out
+}
+
+priv fn remotes(listing: str, b: Branch, kept: Option<str>) -> Vec<str> {
+    let found: Vec<str> = []
+    let ranked: Vec<(u64, str)> = []
+    for line in listing.lines() {
+        let words = data.split_whitespace(line)
+        if words.len() < 2 || found.contains(words[0]) { continue }
+        found.push(words[0].clone())
+        let source = b.source is .Some(s) && data.checkouts.names(words[1], s)
+        if from_fork(b) && !source { continue }
+        let rank: u64 = if kept is .Some(k) && k == words[0] { 0 } else if source { 1 } else if data.checkouts.names(words[1], b.project) { 2 } else { 3 }
+        ranked.push((rank, words[0].clone()))
+    }
+    let out: Vec<str> = []
+    for rank in 0..4 {
+        for (r, name) in ranked { if rank == r { out.push(name.clone()) } }
+    }
+    out
+}
+
+pub fn prepare(root: str, repo: str, b: Branch) -> Workspace needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { data.Failed } {
+    prepare_in(root, repo, b) catch {
+        data.Failed { message } => fail data.Failed.new("Couldn’t check out ${b.branch}: ${data.trim(message)}")
+    }
+}
+
+priv fn prepare_in(root: str, repo: str, b: Branch) -> Workspace needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { data.Failed } {
+    let branch = b.branch.clone()
+    let _ = git(repo, ["worktree", "prune"])?
+    let folder = mrow_folder(root, repo, b)
+    let existing = false
+    for w in worktrees(git(repo, ["worktree", "list", "--porcelain"])?) {
+        if !from_fork(b) && w.branch is .Some(name) && name == branch { return .{ folder: w.path.clone() } }
+        if same(w.path, folder) { existing = true }
+    }
+    let kept: Option<str> = if existing { remote_of(folder) } else { .None }
+    let names = remotes(git(repo, ["remote", "-v"])?, b, kept)
+    let env_set = std.sys.Env.var("GIT_SSH_COMMAND").is_some() || std.sys.Env.var("GIT_SSH").is_some()
+    let batch = batch_ssh(env_set, git(repo, ["config", "--get", "core.sshCommand"]) ?? "")
+    let errors: Vec<str> = []
+    let fetched: Option<str> = .None
+    let base = ""
+    for remote in names {
+        let tip = "refs/remotes/$remote/$branch"
+        let result = try run_git(repo, ["fetch", "--quiet", remote.clone(), "+refs/heads/$branch:$tip"], batch)
+        match result {
+            .Ok(_) => {
+                fetched = .Some(remote.clone())
+                base = tip
+                break
+            }
+            .Err(e) => errors.push("$remote: ${data.trim(e.message)}")
+        }
+    }
+    let local = "refs/heads/$branch"
+    if !from_fork(b) && (try git(repo, ["rev-parse", "--verify", "--quiet", local.clone()])).is_ok() {
+        if base.is_empty() || (try git(repo, ["merge-base", "--is-ancestor", base.clone(), local.clone()])).is_ok() { base = local }
+    }
+    let detached_from = if fetched.is_some() { fetched } else if kept.is_some() { kept } else { names.get_cloned(0) }
+    let at_tip = false
+    if existing {
+        if !base.is_empty() && (try git(folder, ["status", "--porcelain"])) is .Ok(status) && data.is_blank(status) &&
+            (try git(folder, ["merge-base", "--is-ancestor", "HEAD", base.clone()])).is_ok() {
+            at_tip = (try git(folder, ["checkout", "--quiet", "--detach", base.clone()])).is_ok()
+        }
+    } else {
+        if base.is_empty() {
+            if !errors.is_empty() { fail data.Failed.new(std.text.join(errors, "\n")) }
+            if from_fork(b) { fail data.Failed.new("none of the clone’s remotes is ${b.source.clone() ?? b.project.clone()}.") }
+            fail data.Failed.new("the clone has no remotes.")
+        }
+        if std.sys.Fs.exists(folder) ?? true {
+            fail data.Failed.new("$folder is there already, and isn’t a worktree of $repo.")
+        }
+        let parent = std.path.parent(folder) ?? root.clone()
+        std.sys.Fs.make_dir_all(parent) catch { std.sys.IoError { kind, .. } => fail data.Failed.new(kind.message()) }
+        let _ = git(repo, ["worktree", "add", "--quiet", "--detach", folder.clone(), base.clone()])?
+        at_tip = true
+    }
+    if detached_from is .Some(remote) { keep_remote(folder, remote) }
+    .{ folder, detached_from, at_tip }
+}

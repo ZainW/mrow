@@ -1,0 +1,250 @@
+namespace ask
+
+priv layer Quiet: Wake {
+    fn notify() {}
+}
+
+priv fn fixture(script: str, log: Option<str> = .None) -> Request {
+    let cmd = std.sys.command("/bin/sh")
+    cmd.args = ["-c", script.clone()]
+    Request { key: .{ chat: "x" }, input: .Start(.{ start: .{ agent: .Opencode, folder: "/" }, command: cmd, log: log.clone() }) }
+}
+
+test "an agent without a writable input cannot leave Ask waiting for a reply" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys, Exits, Quiet, Live } {
+        let input = Requests.new()
+        let output = std.sync.Channel.unbounded<Message>()
+        scope {
+            let worker = fork { Runner.serve(input, output) }
+            let _ = input.send(fixture("""
+                read -r init
+                echo '{"id":1,"result":{}}'
+                read -r new
+                exec 0<&-
+                echo '{"id":2,"result":{"sessionId":"s"}}'
+                exec sleep 30
+                """))
+            let ready = output.recv_timeout(3_000_000_000)
+            let _ = input.send(.{ key: .{ chat: "x" }, input: .Send(.Prompt(["question"])) })
+            let working = output.recv_timeout(3_000_000_000)
+            let failed = output.recv_timeout(3_000_000_000)
+            let exit = output.recv_timeout(3_000_000_000)
+            let _ = input.send(.{ key: .{ chat: "x" }, input: .Send(.Set("model", "other")) })
+            let setting = output.recv_timeout(3_000_000_000)
+            input.close()
+            std.tasks.Task.join_ok(move worker)
+            assert ready is .Ok(m) && m.event is .Ready("s", _)
+            assert working is .Ok(m) && m.event is .Working
+            assert failed is .Ok(m) && m.event is .Failed("opencode stopped.")
+            assert exit is .Ok(m) && m.event is .Exited
+            assert setting is .Ok(m) && m.event is .SettingFailed(reason) && reason.contains("isn’t running")
+        }
+        input.release()
+        output.release()
+    }
+}
+
+test "two ACP chats share one handshake, cancel separately and receive the same process exit" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys, Exits, Quiet, Live } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let log = temp.join("agent.log")?
+        let rotated = temp.join("moved.log")?
+        let input = Requests.new()
+        let output = std.sync.Channel.unbounded<Message>()
+        scope {
+            let worker = fork { Runner.serve(input, output) }
+            let _ = input.send(fixture("""
+                read -r init
+                echo '{"id":1,"result":{}}'
+                read -r one
+                read -r two
+                echo '{"id":3,"result":{"sessionId":"b"}}'
+                echo '{"id":2,"result":{"sessionId":"a"}}'
+                read -r first
+                read -r second
+                read -r cancel
+                case "$$cancel" in *session/cancel*'"sessionId":"a"'*) ;; *) exit 1 ;; esac
+                echo '{"id":4,"result":{"stopReason":"cancelled"}}'
+                echo '{"method":"session/update","params":{"sessionId":"b","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"still here"}}}}'
+                echo '{"id":5,"result":{"stopReason":"end_turn"}}'
+                """, .Some(log.clone())))
+            let _ = input.send(.{ key: .{ chat: "y" }, input: .Attach(.{ agent: .Opencode, folder: "/two" }) })
+            let b = output.recv_timeout(3_000_000_000)
+            let a = output.recv_timeout(3_000_000_000)
+            for id in ["x", "y"] {
+                let _ = input.send(.{ key: .{ chat: id.clone() }, input: .Send(.Prompt(["question"])) })
+            }
+            let _ = input.send(.{ key: .{ chat: "x" }, input: .Send(.Interrupt) })
+            let events: Vec<Message> = []
+            for _ in 0..7 {
+                let .Ok(m) = output.recv_timeout(3_000_000_000) else { break }
+                events.push(m)
+            }
+            let moved = try std.sys.Fs.rename(log, rotated)
+            let _ = input.send(fixture("""
+                read -r init
+                case "$$init" in *'"id":6,'*initialize*) ;; *) exit 1 ;; esac
+                echo '{"id":6,"result":{}}'
+                read -r one
+                read -r two
+                echo '{"id":7,"result":{"sessionId":"new-a"}}'
+                echo '{"id":8,"result":{"sessionId":"new-b"}}'
+                read -r cancel
+                read -r prompt
+                echo '{"id":9,"result":{"stopReason":"end_turn"}}'
+                read -r quit
+                """, .Some(log.clone())))
+            let next = fixture("exit 1")
+            next.key.chat = "y"
+            let _ = input.send(move next)
+            let first = output.recv_timeout(3_000_000_000)
+            let second = output.recv_timeout(3_000_000_000)
+            let _ = input.send(.{ key: .{ chat: "x" }, input: .Send(.Stop) })
+            let _ = input.send(.{ key: .{ chat: "y" }, input: .Send(.Prompt(["again"])) })
+            let closed = output.recv_timeout(3_000_000_000)
+            let working = output.recv_timeout(3_000_000_000)
+            let answered = output.recv_timeout(3_000_000_000)
+            input.close()
+            std.tasks.Task.join_ok(move worker)
+            assert moved is .Ok(_)
+            assert b is .Ok(m) && m.key.chat == "y" && m.event is .Ready("b", _)
+            assert a is .Ok(m) && m.key.chat == "x" && m.event is .Ready("a", _)
+            assert events.len() == 7
+            assert events[0].event is .Working && events[1].event is .Working
+            assert events[2].key.chat == "x" && events[2].event is .Answered("cancelled")
+            assert events[3].key.chat == "y" && events[3].event is .Update(.Chunk(.Answer, "still here"))
+            assert events[4].key.chat == "y" && events[4].event is .Answered("end_turn")
+            assert events[5].event is .Exited && events[6].event is .Exited && events[5].key != events[6].key
+            assert first is .Ok(m) && m.key.chat == "x" && m.event is .Ready("new-a", _)
+            assert second is .Ok(m) && m.key.chat == "y" && m.event is .Ready("new-b", _)
+            assert closed is .Ok(m) && m.key.chat == "x" && m.event is .Exited
+            assert working is .Ok(m) && m.key.chat == "y" && m.event is .Working
+            assert answered is .Ok(m) && m.key.chat == "y" && m.event is .Answered("end_turn")
+        }
+        input.release()
+        output.release()
+        let trace = std.sys.Fs.read_text(rotated)?
+        assert trace.contains("still here") && trace.contains("new-b") && !std.sys.Fs.exists(log)?
+    }
+}
+
+test "a parent exit drains its last line despite a descendant holding stdout" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys, Exits, Quiet, Live } {
+        let input = Requests.new()
+        let output = std.sync.Channel.unbounded<Message>()
+        scope {
+            let worker = fork { Runner.serve(input, output) }
+            let _ = input.send(fixture("""
+                read -r init
+                echo '{"id":1,"result":{}}'
+                read -r new
+                echo '{"id":2,"result":{"sessionId":"s"}}'
+                read -r prompt
+                sleep 10 &
+                printf '%s' '{"id":3,"result":{"stopReason":"end_turn"}}'
+                """))
+            let ready = output.recv_timeout(3_000_000_000)
+            let _ = input.send(.{ key: .{ chat: "x" }, input: .Send(.Prompt(["question"])) })
+            let working = output.recv_timeout(3_000_000_000)
+            let answer = output.recv_timeout(3_000_000_000)
+            let end = output.recv_timeout(3_000_000_000)
+            input.close()
+            std.tasks.Task.join_ok(move worker)
+            assert ready is .Ok(m) && m.event is .Ready("s", _)
+            assert working is .Ok(m) && m.event is .Working
+            assert answer is .Ok(m) && m.event is .Answered("end_turn")
+            assert end is .Ok(m) && m.event is .Exited
+        }
+        input.release()
+        output.release()
+    }
+}
+
+test "closing a private session and quitting kill descendants even with a full input pipe" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys, Exits, Quiet } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let input = Requests.new()
+        let output = std.sync.Channel.new<Message>(0)
+        scope {
+            let worker = fork { provide { std.sys.Env.Snapshot, Live } { Runner.serve(input, output) } }
+            for i in 0..2 {
+                let req = fixture("""
+                    trap '' TERM
+                    (sleep 0.6; touch leak) &
+                    echo '{"type":"control_response","response":{"request_id":"mrow_1","subtype":"success","response":{}}}'
+                    wait
+                    """)
+                let .Start(launch) = req.input else { continue }
+                let run = launch.clone()
+                run.start.agent = .Claude
+                run.start.session = "s"
+                run.command.cwd = temp.path().clone()
+                let _ = input.send(.{ key: .{ chat: "x" }, input: .Start(run) })
+                assert output.recv_timeout(3_000_000_000) is .Ok(m) && m.event is .Ready("s", _)
+                let _ = input.send(.{ key: .{ chat: "x" }, input: .Send(.Prompt(["z".repeat(500000)])) })
+                assert output.recv_timeout(3_000_000_000) is .Ok(m) && m.event is .Working
+                if i == 0 { let _ = input.send(.{ key: .{ chat: "x" }, input: .Send(.Stop) }) }
+                else { input.close() }
+                assert output.recv_timeout(3_000_000_000) is .Ok(m) && m.event is .Exited
+            }
+            std.tasks.Task.join_ok(move worker)
+        }
+        input.release()
+        output.release()
+        std.sys.Clock.sleep(std.time.millis(750))
+        assert !std.sys.Fs.exists(temp.join("leak")?)?
+    }
+}
+
+test "the runner counts permission refusals and delivers a scripted turn in order" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys, Exits, Quiet } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let log = temp.join("agent.log")?
+        std.sys.write_text(log, "trace from the last launch")?
+        let input = Requests.new()
+        let output = std.sync.Channel.new<Message>(0)
+        scope {
+            let worker = fork { provide { std.sys.Env.Snapshot, Live } { Runner.serve(input, output) } }
+            let _ = input.send(fixture("""
+                read -r init
+                echo '{"id":1,"result":{}}'
+                read -r new
+                echo '{"id":2,"result":{"sessionId":"s"}}'
+                read -r prompt
+                echo '{"id":77,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"kind":"execute","toolCallId":"t"},"options":[{"kind":"reject_once","optionId":"no"}]}}'
+                read -r answer
+                case "$$answer" in *'"optionId":"no"'*) ;; *) exit 1 ;; esac
+                echo '{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"yes"}}}}'
+                echo '{"id":3,"result":{"stopReason":"end_turn"}}'
+                read -r more
+                """, .Some(log.clone())))
+            let ready = output.recv_timeout(3_000_000_000)
+            let _ = input.send(.{ key: .{ chat: "x" }, input: .Send(.Prompt(["question"])) })
+            let working = output.recv_timeout(3_000_000_000)
+            let count = output.recv_timeout(3_000_000_000)
+            let denied = output.recv_timeout(3_000_000_000)
+            let chunk = output.recv_timeout(3_000_000_000)
+            let answered = output.recv_timeout(3_000_000_000)
+            let _ = input.send(.{ key: .{ chat: "x" }, input: .Send(.Stop) })
+            let stopped = output.recv_timeout(3_000_000_000)
+            input.close()
+            std.tasks.Task.join_ok(move worker)
+            assert ready is .Ok(m) && m.event is .Ready("s", _)
+            assert working is .Ok(m) && m.event is .Working
+            let s = AskStore.new(data.Prefs {}, "", false)
+            if count is .Ok(m) { s.receive(m, 0.0) }
+            assert s.declined(.Opencode) == 1 && s.declined(.Cursor) == 0
+            assert denied is .Ok(m) && m.event is .Update(.Declined("t", "execute", false))
+            assert chunk is .Ok(m) && m.event is .Update(.Chunk(.Answer, "yes"))
+            assert answered is .Ok(m) && m.event is .Answered("end_turn")
+            assert stopped is .Ok(m) && m.event is .Exited
+        }
+        input.release()
+        output.release()
+        let trace = std.sys.Fs.read_text(log)?
+        assert trace.starts_with(">> ") && trace.contains("session/prompt") && trace.contains("<< {\"id\":3")
+    }
+}

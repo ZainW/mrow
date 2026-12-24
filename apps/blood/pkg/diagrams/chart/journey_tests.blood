@@ -1,0 +1,55 @@
+namespace diagrams
+
+test "sections tasks scores and actors" {
+    let d = parse("journey\n    title My working day\n    section Go to work\n      Make tea: 5: Me\n      Go upstairs: 3: Me\n      Do work: 1: Me, Cat\n    section Go home\n      Go downstairs: 9: Cat\n      No score here\n      Bad: lots: Me\n      Sit down: 0")?
+    let .Journey(j) = d.model else { fail Error.InternalError }
+    assert j.title == .Some("My working day")
+    assert j.sections == ["Go to work", "Go home"]
+    assert j.actors == ["Me", "Cat"]
+    let expected: Vec<(str, f32, Vec<u64>, Option<u64>)> = [
+        ("Make tea", 5.0, [0], .Some(0)),
+        ("Go upstairs", 3.0, [0], .Some(0)),
+        ("Do work", 1.0, [0, 1], .Some(0)),
+        ("Go downstairs", 5.0, [1], .Some(1)),
+        ("Sit down", 1.0, [], .Some(1))
+    ]
+    assert j.tasks.len() == expected.len()
+    for i in 0..expected.len() {
+        assert j.tasks[i].name == expected[i].0
+        assert j.tasks[i].score == expected[i].1
+        assert j.tasks[i].actors == expected[i].2
+        assert j.tasks[i].section == expected[i].3
+    }
+    assert (try parse("journey\ntitle Empty\nsection A")).is_err()
+    let budget = "journey"
+    for i in 0..=MAX_ITEMS { budget.push("\nt$i: 3: Me") }
+    assert (try parse(budget)).is_err()
+}
+
+test "draws tasks sections and actors" {
+    let paint = Style.light()
+    let scene = diagram("journey\nsection Day\nGood: 5: Me\nBad: 1: Me", paint, fixed)?
+    for text in ["Day", "Good", "Bad", "Me"] {
+        assert scene.labels.any({ label => label.text == text })
+    }
+    assert journey_mood(5.0, paint).to_oklab().0 > 0.5
+    assert journey_mood(1.0, paint).to_oklab().0 > 0.5
+}
+
+test "caps trailing sections and large actor lists" {
+    let sections = "journey\nTask: 5: Me"
+    let actors = "journey\nTask: 5: "
+    for i in 0..MAX_ITEMS {
+        sections.push("\nsection S$i")
+        if i > 0 { actors.push(", ") }
+        actors.push("A$i")
+    }
+    let limit = Error.ItemLimitExceeded { diagram: "journey", limit: MAX_ITEMS, kind: "items" }
+    assert reason(sections) == limit
+    assert reason(actors) == limit
+    let dup = parse("journey\nTask: 5: Me, Cat, Me, Cat", 3)?
+    let .Journey(j) = dup.model else { fail Error.InternalError }
+    assert j.actors == ["Me", "Cat"]
+    assert j.tasks[0].actors == [0, 1]
+    assert reason("journey\nTask: 5: Me, Cat, Dog", 3) == .ItemLimitExceeded { diagram: "journey", limit: 3, kind: "items" }
+}

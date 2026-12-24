@@ -1,0 +1,10 @@
+namespace diagrams
+
+test "a single segment can cross both sides or just touch a corner" {
+    let box = rect(10.0,10.0,20.0,20.0)
+    let runs = outside([pt(30.0,15.0),pt(0.0,15.0)],box)
+    assert runs.len() == 2
+    assert runs[0][1].x == 20.0 && runs[1][0].x == 10.0
+    assert outside([pt(0.0,20.0),pt(20.0,0.0)],box).len() == 1
+    assert outside([pt(10.0,10.0),pt(20.0,20.0)],box).is_empty()
+}

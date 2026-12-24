@@ -1,0 +1,108 @@
+namespace diagrams
+
+priv fn xy_chart(src: str) -> XyChart fails { Error } {
+    let parsed = parse(src)?
+    let .XyChart(x) = parsed.model else { fail .InternalError }
+    x
+}
+
+test "axes and series" {
+    let x = xy_chart("""
+        xychart-beta
+            title "Sales Revenue"
+            x-axis [jan, feb, "mar, apr", may]
+            y-axis "Revenue (in $)" 4000 --> 11000
+            bar [5000, 6000, 7500, 8200]
+            line "Trend" [5000, 6000.5, -7500, 8200]
+            line [1, two, 3]
+            bar oops
+        """)?
+    assert x.title == .Some("Sales Revenue")
+    assert !x.horizontal
+    assert x.bands == ["jan", "feb", "mar, apr", "may"]
+    assert x.y_title == "Revenue (in $)"
+    assert x.y_range is .Some(y) && y.x == 4000.0 && y.y == 11000.0
+    assert x.series.len() == 2
+    assert x.series[1].kind == .Line && x.series[1].name == "Trend"
+    assert x.series[1].values[2] == -7500.0
+
+    let h = xy_chart("xychart-beta horizontal\n    x-axis \"Score\" 10 --> 0\n    y-axis Votes\n    bar [3, 5]")?
+    assert h.horizontal
+    assert h.x_title == "Score"
+    assert h.x_range is .Some(r) && r.x == 0.0 && r.y == 10.0
+    assert h.y_title == "Votes" && h.y_range.is_none()
+    assert !supported("xychart-beta\n    title Nothing\n    x-axis [a, b]")
+    let budget = "xychart-beta\n    bar [1"
+    for _ in 0..MAX_ITEMS { budget.push(", 1") }
+    budget.push("]")
+    assert !supported(budget)
+}
+
+priv fn xy_bars(move values: Vec<f32>) -> Vec<XySeries> {
+    [XySeries { kind: .Bar, name: "", values }]
+}
+
+test "the value axis rounds out and takes in zero" {
+    let (range, ticks) = xy_scale(.None, xy_bars([3.0, 47.0]))
+    assert range.x == 0.0 && range.y == 50.0
+    assert ticks == [0.0, 10.0, 20.0, 30.0, 40.0, 50.0]
+    let (mixed, both) = xy_scale(.None, xy_bars([-12.0, 30.0]))
+    assert mixed.x <= -12.0 && mixed.y >= 30.0 && both.contains(0.0)
+    let (_, explicit) = xy_scale(.Some(pt(4000.0, 11000.0)), xy_bars([5000.0]))
+    assert explicit[0] == 4000.0
+
+    let (rounded, whole) = xy_scale(.None, xy_bars([-0.1, 4.9]))
+    assert rounded.x == -1.0 && rounded.y == 5.0
+    assert whole == [-1.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
+
+    let (decimal, fractions) = xy_scale(.Some(pt(0.6, 1.4)), xy_bars([1.0]))
+    assert decimal.x == 0.6 && decimal.y == 1.4
+    assert (fractions[0] - 0.6).abs() < 1e-5
+    assert (fractions[fractions.len() - 1] - 1.4).abs() < 1e-5
+}
+
+priv fn xy_label_at(s: Scene, text: str) -> Point fails { NotFound } {
+    for label in s.labels {
+        if label.text == text { return label.at }
+    }
+    fail NotFound {}
+}
+
+test "bars rise with their values upright and on their side" {
+    let paint = Style.light()
+    for horizontal in [false, true] {
+        let header = if horizontal { "xychart-beta horizontal" } else { "xychart-beta" }
+        let s = diagram("$header\nx-axis [low, high]\nbar [1, 9]", paint, fixed)?
+        let low = xy_label_at(s, "low")?
+        let high = xy_label_at(s, "high")?
+        if horizontal { assert low.y < high.y }
+        else { assert low.x < high.x }
+    }
+}
+
+test "scales and draws extreme ranges and infinite width" {
+    let (ends, ticks) = xy_scale(.None, xy_bars([-3e38, 3e38]))
+    assert ends.x.is_finite() && ends.y.is_finite() && ends.x <= -3e38 && ends.y >= 3e38
+    assert !ticks.is_empty()
+    for t in ticks { assert t.is_finite() && t >= ends.x && t <= ends.y }
+    assert ticks.contains(0.0)
+
+    for horizontal in [false, true] {
+        let header = if horizontal { "xychart-beta horizontal" } else { "xychart-beta" }
+        let src = "$header\nx-axis -3e38 --> 3e38\ny-axis -3e38 --> 3e38\nbar [-3e38, 3e38]"
+        let paint = Style.light()
+        paint.max_width = std.f32.INFINITY
+        let s = diagram(src, paint, fixed)?
+        let size = s.size()
+        assert size.width.is_finite() && size.width > 0.0
+        assert size.height.is_finite() && size.height > 0.0
+        for l in s.labels { assert l.at.x.is_finite() && l.at.y.is_finite() }
+        assert_finite_scene(s, "xychart horizontal=$horizontal")
+        for max_width in [std.f32.NAN, std.f32.NEG_INFINITY, 34.0, std.f32.MAX] {
+            paint.max_width = max_width
+            paint.min_scale = 0.0
+            let drawn = diagram(src, paint, fixed)?
+            assert_finite_scene(drawn, "xychart horizontal=$horizontal max_width=$max_width")
+        }
+    }
+}

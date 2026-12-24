@@ -1,0 +1,184 @@
+namespace kit
+
+pub struct Sample {
+    pub name: str
+    pub count: u64
+}
+
+pub struct Chart {
+    pub key: str
+    pub label: str
+    pub values: Vec<kit.Sample> = []
+    pub top: u64 = 1
+    pub marks: Vec<u64> = []
+    pub hover: Option<u64> = .None
+    pub series: str = ""
+}
+
+pub fn chart_type() -> kit.Type { kit.sans(11.0,kit.REGULAR).lh_pt(16.0).tabular() }
+
+pub fn figures(values: [kit.Sample]) -> str {
+    let words: Vec<str> = []
+    for s in values { words.push("${s.name} ${s.count}") }
+    std.text.join(words,", ")
+}
+
+priv fn track_band<Msg>(mut v: ui.View<Msg>, chart: kit.Chart, i: u64, send: |Option<u64>| -> Msg) {
+    let current = chart.hover == .Some(i)
+    v.on_input { move e =>
+        match e.kind {
+            .Move if !current => ui.Reply.Send(send(.Some(i)))
+            .Leave if current => ui.Reply.Send(send(.None))
+            _ => ui.Reply.Pass
+        }
+    }
+}
+
+priv fn chart_mark<Msg>(mut v: ui.View<Msg>, key: str, at: ui.Rect, color: ui.Color, ring: Option<ui.Color> = .None) {
+    let st = v.style(ui.Style { bg: .Some(color), border: ring, border_w: if ring.is_some() { 1.5 } else { 0.0 },
+        radius: if ring.is_some() { at.w/2.0 } else { 0.0 } })
+    v.col("at-$key",ui.Box { h: .Fill, pad: ui.Insets { left: at.x, top: at.y } }) { mut v =>
+        v.rect(key,ui.Box { w: .Fixed(at.w), h: .Fixed(at.h), style: st })
+        v.decorative()
+    }
+}
+
+pub fn horizontal_bars<Msg>(mut v: ui.View<Msg>, p: kit.Pal, chart: kit.Chart, width: f32, names: f32, send: |Option<u64>| -> Msg) {
+    let ty = kit.chart_type()
+    // Rune sizes each column to the widest name padded to the shared width.
+    let widest = ""
+    let measured = 0.0f32
+    for sample in chart.values {
+        let size = kit.width_of(mut v,sample.name,ty)
+        if size >= measured { measured = size; widest = sample.name.clone() }
+    }
+    for space in ["\u{a0}","\u{200a}"] {
+        while measured < names {
+            let longer = "$widest$space"
+            let size = kit.width_of(mut v,longer,ty)
+            if size > names+0.25 || size <= measured { break }
+            widest = move longer
+            measured = size
+        }
+    }
+    let column = std.num.min(measured,width*0.55)
+    let room = width-column-8.0
+    v.col(chart.key,ui.Box { gap: 4.0 }) { mut v =>
+        v.name(chart.label)
+        v.describe(0u8,kit.figures(chart.values))
+        for i in 0..chart.values.len() {
+            let s = chart.values[i]
+            let n = "${s.count}"
+            let value = kit.width_of(mut v,n,ty)
+            let long = std.num.max(0.0f32,room-value-6.0)*s.count.to_f32()/chart.top.to_f32()
+            let marked = chart.marks.contains(i)
+            let edge = if marked { 0.5f32 } else { 0.0f32 }
+            let color = if marked { p.accent } else { p.secondary }
+            if chart.hover is .Some(h) && h != i && h < chart.values.len() { color = kit.over(kit.on(color,0.45,p.elevated),p.elevated) }
+            v.row("row-$i",ui.Box { gap: 8.0, h: .Fixed(16.0) }) { mut v =>
+                kit.line(mut v,"name",s.name,ty,p.tertiary,.Fixed(column))
+                v.stack("${chart.key}-band-$i",ui.Box { h: .Fill }) { mut v =>
+                    kit.say(mut v,"${s.name}: $n",0u8,"list item")
+                    v.position(i+1,chart.values.len())
+                    let key = if marked { "${chart.key}-mark-$i" } else { "bar" }
+                    chart_mark(mut v,key,ui.Rect.new(0.0,2.4-edge,long+edge,11.2+edge*2.0),color)
+                    v.row("value",ui.Box { justify: .End }) { mut v => kit.line(mut v,"n",n,ty,p.text,.Fixed(value)) }
+                }
+                track_band(mut v,chart,i,send)
+            }
+        }
+    }
+}
+
+priv fn plot_label<Msg>(mut v: ui.View<Msg>, key: str, x: f32, y: f32, word: str, ink: ui.Color) {
+    v.col("at-$key",ui.Box { h: .Fill, pad: ui.Insets { left: x, top: y } }) { mut v =>
+        kit.label(mut v,key,word,kit.chart_type(),ink)
+    }
+}
+
+pub fn plot<Msg>(mut v: ui.View<Msg>, p: kit.Pal, chart: kit.Chart, width: f32, height: f32, description: str, send: |Option<u64>| -> Msg) {
+    let line = !chart.series.is_empty()
+    let ty = kit.chart_type()
+    let axis = kit.width_of(mut v,"${chart.top}",ty)+6.0
+    let room = width-axis
+    let n = chart.values.len()
+    let band = room/n.to_f32()
+    let lead = if line { 22.0f32 } else { ty.line_height()+2.0 }
+    let ticks = std.num.min(4u64,chart.top)
+    let points: Vec<ui.canvas.Pt> = []
+    for i in 0..n {
+        points.push(ui.canvas.Pt.new((i.to_f32()+0.5)*band,(1.0-chart.values[i].count.to_f32()/chart.top.to_f32())*height))
+    }
+    v.stack("${chart.key}-frame",ui.Box { h: .Fixed(height+lead+20.0) }) { mut v =>
+        for j in 0..ticks+1 {
+            let y = lead+height*j.to_f32()/ticks.to_f32()
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(axis,y-0.5,room,1.0), fill: p.strong_line })
+        }
+        if line && chart.hover is .Some(i) && i<n {
+            v.row("readout",ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+                kit.label(mut v,"date",chart.values[i].name,ty,p.tertiary)
+                v.spacer("gap",.Fixed(4.0),.Fixed(1.0))
+                let st = v.style(ui.Style { bg: .Some(p.secondary), radius: 2.0 })
+                v.rect("ink",ui.Box { style: st, w: .Fixed(8.0), h: .Fixed(8.0) })
+                kit.label(mut v,"value","${chart.series} ${chart.values[i].count}",ty,p.text)
+            }
+        }
+        for j in 0..ticks+1 {
+            let y = lead+height*j.to_f32()/ticks.to_f32()
+            let count = (chart.top.to_f32()*(1.0-j.to_f32()/ticks.to_f32())).round().to_u64()
+            plot_label(mut v,"y-$j",0.0,y-8.0,"$count",p.tertiary)
+        }
+        v.col("chart",ui.Box { h: .Fill }) { mut v =>
+            if !line { v.spacer("count-room",.Fill,.Fixed(lead)) }
+            v.col(chart.key,ui.Box { h: .Fill,pad: ui.Insets { left: axis,top: if line { lead } else { 0.0 } } }) { mut v =>
+                v.name(chart.label)
+                v.describe(0u8,description)
+                v.stack("${chart.key}-plot",ui.Box { h: .Fixed(height) }) { mut v =>
+                    if line {
+                        if chart.hover is .Some(i) && i<n {
+                            let pt = points[i]
+                            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(pt.x-0.5,0.0,1.0,height), fill: p.line })
+                            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(pt.x-3.5,pt.y-3.5,7.0,7.0), fill: p.secondary, radius: 3.5 })
+                        }
+                        v.canvas_static("line",ui.Size { w: room,h: height }) { mut c =>
+                            for j in 1..n { c.line(points[j-1],points[j],ui.canvas.StrokeStyle { ink: p.secondary, width: 2.0 }) }
+                        }
+                    }
+                    v.row("bands",ui.Box { h: .Fill }) { mut v =>
+                        for i in 0..n {
+                            let s = chart.values[i]
+                            v.stack("${chart.key}-band-$i",ui.Box { w: .Fixed(band), h: .Fill }) { mut v =>
+                                let number = if line { "${chart.series} ${s.count}" } else { "${s.count}" }
+                                kit.say(mut v,"${s.name}: $number",0u8,"list item")
+                                v.position(i+1,n)
+                                if !line && !chart.marks.contains(i) {
+                                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(band*0.15,points[i].y,band*0.7,height-points[i].y), fill: p.secondary })
+                                }
+                            }
+                            if line { track_band(mut v,chart,i,send) }
+                        }
+                    }
+                }
+            }
+        }
+        for i in 0..n {
+            let x = axis+points[i].x
+            let y = lead+points[i].y
+            if chart.marks.contains(i) {
+                let key = "${chart.key}-mark-$i"
+                if line { chart_mark(mut v,key,ui.Rect.new(x-4.5,y-4.5,9.0,9.0),p.accent,.Some(p.elevated)) }
+                else { chart_mark(mut v,key,ui.Rect.new(x-0.35*band-0.5,y-0.5,band*0.7+1.0,height-points[i].y+0.5),p.accent) }
+            }
+            let s = chart.values[i]
+            if !line {
+                let word = "${s.count}"
+                let w = kit.width_of(mut v,word,ty)
+                plot_label(mut v,"${chart.key}-count-$i",x-w/2.0,points[i].y,word,p.text)
+            }
+            if !line || i%((n+4)/5) == 0 {
+                let w = kit.width_of(mut v,s.name,ty)
+                plot_label(mut v,"${chart.key}-x-$i",std.num.max(axis,std.num.min(x-w/2.0,width-w)),lead+height+4.0,s.name,p.tertiary)
+            }
+        }
+    }
+}

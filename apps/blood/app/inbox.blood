@@ -1,0 +1,427 @@
+namespace mrow.inbox
+
+const PAGE_ROW: f32 = 70.0
+const ROW: f32 = 69.5
+const CAPTION: f32 = 29.0
+const HEAD: f32 = 44.0
+const FOOT: f32 = 6.0
+const MAX_HEIGHT: f32 = 560.0
+const NARROWEST: f32 = 360.0
+const FADE_STEPS: [(f32, f32); 4] = [(10.0, 1.0), (18.0, 0.5), (24.0, 0.1), (28.0, 0.0)]
+
+pub struct State {
+    pub rows: kit.Rows = kit.Rows.even(0, ROW)
+    pub at: Option<str> = .None
+    lines: Vec<str> = []
+    pub focused: bool = false
+}
+
+pub enum Msg {
+    Close
+    AllDone
+    Done(u64)
+    Open(u64)
+    Key { key: ui.KeyIn, mods: ui.Mods }
+    Around { from_list: bool }
+    Focused(bool)
+    Rows(kit.RowsAct)
+}
+
+enum Line { Caption(str), Request(u64) }
+
+pub fn bell_id() -> ui.Id { mrow.sidebar.id().child("account-bar").child("inbox-bell") }
+fn panel_id() -> ui.Id { ui.key("root").child("inbox").child("at").child("panel") }
+pub fn list_id() -> ui.Id { panel_id().child("inbox-rows") }
+pub fn all_done_id() -> ui.Id { panel_id().child("inbox-head").child("mark-all-done") }
+
+fn new_count(all: [data.inbox.Group]) -> u64 {
+    let n: u64 = 0
+    for g in all { if !g.lead.done { n += 1 } }
+    n
+}
+
+fn lines_of(all: [data.inbox.Group]) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let new = new_count(all)
+    for i in 0..all.len() {
+        if i == 0 && new > 0 { out.push(.Caption("New")) }
+        if i == new { out.push(.Caption("Earlier")) }
+        out.push(.Request(i))
+    }
+    out
+}
+
+fn line_at(all: [data.inbox.Group], i: u64) -> u64 {
+    let new = new_count(all)
+    i + (if new > 0 { 1 } else { 0 }) + (if i >= new { 1 } else { 0 })
+}
+
+fn index_of(all: [data.inbox.Group], request: str) -> Option<u64> {
+    for i in 0..all.len() { if all[i].lead.request == request { return .Some(i) } }
+    .None
+}
+
+fn index_of_row(all: [data.inbox.Group], row: u64) -> Option<u64> {
+    for i in 0..all.len() { if mrow.sidebar.hash(all[i].lead.request) == row { return .Some(i) } }
+    .None
+}
+
+const TOP: f32 = kit.HEADER_HEIGHT + 2.0 + 5.0 + kit.CHROME_HEIGHT + 4.0
+
+fn list_height(total: f32, height: f32) -> f32 {
+    let most = std.num.min<f32>(MAX_HEIGHT, height - 8.0 - TOP) - HEAD - 1.0
+    std.num.max<f32>(std.num.min<f32>(total, most), 0.0)
+}
+
+pub fn toggle(mut s: mrow.App, mut fx: mrow.Fx) {
+    if s.inbox_open { close(mut s); return }
+    if !s.sidebar_visible { s.set_sidebar_visible(true) }
+    mrow.settings.close(mut s)
+    s.inbox_open = true
+    follow(mut s)
+    fx.push(.FocusAsBefore(if s.store.news_count() > 0 { all_done_id() } else { list_id() }))
+}
+
+fn close(mut s: mrow.App) {
+    s.inbox_open = false
+    s.inbox = State {}
+}
+
+pub fn follow(mut s: mrow.App) {
+    if !s.inbox_open {
+        if !s.inbox.lines.is_empty() || s.inbox.at.is_some() { s.inbox = State {} }
+        return
+    }
+    let keys: Vec<str> = []
+    let heights: Vec<f32> = []
+    let gone = false
+    {
+        let all = data.inbox.groups(s.store.inbox)
+        for line in lines_of(all) {
+            match line {
+                .Caption(title) => { keys.push(title.clone()); heights.push(CAPTION) }
+                .Request(i) => { keys.push(all[i].lead.request.clone()); heights.push(ROW) }
+            }
+        }
+        if s.inbox.at is .Some(id) { gone = index_of(all, id).is_none() }
+    }
+    if gone { s.inbox.at = .None }
+    if keys != s.inbox.lines {
+        let n = heights.len()
+        if n > 0 { heights[n - 1] += FOOT }
+        let top = s.inbox.rows.first()
+        let keep = kit.NO_ROW
+        if s.inbox.rows.offset() > 0.0 && top < s.inbox.lines.len() {
+            if keys.find_index({ k => k == s.inbox.lines[top] }) is .Some(i) { keep = i }
+        }
+        s.inbox.rows.reset(heights, [], keep)
+        s.inbox.lines = move keys
+    }
+    let view = list_height(s.inbox.rows.total(), s.seats[0].size.h)
+    if s.inbox.rows.view != view { s.inbox.rows.set_view(view) }
+}
+
+pub fn on(mut s: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    match move m {
+        .Close => close(mut s)
+        .AllDone => {
+            s.store.mark_all_done()
+            fx.push(.FocusAsBefore(list_id()))
+        }
+        .Done(row) => {
+            if named(s, row) is .Some(id) { s.store.mark_request_done(id) }
+            fx.push(.Focus(list_id()))
+        }
+        .Open(row) => if named(s, row) is .Some(id) { open(mut s, id, mut fx) }
+        .Key { key, mods } => pressed(mut s, key, mods, mut fx)
+        .Around { from_list } => fx.push(.Focus(if from_list && s.store.news_count() > 0 { all_done_id() } else { list_id() }))
+        .Focused(on) => {
+            s.inbox.focused = on
+            if on && s.inbox.at.is_none() { s.inbox.at = nth(s, 0) }
+        }
+        .Rows(act) => { let _ = s.inbox.rows.apply(move act) }
+    }
+    follow(mut s)
+}
+
+fn named(s: mrow.App, row: u64) -> Option<str> {
+    let all = data.inbox.groups(s.store.inbox)
+    if index_of_row(all, row) is .Some(i) { .Some(all[i].lead.request.clone()) } else { .None }
+}
+
+fn nth(s: mrow.App, i: u64) -> Option<str> {
+    let all = data.inbox.groups(s.store.inbox)
+    if i < all.len() { .Some(all[i].lead.request.clone()) } else { .None }
+}
+
+fn open(mut s: mrow.App, request: str, mut fx: mrow.Fx) {
+    let found: Option<(str, data.inbox.Target)> = .None
+    {
+        let all = data.inbox.groups(s.store.inbox)
+        if index_of(all, request) is .Some(i) { found = .Some((all[i].lead.id.clone(), all[i].lead.target.clone())) }
+    }
+    let .Some((event, target)) = move found else { return }
+    s.inbox_open = false
+    s.inbox = State {}
+    s.detail_destination = .None
+    if s.store.open_event(event, s.wall) is .Some(url) { fx.push(.Link(move url)) }
+    if s.store.is_selected(request) { land(mut s, move target, mut fx) }
+    fx.push(.FocusQuietly(mrow.sidebar.list_id()))
+}
+
+fn land(mut s: mrow.App, move target: data.inbox.Target, mut fx: mrow.Fx) {
+    match target {
+        .Request => {}
+        .NewCommits => mrow.detail.go(mut s, mut fx, .File(.None))
+        .OpenThread => mrow.detail.destination.thread(mut s, mut fx, .None)
+        .Thread(id) => mrow.detail.destination.thread(mut s, mut fx, .Some(id.clone()))
+        .Pipeline(job) => mrow.detail.destination.pipeline(mut s, mut fx, job)
+    }
+}
+
+pub fn page(s: State) -> u64 { std.num.max<u64>((s.rows.view / PAGE_ROW).to_u64(), 2) - 1 }
+
+fn stand_on(mut s: mrow.App, i: u64) {
+    let line: u64 = 0
+    {
+        let all = data.inbox.groups(s.store.inbox)
+        if i >= all.len() { return }
+        line = line_at(all, i)
+        s.inbox.at = .Some(all[i].lead.request.clone())
+    }
+    s.inbox.rows.reveal(if i == 0 { 0 } else { line })
+}
+
+fn pressed(mut s: mrow.App, key: ui.KeyIn, mods: ui.Mods, mut fx: mrow.Fx) {
+    let n: u64 = 0
+    let new: u64 = 0
+    let at: Option<u64> = .None
+    {
+        let all = data.inbox.groups(s.store.inbox)
+        n = all.len()
+        new = new_count(all)
+        if s.inbox.at is .Some(id) { at = index_of(all, id) }
+    }
+    if n == 0 { return }
+    match key {
+        .Backspace | .Delete => {
+            let .Some(i) = at else { return }
+            if i >= new { return }
+            if nth(s, i) is .Some(id) { s.store.mark_request_done(id) }
+            follow(mut s)
+            if new == 1 { stand_on(mut s, i) } else { stand_on(mut s, if i + 1 < new { i } else { i - 1 }) }
+        }
+        .Enter => if at is .Some(i) && nth(s, i) is .Some(id) { open(mut s, id, mut fx) }
+        _ => {
+            let step: ui.KeyIn = match key { .Char { ch } => if ch == 'j' { .Down } else if ch == 'k' { .Up } else { key }, _ => key }
+            let to: Option<u64> = if at is .None && !(step is .End) { .Some(0u64) } else { kit.list_key(step, ui.Mods {}, true, at ?? 0, n, page(s.inbox)) }
+            if to is .Some(i) && to != at { stand_on(mut s, i) }
+        }
+    }
+}
+
+fn is_list_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
+    if mods.cmd || mods.ctrl || mods.opt { return false }
+    key is .Up | .Down | .Home | .End | .PageUp | .PageDown | .Enter | .Backspace | .Delete
+}
+
+pub fn view(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) {
+    if !app.sidebar_visible || mrow.first_run.showing(app) { return }
+    let p = kit.pal_for(app.dark, if app.dark { app.store.prefs.dark_theme } else { app.store.prefs.light_theme })
+    let wide = mrow.sidebar.bell_width(app, mut v)
+    let bell = ui.Rect.new(layout.sidebar - 8.0 - wide, TOP - 4.0 - kit.CHROME_HEIGHT, wide, kit.CHROME_HEIGHT)
+    let width = std.num.max<f32>(layout.sidebar - 16.0, NARROWEST)
+    let align: kit.Align = if bell.right() - width >= 8.0 { .End } else { .Start }
+    let window = layout.window
+    kit.panel(mut v, p, "inbox", kit.Panel { open: true, anchor: bell },
+        kit.PanelLook { label: "Inbox", width, max_h: MAX_HEIGHT, align, gap: 4.0, still: true }, .Inbox(window, .Close)) { mut v =>
+        let all = data.inbox.groups(app.store.inbox)
+        let new = new_count(all)
+        v.row("inbox-head", ui.Box { h: .Fixed(HEAD), gap: 8.0, align: .Center, pad: ui.Insets { left: 16.0, right: 8.0 } }) { mut v =>
+            kit.label(mut v, "title", "Inbox", kit.sans(13.0, kit.SEMIBOLD), p.text)
+            v.spacer("spring", .Fill, .Fixed(1.0))
+            if new > 0 {
+                kit.chrome_button(mut v, p, "mark-all-done", kit.ChromeButton { title: "Mark All Done", style: kit.Chrome.Text }, .Inbox(window, .AllDone))
+                v.on_input { move e => match e.kind {
+                    .Key { key, .. } if key is .Tab && !e.mods.cmd && !e.mods.ctrl && !e.mods.opt => ui.Reply.Send(.Inbox(window, .Around { from_list: false }))
+                    _ => ui.Reply.Pass
+                } }
+            }
+        }
+        kit.rule(mut v, p, "rule")
+        if all.is_empty() {
+            v.col("inbox-empty", ui.Box { pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
+                mrow.components.message(mut v, p, "message", .Some(kit.icons.BELL), ["Nothing in your inbox."], width)
+            }
+        } else { list(app, layout, p, all, width, mut v) }
+    }
+}
+
+fn list(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, all: [data.inbox.Group], width: f32, mut v: ui.View<mrow.Msg>) {
+    let window = layout.window
+    let rows = app.inbox.rows
+    let lines = lines_of(all)
+    let forges = app.store.forges().len() > 1
+    let tall = list_height(rows.total(), v.height())
+    let st = v.style(ui.Style { focus_ring: .Never })
+    v.stack("inbox-rows", ui.Box { h: .Fixed(tall), style: st }) { mut v =>
+        v.name("Requests")
+        v.role(.ListBox)
+        kit.rows(mut v, p, "rows", rows, kit.RowsLook { pin: false, thumb: false }, { move act => .Inbox(window, .Rows(move act)) }) { mut v, i, _ =>
+            if i < lines.len() {
+                match lines[i] {
+                    .Caption(title) => caption(mut v, p, title)
+                    .Request(n) => request_row(app, layout, p, all[n], (n + 1, all.len()), forges, width, mut v)
+                }
+            }
+        }
+        if rows.offset() > 0.5 { fade(mut v, p, true) }
+        if rows.offset() + tall < rows.total() - 0.5 { fade(mut v, p, false) }
+    }
+    v.on_input { move e => match e.kind {
+        .Focus => ui.Reply.Send(.Inbox(window, .Focused(true)))
+        .Blur => ui.Reply.Send(.Inbox(window, .Focused(false)))
+        .Key { key, .. } => if key is .Tab && !e.mods.cmd && !e.mods.ctrl && !e.mods.opt { ui.Reply.Send(.Inbox(window, .Around { from_list: true })) }
+            else if is_list_key(key, e.mods) { ui.Reply.Send(.Inbox(window, .Key { key, mods: e.mods })) } else { ui.Reply.Pass }
+        .Text { text } => if text == "j" || text == "k" { ui.Reply.Send(.Inbox(window, .Key { key: .Char { ch: if text == "j" { 'j' } else { 'k' } }, mods: e.mods })) } else { ui.Reply.Pass }
+        _ => ui.Reply.Pass
+    } }
+}
+
+fn fade(mut v: ui.View<mrow.Msg>, p: kit.Pal, top: bool) {
+    v.col(if top { "fade-top" } else { "fade-foot" }, ui.Box { h: .Fill, justify: if top { .Start } else { .End } }) { mut v =>
+        v.decorative()
+        for k in 0u64..FADE_STEPS.len() {
+            let i = if top { k } else { FADE_STEPS.len() - 1 - k }
+            let start: (f32, f32) = if i == 0 { (0.0, 1.0) } else { FADE_STEPS[i - 1] }
+            let end = FADE_STEPS[i]
+            let near = kit.alpha(p.elevated, start.1)
+            let far = kit.alpha(p.elevated, end.1)
+            let st = v.style(ui.Style { gradient: .Some(ui.Gradient { from: if top { near } else { far }, to: if top { far } else { near }, vertical: true }) })
+            v.col_ix(i, ui.Box { h: .Fixed(end.0 - start.0), style: st }) { _ => }
+        }
+    }
+}
+
+fn caption(mut v: ui.View<mrow.Msg>, p: kit.Pal, title: str) {
+    v.col("caption-$title", ui.Box { pad: ui.Insets { left: 6.0, right: 6.0 } }) { mut v =>
+        v.col("group", ui.Box { pad: ui.Insets { left: 10.0, right: 10.0, top: 10.0, bottom: 4.0 } }) { mut v =>
+            v.name(title)
+            kit.label(mut v, "title", title, kit.sans(12.0, kit.MEDIUM), p.tertiary)
+            v.decorative()
+        }
+    }
+}
+
+fn kind_color(p: kit.Pal, kind: data.inbox.Kind) -> ui.Color {
+    match kind {
+        .Ready | .Approved => p.green
+        .ChangesRequested | .PipelineFailed | .Threads => p.red
+        .ReviewAsked | .AskedAgain | .Pushed | .Mention | .Reply => p.accent
+        .Closed => p.secondary
+    }
+}
+
+fn kind_mark(mut v: ui.View<mrow.Msg>, p: kit.Pal, e: data.inbox.Event) {
+    let size: f32 = 12.0
+    let c = kind_color(p, e.kind)
+    v.row("kind", ui.Box { w: .Fixed(size), h: .Fixed(16.0), align: .Center }) { mut v =>
+        v.decorative()
+        let glyph = match e.kind {
+            .Ready => { mrow.components.filled_mark(mut v, "i", kit.icons.DISC, kit.icons.SMALL_CHECK, c, p.elevated, size); return }
+            .PipelineFailed => { mrow.components.filled_mark(mut v, "i", kit.icons.DISC, kit.icons.CLOSE, c, p.elevated, size); return }
+            .Approved => kit.icons.CHECK
+            .ChangesRequested => kit.icons.EXCLAIM_CIRCLE
+            .Threads => kit.icons.BUBBLE_LINE_12
+            .ReviewAsked => kit.icons.PULL
+            .AskedAgain => kit.icons.REFRESH
+            .Pushed => kit.icons.ARROW_UP
+            .Mention => kit.icons.BUBBLE_TEXT
+            .Reply => kit.icons.UNDO
+            .Closed => if e.title.starts_with("Merged") { kit.icons.MERGE } else { kit.icons.CLOSED_CIRCLE }
+        }
+        kit.icon(mut v, "i", glyph, size, c)
+    }
+}
+
+fn request_row(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, g: data.inbox.Group, place: (u64, u64), forges: bool, width: f32, mut v: ui.View<mrow.Msg>) {
+    let e = g.lead
+    let new = !e.done
+    let row = mrow.sidebar.hash(e.request)
+    let window = layout.window
+    let when = kit.sans(12.0, kit.MEDIUM).tabular()
+    let small = kit.sans(12.0, kit.REGULAR)
+    let mono = kit.mono(12.0, kit.REGULAR)
+    let ago = mrow.components.short_time(g.newest, app.wall, app.store.zone)
+    let corner = std.num.max<f32>(kit.width_of(mut v, ago, when), 22.0)
+    let room = width - 48.0 - (if forges { 17.0 } else { 0.0 })
+    let named = std.num.min<f32>(kit.width_of(mut v, e.reference, mono), room)
+    let more = if g.summary() is .Some(more) { "· $more" } else { "" }
+    let rest = std.num.min<f32>(kit.width_of(mut v, more, small), std.num.max<f32>(room - named - 5.0, 1.0))
+    let here = app.inbox.focused && app.inbox.at == .Some(e.request.clone())
+    let whole = width - 12.0
+    let time_at = ui.Rect.new(whole - 12.0 - corner, 8.0, corner, 16.0)
+    v.col(e.request, ui.Box { pad: ui.Insets { left: 6.0, right: 6.0, bottom: if place.0 == place.1 { FOOT } else { 0.0 } } }) { mut v =>
+        v.stack("row", ui.Box { h: .Fixed(ROW) }) { mut v =>
+            v.aria(ui.Aria { role: .Some(.Option) }, v.scope_id().child("done-at").child("done").child("button").bits)
+            if new { v.action_name("Mark Done") }
+            kit.press(mut v, .Inbox(window, .Open(row)), request_label(g, forges), ui.SELECTABLE | (if here { ui.SELECTED } else { 0u8 }), "")
+            v.position(place.0, place.1)
+            let wash = v.style(ui.Style { radius: 7.0, bg: if here { .Some(p.hover) } else { .None }, hover_bg: .Some(p.hover), inherit_hover: true })
+            v.rect("wash", ui.Box { h: .Fill, style: wash })
+            if here { v.rect("here", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, bg: .Some(p.hover) }) }) }
+            v.row("words", ui.Box { gap: 8.0, pad: ui.Insets { left: 10.0, right: 12.0, top: 8.0, bottom: 8.0 } }) { mut v =>
+                v.decorative()
+                v.col("dot", ui.Box { w: .Fixed(6.0), pad: ui.Insets { top: 5.5 } }) { mut v =>
+                    let ink = v.style(ui.Style { radius: 3.0, bg: if new { .Some(p.accent) } else { .None } })
+                    v.rect("d", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: ink })
+                }
+                v.col("body", ui.Box { gap: 3.0 }) { mut v =>
+                    v.row("top", ui.Box { h: .Fixed(16.25), gap: 6.0 }) { mut v =>
+                        kind_mark(mut v, p, e)
+                        kit.face_in(mut v, "title", e.title, kit.sans(13.0, kit.MEDIUM), p.text, p.text, .Fill)
+                        let st = v.style(ui.Style { color: .Some(if here && new { ui.Color.clear() } else { p.tertiary }), hover_color: if new { .Some(ui.Color.clear()) } else { .None },
+                            inherit_hover: true, font: when.font() })
+                        v.row("corner", ui.Box { w: .Fixed(corner), h: .Fixed(16.0), justify: .End }) { mut v =>
+                            v.text_box("time", ago, .Hug, .Fixed(when.line_height()), st)
+                        }
+                    }
+                    let ink = if new { p.text } else { p.secondary }
+                    kit.face_in(mut v, "subject", e.subject, kit.sans(13.0, kit.REGULAR), ink, ink, .Fill)
+                    v.row("reference", ui.Box { h: .Fixed(15.0), gap: 5.0, align: .Center }) { mut v =>
+                        if forges { mrow.components.forge_mark(mut v, p, "forge", e.forge, 12.0, true) }
+                        kit.face_in(mut v, "ref", g.lead.reference, mono, p.tertiary, p.tertiary, .Fixed(named))
+                        if !more.is_empty() { kit.face_in(mut v, "more", more, small, p.secondary, p.secondary, .Fixed(rest)) }
+                    }
+                }
+            }
+            if new { done_button(app, p, window, row, whole, here, mut v) }
+        }
+        v.on_input { move ev => mrow.sidebar.point(ev, app, window, row,
+            if time_at.contains(ev.x, ev.y) { .Some((0, time_at)) } else { .None },
+            { _ => mrow.components.long_date(g.newest, app.store.zone) }, []) }
+    }
+}
+
+fn done_button(app: mrow.App, p: kit.Pal, window: u64, row: u64, wide: f32, here: bool, mut v: ui.View<mrow.Msg>) {
+    let keys = mrow.actions.caps("backspace", app.mac_keys)
+    v.col("done-at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: wide - 29.0, top: 5.0 } }) { mut v =>
+        v.stack("done", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0) }) { mut v =>
+            let wash = v.style(ui.Style { radius: 6.0, hover_bg: .Some(p.hover), pressed_bg: .Some(p.hover) })
+            v.rect("button", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), style: wash })
+            kit.press(mut v, .Inbox(window, .Done(row)), "Mark Done", 0u8, "")
+            v.on_input { move ev => mrow.sidebar.point(ev, app, window, row, .Some((1, ui.Rect.new(0.0, 0.0, 22.0, 22.0))), { _ => "Mark Done" }, keys) }
+            v.col("glyph", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), pad: ui.Insets.all(5.0) }) { mut v =>
+                kit.icon_lit(mut v, "i", kit.icons.CHECK, 12.0, if here { p.secondary } else { ui.Color.clear() }, p.secondary)
+            }
+        }
+    }
+}
+
+fn request_label(g: data.inbox.Group, forges: bool) -> str {
+    let name = "${g.lead.title}. ${g.lead.subject}, ${g.lead.reference}"
+    if forges { name.push(" on ${g.lead.forge.name()}") }
+    if g.summary() is .Some(more) { name.push(". $more") }
+    if !g.lead.done { name.push(", new") }
+    name
+}

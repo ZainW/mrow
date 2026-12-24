@@ -1,0 +1,162 @@
+/// Written by tools/embed.sh from the Rust app's own files. Don't edit it: run that again.
+namespace data.embedded
+
+/// `version` in apps/desktop/Cargo.toml.
+pub const VERSION: str = "0.7.1"
+
+/// Which build of that version this is, counted up at each publish: `MROW_BUILD`, or 0.
+pub const BUILD: u64 = 0
+
+/// Whether this build updates itself: `MROW_UPDATES` was set when tools/embed.sh ran.
+pub const UPDATES: bool = false
+
+/// apps/desktop/packaging/update-key.hex.
+pub const UPDATE_KEY: str = "8f1dc58b3b7fe9296e7b8fffe84857323be4825c1cc9d182dcde535b02052d43"
+
+/// apps/desktop/src/data/releases.json.
+pub const RELEASES: str = r##"[
+  {
+    "version": "0.7.1",
+    "headline": "Search from the header",
+    "hero": null,
+    "features": [
+      {
+        "title": "Find any request, or run a command",
+        "body": "Search in the window’s header opens the command palette, as ⇧⌘P does. Type there to find a request in any list of either account, or to run a command. ⌘K still filters the list, and the filter field now shows its keys.",
+        "visual": "search"
+      }
+    ],
+    "also": [
+      "GitHub Enterprise 3.12 and older keep resolved threads and held replies.",
+      "Approve is quiet on a draft or a failed pipeline, and still approves.",
+      "Undo in a comment box can’t bring back words that were already posted.",
+      "Viewed marks are green everywhere, and Insights draws its charts in ink."
+    ]
+  },
+  {
+    "version": "0.7.0",
+    "headline": "Pick a review up where you left it",
+    "hero": {
+      "title": "Come back to a review and finish it",
+      "body": "After a push, Changes lists the files to read again and says why. Threads hang from their lines and fold once resolved. Finish Review (⇧⌘R) shows your pending comments before you send them, and All accounts puts both accounts in one list.",
+      "demo": "return-visit"
+    },
+    "features": [
+      {
+        "title": "Keys inside the diff",
+        "body": "L and H move between a diff’s hunks, and Go Back (⌘[) returns to where a jump left from. E resolves or reopens the thread the keys are on. Tab reaches every button in a review, on through a long diff.",
+        "visual": "hunk-keys"
+      },
+      {
+        "title": "Ask about any hunk",
+        "body": "Every hunk has Ask and Explain: Ask attaches the hunk to the chat, and Explain also sends a question about it. Check My Review, in the Finish Review panel, puts your pending comments to Ask and sends nothing until you do.",
+        "visual": "hunk-ask"
+      },
+      {
+        "title": "An inbox that opens what changed",
+        "body": "The inbox keeps one row for each request, and a press opens the thing that changed: the thread, the failed job, the new commits. It hears replies to you and mentions too.",
+        "visual": "inbox"
+      },
+      {
+        "title": "A comment you were writing is kept",
+        "body": "A comment you were writing is still there after Mrow quits. One on a line comes back on that line and follows it when a push moves it. When the line itself has changed, it waits under the review’s bar, to copy or discard.",
+        "visual": "kept-comment"
+      }
+    ],
+    "also": [
+      "Overview has a Start Reading or Continue Reading card for every review.",
+      "Approve names the commit you read, and stops if Mrow saw newer ones.",
+      "A review’s Overview shows where it sits in its stack.",
+      "Changes hides tests, stories and generated files without an experiment.",
+      "New experiments in Settings → Experimental, like Find in a review."
+    ]
+  },
+  {
+    "version": "0.6.0",
+    "headline": "Everything slides into place",
+    "hero": null,
+    "features": [
+      {
+        "title": "Panes that move",
+        "body": "The sidebar and the Ask panel slide open and closed, and the review beside them follows their edge. Settings grows in like What’s New, the inbox, review panel and reviewer picker grow from their buttons, and toasts rise in. Switching reviews, tabs and lists stays instant, and Reduce Motion skips the movement.",
+        "visual": "panes"
+      }
+    ],
+    "also": [
+      "A changed account refreshes the queue however Settings closes: ⌘W, Escape, the palette or the inbox, not only its close button."
+    ]
+  },
+  {
+    "version": "0.5.0",
+    "headline": "Ask the right reviewer",
+    "hero": null,
+    "features": [
+      {
+        "title": "Favourites, and a default reviewer",
+        "body": "Star people in the reviewer picker to keep them at its top, and pick a default among a host’s favourites in Settings. A request of yours with nobody asked offers them by name, and Mark Ready asks whether to ask them too.",
+        "visual": "reviewers"
+      },
+      {
+        "title": "Read a request as its shape",
+        "body": "The Shape tab puts the lines aside and shows what changed: a map of the files a request adds, changes and removes, and the imports it takes on or drops. Open a row to see the changed lines behind it. Off by default; turn it on in Settings → Experimental.",
+        "visual": "shape"
+      }
+    ],
+    "also": [
+      "Chips under the Files and Commits switch hide tests, stories and generated files, and count the threads inside them (Settings → Experimental).",
+      "#12 and !12 in descriptions, notes and answers link to the issue or request they name.",
+      "An answer still arriving from Ask no longer animates as it lands.",
+      "Taking a reviewer off the review takes a second press, so a stray click can’t.",
+      "Every menu opens on Linux again: the reviewer picker, sort, the Settings pickers and Copy.",
+      "Linux banners come through the desktop’s notifications and survive that service restarting.",
+      "Links and small accent text in the light theme are easier to read.",
+      "Opening Mrow again brings its window back.",
+      "Drag across lines in Changes and copy the code alone."
+    ]
+  },
+  {
+    "version": "0.4.1",
+    "headline": "Easier to read",
+    "hero": null,
+    "features": [
+      {
+        "title": "Readable in every theme",
+        "body": "Small and muted text in both Mrow themes, line numbers on changed lines, hovered buttons and Ask’s send button all meet contrast now, so the small print stays legible.",
+        "visual": "themes"
+      }
+    ],
+    "also": [
+      "Added and removed counts line up in columns, and code blocks scroll instead of wrapping.",
+      "Toasts sit at the bottom, clear of the tabs, and screen readers announce them.",
+      "The reviewer picker stops at the last person and keeps your pick in view.",
+      "A failed pipeline shows a cross in the queue, not only a red dot.",
+      "Moving through the queue, picking a theme and the Filter and Model shortcuts happen at once."
+    ]
+  },
+  {
+    "version": "0.4.0",
+    "headline": "Read a request the way it was written",
+    "hero": {
+      "title": "Review commit by commit",
+      "body": "The Changes tab can list a request’s commits, oldest first. Step through them with [ and ], and the ones you’ve read fold away. Diffs now come three ways: Unified, Inline with changed words marked in place, or Split, old beside new.",
+      "demo": "commit-by-commit"
+    },
+    "features": [
+      {
+        "title": "Ask can work on your own branch",
+        "body": "On your own requests, the agent can edit files and run tests in a checkout of the branch, then tell you what changed. Turn it on in Settings → Ask. Reviews of other people’s work stay read-only.",
+        "visual": "agent-edits"
+      },
+      {
+        "title": "41 themes",
+        "body": "Settings has a new layout, and Appearance shows every Rex theme as a live preview. Pick one for light mode and one for dark.",
+        "visual": "themes"
+      }
+    ],
+    "also": [
+      "Cycle Diff View in the command palette goes through the three views.",
+      "After a push, only a request’s new commits are read again."
+    ]
+  }
+]
+"##

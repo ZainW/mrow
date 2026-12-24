@@ -1,0 +1,125 @@
+// Rune's colours are linear sRGB with straight alpha.
+namespace diagrams
+
+pub fn Color.alpha(c: Color, a: f32) -> Color {
+    Color { a, ..c }
+}
+
+pub fn Color.to_oklab(c: Color) -> (f32, f32, f32) {
+    let l = (0.41222147*c.r + 0.53633255*c.g + 0.051445995*c.b).cbrt()
+    let m = (0.2119035*c.r + 0.6806995*c.g + 0.10739696*c.b).cbrt()
+    let s = (0.08830246*c.r + 0.28171885*c.g + 0.6299787*c.b).cbrt()
+    (
+        0.21045426*l + 0.7936178*m - 0.004072047*s,
+        1.9779985*l - 2.4285922*m + 0.4505937*s,
+        0.025904037*l + 0.78277177*m - 0.80867577*s
+    )
+}
+
+priv fn from_oklab(ll: f32, a: f32, b: f32, alpha: f32) -> Color {
+    let opacity = alpha.clamp(0.0, 1.0)
+    if !ll.is_finite() || !a.is_finite() || !b.is_finite() {
+        return Color { r:0.0, g:0.0, b:0.0, a:opacity }
+    }
+    if a == 0.0 && b == 0.0 {
+        let y = (ll*ll*ll).max(0.0).min(1.0)
+        return Color { r:y, g:y, b:y, a:opacity }
+    }
+    let l = ll + 0.39633778*a + 0.21580376*b
+    let m = ll - 0.105561346*a - 0.06385417*b
+    let s = ll - 0.08948418*a - 1.2914855*b
+    l = l*l*l
+    m = m*m*m
+    s = s*s*s
+    let red = 4.0767417*l - 3.3077116*m + 0.23096994*s
+    let green = -1.268438*l + 2.6097574*m - 0.34131938*s
+    let blue = -0.0041960863*l - 0.7034186*m + 1.7076147*s
+    if !red.is_finite() || !green.is_finite() || !blue.is_finite() {
+        return oklab_overflow(ll.to_f64(), a.to_f64(), b.to_f64(), opacity)
+    }
+    Color { r:red.clamp(0.0, 1.0), g:green.clamp(0.0, 1.0), b:blue.clamp(0.0, 1.0), a:opacity }
+}
+
+priv fn oklab_overflow(ll: f64, a: f64, b: f64, alpha: f32) -> Color {
+    let l = ll + 0.39633778f32.to_f64()*a + 0.21580376f32.to_f64()*b
+    let m = ll - 0.105561346f32.to_f64()*a - 0.06385417f32.to_f64()*b
+    let s = ll - 0.08948418f32.to_f64()*a - 1.2914855f32.to_f64()*b
+    l = l*l*l
+    m = m*m*m
+    s = s*s*s
+    let red = 4.0767417f32.to_f64()*l - 3.3077116f32.to_f64()*m + 0.23096994f32.to_f64()*s
+    let green = -1.268438f32.to_f64()*l + 2.6097574f32.to_f64()*m - 0.34131938f32.to_f64()*s
+    let blue = -0.0041960863f32.to_f64()*l - 0.7034186f32.to_f64()*m + 1.7076147f32.to_f64()*s
+    Color {
+        r:red.to_f32().clamp(0.0, 1.0),
+        g:green.to_f32().clamp(0.0, 1.0),
+        b:blue.to_f32().clamp(0.0, 1.0),
+        a:alpha
+    }
+}
+
+priv fn oklch(l: f32, c: f32, h: f32) -> Color {
+    if c == 0.0 { return from_oklab(l, 0.0, 0.0, 1.0) }
+    let radians = h * 0.017453292519943295
+    from_oklab(l, c*radians.cos(), c*radians.sin(), 1.0)
+}
+
+priv fn srgb_encode(channel: f32) -> f32 {
+    let c = channel.clamp(0.0, 1.0)
+    if c <= 0.0031308 { c*12.92 } else { 1.055*c.pow(1.0/2.4) - 0.055 }
+}
+
+priv fn srgb_decode(channel: f32) -> f32 {
+    let c = channel.clamp(0.0, 1.0)
+    if c <= 0.04045 { c/12.92 } else { ((c + 0.055)/1.055).pow(2.4) }
+}
+
+priv fn color_hex(s: str) -> Option<Color> {
+    if !s.starts_with("#") || !(s.len() is 4 | 7 | 9) { return .None }
+    let channels: [u8; 4] = [0, 0, 0, 255]
+    let step: u64 = if s.len() == 4 { 1 } else { 2 }
+    for i in 0..(s.len()-1)/step {
+        let j = 1 + i*step
+        let .Some(high) = std.enc.hex_nibble(s.byte(j)) else { return .None }
+        let .Some(low) = std.enc.hex_nibble(s.byte(j+step-1)) else { return .None }
+        channels[i] = high*16 + low
+    }
+    .Some(Color {
+        r:srgb_decode(channels[0].to_f32()/255.0),
+        g:srgb_decode(channels[1].to_f32()/255.0),
+        b:srgb_decode(channels[2].to_f32()/255.0),
+        a:channels[3].to_f32()/255.0
+    })
+}
+
+// Flatten edges in encoded sRGB, like Rune's ink renderer.
+/// Rune composites translucent diagram ink in sRGB.
+pub fn over(top: Color, bottom: Color) -> Color {
+    let a = top.a + bottom.a*(1.0 - top.a)
+    if a <= 1e-6 { return Color { r:0.0, g:0.0, b:0.0, a:0.0 } }
+    Color {
+        r:srgb_decode((srgb_encode(top.r)*top.a + srgb_encode(bottom.r)*bottom.a*(1.0 - top.a))/a),
+        g:srgb_decode((srgb_encode(top.g)*top.a + srgb_encode(bottom.g)*bottom.a*(1.0 - top.a))/a),
+        b:srgb_decode((srgb_encode(top.b)*top.a + srgb_encode(bottom.b)*bottom.a*(1.0 - top.a))/a),
+        a
+    }
+}
+
+priv fn over_linear(top: Color, bottom: Color) -> Color {
+    let a = top.a + bottom.a*(1.0 - top.a)
+    if a <= 1e-6 { return Color { r:0.0, g:0.0, b:0.0, a:0.0 } }
+    Color {
+        r:(top.r*top.a + bottom.r*bottom.a*(1.0 - top.a))/a,
+        g:(top.g*top.a + bottom.g*bottom.a*(1.0 - top.a))/a,
+        b:(top.b*top.a + bottom.b*bottom.a*(1.0 - top.a))/a,
+        a
+    }
+}
+
+priv fn group_border(paint: Style) -> Color {
+    paint.palette.node_border.alpha(paint.palette.node_border.a * 0.7)
+}
+
+priv fn code_pill(paint: Style) -> Color {
+    paint.palette.text.alpha(if paint.palette.surface.to_oklab().0 < 0.5 { 0.09 } else { 0.07 })
+}

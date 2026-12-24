@@ -1,0 +1,51 @@
+namespace diagrams
+
+priv fn strip_directives_and_comments(src: str) -> Vec<SourceLine> {
+    let lines: Vec<SourceLine> = []
+    let directive = false
+    let line: u64 = 0
+    for raw in std.text.lines_views(src) {
+        line += 1
+        let text = trim_unicode(raw)
+        let indent: u64 = 0
+        if directive || text.starts_with("%%{") {
+            let end = text.find("}%%") ?? text.len()
+            directive = end == text.len()
+            if directive { continue }
+            text = trim_unicode(text[end+3..text.len()])
+        } else {
+            // Mindmaps nest by the byte length of their indentation.
+            indent = indent_bytes(raw)
+        }
+        if text.is_empty() || text.starts_with("%%") { continue }
+        lines.push(SourceLine { line,indent,text:text.to_owned() })
+    }
+    lines
+}
+
+priv fn cleaned(src: str) -> (Option<str>,Vec<SourceLine>) {
+    let lines = strip_directives_and_comments(src)
+    if lines.is_empty() || lines[0].text != "---" { return (.None,lines) }
+    let title: Option<str> = .None
+    for i in 1..lines.len() {
+        let s = lines[i].text
+        if s == "---" { return (title,lines.slice(i+1,lines.len())) }
+        if s.starts_with("title:") {
+            let t = clean_quoted(s[6..s.len()])
+            if !t.is_empty() { title = .Some(t) }
+        }
+    }
+    (title,[])
+}
+
+priv fn split_header(s: str) -> (str,str) {
+    let i: u64 = 0
+    while i < s.len() {
+        let ch = s.decode_char(i)
+        if ch.c == ';' || std.text.is_whitespace(ch.c) {
+            return (s[0..i].clone(),s[i+ch.len..s.len()].clone())
+        }
+        i += ch.len
+    }
+    (s.clone(),"")
+}

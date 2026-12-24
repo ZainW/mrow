@@ -1,0 +1,196 @@
+namespace mrow
+
+const LINE_EDITS: str = "@@ -1,5 +1,5 @@\n fn start() {\n-\tlet total = store.price(&count);\n+\tlet total = store.price(&quantity).unwrap();\n-    return x;\n-abc\n+  return x;\n+xyz completely different\n }\n"
+
+fn edits() -> Vec<data.FileDiff> {
+    let files = mrow.fixtures.filter_files(["src/a.rs"])
+    files[0].diff = LINE_EDITS.clone()
+    files[0] = files[0].clone().prepared()
+    files
+}
+
+fn showing(mode: data.DiffMode) -> Rig fails { data.Failed } { changes_of(edits()) { mut s => s.store.prefs.diff_mode = mode }? }
+
+fn Rig.laid_out(mut r: Rig, mode: data.DiffMode) {
+    r.s.store.prefs.diff_mode = mode
+    r.frames(6)
+}
+
+fn Rig.signed(r: Rig) -> Vec<str> {
+    let all = tree(r.w, r.s, Options {}).elements
+    let rows: Vec<(f64, f64, str)> = []
+    for e in all {
+        if e.role != "listitem" || !e.label.contains(" line ") { continue }
+        let sign = " "
+        for s in all {
+            if !(s.text == "+" || s.text == "−" || s.text == "~") { continue }
+            if s.rect[1] >= e.rect[1] && s.rect[1] < e.rect[1] + e.rect[3] && s.rect[0] >= e.rect[0] && s.rect[0] < e.rect[0] + e.rect[2] { sign = s.text.clone() }
+        }
+        rows.push((e.rect[1], e.rect[0], "$sign ${e.label}"))
+    }
+    rows.sort_by() { a, b => if a.0 < b.0 || (a.0 == b.0 && a.1 < b.1) { .Less } else if a.0 == b.0 && a.1 == b.1 { .Equal } else { .Greater } }
+    [r.2.clone() for r in rows]
+}
+
+fn same(got: [str], want: [str]) {
+    for i in 0..std.num.min(got.len(), want.len()) { assert got[i] == want[i] }
+    assert got.len() == want.len()
+}
+
+test "a changed line has its sign in every layout, and a screen reader hears what became of it" {
+    let old = "\tlet total = store.price(&count);"
+    let new = "\tlet total = store.price(&quantity).unwrap();"
+    let r = showing(.Unified)?
+    same(r.signed(), ["  unchanged line 1: fn start() {", "− removed line 2: $old", "− removed line 3:     return x;", "− removed line 4: abc",
+        "+ added line 2: $new", "+ added line 3:   return x;", "+ added line 4: xyz completely different", "  unchanged line 5: }"])
+    r.laid_out(.Split)
+    same(r.signed(), ["  unchanged line 1: fn start() {", "  unchanged line 1: fn start() {", "− removed line 2: $old", "+ added line 2: $new",
+        "− removed line 3:     return x;", "+ added line 3:   return x;", "− removed line 4: abc", "+ added line 4: xyz completely different",
+        "  unchanged line 5: }", "  unchanged line 5: }"])
+    r.laid_out(.Inline)
+    same(r.signed(), ["  unchanged line 1: fn start() {", "~ changed line 2: $new, was: $old", "~ changed line 3:   return x;, was:     return x;",
+        "− removed line 4: abc", "+ added line 4: xyz completely different", "  unchanged line 5: }"])
+    for e in tree(r.w, r.s, Options {}).elements {
+        assert !(e.label == "+" || e.label == "−" || e.label == "~") && !e.label.contains("countquantity")
+    }
+}
+
+test "a copy has neither signs nor struck words" {
+    let edited = "\tlet total = store.price(&quantity).unwrap();\n  return x;\n"
+    let unified = "\tlet total = store.price(&count);\n    return x;\nabc\n$edited"
+    for (mode, lines) in [(data.DiffMode.Unified, unified), (.Inline, "${edited}abc\n")] {
+        let r = showing(mode)?
+        let at = r.code("fn start() {").get()?
+        r.press_at(at.x + 120.0, at.y + 9.0)
+        input(mut r.w, mut r.s, MAIN, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+        r.frames(1)
+        assert mrow.detail.kit_diff.copied(r.s, r.id()) == .Some("fn start() {\n${lines}xyz completely different\n}")
+    }
+}
+
+test "opened lines are the file's own in every layout" {
+    let source = data.trim(mrow.fixtures.JOB_RS).split("\n")
+    for mode in [data.DiffMode.Unified, .Inline, .Split] {
+        let r = rig("diff-context")?
+        r.laid_out(mode)
+        let id = r.id()
+        let hunks: u64 = 0
+        if data.loaded(r.s.store.diffs, id) is .Some(files) { for l in files[0].lines { if l.kind == .Hunk { hunks += 1 } } }
+        let gaps: Vec<(u64, data.diff.Reveal)> = [(g, data.diff.Reveal.All) for g in 0..hunks + 1]
+        let _ = mrow.detail.kit_diff.reveal(mut r.s, id, 0, gaps)
+        r.frames(6)
+        for g in 0..hunks + 1 { assert r.view()?.hidden(0, g) == .Some(0) }
+        let line = r.line_at("pub struct ExportJob").get()?
+        r.press_at(if mode == .Split { line.x + line.w + 140.0 } else { line.x + 120.0 }, line.y + 9.0)
+        input(mut r.w, mut r.s, MAIN, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+        r.frames(1)
+        let copied = mrow.detail.kit_diff.copied(r.s, id) ?? ""
+        let got = copied.split("\n")
+        let at: u64 = 0
+        for l in got { if at < source.len() && l == source[at] { at += 1 } }
+        assert at == source.len()
+        if mode == .Split { for i in 0..source.len() { assert got[i] == source[i] } }
+    }
+}
+
+test "the keys for hunks and threads stop where they do in unified" {
+    let went: Vec<Vec<str>> = []
+    for mode in [data.DiffMode.Inline, .Unified] {
+        let r = rig("changes")?
+        r.laid_out(mode)
+        let stops: Vec<str> = []
+        let hunk = false
+        let thread = false
+        let keys: Vec<u32> = ['l', 'l', 'h', 'n', 'n', 'n', 'p']
+        for key in keys {
+            r.letter(key)
+            r.frames(4)
+            let on = if r.s.spies.get_view(r.id()) is .Some(spy) && spy.thread[0] is .Some(t) { thread = true; t.what.clone() } else { "" }
+            let h = if r.hunk() is .Some(h) { hunk = true; "${h.0}.${h.1}" } else { "" }
+            stops.push("$h|$on")
+        }
+        assert hunk && thread
+        went.push(move stops)
+    }
+    same(went[0], went[1])
+}
+
+test "a drag copies the lines it crossed, removed ones too, and those that have scrolled away" {
+    let files = mrow.fixtures.big_diff(3, 300)
+    let all = code_lines(files)
+    let r = changes_of(files.clone()) { mut s => s.store.prefs.diff_mode = .Unified }?
+    let first = files[0].lines.find_index({ l => l.kind == .Context && !data.trim(l.text).is_empty() }).get()?
+    let at = r.code(files[0].lines[first].text).get()?
+    let x = at.x + r.view()?.gutter(0) + 13.0
+    input(mut r.w, mut r.s, MAIN, .Move { x, y: at.y + 9.0 })
+    input(mut r.w, mut r.s, MAIN, .Down { x, y: at.y + 9.0 })
+    for _ in 0..60u64 { r.wheel(300.0) }
+    input(mut r.w, mut r.s, MAIN, .Move { x: x + 60.0, y: 610.0 })
+    r.frames(2)
+    input(mut r.w, mut r.s, MAIN, .Up { x: x + 60.0, y: 610.0 })
+    r.frames(2)
+    assert r.code(files[0].lines[first].text).is_none()
+    let copied = (mrow.detail.kit_diff.copied(r.s, r.id()) ?? "").split("\n")
+    assert copied.len() > 300
+    let from = all.find_index({ l => l == files[0].lines[first].text }).get()?
+    for i in 0..copied.len() - 1 { assert copied[i] == all[from + i] }
+    assert all[from + copied.len() - 1].starts_with(copied[copied.len() - 1])
+    assert files[0].lines.any({ l => l.kind == .Removed && copied.contains(l.text) })
+}
+
+test "inline keeps every line and its number whatever the fixture" {
+    let merged: u64 = 0
+    for scene in ["changes", "big-diff"] {
+        let w = rig(scene)?
+        w.laid_out(.Inline)
+        let .Some(files) = w.s.store.all_files(w.id()) else { assert false; return }
+        let d = w.view()?
+        assert d.layout() == .Inline
+        let on_new: Vec<(u64, i64, str)> = []
+        let on_old: Vec<(u64, i64)> = []
+        let rows: u64 = 0
+        for i in 0..d.len() {
+            let .Some(r) = d.row(i) else { continue }
+            if !r.is_line() { continue }
+            rows += 1
+            let text = match r { .Merged { add, .. } => d.diff.text_of(add).clone(), .Line { i: l, .. } => d.diff.text_of(l).clone(), _ => "" }
+            if d.line_of(r, .New) is .Some(n) { on_new.push((r.file(), n, text)) }
+            if d.line_of(r, .Old) is .Some(n) { on_old.push((r.file(), n)) }
+        }
+        let lines: u64 = 0
+        let new: u64 = 0
+        let old: u64 = 0
+        for f in 0..files.len() {
+            for l in files[f].lines {
+                if l.new_number.is_some() || l.old_number.is_some() { lines += 1 }
+                if l.new_number is .Some(n) {
+                    assert new < on_new.len() && on_new[new].0 == f && on_new[new].1 == n && on_new[new].2 == l.text
+                    new += 1
+                }
+            }
+            let numbers: Vec<i64> = []
+            for l in files[f].lines { if l.old_number is .Some(n) { numbers.push(n) } }
+            numbers.sort()
+            for n in numbers {
+                assert old < on_old.len() && on_old[old] == (f, n)
+                old += 1
+            }
+        }
+        assert new == on_new.len() && old == on_old.len()
+        merged += lines - rows
+    }
+    assert merged > 3
+}
+
+test "an author's note over the first line is not copied with it" {
+    let r = rig("changes-reading")?
+    r.frames(4)
+    let note = "Start with the client: it asks for one batch at a time"
+    assert tree(r.w, r.s, Options {}).elements.any({ e => e.text.starts_with(note) })
+    let at = r.code("import { startExport, exportStatus } from \"./api\";").get()?
+    r.press_at(at.x + 160.0, at.y + 9.0)
+    input(mut r.w, mut r.s, MAIN, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+    r.frames(1)
+    let all = mrow.detail.kit_diff.copied(r.s, r.id()) ?? ""
+    assert all.starts_with("import { startExport } from \"./api\";\nimport { startExport, exportStatus } from \"./api\";") && !all.contains(note)
+}

@@ -1,0 +1,224 @@
+namespace ask
+
+@derive(Copy, Eq)
+pub enum Phase { Idle, Starting, Working }
+
+pub struct Entry {
+    pub id: u64
+    pub kind: EntryKind
+    pub text: str
+    pub tool_id: Option<str> = .None
+    pub started: f64
+    pub finished: f64
+}
+
+pub struct Pending {
+    pub question: str
+    pub deadline: f64
+    pub asked_details: bool = false
+    pub checked: bool = false
+}
+
+pub struct Chat {
+    pub id: str
+    pub entries: Vec<Entry> = []
+    pub agent: AgentKind = .Cursor
+    pub auto_mode: bool = false
+    pub generation: u64 = 0
+    pub draft: str = ""
+    pub attachment: Option<Attachment> = .None
+    pub sent_attachment: Option<Attachment> = .None
+    pub steer_attachment: Option<Attachment> = .None
+    pub steer: Option<str> = .None
+    pub turn_started: Option<f64> = .None
+    pub phase: Phase = .Idle
+    pub reach: Reach = .Read
+    pub mine: bool = false
+    pub can_edit: bool = false
+    pub looking: bool = false
+    pub checkout_looked: bool = false
+    pub checkout: Option<str> = .None
+    pub workspace: Option<ask.workspace.Workspace> = .None
+    pub preparing: Option<u64> = .None
+    pub prepares: u64 = 0
+    pub session: Option<str> = .None
+    pub reopening: bool = false
+    pub shared_context: bool = false
+    pub pending: Option<Pending> = .None
+    pub turn_context: Option<u64> = .None
+    pub next_id: u64 = 0
+    pub prompt: Vec<str> = []
+    pub configuring: Option<str> = .None
+    pub choice: Option<ModelChoice> = .None
+}
+
+pub fn Chat.key(c: Chat) -> Key { .{ chat: c.id.clone(), generation: c.generation } }
+pub fn Chat.is_empty(c: Chat) -> bool { c.entries.is_empty() && c.phase == .Idle }
+pub fn Chat.has_question(c: Chat) -> bool { c.entries.any { e => e.kind == .Question } }
+pub fn Chat.stoppable(c: Chat) -> bool { c.phase == .Working || c.pending.is_some() }
+pub fn Chat.preparing(c: Chat) -> bool { c.preparing.is_some() && c.pending.is_some() }
+pub fn Chat.folder(c: Chat) -> Option<str> {
+    if c.workspace is .Some(w) { .Some(w.folder.clone()) } else { c.checkout.clone() }
+}
+pub fn Chat.mine_to_edit(c: Chat) -> bool { c.mine && c.can_edit && c.checkout.is_some() }
+pub fn Chat.edits(c: Chat) -> bool {
+    if c.is_empty() && c.session.is_none() { c.agent.edits() && c.mine_to_edit() } else { c.reach == .Edit }
+}
+pub fn Chat.agent_only_reads(c: Chat) -> bool {
+    c.is_empty() && c.session.is_none() && !c.agent.edits() && c.mine_to_edit()
+}
+
+pub fn Chat.append(mut c: Chat, move kind: EntryKind, move text: str, move tool_id: Option<str>, now: f64) {
+    c.next_id += 1
+    c.entries.push(.{ id: c.next_id, kind, text, tool_id, started: now, finished: now })
+}
+
+priv fn Chat.stream(mut c: Chat, move kind: EntryKind, move text: str, now: f64) {
+    let n = c.entries.len()
+    if n > 0 && kind is .Answer | .Thought | .Question && c.entries[n - 1].kind == kind {
+        c.entries[n - 1].text.push(text)
+        c.entries[n - 1].finished = now
+    } else { c.append(move kind, move text, .None, now) }
+}
+
+pub fn tool_title(text: str, checkout: Option<str>, home: str) -> str {
+    let .Some(dir) = checkout else { return text.clone() }
+    let title = text.replace("$dir/", "")
+    if (try dir.strip_prefix("$home/")) is .Ok(rel) && !rel.is_empty() { title = title.replace("$rel/", "") }
+    title
+}
+
+priv fn Chat.change(mut c: Chat, id: str, title: Option<str>, done: Option<bool>, home: str, now: f64) {
+    let i = c.entries.len()
+    while i > 0 {
+        i -= 1
+        if c.entries[i].tool_id != .Some(id.clone()) { continue }
+        let .Tool { kind, done: was } = c.entries[i].kind else { continue }
+        let tool = kind.clone()
+        let status = if was == .Some(false) || done.is_none() { was } else { done }
+        if title is .Some(t) && !t.is_empty() { c.entries[i].text = tool_title(t, c.folder(), home) }
+        if done.is_some() { c.entries[i].finished = now }
+        c.entries[i].kind = .Tool { kind: tool, done: status }
+        return
+    }
+}
+
+pub fn Chat.update(mut c: Chat, move u: Update, home: str, now: f64) {
+    match move u {
+        .Chunk(kind, text) => c.stream(move kind, move text, now)
+        .Tool(id, kind, title, done) => {
+            let text = tool_title(title, c.folder(), home)
+            c.append(.Tool { kind, done }, move text, move id, now)
+        }
+        .Change(id, title, done) => c.change(id, title, done, home, now)
+        .Declined(id, kind, auto) => {
+            c.change(id, .None, .Some(false), home, now)
+            let what = if auto { "Claude’s auto mode held this back" }
+                else if kind is "read" | "search" { "Declined reading outside this folder" }
+                else if c.reach == .Edit && kind is "edit" | "delete" | "move" | "execute" { "Declined a change outside this folder" }
+                else if kind == "execute" { "Declined running a command" } else { "Declined a change" }
+            c.append(.Declined, what, if id.is_empty() { .None } else { .Some(id) }, now)
+        }
+    }
+}
+
+pub fn Chat.trim_context(mut c: Chat) {
+    for i in 0..c.entries.len() {
+        if c.entries[i].kind != .Question { continue }
+        let .Ok(index) = try c.entries[i].text.find(ask.context.END) else { continue }
+        let at = c.entries[i].started
+        let after = data.trim(c.entries[i].text[index + ask.context.END.len()..])
+        c.entries[i].text = after
+        c.next_id += 1
+        c.entries.insert(i, .{ id: c.next_id, kind: .Context, text: "This merge request", started: at, finished: at }) catch {
+            std.NotFound {} => return
+        }
+        return
+    }
+}
+
+pub fn Chat.remove_context(mut c: Chat) {
+    if std.mem.take(mut c.turn_context) is .Some(id) { c.entries.retain { e => e.id != id } }
+}
+
+pub fn Chat.restore(mut c: Chat) {
+    if std.mem.take(mut c.steer) is .Some(message) {
+        if c.attachment.is_none() { c.attachment = std.mem.take(mut c.steer_attachment) }
+        c.steer_attachment = .None
+        c.draft = if data.is_blank(c.draft) { message } else { "$message\n\n${c.draft}" }
+    }
+}
+
+pub fn Chat.ask(mut c: Chat, agent: AgentKind, question: str, now: f64) {
+    let text = data.trim(question)
+    if text.is_empty() || c.phase != .Idle { return }
+    if c.is_empty() && c.session.is_none() {
+        c.agent = agent
+        c.reach = if c.edits() { .Edit } else { .Read }
+    }
+    c.draft = ""
+    c.sent_attachment = std.mem.take(mut c.attachment)
+    c.append(.Question, text.clone(), .None, now)
+    c.turn_context = .None
+    if !c.shared_context {
+        c.append(.Context, "Description, diff and threads", .None, now)
+        c.turn_context = .Some(c.next_id)
+    }
+    c.turn_started = .Some(now)
+    c.phase = .Starting
+    c.pending = .Some(.{ question: text, deadline: now + 20.0 })
+}
+
+pub fn Chat.resend(mut c: Chat, question: str, move attachment: Option<Attachment>, now: f64) {
+    let draft = std.mem.take(mut c.draft)
+    let old = std.mem.replace(mut c.attachment, move attachment)
+    let agent = c.agent
+    c.ask(agent, question, now)
+    c.draft = draft
+    c.attachment = old
+}
+
+pub fn Chat.steered(mut c: Chat, now: f64) {
+    if std.mem.take(mut c.steer) is .Some(message) {
+        let att = std.mem.take(mut c.steer_attachment)
+        c.resend(message, move att, now)
+    }
+}
+
+pub fn Chat.idle(mut c: Chat) {
+    c.phase = .Idle
+    c.turn_started = .None
+    c.pending = .None
+    c.preparing = .None
+    c.prompt = []
+}
+
+pub fn Chat.answered(mut c: Chat, reason: str, now: f64) {
+    match reason {
+        "cancelled" => {
+            let note = if c.steer.is_some() { "Interrupted" } else { "Stopped" }
+            c.append(.Note, note, .None, now)
+        }
+        "refusal" => c.append(.Failure, "The model declined to answer.", .None, now)
+        "max_tokens" | "max_turn_requests" => c.append(.Note, "The answer was cut off at the model’s limit.", .None, now)
+        _ => {}
+    }
+    c.idle()
+    c.steered(now)
+}
+
+pub fn Chat.failed(mut c: Chat, move error: str, now: f64) {
+    if c.reopening {
+        c.entries.retain { e => e.kind == .Note }
+        c.reopening = false
+        c.workspace = .None
+        c.idle()
+        c.steered(now)
+        return
+    } else {
+        if c.phase == .Starting { c.remove_context() }
+        c.append(.Failure, move error, .None, now)
+    }
+    c.idle()
+    c.restore()
+}

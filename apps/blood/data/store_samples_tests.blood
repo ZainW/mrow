@@ -1,0 +1,340 @@
+namespace data.store_samples
+
+pub const DESCRIPTION: str = "Ledger exports used to stream every row through one writer."
+
+pub fn now() -> data.Date { data.samples.now() }
+
+pub fn ago(hours: i64) -> data.Date { now().plus(-hours * data.HOUR_MS) }
+
+pub fn minutes_ago(minutes: i64) -> data.Date { now().plus(-minutes * 60_000) }
+
+pub fn person(username: str, name: str) -> data.Person { data.Person.new(username, name) }
+
+pub fn robin() -> data.Person { person("robin", "Robin Okafor") }
+
+pub fn maya() -> data.Person { person("maya.lind", "Maya Lindqvist") }
+
+pub fn sam() -> data.Person { person("sam", "Samuel Achterberg") }
+
+pub fn dev() -> data.Person { person("dev.k", "Devika Rao") }
+
+pub fn tomas() -> data.Person { person("tomas.v", "Tomás Varga") }
+
+pub fn jo() -> data.Person { person("jo-w", "Jo Whitfield") }
+
+pub struct Spec {
+    pub forge: data.Forge = .Gitlab,
+    pub iid: str,
+    pub title: str,
+    pub project: str,
+    pub author: data.Person,
+    pub hours: i64,
+    pub state: str = "opened",
+    pub draft: bool = false,
+    pub my_state: data.ReviewState = .Unreviewed,
+    pub pipeline: data.PipelineStatus = .Success,
+    pub branch: str,
+}
+
+priv fn asked(move person: data.Person, state: data.ReviewState) -> data.Reviewer { data.Reviewer { person, state, approved: state == .Approved, kind: .Person } }
+
+pub fn request(s: Spec) -> data.MergeRequest {
+    let host: str = if s.forge == .Gitlab { "gitlab.example.com" } else { "github.com" }
+    let path: str = if s.forge == .Gitlab { "-/merge_requests" } else { "pull" }
+    let approved: Vec<str> = if s.my_state == .Approved { ["robin", "tomas.v"] } else { ["tomas.v"] }
+    let parts = s.project.split("/")
+    data.MergeRequest {
+        id: "${s.forge.raw()}:${s.project}!${s.iid}",
+        iid: s.iid.clone(),
+        title: s.title.clone(),
+        web_url: "https://$host/${s.project}/$path/${s.iid}",
+        project_path: s.project.clone(),
+        project_name: parts[parts.len() - 1].clone(),
+        author: s.author.clone(),
+        created_at: ago(s.hours + 20),
+        updated_at: ago(std.num.max(s.hours - 1, 0)),
+        merged_at: if s.state == "merged" { .Some(ago(s.hours)) } else { .None },
+        closed_at: if s.state == "closed" { .Some(ago(s.hours)) } else { .None },
+        state: s.state.clone(),
+        draft: s.draft,
+        source_branch: s.branch.clone(),
+        target_branch: "main",
+        merge_status: .Some(if s.state == "opened" { "can_be_merged" } else { "unchecked" }),
+        comment_count: 3,
+        description: DESCRIPTION,
+        reviewers: [asked(robin(), s.my_state), asked(tomas(), .Approved)],
+        approved_by: approved,
+        additions: 31,
+        deletions: 9,
+        file_count: 3,
+        pipeline: .Some(s.pipeline),
+        labels: [],
+        requested_at: ago(s.hours),
+        first_requested_at: ago(s.hours + (if s.iid == "88" { 72 } else { 0 })),
+        requested_by: .Some(s.author.clone()),
+        requested_at_is_guess: false,
+        my_state: s.my_state,
+        forge: s.forge,
+        unresolved_threads: .None,
+        failed_job: .None,
+        auto_merge: false,
+        merge_method: .None,
+        my_review_at: if s.my_state == .Unreviewed { .None } else { .Some(ago(s.hours * 3 / 4)) },
+        pushed_since_review: .None,
+        head_sha: .None,
+        source_project: .None,
+        default_branch: .None,
+        host: .Some(host),
+    }
+}
+
+pub struct Own {
+    pub forge: data.Forge = .Gitlab,
+    pub iid: str,
+    pub title: str,
+    pub project: str = "fieldnotes/ledger",
+    pub source: str,
+    pub target: str = "main",
+    pub minutes: i64,
+    pub draft: bool = false,
+    pub merge: str = "mergeable",
+    pub pipeline: data.PipelineStatus = .Success,
+    pub reviewers: Vec<data.Reviewer> = [],
+    pub threads: i64 = 0,
+    pub failed: Option<str> = .None,
+}
+
+priv fn own_request(o: Own) -> data.MergeRequest {
+    let m = request(Spec { forge: o.forge, iid: o.iid.clone(), title: o.title.clone(), project: o.project.clone(), author: robin(), hours: o.minutes / 60, draft: o.draft, my_state: .Unknown, pipeline: o.pipeline, branch: o.source.clone() })
+    m.target_branch = o.target.clone()
+    m.updated_at = minutes_ago(o.minutes)
+    m.merge_status = .Some(o.merge.clone())
+    m.approved_by = []
+    for r in o.reviewers {
+        if r.approved { m.approved_by.push(r.person.username.clone()) }
+    }
+    m.reviewers = o.reviewers.clone()
+    m.requested_by = .None
+    m.requested_at_is_guess = true
+    m.unresolved_threads = .Some(o.threads)
+    m.failed_job = o.failed.clone()
+    m
+}
+
+pub fn mine() -> Vec<data.MergeRequest> {
+    let both: Vec<data.Reviewer> = [asked(maya(), .Approved), asked(sam(), .Approved)]
+    [
+        own_request(Own { iid: "231", title: "Drop the legacy export endpoint", source: "robin/drop-legacy-export", minutes: 12, reviewers: [asked(tomas(), .Approved), asked(sam(), .Approved)] }),
+        own_request(Own { iid: "240", title: "Ledger paging 1: add cursor columns", source: "robin/paging-1", minutes: 25, reviewers: both.clone() }),
+        own_request(Own { iid: "241", title: "Ledger paging 2: paginate the endpoint", source: "robin/paging-2", target: "robin/paging-1", minutes: 190, reviewers: both.clone() }),
+        own_request(Own { iid: "242", title: "Ledger paging 3: switch the client to cursors", source: "robin/paging-3", target: "robin/paging-2", minutes: 26 * 60, merge: "not_approved", reviewers: [asked(sam(), .Unreviewed)] }),
+        own_request(Own { iid: "243", title: "Ledger paging 4: remove offset paging", source: "robin/paging-4", target: "robin/paging-3", minutes: 27 * 60, draft: true, merge: "draft_status" }),
+        own_request(Own { iid: "92", title: "Cache tenant settings per request", project: "fieldnotes/hooks", source: "robin/tenant-cache", minutes: 40, merge: "ci_must_pass", pipeline: .Failed, reviewers: [asked(dev(), .Unreviewed)], failed: .Some("test:integration") }),
+        own_request(Own { iid: "90", title: "Verify webhook signatures before queueing", project: "fieldnotes/hooks", source: "robin/verify-signatures", minutes: 130, merge: "discussions_not_resolved", reviewers: [asked(maya(), .RequestedChanges), asked(tomas(), .Approved)], threads: 2 }),
+        own_request(Own { iid: "307", title: "Stream audit log exports", project: "fieldnotes/billing", source: "robin/audit-stream", minutes: 3 * 24 * 60 + 90, merge: "not_approved", reviewers: [asked(tomas(), .Unreviewed)] }),
+        own_request(Own { iid: "61", title: "Exports rework 1: move the job to the worker", project: "fieldnotes/desktop", source: "robin/exports-1", minutes: 5 * 60, merge: "not_approved", pipeline: .Running, reviewers: [asked(dev(), .Unreviewed)] }),
+        own_request(Own { iid: "62", title: "Exports rework 2: drop the synchronous path", project: "fieldnotes/desktop", source: "robin/exports-2", target: "robin/exports-1", minutes: 5 * 60 + 10, draft: true, merge: "draft_status" }),
+        own_request(Own { iid: "233", title: "Spike: move sessions to Redis", source: "robin/redis-sessions", minutes: 28 * 60, draft: true, merge: "draft_status" }),
+    ]
+}
+
+pub fn accounts() -> Vec<data.Account> {
+    let open: Vec<data.MergeRequest> = [
+        request(Spec { iid: "214", title: "Stream ledger exports in batches on a read replica", project: "fieldnotes/ledger", author: maya(), hours: 3, branch: "maya/batched-exports" }),
+        request(Spec { iid: "88", title: "Retry webhook deliveries with jittered backoff", project: "fieldnotes/hooks", author: dev(), hours: 30, pipeline: .Running, branch: "dev/webhook-backoff" }),
+        request(Spec { iid: "301", title: "Draft: move invoice PDFs to the new renderer", project: "fieldnotes/billing", author: sam(), hours: 80, draft: true, pipeline: .Failed, branch: "sam/pdf-renderer" }),
+        request(Spec { iid: "190", title: "Show the sync status in the menu bar", project: "fieldnotes/desktop", author: dev(), hours: 120, my_state: .Approved, branch: "dev/menu-status" }),
+        request(Spec { iid: "176", title: "Fix the timezone of recurring entries around DST", project: "fieldnotes/ledger", author: maya(), hours: 400, my_state: .RequestedChanges, branch: "maya/dst-recurring" }),
+        request(Spec { iid: "183", title: "Stop double-counting split payments", project: "fieldnotes/billing", author: sam(), hours: 30, my_state: .RequestedChanges, branch: "sam/split-payments" }),
+    ]
+    let done: Vec<data.MergeRequest> = [request(Spec { iid: "169", title: "Cache account lookups per request", project: "fieldnotes/ledger", author: sam(), hours: 50, state: "merged", my_state: .Approved, branch: "sam/account-cache" })]
+    let github: Vec<data.MergeRequest> = [request(Spec { forge: .Github, iid: "42", title: "Add a --dry-run flag to the import command", project: "fieldnotes/cli", author: jo(), hours: 6, pipeline: .Pending, branch: "dry-run" })]
+    [
+        data.Account { forge: .Gitlab, me: .Some(robin()), open, done, mine: mine(), last_refreshed: .Some(now()) },
+        data.Account { forge: .Github, me: .Some(robin()), open: github, last_refreshed: .Some(now()) },
+    ]
+}
+
+pub fn github_extras(mut accounts: Vec<data.Account>) {
+    let priya = person("priya", "Priya Nair")
+    accounts[1].me = .Some(person("rokafor", "Robin Okafor"))
+    accounts[1].open.push(request(Spec { forge: .Github, iid: "47", title: "Retry flaky registry pulls with a backoff", project: "fieldnotes/cli", author: jo(), hours: 3, branch: "topic" }))
+    accounts[1].open.push(request(Spec { forge: .Github, iid: "40", title: "Document the --format flag", project: "fieldnotes/cli", author: priya.clone(), hours: 30, branch: "topic" }))
+    accounts[1].open.push(request(Spec { forge: .Github, iid: "36", title: "Pin the release workflow’s actions", project: "fieldnotes/cli", author: priya, hours: 80, branch: "topic" }))
+    accounts[1].done.push(request(Spec { forge: .Github, iid: "39", title: "Export the config as JSON", project: "fieldnotes/cli", author: jo(), hours: 20, state: "merged", my_state: .Approved, branch: "topic" }))
+    accounts[1].mine.push(own_request(Own { forge: .Github, iid: "44", title: "Import 1: read the manifest", project: "fieldnotes/cli", source: "robin/import-1", minutes: 50, reviewers: [asked(jo(), .Approved)] }))
+    accounts[1].mine.push(own_request(Own { forge: .Github, iid: "45", title: "Import 2: stream the entries", project: "fieldnotes/cli", source: "robin/import-2", target: "robin/import-1", minutes: 120, reviewers: [asked(jo(), .Approved)] }))
+    accounts[1].mine.push(own_request(Own { forge: .Github, iid: "46", title: "Colour the table output", project: "fieldnotes/cli", source: "robin/colour", minutes: 6 * 60, merge: "not_approved" }))
+}
+
+pub fn file(old: str, new: str, diff: str, added: bool) -> data.FileDiff { data.list_samples.file(old, new, diff, added) }
+
+pub fn files_of(iid: str) -> Vec<data.FileDiff> {
+    match iid {
+        "214" => [
+            file("src/export/job.rs", "src/export/job.rs", JOB_RS, false),
+            file("web/src/exports.ts", "web/src/exports.ts", EXPORTS_TS, false),
+            file("/dev/null", "docs/exports.md", EXPORTS_MD, true),
+        ],
+        "90" => [
+            file("src/hooks/receive.rs", "src/hooks/receive.rs", RECEIVE_RS, false),
+            file("tests/hooks.rs", "tests/hooks.rs", HOOKS_RS, false),
+        ],
+        "231" => [file("src/export/routes.rs", "src/export/routes.rs", ROUTES_RS, false)],
+        _ => [file("src/ledger/page.rs", "src/ledger/page.rs", PAGE_RS, false)],
+    }
+}
+
+pub fn note(id: i64, move who: data.Person, body: str, hours: i64, move position: Option<data.Position>) -> data.Note {
+    data.Note { id, body: body.clone(), author: who, created_at: ago(hours), system: false, resolvable: .Some(true), resolved: .Some(false), position }
+}
+
+pub fn draft(id: i64, body: str, move position: Option<data.Position>) -> data.Note {
+    data.Note { id, body: body.clone(), author: robin(), created_at: now(), system: false, position, pending: true }
+}
+
+pub fn at(path: str, line: i64) -> data.Position { data.Position { new_path: .Some(path.clone()), old_path: .Some(path.clone()), new_line: .Some(line) } }
+
+priv fn settled(move n: data.Note) -> data.Note {
+    n.resolved = .Some(true)
+    n
+}
+
+pub fn thread(id: str, individual_note: bool, move notes: Vec<data.Note>) -> data.Discussion { data.Discussion { id: id.clone(), individual_note, notes } }
+
+pub fn threads_of(iid: str) -> Vec<data.Discussion> {
+    if iid == "90" {
+        return [
+            thread("h1", false, [note(11, maya(), "`secret()` reads the environment on every delivery. Can it load once at startup?", 2, .Some(at("src/hooks/receive.rs", 23)))]),
+            thread("h2", false, [note(12, maya(), "Can this also turn away deliveries older than five minutes? Otherwise a captured one can be sent again.", 1, .None)]),
+        ]
+    }
+    if iid != "214" { return [] }
+    let line = at("src/export/job.rs", 28)
+    [
+        thread("t1", false, [
+            note(1, tomas(), "Should the flush be optional? On a local disk this is a lot of `fsync`s.", 2, .Some(line.clone())),
+            note(2, maya(), "It’s a buffered writer, so `flush` hands the batch to the OS; it doesn’t sync. I’ll add a comment.", 1, .Some(line.clone())),
+            note(7, robin(), "Fair, I’d missed that it’s buffered.", 1, .Some(line.clone())),
+            draft(21, "A one-line comment there would settle it for the next reader too.", .Some(line)),
+        ]),
+        thread("t2", true, [note(3, dev(), "Looks good to me. The numbers in the table match what I saw on staging.\n\nOne thing: can the job id go in the response header too?", 2, .None)]),
+        thread("t3", false, [settled(note(4, tomas(), "`Batch::rows` could take a `NonZeroUsize`, so a zero batch can’t loop forever.", 26, .Some(at("src/export/batch.rs", 14))))]),
+        thread("t4", false, [
+            settled(note(5, tomas(), "Every two seconds feels eager for an export that takes minutes.", 20, .Some(at("web/src/exports.ts", 7)))),
+            settled(note(6, maya(), "It backs off to ten seconds after the first minute.", 19, .Some(at("web/src/exports.ts", 7)))),
+        ]),
+        thread("draft-22", false, [draft(22, "`written` counts rows, but the API docs call it a byte count. Rename it `rows_written`?", .Some(at("src/export/job.rs", 31)))]),
+        thread("draft-23", true, [draft(23, "Happy with this once the flush comment is in. The numbers speak for themselves.", .None)]),
+    ]
+}
+
+pub fn prefs() -> data.Prefs { data.Prefs {} }
+
+pub fn store_of(move accounts: Vec<data.Account>) -> data.Store {
+    let store = data.Store.new(prefs(), time.TimeZone.utc())
+    store.offline = true
+    store.accounts = accounts
+    store
+}
+
+pub fn store() -> data.Store {
+    let store = store_of(accounts())
+    load_all(mut store)
+    store
+}
+
+pub fn with_heads(mut store: data.Store) {
+    for a in mut store.accounts {
+        for m in mut a.mine { m.head_sha = .Some("a".repeat(40)) }
+    }
+}
+
+pub fn read_at_their_heads(mut store: data.Store) {
+    let zero: str = "0".repeat(40)
+    for id in store.diffs.keys() {
+        let head: Option<str> = if store.item(id) is .Some(m) { m.head_sha.clone() } else { .None }
+        if head is .Some(sha) && !sha.is_empty() { store.diff_refs.insert(id.clone(), data.DiffRefs { base_sha: zero.clone(), start_sha: zero.clone(), head_sha: sha.clone() }) }
+    }
+}
+
+pub fn load_all(mut store: data.Store) {
+    for iid in ["214", "231", "240", "241", "242", "243", "92", "90", "307", "61", "62", "233"] {
+        let id: str = id_of(store, .Gitlab, iid)
+        if id.is_empty() { continue }
+        let _ = store.diffs.insert(id.clone(), .Loaded(files_of(iid)))
+        let _ = store.discussions.insert(id, .Loaded(threads_of(iid)))
+    }
+}
+
+pub fn id_of(store: data.Store, forge: data.Forge, iid: str) -> str {
+    let .Some(a) = store.account(forge) else { return "" }
+    for m in a.open { if m.iid == iid { return m.id.clone() } }
+    for m in a.done { if m.iid == iid { return m.id.clone() } }
+    for m in a.mine { if m.iid == iid { return m.id.clone() } }
+    ""
+}
+
+pub fn item(store: data.Store, forge: data.Forge, iid: str) -> data.MergeRequest {
+    if store.item(id_of(store, forge, iid)) is .Some(m) { return m.to_owned() }
+    data.samples.request(iid)
+}
+
+pub fn iids(store: data.Store, places: [data.Place]) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in places { out.push(store.at(p).iid.clone()) }
+    out
+}
+
+pub fn pushed_review() -> data.MergeRequest {
+    let m = request(Spec { iid: "181", title: "Batch the nightly reconciliation job", project: "fieldnotes/ledger", author: maya(), hours: 70, my_state: .RequestedChanges, branch: "maya/reconcile-batches" })
+    m.pushed_since_review = .Some(ago(2))
+    m
+}
+
+priv fn event(forge: data.Forge, project: str, iid: str, kind: data.inbox.Kind, title: str, minutes: i64, done: bool) -> data.inbox.Event {
+    let request: str = "${forge.raw()}:$project!$iid"
+    let parts = project.split("/")
+    let host: str = if forge == .Gitlab { "https://gitlab.example.com" } else { "https://github.com" }
+    let at = minutes_ago(minutes)
+    data.inbox.Event {
+        id: "$request|${kind.id()}|${at.seconds()}",
+        request,
+        forge,
+        kind,
+        title: title.clone(),
+        subject: "Request $iid",
+        reference: "${parts[parts.len() - 1]}${forge.reference_mark()}$iid",
+        url: "$host/$project/-/merge_requests/$iid",
+        at,
+        done,
+    }
+}
+
+pub fn events() -> Vec<data.inbox.Event> {
+    [
+        event(.Gitlab, "fieldnotes/ledger", "231", .Ready, "Ready to merge", 12, false),
+        event(.Gitlab, "fieldnotes/hooks", "92", .PipelineFailed, "Pipeline failed · test:integration", 40, false),
+        event(.Gitlab, "fieldnotes/hooks", "90", .ChangesRequested, "Maya Lindqvist asked for changes", 130, false),
+        event(.Gitlab, "fieldnotes/ledger", "214", .ReviewAsked, "Maya Lindqvist asked for your review", 180, false),
+        event(.Gitlab, "fieldnotes/hooks", "90", .Threads, "2 new threads", 150, true),
+        event(.Gitlab, "fieldnotes/ledger", "240", .Approved, "Samuel Achterberg approved", 300, true),
+        event(.Github, "fieldnotes/cli", "42", .ReviewAsked, "Jo Whitfield asked for your review", 360, true),
+        event(.Gitlab, "fieldnotes/ledger", "229", .Closed, "Merged", 22 * 60, true),
+        event(.Gitlab, "fieldnotes/hooks", "88", .AskedAgain, "Devika Rao asked again", 30 * 60, true),
+    ]
+}
+
+priv const JOB_RS: str = "@@ -12,21 +12,29 @@ use crate::ledger::Ledger;\n /// Writes a ledger out as CSV.\n pub struct ExportJob {\n     ledger: LedgerId,\n-    cursor: Option<RowId>,\n+    cursor: Cursor,\n+    batch: Batch,\n }\n\n impl ExportJob {\n-    pub fn new(ledger: LedgerId) -> Self {\n-        ExportJob { ledger, cursor: None }\n+    pub fn new(ledger: LedgerId, batch: Batch) -> Self {\n+        ExportJob { ledger, cursor: Cursor::start(), batch }\n     }\n\n-    pub async fn run(&mut self, out: &mut Writer) -> Result<()> {\n-        while let Some(row) = self.next_row().await? {\n-            out.write_row(&row)?;\n+    /// Streams the rows in batches, flushing after each one, so a slow\n+    /// reader never holds the writer for long.\n+    pub async fn run(&mut self, out: &mut Writer) -> Result<usize> {\n+        let mut written = 0;\n+        while let Some(rows) = self.next_batch().await? {\n+            out.write_rows(&rows)?;\n+            out.flush()?;\n+            written += rows.len();\n         }\n-        Ok(())\n+        Ok(written)\n     }\n }\n\n impl ExportJob {\n-    async fn total(&self) -> Result<u64> {\n-        let total = self.ledger.count().await;\n-            Ok(total)\n+    async fn total(&self) -> Result<u64> {\n+        let total = self.ledger.count().await?;\n+        Ok(total)\n     }\n }\n"
+
+priv const EXPORTS_TS: str = "@@ -1,9 +1,12 @@\n-import { startExport } from \"./api\";\n+import { startExport, exportStatus } from \"./api\";\n\n export async function exportLedger(id: string) {\n-  const file = await startExport(id);\n-  return file.url;\n+  const job = await startExport(id);\n+  // The export runs in the background now; poll until the file is there.\n+  const done = await exportStatus(job.id, { every: 2_000 });\n+  return done.url;\n }\n"
+
+priv const EXPORTS_MD: str = "@@ -0,0 +1,6 @@\n+# Exports\n+\n+Exports run in the background on a read replica. The API returns a job id;\n+poll `GET /exports/:id` until `state` is `done`.\n+\n+Partial files from failed jobs are kept for an hour.\n"
+
+priv const RECEIVE_RS: str = "@@ -18,5 +18,13 @@ pub async fn receive(req: Request, queue: &Queue) -> Result<Response> {\n     let body = req.bytes().await?;\n+    let Some(sent) = req.header(\"X-Signature-256\") else {\n+        return Ok(Response::unauthorized());\n+    };\n+    // Compare in constant time, so the check leaks nothing about the secret.\n+    if !signature::matches(&secret(), &body, sent) {\n+        return Ok(Response::unauthorized());\n+    }\n     queue.push(Delivery::new(body)).await?;\n     Ok(Response::accepted())\n }\n"
+
+priv const HOOKS_RS: str = "@@ -40,3 +40,11 @@ async fn accepts_a_delivery() {\n     assert_eq!(queue.len(), 1);\n }\n+\n+#[tokio::test]\n+async fn turns_away_a_bad_signature() {\n+    let queue = Queue::default();\n+    let res = receive(signed(\"wrong\", BODY), &queue).await.unwrap();\n+    assert_eq!(res.status(), 401);\n+    assert!(queue.is_empty());\n+}\n"
+
+priv const ROUTES_RS: str = "@@ -31,9 +31,6 @@ pub fn routes() -> Router {\n     Router::new()\n         .route(\"/exports\", post(start))\n         .route(\"/exports/:id\", get(status))\n-        // The old synchronous export, for clients before 4.2.\n-        .route(\"/export.csv\", get(legacy::download))\n-        .layer(legacy::warn_header())\n }\n"
+
+priv const PAGE_RS: str = "@@ -9,6 +9,8 @@ pub struct Page {\n     pub rows: Vec<Row>,\n-    pub offset: usize,\n-    pub total: usize,\n+    /// Where the next page starts; none on the last one.\n+    pub next: Option<Cursor>,\n }\n"

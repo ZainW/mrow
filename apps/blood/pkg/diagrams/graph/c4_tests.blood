@@ -1,0 +1,98 @@
+namespace diagrams
+
+priv fn test_c4(src: str) -> C4 fails { Error } {
+    let d = parse(src)?
+    let .C4(c) = d.model else { fail .InternalError }
+    c
+}
+
+test "elements boundaries and relationships" {
+    let d = test_c4("""
+        C4Context
+            title System Context diagram for Internet Banking System
+            Enterprise_Boundary(b0, "BankBoundary0") {
+              Person(customerA, "Banking Customer A", "A customer of the bank, with personal bank accounts.")
+              System(SystemAA, "Internet Banking System", "Allows customers to view information.", $$tags="v1.0")
+              Boundary(b1, "BankBoundary", "boundary") {
+                SystemDb_Ext(SystemE, "Mainframe Banking System", "Stores all of the core banking information.")
+              }
+            }
+            ContainerQueue(q, "Events", "Kafka", "Domain events")
+            Person_Ext(other, "Visitor")
+            Rel(customerA, SystemAA, "Uses")
+            BiRel(SystemAA, SystemE, "Uses", "XML/HTTPS")
+            Rel_Back(q, SystemAA, "Feeds")
+            Rel_U(other, customerA, "Asks")
+            Rel(customerA, nobody, "Lost")
+            UpdateLayoutConfig($$c4ShapeInRow="3", $$c4BoundaryInRow="1")
+        """)?
+    assert d.title == .Some("System Context diagram for Internet Banking System")
+    let labels = [e.label.clone() for e in d.elements]
+    assert labels == ["Banking Customer A", "Internet Banking System", "Mainframe Banking System", "Events", "Visitor"]
+    assert d.boundaries.len() == 2
+    assert d.boundaries[0].title == "BankBoundary0\n[Enterprise]"
+    assert d.boundaries[1].parent == .Some(0)
+    assert (d.elements[0].boundary, d.elements[2].boundary, d.elements[3].boundary) == (.Some(0), .Some(1), .None)
+    assert (d.elements[2].store, d.elements[2].external) == (.Db, true)
+    assert d.elements[3].techn == "Kafka"
+    assert d.elements[3].descr == "Domain events"
+    assert c4_stereotype(d.elements[2]) == "«external_system_db»"
+    assert d.edges.len() == 4
+    assert d.edges[1].label == .Some("Uses\n[XML/HTTPS]")
+    assert (d.edges[1].start, d.edges[1].end) == (.Arrow, .Arrow)
+    assert (d.edges[2].from, d.edges[2].start, d.edges[2].end) == (3, .Arrow, .None)
+    assert (d.edges[3].from, d.edges[3].to, d.edges[3].start) == (0, 4, .Arrow)
+    assert !supported("C4Context\n    title Empty")
+}
+
+test "dynamic diagrams number their steps" {
+    let d = test_c4("""
+        C4Dynamic
+            Container(a, "App")
+            ContainerDb(b, "DB")
+            RelIndex(1, a, b, "Reads")
+            Rel(b, a, "Rows")
+        """)?
+    let labels = [e.label.clone() for e in d.edges]
+    assert labels == [.Some("1: Reads"), .Some("2: Rows")]
+    let deep = "C4Deployment\n"
+    for _ in 0..=MAX_DEPTH { deep.push("Deployment_Node(n, \"N\") {\n") }
+    deep.push("Node(x, \"X\")")
+    assert !supported(deep)
+}
+
+test "C4 dynamic steps resolve forward references before numbering" {
+    let d = test_c4("""
+        C4Dynamic
+        Rel(a, missing, "Ignored")
+        Rel(a, b, "Runs", "HTTP", $$techn="XML, HTTPS")
+        Container(a, "App", "JS", "Old", $$techn="Rust", $$descr="A, B")
+        ComponentQueue(b, "Events")
+        """)?
+    assert d.edges.len() == 1
+    assert d.edges[0].label == .Some("1: Runs\n[XML, HTTPS]")
+    assert d.elements[0].techn == "Rust"
+    assert d.elements[0].descr == "A, B"
+}
+
+priv fn c4_label_at(s: Scene, text: str) -> Point fails { NotFound } {
+    for l in s.labels {
+        if l.text == text { return l.at }
+    }
+    fail NotFound {}
+}
+
+test "draws cards inside their frames" {
+    let s = diagram("""
+        C4Container
+        System_Boundary(s, "Shop") {
+        Container(web, "Web", "Rust", "Serves pages")
+        }
+        Person(u, "User")
+        Rel(u, web, "Visits", "HTTPS")
+        """, Style.dark(), fixed)?
+    for t in ["«container»", "[Rust]", "Serves pages", "«person»", "Shop\n[System]", "Visits\n[HTTPS]"] {
+        let _ = c4_label_at(s, t)?
+    }
+    assert c4_label_at(s, "User")?.y < c4_label_at(s, "Web")?.y
+}

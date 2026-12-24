@@ -1,0 +1,394 @@
+namespace ask
+
+@derive(Copy, Eq, Hash)
+pub enum AgentKind { Cursor, Claude, Opencode, Pi }
+
+@derive(Copy, Eq)
+pub enum Reach { Read, Edit }
+
+pub const ALL: [AgentKind; 4] = [.Cursor, .Claude, .Opencode, .Pi]
+
+pub fn Reach.allows(r: Reach, kind: str) -> bool {
+    match kind {
+        "read" | "search" | "think" => true
+        "edit" | "delete" | "move" | "execute" | "fetch" => r == .Edit
+        _ => false
+    }
+}
+
+pub fn Reach.from_params(p: std.json.Value) -> Reach {
+    if field(field(field(p, "_meta"), "mrow"), "reach").as_str() == .Some("edit") { .Edit } else { .Read }
+}
+
+pub fn AgentKind.raw(k: AgentKind) -> str {
+    match k { .Cursor => "cursor", .Claude => "claude", .Opencode => "opencode", .Pi => "pi" }
+}
+
+pub fn AgentKind.from_raw(raw: str) -> Option<AgentKind> {
+    for k in ALL { if k.raw() == raw { return .Some(k) } }
+    .None
+}
+
+pub fn AgentKind.name(k: AgentKind) -> str {
+    match k { .Cursor => "Cursor", .Claude => "Claude", _ => k.raw() }
+}
+
+pub fn AgentKind.process(k: AgentKind) -> str {
+    match k { .Cursor => "Cursor’s agent", .Claude => "Claude Code", _ => k.raw() }
+}
+
+pub fn AgentKind.default_model(k: AgentKind) -> str {
+    if k == .Cursor { "claude-sonnet-5-5" } else { "" }
+}
+
+pub fn AgentKind.blurb(k: AgentKind) -> str {
+    if k == .Claude { "Claude Code, with your Claude plan" } else { k.process() }
+}
+
+pub fn AgentKind.edits(k: AgentKind) -> bool { k != .Opencode }
+
+/// Whether Mrow can hold this agent to reading, whatever its own settings and servers allow.
+/// Cursor runs what its own list allows without asking, and its MCP servers with it. opencode can
+/// answer from a service that's already running, outside the environment Mrow gives it.
+pub fn AgentKind.can_be_held(k: AgentKind) -> bool {
+    match k { .Claude | .Pi => true, .Cursor | .Opencode => false }
+}
+
+pub fn Reach.description(r: Reach) -> str {
+    match r {
+        .Read => "It can read and search files. It can’t edit them or run commands."
+        .Edit => "It can edit files and run commands in this checkout."
+    }
+}
+
+pub fn AgentKind.sign_in(k: AgentKind) -> str {
+    match k {
+        .Cursor => "Cursor isn’t signed in. Run `agent login` in a terminal, then ask again."
+        .Claude => "Claude isn’t signed in. Run `claude` in a terminal and sign in with /login, then ask again."
+        .Opencode => "opencode isn’t signed in. Run `opencode auth login` in a terminal, then ask again."
+        .Pi => "pi has no model it can use. Run `pi auth` in a terminal to sign in to a provider, then ask again."
+    }
+}
+
+pub fn AgentKind.explain(k: AgentKind, message: str) -> str {
+    let s = data.lowercase(message)
+    if s.contains("auth") || s.contains("log in") || s.contains("login") { return k.sign_in() }
+    message.clone()
+}
+
+pub fn field(v: std.json.Value, key: str) -> std.json.Value { v.get(key) ?? .Null }
+pub fn string(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(f) { return f.as_str() ?? "" }
+    ""
+}
+pub fn flag(v: std.json.Value, key: str) -> bool { field(v, key).as_bool() ?? false }
+pub fn array(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if v.get_view(key) is .Some(a) && a.is_array() {
+        for i in 0..a.len() { out.push(a.at(i) ?? .Null) }
+    }
+    out
+}
+
+namespace ask.agents
+
+pub const SIGNED_OUT: str = "signed-out-by-mrow"
+
+pub fn environment(overrides: Vec<(str, str)>, unset: Vec<str>) -> Vec<str> needs { std.sys.Env } {
+    let skip = unset.clone()
+    let out: Vec<str> = []
+    for (key, value) in overrides {
+        out.push("$key=$value")
+        skip.push(key.clone())
+    }
+    for pair in std.sys.Env.vars_bytes() {
+        let .Ok(k) = try pair.key.to_str() else { continue }
+        if skip.contains(k) { continue }
+        if (try pair.value.to_str()) is .Ok(v) { out.push("$k=$v") }
+    }
+    out
+}
+
+priv const NATIVE: [(str, str, str, str); 6] = [
+    ("read", "read", "read", "Read,NotebookRead"),
+    ("search", "grep,find,ls", "grep,glob,list,codesearch", "Grep,Glob,LS"),
+    ("fetch", "", "webfetch,websearch", "WebFetch,WebSearch"),
+    ("edit", "edit,write", "edit", "Edit,Write,MultiEdit,NotebookEdit"),
+    ("execute", "bash", "bash", "Bash,BashOutput,KillShell"),
+    ("delegate", "", "task", "Task")
+]
+
+pub fn tools(agent: ask.AgentKind, reach: ask.Reach) -> Vec<str> {
+    let out: Vec<str> = []
+    for (kind, pi, oc, claude) in NATIVE {
+        if !reach.allows(kind) { continue }
+        let names = match agent { .Pi => pi.clone(), .Claude => claude.clone(), .Opencode => oc.clone(), .Cursor => "" }
+        if !names.is_empty() { out.append_move(names.split(",")) }
+    }
+    out
+}
+
+pub fn opencode_permissions() -> str {
+    let rules: Vec<str> = [r#""*":"deny""#]
+    for name in tools(.Opencode, .Read) {
+        if name == "read" {
+            rules.push(r#""read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"}"#)
+        } else {
+            rules.push("\"$name\":\"allow\"")
+        }
+    }
+    "{${std.text.join(rules, ",")}}"
+}
+
+priv fn resolve(path: str) -> Option<str> needs { std.sys.Fs } {
+    let existing = path.clone()
+    let rest: Vec<str> = []
+    while !(std.sys.Fs.exists(existing) ?? false) {
+        let .Ok(parent) = try std.path.parent(existing) else { return .None }
+        if !existing.ends_with("/.") { rest.push((try std.path.file_name(existing)).ok()?) }
+        existing = parent
+    }
+    let full = (try std.path.resolve(existing)).ok()?
+    while (try rest.pop()) is .Ok(name) { full = std.path.join(full, name) }
+    .Some(full)
+}
+
+pub fn inside(path: str, folder: str, home: str) -> bool needs { std.sys.Fs } {
+    if folder.is_empty() { return false }
+    let p = if path.starts_with("~") {
+        if path != "~" && !path.starts_with("~/") { return false }
+        "$home${path[1..]}"
+    } else { path.clone() }
+    let .Some(root) = resolve(folder) else { return false }
+    let .Some(full) = resolve(std.path.join(folder, p)) else { return false }
+    root == "/" || full == root || full.starts_with("$root/")
+}
+
+pub fn is_executable(path: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(st) && st.kind == .File && (st.mode & 0o111) != 0
+}
+
+pub struct Discovery {
+    priv found: Map<str, str> = Map.new<str, str>()
+    priv auto: Map<str, bool> = Map.new<str, bool>()
+    priv login: Option<str> = .None
+}
+
+pub fn Discovery.new() -> Discovery { Discovery {} }
+
+pub fn Discovery.remember(mut d: Discovery, other: Discovery) {
+    if d.login.is_none() { d.login = other.login.clone() }
+    for (name, path) in other.found.entries() { d.found.insert(name.clone(), path.clone()) }
+    for (path, auto) in other.auto.entries() { d.auto.insert(path.clone(), auto) }
+}
+
+priv fn Discovery.find(mut d: Discovery, name: str) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if name.contains("/") { return if is_executable(name) { .Some(name.clone()) } else { .None } }
+    if d.found.get_cloned(name) is .Some(known) { return .Some(known) }
+    for dir in data.paths.tool_dirs() {
+        let full = std.path.join(dir, name)
+        if is_executable(full) {
+            d.found.insert(name.clone(), full.clone())
+            return .Some(full)
+        }
+    }
+    let shell = std.sys.command(data.paths.login_shell())
+    shell.args = ["-lc", "command -v $name"]
+    let .Ok(output) = try std.sys.Process.run_status(shell) else { return .None }
+    let lines = data.trim(output.stdout).lines()
+    if lines.is_empty() { return .None }
+    let full = lines[lines.len() - 1].clone()
+    if !is_executable(full) { return .None }
+    d.found.insert(name.clone(), full.clone())
+    .Some(full)
+}
+
+priv fn login_path() -> str needs { std.sys.Env, std.sys.Process } {
+    let shell = std.sys.command(data.paths.login_shell())
+    shell.args = ["-lc", r#"printf %s "$PATH""#]
+    let .Ok(output) = try std.sys.Process.run_status(shell) else { return "" }
+    data.trim(output.stdout)
+}
+
+pub fn Discovery.command(mut d: Discovery, agent: ask.AgentKind, custom: str) -> std.sys.Command needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { data.Failed } {
+    let name = data.trim(custom)
+    let program = ""
+    let args: Vec<str> = []
+    if !name.is_empty() {
+        let words: Vec<str> = if agent == .Cursor || is_executable(name) { [name.clone()] } else { data.split_whitespace(name) }
+        let .Some(found) = d.find(words[0]) else { fail data.Failed.new("${agent.process()} isn’t at ${words[0]}. Fix its command in settings.json.") }
+        program = found
+        for i in 1..words.len() { args.push(words[i].clone()) }
+    } else {
+        let tool = if agent == .Cursor { "cursor-agent" } else { agent.raw() }
+        let local = "${std.sys.Env.var("HOME") ?? ""}/.local/bin/agent"
+        if agent == .Cursor && is_executable(local) { program = local }
+        else if d.find(tool) is .Some(found) { program = found }
+        else {
+            fail data.Failed.new(match agent {
+                .Cursor => "Couldn’t find Cursor’s agent. Install it (curl https://cursor.com/install -fsS | bash) or set its path in Settings."
+                .Claude => "Couldn’t find Claude Code. Install it (curl -fsSL https://claude.ai/install.sh | bash), or set its command under agentCommands in settings.json."
+                .Opencode => "Couldn’t find opencode. Install it (npm i -g opencode-ai), or set its command under agentCommands in settings.json."
+                .Pi => "Couldn’t find pi. Install it, or set its command under agentCommands in settings.json."
+            })
+        }
+        if agent == .Opencode { args.push("acp") }
+    }
+    if agent == .Cursor { args.push("acp") }
+    let cmd = std.sys.command(program)
+    cmd.args = args
+    cmd
+}
+
+priv fn transcript(session: str) -> str needs { std.sys.Fs, std.sys.Env } fails { data.Failed } {
+    let config = std.sys.Env.var("CLAUDE_CONFIG_DIR") ?? "${std.sys.Env.var("HOME") ?? ""}/.claude"
+    for dir in (std.sys.Fs.list("$config/projects") ?? []) {
+        let file = std.path.join("$config/projects/${dir.name}", "$session.jsonl")
+        if !((try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))) is .Ok(st) && st.kind == .File) { continue }
+        let read: Option<str> = try std.sys.Fs.read_text(file)
+        if read is .Some(text) { return text }
+        break
+    }
+    fail data.Failed.new("That chat with Claude is gone.")
+}
+
+/// What keeps Git, and whatever else an agent starts, from reaching a forge as me: every transport
+/// off, no helper to ask for a password, no SSH, and none of my Git settings. Git takes these over
+/// what a clone's own config says.
+priv const CUT_OFF: [(str, str); 11] = [
+    ("GIT_ALLOW_PROTOCOL", "none"), ("GIT_SSH_COMMAND", "false"), ("GIT_SSH", "false"), ("GIT_ASKPASS", "false"),
+    ("SSH_ASKPASS", "false"), ("GIT_TERMINAL_PROMPT", "0"), ("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_SYSTEM", "/dev/null"),
+    ("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "credential.helper"), ("GIT_CONFIG_VALUE_0", "")
+]
+
+priv fn ways_in() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = ["SSH_AUTH_SOCK", "SSH_AGENT_PID"]
+    for pair in std.sys.Env.vars_bytes() {
+        let .Ok(name) = try pair.key.to_str() else { continue }
+        for start in ["GH_", "GITHUB_", "GITLAB_", "GLAB_", "GL_", "CI_", "GIT_"] {
+            if std.text.upper(name).starts_with(start) {
+                out.push(name.clone())
+                break
+            }
+        }
+    }
+    out
+}
+
+// gh falls back to the system keyring when the token is absent.
+priv fn signed_out(empty: str, path: str, claude: bool, cut_off: bool) -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<(str, str)> = [("GH_CONFIG_DIR", empty.clone()), ("GLAB_CONFIG_DIR", empty.clone()), ("PATH", path.clone()),
+        ("NO_COLOR", "1")]
+    for key in ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GITLAB_TOKEN", "GLAB_TOKEN"] {
+        env.push((key.clone(), SIGNED_OUT))
+    }
+    if claude { env.push(("CLAUDE_AGENT_SDK_CLIENT_APP", "Mrow")) }
+    let unset: Vec<str> = if claude { ["CLAUDECODE"] } else { [] }
+    if cut_off {
+        for (key, value) in CUT_OFF { env.push((key.clone(), value.clone())) }
+        unset.append_move(ways_in())
+    }
+    environment(env, unset)
+}
+
+pub struct Launch {
+    pub start: ask.Open
+    pub command: std.sys.Command
+    pub home: str = ""
+    pub auto_mode: bool = false
+    pub log: Option<str> = .None
+}
+
+// Rust lets the command itself report an inaccessible working directory.
+priv fn directory(path: str) needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(path) catch { std.sys.IoError { .. } => return }
+}
+
+priv fn opencode_folder(folder: str) needs { std.sys.Fs } {
+    directory(folder)
+    let config = "{\"$$schema\":\"https://opencode.ai/config.json\",\"permission\":${opencode_permissions()}}"
+    std.sys.write_text("$folder/opencode.json", std.json.format_pretty(config) ?? config) catch { std.sys.IoError { .. } => return }
+}
+
+pub fn Discovery.launch(mut d: Discovery, move o: ask.Open, custom: str, cache: str) -> Launch needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } fails { data.Failed } {
+    prepare_folder(mut o, cache)
+    d.spawn_plan(move o, custom, cache)?
+}
+
+pub fn prepare_folder(mut o: ask.Open, cache: str) needs { std.sys.Fs } {
+    if o.agent == .Opencode {
+        o.reach = .Read
+        if !o.folder.is_empty() { o.additional = .Some(o.folder.clone()) }
+        o.folder = "$cache/ask-opencode"
+        opencode_folder(o.folder)
+    } else if o.folder.is_empty() {
+        o.reach = .Read
+        o.folder = "$cache/ask"
+        directory(o.folder)
+    }
+}
+
+pub fn Discovery.spawn_plan(mut d: Discovery, move o: ask.Open, custom: str, cache: str) -> Launch needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } fails { data.Failed } {
+    let read_only = data.read_only.on()
+    if read_only {
+        o.reach = .Read
+        if !o.agent.can_be_held() {
+            fail data.Failed.new("Read-only: ${o.agent.name()} can use tools Mrow has no say over, so it isn’t started. Choose Claude or pi.")
+        }
+    }
+    if o.resume {
+        if o.agent == .Claude { o.transcript = transcript(o.session)? }
+        if o.agent == .Pi && !((try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(o.session))) is .Ok(st) && st.kind == .File) {
+            fail data.Failed.new("That pi session is gone.")
+        }
+    }
+    let cmd = d.command(o.agent, custom)?
+    if read_only && !cmd.args.is_empty() {
+        fail data.Failed.new("Read-only: ${o.agent.process()}’s command in settings.json has arguments of its own, so it isn’t started.")
+    }
+    if d.login.is_none() { d.login = .Some(login_path()) }
+    let path = data.paths.child_path()
+    if d.login is .Some(login) && !login.is_empty() { path.push(":$login") }
+    let empty = "$cache/signed-out"
+    directory(empty)
+    let parent = std.path.parent(cmd.program) ?? ""
+    if !parent.is_empty() { path = "$parent:$path" }
+    cmd.env = .Some(signed_out(empty, path, o.agent == .Claude, read_only))
+    cmd.cwd = o.folder.clone()
+    let tools = std.text.join(tools(o.agent, o.reach), ",")
+    let auto = false
+    match o.agent {
+        .Cursor | .Opencode => cmd.cwd = std.sys.Env.var("HOME") ?? "/"
+        .Pi => {
+            directory("$cache/pi-sessions")
+            cmd.args.append_move(["--mode", "rpc", "--tools", tools, "--session-dir", "$cache/pi-sessions"])
+            // Its list of tools leaves the ones of its MCP servers and extensions in.
+            if read_only { cmd.args.append_move(["--no-mcp", "--no-extensions", "--no-approve"]) }
+            if o.resume { cmd.args.append_move(["--session", o.session.clone()]) }
+        }
+        .Claude => {
+            if o.reach == .Edit && d.auto.get_cloned(cmd.program) is .Some(known) { auto = known }
+            else if o.reach == .Edit {
+                let probe = std.sys.command(cmd.program)
+                probe.args = cmd.args.clone()
+                probe.env = .Some(environment([("PATH", path.clone())], ["CLAUDECODE"]))
+                probe.args.append_move(["--permission-mode", "auto", "--version"])
+                probe.timeout_ns = 20_000_000_000
+                auto = (try std.sys.Process.run_status(probe)) is .Ok(output) && output.status is .Code(0)
+                d.auto.insert(cmd.program.clone(), auto)
+            }
+            cmd.args.append_move(["--output-format", "stream-json", "--input-format", "stream-json", "--verbose",
+                "--permission-prompt-tool", "stdio", "--permission-mode", ask.claude.permission_mode(o.reach, auto),
+                "--tools", tools, "--setting-sources=", "--strict-mcp-config", "--mcp-config", r#"{"mcpServers":{}}"#,
+                "--include-partial-messages", "--thinking", "adaptive", "--thinking-display", "summarized"])
+            if o.resume {
+                cmd.args.append_move(["--resume", o.session.clone()])
+            } else {
+                let .Ok(id) = try std.Uuid.v4() else { fail data.Failed.new("Couldn’t make a session id.") }
+                o.session = id.text()
+                cmd.args.push("--session-id=${o.session}")
+            }
+        }
+    }
+    Launch { start: o, command: cmd, home: std.sys.Env.var("HOME") ?? "", auto_mode: auto, log: std.sys.Env.var("MROW_ACP_LOG") }
+}

@@ -1,0 +1,254 @@
+namespace mrow.atspi
+
+test "every host role has a named AT-SPI role" {
+    for raw in 0u8..31u8 {
+        let (number, name) = role(ui.engine.Role.of_raw(raw))
+        assert number != 0 && !name.is_empty()
+    }
+}
+
+priv fn fixture(rev: u64, focus: u64) -> Tree {
+    let t = Tree { window: 7, revision: rev }
+    t.push(Node { role: .Window, name: "Mrow" })
+    t.push(Node { id: 1, role: .TextField, name: "Search", text: "Aé🥕z", focusable: true, focused: focus == 1,
+        selection: ui.FieldSelection { anchor: 1, caret: 7 } })
+    t.push(Node { id: 2, role: .Button, name: "Open", focusable: true, focused: focus == 2, action: "click" })
+    t
+}
+
+priv fn message(id: u64, interface: str, member: str, args: [dbus.Value]) -> dbus.Message fails { dbus.Bad } {
+    let remote = dbus.Remote { name: ":1.8", path: if interface == CACHE_IFACE { CACHE } else { path(7,id) }, interface: interface.clone() }
+    let m = remote.call(member)
+    m.sender = ":1.1"
+    m.serial = 1
+    m.with(args)?
+}
+
+test "a hyperlink has one anchor and loses its interface when the destination goes away" {
+    let iface = "org.a11y.atspi.Hyperlink"
+    let s = Server { name: ":1.8" }
+    let c = dbus.Client.new(1,0,10,65536)
+    c.feed(b"OK 0\r\n")
+    let jobs: Vec<Request> = []
+    let t = fixture(1,1)
+    t.nodes[2].role = .Link
+    t.nodes[2].url = "https://example.com/docs"
+    install(mut s,mut c,move t)
+    let count = message(2,PROPS,"Get",[dbus.text(iface),.Str("NAnchors")])?
+    assert call(mut s,count,mut jobs)?.values()?[0].bare() is .I32(1)
+    let get = message(2,iface,"GetURI",[.I32(0)])?
+    assert call(mut s,get,mut jobs)?.values()?[0] is .Str(url) && url == "https://example.com/docs"
+    assert call(mut s,message(2,iface,"GetURI",[.I32(1)])?,mut jobs)?.values()?[0] is .Str("")
+    let other = call(mut s,message(2,iface,"GetObject",[.I32(-1)])?,mut jobs)?.values()?
+    assert other[0] is .Struct(parts) && parts[1] is .Path("/org/a11y/atspi/null")
+    let before = c.unsent().len()
+    let next = fixture(2,1)
+    next.nodes[2].role = .Link
+    install(mut s,mut c,move next)
+    assert c.unsent().len() > before
+    assert call(mut s,get,mut jobs)?.error == "org.freedesktop.DBus.Error.UnknownMethod"
+    assert jobs.is_empty()
+}
+
+test "UTF-8 and AT-SPI text selection, caret, edits and bounds" {
+    let s = Server { windows: [fixture(1,1)] }
+    let jobs: Vec<Request> = []
+    let read = call(mut s,message(1,TEXT,"GetText",[.I32(1),.I32(3)])?,mut jobs)?
+    assert read.values()?[0] is .Str(value) && value == "é🥕"
+    let sel = call(mut s,message(1,TEXT,"GetSelection",[.I32(0)])?,mut jobs)?.values()?
+    assert sel[0] is .I32(1) && sel[1] is .I32(3)
+    let invalid = call(mut s,message(1,TEXT,"SetCaretOffset",[.I32(5)])?,mut jobs)?.values()?
+    assert invalid[0] is .Bool(false) && jobs.is_empty()
+    let edit = call(mut s,message(1,EDIT,"DeleteText",[.I32(1),.I32(3)])?,mut jobs)?.values()?
+    assert edit[0] is .Bool(true) && jobs.len() == 1
+    assert jobs[0].op is .Edit(change) && change.selection.anchor == 1 && change.selection.caret == 7
+}
+
+test "cache, rebuild and focus use the same generation; a deleted object cannot dispatch" {
+    let s = Server { name: ":1.8" }
+    let c = dbus.Client.new(1,0,10,65536)
+    let jobs: Vec<Request> = []
+    install(mut s,mut c,fixture(1,1))
+    let cache_call = message(0,CACHE_IFACE,"GetItems",[])?
+    let first = call(mut s,cache_call,mut jobs)?
+    assert first.signature == "a((so)(so)(so)iiassusau)"
+    assert first.values()?[0] is .Array { items, .. } && items.len() == 4
+    let click = message(2,ACTION,"DoAction",[.I32(0)])?
+    let _ = call(mut s,click,mut jobs)?
+    assert jobs.len() == 1 && jobs[0].revision == 1 && jobs[0].id == 2
+    install(mut s,mut c,fixture(2,2))
+    let state = call(mut s,message(2,ACCESS,"GetState",[])?,mut jobs)?.values()?
+    assert state[0] is .Array { items, .. } && items[0] is .U32(mask) && (mask & 4096) != 0
+    assert jobs[0].revision != s.windows[0].revision
+    install(mut s,mut c,Tree { window: 7, revision: 3 })
+    assert call(mut s,click,mut jobs)?.error == "org.freedesktop.DBus.Error.UnknownObject"
+    assert jobs.len() == 1 && s.root.children.is_empty()
+}
+
+test "an identical publication queues no cache, focus, text or child events" {
+    let s = Server { name: ":1.8" }
+    let c = dbus.Client.new(1,0,10,65536)
+    c.feed(b"OK 0\r\n")
+    let greeting = c.unsent().len()
+    install(mut s,mut c,fixture(1,1))
+    let before = c.unsent().len()
+    assert before > greeting
+    install(mut s,mut c,fixture(2,1))
+    assert c.unsent().len() == before
+    install(mut s,mut c,fixture(3,2))
+    assert c.unsent().len() > before
+}
+
+test "disabled actions, read-only edits and requests for missing children never dispatch" {
+    let t = fixture(2,1)
+    t.nodes[1].flags = ui.READ_ONLY
+    t.nodes[2].flags = ui.DISABLED
+    let s = Server { name: ":1.8", windows: [move t] }
+    let jobs: Vec<Request> = []
+    let write = call(mut s,message(1,EDIT,"SetTextContents",[.Str("new")])?,mut jobs)?
+    assert write.error == "org.freedesktop.DBus.Error.UnknownMethod"
+    let press = call(mut s,message(2,ACTION,"DoAction",[.I32(0)])?,mut jobs)?.values()?
+    assert press[0] is .Bool(false)
+    let child = call(mut s,message(0,ACCESS,"GetChildAtIndex",[.I32(-1)])?,mut jobs)?.values()?
+    assert child[0] is .Struct(fields) && fields[1] is .Path(p) && p == "/org/a11y/atspi/null"
+    assert jobs.is_empty()
+}
+
+test "a virtual count reaches descendants and parent coordinates round-trip through hit testing" {
+    let t = Tree { window: 7, revision: 3 }
+    t.push(Node { role: .Window })
+    t.push(Node { id: 1, role: .ListBox, size: 9000, rect: ui.Rect.new(60.0,80.0,300.0,240.0) })
+    t.push(Node { id: 2, parent: 1, role: .Option, pos: 5000, rect: ui.Rect.new(62.0,95.0,290.0,24.0) })
+    t.push(Node { id: 3, parent: 2, role: .Label })
+    assert set_size(t,t.nodes[1]) == 0
+    assert set_size(t,t.nodes[2]) == 9000 && set_size(t,t.nodes[3]) == 9000
+    let s = Server { windows: [move t] }
+    let jobs: Vec<Request> = []
+    let point = call(mut s,message(2,COMPONENT,"GetPosition",[.U32(2)])?,mut jobs)?.values()?
+    assert point[0] is .I32(2) && point[1] is .I32(15)
+    let inside = call(mut s,message(2,COMPONENT,"Contains",[.I32(3),.I32(16),.U32(2)])?,mut jobs)?.values()?
+    assert inside[0] is .Bool(true)
+    let outside = call(mut s,message(2,COMPONENT,"Contains",[.I32(3),.I32(16),.U32(1)])?,mut jobs)?.values()?
+    assert outside[0] is .Bool(false)
+}
+
+priv fn focus_view(_app: u64, mut v: ui.View<u64>) {
+    v.col("root",ui.Box.fill()) { mut v =>
+        v.row("listener",ui.Box { h: .Fixed(24.0) }) { _ => }
+        v.role(.Group)
+        v.on_input { move _e => ui.Reply.Pass }
+        v.button("skip","Ask",1u64)
+        v.describe(ui.NO_TAB,"")
+        v.button("next","Next",2u64)
+    }
+}
+
+test "pointer listeners and skipped buttons only advertise focus while they have it" {
+    let w = ui.Scene.open<u64>(64,400.0,300.0)
+    defer w.close()
+    let app = 0u64
+    let _ = w.step_with(app,mut ui.FakeShell {},ui.OutlineText {},focus_view)
+    let before = scene_tree(1,w,true)
+    let focusable = bit(11)
+    let focused = bit(12)
+    assert before.nodes.any({ n => n.role == .Group && states(n) & focusable == 0 })
+    assert !before.nodes.any({ n => n.name != "Next" && states(n) & focusable != 0 })
+    assert before.nodes.any({ n => n.name == "Next" && states(n) & focusable != 0 })
+    w.input_with(mut app,.Focus(ui.key("root").child("skip")),focus_view,{ mut _app,move _msg,move cmds => move cmds })
+    let _ = w.step_with(app,mut ui.FakeShell {},ui.OutlineText {},focus_view)
+    let after = scene_tree(1,w,true)
+    assert after.nodes.any({ n => n.name == "Ask" && states(n) & (focusable | focused) == (focusable | focused) })
+}
+
+test "an explicitly announced message stays silent in the tree and toolkit rows keep their depth" {
+    let w = ui.Scene.open<u64>(64,400.0,300.0)
+    defer w.close()
+    let _ = w.step_with(0u64,mut ui.FakeShell {},ui.OutlineText {}) { _,mut v =>
+        v.col("root",ui.Box.fill()) { mut v =>
+            v.row("message",ui.Box { h: .Fixed(24.0) }) { mut v =>
+                v.name("Saved")
+                v.aria(ui.Aria { role: .Some(.Status) }, 1)
+            }
+            v.row("folder",ui.Box { h: .Fixed(24.0) }) { mut v =>
+                kit.tree_item(mut v,"src",kit.TreeRow { depth: 1u32, folder: true, open: false },false,1,4)
+            }
+        }
+    }
+    let t = scene_tree(1,w,true)
+    assert t.nodes.any({ n => n.name == "Saved" && n.role == .Status && n.aria.live == .Off })
+    assert t.nodes.any({ n => n.name == "src" && n.role == .TreeItem && n.aria.expandable && n.aria.level == 2 })
+}
+
+test "a modal removes background controls; an unchanged frame keeps its revision and selection" {
+    let w = ui.Scene.open<u64>(64,400.0,300.0)
+    defer w.close()
+    let shell = ui.FakeShell {}
+    let revision: u64 = 0
+    for pass in 0..2 {
+        w.invalidate()
+        let _ = w.step_with(0u64,mut shell,ui.OutlineText {}) { _,mut v =>
+            v.col("root",ui.Box.fill()) { mut v =>
+                v.button("outside","Outside",1u64)
+                v.col("dialog",ui.Box { h: .Fixed(200.0) }) { mut v =>
+                    v.describe_dialog()
+                    v.name("Pick")
+                    v.col("items",ui.Box { h: .Fixed(80.0) }) { mut v =>
+                        v.role(.ListBox)
+                        v.button("selected","Latest",2u64)
+                        v.role(.Option)
+                        v.position(5000,9000)
+                        v.describe(ui.SELECTED,"")
+                    }
+                }
+            }
+        }
+        let t = snapshot(1,w.a11y,ui.Rect.new(0.0,0.0,400.0,300.0),true)
+        assert !t.nodes.any({ n => n.name == "Outside" })
+        assert t.nodes.any({ n => n.role == .Dialog && n.aria.modal })
+        assert t.nodes.any({ n => n.role == .ListBox && !n.aria.active_descendant.is_none() })
+        assert t.nodes.any({ n => n.name == "Latest" && n.pos == 5000 && n.size == 9000 })
+        if pass == 0 { revision = t.revision }
+        else { assert t.revision == revision && w.a11y.update.is_empty() }
+    }
+}
+
+test "all 60 orders of query, dispatch, rebuild, focus and publish" {
+    let click = message(2,ACTION,"DoAction",[.I32(0)])?
+    let orders: u64 = 0
+    let stale: u64 = 0
+    for query_at in 0..5 {
+        for dispatch_at in query_at+1..5 {
+            for rebuild_at in 0..5 {
+                if rebuild_at == query_at || rebuild_at == dispatch_at { continue }
+                for focus_at in 0..5 {
+                    if focus_at == query_at || focus_at == dispatch_at || focus_at == rebuild_at { continue }
+                    let s = Server { name: ":1.8" }
+                    let c = dbus.Client.new(1,0,10,65536)
+                    let jobs: Vec<Request> = []
+                    let revision: u64 = 1
+                    let focus: u64 = 1
+                    let shown: u64 = 1
+                    let asked: u64 = 0
+                    install(mut s,mut c,fixture(revision,focus))
+                    for step in 0..5 {
+                        if step == query_at {
+                            let _ = call(mut s,click,mut jobs)?
+                            asked = shown
+                        } else if step == dispatch_at {
+                            assert jobs.len() == 1 && !jobs[0].current(8,revision)
+                            assert jobs[0].current(7,revision) == (asked == revision)
+                            if asked != revision { stale += 1 }
+                        } else if step == rebuild_at { revision += 1 }
+                        else if step == focus_at { focus = 2; revision += 1 }
+                        else { install(mut s,mut c,fixture(revision,focus)); shown = revision }
+                    }
+                    install(mut s,mut c,fixture(revision,focus))
+                    assert !s.windows[0].nodes[1].focused && s.windows[0].nodes[2].focused
+                    assert s.windows[0].revision == 3
+                    orders += 1
+                }
+            }
+        }
+    }
+    assert orders == 60 && stale > 0 && stale < orders
+}

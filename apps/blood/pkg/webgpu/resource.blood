@@ -1,0 +1,358 @@
+/// Buffers, textures, shaders, layouts, groups and pipelines.
+namespace webgpu
+
+priv fn drop_named<I: std.Copy>(h: u64, f: |view bgpu_core.Device, I| -> () from { f }) needs { std.Unsafe, C, bgpu_hal.Gpu, std.Log } {
+    if h == 0 { return }
+    let n = load<Named<I>>(h)
+    if move use_device(n.device) is .Some(d) {
+        f(d.it, n.id)
+        d.drop()
+    }
+    C.free(h)
+}
+
+@export("wgpuDeviceCreateBuffer")
+pub fn create_buffer(h: u64, desc: u64) -> u64 {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        let b = load<BufferDesc>(desc)
+        let .Some(d) = move use_device(h) else { return 0 }
+        let id = d.it.create_buffer(bgpu_types.BufferDescriptor { label: text(b.label), size: b.size, usage: b.usage, mapped_at_creation: b.mapped != 0 })
+        d.done()
+        let p = C.malloc(std.mem.size_of<NamedBuffer>())
+        if p != 0 { store(p, NamedBuffer { device: h, id, size: b.size, mapped: 0 }) }
+        p
+    } }
+}
+
+@export("wgpuBufferGetSize")
+pub fn buffer_size(h: u64) -> u64 { provide { std.Unsafe } { load<NamedBuffer>(h).size } }
+
+@export("wgpuBufferRelease")
+pub fn release_buffer(h: u64) {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        if h == 0 { return }
+        let b = load<NamedBuffer>(h)
+        if move use_device(b.device) is .Some(d) {
+            d.it.drop_buffer(b.id)
+            d.drop()
+        }
+        C.free(b.mapped)
+        C.free(h)
+    } }
+}
+
+/// The callback comes from the poll that finds the mapping done, or from here if it can't be.
+@export("wgpuBufferMapAsync")
+pub fn map_buffer(h: u64, mode: u64, offset: u64, size: u64, move info: CallbackInfo) -> u64 {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        let b = load<NamedBuffer>(h)
+        let done = Callback { f: info.callback, user1: info.user1, user2: info.user2 }
+        let .Some(d) = move use_device(b.device) else { return 0 }
+        if d.it.map_async(b.id, mode.to_u32(), offset, .Some(size)) is .Some(_) {
+            let _ = with_box(b.device, DEVICE, |mut x: DeviceBox| { x.waiting.push(Waiting { buffer: b.id, done }) })
+        } else {
+            call_mapped(done, 3, "the buffer can't be mapped")
+        }
+        d.done()
+    } }
+    0
+}
+
+priv const COPIED_AT_ONCE: u64 = 1 << 16
+
+/// bgpu keeps the address of mapped memory to itself, so C gets a copy of it, until it unmaps the buffer.
+@export("wgpuBufferGetConstMappedRange")
+pub fn mapped_range(h: u64, offset: u64, size: u64) -> u64 {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        let b = load<NamedBuffer>(h)
+        let .Some(d) = move use_device(b.device) else { return 0 }
+        let p = C.malloc(size)
+        if p == 0 { d.drop(); return 0 }
+        let copied = move try {
+            let range = d.it.get_mapped_range(b.id, offset, .Some(size))?
+            let at = 0u64
+            while at < size {
+                let part = d.it.read_mapped(range, at, if size - at < COPIED_AT_ONCE { size - at } else { COPIED_AT_ONCE })?
+                let _ = C.copy_out(p + at, part, part.len())
+                at += part.len()
+            }
+        }
+        d.drop()
+        if move copied is .Err(_) { C.free(p); return 0 }
+        C.free(b.mapped)
+        b.mapped = p
+        store(h, b)
+        p
+    } }
+}
+
+@export("wgpuBufferUnmap")
+pub fn unmap_buffer(h: u64) {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        let b = load<NamedBuffer>(h)
+        C.free(b.mapped)
+        b.mapped = 0
+        store(h, b)
+        let .Some(d) = move use_device(b.device) else { return }
+        d.it.unmap_buffer(b.id)
+        d.done()
+    } }
+}
+
+@export("wgpuDeviceCreateTexture")
+pub fn create_texture(h: u64, desc: u64) -> u64 {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        let t = load<TextureDesc>(desc)
+        let .Some(d) = move use_device(h) else { return 0 }
+        let .Some(format) = format_of(t.format) else {
+            d.refuse(2, "a texture format that isn't carried to bgpu")
+            d.done()
+            return 0
+        }
+        let view_formats: Vec<bgpu_types.TextureFormat> = []
+        for i in 0..t.view_count { if format_of(load_at<u32>(t.views, i)) is .Some(f) { view_formats.push(f) } }
+        let id = d.it.create_texture(bgpu_types.TextureDescriptor {
+            label: text(t.label), size: extent(t.size), mip_level_count: t.mips, sample_count: t.samples, dimension: texture_dimension(t.dimension), format,
+            usage: t.usage.to_u32(), view_formats: move view_formats,
+        })
+        d.done()
+        named_texture(h, id, 0)
+    } }
+}
+
+fn named_texture(device: u64, id: bgpu_core.TextureId, surface: u64) -> u64 needs { std.Unsafe, C } {
+    let p = C.malloc(std.mem.size_of<NamedTexture>())
+    if p != 0 { store(p, NamedTexture { device, id, surface }) }
+    p
+}
+
+/// A frame that was never shown goes back to its surface.
+@export("wgpuTextureRelease")
+pub fn release_texture(h: u64) {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        if h == 0 { return }
+        let t = load<NamedTexture>(h)
+        if t.surface != 0 { give_back(t.surface) }
+        if move use_device(t.device) is .Some(d) {
+            d.it.drop_texture(t.id)
+            d.drop()
+        }
+        C.free(h)
+    } }
+}
+
+@export("wgpuTextureCreateView")
+pub fn create_view(h: u64, desc: u64) -> u64 {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        let t = load<NamedTexture>(h)
+        let .Some(d) = move use_device(t.device) else { return 0 }
+        let wanted = bgpu_types.TextureViewDescriptor {}
+        if desc != 0 {
+            let v = load<ViewDesc>(desc)
+            wanted = bgpu_types.TextureViewDescriptor {
+                label: text(v.label), format: format_of(v.format), dimension: view_dimension(v.dimension), usage: if v.usage == 0 { .None } else { .Some(v.usage.to_u32()) },
+                aspect: aspect(v.aspect), base_mip_level: v.base_mip, mip_level_count: if v.mips == UNDEFINED { .None } else { .Some(v.mips) },
+                base_array_layer: v.base_layer, array_layer_count: if v.layers == UNDEFINED { .None } else { .Some(v.layers) },
+            }
+        }
+        let id = d.it.create_view(t.id, wanted)
+        d.done()
+        named(t.device, id)
+    } }
+}
+
+@export("wgpuTextureViewRelease")
+pub fn release_view(h: u64) {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        drop_named<bgpu_core.TextureViewId>(h, |d: view bgpu_core.Device, id: bgpu_core.TextureViewId| { d.drop_view(id) })
+    } }
+}
+
+@export("wgpuDeviceCreateSampler")
+pub fn create_sampler(h: u64, desc: u64) -> u64 {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        let wanted = bgpu_types.SamplerDescriptor {}
+        if desc != 0 {
+            let s = load<SamplerDesc>(desc)
+            wanted = bgpu_types.SamplerDescriptor {
+                label: text(s.label), address_mode_u: address_mode(s.u), address_mode_v: address_mode(s.v), address_mode_w: address_mode(s.w),
+                mag_filter: if s.mag == 2 { .Linear } else { .Nearest }, min_filter: if s.min == 2 { .Linear } else { .Nearest },
+                mipmap_filter: if s.mipmap == 2 { .Linear } else { .Nearest }, lod_min_clamp: s.lod_min, lod_max_clamp: s.lod_max,
+                compare: compare(s.compare), anisotropy_clamp: s.anisotropy,
+            }
+        }
+        let .Some(d) = move use_device(h) else { return 0 }
+        let id = d.it.create_sampler(wanted)
+        d.done()
+        named(h, id)
+    } }
+}
+
+@export("wgpuSamplerRelease")
+pub fn release_sampler(h: u64) {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        drop_named<bgpu_core.SamplerId>(h, |d: view bgpu_core.Device, id: bgpu_core.SamplerId| { d.drop_sampler(id) })
+    } }
+}
+
+/// `WGPUSType_ShaderSourceWGSL`.
+priv const WGSL: u32 = 2
+
+@export("wgpuDeviceCreateShaderModule")
+pub fn create_shader(h: u64, desc: u64) -> u64 {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        let s = load<ShaderDesc>(desc)
+        let .Some(d) = move use_device(h) else { return 0 }
+        if s.next == 0 || load<Chained>(s.next).s_type != WGSL {
+            d.refuse(2, "a shader that isn't WGSL")
+            d.done()
+            return 0
+        }
+        let id = d.it.create_shader_module(bgpu_core.ShaderModuleDescriptor { label: text(s.label) }, .Wgsl(text(load<WgslSource>(s.next).code)))
+        d.done()
+        named(h, id)
+    } }
+}
+
+@export("wgpuShaderModuleRelease")
+pub fn release_shader(h: u64) {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        drop_named<bgpu_core.ShaderModuleId>(h, |d: view bgpu_core.Device, id: bgpu_core.ShaderModuleId| { d.drop_shader_module(id) })
+    } }
+}
+
+@export("wgpuDeviceCreateBindGroupLayout")
+pub fn create_group_layout(h: u64, desc: u64) -> u64 {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        let l = load<LayoutDesc>(desc)
+        let .Some(d) = move use_device(h) else { return 0 }
+        let entries: Vec<bgpu_types.BindGroupLayoutEntry> = []
+        for i in 0..l.count {
+            let e = load_at<LayoutEntry>(l.entries, i)
+            let .Some(ty) = binding_type(e) else {
+                d.refuse(2, "a binding that isn't a buffer, sampler or texture")
+                d.done()
+                return 0
+            }
+            entries.push(bgpu_types.BindGroupLayoutEntry { binding: e.binding, visibility: e.visibility, ty, count: if e.array_size == 0 { .None } else { .Some(e.array_size) } })
+        }
+        let id = d.it.create_bind_group_layout(bgpu_core.BindGroupLayoutDescriptor { label: text(l.label), entries })
+        d.done()
+        named(h, id)
+    } }
+}
+
+@export("wgpuBindGroupLayoutRelease")
+pub fn release_group_layout(h: u64) {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        drop_named<bgpu_core.BindGroupLayoutId>(h, |d: view bgpu_core.Device, id: bgpu_core.BindGroupLayoutId| { d.drop_bind_group_layout(id) })
+    } }
+}
+
+@export("wgpuDeviceCreatePipelineLayout")
+pub fn create_pipeline_layout(h: u64, desc: u64) -> u64 {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        let l = load<PipelineLayoutDesc>(desc)
+        let layouts: Vec<Option<bgpu_core.BindGroupLayoutId>> = []
+        for i in 0..l.count {
+            let g = load_at<u64>(l.layouts, i)
+            layouts.push(if g == 0 { .None } else { .Some(id_at<bgpu_core.BindGroupLayoutId>(g)) })
+        }
+        let .Some(d) = move use_device(h) else { return 0 }
+        let id = d.it.create_pipeline_layout(bgpu_core.PipelineLayoutDescriptor { label: text(l.label), bind_group_layouts: layouts, immediate_size: l.immediate_size })
+        d.done()
+        named(h, id)
+    } }
+}
+
+@export("wgpuPipelineLayoutRelease")
+pub fn release_pipeline_layout(h: u64) {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        drop_named<bgpu_core.PipelineLayoutId>(h, |d: view bgpu_core.Device, id: bgpu_core.PipelineLayoutId| { d.drop_pipeline_layout(id) })
+    } }
+}
+
+@export("wgpuDeviceCreateBindGroup")
+pub fn create_group(h: u64, desc: u64) -> u64 {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        let g = load<GroupDesc>(desc)
+        let entries: Vec<bgpu_core.BindGroupEntry> = []
+        for i in 0..g.count {
+            let e = load_at<GroupEntry>(g.entries, i)
+            let resource: bgpu_core.BindingResource = if e.buffer != 0 {
+                .Buffer(bgpu_core.BufferBinding { buffer: load<NamedBuffer>(e.buffer).id, offset: e.offset, size: if e.size == u64.MAX { .None } else { .Some(e.size) } })
+            } else if e.sampler != 0 {
+                .Sampler(id_at<bgpu_core.SamplerId>(e.sampler))
+            } else if e.view_ != 0 {
+                .TextureView(id_at<bgpu_core.TextureViewId>(e.view_))
+            } else { continue }
+            entries.push(bgpu_core.BindGroupEntry { binding: e.binding, resource })
+        }
+        let .Some(d) = move use_device(h) else { return 0 }
+        let id = d.it.create_bind_group(bgpu_core.BindGroupDescriptor { label: text(g.label), layout: id_at<bgpu_core.BindGroupLayoutId>(g.layout), entries })
+        d.done()
+        named(h, id)
+    } }
+}
+
+@export("wgpuBindGroupRelease")
+pub fn release_group(h: u64) {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        drop_named<bgpu_core.BindGroupId>(h, |d: view bgpu_core.Device, id: bgpu_core.BindGroupId| { d.drop_bind_group(id) })
+    } }
+}
+
+@export("wgpuDeviceCreateRenderPipeline")
+pub fn create_pipeline(h: u64, desc: u64) -> u64 {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        let p = load<PipelineDesc>(desc)
+        let .Some(d) = move use_device(h) else { return 0 }
+        let f = if p.fragment == 0 { Stage { next: 0, module: 0, entry: StringView { data: 0, length: 0 }, constant_count: 0, constants: 0, count: 0, items: 0 } } else { load<Stage>(p.fragment) }
+        if p.vertex.count != 0 || p.vertex.constant_count != 0 || f.constant_count != 0 || p.depth != 0 || p.vertex.module == 0 {
+            d.refuse(2, "a pipeline with vertex buffers, constants or depth")
+            d.done()
+            return 0
+        }
+        let targets: Vec<Option<bgpu_types.ColorTargetState>> = []
+        for i in 0..f.count {
+            let t = load_at<Target>(f.items, i)
+            let target: Option<bgpu_types.ColorTargetState> = .None
+            if format_of(t.format) is .Some(format) {
+                let mixed: Option<bgpu_types.BlendState> = .None
+                if t.blend != 0 {
+                    let b = load<BlendPair>(t.blend)
+                    mixed = .Some(bgpu_types.BlendState { color: blend(b.color), alpha: blend(b.alpha) })
+                }
+                target = .Some(bgpu_types.ColorTargetState { format, blend: mixed, write_mask: t.mask.to_u32() })
+            }
+            targets.push(target)
+        }
+        let vertex_entry = text(p.vertex.entry)
+        let fragment_entry = text(f.entry)
+        let none: Vec<bnaga.PipelineConstant> = []
+        let fragment: Option<bgpu_core.FragmentState> = .None
+        if f.module != 0 { fragment = .Some(bgpu_core.FragmentState { stage: stage(f.module, fragment_entry, none), targets }) }
+        let id = d.it.create_render_pipeline(bgpu_core.RenderPipelineDescriptor {
+            label: text(p.label), layout: if p.layout == 0 { .None } else { .Some(id_at<bgpu_core.PipelineLayoutId>(p.layout)) },
+            vertex: .Vertex(bgpu_core.VertexState { stage: stage(p.vertex.module, vertex_entry, none), buffers: [] }),
+            primitive: primitive(p.primitive),
+            multisample: bgpu_types.MultisampleState { count: p.multisample.count, mask: p.multisample.mask.to_u64(), alpha_to_coverage_enabled: p.multisample.alpha_to_coverage != 0 },
+            fragment,
+        })
+        d.done()
+        named(h, id)
+    } }
+}
+
+priv fn stage(module: u64, entry: str, constants: [bnaga.PipelineConstant]) -> bgpu_core.ProgrammableStage from { entry, constants } needs { std.Unsafe } {
+    bgpu_core.ProgrammableStage {
+        module: id_at<bgpu_core.ShaderModuleId>(module), entry_point: if entry.is_empty() { .None } else { .Some(entry) }, constants, zero_initialize_workgroup_memory: false,
+    }
+}
+
+@export("wgpuRenderPipelineRelease")
+pub fn release_pipeline(h: u64) {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        drop_named<bgpu_core.RenderPipelineId>(h, |d: view bgpu_core.Device, id: bgpu_core.RenderPipelineId| { d.drop_render_pipeline(id) })
+    } }
+}

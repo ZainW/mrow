@@ -1,0 +1,133 @@
+namespace diagrams
+
+@derive(Copy, Show)
+pub struct Font {
+    pub size: f32 = 13.0
+    pub weight: f32 = 400.0
+    pub line_height: f32 = 18.0
+    pub italic: bool = false
+}
+
+@derive(Copy, Show)
+pub struct Span { pub start: u64, pub end: u64, pub mono_size: f32 }
+
+pub struct Run {
+    pub text: str
+    pub code: Vec<Span> = []
+    pub font: Font
+    pub max_width: Option<f32> = .None
+}
+
+@derive(Copy, Show)
+pub struct Size { pub width: f32, pub height: f32 }
+
+pub fn fixed(run: Run) -> Size {
+    let unit = run.font.size*6.0/13.0
+    let width = if run.max_width is .Some(w) { std.num.max(1u64,(w/unit).floor().to_u64()) } else { std.u64.MAX }
+    let rows: u64 = 0
+    let cols: u64 = 0
+    for line in run.text.split("\n") {
+        let n: u64 = 0
+        for _ in line.chars() { n += 1 }
+        rows += 1+(std.num.max(n,1)-1)/width
+        cols = std.num.max(cols,std.num.min(n,width))
+    }
+    let lh = if run.font.line_height > 0.0 { run.font.line_height } else { run.font.size*1.4 }
+    Size { width:cols.to_f32()*unit,height:rows.to_f32()*lh }
+}
+
+/// Straight alpha in linear sRGB.
+@derive(Copy, Show)
+pub struct Color { pub r: f32, pub g: f32, pub b: f32, pub a: f32 = 1.0 }
+
+@derive(Show)
+pub struct Palette {
+    pub text: Color
+    pub muted: Color
+    pub surface: Color
+    pub surface_border: Color
+    pub node_fill: Color
+    pub node_border: Color
+    pub line: Color
+    pub cluster_fill: Color
+    pub note_fill: Color
+    pub note_border: Color
+}
+
+@derive(Copy, Show)
+pub struct Point { pub x: f32, pub y: f32 }
+
+priv fn pt(x: f32,y: f32) -> Point { Point { x,y } }
+
+@derive(Copy, Show)
+priv struct Rect { priv x0: f32, priv y0: f32, priv x1: f32, priv y1: f32 }
+
+priv fn rect(x0: f32,y0: f32,x1: f32,y1: f32) -> Rect { Rect { x0,y0,x1,y1 } }
+
+@derive(Copy, Eq, Show)
+pub enum Anchor { Start, Center, End }
+
+pub struct Label {
+    pub key: str = "title"
+    pub text: str
+    pub at: Point
+    pub size: Size
+    pub font: Font
+    pub color: Color
+    pub anchor: Anchor
+    pub wrap: bool
+    pub whole_code: bool
+    pub code: Vec<Span> = []
+}
+
+@derive(Copy, Eq, Show)
+pub enum Cap { Round, Butt }
+
+pub struct Path {
+    pub points: Vec<Point>
+    pub color: Color
+    pub fill: bool
+    pub closed: bool
+    pub width: f32
+    pub cap: Cap
+}
+
+pub struct Part {
+    pub key: str
+    pub first: u64
+    pub count: u64
+    pub at: Point
+    pub size: Size
+}
+
+pub struct Spot {
+    pub key: str
+    pub at: Point
+    pub size: Size
+    pub labels: Vec<u64>
+    pub paths: Vec<Path> = []
+}
+
+pub struct Scene {
+    pub full: Size = Size { width:0.0,height:0.0 }
+    pub scale: f32 = 1.0
+    pub turned: bool = false
+    pub parts: Vec<Part> = []
+    pub paths: Vec<Path> = []
+    pub labels: Vec<Label> = []
+    pub hovers: Vec<Spot> = []
+    pub lit: Color = Color { r:0.0,g:0.0,b:0.0,a:0.0 }
+    pub pill: Color = Color { r:0.0,g:0.0,b:0.0,a:0.0 }
+    pub title: Option<Label> = .None
+    pub palette: Palette
+}
+
+pub fn Scene.size(s: Scene) -> Size {
+    let width = s.full.width*s.scale
+    let height = s.full.height*s.scale
+    if s.title is .Some(t) {
+        width = width.max(t.size.width+2.0)
+        height += t.size.height+12.0
+    }
+    Size { width,height }
+}

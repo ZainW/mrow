@@ -1,0 +1,112 @@
+namespace mrow.detail
+
+@derive(Copy, Eq, Show)
+pub enum Row {
+    Header
+    Description
+    Standing
+    Loading
+    Failed
+    Empty(Nothing)
+    SinceHead
+    SinceNote
+    ListHead
+    ModeBar
+    CommitHead
+    CommitEntry(u64)
+    Folder(u64)
+    Entry(u64)
+    AllHidden
+    NoMatch
+    ListEnd
+    Thread(u64)
+    Composer
+    Pipeline
+}
+
+@derive(Copy, Eq, Show)
+pub enum Nothing { Changes, SinceCheckpoint, Commits, Comments }
+
+pub fn Nothing.words(n: Nothing) -> str {
+    match n {
+        .Changes => "No changes."
+        .SinceCheckpoint => "No changes since your checkpoint."
+        .Commits => "No commits."
+        .Comments => "No comments yet."
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Unshown { TooLarge, Renamed, Binary, Waits(u64) }
+
+pub fn Unshown.words(u: Unshown, forge: data.Forge) -> str {
+    match u {
+        .TooLarge => "This diff is too large to show here. Open it in ${forge.name()}."
+        .Renamed => "Renamed without changes."
+        .Binary => "No changes to show (binary or mode change)."
+        .Waits(n) => "$n lines. Show the diff"
+    }
+}
+
+pub const LARGE_FILE: u64 = 400
+
+pub fn waits_for_click(file: data.FileDiff) -> bool { file.lines.len() > LARGE_FILE || file.generated_file }
+
+pub fn unshown(file: data.FileDiff) -> Option<Unshown> {
+    if file.too_large || (file.diff.is_empty() && file.collapsed) { .Some(.TooLarge) }
+    else if !file.lines.is_empty() { .None }
+    else if file.renamed_file { .Some(.Renamed) }
+    else { .Some(.Binary) }
+}
+
+pub fn Row.key(r: Row, files: [data.FileDiff], threads: [data.Discussion]) -> str {
+    match r {
+        .Header => "header"
+        .Description => "description"
+        .Standing => "standing"
+        .Loading => "loading"
+        .Failed => "failed"
+        .Empty(_) => "empty"
+        .SinceHead => "since-review"
+        .SinceNote => "since-note"
+        .ListHead => "files"
+        .ModeBar => "mode"
+        .CommitHead => "commits"
+        .CommitEntry(c) => "commit-entry:$c"
+        .Folder(d) => "folder:$d"
+        .Entry(f) => "entry:${files[f].id()}"
+        .AllHidden => "all-hidden"
+        .NoMatch => "files-none"
+        .ListEnd => "files-end"
+        .Thread(t) => "thread:${threads[t].id}"
+        .Composer => "composer"
+        .Pipeline => "pipeline"
+    }
+}
+
+@derive(Copy, Eq, Ord, Show)
+pub enum Room {
+    Tight
+    Narrow
+    Wide
+}
+
+const BAR_ROOM: f32 = 760.0
+const TIGHT_ROOM: f32 = 520.0
+const SLIVER_ROOM: f32 = 400.0
+
+pub fn room(w: f32) -> Room {
+    if w < TIGHT_ROOM { .Tight } else if w < BAR_ROOM { .Narrow } else { .Wide }
+}
+
+@derive(Copy)
+pub struct At {
+    pub window: u64
+    pub p: kit.Pal
+    pub tab: Tab
+    pub room: Room
+    pub card: f32
+    pub width: f32
+    pub i: u64 = 0
+    pub wash: ui.Color
+}

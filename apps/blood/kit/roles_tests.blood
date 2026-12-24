@@ -1,0 +1,66 @@
+namespace kit.tests
+
+fn roles_draw(_s: u8, mut v: ui.View<BoardMsg>) {
+    let p = kit.Pal.new(false)
+    v.col("root", ui.Box { pad: ui.Insets.all(10.0), gap: 10.0 }) { mut v =>
+        kit.link(mut v, "link", "Open on GitLab", kit.sans(13.0, kit.REGULAR), p.accent, p.accent, BoardMsg.Press)
+        kit.checkbox(mut v, p, "cb", "Review windows", "A request in a window of its own.", true, BoardMsg.Tick)
+        let views: Vec<str> = ["Unified", "Split"]
+        kit.segmented(mut v, p, "layout", "Diff layout", views, 1u64) { i => BoardMsg.Layout(i) }
+        v.col("queue", ui.Box { w: .Fixed(200.0), h: .Hug }) { mut v =>
+            kit.say(mut v, "To review", 0u8, "list box, 2 requests")
+            v.row("r0", ui.Box { w: .Fill, h: .Fixed(20.0) }) { mut v => kit.option(mut v, "Stream ledger exports", true, 1u64, 2u64) }
+            v.row("r1", ui.Box { w: .Fill, h: .Fixed(20.0) }) { mut v => kit.option(mut v, "Batch the replica reads", false, 2u64, 2u64) }
+        }
+        v.row("folder", ui.Box { w: .Fixed(200.0), h: .Fixed(20.0) }) { mut v =>
+            kit.tree_item(mut v, "src", kit.TreeRow { depth: 1u32, folder: true, open: true }, false, 1u64, 4u64)
+        }
+        v.rect("face", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0) })
+        kit.say(mut v, "Maya Lindqvist", 0u8, "image")
+        v.rect("words", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0) })
+        kit.say(mut v, "Pipeline", 0u8, "status of the last run")
+        v.row("keys", ui.Box { w: .Fixed(60.0), h: .Fixed(20.0) }) { mut v =>
+            kit.press(mut v, BoardMsg.Press, "Refresh", 0u8, "Ctrl+R")
+        }
+    }
+}
+
+test "a kind at the head of what a control says is its role, and the rest is what it says" {
+    let (tab, unread) = kit.kind_of("tab, unread")
+    assert tab is .Some(.Tab) && unread == "unread"
+    let (strip, nothing) = kit.kind_of("tab list")
+    assert strip is .Some(.TabList) && nothing.is_empty()
+    let (panel, _p) = kit.kind_of("tab panel")
+    let (item, level) = kit.kind_of("tree item, folder, level 2")
+    assert panel is .Some(.TabPanel) && item is .Some(.TreeItem) && level == "folder, level 2"
+    let (menu, _m) = kit.kind_of("menu")
+    let (entry, keys) = kit.kind_of("menu item, Ctrl+R")
+    assert menu is .Some(.Menu) && entry is .Some(.MenuItem) && keys == "Ctrl+R"
+    let (list, count) = kit.kind_of("list box, 2 requests")
+    let (row, _r) = kit.kind_of("list item")
+    assert list is .Some(.ListBox) && count == "2 requests" && row is .Some(.ListItem)
+    let (none, words) = kit.kind_of("status of the last run")
+    assert none is .None && words == "status of the last run"
+    let (plain, k) = kit.kind_of("Ctrl+R")
+    let (empty, e) = kit.kind_of("")
+    assert plain is .None && k == "Ctrl+R" && empty is .None && e.is_empty()
+    let (tabs, t) = kit.kind_of("tabs, three")
+    assert tabs is .None && t == "tabs, three"
+}
+
+test "kit's controls reach a screen reader by their roles" {
+    let w = ui.Scene.open<BoardMsg>(128, 500.0, 400.0)
+    let _ = w.step_with(0u8, mut ui.FakeShell {}, ui.OutlineText {}, roles_draw)
+    let root = ui.key("root")
+    assert w.a11y.speak(root.child("link")) == "Open on GitLab, link"
+    assert w.a11y.speak(root.child("cb")) == "Review windows, checkbox, A request in a window of its own., checked"
+    assert w.a11y.speak(root.child("layout").index(1)) == "Split, radio button, checked, 2 of 2"
+    assert w.a11y.speak(root.child("queue")) == "To review, list box, 2 requests"
+    assert w.a11y.speak(root.child("queue").child("r0")) == "Stream ledger exports, option, selected, 1 of 2"
+    assert w.a11y.speak(root.child("folder")) == "src, tree item, folder, level 2, expanded, 1 of 4"
+    assert w.a11y.speak(root.child("face")) == "Maya Lindqvist, image"
+    assert w.a11y.speak(root.child("words")) == "Pipeline, group, status of the last run"
+    assert w.a11y.speak(root.child("keys")) == "Refresh, button, Ctrl+R"
+    let .Some(link) = w.a11y.node(root.child("link")) else { assert false; return }
+    assert link.role is .Link && link.base is .Some(.Button)
+}

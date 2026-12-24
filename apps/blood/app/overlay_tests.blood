@@ -1,0 +1,120 @@
+namespace mrow
+
+priv const OVERLAYS: [(str, str); 6] = [("settings", "settings"), ("whats-new", "whats-new"), ("insights", "insights"),
+    ("inbox", "inbox"), ("review-outbox", "review-panel"), ("reviewers", "reviewer-picker")]
+
+priv fn overlays_open(s: App) -> str {
+    let on = [s.settings_open, s.whats_new.is_some(), s.insights.is_some(), s.inbox_open, s.review_panel.is_some(), s.reviewer_picker.is_some()]
+    let out = ""
+    for i in 0..on.len() { if on[i] { out = "$out${OVERLAYS[i].1}" } }
+    out
+}
+
+test "escape from the keyboard closes every overlay and leaves no dialog" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for i in 0..OVERLAYS.len() {
+            let d = stage(OVERLAYS[i].0)?
+            assert overlays_open(d.app) == OVERLAYS[i].1
+            d.hit(.Escape)
+            assert "${OVERLAYS[i].1} ${overlays_open(d.app)}" == "${OVERLAYS[i].1} "
+            assert !d.elements().any({ e => e.role == "dialog" })
+            d.close()
+        }
+    }
+}
+
+test "every overlay drawn open has the keyboard, and typing goes back to the field it came from" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for (scene, _) in OVERLAYS {
+            let d = stage(scene)?
+            assert "$scene ${d.w.control(d.w.focused()).is_some()}" == "$scene true"
+            d.hit(.Escape)
+            assert "$scene ${d.w.focused().is_none() || d.w.control(d.w.focused()).is_some()}" == "$scene true"
+            d.close()
+        }
+
+        for open in [ui.KeyIn.Char(','), .Char('i')] {
+            let d = stage("to-review")?
+            d.press(.Char('k'), ui.Mods { cmd: true })
+            d.typed("a")
+            assert d.app.filter == "a"
+            d.press(open, ui.Mods { cmd: true, shift: open == .Char('i') })
+            assert d.app.settings_open || d.app.inbox_open
+            d.typed("b")
+            assert d.app.filter == "a"
+            d.hit(.Escape)
+            assert overlays_open(d.app) == ""
+            if open == .Char(',') {
+                d.typed("c")
+                assert d.app.filter == "ac"
+            }
+            d.close()
+        }
+    }
+}
+
+test "a wheel or a click outside stops at whichever overlay is open" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for i in 0..OVERLAYS.len() {
+            let d = stage(OVERLAYS[i].0)?
+            let selected = d.selected()
+            let page = d.app.pages.scroll(selected, d.app.tab(selected)).get()?.rows.offset()
+            d.move_to(1200.0, 780.0)
+            d.hears(turn(240, ui.Mods {}))
+            assert "${OVERLAYS[i].1} ${d.app.pages.scroll(selected, d.app.tab(selected)).get()?.rows.offset()}" == "${OVERLAYS[i].1} $page"
+            assert overlays_open(d.app) == OVERLAYS[i].1
+            d.click(20.0, 700.0)
+            assert "${OVERLAYS[i].1} ${overlays_open(d.app)}" == "${OVERLAYS[i].1} "
+            assert d.selected() == selected
+            d.close()
+        }
+    }
+}
+
+test "the commands run over every sheet and panel, and the letters over the panels that aren't the inbox" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for scene in ["settings", "insights", "inbox", "review-outbox", "reviewers"] {
+            let d = stage(scene)?
+            d.press(.Char('p'), ui.Mods { cmd: true, shift: true })
+            assert "$scene ${d.app.palette.open}" == "$scene true"
+            d.hit(.Escape)
+            assert "$scene ${d.app.palette.open} ${overlays_open(d.app).is_empty()}" == "$scene false false"
+            d.close()
+        }
+        for (scene, hears) in [("settings", false), ("insights", false), ("inbox", false), ("review-outbox", true)] {
+            let d = stage(scene)?
+            let id = d.selected()
+            if d.app.tab(id) == .Changes { d.app.detail_tabs.insert(id.clone(), .Overview); d.settle() }
+            d.typed("j")
+            assert "$scene ${d.app.tab(id) == .Changes}" == "$scene $hears"
+            d.close()
+        }
+        let d = stage("whats-new")?
+        d.press(.Char('p'), ui.Mods { cmd: true, shift: true })
+        assert !d.app.palette.open
+        d.close()
+    }
+}
+
+test "the settings sections are walked up and down, and by the start of their names" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("settings")?
+        assert d.app.settings_tab == .Accounts
+        d.hit(.Right)
+        d.press(.Down, ui.Mods { shift: true })
+        assert d.app.settings_tab == .Accounts
+        d.typed("n")
+        assert d.app.settings_tab == .Notifications
+        d.wait(1100)
+        d.typed("a")
+        assert d.app.settings_tab == .Ask
+        d.typed("a")
+        assert d.app.settings_tab == .Appearance
+        d.wait(1100)
+        d.typed("up")
+        assert d.app.settings_tab == .Updates
+        d.hit(.PageUp)
+        assert d.app.settings_tab == .Accounts
+        d.close()
+    }
+}

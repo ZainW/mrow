@@ -1,0 +1,638 @@
+namespace mrow
+
+const FOOT: str = "Only reviews waiting on you and your own open merge requests can be snoozed."
+
+priv fn quiet(w: f32, h: f32) -> Stage needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } { stage_on(stage_app("to-review")?, w, h)? }
+
+priv fn talk(mut d: Stage, messages: [str]) needs { ui.WindowHost } {
+    for m in messages { d.app.store.show(m.clone()) }
+    d.settle()
+}
+
+priv fn told(d: Stage) -> Vec<str> { [t.text.clone() for t in d.app.toasts.stack.items] }
+
+priv fn pill(id: u64) -> ui.Id { ui.key("root").child("kit-toasts").child("region").index(id).child("pill") }
+priv fn undo_of(id: u64) -> ui.Id { pill(id).child("line").child("edge").child("undo") }
+
+priv fn spot(d: Stage, id: ui.Id) -> ui.Rect { d.w.rect_of(id) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+
+priv fn pill_drawn(mut d: Stage, id: u64) -> bool needs { ui.WindowHost } {
+    d.settle()
+    d.node(pill(id)).is_some()
+}
+
+priv fn press_on(mut d: Stage, id: ui.Id) needs { ui.WindowHost } {
+    let r = spot(d, id)
+    d.click(r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+priv fn undo_keys(mut d: Stage) needs { ui.WindowHost } { d.press(.Char('z'), ui.Mods { cmd: true }) }
+
+priv fn run_command(mut d: Stage, cmd: mrow.actions.Cmd) needs { ui.WindowHost } {
+    dispatch_event(mut d.w, mut d.app, MAIN, .Actions(MAIN, .Run(cmd)))
+    d.settle()
+}
+
+priv fn asked_ids(d: Stage) -> Vec<str> { [d.app.store.at(p).id.clone() for p in d.app.store.visible_items(d.app.wall)] }
+priv fn is_held(d: Stage, id: str) -> bool { d.app.store.hold_of(id).is_some() }
+priv fn hold_back(mut d: Stage, id: str, hold: data.snooze.Hold) needs { ui.WindowHost } {
+    d.app.store.snooze(id, hold, d.app.wall)
+    d.settle()
+}
+
+priv fn heard_aloud(mut d: Stage) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in std.mem.take(mut d.app.pending) { if e is .Announce(_, text) { out.push(text.clone()) } }
+    out
+}
+
+test "messages stack and one said again rings instead" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = quiet(1240.0, 820.0)?
+        talk(mut d, ["Copied link", "Approved"])
+        assert told(d) == ["Copied link", "Approved"]
+        assert spot(d, pill(2)).y > spot(d, pill(1)).y
+        let said: u64 = 0
+        for e in d.elements() { if e.role == "status" && e.label == "Approved" { said += 1 } }
+        assert said == 1
+
+        assert d.node(pill(2).child("ring")).is_none()
+        talk(mut d, ["Approved"])
+        assert told(d) == ["Copied link", "Approved"]
+        assert d.node(pill(2).child("ring")).is_some() && d.app.toasts.stack.items[1].rung == 1
+        d.wait(700)
+        assert d.node(pill(2).child("ring")).is_none()
+        talk(mut d, ["Approved"])
+        assert d.node(pill(2).child("ring")).is_some() && d.app.toasts.stack.items[1].rung == 2
+
+        talk(mut d, ["Copied link"])
+        assert told(d) == ["Approved", "Copied link"]
+
+        talk(mut d, ["One", "Two"])
+        assert told(d) == ["Approved", "Copied link", "One", "Two"]
+        assert !pill_drawn(mut d, 2) && pill_drawn(mut d, 3) && pill_drawn(mut d, 5)
+        d.close()
+    }
+}
+
+test "a toast goes when its time is up" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = quiet(1240.0, 820.0)?
+        talk(mut d, ["Copied"])
+        d.wait(2200)
+        assert told(d) == ["Copied"]
+        d.wait(400)
+        assert d.app.toasts.is_empty() && !pill_drawn(mut d, 1)
+
+        talk(mut d, [FOOT])
+        d.wait(5000)
+        assert told(d).len() == 1
+        d.wait(3200)
+        assert d.app.toasts.is_empty()
+        d.close()
+    }
+}
+
+test "only what shows counts as a change" {
+    let sec: u64 = 1_000_000_000
+    let app = stage_app("to-review")?
+    let _ = mrow.toasts.follow(mut app)
+    app.now = 10 * sec
+    app.store.show("Copied the whole branch name again")
+    assert mrow.toasts.follow(mut app)
+    app.now = 11 * sec
+    assert !mrow.toasts.follow(mut app)
+    app.toasts.stack.hidden = true
+    app.toasts.stack.hold(app.now)
+    app.now = 60 * sec
+    app.deadline = .None
+    assert !mrow.toasts.follow(mut app) && app.deadline.is_none()
+    app.toasts.stack.hidden = false
+    app.toasts.stack.hold(app.now)
+    assert !mrow.toasts.follow(mut app)
+    let due = app.deadline ?? 0
+    assert due > 62 * sec + 290_000_000 && due < 62 * sec + 310_000_000
+    app.now = due
+    assert mrow.toasts.follow(mut app) && app.toasts.is_empty()
+}
+
+test "toasts come and go under reduce motion" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = quiet(1240.0, 820.0)?
+        d.w.prefer(.Reduced)
+        talk(mut d, ["Copied"])
+        assert pill_drawn(mut d, 1)
+        talk(mut d, ["Copied"])
+        assert told(d) == ["Copied"]
+        d.wait(2800)
+        assert d.app.toasts.is_empty() && !pill_drawn(mut d, 1)
+        d.close()
+    }
+}
+
+test "timers wait while the pointer is on the stack" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = quiet(1240.0, 820.0)?
+        talk(mut d, ["Copied"])
+        d.wait(900)
+        let r = spot(d, pill(1))
+        d.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0)
+        d.wait(6000)
+        assert told(d) == ["Copied"]
+
+        d.move_to(10.0, 10.0)
+        d.wait(1200)
+        assert told(d) == ["Copied"]
+        d.wait(600)
+        assert d.app.toasts.is_empty()
+
+        talk(mut d, ["Copied", "Approved"])
+        let (a, b) = (spot(d, pill(2)), spot(d, pill(3)))
+        d.move_to(620.0, (a.y + a.h + b.y) / 2.0)
+        assert d.app.toasts.stack.hovered
+        d.move_to(450.0, b.y + 10.0)
+        d.wait(6000)
+        assert told(d) == ["Copied", "Approved"]
+        d.close()
+    }
+}
+
+test "timers wait while the window is out of sight" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = quiet(1240.0, 820.0)?
+        talk(mut d, ["Copied"])
+        d.wait(900)
+        d.sight(false)
+        d.wait(6000)
+        assert told(d) == ["Copied"]
+        d.sight(true)
+        d.wait(1200)
+        assert told(d) == ["Copied"]
+        d.wait(600)
+        assert d.app.toasts.is_empty()
+        d.close()
+    }
+}
+
+test "the keyboard reaches a message dismisses it and leaves" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = quiet(1240.0, 820.0)?
+        talk(mut d, ["Copied link", "Approved", "Refreshed"])
+        let .Some(said) = d.w.a11y.node(pill(3)) else { assert false; return }
+        assert said.role == .Status && span(d.w.a11y.curr.bytes, said.custom.0, said.custom.1) == "Dismiss"
+        assert reader_action(mut d.app, mut d.w, mrow.atspi.Request { window: MAIN, revision: d.w.a11y.revision, id: pill(3).bits, op: .Click })
+        d.settle()
+        assert told(d) == ["Copied link", "Approved"]
+        for e in d.under(pill(2)) { assert e.role != "button" }
+        d.sight(false)
+        d.hit(.Tab)
+        let start = d.w.focused()
+        let round = false
+        for _ in 0..200u64 {
+            d.quick(.Key { key: .Tab, mods: ui.Mods {} })
+            assert d.w.focused() != pill(1) && d.w.focused() != pill(2)
+            if d.w.focused() == start { round = true; break }
+        }
+        assert round && told(d).len() == 2
+        d.sight(true)
+
+        talk(mut d, ["Copied link", "Approved"])
+        let front = d.app.toasts.stack.items[1].id
+        let behind = d.app.toasts.stack.items[0].id
+        press_on(mut d, pill(front))
+        d.move_to(10.0, 10.0)
+        d.settle()
+        assert d.app.toasts.stack.focused == 0 && !d.app.toasts.stack.hovered
+
+        run_command(mut d, .Toasts)
+        d.wait(6000)
+        assert d.app.toasts.stack.focused == front && d.w.focused() == pill(front)
+        assert told(d) == ["Copied link", "Approved"]
+
+        d.hit(.Delete)
+        assert told(d) == ["Copied link"]
+        assert d.w.focused() == pill(behind) && d.app.toasts.stack.focused == behind
+
+        d.hit(.Escape)
+        assert d.app.toasts.stack.focused == 0 && d.w.focused().is_none()
+        assert told(d) == ["Copied link"]
+        d.wait(3000)
+        assert d.app.toasts.is_empty()
+
+        talk(mut d, ["Approved"])
+        run_command(mut d, .Toasts)
+        d.hit(.Delete)
+        assert d.app.toasts.is_empty() && d.w.focused().is_none()
+        talk(mut d, ["Refreshed"])
+        d.wait(2600)
+        assert d.app.toasts.is_empty()
+        d.close()
+    }
+}
+
+test "undo on a snooze puts the request back" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = quiet(1240.0, 820.0)?
+        let ids = asked_ids(d)
+        assert d.selected() == ids[0]
+        run_command(mut d, .SnoozeChange)
+        assert is_held(d, ids[0]) && d.selected() == ids[1]
+        assert told(d) == ["Snoozed until it changes"]
+
+        d.wait(5000)
+        press_on(mut d, undo_of(1))
+        assert !is_held(d, ids[0]) && d.selected() == ids[0]
+        assert asked_ids(d) == ids
+        assert d.app.toasts.is_empty() && !pill_drawn(mut d, 1)
+
+        d.app.store.snooze(ids[0], .Change, d.app.wall)
+        d.app.store.snooze(ids[1], .Change, d.app.wall)
+        d.settle()
+        assert told(d) == ["Snoozed until it changes", "Snoozed until it changes"]
+        press_on(mut d, undo_of(2))
+        assert !is_held(d, ids[0]) && is_held(d, ids[1])
+        d.close()
+    }
+}
+
+priv fn covered(d: Stage, what: str) -> bool {
+    match what {
+        "inbox" => d.app.inbox_open
+        "review" => d.app.review_panel.is_some()
+        "settings" => d.app.settings_open
+        "whats-new" => d.app.whats_new.is_some()
+        _ => d.app.insights.is_some()
+    }
+}
+
+test "undo is pressed over a panel or a sheet and leaves it open" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for what in ["inbox", "review", "settings", "whats-new", "insights"] {
+            let d = quiet(1240.0, 820.0)?
+            d.app.store.prefs.experimental_insights = true
+            let other = asked_ids(d)[1].clone()
+            hold_back(mut d, other, .Change)
+            d.wait(500)
+            let at = spot(d, pill(1))
+            d.w.prefer(.Full)
+            let .Some(cmd) = mrow.actions.named(what) else { assert false; return }
+            dispatch_event(mut d.w, mut d.app, MAIN, .Actions(MAIN, .Run(cmd)))
+            d.tick(17)
+            assert covered(d, what) && spot(d, pill(1)) == at
+            assert d.w.slab.v.decl.find(pill(1)) is .Some(n) && d.w.slab.shown.style[n.to_u64()].opacity > 0.99
+            d.wait(500)
+            d.w.prefer(.Instant)
+            d.settle()
+            assert covered(d, what) && is_held(d, other)
+            assert spot(d, pill(1)) == at
+            press_on(mut d, undo_of(1))
+            assert !is_held(d, other)
+            assert covered(d, what)
+            d.close()
+        }
+    }
+}
+
+test "a toast takes only its own presses and the keyboard reaches it over a sheet" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = quiet(1240.0, 820.0)?
+        let ids = asked_ids(d)
+        talk(mut d, ["Copied link"])
+        press_on(mut d, mrow.sidebar.row_id(d.app, ids[1]))
+        assert d.selected() == ids[1]
+
+        run_command(mut d, .Inbox)
+        d.wait(300)
+        let row = spot(d, mrow.sidebar.row_id(d.app, ids[0]))
+        d.click(row.x + 20.0, row.y + row.h / 2.0)
+        assert !d.app.inbox_open && d.selected() == ids[1]
+
+        talk(mut d, ["Copied link"])
+        run_command(mut d, .Inbox)
+        d.wait(500)
+        run_command(mut d, .Toasts)
+        assert d.app.toasts.stack.focused != 0
+        d.hit(.Escape)
+        assert d.app.toasts.stack.focused == 0 && d.app.inbox_open
+        d.hit(.Escape)
+        assert !d.app.inbox_open
+
+        run_command(mut d, .Settings)
+        d.wait(500)
+        run_command(mut d, .Toasts)
+        assert d.app.toasts.stack.focused != 0
+        d.hit(.Escape)
+        assert d.app.toasts.stack.focused == 0 && d.app.settings_open
+        d.hit(.Escape)
+        assert !d.app.settings_open
+        d.close()
+    }
+}
+
+test "an undo that came too late says so" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = quiet(1240.0, 820.0)?
+        let first = d.selected()
+        run_command(mut d, .SnoozeChange)
+        d.app.store.unsnooze(first)
+        d.settle()
+        assert told(d) == ["Snoozed until it changes", "Unsnoozed"]
+        press_on(mut d, undo_of(1))
+        assert !is_held(d, first)
+        assert told(d) == ["Unsnoozed", "It’s changed since. There’s nothing to undo."]
+        d.close()
+    }
+}
+
+test "a message is a pill as wide as its words and no wider than the limit" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = quiet(1240.0, 820.0)?
+        talk(mut d, ["Copied", "Copied maya/batched-exports"])
+        let (short, longer) = (spot(d, pill(1)), spot(d, pill(2)))
+        assert short.h == 30.0 && longer.h == 30.0
+        assert short.w < 90.0 && longer.w > short.w + 100.0 && longer.w < 240.0
+        for r in [short, longer] {
+            assert r.x + r.w / 2.0 == 620.0
+            assert std.f32.floor(r.x) == r.x && std.f32.floor(r.w) == r.w
+        }
+        let words = spot(d, pill(2).child("line").child("t"))
+        assert words.x - longer.x == 14.0 && longer.x + longer.w - words.x - words.w == 14.0
+
+        talk(mut d, [FOOT])
+        let long = spot(d, pill(3))
+        assert long.w == 360.0 && long.h == 50.0 && long.x + long.w / 2.0 == 620.0
+        d.close()
+    }
+}
+
+test "a wider message coming or going moves the others only up and down" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = quiet(1240.0, 820.0)?
+        d.w.prefer(.Full)
+        talk(mut d, ["Copied"])
+        d.wait(500)
+        let before = spot(d, pill(1))
+        d.app.store.show(FOOT.clone())
+        d.tick(1)
+        let lowest = before.y
+        for _ in 0..40u64 {
+            d.tick(17)
+            let now = spot(d, pill(1))
+            assert now.x == before.x && now.w == before.w && now.h == before.h
+            lowest = std.num.min<f32>(lowest, now.y)
+            let new = spot(d, pill(2))
+            assert new.x == 440.0 && new.w == 360.0 && new.h == 50.0
+        }
+        let at = spot(d, pill(1))
+        assert std.f32.abs(at.y - (before.y - 58.0)) < 0.1 && std.f32.abs(lowest - at.y) < 0.1
+        let long = spot(d, pill(2))
+        d.wait(2200)
+        assert told(d).len() == 1
+        for _ in 0..40u64 {
+            d.tick(17)
+            assert spot(d, pill(2)) == long
+        }
+        d.close()
+    }
+}
+
+test "undo sits at the end of its messages line over the countdown" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = quiet(1240.0, 820.0)?
+        let first = d.selected()
+        d.app.store.snooze(first, .Change, d.app.wall)
+        talk(mut d, ["Copied"])
+        let (toast, plain) = (spot(d, pill(1)), spot(d, pill(2)))
+        assert toast.h == plain.h
+        let words = spot(d, pill(1).child("line").child("t"))
+        let undo = spot(d, undo_of(1))
+        assert undo.y + undo.h / 2.0 == words.y + words.h / 2.0
+        assert undo.x - (words.x + words.w) == 10.0
+        assert toast.x + toast.w - (undo.x + undo.w) == 5.0
+        assert undo.y - toast.y == 5.0 && toast.y + toast.h - undo.y - undo.h == 5.0
+        assert toast.x + toast.w / 2.0 == 620.0
+
+        let left = pill(1).child("countdown").child("track").child("left")
+        assert spot(d, left).y + 2.0 == toast.y + toast.h
+        assert d.node(pill(2).child("countdown")).is_none()
+        let full = spot(d, left).w
+        assert full > toast.w * 0.95 && full <= toast.w
+        d.wait(3000)
+        let half = spot(d, left).w
+        assert half > toast.w * 0.43 && half < toast.w * 0.52
+        let now = spot(d, pill(1))
+        d.move_to(now.x + 20.0, now.y + 15.0)
+        d.wait(100)
+        let held = spot(d, left).w
+        d.wait(2000)
+        assert spot(d, left).w == held
+
+        let _ = d.app.toasts.stack.show_as("long", "Snoozed until the pipeline on its target branch has finished and passed", true, d.w.now_ns)
+        d.settle()
+        let long = spot(d, pill(3))
+        let said = spot(d, pill(3).child("line").child("t"))
+        let press = spot(d, undo_of(3))
+        assert long.w == 360.0 && long.h == 50.0
+        assert said.x + said.w + 10.0 <= press.x
+        assert press.y + press.h / 2.0 == long.y + long.h / 2.0
+        d.close()
+    }
+}
+
+test "a short window shows fewer messages at once" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let heights: Vec<(f32, u64)> = [(399.0, 1), (460.0, 2), (599.0, 2), (600.0, 3), (820.0, 3), (1400.0, 3)]
+        for (h, most) in heights {
+            let d = quiet(1240.0, h)?
+            talk(mut d, ["Copied link", "Approved", "Refreshed", "Copied"])
+            let n: u64 = 0
+            for id in 1u64..=4 { if pill_drawn(mut d, id) { n += 1 } }
+            assert n == most
+            d.close()
+        }
+        let d = quiet(760.0, 460.0)?
+        talk(mut d, ["Copied link", "Approved", "Refreshed"])
+        assert told(d).len() == 3
+        assert !pill_drawn(mut d, 1) && pill_drawn(mut d, 2) && pill_drawn(mut d, 3)
+        assert spot(d, pill(3)).y + 30.0 - spot(d, pill(2)).y <= 460.0 / 5.0
+        d.wait(2900)
+        assert d.app.toasts.is_empty()
+        d.close()
+    }
+}
+
+priv fn listed_titles(d: Stage) -> Vec<str> { [c.title.clone() for c in mrow.actions.listed(d.app)] }
+
+priv fn says_toast(words: str) -> bool { words.contains("toast") || words.contains("Toast") }
+
+test "the region and its command are named for messages" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = quiet(1240.0, 820.0)?
+        assert mrow.actions.unavailable(d.app).any { u => u.0 == "Go to the Message" && u.1 == "No message is showing." }
+        talk(mut d, ["Copied link"])
+        assert listed_titles(d).contains("Go to the Message")
+        let regions: u64 = 0
+        for e in d.elements() {
+            if e.role == "region" && e.label == "Messages" { regions += 1 }
+            assert !(e.role == "region" && e.label == "Notifications")
+        }
+        assert regions == 1
+        for t in listed_titles(d) { assert !says_toast(t) }
+        for (t, why) in mrow.actions.unavailable(d.app) { assert !says_toast(t) && !says_toast(why) }
+        d.close()
+    }
+}
+
+priv fn undo_listed(d: Stage) -> (str, str) {
+    for c in mrow.actions.listed(d.app) { if c.id == .Undo { return (c.title.clone(), c.keys.clone()) } }
+    ("", "")
+}
+
+test "the undo command takes back the newest message that offers it" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = quiet(1240.0, 820.0)?
+        let ids = asked_ids(d)
+        talk(mut d, ["Copied link"])
+        assert undo_listed(d).0 == ""
+        assert mrow.actions.unavailable(d.app).any { u => u.0.starts_with("Undo") && u.1 == mrow.toasts.NOTHING_TO_UNDO }
+        undo_keys(mut d)
+        assert told(d) == ["Copied link"]
+
+        hold_back(mut d, ids[0], .Mute)
+        assert undo_listed(d).0 == "Undo Mute" && undo_listed(d).1 == mrow.actions.keys_for(d.app, .Undo) && !undo_listed(d).1.is_empty()
+        hold_back(mut d, ids[1], .Change)
+        talk(mut d, ["Approved"])
+        assert undo_listed(d).0 == "Undo Snooze"
+        assert told(d) == ["Copied link", "Muted this merge request", "Snoozed until it changes", "Approved"]
+
+        let _ = heard_aloud(mut d)
+        undo_keys(mut d)
+        assert !is_held(d, ids[1]) && is_held(d, ids[0])
+        assert told(d) == ["Copied link", "Muted this merge request", "Approved"]
+        assert heard_aloud(mut d) == ["Undone"]
+        assert undo_listed(d).0 == "Undo Mute"
+        run_command(mut d, .Undo)
+        assert !is_held(d, ids[0])
+        assert undo_listed(d).0 == "" && told(d).len() == 2
+
+        d.app.store.snooze(ids[0], .Change, d.app.wall)
+        d.app.store.unsnooze(ids[0])
+        d.settle()
+        assert undo_listed(d).0 == "Undo Unsnooze"
+        undo_keys(mut d)
+        assert is_held(d, ids[0])
+        d.close()
+    }
+}
+
+test "undo in a text field undoes typing and leaves the message alone" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = quiet(1240.0, 820.0)?
+        let other = asked_ids(d)[1].clone()
+        run_command(mut d, .Filter)
+        d.wait(300)
+        d.typed("ledger")
+        assert d.app.filter == "ledger"
+        hold_back(mut d, other, .Change)
+        assert told(d) == ["Snoozed until it changes"]
+
+        undo_keys(mut d)
+        assert d.app.filter == ""
+        assert is_held(d, other) && told(d).len() == 1
+        undo_keys(mut d)
+        assert is_held(d, other)
+
+        d.focus(ui.Id.none())
+        undo_keys(mut d)
+        assert !is_held(d, other) && d.app.toasts.is_empty()
+
+        mrow.toasts.undo(mut d.app)
+        d.settle()
+        assert told(d) == [mrow.toasts.NOTHING_TO_UNDO.clone()]
+        d.close()
+    }
+}
+
+test "undo is keyed over a sheet and leaves it open" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for what in ["settings", "inbox"] {
+            let d = quiet(1240.0, 820.0)?
+            let other = asked_ids(d)[1].clone()
+            hold_back(mut d, other, .Change)
+            run_command(mut d, mrow.actions.named(what) ?? .Undo)
+            d.wait(500)
+            undo_keys(mut d)
+            assert !is_held(d, other) && covered(d, what)
+            d.close()
+        }
+    }
+}
+
+test "a message is announced once" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = quiet(1240.0, 820.0)?
+        let _ = heard_aloud(mut d)
+        talk(mut d, ["Copied link"])
+        assert heard_aloud(mut d) == ["Copied link"]
+        let .Some(e) = d.node(pill(1)) else { assert false; return }
+        assert e.role == "status" && e.label == "Copied link"
+
+        talk(mut d, ["Copied link"])
+        assert told(d) == ["Copied link"]
+        assert heard_aloud(mut d) == ["Copied link"]
+        d.wait(3000)
+        assert d.app.toasts.is_empty() && heard_aloud(mut d).is_empty()
+        d.close()
+
+        let s = quiet(760.0, 460.0)?
+        let _ = heard_aloud(mut s)
+        talk(mut s, ["One", "Two", "Three"])
+        assert heard_aloud(mut s) == ["One", "Two", "Three"]
+        s.close()
+    }
+}
+
+test "a press beside a short message lands on the page" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let first = quiet(1240.0, 820.0)?
+        first.app.sidebar_width = 560.0
+        first.settle()
+        let ids = asked_ids(first)
+        let last = spot(first, mrow.sidebar.row_id(first.app, ids[ids.len() - 1]))
+        first.close()
+        let d = quiet(1240.0, std.f32.round(last.y + last.h / 2.0) + 52.0)?
+        d.app.sidebar_width = 560.0
+        d.settle()
+        talk(mut d, ["Copied"])
+        let room = spot(d, ui.key("root").child("kit-toasts").child("region"))
+        let toast = spot(d, pill(1))
+        let (x, y) = (room.x + 30.0, room.y + 6.0)
+        assert x < toast.x && y < room.y + room.h
+        let under = ""
+        for id in ids {
+            let r = spot(d, mrow.sidebar.row_id(d.app, id))
+            if r.x < x && x < r.x + r.w && r.y < y && y < r.y + r.h { under = id.clone() }
+        }
+        assert !under.is_empty() && d.selected() != under
+        d.click(x, y)
+        assert d.selected() == under
+        d.close()
+    }
+}
+
+test "undo brings the row it puts back into view" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = quiet(1240.0, 360.0)?
+        let ids = asked_ids(d)
+        let top = spot(d, mrow.sidebar.list_id()).y
+        let row = mrow.sidebar.row_id(d.app, ids[0])
+        run_command(mut d, .SnoozeChange)
+        mrow.sidebar.reveal(mut d.app, ids[ids.len() - 1])
+        d.settle()
+        assert d.app.sidebar.rows.offset() > 0.0
+        undo_keys(mut d)
+        assert d.selected() == ids[0] && !is_held(d, ids[0])
+        assert d.node(row).is_some() && spot(d, row).y >= top
+        d.close()
+    }
+}

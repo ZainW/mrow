@@ -1,0 +1,35 @@
+namespace ask.proposals
+
+test "comments split out of answers" {
+    let parts = split("Two things.\n\n```comment\nGeneral note.\n```\n\nAnd:\n\n````comment src/a.rs:12\nUse this:\n```suggestion\nlet x = 1;\n```\n````\nDone.")
+    assert parts.len() == 5
+    assert parts[1] == .Comment(.{ body: "General note." })
+    assert parts[3] is .Comment(p) && p.path == .Some("src/a.rs") && p.line == .Some(12) && !p.open && p.body.ends_with("let x = 1;\n```")
+    assert parts[4] == .Text("Done.")
+}
+
+priv fn key(line: i64, item: str) -> str {
+    let parts = split("```comment a.rs:$line\nCheck this.\n```")
+    match parts[0] { .Comment(p) => p.key(item), _ => "" }
+}
+
+test "a comment keeps its key when the chat reopens" {
+    let first = key(3, "gid://mr/1")
+    assert first == key(3, "gid://mr/1")
+    assert first != key(4, "gid://mr/1")
+    assert first != key(3, "gid://mr/2")
+}
+
+test "streaming comments stay open and others are code" {
+    assert split("```comment x.rs:3\nhalf a tho") == [.Comment(.{ path: .Some("x.rs"), line: .Some(3), body: "half a tho", open: true })]
+    assert !has_comments("```commentary\nno\n```")
+    assert !has_comments("```rust\nlet comment = 1;\n```")
+    assert target("x.rs:abc") == (.Some("x.rs"), .None)
+    assert target("src/x.rs") == (.Some("src/x.rs"), .None)
+    assert target("docs/Release Notes.md:12") == (.Some("docs/Release Notes.md"), .Some(12))
+    assert target("src/c#/Program.cs:10") == (.Some("src/c#/Program.cs"), .Some(10))
+    for written in ["src/x.rs:40-42", "src/x.rs:L40", "src/x.rs#L40-L42", "src/x.rs:40:7", "src/x.rs line 40", "src/x.rs: line 40", "`src/x.rs:40`", "src/x.rs lines 40-42"] {
+        assert target(written) == (.Some("src/x.rs"), .Some(40))
+    }
+    assert target("") == (.None, .None)
+}

@@ -1,0 +1,37 @@
+Workspace {
+    members: [
+        "pkg/abi",
+        "pkg/bgpu/bgpu-core",
+        "pkg/bgpu/bgpu-d3d12",
+        "pkg/bgpu/bgpu-gl",
+        "pkg/bgpu/bgpu-hal",
+        "pkg/bgpu/bgpu-metal",
+        "pkg/bgpu/bgpu-types",
+        "pkg/bgpu/bgpu-vk",
+        "pkg/bgpu/bnaga",
+        "pkg/dbus",
+        "pkg/desktop",
+        "pkg/grammars",
+        "pkg/ui",
+        "pkg/ui/app",
+        "pkg/ui/authority",
+        "pkg/ui/doc",
+        "pkg/ui/handoff",
+        "pkg/ui/render_plan",
+        "pkg/ui/tokens",
+        "data",
+        "ask",
+        "app",
+        "kit",
+        "kit/sheet",
+        "pkg/spell",
+        "pkg/diagrams",
+        "pkg/highlights",
+        "pkg/svg",
+        "pkg/tree_sitter",
+        "pkg/webgpu",
+        "tools/tables",
+    ]
+    default: ["app"]
+    toolchain: "0.0.21"
+}

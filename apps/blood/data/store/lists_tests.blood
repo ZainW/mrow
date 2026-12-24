@@ -1,0 +1,227 @@
+namespace data
+
+priv fn store_in(mode: QueueMode) -> Store {
+    let store = data.store_samples.store()
+    data.store_samples.with_heads(mut store)
+    data.store_samples.read_at_their_heads(mut store)
+    store.mode = mode
+    store
+}
+
+priv fn heard(mut store: Store) -> Vec<str> { store.take_said().map { s => s.text.clone() } }
+
+priv fn last_said(mut store: Store) -> str {
+    let all: Vec<str> = heard(mut store)
+    if all.is_empty() { "" } else { all[all.len() - 1].clone() }
+}
+
+priv fn drop_mine(mut store: Store, iids: Vec<str>) {
+    let mine: Vec<MergeRequest> = std.mem.take(mut store.accounts[0].mine)
+    mine.retain { m => !iids.contains(m.iid) }
+    store.accounts[0].mine = mine
+}
+
+priv fn aim(mut store: Store, iid: str, target: str) {
+    for m in mut store.accounts[0].mine {
+        if m.iid == iid { m.target_branch = target.clone() }
+    }
+}
+
+priv fn robins(store: Store, iid: str) -> MergeRequest { data.store_samples.item(store, .Gitlab, iid) }
+
+priv fn shape(store: Store) -> Vec<str> { store.mine_lines(data.samples.now()).map { line => drawn(store, line) } }
+
+priv fn drawn(store: Store, line: MineLine) -> str {
+    match line {
+        .Header(t) => "# $t",
+        .Item { item, rail, place, .. } => {
+            let iid: str = store.at(item).iid.clone()
+            if place is .Some(p) { return "$iid (${p.at} of ${p.of})" }
+            let .Some(r) = rail else { return iid }
+            "${if r.first { "┌" } else { "│" }}$iid${if r.last { "┘" } else { "" }}"
+        },
+        .StackHead { name, count, open, merging, .. } => "${if open { "v" } else { ">" }} $name ($count)${if merging { " merging" } else { "" }}",
+        .Folded { text, rail, .. } => "${if rail.last { "└ " } else { "│ " }}$text",
+        .Whole { name, text, .. } => "> $name: $text",
+    }
+}
+
+priv fn part_of(like: MergeRequest, iid: str, source: str, target: str) -> MergeRequest {
+    let m: MergeRequest = like.clone()
+    m.iid = iid.clone()
+    m.id = "gitlab:fieldnotes/ledger!$iid"
+    m.source_branch = source.clone()
+    m.target_branch = target.clone()
+    m
+}
+
+test "opening one review fills places for other loaded parts until its version changes" {
+    let store = store_in(.ToReview)
+    let current: MergeRequest = robins(store, "214")
+    current.source_project = .Some(current.project_path.clone())
+    current.default_branch = .Some("main")
+    current.target_branch = "maya/export-jobs"
+    let third = part_of(current, "215", "maya/export-progress", current.source_branch)
+    third.my_state = .Approved
+    let top = part_of(current, "216", "maya/export-retries", third.source_branch)
+    let bottom = part_of(current, "213", "maya/export-jobs", "main")
+    store.accounts[0].open[0] = current.clone()
+    store.accounts[0].open.push(third.clone())
+    store.review_stacks.insert(current.key(), StackRead { at: current.updated_at, parts: [data.stack.Part.new(bottom), data.stack.Part.new(top)] })
+
+    let place = store.review_stack(current).place("214").get()?
+    assert (place.at, place.of) == (2, 4)
+    let next = store.review_stack(third)
+    let where = next.place("215").get()?
+    assert (where.at, where.of) == (3, 4)
+    let here: u64 = 0
+    for p in next.parts { if store.loaded_stack_part(third, p) is .Some(_) { here += 1 } }
+    assert here == 2
+
+    store.accounts[0].open[0].updated_at = current.updated_at.plus(1000)
+    let alone = store.review_stack(third).place("215").get()?
+    assert (alone.at, alone.of) == (2, 2)
+}
+
+test "the filter matches every word" {
+    let item = data.store_samples.request(data.store_samples.Spec { iid: "7", title: "Move the login form", project: "acme/web", author: data.Person.new("ann", "Ann"), hours: 1, branch: "f" })
+    item.labels = [Label { title: "bug", color: "#d73a4a", text_color: "#ffffff" }]
+    assert request_matches(item, "web ann")
+    assert request_matches(item, "bug")
+    assert !request_matches(item, "web zed")
+}
+
+test "a filter is read as rust reads it" {
+    let store = store_in(.ToReview)
+    let now = data.samples.now()
+    let all: u64 = store.visible_items(now).len()
+    store.filter = "\u{a0}"
+    assert !store.filtering() && store.visible_items(now).len() == all
+    store.filter = "ledger"
+    let some: u64 = store.visible_items(now).len()
+    assert some > 0
+    store.filter = "\u{3000}ledger\u{a0}"
+    assert store.visible_items(now).len() == some
+    let item = data.samples.request("1")
+    item.title = "ΟΔΟΣ"
+    assert request_matches(item, "οδος") && !request_matches(item, "οδοσ")
+    assert store.people_key(item, "ΟΔΟΣ\u{a0}").query == "οδος"
+}
+
+test "a stack shows what is on me and folds the rest" {
+    let now = data.samples.now()
+    let store = store_in(.Mine)
+    assert shape(store) == [
+        "# Your move",
+        "231",
+        "> Ledger paging (4)",
+        "┌240",
+        "└ 3 more · 1 held, 1 waiting, 1 draft",
+        "92",
+        "90",
+        "# Waiting on reviewers",
+        "307",
+        "> Exports rework: Stack of 2 · 1 waiting, 1 draft",
+        "# Drafts",
+        "233",
+    ]
+    assert store.count(.Mine, now) == 4
+
+    store.selected_id = .Some(robins(store, "242").id)
+    assert shape(store)[2..7] == ["> Ledger paging (4)", "┌240", "│ 1 more · 1 held", "│242", "└ 1 more · 1 draft"]
+
+    store.unfold_stacks(true)
+    assert shape(store)[2..7] == ["v Ledger paging (4)", "┌240", "│241", "│242", "│243┘"]
+    assert shape(store).find_index({ l => l.starts_with("> Exports rework") }) is .Some(_)
+    store.unfold_stacks(false)
+    store.selected_id = .None
+    store.unfold_stacks(true)
+    let all = shape(store)
+    let exports = all.find_index({ l => l == "v Exports rework (2)" }).get()?
+    assert all[exports + 1..exports + 3] == ["┌61", "│62┘"]
+}
+
+test "merging a stack starts at a ready bottom and stops where someone is needed" {
+    let now = data.samples.now()
+    let store = store_in(.Mine)
+
+    store.merge_stack(robins(store, "241"), now)
+    store.merge_stack(robins(store, "61"), now)
+    assert !store.walking()
+
+    store.merge_stack(robins(store, "240"), now)
+    let walk = store.walk_of(robins(store, "243").id).get()?
+    assert walk.ids.len() == 4 && walk.target == "main"
+    assert shape(store).contains("> Ledger paging (4) merging")
+
+    drop_mine(mut store, ["240"])
+    aim(mut store, "241", "main")
+    advance_walks(mut store, now)
+    assert store.walking()
+    drop_mine(mut store, ["241"])
+    aim(mut store, "242", "main")
+    advance_walks(mut store, now)
+    assert !store.walking()
+    let said = last_said(mut store)
+    assert said.starts_with("Stopped merging the stack at !242: Waiting on Samuel")
+}
+
+test "a part that leaves without the walk merging it ends the walk" {
+    let now = data.samples.now()
+    let store = store_in(.Mine)
+    store.merge_stack(robins(store, "240"), now)
+    drop_mine(mut store, ["240", "241"])
+    advance_walks(mut store, now)
+    assert !store.walking()
+    assert last_said(mut store) == "Stopped merging the stack: a part was closed or merged somewhere else"
+}
+
+test "a walk whose only part merged is done" {
+    let now = data.samples.now()
+    let store = store_in(.Mine)
+    let bottom = robins(store, "240")
+    drop_mine(mut store, ["242", "243"])
+    for m in mut store.accounts[0].mine {
+        if m.iid == "241" { m.draft = true }
+    }
+    store.merge_stack(bottom, now)
+    drop_mine(mut store, ["240"])
+    aim(mut store, "241", "main")
+    advance_walks(mut store, now)
+    assert !store.walking()
+    let said = last_said(mut store)
+    assert said.starts_with("Stopped merging the stack at !241: Draft")
+}
+
+test "a filter makes the list flat" {
+    let now = data.samples.now()
+    let store = store_in(.Mine)
+    store.mine_filter = .Some(.Waiting)
+    assert shape(store) == ["# Waiting", "307", "241 (2 of 4)", "61 (1 of 2)", "242 (3 of 4)"]
+    assert store.mine_count(.Waiting, now) == 4
+    store.mine_filter = .None
+    store.filter = "offset"
+    assert shape(store) == ["# Matches", "243 (4 of 4)"]
+}
+
+priv fn land_log(mut store: Store, text: str, now: Date) {
+    let job = store.jobs[store.jobs.len() - 1].clone()
+    if job is .JobLog { key, request, .. } { store.land(.JobLog { key: key.clone(), request, result: .Ok(JobLog.tail(std.bytes.of_str(text), LOG_LINES)) }, now) }
+}
+
+test "every reading of a log has a number of its own" {
+    let now = data.samples.now()
+    let store = store_in(.Mine)
+    store.offline = false
+    let item = robins(store, "92")
+    let seen = Set.new<u64>()
+    for id in [7i64, 8, 7] {
+        let job = CiJob { id, name: "test", stage: "test", status: .Running, web_url: "", allow_failure: false, retryable: false, has_log: true }
+        if id == 7 && !seen.is_empty() { store.toggle_log(item, job) }
+        store.toggle_log(item, job)
+        land_log(mut store, "running\nstill running", now)
+        let log = loaded(store.job_logs, log_key(item.id, id)).get()?
+        assert log.reading > 0 && seen.insert(log.reading)
+    }
+    assert seen.len() == 3
+}

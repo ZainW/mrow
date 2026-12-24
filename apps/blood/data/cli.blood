@@ -1,0 +1,417 @@
+namespace data
+
+pub shareable service Cli {
+    fn run(tool: Tool, args: Vec<str>, input: Option<Vec<u8>>, cap: u64) -> Option<Vec<u8>> fails { Failed }
+    fn executable(tool: Tool) -> str fails { Failed }
+    fn host(tool: Tool) -> str
+    fn slowed_down(tool: Tool, hit: data.limits.Hit) -> str
+    fn lacks(tool: Tool, field: str) -> bool
+    fn learn_lacking(tool: Tool, field: str)
+}
+
+pub bundle Asking = { Cli, std.tasks.Tasks, std.sys.Clock }
+
+pub layer Cli.Live(tools: Tools, around: data.cli.Around, memory: std.sync.Shared<std.sync.Mutex<data.cli.Memory>>): Cli
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    fn run(tool: Tool, args: Vec<str>, input: Option<Vec<u8>>, cap: u64) -> Option<Vec<u8>> fails { Failed } {
+        let path: str = data.cli.locate(tool, tools, around, memory)?
+        data.cli.run_tool(tool, path, args, input, cap, around)?
+    }
+    fn executable(tool: Tool) -> str fails { Failed } { data.cli.locate(tool, tools, around, memory)? }
+    fn host(tool: Tool) -> str { tool.host(tools) }
+    fn slowed_down(tool: Tool, hit: data.limits.Hit) -> str { tool.slowed_down(hit, Date.now(), around.zone) }
+    fn lacks(tool: Tool, field: str) -> bool {
+        let key: str = data.cli.lacking_key(tool, tools, field)
+        std.sync.Shared.with_mutex(memory, { m => m.lacking.has(key) })
+    }
+    fn learn_lacking(tool: Tool, field: str) {
+        let key: str = data.cli.lacking_key(tool, tools, field)
+        std.sync.Shared.with_mutex(memory, { m => { let _ = m.lacking.add(key) } })
+    }
+}
+
+pub layer Cli.Tape(tape: std.sync.Shared<std.sync.Mutex<data.cli.Tape>>): Cli {
+    fn run(tool: Tool, args: Vec<str>, input: Option<Vec<u8>>, cap: u64) -> Option<Vec<u8>> fails { Failed } {
+        let answer: Result<str, str> = std.sync.Shared.with_mutex(tape, { t => t.answer(tool, args, input) })
+        match answer {
+            .Ok(body) => if body.len() > cap { .None } else { .Some(std.bytes.of_str(body)) },
+            .Err(message) => fail Failed.new(message),
+        }
+    }
+    fn executable(tool: Tool) -> str fails { Failed } { tool.name() }
+    fn host(tool: Tool) -> str { std.sync.Shared.with_mutex(tape, { t => tool.host(t.tools) }) }
+    fn slowed_down(tool: Tool, hit: data.limits.Hit) -> str { tool.slowed_down(hit, Date.from_ms(0), time.TimeZone.utc()) }
+    fn lacks(tool: Tool, field: str) -> bool { std.sync.Shared.with_mutex(tape, { t => t.lacking.has(data.cli.lacking_key(tool, t.tools, field)) }) }
+    fn learn_lacking(tool: Tool, field: str) {
+        std.sync.Shared.with_mutex(tape, { t => { let _ = t.lacking.add(data.cli.lacking_key(tool, t.tools, field)) } })
+    }
+}
+
+namespace data.cli
+
+/// Longer than any sane request; a stuck CLI (network, keychain prompt) is stopped after this.
+priv const TIMEOUT_MS: i64 = 60_000
+
+/// How long to wait for a finished command's output to end: a helper it started (an ssh
+/// connection kept open for reuse, say) may hold its pipes open long after.
+priv const DRAIN_MS: i64 = 2_000
+
+priv const SLICE_NS: u64 = 5_000_000
+
+pub const WHOLE: u64 = std.u64.MAX
+
+pub struct Around {
+    pub env: Vec<str>,
+    pub dirs: Vec<str>,
+    pub shell: str,
+    pub zone: time.TimeZone,
+    pub read_only: bool,
+}
+
+pub fn Around.read() -> Around needs { std.sys.Env, std.sys.Fs } {
+    let env: Vec<str> = []
+    for (key, value) in std.sys.Env.vars() {
+        if key != "PATH" && key != "NO_COLOR" { env.push("$key=$value") }
+    }
+    env.push("PATH=${data.paths.child_path()}")
+    env.push("NO_COLOR=1")
+    Around { env, dirs: data.paths.tool_dirs(), shell: data.paths.login_shell(), zone: data.local_zone(), read_only: data.read_only.on() }
+}
+
+@derive(Eq, Show)
+pub struct Memory {
+    pub resolved: Map<str, str> = Map.new<str, str>(),
+    pub lacking: data.Names = data.Names.new(),
+}
+
+pub fn Memory.new() -> Memory { Memory {} }
+
+pub fn lacking_key(tool: data.Tool, tools: data.Tools, field: str) -> str { "${tool.name()}|${tool.host(tools)}|$field" }
+
+pub fn api(tool: data.Tool, args: Vec<str>, input: Option<Vec<u8>>) -> Vec<u8> needs { data.Cli } fails { data.Failed } {
+    data.Cli.run(tool, api_args(tool, args), input, WHOLE)? ?? []
+}
+
+pub fn api_up_to(tool: data.Tool, args: Vec<str>, cap: u64) -> Option<Vec<u8>> needs { data.Cli } fails { data.Failed } {
+    data.Cli.run(tool, api_args(tool, args), .None, cap)?
+}
+
+priv fn api_args(tool: data.Tool, args: Vec<str>) -> Vec<str> needs { data.Cli } {
+    let all: Vec<str> = ["api"]
+    let host: str = data.Cli.host(tool)
+    if !host.is_empty() {
+        all.push("--hostname")
+        all.push(host)
+    }
+    for arg in args { all.push(arg.clone()) }
+    all
+}
+
+pub fn api_json<T: std.Json>(tool: data.Tool, path: str) -> T needs { data.Cli } fails { data.Failed } { decode<T>(tool, api(tool, [path.clone()], .None)?)? }
+
+pub fn decode<T: std.Json>(tool: data.Tool, body: Vec<u8>) -> T fails { data.Failed } {
+    try { std.json.decode_bytes<T>(body)? } catch { e => fail data.Failed.new("${tool.service()} sent something unexpected: ${e.format()}") }
+}
+
+/// A request with a JSON body, sent on stdin: no field parsing, no placeholders expanded
+/// inside it, and no limit on how long a comment can be.
+pub fn send(tool: data.Tool, path: str, method: str, json: std.json.Value) -> Vec<u8> needs { data.Cli } fails { data.Failed } {
+    api(tool, ["-X", method.clone(), "-H", "Content-Type: application/json", "--input", "-", path.clone()], .Some(std.bytes.of_str(json.encode())))?
+}
+
+/// One of a query's variables. A number goes as `-F`, which the CLIs send as one; text goes as
+/// `-f`, and one with no value isn't sent.
+@derive(Eq, Show)
+pub enum Var {
+    Text(str, Option<str>)
+    Number(str, i64)
+}
+
+@derive(std.Json)
+priv struct GqlError {
+    message: str,
+}
+
+/// A GraphQL answer as it arrives, decoded straight into its data or its errors: no loose
+/// `std.json.Value` tree kept beside the typed result.
+@derive(std.Json)
+priv struct GqlAnswer<T: std.Json> {
+    data: Option<T>,
+    errors: Option<Vec<GqlError>>,
+}
+
+/// A GraphQL query and its variables.
+pub fn graphql<T: std.Json>(tool: data.Tool, query: str, vars: Vec<Var>) -> T needs { data.Cli } fails { data.Failed } {
+    let args: Vec<str> = ["graphql", "-f", "query=$query"]
+    let texts: Vec<(str, str)> = []
+    for v in vars {
+        if v is .Text(name, .Some(value)) { texts.push((name.clone(), value.clone())) }
+    }
+    texts.sort_by { (a: (str, str), b: (str, str)) -> Ordering => a.0.cmp(b.0) }
+    for (name, value) in texts {
+        args.push("-f")
+        args.push("$name=$value")
+    }
+    for v in vars {
+        if v is .Number(name, value) {
+            args.push("-F")
+            args.push("$name=$value")
+        }
+    }
+    let response = decode<GqlAnswer<T>>(tool, api(tool, args, .None)?)?
+    if response.data is .Some(found) { return found }
+    if response.errors is .Some(errors) && !errors.is_empty() {
+        let lines: Vec<str> = []
+        for e in errors { lines.push(e.message.clone()) }
+        let said: str = std.text.join(lines, "\n")
+        fail data.Failed.new(if data.limits.recognize(said) is .Some(hit) { data.Cli.slowed_down(tool, hit) } else { said })
+    }
+    fail data.Failed.new("${tool.service()} returned no data.")
+}
+
+/// `graphql` for a query that asks for fields an older forge may not have. A schema without
+/// one rejects the whole query, so `query` is given the `optional` fields this host is known
+/// to lack and writes the query without them. When the answer is that one more is unknown,
+/// that's remembered and the query goes again; any other error is the answer.
+pub fn graphql_sparing<T: std.Json>(tool: data.Tool, optional: Vec<str>, query: |data.Names| -> str, vars: Vec<Var>) -> T needs { data.Cli } fails { data.Failed } {
+    loop {
+        let lacking = data.Names.new()
+        for field in optional {
+            if data.Cli.lacks(tool, field) { let _ = lacking.add(field) }
+        }
+        try { return graphql<T>(tool, query(lacking), vars)? } catch {
+            data.Failed { message } => {
+                let unknown: Option<str> = .None
+                for field in optional {
+                    if unknown is .None && !lacking.has(field) && data.is_unknown_field(message, field) { unknown = .Some(field.clone()) }
+                }
+                let .Some(field) = unknown else { fail data.Failed.new(message) }
+                data.Cli.learn_lacking(tool, field)
+            },
+        }
+    }
+}
+
+pub fn paged_rest<T: std.Json>(tool: data.Tool, path: str, max_pages: u64) -> Vec<T> needs { data.Cli } fails { data.Failed } {
+    let all: Vec<T> = []
+    let joiner: str = if path.contains("?") { "&" } else { "?" }
+    for page in 1..max_pages + 1 {
+        let items: Vec<T> = decode<Vec<T>>(tool, api(tool, ["$path${joiner}per_page=100&page=$page"], .None)?)?
+        let n: u64 = items.len()
+        all.append_move(items)
+        if n < 100 { break }
+    }
+    all
+}
+
+@derive(Eq, Show)
+pub struct Pages<T> {
+    pub items: Vec<T>,
+    pub more: bool,
+}
+
+pub fn pages<T>(max_pages: u64, page: |u64, u64| -> Vec<T> fails E) -> Pages<T> fails E {
+    let all: Vec<T> = []
+    for n in 1..max_pages + 1 {
+        let batch: Vec<T> = page(100, n)?
+        let full: bool = batch.len() >= 100
+        all.append_move(batch)
+        if !full { return Pages { items: all, more: false } }
+    }
+    let past: Vec<T> = page(1, all.len() + 1)?
+    Pages { items: all, more: !past.is_empty() }
+}
+
+pub fn locate(tool: data.Tool, tools: data.Tools, around: Around, memory: std.sync.Shared<std.sync.Mutex<Memory>>) -> str needs { std.sys.Fs, std.sys.Process } fails { data.Failed } {
+    let custom: str = tool.custom_path(tools)
+    if !custom.is_empty() {
+        if !is_executable(custom) { fail data.Failed.new(tool.off_path(custom)) }
+        return custom
+    }
+    let name: str = tool.name()
+    let known: Option<str> = std.sync.Shared.with_mutex(memory, { m => m.resolved.lookup(name) })
+    if known is .Some(path) { return path }
+    let .Some(path) = discover(around, tool) else { fail data.Failed.new(tool.missing()) }
+    std.sync.Shared.with_mutex(memory, { m => { let _ = m.resolved.insert(name.clone(), path.clone()) } })
+    path
+}
+
+pub fn discover(around: Around, tool: data.Tool) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let name = tool.name()
+    // An app opened from Finder gets a minimal PATH, so the usual places come first.
+    for dir in around.dirs {
+        let path: str = std.path.join(dir, name)
+        if is_executable(path) { return .Some(path) }
+    }
+    ask_shell(around, name)
+}
+
+priv fn ask_shell(around: Around, name: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let args: Vec<str> = ["-lc", "command -v $name"]
+    let out = try { std.sys.Process.run_status(std.sys.Command { args, stderr: .Null, ..std.sys.command(around.shell) })? } catch { std.sys.IoError { .. } => return .None }
+    let path: str = data.trim(out.stdout)
+    if !path.is_empty() && is_executable(path) { .Some(path) } else { .None }
+}
+
+/// A tool is often a link to one: Homebrew and mise install them so.
+priv fn is_executable(path: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(stat) && stat.kind == .File && (stat.mode & 0o111) != 0
+}
+
+pub fn run_tool(tool: data.Tool, path: str, args: Vec<str>, input: Option<Vec<u8>>, cap: u64, around: Around) -> Option<Vec<u8>> needs { std.sys.Process, std.sys.Clock } fails { data.Failed } {
+    if around.read_only && !data.read_only.allows(tool, args, input) { fail data.Failed.new(data.read_only.REFUSED.clone()) }
+    let env: Vec<str> = []
+    let own: Vec<str> = tool.env()
+    for entry in around.env {
+        let said: bool = false
+        for e in own { said = said || same_variable(e, entry) }
+        if !said { env.push(entry.clone()) }
+    }
+    for e in own { env.push(e.clone()) }
+    let ran = try { run_capped(std.sys.Command { args: args.clone(), env: .Some(env), ..std.sys.command(path) }, input, TIMEOUT_MS, cap)? } catch {
+        std.sys.IoError { kind, .. } => fail data.Failed.new("Couldn’t run ${tool.name()}: ${kind.message()}"),
+    }
+    if ran.over { return .None }
+    match ran.status {
+        .None => fail data.Failed.new("${tool.name()} didn’t answer within a minute, so Mrow stopped it."),
+        .Some(0) => .Some(ran.out),
+        .Some(status) => {
+            let said: str = std.text.from_utf8_lossy(if ran.err.is_empty() { ran.out } else { ran.err })
+            fail data.Failed.new(tool.tidy(said, status, data.Date.now(), around.zone))
+        },
+    }
+}
+
+priv fn same_variable(a: str, b: str) -> bool {
+    let .Some(at) = data.models.find(a, "=") else { return false }
+    b.starts_with(a[0..at + 1])
+}
+
+@derive(Eq, Show)
+pub struct Ran {
+    pub status: Option<i64> = .None,
+    pub out: Vec<u8> = [],
+    pub err: Vec<u8> = [],
+    pub over: bool = false,
+}
+
+pub fn run_capped(move cmd: std.sys.Command, input: Option<Vec<u8>>, timeout_ms: i64, cap: u64) -> Ran needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let started: u64 = std.sys.Clock.now()
+    cmd.timeout_ns = timeout_ms.to_u64() * 1_000_000
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: if input is .Some(_) { .Pipe } else { .Null },
+        stdout: .Capture,
+        stderr: .Capture,
+        own_group: true,
+        reset_sigpipe: true,
+    })?
+    let ran = Ran {}
+    if input is .Some(bytes) { let _ = feed(mut child, bytes) }
+    child.close_stdin()
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let out_open: bool = true
+    let err_open: bool = true
+    let ended: Option<u64> = .None
+    let stopped: bool = false
+    while out_open || err_open || ended is .None {
+        if out_open {
+            out_open = more(try child.read_stdout_within(mut out, SLICE_NS))
+        } else if err_open {
+            err_open = more(try child.read_stderr_within(mut err, SLICE_NS))
+        } else {
+            std.sys.Clock.sleep(std.time.Duration { ns: SLICE_NS.to_i64() })
+        }
+        if out.len() > cap {
+            ran.over = true
+            stopped = true
+            break
+        }
+        let now: u64 = std.sys.Clock.now()
+        if ended is .Some(at) {
+            if now - at > DRAIN_MS.to_u64() * 1_000_000 { break }
+            continue
+        }
+        let exit: Option<std.sys.Exit> = try { child.try_wait()? } catch { std.sys.IoError { .. } => .None }
+        if exit is .Some(how) {
+            ran.status = .Some(if how is .Code { code } { code.to_i64() } else { -1 })
+            ended = .Some(now)
+        } else if now - started > timeout_ms.to_u64() * 1_000_000 {
+            stopped = true
+            break
+        }
+    }
+    if err_open && !stopped { let _ = more(try child.read_stderr_within(mut err, 0)) }
+    ran.out = out.into_vec()
+    ran.err = err.into_vec()
+    if stopped {
+        ran.status = .None
+        child.abort()
+    } else {
+        match (move child).detach() {
+            .Ok(_) => {},
+            .Err(kept) => {
+                let std.sys.IoDetachError { child: still, error: _ } = move kept
+                still.abort()
+            },
+        }
+    }
+    ran
+}
+
+priv fn feed(mut child: std.sys.IoChild, bytes: Vec<u8>) -> bool {
+    try { child.write_all(bytes)? } catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+priv fn more(read: Result<u64, std.sys.IoError>) -> bool {
+    match read {
+        .Ok(n) => n > 0,
+        .Err(e) => e.kind is .TimedOut | .WouldBlock,
+    }
+}
+
+@derive(Eq, Show)
+pub struct Asked {
+    pub name: str,
+    pub said: str,
+    pub input: str = "",
+    pub on: Option<str> = .None,
+}
+
+@derive(Eq, Show)
+pub struct Reply {
+    pub marker: str,
+    pub answer: Result<str, str>,
+}
+
+@derive(Eq, Show)
+pub struct Tape {
+    pub asked: Vec<Asked> = [],
+    pub replies: Vec<Reply> = [],
+    pub tools: data.Tools = data.Tools {},
+    pub lacking: data.Names = data.Names.new(),
+}
+
+pub fn Tape.new(replies: Vec<Reply>) -> std.sync.Shared<std.sync.Mutex<Tape>> { std.sync.Shared.new_mutex(Tape { replies: replies.clone() }) }
+
+pub fn Reply.ok(marker: str, body: str) -> Reply { Reply { marker: marker.clone(), answer: .Ok(body.clone()) } }
+
+pub fn Reply.err(marker: str, message: str) -> Reply { Reply { marker: marker.clone(), answer: .Err(message.clone()) } }
+
+pub fn heard(tape: std.sync.Shared<std.sync.Mutex<Tape>>) -> Vec<Asked> { std.sync.Shared.with_mutex(tape, { t => t.asked.clone() }) }
+
+pub fn Tape.answer(mut t: Tape, tool: data.Tool, args: Vec<str>, input: Option<Vec<u8>>) -> Result<str, str> {
+    let said: str = std.text.join(args, " ")
+    t.asked.push(Asked { name: tool.name(), said: said.clone(), input: if input is .Some(b) { std.text.from_utf8_lossy(b) } else { "" }, on: tool.on.clone() })
+    for i in 0..t.replies.len() {
+        let marker: str = t.replies[i].marker.clone()
+        if !said.contains(marker) { continue }
+        let answer: Result<str, str> = t.replies[i].answer.clone()
+        let again: bool = false
+        for j in i + 1..t.replies.len() { again = again || t.replies[j].marker == marker }
+        if again { let _ = t.replies.remove(i) catch { std.NotFound {} => return answer } }
+        return answer
+    }
+    .Err("${tool.name()} was not run: a self-test is listening.")
+}

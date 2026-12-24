@@ -1,0 +1,188 @@
+namespace diagrams
+
+// Blood's trim handles ASCII. Mermaid also accepts Unicode whitespace.
+priv fn indent_bytes(s: str) -> u64 {
+    let start: u64 = 0
+    while start < s.len() {
+        let ch = s.decode_char(start)
+        if !std.text.is_whitespace(ch.c) { break }
+        start += ch.len
+    }
+    start
+}
+
+priv fn trim_unicode(s: str) -> view str {
+    let start = indent_bytes(s)
+    let end = s.len()
+    while end > start {
+        let at = s.floor_char_boundary(end-1)
+        if !std.text.is_whitespace(s.decode_char(at).c) { break }
+        end = at
+    }
+    s[start..end]
+}
+
+priv fn next_word_range(s: str, at: u64) -> Option<(u64,u64)> {
+    let start = at + indent_bytes(s[at..])
+    let end = start
+    while end < s.len() {
+        let d = s.decode_char(end)
+        if std.text.is_whitespace(d.c) { break }
+        end += d.len
+    }
+    if start < end { .Some((start,end)) } else { .None }
+}
+
+priv fn clean_quoted(s: str) -> str {
+    let t = trim_unicode(s)
+    if t.len() >= 2 && t.starts_with("\"") && t.ends_with("\"") {
+        let inner = t[1..t.len()-1].clone().replace("\\\"","\"")
+        return clean(inner)
+    }
+    clean(t)
+}
+
+priv fn keyword(s: str) -> str {
+    let i: u64 = 0
+    while i < s.len() {
+        let ch = s.decode_char(i)
+        if ch.c == ':' || std.text.is_whitespace(ch.c) { break }
+        i += ch.len
+    }
+    s[0..i].clone()
+}
+
+priv fn parse_title_rest(s: str) -> Option<str> {
+    let t = clean_quoted(s[5..s.len()])
+    if t.is_empty() { .None } else { .Some(t) }
+}
+
+priv fn clean(s: str) -> str {
+    let t = trim_unicode(s).to_owned()
+    if t.len() >= 2 && t.starts_with("`") && t.ends_with("`") && !t[1..t.len()-1].contains("`") {
+        t = t[1..t.len()-1].clone()
+    }
+    let out = ""
+    let i: u64 = 0
+    let start: u64 = 0
+    while i < t.len() {
+        if !(t.byte(i) is '<' | '#' | '&' | '\\') {
+            i += 1
+            continue
+        }
+        out.push(t[start..i])
+        let rest = t[i..t.len()]
+        let br = rest.len() >= 4 && rest.starts_with("<") &&
+            std.text.ascii_lower(rest.byte(1)) == 'b' && std.text.ascii_lower(rest.byte(2)) == 'r'
+        let (rep,len): (str,u64) = if br && rest.byte(3) == '>' { ("\n",4) }
+        else if br && rest[3..rest.len()].starts_with("/>") { ("\n",5) }
+        else if br && rest[3..rest.len()].starts_with(" />") { ("\n",6) }
+        else if rest.starts_with("\\n") { ("\n",2) }
+        else if rest.starts_with("#quot;") || rest.starts_with("&quot;") { ("\"",6) }
+        else if rest.starts_with("#59;") { (";",4) }
+        else if rest.starts_with("#35;") { ("#",4) }
+        else if rest.starts_with("&amp;") { ("&",5) }
+        else if rest.starts_with("&lt;") { ("<",4) }
+        else if rest.starts_with("&gt;") { (">",4) }
+        else if rest.starts_with("&apos;") || rest.starts_with("#apos;") { ("'",6) }
+        else { (rest[0..1].clone(),1) }
+        out.push(rep)
+        i += len
+        start = i
+    }
+    out.push(t[start..t.len()])
+    if !out.contains("\n") { return trim_unicode(out).to_owned() }
+    let lines: Vec<str> = []
+    for line in out.lines() { lines.push(trim_unicode(line).to_owned()) }
+    std.text.join(lines,"\n")
+}
+
+priv fn word(line: str,w: str) -> Option<str> {
+    if !line.starts_with(w) { return .None }
+    if line.len() > w.len() && !std.text.is_whitespace(line.decode_char(w.len()).c) { return .None }
+    .Some(trim_unicode(line[w.len()..line.len()]).to_owned())
+}
+
+priv fn statements(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let quoted = false
+    let escaped = false
+    let brackets: u64 = 0
+    for i in 0..=line.len() {
+        if i < line.len() {
+            let c = line.byte(i)
+            if escaped {
+                escaped = false
+                continue
+            }
+            if quoted {
+                escaped = c == '\\'
+                quoted = c != '"'
+                continue
+            }
+            if c == '"' { quoted = true }
+            if c is '[' | '(' | '{' { brackets += 1 }
+            if brackets > 0 && (c is ']' | ')' | '}') { brackets -= 1 }
+            if c != ';' || brackets != 0 || ends_with_entity(line[start..i]) { continue }
+        }
+        let stmt = trim_unicode(line[start..i]).to_owned()
+        if !stmt.is_empty() && !stmt.starts_with("%%") { out.push(stmt) }
+        start = i+1
+    }
+    out
+}
+
+// A semicolon can end an entity or a CSS declaration, including a numeric hex colour.
+priv fn ends_with_entity(s: str) -> bool {
+    let tail = std.text.ascii_lower_str(s[s.floor_char_boundary(s.len()-std.num.min(5u64,s.len()))..s.len()].clone())
+    for name in ["&amp","&lt","&gt","&quot","&apos","#quot","#apos"] {
+        if tail.ends_with(name) { return true }
+    }
+    let i = s.len()
+    while i > 0 && std.text.is_ascii_digit(s.byte(i-1)) { i -= 1 }
+    let digits = s.len()-i
+    if digits == 0 || digits > 6 || i == 0 || s.byte(i-1) != '#' { return false }
+    let trimmed = trim_unicode(s)
+    let t = std.text.ascii_lower_str(keyword(trimmed))
+    for directive in ["style","classdef","linkstyle"] {
+        if t == directive && std.text.is_whitespace(trimmed.decode_char(t.len()).c) { return false }
+    }
+    if !(digits is 3 | 4 | 6) { return true }
+    let before = trim_unicode(s[0..i-1])
+    if !before.ends_with(":") { return true }
+    let name = std.text.ascii_lower_str(trim_unicode(before[0..before.len()-1]).to_owned())
+    for prop in ["fill","stroke","color","background","background-color"] {
+        if !name.ends_with(prop) { continue }
+        let at = name.len()-prop.len()
+        if at == 0 { return false }
+        let c = name.decode_char(name.floor_char_boundary(at-1)).c
+        if c != '_' && c != '-' && !std.text.is_alphanumeric(std.text.Char(c)) { return false }
+    }
+    true
+}
+
+pub struct Cur { priv s: str, priv i: u64 = 0 }
+
+pub fn Cur.new(s: str) -> Cur { Cur { s:s.clone() } }
+pub fn Cur.rest(c: Cur) -> view str from { c } { c.s[c.i..c.s.len()] }
+pub fn Cur.done(c: Cur) -> bool { c.i >= c.s.len() }
+pub fn Cur.peek(c: Cur) -> Option<u32> {
+    if c.done() { .None } else { .Some(c.s.decode_char(c.i).c) }
+}
+pub fn Cur.peek2(c: Cur) -> Option<u32> {
+    if c.done() { return .None }
+    let at = c.i+c.s.decode_char(c.i).len
+    if at == c.s.len() { .None } else { .Some(c.s.decode_char(at).c) }
+}
+pub fn Cur.bump(mut c: Cur) {
+    if !c.done() { c.i += c.s.decode_char(c.i).len }
+}
+pub fn Cur.eat(mut c: Cur,t: str) -> bool {
+    if !c.rest().starts_with(t) { return false }
+    c.i += t.len()
+    true
+}
+pub fn Cur.skip_ws(mut c: Cur) {
+    while !c.done() && std.text.is_whitespace(c.s.decode_char(c.i).c) { c.bump() }
+}

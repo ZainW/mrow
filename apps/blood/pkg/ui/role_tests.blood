@@ -1,0 +1,146 @@
+/// `View.role`: a control drawn from plain nodes says what it is, the tree a screen reader walks
+/// carries that, and a host that doesn't know the role is told what the node was without it.
+namespace ui.role_tests
+
+@derive(Copy, Eq, Show)
+priv enum Msg { Press }
+
+@derive(Copy)
+priv struct Roles {
+    /// Whether the middle tab is the open one.
+    second: bool = false
+    /// Whether the picture says it is one.
+    pictured: bool = true
+}
+
+priv fn roles_draw(s: Roles, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { w: .Fixed(300.0), h: .Fixed(300.0) }) { mut v =>
+        v.row("tabs", ui.Box { w: .Fixed(300.0), h: .Fixed(30.0) }) { mut v =>
+            v.role(.TabList)
+            v.name("Review")
+            for i in 0u64..3u64 {
+                v.row("tab${i}", ui.Box { w: .Fixed(100.0), h: .Fixed(30.0) }) { mut v =>
+                    v.on_click(.Press)
+                    v.role(.Tab)
+                    v.name(if i == 0u64 { "Overview" } else if i == 1u64 { "Changes" } else { "Conversation" })
+                    v.position(i + 1u64, 3u64)
+                    v.describe(if (i == 1u64) == s.second { ui.SELECTED } else { 0u8 }, "")
+                }
+            }
+        }
+        // A picture is a box like any other until it says what it is.
+        v.rect("avatar", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0) })
+        if s.pictured {
+            v.role(.Image)
+            v.name("Maya Lindqvist")
+        }
+        // A gap is nothing to a screen reader, unless it is the rule between two groups.
+        v.spacer("rule", .Fixed(300.0), .Fixed(1.0))
+        if s.pictured { v.role(.Separator) }
+        v.rect("check", ui.Box { w: .Fixed(40.0), h: .Fixed(20.0) })
+        v.on_click(.Press)
+        v.role(.Checkbox)
+        v.name("Viewed")
+        v.describe(ui.CHECKED, "")
+        // A button that says nothing of itself is a button still.
+        v.rect("plain", ui.Box { w: .Fixed(40.0), h: .Fixed(20.0) })
+        v.on_click(.Press)
+        v.name("Approve")
+        v.field("search", "Search", "", ui.FieldSpec { w: .Fixed(200.0), h: .Fixed(24.0) }, |move _typed| Msg.Press)
+        v.role(.Status)
+    }
+}
+
+/// The tree's node for `id`, or an embed (which nothing here is) when it has none.
+priv fn sem_of(w: ui.Scene<Msg>, id: ui.Id) -> ui.engine.Sem {
+    w.a11y.node(id) ?? ui.engine.Sem {
+        id: ui.Id.none(), parent: ui.Id.none(), role: ui.engine.Role.Embed, label_at: 0u32, label_len: 0u32, label: 0u64,
+        value_at: 0u32, value_len: 0u32, value: 0u64, flags: 0u8, pos_in_set: 0u64, set_size: 0u64, bounds: ui.Rect.zero()
+    }
+}
+
+priv fn roles_open(s: Roles) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(64, 300.0, 300.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, roles_draw)
+    w
+}
+
+test "a control says what it is: a tab, a picture, a checkbox, in the tree a screen reader walks" {
+    let w = roles_open(Roles {})
+    let root = ui.key("root")
+    let tabs = root.child("tabs")
+    assert w.a11y.speak(tabs) == "Review, tab list"
+    assert w.a11y.speak(tabs.child("tab0")) == "Overview, tab, selected, 1 of 3"
+    assert w.a11y.speak(tabs.child("tab1")) == "Changes, tab, 2 of 3"
+    assert w.a11y.speak(root.child("avatar")) == "Maya Lindqvist, image"
+    assert w.a11y.speak(root.child("check")) == "Viewed, checkbox, checked"
+    assert w.a11y.speak(root.child("plain")) == "Approve, button"
+    // A text field keeps its own role, whatever is said after it.
+    let field = sem_of(w, root.child("search"))
+    assert field.role is .TextField
+    // What the node was without the role is kept beside it.
+    let tab = sem_of(w, tabs.child("tab0"))
+    assert tab.role is .Tab && tab.base is .Some(.Button)
+    let strip = sem_of(w, tabs)
+    assert strip.role is .TabList && strip.base is .Some(.Group)
+    let pic = sem_of(w, root.child("avatar"))
+    assert pic.role is .Image && pic.base is .Some(.Group)
+    // A host is sent the role where it knows it, and the old one where it doesn't.
+    let sent = tab.to_abi(0u32, 0u32).role
+    assert sent == (if std.os.target() is .Linux | .MacOs { ui.engine.Role.Tab.raw() } else { ui.engine.Role.Button.raw() })
+    let plain = sem_of(w, root.child("plain"))
+    assert plain.base is .None && plain.to_abi(0u32, 0u32).role == ui.engine.Role.Button.raw()
+    assert field.base is .None
+}
+
+test "a gap that says no role is left out of the tree, and a role taken back is a change" {
+    let w = roles_open(Roles { pictured: false })
+    let root = ui.key("root")
+    assert w.a11y.speak(root.child("avatar")) == "group"
+    assert w.a11y.node(root.child("rule")) is .None
+    w.invalidate()
+    let _ = w.step_with(Roles {}, mut ui.FakeShell {}, ui.OutlineText {}, roles_draw)
+    assert w.a11y.speak(root.child("avatar")) == "Maya Lindqvist, image"
+    assert w.a11y.speak(root.child("rule")) == "separator"
+    w.invalidate()
+    let _ = w.step_with(Roles { pictured: false }, mut ui.FakeShell {}, ui.OutlineText {}, roles_draw)
+    assert w.a11y.speak(root.child("avatar")) == "group"
+    assert w.a11y.node(root.child("rule")) is .None
+    // The open tab moving is said of both tabs.
+    w.invalidate()
+    let _ = w.step_with(Roles { second: true }, mut ui.FakeShell {}, ui.OutlineText {}, roles_draw)
+    let tabs = ui.key("root").child("tabs")
+    assert w.a11y.speak(tabs.child("tab1")) == "Changes, tab, selected, 2 of 3"
+    assert w.a11y.speak(tabs.child("tab0")) == "Overview, tab, 1 of 3"
+}
+
+test "every role has its own number, the header's, and a name to say" {
+    let seen: Vec<str> = []
+    for raw in 0u8..31u8 {
+        let role = ui.engine.Role.of_raw(raw)
+        assert role.raw() == raw
+        let name = role.name()
+        assert !name.is_empty() && !seen.contains(name)
+        seen.push(name)
+    }
+    // A number no role has is a group, not a guess.
+    assert ui.engine.Role.of_raw(31u8) is .Group && ui.engine.Role.of_raw(255u8) is .Group
+    assert ui.engine.Role.Tab.name() == "tab" && ui.engine.Role.ListBox.name() == "list box"
+    assert ui.engine.Role.Region.raw() == 30u8 && ui.engine.Role.Image.raw() == ui.engine.ROLE_EVERY_HOST + 1u8
+    provide { std.sys.FsSys, std.sys.SystemFs } {
+        let header: str = std.sys.Fs.read_text("pkg/ui/ui_host_abi.h")?
+        let defined: u64 = 0u64
+        for line in header.split("\n") {
+            if !line.starts_with("#define UI_A11Y_ROLE_") { continue }
+            let words: Vec<str> = []
+            for word in line.split(" ") { if !word.is_empty() { words.push(word.clone()) } }
+            assert words.len() == 3
+            assert words[2] == "${defined}u"
+            assert !ui.engine.Role.of_raw(defined.to_u8()).token().is_empty()
+            defined = defined + 1u64
+        }
+        assert defined == 31u64
+        assert header.contains("#define UI_A11Y_ROLE_TAB         18u")
+    }
+}

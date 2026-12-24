@@ -1,0 +1,107 @@
+namespace mrow.fixtures
+
+pub fn picture_files() -> Vec<data.FileDiff> {
+    let logo = "assets/brand/logo.png"
+    let banner = "docs/img/export-banner.png"
+    let legacy = "assets/icons/legacy-export.png"
+    let svg = "assets/icons/export.svg"
+    let other = "fixtures/not-a-picture.png"
+    let deleted = file(legacy, legacy, "", false)
+    deleted.deleted_file = true
+    [file(logo, logo, "", false), file(banner, banner, "", true), deleted, file(svg, svg, DIFF_EXPORT_SVG, false), file(other, other, "", false)]
+}
+
+pub fn pictures() -> Vec<(str, bool, Vec<u8>)> {
+    [
+        ("assets/brand/logo.png", false, logo(320, 200, [0.18, 0.44, 0.87], false)),
+        ("assets/brand/logo.png", true, logo(400, 240, [0.12, 0.54, 0.44], true)),
+        ("docs/img/export-banner.png", true, banner(560, 180)),
+        ("assets/icons/legacy-export.png", false, icon(16)),
+        ("assets/icons/export.svg", false, std.bytes.of_str(EXPORT_SVG[0])),
+        ("assets/icons/export.svg", true, std.bytes.of_str(EXPORT_SVG[1])),
+        ("fixtures/not-a-picture.png", false, std.bytes.of_str("placeholder\n")),
+        ("fixtures/not-a-picture.png", true, std.bytes.of_str("placeholder, until the art lands\n")),
+    ]
+}
+
+priv fn over(under: [f32; 4], colour: [f32; 3], coverage: f32) -> [f32; 4] {
+    let cover = std.num.clamp(coverage, 0.0, 1.0)
+    let alpha = cover + under[3] * (1.0 - cover)
+    let ink: [f32; 4] = [0.0, 0.0, 0.0, alpha]
+    if alpha > 0.0 {
+        for c in 0..3 { ink[c] = (colour[c] * cover + under[c] * under[3] * (1.0 - cover)) / alpha }
+    }
+    ink
+}
+
+priv fn disc(x: f32, y: f32, cx: f32, cy: f32, r: f32) -> f32 {
+    let dx = x - cx
+    let dy = y - cy
+    r - (dx * dx + dy * dy).sqrt() + 0.5
+}
+
+priv fn tile(x: f32, y: f32, rect: [f32; 4], r: f32) -> f32 {
+    let dx = (x - (rect[0] + rect[2] / 2.0)).abs() - (rect[2] / 2.0 - r)
+    let dy = (y - (rect[1] + rect[3] / 2.0)).abs() - (rect[3] / 2.0 - r)
+    let a = std.num.max(dx, 0.0)
+    let b = std.num.max(dy, 0.0)
+    r - (a * a + b * b).sqrt() - std.num.min(std.num.max(dx, dy), 0.0) + 0.5
+}
+
+priv fn png(w: u32, h: u32, ink: |f32, f32| -> [f32; 4]) -> Vec<u8> {
+    let pixels: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4)
+    for y in 0..h.to_u64() {
+        for x in 0..w.to_u64() {
+            for v in ink(x.to_f32() + 0.5, y.to_f32() + 0.5) {
+                pixels.push((std.num.clamp(v, 0.0, 1.0) * 255.0).round().to_u8())
+            }
+        }
+    }
+    image.png_encode(image.Image { w, h, pixels }) ?? []
+}
+
+priv const CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+
+priv fn logo(w: u32, h: u32, tint: [f32; 3], redrawn: bool) -> Vec<u8> {
+    let side = h.to_f32() * 0.7
+    let left = h.to_f32() * 0.15
+    let top = left
+    let cx = left + side / 2.0
+    let cy = top + side / 2.0
+    let words = left + side + h.to_f32() * 0.14
+    png(w, h, { x, y => {
+        let ink = over(CLEAR, tint, tile(x, y, [left, top, side, side], side * if redrawn { 0.3 } else { 0.18 }))
+        ink = over(ink, [1.0, 1.0, 1.0], std.num.min(disc(x, y, cx, cy, side * 0.27), -disc(x, y, cx, cy, side * 0.14) + 1.0))
+        ink = over(ink, [0.23, 0.23, 0.21], tile(x, y, [words, cy - 26.0, (w.to_f32() - words) * 0.72, 14.0], 7.0))
+        ink = over(ink, [0.62, 0.61, 0.57], tile(x, y, [words, cy + 2.0, (w.to_f32() - words) * 0.48, 14.0], 7.0))
+        if redrawn {
+            ink = over(ink, [0.93, 0.55, 0.2], disc(x, y, left + side * 0.82, top + side * 0.18, side * 0.1))
+            ink = over(ink, [0.62, 0.61, 0.57], tile(x, y, [words, cy + 30.0, (w.to_f32() - words) * 0.3, 14.0], 7.0))
+        }
+        ink
+    } })
+}
+
+priv fn banner(w: u32, h: u32) -> Vec<u8> {
+    let colours: [[f32; 3]; 3] = [[0.18, 0.44, 0.87], [0.23, 0.6, 0.36], [0.85, 0.51, 0.17]]
+    png(w, h, { x, y => {
+        let t = x / w.to_f32()
+        let ink: [f32; 4] = [0.11 + 0.05 * t, 0.13 + 0.07 * t, 0.2 + 0.12 * t, 1.0]
+        for i in 0..3 {
+            let left = 28.0 + i.to_f32() * 118.0
+            ink = over(ink, [0.96, 0.95, 0.93], tile(x, y, [left, 40.0, 100.0, 100.0], 12.0) * 0.92)
+            ink = over(ink, colours[i], tile(x, y, [left + 14.0, 96.0, 40.0 + i.to_f32() * 14.0, 26.0], 6.0))
+            ink = over(ink, [0.72, 0.7, 0.65], tile(x, y, [left + 14.0, 58.0, 56.0, 9.0], 4.5))
+        }
+        let rise = 140.0 - (x - 400.0) * 0.55
+        if x > 400.0 && x < w.to_f32() - 28.0 { ink = over(ink, [0.95, 0.72, 0.28], 2.5 - (y - rise).abs()) }
+        ink
+    } })
+}
+
+priv fn icon(side: u32) -> Vec<u8> {
+    let half = side.to_f32() / 2.0
+    png(side, side, { x, y =>
+        over(over(CLEAR, [0.85, 0.3, 0.26], disc(x, y, half, half, half - 1.0)), [1.0, 1.0, 1.0], disc(x, y, half, half, half * 0.35))
+    })
+}

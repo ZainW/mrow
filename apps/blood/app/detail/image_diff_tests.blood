@@ -1,0 +1,445 @@
+namespace mrow.detail.image_diff
+
+priv const LOGO: str = "assets/brand/logo.png"
+priv const BANNER: str = "docs/img/export-banner.png"
+priv const LEGACY: str = "assets/icons/legacy-export.png"
+priv const SVG: str = "assets/icons/export.svg"
+priv const OTHER: str = "fixtures/not-a-picture.png"
+
+priv struct Window {
+    priv app: mrow.App
+    priv scene: ui.Scene<mrow.Msg>
+    priv keys: Map<str, str>
+    priv time: u64 = 0
+}
+
+priv fn page(app: mrow.App, mut v: ui.View<mrow.Msg>) {
+    view(app, mrow.layout.frame(app, mrow.MAIN, v.width()), mut v)
+}
+
+priv fn dispatch(mut app: mrow.App, move msg: mrow.Msg, move cmds: ui.Cmds<mrow.Msg>) -> ui.Cmds<mrow.Msg> {
+    let fx = mrow.Fx {}
+    mrow.on(mut app, move msg, mut fx)
+    for effect in move fx.effects { app.pending.push(move effect) }
+    cmds
+}
+
+priv fn Window.draw(mut w: Window) {
+    let _ = w.scene.step_with(w.app, mut ui.FakeShell {}, ui.OutlineText {}, page)
+    w.app.images.begin()
+    follow(mut w.app, w.scene, ui.key("pictures"))
+    let jobs = w.app.images.take_jobs(1.0)
+    if !jobs.is_empty() {
+        for job in move jobs { assert w.app.images.land(mrow.images.decode(move job)) }
+        w.scene.invalidate()
+        let _ = w.scene.step_with(w.app, mut ui.FakeShell {}, ui.OutlineText {}, page)
+    }
+}
+
+priv fn Window.input(mut w: Window, event: ui.Input) {
+    w.scene.input_with(mut w.app, event, page, dispatch)
+    w.time += 16_666_667
+    w.scene.input_with(mut w.app, .Tick(w.time), page, dispatch)
+    w.draw()
+}
+
+priv fn Window.press(mut w: Window, key: ui.KeyIn) { w.input(.Key { key }) }
+
+priv fn Window.click(mut w: Window, x: f32, y: f32) {
+    w.input(.Move { x, y })
+    w.input(.Down { x, y })
+    w.input(.Up { x, y })
+}
+
+priv fn Window.wheel(mut w: Window, dy: f32) {
+    w.input(.Wheel { x: 800.0, y: 500.0, dy, precise: true })
+    for _i in 0..12u64 { w.input(.Tick(w.time)) }
+}
+
+priv fn Window.key(w: Window, path: str) -> str { w.keys.lookup(path) ?? "" }
+priv fn Window.row(w: Window, path: str) -> ui.Id { row_id(ui.key("pictures"), w.key(path)) }
+priv fn Window.rect(w: Window, path: str) -> Option<ui.Rect> { w.scene.rect_of(w.row(path)) }
+
+priv fn Window.rows(w: Window) -> Vec<str> {
+    let paths: Vec<str> = []
+    for path in w.keys.keys() { if w.rect(path).is_some() { paths.push(path.clone()) } }
+    paths
+}
+
+priv fn Window.says(w: Window, what: str) -> bool {
+    let d: view ui.engine.Decl = w.scene.slab.v.decl
+    for i in 0..d.len() {
+        let at = d.text_at[i].to_u64()
+        if std.text.from_utf8_lossy(d.bytes[at..at + d.text_len[i].to_u64()]).contains(what) { return true }
+    }
+    false
+}
+
+priv fn Window.controls(w: Window, role: str) -> Vec<ui.Id> {
+    let ids: Vec<ui.Id> = []
+    let sem: view ui.engine.SemTree = w.scene.a11y.curr
+    for i in 0..sem.ids.len() {
+        let node = sem.nodes[i]
+        if node.role.token() == role { ids.push(sem.ids[i]) }
+    }
+    ids
+}
+
+priv fn Window.label(w: Window, id: ui.Id) -> str {
+    let .Some(node) = w.scene.a11y.node(id) else { return "" }
+    let at = node.label_at.to_u64()
+    std.text.from_utf8_lossy(w.scene.a11y.curr.bytes[at..at + node.label_len.to_u64()])
+}
+
+fn column_id(app: mrow.App, id: str, i: u64) -> ui.Id {
+    mrow.detail.kit_diff.picture_id(app, id, i) ?? ui.Id.none()
+}
+fn stage_id(column: ui.Id, key: str) -> ui.Id { row_id(column, key).child("stage") }
+priv fn Window.divider(w: Window, path: str) -> ui.Id {
+    let key = w.key(path)
+    stage_id(ui.key("pictures"), key).child("picture-swipe-$key")
+}
+priv fn Window.swipe(w: Window) -> f32 { w.app.picture_views.of(w.key(LOGO)).swipe }
+
+priv fn side(item: data.MergeRequest, path: str, new: bool) -> data.images.Source {
+    data.images.Source.file(item, path, if new { mrow.fixtures.HEAD } else { mrow.fixtures.PICTURES_BASE })
+}
+
+priv fn put_all(mut app: mrow.App, item: data.MergeRequest) {
+    for (path, new, bytes) in move mrow.fixtures.pictures() {
+        let key = side(item, path, new).key()
+        let _ = app.images.visible.insert(key.clone())
+        app.images.reads.insert(key, .Bytes(move bytes))
+    }
+}
+
+priv fn window(active: bool, mode: data.prefs.PictureMode, at: u64, prepare: |mut mrow.App, data.MergeRequest| -> ()) -> Window fails { std.NotFound } {
+    let app = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let now = data.Date.from_seconds(1772539200)
+    let q = mrow.fixtures.load(now)
+    app.store.load_fixture(q.accounts, q.diffs, q.threads)
+    let visible = app.store.visible_items(now)
+    let request = app.store.at(visible.get(0)?).to_owned()
+    let id = request.id.clone()
+    app.store.select(.Some(id.clone()), now)
+    app.store.diffs.insert(id.clone(), .Loaded(mrow.fixtures.picture_files()))
+    app.store.diff_refs.insert(id.clone(), data.DiffRefs { base_sha: mrow.fixtures.PICTURES_BASE.clone(),
+        start_sha: mrow.fixtures.PICTURES_BASE.clone(), head_sha: mrow.fixtures.HEAD.clone() })
+    app.detail_tabs.insert(id, .Changes)
+    app.store.prefs.experimental_image_diff = active
+    app.store.prefs.picture_mode = mode
+    app.pending_jump = .Some(.File(.Some(at)))
+    let keys: Map<str, str> = Map.new()
+    for f in mrow.fixtures.picture_files() { keys.insert(f.path(), view_key(request, f)) }
+    prepare(mut app, request)
+    for job in move app.images.take_jobs(1.0) { assert app.images.land(mrow.images.decode(move job)) }
+    let w = Window { app, keys, scene: ui.Scene.open<mrow.Msg>(512, 1240.0, 820.0) }
+    w.draw()
+    w
+}
+
+test "off a picture says what it always said and nothing is asked for" {
+    let w = window(false, .Side, 0, { app, _ => app.images.offline = false })?
+    defer w.scene.close()
+    assert w.rows().is_empty()
+    assert w.says("No changes to show (binary or mode change).")
+    let .Some(item) = w.app.store.selected() else { assert false; return }
+    for new in [false, true] { assert !w.app.images.asked(side(item, LOGO, new)) }
+}
+
+test "offline a picture keeps its notice and is asked for once it can be" {
+    let w = window(true, .Side, 0, { _, _ => {} })?
+    defer w.scene.close()
+    assert w.rows().is_empty() && w.says("No changes to show (binary or mode change).")
+    let .Some(item) = w.app.store.selected() else { assert false; return }
+    assert !w.app.images.asked(side(item, LOGO, true))
+}
+
+test "a picture is asked for once its row is on screen and not before" {
+    let w = window(true, .Side, 0, { app, item =>
+        app.images.offline = false
+        for (path, new, bytes) in move mrow.fixtures.pictures() {
+            if path == LOGO || path == BANNER { app.images.reads.insert(side(item, path, new).key(), .Bytes(move bytes)) }
+        }
+    })?
+    defer w.scene.close()
+    let below = w.rect(LEGACY).get()?
+    assert below.y > 820.0 && below.h == HEIGHT
+    assert w.app.picture_views.seen.contains(w.key(LOGO)) && w.app.picture_views.seen.contains(w.key(BANNER))
+    assert !w.app.picture_views.seen.contains(w.key(LEGACY))
+    let .Some(item) = w.app.store.selected() else { assert false; return }
+    assert !w.app.images.asked(side(item, LEGACY, false))
+    assert !w.app.images.asked(side(item, SVG, true))
+    let key = side(item, LEGACY, false).key()
+    for (path, _, bytes) in move mrow.fixtures.pictures() {
+        if path == LEGACY { w.app.images.reads.insert(key.clone(), .Bytes(move bytes)) }
+    }
+    for _i in 0..4u64 { w.wheel(200.0) }
+    assert w.rect(LEGACY).get()?.y < 820.0
+    assert w.app.picture_views.seen.contains(w.key(LEGACY))
+}
+
+test "the row is one height whatever it shows" {
+    let loading = window(true, .Side, 0, { app, item =>
+        put_all(mut app, item)
+        for new in [false, true] {
+            let key = side(item, LOGO, new).key()
+            let _ = app.images.reads.remove(key)
+            let _ = app.images.held.insert(key)
+        }
+    })?
+    defer loading.scene.close()
+    assert loading.rect(LOGO).get()?.h == HEIGHT
+    assert loading.controls("status").any({ id => loading.label(id) == "Loading the picture" })
+    for mode in data.prefs.PICTURE_MODES {
+        let w = window(true, mode, 0, put_all)?
+        defer w.scene.close()
+        assert w.rect(LOGO).get()?.h == HEIGHT
+        assert w.says("Resized from 320 × 200 to 400 × 240")
+        assert w.says("320 × 200 · ") && w.says("400 × 240 · ")
+    }
+    let failed = window(true, .Side, 0, { app, item =>
+        put_all(mut app, item)
+        app.images.reads.insert(side(item, LOGO, false).key(), .Failed("404 Not Found"))
+        app.images.reads.insert(side(item, BANNER, true).key(), .TooLarge)
+    })?
+    defer failed.scene.close()
+    assert failed.rect(LOGO).get()?.h == HEIGHT
+    assert failed.says("Couldn’t load this picture") && failed.says("404 Not Found") && failed.says("Try Again")
+    assert failed.rect(BANNER).get()?.h == HEIGHT && failed.says("Too large to compare here")
+    let single = window(true, .Swipe, 1, put_all)?
+    defer single.scene.close()
+    assert single.rect(BANNER).get()?.h == HEIGHT && single.rect(LEGACY).get()?.h == HEIGHT
+    assert single.says("Added") && single.says("Deleted") && single.says("560 × 180 · ") && single.says("16 × 16 · ")
+    let dividers = single.controls("slider")
+    assert !dividers.is_empty()
+    for id in dividers { assert id == single.divider(LOGO) || id == single.divider(SVG) }
+}
+
+test "a file that is no picture after all gets its notice back" {
+    let w = window(true, .Side, 0, put_all)?
+    defer w.scene.close()
+    for _i in 0..12u64 { w.wheel(300.0) }
+    assert w.rows().contains(SVG)
+    assert !w.rows().contains(OTHER)
+    assert w.says("No changes to show (binary or mode change).")
+}
+
+test "an svg is compared over its lines and says its text is not drawn" {
+    let w = window(true, .Side, 3, put_all)?
+    defer w.scene.close()
+    assert w.rect(SVG).get()?.h == HEIGHT
+    assert w.says("its text isn’t drawn") && w.says("120 × 120 · ")
+    assert w.says("stroke-linecap")
+}
+
+test "trying again asks for the side that failed" {
+    let w = window(true, .Side, 0, { app, item =>
+        put_all(mut app, item)
+        app.images.reads.insert(side(item, LOGO, false).key(), .Failed("timed out"))
+    })?
+    defer w.scene.close()
+    let id = w.row(LOGO).child("message").child("callout").child("body").child("again").child("picture-retry-${w.key(LOGO)}")
+    let rect = w.scene.rect_of(id).get()?
+    w.app.images.offline = true
+    w.click(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0)
+    let .Some(item) = w.app.store.selected() else { assert false; return }
+    assert !w.app.images.asked(side(item, LOGO, false))
+    assert w.app.images.asked(side(item, LOGO, true))
+}
+
+test "the swipes divider moves with the arrow keys as a slider" {
+    let w = window(true, .Swipe, 0, put_all)?
+    defer w.scene.close()
+    let id = w.divider(LOGO)
+    assert w.controls("slider").contains(id)
+    assert w.label(id) == "Divider between the old picture and the new"
+    assert w.swipe() == 0.5
+    w.press(.Tab)
+    w.press(.Tab)
+    assert w.scene.focused() == id
+    w.input(.Focus { id })
+    assert w.scene.focused() == id
+    w.press(.Right)
+    assert (w.swipe() - 0.52).abs() < 1e-4
+    w.press(.Left)
+    w.press(.Left)
+    assert (w.swipe() - 0.48).abs() < 1e-4
+    w.press(.End)
+    assert w.swipe() == 1.0
+    w.press(.Right)
+    assert w.swipe() == 1.0
+    w.press(.Home)
+    assert w.swipe() == 0.0
+}
+
+test "the divider goes where the pointer is and a double click puts it back" {
+    let w = window(true, .Swipe, 0, put_all)?
+    defer w.scene.close()
+    let id = w.divider(LOGO)
+    assert w.controls("slider").contains(id)
+    let rect = w.scene.rect_of(id).get()?
+    let y = rect.y + rect.h / 2.0
+    let x = rect.x + rect.w * 0.25
+    w.input(.Move { x, y })
+    assert w.scene.cursor() == .ResizeEW
+    w.input(.Down { x, y })
+    assert (w.swipe() - 0.25).abs() < 0.01
+    w.input(.Move { x: rect.x + rect.w * 0.8, y })
+    assert (w.swipe() - 0.8).abs() < 0.01
+    w.input(.Move { x: rect.x + rect.w + 300.0, y })
+    assert w.scene.cursor() == .ResizeEW
+    w.input(.Up { x: rect.x + rect.w + 300.0, y })
+    assert w.swipe() == 1.0
+    assert w.scene.rect_of(id).get()? == rect
+    for _i in 0..2u64 { w.click(rect.x + rect.w * 0.3, y) }
+    assert w.swipe() == 0.5
+}
+
+test "the way of comparing is one setting and picking it redraws at once" {
+    let w = window(true, .Side, 0, put_all)?
+    defer w.scene.close()
+    assert w.controls("slider").is_empty()
+    let onion = w.row(LOGO).child("bar").child("mode").index(2)
+    assert w.label(onion) == "Onion" && w.says("Onion")
+    let rect = w.scene.rect_of(onion).get()?
+    w.click(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0)
+    assert w.app.store.prefs.picture_mode == .Onion
+    let opacity = w.controls("slider").get(0)?
+    assert w.label(opacity) == "Opacity of the new picture"
+    assert w.rect(LOGO).get()?.h == HEIGHT
+}
+
+test "escape puts the swipe back and page keys take ten steps" {
+    let w = window(true, .Swipe, 0, put_all)?
+    defer w.scene.close()
+    let rect = w.scene.rect_of(w.divider(LOGO)).get()?
+    let x = rect.x + rect.w * 0.2
+    let y = rect.y + rect.h * 0.5
+    w.input(.Down { x, y })
+    assert (w.swipe() - 0.2).abs() < 1e-4
+    w.press(.Escape)
+    w.input(.Up { x, y })
+    assert w.swipe() == 0.5
+    w.press(.PageUp)
+    assert (w.swipe() - 0.7).abs() < 1e-4
+    w.press(.PageDown)
+    assert (w.swipe() - 0.5).abs() < 1e-4
+}
+
+test "opacity keeps its own place for each file and leaves the divider alone" {
+    let w = window(true, .Onion, 0, put_all)?
+    defer w.scene.close()
+    let id = w.controls("slider").get(0)?
+    let rect = w.scene.rect_of(id).get()?
+    w.click(rect.x + 9.0 + (rect.w - 18.0) * 0.75, rect.y + rect.h / 2.0)
+    assert (w.app.picture_views.of(w.key(LOGO)).onion - 0.75).abs() < 1e-4
+    w.press(.Home)
+    assert w.app.picture_views.of(w.key(LOGO)).onion == 0.0
+    w.press(.End)
+    assert w.app.picture_views.of(w.key(LOGO)).onion == 1.0
+    assert w.app.picture_views.of(w.key(SVG)).onion == 0.5
+    assert w.swipe() == 0.5
+}
+
+test "a press on a side opens both in the viewer the old a step from the new" {
+    let w = window(true, .Side, 0, put_all)?
+    defer w.scene.close()
+    let sides: Vec<ui.Id> = []
+    let labels: Vec<str> = []
+    for node in w.scene.a11y.curr.nodes {
+        if node.role == .Button && w.label(node.id).starts_with("Open Image: logo.png") {
+            sides.push(node.id)
+            labels.push(w.label(node.id))
+        }
+    }
+    assert labels == ["Open Image: logo.png, before", "Open Image: logo.png, after"]
+    let old = w.scene.rect_of(sides[0]).get()?
+    let new = w.scene.rect_of(sides[1]).get()?
+    assert (new.w / old.w - 1.0).abs() < 0.01
+    w.press(.Tab)
+    for id in sides {
+        w.press(.Tab)
+        assert w.scene.focused() == id
+    }
+    w.input(.Move { x: new.x + new.w / 2.0, y: new.y + new.h / 2.0 })
+    assert w.scene.cursor() == .Pointer
+    w.click(new.x + new.w / 2.0, new.y + new.h / 2.0)
+    let .Some(shown) = w.app.lightbox.shown else { assert false; return }
+    assert shown.entries.len() == 2 && shown.at == 1
+    assert !shown.thread
+    assert !mrow.lightbox.follow(mut w.app, true)
+    assert w.app.lightbox.shown.is_some()
+}
+
+priv fn location(source: Option<data.images.Source>) -> Option<(str, str)> {
+    if source is .Some(.File { path, sha, .. }) { .Some((path.clone(), sha.clone())) } else { .None }
+}
+
+test "a side is where the file was and where it is" {
+    let w = window(true, .Side, 0, { _, _ => {} })?
+    defer w.scene.close()
+    let .Some(request) = w.app.store.selected() else { assert false; return }
+    let item = request.to_owned()
+    let list = mrow.fixtures.picture_files()
+    let (old, new) = sources(w.app, item, list[0]).get()?
+    assert location(old) == .Some((LOGO.clone(), mrow.fixtures.PICTURES_BASE.clone()))
+    assert location(new) == .Some((LOGO.clone(), mrow.fixtures.HEAD.clone()))
+    let moved = list[0].clone()
+    moved.old_path = "assets/logo.png"
+    moved.renamed_file = true
+    let renamed = sources(w.app, item, moved).get()?
+    assert location(renamed.0).get()?.0 == "assets/logo.png"
+    assert location(renamed.1).get()?.0 == LOGO
+    let added = sources(w.app, item, list[1]).get()?
+    assert added.0.is_none() && added.1.is_some()
+    let deleted = sources(w.app, item, list[2]).get()?
+    assert deleted.0.is_some() && deleted.1.is_none()
+    let _ = w.app.store.diff_refs.remove(item.id)
+    assert sources(w.app, item, list[0]).is_none()
+}
+
+test "which files are compared" {
+    let list = mrow.fixtures.picture_files()
+    assert compares(list[0]) && compares(list[1]) && compares(list[2])
+    assert compares(list[3])
+    let text = mrow.fixtures.filter_files(["web/src/exports.ts"]).get(0)?
+    assert !compares(text)
+    let named = text.clone()
+    named.new_path = "docs/shot.png"
+    named.old_path = "docs/shot.png"
+    assert !compares(named)
+}
+
+test "what changed is said in words" {
+    assert dimensions((640.0, 400.4)) == "640 × 400"
+    assert size_text(1) == "1 byte"
+    assert size_text(812) == "812 bytes"
+    assert size_text(12_700) == "12.4 KB"
+    assert size_text(340 * 1024) == "340 KB"
+    assert size_text(3_400_000) == "3.2 MB"
+    assert bytes_change(1000, 1120) == "+12% bytes"
+    assert bytes_change(1000, 920) == "−8% bytes"
+    assert bytes_change(1000, 1000) == "same bytes"
+    assert bytes_change(100_000, 100_100) == "+<1% bytes"
+    assert bytes_change(1000, 13_500) == "+1250% bytes"
+    assert percent(0.356) == "36%"
+}
+
+priv fn near(a: [f32; 4], b: [f32; 4]) -> bool {
+    for i in 0..4 { if (a[i] - b[i]).abs() >= 1e-5 { return false } }
+    true
+}
+
+test "both sides share one frame and small pictures are drawn larger" {
+    let logo = frame(.Some((320.0, 200.0)), .Some((400.0, 240.0)))
+    assert logo == (400.0, 240.0)
+    assert frame(.Some((800.0, 100.0)), .Some((100.0, 600.0))) == (800.0, 600.0)
+    assert frame(.None, .Some((560.0, 180.0))) == (560.0, 180.0)
+    assert near(placed((320.0, 200.0), logo, true), [0.1, 1.0 / 12.0, 0.8, 200.0 / 240.0])
+    assert near(placed((320.0, 200.0), logo, false), [0.0, 0.0, 0.8, 200.0 / 240.0])
+    assert placed((400.0, 240.0), logo, false) == [0.0, 0.0, 1.0, 1.0]
+    assert enlarged((400.0, 240.0)) == 1.0
+    assert enlarged((16.0, 16.0)) == 6.0
+    assert enlarged((4.0, 2.0)) == 8.0
+}

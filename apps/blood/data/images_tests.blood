@@ -1,0 +1,196 @@
+namespace data.images
+
+test "a picture is told by its paths extension" {
+    for path in ["logo.png", "assets/Hero.PNG", "docs/a b/shot.jpg", "photo.JPEG", "spin.gif", "art/néon.webp", "icons/menu.svg", "hdr.avif", "a.tar.png"] {
+        assert is_picture(path)
+    }
+    for path in ["src/png/reader.rs", "README.md", "Makefile", "png", ".png", "images/.gif", "notes.png.txt", "shot.pngx", "icon.ico", "scan.pdf", "raw.bmp", ""] {
+        assert !is_picture(path)
+    }
+    assert is_svg("icons/Menu.SVG") && !is_svg("icons/menu.png") && !is_svg("svg/readme.md") && !is_svg(".svg")
+}
+
+priv fn upload_of(project: str, secret: str, file: str) -> Option<Source> {
+    .Some(.Upload { project: project.clone(), secret: secret.clone(), file: file.clone() })
+}
+
+priv fn web(url: str) -> Option<Source> { .Some(.Web(url.clone())) }
+
+test "image sources resolve" {
+    let base: Option<str> = .Some("https://gitlab.com/group/sub/project")
+    assert Source.resolve("/uploads/s3cr3t/my%20shot.png", base) == upload_of("group/sub/project", "s3cr3t", "my shot.png")
+    assert Source.resolve("https://gitlab.com/group/sub/project/-/uploads/s3cr3t/a.png", base) == upload_of("group/sub/project", "s3cr3t", "a.png")
+    assert Source.resolve("/-/project/42/uploads/s3cr3t/a.png", base) == upload_of("42", "s3cr3t", "a.png")
+    assert Source.resolve("https://example.com/a.png", base) == web("https://example.com/a.png")
+}
+
+test "a source that's only nearly an upload is what it is" {
+    let base: Option<str> = .Some("https://GitLab.com/group/project")
+    assert Source.resolve("https://gitlab.com/-/project/42/uploads/s/a.png?width=5#x", base) == upload_of("42", "s", "a.png")
+    assert Source.resolve("https://gitlab.com/group/project/uploads/s", base) == web("https://gitlab.com/group/project/uploads/s")
+    assert Source.resolve("uploads/s/a.png", .None) is .None
+    assert Source.resolve("/uploads//a.png", base) is .None && Source.resolve("/uploads/s/", base) is .None
+    for raw in ["", "a.png", "../a.png", "data:image/png;base64,AAAA", "file:///etc/passwd", "javascript:x", "/-/project/42"] { assert Source.resolve(raw, base) is .None }
+    assert Source.resolve("/uploads/s/100%", base) == upload_of("group/project", "s", "100%")
+    assert Source.resolve("/uploads/s/%ff.png", base) == upload_of("group/project", "s", "%ff.png")
+    assert Source.resolve("/uploads/s/%aé.png", base) == upload_of("group/project", "s", "%aé.png")
+}
+
+test "an upload is asked for with its project and its name escaped" {
+    let .Some(named) = upload_of("group/sub-group/my.project", "s3cr3t", "état #1+2.png") else { assert false; return }
+    assert named.upload_path() == .Some("projects/group%2Fsub%2Dgroup%2Fmy%2Eproject/uploads/s3cr3t/%C3%A9tat%20%231%2B2.png")
+    let .Some(numbered) = upload_of("42", "s3cr3t", "a_b-c~d.png") else { assert false; return }
+    assert numbered.upload_path() == .Some("projects/42/uploads/s3cr3t/a_b-c~d.png")
+    assert Source.Web("https://example.com").upload_path() is .None
+}
+
+priv const SHA: str = "6ffcdaf4da01c0de5a57e1c9b1e7b3a2d4c5e6f7"
+
+test "gitlab is asked for a files raw bytes with its path escaped whole" {
+    let gitlab: data.Forge = .Gitlab
+    assert gitlab.file_args("fieldnotes/ledger", "assets/logo.png", SHA)
+        == ["projects/fieldnotes%2Fledger/repository/files/assets%2Flogo.png/raw?ref=6ffcdaf4da01c0de5a57e1c9b1e7b3a2d4c5e6f7&lfs=true"]
+    assert gitlab.file_args("group/sub-group/my.project", "docs/screen shots/état #1+2.png", SHA)
+        == ["projects/group%2Fsub%2Dgroup%2Fmy%2Eproject/repository/files/docs%2Fscreen%20shots%2F%C3%A9tat%20%231%2B2.png/raw?ref=$SHA&lfs=true"]
+    assert gitlab.file_args("a/b", "x.svg", "feature/logo&x=#1") == ["projects/a%2Fb/repository/files/x.svg/raw?ref=feature%2Flogo%26x%3D%231&lfs=true"]
+    // A diff's unchanged lines are read from the same place, as Git keeps them: no `lfs`.
+    assert data.gitlab.file_args("a%2Fb", "src/lib.rs", SHA, false) == ["projects/a%2Fb/repository/files/src%2Flib.rs/raw?ref=$SHA"]
+}
+
+test "github is asked for a files raw bytes with its slashes kept" {
+    let github: data.Forge = .Github
+    let raw = "Accept: application/vnd.github.raw"
+    assert github.file_args("northwind/atlas", "assets/logo.png", SHA) == ["-H", raw.clone(), "repos/northwind/atlas/contents/assets/logo.png?ref=$SHA"]
+    assert github.file_args("northwind/atlas", "docs/screen shots/état #1+2.png", SHA)
+        == ["-H", raw.clone(), "repos/northwind/atlas/contents/docs/screen%20shots/%C3%A9tat%20%231%2B2.png?ref=$SHA"]
+    assert github.file_args("a/b", "x.svg", "feature/logo&x=#1") == ["-H", raw.clone(), "repos/a/b/contents/x.svg?ref=feature%2Flogo%26x%3D%231"]
+}
+
+test "a file at a commit is its own source on the host its request came from" {
+    let item = data.MergeRequest { forge: .Gitlab, host: .Some("gitlab.example.com"), project_path: "fieldnotes/ledger", ..data.samples.request("1") }
+    let old = Source.file(item, "assets/logo.png", "aaa111")
+    let new = Source.file(item, "assets/logo.png", "bbb222")
+    assert old.key() == "file|gitlab|gitlab.example.com|fieldnotes/ledger|aaa111|assets/logo.png"
+    assert old.key() != new.key()
+    assert new == Source.file(item, "assets/logo.png", "bbb222")
+    item.host = .None
+    assert Source.file(item, "a.png", "c").key() == "file|gitlab||fieldnotes/ledger|c|a.png"
+}
+
+priv fn home() -> std.sys.EnvMap fails { std.Malformed } { std.sys.EnvMap.from([("HOME", "/home/me"), ("XDG_CONFIG_HOME", "/config")])? }
+
+test "an upload is fetched once and kept, under the name the Rust app gives it" {
+    let tape = data.cli.Tape.new([data.cli.Reply.ok("a.png", "picture"), data.cli.Reply.ok("gone.png", "{}"), data.cli.Reply.ok("empty.png", "")])
+    defer std.sync.Shared.release_mutex(tape)
+    let env = home()?
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Fixed(move env), data.Cli.Tape(tape) } {
+        let folder = std.path.join(data.paths.config_dir(), "Images")
+        let .Some(source) = upload_of("group/project", "s3cr3t", "a.png") else { assert false; return }
+        assert source.read() == .Bytes(std.bytes.of_str("picture"))
+        assert source.read() == .Bytes(std.bytes.of_str("picture"))
+        let asked = data.cli.heard(tape)
+        assert asked.len() == 1 && asked[0].name == "glab" && asked[0].said == "api projects/group%2Fproject/uploads/s3cr3t/a.png"
+        let kept = std.sys.Fs.list(folder)?
+        assert kept.len() == 1 && kept[0].name == "189d28954143e2c5"
+        // A missing upload is a JSON error, which is no picture and isn't kept.
+        for name in ["gone.png", "empty.png", "refused.png"] {
+            let .Some(gone) = upload_of("group/project", "s3cr3t", name) else { assert false; return }
+            assert gone.read() == .Failed("The picture couldn’t be fetched.")
+        }
+        assert std.sys.Fs.list(folder)?.len() == 1
+    }
+}
+
+test "reading a side asks its own host, and says when it's empty, too large or refused" {
+    let tape = data.cli.Tape.new([
+        data.cli.Reply.ok("logo.png", "picture"),
+        data.cli.Reply.ok("empty.png", ""),
+        data.cli.Reply.ok("huge.png", "x".repeat(PICTURE_CAP + 1)),
+        data.cli.Reply.err("gone.png", "gh: Not Found (HTTP 404)"),
+    ])
+    defer std.sync.Shared.release_mutex(tape)
+    let env = home()?
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Fixed(move env), data.Cli.Tape(tape) } {
+        let item = data.MergeRequest { forge: .Github, host: .Some("git.example.com"), project_path: "northwind/atlas", ..data.samples.request("1") }
+        assert Source.file(item, "logo.png", "c").read() == .Bytes(std.bytes.of_str("picture"))
+        assert Source.file(item, "empty.png", "c").read() == .Failed("The file is empty.")
+        assert Source.file(item, "huge.png", "c").read() == .TooLarge
+        assert Source.file(item, "gone.png", "c").read() == .Failed("gh: Not Found (HTTP 404)")
+        let asked = data.cli.heard(tape)
+        assert asked.len() == 4 && asked[0].name == "gh" && asked[0].on == .Some("git.example.com")
+        assert !std.sys.Fs.exists(std.path.join(data.paths.config_dir(), "Images"))?
+    }
+}
+
+priv fn sample() -> image.Image { image.Image { w: 2, h: 1, pixels: [255, 0, 0, 255, 0, 0, 0, 0] } }
+
+test "what's fetched decodes by what it holds" {
+    for bytes in [image.png_encode(sample())?, image.gif_encode(sample())?, image.webp_encode(sample())?] {
+        let .Some(p) = decode(bytes, 2.0) else { assert false; return }
+        assert p.w == 2 && p.h == 1 && p.size == (2.0, 1.0) && !p.text_lost
+        assert p.pixels[0..4] == [255, 0, 0, 255] && p.pixels[7] == 0
+    }
+    let .Some(photo) = decode(image.jpeg_encode(image.Image { w: 1, h: 1, pixels: [255, 0, 0, 255] }, 90)?, 1.0) else { assert false; return }
+    assert photo.w == 1 && photo.pixels[0] > 240 && photo.pixels[1] < 15
+    assert decode(b"\0\0\0\x20ftypavif\0\0\0\0avifmif1", 1.0) is .None
+    assert decode(b"<html>Not found</html>", 1.0) is .None && decode(b"", 1.0) is .None
+    let whole = image.png_encode(sample())?
+    assert decode(whole[..whole.len() / 2], 1.0) is .None
+}
+
+test "an SVG keeps the size it's written at and is drawn at the scale asked for" {
+    let logo = b"<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"4\"><rect width=\"10\" height=\"4\" fill=\"#00f\"/><text>Mrow</text></svg>"
+    let .Some(p) = decode(logo, 2.0) else { assert false; return }
+    assert p.size == (10.0, 4.0) && p.w == 20 && p.h == 8 && p.text_lost
+    assert p.pixels[0..4] == [0, 0, 255, 255] && p.pixels.len() == 640
+    let .Some(boxed) = decode(b"<svg viewBox=\"0 0 30 60\"><circle r=\"3\"/></svg>", 1.0) else { assert false; return }
+    assert boxed.size == (30.0, 60.0) && !boxed.text_lost
+    assert decode(b"<svg width=\"10\" height=\"4\"><rect", 1.0) is .None
+    assert decode(b"<svg width=\"10\" height=\"4\"><g></svg>", 1.0) is .None
+    assert decode(b"<svg width=\"9000\" height=\"4\"/>", 1.0) is .None
+    let .Some(wide) = decode(b"<svg width=\"8000\" height=\"4\"/>", 4.0) else { assert false; return }
+    assert wide.w == 8192
+    let .Some(plain) = decode(b"<svg width=\"8\" height=\"4\"/>", std.f64.NAN) else { assert false; return }
+    assert plain.w == 8
+}
+
+priv const PIECES: [str; 20] = [
+    "/", "uploads/", "/uploads/", "-/project/", "/-/project/", "https://", "HTTP://", "gitlab.com", "?", "#", "%", "%2F", "%f", "é", "😀", " ", "a.png", "..", "42", "/-",
+]
+
+test "no address stops the reader" (seed: u64) {
+    verify.property(seed: seed, trials: 100) { mut t =>
+        let raw = ""
+        for _ in 0..t.pick(9) { raw.push(PIECES[t.pick(PIECES.len())]) }
+        let base: Option<str> = if t.pick(4) == 0 { .None } else { .Some(if t.pick(2) == 0 { "https://gitlab.com/group/project" } else { raw.clone() }) }
+        match Source.resolve(raw, base) {
+            .Some(.Web(url)) => url.trim() == url && std.text.ascii_lower_str(url).starts_with("http")
+            .Some(.Upload { project, secret, file }) => !project.is_empty() && !secret.is_empty() && !secret.contains("/") && !file.is_empty()
+            .Some(.File { .. }) => false
+            .None => true
+        }
+    }
+}
+
+test "no file stops the decoder" (seed: u64) {
+    let whole: Vec<Vec<u8>> = [image.png_encode(sample())?, image.gif_encode(sample())?, image.webp_encode(sample())?, image.jpeg_encode(sample(), 80)?, std.bytes.of_str("<svg width='9' height='5'><g><path d='M0 0L9 5z' transform='scale(2)'/><text/></g></svg>")]
+    verify.property(seed: seed, trials: 40) { mut t =>
+        let damaged = whole[t.pick(whole.len())].clone()
+        for _ in 0..t.pick(4) { damaged[t.pick(damaged.len())] = t.draw<u8>() }
+        damaged.truncate(t.pick(damaged.len() + 1))
+        match decode(damaged, 1.0) {
+            .Some(p) => p.pixels.len() == p.w.to_u64() * p.h.to_u64() * 4
+            .None => true
+        }
+    }
+}
+
+test "an svg with text in it says the text is lost" {
+    assert !text_lost(std.bytes.of_str(r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="6"><rect width="8" height="6"/></svg>"#))
+    assert text_lost(std.bytes.of_str(r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="6"><text x="1" y="5">hi</text></svg>"#))
+    let png: Vec<u8> = []
+    for b in b"\x89PNG\r\n\x1a\n" { png.push(b) }
+    for _ in 0..5000u64 { png.push(0) }
+    for b in b"<text" { png.push(b) }
+    assert !text_lost(png)
+}

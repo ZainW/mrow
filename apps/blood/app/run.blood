@@ -1,0 +1,650 @@
+namespace mrow
+
+priv fn scoped_draw(id: u64, mut app: App, mut v: ui.View<Msg>) {
+    if !mrow.windows.swap(mut app, id) { return }
+    draw(id, app, mut v)
+    let _ = mrow.windows.swap(mut app, id)
+}
+
+priv fn save_drafts(mut app: App) {
+    if app.drafts_save.save_now(mut app.drafts, changes(app.store), app.wall) is .Some(job) {
+        app.store.jobs.push(move job)
+    }
+}
+
+priv fn hide_main(mut app: App) {
+    if app.main_hidden { return }
+    save_drafts(mut app)
+    mrow.placement.save(mut app)
+    app.main_hidden = true
+    app.reveal_token = .None
+    app.popup = .None
+    app.hover.clear()
+    app.tips.dismiss()
+    mrow.toasts.seen(mut app, MAIN, false)
+    mrow.whats_new.focus(mut app, false)
+}
+
+priv fn reopen(mut app: App, move token: str = "") {
+    app.popup = .None
+    app.settings_ui.menu = .None
+    for seat in mut app.seats { seat.stage.popup = .None }
+    app.front = MAIN
+    app.main_hidden = false
+    app.reveal_token = .Some(move token)
+    mrow.toasts.seen(mut app, MAIN, true)
+}
+
+priv fn main_commands(mut app: App, mut r: ui.app.Runner<u64, Msg>) needs { ui.WindowHost } {
+    if app.windows.raise_main {
+        if app.reveal_token.is_none() { reopen(mut app, "") }
+        app.windows.raise_main = false
+    }
+    while mrow.windows.next_asked(mut app) is .Some(cmd) {
+        if cmd is .Some(c) {
+            let _ = r.send(mut app, MAIN, .Actions(MAIN, .Run(c)), update)
+        }
+    }
+}
+
+priv fn picked_commands(mut app: App, mut r: ui.app.Runner<u64, Msg>) needs { ui.WindowHost } {
+    let picked = std.mem.take(mut app.actions.picked)
+    for cmd in move picked {
+        let window = mrow.windows.command_window(app, MAIN, true)
+        if window == MAIN && app.main_hidden {
+            if cmd == .CloseTab { continue }
+            reopen(mut app)
+        }
+        let _ = r.send(mut app, window, .Actions(window, .Run(cmd)), update)
+    }
+}
+
+priv fn shell(app: App, mut sh: ui.app.Shell<u64, Msg>) {
+    for seat in app.seats {
+        let id = seat.id
+        let min = if id == MAIN { mrow.placement.LEAST } else { ui.app.Size.new(560.0, 420.0) }
+        sh.window_with(id, seat.title, ui.app.WindowSpec {
+            kind: .Standard {
+                initial_size: seat.size, min: .Some(min), visible: id != MAIN || !app.main_hidden
+                maximized: seat.maximized, full_screen: seat.full_screen
+            }
+            theme: if app.dark { .Dark } else { .Light }
+            motion: if app.reduced { .Reduced } else { .Full }
+        })
+        sh.on_close(.Close(id))
+        sh.on_change { info => .Changed(id, info) }
+    }
+    if app.deadline is .Some(at) { sh.at("poll", at, .Tick) }
+}
+
+priv fn wake_host(host: std.sync.Shared<std.sync.Atomic<u64>>) needs { Wake } {
+    let at = std.sync.Shared.with(host, { n => n.load(.Relaxed) })
+    if at != 0 { let _ = Wake.post(at, 0x4002, 0, 0, 0) }
+}
+
+priv fn worker(jobs: std.sync.Channel<Job>, results: std.sync.Channel<Landed>, host: std.sync.Shared<std.sync.Atomic<u64>>, around: data.cli.Around)
+    needs { std.sys.Process, std.sys.Fs, Wake } {
+    loop {
+        let job = jobs.recv() catch { std.sync.ChannelClosed {} => break }
+        let landed = run_job(move job, around)
+        if results.send(move landed) is .Err(_) { break }
+        wake_host(host)
+    }
+}
+
+priv fn say(mut app: App, id: u64, words: str) {
+    mrow.toasts.say(mut app, id, data.Said { text: words.clone() })
+}
+
+priv fn copied(mut app: App, id: u64, ok: bool) {
+    if !ok { say(mut app, id, "Couldn’t copy the text.") }
+}
+
+priv fn land(mut app: App, move result: Landed) {
+    match move result {
+        .Tools(paths) => app.tool_paths = move paths
+        .Styled(key, lines) => mrow.code.keep_styles(mut app.code, key, move lines)
+        .Encoded(ticket, encoded) => mrow.lightbox.encoded(mut app, ticket, move encoded)
+        .Failed(words) => say(mut app, app.front, words)
+        _ => {}
+    }
+}
+
+priv fn scroll_to(mut r: ui.app.Runner<u64, Msg>, id: u64, key: ui.Id, y: f32) {
+    let .Some(ix) = r.find_slot(id) else { return }
+    let .Some(slot) = r.take_slot(ix) else { return }
+    defer r.restore_slot(ix, move slot)
+    let .Some(range) = slot.session.scene.scroll_range_for(key.bits) else { return }
+    let now = slot.session.scene.now_ns
+    let dy = y - slot.session.scene.eph.scroll_at(key, now).x
+    if slot.session.scene.eph.scroll_by(key, dy, range.most, now) {
+        slot.session.scene.scroll_moved = true
+        slot.session.invalidate()
+    }
+}
+
+priv const BLINK_EARLY_NS: u64 = 2_000_000
+
+/// Keeps the caret's blink (`mrow.blink`): the window with the keyboard leaves its caret out in the
+/// dark half and is drawn again as it turns, a window without the keyboard shows none, as in Rune,
+/// and Reduce Motion holds it lit. Answers when the loop must next look, 0 for no need: with no
+/// caret on screen it asks for nothing and draws nothing. Only this loop asks, which is a window
+/// somebody sees, a fictional scene's too: a capture and a script never come here (`main.blood`),
+/// so their caret is lit.
+priv fn blink(mut app: App, mut r: ui.app.Runner<u64, Msg>) -> u64 needs { ui.WindowHost } {
+    let due: u64 = 0
+    let now = r.now_ns() + BLINK_EARLY_NS
+    for i in 0..app.seats.len() {
+        let id = app.seats[i].id
+        if id == MAIN && app.main_hidden { continue }
+        let .Some(info) = r.window(id) else { continue }
+        let .Some(ix) = r.find_slot(id) else { continue }
+        let .Some(slot) = r.take_slot(ix) else { continue }
+        let mark = slot.session.scene.caret_mark()
+        let hidden = false
+        if !info.focused {
+            hidden = mark != 0
+            if app.blink.window == id { app.blink.stop() }
+        } else if app.reduced {
+            app.blink.stop()
+        } else {
+            let phase = app.blink.step(id, mark, now)
+            hidden = phase.hidden
+            due = phase.due
+        }
+        if slot.session.scene.set_caret_hidden(hidden) { slot.session.invalidate() }
+        r.restore_slot(ix, move slot)
+    }
+    due
+}
+
+priv fn take_layout(mut app: App, mut r: ui.app.Runner<u64, Msg>) needs { ui.WindowHost } {
+    for i in 0..app.seats.len() {
+        let id = app.seats[i].id
+        if id == MAIN && app.main_hidden { continue }
+        let .Some(ix) = r.find_slot(id) else { continue }
+        let .Some(slot) = r.take_slot(ix) else { continue }
+        if app.seats[i].shown_ns != slot.session.scene.shown_ns {
+            app.seats[i].shown_ns = slot.session.scene.shown_ns
+            if !app.offline && !app.rest.trim { app.rest.due = r.now_ns() + 10_000_000_000 }
+        }
+        if app.rest.trim { slot.session.scene.trim() }
+        let _ = mrow.windows.swap(mut app, id)
+        if id == app.front { app.focused = slot.session.scene.focused() }
+        app.images.in_window(id)
+        mrow.lightbox.prepare(mut app)
+        if id == MAIN && app.filter_edit is .Some(.Char('v')) && !app.offline {
+            slot.session.scene.clipboard = slot.sh.clipboard_read() ?? ""
+        }
+        if slot.session.scene.primary_selection() is .Some(text) { app.selected = .Some((id, text)) }
+        if !slot.session.scene.take_primary_paste().is_none() { app.pending.push(.PastePrimary(id)) }
+        if laid(mut app, id, mut slot.session.scene) { slot.session.invalidate() }
+        let _ = mrow.windows.swap(mut app, id)
+        r.restore_slot(ix, move slot)
+    }
+    app.rest.trim = false
+}
+
+priv fn paste_primary(mut app: App, mut r: ui.app.Runner<u64, Msg>, id: u64) needs { ui.WindowHost, Native } {
+    let text = primary_text(r.window_handle(id))
+    if text.is_empty() { return }
+    let .Some(ix) = r.find_slot(id) else { return }
+    let .Some(slot) = r.take_slot(ix) else { return }
+    pastes_primary(mut slot.session.scene, mut app, id, move text)
+    slot.session.invalidate()
+    r.restore_slot(ix, move slot)
+}
+
+priv fn apply(mut app: App, mut r: ui.app.Runner<u64, Msg>, access: Option<mrow.atspi.Line>, listening: bool) needs { ui.WindowHost, std.sys.Env, Native, desktop.Desk, std.sys.Fs, std.sys.Process } {
+    for p in move std.mem.take(mut app.picks) {
+        if p.folder.is_empty() { p.folder = std.sys.Env.var("HOME") ?? "" }
+        desktop.Desk.pick_folder(p)
+    }
+    let effects = std.mem.take(mut app.pending)
+    for effect in move effects {
+        if app.offline && !(effect is .ScrollTo(_, _, _) | .Announce(_,_) | .MoveWindow(_) | .Quit) { continue }
+        match move effect {
+            .PastePrimary(id) => paste_primary(mut app, mut r, id)
+            .ScrollTo(id, key, y) => scroll_to(mut r, id, key, y)
+            .Copy(id, text) => {
+                mrow.lightbox.supersede(mut app)
+                let ok = false
+                let _ = r.with_window(id) { sh => ok = sh.clipboard_write(text) }
+                copied(mut app, id, ok)
+                r.invalidate(id)
+            }
+            .Announce(id, text) => if std.os.macos() {
+                let _ = r.with_window(id) { sh => { let _ = sh.a11y_announce(text, true) } }
+            } else if listening && access is .Some(line) { line.say(id,text) }
+            .CopyCode(id, text) => {
+                let ok = false
+                let _ = r.with_window(id) { sh => ok = sh.clipboard_write(text) }
+                if !ok { say(mut app, id, "Couldn’t copy the text."); r.invalidate(id) }
+            }
+            .Link(url) => app.platform_jobs.push(.Link(move url))
+            .CopyImage(ticket, png) => if mrow.lightbox.current(app, ticket) {
+                let id = app.clipboard_window
+                if mrow.lightbox.written(mut app, ticket, copy_png(r.window_handle(id), png)) { r.invalidate(id) }
+            }
+            .ViewerImage(ticket, pixels) => app.platform_jobs.push(.Encode(ticket, move pixels))
+            .Notify(request, title, body) => desktop.Desk.post(desktop.Note { request, title, body })
+            .Badge(count) => desktop.Desk.badge(count)
+            .Activate(id) => { let _ = Native.activate(r.window_handle(id), r.window_handle(app.front), "") }
+            .MoveWindow(id) => Native.begin_move(r.window_handle(id))
+            .Quit => r.request_quit()
+            .Install(ready) => {
+                if (try data.update.install(ready, app.exe)) is .Err(e) { app.store.show(e.message.clone()) }
+                else if (try data.update.start_replacement(app.exe, std.os.args())) is .Err(e) {
+                    app.store.show("Mrow ${ready.version} is in place; ${e.message}. Quit and open it again.")
+                } else { r.request_quit() }
+                r.wake_now()
+            }
+            _ => {}
+        }
+    }
+    // Once a turn at most, and the same words again are no new claim (the host's rule).
+    if std.mem.replace(mut app.selected, .None) is .Some((id, text)) && !app.offline { let _ = offer_primary(r.window_handle(id), text) }
+}
+
+priv fn submit(mut app: App, jobs: std.sync.Channel<Job>) {
+    for r in move mrow.code.take_wanted(mut app.code) { app.platform_jobs.push(.Style(move r)) }
+    let batch = std.mem.take(mut app.platform_jobs)
+    for job in move batch {
+        let sent = jobs.send(move job)
+        assert sent.is_ok()
+    }
+}
+
+priv layer Inbox(host: std.sync.Shared<std.sync.Atomic<u64>>): ask.Wake needs { Wake } {
+    fn notify() { wake_host(host) }
+}
+
+priv layer WakeAt(host: std.sync.Shared<std.sync.Atomic<u64>>): desktop.Nudge needs { Wake } {
+    fn nudge() { wake_host(host) }
+}
+
+priv fn lane(queue: std.sync.Channel<data.Errand>, output: std.sync.Channel<data.Landed>,
+             around: data.cli.Around, memory: std.sync.Shared<std.sync.Mutex<data.cli.Memory>>, env: std.sys.EnvMap)
+    needs { data.Crawl, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    provide { std.sys.Env.Fixed(env.clone()) } { data.work(queue, output, around, memory) }
+}
+
+priv fn forward(input: std.sync.Channel<data.Landed>, output: std.sync.Channel<data.Landed>, host: std.sync.Shared<std.sync.Atomic<u64>>) needs { Wake } {
+    while (try input.recv()) is .Ok(result) {
+        if output.send(move result).is_err() { return }
+        wake_host(host)
+    }
+}
+
+priv fn receive(mut s: App, move landed: data.Landed) {
+    match move landed {
+        .Spelling { request, checker } => mrow.spelling.land(mut s, request, move checker)
+        .Threads { id, request, result } => {
+            let refreshed = result.is_ok()
+            s.store.land(.Threads { id:id.clone(), request, result:move result }, s.wall)
+            if !refreshed { return }
+            for i in 0..s.seats.len() {
+                let window = s.seats[i].id
+                let _ = mrow.windows.swap(mut s, window)
+                if s.store.is_selected(id) { let _ = mrow.lightbox.follow(mut s, true) }
+                let _ = mrow.windows.swap(mut s, window)
+            }
+        }
+        .FoundUpdate(r) => {
+            let found = s.updater.found(r)
+            if found.say is .Some(text) { s.store.show(move text) }
+            if found.fetch is .Some(release) { s.store.jobs.push(.FetchUpdate(move release)) }
+        }
+        .FetchedUpdate(r) => if s.updater.fetched(r) is .Some(text) { s.store.show(move text) }
+        .Picture { key, read } => s.images.reads.insert(move key, move read)
+        other => s.store.land(move other, s.wall)
+    }
+}
+
+priv struct Writes {
+    queue: std.sync.Channel<data.Errand>
+    done: std.sync.Channel<data.Landed>
+}
+
+priv fn Writes.collect(disk: Writes, mut pending: u64, wait: bool) needs { std.sys.Stdio } {
+    while pending > 0 {
+        let reply: Option<data.Landed> = if wait { try disk.done.recv() } else { disk.done.try_recv().ok() }
+        let .Some(answer) = move reply else { break }
+        pending -= 1
+        if answer is .Saved { result: .Err(e), .. } { std.sys.Stdio.eprintln(e.message) }
+    }
+}
+
+priv fn send_jobs(mut s: App, disk: Writes, mut pending: u64, any: std.sync.Channel<data.Errand>, quitting: bool) {
+    let batch = std.mem.take(mut s.store.jobs)
+    for job in move batch {
+        let lane = job.lane()
+        let errand = data.Errand { job: move job, tools: s.store.prefs.tools() }
+        let result = if lane == .Disk {
+            pending += 1
+            disk.queue.send(move errand)
+        } else if quitting { continue } else { any.send(move errand) }
+        assert result.is_ok()
+    }
+}
+
+priv fn ask_wanted(app: App) -> bool {
+    if app.ask_visible { return true }
+    if !app.ask.jobs.is_empty() || !app.ask.requests.is_empty() || !app.ask.notices.is_empty() { return true }
+    for c in app.ask.chats.values() {
+        if c.pending.is_some() || c.preparing.is_some() || !c.entries.is_empty() { return true }
+    }
+    false
+}
+
+priv fn font_set(fonts: Fonts) -> ui.app.FontSet {
+    let set = ui.app.FontSet.new()
+    set.set_blend_srgb(true)
+    for f in kit.face_specs(fonts.dir, fonts.icons) {
+        set.add(f.face, f.spec, f.weight, f.features)
+    }
+    set
+}
+
+priv fn first_faces(fonts: Fonts) -> str {
+    let lines: Vec<str> = []
+    for f in kit.face_specs(fonts.dir, fonts.icons) {
+        let line = "${f.spec}\u{0}${f.weight}"
+        let serif = f.face >= kit.FACE_SERIF && f.face < kit.FACE_SERIF + 4u8
+        if !serif && !f.spec.contains("#") && !lines.contains(line) { lines.push(move line) }
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn drive(mut app: App, mut r: ui.app.Runner<u64, Msg>, jobs: std.sync.Channel<Job>,
+              results: std.sync.Channel<Landed>, disk: Writes, any: std.sync.Channel<data.Errand>,
+              replies: std.sync.Channel<data.Landed>, wanted: std.sync.Shared<std.sync.Atomic<u64>>,
+              chat: ask.Workers, decoder: mrow.images.Decoder, access: Option<mrow.atspi.Line>, mut pending: u64) -> u8 needs { ui.WindowHost, Native, desktop.Desk, desktop.Mac, std.sys.Stdio, std.sys.Env, std.sys.Clock,
+                  std.sys.Fs, std.sys.Poll, std.sys.Process, std.tasks.Tasks, std.sys.Random, ask.Runner, ask.Wake } {
+    let reader = ScreenReader {}
+    let trace_reader = std.sys.Env.var("MROW_ACCESS_TIMING") == .Some("1")
+    defer {
+        if !app.offline {
+            save_drafts(mut app)
+            save_ask(mut app)
+            app.store.save_now(app.wall)
+            mrow.placement.save(mut app)
+            app.store.save_settings()
+            send_jobs(mut app, disk, mut pending, any, true)
+            disk.collect(mut pending, true)
+        }
+        r.close()
+        desktop.Desk.quit()
+        if access is .Some(line) { line.quit() }
+    }
+    let .Ok(nest) = try Nest.new() else { std.sys.Stdio.eprintln("Couldn’t watch Mrow’s window."); return 2 }
+    defer nest.close()
+    let ask_env = std.sys.Env.snapshot()
+    let code: u8 = scope {
+        let ask_tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+        let picture_tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+        let ask_started = false
+        let decoder_started = false
+        let bar = if std.os.macos() { menu_bar(app) } else { "" }
+        let code = 0u8
+        loop {
+            r.sample_clock()
+            app.now = r.now_ns()
+            if !app.offline { app.wall = data.Date.now() }
+            let source = app.front
+            let changed = desktop_events(mut app, access)
+            if access is .Some(line) {
+                let start = if trace_reader { std.sys.Clock.now() } else { 0 }
+                let before = reader.frames
+                let acted = reader_turn(mut reader,line,mut app,mut r)
+                if trace_reader {
+                    let elapsed = std.sys.Clock.now() - start
+                    std.sys.Stdio.eprintln("access ns=$elapsed listening=${reader.listening} sent=${reader.frames != before} acted=$acted")
+                }
+                if acted { changed = true }
+            }
+            if app.windows.raise_main || !app.windows.for_main.is_empty() { main_commands(mut app, mut r); changed = true }
+            if !app.actions.picked.is_empty() { picked_commands(mut app, mut r); changed = true }
+            while replies.try_recv() is .Ok(reply) {
+                receive(mut app, move reply)
+                changed = true
+            }
+            if chat.pending() {
+                changed = true
+                if chat.drain(mut app.ask, ask.unix_seconds(app.wall)) { r.wake_now() }
+            }
+            while results.try_recv() is .Ok(reply) {
+                land(mut app, move reply)
+                changed = true
+            }
+            app.images.begin()
+            if poll(mut app, app.now) { changed = true }
+            if std.mem.replace(mut app.spelling.paste, .None) is .Some(target) && !app.offline {
+                let text: Option<str> = .None
+                let _ = r.with_window(target.window) { sh => text = sh.clipboard_read() }
+                if text is .Some(words) { mrow.spelling.paste(mut app, target, words.clone()); changed = true }
+            }
+            if app.rest.due != 0 && app.now >= app.rest.due { mrow.rest.rest(mut app) }
+            take_layout(mut app, mut r)
+            app.images.in_window(MAIN)
+            if mrow.ask.settle(mut app) { changed = true }
+            if std.mem.take(mut app.chat_view.announcement) is .Some(text) {
+                app.pending.push(.Announce(MAIN, move text))
+            }
+            if !decoder_started && (!app.images.pending.is_empty() || !app.images.reads.is_empty() || !app.images.decoding.is_empty()) {
+                decoder_started = true
+                let picture = fork { decoder.serve() }
+                picture_tasks.push_linear(move picture)
+            }
+            if decoder.present(mut app, mut r) { changed = true }
+            wanted.with { n => n.store(app.store.crawl, .Relaxed) }
+            send_jobs(mut app, disk, mut pending, any, false)
+            disk.collect(mut pending, app.main_hidden)
+            if !ask_started && ask_wanted(app) {
+                ask_started = true
+                let prepare = fork { provide { std.sys.Env.Fixed(ask_env.clone()) } { chat.prepare() } }
+                ask_tasks.push_linear(move prepare)
+                let io = fork { chat.serve() }
+                ask_tasks.push_linear(move io)
+            }
+            if !chat.dispatch(mut app.ask) { code = 2; break }
+            apply(mut app, mut r, access, reader.listening)
+            submit(mut app, jobs)
+            if changed { r.invalidate_all() }
+            if std.os.target() is .MacOs {
+                let now = menu_bar(app)
+                if now != bar { desktop.Mac.menu(now); bar = move now }
+            }
+            if app.reveal_token.is_some() { r.wake_now() }
+            let wink = blink(mut app, mut r)
+            nest.nap(mut r, app.seats, if wink != 0 && (app.rest.due == 0 || wink < app.rest.due) { wink } else { app.rest.due })
+            let running = r.next(mut app, shell, scoped_draw, update)
+            if !app.offline && Native.disconnected(r.window_handle(MAIN)) != 0 {
+                Native.window_diagnostic("window.display", "connection lost")
+                code = 2; break
+            }
+            if !running { break }
+            if app.reveal_token.take() is .Some(token) { let _ = Native.activate(r.window_handle(MAIN), r.window_handle(source), token) }
+            if r.open_error_count() != 0 {
+                if !app.offline { Native.window_diagnostic("window.open", "couldn't open a review window") }
+                code = 2; break
+            }
+        }
+        submit(mut app, jobs)
+        chat.shutdown()
+        decoder.close()
+        for task in move ask_tasks { task.join_ok() }
+        for task in move picture_tasks { task.join_ok() }
+        code
+    }
+    code
+}
+
+priv fn with_chat(mut app: App, mut r: ui.app.Runner<u64, Msg>, jobs: std.sync.Channel<Job>,
+              results: std.sync.Channel<Landed>, disk: Writes, any: std.sync.Channel<data.Errand>,
+              replies: std.sync.Channel<data.Landed>, wanted: std.sync.Shared<std.sync.Atomic<u64>>, access: Option<mrow.atspi.Line>, mut pending: u64) -> u8
+    needs { ui.WindowHost, Native, desktop.Desk, desktop.Mac, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Fs,
+            std.sys.Poll, std.sys.Process, std.tasks.Tasks, ask.Runner, ask.Wake } {
+    let decoder = mrow.images.Decoder.new()
+    let workers = ask.Workers.new()
+    let code = drive(mut app, mut r, jobs, results, disk, any, replies, wanted, workers, decoder, access, mut pending)
+    workers.release()
+    decoder.release()
+    code
+}
+
+priv fn run(mut app: App, opt: Options, fonts: Fonts, line: Option<desktop.Line>, log_read: i32, log_write: i32,
+           dir: str, zone: time.TimeZone) -> u8
+    needs { std.os.Libc, std.sys.Poll, std.sys.Net, dbus.Dial, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, ui.WindowHost, Native, Wake,
+            std.tasks.Tasks, std.sys.Random, std.sys.Clock, std.sys.ProcSys, ask.Exits, desktop.Mac } {
+    mrow.placement.reopen(mut app)
+    if opt.size is .Some(size) { app.seats[0].size = size; app.seats[0].maximized = false; app.seats[0].full_screen = false }
+    Native.set_app_id(identity().id)
+    Native.take_quit()
+    if std.os.target() is .MacOs {
+        desktop.Mac.warm(first_faces(fonts))
+        desktop.Mac.start()
+        desktop.Mac.menu(menu_bar(app))
+    }
+    let r = ui.app.Runner.open<u64, Msg>()
+    defer r.close()
+    r.set_idle_wait_ms(FOREVER)
+    let fset = font_set(fonts)
+    r.set_fonts(move fset)
+    r.sample_clock()
+    app.now = r.now_ns()
+    if app.offline {
+        for item in mut app.toasts.stack.items { item.until_ns = app.now + item.given_ns }
+    } else { mrow.whats_new.launch(mut app) }
+    r.wake_now()
+    let host = std.sync.Shared.new_atomic<u64>(0)
+    let code = provide { WakeAt(host) } {
+        work(mut app, mut r, host, line, log_read, log_write, dir, zone)
+    }
+    std.sync.Shared.release_atomic(move host)
+    code
+}
+
+priv fn serve(mut app: App, mut r: ui.app.Runner<u64, Msg>, jobs: std.sync.Channel<Job>,
+             results: std.sync.Channel<Landed>, disk: Writes, any: std.sync.Channel<data.Errand>,
+             replies: std.sync.Channel<data.Landed>, wanted: std.sync.Shared<std.sync.Atomic<u64>>,
+             mut pending: u64) -> u8
+    needs { std.sys.Poll, std.sys.Net, dbus.Dial, desktop.Nudge, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process,
+        ui.WindowHost, Native, desktop.Desk, Wake, std.tasks.Tasks, std.sys.Random, std.sys.Clock,
+        std.sys.ProcSys, ask.Exits, desktop.Mac, ask.Runner, ask.Wake } {
+    // macOS reads the tree the toolkit gives its host, with no bus between them.
+    let access: Option<mrow.atspi.Line> = if std.os.macos() { .None } else { mrow.atspi.open(app.offline) }
+    let result = if access is .Some(reader_line) {
+        scope {
+            let reader = fork { reader_line.serve() }
+            let code = with_chat(mut app, mut r, jobs, results, disk, any, replies, wanted, access, mut pending)
+            reader.join_ok()
+            code
+        }
+    } else { with_chat(mut app, mut r, jobs, results, disk, any, replies, wanted, access, mut pending) }
+    match move access { .Some(owned) => owned.release(), .None => {} }
+    result
+}
+
+/// [[serve]] on a Mac, whose desktop is AppKit's.
+priv fn native(mut app: App, mut r: ui.app.Runner<u64, Msg>, jobs: std.sync.Channel<Job>,
+             results: std.sync.Channel<Landed>, disk: Writes, any: std.sync.Channel<data.Errand>,
+             replies: std.sync.Channel<data.Landed>, wanted: std.sync.Shared<std.sync.Atomic<u64>>,
+             mut pending: u64) -> u8
+    needs { std.sys.Poll, std.sys.Net, dbus.Dial, desktop.Nudge, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process,
+        ui.WindowHost, Native, Wake, std.tasks.Tasks, std.sys.Random, std.sys.Clock,
+        std.sys.ProcSys, ask.Exits, desktop.Mac, ask.Runner, ask.Wake } {
+    if std.os.macos() {
+        provide { desktop.Desk.Native } { serve(mut app, mut r, jobs, results, disk, any, replies, wanted, mut pending) }
+    } else { 1 }
+}
+
+priv fn work(mut app: App, mut r: ui.app.Runner<u64, Msg>, host: std.sync.Shared<std.sync.Atomic<u64>>,
+             line: Option<desktop.Line>, log_read: i32, log_write: i32, dir: str, zone: time.TimeZone) -> u8
+    needs { std.os.Libc, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Poll, std.sys.Net, std.sys.Process, ui.WindowHost, Native,
+            desktop.Nudge, dbus.Dial, Wake, std.tasks.Tasks, std.sys.Random, std.sys.Clock, std.sys.ProcSys,
+            ask.Exits, desktop.Mac } {
+    let jobs = std.sync.Channel.unbounded<Job>()
+    let results = std.sync.Channel.unbounded<Landed>()
+    let disk = Writes { queue: std.sync.Channel.unbounded<data.Errand>(), done: std.sync.Channel.unbounded<data.Landed>() }
+    let any = std.sync.Channel.unbounded<data.Errand>()
+    let landed = std.sync.Channel.unbounded<data.Landed>()
+    let replies = std.sync.Channel.unbounded<data.Landed>()
+    let wanted = std.sync.Shared.new_atomic<u64>(0)
+    let memory = std.sync.Shared.new_mutex(data.cli.Memory.new())
+    let around = data.cli.Around.read()
+    let env = std.sys.Env.snapshot()
+    if !app.offline && !app.store.from_cache() {
+        app.started = true
+        app.store.refresh()
+    }
+    let code = provide { Inbox(host), data.Crawl.Shared(wanted) } {
+        provide { ask.Live } {
+            scope(max_concurrency = 6) {
+                let a = fork { lane(any, landed, around, memory, env) }
+                let relay = fork { forward(landed, replies, host) }
+                let pending = 0u64
+                send_jobs(mut app, disk, mut pending, any, false)
+                let status: u8 = if !r.next(mut app, shell, scoped_draw, update) || !r.is_open(MAIN) {
+                    if !app.offline { Native.window_diagnostic("window.open", "couldn't open the main window") }
+                    mrow.diagnostics.stop(log_write)
+                    2
+                } else {
+                    take_layout(mut app, mut r)
+                    let handle = r.window_handle(MAIN)
+                    host.with { n => n.store(handle, .Relaxed) }
+                    let out = scope(max_concurrency = 6) {
+                        let writer = fork { mrow.diagnostics.record(log_read, dir, zone) }
+                        let platform = fork { worker(jobs, results, host, around) }
+                        let writes = fork { lane(disk.queue, disk.done, around, memory, env) }
+                        let b = fork { lane(any, landed, around, memory, env) }
+                        let c = fork { lane(any, landed, around, memory, env) }
+                        let out = match line {
+                            .Some(l) => provide { desktop.Desk.Live(l) } {
+                                let bus = fork { l.serve() }
+                                let out = serve(mut app, mut r, jobs, results, disk, any, replies, wanted, mut pending)
+                                bus.join_ok()
+                                out
+                            },
+                            .None if std.os.macos() => native(mut app, mut r, jobs, results, disk, any, replies, wanted, mut pending),
+                            .None => provide { desktop.Desk.Off } {
+                                serve(mut app, mut r, jobs, results, disk, any, replies, wanted, mut pending)
+                            },
+                        }
+                        mrow.diagnostics.stop(log_write)
+                        writer.join_ok()
+                        jobs.close()
+                        any.close()
+                        wanted.with { n => n.store(std.u64.MAX, .Relaxed) }
+                        disk.queue.close()
+                        b.join_ok()
+                        c.join_ok()
+                        platform.join_ok()
+                        writes.join_ok()
+                        out
+                    }
+                    out
+                }
+                jobs.close()
+                any.close()
+                wanted.with { n => n.store(std.u64.MAX, .Relaxed) }
+                disk.queue.close()
+                a.join_ok()
+                landed.close()
+                relay.join_ok()
+                status
+            }
+        }
+    }
+    jobs.release()
+    results.release()
+    let Writes { queue, done } = move disk
+    queue.release()
+    done.release()
+    any.release()
+    landed.release()
+    replies.release()
+    std.sync.Shared.release_atomic(move wanted)
+    std.sync.Shared.release_mutex(move memory)
+    code
+}

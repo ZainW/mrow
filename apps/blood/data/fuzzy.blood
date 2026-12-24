@@ -1,0 +1,110 @@
+namespace data.fuzzy
+
+priv fn letters(text: str) -> Vec<std.text.Char> {
+    let out: Vec<std.text.Char> = []
+    for c in data.lowercase(text).chars() { out.push(c) }
+    out
+}
+
+priv fn starts_word(h: [std.text.Char], i: u64) -> bool {
+    i == 0 || !std.text.is_alphanumeric(h[i-1])
+}
+
+priv fn lower(b: u8) -> u8 { if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b } }
+
+@budget(max_heap_allocs: 0)
+priv fn never(query: str, hay: str) -> bool {
+    let at: u64 = 0
+    for i in 0..query.len() {
+        let c = lower(query.byte(i))
+        if c >= 128u8 { return false }
+        if c <= 32u8 { continue }
+        while at < hay.len() && lower(hay.byte(at)) != c {
+            if hay.byte(at) >= 128u8 { return false }
+            at += 1
+        }
+        if at == hay.len() { return true }
+        at += 1
+    }
+    false
+}
+
+pub fn fit(query: str, hay: str) -> Option<i32> {
+    if never(query, hay) { return .None }
+    let q = letters(data.trim(query))
+    if q.is_empty() { return .Some(0) }
+    let h = letters(hay)
+    let first: Option<u64> = .None
+    for i in 0..h.len() {
+        if i+q.len() > h.len() { break }
+        let j: u64 = 0
+        while j < q.len() && h[i+j] == q[j] { j += 1 }
+        if j < q.len() { continue }
+        if i == 0 { return .Some(5000) }
+        if starts_word(h,i) { return .Some(4000-i.to_i32()) }
+        if first.is_none() { first = .Some(i) }
+    }
+    let initials = true
+    let next: u64 = 0
+    for c in q {
+        if std.text.is_whitespace(c) { continue }
+        while next < h.len() && !(h[next] == c && std.text.is_alphanumeric(c) && starts_word(h,next)) { next += 1 }
+        if next == h.len() { initials = false; break }
+        next += 1
+    }
+    if initials { return .Some(3000) }
+    if first is .Some(at) { return .Some(2000-at.to_i32()) }
+    let score: i32 = 1000
+    next = 0
+    for c in q {
+        if std.text.is_whitespace(c) { continue }
+        let any = next
+        while any < h.len() && h[any] != c { any += 1 }
+        if any == h.len() { return .None }
+        let i = any
+        while i < h.len() && (next == 0 || i < next+3) && !(h[i] == c && starts_word(h,i)) { i += 1 }
+        if i == h.len() || (next > 0 && i >= next+3) { i = any }
+        if starts_word(h,i) { score += 10 }
+        if next > 0 { score -= std.num.min(i-next,10).to_i32() }
+        next = i+1
+    }
+    .Some(score)
+}
+
+pub fn request_fit(query: str, request: data.MergeRequest) -> Option<i32> {
+    let mark = request.forge.reference_mark()
+    let iid = request.iid
+    let title = request.title
+    let q = data.trim(query)
+    let i: u64 = 0
+    while !mark.is_empty() && q[i..].starts_with(mark) { i += mark.len() }
+    let number: view str = q[i..]
+    if !number.is_empty() && iid.starts_with(number) {
+        for j in 0..number.len() { if !std.text.is_ascii_digit(number.byte(j)) { return fit(query,title) } }
+        return .Some(if iid == number { 5100 } else { 5000 })
+    }
+    fit(query,title)
+}
+
+pub fn found_fit(query: str, request: data.MergeRequest) -> Option<i32> {
+    let name = request_fit(query,request)
+    let score = fit(query,request.short_reference()) ?? return name
+    .Some(std.num.max(name ?? (score-500),score-500))
+}
+
+@derive(Copy, Eq, Show)
+pub struct Match { pub index: u64, pub score: i32, pub list: u8 = 0, pub updated: i64 = 0 }
+
+pub fn ranked(mut items: Vec<Match>, limit: u64 = 20) {
+    items.sort_by({ a,b => b.score.cmp(a.score).then(a.list.cmp(b.list)).then(b.updated.cmp(a.updated)).then(a.index.cmp(b.index)) })
+    if items.len() > limit { items.truncate(limit) }
+}
+
+pub fn order(query: str, titles: [str]) -> Vec<u64> {
+    let rows: Vec<Match> = []
+    for i in 0..titles.len() {
+        if fit(query,titles[i]) is .Some(score) { rows.push(Match { index:i, score }) }
+    }
+    ranked(mut rows,titles.len())
+    Vec.from_fn(rows.len()) { i => rows[i].index }
+}

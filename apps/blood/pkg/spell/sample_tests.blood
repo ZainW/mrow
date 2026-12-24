@@ -1,0 +1,14 @@
+namespace spell
+
+test "check and ordered suggestions agree with rune hunspell on 2200 words" {
+    let d = Dictionary.new(SAMPLE_AFF,SAMPLE_DIC)?
+    let rows = SAMPLE_CASES.lines()
+    assert rows.len() == 2200
+    for row in rows {
+        let cells = row.split("\t")
+        assert cells.len() == 3
+        assert d.check(cells[0]) == (cells[1] == "1")
+        let suggestions = d.suggest(cells[0])
+        assert "${std.text.join(suggestions,"|")};" == cells[2]
+    }
+}

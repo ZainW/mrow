@@ -1,0 +1,151 @@
+/// The Wayland keyboard and wheel (`linux/keys_linux.h`) run against libxkbcommon's own layouts and
+/// compose tables: what a dead key, the Compose key, AltGr, a Russian Ctrl chord and each kind of
+/// wheel put on the window's inbox. Skipped off Linux and where the headers aren't installed.
+namespace ui.linux_keys_tests
+
+priv fn cc_run(argv: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(argv[0u64])
+    for i in 1..argv.len() { std.sys.arg(mut cmd, argv[i]) }
+    std.sys.Process.run_status(cmd)?
+}
+
+/// The shell as far as a key and a wheel need it. Everything it's told is printed, one event a word:
+/// `k` a key by its code, `t` a character by its scalar, each with its modifiers; `w` a turn in
+/// points, `~` after one that is a touchpad's.
+priv const HOST: str = r##"#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <linux/input-event-codes.h>
+#include <xkbcommon/xkbcommon.h>
+#include <xkbcommon/xkbcommon-keysyms.h>
+#include "pkg/ui/ui_host_abi.h"
+#define UI_LINUX_INTERNAL static inline
+#define MOD_PRIMARY 1u
+#define MOD_SHIFT 2u
+#define MOD_ALT 4u
+#define MOD_SUPER 8u
+#define MOD_REPEAT 16u
+#undef EV_KEY
+#define EV_SCROLL 6u
+#define EV_KEY 7u
+#define EV_TEXT 8u
+#define EV_QUIT 10u
+#define UI_SURFACE_WAYLAND 1
+struct ui_axis { double points; int32_t notches, v120; bool stop; };
+typedef struct LinuxShell {
+    uint32_t kind, wl_seat_ver;
+    struct xkb_context *xkb_ctx;
+    struct xkb_state *xkb_st;
+    struct xkb_compose_state *compose;
+    struct ui_axis axis_v, axis_h;
+    bool axis_fine, axis_active, axis_wheel;
+    uint32_t axis_ms, axis_prev_ms;
+    uint64_t axis_ns;
+} LinuxShell;
+static bool app_takes_quit;
+static uint64_t mono_ns(void) { return 1u; }
+static int32_t clamp_fp16(double v) { return (int32_t)(v * 16.0); }
+static uint64_t toggle_fullscreen(LinuxShell *s) { (void)s; return 0u; }
+static void push(LinuxShell *s, HostEvent ev) {
+    (void)s;
+    if (ev.kind == EV_KEY) printf(" k%d", ev.a);
+    else if (ev.kind == EV_TEXT) printf(" t%x", (unsigned)ev.b);
+    else if (ev.kind == EV_SCROLL) {
+        printf(" w%g,%g", ev.a / 16.0, ev.b / 16.0);
+        if (ev.mods & UI_WHEEL_PRECISE) printf("~%u", (ev.mods & UI_WHEEL_PHASE_MASK) >> UI_WHEEL_PHASE_SHIFT);
+        return;
+    }
+    if (ev.mods != 0u) printf("+%u", ev.mods);
+}
+static void ui_linux_push(LinuxShell *s, HostEvent ev) { push(s, ev); }
+"##
+
+priv const DRIVE: str = r##"
+static LinuxShell sh;
+static void layout(const char *l, const char *v, const char *opt) {
+    struct xkb_rule_names n = { .rules = "evdev", .model = "pc105", .layout = l, .variant = v, .options = opt };
+    struct xkb_keymap *m = xkb_keymap_new_from_names(sh.xkb_ctx, &n, XKB_KEYMAP_COMPILE_NO_FLAGS);
+    if (!m) exit(3);
+    sh.xkb_st = xkb_state_new(m);
+    compose_open(&sh);
+}
+static void hold(uint32_t k, bool on) { xkb_state_update_key(sh.xkb_st, k + 8u, on ? XKB_KEY_DOWN : XKB_KEY_UP); }
+static void tap(uint32_t k) { if (!compose_key(&sh, k + 8u)) key_down(&sh, k + 8u); }
+static void with(uint32_t m, uint32_t k) { hold(m, true); tap(m); tap(k); hold(m, false); }
+static void say(const char *what) { printf("\n%s:", what); }
+int main(void) {
+    sh.kind = UI_SURFACE_WAYLAND;
+    sh.wl_seat_ver = 8;
+    sh.xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+    layout("us", "intl", "compose:ralt");
+    say("dead"); tap(KEY_APOSTROPHE); tap(KEY_E);
+    say("dead shift"); tap(KEY_APOSTROPHE); with(KEY_LEFTSHIFT, KEY_E);
+    say("dead twice"); tap(KEY_APOSTROPHE); tap(KEY_APOSTROPHE);
+    say("dead space"); tap(KEY_APOSTROPHE); tap(KEY_SPACE);
+    say("dead broken"); tap(KEY_APOSTROPHE); tap(KEY_X); tap(KEY_E);
+    say("dead given up"); tap(KEY_APOSTROPHE); tap(KEY_ESC); tap(KEY_ESC);
+    say("dead then chord"); tap(KEY_APOSTROPHE); with(KEY_LEFTCTRL, KEY_K); tap(KEY_E);
+    say("compose"); tap(KEY_RIGHTALT); tap(KEY_O); tap(KEY_O);
+    layout("de", "", "");
+    say("altgr"); with(KEY_RIGHTALT, KEY_Q);
+    say("ctrl umlaut"); with(KEY_LEFTCTRL, KEY_SEMICOLON);
+    layout("ru", "", "");
+    say("russian"); tap(KEY_V);
+    say("russian paste"); with(KEY_LEFTCTRL, KEY_V);
+    layout("us", "", "");
+    say("keys"); tap(KEY_SPACE); tap(KEY_ENTER); tap(KEY_TAB); tap(KEY_KP8); with(KEY_LEFTSHIFT, KEY_SLASH); with(KEY_LEFTALT, KEY_1);
+    say("notch"); sh.axis_v = (struct ui_axis){ 15.0, 0, 120, false }; axis_flush(&sh); axis_flush(&sh);
+    say("part"); sh.axis_v = (struct ui_axis){ 1.875, 0, 15, false }; axis_flush(&sh);
+    say("old wheel"); sh.axis_v = (struct ui_axis){ -30.0, -2, 0, false }; axis_flush(&sh);
+    say("shift wheel"); hold(KEY_LEFTSHIFT, true); sh.axis_v = (struct ui_axis){ 15.0, 0, 120, false }; axis_flush(&sh); hold(KEY_LEFTSHIFT, false);
+    say("fingers"); sh.axis_ms = UINT32_MAX - 9u; sh.axis_fine = true; sh.axis_v.points = 1.5; sh.axis_h.points = -0.5; axis_flush(&sh);
+    sh.axis_ms = 10u;
+    sh.axis_fine = true; sh.axis_h.stop = true; sh.axis_v.points = 0.5; axis_flush(&sh);
+    if (sh.axis_ns != 20000001u) return 7;
+    sh.axis_v.stop = true; axis_flush(&sh); sh.axis_v.stop = true; axis_flush(&sh);
+    printf("\n");
+    return 0;
+}
+"##
+
+test "the Linux keyboard composes, and a wheel turns by its notches" {
+    if std.os.target_os() != 0u8 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        if !std.sys.Fs.exists("/usr/include/xkbcommon/xkbcommon-compose.h")? { return }
+        let c: str = std.sys.Fs.read_text("pkg/ui/linux/shell_linux.c")?
+        let from = c.find("static int32_t named_key_code(") ?? 0
+        let to = c.find("#ifdef UI_LINUX_SHELL_UNITY") ?? 0
+        assert from > 0 && to > from
+        let part: str = c[from..to].clone()
+        let keys = part.replace("static uint64_t toggle_fullscreen(LinuxShell *s);", "")
+        let td = std.r#test.TempDir.with_prefix("ui_linux_keys")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let src: str = td.join("keys.c")?
+        let bin: str = td.join("keys.bin")?
+        std.sys.write_text(src, "$HOST$keys#include \"pkg/ui/linux/keys_linux.h\"\n$DRIVE")?
+        let built = cc_run(["cc", "-std=c2x", "-D_GNU_SOURCE", "-Wall", "-Wextra", "-Wshadow", "-Werror", "-I.", src, "-lxkbcommon", "-o", bin.clone()])?
+        assert built.stderr == ""
+        // A made-up locale's table would be the machine's; this one is everywhere.
+        let out = cc_run(["env", "LC_ALL=en_US.UTF-8", bin])?
+        assert out.stdout.trim() == r##"dead: te9
+dead shift: tc9+2
+dead twice: tb4
+dead space: t27
+dead broken: t78 t65
+dead given up: k27
+dead then chord: k107+1 t65
+compose: tb0
+altgr: t40
+ctrl umlaut: k59+1
+russian: t43c
+russian paste: k118+1
+keys: k32 k13 k9 k63232 t3f+2 t31+4
+notch: w0,-120
+part: w0,-15
+old wheel: w0,240
+shift wheel: w-120,0
+fingers: w6,-18~2 w0,-6~3 w0,0~5"##
+    }
+}

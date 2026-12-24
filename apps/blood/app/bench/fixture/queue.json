@@ -1,0 +1,30 @@
+{
+  "me": {"username":"ash","name":"Ash"},
+  "open": [
+    {
+      "id":"gitlab:fieldnotes/ledger!214","iid":"214","title":"Resume exports at the last cursor",
+      "webURL":"https://gitlab.example.com/fieldnotes/ledger/-/merge_requests/214",
+      "projectPath":"fieldnotes/ledger","projectName":"ledger",
+      "author":{"username":"maya","name":"Maya"},
+      "createdAt":795000000.25,"updatedAt":795001000,"state":"opened","draft":false,
+      "sourceBranch":"resume","targetBranch":"main","commentCount":0,
+      "description":"Persist `cursor` between batches.\n\n<details><summary>Retry</summary>**Resume** after the last export.</details>",
+      "reviewers":[{"person":{"username":"ash","name":"Ash"},"state":"REVIEW_STARTED","approved":false}],
+      "approvedBy":[],"additions":2,"deletions":1,"fileCount":2,"pipeline":"SUCCESS","labels":[],
+      "requestedAt":795000002,"firstRequestedAt":795000001,"requestedAtIsGuess":false,"myState":"REVIEW_STARTED"
+    }
+  ],
+  "done": [
+    {
+      "id":"gitlab:fieldnotes/ledger!203","iid":"203","title":"Document the archive format",
+      "webURL":"https://gitlab.example.com/fieldnotes/ledger/-/merge_requests/203",
+      "projectPath":"fieldnotes/ledger","projectName":"ledger",
+      "author":{"username":"river","name":"River"},
+      "createdAt":794000000,"updatedAt":794001000,"mergedAt":794001000,"state":"merged","draft":false,
+      "sourceBranch":"format","targetBranch":"main","commentCount":1,
+      "description":"Add a small example.","reviewers":[],"approvedBy":["ash"],
+      "additions":1,"deletions":0,"fileCount":1,"labels":[],
+      "requestedAt":794000002,"firstRequestedAt":794000001,"requestedAtIsGuess":false,"myState":"APPROVED"
+    }
+  ]
+}

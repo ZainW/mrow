@@ -1,0 +1,834 @@
+namespace mrow.pipeline
+
+priv const ROW: f32 = 34.0
+priv const ACTION_SLOT: f32 = 84.0
+priv const LOG_HEIGHT: f32 = 320.0
+priv const LINE: f32 = 18.0
+priv const CELL: f32 = 7.2
+
+pub struct Find {
+    pub query: ui.TextField = ui.TextField {}
+    pub matches: Vec<data.find.Hit> = []
+    pub at: Option<u64> = .None
+    pub reading: Option<u64> = .None
+    pub version: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub struct Point { pub cell: u64, pub byte: u64 }
+
+@derive(Copy)
+priv struct Selection { priv anchor: Point, priv cursor: Point, priv dragging: bool }
+
+@derive(Copy)
+priv struct Place {
+    priv offset: Option<f32> = .None
+    priv selection: Option<Selection> = .None
+    priv reading: u64 = 0
+}
+
+pub struct State {
+    priv places: Map<(u64, str), Place> = Map.new<(u64, str), Place>()
+    priv wraps: Map<(u64, str), Wrap> = Map.new<(u64, str), Wrap>()
+    pub tips: Map<u64, kit.Tips> = Map.new<u64, kit.Tips>()
+}
+
+pub fn State.new() -> State { State {} }
+
+pub enum Msg {
+    Toggle(str, i64, f32)
+    Retry(str, i64)
+    Link(str)
+    Tip(kit.TipAct)
+    Search(str, ui.Id)
+    Close(str, ui.Id)
+    Edit(str, ui.FieldChange, f32)
+    Step(str, bool, f32)
+    Refocus(str, ui.Id)
+    Focus(Option<(str,ui.Id,f32)>)
+    Scroll(str, Option<f32>, f32)
+    Select(str, Point, ui.DragKind, u32)
+    All(str)
+    Copy(str)
+}
+
+pub fn shows(app: mrow.App, item: data.MergeRequest) -> bool {
+    item.pipeline.is_some() || app.store.ci_jobs.contains(item.id)
+}
+
+priv fn job_action(mut s: data.Store, id: str, job: i64, retry: bool) {
+    let .Some(item) = s.item(id) else { return }
+    let .Some(jobs) = data.loaded(s.ci_jobs, id) else { return }
+    let .Some(i) = jobs.find_index({ j => j.id == job }) else { return }
+    let it = item.to_owned()
+    let j = jobs[i].clone()
+    if retry {
+        if j.offers_retry() || j.offers_run() { s.retry_job(it, j) }
+    } else if j.has_log { s.toggle_log(it, j) }
+}
+
+pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    let w = fx.window
+    if !(m is .Tip(_)) && app.pipeline.tips.index_of_opt(w) is .Some(i) {
+        let tips = app.pipeline.tips.values_view_mut()
+        tips[i].dismiss()
+    }
+    match move m {
+        .Focus(active) => app.focused_log = move active
+        .Tip(act) => {
+            let t = app.pipeline.tips.remove(w) ?? kit.Tips {}
+            t.apply(move act)
+            app.pipeline.tips.insert(w, move t)
+        }
+        .Toggle(id, job, width) => {
+            job_action(mut app.store, id, job, false)
+            let key = data.log_key(id, job)
+            if app.store.open_logs.contains(key) { wrap(mut app, w, key, width) }
+            let _ = follow(mut app)
+        }
+        .Retry(id, job) => job_action(mut app.store, id, job, true)
+        .Link(url) => fx.push(.Link(move url))
+        .Search(key, field) => if app.log_finds.remove(key) is .None {
+            open_find(mut app, key, "")
+            fx.push(.FocusQuietly(field))
+        }
+        .Close(key, button) => {
+            app.focused_log = .None
+            let _ = app.log_finds.remove(key)
+            fx.push(.Focus(button))
+        }
+        .Edit(key, change, width) => {
+            let .Some(i) = app.log_finds.index_of_opt(key) else { return }
+            let all = app.log_finds.values_view_mut()
+            if all[i].query.apply_change(change) is .Changed {
+                search(mut all[i], data.loaded(app.store.job_logs, key), false)
+                reveal(mut app, w, key, width)
+            }
+        }
+        .Step(key, forward, width) => {
+            step_find(mut app, key, forward)
+            reveal(mut app, w, key, width)
+        }
+        .Refocus(key, field) => if app.log_finds.index_of_opt(key) is .Some(i) {
+            let finds = app.log_finds.values_view_mut()
+            finds[i].query.select_all()
+            fx.push(.FocusQuietly(field))
+        }
+        .Scroll(key, offset, width) => {
+            wrap(mut app, w, key, width)
+            let place = place_of(app.pipeline, w, key)
+            place.offset = offset
+            app.pipeline.places.insert((w, move key), place)
+        }
+        .Select(key, point, phase, clicks) => {
+            let .Some(log) = data.loaded(app.store.job_logs, key) else { return }
+            let place = place_of(app.pipeline, w, key)
+            if phase == .Start {
+                let text: view str = log.lines.lines[point.cell].text
+                let range = if clicks >= 3 { kit.Range { to: text.len() } }
+                    else if clicks == 2 { kit.word_at(text, point.byte) }
+                    else { kit.Range { from: point.byte, to: point.byte } }
+                place.selection = .Some(Selection { anchor: Point { cell: point.cell, byte: range.from },
+                    cursor: Point { cell: point.cell, byte: range.to }, dragging: clicks < 2 })
+                place.reading = log.reading
+            } else if place.selection is .Some(sel) && sel.dragging {
+                place.selection = .Some(Selection { anchor: sel.anchor, cursor: point, dragging: phase == .Move })
+            }
+            app.pipeline.places.insert((w, move key), place)
+        }
+        .All(key) => {
+            let .Some(log) = data.loaded(app.store.job_logs, key) else { return }
+            if log.lines.lines.is_empty() { return }
+            let last = log.lines.lines.len() - 1
+            let place = place_of(app.pipeline, w, key)
+            place.reading = log.reading
+            place.selection = .Some(Selection { anchor: Point { cell: 0, byte: 0 },
+                cursor: Point { cell: last, byte: log.lines.lines[last].text.len() }, dragging: false })
+            app.pipeline.places.insert((w, move key), place)
+        }
+        .Copy(key) => {
+            let .Some(log) = data.loaded(app.store.job_logs, key) else { return }
+            let place = place_of(app.pipeline, w, key)
+            if place.reading == log.reading && place.selection is .Some(sel) && sel.anchor != sel.cursor {
+                fx.push(.Copy(w, selected(log.lines, sel)))
+            }
+        }
+    }
+}
+
+priv fn place_of(state: State, window: u64, key: str) -> Place {
+    state.places.lookup((window, key.clone())) ?? Place {}
+}
+
+priv fn limits(sel: Selection) -> (Point, Point) {
+    let a = sel.anchor
+    let b = sel.cursor
+    if a.cell < b.cell || (a.cell == b.cell && a.byte <= b.byte) { (a, b) } else { (b, a) }
+}
+
+priv fn selected(log: data.ansi.Log, sel: Selection) -> str {
+    let (a, b) = limits(sel)
+    let out = ""
+    for i in a.cell..=b.cell {
+        let text: view str = log.lines[i].text
+        let start = if i == a.cell { a.byte } else { 0 }
+        let end = if i == b.cell { b.byte } else { text.len() }
+        if i > a.cell { out.push("\n") }
+        out.push(text[start..end])
+    }
+    out
+}
+
+priv fn search(mut find: Find, log: Option<view data.JobLog>, stay: bool) {
+    if log is .Some(l) {
+        find.matches = l.lines.find_matches(find.query.value)
+        find.reading = .Some(l.reading)
+    } else {
+        find.matches.clear()
+        find.reading = .None
+    }
+    let n = find.matches.len()
+    find.at = if n == 0 { .None } else if stay { .Some(std.num.min(find.at ?? 0, n - 1)) } else { .Some(0) }
+    find.version += 1
+}
+
+pub fn open_find(mut app: mrow.App, key: str, query: str) {
+    let f = Find {}
+    f.query.set(query)
+    search(mut f, data.loaded(app.store.job_logs, key), false)
+    app.log_finds.insert(key.clone(), move f)
+}
+
+priv fn step(mut f: Find, forward: bool) {
+    let n = f.matches.len()
+    if n == 0 { return }
+    f.at = .Some(if forward { ((f.at ?? (n - 1)) + 1) % n } else { ((f.at ?? 0) + n - 1) % n })
+    f.version += 1
+}
+
+pub fn step_find(mut app: mrow.App, key: str, forward: bool) {
+    if app.log_finds.index_of_opt(key) is .Some(i) {
+        let finds = app.log_finds.values_view_mut()
+        step(mut finds[i], forward)
+    }
+}
+
+pub fn follow(mut app: mrow.App) -> bool {
+    let n = app.log_finds.len()
+    let on = app.store.prefs.experimental_log_search
+    app.pipeline.places.retain { k, _ => app.store.open_logs.contains(k.1) }
+    app.pipeline.wraps.retain { k, _ => app.store.open_logs.contains(k.1) }
+    for i in 0..app.pipeline.wraps.len() {
+        let log = data.loaded(app.store.job_logs, app.pipeline.wraps.keys_view()[i].1)
+        let wraps = app.pipeline.wraps.values_view_mut()
+        wraps[i].refresh(log)
+    }
+    app.log_finds.retain { key, _ => on && app.store.open_logs.contains(key) }
+    let changed = app.log_finds.len() != n
+    for i in 0..app.log_finds.len() {
+        let log = data.loaded(app.store.job_logs, app.log_finds.keys_view()[i])
+        let reading: Option<u64> = if log is .Some(l) { .Some(l.reading) } else { .None }
+        let finds = app.log_finds.values_view_mut()
+        if finds[i].reading != reading {
+            search(mut finds[i], log, true)
+            changed = true
+        }
+    }
+    changed
+}
+
+priv fn tally(jobs: [data.CiJob]) -> str {
+    let counts: [u64; 5] = [0; 5]
+    for j in jobs {
+        match j.status {
+            .Failed if !j.allow_failure => counts[0] += 1
+            .Running => counts[1] += 1
+            .Pending => counts[2] += 1
+            .Manual => counts[3] += 1
+            .Success => counts[4] += 1
+            _ => {}
+        }
+    }
+    let words = ["failed", "running", "pending", "manual", "passed"]
+    let parts: Vec<str> = []
+    for i in 0..counts.len() {
+        if counts[i] > 0 { parts.push("${counts[i]} ${words[i]}") }
+    }
+    std.text.join(parts, " · ")
+}
+
+priv fn status_word(j: data.CiJob) -> str {
+    match j.status {
+        .Failed if j.allow_failure => "Failed, allowed to fail"
+        .Manual => "Manual: waits for someone to run it"
+        other => other.label()
+    }
+}
+
+priv fn detail(j: data.CiJob, now: data.Date) -> str {
+    let word = match j.status {
+        .Failed if j.allow_failure => "allowed to fail"
+        .Pending => "pending"
+        .Manual => "manual"
+        .Skipped => "skipped"
+        .Canceled => "canceled"
+        _ => ""
+    }
+    let .Some(secs) = j.seconds(now) else { return word }
+    let time = data.duration_label(secs)
+    if word.is_empty() { time } else { "$word · $time" }
+}
+
+priv fn tip(app: mrow.App, w: u64, mut v: ui.View<mrow.Msg>, label: str, keys: Vec<str> = []) {
+    let tips = app.pipeline.tips.lookup(w) ?? kit.Tips {}
+    kit.tip(mut v, tips, label, keys) { move act => .Pipeline(w, .Tip(move act)) }
+}
+
+priv fn mark(app: mrow.App, w: u64, p: kit.Pal, j: data.CiJob, mut v: ui.View<mrow.Msg>) {
+    v.row("mark", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), align: .Center, justify: .Center }) { mut v =>
+        match j.status {
+            .Success => mrow.components.filled_mark(mut v, "ok", kit.icons.DISC, kit.icons.SMALL_CHECK, p.green, p.paper, 14.0)
+            .Failed if j.allow_failure => kit.icon(mut v, "warning", kit.icons.WARNING, 14.0, p.amber)
+            .Failed => kit.icon(mut v, "failed", kit.icons.EXCLAIM_CIRCLE, 14.0, p.red)
+            .Running => kit.spinner(mut v, "running", 13.0, p.text)
+            .Pending => kit.icon(mut v, "waiting", kit.icons.CLOCK, 14.0, p.tertiary)
+            .Canceled => kit.icon(mut v, "stopped", kit.icons.CLOSED_CIRCLE, 14.0, p.tertiary)
+            .Skipped => kit.icon(mut v, "skipped", kit.icons.DASHED_CIRCLE, 14.0, p.tertiary)
+            .Manual => kit.icon(mut v, "manual", kit.icons.HELD, 14.0, p.tertiary)
+        }
+    }
+    tip(app, w, mut v, status_word(j))
+}
+
+priv fn loading(p: kit.Pal, line: str, pad: f32, mut v: ui.View<mrow.Msg>) {
+    v.row("loading", ui.Box { gap: 8.0, pad: ui.Insets.all(pad), align: .Center }) { mut v =>
+        kit.spinner(mut v, "spin", if pad > 0.0 { 13.0 } else { 14.0 }, p.text)
+        kit.label(mut v, "message", line, kit.sans(13.0, kit.REGULAR), p.secondary)
+    }
+}
+
+priv fn failure(p: kit.Pal, line: str, width: f32, mut v: ui.View<mrow.Msg>) {
+    let st = v.style(ui.Style { bg: .Some(p.danger_bg()), border: .Some(p.state_border(p.red)), border_w: 1.0, radius: 8.0 })
+    // rune-kit's callout: 12 by 10 points of room inside its line, and 10 between its mark and words.
+    v.row("failure", ui.Box { style: st, pad: ui.Insets.xy(13.0, 11.0), gap: 10.0 }) { mut v =>
+        v.role(.Status)
+        v.name(line)
+        v.col("lead", ui.Box { w: .Fixed(16.0), h: .Fixed(20.0), justify: .Center }) { mut v => kit.failed_mark(mut v, p, "mark") }
+        let _ = kit.para_with(mut v, "error", line, [], kit.sans(13.0, kit.REGULAR), p.text,
+            kit.Wrap { width: std.num.max<f32>(1.0, width - 52.0), anywhere: true })
+    }
+}
+
+pub fn open_failed(mut app: mrow.App, id: str, name: Option<str>) -> Option<JobAt> {
+    let .Some(jobs) = data.loaded(app.store.ci_jobs, id) else { return .None }
+    let first: Option<JobAt> = .None
+    for job in jobs.view_of() {
+        if !job.failed_hard() { continue }
+        let wanted = if name is .Some(n) { job.name == n } else { false }
+        if first.is_none() || wanted { first = .Some(JobAt { stage: job.stage.clone(), job: job.id }) }
+        if wanted { break }
+    }
+    if first is .Some(at) && !app.store.open_logs.contains(data.log_key(id, at.job)) {
+        job_action(mut app.store, id, at.job, false)
+    }
+    first
+}
+
+@derive(Eq)
+pub struct JobAt { pub stage: str, pub job: i64 }
+
+pub fn job_id(row: ui.Id, at: JobAt) -> ui.Id { row.child("pipeline").child("stages").child("stage-${at.stage}").child("jobs").child("job-${at.job}") }
+
+pub fn section(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
+    let .Some(item) = app.store.item(page.id) else { return }
+    jobs_section(app, at.window, at.p, item, at.width, mut v)
+}
+
+priv fn jobs_section(app: mrow.App, w: u64, p: kit.Pal, item: data.MergeRequest, room: f32, mut v: ui.View<mrow.Msg>) {
+    let width = std.num.min(room, kit.READING_WIDTH)
+    let noun = item.forge.jobs_noun()
+    let title = "${noun[0..1].upper()}${noun[1..]}"
+    let jobs = data.loaded(app.store.ci_jobs, item.id)
+    v.col("pipeline", ui.Box { w: .Fixed(width), pad: ui.Insets { top: 44.0 } }) { mut v =>
+        kit.rule(mut v, p, "rule")
+        v.row("head", ui.Box { pad: ui.Insets { top: 22.0, bottom: 14.0 }, gap: 12.0, align: .Center }) { mut v =>
+            let ty = kit.serif(22.0, kit.SEMIBOLD).lines(1.25)
+            mrow.markdown.paragraph(mut v, app, p, "title", title, ty, p.text, kit.width_of(mut v, title, ty).ceil(), w)
+            if jobs is .Some(list) && !list.is_empty() {
+                let ty = kit.sans(13.0, kit.REGULAR).tabular()
+                let summary = tally(list.view_of())
+                let available = width - kit.width_of(mut v, title, kit.serif(22.0, kit.SEMIBOLD)) - 24.0
+                v.spacer("space", .Fill, .Fixed(0.0))
+                let fits = kit.width_of(mut v, summary, ty) < available
+                kit.line(mut v, "tally", summary, ty, p.secondary,
+                    if fits { .Hug } else { .Fixed(std.num.max<f32>(1.0, available)) })
+            }
+        }
+        if jobs is .Some(list) {
+            if list.is_empty() {
+                let words = if noun == "checks" { "No checks ran on the latest commit." } else { "The latest pipeline has no jobs." }
+                kit.label(mut v, "none", words, kit.sans(13.0, kit.REGULAR), p.secondary)
+            } else { stages(app, w, p, item, list.view_of(), width, mut v) }
+        } else if app.store.ci_jobs.get_view(item.id) is .Some(load) && load is .Failed(error) {
+            failure(p, "Couldn’t load the $noun: $error", width, mut v)
+        } else { loading(p, "Loading the $noun…", 0.0, mut v) }
+    }
+}
+
+priv fn stages(app: mrow.App, w: u64, p: kit.Pal, item: data.MergeRequest, jobs: [data.CiJob], width: f32, mut v: ui.View<mrow.Msg>) {
+    let slot = for j in jobs { if j.offers_retry() || j.offers_run() { break true } } else { false }
+    let st = v.style(ui.Style { radius: 10.0, border_w: 1.0, border: .Some(p.line) })
+    v.col("stages", ui.Box { gap: 18.0 }) { mut v =>
+        let at: u64 = 0
+        while at < jobs.len() {
+            let stage: view str = jobs[at].stage
+            let end = at + 1
+            while end < jobs.len() && jobs[end].stage == stage { end += 1 }
+            v.col("stage-$stage", ui.Box { gap: 8.0 }) { mut v =>
+                if !stage.is_empty() { kit.line(mut v, "name", stage, kit.sans(12.0, kit.MEDIUM), p.tertiary, .Fill) }
+                v.col("jobs", ui.Box { style: st, pad: ui.Insets.all(3.0) }) { mut v =>
+                    for i in at..end { job_row(app, w, p, item, jobs[i], slot, width - 6.0, mut v) }
+                }
+            }
+            at = end
+        }
+    }
+}
+
+priv fn job_row(app: mrow.App, w: u64, p: kit.Pal, item: data.MergeRequest, j: data.CiJob, slot: bool, width: f32, mut v: ui.View<mrow.Msg>) {
+    let key = data.log_key(item.id, j.id)
+    let open = j.has_log && app.store.open_logs.contains(key)
+    let label = "Log of ${j.name} (${status_word(j)})"
+    let tail = detail(j, app.wall)
+    let mono = kit.mono(12.0, kit.REGULAR).tabular()
+    let ty = kit.sans(13.0, kit.MEDIUM)
+    let slot_w: f32 = if slot { ACTION_SLOT } else { 4.0 }
+    let available = width - slot_w - 8.0 - 54.0 - (if tail.is_empty() { 0.0 } else { 8.0 + kit.width_of(mut v, tail, mono) })
+    let cut = kit.width_of(mut v, j.name, ty) > available
+    let link = !j.has_log && !j.web_url.is_empty()
+    let rest: f32 = if j.has_log { 3.0 } else { 6.0 }
+    let st = v.style(if j.has_log || link { ui.Style { radius: 7.0, hover_bg: .Some(p.hover), pressed_bg: .Some(p.hover) } } else { ui.Style {} })
+    v.col("job-${j.id}", ui.Box {}) { mut v =>
+        v.row("header", ui.Box { h: .Fixed(ROW), gap: 8.0, align: .Center }) { mut v =>
+            v.row("name", ui.Box { h: .Fill, align: .Center, gap: 9.0, pad: ui.Insets { left: 9.0, right: rest }, style: st }) { mut v =>
+                if j.has_log {
+                    v.aria(ui.Aria { expandable: true })
+                    kit.press_within(mut v, .Pipeline(w, .Toggle(item.id.clone(), j.id, width - 12.0)), label, if open { ui.EXPANDED } else { 0 }, "")
+                } else if link {
+                    kit.press_within(mut v, .Pipeline(w, .Link(j.web_url.clone())), "Open ${j.name} on ${item.forge.name()}", 0, "")
+                }
+                mark(app, w, p, j, mut v)
+                kit.line(mut v, "name", j.name, ty, if j.failed_hard() { p.red } else { p.text }, if cut { .Fill } else { .Hug })
+                if j.has_log || link { v.decorative() }
+                if j.has_log { kit.icon(mut v, "arrow", if open { kit.icons.CHEVRON_DOWN } else { kit.icons.CHEVRON_RIGHT }, 10.0, p.tertiary) }
+                else if link { kit.icon_lit(mut v, "arrow", kit.icons.ARROW_UP_RIGHT, 11.0, p.tertiary, p.text) }
+            }
+            if link { tip(app, w, mut v, "Open on ${item.forge.name()}") }
+            if !tail.is_empty() {
+                kit.label(mut v, "detail", tail, mono, if j.status == .Failed && j.allow_failure { p.amber } else { p.tertiary })
+            }
+            v.row("action", ui.Box { w: .Fixed(slot_w), justify: .End, pad: ui.Insets { right: 2.0 } }) { mut v =>
+                if j.offers_run() || j.offers_retry() {
+                    let run = j.offers_run()
+                    let title = if run { "Run" } else { "Retry" }
+                    let skin = kit.action_skin(p, false)
+                    let style = v.style(skin.style(kit.RADIUS_MD, true))
+                    v.row(if run { "run" } else { "retry" }, ui.Box { w: .Hug, h: .Fixed(kit.ACTION_HEIGHT),
+                        style, gap: 6.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                        v.press_scale(kit.ACTION_PRESS)
+                        kit.press(mut v, .Pipeline(w, .Retry(item.id.clone(), j.id)), "$title ${j.name}", 0, "")
+                        kit.icon(mut v, "i", if run { kit.icons.PLAY } else { kit.icons.REFRESH }, 13.0, skin.ink)
+                        kit.face(mut v, "t", title, kit.sans(13.0, kit.SEMIBOLD), skin.ink, skin.ink)
+                    }
+                }
+            }
+        }
+        if open { log_view(app, w, p, j, label, key, width - 12.0, mut v) }
+    }
+}
+
+priv fn log_view(app: mrow.App, w: u64, p: kit.Pal, j: data.CiJob, label: str, key: str, width: f32, mut v: ui.View<mrow.Msg>) {
+    let pad = ui.Insets { top: 2.0, bottom: 4.0, left: 6.0, right: 6.0 }
+    v.col("job-log-${j.id}", ui.Box { pad }) { mut v =>
+        v.role(.Region)
+        v.name(label)
+        if app.store.job_logs.get_view(key) is .Some(load) && load is .Failed(error) {
+            failure(p, "Couldn’t load the log: $error", width, mut v)
+        } else {
+            let st = v.style(ui.Style { radius: 7.0, clip_children: true, bg: .Some(p.well), border: .Some(p.line), border_w: 1.0 })
+            v.col("card", ui.Box { style: st }) { mut v =>
+                if data.loaded(app.store.job_logs, key) is .Some(log) {
+                    log_card(app, w, p, j, key, log, width, mut v)
+                } else { loading(p, "Loading the log…", 12.0, mut v) }
+            }
+        }
+    }
+}
+
+priv fn log_card(app: mrow.App, w: u64, p: kit.Pal, j: data.CiJob, key: str, log: data.JobLog, width: f32, mut v: ui.View<mrow.Msg>) {
+    let empty = log.lines.lines.is_empty()
+    let searchable = app.store.prefs.experimental_log_search && !empty
+    let find: Option<view Find> = if searchable { app.log_finds.get_view(key) } else { .None }
+    let field = v.scope_id().child("log-find").child("log-query")
+    let button = v.scope_id().child("foot").child("log-search")
+    if find is .Some(f) { find_bar(app, w, p, key, f, field, button, width, mut v) }
+    if empty {
+        v.col("log-lines", ui.Box { pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
+            kit.label(mut v, "empty", "The log is empty.", kit.sans(13.0, kit.REGULAR), p.secondary)
+        }
+    } else { log_lines(app, w, p, j, key, log, find, width, mut v) }
+    if !log.cut && j.web_url.is_empty() && !searchable { return }
+    let active = find.is_some()
+    v.row("foot", ui.Box { h: .Fixed(30.0), pad: ui.Insets.xy(12.0, 0.0), gap: 12.0, align: .Center }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, width, 1.0), fill: p.line })
+        if log.cut {
+            kit.line(mut v, "cut", "The last ${data.LOG_LINES} lines", kit.sans(12.0, kit.REGULAR), p.tertiary, .Fill)
+        } else { v.spacer("space", .Fill, .Fixed(0.0)) }
+        if searchable {
+            let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(p.hover), pressed_bg: .Some(p.selected),
+                bg: if active { .Some(p.selected) } else { .None } })
+            v.row("log-search", ui.Box { w: .Hug, h: .Fixed(20.0), pad: ui.Insets.xy(10.0, 0.0), gap: 6.0, align: .Center, style: st }) { mut v =>
+                v.role(.ToggleButton)
+                kit.press(mut v, .Pipeline(w, .Search(key.clone(), field)), "Find", if active { ui.CHECKED } else { 0 }, "")
+                v.description(if active { "Close Find" } else { "Find in this log" })
+                kit.icon_lit(mut v, "icon", kit.icons.SEARCH, 14.0, p.secondary, p.text)
+                kit.face(mut v, "label", "Find", kit.sans(11.0, kit.REGULAR).lh_pt(12.0), if active { p.text } else { p.secondary }, p.text)
+            }
+            tip(app, w, mut v, if active { "Close Find" } else { "Find in this log" })
+        }
+        if !j.web_url.is_empty() {
+            v.row("full-log", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                mrow.components.link(mut v, j.web_url)
+                kit.press(mut v, .Pipeline(w, .Link(j.web_url.clone())), "Open the full log", 0, "")
+                kit.face(mut v, "label", "Open the full log", kit.sans(12.0, kit.MEDIUM), p.secondary, p.text)
+                kit.icon_lit(mut v, "arrow", kit.icons.ARROW_UP_RIGHT, 12.0, p.secondary, p.text)
+            }
+        }
+    }
+}
+
+priv fn find_keys(app: mrow.App, w: u64, key: str, field: ui.Id, button: ui.Id, width: f32, mut v: ui.View<mrow.Msg>) {
+    v.on_key(.Escape, ui.Mods {}, .Pipeline(w, .Close(key.clone(), button)))
+    for id in [mrow.actions.Cmd.Find, .FindNext, .FindPrevious] {
+        if id == .Find && !app.store.prefs.experimental_find { continue }
+        let keys = mrow.actions.keys_for(app, id)
+        if keys.is_empty() { continue }
+        let parts = keys.split("+")
+        let .Some(k) = mrow.actions.key_in(parts[parts.len() - 1]) else { continue }
+        let mods = ui.Mods { cmd: parts.contains("super") || (!std.os.macos() && parts.contains("ctrl")),
+            ctrl: std.os.macos() && parts.contains("ctrl"), opt: parts.contains("alt"), shift: parts.contains("shift") }
+        let msg: Msg = if id == .Find { .Refocus(key.clone(), field) } else { .Step(key.clone(), id == .FindNext, width) }
+        v.on_key(k, mods, .Pipeline(w, move msg))
+    }
+}
+
+priv fn find_bar(app: mrow.App, w: u64, p: kit.Pal, key: str, f: Find, field: ui.Id, button: ui.Id, width: f32, mut v: ui.View<mrow.Msg>) {
+    let n = f.matches.len()
+    let status = if f.at is .Some(at) { "${at + 1} of $n" } else if f.query.value.is_empty() { "" } else { "No matches" }
+    let st = v.style(ui.Style { bg: .Some(p.layer(1)) })
+    let pad = ui.Insets { left: 16.0, right: 8.0 }
+    v.row("log-find", ui.Box { h: .Fixed(32.0), gap: 4.0, pad, align: .Center, style: st }) { mut v =>
+        v.role(.Search)
+        v.name("Find in this log")
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 31.0, width, 1.0), fill: p.line })
+        v.row("leading", ui.Box { w: .Fixed(16.0) }) { mut v =>
+            kit.icon(mut v, "icon", kit.icons.SEARCH, 14.0, p.tertiary)
+        }
+        let ink = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero(), caret_ink: .Some(p.text),
+            color: .Some(if f.query.value.is_empty() { p.tertiary } else { p.text }), font: kit.sans(13.0, kit.REGULAR).font() })
+        v.text_field("log-query", "Find in this log", f.query, ui.FieldSpec { w: .Fill, h: .Fixed(16.0), style: ink }) { move change =>
+            .Pipeline(w, .Edit(key.clone(), move change, width))
+        }
+        v.name("Find in this log")
+        v.on_input { move e =>
+            match e.kind {
+                .Focus => .Send(.Pipeline(w,.Focus(.Some((key.clone(),field,width)))))
+                .Blur => .Send(.Pipeline(w,.Focus(.None)))
+                _ => .Pass
+            }
+        }
+        v.on_key(.Enter, ui.Mods {}, .Pipeline(w, .Step(key.clone(), true, width)))
+        v.on_key(.Enter, ui.Mods { shift: true }, .Pipeline(w, .Step(key.clone(), false, width)))
+        find_keys(app, w, key, field, button, width, mut v)
+        v.spacer("gap", .Fixed(4.0), .Fixed(0.0))
+        if !status.is_empty() {
+            v.row("status", ui.Box { w: .Hug, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                v.aria(ui.Aria { role: .Some(.Status), live: .Polite })
+                v.name(status)
+                kit.label(mut v, "label", status, kit.sans(11.0, kit.REGULAR).tabular().lh_pt(12.0), if n == 0 { p.red } else { p.secondary })
+                v.decorative()
+            }
+        }
+        v.row("separator", ui.Box { w: .Hug, pad: ui.Insets.xy(2.0, 0.0) }) { mut v => kit.vrule(mut v, p, "divider", 16.0) }
+        for (name, label, glyph) in [("prev", "Previous match", kit.icons.CHEVRON_UP), ("next", "Next match", kit.icons.CHEVRON_DOWN),
+            ("close", "Close", kit.icons.CLOSE)] {
+            let disabled = name != "close" && n == 0
+            let style = v.style(ui.Style { radius: 6.0, hover_bg: .Some(p.hover), pressed_bg: .Some(p.selected) })
+            v.row(name, ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style }) { mut v =>
+                let msg: Msg = if name == "close" { .Close(key.clone(), button) } else { .Step(key.clone(), name == "next", width) }
+                kit.press(mut v, .Pipeline(w, move msg), label, if disabled { ui.DISABLED } else { 0 }, "")
+                find_keys(app, w, key, field, button, width, mut v)
+                kit.icon_lit(mut v, "icon", glyph, 16.0, if disabled { p.strong_line } else { p.tertiary }, p.text)
+            }
+            let keys = if name == "close" { "escape" } else if name == "next" { "enter" } else { "shift+enter" }
+            tip(app, w, mut v, label, mrow.actions.caps(keys, app.mac_keys))
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Row { priv cell: u64, priv start: u64, priv end: u64 }
+
+priv struct Wrap { priv reading: Option<u64> = .None, priv width: f32, priv lines: Vec<Row> = [] }
+
+priv fn Wrap.refresh(mut wrap: Wrap, log: Option<view data.JobLog>) {
+    if log is .Some(l) && wrap.reading != .Some(l.reading) {
+        wrap.lines = rows(l.lines, wrap.width)
+        wrap.reading = .Some(l.reading)
+    }
+}
+
+priv fn cached(state: State, w: u64, key: str, log: data.JobLog, width: f32) -> Option<view Vec<Row>> from { state } {
+    let .Some(old) = state.wraps.get_view((w, key.clone())) else { return .None }
+    if old.reading == .Some(log.reading) && old.width == width { .Some(old.lines) } else { .None }
+}
+
+priv fn wrap(mut app: mrow.App, w: u64, key: str, width: f32) {
+    let log = data.loaded(app.store.job_logs, key)
+    if log is .Some(l) && cached(app.pipeline, w, key, l, width).is_some() { return }
+    let fresh = Wrap { width }
+    fresh.refresh(log)
+    app.pipeline.wraps.insert((w, key.clone()), move fresh)
+}
+
+priv fn rows(log: data.ansi.Log, width: f32) -> Vec<Row> {
+    let cols = std.num.max<f32>(1.0, (width - 24.0) / CELL).to_u64()
+    let out = Vec.with_capacity<Row>(log.lines.len())
+    for i in 0..log.lines.len() {
+        let text: view str = log.lines[i].text
+        let start: u64 = 0
+        while text.len() - start > cols {
+            let end = start
+            let space = start
+            for _c in 0..cols {
+                if end == text.len() { break }
+                if text.byte(end) == ' ' { space = end + 1 }
+                end = kit.next_boundary(text, end)
+            }
+            if end == text.len() { break }
+            if space > start { end = space }
+            out.push(Row { cell: i, start, end })
+            start = end
+        }
+        out.push(Row { cell: i, start, end: text.len() })
+    }
+    out
+}
+
+priv fn most(rows: [Row]) -> f32 { std.num.max<f32>(rows.len().to_f32() * LINE + 20.0 - LOG_HEIGHT, 0.0) }
+
+priv fn reveal(mut app: mrow.App, w: u64, key: str, width: f32) {
+    wrap(mut app, w, key, width)
+    let .Some(f) = app.log_finds.get_view(key) else { return }
+    let .Some(at) = f.at else { return }
+    let hit = f.matches[at]
+    let .Some(log) = data.loaded(app.store.job_logs, key) else { return }
+    let .Some(all) = cached(app.pipeline, w, key, log, width) else { return }
+    let place = place_of(app.pipeline, w, key)
+    let max_y = most(all.view_of())
+    let old = std.num.min(place.offset ?? max_y, max_y)
+    for i in 0..all.len() {
+        let row = all[i]
+        if row.cell != hit.cell || hit.range.start < row.start || hit.range.start >= row.end { continue }
+        let y = i.to_f32() * LINE + 10.0
+        if y >= old && y + LINE <= old + LOG_HEIGHT { return }
+        let next = std.num.clamp<f32>(y - (LOG_HEIGHT - LINE) / 2.0, 0.0, max_y)
+        place.offset = if next < max_y { .Some(next) } else { .None }
+        app.pipeline.places.insert((w, key.clone()), place)
+        return
+    }
+}
+
+priv fn point_at(log: data.ansi.Log, all: [Row], x: f32, y: f32) -> Point {
+    let at = std.num.clamp<f32>((y - 10.0) / LINE, 0.0, (all.len() - 1).to_f32()).to_u64()
+    let row = all[at]
+    let text: view str = log.lines[row.cell].text
+    let byte = row.start
+    let left: f32 = 12.0
+    while byte < row.end && left + CELL / 2.0 <= x {
+        byte = kit.next_boundary(text, byte)
+        left += CELL
+    }
+    Point { cell: row.cell, byte }
+}
+
+priv fn log_lines(app: mrow.App, w: u64, p: kit.Pal, job: data.CiJob, key: str, log: data.JobLog, find: Option<view Find>,
+    width: f32, mut v: ui.View<mrow.Msg>) {
+    let old = cached(app.pipeline, w, key, log, width)
+    let fresh: Vec<Row> = if old.is_none() { rows(log.lines, width) } else { [] }
+    let all: view Vec<Row> = if old is .Some(lines) { lines } else { fresh }
+    let place = place_of(app.pipeline, w, key)
+    let selection: Option<Selection> = if place.reading == log.reading { place.selection } else { .None }
+    let max_y = most(all.view_of())
+    let offset = std.num.min(place.offset ?? max_y, max_y)
+    let h = std.num.min(LOG_HEIGHT, all.len().to_f32() * LINE + 20.0)
+    let first = std.num.max<f32>(0.0, (offset - 10.0) / LINE).to_u64()
+    let end = std.num.min(all.len(), first + 20)
+    let pulled = v.wheel_port(v.scope_id().child("log-lines"), offset, max_y)
+    let top = 10.0 + LINE * first.to_f32() - offset - pulled
+    let at = ui.ListAt { first, end, top, count: all.len(), anchor: first, sticky: .None }
+    let style = v.style(ui.Style { clip_children: true })
+    v.list("log-lines", ui.Box { h: .Fixed(h), style }, at) { mut v =>
+        v.aria(ui.Aria { role: .Some(.Log), live: .Polite })
+        v.name("Log of ${job.name}")
+        v.on_key(.Char('a'), ui.Mods { cmd: true }, .Pipeline(w, .All(key.clone())))
+        v.on_key(.Char('c'), ui.Mods { cmd: true }, .Pipeline(w, .Copy(key.clone())))
+        for i in first..end {
+            let row = all[i]
+            v.row_ix(i, ui.Box { h: .Fixed(LINE), pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                draw_row(p, log.lines.lines[row.cell], row, find, selection, mut v)
+            }
+        }
+    }
+    v.on_input { move e =>
+        let msg: Msg = match e.kind {
+            .Wheel { dy, .. } => {
+                let next = std.num.clamp<f32>(offset + dy, 0.0, max_y)
+                if next == offset { return .Pass }
+                .Scroll(key.clone(), if next < max_y { .Some(next) } else { .None }, width)
+            }
+            .Down { button: .Left, clicks } => .Select(key.clone(), point_at(log.lines, all.view_of(), e.x, e.y + offset + pulled), .Start, clicks)
+            .Move | .Up { button: .Left } | .Cancel => {
+                if !(selection is .Some(sel) && sel.dragging) { return .Pass }
+                let phase: ui.DragKind = if e.kind is .Move { .Move } else { .End }
+                .Select(key.clone(), point_at(log.lines, all.view_of(), e.x, e.y + offset + pulled), phase, 0)
+            }
+            _ => return .Pass
+        }
+        .Send(.Pipeline(w, move msg))
+    }
+}
+
+priv fn ansi(p: kit.Pal, color: data.ansi.Color) -> ui.Color {
+    if color is .Indexed(n) && n < 16 {
+        let magenta = kit.hex(if p.dark { 0xD999DE } else { 0x8C498E })
+        let cyan = kit.hex(if p.dark { 0x4DC8BE } else { 0x007975 })
+        let colors = [if p.dark { p.well } else { p.text }, p.red, p.green, p.amber, p.blue, magenta, cyan,
+            if p.dark { p.text } else { p.layer(3) }]
+        if n == 8 { return p.secondary }
+        if n == 15 { return kit.glow(1.0) }
+        let c = colors[n.to_u64() % 8]
+        if n < 8 { return c }
+        return kit.mix(c, if p.dark { kit.glow(1.0) } else { kit.shade(1.0) }, if p.dark { 0.16 } else { 0.28 })
+    }
+    let (r, g, b) = data.ansi.resolve(color, [(0, 0, 0); 16])
+    kit.hex(r.to_u32() * 65536 + g.to_u32() * 256 + b.to_u32())
+}
+
+@derive(Copy, Eq)
+priv struct Highlight { priv range: data.Range, priv active: bool }
+
+priv fn highlights(f: Find, row: Row) -> Vec<Highlight> {
+    let out: Vec<Highlight> = []
+    let lo: u64 = 0
+    let hi = f.matches.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let h = f.matches[mid]
+        if h.cell < row.cell || (h.cell == row.cell && h.range.end <= row.start) { lo = mid + 1 } else { hi = mid }
+    }
+    for i in lo..f.matches.len() {
+        let h = f.matches[i]
+        if h.cell != row.cell || h.range.start >= row.end { break }
+        out.push(Highlight { range: h.range, active: f.at == .Some(i) })
+    }
+    out
+}
+
+priv fn x_at(text: str, row: Row, byte: u64) -> f32 {
+    let stop = std.num.clamp(byte, row.start, row.end)
+    let count: u64 = 0
+    for _c in text[row.start..stop].chars() { count += 1 }
+    12.0 + count.to_f32() * CELL
+}
+
+priv fn draw_row(p: kit.Pal, line: data.ansi.Line, row: Row, find: Option<view Find>, selection: Option<Selection>,
+    mut v: ui.View<mrow.Msg>) {
+    let text: view str = line.text
+    v.role(.Label)
+    v.name(text[row.start..row.end])
+    let run: u64 = 0
+    let hi = line.runs.len()
+    while run < hi {
+        let mid = (run + hi) / 2
+        if line.runs[mid].end <= row.start { run = mid + 1 } else { hi = mid }
+    }
+    for i in run..line.runs.len() {
+        let r = line.runs[i]
+        if r.start >= row.end { break }
+        let bg = if r.style.inverse { if r.style.fg is .Some(c) { ansi(p, c) } else { p.text } }
+            else if r.style.bg is .Some(c) { ansi(p, c) } else { continue }
+        let left = x_at(text, row, r.start)
+        let width = x_at(text, row, r.end) - left
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, 0.0, width, LINE), fill: bg })
+    }
+    let current: Option<data.Range> = .None
+    if find is .Some(f) {
+        for m in highlights(f, row) {
+            let x = x_at(text, row, m.range.start)
+            let right = x_at(text, row, m.range.end)
+            let fill = if p.dark { if m.active { p.amber } else { kit.on(p.amber, 0.24, p.well) } }
+                else if m.active { p.well.over_srgb(kit.hex(0xFFB113), 0.58) } else { p.well.over_srgb(kit.hex(0xFEC84B), 0.42) }
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 1.0, 0.5, right - x + 2.0, LINE - 1.0), radius: 4.0,
+                fill, border_w: if m.active && !p.dark { 1.0 } else { 0.0 }, border_color: kit.hex(0xCF7D00) })
+            if m.active && p.dark { current = .Some(m.range) }
+        }
+    }
+    if selection is .Some(sel) {
+        let (a, b) = limits(sel)
+        if row.cell >= a.cell && row.cell <= b.cell {
+            let x = x_at(text, row, if row.cell == a.cell { a.byte } else { row.start })
+            let right = x_at(text, row, if row.cell == b.cell { b.byte } else { row.end })
+            if right > x { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, right - x, LINE), fill: p.selection(), radius: kit.WASH_RADIUS }) }
+        }
+    }
+    let start = row.start
+    while start < row.end {
+        while run < line.runs.len() && line.runs[run].end <= start { run += 1 }
+        let style = data.ansi.Style {}
+        let end = row.end
+        if run < line.runs.len() {
+            let r = line.runs[run]
+            if r.start <= start { style = r.style; end = std.num.min(end, r.end) }
+            else { end = std.num.min(end, r.start) }
+        }
+        let ink = if style.inverse { if style.bg is .Some(c) { ansi(p, c) } else { p.well } }
+            else if style.fg is .Some(c) { ansi(p, c) } else { p.text }
+        if style.dim { ink = kit.on(ink, 0.62, p.well) }
+        if current is .Some(hit) {
+            if start < hit.start { end = std.num.min(end, hit.start) }
+            else if start < hit.end { end = std.num.min(end, hit.end); ink = kit.shade(1.0) }
+        }
+        if style.hidden { ink = ui.Color.clear() }
+        let ty = kit.mono(12.0, if style.bold { kit.SEMIBOLD } else { kit.REGULAR }).lines(1.5)
+        if style.italic { ty = ty.slanted() }
+        let piece: view str = text[start..end]
+        let decorations = style.underline != .None || style.strikethrough || style.overline
+        if !decorations {
+            kit.label(mut v, "run-$start", piece, ty, ink)
+            v.decorative()
+        } else {
+            let width = x_at(text, row, end) - x_at(text, row, start)
+            v.col("run-$start", ui.Box { w: .Fixed(width), h: .Fill }) { mut v =>
+                v.decorative()
+                let under = if style.underline_color is .Some(c) { ansi(p, c) } else { ink }
+                if style.underline != .None { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 15.0, width, 1.0), fill: under }) }
+                if style.underline == .Double { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 17.0, width, 1.0), fill: under }) }
+                if style.strikethrough { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 9.0, width, 1.0), fill: ink }) }
+                if style.overline { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 2.0, width, 1.0), fill: ink }) }
+                kit.label(mut v, "text", piece, ty, ink)
+            }
+        }
+        start = end
+    }
+}

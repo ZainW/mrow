@@ -1,0 +1,63 @@
+namespace diagrams
+
+@derive(Eq, Show)
+pub enum Error {
+    Empty
+    UnsupportedDiagram(str)
+    ItemLimitExceeded { diagram: str, limit: u64, kind: str }
+    DepthLimitExceeded { diagram: str, limit: u64 }
+    LayoutLimitExceeded(str)
+    NoItems { diagram: str, line: Option<u64>, statement: Option<str> }
+    InternalError
+}
+
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .Empty => "diagram source is empty",
+        .UnsupportedDiagram(header) => "unsupported diagram type `$header`",
+        .ItemLimitExceeded { diagram,limit,kind } => "$diagram diagram exceeds maximum of $limit $kind",
+        .DepthLimitExceeded { diagram,limit } => "$diagram diagram exceeds maximum nesting depth of $limit",
+        .LayoutLimitExceeded(diagram) => "$diagram diagram exceeds layout complexity limit",
+        .NoItems { diagram,line,statement } => {
+            let s = "$diagram diagram has no valid items"
+            if statement is .Some(t) {
+                let at = if line is .Some(i) { " at line $i" } else { "" }
+                s.push(" (first unrecognized statement$at: `$t`)")
+            }
+            s
+        },
+        .InternalError => "internal layout error"
+    }
+}
+
+priv fn item_limit(kind: str,limit: u64,what: str = "items") -> Error {
+    .ItemLimitExceeded { diagram:kind.clone(),limit,kind:what.clone() }
+}
+
+priv fn depth_limit(kind: str) -> Error {
+    .DepthLimitExceeded { diagram:kind.clone(),limit:MAX_DEPTH }
+}
+
+priv struct SourceLine { priv line: u64, priv indent: u64 = 0, priv text: str }
+
+pub struct Skipped { priv first: Option<(u64,str)> = .None }
+
+pub fn Skipped.record(mut s: Skipped,line: u64,stmt: str) {
+    if s.first.is_some() { return }
+    let text = trim_unicode(stmt)
+    if text.is_empty() { return }
+    let cut: u64 = 0
+    for _ in 0..80 {
+        if cut == text.len() { break }
+        cut += text.decode_char(cut).len
+    }
+    s.first = .Some((line,if cut < text.len() { "${text[0..cut]}…" } else { text.to_owned() }))
+}
+
+pub fn Skipped.no_items(s: Skipped,kind: str) -> Error {
+    let diagram = kind.clone()
+    match s.first {
+        .Some(pair) => .NoItems { diagram,line:.Some(pair.0),statement:.Some(pair.1.clone()) },
+        .None => .NoItems { diagram,line:.None,statement:.None }
+    }
+}

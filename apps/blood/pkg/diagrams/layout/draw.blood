@@ -1,0 +1,450 @@
+namespace diagrams
+
+@derive(Copy, Eq, Show)
+pub enum Dir { Down, Up, Right, Left }
+
+pub fn Dir.parse(s: str) -> Option<Dir> {
+    match s {
+        "" | "TD" | "TB" => .Some(.Down),
+        "BT" => .Some(.Up),
+        "LR" => .Some(.Right),
+        "RL" => .Some(.Left),
+        _ => .None
+    }
+}
+
+@derive(Copy, Eq, Show)
+priv enum Line { Solid, Dotted, Thick, Invisible }
+
+@derive(Copy, Eq, Show)
+priv enum Head {
+    None, Arrow, Circle, Cross, OpenTriangle, DiamondFilled, DiamondOpen,
+    OnlyOne, ZeroOrOne, OneOrMore, ZeroOrMore,
+    Contains
+}
+
+priv struct Edge {
+    priv from: u64
+    priv to: u64
+    priv label: Option<str> = .None
+    priv line: Line = .Solid
+    priv start: Head = .None
+    priv end: Head = .None
+    priv minlen: u64 = 1
+    priv style: EdgeStyle = EdgeStyle {}
+    priv on_cluster: (Option<u64>, Option<u64>) = no_cluster_ends()
+}
+
+priv fn no_cluster_ends() -> (Option<u64>, Option<u64>) { (.None, .None) }
+
+priv const TURN_BELOW: f32 = 0.78
+priv const TITLE_INSET: Point = Point { x:12.0, y:7.0 }
+priv const TITLE_WRAP: f32 = 420.0
+priv const PERSON: f32 = 30.0
+priv const ENTITY_PAD: Point = Point { x:10.0, y:5.0 }
+
+priv struct ClusterSpec {
+    priv title: str
+    priv parent: Option<u64>
+}
+
+priv struct ClassBoxNode {
+    priv stereo: Option<Measured>
+    priv name: Measured
+    priv fields: Vec<Measured>
+    priv methods: Vec<Measured>
+    priv size: Point
+    priv cluster: Option<u64>
+    priv style: NodeStyle
+}
+
+priv struct EntityNode {
+    priv name: Measured
+    priv rows: Vec<Vec<Measured>>
+    priv cols: Vec<f32>
+    priv size: Point
+    priv style: NodeStyle
+}
+
+priv struct CardNode {
+    priv shape: NodeShape
+    priv lines: Vec<(Measured, Font)>
+    priv size: Point
+    priv cluster: Option<u64>
+    priv colors: (Color, Color, Color)
+    priv person: bool
+}
+
+priv enum DrawNode {
+    Shape { shape: NodeShape, label: Measured, size: Point, cluster: Option<u64>, style: NodeStyle }
+    Start { cluster: Option<u64> }
+    End { cluster: Option<u64> }
+    Bar { cluster: Option<u64> }
+    ClassBox(ClassBoxNode)
+    Entity(EntityNode)
+    Card(CardNode)
+}
+
+priv fn DrawNode.size(n: DrawNode) -> Point {
+    match n {
+        .Shape { size, .. } => size,
+        .ClassBox(node) => node.size,
+        .Entity(node) => node.size,
+        .Card(node) => node.size,
+        .Start(_) => pt(18.0, 18.0),
+        .End(_) => pt(22.0, 22.0),
+        .Bar(_) => pt(64.0, 8.0)
+    }
+}
+
+priv fn DrawNode.shape(n: DrawNode) -> NodeShape {
+    match n {
+        .Shape { shape, .. } => shape,
+        .Card(node) => node.shape,
+        .Start(_) | .End(_) => .Circle,
+        .Bar(_) | .ClassBox(_) | .Entity(_) => .Rect
+    }
+}
+
+priv fn DrawNode.cluster(n: DrawNode) -> Option<u64> {
+    match n {
+        .Shape { cluster, .. } => cluster,
+        .Start(cluster) | .End(cluster) | .Bar(cluster) => cluster,
+        .ClassBox(node) => node.cluster,
+        .Card(node) => node.cluster,
+        .Entity(_) => .None
+    }
+}
+
+priv fn draw_layered(dir: Dir, nodes: [DrawNode], edges: [Edge], clusters: [ClusterSpec],
+                     spacing: Spacing, paint: Style, metric: Run -> Size) -> Option<Scene> {
+    let .Some(c) = layered_canvas(dir, nodes, [], edges, clusters, spacing, paint, metric) else { return .None }
+    c.finish_fit(paint)
+}
+
+priv struct LayerText {
+    priv labels: Vec<Option<Measured>> = []
+    priv titles: Vec<Measured> = []
+    priv edge_font: Font
+    priv title_font: Font
+}
+
+priv fn layered_canvas(dir: Dir, nodes: [DrawNode], ids: [str], edges: [Edge], clusters: [ClusterSpec],
+                       spacing: Spacing, paint: Style, metric: Run -> Size, rect_radius: f32 = 3.0) -> Option<Canvas> {
+    let _ = ids
+    let edge_font = small(paint)
+    let text = LayerText { edge_font, title_font:bold(edge_font) }
+    for e in edges {
+        if e.label is .Some(s) {
+            text.labels.push(.Some(measure_balanced(s, edge_font, metric)))
+        } else {
+            text.labels.push(.None)
+        }
+    }
+    for cluster in clusters {
+        text.titles.push(measure_wrap(cluster.title, text.title_font, TITLE_WRAP, metric))
+    }
+    let .Some(c) = draw_in(dir, nodes, edges, clusters, text, spacing, paint, rect_radius) else { return .None }
+    if (dir is .Right | .Left) && c.width() > room(paint) / TURN_BELOW {
+        let vertical: Dir = if dir == .Right { .Down } else { .Up }
+        let .Some(down) = draw_in(vertical, nodes, edges, clusters, text, spacing, paint, rect_radius, true) else { return .None }
+        if down.width() < c.width() {
+            down.turned = true
+            return .Some(down)
+        }
+    }
+    .Some(c)
+}
+
+priv fn draw_axes(p: Point, across: bool) -> Point {
+    if across { pt(p.y, p.x) } else { p }
+}
+
+priv fn draw_chain(cluster: Option<u64>, clusters: [ClusterSpec]) -> Vec<u64> {
+    let chain: Vec<u64> = []
+    let next = cluster
+    while next is .Some(i) {
+        if chain.len() > clusters.len() { break }
+        chain.push(i)
+        next = clusters[i].parent
+    }
+    chain.reverse()
+    chain
+}
+
+priv fn draw_in(dir: Dir, nodes: [DrawNode], edges: [Edge], clusters: [ClusterSpec],
+                text: LayerText, spacing: Spacing, paint: Style, rect_radius: f32, turned: bool = false) -> Option<Canvas> {
+    let across = dir is .Right | .Left
+    let flip = dir is .Up | .Left
+    let graph = Graph { sizes:[], edges:[], node_cluster:[], clusters:[], across }
+    let sizes: Vec<Point> = []
+    let shapes: Vec<NodeShape> = []
+    let homes: Vec<Vec<u64>> = []
+    for node in nodes {
+        let size = node.size()
+        let cluster = node.cluster()
+        graph.sizes.push(draw_axes(size, across))
+        graph.node_cluster.push(cluster)
+        sizes.push(size)
+        shapes.push(node.shape())
+        homes.push(draw_chain(cluster, clusters))
+    }
+
+    let boxes: Vec<Option<Point>> = []
+    let ends: Vec<(u64, u64)> = []
+    let on_cluster: Vec<(Option<u64>, Option<u64>)> = []
+    let backs: Vec<Color> = []
+    for i in 0..edges.len() {
+        let e: view Edge = edges[i]
+        let label: Option<Point> = if text.labels[i] is .Some(m) {
+            .Some(draw_axes(label_box(m), across))
+        } else { .None }
+        graph.edges.push(GEdge {
+            from:if flip { e.to } else { e.from }, to:if flip { e.from } else { e.to },
+            label, minlen:e.minlen
+        })
+        boxes.push(label)
+        ends.push((e.from, e.to))
+        on_cluster.push(e.on_cluster)
+        let back = paint.palette.surface
+        for j in 0..std.num.min(homes[e.from].len(), homes[e.to].len()) {
+            if homes[e.from][j] != homes[e.to][j] { break }
+            back = over_linear(paint.palette.cluster_fill, back)
+        }
+        backs.push(back)
+    }
+
+    let chains: Vec<Vec<u64>> = []
+    for i in 0..clusters.len() {
+        let t: view Measured = text.titles[i]
+        let lead: f32 = if t.text.is_empty() { 0.0 } else { t.size.y + TITLE_INSET.y }
+        let min_w: f32 = if t.text.is_empty() { 0.0 } else { t.size.x + 2.0 * TITLE_INSET.x }
+        graph.clusters.push(GCluster {
+            parent:clusters[i].parent, lead:draw_axes(pt(0.0, lead), across),
+            min_span:draw_axes(pt(min_w, 0.0), across)
+        })
+        chains.push(draw_chain(.Some(i), clusters))
+    }
+    let .Some(placed) = layered(graph, spacing, turned) else { return .None }
+    let c = Canvas { hover:hover_of(paint) }
+    let titles = draw_frames(mut c, placed, chains, text, across, paint)
+    let ctx = Ctx.new(move placed, sizes, shapes, boxes, across, ends, rect_radius)
+    ctx.titles(titles)
+    ctx.cluster_ends(on_cluster)
+    ctx.homes(homes, chains)
+    ctx.fanned(flip)
+    draw_edges(mut c, ctx, edges, text.labels, backs, titles, flip, text.edge_font, paint)
+
+    for i in 0..nodes.len() {
+        let ctr = ctx.screen(ctx.placed.centers[i])
+        c.r#region(i, outline_with_radius(nodes[i].shape(), ctr, sizes[i], rect_radius))
+        c.part(.Some(.Index(.Node, i)))
+        draw_layer_node(mut c, nodes[i], ctr, paint, rect_radius)
+    }
+    c.part(.None)
+    .Some(c)
+}
+
+priv fn draw_frames(mut c: Canvas, placed: Placed, chains: [Vec<u64>], text: LayerText,
+                    across: bool, paint: Style) -> Vec<Rect> {
+    let boxes: Vec<Rect> = []
+    let order: Vec<u64> = []
+    for i in 0..chains.len() { order.push(i) }
+    order.sort_by { a, b =>
+        let depth = chains[a].len().cmp(chains[b].len())
+        if depth == .Equal { a.cmp(b) } else { depth }
+    }
+    let border = group_border(paint)
+    let ink = paint.palette.text.alpha(paint.palette.text.a * 0.74)
+    for i in order {
+        let b = placed.clusters[i]
+        if b.x0 == 0.0 && b.y0 == 0.0 && b.x1 == 0.0 && b.y1 == 0.0 { continue }
+        let p0 = draw_axes(pt(b.x0, b.y0), across)
+        let p1 = draw_axes(pt(b.x1, b.y1), across)
+        c.part(.Some(.Index(.Frame, i)))
+        c.shape(rounded_rect(p0.x, p0.y, p1.x, p1.y, 6.0), paint.palette.cluster_fill, border, 1.0)
+        let t: view Measured = text.titles[i]
+        let band = p0.y + TITLE_INSET.y + t.size.y / 2.0
+        let xs = draw_crossings(placed.paths, band, p0.x, p1.x, across)
+        let at = pt(title_x(p0.x, p1.x, t.size.x, xs), p0.y + TITLE_INSET.y)
+        c.label_at(t, at, text.title_font, ink, .Start)
+        if !t.text.is_empty() { boxes.push(title_box(t, at)) }
+    }
+    boxes
+}
+
+priv fn draw_crossings(paths: [Vec<Point>], y: f32, x0: f32, x1: f32, across: bool) -> Vec<f32> {
+    let xs: Vec<f32> = []
+    for path in paths {
+        for i in 1..path.len() {
+            let a = draw_axes(path[i-1], across)
+            let b = draw_axes(path[i], across)
+            if (a.y - y) * (b.y - y) <= 0.0 && (a.y - b.y).abs() > 0.001 {
+                let x = a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y)
+                if x >= x0 && x <= x1 { xs.push(x) }
+            }
+        }
+    }
+    xs.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    xs
+}
+
+priv fn title_x(x0: f32, x1: f32, w: f32, edges: [f32]) -> f32 {
+    let lo = x0 + TITLE_INSET.x
+    let hi = x1 - TITLE_INSET.x - w
+    let air: f32 = 10.0
+    for i in 0..edges.len()+2 {
+        let x = if i == 0 { lo } else if i > edges.len() { hi } else { edges[i-1] + air + 1.0 }
+        if x < lo - 0.5 || x > hi + 0.5 { continue }
+        let free = for e in edges {
+            if e >= x - air && e <= x + w + air { break false }
+        } else { true }
+        if free { return x }
+    }
+    lo
+}
+
+priv fn draw_layer_node(mut c: Canvas, node: DrawNode, ctr: Point, paint: Style, rect_radius: f32) {
+    let pal: view Palette = paint.palette
+    match node {
+        .Start(_) => c.fill(ellipse(ctr, 8.0, 8.0), pal.line),
+        .End(_) => {
+            c.shape(ellipse(ctr, 10.0, 10.0), pal.node_fill, pal.line, 1.5)
+            c.fill(ellipse(ctr, 5.5, 5.5), pal.line)
+        },
+        .Bar(_) => {
+            let s = node.size()
+            c.fill(rounded_rect(ctr.x - s.x / 2.0, ctr.y - s.y / 2.0,
+                                ctr.x + s.x / 2.0, ctr.y + s.y / 2.0, 2.0), pal.line)
+        },
+        .Shape { shape, label, size, style, .. } => {
+            let start = c.ops.len()
+            draw_shape(mut c, shape, label, ctr, size, style.resolve(paint), paint, rect_radius)
+            if style.width is .Some(w) {
+                for i in start..c.ops.len() {
+                    if !c.ops[i].fill { c.ops[i].width *= w }
+                }
+            }
+        },
+        .ClassBox(n) => draw_class_box(mut c, n, ctr, paint),
+        .Card(n) => draw_layer_card(mut c, n, ctr, paint),
+        .Entity(n) => draw_entity(mut c, n, ctr, paint)
+    }
+}
+
+priv fn draw_class_box(mut c: Canvas, n: ClassBoxNode, ctr: Point, paint: Style) {
+    let (fill, border, ink) = n.style.resolve(paint)
+    let x0 = ctr.x - n.size.x / 2.0
+    let x1 = ctr.x + n.size.x / 2.0
+    let y0 = ctr.y - n.size.y / 2.0
+    let y1 = ctr.y + n.size.y / 2.0
+    c.shape(rounded_rect(x0, y0, x1, y1, 4.0), fill, border, 1.0)
+    let (heading, member, stereo) = class_fonts(paint)
+    let y = y0 + 8.0
+    if n.stereo is .Some(st) {
+        c.label(st, pt(ctr.x, y + st.size.y / 2.0), stereo, paint.palette.muted, .Center)
+        y += st.size.y + 2.0
+    }
+    c.label(n.name, pt(ctr.x, y + n.name.size.y / 2.0), heading, ink, .Center)
+    y += n.name.size.y + 8.0
+    for i in 0..2 {
+        let section: [Measured] = if i == 0 { n.fields.view_of() } else { n.methods.view_of() }
+        if section.is_empty() { continue }
+        c.stroke([pt(x0, y), pt(x1, y)], false, 1.0, border)
+        y += 6.0
+        for item in section {
+            c.label_at(item, pt(x0 + 12.0, y), member, ink, .Start)
+            y += item.size.y + 3.0
+        }
+        y += 3.0
+    }
+}
+
+priv fn draw_layer_card(mut c: Canvas, n: CardNode, ctr: Point, paint: Style) {
+    draw_shape(mut c, n.shape, Measured {}, ctr, n.size, n.colors, paint)
+    let cap: f32 = if n.shape == .Cylinder { rim(n.size.x) } else { 0.0 }
+    let glyph: f32 = if n.person { PERSON } else { 0.0 }
+    let height: f32 = 0.0
+    for line in n.lines { height += line.0.size.y + 3.0 }
+    let total = glyph + height - 3.0
+    let y = ctr.y - total / 2.0 + cap / 2.0
+    if n.person {
+        c.fill(ellipse(pt(ctr.x, y + 6.0), 6.0, 6.0), n.colors.2)
+        c.fill(arc(pt(ctr.x, y + 23.0), 11.0, 8.5, 180.0, 360.0, 16), n.colors.2)
+        y += glyph
+    }
+    for line in n.lines {
+        c.label(line.0, pt(ctr.x, y + line.0.size.y / 2.0), line.1, n.colors.2, .Center)
+        y += line.0.size.y + 3.0
+    }
+}
+
+priv fn draw_entity(mut c: Canvas, n: EntityNode, ctr: Point, paint: Style) {
+    let (fill, border, ink) = n.style.resolve(paint)
+    let x0 = ctr.x - n.size.x / 2.0
+    let x1 = ctr.x + n.size.x / 2.0
+    let y0 = ctr.y - n.size.y / 2.0
+    let y1 = ctr.y + n.size.y / 2.0
+    let head_h = n.name.size.y + ENTITY_PAD.y * 2.0
+    c.shape(rounded_rect(x0, y0, x1, y1, 4.0), fill, border, 1.0)
+    c.label(n.name, pt(ctr.x, y0 + head_h / 2.0), bold(paint.font), ink, .Center)
+    let font = small(paint)
+    let y = y0 + head_h
+    for r in 0..n.rows.len() {
+        let row: [Measured] = n.rows[r].view_of()
+        let h = entity_row_h(row)
+        if r % 2 == 1 {
+            c.fill([pt(x0 + 0.5, y), pt(x1 - 0.5, y), pt(x1 - 0.5, y + h), pt(x0 + 0.5, y + h)], ink.alpha(0.035))
+        }
+        c.stroke([pt(x0, y), pt(x1, y)], false, if r == 0 { 1.0 } else { 0.5 },
+                 if r == 0 { border } else { border.alpha(0.5) })
+        let x = x0
+        for i in 0..std.num.min(row.len(), n.cols.len()) {
+            let color = if i >= 2 { paint.palette.muted } else { ink }
+            c.label_at(row[i], pt(x + ENTITY_PAD.x, y + (h - row[i].size.y) / 2.0), font, color, .Start)
+            x += n.cols[i]
+        }
+        y += h
+    }
+}
+
+priv fn class_fonts(paint: Style) -> (Font, Font, Font) {
+    let base = sanitize_font(paint.font)
+    let stereo = Font {
+        size:(base.size - 2.0).max(0.5),
+        line_height:if base.line_height > 0.0 { (base.line_height - 4.0).max(0.5) } else { 0.0 },
+        italic:true, ..base
+    }
+    (bold(base), small(paint), stereo)
+}
+
+priv fn class_box(stereo: Option<str>, name: str, fields: [str], methods: [str], cluster: Option<u64>,
+                  style: NodeStyle, paint: Style, metric: Run -> Size) -> DrawNode {
+    let (heading, member, italic) = class_fonts(paint)
+    let st: Option<Measured> = if stereo is .Some(s) { .Some(measure_wrap("«$s»", italic, 240.0, metric)) } else { .None }
+    let title = measure_wrap(name, heading, 240.0, metric)
+    let w = title.size.x.max(if st is .Some(m) { m.size.x } else { 0.0 })
+    let h = 16.0 + title.size.y + if st is .Some(m) { m.size.y + 2.0 } else { 0.0 }
+    let attrs: Vec<Measured> = []
+    let ops: Vec<Measured> = []
+    for i in 0..2 {
+        let section = if i == 0 { fields } else { methods }
+        if section.is_empty() { continue }
+        let total: f32 = 0.0
+        for s in section {
+            let m = measure_wrap(s, member, 240.0, metric)
+            w = w.max(m.size.x)
+            total += m.size.y + 3.0
+            if i == 0 { attrs.push(move m) } else { ops.push(move m) }
+        }
+        h += 9.0 + total
+    }
+    let size = pt((w + 26.0).max(84.0), h.max(38.0))
+    .ClassBox(ClassBoxNode { stereo:st, name:title, fields:attrs, methods:ops, size, cluster, style:style.clone() })
+}
+
+priv fn entity_row_h(row: [Measured]) -> f32 {
+    let h: f32 = 0.0
+    for m in row { h = h.max(m.size.y) }
+    h + ENTITY_PAD.y * 2.0
+}

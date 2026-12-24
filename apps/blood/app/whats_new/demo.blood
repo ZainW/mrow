@@ -1,0 +1,232 @@
+namespace mrow.whats_new.demo
+
+pub struct Chapter {
+    pub beats: Vec<f64>
+    pub length: f64
+    pub still: u64 = 0
+}
+
+pub fn chapter(d: data.releases.Demo, i: u64) -> Chapter {
+    match d {
+        .CommitByCommit => if i == 3 {
+            Chapter { beats: [0.0,0.45,1.6,2.3,3.7], length: 4.8, still: 3 }
+        } else { Chapter { beats: [0.0,0.35], length: 3.4, still: 1 } }
+        .ReturnVisit => match i {
+            0 => Chapter { beats: [0.0,2.2,3.4], length: 4.8 }
+            1 => Chapter { beats: [0.0,2.6], length: 4.6 }
+            2 => Chapter { beats: [0.0,2.8], length: 5.0 }
+            _ => Chapter { beats: [0.0,1.2], length: 4.6, still: 1 }
+        }
+    }
+}
+
+pub fn entry(d: data.releases.Demo) -> u64 { if d == .CommitByCommit { 1 } else { 0 } }
+
+pub fn Chapter.next(c: Chapter, beat: u64) -> f64 {
+    if beat+1 < c.beats.len() { c.beats[beat+1] } else { c.length }
+}
+
+pub fn recording(d: data.releases.Demo) -> (f64,f64) {
+    let (index, beat): (u64,u64) = if d == .CommitByCommit { (1,1) } else { (0,0) }
+    let seconds: f64 = 0.0
+    let poster: f64 = 0.0
+    for i in 0..d.chapters().len() {
+        let c = chapter(d,i)
+        if i == index { poster = seconds + c.next(beat) - chapter(d,0).beats[entry(d)] - 0.05 }
+        seconds += c.length
+    }
+    ((seconds*100.0).round()/100.0,(poster*100.0).round()/100.0)
+}
+
+pub fn timing(release: data.releases.Release) -> str {
+    let .Some(hero) = release.hero else { return "" }
+    let (seconds,poster) = recording(hero.demo)
+    let version = std.json.encode(release.version)
+    "{\"poster\":${std.json.encode(poster)},\"seconds\":${std.json.encode(seconds)},\"version\":$version}\n"
+}
+
+pub struct Stage {
+    pub files: Vec<data.FileDiff> = []
+    pub queue: Vec<data.MergeRequest> = []
+    pub code: mrow.code.State = mrow.code.State.new()
+    /// The diffs it draws. Review commit by commit: the change in each layout, then each commit's
+    /// side by side. The return to a review: each of its files.
+    pub stills: Vec<mrow.detail.kit_diff.Still> = []
+}
+
+pub fn file(path: str, patch: str, fresh: bool = false) -> data.FileDiff {
+    (data.FileDiff { old_path: path.clone(), new_path: path.clone(), diff: patch.clone(), new_file: fresh }).prepared()
+}
+
+priv const COMMITS: [(str,str,str);3] = [
+    ("a41c09e","Weigh each portion by the cat","@@ -9,2 +9,2 @@\n-    let grams = bowl.size / 2;\n+    let grams = cat.kg * PER_KG;\n     log::info!(\"{} ate\", cat);\n"),
+    ("7d2f6b1","Serve wet food","@@ -11,2 +11,2 @@\n-    Portion::dry(grams)\n+    Portion::wet(grams)\n }\n"),
+    ("e90b3c4","Remember when each cat ate","@@ -9,2 +9,3 @@\n     let grams = cat.kg * PER_KG;\n+    cat.fed_at.set(now());\n     log::info!(\"{} ate\", cat);\n")
+]
+
+pub fn prepare(d: data.releases.Demo) -> Stage {
+    let s = Stage {}
+    if d == .ReturnVisit {
+        s.files = mrow.whats_new.demo.returning.files()
+        s.queue = mrow.fixtures.tour_queue(data.Date { ms: 0 })
+    } else {
+        let path = "src/feeder.rs"
+        s.files.push(file(path,"@@ -9,3 +9,4 @@ pub fn serve(cat: &Cat) -> Portion {\n-    let grams = bowl.size / 2;\n+    let grams = cat.kg * PER_KG;\n+    cat.fed_at.set(now());\n     log::info!(\"{} ate\", cat);\n-    Portion::dry(grams)\n+    Portion::wet(grams)\n"))
+        for c in COMMITS { s.files.push(file(path,c.2)) }
+    }
+    for f in s.files { mrow.code.styles(mut s.code,f) }
+    if d == .CommitByCommit {
+        for mode in data.DIFF_MODES { s.stills.push(mrow.detail.kit_diff.still(s.files[0],mode)) }
+        for i in 1..s.files.len() { s.stills.push(mrow.detail.kit_diff.still(s.files[i],.Split)) }
+    } else {
+        for f in s.files { s.stills.push(mrow.detail.kit_diff.still(f,.Unified)) }
+    }
+    move s
+}
+
+pub fn review_card(mut v: ui.View<mrow.Msg>, p: kit.Pal, gap: f32) -> ui.Box {
+    let style = v.style(ui.Style { bg: .Some(p.paper),border: .Some(p.line),border_w: 1.0,radius: 12.0,clip_children: true })
+    ui.Box { h: .Fill,pad: ui.Insets.all(14.0),gap,style }
+}
+
+pub fn outline(mut v: ui.View<mrow.Msg>, p: kit.Pal) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(p.paper),border: .Some(p.strong_line),border_w: 1.0,radius: 10.0,clip_children: true })
+}
+
+pub fn rule(mut v: ui.View<mrow.Msg>, p: kit.Pal) {
+    let style = v.style(ui.Style { bg: .Some(p.strong_line) })
+    v.rect("edge",ui.Box { h: .Fixed(1.0),style })
+}
+
+pub fn counts(mut v: ui.View<mrow.Msg>, p: kit.Pal, f: data.FileDiff) {
+    mrow.detail.counts(mut v,p,f.added,f.removed)
+}
+
+priv fn viewed(mut v: ui.View<mrow.Msg>, p: kit.Pal, read: bool) {
+    let style = v.style(ui.Style { radius: 6.0,bg: if read { .Some(p.hover) } else { .None } })
+    v.row("viewed",ui.Box { style,w: .Hug,h: .Fixed(22.0),pad: ui.Insets.xy(6.0,0.0),gap: 5.0,align: .Center }) { mut v =>
+        if read { mrow.components.filled_mark(mut v,"check",kit.icons.ROUNDED_FILL,kit.icons.SMALL_CHECK,p.green,p.paper,13.0) }
+        else { kit.icon(mut v,"check",kit.icons.SQUARE,13.0,p.tertiary) }
+        kit.label(mut v,"name","Viewed",kit.sans(12.0,kit.MEDIUM),p.secondary)
+    }
+}
+
+priv const ROWS: ui.Presence = ui.Presence { from: ui.Transform { opacity: 0.0 }, enter: .Spring(0.30), exit: .Spring(0.20) }
+priv const SWAP: ui.Presence = ui.Presence { from: ui.Transform { opacity: 0.0 }, enter: .Spring(0.25), exit: .Spring(0.10) }
+priv const REFLOW: ui.motion.Spring = ui.motion.Spring { duration: 0.25, bounce: 0.0 }
+
+@derive(Copy)
+struct Motion { group: ui.Id, instant: bool }
+
+/// Every line of diff `at`, `headed` by its hunks' headers. How tall they came out.
+priv fn lines(mut v: ui.View<mrow.Msg>, p: kit.Pal, s: Stage, at: u64, width: f32, headed: bool) -> f32 {
+    let look = mrow.detail.kit_diff.still_look(s.code,p,s.stills[at],width)
+    let height: f32 = 0.0
+    for i in 0..s.stills[at].len() { height += mrow.detail.kit_diff.still_row(s.code,s.stills[at],look,mut v,i,headed) }
+    height
+}
+
+priv fn file_rows(mut v: ui.View<mrow.Msg>, p: kit.Pal, s: Stage, width: f32, mode: u64, m: Motion) {
+    let clip = v.style(ui.Style { clip_children: true })
+    rule(mut v,p)
+    let slot = v.node_count()
+    v.stack("lines",ui.Box { style: clip }) { mut v =>
+        let height: f32 = 0.0
+        v.col("mode-$mode",ui.Box {}) { mut v =>
+            v.presence(ui.Presence { group: m.group, ..SWAP })
+            height = lines(mut v,p,s,mode,width,true)
+        }
+        v.decl.h[slot] = .Fixed(v.slot_height("height",height,REFLOW,m.instant))
+    }
+}
+
+priv fn changes(mut v: ui.View<mrow.Msg>, p: kit.Pal, s: Stage, width: f32, mode: u64, m: Motion) {
+    let style = outline(mut v,p)
+    v.col("files",ui.Box { style,h: .Fill }) { mut v =>
+        v.presence(ui.Presence { group: m.group, ..ROWS })
+        v.row("header",ui.Box { h: .Fixed(34.0),pad: ui.Insets { left: 12.0,right: 8.0 },gap: 8.0,align: .Center }) { mut v =>
+            kit.icon(mut v,"down",kit.icons.CHEVRON_DOWN,11.0,p.tertiary)
+            kit.label(mut v,"path",s.files[0].new_path,kit.mono(12.0,kit.MEDIUM),p.text)
+            v.spacer("space",.Fill,.Hug)
+            counts(mut v,p,s.files[0])
+            viewed(mut v,p,false)
+        }
+        file_rows(mut v,p,s,width,mode,m)
+    }
+}
+
+priv fn commits(mut v: ui.View<mrow.Msg>, p: kit.Pal, s: Stage, width: f32, open: u64, read: u64, m: Motion) {
+    let style = outline(mut v,p)
+    v.col("commits",ui.Box { gap: 6.0 }) { mut v =>
+        v.presence(ui.Presence { group: m.group, ..ROWS })
+        for i in 0..COMMITS.len() {
+            let slot = v.node_count()
+            v.col("commit-$i",ui.Box { style }) { mut v =>
+                v.row("head",ui.Box { h: .Fixed(36.0),pad: ui.Insets { left: 12.0,right: 7.0 },gap: 8.0,align: .Center }) { mut v =>
+                    if i<read { mrow.components.filled_mark(mut v,"mark",kit.icons.DISC,kit.icons.SMALL_CHECK,p.green,p.paper,12.0) }
+                    else { kit.icon(mut v,"mark",kit.icons.PLAIN_CIRCLE,12.0,p.tertiary) }
+                    kit.chip(mut v,p,"sha",.None,COMMITS[i].0,p.secondary,p.hover,true)
+                    kit.line(mut v,"title",COMMITS[i].1,kit.sans(13.0,kit.SEMIBOLD),if i<read { p.tertiary } else { p.text },.Fill)
+                    viewed(mut v,p,i<read)
+                }
+                let height: f32 = 36.0
+                if i == open {
+                    v.col("diff",ui.Box {}) { mut v =>
+                        v.presence(ui.Presence { group: m.group, ..ROWS })
+                        rule(mut v,p)
+                        height += 1.0 + lines(mut v,p,s,i+3,width,false)
+                    }
+                }
+                v.decl.h[slot] = .Fixed(v.slot_height("height",height,REFLOW,m.instant))
+            }
+        }
+    }
+}
+
+pub fn tag(mut v: ui.View<mrow.Msg>, p: kit.Pal, beat: u64, caps: [str], label: str, group: ui.Id) {
+    v.col("keycap-$beat",ui.Box { h: .Fill,pad: ui.Insets.all(14.0),align: .End,justify: .End }) { mut v =>
+        v.presence(ui.Presence { group, from: ui.Transform { scale: 0.96, opacity: 0.0 }, enter: .Spring(0.20), exit: .Spring(0.15) })
+        let style = v.style(ui.Style { radius: 9.0,bg: .Some(p.elevated),border: .Some(p.line),border_w: 1.0,shadow_blur: 14.0,shadow_dy: 4.0,shadow_alpha: if p.dark { 0.4 } else { 0.1 } })
+        v.row("tag",ui.Box { style,w: .Hug,h: .Fixed(32.0),pad: ui.Insets { left: if caps.is_empty() { 10.0 } else { 6.0 },right: 10.0 },align: .Center,gap: 8.0 }) { mut v =>
+            if caps.len() == 1 && caps[0] == "]" {
+                let cap = v.style(ui.Style { bg: .Some(p.elevated),border: .Some(p.strong_line),border_w: 1.0,radius: 5.0 })
+                v.row("keys",ui.Box { w: .Fixed(22.0),h: .Fixed(22.0),style: cap,align: .Center,justify: .Center }) { mut v =>
+                    kit.label(mut v,"key",caps[0],kit.mono(12.0,kit.MEDIUM),p.text)
+                }
+            } else if !caps.is_empty() { kit.keycaps(mut v,p,"keys",caps,true) }
+            kit.label(mut v,"what",label,kit.sans(12.0,kit.MEDIUM),p.secondary)
+        }
+    }
+}
+
+pub fn draw(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, s: Stage, d: data.releases.Demo, i: u64, beat: u64, width: f32, animate: bool) {
+    let group = v.scope_id()
+    if !animate { v.cut_exit(group) }
+    if d == .ReturnVisit {
+        v.stack("pose-$i",ui.Box { h: .Fill }) { mut v =>
+            v.presence(ui.Presence { group, ..ROWS })
+            mrow.whats_new.demo.returning.draw(mut v,app,p,s,i,beat,width)
+        }
+        if beat > 0 { mrow.whats_new.demo.returning.key_tag(mut v,app,p,i,beat,group) }
+        return
+    }
+    let m = Motion { group, instant: !animate }
+    let mode = std.num.min(i,2u64)
+    let card = review_card(mut v,p,12.0)
+    v.col("review",card) { mut v =>
+        v.row("bar",ui.Box { h: .Fixed(28.0) }) { mut v =>
+            kit.segmented(mut v,p,"review-by","Review by",["Files","Commits"],if i == 3 { 1 } else { 0 }) { _ => mrow.Msg.Tick }
+            v.spacer("space",.Fill,.Hug)
+            kit.segmented(mut v,p,"mode","Diff view",["Unified","Inline","Split"],mode) { _ => mrow.Msg.Tick }
+        }
+        if i == 3 && beat>0 || i == 0 && beat == 0 {
+            let last = i == 0 || beat>=3
+            commits(mut v,p,s,width-28.0,if last { 1 } else { 0 },if last || beat == 2 { 1 } else { 0 },m)
+        } else {
+            let shown = if beat == 0 { i-1 } else { mode }
+            changes(mut v,p,s,width-28.0,shown,m)
+        }
+    }
+    if i == 3 && beat == 3 { tag(mut v,p,beat,["]"],"Next commit",group) }
+}
+

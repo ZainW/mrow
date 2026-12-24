@@ -1,0 +1,113 @@
+namespace ask.claude
+
+priv fn asks(reach: ask.Reach, folder: str, tool: str, input: str) -> bool needs { std.sys.Fs, std.sys.Env } fails { std.json.Bad } {
+    let p = ask.Protocol { start: .{ agent: .Claude, reach, folder: folder.clone() }, stage: .Answering }
+    let out = p.line("{\"type\":\"control_request\",\"request_id\":\"r\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"$tool\",\"input\":$input}}")
+    let c: view ask.Permission = out.checks[0]
+    let reply = p.permission(c, c.resolve(folder))
+    let v = std.json.Value.parse(reply.lines[0])?
+    ask.string(ask.field(ask.field(v, "response"), "response"), "behavior") == "allow" && reply.events.is_empty()
+}
+
+test "tools get kinds and stay in the folder" {
+    assert describe("Grep", std.json.Value.parse(r#"{"pattern":"cat"}"#)?) == ("search", "Search for cat")
+    assert describe("Bash", std.json.Value.parse(r#"{"command":"gh pr comment"}"#)?).0 == "execute"
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let d = t.path()
+        assert asks(.Read, d, "Read", "{\"file_path\":\"$d/a.rs\"}")?
+        assert asks(.Read, d, "Read", r#"{"file_path":"sub/new.rs"}"#)?
+        assert asks(.Read, d, "Glob", r#"{"pattern":"*.rs"}"#)?
+        assert !asks(.Read, d, "Glob", r#"{"pattern":"/etc/*"}"#)?
+        assert !asks(.Read, d, "Read", r#"{"file_path":"/etc/hosts"}"#)?
+        assert !asks(.Read, d, "Read", r#"{"file_path":"../../.zshrc"}"#)?
+        assert !asks(.Read, d, "Read", r#"{"file_path":"~/.ssh/id_rsa"}"#)?
+        assert !asks(.Read, d, "NotebookRead", r#"{"notebook_path":"/tmp/x.ipynb"}"#)?
+        assert !asks(.Read, d, "Read", "{}")?
+        std.sys.Fs.symlink("/etc/ssl", t.join("docs"))?
+        assert !asks(.Read, d, "Read", "{\"file_path\":\"$d/docs/../hostname\"}")?
+        assert !asks(.Read, d, "Read", "{\"file_path\":\"$d/docs/x\"}")?
+        let inner = "{\"file_path\":\"$d/src/a.rs\"}"
+        assert asks(.Read, d, "Read", inner)?
+        assert !asks(.Read, d, "Edit", inner)?
+        assert !asks(.Read, d, "Bash", r#"{"command":"cargo test"}"#)?
+        assert asks(.Edit, d, "Edit", inner)?
+        assert asks(.Edit, d, "Write", r#"{"file_path":"src/new.rs"}"#)?
+        assert !asks(.Edit, d, "Write", r#"{"file_path":"/etc/hosts"}"#)?
+        assert !asks(.Edit, d, "Edit", "{}")?
+        assert asks(.Edit, d, "Bash", r#"{"command":"cargo test"}"#)?
+        assert !asks(.Edit, d, "Task", r#"{"description":"look around"}"#)?
+    }
+    assert std.text.join(ask.agents.tools(.Claude, .Read), ",") == "Read,NotebookRead,Grep,Glob,LS"
+    let editing = ask.agents.tools(.Claude, .Edit)
+    assert editing.contains("Bash") && !editing.contains("Task")
+}
+
+test "checking on a command isnt running one" {
+    let msg = std.json.Value.parse(r#"{"content":[{"type":"tool_use","id":"a","name":"Bash","input":{"command":"cargo test"}},{"type":"tool_use","id":"b","name":"BashOutput","input":{"bash_id":"1"}}]}"#)?
+    let out = ask.Output {}
+    assistant(msg, true, false, mut out)
+    assert out.events.len() == 2 && out.events[0] is .Update(.Tool(.Some("a"), "execute", _, _)) && out.events[1] is .Update(.Tool(.Some("b"), "other", _, _))
+    assert describe("KillShell", .Null).0 == "execute"
+}
+
+test "auto mode denials show as declined" {
+    let denied = std.json.Value.parse(r#"{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"Permission for this action was denied by the Claude Code auto mode classifier. Reason: [Destructive]."}]}"#)?
+    let out = ask.Output {}
+    results(denied, mut out)
+    assert out.events.len() == 2 && out.events[1] is .Update(.Declined("t1", _, true))
+    let failed = std.json.Value.parse(r#"{"content":[{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":[{"type":"text","text":"Exit code 1"}]}]}"#)?
+    out = .{}
+    results(failed, mut out)
+    assert out.events.len() == 1
+    assert permission_mode(.Read, true) == "default" && permission_mode(.Edit, true) == "auto"
+    assert permission_mode(.Edit, false) == "default"
+}
+
+test "a stopped turns result doesnt end the next" {
+    let p = ask.Protocol { start: .{ agent: .Claude, folder: "/", session: "t" }, stage: .Ready }
+    assert p.command(.Prompt(["old"])).events[0] is .Working
+    assert p.command(.Interrupt).lines[0].contains("interrupt")
+    let next = p.command(.Prompt(["new"]))
+    assert next.events[0] is .Answered("cancelled") && next.events[1] is .Working
+    assert p.line(r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"late"}}}"#).events.is_empty()
+    assert p.claude.streamed.is_empty()
+    assert p.line(r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#).events.is_empty()
+    assert p.line(r#"{"type":"result","subtype":"success","stop_reason":"end_turn"}"#).events[0] is .Answered("end_turn")
+}
+
+test "a permission request during interruption still uses the session reach" {
+    let p = ask.Protocol { start: .{ agent: .Claude, reach: .Edit, folder: "/clone" }, stage: .Answering }
+    let _ = p.command(.Steer)
+    let out = p.line(r#"{"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Write","input":{"file_path":"code"}}}"#)
+    let response = p.permission(out.checks[0], true)
+    assert response.lines[0].contains("\"behavior\":\"allow\"")
+    assert response.events.is_empty()
+}
+
+test "earlier chats replay" {
+    let out = ask.Output {}
+    replay("""
+        {"type":"user","message":{"role":"user","content":"Why?"}}
+        {"type":"assistant","message":{"id":"m","content":[{"type":"thinking","thinking":"Hm"},{"type":"tool_use","id":"t","name":"Read","input":{"file_path":"a.rs"}}]}}
+        {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"x"}]}}
+        {"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"skip"}]}}
+        """, mut out)
+    assert out.events.len() == 4 && out.events[0] is .Update(.Chunk(.Question, "Why?"))
+    assert out.events[1] is .Update(.Chunk(.Thought, "Hm"))
+    assert out.events[2] is .Update(.Tool(.Some("t"), "read", _, .Some(true)))
+    assert out.events[3] is .Update(.Change("t", _, .Some(true)))
+}
+
+test "options follow the model" {
+    let s = State { models: [
+        std.json.Value.parse(r#"{"value":"default","displayName":"Default (recommended)","description":"Opus 5.5","supportedEffortLevels":["low","xhigh"]}"#)?,
+        std.json.Value.parse(r#"{"value":"claude-haiku-4-5","displayName":"Haiku 4.5"}"#)?
+    ] }
+    let o = options(s)
+    assert o.current == .Some("default") && o.effort.config_id == "effort" && o.effort.values[1].name == "Extra High"
+    s.model = "claude-haiku-4-5"
+    assert options(s).effort.values.is_empty() && options(s).current.is_some()
+    provide { std.sys.Host } { assert std.Uuid.v4()?.text().len() == 36 }
+}

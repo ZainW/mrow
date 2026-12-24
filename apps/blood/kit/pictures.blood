@@ -1,0 +1,67 @@
+namespace kit
+
+pub fn initials_size(size: f32) -> f32 { std.f32.round(size * 0.42) }
+
+pub fn avatar<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, name: str, initials: str, picture: Option<ui.ImageId>, size: f32) {
+    let disc = v.style(ui.Style { bg: .Some(p.accent_soft), radius: size / 2.0, clip_children: true })
+    v.stack(key, ui.Box { w: .Fixed(size), h: .Fixed(size), style: disc, align: .Center, justify: .Center }) { mut v =>
+        kit.say(mut v, name, 0u8, "image")
+        let ty = kit.sans(initials_size(size), kit.SEMIBOLD)
+        let letters = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.aligned(ty.size, ty.face(), .Center) })
+        v.text_box("initials", initials, .Fixed(size), .Fixed(ty.line_height()), letters)
+        v.decorative()
+        if picture is .Some(image) {
+            v.image("picture", ui.Size { w: size, h: size }, image)
+            v.decorative()
+        }
+        let ring = v.style(ui.Style { radius: size / 2.0, border_w: 1.0, border: .Some(p.line) })
+        v.rect("ring", ui.Box { w: .Fixed(size), h: .Fixed(size), style: ring })
+        v.decorative()
+    }
+}
+
+pub fn tile<Msg>(mut v: ui.View<Msg>, key: str, letters: str, size: f32, fill: ui.Color, ink: ui.Color, edge: ui.Color) {
+    let edged = edge.a > 0.0
+    let st = v.style(ui.Style {
+        bg: .Some(fill), radius: size * 0.28
+        border_w: if edged { 1.0 } else { 0.0 }, border: if edged { .Some(edge) } else { .None }
+    })
+    v.row(key, ui.Box { w: .Fixed(size), h: .Fixed(size), style: st, align: .Center, justify: .Center }) { mut v =>
+        v.decorative()
+        let ty = kit.sans(initials_size(size), kit.BOLD).tracking(-0.2)
+        let t = v.style(ui.Style { color: .Some(ink), font: ui.Font.aligned(ty.size, ty.face(), .Center) })
+        v.text_box("letters", letters, .Fixed(size), .Fixed(ty.line_height()), t)
+        v.decorative()
+    }
+}
+
+pub fn fit(natural: ui.Size, room: ui.Size) -> ui.Size {
+    if !(natural.w > 0.0) || !(natural.h > 0.0) { return ui.Size { w: 0.0, h: 0.0 } }
+    let k: f32 = 1.0
+    if room.w > 0.0 && natural.w * k > room.w { k = room.w / natural.w }
+    if room.h > 0.0 && natural.h * k > room.h { k = room.h / natural.h }
+    ui.Size { w: natural.w * k, h: natural.h * k }
+}
+
+pub fn fill_fit(natural: ui.Size, room: ui.Size) -> ui.Size {
+    if !(natural.w > 0.0) || !(natural.h > 0.0) || !(room.w > 0.0) || !(room.h > 0.0) { return ui.Size { w: 0.0, h: 0.0 } }
+    let k = std.num.min<f32>(room.w / natural.w, room.h / natural.h)
+    ui.Size { w: natural.w * k, h: natural.h * k }
+}
+
+pub fn picture<Msg>(mut v: ui.View<Msg>, key: str, name: str, image: ui.ImageId, natural: ui.Size, room: ui.Size, radius: f32) -> ui.Size {
+    let size = fit(natural, room)
+    let st = v.style(ui.Style { radius, clip_children: true })
+    v.row(key, ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: st }) { mut v =>
+        kit.say(mut v, name, 0u8, "image")
+        v.image("pixels", size, image)
+        v.decorative()
+    }
+    size
+}
+
+pub fn picture_waiting<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, natural: ui.Size, room: ui.Size, radius: f32) -> ui.Size {
+    let size = fit(natural, room)
+    kit.skeleton(mut v, p, key, size.w, size.h, radius)
+    size
+}

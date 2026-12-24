@@ -1,0 +1,124 @@
+namespace desktop
+
+priv const FDO: str = "org.freedesktop.Notifications"
+priv const PORTAL: str = "org.freedesktop.portal.Desktop"
+priv const PORTAL_PATH: str = "/org/freedesktop/portal/desktop"
+priv const PORTAL_NOTES: str = "org.freedesktop.portal.Notification"
+priv const PORTAL_SETTINGS: str = "org.freedesktop.portal.Settings"
+
+priv const KEPT: u64 = 256
+
+priv fn daemon() -> dbus.Remote { dbus.Remote { name: FDO, path: "/org/freedesktop/Notifications", interface: FDO } }
+priv fn portal(interface: str) -> dbus.Remote {
+    dbus.Remote { name: PORTAL, path: PORTAL_PATH, interface: interface.clone() }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Caps {
+    priv actions: bool
+    priv markup: bool
+}
+
+pub fn Caps.of(list: dbus.Value) -> Caps {
+    let caps = Caps { actions: false, markup: false }
+    for item in list.items() ?? [] {
+        if item.as_str() == .Some("actions") { caps.actions = true }
+        if item.as_str() == .Some("body-markup") { caps.markup = true }
+    }
+    caps
+}
+
+priv fn escaped(body: str) -> str { body.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+/// The arguments of `Notify` (`susssasa{sv}i`). `replaces` is the server's number for the one it
+/// takes the place of, or 0.
+priv fn notify(app: App, note: Note, replaces: u32, caps: Caps) -> Vec<dbus.Value> {
+    [
+        dbus.text(app.name), .U32(replaces), dbus.text(app.id), dbus.text(note.title),
+        .Str(if caps.markup { escaped(note.body) } else { note.body.clone() }),
+        // A click on the notification itself is "default". Some servers only show buttons.
+        .Array { item: "s", items: if caps.actions { [dbus.text("default"), dbus.text(""), dbus.text("open"), dbus.text("Open")] } else { [] } },
+        dbus.options([
+            dbus.entry("urgency", .Byte(1)),
+            dbus.entry("suppress-sound", .Bool(true)),
+            dbus.entry("desktop-entry", dbus.text(app.id))
+        ]),
+        .I32(-1)
+    ]
+}
+
+priv fn add_notification(note: Note, version: u32) -> Vec<dbus.Value> {
+    let fields: Vec<dbus.Entry> = [dbus.entry("title", dbus.text(note.title))]
+    if !note.body.is_empty() { fields.push(dbus.entry("body", dbus.text(note.body))) }
+    fields.push(dbus.entry("priority", dbus.text("normal")))
+    fields.push(dbus.entry("default-action", dbus.text("default")))
+    let open = dbus.options([dbus.entry("label", dbus.text("Open")), dbus.entry("action", dbus.text("open"))])
+    fields.push(dbus.entry("buttons", .Array { item: "a{sv}", items: [open] }))
+    // Version 1 of the portal refuses the whole notification over a key it doesn't know (`check_notification`).
+    if version >= 2 { fields.push(dbus.entry("sound", dbus.text("silent"))) }
+    [dbus.text(note.request), dbus.options(move fields)]
+}
+
+@derive(Copy, Eq, Show)
+priv enum Fault {
+    Denied
+    Absent
+    Other
+}
+
+priv fn fault(name: str) -> Fault {
+    match name {
+        "org.freedesktop.DBus.Error.AccessDenied"
+        | "org.freedesktop.DBus.Error.InteractiveAuthorizationRequired"
+        | "org.freedesktop.portal.Error.NotAllowed" => .Denied
+        "org.freedesktop.DBus.Error.ServiceUnknown"
+        | "org.freedesktop.DBus.Error.NameHasNoOwner"
+        | "org.freedesktop.DBus.Error.UnknownInterface"
+        | "org.freedesktop.DBus.Error.UnknownMethod"
+        | "org.freedesktop.DBus.Error.UnknownObject"
+        | "org.freedesktop.DBus.Error.Spawn.ExecFailed"
+        | "org.freedesktop.DBus.Error.Spawn.ForkFailed"
+        | "org.freedesktop.DBus.Error.Spawn.ChildExited"
+        | "org.freedesktop.DBus.Error.Spawn.ChildSignaled"
+        | "org.freedesktop.DBus.Error.Spawn.Failed"
+        | "org.freedesktop.DBus.Error.Spawn.ServiceNotFound" => .Absent
+        _ => .Other
+    }
+}
+
+priv struct Up {
+    priv request: str
+    priv server: u32
+    priv token: str
+}
+
+pub struct Shown { priv up: Vec<Up> = [] }
+
+pub fn Shown.number(s: Shown, request: str) -> u32 {
+    for u in s.up {
+        if u.request == request { return u.server }
+    }
+    0
+}
+
+pub fn Shown.add(mut s: Shown, request: str, server: u32) {
+    s.up.retain { u => u.request != request && u.server != server }
+    if s.up.len() >= KEPT { let _ = s.up.try_remove(0) }
+    s.up.push(Up { request: request.clone(), server, token: "" })
+}
+
+pub fn Shown.remove(mut s: Shown, server: u32) { s.up.retain { u => u.server != server } }
+
+pub fn Shown.give(mut s: Shown, server: u32, token: str) {
+    for u in mut s.up {
+        if u.server == server { u.token = token.clone() }
+    }
+}
+
+/// The click on this one. It stays until the server says it's gone: some keep it up.
+pub fn Shown.click(mut s: Shown, server: u32) -> Option<Event> {
+    for u in mut s.up {
+        if u.server == server { return .Some(.Clicked { request: u.request.clone(), token: std.mem.replace(mut u.token, "") }) }
+    }
+    .None
+}

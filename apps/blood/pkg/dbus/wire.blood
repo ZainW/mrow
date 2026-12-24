@@ -1,0 +1,343 @@
+/// Values to bytes and back, by "Marshaling" in the D-Bus specification. Offsets count from the
+/// start of the buffer, which is right for a header and for a body, since both start at a multiple
+/// of eight.
+namespace dbus
+
+/// The longest array, 64 MiB, and the longest message with its header, 128 MiB.
+pub const MAX_ARRAY: u64 = 67_108_864
+pub const MAX_MESSAGE: u64 = 134_217_728
+
+/// Containers inside containers, counted through variants.
+pub const MAX_DEPTH: u64 = 64
+
+pub const MAX_VALUES: u64 = 1_048_576
+
+@derive(Copy)
+priv struct Reader {
+    priv bytes: [u8]
+    priv big: bool
+    priv at: u64
+    priv values: u64
+}
+
+priv fn padding(at: u64, to: u64) -> u64 { (to - at % to) % to }
+
+priv fn skip_padding(mut r: Reader, to: u64) fails { Bad } {
+    let n = padding(r.at, to)
+    if n > r.bytes.len() - r.at { fail .Short }
+    for i in r.at..r.at + n {
+        if r.bytes[i] != 0 { fail .Padding }
+    }
+    r.at += n
+}
+
+priv fn take(mut r: Reader, n: u64) -> u64 fails { Bad } {
+    if n > r.bytes.len() - r.at { fail .Short }
+    let at = r.at
+    r.at += n
+    at
+}
+
+priv fn read_u16(mut r: Reader) -> u16 fails { Bad } {
+    skip_padding(mut r, 2)?
+    let at = take(mut r, 2)?
+    if r.big { std.bytes.load_u16_be(r.bytes, at) } else { std.bytes.load_u16_le(r.bytes, at) }
+}
+
+priv fn read_u32(mut r: Reader) -> u32 fails { Bad } {
+    skip_padding(mut r, 4)?
+    let at = take(mut r, 4)?
+    if r.big { std.bytes.load_u32_be(r.bytes, at) } else { std.bytes.load_u32_le(r.bytes, at) }
+}
+
+priv fn read_u64(mut r: Reader) -> u64 fails { Bad } {
+    skip_padding(mut r, 8)?
+    let at = take(mut r, 8)?
+    if r.big { std.bytes.load_u64_be(r.bytes, at) } else { std.bytes.load_u64_le(r.bytes, at) }
+}
+
+priv fn read_text(mut r: Reader, n: u64) -> str fails { Bad } {
+    let at = take(mut r, n)?
+    let end = take(mut r, 1)?
+    if r.bytes[end] != 0 || std.bytes.find_byte(r.bytes, at, end, 0) != end { fail .Text }
+    std.text.from_utf8_slice(r.bytes[at..end]) catch { std.Malformed { .. } => fail .Text }
+}
+
+priv fn read_signature(mut r: Reader) -> str fails { Bad } {
+    let n = r.bytes[take(mut r, 1)?].to_u64()
+    read_text(mut r, n)?
+}
+
+priv fn array_end(mut r: Reader, item: u8) -> u64 fails { Bad } {
+    let n = read_u32(mut r)?.to_u64()
+    if n > MAX_ARRAY { fail .Size }
+    skip_padding(mut r, alignment(item))?
+    if n > r.bytes.len() - r.at { fail .Short }
+    r.at + n
+}
+
+priv fn read_value(mut r: Reader, shape: Shape, i: u64, depth: u64) -> Value fails { Bad } {
+    if depth > MAX_DEPTH { fail .Depth }
+    if r.values == 0 { fail .Size }
+    r.values -= 1
+    match shape.codes[i] {
+        'y' => .Byte(r.bytes[take(mut r, 1)?])
+        'b' => match read_u32(mut r)? {
+            0 => .Bool(false)
+            1 => .Bool(true)
+            _ => fail .Boolean
+        }
+        'n' => .I16(read_u16(mut r)?.to_i16())
+        'q' => .U16(read_u16(mut r)?)
+        'i' => .I32(read_u32(mut r)?.to_i32())
+        'u' => .U32(read_u32(mut r)?)
+        'h' => .Fd(read_u32(mut r)?)
+        'x' => .I64(read_u64(mut r)?.to_i64())
+        't' => .U64(read_u64(mut r)?)
+        'd' => .F64(std.f64.from_bits(read_u64(mut r)?))
+        's' => {
+            let n = read_u32(mut r)?.to_u64()
+            .Str(read_text(mut r, n)?)
+        }
+        'o' => {
+            let n = read_u32(mut r)?.to_u64()
+            let path = read_text(mut r, n)?
+            if !is_path(path) { fail .Path }
+            .Path(move path)
+        }
+        'g' => {
+            let codes = read_signature(mut r)?
+            if !is_signature(codes) { fail .Signature }
+            .Signature(move codes)
+        }
+        'v' => {
+            let codes = read_signature(mut r)?
+            let inner = Shape.single(codes)?
+            variant(read_value(mut r, inner, 0, depth + 1)?)
+        }
+        'a' => read_array(mut r, shape, i, depth)?
+        _ => {
+            skip_padding(mut r, 8)?
+            let fields: Vec<Value> = []
+            let next = i + 1
+            while shape.codes[next] != ')' {
+                fields.push(read_value(mut r, shape, next, depth + 1)?)
+                next = shape.ends[next].to_u64()
+            }
+            .Struct(move fields)
+        }
+    }
+}
+
+priv fn codes_text(shape: Shape, from: u64, to: u64) -> str {
+    std.text.from_utf8_lossy(shape.codes.view_of()[from..to])
+}
+
+priv fn read_array(mut r: Reader, shape: Shape, i: u64, depth: u64) -> Value fails { Bad } {
+    let item = shape.codes[i + 1]
+    let end = array_end(mut r, item)?
+    if item == 'y' {
+        let at = take(mut r, end - r.at)?
+        return .Bytes(r.bytes[at..end].to_vec())
+    }
+    if item == '{' {
+        let entries: Vec<Entry> = []
+        let second = shape.ends[i + 2].to_u64()
+        while r.at < end {
+            skip_padding(mut r, 8)?
+            let key = read_value(mut r, shape, i + 2, depth + 2)?
+            let value = read_value(mut r, shape, second, depth + 2)?
+            entries.push(Entry { key: move key, value: move value })
+        }
+        if r.at != end { fail .Size }
+        return .Dict { pair: codes_text(shape, i + 2, shape.ends[i + 1].to_u64() - 1), entries }
+    }
+    let items: Vec<Value> = []
+    while r.at < end { items.push(read_value(mut r, shape, i + 1, depth + 1)?) }
+    if r.at != end { fail .Size }
+    .Array { item: codes_text(shape, i + 1, shape.ends[i].to_u64()), items }
+}
+
+pub fn unpack(bytes: [u8], signature: str, big: bool) -> Vec<Value> fails { Bad } {
+    let shape = Shape.of(signature)?
+    let r = Reader { bytes, big, at: 0, values: MAX_VALUES }
+    let values: Vec<Value> = []
+    let i: u64 = 0
+    while i < shape.codes.len() {
+        values.push(read_value(mut r, shape, i, 0)?)
+        i = shape.ends[i].to_u64()
+    }
+    if r.at != bytes.len() { fail .Extra }
+    values
+}
+
+priv fn push_signature(v: Value, mut out: str) {
+    match v {
+        .Byte(_) => out.push("y")
+        .Bool(_) => out.push("b")
+        .I16(_) => out.push("n")
+        .U16(_) => out.push("q")
+        .I32(_) => out.push("i")
+        .U32(_) => out.push("u")
+        .I64(_) => out.push("x")
+        .U64(_) => out.push("t")
+        .F64(_) => out.push("d")
+        .Str(_) => out.push("s")
+        .Path(_) => out.push("o")
+        .Signature(_) => out.push("g")
+        .Fd(_) => out.push("h")
+        .Bytes(_) => out.push("ay")
+        .Variant(_) => out.push("v")
+        .Array { item, .. } => {
+            out.push("a")
+            out.push(item)
+        }
+        .Dict { pair, .. } => {
+            out.push("a{")
+            out.push(pair)
+            out.push("}")
+        }
+        .Struct(fields) => {
+            out.push("(")
+            for f in fields { push_signature(f, mut out) }
+            out.push(")")
+        }
+    }
+}
+
+pub fn signature_of(values: [Value]) -> str {
+    let out = ""
+    for v in values { push_signature(v, mut out) }
+    out
+}
+
+priv struct Writer {
+    priv out: Vec<u8>
+    priv big: bool
+}
+
+priv fn pad(mut w: Writer, to: u64) {
+    for _ in 0..padding(w.out.len(), to) { w.out.push(0) }
+}
+
+priv fn write_u16(mut w: Writer, n: u16) {
+    pad(mut w, 2)
+    if w.big { w.out.push_u16_be(n) } else { w.out.push_u16_le(n) }
+}
+
+priv fn write_u32(mut w: Writer, n: u32) {
+    pad(mut w, 4)
+    if w.big { w.out.push_u32_be(n) } else { w.out.push_u32_le(n) }
+}
+
+priv fn write_u64(mut w: Writer, n: u64) {
+    pad(mut w, 8)
+    if w.big { w.out.push_u64_be(n) } else { w.out.push_u64_le(n) }
+}
+
+priv fn write_text(mut w: Writer, s: str) fails { Bad } {
+    if s.contains("\0") { fail .Text }
+    w.out.push_str(s)
+    w.out.push(0)
+}
+
+priv fn write_string(mut w: Writer, s: str) fails { Bad } {
+    if s.len() > MAX_MESSAGE { fail .Size }
+    write_u32(mut w, s.len().to_u32())
+    write_text(mut w, s)?
+}
+
+priv fn write_value(mut w: Writer, v: Value, shape: Shape, i: u64, depth: u64) fails { Bad } {
+    if depth > MAX_DEPTH { fail .Depth }
+    let code = shape.codes[i]
+    match v {
+        .Byte(n) if code == 'y' => w.out.push(n)
+        .Bool(on) if code == 'b' => write_u32(mut w, if on { 1 } else { 0 })
+        .I16(n) if code == 'n' => write_u16(mut w, n.to_u16())
+        .U16(n) if code == 'q' => write_u16(mut w, n)
+        .I32(n) if code == 'i' => write_u32(mut w, n.to_u32())
+        .U32(n) if code == 'u' => write_u32(mut w, n)
+        .Fd(n) if code == 'h' => write_u32(mut w, n)
+        .I64(n) if code == 'x' => write_u64(mut w, n.to_u64())
+        .U64(n) if code == 't' => write_u64(mut w, n)
+        .F64(n) if code == 'd' => write_u64(mut w, n.to_bits())
+        .Str(s) if code == 's' => write_string(mut w, s)?
+        .Path(s) if code == 'o' => {
+            if !is_path(s) { fail .Path }
+            write_string(mut w, s)?
+        }
+        .Signature(s) if code == 'g' => {
+            if !is_signature(s) { fail .Signature }
+            w.out.push(s.len().to_u8())
+            write_text(mut w, s)?
+        }
+        .Variant(inner) if code == 'v' => {
+            if inner.len() != 1 { fail .Type }
+            let codes = signature_of(inner)
+            let one = Shape.single(codes)?
+            w.out.push(codes.len().to_u8())
+            write_text(mut w, codes)?
+            write_value(mut w, inner[0], one, 0, depth + 1)?
+        }
+        .Struct(fields) if code == '(' => {
+            pad(mut w, 8)
+            let next = i + 1
+            for f in fields {
+                if shape.codes[next] == ')' { fail .Type }
+                write_value(mut w, f, shape, next, depth + 1)?
+                next = shape.ends[next].to_u64()
+            }
+            if shape.codes[next] != ')' { fail .Type }
+        }
+        .Bytes(bytes) if code == 'a' && shape.codes[i + 1] == 'y' => {
+            if bytes.len() > MAX_ARRAY { fail .Size }
+            write_u32(mut w, bytes.len().to_u32())
+            w.out.append_copy(bytes)
+        }
+        .Array { items, .. } if code == 'a' && shape.codes[i + 1] != '{' => {
+            let start = open_array(mut w, shape.codes[i + 1])
+            for x in items { write_value(mut w, x, shape, i + 1, depth + 1)? }
+            close_array(mut w, start)?
+        }
+        .Dict { entries, .. } if code == 'a' && shape.codes[i + 1] == '{' => {
+            let start = open_array(mut w, '{')
+            let second = shape.ends[i + 2].to_u64()
+            for e in entries {
+                pad(mut w, 8)
+                write_value(mut w, e.key, shape, i + 2, depth + 2)?
+                write_value(mut w, e.value, shape, second, depth + 2)?
+            }
+            close_array(mut w, start)?
+        }
+        _ => fail .Type
+    }
+}
+
+@derive(Copy)
+priv struct Open { priv length: u64, priv items: u64 }
+
+priv fn open_array(mut w: Writer, item: u8) -> Open {
+    write_u32(mut w, 0)
+    let length = w.out.len() - 4
+    pad(mut w, alignment(item))
+    Open { length, items: w.out.len() }
+}
+
+priv fn close_array(mut w: Writer, o: Open) fails { Bad } {
+    let n = w.out.len() - o.items
+    if n > MAX_ARRAY { fail .Size }
+    let size = Writer { out: [], big: w.big }
+    write_u32(mut size, n.to_u32())
+    w.out.copy_from_slice(o.length, size.out, 0, 4)
+}
+
+pub fn pack(values: [Value], big: bool) -> Vec<u8> fails { Bad } {
+    if signature_of(values).len() > MAX_NAME { fail .Signature }
+    let w = Writer { out: [], big }
+    for v in values {
+        let codes = ""
+        push_signature(v, mut codes)
+        write_value(mut w, v, Shape.single(codes)?, 0, 0)?
+    }
+    w.out
+}

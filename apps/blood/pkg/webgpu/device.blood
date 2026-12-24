@@ -1,0 +1,303 @@
+/// Instances, adapters, devices and queues.
+namespace webgpu
+
+/// The same blocks of memory as `tools/wgpu.sh` gives wgpu-native: 4 MB each, where a window's GPU memory is least.
+priv const BLOCK: u64 = 4 * 1024 * 1024
+
+@export("wgpuCreateInstance")
+pub fn create_instance(desc: u64) -> u64 {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let backends = bgpu_types.Backends.ALL_BITS
+        let flags: u32 = 0
+        let next = if desc == 0 { 0 } else { load<InstanceDesc>(desc).next }
+        while next != 0 {
+            let link = load<Chained>(next)
+            if link.s_type == INSTANCE_EXTRAS {
+                let extras = load<InstanceExtras>(next)
+                backends = backends_of(extras.backends)
+                flags = extras.flags.to_u32() & 0x7F
+            }
+            next = link.next
+        }
+        let it = bgpu_core.Instance.new("webgpu", bgpu_types.InstanceDescriptor { backends, flags })
+        match move std.hot.try_box_new_shared_with_key<InstanceBox>(move InstanceBox { it: move it, devices: [] }, INSTANCE) {
+            .Ok(h) => h,
+            .Err(b) => { InstanceBox.close(move b); 0 }
+        }
+    } }
+}
+
+/// `WGPUSType_InstanceExtras`.
+priv const INSTANCE_EXTRAS: u32 = 0x0003_0004
+
+priv fn InstanceBox.close(move b: InstanceBox) needs { bgpu_hal.Gpu, std.Log } {
+    let InstanceBox { it, .. } = move b
+    bgpu_core.Instance.close(move it)
+}
+
+@export("wgpuInstanceRelease")
+pub fn release_instance(h: u64) {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        if move std.hot.try_box_into_inner<InstanceBox>(h) is .Some(b) { InstanceBox.close(move b) }
+    } }
+}
+
+/// Calls back what the devices of the instance have to say. wgpu-native polls them here as well.
+@export("wgpuInstanceProcessEvents")
+pub fn process_events(h: u64) {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        let devices = with_box(h, INSTANCE, |mut b: InstanceBox| -> Vec<u64> { b.devices.clone() }) ?? []
+        for d in devices { let _ = poll(d, false) }
+    } }
+}
+
+@export("wgpuInstanceRequestAdapter")
+pub fn request_adapter(h: u64, options: u64, move info: CallbackInfo) -> u64 {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        let made: u64 = 0
+        let why = ""
+        let o = if options == 0 { AdapterOptions { next: 0, level: 0, power: 0, fallback: 0, backend: 0, surface: 0 } } else { load<AdapterOptions>(options) }
+        let instance = with_box(h, INSTANCE, |mut b: InstanceBox| -> bgpu_core.Instance { b.it.share() })
+        let surface = with_box(o.surface, SURFACE, |mut b: SurfaceBox| -> bgpu_core.Surface { b.it.share() })
+        if move instance is .Some(i) {
+            let power: bgpu_types.PowerPreference = match o.power {
+                1 => .LowPower,
+                2 => .HighPerformance,
+                _ => .None,
+            }
+            let on: Option<view bgpu_core.Surface> = if surface is .Some(s) { .Some(s) } else { .None }
+            let request = bgpu_core.AdapterRequest { power_preference: power, force_fallback_adapter: o.fallback != 0, compatible_surface: on }
+            match move try { i.request_adapter(request, backends_like(o.backend))? } {
+                .Ok(a) => match move std.hot.try_box_new_shared_with_key<AdapterBox>(move AdapterBox { it: move a, instance: h }, ADAPTER) {
+                    .Ok(x) => made = x,
+                    .Err(b) => AdapterBox.close(move b),
+                },
+                .Err(e) => why = e.text(),
+            }
+            bgpu_core.Instance.close(move i)
+        }
+        if move surface is .Some(s) { bgpu_core.Surface.close(move s) }
+        call_made(info, if made == 0 { 3 } else { 1 }, made, why)
+    } }
+    0
+}
+
+priv fn call_made(info: CallbackInfo, status: u32, made: u64, why: str) needs { C } {
+    let message = heap_text(why)
+    C.call_with(info.callback, status, made, move message, info.user1, info.user2)
+    C.free(message.data)
+}
+
+priv fn AdapterBox.close(move b: AdapterBox) needs { bgpu_hal.Gpu, std.Log } {
+    let AdapterBox { it, .. } = move b
+    bgpu_core.Adapter.close(move it)
+}
+
+@export("wgpuAdapterRelease")
+pub fn release_adapter(h: u64) {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        if move std.hot.try_box_into_inner<AdapterBox>(h) is .Some(b) { AdapterBox.close(move b) }
+    } }
+}
+
+@export("wgpuAdapterGetInfo")
+pub fn adapter_info(h: u64, out: u64) -> u32 {
+    provide { std.Unsafe } { provide { C } {
+        let found = with_box(h, ADAPTER, |mut b: AdapterBox| -> bgpu_types.AdapterInfo { b.it.info().to_owned() })
+        let .Some(i) = found else { return 2 }
+        let facts = load<AdapterFacts>(out)
+        facts.vendor = heap_text(i.driver)
+        facts.architecture = StringView { data: 0, length: 0 }
+        facts.device = heap_text(i.name)
+        facts.description = heap_text(i.driver_info)
+        facts.backend = backend_number(i.backend)
+        facts.kind = adapter_kind(i.device_type)
+        facts.vendor_id = i.vendor
+        facts.device_id = i.device
+        store(out, facts)
+        1
+    } }
+}
+
+@export("wgpuAdapterInfoFreeMembers")
+pub fn free_adapter_info(move i: AdapterFacts) {
+    provide { std.Unsafe } { provide { C } {
+        C.free(i.vendor.data)
+        C.free(i.architecture.data)
+        C.free(i.device.data)
+        C.free(i.description.data)
+    } }
+}
+
+@export("wgpuAdapterRequestDevice")
+pub fn request_device(h: u64, desc: u64, move info: CallbackInfo) -> u64 {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        let error = Callback {}
+        let lost = Callback {}
+        let label = ""
+        let asks_more = false
+        if desc != 0 {
+            let d = load<DeviceDesc>(desc)
+            error = Callback { f: d.error.callback, user1: d.error.user1, user2: d.error.user2 }
+            lost = Callback { f: d.lost.callback, user1: d.lost.user1, user2: d.lost.user2 }
+            label = text(d.label)
+            asks_more = d.feature_count != 0 || d.limits != 0
+        }
+        if asks_more {
+            call_made(info, 3, 0, "features and limits aren't carried to bgpu")
+            return 0
+        }
+        let wanted = bgpu_types.DeviceDescriptor {
+            label, required_limits: bgpu_types.Limits.defaults(), memory_hints: .Manual { suballocated_device_memory_block_size: bgpu_types.U64Range { start: BLOCK, end: BLOCK } },
+        }
+        let instance: u64 = 0
+        let why = "the adapter is gone"
+        let device = with_box(h, ADAPTER, |mut b: AdapterBox| -> Option<bgpu_core.Device> {
+            instance = b.instance
+            match move try { b.it.request_device(wanted)? } {
+                .Ok(d) => .Some(move d),
+                .Err(e) => { why = e.text(); .None }
+            }
+        })
+        let made: u64 = 0
+        if move device is .Some(given) { if move given is .Some(d) {
+            d.keep_uncaptured_errors(true)
+            made = box_device(move DeviceBox { it: move d, error, lost, waiting: [] })
+            if made != 0 { let _ = with_box(instance, INSTANCE, |mut b: InstanceBox| { b.devices.push(made) }) }
+        } }
+        call_made(info, if made == 0 { 3 } else { 1 }, made, why)
+    } }
+    0
+}
+
+priv fn box_device(move b: DeviceBox) -> u64 needs { bgpu_hal.Gpu, std.Log } {
+    match move std.hot.try_box_new_shared_with_key<DeviceBox>(move b, DEVICE) {
+        .Ok(h) => h,
+        .Err(back) => { DeviceBox.close(move back); 0 }
+    }
+}
+
+priv fn DeviceBox.close(move b: DeviceBox) needs { bgpu_hal.Gpu, std.Log } {
+    let DeviceBox { it, .. } = move b
+    bgpu_core.Device.close(move it)
+}
+
+@export("wgpuDeviceRelease")
+pub fn release_device(h: u64) {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        if move std.hot.try_box_into_inner<DeviceBox>(h) is .Some(b) { DeviceBox.close(move b) }
+    } }
+}
+
+@export("wgpuDeviceGetQueue")
+pub fn device_queue(h: u64) -> u64 {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let copy = with_box(h, DEVICE, |mut b: DeviceBox| -> DeviceBox { DeviceBox { it: b.it.share(), error: b.error, lost: Callback {}, waiting: [] } })
+        if move copy is .Some(q) { box_device(move q) } else { 0 }
+    } }
+}
+
+@export("wgpuQueueRelease")
+pub fn release_queue(h: u64) { release_device(h) }
+
+@export("wgpuDevicePoll")
+pub fn poll_device(h: u64, wait: u32, _submission: u64) -> u32 {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } { if poll(h, wait & 0xFF != 0) { 1 } else { 0 } } }
+}
+
+/// Whether the queue is empty. Calls back for the mappings that are done, the errors and the loss of the device.
+priv fn poll(h: u64, wait: bool) -> bool needs { std.Unsafe, C, bgpu_hal.Gpu, std.Log } {
+    let .Some(d) = move use_device(h) else { return true }
+    let how: bgpu_types.PollType<u64> = if wait { .Wait { submission_index: .None, timeout: .None } } else { .Poll }
+    let is_empty = match move try { d.it.poll(how)? } {
+        .Ok(s) => s is .QueueEmpty,
+        .Err(_) => false,
+    }
+    let waiting = with_box(h, DEVICE, |mut b: DeviceBox| -> Vec<Waiting> { std.mem.take(mut b.waiting) }) ?? []
+    for w in waiting {
+        match d.it.map_status(w.buffer) {
+            .Pending => { let _ = with_box(h, DEVICE, |mut b: DeviceBox| { b.waiting.push(w) }) }
+            .Mapped(_) => call_mapped(w.done, 1, ""),
+            .Failed(e) => call_mapped(w.done, 3, e.text()),
+            // It was unmapped or released first.
+            .Unmapped => call_mapped(w.done, 4, ""),
+        }
+    }
+    if d.it.lost() is .Some(l) {
+        // Told once.
+        let to = with_box(h, DEVICE, |mut b: DeviceBox| -> Callback { std.mem.replace(mut b.lost, Callback {}) }) ?? Callback {}
+        if to.f != 0 {
+            let message = heap_text(l.message)
+            tell(h, to, if l.reason is .Destroyed { 2 } else { 1 }, message)
+            C.free(message.data)
+        }
+    }
+    d.done()
+    is_empty
+}
+
+priv fn call_mapped(to: Callback, status: u32, why: str) needs { C } {
+    let message = heap_text(why)
+    C.call_mapped(to.f, status, move message, to.user1, to.user2)
+    C.free(message.data)
+}
+
+/// Both callbacks of a device take the address of its handle.
+priv fn tell(device: u64, to: Callback, kind: u32, message: StringView) needs { std.Unsafe, C } {
+    let at = C.malloc(8)
+    store<u64>(at, device)
+    C.call_error(to.f, at, kind, message, to.user1, to.user2)
+    C.free(at)
+}
+
+/// A device in use by one call.
+linear struct Used { it: bgpu_core.Device, h: u64, error: Callback }
+
+fn use_device(h: u64) -> Option<Used> { with_box(h, DEVICE, |mut b: DeviceBox| -> Used { Used { it: b.it.share(), h, error: b.error } }) }
+
+/// Ends the use, and tells of the errors there were, on this thread, as wgpu-native does from the call that made them.
+fn Used.done(move u: Used) needs { std.Unsafe, C, bgpu_hal.Gpu, std.Log } {
+    let errors = u.it.take_uncaptured_errors()
+    for e in errors {
+        let kind: u32 = match e.error_type() {
+            .Validation => 2,
+            .OutOfMemory => 3,
+            .Internal => 4,
+            // The callback for that tells of it.
+            .DeviceLost => continue,
+        }
+        u.refuse(kind, e.text())
+    }
+    u.drop()
+}
+
+/// Ends the use without a look at the errors, which the next submission or poll tells of.
+fn Used.drop(move u: Used) needs { bgpu_hal.Gpu, std.Log } {
+    let Used { it, .. } = move u
+    bgpu_core.Device.close(move it)
+}
+
+@cold
+fn Used.refuse(u: Used, kind: u32, why: str) needs { std.Unsafe, C } {
+    if u.error.f == 0 { return }
+    let message = heap_text(why)
+    tell(u.h, u.error, kind, message)
+    C.free(message.data)
+}
+
+/// Claims a slot for as long as `f` runs, or gives `.None` if the handle is not one. Whoever else has it does so for a
+/// moment only.
+fn with_box<T: std.Portable + std.Storable + ?Discard, R: ?Discard>(h: u64, key: std.hot.BoxKey<T>, f: |mut T| -> R from { f }) -> Option<R> {
+    loop {
+        match move std.hot.try_box_lease<T>(h, key) {
+            .Claimed { value: pair } => {
+                let (lease, it) = move pair
+                let out = f(mut it)
+                std.hot.box_restore(move lease, move it)
+                return .Some(move out)
+            }
+            .Invalid => return .None,
+            .Busy => { let _ = std.u64.black_box(h) }
+        }
+    }
+}

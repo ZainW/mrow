@@ -1,0 +1,340 @@
+namespace mrow.detail
+
+priv fn measure_of(at: At) -> f32 { std.num.min(at.width, kit.READING_WIDTH) }
+
+priv fn header(app: mrow.App, page: Page, mut v: ui.View<mrow.Msg>, at: At) {
+    let .Some(item) = app.store.item(page.id) else { return }
+    let p = at.p
+    let w = measure_of(at)
+    let window = at.window
+    v.col("head", ui.Box { w: .Fixed(w), h: .Hug, gap: 14.0 }) { mut v =>
+        project_line(app, page, item, mut v, at, w)
+        if app.editing_request(item.id) is .Some(e) { mrow.manage.title_field(app, item, e, mut v, at, w) }
+        else {
+            let _ = mrow.select.para(mut v, app, p, window, "title", "title|${page.id}", item.title, [],
+                kit.serif(27.0, kit.SEMIBOLD).lines(1.15).tracking(-0.2), p.text, kit.Wrap { width: w })
+        }
+        if page.mine { opened_line(app, item, mut v, at, w) } else { request_line(app, item, mut v, at, w) }
+        chips(app, page, item, mut v, at, w)
+        if page.mine {
+            if item.is_open() { mrow.mine.next_step(app, item, mut v, window, p, w) }
+            mrow.mine.stack_section(app, item, mut v, window, p, w)
+        } else { mrow.stack.section(app, item, mut v, window, p, w) }
+        reviewers(app, page, item, mut v, at, w)
+    }
+}
+
+priv fn project_line(app: mrow.App, page: Page, item: data.MergeRequest, mut v: ui.View<mrow.Msg>, at: At, w: f32) {
+    let p = at.p
+    let quiet = kit.mono(12.0, kit.REGULAR)
+    let number = kit.mono(12.0, kit.MEDIUM)
+    let reference = "${item.forge.reference_mark()}${item.iid}"
+    let word = kit.sans(12.0, kit.MEDIUM)
+    let state: Option<(kit.Icon, str, ui.Color)> = match item.state {
+        "merged" => .Some((kit.icons.MERGE, "Merged", p.blue))
+        "closed" => .Some((kit.icons.CLOSE, "Closed", p.red))
+        _ => .None
+    }
+    let editing = app.editing_request(item.id).is_some()
+    let edits = page.mine && item.is_open() && !editing
+    let rest = 8.0 + kit.width_of(mut v, reference, number)
+    if item.draft { rest += 24.0 + kit.width_of(mut v, "Draft", word) }
+    if state is .Some(s) { rest += 40.0 + kit.width_of(mut v, s.1, word) }
+    if edits { rest += 74.0 }
+    let chipped = item.draft || state.is_some()
+    v.row("project", ui.Box { w: .Fixed(w), h: .Fixed(if chipped { 22.0 } else if edits { 16.0 } else { 15.0 }), gap: 8.0, align: .Center }) { mut v =>
+        let wide = kit.width_of(mut v, item.project_path, quiet)
+        if wide + rest <= w { kit.label(mut v, "path", item.project_path, quiet, p.tertiary) }
+        else { kit.line(mut v, "path", item.project_path, quiet, p.tertiary, .Fixed(std.num.max(w - rest, 0.0))) }
+        kit.label(mut v, "number", reference, number, p.secondary)
+        if item.draft { kit.chip(mut v, p, "draft", .None, "Draft", p.secondary, ui.Color.clear(), false) }
+        if state is .Some(s) { kit.chip(mut v, p, "state", .Some(s.0), s.1, s.2, ui.Color.clear(), false) }
+        if edits {
+            v.spacer("room", .Fill, .Fixed(1.0))
+            mrow.manage.edit_button(mut v, at)
+            tip(mut v, app, at, "Edit Title and Description")
+        }
+    }
+}
+
+priv fn person_line(app: mrow.App, mut v: ui.View<mrow.Msg>, at: At, item: data.MergeRequest, slot: str, who: data.Person, line: str, bold: (u64, u64), ty: kit.Type, w: f32, centred: bool = false) {
+    let p = at.p
+    let spans = [kit.Span { from: bold.0, to: bold.1, ty: ty.weighted(kit.SEMIBOLD), color: p.text }]
+    v.row("person", ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0, align: if centred { .Center } else { .Start } }) { mut v =>
+        mrow.components.avatar(mut v, app, p, "face", who, 22.0, at.window, mrow.hover.on_now(app))
+        let _ = mrow.hover.person_stop(mut v, app, at.window, slot, who, item)
+        v.col("said", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { top: if centred { 0.0 } else { 2.0 } } }) { mut v => let _ = kit.rich(mut v, "line", line, spans, ty, p.secondary, w - 30.0) }
+    }
+}
+
+priv fn opened_line(app: mrow.App, item: data.MergeRequest, mut v: ui.View<mrow.Msg>, at: At, w: f32) {
+    let line = "You opened this ${data.relative(item.created_at, app.wall)}"
+    person_line(app, mut v, at, item, "author", item.author, line, (0, 3), kit.sans(13.0, kit.REGULAR), w, true)
+    pointer_tip(mut v, app, at, mrow.components.long_date(item.created_at, app.store.zone))
+}
+
+priv fn request_line(app: mrow.App, item: data.MergeRequest, mut v: ui.View<mrow.Msg>, at: At, w: f32) {
+    let p = at.p
+    let asker = if item.requested_by is .Some(a) { a.clone() } else { item.author.clone() }
+    let now = app.wall
+    let name: str = if item.requested_at_is_guess { item.author.name.clone() } else { asker.name.clone() }
+    let rest = if item.requested_at_is_guess { " opened this ${data.relative(item.created_at, now)}" }
+        else { "${if item.was_re_requested() { " re-requested your review " } else { " requested your review " }}${data.relative(item.requested_at, now)}" }
+    let line = "$name$rest"
+    let ty = kit.sans(13.0, kit.REGULAR).lh_pt(18.0)
+    let more: Vec<str> = []
+    if !(item.requested_by is .Some(a) && a.username == item.author.username) { more.push("· by ${item.author.name}") }
+    if item.was_re_requested() { more.push("· first asked ${mrow.components.month_day(item.first_requested_at, app.store.zone)}") }
+    let spans = [kit.Span { from: 0, to: name.len(), ty: ty.weighted(kit.SEMIBOLD), color: p.text }]
+    let laid = kit.lay(mut v, line, spans, ty, kit.Wrap { width: w - 30.0 })
+    let widths: Vec<f32> = [std.num.min(30.0 + laid.width + 0.1, w)]
+    for m in more { widths.push(kit.width_of(mut v, m, ty)) }
+    wrapped(mut v, "request-line", widths, w, (8.0, 8.0), 0.0) { mut v, i =>
+        if i == 0 {
+            person_line(app, mut v, at, item, "asker", asker, line, (0, name.len()), ty, widths[0])
+            pointer_tip(mut v, app, at, mrow.components.long_date(item.requested_at, app.store.zone))
+        } else { kit.label(mut v, "more-$i", more[i - 1], ty, p.tertiary) }
+    }
+}
+
+priv fn files_word(item: data.MergeRequest) -> str { "· ${item.file_count} ${if item.file_count == 1 { "file" } else { "files" }}" }
+
+@derive(Copy)
+priv enum Tag { Branch, Lines, Pipeline(data.PipelineStatus), Merge, Label(u64) }
+
+priv fn chips(app: mrow.App, page: Page, item: data.MergeRequest, mut v: ui.View<mrow.Msg>, at: At, w: f32) {
+    let code = kit.mono(12.0, kit.REGULAR)
+    let word = kit.sans(12.0, kit.MEDIUM)
+    let branches = "${item.source_branch} → ${item.target_branch}"
+    let added = "+${item.additions}"
+    let removed = "−${item.deletions}"
+    let files = files_word(item)
+    let status: str = item.merge_status_label() ?? ""
+    let tags: Vec<Tag> = [.Branch, .Lines]
+    let widths: Vec<f32> = [std.num.min(32.0 + kit.width_of(mut v, branches, code), w), 28.0 + kit.width_of(mut v, added, code) + kit.width_of(mut v, removed, code) + kit.width_of(mut v, files, code)]
+    if item.pipeline is .Some(pipe) {
+        tags.push(.Pipeline(pipe))
+        widths.push(29.0 + kit.width_of(mut v, "Pipeline ${std.text.lower(pipe.label())}", word))
+    }
+    if item.is_open() && !page.mine && !status.is_empty() { tags.push(.Merge); widths.push(16.0 + kit.width_of(mut v, status, word)) }
+    for i in 0..item.labels.len() { tags.push(.Label(i)); widths.push(16.0 + kit.width_of(mut v, item.labels[i].title, word)) }
+    wrapped(mut v, "chips", widths, w, (6.0, 6.0), 0.0) { mut v, i => tag(app, item, mut v, at, tags[i], widths[i]) }
+}
+
+priv fn tag(app: mrow.App, item: data.MergeRequest, mut v: ui.View<mrow.Msg>, at: At, what: Tag, wide: f32) {
+    let p = at.p
+    let code = kit.mono(12.0, kit.REGULAR)
+    let word = kit.sans(12.0, kit.MEDIUM)
+    let ground = v.style(ui.Style { bg: .Some(p.hover), radius: kit.RADIUS_SM })
+    match what {
+        .Branch => {
+            let skin = kit.Skin { fill: p.hover, hover: p.hover, press: p.selected, ink: p.secondary }
+            let st = v.style(skin.style(kit.RADIUS_SM, true))
+            v.row("branch", ui.Box { w: .Fixed(wide), h: .Fixed(22.0), gap: 5.0, align: .Center, style: st, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                kit.press(mut v, send(at, .CopyBranch), "Copy branch name ${item.source_branch}", 0u8, "")
+                kit.icon(mut v, "i", kit.icons.BRANCH, 11.0, p.secondary)
+                kit.line(mut v, "t", "${item.source_branch} → ${item.target_branch}", code, p.secondary, .Fill)
+            }
+            tip(mut v, app, at, "Copy the source branch’s name")
+        }
+        .Lines => v.row("lines", ui.Box { w: .Hug, h: .Fixed(22.0), gap: 6.0, align: .Center, style: ground, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            kit.label(mut v, "added", "+${item.additions}", code, p.green)
+            kit.label(mut v, "removed", "−${item.deletions}", code, p.removed)
+            kit.label(mut v, "files", files_word(item), code, p.secondary)
+        }
+        .Pipeline(pipe) => v.row("pipe", ui.Box { w: .Hug, h: .Fixed(22.0), gap: 6.0, align: .Center, style: ground, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            mrow.components.pipeline_dot(mut v, p, "dot", pipe)
+            pointer_tip(mut v, app, at, "Pipeline: ${pipe.label()}")
+            kit.label(mut v, "said", "Pipeline ${std.text.lower(pipe.label())}", word, p.secondary)
+        }
+        .Merge => {
+            let conflict = if item.merge_status is .Some(s) { s == "conflict" } else { false }
+            kit.chip(mut v, p, "merge", .None, item.merge_status_label() ?? "", if conflict { p.red } else { p.secondary }, ui.Color.clear(), false)
+        }
+        .Label(l) => {
+            let paint = kit.parse_hex(item.labels[l].color)
+            let tint = p.secondary
+            let fill = ui.Color.clear()
+            if paint is .Some(c) { let both = p.label_colors(c); fill = both.0; tint = both.1 }
+            kit.chip(mut v, p, "label-$l", .None, item.labels[l].title, tint, fill, false)
+        }
+    }
+}
+
+priv fn reviewers(app: mrow.App, page: Page, item: data.MergeRequest, mut v: ui.View<mrow.Msg>, at: At, w: f32) {
+    let word = kit.sans(12.0, kit.MEDIUM)
+    let me: str = if app.store.me_of(item.forge) is .Some(m) { m.username.clone() } else { "" }
+    let names: Vec<str> = []
+    let widths: Vec<f32> = [kit.width_of(mut v, "Reviewers", word)]
+    for r in item.reviewers {
+        let name: str = if !me.is_empty() && r.person.username == me { "You" } else { r.person.name.clone() }
+        widths.push(18.0 + 6.0 + kit.width_of(mut v, name, word) + 6.0 + 12.0)
+        names.push(move name)
+    }
+    let n = item.reviewers.len()
+    let picks = page.mine && item.is_open()
+    let title = if n == 0 { "Add Reviewers" } else { "Edit" }
+    if picks { widths.push(36.0 + kit.width_of(mut v, title, kit.sans(13.0, kit.MEDIUM))) }
+    wrapped(mut v, "reviewers", widths, w, (14.0, 14.0), if picks { 8.0 } else { 0.0 }) { mut v, i => reviewer(app, item, mut v, at, i, if i > 0 && i <= n { names[i - 1] } else { title }) }
+}
+
+priv fn reviewer(app: mrow.App, item: data.MergeRequest, mut v: ui.View<mrow.Msg>, at: At, i: u64, name: str) {
+    let p = at.p
+    let word = kit.sans(12.0, kit.MEDIUM)
+    let n = item.reviewers.len()
+    if i == 0 { kit.label(mut v, "title", "Reviewers", word, p.tertiary) }
+    else if i <= n {
+        let r = item.reviewers[i - 1]
+        v.row("reviewer-${r.person.username}", ui.Box { w: .Hug, h: .Fixed(18.0), gap: 6.0, align: .Center }) { mut v =>
+            if mrow.hover.on_now(app) { v.name("${r.person.name}, ${r.state.label()}") }
+            mrow.components.avatar(mut v, app, p, "face", r.person, 18.0, at.window, false)
+            kit.label(mut v, "name", name, word, p.text)
+            if r.state == .Unreviewed {
+                kit.icon(mut v, "state", kit.icons.DASHED_CIRCLE, 12.0, p.secondary)
+                v.name(r.state.label())
+            } else { mrow.components.state_icon(mut v, p, "state", r.state, 12.0) }
+        }
+        if !mrow.hover.person_stop(mut v, app, at.window, "reviewer-${r.person.username}", r.person, item) { pointer_tip(mut v, app, at, r.state.label()) }
+    } else {
+        v.row("reviewers-button", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center }) { mut v =>
+            mrow.manage.reviewers_button(app, item, mut v, at)
+            if n > 0 { tip(mut v, app, at, "Edit Reviewers") }
+        }
+    }
+}
+
+pub fn description_id(id: str) -> u64 { std.hash.fnv1a(std.bytes.of_str("description|$id")) }
+
+priv fn description(app: mrow.App, page: Page, mut v: ui.View<mrow.Msg>, at: At) {
+    let .Some(item) = app.store.item(page.id) else { return }
+    let w = measure_of(at)
+    if app.editing_request(item.id) is .Some(e) { mrow.manage.description_editor(app, item, e, mut v, at, w); return }
+    v.col("body", ui.Box { w: .Fixed(w), h: .Hug, pad: ui.Insets { top: 30.0 } }) { mut v =>
+        if data.trim(item.description).is_empty() { kit.label(mut v, "none", "No description.", kit.serif(16.0, kit.REGULAR).slanted(), at.p.tertiary) }
+        else { let _ = described(app, page, mut v, at, w) }
+    }
+}
+
+pub fn sum_up(app: mrow.App, page: Page, item: data.MergeRequest) -> str {
+    let files = all_files(app, page)
+    let open: u64 = 0
+    for t in threads_of(app, page) { if is_open(t) { open += 1 } }
+    let left = files.len() - app.store.viewed_count(files, item)
+    let read = if !page.changes || files.is_empty() { "" } else { match left {
+        0 => "You’ve viewed every file"
+        1 => "1 file still to view"
+        n => "$n files still to view"
+    } }
+    let talk = if !page.talk { "" } else { match open { 0 => "o threads are open", 1 => "1 thread is open", n => "$n threads are open" } }
+    if read.is_empty() && talk.is_empty() { return "There’s nothing to sum up yet." }
+    if talk.is_empty() { return "$read." }
+    if read.is_empty() { return "${if open == 0 { "N" } else { "" }}$talk." }
+    "$read, and ${if open == 0 { "n" } else { "" }}$talk."
+}
+
+priv fn standing(app: mrow.App, page: Page, mut v: ui.View<mrow.Msg>, at: At) {
+    let .Some(item) = app.store.item(page.id) else { return }
+    let p = at.p
+    let w = measure_of(at)
+    let serif = kit.serif(16.0, kit.REGULAR).lines(1.6)
+    if !item.is_open() {
+        let end = if item.state == "merged" { "was merged" } else { "was closed without merging" }
+        v.col("ended", ui.Box { w: .Fixed(w), h: .Hug, gap: 14.0 }) { mut v =>
+            heading(app, mut v, At { width: w, ..at }, "How it ended")
+            let _ = mrow.select.para(mut v, app, p, at.window, "how", "ended|${page.id}", "This ${item.forge.noun()} $end.", [], serif, p.text, kit.Wrap { width: w })
+            mrow.manage.reopen_button(app, item, mut v, at)
+        }
+        return
+    }
+    if page.mine {
+        v.col("before", ui.Box { w: .Fixed(w), h: .Hug, gap: 14.0 }) { mut v =>
+            heading(app, mut v, At { width: w, ..at }, "Before it merges")
+            mrow.mine.checklist(app, item, mut v, at.window, p, w)
+        }
+        return
+    }
+    let files = all_files(app, page)
+    if page.since.is_some() || (mrow.detail.guide.guided(app, item) && !files.is_empty()) {
+        mrow.detail.guide.overview(app, page, mut v, at)
+        return
+    }
+    let first = first_unviewed(app, item)
+    let title = if first is .Some(f) { "Start with ${name_of(files[f].new_path)}" } else { "See the Changes" }
+    let button = 24.0 + kit.width_of(mut v, title, kit.sans(13.0, kit.SEMIBOLD))
+    let said = sum_up(app, page, item)
+    v.col("standing", ui.Box { w: .Fixed(w), h: .Hug, pad: ui.Insets { top: 34.0 } }) { mut v =>
+        kit.rule(mut v, p, "rule")
+        v.row("start", ui.Box { w: .Fixed(w), h: .Hug, gap: 16.0, align: .Center, pad: ui.Insets { top: 20.0 } }) { mut v =>
+            let _ = mrow.select.para(mut v, app, p, at.window, "said", "standing|${page.id}", said, [], serif, p.text, kit.Wrap { width: std.num.max(w - button - 16.0, 1.0) })
+            kit.action_button(mut v, p, "start-changes", kit.ActionButton { title }, send(at, if first is .Some(f) { .File(f) } else { .Go(.Changes) }))
+        }
+    }
+}
+
+pub fn name_of(path: str) -> str { let from = try { path.rfind("/")? + 1 } catch { std.NotFound { .. } => 0 }; path[from..].clone() }
+
+priv fn listed(app: mrow.App, tab: Tab) -> str {
+    if tab == .Changes { if app.store.prefs.commits_mode { "commits" } else { "changes" } } else { "conversation" }
+}
+
+priv fn loading(app: mrow.App, page: Page, mut v: ui.View<mrow.Msg>, at: At) {
+    let what = listed(app, at.tab)
+    if at.tab == .Conversation { threads_loading(mut v, at); return }
+    v.row("loading", ui.Box { w: .Hug, h: .Fixed(16.25), gap: 8.0, align: .Center }) { mut v =>
+        kit.spinner(mut v, "spin", 14.0, at.p.text)
+        kit.label(mut v, "said", "Loading the $what…", kit.sans(13.0, kit.REGULAR), at.p.secondary)
+    }
+}
+
+priv fn threads_loading(mut v: ui.View<mrow.Msg>, at: At) {
+    let p = at.p
+    let card = v.style(ui.Style { radius: kit.RADIUS_LG, border_w: 1.0, border: .Some(p.line) })
+    v.col("threads-loading", ui.Box { w: .Fixed(at.width), h: .Hug, gap: 16.0 }) { mut v =>
+        v.name("Loading the conversation…")
+        v.aria(ui.Aria { role: .Some(.Status), live: .Polite })
+        let shapes: [(f32, u64); 2] = [(132.0, 2), (96.0, 3)]
+        for i in 0u64..2 {
+            v.row_ix(i, ui.Box { w: .Fixed(at.width), h: .Hug, gap: 10.0, align: .Start, style: card, pad: ui.Insets.all(14.0) }) { mut v =>
+                v.decorative()
+                kit.skeleton(mut v, p, "face", 22.0, 22.0, 11.0)
+                v.col("words", ui.Box { h: .Hug, gap: 11.0, pad: ui.Insets { top: 3.0 } }) { mut v =>
+                    kit.skeleton(mut v, p, "name", shapes[i].0, 11.0, kit.RADIUS_SM)
+                    let room = std.num.max(at.width - 60.0, 1.0)
+                    v.col("lines", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+                        for l in 0u64..shapes[i].1 { kit.skeleton(mut v, p, "line-$l", if l + 1 == shapes[i].1 { room * 0.6 } else { room }, 11.0, kit.RADIUS_SM) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn failed(app: mrow.App, page: Page, mut v: ui.View<mrow.Msg>, at: At) {
+    let what = listed(app, at.tab)
+    let commits = at.tab == .Changes && app.store.prefs.commits_mode
+    let error = if commits { failure(app.store.commits.get_view(page.id)) }
+        else if at.tab == .Changes { failure(app.store.review_files(page.id)) }
+        else { failure(app.store.discussions.get_view(page.id)) }
+    callout(mut v, at.p, "failed-card", "Couldn’t load the $what: $error", measure_of(at)) { mut v => again(mut v, at, "Try loading the $what again", send(at, .LoadAgain(at.tab))) }
+}
+
+priv fn again(mut v: ui.View<mrow.Msg>, at: At, said: str, move msg: mrow.Msg) {
+    let skin = kit.action_skin(at.p, false)
+    let st = v.style(skin.style(kit.RADIUS_MD, true))
+    v.row("load-again", ui.Box { w: .Hug, h: .Fixed(kit.ACTION_HEIGHT), style: st, gap: 6.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        v.press_scale(kit.ACTION_PRESS)
+        kit.press(mut v, move msg, said, 0u8, "")
+        kit.icon(mut v, "i", kit.icons.REFRESH, 13.0, skin.ink)
+        kit.face(mut v, "t", "Try Again", kit.sans(13.0, kit.SEMIBOLD), skin.ink, skin.ink)
+    }
+}
+
+priv fn failure<T>(load: Option<view data.Loadable<T>>) -> str { if load is .Some(l) && l is .Failed(e) { e.clone() } else { "" } }
+
+priv fn nothing(mut v: ui.View<mrow.Msg>, at: At, why: Nothing) { kit.label(mut v, "said", why.words(), kit.sans(13.0, kit.REGULAR), at.p.tertiary) }
+
+priv fn described(app: mrow.App, page: Page, mut v: ui.View<mrow.Msg>, at: At, w: f32) -> f32 {
+    let id = description_id(page.id)
+    let (query, current) = mrow.detail.find.in_doc(app, id)
+    mrow.markdown.markdown(mut v, app, at.p, id, mrow.markdown.Options { window: at.window, width: w, current }, query)
+}

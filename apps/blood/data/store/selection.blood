@@ -1,0 +1,285 @@
+namespace data
+
+pub fn Store.select(mut store: Store, id: Option<str>, now: Date) {
+    store.select_here(id, now)
+    store.into_view = true
+}
+
+pub fn Store.select_here(mut store: Store, id: Option<str>, now: Date) {
+    if id != store.selected_id && id is .Some(new) {
+        start_visit(mut store, new)
+        forget_failed_people(mut store, new)
+    }
+    store.selected_id = id.clone()
+    let .Some(found) = store.selected() else { return }
+    let item: MergeRequest = found.to_owned()
+    mark_seen(mut store, item, now)
+    store.mark_request_done(item.id)
+    if !store.combined() && item.forge != store.forge { set_forge(mut store, item.forge) }
+    if store.fetched_ahead.remove(item.id) is .Some(at) && stale_ahead(at, now) { load_discussions(mut store, item) }
+    store.load_details_if_needed(item)
+    load_review_stack(mut store, item)
+    keep_detail(mut store, item.id)
+    fetch_ahead(mut store, now)
+}
+
+pub fn Store.show_in_window(mut store: Store, id: str, now: Date) {
+    let .Some(found) = store.item(id) else { return }
+    let item: MergeRequest = found.to_owned()
+    if !store.windowed.contains(id) { store.windowed.push(id.clone()) }
+    if !store.is_selected(id) { start_visit(mut store, id) }
+    mark_seen(mut store, item, now)
+    store.mark_request_done(item.id)
+    store.load_details_if_needed(item)
+    load_review_stack(mut store, item)
+}
+
+pub fn Store.leave_window(mut store: Store, id: str) { store.windowed.retain { w => w != id } }
+
+priv fn forget_failed_people(mut store: Store, id: str) {
+    let .Some(item) = store.item(id) else { return }
+    let place: str = store.people_key(item, "").place
+    store.people.retain { key, found => key.place != place || !(found is .Failed(_)) }
+}
+
+priv fn start_visit(mut store: Store, id: str) {
+    if store.last_seen.lookup(id) is .Some(at) { store.seen_before.insert(id.clone(), at) } else { let _ = store.seen_before.remove(id) }
+}
+
+pub fn Store.go_to(mut store: Store, id: str, mode: QueueMode, now: Date) {
+    let .Some(place) = store.find(id) else { return }
+    if !store.combined() && place.forge != store.forge { set_forge(mut store, place.forge) }
+    store.mode = mode
+    if !is_visible(store, id, now) {
+        store.filter = ""
+        store.author_filter = .None
+        store.mine_filter = .None
+        let held: bool = store.is_held(store.at(place))
+        let waits: bool = store.waits(store.at(place))
+        if held { store.snoozed_open = true }
+        if waits { store.waiting_open = true }
+    }
+    store.select(.Some(id.clone()), now)
+}
+
+priv fn is_visible(store: Store, id: str, now: Date) -> bool {
+    for p in store.visible_items(now) {
+        if store.at(p).id == id { return true }
+    }
+    false
+}
+
+pub fn Store.set_folds_open(mut store: Store, open: bool, now: Date) {
+    let inside: bool = if store.selected() is .Some(m) { store.is_held(m) || store.waits(m) } else { false }
+    if !open && inside {
+        store.snoozed_open = false
+        store.waiting_open = false
+        let rows: Vec<Place> = store.visible_items(now)
+        if !rows.is_empty() {
+            let last: str = store.at(rows[rows.len() - 1]).id.clone()
+            store.select(.Some(last), now)
+        }
+    }
+    store.snoozed_open = open
+    store.waiting_open = open
+}
+
+pub fn Store.select_offset(mut store: Store, offset: i64, now: Date) {
+    let rows: Vec<Place> = store.visible_items(now)
+    if rows.is_empty() { return }
+    let next: u64 = 0
+    for i in 0..rows.len() {
+        if store.is_selected(store.at(rows[i]).id) {
+            next = std.num.clamp(i.to_i64() + offset, 0, rows.len().to_i64() - 1).to_u64()
+            break
+        }
+    }
+    let id: str = store.at(rows[next]).id.clone()
+    store.select(.Some(id), now)
+}
+
+pub fn Store.set_mode(mut store: Store, mode: QueueMode, now: Date) {
+    store.mode = mode
+    let rows: Vec<Place> = store.visible_items(now)
+    for p in rows {
+        if store.is_selected(store.at(p).id) { return }
+    }
+    let first: Option<str> = if rows.is_empty() { .None } else { .Some(store.at(rows[0]).id.clone()) }
+    store.select(first, now)
+}
+
+pub fn Store.tab_items(store: Store) -> Vec<Place> {
+    let out: Vec<Place> = []
+    for id in store.tabs {
+        if store.find(id) is .Some(p) { out.push(p) }
+    }
+    out
+}
+
+priv fn save_tabs(mut store: Store) {
+    if store.offline { return }
+    store.prefs.tabs = store.tabs.clone()
+    store.unsaved = true
+}
+
+pub fn Store.open_tab(mut store: Store, id: str, activate: bool, now: Date) {
+    if !store.tabs.contains(id) {
+        store.tabs.push(id.clone())
+        save_tabs(mut store)
+    }
+    if activate { store.select_here(.Some(id.clone()), now) }
+}
+
+priv fn tab_index(store: Store, id: str) -> Option<u64> { store.tabs.find_index { t => t == id } }
+
+pub fn Store.close_tab(mut store: Store, id: str, now: Date) {
+    let index: Option<u64> = tab_index(store, id)
+    if index is .Some(i) {
+        drop_at(mut store.tabs, i)
+        save_tabs(mut store)
+    }
+    if !store.is_selected(id) { return }
+    if store.tabs.is_empty() {
+        store.selected_id = .None
+        return
+    }
+    let next: str = store.tabs[std.num.min(index ?? store.tabs.len(), store.tabs.len() - 1)].clone()
+    store.select_here(.Some(next), now)
+}
+
+pub fn Store.close_other_tabs(mut store: Store, id: str, now: Date) {
+    let kept: Vec<str> = if store.tabs.contains(id) { [id.clone()] } else { [] }
+    store.tabs = kept
+    save_tabs(mut store)
+    store.select_here(.Some(id.clone()), now)
+}
+
+pub fn Store.move_tab(mut store: Store, id: str, to: u64) {
+    let places: Vec<u64> = []
+    let shown: Vec<str> = []
+    for i in 0..store.tabs.len() {
+        if store.find(store.tabs[i]) is .Some(_) {
+            places.push(i)
+            shown.push(store.tabs[i].clone())
+        }
+    }
+    let .Some(from) = (shown.find_index { t => t == id }) else { return }
+    let end: u64 = std.num.min(to, shown.len() - 1)
+    if from == end { return }
+    let at: u64 = from
+    while at < end {
+        shown.swap(at, at + 1)
+        at += 1
+    }
+    while at > end {
+        shown.swap(at, at - 1)
+        at -= 1
+    }
+    for i in 0..places.len() { store.tabs[places[i]] = shown[i].clone() }
+    save_tabs(mut store)
+}
+
+pub fn Store.select_tab(mut store: Store, offset: i64, now: Date) {
+    if store.tabs.is_empty() { return }
+    let count: i64 = store.tabs.len().to_i64()
+    let index: Option<u64> = if store.selected_id is .Some(id) { tab_index(store, id) } else { .None }
+    let next: i64 = if index is .Some(i) { ((i.to_i64() + offset) % count + count) % count } else if offset > 0 { 0 } else { count - 1 }
+    let id: str = store.tabs[next.to_u64()].clone()
+    store.select_here(.Some(id), now)
+}
+
+priv fn seen_now(item: MergeRequest, now: Date) -> f64 { std.num.max(now.seconds(), item.updated_at.seconds()).to_f64() }
+
+priv fn mark_seen(mut store: Store, item: MergeRequest, now: Date) {
+    store.last_seen.insert(item.id.clone(), seen_now(item, now))
+    let live = live_ids(store)
+    if !live.is_empty() { store.last_seen.retain { id, _ => live.contains(id) } }
+    save_seen(mut store)
+}
+
+priv fn save_seen(mut store: Store) {
+    if store.offline { return }
+    store.prefs.last_seen = store.last_seen.clone()
+    store.unsaved = true
+}
+
+pub fn Store.mark_all_seen(mut store: Store, now: Date) {
+    for p in store.open_view() {
+        let id: str = store.at(p).id.clone()
+        let at: f64 = seen_now(store.at(p), now)
+        store.last_seen.insert(id, at)
+    }
+    save_seen(mut store)
+}
+
+pub fn Store.is_fresh(store: Store, item: MergeRequest, note: Note) -> bool {
+    let .Some(seen) = store.seen_before.lookup(item.id) else { return false }
+    if note.system || note.created_at.seconds().to_f64() <= seen { return false }
+    if store.account(item.forge) is .Some(a) && a.me is .Some(me) { me.username != note.author.username } else { true }
+}
+
+pub fn Store.has_fresh(store: Store, item: MergeRequest, thread: Discussion) -> bool {
+    for n in thread.notes {
+        if store.is_fresh(item, n) { return true }
+    }
+    false
+}
+
+pub fn Store.viewed(store: Store, file: FileDiff, item: MergeRequest) -> Viewed {
+    let .Some(marked) = store.viewed_files.get_view(item.id) else { return .No }
+    let .Some(digest) = marked.lookup(file.id()) else { return .No }
+    if digest == file.digest { .Yes } else { .Changed }
+}
+
+pub fn Store.viewed_count(store: Store, files: [FileDiff], item: MergeRequest) -> u64 {
+    let .Some(marked) = store.viewed_files.get_view(item.id) else { return 0 }
+    let n: u64 = 0
+    for i in 0..files.len() {
+        if marked.lookup(files[i].id()) == .Some(files[i].digest) { n += 1 }
+    }
+    n
+}
+
+pub fn Store.set_viewed(mut store: Store, on: bool, file: FileDiff, item: MergeRequest) {
+    store.viewed_revision += 1
+    let marked: Map<str, i64> = store.viewed_files.remove(item.id) ?? Map.new<str, i64>()
+    if on { marked.insert(file.id(), file.digest) } else { let _ = marked.remove(file.id()) }
+    if !marked.is_empty() { store.viewed_files.insert(item.id.clone(), marked) }
+    let live = live_ids(store)
+    if !live.is_empty() { store.viewed_files.retain { id, _ => live.contains(id) } }
+    if store.offline { return }
+    store.prefs.viewed_files = store.viewed_files.clone()
+    store.unsaved = true
+}
+
+pub fn Store.commit_mark(store: Store, item: MergeRequest, sha: str) -> Option<CommitMark> {
+    if store.commit_marks.get_view(item.id) is .Some(marks) { marks.lookup(sha) } else { .None }
+}
+
+@derive(Copy, Eq, Show)
+pub struct CommitCounts {
+    pub viewed: u64 = 0,
+    pub skipped: u64 = 0,
+}
+
+pub fn Store.commit_counts(store: Store, item: MergeRequest, set: CommitSet) -> CommitCounts {
+    let counts = CommitCounts {}
+    let .Some(marks) = store.commit_marks.get_view(item.id) else { return counts }
+    for c in set.commits {
+        if marks.lookup(c.sha) is .Some(mark) {
+            if mark == .Viewed { counts.viewed += 1 } else { counts.skipped += 1 }
+        }
+    }
+    counts
+}
+
+pub fn Store.set_commit_mark(mut store: Store, item: MergeRequest, sha: str, mark: Option<CommitMark>) {
+    let marks: Map<str, CommitMark> = store.commit_marks.remove(item.id) ?? Map.new<str, CommitMark>()
+    if mark is .Some(m) { marks.insert(sha.clone(), m) } else { let _ = marks.remove(sha) }
+    if !marks.is_empty() { store.commit_marks.insert(item.id.clone(), marks) }
+    let live = live_ids(store)
+    if !live.is_empty() { store.commit_marks.retain { id, _ => live.contains(id) } }
+    if store.offline { return }
+    store.prefs.commit_marks = store.commit_marks.clone()
+    store.unsaved = true
+}

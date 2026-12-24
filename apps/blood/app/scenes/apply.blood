@@ -1,0 +1,162 @@
+namespace mrow.scenes
+
+priv fn tab(t: Tab) -> mrow.detail.Tab {
+    match t { .Overview => .Overview, .Changes => .Changes, .Conversation => .Conversation }
+}
+
+priv fn search(id: str, f: Find) -> mrow.detail.find.State {
+    mrow.detail.find.State { item: id.clone(), tab: tab(f.tab), query: f.query.clone(), current: .Some(f.current), aim: true }
+}
+
+priv fn compose(mut a: mrow.App, id: str, c: Comment, text: str) {
+    let key: data.DraftKey = match c {
+        .Unplaced { path, line } => {
+            a.drafts_save.set_unplaced(id, path, line, text, a.wall)
+            return
+        }
+        .Delete(thread, number) => { a.confirm_delete = .Some((id.clone(), thread.clone(), number)); return }
+        .EditPosted(thread, number) => .Revise(id.clone(), thread.clone(), number)
+        .EditPending(number) => .Edit(id.clone(), number)
+        .Line { file, index } => .Line(id.clone(), file.clone(), index)
+        .Range { file, start, end } => {
+            let .Some(list) = data.loaded(a.store.diffs, id) else { return }
+            let .Some(i) = list.find_index({ f => f.id() == file }) else { return }
+            let changed = list[i].clone()
+            let old = start < changed.lines.len() && changed.lines[start].kind == .Removed
+            let .Some(k) = a.line_range.pick(id, changed, old, start, end) else { return }
+            k
+        }
+    }
+    if key is .Line(_, _, _) { a.line_comment = .Some(key.clone()) } else { a.editing = .Some(key.clone()) }
+    a.drafts.insert(move key, text.clone())
+}
+
+priv fn settings_tab(t: Settings) -> mrow.settings.Tab {
+    match t {
+        .Accounts => .Accounts
+        .Queue => .Queue
+        .Notifications => .Notifications
+        .Ask => .Ask
+        .Appearance => .Appearance
+        .Updates => .Updates
+        .Experimental => .Experimental
+        .Shortcuts => .Shortcuts
+    }
+}
+
+pub fn apply(mut a: mrow.App, move s: Setup) {
+    let locale = std.mem.take(mut a.locale)
+    a = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    a.locale = move locale
+    a.store = move s.store
+    a.store.into_view = false
+    a.actions.menu = mrow.actions.menu_items(a.store.prefs, std.os.macos())
+    a.ask = move s.ask
+    a.wall = s.now
+    a.ask_visible = s.ask_visible
+    a.ask_width = a.store.prefs.ask_width.to_f32()
+    a.sidebar_visible = s.sidebar_visible
+    a.sidebar_width = (s.sidebar_width ?? a.store.prefs.sidebar_width).to_f32()
+    a.settings = mrow.SettingsDraft.load(a.store.prefs)
+    let id = a.store.selected_id.clone() ?? ""
+    if s.pending_jump is .Some(j) {
+        let t: mrow.detail.Tab = match j { .Tab(t) => tab(t), .Thread(_) => .Conversation, _ => .Changes }
+        a.detail_tabs.insert(id.clone(), t)
+        a.pending_jump = .Some(match j {
+            .Tab(_) => .Tab(t)
+            .File(i) => .File(.Some(i))
+            .Hunk(f, l) => .Hunk(f, l)
+            .Gap(f, gap) => .Gap(f, gap)
+            .Line(k) => .Line(k.clone())
+            .Thread(k) => .Thread(k.clone())
+        })
+    }
+    if s.picked_thread is .Some(k) { let _ = mrow.detail.pick_thread(mut a, a.tab(id), k) }
+    if s.expanded_exports is .Some(key) { let _ = a.expanded_exports.insert(key.clone()) }
+    for folder in s.folders { a.folders.insert("$id|$folder", true) }
+    if s.expand_all_folders && data.loaded(a.store.diffs, id) is .Some(list) {
+        let tree = data.file_tree.FileTree.new(list.view_of())
+        for folder in tree.folders { a.folders.insert("$id|${folder.path}", true) }
+    }
+    if s.file_cursor is .Some(k) { a.file_list.show = true; a.file_list.cursor.insert(id.clone(), k.clone()) }
+    if !s.file_filter.is_empty() { a.file_list.find.insert(id.clone(), move s.file_filter) }
+    if s.find is .Some(f) { a.find = .Some(search(id, f)) }
+    if s.log_find is .Some(f) {
+        mrow.pipeline.open_find(mut a, f.key, f.query)
+        for _i in 0..f.current { mrow.pipeline.step_find(mut a, f.key, true) }
+    }
+    if s.comment is .Some(c) { compose(mut a, id, c, s.draft) }
+    if !s.summary.is_empty() { a.drafts.insert(.Summary(id.clone()), move s.summary) }
+    if s.review_panel {
+        a.review_panel = .Some(id.clone())
+        if a.store.selected() is .Some(item) {
+            let empty: Vec<data.FileDiff> = []
+            let files = a.store.all_files(id) ?? empty.view_of()
+            let rows = mrow.detail.outbox.entries(a.store.threads(id) ?? [], a.store.read_head(item), files, a.store.prefs.experimental_line_ranges)
+            if rows.is_empty() { mrow.detail.focus_draft(mut a, mrow.Fx {}, .Summary(id.clone())) }
+            else { mrow.landing.tagged(mut a, mrow.MAIN, "outbox-${rows[0].note}") }
+        }
+    }
+    if s.confirm is .Some(c) { a.confirm = .Some((id.clone(), match c { .Ready => .Ready, .Close => .Close, .Stack => .Stack })) }
+    if s.request_edit is .Some(e) {
+        a.edit_request(id)
+        a.request_edit_slot { mut edit =>
+            edit.title = e.title.clone()
+            edit.description = kit.Editor.of(e.description.clone())
+        }
+    }
+    if s.people_filter is .Some(q) { a.reviewer_picker = .Some(id.clone()); a.people_filter = q.clone() }
+    mrow.manage.start_field(mut a)
+    if s.snooze_date is .Some(origin) {
+        a.snooze_date.open = .Some(mrow.snooze_date.Open { id: id.clone(), origin: if origin == .Row { .Row } else { .Command } })
+    }
+    if s.detail_open is .Some(k) { a.details.insert(k.clone(), true) }
+    a.inbox_open = s.inbox_open
+    if s.palette is .Some(p) { a.palette = mrow.palette.State { open: true, query: p.query.clone(), pick: p.pick } }
+    if s.settings is .Some(t) { a.settings_open = true; a.settings_ui.shown = true; a.settings_tab = settings_tab(t) }
+    if s.hostname is .Some(h) { a.settings.hostname = h.clone() }
+    if s.glab_path is .Some(p) { a.settings.glab_path = p.clone() }
+    if s.shortcut_conflict is .Some(c) { mrow.settings.shortcuts.refuse(mut a, c.0, mrow.actions.keys_for(a, c.1)) }
+    if s.update_version is .Some(v) { a.updater.insert_fixture(v) }
+    if s.whats_new is .Some(t) {
+        mrow.whats_new.present(mut a, mrow.whats_new.start(t.release,0.0,a.reduced,t.chapter))
+    }
+    a.tip_held = move s.tip_held
+    for (source, picture) in move s.images {
+        let key = source.key()
+        if source is .File { path, .. } {
+            if a.store.all_files(id) is .Some(files) {
+                for f in files {
+                    if f.path() == path {
+                        a.picture_views.moved.insert("$id|${f.id()}", mrow.detail.image_diff.View { swipe: s.swipe.to_f32(), onion: s.onion.to_f32() })
+                    }
+                }
+            }
+        }
+        let read: data.images.Read = match move picture {
+            .Loading => { let _ = a.images.held.insert(move key); continue }
+            .Failed(e) => .Failed(move e)
+            .TooLarge => .TooLarge
+            .Bytes(bytes) => .Bytes(move bytes)
+        }
+        a.images.reads.insert(move key, move read)
+    }
+    if s.lightbox is .Some(kind) { mrow.lightbox.show(mut a, kind) }
+    if s.insights {
+        a.insights = .Some(mrow.insights.State { hover: if s.pace_hover is .Some(i) { .Some((.Pace, i)) } else { .None } })
+    }
+    if s.hover is .Some(h) {
+        a.hover.pin(mrow.hover.Target { anchor: h.0.clone(), subject: match h.1 {
+            .Request(k) => .Request(k.clone())
+            .Person(p) => .Person(p.clone(), id.clone())
+        } })
+    }
+    if s.window is .Some(w) {
+        a.detail_tabs.insert(w.request.clone(), tab(w.tab))
+        let find: Option<mrow.detail.find.State> = if w.find is .Some(f) { .Some(search(w.request, f)) } else { .None }
+        let stage = mrow.windows.Stage { selected: .Some(w.request.clone()), find }
+        a.seats.push(mrow.Seat { id: a.next_id, key: w.key.clone(), title: w.title.clone(), stage: move stage, size: ui.app.Size.new(1040.0, 780.0) })
+        a.next_id += 1
+    }
+    for said in move a.store.take_said() { mrow.toasts.say(mut a, mrow.MAIN, move said) }
+}

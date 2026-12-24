@@ -1,0 +1,159 @@
+namespace kit.probe
+
+pub enum Msg {
+    Start, Typed(str), Quit, Copy, Copied, Refused, Nop, Side(kit.PaneAct)
+    Pick(kit.PickAct)
+    Rows(kit.RowsAct)
+    Down { y: f32 }
+    Move { x: f32, y: f32 }
+    Up
+    Edge
+    Page { down: bool }
+    More
+}
+
+pub struct State {
+    value: str = ""
+    clip: str = "not asked"
+    side: kit.Pane = kit.Pane.new(200.0, 80.0, 500.0, 200.0)
+    picking: kit.Picking = kit.Picking {}
+    rows: kit.Rows = kit.Rows.even(60, ROW)
+    edge: kit.EdgeScroll = kit.EdgeScroll {}
+    held: bool = false
+    from: u64 = 0
+    to: u64 = 0
+}
+
+const ROW: f32 = 22.0
+const WORDS: str = "Select these words: a drag, two presses for a word, three for the line. Ctrl+C copies."
+
+pub const COPIED: str = "Copied from on: žluťoučký kůň"
+
+fn list_row(mut v: ui.View<Msg>, p: kit.Pal, i: u64, lo: u64, hi: u64) {
+    let st = v.style(ui.Style { bg: if i >= lo && i <= hi { .Some(p.selection()) } else { .None } })
+    v.row("r", ui.Box { w: .Fill, h: .Fixed(ROW), style: st, align: .Center, pad: ui.Insets { left: 10.0 } }) { mut v =>
+        kit.label(mut v, "t", "Row ${i + 1}", kit.sans(13.0, kit.REGULAR), p.text)
+    }
+}
+
+fn row_at(s: State, y: f32) -> u64 {
+    let at = std.num.max<f32>(s.rows.offset() + std.num.min<f32>(std.num.max<f32>(y, 0.0), s.rows.view - 1.0), 0.0)
+    std.num.min<u64>((at / ROW).to_u64(), s.rows.len() - 1)
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    v.stack("win", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        page(s, mut v)
+        kit.pick_menu(mut v, kit.Pal.new(false), s.picking) { move a => Msg.Pick(move a) }
+    }
+}
+
+fn page(s: State, mut v: ui.View<Msg>) {
+    let p = kit.Pal.new(false)
+    let page = v.style(ui.Style { bg: .Some(p.paper) })
+    v.col("root", ui.Box { h: .Fill, style: page, pad: ui.Insets.all(24.0), gap: 10.0 }) { mut v =>
+        v.key(.Escape, ui.Mods {}, Msg.Quit)
+        v.key(.F { n: 6u8 }, ui.Mods {}, Msg.Copy)
+        v.key(.F { n: 7u8 }, ui.Mods {}, Msg.More)
+        v.key(.PageDown, ui.Mods {}, Msg.Page { down: true })
+        v.key(.PageUp, ui.Mods {}, Msg.Page { down: false })
+        kit.label(mut v, "h", "Wayland probe", kit.serif(27.0, kit.SEMIBOLD), p.text)
+        let st = v.style(ui.Style { bg: .Some(p.elevated), border_w: 1.0, border: .Some(p.strong_line), radius: 8.0,
+            color: .Some(p.text), font: kit.sans(14.0, kit.REGULAR).font(), pad: ui.Insets.xy(8.0, 0.0), cursor: .Some(.Text) })
+        v.field("f", "Type here", s.value, ui.FieldSpec { w: .Fixed(320.0), h: .Fixed(30.0), style: st }, { move t => Msg.Typed(move t) })
+        kit.label(mut v, "echo", "typed: ${s.value}", kit.sans(13.0, kit.REGULAR), p.secondary)
+        kit.label(mut v, "clip", "F6 copies a line: ${s.clip}", kit.sans(13.0, kit.REGULAR), p.secondary)
+        kit.link(mut v, "link", "A link, for the hand", kit.sans(13.0, kit.REGULAR), p.accent, p.text, Msg.Nop)
+        kit.label(mut v, "a", "Inter 12 The quick brown fox jumps over the lazy dog 0123456789", kit.sans(12.0, kit.REGULAR), p.text)
+        kit.label(mut v, "b", "Geist Mono 12 fn main() -> u8 { 0 }", kit.mono(12.0, kit.REGULAR), p.text)
+        v.row("panes", ui.Box { h: .Fixed(60.0) }) { mut v =>
+            let pane = v.style(ui.Style { bg: .Some(p.layer(1u8)) })
+            v.rect("side", ui.Box { w: .Fixed(s.side.width), h: .Fill, style: pane })
+            kit.divider(mut v, p, "edge", s.side, "Pane width", "") { a => Msg.Side(a) }
+        }
+        v.row("icons", ui.Box { gap: 10.0 }) { mut v =>
+            kit.icon(mut v, "i1", kit.icons.SEARCH, 16.0, p.text)
+            kit.icon(mut v, "i2", kit.icons.REFRESH, 16.0, p.text)
+            kit.icon(mut v, "i3", kit.icons.SIDEBAR, 16.0, p.text)
+        }
+        let _ = kit.para_pick(mut v, "words", WORDS, [], kit.sans(13.0, kit.REGULAR).lines(1.4), p.text, kit.Wrap { width: 560.0 }, s.picking,
+            kit.PickLook { holder: kit.pick_id("words"), sel: p.selection() }) { move a => Msg.Pick(move a) }
+        let said = if s.picking.pick.is_empty() { "nothing selected" } else { "selected: ${s.picking.text}" }
+        let rows = if s.edge.active() { "the list is scrolling at its edge" } else { "rows ${std.num.min<u64>(s.from, s.to) + 1} to ${std.num.max<u64>(s.from, s.to) + 1} of ${s.rows.len()}" }
+        kit.label(mut v, "picked", "$said; $rows", kit.sans(13.0, kit.REGULAR), p.secondary)
+        let card = v.style(ui.Style { bg: .Some(p.elevated), border_w: 1.0, border: .Some(p.line), radius: 8.0, clip_children: true })
+        let held = s.held
+        let (lo, hi) = (std.num.min<u64>(s.from, s.to), std.num.max<u64>(s.from, s.to))
+        v.col("pane", ui.Box { w: .Fixed(320.0), h: .Fixed(132.0), style: card }) { mut v =>
+            kit.rows_input(mut v, p, "list", s.rows, kit.RowsLook { pin: false, label: "Rows to drag over" }, { move a => Msg.Rows(move a) },
+                { mut v, i, _pinned => list_row(mut v, p, i, lo, hi) }) { move e =>
+                match e.kind {
+                    .Down { button: .Left, .. } => ui.Reply.Send(Msg.Down { y: e.y })
+                    .Move => if held { ui.Reply.Send(Msg.Move { x: e.x, y: e.y }) } else { ui.Reply.Pass }
+                    .Up { .. } | .Cancel => if held { ui.Reply.Send(Msg.Up) } else { ui.Reply.Pass }
+                    _ => ui.Reply.Pass
+                }
+            }
+        }
+    }
+}
+
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Start => {
+            cmds.focus(ui.key("win").child("root").child("f"))
+        }
+        .Typed(t) => s.value = move t
+        .Copy => cmds.copy_text_then(COPIED.clone(), Msg.Copied, Msg.Refused)
+        .Copied => s.clip = "copied"
+        .Refused => s.clip = "refused"
+        .Nop => {}
+        .Side(a) => { let _ = s.side.apply(a, false) }
+        .Pick(a) => {
+            let did = s.picking.apply(move a)
+            if did.copy is .Some(text) { cmds.copy_text(text) }
+        }
+        .Rows(a) => { let _ = s.rows.apply(move a) }
+        .Down { y } => {
+            s.held = true
+            s.from = row_at(s, y)
+            s.to = s.from
+        }
+        .Move { x, y } => {
+            s.to = row_at(s, y)
+            if s.edge.moved(x, y, s.rows.view) { cmds.after(kit.edge_tick(), Msg.Edge) }
+        }
+        .Edge => if s.rows.edge_scroll(mut s.edge) {
+            s.to = row_at(s, s.edge.y)
+            cmds.after(kit.edge_tick(), Msg.Edge)
+        }
+        .Up => {
+            s.held = false
+            s.edge.stop()
+        }
+        .Page { down } => {
+            let by = s.rows.page()
+            let first = s.rows.first()
+            let to = if down { std.num.min<u64>(first + by, s.rows.len() - 1) } else if first > by { first - by } else { 0 }
+            let _ = s.rows.scroll_to(s.rows.top(to))
+        }
+        .More => s.rows.push(ROW, false)
+        .Quit => cmds.quit()
+    }
+    move cmds
+}
+
+pub fn live(fonts: str, icons: str) -> str needs { ui.WindowHost, std.sys.Stdio } {
+    let sh = ui.Window.open(640.0, 560.0, "Mrow kit probe", ui.tokens.Theme.Light, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return "no window" }
+    let _ = kit.register_fonts(mut sh, fonts, icons)
+    let w = ui.Scene.open<Msg>(512, 640.0, 560.0)
+    let s = State {}
+    let _ = w.step_host_with(s, mut sh, draw)
+    ui.dispatch_with(mut w, mut s, Msg.Start, draw, on)
+    sh.run_with(mut w, mut s, 16, draw, on)
+    sh.close()
+    std.sys.Stdio.eprintln("typed=${s.value} copy=${s.clip} pane=${s.side.width}")
+    s.value.clone()
+}
+

@@ -1,0 +1,97 @@
+namespace ask
+
+test "the agent explains rejected settings and invalid pi model names" {
+    let pi = Protocol { start: .{ agent: .Pi, folder: "/" }, stage: .Ready }
+    for bad in ["model", "maker/", "/model"] {
+        let reply = pi.command(.Set("model", bad.clone()))
+        assert reply.lines.is_empty() && reply.events[0] is .SettingFailed("pi names models as provider/model.")
+    }
+    assert pi.command(.Set("other", "low")).events[0] is .SettingFailed("pi has no other setting.")
+    let _ = pi.command(.Set("model", "maker/model"))
+    assert pi.line(r#"{"id":"m0","type":"response","success":false,"error":"unknown model"}"#).events[0] is .SettingFailed("unknown model")
+    let claude = Protocol { start: .{ agent: .Claude, folder: "/" }, stage: .Ready }
+    assert claude.command(.Set("other", "low")).events[0] is .SettingFailed("Claude has no other setting.")
+    let _ = claude.command(.Set("effort", "high"))
+    assert claude.line(r#"{"type":"control_response","response":{"request_id":"mrow_1","subtype":"error","error":"unsupported effort"}}"#).events[0] is .SettingFailed("unsupported effort")
+    let _ = claude.exit("")
+    assert claude.command(.Prompt(["hello"])).events[0] is .Failed("This chat with Claude has ended.")
+    let cursor = Protocol { start: .{ agent: .Cursor, folder: "/" }, stage: .Ready }
+    let _ = cursor.command(.Set("model", "other"))
+    assert cursor.line(r#"{"id":1,"error":{"message":""}}"#).events[0] is .SettingFailed("Cursor didn’t accept the setting.")
+}
+
+test "closing a private session cancels the turn before process cleanup" {
+    for agent in [AgentKind.Claude, AgentKind.Pi] {
+        let p = Protocol { start: .{ agent, folder: "/", session: "s" }, stage: .Answering }
+        let close = p.command(.Stop)
+        assert p.stage == .Stopping && close.lines.len() == 1
+        if agent == .Pi { assert close.lines[0] == r#"{"type":"abort"}"# }
+        else { assert close.lines[0].contains("\"subtype\":\"interrupt\"") }
+        assert p.exit("").events[0] is .Exited
+    }
+}
+
+test "interrupt leaves updates live until the agent reports how the turn ended" {
+    let p = Protocol { start: .{ agent: .Opencode, folder: "/clone", session: "s" }, stage: .Ready }
+    let _ = p.command(.Prompt(["one"]))
+    let _ = p.command(.Steer)
+    assert p.command(.Steer).lines == [ask.acp.cancel("s")]
+    let text = p.line(r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"final"}}}}"#)
+    assert text.events[0] is .Update(.Chunk(.Answer, "final"))
+    assert p.line(r#"{"id":1,"result":{"stopReason":"end_turn"}}"#).events[0] is .Answered("end_turn")
+    let _ = p.command(.Prompt(["two"]))
+    let _ = p.command(.Interrupt)
+    assert p.line(r#"{"id":2,"error":{"message":"failure"}}"#).events[0] is .Failed("failure")
+    let claude = Protocol { start: .{ agent: .Claude, folder: "/clone", session: "s" }, stage: .Answering }
+    let _ = claude.command(.Steer)
+    assert claude.exit("").events[0] is .Failed("Claude Code stopped.")
+}
+
+test "exit after a complete answer does not turn success into failure" {
+    for agent in ALL {
+        let p = Protocol { start: .{ agent, folder: "/clone", session: "s" }, stage: .Answering }
+        let out = Output {}
+        p.finish("end_turn", mut out)
+        let final = p.exit("")
+        assert final.events.len() == 1
+        assert final.events[0] is .Exited && p.exit("").events.is_empty()
+        let lost = Protocol { start: .{ agent, folder: "/clone" }, stage: .Answering }
+        let error = lost.exit("disconnect")
+        assert error.events.len() == 2 && error.events[0] is .Failed(e) && e.contains("disconnect") && error.events[1] is .Exited
+    }
+}
+
+test "arbitrary agent lines and malformed fields never trap" (seed: u64, mut t: std.Tape) {
+    let bytes = t.bytes(512)
+    let text = t.utf8(128)
+    let value = quote(text)
+    let types: Vec<str> = ["null", "true", "[]", "{}", "1e999", "18446744073709551616", value.clone(), "[${value}]",
+        "-9223372036854775808", "9223372036854775807", "18446744073709551615", "1e308", std.json.encode("x".repeat(2048))]
+    let x = types[seed % types.len()].clone()
+    let records: Vec<str> = [
+        text.clone(), "{\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s\",\"toolCall\":{\"kind\":\"move\",\"rawInput\":{\"path\":$x}},\"options\":[$x]},\"id\":$x}",
+        "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"tool_call\",\"title\":$x}}}",
+        "{\"type\":\"control_request\",\"request_id\":$x,\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Glob\",\"input\":{\"pattern\":$x}}}",
+        "{\"type\":\"assistant\",\"message\":{\"id\":$x,\"content\":[$x,{\"type\":\"text\",\"text\":$x}]}}",
+        "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":$x}}",
+        "{\"type\":\"tool_execution_start\",\"toolName\":$x,\"args\":$x}",
+        "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"toolcall_delta\",\"contentIndex\":$x,\"delta\":$x}}",
+        "{\"type\":\"result\",\"errors\":[$x],\"is_error\":true,\"duration_ms\":$x,\"usage\":{\"input_tokens\":$x,\"output_tokens\":$x}}"
+    ]
+    for agent in ALL {
+        let p = Protocol { start: .{ agent, folder: "/clone", session: "s" }, stage: .Answering }
+        let _ = p.line(bytes)
+        for record in records {
+            let output = p.line(record)
+            for c in output.checks {
+                let reply = p.permission(c, false)
+                for line in reply.lines { assert (try std.json.Value.parse(line)).is_ok() }
+            }
+            for line in output.lines { assert (try std.json.Value.parse(line)).is_ok() }
+        }
+        let _ = p.command(.Stop)
+        assert p.line(bytes).events.is_empty()
+    }
+    let _ = ask.proposals.split(text)
+    let _ = ask.model.pretty(text)
+}

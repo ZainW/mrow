@@ -1,0 +1,75 @@
+namespace diagrams
+
+priv fn test_blocks(src: str) -> BlockDiagram fails { Error } {
+    let d = parse(src)?
+    let .Block(b) = d.model else { fail .InternalError }
+    b
+}
+
+priv fn find_block(d: BlockDiagram, id: str) -> view Block from { d } fails { Error } {
+    for i in 0..d.blocks.len() {
+        if d.blocks[i].id == id { return d.blocks[i] }
+    }
+    fail .InternalError
+}
+
+test "rows spans groups and arrows" {
+    let d = test_blocks("""
+        block-beta
+          columns 3
+          a["Front end"] b:2
+          space c((DB))
+          block:back:2
+            columns 2
+            d e
+          end
+          f<["go"]>(right)
+          a --> b
+          b -- "calls" --> c
+          style a fill:#f96
+          classDef hot stroke:#f00
+          class c hot
+          g[unclosed
+        """)?
+    assert d.blocks[0].kind == .Group { columns: .Some(3), children: [1, 2, 3, 4, 5, 8, 9] }
+    assert find_block(d, "a")?.label == "Front end"
+    assert find_block(d, "b")?.span == 2
+    assert d.blocks[3].kind == .Space
+    assert find_block(d, "c")?.shape == .Circle
+    assert find_block(d, "back")?.kind == .Group { columns: .Some(2), children: [6, 7] }
+    assert find_block(d, "f")?.kind == .Arrow(.Right)
+    assert find_block(d, "g")?.label == "unclosed"
+    assert d.edges.len() == 2
+    assert d.edges[1].label == .Some("calls")
+    assert find_block(d, "a")?.style.fill.is_some() && find_block(d, "c")?.style.stroke.is_some()
+    assert (try parse("block-beta\n  columns 2")).is_err()
+    let deep = "block-beta\n"
+    for _ in 0..=MAX_DEPTH { deep.push("block\n") }
+    deep.push("x\n")
+    assert (try parse(deep)).is_err()
+    let budget = "block-beta\n"
+    for i in 0..MAX_ITEMS {
+        if i > 0 { budget.push(" ") }
+        budget.push("b$i")
+    }
+    assert (try parse(budget)).is_err()
+}
+
+priv fn block_label_at(s: Scene, text: str) -> Point fails { Error } {
+    for label in s.labels {
+        if label.text == text { return label.at }
+    }
+    fail .InternalError
+}
+
+test "blocks wrap at their columns" {
+    let paint = Style.light()
+    let s = diagram("block-beta\ncolumns 2\nOne Two\nThree", paint, fixed)?
+    let one = block_label_at(s, "One")?
+    let two = block_label_at(s, "Two")?
+    assert one.x < two.x && (one.y - two.y).abs() < 1.0
+    assert block_label_at(s, "Three")?.y > one.y + 10.0
+    let auto = diagram("block\nOne Two Three", paint, fixed)?
+    assert auto.labels.len() == 3
+    for label in auto.labels { assert (label.at.y - auto.labels[0].at.y).abs() < 1.0 }
+}

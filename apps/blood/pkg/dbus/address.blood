@@ -1,0 +1,49 @@
+namespace dbus
+
+@derive(Eq, Show)
+pub enum Place {
+    File(str)
+    Abstract(Vec<u8>)
+}
+
+pub fn places(address: str) -> Vec<Place> {
+    let out: Vec<Place> = []
+    for part in address.split(";") {
+        if !part.starts_with("unix:") { continue }
+        for option in part.replace("unix:", "").split(",") {
+            if option.starts_with("path=") {
+                let path = plain(option[5..]) catch { std.Malformed { .. } => continue }
+                let text = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => continue }
+                if !text.is_empty() { out.push(.File(move text)) }
+            } else if option.starts_with("abstract=") {
+                let name = plain(option[9..]) catch { std.Malformed { .. } => continue }
+                if !name.is_empty() { out.push(.Abstract(move name)) }
+            }
+        }
+    }
+    out
+}
+
+priv fn plain(value: str) -> Vec<u8> fails { std.Malformed } {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < value.len() {
+        if value.byte(i) == '%' {
+            if i + 3 > value.len() || !value.is_char_boundary(i + 3) { fail std.Malformed { at: i } }
+            let _ = out.push_hex_decoded(value[i + 1..i + 3])?
+            i += 3
+        } else {
+            out.push(value.byte(i))
+            i += 1
+        }
+    }
+    out
+}
+
+pub fn session() -> Vec<Place> needs { std.sys.Env } {
+    let address = std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? ""
+    if !address.is_empty() { return places(address) }
+    let folder = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if folder.is_empty() { return [] }
+    [.File(std.path.join(folder, "bus"))]
+}

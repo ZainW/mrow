@@ -1,0 +1,322 @@
+namespace diagrams
+
+priv struct FlowNode {
+    priv id: str
+    priv label: str
+    priv shape: NodeShape = .Rect
+    priv cluster: Option<u64>
+    priv style: NodeStyle = NodeStyle {}
+    priv explicit_shape: bool = false
+}
+
+priv struct Subgraph {
+    priv id: Option<str>
+    priv title: str
+    priv parent: Option<u64>
+}
+
+priv struct Flowchart {
+    priv title: Option<str> = .None
+    priv dir: Dir
+    priv nodes: Vec<FlowNode> = []
+    priv edges: Vec<Edge> = []
+    priv subgraphs: Vec<Subgraph> = []
+}
+
+priv struct Link {
+    priv id: Option<str>
+    priv line: Line
+    priv start: Head
+    priv end: Head
+    priv minlen: u64
+    priv label: Option<str>
+}
+
+priv struct FlowParser {
+    priv f: Flowchart
+    priv kind: str
+    priv max_items: u64
+    priv ids: Map<str, u64> = Map.new()
+    priv stack: Vec<u64> = []
+    priv styles: StyleSheet = StyleSheet {}
+    priv default_edge_style: EdgeStyle = EdgeStyle {}
+    priv edge_styles: Map<u64, EdgeStyle> = Map.new()
+    priv edge_ids: Set<str> = Set.new()
+    priv skipped: Skipped = Skipped {}
+}
+
+priv fn parse_flowchart(kind: str, header: SourceLine, body: [SourceLine], max_items: u64) -> Flowchart fails { Error } {
+    let (direction, rest) = split_header(trim_unicode(header.text).to_owned())
+    let f = Flowchart { dir: Dir.parse(direction) ?? .Down }
+    let p = FlowParser { f, kind: kind.clone(), max_items }
+    flow_line(mut p, header.line, rest)?
+    for line in body { flow_line(mut p, line.line, line.text)? }
+    if p.f.nodes.is_empty() { fail p.skipped.no_items(kind) }
+    for node in mut p.f.nodes { node.style = p.styles.get(node.id) }
+    for i in 0..p.f.edges.len() {
+        let style = p.default_edge_style
+        if p.edge_styles.lookup(i) is .Some(extra) { style = style.merge(extra) }
+        p.f.edges[i].style = style
+    }
+    resolve_subgraph_endpoints(mut p.f, p.ids)
+    p.f
+}
+
+priv fn flow_line(mut p: FlowParser, line: u64, text: str) fails { Error } {
+    for stmt in statements(text) {
+        if !flow_statement(mut p, stmt)? { p.skipped.record(line, stmt) }
+    }
+}
+
+priv fn flow_budget(p: FlowParser) fails { Error } {
+    if p.f.nodes.len() + p.f.edges.len() + p.f.subgraphs.len() >= p.max_items {
+        fail item_limit(p.kind, p.max_items)
+    }
+}
+
+priv fn flow_cluster(p: FlowParser) -> Option<u64> {
+    if p.stack.is_empty() { .None } else { .Some(p.stack[p.stack.len() - 1]) }
+}
+
+priv fn flow_subgraph(rest: str, parent: Option<u64>) -> Subgraph {
+    let open = rest.find("[") ?? rest.len()
+    if open < rest.len() && rest.ends_with("]") {
+        let raw = trim_unicode(rest[..open]).to_owned()
+        let id: Option<str> = if raw.is_empty() { .None } else { .Some(raw) }
+        return Subgraph { id, title: clean_quoted(rest[open + 1..rest.len() - 1]), parent }
+    }
+    let id: Option<str> = .None
+    let plain = !rest.is_empty() && !rest.starts_with("\"")
+    for ch in rest.chars() {
+        if std.text.is_whitespace(ch) {
+            plain = false
+            break
+        }
+    }
+    if plain {
+        id = .Some(rest.clone())
+    }
+    Subgraph { id, title: clean_quoted(rest), parent }
+}
+
+priv fn flow_statement(mut p: FlowParser, s: str) -> bool fails { Error } {
+    let key = keyword(s)
+    match key {
+        "subgraph" => {
+            flow_budget(p)?
+            if p.stack.len() >= MAX_DEPTH { fail depth_limit(p.kind) }
+            let sg = flow_subgraph(trim_unicode(s[key.len()..]).to_owned(), flow_cluster(p))
+            p.f.subgraphs.push(move sg)
+            p.stack.push(p.f.subgraphs.len() - 1)
+        },
+        "end" if s == "end" => {
+            if p.stack.is_empty() { return false }
+            p.stack.truncate(p.stack.len() - 1)
+        },
+        "title" => {
+            if parse_title_rest(s) is .Some(t) { p.f.title = .Some(t) }
+        },
+        "direction" => {
+            if p.stack.is_empty() && p.f.edges.is_empty() {
+                if Dir.parse(trim_unicode(s[key.len()..])) is .Some(dir) { p.f.dir = dir }
+            }
+        },
+        "classDef" => { let _ = p.styles.class_def(s[key.len()..]) },
+        "class" => { let _ = p.styles.assign_classes(s[key.len()..]) },
+        "style" => { let _ = p.styles.style(s[key.len()..]) },
+        "linkStyle" => {
+            let .Some((targets, props)) = sheet_rule(s[key.len()..].clone()) else { return true }
+            let st = parse_edge_style_props(props)
+            for raw in targets.split(",") {
+                let tok = trim_unicode(raw)
+                if tok == "default" {
+                    p.default_edge_style = p.default_edge_style.merge(st)
+                } else if (try std.num.parse_u64(tok)).ok() is .Some(index) {
+                    let old = p.edge_styles.lookup(index) ?? EdgeStyle {}
+                    p.edge_styles.insert(index, old.merge(st))
+                }
+            }
+        },
+        "click" | "accTitle" | "accDescr" => {},
+        _ => return flow_chain(mut p, s)?
+    }
+    true
+}
+
+priv fn flow_chain(mut p: FlowParser, s: str) -> bool fails { Error } {
+    let at = s.find("@{") ?? s.len()
+    if at < s.len() && p.edge_ids.contains(trim_unicode(s[..at])) { return true }
+    let c = Cur.new(s)
+    let groups: Vec<Vec<NodeRef>> = []
+    let links: Vec<Link> = []
+    loop {
+        let .Some(g) = group(mut c) else { return false }
+        groups.push(move g)
+        c.skip_ws()
+        if c.done() { break }
+        let .Some(l) = link(mut c) else { return false }
+        links.push(move l)
+        c.skip_ws()
+    }
+    let rows: Vec<Vec<u64>> = []
+    for g in move groups {
+        let row: Vec<u64> = []
+        for node in move g { row.push(flow_node(mut p, move node)?) }
+        rows.push(move row)
+    }
+    for i in 0..links.len() {
+        let l: view Link = links[i]
+        if l.id is .Some(id) { let _ = p.edge_ids.insert(id.clone()) }
+        for from in rows[i] {
+            for to in rows[i + 1] {
+                flow_budget(p)?
+                p.f.edges.push(Edge {
+                    from, to, label: l.label.clone(), line: l.line, start: l.start, end: l.end, minlen: l.minlen
+                })
+            }
+        }
+    }
+    true
+}
+
+priv fn flow_node(mut p: FlowParser, move r: NodeRef) -> u64 fails { Error } {
+    if r.class is .Some(cls) { p.styles.add_class(r.id, cls) }
+    let cluster = flow_cluster(p)
+    let i = if p.ids.lookup(r.id) is .Some(index) { index } else {
+        flow_budget(p)?
+        let index = p.f.nodes.len()
+        p.f.nodes.push(FlowNode { id: r.id.clone(), label: r.id.clone(), cluster })
+        p.ids.insert(move r.id, index)
+        index
+    }
+    if p.f.nodes[i].cluster.is_none() { p.f.nodes[i].cluster = cluster }
+    if r.shape is .Some((label, kind)) {
+        if label is .Some(text) { p.f.nodes[i].label = text }
+        p.f.nodes[i].shape = kind
+        p.f.nodes[i].explicit_shape = true
+    }
+    i
+}
+
+@derive(Copy)
+priv struct FlowRedirect {
+    priv first: u64
+    priv last: u64
+    priv cluster: u64
+}
+
+priv fn flow_members(f: Flowchart, gone: [bool]) -> Vec<Option<FlowRedirect>> {
+    let members: Vec<Option<FlowRedirect>> = []
+    for _ in f.subgraphs { members.push(.None) }
+    for i in 0..f.nodes.len() {
+        if gone[i] { continue }
+        let at = f.nodes[i].cluster
+        while at is .Some(cluster) {
+            let first = if members[cluster] is .Some(r) { r.first } else { i }
+            members[cluster] = .Some(FlowRedirect { first, last: i, cluster })
+            at = f.subgraphs[cluster].parent
+        }
+    }
+    members
+}
+
+priv fn flow_inside(f: Flowchart, redirects: [Option<FlowRedirect>], node: u64, target: u64) -> bool {
+    let at = if redirects[node] is .Some(r) { Option.Some(r.cluster) } else { f.nodes[node].cluster }
+    while at is .Some(s) {
+        if s == target { return true }
+        at = f.subgraphs[s].parent
+    }
+    false
+}
+
+priv fn resolve_subgraph_endpoints(mut f: Flowchart, ids: Map<str, u64>) {
+    if f.subgraphs.is_empty() { return }
+    let candidates: Vec<(u64, u64)> = []
+    let gone: Vec<bool> = []
+    for _ in f.nodes { gone.push(false) }
+    for i in 0..f.subgraphs.len() {
+        let .Some(id) = f.subgraphs[i].id else { continue }
+        let .Some(node) = ids.lookup(id) else { continue }
+        if !f.nodes[node].explicit_shape {
+            candidates.push((i, node))
+            gone[node] = true
+        }
+    }
+    if candidates.is_empty() { return }
+    let members = flow_members(f, gone)
+    let restored = false
+    for (sg, node) in candidates {
+        if members[sg].is_none() {
+            gone[node] = false
+            restored = true
+        }
+    }
+    if restored { members = flow_members(f, gone) }
+    let redirects: Vec<Option<FlowRedirect>> = []
+    let remap: Vec<u64> = []
+    let kept: u64 = 0
+    for removed in gone {
+        redirects.push(.None)
+        remap.push(kept)
+        if !removed { kept += 1 }
+    }
+    for (sg, node) in candidates {
+        if gone[node] { redirects[node] = members[sg] }
+    }
+    for i in 0..f.edges.len() {
+        let from = f.edges[i].from
+        let to = f.edges[i].to
+        let a: Option<u64> = .None
+        let b: Option<u64> = .None
+        let source = from
+        let target = to
+        if redirects[from] is .Some(r) {
+            source = r.last
+            if !flow_inside(f, redirects, to, r.cluster) { a = .Some(r.cluster) }
+        }
+        if redirects[to] is .Some(r) {
+            target = r.first
+            if !flow_inside(f, redirects, from, r.cluster) { b = .Some(r.cluster) }
+        }
+        f.edges[i].on_cluster = (a, b)
+        f.edges[i].from = remap[source]
+        f.edges[i].to = remap[target]
+    }
+    let index: u64 = 0
+    f.nodes.retain { _ =>
+        index += 1
+        !gone[index - 1]
+    }
+}
+
+priv fn draw_flowchart(f: Flowchart, paint: Style, metric: Run -> Size) -> Option<Scene> {
+    let c = flowchart_canvas(f, paint, metric)?
+    c.finish_fit(paint)
+}
+
+priv fn flowchart_canvas(f: Flowchart, paint: Style, metric: Run -> Size) -> Option<Canvas> {
+    let nodes: Vec<DrawNode> = []
+    let ids: Vec<str> = []
+    for n in f.nodes {
+        let label = measure_balanced(n.label, paint.font, metric)
+        let size = if n.shape == .Rect {
+            pt((label.size.x + 2.0 * paint.rect_pad_x).max(paint.rect_min_width),
+               (label.size.y + 2.0 * paint.rect_pad_y).max(paint.rect_min_height))
+        } else {
+            node_size(n.shape, label.size)
+        }
+        nodes.push(.Shape { shape: n.shape, size, label, cluster: n.cluster, style: n.style.clone() })
+        ids.push(n.id.clone())
+    }
+    let clusters: Vec<ClusterSpec> = []
+    let frames: Vec<str> = []
+    for sg in f.subgraphs {
+        let i = frames.len()
+        frames.push(sg.id.clone() ?? "#$i")
+        clusters.push(ClusterSpec { title: sg.title.clone(), parent: sg.parent })
+    }
+    let spacing = Spacing { node: paint.node_spacing, rank: paint.rank_spacing, cluster: 14.0 }
+    let c = layered_canvas(f.dir, nodes, ids, f.edges, clusters, spacing, paint, metric, paint.rect_radius)?
+    c.names = Names.new(ids, f.edges, frames)
+    .Some(c)
+}

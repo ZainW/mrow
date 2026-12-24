@@ -1,0 +1,270 @@
+namespace diagrams
+
+priv fn test_state(src: str, limit: u64 = MAX_ITEMS) -> StateDiagram fails { Error } {
+    let .State(s) = parse(src, limit)?.model else { fail .InternalError }
+    s
+}
+
+priv fn test_state_node(s: StateDiagram, id: str) -> StateNode fails { Error } {
+    s.states.find { st => st.id == id } ?? fail Error.InternalError
+}
+
+priv fn assert_state_draws(s: StateDiagram, dark: bool) {
+    let paint = if dark { Style.dark() } else { Style.light() }
+    paint.hover = .Off
+    assert draw_state(s, paint, fixed).is_some()
+}
+
+test "transitions pseudostates descriptions and composites" {
+    let s = test_state("""
+        stateDiagram-v2
+        direction LR
+        [*] --> Queued
+        state "In flight" as Working {
+          Queued --> Applying : turn starts
+          Applying --> Check
+          state Check <<choice>>
+          Check --> Applied : commit landed
+          Check --> Unapplied : stalled
+        }
+        Applied : Card moves to Review
+        Applied --> [*]
+        """)?
+    assert s.dir == .Right
+    assert s.composites.len() == 1
+    assert s.composites[0].title == "In flight"
+    assert s.states.any { st => st.kind == .Start }
+    assert s.states.any { st => st.kind == .End }
+    assert test_state_node(s, "Check")?.kind == .Choice
+    assert test_state_node(s, "Applied")?.desc == ["Card moves to Review"]
+    assert_state_draws(s, true)
+}
+
+test "notes sit beside their state on a dotted line" {
+    let s = test_state("""
+        stateDiagram-v2
+          Idle --> Busy
+          note right of Idle : waits here
+          note left of Busy
+            does the work
+            then stops
+          end note
+        """)?
+    let notes: Vec<str> = []
+    for st in s.states {
+        if st.kind == .Note { notes.push(st.label.clone()) }
+    }
+    assert notes == ["waits here", "does the work\nthen stops"]
+    let dotted: Vec<(str, str)> = []
+    for e in s.edges {
+        if e.line == .Dotted {
+            dotted.push((s.states[e.from].id.clone(), s.states[e.to].id.clone()))
+            assert e.end == .None
+        }
+    }
+    assert dotted.len() == 2
+    assert dotted[0].0 == "Idle"
+    assert dotted[1].1 == "Busy"
+    assert_state_draws(s, false)
+    let open = test_state("stateDiagram-v2\nnote right of A\n  never closed")?
+    assert (open.states.count { st => st.kind == .Note }) == 1
+}
+
+test "concurrent regions split a composite" {
+    let s = test_state("""
+        stateDiagram-v2
+          [*] --> Active
+          state Active {
+            [*] --> NumOff
+            NumOff --> NumOn
+            --
+            [*] --> CapsOff
+            CapsOff --> CapsOn
+            --
+            [*] --> ScrollOff
+          }
+          Active --> Done
+        """)?
+    let regions: Vec<u64> = []
+    for i in 0..s.composites.len() {
+        if s.composites[i].r#region {
+            regions.push(i)
+            assert s.composites[i].parent == .Some(0)
+        }
+    }
+    assert regions.len() == 3
+    assert test_state_node(s, "NumOn")?.cluster == .Some(regions[0])
+    assert test_state_node(s, "CapsOn")?.cluster == .Some(regions[1])
+    assert test_state_node(s, "ScrollOff")?.cluster == .Some(regions[2])
+    assert test_state_node(s, "Done")?.cluster == .None
+    assert !(s.states.any { st => st.id == "Active" })
+    let drawn: Vec<(str, str)> = []
+    let held: Vec<(str, str)> = []
+    let entries: u64 = 0
+    for e in s.edges {
+        if s.states[e.to].id == "Done" {
+            let pair = (s.states[e.from].id.clone(), s.states[e.to].id.clone())
+            if e.line == .Solid { drawn.push(move pair) }
+            else if e.line == .Invisible { held.push(move pair) }
+        }
+        if e.line == .Invisible && s.states[e.from].kind == .Start && s.states[e.from].cluster.is_none() {
+            entries += 1
+        }
+    }
+    assert drawn == [("NumOn", "Done")]
+    assert held == [("CapsOn", "Done"), ("ScrollOff", "Done")]
+    assert entries == 2
+    assert_state_draws(s, true)
+    let back = test_state("""
+        stateDiagram-v2
+          [*] --> Busy
+          state Busy {
+            [*] --> A
+            --
+            [*] --> B
+          }
+          Busy --> Check
+          Check --> Busy : retry
+        """)?
+    assert (back.edges.count { e => e.line == .Invisible }) == 2
+}
+
+test "fork join and choice" {
+    let s = test_state("""
+        stateDiagram-v2
+          state f <<fork>>
+          state j <<join>>
+          state c <<choice>>
+          [*] --> f
+          f --> A
+          f --> B
+          A --> j
+          B --> j
+          j --> c
+          c --> [*]
+        """)?
+    assert test_state_node(s, "f")?.kind == .Bar
+    assert test_state_node(s, "j")?.kind == .Bar
+    assert test_state_node(s, "c")?.kind == .Choice
+    assert_state_draws(s, false)
+}
+
+test "state only sources where nothing reads are rejected" {
+    for src in ["stateDiagram-v2", "stateDiagram\n}", "stateDiagram-v2\n-->\n--"] {
+        assert (try parse(src)).is_err()
+    }
+}
+
+test "state a statement that does not read is skipped" {
+    let open = test_state("stateDiagram-v2\nstate Open {\n  A --> B")?
+    assert (open.states.len(), open.edges.len(), open.composites.len()) == (2, 1, 1)
+    let diagonal = test_state("stateDiagram-v2\ndirection diagonal\nA --> B")?
+    assert diagonal.dir == .Down
+    assert diagonal.edges.len() == 1
+    let unnamed = test_state("stateDiagram-v2\nstate \"no id\" {\n  A --> B\n}\nC --> A")?
+    assert unnamed.composites[0].title == "no id"
+    assert (unnamed.states.count { st => st.cluster.is_none() }) == 1
+    let s = test_state("""
+        stateDiagram-v2
+        state Outer {
+          state Bad<<x {
+            A --> B
+          }
+          C --> D
+        }
+        E --> F
+        """)?
+    assert !(s.states.any { st => st.id == "A" })
+    assert test_state_node(s, "C")?.cluster == .Some(0)
+    assert test_state_node(s, "E")?.cluster == .None
+}
+
+test "state every prefix draws or falls back without panicking" {
+    assert_prefixes_never_panic(
+        "stateDiagram-v2\n  [*] --> Idle\n  Idle --> Busy : prompt\n  Busy --> Idle : done\n  Idle --> [*]",
+        false
+    )
+}
+
+test "add note reserves budget atomically without orphan note nodes" {
+    let p = StateParser { kind: "stateDiagram-v2", max_items: 2 }
+    assert ensure_state(mut p, "A") == .Some(0)
+    assert !add_state_note(mut p, "A", .Right, "atomic")
+    assert p.d.states.len() == 1
+    assert p.d.edges.is_empty()
+    assert p.limit == .Some(.ItemLimitExceeded { diagram: "stateDiagram-v2", limit: 2, kind: "items" })
+
+    let unseen = StateParser { kind: "stateDiagram-v2", max_items: 2 }
+    assert !add_state_note(mut unseen, "B", .Left, "atomic")
+    assert unseen.d.states.is_empty()
+    assert unseen.ids.is_empty()
+    assert unseen.d.edges.is_empty()
+
+    let fit = StateParser { kind: "stateDiagram-v2", max_items: 3 }
+    assert add_state_note(mut fit, "B", .Left, "ok")
+    assert fit.d.states.len() == 2
+    assert fit.d.edges.len() == 1
+}
+
+priv fn assert_state_endpoints(s: StateDiagram) {
+    assert s.edges.all { e => e.from < s.states.len() && e.to < s.states.len() }
+}
+
+test "nested forward referenced composites keep valid endpoints and draw" {
+    let nested = test_state("""
+        stateDiagram-v2
+          [*] --> Outer
+          state Outer {
+            Inner
+            state Inner {
+              Leaf
+            }
+          }
+          Outer --> Done
+        """)?
+    assert !(nested.states.any { st => st.id == "Outer" || st.id == "Inner" })
+    assert_state_endpoints(nested)
+    let entry = nested.edges.find { e => nested.states[e.from].kind == .Start } ?? fail Error.InternalError
+    assert nested.states[entry.to].id == "Leaf"
+    let exit = nested.edges.find { e => nested.states[e.to].id == "Done" } ?? fail Error.InternalError
+    assert nested.states[exit.from].id == "Leaf"
+    assert_state_draws(nested, true)
+
+    let empty_inner = test_state("""
+        stateDiagram-v2
+          [*] --> Outer
+          state Outer {
+            Inner
+            state Inner {
+            }
+          }
+        """)?
+    assert empty_inner.states.any { st => st.id == "Outer" }
+    assert empty_inner.states.any { st => st.id == "Inner" }
+    assert_state_endpoints(empty_inner)
+    let to_outer = empty_inner.edges.find { e => empty_inner.states[e.from].kind == .Start } ?? fail Error.InternalError
+    assert empty_inner.states[to_outer.to].id == "Outer"
+    assert_state_draws(empty_inner, true)
+
+    let mutual = test_state("stateDiagram-v2\n  Start --> A\n  state A {\n    B\n  }\n  state B {\n    A\n  }")?
+    assert mutual.states.any { st => st.id == "A" }
+    assert mutual.states.any { st => st.id == "B" }
+    assert_state_endpoints(mutual)
+    assert mutual.states[mutual.edges[0].to].id == "A"
+    assert_state_draws(mutual, false)
+}
+
+test "state descriptions respect member cap and entity semicolons" {
+    let s = test_state("""
+        stateDiagram-v2
+          Busy : read &amp; write #59; sync
+          Busy : &lt;ok&gt; #quot;yes#quot; &apos;go&apos; #35;1
+        """)?
+    assert test_state_node(s, "Busy")?.desc == ["read & write ; sync", "<ok> \"yes\" 'go' #1"]
+    let src = "stateDiagram-v2\n  A :   \n"
+    for i in 0..8 { src.push("  A : d$i\n") }
+    let exact = test_state(src, 2)?
+    assert exact.states[0].desc.len() == 8
+    src.push("  A : d8\n")
+    assert reason(src, 2) == .ItemLimitExceeded { diagram: "stateDiagram-v2", limit: 8, kind: "members" }
+}

@@ -1,0 +1,46 @@
+# Local SVG changes
+
+A copy of `pkg/svg` from Blood `v0.0.19` (`2d107f1`), changed to draw what the Rust app's Rune
+draws.
+
+- `package.blood`: `color` and `xml` come from the toolchain.
+- `css.blood`, `props.blood`: `<style>` stylesheets, with the selectors and the limits Rune has. An
+  element's properties are resolved to one value each before any is applied, where Blood's applied
+  each as it was read. Attributes are decoded (`&quot;`) before they're read, and lengths take `em`,
+  `rem` and `ex`.
+- `color.blood`: `hsl()`, `hsla()`, `color(srgb …)` and `color(display-p3 …)`.
+- `gradient.blood`, `raster.blood`: two lint findings of `v0.0.19` fixed, nothing else changed by them.
+- `svg.blood`, `props.blood`: `<use>` gives a `<symbol>` or `<svg>` its size and fits its `viewBox`,
+  nested `<svg>`s are cut off at their edges, `<switch>` draws one child, and an element that isn't
+  known draws nothing. A paint may say what to fall back to. `paint-order`, `shape-rendering` and
+  `vector-effect: non-scaling-stroke`.
+- `dash.blood`: `stroke-dasharray` and `stroke-dashoffset`.
+- `layer.blood`: what a layer does when it closes, and the work a drawing may spend.
+- `clip.blood`, `mask.blood`: `clip-path` and `mask`, of each other too.
+- `shade.blood`, `gradient.blood`: `<radialGradient>`, with a focus and its radius.
+- `marker.blood`: `marker-start`, `-mid`, `-end` and `marker`.
+- `picture.blood`: `<image>` from a `data:` URL alone (PNG, JPEG, GIF, WebP or an SVG). Nothing is ever
+  fetched or read from a file. `package.blood` takes `image` for it.
+- `pattern.blood`: `<pattern>`, as a tile drawn once.
+- `filter.blood`: `feGaussianBlur`, `feDropShadow`, `feOffset`, `feFlood`, `feColorMatrix`, `feBlend`,
+  `feComposite`, `feMerge`, `feImage` (from a `data:` URL or an element of the drawing), and the functions `blur()`, `drop-shadow()`, `opacity()`, `grayscale()`.
+  Other primitives are passed over, as in Rune.
+- `blend.blood`: `mix-blend-mode`, without the four that work on hue and lightness, as in Rune.
+
+## Limits
+
+A picture may come from a stranger's comment, so all of it has an end, and what's been drawn when
+one is reached stays:
+
+- Work: about two seconds of a desktop's time (`MAX_WORK`), counted a pixel or a path command at a
+  time. `spend` before anything whose cost a file can choose.
+- Depth: 16 references inside each other, 24 drawings, 16 layers. A reference to something being
+  drawn draws nothing. The deepest takes under 200 KB of stack.
+- Memory: 512 MiB of layers, tiles, masks and filter planes, 16 million pixels a picture and in all.
+- 256 steps to a filter, 512 pixels to a blur's box, 65,536 dashes to a stroke, 32 SVGs in an SVG two
+  deep, 256 KiB each.
+- Stylesheets: 64 KiB, 1,024 rules, 2,048 declarations.
+
+`any_tests.blood` draws random documents and sees that all of it is given back; a new kind of
+reference or layer belongs in its lists. How it looks is compared with the Rust app's drawings in
+`data/images_svg_tests.blood`.

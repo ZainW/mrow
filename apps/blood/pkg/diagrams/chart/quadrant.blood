@@ -1,0 +1,189 @@
+namespace diagrams
+
+@derive(Copy)
+priv struct QuadrantLook {
+    priv radius: Option<f32> = .None
+    priv color: Option<Color> = .None
+    priv stroke: Option<Color> = .None
+    priv stroke_width: Option<f32> = .None
+}
+
+priv struct QuadrantPoint {
+    priv name: str
+    priv at: Point
+    priv look: QuadrantLook
+}
+
+priv struct Quadrant {
+    priv title: Option<str> = .None
+    priv x: [str; 2] = ["", ""]
+    priv y: [str; 2] = ["", ""]
+    priv names: [str; 4] = ["", "", "", ""]
+    priv points: Vec<QuadrantPoint> = []
+}
+
+priv fn quadrant_axis(rest: str) -> [str; 2] {
+    let pair = rest.split_once("-->") ?? return [clean(rest), ""]
+    [clean(pair.before), clean(pair.after)]
+}
+
+priv fn quadrant_words(s: str, start: u64 = 0) -> Option<(str, str)> {
+    let i = start
+    while i < s.len() {
+        let ch = s.decode_char(i)
+        if std.text.is_whitespace(ch.c) { return .Some((s[start..i].clone(), s[i + ch.len..].clone())) }
+        i += ch.len
+    }
+    .None
+}
+
+priv fn parse_quadrant(kind: str, _header: SourceLine, body: [SourceLine], max_items: u64) -> Quadrant fails { Error } {
+    let q = Quadrant {}
+    let classes: Map<str, QuadrantLook> = []
+    let pending: Vec<(QuadrantPoint, Option<str>)> = []
+    let any = false
+    let skipped = Skipped {}
+    for line in body {
+        let l = line.text
+        if word(l, "title") is .Some(rest) {
+            let title = clean(rest)
+            q.title = if title.is_empty() { .None } else { .Some(title) }
+        } else if word(l, "x-axis") is .Some(rest) {
+            q.x = quadrant_axis(rest)
+            any = true
+        } else if word(l, "y-axis") is .Some(rest) {
+            q.y = quadrant_axis(rest)
+            any = true
+        } else if l.starts_with("quadrant-") && quadrant_words(l, 9) is .Some(parts) {
+            let n = std.num.parse_u64(parts.0) ?? 0
+            if n >= 1 && n <= 4 {
+                q.names[n - 1] = clean(parts.1)
+                any = true
+            } else { skipped.record(line.line, l) }
+        } else if word(l, "classDef") is .Some(rest) {
+            let (name, props) = quadrant_words(rest) ?? (rest.clone(), "")
+            classes.insert(move name, quadrant_look(props))
+        } else if quadrant_point(l) is .Some(p) {
+            if pending.len() >= max_items { fail item_limit(kind, max_items) }
+            pending.push(move p)
+        } else {
+            skipped.record(line.line, l)
+        }
+    }
+    for entry in move pending {
+        let (p, class) = entry
+        if class is .Some(name) && classes.lookup(name) is .Some(base) {
+            if p.look.radius.is_none() { p.look.radius = base.radius }
+            if p.look.color.is_none() { p.look.color = base.color }
+            if p.look.stroke.is_none() { p.look.stroke = base.stroke }
+            if p.look.stroke_width.is_none() { p.look.stroke_width = base.stroke_width }
+        }
+        q.points.push(move p)
+    }
+    if !any && q.points.is_empty() { fail skipped.no_items(kind) }
+    q
+}
+
+priv fn quadrant_point(l: str) -> Option<(QuadrantPoint, Option<str>)> {
+    let open = l.find("[") ?? return .None
+    let close = l.find_from("]", open) ?? return .None
+    let head = trim_unicode(l[..open]).strip_suffix(":") ?? return .None
+    let (name, class): (str, Option<str>) = if (try head.split_once(":::")) is .Ok(pair) {
+        (pair.before, .Some(trim_unicode(pair.after).to_owned()))
+    } else { (head, .None) }
+    let coords = l[open + 1..close].split_once(",") ?? return .None
+    let x = std.num.parse_f32(trim_unicode(coords.before)) ?? return .None
+    let y = std.num.parse_f32(trim_unicode(coords.after)) ?? return .None
+    if !x.is_finite() || !y.is_finite() { return .None }
+    let p = QuadrantPoint {
+        name: clean(trim_unicode(name).to_owned().trim_matches("\"")),
+        at: pt(x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)),
+        look: quadrant_look(l[close + 1..])
+    }
+    .Some((p, class))
+}
+
+priv fn quadrant_look(props: str) -> QuadrantLook {
+    let out = QuadrantLook {}
+    for part in props.split(",") {
+        let pair = part.split_once(":") ?? continue
+        let v = trim_unicode(pair.after)
+        match trim_unicode(pair.before) {
+            "radius" => out.radius = parse_px(v).map { move r => r.clamp(1.0, 30.0) },
+            "color" => out.color = parse_color_spec(v),
+            "stroke-color" => out.stroke = parse_color_spec(v),
+            "stroke-width" => out.stroke_width = parse_px(v).map { move w => w.clamp(0.0, 8.0) },
+            _ => ()
+        }
+    }
+    out
+}
+
+priv const QUADRANT_HUE: f32 = 255.0
+
+priv fn draw_quadrant(q: Quadrant, paint: Style, metric: Run -> Size) -> Option<Scene> {
+    let note = small(paint)
+    let head = bold(paint.font)
+    let ys: Vec<Measured> = []
+    let yw: f32 = 0.0
+    for t in q.y {
+        let m = measure_wrap(t, note, 96.0, metric)
+        yw = yw.max(m.size.x)
+        ys.push(move m)
+    }
+    let x0 = if yw > 0.0 { yw + 12.0 } else { 0.0 }
+    let side = (chart_room(paint, 0.0) - x0).clamp(220.0, 440.0)
+    let half = side / 2.0
+    let x1 = x0 + side
+    let y1 = side
+
+    let c = Canvas {}
+    let origins: [Point; 4] = [pt(x0 + half, 0.0), pt(x0, 0.0), pt(x0, half), pt(x0 + half, half)]
+    let tints: [f32; 4] = [0.95, 0.7, 0.45, 0.7]
+    for i in 0..4 {
+        let o = origins[i]
+        let fill = over_linear(soft(paint, QUADRANT_HUE).alpha(tints[i]), paint.palette.surface)
+        c.fill([o, pt(o.x + half, o.y), pt(o.x + half, o.y + half), pt(o.x, o.y + half)], fill)
+    }
+    c.stroke([pt(x0 + half, 0.0), pt(x0 + half, y1)], false, 2.0, paint.palette.surface)
+    c.stroke([pt(x0, half), pt(x1, half)], false, 2.0, paint.palette.surface)
+    for i in 0..4 {
+        let o = origins[i]
+        let m = measure_wrap(q.names[i], head, half - 16.0, metric)
+        let y = if q.points.is_empty() { o.y + half / 2.0 } else { o.y + 10.0 + m.size.y / 2.0 }
+        c.label(m, pt(o.x + half / 2.0, y), head, paint.palette.text, .Center)
+    }
+    let xs: Vec<Measured> = []
+    for t in q.x { xs.push(measure_wrap(t, note, half - 8.0, metric)) }
+    let below = y1 + 8.0
+    if xs[1].text.is_empty() {
+        c.label_at(xs[0], pt(x0 + half - xs[0].size.x / 2.0, below), note, paint.palette.muted, .Center)
+    } else {
+        for i in 0..2 {
+            let m = xs[i]
+            let x = x0 + half * (i.to_f32() + 0.5) - m.size.x / 2.0
+            c.label_at(m, pt(x, below), note, paint.palette.muted, .Center)
+        }
+    }
+    if ys[1].text.is_empty() {
+        let at = pt(x0 - 12.0 - ys[0].size.x, half - ys[0].size.y / 2.0)
+        c.label_at(ys[0], at, note, paint.palette.muted, .End)
+    } else {
+        for i in 0..2 {
+            let m = ys[i]
+            let mid = if i == 0 { half * 1.5 } else { half * 0.5 }
+            c.label_at(m, pt(x0 - 12.0 - m.size.x, mid - m.size.y / 2.0), note, paint.palette.muted, .End)
+        }
+    }
+    for p in q.points {
+        let at = pt(x0 + p.at.x * side, y1 - p.at.y * side)
+        let r = p.look.radius ?? 5.0
+        let fill = p.look.color ?? strong(paint, QUADRANT_HUE)
+        let width = p.look.stroke_width ?? if p.look.stroke.is_some() { 2.0 } else { 0.0 }
+        c.fill(ellipse(at, r, r), fill)
+        if width > 0.0 { c.stroke(ellipse(at, r, r), true, width, p.look.stroke ?? fill) }
+        let m = measure(p.name, note, metric)
+        c.label_at(m, pt(at.x - m.size.x / 2.0, at.y + r + 3.0), note, paint.palette.text, .Center)
+    }
+    c.finish_fit(sanitize_fit_paint(paint))
+}

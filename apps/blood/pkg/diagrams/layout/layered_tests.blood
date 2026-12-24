@@ -1,0 +1,192 @@
+namespace diagrams
+
+priv fn layer_graph(n: u64, edges: [(u64, u64)]) -> Graph {
+    let g = Graph {
+        sizes: Vec.filled(n, pt(60.0, 30.0)), edges: [],
+        node_cluster: Vec.filled(n, .None), clusters: [], across: false
+    }
+    for e in edges { g.edges.push(GEdge { from: e.0, to: e.1, label: .None, minlen: 1 }) }
+    g
+}
+
+priv const LAYER_SP: Spacing = Spacing { node: 30.0, rank: 40.0, cluster: 10.0 }
+
+priv fn layer_test_layout(g: Graph, turned: bool = false) -> Placed fails { NotFound } {
+    let .Some(p) = layered(g, LAYER_SP, turned) else { fail NotFound {} }
+    p
+}
+
+priv fn layer_test_cluster() -> GCluster {
+    GCluster { parent: .None, lead: pt(0.0, 16.0), min_span: pt(0.0, 0.0) }
+}
+
+priv fn layer_apart(a: Rect, b: Rect) -> bool {
+    a.x1 <= b.x0 || b.x1 <= a.x0 || a.y1 <= b.y0 || b.y1 <= a.y0
+}
+
+test "a chain goes down in a straight line" {
+    let p = layer_test_layout(layer_graph(3, [(0, 1), (1, 2)]))?
+    assert p.centers[0].y < p.centers[1].y && p.centers[1].y < p.centers[2].y
+    assert (p.centers[0].x - p.centers[2].x).abs() < 0.5
+    assert p.centers[1].y - p.centers[0].y == 30.0 + 40.0
+}
+
+test "a fork spreads children without overlap and centres the parent" {
+    let p = layer_test_layout(layer_graph(3, [(0, 1), (0, 2)]))?
+    let a = p.centers[1]
+    let b = p.centers[2]
+    assert a.y == b.y
+    assert (a.x - b.x).abs() >= 90.0 - 0.01
+    assert (p.centers[0].x - (a.x + b.x) / 2.0).abs() < 1.0
+}
+
+test "cycles and self loops lay out" {
+    let p = layer_test_layout(layer_graph(3, [(0, 1), (1, 2), (2, 0), (1, 1)]))?
+    assert p.paths.len() == 4
+    let back = p.paths[2].view_of()
+    assert back[0].x == p.centers[2].x && back[0].y == p.centers[2].y
+    let end = back[back.len() - 1]
+    assert end.x == p.centers[0].x && end.y == p.centers[0].y
+    for c in p.centers { assert c.x.is_finite() && c.y.is_finite() }
+}
+
+test "sibling clusters never overlap across layers" {
+    let g = layer_graph(7, [(0, 1), (2, 3), (2, 4), (0, 2), (3, 5), (4, 5), (4, 6)])
+    g.clusters = Vec.filled(2, layer_test_cluster())
+    g.node_cluster = [.Some(0), .Some(0), .Some(1), .Some(1), .Some(1), .None, .None]
+    let p = layer_test_layout(g)?
+    assert layer_apart(p.clusters[0], p.clusters[1])
+    for v in 5u64..7 {
+        let c = p.centers[v]
+        for b in p.clusters {
+            assert !(c.x > b.x0 && c.x < b.x1 && c.y > b.y0 && c.y < b.y1)
+        }
+    }
+}
+
+test "interleaved subgraphs keep one order and never overlap" {
+    let g = layer_graph(24, [
+        (2, 3), (3, 6), (8, 9), (9, 10), (9, 6), (6, 7), (5, 7), (4, 7), (10, 11), (6, 11),
+        (10, 12), (10, 13), (12, 14), (13, 14), (14, 15), (14, 16), (15, 17), (16, 17),
+        (6, 17), (5, 17), (17, 18), (18, 19)
+    ])
+    g.clusters = Vec.filled(5, layer_test_cluster())
+    for v in 0..g.node_cluster.len() {
+        let c: u64 = if v < 2 { 0 } else if v < 8 { 1 } else if v < 12 { 2 } else if v < 20 { 3 } else { 4 }
+        g.node_cluster[v] = .Some(c)
+    }
+    let p = layer_test_layout(g)?
+    for a in 0u64..5 {
+        for b in a + 1..5 { assert layer_apart(p.clusters[a], p.clusters[b]) }
+    }
+}
+
+test "clusters stay contiguous and contain their members" {
+    let g = layer_graph(4, [(0, 1), (0, 2), (0, 3)])
+    g.clusters.push(layer_test_cluster())
+    g.node_cluster[1] = .Some(0)
+    g.node_cluster[3] = .Some(0)
+    let p = layer_test_layout(g)?
+    let b = p.clusters[0]
+    for v in [1u64, 3] {
+        let c = p.centers[v]
+        assert c.x - 30.0 >= b.x0 && c.x + 30.0 <= b.x1 && c.y - 15.0 >= b.y0 + 16.0
+    }
+    let c2 = p.centers[2]
+    assert c2.x + 30.0 <= b.x0 || c2.x - 30.0 >= b.x1
+}
+
+test "nested clusters pad the inner title and minimum span before fitting their parent" {
+    let g = layer_graph(1, [])
+    g.clusters.push(layer_test_cluster())
+    g.clusters.push(GCluster { parent: .Some(0), lead: pt(12.0, 16.0), min_span: pt(120.0, 80.0) })
+    g.node_cluster[0] = .Some(1)
+    let p = layer_test_layout(g)?
+    let outer = p.clusters[0]
+    let inner = p.clusters[1]
+    assert outer.x0 == 0.0 && outer.y0 == 0.0
+    assert outer.x1 == 140.0 && outer.y1 == 116.0
+    assert inner.x0 == 10.0 && inner.y0 == 26.0
+    assert inner.x1 == 130.0 && inner.y1 == 106.0
+    assert p.centers[0].x == 76.0 && p.centers[0].y == 74.0
+}
+
+test "fenwick crossings matches pairwise on dense layer with parallel edges" {
+    let nodes: Vec<LNode> = []
+    let layers: Vec<Vec<u64>> = [[], []]
+    for i in 0u64..20 {
+        nodes.push(LNode { kind: .Real, rank: i / 10, size: pt(10.0, 10.0), cluster: .None })
+        layers[i / 10].push(i)
+    }
+    let pairs: Vec<(u64, u64)> = []
+    for i in 0u64..64 {
+        let u = (i * 3 + 1) % 10
+        let v = (i * 7 + 2) % 10
+        nodes[u].succs.push(10 + v)
+        nodes[10 + v].preds.push(u)
+        pairs.push((u, v))
+    }
+    let naive: u64 = 0
+    for i in 0..pairs.len() {
+        let a = pairs[i]
+        for b in pairs[i + 1..] {
+            if (a.0 < b.0 && a.1 > b.1) || (a.0 > b.0 && a.1 < b.1) { naive += 1 }
+        }
+    }
+    assert naive > 0
+    let scratch = CrossingCount { pos: Vec.filled(nodes.len(), 0) }
+    assert layer_crossings(layers, nodes, mut scratch) == naive
+}
+
+test "isotonic keeps separation and hits free targets" {
+    let nodes: Vec<LNode> = []
+    let blocks: Vec<LayerBlock> = []
+    let x: Vec<f32> = [0.0, 100.0]
+    layer_isotonic([0, 1], [0.0, 10.0], mut x, mut blocks, nodes, false, false)
+    assert x.len() == 2 && x[0] == 0.0 && x[1] == 100.0
+    x = [50.0, 50.0]
+    layer_isotonic([0, 1], [0.0, 20.0], mut x, mut blocks, nodes, false, false)
+    assert x.len() == 2 && x[0] == 40.0 && x[1] == 60.0
+}
+
+test "turning a graph rotates the fork and keeps the label on its middle rank" {
+    let g = layer_graph(3, [(0, 1), (0, 2)])
+    for e in mut g.edges {
+        e.label = .Some(pt(32.0, 18.0))
+        e.minlen = 2
+    }
+    let p = layer_test_layout(g)?
+    let turned = layer_test_layout(g, true)?
+    assert p.centers[1].x < p.centers[2].x
+    assert turned.centers[1].x > turned.centers[2].x
+    for i in 0u64..2 {
+        assert turned.paths[i].len() == 5
+        let mid = turned.paths[i][2]
+        assert turned.labels[i] is .Some(label) && label.x == mid.x && label.y == mid.y
+    }
+}
+
+test "long links stop at eight ranks and the layout budget admits exactly three thousand dummies" {
+    let g = layer_graph(202, [])
+    for i in 0u64..200 {
+        g.edges.push(GEdge { from: i, to: i + 1, label: .None, minlen: 9 })
+    }
+    let p = layer_test_layout(g)?
+    assert p.paths.len() == 200
+    for path in p.paths { assert path.len() == 17 }
+    g.edges.push(GEdge { from: 200, to: 201, label: .None, minlen: 1 })
+    assert layered(g, LAYER_SP).is_none()
+}
+
+test "a full length chain keeps one rank gap between neighbours" {
+    let g = layer_graph(1500, [])
+    for i in 1u64..1500 {
+        g.edges.push(GEdge { from: i - 1, to: i, label: .None, minlen: 1 })
+    }
+    let p = layer_test_layout(g)?
+    assert p.centers.len() == 1500
+    for i in 1..p.centers.len() {
+        assert p.centers[i].x == 30.0
+        assert p.centers[i].y - p.centers[i - 1].y == 70.0
+    }
+}

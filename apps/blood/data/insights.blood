@@ -1,0 +1,336 @@
+namespace data.insights
+
+@derive(Copy)
+pub struct Asked {
+    pub item: view data.MergeRequest,
+    pub since: data.Date,
+}
+
+priv const SMALL: [str; 10] = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+
+priv fn words(n: u64) -> str { if n < SMALL.len() { SMALL[n].clone() } else { "$n" } }
+
+priv fn part(n: u64, whole: u64) -> str { if whole > 9 { "$n" } else { words(n) } }
+
+priv fn capitalized(text: str) -> str { data.mine.first_letter(text, true) }
+
+priv fn counted(n: u64, noun: str) -> str { if n == 1 { "${words(n)} $noun" } else { "${words(n)} ${noun}s" } }
+
+priv fn ceil_div(a: u64, b: u64) -> u64 { (a + b - 1) / b }
+
+priv const STEPS: [u64; 4] = [1, 2, 5, 10]
+
+pub fn axis_top(most: u64) -> u64 {
+    let top: u64 = std.num.max(most, 3)
+    let quarter: u64 = ceil_div(top, 4)
+    let power: u64 = 1
+    while power * 10 <= quarter { power *= 10 }
+    let step: u64 = quarter
+    for m in STEPS {
+        if m * power >= quarter {
+            step = m * power
+            break
+        }
+    }
+    ceil_div(top, step) * step
+}
+
+@derive(Copy, Eq, Show)
+pub enum Age {
+    Today
+    Recent
+    Days
+    Week
+    Older
+}
+
+pub const AGES: [Age; 5] = [.Today, .Recent, .Days, .Week, .Older]
+
+pub fn Age.of(days: i64) -> Age {
+    if days <= 0 { return .Today }
+    if days <= 2 { return .Recent }
+    if days <= 6 { return .Days }
+    if days <= 13 { .Week } else { .Older }
+}
+
+priv fn Age.place(a: Age) -> u64 {
+    match a {
+        .Today => 0,
+        .Recent => 1,
+        .Days => 2,
+        .Week => 3,
+        .Older => 4,
+    }
+}
+
+pub fn Age.label(a: Age) -> str {
+    match a {
+        .Today => "Today",
+        .Recent => "1–2 days",
+        .Days => "3–6 days",
+        .Week => "7–13 days",
+        .Older => "14+ days",
+    }
+}
+
+pub fn Age.stale(a: Age) -> bool { !(a is .Today | .Recent) }
+
+@derive(Copy, Eq, Show)
+pub struct Ages {
+    pub counts: [u64; 5] = [0, 0, 0, 0, 0],
+    pub guessed: u64 = 0,
+}
+
+pub fn ages(asked: [Asked], now: data.Date, zone: time.TimeZone) -> Ages {
+    let ages = Ages {}
+    let today: i64 = now.local_day(zone)
+    for a in asked {
+        ages.counts[Age.of(today - a.since.local_day(zone)).place()] += 1
+        if a.item.requested_at_is_guess && a.since == a.item.requested_at { ages.guessed += 1 }
+    }
+    ages
+}
+
+pub fn Ages.total(a: Ages) -> u64 {
+    let n: u64 = 0
+    for count in a.counts { n += count }
+    n
+}
+
+pub fn Ages.stale(a: Ages) -> u64 {
+    let n: u64 = 0
+    for i in a.marks() { n += a.counts[i] }
+    n
+}
+
+pub fn Ages.marks(a: Ages) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for age in AGES {
+        if age.stale() && a.counts[age.place()] > 0 { out.push(age.place()) }
+    }
+    out
+}
+
+pub fn Ages.headline(a: Ages, noun: str) -> Option<str> {
+    let total: u64 = a.total()
+    let stale: u64 = a.stale()
+    let long: str = "three days or more"
+    if total == 0 { return .None }
+    let when: str = if a.counts[0] == total { "today" } else { "within the last two days" }
+    if total == 1 { return .Some(if stale == 0 { "The one $noun waiting on you came in $when." } else { "The one $noun waiting on you has waited $long." }) }
+    let all: str = counted(total, noun)
+    if stale == 0 { return .Some("All $all waiting on you came in $when.") }
+    if stale == total { return .Some("All $all waiting on you have waited $long.") }
+    if stale == 1 { return .Some("One of the $all waiting on you has waited $long.") }
+    .Some("${capitalized(part(stale, total))} of the $all waiting on you have waited $long.")
+}
+
+@derive(Eq, Show)
+pub struct Author {
+    pub person: data.Person,
+    pub forge: data.Forge,
+    pub count: u64,
+}
+
+pub fn Author.first_name(a: Author) -> str { data.mine.first_name(a.person.name) }
+
+@derive(Eq, Show)
+pub struct Authors {
+    pub top: Vec<Author> = [],
+    pub people: u64 = 0,
+    pub requests: u64 = 0,
+    pub runner_up: u64 = 0,
+}
+
+@derive(Copy, Eq, Show)
+pub struct Rest {
+    pub people: u64,
+    pub requests: u64,
+}
+
+pub fn authors(asked: [Asked], most: u64) -> Authors {
+    let all: Vec<Author> = []
+    for a in asked {
+        let person: view data.Person = a.item.author
+        if all.find_index({ x => x.forge == a.item.forge && x.person.username == person.username }) is .Some(i) {
+            all[i].count += 1
+        } else {
+            all.push(Author { person: person.to_owned(), forge: a.item.forge, count: 1 })
+        }
+    }
+    all.sort_by { a, b =>
+        b.count.cmp(a.count)
+            .then(data.lowercase(a.person.name).cmp(data.lowercase(b.person.name)))
+            .then(a.person.username.cmp(b.person.username))
+            .then(a.forge.raw().cmp(b.forge.raw()))
+    }
+    let out = Authors { people: all.len(), requests: asked.len(), runner_up: if all.len() > 1 { all[1].count } else { 0 } }
+    all.truncate(most)
+    out.top = all
+    out
+}
+
+pub fn Authors.rest(a: Authors) -> Rest {
+    let shown: u64 = 0
+    for author in a.top { shown += author.count }
+    Rest { people: a.people - a.top.len(), requests: a.requests - shown }
+}
+
+pub fn Authors.leader(a: Authors) -> Option<view Author> from { a } {
+    let .Some(first) = a.top.get_view(0) else { return .None }
+    if a.people > 1 && first.count > a.runner_up { .Some(first) } else { .None }
+}
+
+pub fn Authors.rest_line(a: Authors) -> Option<str> {
+    let left = a.rest()
+    match left.people {
+        0 => .None,
+        1 => .Some("One more person has ${words(left.requests)}."),
+        people => .Some("${capitalized(words(people))} more people have ${words(left.requests)} between them."),
+    }
+}
+
+pub fn Authors.marks(a: Authors) -> Vec<u64> {
+    if a.top.is_empty() { return [] }
+    if a.people == 1 || a.top[0].count > a.runner_up { [0] } else { [] }
+}
+
+pub fn Authors.headline(a: Authors, noun: str) -> Option<str> {
+    if a.top.is_empty() { return .None }
+    let first: view Author = a.top[0]
+    let name: view str = first.person.name
+    if a.people == 1 { return .Some("Everything waiting on you is from $name.") }
+    if first.count == 1 { return .Some("Each of the ${counted(a.requests, noun)} waiting on you is from a different person.") }
+    let each: str = counted(first.count, noun)
+    if first.count > a.runner_up { return .Some("$name has the most waiting on you: $each.") }
+    let leaders: u64 = 0
+    while leaders < a.top.len() && a.top[leaders].count == first.count { leaders += 1 }
+    if leaders == a.top.len() && a.people > a.top.len() { return .Some("Nobody has more than $each waiting on you.") }
+    if leaders == 2 { return .Some("$name and ${a.top[1].person.name} each have $each waiting on you.") }
+    .Some("${capitalized(words(leaders))} people each have $each waiting on you.")
+}
+
+@derive(Copy, Eq, Show)
+pub struct StandingCount {
+    pub standing: data.mine.Standing,
+    pub count: u64,
+}
+
+@derive(Eq, Show)
+pub struct Standings {
+    pub counts: Vec<StandingCount>,
+}
+
+priv const STANDING_ORDER: [data.mine.Standing; 6] = [.Ready, .NeedsYou, .Quiet, .Waiting, .Held, .Draft]
+
+pub fn standings(all: [data.mine.Standing]) -> Standings {
+    let counts: Vec<StandingCount> = []
+    for standing in STANDING_ORDER {
+        let count: u64 = 0
+        for s in all {
+            if s == standing { count += 1 }
+        }
+        if count > 0 { counts.push(StandingCount { standing, count }) }
+    }
+    Standings { counts }
+}
+
+pub fn Standings.total(s: Standings) -> u64 {
+    let n: u64 = 0
+    for c in s.counts { n += c.count }
+    n
+}
+
+pub fn Standings.on_me(s: Standings) -> u64 {
+    let n: u64 = 0
+    for i in s.marks() { n += s.counts[i].count }
+    n
+}
+
+pub fn Standings.marks(s: Standings) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..s.counts.len() {
+        if s.counts[i].standing.on_me() { out.push(i) }
+    }
+    out
+}
+
+pub fn Standings.headline(s: Standings, noun: str) -> Option<str> {
+    let total: u64 = s.total()
+    let mine: u64 = s.on_me()
+    if total == 0 { return .None }
+    if total == 1 { return .Some(if mine == 0 { "Your one open $noun is waiting on someone else." } else { "Your one open $noun is your move." }) }
+    let all: str = counted(total, "open $noun")
+    if mine == 0 { return .Some("None of your $all is your move.") }
+    if mine == total { return .Some("All ${words(total)} of your open ${noun}s are your move.") }
+    if mine == 1 { return .Some("One of your $all is your move.") }
+    .Some("${capitalized(part(mine, total))} of your $all are your move.")
+}
+
+pub const PACE_MIN_DAYS: i64 = 7
+
+@derive(Copy, Eq, Show)
+pub struct Day {
+    pub day: i64,
+    pub count: u64,
+}
+
+@derive(Eq, Show)
+pub struct Pace {
+    pub days: Vec<Day>,
+}
+
+pub fn pace(reviews: [data.Date], window: i64, as_of: data.Date, zone: time.TimeZone) -> Option<Pace> {
+    if window < PACE_MIN_DAYS { return .None }
+    let first: i64 = as_of.local_day(zone) - window + 1
+    let days: Vec<Day> = []
+    for i in 0i64..window { days.push(Day { day: first + i, count: 0 }) }
+    for at in reviews {
+        let day: i64 = at.local_day(zone)
+        if day >= first && day - first < window { days[(day - first).to_u64()].count += 1 }
+    }
+    .Some(Pace { days })
+}
+
+pub fn Pace.total(p: Pace) -> u64 {
+    let n: u64 = 0
+    for d in p.days { n += d.count }
+    n
+}
+
+priv fn Pace.most(p: Pace) -> Option<u64> {
+    let most: u64 = 0
+    let at: Option<u64> = .None
+    for i in 0..p.days.len() {
+        let count: u64 = p.days[i].count
+        if count > most {
+            most = count
+            at = .Some(i)
+        } else if count == most {
+            at = .None
+        }
+    }
+    if most >= 2 { at } else { .None }
+}
+
+pub fn Pace.busiest(p: Pace) -> Option<Day> { if p.most() is .Some(i) { .Some(p.days[i]) } else { .None } }
+
+pub fn Pace.marks(p: Pace) -> Vec<u64> { if p.most() is .Some(i) && p.days[i].count < p.total() { [i] } else { [] } }
+
+priv const MONTHS: [str; 12] =
+    ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+priv fn date_name(at: i64) -> str {
+    let date = std.time.civil_from_days(at)
+    let day: u8 = date.day
+    let month: u8 = date.month
+    "$day ${MONTHS[month.to_u64() - 1]}"
+}
+
+pub fn Pace.headline(p: Pace, noun: str) -> Option<str> {
+    let total: u64 = p.total()
+    if total == 0 { return .None }
+    let said: str = "You reviewed ${counted(total, noun)} in the last ${p.days.len()} days"
+    if p.busiest() is .Some(d) && d.count < total { return .Some("$said, ${part(d.count, total)} of them on ${date_name(d.day)}.") }
+    .Some("$said.")
+}

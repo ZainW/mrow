@@ -1,0 +1,367 @@
+namespace ask
+
+test "Cursor remembers its session and models even when ask mode fails" {
+    let s = AskStore.new(data.Prefs {}, "", false)
+    s.ask("x", "Why?", 0.0)
+    let _ = s.poll("x", .None, [], [], true, 1.0)
+    let p = Protocol { start: .{ agent: .Cursor, folder: "/" } }
+    let _ = p.begin()
+    let _ = p.line(r#"{"id":1,"result":{}}"#)
+    for line in [r#"{"id":2,"result":{"sessionId":"s","configOptions":[{"id":"model","options":[{"value":"auto"}]}]}}"#, r#"{"id":3,"error":{"message":"no ask mode"}}"#] {
+        let out = p.line(line)
+        for event in move out.events { s.receive(.{ key: .{ chat: "x" }, event }, 2.0) }
+    }
+    assert s.roster(.Cursor).models[0].id == "auto"
+    assert s.chat("x") is .Some(c) && c.session.is_none() && !c.shared_context && c.entries[1].text == "no ask mode"
+    let prefs = data.Prefs {}
+    assert s.save(mut prefs)? && prefs.ask_sessions.get("x")? == "cursor\ts"
+    assert !s.requests.any({ r => r.input is .Send(.Prompt(_)) })
+}
+
+priv fn store() -> AskStore {
+    let s = AskStore.new(data.Prefs {}, "/home/robin", true)
+    s.remembers_sessions = false
+    s
+}
+
+test "tool titles drop the clone path" {
+    let home = "/home/robin"
+    let clone = Option.Some("$home/code/app")
+    assert tool_title("Read code/app/src/x.ts (1 - 9)", clone, home) == "Read src/x.ts (1 - 9)"
+    assert tool_title("Read $home/code/app/src/x.ts", clone, home) == "Read src/x.ts"
+}
+
+test "saved chats show only the question" {
+    let c = Chat { id: "x" }
+    c.update(.Chunk(.Question, "context…\n${ask.context.END}\n\nWhy?"), "", 0.0)
+    c.trim_context()
+    assert c.entries.len() == 2 && c.entries[0].kind == .Context && c.entries[1].text == "Why?"
+}
+
+test "steering stops the turn and sends next" {
+    let s = store()
+    s.insert_fixture("mr", .None, [(.Question, "Why?", 5.0), (.Answer, "Because", 1.0)], .Working, 10.0)
+    s.steer("mr", "  Look at the tests instead ")
+    s.steer("mr", "and the docs")
+    assert s.chat("mr") is .Some(c) && c.steer == .Some("Look at the tests instead\n\nand the docs")
+    let _ = s.chats.modify("mr") { mut c => c.draft = "half typed" }
+    s.receive(.{ key: .{ chat: "mr" }, event: .Answered("cancelled") }, 11.0)
+    let c = s.chats.get("mr")?
+    let texts = c.entries.filter({ e => e.kind != .Context }).map { e => (e.kind.clone(), e.text.clone()) }
+    assert texts.len() == 4 && texts[2] == (EntryKind.Note, "Interrupted") && texts[3] == (EntryKind.Question, "Look at the tests instead\n\nand the docs")
+    assert c.phase == .Starting && c.steer.is_none() && c.draft == "half typed"
+}
+
+test "stopping returns a steer to the composer" {
+    let s = store()
+    s.insert_fixture("mr", .None, [(.Question, "Why?", 5.0)], .Working, 10.0)
+    s.steer("mr", "Actually, never mind")
+    s.stop("mr", 11.0)
+    let c = s.chats.get("mr")?
+    assert c.steer.is_none() && c.draft == "Actually, never mind"
+}
+
+test "an agent exiting between ready and prompt leaves the chat retryable" {
+    let s = AskStore.new(data.Prefs { ask_agent: "claude" }, "", false)
+    s.ask("x", "Why?", 0.0)
+    let _ = s.poll("x", .None, [], [], true, 1.0)
+    s.receive(.{ key: .{ chat: "x" }, event: .Ready("s", .{}) }, 2.0)
+    s.receive(.{ key: .{ chat: "x" }, event: .Exited }, 2.0)
+    let c = s.chats.get("x")?
+    assert !c.stoppable()
+    assert c.entries[1].kind == .Failure && c.session.is_none()
+    s.retry("x", 3.0)
+    let _ = s.poll("x", .None, [], [], true, 4.0)
+    assert s.jobs.len() == 1 && s.jobs[0].key.generation == 1
+}
+
+test "an idle exit keeps the session until the next request" {
+    for agent in ALL {
+        let s = AskStore.new(data.Prefs { ask_agent: agent.raw() }, "", false)
+        let key = Key { chat: "x" }
+        s.ask("x", "first", 0.0)
+        let _ = s.poll("x", .None, [], [], true, 1.0)
+        s.jobs.clear()
+        let events: Vec<Event> = [.Ready("saved", .{}), .Working, .Answered("end_turn"), .Exited]
+        for event in move events {
+            s.receive(.{ key: key.clone(), event }, 2.0)
+        }
+        assert s.chat("x") is .Some(c) && c.session == .Some("saved") && c.shared_context && c.phase == .Idle
+        s.requests.clear()
+        s.ask("x", "next", 3.0)
+        let _ = s.poll("x", .None, [], [], true, 4.0)
+        if agent.shared() {
+            assert s.jobs.len() == 1 && s.requests.is_empty()
+            let client = Client { agent, generation: 2 }
+            let .Launch(open, _) = s.jobs[0].work else { assert false; continue }
+            let hello = client.add(key.clone(), open.clone())
+            assert hello.lines.len() == 1 && hello.lines[0].contains("initialize")
+            let replies = client.line(r#"{"id":1,"result":{}}"#)
+            assert replies.len() == 1 && replies[0].output.lines.is_empty()
+            s.receive(.{ key: key.clone(), event: replies[0].output.events[0].clone() }, 5.0)
+            assert s.requests.len() == 1 && s.requests[0].input is .Send(.Prompt(parts)) && parts == ["next"]
+            let question = client.command(0, .Prompt(["next"]))
+            assert question.lines[0].contains("session/prompt") && question.lines[0].contains("\"sessionId\":\"saved\"")
+        } else {
+            let chat = s.chats.get("x")?
+            assert chat.session.is_none() && chat.phase == .Idle && chat.entries[2].text == "${agent.process()} stopped."
+            assert s.jobs.is_empty()
+        }
+    }
+}
+
+test "an exit during a picker change leaves the chat idle and the next setting restarts ACP" {
+    let s = AskStore.new(data.Prefs {}, "", false)
+    let key = Key { chat: "x" }
+    s.ask("x", "first", 0.0)
+    let _ = s.poll("x", .None, [], [], true, 1.0)
+    s.receive(.{ key: key.clone(), event: .Ready("saved", .{ models: [.{ id: "m" }] }) }, 1.0)
+    s.receive(.{ key: key.clone(), event: .Answered("end_turn") }, 2.0)
+    s.jobs.clear()
+    s.requests.clear()
+    s.choose_model("m", .Some("x"), 3.0)
+    let p = Protocol { start: .{ agent: .Cursor, folder: "/", session: "saved" }, stage: .Ready }
+    let _ = p.command(.Set("model", "m"))
+    let out = p.exit("")
+    for event in move out.events { s.receive(.{ key: key.clone(), event }, 3.0) }
+    assert s.chat("x") is .Some(c) && c.phase == .Idle && c.session == .Some("saved") && c.entries.len() == 1
+    s.choose_model("m", .Some("x"), 4.0)
+    assert s.jobs.len() == 1 && s.requests.len() == 1
+    s.receive(.{ key, event: .Ready("saved", .{}) }, 5.0)
+    assert s.requests.len() == 2 && s.requests[1].input is .Send(.Set("model", "m"))
+}
+
+test "stop cancels a working turn and keeps its session for the next question" {
+    let s = AskStore.new(data.Prefs { ask_agent: "claude" }, "", false)
+    for id in ["first", "second"] {
+        s.ask(id, "question", 0.0)
+        let _ = s.poll(id, .None, [], [], true, 1.0)
+    }
+    assert s.chat("first") is .Some(c) && !c.stoppable()
+    s.receive(.{ key: .{ chat: "second" }, event: .Ready("s", .{}) }, 3.0)
+    assert s.requests.any({ r => r.input is .Send(.Prompt(_)) })
+    s.receive(.{ key: .{ chat: "second" }, event: .Working }, 4.0)
+    s.stop("second", 4.0)
+    assert s.requests.len() == 2 && s.requests[1].key.chat == "second" && s.requests[1].input is .Send(.Interrupt)
+    s.receive(.{ key: .{ chat: "second" }, event: .Answered("cancelled") }, 5.0)
+    assert s.chat("second") is .Some(c) && c.session == .Some("s") && c.phase == .Idle
+    s.ask("second", "next", 6.0)
+    let _ = s.poll("second", .None, [], [], true, 6.0)
+    assert s.requests[2].input is .Send(.Prompt(parts)) && parts == ["next"]
+}
+
+priv fn workspace_result(n: u64, folder: str) -> Landed {
+    .{ key: .{ chat: "x" }, result: .Workspace(n, .Ok(.{ folder: folder.clone() })) }
+}
+
+test "stopping while the checkout is made drops the question" {
+    let s = store()
+    s.ask("x", "Fix the threads", 1.0)
+    let _ = s.chats.modify("x") { mut c =>
+        c.reach = .Edit
+        c.prepares = 1
+        c.preparing = .Some(1)
+    }
+    assert s.chat("x") is .Some(c) && c.stoppable() && c.preparing()
+    s.stop("x", 2.0)
+    let after = s.chats.get("x")?
+    assert after.phase == .Idle && after.pending.is_none() && !after.stoppable() && after.preparing.is_none()
+    assert after.entries.map({ e => e.kind.clone() }) == [.Question, .Note]
+    s.land(workspace_result(1, "/tmp/mrow-blood-late"), 3.0)
+    s.land(.{ key: .{ chat: "x" }, result: .Workspace(1, .Err(data.Failed.new("Couldn’t check out x"))) }, 4.0)
+    let late = s.chats.get("x")?
+    assert late.workspace.is_none() && late.reach == .Edit && late.entries.len() == after.entries.len() && late.phase == .Idle
+    s.ask("x", "Fix the threads, please", 5.0)
+    let _ = s.chats.modify("x") { mut c =>
+        c.prepares = 2
+        c.preparing = .Some(2)
+    }
+    s.land(workspace_result(1, "/tmp/mrow-blood-late"), 6.0)
+    assert s.chat("x") is .Some(c) && c.preparing == .Some(2) && c.workspace.is_none()
+    s.land(workspace_result(2, "/tmp/mrow-blood-fresh"), 7.0)
+    let done = s.chats.get("x")?
+    assert done.preparing.is_none() && done.workspace is .Some(w) && w.folder == "/tmp/mrow-blood-fresh"
+}
+
+priv fn moved(exists: bool) -> Landed {
+    .{ key: .{ chat: "x" }, result: .Checkout(.{
+        path: .Some("/tmp/mrow-blood-clone"), exists,
+        saved: .Some(.{ agent: .Claude, session: "s1", folder: .Some("/tmp/mrow-blood-moved") })
+    }) }
+}
+
+test "a saved checkout thats gone starts over to read" {
+    let s = store()
+    s.land(moved(false), 0.0)
+    let c = s.chats.get("x")?
+    assert c.reach == .Read && c.workspace.is_none() && c.session.is_none() && c.phase == .Idle
+    assert c.folder() == .Some("/tmp/mrow-blood-clone")
+    assert c.entries.any({ e => e.kind == .Note && e.text.contains("is gone") }) && !c.edits()
+}
+
+test "a saved checkout on another branch reopens there to read" {
+    let s = store()
+    s.land(moved(true), 0.0)
+    let c = s.chats.get("x")?
+    assert c.reach == .Read && c.workspace.is_none() && c.session == .Some("s1") && c.reopening
+    let _ = s.poll("x", .None, [], [], true, 1.0)
+    let failed = s.chats.get("x")?
+    assert failed.session.is_none() && !failed.reopening && failed.entries.len() == 1
+    assert failed.entries[0].kind == .Note && failed.entries[0].text.contains("only reads")
+}
+
+test "opencode only reads" {
+    let s = AskStore.new(data.Prefs { ask_can_edit: true }, "", true)
+    for (agent, edits) in [(AgentKind.Opencode, false), (AgentKind.Claude, true)] {
+        s.agent = agent
+        s.insert_fixture(agent.raw(), .Some("/tmp/mrow-blood-clone"), [], .Idle, 0.0)
+        let _ = s.chats.modify(agent.raw()) { mut c => c.mine = true }
+        let c = s.chats.get(agent.raw())?
+        assert c.edits() == edits && c.agent_only_reads() == !edits
+        s.ask(agent.raw(), "Fix it", 1.0)
+        assert s.chats.get(agent.raw())?.reach == (if edits { Reach.Edit } else { Reach.Read })
+    }
+}
+
+test "a late answer cannot cross a generation and a declined call stays declined" {
+    let s = store()
+    s.insert_fixture("x", .Some("/home/robin/code/app"), [], .Working, 0.0)
+    let updates: Vec<Update> = [.Chunk(.Answer, "yes"), .Chunk(.Answer, "!"), .Tool(.Some("t"), "edit", "Edit code/app/src/x", .None),
+        .Declined("t", "edit", false), .Change("t", .None, .Some(true))]
+    for u in move updates { s.receive(.{ key: .{ chat: "x" }, event: .Update(u) }, 1.0) }
+    let c = s.chats.get("x")?
+    assert c.entries.len() == 3 && c.entries[0].text == "yes!"
+    assert c.entries[1].text == "Edit src/x" && c.entries[1].kind is .Tool { done: .Some(false), .. }
+    s.new_chat("x")
+    s.receive(.{ key: .{ chat: "x" }, event: .Update(.Chunk(.Answer, "late")) }, 2.0)
+    assert s.chats.get("x")?.is_empty()
+}
+
+test "settings round trip rosters, last four models and older session ids" {
+    let prefs = data.Prefs { ask_model: "sonnet[context=300k]" }
+    let s = AskStore.new(prefs, "", true)
+    assert s.roster(.Cursor).model == "sonnet"
+    s.choose_agent(.Claude, .None, 1.0)
+    for model in ["one", "two", "three", "four", "five", "three"] { s.choose_model(model, .None, 1.0) }
+    s.choose_effort("high", .None)
+    prefs.checkouts.insert("other/repo", "/elsewhere")
+    prefs.ask_sessions.insert("another", "pi\tanother")
+    assert s.save(mut prefs)?
+    assert prefs.ask_rosters.len() == 1 && prefs.checkouts.get("other/repo")? == "/elsewhere"
+    assert prefs.ask_sessions.get("another")? == "pi\tanother" && !s.save(mut prefs)?
+    let fresh = AskStore.new(data.Prefs.decode(prefs.encode())?, "", true)
+    assert fresh.agent == .Claude
+    assert fresh.roster(.Claude).recent == ["three", "five", "four", "two"]
+    assert fresh.roster(.Claude).chosen_efforts.get("three")? == "high"
+    assert Saved.parse("legacy") is .Some(old) && old.agent == .Cursor && old.session == "legacy"
+    assert Saved.parse("pi\tabc\t/checkout") is .Some(saved) && saved.agent == .Pi && saved.folder == .Some("/checkout")
+}
+
+test "refreshing the catalog rejects a stale reply and never sends a prompt" {
+    let s = AskStore.new(data.Prefs { ask_agent: "pi" }, "", false)
+    let now = unix_seconds(data.Date.from_ms(1250))
+    assert now == 1.25
+    s.load_models(.Pi, false, now)
+    let first = s.jobs[0].key.clone()
+    assert first.catalog == .Some(.Pi) && s.catalog(.Pi).loading
+    s.receive(.{ key: first.clone(), event: .Ready("one", .{ current: .Some("a/b"), models: [.{ id: "a/b" }, .{ id: "a/c" }] }) }, now)
+    assert s.roster(.Pi).model == "a/b" && s.catalog(.Pi).active.is_some()
+    s.load_models(.Pi, false, now + 1.0)
+    assert s.jobs.len() == 1 && s.requests.is_empty()
+    s.choose_model("a/c", .None, now)
+    s.describe(.Pi, now)
+    assert s.requests.len() == 1
+    assert s.requests[0].input is .Send(.Set("model", "a/c"))
+    s.load_models(.Pi, false, now + 86401.0)
+    assert s.jobs.len() == 2 && s.requests.len() == 1
+    s.receive(.{ key: first, event: .Failed("old") }, now)
+    assert s.catalog(.Pi).loading && s.catalog(.Pi).error.is_none()
+    let second = s.jobs[1].key.clone()
+    s.receive(.{ key: second, event: .Ready("two", .{}) }, now)
+    assert s.requests[1].input is .Send(.Stop)
+    assert s.catalog(.Pi).error == .Some(AgentKind.Pi.sign_in())
+    s.load_models(.Pi, false, now + 86402.0)
+    assert !s.catalog(.Pi).loading && s.jobs.len() == 2
+    s.load_models(.Pi, true, now + 86402.0)
+    assert s.catalog(.Pi).loading && s.jobs.len() == 3
+    assert !s.requests.any({ r => r.input is .Send(.Prompt(_)) })
+}
+
+test "a model notification cannot release a prompt before configuration finishes" {
+    let s = AskStore.new(data.Prefs { ask_models: [std.json.Value.parse(r#"{"id":"claude-sonnet-5-5","name":"Sonnet"}"#)?] }, "", false)
+    s.ask("x", "Why?", 0.0)
+    let _ = s.poll("x", .None, [], [], true, 1.0)
+    let key = Key { chat: "x" }
+    let model = AgentKind.Cursor.default_model()
+    s.receive(.{ key: key.clone(), event: .Ready("s", .{ current: .Some("auto"), models: [.{ id: model.clone() }] }) }, 1.0)
+    assert s.requests.len() == 1 && s.requests[0].input is .Send(.Set("model", _))
+    s.receive(.{ key: key.clone(), event: .Changed(.{ current: .Some(model.clone()) }) }, 2.0)
+    assert s.requests.len() == 1
+    s.receive(.{ key: key.clone(), event: .Options(.{ current: .Some(model), effort: .{
+        config_id: "thought", current: "low", values: [.{ value: "medium", name: "Medium" }]
+    } }) }, 3.0)
+    assert s.requests[1].input is .Send(.Set("thought", "medium"))
+    s.receive(.{ key, event: .Options(.{}) }, 4.0)
+    assert s.requests.len() == 3 && s.requests[2].input is .Send(.Prompt(parts)) && parts == ["Why?"]
+}
+
+test "a failed refresh keeps the catalog and describing retries once on a fresh session" {
+    let s = AskStore.new(data.Prefs {}, "", false)
+    s.load_models(.Cursor, true, 1.0)
+    let first = s.jobs[0].key.clone()
+    s.receive(.{ key: first.clone(), event: .Ready("s", .{ models: [.{ id: "other" }] }) }, 2.0)
+    s.load_models(.Cursor, true, 3.0)
+    let second = s.jobs[1].key.clone()
+    s.receive(.{ key: second.clone(), event: .Failed("failed") }, 4.0)
+    s.receive(.{ key: second, event: .Exited }, 4.0)
+    s.choose_model("other", .None, 5.0)
+    assert s.requests.len() == 1 && s.requests[0].key == first && s.requests[0].input is .Send(.Set("model", "other"))
+    s.receive(.{ key: first, event: .SettingFailed("try again") }, 6.0)
+    assert s.notices.is_empty()
+    assert !s.catalog(.Cursor).loading && s.catalog(.Cursor).describing == .Some("other")
+    let third = s.jobs[2].key.clone()
+    s.receive(.{ key: third.clone(), event: .Ready("replacement", .{ model_id: "picker" }) }, 7.0)
+    assert s.requests[2].input is .Send(.Set("picker", "other"))
+    s.receive(.{ key: third, event: .SettingFailed("model unavailable") }, 8.0)
+    assert s.jobs.len() == 3 && s.catalog(.Cursor).active.is_none() && s.catalog(.Cursor).describing.is_none()
+    assert s.catalog(.Cursor).error == .Some("model unavailable") && s.notices == ["model unavailable"]
+}
+
+test "an idle catalog exit still spends the first description attempt on its session" {
+    for agent in ALL {
+        let s = AskStore.new(data.Prefs { ask_agent: agent.raw() }, "", false)
+        s.load_models(agent, true, 1.0)
+        let key = s.jobs[0].key.clone()
+        s.receive(.{ key: key.clone(), event: .Ready("old", .{ models: [.{ id: "a/b" }] }) }, 2.0)
+        s.receive(.{ key, event: .Exited }, 3.0)
+        s.choose_model("a/b", .None, 4.0)
+        let prior = if agent.shared() { "old" } else { "" }
+        assert s.jobs[1].work is .Launch(o, _) && o.session == prior
+        let next = s.jobs[1].key.clone()
+        s.receive(.{ key: next, event: .Failed("gone") }, 5.0)
+        if agent.shared() {
+            assert s.jobs[2].work is .Launch(o, _) && o.session.is_empty()
+            let fresh = s.jobs[2].key.clone()
+            s.receive(.{ key: fresh, event: .Failed("gone") }, 6.0)
+        } else { assert s.jobs.len() == 2 }
+        assert s.catalog(agent).describing.is_none() && s.catalog(agent).error == .Some("gone") && s.notices == ["gone"]
+    }
+}
+test "the first question uses the choice known before the model list arrived" {
+    let s = AskStore.new(data.Prefs {}, "", false)
+    s.ask("x", "Why?", 0.0)
+    let _ = s.poll("x", .None, [], [], true, 1.0)
+    let key = Key { chat: "x" }
+    s.receive(.{ key: key.clone(), event: .Ready("s", .{ current: .Some("auto"), models: [.{ id: AgentKind.Cursor.default_model() }] }) }, 2.0)
+    assert s.requests.len() == 1 && s.requests[0].input is .Send(.Prompt(_))
+    s.receive(.{ key, event: .Changed(.{ current: .Some("other"), models: [.{ id: "other" }] }) }, 10.0)
+    assert s.roster(.Cursor).fetched == 2.0 && s.roster(.Cursor).chosen_model().is_some()
+}
+
+test "read-only offers no edit, whatever settings says" {
+    let s = AskStore.new(data.Prefs { ask_can_edit: true }, "", true)
+    s.only_read()
+    assert !s.can_edit
+    assert !s.settings(data.Prefs { ask_can_edit: true })
+    assert !s.can_edit
+}

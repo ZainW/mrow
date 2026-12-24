@@ -1,0 +1,241 @@
+namespace ask
+
+@derive(Copy, Eq, Hash)
+pub enum Stage { Starting, Ready, Answering, Steering, Interrupted, Stopping, Exited }
+
+@derive(Copy, Eq)
+pub enum Action { Ready, Prompt, Steer, Interrupt, Finish, Stop, Exit, Restart, Update }
+
+pub fn transition(stage: Stage, action: Action) -> Option<Stage> {
+    match action {
+        .Ready if stage == .Starting => .Some(.Ready)
+        .Prompt if stage == .Ready => .Some(.Answering)
+        .Steer if stage == .Answering => .Some(.Steering)
+        .Interrupt if stage is .Answering | .Steering => .Some(.Interrupted)
+        .Finish if stage is .Answering | .Steering | .Interrupted => .Some(.Ready)
+        .Update if stage != .Stopping && stage != .Exited => .Some(stage)
+        .Stop if stage != .Exited && stage != .Stopping => .Some(.Stopping)
+        .Exit if stage != .Exited => .Some(.Exited)
+        .Restart if stage == .Exited => .Some(.Starting)
+        _ => .None
+    }
+}
+
+@derive(Eq)
+pub enum EntryKind {
+    Question, Answer, Thought, Tool { kind: str, done: Option<bool> }, Context, Declined, Note, Failure
+}
+
+@derive(Eq)
+pub enum Update {
+    Chunk(EntryKind, str)
+    Tool(Option<str>, str, str, Option<bool>)
+    Change(str, Option<str>, Option<bool>)
+    Declined(str, str, bool)
+}
+
+pub enum Event {
+    NeedProcess(Open)
+    Opened(str, ask.model.Config)
+    Ready(str, ask.model.Config)
+    Options(ask.model.Config)
+    SettingFailed(str)
+    PermissionDenied(AgentKind)
+    Changed(ask.model.Config)
+    Update(Update)
+    Working
+    Answered(str)
+    Failed(str)
+    Exited
+}
+
+pub struct Output {
+    pub lines: Vec<str> = []
+    pub events: Vec<Event> = []
+    pub checks: Vec<Permission> = []
+}
+
+pub struct Permission {
+    pub id: str
+    pub tool: str
+    pub kind: str
+    pub paths: Vec<str> = []
+    pub input: str = "{}"
+    pub otherwise: bool = false
+    pub allow: str = ""
+    pub deny: str = ""
+    pub detached: Option<(Reach, str)> = .None
+}
+
+pub fn Permission.allowed(p: Permission, reach: Reach, confined: bool) -> bool {
+    reach.allows(p.kind) && (if p.paths.is_empty() { p.otherwise } else { confined })
+}
+
+pub fn Permission.resolve(p: Permission, folder: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    p.confined(folder, std.sys.Env.var("HOME") ?? "")
+}
+
+pub fn Permission.confined(p: Permission, folder: str, home: str) -> bool needs { std.sys.Fs } {
+    for path in p.paths {
+        if !ask.agents.inside(path, folder, home) { return false }
+    }
+    true
+}
+
+pub struct Open {
+    pub agent: AgentKind
+    pub folder: str
+    pub reach: Reach = .Read
+    pub additional: Option<str> = .None
+    pub session: str = ""
+    pub resume: bool = false
+    pub catalog: bool = false
+    pub transcript: str = ""
+}
+
+pub enum Command { Prompt(Vec<str>), Set(str, str), Steer, Interrupt, Stop }
+
+pub struct Protocol {
+    pub start: Open
+    pub stage: Stage = .Starting
+    pub next: u64 = 0
+    pub acp: ask.acp.State = ask.acp.State {}
+    pub claude: ask.claude.State = ask.claude.State {}
+    pub pi: ask.pi.State = ask.pi.State {}
+    pub declined: u64 = 0
+}
+
+pub fn quote(s: str) -> str { std.json.encode(s) }
+
+pub fn Protocol.begin(mut p: Protocol) -> Output {
+    let out = Output {}
+    match p.start.agent {
+        .Claude => ask.claude.initialize(mut p, mut out)
+        .Pi => ask.pi.initialize(mut p, mut out)
+        _ => ask.acp.initialize(mut p, mut out)
+    }
+    out
+}
+
+pub fn Protocol.ready(mut p: Protocol, move config: ask.model.Config, mut out: Output) {
+    if transition(p.stage, .Ready) is .Some(next) {
+        p.stage = next
+        out.events.push(.Ready(p.start.session.clone(), config))
+    }
+}
+
+pub fn Protocol.finish(mut p: Protocol, reason: str, mut out: Output) {
+    if transition(p.stage, .Finish) is .Some(next) {
+        let cancelled = p.start.agent == .Claude && p.stage != .Answering
+        p.stage = next
+        out.events.push(.Answered(if cancelled { "cancelled" } else { reason.clone() }))
+    }
+}
+
+pub fn Protocol.failed(mut p: Protocol, error: str, mut out: Output) {
+    if p.start.agent == .Claude && p.stage is .Interrupted | .Steering { p.finish("cancelled", mut out) }
+    else {
+        p.stage = if p.stage == .Starting { .Stopping } else { .Ready }
+        let why = if data.is_blank(error) { "${p.start.agent.process()} returned an error." } else { p.start.agent.explain(error) }
+        out.events.push(.Failed(why))
+    }
+}
+
+pub fn Protocol.setting_failed(p: Protocol, error: str, mut out: Output) {
+    let why = if data.is_blank(error) { "${p.start.agent.name()} didn’t accept the setting." } else { p.start.agent.explain(error) }
+    out.events.push(.SettingFailed(why))
+}
+
+pub fn Protocol.command(mut p: Protocol, cmd: Command) -> Output {
+    let out = Output {}
+    if p.stage is .Exited | .Stopping {
+        let ended = "This chat with ${p.start.agent.name()} has ended."
+        if cmd is .Set(_, _) { out.events.push(.SettingFailed(ended)) }
+        else if cmd is .Prompt(_) { out.events.push(.Failed(ended)) }
+        return out
+    }
+    match cmd {
+        .Stop => {
+            if p.start.agent == .Pi { ask.pi.command(mut p, .Interrupt, mut out) }
+            if p.start.agent == .Claude && transition(p.stage, .Finish).is_some() {
+                ask.claude.command(mut p, .Interrupt, mut out)
+            }
+            p.stage = transition(p.stage, .Stop) ?? p.stage
+            return out
+        }
+        .Steer | .Interrupt => {
+            if transition(p.stage, .Finish).is_none() { return out }
+            p.stage = transition(p.stage, if cmd is .Steer { .Steer } else { .Interrupt }) ?? p.stage
+        }
+        .Prompt(_) => {
+            if p.start.agent == .Claude && p.stage is .Interrupted | .Steering {
+                p.claude.stale += 1
+                p.finish("cancelled", mut out)
+            }
+            let .Some(next) = transition(p.stage, .Prompt) else { return out }
+            p.stage = next
+            out.events.push(.Working)
+        }
+        .Set(_, _) => if p.stage == .Starting { return out }
+    }
+    match p.start.agent {
+        .Claude => ask.claude.command(mut p, cmd, mut out)
+        .Pi => ask.pi.command(mut p, cmd, mut out)
+        _ => ask.acp.command(mut p, cmd, mut out)
+    }
+    out
+}
+
+pub fn Protocol.permission(mut p: Protocol, check: Permission, confined: bool) -> Output {
+    let out = Output {}
+    if p.stage is .Stopping | .Exited { return out }
+    let allowed = check.allowed(p.start.reach, confined)
+    if !allowed {
+        p.declined += 1
+        out.events.push(.Update(.Declined(check.tool.clone(), check.kind.clone(), false)))
+    }
+    if p.start.agent == .Claude { ask.claude.respond(check, p.start.reach, allowed, mut out) }
+    else { ask.acp.respond(check, allowed, mut out) }
+    out
+}
+
+pub fn Protocol.line(mut p: Protocol, bytes: [u8]) -> Output {
+    let out = Output {}
+    if p.stage is .Stopping | .Exited { return out }
+    let .Ok(v) = try std.json.Value.parse_bytes(bytes) else { return out }
+    match p.start.agent {
+        .Claude => ask.claude.receive(mut p, v, mut out)
+        .Pi => ask.pi.receive(mut p, v, mut out)
+        _ => ask.acp.receive(mut p, v, mut out)
+    }
+    out
+}
+
+pub fn Protocol.configuring(p: Protocol) -> bool {
+    p.stage == .Ready && match p.start.agent {
+        .Claude => !p.claude.waiting.is_empty()
+        .Pi => !p.pi.waiting.is_empty()
+        _ => !p.acp.waiting.is_empty()
+    }
+}
+
+pub fn Protocol.exit(mut p: Protocol, stderr: str) -> Output {
+    let out = Output {}
+    let .Some(next) = transition(p.stage, .Exit) else { return out }
+    if p.configuring() {
+        out.events.push(.SettingFailed("${p.start.agent.process()} stopped before confirming the setting."))
+    } else if p.stage != .Stopping && p.stage != .Ready {
+        let tail = data.trim(stderr)
+        let n = tail.char_count()
+        if n > 300 { tail = tail[ask.first(tail, n - 300).len()..].clone() }
+        let error = data.trim("${p.start.agent.process()} stopped. $tail")
+        out.events.push(.Failed(if p.start.agent == .Claude { p.start.agent.explain(error) } else { error }))
+    }
+    p.stage = next
+    out.events.push(.Exited)
+    out
+}
+
+pub fn done(status: str) -> Option<bool> {
+    match status { "completed" => .Some(true), "failed" => .Some(false), _ => .None }
+}

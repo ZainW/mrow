@@ -1,0 +1,130 @@
+namespace diagrams
+
+test "max items preserves dummy and depth bounds and applies across diagram types" {
+    let high = Style.dark()
+    high.max_items = MAX_ITEMS_CEILING
+    let seq = "sequenceDiagram\n"
+    let pie = "pie\n"
+    let gantt = "gantt\n"
+    let map = "mindmap\nroot\n"
+    let state = "stateDiagram-v2\n"
+    let classes = "classDiagram\n"
+    let er = "erDiagram\n"
+    for i in 0..450 {
+        seq.push("  A->>B: m$i\n")
+        pie.push("  \"s$i\" : 1\n")
+        gantt.push("  T$i :2024-01-01, 1d\n")
+        map.push("  n$i\n")
+        if i < 220 {
+            state.push("  S$i --> S${i+1}\n")
+            classes.push("  C$i --> C${i+1}\n")
+            er.push("  E$i ||--o{ E${i+1} : r\n")
+        }
+    }
+    let xy = "xychart-beta\n  bar [${std.text.repeat("1, ",449)}1]"
+    for src in [seq,pie,gantt,map,state,classes,er,xy] {
+        assert !supported(src)
+        assert supported(src,high.max_items)
+    }
+}
+
+test "a class name ending in one tilde is unreadable not a panic" {
+    for src in ["classDiagram\n  class A~","classDiagram\n  A~ --> B","classDiagram\n  A~ : +f()"] {
+        assert !supported(src)
+        assert (try diagram(src,Style.dark(),fixed)) is .Err(.NoItems { .. })
+    }
+    assert supported("classDiagram\nA <|-- B")
+}
+
+test "repeated create is skipped without recursing" {
+    let src = "sequenceDiagram\n${std.text.repeat("create ",100000)}participant A\nA->>B: hi"
+    assert (try diagram(src,Style.dark(),fixed)) is .Ok(_)
+    assert (try diagram("sequenceDiagram\ncreate loop x\nA->>B: hi\nend",Style.dark(),fixed)) is .Ok(_)
+}
+
+test "min scale zero fits any width" {
+    let src = "sequenceDiagram\n  autonumber\n  participant B as Browser on a laptop\n  participant E as Edge cache in front\n  participant A as Auth service cluster\n  participant P as Payments API server\n  participant W as Billing worker pool\n  participant S as Search index shard\n  participant L as Long-running audit log\n  B->>E: a request arrives at the edge\n  E->>A: is this session token still valid?\n  A-->>E: yes, here is the account scope\n  E->>P: forward the call with its scope\n  P->>W: enqueue the invoice with the scope\n  W->>S: index the invoice\n  S-->>W: ok\n  W->>L: record the change\n  W-->>P: done\n  P-->>E: the response"
+    let d = parse(src)?
+    let paint = Style.dark()
+    paint.max_width = 420.0
+    let floored = layout(d,paint,fixed)?
+    assert (floored.scale-0.75).abs() < 0.0001 && floored.size().width > room(paint)
+    paint.min_scale = 0.0
+    let fits = layout(d,paint,fixed)?
+    assert fits.size().width <= room(paint)+2.01
+    assert fits.scale < 0.5 && (fits.full.height*fits.scale-fits.size().height).abs() < 0.01
+    paint.max_width = 4000.0
+    let roomy = layout(d,paint,fixed)?
+    assert roomy.scale == 1.0
+    assert !fits.parts.is_empty() && fits.parts.len() == roomy.parts.len()
+    for i in 0..fits.parts.len() {
+        let a: view Part = fits.parts[i]
+        let b: view Part = roomy.parts[i]
+        assert a.key == b.key
+        assert (a.size.width-b.size.width).abs() < 0.01
+        assert (a.size.height-b.size.height).abs() < 0.01
+    }
+    let titled = diagram("---\ntitle: Checkout\n---\n$src",paint,fixed)?
+    assert titled.size().height > roomy.size().height+20.0 && titled.size().width >= roomy.size().width
+}
+
+test "Unicode whitespace separates identifiers and numbers inside statements" {
+    let pairs = [
+        ("sequenceDiagram\nparticipant　A\nA　->>　+B: ping", "sequenceDiagram\nparticipant A\nA ->> +B: ping"),
+        ("pie\n\"Mint\":　2", "pie\n\"Mint\": 2"),
+        ("quadrantChart\nMint: [0.3,　0.4]", "quadrantChart\nMint: [0.3, 0.4]"),
+        ("journey\nPlant:　4", "journey\nPlant: 4"),
+        ("sankey\nRain,Pond,　5", "sankey\nRain,Pond, 5"),
+        ("gitGraph\ncommit id:　\"tea\"", "gitGraph\ncommit id: \"tea\""),
+        ("gantt\nPlant :　2026-03-01,　2d", "gantt\nPlant : 2026-03-01, 2d"),
+        ("C4Context\nPerson　(g, \"Gardener\")", "C4Context\nPerson (g, \"Gardener\")")
+    ]
+    for pair in pairs {
+        let paint = Style.light()
+        assert record(diagram(pair.0,paint,fixed)?) == record(diagram(pair.1,paint,fixed)?)
+    }
+}
+
+test "degenerate fonts keep chart labels finite" {
+    let sources = [
+        "classDiagram\n  class Service {\n    <<interface>>\n    +field\n    +run()\n  }\n  Service --> Repo",
+        "requirementDiagram\n  requirement r {\n    id: 1\n  }\n  element e {\n    type: code\n  }\n  e - verifies -> r",
+        "sequenceDiagram\n  autonumber\n  Alice->>Bob: ping\n  Note over Alice,Bob: sync\n  Bob-->>Alice: pong",
+        "pie showData\n  title Share\n  \"A\" : 60\n  \"B\" : 40",
+        "gitGraph\n  commit id: \"A\" tag: \"v1\"\n  branch dev\n  checkout dev\n  commit id: \"B\"",
+        "quadrantChart\n  title Matrix\n  x-axis Low --> High\n  y-axis Cold --> Hot\n  quadrant-1 Q1\n  quadrant-3 Q3\n  P: [0.5, 0.5]"
+    ]
+    let p = Style.light()
+    for src in sources {
+        let d = parse(src)?
+        for size in [0.5f32,1.0,2.0,std.f32.NAN,-4.0,std.f32.MAX] {
+            for line_height in [0.0f32,1.0,std.f32.NAN,std.f32.MAX] {
+                p.font = Font { size,line_height }
+                let s = layout(d,p,fixed)?
+                assert_finite_scene(s,src)
+                assert !s.labels.is_empty()
+                for l in s.labels {
+                    assert l.font.size >= 0.5 && l.font.size <= 1024.0
+                    assert l.font.weight >= 0.0 && l.font.weight <= 1000.0
+                    assert l.font.line_height >= 0.0 && l.font.line_height <= 4096.0
+                    assert mono_size(l.font).is_finite() && mono_size(l.font) > 0.0
+                }
+            }
+        }
+    }
+}
+
+test "pie legend rows scale with large auto line height" {
+    let paint = Style.light()
+    paint.font = Font { size:std.f32.MAX,line_height:0.0 }
+    let s = diagram("pie showData\n  \"A\" : 60\n  \"B\" : 40",paint,fixed)?
+    assert_finite_scene(s,"pie large auto lh")
+    let a: Option<(f32,f32)> = .None
+    let b: Option<f32> = .None
+    for l in s.labels {
+        if l.text == "A" { a = .Some((l.at.y,l.size.height)) }
+        if l.text == "B" { b = .Some(l.at.y) }
+    }
+    let .Some(row) = a else { assert false; return }
+    assert b is .Some(y) && y >= row.0+row.1 && y-row.0 >= 1024.0
+}

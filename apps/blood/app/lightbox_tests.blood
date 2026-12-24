@@ -1,0 +1,507 @@
+namespace mrow.lightbox
+
+priv const BASE: str = "https://gitlab.example.com/team/ledger/"
+
+priv fn shots(docs: [(str, str)]) -> Vec<Entry> { extract(docs, .Some(BASE)) }
+
+test "pictures and diagrams come in reading order across documents" {
+    let found = shots([
+        ("mr-1", "Before ![first](/uploads/a/one.png) and\n\n```mermaid\ngraph LR\n  A --> B\n```\n\n![second](https://example.com/two.png)"),
+        ("note-7", "Nothing to see."),
+        ("note-8", "```rust\nlet x = 1;\n```\n\n![third](uploads/c/three.png)"),
+    ])
+    let what: Vec<Shot> = []
+    for e in move found { what.push(e.shot) }
+    assert what == [
+        .Picture("/uploads/a/one.png", .Some(BASE), "first"),
+        .Diagram("graph LR\n  A --> B"),
+        .Picture("https://example.com/two.png", .Some(BASE), "second"),
+        .Picture("uploads/c/three.png", .Some(BASE), "third"),
+    ]
+}
+
+test "a relative picture resolves against the project as the page loads it" {
+    let found = shots([("mr-1", "![shot](/uploads/abc123/shot%20one.png){width=300 height=200}")])
+    assert found.len() == 1
+    let .Picture(src, base, _) = found[0].shot else { assert false; return }
+    assert src == "/uploads/abc123/shot%20one.png"
+    assert data.images.Source.resolve(src, base) == .Some(.Upload { project: "team/ledger", secret: "abc123", file: "shot one.png" })
+}
+
+test "html pictures and folded sections count with their own keys" {
+    let found = shots([("mr-1",
+        "<img src=\"/uploads/a/b.png\" alt=\"html\">\n\n<details>\n<summary>More</summary>\n\n![inside](/uploads/c/d.png)\n\n</details>")])
+    assert found.len() == 2
+    assert found[0].id == picture("mr-1", "/uploads/a/b.png", .Some(BASE), "html").id
+    assert found[1].id == picture("mr-1#1", "/uploads/c/d.png", .Some(BASE), "inside").id
+}
+
+test "a fence that isnt mermaid and a picture in code are not shots" {
+    assert shots([("n", "```text\n![no](x.png)\n```\n\n`![no](y.png)`")]).is_empty()
+    assert shots([("n", "```Mermaid title=\"flow\"\ngraph TD\n  A --> B\n```")]).len() == 1
+}
+
+priv fn names(source: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in shots([("n", source.clone())]) { out.push(e.name()) }
+    out
+}
+
+test "a picture that is only words on the page is not a shot" {
+    assert names("[![in a link](a.png)](b.md)\n\n# ![in a heading](c.png)\n\n|a|\n|-|\n|![in a table](d.png)|").is_empty()
+    assert names("- ![in a list](a.png)\n\n> ![in a quote](b.png)") == ["in a list", "in a quote"]
+    assert names("```mermaid,x\ngraph TD\n  A --> B\n```") == ["Diagram"]
+}
+
+test "the same picture in two comments is two entries" {
+    let found = shots([("note-1", "![a](/uploads/a/p.png)"), ("note-2", "![a](/uploads/a/p.png)")])
+    assert found.len() == 2
+    assert found[0].id != found[1].id
+}
+
+test "a diagrams id ignores the fences trailing newline" {
+    assert diagram("d", "graph LR\n  A --> B\n").id == diagram("d", "graph LR\n  A --> B").id
+}
+
+priv fn shown(count: u64, at: u64) -> Shown {
+    let entries: Vec<Entry> = []
+    for i in 0..count { entries.push(picture("d", "/uploads/a/$i.png", .None, "")) }
+    Shown { item: .None, entries, at, thread: true }
+}
+
+test "stepping wraps round the ends and stops with one picture" {
+    let g = shown(3, 0)
+    assert g.step(1)
+    assert g.at == 1
+    assert g.step(1) && g.step(1)
+    assert g.at == 0
+    assert g.step(-1)
+    assert g.at == 2
+    let one = shown(1, 0)
+    let stopped = !one.step(1) && !one.step(-1)
+    if !stopped { std.test.fail_msg("one picture has nothing to step to") }
+    assert stopped
+    assert one.at == 0
+}
+
+test "what copy says follows what the clipboard answered" {
+    assert copied(.Copied) == .Some("Copied image")
+    assert copied(.TooLarge) == .Some("That image is too large to copy")
+    assert copied(.Failed) == .Some("Couldn’t copy the image")
+    assert copied(.NotReady) == .Some("Couldn’t copy the image")
+    assert copied(.Superseded).is_none()
+}
+
+test "the button names what it copies and why it cant yet" {
+    assert copy_label(.Image) == "Copy Image"
+    assert copy_label(.Source) == "Copy Diagram Source"
+    assert copy_tip(.Image, false) == ("Copy Image", ["Ctrl", "C"])
+    assert copy_tip(.Image, true) == ("Copy Image", ["⌘", "C"])
+    assert !copy_tip(.Image, false).1.is_empty()
+    assert copy_label(.NotYet) == "Copy Image"
+    assert copy_tip(.NotYet, false) == ("The image is still loading", [])
+}
+
+priv fn page(app: mrow.App, mut v: ui.View<mrow.Msg>) {
+    mrow.frame.view(app, mrow.layout.frame(app, mrow.MAIN, v.width()), mut v)
+}
+
+priv fn dispatch(mut app: mrow.App, move msg: mrow.Msg, move cmds: ui.Cmds<mrow.Msg>) -> ui.Cmds<mrow.Msg> {
+    let fx = mrow.Fx {}
+    mrow.on(mut app, move msg, mut fx)
+    for effect in move fx.effects {
+        match move effect {
+            .Focus(id) => cmds.focus(id)
+            .FocusQuietly(id) => cmds.focus_quietly(id)
+            .FocusAsBefore(id) => cmds.focus_quietly(id)
+            other => app.pending.push(move other)
+        }
+    }
+    cmds
+}
+
+priv fn placed(app: mrow.App, suffix: str) -> ui.Id {
+    let key = showing(app) ?? ""
+    preview_id().child("center").child("pan").child("place").child("$key-$suffix")
+}
+
+priv fn frames(mut app: mrow.App, mut w: ui.Scene<mrow.Msg>, mut sh: ui.Window) needs { ui.WindowHost } {
+    for _ in 0..30u64 {
+        app.now += 16_666_667
+        if poll(mut app) { w.invalidate() }
+        w.input_with(mut app, .Tick(app.now), page, dispatch)
+        let kind = w.step_host_with(app, mut sh, page)
+        if !(kind is .Idle) { let _ = sh.present_offscreen(mut w, kind, false) }
+    }
+}
+
+priv fn viewer(scene: str, mut w: ui.Scene<mrow.Msg>, mut sh: ui.Window) -> mrow.App
+    needs { ui.WindowHost } fails { data.Failed } {
+    let app = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    mrow.scenes.apply(mut app, mrow.scenes.setup(scene, data.Date.from_seconds(1772539200))?)
+    assert app.offline && sh.is_open() && showing(app).is_some()
+    prepare(mut app)
+    for job in move app.images.take_jobs(2.0) { assert app.images.land(mrow.images.decode(move job)) }
+    let _ = mrow.images.upload(mut app, mrow.MAIN, mut sh)
+    frames(mut app, mut w, mut sh)
+    assert w.rect_of(placed(app, "large")) is .Some(r) && r.w > 0.0 && r.h > 0.0
+    assert w.rect_of(placed(app, "loading")).is_none()
+    app
+}
+
+priv fn click(mut app: mrow.App, mut w: ui.Scene<mrow.Msg>, mut sh: ui.Window, key: ui.Id) needs { ui.WindowHost } {
+    let .Some(r) = w.rect_of(key) else { assert false; return }
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    w.input_with(mut app, .Down { x, y }, page, dispatch)
+    w.input_with(mut app, .Up { x, y }, page, dispatch)
+    frames(mut app, mut w, mut sh)
+}
+
+priv fn copy_button() -> ui.Id {
+    ui.key("root").child("lightbox").child("bottom").child("bar").child("image-preview-leading").child("lightbox-copy")
+}
+
+priv fn enable_clipboard(mut app: mrow.App, mut w: ui.Scene<mrow.Msg>, mut sh: ui.Window) needs { ui.WindowHost } {
+    app.offline = false
+    w.invalidate()
+    frames(mut app, mut w, mut sh)
+}
+
+test "the copy button puts the picture on the clipboard and says so once its there" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(1240.0, 820.0, "Mrow", .Dark, .Headless { scale: .Scale1x })
+        defer sh.close()
+        let w = ui.Scene.open<mrow.Msg>(256, 1240.0, 820.0)
+        defer w.close()
+        let app = viewer("lightbox", mut w, mut sh)?
+        let offline = mrow.atspi.scene_tree(mrow.MAIN, w, true)
+        assert offline.nodes.any({ n => n.name == "Copy Image" && n.action.is_empty() })
+        let r = w.rect_of(copy_button()).get()?
+        w.input_with(mut app, .Move { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }, page, dispatch)
+        assert app.lightbox.tips.text == "Copying images is unavailable in offline scenes"
+        click(mut app, mut w, mut sh, copy_button())
+        assert app.pending.is_empty()
+        assert app.lightbox.shown.is_some()
+        enable_clipboard(mut app, mut w, mut sh)
+        let online = mrow.atspi.scene_tree(mrow.MAIN, w, true)
+        assert online.nodes.any({ n => n.name == "Copy Image" && n.action == "click" })
+        click(mut app, mut w, mut sh, copy_button())
+        let .ViewerImage(ticket, pixels) = app.pending.pop()? else { assert false; return }
+        assert pixels.w == 1920 && pixels.h == 1120 && pixels.pixels.len() == 1920*1120*4
+        assert app.store.said.is_empty()
+        assert complete(mut app, ticket, .Copied)
+        assert !complete(mut app, ticket, .Failed)
+        frames(mut app, mut w, mut sh)
+        assert app.store.said.len() == 1 && app.store.said[0].text == "Copied image"
+        assert app.lightbox.shown.is_some()
+    }
+}
+
+test "a copy the clipboard refuses says so too" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(1240.0, 820.0, "Mrow", .Dark, .Headless { scale: .Scale1x })
+        defer sh.close()
+        let w = ui.Scene.open<mrow.Msg>(256, 1240.0, 820.0)
+        defer w.close()
+        let app = viewer("lightbox", mut w, mut sh)?
+        enable_clipboard(mut app, mut w, mut sh)
+        click(mut app, mut w, mut sh, copy_button())
+        let .ViewerImage(ticket, _) = app.pending.pop()? else { assert false; return }
+        assert complete(mut app, ticket, .Failed)
+        frames(mut app, mut w, mut sh)
+        assert app.store.said.len() == 1 && app.store.said[0].text == "Couldn’t copy the image"
+    }
+}
+
+test "an encoded picture goes to the clipboard of the window it was copied in, and a refusal is said" {
+    provide { ui.WindowHost, mrow.Native } {
+        let sh = ui.Window.open(1240.0, 820.0, "Mrow", .Dark, .Headless { scale: .Scale1x })
+        defer sh.close()
+        let w = ui.Scene.open<mrow.Msg>(256, 1240.0, 820.0)
+        defer w.close()
+        let app = viewer("lightbox", mut w, mut sh)?
+        enable_clipboard(mut app, mut w, mut sh)
+        click(mut app, mut w, mut sh, copy_button())
+        let .ViewerImage(ticket, _) = app.pending.pop()? else { assert false; return }
+        assert app.clipboard_window == mrow.MAIN
+        let png: Vec<u8> = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+        encoded(mut app, ticket, .Ok(png.clone()))
+        let .CopyImage(for_ticket, bytes) = app.pending.pop()? else { assert false; return }
+        assert for_ticket == ticket && bytes == png
+        assert app.store.said.is_empty()
+        // A window with no compositor behind it has no clipboard to give a picture to, and no window has none.
+        let took = mrow.copy_png(sh.host_handle(), bytes)
+        assert !took && !mrow.copy_png(0, png) && !mrow.copy_png(sh.host_handle(), [])
+        assert written(mut app, ticket, took)
+        frames(mut app, mut w, mut sh)
+        assert app.store.said.len() == 1 && app.store.said[0].text == "Couldn’t copy the image"
+        click(mut app, mut w, mut sh, copy_button())
+        let .ViewerImage(next, _) = app.pending.pop()? else { assert false; return }
+        encoded(mut app, ticket, .Ok(png.clone()))
+        assert app.pending.is_empty()
+        assert !written(mut app, ticket, true)
+        encoded(mut app, next, .Ok(move png))
+        assert app.pending.pop()? is .CopyImage(t, _) && t == next
+        assert written(mut app, next, true)
+        frames(mut app, mut w, mut sh)
+        assert app.store.said.len() == 2 && app.store.said[1].text == "Copied image"
+    }
+}
+
+test "a picture too large to encode says so and asks the clipboard for nothing" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(1240.0, 820.0, "Mrow", .Dark, .Headless { scale: .Scale1x })
+        defer sh.close()
+        let w = ui.Scene.open<mrow.Msg>(256, 1240.0, 820.0)
+        defer w.close()
+        let app = viewer("lightbox", mut w, mut sh)?
+        enable_clipboard(mut app, mut w, mut sh)
+        click(mut app, mut w, mut sh, copy_button())
+        let .ViewerImage(ticket, _) = app.pending.pop()? else { assert false; return }
+        encoded(mut app, ticket, .Err(.TooLarge))
+        assert app.pending.is_empty()
+        frames(mut app, mut w, mut sh)
+        assert app.store.said.len() == 1 && app.store.said[0].text == "That image is too large to copy"
+    }
+}
+
+test "the copy keys copy the picture in the viewer" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(1240.0, 820.0, "Mrow", .Dark, .Headless { scale: .Scale1x })
+        defer sh.close()
+        let w = ui.Scene.open<mrow.Msg>(256, 1240.0, 820.0)
+        defer w.close()
+        let app = viewer("lightbox", mut w, mut sh)?
+        w.input_with(mut app, .Key { key: .Char('c'), mods: ui.Mods { cmd: true } }, page, dispatch)
+        assert app.pending.is_empty()
+        enable_clipboard(mut app, mut w, mut sh)
+        w.input_with(mut app, .Key { key: .Char('c'), mods: ui.Mods { cmd: true } }, page, dispatch)
+        frames(mut app, mut w, mut sh)
+        assert app.pending.pop()? is .ViewerImage(_, pixels) && !pixels.pixels.is_empty()
+        w.input_with(mut app, .Key { key: .Char('c') }, page, dispatch)
+        frames(mut app, mut w, mut sh)
+        assert app.pending.is_empty()
+    }
+}
+
+test "a diagram copies as its source" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(1240.0, 820.0, "Mrow", .Dark, .Headless { scale: .Scale1x })
+        defer sh.close()
+        let w = ui.Scene.open<mrow.Msg>(256, 1240.0, 820.0)
+        defer w.close()
+        let app = viewer("lightbox-diagram", mut w, mut sh)?
+        let .Some(g) = app.lightbox.shown else { assert false; return }
+        let e = g.current().get()?
+        let .Diagram(source) = e.shot else { assert false; return }
+        assert copies(app, e) == .Source
+        let text = data.trim(source)
+        click(mut app, mut w, mut sh, copy_button())
+        assert app.pending.len() == 1 && app.pending[0] is .Copy(_, s) && s == text
+        assert app.store.said.len() == 1 && app.store.said[0].text == "Copied diagram source"
+    }
+}
+
+test "the viewer keeps diagram hits under the pointer as the card grows" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(1240.0, 820.0, "Mrow", .Dark, .Headless { scale: .Scale1x })
+        defer sh.close()
+        let w = ui.Scene.open<mrow.Msg>(256, 1240.0, 820.0)
+        defer w.close()
+        let app = viewer("lightbox-diagram", mut w, mut sh)?
+        let hits = placed(app, "large").child("drawing").child("diagram-hits")
+        let fit = w.rect_of(placed(app, "large")).get()?
+        for zoom in [false,true] {
+            if zoom {
+                w.input_with(mut app, .Key { key: .Char('='), mods: ui.Mods { cmd: true } }, page, dispatch)
+                frames(mut app, mut w, mut sh)
+                assert w.rect_of(placed(app, "large")).get()?.w > fit.w
+            }
+            let root = w.slab.v.decl.find(hits).get()?.to_u64()
+            let i = root + 1
+            let found = false
+            while i < w.slab.v.decl.end[root].to_u64() {
+                let r = w.slab.shown.presented[i+1]
+                let x = r.x + r.w/2.0
+                let y = r.y + r.h/2.0
+                if x > 100.0 && x < 1140.0 && y > 100.0 && y < 720.0 {
+                    w.input_with(mut app, .Move { x,y }, page, dispatch)
+                    assert mrow.diagram_view.follow(mut app,0,w)
+                    assert !app.diagram_hot.lookup(0).get()?.is_none()
+                    w.input_with(mut app, .Move { x:1.0,y:1.0 }, page, dispatch)
+                    assert mrow.diagram_view.follow(mut app,0,w)
+                    assert app.diagram_hot.lookup(0).get()?.is_none()
+                    found = true
+                    break
+                }
+                i = w.slab.v.decl.end[i].to_u64()
+            }
+            assert found
+        }
+    }
+}
+
+test "zoom, pan, reset and arrows act on the current picture and escape returns to the page" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(1240.0, 820.0, "Mrow", .Dark, .Headless { scale: .Scale1x })
+        defer sh.close()
+        let w = ui.Scene.open<mrow.Msg>(256, 1240.0, 820.0)
+        defer w.close()
+        let app = viewer("lightbox", mut w, mut sh)?
+        let first = placed(app, "large")
+        assert showing(app) == .Some("shot-5f14f09ad4ea33d5")
+        let fit = w.rect_of(first).get()?
+        assert fit.w == 1144.0 && fit.x == 48.0
+        w.input_with(mut app, .Move { x: 520.0, y: 410.0 }, page, dispatch)
+        let pinch = ui.engine.HostEvent { kind: ui.engine.EV_PINCH, mods: 0, a: 384, b: 256, t_ns: app.now }
+        let _ = sh.route_event_with(pinch, mut w, mut app, page, dispatch)
+        frames(mut app, mut w, mut sh)
+        let magnified = w.rect_of(first).get()?
+        assert magnified.w == 1716.0 && magnified.x == -188.0
+        w.input_with(mut app, .Key { key: .Char('0') }, page, dispatch)
+        frames(mut app, mut w, mut sh)
+        assert w.rect_of(first).get()? == fit
+        w.input_with(mut app, .Key { key: .Char('='), mods: ui.Mods { cmd: true } }, page, dispatch)
+        frames(mut app, mut w, mut sh)
+        let zoomed = w.rect_of(first).get()?
+        assert zoomed.w > 1600.0 && zoomed.x < 0.0
+        w.input_with(mut app, .Wheel { x: 620.0, y: 410.0, dy: 8.0 }, page, dispatch)
+        frames(mut app, mut w, mut sh)
+        assert (w.rect_of(first).get()?.y - zoomed.y + 8.0).abs() < 0.1
+        w.input_with(mut app, .Down { x: 500.0, y: 300.0 }, page, dispatch)
+        w.input_with(mut app, .Move { x: 540.0, y: 300.0 }, page, dispatch)
+        w.input_with(mut app, .Up { x: 540.0, y: 300.0 }, page, dispatch)
+        frames(mut app, mut w, mut sh)
+        assert (w.rect_of(first).get()?.x - zoomed.x - 40.0).abs() < 0.1
+        w.input_with(mut app, .Key { key: .Escape }, page, dispatch)
+        frames(mut app, mut w, mut sh)
+        assert w.rect_of(first).get()? == fit
+        app.reduced = true
+        w.input_with(mut app, .Key { key: .Char('+'), mods: ui.Mods { cmd: true } }, page, dispatch)
+        assert app.lightbox.zoom.pose.scale > 1.0 && app.lightbox.zoom.glide.is_none()
+        w.input_with(mut app, .Key { key: .Right }, page, dispatch)
+        frames(mut app, mut w, mut sh)
+        assert w.rect_of(first).is_none() && app.lightbox.zoom.pose.scale == 1.0
+        w.input_with(mut app, .Key { key: .Left }, page, dispatch)
+        frames(mut app, mut w, mut sh)
+        assert w.rect_of(first).get()? == fit
+        w.input_with(mut app, .Key { key: .Escape }, page, dispatch)
+        assert showing(app).is_none()
+    }
+}
+
+priv fn gallery(app: mrow.App, mut v: ui.View<mrow.Msg>) {
+    v.stack("root", ui.Box { h: .Fill }) { mut v =>
+        v.col("note", ui.Box { w: .Fixed(240.0), h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            for e in thread(app) {
+                if e.source() is .Some(src) && mrow.images.ready_source(app, src) is .Some(image) {
+                    thumbnail(mut v, app, e, ui.Size { w: 240.0, h: 140.0 }, image, mrow.MAIN, true)
+                }
+            }
+        }
+        view(app, mrow.layout.frame(app, mrow.MAIN, v.width()), mut v)
+    }
+}
+
+priv fn advance(mut app: mrow.App, mut w: ui.Scene<mrow.Msg>, mut sh: ui.Window, n: u64) needs { ui.WindowHost } {
+    for _ in 0..n {
+        app.now += 16_666_667
+        w.input_with(mut app, .Tick(app.now), gallery, dispatch)
+        let kind = w.step_host_with(app, mut sh, gallery)
+        if !(kind is .Idle) { let _ = sh.present_offscreen(mut w, kind, false) }
+    }
+}
+
+test "the picture flies both ways and focus comes home to its thumbnail" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(1240.0, 820.0, "Mrow", .Dark, .Headless { scale: .Scale1x })
+        defer sh.close()
+        let w = ui.Scene.open<mrow.Msg>(256, 1240.0, 820.0)
+        defer w.close()
+        let app = viewer("lightbox", mut w, mut sh)?
+        let key = showing(app).get()?
+        let small = ui.key("root").child("note").child(key)
+        let big = placed(app, "large")
+        app.lightbox.shown = .None
+        w.prefer(.Full)
+        w.invalidate()
+        advance(mut app, mut w, mut sh, 45)
+        assert w.rect_of(small).get()?.w == 240.0
+        let gallery_tree = mrow.atspi.scene_tree(mrow.MAIN, w, true)
+        let button = gallery_tree.find(small.bits).get()?
+        assert button.role == .Button && button.action == "click" && button.children.len() == 1
+        let photo = gallery_tree.find(button.children[0]).get()?
+        assert photo.role == .Image && !photo.name.is_empty() && photo.action.is_empty()
+        assert button.name == "Open Image: ${photo.name}"
+        for reduced in [false, true] {
+            app.reduced = reduced
+            w.input_with(mut app, .Down { x: 120.0, y: 70.0 }, gallery, dispatch)
+            w.input_with(mut app, .Up { x: 120.0, y: 70.0 }, gallery, dispatch)
+            advance(mut app, mut w, mut sh, 4)
+            assert showing(app) == .Some(key.clone()) && w.rect_of(small).is_none()
+            let opening = w.rect_of(big).get()?.w
+            if reduced { assert opening == 1144.0 } else { assert opening > 240.0 && opening < 1144.0 }
+            advance(mut app, mut w, mut sh, 45)
+            assert w.focused() == preview_id()
+            let viewer_tree = mrow.atspi.scene_tree(mrow.MAIN, w, true)
+            assert viewer_tree.nodes.any({ n => n.role == .Image && n.name == photo.name && n.action.is_empty() })
+            assert !viewer_tree.nodes.any({ n => n.name == button.name })
+            assert app.lightbox.shown is .Some(g) && g.home == small
+            assert w.rect_of(big).get()?.w == 1144.0
+            w.input_with(mut app, .Key { key: .Escape }, gallery, dispatch)
+            advance(mut app, mut w, mut sh, 4)
+            let returning = w.rect_of(small).get()?.w
+            if reduced { assert returning == 240.0 } else { assert returning > 240.0 && returning < 1144.0 }
+            let node = w.slab.v.decl.find(small).get()?.to_u64()
+            let r = w.rect_of(small).get()?
+            assert ui.engine.clip_to(w.slab.shown.clip[node], r) == r
+            advance(mut app, mut w, mut sh, 45)
+            assert w.rect_of(small).get()?.w == 240.0
+            assert w.focused() == small
+        }
+        w.input_with(mut app, .Key { key: .Enter }, gallery, dispatch)
+        advance(mut app, mut w, mut sh, 45)
+        assert w.focused() == preview_id()
+        w.input_with(mut app, .Key { key: .Right }, gallery, dispatch)
+        advance(mut app, mut w, mut sh, 1)
+        if app.lightbox.shown is .Some(g) && g.current() is .Some(e) && e.shot is .Diagram(_) {
+            w.input_with(mut app, .Key { key: .Right }, gallery, dispatch)
+            advance(mut app, mut w, mut sh, 1)
+        }
+        let second = ui.key("root").child("note").child(showing(app).get()?)
+        assert second != small && w.rect_of(second).is_none()
+        w.input_with(mut app, .Key { key: .Escape }, gallery, dispatch)
+        advance(mut app, mut w, mut sh, 45)
+        assert w.focused() == second && w.rect_of(second).is_some()
+    }
+}
+
+test "a diagram outside the review opens alone by its prepared document and gives focus back" {
+    let app = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let doc = mrow.markdown.Doc { key: "chat-7" }
+    mrow.markdown.prepare(mut app, 42, move doc, "```mermaid\ngraph TD\n A --> B\n```\n\n![other](https://example.org/one.png)")
+    let fx = mrow.Fx {}
+    let home = ui.key("chat-7").child("diagram")
+    let e = diagram("chat-7", "graph TD\n A --> B")
+    on(mut app, .OpenDiagram(tag(e.id), false, home), mut fx)
+    assert showing(app) == .Some(e.id.clone())
+    assert app.lightbox.shown is .Some(g) && g.entries.len() == 1
+    assert fx.effects[0] is .FocusQuietly(id) && id == preview_id()
+    on(mut app, .Close, mut fx)
+    assert showing(app).is_none() && fx.effects[1] is .FocusAsBefore(id) && id == home
+}
+
+test "a file that fails to decode gives the page back its thumbnail" {
+    let app = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let fx = mrow.Fx {}
+    let source = data.images.Source.Web("https://example.org/broken.jpg")
+    app.images.reads.insert(source.key(), .Bytes([0u8, 1u8, 2u8]))
+    open_set(mut app, [file(source, "Old")], 0, mut fx)
+    assert !follow(mut app, true)
+    assert app.lightbox.shown is .Some(g) && g.current() is .Some(e) && copies(app, e) == .NotYet
+    on(mut app, .CopyKey, mut fx)
+    assert fx.effects.len() == 1 && fx.effects[0] is .FocusQuietly(_)
+    for job in move app.images.take_jobs(1.0) { assert app.images.land(mrow.images.decode(move job)) }
+    assert follow(mut app, false) && showing(app).is_none()
+}

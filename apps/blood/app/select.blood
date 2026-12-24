@@ -1,0 +1,117 @@
+namespace mrow.select
+
+@derive(Copy)
+pub struct Held {
+    pub from_x: f32
+    pub from_y: f32
+    pub x: f32
+    pub y: f32
+    at_ns: u64 = 0
+    at_end: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum Pane { Page(u64), Ask }
+
+pub enum Msg {
+    Pick(kit.PickAct)
+    Edge(Pane, f32)
+}
+
+pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    match move m {
+        .Pick(act) => pick(mut app, move act, mut fx)
+        .Edge(pane, speed) => edge(mut app, fx.window, pane, speed)
+    }
+}
+
+priv fn pick(mut app: mrow.App, move act: kit.PickAct, mut fx: mrow.Fx) {
+    let win = fx.window
+    let pressed = act is .Press { .. }
+    let s = app.picking.remove(win) ?? kit.Picking {}
+    let did = s.apply(move act)
+    let dragging = s.pick.dragging
+    app.picking.insert(win, move s)
+    if pressed { let _ = app.images.documents.selection.remove(win); let _ = mrow.detail.kit_diff.unselect(mut app) }
+    if pressed || !dragging { let_go(mut app, win) }
+    if did.pointer is .Some(at) { hold(mut app, win, at.0, at.1) }
+    if did.copy is .Some(text) { fx.push(.Copy(win, text)) }
+    if did.primary is .Some(text) { fx.select(win, text) }
+}
+
+pub fn hold(mut app: mrow.App, win: u64, x: f32, y: f32) {
+    if app.select_held.lookup(win) is .Some(h) {
+        if h.x != x || h.y != y { app.select_held.insert(win, Held { x, y, at_end: false, ..h }) }
+        return
+    }
+    app.select_held.insert(win, Held { from_x: x, from_y: y, x, y })
+}
+
+pub fn let_go(mut app: mrow.App, win: u64) {
+    if app.select_held.contains(win) { let _ = app.select_held.remove(win) }
+}
+
+pub fn listen(app: mrow.App, mut v: ui.View<mrow.Msg>, window: u64, pane: Pane, list: ui.Id) {
+    let .Some(h) = app.select_held.lookup(window) else { return }
+    if h.at_end { return }
+    let .Some(r) = v.rect_of(list) else { return }
+    if h.from_x < r.x || h.from_x > r.x + r.w || h.from_y < r.y || h.from_y > r.y + r.h { return }
+    let speed = kit.edge_speed(h.y - r.y, r.h)
+    if speed != 0.0 { v.tell(.Select(window, .Edge(pane, speed))) }
+}
+
+const EDGE_FRAME: f32 = 0.05
+
+priv fn edge(mut app: mrow.App, win: u64, pane: Pane, speed: f32) {
+    let .Some(h) = app.select_held.lookup(win) else { return }
+    let dt = std.num.min<f32>((app.now - std.num.min<u64>(h.at_ns, app.now)).to_f32() / 1.0e9, EDGE_FRAME)
+    let by = speed * dt
+    if by == 0.0 { return }
+    let went: f32 = 0.0
+    match pane {
+        .Page(t) => {
+            let .Some(id) = app.store.selected_id.clone() else { return }
+            if t >= 3 { return }
+            let was = offset_of(app, id, t)
+            app.pages.change(id) { mut kept => kept.scrolls[t].nudge(by) }
+            went = offset_of(app, id, t) - was
+        }
+        .Ask => went = mrow.ask.nudge(mut app, by)
+    }
+    app.select_held.insert(win, Held { at_ns: app.now, at_end: went == 0.0, ..h })
+    if went == 0.0 { return }
+    if app.picking.contains(win) {
+        let s = app.picking.remove(win) ?? kit.Picking {}
+        s.carried(went)
+        app.picking.insert(win, move s)
+    }
+    mrow.markdown.carried(mut app, win, went)
+}
+
+priv fn offset_of(app: mrow.App, id: str, t: u64) -> f32 {
+    if app.pages.kept.get_view(id) is .Some(kept) { kept.scrolls[t].y() } else { 0.0 }
+}
+
+pub fn drop(mut app: mrow.App, win: u64) {
+    let held = if app.picking.get_view(win) is .Some(s) { s.pick.holder != 0 } else { false }
+    if held { let _ = app.picking.remove(win); let_go(mut app, win) }
+}
+
+pub fn para(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, window: u64, key: str, holder: str, text: str, spans: [kit.Span],
+    ty: kit.Type, color: ui.Color, wrap: kit.Wrap, pad: ui.Insets = ui.Insets.zero(), quiet: bool = false) -> f32 {
+    let (sel, over) = p.quiet_selection()
+    let look = kit.PickLook { holder: kit.pick_id(holder), sel, ink: if quiet { .Some(over) } else { .None }, pad }
+    if app.picking.get_view(window) is .Some(s) {
+        return kit.para_pick(mut v, key, text, spans, ty, color, wrap, s, look) { move a => mrow.Msg.Select(window, .Pick(move a)) }
+    }
+    let none = kit.Picking {}
+    kit.para_pick(mut v, key, text, spans, ty, color, wrap, none, look) { move a => mrow.Msg.Select(window, .Pick(move a)) }
+}
+
+pub fn view(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) {
+    let .Some(s) = app.picking.get_view(layout.window) else { return }
+    if !s.menu.open { return }
+    let p = kit.pal_for(app.dark, if app.dark { app.store.prefs.dark_theme } else { app.store.prefs.light_theme })
+    let window = layout.window
+    kit.pick_menu(mut v, p, s) { move a => mrow.Msg.Select(window, .Pick(move a)) }
+}

@@ -1,0 +1,5 @@
+.blood/
+/dist/
+/bin/
+/pkg/ui/linux/third_party/wgpu/
+__pycache__/

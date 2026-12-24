@@ -1,0 +1,39 @@
+namespace data
+
+/// Lowercase as Rust's `to_lowercase` writes it, which `str.lower` doesn't: a capital sigma that
+/// ends its word is "ς", and "İ" is an i and a dot. What someone types is matched against this.
+pub fn lowercase(text: str) -> str {
+    if !text.contains("Σ") && !text.contains("İ") { return text.lower() }
+    let out: str = ""
+    let in_word: bool = false
+    let i: u64 = 0
+    while i < text.len() {
+        let ch = text.decode_char(i)
+        i += ch.len
+        if ch.c == 0x3a3 { out.push(if in_word && !cased_next(text, i) { "ς" } else { "σ" }) }
+        else if ch.c == 0x130 { out.push("i\u{307}") }
+        else { out.push_char(std.text.lower_char(ch.c)) }
+        if !passed_over(ch.c) { in_word = cased(ch.c) }
+    }
+    out
+}
+
+priv fn cased_next(text: str, from: u64) -> bool {
+    let i: u64 = from
+    while i < text.len() {
+        let ch = text.decode_char(i)
+        if !passed_over(ch.c) { return cased(ch.c) }
+        i += ch.len
+    }
+    false
+}
+
+/// Marks and punctuation that don't end a word (Unicode's Case_Ignorable, for the ones found
+/// beside Greek).
+priv fn passed_over(c: std.text.Char) -> bool {
+    c is 39 | 46 | 58 | 94 | 96 | 0xa8 | 0xad | 0xaf | 0xb4 | 0xb7 | 0xb8 | 0x2018 | 0x2019 || (c >= 0x2b0 && c <= 0x36f) || (c >= 0x200b && c <= 0x200f)
+}
+
+priv fn cased(c: std.text.Char) -> bool {
+    std.text.lower_char(c) != std.text.upper_char(c) || c is 0xaa | 0xba | 0xdf | 0x149 | 0x1f0 | 0x390 | 0x3b0 | 0x587 || (c >= 0xfb00 && c <= 0xfb06)
+}

@@ -1,0 +1,307 @@
+namespace mrow.snooze_date
+
+@derive(Eq)
+pub enum From {
+    Row
+    Button(str)
+    Command
+}
+
+pub struct Open {
+    pub id: str
+    pub origin: From
+    pub day: Option<i64> = .None
+}
+
+pub struct State {
+    pub open: Option<Open> = .None
+}
+
+@derive(Copy, Eq)
+pub enum Stop { Day, Close, Next }
+
+@derive(Copy)
+pub enum Msg {
+    Shown
+    Days(i64)
+    WeekEnd(bool)
+    Months { by: i64, focus_day: bool }
+    Pick(i64)
+    Focus(Stop)
+    Close
+}
+
+pub const TURN_ON: str = "Turn on Snooze until a date in Settings → Experimental."
+priv const KEY: str = "snooze-date"
+priv const WIDTH: f32 = 260.0
+priv const CELL_W: f32 = 32.0
+priv const CELL_H: f32 = 28.0
+priv const GAP: f32 = 2.0
+priv const PAD: f32 = 12.0
+priv const HEIGHT: f32 = 312.0
+priv const WEEKDAYS: [str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+priv const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+const LAST_DAY: i64 = 2_932_896
+
+fn weekday(day: i64) -> i64 {
+    let at: i64 = (day + 4) % 7
+    if at < 0 { at + 7 } else { at }
+}
+
+fn number_of(year: i32, month: u8, day: u8) -> i64 { std.time.days_from_civil(std.time.Date { year, month: std.time.Month(month), day: std.time.Day(day) }) }
+
+priv fn civil(day: i64) -> std.time.Date { std.time.civil_from_days(std.num.clamp(day, std.time.CIVIL_MIN_DAY, std.time.CIVIL_MAX_DAY)) }
+
+fn day_key(day: i64) -> str { data.Date.from_ms(day * data.DAY_MS).rfc3339()[..10].clone() }
+
+fn spoken(day: i64) -> str {
+    let d = civil(day)
+    "${WEEKDAYS[weekday(day).to_u64()]}, ${MONTHS[d.month.to_u64() - 1]} ${d.day.to_i64()}, ${d.year}"
+}
+
+fn month_start(day: i64, by: i64) -> i64 {
+    let d = civil(day)
+    let at: i64 = d.year.to_i64() * 12 + d.month.to_i64() - 1 + by
+    number_of((at / 12).to_i32(), (at % 12 + 1).to_u8(), 1u8)
+}
+
+fn add_months(day: i64, by: i64) -> i64 {
+    let first = month_start(day, by)
+    std.num.min(first + civil(day).day.to_i64() - 1, month_start(first, 1) - 1)
+}
+
+/// The first column of the calendar (0 is Sunday): the system's, Monday where it doesn't say. A
+/// locale is "en_US.UTF-8" or "en-US". Territories are CLDR's (`weekData/firstDay`).
+pub fn week_starts(locale: str) -> i64 {
+    let parts = locale.split(".")[0].split("@")[0].replace("_", "-").split("-")
+    let place = ""
+    for i in 1..parts.len() { if parts[i].len() == 2 && place.is_empty() { place = std.text.upper(parts[i]) } }
+    if place.is_empty() {
+        place = match std.text.lower(parts[0]) {
+            "en" => "US", "pt" => "BR", "ja" => "JP", "ko" => "KR", "zh" => "CN", "he" | "iw" => "IL", "hi" | "ta" | "te" | "mr" | "gu" | "kn" | "ml" | "pa" => "IN"
+            "id" | "in" => "ID", "th" => "TH", "af" => "ZA", "am" => "ET", "bn" => "BD", "is" => "IS", "fil" | "tl" => "PH", "ur" => "PK"
+            "ar" => "EG", "fa" => "IR", "dv" => "MV", _ => ""
+        }
+    }
+    match place {
+        "AF" | "BH" | "DJ" | "DZ" | "EG" | "IQ" | "IR" | "JO" | "KW" | "LY" | "OM" | "QA" | "SD" | "SY" => 6
+        "MV" => 5
+        "AG" | "AS" | "BD" | "BR" | "BS" | "BT" | "BW" | "BZ" | "CA" | "CN" | "CO" | "DM" | "DO" | "ET" | "GT" | "GU" | "HK" | "HN" | "ID" |
+        "IL" | "IN" | "IS" | "JM" | "JP" | "KE" | "KH" | "KR" | "LA" | "MH" | "MM" | "MO" | "MT" | "MX" | "MZ" | "NI" | "NP" | "PA" | "PE" |
+        "PH" | "PK" | "PR" | "PT" | "PY" | "SA" | "SG" | "SV" | "TH" | "TT" | "TW" | "UM" | "US" | "VE" | "VI" | "WS" | "YE" | "ZA" | "ZW" => 0
+        _ => 1
+    }
+}
+
+/// The language the system speaks, out of its environment (`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`
+/// and `LANG`, in that order): the first that names one.
+pub fn locale_of(said: [str]) -> str {
+    for one in said {
+        let head = one.split(":")[0].split(".")[0].split("@")[0].clone()
+        if !head.is_empty() && head != "C" && head != "POSIX" { return head }
+    }
+    ""
+}
+
+priv fn offered(s: mrow.App, item: data.MergeRequest) -> bool {
+    s.store.prefs.experimental_snooze_date && s.store.can_snooze(item) && !(s.store.hold_of(item.id) is .Some(h) && h.hold.muted())
+}
+
+pub fn stands(s: mrow.App) -> bool {
+    s.snooze_date.open is .Some(o) && s.store.item(o.id) is .Some(item) && offered(s, item)
+}
+
+pub fn open(mut s: mrow.App, id: str, move origin: From) {
+    s.snooze_date.open = .Some(Open { id: id.clone(), origin: move origin })
+    if !stands(s) { s.snooze_date.open = .None; return }
+    s.inbox_open = false
+}
+
+priv fn first(s: mrow.App) -> i64 { data.snooze.first_day(s.wall, s.store.zone) }
+
+pub fn day(s: mrow.App) -> i64 {
+    if s.snooze_date.open is .Some(o) && o.day is .Some(d) { return d }
+    std.num.max(data.snooze.morning_after(s.wall, s.store.zone).local_day(s.store.zone), first(s))
+}
+
+priv fn move_to(mut s: mrow.App, to: i64) {
+    let at = std.num.clamp(to, first(s), LAST_DAY)
+    let .Some(o) = std.mem.take(mut s.snooze_date.open) else { return }
+    o.day = .Some(at)
+    s.snooze_date.open = .Some(move o)
+}
+
+priv fn close(mut s: mrow.App, mut fx: mrow.Fx) {
+    let .Some(o) = std.mem.take(mut s.snooze_date.open) else { return }
+    fx.push(.Focus(if anchor_id(s, o) is .Some(at) && !(o.origin is .Row) { at } else { mrow.sidebar.list_id() }))
+}
+
+pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    if app.snooze_date.open.is_none() { return }
+    if !stands(app) { close(mut app, mut fx); return }
+    let at = day(app)
+    match m {
+        .Shown => { move_to(mut app, at); fx.push(.Focus(day_id(app, at))) }
+        .Days(by) => { move_to(mut app, at + by); fx.push(.Focus(day_id(app, day(app)))) }
+        .WeekEnd(last) => {
+            let from = at - (weekday(at) - week_starts(app.locale) + 7) % 7
+            move_to(mut app, if last { from + 6 } else { from })
+            fx.push(.Focus(day_id(app, day(app))))
+        }
+        .Months { by, focus_day } => {
+            move_to(mut app, add_months(at, by))
+            if focus_day { fx.push(.Focus(day_id(app, day(app)))) }
+        }
+        .Focus(.Day) => fx.push(.Focus(day_id(app, at)))
+        .Focus(.Close) => fx.push(.Focus(close_id()))
+        .Focus(.Next) => fx.push(.Focus(next_id()))
+        .Close => close(mut app, mut fx)
+        .Pick(on) => {
+            if data.snooze.until_day(on, app.wall, app.store.zone) is .Some(hold) {
+                let id = if app.snooze_date.open is .Some(o) { o.id.clone() } else { "" }
+                close(mut app, mut fx)
+                app.store.snooze(id, hold, app.wall)
+                mrow.sidebar.reveal_selected(mut app)
+            } else {
+                app.store.show("That morning has passed.")
+            }
+        }
+    }
+}
+
+fn panel_id() -> ui.Id { ui.key("root").child(KEY).child("at").child("panel") }
+
+priv fn grid_start(day: i64, from: i64) -> i64 {
+    let first = month_start(day, 0)
+    first - (weekday(first) - from + 7) % 7
+}
+
+pub fn day_id(s: mrow.App, on: i64) -> ui.Id {
+    let week = (on - grid_start(day(s), week_starts(s.locale))) / 7
+    panel_id().child("days").child("week-$week").child(day_key(on))
+}
+
+pub fn close_id() -> ui.Id { panel_id().child("head").child("close") }
+fn next_id() -> ui.Id { panel_id().child("months").child("next") }
+
+fn button_id(key: str) -> ui.Id { if key == mrow.manage.MORE_BUTTON { mrow.manage.more_id() } else { ui.key("root").child("header").child(key) } }
+
+priv fn anchor_id(s: mrow.App, o: Open) -> Option<ui.Id> {
+    match o.origin {
+        .Row => .Some(mrow.sidebar.row_id(s, o.id))
+        .Button(key) => .Some(button_id(key))
+        .Command => .None
+    }
+}
+
+pub fn view(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) {
+    let .Some(o) = app.snooze_date.open else { return }
+    let w = layout.window
+    if !stands(app) { v.tell(.SnoozeDate(w, .Close)); return }
+    let .Some(item) = app.store.item(o.id) else { return }
+    let from: Option<ui.Rect> = if anchor_id(app, o) is .Some(at) { v.rect_of(at) } else { .None }
+    if o.day.is_none() {
+        // Where a node is comes with the frame after the one that asks: wait for it, so the
+        // calendar never shows in one place and jumps to another.
+        v.tell(.SnoozeDate(w, .Shown))
+        return
+    }
+    let p = app.pal()
+    let look = kit.PanelLook { label: "Snooze ${item.forge.reference_mark()}${item.iid} until", width: WIDTH, min_h: HEIGHT, pad: PAD }
+    let anchor = ui.Rect { x: v.vp().w / 2.0, y: kit.HEADER_HEIGHT + 32.0, w: 0.0, h: 0.0 }
+    if from is .Some(r) {
+        anchor = r
+        if o.origin is .Row { look.side = .Right } else { look.align = .End }
+    } else { look.align = .Center; look.gap = 0.0 }
+    kit.panel(mut v, p, KEY, kit.Panel { open: true, anchor }, look, .SnoozeDate(w, .Close)) { mut v =>
+        calendar(mut v, app, p, look.label, w)
+    }
+}
+
+priv fn calendar(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, title: str, w: u64) {
+    let at = day(app)
+    let d = civil(at)
+    let least = first(app)
+    let from = week_starts(app.locale)
+    for key in [ui.KeyIn.Left, .Right, .Up, .Down, .PageUp, .PageDown, .Home, .End] { v.key(key, ui.Mods {}, .SnoozeDate(w, .Focus(.Day))) }
+    v.row("head", ui.Box { w: .Fill, h: .Fixed(24.0), gap: 8.0, align: .Center }) { mut v =>
+        kit.line(mut v, "title", title, kit.sans(14.0, kit.MEDIUM).lh_pt(21.0), p.text, .Hug)
+        v.spacer("room", .Fill, .Fixed(1.0))
+        icon_button(mut v, p, "close", kit.icons.CLOSE, 16.0, 8.0, "Close", true, .SnoozeDate(w, .Close))
+        v.on_input { move e => if e.kind is .Key { key: .Tab, .. } && e.mods.shift { .Send(.SnoozeDate(w, .Focus(.Day))) } else { .Pass } }
+    }
+    v.spacer("under-head", .Fixed(1.0), .Fixed(12.0))
+    let month = "${MONTHS[d.month.to_u64() - 1]} ${d.year}"
+    v.row("months", ui.Box { w: .Fill, h: .Fixed(24.0), gap: GAP, align: .Center }) { mut v =>
+        icon_button(mut v, p, "previous", kit.icons.CHEVRON_LEFT, 14.0, 6.0, "Previous month", month_start(at, 0) > least, .SnoozeDate(w, .Months { by: -1, focus_day: false }))
+        v.row("month", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v => kit.face(mut v, "name", month, kit.sans(13.0, kit.MEDIUM), p.text, p.text) }
+        icon_button(mut v, p, "next", kit.icons.CHEVRON_RIGHT, 14.0, 6.0, "Next month", month_start(at, 1) <= LAST_DAY, .SnoozeDate(w, .Months { by: 1, focus_day: false }))
+        v.on_input { move e => if e.kind is .Key { key: .Tab, .. } && !e.mods.shift { .Send(.SnoozeDate(w, .Focus(.Day))) } else { .Pass } }
+    }
+    v.spacer("under-months", .Fixed(1.0), .Fixed(6.0))
+    let start = grid_start(at, from)
+    v.col("days", ui.Box { w: .Fill, h: .Hug, gap: GAP }) { mut v =>
+        kit.say(mut v, "Calendar, $month", 0u8, "grid")
+        v.row("names", ui.Box { w: .Fill, h: .Fixed(22.0), gap: GAP }) { mut v =>
+            kit.say(mut v, "", 0u8, "row")
+            for i in 0..7 {
+                let name = WEEKDAYS[((from + i.to_i64()) % 7).to_u64()]
+                v.row(name, ui.Box { w: .Fixed(CELL_W), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    kit.say(mut v, name, 0u8, "column header")
+                    kit.face(mut v, "short", name[..2], kit.sans(11.0, kit.MEDIUM).lh_pt(12.0), p.secondary, p.secondary)
+                }
+            }
+        }
+        for week in 0..6 {
+            v.row("week-$week", ui.Box { w: .Fill, h: .Fixed(CELL_H), gap: GAP }) { mut v =>
+                kit.say(mut v, "", 0u8, "row")
+                for i in 0..7 {
+                    let on = start + week.to_i64() * 7 + i.to_i64()
+                    cell(mut v, app, p, on, on >= least && on <= LAST_DAY, civil(on).month == d.month, w)
+                }
+            }
+        }
+    }
+    let back = if data.snooze.until_day(at, app.wall, app.store.zone) is .Some(hold) { data.snooze.back_label(hold, app.wall, app.store.zone) }
+        else { "Back at ${data.snooze.MORNING_HOUR}:00 that morning" }
+    v.spacer("under-days", .Fixed(1.0), .Fixed(6.0))
+    kit.line(mut v, "back", back, kit.sans(12.0, kit.REGULAR).tabular().lh_pt(14.0), p.secondary, .Hug)
+}
+
+priv fn faded(p: kit.Pal, ink: ui.Color) -> ui.Color {
+    ui.Color.mix_srgb(p.elevated, ink, 0.45)
+}
+
+priv fn icon_button(mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str, glyph: kit.Icon, size: f32, radius: f32, name: str, enabled: bool, move msg: mrow.Msg) {
+    let st = v.style(kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.secondary }.style(radius, enabled))
+    v.row(key, ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        kit.say(mut v, name, if enabled { 0u8 } else { ui.DISABLED }, "")
+        kit.icon(mut v, "icon", glyph, size, if key == "close" { p.text } else if enabled { p.secondary } else { faded(p, p.tertiary) })
+    }
+}
+
+priv fn cell(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, on: i64, enabled: bool, in_month: bool, w: u64) {
+    let today = on == app.wall.local_day(app.store.zone)
+    let ink = if !enabled { faded(p, p.tertiary) } else if !in_month { p.tertiary } else { p.text }
+    let skin = kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink, border: if today && enabled { p.focus() } else { ui.Color.clear() } }
+    let st = v.style(skin.style(6.0, enabled))
+    v.row(day_key(on), ui.Box { w: .Fixed(CELL_W), h: .Fixed(CELL_H), align: .Center, justify: .Center, style: st }) { mut v =>
+        kit.press(mut v, .SnoozeDate(w, .Pick(on)), spoken(on), if enabled { 0u8 } else { ui.DISABLED }, "grid cell")
+        kit.face(mut v, "day", "${civil(on).day.to_i64()}", kit.sans(13.0, if today && enabled { kit.MEDIUM } else { kit.REGULAR }).lh_pt(16.0), ink, ink)
+    }
+    if !enabled { return }
+    v.on_input { move e =>
+        let .Key { key, .. } = e.kind else { return .Pass }
+        if !(key is .Tab) && (e.mods.cmd || e.mods.ctrl || e.mods.opt) { return .Pass }
+        let send: Option<Msg> = match key {
+            .Left => .Some(.Days(-1)), .Right => .Some(.Days(1)), .Up => .Some(.Days(-7)), .Down => .Some(.Days(7))
+            .Home => .Some(.WeekEnd(false)), .End => .Some(.WeekEnd(true))
+            .PageUp => .Some(.Months { by: if e.mods.shift { -12 } else { -1 }, focus_day: true })
+            .PageDown => .Some(.Months { by: if e.mods.shift { 12 } else { 1 }, focus_day: true })
+            .Tab => .Some(.Focus(if e.mods.shift { .Next } else { .Close }))
+            _ => .None
+        }
+        if send is .Some(m) { .Send(.SnoozeDate(w, m)) } else { .Pass }
+    }
+}

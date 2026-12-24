@@ -1,0 +1,145 @@
+namespace diagrams
+
+test "a parsed graph fits two themes without reparsing" {
+    let d = parse("graph LR\nA --> B")?
+    let light = layout(d,Style.light(),fixed)?
+    let dark = layout(d,Style.dark(),fixed)?
+    assert light.paths.len() == dark.paths.len() && !light.paths.is_empty()
+    assert light.labels.len() == 2 && dark.labels.len() == 2
+    assert light.labels[0].color.r < dark.labels[0].color.r
+    assert light.full.width == dark.full.width && light.full.width > 100.0
+}
+
+test "highlighting keeps the base paths, label keys and title separate" {
+    let d = parse("---\ntitle: Garden\n---\ngraph TD\nA -->|seeds| B")?
+    let style = Style.light()
+    style.hover = .Off
+    let plain = layout(d,style,fixed)?
+    assert plain.hovers.is_empty() && plain.lit.a == 0.0
+    assert plain.title is .Some(t) && t.key == "title" && t.text == "Garden"
+    assert plain.size().height == plain.full.height*plain.scale+32.0
+    style.hover = .Neighbours
+    style.hover_color = .Some(style.palette.note_fill)
+    let lit = layout(d,style,fixed)?
+    assert lit.lit.r == style.palette.note_fill.r && lit.paths.len() == plain.paths.len()
+    assert !lit.hovers.is_empty()
+    let edge = false
+    for h in lit.hovers {
+        for i in h.labels {
+            if lit.labels[i].key == "e:A>B.t0" && lit.labels[i].text == "seeds" { edge = true }
+        }
+    }
+    assert edge
+}
+
+test "max items defaults to 400 and opts in to larger flowcharts" {
+    let def = Style.light()
+    let raised = Style.light()
+    raised.max_items = 1000
+    let short = chain_src(210)
+    assert !supported(short) && !supported(short,def.max_items)
+    assert (try diagram(short,def,fixed)) is .Err(.ItemLimitExceeded { limit:400,.. })
+    assert supported(short,raised.max_items)
+    assert (try diagram(short,raised,fixed)) is .Ok(_)
+    let dag = "flowchart TD\n"
+    for layer in 0..24 {
+        for col in 0..10 {
+            let n = layer*10+col
+            dag.push("N$n --> N${n+10}\nN$n -->|e${2*n+1}| N${(layer+1)*10+(col+1)%10}\n")
+        }
+    }
+    raised.max_items = 1200
+    for src in [chain_src(501),dag] {
+        assert !supported(src)
+        assert (try diagram(src,def,fixed)) is .Err(.ItemLimitExceeded { .. })
+        assert supported(src,raised.max_items)
+        let scene = layout(parse(src,raised.max_items)?,def,fixed)?
+        assert scene.labels.len() > 400 && !scene.paths.is_empty()
+    }
+}
+
+test "empty sources return empty error" {
+    for src in [""," \n\t ","%% note\n","---\ntitle: Garden\n---","%%{init:\n config}%%"] {
+        assert (try parse(src)) is .Err(.Empty)
+        assert !supported(src)
+    }
+}
+
+test "unknown header returns unsupported diagram error" {
+    assert (try parse("kanban\nA")) is .Err(.UnsupportedDiagram("kanban"))
+    assert (try parse("---\ntitle: T\n---\nflowchrt TD\nA --> B")) is .Err(.UnsupportedDiagram("flowchrt"))
+}
+
+test "skip bad statements and reject impossible text metrics" {
+    let d = parse("flowchart LR\n this line is skipped\n A[Start] --> B[End]")?
+    let s = layout(d,Style.light(),fixed)?
+    assert s.labels[0].text == "Start" && s.labels[1].text == "End"
+    let result = try layout(d,Style.light(),|_| Size { width:-1.0,height:1.0 })
+    assert result is .Err(.InternalError)
+    assert Error.InternalError.message() == "internal layout error"
+}
+
+test "item participant member and attribute limits report exact reason" {
+    let people = "sequenceDiagram\n"
+    for i in 0..41 { people.push("participant P$i\n") }
+    let members = "classDiagram\nclass Big {\n"
+    let attrs = "erDiagram\nBIG {\n"
+    for i in 0..9 {
+        members.push("+int f$i\n")
+        attrs.push("string a$i\n")
+    }
+    let rows = [
+        ("flowchart TD\nA --> B\nB --> C","flowchart",2u64,"items"),
+        ("sequenceDiagram\nA->>B: 1\nB->>A: 2\nA->>B: 3","sequenceDiagram",2,"items"),
+        ("$members}","classDiagram",8,"members"),
+        ("$attrs}","erDiagram",8,"attributes"),
+        ("pie\n\"A\":1\n\"B\":2\n\"C\":3","pie",2,"items")
+    ]
+    for row in rows {
+        let e = reason(row.0,2)
+        assert e == Error.ItemLimitExceeded { diagram:row.1.clone(),limit:row.2,kind:row.3.clone() }
+        assert e.message() == "${row.1} diagram exceeds maximum of ${row.2} ${row.3}"
+    }
+    assert reason(people) == Error.ItemLimitExceeded { diagram:"sequenceDiagram",limit:40,kind:"participants" }
+}
+
+test "depth limits return depth limit exceeded" {
+    let rows = [
+        ("graph","subgraph s","A","end"),("stateDiagram-v2","state S {","A","}"),
+        ("sequenceDiagram","loop x","A->>B: hi","end"),("block-beta","block","A","end"),
+        ("C4Context","Boundary(b, \"B\") {","Person(u, \"U\")","}")
+    ]
+    for r in rows {
+        let src = "${r.0}\n${std.text.repeat("${r.1}\n",9)}${r.2}\n${std.text.repeat("${r.3}\n",9)}"
+        assert reason(src,MAX_ITEMS_CEILING) == Error.DepthLimitExceeded { diagram:r.0.clone(),limit:8 }
+    }
+    let map = "mindmap\nroot\n"
+    for i in 1u64..10 { map.push("${std.text.repeat("  ",i)}n$i\n") }
+    assert reason(map,MAX_ITEMS_CEILING) == Error.DepthLimitExceeded { diagram:"mindmap",limit:8 }
+}
+
+test "dense tangled graph returns layout limit exceeded" {
+    let src = "graph LR"
+    for i in 0..130 { src.push("\nN$i --> N${(i*7+1)%130} & N${(i*13+5)%130}") }
+    let parsed = parse(src,MAX_ITEMS_CEILING)?
+    assert (try layout(parsed,Style.dark(),fixed)) is .Err(.LayoutLimitExceeded("graph"))
+}
+
+test "no items reports metadata only and first unrecognized statement with line number" {
+    assert reason("flowchart TD\n %% only a comment\n title Empty") == Error.NoItems { diagram:"flowchart",line:.None,statement:.None }
+    let src = "---\ntitle: Sample\n---\n%% comment\nflowchart LR\n  this is not valid\n  also bad"
+    assert reason(src).message() == "flowchart diagram has no valid items (first unrecognized statement at line 6: `this is not valid`)"
+    let long = reason("flowchart TD\n  bad ${std.text.repeat("é",120)}")
+    assert long == Error.NoItems { diagram:"flowchart",line:.Some(2),statement:.Some("bad ${std.text.repeat("é",76)}…") }
+}
+
+test "layout measures code spans and uses the supplied font metrics" {
+    let d = parse("graph TD\nA[\"Call `store.get()` now\"]")?
+    let visits: u64 = 0
+    let s = layout(d,Style.light(),|run| {
+        if !run.code.is_empty() && run.text[run.code[0].start..run.code[0].end] == "store.get()" { visits += 1 }
+        Size { width:123.0,height:28.0 }
+    })?
+    assert visits > 0 && s.labels[0].size.width == 123.0 && s.labels[0].size.height == 28.0
+    assert s.labels[0].code[0].mono_size == 12.0
+}

@@ -1,0 +1,176 @@
+namespace mrow.first_run
+
+priv const PAD: f32 = 32.0
+priv const WIDTH: f32 = kit.READING_WIDTH + 2.0 * PAD
+
+pub fn rows(s: mrow.App) -> Option<Vec<data.first_run.Row>> {
+    let on = s.store.forges()
+    let out: Vec<data.first_run.Row> = []
+    for forge in data.FORGES {
+        if !on.contains(forge) { out.push(data.first_run.Row { forge, setup: .Off }); continue }
+        let .Some(a) = s.store.account(forge) else { return .None }
+        if a.me.is_some() { return .None }
+        let .Some(e) = a.error else { return .None }
+        let setup = data.first_run.setup_of(forge, true, .Some(data.first_run.Answer { forge, setting: a.setting, me: .None, error: .Some(e) }))
+        let .Some(one) = setup else { return .None }
+        out.push(data.first_run.Row { forge, setup: move one })
+    }
+    .Some(out)
+}
+
+pub fn showing(s: mrow.App) -> bool { rows(s).is_some() }
+
+@derive(Copy)
+pub enum Msg {
+    CheckAgain
+    OpenAccounts
+    OpenInstallPage(data.Forge)
+    Copy(data.Forge)
+}
+
+pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    match m {
+        .CheckAgain => mrow.actions.dispatch(mut app, .Refresh, mut fx)
+        .OpenAccounts => {
+            app.settings_tab = .Accounts
+            mrow.actions.show_settings(mut app, mut fx)
+        }
+        .OpenInstallPage(forge) => fx.push(.Link(data.paths.install(forge.tool().name()).page))
+        .Copy(forge) => {
+            let .Some(all) = rows(app) else { return }
+            for row in all {
+                if row.forge != forge { continue }
+                let .Some(line) = to_run(row, app.store.prefs.tools()) else { return }
+                app.copied = .Some((line.key.clone(), app.now + 1_500_000_000))
+                fx.push(.Copy(fx.window, line.command.clone()))
+            }
+        }
+    }
+}
+
+priv struct Run { key: str, command: str, label: str }
+
+priv fn to_run(row: data.first_run.Row, tools: data.Tools) -> Option<Run> {
+    let tool = row.forge.tool()
+    let name = row.forge.name()
+    let raw = row.forge.raw()
+    match row.setup {
+        .NotInstalled => {
+            let install = data.paths.install(tool.name())
+            .Some(if install.command is .Some(command) { Run { key: "install-$raw", command: command.clone(), label: "Copy the $name install command" } }
+                else { Run { key: "install-$raw", command: install.page.clone(), label: "Copy the link to ${tool.name()}’s install page" } })
+        }
+        .SignedOut => .Some(Run { key: "sign-in-$raw", command: tool.sign_in_command(tools), label: "Copy the $name sign-in command" })
+        _ => .None
+    }
+}
+
+priv fn both(f: fn(data.Forge) -> str) -> str {
+    let out: Vec<str> = []
+    for forge in data.FORGES { out.push(f(forge)) }
+    std.text.join(out, " and ")
+}
+
+priv fn name_of(f: data.Forge) -> str { f.name() }
+priv fn tool_of(f: data.Forge) -> str { f.tool().name() }
+
+pub fn view(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) {
+    let .Some(all) = rows(app) else { return }
+    let p = app.pal()
+    let wide = std.num.min<f32>(layout.card_width, WIDTH)
+    let room = std.num.max<f32>(wide - 2.0 * PAD, 1.0)
+    let window = layout.window
+    let intro = "Mrow reads your reviews through the command-line tools for ${both(name_of)} (${both(tool_of)}). Set one up and your queue shows here."
+    v.scroll("first-run", ui.Box { h: .Fill }) { mut v =>
+        v.row("middle", ui.Box { h: .Hug, justify: .Center }) { mut v =>
+            v.col("column", ui.Box { w: .Fixed(wide), h: .Hug, gap: 16.0, pad: ui.Insets { left: PAD, right: PAD, top: 72.0, bottom: 48.0 } }) { mut v =>
+                title(mut v, p, room)
+                let _ = kit.para(mut v, "intro", intro, kit.serif(16.0, kit.REGULAR).lines(1.6), p.text, room)
+                for row in all {
+                    kit.rule(mut v, p, "rule-${row.forge.raw()}")
+                    account(mut v, app, p, row, room, window)
+                }
+                kit.rule(mut v, p, "rule")
+                let loading = app.store.is_loading
+                v.col("foot", ui.Box { gap: 12.0, align: .Start, pad: ui.Insets { top: 4.0 } }) { mut v =>
+                    kit.action_button(mut v, p, "check-again", kit.ActionButton {
+                        glyph: .Some(kit.icons.REFRESH), title: if loading { "Checking…" } else { "Check Again" }, prominent: true, enabled: !loading
+                    }, .FirstRun(window, .CheckAgain))
+                    let _ = kit.para(mut v, "privacy", "Your sign-ins stay in ${both(tool_of)}. Mrow never sees a token.", kit.sans(12.0, kit.REGULAR), p.tertiary, room)
+                }
+            }
+        }
+    }
+}
+
+priv fn title(mut v: ui.View<mrow.Msg>, p: kit.Pal, room: f32) {
+    let words = "Connect a forge to start reviewing"
+    let ty = kit.serif(27.0, kit.SEMIBOLD).tracking(-0.2)
+    if kit.width_of(mut v, words, ty) > room {
+        let _ = kit.para(mut v, "title", words, ty.lines(1.15), p.text, room)
+        kit.say(mut v, words, 0u8, "heading")
+    } else {
+        v.col("title", ui.Box { h: .Fixed(ty.lines(1.15).line_height()), justify: .Center }) { mut v =>
+            kit.say(mut v, words, 0u8, "heading")
+            kit.line(mut v, "words", words, ty.lines(1.5), p.text, .Fixed(room))
+            v.decorative()
+        }
+    }
+}
+
+priv fn account(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, row: data.first_run.Row, room: f32, window: u64) {
+    let tool = row.forge.tool().name()
+    let name = row.forge.name()
+    let raw = row.forge.raw()
+    let said = kit.sans(13.0, kit.REGULAR)
+    v.col("first-run-$raw", ui.Box { gap: 8.0, align: .Start, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+        kit.line(mut v, "name", name, kit.sans(14.0, kit.SEMIBOLD), p.text, .Fixed(room))
+        match row.setup {
+            .Off => {
+                let _ = kit.para(mut v, "said", "$name is switched off in Settings.", said, p.secondary, room)
+                open_accounts(mut v, p, raw, window)
+            }
+            .WrongPath => {
+                let _ = kit.para(mut v, "said", "$tool isn’t at the path Settings gives it.", said, p.secondary, room)
+                open_accounts(mut v, p, raw, window)
+            }
+            .NotInstalled => {
+                let install = data.paths.install(tool)
+                let _ = kit.para(mut v, "said", "$tool isn’t installed. ${install.how}", said, p.secondary, room)
+                command_line(mut v, app, p, row, room, window)
+                if install.command.is_none() {
+                    kit.action_button(mut v, p, "install-page-$raw", kit.ActionButton { title: "Open Install Page" }, .FirstRun(window, .OpenInstallPage(row.forge)))
+                }
+            }
+            .SignedOut => {
+                let _ = kit.para(mut v, "said", "$tool is installed, but not signed in. Run this in a terminal, then\u{a0}Check\u{a0}Again.", said, p.secondary, room)
+                command_line(mut v, app, p, row, room, window)
+            }
+            .SignedIn { username, host } => {
+                v.row("signed-in", ui.Box { h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    kit.icon(mut v, "check", kit.icons.CHECK, 12.0, p.tertiary)
+                    let _ = kit.para(mut v, "said", "Signed in as @$username on $host.", said, p.secondary, std.num.max<f32>(room - 18.0, 1.0))
+                }
+            }
+        }
+    }
+}
+
+priv fn command_line(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, row: data.first_run.Row, room: f32, window: u64) {
+    let .Some(line) = to_run(row, app.store.prefs.tools()) else { return }
+    let st = v.style(ui.Style { bg: .Some(p.elevated), radius: 8.0, border_w: 1.0, border: .Some(p.line) })
+    v.row("command-${line.key}", ui.Box { w: .Fixed(room), h: .Hug, gap: 8.0, align: .Center, style: st, pad: ui.Insets { left: 12.0, right: 4.0, top: 4.0, bottom: 4.0 } }) { mut v =>
+        mrow.markdown.paragraph(mut v, app, p, "command", line.command, kit.mono(12.0, kit.REGULAR), p.text, std.num.max<f32>(room - 46.0, 1.0), window)
+        let done = app.is_copied(line.key)
+        let button = v.style(kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.secondary }.style(5.0, true))
+        v.row("copy-${line.key}", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: button }) { mut v =>
+            kit.press(mut v, .FirstRun(window, .Copy(row.forge)), line.label, 0u8, if done { "Copied" } else { "Copy" })
+            if done { kit.icon(mut v, "check", kit.icons.CHECK, 12.0, p.green) } else { kit.icon_lit(mut v, "copy", kit.icons.COPY, 12.0, p.secondary, p.text) }
+        }
+        kit.tip(mut v, app.tips, if done { "Copied" } else { "Copy" }, []) { move act => .Frame(window, .Tip(move act)) }
+    }
+}
+
+priv fn open_accounts(mut v: ui.View<mrow.Msg>, p: kit.Pal, raw: str, window: u64) {
+    kit.action_button(mut v, p, "open-accounts-$raw", kit.ActionButton { title: "Open Accounts Settings" }, .FirstRun(window, .OpenAccounts))
+}

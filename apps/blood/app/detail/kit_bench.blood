@@ -1,0 +1,247 @@
+namespace mrow
+
+@derive(Copy)
+priv struct Mark { priv ns: u64, priv instr: u64, priv allocs: u64, priv bytes: u64 }
+
+priv fn mark(c: std.perf.InstCounter) -> Mark needs { std.sys.Clock } {
+    Mark { instr: c.try_read() ?? 0, allocs: std.perf.heap_allocs(), bytes: std.perf.heap_bytes(), ns: std.sys.Clock.now() }
+}
+
+priv fn Mark.since(m: Mark, c: std.perf.InstCounter) -> Mark needs { std.sys.Clock } {
+    let ns = std.sys.Clock.now()
+    Mark { ns: ns - m.ns, instr: (c.try_read() ?? 0).saturating_sub(m.instr), allocs: std.perf.heap_allocs() - m.allocs, bytes: std.perf.heap_bytes().saturating_sub(m.bytes) }
+}
+
+priv struct Measure {
+    priv op: str
+    priv samples: Vec<Mark> = []
+    priv rows: u64 = 0
+    priv files: u64 = 0
+    priv errors: u64 = 0
+    priv extra: str = ""
+}
+
+priv fn at(sorted: [u64], per: u64) -> u64 { if sorted.is_empty() { 0 } else { sorted[std.num.min(sorted.len() * per / 100, sorted.len() - 1)] } }
+
+priv fn Measure.line(m: Measure, fixture: str) -> str {
+    let ns: Vec<u64> = [s.ns for s in m.samples]
+    let instr: Vec<u64> = [s.instr for s in m.samples]
+    let allocs: Vec<u64> = [s.allocs for s in m.samples]
+    let bytes: Vec<u64> = [s.bytes for s in m.samples]
+    ns.sort()
+    instr.sort()
+    allocs.sort()
+    bytes.sort()
+    "viewer fixture=$fixture op=${m.op} runs=${m.samples.len()} median_us=${at(ns, 50) / 1000} p95_us=${at(ns, 95) / 1000} median_instr=${at(instr, 50)} p95_instr=${at(instr, 95)} allocs=${at(allocs, 50)} alloc_bytes=${at(bytes, 50)} rows=${m.rows} files_laid=${m.files} errors=${m.errors}${m.extra}"
+}
+
+priv fn staged(scene: str) -> App needs { std.sys.Fs } fails { Invalid, data.Failed } {
+    let s = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let _ = mrow.scenes.prepare(mut s, scene)?
+    s
+}
+
+priv fn viewer_turn(c: std.perf.InstCounter, mut s: App, mut w: ui.Scene<Msg>, mut sh: ui.Window, now: u64) -> (u64, u64, u64) needs { std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    let a = c.try_read() ?? 0
+    let _ = poll(mut s, now)
+    input(mut w, mut s, MAIN, .Tick(now))
+    let b = c.try_read() ?? 0
+    w.invalidate()
+    let _ = w.step_host_with(s, mut sh) { app, v => draw(MAIN, app, mut v) }
+    let d = c.try_read() ?? 0
+    let _ = laid(mut s, MAIN, mut w)
+    (b.saturating_sub(a), d.saturating_sub(b), (c.try_read() ?? 0).saturating_sub(d))
+}
+
+priv const SCROLL_FRAMES: u64 = 200
+priv const SCROLL_STEP: f32 = 65.0
+
+priv fn scrolled(c: std.perf.InstCounter, scene: str, mode: data.DiffMode, mut cold: Measure, mut warm: Measure) needs { std.sys.Clock, ui.WindowHost, std.sys.Fs, Native } fails { Invalid, data.Failed } {
+    let s = staged(scene)?
+    s.store.prefs.diff_mode = mode
+    let id = s.store.selected_id.clone() ?? ""
+    Native.scale(2.0)
+    defer Native.scale(0.0)
+    let sh = ui.Window.open(1240.0, 820.0, "Mrow", .Dark, .Headless { scale: .Retina2x })
+    defer sh.close()
+    let fonts = fonts_of("")?
+    if !sh.is_open() || !kit.register_fonts(mut sh, fonts.dir, fonts.icons) { fail Invalid { message: "Couldn’t open benchmark window." } }
+    let w = ui.Scene.open<Msg>(512, 1240.0, 820.0)
+    defer w.close()
+    let now: u64 = 0
+    for _ in 0..12u64 { now += 16_666_667; let _ = viewer_turn(c, mut s, mut w, mut sh, now) }
+    if !mrow.detail.kit_diff.holds(s, id) { cold.errors += 1; return }
+    for pass in 0..2u64 {
+        let from = mrow.detail.kit_diff.offset(s, id) ?? 0.0
+        let laid_before = mrow.detail.kit_diff.bench_laid(s, id)
+        let whole = mark(c)
+        let rows: u64 = 0
+        let errors: u64 = 0
+        let parts: (u64, u64, u64, u64) = (0, 0, 0, 0)
+        for _ in 0..SCROLL_FRAMES {
+            now += 16_666_667
+            let frame = mark(c)
+            input(mut w, mut s, MAIN, .Wheel { x: 800.0, y: 600.0, dy: SCROLL_STEP, precise: true })
+            let wheel = (c.try_read() ?? 0).saturating_sub(frame.instr)
+            let (polled, drawn, after) = viewer_turn(c, mut s, mut w, mut sh, now)
+            parts = (parts.0 + wheel, parts.1 + polled, parts.2 + drawn, parts.3 + after)
+            let took = frame.since(c)
+            if pass == 0 { cold.samples.push(took) } else { warm.samples.push(took) }
+            let built = mrow.detail.kit_diff.bench_rows(s, id)
+            if built == 0 { errors += 1 }
+            rows += built
+        }
+        let all = whole.since(c)
+        let went = (mrow.detail.kit_diff.offset(s, id) ?? 0.0) - from
+        if std.f32.abs(went - SCROLL_FRAMES.to_f32() * SCROLL_STEP) > 1.0 { errors += 1 }
+        let files = mrow.detail.kit_diff.bench_laid(s, id) - laid_before
+        let extra = " total_instr=${all.instr} total_allocs=${all.allocs} total_us=${all.ns / 1000} points=${went.to_i64()} wheel_instr=${parts.0} poll_instr=${parts.1} draw_instr=${parts.2} laid_instr=${parts.3}"
+        if pass == 0 { cold.rows += rows; cold.files += files; cold.errors += errors; cold.extra = extra } else { warm.rows += rows; warm.files += files; warm.errors += errors; warm.extra = extra }
+        if pass == 0 {
+            mrow.detail.kit_diff.go(mut s, id, .Offset(from))
+            for _ in 0..4u64 { now += 16_666_667; let _ = viewer_turn(c, mut s, mut w, mut sh, now) }
+        }
+    }
+}
+
+fn bench_viewer(fixture: str, runs: u64, scrolls: bool) -> u8 needs { std.sys.Clock, ui.WindowHost, std.sys.Fs, std.sys.Stdio, Native } fails { Invalid, std.sys.IoError, data.Failed } {
+    let scene = if fixture == "huge" { "huge-diff" } else { "big-diff" }
+    let c = std.perf.InstCounter.open()
+    defer c.close()
+    let counted = c.try_read().is_some()
+    let s = staged(scene)?
+    let id = s.store.selected_id.clone() ?? ""
+    let lines: u64 = 0
+    let count: u64 = 0
+    if data.loaded(s.store.diffs, id) is .Some(files) { count = files.len(); for f in files.view_of() { lines += f.lines.len() } }
+    let rss = std.perf.rss_bytes() ?? 0
+
+    let build = Measure { op: "build" }
+    let layout = Measure { op: "layout" }
+    for _ in 0..runs {
+        let m = mark(c)
+        let model = mrow.detail.kit_diff.bench_model(s, id)
+        build.samples.push(m.since(c))
+        let l = mark(c)
+        let d = mrow.detail.kit_diff.bench_view(move model, .Unified)
+        layout.samples.push(l.since(c))
+        layout.rows = d.len()
+        layout.files = d.laid
+        if d.len() < count { layout.errors += 1 }
+    }
+    if layout.rows < lines { build.errors += 1 }
+    build.rows = lines
+    build.files = count
+
+    let d = mrow.detail.kit_diff.bench_view(mrow.detail.kit_diff.bench_model(s, id), .Unified)
+    let held = (std.perf.rss_bytes() ?? 0).saturating_sub(rss)
+    let whole = d.len()
+    let inline = Measure { op: "layout_inline" }
+    for _ in 0..runs {
+        let model = mrow.detail.kit_diff.bench_model(s, id)
+        let l = mark(c)
+        let d = mrow.detail.kit_diff.bench_view(move model, .Inline)
+        inline.samples.push(l.since(c))
+        inline.rows = d.len()
+        inline.files = d.laid
+        if d.len() < count || d.layout() != .Inline { inline.errors += 1 }
+    }
+
+    let on: Vec<bool> = [false for _ in 0..count]
+
+    let one = Measure { op: "fold_one" }
+    for k in 0..runs * 2 {
+        let f = (k / 2 * 7) % std.num.max(count, 1)
+        on[f] = k % 2 == 0
+        let before = d.laid
+        let m = mark(c)
+        let did = d.set_collapsed(on)
+        one.samples.push(m.since(c))
+        one.files += d.laid - before
+        one.rows = d.len()
+        if !did || (k % 2 == 1 && d.len() != whole) || (k % 2 == 0 && d.len() >= whole) { one.errors += 1 }
+    }
+
+    let all = Measure { op: "fold_all" }
+    let none = Measure { op: "unfold_all" }
+    for _ in 0..runs {
+        for f in 0..count { on[f] = true }
+        let before = d.laid
+        let m = mark(c)
+        let did = d.set_collapsed(on)
+        all.samples.push(m.since(c))
+        all.files += d.laid - before
+        all.rows = d.len()
+        if !did || d.len() != count { all.errors += 1 }
+        for f in 0..count { on[f] = false }
+        let mid = d.laid
+        let u = mark(c)
+        let undid = d.set_collapsed(on)
+        none.samples.push(u.since(c))
+        none.files += d.laid - mid
+        none.rows = d.len()
+        if !undid || d.len() != whole { none.errors += 1 }
+    }
+
+    let switch = Measure { op: "switch" }
+    for k in 0..runs * 2 {
+        let before = d.laid
+        let m = mark(c)
+        let did = d.set_layout(if k % 2 == 0 { .Split } else { .Unified })
+        switch.samples.push(m.since(c))
+        switch.files += d.laid - before
+        switch.rows = d.len()
+        if !did || d.is_split() != (k % 2 == 0) { switch.errors += 1 }
+    }
+
+    let to_inline = Measure { op: "switch_inline" }
+    for k in 0..runs * 2 {
+        let before = d.laid
+        let m = mark(c)
+        let did = d.set_layout(if k % 2 == 0 { .Inline } else { .Unified })
+        to_inline.samples.push(m.since(c))
+        to_inline.files += d.laid - before
+        to_inline.rows = d.len()
+        if !did || (d.layout() == .Inline) != (k % 2 == 0) || (k % 2 == 1 && d.len() != whole) { to_inline.errors += 1 }
+    }
+
+    let gap = Measure { op: "open_gap" }
+    let opened: u64 = 0
+    for f in 0..count {
+        if opened >= runs * 2 { break }
+        if d.hidden(f, 0).is_none() { continue }
+        d.attach_text(f, 100_000)
+        let g: u64 = 0
+        while (d.hidden(f, g) ?? 1i64) == 0 { g += 1 }
+        if d.hidden(f, g).is_none() { continue }
+        let n = d.len()
+        let before = d.laid
+        let m = mark(c)
+        let wants = d.expand(f, g, .Down)
+        gap.samples.push(m.since(c))
+        gap.files += d.laid - before
+        gap.rows = d.len()
+        if wants || d.len() != n + 20 { gap.errors += 1 }
+        opened += 1
+    }
+    if opened == 0 { gap.errors += 1 }
+
+    let cold = Measure { op: "scroll" }
+    let warm = Measure { op: "scroll_again" }
+    let passes = if scrolls { std.num.max(runs / 10, 2) } else { 0 }
+    for _ in 0..passes { scrolled(c, scene, .Unified, mut cold, mut warm)? }
+    let split = Measure { op: "scroll_split" }
+    let split_again = Measure { op: "scroll_split_again" }
+    for _ in 0..passes { scrolled(c, scene, .Split, mut split, mut split_again)? }
+    let cold_inline = Measure { op: "scroll_inline" }
+    let warm_inline = Measure { op: "scroll_inline_again" }
+    for _ in 0..passes { scrolled(c, scene, .Inline, mut cold_inline, mut warm_inline)? }
+
+    std.sys.Stdio.write_out("viewer fixture=$fixture op=fixture files=$count lines=$lines rows=$whole counted=${if counted { 1u64 } else { 0u64 }} runs=$runs\n")?
+    for m in [build, layout, inline, one, all, none, switch, to_inline, gap, cold, warm, split, split_again, cold_inline, warm_inline] {
+        if m.samples.is_empty() && !scrolls { continue }
+        std.sys.Stdio.write_out("${m.line(fixture)}\n")?
+    }
+    std.sys.Stdio.write_out("viewer fixture=$fixture op=memory held_kb=${held / 1024} peak_rss_kb=${(std.perf.peak_rss_bytes() ?? 0) / 1024}\n")?
+    0
+}

@@ -1,0 +1,223 @@
+namespace diagrams
+
+@derive(Show)
+pub struct NodeStyle {
+    priv fill: Option<Color> = .None
+    priv stroke: Option<Color> = .None
+    priv color: Option<Color> = .None
+    priv width: Option<f32> = .None
+}
+
+pub fn NodeStyle.merge(base: NodeStyle, extra: NodeStyle) -> NodeStyle {
+    NodeStyle {
+        fill:if extra.fill.is_some() { extra.fill } else { base.fill },
+        stroke:if extra.stroke.is_some() { extra.stroke } else { base.stroke },
+        color:if extra.color.is_some() { extra.color } else { base.color },
+        width:if extra.width.is_some() { extra.width } else { base.width }
+    }
+}
+
+pub fn NodeStyle.resolve(st: NodeStyle, paint: Style) -> (Color, Color, Color) {
+    let fill = if st.fill is .Some(c) {
+        adapt_fill(paint.palette.node_fill, c, 0.055, 0.035)
+    } else { paint.palette.node_fill }
+    let stroke = if st.stroke.is_some() { st.stroke } else { st.fill }
+    let border = if stroke is .Some(c) {
+        adapt_stroke(paint.palette.node_border, c, paint.palette.node_fill.to_oklab().0 < 0.5)
+    } else { paint.palette.node_border }
+    let text = if st.color is .Some(c) && (c.to_oklab().0 - fill.to_oklab().0).abs() > 0.35 {
+        c
+    } else { paint.palette.text }
+    (fill, border, text)
+}
+
+@derive(Copy, Show)
+pub struct EdgeStyle {
+    priv stroke: Option<Color> = .None
+    priv width: Option<f32> = .None
+}
+
+pub fn EdgeStyle.merge(base: EdgeStyle, extra: EdgeStyle) -> EdgeStyle {
+    EdgeStyle {
+        stroke:if extra.stroke.is_some() { extra.stroke } else { base.stroke },
+        width:if extra.width.is_some() { extra.width } else { base.width }
+    }
+}
+
+pub struct StyleSheet {
+    priv defs: Map<str, NodeStyle> = Map.new()
+    priv classes: Map<str, Vec<str>> = Map.new()
+    priv inline: Map<str, NodeStyle> = Map.new()
+}
+
+priv fn sheet_rule(rest: str) -> Option<(str, str)> {
+    let s = trim_unicode(rest)
+    for (i, ch) in s.char_indices() {
+        if std.text.is_whitespace(ch) {
+            return .Some((s[0..i].clone(), s[i+std.text.scalar_len(s.byte(i))..].clone()))
+        }
+    }
+    .None
+}
+
+pub fn StyleSheet.class_def(mut sheet: StyleSheet, rest: str) -> bool {
+    let .Some((names, props)) = sheet_rule(rest) else { return false }
+    let st = parse_style_props(props)
+    for raw in names.split(",") {
+        let name = trim_unicode(raw)
+        if !name.is_empty() { sheet.defs.insert_str_view(name, st.clone()) }
+    }
+    true
+}
+
+pub fn StyleSheet.assign_classes(mut sheet: StyleSheet, rest: str) -> bool {
+    let .Some((targets, classes)) = sheet_rule(rest) else { return false }
+    let names = classes.split(",")
+    for raw in targets.split(",") {
+        let id = trim_unicode(raw)
+        for cls in names { sheet.add_class(id, trim_unicode(cls)) }
+    }
+    true
+}
+
+pub fn StyleSheet.style(mut sheet: StyleSheet, rest: str) -> bool {
+    let .Some((targets, props)) = sheet_rule(rest) else { return false }
+    let st = parse_style_props(props)
+    for raw in targets.split(",") { sheet.add_style(trim_unicode(raw), st) }
+    true
+}
+
+pub fn StyleSheet.add_class(mut sheet: StyleSheet, id: str, class: view str) {
+    if id.is_empty() || class.is_empty() { return }
+    let i = sheet.classes.ensure_str(id, [])
+    sheet.classes.push_at(i, class.to_owned())
+}
+
+pub fn StyleSheet.add_style(mut sheet: StyleSheet, id: str, st: NodeStyle) {
+    if id.is_empty() { return }
+    let i = sheet.inline.ensure_str(id, NodeStyle {})
+    sheet.inline.with_value_mut(i) { mut cur => cur = cur.merge(st) }
+}
+
+pub fn StyleSheet.strip_inline(mut sheet: StyleSheet, raw: str) -> Option<str> {
+    let i = raw.find(":::") ?? return .Some(trim_unicode(raw).to_owned())
+    let id = trim_unicode(raw[0..i])
+    let cls = trim_unicode(raw[i+3..])
+    if id.is_empty() || cls.is_empty() { return .None }
+    sheet.add_class(id, cls)
+    .Some(id.to_owned())
+}
+
+pub fn StyleSheet.get(sheet: StyleSheet, id: str) -> NodeStyle {
+    let st = NodeStyle {}
+    if sheet.classes.get_view(id) is .Some(classes) {
+        for cls in classes.view_of() {
+            if sheet.defs.lookup(cls) is .Some(cs) { st = st.merge(cs) }
+        }
+    }
+    if sheet.inline.lookup(id) is .Some(extra) { st = st.merge(extra) }
+    st
+}
+
+priv fn adapt_fill(base: Color, c: Color, dark_lift: f32, light_drop: f32) -> Color {
+    let base_l = base.to_oklab().0
+    let (_, a, b) = c.to_oklab()
+    let chroma = a.hypot(b)
+    if chroma < 0.01 { return oklab_mix(base, c, 0.2) }
+    let scale = (chroma*0.9).clamp(0.032, 0.075)/chroma
+    let l = if base_l < 0.5 { (base_l + dark_lift).min(0.42) } else { (base_l - light_drop).max(0.82) }
+    from_oklab(l, a*scale, b*scale, base.a)
+}
+
+priv fn adapt_stroke(base: Color, c: Color, dark: bool) -> Color {
+    let (_, a, b) = c.to_oklab()
+    let chroma = a.hypot(b)
+    if chroma < 0.01 { return oklab_mix(base, c, 0.35) }
+    let scale = (chroma*1.1).clamp(0.07, 0.13)/chroma
+    from_oklab(if dark { 0.58 } else { 0.60 }, a*scale, b*scale, 1.0)
+}
+
+priv fn oklab_mix(a: Color, b: Color, t: f32) -> Color {
+    let x = a.to_oklab()
+    let y = b.to_oklab()
+    from_oklab(x.0 + (y.0-x.0)*t, x.1 + (y.1-x.1)*t, x.2 + (y.2-x.2)*t, a.a)
+}
+
+priv fn sheet_trim_suffix(s: str, suffix: str) -> view str {
+    let end = s.len()
+    while s[0..end].ends_with(suffix) { end -= suffix.len() }
+    trim_unicode(s[0..end])
+}
+
+priv fn parse_style_props(props: str) -> NodeStyle {
+    let out = NodeStyle {}
+    for part in props.replace(";", ",").split(",") {
+        let i = part.find(":") ?? continue
+        let v = sheet_trim_suffix(trim_unicode(part[i+1..]), "!important")
+        match trim_unicode(part[0..i]) {
+            "fill" => out.fill = parse_color_spec(v),
+            "stroke" => out.stroke = parse_color_spec(v),
+            "color" => out.color = parse_color_spec(v),
+            "stroke-width" => out.width = parse_px(v).map { move w => w.clamp(0.0, 5.0) },
+            _ => {}
+        }
+    }
+    out
+}
+
+priv fn parse_edge_style_props(props: str) -> EdgeStyle {
+    let st = parse_style_props(props)
+    EdgeStyle { stroke:st.stroke, width:st.width.map { move w => w.max(0.75) } }
+}
+
+priv fn sheet_number(s: str) -> Option<f32> {
+    let n = std.num.parse_f32(s) ?? return .None
+    if n.is_finite() { .Some(n) } else { .None }
+}
+
+priv fn parse_px(v: str) -> Option<f32> {
+    sheet_number(sheet_trim_suffix(v, "px"))
+}
+
+priv fn parse_color_spec(raw: str) -> Option<Color> {
+    let s = trim_unicode(raw)
+    if s.starts_with("#") { return color_hex(s) }
+    let start: u64 = if s.len() >= 4 && std.bytes.eq_ignore_ascii_case(s, 0, 4, "rgb(") {
+        4
+    } else if s.len() >= 5 && std.bytes.eq_ignore_ascii_case(s, 0, 5, "rgba(") {
+        5
+    } else { 0 }
+    if start != 0 && s.ends_with(")") {
+        let end = s.len()-1
+        let next = start
+        let channels: [f32; 4] = [0.0, 0.0, 0.0, 1.0]
+        for i in 0..4 {
+            let comma = s.find_from(",", next) ?? end
+            channels[i] = sheet_number(trim_unicode(s[next..comma])) ?? return .None
+            if comma == end {
+                if i < 2 { return .None }
+                break
+            }
+            if i == 3 { return .None }
+            next = comma+1
+        }
+        return .Some(Color {
+            r:srgb_decode(channels[0]/255.0),
+            g:srgb_decode(channels[1]/255.0),
+            b:srgb_decode(channels[2]/255.0),
+            a:channels[3].clamp(0.0, 1.0)
+        })
+    }
+    if s.len() > 16 || !s.is_ascii() { return .None }
+    let hex = match std.text.ascii_lower_str(s.to_owned()) {
+        "red" | "crimson" | "salmon" | "lightcoral" | "pink" => "#ef4444",
+        "green" | "lightgreen" | "palegreen" | "emerald" | "lime" => "#22c55e",
+        "blue" | "lightblue" | "skyblue" | "dodgerblue" => "#3b82f6",
+        "yellow" | "lightyellow" | "gold" | "amber" | "orange" => "#eab308",
+        "purple" | "violet" | "lavender" | "magenta" => "#a855f7",
+        "cyan" | "aqua" | "teal" | "turquoise" => "#06b6d4",
+        "gray" | "grey" | "lightgray" | "lightgrey" | "silver" => "#9ca3af",
+        _ => return .None
+    }
+    color_hex(hex)
+}

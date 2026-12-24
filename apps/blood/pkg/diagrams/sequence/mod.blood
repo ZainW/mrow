@@ -1,0 +1,304 @@
+namespace diagrams
+
+priv struct Participant {
+    priv id: str
+    priv label: str
+    priv kind: ParticipantKind = .Box
+    priv group: Option<u64>
+}
+
+// A participant's head comes from `actor` or a v11 `participant A@{ "type": "…" }`.
+@derive(Copy, Eq, Show)
+priv enum ParticipantKind { Box, Actor, Boundary, Control, Entity, Database, Collections, Queue }
+
+priv struct ParticipantBox {
+    priv title: str
+    priv color: Option<Color>
+}
+
+@derive(Copy, Eq, Show)
+priv enum SequenceTip { None, Filled, Open, Cross }
+
+priv struct SequenceMessage {
+    priv from: u64
+    priv to: u64
+    priv text: str
+    priv dotted: bool
+    priv tip: SequenceTip
+    priv both: bool
+    priv activate: bool
+    priv deactivate: bool
+}
+
+@derive(Copy, Eq)
+priv enum NotePos { Left(u64), Right(u64), Over(u64, u64) }
+
+priv enum SequenceEvent {
+    Message(SequenceMessage)
+    Note(NotePos, str)
+    Activate(u64)
+    Deactivate(u64)
+    // The head draws here instead of at the top.
+    Create(u64)
+    // The lifeline ends after the participant's next message.
+    Destroy(u64)
+    Number(Option<(u32, u32)>)
+    // A frame has a kind. A `rect` highlight band has only an optional colour.
+    Open { kind: Option<str>, label: str, fill: Option<Color> }
+    Else(str)
+    End
+}
+
+priv struct Sequence {
+    priv title: Option<str> = .None
+    priv participants: Vec<Participant> = []
+    priv boxes: Vec<ParticipantBox> = []
+    priv events: Vec<SequenceEvent> = []
+    priv autonumber: bool = false
+}
+
+priv struct SequenceParser {
+    priv s: Sequence = Sequence {}
+    priv depth: u64 = 0
+    priv active_box: Option<u64> = .None
+}
+
+priv fn parse_sequence(kind: str, _header: SourceLine, body: [SourceLine], max_items: u64) -> Sequence fails { Error } {
+    let p = SequenceParser {}
+    let skipped = Skipped {}
+    for line in body {
+        let people = p.s.participants.len()
+        if sequence_line(mut p, line.text).is_none() {
+            p.s.participants.truncate(people)
+            skipped.record(line.line, line.text)
+        }
+        if p.s.participants.len() > 40 { fail item_limit(kind, 40, "participants") }
+        if p.s.events.len() + p.s.boxes.len() > max_items { fail item_limit(kind, max_items) }
+        if p.depth > MAX_DEPTH { fail depth_limit(kind) }
+    }
+    for _ in 0..p.depth { p.s.events.push(.End) }
+    if p.s.events.len() + p.s.boxes.len() > max_items { fail item_limit(kind, max_items) }
+    if p.s.participants.is_empty() { fail skipped.no_items(kind) }
+    p.s
+}
+
+priv fn sequence_word(s: str) -> (str, str) {
+    let i: u64 = 0
+    while i < s.len() {
+        let ch = s.decode_char(i)
+        if std.text.is_whitespace(ch.c) { break }
+        i += ch.len
+    }
+    (s[0..i].clone(), trim_unicode(s[i..]).to_owned())
+}
+
+priv fn sequence_line(mut p: SequenceParser, raw: str) -> Option<()> {
+    let trimmed = trim_unicode(raw)
+    let end = trimmed.len()
+    while end > 0 && trimmed.byte(end-1) == ';' { end -= 1 }
+    let line = trim_unicode(trimmed[0..end])
+    let (word, rest) = sequence_word(line)
+    let n = word.len()
+    while n > 0 && word.byte(n-1) == ':' { n -= 1 }
+    let key = word[0..n]
+    match key {
+        "participant" | "actor" => {
+            let _ = sequence_declare(mut p, rest, word == "actor")?
+        },
+        "create" => {
+            let (kind, name) = sequence_word(rest)
+            if kind != "participant" && kind != "actor" { return .None }
+            let before = p.s.participants.len()
+            let i = sequence_declare(mut p, name, kind == "actor")?
+            if p.s.participants.len() > before { p.s.events.push(.Create(i)) }
+        },
+        "destroy" | "activate" | "deactivate" => {
+            let i = sequence_id(mut p, rest)?
+            match key {
+                "destroy" => p.s.events.push(.Destroy(i)),
+                "activate" => p.s.events.push(.Activate(i)),
+                _ => p.s.events.push(.Deactivate(i))
+            }
+        },
+        "title" => {
+            let t = trim_unicode(line[5..])
+            let i: u64 = 0
+            while i < t.len() && t.byte(i) == ':' { i += 1 }
+            let title = clean_quoted(t[i..])
+            if !title.is_empty() { p.s.title = .Some(title) }
+        },
+        "accTitle" | "accDescr" | "link" | "links" | "properties" | "details" => {},
+        "autonumber" => {
+            let on: Option<(u32, u32)> = .None
+            if rest != "off" {
+                let (start, tail) = sequence_word(rest)
+                let (step, _) = sequence_word(tail)
+                on = .Some((sequence_number(start)?, sequence_number(step)?))
+                p.s.autonumber = true
+            }
+            p.s.events.push(.Number(on))
+        },
+        "Note" | "note" => sequence_note(mut p, rest)?,
+        "loop" | "alt" | "opt" | "par" | "critical" | "break" => {
+            p.depth += 1
+            p.s.events.push(.Open { kind: .Some(key.clone()), label: clean(rest), fill: .None })
+        },
+        "rect" => {
+            p.depth += 1
+            p.s.events.push(.Open { kind: .None, label: "", fill: parse_color_spec(rest) })
+        },
+        "box" => {
+            if p.active_box.is_some() { return .None }
+            p.s.boxes.push(parse_box_header(rest))
+            p.active_box = .Some(p.s.boxes.len()-1)
+        },
+        "else" | "and" | "option" => {
+            if p.depth == 0 { return .None }
+            p.s.events.push(.Else(clean(rest)))
+        },
+        "end" => {
+            if p.active_box.is_some() {
+                p.active_box = .None
+            } else {
+                if p.depth == 0 { return .None }
+                p.depth -= 1
+                p.s.events.push(.End)
+            }
+        },
+        _ => sequence_message(mut p, line)?
+    }
+    .Some(())
+}
+
+priv fn sequence_number(s: str) -> Option<u32> {
+    if s.is_empty() { return .Some(1) }
+    (try std.num.parse_u32(s)).ok()
+}
+
+priv fn sequence_declare(mut p: SequenceParser, raw: str, actor: bool) -> Option<u64> {
+    let at = raw.find("@{") ?? raw.len()
+    let rest = raw[0..at]
+    let kind = if actor { ParticipantKind.Actor } else { sequence_meta_kind(raw[at..]) }
+    let split = rest.find(" as ") ?? rest.len()
+    let label = if split < rest.len() { clean_quoted(rest[split+4..]) } else { clean_quoted(rest) }
+    let i = sequence_id(mut p, rest[0..split])?
+    p.s.participants[i].label = label
+    p.s.participants[i].kind = kind
+    if p.s.participants[i].group.is_none() { p.s.participants[i].group = p.active_box }
+    .Some(i)
+}
+
+priv fn sequence_id(mut p: SequenceParser, raw: view str) -> Option<u64> {
+    let t = trim_unicode(raw)
+    let i: u64 = 0
+    let j = t.len()
+    while i < j && t.byte(i) == '"' { i += 1 }
+    while j > i && t.byte(j-1) == '"' { j -= 1 }
+    let name = t[i..j]
+    if name.is_empty() || name.contains(":") || name.contains(",") { return .None }
+    let n = p.s.participants.len()
+    for a in 0..n {
+        if p.s.participants[a].id == name { return .Some(a) }
+    }
+    p.s.participants.push(Participant { id: name.clone(), label: clean(name), group: p.active_box })
+    .Some(n)
+}
+
+priv fn sequence_note(mut p: SequenceParser, rest: str) -> Option<()> {
+    let at = rest.find(":") ?? return .None
+    let place = trim_unicode(rest[0..at]).to_owned()
+    let lower = std.text.ascii_lower_str(place)
+    let pos: NotePos = if lower.starts_with("left of ") {
+        .Left(sequence_id(mut p, place[8..])?)
+    } else if lower.starts_with("right of ") {
+        .Right(sequence_id(mut p, place[9..])?)
+    } else if lower.starts_with("over ") {
+        let who = place[5..]
+        let comma = who.find(",") ?? who.len()
+        let a = sequence_id(mut p, who[0..comma])?
+        let b = if comma < who.len() { sequence_id(mut p, who[comma+1..])? } else { a }
+        .Over(std.num.min(a,b), std.num.max(a,b))
+    } else {
+        return .None
+    }
+    p.s.events.push(.Note(pos, clean_quoted(rest[at+1..])))
+    .Some(())
+}
+
+priv const SEQUENCE_ARROWS: [(str, bool, SequenceTip, bool); 10] = [
+    ("<<-->>", true, .Filled, true),
+    ("<<->>", false, .Filled, true),
+    ("-->>", true, .Filled, false),
+    ("->>", false, .Filled, false),
+    ("--x", true, .Cross, false),
+    ("-x", false, .Cross, false),
+    ("--)", true, .Open, false),
+    ("-)", false, .Open, false),
+    ("-->", true, .None, false),
+    ("->", false, .None, false)
+]
+
+priv fn sequence_message(mut p: SequenceParser, line: view str) -> Option<()> {
+    let colon = line.find(":") ?? line.len()
+    let lhs: view str = line[0..colon]
+    for i in 0..lhs.len() {
+        if !(lhs.byte(i) is '-' | '<') { continue }
+        let tail: view str = lhs[i..]
+        for arrow in SEQUENCE_ARROWS {
+            let (token, dotted, tip, both) = arrow
+            if !tail.starts_with(token) { continue }
+            let rest = trim_unicode(tail[token.len()..])
+            let activate = rest.starts_with("+")
+            let deactivate = rest.starts_with("-")
+            let skip: u64 = if activate || deactivate { 1 } else { 0 }
+            let from = sequence_id(mut p, lhs[0..i])?
+            let to = sequence_id(mut p, rest[skip..])?
+            let text = if colon < line.len() { clean(line[colon+1..]) } else { "" }
+            p.s.events.push(.Message(SequenceMessage { from, to, text, dotted, tip, both, activate, deactivate }))
+            return .Some(())
+        }
+    }
+    .None
+}
+
+priv fn sequence_meta_kind(meta: str) -> ParticipantKind {
+    let at = meta.find("type") ?? return .Box
+    let i = at + 4
+    while i < meta.len() {
+        let ch = meta.decode_char(i)
+        if ch.c != '"' && ch.c != ':' && !std.text.is_whitespace(ch.c) { break }
+        i += ch.len
+    }
+    let j = i
+    while j < meta.len() {
+        let c = std.text.ascii_lower(meta.byte(j))
+        if c < 'a' || c > 'z' { break }
+        j += 1
+    }
+    match meta[i..j] {
+        "actor" => .Actor,
+        "boundary" => .Boundary,
+        "control" => .Control,
+        "entity" => .Entity,
+        "database" => .Database,
+        "collections" => .Collections,
+        "queue" => .Queue,
+        _ => .Box
+    }
+}
+
+priv fn parse_box_header(rest: str) -> ParticipantBox {
+    if rest.starts_with("rgb(") || rest.starts_with("rgba(") {
+        let end = rest.find(")") ?? rest.len()
+        if end < rest.len() {
+            return ParticipantBox { color: parse_color_spec(rest[0..end+1]), title: clean_quoted(rest[end+1..]) }
+        }
+    }
+    let (first, tail) = sequence_word(rest)
+    if std.text.ascii_lower_str(first) == "transparent" {
+        return ParticipantBox { color: .None, title: clean_quoted(tail) }
+    }
+    let color = parse_color_spec(first)
+    let title = if color.is_some() { clean_quoted(tail) } else { clean_quoted(rest) }
+    ParticipantBox { color, title }
+}

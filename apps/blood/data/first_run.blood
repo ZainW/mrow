@@ -1,0 +1,38 @@
+namespace data.first_run
+
+@derive(Eq, Show)
+pub enum Setup {
+    Off
+    NotInstalled
+    WrongPath
+    SignedOut
+    SignedIn { username: str, host: str }
+}
+
+@derive(Copy)
+pub struct Answer {
+    pub forge: data.Forge,
+    pub setting: view str,
+    pub me: Option<view data.Person>,
+    pub error: Option<view str>,
+}
+
+pub fn setup_of(forge: data.Forge, enabled: bool, answer: Option<Answer>) -> Option<Setup> {
+    if !enabled { return .Some(.Off) }
+    let .Some(said) = answer else { return .None }
+    if said.me is .Some(me) {
+        let host: str = if said.setting.is_empty() { forge.default_host() } else { said.setting.to_owned() }
+        return .Some(.SignedIn { username: me.username.clone(), host })
+    }
+    let .Some(error) = said.error else { return .None }
+    let tool = forge.tool()
+    if tool.is_missing(error) { return .Some(.NotInstalled) }
+    if tool.is_off_path(error) { return .Some(.WrongPath) }
+    if tool.is_signed_out(error) { .Some(.SignedOut) } else { .None }
+}
+
+@derive(Eq, Show)
+pub struct Row {
+    pub forge: data.Forge,
+    pub setup: Setup,
+}

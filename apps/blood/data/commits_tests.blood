@@ -1,0 +1,92 @@
+namespace data.commits
+
+@derive(Copy)
+priv struct Count {
+    reads: u64 = 0,
+    running: u64 = 0,
+    most: u64 = 0,
+}
+
+priv layer Reader(count: std.sync.Shared<std.sync.Mutex<Count>>): data.CommitReader needs { std.sys.Clock } {
+    fn read(item: data.MergeRequest, sha: str) -> data.CommitFiles fails { data.Failed } {
+        std.sync.Shared.with_mutex(count, { c => {
+            c.reads += 1
+            c.running += 1
+            c.most = std.num.max(c.most, c.running)
+        } })
+        std.sys.Clock.sleep(std.time.Duration { ns: 2_000_000 })
+        std.sync.Shared.with_mutex(count, { c => c.running -= 1 })
+        if sha.starts_with("2") { fail data.Failed.new("HTTP 502") }
+        data.CommitFiles { files: [data.samples.file("$sha.rs")], capped: sha.starts_with("1") }
+    }
+}
+
+priv fn list(shas: [str]) -> data.CommitList {
+    let commits: Vec<data.Commit> = []
+    for i in 0..shas.len() { commits.push(data.samples.commit(shas[i])) }
+    data.CommitList { commits }
+}
+
+test "a commit whose files fail keeps its place" {
+    let count = std.sync.Shared.new_mutex(Count {})
+    defer std.sync.Shared.release_mutex(move count)
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, data.Crawl.Only(1), Reader(count) } {
+        let read = with_files(data.samples.request("1"), list(["3a", "2b"]), data.Names.new(), 1)
+        assert read.commits.len() == 2
+        assert read.commits[0].files_read == .Whole
+        assert read.commits[0].files.len() == 1
+        assert read.commits[1].files_read == .Failed("HTTP 502")
+        assert read.commits[1].files.is_empty()
+        let cache = Cache.new()
+        assert cache.fill(read) is .Some(_)
+        assert cache.has("3a") && !cache.has("2b")
+    }
+}
+
+test "a push reads only the new commits files" {
+    let count = std.sync.Shared.new_mutex(Count {})
+    defer std.sync.Shared.release_mutex(move count)
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, data.Crawl.Only(1), Reader(count) } {
+        let item = data.samples.request("1")
+        let cache = Cache.new()
+        let once = cache.fill(with_files(item, list(["1a"]), cache.shas(), 1)).get()?
+        assert std.sync.Shared.with_mutex(count, { c => c.reads }) == 1
+        assert once[0].files_read == .Capped
+        let again = cache.fill(with_files(item, list(["1a", "3c"]), cache.shas(), 1)).get()?
+        assert std.sync.Shared.with_mutex(count, { c => c.reads }) == 2
+        assert again[0] == once[0]
+        assert again[1].files[0].new_path == "3c.rs"
+        let stopped = with_files(item, list(["1a", "3c"]), data.Names.new(), 0)
+        assert std.sync.Shared.with_mutex(count, { c => c.reads }) == 2
+        for c in stopped.commits { assert c.files_read == .Failed("Stopped.") }
+    }
+}
+
+test "a commit let go while the others were read has them all read again" {
+    let cache = Cache.new()
+    let read = Read { commits: [data.samples.commit("1a")], held: data.Names.of(["1a"]) }
+    assert cache.fill(read) is .None
+}
+
+test "the cache lets the oldest commits go" {
+    let files: Vec<data.FileDiff> = []
+    for i in 0..3000 { files.push(data.samples.file("f$i.rs")) }
+    let cache = Cache.new()
+    cache.put("aaa", data.CommitFiles { files: files.clone() })
+    cache.put("bbb", data.CommitFiles { files })
+    assert cache.get("aaa") is .None
+    assert cache.get("bbb").get()?.files.len() == 3000
+}
+
+test "commits are read in order a few at a time" {
+    let count = std.sync.Shared.new_mutex(Count {})
+    defer std.sync.Shared.release_mutex(move count)
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, data.Crawl.Only(1), Reader(count) } {
+        let shas: Vec<str> = []
+        for i in 0..40 { shas.push("a$i") }
+        let read = with_files(data.samples.request("1"), list(shas), data.Names.new(), 1)
+        for i in 0..40 { assert read.commits[i].files[0].new_path == "a$i.rs" }
+        assert std.sync.Shared.with_mutex(count, { c => c.most }) <= AT_ONCE
+        assert with_files(data.samples.request("1"), list([]), data.Names.new(), 1).commits.is_empty()
+    }
+}

@@ -1,0 +1,199 @@
+namespace data
+
+priv fn offer(mut store: Store) -> Option<Reversal> {
+    let all: Vec<Said> = store.take_said()
+    if all.is_empty() { .None } else { all[all.len() - 1].undo.clone() }
+}
+
+priv fn rows(store: Store) -> Vec<str> { store.visible_items(data.samples.now()).map { p => store.at(p).id.clone() } }
+
+priv fn with_pushed() -> Store {
+    let store = store_in(.ToReview)
+    store.accounts[0].open.push(data.store_samples.pushed_review())
+    store
+}
+
+priv fn ids_in(store: Store, mode: QueueMode) -> Vec<str> { store.items(mode).map { p => store.at(p).id.clone() } }
+
+priv fn news_of(store: Store, reference: str) -> str {
+    for e in store.inbox {
+        if e.reference == reference { return e.id.clone() }
+    }
+    ""
+}
+
+test "opening an event goes to its list and deals with it" {
+    let now = data.samples.now()
+    let store = store_in(.ToReview)
+    store.inbox = data.store_samples.events()
+    let new: u64 = store.news_count()
+    assert new > 0
+    assert store.has_news("gitlab:fieldnotes/hooks!92")
+    assert store.open_event(news_of(store, "hooks!92"), now) is .None
+    assert store.mode == .Mine && store.selected_id == .Some("gitlab:fieldnotes/hooks!92")
+    assert store.news_count() == new - 1
+
+    let _ = store.open_event(news_of(store, "cli#42"), now)
+    assert store.forge == .Github && store.mode == .ToReview
+
+    assert (store.open_event(news_of(store, "ledger!229"), now) ?? "").contains("229")
+
+    store.mark_all_done()
+    assert store.news_count() == 0
+}
+
+test "undoing a snooze puts the row and the selection back" {
+    let now = data.samples.now()
+    let store = store_in(.ToReview)
+    let list = rows(store)
+    let count: u64 = store.count(.ToReview, now)
+    store.select(.Some(list[0].clone()), now)
+    store.snooze(list[0], .Time(data.snooze.morning_after(now, store.zone)), now)
+    assert store.selected_id == .Some(list[1].clone())
+    let undo = offer(mut store).get()?
+    assert store.undo(undo, now)
+    assert rows(store) == list && store.count(.ToReview, now) == count
+    assert store.selected_id == .Some(list[0].clone())
+    assert !store.undo(undo, now)
+
+    store.snooze(list[0], .Mute, now)
+    let muted = offer(mut store).get()?
+    store.select(.Some(list[2].clone()), now)
+    assert store.undo(muted, now)
+    assert store.selected_id == .Some(list[2].clone())
+    assert store.hold_of(list[0]) is .None
+}
+
+test "undoing the snooze of a request that has left keeps the selection on one thats there" {
+    let now = data.samples.now()
+    let store = store_in(.ToReview)
+    let list = rows(store)
+    store.select(.Some(list[0].clone()), now)
+    store.snooze(list[0], .Change, now)
+    let undo = offer(mut store).get()?
+    assert store.selected_id == .Some(list[1].clone())
+    let left: Vec<MergeRequest> = std.mem.take(mut store.accounts[0].open)
+    left.retain { m => m.id != list[0] }
+    store.accounts[0].open = left
+    assert store.undo(undo, now)
+    assert store.hold_of(list[0]) is .None
+    assert store.selected_id == .Some(list[1].clone())
+    assert store.selected() is .Some(_)
+}
+
+test "undoing a snooze makes its inbox events news again" {
+    let now = data.samples.now()
+    let store = store_in(.Mine)
+    store.inbox = data.store_samples.events()
+    let item = robins(store, "231")
+    assert store.has_news(item.id) && store.can_snooze(item)
+    store.snooze(item.id, .Change, now)
+    assert !store.has_news(item.id)
+    let undo = offer(mut store).get()?
+    assert store.undo(undo, now)
+    assert store.has_news(item.id) && !store.is_held(item)
+}
+
+test "an undo is refused once the hold has moved on" {
+    let now = data.samples.now()
+    let store = store_in(.ToReview)
+    let id: str = rows(store)[0].clone()
+    store.snooze(id, .Change, now)
+    let snoozed = offer(mut store).get()?
+    store.snooze(id, .Mute, now)
+    let muted = offer(mut store).get()?
+    assert !store.undo(snoozed, now)
+    assert store.holds.lookup(id).get()?.hold == .Mute
+    assert store.undo(muted, now)
+    assert store.holds.lookup(id).get()?.hold == .Change
+
+    let was = store.holds.lookup(id)
+    store.unsnooze(id)
+    let unsnoozed = offer(mut store).get()?
+    assert store.hold_of(id) is .None
+    assert store.undo(unsnoozed, now)
+    assert store.holds.lookup(id) == was
+}
+
+test "snoozing takes a review out of the list and the count" {
+    let now = data.samples.now()
+    let store = store_in(.ToReview)
+    let list = rows(store)
+    assert list.len() >= 2
+    let count: u64 = store.count(.ToReview, now)
+    let waiting: u64 = store.waiting_count(.Gitlab)
+    store.select(.Some(list[0].clone()), now)
+    store.snooze(list[0], .Change, now)
+    assert store.selected_id == .Some(list[1].clone())
+    assert !rows(store).contains(list[0])
+    assert store.count(.ToReview, now) == count - 1 && store.waiting_count(.Gitlab) == waiting - 1
+    assert store.held_items(now).len() == 1
+
+    let shown = rows(store)
+    let last: str = shown[shown.len() - 1].clone()
+    store.select(.Some(last.clone()), now)
+    store.snooze(last, .Mute, now)
+    assert store.selected_id == .Some(shown[shown.len() - 2].clone())
+
+    store.snoozed_open = true
+    assert rows(store).contains(list[0])
+
+    store.unsnooze(list[0])
+    store.unsnooze(last)
+    assert store.count(.ToReview, now) == count
+    assert store.held_items(now).is_empty() && !store.snoozed_open
+}
+
+test "one of mine snoozes out of mine" {
+    let now = data.samples.now()
+    let store = store_in(.Mine)
+    let shown = rows(store)
+    store.snooze(shown[0], .Change, now)
+    assert rows(store).len() == shown.len() - 1
+    let held = store.held_items(now)
+    assert held.len() == 1 && store.at(held[0].item).id == shown[0] && held[0].snooze.mine
+    assert !store.can_snooze(robins(store, "190"))
+}
+
+test "asked changes lands by whether anything came since, in the lists" {
+    let now = data.samples.now()
+    let store = with_pushed()
+    let rises = robins(store, "181")
+    let waits = robins(store, "183")
+    assert store.turn_of(rises) == .CameBack && store.turn_of(waits) == .Waiting
+    assert ids_in(store, .ToReview).contains(rises.id) && !ids_in(store, .ToReview).contains(waits.id)
+    assert !ids_in(store, .Reviewed).contains(rises.id) && !ids_in(store, .Reviewed).contains(waits.id)
+    let sections = store.sections(now)
+    assert sections[0].title == CAME_BACK
+    assert store.at(sections[0].items[0]).id == rises.id
+    let waiting = store.waiting_items().map { p => store.at(p).id.clone() }
+    assert waiting.contains(waits.id) && !waiting.contains(rises.id)
+    assert store.count(.ToReview, now) == store.waiting_count(.Gitlab)
+    assert store.items(.ToReview).len() >= 2
+    assert !rows(store).contains(waits.id)
+    store.waiting_open = true
+    let all = rows(store)
+    assert all[all.len() - 1] == waiting[waiting.len() - 1]
+    store.waiting_open = false
+    let _ = store.open_request(waits.id, now)
+    assert store.mode == .ToReview && store.waiting_open
+}
+
+test "reviewing again by hand lasts until i review, in the lists" {
+    let now = data.samples.now()
+    let store = with_pushed()
+    let waits = robins(store, "183")
+    let before: u64 = store.count(.ToReview, now)
+    store.review_again(waits.id, now)
+    assert store.turn_of(waits) == .CameBack
+    assert store.count(.ToReview, now) == before + 1
+    assert data.mine.came_back_reason(waits, true) == "You moved this back"
+
+    prune_moved_back(mut store, [.Gitlab])
+    assert store.moved_back.contains(waits.id)
+    for m in mut store.accounts[0].open {
+        if m.id == waits.id { m.my_review_at = .Some(now.plus(1000)) }
+    }
+    prune_moved_back(mut store, [.Gitlab])
+    assert store.moved_back.is_empty()
+}

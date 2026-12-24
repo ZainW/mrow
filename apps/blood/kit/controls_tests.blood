@@ -1,0 +1,217 @@
+namespace kit.tests
+
+@derive(Copy)
+struct Board {
+    presses: u64 = 0
+    layout: u64 = 0
+    on: bool = false
+    ticked: bool = false
+    open: bool = false
+    waiting: u64 = 0
+}
+
+@derive(Copy, Eq)
+enum BoardMsg { Press, Layout(u64), Flip, Tick, Open, Never }
+
+fn board_draw(s: Board, mut v: ui.View<BoardMsg>) {
+    let p = kit.Pal.new(false)
+    v.col("root", ui.Box { pad: ui.Insets.all(10.0), gap: 10.0 }) { mut v =>
+        let keys: Vec<str> = ["Ctrl", "R"]
+        kit.chrome_button(mut v, p, "refresh", kit.ChromeButton { title: "Refresh", style: kit.Chrome.Text, icon: .Some(kit.icons.REFRESH), keys, keys_said: "Ctrl+R" }, BoardMsg.Press)
+        kit.chrome_button(mut v, p, "gone", kit.ChromeButton { title: "Gone", enabled: false }, BoardMsg.Press)
+        kit.action_button(mut v, p, "approve", kit.ActionButton { title: "Approve", prominent: true }, BoardMsg.Press)
+        kit.action_button(mut v, p, "waits", kit.ActionButton { title: "Approve", why: "The changes are still loading." }, BoardMsg.Never)
+        let views: Vec<str> = ["Unified", "Split", "Inline"]
+        kit.segmented(mut v, p, "layout", "Diff layout", views, s.layout) { i => BoardMsg.Layout(i) }
+        kit.switch(mut v, p, "sw", "Sounds", s.on, BoardMsg.Flip)
+        kit.checkbox(mut v, p, "cb", "Review windows", "A request in a window of its own.", s.ticked, BoardMsg.Tick)
+        kit.disclosure(mut v, p, "more", "Exported changes", s.open, BoardMsg.Open)
+    }
+}
+
+fn board_on(mut s: Board, move m: BoardMsg, move c: ui.Cmds<BoardMsg>) -> ui.Cmds<BoardMsg> {
+    match m {
+        .Press => { s.presses += 1 }
+        .Layout(i) => { s.layout = i }
+        .Flip => { s.on = !s.on }
+        .Tick => { s.ticked = !s.ticked }
+        .Open => { s.open = !s.open }
+        .Never => { s.waiting += 1 }
+    }
+    move c
+}
+
+fn board_step(mut w: ui.Scene<BoardMsg>, s: Board) {
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, board_draw)
+}
+
+fn board_click(mut w: ui.Scene<BoardMsg>, mut s: Board, id: ui.Id, fx: f32) {
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    let x = r.x + r.w * fx
+    let y = r.y + r.h * 0.5
+    w.input_with(mut s, .Move { x, y }, board_draw, board_on)
+    w.input_with(mut s, .Down { x, y }, board_draw, board_on)
+    w.input_with(mut s, .Up { x, y }, board_draw, board_on)
+    board_step(mut w, s)
+}
+
+fn board_key(mut w: ui.Scene<BoardMsg>, mut s: Board, key: ui.KeyIn) {
+    w.input_with(mut s, .Key { key }, board_draw, board_on)
+    board_step(mut w, s)
+}
+
+fn board_open() -> (ui.Scene<BoardMsg>, Board) {
+    let w = ui.Scene.open<BoardMsg>(128, 500.0, 400.0)
+    let s = Board {}
+    board_step(mut w, s)
+    (move w, s)
+}
+
+test "a button is pressed anywhere on its face, by the pointer and by Return and Space" {
+    let (w, s) = board_open()
+    let id = ui.key("root").child("refresh")
+    board_click(mut w, mut s, id, 0.08)
+    board_click(mut w, mut s, id, 0.5)
+    board_click(mut w, mut s, id, 0.95)
+    assert s.presses == 3
+    w.input_with(mut s, .Focus { id }, board_draw, board_on)
+    board_key(mut w, mut s, .Enter)
+    board_key(mut w, mut s, .Space)
+    assert s.presses == 5
+    board_click(mut w, mut s, ui.key("root").child("approve"), 0.5)
+    assert s.presses == 6
+}
+
+test "a press leaves the keyboard's focus ring off, and Tab shows it" {
+    let (w, s) = board_open()
+    board_click(mut w, mut s, ui.key("root").child("refresh"), 0.5)
+    assert !w.focus_visible()
+    board_key(mut w, mut s, .Tab)
+    assert w.focus_visible()
+}
+
+test "a disabled button and one that waits take no press, and say why" {
+    let (w, s) = board_open()
+    board_click(mut w, mut s, ui.key("root").child("gone"), 0.5)
+    board_click(mut w, mut s, ui.key("root").child("waits"), 0.5)
+    assert s.presses == 0 && s.waiting == 0
+    let said = w.a11y.speak(ui.key("root").child("waits"))
+    assert said.starts_with("Approve") && said.contains("still loading") && said.contains("dimmed")
+    assert w.a11y.speak(ui.key("root").child("gone")).contains("dimmed")
+}
+
+test "Tab stops at a button that waits, and goes past a disabled one" {
+    let (w, s) = board_open()
+    let stops: Vec<ui.Id> = []
+    for _ in 0..40 {
+        board_key(mut w, mut s, .Tab)
+        if stops.contains(w.focused()) { break }
+        stops.push(w.focused())
+    }
+    assert stops.contains(ui.key("root").child("waits")) && !stops.contains(ui.key("root").child("gone"))
+}
+
+test "a button says its name, what it is and its keys" {
+    let (w, s) = board_open()
+    let said = w.a11y.speak(ui.key("root").child("refresh"))
+    assert said.starts_with("Refresh, button") && said.contains("Ctrl+R")
+}
+
+test "segments are one stop the arrows move through, and a press picks the one under it" {
+    let (w, s) = board_open()
+    let id = ui.key("root").child("layout")
+    board_click(mut w, mut s, id, 0.5)
+    assert s.layout == 1
+    board_click(mut w, mut s, id, 0.9)
+    assert s.layout == 2
+    board_key(mut w, mut s, .Right)
+    assert s.layout == 0
+    board_key(mut w, mut s, .Left)
+    assert s.layout == 2
+    board_key(mut w, mut s, .Home)
+    assert s.layout == 0
+    assert w.a11y.speak(id).starts_with("Diff layout")
+    let cell = w.a11y.speak(id.index(0))
+    assert cell == "Unified, radio button, checked, 1 of 3"
+    assert !w.a11y.speak(id.index(1)).contains("checked")
+}
+
+priv fn mark(mut w: ui.Scene<BoardMsg>, mut s: Board, now_ns: u64) -> f32 {
+    w.input_with(mut s, .Tick { now_ns }, board_draw, board_on)
+    let sh = ui.Window.headless(.Dark)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, board_draw)
+    let .Some(track) = w.rect_of(ui.key("root").child("layout")) else { return -1.0 }
+    for q in sh.core.fb.quads {
+        let box = std.simd.f32x4.to_array(q.rect)
+        if box[1] == track.y && std.f32.abs(box[2]*3.0 - track.w) < 0.1 { return (box[0] - track.x) / box[2] }
+    }
+    -1.0
+}
+
+test "the segment mark slides under fixed labels and reverses from its painted position" {
+    let (w, s) = board_open()
+    let id = ui.key("root").child("layout")
+    let first = w.rect_of(id.index(0))
+    board_click(mut w, mut s, id, 0.9)
+    let x = mark(mut w, mut s, 50_000_000)
+    assert x > 0.6 && x < 0.8 && w.rect_of(id.index(0)) == first
+    board_key(mut w, mut s, .Home)
+    assert mark(mut w, mut s, 50_000_000) == x
+    assert mark(mut w, mut s, 1_050_000_000) == 0.0
+    w.prefer(.Reduced)
+    board_key(mut w, mut s, .Right)
+    assert std.f32.abs(mark(mut w, mut s, 1_050_000_000) - 1.0) < 0.01
+}
+
+test "a switch, a checkbox and a disclosure turn over and say how they stand" {
+    let (w, s) = board_open()
+    let sw = ui.key("root").child("sw")
+    let cb = ui.key("root").child("cb")
+    let more = ui.key("root").child("more")
+    assert w.a11y.speak(sw).starts_with("Sounds, switch")
+    assert !w.a11y.speak(cb).contains("checked")
+    board_click(mut w, mut s, sw, 0.5)
+    board_click(mut w, mut s, cb, 0.1)
+    board_click(mut w, mut s, more, 0.5)
+    assert s.on && s.ticked && s.open
+    assert w.a11y.speak(cb).contains("checked") && w.a11y.speak(cb).contains("window of its own")
+    assert w.a11y.speak(more).contains("expanded")
+}
+
+test "a chip behind words is as tall as Rune's, on the half point nearest the line's middle" {
+    let (down, h) = kit.wash_of(kit.sans(14.0, kit.REGULAR), 21.0)
+    assert down == 2.5 && std.f32.abs(h - 16.1) < 0.001
+    let (top, all) = kit.wash_of(kit.sans(14.0, kit.REGULAR), 12.0)
+    assert top == 0.0 && all == 12.0
+}
+
+fn sizes_draw(s: Board, mut v: ui.View<BoardMsg>) {
+    let p = kit.Pal.new(true)
+    v.row("root", ui.Box { pad: ui.Insets.all(20.0), gap: 8.0 }) { mut v =>
+        kit.action_button(mut v, p, "go", kit.ActionButton { glyph: .Some(kit.icons.CHECK), title: "Go", prominent: true }, BoardMsg.Press)
+        kit.action_button(mut v, p, "icon", kit.ActionButton { glyph: .Some(kit.icons.CHECK), title: "Go", icon_only: true }, BoardMsg.Press)
+        kit.chrome_button(mut v, p, "chrome", kit.ChromeButton { title: "Refresh", icon: .Some(kit.icons.REFRESH) }, BoardMsg.Press)
+        kit.chrome_button(mut v, p, "tab", kit.ChromeButton { title: "Changes", style: kit.Chrome.Text }, BoardMsg.Press)
+        kit.progress_bar(mut v, p, "progress", 0.25, 90.0)
+    }
+}
+
+test "buttons and the progress bar say what they are" {
+    let w = ui.Scene.open<BoardMsg>(128, 640.0, 120.0)
+    defer w.close()
+    let s = Board {}
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, sizes_draw)
+    for (key, name) in [("go", "Go"), ("icon", "Go"), ("chrome", "Refresh"), ("tab", "Changes")] {
+        assert w.a11y.speak(ui.key("root").child(key)).starts_with("$name, button")
+        w.input_with(mut s, .Key { key: .Tab }, sizes_draw, board_on)
+        let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, sizes_draw)
+        assert w.focused() == ui.key("root").child(key)
+    }
+    let sizes: [(str, f32, f32); 3] = [("icon", 30.0, 30.0), ("chrome", 28.0, 28.0), ("progress", 90.0, 4.0)]
+    for (key, wide, high) in sizes {
+        assert w.rect_of(ui.key("root").child(key)) is .Some(r) && (r.w, r.h) == (wide, high)
+    }
+    assert w.rect_of(ui.key("root").child("go")) is .Some(r) && r.h == 30.0
+    assert w.a11y.speak(ui.key("root").child("progress")).contains("progress bar")
+}

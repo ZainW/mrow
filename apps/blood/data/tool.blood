@@ -1,0 +1,83 @@
+namespace data
+
+@derive(Eq, Show)
+pub struct Tools {
+    pub glab_path: str = "",
+    pub hostname: str = "",
+    pub gh_path: str = "",
+    pub github_host: str = "",
+}
+
+@derive(Eq, Hash, Show)
+pub struct Tool {
+    pub forge: Forge,
+    pub on: Option<str> = .None,
+}
+
+pub fn Tool.name(t: Tool) -> str { if t.forge == .Gitlab { "glab" } else { "gh" } }
+
+pub fn Tool.service(t: Tool) -> str { t.forge.name() }
+
+pub fn Tool.env(t: Tool) -> Vec<str> {
+    if t.forge == .Gitlab { ["GLAB_NO_PROMPT=1"] } else { ["GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_NO_EXTENSION_UPDATE_NOTIFIER=1"] }
+}
+
+pub fn Tool.login_command(t: Tool) -> str { if t.forge == .Gitlab { "glab auth login" } else { "gh auth login" } }
+
+pub fn Tool.on(t: Tool, host: Option<str>) -> Tool { Tool { forge: t.forge, on: host.clone() } }
+
+pub fn Tool.host(t: Tool, tools: Tools) -> str { data.trim((t.on ?? if t.forge == .Gitlab { tools.hostname } else { tools.github_host })) }
+
+pub fn Tool.custom_path(t: Tool, tools: Tools) -> str { data.trim((if t.forge == .Gitlab { tools.glab_path } else { tools.gh_path })) }
+
+priv fn Tool.not_found(t: Tool) -> str { "Couldn’t find ${t.name()}." }
+
+priv fn Tool.not_at_prefix(t: Tool) -> str { "${t.name()} isn’t at " }
+
+pub fn Tool.missing(t: Tool) -> str { "${t.not_found()} Install it (${data.paths.install_hint(t.name())}) or set its path in Settings." }
+
+pub fn Tool.off_path(t: Tool, path: str) -> str { "${t.not_at_prefix()}$path. Fix the path in Settings." }
+
+pub fn Tool.is_missing(t: Tool, error: str) -> bool { error.starts_with(t.not_found()) }
+
+pub fn Tool.is_off_path(t: Tool, error: str) -> bool { error.starts_with(t.not_at_prefix()) }
+
+pub fn Tool.is_signed_out(t: Tool, error: str) -> bool { error == t.rejected() }
+
+priv fn Tool.rejected(t: Tool) -> str { "${t.service()} rejected ${t.name()}’s token. Run `${t.login_command()}` in a terminal, then refresh." }
+
+pub fn Tool.sign_in_command(t: Tool, tools: Tools) -> str {
+    let host: str = t.host(tools)
+    if host.is_empty() { t.login_command() } else { "${t.login_command()} --hostname $host" }
+}
+
+/// The CLIs' errors come boxed with ANSI art and blank lines; keep the words.
+pub fn Tool.tidy(t: Tool, message: str, status: i64, now: Date, zone: time.TimeZone) -> str {
+    let lines: Vec<str> = []
+    for line in message.lines() {
+        let words: str = data.trim(line)
+        if !words.is_empty() && words != "ERROR" { lines.push(words) }
+    }
+    if lines.is_empty() { return "${t.name()} exited with status $status." }
+    if data.limits.recognize(message) is .Some(hit) { return t.slowed_down(hit, now, zone) }
+    let text: str = std.text.join(lines, " ")
+    let lower: str = text.lower()
+    // The HTTP status, not any "401" (merge request !401, line 4010…). glab's own: "run `glab auth
+    // login --hostname …` to re-authenticate", and with no token at all "no authentication source
+    // is provided. Login first" (gitlab.com/gitlab-org/cli, `internal/api/client.go`).
+    let signs: [str; 5] = ["unauthorized", "invalid_token", "bad credentials", "not logged in", "no authentication source"]
+    for sign in signs {
+        if lower.contains(sign) { return t.rejected() }
+    }
+    if lower.contains(t.login_command()) { t.rejected() } else { text }
+}
+
+pub fn Tool.slowed_down(t: Tool, hit: data.limits.Hit, now: Date, zone: time.TimeZone) -> str {
+    data.limits.message(t.service(), if hit.wait is .Some(wait) { .Some(now.plus(wait)) } else { .None }, zone)
+}
+
+/// Whether a GraphQL error is the schema saying it has no `field`. Both forges run graphql-ruby,
+/// whose validation rejects the whole query with "Field 'x' doesn't exist on type 'Y'"
+/// (`lib/graphql/static_validation/rules/fields_are_defined_on_type.rb`) before running any of
+/// it, and both CLIs print that message as it came.
+pub fn is_unknown_field(error: str, field: str) -> bool { error.contains("Field '$field' doesn't exist on type") }

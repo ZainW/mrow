@@ -1,0 +1,207 @@
+/// `data.Date`: a moment in UTC, to the millisecond, as every shared model keeps it. In JSON it's
+/// RFC 3339 the way chrono writes it ("2026-12-18T12:00:00Z", a fraction only when there is
+/// one), so the settings and cache files are the same as the Rust app's.
+namespace data
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Date {
+    pub ms: i64,
+}
+
+pub const SECOND_MS: i64 = 1_000
+pub const MINUTE_MS: i64 = 60_000
+pub const HOUR_MS: i64 = 3_600_000
+pub const DAY_MS: i64 = 86_400_000
+
+pub fn Date.from_ms(ms: i64) -> Date { Date { ms } }
+
+pub fn Date.from_seconds(seconds: i64) -> Date { Date { ms: seconds * SECOND_MS } }
+
+pub fn Date.now() -> Date needs { std.sys.Clock } {
+    Date { ms: floor_div(std.time.wall_ns(), 1_000_000) }
+}
+
+/// The moment an RFC 3339 text names, in any offset. Anything under a millisecond is dropped.
+/// It reads what chrono does: any year (`std.time`'s stop at 1677 and 2262, and one commit
+/// dated outside them would fail a whole list), a space for the T, an offset with no colon.
+pub fn Date.parse(text: str) -> Option<Date> {
+    try { .Some(Date { ms: floor_div(std.time.parse_rfc3339(text)?.ns, 1_000_000) }) } catch { std.Malformed { .. } => parse_any_year(text) }
+}
+
+priv fn parse_any_year(text: str) -> Option<Date> {
+    let b: [u8] = text
+    let at: u64 = 0
+    let before: bool = b.len() > 0 && b[0] == '-'
+    if b.len() > 0 && b[0] is '-' | '+' { at = 1 }
+    let digits: u64 = 0
+    while at + digits < b.len() && std.text.is_ascii_digit(b[at + digits]) { digits += 1 }
+    if digits < 4 || digits > 6 || (digits > 4 && at == 0) { return .None }
+    let year: i64 = number(b, mut at, digits)?
+    let month: i64 = after(b, mut at, '-')?
+    let day: i64 = after(b, mut at, '-')?
+    if at >= b.len() || !(b[at] is 'T' | 't' | ' ') { return .None }
+    at += 1
+    let hour: i64 = number(b, mut at, 2)?
+    let minute: i64 = after(b, mut at, ':')?
+    let second: i64 = after(b, mut at, ':')?
+    let ms: i64 = 0
+    if at < b.len() && b[at] == '.' {
+        at += 1
+        let from: u64 = at
+        while at < b.len() && std.text.is_ascii_digit(b[at]) {
+            if at - from < 3 { ms = ms * 10 + (b[at] - '0').to_i64() }
+            at += 1
+        }
+        if at == from { return .None }
+        for _ in at - from..3 { ms *= 10 }
+    }
+    let offset: i64 = offset_minutes(b, mut at)?
+    if at != b.len() || hour > 23 || minute > 59 || second > 60 { return .None }
+    let civil_month = std.time.Month.check(month.to_u8())?
+    let civil_day = std.time.Day.check(day.to_u8())?
+    let civil = (try std.time.date((if before { -year } else { year }).to_i32(), civil_month, civil_day)).ok()?
+    let days: i64 = std.time.days_from_civil(civil)
+    .Some(Date { ms: ((days * 24 + hour) * 60 + minute - offset) * MINUTE_MS + second * SECOND_MS + ms })
+}
+
+priv fn number(b: [u8], mut at: u64, digits: u64) -> Option<i64> {
+    if at + digits > b.len() { return .None }
+    let n: i64 = 0
+    for _ in 0..digits {
+        if !std.text.is_ascii_digit(b[at]) { return .None }
+        n = n * 10 + (b[at] - '0').to_i64()
+        at += 1
+    }
+    .Some(n)
+}
+
+priv fn after(b: [u8], mut at: u64, mark: u8) -> Option<i64> {
+    if at >= b.len() || b[at] != mark { return .None }
+    at += 1
+    number(b, mut at, 2)
+}
+
+priv fn offset_minutes(b: [u8], mut at: u64) -> Option<i64> {
+    if at >= b.len() { return .None }
+    let sign: u8 = b[at]
+    at += 1
+    if sign is 'Z' | 'z' { return .Some(0) }
+    if !(sign is '+' | '-') { return .None }
+    let hours: i64 = number(b, mut at, 2)?
+    if at < b.len() && b[at] == ':' { at += 1 }
+    let minutes: i64 = number(b, mut at, 2)?
+    if hours > 23 || minutes > 59 { return .None }
+    .Some(if sign == '-' { -(hours * 60 + minutes) } else { hours * 60 + minutes })
+}
+
+pub fn Date.rfc3339(d: Date) -> str {
+    let day: i64 = floor_div(d.ms, DAY_MS)
+    let rest: i64 = (d.ms - day * DAY_MS) / SECOND_MS
+    let civil = std.time.civil_from_days(std.num.clamp(day, std.time.CIVIL_MIN_DAY, std.time.CIVIL_MAX_DAY))
+    let out: str = ""
+    let year: i64 = civil.year.to_i64()
+    if year < 0 { out.push("-") } else if year > 9_999 { out.push("+") }
+    pad(mut out, if year < 0 { -year } else { year }, 4)
+    out.push("-")
+    pad(mut out, civil.month.to_i64(), 2)
+    out.push("-")
+    pad(mut out, civil.day.to_i64(), 2)
+    out.push("T")
+    pad(mut out, rest / 3_600, 2)
+    out.push(":")
+    pad(mut out, rest / 60 % 60, 2)
+    out.push(":")
+    pad(mut out, rest % 60, 2)
+    let ms: i64 = d.ms - floor_div(d.ms, SECOND_MS) * SECOND_MS
+    if ms > 0 {
+        out.push(".")
+        pad(mut out, ms, 3)
+    }
+    out.push("Z")
+    out
+}
+
+priv fn pad(mut out: str, n: i64, width: i64) {
+    let least: i64 = 1
+    for _ in 1..width { least *= 10 }
+    while least > 1 && n < least {
+        out.push("0")
+        least /= 10
+    }
+    std.text.push_i64(mut out, n)
+}
+
+/// Whole seconds since 1970 (chrono's `timestamp`), rounded down.
+pub fn Date.seconds(d: Date) -> i64 { floor_div(d.ms, SECOND_MS) }
+
+/// The most milliseconds either side of 1970 that nanoseconds can count: 1677 to 2262.
+priv const FURTHEST_MS: i64 = 9_223_372_036_854
+
+pub fn Date.stamp(d: Date) -> std.time.Timestamp { std.time.Timestamp { ns: std.num.clamp(d.ms, -FURTHEST_MS, FURTHEST_MS) * 1_000_000 } }
+
+pub fn Date.plus(d: Date, ms: i64) -> Date { Date { ms: d.ms + ms } }
+
+/// Milliseconds from `earlier` to `d`: Rust's `d - earlier`.
+pub fn Date.since(d: Date, earlier: Date) -> i64 { d.ms - earlier.ms }
+
+/// Whole seconds, minutes, hours and days from `earlier` to `d`, toward zero as chrono's
+/// `num_seconds` and the rest are.
+pub fn Date.seconds_since(d: Date, earlier: Date) -> i64 { d.since(earlier) / SECOND_MS }
+pub fn Date.minutes_since(d: Date, earlier: Date) -> i64 { d.since(earlier) / MINUTE_MS }
+pub fn Date.days_since(d: Date, earlier: Date) -> i64 { d.since(earlier) / DAY_MS }
+
+pub fn Date.max(a: Date, b: Date) -> Date { if a.ms >= b.ms { a } else { b } }
+pub fn Date.min(a: Date, b: Date) -> Date { if a.ms <= b.ms { a } else { b } }
+
+priv fn floor_div(a: i64, b: i64) -> i64 {
+    let q: i64 = a / b
+    if a % b < 0 { q - 1 } else { q }
+}
+
+pub fn Date.local(d: Date, zone: time.TimeZone) -> std.time.DateTime { zone.date_time_at(d.stamp()) }
+
+pub fn Date.local_day(d: Date, zone: time.TimeZone) -> i64 { std.time.days_from_civil(d.local(zone).date) }
+
+pub fn Date.clock(d: Date, zone: time.TimeZone) -> str { std.time.format_civil(d.local(zone), "%H:%M") }
+
+pub fn Date.at_local(day: i64, hour: i64, minute: i64, zone: time.TimeZone) -> Option<Date> {
+    let wall: i64 = day * 86_400 + hour * 3_600 + minute * 60
+    match zone.resolve_local(wall) {
+        .Unique(info) => .Some(Date.from_seconds(wall - info.offset_secs.to_i64())),
+        .Ambiguous { earlier, .. } => .Some(Date.from_seconds(wall - earlier.offset_secs.to_i64())),
+        .Gap { .. } => .None,
+    }
+}
+
+pub fn local_zone() -> time.TimeZone needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("TZ") is .Some(named) {
+        let name: str = if named.starts_with(":") { named[1..].clone() } else { named.clone() }
+        if name == "UTC" { return time.TimeZone.utc() }
+        if time.is_valid_zone_name(name) && zone_file(std.path.join(time.DEFAULT_ZONEINFO_DIR, name)) is .Some(zone) { return zone }
+    }
+    zone_file("/etc/localtime") ?? time.TimeZone.utc()
+}
+
+/// Zone files are often links (to the zone they're an alias of), which `time.load_system` refuses.
+priv fn zone_file(path: str) -> Option<time.TimeZone> needs { std.sys.Fs } {
+    try { .Some(time.TimeZone.parse(std.sys.Fs.read(path)?)?) } catch {
+        std.sys.IoError { .. } => .None,
+        time.TzError { .. } => .None,
+    }
+}
+
+impl std.Json for Date {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(x.rfc3339(), mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Date fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Date fails { std.json.Bad } {
+        let start: u64 = std.json.skip_ws(bytes, at)
+        let text: str = std.Json.from_json_at(bytes, mut at, depth)?
+        match Date.parse(text) {
+            .Some(d) => d,
+            .None => fail std.json.Bad { at: start, field: .None, expected: "a date", found: .Str },
+        }
+    }
+    fn absent() -> Date fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "a date", found: .End }
+    }
+}

@@ -1,0 +1,631 @@
+namespace kit
+
+pub struct Field {
+    pub label: str
+    pub placeholder: str = ""
+    pub width: f32 = 0.0
+    pub height: f32 = 28.0
+    pub ty: kit.Type = kit.Type { size: 13.0, weight: 400.0 }
+    pub icon: Option<kit.Icon> = .None
+    pub lead: str = ""
+    pub plain: bool = false
+    pub invalid: bool = false
+    pub clear: bool = false
+    pub end: f32 = 8.0
+    pub says: str = ""
+}
+
+fn field_shell(p: kit.Pal, invalid: bool, radius: f32) -> ui.Style {
+    ui.Style {
+        bg: .Some(p.paper), radius, border_w: 1.0
+        shadow_blur: 1.5, shadow_dy: 1.0, shadow_alpha: if p.dark { 0.30 } else { 0.12 }
+        border: .Some(if invalid { p.red } else { p.strong_line })
+        hover_bg: .Some(over(p.hover, p.paper))
+        pressed_bg: .Some(p.paper)
+        pressed_border: .Some(if invalid { p.red } else { p.focus() })
+    }
+}
+
+pub fn text_input<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, f: kit.Field, value: str, send: |move str| -> Msg) {
+    text_input_with(mut v, p, key, f, value, send) { mut _v => }
+}
+
+pub fn text_input_with<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, f: kit.Field, value: str, send: |move str| -> Msg,
+    keys: |mut ui.View<Msg>| -> ()) {
+    text_input_ending(mut v, p, key, f, value, send, keys) { mut _v => }
+}
+
+pub fn text_input_ending<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, f: kit.Field, value: str, send: |move str| -> Msg,
+    keys: |mut ui.View<Msg>| -> (), tail: |mut ui.View<Msg>| -> ()) {
+    text_input_marked(mut v, p, key, f, value, send, keys, tail) { mut _v => }
+}
+
+pub fn text_input_marked<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, f: kit.Field, value: str, send: |move str| -> Msg,
+    keys: |mut ui.View<Msg>| -> (), tail: |mut ui.View<Msg>| -> (), marks: |mut ui.View<Msg>| -> ()) {
+    let shown = if f.placeholder.is_empty() { f.label.clone() } else { f.placeholder.clone() }
+    let wide: ui.Sizing = if f.width > 0.0 { .Fixed(f.width) } else { .Fill }
+    let id = v.scope_id().child(key).child("f")
+    let shell = if f.plain { ui.Style { focus_for: id, focus_ring: .Never, cursor: .Some(.Text) } } else { ui.Style { focus_for: id, focus_ring: if f.invalid { .Never } else { kit.FIELD_RING }, cursor: .Some(.Text), ..field_shell(p, f.invalid, RADIUS_MD) } }
+    let st = v.style(shell)
+    let frame = ui.Box { w: wide, h: .Fixed(f.height), style: st, gap: 6.0, align: .Center, pad: ui.Insets { left: if f.plain { 0.0 } else { 8.0 }, right: if f.plain || (f.clear && !value.is_empty()) { 0.0 } else { f.end } } }
+    let empty = send("")
+    v.row(key, frame) { mut v =>
+        marks(mut v)
+        if f.icon is .Some(i) {
+            kit.icon(mut v, "i", i, 16.0, p.tertiary)
+            v.decorative()
+        }
+        if !f.lead.is_empty() { kit.label(mut v, "lead", f.lead, f.ty, p.tertiary) }
+        // The toolkit's field would paint a box and padding of its own inside ours, and shows the
+        // placeholder in the field's ink: so the ink is the placeholder's while it is empty.
+        let ink = v.style(ui.Style {
+            bg: .Some(ui.Color.clear()), pad: ui.Insets.zero(), caret_ink: .Some(p.text), font: f.ty.font()
+            color: .Some(if value.is_empty() { p.tertiary } else { p.text })
+        })
+        v.field("f", shown, value, ui.FieldSpec { w: .Fill, h: .Fixed(std.num.min<f32>(f.height, std.num.max<f32>(f.ty.line_height() + 4.0, 20.0))), style: ink }, send)
+        v.name(f.label)
+        if f.invalid || !f.says.is_empty() { v.describe(0u8, if f.invalid && f.says.is_empty() { "invalid" } else { f.says }) }
+        keys(mut v)
+        tail(mut v)
+        if f.clear && !value.is_empty() {
+            kit.clear_button(mut v, p, "x", move empty, "Clear", f.height)
+        }
+    }
+}
+
+pub fn clear_button<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, move press: Msg, label: str, height: f32) {
+    let x = v.style(ui.Style { hover_bg: .Some(p.hover), radius: RADIUS_MD, cursor: .Some(.Default) })
+    v.row(key, ui.Box { w: .Fixed(28.0), h: .Fixed(std.num.min<f32>(28.0, height)), style: x, align: .Center, justify: .Center }) { mut v =>
+        kit.press(mut v, move press, label, 0u8, "")
+        // For the pointer: Tab goes from the field to what's after it, as rune-kit's does.
+        v.past_tab()
+        kit.icon(mut v, "i", kit.icons.KIT_CLOSE, 16.0, p.tertiary)
+    }
+}
+
+pub struct Number {
+    pub text: str = ""
+    pub value: i64 = 0
+    pub has: bool = false
+}
+
+pub fn Number.of(value: i64) -> kit.Number { kit.Number { text: "${value}", value, has: true } }
+
+pub fn Number.typed(text: str, min: i64, max: i64) -> kit.Number {
+    let digits: str = ""
+    let neg = false
+    for i in 0u64..text.len() {
+        let b = text.byte(i)
+        if b == 45u8 && digits.is_empty() && !neg { neg = true } else if b >= 48u8 && b <= 57u8 && digits.len() < 15 { digits.push_byte(b) }
+    }
+    let shown = if neg { "-${digits}" } else { digits.clone() }
+    if digits.is_empty() { return kit.Number { text: shown, value: 0, has: false } }
+    let n = (std.num.parse_u64(digits) ?? 0).to_i64()
+    let value = std.num.min<i64>(std.num.max<i64>(if neg { 0 - n } else { n }, min), max)
+    kit.Number { text: shown, value, has: true }
+}
+
+pub fn number_field<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, label: str, n: kit.Number, min: i64, max: i64,
+    suffix: str, width: f32, send: |move kit.Number| -> Msg) {
+    let height: f32 = 30.0
+    let side = std.num.min<f32>(std.num.max<f32>(height - 8.0, 18.0), 24.0)
+    let from = if n.has { n.value } else { min }
+    let up = send(kit.Number.of(std.num.min<i64>(from + 1, max)))
+    let down = send(kit.Number.of(std.num.max<i64>(from - 1, min)))
+    let id = v.scope_id().child(key).child("f")
+    let st = v.style(ui.Style { focus_for: id, focus_ring: kit.FIELD_RING, cursor: .Some(.Text), ..field_shell(p, false, RADIUS_MD) })
+    let ty = kit.sans(13.0, kit.REGULAR).tabular()
+    v.row(key, ui.Box { w: .Fixed(width), h: .Fixed(height), style: st, gap: 2.0, align: .Center, pad: ui.Insets { left: 8.0, right: 4.0 } }) { mut v =>
+        let ink = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero(), color: .Some(p.text), caret_ink: .Some(p.text), font: ty.font() })
+        v.field("f", "", n.text, ui.FieldSpec { w: .Fill, h: .Fixed(22.0), style: ink }) { move t => send(kit.Number.typed(t, min, max)) }
+        v.name(label)
+        v.describe(0u8, if suffix.is_empty() { "${min} to ${max}" } else { "${suffix}, ${min} to ${max}" })
+        v.on_key(.Up, ui.Mods {}, up.clone())
+        v.on_key(.Down, ui.Mods {}, down.clone())
+        if !suffix.is_empty() {
+            kit.label(mut v, "s", suffix, kit.sans(13.0, kit.REGULAR), p.secondary)
+            v.decorative()
+            v.spacer("g", .Fixed(4.0), .Fixed(1.0))
+        }
+        let b = v.style(ui.Style { hover_bg: .Some(p.hover), pressed_bg: .Some(p.selected), radius: RADIUS_SM, cursor: .Some(.Default) })
+        v.row("less", ui.Box { w: .Fixed(side), h: .Fixed(side), style: b, align: .Center, justify: .Center }) { mut v =>
+            kit.press(mut v, move down, "Less", 0u8, "")
+            let bar = v.style(ui.Style { bg: .Some(p.secondary), radius: 0.75 })
+            v.rect("m", ui.Box { w: .Fixed(side - 12.0), h: .Fixed(1.5), style: bar })
+        }
+        v.row("more", ui.Box { w: .Fixed(side), h: .Fixed(side), style: b, align: .Center, justify: .Center }) { mut v =>
+            kit.press(mut v, move up, "More", 0u8, "")
+            kit.icon_lit(mut v, "i", kit.icons.PLUS, side - 6.0, p.secondary, p.text)
+        }
+    }
+}
+
+struct EditSnap { text: str, anchor: u64, caret: u64 }
+
+pub struct Editor {
+    pub text: str = ""
+    pub anchor: u64 = 0
+    pub caret: u64 = 0
+    pub preedit: str = ""
+    clauses: Vec<ui.Clause> = []
+    composing_at: u64 = 0
+    pub focused: bool = false
+    pub scroll: f32 = 0.0
+    follow: bool = true
+    pressed: bool = false
+    held: kit.Range = kit.Range {}
+    past: Vec<kit.EditSnap> = []
+    ahead: Vec<kit.EditSnap> = []
+    run: kit.EditRun = kit.EditRun.Closed
+    clicks: u32 = 1u32
+    column: Option<f32> = .None
+}
+
+@derive(Eq, Copy)
+enum EditRun { Closed, Typing, Erasing }
+
+@derive(Eq, Copy)
+enum EditStep { Typed, Erased, ErasedRun, Whole }
+
+pub enum EditKind {
+    Put { from: u64, to: u64, text: str, typed: bool }
+    Erase { from: u64, to: u64, run: bool }
+    Select { anchor: u64, caret: u64 }
+    Climb { anchor: u64, caret: u64, column: f32 }
+    Press { at: u64, word: kit.Range, clicks: u32, extend: bool }
+    Drag { at: u64, word: kit.Range }
+    Release
+    Middle { at: u64 }
+    Compose { text: str, caret: u64 = std.u64.MAX, clauses: Vec<ui.Clause> = [] }
+    Undo
+    Redo
+    Copy
+    Cut
+    Focus { on: bool }
+    Scroll { to: f32 }
+}
+
+pub struct EditAct {
+    pub kind: kit.EditKind
+    seen: f32 = 0.0
+}
+
+pub struct Edited {
+    pub changed: bool = false
+    pub copy: str = ""
+    /// Words just selected, or empty: on Linux they are for the primary selection, which a middle
+    /// click pastes. Said as a drag or a press that selects is let go of, and by a key that selects.
+    pub primary: str = ""
+    pub paste: bool = false
+}
+
+pub fn Editor.of(move text: str) -> kit.Editor {
+    let n = text.len()
+    kit.Editor { text: move text, anchor: n, caret: n }
+}
+
+pub fn Editor.selection(e: kit.Editor) -> kit.Range {
+    kit.Range { from: std.num.min<u64>(e.anchor, e.caret), to: std.num.max<u64>(e.anchor, e.caret) }
+}
+
+pub fn Editor.selected(e: kit.Editor) -> str {
+    let r = e.selection()
+    let piece: view str = e.text[r.from..r.to]
+    piece.to_owned()
+}
+
+pub fn Editor.set(mut e: kit.Editor, text: str) {
+    let n = e.text.len()
+    let _ = e.put(0, n, text, .Whole)
+}
+
+const HISTORY: u64 = 200
+
+fn Editor.put(mut e: kit.Editor, from: u64, to: u64, text: str, step: kit.EditStep) -> bool {
+    let n = e.text.len()
+    let a = e.text.floor_char_boundary(std.num.min<u64>(from, n))
+    let b = e.text.floor_char_boundary(std.num.min<u64>(std.num.max<u64>(to, a), n))
+    if a == b && text.is_empty() { return false }
+    let joins = e.anchor == e.caret && e.past.len() > 0 && match step {
+        .Typed => e.run != .Closed
+        .Erased => e.run == .Erasing
+        .ErasedRun | .Whole => false
+    }
+    if !joins {
+        if e.past.len() >= HISTORY {
+            let kept: Vec<kit.EditSnap> = []
+            for i in HISTORY / 2..e.past.len() { kept.push(kit.EditSnap { text: e.past[i].text.clone(), anchor: e.past[i].anchor, caret: e.past[i].caret }) }
+            e.past = move kept
+        }
+        e.past.push(kit.EditSnap { text: e.text.clone(), anchor: e.anchor, caret: e.caret })
+    }
+    e.ahead.clear()
+    let head: view str = e.text[0..a]
+    let tail: view str = e.text[b..n]
+    let next = "${head}${text}${tail}"
+    e.text = move next
+    e.caret = a + text.len()
+    e.anchor = e.caret
+    e.run = match step { .Typed => .Typing, .Erased | .ErasedRun => .Erasing, .Whole => .Closed }
+    true
+}
+
+pub fn Editor.apply(mut e: kit.Editor, move act: kit.EditAct) -> kit.Edited {
+    let scrolls = act.kind is .Scroll { .. }
+    if !scrolls {
+        e.scroll = act.seen
+        e.follow = true
+    }
+    if !(act.kind is .Climb { .. } | .Scroll { .. } | .Release) { e.column = .None }
+    match move act.kind {
+        .Put { from, to, text, typed } => {
+            e.preedit = ""
+            e.clauses.clear()
+            kit.Edited { changed: e.put(from, to, text, if typed { .Typed } else { .Whole }) }
+        }
+        .Erase { from, to, run } => kit.Edited { changed: e.put(from, to, "", if run { .ErasedRun } else { .Erased }) }
+        .Climb { anchor, caret, column } => {
+            let n = e.text.len()
+            e.anchor = std.num.min<u64>(anchor, n)
+            e.caret = std.num.min<u64>(caret, n)
+            e.run = .Closed
+            e.column = .Some(column)
+            kit.Edited {}
+        }
+        .Select { anchor, caret } => {
+            let n = e.text.len()
+            e.anchor = std.num.min<u64>(anchor, n)
+            e.caret = std.num.min<u64>(caret, n)
+            e.run = .Closed
+            kit.Edited { primary: e.selected() }
+        }
+        .Press { at, word, clicks, extend } => {
+            e.pressed = true
+            e.run = .Closed
+            e.focused = true
+            e.clicks = if extend { 1u32 } else { clicks }
+            if extend {
+                e.held = kit.Range { from: e.anchor, to: e.anchor }
+                e.caret = at
+            } else {
+                e.held = taken(e.text, at, word, clicks)
+                e.anchor = e.held.from
+                e.caret = e.held.to
+            }
+            kit.Edited {}
+        }
+        .Drag { at, word } => {
+            if e.pressed {
+                let r = taken(e.text, at, word, e.clicks)
+                if r.from < e.held.from { e.anchor = e.held.to; e.caret = r.from } else {
+                    e.anchor = e.held.from
+                    e.caret = std.num.max<u64>(r.to, e.held.to)
+                }
+            }
+            kit.Edited {}
+        }
+        .Release => {
+            let primary = if e.pressed { e.selected() } else { "" }
+            e.pressed = false
+            kit.Edited { primary }
+        }
+        .Middle { at } => {
+            let to = e.text.floor_char_boundary(std.num.min<u64>(at, e.text.len()))
+            e.run = .Closed
+            e.focused = true
+            e.anchor = to
+            e.caret = to
+            kit.Edited { paste: true }
+        }
+        .Compose { text, caret, clauses } => {
+            let bytes = std.bytes.of_str(text)
+            e.composing_at = ui.snap_utf8_cluster(bytes, 0, text.len(), std.num.min(caret, text.len()))
+            e.clauses = move clauses
+            e.preedit = move text
+            kit.Edited {}
+        }
+        .Undo => {
+            let n = e.past.len()
+            if n > 0 {
+                e.ahead.push(kit.EditSnap { text: e.text.clone(), anchor: e.anchor, caret: e.caret })
+                e.text = e.past[n - 1].text.clone()
+                e.anchor = e.past[n - 1].anchor
+                e.caret = e.past[n - 1].caret
+                e.past.truncate(n - 1)
+                e.run = .Closed
+                kit.Edited { changed: true }
+            } else { kit.Edited {} }
+        }
+        .Redo => {
+            let n = e.ahead.len()
+            if n > 0 {
+                e.past.push(kit.EditSnap { text: e.text.clone(), anchor: e.anchor, caret: e.caret })
+                e.text = e.ahead[n - 1].text.clone()
+                e.anchor = e.ahead[n - 1].anchor
+                e.caret = e.ahead[n - 1].caret
+                e.ahead.truncate(n - 1)
+                e.run = .Closed
+                kit.Edited { changed: true }
+            } else { kit.Edited {} }
+        }
+        .Copy => kit.Edited { copy: e.selected() }
+        .Cut => {
+            let copy = e.selected()
+            let r = e.selection()
+            kit.Edited { changed: e.put(r.from, r.to, "", .Whole), copy }
+        }
+        .Focus { on } => {
+            e.focused = on
+            if !on { e.preedit = ""; e.clauses.clear(); e.pressed = false; e.run = .Closed }
+            kit.Edited {}
+        }
+        .Scroll { to } => {
+            e.scroll = to
+            e.follow = false
+            kit.Edited {}
+        }
+    }
+}
+
+fn taken(text: str, at: u64, word: kit.Range, clicks: u32) -> kit.Range {
+    let n = text.len()
+    if clicks < 2u32 { return kit.Range { from: std.num.min<u64>(at, n), to: std.num.min<u64>(at, n) } }
+    if clicks == 2u32 { return kit.Range { from: std.num.min<u64>(word.from, n), to: std.num.min<u64>(word.to, n) } }
+    let on = word.from
+    let from = std.num.min<u64>(on, n)
+    while from > 0 && text.byte(from - 1) != 10u8 { from = from - 1 }
+    let to = std.num.min<u64>(on, n)
+    while to < n && text.byte(to) != 10u8 { to = to + 1 }
+    kit.Range { from, to: std.num.min<u64>(to + 1, n) }
+}
+
+fn word_before(text: str, at: u64, cuts: [u64]) -> u64 { ui.edit_step_cut(text, 0, text.len(), at, false, .Word, cuts) }
+
+fn word_after(text: str, at: u64, cuts: [u64]) -> u64 { ui.edit_step_cut(text, 0, text.len(), at, true, .Word, cuts) }
+
+fn paragraph_step(text: str, at: u64, down: bool, mac: bool) -> u64 {
+    let n = text.len()
+    let i = std.num.min<u64>(at, n)
+    if down {
+        if mac && i < n && text.byte(i) == 10u8 { i = i + 1 }
+        while i < n && text.byte(i) != 10u8 { i = i + 1 }
+        return if mac { i } else { std.num.min<u64>(i + 1, n) }
+    }
+    if i > 0 && text.byte(i - 1) == 10u8 { i = i - 1 }
+    while i > 0 && text.byte(i - 1) != 10u8 { i = i - 1 }
+    i
+}
+
+pub struct EditorLook {
+    pub label: str
+    pub placeholder: str = ""
+    pub width: f32
+    pub min_rows: u32 = 3u32
+    pub max_rows: u32 = 12u32
+    pub ty: kit.Type = kit.Type { size: 13.0, weight: 400.0, lh: 17.5 }
+    pub plain: bool = false
+    pub pad: f32 = 8.0
+    pub radius: f32 = 0.0
+}
+
+pub fn editor_height<Msg>(mut v: ui.View<Msg>, e: kit.Editor, look: kit.EditorLook) -> f32 {
+    let wrap = kit.Wrap { width: std.num.max<f32>(look.width - look.pad * 2.0, 1.0), anywhere: true }
+    let shown = shown_text(e)
+    let none: Vec<kit.Span> = []
+    let l = kit.lay(mut v, shown, none, look.ty, wrap)
+    let rows = std.num.min<u32>(std.num.max<u32>(l.lines, look.min_rows), std.num.max<u32>(look.max_rows, look.min_rows))
+    rows.to_f32() * look.ty.line_height() + look.pad * 2.0
+}
+
+fn shown_text(e: kit.Editor) -> str {
+    if e.preedit.is_empty() { return e.text.clone() }
+    let r = e.selection()
+    let head: view str = e.text[0..r.from]
+    let tail: view str = e.text[r.to..e.text.len()]
+    "${head}${e.preedit}${tail}"
+}
+
+pub fn editor<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, e: kit.Editor, look: kit.EditorLook, wrap: |move kit.EditAct| -> Msg) {
+    editor_with(mut v, p, key, e, look, wrap, { mut _v, move _laid, _y => }, { _at, _rect => .Pass })
+}
+
+pub fn editor_with<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, e: kit.Editor, look: kit.EditorLook,
+    wrap: |move kit.EditAct| -> Msg, marks: |mut ui.View<Msg>, move kit.Laid, f32| -> (), menu: |u64, ui.Rect| -> ui.Reply<Msg>) {
+    let ty = look.ty
+    let lh = ty.line_height()
+    let pad = look.pad
+    let inner = std.num.max<f32>(look.width - pad * 2.0, 1.0)
+    let shown = shown_text(e)
+    let composing = !e.preedit.is_empty()
+    let sel = e.selection()
+    let spans: Vec<kit.Span> = []
+    if composing && e.clauses.is_empty() { spans.push(kit.Span { from: sel.from, to: sel.from + e.preedit.len(), ty, color: p.text, underline: .Some(p.text) }) }
+    let l = kit.lay(mut v, shown, spans, ty, kit.Wrap { width: inner, anywhere: true })
+    let rows = std.num.min<u32>(std.num.max<u32>(l.lines, look.min_rows), std.num.max<u32>(look.max_rows, look.min_rows))
+    let view_h = rows.to_f32() * lh
+    let full_h = l.lines.to_f32() * lh
+    let caret_at = if composing { sel.from + e.composing_at } else { e.caret }
+    let (cx, cline) = kit.place_of(mut v, shown, spans, ty, l, caret_at)
+    let most = std.num.max<f32>(full_h - view_h, 0.0)
+    let scroll = std.num.min<f32>(std.num.max<f32>(e.scroll, 0.0), most)
+    if e.follow {
+        let top = cline.to_f32() * lh
+        if top < scroll { scroll = top }
+        if top + lh > scroll + view_h { scroll = top + lh - view_h }
+    }
+    let id = v.scope_id().child(key)
+    let focused = v.is_focused(id)
+    let pulled = v.wheel_port(id, scroll, most)
+    let hit: u64 = 0
+    let word = kit.Range {}
+    let back = e.caret
+    let on = e.caret
+    let goal = e.column ?? cx
+    let above: u64 = 0
+    let below: u64 = shown.len()
+    if v.input_request is .Some(r) {
+        if r.key == id.bits {
+            if !composing {
+                match r.event.kind {
+                    .Down { .. } | .Move => {
+                        let (at, under) = kit.hit_at(mut v, shown, spans, ty, l, r.event.x - pad, r.event.y - pad + scroll + pulled)
+                        let cuts = v.word_cuts(e.text, under, under)
+                        hit = at
+                        word = kit.word_between(e.text, under, cuts)
+                    }
+                    .Key { key: .Left | .Right | .Backspace | .Delete, .. } => {
+                        let cuts = v.word_cuts(e.text, std.u64.saturating_sub(e.caret, 64), e.caret + 64)
+                        back = word_before(e.text, e.caret, cuts)
+                        on = word_after(e.text, e.caret, cuts)
+                    }
+                    _ => {}
+                }
+            }
+            if cline > 0u32 { above = kit.index_at(mut v, shown, spans, ty, l, goal, (cline.to_f32() - 0.5) * lh) }
+            if cline + 1u32 < l.lines { below = kit.index_at(mut v, shown, spans, ty, l, goal, (cline.to_f32() + 1.5) * lh) }
+        }
+    }
+    let line_from = kit.line_start(shown, l, cline)
+    let line_under = cline + 1u32 < l.lines
+    let line_to: u64 = if cline + 1u32 < l.lines {
+        let next = kit.line_start(shown, l, cline + 1u32)
+        let end = next
+        for s in l.segs { if s.line == cline { end = s.to } }
+        if end == next && next > line_from { next - 1 } else { end }
+    } else { shown.len() }
+    let shell = if look.plain { ui.Style { clip_children: true } } else {
+        ui.Style { clip_children: true, border: .Some(if focused { p.focus() } else { p.strong_line }), ..field_shell(p, false, if look.radius > 0.0 { look.radius } else { RADIUS_MD }) }
+    }
+    let st = v.style(ui.Style { hover_bg: .None, pressed_bg: .None, pressed_border: .None, cursor: .Some(.Text), ..shell })
+    v.row(key, ui.Box { w: .Fixed(look.width), h: .Fixed(view_h + pad * 2.0), style: st }) { mut v =>
+        let y = pad - scroll - pulled
+        if shown.is_empty() {
+            let _ = v.paint_text(look.placeholder, ui.PaintText { at: ui.Rect.new(pad, pad, inner, lh), color: p.tertiary, font: ty.font() })
+        } else {
+            kit.paint_laid(mut v, shown, spans, ty, p.text, l, pad, y, if composing { kit.Range {} } else { sel }, p.selection())
+            for part in e.clauses {
+                let a = sel.from + part.from.to_u64()
+                let b = sel.from + part.to.to_u64()
+                if b > shown.len() || a >= b { continue }
+                let (left, first) = kit.place_of(mut v, shown, spans, ty, l, a)
+                let (right, last) = kit.place_of(mut v, shown, spans, ty, l, b)
+                for line in first..last + 1 {
+                    let x0 = if line == first { left } else { 0.0 }
+                    let x1 = if line == last { right } else { inner }
+                    let inset: f32 = if x1 - x0 > 4.0 { 1.0 } else { 0.0 }
+                    let thick: f32 = if part.target { 2.0 } else { 1.0 }
+                    let at = ui.Rect.new(pad + x0 + inset, y + (line + 1).to_f32()*lh - thick, x1 - x0 - inset*2.0, thick)
+                    if x1 > x0 { let _ = v.paint_rect(ui.PaintRect { at, fill: p.text }) }
+                }
+            }
+            if !composing { marks(mut v, move l, y) }
+        }
+        // A caret that stands alone may blink: the view is told which it is, and leaves it out in
+        // the dark half (`ui.Scene.set_caret_hidden`). One in composed text is always drawn.
+        if focused && !composing && sel.is_empty() {
+            v.caret_at((id.bits ^ e.caret.wrapping_mul(std.hash.FNV_PRIME)).wrapping_mul(std.hash.FNV_PRIME) ^ e.text.len())
+        }
+        let caret_box = ui.Rect.new(pad + cx - 0.5, y + cline.to_f32() * lh + 1.0, 1.5, lh - 2.0)
+        if focused {
+            let bytes = std.bytes.of_str(e.text)
+            v.text_caret(ui.CaretBox { owner: id, at: caret_box, from: ui.edit_utf16(bytes, 0, sel.from, sel.from), to: ui.edit_utf16(bytes, 0, sel.to, sel.to) })
+        }
+        if focused && (composing || (sel.is_empty() && !v.caret_hidden())) {
+            let _ = v.paint_rect(ui.PaintRect { at: caret_box, fill: p.text })
+        }
+    }
+    let text_len = e.text.len()
+    let anchor = e.anchor
+    let caret = e.caret
+    let mac = std.os.macos()
+    v.on_input { move ev =>
+        if !composing && ev.kind is .Down { button: .Right, .. } {
+            return menu(hit, ui.Rect.new(ev.rect.x + ev.x, ev.rect.y + ev.y, 0.0, 0.0))
+        }
+        let act: Option<kit.EditKind> = match move ev.kind {
+            .SelectRange { anchor: a, caret: c } if !composing => .Some(.Select { anchor: a, caret: c })
+            .ReplaceRange { from, to, text } if !composing => .Some(.Put { from, to, text: clean_typed(text), typed: false })
+            .Text { text } => if composing { .Some(.Put { from: sel.from, to: sel.to, text: move text, typed: false }) } else {
+                // With Alt held it's a command's or nobody's; on a Mac Option types letters of its own.
+                if ev.mods.opt && !mac { .None } else { .Some(.Put { from: sel.from, to: sel.to, text: clean_typed(text), typed: true }) }
+            }
+            .Paste { text } => if text.is_empty() { .None } else { .Some(.Put { from: sel.from, to: sel.to, text: clean_typed(text), typed: false }) }
+            .Composing { text, caret, clauses } => .Some(.Compose { text: move text, caret, clauses: move clauses })
+            .Focus => .Some(.Focus { on: true })
+            .Blur => .Some(.Focus { on: false })
+            .Down { button, clicks } => if composing { .None } else if button is .Left { .Some(.Press { at: hit, word, clicks, extend: ev.mods.shift }) }
+                else if button is .Middle { .Some(.Middle { at: hit }) } else { .None }
+            .Move => if e.pressed && !composing { .Some(.Drag { at: hit, word }) } else { .None }
+            .Up { button: _ } => .Some(.Release)
+            .Cancel => .Some(.Release)
+            .Wheel { dx: _, dy, precise: _ } => if most > 0.0 {
+                let to = std.num.min<f32>(std.num.max<f32>(scroll + dy, 0.0), most)
+                if to != scroll { .Some(.Scroll { to }) } else { .None }
+            } else { .None }
+            .Key { key: k, repeat: _ } => if composing { .None } else {
+                let m = ev.mods
+                let by_word = m.opt || (m.cmd && !mac)
+                let by_paragraph = if mac { m.opt && !m.cmd && !m.ctrl } else { m.cmd && !m.opt }
+                let to_edge = mac && m.cmd
+                match k {
+                    .Enter => if m.cmd || m.ctrl { .None } else { .Some(.Put { from: sel.from, to: sel.to, text: "\n", typed: true }) }
+                    // The Linux host sends Space as a key, where every other character comes as text.
+                    .Space => if m.cmd || m.ctrl || m.opt { .None } else { .Some(.Put { from: sel.from, to: sel.to, text: " ", typed: true }) }
+                    .Backspace => if !sel.is_empty() { .Some(.Erase { from: sel.from, to: sel.to, run: false }) } else {
+                        let from = if to_edge { line_from } else if by_word { back } else { caret - (caret - prev_boundary(e.text, caret)) }
+                        if from < caret { .Some(.Erase { from, to: caret, run: to_edge || by_word }) } else { .None }
+                    }
+                    .Delete => if !sel.is_empty() { .Some(.Erase { from: sel.from, to: sel.to, run: false }) } else {
+                        let to = if to_edge { line_to } else if by_word { on } else { next_boundary(e.text, caret) }
+                        if to > caret { .Some(.Erase { from: caret, to, run: to_edge || by_word }) } else { .None }
+                    }
+                    .Left => if to_edge { go_to(m.shift, anchor, line_from) } else if by_word { go_to(m.shift, anchor, back) }
+                        else if !m.shift && !sel.is_empty() { go_to(m.shift, anchor, sel.from) } else { go_to(m.shift, anchor, prev_boundary(e.text, caret)) }
+                    .Right => if to_edge { go_to(m.shift, anchor, line_to) } else if by_word { go_to(m.shift, anchor, on) }
+                        else if !m.shift && !sel.is_empty() { go_to(m.shift, anchor, sel.to) } else { go_to(m.shift, anchor, next_boundary(e.text, caret)) }
+                    .Up => if to_edge { go_to(m.shift, anchor, 0) } else if by_paragraph { go_to(m.shift, anchor, paragraph_step(e.text, caret, false, mac)) } else { .Some(.Climb { anchor: if m.shift { anchor } else { above }, caret: above, column: goal }) }
+                    .Down => if to_edge { go_to(m.shift, anchor, text_len) } else if by_paragraph { go_to(m.shift, anchor, paragraph_step(e.text, caret, true, mac)) }
+                        else if line_under { .Some(.Climb { anchor: if m.shift { anchor } else { below }, caret: below, column: goal }) } else { go_to(m.shift, anchor, text_len) }
+                    .Home => if m.cmd { go_to(m.shift, anchor, 0) } else { go_to(m.shift, anchor, line_from) }
+                    .End => if m.cmd { go_to(m.shift, anchor, text_len) } else { go_to(m.shift, anchor, line_to) }
+                    .PageUp | .PageDown => if most > 0.5 && !m.cmd && !m.ctrl && !m.opt {
+                        let by = if k is .PageUp { -0.9 } else { 0.9 }
+                        .Some(.Scroll { to: std.num.clamp<f32>(scroll + by * view_h, 0.0, most) })
+                    } else { .None }
+                    .Char { ch } => if m.cmd && !m.opt && !m.ctrl {
+                        let c = if ch >= 65u32 && ch <= 90u32 { ch + 32u32 } else { ch }
+                        if m.shift && c != 122u32 { .None }
+                        else if c == 97u32 { .Some(.Select { anchor: 0, caret: text_len }) }
+                        else if c == 99u32 { if sel.is_empty() { .None } else { .Some(.Copy) } }
+                        else if c == 120u32 { if sel.is_empty() { .None } else { .Some(.Cut) } }
+                        else if c == 122u32 { if m.shift { .Some(.Redo) } else { .Some(.Undo) } }
+                        else if c == 121u32 { .Some(.Redo) }
+                        else { .None }
+                    } else { .None }
+                    _ => .None
+                }
+            }
+            _ => .None
+        }
+        match move act {
+            .Some(kind) => ui.Reply.Send(wrap(kit.EditAct { kind: move kind, seen: scroll }))
+            .None => ui.Reply.Pass
+        }
+    }
+    v.name(look.label)
+    v.accessible_editor(e.text, ui.FieldSelection { anchor, caret })
+    v.placeholder(look.placeholder)
+}
+
+fn go_to(extend: bool, anchor: u64, to: u64) -> Option<kit.EditKind> {
+    .Some(kit.EditKind.Select { anchor: if extend { anchor } else { to }, caret: to })
+}
+
+fn clean_typed(text: str) -> str {
+    let out: str = ""
+    for c in text.chars() {
+        if c < ' ' && c != '\n' && c != '\t' { continue }
+        out.push_char(c)
+    }
+    move out
+}

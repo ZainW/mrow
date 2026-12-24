@@ -1,0 +1,233 @@
+namespace diagrams
+
+priv fn order_layers(nodes: [LNode], n: u64, ranks: u64, chains: [Vec<u64>],
+                     clusters: [GCluster], turned: bool) -> Vec<Vec<u64>> {
+    let layers: Vec<Vec<u64>> = Vec.filled(ranks, [])
+    let seen = Vec.filled(nodes.len(), false)
+    let stack: Vec<u64> = []
+    for root in 0..n {
+        if seen[root] { continue }
+        stack.push(root)
+        while (try stack.pop()).ok() is .Some(v) {
+            if seen[v] { continue }
+            seen[v] = true
+            layers[nodes[v].rank].push(v)
+            let count = nodes[v].succs.len()
+            for i in 0..count { stack.push(nodes[v].succs[count - 1 - i]) }
+        }
+    }
+    for v in 0..nodes.len() {
+        if !seen[v] { layers[nodes[v].rank].push(v) }
+    }
+    let keys: Vec<f32> = Vec.filled(nodes.len(), 0.0)
+    if !clusters.is_empty() {
+        for row in mut layers {
+            for i in 0..row.len() { keys[row[i]] = i.to_f32() }
+            layer_grouped(mut row, keys, nodes, chains, 0, [])
+        }
+        align_clusters(mut layers, nodes, chains, clusters, mut keys)
+    }
+    let counts = CrossingCount { pos: Vec.filled(nodes.len(), 0) }
+    let best_x = layer_crossings(layers, nodes, mut counts)
+    let best = if best_x == 0 { std.mem.take(mut layers) } else { layers.clone() }
+    for it in 0u64..16 {
+        if best_x == 0 { break }
+        let down = it % 2 == 0
+        for step in 1..ranks {
+            let r = if down { step } else { ranks - 1 - step }
+            for i in 0..layers[r].len() {
+                let v = layers[r][i]
+                let neighbours: [u64] = if down { nodes[v].preds.view_of() } else { nodes[v].succs.view_of() }
+                let sum: f32 = 0.0
+                for u in neighbours { sum += counts.pos[u].to_f32() }
+                keys[v] = if neighbours.is_empty() { i.to_f32() } else { sum / neighbours.len().to_f32() }
+            }
+            layer_grouped(mut layers[r], keys, nodes, chains, 0, [])
+            for i in 0..layers[r].len() { counts.pos[layers[r][i]] = i }
+        }
+        align_clusters(mut layers, nodes, chains, clusters, mut keys)
+        let x = layer_crossings(layers, nodes, mut counts)
+        if x < best_x {
+            best_x = x
+            for r in 0..ranks {
+                best[r].clear()
+                best[r].append_copy(layers[r])
+            }
+        }
+    }
+    if turned {
+        for row in mut best { row.reverse() }
+    }
+    best
+}
+
+priv fn layer_positions(layers: [Vec<u64>], mut pos: Vec<u64>) {
+    for row in layers {
+        for i in 0..row.len() { pos[row[i]] = i }
+    }
+}
+
+priv struct LayerGroup {
+    priv cluster: Option<u64>
+    priv key: f32
+    priv members: Vec<u64>
+}
+
+priv fn layer_key_order(a: f32, b: f32) -> Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+priv fn layer_grouped(mut row: Vec<u64>, keys: [f32], nodes: [LNode], chains: [Vec<u64>],
+                      depth: u64, rank: [f32]) {
+    if row.len() < 2 { return }
+    let grouped = for v in row {
+        if depth < chains[layer_bucket(nodes[v].cluster)].len() { break true }
+    } else { false }
+    if !grouped {
+        row.sort_by { a, b => layer_key_order(keys[a], keys[b]) }
+        return
+    }
+    let groups: Vec<LayerGroup> = Vec.with_capacity(row.len())
+    let index: Map<u64, u64> = []
+    for v in row {
+        let bucket = layer_bucket(nodes[v].cluster)
+        let cluster = chains[bucket].get_cloned(depth)
+        if cluster is .Some(c) {
+            if index.lookup(c) is .Some(i) {
+                groups[i].members.push(v)
+                groups[i].key += keys[v]
+                continue
+            }
+            index.insert(c, groups.len())
+        }
+        groups.push(LayerGroup { cluster, key: keys[v], members: [v] })
+    }
+    for group in mut groups {
+        group.key /= group.members.len().to_f32()
+        if group.cluster.is_some() {
+            layer_grouped(mut group.members, keys, nodes, chains, depth + 1, rank)
+        }
+    }
+    groups.sort_by { a, b => layer_key_order(a.key, b.key) }
+    let ordered: Vec<u64> = []
+    if !rank.is_empty() {
+        for i in 0..groups.len() {
+            if groups[i].cluster.is_some() { ordered.push(i) }
+        }
+        ordered.sort_by { a, b => layer_key_order(rank[groups[a].cluster ?? 0], rank[groups[b].cluster ?? 0]) }
+    }
+    row.clear()
+    let slot: u64 = 0
+    for i in 0..groups.len() {
+        if !rank.is_empty() && groups[i].cluster.is_some() {
+            row.append_copy(groups[ordered[slot]].members)
+            slot += 1
+        } else {
+            row.append_copy(groups[i].members)
+        }
+    }
+}
+
+priv fn align_clusters(mut layers: Vec<Vec<u64>>, nodes: [LNode], chains: [Vec<u64>],
+                       clusters: [GCluster], mut keys: Vec<f32>) {
+    let k = clusters.len()
+    if k < 2 { return }
+    let lead: Map<u64, i32> = []
+    let sum: Vec<f32> = Vec.filled(k, 0.0)
+    let count: Vec<u64> = Vec.filled(k, 0)
+    let present = Vec.filled(k, false)
+    let seen: Vec<u64> = Vec.with_capacity(k)
+    for row in layers {
+        let denom = std.num.max(row.len(), 1).to_f32()
+        for i in 0..row.len() {
+            for c in chains[layer_bucket(nodes[row[i]].cluster)] {
+                if !present[c] {
+                    present[c] = true
+                    seen.push(c)
+                }
+                sum[c] += i.to_f32() / denom
+                count[c] += 1
+            }
+        }
+        for i in 0..seen.len() {
+            let a = seen[i]
+            present[a] = false
+            for b in seen[i + 1..] {
+                if clusters[b].parent != clusters[a].parent { continue }
+                let key = if a < b { a * k + b } else { b * k + a }
+                let delta: i32 = if a < b { 1 } else { -1 }
+                let _ = lead.update_or_insert(key, { => delta }, { v => v += delta })
+            }
+        }
+        seen.clear()
+    }
+    let behind: Vec<i32> = Vec.filled(k, 0)
+    lead.for_each { key, v =>
+        let a = key / k
+        let b = key % k
+        if v > 0 {
+            behind[a] -= 1
+            behind[b] += 1
+        } else if v < 0 {
+            behind[a] += 1
+            behind[b] -= 1
+        }
+    }
+    let rank: Vec<f32> = Vec.with_capacity(k)
+    for c in 0..k {
+        rank.push(behind[c].to_f32() + 0.5 * sum[c] / std.num.max(count[c], 1).to_f32())
+    }
+    for row in mut layers {
+        for i in 0..row.len() { keys[row[i]] = i.to_f32() }
+        layer_grouped(mut row, keys, nodes, chains, 0, rank)
+    }
+}
+
+priv struct CrossingCount {
+    priv pos: Vec<u64>
+    priv edges: Vec<(u64, u64)> = []
+    priv bit: Vec<u64> = []
+}
+
+priv fn layer_crossings(layers: [Vec<u64>], nodes: [LNode], mut scratch: CrossingCount) -> u64 {
+    layer_positions(layers, mut scratch.pos)
+    let total: u64 = 0
+    for row in layers {
+        scratch.edges.clear()
+        let m: u64 = 0
+        for v in row {
+            for w in nodes[v].succs {
+                scratch.edges.push((scratch.pos[v], scratch.pos[w]))
+                m = std.num.max(m, scratch.pos[w] + 1)
+            }
+        }
+        if scratch.edges.len() <= 32 {
+            for i in 0..scratch.edges.len() {
+                let a = scratch.edges[i]
+                for b in scratch.edges[i + 1..] {
+                    if a.0 < b.0 && a.1 > b.1 { total += 1 }
+                }
+            }
+            continue
+        }
+        scratch.edges.sort_unstable_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+        scratch.bit.clear()
+        for _ in 0..=m { scratch.bit.push(0) }
+        for seen in 0..scratch.edges.len() {
+            let y = scratch.edges[seen].1
+            let le: u64 = 0
+            let i = y + 1
+            while i > 0 {
+                le += scratch.bit[i]
+                i &= i - 1
+            }
+            total += seen - le
+            i = y + 1
+            while i <= m {
+                scratch.bit[i] += 1
+                i += i & (~i + 1)
+            }
+        }
+    }
+    total
+}

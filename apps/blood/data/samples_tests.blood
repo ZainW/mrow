@@ -1,0 +1,73 @@
+namespace data.samples
+
+pub const NOW_MS: i64 = 1_781_000_000_000
+
+pub fn now() -> data.Date { data.Date.from_ms(NOW_MS) }
+
+pub fn request(iid: str) -> data.MergeRequest {
+    let asked = now().plus(-5 * data.HOUR_MS)
+    data.MergeRequest {
+        id: "id-$iid",
+        iid: iid.clone(),
+        title: "Request $iid",
+        web_url: "",
+        project_path: "group/project",
+        project_name: "project",
+        author: data.Person.new("maya", "Maya Lind"),
+        created_at: asked,
+        updated_at: asked,
+        merged_at: .None,
+        closed_at: .None,
+        state: "opened",
+        draft: false,
+        source_branch: "branch-$iid",
+        target_branch: "main",
+        merge_status: .Some("not_approved"),
+        comment_count: 2,
+        description: "",
+        reviewers: [data.Reviewer { person: data.Person.new("sam", "Sam"), state: .Unreviewed, approved: false, kind: .Person }],
+        approved_by: [],
+        additions: 10,
+        deletions: 4,
+        file_count: 2,
+        pipeline: .Some(.Running),
+        labels: [],
+        requested_at: asked,
+        first_requested_at: asked,
+        requested_by: .None,
+        requested_at_is_guess: false,
+        my_state: .Unreviewed,
+        forge: .Gitlab,
+        unresolved_threads: .Some(1),
+        failed_job: .None,
+        auto_merge: false,
+        merge_method: .None,
+        my_review_at: .None,
+        pushed_since_review: .None,
+        head_sha: .None,
+        source_project: .None,
+        default_branch: .None,
+        host: .None,
+    }
+}
+
+pub fn file(path: str) -> data.FileDiff { (data.FileDiff { old_path: path.clone(), new_path: path.clone(), diff: "@@ -1 +1 @@\n-a\n+b\n" }).prepared() }
+
+pub fn commit(sha: str) -> data.Commit { data.Commit.new(sha, "Commit $sha", data.Person.new("maya", "Maya Lind"), now(), []) }
+
+pub fn zone(rule: str, offset: u8, abbrev: str) -> time.TimeZone fails { time.TzError } {
+    let bytes: Vec<u8> = []
+    for _ in 0..2 {
+        for b in std.bytes.of_str("TZif2") { bytes.push(b) }
+        for _ in 0..15 { bytes.push(0) }
+        for n in [0u8, 0, 0, 0, 1, 4] { bytes.push(0); bytes.push(0); bytes.push(0); bytes.push(n) }
+        let secs: u32 = offset.to_u32() * 900
+        for shift in [24u32, 16, 8, 0] { bytes.push((secs >> shift & 255).to_u8()) }
+        bytes.push(0)
+        bytes.push(0)
+        for b in std.bytes.of_str(abbrev) { bytes.push(b) }
+        bytes.push(0)
+    }
+    for b in std.bytes.of_str("\n$rule\n") { bytes.push(b) }
+    time.TimeZone.parse(bytes)?
+}

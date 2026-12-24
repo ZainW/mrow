@@ -1,0 +1,331 @@
+namespace kit
+
+pub struct Rows {
+    pub index: ui.VList
+    pub view: f32 = 600.0
+    pub held: bool = false
+    aim: u64 = NO_ROW
+    aim_foot: bool = false
+    /// It's held at the view's own top, behind the pinned head.
+    aim_bare: bool = false
+    /// How much a head held at the top covers, where that isn't its row's height.
+    pub held_head: Option<f32> = .None
+}
+
+pub enum RowsAct {
+    Scroll { dy: f32, precise: bool = true }
+    Laid { view: f32, first: u64, heights: Vec<f32> }
+    Thumb { y: f32, track: f32, press: bool }
+    Release
+}
+
+fn index_of(estimates: [f32], heads: [bool], view: f32) -> ui.VList {
+    let n = estimates.len()
+    let heights: Vec<i64> = [ui.engine.height_units(h) for h in estimates]
+    let marks: Vec<bool> = [if i < heads.len() { heads[i] } else { false } for i in 0u64..n]
+    ui.VList.from(std.num.max<u64>(n * 2, 64), 0, heights, marks, view, std.num.max<f32>(view, 300.0))
+}
+
+pub fn Rows.new(estimates: [f32], heads: [bool]) -> kit.Rows { kit.Rows { index: index_of(estimates, heads, 600.0) } }
+
+pub fn Rows.even(n: u64, estimate: f32) -> kit.Rows {
+    let hs: Vec<f32> = [estimate for _ in 0u64..n]
+    let none: Vec<bool> = []
+    kit.Rows.new(hs, none)
+}
+
+pub fn Rows.len(r: kit.Rows) -> u64 { r.index.len() }
+pub fn Rows.offset(r: kit.Rows) -> f32 { ui.engine.points(r.index.offset()) }
+pub fn Rows.total(r: kit.Rows) -> f32 { ui.engine.points(r.index.rows.total()) }
+pub fn Rows.height(r: kit.Rows, row: u64) -> f32 { if row < r.len() { ui.engine.points(r.index.rows.height(row)) } else { 0.0 } }
+pub fn Rows.top(r: kit.Rows, row: u64) -> f32 { ui.engine.points(r.index.rows.top(std.num.min<u64>(row, r.len()))) }
+pub fn Rows.first(r: kit.Rows) -> u64 { r.index.anchor.row }
+pub fn Rows.page(r: kit.Rows) -> u64 {
+    let h = r.height(r.first())
+    if h < 1.0 { 1 } else { std.num.max<u64>((r.view / h).to_u64(), 2) - 1 }
+}
+
+pub fn Rows.reset(mut r: kit.Rows, estimates: [f32], heads: [bool], keep: u64) {
+    let within = ui.engine.points(r.index.anchor.within)
+    r.index = index_of(estimates, heads, r.view)
+    r.aim = NO_ROW
+    if keep != NO_ROW && keep < r.len() {
+        let _ = r.index.scroll_to(r.index.rows.top(keep) + ui.engine.units(std.num.min<f32>(within, r.height(keep))))
+    }
+}
+
+pub fn Rows.push(mut r: kit.Rows, estimate: f32, head: bool) {
+    if r.index.push(estimate, head) { return }
+    let n = r.len()
+    let hs: Vec<f32> = [r.height(i) for i in 0u64..n]
+    let marks: Vec<bool> = [r.index.heads.height(i) != 0 for i in 0u64..n]
+    hs.push(estimate)
+    marks.push(head)
+    let at = r.index.anchor
+    r.index = index_of(hs, marks, r.view)
+    r.index.anchor = at
+}
+
+pub fn Rows.set_view(mut r: kit.Rows, h: f32) {
+    r.view = h
+    r.index.set_view(h, std.num.max<f32>(h, 300.0))
+}
+
+pub fn Rows.scroll_by(mut r: kit.Rows, dy: f32) -> bool {
+    r.aim = NO_ROW
+    r.index.scroll_by(dy)
+}
+
+pub fn Rows.scroll_to(mut r: kit.Rows, y: f32) -> bool {
+    r.aim = NO_ROW
+    r.index.scroll_to(ui.engine.units(y))
+}
+
+fn Rows.seat(mut r: kit.Rows) -> bool {
+    if r.aim >= r.len() { return false }
+    if r.aim_foot { r.index.scroll_to(ui.engine.units(r.top(r.aim) + r.height(r.aim) - r.view)) } else {
+        r.index.scroll_to(r.index.rows.top(r.aim) - ui.engine.units(if r.aim_bare { 0.0 } else { r.cover(r.aim) }))
+    }
+}
+
+fn Rows.cover(r: kit.Rows, row: u64) -> f32 {
+    if r.index.head_of(row) is .Some(h) { if h == row { 0.0 } else { r.held_head ?? r.height(h) } } else { 0.0 }
+}
+
+pub fn Rows.go_to(mut r: kit.Rows, row: u64) {
+    if row >= r.len() { return }
+    r.aim = row
+    r.aim_foot = false
+    r.aim_bare = false
+    let _ = r.seat()
+}
+
+/// `go_to` with the row at the view's own top, the pinned head over it.
+pub fn Rows.hold(mut r: kit.Rows, row: u64) {
+    if row >= r.len() { return }
+    r.aim = row
+    r.aim_foot = false
+    r.aim_bare = true
+    let _ = r.seat()
+}
+
+pub fn Rows.reveal(mut r: kit.Rows, row: u64) {
+    if row >= r.len() { return }
+    let top = r.top(row)
+    let off = r.offset()
+    let cover = r.cover(row)
+    if top - cover < off { r.go_to(row) } else if top + r.height(row) > off + r.view {
+        r.aim = row
+        r.aim_foot = true
+        let _ = r.seat()
+    }
+}
+
+pub fn Rows.apply(mut r: kit.Rows, move act: kit.RowsAct) -> bool {
+    match move act {
+        .Scroll { dy, precise: _ } => r.scroll_by(dy)
+        .Laid { view, first, heights } => {
+            let changed = false
+            if view > 0.0 && std.f32.abs(view - r.view) > 0.25 {
+                r.set_view(view)
+                let _ = r.index.scroll_to(r.index.offset())
+                changed = true
+            }
+            for k in 0u64..heights.len() {
+                if heights[k] >= 0.0 && first + k < r.len() && r.index.resize(first + k, heights[k]) { changed = true }
+            }
+            if changed && r.seat() { changed = true }
+            changed
+        }
+        .Thumb { y, track, press } => {
+            if press { r.held = true }
+            if !r.held { return false }
+            let total = r.total()
+            let thumb = thumb_height(r.view, total, track)
+            if total <= r.view || track <= thumb { return false }
+            let t = std.num.min<f32>(std.num.max<f32>((y - thumb / 2.0) / (track - thumb), 0.0), 1.0)
+            r.scroll_to(t * (total - r.view))
+        }
+        .Release => {
+            r.held = false
+            false
+        }
+    }
+}
+
+fn thumb_height(view: f32, total: f32, track: f32) -> f32 {
+    if total <= 0.0 { track } else { std.num.min<f32>(std.num.max<f32>(track * view / total, 24.0), track) }
+}
+
+pub fn snap_shift(y: f32, scale: f32) -> f32 {
+    if scale > 0.0 { std.f32.floor(y * scale + 0.5) / scale - y } else { 0.0 }
+}
+
+pub struct RowsLook {
+    pub shift: f32 = 0.0
+    pub w: ui.Sizing = .Fill
+    pub h: ui.Sizing = .Fill
+    pub pin: bool = true
+    pub thumb: bool = true
+    pub label: str = ""
+}
+
+/// Write `row` as a call of a function of yours (`{ mut v, i, pinned => request_row(mut v, s, p, i) }`).
+/// Blood refuses a block (`v.row(..) { .. }`) written straight inside it with "unsupported
+/// closure": this closure is kept and called, not spliced in as `v.col`'s is.
+pub fn rows<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, r: kit.Rows, look: kit.RowsLook, wrap: |move kit.RowsAct| -> Msg,
+    row: |mut ui.View<Msg>, u64, bool| -> ()) {
+    rows_input(mut v, p, key, r, look, wrap, row) { move _e => ui.Reply.Pass }
+}
+
+pub fn rows_input<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, r: kit.Rows, look: kit.RowsLook, wrap: |move kit.RowsAct| -> Msg,
+    row: |mut ui.View<Msg>, u64, bool| -> (), input: |move ui.InputEvent| -> ui.Reply<Msg>) {
+    let shown = r.index.shown()
+    let n = r.len()
+    let end = std.num.min<u64>(shown.end, n)
+    let first = std.num.min<u64>(shown.first, end)
+    let pin: Option<ui.Sticky> = if look.pin { shown.sticky } else { .None }
+    let cover: f32 = if pin is .Some(st) { std.num.max<f32>(r.height(st.row) + st.y, 0.0) } else { 0.0 }
+    let total = r.total()
+    let pulled = v.wheel_port(v.scope_id().child(key), r.offset(), total - r.view)
+    let at = ui.ListAt { first, end, anchor: std.num.min<u64>(shown.anchor, if n == 0 { 0 } else { n - 1 }), top: shown.top - cover - pulled + look.shift, sticky: .None, count: n }
+    v.stack(key, ui.Box { w: look.w, h: look.h }) { mut v =>
+        let me = v.scope_id()
+        let view = if v.size_of(me) is .Some(sz) { sz.h } else { -1.0 }
+        v.col("col", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if pin is .Some(st) {
+                let clip = v.style(ui.Style { clip_children: true })
+                v.col("pin", ui.Box { w: .Fill, h: .Fixed(cover), style: clip, justify: .End }) { mut v =>
+                    v.col_ix(st.row, ui.Box { w: .Fill, h: .Fixed(r.height(st.row)) }) { mut v => row(mut v, st.row, true) }
+                }
+            }
+            v.list("rows", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
+                if !look.label.is_empty() { v.name(look.label) }
+                let list = v.scope_id()
+                let heights: Vec<f32> = []
+                let off = std.f32.abs(view - r.view) > 0.25 && view > 0.0
+                for i in first..end {
+                    let h = if v.size_of(list.index(i)) is .Some(sz) { sz.h } else { -1.0 }
+                    if h >= 0.0 && ui.engine.height_units(h) != r.index.rows.height(i) { off = true }
+                    heights.push(h)
+                }
+                if off { v.tell(wrap(kit.RowsAct.Laid { view, first, heights: move heights })) }
+                for i in first..end {
+                    v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v => row(mut v, i, false) }
+                }
+            }
+        }
+        if look.thumb && total > r.view + 0.5 && r.view > 0.0 {
+            let th = thumb_height(r.view, total, r.view)
+            let y = (r.view - th) * std.num.min<f32>(r.offset() / (total - r.view), 1.0)
+            v.row("track", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+                v.col("bar", ui.Box { w: .Fixed(10.0), h: .Fill, pad: ui.Insets { top: y, left: 2.0, right: 2.0 } }) { mut v =>
+                    v.decorative()
+                    let ink = v.style(ui.Style { bg: .Some(kit.alpha(p.text, if r.held { 0.45 } else { 0.22 })), radius: 3.0 })
+                    v.rect("thumb", ui.Box { w: .Fill, h: .Fixed(th), style: ink })
+                }
+                let held = r.held
+                v.on_input { move e =>
+                    match e.kind {
+                        .Down { button, clicks: _ } => if button == ui.Button.Left { ui.Reply.Send(wrap(kit.RowsAct.Thumb { y: e.y, track: e.rect.h, press: true })) } else { ui.Reply.Pass }
+                        .Move => if held { ui.Reply.Send(wrap(kit.RowsAct.Thumb { y: e.y, track: e.rect.h, press: false })) } else { ui.Reply.Pass }
+                        .Up { button: _ } => ui.Reply.Send(wrap(kit.RowsAct.Release))
+                        .Cancel => ui.Reply.Send(wrap(kit.RowsAct.Release))
+                        _ => ui.Reply.Pass
+                    }
+                }
+            }
+        }
+    }
+    v.on_input { move e =>
+        let (dy, precise) = match e.kind {
+            .Wheel { dx: _, dy, precise } => (dy, precise)
+            _ => (0.0f32, false)
+        }
+        match input(move e) {
+            .Send(m) => ui.Reply.Send(move m)
+            .Take => ui.Reply.Take
+            .Pass => if dy != 0.0 { ui.Reply.Send(wrap(kit.RowsAct.Scroll { dy, precise })) } else { ui.Reply.Pass }
+        }
+    }
+}
+
+pub fn list_key(key: ui.KeyIn, mods: ui.Mods, repeat: bool, at: u64, n: u64, page: u64) -> Option<u64> { list_step(key, mods, repeat, at, n, page, true) }
+
+pub fn list_key_typing(key: ui.KeyIn, mods: ui.Mods, repeat: bool, at: u64, n: u64, page: u64) -> Option<u64> { list_step(key, mods, repeat, at, n, page, false) }
+
+priv fn list_step(key: ui.KeyIn, mods: ui.Mods, repeat: bool, at: u64, n: u64, page: u64, ends: bool) -> Option<u64> {
+    if n == 0 { return .None }
+    let ctrl = mods.ctrl || (mods.cmd && !std.os.macos())
+    let plain = !mods.cmd && !mods.ctrl && !mods.opt
+    let step: i64 = match key {
+        .Down => if plain { 1 } else { 0 }
+        .Up => if plain { -1 } else { 0 }
+        .Char { ch } => if ctrl && !mods.opt && !mods.shift { if ch == 110u32 { 1 } else if ch == 112u32 { -1 } else { 0 } } else { 0 }
+        _ => 0
+    }
+    if step == 1 { return .Some(if at == NO_ROW { 0 } else if at + 1 < n { at + 1 } else if repeat { n - 1 } else { 0 }) }
+    if step == -1 { return .Some(if at == NO_ROW { n - 1 } else if at > 0 { at - 1 } else if repeat { 0 } else { n - 1 }) }
+    if !plain || mods.shift { return .None }
+    let jump = std.num.max<u64>(page, 1)
+    match key {
+        .PageDown => .Some(if at == NO_ROW { 0 } else { std.num.min<u64>(at + jump, n - 1) })
+        .PageUp => .Some(if at == NO_ROW || at < jump { 0 } else { at - jump })
+        .Home => if ends { .Some(0) } else { .None }
+        .End => if ends { .Some(n - 1) } else { .None }
+        _ => .None
+    }
+}
+
+pub fn option<Msg>(mut v: ui.View<Msg>, name: str, selected: bool, pos: u64, of: u64) {
+    v.name(name)
+    kit.tell(mut v, ui.SELECTABLE | (if selected { ui.SELECTED } else { 0u8 }), "option")
+    v.position(pos, of)
+}
+
+@derive(Copy)
+pub struct TreeRow {
+    pub depth: u32 = 0u32
+    pub folder: bool = false
+    pub open: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum TreeMove { To(u64), Open(u64), Close(u64) }
+
+pub fn tree_key(key: ui.KeyIn, mods: ui.Mods, repeat: bool, at: u64, rows: [kit.TreeRow], page: u64) -> Option<kit.TreeMove> {
+    let n = rows.len()
+    let plain = !mods.cmd && !mods.ctrl && !mods.opt && !mods.shift
+    if plain && at < n {
+        let me = rows[at]
+        match key {
+            .Right => {
+                if me.folder && !me.open { return .Some(kit.TreeMove.Open(at)) }
+                if me.folder && at + 1 < n && rows[at + 1].depth > me.depth { return .Some(kit.TreeMove.To(at + 1)) }
+                return .None
+            }
+            .Left => {
+                if me.folder && me.open { return .Some(kit.TreeMove.Close(at)) }
+                let i = at
+                while i > 0 {
+                    i -= 1
+                    if rows[i].depth < me.depth { return .Some(kit.TreeMove.To(i)) }
+                }
+                return .None
+            }
+            .Enter | .Space => {
+                if me.folder { return .Some(if me.open { kit.TreeMove.Close(at) } else { kit.TreeMove.Open(at) }) }
+                return .None
+            }
+            _ => {}
+        }
+    }
+    if kit.list_key(key, mods, repeat, at, n, page) is .Some(to) { .Some(kit.TreeMove.To(to)) } else { .None }
+}
+
+pub fn tree_item<Msg>(mut v: ui.View<Msg>, name: str, row: kit.TreeRow, selected: bool, pos: u64, of: u64) {
+    v.name(name)
+    let flags = ui.SELECTABLE | (if selected { ui.SELECTED } else { 0u8 }) | (if row.folder && row.open { ui.EXPANDED } else { 0u8 })
+    kit.tell(mut v, flags, if row.folder { "tree item, folder, level ${row.depth + 1u32}" } else { "tree item, level ${row.depth + 1u32}" })
+    v.position(pos, of)
+}

@@ -1,0 +1,247 @@
+namespace data.markup
+
+@derive(Eq, Show)
+pub enum Section { Markdown(str), Details { summary: str, open: bool, body: str } }
+
+@derive(Eq, Show)
+pub struct Size { pub src: str, pub width: Option<f32>, pub height: Option<f32> }
+
+priv fn markdown(mut out: Vec<Section>, s: str) {
+    if !data.is_blank(s) { out.push(.Markdown(s.clone())) }
+}
+
+pub fn parse(source: str) -> Vec<Section> {
+    let text = clean(source)
+    let lower = text.ascii_lower_str()
+    let out: Vec<Section> = []
+    let from: u64 = 0
+    while from < text.len() {
+        let at = lower.find_from("<details",from) ?? break
+        let end = lower.find_from(">",at) ?? break
+        markdown(mut out,text[from..at].clone())
+        let open = text[at+8..end].contains("open")
+        let depth: u64 = 1
+        let start = end+1
+        let stop = text.len()
+        from = stop
+        let close = lower.find_from("</details>",start) ?? stop
+        let next = lower.find_from("<details",start) ?? stop
+        while close < text.len() {
+            if next < close { depth += 1; next = lower.find_from("<details",next+8) ?? text.len(); continue }
+            depth -= 1
+            if depth == 0 { stop = close; from = close+10; break }
+            close = lower.find_from("</details>",close+10) ?? text.len()
+        }
+        let summary = "Details"
+        let body: view str = lower[start..stop]
+        if (try body.find("<summary")) is .Ok(a) && (try body.find_from(">",a)) is .Ok(b) && (try body.find_from("</summary>",b)) is .Ok(c) {
+            summary = data.trim(html(data.trim(text[start+b+1..start+c])))
+            start += c+10
+        }
+        out.push(.Details { summary,open,body:text[start..stop].clone() })
+    }
+    markdown(mut out,text[from..].clone())
+    out
+}
+
+pub fn clean(source: str) -> str {
+    let text = source.replace("\r\n","\n")
+    if !text.contains("<") { return text }
+    if text.contains("<!--") { text = without_comments(text).0 }
+    if !text.contains("```") && !text.contains("~~~") { return html(text) }
+    let output: Vec<str> = []
+    let prose: Vec<str> = []
+    let fence = ""
+    for line in text.split("\n") {
+        let t = data.trim(line)
+        if !fence.is_empty() {
+            output.push(line.clone())
+            if t.starts_with(fence) { fence = "" }
+        } else if t.starts_with("```") || t.starts_with("~~~") {
+            if !prose.is_empty() { output.push(html(std.text.join(prose,"\n"))); prose.clear() }
+            fence = t[..3].clone()
+            output.push(line.clone())
+        } else { prose.push(line.clone()) }
+    }
+    if !prose.is_empty() { output.push(html(std.text.join(prose,"\n"))) }
+    std.text.join(output,"\n")
+}
+
+pub const COMMENT: str = "<!--"
+
+priv fn starts_across(out: std.text.Builder, rest: str, n: u64) -> bool {
+    if out.len() < n || !rest.starts_with(COMMENT[n..]) { return false }
+    for k in 0..n { if out.byte(out.len()-n+k) != COMMENT.byte(k) { return false } }
+    true
+}
+
+pub fn without_comments(text: str) -> (str, Option<u64>) {
+    let out = std.text.Builder.with_capacity(text.len())
+    let i: u64 = 0
+    while true {
+        let before: u64 = 3
+        while before > 0 && !starts_across(out,text[i..],before) { before -= 1 }
+        if before > 0 {
+            out.truncate(out.len()-before)
+            i += 4-before
+        } else {
+            let at = text.find_from(COMMENT,i) ?? text.len()
+            out.push_str(text[i..at])
+            if at == text.len() { return (out.finish(), .None) }
+            i = at+4
+        }
+        // The end may share the start's dashes, as in `<!-->`.
+        if text[i..].starts_with(">") { i += 1 }
+        else if text[i..].starts_with("->") { i += 2 }
+        else { i = (text.find_from("-->",i) ?? return (out.finish(), .Some(i)))+3 }
+    }
+    (out.finish(), .None)
+}
+
+pub fn html(text: str) -> str {
+    if !text.contains("<") { return text.clone() }
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    let line: u64 = 0
+    let seen: u64 = 0
+    let row: Option<bool> = .None
+    while i < text.len() {
+        let at = text.find_from("<",i) ?? break
+        i = at+1
+        let closing = i < text.len() && text.byte(i) == '/'
+        if closing { i += 1 }
+        let first = i
+        while i < text.len() && std.text.is_ascii_alnum(text.byte(i)) { i += 1 }
+        if i == text.len() || !(text.byte(i) is '>' | ' ' | '/' | '\t' | '\n') { continue }
+        let name = text[first..i].clone().ascii_lower_str()
+        let replacement = match name {
+            "br" => {
+                if (try text[seen..at].rfind("\n")) is .Ok(n) { line = seen+n+1; row = .None }
+                seen = at
+                if row is .None {
+                    let word = data.first_word(text[..at],line)
+                    if word < at { row = .Some(text.byte(word) == '|') }
+                }
+                if row == .Some(true) { "\u{2028}" } else { "\n" }
+            },
+            "strong" | "b" => "**", "em" | "i" => "_", "code" => "`",
+            "li" => if closing { "" } else { "\n- " }, "ul" | "ol" => "\n",
+            "p" | "div" | "span" | "blockquote" | "sub" | "sup" | "picture" | "source" => "",
+            _ => continue
+        }
+        let end = text.find_from(">",i) ?? break
+        out.push(text[from..at])
+        out.push(replacement)
+        i = end+1
+        from = i
+    }
+    out.push(text[from..])
+    links(markdown_for_images(out))
+}
+
+priv fn attribute(tag: str, name: str) -> Option<str> {
+    let lower = tag.ascii_lower_str()
+    let i: u64 = 0
+    while i < tag.len() {
+        let at = lower.find_from(name,i) ?? break
+        i = at+name.len()
+        if at > 0 && std.text.is_ascii_alnum(tag.byte(at-1)) { continue }
+        let equals = data.first_word(tag,i)
+        if !tag[equals..].starts_with("=") { continue }
+        let quote = data.first_word(tag,equals+1)
+        if !tag[quote..].starts_with("\"") { continue }
+        let end = tag.find_from("\"",quote+1) ?? break
+        return .Some(tag[quote+1..end].clone())
+    }
+    .None
+}
+
+pub fn markdown_for_images(text: str) -> str {
+    let lower = text.ascii_lower_str()
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let at = lower.find_from("<img",i) ?? break
+        if at+4 == text.len() { break }
+        if !(text.byte(at+4) is ' ' | '>' | '/' | '\n') {
+            out.push(text[i..at+4]); i = at+4; continue
+        }
+        let end = text.find_from(">",at) ?? break
+        out.push(text[i..at])
+        i = end+1
+        let tag: view str = text[at..i]
+        let src = attribute(tag,"src") ?? continue
+        if src.is_empty() { continue }
+        let alt = attribute(tag,"alt") ?? ""
+        out.push("![$alt]($src)")
+        let size: Vec<str> = []
+        for key in ["width","height"] {
+            if attribute(tag,key) is .Some(v) { size.push("$key=$v") }
+        }
+        if !size.is_empty() { out.push("{"); out.push(std.text.join(size," ")); out.push("}") }
+    }
+    out.push(text[i..])
+    out
+}
+
+priv fn links(text: str) -> str {
+    let lower = text.ascii_lower_str()
+    let out = ""
+    let i: u64 = 0
+    let close = lower.find_from("</a>",0) ?? return text.clone()
+    let end = text.find_from(">",0) ?? return text.clone()
+    while i < text.len() {
+        let at = lower.find_from("<a",i) ?? break
+        if close < at { close = lower.find_from("</a>",at) ?? break }
+        if end < at { end = text.find_from(">",at) ?? break }
+        if !(text.byte(at+2) is ' ' | '\n') { out.push(text[i..at+2]); i = at+2; continue }
+        if end < close && !text[end+1..close].contains("<") && attribute(text[at..end+1],"href") is .Some(url) {
+            out.push(text[i..at])
+            out.push("[${data.trim(text[end+1..close])}]($url)")
+            i = close+4
+            continue
+        }
+        let next = std.num.min(end,close)
+        out.push(text[i..next])
+        i = next
+    }
+    out.push(text[i..])
+    out
+}
+
+priv fn dimension(attrs: [str], key: str) -> Option<f32> {
+    for a in attrs {
+        if !a.starts_with(key) { continue }
+        let end = a.len()
+        while a[..end].ends_with("px") { end -= 2 }
+        let value = std.num.parse_f32(a[key.len()..end]) ?? return .None
+        return .Some(value)
+    }
+    .None
+}
+
+pub fn strip_sizes(text: str) -> (str,Vec<Size>) {
+    let out = ""
+    let sizes: Vec<Size> = []
+    let i: u64 = 0
+    let end = text.find_from("}",0) ?? return (text.clone(),sizes)
+    while i < text.len() {
+        let at = text.find_from("){",i) ?? break
+        if end < at { end = text.find_from("}",at) ?? break }
+        let attrs: Vec<str> = []
+        let word = data.first_word(text[..end],at+2)
+        while word < end && (text[word..end].starts_with("width=") || text[word..end].starts_with("height=")) {
+            let to = data.word_end(text[..end],word)
+            attrs.push(text[word..to].clone())
+            word = data.first_word(text[..end],to)
+        }
+        if word < end { out.push(text[i..word]); i = word; continue }
+        let src = if (try text[i..at].rfind("](")) is .Ok(p) { text[i+p+2..at].clone() } else { "" }
+        sizes.push(Size { src,width:dimension(attrs,"width="),height:dimension(attrs,"height=") })
+        out.push(text[i..at+1])
+        i = end+1
+    }
+    out.push(text[i..])
+    (out,sizes)
+}

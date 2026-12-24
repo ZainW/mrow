@@ -1,0 +1,402 @@
+namespace mrow.fixtures
+
+pub struct Queue {
+    pub accounts: Vec<data.Account>,
+    pub diffs: Map<str, Vec<data.FileDiff>>,
+    pub threads: Map<str, Vec<data.Discussion>>,
+}
+
+pub fn load(now: data.Date) -> Queue {
+    let gitlab_open: Vec<data.MergeRequest> = [
+        mr(now,
+            Spec {
+                forge: .Gitlab,
+                iid: "214",
+                title: "Stream ledger exports in batches on a read replica",
+                project: "fieldnotes/ledger",
+                author: MAYA.clone(),
+                hours: 3,
+                state: "opened",
+                draft: false,
+                my_state: .Unreviewed,
+                pipeline: .Some(.Success),
+                branch: "maya/batched-exports",
+                counts: (31, 9, 3),
+            },
+            DESCRIPTION,
+        ),
+        mr(now,
+            Spec {
+                forge: .Gitlab,
+                iid: "88",
+                title: "Retry webhook deliveries with jittered backoff",
+                project: "fieldnotes/hooks",
+                author: DEV.clone(),
+                hours: 30,
+                state: "opened",
+                draft: false,
+                my_state: .Unreviewed,
+                pipeline: .Some(.Running),
+                branch: "dev/webhook-backoff",
+                counts: (64, 12, 4),
+            },
+            "Deliveries that fail now retry up to five times, waiting 2ⁿ seconds plus up to a second of jitter.\n\n```mermaid\nflowchart LR\n    A[Webhook queued] --> B{Delivered?}\n    B -->|yes| C([Done])\n    B -->|no| D[Wait 2ⁿ s + jitter]\n    D --> E{Tries < 5?}\n    E -->|yes| A\n    E -->|no| F[(Dead letters)]\n```",
+        ),
+        mr(now,
+            Spec {
+                forge: .Gitlab,
+                iid: "301",
+                title: "Draft: move invoice PDFs to the new renderer",
+                project: "fieldnotes/billing",
+                author: SAM.clone(),
+                hours: 80,
+                state: "opened",
+                draft: true,
+                my_state: .Unreviewed,
+                pipeline: .Some(.Failed),
+                branch: "sam/pdf-renderer",
+                counts: (412, 380, 22),
+            },
+            "",
+        ),
+        mr(now,
+            Spec {
+                forge: .Gitlab,
+                iid: "190",
+                title: "Show the sync status in the menu bar",
+                project: "fieldnotes/desktop",
+                author: DEV.clone(),
+                hours: 120,
+                state: "opened",
+                draft: false,
+                my_state: .Approved,
+                pipeline: .Some(.Success),
+                branch: "dev/menu-status",
+                counts: (48, 3, 2),
+            },
+            "A small status item: a dot while syncing, a warning when the last sync failed.",
+        ),
+        mr(now,
+            Spec {
+                forge: .Gitlab,
+                iid: "176",
+                title: "Fix the timezone of recurring entries around DST",
+                project: "fieldnotes/ledger",
+                author: MAYA.clone(),
+                hours: 400,
+                state: "opened",
+                draft: false,
+                my_state: .RequestedChanges,
+                pipeline: .Some(.Success),
+                branch: "maya/dst-recurring",
+                counts: (22, 18, 2),
+            },
+            "Recurring entries created in March landed an hour early after the clocks changed.",
+        ),
+        mr(now,
+            Spec {
+                forge: .Gitlab,
+                iid: "183",
+                title: "Stop double-counting split payments",
+                project: "fieldnotes/billing",
+                author: SAM.clone(),
+                hours: 30,
+                state: "opened",
+                draft: false,
+                my_state: .RequestedChanges,
+                pipeline: .Some(.Success),
+                branch: "sam/split-payments",
+                counts: (28, 9, 2),
+            },
+            "A split payment was summed once per part; it now counts the whole once.",
+        ),
+    ]
+    let gitlab_done: Vec<data.MergeRequest> = [mr(now,
+        Spec {
+            forge: .Gitlab,
+            iid: "169",
+            title: "Cache account lookups per request",
+            project: "fieldnotes/ledger",
+            author: SAM.clone(),
+            hours: 50,
+            state: "merged",
+            draft: false,
+            my_state: .Approved,
+            pipeline: .Some(.Success),
+            branch: "sam/account-cache",
+            counts: (40, 11, 3),
+        },
+        "",
+    )]
+    let github_open: Vec<data.MergeRequest> = [mr(now,
+        Spec {
+            forge: .Github,
+            iid: "42",
+            title: "Add a --dry-run flag to the import command",
+            project: "fieldnotes/cli",
+            author: ("jo-w", "Jo Whitfield"),
+            hours: 6,
+            state: "opened",
+            draft: false,
+            my_state: .Unreviewed,
+            pipeline: .Some(.Pending),
+            branch: "dry-run",
+            counts: (57, 4, 3),
+        },
+        "Prints what an import would change without writing anything.",
+    )]
+    let diffs = Map.new<str, Vec<data.FileDiff>>()
+    let threads = Map.new<str, Vec<data.Discussion>>()
+    let first = gitlab_open[0].id.clone()
+    diffs.insert(first.clone(), [
+        file("src/export/job.rs", "src/export/job.rs", DIFF_RS, false),
+        file("web/src/exports.ts", "web/src/exports.ts", DIFF_TS, false),
+        file("/dev/null", "docs/exports.md", DIFF_MD, true),
+    ])
+    let on_line = at("src/export/job.rs", 28)
+    threads.insert(first,
+        [
+            data.Discussion {
+                id: "t1",
+                individual_note: false,
+                notes: [
+                    note(now, 1, ("tomas.v", "Tomás Varga"), "Should the flush be optional? On a local disk this is a lot of `fsync`s.", 2, .Some(on_line.clone())),
+                    note(now,
+                        2,
+                        MAYA,
+                        "It’s a buffered writer, so `flush` hands the batch to the OS; it doesn’t sync. I’ll add a comment.",
+                        1,
+                        .Some(on_line.clone()),
+                    ),
+                    note(now, 7, ("robin", "Robin Okafor"), "Fair, I’d missed that it’s buffered.", 1, .Some(on_line.clone())),
+                    draft(now, 21, "A one-line comment there would settle it for the next reader too.", .Some(on_line)),
+                ],
+                node_id: .None,
+            },
+            data.Discussion {
+                id: "t2",
+                individual_note: true,
+                notes: [note(now,
+                    3,
+                    DEV,
+                    "Looks good to me. The numbers in the table match what I saw on staging.\n\nOne thing: can the job id go in the response header too?",
+                    2,
+                    .None,
+                )],
+                node_id: .None,
+            },
+            data.Discussion {
+                id: "t3",
+                individual_note: false,
+                notes: [resolved(note(now,
+                        4,
+                        ("tomas.v", "Tomás Varga"),
+                        "`Batch::rows` could take a `NonZeroUsize`, so a zero batch can’t loop forever.",
+                        26,
+                        .Some(at("src/export/batch.rs", 14)),
+                    ))],
+                node_id: .None,
+            },
+            data.Discussion {
+                id: "t4",
+                individual_note: false,
+                notes: [
+                    resolved(note(now,
+                            5,
+                            ("tomas.v", "Tomás Varga"),
+                            "Every two seconds feels eager for an export that takes minutes.",
+                            20,
+                            .Some(at("web/src/exports.ts", 7)),
+                        )),
+                    resolved(note(now, 6, MAYA, "It backs off to ten seconds after the first minute.", 19, .Some(at("web/src/exports.ts", 7)))),
+                ],
+                node_id: .None,
+            },
+            data.Discussion {
+                id: "draft-22",
+                individual_note: false,
+                notes: [draft(now,
+                    22,
+                    "`written` counts rows, but the API docs call it a byte count. Rename it `rows_written`?",
+                    .Some(at("src/export/job.rs", 31)),
+                )],
+                node_id: .None,
+            },
+            data.Discussion {
+                id: "draft-23",
+                individual_note: true,
+                notes: [draft(now, 23, "Happy with this once the flush comment is in. The numbers speak for themselves.", .None)],
+                node_id: .None,
+            },
+        ],
+    )
+    let own = mine(now)
+    for m in own {
+        let changes: Vec<data.FileDiff> = match m.iid {
+            "90" => {
+                [file("src/hooks/receive.rs", "src/hooks/receive.rs", DIFF_HOOK, false), file("tests/hooks.rs", "tests/hooks.rs", DIFF_HOOK_TEST, false)]
+            }
+            "231" => [file("src/export/routes.rs", "src/export/routes.rs", DIFF_LEGACY, false)],
+            _ => [file("src/ledger/page.rs", "src/ledger/page.rs", DIFF_PAGING, false)],
+        }
+        diffs.insert(m.id.clone(), changes)
+        let talk: Vec<data.Discussion> = if m.iid == "90" {
+            let place = data.Position {
+                new_path: .Some("src/hooks/receive.rs"),
+                old_path: .Some("src/hooks/receive.rs"),
+                new_line: .Some(23),
+                old_line: .None,
+                head_sha: .None,
+                line_range: .None,
+            }
+            [
+                data.Discussion {
+                    id: "h1",
+                    individual_note: false,
+                    notes: [note(now, 11, MAYA, "`secret()` reads the environment on every delivery. Can it load once at startup?", 2, .Some(place))],
+                    node_id: .None,
+                },
+                data.Discussion {
+                    id: "h2",
+                    individual_note: false,
+                    notes: [note(now,
+                        12,
+                        MAYA,
+                        "Can this also turn away deliveries older than five minutes? Otherwise a captured one can be sent again.",
+                        1,
+                        .None,
+                    )],
+                    node_id: .None,
+                },
+            ]
+        } else {
+            []
+        }
+        threads.insert(m.id.clone(), talk)
+    }
+    Queue {
+        accounts: [
+            data.Account { forge: .Gitlab, me: .Some(person(ROBIN)), last_refreshed: .Some(now), open: gitlab_open, done: gitlab_done, mine: own },
+            data.Account { forge: .Github, me: .Some(person(ROBIN)), last_refreshed: .Some(now), open: github_open },
+        ],
+        diffs, threads,
+    }
+}
+
+priv fn part(current: data.MergeRequest, iid: str, title: str, branches: (str, str)) -> data.MergeRequest {
+    let p = current.clone()
+    p.iid = iid.clone()
+    p.id = "gitlab:fieldnotes/ledger!$iid"
+    p.web_url = "https://gitlab.example.com/fieldnotes/ledger/-/merge_requests/$iid"
+    p.title = title.clone()
+    p.source_branch = branches.0.clone()
+    p.target_branch = branches.1.clone()
+    p
+}
+
+pub fn review_stack(mut store: data.Store) {
+    let .Some(item) = store.selected() else { return }
+    let current = item.to_owned()
+    current.source_project = .Some(current.project_path.clone())
+    current.default_branch = .Some("main")
+    current.target_branch = "maya/export-jobs"
+    let bottom = part(current, "213", "Add an export job queue", ("maya/export-jobs", "main"))
+    let third = part(current, "215", "Report progress for queued exports", ("maya/export-progress", current.source_branch.clone()))
+    third.my_state = .Approved
+    let top = part(current, "216", "Retry exports that stalled", ("maya/export-retries", third.source_branch.clone()))
+    top.draft = true
+    for i in 0..store.accounts.len() {
+        if store.accounts[i].forge != current.forge { continue }
+        for j in 0..store.accounts[i].open.len() {
+            if store.accounts[i].open[j].id == current.id { store.accounts[i].open[j] = current.clone(); break }
+        }
+        store.accounts[i].open.push(third)
+        break
+    }
+    store.review_stacks.insert(current.key(), data.StackRead { at: current.updated_at, parts: [data.stack.Part.new(bottom), data.stack.Part.new(top)] })
+}
+
+priv fn github(now: data.Date, iid: str, title: str, author: (str, str), hours: i64, state: str) -> data.MergeRequest {
+    mr(now, Spec {
+        forge: .Github, iid: iid.clone(), title: title.clone(), author: author.clone(), hours, state: state.clone(),
+        project: "fieldnotes/cli", counts: (31, 8, 2), my_state: if state == "merged" { .Approved } else { .Unreviewed },
+    }, "")
+}
+
+priv fn own_cli(now: data.Date, iid: str, title: str, branches: (str, str), minutes: i64, reviewed: bool) -> data.MergeRequest {
+    own_request(now, Own {
+        iid: iid.clone(), title: title.clone(), project: "fieldnotes/cli", branches: branches.clone(), minutes, draft: false,
+        merge: if reviewed { "mergeable" } else { "not_approved" }, pipeline: .Success,
+        reviewers: if reviewed { [reviewer(("jo-w", "Jo Whitfield"), .Approved)] } else { [] },
+    }, .Github)
+}
+
+pub fn github_extras(now: data.Date, mut accounts: Vec<data.Account>) {
+    for i in 0..accounts.len() {
+        if accounts[i].forge != .Github { continue }
+        accounts[i].me = .Some(person(("rokafor", "Robin Okafor")))
+        accounts[i].open.push(github(now, "47", "Retry flaky registry pulls with a backoff", ("jo-w", "Jo Whitfield"), 3, "opened"))
+        accounts[i].open.push(github(now, "40", "Document the --format flag", ("priya", "Priya Nair"), 30, "opened"))
+        accounts[i].open.push(github(now, "36", "Pin the release workflow’s actions", ("priya", "Priya Nair"), 80, "opened"))
+        accounts[i].done.push(github(now, "39", "Export the config as JSON", ("jo-w", "Jo Whitfield"), 20, "merged"))
+        accounts[i].mine.push(own_cli(now, "44", "Import 1: read the manifest", ("robin/import-1", "main"), 50, true))
+        accounts[i].mine.push(own_cli(now, "45", "Import 2: stream the entries", ("robin/import-2", "robin/import-1"), 120, true))
+        accounts[i].mine.push(own_cli(now, "46", "Colour the table output", ("robin/colour", "main"), 6 * 60, false))
+        break
+    }
+}
+
+priv fn asked(now: data.Date, iid: str, title: str, project: str, author: (str, str), hours: i64) -> data.MergeRequest {
+    mr(now, Spec { iid: iid.clone(), title: title.clone(), project: project.clone(), author: author.clone(), hours, counts: (24, 7, 3) }, "")
+}
+
+priv fn finished(now: data.Date, iid: str, title: str, project: str, author: (str, str), merged: i64, reviewed: i64) -> data.MergeRequest {
+    let m = mr(now, Spec {
+        iid: iid.clone(), title: title.clone(), project: project.clone(), author: author.clone(), hours: merged, counts: (24, 7, 3),
+        state: "merged", my_state: .Approved,
+    }, "")
+    m.my_review_at = .Some(ago(now, reviewed))
+    m
+}
+
+pub fn insights_queue(now: data.Date) -> (Vec<data.MergeRequest>, Vec<data.MergeRequest>) {
+    let day: i64 = 24
+    let open: Vec<data.MergeRequest> = [
+        asked(now, "226", "Log slow replica queries with their plan", "fieldnotes/ledger", TOMAS, 2),
+        asked(now, "221", "Cap the export batch size from settings", "fieldnotes/ledger", MAYA, 26),
+        asked(now, "223", "Show the payer on invoice rows", "fieldnotes/billing", KOFI, 2 * day + 2),
+        asked(now, "205", "Retry failed webhooks with backoff", "fieldnotes/hooks", MAYA, 4 * day),
+        asked(now, "199", "Move invoice totals to integer cents", "fieldnotes/billing", DEV, 6 * day + 6),
+        asked(now, "162", "Split the tray menu into sections", "fieldnotes/desktop", SAM, 9 * day),
+        asked(now, "118", "Archive ledgers closed for a year", "fieldnotes/ledger", INES, 16 * day),
+    ]
+    let done: Vec<data.MergeRequest> = [
+        finished(now, "207", "Trim trailing zeros in CSV amounts", "fieldnotes/ledger", DEV, 4, 5),
+        finished(now, "203", "Add a dry run to the reconciliation job", "fieldnotes/ledger", MAYA, 20, 28),
+        finished(now, "201", "Group tray notifications by project", "fieldnotes/desktop", SAM, 25, 29),
+        finished(now, "198", "Round invoice tax per line", "fieldnotes/billing", KOFI, 40, 2 * day + 4),
+        finished(now, "196", "Sign webhook payloads with the tenant key", "fieldnotes/hooks", INES, 70, 3 * day + 5),
+        finished(now, "193", "Paginate the invoice list", "fieldnotes/billing", DEV, 90, 4 * day + 4),
+        finished(now, "188", "Keep export cursors across restarts", "fieldnotes/ledger", MAYA, 110, 5 * day + 4),
+        finished(now, "187", "Dim the tray icon while offline", "fieldnotes/desktop", SAM, 120, 5 * day + 5),
+        finished(now, "185", "Index ledger entries by posted date", "fieldnotes/ledger", TOMAS, 122, 5 * day + 7),
+        finished(now, "179", "Store currency with each invoice", "fieldnotes/billing", DEV, 160, 7 * day + 4),
+        finished(now, "171", "Drop webhook retries after a day", "fieldnotes/hooks", KOFI, 210, 9 * day + 6),
+        finished(now, "166", "Stream reconciliation reports", "fieldnotes/ledger", MAYA, 260, 11 * day + 6),
+        finished(now, "160", "Close ledgers at the tenant’s midnight", "fieldnotes/ledger", INES, 290, 12 * day + 12),
+    ]
+    (open, done)
+}
+
+pub fn tour_queue(now: data.Date) -> Vec<data.MergeRequest> {
+    let jo = ("jo-w","Jo Whitfield")
+    let hooks = asked(now,"88","Retry webhook deliveries with jittered backoff","fieldnotes/hooks",DEV,30)
+    hooks.first_requested_at = hooks.requested_at
+    hooks.pipeline = .Some(.Running)
+    [
+        asked(now,"214","Stream ledger exports in batches on a read replica","fieldnotes/ledger",MAYA,3),
+        github(now,"47","Retry flaky registry pulls",jo,5,"opened"),
+        move hooks,
+        github(now,"42","Add a --dry-run flag",jo,48,"opened")
+    ]
+}

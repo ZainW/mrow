@@ -1,0 +1,248 @@
+/// The numbers of webgpu.h as bgpu's types. What webgpu.h calls undefined gets the value wgpu-native gives it.
+namespace webgpu
+
+/// The texture formats by their number in webgpu.h, from 1.
+priv const FORMATS: [bgpu_types.TextureFormat; 43] = [
+    .R8Unorm, .R8Snorm, .R8Uint, .R8Sint, .R16Unorm, .R16Snorm, .R16Uint, .R16Sint, .R16Float,
+    .Rg8Unorm, .Rg8Snorm, .Rg8Uint, .Rg8Sint, .R32Float, .R32Uint, .R32Sint,
+    .Rg16Unorm, .Rg16Snorm, .Rg16Uint, .Rg16Sint, .Rg16Float,
+    .Rgba8Unorm, .Rgba8UnormSrgb, .Rgba8Snorm, .Rgba8Uint, .Rgba8Sint, .Bgra8Unorm, .Bgra8UnormSrgb,
+    .Rgb10a2Uint, .Rgb10a2Unorm, .Rg11b10Ufloat, .Rgb9e5Ufloat, .Rg32Float, .Rg32Uint, .Rg32Sint,
+    .Rgba16Unorm, .Rgba16Snorm, .Rgba16Uint, .Rgba16Sint, .Rgba16Float, .Rgba32Float, .Rgba32Uint, .Rgba32Sint,
+]
+
+fn format_of(v: u32) -> Option<bgpu_types.TextureFormat> {
+    if v == 0 || v.to_u64() > FORMATS.len() { return .None }
+    .Some(FORMATS[v.to_u64() - 1])
+}
+
+fn format_number(f: bgpu_types.TextureFormat) -> Option<u32> {
+    for i in 0..FORMATS.len() { if FORMATS[i] == f { return .Some(i.to_u32() + 1) } }
+    .None
+}
+
+fn view_dimension(v: u32) -> Option<bgpu_types.TextureViewDimension> {
+    match v {
+        1 => .Some(.D1),
+        2 => .Some(.D2),
+        3 => .Some(.D2Array),
+        4 => .Some(.Cube),
+        5 => .Some(.CubeArray),
+        6 => .Some(.D3),
+        _ => .None,
+    }
+}
+
+fn texture_dimension(v: u32) -> bgpu_types.TextureDimension {
+    match v {
+        1 => .D1,
+        3 => .D3,
+        _ => .D2,
+    }
+}
+
+fn aspect(v: u32) -> bgpu_types.TextureAspect {
+    match v {
+        2 => .StencilOnly,
+        3 => .DepthOnly,
+        _ => .All,
+    }
+}
+
+fn address_mode(v: u32) -> bgpu_types.AddressMode {
+    match v {
+        2 => .Repeat,
+        3 => .MirrorRepeat,
+        _ => .ClampToEdge,
+    }
+}
+
+fn compare(v: u32) -> Option<bgpu_types.CompareFunction> {
+    match v {
+        1 => .Some(.Never),
+        2 => .Some(.Less),
+        3 => .Some(.Equal),
+        4 => .Some(.LessEqual),
+        5 => .Some(.Greater),
+        6 => .Some(.NotEqual),
+        7 => .Some(.GreaterEqual),
+        8 => .Some(.Always),
+        _ => .None,
+    }
+}
+
+/// `.None` for a slot that says nothing, or holds a storage texture.
+fn binding_type(e: LayoutEntry) -> Option<bgpu_types.BindingType> {
+    if e.texture.sample != 0 {
+        let sample_type: bgpu_types.TextureSampleType = match e.texture.sample {
+            3 => .Float { filterable: false },
+            4 => .Depth,
+            5 => .Sint,
+            6 => .Uint,
+            _ => .Float { filterable: true },
+        }
+        return .Some(.Texture { sample_type, view_dimension: view_dimension(e.texture.dimension) ?? .D2, multisampled: e.texture.multisampled != 0 })
+    }
+    if e.sampler.kind != 0 {
+        return .Some(.Sampler(match e.sampler.kind {
+            3 => .NonFiltering,
+            4 => .Comparison,
+            _ => .Filtering,
+        }))
+    }
+    if e.buffer.kind == 0 { return .None }
+    let ty: bgpu_types.BufferBindingType = match e.buffer.kind {
+        3 => .Storage { read_only: false },
+        4 => .Storage { read_only: true },
+        _ => .Uniform,
+    }
+    .Some(.Buffer { ty, has_dynamic_offset: e.buffer.dynamic != 0, min_binding_size: if e.buffer.min_size == 0 { .None } else { .Some(e.buffer.min_size) } })
+}
+
+priv const FACTORS: [bgpu_types.BlendFactor; 17] = [
+    .Zero, .One, .Src, .OneMinusSrc, .SrcAlpha, .OneMinusSrcAlpha, .Dst, .OneMinusDst, .DstAlpha, .OneMinusDstAlpha,
+    .SrcAlphaSaturated, .Constant, .OneMinusConstant, .Src1, .OneMinusSrc1, .Src1Alpha, .OneMinusSrc1Alpha,
+]
+priv const OPERATIONS: [bgpu_types.BlendOperation; 5] = [.Add, .Subtract, .ReverseSubtract, .Min, .Max]
+
+fn blend(b: Blend) -> bgpu_types.BlendComponent {
+    let src = b.src.to_u64()
+    let dst = b.dst.to_u64()
+    let op = b.operation.to_u64()
+    bgpu_types.BlendComponent {
+        src_factor: if src == 0 || src > FACTORS.len() { .One } else { FACTORS[src - 1] },
+        dst_factor: if dst == 0 || dst > FACTORS.len() { .Zero } else { FACTORS[dst - 1] },
+        operation: if op == 0 || op > OPERATIONS.len() { .Add } else { OPERATIONS[op - 1] },
+    }
+}
+
+fn primitive(p: Primitive) -> bgpu_types.PrimitiveState {
+    bgpu_types.PrimitiveState {
+        topology: match p.topology {
+            1 => .PointList,
+            2 => .LineList,
+            3 => .LineStrip,
+            5 => .TriangleStrip,
+            _ => .TriangleList,
+        },
+        strip_index_format: match p.strip {
+            1 => .Some(.Uint16),
+            2 => .Some(.Uint32),
+            _ => .None,
+        },
+        front_face: if p.front == 2 { .Cw } else { .Ccw },
+        cull_mode: match p.cull {
+            2 => .Some(.Front),
+            3 => .Some(.Back),
+            _ => .None,
+        },
+        unclipped_depth: p.unclipped != 0,
+    }
+}
+
+fn copy_layout(l: CopyLayout) -> bgpu_types.TexelCopyBufferLayout {
+    bgpu_types.TexelCopyBufferLayout {
+        offset: l.offset,
+        bytes_per_row: if l.bytes_per_row == UNDEFINED { .None } else { .Some(l.bytes_per_row) },
+        rows_per_image: if l.rows == UNDEFINED { .None } else { .Some(l.rows) },
+    }
+}
+
+fn extent(e: Extent) -> bgpu_types.Extent3d { bgpu_types.Extent3d { width: e.width, height: e.height, depth_or_array_layers: e.layers } }
+
+/// Counts, strides and slices that were left out.
+const UNDEFINED: u32 = u32.MAX
+
+fn present_mode(v: u32) -> bgpu_types.PresentMode {
+    match v {
+        2 => .FifoRelaxed,
+        3 => .Immediate,
+        4 => .Mailbox,
+        _ => .Fifo,
+    }
+}
+
+fn present_number(m: bgpu_types.PresentMode) -> Option<u32> {
+    match m {
+        .Fifo => .Some(1),
+        .FifoRelaxed => .Some(2),
+        .Immediate => .Some(3),
+        .Mailbox => .Some(4),
+        .AutoVsync | .AutoNoVsync => .None,
+    }
+}
+
+fn alpha_mode(v: u32) -> bgpu_types.CompositeAlphaMode {
+    match v {
+        1 => .Opaque,
+        2 => .PreMultiplied,
+        3 => .PostMultiplied,
+        4 => .Inherit,
+        _ => .Auto,
+    }
+}
+
+fn alpha_number(m: bgpu_types.CompositeAlphaMode) -> u32 {
+    match m {
+        .Auto => 0,
+        .Opaque => 1,
+        .PreMultiplied => 2,
+        .PostMultiplied => 3,
+        .Inherit => 4,
+    }
+}
+
+fn surface_status(s: bgpu_types.SurfaceStatus) -> u32 {
+    match s {
+        .Good => 1,
+        .Suboptimal => 2,
+        .Timeout => 3,
+        .Outdated => 4,
+        .Lost => 5,
+        .Validation => 6,
+        // wgpu.h's own.
+        .Occluded => 0x0003_0001,
+    }
+}
+
+fn backend_number(b: bgpu_types.Backend) -> u32 {
+    match b {
+        .Noop => 1,
+        .BrowserWebGpu => 2,
+        .Dx12 => 4,
+        .Metal => 5,
+        .Vulkan => 6,
+        .Gl => 7,
+    }
+}
+
+fn adapter_kind(t: bgpu_types.DeviceType) -> u32 {
+    match t {
+        .DiscreteGpu => 1,
+        .IntegratedGpu => 2,
+        .Cpu => 3,
+        .VirtualGpu | .Other => 4,
+    }
+}
+
+/// `Backends` bits for wgpu.h's, where none means all.
+fn backends_of(bits: u64) -> u32 {
+    if bits == 0 { return bgpu_types.Backends.ALL_BITS }
+    let out: u32 = 0
+    if bits & 1 != 0 { out = out | bgpu_types.Backends.VULKAN }
+    if bits & 2 != 0 { out = out | bgpu_types.Backends.GL }
+    if bits & 4 != 0 { out = out | bgpu_types.Backends.METAL }
+    if bits & 8 != 0 { out = out | bgpu_types.Backends.DX12 }
+    out
+}
+
+/// The same for the one back end that an adapter was asked of.
+fn backends_like(backend: u32) -> u32 {
+    match backend {
+        4 => bgpu_types.Backends.DX12,
+        5 => bgpu_types.Backends.METAL,
+        6 => bgpu_types.Backends.VULKAN,
+        7 | 8 => bgpu_types.Backends.GL,
+        _ => bgpu_types.Backends.ALL_BITS,
+    }
+}

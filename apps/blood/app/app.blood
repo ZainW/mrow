@@ -1,0 +1,697 @@
+namespace mrow
+
+pub const MAIN: u64 = 0
+
+pub struct Seat {
+    pub id: u64 = MAIN
+    pub key: str = "main"
+    pub title: str = "Mrow"
+    pub size: ui.app.Size = ui.app.Size.new(1240.0, 820.0)
+    pub maximized: bool = false
+    pub full_screen: bool = false
+    pub scale: f32 = 1.0
+    pub shown_ns: u64 = 0
+    pub stage: mrow.windows.Stage = mrow.windows.Stage {}
+}
+
+pub enum Job {
+    FindTools
+    Link(str)
+    Style(mrow.code.Restyle)
+    Encode(u64, image.Image)
+}
+pub enum Landed {
+    Tools([str; 2])
+    Opened, Failed(str)
+    Styled(str, Vec<data.styler.LineStyle>)
+    Encoded(u64, Result<Vec<u8>, mrow.lightbox.Reply>)
+}
+
+priv fn run_job(move job: Job, around: data.cli.Around) -> Landed needs { std.sys.Process, std.sys.Fs } {
+    match move job {
+        .FindTools => .Tools(mrow.settings.find_tools(around))
+        .Link(url) => open_link(url)
+        .Style(r) => .Styled(r.key.clone(), r.run())
+        .Encode(ticket, pixels) => .Encoded(ticket, mrow.lightbox.encode(pixels))
+    }
+}
+
+pub const TYPED_SINCE: str = "What you typed after sending is still in the box."
+
+@derive(Copy, Eq)
+pub enum Confirm { Merge, Stack, Close, Ready }
+@derive(Copy, Eq)
+pub enum ProposalState { Posting, Posted, Holding, Held, Failed }
+pub enum ProposalTarget { Line(view data.FileDiff, data.DiffLine), Waiting, Whole(Option<(str, Option<i64>)>) }
+
+pub struct RequestEdit {
+    pub id: str = ""
+    pub title: str = ""
+    pub description: kit.Editor = kit.Editor {}
+    pub from: data.Wording = data.Wording {}
+    pub saving: Option<u64> = .None
+}
+
+pub struct SettingsDraft {
+    pub glab_path: str
+    pub hostname: str
+    pub gh_path: str
+    pub github_host: str
+    pub done_days: str
+}
+
+pub fn SettingsDraft.load(p: data.Prefs) -> SettingsDraft {
+    SettingsDraft { glab_path: p.glab_path.clone(), hostname: p.hostname.clone(),
+        gh_path: p.gh_path.clone(), github_host: p.github_host.clone(), done_days: "${p.done_days}" }
+}
+
+pub struct App {
+    pub store: data.Store = data.Store.new(data.Prefs {}, time.TimeZone.utc())
+    pub actions: mrow.actions.State = mrow.actions.State {}
+    pub platform_jobs: Vec<Job> = []
+    pub picks: Vec<desktop.Pick> = []
+    pub wall: data.Date = data.Date { ms: 0 }
+    pub locale: str = ""
+    pub deadline: Option<u64> = .None
+    pub exe: Option<str> = .None
+    pub fresh: bool = false
+    pub sidebar_visible: bool = true
+    pub sidebar: mrow.sidebar.State = mrow.sidebar.State {}
+    pub settings_open: bool = false
+    pub settings_tab: mrow.settings.Tab = .Accounts
+    pub shortcuts: mrow.settings.shortcuts.State = mrow.settings.shortcuts.State {}
+    pub inbox_open: bool = false
+    pub inbox: mrow.inbox.State = mrow.inbox.State {}
+    pub filter: str = ""
+    pub detail_tabs: Map<str, mrow.detail.Tab> = Map.new<str, mrow.detail.Tab>()
+    pub pages: mrow.detail.State = mrow.detail.State {}
+    pub spies: Map<str, mrow.detail.Spy> = Map.new<str, mrow.detail.Spy>()
+    pub review_history: mrow.detail.history.State = mrow.detail.history.State {}
+    pub pending_jump: Option<mrow.detail.Jump> = .None
+    pub detail_destination: Option<mrow.detail.destination.Pending> = .None
+    pub sidebar_width: f32 = 300.0
+    pub compact_sidebar_width: Option<f32> = .None
+    pub squeezed_ask_width: Option<f32> = .None
+    pub grips: mrow.panes.State = mrow.panes.State {}
+    pub collapsed: Set<str> = Set.new<str>()
+    pub folders: Map<str, bool> = Map.new<str, bool>()
+    pub thread_folds: Map<str, bool> = Map.new<str, bool>()
+    pub thread_folds_version: u64 = 0
+    pub file_list: mrow.detail.files.State = mrow.detail.files.State {}
+    pub drafts: Map<data.DraftKey, str> = Map.new<data.DraftKey, str>()
+    pub writing: mrow.detail.Writing = mrow.detail.Writing {}
+    pub spelling: mrow.spelling.State = mrow.spelling.State {}
+    pub picking: Map<u64, kit.Picking> = Map.new<u64, kit.Picking>()
+    pub select_held: Map<u64, mrow.select.Held> = Map.new<u64, mrow.select.Held>()
+    pub drafts_save: data.drafts.Saver = data.drafts.Saver.offline()
+    pub line_comment: Option<data.DraftKey> = .None
+    pub line_range: mrow.detail.ranges.State = mrow.detail.ranges.State.new()
+    pub kit_diff: mrow.detail.kit_diff.State = mrow.detail.kit_diff.State {}
+    pub kit_opened: Map<str, mrow.detail.kit_diff.Opened> = Map.new<str, mrow.detail.kit_diff.Opened>()
+    pub code: mrow.code.State = mrow.code.State.new()
+    pub pressed_column: Option<bool> = .None
+    pub replying: Set<str> = Set.new<str>()
+    pub editing: Option<data.DraftKey> = .None
+    pub confirm_delete: Option<(str, str, i64)> = .None
+    pub review_panel: Option<str> = .None
+    pub posting: Map<u64, data.DraftKey> = Map.new<u64, data.DraftKey>()
+    priv sent: Map<u64, str> = Map.new<u64, str>()
+    pub composing: Option<data.DraftKey> = .None
+    pub copied: Option<(str, u64)> = .None
+    pub panes_moving_until: u64 = 0
+    pub tab_drag: mrow.tabs.State = mrow.tabs.State {}
+    pub tabs_settle_until: u64 = 0
+    pub badge: Option<u64> = .None
+    pub settings: SettingsDraft = SettingsDraft.load(data.Prefs {})
+    pub settings_dirty: bool = false
+    pub settings_ui: mrow.settings.State = mrow.settings.State {}
+    pub focused: ui.Id = ui.NO_KEY
+    pub landing: Option<mrow.landing.Ask> = .None
+    pub stood: Vec<mrow.heir.Stood> = []
+    pub held: Vec<mrow.landing.Held> = []
+    pub last_focus: Map<u64, ui.Id> = Map.new<u64, ui.Id>()
+    pub paging: Vec<(u64, ui.KeyIn)> = []
+    pub tool_paths: [str; 2] = ["", ""]
+    pub images: mrow.images.State = mrow.images.State {}
+    pub details: Map<str, bool> = Map.new<str, bool>()
+    pub expanded_large: Set<str> = Set.new<str>()
+    pub expanded_exports: Set<str> = Set.new<str>()
+    pub revealed: data.file_category.Revealed = data.file_category.Revealed.new()
+    pub commits_open: Set<str> = Set.new<str>()
+    pub folded_viewed: Set<str> = Set.new<str>()
+    pub started: bool = false
+    pub read_only: bool = false
+    pub ask: ask.AskStore = ask.AskStore.new(data.Prefs {}, "", true)
+    pub ask_visible: bool = false
+    pub chat_view: mrow.ask.State = mrow.ask.State {}
+    pub ask_width: f32 = 400.0
+    pub ask_open: Set<str> = Set.new<str>()
+    pub proposal_edits: Map<str, str> = Map.new<str, str>()
+    pub proposal_editing: Set<str> = Set.new<str>()
+    pub proposal_states: Map<str, ProposalState> = Map.new<str, ProposalState>()
+    priv proposal_tickets: Map<u64, (str, bool)> = Map.new<u64, (str, bool)>()
+    pub updater: data.update.Updater = data.update.Updater.new()
+    pub confirm: Option<(str, Confirm)> = .None
+    pub walk_refresh: u64 = 0
+    pub reviewer_picker: Option<str> = .None
+    pub manage: mrow.manage.State = mrow.manage.State {}
+    pub reviewer_removing: Option<str> = .None
+    pub people_filter: str = ""
+    pub people_pick: u64 = 0
+    pub request_edit: Option<RequestEdit> = .None
+    priv discarded_request_edit: RequestEdit = RequestEdit {}
+    pub palette: mrow.palette.State = mrow.palette.State {}
+    pub popup: Option<mrow.menus.Popup> = .None
+    pub filter_edit: Option<ui.KeyIn> = .None
+    pub whats_new: Option<mrow.whats_new.State> = .None
+    pub lightbox: mrow.lightbox.State = mrow.lightbox.State {}
+    pub diagram_hot: Map<u64, ui.Id> = Map.new<u64, ui.Id>()
+    pub toasts: mrow.toasts.State = mrow.toasts.State {}
+    pub snooze_date: mrow.snooze_date.State = mrow.snooze_date.State {}
+    pub log_finds: Map<str, mrow.pipeline.Find> = Map.new<str, mrow.pipeline.Find>()
+    pub pipeline: mrow.pipeline.State = mrow.pipeline.State.new()
+    pub clipboard_ticket: u64 = 0
+    pub clipboard_window: u64 = MAIN
+    pub focused_log: Option<(str,ui.Id,f32)> = .None
+    pub insights: Option<mrow.insights.State> = .None
+    pub rest: mrow.rest.State = mrow.rest.State {}
+    pub find: Option<mrow.detail.find.State> = .None
+    pub hover: mrow.hover.State = mrow.hover.State {}
+    pub windows: mrow.windows.State = mrow.windows.State {}
+    pub tip_held: Option<mrow.actions.Cmd> = .None
+    pub tips: kit.Tips = kit.Tips {}
+    pub picture_views: mrow.detail.image_diff.State = mrow.detail.image_diff.State {}
+    pub seats: Vec<Seat> = [Seat {}]
+    pub next_id: u64 = 1
+    pub front: u64 = MAIN
+    pub main_hidden: bool = false
+    pub reveal_token: Option<str> = .None
+    pub offline: bool = false
+    pub placement: data.window_frame.Moving = data.window_frame.Moving {}
+    pub dark: bool = false
+    pub system_dark: bool = false
+    pub system_theme: bool = true
+    pub launch_click: str = ""
+    pub reduced: bool = false
+    pub mac_keys: bool = std.os.macos()
+    pub now: u64 = 0
+    pub next_refresh: u64 = 0
+    pub pending: Vec<Effect> = []
+    /// Words just selected and the window they are in, for the primary selection of a desktop that
+    /// has one (a middle click pastes them). The last of a turn is the one offered, once.
+    pub selected: Option<(u64, str)> = .None
+    pub blink: mrow.blink.Blink = mrow.blink.Blink {}
+}
+
+@derive(Copy, Eq)
+pub struct Fit {
+    pub ask: Option<f32> = .None
+    pub sidebar_capped: bool = false
+}
+
+pub fn Fit.of(width: f32, sidebar: Option<f32>, ask: Option<f32>) -> Fit {
+    if width <= 0.0 || ask is .None { return Fit {} }
+    let other = 2.0 * mrow.layout.GUTTER + mrow.layout.CARD_FLOOR
+    let left = sidebar ?? mrow.layout.GUTTER
+    let capped = width - left - other < mrow.layout.ASK_NARROWEST && left > mrow.layout.COMPACT_SIDEBAR
+    let room = width - (if capped { mrow.layout.COMPACT_SIDEBAR } else { left }) - other
+    Fit { sidebar_capped: capped, ask: .Some(std.num.max(mrow.layout.ASK_NARROWEST, std.f32.floor(room))) }
+}
+
+pub fn App.asking(s: App) -> bool { s.ask_visible && s.store.selected().is_some() }
+pub fn App.tab(s: App, id: str) -> mrow.detail.Tab { s.detail_tabs.lookup(id) ?? .Overview }
+pub fn App.draft_mut(mut s: App, key: data.DraftKey, change: |mut str| -> ()) {
+    let i = s.drafts.ensure(key.clone(), "")
+    s.drafts.with_value_mut(i, change)
+}
+pub fn App.draft_text(s: App, key: data.DraftKey) -> str {
+    if s.drafts.get_view(key) is .Some(text) { data.trim(text) } else { "" }
+}
+pub fn App.fold_key(s: App, id: str, file: str) -> str {
+    if s.store.compared is .Some(r) && s.store.scoped(id) { return "$id|${r.from}..${r.to}|$file" }
+    "$id|$file"
+}
+pub fn App.is_collapsed(s: App, item: data.MergeRequest, file: str) -> bool { s.collapsed.contains(s.fold_key(item.id, file)) }
+pub fn App.toggle_collapsed(mut s: App, id: str, file: str) {
+    let k = s.fold_key(id, file)
+    if !s.collapsed.remove(k) { let _ = s.collapsed.insert(move k) }
+}
+pub fn App.is_replying(s: App, item: data.MergeRequest, thread: data.Discussion) -> bool {
+    s.replying.contains("${item.id}|${thread.id}")
+}
+pub fn App.is_copied(s: App, what: str) -> bool {
+    if s.copied is .Some(c) { c.0 == what && c.1 > s.now } else { false }
+}
+pub fn App.panes_move(mut s: App) { s.panes_moving_until = s.now + 400_000_000 }
+pub fn App.set_ask_visible(mut s: App, visible: bool) {
+    if s.ask_visible != visible { s.panes_move() }
+    s.ask_visible = visible
+    s.store.prefs.ask_visible = visible
+    s.store.settings_changed()
+}
+pub fn App.set_sidebar_visible(mut s: App, visible: bool) {
+    if s.sidebar_visible != visible { s.panes_move() }
+    s.sidebar_visible = visible
+    s.store.prefs.sidebar_visible = visible
+    s.store.settings_changed()
+}
+
+pub fn App.only_read(mut s: App) {
+    s.read_only = true
+    s.ask.only_read()
+}
+
+pub fn App.new(move prefs: data.Prefs, move zone: time.TimeZone, home: str, offline: bool) -> App {
+    let s = App {
+        offline, sidebar_visible: prefs.sidebar_visible, sidebar_width: prefs.sidebar_width.to_f32(),
+        ask_visible: prefs.ask_visible, ask_width: prefs.ask_width.to_f32(),
+        settings: SettingsDraft.load(prefs), ask: ask.AskStore.new(prefs, home, offline),
+        store: data.Store.new(move prefs, move zone)
+    }
+    s.store.offline = offline
+    s.actions.menu = mrow.actions.menu_items(s.store.prefs, std.os.macos())
+    s.images.offline = offline
+    s.updater.offline = offline
+    for k in move s.store.prefs.ask_posted.list() { s.proposal_states.insert(move k, .Posted) }
+    s
+}
+
+pub fn App.pending_note(s: App, id: str, note: i64) -> Option<data.Note> {
+    let .Some(threads) = data.loaded(s.store.discussions, id) else { return .None }
+    for t in threads.view_of() {
+        for n in t.notes { if n.pending && n.id == note { return .Some(n.clone()) } }
+    }
+    .None
+}
+
+pub fn App.posted_note(s: App, id: str, thread: str, note: i64) -> Option<(data.Note, str)> {
+    let .Some(item) = s.store.item(id) else { return .None }
+    let .Some(threads) = data.loaded(s.store.discussions, id) else { return .None }
+    for t in threads.view_of() {
+        if t.id != thread { continue }
+        for n in t.notes {
+            if !n.pending && n.id == note { return .Some((n.clone(), item.forge.written(t, n).text)) }
+        }
+    }
+    .None
+}
+
+pub fn App.edit_pending(mut s: App, id: str, note: data.Note) {
+    let k = data.DraftKey.Edit(id.clone(), note.id)
+    s.drafts.insert(k.clone(), note.body.clone())
+    s.editing = .Some(move k)
+}
+
+pub fn App.saving_note(s: App, id: str, thread: str, note: i64) -> bool {
+    for k in s.posting.values() {
+        if k is .Revise(i, t, n) && i == id && t == thread && n == note { return true }
+    }
+    false
+}
+
+pub fn App.edit_posted(mut s: App, id: str, thread: str, note: i64) {
+    if s.saving_note(id, thread, note) { return }
+    let .Some(pair) = s.posted_note(id, thread, note) else { return }
+    let k = data.DraftKey.Revise(id.clone(), thread.clone(), note)
+    s.drafts.insert(k.clone(), pair.1.clone())
+    s.confirm_delete = .None
+    s.editing = .Some(move k)
+}
+
+pub fn App.delete_posted(mut s: App, id: str, thread: str, note: i64) {
+    s.confirm_delete = .None
+    let .Some(found) = s.store.item(id) else { return }
+    let item = found.to_owned()
+    let _ = s.store.delete_note(item, thread, note)
+}
+
+pub fn App.submit_review(mut s: App, id: str, verdict: data.Verdict) {
+    if s.store.busy.is_some() { return }
+    let .Some(found) = s.store.item(id) else { return }
+    let item = found.to_owned()
+    let k = data.DraftKey.Summary(id.clone())
+    let body = s.draft_text(k)
+    let ticket = s.store.submit_review(item, verdict, body)
+    s.sent.insert(ticket, move body)
+    s.posting.insert(ticket, move k)
+}
+
+pub fn App.post(mut s: App, key: data.DraftKey) { send(mut s, key, false) }
+pub fn App.hold(mut s: App, key: data.DraftKey) { send(mut s, key, true) }
+
+priv fn send(mut s: App, key: data.DraftKey, hold: bool) {
+    let body = s.draft_text(key)
+    if body.is_empty() || s.store.busy.is_some() { return }
+    let id = key.item()
+    let .Some(found) = s.store.item(id) else { return }
+    let item = found.to_owned()
+    let ticket: u64 = match key {
+        .Summary(_) => return
+        .Comment(_) => if hold { s.store.hold(item, body) } else { s.store.comment(item, body, s.wall) }
+        .Reply(_, thread) => {
+            let .Some(ts) = data.loaded(s.store.discussions, id) else { return }
+            let .Some(i) = ts.find_index({ t => t.id == thread }) else { return }
+            let t = ts[i].clone()
+            if hold { s.store.hold_reply(item, t, body, s.wall) } else { s.store.reply(item, t, body, s.wall) }
+        }
+        .Line(_, path, _) | .Context(_, path, _) => {
+            let .Some(files) = data.loaded(s.store.diffs, id) else { return }
+            let .Some(i) = files.find_index({ f => f.id() == path }) else { return }
+            let file = files[i].clone()
+            let line = if key is .Line(_, _, index) {
+                if index >= file.lines.len() { return }
+                file.lines[index].clone()
+            } else if key is .Context(_, _, n) {
+                let .Some(l) = s.store.context_line(item, file, n) else { return }
+                l
+            } else { return }
+            let .Ok(first) = mrow.detail.ranges.posting(s, key, file) else {
+                s.store.show("The changes moved under those lines. Pick them again.")
+                return
+            }
+            let refs = s.store.diff_refs.lookup(id)
+            if hold { s.store.hold_on_line(item, file, line, first, refs, body) }
+            else { s.store.comment_on_line(item, file, line, first, refs, body) }
+        }
+        .Edit(_, n) => {
+            let .Some(note) = s.pending_note(id, n) else { return }
+            s.store.edit_draft(item, note, body)
+        }
+        .Revise(_, thread, n) => {
+            s.editing = .None
+            if s.posted_note(id, thread, n) is .Some(pair) && pair.1 == body {
+                let _ = s.drafts.remove(key)
+                return
+            }
+            s.store.edit_note(item, thread, n, body)
+        }
+    }
+    s.sent.insert(ticket, move body)
+    s.posting.insert(ticket, key.clone())
+}
+
+priv fn same_path(a: str, b: str) -> bool { a == b || a.ends_with("/$b") || b.ends_with("/$a") }
+
+pub fn App.proposal_target(s: App, id: str, p: ask.proposals.Proposal) -> ProposalTarget from { s } {
+    let .Some(raw) = p.path else { return .Whole(.None) }
+    let missed = ProposalTarget.Whole(.Some((raw.clone(), p.line)))
+    let .Some(n) = p.line else { return missed }
+    let .Some(load) = s.store.diffs.get_view(id) else { return .Waiting }
+    if load is .Failed(_) { return missed }
+    let .Some(files) = load.value() else { return .Waiting }
+    let path = raw.clone()
+    if (raw.starts_with("a/") || raw.starts_with("b/")) && !files.any({ f => f.new_path == raw || f.old_path == raw }) {
+        let bare = raw[2..].clone()
+        if files.any({ f => f.new_path == bare || f.old_path == bare }) { path = move bare }
+    }
+    let found = files.find_index({ f => same_path(f.new_path, path) })
+    if found.is_none() { found = files.find_index({ f => same_path(f.old_path, path) }) }
+    let .Some(i) = found else { return missed }
+    let file: view data.FileDiff = files[i]
+    for line in file.lines {
+        if line.new_number == .Some(n) { return .Line(file, line.clone()) }
+    }
+    for line in file.lines {
+        if line.old_number == .Some(n) && line.new_number.is_none() { return .Line(file, line.clone()) }
+    }
+    if s.store.item(id) is .Some(item) && item.forge.comments_outside_diff() &&
+        s.store.context_line(item, file, n) is .Some(line) { return .Line(file, move line) }
+    missed
+}
+
+pub fn App.proposal_text(s: App, key: str, id: str, p: ask.proposals.Proposal) -> str {
+    if s.proposal_edits.lookup(key) is .Some(edit) { return edit }
+    if s.proposal_target(id, p) is .Whole(.Some(place)) {
+        let suffix = if place.1 is .Some(n) { " line $n" } else { "" }
+        return "`${place.0}`$suffix:\n\n${p.body}"
+    }
+    p.body.clone()
+}
+
+pub fn App.post_proposal(mut s: App, key: str, id: str, p: ask.proposals.Proposal) { send_proposal(mut s, key, id, p, false) }
+pub fn App.hold_proposal(mut s: App, key: str, id: str, p: ask.proposals.Proposal) { send_proposal(mut s, key, id, p, true) }
+
+priv fn send_proposal(mut s: App, key: str, id: str, p: ask.proposals.Proposal, hold: bool) {
+    let body = data.trim(s.proposal_text(key, id, p))
+    if body.is_empty() || p.open || s.store.busy.is_some() || !(s.proposal_states.lookup(key) is .None | .Some(.Failed)) { return }
+    let .Some(found) = s.store.item(id) else { return }
+    let item = found.to_owned()
+    let ticket = match s.proposal_target(id, p) {
+        .Waiting => return
+        .Whole(_) => if hold {
+            if !item.forge.drafts_general_comments() { return }
+            s.store.hold(item, body)
+        } else { s.store.comment(item, body, s.wall) }
+        .Line(target, line) => {
+            let file = target.to_owned()
+            let refs = s.store.diff_refs.lookup(id)
+            if hold { s.store.hold_on_line(item, file, line, .None, refs, body) }
+            else { s.store.comment_on_line(item, file, line, .None, refs, body) }
+        }
+    }
+    let _ = s.proposal_editing.remove(key)
+    s.proposal_tickets.insert(ticket, (key.clone(), hold))
+    s.proposal_states.insert(key.clone(), if hold { .Holding } else { .Posting })
+}
+
+priv fn take_sent(mut s: App, key: data.DraftKey, sent: Option<str>) -> bool {
+    defer mrow.detail.after_send(mut s, key)
+    let text = s.drafts.lookup(key) ?? ""
+    let now = data.trim(text)
+    if sent.is_none() || now.is_empty() || sent == .Some(now.clone()) {
+        let _ = s.drafts.remove(key)
+        return false
+    }
+    if s.composing != .Some(key.clone()) && !(key is .Edit(_, _) | .Revise(_, _, _)) &&
+        sent is .Some(prefix) && now.starts_with(prefix) {
+        let tail = now[prefix.len()..].clone()
+        let rest = data.trim_start(tail)
+        if tail.len() != rest.len() {
+            let cut = data.trim_end(text).len() - rest.len()
+            s.drafts.insert(key.clone(), text[cut..].clone())
+        }
+    }
+    s.store.show(TYPED_SINCE.clone())
+    true
+}
+
+pub fn App.settle_posts(mut s: App) -> bool {
+    let changed = settle_request_edit(mut s)
+    let tickets: Vec<u64> = []
+    for t in s.store.finished.keys() { tickets.push(t) }
+    for ticket in tickets {
+        if s.proposal_tickets.remove(ticket) is .Some(pair) {
+            let ok = s.store.finished.remove(ticket) ?? false
+            if ok && !pair.1 {
+                let _ = s.store.prefs.ask_posted.add(pair.0)
+                s.store.settings_changed()
+            }
+            s.proposal_states.insert(pair.0.clone(), if !ok { .Failed } else if pair.1 { .Held } else { .Posted })
+            changed = true
+        }
+        let .Some(key) = s.posting.remove(ticket) else { continue }
+        changed = true
+        let ok = s.store.finished.remove(ticket) ?? false
+        let sent = s.sent.remove(ticket)
+        if !ok {
+            if key is .Summary(_) && s.store.summaries_sent.remove(ticket) { let _ = take_sent(mut s, key, sent) }
+            if key is .Revise(_, _, _) && s.editing.is_none() { s.editing = .Some(move key) }
+            continue
+        }
+        if take_sent(mut s, key, sent) { continue }
+        if !(key is .Comment(_)) { mrow.detail.closed(mut s, key) }
+        match key {
+            .Line(_, _, _) | .Context(_, _, _) => {
+                if s.line_comment == .Some(key.clone()) { s.line_comment = .None }
+                s.line_range.forget(key)
+            }
+            .Reply(id, thread) => { let _ = s.replying.remove("$id|$thread") }
+            .Edit(_, _) => if s.editing == .Some(key.clone()) { s.editing = .None }
+            .Summary(id) => {
+                if s.review_panel == .Some(id.clone()) { s.review_panel = .None }
+                for seat in mut s.seats {
+                    if seat.stage.review_panel == .Some(id.clone()) { seat.stage.review_panel = .None }
+                }
+            }
+            _ => {}
+        }
+    }
+    changed
+}
+
+pub fn App.edit_request(mut s: App, id: str) {
+    if s.request_edit is .Some(e) && e.saving.is_some() { return }
+    let .Some(item) = s.store.item(id) else { return }
+    let from = data.Wording.of(item)
+    s.request_edit = .Some(RequestEdit { id: id.clone(), title: from.title.clone(), description: kit.Editor.of(from.description.clone()), from })
+}
+pub fn App.request_edit_slot(mut s: App, change: |mut RequestEdit| -> ()) {
+    if std.mem.take(mut s.request_edit) is .Some(e) {
+        change(mut e)
+        s.request_edit = .Some(move e)
+    } else { change(mut s.discarded_request_edit) }
+}
+pub fn App.editing_request(s: App, id: str) -> Option<view RequestEdit> from { s } {
+    if s.request_edit is .Some(e) && e.id == id && e.saving.is_none() { .Some(e) } else { .None }
+}
+pub fn App.save_request_edit(mut s: App) {
+    let .Some(e) = s.request_edit else { return }
+    if e.saving.is_some() || data.is_blank(e.title) || s.store.busy.is_some() { return }
+    let .Some(found) = s.store.item(e.id) else { return }
+    let item = found.to_owned()
+    let ticket = s.store.edit_request(item, e.from, e.title, e.description.text)
+    s.request_edit_slot { mut edit => edit.saving = .Some(ticket) }
+}
+priv fn settle_request_edit(mut s: App) -> bool {
+    let .Some(e) = s.request_edit else { return false }
+    let .Some(ticket) = e.saving else { return false }
+    let .Some(ok) = s.store.finished.remove(ticket) else { return false }
+    let theirs = s.store.overtaken.remove(ticket)
+    if ok {
+        s.request_edit = .None
+        return true
+    }
+    s.request_edit_slot { mut edit =>
+        edit.saving = .None
+        if theirs is .Some(now) { edit.from.description = now.clone() }
+    }
+    true
+}
+pub fn App.pick_reviewers(mut s: App, id: str) {
+    let .Some(found) = s.store.item(id) else { return }
+    let item = found.to_owned()
+    s.people_filter = ""
+    s.manage = mrow.manage.State {}
+    s.people_pick = 0
+    s.reviewer_removing = .None
+    s.reviewer_picker = .Some(id.clone())
+    s.store.find_people(item, "")
+}
+
+pub fn App.pal(app: App) -> kit.Pal { kit.pal_for(app.dark, if app.dark { app.store.prefs.dark_theme } else { app.store.prefs.light_theme }) }
+
+pub fn App.window_scale(app: App, id: u64) -> f32 {
+    for seat in app.seats { if seat.id == id { return seat.scale } }
+    1.0
+}
+
+priv fn draw(id: u64, app: App, mut v: ui.View<Msg>) {
+    v.wheel_motion = true
+    let layout = mrow.layout.frame(app, id, v.width())
+    mrow.frame.view(app, layout, mut v)
+}
+
+fn pastes_primary(mut scene: ui.Scene<Msg>, mut app: App, id: u64, move text: str) {
+    if !scene.takes_paste() { return }
+    let kept = std.mem.replace(mut scene.clipboard, move text)
+    let dirty = scene.clipboard_dirty
+    input(mut scene, mut app, id, .Key { key: .Char('v'), mods: HELD_CTRL })
+    scene.clipboard = move kept
+    scene.clipboard_dirty = dirty
+}
+
+priv fn give(mut scene: ui.Scene<Msg>, mut app: App, id: u64, to: ui.Id, ring: bool) {
+    if ring && scene.eph.pointer_focus && scene.focused() == to { scene.eph.input_focused = .None }
+    scene.eph.hushed = !ring
+    input(mut scene, mut app, id, .Focus { id: to })
+    scene.eph.hushed = false
+    if !ring { scene.eph.pointer_focus = true }
+}
+
+priv fn laid(mut app: App, id: u64, mut scene: ui.Scene<Msg>) -> bool {
+    kit.focus_ring(mut scene, app.pal())
+    let changed = mrow.detail.laid(mut app, id, scene)
+    if !scene.pressed().is_none() {
+        if app.tips.dismiss_on_press() { changed = true }
+        if app.lightbox.tips.dismiss_on_press() { changed = true }
+        if app.pipeline.tips.index_of_opt(id) is .Some(i) {
+            let tips = app.pipeline.tips.values_view_mut()
+            if tips[i].dismiss_on_press() { changed = true }
+        }
+    }
+    if mrow.detail.outbox.laid(mut app, id, scene) { changed = true }
+    if id == MAIN && mrow.ask.laid(mut app, scene) { changed = true }
+    if id == app.front && app.focused != scene.focused() { app.focused = scene.focused(); changed = true }
+    if mrow.detail.let_go(mut app, scene) { changed = true }
+    if mrow.detail.kit_diff.laid(mut app, id, scene) is .Some(target) {
+        input(mut scene, mut app, id, .Focus { id: target })
+        changed = true
+    }
+    let among = app.pages.walk.place.is_some()
+    if mrow.detail.walk.laid(mut app, id, scene) is .Some(target) {
+        let ring = scene.eph.navigated
+        give(mut scene, mut app, id, target, ring)
+        changed = true
+    }
+    if app.pages.walk.waits() || app.kit_diff.going.is_some() || app.pages.walk.place.is_some() != among { changed = true }
+    if id == MAIN {
+        if std.mem.take(mut app.filter_edit) is .Some(key) && scene.control(mrow.sidebar.filter_id()).is_some() {
+            input(mut scene, mut app, id, .Focus { id: mrow.sidebar.filter_id() })
+            input(mut scene, mut app, id, .Key { key, mods: HELD_CTRL })
+            if (key is .Char('x') || key is .Char('c')) && scene.clipboard_dirty {
+                app.pending.push(.CopyCode(id, scene.clipboard.clone()))
+            }
+            changed = true
+        }
+    }
+    if mrow.toasts.look(mut app, scene) { changed = true }
+    if mrow.hover.look(mut app, scene) { changed = true }
+    if mrow.menus.settle(mut app, !scene.eph.pointer_focus) { changed = true }
+    match mrow.landing.step(mut app, id, mut scene) {
+        .Rest => {}
+        .Again => changed = true
+        .Land { to, over, ring } => {
+            let entering_panel = app.review_panel.is_some() && scene.focused().is_none()
+            give(mut scene, mut app, id, to, ring && !entering_panel && !(app.whats_new.is_some() && to == mrow.whats_new.continue_id()))
+            if over { input(mut scene, mut app, id, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } }) }
+            changed = true
+        }
+    }
+    if id == MAIN && mrow.settings.laid(mut app, mut scene) { changed = true }
+    if id == MAIN && mrow.frame.hold_tip(mut app, scene) { changed = true }
+    if mrow.manage.laid(mut app, scene) { changed = true }
+    if app.request_edit.is_some() && data.spelling.on(app.store.prefs) && mrow.spelling.title_laid(mut app, scene) { changed = true }
+    if apply_title_change(mut app, id, mut scene) { changed = true }
+    if mrow.paging.step(mut app, id, mut scene) is .Some((port, dy)) {
+        let (driver, pump) = ui.engine.InputDriver.page(mut scene, port, dy)
+        pump_input(mut scene, mut app, id, move driver, move pump)
+        changed = true
+    }
+    changed
+}
+
+priv fn poll(mut app: App, now: u64) -> bool {
+    app.now = now
+    app.deadline = .None
+    let _ = mrow.code.theme(mut app.code, kit.pal_for(app.dark, if app.dark { app.store.prefs.dark_theme } else { app.store.prefs.light_theme }))
+    let playing = !app.main_hidden && mrow.whats_new.poll(mut app)
+    let changed = app.ask.settings(app.store.prefs)
+    if !app.started {
+        app.started = true
+        if !app.offline {
+            app.store.refresh()
+            changed = true
+        }
+    }
+    if !app.store.accounts.is_empty() && !app.launch_click.is_empty() {
+        let request = std.mem.take(mut app.launch_click)
+        open_clicked(mut app, request)
+        changed = true
+    }
+    if app.offline {
+        if app.settle_posts() { changed = true }
+        if mrow.spelling.poll(mut app) { changed = true }
+        if mrow.windows.each(mut app, { mut one, window => follow_window(mut one, window) }) { changed = true }
+    } else if tick(mut app) { changed = true }
+    if mrow.pipeline.follow(mut app) { changed = true }
+    if app.windows.turn.is_none() { mrow.rest.follow(mut app) }
+    if app.main_hidden && app.seats.len() == 1 { return changed }
+    if mrow.toasts.follow(mut app) { changed = true }
+    if mrow.hover.follow(mut app) { changed = true }
+    mrow.sidebar.follow(mut app)
+    mrow.inbox.follow(mut app)
+    if mrow.tabs.follow(mut app) { changed = true }
+    if mrow.panes.follow(mut app) { changed = true }
+    if mrow.detail.settle(mut app) { changed = true }
+    changed || playing
+}

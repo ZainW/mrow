@@ -1,0 +1,454 @@
+namespace kit
+
+const TAB_H: f32 = 28.0
+const TAB_MIN: f32 = 88.0
+const TAB_MAX: f32 = 238.0
+const TAB_GAP: f32 = 3.0
+const TAB_FADE: f32 = 24.0
+const TAB_LABEL: f32 = 200.0
+const TAB_SLOP: f32 = 4.0
+const TAB_BAND: f32 = 0.05
+const TAB_SPEED: f32 = 8.0
+
+pub struct Tab {
+    pub id: u64 = 0
+    pub lead: str = ""
+    pub title: str = ""
+    pub name: str = ""
+    pub says: str = ""
+    pub icon: kit.Icon = kit.icons.PULL
+    pub unread: bool = false
+    pub preview: bool = false
+    pub closable: bool = true
+}
+
+pub struct TabsLook {
+    pub name: str = "Tabs"
+    pub movable: bool = false
+    pub settling: bool = false
+    pub room: f32 = 0.0
+    pub focused: u64 = NO_ROW
+}
+
+@derive(Copy)
+pub struct TabHold {
+    pub id: u64
+    pub ix: u64
+    pub lo: u64
+    pub hi: u64
+    pub live: bool = false
+    pub to: u64
+    pub delta: f32 = 0.0
+    dx: f32 = 0.0
+    at: f32 = 0.0
+    from: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct TabStrip {
+    pub scroll: f32 = 0.0
+    pub room: f32 = 0.0
+    pub held: Option<kit.TabHold> = .None
+}
+
+@derive(Copy)
+pub enum TabAct {
+    Open { ix: u64 }
+    Close { ix: u64 }
+    Keep { ix: u64 }
+    Menu { ix: u64, at: ui.Rect }
+    Focus { to: ui.Id, ix: u64 }
+    Stand { ix: u64, on: bool }
+    Move { ix: u64, to: u64 }
+    Point { ix: u64, on_close: bool, over: bool, at: ui.Rect, at_ns: u64 }
+    Grab { hold: kit.TabHold }
+    Drag { dx: f32, at: f32, to: u64, delta: f32 }
+    Drop
+    LetGo
+    Scroll { by: f32, most: f32 }
+    Room { w: f32 }
+}
+
+fn strip_least(n: u64, apart: f32) -> f32 { if n == 0 { 0.0 } else { n.to_f32() * TAB_MIN + (n - 1).to_f32() * TAB_GAP + apart } }
+
+fn landing(pitches: [f32], ix: u64, lo: u64, hi: u64, along: f32) -> (u64, f32) {
+    let least: f32 = 0.0
+    for i in lo..ix { least -= pitches[i] }
+    let most: f32 = 0.0
+    for i in ix + 1..hi { most += pitches[i] }
+    let delta = std.num.min<f32>(std.num.max<f32>(along, least), most)
+    let to = ix
+    let gone: f32 = 0.0
+    if delta > 0.0 {
+        for i in ix + 1..hi {
+            if delta < gone + pitches[i] * 0.5 { break }
+            gone += pitches[i]
+            to = i
+        }
+    } else if delta < 0.0 {
+        let i = ix
+        while i > lo {
+            i -= 1
+            if delta > -(gone + pitches[i] * 0.5) { break }
+            gone += pitches[i]
+            to = i
+        }
+    }
+    (to, delta)
+}
+
+pub fn TabStrip.apply(mut t: kit.TabStrip, act: kit.TabAct) -> bool {
+    match act {
+        .Scroll { by, most } => {
+            let to = std.num.min<f32>(std.num.max<f32>(t.scroll + by, 0.0), std.num.max<f32>(most, 0.0))
+            let moved = to != t.scroll
+            t.scroll = to
+            moved
+        }
+        .Room { w } => {
+            let moved = w != t.room
+            t.room = w
+            moved
+        }
+        .Grab { hold } => { t.held = .Some(kit.TabHold { from: t.scroll, ..hold }); false }
+        .Drag { dx, at, to, delta } => {
+            let .Some(h) = t.held else { return false }
+            if !h.live && std.f32.abs(dx) < TAB_SLOP { return false }
+            t.held = .Some(kit.TabHold { live: true, dx, at, to, delta, ..h })
+            true
+        }
+        .LetGo => {
+            let was = t.dragging()
+            t.held = .None
+            was
+        }
+        _ => false
+    }
+}
+
+pub fn TabStrip.dragging(t: kit.TabStrip) -> bool { t.held is .Some(h) && h.live }
+
+pub fn TabStrip.dropped(mut t: kit.TabStrip) -> Option<(u64, u64)> {
+    let was = t.held
+    t.held = .None
+    if was is .Some(h) && h.live && h.to != h.ix { .Some((h.ix, h.to)) } else { .None }
+}
+
+pub fn TabStrip.creep(mut t: kit.TabStrip, n: u64, apart: f32) -> bool {
+    let .Some(h) = t.held else { return false }
+    let most = strip_least(n, apart) - t.room
+    let band = t.room * TAB_BAND
+    if !h.live || t.room <= 0.0 || most <= 0.0 { return false }
+    let by = if h.at <= band { -TAB_SPEED * (band - h.at) / band }
+        else if h.at >= t.room - band { TAB_SPEED * (h.at - (t.room - band)) / band }
+        else { 0.0 }
+    let to = std.num.min<f32>(std.num.max<f32>(t.scroll + by, 0.0), most)
+    if to == t.scroll { return false }
+    t.scroll = to
+    let pitches: Vec<f32> = [TAB_MIN + TAB_GAP for _ in 0u64..n]
+    let (land, delta) = landing(pitches, h.ix, h.lo, h.hi, h.dx + t.scroll - h.from)
+    t.held = .Some(kit.TabHold { to: land, delta, ..h })
+    true
+}
+
+priv fn tab_left(ix: u64, n: u64, apart: f32) -> f32 {
+    ix.to_f32() * (TAB_MIN + TAB_GAP) + (if ix + 1 == n { apart } else { 0.0 })
+}
+
+pub fn TabStrip.reveal(mut t: kit.TabStrip, ix: u64, n: u64, apart: f32) {
+    if t.room <= 0.0 || ix >= n { return }
+    let most = strip_least(n, apart) - t.room
+    if most <= 0.0 {
+        t.scroll = 0.0
+        return
+    }
+    let left = tab_left(ix, n, apart)
+    if left - TAB_FADE < t.scroll { t.scroll = std.num.max<f32>(left - TAB_FADE, 0.0) }
+    if left + TAB_MIN + TAB_FADE > t.scroll + t.room { t.scroll = left + TAB_MIN + TAB_FADE - t.room }
+    t.scroll = std.num.min<f32>(t.scroll, most)
+}
+
+pub fn tab_id(strip: ui.Id, id: u64) -> ui.Id { strip.child("clip").child("lane").index(id).child("tab-at").child("tab") }
+
+fn Tab.number(t: kit.Tab, ix: u64) -> u64 { if t.id != 0 { t.id } else { ix } }
+
+priv fn tab_natural<Msg>(mut v: ui.View<Msg>, t: kit.Tab, active: bool, movable: bool) -> f32 {
+    let dot = t.unread && !active
+    if movable {
+        // Rune's strip measures one face of text, and keeps a slot for the dot.
+        let words = std.f32.ceil(width_of(mut v, "${t.lead}  ${t.title}", kit.sans(13.0, kit.MEDIUM)))
+        return std.num.min<f32>(std.num.max<f32>(34.0 + words + (if dot { 24.0 } else { 4.0 }), TAB_MIN), TAB_MAX)
+    }
+    let lead = std.f32.ceil(width_of(mut v, t.lead, kit.mono(12.0, kit.MEDIUM)))
+    let words = if t.title.is_empty() { 0.0 } else { 7.0 + std.f32.ceil(width_of(mut v, t.title, kit.sans(13.0, kit.REGULAR))) }
+    std.num.max<f32>(6.0 + 16.0 + 6.0 + std.num.min<f32>(lead + words, TAB_LABEL) + (if dot { 6.0 + 5.0 } else { 0.0 }) + 10.0, TAB_MIN)
+}
+
+fn squeezed(nat: [f32], room: f32, movable: bool) -> Vec<f32> {
+    let w: Vec<f32> = [n for n in nat]
+    let n = nat.len()
+    let total: f32 = 0.0
+    for x in nat { total += x }
+    if total <= room { return move w }
+    if movable {
+        let over = total - n.to_f32() * TAB_MIN
+        let keep = if over > 0.0 { std.num.max<f32>((room - n.to_f32() * TAB_MIN) / over, 0.0) } else { 0.0 }
+        for i in 0u64..n { w[i] = TAB_MIN + (nat[i] - TAB_MIN) * keep }
+        return move w
+    }
+    let least: Vec<bool> = [false for _ in 0u64..n]
+    for _ in 0u64..n {
+        let left = room
+        let share: f32 = 0.0
+        let own: f32 = 0.0
+        for i in 0u64..n {
+            if least[i] { left -= TAB_MIN } else { own += nat[i]; share += nat[i] - 16.0 }
+        }
+        if share <= 0.0 { break }
+        let stuck = false
+        for i in 0u64..n {
+            if least[i] { w[i] = TAB_MIN; continue }
+            w[i] = nat[i] - (own - left) * (nat[i] - 16.0) / share
+            if w[i] < TAB_MIN { least[i] = true; stuck = true }
+        }
+        if !stuck { break }
+    }
+    move w
+}
+
+fn dashes<Msg>(mut v: ui.View<Msg>, w: f32, ink: ui.Color) {
+    v.canvas_static("edge", ui.Size { w, h: TAB_H }) { mut cx =>
+        let st = ui.canvas.StrokeStyle { width: 1.0, ink }
+        let r: f32 = 7.5
+        let q = r * 1.5707963
+        let across = w - 16.0
+        let down = TAB_H - 16.0
+        let turn = 2.0 * (across + down) + 4.0 * q
+        let n = std.num.max<f32>(std.f32.round(turn / 5.5), 1.0)
+        let step = turn / n
+        let ends = [across, across + q, across + q + down, across + 2.0 * q + down, 2.0 * across + 2.0 * q + down, 2.0 * across + 3.0 * q + down, 2.0 * across + 3.0 * q + 2.0 * down, turn]
+        for k in 0u64..n.to_u64() {
+            let a = k.to_f32() * step
+            let stop = a + step * 3.0 / 5.5
+            for side in 0u64..8 {
+                let from = if side == 0 { 0.0 } else { ends[side - 1] }
+                let s0 = std.num.max<f32>(a, from) - from
+                let s1 = std.num.min<f32>(stop, ends[side]) - from
+                if s1 <= s0 { continue }
+                let far = w - 0.5
+                let foot = TAB_H - 0.5
+                match side {
+                    0 => cx.line(ui.canvas.Pt.new(8.0 + s0, 0.5), ui.canvas.Pt.new(8.0 + s1, 0.5), st)
+                    1 => cx.arc(ui.canvas.Pt.new(w - 8.0, 8.0), r, -1.5707963 + s0 / r, -1.5707963 + s1 / r, st)
+                    2 => cx.line(ui.canvas.Pt.new(far, 8.0 + s0), ui.canvas.Pt.new(far, 8.0 + s1), st)
+                    3 => cx.arc(ui.canvas.Pt.new(w - 8.0, TAB_H - 8.0), r, s0 / r, s1 / r, st)
+                    4 => cx.line(ui.canvas.Pt.new(w - 8.0 - s0, foot), ui.canvas.Pt.new(w - 8.0 - s1, foot), st)
+                    5 => cx.arc(ui.canvas.Pt.new(8.0, TAB_H - 8.0), r, 1.5707963 + s0 / r, 1.5707963 + s1 / r, st)
+                    6 => cx.line(ui.canvas.Pt.new(0.5, TAB_H - 8.0 - s0), ui.canvas.Pt.new(0.5, TAB_H - 8.0 - s1), st)
+                    _ => cx.arc(ui.canvas.Pt.new(8.0, 8.0), r, 3.1415927 + s0 / r, 3.1415927 + s1 / r, st)
+                }
+            }
+        }
+    }
+    v.decorative()
+}
+
+@derive(Copy)
+struct Lane { strip: ui.Id, n: u64, stop: u64, lo: u64, hi: u64, bare: bool, under: ui.Color, travelled: f32, x: f32 }
+
+fn tab_chip<Msg>(mut v: ui.View<Msg>, p: kit.Pal, items: [kit.Tab], look: kit.TabsLook, lane: Lane, ix: u64, active: bool, w: f32, title_w: f32, pitches: [f32], wrap: |kit.TabAct| -> Msg) {
+    let t = items[ix]
+    let me = tab_id(lane.strip, t.number(ix))
+    let n = lane.n
+    let over = v.is_hovered(me) || v.hover_within(me)
+    let dot = t.unread && !active
+    let moving = look.settling
+    let skin = v.style(ui.Style {
+        radius: 8.0, bg: .Some(if active { p.elevated } else { ui.Color.clear() }), hover_bg: if active { .None } else { .Some(p.well) }
+        border_w: if active && !t.preview { 1.0 } else { 0.0 }, border: if active && !t.preview { .Some(p.line) } else { .None }
+        animate: moving, focus_ring: if moving { .Never } else { .At { out: 0, radius: 8 } }
+    })
+    v.stack("tab", ui.Box { w: .Fixed(w), h: .Fixed(TAB_H), style: skin }) { mut v =>
+        v.on_click(wrap(kit.TabAct.Open { ix }))
+        v.focus_by_keys()
+        if ix != lane.stop { v.past_tab() }
+        v.name(if t.name.is_empty() { "${t.lead} ${t.title}" } else { t.name.clone() })
+        let says = if dot { if t.says.is_empty() { "Unread" } else { "Unread, ${t.says}" } } else { t.says.clone() }
+        v.role(.Tab)
+        v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), says)
+        v.position(ix + 1, n)
+        if look.movable {
+            v.on_drag { e =>
+                let along = e.dx + lane.travelled
+                match e.kind {
+                    .Start => .Some(wrap(kit.TabAct.Grab { hold: kit.TabHold { id: t.number(ix), ix, lo: lane.lo, hi: lane.hi, to: ix } }))
+                    .Move => {
+                        let (to, delta) = landing(pitches, ix, lane.lo, lane.hi, along)
+                        .Some(wrap(kit.TabAct.Drag { dx: e.dx, at: e.x - lane.x, to, delta }))
+                    }
+                    .End => .Some(wrap(kit.TabAct.Drop))
+                    .Cancel => .Some(wrap(kit.TabAct.LetGo))
+                }
+            }
+        }
+        let prev = if ix > 0 { ix - 1 } else { n - 1 }
+        let next = if ix + 1 < n { ix + 1 } else { 0 }
+        let steps = [(ui.KeyIn.Left, prev), (.Up, prev), (.Right, next), (.Down, next), (.Home, 0u64), (.End, n - 1)]
+        for s in steps { v.on_key(s.0, ui.Mods {}, wrap(kit.TabAct.Focus { to: tab_id(lane.strip, items[s.1].number(s.1)), ix: s.1 })) }
+        if look.movable {
+            if ix > lane.lo { v.on_key(.Left, ui.Mods { opt: true }, wrap(kit.TabAct.Move { ix, to: ix - 1 })) }
+            if ix + 1 < lane.hi { v.on_key(.Right, ui.Mods { opt: true }, wrap(kit.TabAct.Move { ix, to: ix + 1 })) }
+        }
+        v.row("in", ui.Box { h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { left: 6.0, right: 10.0 } }) { mut v =>
+            v.row("glyph", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                let ink = if active { p.secondary } else { p.tertiary }
+                kit.icon(mut v, "i", t.icon, 12.0, if over && t.closable { ui.Color.clear() } else { ink })
+            }
+            let title_room = w - 32.0 - (if dot { 11.0 } else { 0.0 }) - 6.0
+            v.row("label", ui.Box { w: .Fixed(std.num.min<f32>(std.num.max<f32>(title_room, 1.0), if look.movable { TAB_MAX } else { TAB_LABEL })), h: .Fixed(17.0), gap: 7.0, align: .Center }) { mut v =>
+                v.decorative()
+                kit.label(mut v, "lead", t.lead, kit.mono(12.0, kit.MEDIUM).lh_pt(17.0), if active { p.text } else { p.secondary })
+                if !lane.bare && !t.title.is_empty() {
+                    let ink = if active { p.secondary } else { p.tertiary }
+                    let ty = kit.sans(13.0, kit.REGULAR).lh_pt(17.0)
+                    if look.movable {
+                        let ground = if active { p.elevated } else if over { p.well } else { lane.under }
+                        kit.line_faded(mut v, "title", t.title, title_w, ty, ink, ground)
+                    } else { kit.line(mut v, "title", t.title, ty, ink, .Fill) }
+                }
+            }
+        }
+        if dot {
+            v.row("dot-at", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { right: 10.0 } }) { mut v =>
+                v.rect("dot", ui.Box { w: .Fixed(5.0), h: .Fixed(5.0), style: v.style(ui.Style { bg: .Some(p.accent), radius: 2.5 }) })
+                v.decorative()
+            }
+        }
+        if active && t.preview { dashes(mut v, w, p.strong_line) }
+        if t.closable { close_button(mut v, p, t, ix, over, wrap) }
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button, clicks } => {
+                if button is .Middle { ui.Reply.Send(wrap(kit.TabAct.Close { ix })) }
+                else if button is .Right { ui.Reply.Send(wrap(kit.TabAct.Menu { ix, at: ui.Rect.new(e.rect.x + e.x, e.rect.y + e.y, 0.0, 0.0) })) }
+                else if button is .Left && clicks == 2u32 && t.preview { ui.Reply.Send(wrap(kit.TabAct.Keep { ix })) }
+                else { ui.Reply.Pass }
+            }
+            .Move => ui.Reply.Send(wrap(kit.TabAct.Point { ix, on_close: false, over: true, at: e.rect, at_ns: e.time_ns }))
+            .Leave => ui.Reply.Send(wrap(kit.TabAct.Point { ix, on_close: false, over: false, at: e.rect, at_ns: e.time_ns }))
+            .Focus => ui.Reply.Send(wrap(kit.TabAct.Stand { ix, on: true }))
+            .Blur => ui.Reply.Send(wrap(kit.TabAct.Stand { ix, on: false }))
+            _ => ui.Reply.Pass
+        }
+    }
+}
+
+fn close_button<Msg>(mut v: ui.View<Msg>, p: kit.Pal, t: kit.Tab, ix: u64, over: bool, wrap: |kit.TabAct| -> Msg) {
+    v.col("close-at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 6.0, top: 6.0 } }) { mut v =>
+        let well = v.style(ui.Style { radius: 4.0, bg: .Some(if over { p.well } else { ui.Color.clear() }) })
+        v.row("close", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), style: well, align: .Center, justify: .Center }) { mut v =>
+            kit.press(mut v, wrap(kit.TabAct.Close { ix }), if t.preview { "Close Preview" } else { "Close Tab" }, 0u8, "")
+            v.past_tab()
+            kit.icon(mut v, "x", kit.icons.SMALL_X, 11.0, if over { p.secondary } else { ui.Color.clear() })
+        }
+        v.on_input { move e =>
+            match e.kind {
+                .Move => ui.Reply.Send(wrap(kit.TabAct.Point { ix, on_close: true, over: true, at: e.rect, at_ns: e.time_ns }))
+                .Leave => ui.Reply.Send(wrap(kit.TabAct.Point { ix, on_close: true, over: false, at: e.rect, at_ns: e.time_ns }))
+                _ => ui.Reply.Pass
+            }
+        }
+    }
+}
+
+pub fn tabs<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, state: kit.TabStrip, items: [kit.Tab], selected: u64, under: ui.Color, look: kit.TabsLook, wrap: |kit.TabAct| -> Msg) {
+    let n = items.len()
+    let stop = if selected < n { selected } else { 0 }
+    if look.focused != NO_ROW {
+        for i in 0..n { if items[i].number(i) == look.focused { stop = i; break } }
+    }
+    let apart = tabs_apart(items, look.movable)
+    let nat: Vec<f32> = [tab_natural(mut v, items[i], i == selected, look.movable) for i in 0u64..n]
+    let whole = apart + (if n > 0 { (n - 1).to_f32() * TAB_GAP } else { 0.0 })
+    for w in nat { whole += w }
+    let across = if look.room > 0.0 { ui.Sizing.Fixed(std.num.min<f32>(whole, look.room)) } else { ui.Sizing.Fill }
+    let strip = v.scope_id().child(key)
+    let room = if look.room > 0.0 { look.room } else if v.size_of(strip) is .Some(sz) { sz.w } else { state.room }
+    let most = std.num.max<f32>(strip_least(n, apart) - room, 0.0)
+    let scrolls = room > 0.0 && most > 0.0
+    let scroll = if scrolls { std.num.min<f32>(state.scroll, most) } else { 0.0 }
+    let start = tab_left(stop, n, apart) - scroll
+    let clipped = scrolls && (start + TAB_MIN <= 0.0 || start >= room)
+    v.stack(key, ui.Box { w: across, h: .Fixed(TAB_H) }) { mut v =>
+        v.name(look.name)
+        v.role(.TabList)
+        if !clipped { v.past_tab() }
+        v.focus_by_keys()
+        if room > 0.0 && std.f32.abs(room - state.room) > 0.25 { v.tell(wrap(kit.TabAct.Room { w: room })) }
+        let strip_x = if v.rect_of(strip) is .Some(at) { at.x } else { 0.0 }
+        let gaps = (if n > 0 { (n - 1).to_f32() * TAB_GAP } else { 0.0 }) + apart
+        let widths = if scrolls { [TAB_MIN for _ in 0u64..n] } else if room > 0.0 { squeezed(nat, room - gaps, look.movable) } else { [w for w in nat] }
+        let pitches: Vec<f32> = [w + TAB_GAP for w in widths]
+        let kept: u64 = 0
+        for t in items { if !t.preview { kept += 1 } }
+        let hold: Option<kit.TabHold> = if state.held is .Some(h) && h.live && h.ix < n { .Some(h) } else { .None }
+        let travelled = if state.held is .Some(h) { state.scroll - h.from } else { 0.0 }
+        // A scroll viewport keeps clipped tabs reachable in the accessibility tree.
+        let clip = v.open_scroll("clip", ui.Box { w: .Fill, h: .Fixed(TAB_H) })
+        v.stack("lane", ui.Box { w: .Fill, h: .Fixed(TAB_H) }) { mut v =>
+            for pass in 0u64..2 {
+                let x: f32 = -scroll
+                for i in 0u64..n {
+                    let w = widths[i]
+                    if i > 0 && i + 1 == n { x += apart }
+                    let left = x
+                    x += pitches[i]
+                    let mine = hold is .Some(h) && h.ix == i
+                    if mine != (pass == 1) { continue }
+                    if hold is .Some(h) {
+                        if mine { left += h.delta }
+                        else if h.ix < i && i <= h.to { left -= pitches[h.ix] }
+                        else if h.to <= i && i < h.ix { left += pitches[h.ix] }
+                    }
+                    let cell = ui.Box { w: .Fixed(if left < 0.0 { std.num.max<f32>(w + left, 0.0) } else { w }), h: .Fixed(TAB_H), justify: .End }
+                    v.row_ix(items[i].number(i), ui.Box { w: .Hug, h: .Fixed(TAB_H), pad: ui.Insets { left: std.num.max<f32>(left, 0.0) } }) { mut v =>
+                        let look_now = kit.TabsLook { name: "", movable: look.movable, settling: !mine && (hold.is_some() || look.settling) }
+                        let lane = Lane { strip, n, stop: if clipped { NO_ROW } else { stop }, lo: if i < kept { 0 } else { i },
+                            hi: if i < kept { kept } else { i + 1 }, bare: scrolls && !look.movable, under, travelled, x: strip_x }
+                        let lead = std.f32.ceil(width_of(mut v, items[i].lead, kit.mono(12.0, kit.MEDIUM)))
+                        let title_w = std.num.max<f32>(w - 28.0 - lead - 7.0 - (if items[i].unread && i != selected { 21.0 } else { 10.0 }), 1.0)
+                        v.row("tab-at", cell) { mut v => tab_chip(mut v, p, items, look_now, lane, i, i == selected, w, title_w, pitches, wrap) }
+                    }
+                }
+            }
+        }
+        v.end(move clip)
+        if scrolls {
+            let layer_l = v.style(ui.Style { overlay: true, blocks_input: false, gradient: .Some(ui.Gradient { from: under, to: kit.alpha(under, 0.0) }) })
+            let layer_r = v.style(ui.Style { overlay: true, blocks_input: false, gradient: .Some(ui.Gradient { from: kit.alpha(under, 0.0), to: under }) })
+            v.row("fades", ui.Box { w: .Fill, h: .Fixed(TAB_H) }) { mut v =>
+                v.decorative()
+                if scroll > 0.5 { v.rect("l", ui.Box { w: .Fixed(TAB_FADE), h: .Fill, style: layer_l }) }
+                v.spacer("mid", .Fill, .Fixed(1.0))
+                if scroll < most - 0.5 { v.rect("r", ui.Box { w: .Fixed(TAB_FADE), h: .Fill, style: layer_r }) }
+            }
+        }
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Focus if clipped => ui.Reply.Send(wrap(kit.TabAct.Focus { to: tab_id(strip, items[stop].number(stop)), ix: stop }))
+            .Wheel { dx, dy, precise: _ } => {
+                let by = if dx != 0.0 { dx } else { dy }
+                if scrolls && by != 0.0 { ui.Reply.Send(wrap(kit.TabAct.Scroll { by, most })) } else { ui.Reply.Pass }
+            }
+            _ => ui.Reply.Pass
+        }
+    }
+}
+
+pub fn tabs_apart(items: [kit.Tab], movable: bool) -> f32 {
+    let n = items.len()
+    if movable && n > 1 && items[n - 1].preview { TAB_GAP } else { 0.0 }
+}

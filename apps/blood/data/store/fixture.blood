@@ -1,0 +1,24 @@
+namespace data
+
+priv enum FixtureSend {
+    Ready
+    Sending { ticket: u64, action: Action, message: str, refresh: bool, reload: Option<MergeRequest> }
+}
+
+pub fn Store.stage_sends(mut store: Store) {
+    if store.offline { store.fixture = .Some(.Ready) }
+}
+
+pub fn Store.answer_send(mut store: Store, move result: Result<(), Failed>, move learned: Learned, now: Date) -> Option<Action> {
+    if !store.offline { return .None }
+    let .Some(.Sending { ticket, action, message, refresh, reload }) = std.mem.replace(mut store.fixture, .None) else { return .None }
+    store.fixture = .Some(.Ready)
+    store.land(.Done { result, learned, message, refresh, reload, ticket: .Some(ticket) }, now)
+    .Some(move action)
+}
+
+pub fn Store.fixture_threads(mut store: Store, id: str, move read: Threads, now: Date) {
+    if !store.offline { return }
+    let request = start_request(mut store, threads_key(id))
+    store.land(.Threads { id: id.clone(), request, result: .Ok(move read) }, now)
+}

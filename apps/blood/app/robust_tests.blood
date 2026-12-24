@@ -1,0 +1,134 @@
+namespace mrow
+
+priv fn replies(forge: data.Forge, n: i64, date: str, words: str, patch: str, missing: bool) -> Vec<data.cli.Reply> {
+    let body = std.json.encode(words)
+    let diff = std.json.encode(patch)
+    if forge == .Github {
+        let raw = r#"{"data":{"viewer":{"login":"me"},"search":{"pageInfo":{"hasNextPage":false},"nodes":[null,
+            {"id":"PR_1","number":7,"title":"review","url":"","createdAt":"DATE","updatedAt":"DATE","state":"OPEN",
+            "isDraft":false,"headRefName":"f","baseRefName":"main","additions":COUNT,"deletions":COUNT,"changedFiles":COUNT,
+            "repository":{"nameWithOwner":"a/b","name":"b"},"body":BODY}]}}}"#
+        let page = raw.replace("COUNT","$n").replace("DATE",date).replace("BODY",body)
+        let files = "[{\"filename\":\"a.rs\",\"status\":\"modified\",\"changes\":$n,\"patch\":$diff}]"
+        return [data.cli.Reply.ok("is:pr archived:false",page), data.cli.Reply.ok("/files",files)]
+    }
+    let raw = r#"{"data":{"currentUser":{"username":"me","name":"Me","list":{"pageInfo":{"hasNextPage":false},"nodes":[
+        {"id":"mr","iid":"7","title":"review","webUrl":"","createdAt":"DATE","updatedAt":"DATE","state":"opened",
+        "draft":false,"sourceBranch":"f","targetBranch":"main","reviewers":{"nodes":[]},"notes":{"nodes":[]},
+        "project":{"fullPath":"a/b","name":"b"},"userNotesCount":COUNT,"description":BODY}]}}}}"#
+    let page = raw.replace("COUNT","$n").replace("DATE",date).replace("BODY",body)
+    let flags = if missing { "" } else { ",\"too_large\":null,\"collapsed\":null" }
+    let files = "[{\"old_path\":\"a.rs\",\"new_path\":\"a.rs\",\"new_file\":false,\"deleted_file\":false,\"renamed_file\":false,\"diff\":$diff$flags}]"
+    [data.cli.Reply.ok("currentUser",page), data.cli.Reply.ok("/diffs",files)]
+}
+
+test "extreme files and forge replies reach a refresh poll Insights and page rows" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let numbers = [std.i64.MAX, std.i64.MIN, 1_000_000_000i64, 0i64, 30i64, t.draw<i64>()]
+    let n = numbers[seed % numbers.len()]
+    let dates = ["3000-01-01T00:00:00Z", "0001-01-01T00:00:00Z", "2030-01-01T00:00:00Z", "2262-04-11T23:47:16Z"]
+    let date = dates[t.pick(dates.len())]
+    let forge = if seed % 2 == 0 { data.Forge.Gitlab } else { data.Forge.Github }
+    let words = "# Review\n\n<details><summary>why</summary>\n${t.utf8(512)}\n</details>\n\n```mermaid\ngraph LR\nA-->B\n```\n"
+    let patch = "@@ -$n,1 +$n,1 @@\n-old\n+${t.utf8(128)}\n"
+    let tape = data.cli.Tape.new(replies(forge,n,date,words,patch,t.bool()))
+    defer std.sync.Shared.release_mutex(move tape)
+    provide { data.Cli.Tape(tape), std.tasks.Tasks.Deterministic, std.sys.Clock.Test, std.sys.MemFs, std.sys.Env.Test, std.sys.SystemProcess } {
+        let now = data.Date.from_seconds(1_800_000_000)
+        let q = forge.queue(14)?
+        assert q.open.len() == 1
+        let item = q.open[0].clone()
+        let id = item.id.clone()
+        let changes = forge.diffs(item)?
+        assert changes.files.len() == 1 && changes.files[0].diff == patch
+        let snapshot = data.inbox.Snapshot { review_forges: [forge] }
+        snapshot.reviews.insert(id.clone(), data.inbox.Asked { forge, at: n })
+        let p = data.Prefs { active_forge: forge, gitlab_enabled: forge == .Gitlab, github_enabled: forge == .Github,
+            experimental_insights: true, refresh_minutes: n, done_days: n, inbox_snapshot: .Some(snapshot) }
+        let hold = data.snooze.Snooze.new(item, .Change, false, now)
+        hold.mark.asked = .Some(n)
+        p.snoozed.insert(id.clone(), hold)
+        p.snoozed.insert("timer", data.snooze.Snooze.new(item, .Time(item.updated_at), false, now))
+        data.prefs.save(p)?
+        let disk = data.cache.Disk { dir: "/saved" }
+        let accounts = data.cache.SavedAccounts {}
+        accounts.set(forge, data.cache.SavedAccount { host: "", me: q.me.clone(), open: q.open.clone(), done: [], mine: [], refreshed_at: item.updated_at })
+        disk.write_queue(data.cache.SavedQueue { saved_at: now, selected: .Some(id.clone()), accounts })?
+        disk.write_detail(id, data.cache.Detail { updated_at: item.updated_at, files: changes.files.clone(), threads: [] })?
+        let text = if seed % 4 == 0 { "${"x".repeat(data.drafts.MAX_DRAFT_BYTES-1)}😺" } else { words.clone() }
+        let draft = r#"{"version":1,"drafts":[{"key":{"kind":"comment","item":ID},"text":TEXT,"updatedAt":1800000000},
+            {"key":{"kind":"line","item":ID,"file":"a.rs→a.rs","side":"new","line":N},"text":"line","updatedAt":N}]}"#
+        let path = data.drafts.path_in("/saved")
+        std.sys.write_text(path, draft.replace(":N",":$n").replace(":ID",":${std.json.encode(id)}").replace(":TEXT",":${std.json.encode(text)}"))?
+        let loaded = data.prefs.load()
+        assert loaded.prefs.experimental_insights && loaded.prefs.done_days == n && loaded.prefs.refresh_minutes == n
+        let app = App.new(loaded.prefs,time.TimeZone.utc(),"",false)
+        app.wall = now
+        app.store.restore(disk.clone(),disk.read_queue(),now)
+        assert app.store.from_cache()
+        for job in std.mem.take(mut app.store.jobs) {
+            if job is .ReadDetail { requests, updated_at, .. } {
+                app.store.land(.Cached { id: id.clone(), requests, detail: disk.read_detail(id,updated_at) },now)
+            }
+        }
+        assert app.store.files(id) is .Some(fs) && fs.len() == 1
+        app.drafts_save = data.drafts.Saver.open(path,data.drafts.read(path),mut app.drafts,now)
+        assert app.drafts.get_view(.Comment(id.clone())) is .Some(d) && !d.is_empty() && d.len() <= data.drafts.MAX_DRAFT_BYTES
+        app.store.refresh()
+        assert app.store.is_refreshing()
+        for job in std.mem.take(mut app.store.jobs) {
+            if job is .Queue { fetch, done_days, .. } {
+                let result = forge.queue(done_days)?
+                app.store.land(.Queue { fetch, results: [data.ForgeQueue { forge, result: .Ok(result) }] },now)
+            }
+        }
+        let _ = tick(mut app)
+        assert !app.store.is_refreshing()
+        let reading = mrow.insights.read(app.store,now)
+        if reading.pace is .Some(pace) { assert pace.days.len() == app.store.prefs.days_back().to_u64() }
+        app.store.select(.Some(id.clone()),now)
+        let _ = mrow.detail.prepare(mut app, MAIN)
+        let .Some(page) = app.pages.page(id) else { fail std.NotFound {} }
+        assert !page.rows[0].is_empty() && !page.rows[1].is_empty()
+        assert !page.entries.is_empty()
+    }
+}
+
+test "a snooze until the year 3000 stays, and the window sleeps" {
+    let p = data.Prefs.decode(r#"{"refreshMinutes":0,"snoozed":{"far":{"forge":"gitlab","hold":{"until":"time","at":"3000-01-01T00:00:00Z"},
+        "since":"2026-12-22T00:00:00Z","mine":false,"mark":{}}}}"#)?
+    let app = App.new(p, time.TimeZone.utc(), "", false)
+    app.wall = data.Date.from_seconds(1_800_000_000)
+    let _ = poll(mut app, 5)
+    assert app.store.holds.contains("far") && app.store.prefs.snoozed.contains("far") && app.deadline.is_none()
+}
+
+test "a refresh set further off than the clock counts never comes, and a negative one is off" {
+    for minutes in [std.i64.MAX, 307_445_735i64, -1i64, std.i64.MIN] {
+        let app = App.new(data.Prefs { refresh_minutes: minutes }, time.TimeZone.utc(), "", false)
+        let _ = poll(mut app, 5)
+        app.store.jobs.clear()
+        app.store.land(.Queue { fetch: 1, results: [] }, app.wall)
+        let _ = poll(mut app, 86_400_000_000_000)
+        assert !app.store.jobs.any({ j => j is .Queue { .. } }) && app.deadline.is_none()
+    }
+}
+
+namespace mrow.pipeline
+
+test "extreme job logs wrap into complete UTF-8 rows" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let raw = "\x1b[38;2;${t.draw<u64>()};0;1m😺 ${t.utf8(512)}\n${"x".repeat(t.pick(2048))}\r\nlast"
+    let log = sample(raw)
+    let pieces = rows(log.lines,t.pick(1024).to_f32())
+    assert !pieces.is_empty()
+    let cell = 0u64
+    let at = 0u64
+    for r in pieces {
+        assert r.cell == cell && r.start == at
+        let text = log.lines.lines[cell].text
+        assert r.end <= text.len() && text.is_char_boundary(r.end)
+        if r.end == text.len() { cell += 1; at = 0 } else { assert r.end > at; at = r.end }
+    }
+    assert cell == log.lines.lines.len()
+}

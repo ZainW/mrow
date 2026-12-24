@@ -1,0 +1,199 @@
+namespace mrow.panes
+
+const SPRING: ui.motion.Spring = ui.motion.Spring { duration: 0.28, bounce: 0.0 }
+const FRAME_NS: u64 = 16_666_667
+
+pub fn docks(app: mrow.App, l: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) -> mrow.layout.Layout {
+    let token = ui.motion.Token { enter: SPRING, exit: SPRING }
+    let left = v.spring("sidebar-open", if l.sidebar > 0.0 { 1.0 } else { 0.0 }, token)
+    let right = v.spring("ask-open", if l.ask > 0.0 { 1.0 } else { 0.0 }, token)
+    mrow.layout.docked(app, l, left, right)
+}
+
+pub fn presence() -> ui.Style {
+    ui.Style { fade_enter: true, fade_exit: true, transition: .Curve(SPRING), opacity_window: ui.OpacityWindow.new(0.0, 0.15) }
+}
+
+@derive(Copy)
+struct Glide { ask: bool, by: f32, at: u64 }
+
+pub struct State {
+    pub sidebar: kit.Pane = kit.Pane.new(300.0, 240.0, 520.0, 300.0)
+    pub ask: kit.Pane = kit.Pane.new(400.0, 320.0, 680.0, 400.0)
+    strays: u64 = 0
+    pub window: f32 = 0.0
+    glide: Option<Glide> = .None
+    drag_squeezed: bool = false
+    sidebar_was_squeezed: bool = false
+    ask_was_squeezed: bool = false
+}
+
+@derive(Copy)
+pub enum Msg {
+    Act(bool, kit.PaneAct, mrow.layout.Layout)
+    Stray(mrow.layout.Layout)
+}
+
+pub fn State.held(s: State) -> bool { s.sidebar.held || s.ask.held }
+
+pub fn travel(app: mrow.App) -> (bool, f32) {
+    let .Some(g) = app.grips.glide else { return (false, 0.0) }
+    let t = (app.now - std.num.min(g.at, app.now)).to_f32() / 1.0e9 * ui.motion.omega(SPRING)
+    (g.ask, g.by * (1.0 + t) * std.f32.exp(-t))
+}
+
+priv fn pane(app: mrow.App, l: mrow.layout.Layout, ask: bool) -> kit.Pane {
+    let room = l.width - 2.0 * kit.GUTTER - mrow.layout.CARD_FLOOR
+    if ask {
+        let most = std.num.clamp(std.f32.floor(room - (if l.sidebar > 0.0 { l.sidebar } else { kit.GUTTER })), mrow.layout.ASK_NARROWEST, 680.0)
+        return app.grips.ask.within(l.ask, mrow.layout.ASK_NARROWEST, most, data.prefs.ASK_WIDTH.to_f32())
+    }
+    let most = if l.sidebar_capped { mrow.layout.COMPACT_SIDEBAR }
+        else if l.ask > 0.0 { std.num.clamp(std.f32.floor(room - mrow.layout.ASK_NARROWEST), mrow.layout.COMPACT_SIDEBAR, 520.0) }
+        else { 520.0 }
+    app.grips.sidebar.within(l.sidebar, 240.0, most, data.prefs.SIDEBAR_WIDTH.to_f32())
+}
+
+priv fn squeezed(l: mrow.layout.Layout, ask: bool) -> bool { if ask { l.ask_squeezed } else { l.sidebar_capped } }
+
+priv fn put(mut s: mrow.App, l: mrow.layout.Layout, ask: bool, p: kit.Pane, was: f32) {
+    if ask { s.grips.ask = p } else { s.grips.sidebar = p }
+    if p.width == was { return }
+    if ask {
+        if l.ask_squeezed { s.squeezed_ask_width = .Some(p.width) } else { s.ask_width = p.width }
+    } else {
+        if l.sidebar_capped { s.compact_sidebar_width = .Some(p.width) } else { s.sidebar_width = p.width }
+    }
+}
+
+priv fn save(mut s: mrow.App, l: mrow.layout.Layout, ask: bool) {
+    if squeezed(l, ask) { return }
+    if ask {
+        if s.store.prefs.ask_width == s.ask_width.to_f64() { return }
+        s.store.prefs.ask_width = s.ask_width.to_f64()
+    } else {
+        if s.store.prefs.sidebar_width == s.sidebar_width.to_f64() { return }
+        s.store.prefs.sidebar_width = s.sidebar_width.to_f64()
+    }
+    s.store.settings_changed()
+}
+
+priv fn glide(mut s: mrow.App, ask: bool, by: f32) {
+    if by == 0.0 || s.reduced { return }
+    s.grips.glide = .Some(Glide { ask, by, at: s.now })
+    s.panes_move()
+}
+
+priv fn put_back(mut s: mrow.App, l: mrow.layout.Layout, ask: bool) {
+    let p = pane(s, l, ask)
+    let was = p.width
+    let _ = p.apply(.Cancel, ask)
+    put(mut s, l, ask, p, was)
+    glide(mut s, ask, was - p.width)
+}
+
+pub fn let_go(mut s: mrow.App) -> bool {
+    if !s.grips.held() { return false }
+    let l = mrow.layout.settled(s, mrow.MAIN, s.grips.window)
+    put_back(mut s, l, s.grips.ask.held)
+    true
+}
+
+pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    match m {
+        .Act(ask, act, drawn) => {
+            app.grips.window = drawn.width
+            let l = mrow.layout.settled(app, mrow.MAIN, drawn.width)
+            if act is .Cancel { put_back(mut app, l, ask); return }
+            tip(mut app, ask, act)
+            let p = pane(app, l, ask)
+            let was = p.width
+            let release_lost = act is .Grab { .. } && p.held
+            if release_lost { save(mut app, l, ask) }
+            app.grips.strays = 0
+            if act is .Grab { .. } { app.grips.drag_squeezed = squeezed(l, ask) }
+            let settled = p.apply(act, ask)
+            put(mut app, l, ask, p, was)
+            if settled { save(mut app, l, ask) }
+            if act is .Grab { twice: true, .. } { glide(mut app, ask, was - p.width) }
+            else if p.width != was { app.grips.glide = .None }
+        }
+        .Stray(drawn) => {
+            app.grips.strays += 1
+            let release_lost = app.grips.strays >= 2
+            if !release_lost { return }
+            let l = mrow.layout.settled(app, mrow.MAIN, drawn.width)
+            for ask in [false, true] {
+                let p = pane(app, l, ask)
+                if !p.held { continue }
+                let _ = p.apply(.Release, ask)
+                put(mut app, l, ask, p, p.width)
+                save(mut app, l, ask)
+            }
+        }
+    }
+}
+
+pub fn fit(mut s: mrow.App) {
+    if s.grips.window <= 0.0 { return }
+    let l = mrow.layout.settled(s, mrow.MAIN, s.grips.window)
+    let sidebar = l.sidebar > 0.0 && l.sidebar_capped
+    let ask = l.ask > 0.0 && l.ask_squeezed
+    if sidebar != s.grips.sidebar_was_squeezed { s.compact_sidebar_width = .None }
+    if ask != s.grips.ask_was_squeezed { s.squeezed_ask_width = .None }
+    s.grips.sidebar_was_squeezed = sidebar
+    s.grips.ask_was_squeezed = ask
+}
+
+pub fn follow(mut s: mrow.App) -> bool {
+    let changed = false
+    for ask in [false, true] {
+        let p = if ask { s.grips.ask } else { s.grips.sidebar }
+        if !p.held || (if ask { s.asking() } else { s.sidebar_visible }) { continue }
+        let from = p.started()
+        let _ = p.apply(.Cancel, ask)
+        if ask { s.grips.ask = p } else { s.grips.sidebar = p }
+        if !s.grips.drag_squeezed { if ask { s.ask_width = from } else { s.sidebar_width = from } }
+        changed = true
+    }
+    if s.grips.glide is .Some(_) {
+        changed = true
+        if std.f32.abs(travel(s).1) < 0.05 { s.grips.glide = .None } else { s.wake_at(s.now + FRAME_NS) }
+    }
+    changed
+}
+
+priv fn tip(mut s: mrow.App, ask: bool, act: kit.PaneAct) {
+    let id = ui.key("divider-tip").index(if ask { 1 } else { 0 }).bits
+    let none: Vec<str> = []
+    match act {
+        .Over { on: true, at, at_ns } => {
+            s.tips.apply(.Show { id, anchor: at, text: "Drag to resize", keys: move none, at_ns, focus: false })
+            s.tips.row("Double-click for the default width", [])
+        }
+        .Focus { on: true, at, at_ns } => {
+            s.tips.apply(.Show { id, anchor: at, text: "Resize with the arrow keys", keys: move none, at_ns, focus: true })
+            s.tips.row("Default width", mrow.actions.caps("enter", s.mac_keys))
+        }
+        .Over { on: false, at_ns, .. } | .Focus { on: false, at_ns, .. } => s.tips.apply(.Hide { id, at_ns })
+        _ => {}
+    }
+}
+
+pub fn view(app: mrow.App, layout: mrow.layout.Layout, ask: bool, mut v: ui.View<mrow.Msg>) {
+    let p = kit.pal_for(app.dark, if app.dark { app.store.prefs.dark_theme } else { app.store.prefs.light_theme })
+    let window = layout.window
+    let l = mrow.layout.settled(app, window, layout.width)
+    let size = pane(app, l, ask)
+    size.controls = if ask { v.scope_id().child("ask-slot").child("ask-column") } else { mrow.sidebar.id() }
+    v.row(if ask { "ask-edge" } else { "sidebar-edge" }, ui.Box { w: .Fixed(0.0), h: .Fill, justify: if ask { .End } else { .Center }, pad: ui.Insets { bottom: kit.GUTTER } }) { mut v =>
+        kit.divider(mut v, p, "divider", size, if ask { "Resize Ask" } else { "Resize Sidebar" },
+            "Resize with the arrow keys. Default width ${mrow.actions.written("enter", app.mac_keys)}") { act => .Panes(window, .Act(ask, act, l)) }
+    }
+}
+
+pub fn watch(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) {
+    if !app.grips.held() || layout.window != mrow.MAIN { return }
+    v.col("grip-watch", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v => v.decorative() }
+    v.on_input { move e => if e.kind is .Move { ui.Reply.Send(.Panes(layout.window, .Stray(layout))) } else { ui.Reply.Pass } }
+}

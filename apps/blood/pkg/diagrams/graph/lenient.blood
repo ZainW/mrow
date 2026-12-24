@@ -1,0 +1,17 @@
+namespace diagrams
+
+pub struct Reader { priv skipping: u64 = 0, priv skipped: Skipped = Skipped {} }
+
+pub fn Reader.skip(mut r: Reader,s: str) -> bool {
+    if r.skipping == 0 { return false }
+    if s == "}" { r.skipping -= 1 }
+    else if s.ends_with("{") { r.skipping += 1 }
+    true
+}
+
+pub fn Reader.reject(mut r: Reader,line: u64,s: str) {
+    r.skipped.record(line,s)
+    if s.ends_with("{") { r.skipping = 1 }
+}
+
+pub fn Reader.no_items(r: Reader,kind: str) -> Error { r.skipped.no_items(kind) }

@@ -1,0 +1,230 @@
+namespace mrow
+
+struct Board { left: str = "", first: u64 = 0, end: u64 = 0, count: u64 = 0 }
+
+fn Board.draw(b: Board, mut v: ui.View<Msg>) {
+    v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if b.left.contains("a") { b.stop(mut v, "a") }
+        v.col("box", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            for key in ["b", "c", "d"] { if b.left.contains(key) { b.stop(mut v, key) } }
+        }
+        if b.count > 0 {
+            v.list("rows", ui.Box { w: .Fill, h: .Fill }, ui.ListAt { first: b.first, end: b.end, anchor: b.first, top: 0.0, sticky: .None, count: b.count }) { mut v =>
+                for i in b.first..b.end { v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v => b.stop(mut v, "row") } }
+            }
+        }
+    }
+}
+
+fn Board.stop(_b: Board, mut v: ui.View<Msg>, key: str) {
+    v.row(key, ui.Box { w: .Fixed(80.0), h: .Fixed(20.0) }) { mut v => kit.press(mut v, .Actions(MAIN, .Escape), key, 0u8, "") }
+}
+
+fn Board.show(b: Board, mut w: ui.Scene<Msg>) {
+    for _ in 0..3u64 {
+        w.invalidate()
+        let _ = w.step_with(b, mut ui.FakeShell {}, ui.OutlineText {}) { b, v => b.draw(mut v) }
+    }
+}
+
+fn Board.focus(mut b: Board, mut w: ui.Scene<Msg>, id: ui.Id) {
+    w.input_with(mut b, .Focus { id }, { b, v => b.draw(mut v) }) { _b, move _m, move cmds => move cmds }
+}
+
+priv fn stop_id(key: str) -> ui.Id { if key == "a" { ui.key("page").child("a") } else { ui.key("page").child("box").child(key) } }
+priv fn row_id(i: u64) -> ui.Id { ui.key("page").child("rows").index(i).child("row") }
+priv fn own_app() -> App { App.new(data.Prefs {}, time.TimeZone.utc(), "", true) }
+
+priv fn heir_node(d: Stage, role: str, name: str) -> ui.Id fails { Invalid } {
+    for e in d.elements() {
+        if e.role != role || !e.label.starts_with(name) || e.rect[0] < 300.0 { continue }
+        return try { ui.Id { bits: std.num.parse_u64(e.path[(e.path.rfind("#")? + 1)..].clone())? } } catch { _ => fail Invalid { message: "no ID in ${e.path}" } }
+    }
+    fail Invalid { message: "no $role $name" }
+}
+
+priv fn heir_name(d: Stage) -> str {
+    for e in d.elements() { if e.focused { return e.label.clone() } }
+    "nowhere"
+}
+
+test "a box or a tab that closes with the keyboard in it hands it to the next stop, as Rust does" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for (scene, box) in [("ask", "How can I help"), ("edit-request", "Description of the"), ("edit-comment", "Edit your comment")] {
+            let d = stage(scene)?
+            d.focus(heir_node(d, "textbox", box)?)
+            assert heir_name(d).starts_with(box)
+            d.press(.Char('w'), ui.Mods { cmd: true })
+            assert heir_name(d) == "Resize Sidebar" && !d.w.focus_visible()
+            assert !d.app.grips.sidebar.focused && d.app.tips.target == 0
+            d.hit(.Right)
+            assert d.app.grips.sidebar.focused && d.w.focus_visible()
+            d.close()
+        }
+        let d = stage("edit-comment")?
+        d.focus(heir_node(d, "textbox", "Edit your comment")?)
+        d.hit(.Escape)
+        assert heir_name(d) == "Edit" && !d.w.focus_visible()
+        d.close()
+    }
+}
+
+test "the ring shows after it only if the keys were moving the keyboard about" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for (key, ringed) in [(ui.KeyIn.Left, true), (.Home, true), (.Char('x'), false), (.Backspace, false)] {
+            let d = stage("ask")?
+            d.focus(mrow.ask.composer_id())
+            d.typed("why")
+            d.hit(key)
+            d.press(.Char('w'), ui.Mods { cmd: true })
+            assert heir_name(d) == "Resize Sidebar" && d.w.focus_visible() == ringed
+            d.close()
+        }
+    }
+}
+
+test "a stop out of view gets a claim and no scroll, and Tab goes on from it" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("line-comment")?
+        let id = d.selected()
+        d.focus(heir_node(d, "textbox", "Comment on line")?)
+        let at = d.app.pages.scroll(id, d.app.tab(id)).get()?.rows.offset()
+        d.hit(.Escape)
+        assert d.w.focused().is_none() && d.app.pages.walk.away
+        assert d.app.pages.scroll(id, d.app.tab(id)).get()?.rows.offset() == at
+        d.hit(.Tab)
+        assert heir_name(d) == "Delete" && d.w.focus_visible()
+        d.close()
+    }
+}
+
+test "a row scrolled out of view keeps its claim on the keyboard" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("thread-line")?
+        let reply = heir_node(d, "button", "Reply")?
+        d.focus(reply)
+        assert d.w.focused() == reply
+        for _ in 0..40u64 { d.send(.Wheel { x: 800.0, y: 500.0, dy: 120.0 }) }
+        assert d.w.focused().is_none() || d.w.focused() == reply
+        for _ in 0..80u64 { d.send(.Wheel { x: 800.0, y: 500.0, dy: -120.0 }); if d.w.focused() == reply { break } }
+        assert d.w.focused() == reply
+        d.close()
+    }
+}
+
+test "a row that a list doesn't build isn't gone, and one taken out of it is" {
+    let app = own_app()
+    for (count, first, lost) in [(9u64, 3u64, false), (2u64, 0u64, true)] {
+        let w = ui.Scene.open<Msg>(64, 300.0, 300.0)
+        defer w.close()
+        let b = Board { end: 3, count: 9 }
+        b.show(mut w)
+        b.focus(mut w, row_id(2))
+        assert w.focused() == row_id(2)
+        mrow.heir.note(mut app, MAIN, w, .None)
+        Board { first, end: std.num.min<u64>(first + 3, count), count }.show(mut w)
+        assert w.focused().is_none()
+        let to = mrow.heir.of(mut app, MAIN, w, .None)
+        if lost { assert to == .Some(row_id(1)) } else { assert to.is_none() }
+        assert mrow.heir.of(mut app, MAIN, w, .None).is_none()
+    }
+}
+
+test "the next stop in the nearest container left, then the one before, then further out, then nobody" {
+    let app = own_app()
+    for (left, to) in [("abd", "d"), ("ab", "b"), ("a", "a"), ("", "")] {
+        let w = ui.Scene.open<Msg>(64, 300.0, 300.0)
+        defer w.close()
+        let b = Board { left: "abcd" }
+        b.show(mut w)
+        b.focus(mut w, stop_id("c"))
+        assert w.focused() == stop_id("c")
+        mrow.heir.note(mut app, MAIN, w, .None)
+        Board { left: left.clone() }.show(mut w)
+        let found = mrow.heir.of(mut app, MAIN, w, .None)
+        if to.is_empty() { assert found.is_none() && app.stood.is_empty() } else { assert found == .Some(stop_id(to)) }
+    }
+}
+
+test "a control that's still there keeps the keyboard through what changes round it" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("to-review")?
+        let id = d.selected()
+        let at = heir_node(d, "button", "Approve")?
+        d.focus(at)
+        let was = d.app.store.diffs.remove(id)
+        d.settle()
+        assert d.w.focused() == at
+        if was is .Some(diff) { d.app.store.diffs.insert(id.clone(), move diff) }
+        d.settle()
+        assert d.w.focused() == at
+        d.focus(mrow.sidebar.list_id())
+        for a in mut d.app.store.accounts { if a.open.len() > 1 { let _ = a.open.pop()? } }
+        d.settle()
+        assert d.w.focused() == mrow.sidebar.list_id()
+        d.close()
+    }
+}
+
+test "a sheet, a panel and a menu hand the keyboard back themselves, or nowhere when that's gone" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for cmd in [mrow.actions.Cmd.Palette, .Settings, .Inbox] {
+            let d = stage("ask")?
+            d.focus(mrow.ask.composer_id())
+            let fx = Fx {}
+            mrow.actions.dispatch(mut d.app, cmd, mut fx)
+            d.settle()
+            assert d.w.focused() != mrow.ask.composer_id()
+            d.hit(.Escape)
+            assert d.w.focused() == mrow.ask.composer_id()
+            mrow.actions.dispatch(mut d.app, cmd, mut fx)
+            d.settle()
+            d.app.set_ask_visible(false)
+            d.settle()
+            d.hit(.Escape)
+            assert d.w.focused().is_none()
+            d.close()
+        }
+        let d = stage("to-review")?
+        d.press(.Char('i'), ui.Mods { cmd: true, shift: true })
+        d.hit(.Tab)
+        d.hit(.Escape)
+        assert heir_name(d).starts_with("Inbox") && d.w.focus_visible()
+        d.close()
+    }
+}
+
+test "each window's keyboard is its own" {
+    let app = own_app()
+    let a = ui.Scene.open<Msg>(64, 300.0, 300.0)
+    defer a.close()
+    let b = ui.Scene.open<Msg>(64, 300.0, 300.0)
+    defer b.close()
+    let all = Board { left: "abcd" }
+    all.show(mut a)
+    all.show(mut b)
+    all.focus(mut a, stop_id("c"))
+    all.focus(mut b, stop_id("b"))
+    mrow.heir.note(mut app, 1, a, .None)
+    mrow.heir.note(mut app, 2, b, .None)
+    Board { left: "ab" }.show(mut a)
+    mrow.landing.on(mut app, 2, stop_id("d"))
+    assert mrow.landing.step(mut app, 1, mut a) is .Land { to, .. } && to == stop_id("b")
+    assert b.focused() == stop_id("b") && app.landing is .Some(ask) && ask.window == 2
+    assert app.stood.len() == 1 && mrow.heir.of(mut app, 2, b, .None).is_none()
+}
+
+test "a window at rest stays at rest with the keyboard on a control or nowhere" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("ask")?
+        for on in [mrow.ask.composer_id(), ui.Id.none()] {
+            d.focus(on)
+            assert !laid(mut d.app, MAIN, mut d.w) && !laid(mut d.app, MAIN, mut d.w)
+        }
+        d.focus(mrow.ask.composer_id())
+        d.press(.Char('w'), ui.Mods { cmd: true })
+        assert heir_name(d) == "Resize Sidebar"
+        assert !laid(mut d.app, MAIN, mut d.w) && !laid(mut d.app, MAIN, mut d.w)
+        d.close()
+    }
+}

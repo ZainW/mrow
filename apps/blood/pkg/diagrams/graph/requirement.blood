@@ -1,0 +1,188 @@
+namespace diagrams
+
+priv struct Req {
+    priv name: str
+    priv kind: str = ""
+    priv fields: Vec<str> = []
+    priv style: NodeStyle = NodeStyle {}
+}
+
+priv struct Requirements {
+    priv dir: Dir = .Down
+    priv nodes: Vec<Req> = []
+    priv edges: Vec<Edge> = []
+}
+
+priv fn req_start(s: str) -> Option<(str, str)> {
+    for (w, kind) in [
+        ("requirement", "Requirement"),
+        ("functionalRequirement", "Functional Requirement"),
+        ("interfaceRequirement", "Interface Requirement"),
+        ("performanceRequirement", "Performance Requirement"),
+        ("physicalRequirement", "Physical Requirement"),
+        ("designConstraint", "Design Constraint"),
+        ("element", "Element")
+    ] {
+        if word(s, w) is .Some(rest) { return .Some((kind.clone(), rest)) }
+    }
+    .None
+}
+
+priv fn req_titled(prefix: str, s: str) -> str {
+    let out = std.text.with_capacity(prefix.len()+s.len())
+    out.push(prefix)
+    for (i, c) in s.char_indices() {
+        if i == 0 { out.push(req_upper(c)) }
+        else if c == 0x130 { out.push("i\u{307}") }
+        else { out.push_char(std.text.lower_char(std.text.Char(c))) }
+    }
+    out
+}
+
+// Rust uses full, locale-independent casing. Blood's scalar mappings omit the
+// expansions in Unicode SpecialCasing.txt, including the Greek iota subscripts.
+priv fn req_upper(c: u32) -> str {
+    if c >= 0x1f80 && c <= 0x1faf {
+        let base: u32 = if c < 0x1f90 { 0x1f08 } else if c < 0x1fa0 { 0x1f28 } else { 0x1f68 }
+        let letter = std.text.from_scalar(base + c % 8)
+        return "${letter}Ι"
+    }
+    match c {
+        0xdf => "SS", 0x149 => "\u{2bc}N", 0x1f0 => "J\u{30c}",
+        0x1e96 => "H\u{331}", 0x1e97 => "T\u{308}", 0x1e98 => "W\u{30a}",
+        0x1e99 => "Y\u{30a}", 0x1e9a => "A\u{2be}",
+        0xfb00 => "FF", 0xfb01 => "FI", 0xfb02 => "FL",
+        0xfb03 => "FFI", 0xfb04 => "FFL", 0xfb05 | 0xfb06 => "ST",
+        0x587 => "ԵՒ", 0xfb13 => "ՄՆ", 0xfb14 => "ՄԵ",
+        0xfb15 => "ՄԻ", 0xfb16 => "ՎՆ", 0xfb17 => "ՄԽ",
+        0x1f50 => "Υ\u{313}", 0x1f52 => "Υ\u{313}\u{300}",
+        0x1f54 => "Υ\u{313}\u{301}", 0x1f56 => "Υ\u{313}\u{342}",
+        0x1fb6 => "Α\u{342}", 0x1fc6 => "Η\u{342}", 0x1ff6 => "Ω\u{342}",
+        0x1fd2 => "Ι\u{308}\u{300}", 0x390 | 0x1fd3 => "Ι\u{308}\u{301}",
+        0x1fd6 => "Ι\u{342}", 0x1fd7 => "Ι\u{308}\u{342}",
+        0x1fe2 => "Υ\u{308}\u{300}", 0x3b0 | 0x1fe3 => "Υ\u{308}\u{301}",
+        0x1fe4 => "Ρ\u{313}", 0x1fe6 => "Υ\u{342}", 0x1fe7 => "Υ\u{308}\u{342}",
+        0x1fb3 | 0x1fbc => "ΑΙ", 0x1fc3 | 0x1fcc => "ΗΙ", 0x1ff3 | 0x1ffc => "ΩΙ",
+        0x1fb2 => "\u{1fba}Ι", 0x1fb4 => "ΆΙ", 0x1fb7 => "Α\u{342}Ι",
+        0x1fc2 => "\u{1fca}Ι", 0x1fc4 => "ΉΙ", 0x1fc7 => "Η\u{342}Ι",
+        0x1ff2 => "\u{1ffa}Ι", 0x1ff4 => "ΏΙ", 0x1ff7 => "Ω\u{342}Ι",
+        _ => std.text.from_scalar(std.text.upper_char(std.text.Char(c)))
+    }
+}
+
+priv fn req_field(s: str) -> Option<str> {
+    let .Ok(parts) = try s.split_once(":") else { return .None }
+    let v = clean_quoted(parts.after)
+    match std.text.ascii_lower_str(trim_unicode(parts.before).to_owned()) {
+        "id" => .Some("ID: $v"),
+        "text" => .Some("Text: $v"),
+        "risk" => .Some(req_titled("Risk: ", v)),
+        "verifymethod" => .Some(req_titled("Verification: ", v)),
+        "type" => .Some("Type: $v"),
+        "docref" => .Some("Doc Ref: $v"),
+        _ => .None
+    }
+}
+
+priv fn parse_requirement(kind: str, _header: SourceLine, body: [SourceLine], max_items: u64) -> Requirements fails { Error } {
+    let d = Requirements {}
+    let ids: Map<str, u64> = []
+    let styles = StyleSheet {}
+    let open: Option<u64> = .None
+    let skipped = Skipped {}
+    let fields: u64 = 0
+    let max_fields = std.u64.saturating_mul(max_items, 4)
+    for line in body {
+        let s = line.text
+        if open is .Some(i) {
+            let closes = s.ends_with("}")
+            let end = if closes { s.len()-1 } else { s.len() }
+            if req_field(s[..end]) is .Some(row) {
+                fields += 1
+                if fields > max_fields { fail item_limit(kind, max_fields, "members") }
+                d.nodes[i].fields.push(row)
+            }
+            if closes { open = .None }
+            continue
+        }
+        if word(s, "direction") is .Some(rest) {
+            d.dir = Dir.parse(rest) ?? d.dir
+        } else if word(s, "classDef") is .Some(rest) {
+            let _ = styles.class_def(rest)
+        } else if word(s, "class") is .Some(rest) {
+            if sheet_rule(rest) is .Some((names, class)) {
+                for n in names.split(",") { styles.add_class(clean_quoted(n), trim_unicode(class)) }
+            }
+        } else if word(s, "style") is .Some(rest) {
+            if sheet_rule(rest) is .Some((names, props)) {
+                let st = parse_style_props(props)
+                for n in names.split(",") { styles.add_style(clean_quoted(n), st) }
+            }
+        } else if req_start(s) is .Some((ty, rest)) {
+            if !rest.ends_with("{") || trim_unicode(rest[..rest.len()-1]).is_empty() {
+                skipped.record(line.line, s)
+                continue
+            }
+            let i = req_node(mut d, mut ids, mut styles, trim_unicode(rest[..rest.len()-1]))
+            d.nodes[i].kind = ty
+            open = .Some(i)
+        } else if req_relation(s) is .Some((from, rel, to)) {
+            let a = req_node(mut d, mut ids, mut styles, from)
+            let b = req_node(mut d, mut ids, mut styles, to)
+            let contains = rel == "contains"
+            d.edges.push(Edge {
+                from:a, to:b, label:.Some("«$rel»"),
+                line:if contains { .Solid } else { .Dotted },
+                start:if contains { .Contains } else { .None },
+                end:if contains { .None } else { .Arrow }
+            })
+        } else {
+            skipped.record(line.line, s)
+        }
+        if d.nodes.len() + d.edges.len() > max_items { fail item_limit(kind, max_items) }
+    }
+    for node in mut d.nodes { node.style = styles.get(node.name) }
+    if d.nodes.is_empty() { fail skipped.no_items(kind) }
+    d
+}
+
+// The node a name refers to, possibly quoted or followed by :::class.
+priv fn req_node(mut d: Requirements, mut ids: Map<str, u64>, mut styles: StyleSheet, raw: str) -> u64 {
+    let at = raw.find(":::") ?? raw.len()
+    let name = clean_quoted(raw[..at])
+    if at < raw.len() { styles.add_class(name, trim_unicode(raw[at+3..])) }
+    if ids.lookup(name) is .Some(i) { return i }
+    let i = d.nodes.len()
+    ids.insert(name.clone(), i)
+    d.nodes.push(Req { name })
+    i
+}
+
+// `a - satisfies -> b` and `b <- satisfies - a` both point from a to b.
+priv fn req_relation(s: str) -> Option<(str, str, str)> {
+    let (from, mid, to) = if (try s.split_once("->")) is .Ok(right) {
+        let .Ok(left) = try right.before.rsplit_once("-") else { return .None }
+        (trim_unicode(left.before).to_owned(), trim_unicode(left.after).to_owned(), trim_unicode(right.after).to_owned())
+    } else {
+        let .Ok(left) = try s.split_once("<-") else { return .None }
+        let .Ok(right) = try left.after.split_once("-") else { return .None }
+        (trim_unicode(right.after).to_owned(), trim_unicode(right.before).to_owned(), trim_unicode(left.before).to_owned())
+    }
+    if from.is_empty() || to.is_empty() { return .None }
+    let rel = std.text.ascii_lower_str(mid)
+    match rel {
+        "contains" | "copies" | "derives" | "satisfies" | "verifies" | "refines" | "traces" => .Some((from, rel, to)),
+        _ => .None
+    }
+}
+
+priv const REQ_SPACING: Spacing = Spacing { node:40.0, rank:56.0, cluster:16.0 }
+
+priv fn draw_requirement(d: Requirements, paint: Style, metric: Run -> Size) -> Option<Scene> {
+    let nodes: Vec<DrawNode> = []
+    for r in d.nodes {
+        let stereo: Option<str> = if r.kind.is_empty() { .None } else { .Some(r.kind.clone()) }
+        nodes.push(class_box(stereo, r.name, r.fields, [], .None, r.style, paint, metric))
+    }
+    draw_layered(d.dir, nodes, d.edges, [], REQ_SPACING, paint, metric)
+}

@@ -1,0 +1,306 @@
+namespace data
+
+priv fn run_disk(mut store: Store)
+    needs { Cli, Crawl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    for job in std.mem.take(mut store.jobs) {
+        if job is .SaveQueue { .. } | .SaveDetail { .. } | .ReadDetail { .. } { store.land(run_job(job.clone()), data.samples.now()) }
+    }
+}
+
+priv fn disk() -> data.cache.Disk { data.cache.Disk { dir: "/saved" } }
+
+priv fn launch(snapshot: Option<data.inbox.Snapshot>) -> Store
+    needs { Cli, Crawl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let prefs = data.store_samples.prefs()
+    prefs.inbox_snapshot = snapshot.clone()
+    let store = Store.new(prefs, time.TimeZone.utc())
+    store.restore(disk(), disk().read_queue(), data.samples.now())
+    run_disk(mut store)
+    store
+}
+
+priv fn fetch(mut store: Store, accounts: [Account])
+    needs { Cli, Crawl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let number: u64 = start_refresh(mut store)
+    store.land(.Queue { fetch: number, results: queue_of(accounts) }, data.samples.now())
+    write_kept(mut store)
+}
+
+priv fn write_kept(mut store: Store)
+    needs { Cli, Crawl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    for job in store.jobs {
+        if job is .SaveQueue { .. } | .SaveDetail { .. } { let _ = run_job(job.clone()) }
+    }
+    store.jobs.retain { j => !(j is .SaveQueue { .. } | .SaveDetail { .. }) }
+}
+
+priv fn land_threads(mut store: Store, id: str, move threads: Vec<Discussion>) {
+    let request: u64 = store.requests.lookup(threads_key(id)) ?? 0
+    store.land(.Threads { id: id.clone(), request, result: .Ok(Threads { threads }) }, data.samples.now())
+}
+
+priv fn land_files(mut store: Store, id: str, move files: Vec<FileDiff>) {
+    let request: u64 = store.requests.lookup(diffs_key(id)) ?? 0
+    store.land(.Diffs { id: id.clone(), request, result: .Ok(Diffs { files }) }, data.samples.now())
+}
+
+priv fn touched(accounts: [Account], id: str, at: Date) -> Vec<Account> {
+    let out: Vec<Account> = []
+    for a in accounts { out.push(a.clone()) }
+    for a in mut out {
+        for m in mut a.open {
+            if m.id == id { m.updated_at = at }
+        }
+        for m in mut a.mine {
+            if m.id == id { m.updated_at = at }
+        }
+    }
+    out
+}
+
+test "restore lands a matching detail or asks the forge before workers start" {
+    let tape = data.cli.Tape.new([])
+    defer std.sync.Shared.release_mutex(move tape)
+    provide { std.sys.SystemProcess, std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.tasks.Tasks.Deterministic, Crawl.Only(1), Cli.Tape(tape) } {
+        let original = launch(.None)
+        fetch(mut original, data.store_samples.accounts())
+        let id = original.selected_id.clone().get()?
+        let empty = Store.new(data.store_samples.prefs(), time.TimeZone.utc())
+        empty.restore(disk(), disk().read_queue(), data.samples.now())
+        assert empty.diffs.contains(id) && empty.discussions.contains(id)
+        land_files(mut original, id, data.store_samples.files_of("214"))
+        land_threads(mut original, id, data.store_samples.threads_of("214"))
+        write_kept(mut original)
+        let cached = Store.new(data.store_samples.prefs(), time.TimeZone.utc())
+        cached.restore(disk(), disk().read_queue(), data.samples.now())
+        assert cached.files(id).is_some() && cached.threads(id).is_some()
+        assert !cached.jobs.any({ j => j is .ReadDetail { .. } })
+    }
+}
+
+test "a reload after a change is kept only once both halves land" {
+    let tape = data.cli.Tape.new([])
+    defer std.sync.Shared.release_mutex(move tape)
+    provide { std.sys.SystemProcess, std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.tasks.Tasks.Deterministic, Crawl.Only(1), Cli.Tape(tape) } {
+        let accounts = data.store_samples.accounts()
+        let store = launch(.None)
+        fetch(mut store, accounts)
+        let id: str = store.selected_id.clone().get()?
+        land_files(mut store, id, data.store_samples.files_of("214"))
+        land_threads(mut store, id, data.store_samples.threads_of("214"))
+        write_kept(mut store)
+        let before: Date = store.item(id).get()?.updated_at
+        assert disk().read_detail(id, before) is .Some(_)
+
+        let after: Date = before.plus(5 * 60 * SECOND_MS)
+        fetch(mut store, touched(accounts, id, after))
+        land_threads(mut store, id, data.store_samples.threads_of("214"))
+        write_kept(mut store)
+        assert disk().read_detail(id, after) is .None
+        land_files(mut store, id, data.store_samples.files_of("214"))
+        write_kept(mut store)
+        assert disk().read_detail(id, after) is .Some(_)
+    }
+}
+
+test "kept lists remember the host setting they were fetched under" {
+    let tape = data.cli.Tape.new([])
+    defer std.sync.Shared.release_mutex(move tape)
+    provide { std.sys.SystemProcess, std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.tasks.Tasks.Deterministic, Crawl.Only(1), Cli.Tape(tape) } {
+        let store = launch(.None)
+        fetch(mut store, data.store_samples.accounts())
+        store.prefs.hostname = "gitlab.other.example"
+        store.save_now(data.samples.now())
+        write_kept(mut store)
+        assert disk().read_queue().get()?.accounts.get(.Gitlab).get()?.host == ""
+    }
+}
+
+test "a launch opens on what the last refresh showed until the next lands" {
+    let tape = data.cli.Tape.new([])
+    defer std.sync.Shared.release_mutex(move tape)
+    provide { std.sys.SystemProcess, std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.tasks.Tasks.Deterministic, Crawl.Only(1), Cli.Tape(tape) } {
+        let accounts = data.store_samples.accounts()
+        let first = launch(.None)
+        assert first.accounts.is_empty() && !first.from_cache()
+        fetch(mut first, accounts)
+        let id: str = first.selected_id.clone().get()?
+        land_files(mut first, id, data.store_samples.files_of("214"))
+        land_threads(mut first, id, data.store_samples.threads_of("214"))
+        write_kept(mut first)
+        let saved = disk().read_queue().get()?
+        assert saved.version == data.cache.VERSION && saved.selected == .Some(id.clone())
+
+        let next = launch(.None)
+        assert next.from_cache()
+        assert next.accounts == first.accounts
+        assert next.selected_id == .Some(id.clone())
+        assert next.files(id).get()?.len() == 3 && next.threads(id).get()?.len() == 6
+
+        let later = accounts.clone()
+        later[0].open = [accounts[0].open[0].clone()]
+        fetch(mut next, later)
+        assert !next.from_cache()
+        assert next.accounts[0].open.len() == 1
+        assert disk().read_queue().get()?.accounts.get(.Gitlab).get()?.open.len() == 1
+    }
+}
+
+test "a launch loads instead of showing details that may be out of date" {
+    let tape = data.cli.Tape.new([])
+    defer std.sync.Shared.release_mutex(move tape)
+    provide { std.sys.SystemProcess, std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.tasks.Tasks.Deterministic, Crawl.Only(1), Cli.Tape(tape) } {
+        let accounts = data.store_samples.accounts()
+        let first = launch(.None)
+        fetch(mut first, accounts)
+        let id: str = first.selected_id.clone().get()?
+        land_files(mut first, id, data.store_samples.files_of("214"))
+        land_threads(mut first, id, data.store_samples.threads_of("214"))
+        write_kept(mut first)
+
+        let saved = disk().read_queue().get()?
+        let gitlab = saved.accounts.get(.Gitlab).get()?
+        for m in mut gitlab.open {
+            if m.id == id { m.updated_at = m.updated_at.plus(5 * 60 * SECOND_MS) }
+        }
+        saved.accounts.set(.Gitlab, gitlab)
+        disk().write_queue(saved)?
+        let next = launch(.None)
+        assert next.selected_id == .Some(id.clone())
+        assert is_on_its_way(next.diffs, id) && is_on_its_way(next.discussions, id)
+    }
+}
+
+test "a launch with a broken file opens empty and its refresh writes over it" {
+    let tape = data.cli.Tape.new([])
+    defer std.sync.Shared.release_mutex(move tape)
+    provide { std.sys.SystemProcess, std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.tasks.Tasks.Deterministic, Crawl.Only(1), Cli.Tape(tape) } {
+        std.sys.Fs.make_dir_all("/saved")?
+        std.sys.Fs.write(disk().queue_file(), std.bytes.of_str("not json"))?
+        let store = launch(.None)
+        assert store.accounts.is_empty() && !store.from_cache()
+        fetch(mut store, data.store_samples.accounts())
+        assert disk().read_queue().get()?.version == data.cache.VERSION
+    }
+}
+
+test "details read from disk before a refresh dont land after it" {
+    let tape = data.cli.Tape.new([])
+    defer std.sync.Shared.release_mutex(move tape)
+    provide { std.sys.SystemProcess, std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.tasks.Tasks.Deterministic, Crawl.Only(1), Cli.Tape(tape) } {
+        let accounts = data.store_samples.accounts()
+        let now = data.samples.now()
+        let store = launch(.None)
+        fetch(mut store, accounts)
+        let here: str = store.selected_id.clone().get()?
+        let other: str = data.store_samples.id_of(store, .Gitlab, "231")
+        disk().write_detail(other, data.cache.Detail { updated_at: store.item(other).get()?.updated_at, files: data.store_samples.files_of("231"), refs: .None, threads: data.store_samples.threads_of("90") })?
+        store.jobs = []
+        store.select(.Some(other.clone()), now)
+        let read: Job = store.jobs[store.jobs.find_index({ j => j is .ReadDetail { .. } }).get()?].clone()
+        store.select(.Some(here), now)
+        fetch(mut store, accounts)
+        store.land(run_job(move read), now)
+        assert store.files(other) is .None && store.threads(other) is .None
+        store.jobs = []
+        store.select(.Some(other.clone()), now)
+        assert store.jobs.any({ j => j is .Diffs { item, .. } && item.id == other })
+        run_disk(mut store)
+        assert store.files(other) is .Some(_) && store.threads(other) is .Some(_)
+    }
+}
+
+test "an edit the forge hasnt taken isnt kept" {
+    let tape = data.cli.Tape.new([])
+    defer std.sync.Shared.release_mutex(move tape)
+    provide { std.sys.SystemProcess, std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.tasks.Tasks.Deterministic, Crawl.Only(1), Cli.Tape(tape) } {
+        let accounts = data.store_samples.accounts()
+        let store = launch(.None)
+        fetch(mut store, accounts)
+        let item: MergeRequest = accounts[0].mine[0].clone()
+        let _ = store.edit_request(item, Wording.of(item), "Mine", item.description)
+        let _ = store.edit_request(item, Wording.of(item), "Mine, again", item.description)
+        fetch(mut store, accounts)
+        assert store.item(item.id).get()?.title == "Mine, again"
+        assert disk().read_queue().get()?.accounts.get(.Gitlab).get()?.mine[0] == item
+        std.sys.Fs.write(disk().queue_file(), std.bytes.of_str("gone"))?
+        store.save_now(data.samples.now())
+        write_kept(mut store)
+        assert disk().read_queue().get()?.accounts.get(.Gitlab).get()?.mine[0] == item
+
+        let next = launch(.None)
+        let _ = next.edit_request(item, Wording.of(item), "Mine", item.description)
+        assert answer(mut next, .None)
+        next.save_now(data.samples.now())
+        write_kept(mut next)
+        assert disk().read_queue().get()?.accounts.get(.Gitlab).get()?.mine[0].title == "Mine"
+    }
+}
+
+priv fn is_kept_resolved(store: Store, id: str) -> bool needs { std.sys.Fs } {
+    let .Some(item) = store.item(id) else { return false }
+    let .Some(detail) = disk().read_detail(id, item.updated_at) else { return false }
+    detail.threads[0].notes[0].resolved == .Some(true)
+}
+
+test "a resolve the forge hasnt taken isnt kept" {
+    for refused in [false, true] {
+        let tape = data.cli.Tape.new([])
+        defer std.sync.Shared.release_mutex(move tape)
+        provide { std.sys.SystemProcess, std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.tasks.Tasks.Deterministic, Crawl.Only(1), Cli.Tape(tape) } {
+            let accounts = data.store_samples.accounts()
+            let store = launch(.None)
+            fetch(mut store, accounts)
+            let id: str = store.selected_id.clone().get()?
+            let item: MergeRequest = store.item(id).get()?.to_owned()
+            let note = data.store_samples.note(1, data.store_samples.robin(), "Does this count rows it would skip?", 2, .None)
+            let thread = data.store_samples.thread("t1", false, [note])
+            land_files(mut store, id, data.store_samples.files_of("214"))
+            land_threads(mut store, id, [thread.clone()])
+            write_kept(mut store)
+            assert disk().read_detail(id, item.updated_at) is .Some(_) && !is_kept_resolved(store, id)
+
+            store.set_resolved(item, thread, true)
+            fetch(mut store, accounts)
+            land_threads(mut store, id, [thread.clone()])
+            land_files(mut store, id, data.store_samples.files_of("231"))
+            write_kept(mut store)
+            assert store.threads(id).get()?[0].notes[0].resolved == .Some(true) && !is_kept_resolved(store, id)
+            assert answer(mut store, if refused { .Some("no") } else { .None })
+            write_kept(mut store)
+            assert is_kept_resolved(store, id) == !refused
+        }
+    }
+}
+
+test "opening filled brings no news and hides none" {
+    let tape = data.cli.Tape.new([])
+    defer std.sync.Shared.release_mutex(move tape)
+    provide { std.sys.SystemProcess, std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.tasks.Tasks.Deterministic, Crawl.Only(1), Cli.Tape(tape) } {
+        let accounts = data.store_samples.accounts()
+        let first = launch(.None)
+        fetch(mut first, accounts)
+        assert first.inbox.is_empty()
+        let snapshot = first.prefs.inbox_snapshot.clone()
+        assert snapshot is .Some(_)
+
+        let next = launch(snapshot)
+        assert next.from_cache() && next.inbox.is_empty() && next.prefs.inbox_snapshot == snapshot
+        fetch(mut next, accounts)
+        assert next.inbox.is_empty()
+
+        let later = accounts.clone()
+        let asked: MergeRequest = accounts[0].open[0].clone()
+        asked.id = "gitlab:fieldnotes/ledger!999"
+        asked.iid = "999"
+        asked.requested_at = data.samples.now()
+        asked.first_requested_at = data.samples.now()
+        later[0].open.push(asked)
+        let third = launch(next.prefs.inbox_snapshot)
+        assert third.item("gitlab:fieldnotes/ledger!999") is .None
+        fetch(mut third, later)
+        fetch(mut third, later)
+        assert third.inbox.len() == 1
+        assert third.inbox[0].request == "gitlab:fieldnotes/ledger!999" && third.inbox[0].kind == .ReviewAsked
+    }
+}

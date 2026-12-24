@@ -1,0 +1,626 @@
+namespace mrow.markdown
+
+priv fn example() -> Doc { Doc { key: "body", base: .Some("https://example.com/team/ledger") } }
+
+priv fn overview(s: mrow.App, mut v: ui.View<mrow.Msg>) {
+    v.col("card",ui.Box { h: .Fill }) { mut v =>
+        let _ = markdown(mut v,s,kit.Pal.new(false),1,Options { width: 640.0 })
+    }
+}
+
+test "Overview collapses heading and list margins and uses the reading size for bullets" {
+    let app = mrow.App.new(data.Prefs {},time.TimeZone.utc(),"",true)
+    prepare(mut app,1,Doc { size: 16.0, ..example() },"First.\n\n## Review guide\n- `one` — read\n- `two` — check")
+    let w = ui.Scene.open<mrow.Msg>(256,640.0,300.0)
+    defer w.close()
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app,mut sh,ui.OutlineText {},overview)
+    let root = ui.Id.root().child("card").child("body")
+    assert w.rect_of(root.index(1).child("box")).get()?.y == 48.0
+    let item = w.rect_of(root.index(2).child("box")).get()?
+    assert item.y == 84.5 && item.x == 20.8
+    assert w.rect_of(root).get()?.h == 137.3
+}
+
+test "find walks nested summaries; selection skips folds and copies across formatting" {
+    let app = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let fx = mrow.Fx { window: 3 }
+    let body = "Before **the** `batch`.\n\n<details><summary>Batch</summary>\n\nMore rows.\n\n</details>\n\nAfter."
+    prepare(mut app, 5, example(), body)
+    let .Some(doc) = app.images.documents.docs.get_view(5) else { assert false; return }
+    assert doc.find("batch", data.find.Fold {}).len() == 2
+    assert doc.parts[2].inside == [("body#1",false)]
+    on(mut app, .SelectAll(5), mut fx)
+    assert fx.selected is .Some((3, all)) && all == "Before the batch.\nBatch\nAfter." && fx.effects.is_empty()
+    on(mut app, .Copy(5), mut fx)
+    assert fx.effects[0] is .Copy(3,text) && text == "Before the batch.\nBatch\nAfter."
+    on(mut app, .Toggle(5,1), mut fx)
+    fx.selected = .None
+    on(mut app, .Select(5, Point { cell: 3, byte: 3 }, .Start), mut fx)
+    assert fx.selected is .None
+    on(mut app, .Select(5, Point { cell: 1, byte: 2 }, .End), mut fx)
+    assert fx.selected is .Some((3, dragged)) && dragged == "tch\nMore rows.\nAft"
+    on(mut app, .Copy(5), mut fx)
+    assert fx.effects[1] is .Copy(3,more) && more == "tch\nMore rows.\nAft"
+}
+
+test "code is copied as it was written" {
+    let python = "${"print(a[0])\n".repeat(110)}if a[0]: test(\"${"x".repeat(1_000)}\")"
+    let app = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let fx = mrow.Fx { window: 3 }
+    prepare(mut app, 5, example(), "The [docs][0] say how.\n\n[0]: https://docs.example/a.md\n\n```python\n$python\n```\n")
+    let .Some(doc) = app.images.documents.docs.get_view(5) else { assert false; return }
+    assert doc.cells[0].line.links.len() == 1 && doc.cells[0].line.links[0].url == "https://docs.example/a.md"
+    on(mut app, .SelectAll(5), mut fx)
+    on(mut app, .Copy(5), mut fx)
+    assert fx.effects[0] is .Copy(3, text) && text == "The docs say how.\n$python"
+}
+
+priv fn depth(app: mrow.App, prefix: str) -> u64 {
+    let levels: u64 = 0
+    for id in app.images.documents.docs.keys() {
+        if app.images.documents.docs.get_view(id) is .Some(d) && d.doc.key.starts_with(prefix) {
+            for part in d.parts { levels = std.num.max(levels, part.inside.len()) }
+        }
+    }
+    levels
+}
+
+test "sections stop nesting before they overflow the stack" {
+    let source = "${"<details open><summary>more</summary>word ".repeat(1_000)}${"> ".repeat(1_000)}deepest"
+    let all = parts("a", source)
+    let deepest: u64 = 0
+    let text = ""
+    for part in all { deepest = std.num.max(deepest, part.inside.len()); text.push(part.source); text.push("\n") }
+    assert deepest == NESTED
+    for (word, times) in [("more", 1_000u64), ("word", 1_000), ("deepest", 1), ("<details", 0), ("summary>", 0)] {
+        assert text.split(word).len() - 1 == times
+    }
+    let hidden = "${"<details>".repeat(NESTED)}<det<p<p>>ails>end"
+    for part in parts("a", hidden) { assert part.inside.len() <= NESTED }
+
+    for comment in [false, true] {
+        let s = mrow.stage_app("ask")?
+        let id = s.store.selected_id.clone().get()?
+        if comment {
+            let .Some(.Loaded(threads)) = s.store.discussions.remove(id) else { assert false; return }
+            let list = threads.clone()
+            for thread in mut list { for note in mut thread.notes { note.body = source.clone() } }
+            s.store.discussions.insert(id.clone(), .Loaded(move list))
+            s.detail_tabs.insert(id.clone(), .Conversation)
+        } else {
+            for a in mut s.store.accounts { for item in mut a.open { if item.id == id { item.description = source.clone() } } }
+        }
+        let answer = if comment { "```comment\n$source\n```" } else { source.clone() }
+        s.ask.insert_fixture(id, .None, [(.Answer, answer, 1.0)], .Idle, ask.unix_seconds(s.wall))
+        provide { ui.WindowHost, std.sys.SystemFs } {
+            let t = mrow.stage_on(move s, 1240.0, 820.0)?
+            defer t.close()
+            assert depth(t.app, if comment { "note-" } else { id.clone() }) == NESTED
+            assert depth(t.app, if comment { "proposal-" } else { "ask-" }) == NESTED
+        }
+    }
+}
+
+test "a comment of nothing but quote or list marks is drawn" {
+    for marks in ["> ", "- ", "1. ", "> - "] {
+        let app = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+        prepare(mut app, 1, example(), "${marks.repeat(64_000 / marks.len())}end")
+        let .Some(doc) = app.images.documents.docs.get_view(1) else { assert false; return }
+        assert doc.find("end", data.find.Fold {}).len() == 1
+        let w = ui.Scene.open<mrow.Msg>(256, 640.0, 300.0)
+        defer w.close()
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, overview)
+    }
+}
+
+test "links resolve once; code, cross-project marks, mentions and mail are not pills" {
+    let app = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let fx = mrow.Fx {}
+    prepare(mut app, 1, example(), "[Guide](docs/export.md) !88 #12 @robin `#8` x/y!1")
+    let .Some(doc) = app.images.documents.docs.get_view(1) else { assert false; return }
+    assert doc.cells[0].pills.len() == 2 && doc.cells[0].line.links.len() == 3
+    on(mut app, .Open(1,0,0), mut fx)
+    on(mut app, .Open(1,0,1), mut fx)
+    assert fx.effects[0] is .Link(a) && a == "https://example.com/team/ledger/docs/export.md"
+    assert fx.effects[1] is .Link(b) && b == "https://example.com/team/ledger/-/merge_requests/88"
+    let gh = Doc { forge: .Github, ..example() }
+    prepare(mut app, 1, move gh, "!88 #12")
+    on(mut app, .Open(1,0,0), mut fx)
+    assert fx.effects[2] is .Link(c) && c == "https://example.com/team/ledger/issues/12"
+    forget(mut app.images.documents, 1)
+    assert app.images.documents.docs.is_empty()
+}
+
+test "links are made whole in tables and details while pictures keep their upload path" {
+    let body = r#"[Title](docs/a.md "A") and [root](/uploads/x.log)
+
+| where | what |
+|---|---|
+| [cell](docs/cell.md) | notes |
+
+![shot](/uploads/abc/shot.png)
+
+<details open><summary>Notes</summary>
+
+[inside](docs/in.md) the notes
+
+</details>"#
+    let d = parse(example(),body)
+    let urls: Vec<str> = []
+    for c in d.cells {
+        for l in c.line.links { urls.push(l.url.clone()) }
+    }
+    assert urls == ["https://example.com/team/ledger/docs/a.md","https://example.com/uploads/x.log",
+        "https://example.com/team/ledger/docs/cell.md","https://example.com/team/ledger/docs/in.md"]
+    assert d.pictures.len() == 1
+    assert d.cells[d.pictures[0].0].kind is .Picture(src) && src == "/uploads/abc/shot.png"
+    assert d.find("notes",data.find.Fold {}).len() == 3
+}
+
+test "the viewer has the pictures the page draws, each with its address" {
+    let source = "${"![a]\n\n".repeat(20)}![kept][b]\n\n![inline](/uploads/a/c.png)\n\n[a]: /uploads/a/${"a".repeat(9_000)}.png\n[b]: /uploads/a/b.png"
+    let d = parse(example(),source)
+    let drawn: Vec<str> = []
+    let words: u64 = 0
+    for c in d.cells {
+        if c.kind is .Picture(src) { assert !src.is_empty(); drawn.push(mrow.lightbox.picture("body",src,d.doc.base,c.line.text).id.clone()) }
+        else if c.line.text == "a" { words += 1 }
+    }
+    let shown: Vec<str> = []
+    for e in mrow.lightbox.extract([("body",source.clone())],d.doc.base) { shown.push(e.id.clone()) }
+    assert shown == drawn && words > 0 && shown.len() == 22-words
+}
+
+test "a link with no address is only its words, and a press on them opens nothing" {
+    let app = mrow.App.new(data.Prefs {},time.TimeZone.utc(),"",true)
+    let source = "[nowhere]() then [somewhere](docs/a.md) then ${"[past][a] ".repeat(40)}\n\n[under][b]\n\n[a]: /${"a".repeat(10_000)}\n[b]: docs/b.md"
+    prepare(mut app,1,example(),source)
+    let w = ui.Scene.open<mrow.Msg>(256,640.0,400.0)
+    defer w.close()
+    let _ = w.step_with(app,mut ui.FakeShell {},ui.OutlineText {},page)
+    let tree = mrow.atspi.scene_tree(mrow.MAIN,w,true)
+    let past: u64 = 0
+    for n in tree.nodes { if n.role == .Link && n.name == "past" { past += 1 } }
+    assert past > 0 && past < 40
+    assert tree.nodes.any({ n => n.role == .Link && n.name == "somewhere" }) && tree.nodes.any({ n => n.role == .Link && n.name == "under" })
+    assert !tree.nodes.any({ n => n.role == .Link && n.name == "nowhere" })
+    w.input_with(mut app,.Down { x: 6.0,y: 10.0 },page,dispatch)
+    w.input_with(mut app,.Up { x: 6.0,y: 10.0 },page,dispatch)
+    assert !app.pending.any({ e => e is .Link(_) })
+    let .Some(d) = app.images.documents.docs.get_view(1) else { assert false; return }
+    assert d.cells[0].line.text == "nowhere then somewhere then ${"past ".repeat(39)}past"
+    assert !d.cells[0].line.links.any({ link => link.url == "https://example.com/team/ledger/" })
+}
+
+priv fn spent(counters: std.perf.HwCounters) -> u64 { counters.read().cycles ?? std.perf.now_ns() }
+
+priv fn drawing(counters: std.perf.HwCounters, mut app: mrow.App, move source: str) -> u64 {
+    prepare(mut app,1,Doc { key: "many", base: .Some("https://gitlab.example.com/fieldnotes/ledger") },source)
+    let best = std.u64.MAX
+    for _ in 0..3 {
+        let w = ui.Scene.open<mrow.Msg>(256,640.0,300.0)
+        let began = spent(counters)
+        let _ = w.step_with(app,mut ui.FakeShell {},ui.OutlineText {},overview)
+        best = std.num.min(best,spent(counters)-began)
+        w.close()
+    }
+    best
+}
+
+test "a paragraph is drawn in step with how many requests, links and marks are in it" {
+    let app = mrow.stage_app("hover-reference")?
+    assert app.store.prefs.experimental_hover_cards
+    let counters = std.perf.HwCounters.open()
+    let slow = ""
+    for piece in ["!240 word word word word word ", "`a` ", "**a** ", "[a](b) "] {
+        let few = drawing(counters,mut app,piece.repeat(1_000))
+        let grown = drawing(counters,mut app,piece.repeat(4_000))/std.num.max(few,1)
+        if grown >= 8 { slow.push("$piece: $grown times; ") }
+    }
+    counters.close()
+    assert slow == ""
+}
+
+test "a folded picture makes no request until it becomes visible" {
+    let app = mrow.App.new(data.Prefs {},time.TimeZone.utc(),"",false)
+    let fx = mrow.Fx {}
+    let source = "<details><summary>Open</summary>\n\n![shot](https://example.com/test.png)\n\n</details>"
+    prepare(mut app,1,example(),source)
+    assert app.store.jobs.is_empty()
+    on(mut app,.Toggle(1,0),mut fx)
+    for _ in 0..3u64 {
+        app.images.begin()
+        prepare(mut app,1,example(),source)
+        app.images.finish()
+    }
+    assert app.store.jobs.len() == 1
+    assert app.store.jobs[0] is .Picture { .. }
+}
+
+priv fn page(app: mrow.App, mut v: ui.View<mrow.Msg>) {
+    let _ = markdown(mut v, app, kit.Pal.new(false), 1, Options { width: 240.0 })
+}
+
+priv fn dispatch(mut app: mrow.App, move m: mrow.Msg, move cmds: ui.Cmds<mrow.Msg>) -> ui.Cmds<mrow.Msg> {
+    let fx = mrow.Fx {}
+    mrow.on(mut app, move m, mut fx)
+    for e in move fx.effects { app.pending.push(move e) }
+    cmds
+}
+
+test "a details section opens from the keyboard and says it is open" {
+    let app = mrow.App.new(data.Prefs {},time.TimeZone.utc(),"",true)
+    prepare(mut app,1,example(),"<details><summary>More</summary>\n\nInside\n\n</details>")
+    let w = ui.Scene.open<mrow.Msg>(128,240.0,240.0)
+    let sh = ui.FakeShell {}
+    let root = ui.Id.root().child("body")
+    let button = root.index(0).child("box")
+    let inside = root.index(1).child("box")
+    let _ = w.step_with(app,mut sh,ui.OutlineText {},page)
+    assert w.a11y.speak(button).contains("More, button") && !w.a11y.speak(button).contains("expanded")
+    assert w.a11y.speak(inside).is_empty()
+    w.input_with(mut app,.Key { key: .Tab },page,dispatch)
+    let _ = w.step_with(app,mut sh,ui.OutlineText {},page)
+    assert w.focused() == button
+    w.input_with(mut app,.Key { key: .Enter },page,dispatch)
+    let _ = w.step_with(app,mut sh,ui.OutlineText {},page)
+    assert w.focused() == button
+    assert w.a11y.speak(button).contains("expanded")
+    assert w.a11y.speak(inside).contains("Inside")
+    w.input_with(mut app,.Key { key: .Space },page,dispatch)
+    let _ = w.step_with(app,mut sh,ui.OutlineText {},page)
+    assert w.focused() == button && !w.a11y.speak(button).contains("expanded")
+    assert w.a11y.speak(inside).is_empty()
+    w.close()
+}
+
+test "a thread opens pictures and diagrams in order; invalid Mermaid stays code" {
+    let app = mrow.App.new(data.Prefs {},time.TimeZone.utc(),"",true)
+    let fx = mrow.Fx {}
+    let thread = mrow.fixtures.screenshots_thread(app.wall)
+    prepare(mut app,1,Doc { in_thread: true, ..example() },thread.notes[1].body)
+    on(mut app,.Picture(1,2),mut fx)
+    let shown = app.lightbox.shown.get()?
+    assert shown.at == 1 && shown.entries.len() == 2
+    assert shown.entries[0].shot is .Picture(_,_,_)
+    assert shown.entries[1].shot is .Diagram(text) && text.contains("sequenceDiagram")
+    let d = parse(example(),"```mermaid\nunknown chart\n```")
+    assert d.cells[0].diagram.is_none() && d.cells[0].kind is .Code { .. }
+    assert captioned("```src/x.rs lines 3–9\nx\n```") == "`x.rs` · lines 3–9\n\n```rs\nx\n```"
+}
+
+test "the words before and after a diagram are painted" {
+    let app = mrow.App.new(data.Prefs {},time.TimeZone.utc(),"",true)
+    prepare(mut app,1,example(),"Before.\n\n```mermaid\nflowchart TD\nA[Queued] --> B[Sent]\n```\n\nAfter.")
+    let w = ui.Scene.open<mrow.Msg>(256,640.0,600.0)
+    defer w.close()
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app,mut sh,ui.OutlineText {},overview)
+    let d: view ui.engine.Decl = w.slab.v.decl
+    let painted: Vec<str> = []
+    for t in d.paint_texts {
+        let from = t.byte_off.to_u64()
+        painted.push(std.text.from_utf8_lossy(d.bytes[from..from + t.byte_len.to_u64()]))
+    }
+    let all = std.text.join(painted," ")
+    assert all.contains("Queued") && all.contains("Before.") && all.contains("After.")
+}
+
+test "a comment publishes only valid web destinations and keeps the link text as its name" {
+    let app = mrow.App.new(data.Prefs {},time.TimeZone.utc(),"",true)
+    prepare(mut app,1,Doc { in_thread: true, ..example() },
+        "[Notes](docs/notes.md) [Web](HTTP://example.com/a#b) !88 #12\n\n[Mail](mailto:a@example.com) [Bad](https://a..b) [File](file:///tmp/x)")
+    let w = ui.Scene.open<mrow.Msg>(256,640.0,400.0)
+    defer w.close()
+    let _ = w.step_with(app,mut ui.FakeShell {},ui.OutlineText {},overview)
+    let tree = mrow.atspi.scene_tree(mrow.MAIN,w,true)
+    for (name,url) in [("Notes","https://example.com/team/ledger/docs/notes.md"), ("Web","http://example.com/a#b"),
+                       ("!88","https://example.com/team/ledger/-/merge_requests/88"), ("#12","https://example.com/team/ledger/-/issues/12")] {
+        assert tree.nodes.any({ n => n.name == name && n.role == .Link && n.url == url && n.action == "click" && n.focusable })
+    }
+    assert !tree.nodes.any({ n => n.description.starts_with("Link: ") })
+    assert tree.nodes.filter({ n => !n.url.is_empty() }).len() == 4
+}
+
+test "a link is whole at every step of an arriving answer and a click opens it" {
+    let app = mrow.App.new(data.Prefs {},time.TimeZone.utc(),"",true)
+    let w = ui.Scene.open<mrow.Msg>(128,240.0,240.0)
+    let sh = ui.FakeShell {}
+    for tail in ["", " More", " More `code`", " More `code`\n\nWith another paragraph."] {
+        prepare(mut app,1,Doc { streaming: true, ..example() },"[Guide](docs/a.md)$tail")
+        w.invalidate()
+        let _ = w.step_with(app,mut sh,ui.OutlineText {},page)
+        let tree = mrow.atspi.scene_tree(mrow.MAIN,w,true)
+        assert tree.nodes.any({ n => n.role == .Link && n.name == "Guide" && n.url == "https://example.com/team/ledger/docs/a.md" })
+        w.input_with(mut app,.Down { x: 6.0,y: 10.0 },page,dispatch)
+        w.input_with(mut app,.Up { x: 6.0,y: 10.0 },page,dispatch)
+        let effect = app.pending.pop()?
+        assert effect is .Link(url) && url == "https://example.com/team/ledger/docs/a.md"
+    }
+    w.close()
+}
+
+test "a drag across paragraphs copies through the focused document" {
+    let app = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    prepare(mut app, 1, example(), "One\n\nTwo")
+    let w = ui.Scene.open<mrow.Msg>(128, 240.0, 240.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, page)
+    let events: Vec<ui.Input> = [
+        .Down { x: 0.5, y: 8.0 }, .Move { x: 100.0, y: 44.0 }, .Up { x: 100.0, y: 44.0 },
+        .Key { key: .Char('c'), mods: ui.Mods { cmd: true } },
+    ]
+    for e in move events {
+        w.input_with(mut app, e, page, dispatch)
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, page)
+    }
+    assert app.pending.len() == 1
+    assert app.pending[0] is .Copy(0,text) && text == "One\nTwo"
+    w.close()
+}
+
+test "a reader can address each Markdown cell by row and column, including a missing last value" {
+    let app = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    prepare(mut app, 1, example(), "|Rows|Before|After|\n|---|---|---|\n|10k|1.2 s|0.3 s|\n|1M|94 s||")
+    let w = ui.Scene.open<mrow.Msg>(128, 240.0, 240.0)
+    defer w.close()
+    let _ = w.step_with(app, mut ui.FakeShell {}, ui.OutlineText {}, page)
+    let tree = mrow.atspi.scene_tree(mrow.MAIN, w, true)
+    let at = tree.nodes.find_index({ n => n.role == .Table }).get()?
+    let table = mrow.atspi.capture(tree, at)
+    assert table.rowCount == 3 && table.columnCount == 3 && table.children.len() == 3
+    let names = ["Rows", "Before", "After", "10k", "1.2 s", "0.3 s", "1M", "94 s", ""]
+    for i in 0..3u64 {
+        let row = table.children[i]
+        assert row.role == "row" && row.children.len() == 3
+        for j in 0..3u64 {
+            let cell = row.children[j]
+            assert cell.role == (if i == 0 { "column-header" } else { "cell" })
+            assert cell.rowIndex == i + 1 && cell.columnIndex == j + 1
+            assert cell.name == names[i*3+j]
+        }
+    }
+}
+
+test "wide tables scroll independently and a picture fits its column" {
+    let app = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let table = "|First column with a long label|Second column with a long label|\n|:---|---:|\n|1|[2](docs/a.md)|"
+    prepare(mut app, 1, example(), "$table\n\n$table")
+    let w = ui.Scene.open<mrow.Msg>(256, 240.0, 240.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, page)
+    w.input_with(mut app, .Wheel { x: 15.0, y: 20.0, dx: 24.0, dy: 0.0 }, page, dispatch)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, page)
+    let tree = mrow.atspi.scene_tree(mrow.MAIN, w, true)
+    assert tree.nodes.filter({ n => n.role == .Table && n.columns == 2 && n.rows == 2 }).len() == 2
+    assert tree.nodes.any({ n => n.name == "2" && n.column == 2 && !n.showing })
+    assert app.images.documents.offsets.lookup((0,1,0)) == .Some(24.0)
+    assert app.images.documents.offsets.len() == 1
+    w.input_with(mut app, .Wheel { x: 15.0, y: 20.0, dx: 1000.0, dy: 0.0 }, page, dispatch)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, page)
+    let end = mrow.atspi.scene_tree(mrow.MAIN, w, true)
+    assert end.nodes.any({ n => n.name == "1" && n.column == 1 && !n.showing })
+    assert end.nodes.any({ n => n.name == "2" && n.column == 2 && n.showing })
+    let link = end.nodes.find_index({ n => n.name == "2" && n.action == "click" }).get()?
+    let at = end.nodes[link].rect
+    let x = at.x + at.w*0.5
+    let y = at.y + at.h*0.5
+    assert x > 0.0 && x < 240.0 && y < 80.0
+    w.input_with(mut app, .Down { x, y }, page, dispatch)
+    w.input_with(mut app, .Up { x, y }, page, dispatch)
+    assert app.pending.pop()? is .Link(url) && url == "https://example.com/team/ledger/docs/a.md"
+    assert fit((400.0,240.0), 100.0) == (100.0,60.0)
+    w.close()
+}
+
+priv fn linked(at: |str| -> str) -> str {
+    let out = "[Notes](${at("docs/notes.md")} \"Notes\") and [up](${at("../other/README.md")}), [here](${at("#testing")}), [cdn](${at("//cdn.example.com/lib.js")}), [root](${at("/uploads/x.log")}),\n"
+    out.push("[whole](https://example.com/a) and [mail](mailto:robin@example.com).\n\n")
+    out.push("[First][doc] and [doc] again, `[code](left.md)` in the notes.\n\n")
+    out.push("![shot][asset one] [download][Asset  One]\n\n")
+    out.push("![inline](/uploads/abc/inline.png){width=120 height=40} after the sized picture, notes included\n\n")
+    out.push("| where | what |\n|---|---|\n| [cell](${at("docs/cell.md")}) | notes |\n\n")
+    out.push("[doc]: ${at("docs/d.md")}\n[asset one]: /uploads/abc/shot.png\n\n")
+    out.push("<details open><summary>More notes</summary>\n\n[inside](${at("docs/in.md")}) the notes\n\n</details>")
+    out
+}
+
+priv fn addresses(d: Document) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in d.cells { for l in c.line.links { out.push(l.url.clone()) } }
+    out
+}
+
+test "a link draws as its whole address wherever it is written" {
+    let base = "https://example.com/team/ledger"
+    let d = parse(example(), linked({ to => to.clone() }))
+    let all = addresses(d)
+    for whole in ["$base/docs/notes.md", "$base/../other/README.md", "$base/#testing", "https://example.com//cdn.example.com/lib.js", "https://example.com/uploads/x.log",
+        "https://example.com/a", "mailto:robin@example.com", "$base/docs/d.md", "$base/docs/cell.md", "$base/docs/in.md"] { assert all.contains(whole) }
+    for written in ["docs/notes.md", "../other/README.md", "#testing", "//cdn.example.com/lib.js", "docs/d.md", "docs/cell.md", "docs/in.md", "left.md"] { assert !all.contains(written) }
+    let sized = false
+    for c in d.cells {
+        if c.line.text.contains("after the sized picture") { sized = true }
+        assert !c.line.text.contains("width=")
+    }
+    assert sized
+    let same = parse(example(), linked({ to => data.markup.resolve_link(to, "https://example.com/team/ledger") }))
+    assert addresses(same) == all && same.cells.len() == d.cells.len()
+    for i in 0..d.cells.len() { assert same.cells[i].line.text == d.cells[i].line.text }
+    let hits = d.find("notes", data.find.Fold {})
+    assert hits.len() == 6 && same.find("notes", data.find.Fold {}) == hits
+}
+
+test "a size written after a picture is left out and changes nothing" {
+    let d = parse(example(),"![shot](/uploads/shot.png){width=30 height=20}")
+    assert d.cells.len() == 1 && d.cells[0].kind is .Picture(_) && d.cells[0].line.text == "shot"
+    assert fit((300.0,200.0),640.0) == (300.0,200.0)
+    assert fit((1280.0,200.0),640.0) == (640.0,100.0)
+}
+
+test "a link is underlined more quietly than its words" {
+    let app = mrow.App.new(data.Prefs {},time.TimeZone.utc(),"",true)
+    prepare(mut app,1,example(),"[Guide](docs/export.md)")
+    let w = ui.Scene.open<mrow.Msg>(128,240.0,240.0)
+    defer w.close()
+    let _ = w.step_with(app,mut ui.FakeShell {},ui.OutlineText {},page)
+    let p = kit.Pal.new(false)
+    assert w.slab.v.decl.paints.any({ m => m.mark.fill == kit.alpha(p.accent,0.35) && m.mark.at.h == 1.0 })
+    assert !w.slab.v.decl.paints.any({ m => m.mark.fill == p.accent })
+}
+
+test "a picture with no words for it takes no room until it's there" {
+    let app = mrow.App.new(data.Prefs {},time.TimeZone.utc(),"",true)
+    prepare(mut app,1,example(),"![](/uploads/shot.png)")
+    let w = ui.Scene.open<mrow.Msg>(128,640.0,240.0)
+    defer w.close()
+    let _ = w.step_with(app,mut ui.FakeShell {},ui.OutlineText {},overview)
+    assert w.rect_of(ui.Id.root().child("card").child("body")).get()?.h == 0.0
+}
+
+test "code has the diff's colours, for every kind of token" {
+    let kinds: Vec<data.styler.Syntax> = [.Keyword, .String, .Number, .Comment, .Type, .Function, .Property, .Punctuation, .Inserted,
+        .Deleted, .Parameter, .Heading, .Link, .Operator, .Regex, .Attribute, .Variable]
+    let rex: str = ""
+    for i in 0..kit.rex.COUNT { if kit.rex.THEMES[i].dark { rex = kit.rex.id(i); break } }
+    assert !rex.is_empty()
+    let app = mrow.App.new(data.Prefs {},time.TimeZone.utc(),"",true)
+    for p in [kit.pal_for(false,""),kit.pal_for(true,""),kit.pal_for(true,rex)] {
+        let tokens: Vec<data.styler.Token> = []
+        for i in 0..kinds.len() { tokens.push(data.styler.Token { start: 2*i, end: 2*i+1, kind: kinds[i] }) }
+        let cell = Cell { part: 0, nest: Nest {}, kind: .Code { tokens, diff: false },
+            line: data.markup.Inline { text: "x ".repeat(kinds.len()) } }
+        let colours = mrow.code.Theme.of(p)
+        let spans = styles(app,cell,p,kit.mono(12.0,kit.REGULAR),p.text,"",.None)
+        for i in 0..kinds.len() {
+            let .Some(at) = spans.find_index({ s => s.from == 2*i }) else { assert false; return }
+            assert spans[at].color == colours.color(kinds[i])
+        }
+    }
+}
+
+test "the words round a diagram are painted, before it and after" {
+    let app = mrow.App.new(data.Prefs {},time.TimeZone.utc(),"",true)
+    prepare(mut app,1,example(),"Before it.\n\n```mermaid\nflowchart LR\nA[One] --> B[Two]\n```\n\nAfter it.")
+    let w = ui.Scene.open<mrow.Msg>(256,640.0,600.0)
+    defer w.close()
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app,mut sh,ui.OutlineText {},overview)
+    let bytes = w.slab.v.decl.bytes
+    let seen: Vec<str> = []
+    for t in w.slab.v.decl.paint_texts {
+        seen.push(std.text.from_utf8_lossy(bytes[t.byte_off.to_u64()..(t.byte_off+t.byte_len).to_u64()]))
+    }
+    assert seen.contains("Before it.") && seen.contains("After it.")
+}
+
+priv fn menu_on(body: str) -> Vec<str> {
+    let app = mrow.App.new(data.Prefs {},time.TimeZone.utc(),"",true)
+    prepare(mut app,1,example(),body)
+    let fx = mrow.Fx { window: mrow.MAIN }
+    on(mut app, .Context(1, Point { cell: 0, byte: 1 }, (10.0, 10.0)), mut fx)
+    let .Some(p) = app.popup else { return [] }
+    [i.title.clone() for i in p.menu.items]
+}
+
+test "a link's menu offers Open Link and Copy Link whatever case its scheme is in" {
+    assert menu_on("[the job](HTTPS://example.com/ledger)") == ["Open Link", "Copy Link"]
+}
+
+test "a link the system wouldn't open has no menu" {
+    assert menu_on("[the job](https://a..b)").is_empty()
+}
+
+test "a mail address has the link's menu" {
+    assert menu_on("[Robin](mailto:robin@example.com)") == ["Open Link", "Copy Link"]
+}
+
+priv fn copied_after(mut app: mrow.App, mut fx: mrow.Fx) -> str {
+    let had = fx.effects.len()
+    on(mut app, .Copy(5), mut fx)
+    let n = fx.effects.len()
+    if n > had && fx.effects[n - 1] is .Copy(_, text) { text.clone() } else { "" }
+}
+
+test "two presses take a word of a comment, three its line, a drag goes on by what was taken, and Shift reaches from where it began" {
+    let app = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let fx = mrow.Fx { window: 3 }
+    prepare(mut app, 5, example(), "Before the batch runs.\n\nAfter it.")
+    let on_the = Point { cell: 0, byte: 8 }
+    on(mut app, .Press(5, on_the, 2u32, false, (0.0, 0.0)), mut fx)
+    on(mut app, .Select(5, on_the, .End), mut fx)
+    assert copied_after(mut app, mut fx) == "the"
+    on(mut app, .Press(5, on_the, 2u32, false, (0.0, 0.0)), mut fx)
+    on(mut app, .Select(5, Point { cell: 0, byte: 12 }, .Move), mut fx)
+    on(mut app, .Select(5, Point { cell: 0, byte: 12 }, .End), mut fx)
+    assert copied_after(mut app, mut fx) == "the batch"
+    on(mut app, .Press(5, on_the, 2u32, false, (0.0, 0.0)), mut fx)
+    on(mut app, .Select(5, Point { cell: 0, byte: 2 }, .End), mut fx)
+    assert copied_after(mut app, mut fx) == "Before the"
+    on(mut app, .Press(5, on_the, 3u32, false, (0.0, 0.0)), mut fx)
+    on(mut app, .Select(5, on_the, .End), mut fx)
+    assert copied_after(mut app, mut fx) == "Before the batch runs."
+    on(mut app, .Press(5, Point { cell: 0, byte: 7 }, 1u32, false, (0.0, 0.0)), mut fx)
+    on(mut app, .Select(5, Point { cell: 0, byte: 7 }, .End), mut fx)
+    assert copied_after(mut app, mut fx) == ""
+    on(mut app, .Press(5, Point { cell: 1, byte: 5 }, 1u32, true, (0.0, 0.0)), mut fx)
+    on(mut app, .Select(5, Point { cell: 1, byte: 5 }, .End), mut fx)
+    assert copied_after(mut app, mut fx) == "the batch runs.\nAfter"
+    on(mut app, .Press(5, Point { cell: 0, byte: 0 }, 1u32, true, (0.0, 0.0)), mut fx)
+    on(mut app, .Select(5, Point { cell: 0, byte: 0 }, .End), mut fx)
+    assert copied_after(mut app, mut fx) == "Before "
+    on(mut app, .SelectAll(5), mut fx)
+    on(mut app, .Press(5, Point { cell: 0, byte: 6 }, 1u32, true, (0.0, 0.0)), mut fx)
+    on(mut app, .Select(5, Point { cell: 0, byte: 6 }, .End), mut fx)
+    assert copied_after(mut app, mut fx) == "Before"
+}
+
+priv fn words_page(s: mrow.App, mut v: ui.View<mrow.Msg>) {
+    let p = kit.pal_for(false,"")
+    let at = mrow.detail.At { window: mrow.MAIN, width: 300.0, tab: .Overview, room: .Wide, card: 300.0, p, wash: kit.over(p.hover, p.well) }
+    v.col("page",ui.Box { w: .Fixed(300.0), h: .Hug, gap: 20.0 }) { mut v =>
+        paragraph(mut v,s,at.p,"plain","Three requests wait.",kit.sans(13.0,kit.REGULAR),at.p.text,300.0,mrow.MAIN)
+        let _ = mrow.select.para(mut v,s,at.p,mrow.MAIN,"title","title|1","Export the ledger as a file the bank can read",[],
+            kit.serif(27.0,kit.SEMIBOLD).tracking(-0.2),at.p.text,kit.Wrap { width: 300.0 })
+    }
+}
+
+priv fn hear(mut s: mrow.App, move m: mrow.Msg, move cmds: ui.Cmds<mrow.Msg>) -> ui.Cmds<mrow.Msg> {
+    let fx = mrow.Fx {}
+    mrow.on(mut s,move m,mut fx)
+    for e in move fx.effects { s.pending.push(move e) }
+    move cmds
+}
+
+test "a paragraph and a title are selected by the word, whole and by a drag, and copied" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(320.0,300.0,"words",.Light,.Headless { scale: .Scale1x })
+        defer sh.close()
+        let app = mrow.App.new(data.Prefs {},time.TimeZone.utc(),"",true)
+        let w = ui.Scene.open<mrow.Msg>(128,320.0,300.0)
+        defer w.close()
+        let ctrl = mrow.EDITS
+        for (key,word,all) in [("plain","Three","Three requests wait."),("title","Export","Export the ledger as a file the bank can read")] {
+            let _ = w.step_with(app,mut sh,ui.OutlineText {},words_page)
+            let r = w.rect_of(ui.Id.root().child("page").child(key)).get()?
+            let (x,y) = (r.x+12.0,r.y+9.0)
+            app.pending.clear()
+            w.input_with(mut app,.Down { x, y },words_page,hear)
+            w.input_with(mut app,.Up { x, y },words_page,hear)
+            w.input_with(mut app,.Down { x, y },words_page,hear)
+            w.input_with(mut app,.Up { x, y },words_page,hear)
+            w.input_with(mut app,.Key { key: .Char('c'), mods: ctrl },words_page,hear)
+            w.input_with(mut app,.Key { key: .Char('a'), mods: ctrl },words_page,hear)
+            w.input_with(mut app,.Key { key: .Char('c'), mods: ctrl },words_page,hear)
+            w.input_with(mut app,.Down { x: r.x+0.5, y },words_page,hear)
+            w.input_with(mut app,.Move { x: r.x+r.w-1.0, y: r.y+r.h-2.0 },words_page,hear)
+            w.input_with(mut app,.Up { x: r.x+r.w-1.0, y: r.y+r.h-2.0 },words_page,hear)
+            w.input_with(mut app,.Key { key: .Char('c'), mods: ctrl },words_page,hear)
+            let said: Vec<str> = []
+            for e in app.pending { if e is .Copy(_,text) { said.push(text.clone()) } }
+            assert said.len() == 3 && said[0] == word && said[1] == all && said[2] == all
+        }
+    }
+}

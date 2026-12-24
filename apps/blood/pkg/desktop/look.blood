@@ -1,0 +1,75 @@
+namespace desktop
+
+priv const APPEARANCE: str = "org.freedesktop.appearance"
+priv const GNOME: str = "org.gnome.desktop.interface"
+
+@derive(Copy)
+pub struct Look {
+    priv dark: Option<bool> = .None
+    priv reduced_motion: Option<bool> = .None
+    priv animations: Option<bool> = .None
+    priv blink: Option<bool> = .None
+    priv blink_ms: Option<u32> = .None
+}
+
+/// Half a blink of the caret in milliseconds, 0 for a caret that stays lit: GNOME's `cursor-blink`
+/// and `cursor-blink-time`, read as Rune reads them (`linux_caret_blink`). Half a second when the
+/// desktop names neither.
+pub fn Look.caret(l: Look) -> u32 {
+    if l.blink == .Some(false) { return 0 }
+    let .Some(ms) = l.blink_ms else { return 500 }
+    if ms == 0 { 0 } else { std.num.min<u32>(std.num.max<u32>(ms, 100), 120_000) / 2 }
+}
+
+pub fn Look.reduced(l: Look) -> Option<bool> {
+    if l.reduced_motion.is_none() && l.animations.is_none() { return .None }
+    .Some((l.reduced_motion ?? false) || !(l.animations ?? true))
+}
+
+pub fn Look.set(mut l: Look, space: str, key: str, value: dbus.Value) -> Option<Event> {
+    if space == APPEARANCE && key == "color-scheme" {
+        let scheme = value.as_u32() ?? return .None
+        // 0 is "no preference", which every toolkit takes as light.
+        let dark = scheme == 1
+        if l.dark == .Some(dark) { return .None }
+        l.dark = .Some(dark)
+        return .Some(.Dark(dark))
+    }
+    if space == GNOME && (key == "cursor-blink" || key == "cursor-blink-time") {
+        let was = l.caret()
+        if key == "cursor-blink" {
+            l.blink = .Some(value.as_bool() ?? return .None)
+        } else {
+            let ms = match value.bare() {
+                .I32(n) if n >= 0 => n.to_u32()
+                .U32(n) => n
+                _ => return .None
+            }
+            l.blink_ms = .Some(ms)
+        }
+        if l.caret() == was { return .None }
+        return .Some(.Caret(l.caret()))
+    }
+    let before = l.reduced()
+    if space == APPEARANCE && key == "reduced-motion" {
+        let motion = value.as_u32() ?? return .None
+        l.reduced_motion = .Some(motion == 1)
+    } else if space == GNOME && key == "enable-animations" {
+        let on = value.as_bool() ?? return .None
+        l.animations = .Some(on)
+    } else {
+        return .None
+    }
+    let after = l.reduced()
+    if before == after { return .None }
+    .Some(.Reduced(after ?? false))
+}
+
+/// Takes the answer to `ReadAll` (`a{sa{sv}}`).
+pub fn Look.set_all(mut l: Look, all: dbus.Value, mut out: Vec<Event>) {
+    for (space, key) in [(APPEARANCE, "color-scheme"), (APPEARANCE, "reduced-motion"), (GNOME, "enable-animations"), (GNOME, "cursor-blink"), (GNOME, "cursor-blink-time")] {
+        let .Some(group) = all.lookup(space) else { continue }
+        let .Some(value) = group.lookup(key) else { continue }
+        if l.set(space, key, value) is .Some(e) { out.push(e) }
+    }
+}

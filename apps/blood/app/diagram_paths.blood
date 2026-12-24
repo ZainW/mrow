@@ -1,0 +1,139 @@
+namespace mrow.diagram_view
+
+@derive(Copy)
+priv struct Frame {
+    priv x: f32
+    priv y: f32
+    priv scale: f32
+    priv size: ui.Size
+    priv paper: diagrams.Color
+}
+
+priv fn point(f: Frame, p: diagrams.Point) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(f.x + p.x * f.scale, f.y + p.y * f.scale)
+}
+
+@derive(Copy)
+priv struct Triangle {
+    priv a: ui.canvas.Pt
+    priv b: ui.canvas.Pt
+    priv c: ui.canvas.Pt
+    priv color: ui.Color
+}
+
+priv struct Segment {
+    priv a: ui.canvas.Pt
+    priv b: ui.canvas.Pt
+    priv stroke: ui.canvas.StrokeStyle
+}
+
+priv struct Batch {
+    priv index: u64 = 0
+    priv tris: Vec<Triangle> = []
+    priv lines: Vec<Segment> = []
+}
+
+// A static canvas paints fills before strokes. Start another when their order
+// switches, or before either of the canvas's fixed buffers fills up.
+priv fn flush(mut v: ui.View<mrow.Msg>, mut batch: Batch, size: ui.Size) {
+    if batch.tris.is_empty() && batch.lines.is_empty() { return }
+    v.canvas_static("paths-${batch.index}", size) { c =>
+        for t in batch.tris { c.tri_solid(t.a, t.b, t.c, t.color, 0) }
+        for line in batch.lines { c.line(line.a, line.b, line.stroke) }
+    }
+    batch.tris.clear()
+    batch.lines.clear()
+    batch.index += 1
+}
+
+priv fn triangle(mut v: ui.View<mrow.Msg>, mut b: Batch, size: ui.Size, t: Triangle) {
+    if !b.lines.is_empty() || b.tris.len() == 128 { flush(mut v, mut b, size) }
+    b.tris.push(t)
+}
+
+priv fn convex(points: [diagrams.Point]) -> bool {
+    let sign: f32 = 0.0
+    for i in 0..points.len() {
+        let a = points[i]
+        let b = points[(i + 1) % points.len()]
+        let c = points[(i + 2) % points.len()]
+        let cross = (b.x-a.x)*(c.y-b.y) - (b.y-a.y)*(c.x-b.x)
+        if cross == 0.0 { continue }
+        if cross * sign < 0.0 { return false }
+        sign = cross
+    }
+    true
+}
+
+priv fn fill(mut v: ui.View<mrow.Msg>, mut batch: Batch, f: Frame, points: [diagrams.Point], color: ui.Color) {
+    if points.len() < 3 { return }
+    if convex(points) {
+        let a = point(f, points[0])
+        for i in 2..points.len() {
+            triangle(mut v, mut batch, f.size, Triangle { a, b:point(f, points[i-1]), c:point(f, points[i]), color })
+        }
+        return
+    }
+    let ys: Vec<f32> = []
+    for p in points { ys.push(p.y) }
+    ys.sort_by({ a,b => a.cmp(b) })
+    let cuts: Vec<(f32,f32)> = []
+    for j in 1..ys.len() {
+        let y0 = ys[j-1]
+        let y1 = ys[j]
+        if y0 == y1 { continue }
+        cuts.clear()
+        for i in 0..points.len() {
+            let a = points[i]
+            let b = points[(i+1) % points.len()]
+            if a.y.min(b.y) > y0 || a.y.max(b.y) < y1 { continue }
+            let slope = (b.x-a.x)/(b.y-a.y)
+            cuts.push((a.x+(y0-a.y)*slope, a.x+(y1-a.y)*slope))
+        }
+        cuts.sort_by({ l,r => (l.0+l.1).cmp(r.0+r.1) })
+        let k: u64 = 1
+        while k < cuts.len() {
+            let a = point(f, diagrams.Point { x:cuts[k-1].0, y:y0 })
+            let b = point(f, diagrams.Point { x:cuts[k].0, y:y0 })
+            let c = point(f, diagrams.Point { x:cuts[k].1, y:y1 })
+            let d = point(f, diagrams.Point { x:cuts[k-1].1, y:y1 })
+            if a.x != b.x { triangle(mut v, mut batch, f.size, Triangle { a,b,c,color }) }
+            if c.x != d.x { triangle(mut v, mut batch, f.size, Triangle { a,b:c,c:d,color }) }
+            k += 2
+        }
+    }
+}
+
+priv fn paths(mut v: ui.View<mrow.Msg>, f: Frame, paths: [diagrams.Path]) {
+    let batch = Batch {}
+    for path in paths {
+        let color = wash(path.color, f.paper)
+        if path.fill {
+            fill(mut v, mut batch, f, path.points, color)
+            continue
+        }
+        let stroke = ui.canvas.StrokeStyle { width:path.width * f.scale, ink:color, caps:if path.cap == .Round { ui.CAP_ROUND } else { 0 } }
+        let n = path.points.len()
+        let end = if path.closed { n + 1 } else { n }
+        for i in 1..end {
+            if batch.lines.len() == 256 { flush(mut v, mut batch, f.size) }
+            batch.lines.push(Segment { a:point(f, path.points[i-1]), b:point(f, path.points[i % n]), stroke })
+        }
+    }
+    flush(mut v, mut batch, f.size)
+}
+
+// Keep the original alpha where possible: two overlapping washes should
+// still show both. Fit each channel to Rune's sRGB result on the paper.
+priv fn wash(c: diagrams.Color, paper: diagrams.Color) -> ui.Color {
+    if c.a <= 0.0 || c.a >= 1.0 { return ink(c) }
+    let target = ink(diagrams.over(c, paper))
+    let base = ink(paper)
+    let alpha = c.a
+    for (a,b) in [(base.r,target.r), (base.g,target.g), (base.b,target.b)] {
+        if b < a { alpha = alpha.max((a-b)/a) }
+        if b > a { alpha = alpha.max((b-a)/(1.0-a)) }
+    }
+    let adjusted = kit.mix(base, target, 1.0 / alpha)
+    ui.Color { r:ui.clamp01(adjusted.r), g:ui.clamp01(adjusted.g), b:ui.clamp01(adjusted.b), a:alpha }
+}

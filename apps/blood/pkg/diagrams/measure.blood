@@ -1,0 +1,53 @@
+namespace diagrams
+
+priv struct Measured {
+    priv text: str = ""
+    priv size: Point = pt(0.0,0.0)
+    priv wrap: bool = false
+    priv code: Vec<Span> = []
+    priv whole_code: bool = false
+}
+
+priv const LABEL_WRAP: f32 = 200.0
+priv const CODE_WRAP: f32 = 320.0
+
+priv fn measure(s: str, font: Font, metric: Run -> Size) -> Measured {
+    let m = measure_wrap(s,font,LABEL_WRAP,metric)
+    if m.wrap && m.whole_code { measure_wrap(s,font,CODE_WRAP,metric) } else { m }
+}
+
+priv fn measure_wrap(s: str, font: Font, max_w: f32, metric: Run -> Size) -> Measured {
+    if s.is_empty() { return Measured {} }
+    let run = code_run(s,sanitize_font(font))
+    let size = metric(run)
+    let wrap = !(size.width <= max_w)
+    if wrap {
+        run.max_width = .Some(max_w)
+        size = metric(run)
+    }
+    let whole_code = whole_code(run)
+    Measured { text:run.text,size:pt(size.width,size.height),wrap,code:run.code,whole_code }
+}
+
+priv fn measure_balanced(s: str, font: Font, metric: Run -> Size) -> Measured {
+    let clean_font = sanitize_font(font)
+    let m = measure(s,clean_font,metric)
+    if !m.wrap || m.whole_code { return m }
+    let size = m.size
+    let run = Run { text:m.text,code:m.code,font:clean_font }
+    let lo: f32 = 0.0
+    let hi = size.x
+    while hi-lo > 1.0 {
+        let mid = (lo+hi)/2.0
+        if mid <= lo || mid >= hi { break }
+        run.max_width = .Some(mid)
+        let trial = metric(run)
+        if trial.height > size.y+0.5 {
+            lo = mid
+        } else {
+            hi = mid
+            size.x = trial.width
+        }
+    }
+    Measured { text:run.text,size,wrap:true,code:run.code }
+}

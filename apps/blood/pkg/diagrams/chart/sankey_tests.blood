@@ -1,0 +1,75 @@
+namespace diagrams
+
+priv fn sankey_model(src: str) -> Sankey fails { Error } {
+    let d = parse(src)?
+    let .Sankey(s) = d.model else { fail Error.InternalError }
+    s
+}
+
+test "rows read as csv" {
+    let s = sankey_model("sankey-beta\n\nAgricultural 'waste',Bio-conversion,124.729\n\"Bio, conversion\",Liquid,0.597\n\"Say \"\"hi\"\"\",Losses,26.862\nbad row\nA,A,3\nA,B,-1\nA,B,x")?
+    assert s.nodes == ["Agricultural 'waste'", "Bio-conversion", "Bio, conversion", "Liquid", "Say \"hi\"", "Losses"]
+    assert s.links.len() == 3
+    assert s.links[2] == (4, 5, 26.862)
+    assert (try parse("sankey-beta\nnot,a number,here")).is_err()
+    let budget = "sankey-beta"
+    for i in 0..MAX_ITEMS { budget.push("\na$i,b$i,1") }
+    assert (try parse(budget)).is_err()
+}
+
+test "sinks go last and cycles stay bounded" {
+    let s = sankey_model("sankey-beta\nA,B,5\nB,C,3\nA,D,2\nC,B,1")?
+    let col = sankey_columns(s)
+    assert col[0] == 0
+    let last: u64 = 0
+    for c in col {
+        last = std.num.max(last, c)
+        assert c < s.nodes.len()
+    }
+    assert col[3] == last
+}
+
+priv fn sankey_label_at(s: Scene, prefix: str) -> Point fails { NotFound } {
+    for label in s.labels {
+        if label.text.starts_with(prefix) { return label.at }
+    }
+    fail NotFound {}
+}
+
+test "flows run left to right" {
+    let s = diagram("sankey-beta\nSolar,Grid,10\nWind,Grid,20\nGrid,Homes,30", Style.dark(), fixed)?
+    let grid = sankey_label_at(s, "Grid")?
+    assert sankey_label_at(s, "Solar")?.x < grid.x && grid.x < sankey_label_at(s, "Homes")?.x
+    assert s.labels.any({ l => l.text == "Grid 30" })
+}
+
+test "scales tall columns and large flows without overflow" {
+    let paint = Style.dark()
+    let tall_src = "sankey-beta"
+    for i in 0u64..28 { tall_src.push("\nSrc,T$i,1") }
+    let tall = diagram(tall_src, paint, fixed)?
+    assert tall.size().width.is_finite() && tall.size().width > 0.0
+    assert tall.size().height.is_finite() && tall.size().height > 450.0
+
+    paint.max_width = std.f32.INFINITY
+    let huge = diagram("sankey-beta\nA,C,2e38\nB,C,2e38\nC,D,2e38\nC,E,2e38", paint, fixed)?
+    assert huge.size().width.is_finite() && huge.size().width > 0.0
+    assert huge.size().height.is_finite() && huge.size().height > 0.0
+    for label in huge.labels { assert label.at.x.is_finite() && label.at.y.is_finite() }
+    assert (sankey_label_at(huge, "A ")?.y - sankey_label_at(huge, "B ")?.y).abs() > 100.0
+
+    let four_col = "sankey-beta\nA,B,10\nB,C,10\nC,D,10"
+    paint.min_scale = 0.0
+    for max_width in [std.f32.NAN, -std.f32.INFINITY, 34.0, std.f32.MAX] {
+        paint.max_width = max_width
+        let s = diagram(four_col, paint, fixed)?
+        assert_finite_scene(s, "sankey max_width=$max_width")
+        if max_width == std.f32.MAX {
+            let a = sankey_label_at(s, "A ")?.x
+            let b = sankey_label_at(s, "B ")?.x
+            let c = sankey_label_at(s, "C ")?.x
+            let d = sankey_label_at(s, "D ")?.x
+            assert a < b && b < c && c < d
+        }
+    }
+}

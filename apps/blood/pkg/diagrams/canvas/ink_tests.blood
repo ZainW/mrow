@@ -1,0 +1,168 @@
+namespace diagrams
+
+priv const INK_FLOW: str = "flowchart LR\n  R1[Retry at once] -->|fails| R2[Back off 1 s]\n  R2 -->|fails| Off[Offline]\n  R1 -->|ok| On[Online]"
+
+priv fn ink_test_inside(points: [Point], p: Point) -> bool {
+    let odd = false
+    let j = points.len()-1
+    for i in 0..points.len() {
+        let a = points[i]
+        let c = points[j]
+        if (a.y > p.y) != (c.y > p.y) && p.x < (c.x-a.x)*(p.y-a.y)/(c.y-a.y)+a.x {
+            odd = !odd
+        }
+        j = i
+    }
+    odd
+}
+
+priv fn ink_covers(a: Point, b: Point, width: f32, cap: Cap, p: Point) -> bool {
+    let len = dist(a,b).max(1e-6)
+    let d = pt((b.x-a.x)/len,(b.y-a.y)/len)
+    let t = (p.x-a.x)*d.x+(p.y-a.y)*d.y
+    let n = ((p.x-a.x)*-d.y+(p.y-a.y)*d.x).abs()
+    match cap {
+        .Butt => t >= 0.0 && t <= len && n <= width/2.0,
+        .Round => dist(p,lerp(a,b,(t/len).clamp(0.0,1.0))) <= width/2.0
+    }
+}
+
+// Each stroke segment blends separately, as a capsule or a box with butt caps.
+priv fn ink_painted(ops: [Path], surface: Color, p: Point) -> Color {
+    let under = surface
+    for op in ops {
+        if op.fill {
+            if ink_test_inside(op.points,p) { under = over(op.color,under) }
+        } else {
+            let n = op.points.len()
+            let end = if op.closed && n > 2 { n+1 } else { n }
+            for j in 1..end {
+                if ink_covers(op.points[j-1],op.points[j%n],op.width,op.cap,p) {
+                    under = over(op.color,under)
+                }
+            }
+        }
+    }
+    under
+}
+
+priv fn ink_luminance(c: Color) -> f32 { 0.2126*c.r+0.7152*c.g+0.0722*c.b }
+
+priv fn assert_ink_color(actual: Color, expected: Color) needs { std.r#test.Asserts } {
+    assert actual.r == expected.r
+    assert actual.g == expected.g
+    assert actual.b == expected.b
+    assert actual.a == expected.a
+}
+
+test "a line is no brighter at its joints under its head or round a corner" {
+    let paint = Style.dark()
+    paint.hover = .Off
+    let scene = layout(parse(INK_FLOW)?,paint,fixed)?
+    let surface = paint.palette.surface
+    let checked: u64 = 0
+    for op in scene.paths {
+        if op.fill { continue }
+        let points = op.points.view_of()
+        assert points.len() >= 2
+        let longest: u64 = 1
+        for i in 2..points.len() {
+            if dist(points[i-1],points[i]) >= dist(points[longest-1],points[longest]) { longest = i }
+        }
+        let body = ink_painted(scene.paths,surface,lerp(points[longest-1],points[longest],0.5))
+        let start: u64 = if op.closed { 0 } else { 1 }
+        for i in start..points.len() {
+            let at = ink_painted(scene.paths,surface,points[i])
+            assert ink_luminance(at)-ink_luminance(body) < 0.002
+            checked += 1
+        }
+    }
+    assert checked > 40
+}
+
+test "every diagram draws its ink opaque over an opaque surface" {
+    let sources: Vec<str> = [
+        INK_FLOW,
+        "flowchart TD\n  subgraph S [Box]\n    A --> B\n  end\n  B -.-> C\n  C ==> A",
+        "sequenceDiagram\n  participant A\n  participant B\n  A->>B: hi\n  B-->>A: back\n  A-)B: async\n  Note over A,B: note",
+        "stateDiagram-v2\n  [*] --> Idle\n  Idle --> Busy : go\n  Busy --> [*]",
+        "classDiagram\n  Animal <|-- Duck\n  Animal *-- Leg\n  Animal o-- Tail\n  class Animal {\n    +int age\n    +eat()\n  }",
+        "erDiagram\n  CUSTOMER ||--o{ ORDER : places\n  ORDER ||--|{ LINE : contains",
+        "journey\n  title Day\n  section Work\n    Code: 5: Me\n    Meet: 2: Me, You",
+        "timeline\n  2024 : one\n  2025 : two : three",
+        "gitGraph\n  commit\n  branch dev\n  commit\n  checkout main\n  merge dev"
+    ]
+    for dark in [true,false] {
+        let paint = if dark { Style.dark() } else { Style.light() }
+        paint.hover = .Off
+        assert paint.palette.surface.a == 1.0
+        for src in sources {
+            let scene = layout(parse(src)?,paint,fixed)?
+            for op in scene.paths {
+                if !op.fill || op.points.len() == 3 { assert op.color.a == 1.0 }
+            }
+        }
+    }
+}
+
+test "hover traces light in opaque ink too" {
+    let paint = Style.dark()
+    paint.hover_color = .Some(Color { a:0.9,..paint.palette.text })
+    let d = parse(INK_FLOW)?
+    let .Flowchart(f) = d.model else { fail NotFound {} }
+    let .Some(c) = flowchart_canvas(f,paint,fixed) else { fail NotFound {} }
+    flatten(mut c.ops,mut c.traces,paint.palette.surface)
+    let strokes: u64 = 0
+    for t in c.traces {
+        for op in t.ops {
+            if !op.fill {
+                assert op.color.a == 1.0
+                strokes += 1
+            }
+        }
+    }
+    assert strokes >= 3
+}
+
+test "ink takes the colour of the fills beneath it" {
+    let surface = Color { r:0.02,g:0.02,b:0.02 }
+    let tint = Color { r:1.0,g:1.0,b:1.0,a:0.1 }
+    let ink = Color { a:0.5,..tint }
+    let c = Canvas {}
+    c.fill([pt(0.0,0.0),pt(100.0,0.0),pt(100.0,100.0),pt(0.0,100.0)],tint)
+    c.stroke([pt(10.0,50.0),pt(90.0,50.0)],false,1.0,ink)
+    c.stroke([pt(110.0,50.0),pt(190.0,50.0)],false,1.0,ink)
+    c.fill([pt(150.0,40.0),pt(160.0,50.0),pt(150.0,60.0)],ink)
+    flatten(mut c.ops,mut c.traces,surface)
+    assert_ink_color(c.ops[0].color,tint)
+    assert_ink_color(c.ops[1].color,over(ink,over(tint,surface)))
+    assert_ink_color(c.ops[2].color,over(ink,surface))
+    assert_ink_color(c.ops[3].color,c.ops[2].color)
+}
+
+test "indexed ink skips its own fill and later fills but hover sees the finished diagram" {
+    let paint = Style.dark()
+    let surface = paint.palette.surface
+    let tint = paint.palette.cluster_fill
+    let line = paint.palette.line
+    let lit = Color { a:0.9,..paint.palette.text }
+    let c = Canvas { hover:.Some((.Edges,lit)) }
+    for i in 0..16 {
+        let y = i.to_f32()*128.0
+        c.fill(rounded_rect(0.0,y,200.0,y+128.0,0.0),tint)
+    }
+    let box = rounded_rect(50.0,172.0,150.0,212.0,4.0)
+    c.shape(move box,paint.palette.node_fill,line,1.0)
+    c.stroke([pt(80.0,192.0),pt(120.0,192.0)],false,1.0,line)
+    c.stroke([pt(80.0,-10.0),pt(120.0,-10.0)],false,1.0,line)
+    c.trace(0,1,17,line,.None)
+    c.fill(rounded_rect(60.0,140.0,140.0,220.0,0.0),paint.palette.note_fill)
+    flatten(mut c.ops,mut c.traces,surface)
+    let tinted = over(tint,surface)
+    let node = over(paint.palette.node_fill,tinted)
+    assert_ink_color(c.ops[17].color,over(line,tinted))
+    assert_ink_color(c.ops[18].color,over(line,node))
+    assert_ink_color(c.ops[19].color,over(line,surface))
+    assert_ink_color(c.traces[0].ops[1].color,over(lit,over(paint.palette.note_fill,node)))
+    assert_ink_color(c.traces[0].ops[2].color,over(lit,surface))
+}

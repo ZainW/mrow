@@ -1,0 +1,1149 @@
+namespace mrow
+
+priv struct Reader { priv app: App, priv w: ui.Scene<Msg>, priv sh: ui.Window }
+
+priv fn reader_of(move app: App, width: f32) -> Reader needs { ui.WindowHost, std.sys.Fs } fails { Invalid } {
+    let sh = ui.Window.open(width, 820.0, "Mrow", .Dark, .Headless { scale: .Scale1x })
+    if !sh.is_open() { fail Invalid { message: "no window" } }
+    let fonts = font_paths()?
+    if !kit.register_fonts(mut sh, fonts.dir, fonts.icons) { fail Invalid { message: "no fonts" } }
+    let d = Reader { app: move app, w: ui.Scene.open<Msg>(256, width, 820.0), sh: move sh }
+    d.w.prefer(.Instant)
+    d.settle()
+    move d
+}
+
+priv fn Reader.settle(mut d: Reader) needs { ui.WindowHost } {
+    d.w.invalidate()
+    for _ in 0..6u64 {
+        let _ = poll(mut d.app, d.w.now_ns)
+        input(mut d.w, mut d.app, MAIN, .Tick { now_ns: d.w.now_ns + 16_666_667 })
+        let _ = d.w.step_host_with(d.app, mut d.sh) { s, v => draw(MAIN, s, mut v) }
+        if laid(mut d.app, MAIN, mut d.w) { d.w.invalidate() }
+    }
+}
+priv fn Reader.close(mut d: Reader) needs { ui.WindowHost } {
+    d.w.close()
+    d.sh.close()
+}
+priv fn Reader.send(mut d: Reader, move ev: ui.Input) needs { ui.WindowHost } {
+    input(mut d.w, mut d.app, MAIN, move ev)
+    d.settle()
+}
+priv fn Reader.key(mut d: Reader, key: ui.KeyIn) needs { ui.WindowHost } { d.send(.Key { key }) }
+priv fn Reader.typed(mut d: Reader, text: str) needs { ui.WindowHost } {
+    for (key, mods) in strokes(text) { d.send(.Key { key, mods }) }
+}
+priv fn Reader.click(mut d: Reader, r: ui.Rect) needs { ui.WindowHost } {
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    d.send(.Move { x, y })
+    d.send(.Down { x, y })
+    d.send(.Up { x, y })
+}
+priv fn Reader.hears(mut d: Reader, move msg: Msg) needs { ui.WindowHost } {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut d.app, move msg, mut cmds)
+    d.settle()
+}
+priv fn Reader.tree(d: Reader) -> Vec<Element> { tree(d.w, d.app, Options {}).elements }
+priv fn Reader.node(d: Reader, id: ui.Id) -> Option<Element> {
+    let mark = "#${id.bits}"
+    for e in move d.tree() { if e.path.ends_with(mark) { return .Some(move e) } }
+    .None
+}
+priv fn Reader.selected(d: Reader) -> str { d.app.store.selected_id.clone() ?? "" }
+
+priv fn changes_app(prefs: data.Prefs, move files: Vec<data.FileDiff>) -> App fails { data.Failed } {
+    let app = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let _ = mrow.scenes.prepare(mut app, "changes")?
+    app.dark = true
+    app.store.prefs = prefs.clone()
+    let id = app.store.selected_id.clone() ?? ""
+    app.store.diffs.insert(id.clone(), .Loaded(move files))
+    app.pending_jump = .None
+    app.detail_tabs.insert(id, .Changes)
+    move app
+}
+priv fn reading_on(prefs: data.Prefs, move files: Vec<data.FileDiff>) -> Reader needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } {
+    reader_of(changes_app(prefs, move files)?, 1240.0)?
+}
+priv fn forty() -> Vec<data.FileDiff> { mrow.fixtures.big_diff(40, 20) }
+priv fn filtering() -> data.Prefs { data.Prefs { experimental_file_filter: true } }
+
+priv fn list_of(app: App, id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(page) = app.pages.page(id) else { return out }
+    for r in page.rows[1] {
+        match r {
+            .Folder(d) => out.push(page.tree.folders[d].path.clone())
+            .Entry(f) => out.push(mrow.detail.files_of(app, page)[f].path())
+            _ => {}
+        }
+    }
+    out
+}
+priv fn Reader.listed(d: Reader) -> Vec<str> { list_of(d.app, d.selected()) }
+priv fn row_of(app: App, id: str, path: str) -> Option<ui.Id> {
+    let .Some(page) = app.pages.page(id) else { return .None }
+    let files = mrow.detail.files_of(app, page)
+    for i in 0..page.rows[1].len() {
+        let here = match page.rows[1][i] { .Folder(d) => page.tree.folders[d].path == path, .Entry(f) => files[f].path() == path, _ => false }
+        if here { return .Some(mrow.detail.files.row_id(app, id, i)) }
+    }
+    .None
+}
+priv fn Reader.list_row(d: Reader) -> str {
+    for path in d.listed() { if row_of(d.app, d.selected(), path) is .Some(id) && d.w.focused() == id { return path.clone() } }
+    ""
+}
+priv fn Reader.on_row(mut d: Reader, path: str) needs { ui.WindowHost } {
+    let id = d.selected()
+    d.app.file_list.cursor.insert(id, path.clone())
+    d.app.file_list.show = true
+    d.settle()
+    assert d.list_row() == path
+}
+priv fn Reader.press_row(mut d: Reader, path: str) needs { ui.WindowHost } {
+    if row_of(d.app, d.selected(), path) is .Some(id) && d.w.rect_of(id) is .Some(r) { d.click(r); return }
+    assert false
+}
+priv fn Reader.says(d: Reader, words: str) -> bool { d.tree().any({ e => e.text == words || e.label == words }) }
+priv fn Reader.folder(d: Reader, path: str) -> Option<bool> { d.app.folders.lookup("${d.selected()}|$path") }
+priv fn Reader.ringed(d: Reader) -> bool { d.w.focus_visible() && !d.list_row().is_empty() }
+
+priv const AT_REST: [str; 6] = ["Cargo.toml", "docs/exports.md", "migrations/", "src/", "tests/", "web/"]
+
+test "tab stops once in the list and the arrows walk it as a tree" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = reading_on(data.Prefs {}, forty())?
+        let id = d.selected()
+        assert d.listed() == AT_REST.to_vec()
+        let stops: Vec<str> = []
+        for _ in 0..60u64 {
+            d.key(.Tab)
+            let on = d.list_row()
+            if !on.is_empty() { stops.push(move on) } else if !stops.is_empty() { break }
+        }
+        assert stops == ["Cargo.toml"]
+        d.on_row("Cargo.toml")
+        assert d.ringed()
+        d.key(.Down)
+        d.key(.Down)
+        assert d.list_row() == "migrations/"
+        d.key(.Right)
+        assert d.folder("migrations/") == .Some(true)
+        assert d.list_row() == "migrations/"
+        assert d.listed().len() == AT_REST.len() + 2
+        d.key(.Right)
+        assert d.list_row() == "migrations/0042_cursor_columns.sql"
+        d.key(.Down)
+        d.key(.Left)
+        assert d.list_row() == "migrations/"
+        d.key(.Left)
+        assert d.folder("migrations/") == .Some(false)
+        assert d.listed() == AT_REST.to_vec()
+        d.key(.End)
+        assert d.list_row() == "web/"
+        d.key(.Down)
+        assert d.list_row() == "web/"
+        d.key(.Home)
+        assert d.list_row() == "Cargo.toml"
+        d.key(.Down)
+        d.key(.Tab)
+        assert d.list_row() == ""
+        d.send(.Key { key: .Tab, mods: ui.Mods { shift: true } })
+        assert d.list_row() == "docs/exports.md"
+        assert !id.is_empty()
+        d.close()
+    }
+}
+
+test "return goes to the files diff and space opens a folder" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = reading_on(data.Prefs {}, forty())?
+        d.on_row("docs/exports.md")
+        d.key(.Enter)
+        let went: Option<u64> = .None
+        if d.app.spies.get_view(d.selected()) is .Some(spy) { went = if spy.file is .Some(p) { .Some(p.what) } else { spy.aimed } }
+        assert went == .Some(1)
+        assert d.w.focused() == ui.Id.none()
+        d.on_row("tests/")
+        d.key(.Space)
+        assert d.folder("tests/") == .Some(true)
+        assert d.list_row() == "tests/"
+        d.key(.PageDown)
+        assert d.app.file_list.cursor.lookup(d.selected()) == .Some("tests/")
+        d.close()
+    }
+}
+
+test "v marks the file whose row the keyboard is on" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let files = forty()
+        let d = reading_on(data.Prefs {}, files.clone())?
+        let .Some(found) = d.app.store.selected() else { assert false; return }
+        let item = found.to_owned()
+        d.on_row("docs/exports.md")
+        d.typed("v")
+        let marked: Vec<str> = []
+        for f in files { if d.app.store.viewed(f, item) == .Yes { marked.push(f.path()) } }
+        assert marked == ["docs/exports.md"]
+        assert d.app.store.viewed_count(files, item) == 1
+        assert d.list_row() == "docs/exports.md"
+        d.typed("v")
+        assert d.app.store.viewed(files[1], item) == .No
+        d.on_row("src/")
+        d.typed("v")
+        assert d.app.store.viewed_count(files, item) == 0
+        d.close()
+    }
+}
+
+priv fn Reader.told(d: Reader, path: str) -> Element fails { Invalid } {
+    let .Some(id) = row_of(d.app, d.selected(), path) else { fail Invalid { message: "$path isn’t listed" } }
+    let .Some(e) = d.node(id) else { fail Invalid { message: "$path isn’t drawn" } }
+    move e
+}
+
+test "rows read as a tree and a click shows no ring" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = reading_on(data.Prefs {}, forty())?
+        assert d.told("migrations/")?.role == "treeitem"
+        assert d.told("Cargo.toml")?.role == "treeitem"
+        d.press_row("migrations/")
+        assert d.folder("migrations/") == .Some(true)
+        assert !d.ringed()
+        assert d.list_row() == ""
+        d.on_row("migrations/")
+        d.key(.Down)
+        assert d.list_row() == "migrations/0042_cursor_columns.sql"
+        let folder = d.told("migrations/")?
+        assert folder.role == "treeitem" && folder.description.contains("level 1") && folder.expanded && !folder.selected
+        let file = d.told("migrations/0042_cursor_columns.sql")?
+        assert file.role == "treeitem" && file.description.contains("level 2") && !file.expanded && file.selected
+        d.key(.Left)
+        d.key(.Left)
+        assert !d.told("migrations/")?.expanded
+        d.close()
+    }
+}
+
+test "a folder that closes takes the keyboard from a row inside it" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = reading_on(data.Prefs {}, forty())?
+        d.on_row("migrations/")
+        d.key(.Right)
+        d.key(.Right)
+        assert d.list_row() == "migrations/0042_cursor_columns.sql"
+        d.press_row("migrations/")
+        assert d.listed() == AT_REST.to_vec()
+        assert d.app.file_list.cursor.lookup(d.selected()) == .Some("migrations/")
+        d.close()
+    }
+}
+
+priv fn second(mut app: App) -> str {
+    let first = app.store.selected_id.clone() ?? ""
+    for p in app.store.visible_items(app.wall) {
+        let id: str = app.store.at(p).id.clone()
+        if id == first { continue }
+        app.store.diffs.insert(id.clone(), .Loaded(mrow.fixtures.filter_files(["src/a.rs", "src/b.rs"])))
+        app.detail_tabs.insert(id.clone(), .Changes)
+        return id
+    }
+    ""
+}
+
+test "the arrows walk the list whatever another window has drawn" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let app = changes_app(data.Prefs { experimental_windows: true }, forty())?
+        let id = app.store.selected_id.clone() ?? ""
+        let other = second(mut app)
+        let seat = Seat { id: 7, key: "review:$other", title: other.clone(), stage: mrow.windows.Stage { selected: .Some(other.clone()) }, size: ui.app.Size.new(1040.0, 780.0) }
+        app.seats.push(move seat)
+        app.store.windowed.push(other.clone())
+        let d = reader_of(move app, 1240.0)?
+        assert list_of(d.app, id) == AT_REST.to_vec()
+        assert mrow.windows.swap(mut d.app, 7) && list_of(d.app, other) == ["src/a.rs", "src/b.rs"] && mrow.windows.swap(mut d.app, 7)
+        d.on_row("Cargo.toml")
+        d.key(.Down)
+        assert d.list_row() == "docs/exports.md"
+        d.key(.End)
+        assert d.list_row() == "web/"
+        assert mrow.windows.swap(mut d.app, 7) && list_of(d.app, other) == ["src/a.rs", "src/b.rs"] && mrow.windows.swap(mut d.app, 7)
+        d.close()
+    }
+}
+
+test "rows are kept only for the requests on screen" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = reading_on(data.Prefs {}, forty())?
+        let id = d.selected()
+        let other = second(mut d.app)
+        d.app.store.select(.Some(other.clone()), d.app.wall)
+        d.settle()
+        assert d.listed() == ["src/a.rs", "src/b.rs"]
+        assert d.app.pages.kept.len() == 1
+        assert list_of(d.app, id).is_empty()
+        d.close()
+    }
+}
+
+test "a short flat list walks file by file" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = reading_on(data.Prefs {}, mrow.fixtures.filter_files(["src/export.rs", "src/export.test.ts", "web/Button.stories.tsx", "pnpm-lock.yaml"]))?
+        let before = d.app.folders.len()
+        d.on_row("src/export.rs")
+        d.key(.Down)
+        assert d.list_row() == "src/export.test.ts"
+        d.key(.Left)
+        d.key(.Right)
+        assert d.list_row() == "src/export.test.ts"
+        assert d.app.folders.len() == before
+        d.key(.End)
+        assert d.list_row() == "pnpm-lock.yaml"
+        d.close()
+    }
+}
+
+test "the walkthroughs flat list walks in its own order" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let files = mrow.fixtures.big_diff(12, 20)
+        let first = files[7].path()
+        let app = changes_app(data.Prefs {}, move files)?
+        describe(mut app, "## Review guide\n- `$first` — start here\n")
+        let d = reader_of(move app, 1240.0)?
+        let rows = d.listed()
+        assert rows.len() == 12 && rows[0] == first
+        assert !rows.any({ path => path.ends_with("/") })
+        d.on_row(rows[0])
+        d.key(.Down)
+        assert d.list_row() == rows[1]
+        d.key(.Left)
+        assert d.list_row() == rows[1]
+        d.key(.End)
+        assert d.list_row() == rows[11]
+        d.close()
+    }
+}
+
+priv fn describe(mut app: App, words: str) {
+    let id = app.store.selected_id.clone() ?? ""
+    for a in 0..app.store.accounts.len() {
+        for i in 0..app.store.accounts[a].open.len() { if app.store.accounts[a].open[i].id == id { app.store.accounts[a].open[i].description = words.clone() } }
+    }
+}
+
+priv fn Reader.has_field(d: Reader) -> bool { d.tree().any({ e => e.role == "textbox" && e.label == "Filter changed files" }) }
+priv fn Reader.narrow(mut d: Reader, words: str) needs { ui.WindowHost } {
+    d.hears(.DetailFiles(MAIN, .Typed(words.clone())))
+}
+
+test "the filter is not there until it is turned on" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let app = changes_app(data.Prefs {}, forty())?
+        let id = app.store.selected_id.clone() ?? ""
+        app.file_list.find.insert(id.clone(), "export")
+        let d = reader_of(move app, 1240.0)?
+        assert !d.has_field()
+        assert d.listed() == AT_REST.to_vec()
+        assert mrow.detail.files.narrowing(d.app, id).is_none()
+        d.on_row("Cargo.toml")
+        d.typed("/")
+        assert d.list_row() == "Cargo.toml"
+        d.close()
+    }
+}
+
+test "typed words narrow the list and leave the diffs whole" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = reading_on(filtering(), forty())?
+        let id = d.selected()
+        assert d.has_field()
+        assert d.listed() == AT_REST.to_vec()
+        d.on_row("Cargo.toml")
+        d.typed("/")
+        d.typed("Ledger")
+        assert (d.app.file_list.find.lookup(id) ?? "") == "Ledger"
+        assert d.listed() == ["src/", "src/ledger/", "src/ledger/entry.rs", "src/ledger/mod.rs", "src/ledger/paging.rs", "src/ledger/totals.rs",
+            "tests/", "tests/fixtures/", "tests/fixtures/ledger_small.csv", "tests/fixtures/ledger_wide.csv"]
+        assert d.app.folders.is_empty()
+        let headers: u64 = if d.app.pages.page(id) is .Some(page) { page.entries.len() } else { 0 }
+        assert headers == 40
+        assert d.says("0 of 40 viewed")
+        assert d.tree().any({ e => e.text == "6 of 40" || e.label == "6 of 40 files match" })
+        assert d.told("src/")?.label.contains("4 files")
+        assert !d.says("22 files")
+        d.key(.Down)
+        assert d.list_row() == "src/"
+        d.key(.Down)
+        d.key(.Down)
+        assert d.list_row() == "src/ledger/entry.rs"
+        d.key(.Escape)
+        assert (d.app.file_list.find.lookup(id) ?? "") == ""
+        assert d.listed() == AT_REST.to_vec()
+        d.close()
+    }
+}
+
+test "a folder closed in a narrowed list opens again with other words" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = reading_on(filtering(), forty())?
+        d.narrow("ledger")
+        d.on_row("src/")
+        d.key(.Left)
+        assert d.listed() == ["src/", "tests/", "tests/fixtures/", "tests/fixtures/ledger_small.csv", "tests/fixtures/ledger_wide.csv"]
+        assert d.app.folders.is_empty()
+        d.narrow("ledger_")
+        assert d.listed() == ["tests/", "tests/fixtures/", "tests/fixtures/ledger_small.csv", "tests/fixtures/ledger_wide.csv"]
+        d.narrow("")
+        assert d.listed() == AT_REST.to_vec()
+        d.close()
+    }
+}
+
+test "words in no path say so" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = reading_on(filtering(), forty())?
+        d.narrow("zebra")
+        assert d.listed().is_empty()
+        assert d.says("No changed file has “zebra” in its path.")
+        assert d.says("Cargo.toml")
+        d.close()
+    }
+}
+
+priv fn quick_files() -> Vec<data.FileDiff> { mrow.fixtures.filter_files(["src/export.rs", "src/export.test.ts", "web/Button.stories.tsx", "pnpm-lock.yaml"]) }
+priv fn quick_prefs(hidden: [str]) -> data.Prefs { data.Prefs { quick_filter_hidden: hidden.to_vec() } }
+
+priv fn Reader.el(d: Reader, key: str) -> Option<Element> {
+    for e in move d.tree() {
+        let parts = e.path.split("/")
+        if parts.len() < 2 { continue }
+        let over = parts[parts.len() - 2]
+        let own = parts[parts.len() - 1]
+        if !over.starts_with("#") || !own.starts_with("#") { continue }
+        let bits = over[1..].parse_u64() ?? 0
+        if own == "#${ui.Id { bits }.child(key).bits}" { return .Some(move e) }
+    }
+    .None
+}
+priv fn Reader.has(d: Reader, key: str) -> bool { d.el(key).is_some() }
+priv fn Reader.press(mut d: Reader, key: str) needs { ui.WindowHost } fails { Invalid } {
+    let .Some(e) = d.el(key) else { fail Invalid { message: "$key isn’t on screen" } }
+    d.click(ui.Rect.new(e.rect[0].to_f32(), e.rect[1].to_f32(), e.rect[2].to_f32(), e.rect[3].to_f32()))
+}
+priv fn Reader.shows(d: Reader, path: str) -> bool { d.tree().any({ e => e.text == path || (e.role == "text" && e.description == path) }) }
+priv fn Reader.item(d: Reader) -> data.MergeRequest fails { Invalid } {
+    let .Some(found) = d.app.store.selected() else { fail Invalid { message: "no review" } }
+    found.to_owned()
+}
+priv fn Reader.does(mut d: Reader, act: |mut App, mut Fx| -> ()) needs { ui.WindowHost } {
+    d.acts(act)
+    d.settle()
+}
+priv fn Reader.acts(mut d: Reader, act: |mut App, mut Fx| -> ()) {
+    let fx = Fx { window: MAIN }
+    act(mut d.app, mut fx)
+    for e in move fx.effects { d.app.pending.push(move e) }
+}
+priv fn marked_before(mut app: App, file: data.FileDiff, item: data.MergeRequest) {
+    let old = file.clone()
+    old.diff.push("+previous version\n")
+    app.store.set_viewed(true, old.prepared(), item)
+}
+priv fn walkthrough(mut app: App, steps: [str]) {
+    let words = "Streams one batch at a time.\n\n## Review guide\n"
+    for step in steps { words.push("- `$step` — look here\n") }
+    describe(mut app, words)
+}
+priv fn on_overview(mut app: App) { let id = app.store.selected_id.clone() ?? ""; app.detail_tabs.insert(id, .Overview) }
+priv fn Reader.to_start(mut d: Reader) needs { ui.WindowHost } {
+    for _ in 0..30u64 {
+        if d.el("start-changes") is .Some(e) && e.rect[1] < 740.0 { return }
+        d.send(.Move { x: 800.0, y: 500.0 })
+        d.send(.Wheel { x: 800.0, y: 500.0, dx: 0.0, dy: 200.0, precise: true })
+    }
+}
+priv fn Reader.reading(d: Reader) -> Vec<str> fails { Invalid } {
+    let item = d.item()?
+    let .Some(load) = d.app.store.review_files(item.id) else { return [] }
+    let .Some(list) = load.value() else { return [] }
+    let files = list.view_of()
+    let filter = mrow.detail.filter.current(d.app, item, files)
+    let order = if mrow.detail.guide.applies(d.app, item, files) { mrow.detail.guide.order(d.app, item, files, filter) } else { filter.shown() }
+    let out: Vec<str> = []
+    for f in order { out.push(files[f].path()) }
+    out
+}
+priv fn Reader.at_file(d: Reader) -> Option<u64> {
+    let .Some(spy) = d.app.spies.get_view(d.selected()) else { return .None }
+    if spy.file is .Some(p) { .Some(p.what) } else { spy.aimed }
+}
+
+test "hidden files leave the list and the diffs but the viewed count keeps them" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let files = quick_files()
+        let app = changes_app(quick_prefs(["tests", "generated"]), files.clone())?
+        let .Some(found) = app.store.selected() else { assert false; return }
+        let item = found.to_owned()
+        app.store.set_viewed(true, files[0], item)
+        app.store.set_viewed(true, files[1], item)
+        let d = reader_of(move app, 1240.0)?
+        assert d.shows("src/export.rs") && d.shows("web/Button.stories.tsx")
+        assert !d.shows("src/export.test.ts") && !d.shows("pnpm-lock.yaml")
+        assert d.shows("2 of 4 viewed")
+        assert d.shows("2 hidden")
+        d.close()
+    }
+}
+
+test "exported changes chip filters files and show all resets it" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = reading_on(data.Prefs {}, mrow.fixtures.exported_changes())?
+        assert d.shows("3 exported") && d.shows("1 exported")
+        d.press("quick-filter-exported-changes")?
+        assert d.has("quick-filter-status")
+        assert d.shows("2 hidden")
+        assert d.shows("src/export/cursor.rs") && d.shows("web/src/exports.ts")
+        assert !d.shows("tests/export_paging.rs")
+        d.press("quick-filter-show-all")?
+        assert d.shows("tests/export_paging.rs")
+        assert d.app.store.prefs.quick_filter_hidden.is_empty()
+        d.close()
+    }
+}
+
+test "exported changes disclosure reaches an old line with the keyboard" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = reading_on(data.Prefs {}, mrow.fixtures.exported_changes())?
+        let .Some(shut) = d.el("exports-0") else { assert false; return }
+        assert shut.role == "button" && shut.focusable && !shut.expanded
+        d.press("exports-0")?
+        let .Some(open) = d.el("exports-0") else { assert false; return }
+        assert open.role == "button" && open.focusable && open.expanded
+        for _ in 0..80u64 {
+            d.key(.Tab)
+            if d.el("exports-0") is .Some(e) && e.focused { break }
+        }
+        d.key(.Tab)
+        assert d.el("export-jump-0-1") is .Some(jump) && jump.focused
+        d.key(.Enter)
+        let .Some(spy) = d.app.spies.get_view(d.selected()) else { assert false; return }
+        let .Some(picked) = spy.file else { assert false; return }
+        assert picked.what == 0
+        d.close()
+    }
+}
+
+test "exported changes and guided notes share one row" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let app = changes_app(data.Prefs { experimental_guided_review: true }, mrow.fixtures.exported_changes())?
+        let id = app.store.selected_id.clone() ?? ""
+        let zeros = "0".repeat(40)
+        let ones = "1".repeat(40)
+        app.store.diff_refs.insert(id.clone(), data.DiffRefs { base_sha: zeros.clone(), start_sha: zeros.clone(), head_sha: ones.clone() })
+        let found = data.analysis.Comparison {}
+        found.notes.insert("src/export/cursor.rs", [data.analysis.Note { path: "src/export/cursor.rs", label: "Changed cursor", line: .Some(11), caller: false }])
+        app.store.comparison = .Some(data.Compared { range: data.analysis.Range { id, from: move zeros, to: move ones }, state: .Loaded(move found) })
+        let d = reader_of(move app, 1240.0)?
+        let .Some(exported) = d.el("exports-0") else { assert false; return }
+        let .Some(notes) = d.el("notes-0") else { assert false; return }
+        assert exported.rect[1] == notes.rect[1]
+        d.close()
+    }
+}
+
+test "with nothing hidden every file shows" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = reading_on(quick_prefs([]), quick_files())?
+        for path in ["src/export.rs", "src/export.test.ts", "web/Button.stories.tsx", "pnpm-lock.yaml"] { assert d.shows(path) }
+        assert !d.tree().any({ e => e.text.contains("hidden") })
+        assert d.has("quick-filter-chips")
+        d.close()
+    }
+}
+
+test "a chip hides its files at once and is remembered and show all brings them back" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = reading_on(quick_prefs([]), quick_files())?
+        let .Some(chip) = d.el("quick-filter-tests") else { assert false; return }
+        assert chip.role == "button" && chip.label == "Hide tests, 1 file"
+        assert d.shows("src/export.test.ts")
+        d.press("quick-filter-tests")?
+        assert !d.shows("src/export.test.ts")
+        assert d.shows("src/export.rs") && d.shows("pnpm-lock.yaml")
+        assert d.app.store.prefs.quick_filter_hidden == ["tests"]
+        assert d.shows("1 hidden")
+        d.press("quick-filter-show-all")?
+        assert d.shows("src/export.test.ts")
+        assert d.app.store.prefs.quick_filter_hidden.is_empty()
+        d.close()
+    }
+}
+
+test "nothing filterable no chips" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = reading_on(quick_prefs(["tests"]), mrow.fixtures.filter_files(["src/a.rs", "README.md"]))?
+        for key in ["quick-filter-chips", "quick-filter-tests", "quick-filter-stories", "quick-filter-generated", "quick-filter-exported-changes", "quick-filter-status", "quick-filter-show-all"] { assert !d.has(key) }
+        d.close()
+    }
+}
+
+test "every file hidden says so and offers them back" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = reading_on(quick_prefs(["tests", "stories"]), mrow.fixtures.filter_files(["src/a.test.ts", "web/Button.stories.tsx"]))?
+        assert d.shows("All 2 files are hidden")
+        assert d.shows("2 hidden")
+        assert !d.shows("src/a.test.ts")
+        d.press("quick-filter-show-all-empty")?
+        assert d.shows("src/a.test.ts") && d.shows("web/Button.stories.tsx")
+        assert !d.shows("All 2 files are hidden")
+        d.close()
+    }
+}
+
+test "a jump to a hidden file shows it" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let files = quick_files()
+        let app = changes_app(quick_prefs(["tests"]), files.clone())?
+        let id = app.store.selected_id.clone() ?? ""
+        mrow.detail.filter.reveal(mut app, id, 0)
+        assert !app.revealed.holds(id, files[0].id())
+        mrow.detail.filter.reveal(mut app, id, 1)
+        let d = reader_of(move app, 1240.0)?
+        assert d.shows("src/export.test.ts")
+        assert !d.shows("1 hidden")
+        d.close()
+    }
+}
+
+test "every hunk offers ask and explain and only explain sends" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = reading_on(data.Prefs {}, quick_files())?
+        let id = d.selected()
+        d.press("ask-hunk-0-0")?
+        {
+            let .Some(chat) = d.app.ask.chat(id) else { assert false; return }
+            let .Some(hunk) = chat.attachment else { assert false; return }
+            assert hunk.excerpt.contains("src/export.rs")
+            assert chat.entries.is_empty() && chat.draft.is_empty()
+        }
+        d.press("explain-hunk-0-0")?
+        let .Some(chat) = d.app.ask.chat(id) else { assert false; return }
+        let asked: Vec<str> = []
+        for e in chat.entries { if e.kind == .Question { asked.push(e.text.clone()) } }
+        assert asked == [ask.review.EXPLAIN_HUNK.clone()]
+        assert chat.attachment.is_none()
+        d.close()
+    }
+}
+
+test "the ask commands require a current hunk and its buttons stay out of tab" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = reading_on(data.Prefs {}, quick_files())?
+        let id = d.selected()
+        assert mrow.detail.guide.cannot_ask_hunk(d.app) == .Some("Move to a hunk first.")
+        for key in ["ask-hunk-0-0", "explain-hunk-0-0"] {
+            let .Some(e) = d.el(key) else { assert false; return }
+            assert !e.focusable
+        }
+        d.does { mut s, mut fx => mrow.detail.go(mut s, mut fx, .Hunk(0, 0)) }
+        assert mrow.detail.guide.cannot_ask_hunk(d.app).is_none()
+        d.does { mut s, mut fx => mrow.detail.guide.ask_hunk(mut s, mut fx, false) }
+        assert d.app.ask.chat(id) is .Some(chat) && chat.attachment.is_some() && chat.entries.is_empty()
+        d.does { mut s, mut fx => mrow.detail.guide.ask_hunk(mut s, mut fx, true) }
+        assert d.app.ask.chat(id) is .Some(chat) && chat.entries.any({ e => e.text == ask.review.EXPLAIN_HUNK })
+        d.app.detail_tabs.insert(id.clone(), .Overview)
+        assert mrow.detail.guide.cannot_ask_hunk(d.app) == .Some("Open the Changes tab first.")
+        d.app.detail_tabs.insert(id.clone(), .Changes)
+        let _ = d.app.spies.remove(id)
+        assert mrow.detail.guide.cannot_ask_hunk(d.app) == .Some("Move to a hunk first.")
+        d.close()
+    }
+}
+
+priv fn compared() -> App fails { data.Failed } {
+    let app = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let _ = mrow.scenes.prepare(mut app, "comparison")?
+    app.dark = true
+    move app
+}
+
+test "guided review checkpoint and ask keep user control" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let app = compared()?
+        let id = app.store.selected_id.clone() ?? ""
+        app.detail_tabs.insert(id.clone(), .Changes)
+        app.ask.chat_mut(id) { mut c => c.draft = "My question" }
+        let d = reader_of(move app, 1240.0)?
+        assert d.app.store.scoped(id)
+        assert d.app.store.review_files(id) is .Some(.Loaded(files)) && files.len() == 3
+        d.press("notes-0")?
+        let .Some(head) = d.el("notes-0") else { assert false; return }
+        assert head.role == "button" && head.expanded && head.focusable
+        assert d.shows("batch_size called from tests/export_paging.rs:2")
+        d.press("ask-hunk-0-0")?
+        {
+            let .Some(chat) = d.app.ask.chat(id) else { assert false; return }
+            assert chat.draft == "My question"
+            let .Some(hunk) = chat.attachment else { assert false; return }
+            assert hunk.excerpt.contains("limit.clamp")
+            assert chat.entries.is_empty()
+        }
+        mrow.detail.guide.save(mut d.app, id, true)
+        d.settle()
+        assert !d.app.store.scoped(id)
+        assert d.app.store.review_files(id) is .Some(.Loaded(files)) && files.len() == 5
+        assert mrow.detail.guide.checkpoint(d.app, d.item()?).is_none()
+        d.close()
+    }
+}
+
+test "guided review partial patches do not complete unseen files" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let app = compared()?
+        let id = app.store.selected_id.clone() ?? ""
+        let d = reader_of(move app, 1240.0)?
+        let item = d.item()?
+        let full: Vec<data.FileDiff> = if d.app.store.all_files(id) is .Some(files) { files.to_vec() } else { [] }
+        assert full.len() == 5
+        let some: Vec<data.FileDiff> = if d.app.store.review_files(id) is .Some(.Loaded(files)) { files.clone() } else { [] }
+        let at = full.find_index({ x => x.id() == some[1].id() }) ?? 99
+        assert at < full.len()
+        let partial = some[1].clone()
+        partial.diff.push("+extra line\n")
+        some[1] = partial.prepared()
+        d.app.store.scoped_files = .Some(.Loaded(move some))
+        mrow.detail.set_viewed(mut d.app, id, 1, true)
+        assert d.app.store.viewed(full[at], item) == .No
+        assert !d.app.collapsed.contains("$id|${full[at].id()}")
+        mrow.detail.set_viewed(mut d.app, id, 0, true)
+        mrow.detail.set_viewed(mut d.app, id, 2, true)
+        assert d.app.store.scoped(id)
+        let from: Option<str> = if d.app.store.compared is .Some(r) { .Some(r.from.clone()) } else { .None }
+        assert mrow.detail.guide.checkpoint(d.app, item) == from
+        assert d.app.store.viewed(full[at], item) == .No
+        d.close()
+    }
+}
+
+test "reading order revisits changes then the walkthrough then the rest with nothing switched on" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let files = mrow.fixtures.filter_files(["README.md", "src/a.rs", "api.proto", "src/a.test.ts", "src/b.rs"])
+        let app = changes_app(quick_prefs(["tests"]), files.clone())?
+        let .Some(found) = app.store.selected() else { assert false; return }
+        let item = found.to_owned()
+        marked_before(mut app, files[1], item)
+        app.store.set_viewed(true, files[4], item)
+        assert !app.store.prefs.experimental_guided_review
+        assert mrow.detail.first_unviewed(app, item) == .Some(1)
+        on_overview(mut app)
+        let d = reader_of(move app, 1240.0)?
+        let id = d.selected()
+        d.to_start()
+        d.press("start-changes")?
+        for index in [1u64, 0, 2] {
+            assert d.app.tab(id) == .Changes
+            assert d.at_file() == .Some(index)
+            d.typed("v")
+        }
+        assert d.app.tab(id) == .Changes
+        assert d.app.store.viewed_count(files, item) == 4
+        assert mrow.detail.first_unviewed(d.app, item).is_none()
+        assert d.app.store.viewed(files[3], item) == .No
+        d.close()
+    }
+}
+
+test "without a walkthrough or a changed file changes lists files as the forge does" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let files = quick_files()
+        let app = changes_app(data.Prefs {}, files.clone())?
+        let .Some(found) = app.store.selected() else { assert false; return }
+        let item = found.to_owned()
+        app.store.set_viewed(true, files[0], item)
+        let d = reader_of(move app, 1240.0)?
+        assert !mrow.detail.guide.offers(d.app, item, files)
+        assert d.reading()? == ["src/export.rs", "src/export.test.ts", "web/Button.stories.tsx", "pnpm-lock.yaml"]
+        assert !d.has("reading-order") && !d.has("reading-order-menu")
+        assert d.listed().len() == 4
+        d.close()
+    }
+}
+
+test "a walkthrough puts its files first and the line says why" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let app = changes_app(data.Prefs {}, quick_files())?
+        walkthrough(mut app, ["pnpm-lock.yaml", "src/export.rs"])
+        let d = reader_of(move app, 1240.0)?
+        assert d.reading()? == ["pnpm-lock.yaml", "src/export.rs", "src/export.test.ts", "web/Button.stories.tsx"]
+        assert d.listed() == d.reading()?
+        assert d.shows("2 walkthrough steps  ·  2 other files")
+        assert d.has("reading-order-menu")
+        assert d.tree().any({ e => e.role == "button" && e.focusable && e.label == "Reading Order" })
+        d.app.store.prefs.reading_order = false
+        d.settle()
+        assert d.reading()? == ["src/export.rs", "src/export.test.ts", "web/Button.stories.tsx", "pnpm-lock.yaml"]
+        assert d.has("reading-order-menu") && d.tree().any({ e => e.role == "button" && e.label == "As the Forge Lists Them" })
+        d.close()
+    }
+}
+
+test "changed again files come first and the filter leaves out what it hides" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let files = quick_files()
+        let app = changes_app(quick_prefs([]), files.clone())?
+        let .Some(found) = app.store.selected() else { assert false; return }
+        let item = found.to_owned()
+        marked_before(mut app, files[1], item)
+        walkthrough(mut app, ["pnpm-lock.yaml"])
+        let d = reader_of(move app, 1240.0)?
+        assert d.reading()? == ["src/export.test.ts", "pnpm-lock.yaml", "src/export.rs", "web/Button.stories.tsx"]
+        assert d.shows("1 file changed again  ·  1 walkthrough step  ·  2 other files")
+        d.close()
+        let hiding = changes_app(quick_prefs(["tests", "generated"]), files.clone())?
+        marked_before(mut hiding, files[1], item)
+        walkthrough(mut hiding, ["pnpm-lock.yaml", "src/export.rs"])
+        let h = reader_of(move hiding, 1240.0)?
+        assert h.reading()? == ["src/export.rs", "web/Button.stories.tsx"]
+        assert h.shows("1 walkthrough step  ·  1 other file")
+        h.close()
+    }
+}
+
+test "the experiment off shows no checkpoint or analysis controls" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let app = changes_app(data.Prefs {}, quick_files())?
+        walkthrough(mut app, ["src/export.rs"])
+        on_overview(mut app)
+        let d = reader_of(move app, 1240.0)?
+        d.to_start()
+        assert d.has("start-changes")
+        assert !d.has("checkpoint-menu")
+        d.app.detail_tabs.insert(d.selected(), .Changes)
+        d.settle()
+        for key in ["checkpoint-menu", "analyze-files", "compare-checkpoint"] { assert !d.has(key) }
+        d.close()
+        let on = changes_app(data.Prefs { experimental_guided_review: true }, quick_files())?
+        walkthrough(mut on, ["src/export.rs"])
+        on_overview(mut on)
+        let e = reader_of(move on, 1240.0)?
+        e.to_start()
+        assert e.has("checkpoint-menu")
+        e.close()
+    }
+}
+
+test "the overview card starts a first visit and continues a return" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let files = quick_files()
+        let app = changes_app(data.Prefs {}, files.clone())?
+        walkthrough(mut app, ["web/Button.stories.tsx"])
+        on_overview(mut app)
+        let d = reader_of(move app, 1240.0)?
+        d.to_start()
+        assert d.el("start-changes") is .Some(e) && e.label == "Start Reading"
+        assert d.shows("4 files to review")
+        assert d.shows("The author wrote a walkthrough of 1 file, then 3 other files")
+        let item = d.item()?
+        d.app.store.set_viewed(true, files[0], item)
+        d.settle()
+        assert d.el("start-changes") is .Some(e) && e.label == "Continue Reading"
+        assert d.shows("Next  ·  web/Button.stories.tsx")
+        d.close()
+    }
+}
+
+test "j k and v follow the order that is showing" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let app = changes_app(data.Prefs {}, quick_files())?
+        walkthrough(mut app, ["pnpm-lock.yaml", "src/export.rs"])
+        let d = reader_of(move app, 1240.0)?
+        let id = d.selected()
+        // The walkthrough's first file is at the top.
+        assert d.app.spies.get_view(id) is .Some(spy) && spy.top == .Some(3)
+        for expect in [0u64, 1] {
+            d.acts { mut s, mut fx => mrow.detail.step(mut s, mut fx, 1) }
+            assert d.at_file() == .Some(expect)
+        }
+        d.acts { mut s, mut fx => mrow.detail.step(mut s, mut fx, -1) }
+        assert d.at_file() == .Some(0)
+        d.does { mut s, mut fx => mrow.detail.go(mut s, mut fx, .File(.Some(3))) }
+        d.does { mut s, mut fx => mrow.detail.toggle_viewed(mut s, mut fx) }
+        assert d.at_file() == .Some(0)
+        let item = d.item()?
+        assert mrow.detail.first_unviewed(d.app, item) == .Some(0)
+        d.app.store.prefs.reading_order = false
+        d.settle()
+        assert mrow.detail.first_unviewed(d.app, item) == .Some(0)
+        d.does { mut s, mut fx => mrow.detail.go(mut s, mut fx, .Tab(.Changes)) }
+        let _ = d.app.spies.remove(id)
+        d.does { mut s, mut fx => mrow.detail.step(mut s, mut fx, 1) }
+        assert d.at_file() == .Some(0)
+        d.does { mut s, mut fx => mrow.detail.step(mut s, mut fx, 1) }
+        assert d.at_file() == .Some(1)
+        d.close()
+    }
+}
+
+priv fn Reader.last_v(mut d: Reader) needs { ui.WindowHost } {
+    d.does { mut s, mut fx => mrow.detail.go(mut s, mut fx, .File(.Some(0))) }
+    d.does { mut s, mut fx => mrow.detail.toggle_viewed(mut s, mut fx) }
+}
+
+test "v on the last file returns to overview only while a reading order applies" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let plain = reading_on(data.Prefs {}, mrow.fixtures.filter_files(["src/export.rs"]))?
+        plain.last_v()
+        assert plain.app.tab(plain.selected()) == .Changes
+        plain.close()
+        let app = changes_app(data.Prefs {}, mrow.fixtures.filter_files(["src/export.rs"]))?
+        walkthrough(mut app, ["src/export.rs"])
+        let ordered = reader_of(move app, 1240.0)?
+        ordered.last_v()
+        assert ordered.app.tab(ordered.selected()) == .Overview
+        ordered.close()
+    }
+}
+
+test "viewing the last file shown says what the filter hides and overview can show all" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let app = changes_app(quick_prefs(["tests", "generated", "stories"]), quick_files())?
+        walkthrough(mut app, ["src/export.rs"])
+        let d = reader_of(move app, 1240.0)?
+        d.does { mut s, mut fx => mrow.detail.go(mut s, mut fx, .File(.Some(0))) }
+        let _ = d.app.store.take_said()
+        d.acts { mut s, mut fx => mrow.detail.toggle_viewed(mut s, mut fx) }
+        let said = d.app.store.take_said()
+        d.settle()
+        assert d.app.tab(d.selected()) == .Overview
+        assert said.len() == 1 && said[0].text == "You’ve viewed every file shown. 3 files are hidden by the quick filter."
+        d.to_start()
+        assert d.tree().any({ e => e.text.contains("3 hidden by the quick filter") || e.description.contains("3 hidden by the quick filter") })
+        d.press("overview-show-all")?
+        assert d.app.store.prefs.quick_filter_hidden.is_empty()
+        d.close()
+    }
+}
+
+test "start with goes to the first file not viewed among those shown" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let files = quick_files()
+        let app = changes_app(quick_prefs(["tests", "generated"]), files.clone())?
+        let .Some(found) = app.store.selected() else { assert false; return }
+        let item = found.to_owned()
+        app.store.set_viewed(true, files[0], item)
+        app.store.set_viewed(true, files[2], item)
+        assert mrow.detail.first_unviewed(app, item).is_none()
+        assert mrow.detail.filter.current(app, item, files).shown() == [0u64, 2]
+        app.store.prefs.quick_filter_hidden = []
+        assert mrow.detail.first_unviewed(app, item) == .Some(1)
+    }
+}
+
+test "a marked commits files show and hide from a button that says which" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let app = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+        let _ = mrow.scenes.prepare(mut app, "commits")?
+        let d = reader_of(move app, 1240.0)?
+        let .Some(shut) = d.el("fold") else { assert false; return }
+        assert shut.role == "button" && !shut.expanded && shut.focusable && shut.label == "Show Files"
+        d.press("fold")?
+        let .Some(open) = d.el("fold") else { assert false; return }
+        assert open.expanded && open.label == "Hide Files"
+        assert d.app.commits_open.len() == 1
+        d.close()
+    }
+}
+
+priv fn rows_as_estimated(scene: str, width: f32) -> (Vec<str>, f32) needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } {
+    let app = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let _ = mrow.scenes.prepare(mut app, scene)?
+    let d = reader_of(move app, width)?
+    defer d.close()
+    d.as_estimated(scene, width)?
+}
+priv fn Reader.as_estimated(d: Reader, scene: str, width: f32) -> (Vec<str>, f32) fails { Invalid } {
+    let id = d.selected()
+    let kinds: Vec<str> = []
+    let head: f32 = 0.0
+    let wrong = ""
+    if d.app.pages.page(id) is .Some(page) {
+        let at = mrow.detail.at_in(MAIN, kit.Pal.new(true), .Changes, d.app.pages.card_of(id))
+        let list = mrow.detail.page_id()
+        // What's over the list stands on the page, the list has its own room, and its edge is under it.
+        let (from, end) = page.listed_rows()
+        for i in 0..std.num.min(end + 1, page.rows[1].len()) {
+            let row = page.rows[1][i]
+            let me = mrow.detail.At { i, ..at }
+            let told = if i < from { mrow.detail.apart_height(d.app, page, me) } else if i < end { mrow.detail.estimate(d.app, page, at, i) } else { mrow.detail.LIST_END_HEIGHT }
+            if row == .ListHead { head = told }
+            let drawn = if i < from { list.child("over").index(i) } else if i < end { mrow.detail.list.row_id(list.child("files"), mrow.detail.Tab.Changes.list_key(), i) } else { list.child("list-end") }
+            let .Some(r) = d.w.rect_of(drawn) else { continue }
+            let key = row.key(mrow.detail.files_of(d.app, page), mrow.detail.threads_of(d.app, page))
+            if std.f32.abs(r.h - told) >= 0.75 { wrong.push("$key of $scene at $width: estimated $told, drawn ${r.h}\n") }
+            let kind = key.split(":")[0].clone()
+            if !kinds.contains(kind) { kinds.push(kind) }
+        }
+    }
+    if !wrong.is_empty() { fail Invalid { message: wrong } }
+    (kinds, head)
+}
+priv fn lacks(kinds: [str], want: [str]) -> Vec<str> { let out: Vec<str> = []; for w in want { if !kinds.any({ k => k == w }) { out.push(w.clone()) } }; out }
+
+test "the rows over the code are as tall as the list is told" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for width in [1240.0f32, 760.0] {
+            assert lacks(rows_as_estimated("changes-stacked", width)?.0, ["since-review", "files", "entry", "files-end"]).is_empty()
+            assert lacks(rows_as_estimated("changes-reading", width)?.0, ["files"]).is_empty()
+            assert lacks(rows_as_estimated("changes", width)?.0, ["files", "entry"]).is_empty()
+            assert lacks(rows_as_estimated("changes-filtered", width)?.0, ["files", "folder", "entry"]).is_empty()
+        }
+        for width in [1240.0f32, 760.0] { assert lacks(rows_as_estimated("commits", width)?.0, ["commits", "commit-entry", "files-end"]).is_empty() }
+        for scene in ["changes-stacked", "changes-filtered", "changes"] {
+            let app = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+            let _ = mrow.scenes.prepare(mut app, scene)?
+            let d = reader_of(move app, 1060.0)?
+            let heights: Vec<f32> = []
+            for step in 0u64..15 {
+                let width = 1060.0 + 30.0 * step.to_f32()
+                d.send(.Resize { width, height: 820.0 })
+                heights.push(d.as_estimated(scene, width)?.1)
+            }
+            d.close()
+            for i in 1..heights.len() { assert heights[i] <= heights[i - 1] }
+            assert heights[0] - heights[14] == mrow.detail.LIST_CHIPS
+        }
+        assert rows_as_estimated("changes-stacked", 760.0)?.1 - rows_as_estimated("changes-stacked", 1240.0)?.1 == mrow.detail.LIST_CHIPS
+    }
+}
+
+test "guide ignores examples repeats and following sections" {
+    let item = data.samples.request("1")
+    item.description = "\n```md\n## Review guide\n- `bad.rs`\n```\n## Review guide\n- `b.rs` — Start here\n- `a.rs`\n- `b.rs` — Again\n## Tests\n- `x.rs`"
+    let found = mrow.detail.guide.steps(item)
+    assert found.of.len() == 2
+    assert found.of.get_view("b.rs") is .Some(step) && step.number == 1 && step.note == "Start here"
+    assert found.of.get_view("a.rs") is .Some(step) && step.number == 2 && step.note == ""
+}
+
+test "the keyboard reaches rows of a long list that were not built yet" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = reading_on(filtering(), mrow.fixtures.big_diff(200, 4))?
+        d.narrow("s")
+        let rows = d.listed()
+        assert rows.len() > 150
+        d.on_row(rows[0])
+        d.key(.End)
+        assert d.list_row() == rows[rows.len() - 1]
+        d.key(.Up)
+        assert d.list_row() == rows[rows.len() - 2]
+        d.key(.Home)
+        assert d.list_row() == rows[0]
+        assert d.tree().filter({ e => e.role == "treeitem" }).len() < 80
+        d.close()
+    }
+}
+
+test "a page narrowed in place is the page worked out afresh" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = reading_on(filtering(), forty())?
+        let id = d.selected()
+        for words in ["ledger", "ledger_", "zebra", "s", ""] {
+            d.narrow(words)
+            let app = changes_app(filtering(), forty())?
+            app.file_list.find.insert(id.clone(), words.clone())
+            let _ = mrow.detail.settle(mut app)
+            let .Some(narrowed) = d.app.pages.page(id) else { assert false; return }
+            let .Some(whole) = app.pages.page(id) else { assert false; return }
+            assert narrowed.rows == whole.rows
+            assert narrowed.entries.order() == whole.entries.order() && narrowed.source == whole.source
+            assert narrowed.kept == whole.kept
+            assert narrowed.listed.folders.len() == whole.listed.folders.len()
+            for i in 0..whole.listed.folders.len() { assert narrowed.listed.folders[i].files == whole.listed.folders[i].files }
+        }
+        d.close()
+    }
+}
+
+test "the ids that name the page and its bar are those of what is drawn" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = reading_on(data.Prefs {}, quick_files())?
+        assert d.w.rect_of(mrow.detail.page_id()).is_some()
+        assert d.w.rect_of(mrow.detail.bar_id()).is_some()
+        d.close()
+    }
+}
+
+priv fn Reader.tab_to(mut d: Reader, name: str) -> bool needs { ui.WindowHost } {
+    for _ in 0..90u64 {
+        if d.node(d.w.focused()) is .Some(e) && e.label == name { return true }
+        d.key(.Tab)
+    }
+    false
+}
+
+test "continue reading by a key goes on to all changes and from there to the list" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let app = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+        let _ = mrow.scenes.prepare(mut app, "overview-return")?
+        let d = reader_of(move app, 1240.0)?
+        d.to_start()
+        assert d.tab_to("Continue Reading")
+        d.key(.Enter)
+        assert d.app.tab(d.selected()) == .Changes
+        assert d.node(d.w.focused()) is .Some(e) && e.label == "All Changes"
+        assert d.w.focus_visible()
+        d.key(.Enter)
+        assert d.list_row() == d.listed()[0]
+        d.close()
+        let other = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+        let _ = mrow.scenes.prepare(mut other, "overview-return")?
+        let c = reader_of(move other, 1240.0)?
+        c.to_start()
+        c.press("start-changes")?
+        assert c.app.tab(c.selected()) == .Changes && c.w.focused().is_none()
+        c.press("since-all")?
+        assert c.w.focused().is_none()
+        c.close()
+    }
+}
+
+test "a commit's title and message can be selected and copied" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let app = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+        let _ = mrow.scenes.prepare(mut app, "commits-fresh")?
+        let d = reader_of(move app, 1240.0)?
+        let c: u64 = 0
+        if data.loaded(d.app.store.commits, d.selected()) is .Some(set) { c = set.commits.find_index({ c => !c.body.is_empty() }) ?? 0 }
+        d.hears(.DetailCommits(MAIN, .Go(c)))
+        for (key, body) in [("t", false), ("body", true)] {
+            let .Some(now) = data.loaded(d.app.store.commits, d.selected()) else { assert false; return }
+            let words = if body { now.commits[c].body.clone() } else { now.commits[c].title.clone() }
+            let found: Option<Element> = .None
+            for e in d.tree() { if e.role == "text" && (e.text == words || e.description == words) && e.rect[1] > 90.0 { found = .Some(e.clone()) } }
+            let .Some(e) = found else { assert "no $key" == ""; return }
+            let y = (e.rect[1] + 6.0).to_f32()
+            d.send(.Down { x: (e.rect[0] + 1.0).to_f32(), y })
+            d.send(.Move { x: (e.rect[0] + 60.0).to_f32(), y })
+            d.send(.Up { x: (e.rect[0] + 60.0).to_f32(), y })
+            d.app.pending.clear()
+            d.send(.Key { key: .Char { ch: 'c' }, mods: EDITS })
+            let some = d.copied()
+            assert some.len() > 3 && some.len() < words.len() && words.starts_with(some)
+            d.send(.Key { key: .Char { ch: 'a' }, mods: EDITS })
+            assert d.w.slab.shown.focus_anchor == ui.NO_NODE
+            d.app.pending.clear()
+            d.send(.Key { key: .Char { ch: 'c' }, mods: EDITS })
+            assert d.copied() == words
+        }
+        d.close()
+    }
+}
+priv fn Reader.copied(d: Reader) -> str {
+    let out = ""
+    for e in d.app.pending { if e is .Copy(_, text) { out = text.clone() } }
+    out
+}

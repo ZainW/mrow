@@ -1,0 +1,89 @@
+namespace ui.hover_asked_tests
+
+@derive(Copy, Eq)
+priv enum Msg {
+    Noop
+}
+
+@derive(Copy)
+priv struct App {
+    any: bool = false
+}
+
+priv fn draw(s: App, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }, |mut v| {
+        let me = v.scope_id()
+        v.button_box("a", "A", .Fixed(100.0), .Fixed(24.0), ui.StyleId.none(), .Noop)
+        v.button_box("e", "E", .Fixed(100.0), .Fixed(24.0), ui.StyleId.none(), .Noop)
+        v.button_box("b", "B", .Fixed(100.0), .Fixed(24.0), ui.StyleId.none(), .Noop)
+        v.col("g", ui.Box { gap: 4.0 }, |mut v| {
+            v.button_box("c", "C", .Fixed(100.0), .Fixed(24.0), ui.StyleId.none(), .Noop)
+            v.button_box("d", "D", .Fixed(100.0), .Fixed(24.0), ui.StyleId.none(), .Noop)
+        })
+        if s.any { let _ = v.hovered() }
+        if v.is_hovered(me.child("b")) { v.text("on_b", "b", ui.StyleId.none()) }
+        if v.hover_within(me.child("g")) { v.text("in_g", "g", ui.StyleId.none()) }
+    })
+}
+
+priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let _ = msg
+    let _ = s
+    cmds
+}
+
+priv fn center_of(w: ui.Scene<Msg>, key: str) -> (f32, f32) {
+    let root = ui.key("root")
+    let id = if key == "c" || key == "d" { root.child("g").child(key) } else { root.child(key) }
+    let .Some(ix) = w.slab.shown.find(id) else {
+        assert false
+        return (0.0, 0.0)
+    }
+    let r = w.slab.shown.presented[ix]
+    (r.x + r.w * 0.5, r.y + r.h * 0.5)
+}
+
+priv fn has(w: ui.Scene<Msg>, key: str) -> bool { w.slab.v.decl.find(ui.key("root").child(key)) is .Some(_) }
+
+/// Moves the pointer onto `key` and steps; says whether that step ran `draw`.
+priv fn onto(mut w: ui.Scene<Msg>, mut app: App, mut sh: ui.FakeShell, key: str) -> bool {
+    let (x, y) = center_of(w, key)
+    w.input_with(mut app, ui.Input.Move { x, y }, draw, on)
+    w.step_with(app, mut sh, ui.OutlineText {}, draw) is ui.engine.FrameKind.Rebuild { .. }
+}
+
+test "a hover change rebuilds only when is_hovered or hover_within would answer otherwise, and always once hovered() was read" {
+    let app = App {}
+    let w = ui.Scene.open<Msg>(64u64, 240.0, 240.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    assert w.step_with(app, mut sh, ui.OutlineText {}, draw) is ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Open }
+    assert w.slab.v.reads_hover && !has(w, "on_b") && !has(w, "in_g")
+
+    // From nothing onto a node nothing asked about, and from it to another such.
+    assert !onto(mut w, mut app, mut sh, "a")
+    assert !onto(mut w, mut app, mut sh, "e")
+    assert w.hovered() == ui.key("root").child("e")
+    assert !has(w, "on_b") && !has(w, "in_g")
+
+    // Onto the node is_hovered was asked of, and off it into what hover_within was asked of.
+    assert onto(mut w, mut app, mut sh, "b")
+    assert has(w, "on_b") && !has(w, "in_g")
+    assert onto(mut w, mut app, mut sh, "c")
+    assert !has(w, "on_b") && has(w, "in_g")
+
+    // Within it both answers stand.
+    assert !onto(mut w, mut app, mut sh, "d")
+    assert !has(w, "on_b") && has(w, "in_g")
+
+    // Out of it.
+    assert onto(mut w, mut app, mut sh, "a")
+    assert !has(w, "on_b") && !has(w, "in_g")
+
+    // A draw that took the hovered id itself is drawn again whatever the change.
+    app.any = true
+    w.invalidate()
+    assert w.step_with(app, mut sh, ui.OutlineText {}, draw) is ui.engine.FrameKind.Rebuild { .. }
+    assert onto(mut w, mut app, mut sh, "e")
+    assert onto(mut w, mut app, mut sh, "a")
+}

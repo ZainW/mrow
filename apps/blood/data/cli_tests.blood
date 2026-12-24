@@ -1,0 +1,233 @@
+namespace data.cli
+
+priv const GH: data.Tool = data.Tool { forge: .Github }
+priv const GLAB: data.Tool = data.Tool { forge: .Gitlab }
+
+priv fn utc() -> time.TimeZone { time.TimeZone.utc() }
+
+test "a rate limit is said plainly and other errors come through as they did" {
+    let now = data.samples.now()
+    assert GH.tidy("gh: API rate limit exceeded for user ID 1. (HTTP 403)\n", 1, now, utc()) == "GitHub asked Mrow to slow down. Try again in a few minutes."
+    let slowed: str = GLAB.tidy("glab: HTTP 429\nglab: rate limited by search_rate_limit, retry after 5m0s\n", 1, now, utc())
+    assert slowed.starts_with("GitLab asked Mrow to slow down. Try again after ")
+    assert data.limits.is_slow_down(slowed)
+    assert GH.tidy("\n ERROR \n gh: Not Found (HTTP 404)\n", 1, now, utc()) == "gh: Not Found (HTTP 404)"
+    assert GH.tidy("To get started with GitHub CLI, please run:  gh auth login", 4, now, utc()) == "GitHub rejected gh’s token. Run `gh auth login` in a terminal, then refresh."
+    assert GH.tidy("", 7, now, utc()) == "gh exited with status 7."
+    let unknown: str = GLAB.tidy("glab: Field 'diffHeadSha' doesn't exist on type 'MergeRequest'\n", 1, now, utc())
+    assert data.is_unknown_field(unknown, "diffHeadSha") && !data.is_unknown_field(unknown, "draft")
+    let signed_out: [str; 3] = [
+        "unable to initialize GitLab Client because no authentication source is provided. Login first",
+        "the token for \"gitlab.com\" is missing from the operating system keyring; run `glab auth login --hostname gitlab.com` to re-authenticate",
+        "glab: 401 Unauthorized",
+    ]
+    for said in signed_out {
+        let plain: str = GLAB.tidy(said, 1, now, utc())
+        assert plain == "GitLab rejected glab’s token. Run `glab auth login` in a terminal, then refresh."
+        assert GLAB.is_signed_out(plain)
+    }
+}
+
+priv fn sh(script: str) -> std.sys.Command { std.sys.Command { args: ["-c", script.clone()], ..std.sys.command("/bin/sh") } }
+
+priv fn ms_since(start: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - start) / 1_000_000 }
+
+test "a helper holding the pipes doesnt hold the caller" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+        let start: u64 = std.sys.Clock.now()
+        let stopped = run_capped(sh("sleep 30 & sleep 30"), .None, 200, WHOLE)?
+        assert stopped.status is .None && !stopped.over
+        assert ms_since(start) < 5_000
+
+        start = std.sys.Clock.now()
+        let done = run_capped(sh("echo hi; sleep 5 &"), .None, 10_000, WHOLE)?
+        assert done.status == .Some(0)
+        assert std.text.from_utf8_lossy(done.out) == "hi\n"
+        assert ms_since(start) < 4_000
+    }
+}
+
+test "an output past its cap stops the command instead of being read to its end" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+        let start: u64 = std.sys.Clock.now()
+        let cut = run_capped(sh("yes picture"), .None, 30_000, 64 * 1024)?
+        assert cut.over
+        assert cut.status is .None
+        assert cut.out.len() < 2 * 1024 * 1024
+        assert ms_since(start) < 10_000
+
+        let whole = run_capped(sh("printf abc"), .None, 10_000, 3)?
+        assert whole.status == .Some(0) && !whole.over
+        assert std.text.from_utf8_lossy(whole.out) == "abc"
+    }
+}
+
+test "what a command is given comes back whole and what it says on stderr is kept apart" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+        let long: Vec<u8> = []
+        for i in 0..300_000 { long.push((i % 251).to_u8()) }
+        let back = run_capped(sh("cat; echo said >&2; exit 3"), .Some(long.clone()), 20_000, WHOLE)?
+        assert back.status == .Some(3)
+        assert back.out == long
+        assert std.text.from_utf8_lossy(back.err) == "said\n"
+    }
+}
+
+test "a command that says a lot on stderr first is heard to the end" {
+    provide { std.sys.Host } {
+        let said = run_capped(sh("head -c 300000 /dev/zero | tr '\\0' x >&2; echo done; exit 4"), .None, 10_000, WHOLE)?
+        assert said.status == .Some(4)
+        assert said.err.len() == 300_000
+        assert std.text.from_utf8_lossy(said.out) == "done\n"
+    }
+}
+
+test "a list read to its last page says whether it goes on" {
+    let short = pages<u64>(5, { per, page => numbers(250, per, page) })
+    assert short.items.len() == 250 && !short.more
+    let exact = pages<u64>(5, { per, page => numbers(500, per, page) })
+    assert exact.items.len() == 500 && !exact.more
+    let cut = pages<u64>(5, { per, page => numbers(501, per, page) })
+    assert cut.items.len() == 500 && cut.more
+    assert cut.items[499] == 499
+    assert (try pages<u64>(5, { _, _ => offline()? })) is .Err(_)
+}
+
+priv fn offline() -> Vec<u64> fails { data.Failed } { fail data.Failed.new("offline") }
+
+priv fn numbers(total: u64, per: u64, page: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in (page - 1) * per..std.num.max((page - 1) * per, std.num.min(page * per, total)) { out.push(i) }
+    out
+}
+
+priv fn around() -> Around { Around { env: ["PATH=/usr/bin:/bin", "NO_COLOR=1"], dirs: [], shell: "/bin/sh", zone: utc(), read_only: false } }
+
+test "a host is passed to the cli only when settings named one" {
+    let memory = std.sync.Shared.new_mutex(Memory.new())
+    defer std.sync.Shared.release_mutex(move memory)
+    let blank = data.Tools { glab_path: "/bin/echo", gh_path: "/bin/echo" }
+    let named = data.Tools { hostname: " git.example.com:8443 ", github_host: " git.example.com:8443 ", ..blank.clone() }
+    let forges: [data.Forge; 2] = [.Gitlab, .Github]
+    for forge in forges {
+        let item = data.samples.request("1")
+        item.forge = forge
+        item.host = .Some("")
+        provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, data.Cli.Live(blank, around(), memory) } {
+            assert std.text.from_utf8_lossy(api(forge.tool(), ["user"], .None)?) == "api user\n"
+        }
+        provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, data.Cli.Live(named, around(), memory) } {
+            assert std.text.from_utf8_lossy(api(forge.tool(), ["user"], .None)?) == "api --hostname git.example.com:8443 user\n"
+            assert std.text.from_utf8_lossy(api(item.tool(), ["user"], .None)?) == "api user\n"
+            item.host = .Some("a.example.com")
+            assert std.text.from_utf8_lossy(api(item.tool(), ["user"], .None)?) == "api --hostname a.example.com user\n"
+            assert api_up_to(item.tool(), ["user"], 3)? is .None
+        }
+    }
+}
+
+priv fn refusal(tools: data.Tools) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let memory = std.sync.Shared.new_mutex(Memory.new())
+    defer std.sync.Shared.release_mutex(move memory)
+    provide { data.Cli.Live(tools, around(), memory) } {
+        try {
+            let _ = api(GLAB, ["user"], .None)?
+            ""
+        } catch { data.Failed { message } => message }
+    }
+}
+
+test "a tool that isn't where Settings says is told apart from one that refuses" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let gone: str = refusal(data.Tools { glab_path: "/nowhere/glab" })
+        assert gone == "glab isn’t at /nowhere/glab. Fix the path in Settings."
+        assert GLAB.is_off_path(gone) && !GLAB.is_missing(gone)
+        assert refusal(data.Tools { glab_path: "/usr/bin/false" }) == "glab exited with status 1."
+    }
+}
+
+@derive(std.Json)
+priv struct User {
+    username: str,
+}
+
+test "a scripted tool answers from its table and writes down what was asked" {
+    let tape = Tape.new([Reply.ok("users/1", "{\"username\":\"maya\"}"), Reply.err("users/2", "glab: 404 Not Found"), Reply.ok("users/3", "[]")])
+    defer std.sync.Shared.release_mutex(move tape)
+    provide { data.Cli.Tape(tape) } {
+        assert api_json<User>(GLAB, "users/1")?.username == "maya"
+        assert failure(GLAB, "users/2") == "glab: 404 Not Found"
+        assert failure(GLAB, "users/3").starts_with("GitLab sent something unexpected: ")
+        assert failure(GH, "users/4") == "gh was not run: a self-test is listening."
+        let body = std.json.object()
+        body.push("body", std.json.Value.Str { value: "Fine." })
+        assert (try send(GH, "issues/1/comments", "POST", body.finish())) is .Err(_)
+    }
+    let asked = heard(tape)
+    assert asked.len() == 5
+    assert asked[0] == Asked { name: "glab", said: "api users/1" }
+    assert asked[4] == Asked { name: "gh", said: "api -X POST -H Content-Type: application/json --input - issues/1/comments", input: "{\"body\":\"Fine.\"}" }
+}
+
+priv fn failure(tool: data.Tool, path: str) -> str needs { data.Cli } {
+    try {
+        let _ = api_json<User>(tool, path)?
+        ""
+    } catch { data.Failed { message } => message }
+}
+
+priv fn sparing(lacking: data.Names) -> str {
+    let fields: str = "username"
+    if !lacking.has("diffHeadSha") { fields.push(" diffHeadSha") }
+    if !lacking.has("mergeAfter") { fields.push(" mergeAfter") }
+    "{ $fields }"
+}
+
+test "a field an older host doesn't have is left out and not asked for again" {
+    let tape = Tape.new([
+        Reply.ok("query={ username }", "{\"data\":{\"username\":\"maya\"}}"),
+        Reply.err("diffHeadSha", "glab: Field 'diffHeadSha' doesn't exist on type 'MergeRequest'"),
+        Reply.ok("mergeAfter", "{\"errors\":[{\"message\":\"Field 'mergeAfter' doesn't exist on type 'MergeRequest'\"}]}"),
+    ])
+    defer std.sync.Shared.release_mutex(move tape)
+    let optional: Vec<str> = ["diffHeadSha", "mergeAfter"]
+    provide { data.Cli.Tape(tape) } {
+        assert graphql_sparing<User>(GLAB, optional, { lacking => sparing(lacking) }, [.Number("n", 5), .Text("b", .Some("two")), .Text("a", .Some("one")), .Text("c", .None)])?.username == "maya"
+        assert heard(tape).len() == 3
+        assert heard(tape)[2].said == "api graphql -f query={ username } -f a=one -f b=two -F n=5"
+        assert graphql_sparing<User>(GLAB, optional, { lacking => sparing(lacking) }, [])?.username == "maya"
+        assert heard(tape).len() == 4
+    }
+}
+
+test "any other failure of a query is said as it came and not asked again" {
+    let tape = Tape.new([Reply.ok("graphql", "{\"data\":null,\"errors\":[{\"message\":\"Not now\"},{\"message\":\"Later\"}]}")])
+    defer std.sync.Shared.release_mutex(move tape)
+    provide { data.Cli.Tape(tape) } {
+        let said: str = try {
+            let _ = graphql_sparing<User>(GLAB, ["diffHeadSha"], { lacking => sparing(lacking) }, [])?
+            ""
+        } catch { data.Failed { message } => message }
+        assert said == "Not now\nLater"
+    }
+    assert heard(tape).len() == 1
+}
+
+test "a tool that's a link is found and a broken link isn't" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        std.sys.Fs.write("$dir/real", std.bytes.of_str("#!/bin/sh\necho '{}'\n"))?
+        let _ = std.sys.Process.run(std.sys.Command { args: ["755", "$dir/real"], ..std.sys.command("/bin/chmod") })?
+        std.sys.Fs.create_dir_mode("$dir/bin", 0o755)?
+        std.sys.Fs.symlink("$dir/real", "$dir/bin/gh")?
+        std.sys.Fs.symlink("$dir/gone", "$dir/bin/glab")?
+        let around = Around { env: [], dirs: ["$dir/bin"], shell: "/usr/bin/false", zone: time.TimeZone.utc(), read_only: false }
+        let memory = std.sync.Shared.new_mutex(Memory.new())
+        defer std.sync.Shared.release_mutex(move memory)
+        assert locate(data.Tool { forge: .Github }, data.Tools {}, around, memory)? == "$dir/bin/gh"
+        assert locate(data.Tool { forge: .Github }, data.Tools { gh_path: "$dir/bin/gh" }, around, memory)? == "$dir/bin/gh"
+        assert (try locate(data.Tool { forge: .Gitlab }, data.Tools {}, around, memory)) is .Err(_)
+    }
+}

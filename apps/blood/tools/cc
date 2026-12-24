@@ -1,0 +1,16 @@
+#!/bin/sh
+# The C compiler driver for `blood test` (tools/test.sh points BLOOD_CC here). Two things the tests
+# need on Linux and a build doesn't:
+# - lld, because GNU ld refuses the standard library's archive in some dev test programs
+#   ("error adding symbols: bad value"). The system's lld, or else the one rustup ships.
+# - the folder wgpu-native is in, because test programs run from /tmp with a clean environment.
+for arg do
+  case "$arg" in -fsyntax-only|-c|-E|-S) exec clang "$@" ;; esac
+done
+if ! command -v ld.lld >/dev/null 2>&1; then
+  for dir in "${RUSTUP_HOME:-$HOME/.rustup}"/toolchains/*/lib/rustlib/*/bin/gcc-ld; do
+    [ -x "$dir/ld.lld" ] && { lld="-B$dir"; break; }
+  done
+  [ -n "${lld:-}" ] || exec clang ${MROW_RPATH:+"-Wl,-rpath,$MROW_RPATH"} "$@"
+fi
+exec clang -fuse-ld=lld ${lld:+"$lld"} ${MROW_RPATH:+"-Wl,-rpath,$MROW_RPATH"} "$@"

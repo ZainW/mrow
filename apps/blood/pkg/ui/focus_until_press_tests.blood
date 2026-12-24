@@ -1,0 +1,90 @@
+/// `View.focus_until_press`: a node that gives up the keyboard when anything else is pressed, a
+/// control that leaves the keyboard alone included.
+namespace ui.focus_until_press_tests
+
+@derive(Copy, Eq, Show)
+priv enum Msg { Took, Lost, Press, Typed }
+
+priv struct Held { heard: Vec<Msg> = [], yields: bool = true }
+
+priv fn held_draw(s: Held, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { w: .Fixed(300.0), h: .Fixed(300.0) }) { mut v =>
+        // Text that holds a selection: it takes the keyboard when pressed.
+        v.rect("words", ui.Box { w: .Fixed(300.0), h: .Fixed(40.0) })
+        if s.yields { v.focus_until_press() }
+        v.on_input { move e =>
+            match e.kind {
+                .Down { .. } => ui.Reply.Send(Msg.Took)
+                .Blur => ui.Reply.Send(Msg.Lost)
+                .Key { .. } => ui.Reply.Send(Msg.Typed)
+                _ => ui.Reply.Pass
+            }
+        }
+        // A button a press works without moving the keyboard.
+        v.rect("quiet", ui.Box { w: .Fixed(300.0), h: .Fixed(40.0) })
+        v.on_click(.Press)
+        v.focus_by_keys()
+        // And an input handler that does the same.
+        v.rect("grip", ui.Box { w: .Fixed(300.0), h: .Fixed(40.0) })
+        v.focus_by_keys()
+        v.on_input { move e => match e.kind { .Down { .. } => ui.Reply.Send(Msg.Press), _ => ui.Reply.Pass } }
+    }
+}
+
+priv fn held_on(mut s: Held, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    s.heard.push(m)
+    move c
+}
+
+priv fn held_step(mut w: ui.Scene<Msg>, s: Held) {
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, held_draw)
+}
+
+priv fn held_open(yields: bool) -> (ui.Scene<Msg>, Held) {
+    let w = ui.Scene.open<Msg>(64, 300.0, 300.0)
+    w.prefer(.Instant)
+    let s = Held { yields }
+    held_step(mut w, s)
+    held_step(mut w, s)
+    (move w, move s)
+}
+
+priv fn held_click(mut w: ui.Scene<Msg>, mut s: Held, y: f32) {
+    w.input_with(mut s, .Move { x: 20.0, y }, held_draw, held_on)
+    w.input_with(mut s, .Down { x: 20.0, y }, held_draw, held_on)
+    w.input_with(mut s, .Up { x: 20.0, y }, held_draw, held_on)
+    held_step(mut w, s)
+}
+
+test "a node that holds the keyboard until a press gives it up to a control that leaves the keyboard alone" {
+    let words = ui.key("root").child("words")
+    for y in [60.0f32, 100.0, 200.0] {
+        let (w, s) = held_open(true)
+        held_click(mut w, mut s, 20.0)
+        assert w.focused() == words && s.heard == [Msg.Took]
+        // A quiet button, a quiet input handler, and nothing at all.
+        held_click(mut w, mut s, y)
+        assert w.focused().is_none()
+        assert s.heard.contains(Msg.Lost)
+        assert s.heard.contains(Msg.Press) == (y < 150.0)
+        // The keys no longer reach it.
+        w.input_with(mut s, .Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } }, held_draw, held_on)
+        assert !s.heard.contains(Msg.Typed)
+    }
+}
+
+test "without it a press on such a control leaves the keyboard where it was" {
+    let words = ui.key("root").child("words")
+    for y in [60.0f32, 100.0] {
+        let (w, s) = held_open(false)
+        held_click(mut w, mut s, 20.0)
+        held_click(mut w, mut s, y)
+        assert w.focused() == words
+        assert s.heard == [Msg.Took, Msg.Press]
+    }
+    // A press on itself keeps it either way.
+    let (w, s) = held_open(true)
+    held_click(mut w, mut s, 20.0)
+    held_click(mut w, mut s, 20.0)
+    assert w.focused() == words && s.heard == [Msg.Took, Msg.Took]
+}

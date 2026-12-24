@@ -1,0 +1,51 @@
+namespace data.fuzzy
+
+test "matching ranks prefixes and word starts above scattered letters" {
+    let cases: [(str, str, Vec<str>, Vec<u64>); 6] = [
+        ("nothing typed", "", ["Refresh","Approve","Copy Link"], [0u64,1,2]),
+        ("spaces typed", "   ", ["Refresh","Approve","Copy Link"], [0u64,1,2]),
+        ("case ignored", "APPR", ["Refresh","Approve"], [1u64]),
+        ("prefix before word starts", "re", ["Mark All as Read","Finish Review…","Refresh"], [2u64,1,0]),
+        ("word starts before scattered", "view", ["Overview","Finish Review…","View Changes"], [2u64,0,1]),
+        ("initials", "cl", ["Uncle","Copy Link"], [1u64,0]),
+    ]
+    for (name, query, titles, expected) in cases {
+        let same = order(query, titles) == expected
+        if !same { std.test.fail_msg(name) }
+        assert same
+    }
+    assert fit("xyz","Approve").is_none()
+    assert fit("tsb","Toggle Sidebar").is_some()
+    assert (fit("nxt","Show Next Tab") ?? 0) > (fit("nxt","Unexpected Text") ?? 0)
+}
+
+test "requests are found by number with or without their mark" {
+    let gl = data.samples.request("231")
+    gl.title = "Remove the v1 export"
+    let gh = gl.clone()
+    gh.forge = .Github
+    gh.project_name = "web"
+    assert request_fit("231",gl) == .Some(5100)
+    assert request_fit("!23",gl) == .Some(5000)
+    assert request_fit("#23",gh) == .Some(5000)
+    assert request_fit("v1",gl) == .Some(3989)
+    assert request_fit("42",gl).is_none()
+    assert found_fit("web#23",gh) == .Some(4500)
+}
+
+test "go to ranks by fit then list and stops at twenty" {
+    let rows = Vec.from_fn(32) { i => Match { index:i, score:if i == 3 { 5 } else { 4 }, list:(i%2).to_u8(), updated:i.to_i64() } }
+    ranked(mut rows)
+    assert rows.len() == 20 && rows[0].index == 3 && rows[1].index == 30 && rows[16].index == 0
+}
+
+test "palette scores agree with Mrow" {
+    provide { std.sys.Host } {
+        let cases = std.json.decode<Vec<Vec<str>>>(std.sys.Fs.read_text("data/testdata/fuzzy.json")?)?
+        assert cases.len() == 200
+        for row in cases {
+            let got = std.json.encode(fit(row[1],row[0]))
+            assert "${row[0]} ${row[1]} $got" == "${row[0]} ${row[1]} ${row[2]}"
+        }
+    }
+}

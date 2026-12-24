@@ -1,0 +1,184 @@
+/// What each kind of element and property draws, a pixel or two at a time, and where the limits
+/// stop. How whole drawings look is compared with the Rust app's in `data/images_svg_tests.blood`.
+namespace svg
+
+/// Draws `body` in a 20x20 picture and answers the pixels at `at`.
+priv fn pixels(body: str, at: [(u64, u64)]) -> Vec<u32> fails { Error } {
+    let c = render_svg_test("<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' width='20' height='20'>$body</svg>", 0, 0, 0)?
+    let out: Vec<u32> = []
+    for p in at { out.push(px_at(c, p.0, p.1)) }
+    out
+}
+
+priv const LIME: u32 = 0xFF00_FF00
+priv const BLUE: u32 = 0xFFFF_0000
+priv const NONE: u32 = 0
+priv const LIME_BOX: str = "<rect width='20' height='20' fill='lime'/>"
+
+/// The alpha of a pixel.
+priv fn alpha(px: u32) -> u32 { px >> 24u32 }
+
+test "svg: a symbol fits its viewBox to the size of its use, and a nested svg cuts off what's outside it" {
+    let doc = "<symbol id='s' viewBox='0 0 2 2'><rect width='2' height='2' fill='lime'/></symbol><use xlink:href='#s' x='4' y='4' width='8' height='8'/>"
+    assert pixels(doc, [(4, 4), (11, 11), (12, 12), (3, 3)])? == [LIME, LIME, NONE, NONE]
+    assert pixels("<symbol id='s'>$LIME_BOX</symbol>", [(5, 5)])? == [NONE]
+    assert pixels("<svg x='5' width='5' height='20'>$LIME_BOX</svg>", [(4, 5), (6, 5), (11, 5)])? == [NONE, LIME, NONE]
+    assert pixels("<svg x='5' width='5' height='20' overflow='visible'>$LIME_BOX</svg>", [(11, 5)])? == [LIME]
+    assert pixels("<switch>$LIME_BOX<rect width='20' height='20' fill='red'/></switch>", [(5, 5)])? == [LIME]
+}
+
+test "svg: dashes start where the offset says, and carry on over corners" {
+    let line = "<path d='M0 10H20' stroke='lime' stroke-width='4' stroke-dasharray"
+    assert pixels("$line='4'/>", [(1, 10), (5, 10), (9, 10)])? == [LIME, NONE, LIME]
+    assert pixels("$line='4' stroke-dashoffset='4'/>", [(1, 10), (5, 10)])? == [NONE, LIME]
+    // An odd list is said twice, and one with nothing in it or a negative length is no list.
+    assert pixels("$line='4 2 2'/>", [(1, 10), (5, 10), (7, 10), (9, 10), (13, 10)])? == [LIME, NONE, LIME, NONE, LIME]
+    for bad in ["0", "0 0", "-1 4", "none", "x"] { assert pixels("$line='$bad'/>", [(1, 10), (5, 10)])? == [LIME, LIME] }
+}
+
+test "svg: a clip path keeps what's inside its shapes" {
+    let clip = "<clipPath id='c'><rect width='10' height='20'/></clipPath>"
+    assert pixels("$clip<g clip-path='url(#c)'>$LIME_BOX</g>", [(5, 5), (15, 5)])? == [LIME, NONE]
+    // Of a box: the left half of what's drawn. An empty one leaves nothing, one that isn't there all.
+    assert pixels("<clipPath id='c' clipPathUnits='objectBoundingBox'><rect width='.5' height='1'/></clipPath><rect x='4' width='12' height='20' fill='lime' clip-path='url(#c)'/>", [(5, 5), (13, 5)])? == [LIME, NONE]
+    assert pixels("<clipPath id='c'/><rect width='20' height='20' clip-path='url(#c)'/>", [(5, 5)])? == [NONE]
+    assert pixels("<rect width='20' height='20' fill='lime' clip-path='url(#nope)'/>", [(5, 5)])? == [LIME]
+}
+
+test "svg: a radial gradient goes from its focus to its edge, and on as it's told" {
+    let stops = "<stop stop-color='lime'/><stop offset='1' stop-color='blue'/>"
+    let at = [(10u64, 10u64), (19, 10), (0, 0)]
+    let px = pixels("<radialGradient id='g' gradientUnits='userSpaceOnUse' cx='10.5' cy='10.5' r='8'>$stops</radialGradient><rect width='20' height='20' fill='url(#g)'/>", at)?
+    assert px == [LIME, BLUE, BLUE]
+    let again = pixels("<radialGradient id='g' gradientUnits='userSpaceOnUse' cx='10.5' cy='10.5' r='4.5' spreadMethod='reflect'>$stops</radialGradient><rect width='20' height='20' fill='url(#g)'/>", at)?
+    assert again[1] == LIME
+    let focus = pixels("<radialGradient id='g' gradientUnits='userSpaceOnUse' cx='10' cy='10' fx='4.5' fy='10.5' r='8'>$stops</radialGradient><rect width='20' height='20' fill='url(#g)'/>", [(4, 10)])?
+    assert focus == [LIME]
+}
+
+test "svg: markers stand at the start, the middle and the end, turned as the path goes" {
+    let marker = "<marker id='m' markerWidth='4' markerHeight='4' refX='2' refY='2' markerUnits='userSpaceOnUse' orient='auto'><rect width='2' height='4' fill='lime'/></marker>"
+    let path = "d='M5 15V5H15' fill='none'"
+    let at = [(5u64, 15u64), (5, 3), (4, 5), (13, 5), (16, 5)]
+    assert pixels("$marker<path $path marker-start='url(#m)'/>", at)? == [LIME, NONE, NONE, NONE, NONE]
+    assert pixels("$marker<path $path marker-end='url(#m)'/>", at)? == [NONE, NONE, NONE, LIME, NONE]
+    assert alpha(pixels("$marker<path $path marker-mid='url(#m)'/>", at)?[2]) > 0
+    assert pixels("$marker<path $path style='marker: url(#m)'/>", [(5, 15), (13, 5)])? == [LIME, LIME]
+    // A rectangle has them too, as in the Rust app. A browser draws none.
+    assert pixels("$marker<rect x='5' y='5' width='1' height='1' fill='none' marker-start='url(#m)'/>", [(4, 5)])? == [LIME]
+}
+
+test "svg: crisp edges are all or nothing, and the stroke can go under the fill" {
+    let edge = "<rect x='4.4' y='4.4' width='10' height='10' fill='lime'"
+    let soft = pixels("$edge/>", [(4, 8), (14, 8)])?
+    assert alpha(soft[0]) > 0 && alpha(soft[0]) < 255 && alpha(soft[1]) > 0 && alpha(soft[1]) < 255
+    assert pixels("$edge shape-rendering='crispEdges'/>", [(4, 8), (14, 8)])? == [LIME, NONE]
+    let both = "<rect x='5' y='5' width='10' height='10' fill='lime' stroke='blue' stroke-width='4'"
+    assert pixels("$both/>", [(6, 10)])? == [BLUE]
+    assert pixels("$both paint-order='stroke'/>", [(6, 10)])? == [LIME]
+    let line = "<path transform='scale(10 1)' d='M1 0V20' stroke='lime' stroke-width='2'"
+    assert pixels("$line/>", [(2, 10), (17, 10)])? == [LIME, LIME]
+    assert pixels("$line vector-effect='non-scaling-stroke'/>", [(2, 10), (9, 10), (17, 10)])? == [NONE, LIME, NONE]
+}
+
+test "svg: a picture inside is drawn from its data, and nothing is ever fetched" {
+    let sub = "<image width='20' height='20' href=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='2' height='2'%3E%3Crect width='1' height='2' fill='lime'/%3E%3C/svg%3E\"/>"
+    assert pixels(sub, [(5, 5), (15, 5)])? == [LIME, NONE]
+    for away in ["https://example.com/a.png", "file:///etc/passwd", "/a.png", "a.svg", "#a", "data:text/html,x", "data:image/png;base64,AAAA", "data:"] {
+        assert pixels("<image width='20' height='20' href='$away'/>", [(5, 5)])? == [NONE]
+    }
+}
+
+test "svg: a mask shows what's light in it, or what's there" {
+    let half = "<rect width='10' height='20' fill='white'/><rect x='10' width='10' height='20' fill='black'/>"
+    assert pixels("<mask id='m'>$half</mask><g mask='url(#m)'>$LIME_BOX</g>", [(5, 5), (15, 5)])? == [LIME, NONE]
+    assert pixels("<mask id='m' mask-type='alpha'>$half</mask><g mask='url(#m)'>$LIME_BOX</g>", [(5, 5), (15, 5)])? == [LIME, LIME]
+    // Nothing of it is outside its box.
+    assert pixels("<mask id='m' x='0' y='0' width='.5' height='1'><rect width='20' height='20' fill='white'/></mask><g mask='url(#m)'>$LIME_BOX</g>", [(5, 5), (15, 5)])? == [LIME, NONE]
+}
+
+test "svg: a pattern repeats its tile, and one that can't be used leaves its fallback" {
+    let tile = "<pattern id='p' width='4' height='4' patternUnits='userSpaceOnUse'><rect width='2' height='4' fill='lime'/></pattern>"
+    assert pixels("$tile<rect width='20' height='20' fill='url(#p)'/>", [(0, 5), (3, 5), (4, 5), (17, 9)])? == [LIME, NONE, LIME, LIME]
+    let turned = "<pattern id='q' href='#p' patternTransform='translate(2)'/>"
+    assert pixels("$tile$turned<rect width='20' height='20' fill='url(#q)'/>", [(1, 5), (3, 5)])? == [NONE, LIME]
+    assert pixels("<pattern id='p'/><rect width='20' height='20' fill='url(#p) lime'/>", [(5, 5)])? == [LIME]
+    assert pixels("<rect width='20' height='20' fill='url(#nope) lime'/>", [(5, 5)])? == [LIME]
+    assert pixels("<rect width='20' height='20' fill='url(#nope)'/>", [(5, 5)])? == [NONE]
+}
+
+test "svg: filters blur, move, tint and put together what's drawn" {
+    let box = "<rect x='8' y='8' width='4' height='4' fill='lime' filter"
+    let blurred = pixels("<filter id='f' x='-2' y='-2' width='5' height='5'><feGaussianBlur stdDeviation='2'/></filter>$box='url(#f)'/>", [(10, 10), (5, 10), (10, 14)])?
+    for px in blurred { assert alpha(px) > 0 && alpha(px) < 255 }
+    assert alpha(blurred[0]) > alpha(blurred[1]) && alpha(blurred[0]) > alpha(blurred[2])
+    assert pixels("<filter id='f' x='-2' y='-2' width='5' height='5'><feOffset dx='4'/></filter>$box='url(#f)'/>", [(9, 10), (14, 10)])? == [NONE, LIME]
+    let shadow = "x='-2' y='-2' width='5' height='5'><feDropShadow dx='5' dy='0' stdDeviation='0' flood-color='blue'/></filter>"
+    assert pixels("<filter id='f' $shadow$box='url(#f)'/>", [(9, 10), (15, 10)])? == [LIME, BLUE]
+    assert pixels("$box='drop-shadow(5px 0 0 blue)'/>", [(9, 10), (15, 10)])? == [LIME, BLUE]
+    assert pixels("<filter id='f'><feFlood flood-color='blue' result='b'/><feMerge><feMergeNode in='b'/><feMergeNode in='SourceGraphic'/></feMerge></filter>$box='url(#f)'/>", [(9, 10)])? == [LIME]
+    let picture = "<rect id='t' x='8' y='8' width='2' height='4' fill='blue'/><filter id='f' x='0' y='0' width='1' height='1'><feImage href='#t'/></filter>"
+    assert pixels("$picture$box='url(#f)'/>", [(9, 10), (11, 10)])? == [BLUE, NONE]
+    let grey = pixels("$box='grayscale(1)'/>", [(9, 10)])?[0]
+    assert (grey & 255u32) == ((grey >> 8u32) & 255u32) && alpha(grey) == 255
+    // One that isn't there, or with nothing in it, does nothing.
+    assert pixels("<filter id='f'/>$box='url(#f)'/>", [(9, 10)])? == [LIME]
+    assert pixels("$box='url(#nope)'/>", [(9, 10)])? == [LIME]
+}
+
+test "svg: a blend mode mixes with what's under it" {
+    let under = "<rect width='20' height='20' fill='#ff0'/>"
+    let cases: [(str, u32); 6] = [("multiply", LIME), ("screen", 0xFFFF_FFFF), ("darken", LIME), ("lighten", 0xFFFF_FFFF), ("difference", 0xFFFF_00FF), ("bogus", 0xFFFF_FF00)]
+    for c in cases { assert pixels("$under<rect width='20' height='20' fill='#0ff' style='mix-blend-mode: ${c.0}'/>", [(5, 5)])? == [c.1] }
+    // On nothing there's nothing to mix with.
+    assert pixels("<rect width='20' height='20' fill='lime' style='mix-blend-mode: multiply'/>", [(5, 5)])? == [LIME]
+}
+
+test "svg: references that go round in circles end, whatever they're for" {
+    for doc in [
+        "<clipPath id='a' clip-path='url(#a)'><rect width='20' height='20' clip-path='url(#a)'/></clipPath><rect width='20' height='20' clip-path='url(#a)'/>",
+        "<mask id='a' mask='url(#b)'><rect width='20' height='20' fill='white' mask='url(#b)'/></mask><mask id='b' mask='url(#a)'><rect width='20' height='20' fill='white' mask='url(#a)'/></mask><rect width='20' height='20' mask='url(#a)'/>",
+        "<pattern id='a' width='1' height='1'><rect width='20' height='20' fill='url(#a)'/></pattern><rect width='20' height='20' fill='url(#a)'/>",
+        "<pattern id='a' href='#b' width='1' height='1'/><pattern id='b' href='#a'/><rect width='20' height='20' fill='url(#a)'/>",
+        "<marker id='a'><path d='M0 0L1 1' marker-start='url(#a)'/></marker><path d='M0 0L9 9' marker-start='url(#a)'/>",
+        "<filter id='a'><feImage href='#r'/></filter><rect id='r' width='20' height='20' filter='url(#a)'/>",
+        "<filter id='a'><feImage href='#g'/></filter><filter id='b'><feImage href='#r'/></filter><g id='g'><rect id='r' width='20' height='20' filter='url(#a)'/></g><rect width='9' height='9' filter='url(#b)'/>",
+        "<filter id='a' href='#b'/><filter id='b' href='#a'/><rect width='20' height='20' filter='url(#a)'/>",
+        "<symbol id='a'><use href='#a'/><use href='#b'/></symbol><g id='b'><use href='#a'/></g><use href='#b'/>",
+    ] { assert stays_in_bounds("<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'>$doc</svg>", 0, 0) }
+}
+
+test "svg: what draws inside itself, over and over, is given up on in good time" {
+    let out = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'>"
+    for i in 0..40 {
+        let k = ["marker", "mask", "pattern", "symbol"][i % 4]
+        let next = ["mask='url(#n${i + 1})'", "fill='url(#n${i + 1})'", "", "marker-start='url(#n${i + 1})'"][i % 4]
+        out.push("<$k id='n$i' width='9' height='9' markerWidth='9' markerHeight='9' patternUnits='userSpaceOnUse'>")
+        for _ in 0..200 { out.push("<g>") }
+        out.push(if i % 4 == 2 { "<use href='#n${i + 1}'/>" } else { "<path d='M0 0L9 9 9 0z' $next/>" })
+        for _ in 0..200 { out.push("</g>") }
+        out.push("</$k>")
+    }
+    out.push("<path d='M0 0L9 9 9 0z' marker-start='url(#n0)'/></svg>")
+    assert stays_in_bounds(std.bytes.of_str(out), 40, 40)
+}
+
+test "svg: a drawing stops where its work runs out, and what's drawn by then stays" {
+    let out = "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200'><rect width='200' height='200' fill='lime'/><filter id='f'><feGaussianBlur stdDeviation='9'/><feColorMatrix type='saturate' values='.5'/></filter>"
+    for _ in 0..200 { out.push("<rect width='200' height='100' fill='red' filter='url(#f)' style='mix-blend-mode:screen'/>") }
+    out.push("<rect width='9' height='9' y='150' fill='blue'/></svg>")
+    let doc = std.bytes.of_str(out)
+    let vp = probe_svg_viewport(doc, 0, 0)?
+    let canvas = canvas_try_new(vp.width, vp.height)?
+    let ctx = svg_context_new()
+    render_svg_into(doc, vp, 0u32, false, mut canvas, mut ctx)
+    let whole = ctx.work
+    assert whole < MAX_WORK && px_at(canvas, 4, 154) == BLUE
+    // The same with all but a little spent already.
+    let short = canvas_try_new(vp.width, vp.height)?
+    let late = svg_context_new()
+    late.work = MAX_WORK - whole / 4
+    render_doc(doc, vp, mut short, mut late)
+    assert late.work == MAX_WORK && px_at(short, 4, 154) == LIME && px_at(short, 100, 199) == LIME
+    assert late.layers.len() == 0 && late.layer_bytes == 0
+}

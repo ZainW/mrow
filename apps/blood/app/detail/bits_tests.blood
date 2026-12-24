@@ -1,0 +1,241 @@
+namespace mrow
+
+test "approve's tip says why it is quiet on a line of its own" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = approving(false, true, .Some(.Success))?
+        defer d.close()
+        let .Some(at) = d.find_in("", "approve") else { assert false; return }
+        d.rest_on(at)
+        assert d.app.tips.text == "Approve" && d.app.tips.more == [("Still a draft", [])]
+    }
+}
+
+test "revoke is named in full where its face is short" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for width in [1240.0f32, 900.0, 760.0] {
+            let app = stage_app("to-review")?
+            let id = app.store.selected_id.clone() ?? ""
+            let me = if app.store.selected() is .Some(item) && app.store.me_of(item.forge) is .Some(who) { who.username.clone() } else { "" }
+            for a in mut app.store.accounts { for m in mut a.open { if m.id == id { m.approved_by = [me.clone()] } } }
+            let d = stage_on(move app, width, 820.0)?
+            defer d.close()
+            let .Some(at) = d.find_in("", "revoke") else { assert false; return }
+            assert d.node(at) is .Some(e) && e.label == "Revoke Approval"
+        }
+    }
+}
+
+test "a resolved thread's chip is neutral and its arrow lights with its row" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let app = stage_app("discussion")?
+        let id = app.store.selected_id.clone() ?? ""
+        let threads: Vec<data.Discussion> = []
+        if app.store.threads(id) is .Some(ts) { for t in ts { if t.position().is_some() { threads.push(t.clone()); break } } }
+        assert threads.len() == 1
+        for n in mut threads[0].notes { n.resolvable = .Some(true); n.resolved = .Some(true) }
+        app.store.discussions.insert(id, .Loaded(move threads))
+        let d = stage_on(move app, 1240.0, 820.0)?
+        defer d.close()
+        let p = kit.pal_for(true, d.app.store.prefs.dark_theme)
+        let .Some(chip) = d.find_in("show-line", "resolved") else { assert false; return }
+        assert same_ink(d.fill(chip), p.hover)
+    }
+}
+
+test "a pending comment's badge says who can see it" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = approving(true, false, .Some(.Success))?
+        defer d.close()
+        let id = d.app.store.selected_id.clone() ?? ""
+        let thread = ""
+        if d.app.store.threads(id) is .Some(ts) { for t in ts { if t.notes.any({ n => n.pending }) { thread = t.id.clone(); break } } }
+        assert !thread.is_empty()
+        d.app.pending_jump = .Some(.Thread(thread))
+        d.settle()
+        let .Some(at) = d.find_in("meta", "pending") else { assert false; return }
+        d.rest_on(at)
+        assert d.tip() == "Only you can see this until you submit your review"
+    }
+}
+
+test "the viewed count's bar is not read out beside its words" {
+    let r = rig("changes")?
+    r.go(.File(.None))
+    let seen = tree(r.w, r.s, Options {}).elements
+    assert seen.any({ e => e.text.ends_with("viewed") || e.label.ends_with("viewed") })
+    assert !seen.any({ e => e.label == "Progress" || e.role.starts_with("progress") })
+}
+
+test "the diff view menu ticks nothing and copy path says it copied" {
+    let r = rig("changes")?
+    let id = r.id()
+    let fx = Fx {}
+    mrow.detail.on(mut r.s, .ModeMenu(ui.Rect.new(0.0, 0.0, 10.0, 10.0)), mut fx)
+    assert r.s.popup is .Some(up) && up.rows.len() == 3 && !up.rows.any({ i => i.tickable || i.ticked })
+    let _ = r.s.store.take_said()
+    mrow.detail.picked(mut r.s, mut fx, id, "copy-path:0")
+    assert fx.effects.any({ e => e is .Copy(_, _) })
+    let said = r.s.store.take_said()
+    assert said.len() == 1 && said[0].text == "Copied"
+    r.go(.File(.Some(0)))
+    let _ = r.s.store.take_said()
+    mrow.detail.hunks.run(mut r.s, mut fx, .CopyFilePath)
+    let again = r.s.store.take_said()
+    assert again.len() == 1 && again[0].text == "Copied"
+}
+
+test "ask about a hunk says nothing where there is none to ask about" {
+    let r = rig("discussion")?
+    let _ = r.s.store.take_said()
+    let fx = Fx {}
+    mrow.detail.guide.ask_hunk(mut r.s, mut fx, true)
+    assert r.s.store.take_said().is_empty() && fx.effects.is_empty()
+}
+
+test "exported changes and analysis notes are a group" {
+    let r = rig("changes-exports")?
+    let bands: u64 = 0
+    let d: view ui.engine.Decl = r.w.slab.v.decl
+    for i in 1..d.id.len() {
+        if d.id[i] != d.id[d.parent[i].to_u64()].child("head") { continue }
+        let band = d.parent[i].to_u64()
+        if d.id[band] != d.id[d.parent[band].to_u64()].child("band") { continue }
+        bands += 1
+        assert d.marks.any({ m => m.node.to_u64() == band && m.aria is .Some(a) && a.role == .Some(.Group) })
+    }
+    assert bands >= 1
+}
+
+test "a long file shown in one request leaves another's commits as they were" {
+    let r = rig("commits")?
+    let id = r.id()
+    let .Some(found) = r.s.store.item(id) else { assert false; return }
+    let item = found.to_owned()
+    let states: Vec<Vec<u8>> = []
+    for key in ["someone/else!1|src/a.rs", "$id|src/a.rs"] {
+        if data.loaded(r.s.store.commits, id) is .Some(set) { states.push(mrow.detail.commits.view_state(r.s, item, set)) }
+        let _ = r.s.expanded_large.insert(key.clone())
+    }
+    if data.loaded(r.s.store.commits, id) is .Some(set) { states.push(mrow.detail.commits.view_state(r.s, item, set)) }
+    assert states.len() == 3 && states[1] == states[0] && states[2] != states[1]
+}
+
+test "the overview of a review speaks of all its files while two revisions are compared" {
+    let r = half_written()?
+    let id = r.id()
+    r.go(.Tab(.Overview))
+    assert r.s.store.scoped(id)
+    let compared = [e.text.clone() for e in tree(r.w, r.s, Options {}).elements if !e.text.is_empty()]
+    r.s.store.compared = .None
+    r.frames(4)
+    let whole = [e.text.clone() for e in tree(r.w, r.s, Options {}).elements if !e.text.is_empty()]
+    assert whole.len() > 20 && compared == whole
+}
+
+test "a fold says why its file's text did not load and can be asked again" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let app = stage_app("changes")?
+        let id = app.store.selected_id.clone() ?? ""
+        let files: Vec<data.FileDiff> = []
+        if app.store.all_files(id) is .Some(list) { files = list.to_vec() }
+        let head = "a".repeat(40)
+        app.store.diff_refs.insert(id.clone(), data.DiffRefs { base_sha: "0".repeat(40), start_sha: "0".repeat(40), head_sha: head.clone() })
+        for f in files { app.store.file_texts.insert("$head|${f.new_path}", .Failed("the network is down")) }
+        let d = stage_on(move app, 1240.0, 820.0)?
+        defer d.close()
+        let fold: Option<(u64, u64)> = .None
+        if d.app.kit_diff.of(id) is .Some(view) {
+            for i in 0..view.len() { if view.row(i) is .Some(.Gap { f, gap }) && fold.is_none() { fold = .Some((f, gap)) } }
+        }
+        let .Some((e, gap)) = fold else { assert false; return }
+        let was = d.app.kit_diff.of(id).get()?.hidden(e, gap)
+        assert was.is_some()
+        for _ in 0..2u64 {
+            update(mut d.app, .DetailKitDiff(MAIN, .Expand { e, gap, how: .All }), mut ui.Cmds.new<Msg>())
+            d.settle()
+            assert d.app.toasts.stack.items.any({ t => t.text == "Couldn’t load the file: the network is down" })
+            assert d.app.kit_diff.of(id).get()?.hidden(e, gap) == was
+            d.app.toasts.stack.items.clear()
+        }
+    }
+}
+
+test "tabs that do not fit show the open one and move under the wheel" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let app = stage_app("discussion")?
+        app.set_ask_visible(true)
+        let d = stage_on(move app, 860.0, 700.0)?
+        defer d.close()
+        let id = d.app.store.selected_id.clone() ?? ""
+        d.app.pending_jump = .Some(.Tab(.Conversation))
+        d.settle()
+        let .Some(room) = d.find_in("", "tabs-room") else { assert false; return }
+        let .Some(r) = d.w.rect_of(room) else { assert false; return }
+        let .Some(last) = d.find_in("", "tab-2") else { assert false; return }
+        let .Some(at) = d.w.rect_of(last) else { assert false; return }
+        assert at.x + at.w <= r.x + r.w + 0.5
+        let .Some(first) = d.find_in("", "tab-0") else { assert false; return }
+        let .Some(cut) = d.w.rect_of(first) else { assert false; return }
+        assert cut.x < r.x
+        d.send(.Wheel { x: r.x + r.w / 2.0, y: r.y + 24.0, dx: 0.0, dy: -400.0, precise: true })
+        let .Some(back) = d.w.rect_of(first) else { assert false; return }
+        assert back.x >= r.x - 0.5
+        assert d.app.tab(id) == .Conversation
+    }
+}
+
+test "each line of a tip is a row of its own and only the first has the tip's keys" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("discussion")?
+        defer d.close()
+        // Rust's rows: 16 points each, 6 between them, 5 over and under.
+        for (text, rows) in [("Approve", 1u64), ("Approve\nStill a draft", 2), ("Switch account\nGitLab\nGitHub\nAll accounts", 4)] {
+            d.app.tips.apply(.Show { id: 7, anchor: ui.Rect.new(500.0, 200.0, 40.0, 20.0), text: text.clone(), keys: ["A"], at_ns: 0, focus: true })
+            assert d.app.tips.keys == ["A"] && d.app.tips.more.all({ row => row.1.is_empty() })
+            d.settle()
+            let boxes: Vec<ui.Rect> = []
+            for i in 0..rows {
+                let key = if i == 0 { "first" } else { "more-${i - 1}" }
+                if d.find_in("kit-tip", key) is .Some(at) && d.w.rect_of(at) is .Some(r) { boxes.push(r) }
+            }
+            assert boxes.len() == rows
+            for i in 0..boxes.len() { assert boxes[i].h == 16.0 && boxes[i].y == boxes[0].y + 22.0 * i.to_f32() }
+        }
+    }
+}
+
+test "a review's tab keeps the keyboard as its card gets narrower and wider and the arrows go on from it" {
+    let r = rig("changes")?
+    r.focus(.Some(mrow.detail.tab_id(.Changes)))
+    assert r.w.focused() == mrow.detail.tab_id(.Changes)
+    for narrow in [true, false] {
+        r.s.ask_width = 520.0
+        r.s.set_ask_visible(narrow)
+        r.frames(20)
+        assert (mrow.detail.room(r.s.pages.card_of(r.id())) < .Wide) == narrow
+        assert r.w.focused() == mrow.detail.tab_id(.Changes)
+        r.key(.Left, false)
+        assert r.w.focused() == mrow.detail.tab_id(.Overview) && r.tab_now() == .Overview
+        r.key(.Right, false)
+        assert r.w.focused() == mrow.detail.tab_id(.Changes) && r.tab_now() == .Changes
+    }
+}
+
+test "the line that says you opened a request is centred on your picture" {
+    let r = rig("mine")?
+    r.go(.Tab(.Overview))
+    let seen = tree(r.w, r.s, Options {}).elements
+    assert seen.any({ e => e.text.starts_with("You opened this ") })
+    for e in seen {
+        if !e.text.starts_with("You opened this ") { continue }
+        let checked = false
+        let row = r.find("person", "said")
+        let face = r.find("person", "face")
+        if row is .Some(a) && face is .Some(b) && r.w.rect_of(a) is .Some(words) && r.w.rect_of(b) is .Some(picture) {
+            assert std.f32.abs(words.y + words.h / 2.0 - picture.y - picture.h / 2.0) <= 0.5
+            assert words.h < 18.0
+            checked = true
+        }
+        assert checked
+    }
+}

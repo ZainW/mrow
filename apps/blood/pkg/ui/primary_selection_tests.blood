@@ -1,0 +1,142 @@
+/// The primary selection, as far as a scene has a part in it: `Scene.primary_selection` says a
+/// field's words as they are selected, and a middle press on a field puts the caret there and asks
+/// for a paste (`Scene.take_primary_paste`). The loop that owns the host does the rest.
+namespace ui.primary_selection_tests
+
+@derive(Eq, Show)
+priv enum Msg { Set(str), Closed, Pressed }
+
+priv struct Form { words: str = "hello wide world", closed: u64 = 0 }
+
+priv fn form_draw(s: Form, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { w: .Fixed(300.0), h: .Fixed(300.0) }) { mut v =>
+        v.field("words", "Words", s.words, ui.FieldSpec { w: .Fixed(300.0), h: .Fixed(30.0), font: .Some(ui.Font.body()) }) { move val => Msg.Set(move val) }
+        // A tab, which the middle button closes.
+        v.rect("tab", ui.Box { w: .Fixed(300.0), h: .Fixed(40.0) })
+        v.on_input { move e => match e.kind { .Down { button: .Middle, .. } => ui.Reply.Send(Msg.Closed), _ => ui.Reply.Pass } }
+        // A button a press works without taking the keyboard from the field.
+        v.rect("quiet", ui.Box { w: .Fixed(300.0), h: .Fixed(40.0) })
+        v.on_click(.Pressed)
+        v.focus_by_keys()
+    }
+}
+
+priv fn form_on(mut s: Form, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move m {
+        .Set(text) => s.words = move text
+        .Closed => s.closed += 1
+        .Pressed => {}
+    }
+    move c
+}
+
+priv fn form_step(mut w: ui.Scene<Msg>, s: Form) {
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, form_draw)
+}
+
+priv fn form_open() -> (ui.Scene<Msg>, Form) {
+    let w = ui.Scene.open<Msg>(64, 300.0, 300.0)
+    w.prefer(.Instant)
+    let s = Form {}
+    form_step(mut w, s)
+    form_step(mut w, s)
+    (move w, move s)
+}
+
+priv fn form_send(mut w: ui.Scene<Msg>, mut s: Form, ev: ui.Input) {
+    w.input_with(mut s, ev, form_draw, form_on)
+    form_step(mut w, s)
+}
+
+priv fn form_middle(mut w: ui.Scene<Msg>, mut s: Form, x: f32, y: f32) {
+    w.input_with(mut s, .Move { x, y }, form_draw, form_on)
+    w.input_button_with(mut s, .Down { x, y }, .Middle, form_draw, form_on)
+    w.input_button_with(mut s, .Up { x, y }, .Middle, form_draw, form_on)
+    form_step(mut w, s)
+}
+
+priv fn form_key(mut w: ui.Scene<Msg>, mut s: Form, key: ui.KeyIn, mods: ui.Mods) {
+    form_send(mut w, mut s, .Key { key, mods })
+}
+
+test "a field's words are said for the primary selection once, as its selection is made or changed, and never for none" {
+    let (w, s) = form_open()
+    assert w.primary_selection() is .None
+    form_send(mut w, mut s, .Down { x: 20.0, y: 15.0 })
+    form_send(mut w, mut s, .Up { x: 20.0, y: 15.0 })
+    // The caret alone is no selection.
+    assert w.primary_selection() is .None
+    form_key(mut w, mut s, .Char { ch: 'a' }, ui.Mods { cmd: true })
+    assert w.primary_selection() == .Some("hello wide world")
+    // It stands there: nothing is said again, so another program that selected since keeps its own.
+    assert w.primary_selection() is .None
+    form_step(mut w, s)
+    assert w.primary_selection() is .None
+    // A key that changes it says the new words.
+    form_key(mut w, mut s, .Left, ui.Mods { shift: true })
+    assert w.primary_selection() == .Some("hello wide worl")
+    // Let go of, it says nothing; made again, the same words are said again.
+    form_key(mut w, mut s, .Right, ui.Mods {})
+    assert w.primary_selection() is .None
+    form_key(mut w, mut s, .Char { ch: 'a' }, ui.Mods { cmd: true })
+    form_key(mut w, mut s, .Left, ui.Mods { shift: true })
+    assert w.primary_selection() == .Some("hello wide worl")
+}
+
+test "nothing is said while a button is held: the words are said when it comes up" {
+    let (w, s) = form_open()
+    form_send(mut w, mut s, .Down { x: 20.0, y: 15.0 })
+    form_send(mut w, mut s, .Up { x: 20.0, y: 15.0 })
+    // Held on a control that leaves the keyboard in the field, whose selection a key then makes.
+    form_send(mut w, mut s, .Move { x: 20.0, y: 90.0 })
+    form_send(mut w, mut s, .Down { x: 20.0, y: 90.0 })
+    form_key(mut w, mut s, .Char { ch: 'a' }, ui.Mods { cmd: true })
+    assert w.primary_selection() is .None
+    assert w.primary_selection() is .None
+    form_send(mut w, mut s, .Up { x: 20.0, y: 90.0 })
+    assert w.primary_selection() == .Some("hello wide world")
+    assert w.primary_selection() is .None
+}
+
+test "a middle press on a field puts the keyboard and the caret where it was pressed and asks for a paste there" {
+    let (w, s) = form_open()
+    let field = ui.key("root").child("words")
+    assert !w.takes_paste()
+    assert w.take_primary_paste().is_none()
+    // Before the first letter.
+    form_middle(mut w, mut s, 1.0, 15.0)
+    assert w.focused() == field && w.takes_paste()
+    assert w.take_primary_paste() == field
+    // It is asked for once.
+    assert w.take_primary_paste().is_none()
+    // What the loop then does: the words read from the primary selection go in as a paste does.
+    w.clipboard = "PASTED "
+    form_key(mut w, mut s, .Char { ch: 'v' }, ui.Mods { cmd: true })
+    assert s.words == "PASTED hello wide world"
+    // Past the last letter, with words selected: the press lets them go and pastes at the end.
+    form_key(mut w, mut s, .Char { ch: 'a' }, ui.Mods { cmd: true })
+    form_middle(mut w, mut s, 295.0, 15.0)
+    assert w.take_primary_paste() == field
+    w.clipboard = "!"
+    form_key(mut w, mut s, .Char { ch: 'v' }, ui.Mods { cmd: true })
+    assert s.words == "PASTED hello wide world!"
+}
+
+test "a middle press anywhere else does what it did: the tab closes, and nothing asks for a paste" {
+    let (w, s) = form_open()
+    form_middle(mut w, mut s, 20.0, 50.0)
+    assert s.closed == 1
+    assert w.take_primary_paste().is_none()
+    // On nothing at all.
+    form_middle(mut w, mut s, 20.0, 200.0)
+    assert s.closed == 1 && w.take_primary_paste().is_none()
+    // A press of the first button on the field asks for none either.
+    form_send(mut w, mut s, .Down { x: 20.0, y: 15.0 })
+    form_send(mut w, mut s, .Up { x: 20.0, y: 15.0 })
+    assert w.take_primary_paste().is_none()
+    // And a field the keyboard has since left is not pasted into.
+    form_middle(mut w, mut s, 20.0, 15.0)
+    form_send(mut w, mut s, .Down { x: 20.0, y: 200.0 })
+    form_send(mut w, mut s, .Up { x: 20.0, y: 200.0 })
+    assert w.take_primary_paste().is_none()
+}

@@ -1,0 +1,155 @@
+/// Where the window was, so the next launch opens it there.
+///
+/// The window reports its placement as it moves and reopens at one. What's kept here is the
+/// frame to come back to: the window's own, not the screen it filled while maximized or full
+/// screen, so leaving either state after a relaunch returns to the size it had.
+///
+/// Wayland doesn't tell a window where it is, only how large it is and whether it fills the
+/// screen, so there that is what's kept: `mrow.placement` passes the place on as it was.
+namespace data.window_frame
+
+pub const SETTLE: f64 = 0.5
+
+priv const LEAST_SCALE: f64 = 0.25
+priv const MOST_SCALE: f64 = 16.0
+priv const LONGEST_SIDE: i64 = 32_768
+
+@derive(Copy, Eq, Show)
+pub struct Point {
+    pub x: i64,
+    pub y: i64,
+}
+
+@derive(Copy, Eq, Show)
+pub struct Size {
+    pub w: i64,
+    pub h: i64,
+}
+
+/// What the system says about the window, in physical pixels: what Rune calls a
+/// `WindowPlacement`. The view layer fills it from the toolkit's window.
+@derive(Eq, Show)
+pub struct Placement {
+    pub position: Point,
+    pub content_size: Size,
+    pub scale: f64 = 1.0,
+    pub maximized: bool = false,
+    pub minimized: bool = false,
+    pub full_screen: bool = false,
+    pub restore: Option<Frame> = .None,
+}
+
+@derive(Copy, Eq, Show)
+pub struct Frame {
+    pub position: Point,
+    pub size: Size,
+}
+
+@derive(Copy, Eq, Show)
+pub struct WindowFrame {
+    pub position: Point,
+    pub size: Size,
+    pub scale: f64,
+    pub maximized: bool = false,
+    pub full_screen: bool = false,
+}
+
+priv fn sensible(scale: f64) -> bool { scale >= LEAST_SCALE && scale <= MOST_SCALE }
+
+pub fn WindowFrame.after(before: Option<WindowFrame>, now: Placement) -> Option<WindowFrame> {
+    if !sensible(now.scale) { return before }
+    let frame = Frame { position: now.position, size: now.content_size }
+    let scale: f64 = now.scale
+    if now.restore is .Some(record) {
+        frame = record
+    } else if now.minimized {
+        return before
+    } else if (now.maximized || now.full_screen) && before is .Some(b) {
+        frame = Frame { position: b.position, size: b.size }
+        scale = b.scale
+    }
+    if frame.size.w <= 0 || frame.size.h <= 0 { return before }
+    .Some(WindowFrame { position: frame.position, size: frame.size, scale, maximized: now.maximized, full_screen: now.full_screen })
+}
+
+pub fn WindowFrame.placement(f: WindowFrame, min_w: f64, min_h: f64) -> Option<Placement> {
+    if !sensible(f.scale) || f.size.w <= 0 || f.size.h <= 0 || f.size.w > LONGEST_SIDE || f.size.h > LONGEST_SIDE { return .None }
+    .Some(Placement {
+        position: f.position,
+        content_size: Size { w: std.num.max(f.size.w, (min_w * f.scale).ceil().to_i64()), h: std.num.max(f.size.h, (min_h * f.scale).ceil().to_i64()) },
+        scale: f.scale,
+        maximized: f.maximized,
+        full_screen: f.full_screen,
+    })
+}
+
+@derive(Eq, Show)
+pub struct Moving {
+    pub latest: Option<WindowFrame> = .None,
+    pub due: Option<f64> = .None,
+}
+
+pub fn Moving.moved(mut m: Moving, now: Placement, saved: Option<WindowFrame>, clock: f64) {
+    let kept: Option<WindowFrame> = data.models.either(m.latest, saved)
+    let frame = WindowFrame.after(kept, now)
+    if frame == kept { return }
+    m.latest = frame
+    m.due = .Some(clock + SETTLE)
+}
+
+pub fn Moving.settle(mut m: Moving, clock: f64) -> Option<WindowFrame> {
+    if m.due is .Some(due) && clock >= due { m.take() } else { .None }
+}
+
+pub fn Moving.take(mut m: Moving) -> Option<WindowFrame> {
+    let frame: Option<WindowFrame> = m.latest
+    m.due = .None
+    m.latest = .None
+    frame
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Saved {
+    position: Vec<i64>,
+    size: Vec<i64>,
+    scale: f64,
+    maximized: bool = false,
+    full_screen: bool = false,
+}
+
+priv fn in_range(pair: [i64], least: i64, most: i64) -> bool {
+    for i in 0..pair.len() {
+        if pair[i] < least || pair[i] > most { return false }
+    }
+    true
+}
+
+impl std.Json for WindowFrame {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        std.Json.to_json(Saved {
+            position: [x.position.x, x.position.y],
+            size: [x.size.w, x.size.h],
+            scale: x.scale,
+            maximized: x.maximized,
+            full_screen: x.full_screen,
+        }, mut out, mut at)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> WindowFrame fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> WindowFrame fails { std.json.Bad } {
+        let start: u64 = std.json.skip_ws(bytes, at)
+        let f: Saved = std.Json.from_json_at(bytes, mut at, depth)?
+        // Numbers past what the Rust app keeps them in are a damaged file's, and no display's.
+        if !(f.position.len() == 2 && f.size.len() == 2 && in_range(f.position, std.i32.MIN.to_i64(), std.i32.MAX.to_i64()) && in_range(f.size, 0, std.u32.MAX.to_i64())) {
+            fail std.json.Bad { at: start, field: .None, expected: "a window's frame", found: .Other }
+        }
+        WindowFrame {
+            position: Point { x: f.position[0], y: f.position[1] },
+            size: Size { w: f.size[0], h: f.size[1] },
+            scale: f.scale,
+            maximized: f.maximized,
+            full_screen: f.full_screen,
+        }
+    }
+    fn absent() -> WindowFrame fails { std.json.Bad } { fail data.models.missing("a window's frame") }
+}

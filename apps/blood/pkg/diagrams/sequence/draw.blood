@@ -1,0 +1,411 @@
+namespace diagrams
+
+priv const SEQUENCE_BAR: f32 = 10.0
+
+priv struct Lifeline {
+    priv head: Measured
+    priv size: Point
+    priv x: f32 = 0.0
+    priv start: f32 = 0.0
+    priv end: Option<f32> = .None
+    priv created: bool = false
+    priv active: Vec<f32> = []
+}
+
+priv struct SequenceFrame {
+    priv kind: Option<Measured>
+    priv label: Measured
+    priv fill: Option<Color>
+    priv top: f32
+    priv dividers: Vec<(f32, Measured)> = []
+    priv x: Point = pt(3.4028235e38, -3.4028235e38)
+}
+
+priv fn sequence_text(e: SequenceEvent, font: Font, metric: Run -> Size) -> Measured {
+    match e {
+        .Message(m) => measure(m.text, font, metric),
+        .Note(_, t) => measure(t, font, metric),
+        .Open { label, .. } | .Else(label) => {
+            if label.is_empty() { Measured {} } else { measure("[$label]", font, metric) }
+        },
+        _ => Measured {}
+    }
+}
+
+priv fn sequence_columns(s: Sequence, texts: [Measured], mut lines: Vec<Lifeline>) {
+    let n = lines.len()
+    let number: f32 = if s.autonumber { 20.0 } else { 0.0 }
+    let need: Vec<(u64, u64, f32)> = []
+    for i in 0..s.events.len() {
+        let w = texts[i].size.x
+        match s.events[i] {
+            .Message(m) if m.from != m.to => {
+                need.push((std.num.min(m.from, m.to), std.num.max(m.from, m.to), w + 32.0 + number))
+            },
+            .Message(m) if m.from + 1 < n => need.push((m.from, m.from + 1, w + 48.0 + number)),
+            .Note(.Right(a), _) if a + 1 < n => need.push((a, a + 1, w + 40.0)),
+            .Note(.Left(a), _) if a > 0 => need.push((a - 1, a, w + 40.0)),
+            .Note(.Over(lo, hi), _) => {
+                if lo < hi {
+                    need.push((lo, hi, (w - 20.0).max(0.0)))
+                } else {
+                    let half = w / 2.0 + 22.0
+                    if lo > 0 { need.push((lo - 1, lo, half + lines[lo-1].size.x / 2.0)) }
+                    if lo + 1 < n { need.push((lo, lo + 1, half + lines[lo+1].size.x / 2.0)) }
+                }
+            },
+            _ => {}
+        }
+    }
+    lines[0].x = lines[0].size.x / 2.0 + if s.participants[0].group.is_some() { 10.0 } else { 0.0 }
+    for j in 1..n {
+        let gap: f32 = if s.participants[j-1].group != s.participants[j].group { 20.0 } else { 0.0 }
+        let x = lines[j-1].x + (lines[j-1].size.x + lines[j].size.x) / 2.0 + 24.0 + gap
+        for span in need {
+            if span.1 == j { x = x.max(lines[span.0].x + span.2) }
+        }
+        lines[j].x = x
+    }
+}
+
+priv fn draw_sequence(s: Sequence, paint: Style, metric: Run -> Size) -> Option<Scene> {
+    let font = sanitize_font(paint.font)
+    let sm = small(paint)
+    let heavy = bold(sm)
+    let num_font = Font { size: 10.0, line_height: 12.0, weight: 600.0, ..font }
+    let lines: Vec<Lifeline> = []
+    let max_head_h: f32 = 0.0
+    for p in s.participants {
+        let head = measure(p.label, font, metric)
+        let size = sequence_head_size(p.kind, head.size)
+        max_head_h = max_head_h.max(size.y)
+        lines.push(Lifeline { head, size })
+    }
+    let titles: Vec<Measured> = []
+    let th: f32 = 0.0
+    for b in s.boxes {
+        let title = measure(b.title, heavy, metric)
+        th = th.max(title.size.y)
+        titles.push(move title)
+    }
+    let lead: f32 = if titles.is_empty() { 0.0 } else if th > 0.0 { th + 18.0 } else { 10.0 }
+    let top_h = lead + max_head_h
+    for l in mut lines { l.start = top_h }
+    let texts: Vec<Measured> = []
+    for e in s.events { texts.push(sequence_text(e, sm, metric)) }
+    sequence_columns(s, texts, mut lines)
+
+    let groups = Canvas {}
+    let back = Canvas {}
+    let lifelines = Canvas {}
+    let bars = Canvas {}
+    let front = Canvas {}
+    let tops = Canvas {}
+    let tabs = Canvas {}
+    let frames: Vec<SequenceFrame> = []
+    let y = top_h + 20.0
+    let number: Option<(u32, u32)> = .None
+    // Destroy takes effect only at the participant's next message.
+    let doomed: Vec<u64> = []
+    for i in 0..s.events.len() {
+        match s.events[i] {
+            .Message(m) => {
+                front.part(.Some(.Key(.Edge, "m$i")))
+                if m.activate { lines[m.to].active.push(y + texts[i].size.y + 6.0) }
+                let (sx, line_y) = sequence_send(mut front, mut frames, lines, m, texts[i], y, sm, paint)
+                let end_y = if m.from == m.to { line_y + 18.0 } else { line_y }
+                y = end_y + 16.0
+                if number is .Some(pair) {
+                    let (k, step) = pair
+                    let label = measure("$k", num_font, metric)
+                    let half = (label.size.x / 2.0 + 4.0).max(8.0)
+                    front.shape(rounded_rect(sx - half, line_y - 8.0, sx + half, line_y + 8.0, 8.0),
+                                paint.palette.line, paint.palette.line, 1.0)
+                    front.label(label, pt(sx, line_y), num_font, paint.palette.surface, .Center)
+                    number = .Some((k.saturating_add(step), step))
+                }
+                if m.deactivate { sequence_close_bar(mut bars, mut lines[m.from], line_y, paint) }
+                for d in doomed {
+                    if d == m.from || d == m.to {
+                        lines[d].end = .Some(end_y + 14.0)
+                        sequence_cross(mut front, pt(lines[d].x, end_y + 14.0), paint.palette.line)
+                        y = y.max(end_y + 30.0)
+                    }
+                }
+                doomed.retain { d => d != m.from && d != m.to }
+            },
+            .Create(a) => {
+                let size = lines[a].size
+                let x = lines[a].x
+                tops.part(.Some(.Key(.Node, "p$a")))
+                sequence_head(mut tops, s.participants[a].kind, lines[a].head, pt(x,y), size, paint)
+                lines[a].created = true
+                lines[a].start = y + size.y
+                sequence_touch(mut frames, x - size.x / 2.0, x + size.x / 2.0)
+                y = y + size.y + 14.0
+            },
+            .Destroy(a) => doomed.push(a),
+            .Number(on) => number = on,
+            .Note(pos, _) => {
+                let w = texts[i].size.x + 20.0
+                let (x0, x1) = match pos {
+                    .Left(a) => (lines[a].x - 12.0 - w, lines[a].x - 12.0),
+                    .Right(a) => (lines[a].x + 12.0, lines[a].x + 12.0 + w),
+                    .Over(a, b) => {
+                        let span = (lines[b].x - lines[a].x + 40.0).max(w)
+                        let mid = (lines[a].x + lines[b].x) / 2.0
+                        (mid - span / 2.0, mid + span / 2.0)
+                    }
+                }
+                let h = texts[i].size.y + 14.0
+                y += 2.0
+                front.part(.Some(.Key(.Node, "note$i")))
+                front.shape(rounded_rect(x0, y, x1, y + h, 2.0), paint.palette.note_fill, paint.palette.note_border, 1.0)
+                front.label(texts[i], pt((x0 + x1) / 2.0, y + h / 2.0), sm, paint.palette.text, .Center)
+                sequence_touch(mut frames, x0, x1)
+                y += h + 14.0
+            },
+            .Activate(a) => lines[a].active.push(y - 8.0),
+            .Deactivate(a) => sequence_close_bar(mut bars, mut lines[a], y - 8.0, paint),
+            .Open { kind, fill, .. } => {
+                let label = texts[i].clone()
+                let tag: Option<Measured> = .None
+                let h: f32 = if fill.is_some() { 8.0 } else { 0.0 }
+                if kind is .Some(k) {
+                    let t = measure(k, heavy, metric)
+                    h = t.size.y.max(label.size.y) + 14.0
+                    tag = .Some(t)
+                }
+                frames.push(SequenceFrame { kind: tag, label, fill, top: y })
+                y += h
+            },
+            .Else(_) => {
+                let n = frames.len()
+                if n > 0 { frames[n-1].dividers.push((y, texts[i].clone())) }
+                y += texts[i].size.y + 14.0
+            },
+            .End => {
+                let f = frames.pop() ?? continue
+                if f.x.x > f.x.y { f.x = pt(lines[0].x, lines[lines.len()-1].x) }
+                let bottom = y - 4.0
+                let span = sequence_frame(mut back, mut tabs, f, bottom, sm, heavy, paint)
+                sequence_touch(mut frames, span.x, span.y)
+                y = bottom + 16.0
+            }
+        }
+    }
+    let end = y + 4.0
+    for l in mut lines {
+        while !l.active.is_empty() { sequence_close_bar(mut bars, mut l, end - 8.0, paint) }
+    }
+    sequence_boxes(mut groups, s, lines, titles, end + max_head_h + 10.0, heavy, paint)
+    for i in 0..lines.len() {
+        let size = lines[i].size
+        let x = lines[i].x
+        let stop = lines[i].end ?? end
+        lifelines.part(.Some(.Key(.Frame, "life$i")))
+        lifelines.stroke([pt(x, lines[i].start), pt(x, stop)], false, 1.0, paint.palette.node_border)
+        if !lines[i].created {
+            tops.part(.Some(.Key(.Node, "p$i")))
+            sequence_head(mut tops, s.participants[i].kind, lines[i].head, pt(x, top_h - size.y), size, paint)
+        }
+        if lines[i].end.is_none() {
+            tops.part(.Some(.Key(.Node, "p${i}.end")))
+            sequence_head(mut tops, s.participants[i].kind, lines[i].head, pt(x, end), size, paint)
+        }
+    }
+    groups.append(move back)
+    groups.append(move lifelines)
+    groups.append(move bars)
+    groups.append(move tabs)
+    groups.append(move front)
+    groups.append(move tops)
+    groups.finish_fit(paint)
+}
+
+priv fn sequence_edge_x(l: Lifeline, right: bool) -> f32 {
+    let d = l.active.len()
+    if d == 0 { return l.x }
+    l.x + (d-1).to_f32() * 4.0 + if right { SEQUENCE_BAR / 2.0 } else { -SEQUENCE_BAR / 2.0 }
+}
+
+priv fn sequence_close_bar(mut bars: Canvas, mut l: Lifeline, y: f32, paint: Style) {
+    let top = l.active.pop() ?? return
+    let x = l.x + l.active.len().to_f32() * 4.0
+    let k = bars.marks.len()
+    bars.part(.Some(.Key(.Frame, "bar$k")))
+    bars.shape(rounded_rect(x - SEQUENCE_BAR / 2.0, top, x + SEQUENCE_BAR / 2.0, y.max(top + 8.0), 1.0),
+               paint.palette.node_fill, paint.palette.node_border, 1.0)
+}
+
+priv fn sequence_touch(mut frames: Vec<SequenceFrame>, x0: f32, x1: f32) {
+    for f in mut frames { f.x = pt(f.x.x.min(x0), f.x.y.max(x1)) }
+}
+
+priv fn sequence_send(mut front: Canvas, mut frames: Vec<SequenceFrame>, lines: [Lifeline],
+                      m: SequenceMessage, t: Measured, y: f32, font: Font, paint: Style) -> (f32, f32) {
+    let line = paint.palette.line
+    let inset: f32 = if m.tip == .Filled { 8.0 } else { 0.0 }
+    if m.from == m.to {
+        let x = sequence_edge_x(lines[m.from], true)
+        front.label_at(t, pt(x + 8.0, y), font, paint.palette.muted, .Start)
+        let ly = y + t.size.y + 6.0
+        sequence_stroke(mut front, [pt(x, ly), pt(x + 30.0, ly), pt(x + 30.0, ly + 18.0),
+                                   pt(x + 2.0 + inset, ly + 18.0)], m.dotted, line)
+        sequence_tip(mut front, m.tip, pt(x, ly + 18.0), pt(-1.0, 0.0), line)
+        sequence_touch(mut frames, lines[m.from].x - SEQUENCE_BAR, (x + 30.0).max(x + 8.0 + t.size.x))
+        return (x, ly)
+    }
+    let right = m.to > m.from
+    let sx = sequence_edge_x(lines[m.from], right)
+    let ex = sequence_edge_x(lines[m.to], !right)
+    let dir: f32 = if right { 1.0 } else { -1.0 }
+    let mid = (sx + ex) / 2.0
+    front.label(t, pt(mid, y + t.size.y / 2.0), font, paint.palette.muted, .Center)
+    let ly = y + if t.text.is_empty() { 4.0 } else { t.size.y + 6.0 }
+    let a = if m.both { sx + dir * inset } else { sx }
+    sequence_stroke(mut front, [pt(a, ly), pt(ex - dir * inset, ly)], m.dotted, line)
+    sequence_tip(mut front, m.tip, pt(ex, ly), pt(dir, 0.0), line)
+    if m.both { sequence_tip(mut front, m.tip, pt(sx, ly), pt(-dir, 0.0), line) }
+    let lo = lines[m.from].x.min(lines[m.to].x) - SEQUENCE_BAR
+    let hi = lines[m.from].x.max(lines[m.to].x) + SEQUENCE_BAR
+    sequence_touch(mut frames, lo.min(mid - t.size.x / 2.0), hi.max(mid + t.size.x / 2.0))
+    (sx, ly)
+}
+
+priv fn sequence_frame(mut back: Canvas, mut tabs: Canvas, f: SequenceFrame, bottom: f32,
+                       sm: Font, heavy: Font, paint: Style) -> Point {
+    let x0 = f.x.x - 12.0
+    let tab_w: f32 = if f.kind is .Some(k) { k.size.x + 18.0 } else { 0.0 }
+    let x1 = (f.x.y + 12.0).max(x0 + tab_w + f.label.size.x + 20.0)
+    let key = "frame${back.marks.len()}"
+    back.part(.Some(.Key(.Frame, key.clone())))
+    tabs.part(.Some(.Key(.Frame, key)))
+    if f.kind is .Some(kind) {
+        let th = kind.size.y.max(f.label.size.y) + 6.0
+        let border = paint.palette.node_border
+        back.stroke([pt(x0, f.top), pt(x1, f.top), pt(x1, bottom), pt(x0, bottom)], true, 1.0, border)
+        tabs.shape([pt(x0, f.top), pt(x0 + tab_w, f.top), pt(x0 + tab_w, f.top + th - 6.0),
+                    pt(x0 + tab_w - 6.0, f.top + th), pt(x0, f.top + th)], paint.palette.node_fill, border, 1.0)
+        tabs.label_at(kind, pt(x0 + 9.0, f.top + 3.0), heavy, paint.palette.text, .Start)
+        tabs.label_at(f.label, pt(x0 + tab_w + 8.0, f.top + 3.0), sm, paint.palette.muted, .Start)
+        for d in f.dividers {
+            back.dashed([pt(x0, d.0), pt(x1, d.0)], 1.0, border, 4.0, 3.0)
+            tabs.label_at(d.1, pt(x0 + 9.0, d.0 + 4.0), sm, paint.palette.muted, .Start)
+        }
+    } else if f.fill is .Some(color) {
+        let band = adapt_fill(paint.palette.surface, color, 0.04, 0.03).alpha(0.55)
+        back.fill(rounded_rect(x0, f.top - 2.0, x1, bottom, 4.0), band)
+    }
+    pt(x0, x1)
+}
+
+priv fn sequence_boxes(mut groups: Canvas, s: Sequence, lines: [Lifeline], titles: [Measured],
+                       bottom: f32, font: Font, paint: Style) {
+    let border = group_border(paint)
+    for b in 0..s.boxes.len() {
+        let first = lines.len()
+        let last: u64 = 0
+        for i in 0..lines.len() {
+            if s.participants[i].group == .Some(b) {
+                if first == lines.len() { first = i }
+                last = i
+            }
+        }
+        if first == lines.len() { continue }
+        let x0 = lines[first].x - lines[first].size.x / 2.0 - 10.0
+        let x1 = lines[last].x + lines[last].size.x / 2.0 + 10.0
+        let size = titles[b].size
+        if x1 - x0 < size.x + 20.0 {
+            let mid = (x0 + x1) / 2.0
+            x0 = mid - size.x / 2.0 - 10.0
+            x1 = mid + size.x / 2.0 + 10.0
+        }
+        let fill = if s.boxes[b].color is .Some(col) {
+            adapt_fill(paint.palette.surface, col, 0.035, 0.03)
+        } else { paint.palette.cluster_fill }
+        groups.part(.Some(.Key(.Frame, "box$b")))
+        groups.shape(rounded_rect(x0, 0.0, x1, bottom, 6.0), fill, border, 1.0)
+        groups.label(titles[b], pt((x0 + x1) / 2.0, 7.0 + size.y / 2.0), font, paint.palette.muted, .Center)
+    }
+}
+
+priv fn sequence_stroke(mut c: Canvas, move points: Vec<Point>, dotted: bool, line: Color) {
+    if dotted { c.dashed(points, 1.25, line, 4.0, 3.0) }
+    else { c.stroke(move points, false, 1.25, line) }
+}
+
+priv fn sequence_back(at: Point, d: Point, by: f32, side: f32) -> Point {
+    pt(at.x - d.x * by - d.y * side, at.y - d.y * by + d.x * side)
+}
+
+priv fn sequence_tip(mut c: Canvas, tip: SequenceTip, at: Point, d: Point, line: Color) {
+    match tip {
+        .None => {},
+        .Filled => c.fill(arrowhead(at, d, 9.0, 8.0), line),
+        .Open => c.stroke([sequence_back(at,d,8.0,4.5), at, sequence_back(at,d,8.0,-4.5)], false, 1.25, line),
+        .Cross => {
+            c.stroke([sequence_back(at,d,9.0,4.0), sequence_back(at,d,1.0,-4.0)], false, 1.5, line)
+            c.stroke([sequence_back(at,d,9.0,-4.0), sequence_back(at,d,1.0,4.0)], false, 1.5, line)
+        }
+    }
+}
+
+priv fn sequence_head_size(kind: ParticipantKind, t: Point) -> Point {
+    match kind {
+        .Box => pt((t.x + 24.0).max(72.0), t.y + 16.0),
+        .Actor => pt(t.x.max(40.0), 40.0 + t.y),
+        .Boundary | .Control | .Entity => pt(t.x.max(44.0), 36.0 + t.y),
+        .Database => node_size(.Cylinder, t),
+        .Collections => node_size(.StackedRect, t),
+        .Queue => node_size(.HCylinder, t)
+    }
+}
+
+priv fn sequence_head(mut c: Canvas, kind: ParticipantKind, label: Measured, top_center: Point, size: Point, paint: Style) {
+    let (x, y) = (top_center.x, top_center.y)
+    let fill = paint.palette.node_fill
+    let border = paint.palette.node_border
+    let line = paint.palette.line
+    let text = paint.palette.text
+    let center = pt(x, y + size.y / 2.0)
+    match kind {
+        .Box => {
+            c.shape(rounded_rect(x - size.x / 2.0, y, x + size.x / 2.0, y + size.y, 4.0), fill, border, 1.0)
+            c.label(label, center, paint.font, text, .Center)
+            return
+        },
+        .Actor => {
+            c.shape(ellipse(pt(x, y + 7.0), 7.0, 7.0), fill, line, 1.25)
+            c.stroke([pt(x, y + 14.0), pt(x, y + 26.0)], false, 1.25, line)
+            c.stroke([pt(x - 10.0, y + 18.0), pt(x + 10.0, y + 18.0)], false, 1.25, line)
+            c.stroke([pt(x - 8.0, y + 36.0), pt(x, y + 26.0), pt(x + 8.0, y + 36.0)], false, 1.25, line)
+        },
+        .Boundary => {
+            c.shape(ellipse(pt(x + 5.0, y + 15.0), 11.0, 11.0), fill, line, 1.25)
+            c.stroke([pt(x - 14.0, y + 4.0), pt(x - 14.0, y + 26.0)], false, 1.25, line)
+            c.stroke([pt(x - 14.0, y + 15.0), pt(x - 6.0, y + 15.0)], false, 1.25, line)
+        },
+        .Control => {
+            c.shape(ellipse(pt(x, y + 17.0), 12.0, 12.0), fill, line, 1.25)
+            c.stroke([pt(x + 4.0, y + 1.0), pt(x - 1.0, y + 5.0), pt(x + 4.0, y + 9.0)], false, 1.25, line)
+        },
+        .Entity => {
+            c.shape(ellipse(pt(x, y + 14.0), 12.0, 12.0), fill, line, 1.25)
+            c.stroke([pt(x - 12.0, y + 29.0), pt(x + 12.0, y + 29.0)], false, 1.25, line)
+        },
+        .Database | .Collections | .Queue => {
+            let shape: NodeShape = if kind == .Database { .Cylinder } else if kind == .Collections { .StackedRect } else { .HCylinder }
+            draw_shape(mut c, shape, label, center, size, (fill, border, text), paint)
+            return
+        }
+    }
+    let glyph: f32 = if kind == .Actor { 40.0 } else { 36.0 }
+    c.label(label, pt(x, y + glyph + label.size.y / 2.0), paint.font, text, .Center)
+}
+
+priv fn sequence_cross(mut c: Canvas, at: Point, line: Color) {
+    let (x, y) = (at.x, at.y)
+    c.stroke([pt(x - 7.0, y - 7.0), pt(x + 7.0, y + 7.0)], false, 2.0, line)
+    c.stroke([pt(x - 7.0, y + 7.0), pt(x + 7.0, y - 7.0)], false, 2.0, line)
+}

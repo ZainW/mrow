@@ -1,0 +1,82 @@
+namespace diagrams
+
+test "axes quadrants points and classes" {
+    let d = parse("""
+        quadrantChart
+            title Reach and engagement
+            x-axis Low Reach --> High Reach
+            y-axis Engagement
+            quadrant-1 We should expand
+            quadrant-4 May be improved
+            quadrant-9 Nope
+            Campaign A: [0.3, 0.6]
+            Campaign B: [0.45, 0.23] radius: 12, color: #ff3300, stroke-color: #10f0f0, stroke-width: 5px
+            Point C:::hot: [1.4, -0.2]
+            Broken: [x, 1]
+            classDef hot color: #109060, radius : 10
+        """)?
+    let .Quadrant(q) = d.model else { fail Error.InternalError }
+    assert q.title == .Some("Reach and engagement")
+    assert q.x[0] == "Low Reach" && q.x[1] == "High Reach"
+    assert q.y[0] == "Engagement" && q.y[1] == ""
+    assert q.names[0] == "We should expand"
+    assert q.names[3] == "May be improved"
+    assert q.names[1] == ""
+    assert q.points.len() == 3
+    assert q.points[0].name == "Campaign A"
+    assert q.points[1].name == "Campaign B"
+    assert q.points[2].name == "Point C"
+    assert q.points[1].look.radius == .Some(12.0)
+    assert q.points[1].look.stroke_width == .Some(5.0)
+    assert q.points[1].look.color.is_some() && q.points[1].look.stroke.is_some()
+    assert q.points[2].at.x == 1.0 && q.points[2].at.y == 0.0
+    assert q.points[2].look.radius == .Some(10.0)
+    assert !supported("quadrantChart\n    title Only a title")
+    let budget = "quadrantChart"
+    for i in 0..=MAX_ITEMS { budget.push("\np$i: [0.5, 0.5]") }
+    assert !supported(budget)
+}
+
+priv fn quadrant_label_at(s: Scene, text: str) -> Point fails { NotFound } {
+    for l in s.labels {
+        if l.text == text { return l.at }
+    }
+    fail NotFound {}
+}
+
+test "points land by their values" {
+    let src = "quadrantChart\nquadrant-1 Q1\nquadrant-3 Q3\nHigh: [0.9, 0.9]\nLow: [0.1, 0.1]"
+    let s = diagram(src, Style.light(), fixed)?
+    let high = quadrant_label_at(s, "High")?
+    let low = quadrant_label_at(s, "Low")?
+    assert high.x > low.x && high.y < low.y
+    let q1 = quadrant_label_at(s, "Q1")?
+    let q3 = quadrant_label_at(s, "Q3")?
+    assert q1.x > q3.x && q1.y < q3.y
+}
+
+test "draws finite scene and svg for degenerate widths" {
+    let src = """
+        quadrantChart
+            title Reach and Impact
+            x-axis Low Reach --> High Reach
+            y-axis Low Impact --> High Impact
+            quadrant-1 Expand
+            quadrant-3 Defer
+            High: [0.9, 0.9]
+            Low: [0.1, 0.1]
+        """
+    for max_width in [std.f32.NAN, std.f32.NEG_INFINITY, 0.0, 34.0, std.f32.MAX] {
+        let paint = Style { max_width, min_scale: 0.0, ..Style.light() }
+        let s = diagram(src, paint, fixed)?
+        assert_finite_scene(s, "quadrant max_width=$max_width")
+        assert s.full.width >= 220.0 && s.full.height >= 220.0
+        let high = quadrant_label_at(s, "High")?
+        let low = quadrant_label_at(s, "Low")?
+        assert high.x > low.x && high.y < low.y
+        assert !s.paths.is_empty()
+        if max_width.is_nan() || max_width == std.f32.NEG_INFINITY || max_width == std.f32.MAX {
+            assert s.full.width * s.scale > 220.0 && s.full.height * s.scale > 220.0
+        }
+    }
+}

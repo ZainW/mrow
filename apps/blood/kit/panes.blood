@@ -1,0 +1,146 @@
+namespace kit
+
+pub const DIVIDER: f32 = 8.0
+const PANE_STEP: f32 = 8.0
+const PANE_COARSE: f32 = 32.0
+const PANE_SLOP: f32 = 2.0
+
+@derive(Copy)
+pub struct Pane {
+    pub controls: ui.Id = ui.Id.none()
+    pub width: f32
+    pub min: f32
+    pub max: f32
+    pub default: f32
+    pub held: bool = false
+    pub over: bool = false
+    pub focused: bool = false
+    grab: f32 = 0.0
+    from: f32 = 0.0
+    dragging: bool = false
+}
+
+pub fn Pane.within(p: kit.Pane, width: f32, min: f32, max: f32, default: f32) -> kit.Pane {
+    kit.Pane { width: std.num.min<f32>(std.num.max<f32>(width, min), max), min, max, default: std.num.min<f32>(std.num.max<f32>(default, min), max), ..p }
+}
+
+pub fn Pane.started(p: kit.Pane) -> f32 { p.from }
+
+pub fn Pane.new(width: f32, min: f32, max: f32, default: f32) -> kit.Pane {
+    kit.Pane { width: std.num.min<f32>(std.num.max<f32>(width, min), max), min, max, default }
+}
+
+@derive(Copy)
+pub enum PaneAct {
+    Grab { x: f32, twice: bool }
+    Drag { x: f32 }
+    Release
+    Cancel
+    Reset
+    Step { by: f32 }
+    End { widest: bool }
+    Over { on: bool, at: ui.Rect, at_ns: u64 }
+    Focus { on: bool, at: ui.Rect, at_ns: u64 }
+}
+
+fn Pane.set(mut p: kit.Pane, w: f32) -> bool {
+    let to = std.f32.round(std.num.min<f32>(std.num.max<f32>(w, p.min), p.max))
+    let moved = to != p.width
+    p.width = to
+    moved
+}
+
+pub fn Pane.apply(mut p: kit.Pane, act: kit.PaneAct, trailing: bool) -> bool {
+    match act {
+        .Grab { x, twice } => {
+            if twice {
+                p.held = false
+                return p.set(p.default)
+            }
+            p.held = true
+            p.dragging = false
+            p.grab = x
+            p.from = p.width
+            false
+        }
+        .Drag { x } => {
+            if !p.held { return false }
+            let dx = if trailing { p.grab - x } else { x - p.grab }
+            if !p.dragging && std.f32.abs(dx) < PANE_SLOP { return false }
+            p.dragging = true
+            let _ = p.set(p.from + dx)
+            false
+        }
+        .Release => {
+            let moved = p.held && p.dragging && p.width != p.from
+            p.held = false
+            p.dragging = false
+            moved
+        }
+        .Cancel => {
+            if p.held && p.dragging { p.width = p.from }
+            p.held = false
+            p.dragging = false
+            false
+        }
+        .Reset => p.set(p.default)
+        .Step { by } => {
+            p.focused = true
+            p.set(p.width + (if trailing { -by } else { by }))
+        }
+        .End { widest } => {
+            p.focused = true
+            p.set(if widest { p.max } else { p.min })
+        }
+        .Over { on, .. } => {
+            p.over = on
+            false
+        }
+        .Focus { on, .. } => {
+            p.focused = on
+            false
+        }
+    }
+}
+
+pub fn divider<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, pane: kit.Pane, label: str, says: str, wrap: |kit.PaneAct| -> Msg) {
+    let lit = pane.held || pane.focused
+    let st = v.style(ui.Style { overlay: true, blocks_input: false, focus_ring: .Never, cursor: .Some(.ResizeEW) })
+    v.row(key, ui.Box { w: .Fixed(DIVIDER), h: .Fill, justify: .Center, style: st }) { mut v =>
+        v.focus_by_keys()
+        v.name(label)
+        v.aria(ui.Aria { role: .Some(.Separator), vertical: true, controls: pane.controls,
+            range: .Some(ui.AccessibleRange { min: pane.min, max: pane.max, now: pane.width, step: 8.0 }) })
+        v.description(says)
+        let line = v.style(ui.Style { bg: if lit { .Some(p.accent) } else { .None } })
+        v.rect("line", ui.Box { w: .Fixed(2.0), h: .Fill, style: line })
+        v.decorative()
+    }
+    let held = pane.held
+    let over = pane.over
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button, clicks } => if button == ui.Button.Left { ui.Reply.Send(wrap(kit.PaneAct.Grab { x: e.rect.x + e.x, twice: clicks >= 2u32 })) } else { ui.Reply.Pass }
+            .Move => if held { ui.Reply.Send(wrap(kit.PaneAct.Drag { x: e.rect.x + e.x })) } else if !over { ui.Reply.Send(wrap(kit.PaneAct.Over { on: true, at: e.rect, at_ns: e.time_ns })) } else { ui.Reply.Pass }
+            .Up { button: _ } => ui.Reply.Send(wrap(kit.PaneAct.Release))
+            .Cancel => ui.Reply.Send(wrap(kit.PaneAct.Cancel))
+            .Leave => if over { ui.Reply.Send(wrap(kit.PaneAct.Over { on: false, at: e.rect, at_ns: e.time_ns })) } else { ui.Reply.Pass }
+            .Focus if !e.quiet => ui.Reply.Send(wrap(kit.PaneAct.Focus { on: true, at: e.rect, at_ns: e.time_ns }))
+            .Blur => ui.Reply.Send(wrap(kit.PaneAct.Focus { on: false, at: e.rect, at_ns: e.time_ns }))
+            .Key { key: pressed, repeat } => {
+                if e.mods.cmd || e.mods.ctrl || e.mods.opt { ui.Reply.Pass } else {
+                    let by = if e.mods.shift { PANE_COARSE } else { PANE_STEP }
+                    match pressed {
+                        .Left => ui.Reply.Send(wrap(kit.PaneAct.Step { by: -by }))
+                        .Right => ui.Reply.Send(wrap(kit.PaneAct.Step { by }))
+                        .Home => ui.Reply.Send(wrap(kit.PaneAct.End { widest: false }))
+                        .End => ui.Reply.Send(wrap(kit.PaneAct.End { widest: true }))
+                        .Enter | .Space => if e.mods.shift { ui.Reply.Pass } else if repeat { ui.Reply.Take } else { ui.Reply.Send(wrap(kit.PaneAct.Reset)) }
+                        _ => ui.Reply.Pass
+                    }
+                }
+            }
+            _ => ui.Reply.Pass
+        }
+    }
+}

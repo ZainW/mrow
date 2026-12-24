@@ -1,0 +1,41 @@
+namespace ask.review
+
+pub const MAX_COMMENTS: u64 = 40
+pub const MAX_CHARS: u64 = 2000
+pub const EXPLAIN_HUNK: str = "Explain this hunk: what does the change do, and what should I check before approving it?"
+pub const CHECK_REVIEW: str = "Check my review. The attachment holds the comments pending in my review, not yet sent. For each one, tell me whether it is contradicted by another changed file, an existing test, or the author's reply in its thread. Then tell me whether the change has important behaviour that none of my comments cover. Give at most five findings, each citing the file and lines it rests on. If you find nothing, say \"nothing found\"."
+
+pub struct Held {
+    pub path: Option<str> = .None
+    pub line: Option<str> = .None
+    pub reply_to: Option<str> = .None
+    pub body: str
+}
+
+priv fn plural(n: u64) -> str {
+    if n == 1 { "1 comment" } else { "$n comments" }
+}
+
+pub fn attachment(held: Vec<Held>) -> Option<ask.Attachment> {
+    if held.is_empty() { return .None }
+    let excerpt = "These are the ${plural(held.len())} pending in my review. They are private and not yet sent; the diff, the description and the threads of the request are in the conversation.\n"
+    let cut: u64 = 0
+    let count = std.num.min(held.len(), MAX_COMMENTS)
+    for i in 0..count {
+        let c: view Held = held[i]
+        let body = data.trim(c.body)
+        if body.char_count() > MAX_CHARS {
+            body = "${ask.first(body, MAX_CHARS)} …"
+            cut += 1
+        }
+        let place = match c.path {
+            .Some(p) => "$p${c.line.clone() ?? ""}"
+            .None => "On the whole request"
+        }
+        if c.reply_to is .Some(who) { place.push(" (a reply in @$who’s thread)") }
+        excerpt.push("\n${i + 1}. $place\n    ${body.replace("\n", "\n    ")}\n")
+    }
+    if held.len() > count { excerpt.push("\nNot attached: ${held.len() - count} more pending comments, past the first $count.\n") }
+    if cut > 0 { excerpt.push("\n${plural(cut)} cut at $MAX_CHARS characters.\n") }
+    .Some(.{ label: "Your review · ${plural(count)}", excerpt })
+}

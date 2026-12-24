@@ -1,0 +1,167 @@
+namespace mrow
+
+test "Ask exposes list numbers and scrolls the code text inside its block" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("ask-chat")?
+        defer d.close()
+        let tree = d.elements()
+        let i = tree.find_index({ e => e.role == "text" && e.text.starts_with("let rows = replica.rows(") }).get()?
+        let j = tree.find_index({ e => e.role == "code" && tree[i].path.starts_with("${e.path}/") }).get()?
+        let text = tree[i].rect
+        let block = tree[j].rect
+        assert text[0] > block[0] && text[1] > block[1]
+        assert text[2] > block[2] && text[3] < block[3]
+        assert tree.any({ e => e.role == "list-marker" && e.text == "2." && e.rect[2] == 20.0 })
+        d.send(.Wheel { x: text[0].to_f32() + 10.0, y: text[1].to_f32() + 8.0, dx: 24.0, dy: 0.0 })
+        let after = d.elements()
+        assert after.any({ e => e.path == tree[j].path && e.rect == block })
+        assert after.any({ e => e.path == tree[i].path && e.rect[0] == text[0] - 24.0 })
+    }
+}
+
+priv fn ask_caret(d: Stage) {
+    assert d.app.asking() && d.app.landing.is_none()
+    assert d.app.focused == d.w.focused()
+    assert d.elements().any({ e => e.focused && e.role == "textbox" && e.rect[0] > 800.0 })
+}
+
+test "the Ask composer waits for its pane and a key cancels the wait" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("changes")?
+        defer d.close()
+        assert !d.app.asking()
+        mrow.ask.return_to_composer(mut d.app)
+        d.settle()
+        assert d.app.landing.is_some()
+        d.hit(.Tab)
+        assert d.app.landing.is_none()
+        mrow.ask.return_to_composer(mut d.app)
+        d.settle()
+        assert d.app.landing.is_some()
+        d.app.set_ask_visible(true)
+        d.settle()
+        ask_caret(d)
+        d.typed("Is this safe?")
+        assert d.app.ask.chat(d.selected()) is .Some(c) && c.draft == "Is this safe?"
+    }
+}
+
+priv fn click_review_control(mut d: Stage, label: str) needs { ui.WindowHost } {
+    for e in move d.elements() {
+        if e.label != label || e.rect[1] < 80.0 || e.rect[1] + e.rect[3] > 812.0 { continue }
+        d.click((e.rect[0] + e.rect[2] / 2.0).to_f32(), (e.rect[1] + e.rect[3] / 2.0).to_f32())
+        return
+    }
+    assert false
+}
+
+test "Ask attaches the hunk under the pointer and Explain sends it only while idle" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("changes")?
+        defer d.close()
+        let id = d.selected()
+        assert !d.app.asking()
+        click_review_control(mut d, "Ask")
+        ask_caret(d)
+        let .Some(c) = d.app.ask.chat(id) else { assert false; return }
+        assert c.entries.is_empty() && c.pending.is_none() && c.draft.is_empty()
+        let .Some(hunk) = c.attachment else { assert false; return }
+        assert !hunk.label.is_empty() && hunk.excerpt.contains("@@")
+        let excerpt = hunk.excerpt.clone()
+        click_review_control(mut d, "Explain")
+        ask_caret(d)
+        assert d.app.ask.chat(id) is .Some(sent) && sent.sent_attachment is .Some(a) && a.excerpt == excerpt &&
+            sent.pending is .Some(p) && p.question == ask.review.EXPLAIN_HUNK
+        d.app.ask.chat_mut(id) { mut chat => chat.phase = .Working; chat.pending = .None }
+        click_review_control(mut d, "Explain")
+        ask_caret(d)
+        assert d.app.ask.chat(id) is .Some(live) && live.phase == .Working && live.steer.is_none() &&
+            live.draft == ask.review.EXPLAIN_HUNK && live.attachment is .Some(a) && a.excerpt == excerpt
+    }
+}
+
+test "Check My Review opens Ask with an unsent removable attachment" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("review-outbox")?
+        defer d.close()
+        let id = d.selected()
+        assert d.app.review_panel.is_some() && !d.app.asking()
+        click_review_control(mut d, "Check My Review")
+        assert d.app.review_panel.is_none()
+        ask_caret(d)
+        assert d.app.ask.chat(id) is .Some(c) && c.draft == ask.review.CHECK_REVIEW && c.entries.is_empty() &&
+            c.pending.is_none() && c.attachment is .Some(a) && a.excerpt.contains("4 comments pending")
+        d.press(.Tab, ui.Mods { shift: true })
+        d.hit(.Enter)
+        ask_caret(d)
+        assert d.app.ask.chat(id) is .Some(c) && c.attachment.is_none() && c.pending.is_none() && c.draft == ask.review.CHECK_REVIEW
+        d.hit(.Enter)
+        assert d.app.ask.chat(id) is .Some(c) && c.sent_attachment.is_none() && c.pending is .Some(q) && q.question == ask.review.CHECK_REVIEW
+    }
+}
+
+test "Check My Review sends the four held comments only on Return" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("review-outbox")?
+        defer d.close()
+        let id = d.selected()
+        click_review_control(mut d, "Check My Review")
+        ask_caret(d)
+        let .Some(c) = d.app.ask.chat(id) else { assert false; return }
+        let .Some(a) = c.attachment else { assert false; return }
+        let excerpt = a.excerpt.clone()
+        assert excerpt.contains("4 comments pending") && c.pending.is_none() && c.sent_attachment.is_none()
+        d.hit(.Enter)
+        assert d.app.ask.chat(id) is .Some(sent) && sent.sent_attachment is .Some(t) && t.excerpt == excerpt &&
+            sent.attachment.is_none() && sent.pending is .Some(q) && q.question == ask.review.CHECK_REVIEW
+    }
+}
+
+test "Ask offers editing on my own branch and shows the changes an agent made" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let fresh = stage("ask-edit-new")?
+        defer fresh.close()
+        let id = fresh.selected()
+        assert fresh.app.ask.chat(id) is .Some(c) && c.edits() && c.entries.is_empty()
+        click_review_control(mut fresh, "Address threads")
+        assert fresh.app.ask.chat(id) is .Some(c) && c.reach == .Edit && c.pending is .Some(q) &&
+            q.question == "Address the open review threads: make the changes, then run the relevant tests"
+        let d = stage("ask-edit")?
+        defer d.close()
+        assert d.app.ask.chat(d.selected()) is .Some(c) && c.edits() && c.workspace.is_some()
+        let summary = "Thought for 1m 24s, read receive.rs, made 2 changes, and ran 1 command"
+        click_review_control(mut d, summary)
+        assert d.named("button", summary) is .Some(head) && head.expanded
+        assert d.elements().any({ e => e.text.contains("cargo test --test hooks") })
+    }
+}
+
+test "Add to Review queues a draft on its line without posting the comment" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("ask-comment")?
+        defer d.close()
+        d.app.store.diff_refs.insert(d.selected(), data.DiffRefs {
+            base_sha: "0".repeat(40), start_sha: "0".repeat(40), head_sha: mrow.fixtures.HEAD.clone()
+        })
+        d.app.store.stage_sends()
+        click_review_control(mut d, "Add to Review")
+        assert d.app.proposal_tickets.len() == 1
+        let queued = d.app.store.answer_send(.Ok(()), .Nothing, d.app.wall)
+        assert queued is .Some(.DraftOnLine { body, file, line, .. }) && body.starts_with("The cursor comes") &&
+            file.new_path == "src/export/job.rs" && line.new_number == .Some(15)
+        assert d.app.settle_posts()
+        assert d.app.proposal_states.values().contains(.Held)
+    }
+}
+
+test "the failed conversation and Ask each show one alert" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("load-failed")?
+        defer d.close()
+        let nodes = d.elements()
+        assert nodes.any({ e => e.text.starts_with("Couldn’t load the conversation") })
+        let alerts: u64 = 0
+        for e in nodes { if e.role == "alert" { alerts += 1 } }
+        assert alerts == 2
+    }
+}

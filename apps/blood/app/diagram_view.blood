@@ -1,0 +1,171 @@
+namespace mrow.diagram_view
+
+priv fn color(c: ui.Color) -> diagrams.Color {
+    diagrams.Color { r:c.r, g:c.g, b:c.b, a:c.a }
+}
+
+priv fn ink(c: diagrams.Color) -> ui.Color {
+    ui.Color { r:c.r, g:c.g, b:c.b, a:c.a }
+}
+
+priv fn describe(mut v: ui.View<mrow.Msg>, source: str) {
+    let kind = for word in data.split_whitespace(source) {
+        if !word.starts_with("%%") { break word.clone() }
+    } else { "" }
+    let name = match kind {
+        "graph" | "flowchart" => "Flowchart"
+        "sequenceDiagram" => "Sequence diagram"
+        "stateDiagram" | "stateDiagram-v2" => "State diagram"
+        "classDiagram" => "Class diagram"
+        "erDiagram" => "Entity relationship diagram"
+        "gantt" => "Gantt chart"
+        "pie" => "Pie chart"
+        "mindmap" => "Mind map"
+        "timeline" => "Timeline"
+        "journey" => "User journey"
+        "gitGraph" => "Git graph"
+        "quadrantChart" => "Quadrant chart"
+        "xychart" | "xychart-beta" => "XY chart"
+        "sankey" | "sankey-beta" => "Sankey diagram"
+        "block" | "block-beta" => "Block diagram"
+        "requirementDiagram" => "Requirement diagram"
+        _ => if kind.starts_with("C4") { "C4 diagram" } else { "Diagram" }
+    }
+    v.role(.Figure)
+    kit.say(mut v, name, 0, source.trim())
+}
+
+priv fn style(p: kit.Pal, width: f32) -> diagrams.Style {
+    let palette = diagrams.Palette {
+        text: color(p.text)
+        muted: color(p.secondary)
+        surface: color(p.paper)
+        surface_border: color(kit.alpha(p.text, 0.08))
+        node_fill: color(if p.dark { p.layer(2) } else { p.paper })
+        node_border: color(kit.alpha(p.text, if p.dark { 0.16 } else { 0.18 }))
+        line: color(kit.alpha(p.text, 0.5))
+        cluster_fill: color(kit.alpha(p.text, if p.dark { 0.035 } else { 0.03 }))
+        note_fill: color(p.state_bg(p.amber))
+        note_border: color(p.state_border(p.amber))
+    }
+    diagrams.Style { palette, max_width:width, hover_color:.Some(color(kit.alpha(p.text, 0.9))) }
+}
+
+priv fn face(f: diagrams.Font, scale: f32) -> kit.Type {
+    let ty = kit.sans(f.size * scale, f.weight).lh_pt(f.line_height * scale)
+    if f.italic { ty.slanted() } else { ty }
+}
+
+priv fn spans(code: [diagrams.Span], scale: f32, fg: ui.Color, bg: ui.Color) -> Vec<kit.Span> {
+    let out: Vec<kit.Span> = []
+    for s in code {
+        out.push(kit.Span { from:s.start, to:s.end, ty:kit.mono(s.mono_size * scale, 400.0), color:fg, bg })
+    }
+    out
+}
+
+priv fn measure(mut v: ui.View<mrow.Msg>, run: diagrams.Run) -> diagrams.Size {
+    let parts = spans(run.code, 1.0, ui.Color.clear(), ui.Color.clear())
+    let laid = kit.lay(mut v, run.text, parts, face(run.font, 1.0),
+        kit.Wrap { width:run.max_width ?? std.f32.MAX, anywhere:true })
+    diagrams.Size { width:laid.width, height:laid.height() }
+}
+
+priv fn label(mut v: ui.View<mrow.Msg>, l: diagrams.Label, fg: ui.Color, pill: ui.Color, x: f32, y: f32, scale: f32) {
+    let ty = face(l.font, scale)
+    let parts = spans(l.code, scale, fg, ui.Color.clear())
+    let width = l.size.width * scale
+    let laid = kit.lay(mut v, l.text, parts, ty, kit.Wrap { width:width + 2.0*scale, anywhere:true, single:!l.wrap })
+    let start: u64 = 0
+    while start < laid.segs.len() {
+        let end = start + 1
+        while end < laid.segs.len() && laid.segs[end].line == laid.segs[start].line { end += 1 }
+        let last = laid.segs[end-1]
+        let left = width - last.x - last.w
+        let dx = match l.anchor { .Start => -scale, .Center => left * 0.5, .End => left + scale }
+        for i in start..end {
+            laid.segs[i].x += dx
+            let seg = laid.segs[i]
+            if !l.whole_code && seg.span != kit.NO_SPAN {
+                let at = ui.Rect.new(x + seg.x - 2.5*scale, y + seg.line.to_f32()*laid.lh, seg.w + 5.0*scale, laid.lh)
+                let _ = v.paint_rect(ui.PaintRect { at, fill:pill, radius:3.0*scale })
+            }
+        }
+        start = end
+    }
+    kit.paint_laid(mut v, l.text, parts, ty, fg, laid, x, y, kit.Range {}, ui.Color.clear())
+}
+
+priv fn words(mut v: ui.View<mrow.Msg>, scene: diagrams.Scene, width: f32, pad: f32, zoom: f32) {
+    let scale = zoom * scene.scale
+    let x = (width - scene.full.width * scale) * 0.5
+    let y = pad
+    if scene.title is .Some(t) {
+        label(mut v, t, ink(t.color), ink(scene.pill), (width - t.size.width * zoom) * 0.5, y, zoom)
+        y += (t.size.height + 12.0) * zoom
+    }
+    for l in scene.labels {
+        label(mut v, l, ink(l.color), ink(scene.pill), x + l.at.x * scale, y + l.at.y * scale, scale)
+    }
+}
+
+priv fn draw(mut v: ui.View<mrow.Msg>, scene: diagrams.Scene, source: str, box: ui.Size, pad: f32, zoom: f32) {
+    let scale = zoom * scene.scale
+    let x = (box.w - scene.full.width * scale) * 0.5
+    let y = pad + (if scene.title is .Some(t) { (t.size.height + 12.0) * zoom } else { 0.0 })
+    let frame = Frame { x, y, scale, size:box, paper:scene.palette.surface }
+    paths(mut v, frame, scene.paths)
+    v.stack("labels", ui.Box.fill()) { v =>
+        describe(mut v, source)
+        words(mut v, scene, box.w, pad, zoom)
+        for i in 0..scene.labels.len() {
+            let l = scene.labels[i]
+            if l.text.is_empty() { continue }
+            let inset = ui.Insets { left: (x + l.at.x * scale).max(0.0), top: (y + l.at.y * scale).max(0.0) }
+            v.col_ix(i, ui.Box { h: .Fill, pad: inset }) { mut v =>
+                v.role(.Presentation)
+                v.rect("label", ui.Box.fixed(l.size.width * scale, l.size.height * scale))
+                v.role(.Label)
+                v.name(l.text)
+            }
+        }
+    }
+    regions(mut v, scene, frame)
+}
+
+priv fn layout(mut v: ui.View<mrow.Msg>, p: kit.Pal, source: str, width: f32, parsed: Option<view diagrams.Diagram> = .None) -> Option<diagrams.Scene> {
+    let result = if parsed is .Some(graph) {
+        try diagrams.layout(graph,style(p,width),|run| measure(mut v,run))
+    } else { try data.markup.diagram(source, style(p, width), |run| measure(mut v, run)) }
+    if result is .Ok(scene) { .Some(move scene) } else { .None }
+}
+
+pub fn diagram(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, window: u64, doc: str, source: str,
+    width: f32, in_thread: bool, size: f32 = 14.0, parsed: Option<view diagrams.Diagram> = .None) -> Option<f32> {
+    let entry = mrow.lightbox.diagram(doc,source)
+    let away = mrow.lightbox.showing(app) == .Some(entry.id.clone())
+    let key = stamp(p, source, width).child(doc).index(window).index(size.to_bits().to_u64())
+        .index(if in_thread { 1 } else { 0 })
+    let first = v.node_count()
+    v.memo("diagram", key.bits) { v =>
+        let .Some(scene) = layout(mut v,p,source,width,parsed) else { return }
+        let h = scene.size().height + 32.0
+        let st = v.style(ui.Style { bg:.Some(p.paper), border:.Some(ink(scene.palette.surface_border)),
+            border_w:0.5, radius:6.0, clip_children:true })
+        v.stack(entry.id, ui.Box { style:st, ..ui.Box.fixed(width, h) }) { v =>
+            let home = v.last_id()
+            kit.press(mut v, .Lightbox(window, .OpenDiagram(mrow.lightbox.tag(entry.id), in_thread, home)), "Open Diagram", 0, "")
+            v.shared(entry.id, true)
+            draw(mut v, scene, source, ui.Size { w:width, h }, 16.0, 1.0)
+        }
+    }
+    if first < v.node_count() && v.decl.h[first] is .Fixed { pt } {
+        if away {
+            v.memo_edit(first)
+            v.decl.style[first] = v.decl.intern_style(first.to_u32(), ui.Style { opacity:0.0 })
+            v.decl.shares.retain { share => share.node.to_u64() != first }
+        } else if app.diagram_hot.lookup(window) is .Some(hot) { light(mut v,first,hot) }
+        return .Some(pt)
+    }
+    .None
+}

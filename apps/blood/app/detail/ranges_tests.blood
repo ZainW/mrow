@@ -1,0 +1,64 @@
+namespace mrow.detail.ranges
+
+priv const ITEM: str = "mr"
+
+priv fn two_hunks() -> data.FileDiff {
+    let diff = "@@ -1,4 +1,5 @@\n one\n two\n-three\n+THREE\n+three and a half\n four\n@@ -20,2 +21,2 @@\n twenty\n-twenty-one\n+TWENTY-ONE\n"
+    let file = mrow.fixtures.big_diff(1, 8)[0].clone()
+    file.lines = data.DiffLine.parse(diff)
+    file.diff = move diff
+    file
+}
+
+priv fn key(file: data.FileDiff, l: u64) -> data.DraftKey { .Line(ITEM.clone(), file.id(), l) }
+
+priv fn picked(file: data.FileDiff, old: bool, start: u64, end: u64) -> Option<(data.DraftKey, Span)> {
+    let s = State.new()
+    let key = s.pick(ITEM, file, old, start, end)?
+    .Some((move key, s.written?.span))
+}
+
+test "a range keeps to its side and the hunk it began in and ends under the bottom line" {
+    let file = two_hunks()
+    let new = Span { old: false, from: 2, to: 5 }
+    assert picked(file, false, 2, 6) == .Some((key(file, 6), new))
+    assert picked(file, false, 6, 2) == .Some((key(file, 6), new))
+    assert picked(file, false, 2, 10) == .Some((key(file, 6), new))
+    assert picked(file, false, 10, 1) == .Some((key(file, 10), Span { old: false, from: 21, to: 22 }))
+    assert picked(file, true, 2, 5) == .Some((key(file, 3), Span { old: true, from: 2, to: 3 }))
+    assert picked(file, true, 3, 5).is_none()
+    assert picked(file, false, 4, 4).is_none()
+    let s = State.new()
+    assert s.pick(ITEM, file, false, 1, 6) == .Some(key(file, 6))
+    let written = s.written.clone().get()?
+    assert written.first == key(file, 1) && words(written.span.old, written.span.from, written.span.to) == "Lines 1–5"
+    assert s.pick(ITEM, file, true, 2, 3) == .Some(key(file, 3))
+    let old = s.written.clone().get()?.span
+    assert words(old.old, old.from, old.to) == "Old lines 2–3"
+    assert s.pick(ITEM, file, false, 1, 40) == .Some(key(file, 6))
+}
+
+test "a box a line's own button opens lets go of the lines" {
+    let file = two_hunks()
+    let s = State.new()
+    assert s.pick(ITEM, file, false, 1, 2).is_some()
+    s.alone()
+    assert s.written.is_none()
+}
+
+test "posting says the first line or that the diff moved" {
+    let file = two_hunks()
+    let s = State.new()
+    assert s.range(key(file, 6), file) is .Ok(none) && none.is_none()
+    assert s.pick(ITEM, file, true, 2, 3) == .Some(key(file, 3))
+    let written = s.written.clone().get()?
+    assert s.range(written.key, file) is .Ok(some) && some is .Some(range) && range.first == file.lines[2] && range.old_side
+    assert s.range(key(file, 6), file) is .Ok(other) && other.is_none()
+    let moved = file.clone()
+    moved.lines.insert(1, file.lines[1].clone())?
+    assert s.range(written.key, moved) is .Err(_)
+    s.forget(key(file, 6))
+    assert s.written.is_some()
+    s.forget(written.key)
+    assert s.written.is_none()
+}

@@ -1,0 +1,216 @@
+namespace mrow.whats_new
+
+priv fn bar(mut v: ui.View<mrow.Msg>, key: str, w: f32, ink: ui.Color, h: f32 = 3.0) {
+    let style = v.style(ui.Style { bg: .Some(ink),radius: h/2.0 })
+    v.rect(key,ui.Box { w: .Fixed(w),h: .Fixed(h),style })
+}
+
+priv fn paper(mut v: ui.View<mrow.Msg>, p: kit.Pal) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(p.paper),border: .Some(p.line),border_w: 1.0,radius: 4.0 })
+}
+
+priv fn themes(mut v: ui.View<mrow.Msg>, p: kit.Pal) {
+    v.row("themes",ui.Box { h: .Fill,pad: ui.Insets.all(12.0),gap: 6.0 }) { mut v =>
+        for id in ["porcelain-morning","abyssal-trench","terracotta-noon","velvet-dusk","glacier-mint"] {
+            let t = kit.pal_for(kit.theme_options(true).any({ theme => theme.id == id }),id)
+            let style = v.style(ui.Style { bg: .Some(t.chrome),border: .Some(p.line),border_w: 1.0,radius: 6.0,clip_children: true })
+            v.col(id,ui.Box { h: .Fill,pad: ui.Insets.all(5.0),style }) { mut v =>
+                let card = paper(mut v,t)
+                v.col("card",ui.Box { style: card,h: .Fill,pad: ui.Insets.all(6.0),gap: 4.0 }) { mut v =>
+                    bar(mut v,"one",22.0,t.text)
+                    bar(mut v,"two",30.0,t.secondary)
+                    v.col("action",ui.Box { pad: ui.Insets { top: 2.0 } }) { mut v =>
+                        bar(mut v,"button",12.0,t.accent,5.0)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn panes(mut v: ui.View<mrow.Msg>, p: kit.Pal) {
+    let chrome = v.style(ui.Style { bg: .Some(p.chrome) })
+    let card = paper(mut v,p)
+    let clip = v.style(ui.Style { clip_children: true })
+    v.row("window",ui.Box { style: chrome,h: .Fill,pad: ui.Insets.all(10.0),gap: 6.0 }) { mut v =>
+        v.col("queue",ui.Box { w: .Fixed(34.0),gap: 5.0,pad: ui.Insets { top: 4.0 } }) { mut v =>
+            bar(mut v,"one",26.0,p.secondary)
+            bar(mut v,"two",20.0,p.tertiary)
+            bar(mut v,"three",24.0,p.tertiary)
+        }
+        v.col("card",ui.Box { h: .Fill,pad: ui.Insets.all(7.0),gap: 5.0,style: card }) { mut v =>
+            bar(mut v,"one",40.0,p.text)
+            bar(mut v,"two",64.0,p.secondary)
+            bar(mut v,"three",52.0,p.secondary)
+        }
+        v.col("slot",ui.Box { w: .Fixed(40.0),h: .Fill,style: clip }) { mut v =>
+            v.col("ask",ui.Box { w: .Fixed(64.0),h: .Fill,pad: ui.Insets.all(6.0),gap: 5.0,style: card }) { mut v =>
+                bar(mut v,"dot",6.0,p.accent,6.0)
+                bar(mut v,"one",40.0,p.secondary)
+                v.spacer("space",.Fill,.Fill)
+                v.rect("field",ui.Box { h: .Fixed(8.0),style: card })
+            }
+        }
+    }
+}
+
+priv fn tab(mut v: ui.View<mrow.Msg>, p: kit.Pal, text: str, filled: bool = false) {
+    let style = v.style(ui.Style { bg: .Some(if filled { p.accent } else { p.paper }),border: .Some(if filled { p.accent } else { p.line }),border_w: 1.0,radius: 4.0 })
+    v.row(text,ui.Box { style,w: .Hug,min_w: 15.0,h: .Fixed(15.0),pad: ui.Insets.xy(5.0,0.0),align: .Center,justify: .Center }) { mut v =>
+        kit.label(mut v,"label",text,kit.sans(10.0,kit.MEDIUM),if filled { p.paper } else { p.secondary })
+    }
+}
+
+priv fn search(mut v: ui.View<mrow.Msg>, p: kit.Pal, mac: bool, width: f32) {
+    v.col("search",ui.Box { w: .Fixed(std.num.min(320.0f32,width-28.0)),gap: 4.0 }) { mut v =>
+        let field = v.style(ui.Style { bg: .Some(p.hover),radius: 5.0 })
+        v.row("field",ui.Box { style: field,h: .Fixed(19.0),gap: 2.0,pad: ui.Insets { left: 7.0,right: 3.0 },align: .Center }) { mut v =>
+            kit.icon(mut v,"glass",kit.icons.SEARCH,10.0,p.secondary)
+            v.spacer("gap",.Fixed(1.0),.Hug)
+            kit.line(mut v,"label","Search",kit.sans(11.0,kit.REGULAR),p.secondary,.Fill)
+            if mac { for cap in ["⇧","⌘","P"] { tab(mut v,p,cap) } }
+            else { tab(mut v,p,mrow.components.keys("⇧⌘P",false)) }
+        }
+        let style = paper(mut v,p)
+        v.col("results",ui.Box { style,pad: ui.Insets.all(2.0) }) { mut v =>
+            for i in 0..2u64 {
+                let first = i == 0
+                let st = if first { v.style(ui.Style { bg: .Some(p.selected),radius: 3.0 }) } else { ui.StyleId.none() }
+                v.row_ix(i,ui.Box { style: st,h: .Fixed(16.0),gap: 5.0,pad: ui.Insets.xy(4.0,0.0),align: .Center }) { mut v =>
+                    mrow.components.forge_mark(mut v,p,"forge",if first { .Gitlab } else { .Github },11.0)
+                    kit.line(mut v,"ref",if first { "!214" } else { "#39" },kit.mono(10.0,kit.MEDIUM),p.secondary,.Fixed(26.0))
+                    kit.line(mut v,"title",if first { "Stream ledger exports in batches" } else { "Export the config as JSON" },kit.sans(11.0,kit.REGULAR),p.text,.Fill)
+                    kit.label(mut v,"list",if first { "To review" } else { "Done" },kit.sans(10.0,kit.REGULAR),p.tertiary)
+                }
+            }
+        }
+    }
+}
+
+priv fn example_row(mut v: ui.View<mrow.Msg>, p: kit.Pal, kind: data.releases.Visual, i: u64, mac: bool) {
+    let small = kit.sans(11.0,kit.REGULAR)
+    let code = kit.mono(11.0,kit.REGULAR)
+    let labels = kit.sans(12.0,kit.REGULAR)
+    match kind {
+        .AgentEdits => {
+            if i<2 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(7.5,18.0,1.0,2.0),fill: p.line }) }
+            v.row("gutter",ui.Box { w: .Fixed(16.0),justify: .Center,pad: ui.Insets { top: if i<2 { 4.0 } else { 0.0 } } }) { mut v =>
+                kit.icon(mut v,"kind",if i == 2 { kit.icons.TERMINAL } else { kit.icons.PENCIL_SQUARE },11.0,p.tertiary)
+            }
+            let verb = if i == 2 { "Run" } else { "Edit" }
+            let what = "  ${["src/feeder.rs","tests/feeder.rs","cargo test"][i]}"
+            let text = "$verb$what"
+            let ty = kit.sans(12.0,kit.MEDIUM)
+            let mono = kit.mono(12.0,kit.REGULAR)
+            let span = kit.Span { from: verb.len(),to: text.len(),ty: mono,color: p.tertiary }
+            let width = kit.width_of(mut v,verb,ty)+kit.width_of(mut v,what,mono)
+            v.row("step",ui.Box { gap: 6.0,align: .Center }) { mut v =>
+                let _ = kit.para_with(mut v,"what",text,[span],ty,p.secondary,kit.Wrap { width,single: true })
+                if i == 2 { mrow.components.filled_mark(mut v,"done",kit.icons.DISC,kit.icons.SMALL_CHECK,p.green,p.well,11.0) }
+            }
+        }
+        .Reviewers => {
+            kit.icon(mut v,"star",if i<2 { kit.icons.STAR_FILL } else { kit.icons.STAR },10.0,if i<2 { p.accent } else { p.tertiary })
+            kit.label(mut v,"name",["Maya Lindqvist","Robin Okafor","Devika Rao"][i],if i == 0 { kit.sans(12.0,kit.MEDIUM) } else { labels },if i<2 { p.text } else { p.secondary })
+            if i == 0 {
+                v.spacer("gap",.Fill,.Hug)
+                let st = v.style(ui.Style { bg: .Some(p.accent_soft),radius: 4.0 })
+                v.row("badge",ui.Box { style: st,w: .Hug,h: .Fixed(15.0),pad: ui.Insets.xy(5.0,0.0),align: .Center }) { mut v =>
+                    kit.label(mut v,"default","Default",kit.sans(10.0,kit.MEDIUM),p.text)
+                }
+            }
+        }
+        .Shape => {
+            if i == 1 { v.spacer("indent",.Fixed(9.0),.Hug) }
+            else { kit.icon(mut v,"fold",if i == 0 { kit.icons.CHEVRON_DOWN } else { kit.icons.CHEVRON_RIGHT },9.0,p.tertiary) }
+            kit.label(mut v,"name",["Repository map","src/feeder.rs","Imports"][i],if i == 1 { code } else { kit.sans(12.0,kit.MEDIUM) },if i == 1 { p.secondary } else { p.text })
+            v.spacer("gap",.Fill,.Hug)
+            let ty = if i == 1 { code } else { kit.mono(11.0,kit.SEMIBOLD) }
+            kit.label(mut v,"plus",["+12","+18","+6"][i],ty,p.green)
+            kit.label(mut v,"minus",["−3","−4","−2"][i],ty,p.removed)
+        }
+        .Inbox => {
+            bar(mut v,"dot",5.0,p.accent,5.0)
+            if i == 2 { kit.icon(mut v,"reply",kit.icons.UNDO,11.0,p.accent) }
+            else { mrow.components.filled_mark(mut v,"status",kit.icons.DISC,if i == 0 { kit.icons.SMALL_CHECK } else { kit.icons.CLOSE },if i == 0 { p.green } else { p.red },p.well,11.0) }
+            kit.line(mut v,"what",["Ready to merge","Pipeline failed · test:integration","Ines replied to you"][i],labels,p.text,.Fill)
+            kit.label(mut v,"ref",["ledger!231","hooks!92","cli#42"][i],code,p.tertiary)
+        }
+        .HunkKeys => {
+            bar(mut v,"mark",3.0,if i == 1 { p.accent } else { ui.Color.clear() },11.0)
+            if i<2 {
+                kit.label(mut v,"range",if i == 0 { "@@ −12,8 +12,9 @@" } else { "@@ −27,6 +28,9 @@" },code,if i == 0 { p.tertiary } else { p.text })
+                kit.line(mut v,"context",if i == 0 { "struct ExportJob" } else { "async fn run" },code,if i == 0 { p.tertiary } else { p.secondary },.Fill)
+                tab(mut v,p,if i == 0 { "H" } else { "L" })
+            } else {
+                kit.line(mut v,"back","Go Back",small,p.secondary,.Fill)
+                tab(mut v,p,mrow.components.keys("⌘[",mac))
+            }
+        }
+        .HunkAsk => {
+            if i == 0 { kit.line(mut v,"range","@@ −27,6 +28,9 @@",code,p.tertiary,.Fill) }
+            let ink = if i == 0 { p.secondary } else { p.text }
+            let actions: Vec<str> = if i == 0 { ["Ask","Explain"] } else { ["Check My Review"] }
+            for action in actions {
+                v.row(action,ui.Box { w: .Hug,gap: 4.0,align: .Center }) { mut v =>
+                    kit.icon(mut v,"glyph",if action == "Explain" { kit.icons.LIGHTBULB } else { kit.icons.SPARK },11.0,ink)
+                    kit.label(mut v,"name",action,kit.sans(11.0,kit.MEDIUM),ink)
+                }
+            }
+            if i != 0 {
+                v.spacer("gap",.Fill,.Hug)
+                kit.label(mut v,"pending","2 pending",small,p.tertiary)
+            }
+        }
+        .KeptComment => {
+            if i == 1 {
+                let st = v.style(ui.Style { bg: .Some(p.paper),border: .Some(kit.alpha(p.accent,0.55)),border_w: 1.0,radius: 4.0 })
+                v.row("draft",ui.Box { style: st,h: .Fill,pad: ui.Insets.xy(6.0,0.0),align: .Center,gap: 1.0 }) { mut v =>
+                    kit.label(mut v,"words","Should the flush be optional, or",small,p.text)
+                    bar(mut v,"caret",1.0,p.accent,12.0)
+                }
+            } else {
+                kit.line(mut v,"path","job.rs:28",code,p.tertiary,.Fill)
+                tab(mut v,p,"Start a Review")
+                tab(mut v,p,"Comment",true)
+            }
+        }
+        .Panes | .Search | .Themes => {}
+    }
+}
+
+pub fn visual(mut v: ui.View<mrow.Msg>, p: kit.Pal, kind: data.releases.Visual, mac: bool, width: f32) {
+    if kind == .Themes { themes(mut v,p); return }
+    if kind == .Panes { panes(mut v,p); return }
+    if kind == .Search { search(mut v,p,mac,width); return }
+    let gap = match kind { .Shape | .KeptComment => 4.0f32, .AgentEdits => 0.0f32, _ => 5.0f32 }
+    let pad = ui.Insets { left: if kind == .HunkKeys { 8.0 } else { 14.0 },right: 14.0 }
+    v.col("example",ui.Box { gap,pad }) { mut v =>
+        for i in 0..3u64 {
+            if kind == .KeptComment && i == 0 || kind == .HunkAsk && i == 1 {
+                let style = v.style(ui.Style { bg: .Some(p.added_line),radius: 3.0 })
+                v.row_ix(i,ui.Box { style,h: .Fixed(15.0),gap: 5.0,align: .Center,pad: ui.Insets.xy(4.0,0.0) }) { mut v =>
+                    kit.label(mut v,"n","28",kit.mono(10.0,kit.REGULAR),p.secondary)
+                    kit.label(mut v,"sign","+",kit.mono(10.0,kit.REGULAR),p.green)
+                    kit.line(mut v,"text","while let Some(rows) = self.next_batch()",kit.mono(11.0,kit.REGULAR),p.text,.Fill)
+                }
+            } else {
+                let h = match kind {
+                    .KeptComment if i == 1 => 19.0f32
+                    .AgentEdits => if i<2 { 18.0f32 } else { 16.0f32 }
+                    .Shape => if i == 1 { 14.0f32 } else { 16.0f32 }
+                    _ => 15.0f32
+                }
+                let space = match kind {
+                    .Reviewers | .Inbox => 7.0f32
+                    .KeptComment => 5.0f32
+                    .HunkAsk => if i == 0 { 10.0f32 } else { 8.0f32 }
+                    .AgentEdits => 8.0f32
+                    _ => 6.0f32
+                }
+                let bottom = if kind == .AgentEdits && i<2 { 6.0f32 } else { 0.0f32 }
+                v.row_ix(i,ui.Box { h: .Fixed(h),gap: space,align: .Center,pad: ui.Insets { bottom } }) { mut v => example_row(mut v,p,kind,i,mac) }
+            }
+        }
+    }
+}

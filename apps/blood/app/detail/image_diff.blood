@@ -1,0 +1,638 @@
+namespace mrow.detail.image_diff
+
+priv const BAR: f32 = 46.0
+priv const STAGE: f32 = 280.0
+priv const FOOT: f32 = 42.0
+pub const HEIGHT: f32 = BAR + STAGE + FOOT
+priv const PAD: f32 = 14.0
+priv const ROOM: f32 = STAGE - 2.0 * PAD
+priv const SMALL: f32 = 96.0
+priv const CHECK: f32 = 8.0
+priv const NUDGE: f32 = 0.02
+
+pub fn enabled(app: mrow.App) -> bool { app.store.prefs.experimental_image_diff }
+
+pub fn compares(file: data.FileDiff) -> bool {
+    let path = file.path()
+    data.images.is_picture(path) && (file.lines.is_empty() || data.images.is_svg(path))
+}
+
+@derive(Copy, Eq)
+pub struct View { pub swipe: f32 = 0.5, pub onion: f32 = 0.5 }
+
+pub struct State {
+    pub moved: Map<str, View> = Map.new<str, View>()
+    pub seen: Set<str> = Set.new<str>()
+    pub drag: Map<u64, Drag> = Map.new<u64, Drag>()
+}
+
+pub struct Drag { priv key: str, priv mode: data.prefs.PictureMode, priv start: f32 }
+
+pub fn State.of(s: State, key: str) -> View { s.moved.lookup(key) ?? View {} }
+
+pub fn view_key(item: data.MergeRequest, file: data.FileDiff) -> str { "${item.id}|${file.id()}" }
+
+pub fn sources(app: mrow.App, item: data.MergeRequest, file: data.FileDiff) -> Option<(Option<data.images.Source>, Option<data.images.Source>)> {
+    let refs = app.store.diff_refs.get_view(item.id)?
+    let from = if app.store.compared is .Some(range) && app.store.scoped(item.id) { range.from.clone() } else { refs.base_sha.clone() }
+    let old: Option<data.images.Source> = if !file.new_file && !file.old_path.is_empty() { .Some(data.images.Source.file(item, file.old_path, from)) } else { .None }
+    let new: Option<data.images.Source> = if !file.deleted_file && !file.new_path.is_empty() { .Some(data.images.Source.file(item, file.new_path, refs.head_sha)) } else { .None }
+    if old.is_none() && new.is_none() { .None } else { .Some((old, new)) }
+}
+
+priv fn files(app: mrow.App, item: data.MergeRequest) -> Option<[data.FileDiff]> from { app } {
+    data.listed(app.store.review_files(item.id)?)
+}
+
+pub fn want(mut app: mrow.App, f: u64, intersects: bool, width: f32) {
+    if !enabled(app) { return }
+    let .Some(item) = app.store.selected() else { return }
+    let .Some(list) = files(app, item) else { return }
+    if f >= list.len() || !compares(list[f]) { return }
+    let key = view_key(item, list[f])
+    if !intersects && !app.picture_views.seen.contains(key) { return }
+    let .Some((old, new)) = sources(app, item, list[f]) else { return }
+    if old is .Some(src) { let _ = mrow.images.side(mut app, src) }
+    if new is .Some(src) { let _ = mrow.images.side(mut app, src) }
+    if intersects && app.store.prefs.picture_mode == .Onion &&
+        content(app, app.images.window, old, new) is .Both(was, now) {
+        let bounds = frame(.Some(was.size), .Some(now.size))
+        let size = canvas(bounds, width)
+        let amount = app.picture_views.of(key).onion
+        if enlarged(bounds) == 1.0 && amount > 0.0 && amount < 1.0 {
+            mrow.images.prepare_onion(mut app.images, was.source, now.source, amount, app.dark, size.w / bounds.0 / CHECK)
+        }
+    }
+    let _ = app.picture_views.seen.insert(key)
+}
+
+priv fn name(file: data.FileDiff) -> str {
+    let path = file.path()
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+@derive(Copy)
+pub enum Msg {
+    Mode(data.prefs.PictureMode)
+    Retry(u64)
+    Open(u64, u64, ui.Id)
+    Begin(u64, f32)
+    Change(u64, f32)
+    End(u64, f32)
+    Cancel(u64)
+    Reset(u64)
+}
+
+pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    let f = match m {
+        .Mode(mode) => {
+            app.store.prefs.picture_mode = mode
+            app.store.settings_changed()
+            return
+        }
+        .Open(i, _, _) | .Retry(i) | .Begin(i, _) | .Change(i, _) | .End(i, _) | .Cancel(i) | .Reset(i) => i
+    }
+    let .Some(item) = app.store.selected() else { return }
+    let .Some(list) = files(app, item) else { return }
+    if f >= list.len() || !enabled(app) || !compares(list[f]) { return }
+    let file: view data.FileDiff = list[f]
+    let key = view_key(item, file)
+    let mode = app.store.prefs.picture_mode
+    let value = app.picture_views.of(key)
+    let at = match m {
+        .Open(_, index, home) => {
+            let .Some((old, new)) = sources(app, item, file) else { return }
+            let entries: Vec<mrow.lightbox.Entry> = []
+            if old is .Some(src) { entries.push(mrow.lightbox.file(src, "${name(file)}, before")) }
+            if new is .Some(src) { entries.push(mrow.lightbox.file(src, "${name(file)}, after")) }
+            if index < entries.len() { mrow.lightbox.open_set(mut app, move entries, index, mut fx, home) }
+            return
+        }
+        .Retry(_) => {
+            let .Some((old, new)) = sources(app, item, file) else { return }
+            for side in [old, new] {
+                if side is .Some(src) && !(mrow.images.peek(app, src) is .Ready { .. }) { mrow.images.retry(mut app, src) }
+            }
+            return
+        }
+        .Begin(_, x) => {
+            let start = if mode == .Swipe { value.swipe } else { value.onion }
+            app.picture_views.drag.insert(fx.window, Drag { key: key.clone(), mode, start })
+            x
+        }
+        .Change(_, x) => x
+        .End(_, x) => { let _ = app.picture_views.drag.remove(fx.window); x }
+        .Reset(_) => { let _ = app.picture_views.drag.remove(fx.window); View {}.swipe }
+        .Cancel(_) => {
+            let .Some(d) = app.picture_views.drag.remove(fx.window) else { return }
+            if d.key != key || d.mode != mode { return }
+            d.start
+        }
+        .Mode(_) => return
+    }
+    if mode == .Swipe { value.swipe = std.num.clamp(at, 0.0, 1.0) }
+    else { value.onion = std.num.clamp(at, 0.0, 1.0) }
+    app.picture_views.moved.insert(key, value)
+}
+
+priv struct Shown {
+    priv image: Option<ui.ImageId>
+    priv source: data.images.Source
+    priv size: (f32, f32)
+    priv bytes: u64
+    priv text_lost: bool
+}
+
+priv enum Content {
+    Plain
+    Failed(str)
+    TooLarge
+    Loading
+    Only(Shown, bool)
+    Both(Shown, Shown)
+}
+
+priv fn shown(app: mrow.App, window: u64, source: Option<data.images.Source>, side: Option<mrow.images.Side>) -> Option<Shown> {
+    if side is .Some(.Ready { size, bytes, text_lost }) && source is .Some(src) {
+        return .Some(Shown { size, bytes, text_lost, source: src.clone(), image: mrow.images.ready_source(app, src, window) })
+    }
+    .None
+}
+
+priv fn content(app: mrow.App, window: u64, old: Option<data.images.Source>, new: Option<data.images.Source>) -> Content {
+    let a: Option<mrow.images.Side> = if old is .Some(src) { .Some(mrow.images.peek(app, src)) } else { .None }
+    let b: Option<mrow.images.Side> = if new is .Some(src) { .Some(mrow.images.peek(app, src)) } else { .None }
+    if a is .Some(.Failed(why)) { return .Failed(data.trim(why)) }
+    if b is .Some(.Failed(why)) { return .Failed(data.trim(why)) }
+    if a is .Some(.TooLarge) || b is .Some(.TooLarge) { return .TooLarge }
+    if a is .Some(.Offline) | .Some(.NotPicture) || b is .Some(.Offline) | .Some(.NotPicture) { return .Plain }
+    if a is .Some(.Loading) || b is .Some(.Loading) { return .Loading }
+    let was = shown(app, window, old, a)
+    let now = shown(app, window, new, b)
+    if was is .Some(x) {
+        if now is .Some(y) { return .Both(x.clone(), y.clone()) }
+        return .Only(x.clone(), false)
+    }
+    if now is .Some(y) { return .Only(y.clone(), true) }
+    .Plain
+}
+
+priv fn frame(old: Option<(f32, f32)>, new: Option<(f32, f32)>) -> (f32, f32) {
+    let size = (1.0f32, 1.0f32)
+    for side in [old, new] {
+        if side is .Some(s) { size = (std.num.max(size.0, s.0), std.num.max(size.1, s.1)) }
+    }
+    size
+}
+
+priv fn enlarged(size: (f32, f32)) -> f32 { std.num.clamp(SMALL / std.num.max(size.0, size.1), 1.0, 8.0) }
+
+priv fn canvas(size: (f32, f32), width: f32) -> ui.Size {
+    let scale = std.num.min(enlarged(size), std.num.min(ROOM / size.1, std.num.max(0.0, width - PAD * 2.0) / size.0))
+    ui.Size { w: size.0 * scale, h: size.1 * scale }
+}
+
+priv fn placed(size: (f32, f32), bounds: (f32, f32), centred: bool) -> [f32; 4] {
+    let w = size.0 / bounds.0
+    let h = size.1 / bounds.1
+    if centred { [(1.0 - w) / 2.0, (1.0 - h) / 2.0, w, h] } else { [0.0, 0.0, w, h] }
+}
+
+priv fn dimensions(size: (f32, f32)) -> str { "${size.0.round().to_i64()} × ${size.1.round().to_i64()}" }
+
+priv fn size_text(bytes: u64) -> str {
+    if bytes == 1 { return "1 byte" }
+    if bytes < 1024 { return "$bytes bytes" }
+    let kb = bytes.to_f64() / 1024.0
+    if kb < 1024.0 { return "${std.text.fmt_f64_fixed_ties_even(kb, if kb < 100.0 { 1 } else { 0 })} KB" }
+    "${std.text.fmt_f64_fixed_ties_even(kb / 1024.0, 1)} MB"
+}
+
+priv fn bytes_change(old: u64, new: u64) -> str {
+    if old == new { return "same bytes" }
+    if old == 0 { return "+${size_text(new)}" }
+    let change = (new.to_f64() - old.to_f64()) / old.to_f64() * 100.0
+    let sign = if change > 0.0 { "+" } else { "−" }
+    let whole = change.abs().round().to_i64()
+    if whole == 0 { "$sign<1% bytes" } else { "$sign$whole% bytes" }
+}
+
+priv fn percent(share: f32) -> str { "${(std.num.clamp(share, 0.0, 1.0) * 100.0).round().to_i64()}%" }
+
+priv fn summary(was: Shown, now: Shown) -> str {
+    let parts: Vec<str> = []
+    if dimensions(was.size) != dimensions(now.size) {
+        parts.push("Resized from ${dimensions(was.size)} to ${dimensions(now.size)}")
+    }
+    parts.push(if parts.is_empty() && was.bytes == now.bytes { "Same bytes" } else { bytes_change(was.bytes, now.bytes) })
+    if was.text_lost || now.text_lost { parts.push("its text isn’t drawn") }
+    std.text.join(parts, " · ")
+}
+
+priv fn mark(mut v: ui.View<mrow.Msg>, rect: ui.Rect, ink: ui.Color, radius: f32 = 0.0) {
+    let _ = v.paint_rect(ui.PaintRect { at: rect, fill: ink, radius })
+}
+
+priv fn checks(mut v: ui.View<mrow.Msg>, p: kit.Pal, size: ui.Size) {
+    let tile = mrow.images.checks(p.dark)
+    let a = ui.Color.srgb(tile[0], tile[1], tile[2], 1.0)
+    let b = ui.Color.srgb(tile[4], tile[5], tile[6], 1.0)
+    mark(mut v, ui.Rect { x: 0.0, y: 0.0, w: size.w, h: size.h }, a)
+    for row in 0..(size.h / CHECK).ceil().to_u64() {
+        let y = row.to_f32() * CHECK
+        let x = if row % 2 == 0 { CHECK } else { 0.0 }
+        while x < size.w {
+            mark(mut v, ui.Rect { x, y, w: std.num.min(CHECK, size.w - x), h: std.num.min(CHECK, size.h - y) }, b)
+            x += CHECK * 2.0
+        }
+    }
+}
+
+/// The host's image sampler is linear. Draw enlarged icons in runs of their own pixels
+/// instead, so the squares stay sharp even at a fractional zoom.
+priv fn icon_pixels(mut v: ui.View<mrow.Msg>, pixels: data.images.Picture, size: ui.Size) {
+    let w = pixels.w.to_u64()
+    let h = pixels.h.to_u64()
+    let dx = size.w / w.to_f32()
+    let dy = size.h / h.to_f32()
+    for y in 0..h {
+        let x = 0u64
+        while x < w {
+            let i = (y * w + x) * 4
+            let start = x
+            x += 1
+            while x < w {
+                let j = (y * w + x) * 4
+                if pixels.pixels[j..j + 4] != pixels.pixels[i..i + 4] { break }
+                x += 1
+            }
+            if pixels.pixels[i + 3] == 0 { continue }
+            let ink = ui.Color.srgb(pixels.pixels[i], pixels.pixels[i + 1], pixels.pixels[i + 2], pixels.pixels[i + 3].to_f32() / 255.0)
+            mark(mut v, ui.Rect { x: start.to_f32() * dx, y: y.to_f32() * dy, w: (x - start).to_f32() * dx, h: dy }, ink)
+        }
+    }
+}
+
+priv fn picture(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, key: str, side: Shown, bounds: (f32, f32), size: ui.Size,
+                centred: bool, checked: bool, opacity: f32) {
+    let at = placed(side.size, bounds, centred)
+    let box = ui.Size { w: at[2] * size.w, h: at[3] * size.h }
+    let st = v.style(ui.Style { opacity, transition: .Snap })
+    v.stack(key, ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: st,
+        pad: ui.Insets { left: at[0] * size.w, top: at[1] * size.h } }) { mut v =>
+        v.stack("picture", ui.Box { w: .Fixed(box.w), h: .Fixed(box.h) }) { mut v =>
+            if checked { checks(mut v, p, box) }
+            if enlarged(bounds) > 1.0 && app.images.loaded.get_view(side.source.key()) is .Some(loaded) && loaded.diff_icon() is .Some(pixels) {
+                icon_pixels(mut v, pixels, box)
+            } else if side.image is .Some(image) { v.image("pixels", box, image) }
+        }
+    }
+}
+
+priv struct Row {
+    priv p: kit.Pal
+    priv window: u64
+    priv f: u64
+    priv width: f32
+    priv wide: bool
+    priv mode: data.prefs.PictureMode
+    priv value: View
+    priv dragging: bool
+}
+
+priv fn thumbnail(mut v: ui.View<mrow.Msg>, app: mrow.App, r: Row, side: Shown, alt: str,
+                  bounds: (f32, f32), both: bool, index: u64) {
+    let width = if both { r.width / 2.0 } else { r.width }
+    let size = canvas(bounds, width)
+    let entry = mrow.lightbox.file(side.source, alt)
+    v.row_ix(index, ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        if mrow.lightbox.showing(app) == .Some(entry.id.clone()) {
+            v.spacer("${entry.id}-away", .Fixed(size.w), .Fixed(size.h))
+            v.decorative()
+        } else {
+            v.stack(entry.id, ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: v.style(ui.Style { cursor: .Some(.Pointer) }) }) { mut v =>
+                let home = v.last_id()
+                kit.press(mut v, .DetailImageDiff(r.window, .Open(r.f, index, home)), "Open Image: $alt", 0, "")
+                v.shared(entry.id, true)
+                picture(mut v, app, r.p, "side", side, bounds, size, true, true, 1.0)
+            }
+        }
+    }
+}
+
+priv fn slider(mut v: ui.View<mrow.Msg>, r: Row, at: f32, inset: f32, step: f32) {
+    v.on_input { move e =>
+        let x = (e.x - inset) / std.num.max(1.0, e.rect.w - 2.0 * inset)
+        match e.kind {
+            .Down { button: .Left, clicks } => {
+                if r.mode == .Swipe && clicks == 2 { ui.Reply.Send(mrow.Msg.DetailImageDiff(r.window, .Reset(r.f))) }
+                else { ui.Reply.Send(mrow.Msg.DetailImageDiff(r.window, .Begin(r.f, x))) }
+            }
+            .Move if r.dragging => ui.Reply.Send(mrow.Msg.DetailImageDiff(r.window, .Change(r.f, x)))
+            .Up { button: .Left } if r.dragging => ui.Reply.Send(mrow.Msg.DetailImageDiff(r.window, .End(r.f, x)))
+            .Cancel | .Blur if r.dragging => ui.Reply.Send(mrow.Msg.DetailImageDiff(r.window, .Cancel(r.f)))
+            .Key { key, .. } if !e.mods.cmd && !e.mods.opt && !e.mods.ctrl => {
+                let next: Option<f32> = match key {
+                    .Home => .Some(0.0)
+                    .End => .Some(1.0)
+                    .Right | .Up => .Some(at + step)
+                    .Left | .Down => .Some(at - step)
+                    .PageUp => .Some(at + step * 10.0)
+                    .PageDown => .Some(at - step * 10.0)
+                    _ => .None
+                }
+                if next is .Some(n) { ui.Reply.Send(mrow.Msg.DetailImageDiff(r.window, .Change(r.f, n))) }
+                else if key == .Escape && r.dragging { ui.Reply.Send(mrow.Msg.DetailImageDiff(r.window, .Cancel(r.f))) }
+                else { ui.Reply.Pass }
+            }
+            _ => ui.Reply.Pass
+        }
+    }
+}
+
+priv fn swipe(mut v: ui.View<mrow.Msg>, app: mrow.App, r: Row, key: str, was: Shown, now: Shown, bounds: (f32, f32)) {
+    let size = canvas(bounds, r.width)
+    let at = std.num.clamp(r.value.swipe, 0.0, 1.0)
+    let cut = at * size.w
+    let p = r.p
+    let full = ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }
+    v.stack("picture-swipe-$key", ui.Box { style: v.style(ui.Style { cursor: .Some(.ResizeEW) }), ..full }) { mut v =>
+        v.aria(ui.Aria { role: .Some(.Slider), range: .Some(ui.AccessibleRange { min: 0.0, max: 1.0, now: at, step: NUDGE }) }, r.f)
+        kit.say(mut v, "Divider between the old picture and the new", 0, "${percent(at)} old, ${percent(1.0 - at)} new")
+        if at < 0.999 { picture(mut v, app, p, "new", now, bounds, size, false, true, 1.0) }
+        if at > 0.001 {
+            let clip = v.style(ui.Style { bg: .Some(p.well), clip_children: true, transition: .Snap })
+            v.stack("old", ui.Box { w: .Fixed(cut), h: .Fill, style: clip }) { mut v =>
+                picture(mut v, app, p, "was", was, bounds, size, false, true, 1.0)
+            }
+        }
+        v.stack("divider", full) { mut v =>
+            v.decorative()
+            let mid = size.h / 2.0
+            mark(mut v, ui.Rect { x: cut - 1.0, y: 0.0, w: 2.0, h: size.h }, p.accent)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: cut - 11.0, y: mid - 11.0, w: 22.0, h: 22.0 },
+                radius: 11.0, fill: p.elevated, border_w: 1.5, border_color: p.accent })
+            for x in [cut - 3.0, cut + 1.5] {
+                mark(mut v, ui.Rect { x, y: mid - 4.0, w: 1.5, h: 8.0 }, p.accent, 1.0)
+            }
+        }
+    }
+    slider(mut v, r, at, 0.0, NUDGE)
+}
+
+priv fn opacity(mut v: ui.View<mrow.Msg>, r: Row, key: str, width: f32) {
+    let at = std.num.clamp(r.value.onion, 0.0, 1.0)
+    let p = r.p
+    let x = 9.0 + at * (width - 18.0)
+    v.stack("picture-onion-$key", ui.Box { w: .Fixed(width), h: .Fixed(24.0) }) { mut v =>
+        v.aria(ui.Aria { role: .Some(.Slider), range: .Some(ui.AccessibleRange { min: 0.0, max: 1.0, now: at, step: 0.05 }) }, r.f)
+        kit.say(mut v, "Opacity of the new picture", 0, percent(at))
+        mark(mut v, ui.Rect { x: 0.0, y: 10.0, w: width, h: 4.0 }, p.layer(3), 2.0)
+        mark(mut v, ui.Rect { x: 0.0, y: 10.0, w: x, h: 4.0 }, p.accent, 2.0)
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x - 9.0, y: 3.0, w: 18.0, h: 18.0 },
+            radius: 9.0, fill: p.text })
+    }
+    slider(mut v, r, at, 9.0, 0.01)
+}
+
+priv fn caption(mut v: ui.View<mrow.Msg>, p: kit.Pal, which: str, side: Shown, room: f32) {
+    let font = kit.sans(12.0, kit.REGULAR).tabular()
+    let label = kit.sans(12.0, kit.MEDIUM)
+    let said = "${dimensions(side.size)} · ${size_text(side.bytes)}"
+    let left = if which.is_empty() { 0.0 } else { kit.width_of(mut v, which, label) + 8.0 }
+    let width = std.num.min(std.num.max(0.0, room - left), kit.width_of(mut v, said, font))
+    v.row(which, ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        if !which.is_empty() { kit.label(mut v, "word", which, label, p.text) }
+        kit.line(mut v, "numbers", said, font, p.secondary, .Fixed(width))
+    }
+}
+
+priv fn foot(mut v: ui.View<mrow.Msg>, r: Row, key: str, was: Shown, now: Shown) {
+    let w = r.width - 2.0 * PAD
+    if r.mode == .Side {
+        for i in 0..2u64 {
+            v.row_ix(i, ui.Box { justify: .Center }) { mut v =>
+                if i == 0 { caption(mut v, r.p, "Before", was, w / 2.0) }
+                else { caption(mut v, r.p, "After", now, w / 2.0) }
+            }
+        }
+    } else if r.mode == .Onion && !r.wide {
+        let font = kit.sans(12.0, kit.MEDIUM)
+        let space = w - 24.0 - kit.width_of(mut v, "Before", font) - kit.width_of(mut v, "After", font)
+        kit.label(mut v, "before", "Before", font, r.p.text)
+        v.spacer("left", .Fill, .Fixed(1.0))
+        opacity(mut v, r, key, std.num.max(18.0, space))
+        v.spacer("right", .Fill, .Fixed(1.0))
+        kit.label(mut v, "after", "After", font, r.p.text)
+    } else {
+        let room = (w - (if r.mode == .Onion { 256.0 } else { 24.0 })) / 2.0
+        caption(mut v, r.p, "Before", was, room)
+        v.spacer("left", .Fill, .Fixed(1.0))
+        if r.mode == .Onion {
+            opacity(mut v, r, key, 200.0)
+            v.spacer("right", .Fill, .Fixed(1.0))
+        }
+        caption(mut v, r.p, "After", now, room)
+    }
+}
+
+priv fn message(mut v: ui.View<mrow.Msg>, r: Row, key: str, title: str, why: str, failed: bool) {
+    let p = r.p
+    let width = std.num.min(560.0, r.width - PAD * 2.0)
+    let content_width = width - (if failed { 52.0 } else { 26.0 })
+    let st = v.style(ui.Style { radius: kit.RADIUS_MD, border_w: 1.0,
+        bg: .Some(if failed { p.danger_bg() } else { p.layer(2) }),
+        border: .Some(if failed { p.state_border(p.red) } else { p.line }) })
+    v.row("message", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.row("callout", ui.Box { w: .Fixed(width), style: st, gap: 10.0, pad: ui.Insets.xy(13.0, 11.0) }) { mut v =>
+            v.aria(ui.Aria { role: .Some(if failed { .Alert } else { .Note }), live: if failed { .Assertive } else { .Off } })
+            v.name(title)
+            if failed {
+                v.row("sign", ui.Box { w: .Fixed(16.0), h: .Fixed(20.0), align: .Center }) { mut v =>
+                    kit.icon(mut v, "i", kit.icons.EXCLAIM_CIRCLE, 16.0, p.red)
+                }
+            }
+            v.col("body", ui.Box { gap: 4.0 }) { mut v =>
+                kit.line(mut v, "title", title, kit.sans(13.0, kit.MEDIUM), if failed { p.red } else { p.text }, .Fill)
+                let font = kit.sans(13.0, kit.REGULAR)
+                if kit.width_of(mut v, why, font) <= content_width { kit.line(mut v, "why", why, font, p.text, .Fill) }
+                else { let _ = kit.para(mut v, "why", why, font, p.text, content_width) }
+                if failed {
+                    v.row("again", ui.Box { pad: ui.Insets { top: 4.0 } }) { mut v =>
+                        kit.action_button(mut v, p, "picture-retry-$key", kit.ActionButton { title: "Try Again", glyph: .Some(kit.icons.REFRESH) },
+                            .DetailImageDiff(r.window, .Retry(r.f)))
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn compare(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, f: u64) {
+    let layout = mrow.layout.frame(app, at.window, v.width())
+    if comparison(app, at.p, layout, f, at.width, mut v) { return }
+    let list = mrow.detail.files_of(app, page)
+    if f < list.len() && list[f].lines.is_empty() && mrow.detail.unshown(list[f]) is .Some(why) {
+        if app.store.item(page.id) is .Some(item) {
+            v.row("notice", ui.Box { pad: ui.Insets.xy(0.0, PAD), justify: .Center }) { mut v =>
+                kit.label(mut v, "notice", why.words(item.forge), kit.sans(12.0, kit.REGULAR), at.p.secondary)
+            }
+        }
+    }
+}
+
+priv fn comparison(app: mrow.App, p: kit.Pal, layout: mrow.layout.Layout, f: u64, width: f32, mut v: ui.View<mrow.Msg>) -> bool {
+    if !enabled(app) { return false }
+    let .Some(item) = app.store.selected() else { return false }
+    let .Some(list) = files(app, item) else { return false }
+    if f >= list.len() || !compares(list[f]) { return false }
+    let file: view data.FileDiff = list[f]
+    let .Some((old, new)) = sources(app, item, file) else { return false }
+    let what = content(app, layout.window, old, new)
+    if what is .Plain { return false }
+    let key = view_key(item, file)
+    let mode = app.store.prefs.picture_mode
+    let dragging = app.picture_views.drag.get_view(layout.window) is .Some(d) && d.key == key && d.mode == mode
+    let r = Row { p, window: layout.window, f, width, wide: layout.card_width >= 760.0, mode, value: app.picture_views.of(key), dragging }
+    let paper = v.style(ui.Style { bg: .Some(p.paper) })
+    v.col("picture-$key", ui.Box { h: .Fixed(HEIGHT), style: paper }) { mut v =>
+        for x in [0.0f32, width - 1.0] { mark(mut v, ui.Rect { x, y: 0.0, w: 1.0, h: HEIGHT }, p.strong_line) }
+        if !file.lines.is_empty() { mark(mut v, ui.Rect { x: 0.0, y: HEIGHT - 1.0, w: width, h: 1.0 }, p.strong_line) }
+        if what is .Failed(why) {
+            message(mut v, r, key, "Couldn’t load this picture", why, true)
+        } else if what is .TooLarge {
+            let mb = data.images.PICTURE_CAP / (1024 * 1024)
+            message(mut v, r, key, "Too large to compare here", "One version is over $mb MB, so it wasn’t read. Open it in ${item.forge.name()} to see it.", false)
+        } else {
+            let both = old.is_some() && new.is_some()
+            let pad = ui.Insets.xy(PAD, 0.0)
+            v.row("bar", ui.Box { h: .Fixed(BAR), pad, align: .Center }) { mut v =>
+                if what is .Both(was, now) {
+                    let names: Vec<str> = []
+                    let selected = 0u64
+                    for option in data.prefs.PICTURE_MODES {
+                        if option == mode { selected = names.len() }
+                        names.push(option.title())
+                    }
+                    kit.segmented(mut v, p, "mode", "Compare pictures", names, selected) { i =>
+                        mrow.Msg.DetailImageDiff(r.window, .Mode(data.prefs.PICTURE_MODES[i]))
+                    }
+                    if layout.card_width >= 520.0 {
+                        let text = if r.wide { summary(was, now) } else { bytes_change(was.bytes, now.bytes) }
+                        let font = kit.sans(12.0, kit.REGULAR).tabular()
+                        let available = std.num.max(0.0, width - 2.0 * PAD - (kit.width_of(mut v, names[0], kit.sans(13.0, kit.REGULAR)).ceil() + 24.0) * 3.0 - 24.0)
+                        let w = std.num.min(available, kit.width_of(mut v, text, font))
+                        v.spacer("space", .Fill, .Fixed(1.0))
+                        kit.line(mut v, "summary", text, font, p.secondary, .Fixed(w))
+                    }
+                } else if what is .Only(_, added) {
+                    kit.label(mut v, "kind", if added { "Added" } else { "Deleted" }, kit.sans(13.0, kit.MEDIUM), if added { p.green } else { p.removed })
+                } else { kit.skeleton(mut v, p, "loading", if both { 236.0 } else { 64.0 }, 24.0, 4.0) }
+            }
+            let well = v.style(ui.Style { bg: .Some(p.well) })
+            v.row("stage", ui.Box { h: .Fixed(STAGE), style: well, align: .Center, justify: .Center }) { mut v =>
+                for y in [0.0f32, STAGE - 1.0] { mark(mut v, ui.Rect { x: 0.0, y, w: width, h: 1.0 }, p.line) }
+                if what is .Both(was, now) {
+                    let bounds = frame(.Some(was.size), .Some(now.size))
+                    match mode {
+                        .Side => {
+                            thumbnail(mut v, app, r, was, "${name(file)}, before", bounds, true, 0)
+                            thumbnail(mut v, app, r, now, "${name(file)}, after", bounds, true, 1)
+                        }
+                        .Swipe => swipe(mut v, app, r, key, was, now, bounds)
+                        .Onion => {
+                            let size = canvas(bounds, width)
+                            v.stack("onion", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
+                                v.role(.Image)
+                                v.name("${name(file)}: the new version at ${percent(r.value.onion)} over the old")
+                                checks(mut v, p, size)
+                                if mrow.images.onion(app.images, r.window, was.source, now.source, r.value.onion, app.dark, size.w / bounds.0 / CHECK) is .Some(image) {
+                                    v.image("blend", size, image)
+                                } else {
+                                    picture(mut v, app, p, "old", was, bounds, size, false, false, 1.0)
+                                    picture(mut v, app, p, "new", now, bounds, size, false, false, r.value.onion)
+                                }
+                            }
+                        }
+                    }
+                } else if what is .Only(side, added) {
+                    let when = if added { "after" } else { "before" }
+                    thumbnail(mut v, app, r, side, "${name(file)}, $when", side.size, false, 0)
+                } else {
+                    v.aria(ui.Aria { role: .Some(.Status), live: .Polite })
+                    v.name("Loading the picture")
+                    for i in 0..(if both { 2u64 } else { 1u64 }) {
+                        v.row_ix(i, ui.Box { justify: .Center }) { mut v =>
+                            kit.skeleton(mut v, p, "loading", if both { 220.0 } else { 300.0 }, 170.0, 4.0)
+                        }
+                    }
+                }
+            }
+            v.row("foot", ui.Box { h: .Fixed(FOOT), pad, align: .Center, justify: .Center }) { mut v =>
+                if what is .Both(was, now) { foot(mut v, r, key, was, now) }
+                else if what is .Only(side, _) {
+                    caption(mut v, p, "", side, width - 2.0 * PAD)
+                    if side.text_lost {
+                        v.spacer("gap", .Fixed(6.0), .Fixed(1.0))
+                        kit.label(mut v, "lost", "· its text isn’t drawn", kit.sans(12.0, kit.REGULAR), p.secondary)
+                    }
+                } else {
+                    for i in 0..(if both { 2u64 } else { 1u64 }) {
+                        v.row_ix(i, ui.Box { justify: .Center }) { mut v => kit.skeleton(mut v, p, "loading", 150.0, 10.0, 4.0) }
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+priv fn view(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) {
+    let .Some(item) = app.store.selected() else { return }
+    let .Some(list) = files(app, item) else { return }
+    let p = kit.pal_for(app.dark, if app.dark { app.store.prefs.dark_theme } else { app.store.prefs.light_theme })
+    let start = if app.pending_jump is .Some(.File(.Some(i))) { i } else { 0u64 }
+    let width = layout.card_width - 36.0
+    let paper = v.style(ui.Style { bg: .Some(p.paper) })
+    v.scroll("pictures", ui.Box { w: .Fixed(width), h: .Fill, style: paper }) { mut v =>
+        for i in start..list.len() {
+            let file: view data.FileDiff = list[i]
+            if i > start { v.spacer("gap-$i", .Fill, .Fixed(60.0)) }
+            if !comparison(app, p, layout, i, width, mut v) {
+                let why = if file.too_large || (file.diff.is_empty() && file.collapsed) {
+                    "This diff is too large to show here. Open it in ${item.forge.name()}."
+                } else if !file.lines.is_empty() { "" }
+                else if file.renamed_file { "Renamed without changes." }
+                else { "No changes to show (binary or mode change)." }
+                if !why.is_empty() {
+                    v.row("notice-$i", ui.Box { pad: ui.Insets.xy(0.0, PAD), justify: .Center }) { mut v =>
+                        kit.label(mut v, "notice", why, kit.sans(12.0, kit.REGULAR), p.secondary)
+                    }
+                }
+            }
+            for j in 0..file.lines.len() {
+                kit.line(mut v, "line-$i-$j", file.lines[j].text, kit.mono(12.0, kit.REGULAR), p.text, .Fill)
+            }
+        }
+    }
+}
+
+priv fn row_id(column: ui.Id, key: str) -> ui.Id { column.child("picture-$key") }
+
+priv fn follow(mut app: mrow.App, scene: ui.Scene<mrow.Msg>, column: ui.Id) {
+    if !enabled(app) { return }
+    let .Some(port) = scene.rect_of(column) else { return }
+    let .Some(item) = app.store.selected() else { return }
+    let .Some(list) = files(app, item) else { return }
+    let built: Vec<(u64, bool)> = []
+    for i in 0..list.len() {
+        if !compares(list[i]) { continue }
+        let id = row_id(column, view_key(item, list[i]))
+        if scene.rect_of(id) is .Some(rect) {
+            let intersects = rect.y < std.num.min(scene.vp().h, port.y + port.h) && rect.y + rect.h > std.num.max(port.y, 0.0)
+            built.push((i, intersects))
+        }
+    }
+    for (f, visible) in built { want(mut app, f, visible, port.w) }
+}

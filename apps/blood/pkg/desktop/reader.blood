@@ -1,0 +1,74 @@
+/// The session bus says when to connect to the separate accessibility bus.
+/// Keep the subscription on the desktop connection so it needs no idle timer.
+namespace desktop
+
+const READER: str = "org.a11y.Bus"
+const READER_PATH: str = "/org/a11y/bus"
+const PROPERTIES: str = "org.freedesktop.DBus.Properties"
+
+pub struct Reader {
+    priv override_address: str = ""
+    priv probe: u32 = 0
+    priv address: u32 = 0
+    priv active: bool = false
+}
+
+pub fn Reader.new(address: str) -> Reader { Reader { override_address: address.clone() } }
+
+priv fn Reader.status(mut r: Reader, mut c: dbus.Client, now: u64) {
+    let bus = dbus.Remote { name: READER, path: READER_PATH, interface: PROPERTIES }
+    let get = with(bus.call("Get"), [.Str("org.a11y.Status"), .Str("IsEnabled")])
+    get.flags = dbus.NO_AUTO_START
+    r.probe = c.call(get, now, DOING) ?? 0
+    r.address = 0
+}
+
+pub fn Reader.start(mut r: Reader, mut c: dbus.Client, now: u64) {
+    for rule in [
+        dbus.Rule { sender: READER, path: READER_PATH, interface: PROPERTIES, member: "PropertiesChanged" },
+        dbus.Rule { sender: dbus.BUS, interface: dbus.BUS, member: "NameOwnerChanged", arg0: .Some(READER) }
+    ] {
+        if (try c.call(bus_call("AddMatch", [dbus.text(rule.text())]), now, DOING)).is_err() { return }
+    }
+    r.status(mut c, now)
+}
+
+priv fn Reader.change(mut r: Reader, move address: str) -> Option<str> {
+    let active = !address.is_empty()
+    if active == r.active { return .None }
+    r.active = active
+    .Some(move address)
+}
+
+pub fn Reader.hear(mut r: Reader, mut c: dbus.Client, e: dbus.Event, now: u64) -> Option<str> {
+    match e {
+        .Closed(_) => {
+            r.probe = 0
+            r.address = 0
+            return r.change("")
+        }
+        .Signal(m) if m.sender == dbus.BUS && m.member == "NameOwnerChanged" && m.signature == "sss" => {
+            if (try m.values()) is .Ok(v) && v[0].as_str() == .Some(READER) {
+                r.status(mut c, now)
+                return r.change("")
+            }
+        }
+        .Signal(m) if m.path == READER_PATH && m.interface == PROPERTIES && m.member == "PropertiesChanged" => r.status(mut c, now)
+        .Answered { id, answer } if id != 0 && (id == r.probe || id == r.address) => {
+            let values = if answer is .Reply(m) { m.values() ?? [] } else { [] }
+            if id == r.address {
+                r.address = 0
+                if values.len() == 1 && values[0].as_str() is .Some(address) { return r.change(address.to_owned()) }
+            } else {
+                r.probe = 0
+                if values.len() != 1 || values[0].as_bool() != .Some(true) { return r.change("") }
+                if r.active { return .None }
+                if !r.override_address.is_empty() { return r.change(r.override_address.clone()) }
+                let bus = dbus.Remote { name: READER, path: READER_PATH, interface: READER }
+                r.address = c.call(bus.call("GetAddress"), now, DOING) ?? 0
+            }
+        }
+        _ => {}
+    }
+    .None
+}

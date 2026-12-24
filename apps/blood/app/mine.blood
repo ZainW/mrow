@@ -1,0 +1,315 @@
+namespace mrow.mine
+
+pub const ROW_HEIGHT: f32 = 72.0
+
+@derive(Copy)
+pub enum Msg {
+    Filter(u64)
+    Stand(u64)
+    AskAgain(u64)
+    Card(u64, Act)
+}
+
+pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    match m {
+        .Filter(i) => {
+            let pick = standing_at(i)
+            app.store.mine_filter = if pick == app.store.mine_filter { .None } else { pick }
+            fx.push(.Focus(chip_id(i)))
+        }
+        .Stand(i) => fx.push(.Focus(chip_id(i)))
+        .AskAgain(row) => ask_again(mut app, row)
+        .Card(id, what) => act(mut app, mut fx, id, what)
+    }
+}
+
+fn ask_again(mut app: mrow.App, row: u64) {
+    if app.store.busy.is_some() { return }
+    let .Some(id) = mrow.sidebar.request(app, row) else { return }
+    let .Some(found) = app.store.item(id) else { return }
+    let item = found.to_owned()
+    let waiting = data.mine.ask_again(item, app.store.status_of(item, app.wall))
+    if !waiting.is_empty() { app.store.ask_again(item, waiting, app.wall) }
+}
+
+fn message(layout: mrow.layout.Layout, m: Msg) -> mrow.Msg { .Mine(layout.window, m) }
+
+pub fn standing_color(p: kit.Pal, standing: data.mine.Standing) -> ui.Color {
+    match standing {
+        .Ready => p.green
+        .NeedsYou => p.red
+        .Quiet => p.accent
+        .Waiting | .Held | .Draft => p.tertiary
+    }
+}
+
+pub fn standing_mark(mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str, standing: data.mine.Standing, size: f32, ground: ui.Color) {
+    let c = standing_color(p, standing)
+    match standing {
+        .Ready => mrow.components.filled_mark(mut v, key, kit.icons.DISC, kit.icons.SMALL_CHECK, c, ground, size)
+        .NeedsYou => kit.icon(mut v, key, kit.icons.EXCLAIM_CIRCLE, size, c)
+        .Waiting | .Quiet => kit.icon(mut v, key, kit.icons.CLOCK, size, c)
+        .Held => kit.icon(mut v, key, kit.icons.HELD, size, c)
+        .Draft => kit.icon(mut v, key, kit.icons.DASHED_CIRCLE, size, c)
+    }
+}
+
+pub fn filter_command(standing: Option<data.mine.Standing>) -> mrow.actions.Cmd {
+    match standing {
+        .None => .MineAll
+        .Some(.Ready) => .MineReady
+        .Some(.NeedsYou) => .MineNeedsYou
+        .Some(.Draft) => .MineDraft
+        .Some(_) => .MineWaiting
+    }
+}
+
+fn standing_at(i: u64) -> Option<data.mine.Standing> { if i == 0 { .None } else { .Some(data.mine.FILTERS[i - 1]) } }
+
+fn place_of(standing: Option<data.mine.Standing>) -> u64 {
+    for i in 0..data.mine.FILTERS.len() { if standing is .Some(s) && s == data.mine.FILTERS[i] { return i + 1 } }
+    0
+}
+
+fn chip_id(i: u64) -> ui.Id { mrow.sidebar.id().child("mine-row").child("mine-filters").child("standing-$i") }
+
+pub fn filter_chip_id(standing: Option<data.mine.Standing>) -> ui.Id { chip_id(place_of(standing)) }
+
+pub fn filters(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, lines: mrow.sidebar.Counts, mut v: ui.View<mrow.Msg>) {
+    let store = app.store
+    let many = data.mine.FILTERS.len() + 1
+    let window = layout.window
+    v.col("mine-row", ui.Box { pad: ui.Insets { left: 10.0, right: 10.0, top: 8.0 } }) { mut v =>
+        v.row("mine-filters", ui.Box { w: .Hug, h: .Fixed(26.0), gap: 4.0, align: .Center }) { mut v =>
+            v.name("Show yours standing")
+            for i in 0..many {
+                let standing = standing_at(i)
+                let on = store.mine_filter == standing
+                let what = if standing is .Some(s) { s.label() } else { "Everything of yours" }
+                let count = if i == 0 { 0 } else { lines.standing[i - 1] }
+                let ink = if on { p.text } else { p.secondary }
+                let st = v.style(ui.Style {
+                    radius: 13.0, border_w: 1.0, border: .Some(if on { p.strong_line } else { p.line }), bg: if on { .Some(p.elevated) } else { .None }
+                    hover_bg: if on { .Some(p.elevated) } else { .Some(p.hover) }, pressed_bg: .Some(if on { kit.over(p.hover, p.elevated) } else { p.hover })
+                })
+                let pad = if i == 0 { ui.Insets { left: 11.0, right: 11.0 } } else { ui.Insets { left: 7.0, right: 10.0 } }
+                v.row("standing-$i", ui.Box { w: .Hug, h: .Fixed(26.0), gap: 5.0, align: .Center, style: st, pad }) { mut v =>
+                    kit.press(mut v, message(layout, .Filter(i)), if i == 0 { what.clone() } else { "$what: $count" }, if on { ui.CHECKED } else { ui.NO_TAB }, "")
+                    if standing is .Some(s) {
+                        standing_mark(mut v, p, "mark", s, 12.0, if on { p.elevated } else { p.chrome })
+                        kit.face(mut v, "n", "$count", kit.sans(12.0, kit.MEDIUM).tabular(), ink, ink)
+                    } else { kit.face(mut v, "words", "All", kit.sans(12.0, kit.MEDIUM), ink, ink) }
+                }
+                let keys = mrow.sidebar.caps(app, filter_command(standing))
+                let row = mrow.sidebar.hash("standing-$i")
+                v.on_input { move e => match e.kind {
+                    .Key { key, .. } => match key {
+                        .Left if i > 0 => ui.Reply.Send(.Mine(window, .Stand(i - 1)))
+                        .Right if i + 1 < many => ui.Reply.Send(.Mine(window, .Stand(i + 1)))
+                        .Home => ui.Reply.Send(.Mine(window, .Stand(0)))
+                        .End => ui.Reply.Send(.Mine(window, .Stand(many - 1)))
+                        .Tab => if e.mods.cmd || e.mods.ctrl || e.mods.opt { ui.Reply.Pass } else { ui.Reply.Send(.Sidebar(window, .Around { back: e.mods.shift })) }
+                        _ => ui.Reply.Pass
+                    }
+                    .Move | .Leave => mrow.sidebar.point(e, app, window, row, .Some((0, ui.Rect.new(0.0, 0.0, e.rect.w, e.rect.h))), { _ => what.clone() }, keys)
+                    _ => ui.Reply.Pass
+                } }
+            }
+        }
+    }
+}
+
+const RAIL_X: f32 = 20.25
+const NODE_Y: f32 = 17.0
+const RAIL_CLEAR: f32 = 6.5
+
+fn rail_lines(mut v: ui.View<mrow.Msg>, p: kit.Pal, rail: data.Rail, node: f32, tall: f32) {
+    if !rail.first { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(RAIL_X, 0.0, 1.5, node - RAIL_CLEAR), fill: p.strong_line }) }
+    if !rail.last { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(RAIL_X, node + RAIL_CLEAR, 1.5, tall - node - RAIL_CLEAR), fill: p.strong_line }) }
+}
+
+pub fn row(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, line: data.MineLine, set: (u64, u64), mut v: ui.View<mrow.Msg>) {
+    match line {
+        .Header(title) => mrow.sidebar.section_header(mut v, title, 16.0, p.secondary)
+        .Item { item, status, rail, place } => item_row(app, layout, p, app.store.at(item), status, rail, place, set, mut v)
+        .StackHead { key, name, count, open, merging } => stack_head(app, layout, p, key, name, count, open, merging, mut v)
+        .Folded { key, text, rail } => folded(app, layout, p, key, text, rail, mut v)
+        .Whole { key, name, text } => whole(app, layout, p, key, name, text, mut v)
+    }
+}
+
+const ASK_AGAIN: str = "Ask Again"
+
+pub fn ask_id(app: mrow.App, id: str) -> ui.Id { mrow.sidebar.row_id(app, id).child("card").child("body").child("meta").child("ask-again") }
+
+fn ask_again_chip(mut v: ui.View<mrow.Msg>, app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, row: u64, title: str, bell: bool, ground: ui.Color) {
+    let window = layout.window
+    let wide = mrow.manage.ask_again_width(mut v, bell)
+    let st = v.style(ui.Style { radius: 5.0, border_w: 1.0, border: .Some(kit.on(p.accent, 0.35, ground)), hover_bg: .Some(p.accent_soft), pressed_bg: .Some(p.accent_soft) })
+    v.row("ask-again", ui.Box { w: .Fixed(wide), h: .Fixed(20.0), gap: 4.0, align: .Center, justify: .Center, style: st }) { mut v =>
+        kit.press(mut v, message(layout, .AskAgain(row)), title, 0u8, "")
+        kit.icon(mut v, "bell", kit.icons.BELL, 11.0, p.accent)
+        if !bell { kit.face(mut v, "words", ASK_AGAIN, kit.sans(12.0, kit.MEDIUM), p.accent, p.accent) }
+    }
+    v.on_input { move e => match e.kind {
+        .Key { key, .. } if key is .Tab => mrow.sidebar.tabbed(e, window, row)
+        .Focus => ui.Reply.Send(.Sidebar(window, .Held { row, on: true }))
+        .Blur => ui.Reply.Send(.Sidebar(window, .Held { row, on: false }))
+        .Move | .Leave => mrow.sidebar.point(e, app, window, row, .Some((14, ui.Rect.new(0.0, 0.0, e.rect.w, e.rect.h))), { _ => title.clone() }, [])
+        _ => ui.Reply.Pass
+    } }
+}
+
+fn item_row(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, item: data.MergeRequest, status: data.mine.Status, rail: Option<data.Rail>,
+    place: Option<data.PlaceInStack>, set: (u64, u64), mut v: ui.View<mrow.Msg>) {
+    let store = app.store
+    let selected = store.is_selected(item.id)
+    let unread = store.has_news(item.id)
+    let mark = store.combined()
+    let gap = mrow.sidebar.META_GAP
+    let line = mrow.sidebar.meta_line(layout.sidebar)
+    let title = mrow.sidebar.display_title(item)
+    let ago = mrow.components.short_time(item.updated_at, app.wall, store.zone)
+    let ago_w = kit.width_of(mut v, ago, mrow.sidebar.when_type())
+    let nudge: f32 = if rail is .Some(_) { 0.5 } else { 0.0 }
+    let room = line - nudge - 6.0 - ago_w
+    let when_ink = if status.standing == .Quiet { p.accent } else if selected { p.secondary } else { p.tertiary }
+    let step_ink = match status.standing {
+        .Ready if selected && !p.dark => kit.mix(standing_color(p, .Ready), p.text, 0.3)
+        .Ready | .NeedsYou | .Quiet => standing_color(p, status.standing)
+        _ => p.secondary
+    }
+
+    let reference = item.short_reference()
+    let whole = kit.width_of(mut v, reference, kit.mono(12.0, kit.REGULAR))
+    let waiting = data.mine.ask_again(item, status)
+    let asks = !waiting.is_empty()
+    let ends = (if mark { 12.0 + gap } else { 0.0 }) + gap + 4.0 + gap + 12.0
+    let at: Option<data.stack.Place> = if place is .Some(one) { .Some(data.stack.Place { at: one.at, of: one.of }) } else { .None }
+    let taken: f32 = 0.0
+    let bell = true
+    let short = true
+    for rung in [(line < 228.0, false), (true, false), (true, true)] {
+        bell = rung.0
+        short = rung.1
+        taken = ends
+        if at is .Some(one) { taken += gap + mrow.stack.place_chip_width(mut v, one, short) }
+        if asks { taken += gap + mrow.manage.ask_again_width(mut v, bell) }
+        if whole + taken <= line { break }
+    }
+    let shown = std.num.max<f32>(line - taken, mrow.sidebar.REFERENCE_LEAST)
+
+    let said = "$title, $reference"
+    if mark { said.push(", ${item.forge.name()}") }
+    said.push(", ${status.step}")
+    if place is .Some(one) { said.push(", part ${one.at} of ${one.of} in its stack") }
+    if unread { said.push(", unread") }
+
+    let title_h = mrow.sidebar.title_height(mut v, title, room)
+    let meta_y = mrow.sidebar.CARD_Y + title_h + 3.0 + 15.0 + 3.0
+    let tall = meta_y + mrow.sidebar.META_HEIGHT + mrow.sidebar.CARD_Y + 1.0
+    let right = layout.sidebar - 20.0
+    let spots: Vec<mrow.sidebar.Spot> = [
+        mrow.sidebar.Spot { x: right - ago_w, y: mrow.sidebar.CARD_Y, w: ago_w, h: 16.5, say: .When }
+        mrow.sidebar.Spot { x: right - 12.0, y: meta_y, w: 12.0, h: 16.0, say: .Standing(status.standing) }
+    ]
+    if mark { spots.push(mrow.sidebar.Spot { x: 32.0 + nudge, y: meta_y, w: 12.0, h: 16.0, say: .Forge }) }
+    if at is .Some(one) {
+        let chip = mrow.stack.place_chip_width(mut v, one, short)
+        let x = right - 12.0 - gap - (if asks { mrow.manage.ask_again_width(mut v, bell) + gap } else { 0.0 }) - chip
+        spots.push(mrow.sidebar.Spot { x, y: meta_y, w: chip, h: 16.0, say: .Place(false) })
+    }
+    let row = mrow.sidebar.hash(item.id)
+
+    mrow.sidebar.option(mut v, app, layout, item, said, set, true, spots) { mut v =>
+        if rail is .Some(r) { rail_lines(mut v, p, r, NODE_Y, tall) }
+        let st = mrow.sidebar.card_style(mut v, p, selected)
+        let y = mrow.sidebar.CARD_Y
+        v.row("card", ui.Box { gap: 8.0, style: st, pad: ui.Insets { left: 10.0 - nudge, right: 12.0, top: y, bottom: y } }) { mut v =>
+            if rail is .Some(_) { node(mut v, p, unread) } else { mrow.sidebar.dot(mut v, p, unread) }
+            v.col("body", ui.Box { gap: 3.0 }) { mut v =>
+                mrow.sidebar.title_row(mut v, title, if item.draft { p.secondary } else { p.text }, room, ago, when_ink)
+                kit.line(mut v, "step", status.step, kit.sans(12.0, kit.REGULAR), step_ink, .Fill)
+                v.decorative()
+                v.row("meta", ui.Box { h: .Fixed(mrow.sidebar.META_HEIGHT), gap, align: .Center }) { mut v =>
+                    if mark { mrow.components.forge_mark(mut v, p, "forge", item.forge, 12.0, true) }
+                    mrow.sidebar.reference_label(mut v, reference, if selected { p.secondary } else { p.tertiary }, whole, shown)
+                    v.spacer("spring", .Fill, .Fixed(1.0))
+                    if at is .Some(one) { mrow.stack.place_chip(mut v, p, one, short) }
+                    if asks { ask_again_chip(mut v, app, layout, p, row, mrow.manage.ask_again_title(waiting), bell, if selected { p.selected } else { p.chrome }) }
+                    standing_mark(mut v, p, "standing", status.standing, 12.0, p.chrome)
+                }
+            }
+        }
+    }
+}
+
+fn node(mut v: ui.View<mrow.Msg>, p: kit.Pal, unread: bool) {
+    let st = v.style(ui.Style { radius: 3.5, border_w: 1.5, border: .Some(if unread { p.accent } else { p.tertiary }), bg: if unread { .Some(p.accent) } else { .None } })
+    v.col("dot", ui.Box { w: .Fixed(7.0), pad: ui.Insets { top: 5.5 } }) { mut v => v.rect("d", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: st }) }
+}
+
+fn head_line(mut v: ui.View<mrow.Msg>, p: kit.Pal, name: str, open: bool, count: str, count_ink: ui.Color, room: f32) {
+    v.row("line", ui.Box { h: .Fixed(26.0), gap: 6.0, align: .Center }) { mut v =>
+        mrow.sidebar.chevron(mut v, p, open)
+        let ty = kit.sans(12.0, kit.SEMIBOLD)
+        let small = kit.sans(12.0, kit.REGULAR)
+        let left = room - 22.0 - kit.width_of(mut v, count, small)
+        kit.face_in(mut v, "name", name, ty, p.secondary, p.secondary, .Fixed(std.num.min<f32>(kit.width_of(mut v, name, ty), std.num.max<f32>(left, 1.0))))
+        kit.face(mut v, "count", count, small, count_ink, count_ink)
+    }
+}
+
+priv fn stack_head(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, key: str, name: str, count: u64, open: bool, merging: bool, mut v: ui.View<mrow.Msg>) {
+    let row = "stack-$key"
+    let words = if open { "Fold the parts that aren’t on you" } else { "Show every part" }
+    v.col(row, ui.Box { pad: ui.Insets { left: 8.0, right: 8.0, top: 4.0 } }) { mut v =>
+        let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(p.hover), pressed_bg: .Some(p.hover) })
+        v.row("head", ui.Box { h: .Fixed(26.0), style: st, pad: ui.Insets { left: 8.0, right: 12.0 } }) { mut v =>
+            kit.press(mut v, .Sidebar(layout.window, .Toggle(mrow.sidebar.hash(row))), "$name, a stack of $count${if merging { ", merging" } else { "" }}",
+                mrow.sidebar.head_flags(open), mrow.sidebar.head_says(open))
+            kit.ring_within(mut v, 6.0)
+            head_line(mut v, p, name, open, "stack of $count${if merging { " · merging" } else { "" }}", if merging { p.accent } else { p.tertiary }, layout.sidebar - 36.0)
+        }
+        mrow.sidebar.head_input(mut v, app, layout, row, words, [])
+    }
+}
+
+fn folded(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, key: str, summary: str, rail: data.Rail, mut v: ui.View<mrow.Msg>) {
+    let row = "fold-$key-$summary"
+    v.col(row, ui.Box { pad: ui.Insets { left: 8.0, right: 8.0, bottom: 1.0 } }) { mut v =>
+        rail_lines(mut v, p, rail, 13.0, 27.0)
+        let st = v.style(ui.Style { radius: 7.0, hover_bg: .Some(p.hover) })
+        v.row("head", ui.Box { h: .Fixed(26.0), gap: 8.5, align: .Center, style: st, pad: ui.Insets { left: 10.5, right: 12.0 } }) { mut v =>
+            kit.press(mut v, .Sidebar(layout.window, .Toggle(mrow.sidebar.hash(row))), summary, 0u8, mrow.sidebar.head_says(false))
+            kit.ring_within(mut v, 7.0)
+            let disc = v.style(ui.Style { radius: 2.5, bg: .Some(p.tertiary) })
+            v.rect("dot", ui.Box { w: .Fixed(5.0), h: .Fixed(5.0), style: disc })
+            kit.face_in(mut v, "words", summary, kit.sans(12.0, kit.REGULAR), p.tertiary, p.secondary, .Fill)
+        }
+        mrow.sidebar.head_input(mut v, app, layout, row, "Show every part", [])
+    }
+}
+
+fn whole(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, key: str, name: str, summary: str, mut v: ui.View<mrow.Msg>) {
+    let row = "whole-$key"
+    let count = summary.clone()
+    let standing = ""
+    if (try summary.find(" · ")) is .Ok(cut) {
+        count = summary[0..cut].clone()
+        standing = summary[cut + " · ".len()..].clone()
+    }
+    if count.starts_with("Stack") { count = "stack${count["Stack".len()..]}" }
+    v.col(row, ui.Box { pad: ui.Insets { left: 8.0, right: 8.0, top: 4.0, bottom: 1.0 } }) { mut v =>
+        let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(p.hover) })
+        v.col("head", ui.Box { h: .Fixed(47.0), style: st, pad: ui.Insets { left: 8.0, right: 12.0, bottom: 6.0 } }) { mut v =>
+            kit.press(mut v, .Sidebar(layout.window, .Toggle(mrow.sidebar.hash(row))), "$name. $summary", 0u8, mrow.sidebar.head_says(false))
+            kit.ring_within(mut v, 7.0)
+            head_line(mut v, p, name, false, count, p.tertiary, layout.sidebar - 36.0)
+            v.col("standing", ui.Box { pad: ui.Insets { left: 16.0 } }) { mut v =>
+                kit.face_in(mut v, "words", standing, kit.sans(12.0, kit.REGULAR), p.tertiary, p.secondary, .Fill)
+            }
+        }
+        mrow.sidebar.head_input(mut v, app, layout, row, "Show its parts", [])
+    }
+}

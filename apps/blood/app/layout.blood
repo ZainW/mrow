@@ -1,0 +1,72 @@
+namespace mrow.layout
+
+pub const GUTTER: f32 = kit.GUTTER
+pub const COMPACT_BELOW: f32 = 900.0
+pub const COMPACT_SIDEBAR: f32 = 250.0
+pub const CARD_FLOOR: f32 = 360.0
+pub const ASK_NARROWEST: f32 = 320.0
+
+@derive(Copy)
+pub struct Layout {
+    pub window: u64
+    pub width: f32 = 0.0
+    pub sidebar_capped: bool = false
+    pub ask_squeezed: bool = false
+    pub compact: bool
+    pub sidebar: f32
+    pub ask: f32
+    pub sidebar_slot: f32 = 0.0
+    pub ask_slot: f32 = 0.0
+    pub card_width: f32
+}
+
+pub fn fit(window: u64, width: f32, sidebar: f32, ask: f32) -> Layout {
+    let compact = width < COMPACT_BELOW
+    let left = if compact { std.num.min(sidebar, COMPACT_SIDEBAR) } else { sidebar }
+    let limits = mrow.Fit.of(width, if left > 0.0 { .Some(left) } else { .None }, if ask > 0.0 { .Some(ask) } else { .None })
+    if limits.sidebar_capped { left = COMPACT_SIDEBAR }
+    let room = width - (if left > 0.0 { left } else { GUTTER }) - GUTTER
+    let right = std.num.min(ask, limits.ask ?? ask)
+    let card = if right > 0.0 { room - GUTTER - right } else { room }
+    Layout { window, width, compact, sidebar_capped: compact || left < sidebar, ask_squeezed: right < ask,
+        sidebar: left, ask: right, card_width: std.num.max(0.0, card) }
+}
+
+pub fn Layout.strip_room(l: Layout) -> f32 {
+    let from = std.num.max<f32>(l.sidebar, kit.TRAFFIC_LIGHTS_WIDTH + 70.0)
+    let search: f32 = if l.compact { 28.0 } else { 200.0 }
+    std.num.max<f32>(l.width - GUTTER - 3.0 * 30.0 - 6.0 - search - 2.0 - 12.0 - from, 1.0)
+}
+
+pub fn frame(app: mrow.App, id: u64, width: f32) -> Layout {
+    let layout = settled(app, id, width)
+    if id != mrow.MAIN { return layout }
+    let (ask, by) = mrow.panes.travel(app)
+    if ask && layout.ask > 0.0 { layout.ask += by; layout.card_width -= by }
+    if !ask && layout.sidebar > 0.0 { layout.sidebar += by; layout.card_width -= by }
+    layout
+}
+
+pub fn settled(app: mrow.App, id: u64, width: f32) -> Layout {
+    let sidebar = if id == mrow.MAIN && app.sidebar_visible { app.sidebar_width } else { 0.0 }
+    let ask = if id == mrow.MAIN && app.asking() { app.ask_width } else { 0.0 }
+    let layout = fit(id, width, sidebar, ask)
+    if sidebar > 0.0 && layout.sidebar_capped && app.compact_sidebar_width is .Some(w) {
+        layout.card_width += layout.sidebar - w
+        layout.sidebar = w
+    }
+    if layout.ask_squeezed && app.squeezed_ask_width is .Some(w) && w < layout.ask {
+        layout.card_width += layout.ask - w
+        layout.ask = w
+    }
+    layout
+}
+
+pub fn docked(app: mrow.App, l: Layout, left: f32, right: f32) -> Layout {
+    let side = if l.sidebar > 0.0 { l.sidebar } else { fit(l.window, l.width, app.sidebar_width, l.ask).sidebar }
+    let chat = if l.ask > 0.0 { l.ask } else { fit(l.window, l.width, l.sidebar, app.ask_width).ask }
+    let sidebar_slot = side * left
+    let ask_slot = (chat + GUTTER) * right
+    let room = l.width - std.num.max(GUTTER, sidebar_slot) - GUTTER - ask_slot
+    Layout { sidebar_slot, ask_slot, card_width: std.num.max(0.0, room), ..l }
+}

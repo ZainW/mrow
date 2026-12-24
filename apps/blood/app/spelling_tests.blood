@@ -1,0 +1,234 @@
+namespace mrow.spelling
+
+pub fn dictionary() -> spell.Checker fails { std.sys.IoError } {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/dicts")?
+        std.sys.write_text("/dicts/en_US.aff", "SET UTF-8\nTRY esianrtolcdugmphbyfvkwz'\n")?
+        std.sys.write_text("/dicts/en_US.dic", "2\nhello\nworld\n")?
+        let c = spell.Checker {}
+        c.reload(spell.discover_in(["/dicts"]), ["en-US"], [])
+        c
+    }
+}
+
+priv fn choose(mut s: mrow.App, name: str) {
+    let .Some(ix) = s.spelling.items.find_index({ item => item.title == name }) else { assert false; return }
+    on(mut s, .Menu(.Press { level: 0, ix }), mut mrow.Fx {})
+    assert s.spelling.target.is_none()
+}
+
+test "the word menu corrects prose and leaves code alone" {
+    let s = mrow.detail.review_scene("composer-spellcheck")?
+    let .Some(key) = s.line_comment.clone() else { assert false; return }
+    land(mut s, 0, dictionary()?)
+    s.drafts.insert(key.clone(), "helo `helo` world")
+    on(mut s, .Open(.Draft(key.clone()), 2, ui.Rect.zero()), mut mrow.Fx {})
+    assert s.spelling.items.any({ item => item.title == "Learn Spelling" })
+    choose(mut s, "hello")
+    assert s.draft_text(key) == "hello `helo` world"
+    on(mut s, .Open(.Draft(key.clone()), 8, ui.Rect.zero()), mut mrow.Fx {})
+    assert !s.spelling.items.any({ item => item.title == "Learn Spelling" || item.title == "hello" })
+    assert s.store.jobs.is_empty() && s.store.busy.is_none()
+}
+
+test "a spelling choice cannot replace words written after the menu opened" {
+    let s = mrow.detail.review_scene("composer-spellcheck")?
+    let .Some(key) = s.line_comment.clone() else { assert false; return }
+    land(mut s, 0, dictionary()?)
+    s.drafts.insert(key.clone(), "helo world")
+    on(mut s, .Open(.Draft(key.clone()), 1, ui.Rect.zero()), mut mrow.Fx {})
+    s.drafts.insert(key.clone(), "new")
+    choose(mut s, "hello")
+    assert s.draft_text(key) == "new"
+    assert s.store.jobs.is_empty() && s.store.busy.is_none()
+}
+
+test "learning a spelling removes its marks without changing the draft" {
+    let s = mrow.detail.review_scene("composer-spellcheck")?
+    let .Some(key) = s.line_comment.clone() else { assert false; return }
+    land(mut s, 0, dictionary()?)
+    s.drafts.insert(key.clone(), "helo world helo")
+    on(mut s, .Open(.Draft(key.clone()), 1, ui.Rect.zero()), mut mrow.Fx {})
+    choose(mut s, "Learn Spelling")
+    assert s.draft_text(key) == "helo world helo"
+    let .Some(c) = s.spelling.checker else { assert false; return }
+    assert data.spelling.checked(s.store.prefs, c, s.draft_text(key)).is_empty()
+    assert s.store.jobs.is_empty() && s.store.busy.is_none()
+}
+
+namespace mrow
+
+test "the boxes draw the same with spelling checked or not" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let cases: Vec<(str, Vec<str>)> = [
+            ("composer-spellcheck", ["post", "hold", "cancel"]),
+            ("submit-review", ["review-summary", "verdict-COMMENT"]),
+            ("edit-request", ["edit-title", "edit-description", "save-edit"])
+        ]
+        for (scene, keys) in cases {
+            let plain = stage_app(scene)?
+            plain.store.prefs.experimental_spellcheck = false
+            let checking = stage_app(scene)?
+            checking.store.prefs.experimental_spellcheck = true
+            mrow.spelling.land(mut checking, 0, mrow.spelling.dictionary()?)
+            let a = stage_on(move plain, 1240.0, 820.0)?
+            defer a.close()
+            let b = stage_on(move checking, 1240.0, 820.0)?
+            defer b.close()
+            assert data.spelling.on(b.app.store.prefs)
+            for key in keys { assert a.review_rect(key)? == b.review_rect(key)? }
+        }
+    }
+}
+
+test "right clicking a misspelled word offers a correction and returns the caret" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let app = stage_app("composer-spellcheck")?
+        let .Some(key) = app.line_comment.clone() else { assert false; return }
+        app.drafts.insert(key.clone(), "helo world")
+        mrow.spelling.land(mut app, 0, mrow.spelling.dictionary()?)
+        let d = stage_on(move app, 1240.0, 820.0)?
+        defer d.close()
+        let input = d.review_rect("input", "field")?
+        d.button(input.x + 19.0, input.y + 16.0, .Right)
+        assert d.app.spelling.target.is_some()
+        let .Some(word) = d.named("menuitem", "hello") else { assert false; return }
+        let r = at_of(word)
+        d.click(r.x + r.w / 2.0, r.y + r.h / 2.0)
+        assert d.app.spelling.target.is_none() && d.app.draft_text(key) == "hello world"
+        assert d.review_node("input", "field") == .Some(d.w.focused())
+    }
+}
+
+test "the title and description offer spelling corrections without taking over typing" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let app = stage_app("edit-request")?
+        app.store.prefs.experimental_spellcheck = true
+        app.request_edit_slot { mut e =>
+            e.title = "helo world"
+            e.description = kit.Editor.of("helo `helo`")
+        }
+        mrow.spelling.land(mut app, 0, mrow.spelling.dictionary()?)
+        let d = stage_on(move app, 1240.0, 820.0)?
+        defer d.close()
+        for (key, card) in [("f", "edit-title"), ("field", "edit-description")] {
+            let input = d.review_rect(key, card)?
+            d.button(input.x + 17.0, input.y + 18.0, .Right)
+            assert d.app.spelling.target.is_some()
+            let .Some(word) = d.named("menuitem", "hello") else { assert false; return }
+            let r = at_of(word)
+            d.click(r.x + r.w / 2.0, r.y + r.h / 2.0)
+            assert d.app.spelling.target.is_none()
+            assert d.review_node(key, card) == .Some(d.w.focused())
+            if key == "f" {
+                assert d.app.request_edit is .Some(e) && e.title == "hello world"
+                d.typed("!")
+                assert d.app.request_edit is .Some(e) && e.title == "hello! world"
+                d.press(.Char('z'), ui.Mods { cmd: true })
+                assert d.app.request_edit is .Some(e) && e.title == "hello world"
+                d.press(.Char('z'), ui.Mods { cmd: true })
+                assert d.app.request_edit is .Some(e) && e.title == "helo world"
+                d.press(.Char('a'), ui.Mods { cmd: true })
+                d.typed("N café")
+                assert d.app.request_edit is .Some(e) && e.title == "N café"
+            }
+        }
+        assert d.app.request_edit is .Some(e) && e.description.text == "hello `helo`"
+        assert d.app.store.jobs.is_empty()
+    }
+}
+
+test "the title menu edits the selected words and pastes one line" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let app = stage_app("edit-request")?
+        app.store.prefs.experimental_spellcheck = true
+        app.request_edit_slot { mut e => e.title = "hello café" }
+        mrow.spelling.land(mut app, 0, mrow.spelling.dictionary()?)
+        let d = stage_on(move app, 1240.0, 820.0)?
+        defer d.close()
+        let field = d.review_rect("f", "edit-title")?
+        for action in ["Select All", "Copy", "Cut", "Paste"] {
+            if std.os.macos() && action == "Select All" {
+                d.press(.Char('a'), ui.Mods { cmd: true })
+                continue
+            }
+            d.button(field.x + 12.0, field.y + 12.0, .Right)
+            assert d.app.spelling.target.is_some()
+            let nodes = d.elements()
+            let i = nodes.find_index({ e => e.role == "menuitem" && e.label == action }).get()?
+            let r = at_of(nodes[i])
+            d.click(r.x + r.w / 2.0, r.y + r.h / 2.0)
+            assert d.review_node("f", "edit-title") == .Some(d.w.focused())
+            if action == "Copy" || action == "Cut" {
+                assert d.app.pending.any({ effect => effect is .Copy(_, text) && text == "hello café" })
+                d.app.pending.clear()
+                let value = if action == "Cut" { "" } else { "hello café" }
+                assert d.app.request_edit is .Some(e) && e.title == value
+            }
+            if action == "Paste" {
+                let .Some(target) = std.mem.replace(mut d.app.spelling.paste, .None) else { assert false; return }
+                mrow.spelling.paste(mut d.app, target, "hello\nworld")
+                d.settle()
+                // As Rune's one-line field takes it: the line break goes.
+                assert d.app.request_edit is .Some(e) && e.title == "helloworld"
+            }
+        }
+    }
+}
+
+test "spelling in a separate review stays on that request through a poll and a paste" {
+    let s = reviews()?
+    let ids = queue_ids(s)
+    let window = open_review(mut s, ids[1])
+    s.store.prefs.experimental_spellcheck = true
+    mrow.spelling.land(mut s, 0, mrow.spelling.dictionary()?)
+    let key = data.DraftKey.Comment(ids[1].clone())
+    s.drafts.insert(key.clone(), "helo world")
+    update(mut s, .Spelling(window, .Open(.Draft(key.clone()), 1, ui.Rect.zero())), mut ui.Cmds.new<Msg>())
+    let _ = poll(mut s, 1)
+    assert s.spelling.target is .Some(t) && t.window == window
+    let ix = s.spelling.items.find_index({ i => i.title == "Paste" }).get()?
+    update(mut s, .Spelling(window, .Menu(.Press { level: 0, ix })), mut ui.Cmds.new<Msg>())
+    let .Some(target) = std.mem.replace(mut s.spelling.paste, .None) else { assert false; return }
+    mrow.spelling.paste(mut s, target, "hello")
+    assert s.store.is_selected(ids[0]) && s.windows.turn.is_none()
+    assert s.draft_text(key) == "hello world" && s.draft_text(.Comment(ids[0].clone())) == ""
+    assert s.store.jobs.is_empty()
+}
+
+priv fn first_mark(draft: bool) -> f32 needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed, std.sys.IoError } {
+    let app = stage_app("edit-request")?
+    app.store.prefs.experimental_spellcheck = true
+    let .Some(id) = app.store.selected_id.clone() else { return -1.0 }
+    for i in 0..app.store.accounts[0].mine.len() {
+        if app.store.accounts[0].mine[i].id == id && draft {
+            app.store.accounts[0].mine[i].draft = true
+            app.store.accounts[0].mine[i].title = "Draft: helo world"
+        }
+    }
+    app.request_edit_slot { mut e =>
+        e.title = "helo world"
+        e.description = kit.Editor.of("")
+    }
+    mrow.spelling.land(mut app, 0, mrow.spelling.dictionary()?)
+    let d = stage_on(move app, 1240.0, 820.0)?
+    defer d.close()
+    let field = d.review_rect("f", "edit-title")?
+    let left: Option<f32> = .None
+    let decl = d.w.slab.v.decl
+    for m in decl.paints {
+        if m.mark.fill != kit.hex(0xFF3B30) { continue }
+        let x = d.w.slab.shown.presented[m.node.to_u64()].x + m.mark.at.x
+        if left is .Some(was) && was <= x { continue }
+        left = .Some(x)
+    }
+    (left ?? -1.0) - field.x
+}
+
+test "a draft's misspelled title is marked under its own words, past the prefix" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let plain = first_mark(false)?
+        let draft = first_mark(true)?
+        assert plain >= 0.0 && (plain - draft).abs() < 0.6
+    }
+}

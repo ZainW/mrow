@@ -1,0 +1,166 @@
+namespace ask.acp
+
+pub struct State {
+    pub waiting: Map<u64, str> = Map.new<u64, str>()
+    pub config: ask.model.Config = ask.model.Config {}
+}
+
+priv fn request(mut p: ask.Protocol, method: str, params: str, mut out: ask.Output) {
+    p.next += 1
+    p.acp.waiting.insert(p.next, method.clone())
+    out.lines.push("{\"jsonrpc\":\"2.0\",\"id\":${p.next},\"method\":${ask.quote(method)},\"params\":$params}")
+}
+
+pub fn initialize(mut p: ask.Protocol, mut out: ask.Output) {
+    request(mut p, "initialize", r#"{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false,"_meta":{"parameterizedModelPicker":true}},"clientInfo":{"name":"Mrow","version":"1.0"}}"#, mut out)
+}
+
+pub fn open(mut p: ask.Protocol, mut out: ask.Output) {
+    let args = params(p.start)
+    request(mut p, if p.start.resume { "session/load" } else { "session/new" }, args, mut out)
+}
+
+pub fn cancel(session: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":${ask.quote(session)}}}"
+}
+
+pub fn params(o: ask.Open) -> str {
+    let s = "{\"cwd\":${ask.quote(o.folder)},\"mcpServers\":[]"
+    if o.resume { s.push(",\"sessionId\":${ask.quote(o.session)}") }
+    if o.agent == .Opencode && o.additional is .Some(dir) {
+        s.push(",\"additionalDirectories\":[${ask.quote(dir)}]")
+    }
+    if o.agent.edits() && o.reach == .Edit { s.push(r#","_meta":{"mrow":{"reach":"edit"}}"#) }
+    s.push("}")
+    s
+}
+
+pub fn command(mut p: ask.Protocol, cmd: ask.Command, mut out: ask.Output) {
+    let session = ask.quote(p.start.session)
+    match cmd {
+        .Prompt(parts) => {
+            let blocks = parts.map { text => "{\"type\":\"text\",\"text\":${ask.quote(text)}}" }
+            request(mut p, "session/prompt", "{\"sessionId\":$session,\"prompt\":[${std.text.join(blocks, ",")}]}", mut out)
+        }
+        .Set(key, value) => request(mut p, "session/set_config_option", "{\"sessionId\":$session,\"configId\":${ask.quote(key)},\"value\":${ask.quote(value)}}", mut out)
+        .Steer | .Interrupt => out.lines.push(cancel(p.start.session))
+        .Stop => {}
+    }
+}
+
+priv fn reply(mut p: ask.Protocol, method: str, v: std.json.Value, mut out: ask.Output) {
+    if v.get_view("error") is .Some(e) {
+        if method == "session/set_mode" && p.start.reach == .Edit {
+            let config = std.mem.replace(mut p.acp.config, ask.model.Config {})
+            p.ready(move config, mut out)
+        } else if method == "session/set_config_option" {
+            p.setting_failed(ask.string(e, "message"), mut out)
+        } else {
+            p.failed(ask.field(e, "message").as_str() ?? "The agent returned an error.", mut out)
+        }
+        return
+    }
+    let result = ask.field(v, "result")
+    match method {
+        "initialize" => open(mut p, mut out)
+        "session/new" | "session/load" => {
+            if !p.start.resume { p.start.session = ask.string(result, "sessionId") }
+            if !p.start.catalog && !p.start.resume && ask.field(result, "sessionId").as_str().is_none() {
+                p.failed("The agent didn’t start a chat.", mut out)
+                return
+            }
+            let config = ask.model.options(result)
+            if p.start.agent == .Cursor && !p.start.catalog {
+                if !p.start.resume { out.events.push(.Opened(p.start.session.clone(), config.clone())) }
+                p.acp.config = config
+                let mode = if p.start.reach == .Read { "ask" } else { "agent" }
+                let args = "{\"sessionId\":${ask.quote(p.start.session)},\"modeId\":\"$mode\"}"
+                request(mut p, "session/set_mode", args, mut out)
+            } else { p.ready(move config, mut out) }
+        }
+        "session/set_mode" => {
+            let config = std.mem.replace(mut p.acp.config, ask.model.Config {})
+            p.ready(move config, mut out)
+        }
+        "session/set_config_option" => out.events.push(.Options(ask.model.options(result)))
+        "session/prompt" => p.finish(ask.string(result, "stopReason"), mut out)
+        _ => {}
+    }
+}
+
+pub fn permission(call: std.json.Value) -> ask.Permission {
+    let kind = ask.string(call, "kind")
+    let change = kind is "edit" | "delete" | "move"
+    let check = ask.Permission { id: "", kind, tool: ask.string(call, "toolCallId"), otherwise: !change }
+    if change {
+        for loc in ask.array(call, "locations") {
+            if ask.field(loc, "path").as_str() is .Some(path) { check.paths.push(path.clone()) }
+        }
+        let raw = ask.field(call, "rawInput")
+        for key in ["path", "file_path", "filePath", "abs_path", "source", "destination", "target", "old_path", "oldPath", "new_path", "newPath"] {
+            if ask.field(raw, key).as_str() is .Some(path) { check.paths.push(path.clone()) }
+        }
+    }
+    check
+}
+
+pub fn respond(c: ask.Permission, allowed: bool, mut out: ask.Output) {
+    let option = if allowed { c.allow.clone() } else { c.deny.clone() }
+    let outcome = if option.is_empty() { r#"{"outcome":"cancelled"}"# } else { "{\"outcome\":\"selected\",\"optionId\":$option}" }
+    out.lines.push("{\"jsonrpc\":\"2.0\",\"id\":${c.id},\"result\":{\"outcome\":$outcome}}")
+}
+
+priv fn update(v: std.json.Value, mut out: ask.Output) {
+    let kind = ask.string(v, "sessionUpdate")
+    let text = ask.string(ask.field(v, "content"), "text")
+    let id = ask.field(v, "toolCallId").as_str()
+    let done = ask.done(ask.string(v, "status"))
+    match kind {
+        "agent_message_chunk" => out.events.push(.Update(.Chunk(.Answer, text)))
+        "agent_thought_chunk" => out.events.push(.Update(.Chunk(.Thought, text)))
+        "user_message_chunk" => out.events.push(.Update(.Chunk(.Question, text)))
+        "tool_call" => out.events.push(.Update(.Tool(id, ask.field(v, "kind").as_str() ?? "other", ask.field(v, "title").as_str() ?? "Working", done)))
+        "tool_call_update" => out.events.push(.Update(.Change(id ?? "", ask.field(v, "title").as_str(), done)))
+        "config_option_update" => out.events.push(.Changed(ask.model.options(v)))
+        "mrow_declined" => {
+            let call = ask.field(v, "toolCall")
+            out.events.push(.Update(.Declined(ask.string(call, "toolCallId"), ask.string(call, "kind"), ask.string(v, "by") == "auto")))
+        }
+        _ => {}
+    }
+}
+
+priv fn pick(args: std.json.Value, prefix: str) -> str {
+    for option in ask.array(args, "options") {
+        if ask.string(option, "kind").starts_with(prefix) {
+            if option.get_view("optionId") is .Some(id) { return id.encode() }
+            return ""
+        }
+    }
+    ""
+}
+
+pub fn receive(mut p: ask.Protocol, v: std.json.Value, mut out: ask.Output) {
+    let method = ask.field(v, "method").as_str()
+    let args = ask.field(v, "params")
+    let session = ask.string(args, "sessionId")
+    if v.get_view("id") is .Some(id) {
+        if method is .Some(m) {
+            if m != "session/request_permission" {
+                let error = ask.quote("Mrow doesn’t offer $m.")
+                out.lines.push("{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},\"error\":{\"code\":-32601,\"message\":$error}}")
+                return
+            }
+            let check = permission(ask.field(args, "toolCall"))
+            check.id = id.encode()
+            check.allow = pick(args, "allow_once")
+            if check.allow.is_empty() { check.allow = pick(args, "allow") }
+            check.deny = pick(args, "reject")
+            out.checks.push(check)
+        } else if id.as_u64() is .Some(n) && p.acp.waiting.remove(n) is .Some(name) {
+            reply(mut p, name, v, mut out)
+        }
+    } else if method == .Some("session/update") && !session.is_empty() && session == p.start.session {
+        update(ask.field(args, "update"), mut out)
+    }
+}

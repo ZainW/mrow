@@ -1,0 +1,292 @@
+namespace mrow.ask
+
+priv fn doc_id(key: str) -> u64 { data.fnv1a(key).to_u64() }
+priv fn copy_id(id: str, n: u64) -> u64 { doc_id("copy-answer-$id-$n") }
+
+priv fn leave_chat(mut s: mrow.App) {
+    for id in s.images.documents.docs.keys() {
+        if s.chat_view.documents.contains(id) { mrow.markdown.forget(mut s.images.documents, id) }
+    }
+    for row in s.chat_view.page.rows {
+        if row is .Answer(a) { let _ = s.images.controls.copies.remove(copy_id(s.chat_view.page.id, a.id)) }
+    }
+    s.chat_view.documents.clear()
+    s.chat_view.walk = Walk {}
+    s.chat_view.failure = .None
+}
+
+priv fn segments(text: str) -> Vec<ask.proposals.Segment> {
+    if ask.proposals.has_comments(text) { ask.proposals.split(text) } else { [.Text(text.clone())] }
+}
+
+priv fn turn_answer(mut cache: ask.citations.Cache, chat: ask.Chat, rows: Vec<Row>, index: u64) -> str needs { std.sys.Fs } {
+    let parts: Vec<str> = []
+    let i = index + 1
+    while i > 0 {
+        i -= 1
+        if rows[i] is .Question(_, _) { break }
+        if rows[i] is .Answer(a) && entry(chat, a) is .Some(e) {
+            parts.push(data.trim(cache.expand(e.text, chat.folder())))
+        }
+    }
+    parts.reverse()
+    std.text.join(parts, "\n\n")
+}
+
+priv fn prepare_answers(mut s: mrow.App, id: str) needs { std.sys.Fs } {
+    let shown = s.chat_view.page.list.index.shown()
+    let end = std.num.min(shown.end, s.chat_view.page.rows.len())
+    for i in shown.first..end {
+        let .Answer(at) = s.chat_view.page.rows[i] else { continue }
+        let .Some(chat) = s.ask.chat(id) else { return }
+        let .Some(e) = entry(chat, at) else { continue }
+        let working = chat.phase != .Idle
+        let live = working && i + 1 == s.chat_view.page.entries
+        let n = e.id
+        let folder = chat.folder()
+        let parts = segments(e.text)
+        if ends_turn(s.chat_view.page.rows, i, working) {
+            let body = turn_answer(mut s.chat_view.citations, chat, s.chat_view.page.rows, i)
+            s.images.controls.bind(copy_id(id, n), "answer-$n", body)
+        }
+        for j in 0..parts.len() {
+            let .Some(item) = s.store.item(id) else { return }
+            let (key, source, serif) = match parts[j] {
+                .Text(t) => {
+                    let expanded = s.chat_view.citations.expand(t, folder)
+                    ("ask-$id-$n-$j", mrow.markdown.captioned(expanded), true)
+                }
+                .Comment(c) => {
+                    let key = c.key(id)
+                    ("proposal-$key", s.proposal_text(key, id, c), false)
+                }
+            }
+            let doc = mrow.markdown.Doc { key: key.clone(), base: item.project_url(), forge: item.forge, serif, streaming: live && serif }
+            let _ = s.chat_view.documents.insert(doc_id(key))
+            mrow.markdown.prepare(mut s, doc_id(key), move doc, source)
+        }
+    }
+}
+
+priv fn draft_comment(mut s: mrow.App, id: str, n: u64, mut fx: mrow.Fx) {
+    let .Some(copy) = s.images.controls.copies.lookup(copy_id(id, n)) else { return }
+    s.draft_mut(.Comment(id.clone())) { mut text =>
+        text = if data.is_blank(text) { copy.1.clone() } else { "${data.trim_end(text)}\n\n${copy.1}" }
+    }
+    mrow.detail.go(mut s, mut fx, .Composer)
+}
+
+priv fn answer(s: mrow.App, item: data.MergeRequest, working: bool, p: kit.Pal, e: ask.Entry, i: u64, width: f32, mut v: ui.View<mrow.Msg>, first_unposted_in_chat: || -> Option<str>) {
+    let last = i + 1 == s.chat_view.page.entries
+    let parts = segments(e.text)
+    let first: Option<str> = if parts.any({ part => part is .Comment(_) }) { first_unposted_in_chat() } else { .None }
+    let id = copy_id(item.id, e.id)
+    v.col("a-${e.id}", ui.Box { gap: 6.0 }) { mut v =>
+        v.col("content", ui.Box { gap: 6.0, pad: ui.Insets { left: 5.0 } }) { mut v =>
+            for j in 0..parts.len() {
+                match parts[j] {
+                    .Text(_) => {
+                        let doc = doc_id("ask-${item.id}-${e.id}-$j")
+                        let _ = mrow.markdown.markdown(mut v, s, p, doc, mrow.markdown.Options { width })
+                    }
+                    .Comment(c) => proposal_card(s, p, item, first, c, width, mut v)
+                }
+            }
+        }
+        if last && working {
+            v.col("live", ui.Box { pad: ui.Insets { left: 5.0, top: 2.0 } }) { mut v => spark(s, p, 14.0, true, mut v) }
+        }
+        else if ends_turn(s.chat_view.page.rows, i, working) {
+            let group = v.scope_id().child("buttons")
+            let here = s.focused
+            let visible = last || v.hover_within(v.scope_id()) || here == group.child("copy-answer-${e.id}") || here == group.child("comment-${e.id}")
+            // Zero opacity removes the whole group from the keyboard and accessibility trees.
+            let ink = p
+            if !visible {
+                ink.secondary = ui.Color.clear()
+                ink.tertiary = ui.Color.clear()
+                ink.green = ui.Color.clear()
+            }
+            v.row("buttons", ui.Box { w: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+                mrow.components.copy_button(mut v, s, ink, mrow.MAIN, id, if s.is_copied("answer-${e.id}") { "Copied" } else { "Copy Answer" })
+                v.row("copy-word-${e.id}", ui.Box { w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets { right: 5.0 } }) { mut v =>
+                    v.on_click(.Components(mrow.MAIN, .Copy(id)))
+                    v.decorative()
+                    kit.label(mut v, "word", "Copy", kit.sans(12.0, 400.0), ink.tertiary)
+                }
+                if !ask.proposals.has_comments(e.text) {
+                    let style = v.style(ui.Style { radius: 6.0, hover_bg: .Some(p.hover) })
+                    let why = "Put this answer in the ${item.forge.noun()}’s comment box, to edit and post"
+                    v.row("comment-${e.id}", ui.Box { style, w: .Hug, h: .Fixed(22.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
+                        kit.press(mut v, message(.Comment(e.id)), "Comment", 0u8, why)
+                        kit.icon(mut v, "icon", kit.icons.BUBBLE_TEXT, 11.0, ink.tertiary)
+                        kit.label(mut v, "word", "Comment", kit.sans(12.0, 400.0), ink.tertiary)
+                    }
+                    help(s, mut v, why)
+                }
+            }
+        }
+    }
+}
+
+pub enum CardAct { Edit(ui.Id), Done(ui.Id), Type(kit.EditAct), Post, Hold }
+pub fn card_action(s: mrow.App, item: data.MergeRequest, target: mrow.ProposalTarget) -> mrow.detail.ReviewAction {
+    if !item.is_open() || (target is .Whole(_) && !item.forge.drafts_general_comments()) { return .PostOnly(.None) }
+    if s.store.has_pending_review(item) { .AddToReview } else { .StartReview }
+}
+
+priv fn unposted(s: mrow.App, key: str) -> bool { s.proposal_states.lookup(key) is .None | .Some(.Failed) }
+
+priv fn find_card(s: mrow.App, chat: ask.Chat, key: str) -> Option<ask.proposals.Proposal> {
+    for e in chat.entries {
+        if e.kind != .Answer || !ask.proposals.has_comments(e.text) { continue }
+        for part in move ask.proposals.split(e.text) {
+            if part is .Comment(c) {
+                let k = c.key(chat.id)
+                if (key.is_empty() && unposted(s, k)) || k == key { return .Some(c.clone()) }
+            }
+        }
+    }
+    .None
+}
+
+priv fn first_unposted(s: mrow.App, chat: ask.Chat) -> Option<str> {
+    let c = find_card(s, chat, "")?
+    .Some(c.key(chat.id))
+}
+
+priv fn edit_card(mut s: mrow.App, id: str, key: str, move act: CardAct, mut fx: mrow.Fx) {
+    let .Some(chat) = s.ask.chat(id) else { return }
+    let .Some(c) = find_card(s, chat, key) else { return }
+    if c.open || !unposted(s, key) { return }
+    match move act {
+        .Post => s.post_proposal(key, id, c)
+        .Hold => s.hold_proposal(key, id, c)
+        .Edit(field) => {
+            let text = s.proposal_text(key, id, c)
+            s.proposal_edits.insert(key.clone(), text.clone())
+            s.chat_view.edits.insert(key.clone(), kit.Editor.of(move text))
+            let _ = s.proposal_editing.insert(key.clone())
+            mrow.landing.on(mut s, mrow.MAIN, field, .Off)
+        }
+        .Done(button) => {
+            let _ = s.proposal_editing.remove(key)
+            mrow.landing.on(mut s, mrow.MAIN, button, .On)
+        }
+        .Type(event) => {
+            let .Some(editor) = s.chat_view.edits.remove(key) else { return }
+            let change = editor.apply(move event)
+            if data.spelling.on(s.store.prefs) {
+                let field = "proposal-edit-$key"
+                let now = s.now.to_f64() / 1.0e9
+                let pos = (editor.anchor, editor.caret)
+                if change.changed { let _ = s.spelling.watch.observe(field, s.proposal_text(key, id, c), pos, now) }
+                let _ = s.spelling.watch.observe(field, editor.text, pos, now)
+            }
+            if change.changed { s.proposal_edits.insert(key.clone(), editor.text.clone()) }
+            fx.edited(mrow.MAIN, change)
+            if !change.copy.is_empty() { fx.push(.Copy(mrow.MAIN, change.copy.clone())) }
+            s.chat_view.edits.insert(key.clone(), move editor)
+        }
+    }
+}
+
+priv fn place(item: data.MergeRequest, c: ask.proposals.Proposal, target: mrow.ProposalTarget) -> (str, str) {
+    match target {
+        .Waiting => ("On ${short(c.path.clone() ?? "")} line ${c.line ?? 0}", "")
+        .Line(file, line) => ("On ${short(file.new_path)} line ${line.new_number ?? line.old_number ?? 0}", "")
+        .Whole(missed) => {
+            let warning = match missed {
+                .None => ""
+                .Some((path, .Some(n))) => "Line $n of ${short(path)} isn’t in the diff, so this posts on the ${item.forge.noun()} with its place written in."
+                .Some((path, .None)) => "It names ${short(path)} but no line, so it posts on the ${item.forge.noun()} with the file written in."
+            }
+            ("On ${item.reference()}", move warning)
+        }
+    }
+}
+
+priv fn proposal_card(s: mrow.App, p: kit.Pal, item: data.MergeRequest, leading: Option<str>, c: ask.proposals.Proposal, width: f32, mut v: ui.View<mrow.Msg>) {
+    let key = c.key(item.id)
+    let state = s.proposal_states.lookup(key)
+    let done = state is .Some(.Posted) | .Some(.Held)
+    let editing = s.proposal_editing.contains(key) && !done
+    let target = s.proposal_target(item.id, c)
+    let (where, warning) = place(item, c, target)
+    let waiting = target is .Waiting
+    let action = card_action(s, item, target)
+    let adds = action == .AddToReview
+    let status = if c.open { "Drafting…" } else { match state {
+        .None => if waiting { "Loading the diff…" } else { "Not posted" }
+        .Some(.Posting) => "Posting…"
+        .Some(.Posted) => "Posted to ${item.forge.name()}"
+        .Some(.Holding) => "Adding to your review…"
+        .Some(.Held) => "In your review"
+        .Some(.Failed) => "Couldn’t post"
+    } }
+    let tint = if done { p.green } else if state is .Some(.Failed) { p.red } else { p.tertiary }
+    let style = v.style(ui.Style { radius: 10.0, bg: .Some(kit.on(p.well, 0.55, p.paper)), border_w: 1.0, border: .Some(if done { kit.on(p.green, 0.35, p.paper) } else { p.strong_line }) })
+    v.col("proposal-$key", ui.Box { style }) { mut v =>
+        let field = v.scope_id().child("editing").child("proposal-edit-$key")
+        let button = v.scope_id().child("actions").child("edit-$key")
+        v.row("head", ui.Box { h: .Fixed(30.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            kit.icon(mut v, "icon", kit.icons.BUBBLE_TEXT, 11.0, p.accent)
+            let ty = kit.sans(12.0, kit.MEDIUM)
+            let room = width - 53.0 - kit.width_of(mut v, status, kit.sans(12.0, 400.0)) - (if done { 17.0 } else { 0.0 })
+            let title = kit.fit_end(mut v, "Draft comment · $where", ty, room)
+            kit.label(mut v, "title", title, ty, p.secondary)
+            v.spacer("gap", .Fill, .Hug)
+            if done { kit.icon(mut v, "check", kit.icons.CHECK, 11.0, tint) }
+            kit.label(mut v, "status", status, kit.sans(12.0, 400.0), tint)
+        }
+        kit.rule(mut v, p, "rule")
+        if editing && s.chat_view.edits.get_view(key) is .Some(edit) {
+            v.col("editing", ui.Box { gap: 6.0, pad: ui.Insets.xy(8.0, 8.0) }) { mut v =>
+                let look = kit.EditorLook { label: "The comment, as it will be posted", placeholder: "The comment, as it will be posted",
+                    width: width - 16.0, pad: 10.0, min_rows: 4u32, max_rows: 16u32 }
+                editor_field(s, mut v, p, "proposal-edit-$key", edit, look, { move a => message(.Card(key.clone(), .Type(move a))) }, .Some(key.clone()))
+                if edit.preedit.is_empty() {
+                    v.on_key(.Enter, ui.Mods { cmd: true }, message(.Card(key.clone(), if adds { .Hold } else { .Post })))
+                    v.on_key(.Escape, ui.Mods {}, message(.Card(key.clone(), .Done(button))))
+                }
+                let hint = if adds { "⌘↩ to add to your review" } else { "⌘↩ to post" }
+                kit.line(mut v, "hint", mrow.components.keys("$hint · esc to finish", s.mac_keys), kit.sans(12.0, 400.0), p.tertiary, .Fill)
+            }
+        } else {
+            v.col("body", ui.Box { pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
+                let _ = mrow.markdown.markdown(mut v, s, p, doc_id("proposal-$key"), mrow.markdown.Options { width: width - 24.0 })
+            }
+        }
+        if !done && !warning.is_empty() {
+            v.col("warning", ui.Box { pad: ui.Insets { left: 12.0, right: 12.0, bottom: 10.0 } }) { mut v =>
+                let warning_style = v.style(ui.Style { radius: 8.0, bg: .Some(p.state_bg(p.amber)), border_w: 1.0, border: .Some(p.state_border(p.amber)) })
+                v.row("notice", ui.Box { style: warning_style, gap: 10.0, pad: ui.Insets.xy(13.0, 11.0) }) { mut v =>
+                    kit.icon(mut v, "glyph", kit.icons.WARNING, 16.0, p.amber)
+                    let _ = kit.para(mut v, "why", warning, kit.sans(12.0, 400.0).lines(1.4), p.secondary, width - 76.0)
+                }
+            }
+        }
+        if !c.open && unposted(s, key) {
+            let enabled = !waiting && s.store.busy.is_none() && !data.is_blank(s.proposal_text(key, item.id, c))
+            let first = leading is .Some(k) && k == key
+            v.row("actions", ui.Box { pad: ui.Insets { left: 12.0, right: 12.0, bottom: 10.0 }, gap: 8.0, align: .Center }) { mut v =>
+                v.spacer("gap", .Fill, .Hug)
+                let edit = kit.ActionButton { glyph: .Some(kit.icons.PENCIL_SQUARE), title: if editing { "Done" } else { "Edit" } }
+                mrow.components.action_button(mut v, p, "edit-$key", edit, message(.Card(key.clone(), if editing { .Done(button) } else { .Edit(field) })))
+                for hold in [!adds, adds] {
+                    if hold && action is .PostOnly(_) { continue }
+                    let title = if hold { if adds { "Add to Review" } else { "Start a Review" } }
+                        else if state is .Some(.Failed) { "Try Again" } else if adds { "Post Now" } else { "Post" }
+                    let name = if hold { "hold-$key" } else { "post-$key" }
+                    let glyph: Option<kit.Icon> = if hold == adds { .Some(kit.icons.BUBBLE_TEXT) } else { .None }
+                    let b = kit.ActionButton { glyph, title: move title, prominent: first && hold == adds, enabled }
+                    mrow.components.action_button(mut v, p, name, b, message(.Card(key.clone(), if hold { .Hold } else { .Post })))
+                    let help = if !hold { "Post this comment to ${item.forge.name()} as you" }
+                        else if adds { "Add this comment to your pending review on ${item.forge.name()}. It posts when you finish the review." }
+                        else { "Start a review on ${item.forge.name()} with this comment. It posts when you finish the review." }
+                    kit.tip(mut v, s.tips, help, [], { move act => mrow.Msg.Frame(mrow.MAIN, .Tip(move act)) })
+                }
+            }
+        }
+    }
+}

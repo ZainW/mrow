@@ -1,0 +1,231 @@
+namespace mrow.scenes
+
+pub fn names() -> Vec<str> {
+    let registry = """
+        to-review changes since-review overview-first overview-return changes-reading changes-stacked guide
+        comparison functions guide-ask impact diff-inline diff-split hunk-mark hunk-mark-split discussion
+        load-failed head-moved unplaced-draft approve-waits approve-draft approve-failed start-file thread-line
+        thread-line-inline thread-line-split thread-fold thread-fold-inline thread-fold-split thread-keys talk-keys
+        file-keys submit-review review-outbox review-outbox-earlier review-outbox-many review-outbox-one
+        review-outbox-mine review-outbox-mine-summary edit-draft edit-comment delete-comment tabs tabs-overflow
+        tabs-reorder tabs-reorder-overflow line-comment composer-spellcheck files-hidden line-range
+        line-range-thread reviewed done mine mine-stack review-stack snoozed snoozed-folded snooze-date
+        snooze-date-command waiting mine-snoozed mine-open mine-confirm mine-merging mine-work mine-waiting
+        mine-quiet reviewers reviewers-favourites mine-ready mine-unasked edit-request mine-rebase mine-close inbox
+        inbox-grouped inbox-mine inbox-empty palette palette-query github all-accounts all-accounts-mine
+        all-accounts-palette all-accounts-offline queue-crowded footer-full empty queue-loading slowed-down
+        first-run first-run-one no-sidebar settings settings-queue settings-notifications settings-ask
+        settings-appearance settings-updates settings-accounts-long settings-experimental-on whats-new-long toast
+        toast-stack toast-over-sheet toast-over-panel tooltip tooltip-custom update changes-filtered
+        changes-filtered-thread changes-filtered-narrow changes-filter-open changes-exports changes-filtered-empty
+        settings-experimental settings-shortcuts find-changes find-empty find-discussion big-diff big-diff-viewed
+        changes-tree-cursor changes-file-filter huge-diff commits commits-fresh commits-partial diff-context ask
+        ask-chat ask-review hunk-ask ask-edit ask-edit-new ask-steer ask-comment ask-long ask-bench bench pipeline
+        pipeline-mine pipeline-log-search whats-new whats-new-latest whats-new-inline whats-new-split
+        whats-new-commits whats-new-revisit whats-new-threads whats-new-finish whats-new-accounts lightbox
+        lightbox-thread lightbox-diagram image-diff image-diff-swipe image-diff-onion image-diff-added
+        image-diff-svg image-diff-loading image-diff-failed insights insights-hover insights-empty insights-quiet
+        hover-reference hover-person window-review window-review-changes window-review-find window-review-gone
+        """
+    registry.trim().replace("\n", " ").split(" ")
+}
+
+@derive(Copy)
+pub enum Status { Ready, Unknown }
+
+pub fn prepare(mut app: mrow.App, name: str) -> Status fails { data.Failed } {
+    if name.is_empty() { return .Ready }
+    if !names().contains(name) { return .Unknown }
+    apply(mut app, setup(name, data.Date.from_seconds(1797955200))?)
+    .Ready
+}
+
+@derive(Copy, Eq)
+pub enum Tab { Overview, Changes, Conversation }
+@derive(Eq)
+pub enum Jump { Tab(Tab), File(u64), Hunk(u64, u64), Gap(u64, u64), Line(str), Thread(str) }
+pub enum Comment {
+    Line { file: str, index: u64 }
+    Range { file: str, start: u64, end: u64 }
+    Unplaced { path: str, line: i64 }
+    EditPending(i64)
+    EditPosted(str, i64)
+    Delete(str, i64)
+}
+@derive(Copy, Eq)
+pub enum Confirm { Stack, Ready, Close }
+@derive(Copy, Eq)
+pub enum SnoozeFrom { Row, Command }
+@derive(Copy, Eq)
+pub enum Settings { Accounts, Queue, Notifications, Ask, Appearance, Updates, Experimental, Shortcuts }
+@derive(Copy, Eq)
+pub enum Lightbox { Picture, Diagram }
+pub enum Hover { Request(str), Person(data.Person) }
+pub enum Picture { Bytes(Vec<u8>), Loading, Failed(str), TooLarge }
+pub struct Find { pub tab: Tab, pub query: str, pub current: u64 }
+pub struct LogFind { pub key: str, pub query: str, pub current: u64 }
+pub struct Palette { pub query: str, pub pick: u64 }
+pub struct RequestEdit { pub title: str, pub description: str }
+pub struct Window { pub request: str, pub key: str, pub title: str, pub tab: Tab, pub find: Option<Find> = .None }
+pub struct Tour { pub release: data.releases.Release, pub chapter: Option<u64> = .None }
+
+pub struct Setup {
+    pub name: str
+    pub now: data.Date
+    pub store: data.Store
+    pub ask: ask.AskStore
+    pub ask_visible: bool = false
+    pub pending_jump: Option<Jump> = .None
+    pub picked_thread: Option<str> = .None
+    pub expanded_exports: Option<str> = .None
+    pub folders: Vec<str> = []
+    pub expand_all_folders: bool = false
+    pub file_cursor: Option<str> = .None
+    pub file_filter: str = ""
+    pub find: Option<Find> = .None
+    pub log_find: Option<LogFind> = .None
+    pub comment: Option<Comment> = .None
+    pub draft: str = ""
+    pub summary: str = ""
+    pub review_panel: bool = false
+    pub confirm: Option<Confirm> = .None
+    pub request_edit: Option<RequestEdit> = .None
+    pub people_filter: Option<str> = .None
+    pub snooze_date: Option<SnoozeFrom> = .None
+    pub sidebar_visible: bool = true
+    pub sidebar_width: Option<f64> = .None
+    pub detail_open: Option<str> = .None
+    pub inbox_open: bool = false
+    pub palette: Option<Palette> = .None
+    pub settings: Option<Settings> = .None
+    pub hostname: Option<str> = .None
+    pub glab_path: Option<str> = .None
+    pub shortcut_conflict: Option<(mrow.actions.Cmd, mrow.actions.Cmd)> = .None
+    pub update_version: Option<str> = .None
+    pub whats_new: Option<Tour> = .None
+    pub tip_held: Option<mrow.actions.Cmd> = .None
+    pub images: Vec<(data.images.Source, Picture)> = []
+    pub swipe: f64 = 0.5
+    pub onion: f64 = 0.5
+    pub lightbox: Option<Lightbox> = .None
+    pub insights: bool = false
+    pub pace_hover: Option<u64> = .None
+    pub hover: Option<(str, Hover)> = .None
+    pub window: Option<Window> = .None
+}
+
+pub fn setup(name: str, now: data.Date) -> Setup fails { data.Failed } {
+    setup_in(name, now, time.TimeZone.utc())?
+}
+
+pub fn setup_in(name: str, now: data.Date, move zone: time.TimeZone) -> Setup fails { data.Failed } {
+    let store = data.Store.new(data.Prefs {}, zone)
+    store.offline = true
+    let chat = ask.AskStore.new(store.prefs, "", true)
+    let s = Setup { name: name.clone(), now, store, ask: chat }
+    match name {
+        "bench" | "empty" => return s,
+        "queue-loading" => { s.store.is_loading = true; return s },
+        "first-run" | "first-run-one" => { first_run(mut s); return s },
+        "insights-empty" | "insights-quiet" => { insights(mut s); return s },
+        _ => {}
+    }
+    let q = mrow.fixtures.load(now)
+    // Rust's fixtures read the clock for each request, so GitLab's, made first, are a hair older.
+    // With both accounts in one list that settles which of two as old comes first.
+    for a in 0..q.accounts.len() {
+        if q.accounts[a].forge != .Gitlab { continue }
+        for i in 0..q.accounts[a].open.len() { a_hair_older(mut q.accounts[a].open[i]) }
+        for i in 0..q.accounts[a].done.len() { a_hair_older(mut q.accounts[a].done[i]) }
+    }
+    s.store.load_fixture(q.accounts, q.diffs, q.threads)
+    let visible = s.store.visible_items(now)
+    let item = s.store.at(visible[0]).to_owned()
+    seen(mut s, item.id)
+    s.store.select(.Some(item.id.clone()), now)
+    s.store.inbox = mrow.fixtures.events(now)
+    match name {
+        "to-review" => {},
+        "review-stack" => mrow.fixtures.review_stack(mut s.store),
+        "guide" | "guide-ask" | "comparison" | "functions" | "impact" => guide(mut s, item)?,
+        "overview-first" | "overview-return" | "changes-reading" | "changes-stacked" | "files-hidden" | "since-review" => revisit(mut s, item),
+        "insights" | "insights-hover" => insights(mut s),
+        "changes" | "changes-exports" | "head-moved" | "diff-inline" | "diff-split" | "hunk-mark" | "hunk-mark-split"
+        | "discussion" | "start-file" | "thread-line" | "thread-line-inline" | "thread-line-split" | "thread-fold"
+        | "thread-fold-inline" | "thread-fold-split" | "thread-keys" | "talk-keys" | "file-keys"
+        | "line-range-thread" => detail(mut s, item),
+        "approve-waits" | "approve-draft" | "approve-failed" => approval(mut s, item.id),
+        "unplaced-draft" | "edit-draft" | "edit-comment" | "delete-comment" | "line-comment" | "composer-spellcheck"
+        | "line-range" | "submit-review" => comment(mut s, item.id),
+        "review-outbox" | "review-outbox-earlier" | "review-outbox-many" | "review-outbox-one"
+        | "review-outbox-mine" | "review-outbox-mine-summary" => outbox(mut s, item.id),
+        "tabs" | "tabs-overflow" | "tabs-reorder" | "tabs-reorder-overflow" => tabs(mut s),
+        "changes-filtered" | "changes-filtered-thread" | "changes-filtered-narrow" | "changes-filter-open"
+        | "changes-filtered-empty" => filtered(mut s, item.id),
+        "find-changes" | "find-empty" | "find-discussion" => find(mut s),
+        "big-diff" | "big-diff-viewed" | "changes-tree-cursor"
+        | "changes-file-filter" | "huge-diff" => big(mut s, item),
+        "commits" | "commits-fresh" | "commits-partial" => commits(mut s, item),
+        "diff-context" => context(mut s, item),
+        "load-failed" | "ask" | "ask-chat" | "ask-review" | "hunk-ask" | "ask-edit" | "ask-edit-new"
+        | "ask-steer" | "ask-comment" | "ask-long" | "ask-bench" => conversation(mut s),
+        "reviewed" => s.store.set_mode(.Reviewed, now),
+        "done" => s.store.set_mode(.Done, now),
+        "snoozed" | "snoozed-folded" | "snooze-date" | "snooze-date-command" | "waiting" | "mine-snoozed" => snoozes(mut s),
+        "mine" | "mine-stack" | "mine-open" | "mine-confirm" | "mine-merging" | "mine-work" | "mine-waiting"
+        | "mine-quiet" | "reviewers" | "reviewers-favourites" | "mine-ready" | "mine-unasked" | "edit-request"
+        | "mine-rebase" | "mine-close" => mine(mut s),
+        "inbox" | "inbox-grouped" | "inbox-mine" | "inbox-empty" => inbox(mut s),
+        "palette" => s.palette = .Some(Palette { query: "", pick: 0 }),
+        "palette-query" => s.palette = .Some(Palette { query: "ex", pick: 1 }),
+        "github" | "slowed-down" => {
+            s.store.switch_forge(.Github, now)
+            if name == "slowed-down" { slowdown(mut s, .Github) }
+        },
+        "all-accounts" | "all-accounts-mine" | "all-accounts-palette" | "all-accounts-offline"
+        | "queue-crowded" | "footer-full" => combined(mut s),
+        "no-sidebar" => s.sidebar_visible = false,
+        "settings" | "settings-queue" | "settings-notifications" | "settings-ask" | "settings-appearance"
+        | "settings-updates" | "settings-accounts-long" | "settings-experimental-on" | "settings-experimental"
+        | "settings-shortcuts" | "update" => settings(mut s),
+        "toast" | "toast-stack" | "toast-over-sheet" | "toast-over-panel" | "tooltip" | "tooltip-custom" => messages(mut s),
+        "pipeline" | "pipeline-mine" | "pipeline-log-search" => pipeline(mut s),
+        "whats-new" | "whats-new-latest" | "whats-new-long" | "whats-new-inline" | "whats-new-split"
+        | "whats-new-commits" | "whats-new-revisit" | "whats-new-threads" | "whats-new-finish"
+        | "whats-new-accounts" => tour(mut s)?,
+        "lightbox" | "lightbox-thread" | "lightbox-diagram" => lightbox(mut s, item),
+        "image-diff" | "image-diff-swipe" | "image-diff-onion" | "image-diff-added"
+        | "image-diff-svg" | "image-diff-loading" | "image-diff-failed" => pictures(mut s, item),
+        "hover-reference" | "hover-person" => hover(mut s, item),
+        "window-review" | "window-review-changes" | "window-review-find" | "window-review-gone" => window(mut s, item.id),
+        _ => fail data.Failed.new("Unknown scene: $name"),
+    }
+    s
+}
+
+priv fn a_hair_older(mut m: data.MergeRequest) {
+    m.requested_at = m.requested_at.plus(-1)
+    m.first_requested_at = m.first_requested_at.plus(-1)
+}
+
+priv fn seen(mut s: Setup, id: str) { s.store.last_seen.insert(id.clone(), s.now.plus(-90 * data.MINUTE_MS).seconds().to_f64()) }
+
+priv fn select(mut s: Setup, iid: str) {
+    let rows = if s.store.mode == .Mine { s.store.mine_view() } else { s.store.open_view() }
+    for p in rows {
+        if s.store.at(p).iid == iid {
+            let id = s.store.at(p).id.clone()
+            if s.name == "mine-work" { seen(mut s, id) }
+            s.store.select(.Some(id), s.now)
+            return
+        }
+    }
+}
+
+priv fn files(s: Setup, id: str) -> Vec<data.FileDiff> {
+    if s.store.diffs.lookup(id) is .Some(.Loaded(list)) { list.clone() } else { [] }
+}
+
+priv fn threads(s: Setup, id: str) -> Vec<data.Discussion> {
+    if s.store.discussions.lookup(id) is .Some(.Loaded(list)) { list.clone() } else { [] }
+}

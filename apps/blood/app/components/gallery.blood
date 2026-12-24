@@ -1,0 +1,321 @@
+namespace mrow.gallery
+
+priv const SAMPLE: str = r#"## Review notes
+
+The **export** reads from the *replica*. See !88, #12, @robin and [the export guide](docs/export.md).
+
+- [x] Check the `cursor`.
+- [ ] Read the last batch.
+
+> [!NOTE]
+> A short batch can be the last one.
+
+> The primary still has the previous count.
+
+```rust
+let rows = replica.rows(ledger, cursor, batch)?;
+writer.write_all(&rows)?;
+```
+
+```diff
+-    limit.min(500)
++    limit.clamp(1, 2000)
+```
+
+| Batch | Rows read | Held for |
+| :--- | ---: | :---: |
+| First | 5,000 | 40 ms |
+| Last | 312 | 9 ms |
+
+<details open><summary>Export progress</summary>
+
+1. Check ~~every~~ the last batch.
+2. Compare the totals.
+
+</details>
+
+---
+
+```mermaid
+sequenceDiagram
+    Queue->>Replica: read batch
+```
+"#
+
+priv struct Page {
+    priv app: mrow.App
+    priv name: str
+    priv longest: u64 = 0
+    priv checks: Vec<ui.ImageId> = []
+}
+
+priv fn load(name: str, dark: bool) -> Page fails { data.Failed } {
+    let now = data.Date.from_seconds(1772539200)
+    let app = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    app.wall = now
+    app.dark = dark
+    app.images.begin()
+    app.images.in_window(0)
+    let q = mrow.fixtures.load(now)
+    let item: view data.MergeRequest = q.accounts[0].open[0]
+    let doc = mrow.markdown.Doc { key: "comment", serif: false, base: item.project_url(), in_thread: true }
+    if name == "overview-first" {
+        let s = mrow.scenes.setup(name,now)?
+        if s.store.selected() is .Some(m) {
+            mrow.markdown.prepare(mut app,8,mrow.markdown.Doc { key: "overview", serif: true, size: 16.0, ..doc.clone() },m.description)
+        }
+    }
+    let longest = ""
+    for key in q.threads.keys() {
+        let .Some(threads) = q.threads.get_view(key) else { continue }
+        for t in threads.view_of() {
+            for n in t.notes {
+                if n.body.len() > longest.len() { longest = n.body.clone() }
+                if key == item.id && n.id == 3 { mrow.markdown.prepare(mut app, 1, doc.clone(), n.body) }
+                if key == item.id && n.id == 2 {
+                    mrow.markdown.prepare(mut app, 2, mrow.markdown.Doc { key: "inline", ..doc.clone() }, n.body)
+                }
+            }
+        }
+    }
+    let shots = mrow.fixtures.screenshots_thread(now)
+    for thread in [shots.clone(),mrow.fixtures.read_thread(now),mrow.fixtures.references_thread(now),mrow.fixtures.inbox_reply(now)] {
+        for n in thread.notes { if n.body.len() > longest.len() { longest = n.body.clone() } }
+    }
+    if name == "lightbox-thread" || name == "gallery" || name == "bench" {
+        for shot in mrow.fixtures.SCREENSHOTS {
+            if data.images.Source.resolve(shot.0, doc.base) is .Some(src) {
+                app.images.reads.insert(src.key(), .Bytes(std.bytes.of_str(shot.1)))
+            }
+        }
+        if name != "bench" {
+            mrow.markdown.prepare(mut app, 3, mrow.markdown.Doc { key: "shots", ..doc.clone() }, shots.notes[0].body)
+        }
+    }
+    if name == "ask-chat" || name == "ask-long" {
+        let s = mrow.scenes.setup(name,now)?
+        if s.ask.chat(item.id) is .Some(chat) {
+            for i in 0..chat.entries.len() {
+                let e: view ask.Entry = chat.entries[chat.entries.len()-1-i]
+                if e.kind is .Answer {
+                    mrow.markdown.prepare(mut app, 4, mrow.markdown.Doc { key: "answer" }, mrow.markdown.captioned(e.text))
+                    break
+                }
+            }
+        }
+    }
+    let release = mrow.fixtures.long_release()
+    if release.hero is .Some(hero) {
+        mrow.markdown.prepare(mut app, 5, mrow.markdown.Doc { key: "hero", serif: false, secondary: true, size: 13.0 }, hero.body)
+    }
+    if name == "bench" {
+        mrow.markdown.prepare(mut app, 6, mrow.markdown.Doc { key: "longest", ..doc.clone() }, longest)
+    }
+    if name == "gallery" {
+        let person = mrow.fixtures.people()[1].clone()
+        if mrow.components.avatar_url(person,app.store.prefs.hostname) is .Some(url) {
+            let src = data.images.Source.Web(url)
+            app.images.reads.insert(src.key(),.Bytes(mrow.fixtures.pictures()[3].2.clone()))
+            mrow.components.want_avatar(mut app,person)
+        }
+        app.images.controls.bind(1, "example", "src/export/job.rs")
+        mrow.markdown.prepare(mut app, 7, mrow.markdown.Doc { key: "example", ..doc.clone() }, SAMPLE)
+    }
+    Page { app, name: name.clone(), longest: longest.len() }
+}
+
+priv fn controls(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal) {
+    let send = mrow.Msg.Components(0,.Copy(1))
+    v.row("actions", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        for i in 0..4u64 {
+            let b = kit.ActionButton { title: "Approve", glyph: .Some(kit.icons.CHECK), prominent: i == 0,
+                enabled: i != 2, why: if i == 3 { "Loading changes" } else { "" }, icon_only: i == 1 }
+            mrow.components.action_button(mut v, p, "action-$i", b, send.clone())
+        }
+        kit.action_button(mut v, p, "continue", kit.ActionButton { title: "Continue", prominent: true }, send.clone())
+        mrow.components.copy_button(mut v, app, p, 0, 1, "Copy")
+        kit.count_pill(mut v, p, "count", "4", 16.0)
+        kit.chip(mut v, p, "branch", .None, "main", p.secondary, p.hover, true)
+    }
+    v.row("chrome", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        kit.chrome_button(mut v,p,"search",kit.ChromeButton { title: "Search", icon: .Some(kit.icons.SEARCH),
+            style: .Field, width: 200.0, keys: ["Ctrl","P"], keys_said: mrow.components.keys("⌘P",false) },send.clone())
+        kit.chrome_button(mut v,p,"tab",kit.ChromeButton { title: "Changes", style: .Text, on: true, strong: true, has_count: true, count: 3 },send.clone())
+        kit.chrome_button(mut v,p,"refresh",kit.ChromeButton { title: "Refresh", icon: .Some(kit.icons.REFRESH), spinning: true },send.clone())
+        kit.chrome_button(mut v,p,"inbox",kit.ChromeButton { title: "Inbox", icon: .Some(kit.icons.BELL), has_badge: true, badge: 123 },send.clone())
+        mrow.components.field_caps(mut v,p,"keys",["Ctrl","Shift","R"])
+    }
+    v.row("people", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        mrow.components.faces(mut v,app,p,"faces",mrow.fixtures.people(),22.0,3.0)
+        mrow.components.forge_mark(mut v,p,"lab",.Gitlab,22.0)
+        mrow.components.forge_mark(mut v,p,"hub",.Github,22.0)
+        mrow.components.forge_mark(mut v,p,"quiet",.Github,16.0,true)
+        mrow.components.pipeline_dot(mut v,p,"pipeline",.Running)
+        mrow.components.comment_count(mut v,p,"comments",3,true)
+        mrow.components.state_icon(mut v,p,"review",.Approved,16.0)
+        kit.progress_bar(mut v,p,"progress",0.65,90.0)
+    }
+    v.row("states",ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        let states: Vec<data.ReviewState> = [.Unreviewed,.ReviewStarted,.Reviewed,.RequestedChanges,.Unapproved,.Unknown]
+        for i in 0..states.len() { mrow.components.state_icon(mut v,p,"state-$i",states[i],16.0) }
+        mrow.components.comment_count(mut v,p,"read",1,false)
+        kit.count_pill_on_accent(mut v,p,"accent","3",16.0)
+        mrow.components.action_button(mut v,p,"waiting",kit.ActionButton { title: "Approve", icon_only: true,
+            glyph: .Some(kit.icons.SEAL_CHECK), why: "Loading changes" },send.clone())
+        kit.chrome_button(mut v,p,"disabled",kit.ChromeButton { title: "Refresh", icon: .Some(kit.icons.REFRESH), enabled: false },send.clone())
+        kit.chrome_button(mut v,p,"dot",kit.ChromeButton { title: "Updates", icon: .Some(kit.icons.BELL), dot: true },send.clone())
+        kit.progress_bar(mut v,p,"done",1.0,90.0)
+    }
+    let then = app.wall.plus(-2*data.HOUR_MS)
+    kit.label(mut v,"age","${mrow.components.short_time(then,app.wall,app.store.zone)} · ${mrow.components.long_date(then,app.store.zone)}",kit.sans(12.0,kit.MEDIUM),p.secondary)
+}
+
+priv fn column(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, key: str, checks: ui.ImageId) {
+    let st = v.style(ui.Style { bg: .Some(p.paper) })
+    v.col(key,ui.Box { w: .Fixed(640.0), h: .Fill, gap: 14.0, pad: ui.Insets.all(30.0), style: st }) { mut v =>
+        controls(mut v,app,p)
+        v.row("background",ui.Box { gap: 8.0, h: .Hug, align: .Center }) { mut v =>
+            v.image("checks",ui.Size { w: 16.0, h: 16.0 },checks)
+            kit.rule(mut v,p,"rule")
+        }
+        let _ = mrow.markdown.markdown(mut v,app,p,1,mrow.markdown.Options { width: 580.0 })
+        let .Some(d) = app.images.documents.docs.get_view(7) else { return }
+        let found = d.find("batch", data.find.Fold {})
+        let current: Option<data.find.Hit> = if found.is_empty() { .None } else { .Some(found[0]) }
+        let _ = mrow.markdown.markdown(mut v,app,p,7,mrow.markdown.Options { width: 580.0, current }, "batch")
+        let _ = mrow.markdown.markdown(mut v,app,p,3,mrow.markdown.Options { width: 580.0 })
+        mrow.components.message(mut v,p,"empty",.Some(kit.icons.TRAY),["No reviews waiting."],580.0)
+    }
+}
+
+priv fn draw(page: Page, mut v: ui.View<mrow.Msg>) {
+    let app: view mrow.App = page.app
+    if page.name == "gallery" {
+        v.row("gallery",ui.Box { h: .Fill }) { mut v =>
+            column(mut v,app,kit.Pal.new(false),"light",page.checks[0])
+            column(mut v,app,kit.Pal.new(true),"dark",page.checks[1])
+        }
+        return
+    }
+    let p = kit.Pal.new(app.dark)
+    if page.name == "comments" {
+        let bg = v.style(ui.Style { bg: .Some(p.paper) })
+        v.col("sheet",ui.Box { h: .Fill, style: bg }) { mut v =>
+            for i in 0..8u64 {
+                v.col_ix(i,ui.Box { w: .Fixed(640.0), h: .Fixed(300.0) }) { mut v =>
+                    let _ = mrow.markdown.markdown(mut v,app,p,100+i,mrow.markdown.Options { width: 640.0 })
+                }
+            }
+        }
+        return
+    }
+    let st = v.style(ui.Style { bg: .Some(if page.name == "whats-new-long" { p.elevated } else { p.paper }) })
+    v.col("sample",ui.Box { h: .Fill, style: st, gap: 12.0 }) { mut v =>
+        let (id,w) = match page.name {
+            "overview-first" => (8u64,640.0f32)
+            "discussion" => (1u64,580.0f32), "lightbox-thread" => (3u64,580.0f32),
+            "whats-new-long" => (5u64,372.0f32), "bench" => (6u64,580.0f32), _ => (4u64,368.0f32),
+        }
+        let _ = mrow.markdown.markdown(mut v,app,p,id,mrow.markdown.Options { width: w })
+        if page.name == "overview-first" {
+            mrow.components.avatar(mut v,app,p,"small",mrow.fixtures.people()[0],18.0)
+            mrow.components.avatar(mut v,app,p,"tomas",mrow.fixtures.people()[4],18.0)
+        }
+        if page.name == "discussion" {
+            let _ = mrow.markdown.markdown(mut v,app,p,2,mrow.markdown.Options { width: w })
+            mrow.components.avatar(mut v,app,p,"face",mrow.fixtures.people()[3],22.0)
+            mrow.components.avatar(mut v,app,p,"robin",mrow.fixtures.people()[0],22.0)
+            mrow.components.action_button(mut v,p,"approve",kit.ActionButton { title: "Approve…", glyph: .Some(kit.icons.CHECK) },.Components(0,.Waiting))
+            mrow.components.action_button(mut v,p,"wait",kit.ActionButton { title: "Approve", glyph: .Some(kit.icons.CHECK), why: "Loading changes" },.Components(0,.Waiting))
+        }
+        if page.name == "whats-new-long" {
+            kit.action_button(mut v,p,"continue",kit.ActionButton { title: "Continue", prominent: true },.Components(0,.Waiting))
+        }
+    }
+}
+
+priv layer Offline: ask.Wake { fn notify() {} }
+
+priv fn pictures(mut app: mrow.App) needs { std.tasks.Tasks, ask.Wake } {
+    let input = std.sync.Channel.unbounded<mrow.images.Decode>()
+    let output = std.sync.Channel.unbounded<mrow.images.Decoded>()
+    scope {
+        let worker = fork { mrow.images.worker(input,output) }
+        for job in move app.images.take_jobs(2.0) { if input.send(move job).is_err() { break } }
+        input.close()
+        worker.join_ok()
+    }
+    let _ = app.images.poll(input,output,2.0)
+    input.release()
+    output.release()
+}
+
+priv fn shot(path: str, name: str, dark: bool, args: [str]) -> u8 needs { ui.WindowHost, std.tasks.Tasks, ask.Wake, std.sys.Stdio }
+    fails { data.Failed } {
+    let page = load(name,dark)?
+    if name == "comments" {
+        for i in 3..args.len() {
+            mrow.markdown.prepare(mut page.app,97+i,mrow.markdown.Doc { key: "case$i", size: 16.0,
+                base: .Some("https://example.org/team/ledger"), in_thread: true },args[i])
+        }
+    }
+    pictures(mut page.app)
+    let (width,height) = if name == "gallery" { (1280.0f32,1600.0f32) } else if name == "comments" { (640.0f32,2400.0f32) } else { (640.0f32,700.0f32) }
+    let sh = ui.Window.open(width,height,"Mrow",.Light,.Headless { scale: .Retina2x })
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    if !kit.register_fonts(mut sh,"../desktop/assets/fonts","kit/assets/mrow-icons.ttf") { return 3 }
+    if name == "gallery" {
+        for theme in [false,true] { page.checks.push(sh.upload_image(mrow.images.checks(theme),2,2)) }
+    }
+    let _ = mrow.images.upload(mut page.app,0,mut sh)
+    let w = ui.Scene.open<mrow.Msg>(1024,width,height)
+    defer w.close()
+    kit.focus_ring(mut w,kit.Pal.new(dark))
+    w.prefer(.Instant)
+    for _i in 0..3u64 {
+        w.invalidate()
+        let kind = w.step_host_with(page,mut sh,draw)
+        let _ = sh.present_offscreen(mut w,kind,false)
+    }
+    if name == "bench" {
+        let samples: Vec<u64> = []
+        let layout: Vec<u64> = []
+        for _i in 0..30u64 {
+            w.invalidate()
+            let start = std.perf.now_ns()
+            let kind = w.step_host_with(page,mut sh,draw)
+            let laid = std.perf.now_ns()
+            assert !(kind is .Idle)
+            let _ = sh.present_offscreen(mut w,kind,false)
+            samples.push(std.perf.now_ns()-start)
+            layout.push(laid-start)
+        }
+        std.sys.Stdio.eprintln("layout and paint list ns: ${std.json.encode(layout)}")
+        std.sys.Stdio.eprintln("${page.longest} bytes, ${w.node_count()} nodes, ns: ${std.json.encode(samples)}")
+    }
+    for key in ["overview","small","tomas","comment","inline","face","robin","approve","wait","shots","answer","hero","continue","longest"] {
+        let root = ui.Id.root().child("sample").child(key)
+        if w.rect_of(root) is .Some(r) { std.sys.Stdio.eprintln("$key ${r.x} ${r.y} ${r.w} ${r.h}") }
+        for i in 0..8u64 {
+            if w.rect_of(root.index(i).child("box")) is .Some(r) { std.sys.Stdio.eprintln("$key-$i ${r.x} ${r.y} ${r.w} ${r.h}") }
+        }
+    }
+    page.app.images.begin()
+    for image in page.checks { sh.release_image(image) }
+    let _ = mrow.images.upload(mut page.app,0,mut sh)
+    page.app.images.finish()
+    mrow.markdown.forget(mut page.app.images.documents,7)
+    if sh.screenshot(path) { 0 } else { 5 }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost } {
+    provide { Offline } {
+        let args = std.os.args()
+        if args.is_empty() { return 1 }
+        let name = if args.len() > 1 { args[1].clone() } else { "gallery" }
+        try { shot(args[0],name,args.len()>2 && args[2]=="dark",args)? } catch {
+            data.Failed { message } => { std.sys.Stdio.eprintln(message); 4 }
+        }
+    }
+}

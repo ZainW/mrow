@@ -1,0 +1,256 @@
+namespace mrow.detail
+
+priv const PICK: str = "Press N to pick a thread to resolve."
+
+priv fn resolving(s: mrow.App) -> Result<bool, str> {
+    let .Some(item) = s.store.selected() else { return .Err(PICK.clone()) }
+    let .Some(pick) = picked_thread(s, item.id) else { return .Err(PICK.clone()) }
+    let .Some(ts) = s.store.threads(item.id) else { return .Err(PICK.clone()) }
+    let .Some(i) = ts.find_index({ t => t.id == pick }) else { return .Err(PICK.clone()) }
+    if takes_replies(ts[i]) && resolved(ts[i]) is .Some(done) {
+        if item.is_open() { return .Ok(done) }
+        return .Err("Threads on a request that isn’t open stay as they are.")
+    }
+    .Err("This thread can’t be resolved.")
+}
+
+pub fn cannot_resolve(s: mrow.App) -> Option<str> {
+    if resolving(s) is .Err(e) { .Some(move e) } else { .None }
+}
+
+pub fn picked_is_resolved(s: mrow.App) -> Option<bool> {
+    if resolving(s) is .Ok(done) { .Some(done) } else { .None }
+}
+
+@derive(Copy, Eq)
+pub enum Head { Bare, Place, Link }
+
+priv fn place(s: mrow.App, mut v: ui.View<mrow.Msg>, at: At, t: data.Discussion, pos: data.Position, head: Head, ranges: bool) {
+    let p = at.p
+    if head == .Bare {
+        if ranges && pos.lines() is .Some(r) {
+            v.col("range", ui.Box { pad: ui.Insets { top: 10.0, left: 14.0, right: 14.0, bottom: 0.0 } }) { mut v =>
+                range_caption(mut v, p, r.old_side, r.first, r.last)
+            }
+        }
+        return
+    }
+    let path = pos.new_path.clone() ?? pos.old_path.clone() ?? ""
+    if path.is_empty() { return }
+    let label = "$path${mrow.detail.outbox.line_label(pos, ranges) ?? ""}"
+    let style = v.style(ui.Style { bg: .Some(p.well), hover_bg: if head == .Link { .Some(p.hover) } else { .None } })
+    v.row("show-line", ui.Box { style, gap: 6.0, pad: ui.Insets.xy(14.0, 8.0), align: .Center }) { mut v =>
+        if head == .Link { kit.press_within(mut v, .DetailThreads(at.window, .Line(t.id.clone())), "Show $label in the changes", 0u8, "") }
+        kit.icon(mut v, "file", kit.icons.DOC_ARROW, 11.0, p.secondary)
+        let done = resolved(t) == .Some(true)
+        let width = at.width - 47.0 - (if done { 100.0 } else { 0.0 }) - (if head == .Link { 16.0 } else { 0.0 })
+        let ty = kit.mono(12.0, kit.REGULAR)
+        let used = std.num.min(kit.width_of(mut v, label, ty), std.num.max(1.0, width))
+        kit.line_head(mut v, "path", label, ty, p.secondary, used)
+        v.spacer("space", .Fill, .Fixed(1.0))
+        if done { kit.chip(mut v, p, "resolved", .Some(kit.icons.CHECK), "Resolved", p.green, ui.Color.clear(), false) }
+        if head == .Link { kit.icon_lit(mut v, "arrow", kit.icons.CHEVRON_RIGHT, 10.0, p.tertiary, p.text) }
+    }
+    if head == .Link { pointer_tip(mut v, s, at, "Show this line in the changes") }
+    kit.rule(mut v, p, "place-rule")
+}
+
+pub fn range_caption(mut v: ui.View<mrow.Msg>, p: kit.Pal, old: bool, first: i64, last: i64) {
+    kit.line(mut v, "line-range", mrow.detail.ranges.words(old, first, last), kit.sans(11.0, kit.MEDIUM).tabular(), p.secondary, .Hug)
+}
+
+priv fn foot(s: mrow.App, mut v: ui.View<mrow.Msg>, at: At, item: data.MergeRequest, t: data.Discussion, here: bool, bare: bool) {
+    let p = at.p
+    let st = v.style(ui.Style { hover_bg: .Some(p.hover) })
+    let button = ui.Box { style: st, h: .Fixed(32.0), gap: 6.0, pad: ui.Insets.xy(14.0, 0.0), align: .Center }
+    v.row("foot", ui.Box { align: .Center }) { mut v =>
+        v.row("reply", button) { mut v =>
+            kit.press_within(mut v, .DetailThreads(at.window, .Reply(t.id.clone())), "Reply", 0u8, if here { "R" } else { "" })
+            kit.icon(mut v, "i", kit.icons.UNDO, 11.0, p.secondary)
+            kit.face(mut v, "title", "Reply", kit.sans(12.0, kit.MEDIUM), p.secondary, p.secondary)
+            if here { kit.keycaps(mut v, p, "keys", ["R"], false) }
+        }
+        if item.is_open() && resolved(t) is .Some(done) {
+            if bare && done {
+                kit.line(mut v, "resolved", "Resolved", kit.sans(12.0, kit.REGULAR), p.secondary, .Hug)
+                v.spacer("gap", .Fixed(4.0), .Fixed(1.0))
+            }
+            v.row("resolve", ui.Box { w: .Hug, ..button }) { mut v =>
+                let title = if done { "Unresolve" } else { "Resolve" }
+                kit.press_within(mut v, .DetailThreads(at.window, .Resolve(t.id.clone())), "$title Thread", 0u8, if here { mrow.actions.keys_label(s, .ResolveThread) } else { "" })
+                kit.icon(mut v, "i", if done { kit.icons.UNDO_CIRCLE } else { kit.icons.CHECK }, 11.0, p.secondary)
+                kit.face(mut v, "title", title, kit.sans(12.0, kit.MEDIUM), p.secondary, p.secondary)
+            }
+            if here { tip_if_keys(mut v, s, at, if done { "Unresolve Thread" } else { "Resolve Thread" }, .ResolveThread) }
+        }
+    }
+}
+
+pub fn fresh(mut v: ui.View<mrow.Msg>, p: kit.Pal) {
+    v.row("fresh", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        let style = v.style(ui.Style { radius: 2.5, bg: .Some(p.accent) })
+        v.rect("dot", ui.Box { w: .Fixed(5.0), h: .Fixed(5.0), style })
+        kit.line(mut v, "new", "New", kit.sans(12.0, kit.SEMIBOLD), p.accent, .Hug)
+    }
+}
+
+priv fn pending(s: mrow.App, mut v: ui.View<mrow.Msg>, at: At) {
+    let p = at.p
+    let fill = if p.dark { p.accent_soft } else { kit.alpha(p.accent_soft, p.accent_soft.a * 2.0 / 3.0) }
+    let style = v.style(ui.Style { radius: 5.0, bg: .Some(fill) })
+    v.row("pending", ui.Box { style, w: .Hug, h: .Fixed(18.0), pad: ui.Insets.xy(6.0, 0.0), align: .Center }) { mut v =>
+        kit.line(mut v, "title", "Pending", kit.sans(11.0, kit.SEMIBOLD), p.accent, .Hug)
+    }
+    pointer_tip(mut v, s, at, "Only you can see this until you submit your review")
+}
+
+pub fn note_face(s: mrow.App, mut v: ui.View<mrow.Msg>, at: At, person: data.Person, size: f32, named: bool = true) {
+    mrow.components.avatar(mut v, s, at.p, "avatar-${person.username}", person, size, at.window, named, true)
+}
+
+pub fn prepare_notes(mut s: mrow.App, id: str) {
+    let version = s.store.threads_version(id)
+    let .Some(item) = s.store.item(id) else { return }
+    let .Some(ts) = s.store.threads(id) else { return }
+    if s.writing.notes.get_view(id) is .Some(kept) && kept.0 == version {
+        let sources: Vec<data.images.Source> = []
+        for t in ts {
+            for n in t.notes {
+                if !n.system && mrow.components.avatar_url(n.author,s.store.prefs.hostname) is .Some(url) {
+                    if data.images.Source.resolve(url,.None) is .Some(src) { sources.push(move src) }
+                }
+            }
+        }
+        for src in sources { let _ = mrow.images.side(mut s,src) }
+        return
+    }
+    let docs: Vec<(u64, mrow.markdown.Doc, data.Note)> = []
+    for t in ts {
+        let secondary = resolved(t) == .Some(true)
+        for n in t.notes {
+            if n.system { continue }
+            let doc = mrow.markdown.Doc { key: "note-${n.id}", base: item.project_url(), forge: item.forge, serif: false, in_thread: true, secondary }
+            docs.push((mrow.detail.find.note_id(n.id), move doc, n.clone()))
+        }
+    }
+    let keys: Vec<u64> = []
+    for (key, doc, n) in move docs {
+        keys.push(key)
+        mrow.components.want_avatar(mut s, n.author)
+        mrow.markdown.read(mut s, key, move doc, n.body)
+    }
+    if s.writing.notes.remove(id) is .Some(old) {
+        for key in old.1 { if !keys.contains(key) { mrow.markdown.forget(mut s.images.documents, key) } }
+    }
+    s.writing.notes.insert(id.clone(), (version, move keys))
+}
+
+priv fn body(s: mrow.App, mut v: ui.View<mrow.Msg>, at: At, n: data.Note, width: f32) {
+    let id = mrow.detail.find.note_id(n.id)
+    let (query, current) = mrow.detail.find.in_doc(s, id)
+    let _ = mrow.markdown.markdown(mut v, s, at.p, id, mrow.markdown.Options { window: at.window, width, current }, query)
+}
+
+priv fn note_view(s: mrow.App, mut v: ui.View<mrow.Msg>, at: At, item: data.MergeRequest, t: data.Discussion, n: data.Note) {
+    let p = at.p
+    let key = if n.pending { data.DraftKey.Edit(item.id.clone(), n.id) } else { data.DraftKey.Revise(item.id.clone(), t.id.clone(), n.id) }
+    let mine = s.store.wrote(item, n)
+    let editing = (n.pending || mine) && s.editing == .Some(key.clone())
+    let confirming = mine && s.confirm_delete == .Some((item.id.clone(), t.id.clone(), n.id))
+    let width = std.num.max<f32>(1.0, at.width - 60.0)
+    let style = v.style(ui.Style { bg: if n.pending { .Some(kit.on(p.accent, 0.05, p.paper)) } else { .None } })
+    let meta: f32 = if n.pending { 18.0 } else { 16.25 }
+    let actions = !editing && !confirming && ((n.pending && item.is_open()) || mine)
+    let lift = if actions { (kit.CHROME_HEIGHT - meta) / 2.0 } else { 0.0 }
+    let pad = ui.Insets { top: 14.0 - lift, ..ui.Insets.all(14.0) }
+    v.row("note-${n.id}", ui.Box { style, pad, gap: 10.0 }) { mut v =>
+        let over = mine && v.hover_within(v.scope_id())
+        v.col("face", ui.Box { w: .Hug, pad: ui.Insets { top: lift } }) { mut v =>
+            note_face(s, mut v, at, n.author, 22.0, false)
+            let _ = mrow.hover.person(mut v, s, at.window, "note-${t.id}-${n.id}", n.author, item)
+        }
+        v.col("content", ui.Box {}) { mut v =>
+            v.row("meta", ui.Box { gap: 6.0, align: .Center, h: .Fixed(meta + 2.0 * lift) }) { mut v =>
+                kit.line(mut v, "who", n.author.name, kit.sans(13.0, kit.SEMIBOLD), p.text, .Hug)
+                if n.pending { pending(s, mut v, at) }
+                else {
+                    kit.line(mut v, "ago", data.relative(n.created_at, s.wall), kit.sans(12.0, kit.REGULAR), p.tertiary, .Hug)
+                    pointer_tip(mut v, s, at, mrow.components.long_date(n.created_at, s.store.zone))
+                }
+                if s.store.is_fresh(item, n) { fresh(mut v, p); pointer_tip(mut v, s, at, "New since you last looked") }
+                if actions {
+                    v.spacer("space", .Fill, .Fixed(1.0))
+                    let enabled = s.store.busy.is_none() && !s.saving_note(item.id, t.id, n.id)
+                    let pair = v.scope_id().child("actions")
+                    let shown = n.pending || over || s.focused == pair.child("edit-${n.id}") || s.focused == pair.child("delete-${n.id}")
+                    // Fully transparent controls leave the keyboard route.
+                    let show = v.style(ui.Style { opacity: if shown { 1.0 } else { 0.002 }, hover_opacity: .Some(1.0) })
+                    v.row("actions", ui.Box { w: .Hug, gap: 2.0, style: show }) { mut v =>
+                        kit.chrome_button(mut v, p, "edit-${n.id}", kit.ChromeButton { title: "Edit", enabled, icon: .Some(kit.icons.PENCIL_SQUARE), icon_size: 13.0 },
+                            .DetailThreads(at.window, .Edit(t.id.clone(), n.id)))
+                        tip(mut v, s, at, "Edit")
+                        if n.pending || item.forge.deletes_note(t) {
+                            let title = if n.pending { "Delete from Review" } else { "Delete" }
+                            kit.chrome_button(mut v, p, "delete-${n.id}", kit.ChromeButton { title: title.clone(), enabled, icon: .Some(kit.icons.TRASH), icon_size: 13.0 },
+                                .DetailThreads(at.window, .Delete(t.id.clone(), n.id)))
+                            v.shared("delete-${n.id}")
+                            tip(mut v, s, at, title)
+                        }
+                    }
+                }
+            }
+            v.spacer("gap", .Fill, .Fixed(6.0 - lift))
+            if editing { mrow.detail.composer.view(s, mut v, at, key, "Edit your comment…", "Save", true, width) }
+            else { body(s, mut v, at, n, width) }
+            if confirming {
+                v.spacer("before-question", .Fill, .Fixed(10.0))
+                confirmation(s, mut v, at, t, n.id, width)
+            }
+        }
+    }
+}
+
+priv fn confirmation(s: mrow.App, mut v: ui.View<mrow.Msg>, at: At, t: data.Discussion, n: i64, width: f32) {
+    let only = !t.individual_note && t.notes.count({ note => !note.system }) == 1
+    let question = if only { "Delete this comment and its thread? This can’t be undone." } else { "Delete this comment? This can’t be undone." }
+    let p = at.p
+    let ty = kit.sans(13.0, kit.SEMIBOLD)
+    let buttons = 2.0 * 24.0 + 13.0 + 6.0 + 2.0 * 8.0 + kit.width_of(mut v, "Cancel", ty) + kit.width_of(mut v, "Delete", ty)
+    v.row("confirm-delete-$n", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        let _ = kit.para(mut v, "question", question, kit.sans(12.0, kit.REGULAR), p.secondary, std.num.max(1.0, width - buttons))
+        kit.action_button(mut v, p, "cancel", kit.ActionButton { title: "Cancel" }, .DetailThreads(at.window, .Cancel))
+        v.shared("cancel-delete-$n")
+        kit.action_button(mut v, kit.Pal { accent: p.red, ..p }, "delete",
+            kit.ActionButton { title: "Delete", glyph: .Some(kit.icons.TRASH), prominent: true, enabled: s.store.busy.is_none() },
+            .DetailThreads(at.window, .Confirm(t.id.clone(), n)))
+    }
+}
+
+pub fn thread_card(s: mrow.App, mut v: ui.View<mrow.Msg>, at: At, item: data.MergeRequest, t: data.Discussion, head: Head) {
+    let here = picked_thread(s, item.id) == .Some(t.id.clone())
+    let edge = if here { kit.on(at.p.accent, 0.55, at.p.paper) } else { at.p.strong_line }
+    let style = v.style(ui.Style { bg: .Some(at.p.paper), radius: 10.0, border: .Some(edge), border_w: 1.0, clip_children: true })
+    v.col("thread-${t.id}", ui.Box { style }) { mut v =>
+        let first = true
+        for n in t.notes {
+            if n.system { continue }
+            if first {
+                if n.position is .Some(pos) { place(s, mut v, at, t, pos, head, s.store.prefs.experimental_line_ranges) }
+            } else {
+                v.col("over-${n.id}", ui.Box { pad: ui.Insets { left: if n.pending { 0.0 } else { 46.0 }, right: 0.0, top: 0.0, bottom: 0.0 } }) { mut v =>
+                    kit.rule(mut v, at.p, "rule")
+                }
+            }
+            first = false
+            note_view(s, mut v, at, item, t, n)
+        }
+        if takes_replies(t) {
+            kit.rule(mut v, at.p, "foot-rule")
+            if s.is_replying(item, t) {
+                v.col("writing", ui.Box { pad: ui.Insets.all(10.0) }) { mut v =>
+                    mrow.detail.composer.view(s, mut v, at, .Reply(item.id.clone(), t.id.clone()), "Reply…", "Reply", true, at.width - 20.0)
+                }
+            } else { foot(s, mut v, at, item, t, here, head == .Bare) }
+        }
+    }
+}

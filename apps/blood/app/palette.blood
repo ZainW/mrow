@@ -1,0 +1,386 @@
+namespace mrow.palette
+
+pub struct State {
+    pub query: str = ""
+    pub pick: u64 = 0
+    pub open: bool = false
+    pub scroll: f32 = 0.0
+    held: bool = false
+    shown: bool = false
+    back: ui.Id = ui.NO_KEY
+}
+
+pub enum Msg {
+    Shown
+    Typed(str)
+    Move { key: ui.KeyIn, mods: ui.Mods, repeat: bool, room: f32 }
+    Rows(kit.RowsAct, f32)
+    Go
+    Run(u64)
+    Close
+}
+
+const KEY: str = "palette"
+const TOP: f32 = 96.0
+const WIDTH: f32 = 600.0
+const TALLEST: f32 = 460.0
+const HEAD: f32 = 48.0
+const FOOT: f32 = 33.0
+const ROW: f32 = 32.0
+const CAPTION: f32 = 27.0
+const INSET: f32 = 6.0
+const EDGE_FADE: f32 = 12.0
+const LIST_HEIGHT: f32 = 374.0
+const PAGE: u64 = (LIST_HEIGHT / ROW).to_u64() - 1
+const MOST_REQUESTS: u64 = 20
+const REFERENCE_CHAR: f32 = 7.2
+const REFERENCE_MOST: u64 = 12
+
+enum Entry {
+    Command(mrow.actions.Listed)
+    Request { id: str, reference: str, title: str, forge: data.Forge, mode: data.QueueMode, mark: bool }
+}
+
+fn Entry.key(e: Entry) -> str {
+    match e {
+        .Command(c) => "cmd-${c.id.id()}"
+        .Request { id, .. } => "go-$id"
+    }
+}
+
+priv fn letters(text: str) -> u64 {
+    let n: u64 = 0
+    for _ in text.chars() { n += 1 }
+    n
+}
+
+fn reference_width(list: [Entry]) -> f32 {
+    let longest: u64 = 0
+    for e in list { if e is .Request { reference, .. } { longest = std.num.max(longest, letters(reference)) } }
+    std.f32.ceil(std.num.min(longest, REFERENCE_MOST).to_f32() * REFERENCE_CHAR)
+}
+
+fn returns(on_request: bool) -> str { if on_request { "to open" } else { "to run" } }
+
+fn footer(mac: bool, move does: str) -> [(Vec<str>, str); 3] {
+    [(["↑", "↓"], "to choose"), ([if mac { "↩" } else { "Enter" }], does), ([if mac { "esc" } else { "Esc" }], "to close")]
+}
+
+fn list_rank(mode: data.QueueMode) -> u8 { match mode { .ToReview => 0u8, .Mine => 1u8, .Reviewed => 2u8, .Done => 3u8 } }
+
+fn search(s: mrow.App, query: str) -> Vec<(i32, data.Listed)> {
+    let pool = s.store.listed_everywhere()
+    let found: Vec<data.fuzzy.Match> = []
+    for index in 0..pool.len() {
+        let m: view data.MergeRequest = s.store.at(pool[index].item)
+        if data.fuzzy.found_fit(query, m) is .Some(score) {
+            found.push(data.fuzzy.Match { index, score, list: list_rank(pool[index].mode), updated: m.updated_at.seconds() })
+        }
+    }
+    data.fuzzy.ranked(mut found, MOST_REQUESTS)
+    [(m.score, pool[m.index]) for m in found]
+}
+
+fn commands(s: mrow.App, query: str, least: i32) -> Vec<mrow.actions.Listed> {
+    let all = mrow.actions.listed(s)
+    let found: Vec<data.fuzzy.Match> = []
+    for index in 0..all.len() {
+        if data.fuzzy.fit(query, all[index].title) is .Some(score) && score >= least { found.push(data.fuzzy.Match { index, score }) }
+    }
+    data.fuzzy.ranked(mut found, all.len())
+    [all[m.index].clone() for m in found]
+}
+
+fn entries(s: mrow.App) -> Vec<Entry> {
+    let query = if s.palette.open { data.trim(s.palette.query) } else { "" }
+    let requests: Vec<(i32, data.Listed)> = if query.is_empty() { [] } else { search(s, query) }
+    let strong = letters(query) >= 3 && !requests.is_empty() && requests[0].0 >= 4000
+    let out: Vec<Entry> = []
+    for c in commands(s, query, if strong { 2000 } else { std.i32.MIN }) { out.push(.Command(c.clone())) }
+    let mark = s.store.forges().len() > 1
+    for (_, one) in requests {
+        let m: view data.MergeRequest = s.store.at(one.item)
+        out.push(.Request { id: m.id.clone(), reference: m.reference(), title: m.title.clone(), forge: m.forge, mode: one.mode, mark })
+    }
+    out
+}
+
+fn picked(s: mrow.App, count: u64) -> u64 { if count == 0 { 0 } else { std.num.min(s.palette.pick, count - 1) } }
+
+fn empty_line(s: mrow.App, query: str) -> str {
+    let best: i32 = 0
+    let line = "Nothing in this list matches “$query”."
+    for (title, why) in mrow.actions.unavailable(s) {
+        let score = data.fuzzy.fit(query, title) ?? 0
+        if score >= 3000 && score > best {
+            best = score
+            line = "${if title.ends_with("…") { title[..title.len() - 3] } else { title[..] }} can’t run now. $why"
+        }
+    }
+    line
+}
+
+@derive(Copy, Eq)
+enum Line { Commands, GoTo, Entry(u64) }
+
+fn lines(list: [Entry]) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let first = list.find_index({ e => e is .Request { .. } })
+    if first is .Some(i) && i > 0 { out.push(.Commands) }
+    for i in 0..list.len() {
+        if first == .Some(i) { out.push(.GoTo) }
+        out.push(.Entry(i))
+    }
+    out
+}
+
+fn rows_of(lines: [Line], room: f32, at: f32) -> kit.Rows {
+    let n = lines.len()
+    let tall: Vec<f32> = []
+    let total: f32 = 0.0
+    for i in 0..n {
+        let h = (if lines[i] is .Entry(_) { ROW } else { CAPTION }) + (if i == 0 { INSET } else { 0.0 }) + (if i + 1 == n { INSET } else { 0.0 })
+        tall.push(h)
+        total += h
+    }
+    let none: Vec<bool> = []
+    let r = kit.Rows.new(tall, none)
+    r.set_view(std.num.min<f32>(total, room))
+    let _ = r.scroll_to(at)
+    r
+}
+
+fn room_in(window: f32) -> f32 { std.num.max<f32>(std.num.min<f32>(TALLEST, window - TOP - 16.0) - HEAD - FOOT - 2.0, ROW) }
+
+pub fn field_id() -> ui.Id { ui.key("root").child(KEY).child("layer").child("panel").child("palette-query").child("in").child("field").child("f") }
+
+pub fn toggle(mut s: mrow.App, mut fx: mrow.Fx) {
+    if s.palette.open { close(mut s, mut fx); return }
+    s.palette = State { open: true, back: s.focused }
+}
+
+fn close(mut s: mrow.App, mut fx: mrow.Fx) {
+    let back = s.palette.back
+    s.palette = State {}
+    if back != ui.NO_KEY {
+        fx.push(.FocusQuietly(back))
+        s.focused = back
+    }
+}
+
+priv fn run(mut s: mrow.App, index: u64, mut fx: mrow.Fx) {
+    let list = entries(s)
+    if index >= list.len() { return }
+    close(mut s, mut fx)
+    match list[index] {
+        .Command(c) => mrow.actions.dispatch(mut s, c.id, mut fx)
+        .Request { id, mode, .. } => {
+            if s.settings_open { mrow.settings.close(mut s) }
+            s.inbox_open = false
+            s.store.go_to(id, mode, s.wall)
+            if s.store.filter.is_empty() { s.filter = "" }
+        }
+    }
+}
+
+pub fn on(mut s: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    if !s.palette.open && !(m is .Typed(_)) { return }
+    match move m {
+        .Shown => if !s.palette.shown {
+            s.palette.shown = true
+            fx.push(.FocusQuietly(field_id()))
+        }
+        .Typed(text) => {
+            s.palette.query = move text
+            s.palette.pick = 0
+            s.palette.scroll = 0.0
+        }
+        .Move { key, mods, repeat, room } => {
+            let list = entries(s)
+            let at = picked(s, list.len())
+            let to = if s.palette.query.is_empty() { kit.list_key(key, mods, repeat, at, list.len(), PAGE) } else { kit.list_key_typing(key, mods, repeat, at, list.len(), PAGE) }
+            let .Some(next) = to else { return }
+            s.palette.pick = next
+            let shown = lines(list)
+            let r = rows_of(shown, room, s.palette.scroll)
+            if next == 0 { let _ = r.scroll_to(0.0) }
+            else if shown.find_index({ l => l == Line.Entry(next) }) is .Some(at) {
+                let top = r.top(at) - EDGE_FADE
+                let foot = r.top(at) + r.height(at) + EDGE_FADE
+                if top < r.offset() { let _ = r.scroll_to(top) } else if foot > r.offset() + r.view { let _ = r.scroll_to(foot - r.view) }
+            }
+            s.palette.scroll = r.offset()
+        }
+        .Rows(act, room) => {
+            if act is .Laid { .. } { return }
+            let r = rows_of(lines(entries(s)), room, s.palette.scroll)
+            r.held = s.palette.held
+            let _ = r.apply(move act)
+            s.palette.held = r.held
+            s.palette.scroll = r.offset()
+        }
+        .Go => {
+            let n = entries(s).len()
+            if n > 0 { run(mut s, picked(s, n), mut fx) }
+        }
+        .Run(key) => if entries(s).find_index({ e => e.key().hash() == key }) is .Some(i) { run(mut s, i, mut fx) }
+        .Close => close(mut s, mut fx)
+    }
+}
+
+pub fn view(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) {
+    let w = layout.window
+    let p = app.pal()
+    if !app.palette.shown { v.tell(.Palette(w, .Shown)) }
+    let vp = v.vp()
+    let list = entries(app)
+    let on = picked(app, list.len())
+    let most = room_in(vp.h)
+    let wide = std.num.min<f32>(WIDTH, vp.w - 32.0)
+    kit.modal(mut v, KEY, ui.Color.clear(), .Palette(w, .Close)) { mut v =>
+        v.col("layer", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { top: TOP } }) { mut v =>
+            let st = v.style(ui.Style { clip_children: true, radius: 12.0, ..kit.surface(p, kit.Raise.Panel) })
+            v.col("panel", ui.Box { w: .Fixed(wide), h: .Hug, style: st }) { mut v =>
+                v.describe_dialog()
+                v.name("Command Palette")
+                head(mut v, app, p, list, on, w, most)
+                kit.rule(mut v, p, "over")
+                body(mut v, app, p, list, on, w, wide, most)
+                kit.rule(mut v, p, "under")
+                foot(mut v, app, p, list.len() > 0 && list[on] is .Request { .. })
+            }
+        }
+    }
+}
+
+priv fn head(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, list: [Entry], on: u64, w: u64, most: f32) {
+    let noun = app.store.noun()
+    let choices = v.scope_id().child(if list.is_empty() { "palette-list" } else { "palette-scroll" })
+    v.row("palette-query", ui.Box { w: .Fill, h: .Fixed(HEAD), gap: 10.0, align: .Center, pad: ui.Insets { left: 16.0, right: 12.0 } }) { mut v =>
+        kit.icon(mut v, "glass", kit.icons.SEARCH, 14.0, p.tertiary)
+        let f = kit.Field {
+            label: "Search commands and ${noun}s", placeholder: "Run a command, or find a $noun by title or number"
+            height: 30.0, plain: true, ty: kit.sans(14.0, kit.REGULAR)
+            says: if list.is_empty() { empty_line(app, data.trim(app.palette.query)) } else { "" }
+        }
+        v.row("in", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            kit.text_input_with(mut v, p, "field", f, app.palette.query, { move text => mrow.Msg.Palette(w, .Typed(move text)) }) { mut v =>
+                v.aria(ui.Aria { controls: choices })
+                keys(mut v, w, app.palette.query.is_empty(), most)
+            }
+        }
+    }
+}
+
+priv fn keys(mut v: ui.View<mrow.Msg>, w: u64, empty: bool, room: f32) {
+    v.on_input { move e =>
+        let .Key { key, repeat } = e.kind else { return .Pass }
+        if key == .Enter { return .Send(.Palette(w, .Go)) }
+        if key == .Escape { return .Send(.Palette(w, .Close)) }
+        if key == .Tab { return .Take }
+        let theirs = if empty { kit.list_key(key, e.mods, repeat, 0, 1, PAGE) } else { kit.list_key_typing(key, e.mods, repeat, 0, 1, PAGE) }
+        if theirs.is_none() { return .Pass }
+        .Send(.Palette(w, .Move { key, mods: e.mods, repeat, room }))
+    }
+}
+
+priv fn body(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, list: [Entry], on: u64, w: u64, wide: f32, most: f32) {
+    let label = "Commands and ${app.store.noun()}s"
+    if list.is_empty() {
+        v.col("palette-list", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(INSET + 10.0, INSET + 8.0) }) { mut v =>
+            v.name(label)
+            v.role(.ListBox)
+            let _ = kit.para(mut v, "empty", empty_line(app, data.trim(app.palette.query)), kit.sans(13.0, kit.REGULAR), p.secondary, wide - 2.0 * (INSET + 10.0))
+        }
+        return
+    }
+    let shown = lines(list)
+    let r = rows_of(shown, most, app.palette.scroll)
+    r.held = app.palette.held
+    let references = reference_width(list)
+    v.stack("palette-scroll", ui.Box { w: .Fill, h: .Fixed(r.view) }) { mut v =>
+        v.name(label)
+        v.role(.ListBox)
+        kit.rows(mut v, p, "palette-list", r, kit.RowsLook { pin: false, thumb: app.palette.held || app.palette.scroll > 0.0 }, { move act => mrow.Msg.Palette(w, .Rows(move act, most)) }) { mut v, i, _ =>
+            row(mut v, app, p, list, shown, i, on, references, w)
+        }
+        edge(mut v, p, "top", r.offset(), true)
+        edge(mut v, p, "foot", r.total() - r.view - r.offset(), false)
+    }
+}
+
+priv fn edge(mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str, past: f32, top: bool) {
+    let h = std.num.min<f32>(past, EDGE_FADE)
+    if h < 0.5 { return }
+    v.col(key, ui.Box { w: .Fill, h: .Fill, justify: if top { .Start } else { .End } }) { mut v =>
+        v.decorative()
+        let (from, to) = if top { (p.elevated, kit.alpha(p.elevated, 0.0)) } else { (kit.alpha(p.elevated, 0.0), p.elevated) }
+        let st = v.style(ui.Style { gradient: .Some(ui.Gradient { from, to, vertical: true }), blocks_input: false })
+        v.rect("f", ui.Box { w: .Fill, h: .Fixed(h), style: st })
+    }
+}
+
+priv fn row(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, list: [Entry], shown: [Line], i: u64, on: u64, references: f32, w: u64) {
+    let pad = ui.Insets { left: INSET, right: INSET, top: if i == 0 { INSET } else { 0.0 }, bottom: if i + 1 == shown.len() { INSET } else { 0.0 } }
+    v.col("line", ui.Box { w: .Fill, h: .Hug, pad }) { mut v =>
+        match shown[i] {
+            .Commands => caption(mut v, p, "caption-commands", "Commands")
+            .GoTo => caption(mut v, p, "caption-go-to", "Go to")
+            .Entry(n) => entry_row(mut v, app, p, list, n, n == on, references, w)
+        }
+    }
+}
+
+priv fn caption(mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str, title: str) {
+    v.col(key, ui.Box { w: .Fill, h: .Fixed(CAPTION), pad: ui.Insets { left: 10.0, right: 10.0, top: 8.0, bottom: 4.0 } }) { mut v =>
+        kit.label(mut v, "t", title, kit.sans(12.0, kit.MEDIUM), p.tertiary)
+    }
+}
+
+fn said(app: mrow.App, e: Entry) -> str {
+    match e {
+        .Command(c) => if c.label.is_empty() { c.title.clone() } else { "${c.title}, ${c.label}" }
+        .Request { reference, title, forge, mode, mark, .. } => "Go to $reference, $title${if mark { ", ${forge.name()}" } else { "" }}, in ${mode.title()}"
+    }
+}
+
+fn cap_look(p: kit.Pal, on: bool) -> (ui.Color, ui.Color) { if on { (p.elevated, p.text) } else { (p.layer(3u8), p.secondary) } }
+
+priv fn entry_row(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, list: [Entry], n: u64, on: bool, references: f32, w: u64) {
+    let e = list[n]
+    let key = e.key()
+    let st = v.style(ui.Style { radius: 6.0, bg: if on { .Some(p.selected) } else { .None }, hover_bg: if on { .None } else { .Some(p.hover) } })
+    v.row(key, ui.Box { w: .Fill, h: .Fixed(ROW), align: .Center, style: st, pad: ui.Insets.xy(10.0, 0.0), gap: if e is .Command(_) { 12.0 } else { 8.0 } }) { mut v =>
+        v.role(.Option)
+        kit.press(mut v, .Palette(w, .Run(key.hash())), said(app, e), if on { ui.SELECTED } else { 0u8 }, "")
+        v.position(n + 1, list.len())
+        match e {
+            .Command(c) => {
+                kit.line(mut v, "title", c.title, kit.sans(13.0, kit.REGULAR), p.text, .Fill)
+                let look = cap_look(p, on)
+                if !c.keys.is_empty() { kit.keycaps_in(mut v, "keys", mrow.sidebar.caps(app, c.id), look.0, look.1) }
+            }
+            .Request { reference, title, forge, mode, mark, .. } => {
+                if mark { mrow.components.forge_mark(mut v, p, "mark", forge, 14.0) }
+                kit.line(mut v, "reference", reference, kit.mono(12.0, kit.MEDIUM), p.secondary, .Fixed(references))
+                kit.line(mut v, "title", title, kit.sans(13.0, kit.REGULAR), p.text, .Fill)
+                kit.label(mut v, "list", mode.title(), kit.sans(12.0, kit.REGULAR), p.tertiary)
+            }
+        }
+    }
+    if e is .Request { title, .. } { kit.tip(mut v, app.tips, title, []) { move act => .Frame(w, .Tip(move act)) } }
+}
+
+priv fn foot(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, on_request: bool) {
+    v.row("foot", ui.Box { w: .Fill, h: .Fixed(FOOT), gap: 14.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        for (caps, does) in footer(app.mac_keys, move returns(on_request)) {
+            v.row(does, ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                v.row("caps", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                    v.name(std.text.join(caps, " "))
+                    kit.keycaps(mut v, p, "k", caps, false)
+                }
+                kit.label(mut v, "does", does, kit.sans(12.0, kit.REGULAR), p.tertiary)
+            }
+        }
+    }
+}
