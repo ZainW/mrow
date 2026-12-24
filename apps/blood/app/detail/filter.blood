@@ -213,7 +213,7 @@ pub fn all_hidden(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg
     let kinds: Vec<str> = []
     for c in data.file_category.CATEGORIES { if filter.count(c) > 0 { kinds.push(c.counted(filter.count(c))) } }
     let threads = page.placed.on_hidden
-    let g = mrow.detail.slab(mut v, "edge", at.width, ui.Box { h: .Hug, pad: ui.Insets.xy(1.0, 0.0) }, .Middle, p.well, p.line)
+    let g = mrow.detail.slab(mut v, "edge", ui.Box { h: .Hug, pad: ui.Insets.xy(1.0, 0.0) }, .Middle, p.well, p.line)
     v.col("all-hidden", ui.Box { h: .Hug, align: .Center, pad: ui.Insets.xy(0.0, 28.0) }) { mut v =>
         kit.label(mut v, "title", if filter.files() == 1 { "The one file is hidden" } else { "All ${filter.files()} files are hidden" }, kit.sans(13.0, kit.MEDIUM).tabular(), p.text)
         if !kinds.is_empty() {

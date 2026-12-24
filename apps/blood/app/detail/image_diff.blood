@@ -470,7 +470,7 @@ priv fn message(mut v: ui.View<mrow.Msg>, r: Row, key: str, title: str, why: str
 }
 
 pub fn compare(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, f: u64) {
-    let layout = mrow.layout.frame(app, at.window, v.width())
+    let layout = mrow.layout.settled(app, at.window, v.width())
     if comparison(app, at.p, layout, f, at.width, mut v) { return }
     let list = mrow.detail.files_of(app, page)
     if f < list.len() && list[f].lines.is_empty() && mrow.detail.unshown(list[f]) is .Some(why) {

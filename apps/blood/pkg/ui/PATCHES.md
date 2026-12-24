@@ -51,7 +51,8 @@ was changed or left out", near the end, is the rest of that merge.
 - `motion/{book,presence}.blood`, `view.blood`, `step.blood`: nested
   layers ride a departing parent once. An exit inside a moving row follows
   its parent's position and clip. `View.slot_height` samples the spring for
-  its space alongside presence. A group can land instantly on a key press.
+  its space alongside presence. A group can land instantly on a key press,
+  with or without what was already leaving in it.
 - `motion/presence.blood`, `slab/memo.blood`: `View.cut_exit` lets an
   explicit dismissal skip a layer's timed exit. Headless scenes can set
   `presence_step` to sample spring poses at the end of a replay frame.
@@ -59,6 +60,9 @@ was changed or left out", near the end, is the rest of that merge.
   `View.presence` samples a group's entrance or exit at paint time, carrying
   velocity through a reversal. The departing rows keep their paint payloads
   outside the live declaration, so they leave layout and input immediately.
+- `motion/presence.blood`: `Presence.fades_over` keeps the fade to a part of the
+  movement, eased as Rune's opacity window is. A layer that turns back fades
+  evenly from the opacity it had.
 - `linux/shell_linux.{c,h}`, `linux/wayland_linux.c`: keep the left press serial for
   `xdg_toplevel_move`. Blood requests the move on a press in the header's empty space.
 - `window/core.blood`: expose `HostEvent.meta` so replay and the live window decode
@@ -827,22 +831,43 @@ field. All of it is on the Blood side.
 
 A draw could not learn where layout put anything, so nothing drawn could be sized or placed by
 another node, and a virtual list could not correct an estimated row height (`VList.measured`
-wants the scene's own tables, which only the loop that owns the scene has). Three calls, all in
+wants the scene's own tables, which only the loop that owns the scene has). Five calls, all in
 Blood:
 
 - `View.rect_of(id)` answers with the rect the last layout gave node `id`, if the draw before
   asked too. The first ask answers `.None`; the scene then draws once more, and again whenever an
   answer turns out wrong, four times in a row at most.
 - `View.size_of(id)` is the same for the size alone: the node moving asks for no further draw.
-  A list's rows are asked this way, so scrolling costs one draw.
+- `View.height_of(id)` is the same for the height alone. A list's rows are asked this way, so
+  scrolling costs one draw, and so does a list that only gets wider or narrower.
+- `View.fits(id, w)` says whether the node is at least `w` wide, and asks for a further draw only
+  when that changes.
 - `View.tell(msg)` sends `msg` to `on` once the frame is laid out, by the queue `Cmds.after` uses
   with no delay. A draw run to look something up (an input probe) tells nothing. A view an input
   drew ahead of its frame is reused for that frame, and what it told is sent then
   (`finalize_build_phase`): without that, a list first drawn by a message never learned its rows'
   heights.
 
-`kit.rows` is these three: it asks each built row's size, and tells its `Rows` when one differs
+`kit.rows` is two of these: it asks each built row's height, and tells its `Rows` when one differs
 from the index.
+
+While a size springs (`View.spring_size`) every frame has other answers. `rect_of` then waits for
+the spring to rest, and the limit of four doesn't count, so what asked is never left with an answer
+from halfway. `slide_asks_tests.blood`.
+
+## A box whose size springs is where layout puts it (`slab/motion.blood`, `motion/size.blood`)
+
+`View.spring_size` takes its curve from the style's `transition`, and a style with one also springs
+the node's place. Layout already moves such a box in every frame, so its place lagged behind itself:
+a pane at the right of a row came in over the gap its own slot was still opening. The curve of a
+node declared with `spring_size` is now the size's alone; `animate: true` still asks for both.
+`slide_asks_tests.blood`. In Blood.
+
+## A mark as wide as its group (`PaintRect.wide`; `gpu/paint_rect.blood`)
+
+A painted mark has the width the draw gave it. One under a whole row therefore needed a draw for
+each frame in which the row's width sprang. With `wide: true` it has the width layout gave the
+group. `paint_rect_tests.blood`. In Blood.
 
 ## A wheel passed on reaches the node under it (`step.blood`)
 
@@ -945,14 +970,14 @@ whole `Style` again: a tenth of a scroll frame on a page of memoised rows. The e
 style's `hash()` from when it was recorded (`MemoEntry.hashes`) and `Decl.intern_style_hashed`
 takes it. The slots a replay gets are the same ones. In Blood.
 
-## A size asked for with the height expected (`View.size_expecting`; `view.blood`)
+## A height asked for with the one expected (`View.height_of`; `view.blood`)
 
 `View.size_of` has no answer the first time a node is asked about, and the scene draws again to
 give it one. A list that asks of every row in view therefore drew the whole window twice for
 each row scrolled into it, though it already had the row's height and layout agreed.
-`v.size_expecting(id, h)` is the same question with what the draw takes the height to be: the
+`v.height_of(id, h)` is the question with what the draw takes the height to be: the
 first ask draws again only when layout made the node another height (by `height_units`, as a
-list compares). `size_expecting_tests.blood`. In Blood.
+list compares). `height_of_tests.blood`. In Blood.
 
 ## A hover change rebuilds only when an answer would change (`view.blood`, `step.blood`, `slab/memo.blood`)
 

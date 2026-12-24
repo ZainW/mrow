@@ -422,7 +422,7 @@ pub fn toolbar(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, 
 }
 
 pub fn annotation_surface(mut v: ui.View<mrow.Msg>, at: mrow.detail.At) -> ui.Group {
-    let g = mrow.detail.slab(mut v, "band", at.width, ui.Box { h: .Hug }, .Middle, at.p.well, at.p.strong_line)
+    let g = mrow.detail.slab(mut v, "band", ui.Box { h: .Hug }, .Middle, at.p.well, at.p.strong_line)
     v.role(.Group)
     g
 }

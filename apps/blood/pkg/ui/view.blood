@@ -49,10 +49,11 @@ pub struct View<Msg> {
     /// `View.rect_of`: the nodes this draw asked about, and where the last frame shown put the
     /// ones the draw before it asked about.
     asked: Vec<u64> = []
-    /// Parallel to `asked`: the ask was `View.size_of`, which a move alone leaves true.
-    asked_size: Vec<bool> = []
-    /// Parallel to `asked`: the height `View.size_expecting` was given, negative for the others.
-    asked_h: Vec<f32> = []
+    /// Parallel to `asked`: how much of the rect the ask was for.
+    asked_for: Vec<ui.engine.Asked> = []
+    /// Parallel to `asked`: the height `View.height_of` was told to expect or the width
+    /// `View.fits` asked about, negative for the others.
+    asked_with: Vec<f32> = []
     /// `View.tell`: what this draw wants said once its frame is laid out.
     told: Vec<Msg> = []
     placed: Vec<ui.engine.PlacedAt> = []
@@ -228,8 +229,8 @@ pub fn View.begin<Msg>(mut v: ui.View<Msg>) {
     v.hover_trail.clear()
     v.hovered = ui.Id.none()
     v.asked.clear()
-    v.asked_size.clear()
-    v.asked_h.clear()
+    v.asked_for.clear()
+    v.asked_with.clear()
     v.told.clear()
     v.placed_next = 0
     v.reads_viewport = false
@@ -398,34 +399,39 @@ fn View.seed_hover<Msg>(mut v: ui.View<Msg>, prior: ui.engine.Decl, hover: ui.Id
 /// on. An ask inside a subtree a memo skips is not made, and its answer lapses.
 pub fn View.rect_of<Msg>(mut v: ui.View<Msg>, id: ui.Id) -> Option<ui.Rect> {
     if id.is_none() { return .None }
-    v.asked_size.push(false)
-    v.asked_h.push(-1.0)
-    v.placed_at(id)
+    v.placed_at(id, .Rect, -1.0)
 }
 
 /// Like `View.rect_of` for a node's size alone: the node moving (a row of a list being
 /// scrolled) asks for no further draw, only its growing or shrinking does.
 pub fn View.size_of<Msg>(mut v: ui.View<Msg>, id: ui.Id) -> Option<ui.Size> {
     if id.is_none() { return .None }
-    v.asked_size.push(true)
-    v.asked_h.push(-1.0)
-    let .Some(r) = v.placed_at(id) else { return .None }
+    let .Some(r) = v.placed_at(id, .Size, -1.0) else { return .None }
     .Some(ui.Size { w: r.w, h: r.h })
 }
 
-/// `View.size_of` for a node the draw already takes to be `h` tall, as a list does of a row it
-/// has a height for: the first ask, which has no answer, asks for another draw only when layout
-/// made the node some other height. A row scrolled into view at the height expected costs none.
-pub fn View.size_expecting<Msg>(mut v: ui.View<Msg>, id: ui.Id, h: f32) -> Option<ui.Size> {
+/// `View.size_of` for the height alone: a node that only widens asks for no further draw. When the
+/// draw already takes the node to be `expecting` tall, as a list does of a row it has a height for,
+/// the first ask, which has no answer, asks for another draw only when layout made the node some
+/// other height. A row scrolled into view at the height expected costs none.
+pub fn View.height_of<Msg>(mut v: ui.View<Msg>, id: ui.Id, expecting: f32 = -1.0) -> Option<f32> {
     if id.is_none() { return .None }
-    v.asked_size.push(true)
-    v.asked_h.push(if h >= 0.0 { h } else { -1.0 })
-    let .Some(r) = v.placed_at(id) else { return .None }
-    .Some(ui.Size { w: r.w, h: r.h })
+    let .Some(r) = v.placed_at(id, .Height, if expecting >= 0.0 { expecting } else { -1.0 }) else { return .None }
+    .Some(r.h)
 }
 
-fn View.placed_at<Msg>(mut v: ui.View<Msg>, id: ui.Id) -> Option<ui.Rect> {
+/// Whether node `id` is at least `w` wide. A node growing or shrinking asks for a further draw only
+/// as it passes that width, so what a draw chooses by it can change in the middle of a slide.
+pub fn View.fits<Msg>(mut v: ui.View<Msg>, id: ui.Id, w: f32) -> Option<bool> {
+    if id.is_none() { return .None }
+    let .Some(r) = v.placed_at(id, .Fits, w) else { return .None }
+    .Some(r.w + 0.01 >= w)
+}
+
+fn View.placed_at<Msg>(mut v: ui.View<Msg>, id: ui.Id, what: ui.engine.Asked, with: f32) -> Option<ui.Rect> {
     v.asked.push(id.bits)
+    v.asked_for.push(what)
+    v.asked_with.push(with)
     let n = v.placed.len()
     // A draw mostly asks in the order the last one did.
     for k in 0u64..n {
@@ -471,13 +477,12 @@ fn View.seed_own_rects<Msg>(mut v: ui.View<Msg>, laid: ui.engine.Laid) {
     }
 }
 
-priv fn rect_near(a: ui.Rect, b: ui.Rect) -> bool {
-    std.f32.abs(a.x - b.x) < 0.01 && std.f32.abs(a.y - b.y) < 0.01 && std.f32.abs(a.w - b.w) < 0.01 && std.f32.abs(a.h - b.h) < 0.01
-}
+priv fn near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.01 }
 
 /// Internal to `pkg/ui`: whether layout put a node this draw asked about (`View.rect_of`)
-/// somewhere other than the draw was told.
-fn View.rects_stale<Msg>(v: ui.View<Msg>, laid: ui.engine.Laid) -> bool {
+/// somewhere other than the draw was told. While a size spring runs (`sliding`) where a node is
+/// can wait for the end, since each frame has another answer.
+fn View.rects_stale<Msg>(v: ui.View<Msg>, laid: ui.engine.Laid, sliding: bool) -> bool {
     let n = v.placed.len()
     let next: u64 = 0
     let from: u64 = 0
@@ -493,7 +498,12 @@ fn View.rects_stale<Msg>(v: ui.View<Msg>, laid: ui.engine.Laid) -> bool {
             if v.placed[i].id == bits {
                 let was = v.placed[i].at
                 let now = laid.target[u]
-                let same = if v.asked_size[a] { std.f32.abs(was.w - now.w) < 0.01 && std.f32.abs(was.h - now.h) < 0.01 } else { rect_near(was, now) }
+                let same = match v.asked_for[a] {
+                    .Rect => sliding || (near(was.x, now.x) && near(was.y, now.y) && near(was.w, now.w) && near(was.h, now.h))
+                    .Size => near(was.w, now.w) && near(was.h, now.h)
+                    .Height => near(was.h, now.h)
+                    .Fits => (was.w + 0.01 >= v.asked_with[a]) == (now.w + 0.01 >= v.asked_with[a])
+                }
                 if !same { return true }
                 next = if i + 1 < n { i + 1 } else { 0 }
                 told = true
@@ -501,8 +511,8 @@ fn View.rects_stale<Msg>(v: ui.View<Msg>, laid: ui.engine.Laid) -> bool {
             }
         }
         if !told {
-            let h = v.asked_h[a]
-            if h >= 0.0 && ui.engine.height_units(h) == ui.engine.height_units(laid.target[u].h) { continue }
+            let h = v.asked_with[a]
+            if v.asked_for[a] is .Height && h >= 0.0 && ui.engine.height_units(h) == ui.engine.height_units(laid.target[u].h) { continue }
             return true
         }
     }
@@ -2171,6 +2181,10 @@ pub const INPUT_REPLY_NONE: u8 = 0u8
 pub const INPUT_REPLY_SEND: u8 = 1u8
 pub const INPUT_REPLY_TAKE: u8 = 2u8
 pub const INPUT_REPLY_PASS: u8 = 3u8
+
+/// How much of a node's rect a draw asked for, and so what a change of asks for another draw.
+@derive(Copy)
+enum Asked { Rect, Size, Height, Fits }
 
 /// One answer kept for `View.rect_of`.
 @derive(Copy)

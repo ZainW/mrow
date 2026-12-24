@@ -1,6 +1,6 @@
 namespace ui.transform_tests
 
-priv struct Card { image: ui.ImageId, scale: f32, nested: bool = false, moving: bool = false, open: bool = true }
+priv struct Card { image: ui.ImageId, scale: f32, nested: bool = false, moving: bool = false, open: bool = true, fades_over: ui.OpacityWindow = ui.OpacityWindow {} }
 
 priv fn draw(c: Card, mut v: ui.View<u64>) {
     let white = ui.Color.srgb(255,255,255,1.0)
@@ -13,7 +13,7 @@ priv fn draw(c: Card, mut v: ui.View<u64>) {
         v.col("panel", ui.Box { w: .Fixed(160.0), h: .Fixed(120.0), style: st }) { mut v =>
             if c.moving {
                 v.presence(ui.Presence { from: ui.Transform { scale: 0.5, opacity: 0.0, x: 1.0, y: 0.0 },
-                    enter: .Spring(0.20), exit: .Spring(0.15) })
+                    enter: .Spring(0.20), exit: .Spring(0.15), fades_over: c.fades_over })
             } else { v.transform(ui.Transform { scale: c.scale, x: 1.0, y: 0.0 }) }
             v.stack("picture", ui.Box { w: .Fill, h: .Fixed(60.0) }) { mut v =>
                 if c.nested { v.transform(ui.Transform { scale: 0.5, opacity: 0.5, x: 0.0, y: 0.0 }) }
@@ -81,6 +81,43 @@ test "the exiting layer keeps its pixels and velocity but no hit or layout slot"
         frame(mut w, mut sh, c, 901, true)
         frame(mut w, mut sh, c, 1500, false)
         assert w.slab.shown.id.len() == 1 && !w.wants_frame_now()
+    }
+}
+
+test "a layer fades over the part of its movement it was given, and evenly once it turns back" {
+    provide { ui.WindowHost } {
+        for pref in [ui.MotionPref.Full, ui.MotionPref.Reduced] {
+            let sh = ui.Window.open(200.0, 160.0, "Fade", .Dark, .Headless { scale: .Scale1x })
+            defer sh.close()
+            let red: [u8; 4] = [255,0,0,255]
+            let c = Card { image: sh.upload_image(red, 1, 1), scale: 1.0, moving: true, open: false, fades_over: ui.OpacityWindow.new(0.0, 0.15) }
+            let w = ui.Scene.open<u64>(32, 200.0, 160.0)
+            w.prefer(pref)
+            frame(mut w, mut sh, c, 0, true)
+            c.open = true
+            frame(mut w, mut sh, c, 100, true)
+            assert w.slab.shown.alpha[1] == 0.0
+            frame(mut w, mut sh, c, 160, false)
+            assert (w.slab.shown.alpha[1] == 1.0) == (pref is .Full)
+            frame(mut w, mut sh, c, 900, false)
+            c.open = false
+            frame(mut w, mut sh, c, 900, true)
+            frame(mut w, mut sh, c, 940, false)
+            assert (w.slab.shown.alpha[1] == 1.0) == (pref is .Full)
+            frame(mut w, mut sh, c, 1020, false)
+            assert w.slab.shown.alpha[1] > 0.0 && w.slab.shown.alpha[1] < 1.0
+            frame(mut w, mut sh, c, 1500, false)
+            assert w.slab.shown.id.len() == 1
+            c.open = true
+            frame(mut w, mut sh, c, 1500, true)
+            frame(mut w, mut sh, c, 1560, false)
+            let before = w.slab.shown.alpha[1]
+            c.open = false
+            frame(mut w, mut sh, c, 1560, true)
+            assert (w.slab.shown.alpha[1] - before).abs() < 0.001
+            frame(mut w, mut sh, c, 1600, false)
+            assert w.slab.shown.alpha[1] > 0.0 && w.slab.shown.alpha[1] < before
+        }
     }
 }
 

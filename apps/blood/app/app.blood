@@ -577,7 +577,7 @@ pub fn App.window_scale(app: App, id: u64) -> f32 {
 
 priv fn draw(id: u64, app: App, mut v: ui.View<Msg>) {
     v.wheel_motion = true
-    let layout = mrow.layout.frame(app, id, v.width())
+    let layout = mrow.layout.settled(app, id, v.width())
     mrow.frame.view(app, layout, mut v)
 }
 

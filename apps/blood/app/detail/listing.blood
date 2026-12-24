@@ -56,18 +56,25 @@ pub fn list_toggle(app: mrow.App, page: Page, mut v: ui.View<mrow.Msg>, at: At, 
 
 priv fn menu_width(name: str) -> f32 { status_width(name) * 13.0 / 12.0 + 37.0 }
 
+priv fn toolbar_holds(app: mrow.App, page: Page) -> f32 {
+    let held = 2.0 + 2.0 * 12.0 + MODE_SWITCH + TOOLBAR_GAP + status_width(viewed_status(app, page, false).1) + TOOLBAR_GAP
+    if mrow.detail.files.enabled(app) && !files_of(app, page).is_empty() && !list_hidden(app, page) { held += mrow.detail.files.FIELD_WIDTH + TOOLBAR_GAP }
+    held + mrow.detail.filter.chips_width(page) + TOOLBAR_GAP
+}
+
+priv fn whole_width(app: mrow.App, page: Page) -> f32 {
+    let toggle = if page.shows_diff() { status_width(list_toggle_name(app, page)) * 13.0 / 12.0 + 20.0 + 4.0 } else { 0.0 }
+    toolbar_holds(app, page) + PROGRESS_GAP + PROGRESS_BAR + order_width(app, page, false) + toggle + DIFF_SWITCH
+}
+
 pub fn chips_on_toolbar(app: mrow.App, page: Page, at: At) -> Option<OnToolbar> {
     if at.room != .Wide || !mrow.detail.filter.shows_bar(page) { return .None }
-    let room = at.width - 2.0 - 2.0 * 12.0
-    let held = MODE_SWITCH + TOOLBAR_GAP + status_width(viewed_status(app, page, false).1) + TOOLBAR_GAP
-    if mrow.detail.files.enabled(app) && !files_of(app, page).is_empty() && !list_hidden(app, page) { held += mrow.detail.files.FIELD_WIDTH + TOOLBAR_GAP }
-    held += mrow.detail.filter.chips_width(page) + TOOLBAR_GAP
-    let toggle = if page.shows_diff() { status_width(list_toggle_name(app, page)) * 13.0 / 12.0 + 20.0 + 4.0 } else { 0.0 }
     let icon = if page.shows_diff() { 28.0 + 4.0 } else { 0.0 }
     let layouts = std.num.max(menu_width("Unified"), std.num.max(menu_width("Inline"), menu_width("Split")))
-    if held + PROGRESS_GAP + PROGRESS_BAR + order_width(app, page, false) + toggle + DIFF_SWITCH <= room { .Some(.Whole) }
-    else if held + order_width(app, page, true) + icon + DIFF_SWITCH <= room { .Some(.Tight) }
-    else if held + order_width(app, page, true) + icon + layouts <= room { .Some(.Menu) }
+    let short = toolbar_holds(app, page) + order_width(app, page, true) + icon
+    if whole_width(app, page) <= at.width { .Some(.Whole) }
+    else if short + DIFF_SWITCH <= at.width { .Some(.Tight) }
+    else if short + layouts <= at.width { .Some(.Menu) }
     else { .None }
 }
 
@@ -91,10 +98,12 @@ fn list_head(app: mrow.App, page: Page, mut v: ui.View<mrow.Msg>, at: At) {
     let status = viewed_status(app, page, narrow && (mrow.detail.guide.offers(app, item, files) || tools))
     let done = status.0 == files.len() && status.0 > 0
     let inline = chips_on_toolbar(app, page, at)
+    // The short words stay until a widening card has room for the long ones.
+    if inline == .Some(.Whole) && v.fits(v.scope_id(), whole_width(app, page)) == .Some(false) && app.now < app.panes_moving_until { inline = .Some(.Tight) }
     let tight = inline == .Some(.Tight) || inline == .Some(.Menu)
     let hidden = list_hidden(app, page)
     let order = mrow.detail.since.marks_files(page.since) && mrow.detail.guide.order_menu_width(app, page, narrow || tight).is_some()
-    let g = slab(mut v, "head", at.width, ui.Box { h: .Hug, pad: ui.Insets { left: 1.0, right: 1.0, top: 6.0 } }, .Top, p.well, p.line)
+    let g = slab(mut v, "head", ui.Box { h: .Hug, pad: ui.Insets { left: 1.0, right: 1.0, top: 6.0 } }, .Top, p.well, p.line)
     v.row("toolbar", ui.Box { h: .Fixed(LIST_TOOLBAR), gap: if narrow { 8.0 } else { TOOLBAR_GAP }, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
         mode_switch(app, mut v, at)
         v.row("viewed", ui.Box { w: .Hug, h: .Fixed(15.0), gap: PROGRESS_GAP, align: .Center }) { mut v =>
@@ -141,8 +150,8 @@ pub fn diff_menu(app: mrow.App, mut v: ui.View<mrow.Msg>, at: At) {
 }
 
 fn list_end(mut v: ui.View<mrow.Msg>, at: At) {
-    v.col("end", ui.Box { w: .Fixed(at.width), h: .Fixed(6.0 + CARD_GAP) }) { mut v =>
-        slab_end(mut v, "foot", at.width, 6.0, at.p.well, at.p.line)
+    v.col("end", ui.Box { h: .Fixed(6.0 + CARD_GAP) }) { mut v =>
+        slab_end(mut v, "foot", 6.0, at.p.well, at.p.line)
     }
 }
 
@@ -172,7 +181,7 @@ priv const RING: f32 = 4.0
 priv fn open_item(app: mrow.App, page: Page, mut v: ui.View<mrow.Msg>, at: At, name: str, row: kit.TreeRow) -> Item {
     let p = at.p
     let seat = mrow.detail.files.seat(app, page, at.i)
-    let edge = slab(mut v, "edge", at.width, ui.Box { h: .Fixed(LIST_ROW), pad: ui.Insets.xy(1.0, 0.0) }, .Middle, p.well, p.line)
+    let edge = slab(mut v, "edge", ui.Box { h: .Fixed(LIST_ROW), pad: ui.Insets.xy(1.0, 0.0) }, .Middle, p.well, p.line)
     let width = at.width - 2.0
     let item = v.open_stack("item", ui.Box { w: .Fixed(width), h: .Fixed(LIST_ROW) })
     kit.tree_item(mut v, name, row, seat.on, 0, 0)

@@ -56,7 +56,7 @@ test "sheets and panels move as they did" {
 
 priv fn mine_menu(s: App, mut v: ui.View<Msg>) {
     let .Some(item) = s.store.selected() else { return }
-    let layout = mrow.layout.frame(s, MAIN, v.vp().w)
+    let layout = mrow.layout.settled(s, MAIN, v.vp().w)
     v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         let p = kit.Pal.new(s.dark)
         mrow.manage.more_button(item, mut v, mrow.detail.At {

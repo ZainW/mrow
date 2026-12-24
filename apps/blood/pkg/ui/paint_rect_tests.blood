@@ -568,3 +568,36 @@ test "transparent PaintRect material is visible to audit_frame_panes and treated
     assert count_low_contrast(1u8) == 0u64
     assert count_low_contrast(2u8) == 0u64
 }
+
+priv fn wide_draw(open: bool, mut v: ui.View<bool>) {
+    v.row("root", ui.Box {}) { mut v =>
+        let st = v.style(ui.Style { transition: .Curve(ui.motion.Spring { duration: 0.28, bounce: 0.0 }) })
+        v.col("slot", ui.Box { w: .Fixed(if open { 100.0 } else { 0.0 }), h: .Fill, style: st }) { mut _v => }
+        v.spring_size()
+        v.col("card", ui.Box { h: .Fill }) { mut v =>
+            assert v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 4.0, 0.0, 10.0), wide: true, fill: ink() })
+        }
+    }
+}
+
+priv fn wide_on(mut open: bool, move msg: bool, move cmds: ui.Cmds<bool>) -> ui.Cmds<bool> { open = msg; cmds }
+
+test "a wide mark is as wide as its group in every frame of a slide, with no further draw" {
+    let w = ui.Scene.open<bool>(8, 300.0, 40.0)
+    let sh = ui.Window.headless(.Dark)
+    let open = false
+    for _ in 0..3u64 { let _ = w.step_with(open, mut sh, ui.OutlineText {}, wide_draw) }
+    ui.dispatch_with(mut w, mut open, true, wide_draw, wide_on)
+    let last: f32 = 300.0
+    for k in 1..12u64 {
+        w.input_with(mut open, .Tick { now_ns: k * 16_000_000 }, wide_draw, wide_on)
+        let kind = w.step_with(open, mut sh, ui.OutlineText {}, wide_draw)
+        let card = w.rect_of(ui.key("root").child("card")) ?? ui.Rect.zero()
+        assert sh.core.fb.quads.len() == 1
+        let mark = std.simd.f32x4.to_array(sh.core.fb.quads[0].rect)
+        assert mark[0] == card.x && mark[1] == 4.0 && mark[2] == card.w && mark[3] == 10.0
+        assert k == 1 || (kind is .Relayout && card.w < last)
+        last = card.w
+    }
+    assert last < 250.0
+}

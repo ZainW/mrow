@@ -27,7 +27,7 @@ fn is_picked(app: mrow.App, page: Page, f: u64) -> bool {
 
 fn note_band(app: mrow.App, mut v: ui.View<mrow.Msg>, at: At, path: str, note: str, ruled: bool) {
     let p = at.p
-    let g = slab(mut v, "note", at.width, ui.Box { h: .Hug }, .Middle, p.well, p.strong_line)
+    let g = slab(mut v, "note", ui.Box { h: .Hug }, .Middle, p.well, p.strong_line)
     v.col("words", ui.Box { h: .Hug, gap: NOTE_GAP, pad: ui.Insets.xy(12.0, NOTE_PAD) }) { mut v =>
         kit.label(mut v, "label", "Author’s note", kit.sans(NOTE_LABEL, kit.MEDIUM), p.secondary)
         let _ = mrow.select.para(mut v, app, p, at.window, "said", "note|$path", note, [], kit.sans(NOTE_WORDS, kit.REGULAR), p.text, kit.Wrap { width: at.width - 24.0 })
@@ -130,7 +130,7 @@ fn notice(app: mrow.App, page: Page, mut v: ui.View<mrow.Msg>, at: At, f: u64, w
     let p = at.p
     let words = why.words(if app.store.item(page.id) is .Some(item) { item.forge } else { .Gitlab })
     let waits = why is .Waits(_)
-    let g = slab(mut v, "notice", at.width, ui.Box { h: .Fixed(43.0), pad: ui.Insets.xy(1.0, 0.0) }, .Middle, p.paper, p.strong_line)
+    let g = slab(mut v, "notice", ui.Box { h: .Fixed(43.0), pad: ui.Insets.xy(1.0, 0.0) }, .Middle, p.paper, p.strong_line)
     let st = v.style(ui.Style { hover_bg: if waits { .Some(kit.over(p.hover, p.paper)) } else { .None } })
     v.row(if waits { "show-diff" } else { "why" }, ui.Box { w: .Fixed(at.width - 2.0), h: .Fixed(43.0), align: .Center, justify: .Center, style: st }) { mut v =>
         if waits { kit.press_within(mut v, send(at, .ShowDiff(f)), words, 0u8, "") }

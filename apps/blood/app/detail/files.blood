@@ -429,7 +429,7 @@ priv fn field_tail(app: mrow.App, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, 
 
 pub fn no_match(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
     let words = if app.file_list.find.get_view(page.id) is .Some(typed) { data.trim(typed) } else { "" }
-    let g = mrow.detail.slab(mut v, "edge", at.width, ui.Box { h: .Hug, pad: ui.Insets.xy(1.0, 0.0) }, .Middle, at.p.well, at.p.line)
+    let g = mrow.detail.slab(mut v, "edge", ui.Box { h: .Hug, pad: ui.Insets.xy(1.0, 0.0) }, .Middle, at.p.well, at.p.line)
     v.row("files-no-match", ui.Box { h: .Fixed(mrow.detail.LIST_ROW), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
         v.aria(ui.Aria { role: .Some(.Status), live: .Polite })
         kit.line(mut v, "said", "No changed file has “$words” in its path.", kit.sans(12.0, kit.REGULAR), at.p.tertiary, .Fill)

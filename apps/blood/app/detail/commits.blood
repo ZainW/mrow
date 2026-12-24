@@ -130,7 +130,7 @@ pub fn head(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at:
     let said = if narrow { "$reviewed/$total reviewed" } else { "$reviewed of $total commits reviewed" }
     if counts.skipped > 0 && !narrow { said.push(" · ${counts.skipped} skipped") }
     let ink = if reviewed == total && total > 0 { p.green } else { p.secondary }
-    let g = mrow.detail.slab(mut v, "head", at.width, ui.Box { h: .Hug, pad: ui.Insets { left: 1.0, right: 1.0, top: 6.0 } }, .Top, p.well, p.line)
+    let g = mrow.detail.slab(mut v, "head", ui.Box { h: .Hug, pad: ui.Insets { left: 1.0, right: 1.0, top: 6.0 } }, .Top, p.well, p.line)
     v.row("toolbar", ui.Box { h: .Fixed(34.0), gap: if narrow { 8.0 } else { 12.0 }, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
         mrow.detail.mode_switch(app, mut v, at)
         v.row("progress", ui.Box { w: .Hug, h: .Fixed(15.0), gap: 8.0, align: .Center }) { mut v =>
@@ -189,7 +189,7 @@ pub fn entry(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at
     let files: str = match commit.files_read { .Whole => files_said(n), .Capped => "$n+ files", .Failed(_) => "" }
     let wide = at.room == .Wide
     let room = std.num.max(at.width - 2.0 - 24.0 - 12.0 - 58.0 - 104.0 - 46.0 - 32.0 - (if wide { 16.0 + 88.0 + 54.0 + 24.0 } else { 0.0 }), 1.0)
-    let g = mrow.detail.slab(mut v, "edge", at.width, ui.Box { h: .Fixed(ENTRY_HEIGHT), pad: ui.Insets.xy(1.0, 0.0) }, .Middle, p.well, p.line)
+    let g = mrow.detail.slab(mut v, "edge", ui.Box { h: .Fixed(ENTRY_HEIGHT), pad: ui.Insets.xy(1.0, 0.0) }, .Middle, p.well, p.line)
     let st = v.style(ui.Style { hover_bg: .Some(kit.over(p.hover, p.well)) })
     v.row("commit-entry-$c", ui.Box { h: .Fixed(ENTRY_HEIGHT), gap: 8.0, align: .Center, style: st, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
         kit.press(mut v, .DetailCommits(at.window, .Go(c)), "${commit.short()}, ${commit.title}", 0u8, "")

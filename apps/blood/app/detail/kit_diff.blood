@@ -71,7 +71,7 @@ pub struct State {
     pub on_more: Option<u64> = .None
     pub x: f32 = 0.0
     pub y: f32 = 0.0
-    pub rect: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    pub tall: f32 = 0.0
     pub at_ns: u64 = 0
     pub aims: Map<str, Aim> = Map.new<str, Aim>()
 }
@@ -92,7 +92,7 @@ pub enum Msg {
     Move { x: f32, y: f32 }
     Up
     Cancel
-    Rect(ui.Rect)
+    Tall(f32)
     Edge
     Key(ui.KeyIn, ui.Mods)
     Copy
@@ -735,7 +735,7 @@ pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
     if !holds(app, id) { return }
     match move m {
         .Rows { .. } => {}
-        .Rect(r) => app.kit_diff.rect = r
+        .Tall(h) => app.kit_diff.tall = h
         .Down { x, y, shift, clicks } => press(mut app, id, x, y, shift, clicks)
         .Move { x, y } => { app.kit_diff.x = x; app.kit_diff.y = y; drag(mut app, id) }
         .Up => {
@@ -924,7 +924,7 @@ priv fn press(mut app: mrow.App, id: str, x: f32, y: f32, shift: bool, clicks: u
 priv fn drag(mut app: mrow.App, id: str) {
     let held = app.kit_diff.held
     if held == .None { return }
-    let y = std.num.clamp(app.kit_diff.y, 0.0, std.num.max(app.kit_diff.rect.h - 1.0, 0.0))
+    let y = std.num.clamp(app.kit_diff.y, 0.0, std.num.max(app.kit_diff.tall - 1.0, 0.0))
     let _ = pointed(mut app, id, .Drag { held, x: app.kit_diff.x, y })
 }
 
@@ -935,10 +935,10 @@ priv fn release(mut app: mrow.App, id: str, cancelled: bool) {
 }
 
 priv fn speed(s: State) -> f32 {
-    let zone = std.num.min(EDGE, s.rect.h / 3.0)
+    let zone = std.num.min(EDGE, s.tall / 3.0)
     if zone <= 0.0 { return 0.0 }
     if s.y < zone { -SPEED * std.num.min((zone - s.y) / zone, 1.0) }
-    else if s.y > s.rect.h - zone { SPEED * std.num.min((s.y - s.rect.h + zone) / zone, 1.0) }
+    else if s.y > s.tall - zone { SPEED * std.num.min((s.y - s.tall + zone) / zone, 1.0) }
     else { 0.0 }
 }
 
@@ -1112,29 +1112,29 @@ pub fn page(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at:
     let width = inside(at.card)
     let mine = mrow.detail.At { width, i: 0, ..at }
     let (from, end) = page.listed_rows()
-    v.col("page", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { top: TOP, bottom: FOOT } }) { mut v =>
+    v.col("page", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: SIDE, right: SIDE, top: TOP, bottom: FOOT } }) { mut v =>
         v.name(mrow.detail.Tab.Changes.title())
         v.describe(0u8, "tab panel")
         keys(app, page.id, mut v, window)
         mrow.detail.walk.bind(app, mut v, window, page.id, .Changes)
         if app.pages.card_of(page.id) != at.card { v.tell(.Detail(window, .Card { id: page.id.clone(), width: at.card })) }
-        let height = if v.size_of(v.scope_id()) is .Some(s) { s.h - TOP - FOOT } else { 600.0 }
+        let height = if v.height_of(v.scope_id()) is .Some(h) { h - TOP - FOOT } else { 600.0 }
         let over = mrow.detail.LIST_END_HEIGHT
         for i in 0..from {
             let me = mrow.detail.At { i, ..mine }
-            v.col_at("over", i, ui.Box { w: .Fixed(width) }) { mut v => mrow.detail.apart(app, page, mut v, me) }
+            v.col_at("over", i, ui.Box { max_w: mrow.detail.PAGE_WIDTH }) { mut v => mrow.detail.apart(app, page, mut v, me) }
             over += mrow.detail.apart_height(app, page, me)
         }
         if !mrow.detail.list_hidden(app, page) {
             let room = std.num.min(std.num.min(FILES_ROOM, scroll.total()), std.num.max(height - over - DIFF_ROOM, 0.0))
-            v.col("files", ui.Box { w: .Fixed(width), h: .Fixed(room) }) { mut v =>
+            v.col("files", ui.Box { max_w: mrow.detail.PAGE_WIDTH, h: .Fixed(room) }) { mut v =>
                 mrow.detail.list.view(scroll, mut v, at.p, mrow.detail.Tab.Changes.list_key(), "",
                     { move act => .Detail(window, .Rows { id: page.id.clone(), tab: .Changes, act: move act }) }, { move _e => .Pass }) { mut v, i =>
                     mrow.detail.row(app, page, mut v, mrow.detail.At { i, ..mine })
                 }
             }
         }
-        if end < page.rows[1].len() { v.col("list-end", ui.Box { w: .Fixed(width) }) { mut v => mrow.detail.list_end(mut v, mine) } }
+        if end < page.rows[1].len() { v.col("list-end", ui.Box { max_w: mrow.detail.PAGE_WIDTH }) { mut v => mrow.detail.list_end(mut v, mine) } }
         card(app, page, shown, mut v, mine)
     }
 }
@@ -1165,7 +1165,7 @@ priv fn card(app: mrow.App, page: mrow.detail.Page, shown: Shown, mut v: ui.View
     }).stamped(d, shown.source)
     let inner = at
     let st = v.style(ui.Style { bg: .Some(p.paper), radius: 10.0, clip_children: true })
-    v.col(CARD, ui.Box { w: .Fixed(at.width), h: .Fill, style: st }) { mut v =>
+    v.stack(CARD, ui.Box { max_w: mrow.detail.PAGE_WIDTH, h: .Fill, style: st }) { mut v =>
         v.stack("in", ui.Box { w: .Fixed(look.width), h: .Fill }) { mut v =>
             kit.diff_rows(mut v, p, LIST, d, kit.RowsLook { pin: false, thumb: d.held, label: "Diff" }, "Changed lines",
                 { move act => .DetailKitDiff(window, .Rows { id: id.clone(), act: move act }) }, { mut v, i, _ =>
@@ -1174,12 +1174,12 @@ priv fn card(app: mrow.App, page: mrow.detail.Page, shown: Shown, mut v: ui.View
             v.passes_hover()
             v.asked_alone()
             let me = v.scope_id().child(LIST)
-            if v.rect_of(me) is .Some(r) && r != app.kit_diff.rect { v.tell(.DetailKitDiff(window, .Rect(r))) }
+            if v.height_of(me) is .Some(h) && h != app.kit_diff.tall { v.tell(.DetailKitDiff(window, .Tall(h))) }
             if app.kit_diff.held != .None && speed(app.kit_diff) != 0.0 { v.tell(.DetailKitDiff(window, .Edge)) }
             if d.stuck() is .Some(e) && shown.file(e) is .Some(f) { v.col("stuck", ui.Box { w: .Fixed(look.width), h: .Fixed(d.head(e)) }) { mut v => header(app, page, mut v, inner, f, e > 0) } }
-            let edge = v.style(ui.Style { border: .Some(kit.over(p.strong_line, p.paper)), border_w: 1.0, radius: 10.0 })
-            v.rect("edge", ui.Box { w: .Fill, h: .Fill, style: edge })
         }
+        let edge = v.style(ui.Style { border: .Some(kit.over(p.strong_line, p.paper)), border_w: 1.0, radius: 10.0 })
+        v.rect("edge", ui.Box { w: .Fill, h: .Fill, style: edge })
     }
 }
 

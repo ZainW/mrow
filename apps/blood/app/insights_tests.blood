@@ -36,7 +36,7 @@ priv fn fixed() -> mrow.App fails { data.Failed } {
 }
 
 priv fn draw(s: mrow.App, mut v: ui.View<mrow.Msg>) {
-    let layout = mrow.layout.frame(s,mrow.MAIN,v.width())
+    let layout = mrow.layout.settled(s,mrow.MAIN,v.width())
     mrow.frame.view(s,layout,mut v)
 }
 

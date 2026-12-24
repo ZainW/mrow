@@ -103,7 +103,7 @@ test "the button names what it copies and why it cant yet" {
 }
 
 priv fn page(app: mrow.App, mut v: ui.View<mrow.Msg>) {
-    mrow.frame.view(app, mrow.layout.frame(app, mrow.MAIN, v.width()), mut v)
+    mrow.frame.view(app, mrow.layout.settled(app, mrow.MAIN, v.width()), mut v)
 }
 
 priv fn dispatch(mut app: mrow.App, move msg: mrow.Msg, move cmds: ui.Cmds<mrow.Msg>) -> ui.Cmds<mrow.Msg> {
@@ -400,7 +400,7 @@ priv fn gallery(app: mrow.App, mut v: ui.View<mrow.Msg>) {
                 }
             }
         }
-        view(app, mrow.layout.frame(app, mrow.MAIN, v.width()), mut v)
+        view(app, mrow.layout.settled(app, mrow.MAIN, v.width()), mut v)
     }
 }
 

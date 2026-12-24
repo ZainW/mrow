@@ -27,8 +27,18 @@ pub fn i_approved(app: mrow.App, item: data.MergeRequest) -> bool {
     item.approved_by.any({ a => std.text.lower(a) == mine })
 }
 
+/// The size the toolbar is drawn for. While a pane slides that's what fits the card as it is, so
+/// nothing is cut off before the card has got to its new width.
+priv fn room_now(app: mrow.App, mut v: ui.View<mrow.Msg>, at: At) -> Room {
+    let card = v.scope_id()
+    let (narrow, wide) = (v.fits(card, TIGHT_ROOM), v.fits(card, BAR_ROOM))
+    if app.now >= app.panes_moving_until || narrow.is_none() || wide.is_none() { return at.room }
+    if wide == .Some(true) { .Wide } else if narrow == .Some(true) { .Narrow } else { .Tight }
+}
+
 pub fn bar(app: mrow.App, page: Page, mut v: ui.View<mrow.Msg>, at: At) {
     let .Some(item) = app.store.item(page.id) else { return }
+    let at = At { room: room_now(app, mut v, at), ..at }
     let p = at.p
     let narrow = at.room < .Wide
     v.row("bar", ui.Box { h: .Fixed(48.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
@@ -144,8 +154,9 @@ priv fn cut_tabs(app: mrow.App, page: Page, item: data.MergeRequest, mut v: ui.V
     }
     v.stack("tabs-room", ui.Box { h: .Fixed(48.0) }) { mut v =>
         let me = v.scope_id()
-        let room = if v.size_of(me) is .Some(sz) { sz.w } else { x + TAB_DOT_ROOM }
-        let over = std.num.max(x + TAB_DOT_ROOM - room, 0.0)
+        let whole = x + TAB_DOT_ROOM
+        let room = if v.fits(me, whole) == .Some(false) && v.size_of(me) is .Some(sz) { sz.w } else { whole }
+        let over = std.num.max(whole - room, 0.0)
         let shift = std.num.clamp(to + TAB_FADE - room, 0.0, over)
         if from - TAB_FADE < shift { shift = std.num.clamp(from - TAB_FADE, 0.0, over) }
         if app.pages.strip is .Some(s) && s.id == page.id && s.open == open { shift = std.num.clamp(s.x, 0.0, over) }
@@ -172,7 +183,7 @@ priv fn cut_tabs(app: mrow.App, page: Page, item: data.MergeRequest, mut v: ui.V
             v.decorative()
         }
         if page.fresh {
-            v.row("tabs-fresh", ui.Box { h: .Fixed(48.0), pad: ui.Insets { left: std.num.min(x + TAB_DOT_ROOM, room) - 6.0, top: 16.0 } }) { mut v =>
+            v.row("tabs-fresh", ui.Box { h: .Fixed(48.0), pad: ui.Insets { left: room - 6.0, top: 16.0 } }) { mut v =>
                 v.decorative()
                 let dot = v.style(ui.Style { bg: .Some(at.p.accent), radius: 2.5 })
                 v.rect("dot", ui.Box { w: .Fixed(5.0), h: .Fixed(5.0), style: dot })

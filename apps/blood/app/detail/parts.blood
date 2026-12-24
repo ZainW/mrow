@@ -5,27 +5,27 @@ pub enum Slice { Whole, Top, Middle }
 
 const PAST: f32 = 4096.0
 
-pub fn outline(mut v: ui.View<mrow.Msg>, width: f32, slice: Slice, fill: ui.Color, line: ui.Color) {
-    let mark = ui.PaintRect { at: ui.Rect.new(0.0, 0.0, width, 0.0), fill, border_w: 1.0, border_color: line, radius: kit.RADIUS_LG }
+priv fn outline(mut v: ui.View<mrow.Msg>, slice: Slice, fill: ui.Color, line: ui.Color) {
+    let mark = ui.PaintRect { at: ui.Rect.zero(), wide: true, fill, border_w: 1.0, border_color: line, radius: kit.RADIUS_LG }
     let _ = match slice {
         .Whole => false
-        .Top => v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, width, PAST), ..mark })
-        .Middle => v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0 - PAST / 2.0, width, PAST), radius: 0.0, ..mark })
+        .Top => v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 0.0, PAST), ..mark })
+        .Middle => v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0 - PAST / 2.0, 0.0, PAST), radius: 0.0, ..mark })
     }
 }
 
-pub fn slab(mut v: ui.View<mrow.Msg>, key: str, width: f32, b: ui.Box, slice: Slice, fill: ui.Color, line: ui.Color) -> ui.Group {
+pub fn slab(mut v: ui.View<mrow.Msg>, key: str, b: ui.Box, slice: Slice, fill: ui.Color, line: ui.Color) -> ui.Group {
     let st = v.style(if slice == .Whole { ui.Style { bg: .Some(fill), border_w: 1.0, border: .Some(line), radius: kit.RADIUS_LG } }
         else { ui.Style { clip_children: true } })
-    let g = v.open_col(key, ui.Box { w: .Fixed(width), style: st, ..b })
-    outline(mut v, width, slice, fill, line)
+    let g = v.open_col(key, ui.Box { style: st, ..b })
+    outline(mut v, slice, fill, line)
     g
 }
 
-pub fn slab_end(mut v: ui.View<mrow.Msg>, key: str, width: f32, h: f32, fill: ui.Color, line: ui.Color) {
+pub fn slab_end(mut v: ui.View<mrow.Msg>, key: str, h: f32, fill: ui.Color, line: ui.Color) {
     let st = v.style(ui.Style { clip_children: true })
-    let g = v.open_col(key, ui.Box { w: .Fixed(width), h: .Fixed(h), style: st })
-    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0 - PAST + h, width, PAST), fill, border_w: 1.0, border_color: line, radius: h / 2.0 })
+    let g = v.open_col(key, ui.Box { h: .Fixed(h), style: st })
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0 - PAST + h, 0.0, PAST), wide: true, fill, border_w: 1.0, border_color: line, radius: h / 2.0 })
     v.end(move g)
 }
 

@@ -1510,10 +1510,12 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
         if w.eph.fit_scrolls(w.slab.v.decl, w.slab.laid, w.now_ns) { w.scroll_moved = true }
         w.slab.ran.push(ui.engine.Phase.Layout)
         // A draw that asked where a node is (`View.rect_of`) and was told wrong draws once more.
-        // A draw whose answers keep changing what it lays out stops being asked after four.
-        if !w.slab.v.asked.is_empty() && w.slab.v.rects_stale(w.slab.laid) {
-            if w.rect_passes < 4u8 {
-                w.rect_passes += 1u8
+        // A draw whose answers keep changing what it lays out stops being asked after four, save
+        // while a size spring runs, when a new answer each frame is only right.
+        let sliding = w.motion.sizing_busy(w.now_ns)
+        if !w.slab.v.asked.is_empty() && w.slab.v.rects_stale(w.slab.laid, sliding) {
+            if sliding || w.rect_passes < 4u8 {
+                if !sliding { w.rect_passes += 1u8 }
                 w.pending = w.pending.join(ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg })
             }
         } else {

@@ -20,6 +20,9 @@ pub struct Presence {
     crossfade: bool = false
     /// Leaves where it was last seen, whatever its parent does: a message whose stack closes up.
     stays: bool = false
+    /// The part of the movement the layer fades over, coming and going. One that turns back fades
+    /// evenly from where it was, and reduced motion all the way.
+    fades_over: OpacityWindow = OpacityWindow {}
     /// Layers in a group can land together, without cutting unrelated motion.
     group: Id = ui.NO_KEY
 }
@@ -36,10 +39,14 @@ pub fn View.presence<Msg>(mut v: View<Msg>, spec: Presence) {
     v.decl.transforms.push(ui.engine.TransformAt { node: node.to_u64(), fx: spec.from, presence: .Some(spec) })
 }
 
-/// An explicit dismissal can bypass the timed exit of a previous layer.
-pub fn View.cut_exit<Msg>(mut v: View<Msg>, id: Id) { v.decl.cut_exits.push(id) }
+/// An explicit dismissal can bypass the timed exit of a previous layer, or of a group's. What's
+/// already leaving in the group finishes, unless `leaving` cuts that too.
+pub fn View.cut_exit<Msg>(mut v: View<Msg>, id: Id, leaving: bool = false) { v.decl.cut_exits.push(ui.engine.Cut { id, leaving }) }
 
 namespace ui.engine
+
+@derive(Copy)
+struct Cut { id: ui.Id, leaving: bool }
 
 @derive(Copy)
 struct Flight {
@@ -48,6 +55,8 @@ struct Flight {
     seed: ui.motion.Pose
     target: f32
     timing: ui.Timing
+    /// How much of the layer's fade showed at `seed`.
+    shown: f32
 }
 
 @budget(max_heap_allocs: 0)
@@ -78,7 +87,7 @@ fn Flight.at(f: Flight, now: u64) -> ui.motion.Pose {
 }
 
 @budget(max_heap_allocs: 0)
-fn fly(spec: ui.Presence, seed: ui.motion.Pose, entering: bool, start: u64, pref: ui.MotionPref) -> Flight {
+fn fly(spec: ui.Presence, seed: ui.motion.Pose, shown: f32, entering: bool, start: u64, pref: ui.MotionPref) -> Flight {
     let timing = if entering { spec.enter } else { spec.exit }
     if pref is .Instant || (pref is .Reduced && !spec.fade_when_reduced) { timing = .Instant }
     else if pref is .Reduced && !(timing is .Instant) { timing = .EaseInOut(0.18) }
@@ -91,14 +100,26 @@ fn fly(spec: ui.Presence, seed: ui.motion.Pose, entering: bool, start: u64, pref
         }
         .EaseIn(d) | .EaseOut(d) | .EaseInOut(d) => d
     }
-    Flight { start, end: ui.sat_add_u64(start, (span * 1.0e9).to_u64()), seed, target, timing }
+    Flight { start, end: ui.sat_add_u64(start, (span * 1.0e9).to_u64()), seed, target, timing, shown }
+}
+
+/// Rune's fade: over `fades_over`, eased, or evenly once the movement was interrupted.
+@budget(max_heap_allocs: 0)
+fn Flight.fade(f: Flight, spec: ui.Presence, p: f32, pref: ui.MotionPref) -> f32 {
+    let window = spec.fades_over
+    if !(pref is .Full) || (window.start == 0.0 && window.end == 1.0) { return p }
+    let whole = f.seed.x - f.target
+    if whole.abs() < 0.999 { return if whole == 0.0 { f.target } else { f.target + (f.shown - f.target) * (p - f.target) / whole } }
+    let t = window.apply(p)
+    t * t * (3.0 - 2.0 * t)
 }
 
 @budget(max_heap_allocs: 0)
-fn effect(spec: ui.Presence, p: f32, pref: ui.MotionPref) -> ui.Transform {
+fn effect(spec: ui.Presence, f: Flight, p: f32, pref: ui.MotionPref) -> ui.Transform {
     let a = spec.from
     let scale = if pref is .Full { a.scale * (1.0-p) + p } else { 1.0 }
-    ui.Transform { scale, opacity: a.opacity * (1.0-p) + p, ..a }
+    let shown = f.fade(spec, p, pref)
+    ui.Transform { scale, opacity: a.opacity * (1.0-shown) + shown, ..a }
 }
 
 @derive(Copy)
@@ -234,13 +255,16 @@ fn mount_layers(d: Decl, prev: Shown, mut motion: Tracks, now: u64, mut s: Shown
             break
         }
         let f = if prior is .Some(old) {
-            if old.leaving { fly(spec, old.flight.at(now), true, now, motion.pref) } else { old.flight }
+            if old.leaving {
+                let seed = old.flight.at(now)
+                fly(spec, seed, old.flight.fade(spec, seed.x, motion.pref), true, now, motion.pref)
+            } else { old.flight }
         } else {
-            let flight = fly(spec, ui.motion.Pose { x: 0.0, v: 0.0 }, true, ui.sat_add_u64(now, spec.delay_ns), motion.pref)
+            let flight = fly(spec, ui.motion.Pose { x: 0.0, v: 0.0 }, 0.0, true, ui.sat_add_u64(now, spec.delay_ns), motion.pref)
             if rides || prev.id.is_empty() || (prev.layers.is_empty() && prev.find(id).is_some()) { flight.end = now }
             flight
         }
-        if spec.group != ui.NO_KEY && d.cut_exits.any({ cut => cut == spec.group }) { f.end = now }
+        if spec.group != ui.NO_KEY && d.cut_exits.any({ cut => cut.id == spec.group }) { f.end = now }
         let sample = if spec.enter is .Spring(_) { ui.sat_add_u64(now, motion.presence_step_ns) } else { now }
         let layer = Layer { id, spec, flight: f, node: item.node, end: d.end[item.node].to_u64(), base: s.kept.len(), last: f.at(sample).x, outer }
         if parent != ui.NO_NODE {
@@ -251,7 +275,7 @@ fn mount_layers(d: Decl, prev: Shown, mut motion: Tracks, now: u64, mut s: Shown
         remember(d, layer, now, mut s)
         motion.presence_until = std.num.max(motion.presence_until, f.end)
         if sample < f.end {
-            apply_transform(d, TransformAt { fx: effect(spec, layer.last, motion.pref), ..item }, mut s)
+            apply_transform(d, TransformAt { fx: effect(spec, f, layer.last, motion.pref), ..item }, mut s)
         }
     }
 }
@@ -294,12 +318,12 @@ fn leave_layers(d: Decl, prev: Shown, mut motion: Tracks, now: u64, mut s: Shown
     if motion.pref is .Instant { return }
     for old in prev.layers {
         if s.layers.any({ live => live.id == old.id }) { continue }
-        if d.cut_exits.any({ id => id == old.id || (!old.leaving && id == old.spec.group) }) { continue }
+        if d.cut_exits.any({ cut => cut.id == old.id || ((cut.leaving || !old.leaving) && cut.id == old.spec.group) }) { continue }
         if old.outer != ui.NO_KEY && !s.layers.any({ live => live.id == old.outer && !live.leaving }) { continue }
         if d.find(old.id).is_some() { continue }
         let seed = if old.spec.crossfade && !old.leaving { ui.motion.Pose { x: old.last, v: 0.0 } } else { old.flight.at(now) }
         if seed.x <= 0.0 { continue }
-        let f = if old.leaving { old.flight } else { fly(old.spec, seed, false, now, motion.pref) }
+        let f = if old.leaving { old.flight } else { fly(old.spec, seed, old.flight.fade(old.spec, seed.x, motion.pref), false, now, motion.pref) }
         let sample = if old.spec.exit is .Spring(_) { ui.sat_add_u64(now, motion.presence_step_ns) } else { now }
         if sample >= f.end { continue }
         let first = s.id.len()
@@ -348,7 +372,7 @@ fn leave_layers(d: Decl, prev: Shown, mut motion: Tracks, now: u64, mut s: Shown
             s.style.push(k.style)
         }
         copy_marks(prev, old, first, mut s)
-        let fx = effect(old.spec, f.at(sample).x, motion.pref)
+        let fx = effect(old.spec, f, f.at(sample).x, motion.pref)
         apply_transform(d, TransformAt { node: first, end, base: layer.base, fx }, mut s)
     }
 }

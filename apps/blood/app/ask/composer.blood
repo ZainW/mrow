@@ -195,18 +195,20 @@ priv fn composer(s: mrow.App, p: kit.Pal, item: data.MergeRequest, chat: ask.Cha
     let style = v.style(ui.Style { radius: 16.0, bg: .Some(p.elevated), border_w: 1.0, border: .Some(border),
         shadow_dy: 2.0, shadow_blur: 8.0, shadow_alpha: 0.05 })
     v.col("ask-composer", ui.Box { style }) { mut v =>
-        if chat.attachment is .Some(a) {
+        let at = v.node_count()
+        v.col("context", ui.Box { pad: ui.Insets { top: 10.0, left: 12.0, right: 12.0 } }) { mut v =>
+            room(s, at, if chat.attachment.is_some() { 38.0 } else { 0.0 }, mut v)
+            let .Some(a) = chat.attachment else { return }
             let ty = if a.label.splitn(" · ", 2)[0].contains(" ") { kit.sans(12.0, kit.MEDIUM) } else { kit.mono(12.0, 400.0) }
-            v.col("context", ui.Box { pad: ui.Insets { top: 10.0, left: 12.0, right: 12.0 } }) { mut v =>
-                let selected = v.style(ui.Style { radius: 6.0, bg: .Some(p.selected), hover_bg: .Some(p.hover) })
-                v.row("ask-attachment", ui.Box { style: selected, w: .Hug, h: .Fixed(28.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-                    kit.press(mut v, message(.Remove), "Remove context ${a.label}", 0u8, "Remove ${a.label} from this question")
-                    let shown = kit.fit_head(mut v, a.label, ty, width - 58.0)
-                    kit.label(mut v, "label", shown, ty, p.text)
-                    kit.icon(mut v, "close", kit.icons.CLOSE, 12.0, p.secondary)
-                }
-                help(s, mut v, "Remove ${a.label} from this question")
+            let selected = v.style(ui.Style { radius: 6.0, bg: .Some(p.selected), hover_bg: .Some(p.hover) })
+            v.row("ask-attachment", ui.Box { style: selected, w: .Hug, h: .Fixed(28.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                v.presence(fades())
+                kit.press(mut v, message(.Remove), "Remove context ${a.label}", 0u8, "Remove ${a.label} from this question")
+                let shown = kit.fit_head(mut v, a.label, ty, width - 58.0)
+                kit.label(mut v, "label", shown, ty, p.text)
+                kit.icon(mut v, "close", kit.icons.CLOSE, 12.0, p.secondary)
             }
+            help(s, mut v, "Remove ${a.label} from this question")
         }
         v.col("ask-field", ui.Box { pad: ui.Insets { left: 14.0, right: 14.0, top: 12.0, bottom: 8.0 } }) { mut v =>
             let look = kit.EditorLook { label: placeholder.clone(), placeholder: placeholder.clone(), width: width - 28.0,

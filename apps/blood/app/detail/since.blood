@@ -82,7 +82,7 @@ pub fn estimate(page: mrow.detail.Page, at: mrow.detail.At, row: mrow.detail.Row
 
 pub fn note(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
     let .Some(since) = page.since else { return }
-    v.col("note", ui.Box { w: .Fixed(at.width), h: .Hug, pad: ui.Insets { bottom: GAP } }) { mut v =>
+    v.col("note", ui.Box { h: .Hug, pad: ui.Insets { bottom: GAP } }) { mut v =>
         let _ = kit.para(mut v, "said", sentence(since), kit.sans(12.0, kit.REGULAR), at.p.tertiary, at.width)
     }
 }
@@ -108,23 +108,26 @@ pub fn heading(mut v: ui.View<mrow.Msg>, at: mrow.detail.At, since: data.since.S
     let words = kit.sans(13.0, kit.REGULAR)
     let button = mrow.detail.moved.button_width(mut v, "All Changes", false)
     let st = v.style(ui.Style { bg: .Some(p.well), border: .Some(p.line), border_w: 1.0, radius: kit.RADIUS_LG })
-    v.col("card", ui.Box { w: .Fixed(at.width), h: .Hug, pad: ui.Insets { bottom: gap } }) { mut v =>
+    v.col("card", ui.Box { h: .Hug, pad: ui.Insets { bottom: gap } }) { mut v =>
         let inner = at.width - 14.0 - 6.0
         if wide {
             let room = inner - button - 12.0
             let widths: Vec<f32> = [kit.width_of(mut v, "Since your review", title), std.num.min(kit.width_of(mut v, said, words) + 0.1, room)]
             if !noted.is_empty() { widths.push(std.num.min(kit.width_of(mut v, noted, small) + 0.1, room)) }
-            v.row("line", ui.Box { w: .Fixed(at.width), h: .Hug, gap: 12.0, align: .Center, style: st, pad: ui.Insets { left: 14.0, right: 6.0, top: 6.0, bottom: 6.0 } }) { mut v =>
-                mrow.detail.wrapped(mut v, "words", widths, room, (10.0, 2.0), 0.0) { mut v, i =>
-                    if i == 0 { kit.label(mut v, "title", "Since your review", title, p.text); v.role(.Heading) }
-                    else if i == 1 { let _ = kit.para(mut v, "said", said, words, p.text, widths[1]) }
-                    else { let _ = kit.para(mut v, "noted", noted, small, p.secondary, widths[2]) }
+            v.row("line", ui.Box { h: .Hug, gap: 12.0, align: .Center, style: st, pad: ui.Insets { left: 14.0, right: 6.0, top: 6.0, bottom: 6.0 } }) { mut v =>
+                let clip = v.style(ui.Style { clip_children: true })
+                v.row("said-room", ui.Box { h: .Hug, style: clip }) { mut v =>
+                    mrow.detail.wrapped(mut v, "words", widths, room, (10.0, 2.0), 0.0) { mut v, i =>
+                        if i == 0 { kit.label(mut v, "title", "Since your review", title, p.text); v.role(.Heading) }
+                        else if i == 1 { let _ = kit.para(mut v, "said", said, words, p.text, widths[1]) }
+                        else { let _ = kit.para(mut v, "noted", noted, small, p.secondary, widths[2]) }
+                    }
                 }
                 all_changes(mut v, at, wanted)
             }
         } else {
-            v.col("lines", ui.Box { w: .Fixed(at.width), h: .Hug, gap: 2.0, style: st, pad: ui.Insets { left: 14.0, right: 6.0, top: 8.0, bottom: 8.0 } }) { mut v =>
-                v.row("top", ui.Box { w: .Fixed(inner), h: .Fixed(24.0), gap: 12.0, align: .Center }) { mut v =>
+            v.col("lines", ui.Box { h: .Hug, gap: 2.0, style: st, pad: ui.Insets { left: 14.0, right: 6.0, top: 8.0, bottom: 8.0 } }) { mut v =>
+                v.row("top", ui.Box { h: .Fixed(24.0), gap: 12.0, align: .Center }) { mut v =>
                     kit.label(mut v, "title", "Since your review", title, p.text)
                     v.role(.Heading)
                     v.spacer("room", .Fill, .Fixed(1.0))

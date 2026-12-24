@@ -193,8 +193,9 @@ pub fn pick_author(mut s: mrow.App, id: str) {
 
 pub fn view(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) {
     let p = kit.pal_for(app.dark, if app.dark { app.store.prefs.dark_theme } else { app.store.prefs.light_theme })
-    let st = v.style(ui.Style { bg: .Some(p.chrome), clip_children: true, ..mrow.panes.presence() })
+    let st = v.style(ui.Style { bg: .Some(p.chrome), clip_children: true })
     v.col("sidebar", ui.Box { w: .Fixed(layout.sidebar), h: .Fill, style: st }) { mut v =>
+        mrow.panes.presence(mut v)
         if mrow.first_run.showing(app) {
             v.row("account-bar", ui.Box { h: .Fixed(46.0), pad: ui.Insets { left: 8.0, right: 8.0, top: 2.0, bottom: 6.0 } }) { mut v =>
                 account_head(app.store, p, mut v)

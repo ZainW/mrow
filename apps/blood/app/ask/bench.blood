@@ -97,7 +97,7 @@ priv fn change(mut s: mrow.App, id: str, step: Step, end: f32) -> bool {
 priv struct Stat { name: str, unit: str = "ms", samples: Vec<f64> = [] }
 
 priv fn display(s: mrow.App, mut v: ui.View<mrow.Msg>) {
-    mrow.frame.view(s, mrow.layout.frame(s, mrow.MAIN, v.width()), mut v)
+    mrow.frame.view(s, mrow.layout.settled(s, mrow.MAIN, v.width()), mut v)
 }
 
 priv fn receive(mut s: mrow.App, move msg: mrow.Msg, move cmd: ui.Cmds<mrow.Msg>) -> ui.Cmds<mrow.Msg> {

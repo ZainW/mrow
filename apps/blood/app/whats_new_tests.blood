@@ -1,7 +1,7 @@
 namespace mrow.whats_new
 
 priv fn draw(s: mrow.App, mut v: ui.View<mrow.Msg>) {
-    mrow.frame.view(s,mrow.layout.frame(s,mrow.MAIN,v.width()),mut v)
+    mrow.frame.view(s,mrow.layout.settled(s,mrow.MAIN,v.width()),mut v)
 }
 
 priv fn step(mut w: ui.Scene<mrow.Msg>, s: mrow.App) {

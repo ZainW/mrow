@@ -884,7 +884,7 @@ const GRIP_INPUT: u8 = 2u8
 
 pub struct Decl {
     transforms: Vec<ui.engine.TransformAt> = []
-    cut_exits: Vec<ui.Id> = []
+    cut_exits: Vec<Cut> = []
     id: Vec<ui.Id>
     kind: Vec<ui.engine.Kind>
     w: Vec<ui.Sizing>

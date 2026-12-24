@@ -15,8 +15,6 @@ pub struct Layout {
     pub compact: bool
     pub sidebar: f32
     pub ask: f32
-    pub sidebar_slot: f32 = 0.0
-    pub ask_slot: f32 = 0.0
     pub card_width: f32
 }
 
@@ -38,15 +36,6 @@ pub fn Layout.strip_room(l: Layout) -> f32 {
     std.num.max<f32>(l.width - GUTTER - 3.0 * 30.0 - 6.0 - search - 2.0 - 12.0 - from, 1.0)
 }
 
-pub fn frame(app: mrow.App, id: u64, width: f32) -> Layout {
-    let layout = settled(app, id, width)
-    if id != mrow.MAIN { return layout }
-    let (ask, by) = mrow.panes.travel(app)
-    if ask && layout.ask > 0.0 { layout.ask += by; layout.card_width -= by }
-    if !ask && layout.sidebar > 0.0 { layout.sidebar += by; layout.card_width -= by }
-    layout
-}
-
 pub fn settled(app: mrow.App, id: u64, width: f32) -> Layout {
     let sidebar = if id == mrow.MAIN && app.sidebar_visible { app.sidebar_width } else { 0.0 }
     let ask = if id == mrow.MAIN && app.asking() { app.ask_width } else { 0.0 }
@@ -60,13 +49,4 @@ pub fn settled(app: mrow.App, id: u64, width: f32) -> Layout {
         layout.ask = w
     }
     layout
-}
-
-pub fn docked(app: mrow.App, l: Layout, left: f32, right: f32) -> Layout {
-    let side = if l.sidebar > 0.0 { l.sidebar } else { fit(l.window, l.width, app.sidebar_width, l.ask).sidebar }
-    let chat = if l.ask > 0.0 { l.ask } else { fit(l.window, l.width, l.sidebar, app.ask_width).ask }
-    let sidebar_slot = side * left
-    let ask_slot = (chat + GUTTER) * right
-    let room = l.width - std.num.max(GUTTER, sidebar_slot) - GUTTER - ask_slot
-    Layout { sidebar_slot, ask_slot, card_width: std.num.max(0.0, room), ..l }
 }
