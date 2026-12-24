@@ -160,11 +160,11 @@ jobs:
           "dist/Mrow (Blood).app/Contents/MacOS/mrow-blood" --scene changes --size 1240x820 --snap dist/screen.png
           test "$(stat -f %z dist/screen.png)" -gt 100000
       - uses: actions/upload-artifact@v7
-        if: runner.os == 'macOS'
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
         with:
           name: screen
           path: apps/blood/dist/screen.png
-          if-no-files-found: error
+          if-no-files-found: ignore
           retention-days: 7
       - name: Forget the certificate (macOS)
         if: always() && runner.os == 'macOS'
