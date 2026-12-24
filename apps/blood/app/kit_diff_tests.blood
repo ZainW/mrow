@@ -209,7 +209,11 @@ test "only the line under the pointer shows its plus" {
     }
 }
 
-priv fn Page.spoken_plus(d: Page) -> Vec<f32> { [rect_of(e).y for e in d.drawn() if e.label == "Comment on this line"] }
+/// How far down the window each comment button is that a screen reader is told about.
+priv fn Page.spoken_plus(d: Page) -> Vec<f32> {
+    let heard = mrow.atspi.scene_tree(MAIN, d.w, true)
+    [r.y for (id, r) in d.comment_buttons() if heard.find(id.bits) is .Some(n) && n.name == "Comment on this line"]
+}
 
 test "a screen reader hears of the plus on the line the keys are on alone" {
     provide { ui.WindowHost, std.sys.SystemFs } {

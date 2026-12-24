@@ -1073,7 +1073,9 @@ nothing left out; a probe that was never drawn because its node passes is not be
   cache is keyed by a monotonic id on `MeasureRegFace` rather than the `UiText` address, with
   scale bits checked exactly. The local pending-family registration and body-slot (`face 0`)
   registration participate in the same ids, so `ui_measure_forget_widths` clears a window's
-  registered faces by id; the local face-style, shared-face and text-plan paths stay. Its clamp
+  registered faces by id; the local face-style, shared-face and text-plan paths stay. Added here: a
+  window's own face that finds the 256 records full has no id, so `UiFaceStyle.registered` keeps its
+  widths out of the cache. As it came, such windows took each other's widths. Its clamp
   check in `linux_shell_tests.blood` asks for 4 points (64) rather than 6 (96), matching the host.
 - **macOS caret offsets in one pass** (`7780a5c9`; `mac/metal_mac.m`). Taken; the local Mac host
   keeps its font, blending, smoothing and `SetLine` changes.

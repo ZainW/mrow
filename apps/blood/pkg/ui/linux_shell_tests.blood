@@ -6933,11 +6933,13 @@ int main(void) {
     assert(ui_gpu_register_face(g4, 16u, (const uint8_t *)sans_path, sans_len, 0u));
     assert(ui_gpu_register_face(g5, 16u, (const uint8_t *)mono_path, mono_len, 0u));
     assert(!ui_measure_find_reg_locked(ui_gpu_text(g4), 16u) && !ui_measure_find_reg_locked(ui_gpu_text(g5), 16u));
+    uint64_t before_full = g_hb_shapes;
     float mono_alone = ui_text_measure(ui_gpu_text(g5), 1.0f, thin, 7u, 14.0f, 16u, NULL, 0u);
     float sans_after = ui_text_measure(ui_gpu_text(g4), 1.0f, thin, 7u, 14.0f, 16u, NULL, 0u);
     float mono_after = ui_text_measure(ui_gpu_text(g5), 1.0f, thin, 7u, 14.0f, 16u, NULL, 0u);
-    assert(mono_alone > 0.0f && mono_after == mono_alone);
-    assert(strcmp(sans_path, mono_path) == 0 || sans_after != mono_alone);
+    // Counted, since two fonts may well draw these letters as wide as each other.
+    assert(g_hb_shapes == before_full + 3uLL);
+    assert(mono_alone > 0.0f && mono_after == mono_alone && sans_after > 0.0f);
     ui_gpu_destroy(g4);
     ui_gpu_destroy(g5);
     ui_text_destroy(same);
