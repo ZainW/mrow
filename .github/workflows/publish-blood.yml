@@ -154,6 +154,18 @@ jobs:
         run: |
           tools/package-mac.sh --dmg
           mv "dist/mrow-blood-$VERSION-macos-aarch64.dmg" dist/mrow-blood-macos-aarch64.dmg
+      - name: The signed app draws a screen (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          "dist/Mrow (Blood).app/Contents/MacOS/mrow-blood" --scene changes --size 1240x820 --snap dist/screen.png
+          test "$(stat -f %z dist/screen.png)" -gt 100000
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'macOS'
+        with:
+          name: screen
+          path: apps/blood/dist/screen.png
+          if-no-files-found: error
+          retention-days: 7
       - name: Forget the certificate (macOS)
         if: always() && runner.os == 'macOS'
         run: |
@@ -189,6 +201,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: dist
+          pattern: mrow-blood-*
           merge-multiple: true
       - name: Manifest and signature
         env:
