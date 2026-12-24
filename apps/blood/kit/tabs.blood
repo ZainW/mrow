@@ -336,7 +336,7 @@ fn tab_chip<Msg>(mut v: ui.View<Msg>, p: kit.Pal, items: [kit.Tab], look: kit.Ta
                 else if button is .Left && clicks == 2u32 && t.preview { ui.Reply.Send(wrap(kit.TabAct.Keep { ix })) }
                 else { ui.Reply.Pass }
             }
-            .Move => ui.Reply.Send(wrap(kit.TabAct.Point { ix, on_close: false, over: true, at: e.rect, at_ns: e.time_ns }))
+            .Move if !e.inner => ui.Reply.Send(wrap(kit.TabAct.Point { ix, on_close: false, over: true, at: e.rect, at_ns: e.time_ns }))
             .Leave => ui.Reply.Send(wrap(kit.TabAct.Point { ix, on_close: false, over: false, at: e.rect, at_ns: e.time_ns }))
             .Focus => ui.Reply.Send(wrap(kit.TabAct.Stand { ix, on: true }))
             .Blur => ui.Reply.Send(wrap(kit.TabAct.Stand { ix, on: false }))

@@ -260,12 +260,9 @@ priv fn question(s: mrow.App, p: kit.Pal, item: data.MergeRequest, key: str, tex
                 let room = width - 40.0 - (if steer { 0.0 } else { 6.0 + kit.width_of(mut v, item.reference(), kit.mono(12.0, kit.MEDIUM)) })
                 let words = kit.fit_end(mut v, shared, ty, room)
                 kit.label(mut v, "shared", words, ty, p.tertiary)
+                if !steer { v.describe(0u8, "Shared with the first question: $shared") }
             }
-            if !steer {
-                let tip = "Shared with the first question: $shared"
-                v.describe(0u8, tip)
-                help(s, mut v, tip)
-            }
+            if !steer { help(s, mut v, "Shared with the first question: $shared") }
             kit.rule(mut v, p, "line")
         }
         v.col("body", ui.Box {}) { mut v =>
