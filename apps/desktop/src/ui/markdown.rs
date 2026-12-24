@@ -275,7 +275,11 @@ impl Reading {
     }
 }
 
-const OPTIONS: Options = Options::ENABLE_STRIKETHROUGH.union(Options::ENABLE_TABLES).union(Options::ENABLE_TASKLISTS).union(Options::NO_TABLE_CELL_PADDING);
+const OPTIONS: Options = Options::ENABLE_STRIKETHROUGH
+    .union(Options::ENABLE_TABLES)
+    .union(Options::ENABLE_TASKLISTS)
+    .union(Options::NO_TABLE_CELL_PADDING)
+    .union(Options::TABLES_INTERRUPT_PARAGRAPH);
 
 fn read(source: &str, base: Option<&str>) -> Reading {
     let parser = Parser::new_ext_with_max_block_depth(source, OPTIONS, 1024);
