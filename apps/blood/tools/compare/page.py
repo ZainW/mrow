@@ -84,6 +84,7 @@ def write(r, suites, highlights):
     act = lambda what, k: tuple(x["frames"][what]["sittings"][k] for x in (R, B))
     mem = lambda when, k: (R["memory"][when][k], B["memory"][when][k])
     make = lambda what, k: (built["rust"][what][k], built["blood"][what][k])
+    starts = r["live"]["rounds"]["starts"]
     less, smaller = amount("less"), amount("smaller", "bigger")
 
     release = ("Release build from scratch", *make("release, from nothing", "wall"), "s", speed)
@@ -120,8 +121,8 @@ def write(r, suites, highlights):
         "## At a glance", "", *table(reel),
         "*Faster* and *slower* compare times, so 2× faster takes half as long. *Smaller* and *less* compare amounts, so 60%",
         "smaller is 40% of the size. Bold is where Blood comes out ahead. *About the same* means less than 5% apart, or that",
-        "repeated runs of the two overlapped. Starts were timed 40 times each, enough to compare their middle figures even",
-        "where the runs overlap.", "",
+        *([f"repeated runs of the two overlapped. Starts were timed {starts} times each, enough to compare their middle figures even",
+           "where the runs overlap.", ""] if starts >= MANY else ["repeated runs of the two overlapped.", ""]),
         "## Building", "", *table([
             release, again,
             ("Development build from scratch", *make("dev, from nothing", "wall"), "s", speed),
