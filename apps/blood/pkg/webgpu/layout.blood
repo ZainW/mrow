@@ -23,6 +23,15 @@ namespace webgpu
     queue_next: u64, queue_label: StringView, lost: CallbackInfo, error: ErrorCallbackInfo,
 }
 
+/// `WGPULimits`. A limit left out is `UNDEFINED`, or all ones where it is a `u64`.
+@repr(C) @derive(Copy) struct DeviceLimits {
+    next: u64, d1: u32, d2: u32, d3: u32, layers: u32, groups: u32, groups_and_vertex_buffers: u32, bindings: u32, dynamic_uniform: u32,
+    dynamic_storage: u32, sampled: u32, samplers: u32, storage_buffers: u32, storage_textures: u32, uniform_buffers: u32,
+    uniform_size: u64, storage_size: u64, uniform_alignment: u32, storage_alignment: u32, vertex_buffers: u32, buffer_size: u64,
+    vertex_attributes: u32, vertex_stride: u32, inter_stage: u32, color_attachments: u32, color_bytes: u32, workgroup_storage: u32,
+    invocations: u32, workgroup_x: u32, workgroup_y: u32, workgroup_z: u32, workgroups: u32, immediate: u32,
+}
+
 @repr(C) @derive(Copy) struct SurfaceDesc { next: u64, label: StringView }
 @repr(C) @derive(Copy) struct WaylandSource { chain: Chained, display: u64, surface: u64 }
 @repr(C) @derive(Copy) struct XcbSource { chain: Chained, connection: u64, window: u32 }

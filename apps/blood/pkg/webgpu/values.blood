@@ -246,3 +246,80 @@ fn backends_like(backend: u32) -> u32 {
         _ => bgpu_types.Backends.ALL_BITS,
     }
 }
+
+/// bgpu's limits as webgpu.h lays them out.
+fn limits_out(next: u64, l: bgpu_types.Limits) -> DeviceLimits {
+    DeviceLimits {
+        next,
+        d1: l.max_texture_dimension_1d,
+        d2: l.max_texture_dimension_2d,
+        d3: l.max_texture_dimension_3d,
+        layers: l.max_texture_array_layers,
+        groups: l.max_bind_groups,
+        groups_and_vertex_buffers: l.max_bind_groups_plus_vertex_buffers,
+        bindings: l.max_bindings_per_bind_group,
+        dynamic_uniform: l.max_dynamic_uniform_buffers_per_pipeline_layout,
+        dynamic_storage: l.max_dynamic_storage_buffers_per_pipeline_layout,
+        sampled: l.max_sampled_textures_per_shader_stage,
+        samplers: l.max_samplers_per_shader_stage,
+        storage_buffers: l.max_storage_buffers_per_shader_stage,
+        storage_textures: l.max_storage_textures_per_shader_stage,
+        uniform_buffers: l.max_uniform_buffers_per_shader_stage,
+        uniform_size: l.max_uniform_buffer_binding_size,
+        storage_size: l.max_storage_buffer_binding_size,
+        uniform_alignment: l.min_uniform_buffer_offset_alignment,
+        storage_alignment: l.min_storage_buffer_offset_alignment,
+        vertex_buffers: l.max_vertex_buffers,
+        buffer_size: l.max_buffer_size,
+        vertex_attributes: l.max_vertex_attributes,
+        vertex_stride: l.max_vertex_buffer_array_stride,
+        inter_stage: l.max_inter_stage_shader_variables,
+        color_attachments: l.max_color_attachments,
+        color_bytes: l.max_color_attachment_bytes_per_sample,
+        workgroup_storage: l.max_compute_workgroup_storage_size,
+        invocations: l.max_compute_invocations_per_workgroup,
+        workgroup_x: l.max_compute_workgroup_size_x,
+        workgroup_y: l.max_compute_workgroup_size_y,
+        workgroup_z: l.max_compute_workgroup_size_z,
+        workgroups: l.max_compute_workgroups_per_dimension,
+        immediate: l.max_immediate_size,
+    }
+}
+
+/// The limits a device is asked for: WebGPU's own, but for those C names.
+fn limits_in(l: DeviceLimits) -> bgpu_types.Limits {
+    let out = bgpu_types.Limits.defaults()
+    if l.d1 != UNDEFINED { out.max_texture_dimension_1d = l.d1 }
+    if l.d2 != UNDEFINED { out.max_texture_dimension_2d = l.d2 }
+    if l.d3 != UNDEFINED { out.max_texture_dimension_3d = l.d3 }
+    if l.layers != UNDEFINED { out.max_texture_array_layers = l.layers }
+    if l.groups != UNDEFINED { out.max_bind_groups = l.groups }
+    if l.groups_and_vertex_buffers != UNDEFINED { out.max_bind_groups_plus_vertex_buffers = l.groups_and_vertex_buffers }
+    if l.bindings != UNDEFINED { out.max_bindings_per_bind_group = l.bindings }
+    if l.dynamic_uniform != UNDEFINED { out.max_dynamic_uniform_buffers_per_pipeline_layout = l.dynamic_uniform }
+    if l.dynamic_storage != UNDEFINED { out.max_dynamic_storage_buffers_per_pipeline_layout = l.dynamic_storage }
+    if l.sampled != UNDEFINED { out.max_sampled_textures_per_shader_stage = l.sampled }
+    if l.samplers != UNDEFINED { out.max_samplers_per_shader_stage = l.samplers }
+    if l.storage_buffers != UNDEFINED { out.max_storage_buffers_per_shader_stage = l.storage_buffers }
+    if l.storage_textures != UNDEFINED { out.max_storage_textures_per_shader_stage = l.storage_textures }
+    if l.uniform_buffers != UNDEFINED { out.max_uniform_buffers_per_shader_stage = l.uniform_buffers }
+    if l.uniform_size != u64.MAX { out.max_uniform_buffer_binding_size = l.uniform_size }
+    if l.storage_size != u64.MAX { out.max_storage_buffer_binding_size = l.storage_size }
+    if l.uniform_alignment != UNDEFINED { out.min_uniform_buffer_offset_alignment = l.uniform_alignment }
+    if l.storage_alignment != UNDEFINED { out.min_storage_buffer_offset_alignment = l.storage_alignment }
+    if l.vertex_buffers != UNDEFINED { out.max_vertex_buffers = l.vertex_buffers }
+    if l.buffer_size != u64.MAX { out.max_buffer_size = l.buffer_size }
+    if l.vertex_attributes != UNDEFINED { out.max_vertex_attributes = l.vertex_attributes }
+    if l.vertex_stride != UNDEFINED { out.max_vertex_buffer_array_stride = l.vertex_stride }
+    if l.inter_stage != UNDEFINED { out.max_inter_stage_shader_variables = l.inter_stage }
+    if l.color_attachments != UNDEFINED { out.max_color_attachments = l.color_attachments }
+    if l.color_bytes != UNDEFINED { out.max_color_attachment_bytes_per_sample = l.color_bytes }
+    if l.workgroup_storage != UNDEFINED { out.max_compute_workgroup_storage_size = l.workgroup_storage }
+    if l.invocations != UNDEFINED { out.max_compute_invocations_per_workgroup = l.invocations }
+    if l.workgroup_x != UNDEFINED { out.max_compute_workgroup_size_x = l.workgroup_x }
+    if l.workgroup_y != UNDEFINED { out.max_compute_workgroup_size_y = l.workgroup_y }
+    if l.workgroup_z != UNDEFINED { out.max_compute_workgroup_size_z = l.workgroup_z }
+    if l.workgroups != UNDEFINED { out.max_compute_workgroups_per_dimension = l.workgroups }
+    if l.immediate != UNDEFINED { out.max_immediate_size = l.immediate }
+    out
+}

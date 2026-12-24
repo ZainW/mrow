@@ -267,6 +267,26 @@ pub fn copy_texture_to_buffer(h: u64, from_: u64, to: u64, size: u64) {
     }
 }
 
+@export("wgpuCommandEncoderCopyBufferToBuffer")
+pub fn copy_buffer_to_buffer(h: u64, from_: u64, from_at: u64, to: u64, to_at: u64, size: u64) {
+    provide { std.Unsafe } {
+        let source = load<NamedBuffer>(from_).id
+        let target = load<NamedBuffer>(to).id
+        let _ = with_box(h, ENCODER, |mut e: Vec<EncoderBox>| { e[0].it.copy_buffer_to_buffer(source, from_at, target, to_at, .Some(size)) })
+    }
+}
+
+@export("wgpuCommandEncoderCopyBufferToTexture")
+pub fn copy_buffer_to_texture(h: u64, from_: u64, to: u64, size: u64) {
+    provide { std.Unsafe } {
+        let b = load<CopyBuffer>(from_)
+        let source = bgpu_types.TexelCopyBufferInfo { buffer: load<NamedBuffer>(b.buffer).id, layout: copy_layout(b.layout) }
+        let target = copy_texture(load<CopyTexture>(to))
+        let whole = extent(load<Extent>(size))
+        let _ = with_box(h, ENCODER, |mut e: Vec<EncoderBox>| { e[0].it.copy_buffer_to_texture(source, target, whole) })
+    }
+}
+
 priv fn copy_texture(t: CopyTexture) -> bgpu_types.TexelCopyTextureInfo<bgpu_core.TextureId> needs { std.Unsafe } {
     bgpu_types.TexelCopyTextureInfo {
         texture: load<NamedTexture>(t.texture).id, mip_level: t.mip, origin: bgpu_types.Origin3d { x: t.origin.x, y: t.origin.y, z: t.origin.z }, aspect: aspect(t.aspect),
