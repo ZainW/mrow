@@ -307,7 +307,7 @@ priv fn image_plane(
     data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], attrs: [XmlAttr], color: Rgba8, p: Planes, mut ctx: Context,
 ) -> Option<Canvas> {
     let out = new_plane(p, mut ctx)?
-    let href = trim_span(data, find_attr(data, attrs, "href") ?? span_empty())
+    let href = trim_span(data, find_href_attr(data, attrs) ?? span_empty())
     if href.is_empty() || !p.root.is_finite() { return .Some(out) }
     if data[href.start] == '#' {
         let id = Span { start: href.start + 1, end: href.end }

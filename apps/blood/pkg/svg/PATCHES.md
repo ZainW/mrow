@@ -1,7 +1,11 @@
 # Local SVG changes
 
-A copy of `pkg/svg` from Blood `v0.0.19` (`2d107f1`), changed to draw what the Rust app's Rune
-draws.
+A copy of `pkg/svg` from Blood `v0.0.21`, changed to draw what the Rust app's Rune draws. It was
+taken at `v0.0.19` and brought to `v0.0.21` by a three-way merge of each file; `svg.blood` is the
+one written here, with 0.0.21's changes to its own put into it by hand: the budget for
+attributes, tags and path work (`work_budget_tests.blood`), `href` ahead of `xlink:href`
+(`find_href_attr`), `viewBox` and viewport handling, and XML that is read as it is checked and
+can fail.
 
 - `package.blood`: `color` and `xml` come from the toolchain.
 - `css.blood`, `props.blood`: `<style>` stylesheets, with the selectors and the limits Rune has. An
