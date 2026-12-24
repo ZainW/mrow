@@ -767,12 +767,6 @@ static void *precreate_main(void *arg) {
     return NULL;
 }
 
-// Starts making the Vulkan instance while the window's Wayland connection is still being opened.
-void ui_gpu_precreate_instance(void) {
-    if (g_pre_pending || g_pre_instance) return;
-    if (ui_prep_thread_create(&g_pre_tid, precreate_main, NULL) == 0) g_pre_pending = true;
-}
-
 static WGPUInstance take_precreated_instance(void) {
     if (g_pre_pending) {
         pthread_join(g_pre_tid, NULL);
@@ -1157,6 +1151,16 @@ static WGPUInstance acquire_instance(void) {
     if (instance) g_instance_refs++;
     pthread_mutex_unlock(&g_instance_mu);
     return instance;
+}
+
+// Starts making the Vulkan instance while the window's Wayland connection is still being opened, unless
+// another window has one already.
+void ui_gpu_precreate_instance(void) {
+    pthread_mutex_lock(&g_instance_mu);
+    bool shared = g_instance != NULL;
+    pthread_mutex_unlock(&g_instance_mu);
+    if (shared || g_pre_pending || g_pre_instance) return;
+    if (ui_prep_thread_create(&g_pre_tid, precreate_main, NULL) == 0) g_pre_pending = true;
 }
 
 static void release_instance(void) {

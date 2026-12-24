@@ -35,6 +35,8 @@ priv fn InstanceBox.close(move b: InstanceBox) needs { bgpu_hal.Gpu, std.Log } {
     bgpu_core.Instance.close(move it)
 }
 
+priv fn InstanceBox.forget(mut b: InstanceBox, device: u64) { b.devices.retain(|d| d != device) }
+
 @export("wgpuInstanceRelease")
 pub fn release_instance(h: u64) {
     provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
@@ -175,7 +177,7 @@ pub fn request_device(h: u64, desc: u64, move info: CallbackInfo) -> u64 {
         let made: u64 = 0
         if move device is .Some(given) { if move given is .Some(d) {
             d.keep_uncaptured_errors(true)
-            made = box_device(move DeviceBox { it: move d, error, lost, waiting: [] })
+            made = box_device(move DeviceBox { instance, it: move d, error, lost, waiting: [] })
             if made != 0 { let _ = with_box(instance, INSTANCE, |mut b: InstanceBox| { b.devices.push(made) }) }
         } }
         call_made(info, if made == 0 { 3 } else { 1 }, made, why)
@@ -198,7 +200,10 @@ priv fn DeviceBox.close(move b: DeviceBox) needs { bgpu_hal.Gpu, std.Log } {
 @export("wgpuDeviceRelease")
 pub fn release_device(h: u64) {
     provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
-        if move std.hot.try_box_into_inner<DeviceBox>(h) is .Some(b) { DeviceBox.close(move b) }
+        if move std.hot.try_box_into_inner<DeviceBox>(h) is .Some(b) {
+            let _ = with_box(b.instance, INSTANCE, |mut i: InstanceBox| { i.forget(h) })
+            DeviceBox.close(move b)
+        }
     } }
 }
 
@@ -267,7 +272,7 @@ priv fn call_scope(info: CallbackInfo, status: u32, kind: u32, why: str) needs {
 @export("wgpuDeviceGetQueue")
 pub fn device_queue(h: u64) -> u64 {
     provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
-        let copy = with_box(h, DEVICE, |mut b: DeviceBox| -> DeviceBox { DeviceBox { it: b.it.share(), error: b.error, lost: Callback {}, waiting: [] } })
+        let copy = with_box(h, DEVICE, |mut b: DeviceBox| -> DeviceBox { DeviceBox { instance: 0, it: b.it.share(), error: b.error, lost: Callback {}, waiting: [] } })
         if move copy is .Some(q) { box_device(move q) } else { 0 }
     } }
 }

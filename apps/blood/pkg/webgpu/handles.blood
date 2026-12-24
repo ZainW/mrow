@@ -79,7 +79,7 @@ fn id_at<I: std.Copy>(handle: u64) -> I needs { std.Unsafe } { load<Named<I>>(ha
 linear struct InstanceBox { it: bgpu_core.Instance, devices: Vec<u64> }
 linear struct AdapterBox { it: bgpu_core.Adapter, instance: u64 }
 /// A device, or its queue: that one has a device of its own, whose `lost` and `waiting` are unused.
-linear struct DeviceBox { it: bgpu_core.Device, error: Callback, lost: Callback, waiting: Vec<Waiting> }
+linear struct DeviceBox { instance: u64, it: bgpu_core.Device, error: Callback, lost: Callback, waiting: Vec<Waiting> }
 linear struct SurfaceBox { it: bgpu_core.Surface, device: u64, has_frame: bool }
 linear struct EncoderBox { it: bgpu_core.CommandEncoder, device: u64 }
 linear struct PassBox { it: bgpu_core.RenderPass, encoder: u64 }

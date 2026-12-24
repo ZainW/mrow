@@ -699,7 +699,8 @@ thread also configures the surface once `ui_gpu_set_blend_srgb` has chosen its f
 installs fonts and lays out its first frame. The thread is joined before the first frame reads the
 surface, shader or pipelines (and on resize, hide and destroy), so a window whose first frame needs
 other pipelines, or that never draws, still makes only what it uses. Headless windows and X11 keep
-their synchronous setup; X11 does not configure its surface off the main thread.
+their synchronous setup; X11 does not configure its surface off the main thread. A window opened while another
+has the shared instance starts none.
 
 ## The focus ring's look (`slab/slab.blood`, `gpu/encode.blood`, `step.blood`)
 
