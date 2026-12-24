@@ -19,7 +19,7 @@ SHEET=1
 for given in "$@"; do
   if [[ "$given" == "--no-sheet" ]]; then
     SHEET=0
-  elif [[ -n "$ARG" ]]; then
+  elif [[ -z "$given" || -n "$ARG" ]]; then
     usage
   else
     ARG="$given"

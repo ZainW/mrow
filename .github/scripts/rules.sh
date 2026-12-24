@@ -63,7 +63,7 @@ flag 'Reach a forge through src/data/cli.rs, which runs gh and glab; Mrow never 
 for f in .github/workflows/*.yml; do
   if grep -Eq "^[\"']?on[\"']?:.*pull_request|^ +(- +)?[\"']?pull_request(_target)?[\"']?:?[[:space:]]*(#.*)?$" "$f"; then
     flag 'CI minutes are scarce: pull request checks stay static and quick, with no builds, tests, matrix, macOS or runs on push. Builds belong in release.yml.' \
-      "$(grep -EnH "^[\"']?on[\"']?:.*push|^ +(- +)?push:?[[:space:]]*$|runs-on:.*macos|matrix:|cargo (build|test|run|nextest)|pnpm .*(build|test)|scripts/(test|install|dmg|package-linux|docker-linux|release|release-demo|whats-new-demo)\.sh" "$f" || true)"
+      "$(grep -EnH "^[\"']?on[\"']?:.*push|^ +(- +)?push:?[[:space:]]*$|runs-on:.*macos|matrix:|cargo (build|test|run|nextest)|pnpm +(-[^ ]+ +([^ -][^ ]* +)?)*(run +)?(build|test)([:[:space:]]|$)|vite build|vitest|scripts/(test|install|dmg|package-linux|docker-linux|release|release-demo|whats-new-demo)\.sh" "$f" || true)"
   fi
 done
 
