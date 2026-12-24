@@ -730,6 +730,8 @@ priv fn collect_hover_path(mut path: Vec<InputTarget>, routes: ui.authority.Rout
     let frozen = routes.stamp != displayed.stamp
     if frozen && !has_live_route(displayed, .Control, top.target) { return }
     let child = top.target.owner
+    let above: [u64; 64] = [0u64; 64]
+    let above_n = owners_above(m, child, mut above)
     let i = row + 1
     while i > 0 {
         i -= 1
@@ -738,7 +740,8 @@ priv fn collect_hover_path(mut path: Vec<InputTarget>, routes: ui.authority.Rout
             if ui.authority.rect_ok(area) && ui.authority.rect_holds(area, x, y) { return }
             continue
         }
-        if area.lane != .Control || !is_member_input_handler(m, t.owner) || !in_subtree(m, child, t.owner) { continue }
+        if area.lane != .Control || !key_among(above, above_n, t.owner.key) { continue }
+        if !is_member_input_handler(m, t.owner) || !in_subtree(m, child, t.owner) { continue }
         if rect_in_list(frame.inputs, t.owner.key) is .None { continue }
         if ui.authority.admit(a, ui.authority.Pick { stamp: routes.stamp, target: t }) is .None { return }
         if frozen && !has_live_route(displayed, .Control, t) { return }

@@ -3614,7 +3614,7 @@ fn InputDriver.after_draw<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Ms
             }
         }
         .AfterInputProbe => {
-            if ui.retry_unpruned_probe(mut w) { return .Draw }
+            if !d.passed && ui.retry_unpruned_probe(mut w) { return .Draw }
             let role = d.probe_role
             d.probe_role = .None
             let passed = d.passed

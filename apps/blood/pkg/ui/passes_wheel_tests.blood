@@ -87,6 +87,15 @@ test "a wheel over such a node asks for no draw, and a move or a press on it sti
     dd.abort(mut w1)
 }
 
+test "a wheel passed with no draw goes on to the node under it, and isn't asked of the same node again" {
+    let (_a, w) = opened(1u8)
+    let (d, p) = ui.engine.InputDriver.begin_input(mut w, .Wheel { x: 50.0, y: 10.0, dy: 30.0, precise: true }, 0u64)
+    assert p is .Draw && d.skips_draw()
+    let next = d.after_draw(mut w)
+    assert next is .Draw && !d.skips_draw()
+    d.abort(mut w)
+}
+
 test "a handler declared after takes the saying back" {
     let (_a, w) = opened(2u8)
     let (d, p) = ui.engine.InputDriver.begin_input(mut w, .Wheel { x: 50.0, y: 10.0, dy: 30.0, precise: true }, 0u64)
