@@ -9,7 +9,7 @@ use crate::data::models::{MergeRequest, Person, Reviewer, ReviewerKind};
 use crate::data::reviewers;
 use crate::data::store::{Loadable, PEOPLE_PAGE};
 use crate::ui::components::{ChromeButton, action_button, avatar, keys, rule, state_icon, writing_area};
-use crate::ui::detail::{Jump, Tab, go, scroll_key};
+use crate::ui::detail::{Jump, Tab, go, history, scroll_key};
 use crate::ui::icons as I;
 use crate::ui::listnav;
 use crate::ui::overlay::{Arrival, Panel};
@@ -52,6 +52,7 @@ fn my_selected(s: &mut App) -> Option<MergeRequest> {
 
 fn to_overview(s: &mut App, tx: &mut Tx, id: &str) {
     go(s, tx, Jump::Tab(Tab::Overview));
+    history::let_go(s, id, Tab::Overview);
     tx.scroll_to_instant(scroll_key(id, Tab::Overview), 0.0, 0.0);
 }
 

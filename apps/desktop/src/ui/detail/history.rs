@@ -4,11 +4,26 @@ use super::*;
 use crate::data::analysis;
 
 const LIMIT: usize = 16;
+pub(super) const ANCHORS: usize = 16;
 
 #[derive(Default)]
 pub(crate) struct State {
     scrolls: RefCell<HashMap<(String, Tab), Rc<Cell<Scroll>>>>,
     past: HashMap<String, VecDeque<Place>>,
+    showing: Option<String>,
+    left: HashMap<(String, Tab), Left>,
+}
+
+struct Left {
+    row: LeftAt,
+    top: f64,
+    /// The reader's scrolls in the tab when it came back on screen.
+    seen: Option<u64>,
+}
+
+enum LeftAt {
+    Row(String),
+    Diff(diff_view::Spot),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -40,7 +55,88 @@ impl State {
     }
 
     pub(super) fn user_turn(&self, id: &str) -> u64 {
-        self.scrolls.borrow().get(&(id.to_owned(), Tab::Changes)).map_or(0, |scroll| scroll.get().user_turn)
+        self.turn_in(&(id.to_owned(), Tab::Changes))
+    }
+
+    fn turn_in(&self, tab: &(String, Tab)) -> u64 {
+        self.scrolls.borrow().get(tab).map_or(0, |scroll| scroll.get().user_turn)
+    }
+
+    pub(super) fn waits(&self, id: &str, tab: Tab) -> bool {
+        self.left.contains_key(&(id.to_owned(), tab))
+    }
+
+    fn leave(&mut self, id: String, tab: Tab, row: LeftAt, top: f64) {
+        self.left.insert((id, tab), Left { row, top, seen: None });
+    }
+}
+
+/// Reads where each tab of the request now going off screen is, while its rows are still there to ask.
+pub(crate) fn follow(s: &mut App, tx: &mut Tx) {
+    let closed = std::mem::take(&mut s.store.closed);
+    let history = &mut s.review_history;
+    history.left.retain(|(id, _), _| !closed.contains(id));
+    if history.showing == s.store.selected_id {
+        return;
+    }
+    let was = std::mem::replace(&mut history.showing, s.store.selected_id.clone());
+    let Some(id) = was.filter(|id| !closed.contains(id)) else { return };
+    for tab in Tab::ALL {
+        if let Some(left) = s.review_history.left.get_mut(&(id.clone(), tab)) {
+            left.seen = None;
+            continue;
+        }
+        if tab == Tab::Changes {
+            diff_view::read_spot(s, tx, &id, |s, id, spot, top| s.review_history.leave(id, Tab::Changes, LeftAt::Diff(spot), top));
+            continue;
+        }
+        let id = id.clone();
+        tx.read_anchors(format!("{}/{}", scroll_key(&id, tab), tab.list_key()), ANCHORS, move |s: &mut App, rows, tx| {
+            tx.live_only();
+            let row = rows.iter().find(|row| row.viewport_relative_start() >= 0.0).or(rows.first());
+            if let Some(row) = row {
+                s.review_history.leave(id, tab, LeftAt::Row(row.key.clone()), row.viewport_relative_start());
+            }
+        });
+    }
+}
+
+/// Puts the open tab where it was left, once what it shows is there.
+pub(crate) fn land(s: &mut App, tx: &mut Tx) {
+    let Some(id) = s.store.selected_id.clone().filter(|_| !s.review_history.left.is_empty()) else { return };
+    let tab = s.tab(&id);
+    let key = (id.clone(), tab);
+    let turn = s.review_history.turn_in(&key);
+    let Some(left) = s.review_history.left.get_mut(&key) else { return };
+    let back = left.seen.is_none();
+    if *left.seen.get_or_insert(turn) != turn {
+        return let_go(s, &id, tab);
+    }
+    let ready = match tab {
+        Tab::Overview => {
+            let read = s.store.offline || matches!(s.store.diffs.get(&id), Some(Loadable::Loaded(_) | Loadable::Failed(_)));
+            read && !s.store.item(&id).is_some_and(|item| destination::jobs_loading(s, item))
+        }
+        Tab::Changes => diff_view::holds(s, &id),
+        Tab::Conversation => s.store.discussions.get(&id).is_some_and(|threads| threads.value().is_some()),
+    };
+    // The Overview has its first rows before the rest of it has loaded.
+    if !ready && !(back && tab == Tab::Overview) {
+        return;
+    }
+    let left = &s.review_history.left[&key];
+    match &left.row {
+        LeftAt::Row(row) => tx.scroll_key_to(format!("{}/{}/{row}", scroll_key(&id, tab), tab.list_key()), left.top as f32),
+        LeftAt::Diff(spot) => diff_view::to_spot(s, tx, &id, spot, left.top as f32),
+    }
+    if ready {
+        let_go(s, &id, tab);
+    }
+}
+
+pub(crate) fn let_go(s: &mut App, id: &str, tab: Tab) {
+    if s.windows.here().is_none() {
+        s.review_history.left.remove(&(id.to_owned(), tab));
     }
 }
 
@@ -82,6 +178,7 @@ pub(crate) fn back(s: &mut App, tx: &mut Tx) {
     }
     s.store.scope = place.scope;
     go_untracked(s, tx, Jump::Tab(place.tab));
+    let_go(s, &id, place.tab);
     let key = if place.tab == Tab::Changes { diff_view::scroll_key(&id) } else { scroll_key(&id, place.tab) };
     let user_turn = s.review_history.user_turn(&id);
     s.spies.entry(id).or_default().hunks.restore(place.hunk, user_turn);
@@ -217,5 +314,151 @@ mod tests {
             assert_eq!(past.front().unwrap().offset[1], 4.0);
             assert_eq!(past.back().unwrap().offset[1], 19.0);
         });
+    }
+
+    /// Every row of the open tab in view, and where it is.
+    fn rows(rt: &Runtime<App>) -> Vec<(String, [i32; 4])> {
+        let (tab, _) = place(rt);
+        let list = if tab == Tab::Changes { "/scroll/rows/".to_owned() } else { format!("/{}/", tab.list_key()) };
+        let row = |e: rune::ElementInfo| {
+            let (_, row) = e.path.split_once(&list)?;
+            let in_view = e.rect[1] + e.rect[3] > 243.0 && e.rect[1] < 800.0;
+            (in_view && !row.contains('/')).then(|| (row.to_owned(), e.rect.map(|n| n.round() as i32)))
+        };
+        let rows: Vec<_> = rt.elements().into_iter().filter_map(row).collect();
+        assert!(!rows.is_empty(), "{tab:?} shows nothing");
+        rows
+    }
+
+    fn scroll_to(rt: &mut Runtime<App>, y: f32) {
+        rt.update(move |s, tx| {
+            let id = s.store.selected_id.as_deref().unwrap();
+            let key = if s.tab(id) == Tab::Changes { diff_view::scroll_key(id) } else { scroll_key(id, s.tab(id)) };
+            tx.scroll_to_instant(key, 0.0, y);
+        });
+        settle(rt);
+    }
+
+    fn select(rt: &mut Runtime<App>, id: &str) {
+        let id = id.to_owned();
+        rt.update(move |s, _| s.store.select(Some(id)));
+        rt.frame(1.0 / 60.0);
+    }
+
+    /// Shows another request than `id` for a while.
+    fn leave(rt: &mut Runtime<App>, id: &str) {
+        let other = rt.state.store.visible_items().iter().map(|m| m.id.clone()).find(|other| other != id).unwrap();
+        select(rt, &other);
+        settle(rt);
+    }
+
+    /// How far down the window the line that says `code` is.
+    #[track_caller]
+    fn line(rt: &Runtime<App>, code: &str) -> f32 {
+        let said = |e: &rune::ElementInfo| e.path.contains("/rows/df") && e.accessible_name.as_deref().is_some_and(|name| name.ends_with(code));
+        let y = rt.elements().iter().find(|e| said(e)).map(|e| e.rect[1]);
+        y.unwrap_or_else(|| panic!("{code:?} is out of view: {:?}", rows(rt)))
+    }
+
+    #[test]
+    fn coming_back_to_a_review_shows_the_line_it_was_left_on_in_every_layout() {
+        let _serial = crate::test_support::serial();
+        const CODE: &str = "impl ExportJob {";
+        const UNDER_HEADER: f32 = 285.0;
+        for (mode, next) in [(DiffMode::Unified, DiffMode::Inline), (DiffMode::Inline, DiffMode::Split), (DiffMode::Split, DiffMode::Unified)] {
+            let mut rt = window(crate::scene_changes);
+            prefs::update(|p| p.diff_mode = mode);
+            settle(&mut rt);
+            let id = rt.state.store.selected_id.clone().unwrap();
+            scroll_to(&mut rt, 500.0);
+            let down = line(&rt, CODE) - UNDER_HEADER;
+            scroll_to(&mut rt, 500.0 + down);
+            let (was, at) = (rows(&rt), line(&rt, CODE));
+            leave(&mut rt, &id);
+            select(&mut rt, &id);
+            assert_eq!(rows(&rt), was, "{mode:?}, in the first frame");
+            settle(&mut rt);
+            assert_eq!(rows(&rt), was, "{mode:?}");
+            leave(&mut rt, &id);
+            rt.update({
+                let id = id.clone();
+                move |s, _| {
+                    let files = s.store.diffs[&id].value().unwrap().as_ref().clone();
+                    s.store.diffs.insert(id.clone(), Loadable::Loaded(Rc::new(files)));
+                    s.thread_folds.insert(format!("{id}|t1"), false);
+                    prefs::update(|p| p.diff_mode = next);
+                }
+            });
+            select(&mut rt, &id);
+            assert_eq!(line(&rt, CODE), at, "{mode:?} to {next:?}, the diff read again and a thread over the line folded");
+        }
+    }
+
+    #[test]
+    fn coming_back_to_a_review_shows_the_overview_and_the_conversation_where_they_were_left() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_discussion);
+        let mut left = Vec::new();
+        for (tab, y) in [(Tab::Overview, 250.0), (Tab::Conversation, 420.0)] {
+            rt.update(move |s, tx| go(s, tx, Jump::Tab(tab)));
+            settle(&mut rt);
+            scroll_to(&mut rt, y);
+            assert_eq!(place(&rt), (tab, y));
+            left.push((tab, rows(&rt)));
+        }
+        let id = rt.state.store.selected_id.clone().unwrap();
+        leave(&mut rt, &id);
+        select(&mut rt, &id);
+        for (tab, was) in left.into_iter().rev() {
+            rt.update(move |s, tx| go(s, tx, Jump::Tab(tab)));
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rows(&rt), was, "{tab:?}");
+        }
+    }
+
+    #[test]
+    fn a_jump_asked_for_on_the_way_back_wins_over_where_the_review_was_left() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_changes);
+        rt.update(|s, tx| go(s, tx, Jump::File(Some(1))));
+        settle(&mut rt);
+        let file = rows(&rt);
+        scroll_to(&mut rt, 300.0);
+        let (id, was) = (rt.state.store.selected_id.clone().unwrap(), rows(&rt));
+        leave(&mut rt, &id);
+        select(&mut rt, &id);
+        assert_eq!(rows(&rt), was, "with no jump");
+        leave(&mut rt, &id);
+        rt.update(move |s, tx| {
+            s.store.select(Some(id));
+            go(s, tx, Jump::File(Some(1)));
+        });
+        settle(&mut rt);
+        assert_eq!(rows(&rt), file);
+    }
+
+    #[test]
+    fn closing_a_reviews_tab_forgets_where_it_was_left() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_changes);
+        let top = rows(&rt);
+        let id = rt.state.store.selected_id.clone().unwrap();
+        for on_screen in [true, false] {
+            scroll_to(&mut rt, 500.0);
+            let [open, close] = [id.clone(), id.clone()];
+            rt.update(move |s, _| s.store.open_tab(&open, true));
+            let was = rows(&rt);
+            leave(&mut rt, &id);
+            select(&mut rt, &id);
+            assert_eq!(rows(&rt), was, "with its tab open");
+            if !on_screen {
+                leave(&mut rt, &id);
+            }
+            rt.update(move |s, _| s.store.close_tab(&close));
+            leave(&mut rt, &id);
+            select(&mut rt, &id);
+            settle(&mut rt);
+            assert_eq!(rows(&rt), top, "closed on screen: {on_screen}");
+        }
     }
 }

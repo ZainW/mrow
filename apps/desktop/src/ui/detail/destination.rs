@@ -2,6 +2,7 @@ use rune::Tx;
 
 use super::{Jump, Tab, go_untracked, history, is_open, land, scroll_key};
 use crate::app::App;
+use crate::data::models::MergeRequest;
 use crate::data::store::{Loadable, Store};
 
 #[derive(Clone, Debug)]
@@ -29,6 +30,7 @@ fn jump(s: &mut App, tx: &mut Tx, place: Place) {
     let Some(request) = s.store.selected_id.clone() else { return };
     history::remember(s);
     go_untracked(s, tx, Jump::Tab(place.tab()));
+    history::let_go(s, &request, place.tab());
     s.detail_destination = Some(Pending { request, place });
     settle(s, tx);
 }
@@ -39,6 +41,10 @@ pub fn thread(s: &mut App, tx: &mut Tx, id: Option<String>) {
 
 pub fn pipeline(s: &mut App, tx: &mut Tx, failed: Option<String>) {
     jump(s, tx, Place::Pipeline(failed));
+}
+
+pub(super) fn jobs_loading(s: &App, item: &MergeRequest) -> bool {
+    matches!(s.store.jobs.get(&item.id), None | Some(Loadable::Idle | Loadable::Loading)) && !s.store.offline && item.pipeline.is_some()
 }
 
 pub fn settle(s: &mut App, tx: &mut Tx) -> bool {
@@ -65,7 +71,7 @@ pub fn settle(s: &mut App, tx: &mut Tx) -> bool {
         },
         Place::Pipeline(name) => {
             let jobs = s.store.jobs.get(&request);
-            if matches!(jobs, None | Some(Loadable::Idle | Loadable::Loading)) && !s.store.offline && item.pipeline.is_some() {
+            if jobs_loading(s, &item) {
                 s.detail_destination = Some(Pending { request, place });
                 return false;
             }
