@@ -10,12 +10,15 @@ problem() {
   fail=1
 }
 
+# Leaves out what only tests build: rustfmt ends such an item with a `;` on its line or a `}` in the first column.
 outside_tests() {
   awk '
-    FNR == 1 { tests = 0; held = "" }
-    held != "" { if ($0 ~ /^mod tests/) tests = 1; held = "" }
-    /^#\[cfg\(test\)\]/ { held = $0 }
-    !tests { print FILENAME ":" FNR ":" $0 }
+    FNR == 1 { held = inside = 0 }
+    inside { if (/^}/) inside = 0; next }
+    /^#\[cfg\((all\()?test[,)]/ { held = 1; next }
+    held && /^(#|\/\/)/ { next }
+    held { held = 0; inside = /\{$/; next }
+    { print FILENAME ":" FNR ":" $0 }
   ' "$@"
 }
 
@@ -26,10 +29,11 @@ flag() {
   done <<<"$found"
 }
 
+tests='(/tests/|tests\.rs$|/test_support\.rs$)'
 ui=()
-while IFS= read -r f; do ui+=("$f"); done < <(git ls-files 'apps/desktop/src/ui/*.rs' apps/desktop/src/app.rs | grep -v 'tests\.rs$')
+while IFS= read -r f; do ui+=("$f"); done < <(git ls-files 'apps/desktop/src/ui/*.rs' apps/desktop/src/app.rs | grep -Ev "$tests")
 rust=()
-while IFS= read -r f; do rust+=("$f"); done < <(git ls-files 'apps/desktop/src/*.rs' | grep -v 'tests\.rs$')
+while IFS= read -r f; do rust+=("$f"); done < <(git ls-files 'apps/desktop/src/*.rs' | grep -Ev "$tests")
 
 flag 'Views work for both forges: write kind.name(), kind.noun(), kind.plural_noun() or kind.reference_mark().' \
   "$(outside_tests "${ui[@]}" | grep -E '"[^"]*(GitLab|GitHub|[Mm]erge request|[Pp]ull request)[^"]*"' || true)"
@@ -37,16 +41,29 @@ flag 'Views work for both forges: write kind.name(), kind.noun(), kind.plural_no
 flag 'People are told about a "message", not a toast.' \
   "$(outside_tests "${ui[@]}" | grep -E '"([^"]* )?[Tt]oasts?[ .,!?][^"]*"|"[^"]* [Tt]oasts?"' || true)"
 
-flag 'Ask platform::keys_as_mac() how to write a key; other platform differences go in src/platform.rs or src/data/paths.rs.' \
-  "$(outside_tests "${ui[@]}" | grep 'target_os' | grep -Ev '^apps/desktop/src/ui/(actions|theme|tips|windows)\.rs:|cfg\(all\(test' || true)"
+platform="$(outside_tests "${rust[@]}" | grep -E 'target_os|target_family|consts::OS' | grep -Ev '^apps/desktop/src/(platform|data/paths)\.rs:' || true)"
+while read -r f allowed; do
+  here="$(grep "^apps/desktop/src/$f:" <<<"$platform" || true)"
+  if (($(grep -c . <<<"$here") <= allowed)); then
+    platform="$(grep -v "^apps/desktop/src/$f:" <<<"$platform" || true)"
+  fi
+done <<'ALLOWED'
+data/prefs.rs 3
+data/update.rs 5
+ui/actions.rs 3
+ui/theme.rs 1
+ui/tips.rs 1
+ui/windows.rs 2
+ALLOWED
+flag 'Platform differences go in src/platform.rs or src/data/paths.rs, and platform::keys_as_mac() says how to write a key. The few files that have some already are counted in rules.sh.' "$platform"
 
 flag 'Reach a forge through src/data/cli.rs, which runs gh and glab; Mrow never holds a token.' \
   "$(outside_tests "${rust[@]}" | grep -E 'Command::new\("(gh|glab)"\)|"https://api\.github\.com|"PRIVATE-TOKEN|"Authorization' | grep -v '^apps/desktop/src/data/cli\.rs:' || true)"
 
 for f in .github/workflows/*.yml; do
-  if grep -q '^  pull_request:' "$f"; then
+  if grep -Eq "^[\"']?on[\"']?:.*pull_request|^ +(- +)?[\"']?pull_request(_target)?[\"']?:?[[:space:]]*(#.*)?$" "$f"; then
     flag 'CI minutes are scarce: pull request checks stay static and quick, with no builds, tests, matrix, macOS or runs on push. Builds belong in release.yml.' \
-      "$(grep -EnH '^  push:|runs-on:.*macos|matrix:|cargo (build|test|run)|pnpm .*build' "$f" || true)"
+      "$(grep -EnH "^[\"']?on[\"']?:.*push|^ +(- +)?push:?[[:space:]]*$|runs-on:.*macos|matrix:|cargo (build|test|run|nextest)|pnpm .*(build|test)|scripts/(test|install|dmg|package-linux|docker-linux|release|release-demo|whats-new-demo)\.sh" "$f" || true)"
   fi
 done
 
