@@ -184,6 +184,8 @@ def write(r, suites, highlights):
         f"- **Rounds:** {r['live']['rounds']['sittings']} of ordinary use and {r['live']['rounds']['starts']} starts of each kind for each app, taking turns. Every figure is the middle",
         "  one. Builds from scratch were timed once, and builds after a change five times.",
         "- **Stopwatch:** what each app sent to the display server, so neither app timed itself.",
+        "- **How steady it is:** the computer wasn't perfectly quiet during the rounds of ordinary use. Another run a few hours",
+        "  earlier, of a slightly older version, gave typical times within a tenth of these.",
         "- **Before this:** the first version of this page measured Blood 0.0.19, with an older diff viewer in both apps. Blood",
         "  took twice as long to start then.", "",
         "On another computer the times will differ. How the two compare is the useful part.", "",
