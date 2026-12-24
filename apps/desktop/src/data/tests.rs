@@ -420,6 +420,25 @@ mod mine {
     }
 
     #[test]
+    fn gitlabs_capitals_say_where_a_request_stands() {
+        let said = |word: &str| {
+            let raw = serde_json::json!({
+                "id": "1", "iid": "1", "title": "One", "webUrl": "https://gitlab.example/g/p/-/merge_requests/1",
+                "createdAt": Utc::now(), "updatedAt": Utc::now(), "state": "opened", "draft": false,
+                "sourceBranch": "a", "targetBranch": "main", "detailedMergeStatus": word,
+                "project": { "fullPath": "g/p", "name": "p" }, "reviewers": { "nodes": [] },
+                "approvedBy": { "nodes": [{ "username": "maya" }] }, "notes": { "nodes": [] },
+            });
+            crate::data::gitlab::request_from_json(&raw.to_string()).expect("a request")
+        };
+        assert_eq!(status(&said("MERGEABLE"), None).standing, Standing::Ready);
+        assert_eq!(status(&said("CONFLICT"), None).step, "Has conflicts");
+        let behind = said("NEED_REBASE");
+        assert_eq!(status(&behind, None).step, "Needs a rebase");
+        assert!(crate::data::mine::needs_update(&behind));
+    }
+
+    #[test]
     fn a_branch_behind_its_target_is_offered_an_update() {
         use crate::data::mine::{explain, needs_update};
         let mut behind = approved(request("1", "One", "a", "main"));
