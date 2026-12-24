@@ -248,7 +248,7 @@ test "macOS blood_ui_field_offsets matches CTLineGetOffsetForStringIndex across 
         let built = run([
             "xcrun", "clang", "-std=c23", "-O2", "-Wall", "-Wextra", "-Werror", "-fobjc-arc",
             "-I.", "-Ipkg/ui", "-Ipkg/ui/mac",
-            mpath, "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m",
+            mpath, "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m", "pkg/ui/mac/desk_mac.m", "-framework", "UserNotifications",
             "-framework", "Cocoa", "-framework", "Metal", "-framework", "QuartzCore", "-framework", "CoreText",
             "-framework", "ImageIO", "-framework", "UniformTypeIdentifiers", "-framework", "Carbon",
             "-framework", "CoreVideo", "-framework", "IOSurface", "-o", bpath.clone(),

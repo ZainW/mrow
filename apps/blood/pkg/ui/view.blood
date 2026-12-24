@@ -254,15 +254,15 @@ pub fn View.vp<Msg>(v: ui.View<Msg>) -> ui.Size {
     ui.Size { w: v.vw, h: v.vh }
 }
 
+/// Index of the node most recently closed in the current scope, or `ui.NO_NODE`.
+@inline
+pub fn View.last_closed_node<Msg>(v: ui.View<Msg>) -> u32 { v.last_closed }
+
 /// Returns the number of nodes declared so far in this pass; during a pruned scratch probe
 /// (`v.is_probe == true`), skipped closure-container bodies emit only their opening node (and
 /// trailing `begin_memo` blocks skip once answered), so only nodes emitted in the current pass
 /// are counted and a conditional handler gated on this count may trigger one automatic unpruned retry.
 @budget(max_heap_allocs: 0)
-/// Index of the node most recently closed in the current scope, or `ui.NO_NODE`.
-@inline
-pub fn View.last_closed_node<Msg>(v: ui.View<Msg>) -> u32 { v.last_closed }
-
 pub fn View.node_count<Msg>(v: ui.View<Msg>) -> u64 {
     v.decl.len()
 }
