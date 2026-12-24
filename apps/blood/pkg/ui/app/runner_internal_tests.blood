@@ -1810,15 +1810,15 @@ test "Shell on_change fires on open, resize, focus, blur, and suppresses unchang
             let ps_on = r.finish_shell_change(0u64, si)
             assert ps_on is .On { .. } && complete_shell_pump(mut r, ps_on) is .Done
         }
-        // EV_PLACE -> where its frame is, on a second screen too.
+        // EV_PLACE -> where its frame is, on a second screen too, and not a change to draw.
         assert fi.place is .None
         r.ev_i = 0u64
         r.ev_n = 0u64
         r.ev_win.clear()
         push_ev_ab(mut r, seq, ui.engine.EV_PLACE, -900i32 * 16i32, 968i32, 1_000_000u64)
         let moved = advance_route(mut r)
-        let .ShellChange { slot: _, info: away } = moved else { assert false; return }
-        assert away.place == .Some((-900.0, 60.5))
+        assert !(moved is .ShellChange { .. })
+        assert r.window(.Main).get()?.place == .Some((-900.0, 60.5))
         r.live[0u64].place = .None
         r.abort_turn()
         clear_pending_shell(mut r)

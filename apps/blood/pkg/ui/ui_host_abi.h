@@ -79,7 +79,7 @@
 #define UI_STANDS_MAXIMIZED  1u
 #define UI_STANDS_FULLSCREEN 2u
 #define UI_STANDS_SNAPPED    4u
-// Where the window's frame is once it has rested, in 1/16 point from the main screen's top left
+// Where the window's frame is, in 1/16 point from the main screen's top left
 // (a right, b down).
 #define UI_EV_PLACE       23u
 // UI_EV_COMMIT mods bit: set when active marked/preedit text preceded the commit.

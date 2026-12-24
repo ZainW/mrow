@@ -1,5 +1,6 @@
-/// The main window's size and place between launches: kept as they settle, and what the next one
-/// opens at. A place that is on no screen any more leaves it in the middle.
+/// The main window's size and place between launches: the size kept as it settles, the place with it
+/// and as the app quits, and what the next one opens at. A place that is on no screen any more leaves
+/// it in the middle.
 ///
 /// Wayland never tells a window where it is, so none is kept there. The settings of an earlier app
 /// may hold a place, which stays as it was. Where the system says nothing of how the window stands

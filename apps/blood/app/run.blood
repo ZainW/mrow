@@ -368,6 +368,7 @@ priv fn drive(mut app: App, mut r: ui.app.Runner<u64, Msg>, jobs: std.sync.Chann
             save_drafts(mut app)
             save_ask(mut app)
             app.store.save_now(app.wall)
+            if r.window(MAIN) is .Some(info) { mrow.placement.moved(mut app, MAIN, info) }
             mrow.placement.save(mut app)
             app.store.save_settings()
             send_jobs(mut app, disk, mut pending, any, true)

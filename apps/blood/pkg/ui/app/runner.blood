@@ -1643,9 +1643,9 @@ priv fn queue_window_change_for<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, ix
     if !found_pending && (r.shell_commit is .Change { seq: cs, info: ci }) {
         if cs == seq { prev = .Some(ci) }
     }
-    if prev != .Some(info) {
-        r.pending_shell.push(PendingShell<Msg>.Change { seq, info })
-    }
+    // Moving alone isn't a change: a drag would redraw the window at every step.
+    if prev is .Some(p) && info == (ui.WindowInfo { place: info.place, ..p }) { return }
+    r.pending_shell.push(PendingShell<Msg>.Change { seq, info })
 }
 
 priv fn carry_change<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, seq: u64, info: ui.WindowInfo) {
@@ -2104,7 +2104,6 @@ priv fn advance_route<WinId: std.Copy + std.Eq, Msg: std.Clone>(mut r: ui.app.Ru
         }
         if ev.kind == ui.engine.EV_PLACE {
             r.live[ix].place = .Some((ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0))
-            queue_window_change_for(mut r, ix)
             continue
         }
         if ev.kind == ui.engine.EV_FOCUS {
