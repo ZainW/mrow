@@ -1,0 +1,229 @@
+namespace mrow.ask
+
+pub fn folder_chosen(mut s: mrow.App, id: str, path: str) {
+    let .Some(item) = s.store.item(id) else { return }
+    s.ask.choose_folder(path, item)
+    if s.store.is_selected(id) && s.asking() { return_to_composer(mut s) }
+}
+
+priv fn refresh(mut menu: mrow.menus.State, title: str) {
+    menu.separator()
+    menu.add("refresh", title.clone())
+}
+
+priv fn picked_model(id: str) -> Option<str> {
+    if id.starts_with("m:") { .Some(id[2..].clone()) }
+    else if id.starts_with("all:") { .Some(id[4..].clone()) }
+    else { .None }
+}
+
+priv fn model_menu(agent: ask.AgentKind, r: ask.Roster, catalog: ask.Catalog) -> mrow.menus.State {
+    let menu = mrow.menus.State { kind: .Model }
+    if r.models.is_empty() {
+        let line = if !catalog.loading && catalog.error is .Some(e) { e.clone() } else { "Asking ${agent.name()} for its models…" }
+        menu.items.push(mrow.menus.Item { id: "none", enabled: false, title: move line })
+        refresh(mut menu, "Try Again")
+        return move menu
+    }
+    let few = r.models.len() <= 10
+    let list = if few { r.models.clone() } else if agent == .Claude { ask.model.aliases(r.models) } else { ask.model.featured(r.models) }
+    for i in 0..(r.recent.len() + 1) {
+        let id = if i == 0 { r.model } else { r.recent[i - 1] }
+        if r.models.find_index({ m => m.id == id }) is .Some(j) && !list.contains(r.models[j]) { list.push(r.models[j].clone()) }
+    }
+    for model in list {
+        if !few && menu.items.len() == 8 { break }
+        let detail = if agent == .Cursor && model.blurb() is .Some(b) { b.clone() }
+            else if !model.detail.is_empty() { model.detail.clone() }
+            else if r.recent.contains(model.id) { "${model.maker()} · used recently" } else { model.maker() }
+        menu.items.push(mrow.menus.Item { id: "m:${model.id}", title: "${model.title()} — $detail", checked: model.id == r.model })
+    }
+    if !few {
+        for maker in ask.model.MAKERS {
+            for model in r.models {
+                if model.maker() == maker {
+                    menu.items.push(mrow.menus.Item { id: "all:${model.id}", title: model.title(), checked: model.id == r.model,
+                        submenu: "More Models (${r.models.len()})/$maker" })
+                }
+            }
+        }
+    }
+    menu.separator()
+    if r.efforts.get_view(r.model) is .Some(options) {
+        let name = if r.chosen_model() is .Some(m) { m.title() } else { "This model" }
+        let title = if options.values.is_empty() { "$name sets its own effort." } else { "Effort: faster ↔ more thorough" }
+        menu.items.push(mrow.menus.Item { id: "effort", enabled: false, title: move title })
+        for o in options.values {
+            menu.items.push(mrow.menus.Item { id: "e:${o.value}", title: o.name.clone(), checked: r.effort(r.model) is .Some(e) && o.value == e.value })
+        }
+    } else if !r.model.is_empty() && (catalog.loading || catalog.error.is_none()) {
+        menu.items.push(mrow.menus.Item { id: "effort", enabled: false, title: "Asking ${agent.name()} for its effort levels…" })
+    }
+    if !catalog.loading && catalog.error is .Some(error) {
+        menu.items.push(mrow.menus.Item { id: "error", enabled: false, title: error.clone() })
+    }
+    refresh(mut menu, "Refresh the List")
+    move menu
+}
+
+priv fn open_menu(mut s: mrow.App, id: str, model: bool, anchor: ui.Rect) {
+    let agent = s.ask.agent_for(id)
+    let menu = mrow.menus.State { kind: .Model }
+    if model {
+        if !s.offline {
+            s.ask.load_models(agent, false, ask.unix_seconds(s.wall))
+            s.ask.describe(agent, ask.unix_seconds(s.wall))
+        }
+        menu = model_menu(agent, s.ask.roster(agent), s.ask.catalog(agent))
+    } else {
+        for kind in ask.ALL {
+            if s.read_only && !kind.can_be_held() { continue }
+            menu.items.push(mrow.menus.Item { id: kind.raw(), title: "${kind.name()} — ${kind.blurb()}", checked: agent == kind })
+        }
+    }
+    mrow.menus.show(mut s, id, move menu)
+    mrow.menus.anchor(mut s, anchor)
+}
+
+pub fn pick_model(mut s: mrow.App, id: str, pick: str) {
+    let now = ask.unix_seconds(s.wall)
+    if ask.AgentKind.from_raw(pick) is .Some(kind) {
+        s.ask.choose_agent(kind, .Some(id.clone()), now)
+        return_to_composer(mut s)
+    } else if picked_model(pick) is .Some(model) { s.ask.choose_model(model, .Some(id.clone()), now) }
+    else if pick.starts_with("e:") { s.ask.choose_effort(pick[2..].clone(), .Some(id.clone())) }
+    else if pick == "refresh" && !s.offline {
+        let agent = s.ask.agent_for(id)
+        s.ask.load_models(agent, true, now)
+    }
+}
+
+priv fn composer_chip(p: kit.Pal, model: bool, glyph: kit.Icon, title: str, tail: str, ink: ui.Color,
+                       help: str, room: f32, mut v: ui.View<mrow.Msg>) {
+    let key = if model { "ask-model" } else { "ask-clone" }
+    let style = v.style(ui.Style { radius: 8.0, hover_bg: .Some(p.hover) })
+    let face = kit.sans(12.0, kit.MEDIUM)
+    let extra = if tail.is_empty() { 0.0 } else { 5.0 + kit.width_of(mut v, tail, kit.sans(12.0, 400.0)) }
+    let shown = kit.fit_end(mut v, title, face, std.num.max(1.0f32, room - extra - (if model { 29.0 } else { 46.0 })))
+    v.row(key, ui.Box { style, h: .Fixed(28.0), w: .Hug, gap: 5.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        v.press_scale(kit.CHIP_PRESS)
+        kit.press(mut v, if model { message(.Model) } else { message(.Clone) },
+            if model { "Model" } else { title }, 0u8, help)
+        if !model { kit.icon(mut v, "folder", glyph, 12.0, ink) }
+        kit.label(mut v, "title", shown, face, ink)
+        if !tail.is_empty() { kit.label(mut v, "effort", tail, kit.sans(12.0, 400.0), p.tertiary) }
+        kit.icon(mut v, "arrow", kit.icons.CHEVRON_DOWN, 8.0, p.tertiary)
+    }
+}
+
+priv fn toolbar(s: mrow.App, p: kit.Pal, item: data.MergeRequest, chat: ask.Chat, width: f32, mut v: ui.View<mrow.Msg>) {
+    let agent = s.ask.agent_for(item.id)
+    let folder = chat.folder()
+    let title = if chat.edits() { item.source_branch.clone() } else if folder is .Some(f) { short(f) }
+        else if chat.checkout_looked { "No clone" } else { "Looking…" }
+    let another = if chat.entries.is_empty() { "." } else { " (starts a new chat)." }
+    let read = "${ask.Reach.Read.description()} It doesn’t post to ${item.forge.name()}."
+    let explanation = if chat.edits() {
+        let place = if chat.workspace is .Some(w) { "${s.ask.shown_folder(w.folder)}, a checkout of ${item.source_branch}" }
+            else { "a checkout of ${item.source_branch}, made when you ask" }
+        let auto_mode = if chat.session.is_some() { chat.auto_mode } else { s.ask.edits_in_auto_mode }
+        let auto = if agent == .Claude && auto_mode {
+            " Claude runs in auto mode, which holds back pushes and deletions you didn’t ask for."
+        } else { "" }
+        "${agent.name()} works in $place. ${ask.Reach.Edit.description()} It isn’t signed in to ${item.forge.name()}, commits only when you ask, and doesn’t push: it tells you how.$auto\nClick to choose another clone$another"
+    } else if folder is .Some(f) {
+        "${agent.name()} reads ${s.ask.shown_folder(f)} as it is, whatever branch it’s on; the ${item.forge.noun()}’s own changes come from the diff.\nClick to choose another clone$another\n$read"
+    } else { "No clone of ${item.project_path} found, so ${agent.name()} sees only the ${item.forge.noun()}. Click to choose one.\n$read" }
+    let r = s.ask.roster(agent)
+    let model = if r.chosen_model() is .Some(m) { m.short_title() } else if r.model.is_empty() { "Default model" }
+        else { ask.model.AgentModel.new(r.model, "").short_title() }
+    let effort = if r.effort(r.model) is .Some(o) { o.name.clone() } else { "" }
+    let room = width - 60.0
+    let model_width = std.num.min(room * 0.62, kit.width_of(mut v, model, kit.sans(12.0, kit.MEDIUM)) + 29.0 +
+        (if effort.is_empty() { 0.0 } else { 5.0 + kit.width_of(mut v, effort, kit.sans(12.0, 400.0)) }))
+    composer_chip(p, false, if chat.edits() { kit.icons.PENCIL_SQUARE } else { kit.icons.FOLDER }, title, "",
+        if folder.is_none() && chat.checkout_looked { p.amber } else { p.secondary }, explanation, room - model_width, mut v)
+    help(s, mut v, explanation)
+    v.spacer("gap", .Fill, .Hug)
+    let tip = "Choose the model and effort"
+    composer_chip(p, true, kit.icons.FOLDER, model, effort, p.secondary, tip, model_width + 0.01, mut v)
+    let keys = mrow.actions.caps(mrow.actions.keys_for(s, .ChooseModel), s.mac_keys)
+    kit.tip(mut v, s.tips, tip, keys) { move act => mrow.Msg.Frame(mrow.MAIN, .Tip(move act)) }
+    v.spacer("space", .Fixed(2.0), .Hug)
+    let typed = !data.is_blank(chat.draft)
+    let stop = chat.stoppable() && !typed
+    let steer = chat.phase != .Idle && typed
+    let active = typed || stop
+    let fill = if active { p.accent } else { ui.Color.over_srgb(p.elevated, p.accent, 0.35) }
+    kit.tip_target(mut v, "ask-send", active) { mut v =>
+        let style = v.style(ui.Style { radius: 8.0, bg: .Some(fill) })
+        let button = v.open_row("ask-send", ui.Box { style, w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center })
+        if active { v.press_scale(kit.CHIP_PRESS) }
+        kit.press(mut v, message(if stop { .Stop } else { .Send }), if stop { "Stop" } else if steer { "Steer" } else { "Send" },
+            if active { 0u8 } else { ui.DISABLED }, if stop { "Stop · Esc" } else if steer { "Stop and send · Return. Just stop · Esc" } else { "Send · Return. New line · Alt+Return" })
+        kit.icon(mut v, "send", if stop { kit.icons.STOP } else { kit.icons.ARROW_UP }, if stop { 11.0 } else { 13.0 }, p.paper)
+        v.end(move button)
+    }
+    if stop { help(s, mut v, "Stop", mrow.actions.caps("escape", s.mac_keys)) }
+    else {
+        kit.tip(mut v, s.tips, if steer { "Stop and send" } else { "Send" }, mrow.actions.caps("enter", s.mac_keys)) { move act =>
+            message(.SendTip(move act, steer))
+        }
+    }
+}
+
+priv fn editor_field(s: mrow.App, mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str, editor: kit.Editor, look: kit.EditorLook,
+                     wrap: |move kit.EditAct| -> mrow.Msg, proposal: Option<str> = .None) {
+    kit.editor_with(mut v, p, key, editor, look, wrap,
+        { mut v, move laid, y =>
+            if proposal.is_some() { mrow.spelling.marks(s, mut v, key, editor, look, laid, y) }
+        }, { hit, point =>
+            if proposal is .Some(k) && data.spelling.on(s.store.prefs) {
+                return .Send(.Spelling(mrow.MAIN, .Open(.Proposal(k.clone()), hit, point)))
+            }
+            .Pass
+        })
+    if proposal.is_some() { v.shared(key) }
+}
+
+priv fn composer(s: mrow.App, p: kit.Pal, item: data.MergeRequest, chat: ask.Chat, width: f32, mut v: ui.View<mrow.Msg>) {
+    let editor = s.chat_view.editor
+    let placeholder = if chat.attachment.is_some() { "Ask about this change…" }
+        else if chat.phase != .Idle && !chat.reopening { "Steer ${chat.agent.name()}…" }
+        else if chat.has_question() { "Reply…" } else { "How can I help with ${item.reference()}?" }
+    let border = if editor.focused { kit.alpha(p.accent, 0.45) } else { p.strong_line }
+    let style = v.style(ui.Style { radius: 16.0, bg: .Some(p.elevated), border_w: 1.0, border: .Some(border),
+        shadow_dy: 2.0, shadow_blur: 8.0, shadow_alpha: 0.05 })
+    v.col("ask-composer", ui.Box { style }) { mut v =>
+        if chat.attachment is .Some(a) {
+            let ty = if a.label.splitn(" · ", 2)[0].contains(" ") { kit.sans(12.0, kit.MEDIUM) } else { kit.mono(12.0, 400.0) }
+            v.col("context", ui.Box { pad: ui.Insets { top: 10.0, left: 12.0, right: 12.0 } }) { mut v =>
+                let selected = v.style(ui.Style { radius: 6.0, bg: .Some(p.selected), hover_bg: .Some(p.hover) })
+                v.row("ask-attachment", ui.Box { style: selected, w: .Hug, h: .Fixed(28.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                    kit.press(mut v, message(.Remove), "Remove context ${a.label}", 0u8, "Remove ${a.label} from this question")
+                    let shown = kit.fit_head(mut v, a.label, ty, width - 58.0)
+                    kit.label(mut v, "label", shown, ty, p.text)
+                    kit.icon(mut v, "close", kit.icons.CLOSE, 12.0, p.secondary)
+                }
+                help(s, mut v, "Remove ${a.label} from this question")
+            }
+        }
+        v.col("ask-field", ui.Box { pad: ui.Insets { left: 14.0, right: 14.0, top: 12.0, bottom: 8.0 } }) { mut v =>
+            let look = kit.EditorLook { label: placeholder.clone(), placeholder: placeholder.clone(), width: width - 28.0,
+                min_rows: 1u32, max_rows: 10u32, plain: true, pad: 0.0, ty: kit.sans(14.0, 400.0).lines(1.4) }
+            editor_field(s, mut v, p, "ask-composer-input", editor, look, { move act => message(.Type(move act)) })
+            if editor.preedit.is_empty() {
+                v.on_key(.Enter, ui.Mods {}, message(.Send))
+                v.on_key(.Enter, ui.Mods { cmd: true }, message(.Send))
+                v.on_key(.Enter, ui.Mods { opt: true }, message(.Break))
+                if chat.stoppable() { v.on_key(.Escape, ui.Mods {}, message(.Stop)) }
+            }
+        }
+        v.on_input { move e =>
+            if e.kind is .Down { button: .Left, .. } { .Send(message(.Focus)) } else { .Pass }
+        }
+        v.row("controls", ui.Box { align: .Center, gap: 2.0, pad: ui.Insets { left: 8.0, right: 8.0, bottom: 8.0 } }) { mut v =>
+            toolbar(s, p, item, chat, width, mut v)
+        }
+    }
+}

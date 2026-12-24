@@ -1,0 +1,368 @@
+namespace data.inbox
+
+priv fn now() -> data.Date { data.samples.now() }
+
+priv fn request(iid: str, author: str) -> data.MergeRequest {
+    let m = data.list_samples.mine(iid, "Request $iid", "branch-$iid", "main")
+    let asked = data.list_samples.hours_ago(1)
+    m.web_url = "https://example.com/$iid"
+    m.author = data.Person.new(author, author)
+    m.created_at = asked
+    m.updated_at = asked
+    m.requested_at = asked
+    m.first_requested_at = asked
+    m.requested_by = .Some(data.Person.new(author, "Maya Lind"))
+    m.requested_at_is_guess = false
+    m.my_state = .Unreviewed
+    m
+}
+
+priv fn own(iid: str) -> data.MergeRequest {
+    let m = request(iid, "me")
+    m.my_state = .Unknown
+    m.requested_by = .None
+    for who in ["maya", "sam"] {
+        m.reviewers.push(data.Reviewer { person: data.Person.new(who, "$who name"), state: .Unreviewed, approved: false, kind: .Person })
+    }
+    m
+}
+
+priv fn approve(mut m: data.MergeRequest, who: str) {
+    for r in mut m.reviewers {
+        if r.person.username == who {
+            r.state = .Approved
+            r.approved = true
+        }
+    }
+    m.approved_by.push(who.clone())
+}
+
+priv struct Queue {
+    open: Vec<data.MergeRequest> = [],
+    mine: Vec<data.MergeRequest> = [],
+    ended: Vec<data.MergeRequest> = [],
+    capped: bool = false,
+    mine_failed: bool = false,
+}
+
+priv fn run(prev: Snapshot, q: Queue, merged_here: Set<str>) -> Found {
+    let ended = data.mine.views(q.ended)
+    let mine: Option<[data.MergeRequest]> = if q.mine_failed { .None } else { .Some(q.mine) }
+    let look = Look { forge: .Gitlab, me: "me", open: q.open, mine, mine_capped: q.capped, ended }
+    detect(prev, [look], merged_here, now())
+}
+
+priv fn none() -> Set<str> { Set.new<str>() }
+
+priv fn kinds(events: [Event]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..events.len() { out.push("${events[i].request} ${events[i].kind.key()} ${events[i].title}") }
+    out
+}
+
+test "the first look finds nothing" {
+    let found = run(Snapshot {}, Queue { open: [request("1", "maya")], mine: [own("2")] }, none())
+    assert found.events.is_empty()
+    assert found.snapshot.review_forges.contains(.Gitlab) && found.snapshot.mine_forges.contains(.Gitlab)
+    assert found.snapshot.reviews.len() == 1 && found.snapshot.mine.len() == 1
+}
+
+test "a list cut short says nothing about what left it" {
+    let q = Queue { mine: [own("2"), own("3")] }
+    let first = run(Snapshot {}, q, none())
+    q.mine.truncate(1)
+    q.capped = true
+    assert run(first.snapshot, q, none()).events.is_empty()
+    q.capped = false
+    assert run(first.snapshot, q, none()).events.len() == 1
+}
+
+test "each change is found once" {
+    let q = Queue { open: [request("1", "maya")], mine: [own("2"), own("3"), own("4"), own("5"), own("6")] }
+    let first = run(Snapshot {}, q, none())
+
+    q.open.push(request("7", "sam"))
+    approve(mut q.mine[0], "maya")
+    q.mine[1].reviewers[0].state = .RequestedChanges
+    q.mine[2].pipeline = .Some(.Failed)
+    q.mine[2].failed_job = .Some("test:integration")
+    q.mine[3].unresolved_threads = .Some(2)
+    approve(mut q.mine[4], "maya")
+    approve(mut q.mine[4], "sam")
+    q.mine[4].merge_status = .Some("mergeable")
+    let second = run(first.snapshot, q, none())
+    let want: Vec<str> = [
+        "id-7 reviewAsked Maya Lind asked for your review",
+        "id-2 approved maya name approved",
+        "id-3 changesRequested maya name asked for changes",
+        "id-4 pipelineFailed Pipeline failed · test:integration",
+        "id-5 threads 2 new threads",
+        "id-6 ready Ready to merge",
+    ]
+    assert kinds(second.events) == want
+    assert second.events[0].reference == "project!7"
+    assert second.events[3].target == .Pipeline(.Some("test:integration"))
+    assert second.events[4].target == .OpenThread
+
+    let third = run(second.snapshot, q, none())
+    assert third.events.is_empty()
+
+    let merged = q.mine.remove(4)?
+    merged.state = "merged"
+    q.ended.push(merged)
+    let gone = q.mine.remove(0)?
+    let fourth = run(third.snapshot, q, none())
+    let left: Vec<str> = ["id-2 closed Merged or closed", "id-6 closed Merged"]
+    assert kinds(fourth.events) == left
+    assert !fourth.snapshot.mine.contains(gone.id)
+}
+
+test "a re request is news and a guessed time is not" {
+    let q = Queue { open: [request("1", "maya")] }
+    let first = run(Snapshot {}, q, none())
+
+    q.open[0].requested_at = q.open[0].requested_at.plus(30 * data.SECOND_MS)
+    let second = run(first.snapshot, q, none())
+    assert second.events.is_empty()
+
+    let guessed = q.open[0].clone()
+    guessed.requested_at = now()
+    guessed.requested_at_is_guess = true
+    assert run(second.snapshot, Queue { open: [guessed] }, none()).events.is_empty()
+
+    q.open[0].requested_at = q.open[0].requested_at.plus(2 * data.HOUR_MS)
+    let third = run(second.snapshot, q, none())
+    let again: Vec<str> = ["id-1 askedAgain Maya Lind asked again"]
+    assert kinds(third.events) == again
+    assert run(third.snapshot, q, none()).events.is_empty()
+
+    let fourth = run(third.snapshot, Queue {}, none())
+    q.open[0].first_requested_at = q.open[0].requested_at.plus(-5 * data.HOUR_MS)
+    q.open[0].requested_at = q.open[0].requested_at.plus(data.HOUR_MS)
+    assert run(fourth.snapshot, q, none()).events[0].kind == .AskedAgain
+}
+
+test "a push after my changes request is news once" {
+    let asked = request("1", "maya")
+    asked.my_state = .RequestedChanges
+    asked.my_review_at = .Some(data.list_samples.hours_ago(3))
+    let q = Queue { open: [asked] }
+    let first = run(Snapshot {}, q, none())
+
+    let second = run(first.snapshot, q, none())
+    assert second.events.is_empty()
+
+    let pushed = data.list_samples.hours_ago(1)
+    q.open[0].pushed_since_review = .Some(pushed)
+    let third = run(second.snapshot, q, none())
+    let news: Vec<str> = ["id-1 pushed maya pushed new commits"]
+    assert kinds(third.events) == news
+    assert third.events[0].target == .NewCommits
+    assert run(third.snapshot, q, none()).events.is_empty()
+
+    q.open[0].pushed_since_review = .Some(pushed.plus(30 * data.MINUTE_MS))
+    assert run(third.snapshot, q, none()).events[0].kind == .Pushed
+}
+
+test "my own doing is no news" {
+    let q = Queue { open: [request("1", "maya")], mine: [own("2"), own("3")] }
+    q.mine[0].reviewers.push(data.Reviewer { person: data.Person.new("me", "Me"), state: .Unreviewed, approved: false, kind: .Person })
+    let first = run(Snapshot {}, q, none())
+
+    q.open[0].my_state = .Approved
+    approve(mut q.mine[0], "me")
+    q.mine.truncate(1)
+    let merged_here = none()
+    merged_here.insert("id-3")
+    assert run(first.snapshot, q, merged_here).events.is_empty()
+}
+
+test "the requests notified before the inbox carry over" {
+    let q = Queue { open: [request("1", "maya"), request("2", "sam")], mine: [own("3")] }
+    let known = data.Names.of(["id-1@${q.open[0].requested_at.seconds()}", "id-2@soon", "nobody"])
+    let snapshot = Snapshot.from_known(known, data.mine.views(q.open), [.Gitlab])
+    q.open.push(request("4", "sam"))
+    let events = run(snapshot, q, none()).events
+    assert events.len() == 2 && events[0].request == "id-2" && events[1].request == "id-4"
+}
+
+test "a failed fetch of mine says nothing about them" {
+    let first = run(Snapshot {}, Queue { mine: [own("2")] }, none())
+    let second = run(first.snapshot, Queue { mine_failed: true }, none())
+    assert second.events.is_empty()
+    assert second.snapshot.mine.contains("id-2")
+}
+
+test "a held part becomes ready when the one below merges" {
+    let bottom = own("1")
+    let top = own("2")
+    top.target_branch = bottom.source_branch.clone()
+    approve(mut bottom, "maya")
+    approve(mut bottom, "sam")
+    bottom.merge_status = .Some("mergeable")
+    approve(mut top, "maya")
+    approve(mut top, "sam")
+    top.merge_status = .Some("mergeable")
+    let first = run(Snapshot {}, Queue { mine: [bottom, top.clone()] }, none())
+    assert first.snapshot.mine.lookup("id-2").get()?.standing == .Held
+    top.target_branch = "main"
+    let merged = none()
+    merged.insert("id-1")
+    let ready: Vec<str> = ["id-2 ready Ready to merge"]
+    assert kinds(run(first.snapshot, Queue { mine: [top] }, merged).events) == ready
+}
+
+priv fn event(request: str, kind: Kind, hours: i64) -> Event {
+    let item = Own { title: "A request", reference: "project!$request" }
+    Event.new(item, request, kind, kind.id(), data.list_samples.hours_ago(hours), .Request)
+}
+
+test "an events id is the one the settings file already has" {
+    let e = event("gitlab:a/b!1", .ReviewAsked, 0)
+    assert e.id == "gitlab:a/b!1|ReviewAsked|${data.samples.NOW_MS / 1000}"
+}
+
+test "the inbox keeps the newest and lets old and gone ones go" {
+    let inbox: Vec<Event> = []
+    let many: Vec<Event> = []
+    for i in 0..CAP + 20 { many.push(event("$i", .Threads, i.to_i64())) }
+    add(mut inbox, many)
+    add(mut inbox, [event("0", .Threads, 0)])
+    assert inbox.len() == CAP + 20
+    prune(mut inbox, now(), .None)
+    assert inbox.len() == CAP
+    assert inbox[0].request == "0"
+
+    let old: Vec<Event> = [event("a", .Threads, 15 * 24), event("b", .Threads, 3 * 24), event("c", .Threads, 1), event("d", .Closed, 3 * 24)]
+    prune(mut old, now(), .Some(none()))
+    assert old.len() == 2 && old[0].request == "c" && old[1].request == "d"
+}
+
+test "several events on one request make one banner" {
+    let found: Vec<Event> = [event("1", .Threads, 0), event("1", .Ready, 0), event("1", .Approved, 0), event("2", .Approved, 0)]
+    let banners = notices(found, Levels.new(), true)
+    let one: Vec<Notice> = [Notice { request: "1", title: "Ready", body: "project!1 · 3 updates\nA request" }]
+    assert banners == one
+    assert notices(found, Levels.new(), false).is_empty()
+
+    let levels = Levels.new()
+    levels.set(.Ready, .Inbox)
+    levels.set(.Approved, .Notify)
+    let both = notices(found, levels, true)
+    assert both.len() == 2 && both[0].title == "Approved" && both[1].title == "Approved"
+}
+
+test "ranks groups like banners but shows inbox only events too" {
+    let mine = Own {}
+    let old = Event.new(mine, "one", .ChangesRequested, "Earlier request for changes", now(), .Request)
+    old.done = true
+    let events: Vec<Event> = [
+        old,
+        Event.new(mine, "one", .Pushed, "Author pushed new commits", now(), .Request),
+        Event.new(mine, "one", .Reply, "Ines replied to you", now().plus(-data.HOUR_MS), .Request),
+        Event.new(mine, "two", .Approved, "Nina approved", now().plus(-data.MINUTE_MS), .Request),
+    ]
+    let rows = groups(events)
+    assert rows.len() == 2 && rows[0].lead.request == "one" && rows[1].lead.request == "two"
+    assert rows[0].lead.kind == .Reply
+    assert rows[0].newest == now()
+    assert rows[0].summary() == .Some("New commits")
+    assert rows[1].lead.kind == .Approved
+    assert rows[1].summary() is .None
+    assert notices(events.view_of()[1..], Levels.new(), true)[0].title == rows[0].lead.title
+}
+
+priv fn note(id: i64, who: str, body: str, minutes: i64) -> data.Note { data.list_samples.note(id, who, body, now().plus(minutes * data.MINUTE_MS)) }
+
+priv fn thread(id: str, move notes: Vec<data.Note>) -> data.Discussion { data.list_samples.thread(id, notes) }
+
+test "new notes mention a whole handle or reply after i joined" {
+    let system = note(14, "jo", "@me", 1)
+    system.system = true
+    let pending = note(15, "jo", "@me", 1)
+    pending.pending = true
+    let considered: Vec<data.Discussion> = [
+        thread("a", [note(10, "ines", "OK, I’ll take a look", 2), note(11, "ines", "Before you joined", -1), note(1, "me", "Can you look?", 0)]),
+        thread("b", [note(10, "jo", "Thanks, @ME.", 2)]),
+        thread("c", [note(12, "jo", "@me-too @me.more @meh a@me.com @me_2", 1)]),
+        thread("d", [note(13, "me", "I mentioned @me", 1)]),
+        thread("e", [system, pending]),
+        thread("f", [note(16, "jo", "@me", 0)]),
+        thread("g", [note(17, "me", "Question", 0), note(18, "jo", "Quick question @me", 2)]),
+    ]
+    let item = request("181", "maya")
+    let start = now()
+    let found = from_threads(item, "me", considered, { n => n.created_at > start })
+    let what: Vec<(Target, Kind)> = []
+    for e in found { what.push((e.target.clone(), e.kind)) }
+    let want: Vec<(Target, Kind)> = [(.Thread("a"), .Reply), (.Thread("b"), .Mention), (.Thread("g"), .Mention)]
+    assert what == want
+    assert found[0].title == "ines replied to you"
+    assert found[1].title == "jo mentioned you"
+    assert found[0].id == "id-181|note|a|10"
+    let saved = found.clone()
+    add(mut saved, from_threads(item, "me", considered, { n => n.created_at > start }))
+    assert saved.len() == 3
+    assert Kind.Reply.default_level() == .Notify
+    assert Kind.Mention.default_level() == .Notify
+    assert from_threads(item, "", considered, { _ => true }).is_empty()
+}
+
+test "a handle is found beside letters of any language" {
+    assert mentions("hé @me", "me") && mentions("(@me)", "me") && mentions("@me…", "me") && mentions("@me.", "me")
+    assert !mentions("é@me", "me") && !mentions("@meé", "me") && !mentions("@me.é", "me") && !mentions("@m", "me") && !mentions("@mé", "me")
+}
+
+priv fn shake(mut q: Queue, mut t: std.Tape, step: i64) {
+    let at = now().plus(step * data.HOUR_MS)
+    if t.pick(3) == 0 { q.open.push(request("${t.pick(6)}", "maya")) }
+    if t.pick(3) == 0 { q.mine.push(own("${10 + t.pick(6)}")) }
+    let seen = Set.new<str>()
+    q.open.retain { m => seen.insert(m.id.clone()) }
+    q.mine.retain { m => seen.insert(m.id.clone()) }
+    if !q.open.is_empty() {
+        let i: u64 = t.pick(q.open.len())
+        match t.pick(5) {
+            0 => { q.open[i].requested_at = at },
+            1 => { q.open[i].my_state = .RequestedChanges },
+            2 => { q.open[i].pushed_since_review = .Some(at) },
+            3 => { let _ = q.open.try_remove(i) },
+            _ => {},
+        }
+    }
+    if !q.mine.is_empty() {
+        let i: u64 = t.pick(q.mine.len())
+        match t.pick(6) {
+            0 => approve(mut q.mine[i], "maya"),
+            1 => { q.mine[i].pipeline = .Some(.Failed) },
+            2 => { q.mine[i].pipeline = .Some(.Success) },
+            3 => { q.mine[i].unresolved_threads = .Some(t.pick(4).to_i64()) },
+            4 => { let _ = q.mine.try_remove(i) },
+            _ => {},
+        }
+    }
+    q.mine_failed = t.pick(5) == 0
+    q.capped = t.pick(5) == 0
+}
+
+test "the inbox never repeats an event" (seed: u64, mut t: std.Tape) {
+    let q = Queue {}
+    let snapshot = Snapshot {}
+    let inbox: Vec<Event> = []
+    for step in 0i64..12 {
+        shake(mut q, mut t, step)
+        let first = run(snapshot, q, none())
+        assert run(first.snapshot, q, none()).events.is_empty()
+        add(mut inbox, first.events.clone())
+        let before: u64 = inbox.len()
+        add(mut inbox, first.events)
+        assert inbox.len() == before
+        snapshot = first.snapshot
+    }
+    let ids = Set.new<str>()
+    for e in inbox { assert ids.insert(e.id.clone()) }
+    for i in 1..inbox.len() { assert inbox[i - 1].at >= inbox[i].at }
+    let rows = Set.new<str>()
+    for g in groups(inbox) { assert rows.insert(g.lead.request.clone()) }
+    for e in inbox { assert rows.contains(e.request) }
+}

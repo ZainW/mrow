@@ -1,0 +1,184 @@
+namespace mrow.detail
+
+@derive(Copy, Eq)
+pub enum Slice { Whole, Top, Middle }
+
+const PAST: f32 = 4096.0
+
+pub fn outline(mut v: ui.View<mrow.Msg>, width: f32, slice: Slice, fill: ui.Color, line: ui.Color) {
+    let mark = ui.PaintRect { at: ui.Rect.new(0.0, 0.0, width, 0.0), fill, border_w: 1.0, border_color: line, radius: kit.RADIUS_LG }
+    let _ = match slice {
+        .Whole => false
+        .Top => v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, width, PAST), ..mark })
+        .Middle => v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0 - PAST / 2.0, width, PAST), radius: 0.0, ..mark })
+    }
+}
+
+pub fn slab(mut v: ui.View<mrow.Msg>, key: str, width: f32, b: ui.Box, slice: Slice, fill: ui.Color, line: ui.Color) -> ui.Group {
+    let st = v.style(if slice == .Whole { ui.Style { bg: .Some(fill), border_w: 1.0, border: .Some(line), radius: kit.RADIUS_LG } }
+        else { ui.Style { clip_children: true } })
+    let g = v.open_col(key, ui.Box { w: .Fixed(width), style: st, ..b })
+    outline(mut v, width, slice, fill, line)
+    g
+}
+
+pub fn slab_end(mut v: ui.View<mrow.Msg>, key: str, width: f32, h: f32, fill: ui.Color, line: ui.Color) {
+    let st = v.style(ui.Style { clip_children: true })
+    let g = v.open_col(key, ui.Box { w: .Fixed(width), h: .Fixed(h), style: st })
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0 - PAST + h, width, PAST), fill, border_w: 1.0, border_color: line, radius: h / 2.0 })
+    v.end(move g)
+}
+
+pub fn edges_over(mut v: ui.View<mrow.Msg>, width: f32, line: ui.Color, left: bool) {
+    let g = v.open_row("edges", ui.Box { w: .Fixed(width), h: .Fixed(0.0) })
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(width - 1.0, 0.0 - PAST, 1.0, PAST), fill: line })
+    if left { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0 - PAST, 1.0, PAST), fill: line }) }
+    v.end(move g)
+}
+
+pub fn lines_of(widths: [f32], gap: f32, room: f32) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    let x: f32 = 0.0
+    for i in 0..widths.len() {
+        let next = x + (if i > from { gap } else { 0.0 }) + widths[i]
+        if i > from && next > room + 0.5 { out.push((from, i)); from = i; x = widths[i] } else { x = next }
+    }
+    if from < widths.len() { out.push((from, widths.len())) }
+    out
+}
+
+pub fn wrapped(mut v: ui.View<mrow.Msg>, key: str, widths: [f32], room: f32, gap: (f32, f32), nearer: f32, one: |mut ui.View<mrow.Msg>, u64| -> ()) {
+    let lines = lines_of(widths, gap.0, room)
+    v.col(key, ui.Box { w: .Fixed(room), gap: gap.1 }) { mut v =>
+        for line in lines {
+            v.row("line-${line.0}", ui.Box { w: .Hug, align: .Center }) { mut v =>
+                for i in line.0..line.1 {
+                    if i > line.0 { v.spacer("gap-$i", .Fixed(gap.0 - (if i + 1 == widths.len() { nearer } else { 0.0 })), .Fixed(1.0)) }
+                    one(mut v, i)
+                }
+            }
+        }
+    }
+}
+
+pub fn send(at: At, move m: Msg) -> mrow.Msg { .Detail(at.window, move m) }
+
+pub fn tip(mut v: ui.View<mrow.Msg>, app: mrow.App, at: At, words: str, command: Option<mrow.actions.Cmd> = .None) {
+    let window = at.window
+    let keys: Vec<str> = if command is .Some(c) { mrow.sidebar.caps(app, c) } else { [] }
+    if words.is_empty() && keys.is_empty() { return }
+    kit.tip(mut v, app.tips, words, keys) { move act => .Frame(window, .Tip(move act)) }
+}
+
+pub fn told(app: mrow.App, says: str, command: mrow.actions.Cmd) -> str {
+    let keys = mrow.actions.keys_label(app, command)
+    if keys.is_empty() { says.clone() } else if says.is_empty() { keys } else { "$says, $keys" }
+}
+
+pub fn tip_if_keys(mut v: ui.View<mrow.Msg>, app: mrow.App, at: At, words: str, command: mrow.actions.Cmd) {
+    if !mrow.sidebar.caps(app, command).is_empty() { tip(mut v, app, at, words, .Some(command)) }
+}
+
+pub fn pointer_tip(mut v: ui.View<mrow.Msg>, app: mrow.App, at: At, words: str, command: Option<mrow.actions.Cmd> = .None) {
+    let window = at.window
+    let keys: Vec<str> = if command is .Some(c) { mrow.sidebar.caps(app, c) } else { [] }
+    if words.is_empty() && keys.is_empty() { return }
+    let up = app.tips.target
+    v.on_input { move e =>
+        let id = e.rect.x.to_i64().to_u64().hash() ^ e.rect.y.to_i64().to_u64().hash().rotate_left(7) ^ words.hash()
+        match e.kind {
+            .Move => if up == id { ui.Reply.Pass } else {
+                ui.Reply.Send(.Frame(window, .Tip(kit.TipAct.Show { id, anchor: e.rect, text: words.clone(), keys: keys.clone(), at_ns: e.time_ns, focus: false })))
+            }
+            .Leave => if up == id { ui.Reply.Send(.Frame(window, .Tip(kit.TipAct.Hide { id, at_ns: e.time_ns }))) } else { ui.Reply.Pass }
+            _ => ui.Reply.Pass
+        }
+    }
+}
+
+pub fn callout(mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str, says: str, width: f32, action: |mut ui.View<mrow.Msg>| -> ()) {
+    callout_with(mut v, p, key, says, width, 0.0, action)
+}
+
+pub fn callout_beside(mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str, says: str, width: f32, beside: f32, action: |mut ui.View<mrow.Msg>| -> ()) {
+    callout_with(mut v, p, key, says, width, beside, action)
+}
+
+priv fn callout_with(mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str, says: str, width: f32, beside: f32, action: |mut ui.View<mrow.Msg>| -> ()) {
+    let st = v.style(ui.Style { bg: .Some(p.danger_bg()), border: .Some(p.state_border(p.red)), border_w: 1.0, radius: kit.RADIUS_MD })
+    v.row(key, ui.Box { w: .Fixed(width), h: .Hug, gap: 10.0, align: .Start, style: st, pad: ui.Insets.xy(13.0, 11.0) }) { mut v =>
+        v.aria(ui.Aria { role: .Some(.Alert), live: .Assertive })
+        v.row("icon", ui.Box { w: .Fixed(16.0), h: .Fixed(20.0), align: .Center }) { mut v => kit.failed_mark(mut v, p, "i") }
+        v.decorative()
+        let words = std.num.max(width - 52.0 - (if beside > 0.0 { beside + 10.0 } else { 0.0 }), 1.0)
+        v.col("body", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+            let _ = kit.para(mut v, "description", says, kit.sans(13.0, kit.REGULAR), p.text, words)
+            if beside == 0.0 { v.row("actions", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { top: 4.0 } }) { mut v => action(mut v) } }
+        }
+        if beside > 0.0 { v.row("trailing", ui.Box { w: .Hug, h: .Hug }) { mut v => action(mut v) } }
+    }
+}
+
+pub fn heading(app: mrow.App, mut v: ui.View<mrow.Msg>, at: At, title: str) {
+    v.col("heading", ui.Box { w: .Fixed(at.width), h: .Hug, pad: ui.Insets { top: 44.0 } }) { mut v =>
+        kit.rule(mut v, at.p, "rule")
+        v.spacer("room", .Fill, .Fixed(22.0))
+        mrow.markdown.paragraph(mut v, app, at.p, "title", title, kit.serif(22.0, kit.SEMIBOLD).lines(1.25), at.p.text, at.width, at.window)
+    }
+}
+
+@derive(Copy)
+priv struct Letter { from: u64, to: u64, x: f32, line: f32, w: f32 }
+
+priv fn track(mut v: ui.View<mrow.Msg>, text: str, ty: kit.Type, width: f32, by: f32) -> Vec<Letter> {
+    let out: Vec<Letter> = []
+    let space = kit.width_of(mut v, " ", ty) + by
+    let x: f32 = 0.0
+    let line: f32 = 0.0
+    let start: u64 = 0
+    for word in text.split(" ") {
+        let w = kit.width_of(mut v, word, ty) + by * word.len().to_f32()
+        if x > 0.0 && x + w > width { x = 0.0; line += 1.0 }
+        if start > 0 { out.push(Letter { from: start - 1, to: start, x: if x > 0.0 { x - space } else { 0.0 }, line, w: if x > 0.0 { space } else { 0.0 } }) }
+        let from: u64 = 0
+        let n: f32 = 0.0
+        while from < word.len() {
+            let to = kit.next_boundary(word, from)
+            let left = if from == 0 { 0.0 } else { kit.width_of(mut v, word[0..from], ty) + by * n }
+            let right = kit.width_of(mut v, word[0..to], ty) + by * (n + 1.0)
+            out.push(Letter { from: start + from, to: start + to, x: x + left, line, w: right - left })
+            from = to
+            n += 1.0
+        }
+        start += word.len() + 1
+        x += w + space
+    }
+    out
+}
+
+pub fn tracked(mut v: ui.View<mrow.Msg>, key: str, text: str, ty: kit.Type, color: ui.Color, width: f32, by: f32) {
+    let set = track(mut v, text, ty, width, by)
+    paint_tracked(mut v, key, text, set, ty, color, width, kit.Range {}, ui.Color.clear())
+}
+
+priv fn paint_tracked(mut v: ui.View<mrow.Msg>, key: str, text: str, set: [Letter], ty: kit.Type, color: ui.Color, width: f32, sel: kit.Range, lit: ui.Color) {
+    let lh = ty.line_height()
+    let lines = if set.is_empty() { 1.0f32 } else { set[set.len() - 1].line + 1.0 }
+    v.stack(key, ui.Box { w: .Fixed(width), h: .Fixed(lines * lh) }) { mut v =>
+        let i: u64 = 0
+        while i < set.len() {
+            if set[i].from < sel.from || set[i].from >= sel.to { i += 1; continue }
+            let first = set[i]
+            let end = first.x + first.w
+            while i < set.len() && set[i].line == first.line && set[i].from < sel.to { end = set[i].x + set[i].w; i += 1 }
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(first.x, first.line * lh, end - first.x, lh), fill: lit, radius: kit.WASH_RADIUS })
+        }
+        for l in set {
+            if text.byte(l.from) == ' ' { continue }
+            let _ = v.paint_text(text[l.from..l.to], ui.PaintText { at: ui.Rect.new(l.x, l.line * lh, ty.size * 2.0, lh), color, font: ty.font() })
+        }
+        let hidden = v.style(ui.Style { color: .Some(ui.Color.clear()), font: ty.font(), skip_text_measure: true })
+        v.text_box("said", text, .Fixed(width), .Fixed(lines * lh), hidden)
+    }
+}

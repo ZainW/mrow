@@ -1,0 +1,488 @@
+namespace data.analysis
+
+@derive(Eq, Hash, Show)
+pub struct Range {
+    pub id: str
+    pub from: str
+    pub to: str
+}
+
+pub fn Range.label(r: Range) -> str { "${short(r.from)} → ${short(r.to)}" }
+
+priv fn short(sha: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in std.text.chars(sha) {
+        if n == 8 { break }
+        out.push_char(c)
+        n += 1
+    }
+    out
+}
+
+priv const BUDGET: u64 = 12_000_000
+priv const TOO_LARGE: str = "This comparison exceeds the 12 MB analysis budget."
+priv const UNREADABLE: str = "Couldn’t read both revisions. Fetch them in your local clone and try again."
+priv const GIT_TIMEOUT_NS: u64 = 15_000_000_000
+priv const PARSE_TIMEOUT_NS: u64 = 45_000_000_000
+
+priv const FUNCTIONS: u64 = 10_000
+priv const CALLS: u64 = 25_000
+
+@derive(Eq, Show)
+pub struct Comparison {
+    pub files: Vec<data.FileDiff> = []
+    pub notes: Map<str, Vec<Note>> = Map.new<str, Vec<Note>>()
+    pub skipped: u64 = 0
+}
+
+@derive(Eq, Show)
+pub struct Note {
+    pub label: str
+    pub path: str
+    pub line: Option<i64> = Option.None
+    pub caller: bool = false
+}
+
+pub bundle Reading = { std.sys.Process, std.sys.Clock, std.sys.Env }
+
+priv fn git(dir: str, args: [str]) -> Vec<u8> needs { std.sys.Env, std.sys.Process } fails { data.Failed } { run(dir, args, "", BUDGET)? }
+
+priv fn run(dir: str, args: [str], input: str, cap: u64) -> Vec<u8> needs { std.sys.Env, std.sys.Process } fails { data.Failed } {
+    if data.read_only.on() && !data.read_only.allows_git(args) { fail data.Failed.new(data.read_only.REFUSED.clone()) }
+    let command = std.sys.command("git")
+    command.cwd = dir.clone()
+    for a in args { command.args.push(a.clone()) }
+    command.timeout_ns = GIT_TIMEOUT_NS
+    let env: Vec<str> = ["PATH=${data.paths.child_path()}", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0"]
+    for pair in std.sys.Env.vars() {
+        let ours = pair.0 == "PATH" || pair.0 == "GIT_NO_LAZY_FETCH" || pair.0 == "GIT_TERMINAL_PROMPT"
+        if !ours { env.push("${pair.0}=${pair.1}") }
+    }
+    command.env = .Some(env)
+    let stdin: std.sys.StdinMode = if input.is_empty() { .Null } else { .Pipe }
+    let child = try { std.sys.spawn_io(command, std.sys.SpawnOptions { stdin, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })? } catch {
+        std.sys.IoError { .. } => fail data.Failed.new(UNREADABLE.clone())
+    }
+    let out = std.bytes.Bytes.new()
+    try {
+        if !input.is_empty() { child.write_all(input)? }
+        child.close_stdin()
+        while child.read_stdout_some(mut out)? > 0 {
+            if out.len() > cap { fail data.Failed.new(TOO_LARGE.clone()) }
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            child.abort()
+            fail data.Failed.new(if kind == .TimedOut { "Git timed out. Try again with a smaller comparison." } else { UNREADABLE.clone() })
+        }
+        data.Failed { message } => {
+            child.abort()
+            fail data.Failed { message }
+        }
+    }
+    let ended: Option<std.sys.Exit> = try child.close_exit()
+    let worked = match ended { .Some(.Code { code }) => code == 0, _ => false }
+    if !worked { fail data.Failed.new(UNREADABLE.clone()) }
+    out.into_vec()
+}
+
+/// `git diff --raw -z --no-renames` gives one header and one literal path per file.
+@derive(Eq, Show)
+priv struct Change {
+    path: str
+    old: Option<str>
+    new: Option<str>
+    type_change: bool
+}
+
+priv fn unreadable() -> data.Failed { data.Failed.new(UNREADABLE.clone()) }
+
+priv fn changes(raw: [u8]) -> Vec<Change> fails { data.Failed } {
+    let text: Option<str> = try std.text.from_utf8_slice(raw)
+    let .Some(listed) = text else { fail data.Failed.new("This comparison contains a non-UTF-8 path.") }
+    let fields = listed.split("\0")
+    if !fields.is_empty() && fields[fields.len() - 1].is_empty() { fields.truncate(fields.len() - 1) }
+    let found: Vec<Change> = []
+    let i: u64 = 0
+    while i < fields.len() {
+        if found.len() == 100 { fail data.Failed.new("This comparison touches over 100 files. Choose a closer checkpoint.") }
+        if !fields[i].starts_with(":") || i + 1 == fields.len() { fail unreadable() }
+        // ":<mode> <mode> <id> <id> <status>"
+        let parts: Vec<str> = []
+        let header = fields[i][1..].clone()
+        for p in header.split(" ") {
+            if !p.is_empty() { parts.push(p.clone()) }
+        }
+        if parts.len() < 5 { fail unreadable() }
+        found.push(Change { path: fields[i + 1].clone(), old: blob(parts[0], parts[2]), new: blob(parts[1], parts[3]), type_change: parts[4] == "T" })
+        i += 2
+    }
+    found
+}
+
+/// Absent sides and submodule commits have no blob in this repository.
+priv fn blob(mode: str, id: str) -> Option<str> { if mode == "000000" || mode == "160000" { .None } else { .Some(id.clone()) } }
+
+priv fn is_sha(s: str) -> bool {
+    if s.len() != 40 && s.len() != 64 { return false }
+    for i in 0..s.len() {
+        if std.enc.hex_nibble(s.byte(i)) is .None { return false }
+    }
+    true
+}
+
+pub fn compare(dir: str, range: Range) -> Comparison needs { Reading } fails { data.Failed } {
+    if !is_sha(range.from) || !is_sha(range.to) { fail data.Failed.new("Missing a complete commit ID. Refresh the request.") }
+    let raw = git(dir, ["diff", "--raw", "--no-abbrev", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", range.from.clone(), range.to.clone(), "--"])?
+    let changes = changes(raw)?
+    if changes.is_empty() { return Comparison {} }
+    let started = std.sys.Clock.now()
+    let patches = git(dir, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--submodule=short", "--unified=3", range.from.clone(), range.to.clone(), "--"])?
+    let report = blank_report()
+    let sources = add_patches(mut report, changes, patches)?
+    if !sources.is_empty() { read_sources(dir, mut report, sources, patches.len(), started)? }
+    concluded(move report)
+}
+
+@derive(Copy, Eq, Show)
+priv enum Side {
+    Old
+    New
+}
+
+@derive(Eq, Show)
+priv struct Source {
+    path: str
+    side: Side
+    id: str
+    language: grammars.Language
+    patch_end: u64
+}
+
+priv struct Report {
+    hunks: u64
+    old: Vec<Function>
+    new: Vec<Function>
+    calls: Vec<Call>
+    skipped: u64
+    files: Vec<data.FileDiff>
+}
+
+@derive(Eq, Show)
+priv struct Function {
+    name: str
+    body: [u8; 32]
+    code: [u8; 32]
+    substantial: bool
+    file: str
+    line: i64
+}
+
+@derive(Eq, Show)
+priv struct Call {
+    name: str
+    file: str
+    line: i64
+}
+
+priv fn blank_report() -> Report { Report { hunks: 0, old: [], new: [], calls: [], skipped: 0, files: [] } }
+
+priv fn next_patch(patches: [u8], from: u64) -> u64 {
+    let header: [u8] = b"\ndiff --git "
+    let at = std.bytes.find(patches, from, patches.len(), header)
+    if at < patches.len() { at + 1 } else { patches.len() }
+}
+
+priv fn add_patches(mut r: Report, changes: [Change], patches: [u8]) -> Vec<Source> fails { data.Failed } {
+    let sources: Vec<Source> = []
+    let start: u64 = 0
+    for change in changes {
+        // Git emits a deletion and an addition for a type change, both belonging to the same raw record.
+        if start >= patches.len() { fail unreadable() }
+        let end = next_patch(patches, start)
+        if change.type_change {
+            if end == patches.len() { fail unreadable() }
+            end = next_patch(patches, end)
+        }
+        let patch = patches[start..end]
+        if !std.bytes.starts_with(patch, b"diff --git ") { fail unreadable() }
+        add_patch(mut r, change.path, std.text.from_utf8_lossy(patch))?
+        start = end
+        if r.hunks > 200 { fail data.Failed.new("More than 200 hunks. Choose a closer checkpoint.") }
+        if language(change.path) is .Some(language) {
+            if change.old is .Some(id) { sources.push(Source { path: change.path.clone(), side: .Old, id: id.clone(), language, patch_end: end }) }
+            if change.new is .Some(id) { sources.push(Source { path: change.path.clone(), side: .New, id: id.clone(), language, patch_end: end }) }
+        }
+    }
+    if start != patches.len() { fail unreadable() }
+    sources
+}
+
+priv fn read_sources(dir: str, mut report: Report, sources: [Source], patch_bytes: u64, started: u64) needs { Reading } fails { data.Failed } {
+    let ids = ""
+    for s in sources { ids.push("${s.id}\n") }
+    let listed: Option<str> = try std.text.from_utf8(run(dir, ["cat-file", "--batch-check=%(objectsize)"], ids, BUDGET)?)
+    let .Some(printed) = listed else { fail unreadable() }
+    let sizes = lines(printed)
+    let requests = ""
+    let selected: Vec<(u64, u64)> = []
+    let bytes: u64 = 0
+    let response_bytes: u64 = 0
+    for i in 0..sources.len() {
+        if i >= sizes.len() { fail unreadable() }
+        let size: Option<u64> = try std.num.parse_u64(sizes[i])
+        let .Some(len) = size else { fail unreadable() }
+        if len > 1_000_000 || len + bytes + sources[i].patch_end > BUDGET {
+            report.skipped += 1
+            continue
+        }
+        bytes += len
+        requests.push("${sources[i].id}\n")
+        response_bytes += header(sources[i], len).len() + len + 1
+        selected.push((i, len))
+    }
+    if bytes + patch_bytes > BUDGET { fail data.Failed.new(TOO_LARGE.clone()) }
+    if selected.is_empty() { return }
+    // The default batch response is "<id> blob <size>\n<bytes>\n" per request.
+    let response = run(dir, ["cat-file", "--batch", "--buffer"], requests, response_bytes)?
+    let at: u64 = 0
+    let blobs: Vec<(u64, u64, u64)> = []
+    for one in selected {
+        let heading = header(sources[one.0], one.1)
+        let from = at + heading.len()
+        let to = from + one.1
+        if to >= response.len() || response[to] != '\n' { fail unreadable() }
+        if !std.bytes.starts_with(response[at..], heading) { fail unreadable() }
+        blobs.push((one.0, from, to))
+        at = to + 1
+    }
+    if at != response.len() { fail unreadable() }
+    let reader = grammars.Reader.new()
+    for i in 0..blobs.len() {
+        let b = blobs[i]
+        if i % 12 == 0 && std.sys.Clock.now() - started > PARSE_TIMEOUT_NS { fail data.Failed.new("Local comparison took too long. Choose a closer checkpoint.") }
+        let text: Option<str> = try std.text.from_utf8_slice(response[b.1..b.2])
+        match text {
+            .Some(source) => add_source(mut report, mut reader, sources[b.0].side, sources[b.0].path, source, sources[b.0].language)
+            .None => { report.skipped += 1 }
+        }
+    }
+}
+
+priv fn header(s: Source, len: u64) -> str { "${s.id} blob $len\n" }
+
+priv fn language(path: str) -> Option<grammars.Language> {
+    let at = path.len()
+    while at > 0 && path.byte(at - 1) != '.' { at -= 1 }
+    if at == 0 { return .None }
+    match path[at..] {
+        "rs" => .Some(.Rust)
+        "ts" | "mts" => .Some(.TypeScript)
+        "tsx" => .Some(.Tsx)
+        "js" | "jsx" | "mjs" => .Some(.JavaScript)
+        _ => .None
+    }
+}
+
+priv fn lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    while from < text.len() {
+        let to = text.skip_bytes(from) { b => b != '\n' }
+        let end = if to < text.len() && to > from && text.byte(to - 1) == '\r' { to - 1 } else { to }
+        out.push(text[from..end].clone())
+        from = to + 1
+    }
+    out
+}
+
+priv fn add_patch(mut r: Report, path: str, patch: str) fails { data.Failed } {
+    let lines = lines(patch)
+    let diff = ""
+    let inside = false
+    for i in 0..lines.len() {
+        if lines[i].len() > 16_384 { fail data.Failed.new("A patch line exceeds 16 KB. Inspect this range in Git.") }
+        if lines[i].starts_with("@@ ") {
+            r.hunks += 1
+            if !inside {
+                inside = true
+                diff.push(lines[i])
+                continue
+            }
+        }
+        if inside {
+            diff.push("\n")
+            diff.push(lines[i])
+        }
+    }
+    let mode = if lines.len() > 1 { lines[1].clone() } else { "" }
+    let file = data.FileDiff { old_path: path.clone(), new_path: path.clone(), diff, new_file: mode.starts_with("new file mode "), deleted_file: mode.starts_with("deleted file mode ") }
+    r.files.push((move file).prepared())
+}
+
+priv fn function_count(r: Report, side: Side) -> u64 { if side == .Old { r.old.len() } else { r.new.len() } }
+
+priv fn is_full(r: Report, side: Side) -> bool { function_count(r, side) >= FUNCTIONS || r.calls.len() >= CALLS }
+
+priv fn add_source(mut r: Report, mut reader: grammars.Reader, side: Side, path: str, text: str, language: grammars.Language) {
+    let .Some(outline) = reader.outline(language, text) else {
+        r.skipped += 1
+        return
+    }
+    if outline.broken { r.skipped += 1 }
+    if is_full(r, side) {
+        r.skipped += 1
+        return
+    }
+    for item in outline.items {
+        let line = item.line.to_i64()
+        match item.what {
+            .Function { whole, body } => {
+                let found = Function {
+                    name: text[item.name.from..item.name.to].clone()
+                    body: std.crypto.sha256(text[body.from..body.to])
+                    code: std.crypto.sha256(text[whole.from..whole.to])
+                    substantial: body.len() > 4
+                    file: path.clone()
+                    line
+                }
+                if side == .Old { r.old.push(found) } else { r.new.push(found) }
+            }
+            .Call => if side == .New { r.calls.push(Call { name: text[item.name.from..item.name.to].clone(), file: path.clone(), line }) }
+        }
+        if item.more && is_full(r, side) {
+            r.skipped += 1
+            return
+        }
+    }
+}
+
+priv fn place(file: str, name: str) -> str { "$file\0$name" }
+
+priv fn Function.place(f: Function) -> str { place(f.file, f.name) }
+
+priv fn note_once(mut lists: Map<str, Vec<str>>, key: str, item: str) {
+    if lists.get_view_str(key) is .Some(list) && list.contains(item) { return }
+    let at = lists.ensure_default(key.clone())
+    lists.push_at(at, item.clone())
+}
+
+priv fn index(mut lists: Map<str, Vec<u64>>, move key: str, i: u64) {
+    let at = lists.ensure_default(key)
+    lists.push_at(at, i)
+}
+
+priv fn Comparison.note(mut c: Comparison, file: str, move note: Note) {
+    let at = c.notes.ensure_default(file.clone())
+    c.notes.push_at(at, note)
+}
+
+priv fn concluded(move r: Report) -> Comparison {
+    let Report { old, new, calls, skipped, files, .. } = r
+    let result = Comparison { files, notes: Map.new(), skipped }
+    let touched: Map<str, Vec<str>> = Map.new()
+    let by_name: Map<str, Vec<u64>> = Map.new()
+    let by_body: Map<str, Vec<u64>> = Map.new()
+    let matched: Vec<bool> = []
+    for i in 0..old.len() {
+        index(mut by_name, old[i].place(), i)
+        index(mut by_body, std.enc.hex_32(old[i].body), i)
+        matched.push(false)
+    }
+    let pairs: Vec<Option<u64>> = []
+    for i in 0..new.len() {
+        let pair: Option<u64> = .None
+        for j in by_name.lookup_str(new[i].place()) ?? [] {
+            if matched[j] { continue }
+            if old[j].code == new[i].code {
+                pair = .Some(j)
+                break
+            }
+            if pair is .None { pair = .Some(j) }
+        }
+        if pair is .Some(j) { matched[j] = true }
+        pairs.push(pair)
+    }
+    let new_bodies: Map<str, Vec<u64>> = Map.new()
+    for i in 0..new.len() { index(mut new_bodies, std.enc.hex_32(new[i].body), i) }
+    for i in 0..new.len() {
+        let previous = pairs[i]
+        if previous is .None && new[i].substantial {
+            let body = std.enc.hex_32(new[i].body)
+            let candidates = by_body.lookup_str(body) ?? []
+            let alone = candidates.len() == 1 && (new_bodies.lookup_str(body) ?? []).len() == 1
+            if alone && !matched[candidates[0]] {
+                matched[candidates[0]] = true
+                previous = .Some(candidates[0])
+            }
+        }
+        let name = new[i].name.clone()
+        let file = new[i].file.clone()
+        let label = "Added $name"
+        if previous is .Some(j) {
+            let was_name = old[j].name.clone()
+            let was_file = old[j].file.clone()
+            if old[j].code == new[i].code && was_file == file { continue }
+            label = if was_file != file { "Changed $was_file · $was_name → $file · $name" } else if was_name != name { "Changed $was_name → $name" } else { "Changed $name" }
+            note_once(mut touched, was_name, file)
+        }
+        note_once(mut touched, name, file)
+        result.note(file, Note { label, path: file.clone(), line: .Some(new[i].line), caller: false })
+    }
+    for j in 0..old.len() {
+        if matched[j] { continue }
+        note_once(mut touched, old[j].name, old[j].file)
+        result.note(old[j].file, Note { label: "Removed ${old[j].name}", path: old[j].file.clone(), line: .None, caller: false })
+    }
+    for call in calls {
+        let .Some(targets) = touched.lookup_str(call.name) else { continue }
+        if targets.len() != 1 {
+            result.skipped += 1
+            continue
+        }
+        result.note(targets[0], Note { label: "${call.name} called from ${call.file}:${call.line}", path: call.file.clone(), line: .Some(call.line), caller: true })
+    }
+    result
+}
+
+priv struct Sample {
+    path: str
+    start: u64
+    patch: str
+}
+
+pub fn sample() -> Comparison fails { data.Failed } {
+    let samples = [
+        Sample {
+            path: "src/export/job.rs"
+            start: 17
+            patch: "@@ -17,4 +17,4 @@\n pub fn batch_size(limit: usize) -> usize {\n     // Keep the replica responsive.\n-    limit.min(500)\n+    limit.clamp(1, 2000)\n }"
+        }
+        Sample {
+            path: "src/export/cursor.rs"
+            start: 8
+            patch: "@@ -8,3 +8,3 @@\n-fn next_page(id: u64) -> u64 {\n+fn advance(id: u64) -> u64 {\n     id + 1\n }"
+        }
+        Sample {
+            path: "tests/export_paging.rs"
+            start: 1
+            patch: "@@ -0,0 +1,4 @@\n+fn empty_batch() {\n+    let size = batch_size(0);\n+    assert_eq!(size, 1);\n+}"
+        }
+    ]
+    let report = blank_report()
+    let reader = grammars.Reader.new()
+    for s in samples {
+        add_patch(mut report, s.path, s.patch)?
+        for side in [Side.Old, .New] {
+            let omit = if side == .Old { "+" } else { "-" }
+            let blob = "\n".repeat(s.start - 1)
+            let lines = lines(s.patch)
+            for i in 1..lines.len() {
+                if !lines[i].starts_with(omit) { blob.push("${lines[i][1..]}\n") }
+            }
+            add_source(mut report, mut reader, side, s.path, blob, .Rust)
+        }
+    }
+    concluded(move report)
+}

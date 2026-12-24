@@ -1,0 +1,231 @@
+namespace spell
+
+pub const MAX_SUGGESTIONS: u64 = 15
+
+priv struct Suggestions {
+    original: str
+    work: Work
+    adapt: Case = .Lower
+    probes: u64 = 4096
+    maps: u64 = 128
+    single: bool = false
+    out: Vec<str> = []
+}
+
+priv fn done(ctx: Suggestions) -> bool {
+    ctx.out.len() >= MAX_SUGGESTIONS || ctx.probes == 0 || ctx.work.left == 0
+}
+
+priv fn valid(d: Dictionary, s: str, mut work: Work) -> bool {
+    if !s.contains(" ") { return converted(d,s,true,mut work) }
+    for word in s.split(" ") { if !converted(d,word,true,mut work) { return false } }
+    true
+}
+
+priv fn emit(d: Dictionary, word: str, mut ctx: Suggestions) -> bool {
+    let s = convert(word,d.aff.oconv,mut ctx.work)
+    if s.is_empty() || s == ctx.original || ctx.out.contains(s) { return false }
+    if !s.contains(" ") { ctx.single = true }
+    ctx.out.push(move s)
+    true
+}
+
+priv fn adapted(d: Dictionary, word: str, kind: Case, mut ctx: Suggestions) -> bool {
+    if kind == .Upper {
+        let upper = uppercase(word)
+        if valid(d,upper,mut ctx.work) { return emit(d,upper,mut ctx) }
+        let t = title(word)
+        if t != upper && valid(d,t,mut ctx.work) { return emit(d,t,mut ctx) }
+        if word == t || word == upper { return false }
+    } else if kind == .Title {
+        let t = title(word)
+        if valid(d,t,mut ctx.work) { return emit(d,t,mut ctx) }
+        if word == t { return false }
+    }
+    valid(d,word,mut ctx.work) && emit(d,word,mut ctx)
+}
+
+priv fn probe(d: Dictionary, word: str, mut ctx: Suggestions) {
+    if word.is_empty() || done(ctx) { return }
+    ctx.probes -= 1
+    let kind = ctx.adapt
+    let _ = adapted(d,word,kind,mut ctx)
+}
+
+priv fn replacements(d: Dictionary, s: str, mut ctx: Suggestions) {
+    for rule in d.aff.rep {
+        if done(ctx) || !spend(mut ctx.work) { return }
+        let at: u64 = 0
+        while at < s.len() {
+            let i = s.find_from(rule.pattern,at) ?? break
+            at = i + rule.pattern.len()
+            if rule.start && i != 0 || rule.end && at != s.len() { continue }
+            if s.len()-rule.pattern.len()+rule.to.len() <= MAX_WORD {
+                probe(d,"${s[..i]}${rule.to}${s[at..]}",mut ctx)
+                if done(ctx) { return }
+            }
+        }
+    }
+}
+
+priv fn map_edits(d: Dictionary, s: str, prefix: str, depth: u64, mut ctx: Suggestions) {
+    let i: u64 = 0
+    while i < s.len() && depth < 4 && ctx.maps > 0 {
+        for group in d.aff.groups {
+            for from in group {
+                if done(ctx) || !spend(mut ctx.work) { return }
+                if ctx.maps == 0 { break }
+                if !s[i..].starts_with(from) { continue }
+                for to in group {
+                    if ctx.maps == 0 || done(ctx) { break }
+                    if to == from { continue }
+                    ctx.maps -= 1
+                    if prefix.len()+i+to.len() <= MAX_WORD {
+                        map_edits(d,s[i+from.len()..],"$prefix${s[..i]}$to",depth+1,mut ctx)
+                    }
+                }
+            }
+            if ctx.maps == 0 { break }
+        }
+        i += s.decode_char(i).len
+        if prefix.len()+i > MAX_WORD { return }
+    }
+    if depth > 0 && prefix.len()+s.len() <= MAX_WORD { probe(d,"$prefix$s",mut ctx) }
+}
+
+priv fn neighbors(d: Dictionary, s: str, at: [u64], mut ctx: Suggestions) {
+    let keys = d.aff.keys[..]
+    for i in 0..at.len()-1 {
+        let ch = s.decode_char(at[i]).c
+        let prev: u32 = 124
+        let pos: u64 = 0
+        while pos < keys.len() {
+            if !spend(mut ctx.work) { return }
+            let key = keys.decode_char(pos)
+            pos += key.len
+            if key.c == ch && ch != 124 {
+                let next: u32 = if pos == keys.len() { 124 } else { keys.decode_char(pos).c }
+                for c in [prev,next] {
+                    if c != 124 && c != ch {
+                        probe(d,"${s[..at[i]]}${std.text.from_scalar(c)}${s[at[i+1]..]}",mut ctx)
+                        if done(ctx) { return }
+                    }
+                }
+            }
+            let cp: u32 = key.c
+            prev = cp
+        }
+    }
+}
+
+priv fn swaps(d: Dictionary, s: str, at: [u64], adjacent: bool, mut ctx: Suggestions) {
+    let n = at.len()-1
+    for i in 0..n {
+        let begin = if adjacent { i+1 } else { i+2 }
+        let stop = if adjacent { i+2 } else { i+5 }
+        for j in begin..std.num.min(stop,n) {
+            let x = s[at[i]..at[i+1]]
+            let y = s[at[j]..at[j+1]]
+            if x == y { continue }
+            probe(d,"${s[..at[i]]}$y${s[at[i+1]..at[j]]}$x${s[at[j+1]..]}",mut ctx)
+            if done(ctx) { return }
+        }
+    }
+}
+
+priv fn moves(d: Dictionary, s: str, at: [u64], mut ctx: Suggestions) {
+    let n = at.len()-1
+    for i in 0..n {
+        let ch = s[at[i]..at[i+1]]
+        for left in [true,false] {
+            for delta in 2..=4 {
+                if left && i < delta || !left && i+delta >= n { break }
+                let t = if left { at[i-delta] } else { at[i+delta+1] }
+                let edited = if left { "${s[..t]}$ch${s[t..at[i]]}${s[at[i+1]..]}" }
+                             else { "${s[..at[i]]}${s[at[i+1]..t]}$ch${s[t..]}" }
+                if edited != s { probe(d,edited,mut ctx) }
+                if done(ctx) { return }
+            }
+        }
+    }
+}
+
+priv fn edits(d: Dictionary, s: str, mut ctx: Suggestions) {
+    if done(ctx) { return }
+    replacements(d,s,mut ctx)
+    if done(ctx) || s.char_count() > 64 { return }
+    if !d.aff.groups.is_empty() { map_edits(d,s,"",0,mut ctx) }
+    let at = offsets(s)
+    let n = at.len()-1
+    if !d.aff.keys.is_empty() { neighbors(d,s,at,mut ctx) }
+    if n >= 2 {
+        for i in 0..n {
+            if done(ctx) { return }
+            probe(d,"${s[..at[i]]}${s[at[i+1]..]}",mut ctx)
+        }
+    }
+    swaps(d,s,at,true,mut ctx)
+    for insert in [false,true] {
+        let count = if insert { n+1 } else { n }
+        for i in 0..count {
+            let end = if insert { at[i] } else { at[i+1] }
+            for c in d.aff.letters.chars() {
+                if done(ctx) { return }
+                if !insert && c == s.decode_char(at[i]).c { continue }
+                probe(d,"${s[..at[i]]}${std.text.from_scalar(c)}${s[end..]}",mut ctx)
+            }
+        }
+    }
+    swaps(d,s,at,false,mut ctx)
+    moves(d,s,at,mut ctx)
+    for span in [2u64,3] {
+        if n < 2*span { continue }
+        for i in 0..=n-2*span {
+            let mid = at[i+span]
+            let end = at[i+2*span]
+            if s[at[i]..mid] == s[mid..end] { probe(d,"${s[..mid]}${s[end..]}",mut ctx) }
+        }
+    }
+    if !d.aff.no_split {
+        for i in 1..n {
+            if done(ctx) { return }
+            probe(d,"${s[..at[i]]} ${s[at[i]..]}",mut ctx)
+        }
+    }
+}
+
+pub fn Dictionary.suggest(d: Dictionary, word: str) -> Vec<str> {
+    let work = Work {}
+    let s = clean(d.aff,word,mut work)
+    if s.is_empty() { return [] }
+    let kind = classify(s)
+    let ctx = Suggestions { original:word.clone(),work }
+    if !converted(d,s,true,mut ctx.work) {
+        if kind != .Title {
+            let t = title(s)
+            if t != s { probe(d,t,mut ctx) }
+        }
+        if kind != .Upper {
+            let upper = uppercase(s)
+            if upper != s { probe(d,upper,mut ctx) }
+        }
+        if kind != .Lower {
+            let lower = lowercase(s)
+            if lower != s { probe(d,lower,mut ctx) }
+        }
+    }
+    if kind == .Title || kind == .Upper {
+        let lower = lowercase(s)
+        if lower != s {
+            ctx.adapt = kind
+            edits(d,lower,mut ctx)
+            ctx.adapt = .Lower
+            ctx.maps = 128
+        }
+    }
+    edits(d,s,mut ctx)
+    if !ctx.single && d.aff.ngrams > 0 && ctx.out.len() < MAX_SUGGESTIONS && s.char_count() <= 64 && ctx.work.left > 0 {
+        ngrams(d,s,kind,mut ctx)
+    }
+    ctx.out
+}

@@ -1,0 +1,73 @@
+/// Where Mrow keeps its files and looks for the tools it runs, per platform: the Apple folders
+/// under `~/Library` on macOS, the XDG folders elsewhere. This app's folders are its own
+/// (`mrow-blood`), never the Rust app's.
+namespace data.paths
+
+priv const FOLDER: str = "mrow-blood"
+
+priv fn mac() -> bool { std.os.target() is .MacOs }
+
+priv fn home() -> str needs { std.sys.Env } { std.sys.Env.var("HOME") ?? "/tmp" }
+
+/// An XDG base directory: the variable when it's an absolute path, else `fallback` under home.
+priv fn xdg(name: str, fallback: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var(name) is .Some(dir) && dir.starts_with("/") { dir } else { std.path.join(home(), fallback) }
+}
+
+pub fn config_dir() -> str needs { std.sys.Env } {
+    std.path.join(if mac() { std.path.join(home(), "Library/Application Support") } else { xdg("XDG_CONFIG_HOME", ".config") }, FOLDER)
+}
+
+pub fn cache_dir() -> str needs { std.sys.Env } {
+    std.path.join(if mac() { std.path.join(home(), "Library/Caches") } else { xdg("XDG_CACHE_HOME", ".cache") }, FOLDER)
+}
+
+pub fn data_dir() -> str needs { std.sys.Env } {
+    std.path.join(if mac() { std.path.join(home(), "Library/Application Support") } else { xdg("XDG_DATA_HOME", ".local/share") }, FOLDER)
+}
+
+/// Folders a package manager installs CLIs into. An app opened from Finder or a desktop
+/// launcher gets a minimal PATH, so these are searched first and added to children's PATH.
+pub fn tool_dirs() -> Vec<str> needs { std.sys.Env } {
+    let home: str = home()
+    let dirs: Vec<str> = ["/opt/homebrew/bin", "/usr/local/bin", std.path.join(home, ".local/bin")]
+    if !mac() {
+        dirs.push("/home/linuxbrew/.linuxbrew/bin")
+        dirs.push(std.path.join(home, ".linuxbrew/bin"))
+        dirs.push("/usr/bin")
+        dirs.push("/snap/bin")
+    }
+    dirs.push("/run/current-system/sw/bin")
+    dirs.push(std.path.join(home, ".nix-profile/bin"))
+    dirs
+}
+
+pub fn child_path() -> str needs { std.sys.Env } {
+    let extra: str = std.text.join(tool_dirs(), ":")
+    if std.sys.Env.var("PATH") is .Some(path) && !path.is_empty() { "$path:$extra" } else { extra }
+}
+
+pub fn login_shell() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("SHELL") is .Some(shell) && shell.starts_with("/") { return shell }
+    if mac() { "/bin/zsh" } else { "/bin/sh" }
+}
+
+pub fn install_hint(name: str) -> str { if mac() { "brew install $name" } else { "install $name with your package manager" } }
+
+@derive(Eq, Show)
+pub struct Install {
+    /// The one line that does it, where there is one: Homebrew on macOS. Linux has a package
+    /// manager for each distribution, so it has none.
+    pub command: Option<str>,
+    pub how: str,
+    pub page: str,
+}
+
+pub fn install(name: str) -> Install {
+    // Arch calls GitHub's `github-cli`; Debian, Fedora and Homebrew call it `gh`.
+    let package: str = if name == "gh" { "github-cli" } else { "glab" }
+    let page: str = if name == "gh" { "https://github.com/cli/cli#installation" } else { "https://gitlab.com/gitlab-org/cli#installation" }
+    if mac() { return Install { command: .Some("brew install $name"), how: "Install it with Homebrew.", page } }
+    let called: str = if package == name { "the $name package" } else { "the $package package (it’s $name on Debian and Fedora)" }
+    Install { command: .None, how: "Install $called with your package manager.", page }
+}

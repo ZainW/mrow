@@ -1,0 +1,737 @@
+namespace kit
+
+const DIFF_BAR: f32 = 3.0
+const DIFF_CODE_LEFT: f32 = 12.0
+const DIFF_CODE_RIGHT: f32 = 24.0
+const DIFF_EOF: f32 = 18.0
+const DIFF_MOST: u64 = 4096
+const DIFF_SIGN: f32 = 6.4
+
+@derive(Copy)
+pub struct DiffLook {
+    pub p: kit.Pal
+    pub lines: [kit.code.Inks; 10]
+    pub words: [kit.code.Inks; 4]
+    pub struck: ui.Color
+    pub width: f32
+    pub takes: bool = false
+    pub outside: bool = false
+    pub finding: bool = false
+    pub stamp: u64 = 0
+}
+
+fn diff_mixed(h: u64, x: u64) -> u64 {
+    let m = (h ^ x).wrapping_mul(0x9E3779B97F4A7C15u64)
+    m ^ (m >> 29)
+}
+
+fn diff_bit(on: bool) -> u64 { if on { 1 } else { 0 } }
+
+pub fn DiffLook.stamped(move look: kit.DiffLook, d: kit.DiffView, seed: u64) -> kit.DiffLook {
+    let h = diff_mixed(seed, look.width.to_bits().to_u64())
+    for i in 0u64..10 { h = diff_mixed(h, look.lines[i].stamp()) }
+    for i in 0u64..4 { h = diff_mixed(h, look.words[i].stamp()) }
+    let p = look.p
+    for c in [p.hover, p.green, p.red, p.accent, p.text, p.tertiary, p.secondary, p.paper, p.well, p.line, p.amber, look.struck] { h = diff_mixed(h, kit.code.color_bits(c)) }
+    let layout: u64 = match d.layout { .Unified => 0, .Inline => 1, .Split => 2 }
+    h = diff_mixed(h, diff_bit(look.takes) | diff_bit(look.outside) << 1 | layout << 2)
+    look.stamp = h
+    look
+}
+
+@derive(Copy)
+struct DiffPiece {
+    kind: kit.DiffKind
+    old: Option<i64>
+    new: Option<i64>
+    i: Option<u64> = .None
+    del: Option<u64> = .None
+    no_newline: bool = false
+}
+
+fn DiffView.piece(d: kit.DiffView, i: u64) -> DiffPiece {
+    let l: view kit.DiffLine = d.diff.lines[i]
+    DiffPiece { kind: l.kind, old: l.number(.Old), new: l.number(.New), i: .Some(i), no_newline: l.no_newline }
+}
+
+fn DiffView.pieces(d: kit.DiffView, r: kit.DiffRow) -> (Option<DiffPiece>, Option<DiffPiece>) {
+    match r {
+        .Ctx { old, new, .. } => {
+            let c = DiffPiece { kind: .Context, old: .Some(old), new: .Some(new) }
+            if d.split { (.Some(c), .Some(c)) } else { (.Some(c), .None) }
+        }
+        .Line { i, .. } => {
+            let c = d.piece(i)
+            if !d.split || c.kind == .Removed { (.Some(c), .None) } else if c.kind == .Added { (.None, .Some(c)) } else { (.Some(c), .Some(c)) }
+        }
+        .Pair { del, add, .. } => (.Some(d.piece(del)), .Some(d.piece(add)))
+        .Merged { del, add, .. } => {
+            let a: view kit.DiffLine = d.diff.lines[add]
+            (.Some(DiffPiece { kind: .Added, old: d.diff.lines[del].number(.Old), new: a.number(.New), i: .Some(add), del: .Some(del), no_newline: a.no_newline }), .None)
+        }
+        _ => (.None, .None)
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum DiffSite { Line(u64), Struck(u64), Shown(i64) }
+
+pub const DIFF_BETWEEN: str = "\n"
+
+pub struct DiffRead { pub row: u64, pub site: kit.DiffSite, pub struck: str = "" }
+
+pub fn DiffView.read(d: kit.DiffView, f: u64) -> Vec<kit.DiffRead> {
+    let out: Vec<kit.DiffRead> = []
+    if f >= d.lay.files() || d.collapsed[f] { return out }
+    let first = d.lay.start(f)
+    for i in first + 1..d.lay.end(f) {
+        let row = i - first
+        match d.unpack(d.lay.cells[i]) {
+            .Ctx { new, .. } => out.push(kit.DiffRead { row, site: .Shown(new) })
+            .Line { i: l, .. } => out.push(kit.DiffRead { row, site: .Line(d.diff.lines[l].at.to_u64()) })
+            .Pair { del, add, .. } => {
+                out.push(kit.DiffRead { row, site: .Line(d.diff.lines[del].at.to_u64()) })
+                out.push(kit.DiffRead { row, site: .Line(d.diff.lines[add].at.to_u64()) })
+            }
+            .Merged { del, add, .. } => {
+                let m = d.diff.merge_of(del, add)
+                let struck = ""
+                for k in 0..m.removed.len() {
+                    if k > 0 { struck.push(DIFF_BETWEEN) }
+                    struck.push(m.text[m.removed[k].from..m.removed[k].to])
+                }
+                out.push(kit.DiffRead { row, site: .Struck(d.diff.lines[del].at.to_u64()), struck })
+                out.push(kit.DiffRead { row, site: .Line(d.diff.lines[add].at.to_u64()) })
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn diff_own(s: str) -> str {
+    let out = ""
+    out.push(s)
+    out
+}
+
+fn DiffView.said(d: kit.DiffView, f: u64, c: DiffPiece, text: |u64, i64| -> str) -> str {
+    if c.i is .Some(i) {
+        if c.del is .Some(del) { return d.diff.merge_of(del, i).text }
+        return diff_own(d.diff.text_of(i))
+    }
+    text(f, c.new ?? 1)
+}
+
+pub fn diff_number_width(digits: u64) -> f32 { std.f32.ceil(digits.to_f32() * kit.code.CELL + 16.0) }
+
+pub fn DiffView.gutter(d: kit.DiffView, f: u64) -> f32 { DIFF_BAR + diff_number_width(d.digits(f)) * (if d.split { 1.0 } else { 2.0 }) }
+
+fn DiffView.setting(d: kit.DiffView) -> kit.code.Setting { kit.code.Setting { hang: 14.0, leading: d.sizes.line, inside: true } }
+
+pub fn DiffView.code_width(d: kit.DiffView, f: u64, width: f32) -> f32 {
+    let w = if d.split && d.single(f).is_none() { (width - 1.0) / 2.0 } else { width }
+    std.num.max(w - d.gutter(f) - DIFF_CODE_LEFT - DIFF_CODE_RIGHT, kit.code.CELL)
+}
+
+fn diff_shown(text: str) -> u64 {
+    let shown = text.len()
+    if shown > DIFF_MOST {
+        shown = DIFF_MOST
+        while shown > 0 && (text.byte(shown) & 192u8) == 128u8 { shown -= 1 }
+    }
+    shown
+}
+
+fn diff_cells(run: str) -> f32 { std.text.grapheme_count(run).to_f32() * kit.code.CELL }
+
+fn DiffView.wrapped(d: kit.DiffView, text: str, width: f32) -> kit.code.Set { kit.code.set(text, width, d.setting(), diff_cells) }
+
+fn DiffView.stood(d: kit.DiffView, text: str, no_newline: bool, width: f32) -> f32 {
+    std.num.max(d.wrapped(text[0..diff_shown(text)], width).height(), d.sizes.line) + (if no_newline { DIFF_EOF } else { 0.0 })
+}
+
+fn DiffView.stands(d: kit.DiffView, f: u64, c: DiffPiece, width: f32, text: |u64, i64| -> str) -> f32 {
+    if c.del.is_none() && c.i is .Some(i) { return d.stood(d.diff.text_of(i), c.no_newline, width) }
+    let said = d.said(f, c, text)
+    d.stood(said, c.no_newline, width)
+}
+
+pub fn DiffView.tall(d: kit.DiffView, r: kit.DiffRow, width: f32, text: |u64, i64| -> str) -> f32 {
+    let f = r.file()
+    let room = d.code_width(f, width)
+    let (a, b) = d.pieces(r)
+    let most = d.sizes.line
+    if a is .Some(c) { most = std.num.max(most, d.stands(f, c, room, text)) }
+    if b is .Some(c) && d.split { most = std.num.max(most, d.stands(f, c, room, text)) }
+    most
+}
+
+@derive(Copy)
+pub struct DiffHit { pub i: u64, pub y: f32, pub on: bool }
+
+pub fn DiffView.hit(d: kit.DiffView, y: f32, lead: f32, width: f32, text: |u64, i64| -> str) -> Option<kit.DiffHit> {
+    if d.len() == 0 { return .None }
+    let (i, down) = d.row_at(y)
+    let r = d.row(i)?
+    let at = down - (if d.leads(r).is_some() { lead } else { 0.0 })
+    .Some(kit.DiffHit { i, y: at, on: r.is_line() && at >= 0.0 && at < d.tall(r, width, text) })
+}
+
+fn DiffView.side_at(d: kit.DiffView, r: kit.DiffRow, x: f32, width: f32) -> (kit.DiffSide, f32) {
+    if d.single(r.file()) is .Some(sole) { return (sole, x) }
+    let half = (width - 1.0) / 2.0
+    if x < half + 1.0 { (.Old, x) } else { (.New, x - half - 1.0) }
+}
+
+pub fn DiffView.numbered(d: kit.DiffView, r: kit.DiffRow, x: f32, width: f32) -> Option<(kit.DiffAt, kit.DiffSide)> {
+    let w = diff_number_width(d.digits(r.file()))
+    if d.split {
+        let (side, along) = d.side_at(r, x, width)
+        if along < DIFF_BAR || along >= DIFF_BAR + w { return .None }
+        return if d.line_of(r, side) is .Some(line) { .Some((kit.DiffAt { side, line }, side)) } else { .None }
+    }
+    if x < DIFF_BAR || x >= DIFF_BAR + 2.0 * w { return .None }
+    let side: kit.DiffSide = if x < DIFF_BAR + w { .Old } else { .New }
+    if d.either(r, side) is .Some(at) { .Some((at, side)) } else { .None }
+}
+
+pub fn DiffView.either(d: kit.DiffView, r: kit.DiffRow, side: kit.DiffSide) -> Option<kit.DiffAt> {
+    if d.line_of(r, side) is .Some(line) { return .Some(kit.DiffAt { side, line }) }
+    if d.split { return .None }
+    if d.line_of(r, side.other()) is .Some(line) { .Some(kit.DiffAt { side: side.other(), line }) } else { .None }
+}
+
+@derive(Copy, Eq, Show)
+pub struct DiffEnd { pub row: u64, pub new: bool = false, pub at: u64 = 0 }
+
+@derive(Copy, Eq, Show)
+pub struct DiffPicked { pub anchor: kit.DiffEnd, pub focus: kit.DiffEnd }
+
+@derive(Copy, Eq, Show)
+pub enum DiffHeld { None, Code, Numbers(kit.DiffSide) }
+
+fn DiffView.ends_before(d: kit.DiffView, a: kit.DiffEnd, b: kit.DiffEnd) -> bool {
+    if a.row != b.row { return a.row < b.row }
+    if d.split && a.new != b.new { return !a.new }
+    a.at < b.at
+}
+
+fn DiffView.picked_ends(d: kit.DiffView, s: kit.DiffPicked) -> (kit.DiffEnd, kit.DiffEnd) {
+    if d.ends_before(s.focus, s.anchor) { (s.focus, s.anchor) } else { (s.anchor, s.focus) }
+}
+
+fn DiffView.places(d: kit.DiffView, i: u64) -> (bool, bool) {
+    let .Some(r) = d.row(i) else { return (false, false) }
+    let (a, b) = d.pieces(r)
+    if d.split {
+        let sole = d.single(r.file())
+        return (a.is_some() && sole != .Some(.New), b.is_some() && sole != .Some(.Old))
+    }
+    (a.is_some(), false)
+}
+
+fn DiffView.place_text(d: kit.DiffView, i: u64, new: bool, text: |u64, i64| -> str) -> Option<str> {
+    let r = d.row(i)?
+    let (a, b) = d.pieces(r)
+    let have = d.places(i)
+    if d.split {
+        if new { return if have.1 && b is .Some(c) { .Some(d.said(r.file(), c, text)) } else { .None } }
+        return if have.0 && a is .Some(c) { .Some(d.said(r.file(), c, text)) } else { .None }
+    }
+    if have.0 && a is .Some(c) { .Some(d.said(r.file(), c, text)) } else { .None }
+}
+
+fn diff_taken(start: (u64, u64), end: (u64, u64), here: (bool, bool), place: u64, len: u64, split: bool) -> Option<kit.Range> {
+    let from: u64 = 0
+    let to = len
+    if here.0 {
+        if start.0 == place { from = std.num.min(start.1, len) }
+        else if start.0 > place {
+            if !split { return .None }
+            from = len
+        }
+    }
+    if here.1 {
+        if end.0 == place { to = std.num.min(end.1, len) }
+        else if end.0 < place {
+            if !split { return .None }
+            to = 0
+        }
+    }
+    .Some(kit.Range { from: std.num.min(from, to), to })
+}
+
+fn DiffView.lit(d: kit.DiffView, row: u64, new: bool, len: u64) -> kit.Range {
+    let none = kit.Range { from: 0, to: 0 }
+    let .Some(s) = d.sel else { return none }
+    if s.anchor == s.focus { return none }
+    let (start, end) = d.picked_ends(s)
+    if row < start.row || row > end.row { return none }
+    if d.split && new == d.sel_old { return none }
+    let place: u64 = if d.split && new { 1 } else { 0 }
+    let first: (u64, u64) = (if d.split && start.new { 1 } else { 0 }, start.at)
+    let last: (u64, u64) = (if d.split && end.new { 1 } else { 0 }, end.at)
+    let .Some(r) = diff_taken(first, last, (row == start.row, row == end.row), place, len, d.split) else { return none }
+    if r.from < r.to || len == 0 { r } else { none }
+}
+
+fn DiffView.all_of(d: kit.DiffView, start: kit.DiffEnd, end: kit.DiffEnd, text: |u64, i64| -> str) -> bool {
+    if start.at != 0 { return false }
+    for row in 0..start.row { let have = d.places(row); if have.0 || have.1 { return false } }
+    for row in end.row + 1..d.len() { let have = d.places(row); if have.0 || have.1 { return false } }
+    let top = d.places(start.row)
+    if (top.0 || top.1) && d.split && start.new != !top.0 { return false }
+    let foot = d.places(end.row)
+    if !foot.0 && !foot.1 { return true }
+    if d.split && end.new != foot.1 { return false }
+    if end.at == std.u64.MAX { return true }
+    if d.place_text(end.row, d.split && foot.1, text) is .Some(said) { end.at >= said.len() } else { true }
+}
+
+fn DiffView.column(d: kit.DiffView, s: kit.DiffPicked, text: |u64, i64| -> str) -> Option<bool> {
+    let (start, end) = d.picked_ends(s)
+    if !d.ends_before(s.focus, s.anchor) && d.all_of(start, end, text) {
+        let old = false
+        let new = false
+        for row in 0..d.len() {
+            let have = d.places(row)
+            if have.0 { old = true }
+            if have.1 { new = true }
+            if old && new { return .None }
+        }
+        return if old != new { .Some(old) } else { .None }
+    }
+    .Some(!s.anchor.new)
+}
+
+fn DiffView.pick(mut d: kit.DiffView, s: kit.DiffPicked, dragging: bool, text: |u64, i64| -> str) {
+    if d.split && s.anchor != s.focus && d.column(s, text) is .Some(old) { d.sel_old = old }
+    d.sel = .Some(s)
+    d.sel_dragging = dragging
+}
+
+pub fn DiffView.press_text(mut d: kit.DiffView, at: kit.DiffEnd, shift: bool, clicks: u32, text: |u64, i64| -> str) {
+    let range = kit.DiffPicked { anchor: at, focus: at }
+    if shift && d.sel is .Some(was) { range = kit.DiffPicked { anchor: was.anchor, focus: at } } else {
+        if d.split && !shift { d.sel_old = !at.new }
+        if clicks > 1 && d.place_text(at.row, at.new, text) is .Some(said) {
+            let word = if clicks == 2 { kit.word_at(said, at.at) } else { kit.Range { from: 0, to: said.len() } }
+            range = kit.DiffPicked { anchor: kit.DiffEnd { at: word.from, ..at }, focus: kit.DiffEnd { at: word.to, ..at } }
+        }
+    }
+    d.pick(range, true, text)
+}
+
+pub fn DiffView.drag_text(mut d: kit.DiffView, at: kit.DiffEnd, text: |u64, i64| -> str) {
+    if !d.sel_dragging { return }
+    let .Some(was) = d.sel else { return }
+    d.pick(kit.DiffPicked { anchor: was.anchor, focus: at }, true, text)
+}
+
+pub fn DiffView.release_text(mut d: kit.DiffView) { d.sel_dragging = false }
+
+pub fn DiffView.clear_text(mut d: kit.DiffView) -> bool {
+    let had = d.selects_text()
+    d.sel = .None
+    d.sel_dragging = false
+    had
+}
+
+pub fn DiffView.selects_text(d: kit.DiffView) -> bool { if d.sel is .Some(s) { s.anchor != s.focus } else { false } }
+
+pub fn DiffView.text_selection(d: kit.DiffView) -> Option<kit.DiffPicked> { d.sel }
+
+pub fn DiffView.selects_old(d: kit.DiffView) -> bool { d.sel_old }
+
+pub fn DiffView.select_all(mut d: kit.DiffView, text: |u64, i64| -> str) -> bool {
+    let n = d.len()
+    if n == 0 { return false }
+    let first = d.places(0)
+    let last = d.places(n - 1)
+    let start = kit.DiffEnd { row: 0, new: d.split && !first.0 && first.1 }
+    let end = kit.DiffEnd { row: n - 1, new: d.split && last.1, at: std.u64.MAX }
+    d.pick(kit.DiffPicked { anchor: start, focus: end }, false, text)
+    true
+}
+
+fn diff_part(mut out: str, text: str, from: u64, to: u64, skip: [kit.Range]) {
+    let last = std.num.min(to, text.len())
+    let at = std.num.min(from, last)
+    for r in skip {
+        if r.to <= at || r.from >= last { continue }
+        if r.from > at { out.push(text[at..r.from]) }
+        at = std.num.min(r.to, last)
+    }
+    out.push(text[at..last])
+}
+
+fn DiffView.copy_piece(d: kit.DiffView, mut out: str, f: u64, c: DiffPiece, here: (bool, bool), place: u64, first: (u64, u64), last: (u64, u64), mut any: bool, text: |u64, i64| -> str) {
+    if c.del is .Some(del) && c.i is .Some(add) {
+        let m = d.diff.merge_of(del, add)
+        let .Some(got) = diff_taken(first, last, here, place, m.text.len(), d.split) else { return }
+        if any { out.push("\n") }
+        any = true
+        diff_part(mut out, m.text, got.from, got.to, m.removed)
+        return
+    }
+    if c.i is .Some(i) {
+        let said = d.diff.text_of(i)
+        let .Some(got) = diff_taken(first, last, here, place, said.len(), d.split) else { return }
+        if any { out.push("\n") }
+        any = true
+        diff_part(mut out, said, got.from, got.to, [])
+        return
+    }
+    let said = text(f, c.new ?? 1)
+    let .Some(got) = diff_taken(first, last, here, place, said.len(), d.split) else { return }
+    if any { out.push("\n") }
+    any = true
+    diff_part(mut out, said, got.from, got.to, [])
+}
+
+fn DiffView.copied_text(d: kit.DiffView, s: kit.DiffPicked, text: |u64, i64| -> str) -> str {
+    let (start, end) = d.picked_ends(s)
+    let left = d.split && (d.column(s, text) ?? d.sel_old)
+    let out = ""
+    let any = false
+    let first: (u64, u64) = (if d.split && start.new { 1 } else { 0 }, start.at)
+    let last: (u64, u64) = (if d.split && end.new { 1 } else { 0 }, end.at)
+    for row in start.row..std.num.min(d.len(), end.row + 1) {
+        let .Some(r) = d.row(row) else { continue }
+        let (a, b) = d.pieces(r)
+        let f = r.file()
+        let here = (row == start.row, row == end.row)
+        if d.split {
+            let sole = d.single(f)
+            if left { if a is .Some(c) && sole != .Some(.New) { d.copy_piece(mut out, f, c, here, 0, first, last, mut any, text) } }
+            else if b is .Some(c) && sole != .Some(.Old) { d.copy_piece(mut out, f, c, here, 1, first, last, mut any, text) }
+            continue
+        }
+        if a is .Some(c) { d.copy_piece(mut out, f, c, here, 0, first, last, mut any, text) }
+    }
+    out
+}
+
+pub fn DiffView.copied(d: kit.DiffView, text: |u64, i64| -> str) -> Option<str> {
+    if d.sel is .Some(s) && s.anchor != s.focus { return .Some(d.copied_text(s, text)) }
+    let s = d.selection()?
+    let (first, end, _, _) = d.picked()?
+    let out = ""
+    let any = false
+    for i in first..end + 1 {
+        let .Some(r) = d.row(i) else { continue }
+        if d.line_of(r, s.start.side).is_none() { continue }
+        let (a, b) = d.pieces(r)
+        let on = if d.split && s.start.side == .New { b } else { a }
+        if any { out.push("\n") }
+        any = true
+        let .Some(c) = on else { continue }
+        if c.del is .Some(del) && c.i is .Some(add) {
+            if s.start.side == .Old { out.push(d.diff.text_of(del)) } else { out.push(d.diff.text_of(add)) }
+        } else if c.i is .Some(li) { out.push(d.diff.text_of(li)) } else { out.push(text(s.file, c.new ?? 1)) }
+    }
+    .Some(out)
+}
+
+pub fn DiffView.end_at(d: kit.DiffView, h: kit.DiffHit, x: f32, width: f32, text: |u64, i64| -> str) -> kit.DiffEnd {
+    let row = h.i
+    let .Some(r) = d.row(row) else { return kit.DiffEnd { row } }
+    let (a, b) = d.pieces(r)
+    let f = r.file()
+    let room = d.code_width(f, width)
+    if !d.split {
+        let .Some(c) = a else { return kit.DiffEnd { row } }
+        let said = d.said(f, c, text)
+        return kit.DiffEnd { row, at: d.wrapped(said, room).byte_at(said, x - d.gutter(f) - DIFF_CODE_LEFT, h.y) }
+    }
+    let (side, along) = d.side_at(r, x, width)
+    let new = side == .New
+    let .Some(c) = (if new { b } else { a }) else { return kit.DiffEnd { row, new } }
+    let said = d.said(f, c, text)
+    kit.DiffEnd { row, new, at: d.wrapped(said, room).byte_at(said, along - d.gutter(f) - DIFF_CODE_LEFT, h.y) }
+}
+
+pub fn DiffView.pointer_down(mut d: kit.DiffView, x: f32, y: f32, lead: f32, width: f32, shift: bool, clicks: u32, text: |u64, i64| -> str) -> kit.DiffHeld {
+    let .Some(h) = d.hit(y, lead, width, text) else { return .None }
+    let .Some(r) = d.row(h.i) else { return .None }
+    if d.numbered(r, x, width) is .Some(n) {
+        d.press_line(r.file(), n.0, shift)
+        return .Numbers(n.1)
+    }
+    d.press_text(d.end_at(h, x, width, text), shift, clicks, text)
+    .Code
+}
+
+pub fn DiffView.pointer_drag(mut d: kit.DiffView, held: kit.DiffHeld, x: f32, y: f32, lead: f32, width: f32, text: |u64, i64| -> str) {
+    let .Some(h) = d.hit(y, lead, width, text) else { return }
+    let .Some(r) = d.row(h.i) else { return }
+    match held {
+        .None => {}
+        .Numbers(side) => if d.either(r, side) is .Some(at) { d.drag_line(r.file(), at) }
+        .Code => d.drag_text(d.end_at(h, x, width, text), text)
+    }
+}
+
+pub fn DiffView.pointer_up(mut d: kit.DiffView, held: kit.DiffHeld, cancelled: bool) {
+    match held {
+        .None => {}
+        .Numbers(_) => if cancelled { d.cancel_line() } else { d.release_line() }
+        .Code => d.release_text()
+    }
+}
+
+struct DiffSet { shown: u64, set: kit.code.Set, h: f32 }
+
+fn DiffView.set_in<Msg>(d: kit.DiffView, mut v: ui.View<Msg>, said: str, no_newline: bool, width: f32) -> DiffSet {
+    let shown = diff_shown(said)
+    let quiet = kit.mono(12.0, kit.REGULAR).font()
+    let set = kit.code.set(said[0..shown], width, d.setting()) { run => v.measure_text(run, quiet) }
+    let h = std.num.max(set.height(), d.sizes.line) + (if no_newline { DIFF_EOF } else { 0.0 })
+    DiffSet { shown, set: move set, h }
+}
+
+fn DiffView.set_of<Msg>(d: kit.DiffView, mut v: ui.View<Msg>, f: u64, c: DiffPiece, width: f32, text: |u64, i64| -> str) -> DiffSet {
+    if c.del.is_none() && c.i is .Some(i) { return d.set_in(mut v, d.diff.text_of(i), c.no_newline, width) }
+    let said = d.said(f, c, text)
+    d.set_in(mut v, said, c.no_newline, width)
+}
+
+fn DiffView.piece_stamp(d: kit.DiffView, h: u64, f: u64, c: Option<DiffPiece>) -> u64 {
+    let .Some(x) = c else { return diff_mixed(h, 7) }
+    let old = x.old ?? -1
+    let new = x.new ?? -1
+    let a = diff_mixed(diff_mixed(h, old.to_u64()), new.to_u64())
+    let kind: u64 = match x.kind { .Context => 0, .Added => 1, .Removed => 2 }
+    let coloured = if x.i is .Some(i) { d.runs.has(kit.diff_chunk_key(f, false, d.diff.lines[i].at.to_u64())) } else { d.runs.has(kit.diff_chunk_key(f, true, std.num.max(new - 1, 0).to_u64())) }
+    let b = diff_mixed(a, kind | diff_bit(x.no_newline) << 2 | diff_bit(coloured) << 3 | diff_bit(x.del.is_some()) << 4 |
+        diff_bit(x.old is .Some(n) && d.is_marked(f, .Old, n)) << 6 | diff_bit(x.new is .Some(n) && d.is_marked(f, .New, n)) << 7)
+    let e = diff_mixed(b, x.i ?? std.u64.MAX)
+    if x.i is .Some(i) {
+        e = diff_mixed(e, diff_bit(d.diff.lines[i].compared))
+        e = diff_mixed(e, d.diff.words_stamp(i))
+    }
+    if x.del is .Some(del) { e = diff_mixed(diff_mixed(e, del), d.diff.words_stamp(del)) }
+    e
+}
+
+pub fn diff_lines<Msg: std.Clone>(mut v: ui.View<Msg>, d: kit.DiffView, look: kit.DiffLook, i: u64, r: kit.DiffRow, text: |u64, i64| -> str,
+    runs: |u64, bool, u64| -> Vec<kit.DiffRun>, found: |u64, kit.DiffSite| -> Vec<kit.code.Found>, comment: |u64, kit.DiffAt| -> Msg) {
+    if look.finding || d.selects_text() { diff_drawn(mut v, d, look, i, r, text, runs, found, comment); return }
+    let f = r.file()
+    let (a, b) = d.pieces(r)
+    let h = diff_mixed(diff_mixed(diff_mixed(look.stamp, i), d.row_key(i)), d.file_rev(f))
+    if d.picked() is .Some(x) && i >= x.0 && i <= x.1 { h = diff_mixed(h, 8 | diff_bit(x.2) | diff_bit(x.3) << 1) }
+    if d.cursor() is .Some(c) && d.cursor_row() == .Some(i) { h = diff_mixed(h, if c.at.side == .Old { 16 } else { 17 }) }
+    h = d.piece_stamp(d.piece_stamp(h, f, a), f, b)
+    if v.begin_memo_prefixed("l", 0, h) is .Some(g) {
+        diff_drawn(mut v, d, look, i, r, text, runs, found, comment)
+        v.end_memo(move g)
+    }
+}
+
+fn diff_drawn<Msg: std.Clone>(mut v: ui.View<Msg>, d: kit.DiffView, look: kit.DiffLook, i: u64, r: kit.DiffRow, text: |u64, i64| -> str,
+    runs: |u64, bool, u64| -> Vec<kit.DiffRun>, found: |u64, kit.DiffSite| -> Vec<kit.code.Found>, comment: |u64, kit.DiffAt| -> Msg) {
+    let f = r.file()
+    let (a, b) = d.pieces(r)
+    let width = d.code_width(f, look.width)
+    let old: Option<DiffSet> = if a is .Some(c) { .Some(d.set_of(mut v, f, c, width, text)) } else { .None }
+    let new: Option<DiffSet> = if b is .Some(c) { .Some(d.set_of(mut v, f, c, width, text)) } else { .None }
+    let h = std.num.max(if old is .Some(l) { l.h } else { 0.0 }, if new is .Some(l) { l.h } else { 0.0 })
+    if !d.split {
+        if a is .Some(c) && old is .Some(l) { diff_half(mut v, d, look, i, f, c, l, .None, look.width, h, text, runs, found, comment) }
+        return
+    }
+    if d.single(f) is .Some(sole) {
+        if sole == .Old { if a is .Some(c) && old is .Some(l) { diff_half(mut v, d, look, i, f, c, l, .Some(.Old), look.width, h, text, runs, found, comment) } }
+        else if b is .Some(c) && new is .Some(l) { diff_half(mut v, d, look, i, f, c, l, .Some(.New), look.width, h, text, runs, found, comment) }
+        return
+    }
+    let w = (look.width - 1.0) / 2.0
+    v.row("pair", ui.Box { w: .Fixed(look.width), h: .Fixed(h) }) { mut v =>
+        if a is .Some(c) && old is .Some(l) { diff_half(mut v, d, look, i, f, c, l, .Some(.Old), w, h, text, runs, found, comment) } else { diff_missing(mut v, look.p, "old", w, h) }
+        let st = v.style(ui.Style { bg: .Some(look.p.line) })
+        v.rect("divider", ui.Box { w: .Fixed(1.0), h: .Fixed(h), style: st })
+        if b is .Some(c) && new is .Some(l) { diff_half(mut v, d, look, i, f, c, l, .Some(.New), w, h, text, runs, found, comment) } else { diff_missing(mut v, look.p, "new", w, h) }
+    }
+}
+
+fn diff_missing<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, w: f32, h: f32) {
+    let st = v.style(ui.Style { bg: .Some(p.well) })
+    v.rect(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: st })
+}
+
+fn diff_half<Msg: std.Clone>(mut v: ui.View<Msg>, d: kit.DiffView, look: kit.DiffLook, i: u64, f: u64, c: DiffPiece, l: DiffSet, side: Option<kit.DiffSide>, width: f32, h: f32,
+    text: |u64, i64| -> str, runs: |u64, bool, u64| -> Vec<kit.DiffRun>, found: |u64, kit.DiffSite| -> Vec<kit.code.Found>, comment: |u64, kit.DiffAt| -> Msg) {
+    if c.del is .Some(del) && c.i is .Some(add) {
+        let m = d.diff.merge_of(del, add)
+        diff_cell(mut v, d, look, i, f, c, l, side, width, h, "", .Some(m), runs, found, comment)
+        return
+    }
+    if c.i is .Some(li) {
+        diff_cell(mut v, d, look, i, f, c, l, side, width, h, d.diff.text_of(li), .None, runs, found, comment)
+        return
+    }
+    let said = text(f, c.new ?? 1)
+    diff_cell(mut v, d, look, i, f, c, l, side, width, h, said, .None, runs, found, comment)
+}
+
+fn diff_cell<Msg: std.Clone>(mut v: ui.View<Msg>, d: kit.DiffView, look: kit.DiffLook, i: u64, f: u64, c: DiffPiece, l: DiffSet, side: Option<kit.DiffSide>, width: f32, h: f32,
+    line: str, merge: Option<kit.DiffMerge>, runs: |u64, bool, u64| -> Vec<kit.DiffRun>, found: |u64, kit.DiffSite| -> Vec<kit.code.Found>, comment: |u64, kit.DiffAt| -> Msg) {
+    let p = look.p
+    let merged = merge.is_some()
+    let said: str = if merge is .Some(m) { m.text } else { line }
+    let on_old = side != .Some(.New)
+    let on_new = side != .Some(.Old)
+    let picked = if d.picked() is .Some(x) { i >= x.0 && i <= x.1 && (side.is_none() || (on_old && x.2) || (on_new && x.3)) } else { false }
+    let marked = (on_old && (if c.old is .Some(n) { d.is_marked(f, .Old, n) } else { false })) || (on_new && (if c.new is .Some(n) { d.is_marked(f, .New, n) } else { false }))
+    let on = picked || marked
+    let cursor = if d.cursor() is .Some(x) { d.cursor_row() == .Some(i) && (side.is_none() || side == .Some(x.at.side)) } else { false }
+    let kind: u64 = if merged { 3 } else { match c.kind { .Context => 0, .Added => 1, .Removed => 2 } }
+    let ink = look.lines[(if on { 4 } else { kind }) + (if cursor { 5u64 } else { 0u64 })]
+    let word = look.words[if merged { 2 } else if c.kind == .Removed { 1 } else { 0 }]
+    let numbers = diff_number_width(d.digits(f))
+    let edge = DIFF_BAR + numbers * (if side.is_none() { 2.0 } else { 1.0 })
+    let number: i64 = (if side == .Some(.Old) || c.new.is_none() { c.old } else { c.new }) ?? 0
+    let st = v.style(ui.Style { bg: .Some(ink.fill), hover_bg: .Some(kit.over(p.hover, ink.fill)) })
+    v.stack(if side is .Some(x) { if x == .Old { "old" } else { "new" } } else { "line" }, ui.Box { w: .Fixed(width), h: .Fixed(h), style: st }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(if side.is_none() { 0.0 } else { DIFF_BAR }, 0.0, if side.is_none() { edge } else { numbers }, h), fill: ink.fill })
+        let strip: Option<ui.Color> = if merged { .None } else { match c.kind { .Added => .Some(p.green), .Removed => .Some(p.red), .Context => if marked { .Some(p.accent) } else { .None } } }
+        if strip is .Some(color) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, DIFF_BAR, h), fill: color }) }
+        let color = if on { p.text } else if c.kind == .Context { p.tertiary } else { p.secondary }
+        let x = edge + DIFF_CODE_LEFT
+        if l.set.rows.len() > 1 {
+            let hook = kit.alpha(p.tertiary, 0.55)
+            for row in 1..l.set.rows.len() {
+                let middle = (row.to_f32() + 0.5) * d.sizes.line
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 9.0, middle - 3.0, 1.0, 4.0), fill: hook })
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 9.0, middle, 5.0, 1.0), fill: hook })
+            }
+        }
+        let shown = std.num.max((c.new ?? 1) - 1, 0).to_u64()
+        let at_line: Option<u64> = if c.i is .Some(li) { .Some(d.diff.lines[li].at.to_u64()) } else { .None }
+        let key = if at_line is .Some(n) { kit.diff_chunk_key(f, false, n) } else { kit.diff_chunk_key(f, true, shown) }
+        let n = at_line ?? shown
+        let loose: Vec<kit.DiffRun> = if d.runs.has(key) { [] } else { runs(f, at_line.is_none(), n) }
+        let tokens: [kit.DiffRun] = if d.runs.has(key) { d.runs.line(key, n) } else { loose.view_of() }
+        let hits: Vec<kit.code.Found> = if !look.finding { [] } else if at_line is .Some(n) { found(f, .Line(n)) } else { found(f, .Shown(c.new ?? 1)) }
+        let paint = kit.code.Paint {}
+        if merge is .Some(m) && c.i is .Some(add) && c.del is .Some(del) {
+            paint = diff_merged_paint(tokens, d.diff.words_of(add), m, ink, word, look.words[3], look.struck, p.red)
+            let over: Vec<kit.code.Found> = []
+            for hit in hits { diff_found_around(mut over, hit, m) }
+            if look.finding { diff_struck_found(mut over, found(f, .Struck(d.diff.lines[del].at.to_u64())), m) }
+            hits = move over
+        } else if c.i is .Some(li) { paint = kit.code.layered(tokens, d.diff.words_of(li), ink, word) } else { paint = kit.code.layered(tokens, [], ink, ink) }
+        let code = said[0..l.shown]
+        let lit = d.lit(i, side == .Some(.New), said.len())
+        kit.code.paint(mut v, code, l.set, paint, ink.base, lit, kit.code.washed(p.accent, 0.3, ink.fill), hits, ink.fill, x, 0.0)
+        let quiet = ui.Font.aligned(12.0, kit.mono(12.0, kit.REGULAR).face(), .Left)
+        if l.shown < said.len() {
+            let end = l.set.rows.len() - 1
+            let _ = v.paint_text("…", ui.PaintText { at: ui.Rect.new(x + l.set.x_at(end, l.shown), end.to_f32() * d.sizes.line + 0.75, 12.0, 18.0), color: p.secondary, font: quiet })
+        }
+        if c.no_newline { let _ = v.paint_text("No newline at end of file", ui.PaintText { at: ui.Rect.new(x, l.set.height() - 1.25, 200.0, 18.0), color: kit.alpha(p.secondary, 0.6), font: quiet }) }
+        if cursor { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, width, h), fill: ui.Color.clear(), border_w: 1.0, border_color: kit.alpha(p.accent, 0.55) }) }
+        if merge is .Some(_) && c.del is .Some(del) { v.name("changed line $number: ${d.diff.text_of(c.i ?? del)}, was: ${d.diff.text_of(del)}") }
+        else { v.name("${match c.kind { .Context => "unchanged", .Added => "added", .Removed => "removed" }} line $number: $said") }
+        v.describe(0u8, "list item")
+        v.past_tab()
+        let sign: Option<(str, ui.Color)> = if merged { .Some(("~", p.amber)) } else { match c.kind { .Added => .Some(("+", p.green)), .Removed => .Some(("−", p.red)), .Context => .None } }
+        diff_numbered(mut v, if side == .Some(.New) { .None } else { c.old }, if side == .Some(.Old) { .None } else { c.new }, if side.is_none() { 2 } else { 1 }, numbers, color, sign, code, l.set.height(), width - x)
+        if look.takes { diff_plus(mut v, look, f, c, side, edge - 10.0, cursor, comment) }
+    }
+    v.watch()
+}
+
+fn diff_found_around(mut out: Vec<kit.code.Found>, hit: kit.code.Found, m: kit.DiffMerge) {
+    let to = m.shift(hit.to, false)
+    let at = m.shift(hit.from, true)
+    for r in m.removed {
+        if r.to <= at || r.from >= to { continue }
+        if r.from > at { out.push(kit.code.Found { from: at, to: r.from, ..hit }) }
+        at = r.to
+    }
+    if at < to { out.push(kit.code.Found { from: at, to, ..hit }) }
+}
+
+fn diff_struck_found(mut out: Vec<kit.code.Found>, hits: [kit.code.Found], m: kit.DiffMerge) {
+    let off: u64 = 0
+    for r in m.removed {
+        let len = r.to - r.from
+        for hit in hits {
+            let a = std.num.max(hit.from, off)
+            let b = std.num.min(hit.to, off + len)
+            if a < b { out.push(kit.code.Found { from: r.from + a - off, to: r.from + b - off, ..hit }) }
+        }
+        off += len + DIFF_BETWEEN.len()
+    }
+    out.sort_by() { a, b => a.from.cmp(b.from) }
+}
+
+fn diff_merged_paint(tokens: [kit.DiffRun], inserted: [kit.Range], m: kit.DiffMerge, line: kit.code.Inks, added: kit.code.Inks, gone: kit.code.Inks, struck: ui.Color, strike: ui.Color) -> kit.code.Paint {
+    let moved: Vec<kit.DiffRun> = []
+    for k in tokens {
+        let from = k.from.to_u64()
+        let to = k.to.to_u64()
+        for cut in m.cuts {
+            if cut.0 <= from || cut.0 >= to { continue }
+            moved.push(kit.DiffRun { from: m.shift(from, true).to_u32(), to: m.shift(cut.0, false).to_u32(), tag: k.tag })
+            from = cut.0
+        }
+        moved.push(kit.DiffRun { from: m.shift(from, true).to_u32(), to: m.shift(to, false).to_u32(), tag: k.tag })
+    }
+    let marks: Vec<kit.Range> = []
+    if !m.whitespace { for r in inserted { marks.push(kit.Range { from: m.shift(r.from, true), to: m.shift(r.to, false) }) } }
+    let out = kit.code.layered(moved, marks, line, added)
+    if m.whitespace { return out }
+    for r in m.removed {
+        out.marks.push(kit.code.Mark { from: r.from, to: r.to, fill: gone.fill, strike: .Some(strike) })
+        out.inks.push(kit.code.Ink { from: r.from, to: r.to, color: struck })
+    }
+    out.marks.sort_by() { a, b => a.from.cmp(b.from) }
+    out.inks.sort_by() { a, b => a.from.cmp(b.from) }
+    out
+}
+
+fn diff_numbered<Msg>(mut v: ui.View<Msg>, old: Option<i64>, new: Option<i64>, columns: u64, column: f32, color: ui.Color, sign: Option<(str, ui.Color)>, code: str, height: f32, width: f32) {
+    let font = ui.Font.aligned(12.0, kit.mono(12.0, kit.REGULAR).face(), .Left)
+    let ink = v.style(ui.Style { color: .Some(color), font, skip_text_measure: true })
+    let clear = v.style(ui.Style { color: .Some(ui.Color.clear()), font, skip_text_measure: true })
+    v.row("text", ui.Box { h: .Fill, pad: ui.Insets { top: 0.75 } }) { mut v =>
+        let gap = DIFF_BAR - 8.0
+        for i in 0..2u64 {
+            let n = if i == 0 { old } else { new }
+            if n is .Some(number) {
+                let said = "$number"
+                let w = said.len().to_f32() * kit.code.CELL
+                v.spacer(if i == 0 { "a" } else { "b" }, .Fixed(gap + column - w), .Fixed(1.0))
+                v.text_box(if i == 0 { "old" } else { "new" }, said, .Fixed(w), .Fixed(18.0), ink)
+                gap = 0.0
+            } else if columns == 2 { gap += column }
+        }
+        if sign is .Some(s) {
+            let marked = v.style(ui.Style { color: .Some(s.1), font, skip_text_measure: true })
+            v.spacer("s", .Fixed(gap + DIFF_SIGN), .Fixed(1.0))
+            v.text_box("sign", s.0, .Fixed(kit.code.CELL), .Fixed(18.0), marked)
+            gap = 0.0 - DIFF_SIGN - kit.code.CELL
+        }
+        v.spacer("c", .Fixed(gap + 8.0 + DIFF_CODE_LEFT), .Fixed(1.0))
+        v.text_box("code", if code.is_empty() { " " } else { code }, .Fixed(std.num.max(width, 1.0)), .Fixed(height), clear)
+    }
+}
+
+fn diff_plus<Msg>(mut v: ui.View<Msg>, look: kit.DiffLook, f: u64, c: DiffPiece, side: Option<kit.DiffSide>, x: f32, here: bool, comment: |u64, kit.DiffAt| -> Msg) {
+    let on: Option<kit.DiffAt> = .None
+    if side != .Some(.Old) && c.new is .Some(line) && (c.i.is_some() || look.outside) { on = .Some(kit.DiffAt { side: .New, line }) }
+    else if side != .Some(.New) && c.old is .Some(line) && c.i.is_some() { on = .Some(kit.DiffAt { side: .Old, line }) }
+    let .Some(to) = on else { return }
+    let shown = v.style(if here { ui.Style {} } else { ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true } })
+    let face = v.style(ui.Style { bg: .Some(look.p.accent), radius: 4.0 })
+    v.col("plus", ui.Box { style: shown, w: .Fixed(x + 16.0), h: .Fixed(18.0), pad: ui.Insets { left: x, top: 2.0 } }) { mut v =>
+        v.row("comment", ui.Box { style: face, w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center }) { mut v =>
+            kit.press(mut v, comment(f, to), "Comment on this line", ui.NO_TAB, "")
+            kit.icon(mut v, "i", kit.icons.KIT_DIFF_PLUS, 12.0, look.p.paper)
+        }
+    }
+}

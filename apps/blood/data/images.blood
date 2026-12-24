@@ -1,0 +1,304 @@
+/// Where a picture in a description or comment comes from, fetching it, and decoding it. GitLab
+/// uploads sit behind the user's login, so they go through `glab api` (which holds the token);
+/// anything else is a plain download with `curl`. Fetched uploads are kept on disk.
+///
+/// A changed picture's two sides (experimental: Compare changed pictures) are files at commits,
+/// read through the forge's CLI as a diff's unchanged lines are. Those aren't kept on disk.
+namespace data.images
+
+pub const PICTURE_CAP: u64 = 20_971_520
+priv const DOWNLOAD_CAP: u64 = 268_435_456
+priv const LONGEST_SIDE: u64 = 8_192
+
+priv const EXTENSIONS: [str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "avif", "svg"]
+
+pub fn is_picture(path: str) -> bool {
+    let extension = extension_of(path)
+    for e in EXTENSIONS {
+        if e == extension { return true }
+    }
+    false
+}
+
+pub fn is_svg(path: str) -> bool { extension_of(path) == "svg" }
+
+priv fn extension_of(path: str) -> str {
+    let at = path.len()
+    while at > 0 {
+        at -= 1
+        if path.byte(at) == '/' { return "" }
+        if path.byte(at) == '.' {
+            if at == 0 || path.byte(at - 1) == '/' { return "" }
+            let extension = path[at + 1..].clone()
+            return std.text.ascii_lower_str(extension)
+        }
+    }
+    ""
+}
+
+@derive(Eq, Hash, Show)
+pub enum Source {
+    Upload { project: str, secret: str, file: str }
+    Web(str)
+    File { forge: data.Forge, host: Option<str>, project: str, path: str, sha: str }
+}
+
+@derive(Eq, Show)
+pub enum Read {
+    Bytes(Vec<u8>)
+    TooLarge
+    Failed(str)
+}
+
+pub bundle Fetching = { data.Cli, std.sys.Fs, std.sys.Env, std.sys.Process }
+
+pub fn Source.file(item: data.MergeRequest, path: str, sha: str) -> Source {
+    .File { forge: item.forge, host: item.host.clone(), project: item.project_path.clone(), path: path.clone(), sha: sha.clone() }
+}
+
+/// `/uploads/<secret>/<file>` (relative to the project), `/-/project/<id>/uploads/…`, or a
+/// full URL, which is an upload too when it's on the project's host.
+pub fn Source.resolve(address: str, base: Option<str>) -> Option<Source> {
+    let raw = data.trim(address)
+    let (origin, project) = if base is .Some(b) { split_url(b) } else { ("", "") }
+    if raw.starts_with("/uploads/") || raw.starts_with("uploads/") {
+        return if project.is_empty() { .None } else { upload(project, without_slashes(raw)) }
+    }
+    if raw.starts_with(PROJECT) {
+        let rest = raw[PROJECT.len()..].clone()
+        let at = find(rest, "/")?
+        let id = rest[..at].clone()
+        let path = rest[at + 1..].clone()
+        return upload(id, path)
+    }
+    let lower = std.text.ascii_lower_str(raw)
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) { return .None }
+    let (url_origin, url_path) = split_url(raw)
+    if !origin.is_empty() && std.text.ascii_lower_str(url_origin) == std.text.ascii_lower_str(origin) {
+        let at = find(url_path, "/uploads/")
+        if at is .None && url_path.starts_with("uploads/") { at = .Some(0) }
+        if at is .Some(i) {
+            let before = url_path[..i].clone()
+            let after = url_path[i..].clone()
+            let owner = before.trim_matches("/")
+            if owner.starts_with("-/project/") { owner = owner["-/project/".len()..].clone() }
+            if owner.ends_with("/-") { owner = owner[..owner.len() - 2].clone() }
+            if !owner.is_empty() && upload(owner, without_slashes(after)) is .Some(found) { return .Some(found) }
+        }
+    }
+    .Some(.Web(raw))
+}
+
+priv const PROJECT: str = "/-/project/"
+
+pub fn Source.key(s: Source) -> str {
+    match s {
+        .Upload { project, secret, file } => "upload|$project|$secret|$file"
+        .Web(url) => "web|$url"
+        .File { forge, host, project, path, sha } => "file|${forge.raw()}|${host.clone() ?? ""}|$project|$sha|$path"
+    }
+}
+
+pub fn Source.upload_path(s: Source) -> Option<str> {
+    let .Upload { project, secret, file } = s else { return .None }
+    let numbered = true
+    for i in 0..project.len() { numbered = numbered && is_digit(project.byte(i)) }
+    let id = if numbered { project.clone() } else { encode(project, false) }
+    .Some("projects/$id/uploads/$secret/${encode(file, true)}")
+}
+
+pub fn Source.read(s: Source) -> Read needs { Fetching } {
+    if s is .File { forge, host, project, path, sha } {
+        return match (try forge.file_bytes(forge.tool().on(host), project, path, sha, PICTURE_CAP)) {
+            .Ok(.Some(bytes)) => if bytes.is_empty() { .Failed("The file is empty.") } else { .Bytes(bytes) }
+            .Ok(.None) => .TooLarge
+            .Err(failed) => .Failed(failed.message)
+        }
+    }
+    if s.fetch() is .Some(bytes) { .Bytes(bytes) } else { .Failed("The picture couldn’t be fetched.") }
+}
+
+priv fn Source.fetch(s: Source) -> Option<Vec<u8>> needs { Fetching } {
+    let kept = disk_path(s)
+    let cached: Option<Vec<u8>> = try std.sys.Fs.read(kept)
+    if cached is .Some(bytes) { return .Some(bytes) }
+    match s {
+        .Upload { .. } => {
+            let asked: Option<Vec<u8>> = try data.cli.api(data.Forge.Gitlab.tool(), [s.upload_path()?], .None)
+            let bytes = asked?
+            // A missing upload comes back as a JSON error rather than a failure.
+            if bytes.is_empty() || bytes[0] == '{' { return .None }
+            let _ = keep(kept, bytes)
+            .Some(bytes)
+        }
+        .Web(url) => download(url)
+        .File { .. } => .None
+    }
+}
+
+priv fn keep(path: str, bytes: Vec<u8>) -> bool needs { std.sys.Env, std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(pictures())?
+        std.sys.Fs.write(path, bytes)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn download(url: str) -> Option<Vec<u8>> needs { std.sys.Process } {
+    let curl = std.sys.command("/usr/bin/curl")
+    curl.args = ["-sSfL", "--max-time", "30", "-A", "Mrow", url.clone()]
+    let ran: Option<std.sys.BytesOutput> = try std.sys.run_bytes(curl, DOWNLOAD_CAP)
+    let out = ran?
+    let worked = match out.status { .Code { code } => code == 0, _ => false }
+    if !worked || out.truncated || out.stdout.is_empty() { .None } else { .Some(out.stdout) }
+}
+
+priv fn split_url(url: str) -> (str, str) {
+    let .Some(scheme) = find(url, "://") else { return ("", "") }
+    let rest = url[scheme + 3..].clone()
+    let slash = rest.find("/") ?? rest.len()
+    let path = if slash < rest.len() { rest[slash + 1..].clone() } else { "" }
+    let end = path.skip_bytes(0) { b => b != '?' && b != '#' }
+    let shown = path[..end].clone()
+    ("${url[..scheme + 3]}${rest[..slash]}", shown.trim_matches("/"))
+}
+
+priv fn find(s: str, what: str) -> Option<u64> { try { .Some(s.find(what)?) } catch { std.NotFound => .None } }
+
+priv fn without_slashes(s: str) -> str { s[s.skip_bytes(0) { b => b == '/' }..].clone() }
+
+priv fn upload(project: str, path: str) -> Option<Source> {
+    if !path.starts_with("uploads/") { return .None }
+    let rest = path["uploads/".len()..].clone()
+    let at = find(rest, "/")?
+    if at == 0 || at + 1 == rest.len() { return .None }
+    let file = rest[at + 1..].clone()
+    .Some(.Upload { project: project.clone(), secret: rest[..at].clone(), file: decoded(file) })
+}
+
+priv fn decoded(s: str) -> str {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '%' && i + 2 < s.len() && std.enc.hex_nibble(s.byte(i + 1)) is .Some(high) && std.enc.hex_nibble(s.byte(i + 2)) is .Some(low) {
+            out.push(high * 16 + low)
+            i += 3
+        } else {
+            out.push(s.byte(i))
+            i += 1
+        }
+    }
+    try { std.text.from_utf8(out)? } catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn encode(s: str, keep_dots: bool) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let plain = is_digit(b) || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+        if plain || (keep_dots && (b == '.' || b == '-' || b == '_' || b == '~')) {
+            out.push(s[i..i + 1])
+        } else {
+            out.push("%")
+            out.push(std.enc.hex_str_in([b], .Upper))
+        }
+    }
+    out
+}
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn pictures() -> str needs { std.sys.Env } { std.path.join(data.paths.config_dir(), "Images") }
+
+priv fn disk_path(s: Source) -> str needs { std.sys.Env } {
+    let h = std.hash.Fnv64.new()
+    h.update(s.key())
+    std.path.join(pictures(), std.text.fmt_hex_u64(h.finish(), 16))
+}
+
+pub struct Picture {
+    pub size: (f64, f64)
+    pub w: u32
+    pub h: u32
+    pub pixels: Vec<u8>
+    pub text_lost: bool
+    pub motion: Option<Motion>
+}
+
+pub fn Picture.memory(p: Picture) -> u64 {
+    let n = p.pixels.len()
+    if p.motion is .Some(m) { for frame in m.rest { n += frame.len() } }
+    n
+}
+
+pub fn Picture.frame(p: Picture, i: u64) -> [u8] {
+    if p.motion is .Some(m) && i > 0 && i <= m.rest.len() { m.rest[i - 1].view_of() } else { p.pixels.view_of() }
+}
+
+pub fn decode(bytes: [u8], scale: f64) -> Option<Picture> {
+    if is_svg_file(bytes) { return drawn(bytes, scale) }
+    if moving(bytes) is .Some(picture) { return .Some(picture) }
+    if starts(bytes, 0, b"GIF8") { return .None }
+    let caps = image.Caps { max_pixels: LONGEST_SIDE * LONGEST_SIDE, ..image.Caps.default() }
+    let header = image.probe(bytes, caps)?
+    if header.w.to_u64() > LONGEST_SIDE || header.h.to_u64() > LONGEST_SIDE { return .None }
+    let raster: Option<image.Image> = try image.decode(bytes, caps)
+    let i = raster?
+    .Some(Picture { size: (i.w.to_f64(), i.h.to_f64()), w: i.w, h: i.h, pixels: i.pixels, text_lost: false, motion: .None })
+}
+
+priv fn is_svg_file(bytes: [u8]) -> bool { holds(bytes[..std.num.min(bytes.len(), 4096)], b"<svg") }
+
+pub fn text_lost(bytes: [u8]) -> bool { is_svg_file(bytes) && holds(bytes, b"<text") }
+
+priv fn holds(within: [u8], what: [u8]) -> bool { std.bytes.find(within, 0, within.len(), what) < within.len() }
+
+priv fn drawn(bytes: [u8], scale: f64) -> Option<Picture> {
+    // The renderer draws what it can of a broken file; a browser and the Rust app draw none of it.
+    if !well_formed(bytes) { return .None }
+    let found: Option<svg.Viewport> = try svg.probe_svg_viewport(bytes, 0, 0)
+    let own = found?
+    let longest = std.num.max(own.width, own.height)
+    if longest == 0 || longest > LONGEST_SIDE { return .None }
+    let most = LONGEST_SIDE.to_f64() / longest.to_f64()
+    let by = if scale > 0.0 && scale < most { scale } else if scale >= most { most } else { 1.0 }
+    let w = std.num.max((own.width.to_f64() * by).round().to_u64(), 1)
+    let h = std.num.max((own.height.to_f64() * by).round().to_u64(), 1)
+    let rendered: Option<svg.Surface> = try svg.render(bytes, w, h)
+    let surface = rendered?
+    .Some(Picture {
+        size: (own.width.to_f64(), own.height.to_f64())
+        w: surface.width.to_u32()
+        h: surface.height.to_u32()
+        pixels: surface.pixels
+        text_lost: text_lost(bytes)
+        motion: .None
+    })
+}
+
+priv fn well_formed(bytes: [u8]) -> bool {
+    let scanner = xml.Scanner.new()
+    scanner.push(bytes)
+    scanner.finish()
+    let open: Vec<Vec<u8>> = []
+    loop {
+        let next: Option<xml.Step> = try scanner.next()
+        let .Some(step) = next else { return false }
+        match step {
+            .Token { token } => match token.kind {
+                .StartTag => {
+                    let name: Vec<u8> = []
+                    name.push_bytes(token.qualified(scanner.buffer()))
+                    open.push(name)
+                }
+                .EndTag => {
+                    let .Some(name) = open.try_pop() else { return false }
+                    if !std.bytes.eq(name, token.qualified(scanner.buffer())) { return false }
+                }
+                _ => {}
+            }
+            .Eof => return open.is_empty()
+            .NeedMore => {}
+        }
+    }
+}

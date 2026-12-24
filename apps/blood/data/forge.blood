@@ -1,0 +1,315 @@
+namespace data
+
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Forge {
+    Gitlab
+    Github
+}
+
+pub const FORGES: [Forge; 2] = [.Gitlab, .Github]
+
+pub fn Forge.from_raw(raw: str) -> Option<Forge> {
+    match raw {
+        "gitlab" => .Some(.Gitlab),
+        "github" => .Some(.Github),
+        _ => .None,
+    }
+}
+
+pub fn Forge.raw(f: Forge) -> str { if f == .Gitlab { "gitlab" } else { "github" } }
+
+pub fn Forge.name(f: Forge) -> str { if f == .Gitlab { "GitLab" } else { "GitHub" } }
+
+pub fn Forge.reference_mark(f: Forge) -> str { if f == .Gitlab { "!" } else { "#" } }
+
+pub fn Forge.tool(f: Forge) -> Tool { Tool { forge: f } }
+
+pub fn Forge.default_host(f: Forge) -> str { if f == .Gitlab { "gitlab.com" } else { "github.com" } }
+pub fn Forge.noun(f: Forge) -> str { if f == .Gitlab { "merge request" } else { "pull request" } }
+
+pub fn Forge.plural_noun(f: Forge) -> str { "${f.noun()}s" }
+
+pub fn Forge.monogram(f: Forge) -> str { if f == .Gitlab { "GL" } else { "GH" } }
+
+/// Whether a review in progress can hold a comment on the whole request. GitHub's can't:
+/// there, that's what the summary is for.
+pub fn Forge.drafts_general_comments(f: Forge) -> bool { f == .Gitlab }
+
+pub fn Forge.draft_reply_limit(f: Forge, thread: Discussion) -> Option<str> {
+    if f == .Gitlab { return .None }
+    if !thread.id.starts_with("rc-") { return .Some("GitHub can’t hold replies to conversation comments in a review.") }
+    if thread.node_id is .None { return .Some("GitHub didn’t say which thread this is. Refresh to add a reply to your review.") }
+    .None
+}
+
+pub fn Forge.jobs_noun(f: Forge) -> str { if f == .Gitlab { "pipeline" } else { "checks" } }
+
+/// What bringing a branch up to date is called: GitLab rebases it, GitHub merges the base in.
+pub fn Forge.update_branch_title(f: Forge) -> str { if f == .Gitlab { "Rebase" } else { "Update Branch" } }
+
+pub fn Forge.updating_branch(f: Forge) -> str { if f == .Gitlab { "Rebasing…" } else { "Updating the branch…" } }
+
+pub fn Forge.updated_branch(f: Forge) -> str { if f == .Gitlab { "Rebased" } else { "Updated the branch of" } }
+
+/// Whether a reviewer who already reviewed can be taken off. GitHub keeps everyone who
+/// reviewed on the list; only a pending request can be withdrawn.
+pub fn Forge.removes_reviewed(f: Forge) -> bool { f == .Gitlab }
+
+/// Whether a comment can go on a line the diff leaves out, once it's shown. GitHub takes
+/// comments only on lines in the diff's hunks.
+pub fn Forge.comments_outside_diff(f: Forge) -> bool { f == .Gitlab }
+
+pub fn Forge.head_moved(f: Forge, error: str) -> bool { if f == .Gitlab { data.gitlab.head_moved(error) } else { data.github.head_moved(error) } }
+
+/// Whether an error from `submit_review` says my pending review is on a commit other than
+/// the one I'm approving, so the approval wasn't sent (GitHub alone: see its `submit_review`).
+pub fn Forge.pending_elsewhere(f: Forge, error: str) -> bool { f == .Github && error == data.github.PENDING_ELSEWHERE }
+
+/// Whether a comment of mine can be deleted. A GitHub review's summary can only be edited.
+pub fn Forge.deletes_note(f: Forge, thread: Discussion) -> bool { f == .Gitlab || data.github.deletes_note(thread) }
+
+pub fn Forge.written(f: Forge, thread: Discussion, note: Note) -> Written {
+    if f == .Gitlab { Written { verdict: "", text: note.body.clone() } } else { data.github.written(thread, note) }
+}
+
+pub fn Forge.file_args(f: Forge, project: str, path: str, rev: str) -> Vec<str> {
+    if f == .Gitlab { data.gitlab.file_args(project_id(project), path, rev, true) } else { data.github.file_args(project, path, rev) }
+}
+
+pub fn encode_path(path: str, slashes: bool) -> str {
+    let out: str = ""
+    for b in std.bytes.of_str(path) {
+        if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '.' || b == '_' || b == '~' || (slashes && b == '/') {
+            out.push_byte(b)
+        } else {
+            out.push("%${std.text.upper(std.text.fmt_hex_u64(b.to_u64(), 2))}")
+        }
+    }
+    out
+}
+
+@derive(Eq, Show)
+pub struct QueueResult {
+    pub setting: str,
+    pub me: Person,
+    pub open: Vec<MergeRequest>,
+    pub done: Vec<MergeRequest>,
+    pub mine: Vec<MergeRequest>,
+    pub mine_error: Option<str> = .None,
+}
+
+@derive(Eq, Show)
+pub struct Diffs {
+    pub files: Vec<FileDiff>,
+    pub refs: Option<DiffRefs> = .None,
+}
+
+@derive(Eq, Show)
+pub struct Threads {
+    pub threads: Vec<Discussion>,
+    pub pending_review: bool = false,
+}
+
+@derive(Eq, Show)
+pub struct CommitList {
+    pub commits: Vec<Commit>,
+    pub cut: Option<Cut> = .None,
+}
+
+@derive(Eq, Show)
+pub struct CommitFiles {
+    pub files: Vec<FileDiff>,
+    pub capped: bool = false,
+}
+
+@derive(Eq, Show)
+pub struct Drafted {
+    pub id: i64,
+    pub node: Option<str> = .None,
+}
+
+@derive(Eq, Show)
+pub struct Written {
+    pub verdict: str,
+    pub text: str,
+}
+
+pub fn Forge.queue(f: Forge, done_days: i64) -> QueueResult needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.queue(done_days)? } else { data.github.queue(done_days)? }
+}
+
+pub fn Forge.diffs(f: Forge, item: MergeRequest) -> Diffs needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.diffs(item)? } else { data.github.diffs(item)? }
+}
+
+pub fn Forge.stack_parts(f: Forge, item: MergeRequest, direction: data.stack.Direction, branch: str) -> Vec<data.stack.Part> needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.stack_parts(item, direction, branch)? } else { data.github.stack_parts(item, direction, branch)? }
+}
+
+pub fn Forge.discussions(f: Forge, item: MergeRequest) -> Threads needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.discussions(item)? } else { data.github.discussions(item)? }
+}
+
+/// Approves the commit `sha`, the head the reviewer read. There's no approving without one:
+/// the forge would take it for whatever the head is by then.
+pub fn Forge.approve(f: Forge, item: MergeRequest, sha: str) needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.approve(item, sha)? } else { data.github.approve(item, sha)? }
+}
+
+pub fn Forge.unapprove(f: Forge, item: MergeRequest) needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.unapprove(item)? } else { data.github.unapprove(item)? }
+}
+
+/// Merges the commit `sha`, and nothing pushed since: the forge refuses when it isn't the head.
+pub fn Forge.merge(f: Forge, item: MergeRequest, sha: str) needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.merge(item, sha)? } else { data.github.merge(item, sha)? }
+}
+
+pub fn Forge.merges_by_itself(f: Forge) -> str {
+    if f == .Gitlab { "GitLab merges it by itself once everything passes. A new push turns that off." }
+    else { "GitHub merges it by itself once everything passes, with any commits pushed by then." }
+}
+
+/// Has the forge merge it by itself once everything passes; with none, stops that. It's only
+/// turned on while the head is `at`. After that GitHub goes on with what's pushed by anyone who
+/// can write to the repository; GitLab turns it off at the next push.
+pub fn Forge.set_auto_merge(f: Forge, item: MergeRequest, at: Option<str>) needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.set_auto_merge(item, at)? } else { data.github.set_auto_merge(item, at)? }
+}
+
+pub fn Forge.mark_ready(f: Forge, item: MergeRequest) needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.mark_ready(item)? } else { data.github.mark_ready(item)? }
+}
+
+pub fn Forge.retarget(f: Forge, item: MergeRequest, branch: str) needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.retarget(item, branch)? } else { data.github.retarget(item, branch)? }
+}
+
+pub fn Forge.comment(f: Forge, item: MergeRequest, body: str) needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.comment(item, body)? } else { data.github.comment(item, body)? }
+}
+
+pub fn Forge.comment_on_line(f: Forge, item: MergeRequest, file: FileDiff, line: DiffLine, from: Option<CommentRange>, refs: DiffRefs, body: str) needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.comment_on_line(item, file, line, from, refs, body)? } else { data.github.comment_on_line(item, file, line, from, refs, body)? }
+}
+
+pub fn Forge.reply(f: Forge, item: MergeRequest, thread: Discussion, body: str) needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.reply(item, thread, body)? } else { data.github.reply(item, thread, body)? }
+}
+
+pub fn Forge.set_resolved(f: Forge, item: MergeRequest, thread: Discussion, resolved: bool) needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.set_resolved(item, thread, resolved)? } else { data.github.set_resolved(item, thread, resolved)? }
+}
+
+pub fn Forge.draft_on_line(f: Forge, item: MergeRequest, file: FileDiff, line: DiffLine, from: Option<CommentRange>, refs: DiffRefs, body: str) needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.draft_on_line(item, file, line, from, refs, body)? } else { data.github.draft_on_line(item, file, line, from, refs, body)? }
+}
+
+pub fn Forge.edit_draft(f: Forge, item: MergeRequest, note: Note, body: str) needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.edit_draft(item, note, body)? } else { data.github.edit_draft(item, note, body)? }
+}
+
+pub fn Forge.delete_draft(f: Forge, item: MergeRequest, note: Note) needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.delete_draft(item, note)? } else { data.github.delete_draft(item, note)? }
+}
+
+pub fn Forge.jobs(f: Forge, item: MergeRequest) -> Vec<CiJob> needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.jobs(item)? } else { data.github.jobs(item)? }
+}
+
+pub fn Forge.retry_job(f: Forge, item: MergeRequest, job: CiJob) needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.retry_job(item, job)? } else { data.github.retry_job(item, job)? }
+}
+
+pub fn Forge.edit_note(f: Forge, item: MergeRequest, thread: Discussion, note: Note, body: str) needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.edit_note(item, thread, note, body)? } else { data.github.edit_note(item, thread, note, body)? }
+}
+
+pub fn Forge.delete_note(f: Forge, item: MergeRequest, thread: Discussion, note: Note) needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.delete_note(item, thread, note)? } else { data.github.delete_note(item, thread, note)? }
+}
+
+pub fn Forge.review_requests(f: Forge, item: MergeRequest) -> ReviewRequests needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.review_requests(item)? } else { data.github.review_requests(item)? }
+}
+
+pub fn Forge.description(f: Forge, item: MergeRequest) -> Described needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.description(item)? } else { data.github.description(item)? }
+}
+
+pub fn Forge.find_people(f: Forge, item: MergeRequest, query: str) -> Vec<Person> needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.find_people(item, query)? } else { data.github.find_people(item, query)? }
+}
+
+pub fn Forge.add_reviewer(f: Forge, item: MergeRequest, username: str) needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.add_reviewer(item, username)? } else { data.github.add_reviewer(item, username)? }
+}
+
+pub fn Forge.remove_reviewer(f: Forge, item: MergeRequest, reviewer: Reviewer) needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.remove_reviewer(item, reviewer)? } else { data.github.remove_reviewer(item, reviewer)? }
+}
+
+pub fn Forge.ask_again(f: Forge, item: MergeRequest, reviewer: Reviewer) needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.ask_again(item, reviewer)? } else { data.github.ask_again(item, reviewer)? }
+}
+
+pub fn Forge.update_branch(f: Forge, item: MergeRequest) needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.update_branch(item)? } else { data.github.update_branch(item)? }
+}
+
+pub fn Forge.set_open(f: Forge, item: MergeRequest, open: bool) needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.set_open(item, open)? } else { data.github.set_open(item, open)? }
+}
+
+/// Changes the title, the description, or both; none leaves one as it is. Given the `version` they
+/// were read at, the host refuses when either has changed since (`edit_overtaken`).
+pub fn Forge.edit(f: Forge, item: MergeRequest, title: Option<str>, description: Option<str>, version: Option<i64>) needs { Asking } fails { Failed } {
+    if f == .Gitlab { data.gitlab.edit(item, title, description, version)? } else { data.github.edit(item, title, description)? }
+}
+
+pub fn Forge.edit_overtaken(f: Forge, error: str) -> bool { f == .Gitlab && data.gitlab.head_moved(error) }
+
+pub fn Forge.draft_comment(f: Forge, item: MergeRequest, body: str) needs { Asking } fails { Failed } {
+    if f == .Github { fail Failed.new("GitHub can’t hold a comment on the whole pull request in a review. Write it in the review’s summary.") }
+    data.gitlab.draft_comment(item, body)?
+}
+
+pub fn Forge.draft_reply(f: Forge, item: MergeRequest, thread: Discussion, body: str) -> Drafted needs { Asking } fails { Failed } {
+    if f.draft_reply_limit(thread) is .Some(why) { fail Failed.new(why) }
+    if f == .Gitlab { data.gitlab.draft_reply(item, thread, body)? } else { data.github.draft_reply(item, thread, body)? }
+}
+
+/// Posts the held comments and the summary (when there is one) with the verdict. An approval
+/// is for the commit `sha`, and isn't sent without one; the other verdicts name none. One
+/// that stops partway says what was already out (`Stopped`): GitHub takes a review whole.
+pub fn Forge.submit_review(f: Forge, item: MergeRequest, verdict: Verdict, body: str, sha: Option<str>) needs { Asking } fails { Stopped } {
+    if verdict == .Approve && sha is .None { fail Stopped.whole(data.review.NOT_LOADED.clone()) }
+    if f == .Gitlab {
+        data.gitlab.submit_review(item, verdict, body, sha)?
+        return
+    }
+    try { data.github.submit_review(item, verdict, body, sha)? } catch { Failed { message } => fail Stopped.whole(message) }
+}
+
+pub fn Forge.job_log(f: Forge, item: MergeRequest, job: CiJob) -> JobLog needs { Asking } fails { Failed } {
+    let raw: Vec<u8> = if f == .Gitlab { data.gitlab.job_log(item, job)? } else { data.github.job_log(item, job)? }
+    JobLog.tail(raw, LOG_LINES)
+}
+
+pub fn Forge.file_at(f: Forge, item: MergeRequest, path: str, sha: str) -> str needs { Asking } fails { Failed } {
+    let raw: Vec<u8> = if f == .Gitlab { data.gitlab.file_at(item, path, sha)? } else { data.github.file_at(item, path, sha)? }
+    for b in raw {
+        if b == 0 { fail Failed.new("It’s a binary file.") }
+    }
+    try { std.text.from_utf8(raw)? } catch { std.Malformed { .. } => fail Failed.new("It isn’t text.") }
+}
+
+pub fn Forge.file_bytes(f: Forge, tool: Tool, project: str, path: str, rev: str, cap: u64) -> Option<Vec<u8>> needs { Cli } fails { Failed } {
+    data.cli.api_up_to(tool, f.file_args(project, path, rev), cap)?
+}
+
+pub fn Forge.commits(f: Forge, item: MergeRequest, held: Names, crawl: u64) -> data.commits.Read needs { Cli, Crawl, std.tasks.Tasks, std.sys.Clock } fails { Failed } {
+    let list = if f == .Gitlab { data.gitlab.list_commits(item)? } else { data.github.list_commits(item)? }
+    provide { CommitReader.Live } { data.commits.with_files(item, list, held, crawl) }
+}

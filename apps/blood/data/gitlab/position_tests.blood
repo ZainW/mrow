@@ -1,0 +1,60 @@
+namespace data.gitlab
+
+priv const PATH_SHA: str = "c46b6f3386ba91fc8fcb5f960fd24012ff3c1460"
+priv const HUNK: str = "@@ -10,3 +10,4 @@ fn a() {\n ten\n-eleven\n+ELEVEN\n+eleven and a half\n twelve\n"
+priv const PLACE: str = r#"{"base_sha":"base","head_sha":"head","new_line":13,"new_path":"src/a.rs","old_line":12,"old_path":"src/a.rs","position_type":"text","start_sha":"start"}"#
+priv const SEVERAL: str = r#"{"base_sha":"base","head_sha":"head","line_range":{"end":{"line_code":"c46b6f3386ba91fc8fcb5f960fd24012ff3c1460_12_13","new_line":13,"old_line":12},"start":{"line_code":"c46b6f3386ba91fc8fcb5f960fd24012ff3c1460_12_11","new_line":11,"type":"new"}},"new_line":13,"new_path":"src/a.rs","old_line":12,"old_path":"src/a.rs","position_type":"text","start_sha":"start"}"#
+
+priv fn file(diff: str) -> data.FileDiff { (data.FileDiff { old_path: "src/a.rs", new_path: "src/a.rs", diff: diff.clone() }).prepared() }
+
+priv fn refs() -> data.DiffRefs { data.DiffRefs { base_sha: "base", start_sha: "start", head_sha: "head" } }
+
+priv fn line(f: data.FileDiff, words: str) -> data.DiffLine fails { NotFound } {
+    for l in f.lines { if l.text == words { return l.clone() } }
+    fail NotFound {}
+}
+
+test "gitlab takes the lines as a line range beside the last lines place" {
+    let f = file(HUNK)
+    let last = line(f, "twelve")?
+    assert line_position(f, last, .None, refs()).encode() == PLACE
+    let added = data.CommentRange { first: line(f, "ELEVEN")?, old_side: false }
+    let several = line_position(f, last, .Some(added.clone()), refs())
+    assert several.encode() == SEVERAL
+    let removed = data.CommentRange { first: line(f, "eleven")?, old_side: true }
+    let old = line_position(f, last, .Some(removed), refs()).get("line_range")?
+    assert old.get("start")?.encode() == r#"{"line_code":"c46b6f3386ba91fc8fcb5f960fd24012ff3c1460_11_11","old_line":11,"type":"old"}"#
+    assert old.get("end")? == several.get("line_range")?.get("end")?
+    let tape = data.cli.Tape.new([data.cli.Reply.ok("", "{}")])
+    defer Shared.release_mutex(move tape)
+    provide { data.Cli.Tape(tape), std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        comment_on_line(request(), f, last, .None, refs(), "Why?")?
+        draft_on_line(request(), f, last, .Some(added), refs(), "Why?")?
+    }
+    assert data.cli.heard(tape) == [
+        write_call("POST", "$MR/discussions", "{\"body\":\"Why?\",\"position\":$PLACE}"),
+        write_call("POST", "$MR/draft_notes", "{\"note\":\"Why?\",\"position\":$SEVERAL}"),
+    ]
+}
+
+priv fn code(f: data.FileDiff, words: str, from: str) -> Option<str> fails { NotFound } {
+    let range = data.CommentRange { first: line(f, from)?, old_side: false }
+    let position = line_position(f, line(f, words)?, .Some(range), refs())
+    position.get("line_range")?.get("end")?.get("line_code")?.as_str()
+}
+
+test "gitlab line codes count on from the hunks header as gitlab does" {
+    let first = file(HUNK)
+    assert code(first, "ten", "ten")? == .Some("${PATH_SHA}_10_10")
+    assert code(first, "eleven and a half", "ELEVEN")? == .Some("${PATH_SHA}_12_12")
+    let two = file("@@ -10,0 +11,2 @@\n+a\n+b\n@@ -40,2 +42,2 @@\n forty\n-forty-one\n+FORTY-ONE\n")
+    assert code(two, "b", "a")? == .Some("${PATH_SHA}_10_12")
+    assert code(two, "FORTY-ONE", "forty")? == .Some("${PATH_SHA}_42_43")
+    let shown = data.DiffLine { kind: .Context, text: "elsewhere", old_number: .Some(70), new_number: .Some(72) }
+    let range = data.CommentRange { first: shown.clone(), old_side: false }
+    let position = line_position(two, shown, .Some(range), refs())
+    assert position.get("line_range")?.get("start")?.get("line_code")?.as_str() == .Some("${PATH_SHA}_70_72")
+    let added = file("@@ -0,0 +1,2 @@\n+one\n+two\n")
+    added.old_path = "/dev/null"
+    assert code(added, "two", "one")? == .Some("${PATH_SHA}_0_2")
+}

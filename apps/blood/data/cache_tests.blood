@@ -1,0 +1,167 @@
+namespace data.cache
+
+priv fn disk() -> Disk { Disk { dir: "/saved" } }
+
+priv fn detail(at: data.Date) -> Detail { Detail { updated_at: at, files: [data.samples.file("a.rs")], threads: [thread()] } }
+
+priv fn thread() -> data.Discussion {
+    let place: str = "{\"base_sha\":\"b\",\"start_sha\":\"s\",\"head_sha\":\"h\",\"old_path\":\"a.rs\",\"new_path\":\"a.rs\",\"old_line\":null,\"new_line\":12,\"line_range\":{\"start\":{\"line_code\":\"\",\"type\":\"new\",\"old_line\":null,\"new_line\":10},\"end\":{\"line_code\":\"\",\"type\":\"new\",\"old_line\":null,\"new_line\":12}}}"
+    let position: Option<data.Position> = try { .Some(std.json.decode<data.Position>(place)?) } catch { std.json.Bad { .. } => .None }
+    let note = data.Note { id: 1, body: "Why here?", author: data.Person.new("maya", "Maya Lind"), created_at: data.samples.now(), system: false, resolvable: .Some(true), resolved: .Some(false), position }
+    data.Discussion { id: "t1", individual_note: false, notes: [note] }
+}
+
+priv fn queue(move items: Vec<data.MergeRequest>) -> SavedQueue {
+    let accounts = SavedAccounts {}
+    accounts.set(.Gitlab, SavedAccount { host: "", me: data.Person.new("sam", "Sam"), open: items, done: [], mine: [], refreshed_at: data.samples.now() })
+    SavedQueue { saved_at: data.samples.now(), selected: .Some("id-1"), accounts }
+}
+
+test "a launch opens on what the last refresh showed" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        assert disk().read_queue() is .None
+        let kept = queue([data.samples.request("1"), data.samples.request("2")])
+        disk().write_queue(kept)?
+        assert disk().read_queue().get()? == kept
+        assert disk().read_queue().get()?.accounts.get(.Github) is .None
+    }
+}
+
+test "details are reused only while the request hasnt changed" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let at = data.samples.now()
+        disk().write_detail("gitlab:a/b!1", detail(at))?
+        let back = disk().read_detail("gitlab:a/b!1", at).get()?
+        assert back == detail(at)
+        assert disk().read_detail("gitlab:a/b!1", at.plus(data.SECOND_MS)) is .None
+        assert disk().read_detail("gitlab:a/b!1", at) is .Some(_)
+        assert disk().read_detail("gitlab:a/b!2", at) is .None
+    }
+}
+
+test "an older save never lands over a newer one" {
+    let at = data.samples.now()
+    let errands = std.sync.Channel.new<data.Errand>(4)
+    defer { let _ = std.sync.Channel.into_vec(move errands) }
+    let landed = std.sync.Channel.new<data.Landed>(4)
+    defer { let _ = std.sync.Channel.into_vec(move landed) }
+    let memory = std.sync.Shared.new_mutex(data.cli.Memory.new())
+    defer std.sync.Shared.release_mutex(move memory)
+    let around = data.cli.Around { env: [], dirs: [], shell: "/bin/sh", zone: time.TimeZone.utc(), read_only: false }
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.SystemProcess, std.sys.Clock.Test, std.tasks.Tasks.Deterministic, data.Crawl.Only(1) } {
+        for (id, resolved) in [("one", true), ("one", false), ("two", true)] {
+            let saved = detail(at)
+            saved.threads[0].notes[0].resolved = .Some(resolved)
+            let job = data.Job.SaveDetail { disk: disk(), id: id.clone(), detail: move saved }
+            assert job.lane() == .Disk
+            assert errands.send(data.Errand { job: move job, tools: data.Tools {} }) is .Ok(_)
+        }
+        errands.close()
+        data.work(errands, landed, around, memory)
+        assert disk().read_detail("one", at).get()? == detail(at)
+        assert disk().read_detail("two", at).get()?.threads[0].notes[0].resolved == .Some(true)
+    }
+}
+
+test "a broken or older file is ignored and written over" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/saved/details")?
+        let path: str = disk().queue_file()
+        let broken: [str; 4] = ["{\"version\":1,\"saved_at\":\"2026-01-0", "not json", "", "{\"version\":1}"]
+        for bad in broken {
+            std.sys.Fs.write(path, std.bytes.of_str(bad))?
+            assert disk().read_queue() is .None
+        }
+        let newer = queue([data.samples.request("1")])
+        newer.version = VERSION + 1
+        disk().write_queue(newer)?
+        assert disk().read_queue() is .None
+        disk().write_queue(queue([data.samples.request("1")]))?
+        assert disk().read_queue().get()?.version == VERSION
+
+        let at = data.samples.now()
+        disk().write_detail("id-1", detail(at))?
+        assert disk().read_detail("id-1", at).get()?.files.len() == 1
+        let file: str = disk().detail_file("id-1")
+        let json: str = std.sys.Fs.read_text(file)?
+        std.sys.Fs.write(file, std.bytes.of_str(json.replace("\"version\":$VERSION", "\"version\":0")))?
+        assert disk().read_detail("id-1", at) is .None
+        std.sys.Fs.write(file, std.bytes.of_str(json[0..json.len() / 2]))?
+        assert disk().read_detail("id-1", at) is .None
+        assert !std.sys.Fs.exists(file)?
+    }
+}
+
+priv fn has_detail(d: Disk, id: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(d.detail_file(id))? } catch { std.sys.IoError { .. } => false } }
+
+test "only the most recently used details are kept" {
+    // A real folder: `MemFs` doesn't stamp a file when it's written.
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let root: str = "/tmp/mrow-saved-${std.time.wall_ns()}"
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+        let disk = Disk { dir: std.path.join(root, "saved") }
+        let at = data.samples.now()
+        let hour_ago: i64 = std.time.wall_ns() - 3_600_000_000_000
+        for i in 0..MAX_DETAILS + 5 {
+            disk.write_detail("gitlab:acme/web!$i", detail(at))?
+            std.sys.Fs.set_times(disk.detail_file("gitlab:acme/web!$i"), .Omit, .At { value: std.time.Timestamp { ns: hour_ago + i.to_i64() * 1_000_000_000 } })?
+        }
+        for i in 0..MAX_DETAILS + 5 { assert has_detail(disk, "gitlab:acme/web!$i") == (i >= 5) }
+
+        assert disk.read_detail("gitlab:acme/web!5", at).get()?.files == detail(at).files
+        disk.write_detail("gitlab:acme/web!new", detail(at))?
+        assert has_detail(disk, "gitlab:acme/web!5")
+        assert !has_detail(disk, "gitlab:acme/web!6")
+
+        let size: u64 = 0
+        for entry in std.sys.Fs.list(disk.details_dir())? { size = std.num.max(size, std.sys.Fs.stat(std.path.join(disk.details_dir(), entry.name))?.len) }
+        prune(disk.details_dir(), 100, size * 3 + size / 2)
+        assert std.sys.Fs.list(disk.details_dir())?.len() == 3
+        assert has_detail(disk, "gitlab:acme/web!new") && has_detail(disk, "gitlab:acme/web!5")
+
+    }
+}
+
+test "a range is kept on disk and what was kept before ranges still loads" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let at = data.samples.now()
+        disk().write_detail("gitlab:a!1", detail(at))?
+        let read = disk().read_detail("gitlab:a!1", at).get()?
+        assert read.threads[0] == thread()
+        let lines = read.threads[0].position().get()?.lines().get()?
+        assert !lines.old_side && lines.first == 10 && lines.last == 12
+
+        let file: str = disk().detail_file("gitlab:a!1")
+        let json: str = std.sys.Fs.read_text(file)?
+        let from: u64 = data.models.find(json, ",\"line_range\":").get()?
+        let to: u64 = from + data.models.find(json[from..].clone(), "}}").get()? + 2
+        std.sys.Fs.write(file, std.bytes.of_str("${json[0..from]}${json[to..]}"))?
+        let old = disk().read_detail("gitlab:a!1", at).get()?
+        let place = old.threads[0].position().get()?
+        assert place.line_range is .None
+        assert place.new_line == .Some(12)
+    }
+}
+
+test "what's known of a request goes once it's let go" {
+    let s = Saved {}
+    s.asked.insert("diffs a", data.samples.now())
+    s.asked.insert("diffs b", data.samples.now())
+    s.landed("diffs a")
+    s.landed("threads a")
+    assert s.basis.len() == 1 && s.basis.contains("diffs a")
+    s.forget(.Some("b"))
+    assert s.asked.len() == 1 && s.asked.contains("diffs b")
+    assert s.basis.is_empty()
+}
+
+test "a fingerprint changes with what it stands for" {
+    let one = detail(data.samples.now())
+    assert fingerprint(one) == fingerprint(detail(data.samples.now()))
+    let more = one.clone()
+    more.threads.push(thread())
+    assert fingerprint(more) != fingerprint(one)
+    let other = one.clone()
+    other.files = [data.samples.file("b.rs")]
+    assert fingerprint(other) != fingerprint(one)
+}

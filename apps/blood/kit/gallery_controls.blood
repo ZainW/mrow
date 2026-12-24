@@ -1,0 +1,81 @@
+namespace kit.gallery
+
+fn controls(mut v: ui.View<Msg>, p: kit.Pal) {
+    head(mut v, p, "h-chrome", "CHROME BUTTONS")
+    v.row("chrome", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        kit.chrome_button(mut v, p, "a", kit.ChromeButton { title: "Refresh", icon: .Some(kit.icons.REFRESH) }, Msg.Nop)
+        kit.chrome_button(mut v, p, "b", kit.ChromeButton { title: "Sidebar", icon: .Some(kit.icons.SIDEBAR), on: true }, Msg.Nop)
+        kit.chrome_button(mut v, p, "c", kit.ChromeButton { title: "Inbox", icon: .Some(kit.icons.TRAY), has_badge: true, badge: 3 }, Msg.Nop)
+        kit.chrome_button(mut v, p, "d", kit.ChromeButton { title: "Refreshing", icon: .Some(kit.icons.REFRESH), spinning: true }, Msg.Nop)
+        kit.chrome_button(mut v, p, "e", kit.ChromeButton { title: "Gone", icon: .Some(kit.icons.GEAR), enabled: false }, Msg.Nop)
+        kit.chrome_button(mut v, p, "f", kit.ChromeButton { title: "To review", style: kit.Chrome.Text, has_count: true, count: 4, on: true, strong: true }, Msg.Nop)
+        kit.chrome_button(mut v, p, "g", kit.ChromeButton { title: "Mine", style: kit.Chrome.Text, has_count: true, count: 12, dot: true }, Msg.Nop)
+        kit.chrome_button(mut v, p, "h", kit.ChromeButton { title: "Ask", style: kit.Chrome.Text, icon: .Some(kit.icons.SPARK) }, Msg.Nop)
+    }
+    v.row("chrome2", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        let keys: Vec<str> = ["Ctrl", "K"]
+        kit.chrome_button(mut v, p, "s", kit.ChromeButton { title: "Search", style: kit.Chrome.Field, icon: .Some(kit.icons.SEARCH), keys, width: 200.0, pad: 8.0 }, Msg.Nop)
+        let caps: Vec<str> = ["⇧", "⌘", "R"]
+        kit.keycaps(mut v, p, "caps", caps, false)
+        let one: Vec<str> = ["Esc"]
+        kit.keycaps(mut v, p, "caps2", one, true)
+    }
+    head(mut v, p, "h-action", "ACTION BUTTONS, CHIPS, PILLS")
+    v.row("action", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        kit.action_button(mut v, p, "a", kit.ActionButton { title: "Approve", glyph: .Some(kit.icons.CHECK), prominent: true }, Msg.Nop)
+        kit.action_button(mut v, p, "b", kit.ActionButton { title: "Comment" }, Msg.Nop)
+        kit.action_button(mut v, p, "c", kit.ActionButton { title: "Merge", glyph: .Some(kit.icons.MERGE), enabled: false }, Msg.Nop)
+        kit.action_button(mut v, p, "d", kit.ActionButton { title: "Approve", glyph: .Some(kit.icons.CHECK), why: "The changes are still loading." }, Msg.Nop)
+        kit.action_button(mut v, p, "e", kit.ActionButton { title: "Open", glyph: .Some(kit.icons.OPEN_EXTERNAL), icon_only: true }, Msg.Nop)
+        kit.action_button(mut v, p, "f", kit.ActionButton { title: "Copy", glyph: .Some(kit.icons.COPY), icon_only: true, prominent: true }, Msg.Nop)
+    }
+    v.row("chips", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        kit.chip(mut v, p, "a", .Some(kit.icons.BRANCH), "export-batches", p.secondary, ui.Color.clear(), true)
+        kit.chip(mut v, p, "b", .None, "Draft", p.amber, p.state_bg(p.amber), false)
+        kit.chip(mut v, p, "c", .None, "Approved", p.green, p.state_bg(p.green), false)
+        kit.count_pill(mut v, p, "d", "3", 16.0)
+        kit.count_pill(mut v, p, "e", "128", 18.0)
+        kit.count_pill_on_accent(mut v, p, "f", "7", 16.0)
+        kit.link(mut v, "g", "Open on GitLab", kit.sans(13.0, kit.REGULAR), p.accent, p.text, Msg.Nop)
+    }
+    head(mut v, p, "h-choice", "SWITCH, CHECKBOX, SEGMENTS, DISCLOSURE")
+    v.row("choice", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+        kit.switch(mut v, p, "on", "Notifications", true, Msg.Nop)
+        kit.switch(mut v, p, "off", "Sounds", false, Msg.Nop)
+        kit.switch_dimmed(mut v, p, "dim", "Badges", true, Msg.Nop)
+        let views: Vec<str> = ["Unified", "Split", "Inline"]
+        kit.segmented(mut v, p, "seg", "Diff layout", views, 1, { _i => Msg.Nop })
+        let two: Vec<str> = ["Files", "Commits"]
+        kit.segmented(mut v, p, "seg2", "Review by", two, 0, { _i => Msg.Nop })
+    }
+    v.col("checks", ui.Box { w: .Fixed(420.0), gap: 2.0 }) { mut v =>
+        kit.checkbox(mut v, p, "a", "Find in a review", "Search the diff and the conversation with Ctrl+F.", true, Msg.Nop)
+        kit.checkbox(mut v, p, "b", "Review windows", "", false, Msg.Nop)
+        kit.disclosure(mut v, p, "d1", "Exported changes", false, Msg.Nop)
+        kit.disclosure(mut v, p, "d2", "Job log", true, Msg.Nop)
+    }
+    head(mut v, p, "h-fields", "FIELDS")
+    v.row("fields", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        kit.text_input(mut v, p, "a", kit.Field { label: "Filter", placeholder: "Filter reviews", width: 160.0, icon: .Some(kit.icons.SEARCH) }, "") { move _t => Msg.Nop }
+        kit.text_input(mut v, p, "b", kit.Field { label: "Host", width: 170.0, clear: true }, "gitlab.fieldnotes.dev") { move _t => Msg.Nop }
+        kit.text_input(mut v, p, "c", kit.Field { label: "Path", width: 90.0, invalid: true }, "~/nope") { move _t => Msg.Nop }
+        kit.number_field(mut v, p, "n", "Keep drafts for", kit.Number.of(30), 1, 365, "days", 128.0) { move _n => Msg.Nop }
+    }
+    v.row("editors", ui.Box { gap: 10.0, align: .Start }) { mut v =>
+        kit.editor(mut v, p, "empty", kit.Editor {}, kit.EditorLook { label: "Comment", placeholder: "Leave a comment", width: 280.0 }) { move _a => Msg.Nop }
+        let written = kit.Editor { anchor: 4, caret: 12, focused: true, ..kit.Editor.of("The batch size is read before the lock is taken, so two exports can both see room for one more.\n\nCould it move inside?") }
+        kit.editor(mut v, p, "full", written, kit.EditorLook { label: "Reply", placeholder: "Reply", width: 280.0 }) { move _a => Msg.Nop }
+    }
+    head(mut v, p, "h-wait", "RULES, PROGRESS, LOADING")
+    kit.rule(mut v, p, "rule")
+    v.row("wait", ui.Box { gap: 14.0, align: .Center, h: .Fixed(32.0) }) { mut v =>
+        kit.progress_bar(mut v, p, "p1", 0.35, 120.0)
+        kit.progress_bar(mut v, p, "p2", 1.0, 120.0)
+        kit.spinner(mut v, "s1", 12.0, p.secondary)
+        kit.spinner(mut v, "s2", 18.0, p.text)
+        kit.vrule(mut v, p, "vr", 16.0)
+        kit.skeleton(mut v, p, "k1", 120.0, 14.0, kit.RADIUS_SM)
+        kit.skeleton(mut v, p, "k2", 22.0, 22.0, 11.0)
+    }
+    kit.skeleton_lines(mut v, p, "lines", 300.0, 3)
+}

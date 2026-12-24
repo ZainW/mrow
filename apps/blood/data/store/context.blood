@@ -1,0 +1,75 @@
+namespace data
+
+priv const FILE_TEXTS: u64 = 40
+
+priv fn text_key(sha: str, path: str) -> str { "$sha|$path" }
+
+priv fn file_key(key: str) -> str { "file $key" }
+
+pub fn Store.expandable(store: Store, item: MergeRequest, file: FileDiff) -> bool {
+    !file.deleted_file && !file.new_file && !file.too_large && !file.lines.is_empty() && store.diff_refs.contains(item.id)
+}
+
+pub fn Store.file_text(store: Store, item: MergeRequest, file: FileDiff) -> Option<view Loadable<Vec<str>>> from { store } {
+    let .Some(refs) = store.diff_refs.get_view(item.id) else { return .None }
+    store.file_texts.get_view(text_key(refs.head_sha, file.new_path))
+}
+
+pub fn Store.gaps(store: Store, item: MergeRequest, file: FileDiff) -> Vec<data.diff.Gap> {
+    if !store.expandable(item, file) { return [] }
+    let len: Option<u64> = if store.file_text(item, file) is .Some(l) && l is .Loaded(lines) { .Some(lines.len()) } else { .None }
+    data.diff.gaps(file.lines, len)
+}
+
+priv fn forget_file_texts(mut store: Store, on_screen: [str]) {
+    let heads: Vec<str> = []
+    for i in 0..on_screen.len() {
+        if store.diff_refs.get_view(on_screen[i]) is .Some(r) { heads.push("${r.head_sha}|") }
+    }
+    store.file_texts.retain { key, _ => starts_with_any(key, heads) }
+    store.context_version += 1
+}
+
+priv fn starts_with_any(text: str, starts: [str]) -> bool {
+    for i in 0..starts.len() {
+        if text.starts_with(starts[i]) { return true }
+    }
+    false
+}
+
+pub fn Store.load_file_text(mut store: Store, item: MergeRequest, file: FileDiff) {
+    let .Some(refs) = store.diff_refs.get_view(item.id) else { return }
+    let sha: str = refs.head_sha.clone()
+    let key: str = text_key(sha, file.new_path)
+    if store.offline || (store.file_texts.get_view(key) is .Some(l) && (l is .Loading | .Loaded(_))) { return }
+    if store.file_texts.len() >= FILE_TEXTS { store.file_texts.retain { k, l => l is .Loading || k.starts_with("$sha|") } }
+    store.file_texts.insert(key.clone(), .Loading)
+    store.context_version += 1
+    let request: u64 = start_request(mut store, file_key(key))
+    store.jobs.push(.FileText { key, item: item.clone(), path: file.new_path.clone(), sha, request })
+}
+
+priv fn landed_file_text(mut store: Store, key: str, request: u64, move result: Result<str, Failed>) {
+    if !is_wanted(store, file_key(key), request) || !store.file_texts.contains(key) { return }
+    match move result {
+        .Ok(text) => store.file_texts.insert(key.clone(), .Loaded(data.diff.text_lines(text))),
+        .Err(e) => store.file_texts.insert(key.clone(), .Failed(e.message.clone())),
+    }
+    store.context_version += 1
+}
+
+pub fn Store.context_line(store: Store, item: MergeRequest, file: FileDiff, new: i64) -> Option<DiffLine> {
+    for gap in store.gaps(item, file) {
+        let .Some(n) = gap.len else { continue }
+        if new < gap.new_start || new >= gap.new_start + n { continue }
+        let text: str = ""
+        if store.file_text(item, file) is .Some(l) && l is .Loaded(lines) && new > 0 && new.to_u64() <= lines.len() { text = lines[new.to_u64() - 1].clone() }
+        return .Some(DiffLine { kind: .Context, text, old_number: .Some(gap.old_number(new)), new_number: .Some(new) })
+    }
+    .None
+}
+
+pub fn Store.insert_file_text(mut store: Store, sha: str, path: str, text: str) {
+    store.file_texts.insert(text_key(sha, path), .Loaded(data.diff.text_lines(text)))
+    store.context_version += 1
+}

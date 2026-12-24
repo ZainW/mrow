@@ -1,0 +1,96 @@
+namespace ui.passes_wheel_tests
+
+priv enum Msg { Heard { tag: u8 } }
+
+priv struct App {
+    /// 0: the pad's handler passes what it has no use for, 1: it also says it passes a wheel,
+    /// 2: it said so and a handler declared after hears everything.
+    pad: u8
+    heard: Vec<u8> = []
+}
+
+priv fn tag_of(e: ui.InputEvent) -> u8 {
+    match e.kind {
+        .Move => 1u8,
+        .Down { .. } => 2u8,
+        .Up { .. } => 3u8,
+        .Wheel { .. } => 4u8,
+        .Leave => 5u8,
+        _ => 0u8,
+    }
+}
+
+priv fn draw(s: App, mut v: ui.View<Msg>) {
+    let pad = s.pad
+    v.col("root", ui.Box { w: .Fixed(200.0), h: .Fixed(100.0) }, |mut v| {
+        v.col("pad", ui.Box { w: .Fixed(200.0), h: .Fixed(40.0) }, |mut v| {
+            v.text("t", "a pad", ui.StyleId.none())
+        })
+        v.on_input(|move e| match e.kind {
+            .Down { .. } | .Up { .. } => .Send(.Heard { tag: 10u8 + tag_of(e) })
+            _ => .Pass
+        })
+        if pad >= 1u8 { v.passes_wheel() }
+        if pad == 2u8 { v.on_input(|move e| .Send(.Heard { tag: 20u8 + tag_of(e) })) }
+    })
+    v.on_input(|move e| .Send(.Heard { tag: tag_of(e) }))
+}
+
+priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg { .Heard { tag } => s.heard.push(tag) }
+    cmds
+}
+
+priv fn opened(pad: u8) -> (App, ui.Scene<Msg>) {
+    let text = ui.OutlineText {}
+    let sh = ui.Window.headless(.Dark)
+    let app = App { pad }
+    let w = ui.Scene.open<Msg>(32u64, 200.0, 100.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(app, mut sh, text, draw)
+    (move app, move w)
+}
+
+priv fn played(pad: u8) -> Vec<u8> {
+    let (app, w) = opened(pad)
+    w.input_with(mut app, .Move { x: 50.0, y: 10.0 }, draw, on)
+    w.input_with(mut app, .Wheel { x: 50.0, y: 10.0, dy: 30.0, precise: true }, draw, on)
+    w.input_with(mut app, .Down { x: 50.0, y: 10.0 }, draw, on)
+    w.input_with(mut app, .Up { x: 50.0, y: 10.0 }, draw, on)
+    w.input_with(mut app, .Wheel { x: 50.0, y: 80.0, dy: 30.0, precise: true }, draw, on)
+    app.heard.clone()
+}
+
+test "a node that says it passes a wheel hears, and lets through, what one whose handler passes does" {
+    let plain = played(0u8)
+    let said = played(1u8)
+    // The wheel over the pad went on to the node under it, and the press stayed the pad's.
+    assert plain.contains(4u8) && plain.contains(12u8)
+    assert plain == said
+}
+
+test "a wheel over such a node asks for no draw, and a move or a press on it still does" {
+    let (_a, w0) = opened(0u8)
+    let (d0, p0) = ui.engine.InputDriver.begin_input(mut w0, .Wheel { x: 50.0, y: 10.0, dy: 30.0, precise: true }, 0u64)
+    assert p0 is .Draw && !d0.skips_draw()
+    d0.abort(mut w0)
+
+    let (_b, w1) = opened(1u8)
+    let (d1, p1) = ui.engine.InputDriver.begin_input(mut w1, .Wheel { x: 50.0, y: 10.0, dy: 30.0, precise: true }, 0u64)
+    assert p1 is .Draw && d1.skips_draw()
+    d1.abort(mut w1)
+    let (dm, pm) = ui.engine.InputDriver.begin_input(mut w1, .Move { x: 50.0, y: 10.0 }, 0u64)
+    assert pm is .Draw && !dm.skips_draw()
+    dm.abort(mut w1)
+    let (dd, pd) = ui.engine.InputDriver.begin_input(mut w1, .Down { x: 50.0, y: 10.0 }, 0u64)
+    assert pd is .Draw && !dd.skips_draw()
+    dd.abort(mut w1)
+}
+
+test "a handler declared after takes the saying back" {
+    let (_a, w) = opened(2u8)
+    let (d, p) = ui.engine.InputDriver.begin_input(mut w, .Wheel { x: 50.0, y: 10.0, dy: 30.0, precise: true }, 0u64)
+    assert p is .Draw && !d.skips_draw()
+    d.abort(mut w)
+    assert played(2u8).contains(24u8)
+}

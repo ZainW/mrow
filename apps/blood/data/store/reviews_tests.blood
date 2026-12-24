@@ -1,0 +1,106 @@
+namespace data
+
+priv fn thread_ids(store: Store, id: str) -> Vec<str> {
+    let .Some(threads) = store.threads(id) else { return [] }
+    let out: Vec<str> = []
+    for t in threads { out.push(t.id.clone()) }
+    out
+}
+
+priv fn notes_in(store: Store, id: str, thread: str) -> Vec<Note> {
+    let .Some(threads) = store.threads(id) else { return [] }
+    for t in threads {
+        if t.id == thread { return t.notes.clone() }
+    }
+    []
+}
+
+priv fn body_of(store: Store, id: str, thread: str, note: i64) -> str {
+    for n in notes_in(store, id, thread) {
+        if n.id == note { return n.body.clone() }
+    }
+    ""
+}
+
+test "only my posted comments are mine to change" {
+    let store = acting()
+    let item = review(store)
+    let mine: Vec<i64> = []
+    for n in notes_in(store, item.id, "t1") {
+        if store.wrote(item, n) { mine.push(n.id) }
+    }
+    assert mine == [7]
+}
+
+test "an edit shows at once and goes back if the forge refuses" {
+    let store = acting()
+    let item = review(store)
+    let was: str = body_of(store, item.id, "t1", 7)
+    let ticket: u64 = store.edit_note(item, "t1", 7, "Fixed a typo.")
+    assert body_of(store, item.id, "t1", 7) == "Fixed a typo."
+    assert answer(mut store, .Some("no"))
+    assert store.finished.remove(ticket) == .Some(false)
+    assert body_of(store, item.id, "t1", 7) == was
+    assert last_said(mut store) == "Couldn’t save your comment: no"
+
+    let again: u64 = store.edit_note(item, "t1", 7, "Fixed a typo.")
+    assert answer(mut store, .None)
+    assert store.finished.remove(again) == .Some(true)
+    assert body_of(store, item.id, "t1", 7) == "Fixed a typo."
+}
+
+test "deleting the only comment takes its thread and a refusal puts it back" {
+    let store = acting()
+    let item = review(store)
+    let mine: Note = notes_in(store, item.id, "t1")[2].clone()
+    mine.id = 8
+    let _ = change_threads(mut store, item.id, { mut all => put_at(mut all, 1, Discussion { id: "t9", individual_note: true, notes: [mine.clone()] }) })
+    let before = thread_ids(store, item.id)
+
+    let ticket: u64 = store.delete_note(item, "t9", 8)
+    assert !thread_ids(store, item.id).contains("t9")
+    assert answer(mut store, .Some("no"))
+    assert store.finished.remove(ticket) == .Some(false)
+    assert thread_ids(store, item.id) == before
+
+    let count: u64 = notes_in(store, item.id, "t1").len()
+    let _ = store.delete_note(item, "t1", 7)
+    assert answer(mut store, .None)
+    assert body_of(store, item.id, "t1", 7) == ""
+    assert notes_in(store, item.id, "t1").len() == count - 1
+}
+
+test "a refused held reply leaves the review as it was" {
+    let store = acting()
+    let item = review(store)
+    let count: u64 = store.pending_count(item)
+    let thread: Discussion = (store.threads(item.id) ?? [])[0].clone()
+    let ticket: u64 = store.hold_reply(item, thread, "Please keep these words.", data.samples.now())
+    assert answer(mut store, .Some("Cannot add to your review"))
+    assert store.finished.lookup(ticket) == .Some(false)
+    assert store.pending_count(item) == count
+}
+
+test "a forge that keeps a separate review can have one with no notes" {
+    let store = acting()
+    let item = review(store)
+    put_threads(mut store, item.id, .Loaded(data.store_samples.threads_of("90")))
+    assert !store.has_pending_review(item)
+    put_threads(mut store, item.id, .Failed("Try again"))
+    store.reload_details(item)
+    let threads: Vec<Discussion> = data.store_samples.threads_of("90")
+    let request: u64 = store.requests.lookup(threads_key(item.id)) ?? 0
+    store.land(.Threads { id: item.id.clone(), request, result: .Ok(Threads { threads, pending_review: true }) }, data.samples.now())
+    assert store.pending_count(item) == 0 && store.has_pending_review(item)
+}
+
+test "a description is saved without the space at its end whatever kind it is" {
+    let store = data.store_samples.store()
+    store.offline = false
+    let item = data.store_samples.item(store, .Gitlab, "231")
+    let _ = store.edit_request(item, Wording.of(item), item.title, "${item.description}\u{a0}")
+    assert writes(store) == 0
+    let _ = store.edit_request(item, Wording.of(item), item.title, "Rewritten.\u{3000}\n")
+    let .Some(.Edit { edit: .Text { description, .. }, .. }) = take_write(mut store) else { assert false; return }
+    assert description == .Some("Rewritten.")
+}

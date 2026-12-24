@@ -1,0 +1,70 @@
+namespace mrow
+
+test "a capture describes the controls in the chosen window in points" {
+    provide { ui.WindowHost } {
+        let app = App { offline: true }
+        assert mrow.scenes.prepare(mut app, "window-review")? is .Ready
+        let id = app.seats[1].id
+        assert id != MAIN && app.seats[1].key == "review:gitlab:fieldnotes/ledger!214"
+        let w = ui.Scene.open<Msg>(64, 1040.0, 780.0)
+        defer w.close()
+        let sh = ui.Window.headless(.Light)
+        defer sh.close()
+        let text = ui.OutlineText { advance: 8.5 }
+        let _ = w.step_with(app, mut sh, text) { s, v => draw(id, s, mut v) }
+        let t = tree(w, app, Options {})
+        assert t.viewport[0] == 1040.0 && t.viewport[1] == 780.0
+        assert t.elements[0].path == "root" && t.elements[0].rect[2] == 1040.0
+        assert t.elements[0].rect[3] == 780.0
+        assert mrow.layout.frame(app, id, w.vp().w).sidebar == 0.0
+        assert mrow.layout.frame(app, MAIN, w.vp().w).sidebar > 0.0
+        w.invalidate()
+        let _ = w.step_with(app, mut sh, text) { _, v => v.button("copy", "Copy", .Close(id)) }
+        let controls = tree(w, app, Options {})
+        assert controls.elements.any({ e => e.label == "Copy" && e.role == "button" && e.focusable && e.rect[2] > 0.0 })
+    }
+}
+
+test "the painted details summary and table words are visible, with one disclosure for the reader" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("approve-waits")?
+        defer d.close()
+        let nodes = d.elements()
+        assert nodes.any({ e => e.role == "text" && e.text == "How I tested it" })
+        assert nodes.any({ e => e.role == "text" && e.text == "Before" })
+        let reader = mrow.atspi.scene_tree(MAIN, d.w, true)
+        assert reader.nodes.filter({ n => n.name == "How I tested it" }).len() == 1
+        assert reader.nodes.any({ n => n.name == "How I tested it" && n.role == .Button && n.action == "click" && n.aria.expandable })
+    }
+}
+
+test "a covered button keeps its name without drawing its shortcut as text" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("review-outbox")?
+        defer d.close()
+        let nodes = d.elements()
+        assert nodes.any({ e => e.role == "button" && e.label == "Refresh" })
+        assert !nodes.any({ e => e.text == "Ctrl+R" })
+    }
+}
+
+test "a log row exposes its text only once in a capture" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage_on(stage_app("pipeline")?, 1240.0, 2300.0)?
+        defer d.close()
+        assert d.elements().filter({ e => e.text.contains("12:01:44.203") }).len() == 1
+    }
+}
+
+test "capture flags keep time, scale and window separate from viewport size" {
+    let .Ok(opt) = try parse(["--window", "review:one", "--size", "1040x780", "--settle", "--at", "0.75",
+                             "--theme", "light", "--scale", "1.5", "--tree", "a.json", "--snap", "a.png"])
+        else { assert false; return }
+    assert opt.window == "review:one" && opt.at == 0.75 && opt.scale == 1.5 && opt.settle
+    assert opt.size is .Some(size) && size.w == 1040.0 && size.h == 780.0
+    assert opt.theme == "light" && opt.tree == "a.json" && opt.snap == "a.png"
+    assert (try parse(["--at", "-1"])).is_err()
+    assert (try parse(["--size", "a"])).is_err()
+    assert (try parse(["--scale", "NaN"])).is_err()
+    assert (try parse(["--snap"])).is_err()
+}

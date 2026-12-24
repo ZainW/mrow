@@ -1,0 +1,119 @@
+namespace ask.context
+
+priv fn item() -> data.MergeRequest {
+    let now = data.Date.from_ms(0)
+    .{ id: "x", iid: "42", project_path: "acme/ledger", project_name: "ledger", title: "Fix rows", author: data.Person.new("robin", "Robin"),
+        web_url: "https://example.com/acme/ledger/pull/42", created_at: now, updated_at: now, requested_at: now, first_requested_at: now,
+        state: "opened", draft: false, source_branch: "fix/rows", target_branch: "main", comment_count: 1, description: "why<!-- hidden -->?",
+        reviewers: [], approved_by: [], additions: 1, deletions: 1, file_count: 2, labels: [], requested_at_is_guess: false, my_state: .Unreviewed, forge: .Github }
+}
+
+test "first message numbers lines, includes guides and limits whole files and notes" {
+    let mr = item()
+    let file = data.FileDiff.prepared(.{ old_path: "a", new_path: "a", diff: "@@ -1,2 +1,2 @@\n line\n-old\n+new\n" })
+    let note = data.Note { id: 1, body: "猫".repeat(2001), author: mr.author.clone(), created_at: mr.created_at, system: false, position: .Some(.{ new_path: .Some("a"), new_line: .Some(2) }) }
+    let thread = data.Discussion { id: "t", individual_note: false, notes: [note] }
+    let summary = build(mr, [.{ old_path: "big", new_path: "big", diff: "x".repeat(150001) }, file], [thread], .None, .None)
+    assert summary.label() == "Description, 1 changed file (1 left out for size), 1 thread"
+    assert summary.text.contains("GitHub pull request acme/ledger#42")
+    assert summary.text.contains("why?") && !summary.text.contains("hidden -->")
+    assert summary.text.contains("    1     1  line\n    2       -old\n          2 +new\n")
+    assert summary.text.contains("on `a` line 2: ${"猫".repeat(2000)} …")
+    assert summary.text.contains("<guide name=\"unslop\">") && summary.text.contains("<guide name=\"technical-writing\">")
+    assert summary.text.ends_with("$END\n")
+}
+
+priv fn slowly(text: str) -> str {
+    let left = text.clone()
+    while (try left.find("<!--")) is .Ok(start) {
+        let end = left.find_from("-->", start) ?? break
+        left = "${left[..start]}${left[end+3..]}"
+    }
+    left
+}
+
+test "comments are taken out of what a chat is told, and one that never closes stays" {
+    assert strip_comments("a <!-- b --> c <!-- d") == "a  c <!-- d"
+    assert strip_comments("<!<!---->-- hidden -->shown") == "shown"
+    let pieces = ["<!--", "-->", "<!", "--", "-", ">", "<", "!", "a", " \n"]
+    for n in 0..20_000 {
+        let text = ""
+        let k: u64 = n * 7
+        for _ in 0..6 { text.push(pieces[k % 10]); k /= 10 }
+        assert strip_comments(text) == slowly(text)
+    }
+}
+
+test "my pending comments stay out of what a chat is told" {
+    let mr = item()
+    let asked = data.Note { id: 1, body: "Does this count rows it would skip?", author: mr.author.clone(), created_at: mr.created_at, system: false }
+    let answered = data.Note { id: 2, body: "The summary prints the number of rows", ..asked.clone() }
+    let thread: data.Discussion = .{ id: "t", individual_note: false, notes: [asked.clone(), answered.clone()] }
+    let sent = build(mr, [], [thread.clone()], .None, .None)
+    assert sent.text.contains(asked.body) && sent.text.contains(answered.body) && !sent.text.contains("pending")
+
+    thread.notes[1].pending = true
+    let reply = build(mr, [], [thread.clone()], .None, .None)
+    assert reply.text.contains(asked.body) && !reply.text.contains(answered.body)
+    assert reply.text.contains("I also have 1 comment pending in my review. It isn’t sent yet")
+    thread.notes[0].pending = true
+    let whole = build(mr, [], [thread], .None, .None)
+    assert !whole.text.contains(asked.body) && !whole.text.contains(answered.body)
+    assert whole.threads == 0
+    assert whole.text.ends_with("## Discussion (0 threads)\n\n(none)\n\n(I also have 2 comments pending in my review. They aren’t sent yet, so they’re left out.)\n\n$END\n")
+}
+
+test "the first turn waits for details once, attaches only on send, and remembers a session" {
+    let mr = item()
+    let prefs = data.Prefs { ask_agent: "claude" }
+    let s = ask.AskStore.new(prefs, "", false)
+    s.prepare(mr, false)
+    assert s.jobs.len() == 1 && s.jobs[0].work is .Find(_, _, _)
+    s.jobs = []
+    s.land(.{ key: .{ chat: "x" }, result: .Checkout(.{ path: .Some("/clone") }) }, 0.0)
+    s.chat_mut("x") { mut c => c.attachment = .Some(.{ label: "a:42", excerpt: "private draft" }) }
+    assert s.jobs.is_empty() && s.requests.is_empty()
+    s.ask("x", "  Why?  ", 1.0)
+    assert s.take_detail_requests() == ["x"] && s.take_detail_requests().is_empty()
+    s.steer("x", "Specifically the tests")
+    assert s.poll("x", .Some(mr), [], [], false, 2.0) == .Some(21.0)
+    assert s.jobs.is_empty()
+    assert s.poll("x", .Some(mr), [], [], false, 21.0).is_none()
+    assert s.jobs.len() == 1 && s.jobs[0].work is .Launch(o, _) && o.folder == "/clone" && o.reach == .Read
+    s.receive(.{ key: .{ chat: "x" }, event: .Ready("s", .{}) }, 22.0)
+    assert s.requests.len() == 1 && s.requests[0].input is .Send(.Prompt(parts)) &&
+        parts.len() == 3 && parts[0].ends_with("${ask.context.END}\n") && parts[1].ends_with("private draft") && parts[2] == "Why?\n\nSpecifically the tests"
+    assert s.save(mut prefs)? && prefs.ask_sessions.get("x")? == "claude\ts"
+    s.receive(.{ key: .{ chat: "x" }, event: .Working }, 23.0)
+    s.receive(.{ key: .{ chat: "x" }, event: .Answered("end_turn") }, 24.0)
+    s.ask("x", "Next question", 25.0)
+    assert s.poll("x", .Some(mr), [], [], false, 25.0).is_none()
+    assert s.requests[1].input is .Send(.Prompt(parts)) && parts == ["Next question"]
+}
+
+test "editing needs ownership, a checked folder for this turn, and continued permission" {
+    let mr = item()
+    let prefs = data.Prefs { ask_agent: "pi", ask_can_edit: true }
+    let s = ask.AskStore.new(prefs, "", false)
+    s.insert_fixture("x", .Some("/clone"), [], .Idle, 0.0)
+    s.prepare(mr, true)
+    s.ask("x", "Fix this", 0.0)
+    let _ = s.poll("x", .Some(mr), [], [], true, 1.0)
+    assert s.jobs.len() == 1 && s.jobs[0].work is .Check(1, _, .Some("/clone"), .None)
+    s.land(.{ key: .{ chat: "x" }, result: .Workspace(1, .Ok(.{ folder: "/worktree", detached_from: .Some("origin") })) }, 2.0)
+    let _ = s.poll("x", .Some(mr), [], [], true, 2.0)
+    assert s.jobs[1].work is .Launch(o, _) && o.folder == "/worktree" && o.reach == .Edit
+    s.receive(.{ key: .{ chat: "x" }, event: .Ready("s", .{}) }, 3.0)
+    assert s.requests[0].input is .Send(.Prompt(parts)) && parts[0].contains("never push or post to GitHub")
+    s.receive(.{ key: .{ chat: "x" }, event: .Working }, 4.0)
+    s.receive(.{ key: .{ chat: "x" }, event: .Answered("end_turn") }, 5.0)
+    s.ask("x", "One more", 6.0)
+    let _ = s.poll("x", .Some(mr), [], [], true, 6.0)
+    assert s.jobs[2].work is .Check(2, _, _, .Some(w)) && w.folder == "/worktree"
+    prefs.ask_can_edit = false
+    assert s.settings(prefs)
+    assert s.requests.len() == 2 && s.requests[0].input is .RevokeEdits && s.requests[1].input is .Send(.Stop) && s.jobs.is_empty()
+    assert s.chat("x") is .Some(c) && c.is_empty() && !c.edits() && c.session.is_none()
+    s.land(.{ key: .{ chat: "x" }, result: .Workspace(2, .Ok(.{ folder: "/worktree" })) }, 7.0)
+    assert s.chat("x") is .Some(c) && c.workspace.is_none()
+}

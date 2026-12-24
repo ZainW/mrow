@@ -1,0 +1,228 @@
+namespace mrow
+
+struct Rig { s: App, w: ui.Scene<Msg> }
+
+fn rig(name: str) -> Rig fails { data.Failed } {
+    let s = App {}
+    let _ = mrow.scenes.prepare(mut s, name)?
+    s.store.stage_sends()
+    let r = Rig { s: move s, w: ui.Scene.open<Msg>(1024, 1240.0, 820.0) }
+    r.frames(12)
+    r
+}
+
+fn Rig.frames(mut r: Rig, n: u64) {
+    for _ in 0..n {
+        let _ = poll(mut r.s, r.s.now + 16_666_667)
+        input(mut r.w, mut r.s, MAIN, .Tick(r.s.now))
+        r.w.invalidate()
+        let _ = r.w.step_with(r.s, mut ui.FakeShell {}, ui.OutlineText {}) { s, v => draw(MAIN, s, mut v) }
+        let _ = laid(mut r.s, MAIN, mut r.w)
+    }
+}
+
+fn Rig.key(mut r: Rig, key: ui.KeyIn, shift: bool) {
+    input(mut r.w, mut r.s, MAIN, .Key { key, mods: ui.Mods { shift } })
+    r.frames(8)
+}
+fn Rig.tab(mut r: Rig) { r.key(.Tab, false) }
+fn Rig.back_tab(mut r: Rig) { r.key(.Tab, true) }
+fn Rig.enter(mut r: Rig) { r.key(.Enter, false) }
+fn Rig.space(mut r: Rig) { r.key(.Space, false) }
+fn Rig.letter(mut r: Rig, ch: u32) { r.key(.Char { ch }, false) }
+
+fn Rig.go(mut r: Rig, move jump: mrow.detail.Jump) {
+    r.s.pending_jump = .Some(move jump)
+    r.frames(8)
+}
+
+fn Rig.id(r: Rig) -> str { r.s.store.selected_id.clone() ?? "" }
+fn Rig.tab_now(r: Rig) -> mrow.detail.Tab { r.s.tab(r.id()) }
+
+fn Rig.find(r: Rig, within: str, key: str) -> Option<ui.Id> {
+    let d: view ui.engine.Decl = r.w.slab.v.decl
+    for i in 1..d.id.len() {
+        if d.id[i] != d.id[d.parent[i].to_u64()].child(key) { continue }
+        if within.is_empty() || under(r.w, i, within) { return .Some(d.id[i]) }
+    }
+    .None
+}
+
+fn under(w: ui.Scene<Msg>, i: u64, within: str) -> bool {
+    let d: view ui.engine.Decl = w.slab.v.decl
+    let at = i
+    while at > 0 {
+        let up = d.parent[at].to_u64()
+        if up >= at { return false }
+        if d.id[at] == d.id[up].child(within) { return true }
+        at = up
+    }
+    false
+}
+
+fn Rig.row(r: Rig) -> Option<mrow.detail.Row> { r.row_of(r.w.focused()) }
+
+fn Rig.row_of(r: Rig, id: ui.Id) -> Option<mrow.detail.Row> {
+    let tab = r.tab_now()
+    let .Some(page) = r.s.pages.page(r.id()) else { return .None }
+    let rows = page.rows[tab.index()].view_of()
+    let .Some(b) = mrow.detail.walk.built(r.w, tab.list_key(), rows.len()) else { return .None }
+    if mrow.detail.walk.row_in(r.w, b, id) is .Some(i) { .Some(rows[i]) } else { .None }
+}
+
+fn Rig.in_row(r: Rig, row: mrow.detail.Row, key: str) -> Option<ui.Id> {
+    let d: view ui.engine.Decl = r.w.slab.v.decl
+    for i in 1..d.id.len() {
+        if d.id[i] == d.id[d.parent[i].to_u64()].child(key) && r.row_of(d.id[i]) == .Some(row) { return .Some(d.id[i]) }
+    }
+    .None
+}
+
+@derive(Copy, Eq, Show)
+enum Spot { Head(u64), Line(u64), Gap(u64), Notice(u64), Commit(u64) }
+
+fn Spot.file(s: Spot) -> Option<u64> { match s { .Head(f) | .Line(f) | .Gap(f) | .Notice(f) => .Some(f), .Commit(_) => .None } }
+
+fn Rig.spot_of(r: Rig, id: ui.Id) -> Option<Spot> {
+    if id.is_none() || r.tab_now() != .Changes { return .None }
+    let .Some(row) = mrow.detail.kit_diff.row_with(r.s, r.w, r.id(), id) else { return .None }
+    let .Some(page) = r.s.pages.page(r.id()) else { return .None }
+    let .Some(entry) = page.entries.at(mrow.detail.Seat { e: row.file() }) else { return .None }
+    match entry {
+        .Section(c) => .Some(.Commit(c))
+        .File(f) => .Some(match row { .File(_) => Spot.Head(f), .Note(_) => .Notice(f), .Gap { .. } => .Gap(f), _ => .Line(f) })
+    }
+}
+
+fn Rig.spot(r: Rig) -> Option<Spot> { r.spot_of(r.w.focused()) }
+
+fn Rig.in_spot(r: Rig, spot: Spot, key: str) -> Option<ui.Id> {
+    let d: view ui.engine.Decl = r.w.slab.v.decl
+    for i in 1..d.id.len() {
+        if d.id[i] == d.id[d.parent[i].to_u64()].child(key) && r.spot_of(d.id[i]) == .Some(spot) { return .Some(d.id[i]) }
+    }
+    .None
+}
+
+fn Rig.focus(mut r: Rig, on: Option<ui.Id>) {
+    assert on.is_some()
+    if on is .Some(id) { input(mut r.w, mut r.s, MAIN, .Focus { id }) }
+    r.frames(3)
+}
+
+fn Rig.on(r: Rig, key: str) -> bool {
+    let d: view ui.engine.Decl = r.w.slab.v.decl
+    if d.find(r.w.focused()) is .Some(i) { i > 0u32 && d.id[d.parent[i.to_u64()].to_u64()].child(key) == r.w.focused() } else { false }
+}
+
+fn Rig.at(r: Rig) -> Option<Element> {
+    for e in tree(r.w, r.s, Options {}).elements { if e.focused { return .Some(e.clone()) } }
+    .None
+}
+
+fn Rig.name(r: Rig) -> str { if r.at() is .Some(e) { e.label.clone() } else { "" } }
+fn Rig.expanded(r: Rig) -> Option<bool> { if r.at() is .Some(e) { .Some(e.expanded) } else { .None } }
+fn Rig.y(r: Rig) -> f32 { if r.w.rect_of(r.w.focused()) is .Some(b) { b.y } else { -1.0 } }
+
+struct Stop { id: ui.Id, role: str, name: str, row: Option<mrow.detail.Row>, spot: Option<Spot> }
+
+fn Rig.walk(mut r: Rig) -> Vec<Stop> {
+    let out: Vec<Stop> = []
+    for _ in 0..120u64 {
+        r.tab()
+        let id = r.w.focused()
+        if out.any({ s => s.id == id }) { break }
+        let .Some(e) = r.at() else { assert false; return out }
+        out.push(Stop { id, role: e.role.clone(), name: e.label.clone(), row: r.row(), spot: r.spot() })
+    }
+    out
+}
+
+fn all_named(stops: [Stop]) {
+    for s in stops { assert !s.role.is_empty() && (s.role != "group" || s.id == mrow.detail.kit_diff.list_id()) && !s.name.trim().is_empty() }
+}
+
+fn page_names(stops: [Stop]) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in stops { if s.row.is_some() || s.spot.is_some() { out.push(s.name.clone()) } }
+    out
+}
+
+fn changes_of(move files: Vec<data.FileDiff>, set: |mut App| -> ()) -> Rig fails { data.Failed } {
+    let r = rig("changes")?
+    r.s.store.fixture_threads(r.id(), data.Threads { threads: [] }, r.s.wall)
+    r.s.store.put_diffs(r.id(), move files)
+    set(mut r.s)
+    r.frames(10)
+    r
+}
+
+fn Rig.wheel(mut r: Rig, dy: f32) {
+    input(mut r.w, mut r.s, MAIN, .Wheel { x: 800.0, y: 500.0, dx: 0.0, dy, precise: true })
+    r.frames(2)
+}
+
+fn Rig.in_kit(r: Rig) -> bool { r.tab_now() == .Changes && r.s.store.selected() is .Some(item) && mrow.detail.kit_diff.holds(r.s, item.id) }
+
+fn Rig.offset(r: Rig) -> f32 { if r.in_kit() { mrow.detail.kit_diff.offset(r.s, r.id()) ?? 0.0 } else if r.s.pages.scroll(r.id(), r.tab_now()) is .Some(s) { s.y() } else { 0.0 } }
+
+fn Rig.press_at(mut r: Rig, x: f32, y: f32) {
+    input(mut r.w, mut r.s, MAIN, .Move { x, y })
+    input(mut r.w, mut r.s, MAIN, .Down { x, y })
+    input(mut r.w, mut r.s, MAIN, .Up { x, y })
+    r.frames(2)
+}
+
+fn Rig.click(mut r: Rig, on: Option<ui.Id>) {
+    assert on.is_some()
+    if on is .Some(id) && r.w.rect_of(id) is .Some(b) { r.press_at(b.x + b.w * 0.5, b.y + b.h * 0.5) }
+    r.frames(6)
+}
+
+fn Rig.shows(r: Rig, words: str) -> bool { tree(r.w, r.s, Options {}).elements.any({ e => e.text == words || e.label == words }) }
+
+fn Rig.line_at(mut r: Rig, start: str) -> Option<ui.Rect> {
+    for _ in 0..200u64 {
+        for e in tree(r.w, r.s, Options {}).elements {
+            let y = e.rect[1].to_f32()
+            if e.role == "listitem" && e.label.contains(": $start") && y > 200.0 && y < 700.0 {
+                return .Some(ui.Rect.new(e.rect[0].to_f32(), y, e.rect[2].to_f32(), e.rect[3].to_f32()))
+            }
+        }
+        r.wheel(300.0)
+    }
+    .None
+}
+
+fn Rig.copy_all(mut r: Rig, start: str) -> str {
+    let .Some(at) = r.line_at(start) else { assert false; return "" }
+    r.press_at(at.x + 120.0, at.y + 9.0)
+    input(mut r.w, mut r.s, MAIN, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+    r.frames(1)
+    mrow.detail.kit_diff.copied(r.s, r.id()) ?? ""
+}
+
+fn code_lines(files: [data.FileDiff]) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in files { for l in f.lines { if !(l.kind is .Hunk | .Note) { out.push(l.text.clone()) } } }
+    out
+}
+
+fn Rig.run(mut r: Rig, cmd: str) {
+    let .Some(what) = mrow.actions.named(cmd) else { assert false; return }
+    let cmds = ui.Cmds.new<Msg>()
+    r.s.focused = r.w.focused()
+    update(mut r.s, .Actions(MAIN, .Run(what)), mut cmds)
+    let to: Option<ui.Id> = .None
+    while cmds.pop() is .Some(e) { match e { .Focus { key } | .FocusQuietly { key } => to = .Some(key), _ => {} } }
+    r.frames(2)
+    if to is .Some(id) { input(mut r.w, mut r.s, MAIN, .Focus { id }) }
+    r.frames(8)
+}
+
+fn Rig.cannot(r: Rig, cmd: str) -> str {
+    let .Some(what) = mrow.actions.named(cmd) else { return "no such command" }
+    mrow.actions.not_now(r.s, what) ?? ""
+}
+
+fn Rig.hunk(r: Rig) -> Option<(u64, u64)> { if mrow.detail.hunks.current(r.s) is .Ok(h) { .Some(h) } else { .None } }

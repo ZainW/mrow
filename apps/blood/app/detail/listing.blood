@@ -1,0 +1,330 @@
+namespace mrow.detail
+
+const LIST_INDENT: f32 = 22.0
+const MODE_SWITCH: f32 = 156.5
+const DIFF_SWITCH: f32 = 204.1
+const TOOLBAR_GAP: f32 = 12.0
+const PROGRESS_BAR: f32 = 54.0
+const PROGRESS_GAP: f32 = 8.0
+const COUNT_COLUMN: f32 = 40.0
+
+priv const MODES: [data.DiffMode; 3] = [.Unified, .Inline, .Split]
+
+priv fn mode_title(mode: data.DiffMode) -> str { match mode { .Unified => "Unified", .Inline => "Inline", .Split => "Split" } }
+
+fn list_head_height(app: mrow.App, page: Page, at: At) -> f32 {
+    let height = 6.0 + LIST_TOOLBAR
+    if list_hidden(app, page) { return height }
+    if app.store.item(page.id) is .Some(item) && mrow.detail.guide.local_tools(app, item) { height += mrow.detail.guide.TOOLBAR_HEIGHT }
+    if mrow.detail.guide.shows_order_line(app, page) { height += mrow.detail.guide.ORDER_LINE_HEIGHT }
+    if mrow.detail.filter.shows_bar(page) && chips_on_toolbar(app, page, at).is_none() { height += LIST_CHIPS }
+    height
+}
+
+priv fn viewed_status(app: mrow.App, page: Page, compact: bool) -> (u64, str) {
+    let files = files_of(app, page)
+    let viewed = if app.store.scoped(page.id) { app.store.scoped_marks.len() } else if app.store.item(page.id) is .Some(item) { app.store.viewed_count(files, item) } else { 0 }
+    (viewed, if compact { "$viewed/${files.len()} viewed" } else { "$viewed of ${files.len()} viewed" })
+}
+
+priv fn status_type() -> kit.Type { kit.sans(12.0, kit.MEDIUM).tabular() }
+
+@derive(Copy, Eq)
+pub enum OnToolbar {
+    Whole
+    Tight
+    Menu
+}
+
+pub fn list_hidden(app: mrow.App, page: Page) -> bool { page.shows_diff() && app.store.prefs.files_hidden }
+
+priv fn list_toggle_name(app: mrow.App, page: Page) -> str {
+    if list_hidden(app, page) { if page.commits { "Show Commits" } else { "Show Files" } } else if page.commits { "Hide Commits" } else { "Hide Files" }
+}
+
+pub fn list_toggle(app: mrow.App, page: Page, mut v: ui.View<mrow.Msg>, at: At, short: bool) {
+    if !page.shows_diff() { return }
+    let name = list_toggle_name(app, page)
+    let what = if page.commits { "commits" } else { "files" }
+    let says = if list_hidden(app, page) { "Show the $what over the diff again" } else { "Fold the $what away to give the diff more room" }
+    v.row("list-toggle", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        let b = if short { kit.ChromeButton { icon: .Some(kit.icons.LIST), icon_size: 14.0, title: name.clone() } } else { kit.ChromeButton { title: name.clone(), shown: name.clone(), style: .Text } }
+        kit.chrome_button(mut v, at.p, "button", b, .Detail(at.window, .ListToggle))
+        tip(mut v, app, at, says)
+    }
+}
+
+priv fn menu_width(name: str) -> f32 { status_width(name) * 13.0 / 12.0 + 37.0 }
+
+pub fn chips_on_toolbar(app: mrow.App, page: Page, at: At) -> Option<OnToolbar> {
+    if at.room != .Wide || !mrow.detail.filter.shows_bar(page) { return .None }
+    let room = at.width - 2.0 - 2.0 * 12.0
+    let held = MODE_SWITCH + TOOLBAR_GAP + status_width(viewed_status(app, page, false).1) + TOOLBAR_GAP
+    if mrow.detail.files.enabled(app) && !files_of(app, page).is_empty() && !list_hidden(app, page) { held += mrow.detail.files.FIELD_WIDTH + TOOLBAR_GAP }
+    held += mrow.detail.filter.chips_width(page) + TOOLBAR_GAP
+    let toggle = if page.shows_diff() { status_width(list_toggle_name(app, page)) * 13.0 / 12.0 + 20.0 + 4.0 } else { 0.0 }
+    let icon = if page.shows_diff() { 28.0 + 4.0 } else { 0.0 }
+    let layouts = std.num.max(menu_width("Unified"), std.num.max(menu_width("Inline"), menu_width("Split")))
+    if held + PROGRESS_GAP + PROGRESS_BAR + order_width(app, page, false) + toggle + DIFF_SWITCH <= room { .Some(.Whole) }
+    else if held + order_width(app, page, true) + icon + DIFF_SWITCH <= room { .Some(.Tight) }
+    else if held + order_width(app, page, true) + icon + layouts <= room { .Some(.Menu) }
+    else { .None }
+}
+
+priv fn order_width(app: mrow.App, page: Page, short: bool) -> f32 {
+    if !mrow.detail.since.marks_files(page.since) { return 0.0 }
+    if mrow.detail.guide.order_menu_width(app, page, short) is .Some(w) { w + 4.0 } else { 0.0 }
+}
+
+priv fn status_width(words: str) -> f32 {
+    let digits: u64 = 0
+    for b in std.bytes.of_str(words) { if b >= 48u8 && b <= 57u8 { digits += 1 } }
+    63.0 + 7.8 * digits.to_f32()
+}
+
+fn list_head(app: mrow.App, page: Page, mut v: ui.View<mrow.Msg>, at: At) {
+    let .Some(item) = app.store.item(page.id) else { return }
+    let p = at.p
+    let files = files_of(app, page)
+    let narrow = at.room != .Wide
+    let tools = mrow.detail.guide.local_tools(app, item)
+    let status = viewed_status(app, page, narrow && (mrow.detail.guide.offers(app, item, files) || tools))
+    let done = status.0 == files.len() && status.0 > 0
+    let inline = chips_on_toolbar(app, page, at)
+    let tight = inline == .Some(.Tight) || inline == .Some(.Menu)
+    let hidden = list_hidden(app, page)
+    let order = mrow.detail.since.marks_files(page.since) && mrow.detail.guide.order_menu_width(app, page, narrow || tight).is_some()
+    let g = slab(mut v, "head", at.width, ui.Box { h: .Hug, pad: ui.Insets { left: 1.0, right: 1.0, top: 6.0 } }, .Top, p.well, p.line)
+    v.row("toolbar", ui.Box { h: .Fixed(LIST_TOOLBAR), gap: if narrow { 8.0 } else { TOOLBAR_GAP }, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        mode_switch(app, mut v, at)
+        v.row("viewed", ui.Box { w: .Hug, h: .Fixed(15.0), gap: PROGRESS_GAP, align: .Center }) { mut v =>
+            kit.label(mut v, "status", status.1, status_type(), if done { p.green } else { p.secondary })
+            if !tight && (!narrow || !order) {
+                kit.progress_bar(mut v, p, "bar", status.0.to_f32() / std.num.max(files.len(), 1).to_f32(), if narrow { 36.0 } else { PROGRESS_BAR }, false)
+            }
+        }
+        if mrow.detail.files.enabled(app) && !files.is_empty() && !hidden { mrow.detail.files.field(app, page, mut v, at) }
+        if inline.is_some() { mrow.detail.filter.chips(app, page, mut v, at) }
+        v.row("order", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center, justify: .End }) { mut v =>
+            if order { mrow.detail.guide.order_menu(app, page, mut v, at, narrow || tight) }
+            list_toggle(app, page, mut v, at, narrow || tight)
+            if narrow || inline == .Some(.Menu) { diff_menu(app, mut v, at) } else { diff_switch(app, mut v, at) }
+        }
+    }
+    if hidden { v.end(move g); return }
+    if tools { mrow.detail.guide.toolbar(app, page, mut v, at) }
+    if mrow.detail.guide.shows_order_line(app, page) { mrow.detail.guide.order_line(app, page, mut v, at) }
+    if mrow.detail.filter.shows_bar(page) && inline.is_none() { mrow.detail.filter.chips(app, page, mut v, at) }
+    v.end(move g)
+}
+
+pub fn mode_switch(app: mrow.App, mut v: ui.View<mrow.Msg>, at: At) {
+    let window = at.window
+    kit.segmented(mut v, at.p, "mode", "Review by", ["Files", "Commits"], if app.store.prefs.commits_mode { 1 } else { 0 }) { i => .Detail(window, .Commits(i == 1)) }
+}
+
+pub fn diff_switch(app: mrow.App, mut v: ui.View<mrow.Msg>, at: At) {
+    let window = at.window
+    kit.segmented(mut v, at.p, "diff-view", "Diff view", ["Unified", "Inline", "Split"], mode_index(app.store.prefs.diff_mode)) { i => .Detail(window, .Mode(i)) }
+}
+
+priv fn mode_index(mode: data.DiffMode) -> u64 { match mode { .Unified => 0, .Inline => 1, .Split => 2 } }
+
+pub fn diff_menu(app: mrow.App, mut v: ui.View<mrow.Msg>, at: At) {
+    let window = at.window
+    let name = mode_title(app.store.prefs.diff_mode)
+    v.row("diff-view-menu", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        let under = v.rect_of(v.scope_id()) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        kit.chrome_button(mut v, at.p, "button", kit.ChromeButton { icon: .Some(kit.icons.CHEVRON_DOWN), icon_size: 10.0, title: name.clone(), shown: name.clone(), style: .Text }, .Detail(window, .ModeMenu(under)))
+        tip(mut v, app, at, "Diff view")
+    }
+}
+
+fn list_end(mut v: ui.View<mrow.Msg>, at: At) {
+    v.col("end", ui.Box { w: .Fixed(at.width), h: .Fixed(6.0 + CARD_GAP) }) { mut v =>
+        slab_end(mut v, "foot", at.width, 6.0, at.p.well, at.p.line)
+    }
+}
+
+@derive(Copy)
+priv struct Tally { priv viewed: u64 = 0, priv total: u64 = 0, priv changed: bool = false, priv added: u64 = 0, priv removed: u64 = 0 }
+
+priv fn tally(page: Page, d: u64) -> Tally {
+    let of = page.listed.folders[d]
+    Tally { viewed: of.viewed, total: of.files, changed: of.changed, added: of.added, removed: of.removed }
+}
+
+priv fn Tally.state(t: Tally) -> data.Viewed { if t.viewed == t.total { .Yes } else if t.changed { .Changed } else { .No } }
+
+priv fn Tally.words(t: Tally) -> str {
+    if t.viewed == 0 { if t.total == 1 { "1 file" } else { "${t.total} files" } }
+    else if t.viewed == t.total { "${t.total} viewed" }
+    else { "${t.viewed} of ${t.total} viewed" }
+}
+
+priv struct Item { priv edge: ui.Group, priv item: ui.Group, priv line: ui.Group, priv seat: mrow.detail.files.Seat }
+priv const RING: f32 = 4.0
+
+/// Opens a row of the list as an item of its tree: the keyboard stops on the one its seat says, and
+/// moves among them with the arrows (`files`). `close_item` ends it. The wash under the pointer and
+/// the keyboard's ring have nodes of their own: the engine gives a focused node its hover fill, and
+/// draws its ring outside it, where the rows above and below would cover it.
+priv fn open_item(app: mrow.App, page: Page, mut v: ui.View<mrow.Msg>, at: At, name: str, row: kit.TreeRow) -> Item {
+    let p = at.p
+    let seat = mrow.detail.files.seat(app, page, at.i)
+    let edge = slab(mut v, "edge", at.width, ui.Box { h: .Fixed(LIST_ROW), pad: ui.Insets.xy(1.0, 0.0) }, .Middle, p.well, p.line)
+    let width = at.width - 2.0
+    let item = v.open_stack("item", ui.Box { w: .Fixed(width), h: .Fixed(LIST_ROW) })
+    kit.tree_item(mut v, name, row, seat.on, 0, 0)
+    mrow.detail.files.stops(app, page, mut v, at, seat)
+    v.rect("wash", ui.Box { w: .Fixed(width), h: .Fixed(LIST_ROW), style: v.style(ui.Style { hover_bg: .Some(at.wash), inherit_hover: true }) })
+    let line = v.open_row("line", ui.Box { w: .Fixed(width), h: .Fixed(LIST_ROW), gap: 8.0, align: .Center, pad: ui.Insets { left: 12.0 + row.depth.to_f32() * LIST_INDENT, right: 12.0 } })
+    Item { edge: move edge, item: move item, line: move line, seat }
+}
+
+priv fn close_item(app: mrow.App, page: Page, mut v: ui.View<mrow.Msg>, at: At, move row: Item) {
+    let seat = row.seat
+    v.end(move row.line)
+    if seat.on {
+        let st = v.style(ui.Style { radius: 3.0, focus_for: mrow.detail.files.row_id(app, page.id, at.i) })
+        v.col("ring", ui.Box { w: .Fixed(at.width - 2.0), h: .Fixed(LIST_ROW), pad: ui.Insets.all(RING) }) { mut v =>
+            v.rect("at", ui.Box { w: .Fixed(at.width - 2.0 - RING * 2.0), h: .Fixed(LIST_ROW - RING * 2.0), style: st })
+        }
+    }
+    v.end(move row.item)
+    mrow.detail.files.hears(page, mut v, at)
+    v.end(move row.edge)
+}
+
+priv fn item_room(at: At, depth: u64) -> f32 { at.width - 2.0 - 24.0 - depth.to_f32() * LIST_INDENT }
+
+priv fn folder_row(app: mrow.App, page: Page, mut v: ui.View<mrow.Msg>, at: At, d: u64) {
+    let .Some(item) = app.store.item(page.id) else { return }
+    let p = at.p
+    let folder = page.tree.folders[d]
+    let open = mrow.detail.files.is_open(app, page.id, page.tree, d)
+    let t = tally(page, d)
+    let state = t.state()
+    let words = t.words()
+    let row = kit.TreeRow { depth: folder.depth.to_u32(), folder: true, open }
+    let slot = open_item(app, page, mut v, at, "${folder.path}, $words", row)
+    let room = item_room(at, folder.depth)
+    let small = kit.sans(12.0, kit.REGULAR).tabular()
+    glyph_cell(mut v, if open { kit.icons.CHEVRON_DOWN } else { kit.icons.CHEVRON_RIGHT }, 11.0, p.tertiary)
+    let left = room - 14.0 - 8.0 - 8.0 - kit.width_of(mut v, words, small) - 8.0 - COUNT_COLUMN * 2.0 - 6.0 - 8.0 - 12.0
+    mrow.detail.files.name(app, page, mut v, at, folder.path, folder.label_at, mrow.detail.files.Name {
+        ty: kit.mono(12.0, kit.MEDIUM), ink: if state == .Yes { p.tertiary } else { p.text }, width: left, whole: folder.path.clone()
+    })
+    kit.label(mut v, "tally", words, small, p.tertiary)
+    count_columns(mut v, p, t.added, t.removed, state == .Yes)
+    viewed_mark(mut v, p, state, p.well)
+    pointer_tip(mut v, app, at, match state {
+        .Yes => "Every file viewed", .Changed => "A file changed since you viewed it"
+        .No => if t.viewed > 0 { "Some files viewed" } else { "Not viewed yet" }
+    })
+    close_item(app, page, mut v, at, move slot)
+}
+
+priv fn entry_row(app: mrow.App, page: Page, mut v: ui.View<mrow.Msg>, at: At, f: u64) {
+    let .Some(item) = app.store.item(page.id) else { return }
+    let p = at.p
+    let file = files_of(app, page)[f]
+    let state = mrow.detail.guide.viewed(app, file, item)
+    let kind: (kit.Icon, ui.Color) = if file.new_file { (kit.icons.DOC_PLUS, p.green) } else if file.deleted_file { (kit.icons.DOC_MINUS, p.removed) }
+        else if file.renamed_file { (kit.icons.DOC_ARROW, p.tertiary) } else { (kit.icons.PENCIL_SQUARE, p.tertiary) }
+    let path = file.path()
+    let from = if page.ordered { 0 } else { page.tree.label_at[f] }
+    let depth = if page.ordered { 0 } else { page.tree.depth[f] }
+    let whole: str = if file.renamed_file && file.old_path != file.new_path { "${file.old_path} → $path" } else { path.clone() }
+    let since = mrow.detail.since.of_file(page.since, path)
+    let hint = hint_of(app, page, item, path, state, since)
+    let exported = if f < page.exported.len() { page.exported[f].len() } else { 0 }
+    let spoken: str = whole.clone()
+    if exported > 0 { spoken.push(", $exported exported") }
+    let marked = false
+    if since is .Some(why) {
+        let said = mrow.detail.since.spoken(why)
+        if !said.is_empty() { spoken.push(", $said") }
+        marked = mrow.detail.since.has_marks(why)
+    }
+    let slot = open_item(app, page, mut v, at, spoken, kit.TreeRow { depth: depth.to_u32() })
+    let room = item_room(at, depth)
+    glyph_cell(mut v, kind.0, 12.0, kind.1)
+    let dot = 12.0 + kit.width_of(mut v, "·", note_type())
+    let notes: f32 = 0.0
+    if exported > 0 { notes += mrow.detail.exports.mark_width(mut v, page, f) }
+    if since is .Some(why) && marked { notes += (if notes > 0.0 { dot - mrow.detail.since.lead(why, at.room == .Wide) } else { 0.0 }) + mrow.detail.since.marks_width(mut v, at, why) }
+    if hint is .Some(h) { notes += (if notes > 0.0 { dot } else { 0.0 }) + kit.width_of(mut v, h, note_type()) }
+    let left = std.num.max(room - 14.0 - 8.0 - 8.0 - notes - 8.0 - COUNT_COLUMN * 2.0 - 6.0 - 8.0 - 12.0, 0.0)
+    let ink = if state == .Yes { p.tertiary } else { p.text }
+    mrow.detail.files.name(app, page, mut v, at, path, from, mrow.detail.files.Name { ty: kit.mono(12.0, kit.REGULAR), ink, width: left, whole: whole.clone(), middle: from > 0 })
+    let faint = v.style(ui.Style { opacity: if state == .Yes && !marked { 0.6 } else { 1.0 } })
+    v.row("notes", ui.Box { w: .Fixed(notes), h: .Fixed(18.0), align: .Center, style: faint }) { mut v =>
+        let some = false
+        if exported > 0 && mrow.detail.exports.mark_width(mut v, page, f) > 0.0 { mrow.detail.exports.mark(app, page, mut v, at, f); some = true }
+        if since is .Some(why) && marked {
+            if some { mrow.detail.since.dot(mut v, p, "since", 0.0, mrow.detail.since.lead(why, at.room == .Wide)) }
+            mrow.detail.since.marks(app, mut v, at, f, path, why)
+            some = true
+        }
+        if hint is .Some(h) {
+            if some { mrow.detail.since.dot(mut v, p, "hint", 0.0, 0.0) }
+            kit.label(mut v, "hint", h, note_type(), p.secondary)
+        }
+    }
+    count_columns(mut v, p, file.added, file.removed, state == .Yes)
+    viewed_mark(mut v, p, state, p.well)
+    pointer_tip(mut v, app, at, match state { .Yes => "Viewed", .Changed => "Changed since you viewed it", .No => "Not viewed yet" })
+    close_item(app, page, mut v, at, move slot)
+}
+
+priv fn hint_of(app: mrow.App, page: Page, item: data.MergeRequest, path: str, state: data.Viewed, since: Option<view data.since.File>) -> Option<str> {
+    if since is .Some(why) && mrow.detail.since.says_changed(why) { return .None }
+    if !mrow.detail.guide.guided(app, item) { return .None }
+    match state {
+        .Changed => .Some("Changed")
+        .No => if page.steps.of.get_view(path) is .Some(step) { .Some("Step ${step.number}") } else { .None }
+        .Yes => .None
+    }
+}
+
+pub fn note_type() -> kit.Type { kit.sans(11.5, kit.REGULAR).tabular() }
+
+pub fn note_dot(mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str) { kit.label(mut v, key, "·", note_type(), p.tertiary); v.decorative() }
+
+priv fn glyph_cell(mut v: ui.View<mrow.Msg>, glyph: kit.Icon, size: f32, color: ui.Color) {
+    v.row("glyph", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), align: .Center, justify: .Center }) { mut v => kit.icon(mut v, "i", glyph, size, color) }
+}
+
+priv fn count_type() -> kit.Type { kit.mono(12.0, kit.MEDIUM) }
+
+pub fn count_columns(mut v: ui.View<mrow.Msg>, p: kit.Pal, added: u64, removed: u64, faint: bool) {
+    let st = v.style(ui.Style { opacity: if faint { 0.6 } else { 1.0 } })
+    let column = ui.Box { w: .Fixed(COUNT_COLUMN), h: .Fixed(15.0), justify: .End }
+    v.row("counts", ui.Box { w: .Fixed(COUNT_COLUMN * 2.0 + 6.0), h: .Fixed(15.0), gap: 6.0, style: st }) { mut v =>
+        v.row("added", column) { mut v => if added > 0 { kit.label(mut v, "n", "+$added", count_type(), p.green) } }
+        v.row("removed", column) { mut v => if removed > 0 { kit.label(mut v, "n", "−$removed", count_type(), p.removed) } }
+    }
+}
+
+pub fn counts(mut v: ui.View<mrow.Msg>, p: kit.Pal, added: u64, removed: u64) {
+    v.row("counts", ui.Box { w: .Hug, h: .Fixed(15.0), gap: 6.0 }) { mut v =>
+        if added > 0 { kit.label(mut v, "added", "+$added", count_type(), p.green) }
+        if removed > 0 { kit.label(mut v, "removed", "−$removed", count_type(), p.removed) }
+    }
+}
+
+pub fn counts_width(mut v: ui.View<mrow.Msg>, added: u64, removed: u64) -> f32 {
+    let w: f32 = 0.0
+    if added > 0 { w += kit.width_of(mut v, "+$added", count_type()) }
+    if removed > 0 { w += kit.width_of(mut v, "−$removed", count_type()) + (if added > 0 { 6.0 } else { 0.0 }) }
+    w
+}
+
+pub fn viewed_mark(mut v: ui.View<mrow.Msg>, p: kit.Pal, state: data.Viewed, ink: ui.Color) {
+    match state {
+        .Yes => mrow.components.filled_mark(mut v, "viewed", kit.icons.DISC, kit.icons.SMALL_CHECK, p.green, ink, 12.0)
+        .Changed => mrow.components.filled_mark(mut v, "viewed", kit.icons.DISC, kit.icons.DOT, p.amber, ink, 12.0)
+        .No => kit.icon(mut v, "viewed", kit.icons.PLAIN_CIRCLE, 12.0, p.tertiary)
+    }
+}

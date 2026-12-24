@@ -1,0 +1,399 @@
+{
+  "setting": "gitlab.example",
+  "me": {
+    "avatar_url": null,
+    "name": "Robin",
+    "username": "robin"
+  },
+  "open": [
+    {
+      "additions": 3,
+      "approved_by": [
+        "robin"
+      ],
+      "author": {
+        "avatar_url": "https://gitlab.example/a",
+        "name": "Mia",
+        "username": "mia"
+      },
+      "auto_merge": false,
+      "closed_at": null,
+      "comment_count": 11,
+      "created_at": "2025-12-31T01:00:00Z",
+      "default_branch": "main",
+      "deletions": 1,
+      "description": "Please review.",
+      "draft": false,
+      "failed_job": null,
+      "file_count": 2,
+      "first_requested_at": "2026-01-01T01:00:00Z",
+      "forge": "gitlab",
+      "head_sha": "abc",
+      "host": "gitlab.example",
+      "id": "gid://gitlab/MergeRequest/214",
+      "iid": "214",
+      "labels": [
+        {
+          "color": "#fff",
+          "text_color": "#000",
+          "title": "review"
+        }
+      ],
+      "merge_method": null,
+      "merge_status": "ci_must_pass",
+      "merged_at": null,
+      "my_review_at": "2026-01-01T03:00:00Z",
+      "my_state": "Approved",
+      "pipeline": "Failed",
+      "project_name": "ledger",
+      "project_path": "fieldnotes/ledger",
+      "pushed_since_review": "2026-01-01T05:00:00Z",
+      "requested_at": "2026-01-01T02:00:00Z",
+      "requested_at_is_guess": false,
+      "requested_by": {
+        "avatar_url": "https://gitlab.example/a",
+        "name": "Mia",
+        "username": "mia"
+      },
+      "reviewers": [
+        {
+          "approved": true,
+          "kind": "Person",
+          "person": {
+            "avatar_url": null,
+            "name": "Robin",
+            "username": "robin"
+          },
+          "state": "Approved"
+        },
+        {
+          "approved": false,
+          "kind": "Person",
+          "person": {
+            "avatar_url": "https://gitlab.example/a",
+            "name": "Mia",
+            "username": "mia"
+          },
+          "state": "Unknown"
+        }
+      ],
+      "source_branch": "render",
+      "source_project": "fork/ledger",
+      "state": "opened",
+      "target_branch": "main",
+      "title": "Render résumé",
+      "unresolved_threads": null,
+      "updated_at": "2026-01-02T11:00:00Z",
+      "web_url": "https://gitlab.example/fieldnotes/ledger/-/merge_requests/214"
+    },
+    {
+      "additions": 3,
+      "approved_by": [
+        "robin"
+      ],
+      "author": {
+        "avatar_url": "https://gitlab.example/a",
+        "name": "Mia",
+        "username": "mia"
+      },
+      "auto_merge": false,
+      "closed_at": null,
+      "comment_count": 11,
+      "created_at": "2025-12-31T01:00:00Z",
+      "default_branch": "main",
+      "deletions": 1,
+      "description": "Please review.",
+      "draft": false,
+      "failed_job": null,
+      "file_count": 2,
+      "first_requested_at": "2025-12-31T01:00:00Z",
+      "forge": "gitlab",
+      "head_sha": "abc",
+      "host": "gitlab.example",
+      "id": "gid://gitlab/MergeRequest/218",
+      "iid": "218",
+      "labels": [
+        {
+          "color": "#fff",
+          "text_color": "#000",
+          "title": "review"
+        }
+      ],
+      "merge_method": null,
+      "merge_status": "ci_must_pass",
+      "merged_at": null,
+      "my_review_at": "2026-01-01T03:00:00Z",
+      "my_state": "Approved",
+      "pipeline": "Failed",
+      "project_name": "ledger",
+      "project_path": "fieldnotes/ledger",
+      "pushed_since_review": "2026-01-01T05:00:00Z",
+      "requested_at": "2025-12-31T01:00:00Z",
+      "requested_at_is_guess": true,
+      "requested_by": null,
+      "reviewers": [
+        {
+          "approved": true,
+          "kind": "Person",
+          "person": {
+            "avatar_url": null,
+            "name": "Robin",
+            "username": "robin"
+          },
+          "state": "Approved"
+        },
+        {
+          "approved": false,
+          "kind": "Person",
+          "person": {
+            "avatar_url": "https://gitlab.example/a",
+            "name": "Mia",
+            "username": "mia"
+          },
+          "state": "Unknown"
+        }
+      ],
+      "source_branch": "render",
+      "source_project": "fork/ledger",
+      "state": "opened",
+      "target_branch": "main",
+      "title": "Render résumé",
+      "unresolved_threads": null,
+      "updated_at": "2026-01-02T11:00:00Z",
+      "web_url": "https://gitlab.example/fieldnotes/ledger/-/merge_requests/218"
+    }
+  ],
+  "done": [
+    {
+      "additions": 3,
+      "approved_by": [
+        "robin"
+      ],
+      "author": {
+        "avatar_url": "https://gitlab.example/a",
+        "name": "Mia",
+        "username": "mia"
+      },
+      "auto_merge": false,
+      "closed_at": null,
+      "comment_count": 11,
+      "created_at": "2025-12-31T01:00:00Z",
+      "default_branch": "main",
+      "deletions": 1,
+      "description": "Please review.",
+      "draft": false,
+      "failed_job": null,
+      "file_count": 2,
+      "first_requested_at": "2025-12-31T01:00:00Z",
+      "forge": "gitlab",
+      "head_sha": "abc",
+      "host": "gitlab.example",
+      "id": "gid://gitlab/MergeRequest/215",
+      "iid": "215",
+      "labels": [
+        {
+          "color": "#fff",
+          "text_color": "#000",
+          "title": "review"
+        }
+      ],
+      "merge_method": null,
+      "merge_status": "ci_must_pass",
+      "merged_at": "2026-01-02T09:00:00Z",
+      "my_review_at": "2026-01-01T03:00:00Z",
+      "my_state": "Approved",
+      "pipeline": "Failed",
+      "project_name": "ledger",
+      "project_path": "fieldnotes/ledger",
+      "pushed_since_review": "2026-01-01T05:00:00Z",
+      "requested_at": "2025-12-31T01:00:00Z",
+      "requested_at_is_guess": true,
+      "requested_by": null,
+      "reviewers": [
+        {
+          "approved": true,
+          "kind": "Person",
+          "person": {
+            "avatar_url": null,
+            "name": "Robin",
+            "username": "robin"
+          },
+          "state": "Approved"
+        },
+        {
+          "approved": false,
+          "kind": "Person",
+          "person": {
+            "avatar_url": "https://gitlab.example/a",
+            "name": "Mia",
+            "username": "mia"
+          },
+          "state": "Unknown"
+        }
+      ],
+      "source_branch": "render",
+      "source_project": "fork/ledger",
+      "state": "merged",
+      "target_branch": "main",
+      "title": "Render résumé",
+      "unresolved_threads": null,
+      "updated_at": "2026-01-02T11:00:00Z",
+      "web_url": "https://gitlab.example/fieldnotes/ledger/-/merge_requests/215"
+    },
+    {
+      "additions": 3,
+      "approved_by": [
+        "robin"
+      ],
+      "author": {
+        "avatar_url": "https://gitlab.example/a",
+        "name": "Mia",
+        "username": "mia"
+      },
+      "auto_merge": false,
+      "closed_at": "2026-01-02T09:00:00Z",
+      "comment_count": 11,
+      "created_at": "2025-12-31T01:00:00Z",
+      "default_branch": "main",
+      "deletions": 1,
+      "description": "Please review.",
+      "draft": false,
+      "failed_job": null,
+      "file_count": 2,
+      "first_requested_at": "2025-12-31T01:00:00Z",
+      "forge": "gitlab",
+      "head_sha": "abc",
+      "host": "gitlab.example",
+      "id": "gid://gitlab/MergeRequest/216",
+      "iid": "216",
+      "labels": [
+        {
+          "color": "#fff",
+          "text_color": "#000",
+          "title": "review"
+        }
+      ],
+      "merge_method": null,
+      "merge_status": "ci_must_pass",
+      "merged_at": null,
+      "my_review_at": "2026-01-01T03:00:00Z",
+      "my_state": "Approved",
+      "pipeline": "Failed",
+      "project_name": "ledger",
+      "project_path": "fieldnotes/ledger",
+      "pushed_since_review": "2026-01-01T05:00:00Z",
+      "requested_at": "2025-12-31T01:00:00Z",
+      "requested_at_is_guess": true,
+      "requested_by": null,
+      "reviewers": [
+        {
+          "approved": true,
+          "kind": "Person",
+          "person": {
+            "avatar_url": null,
+            "name": "Robin",
+            "username": "robin"
+          },
+          "state": "Approved"
+        },
+        {
+          "approved": false,
+          "kind": "Person",
+          "person": {
+            "avatar_url": "https://gitlab.example/a",
+            "name": "Mia",
+            "username": "mia"
+          },
+          "state": "Unknown"
+        }
+      ],
+      "source_branch": "render",
+      "source_project": "fork/ledger",
+      "state": "closed",
+      "target_branch": "main",
+      "title": "Render résumé",
+      "unresolved_threads": null,
+      "updated_at": "2026-01-02T11:00:00Z",
+      "web_url": "https://gitlab.example/fieldnotes/ledger/-/merge_requests/216"
+    }
+  ],
+  "mine": [
+    {
+      "additions": 3,
+      "approved_by": [
+        "robin"
+      ],
+      "author": {
+        "avatar_url": "https://gitlab.example/a",
+        "name": "Mia",
+        "username": "mia"
+      },
+      "auto_merge": true,
+      "closed_at": null,
+      "comment_count": 11,
+      "created_at": "2025-12-31T01:00:00Z",
+      "default_branch": "main",
+      "deletions": 1,
+      "description": "Please review.",
+      "draft": true,
+      "failed_job": "compile",
+      "file_count": 2,
+      "first_requested_at": "2025-12-31T01:00:00Z",
+      "forge": "gitlab",
+      "head_sha": "abc",
+      "host": "gitlab.example",
+      "id": "gid://gitlab/MergeRequest/217",
+      "iid": "217",
+      "labels": [
+        {
+          "color": "#fff",
+          "text_color": "#000",
+          "title": "review"
+        }
+      ],
+      "merge_method": null,
+      "merge_status": "ci_must_pass",
+      "merged_at": null,
+      "my_review_at": "2026-01-01T03:00:00Z",
+      "my_state": "Approved",
+      "pipeline": "Failed",
+      "project_name": "ledger",
+      "project_path": "fieldnotes/ledger",
+      "pushed_since_review": "2026-01-01T05:00:00Z",
+      "requested_at": "2025-12-31T01:00:00Z",
+      "requested_at_is_guess": true,
+      "requested_by": null,
+      "reviewers": [
+        {
+          "approved": true,
+          "kind": "Person",
+          "person": {
+            "avatar_url": null,
+            "name": "Robin",
+            "username": "robin"
+          },
+          "state": "Approved"
+        },
+        {
+          "approved": false,
+          "kind": "Person",
+          "person": {
+            "avatar_url": "https://gitlab.example/a",
+            "name": "Mia",
+            "username": "mia"
+          },
+          "state": "Unknown"
+        }
+      ],
+      "source_branch": "render",
+      "source_project": "fork/ledger",
+      "state": "opened",
+      "target_branch": "main",
+      "title": "Render résumé",
+      "unresolved_threads": 3,
+      "updated_at": "2026-01-02T11:00:00Z",
+      "web_url": "https://gitlab.example/fieldnotes/ledger/-/merge_requests/217"
+    }
+  ],
+  "mine_error": null
+}

@@ -1,0 +1,106 @@
+namespace diagrams
+
+priv fn gantt_chart(src: str) -> Gantt fails { Error } {
+    let parsed = parse(src)?
+    let .Gantt(g) = parsed.model else { fail .InternalError }
+    g
+}
+
+priv fn gantt_day(y: i64, m: i64, d: i64) -> f64 {
+    days_from_civil(y, m, d).to_f64() * DAY
+}
+
+priv fn gantt_span_of(g: Gantt, name: str) -> view GanttTask from { g } fails { Error } {
+    for i in 0..g.tasks.len() {
+        if g.tasks[i].name == name { return g.tasks[i] }
+    }
+    fail .InternalError
+}
+
+test "tasks links tags and sections" {
+    let g = gantt_chart("""
+        gantt
+        title Release
+        dateFormat YYYY-MM-DD
+        axisFormat %b %d
+        section Build
+        Design :done, des, 2024-01-01, 2024-01-05
+        Code :active, code, after des, 5d
+        Test :crit, 3d
+        section Ship
+        Review :rev, after code test2, 2d
+        Launch :milestone, after des, until rev
+        Freeze :vert, 2024-01-08, 0d
+        """)?
+    assert g.title == .Some("Release")
+    assert g.sections == ["Build", "Ship"]
+    assert g.axis == "%b %d"
+    let design = gantt_span_of(g, "Design")?
+    assert design.start == gantt_day(2024, 1, 1) && design.end == gantt_day(2024, 1, 5)
+    assert design.tags.done && design.section == .Some(0)
+    let code = gantt_span_of(g, "Code")?
+    assert code.start == gantt_day(2024, 1, 5) && code.end == gantt_day(2024, 1, 10) && code.tags.active
+    let testing = gantt_span_of(g, "Test")?
+    assert testing.start == gantt_day(2024, 1, 10) && testing.end == gantt_day(2024, 1, 13) && testing.tags.crit
+    let review = gantt_span_of(g, "Review")?
+    assert review.start == gantt_day(2024, 1, 10) && review.section == .Some(1)
+    let launch = gantt_span_of(g, "Launch")?
+    assert launch.start == gantt_day(2024, 1, 5) && launch.end == gantt_day(2024, 1, 10) && launch.tags.milestone
+    assert gantt_span_of(g, "Freeze")?.tags.vert
+}
+
+test "forward links resolve and loops drop" {
+    let g = gantt_chart("gantt\nB :b, after a, 1d\nA :a, 2024-03-01, 2d\nC :c, after d, 1d\nD :d, after c, 1d")?
+    assert gantt_span_of(g, "B")?.start == gantt_day(2024, 3, 3)
+    assert g.tasks.len() == 2
+}
+
+test "excludes push durations past weekends and dates" {
+    let g = gantt_chart("gantt\nexcludes weekends, 2024-01-09\nA :2024-01-05, 3d\nB :2024-01-05, 2024-01-08")?
+    assert gantt_span_of(g, "A")?.end == gantt_day(2024, 1, 11)
+    assert gantt_span_of(g, "B")?.end == gantt_day(2024, 1, 8)
+    assert g.excludes.weekdays_from_sunday[0] && g.excludes.weekdays_from_sunday[6]
+    let friday = gantt_chart("gantt\nweekend friday\nexcludes weekends\nA :2024-01-04, 2d")?
+    assert gantt_span_of(friday, "A")?.end == gantt_day(2024, 1, 8)
+}
+
+test "formats inclusive ends and bad lines" {
+    let g = gantt_chart("gantt\ndateFormat DD/MM/YYYY\ninclusiveEndDates\nnot a task\nA :01/02/2024, 03/02/2024\nB :what, ever\nC :after nobody, 1d")?
+    assert g.tasks.len() == 1
+    assert gantt_span_of(g, "A")?.end == gantt_day(2024, 2, 4)
+    assert (try parse("gantt\ntitle Nothing\nsection Empty")).is_err()
+}
+
+test "draws bars labels and an axis" {
+    let paint = Style.dark()
+    let s = diagram("gantt\ntitle Plan\nsection Work\nShort :2024-01-01, 1d\nA much longer task name :2024-01-02, 20d", paint, fixed)?
+    assert s.title is .Some(title) && title.text == "Plan"
+    for text in ["Work", "Short", "A much longer task name"] {
+        assert s.labels.any({ l => l.text == text })
+    }
+    assert s.labels.any({ l => l.text.starts_with("2024-01-") })
+    let late = diagram("gantt\nA :a, 2024-01-01, 20d\nA long milestone name at the very end :milestone, after a, 0d", paint, fixed)?
+    assert late.size().width <= room(paint) + 2.01
+    let budget = "gantt"
+    for i in 0..=MAX_ITEMS { budget.push("\nT$i :2024-01-01, 1d") }
+    assert (try parse(budget)).is_err()
+}
+
+test "draws finite scene for infinite narrow and year 9999" {
+    let src = "gantt\nsection Long Section Title\nA :9999-11-15, 1y"
+    for max_width in [std.f32.INFINITY, 48.0, 680.0] {
+        let paint = Style.dark()
+        paint.max_width = max_width
+        let s = diagram(src, paint, fixed)?
+        for v in [s.size().width, s.size().height] { assert v.is_finite() && v > 0.0 }
+        for l in s.labels { assert l.at.x.is_finite() && l.at.y.is_finite() }
+        assert s.labels.any({ l => l.text.starts_with("10000-") })
+    }
+    for max_width in [std.f32.NAN, -std.f32.INFINITY, 34.0, std.f32.MAX] {
+        let paint = Style.dark()
+        paint.max_width = max_width
+        paint.min_scale = 0.0
+        let s = diagram(src, paint, fixed)?
+        assert_finite_scene(s, "gantt max_width=$max_width")
+    }
+}

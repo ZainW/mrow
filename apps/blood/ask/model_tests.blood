@@ -1,0 +1,45 @@
+namespace ask.model
+
+test "agent models are named and featured" {
+    let catalog: Vec<AgentModel> = []
+    for id in ["auto-smart", "claude-opus-4-8", "claude-opus-5-5", "claude-opus-5", "gpt-5.5", "claude-sonnet-5-5", "claude-haiku-4-5", "gemini-3.1-pro", "composer-2.5"] {
+        catalog.push(AgentModel.new(id, ""))
+    }
+    let ids = featured(catalog).map { m => m.id.clone() }
+    assert ids == ["auto-smart", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5", "composer-2.5"]
+    assert AgentModel.new("gemini-3.1-pro", "").family() == "gemini-pro"
+    let sonnet = AgentModel.new("claude-sonnet-5-5", "Claude Sonnet 5.5")
+    assert sonnet.title() == "Claude Sonnet 5.5" && sonnet.short_title() == "Sonnet 5.5" && sonnet.maker() == "Anthropic"
+    assert AgentModel.new("gpt-5.3-codex", "").title() == "GPT-5.3 Codex"
+    assert pretty("gemini-3.8-flash") == "Gemini 3.8 Flash"
+    assert pretty("claude-opus-4-8") == "Claude Opus 4.8"
+    assert pretty("glm-5p3") == "GLM 5p3"
+    assert AgentModel.base("claude-sonnet-5-5[context=300k,reasoning_effort=high]") == "claude-sonnet-5-5"
+}
+
+test "provider prefixed models group by maker" {
+    let pi = AgentModel.new("anthropic/claude-opus-4-8", "Claude Opus 4.8")
+    assert pi.maker() == "Anthropic" && pi.family() == "claude-opus" && pi.version() == [4, 8]
+    assert AgentModel.new("claude-agent/sonnet", "claude-agent/Sonnet 5.5").short_title() == "Sonnet 5.5"
+    assert AgentModel.new("openai/gpt-6-sol", "").maker() == "OpenAI"
+    assert AgentModel.new("opencode/big-pickle", "").maker() == "Other"
+}
+
+test "effort is read from config options" {
+    let o = options(std.json.Value.parse(r#"{"configOptions":[{"id":"model","category":"model","currentValue":"gpt-5.5"},{"id":"reasoning","category":"thought_level","currentValue":"medium","options":[{"value":"none","name":"None"},{"value":"medium","name":"Medium"},{"value":"extra-high","name":"Extra High"}]},{"id":"fast","category":"model_config","currentValue":"false"}]}"#)?)
+    assert o.current == .Some("gpt-5.5") && o.effort.config_id == "reasoning" && o.effort.current == "medium"
+    assert o.effort.values.map({ v => v.name.clone() }) == ["None", "Medium", "Extra High"]
+    let lone = options(std.json.Value.parse(r#"{"configOptions":[{"id":"model","category":"model","currentValue":"gpt-5.5"}]}"#)?)
+    assert lone.current.is_some() && lone.effort.values.is_empty()
+}
+
+test "models come from settings or the model list" {
+    let o = options(std.json.Value.parse(r#"{"configOptions":[{"id":"model","category":"model","currentValue":"openai/gpt-5.5","options":[{"value":"claude-agent/sonnet","name":"claude-agent/Sonnet 5.5"},{"group":"openai","name":"OpenAI","options":[{"value":"openai/gpt-5.5","name":"openai/GPT-5.5"}]}]},{"id":"mode","category":"mode","currentValue":"build","options":[{"value":"build","name":"Build"},{"value":"plan","name":"Plan"}]}]}"#)?)
+    assert o.models.map({ m => m.id.clone() }) == ["claude-agent/sonnet", "openai/gpt-5.5"]
+}
+
+test "only the first model setting supplies choices and only direct choices supply descriptions" {
+    let c = options(std.json.Value.parse(r#"{"configOptions":[{"category":"model","id":"pick","currentValue":"one","options":[{"value":"one","description":"first"},{"options":[{"value":"two","description":"nested"}]}]},{"id":"model","currentValue":"three","options":[{"value":"three"}]}]}"#)?)
+    assert c.model_id == "pick" && c.current == .Some("one")
+    assert c.models == [AgentModel { detail: "first", ..AgentModel.new("one", "one") }, AgentModel.new("two", "two")]
+}

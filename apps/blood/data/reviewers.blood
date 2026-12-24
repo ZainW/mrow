@@ -1,0 +1,109 @@
+namespace data.reviewers
+
+priv const SHOWN: u64 = 50
+
+/// How many people the forge gives for one search: a full page may leave some out.
+pub const PEOPLE_PAGE: u64 = 100
+
+@derive(Eq, Show, std.Json)
+pub struct Favourites {
+    pub people: Vec<data.Person> = [],
+    @std.Json(rename: "default")
+    priv chosen: Option<str> = .None,
+}
+
+pub fn Favourites.new() -> Favourites { Favourites {} }
+
+priv fn same(a: str, b: str) -> bool { a.eq_ignore_ascii_case(b) }
+
+priv fn find(people: [data.Person], username: str) -> Option<data.Person> {
+    for i in 0..people.len() {
+        if same(people[i].username, username) { return .Some(people[i].clone()) }
+    }
+    .None
+}
+
+pub fn scope_of(item: data.MergeRequest, prefs: data.Prefs) -> str {
+    let host: str = item.tool().host(prefs.tools())
+    if same(host, item.forge.default_host()) { host = "" }
+    "${item.forge.raw()}:$host"
+}
+
+pub fn could_ask(item: data.MergeRequest) -> bool { item.is_open() && item.reviewers.is_empty() }
+
+pub fn complete(pool: [data.Person]) -> bool { pool.len() < PEOPLE_PAGE }
+
+pub fn Favourites.has(f: Favourites, username: str) -> bool { find(f.people, username) is .Some(_) }
+
+pub fn Favourites.toggle(mut f: Favourites, person: data.Person) {
+    if !f.has(person.username) {
+        f.people.push(person.clone())
+        return
+    }
+    let gone: str = person.username.clone()
+    f.people = f.people.filter({ p => !same(p.username, gone) })
+    if same(f.chosen ?? "", gone) { f.chosen = .None }
+}
+
+pub fn Favourites.merge(mut f: Favourites, other: Favourites) {
+    for person in other.people {
+        if !f.has(person.username) { f.people.push(person.clone()) }
+    }
+    if f.chosen is .None && other.chosen is .Some(d) && f.has(d) { f.chosen = .Some(d.clone()) }
+}
+
+pub fn Favourites.set_default(mut f: Favourites, username: Option<str>) {
+    let found: Option<data.Person> = if username is .Some(u) { find(f.people, u) } else { .None }
+    f.chosen = if found is .Some(p) { .Some(p.username.clone()) } else { .None }
+}
+
+pub fn Favourites.default_person(f: Favourites) -> Option<data.Person> { if f.chosen is .Some(d) { find(f.people, d) } else { .None } }
+
+pub fn Favourites.star(f: Favourites, reviewer: data.Reviewer) -> Option<bool> {
+    if reviewer.kind == .Person { .Some(f.has(reviewer.person.username)) } else { .None }
+}
+
+pub fn Favourites.wanted_for(f: Favourites, item: data.MergeRequest) -> Option<data.Person> {
+    if f.default_person() is .Some(p) && could_ask(item) && !same(p.username, item.author.username) { .Some(p) } else { .None }
+}
+
+pub fn Favourites.default_for(f: Favourites, item: data.MergeRequest, listed: Option<[data.Person]>, searched: Option<[data.Person]>) -> Option<data.Person> {
+    let .Some(wanted) = f.wanted_for(item) else { return .None }
+    if listed is .Some(people) && find(people, wanted.username) is .Some(p) { return .Some(p) }
+    if searched is .Some(people) { find(people, wanted.username) } else { .None }
+}
+
+pub fn Favourites.offer(f: Favourites, pool: [data.Person], complete: bool, query: str, taken: |data.Person| -> bool) -> Vec<data.Person> {
+    let words = data.split_whitespace(data.lowercase(query))
+    let ranked: Vec<data.Person> = []
+    for favourite in f.people {
+        if find(pool, favourite.username) is .Some(p) { ranked.push(p) } else if !complete { ranked.push(favourite.clone()) }
+    }
+    for i in 0..pool.len() {
+        if !f.has(pool[i].username) { ranked.push(pool[i].clone()) }
+    }
+    let out: Vec<data.Person> = []
+    for person in ranked {
+        if out.len() == SHOWN { break }
+        let hay: str = "${data.lowercase(person.name)} ${data.lowercase(person.username)}"
+        let wanted: bool = !taken(person)
+        for word in words { wanted = wanted && hay.contains(word) }
+        if wanted { out.push(person.clone()) }
+    }
+    out
+}
+
+pub fn of(item: data.MergeRequest, prefs: data.Prefs) -> Favourites { prefs.favourite_reviewers.lookup(scope_of(item, prefs)) ?? Favourites {} }
+
+pub fn set_default(mut prefs: data.Prefs, scope: str, username: Option<str>) {
+    let .Some(favourites) = prefs.favourite_reviewers.lookup(scope) else { return }
+    favourites.set_default(username)
+    prefs.favourite_reviewers.insert(scope.clone(), favourites)
+}
+
+pub fn toggle(mut prefs: data.Prefs, item: data.MergeRequest, person: data.Person) {
+    let key: str = scope_of(item, prefs)
+    let favourites = prefs.favourite_reviewers.lookup(key) ?? Favourites {}
+    favourites.toggle(person)
+    if favourites.people.is_empty() { let _ = prefs.favourite_reviewers.remove(key) } else { prefs.favourite_reviewers.insert(key, favourites) }
+}

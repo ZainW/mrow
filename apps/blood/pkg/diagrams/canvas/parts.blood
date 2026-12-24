@@ -1,0 +1,111 @@
+namespace diagrams
+
+@derive(Eq)
+priv enum PieceId {
+    Index(Kind, u64)
+    Key(Kind, str)
+}
+
+pub struct Names {
+    priv nodes: Vec<str> = []
+    priv edges: Vec<str> = []
+    priv frames: Vec<str> = []
+}
+
+priv fn part_name(names: [str], i: u64) -> str {
+    if i < names.len() { names[i].clone() } else { "#$i" }
+}
+
+pub fn Names.new(nodes: Vec<str>, edges: [Edge], frames: Vec<str>) -> Names {
+    let seen: Map<(u64, u64), u64> = []
+    let names: Vec<str> = Vec.with_capacity(edges.len())
+    for e in edges {
+        let pair = (e.from, e.to)
+        let n = seen.lookup(pair) ?? 0
+        seen.insert(pair, n + 1)
+        let name = "${part_name(nodes, e.from)}>${part_name(nodes, e.to)}"
+        if n > 0 { name.push("~$n") }
+        names.push(move name)
+    }
+    Names { nodes: nodes.clone(), edges: names, frames: frames.clone() }
+}
+
+priv struct Mark {
+    priv op: u64 = 0
+    priv label: u64 = 0
+    priv part: Option<PieceId> = .None
+}
+
+pub fn Canvas.part(mut c: Canvas, part: Option<PieceId>) {
+    c.marks.push(Mark { op: c.ops.len(), label: c.labels.len(), part: part.clone() })
+}
+
+pub fn Canvas.current_part(c: Canvas) -> Option<PieceId> {
+    if c.marks.is_empty() { return .None }
+    c.marks[c.marks.len() - 1].part.clone()
+}
+
+priv fn kind_prefix(kind: Kind) -> str {
+    match kind {
+        .Node => "n:",
+        .Edge => "e:",
+        .Frame => "g:"
+    }
+}
+
+pub fn Canvas.part_key(c: Canvas, part: PieceId) -> (str, Kind) {
+    match part {
+        .Index(k, i) => {
+            let name = match k {
+                .Node => part_name(c.names.nodes, i),
+                .Edge => part_name(c.names.edges, i),
+                .Frame => part_name(c.names.frames, i)
+            }
+            ("${kind_prefix(k)}$name", k)
+        },
+        .Key(k, name) => ("${kind_prefix(k)}$name", k)
+    }
+}
+
+priv fn pieces(mut c: Canvas, origin: Point, pad: f32) -> Vec<Part> {
+    let out: Vec<Part> = Vec.with_capacity(c.marks.len() + 1)
+    let seen: Map<str, u64> = []
+    let rest_labels: u64 = 0
+    let rest_runs: u64 = 0
+    c.part(.None)
+    let start = Mark {}
+    let marks = std.mem.take(mut c.marks)
+    for end in move marks {
+        if start.op == end.op && start.label == end.label {
+            start = end
+            continue
+        }
+        let key = if start.part is .Some(p) {
+            c.part_key(p).0
+        } else {
+            rest_runs += 1
+            if rest_runs == 1 { "shape" } else { "shape$rest_runs" }
+        }
+        let n = seen.lookup(key) ?? 0
+        seen.insert(key.clone(), n + 1)
+        if n > 0 { key.push("~$n") }
+        for i in start.label..end.label {
+            c.labels[i].key = if start.part.is_some() {
+                "$key.t${i - start.label}"
+            } else {
+                rest_labels += 1
+                "t${rest_labels - 1}"
+            }
+        }
+        let b = canvas_path_bounds(c.ops.view_of()[start.op..end.op], origin, pad, 1.0)
+        if b.x0 <= b.x1 {
+            out.push(Part {
+                key, first: start.op, count: end.op - start.op,
+                at: pt(b.x0, b.y0),
+                size: Size { width: (b.x1 - b.x0).max(1.0), height: (b.y1 - b.y0).max(1.0) }
+            })
+        }
+        start = end
+    }
+    out
+}

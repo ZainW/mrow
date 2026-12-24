@@ -1,0 +1,73 @@
+namespace diagrams
+
+pub const MAX_ITEMS: u64 = 400
+pub const MAX_ITEMS_CEILING: u64 = 1500
+pub const MAX_DEPTH: u64 = 8
+
+@derive(Copy, Eq, Show)
+pub enum Hover { Off, Edges, Neighbours }
+
+pub struct Style {
+    pub palette: Palette
+    pub hover: Hover = .Edges
+    pub hover_color: Option<Color> = .None
+    pub font: Font = Font {}
+    pub max_items: u64 = MAX_ITEMS
+    pub max_width: f32 = 680.0
+    pub min_scale: f32 = 0.75
+    pub rect_min_width: f32 = 60.0
+    pub rect_min_height: f32 = 36.0
+    pub rect_pad_x: f32 = 14.0
+    pub rect_pad_y: f32 = 8.0
+    pub rect_radius: f32 = 3.0
+    pub node_spacing: f32 = 36.0
+    pub rank_spacing: f32 = 44.0
+}
+
+priv fn hover_of(paint: Style) -> Option<(Hover,Color)> {
+    if paint.hover == .Off { return .None }
+    let text = paint.palette.text
+    let c = paint.hover_color ?? Color { r:text.r,g:text.g,b:text.b,a:0.9 }
+    if c.a > 0.0 { .Some((paint.hover,c)) } else { .None }
+}
+
+priv fn flow_metric(x: f32, limit: f32) -> f32 {
+    if x.is_finite() && x > 0.0 { x.min(limit) } else { 0.0 }
+}
+
+priv fn sanitize_style(style: Style) -> Style {
+    let s = style.clone()
+    s.rect_min_width = flow_metric(s.rect_min_width,4096.0)
+    s.rect_min_height = flow_metric(s.rect_min_height,4096.0)
+    s.rect_pad_x = flow_metric(s.rect_pad_x,1024.0)
+    s.rect_pad_y = flow_metric(s.rect_pad_y,1024.0)
+    s.rect_radius = flow_metric(s.rect_radius,2048.0)
+    s.node_spacing = flow_metric(s.node_spacing,2048.0)
+    s.rank_spacing = flow_metric(s.rank_spacing,2048.0)
+    s.min_scale = if s.min_scale.is_finite() { s.min_scale.max(0.0).min(1.0) } else { 0.75 }
+    s
+}
+
+priv fn room(paint: Style) -> f32 { paint.max_width-32.0-2.0 }
+
+priv fn sanitize_font(font: Font) -> Font {
+    Font {
+        size:if font.size.is_finite() && font.size > 0.0 { font.size.max(0.5).min(1024.0) } else { 13.0 },
+        weight:if font.weight.is_finite() { font.weight.max(0.0).min(1000.0) } else { 400.0 },
+        line_height:if font.line_height.is_finite() && font.line_height > 0.0 { font.line_height.min(4096.0) } else { 0.0 },
+        italic:font.italic
+    }
+}
+
+priv fn title_font(paint: Style) -> Font {
+    let f = sanitize_font(paint.font)
+    f.size += 1.0
+    f.weight = 600.0
+    if f.line_height > 0.0 { f.line_height += 2.0 }
+    sanitize_font(f)
+}
+
+priv fn mono_size(font: Font) -> f32 {
+    let s = sanitize_font(font).size
+    (s-1.0).max(s*0.88).max(0.5)
+}

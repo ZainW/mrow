@@ -1,0 +1,78 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "ansi"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "37743b769c9addf5c6ed0357caede6d6e8979992"
+      hash: "blake3:ca8979b581d13d5e4d6900207460d408e7194457461a60f725422cf2900d4e9d"
+      path: "pkg/ansi"
+    }
+    LockedDep {
+      name: "color"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.21"
+      commit: "37743b769c9addf5c6ed0357caede6d6e8979992"
+      hash: "blake3:9bdfa05218354a7678a0c1d179a5a21208ca0b5abbf75ca21366c11fa6c0e1cf"
+      path: "pkg/color"
+    }
+    LockedDep {
+      name: "image"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.21"
+      commit: "37743b769c9addf5c6ed0357caede6d6e8979992"
+      hash: "blake3:6e666691341a1532843ef5886159b703fc119ce0335d5c1684ff2fca79112ba9"
+      path: "pkg/image"
+    }
+    LockedDep {
+      name: "md"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.21"
+      commit: "37743b769c9addf5c6ed0357caede6d6e8979992"
+      hash: "blake3:8000551fb7a145b8640c3f539965e361a46f0052671ce5c550277136af6657dd"
+      path: "pkg/md"
+      deps: ["ansi"]
+    }
+    LockedDep {
+      name: "tar"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.21"
+      commit: "37743b769c9addf5c6ed0357caede6d6e8979992"
+      hash: "blake3:0793dff2a856bc2dfbad3e01cb8819d193375964300d2e648b3b76d31800b588"
+      path: "pkg/tar"
+    }
+    LockedDep {
+      name: "time"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.21"
+      commit: "37743b769c9addf5c6ed0357caede6d6e8979992"
+      hash: "blake3:07e6293ec9289118054395332d7b0760185d79afdc1d9863e5a6e4c80a34a4ea"
+      path: "pkg/time"
+      caps: [.Fs]
+    }
+    LockedDep {
+      name: "verify"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.21"
+      commit: "37743b769c9addf5c6ed0357caede6d6e8979992"
+      hash: "blake3:dc40d281d9ab28f910596b38fd177a0c8042bfa2a74fbcf88ef51d1455dc1e67"
+      path: "pkg/verify"
+      test_only: true
+    }
+    LockedDep {
+      name: "xml"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.21"
+      commit: "37743b769c9addf5c6ed0357caede6d6e8979992"
+      hash: "blake3:ca2dd77929802bd272f4bb002db52121cb9a962fe95f6949831f1b8f889f070e"
+      path: "pkg/xml"
+    }
+  ]
+}

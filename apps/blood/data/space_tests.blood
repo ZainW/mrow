@@ -1,0 +1,13 @@
+namespace data
+
+test "white space is Unicode's, as Rust's trim has it" {
+    for space in [" ", "\t", "\n", "\u{b}", "\u{85}", "\u{a0}", "\u{1680}", "\u{2003}", "\u{2028}", "\u{202f}", "\u{205f}", "\u{3000}"] {
+        assert is_blank(space) && trim(space).is_empty() && trim("$space$space").is_empty()
+        assert trim("${space}é b$space") == "é b"
+        assert trim_start("${space}é$space") == "é$space"
+        assert trim_end("${space}é$space") == "${space}é"
+        assert split_whitespace("${space}é${space}${space}b") == ["é", "b"]
+    }
+    for text in ["\u{200b}", "\u{feff}", "\u{1f}"] { assert !is_blank(text) && trim(text) == text }
+    assert is_blank("") && split_whitespace(" ").is_empty()
+}

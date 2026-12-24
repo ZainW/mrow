@@ -1,0 +1,354 @@
+namespace diagrams
+
+@derive(Copy, Eq, Show)
+priv enum StateKind { Normal, Start, End, Choice, Bar, Note }
+
+priv struct StateNode {
+    priv id: str
+    priv label: str
+    priv desc: Vec<str> = []
+    priv kind: StateKind = .Normal
+    priv cluster: Option<u64>
+    priv style: NodeStyle = NodeStyle {}
+}
+
+priv struct Composite {
+    priv title: str
+    priv parent: Option<u64>
+    priv r#region: bool = false
+}
+
+priv struct StateDiagram {
+    priv title: Option<str> = .None
+    priv dir: Dir = .Down
+    priv states: Vec<StateNode> = []
+    priv edges: Vec<Edge> = []
+    priv composites: Vec<Composite> = []
+}
+
+@derive(Copy, Eq)
+priv enum StateSide { Left, Right }
+
+priv struct StateNote {
+    priv target: str
+    priv side: StateSide
+    priv text: str = ""
+}
+
+priv struct StateParser {
+    priv d: StateDiagram = StateDiagram {}
+    priv kind: str
+    priv ids: Map<str, u64> = Map.new()
+    priv composite_ids: Map<str, u64> = Map.new()
+    priv stack: Vec<u64> = []
+    priv note: Option<StateNote> = .None
+    priv pseudo_seq: u64 = 0
+    priv descs: u64 = 0
+    priv styles: StyleSheet = StyleSheet {}
+    priv max_items: u64
+    priv limit: Option<Error> = .None
+}
+
+priv fn parse_state(kind: str, header: SourceLine, body: [SourceLine], max_items: u64) -> StateDiagram fails { Error } {
+    let p = StateParser { kind: kind.clone(), max_items }
+    let reader = Reader {}
+    state_line(mut p, mut reader, header)?
+    for line in body { state_line(mut p, mut reader, line)? }
+    if p.note.is_some() { close_state_note(mut p)? }
+    p.ids.for_each { id, i => p.d.states[i].style = p.styles.get(id) }
+    resolve_composites(mut p)
+    if p.d.states.is_empty() { fail reader.no_items(kind) }
+    p.d
+}
+
+priv fn state_budget(mut p: StateParser, count: u64 = 1) -> bool {
+    let used = p.d.states.len() + p.d.edges.len() + p.d.composites.len()
+    if p.limit.is_none() && used + count > p.max_items {
+        p.limit = .Some(item_limit(p.kind, p.max_items))
+    }
+    p.limit.is_none()
+}
+
+priv fn state_scope(p: StateParser) -> Option<u64> {
+    if p.stack.is_empty() { .None } else { .Some(p.stack[p.stack.len() - 1]) }
+}
+
+priv fn state_line(mut p: StateParser, mut reader: Reader, line: SourceLine) fails { Error } {
+    if p.note.is_some() {
+        let text = trim_unicode(line.text)
+        if std.text.eq_ignore_ascii_case(text, "end note") {
+            close_state_note(mut p)?
+        } else {
+            let note = std.mem.take(mut p.note) ?? return
+            note.text.push("\n")
+            note.text.push(text)
+            p.note = .Some(note)
+        }
+        return
+    }
+    for stmt in statements(line.text) {
+        if reader.skip(stmt) { continue }
+        let states = p.d.states.len()
+        let edges = p.d.edges.len()
+        if state_statement(mut p, stmt) { continue }
+        if p.limit is .Some(err) { fail err.clone() }
+        for i in states..p.d.states.len() {
+            let id = p.d.states[i].id
+            if p.ids.lookup(id) == .Some(i) { let _ = p.ids.remove(id) }
+        }
+        p.d.states.truncate(states)
+        p.d.edges.truncate(edges)
+        reader.reject(line.line, stmt)
+    }
+}
+
+priv fn state_statement(mut p: StateParser, s: str) -> bool {
+    if s == "}" {
+        let top = p.stack.pop() ?? return false
+        if p.d.composites[top].r#region { p.stack.truncate(p.stack.len() - 1) }
+        return true
+    }
+    if s == "--" { return state_divide(mut p) }
+    let key = keyword(s)
+    let rest: view str = s[key.len()..]
+    match key {
+        "title" => {
+            if parse_title_rest(s) is .Some(t) { p.d.title = .Some(t) }
+        },
+        "direction" => {
+            let dir = Dir.parse(trim_unicode(rest)) ?? return false
+            if p.stack.is_empty() && p.d.edges.is_empty() { p.d.dir = dir }
+        },
+        "note" | "Note" => return state_note(mut p, trim_unicode(rest)),
+        "hide" | "accTitle" | "accDescr" => {},
+        "classDef" => { let _ = p.styles.class_def(rest) },
+        "class" => { let _ = p.styles.assign_classes(rest) },
+        "style" => { let _ = p.styles.style(rest) },
+        "state" => return state_decl(mut p, trim_unicode(rest)),
+        _ if s.contains("-->") => return state_transition(mut p, s),
+        _ if s.contains(":") => return state_description(mut p, s),
+        _ => return valid_state_id(s) && ensure_state(mut p, s).is_some()
+    }
+    true
+}
+
+priv fn state_decl(mut p: StateParser, rest: str) -> bool {
+    let opens = rest.ends_with("{")
+    let core = if opens { trim_unicode(rest[..rest.len() - 1]).to_owned() } else { rest.clone() }
+    if (try core.find("<<")).ok() is .Some(at) {
+        let suffix: view str = core[at + 2..]
+        if !suffix.ends_with(">>") { return false }
+        let stereo = trim_unicode(suffix[..suffix.len() - 2]).to_owned()
+        let id = trim_unicode(core[..at]).to_owned()
+        if !valid_state_id(id) { return false }
+        let i = ensure_state(mut p, id) ?? return false
+        p.d.states[i].kind = match std.text.ascii_lower_str(stereo) {
+            "choice" => .Choice,
+            "fork" | "join" => .Bar,
+            _ => .Normal
+        }
+        return true
+    }
+    let named = state_name_and_label(core)
+    if opens {
+        if !state_composite_budget(mut p) { return false }
+        // Even an unreadable name opens one, so its brace can't close its parent.
+        let cid = p.d.composites.len()
+        let title = if named is .Some((id, label)) {
+            p.composite_ids.insert(id, cid)
+            label
+        } else { clean_quoted(core) }
+        let parent = state_scope(p)
+        p.d.composites.push(Composite { title, parent })
+        p.stack.push(cid)
+    } else {
+        let .Some((id, label)) = named else { return false }
+        let i = ensure_state(mut p, id) ?? return false
+        p.d.states[i].label = label
+    }
+    true
+}
+
+priv fn state_transition(mut p: StateParser, s: str) -> bool {
+    let arrow = s.find("-->") ?? return false
+    let after = trim_unicode(s[arrow + 3..])
+    let colon = after.find(":") ?? after.len()
+    let label: Option<str> = .None
+    if colon < after.len() {
+        let text = clean_quoted(after[colon + 1..])
+        if !text.is_empty() { label = .Some(text) }
+    }
+    let from = state_endpoint(mut p, trim_unicode(s[..arrow]), true) ?? return false
+    let to = state_endpoint(mut p, trim_unicode(after[..colon]), false) ?? return false
+    if !state_budget(mut p) { return false }
+    p.d.edges.push(Edge { from: from[0], to: to[0], label, end: .Arrow })
+    hold_regions(mut p, from, to)
+    true
+}
+
+priv fn hold_regions(mut p: StateParser, from: [u64], to: [u64]) {
+    let last = from[0]
+    let first = to[0]
+    for i in from { last = std.num.max(last, i) }
+    for i in to { first = std.num.min(first, i) }
+    if last >= first { return }
+    for i in 1..from.len() {
+        if !state_budget(mut p) { return }
+        p.d.edges.push(Edge { from: from[i], to: to[0], line: .Invisible })
+    }
+    for i in 1..to.len() {
+        if !state_budget(mut p) { return }
+        p.d.edges.push(Edge { from: from[0], to: to[i], line: .Invisible })
+    }
+}
+
+priv fn state_description(mut p: StateParser, s: str) -> bool {
+    let colon = s.find(":") ?? return false
+    let id = p.styles.strip_inline(s[..colon]) ?? return false
+    if !valid_state_id(id) { return false }
+    let i = ensure_state(mut p, id) ?? return false
+    let text = clean_quoted(s[colon + 1..])
+    if !text.is_empty() {
+        let max_descs = p.max_items * 4
+        if p.descs >= max_descs {
+            p.limit = .Some(item_limit(p.kind, max_descs, "members"))
+            return false
+        }
+        p.descs += 1
+        p.d.states[i].desc.push(move text)
+    }
+    true
+}
+
+priv fn state_endpoint(mut p: StateParser, raw: str, is_start: bool) -> Option<Vec<u64>> {
+    if raw == "[*]" {
+        if !state_budget(mut p) { return .None }
+        p.pseudo_seq += 1
+        let cluster = state_scope(p)
+        let scope = if cluster is .Some(i) { "Some($i)" } else { "None" }
+        let which = if is_start { "start" } else { "end" }
+        let id = "__pseudo_${which}_${p.pseudo_seq}_$scope"
+        let kind: StateKind = if is_start { .Start } else { .End }
+        p.d.states.push(StateNode { id, label: "", kind, cluster })
+        return .Some([p.d.states.len() - 1])
+    }
+    let id = p.styles.strip_inline(raw)?
+    if !valid_state_id(id) { return .None }
+    if p.composite_ids.lookup(id) is .Some(cid) {
+        let ends = composite_ends(p.d, cid, is_start, [])
+        if !ends.is_empty() { return .Some(ends) }
+    }
+    .Some([ensure_state(mut p, id)?])
+}
+
+// `right of A : text`, or `left of A` opening a note that `end note` closes.
+priv fn state_note(mut p: StateParser, rest: str) -> bool {
+    let colon = rest.find(":") ?? rest.len()
+    let place = trim_unicode(rest[..colon])
+    let (side, start): (StateSide, u64) = if place.is_char_boundary(9) && std.text.eq_ignore_ascii_case(place[..9], "right of ") {
+        (.Right, 9)
+    } else if place.is_char_boundary(8) && std.text.eq_ignore_ascii_case(place[..8], "left of ") {
+        (.Left, 8)
+    } else { return false }
+    let target = trim_unicode(place[start..]).to_owned()
+    if !valid_state_id(target) { return false }
+    if colon < rest.len() {
+        return add_state_note(mut p, target, side, clean_quoted(rest[colon + 1..]))
+    }
+    p.note = .Some(StateNote { target, side })
+    true
+}
+
+priv fn close_state_note(mut p: StateParser) fails { Error } {
+    let note = std.mem.take(mut p.note) ?? return
+    let start: u64 = if note.text.starts_with("\n") { 1 } else { 0 }
+    let text = note.text[start..].clone()
+    if !add_state_note(mut p, note.target, note.side, move text) {
+        if p.limit is .Some(err) { fail err.clone() }
+    }
+}
+
+priv fn add_state_note(mut p: StateParser, target: str, side: StateSide, move text: str) -> bool {
+    let needed: u64 = if p.ids.contains(target) { 2 } else { 3 }
+    if !state_budget(mut p, needed) { return false }
+    let at = ensure_state(mut p, target) ?? return false
+    let cluster = p.d.states[at].cluster
+    let note = p.d.states.len()
+    p.d.states.push(StateNode { id: "__note_$note", label: text, kind: .Note, cluster })
+    let (from, to) = if side == .Left { (note, at) } else { (at, note) }
+    p.d.edges.push(Edge { from, to, line: .Dotted })
+    true
+}
+
+priv fn ensure_state(mut p: StateParser, id: str) -> Option<u64> {
+    let cluster = state_scope(p)
+    if p.ids.lookup(id) is .Some(i) {
+        if p.d.states[i].cluster.is_none() { p.d.states[i].cluster = cluster }
+        return .Some(i)
+    }
+    if !state_budget(mut p) { return .None }
+    let i = p.d.states.len()
+    p.d.states.push(StateNode { id: id.clone(), label: id.clone(), cluster })
+    p.ids.insert(id.clone(), i)
+    .Some(i)
+}
+
+// `"Label" as id`, `Label as id` or a bare `id`.
+priv fn state_name_and_label(core: str) -> Option<(str, str)> {
+    let (id, label) = if core.starts_with("\"") {
+        let end = core.find_from("\"", 1) ?? return .None
+        let rest = trim_unicode(core[end + 1..])
+        if !rest.starts_with("as ") { return .None }
+        (trim_unicode(rest[3..]).to_owned(), clean_quoted(core[..end + 1]))
+    } else if (try core.find(" as ")).ok() is .Some(at) {
+        (trim_unicode(core[at + 4..]).to_owned(), clean_quoted(core[..at]))
+    } else {
+        (trim_unicode(core).to_owned(), clean_quoted(core))
+    }
+    if valid_state_id(id) { .Some((id, label)) } else { .None }
+}
+
+priv fn valid_state_id(s: str) -> bool {
+    for c in s.chars() {
+        if !(c is '_' | '-' | '.') && !std.text.is_alphanumeric(std.text.Char(c)) { return false }
+    }
+    !s.is_empty()
+}
+
+priv fn draw_state(d: StateDiagram, paint: Style, metric: Run -> Size) -> Option<Scene> {
+    let nodes: Vec<DrawNode> = []
+    let ids: Vec<str> = []
+    for s in d.states {
+        let cluster = s.cluster
+        let node: DrawNode = match s.kind {
+            .Start => .Start(cluster),
+            .End => .End(cluster),
+            .Bar => .Bar(cluster),
+            .Choice => .Shape { shape: .Diamond, label: Measured {}, size: pt(28.0, 28.0), cluster, style: s.style.clone() },
+            .Note | .Normal => {
+                let shape: NodeShape = if s.kind == .Note { .Note } else { .Round }
+                let label = if s.desc.is_empty() {
+                    measure_balanced(s.label, paint.font, metric)
+                } else {
+                    let full = s.label.clone()
+                    for desc in s.desc {
+                        full.push("\n")
+                        full.push(desc)
+                    }
+                    measure_balanced(full, paint.font, metric)
+                }
+                let size = node_size(shape, label.size)
+                .Shape { shape, label, size, cluster, style: s.style.clone() }
+            }
+        }
+        nodes.push(move node)
+        ids.push(s.id.clone())
+    }
+    let clusters: Vec<ClusterSpec> = []
+    for c in d.composites { clusters.push(ClusterSpec { title: c.title.clone(), parent: c.parent }) }
+    let names = Names.new(ids, d.edges, [])
+    let spacing = Spacing { node: 34.0, rank: 42.0, cluster: 14.0 }
+    let c = layered_canvas(d.dir, nodes, names.nodes, d.edges, clusters, spacing, paint, metric)?
+    c.names = names
+    c.finish_fit(paint)
+}

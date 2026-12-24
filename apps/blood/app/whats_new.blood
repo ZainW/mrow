@@ -1,0 +1,371 @@
+namespace mrow.whats_new
+
+pub fn launch(mut s: mrow.App, version: str = data.update.VERSION) {
+    if s.fresh { mark_seen(mut s); let _ = std.mem.trim_heap(); return }
+    let seen = s.store.prefs.whats_new_seen
+    if !seen.is_empty() && !data.update.newer(version, seen) { let _ = std.mem.trim_heap(); return }
+    let .Ok(entries) = try data.releases.all() else { s.store.show("Couldn’t read the release notes."); return }
+    if data.releases.due(entries, version, seen, s.fresh) is .Some(e) {
+        present(mut s, start(e,s.now.to_f64()/1.0e9,s.reduced))
+    }
+    let _ = std.mem.trim_heap()
+}
+
+priv fn mark_seen(mut s: mrow.App) {
+    let seen = data.releases.seen_now(s.store.prefs.whats_new_seen)
+    if seen != s.store.prefs.whats_new_seen { s.store.prefs.whats_new_seen = move seen; s.store.settings_changed() }
+}
+
+pub fn show(mut s: mrow.App) {
+    if (try data.releases.all()) is .Ok(entries) && !entries.is_empty() {
+        mrow.settings.close(mut s)
+        present(mut s, start(entries[0],s.now.to_f64()/1.0e9,s.reduced))
+    }
+}
+
+pub struct State {
+    pub stage: mrow.whats_new.demo.Stage = mrow.whats_new.demo.Stage {}
+    pub release: str = ""
+    pub entry: Option<data.releases.Release> = .None
+    pub chapter: u64 = 0
+    pub beat: u64 = 0
+    pub start: f64 = 0.0
+    pub held: Option<f64> = .None
+    pub hovered: bool = false
+    pub away: bool = false
+    pub reduced: bool = false
+    pub first_fill: bool = false
+    pub animate: bool = false
+    pub said: u64 = 0
+}
+
+pub fn continue_id() -> ui.Id { ui.key("root").child("whats-new").child("mid").child("sheet").child("footer").child("buttons").child("whats-new-continue") }
+
+pub fn present(mut app: mrow.App, move t: State) {
+    app.whats_new = .Some(move t)
+    mrow.landing.on(mut app, mrow.MAIN, continue_id(), .Off)
+}
+
+pub fn start(r: data.releases.Release, clock: f64, reduced: bool, still: Option<u64> = .None) -> State {
+    let t = State { release: r.version.clone(), entry: .Some(r.clone()), reduced }
+    if r.hero is .Some(hero) { t.stage = mrow.whats_new.demo.prepare(hero.demo) }
+    if still is .Some(i) {
+        t.hovered = true
+        t.jump(i,clock,true)
+    } else {
+        t.jump(0,clock)
+        // Rune's first frame has no previous offset to animate from.
+        t.first_fill = !reduced
+    }
+    t.repause(clock)
+    t.said = t.chapter
+    move t
+}
+
+pub fn select_version(mut s: mrow.App, version: str) {
+    s.whats_new = .None
+    let .Ok(entries) = try data.releases.all() else { return }
+    if data.releases.entry(entries,version) is .Some(r) && r.hero.is_some() {
+        present(mut s, start(r,0.0,s.reduced))
+    }
+}
+
+priv fn State.demo_kind(t: State) -> Option<data.releases.Demo> {
+    if t.entry is .Some(r) && r.hero is .Some(h) { .Some(h.demo) } else { .None }
+}
+
+pub fn State.repause(mut t: State, clock: f64) {
+    if t.hovered || t.away || t.reduced {
+        t.first_fill = false
+        if t.held.is_none() { t.held = .Some(clock) }
+    } else if t.held is .Some(at) {
+        t.start += clock-at
+        t.held = .None
+    }
+}
+
+priv fn State.jump(mut t: State, i: u64, clock: f64, still: bool = false) {
+    let .Some(d) = t.demo_kind() else { return }
+    let c = mrow.whats_new.demo.chapter(d,i)
+    t.chapter = i
+    t.animate = false
+    t.first_fill = false
+    t.beat = if still { c.still } else { mrow.whats_new.demo.entry(d) }
+    t.start = clock-c.beats[t.beat]
+    if t.held.is_some() { t.held = .Some(clock) }
+}
+
+pub fn State.step(mut t: State, forward: bool, clock: f64) {
+    let .Some(d) = t.demo_kind() else { return }
+    let n = d.chapters().len()
+    let by = if forward { 1u64 } else { n-1 }
+    t.jump((t.chapter+by)%n,clock)
+}
+
+pub fn State.tick(mut t: State, clock: f64) -> (bool,Option<f64>) {
+    t.repause(clock)
+    if t.held.is_some() { return (false,.None) }
+    let .Some(d) = t.demo_kind() else { return (false,.None) }
+    let c = mrow.whats_new.demo.chapter(d,t.chapter)
+    let changed = false
+    if clock-t.start >= c.length-1.0e-6 {
+        t.first_fill = false
+        let n = d.chapters().len()
+        let total = mrow.whats_new.demo.recording(d).0
+        t.start += ((clock-t.start)/total).floor()*total
+        while clock-t.start >= c.length-1.0e-6 {
+            t.start += c.length
+            t.chapter = (t.chapter+1)%n
+            c = mrow.whats_new.demo.chapter(d,t.chapter)
+        }
+        changed = true
+    }
+    let beat = 0u64
+    while beat+1 < c.beats.len() && c.beats[beat+1] <= clock-t.start+1.0e-6 { beat += 1 }
+    changed = changed || beat != t.beat
+    t.beat = beat
+    if changed { t.animate = d == .CommitByCommit || beat == 0 }
+    (changed,.Some(t.start+c.next(beat)))
+}
+
+pub fn State.progress(t: State, clock: f64) -> f32 {
+    let .Some(d) = t.demo_kind() else { return 0.0 }
+    let value = ((t.held ?? clock)-t.start)/mrow.whats_new.demo.chapter(d,t.chapter).length
+    std.num.min(1.0f64,std.num.max(0.0f64,value)).to_f32()
+}
+
+pub fn poll(mut s: mrow.App) -> bool {
+    let .Some(t) = s.whats_new.take() else { return false }
+    t.reduced = s.reduced
+    let (changed,wake) = t.tick(s.now.to_f64()/1.0e9)
+    if t.said != t.chapter {
+        t.said = t.chapter
+        if t.demo_kind() is .Some(d) { s.pending.push(.Announce(mrow.MAIN,d.chapters()[t.chapter].caption.clone())) }
+    }
+    s.whats_new = .Some(move t)
+    if wake is .Some(at) {
+        s.wake_at(std.num.min(s.now+16_666_667,(at*1.0e9).to_u64()))
+        return true
+    }
+    changed
+}
+
+pub fn focus(mut s: mrow.App, focused: bool) {
+    if s.whats_new.take() is .Some(t) {
+        t.away = !focused
+        t.repause(s.now.to_f64()/1.0e9)
+        s.whats_new = .Some(move t)
+    }
+}
+
+@derive(Copy)
+pub enum Msg { Close, Changelog, Pick(u64), Step(bool), Hover(bool) }
+
+pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    let clock = app.now.to_f64()/1.0e9
+    let .Some(t) = app.whats_new.take() else { return }
+    match m {
+        .Close => { mark_seen(mut app); return }
+        .Changelog => fx.push(.Link(data.releases.changelog_url(t.release)))
+        .Pick(i) => if i != t.chapter { t.jump(i,clock); t.animate = !t.reduced }
+        .Step(forward) => t.step(forward,clock)
+        .Hover(inside) => { t.hovered = inside; t.repause(clock) }
+    }
+    app.whats_new = .Some(move t)
+}
+
+priv fn headline() -> kit.Type { kit.serif(27.0,kit.SEMIBOLD).lines(1.15) }
+
+priv fn headline_height(mut v: ui.View<mrow.Msg>, text: str) -> f32 {
+    let ty = headline()
+    let lines = 1u64
+    let space = kit.width_of(mut v," ",ty)-0.2
+    let used = 0.0f32
+    for word in move data.split_whitespace(text) {
+        let size = kit.width_of(mut v,word,ty)-0.2*word.char_count().to_f32()
+        if used>0.0 && used+size>300.0 {
+            lines += 1
+            used = 0.0
+        }
+        used += size+space
+    }
+    lines.to_f32()*ty.line_height()
+}
+
+priv fn title() -> kit.Type { kit.sans(13.0,kit.SEMIBOLD) }
+priv fn body() -> kit.Type { kit.sans(13.0,kit.REGULAR).lines(1.45) }
+priv fn intro() -> kit.Type { kit.sans(13.0,kit.REGULAR).lines(1.5) }
+priv fn also() -> kit.Type { kit.sans(12.0,kit.REGULAR) }
+priv fn height(mut v: ui.View<mrow.Msg>, text: str, ty: kit.Type, width: f32) -> f32 {
+    kit.lay(mut v,text,[],ty,kit.Wrap { width }).height()
+}
+
+priv fn pills(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, t: State, hero: data.releases.Hero, id: u64) {
+    let chapters = hero.demo.chapters()
+    let progress = if t.reduced || t.first_fill { 1.0f32 } else { t.progress(app.now.to_f64()/1.0e9) }
+    v.row("controls",ui.Box { h: .Fixed(28.0),gap: 16.0,align: .Center }) { mut v =>
+        v.row("whats-new-chapters",ui.Box { w: .Hug,gap: 4.0 }) { mut v =>
+            kit.say(mut v,hero.title,0u8,"tab list")
+            for i in 0..chapters.len() {
+                let active = i == t.chapter
+                let st = v.style(ui.Style { radius: 14.0,clip_children: true,bg: .Some(p.hover),hover_bg: .Some(p.selected) })
+                v.row("chapter-$i",ui.Box { style: st,w: .Fixed(84.0),h: .Fixed(28.0),align: .Center,justify: .Center }) { mut v =>
+                    v.press_scale(kit.CHIP_PRESS)
+                    kit.press(mut v,.WhatsNew(id,.Pick(i)),chapters[i].name,if active { ui.SELECTED } else { 0u8 },"tab")
+                    v.position(i+1,chapters.len())
+                    if active {
+                        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0,0.0,84.0*progress,28.0),fill: p.accent_soft })
+                    }
+                    kit.label(mut v,"name",chapters[i].name,kit.sans(12.0,kit.MEDIUM),if active { p.text } else { p.secondary })
+                    v.decorative()
+                }
+                hover(mut v,id,t.hovered)
+            }
+        }
+        v.row("whats-new-caption",ui.Box { h: .Fixed(20.0),align: .Center }) { mut v =>
+            kit.label(mut v,"caption-${t.chapter}",chapters[t.chapter].caption,kit.sans(13.0,kit.REGULAR),p.secondary)
+        }
+    }
+}
+
+priv fn stage(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, t: State, h: data.releases.Hero, width: f32,id: u64) {
+    let tall = if h.demo == .ReturnVisit { 316.0f32 } else { 284.0f32 }
+    let beat = if t.reduced { mrow.whats_new.demo.chapter(h.demo,t.chapter).still } else { t.beat }
+    v.col("demo",ui.Box { gap: 12.0 }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(p.chrome),radius: 20.0,clip_children: true })
+        v.stack("whats-new-stage",ui.Box { h: .Fixed(tall),style: st,pad: ui.Insets.all(8.0) }) { mut v =>
+            let chapters = h.demo.chapters()
+            kit.say(mut v,"${h.title}: ${chapters[t.chapter].caption}",0u8,"image")
+            v.stack("picture",ui.Box { h: .Fill }) { mut v =>
+                v.decorative()
+                let first = v.decl.id.len()
+                let marks = v.decl.marks.len()
+                let messages = v.msgs.len()
+                let keys = v.decl.keys.len()
+                let shares = v.decl.shares.len()
+                mrow.whats_new.demo.draw(mut v,app,p,t.stage,h.demo,t.chapter,beat,width-16.0,t.animate && !t.reduced)
+                v.unhear_since(marks)
+                for i in marks..v.decl.marks.len() {
+                    let mark = v.decl.marks[i]
+                    if v.decl.msg[mark.node.to_u64()].is_some() { v.decl.marks[i].value_len = 0u32 }
+                }
+                for i in first..v.decl.id.len() { v.decl.msg[i] = .None }
+                v.decl.keys.truncate(keys)
+                v.decl.shares.truncate(shares)
+                v.msgs.truncate(messages)
+            }
+        }
+        pills(mut v,app,p,t,h,id)
+    }
+    hover(mut v,id,t.hovered)
+}
+
+priv fn hover(mut v: ui.View<mrow.Msg>, id: u64, inside: bool) {
+    v.on_input { move e =>
+        match e.kind {
+            .Move if !inside => ui.Reply.Send(mrow.Msg.WhatsNew(id,.Hover(true)))
+            .Leave if inside => ui.Reply.Send(mrow.Msg.WhatsNew(id,.Hover(false)))
+            _ => ui.Reply.Pass
+        }
+    }
+}
+
+priv fn card(app: mrow.App, mut v: ui.View<mrow.Msg>, p: kit.Pal, f: data.releases.Feature, mac: bool, width: f32, index: u64, id: u64) {
+    let st = v.style(ui.Style { bg: .Some(p.paper),radius: 12.0,border: .Some(p.line),border_w: 1.0 })
+    v.col("feature-$index",ui.Box { style: st,h: .Fill,w: .Fixed(width),pad: ui.Insets.all(6.0),gap: 12.0 }) { mut v =>
+        let well = v.style(ui.Style { bg: .Some(p.well),radius: 6.0,clip_children: true })
+        v.col("picture",ui.Box { style: well,h: .Fixed(72.0),justify: .Center,align: .Center }) { mut v =>
+            v.decorative()
+            visual(mut v,p,f.visual,mac,width-12.0)
+        }
+        v.col("copy",ui.Box { pad: ui.Insets { left: 10.0,right: 10.0,bottom: 10.0 },gap: 4.0 }) { mut v =>
+            mrow.components.prose(mut v,"title",mrow.components.keys(f.title,mac),title(),p.text,width-32.0)
+            mrow.markdown.paragraph(mut v,app,p,"body",mrow.components.keys(f.body,mac),body(),p.secondary,width-32.0,id,true)
+        }
+    }
+}
+
+pub fn view(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) {
+    let .Some(t) = app.whats_new else { return }
+    let .Some(r) = t.entry else { return }
+    let id = layout.window
+    let p = kit.pal_for(app.dark,if app.dark { app.store.prefs.dark_theme } else { app.store.prefs.light_theme })
+    let width = std.num.min(760.0f32,v.vp().w-32.0)-56.0
+    let mac = app.mac_keys
+    let heading = mrow.components.keys(r.headline,mac)
+    let head = 23.0f32+headline_height(mut v,heading)
+    let lead = kit.sans(14.0,kit.SEMIBOLD)
+    if r.hero is .Some(h) {
+        let right = height(mut v,mrow.components.keys(h.title,mac),lead,width-332.0)+7.0+
+            height(mut v,mrow.components.keys(h.body,mac),intro(),width-332.0)
+        head = std.num.max(head,right)
+    }
+    let total = 36.0f32+head
+    if r.hero is .Some(h) { total += if h.demo == .ReturnVisit { 376.0 } else { 344.0 } }
+    let across = if r.features.len() == 4 { 2u64 } else { 3u64 }
+    let rows = (r.features.len()+across-1)/across
+    let heights: Vec<f32> = []
+    for i in 0..rows {
+        let from = i*across
+        let n = std.num.min(across,r.features.len()-from)
+        let copy = (width+12.0)/n.to_f32()-44.0
+        let tall = 0.0f32
+        for j in from..from+n {
+            let f = r.features[j]
+            let h = 110.0f32+height(mut v,mrow.components.keys(f.title,mac),title(),copy)+height(mut v,mrow.components.keys(f.body,mac),body(),copy)
+            tall = std.num.max(tall,h)
+        }
+        heights.push(tall)
+        total += tall+if i == 0 { 20.0 } else { 12.0 }
+    }
+    let text_width = width-99.0-kit.width_of(mut v,"Full Changelog",title())-kit.width_of(mut v,"Continue",title())
+    let notes = 0.0f32
+    for line in r.also {
+        if notes>0.0 { notes += 3.0 }
+        notes += height(mut v,mrow.components.keys(line,mac),also(),text_width)
+    }
+    let footer = std.num.max(30.0f32,notes)+32.0
+    kit.sheet(mut v,p,"whats-new","What’s new in Mrow ${r.version}",760.0,total+footer,mrow.Msg.WhatsNew(id,.Close)) { mut v =>
+        mrow.paging.keys(id, mut v)
+        v.key(.Left,ui.Mods {},.WhatsNew(id,.Step(false)))
+        v.key(.Right,ui.Mods {},.WhatsNew(id,.Step(true)))
+        v.scroll("body",ui.Box { h: .Fill }) { mut v =>
+            v.col("content",ui.Box { gap: 20.0,pad: ui.Insets { top: 12.0,left: 12.0,right: 12.0,bottom: 8.0 } }) { mut v =>
+                v.row("head",ui.Box { gap: 32.0,h: .Fixed(head) }) { mut v =>
+                    v.col("left",ui.Box { w: .Fixed(300.0),gap: 8.0 }) { mut v =>
+                        kit.line(mut v,"version","Mrow ${r.version}",kit.mono(12.0,kit.MEDIUM),p.tertiary,.Fill)
+                        mrow.detail.tracked(mut v,"headline",heading,headline(),p.text,300.0,-0.2)
+                    }
+                    if r.hero is .Some(h) {
+                        v.col("hero",ui.Box { gap: 6.0,pad: ui.Insets { top: 1.0 } }) { mut v =>
+                            mrow.components.prose(mut v,"title",mrow.components.keys(h.title,mac),lead,p.text,width-332.0)
+                            mrow.markdown.paragraph(mut v,app,p,"body",mrow.components.keys(h.body,mac),intro(),p.secondary,width-332.0,id,true)
+                        }
+                    }
+                }
+                if r.hero is .Some(h) { stage(mut v,app,p,t,h,width,id) }
+                if rows>0 {
+                    v.col("cards",ui.Box { gap: 12.0 }) { mut v =>
+                        for i in 0..rows {
+                            let from = i*across
+                            let n = std.num.min(across,r.features.len()-from)
+                            v.row("row-$i",ui.Box { gap: 12.0,h: .Fixed(heights[i]) }) { mut v =>
+                                for j in from..from+n { card(app,mut v,p,r.features[j],mac,(width+12.0)/n.to_f32()-12.0,j,id) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        v.row("footer",ui.Box { h: .Fixed(footer-16.0),align: .Center,pad: ui.Insets { left: 12.0,right: 12.0,top: 16.0 },gap: 24.0 }) { mut v =>
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(-16.0,0.0,width+56.0,1.0),fill: p.line })
+            v.col("also",ui.Box { gap: 3.0 }) { mut v =>
+                for i in 0..r.also.len() { mrow.components.prose(mut v,"also-$i",mrow.components.keys(r.also[i],mac),also(),p.tertiary,text_width) }
+            }
+            v.row("buttons",ui.Box { gap: 8.0,w: .Hug }) { mut v =>
+                mrow.components.action_button(mut v,p,"whats-new-changelog",kit.ActionButton { title: "Full Changelog",glyph: .Some(kit.icons.ARROW_UP_RIGHT) },.WhatsNew(id,.Changelog))
+                mrow.components.action_button(mut v,p,"whats-new-continue",kit.ActionButton { title: "Continue",prominent: true },.WhatsNew(id,.Close))
+            }
+        }
+    }
+}

@@ -1,0 +1,67 @@
+namespace data.find
+
+priv fn hit(cell: u64,start: u64,end: u64) -> Hit { Hit { cell,range:data.Range { start,end } } }
+
+test "matches ignore case and keep the order of the lines" {
+    let lines = ["    cursor: Cursor,", "fn advance(&mut self) {", "", "    self.CURSOR.next()"]
+    assert hits(lines,"cursor").hits == [hit(0,4,10),hit(0,12,18),hit(3,9,15)]
+    assert hits(lines,"CuRsOr").hits.len() == 3
+    assert hits(lines,"").hits.is_empty() && hits(lines,"ledger").hits.is_empty()
+}
+
+test "matches fold accents the query leaves out and stay on char boundaries" {
+    let lines = ["// Łódź, café", "naïve"]
+    assert hits(lines,"lodz").hits == [hit(0,3,10)]
+    assert hits(lines,"cafe").hits == [hit(0,12,17)]
+    assert hits(lines,"naive").hits == [hit(1,0,6)]
+    assert hits(["cafe"],"café").hits.is_empty()
+    for h in hits(lines,"o").hits { assert lines[h.cell].is_char_boundary(h.range.start) && lines[h.cell].is_char_boundary(h.range.end) }
+}
+
+test "a search stops at its limit and says there were more" {
+    let lines = Vec.filled(10,"aaaa")
+    let some = hits(lines,"a",7)
+    assert some.more && some.hits.len() == 7 && some.hits[6] == hit(1,2,3)
+    let all = hits(lines,"a",40)
+    assert !all.more && all.hits.len() == 40
+}
+
+test "stepping wraps at both ends" {
+    assert step(.Some(0),3,true) == .Some(1)
+    assert step(.Some(2),3,true) == .Some(0)
+    assert step(.Some(0),3,false) == .Some(2)
+    assert step(.None,3,true) == .Some(0) && step(.None,3,false) == .Some(2)
+    assert step(.Some(0),1,true) == .Some(0)
+    assert step(.Some(4),0,true).is_none() && step(.Some(9),3,false) == .Some(2)
+}
+
+test "the status counts from one and says when nothing matches" {
+    assert status("",.None,0,false) == ""
+    assert status("x",.None,0,false) == "No matches"
+    assert status("x",.Some(2),17,false) == "3 of 17"
+    assert status("x",.Some(0),5000,true) == "1 of 5,000+"
+    assert status("x",.None,1234567,false) == "0 of 1,234,567"
+}
+
+test "graphemes stay whole and a partial ligature expands to its source" {
+    let f = Fold {}
+    assert hits(["ßﬁ"],"s").hits == [hit(0,0,2)]
+    assert f.contains("Straße", " STRASSE ") && f.contains("ﬁ","i")
+    assert f.contains("Việt", "viet") && f.contains("ＡＰＩ", "api") && f.contains("ｶﾞ","ガ")
+    assert f.contains("café","café") && f.contains("각","각")
+    assert !f.contains("👩‍💻","👩") && !f.contains("ガ","カ")
+    assert f.contains("İ","i") && f.contains("İ","i")
+}
+
+test "folded search agrees with Rune across languages" {
+    provide { std.sys.Host } {
+        let cases = std.json.decode<Vec<Vec<str>>>(std.sys.Fs.read_text("data/testdata/find.json")?)?
+        assert cases.len() == 114
+        for row in cases {
+            // Rune folds these two their own way when asked. Mrow never asks, in either app.
+            if row[2] is "tr" | "az" { continue }
+            let got = data.text_tests.ranges_json((Fold {}).find(row[0],row[1]))
+            assert "${row[0]} ${row[1]} $got" == "${row[0]} ${row[1]} ${row[3]}"
+        }
+    }
+}

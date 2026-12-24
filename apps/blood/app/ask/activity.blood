@@ -1,0 +1,202 @@
+namespace mrow.ask
+
+priv fn duration(seconds: f64) -> str {
+    let whole = std.f64.round(seconds).to_i64()
+    if whole < 60 { "${whole}s" } else { "${whole / 60}m ${whole % 60}s" }
+}
+
+priv fn capital(text: str) -> str {
+    if text.is_empty() { return "" }
+    let i = kit.next_boundary(text, 0)
+    "${std.text.upper(text[..i])}${text[i..]}"
+}
+
+priv fn short(path: str) -> str {
+    let i = path.rfind("/") ?? path.len()
+    if i < path.len() { path[i + 1..].clone() } else { path.clone() }
+}
+
+priv fn shorten(text: str) -> str {
+    let words: Vec<str> = []
+    for word in text.split(" ") { words.push(if word.starts_with("\"") { word.clone() } else { short(word) }) }
+    std.text.join(words, " ")
+}
+
+pub fn split_title(title: str) -> (str, str) {
+    let words = title.splitn(" ", 2)
+    let first = words[0]
+    if first.is_empty() { return ("", shorten(title)) }
+    let i: u64 = 0
+    while i < first.len() {
+        if !std.text.is_alphabetic(std.text.decode_char(first, i).c) { return ("", shorten(title)) }
+        i = kit.next_boundary(first, i)
+    }
+    (capital(first), if words.len() == 2 { shorten(words[1]) } else { "" })
+}
+
+priv fn live_label(last: ask.Entry) -> str {
+    let .Tool { kind, done: .None } = last.kind else { return "Thinking" }
+    let rest = split_title(last.text).1
+    match kind {
+        "read" => if rest.is_empty() { "Reading" } else { "Reading $rest" }
+        "search" => if rest.is_empty() { "Searching the code" } else { "Searching $rest" }
+        "fetch" => "Fetching $rest"
+        "edit" if !rest.is_empty() => "Editing $rest"
+        "execute" => {
+            let line = last.text.lines().get_cloned(0) ?? ""
+            "Running ${line.strip_prefix("Run ") ?? line}"
+        }
+        _ => last.text.clone()
+    }
+}
+
+pub fn summary(steps: [ask.Entry]) -> str {
+    let refused = Set.new<str>()
+    for step in steps {
+        if step.kind == .Declined && step.tool_id is .Some(id) { let _ = refused.insert(id.clone()) }
+    }
+    let reads: Vec<str> = []
+    let counts: [u64; 6] = [0; 6]
+    let thinking = 0.0f64
+    let thought = false
+    for step in steps {
+        match step.kind {
+            .Thought => { thought = true; thinking += step.finished - step.started }
+            .Tool { kind, .. } => {
+                if step.tool_id is .Some(id) && refused.contains(id) { continue }
+                match kind {
+                    "read" => reads.push(split_title(step.text).1.splitn(" ", 2)[0].clone())
+                    "search" => counts[0] += 1
+                    "fetch" => counts[1] += 1
+                    "edit" | "delete" | "move" => counts[2] += 1
+                    "execute" => counts[3] += 1
+                    _ => counts[4] += 1
+                }
+            }
+            .Declined => counts[5] += 1
+            _ => {}
+        }
+    }
+    let parts: Vec<str> = []
+    if thought { parts.push(if thinking >= 1.0 { "thought for ${duration(thinking)}" } else { "thought" }) }
+    if reads.len() == 1 && !reads[0].is_empty() { parts.push("read ${reads[0]}") }
+    else if !reads.is_empty() { parts.push("read ${reads.len()} files") }
+    let phrases = [("searched the code", "searched # times"), ("fetched 1 page", "fetched # pages"),
+        ("made 1 change", "made # changes"), ("ran 1 command", "ran # commands"),
+        ("used 1 tool", "used # tools"), ("declined 1 request", "declined # requests")]
+    for i in 0..counts.len() {
+        if counts[i] > 0 { parts.push(if counts[i] == 1 { phrases[i].0.clone() } else { phrases[i].1.replace("#", "${counts[i]}") }) }
+    }
+    if parts.len() <= 2 { return capital(std.text.join(parts, " and ")) }
+    let last = parts.pop() ?? ""
+    capital("${std.text.join(parts, ", ")}, and $last")
+}
+
+priv fn verb(turn: Option<f64>) -> str {
+    let verbs = ["Thinking", "Pondering", "Considering", "Mulling", "Reviewing", "Cogitating", "Deliberating", "Puzzling"]
+    verbs[((((turn ?? 0.0).to_i64() % 8) + 8) % 8).to_u64()].clone()
+}
+
+priv fn elapsed(s: mrow.App, p: kit.Pal, chat: ask.Chat, stoppable: bool, mut v: ui.View<mrow.Msg>) {
+    let .Some(start) = chat.turn_started else { return }
+    let seconds = std.f64.floor(ask.unix_seconds(s.wall) - start)
+    if seconds < 1.0 { return }
+    let ty = kit.sans(12.0, 400.0).tabular()
+    let time = duration(seconds)
+    v.row("elapsed", ui.Box { w: .Hug, align: .Center, gap: 5.0 }) { mut v =>
+        kit.label(mut v, "time", if stoppable { "$time ·" } else { time }, ty, p.tertiary)
+        if stoppable {
+            kit.keycaps(mut v, p, "escape", ["Esc"], false)
+            kit.label(mut v, "stop", "to stop", ty, p.tertiary)
+        }
+    }
+}
+
+priv fn activity(s: mrow.App, p: kit.Pal, chat: ask.Chat, first: At, end: At, live: bool, width: f32, mut v: ui.View<mrow.Msg>) {
+    let key = "${chat.id}|${first.id}"
+    let open = s.ask_open.contains(key)
+    let why = if open { "Hide the steps" } else { "Show the steps" }
+    let label = if live { live_label(chat.entries[end.index]) } else { summary(chat.entries[first.index..end.index + 1]) }
+    v.row("act-${first.id}-trigger", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        kit.press(mut v, message(.Toggle(key.clone())), label, if open { ui.EXPANDED } else { 0u8 }, why)
+        v.on_key(.Space, ui.Mods {}, message(.Toggle(key.clone())))
+        v.row("title", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+            if live { spark(s, p, 12.0, true, mut v) }
+            let ty = kit.sans(13.0, 400.0)
+            let room = std.num.max(1.0f32, width - (if live { 144.0 } else { 20.0 }))
+            v.row("words", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                kit.line(mut v, "label", label, ty, p.secondary, .Fixed(std.num.min(room, kit.width_of(mut v, label, ty))))
+                if live { elapsed(s, p, chat, true, mut v) }
+            }
+        }
+        kit.icon(mut v, "arrow", if open { kit.icons.CHEVRON_DOWN } else { kit.icons.CHEVRON_RIGHT }, 9.0, p.tertiary)
+    }
+    help(s, mut v, why)
+    if !open { return }
+    v.col("steps-${first.id}", ui.Box { pad: ui.Insets { top: 10.0 }, gap: 10.0 }) { mut v =>
+        v.name(label)
+        v.describe(0u8, "region")
+        for i in first.index..(end.index + 1) {
+            let step = chat.entries[i]
+            if !is_step(step) { continue }
+            let failed = step.kind is .Declined | .Tool { done: .Some(false), .. }
+            let glyph = match step.kind {
+                .Thought => kit.icons.BRAIN
+                .Declined => kit.icons.EXCLAIM_CIRCLE
+                .Tool { kind, .. } => match kind {
+                    "read" => kit.icons.DOC_ARROW
+                    "search" => kit.icons.SEARCH
+                    "fetch" => kit.icons.OPEN_EXTERNAL
+                    "execute" => kit.icons.TERMINAL
+                    "edit" | "delete" | "move" => kit.icons.PENCIL_SQUARE
+                    _ => kit.icons.CPU
+                }
+                _ => kit.icons.PLAIN_CIRCLE
+            }
+            v.row("step-${step.id}", ui.Box { gap: 9.0, min_h: 18.0 }) { mut v =>
+                v.col("gutter", ui.Box { w: .Fixed(16.0), h: .Fill, align: .Center, gap: 5.5, pad: ui.Insets { top: 3.5 } }) { mut v =>
+                    kit.icon(mut v, "glyph", glyph, 11.0, if failed { p.red } else { p.tertiary })
+                    if i < end.index {
+                        let rule = v.style(ui.Style { bg: .Some(p.line) })
+                        v.rect("rule", ui.Box { w: .Fixed(1.0), h: .Fill, style: rule })
+                    }
+                }
+                match step.kind {
+                    .Thought => thought(s, p, chat.id, step, live && i == end.index, width - 25.0, mut v)
+                    .Tool { done, .. } => {
+                        let (word, rest) = split_title(step.text)
+                        let line = if rest.is_empty() { word.clone() } else { "$word  $rest" }
+                        let spans = [kit.Span { from: 0, to: word.len(), ty: kit.sans(12.0, kit.MEDIUM), color: p.secondary }]
+                        let wrap = kit.Wrap { width: width - (if done.is_none() { 40.0 } else { 25.0 }), max_lines: 2u32 }
+                        v.row("tool", ui.Box { gap: 5.0, align: .Center, min_h: 18.0 }) { mut v =>
+                            let _ = kit.para_with(mut v, "line", line, spans, kit.mono(12.0, 400.0), p.tertiary, wrap)
+                            if done.is_none() { kit.spinner(mut v, "spinner", 10.0, p.text) }
+                        }
+                    }
+                    _ => { let _ = kit.para(mut v, "declined", "${step.text}: not allowed in Mrow", kit.sans(12.0, 400.0), p.secondary, width - 25.0) }
+                }
+            }
+        }
+    }
+}
+
+priv fn thought(s: mrow.App, p: kit.Pal, id: str, step: ask.Entry, live: bool, width: f32, mut v: ui.View<mrow.Msg>) {
+    let seconds = step.finished - step.started
+    let title = if live { "Thinking…" } else if seconds >= 1.0 { "Thought for ${duration(seconds)}" } else { "Thought" }
+    let key = "$id|thought-${step.id}"
+    let whole = s.ask_open.contains(key)
+    let body = data.trim(step.text)
+    v.col("thought", ui.Box { gap: 4.0 }) { mut v =>
+        v.row("title", ui.Box { h: .Fixed(18.0), align: .Center }) { mut v =>
+            kit.label(mut v, "text", title, kit.sans(12.0, kit.MEDIUM), p.secondary)
+        }
+        selectable(s, p, mut v, "body", body, kit.sans(12.0, 400.0).lines(1.45), p.tertiary, width, if whole { 0u32 } else { 4u32 })
+        if std.text.char_count(body) > 280 {
+            let text = if whole { "Show less" } else { "Show all" }
+            v.row("show-${step.id}", ui.Box { w: .Hug }) { mut v =>
+                kit.press(mut v, message(.Toggle(key.clone())), text, if whole { ui.EXPANDED } else { 0u8 }, "")
+                kit.label(mut v, "more", text, kit.sans(12.0, kit.MEDIUM), p.accent)
+            }
+        }
+    }
+}

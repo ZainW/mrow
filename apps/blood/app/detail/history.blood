@@ -1,0 +1,60 @@
+namespace mrow.detail.history
+
+pub const LIMIT: u64 = 16
+
+@derive(Eq)
+pub struct Place {
+    pub tab: mrow.detail.Tab
+    pub y: f32
+    pub commits: bool = false
+    pub range: Option<data.analysis.Range> = .None
+    pub hunk: Option<(u64, u64)> = .None
+}
+
+pub struct State { pub past: Map<str, Vec<Place>> = Map.new<str, Vec<Place>>() }
+
+pub fn State.push(mut s: State, id: str, place: Place) {
+    let i = s.past.ensure_default(id.clone())
+    s.past.with_value_mut(i) { mut past =>
+        if past.is_empty() || past[past.len() - 1] != place {
+            if past.len() == LIMIT {
+                past.reverse()
+                let _ = past.try_pop()
+                past.reverse()
+            }
+            past.push(place.clone())
+        }
+    }
+}
+
+pub fn remember(mut app: mrow.App) {
+    let .Some(id) = app.store.selected_id.clone() else { return }
+    let tab = app.tab(id)
+    let .Some(scroll) = app.pages.scroll(id, tab) else { return }
+    let changes = tab == .Changes
+    let y = if changes && mrow.detail.kit_diff.offset(app, id) is .Some(down) { down } else { scroll.y() }
+    let range: Option<data.analysis.Range> = if app.store.compared is .Some(r) && r.id == id { .Some(r.clone()) } else { .None }
+    let hunk: Option<(u64, u64)> = if changes && mrow.detail.hunks.current(app) is .Ok(h) { .Some(h) } else { .None }
+    app.review_history.push(id, Place { tab, y, commits: changes && app.store.prefs.commits_mode, range, hunk })
+}
+
+pub fn unavailable(app: mrow.App) -> Option<str> {
+    let .Some(id) = app.store.selected_id else { return .Some("Open a review first.") }
+    if app.review_history.past.get_view(id) is .Some(past) && !past.is_empty() { .None }
+    else { .Some("No earlier place in this review.") }
+}
+
+pub fn back(mut app: mrow.App, mut fx: mrow.Fx) {
+    if unavailable(app) is .Some(why) { app.store.show(move why); return }
+    let .Some(id) = app.store.selected_id.clone() else { return }
+    let i = app.review_history.past.ensure_default(id.clone())
+    let last: Option<Place> = .None
+    app.review_history.past.with_value_mut(i) { mut past => last = past.try_pop() }
+    let .Some(place) = move last else { return }
+    if place.tab == .Changes && app.store.prefs.commits_mode != place.commits { mrow.detail.set_commits_mode(mut app, place.commits) }
+    app.store.compared = place.range.clone()
+    mrow.detail.go_untracked(mut app, mut fx, .Tab(place.tab))
+    if place.tab == .Changes { mrow.detail.kit_diff.go(mut app, id, .Offset(place.y)) } else { mrow.detail.land(mut app, id, place.tab, .Offset(place.y), 0.0) }
+    let turns = mrow.detail.turns(app, id)
+    mrow.detail.with_spy(mut app, id) { mut spy => spy.hunks.restore(place.hunk, turns) }
+}

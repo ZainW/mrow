@@ -1,0 +1,107 @@
+namespace diagrams
+
+priv fn code_of(s: str) -> Vec<str> {
+    let run = code_run(s,Font {})
+    let out: Vec<str> = []
+    for span in run.code { out.push(run.text[span.start..span.end].clone()) }
+    out
+}
+
+test "typescript steps read as code as a whole" {
+    for s in [
+        "tokens: readonly Token[]",
+        "map((tok, i) => ...)",
+        "past = tokens.slice(0, i + 1)",
+        "scores = past.map(src => tok.isAmbiguous * src.isWater)",
+        "weights = normalize(scores)",
+        "delta = sum(weights[j] * past[j].isWater)",
+        "{ ...tok, meansRiverEdge: tok.meansRiverEdge + delta }",
+        "unavailableLayer",
+        "fetch()",
+    ] {
+        let run = code_run(s,Font {})
+        assert whole_code(run)
+        assert run.text == s
+    }
+}
+
+test "prose stays prose" {
+    for s in [
+        "Event arrives",
+        "Quiet for 25 s?",
+        "Close stream",
+        "location + project + worktree",
+        "Retry (3x)",
+        "Call fetch()",
+        "x = 1",
+        "e.g. later",
+        "Version 2.5.1",
+        "read / write",
+        "iPhone and macOS",
+        "and/or",
+    ] {
+        assert !whole_code(code_run(s,Font {}))
+    }
+    assert code_of("Event arrives").is_empty()
+    assert code_of("Version 2.5.1").is_empty()
+    assert code_of("iPhone and macOS").is_empty()
+}
+
+test "paths and identifiers inside prose are code" {
+    assert code_of("environment.ts (available)") == ["environment.ts"]
+    assert code_of("local.ts + files.ts (stream, realpath)") == ["local.ts","files.ts"]
+    assert code_of("host.ts ★") == ["host.ts"]
+    assert code_of("Call fetch()") == ["fetch()"]
+    assert code_of("GET /api/users") == ["/api/users"]
+    assert whole_code(code_run("packages/core/src/environment",Font {}))
+    assert whole_code(code_run("workerd.ts",Font {}))
+}
+
+test "backticks mark code and are taken out" {
+    let s = "reads `config.toml` then `init()`"
+    let run = code_run(s,Font {})
+    assert run.text == "reads config.toml then init()"
+    assert code_of(s) == ["config.toml","init()"]
+    assert !whole_code(run)
+    let plain = code_run("`Plain words`",Font {})
+    assert plain.text == "Plain words"
+    assert whole_code(plain)
+    assert code_run("one ` tick",Font {}).text == "one ` tick"
+}
+
+test "non ascii whitespace keeps valid utf8 span offsets" {
+    let s = "Billing API.ts"
+    let run = code_run(s,Font {})
+    assert run.text == s
+    assert code_of(s) == ["API.ts"]
+    assert run.code[0].start == 10
+}
+
+test "code spans keep a monospace size and distinguish inline from whole labels" {
+    let part = code_run("environment.ts (available)",Font {})
+    assert part.code[0].mono_size == 12.0
+    assert !whole_code(part)
+    let whole = code_run("weights = normalize(scores)",Font {})
+    assert whole.code[0].mono_size == 12.0
+    assert whole_code(whole)
+}
+
+test "code keeps explicit spans over guesses and ignores empty pairs alone" {
+    let run = code_run("🍎 file.ts `ω` and `x``y` then `",Font {})
+    assert run.text == "🍎 file.ts ω and xy then `"
+    assert code_of("🍎 file.ts `ω` and `x``y` then `") == ["ω","x","y"]
+    assert !whole_code(code_run("`a``b`",Font {}))
+    assert code_run("``",Font {}).text == "``"
+    assert code_of("``").is_empty()
+}
+
+test "code trims only unmatched brackets and skips malformed paths and identifiers" {
+    assert code_of("See [[[is_valid and read()]].") == ["is_valid","read()"]
+    assert code_of("See Self::new or './a', then (item.ts.") == ["Self::new","./a","item.ts"]
+    assert whole_code(code_run("See 5_x, x__x, 4a::ok, a.js, no//path and x/y",Font {}))
+    assert code_of("See 5_x, x__x, a.js, no//path and x/y").is_empty()
+    assert code_of("See 4a::ok here").is_empty()
+    assert code_of("Using ./x, @a/b, x.d.ts, _.h and host.ini.") == ["./x","@a/b","_.h","host.ini"]
+    assert whole_code(code_run(" Δ[] ",Font {}))
+    assert !whole_code(code_run(" ★[] ",Font {}))
+}

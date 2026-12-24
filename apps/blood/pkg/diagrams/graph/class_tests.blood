@@ -1,0 +1,81 @@
+namespace diagrams
+
+priv fn cls(src: str) -> ClassDiagram fails { Error } {
+    let .Class(c) = parse(src)?.model else { fail .InternalError }
+    c
+}
+
+test "classes members stereotypes namespaces and relations" {
+    let c = cls("""
+        classDiagram
+        direction LR
+        namespace core {
+          class Runtime~S~ {
+            <<struct>>
+            +S state
+            +Scene motion
+            +frame(dt: f64)
+            +update(f)
+          }
+          class El {
+            +key(k)
+            +child(el)
+          }
+        }
+        Runtime "1" *-- "*" El : builds
+        Widget <|.. Button : implements
+        style Runtime fill:#dcf5dc
+        """)?
+    assert c.dir == .Right
+    assert c.namespaces.len() == 1
+    assert c.namespaces[0].title == "core"
+    let rt = c.classes.find { n => n.id == "Runtime" } ?? fail Error.InternalError
+    assert rt.label == "Runtime<S>"
+    assert rt.stereo == .Some("struct")
+    assert rt.fields.len() == 2
+    assert rt.methods.len() == 2
+    assert rt.style.fill.is_some()
+    assert c.edges.len() == 2
+    assert c.edges[0].start == .DiamondFilled
+    assert c.edges[0].label == .Some("1 · builds · *")
+    assert c.edges[1].start == .OpenTriangle
+    let paint = Style.dark()
+    paint.hover = .Off
+    assert draw_class(c, paint, fixed).is_some()
+}
+
+test "class only sources where nothing reads are rejected" {
+    for src in ["classDiagram", "classDiagram\n}", "classDiagram\njust garbage words here"] {
+        assert (try parse(src)).is_err()
+    }
+}
+
+test "class a statement that does not read is skipped with its body" {
+    let open = cls("classDiagram\nclass Open {\n  +x")?
+    assert open.classes[0].fields == ["+x"]
+    let c = cls("classDiagram\njust garbage words here\nclass Bad<<x {\n  +y\n}\nA --> B")?
+    assert (c.classes.map { k => k.id.clone() }) == ["A", "B"]
+    assert c.edges.len() == 1
+}
+
+test "class a skipped block skips the blocks inside it" {
+    // Namespaces don't nest. The inner block's closing brace must not close outer.
+    let c = cls("classDiagram\nnamespace outer {\n  namespace inner {\n    class Hidden {\n      +x\n    }\n  }\n  class Kept\n}")?
+    assert (c.classes.map { k => k.id.clone() }) == ["Kept"]
+    assert c.classes[0].r#namespace == .Some(0)
+}
+
+test "a name ending in one tilde is skipped not sliced" {
+    assert (try parse("classDiagram\nclass A~")).is_err()
+    assert !supported("classDiagram\nclass A~")
+    assert !supported("classDiagram\nclass ~")
+    assert cls("classDiagram\nclass A~~")?.classes[0].label == "A<>"
+    let c = cls("classDiagram\nclass A~\nclass A~T~\nA~ --> B\nB --> C")?
+    let ids = c.classes.map { k => (k.id.clone(), k.label.clone()) }
+    assert ids == [("A", "A<T>"), ("B", "B"), ("C", "C")]
+    assert c.edges.len() == 1
+}
+
+test "class every prefix draws or falls back without panicking" {
+    assert_prefixes_never_panic("classDiagram\n  class A {\n    +i32 x\n    +run()\n  }\n  A --> B : calls", false)
+}

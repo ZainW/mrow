@@ -1,0 +1,1210 @@
+namespace mrow
+
+priv struct Desk { app: App, w: ui.Scene<Msg>, sh: ui.Window }
+
+priv fn desk(scene: str, width: f32, sidebar: f32) -> Desk needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } {
+    let app = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let _ = mrow.scenes.prepare(mut app, scene)?
+    app.dark = true
+    app.sidebar_width = sidebar
+    app.compact_sidebar_width = .Some(sidebar)
+    desk_of(move app, width)?
+}
+
+priv fn desk_of(move app: App, width: f32) -> Desk needs { ui.WindowHost, std.sys.Fs } fails { Invalid } {
+    let sh = ui.Window.open(width, 820.0, "Mrow", .Dark, .Headless { scale: .Scale1x })
+    if !sh.is_open() { fail Invalid { message: "no window" } }
+    let fonts = font_paths()?
+    if !kit.register_fonts(mut sh, fonts.dir, fonts.icons) { fail Invalid { message: "no fonts" } }
+    let d = Desk { app: move app, w: ui.Scene.open<Msg>(256, width, 820.0), sh: move sh }
+    d.w.prefer(.Instant)
+    d.settle()
+    move d
+}
+
+priv fn listed_on(scene: str) -> Desk needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } {
+    let d = desk(scene, 1240.0, 300.0)?
+    d.focus(mrow.sidebar.list_id())
+    move d
+}
+
+priv fn Desk.settle(mut d: Desk) needs { ui.WindowHost } {
+    d.w.invalidate()
+    for _ in 0..6u64 {
+        let _ = poll(mut d.app, d.w.now_ns)
+        input(mut d.w, mut d.app, MAIN, .Tick { now_ns: d.w.now_ns + 16_666_667 })
+        let _ = d.w.step_host_with(d.app, mut d.sh) { s, v => draw(MAIN, s, mut v) }
+        if laid(mut d.app, MAIN, mut d.w) { d.w.invalidate() }
+    }
+}
+
+priv fn Desk.send(mut d: Desk, move ev: ui.Input) needs { ui.WindowHost } {
+    input(mut d.w, mut d.app, MAIN, move ev)
+    d.settle()
+}
+priv fn Desk.key(mut d: Desk, key: ui.KeyIn) needs { ui.WindowHost } { d.send(.Key { key }) }
+priv fn Desk.typed(mut d: Desk, text: str) needs { ui.WindowHost } {
+    for (key, mods) in strokes(text) { d.send(.Key { key, mods }) }
+}
+priv fn Desk.focus(mut d: Desk, id: ui.Id) needs { ui.WindowHost } { d.send(.Focus { id }) }
+priv fn Desk.click(mut d: Desk, r: ui.Rect) needs { ui.WindowHost } {
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    d.send(.Move { x, y })
+    d.send(.Down { x, y })
+    d.send(.Up { x, y })
+}
+priv fn Desk.close(mut d: Desk) needs { ui.WindowHost } {
+    d.w.close()
+    d.sh.close()
+}
+
+priv fn Desk.tree(d: Desk) -> Vec<Element> { tree(d.w, d.app, Options {}).elements }
+priv fn Desk.under(d: Desk, id: ui.Id) -> Vec<Element> {
+    let mark = "#${id.bits}"
+    let out: Vec<Element> = []
+    for e in move d.tree() { if e.path.contains(mark) { out.push(move e) } }
+    out
+}
+priv fn Desk.texts(d: Desk, id: ui.Id) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in move d.under(id) { if e.role == "text" && !e.text.is_empty() { out.push(e.text.clone()) } }
+    out
+}
+priv fn Desk.node(d: Desk, id: ui.Id) -> Option<Element> {
+    let mark = "#${id.bits}"
+    for e in move d.tree() { if e.path.ends_with(mark) { return .Some(move e) } }
+    .None
+}
+priv fn Desk.selected(d: Desk) -> str { d.app.store.selected_id.clone() ?? "" }
+priv fn Desk.requests(d: Desk) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in mrow.sidebar.stops(d.app) { if s is .Request(id) { out.push(id.clone()) } }
+    out
+}
+priv fn Desk.at(d: Desk) -> u64 { d.requests().find_index({ id => id == d.selected() }) ?? 999 }
+priv fn Desk.on_head(d: Desk) -> str {
+    for s in mrow.sidebar.stops(d.app) {
+        if s is .Head(h) && d.w.focused() == mrow.sidebar.row_id(d.app, h.row).child("head") { return h.row.clone() }
+    }
+    ""
+}
+priv fn Desk.head(d: Desk, row: str) -> Element fails { Invalid } {
+    let .Some(e) = d.node(mrow.sidebar.row_id(d.app, row).child("head")) else { fail Invalid { message: "$row has no head" } }
+    move e
+}
+priv fn Desk.option(d: Desk, id: str) -> Element fails { Invalid } {
+    let .Some(e) = d.node(mrow.sidebar.row_id(d.app, id)) else { fail Invalid { message: "$id has no row" } }
+    move e
+}
+priv fn Desk.standing(d: Desk, id: str) -> (u64, u64) {
+    let sem = d.w.a11y.curr
+    let .Some(i) = sem.find(mrow.sidebar.row_id(d.app, id)) else { return (0, 0) }
+    (sem.nodes[i].pos_in_set, sem.nodes[i].set_size)
+}
+priv fn Desk.heard_under(d: Desk, id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let sem = d.w.a11y.curr
+    for e in move d.under(mrow.sidebar.row_id(d.app, id)) {
+        for n in sem.nodes { if e.path.ends_with("#${n.id.bits}") && n.role is .Label { out.push(e.text.clone()) } }
+    }
+    out
+}
+priv fn Desk.in_view(d: Desk) -> bool { d.shows(d.selected()) }
+priv fn Desk.shows(d: Desk, id: str) -> bool {
+    let .Some(list) = d.w.rect_of(mrow.sidebar.list_id()) else { return false }
+    let .Some(row) = d.w.rect_of(mrow.sidebar.row_id(d.app, id)) else { return false }
+    row.y >= list.y - 0.5 && row.y + row.h <= list.y + list.h + 0.5
+}
+
+priv fn long() -> Desk needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } { more(20)? }
+
+priv fn more(many: i64) -> Desk needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } {
+    let app = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let _ = mrow.scenes.prepare(mut app, "snoozed-folded")?
+    let .Some(found) = app.store.selected() else { fail Invalid { message: "no review" } }
+    let first = found.to_owned()
+    let out: Vec<data.MergeRequest> = []
+    for n in 0..many {
+        let one = first.clone()
+        one.iid = "9$n"
+        one.id = "${first.id}-$n"
+        one.title = "Ledger paging, part $n"
+        one.requested_at = first.requested_at.plus(-(n + 9) * data.DAY_MS)
+        out.push(move one)
+    }
+    for one in move out { app.store.accounts[0].open.push(move one) }
+    let d = desk_of(move app, 1240.0)?
+    d.focus(mrow.sidebar.list_id())
+    move d
+}
+
+test "the keys stand on what the store steps through" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for scene in ["to-review", "waiting", "snoozed", "mine", "mine-open", "mine-snoozed"] {
+            let d = listed_on(scene)?
+            let visible: Vec<str> = []
+            for p in d.app.store.visible_items(d.app.wall) { visible.push(d.app.store.at(p).id.clone()) }
+            assert !visible.is_empty()
+            assert d.requests() == visible
+            d.close()
+        }
+        let d = long()?
+        assert d.requests() == [d.app.store.at(p).id.clone() for p in d.app.store.visible_items(d.app.wall)]
+        d.close()
+    }
+}
+
+test "home end and the paging keys move through a long list and keep the row in view" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = long()?
+        let all = d.requests()
+        assert all.len() >= 20 && d.at() == 0
+        let page = mrow.sidebar.page_rows(d.app)
+        assert page > 1 && page < all.len() - 1
+
+        d.key(.PageDown)
+        assert d.at() == page && d.in_view()
+        d.key(.Down)
+        assert d.at() == page + 1
+        d.key(.Up)
+        d.key(.PageUp)
+        assert d.at() == 0 && d.in_view()
+        d.key(.Up)
+        assert d.at() == 0
+
+        d.key(.End)
+        assert d.on_head() == "snoozed"
+        assert d.at() == 0
+        d.key(.Up)
+        assert d.on_head() == "waiting"
+        d.key(.Up)
+        assert d.at() == all.len() - 1
+        assert d.w.focused() == mrow.sidebar.list_id()
+        assert d.in_view()
+        d.key(.Home)
+        assert d.at() == 0 && d.in_view()
+
+        d.typed("j")
+        d.typed("j")
+        d.typed("k")
+        assert d.at() == 1
+        d.send(.Key { key: .Down, mods: ui.Mods { opt: true } })
+        assert d.at() == 1
+        d.close()
+    }
+}
+
+test "a folds head takes the keyboard and says whether it is open" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = listed_on("waiting")?
+        let all = d.requests()
+        let regular: u64 = 0
+        for s in d.app.store.sections(d.app.wall) { regular += s.items.len() }
+        assert d.app.store.waiting_open && !d.app.store.snoozed_open
+        let head = d.head("waiting")?
+        assert head.role == "button" && head.expanded && head.focusable
+        assert !d.head("snoozed")?.expanded
+
+        d.app.store.select(.Some(all[regular - 1].clone()), d.app.wall)
+        d.settle()
+        d.typed("j")
+        assert d.selected() == all[regular]
+        d.key(.Up)
+        assert d.on_head() == "waiting"
+        assert d.w.focus_visible()
+        assert d.selected() == all[regular]
+
+        d.key(.Left)
+        assert !d.app.store.waiting_open
+        let head = d.head("waiting")?
+        assert !head.expanded && head.expandable
+        d.key(.Left)
+        assert !d.app.store.waiting_open
+        d.key(.Enter)
+        assert d.app.store.waiting_open
+        d.key(.Space)
+        assert !d.app.store.waiting_open
+        d.key(.Right)
+        assert d.app.store.waiting_open
+        assert d.on_head() == "waiting"
+        assert !d.app.store.snoozed_open
+
+        d.key(.Down)
+        assert d.selected() == all[regular]
+        assert d.w.focused() == mrow.sidebar.list_id()
+        d.typed("k")
+        assert d.selected() == all[regular - 1]
+
+        d.key(.Right)
+        assert d.app.store.waiting_open && d.app.store.snoozed_open
+        d.key(.Left)
+        assert !d.app.store.waiting_open && !d.app.store.snoozed_open
+
+        let r = d.head("snoozed")?.rect
+        d.click(ui.Rect.new(r[0].to_f32(), r[1].to_f32(), r[2].to_f32(), r[3].to_f32()))
+        assert d.app.store.snoozed_open
+        assert d.on_head() == "" && d.w.slab.shown.focus_anchor == ui.NO_NODE
+        d.focus(mrow.sidebar.list_id())
+        d.key(.Tab)
+        assert d.on_head() == ""
+        assert d.w.focused() != mrow.sidebar.list_id()
+        d.close()
+    }
+}
+
+priv fn heads(d: Desk) -> Vec<mrow.sidebar.Head> {
+    let out: Vec<mrow.sidebar.Head> = []
+    for s in mrow.sidebar.stops(d.app) { if s is .Head(h) { out.push(h.clone()) } }
+    out
+}
+
+test "a stacks head opens and folds it from the keyboard" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = listed_on("mine")?
+        let .Some(i) = heads(d).find_index({ h => h.row.starts_with("stack-") }) else { assert false; return }
+        let stack = heads(d)[i].clone()
+        let .Stack(key) = stack.folds else { assert false; return }
+        assert !stack.open
+        let shown = d.requests().len()
+
+        for _ in 0..mrow.sidebar.stops(d.app).len() {
+            if d.on_head() == stack.row { break }
+            d.key(.Down)
+        }
+        assert d.on_head() == stack.row
+        let head = d.head(stack.row)?
+        assert head.role == "button" && !head.expanded
+        d.key(.Right)
+        assert d.app.store.open_stacks.contains(key)
+        assert d.requests().len() > shown
+        assert d.on_head() == stack.row
+        assert d.head(stack.row)?.expanded
+        d.key(.Space)
+        assert !d.app.store.open_stacks.contains(key)
+        assert d.requests().len() == shown
+        assert d.on_head() == stack.row
+
+        for _ in 0..mrow.sidebar.stops(d.app).len() {
+            if d.on_head().starts_with("fold-") { break }
+            d.key(.Down)
+        }
+        assert d.on_head().starts_with("fold-")
+        d.key(.Enter)
+        assert d.app.store.open_stacks.contains(key)
+        assert d.on_head() == stack.row
+        d.close()
+    }
+}
+
+test "a row reads as an option with its place in the list" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = listed_on("waiting")?
+        let all = d.requests()
+        let selected = d.selected()
+        let .Some(found) = d.app.store.selected() else { assert false; return }
+        let item = found.to_owned()
+
+        let .Some(list) = d.node(mrow.sidebar.list_id()) else { assert false; return }
+        assert list.role == "listbox" && list.label == "To review"
+        let row = d.option(selected)?
+        assert list.active_descendant != 0 && row.path.ends_with("/#${list.active_descendant}")
+        assert row.role == "option" && row.selected
+        let .Some(reason) = data.mine.review_reason(item) else { assert false; return }
+        assert row.label == "${mrow.sidebar.display_title(item)}, ${item.short_reference()}, ${item.author.name}, $reason"
+        let at = all.find_index({ id => id == selected }) ?? 999
+        assert d.standing(selected) == (at + 1, all.len())
+        let texts = d.heard_under(selected)
+        assert texts.is_empty()
+
+        let other = d.option(all[if all[0] == selected { 1 } else { 0 }])?
+        assert other.role == "option" && !other.selected
+        let last = all[all.len() - 1]
+        for _ in 0..all.len() { d.typed("j") }
+        assert d.standing(last) == (all.len(), all.len())
+        assert d.option(last)?.label.ends_with("No new commits")
+        assert d.under(mrow.sidebar.row_id(d.app, last)).any({ e => e.role == "button" && e.label.starts_with("Review again") })
+
+        d.key(.Home)
+        let title = d.tree()
+        assert title.any({ e => e.role == "group" && (e.label == "Today" || e.label == "Yesterday") })
+        let sem = d.w.a11y.curr
+        let titles: u64 = 0
+        for n in sem.nodes {
+            let name = span(sem.bytes, n.label_at, n.label_len)
+            if !(n.role is .Group) || !(name == "Today" || name == "Yesterday") { continue }
+            titles += 1
+            assert n.pos_in_set == 0 && n.set_size == 0
+        }
+        assert titles > 0
+        let .Some(fold) = d.w.a11y.node(mrow.sidebar.row_id(d.app, "waiting").child("head")) else { assert false; return }
+        assert fold.pos_in_set == 0 && fold.set_size == 0
+        let heard = mrow.atspi.scene_tree(MAIN, d.w, true)
+        let options: u64 = 0
+        for n in heard.nodes {
+            let .Some(e) = d.node(ui.Id { bits: n.id }) else { continue }
+            if !e.path.contains("#${mrow.sidebar.list_id().bits}") { continue }
+            if n.role is .Option { assert n.pos > 0 && n.size == all.len(); options += 1 }
+            if n.focusable || !n.action.is_empty() || n.role is .Option { assert !n.name.trim().is_empty() }
+        }
+        assert options > 0
+        d.close()
+    }
+}
+
+test "an ordinary row is two lines of title and one of meta" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = listed_on("waiting")?
+        let seen: u64 = 0
+        for s in d.app.store.sections(d.app.wall) {
+            for p in s.items {
+                let item = d.app.store.at(p)
+                let .Some(r) = d.w.rect_of(mrow.sidebar.row_id(d.app, item.id)) else { continue }
+                seen += 1
+                assert r.h <= (if data.mine.news_reason(item).is_some() { 92.0 } else { 72.0 })
+            }
+        }
+        assert seen >= 3
+        d.close()
+    }
+}
+
+test "a title leaves its draft marker to the badge" {
+    let app = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let _ = mrow.scenes.prepare(mut app, "waiting")?
+    let .Some(found) = app.store.selected() else { assert false; return }
+    let item = found.to_owned()
+    for one in [("Draft: move PDFs", "move PDFs"), ("WIP:  move PDFs", "move PDFs"), ("[Draft] move PDFs", "move PDFs"),
+                ("Drafting a plan", "Drafting a plan"), ("Draft:", "Draft:")] {
+        item.title = one.0.clone()
+        assert mrow.sidebar.display_title(item) == one.1
+    }
+}
+
+test "a forge that asked for slower says so in the footer and isnt offline" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = listed_on("slowed-down")?
+        let .Some(line) = d.node(mrow.sidebar.id().child("slowed-down")) else { assert false; return }
+        assert line.role == "status" && line.label.starts_with("GitHub asked Mrow to slow down · trying again at ")
+        let time = line.label[line.label.len() - 5..]
+        assert time.byte(2) == 58u8 && time.byte(0) >= 48u8 && time.byte(0) <= 57u8
+        assert !d.tree().any({ e => e.text == "Offline" })
+        d.close()
+    }
+}
+
+test "Refresh turns its own arrow unless Reduce Motion is on" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("queue-loading")?
+        defer d.close()
+        for reduced in [false, true] {
+            d.app.reduced = reduced
+            d.settle()
+            assert d.named("button", "Refresh").is_some()
+            assert d.w.slab.v.decl.drift.any({ motion => motion is .Rotate { period_ns: 1_000_000_000, .. } }) == !reduced
+        }
+    }
+}
+
+test "a first load outlines the queue where its rows land" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for mode in [data.QueueMode.ToReview, data.QueueMode.Mine] {
+            let d = listed_on("queue-loading")?
+            d.app.store.set_mode(mode, d.app.wall)
+            d.settle()
+            let outline = mrow.sidebar.list_id().child("queue-loading")
+            assert d.node(outline) is .Some(said) && said.role == "status" && said.label == "Asking GitLab…"
+            let tall: f32 = if mode == .Mine { 72.0 } else { 68.0 }
+            for i in 0..6u64 { assert d.w.rect_of(outline.index(i)) is .Some(r) && r.h == tall }
+            assert d.w.rect_of(outline.index(6)) is .None
+            assert !d.tree().any({ e => e.role == "option" })
+            let .Some(first) = d.w.rect_of(outline.index(0)) else { assert false; return }
+
+            let full = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+            let _ = mrow.scenes.prepare(mut full, "to-review")?
+            let accounts = std.mem.take(mut full.store.accounts)
+            d.app.store.accounts = move accounts
+            d.app.store.is_loading = false
+            d.app.store.set_mode(mode, d.app.wall)
+            d.settle()
+            assert d.node(outline) is .None
+            let top = d.requests()[0].clone()
+            assert d.w.rect_of(mrow.sidebar.row_id(d.app, top)) is .Some(r) && r.y == first.y
+
+            d.app.store.is_loading = true
+            d.settle()
+            assert d.node(outline) is .None
+            assert d.tree().any({ e => e.role == "option" })
+            d.close()
+        }
+    }
+}
+
+priv fn box_of(d: Desk, id: ui.Id) -> ui.Rect { d.w.rect_of(id) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+priv fn filter_box_id() -> ui.Id { mrow.sidebar.id().child("filter-row").child("filter") }
+priv fn Desk.filtering(d: Desk) -> bool { d.w.focused() == mrow.sidebar.filter_id() }
+
+test "the filter clears and hands the keyboard to the list" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = desk("to-review", 1240.0, 300.0)?
+        let field = box_of(d, mrow.sidebar.filter_id())
+        let clear = filter_box_id().child("clear")
+        assert d.node(clear) is .None
+
+        d.click(field)
+        d.typed("ledger")
+        assert d.app.store.filter == "ledger"
+        d.click(box_of(d, clear))
+        assert d.app.filter == "" && d.app.store.filter == ""
+        assert d.filtering()
+        d.typed("hooks")
+        assert d.app.store.filter == "hooks"
+
+        d.key(.Escape)
+        assert d.app.filter == "" && d.app.store.filter == ""
+        assert !d.filtering() && d.w.focused() == mrow.sidebar.list_id()
+
+        let before = d.selected()
+        d.click(field)
+        d.typed("e")
+        d.key(.Down)
+        assert !d.filtering()
+        assert d.app.store.filter == "e"
+        assert d.selected() != before
+        d.close()
+    }
+}
+
+test "mines filters are one tab stop the arrows move through and say which is on" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = listed_on("mine")?
+        let chips = mrow.sidebar.id().child("mine-row").child("mine-filters")
+        let seen: Vec<ui.Id> = []
+        for _ in 0..60u64 {
+            d.key(.Tab)
+            let at = d.w.focused()
+            if at.is_none() { continue }
+            if seen.contains(at) { break }
+            seen.push(at)
+        }
+        let met: Vec<u64> = []
+        for i in 0..5u64 { if seen.contains(chips.child("standing-$i")) { met.push(i) } }
+        assert met == [0]
+        d.app.store.mine_filter = .Some(.Ready)
+        d.settle()
+        seen = []
+        for _ in 0..60u64 {
+            d.key(.Tab)
+            let at = d.w.focused()
+            if at.is_none() { continue }
+            if seen.contains(at) { break }
+            seen.push(at)
+        }
+        met = []
+        for i in 0..5u64 { if seen.contains(chips.child("standing-$i")) { met.push(i) } }
+        assert met == [1]
+        d.app.store.mine_filter = .None
+        d.settle()
+
+        d.focus(chips.child("standing-0"))
+        d.key(.Right)
+        assert d.w.focused() == chips.child("standing-1")
+        assert d.app.store.mine_filter == .None
+        d.key(.Enter)
+        assert d.app.store.mine_filter == .Some(.Ready)
+        assert d.w.focused() == chips.child("standing-1")
+        assert d.node(chips.child("standing-1")) is .Some(e) && e.checked && e.role == "button"
+        assert d.node(chips.child("standing-0")) is .Some(e) && !e.checked
+        d.key(.End)
+        assert d.w.focused() == chips.child("standing-4")
+        d.key(.Space)
+        assert d.app.store.mine_filter == .Some(.Draft)
+        d.key(.Space)
+        assert d.app.store.mine_filter == .None
+        assert d.node(chips.child("standing-0")) is .Some(e) && e.checked
+        d.close()
+    }
+}
+
+test "a meta line gives up the author then the asked again mark then the places words" {
+    let w = mrow.sidebar.MetaWidths { reference: 80.0, author: 70.0, dot: 3.0, place: 0.0, short: 0.0, badges: 0.0, fewer: 0.0 }
+    let whole = mrow.sidebar.MetaFit { reference: 80.0, author: true, asked_again: true, short_place: false }
+    assert mrow.sidebar.fit_meta(248.0, false, w) == whole
+    assert mrow.sidebar.fit_meta(160.0, false, w).author
+    w.author = 24.0
+    assert mrow.sidebar.fit_meta(132.0, false, w).author
+    w.author = 70.0
+    w.badges = 80.0
+    w.fewer = 64.0
+    whole.author = false
+    assert mrow.sidebar.fit_meta(196.0, true, w) == whole
+    whole.asked_again = false
+    assert mrow.sidebar.fit_meta(188.0, true, w) == whole
+    w.reference = 86.0
+    w.place = 45.0
+    w.short = 30.0
+    let fit = mrow.sidebar.fit_meta(188.0, true, w)
+    assert !fit.author && !fit.asked_again && fit.short_place
+    assert fit.reference >= mrow.sidebar.REFERENCE_LEAST && fit.reference <= 86.0
+    w = mrow.sidebar.MetaWidths { reference: 300.0, author: 70.0, dot: 3.0, place: 0.0, short: 0.0, badges: 0.0, fewer: 0.0 }
+    let fit = mrow.sidebar.fit_meta(248.0, false, w)
+    assert fit.author && fit.reference <= 248.0 * 0.6 + 1.0
+}
+
+test "nothing on a row runs past its edge in a narrow sidebar" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let list = mrow.sidebar.list_id().child("rows")
+        for scene in ["queue-crowded", "review-stack", "mine", "mine-open", "snoozed"] {
+            for size in [(760.0f32, 240.0f32), (760.0f32, 250.0f32), (1240.0f32, 240.0f32), (1240.0f32, 300.0f32)] {
+                let d = desk(scene, size.0, size.1)?
+                let edge = size.1.to_f64() - 8.0 - 12.0 + 0.5
+                let drawn: u64 = 0
+                for e in d.under(list) {
+                    let within = if e.role == "text" { edge } else { size.1.to_f64() + 0.5 }
+                    assert e.rect[0] + e.rect[2] <= within
+                    drawn += 1
+                }
+                assert drawn > 10
+                d.close()
+            }
+        }
+        let d = desk("queue-crowded", 1240.0, 240.0)?
+        let id = "gitlab:fieldnotes/ledger!214"
+        let texts = d.texts(mrow.sidebar.row_id(d.app, id))
+        assert texts.contains("2/4") && texts.contains("Draft")
+        assert !texts.any({ t => t.contains("Maya Lindqvist") })
+        let said = d.option(id)?.label
+        assert said.contains("Maya Lindqvist") && said.contains("part 2 of 4")
+        d.close()
+    }
+}
+
+test "before an account works the sidebar shows whose it would be and nothing to press but settings" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let bar = mrow.sidebar.id()
+        for size in [(1240.0f32, 300.0f32), (760.0f32, 300.0f32), (1240.0f32, 240.0f32)] {
+            let d = desk("first-run", size.0, size.1)?
+            assert d.texts(bar.child("account-bar").child("account")) == ["GL", "GitLab", "Not signed in"]
+            let pressed: Vec<str> = []
+            for e in d.under(bar) { if e.focusable { pressed.push(e.label.clone()) } }
+            assert std.text.join(pressed, "|") == "Settings|Switch Appearance"
+            assert !d.tree().any({ e => e.text.contains("rejected") || e.text == "Offline" })
+            assert d.tree().count({ e => e.role == "button" && e.label == "Check Again" }) == 1
+            d.close()
+        }
+        let d = desk("first-run", 1240.0, 300.0)?
+        for a in mut d.app.store.accounts {
+            if a.forge == .Gitlab { a.error = .None; a.me = .Some(data.Person.new("robin", "Robin")) }
+        }
+        d.settle()
+        assert d.node(bar.child("modes").child("mode-0")).is_some() && d.node(bar.child("account-bar").child("inbox-bell")).is_some()
+        assert d.node(bar.child("account-bar").child("account")) is .Some(e) && e.focusable
+        d.close()
+    }
+}
+
+test "all accounts names the one thats down first and only it as a warning" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for width in [240.0f32, 300.0f32] {
+            let d = desk("all-accounts-offline", 1240.0, width)?
+            let head = mrow.sidebar.id().child("account-bar").child("account")
+            let said = d.texts(head)
+            if width > 240.0 { assert said[2..] == ["All accounts", "@rokafor offline", "·", "@robin"] }
+            else { assert said[2..] == ["All accounts", "@rokafor offline"] }
+            let whole = 0.0
+            for e in d.under(head) { if e.text == "@rokafor offline" { whole = e.rect[2] } }
+            assert whole > 80.0
+            assert mrow.sidebar.combined_subtitle(d.app.store) == "@rokafor offline · @robin"
+            d.close()
+        }
+    }
+}
+
+test "the footer holds an update a warning and a slow down at every width" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for one in [(1240.0f32, 240.0f32, "Update"), (760.0f32, 250.0f32, "Update"), (1240.0f32, 300.0f32, "Update"), (1240.0f32, 520.0f32, "Restart to Update")] {
+            let d = desk("footer-full", one.0, one.1)?
+            let footer = mrow.sidebar.id().child("footer")
+            let .Some(status) = d.node(footer.child("refresh-status")) else { assert false; return }
+            assert status.text == "GitHub offline"
+            let .Some(pill) = d.node(footer.child("restart-update")) else { assert false; return }
+            assert std.text.join(d.texts(footer.child("restart-update")), "|") == one.2
+            assert pill.label == "Restart to Update" && pill.focusable
+            assert status.rect[0] + status.rect[2] <= pill.rect[0] + 0.5
+            let look = box_of(d, footer.child("appearance"))
+            assert pill.rect[0] + pill.rect[2] <= look.x.to_f64() + 0.5 && look.x + look.w <= one.1 - 8.0 + 0.5
+            assert !d.texts(footer).contains("Ctrl")
+            assert d.node(mrow.sidebar.id().child("slowed-down")).is_some()
+            d.close()
+        }
+    }
+}
+
+test "a press on restart to update puts the update in place" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = desk("footer-full", 1240.0, 520.0)?
+        d.app.offline = false
+        d.app.pending = []
+        d.click(box_of(d, mrow.sidebar.id().child("footer").child("restart-update")))
+        assert d.app.pending.any({ e => e is .Install(_) })
+        d.close()
+    }
+}
+
+test "restart to update in settings puts the update in place too" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = desk("footer-full", 1240.0, 820.0)?
+        d.app.offline = false
+        d.app.pending = []
+        d.app.settings_open = true
+        dispatch_event(mut d.w, mut d.app, MAIN, .Settings(MAIN, .Restart))
+        assert d.app.pending.any({ e => e is .Install(_) })
+        d.close()
+    }
+}
+
+test "the account switchers tip has a line for each account with its keys as caps" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = listed_on("to-review")?
+        let r = box_of(d, mrow.sidebar.id().child("account-bar").child("account"))
+        d.send(.Move { x: r.x + 20.0, y: r.y + r.h / 2.0 })
+        for _ in 0..12u64 { d.settle() }
+        assert d.app.tips.text == "Switch account"
+        assert d.app.tips.more == [("GitLab", [here("Alt", "⌃"), "1"]), ("GitHub", [here("Alt", "⌃"), "2"]), ("All accounts", [here("Alt", "⌃"), "0"])]
+        d.close()
+    }
+}
+
+test "the account switcher and the author chips clear button are tab stops" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = listed_on("to-review")?
+        let .Some(m) = d.app.store.selected() else { assert false; return }
+        d.app.store.author_filter = .Some(m.author.username.clone())
+        d.settle()
+        let bar = mrow.sidebar.id()
+        let clear = bar.child("author-row").child("author-chip").child("everyone")
+        assert d.node(bar.child("account-bar").child("account")) is .Some(e) && e.focusable
+        assert d.node(clear) is .Some(e) && e.focusable
+        d.focus(clear)
+        d.key(.Enter)
+        assert d.app.store.author_filter == .None
+        d.close()
+        let d = listed_on("mine")?
+        assert d.tree().any({ e => e.focusable && e.label.starts_with("Ask ") && e.label.ends_with(" Again") })
+        d.close()
+    }
+}
+
+test "a screen reader is never given a shortened tab name" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let whole = ["To review 3", "Reviewed 1", "Mine 4", "Done"]
+        let modes = mrow.sidebar.id().child("modes")
+        let shortened: u64 = 0
+        for scene in ["to-review", "mine"] {
+            for size in [(760.0f32, 200.0f32), (760.0f32, 240.0f32), (760.0f32, 250.0f32), (1240.0f32, 240.0f32), (1240.0f32, 300.0f32), (1240.0f32, 520.0f32)] {
+                let d = desk(scene, size.0, size.1)?
+                if std.text.join(d.texts(modes.child("mode-0")), " ").starts_with("Review ") { shortened += 1 }
+                for i in 0..4u64 { assert d.node(modes.child("mode-$i")) is .Some(e) && e.label == whole[i] }
+                let sem = d.w.a11y.curr
+                for n in sem.nodes {
+                    let said = span(sem.bytes, n.label_at, n.label_len)
+                    let more = span(sem.bytes, n.value_at, n.value_len)
+                    for words in [said, more] { assert words != "Review" && !words.starts_with("Review ") }
+                    for i in 0..4u64 { assert n.parent != modes.child("mode-$i") }
+                }
+                d.close()
+            }
+        }
+        assert shortened >= 6
+    }
+}
+
+test "the mine tab says what its number counts" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = listed_on("mine")?
+        let count = d.app.store.count(.Mine, d.app.wall)
+        let listed: u64 = 0
+        for p in d.app.store.mine_view() { if d.app.store.at(p).is_open() { listed += 1 } }
+        assert count > 1 && count < listed
+        assert d.texts(mrow.sidebar.list_id()).contains("Your move")
+        let modes = mrow.sidebar.id().child("modes")
+        let .Some(mine) = d.node(modes.child("mode-2")) else { assert false; return }
+        assert mine.label == "Mine $count" && mine.description.contains("$count are your move")
+        for i in [0u64, 1u64] { assert d.node(modes.child("mode-$i")) is .Some(e) && !e.description.contains("your move") }
+        let r = box_of(d, modes.child("mode-2"))
+        d.send(.Move { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 })
+        for _ in 0..12u64 { d.settle() }
+        assert d.app.tips.target != 0 && d.app.tips.text == "Mine" && d.app.tips.more == [("$count are your move", [])]
+        assert mrow.sidebar.your_move(.Mine, 0) == .None
+        assert mrow.sidebar.your_move(.Mine, 1) == .Some("1 is your move")
+        assert mrow.sidebar.your_move(.ToReview, 3) == .None
+        d.close()
+    }
+}
+
+priv fn face_keys(d: Desk) -> Vec<str> { d.texts(filter_box_id().child("filter-keys")) }
+
+test "the filters keys are on its face while it is empty and the caret is elsewhere" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = desk("to-review", 1240.0, 300.0)?
+        assert face_keys(d) == [here("Ctrl", "⌘"), "K"]
+        let shown = box_of(d, filter_box_id().child("filter-keys"))
+        let field = box_of(d, filter_box_id())
+        assert shown.x + shown.w <= field.x + field.w && shown.x > field.x + field.w / 2.0
+        assert !d.under(filter_box_id().child("filter-keys")).any({ e => e.focusable || e.role == "button" })
+        let sem = d.w.a11y.curr
+        for n in sem.nodes { assert span(sem.bytes, n.label_at, n.label_len) != here("Ctrl", "⌘") }
+        assert d.node(mrow.sidebar.filter_id()) is .Some(e) && e.label == "Filter merge requests" && e.shortcut == here("Ctrl+K", "⌘K")
+
+        d.click(shown)
+        assert d.filtering()
+        assert face_keys(d).is_empty()
+        d.key(.Escape)
+        assert !d.filtering() && !face_keys(d).is_empty()
+        d.send(.Key { key: .Char('k'), mods: ui.Mods { cmd: true } })
+        assert d.filtering() && face_keys(d).is_empty()
+        d.typed("export")
+        d.focus(mrow.sidebar.list_id())
+        assert !d.filtering() && d.app.filter == "export"
+        assert face_keys(d).is_empty()
+        assert d.node(filter_box_id().child("clear")).is_some()
+        assert d.node(mrow.sidebar.filter_id()) is .Some(e) && e.shortcut.contains(here("Ctrl+K", "⌘K"))
+        d.close()
+    }
+}
+
+test "the filters keys go where the field has no room for them" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let seen = [0u64, 0u64]
+        for one in [("to-review", "Filter merge requests"), ("mine", "Filter merge requests"), ("all-accounts", "Filter requests")] {
+            for size in [(760.0f32, 240.0f32), (760.0f32, 250.0f32), (1240.0f32, 240.0f32), (1240.0f32, 250.0f32), (1240.0f32, 300.0f32), (1240.0f32, 360.0f32), (1240.0f32, 520.0f32)] {
+                let d = desk(one.0, size.0, size.1)?
+                let field = box_of(d, filter_box_id())
+                assert std.f32.abs(field.w - mrow.sidebar.filter_room(size.1, d.app.store.mode)) < 0.5
+                assert d.node(mrow.sidebar.filter_id()) is .Some(e) && e.label == one.1
+                let ends = box_of(d, mrow.sidebar.filter_id()).x + d.sh.measure_text(one.1, 13.0, kit.sans(13.0, kit.REGULAR).face(), "")
+                let shown = d.w.rect_of(filter_box_id().child("filter-keys"))
+                if shown is .Some(r) {
+                    seen[1] += 1
+                    assert r.x - ends >= 11.5 && r.x + r.w <= field.x + field.w
+                } else {
+                    seen[0] += 1
+                    assert ends <= field.x + field.w
+                }
+                d.close()
+            }
+        }
+        assert seen[0] > 0 && seen[1] > 0
+        for scene in ["to-review", "mine", "all-accounts"] {
+            let d = desk(scene, 1240.0, 300.0)?
+            assert !face_keys(d).is_empty()
+            d.close()
+        }
+        let d = desk("to-review", 760.0, 250.0)?
+        assert face_keys(d).is_empty()
+        d.close()
+        for own in [("ctrl+alt+shift+u", 400.0f32, "mine", 4u64), ("ctrl+alt+shift+u", 300.0f32, "to-review", 0u64), ("", 400.0f32, "mine", 0u64)] {
+            let d = desk(own.2, 1240.0, own.1)?
+            d.app.store.prefs.experimental_shortcuts = true
+            let _ = d.app.store.prefs.shortcuts.insert("filter", own.0.clone())
+            d.settle()
+            let caps = face_keys(d)
+            assert caps.len() == own.3
+            if own.3 > 0 { assert caps[caps.len() - 1] == "U" }
+            d.close()
+        }
+    }
+}
+
+test "the mode tabs stay on one line and keep their labels when compact" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let narrow = ["Review 3", "Reviewed", "Mine 4", "Done"]
+        let whole = ["To review 3", "Reviewed 1", "Mine 4", "Done"]
+        let modes = mrow.sidebar.id().child("modes")
+        for scene in ["to-review", "mine"] {
+            for size in [(760.0f32, 240.0f32), (760.0f32, 250.0f32), (1240.0f32, 240.0f32), (1240.0f32, 300.0f32), (1240.0f32, 520.0f32)] {
+                let d = desk(scene, size.0, size.1)?
+                let y = box_of(d, modes.child("mode-0")).y
+                for i in 0..4u64 {
+                    let r = box_of(d, modes.child("mode-$i"))
+                    assert r.y == y && r.w > 0.0
+                    assert r.x >= 5.0 && r.x + r.w <= size.1 - 5.0 + 0.01
+                    assert d.node(modes.child("mode-$i")) is .Some(e) && e.label == whole[i]
+                    assert std.text.join(d.texts(modes.child("mode-$i")), "|") == (if size.1 < 300.0 { narrow[i] } else { whole[i] })
+                }
+                d.close()
+            }
+        }
+    }
+}
+
+test "the palette has a command for each of mines filters on the mine list alone" {
+    let app = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let _ = mrow.scenes.prepare(mut app, "mine")?
+    let ids = [mrow.actions.Cmd.MineAll, .MineReady, .MineNeedsYou, .MineWaiting, .MineDraft]
+    let standings: Vec<Option<data.mine.Standing>> = [.None, .Some(.Ready), .Some(.NeedsYou), .Some(.Waiting), .Some(.Draft)]
+    let offered: Vec<mrow.actions.Cmd> = []
+    for c in mrow.actions.listed(app) { if ids.any({ id => id == c.id }) { offered.push(c.id) } }
+    assert offered == ids[..]
+    for i in 0..ids.len() {
+        assert mrow.mine.filter_command(standings[i]) == ids[i]
+        app.store.mine_filter = .Some(.Held)
+        let fx = Fx {}
+        mrow.actions.dispatch(mut app, ids[i], mut fx)
+        assert app.store.mine_filter == standings[i]
+    }
+    app.store.set_mode(.ToReview, app.wall)
+    assert !mrow.actions.listed(app).any({ c => ids.any({ id => id == c.id }) })
+}
+
+test "a failed load wraps inside the sidebar without its backticks" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for size in [(760.0f32, 240.0f32), (760.0f32, 250.0f32), (1240.0f32, 300.0f32)] {
+            let d = desk("to-review", size.0, size.1)?
+            d.app.store.accounts[0].open = []
+            d.app.store.accounts[0].last_refreshed = .None
+            d.app.store.accounts[0].error = .Some("GitLab rejected the request. Run `glab auth status` to see what it says.")
+            d.settle()
+            let message = mrow.sidebar.list_id()
+            assert d.node(message.child("message")).is_some()
+            let said = d.under(message)
+            let .Some(i) = said.find_index({ e => e.text.contains("rejected") || e.description.contains("rejected") }) else { assert false; return }
+            assert !said[i].text.contains("`") && !said[i].description.contains("`")
+            assert said[i].rect[0] >= 8.0 && said[i].rect[0] + said[i].rect[2] <= size.1.to_f64() - 8.0
+            assert said.any({ e => e.label == "Try Again" && e.focusable })
+            d.close()
+        }
+    }
+}
+
+priv fn middle(mut all: Vec<u64>) -> u64 { all.sort(); all[all.len() / 2] }
+
+test "a queue of five hundred costs little to draw" {
+    provide { ui.WindowHost, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio } {
+        let d = more(497)?
+        for mode in [data.QueueMode.ToReview, data.QueueMode.Mine] {
+            if mode == .Mine {
+                let first = d.app.store.accounts[0].mine[0].clone()
+                for n in 0..490u64 {
+                    let one = first.clone()
+                    one.iid = "8$n"
+                    one.id = "${first.id}-$n"
+                    one.source_branch = "part-$n"
+                    d.app.store.accounts[0].mine.push(move one)
+                }
+            }
+            d.app.store.set_mode(mode, d.app.wall)
+            d.settle()
+            let lines: Vec<u64> = []
+            let follow: Vec<u64> = []
+            let frames: Vec<u64> = []
+            let views: Vec<u64> = []
+            for _ in 0..60u64 {
+                let a = std.sys.Clock.now()
+                let all = mrow.sidebar.lines(d.app)
+                let b = std.sys.Clock.now()
+                assert all.len() > 490
+                mrow.sidebar.follow(mut d.app)
+                let c = std.sys.Clock.now()
+                d.w.invalidate()
+                let app: view App = d.app
+                let drawn: u64 = 0
+                let e = std.sys.Clock.now()
+                let _ = d.w.step_host_with(app, mut d.sh) { s, v =>
+                    let t = std.sys.Clock.now()
+                    draw(MAIN, s, mut v)
+                    drawn = std.sys.Clock.now() - t
+                }
+                frames.push(std.sys.Clock.now() - e)
+                views.push(drawn)
+                lines.push(b - a)
+                follow.push(c - b)
+            }
+            std.sys.Stdio.eprintln("${mode.title()}: lines ${middle(mut lines) / 1000} us, follow ${middle(mut follow) / 1000} us, view ${middle(mut views) / 1000} us, whole frame ${middle(mut frames) / 1000} us")
+            assert middle(mut frames) < 60_000_000 && middle(mut follow) < 60_000_000
+        }
+        d.close()
+    }
+}
+
+priv fn Desk.button(d: Desk, label: str) -> Option<ui.Rect> {
+    for e in move d.tree() { if e.role == "button" && e.label == label { return .Some(ui.Rect.new(e.rect[0].to_f32(), e.rect[1].to_f32(), e.rect[2].to_f32(), e.rect[3].to_f32())) } }
+    .None
+}
+
+priv fn Desk.reach(mut d: Desk, label: str) -> Option<ui.Rect> needs { ui.WindowHost } {
+    for _ in 0..20u64 {
+        let .Some(r) = d.button(label) else { return .None }
+        if r.y + r.h < 800.0 { return .Some(r) }
+        d.send(.Wheel { x: 800.0, y: 500.0, dx: 0.0, dy: 120.0, precise: true })
+    }
+    .None
+}
+
+test "the checklist lines that go somewhere are tab stops and every control has a name" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = desk("mine-stack", 1240.0, 300.0)?
+        for label in ["Pipeline: passed", "Stack: waits for !240"] {
+            let line = d.tree().find_index({ e => e.role == "button" && e.label == label })
+            assert line.is_some()
+            assert d.tree()[line.get()?].focusable
+        }
+        let nameless: Vec<str> = []
+        let been: Vec<u64> = []
+        for _ in 0..80u64 {
+            d.key(.Tab)
+            let at = d.w.focused()
+            if been.contains(at.bits) { break }
+            been.push(at.bits)
+            if d.node(at) is .Some(e) { if e.label.is_empty() { nameless.push("${e.role} ${e.text} ${e.rect[0]},${e.rect[1]} ${e.rect[2]}x${e.rect[3]}") } }
+            else { nameless.push("nothing drawn: ${at.bits}") }
+        }
+        assert been.len() > 20
+        assert std.text.join(nameless, "\n") == ""
+        d.close()
+    }
+}
+
+test "a merge asks first and a press meant for another request does nothing" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = desk("mine-open", 1240.0, 300.0)?
+        let id = d.selected()
+        let ours = mrow.sidebar.hash(id)
+        let fx = Fx { window: MAIN }
+        on(mut d.app, .Mine(MAIN, .Card(ours + 1, .Ask(.Merge))), mut fx)
+        assert d.app.confirm is .None
+        let .Some(merge) = d.button("Merge") else { assert false; return }
+        d.click(merge)
+        assert d.app.confirm == .Some((id.clone(), .Merge))
+        assert d.app.store.busy.is_none()
+        let .Some(never) = d.button("Cancel") else { assert false; return }
+        d.click(never)
+        assert d.app.confirm is .None
+        let .Some(above) = d.button("Go to Ledger paging 2: paginate the endpoint") else { assert false; return }
+        d.click(above)
+        assert d.selected() == "gitlab:fieldnotes/ledger!241"
+        assert d.button("Go to !240").is_some()
+        d.close()
+    }
+}
+
+test "the parts of a review's stack open here when they're loaded" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = desk("review-stack", 1240.0, 300.0)?
+        let .Some(next) = d.button("!215, Report progress for queued exports, Open · Your review") else { assert false; return }
+        d.click(next)
+        assert d.selected() == "gitlab:fieldnotes/ledger!215"
+        d.close()
+    }
+}
+
+test "next and previous review and a snooze from the keys keep the selected row in view" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = long()?
+        for _ in 0..16 { run_command_on(mut d, .NextReview); assert d.in_view() }
+        for _ in 0..16 { run_command_on(mut d, .PreviousReview); assert d.in_view() }
+        d.close()
+    }
+}
+
+priv fn at_top() -> (Desk, str) needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } {
+    let d = long()?
+    d.key(.Home)
+    let ids = d.requests()
+    let far = ids[ids.len() - 3].clone()
+    d.app.sidebar.rows.go_to(0)
+    d.settle()
+    assert d.app.sidebar.rows.offset() == 0.0 && !d.shows(far)
+    (move d, far)
+}
+
+test "an inbox event brings its request into view in the queue" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let (d, far) = at_top()?
+        let event = d.app.store.inbox[0].clone()
+        event.id = "far-news"
+        event.request = far.clone()
+        event.target = .Request
+        event.done = false
+        d.app.store.inbox = [move event]
+        dispatch_event(mut d.w, mut d.app, MAIN, .Sidebar(MAIN, .Command(.Inbox)))
+        d.settle()
+        d.focus(mrow.inbox.list_id())
+        d.key(.Enter)
+        assert d.selected() == far && !d.app.inbox_open && d.in_view()
+        d.close()
+    }
+}
+
+test "a review snoozed or muted hands on to a row that is in view" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for what in [mrow.actions.Cmd.SnoozeMorning, .SnoozeChange, .Mute] {
+            let d = long()?
+            for _ in 0..12 { d.app.store.select_offset(1, d.app.wall) }
+            d.settle()
+            let was = d.selected()
+            d.app.sidebar.rows.go_to(0)
+            d.settle()
+            assert !d.in_view()
+            run_command_on(mut d, what)
+            assert d.selected() != was && d.in_view()
+            d.close()
+        }
+    }
+}
+
+test "undo brings the request it puts back into view" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for cmd in ["snooze-change", "mute"] {
+            let (d, far) = at_top()?
+            d.app.store.select(.Some(far.clone()), d.app.wall)
+            d.settle()
+            let .Some(run) = mrow.actions.named(cmd) else { assert false; return }
+            dispatch_event(mut d.w, mut d.app, MAIN, .Actions(MAIN, .Run(run)))
+            d.settle()
+            assert d.selected() != far && d.in_view()
+            d.app.sidebar.rows.go_to(0)
+            d.settle()
+            assert !d.in_view()
+            let undo = ui.key("root").child("kit-toasts").child("region").index(1).child("pill").child("line").child("edge").child("undo")
+            let .Some(button) = d.w.rect_of(undo) else { assert false; return }
+            d.click(button)
+            assert d.selected() == far && d.in_view()
+            d.close()
+        }
+    }
+}
+
+test "the filter command selects what is typed, and finds the field in a sidebar it has to open" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = listed_on("to-review")?
+        run_command_on(mut d, .Filter)
+        assert d.filtering()
+        d.typed("ledger")
+        d.key(.Escape)
+        run_command_on(mut d, .Filter)
+        d.typed("ledger")
+        run_command_on(mut d, .Filter)
+        d.typed("hooks")
+        assert d.app.store.filter == "hooks"
+        run_command_on(mut d, .ToggleSidebar)
+        assert !d.app.sidebar_visible
+        run_command_on(mut d, .Filter)
+        d.settle()
+        assert d.app.sidebar_visible && d.filtering()
+        d.typed("ledger")
+        assert d.app.store.filter == "ledger"
+        d.close()
+    }
+}
+
+test "a press in the filter's words places the caret there" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = listed_on("to-review")?
+        run_command_on(mut d, .Filter)
+        d.typed("ledger")
+        let r = box_of(d, mrow.sidebar.filter_id())
+        d.click(ui.Rect.new(r.x, r.y, 2.0, r.h))
+        d.typed("a")
+        assert d.app.store.filter == "aledger"
+        d.close()
+    }
+}
+
+test "what a review window hands the main one is in view in its queue" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for way in ["show-in-main", "ask"] {
+            let (d, far) = at_top()?
+            d.app.store.prefs.experimental_windows = true
+            let first = d.selected()
+            let id = open_review(mut d.app, far)
+            d.settle()
+            assert d.selected() == first && d.app.sidebar.rows.offset() == 0.0
+            let w = ui.Scene.open<Msg>(512, 1040.0, 780.0)
+            review_frames(mut d.app, mut w, id)
+            if way == "ask" { play(mut w, mut d.app, id, .Menu("ask"))? }
+            else {
+                play(mut w, mut d.app, id, .Pointer("down", way.clone(), 0.0, 0.0, 0.0, 0.0))?
+                play(mut w, mut d.app, id, .Pointer("up", way.clone(), 0.0, 0.0, 0.0, 0.0))?
+            }
+            w.close()
+            assert d.selected() == first
+            assert handed_over(mut d.app) == 1
+            d.settle()
+            assert d.selected() == far && d.in_view()
+            d.close()
+        }
+    }
+}
+
+test "a press on a row that is partly out of view leaves the queue where it is" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let (d, _) = at_top()?
+        let first = d.requests()[0].clone()
+        let .Some(list) = d.w.rect_of(mrow.sidebar.list_id()) else { assert false; return }
+        let .Some(top) = d.w.rect_of(mrow.sidebar.row_id(d.app, first)) else { assert false; return }
+        d.app.sidebar.rows.scroll_by(top.y - list.y + 24.0)
+        d.settle()
+        let .Some(row) = d.w.rect_of(mrow.sidebar.row_id(d.app, first)) else { assert false; return }
+        assert row.y < list.y && row.y + row.h > list.y + 8.0
+        let at = d.app.sidebar.rows.offset()
+        d.click(ui.Rect.new(row.x, list.y, row.w, row.y + row.h - list.y))
+        assert d.selected() == first && d.app.sidebar.rows.offset() == at
+        d.close()
+    }
+}
+
+test "whatever is held with them, down and return leave the filter for the list" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for mods in [ui.Mods {}, ui.Mods { shift: true }, ui.Mods { cmd: true }, ui.Mods { opt: true }] {
+            for key in [ui.KeyIn.Down, .Enter, .Escape] {
+                let d = listed_on("to-review")?
+                run_command_on(mut d, .Filter)
+                d.typed("l")
+                d.send(.Key { key, mods })
+                assert !d.filtering() && d.w.focused() == mrow.sidebar.list_id()
+                d.close()
+            }
+        }
+    }
+}
+
+priv fn run_command_on(mut d: Desk, cmd: mrow.actions.Cmd) needs { ui.WindowHost } {
+    dispatch_event(mut d.w, mut d.app, MAIN, .Actions(MAIN, .Run(cmd)))
+    d.settle()
+}
+
+test "the checklist's stack line opens the part below in the list that holds it" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = desk("mine-stack", 1240.0, 300.0)?
+        d.app.store.mode = .ToReview
+        d.settle()
+        let .Some(line) = d.reach("Stack: waits for !240") else { assert false; return }
+        d.click(line)
+        assert d.selected() == "gitlab:fieldnotes/ledger!240" && d.app.store.mode == .Mine && d.in_view()
+        d.close()
+    }
+}
+
+test "the marks for where a request stands say so under the pointer" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = desk("mine-stack", 1240.0, 300.0)?
+        let below = "gitlab:fieldnotes/ledger!240"
+        play(mut d.w, mut d.app, MAIN, .Pointer("move", "stands", 0.0, 0.0, 0.0, 0.0))?
+        d.settle()
+        let .Some(here) = d.app.store.selected() else { assert false; return }
+        assert d.app.tips.text == d.app.store.status_of(here, d.app.wall).standing.label()
+        let .Some(item) = d.app.store.item(below) else { assert false; return }
+        let label: str = d.app.store.status_of(item, d.app.wall).standing.label().clone()
+        let go = "Go to ${item.title}"
+        let .Some(row) = d.reach(go) else { assert false; return }
+        let mark = ui.Rect.new(row.x + 9.0, row.y + 8.0, 13.0, 13.0)
+        d.send(.Move { x: row.x + row.w * 0.5, y: row.y + 15.0 })
+        assert d.app.tips.text != label || d.app.tips.target == 0
+        d.send(.Move { x: mark.x + 6.0, y: mark.y + 6.0 })
+        assert d.app.tips.text == label && d.app.tips.target != 0
+        d.click(mark)
+        assert d.selected() == below
+        d.close()
+    }
+}

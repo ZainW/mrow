@@ -1,0 +1,113 @@
+/// A line of text is drawn on the rows of pixels Rune draws it on, as dark in each: the same
+/// baseline, the same hinting (a face's own instructions or none, never the autohinter), the same
+/// weight. Seven of Mrow's text styles, at twice the scale and at once, held to what Rune drew
+/// (`edges_table.blood`).
+namespace kit.tests
+
+/// How far a line's ink may be from Rune's, summed over its rows of pixels, as a share of all its
+/// ink. A line one pixel lower, or fitted to the grid by the autohinter, is off by 1% to 50%.
+const EDGE_TOLERANCE_2X: f32 = 0.0085
+const EDGE_TOLERANCE_1X: f32 = 0.02
+
+const EDGE_SIDE: u64 = 3
+
+fn edge_type(r: EdgeLine) -> kit.Type {
+    let ty = if r.family == 1u8 { kit.mono(r.size, r.weight) } else if r.family == 2u8 { kit.serif(r.size, r.weight) } else { kit.sans(r.size, r.weight) }
+    if r.track != 0.0 { ty = ty.tracking(r.track) }
+    ty
+}
+
+fn edges_draw(scale: u8, mut v: ui.View<u8>) {
+    let p = kit.Pal.new(false)
+    let st = v.style(ui.Style { bg: .Some(p.chrome) })
+    v.col("sheet", ui.Box { w: .Fill, h: .Fill, gap: 6.0, style: st, pad: ui.Insets.all(20.0) }) { mut v =>
+        for i in 0..EDGE_LINES.len() {
+            if EDGE_LINES[i].scale != scale { continue }
+            v.col_ix(i, ui.Box { w: .Hug }) { mut v =>
+                kit.label(mut v, "t", EDGE_STRINGS[EDGE_LINES[i].text.to_u64()], edge_type(EDGE_LINES[i]), p.text)
+            }
+        }
+    }
+}
+
+fn edges_off(scale: u8, tolerance: f32) -> u64 needs { ui.WindowHost } {
+    let backing = if scale == 1u8 { ui.BackingScale.Scale1x } else { ui.BackingScale.Retina2x }
+    let sh = ui.Window.open(900.0, 400.0, "kit-edges", ui.tokens.Theme.Light, ui.SurfaceMode.Headless { scale: backing })
+    defer sh.close()
+    if !sh.is_open() || !kit.register_fonts(mut sh, "../desktop/assets/fonts", "kit/assets/mrow-icons.ttf") { return EDGE_LINES.len() }
+    let w = ui.Scene.open<u8>(1024, 900.0, 400.0)
+    w.prefer(.Instant)
+    let _ = w.step_host_with(scale, mut sh, edges_draw)
+    w.invalidate()
+    let kind = w.step_host_with(scale, mut sh, edges_draw)
+    let _ = sh.present_offscreen(mut w, kind, w.wants_frame())
+    let size = sh.pixel_size()
+    let wide = size.w.to_u64()
+    let tall = size.h.to_u64()
+    let n = wide * tall * 4u64
+    let px: buf<u8> = std.buf.filled<u8>(n, 0u8)
+    let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, n)
+    if n == 0u64 || sh.read_pixels(mut dst) != n { return EDGE_LINES.len() }
+    // Blue, green, red, alpha: the page is the first pixel's green.
+    let page = dst[1u64].to_u64()
+    let k = scale.to_f32()
+    let bad: u64 = 0
+    for r in EDGE_LINES {
+        if r.scale != scale { continue }
+        let x0 = (20.0 * k).to_u64() - EDGE_SIDE
+        let right = std.f32.ceil((20.0 + r.width) * k).to_u64() + EDGE_SIDE
+        let x1 = if right < wide { right } else { wide }
+        let all: u64 = 0
+        let off: u64 = 0
+        for row in 0u64..r.count.to_u64() {
+            let y = r.top.to_u64() + row
+            let ink: u64 = 0
+            if y < tall {
+                for x in x0..x1 {
+                    let g = dst[(y * wide + x) * 4u64 + 1u64].to_u64()
+                    if g < page { ink += page - g }
+                }
+            }
+            let rune = EDGE_INK[r.start.to_u64() + row].to_u64()
+            all += rune
+            off += if ink > rune { ink - rune } else { rune - ink }
+        }
+        if all == 0u64 || off.to_f32() > all.to_f32() * tolerance {
+            bad += 1
+            dbg(r.scale)
+            dbg(r.family)
+            dbg(r.size)
+            dbg(off)
+            dbg(all)
+        }
+    }
+    bad
+}
+
+test "the table of Rune's ink is whole: seven lines at each scale, every row of every line" {
+    assert EDGE_LINES.len() == 14 && EDGE_STRINGS.len() == 3
+    let rows: u64 = 0
+    let twice: u64 = 0
+    for r in EDGE_LINES {
+        assert r.start.to_u64() == rows && r.count > 0u32 && r.text.to_u64() < EDGE_STRINGS.len()
+        assert r.scale == 1u8 || r.scale == 2u8
+        if r.scale == 2u8 { twice += 1 }
+        assert r.count.to_f32() == std.f32.floor(edge_type(r).line_height() * r.scale.to_f32())
+        rows += r.count.to_u64()
+    }
+    assert rows == EDGE_INK.len() && twice == 7
+}
+
+test "a line of text puts its ink on the rows of pixels Rune puts it on, at twice the scale and at once" {
+    let done = false
+    provide { ui.WindowHost } {
+        if !ui.host_capabilities().is_empty() && std.os.target() is .Linux {
+            assert edges_off(2u8, EDGE_TOLERANCE_2X) == 0
+            assert edges_off(1u8, EDGE_TOLERANCE_1X) == 0
+            done = true
+        } else {
+            done = true
+        }
+    }
+    assert done
+}

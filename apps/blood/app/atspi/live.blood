@@ -1,0 +1,182 @@
+namespace mrow.atspi
+
+enum Order { Connect(str), Frame(Tree), Say(u64,str), Disconnect }
+pub enum Notice { Listen(bool), Act(Request) }
+
+pub struct Line {
+    session: Vec<dbus.Place>
+    address: str
+    hand: std.sync.Channel<dbus.Link>
+    status_waker: Option<std.sys.Waker>
+    orders: std.sync.Channel<Order>
+    pub answers: std.sync.Channel<Notice>
+    waker: std.sys.Waker
+}
+
+pub fn open(offline: bool) -> Option<Line> needs { std.sys.Net, std.sys.Poll, std.sys.Env } {
+    let .Ok(link) = try dbus.Link.open() else { return .None }
+    let .Ok(waker) = try link.waker() else { link.close(); return .None }
+    let hand = std.sync.Channel.unbounded<dbus.Link>()
+    hand_over(hand,move link)
+    let status_waker: Option<std.sys.Waker> = if offline {
+        let .Ok(watch) = try dbus.Link.open() else {
+            hand.close_drain { move item => item.close() }
+            waker.release()
+            return .None
+        }
+        let .Ok(wake) = try watch.waker() else {
+            watch.close()
+            hand.close_drain { move item => item.close() }
+            waker.release()
+            return .None
+        }
+        hand_over(hand,move watch)
+        .Some(move wake)
+    } else { .None }
+    .Some(Line { session: if offline { dbus.session() } else { [] }, address: std.sys.Env.var("AT_SPI_BUS_ADDRESS") ?? "",
+        hand: move hand, orders: std.sync.Channel.unbounded<Order>(), answers: std.sync.Channel.unbounded<Notice>(),
+        waker: move waker, status_waker: move status_waker })
+}
+
+fn hand_over(hand: std.sync.Channel<dbus.Link>, move link: dbus.Link) needs { std.sys.Poll, std.sys.Net } {
+    match hand.send(move link) {
+        .Ok(_) => {}
+        .Err(.Closed { item } | .Full { item }) => item.close()
+    }
+}
+
+pub fn Line.release(move line: Line) needs { std.sys.Poll, std.sys.Net } {
+    let Line { hand, orders, answers, waker, status_waker, .. } = move line
+    hand.close_drain { move link => link.close() }
+    orders.release()
+    answers.release()
+    waker.release()
+    match move status_waker { .Some(wake) => wake.release(), .None => {} }
+}
+
+fn send(line: Line, move order: Order) {
+    if line.orders.send(move order) is .Ok(_) { line.waker.wake() }
+}
+pub fn Line.quit(line: Line) {
+    line.orders.close()
+    line.waker.wake()
+    if line.status_waker is .Some(wake) { wake.wake() }
+}
+pub fn Line.reader(line: Line, move address: str) {
+    if address.is_empty() { send(line,.Disconnect) } else { send(line,.Connect(move address)) }
+}
+pub fn Line.frame(line: Line, move t: Tree) { send(line,.Frame(move t)) }
+pub fn Line.say(line: Line, w: u64, words: str) { send(line,.Say(w,words.clone())) }
+
+const WAIT: u64 = 5_000_000_000
+
+fn connect(mut link: dbus.Link, places: [dbus.Place]) -> Option<dbus.Client>
+    needs { dbus.Dial, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    let fd = dbus.Dial.dial(places)?
+    if (try link.attach(move fd)).is_err() { return .None }
+    .Some(dbus.Client.new(std.os.current_euid() ?? 0,std.sys.Clock.now(),WAIT,4_194_304))
+}
+
+fn request(mut c: dbus.Client, move m: dbus.Message, args: [dbus.Value]) -> u32 needs { std.sys.Clock } {
+    let .Ok(msg) = try m.with(args) else { return 0 }
+    c.call(msg,std.sys.Clock.now(),WAIT) ?? 0
+}
+
+fn notify(line: Line, move notice: Notice) needs { desktop.Nudge } {
+    if line.answers.send(move notice) is .Ok(_) { desktop.Nudge.nudge() }
+}
+
+fn run(line: Line, mut link: dbus.Link, address: str)
+    needs { desktop.Nudge, dbus.Dial, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    let .Some(c) = connect(mut link,dbus.places(address)) else { return }
+    let s = Server {}
+    let embed: u32 = 0
+    let pending: Vec<Request> = []
+    loop {
+        while line.orders.try_recv() is .Ok(order) {
+            match move order {
+                .Frame(tree) => install(mut s,mut c,move tree)
+                .Say(w,text) => event(mut c,path(w,0),"Announcement","",1,0,.Str(move text))
+                .Disconnect => return
+                .Connect(_) => {}
+            }
+        }
+        if line.orders.is_closed() || c.is_closed() || std.tasks.scope_cancelled() || c.unsent().len() > 16_777_216 { return }
+        if (try link.turn(mut c,.None)).is_err() { return }
+        let events = c.events()
+        for e in move events {
+            match move e {
+                .Ready(name) => {
+                    s.name = move name
+                    let socket = dbus.Remote { name: REGISTRY, path: ROOT, interface: "org.a11y.atspi.Socket" }
+                    embed = request(mut c,socket.call("Embed"),[reference(s.name,ROOT)])
+                }
+                .Answered { id, answer } if id == embed => {
+                    if !(answer is .Reply(_)) { return }
+                    notify(line,.Listen(true))
+                }
+                .Called(m) => {
+                    let reply = try call(mut s,m,mut pending)
+                    if m.flags & dbus.NO_REPLY == 0 {
+                        if reply is .Ok(msg) { transmit(mut c,msg) }
+                        else if (try m.refuse("org.freedesktop.DBus.Error.InvalidArgs","Invalid AT-SPI arguments")) is .Ok(err) { transmit(mut c,err) }
+                    }
+                    let batch = std.mem.take(mut pending)
+                    for op in move batch { notify(line,.Act(move op)) }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn registered(line: Line, mut link: dbus.Link)
+    needs { desktop.Nudge, dbus.Dial, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    while (try line.orders.recv()) is .Ok(order) {
+        if order is .Connect(address) {
+            run(line,mut link,address)
+            link.detach()
+            notify(line,.Listen(false))
+        }
+    }
+}
+
+/// For a scene, so accessibility only: never claim the app's name or ask the portals, or a scene acts for the running app.
+fn watch_status(line: Line, mut link: dbus.Link)
+    needs { dbus.Dial, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    let .Some(c) = connect(mut link,line.session) else { return }
+    let reader = desktop.Reader.new(line.address)
+    reader.start(mut c,std.sys.Clock.now())
+    while !line.orders.is_closed() && !c.is_closed() && !std.tasks.scope_cancelled() {
+        if (try link.turn(mut c,.None)).is_err() { return }
+        for e in c.events() {
+            if reader.hear(mut c,e,std.sys.Clock.now()) is .Some(address) { line.reader(move address) }
+        }
+    }
+}
+
+fn scene_status(line: Line) needs { dbus.Dial, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    let held = try line.hand.recv()
+    match move held {
+        .Ok(link) => { watch_status(line,mut link); link.close() }
+        .Err(_) => {}
+    }
+}
+
+pub fn Line.serve(line: Line)
+    needs { desktop.Nudge, dbus.Dial, std.sys.Poll, std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    let held = try line.hand.recv()
+    match move held {
+        .Ok(link) => {
+            if line.status_waker.is_some() {
+                scope {
+                    let watch = fork { scene_status(line) }
+                    registered(line,mut link)
+                    watch.join_ok()
+                }
+            } else { registered(line,mut link) }
+            link.close()
+        }
+        .Err(_) => {}
+    }
+}

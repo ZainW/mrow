@@ -1,0 +1,76 @@
+namespace data
+
+priv fn is_write(job: Job) -> bool { job is .Act { .. } | .Edit { .. } | .ChangeNote { .. } | .Resolve { .. } | .Retry { .. } }
+
+priv fn writes(store: Store) -> u64 {
+    let n: u64 = 0
+    for j in store.jobs {
+        if is_write(j) { n += 1 }
+    }
+    n
+}
+
+priv fn take_write(mut store: Store) -> Option<Job> {
+    let .Some(at) = (store.jobs.find_index { j => is_write(j) }) else { return .None }
+    let job: Job = store.jobs[at].clone()
+    drop_at(mut store.jobs, at)
+    .Some(job)
+}
+
+priv fn said_so(refusal: Option<str>) -> Result<(), Failed> { if refusal is .Some(why) { .Err(Failed.new(why.clone())) } else { .Ok(()) } }
+
+priv fn answered(move job: Job, refusal: Option<str>, move learned: Learned) -> Landed {
+    let result: Result<(), Failed> = said_so(refusal)
+    match move job {
+        .Act { message, refresh, reload, ticket, .. } => .Done { result, learned, message, refresh, reload, ticket },
+        .Edit { message, ticket, .. } => .Edited { result, learned, message, ticket },
+        .ChangeNote { item, was, at, body, ticket, .. } => .NoteChanged { id: item.id.clone(), was, at, deleted: body is .None, ticket, result },
+        .Resolve { item, thread, resolved } => .Resolved { id: item.id.clone(), thread: thread.id.clone(), resolved, result },
+        .Retry { item, job: ci } => .Retried { id: item.id.clone(), job: ci.id, name: ci.name.clone(), was: ci.status, result },
+        _ => .Saved { what: .Prefs, result },
+    }
+}
+
+priv fn answer(mut store: Store, refusal: Option<str>) -> bool { answer_with(mut store, refusal, .Nothing) }
+
+priv fn answer_with(mut store: Store, refusal: Option<str>, move learned: Learned) -> bool {
+    let .Some(job) = take_write(mut store) else { return false }
+    store.land(answered(job, refusal, learned), data.samples.now())
+    let _ = store.poll(data.samples.now())
+    true
+}
+
+priv fn queue_of(accounts: [Account]) -> Vec<ForgeQueue> {
+    let out: Vec<ForgeQueue> = []
+    for a in accounts {
+        let result = QueueResult { setting: a.setting.clone(), me: a.me.clone() ?? Person.new("", ""), open: a.open.clone(), done: a.done.clone(), mine: a.mine.clone(), mine_error: .None }
+        out.push(ForgeQueue { forge: a.forge, result: .Ok(result) })
+    }
+    out
+}
+
+priv fn land_queue(mut store: Store, fetch: u64, move results: Vec<ForgeQueue>) {
+    store.land(.Queue { fetch, results }, data.samples.now())
+    let _ = store.poll(data.samples.now())
+}
+
+priv fn scripted(mut store: Store, replies: Vec<data.cli.Reply>) -> Vec<data.cli.Asked> needs { std.sys.Process } {
+    let tape = data.cli.Tape.new(replies)
+    defer std.sync.Shared.release_mutex(move tape)
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.tasks.Tasks.Deterministic, Crawl.Only(store.crawl), Cli.Tape(tape) } {
+        for _ in 0..20 {
+            let jobs: Vec<Job> = std.mem.take(mut store.jobs)
+            if jobs.is_empty() { break }
+            for job in jobs {
+                if !(job is .SavePrefs(_)) { store.land(run_job(job.clone()), data.samples.now()) }
+            }
+            let _ = store.poll(data.samples.now())
+        }
+        data.cli.heard(tape)
+    }
+}
+
+priv fn hold_refreshes(mut store: Store) {
+    store.offline = false
+    store.refreshing = true
+}

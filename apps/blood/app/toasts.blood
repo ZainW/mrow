@@ -1,0 +1,143 @@
+namespace mrow.toasts
+
+const MOVED_ON: str = "It’s changed since. There’s nothing to undo."
+pub const NOTHING_TO_UNDO: str = "There’s nothing to undo."
+const FRAME_NS: u64 = 16_666_667
+
+pub struct State {
+    pub stack: kit.Toasts = kit.Toasts {}
+    undos: Vec<(u64, data.Reversal)> = []
+    was_moving: bool = false
+    typing: bool = false
+}
+
+pub fn State.is_empty(s: State) -> bool { s.stack.items.len() == 0 }
+
+pub fn say(mut app: mrow.App, window: u64, move said: data.Said) {
+    if !mrow.windows.swap(mut app, window) { return }
+    app.pending.push(.Announce(window, said.text.clone()))
+    let key = if said.undo is .Some(u) { "${said.text}\u{1f}${u.id}" } else { said.text.clone() }
+    let id = app.toasts.stack.show_as(key, said.text, said.undo.is_some(), app.now)
+    app.toasts.undos.retain { u => u.0 != id }
+    if said.undo is .Some(u) { app.toasts.undos.push((id, u.clone())) }
+    let _ = mrow.windows.swap(mut app, window)
+}
+
+pub fn follow(mut app: mrow.App) -> bool {
+    let changed = false
+    for said in move app.store.take_said() {
+        say(mut app, app.front, move said)
+        changed = true
+    }
+    for i in 0..app.seats.len() {
+        let window = app.seats[i].id
+        let _ = mrow.windows.swap(mut app, window)
+        if app.toasts.stack.tick(app.now) {
+            changed = true
+            let up: Vec<u64> = []
+            for t in app.toasts.stack.items { up.push(t.id) }
+            app.toasts.undos.retain { u => up.contains(u.0) }
+        }
+        let due = app.toasts.stack.due()
+        if due != 0 { app.wake_at(due) }
+        let moving = app.toasts.stack.moving(app.now)
+        if moving { app.wake_at(app.now + FRAME_NS) }
+        if moving || app.toasts.was_moving { changed = true }
+        app.toasts.was_moving = moving
+        let _ = mrow.windows.swap(mut app, window)
+    }
+    changed
+}
+
+pub fn seen(mut app: mrow.App, window: u64, in_sight: bool) {
+    if !mrow.windows.swap(mut app, window) { return }
+    if app.toasts.stack.hidden == in_sight {
+        app.toasts.stack.hidden = !in_sight
+        app.toasts.stack.hold(app.now)
+    }
+    let _ = mrow.windows.swap(mut app, window)
+}
+
+pub fn look(mut app: mrow.App, scene: ui.Scene<mrow.Msg>) -> bool {
+    let changed = app.toasts.stack.look(scene)
+    let typing = scene.eph.caret.is_some()
+    if typing != app.toasts.typing {
+        app.toasts.typing = typing
+        if app.toasts.stack.undoable() != 0 { changed = true }
+    }
+    changed
+}
+
+pub fn undo_title(s: mrow.App) -> Option<str> {
+    let .Some(i) = undoable(s) else { return .None }
+    let u = s.toasts.undos[i].1
+    if u.set is .Some(h) { return .Some(if h.hold.muted() { "Undo Mute" } else { "Undo Snooze" }) }
+    .Some(if u.was is .Some(h) && h.hold.muted() { "Undo Unmute" } else { "Undo Unsnooze" })
+}
+
+priv fn undoable(s: mrow.App) -> Option<u64> {
+    let id = s.toasts.stack.undoable()
+    if id == 0 { return .None }
+    s.toasts.undos.find_index { u => u.0 == id }
+}
+
+pub fn undo(mut s: mrow.App) {
+    let id = s.toasts.stack.undoable()
+    if id == 0 { s.store.show(NOTHING_TO_UNDO.clone()); return }
+    s.toasts.stack.dismiss(id, s.now)
+    take_back(mut s, id)
+}
+
+priv fn take_back(mut s: mrow.App, id: u64) {
+    let .Some(i) = s.toasts.undos.find_index({ u => u.0 == id }) else { return }
+    let u = s.toasts.undos[i].1.clone()
+    s.toasts.undos.retain { u => u.0 != id }
+    if s.store.undo(u, s.wall) {
+        s.pending.push(.Announce(s.front, "Undone"))
+        if s.store.selected_id.clone() is .Some(row) { mrow.sidebar.reveal(mut s, row) }
+    } else { s.store.show(MOVED_ON.clone()) }
+}
+
+pub fn focus(s: mrow.App, mut fx: mrow.Fx) {
+    let n = s.toasts.stack.items.len()
+    if n > 0 { fx.push(.Focus(kit.toast_stop(s.toasts.stack.items[n - 1]))) }
+}
+
+@derive(Copy)
+pub enum Msg { Stack(kit.ToastAct) }
+
+pub fn passing(m: Msg) -> bool {
+    match m { .Stack(.Point { .. } | .Focus { .. }) => true, _ => false }
+}
+
+pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    let .Stack(act) = m
+    let undone = app.toasts.stack.apply(act, app.now)
+    match act {
+        .Undo { .. } => if undone != 0 { take_back(mut app, undone) }
+        .Point { id, on, at, at_ns } => tip(mut app, id, on, at, at_ns, false)
+        .Focus { id, on, at, at_ns } => if app.toasts.undos.any({ u => u.0 == id }) { tip(mut app, id, on, at, at_ns, true) }
+        .Dismiss { .. } => if app.toasts.is_empty() { fx.push(.Focus(ui.Id.none())) } else { focus(app, mut fx) }
+        .Leave { .. } => fx.push(.Focus(ui.Id.none()))
+    }
+}
+
+priv fn tip(mut app: mrow.App, id: u64, on: bool, at: ui.Rect, at_ns: u64, focus: bool) {
+    let target = ui.key("undo-message").index(id).bits
+    if !on { app.tips.apply(.Hide { id: target, at_ns }); return }
+    if app.tips.target == target { return }
+    let keys = mrow.actions.caps(mrow.actions.keys_for(app, .Undo), app.mac_keys)
+    app.tips.apply(.Show { id: target, anchor: at, text: "Undo", keys: move keys, at_ns, focus })
+}
+
+pub fn view(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) {
+    let w = layout.window
+    let p = kit.pal_for(app.dark, if app.dark { app.store.prefs.dark_theme } else { app.store.prefs.light_theme })
+    kit.toasts(mut v, p, app.toasts.stack, app.now) { a => mrow.Msg.Toasts(w, .Stack(a)) }
+    // Bound on a layer over any sheet or panel, whose own layer keeps the window's keys from it.
+    if !app.toasts.typing && undoable(app).is_some() {
+        v.col("undo-key", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+            mrow.actions.bind(mut v, mrow.actions.keys_for(app, .Undo), w, .Run(.Undo))
+        }
+    }
+}

@@ -1,0 +1,788 @@
+/// `filter`: a `<filter>`'s primitives, or CSS's own functions, run over what an element drew.
+namespace svg
+
+/// The primitives and merge inputs one filter may have.
+priv const MAX_FILTER_STEPS: u64 = 256
+/// How far past a drawing a filter that doesn't say is given room, in pixels, and at most.
+priv const MIN_FILTER_ROOM: f64 = 16.0
+priv const MAX_FILTER_ROOM: f64 = 2_048.0
+priv const MAX_BOX: f64 = 512.0
+/// What a pixel costs to put through a matrix or `<feComposite>`.
+priv const MATRIX_COST: u64 = 24
+
+@derive(Copy, Eq)
+priv enum CompositeOp { Over, In, Out, Atop, Xor, Lighter, Arithmetic }
+
+/// What a filter is working with: each result something may still ask for, by name, the newest last.
+/// The first two are the drawing and its alpha.
+priv struct Planes {
+    names: Vec<Span>
+    held: Vec<Canvas>
+    /// The size of every plane, and what a unit is in pixels across and down.
+    w: u64
+    h: u64
+    ux: f64
+    uy: f64
+    /// How many primitives have run.
+    steps: u64
+    /// The drawing's own space on the planes, and the size of the owner's viewport in it.
+    root: Transform
+    ref_w: f64
+    ref_h: f64
+}
+
+priv const SOURCE: u64 = 0
+priv const SOURCE_ALPHA: u64 = 1
+
+/// Whether a `filter` is one that can be run.
+priv fn has_filter(data: [u8], events: [XmlEvent], v: Span, ctx: Context) -> bool {
+    if v.is_empty() || is_word(data, v, "none") || is_word(data, v, "initial") { return false }
+    let id = url_id(data, v)
+    if !id.is_empty() { return find_ref(data, events, id, "filter", ctx) != NO_EVENT }
+    for name in ["blur(", "drop-shadow(", "opacity(", "grayscale("] {
+        if holds_lower(data, v, name) { return true }
+    }
+    false
+}
+
+priv fn holds_lower(data: [u8], v: Span, word: str) -> bool {
+    let i = v.start
+    while i + word.len() <= v.end {
+        if span_starts_with_lower(data, Span { start: i, end: v.end }, word) { return true }
+        i += 1
+    }
+    false
+}
+
+/// Runs `raw` over `layer`, whose rows `y0..y1` hold a drawing that reaches over `dev`, and leaves
+/// what it makes there. False when it can't, and nothing is to be drawn.
+priv fn apply_filter(
+    data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], raw: Span, o: Owner, dev: BBox,
+    mut layer: Canvas, mut y0: u64, mut y1: u64, mut ctx: Context,
+) -> bool {
+    let id = url_id(data, raw)
+    let at = find_ref(data, events, id, "filter", ctx)
+    if !id.is_empty() && (at == NO_EVENT || u64_slice_contains(ctx.refs.view_of(), at)) { return true }
+    let filter = inherited_attrs(data, events, event_attrs, at, "filter", ctx)
+    if at != NO_EVENT && filter.content == NO_EVENT { return true }
+    let ux = std.f64.hypot(o.tf.a, o.tf.b)
+    let uy = std.f64.hypot(o.tf.c, o.tf.d)
+    let room = bbox_empty()
+    if at != NO_EVENT {
+        if region_of(data, filter.attrs, "filterUnits", o) is .Some(area) { room = bbox_map(area, o.tf) }
+    }
+    if dev.valid {
+        if !room.valid {
+            let past = clamp_f64(filter_reach(data, if at == NO_EVENT { raw } else { span_empty() }) * std.f64.max(ux, uy), MIN_FILTER_ROOM, MAX_FILTER_ROOM)
+            room = BBox { valid: true, min_x: dev.min_x - past, min_y: dev.min_y - past, max_x: dev.max_x + past, max_y: dev.max_y + past }
+        }
+        bbox_union(mut room, dev)
+    } else { room = BBox { valid: true, min_x: 0.0, min_y: 0.0, max_x: layer.width.to_f64(), max_y: layer.height.to_f64() } }
+    let left = clamp_f64(std.f64.floor(room.min_x), 0.0, layer.width.to_f64()).to_u64()
+    let right = clamp_f64(std.f64.ceil(room.max_x), 0.0, layer.width.to_f64()).to_u64()
+    let top = clamp_f64(std.f64.floor(room.min_y), 0.0, layer.height.to_f64()).to_u64()
+    let bottom = clamp_f64(std.f64.ceil(room.max_y), 0.0, layer.height.to_f64()).to_u64()
+    if left >= right || top >= bottom { return false }
+    if units_of(data, filter.attrs, "primitiveUnits", .UserSpaceOnUse) is .ObjectBoundingBox {
+        ux *= if o.box.valid { o.box.max_x - o.box.min_x } else { 0.0 }
+        uy *= if o.box.valid { o.box.max_y - o.box.min_y } else { 0.0 }
+    }
+    let p = Planes { names: [], held: [], w: right - left, h: bottom - top, ux, uy, steps: 0, root: tf_mul(tf_translate(-left.to_f64(), -top.to_f64()), ctx.root_tf), ref_w: o.ref_w, ref_h: o.ref_h }
+    if at != NO_EVENT && !enter_ref(at, mut ctx) { return false }
+    let ok = start_planes(mut p, layer, left, top, mut ctx)
+    if ok {
+        ok = if at == NO_EVENT { run_functions(data, raw, o.color, mut p, mut ctx) }
+            else { run_primitives(data, events, event_attrs, filter, o.color, mut p, mut ctx) }
+    }
+    if at != NO_EVENT { leave_ref(mut ctx) }
+    if ok {
+        if y0 < y1 { canvas_clear_rows(mut layer, y0, y1, 0) }
+        y0 = top
+        y1 = bottom
+        let last = if p.held.len() > 2 { p.held.len() - 1 } else { SOURCE }
+        copy_rect(p.held[last], 0, 0, mut layer, left, top, p.w, p.h)
+    }
+    let n = p.held.len()
+    let i: u64 = 0
+    while i < n {
+        give_canvas(std.mem.replace(mut p.held[i], canvas_empty()), 0, p.h, mut ctx)
+        i += 1
+    }
+    ok
+}
+
+/// Copies `w` by `h` pixels of `from` at (`fx`, `fy`) to (`tx`, `ty`) in `to`.
+priv fn copy_rect(from: Canvas, fx: u64, fy: u64, mut to: Canvas, tx: u64, ty: u64, w: u64, h: u64) {
+    if fx + w > from.width || fy + h > from.height || tx + w > to.width || ty + h > to.height { return }
+    let src = from.pixels.view_of()
+    let dst = to.pixels.slice_mut(0, to.width * to.height * 4)
+    let n = w * 4
+    for y in 0..h {
+        let s = ((fy + y) * from.width + fx) * 4
+        let d = ((ty + y) * to.width + tx) * 4
+        let i: u64 = 0
+        while n - i >= 32 {
+            std.simd.u32x8.store(std.simd.u32x8.load(src, s + i), mut dst, d + i)
+            i += 32
+        }
+        while i < n {
+            std.bytes.store_u32_le_slice(mut dst, d + i, std.bytes.load_u32_le(src, s + i))
+            i += 4
+        }
+    }
+}
+
+priv fn start_planes(mut p: Planes, layer: Canvas, left: u64, top: u64, mut ctx: Context) -> bool {
+    let .Some(source) = new_plane(p, mut ctx) else { return false }
+    copy_rect(layer, left, top, mut source, 0, 0, p.w, p.h)
+    p.held.push(move source)
+    p.names.push(span_empty())
+    let .Some(alpha) = new_plane(p, mut ctx) else { return false }
+    let i: u64 = 0
+    while i < alpha.pixels.len() {
+        put_px_buf(mut alpha.pixels, i, std.bytes.load_u32_le(p.held[SOURCE].pixels, i) & 0xFF00_0000u32)
+        i += 4
+    }
+    p.held.push(move alpha)
+    p.names.push(span_empty())
+    true
+}
+
+/// A clear plane, once its cost is paid.
+priv fn new_plane(p: Planes, mut ctx: Context) -> Option<Canvas> {
+    if !spend(mut ctx, p.w * p.h * 4) { return .None }
+    take_canvas(p.w, p.h, mut ctx)
+}
+
+priv fn drop_plane(move c: Canvas, mut ctx: Context) {
+    let h = c.height
+    give_canvas(move c, 0, h, mut ctx)
+}
+
+/// Keeps a primitive's result as `name`, and lets go of the last one when nothing can ask for it.
+priv fn put_plane(data: [u8], mut p: Planes, move c: Canvas, name: Span, mut ctx: Context) {
+    let keep_names: Vec<Span> = []
+    let keep: Vec<Canvas> = []
+    for i in 0..p.held.len() {
+        let old = std.mem.replace(mut p.held[i], canvas_empty())
+        let again = !name.is_empty() && spans_eq(data, p.names[i], name)
+        if i > SOURCE_ALPHA && (p.names[i].is_empty() || again) { drop_plane(move old, mut ctx) }
+        else { keep.push(move old); keep_names.push(p.names[i]) }
+    }
+    keep.push(move c)
+    keep_names.push(name)
+    p.held = move keep
+    p.names = move keep_names
+}
+
+/// The plane an `in` names: what the last primitive made when it names nothing, or nothing there is.
+priv fn input_of(data: [u8], attrs: [XmlAttr], attr: str, p: Planes) -> u64 {
+    let last = if p.held.len() > 2 { p.held.len() - 1 } else { SOURCE }
+    let .Some(raw) = find_attr(data, attrs, attr) else { return last }
+    let v = trim_span(data, raw)
+    if v.is_empty() { return last }
+    if span_eq(data, v, "SourceGraphic") { return SOURCE }
+    if span_eq(data, v, "SourceAlpha") { return SOURCE_ALPHA }
+    let i = p.held.len()
+    while i > 2 {
+        i -= 1
+        if spans_eq(data, p.names[i], v) { return i }
+    }
+    last
+}
+
+/// The numbers in an attribute, as many as `out` holds. Returns how many there are.
+priv fn numbers_of(data: [u8], attrs: [XmlAttr], name: str, mut out: [f64]) -> u64 {
+    let .Some(v) = find_attr(data, attrs, name) else { return 0 }
+    let i = skip_ws_comma(data, v.start, v.end)
+    let n: u64 = 0
+    while i < v.end && n < out.len {
+        let .Some((x, end)) = parse_f64_at(data, i, v.end) else { return n }
+        if !x.is_finite() { return n }
+        out[n] = x
+        n += 1
+        i = skip_ws_comma(data, end, v.end)
+    }
+    n
+}
+
+priv fn number_of(data: [u8], attrs: [XmlAttr], name: str, fallback: f64) -> f64 {
+    let out = [fallback]
+    let _ = numbers_of(data, attrs, name, mut out)
+    out[0]
+}
+
+priv fn flood_of(data: [u8], props: Props, color: Rgba8) -> Rgba8 {
+    let c = rgba_black()
+    if prop_value(data, props, P_FLOOD_COLOR) is .Some(v) { c = if is_word(data, v, "currentcolor") { color } else { parse_color(data, v) ?? c } }
+    if prop_value(data, props, P_FLOOD_OPACITY) is .Some(v) { c.a = (c.a.to_f64() * parse_opacity(data, v, 1.0) + 0.5).to_u8() }
+    c
+}
+
+priv fn run_primitives(
+    data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], filter: InheritedAttrs, color: Rgba8, mut p: Planes, mut ctx: Context,
+) -> bool {
+    let node = filter.content
+    let end = ctx.sheet.nodes[node].end
+    let (from, to) = attrs_at(events, node)
+    resolve_props(data, ctx.sheet, node, event_attrs[from..to], mut ctx.inline, mut ctx.props)
+    let linear = true
+    if find_attr(data, filter.attrs, "color-interpolation-filters") is .Some(v) { linear = !is_word(data, trim_span(data, v), "srgb") }
+    if prop_value(data, ctx.props, P_FILTER_COLORS) is .Some(v) { linear = !is_word(data, v, "srgb") }
+    let i = node + 1
+    while i < end {
+        let .Open { name, self_close: _, attr_start, attr_len: count } = events[i] else { return true }
+        let tag = local_name(data, name)
+        if span_starts_with_lower(data, tag, "fe") {
+            p.steps += 1
+            if p.steps > MAX_FILTER_STEPS || !run_primitive(data, events, event_attrs, i, tag, event_attrs[attr_start..attr_start + count], linear, color, mut p, mut ctx) { return false }
+        }
+        i = ctx.sheet.nodes[i].end + 1
+    }
+    true
+}
+
+/// Runs one primitive. False when there's no room or work left for it.
+priv fn run_primitive(
+    data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], at: u64, tag: Span, attrs: [XmlAttr], by_default: bool,
+    color: Rgba8, mut p: Planes, mut ctx: Context,
+) -> bool {
+    resolve_props(data, ctx.sheet, at, attrs, mut ctx.inline, mut ctx.props)
+    let linear = if prop_value(data, ctx.props, P_FILTER_COLORS) is .Some(v) { !is_word(data, v, "srgb") } else { by_default }
+    let a = input_of(data, attrs, "in", p)
+    let name = trim_span(data, find_attr(data, attrs, "result") ?? span_empty())
+    if span_eq(data, tag, "feGaussianBlur") {
+        let s = [0.0f64, -1.0]
+        let _ = numbers_of(data, attrs, "stdDeviation", mut s)
+        let .Some(out) = plane_from(p, a, linear, mut ctx) else { return false }
+        if !blur(mut out, s[0] * p.ux, (if s[1] < 0.0 { s[0] } else { s[1] }) * p.uy, mut ctx) { drop_plane(move out, mut ctx); return false }
+        if linear { from_linear(mut out, mut ctx) }
+        put_plane(data, mut p, move out, name, mut ctx)
+    } else if span_eq(data, tag, "feDropShadow") {
+        let s = [2.0f64, -1.0]
+        let _ = numbers_of(data, attrs, "stdDeviation", mut s)
+        let dx = number_of(data, attrs, "dx", 2.0)
+        let dy = number_of(data, attrs, "dy", 2.0)
+        let flood = flood_of(data, ctx.props, color)
+        return drop_shadow(data, a, dx, dy, s[0], if s[1] < 0.0 { s[0] } else { s[1] }, flood, name, mut p, mut ctx)
+    } else if span_eq(data, tag, "feOffset") {
+        let .Some(out) = new_plane(p, mut ctx) else { return false }
+        shift_plane(p.held[a], number_of(data, attrs, "dx", 0.0) * p.ux, number_of(data, attrs, "dy", 0.0) * p.uy, mut out)
+        put_plane(data, mut p, move out, name, mut ctx)
+    } else if span_eq(data, tag, "feFlood") {
+        let .Some(out) = new_plane(p, mut ctx) else { return false }
+        canvas_clear(mut out, pack_premul_rgba(flood_of(data, ctx.props, color)))
+        put_plane(data, mut p, move out, name, mut ctx)
+    } else if span_eq(data, tag, "feColorMatrix") {
+        let m = matrix_of(data, attrs)
+        let _ = spend(mut ctx, p.w * p.h * MATRIX_COST)
+        let .Some(out) = plane_from(p, a, linear, mut ctx) else { return false }
+        color_matrix(mut out, m)
+        if linear { from_linear(mut out, mut ctx) }
+        put_plane(data, mut p, move out, name, mut ctx)
+    } else if span_eq(data, tag, "feBlend") || span_eq(data, tag, "feComposite") {
+        let b = input_of(data, attrs, "in2", p)
+        let _ = spend(mut ctx, p.w * p.h * (if span_eq(data, tag, "feBlend") { BLEND_COST } else { MATRIX_COST }))
+        let .Some(top) = plane_from(p, a, linear, mut ctx) else { return false }
+        let .Some(out) = plane_from(p, b, linear, mut ctx) else { drop_plane(move top, mut ctx); return false }
+        if span_eq(data, tag, "feBlend") {
+            let mode = parse_blend(data, trim_span(data, find_attr(data, attrs, "mode") ?? span_empty()))
+            blend_rows(mut out, top, 1.0, mode, 0, p.h)
+        } else { composite_planes(data, attrs, top, mut out) }
+        drop_plane(move top, mut ctx)
+        if linear { from_linear(mut out, mut ctx) }
+        put_plane(data, mut p, move out, name, mut ctx)
+    } else if span_eq(data, tag, "feMerge") {
+        return merge_planes(data, events, event_attrs, at, linear, name, mut p, mut ctx)
+    } else if span_eq(data, tag, "feImage") {
+        let .Some(out) = image_plane(data, events, event_attrs, attrs, color, p, mut ctx) else { return false }
+        put_plane(data, mut p, move out, name, mut ctx)
+    }
+    true
+}
+
+/// What an `<feImage>` shows, as the Rust app has it: another element where it would be drawn on its
+/// own, an SVG at its own size there, or a picture's pixels from the corner of the filter's region.
+priv fn image_plane(
+    data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], attrs: [XmlAttr], color: Rgba8, p: Planes, mut ctx: Context,
+) -> Option<Canvas> {
+    let out = new_plane(p, mut ctx)?
+    let href = trim_span(data, find_attr(data, attrs, "href") ?? span_empty())
+    if href.is_empty() || !p.root.is_finite() { return .Some(out) }
+    if data[href.start] == '#' {
+        let id = Span { start: href.start + 1, end: href.end }
+        let target = find_id_start(data, ctx.ids.view_of(), ctx.id_index.view_of(), id) ?? NO_EVENT
+        if target == NO_EVENT || !enter_ref(target, mut ctx) { return .Some(out) }
+        let st = default_state()
+        st.transform = p.root
+        st.ref_w = p.ref_w
+        st.ref_h = p.ref_h
+        st.color = color
+        let fx = plain_fx()
+        fx.apart = true
+        if begin_canvas(p.w, p.h, 1.0, true, move fx, mut out, mut ctx) {
+            let path = std.mem.replace(mut ctx.path, path_buf_new(0))
+            let stroke_path = std.mem.replace(mut ctx.stroke_path, path_buf_new(0))
+            render_subtree(data, events, event_attrs, target, true, st, 0, mut out, mut ctx)
+            ctx.path = move path
+            ctx.stroke_path = move stroke_path
+            let (drawn, _, _) = end_canvas(mut out, mut ctx)
+            drop_plane(std.mem.replace(mut out, move drawn), mut ctx)
+        }
+        leave_ref(mut ctx)
+        return .Some(out)
+    }
+    if !spend(mut ctx, href.len()) { return .Some(out) }
+    let .Some(found) = read_data_url(data, href) else { return .Some(out) }
+    if found.is_svg {
+        if ctx.sub_depth >= MAX_SUB_SVG_DEPTH || ctx.sub_svgs >= MAX_SUB_SVGS || found.bytes.len() > MAX_SUB_SVG_BYTES { return .Some(out) }
+        ctx.sub_svgs += 1
+        if !spend(mut ctx, found.bytes.len() * 16) { return .Some(out) }
+        let own: Option<Viewport> = try probe_svg_viewport(found.bytes, 0, 0)
+        let .Some(vp) = own else { return .Some(out) }
+        vp.root_tf = tf_mul(p.root, vp.root_tf)
+        // A canvas of its own, so what's drawn there isn't taken for rows of the layer below.
+        let fx = plain_fx()
+        fx.apart = true
+        if vp.root_tf.is_finite() && begin_canvas(p.w, p.h, 1.0, true, move fx, mut out, mut ctx) {
+            run_sub_svg(found.bytes, vp, mut out, mut ctx)
+            let (drawn, _, _) = end_canvas(mut out, mut ctx)
+            drop_plane(std.mem.replace(mut out, move drawn), mut ctx)
+        }
+        return .Some(out)
+    }
+    if decode_picture(found.bytes, mut ctx) is .Some(picture) {
+        copy_rect(picture, 0, 0, mut out, 0, 0, std.num.min(picture.width, p.w), std.num.min(picture.height, p.h))
+    }
+    .Some(out)
+}
+
+priv fn merge_planes(
+    data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], at: u64, linear: bool, name: Span, mut p: Planes, mut ctx: Context,
+) -> bool {
+    let .Some(out) = new_plane(p, mut ctx) else { return false }
+    let end = ctx.sheet.nodes[at].end
+    let i = at + 1
+    while i < end {
+        let .Open { name: _, self_close: _, attr_start, attr_len: count } = events[i] else { break }
+        p.steps += 1
+        let from = input_of(data, event_attrs[attr_start..attr_start + count], "in", p)
+        let layer: Option<Canvas> = if p.steps > MAX_FILTER_STEPS { .None } else { plane_from(p, from, linear, mut ctx) }
+        let .Some(add) = layer else { drop_plane(move out, mut ctx); return false }
+        composite_layer_rows(mut out, add, 1.0, 0, p.h)
+        drop_plane(move add, mut ctx)
+        i = ctx.sheet.nodes[i].end + 1
+    }
+    if linear { from_linear(mut out, mut ctx) }
+    put_plane(data, mut p, move out, name, mut ctx)
+    true
+}
+
+/// A copy of plane `i`, in linear light when asked.
+priv fn plane_from(p: Planes, i: u64, linear: bool, mut ctx: Context) -> Option<Canvas> {
+    let out = new_plane(p, mut ctx)?
+    copy_rect(p.held[i], 0, 0, mut out, 0, 0, p.w, p.h)
+    if linear { to_linear(mut out, mut ctx) }
+    .Some(out)
+}
+
+/// Draws `from` in `out` moved by a whole number of pixels.
+priv fn shift_plane(from: Canvas, dx: f64, dy: f64, mut out: Canvas) {
+    let w = from.width.to_f64()
+    let h = from.height.to_f64()
+    let mx = std.f64.floor(std.f64.abs(dx) + 0.5)
+    let my = std.f64.floor(std.f64.abs(dy) + 0.5)
+    if !(mx < w) || !(my < h) { return }
+    let sx = mx.to_u64()
+    let sy = my.to_u64()
+    copy_rect(from, if dx < 0.0 { sx } else { 0 }, if dy < 0.0 { sy } else { 0 }, mut out, if dx < 0.0 { 0 } else { sx }, if dy < 0.0 { 0 } else { sy }, from.width - sx, from.height - sy)
+}
+
+/// Plane `a` with its shadow, blurred and in `color`, under it.
+priv fn drop_shadow(
+    data: [u8], a: u64, dx: f64, dy: f64, sx: f64, sy: f64, color: Rgba8, name: Span, mut p: Planes, mut ctx: Context,
+) -> bool {
+    let .Some(out) = new_plane(p, mut ctx) else { return false }
+    shift_plane(p.held[a], dx * p.ux, dy * p.uy, mut out)
+    let tint = pack_premul_rgba(color)
+    let i: u64 = 0
+    while i < out.pixels.len() {
+        let px = std.bytes.load_u32_le(out.pixels, i)
+        if px != 0u32 { put_px_buf(mut out.pixels, i, scale_premul(tint, px >> 24u32)) }
+        i += 4
+    }
+    if !blur(mut out, sx * p.ux, sy * p.uy, mut ctx) { drop_plane(move out, mut ctx); return false }
+    composite_layer_rows(mut out, p.held[a], 1.0, 0, p.h)
+    put_plane(data, mut p, move out, name, mut ctx)
+    true
+}
+
+/// How far CSS filter functions reach past what they're given, in units.
+priv fn filter_reach(data: [u8], raw: Span) -> f64 {
+    let reach = 0.0
+    let i = raw.start
+    while next_function(data, raw, mut i) is .Some((name, args)) {
+        let v = [0.0f64; 3]
+        let color = rgba_black()
+        shadow_args(data, args, mut v, mut color)
+        if is_word(data, name, "blur") { reach += std.f64.max(v[0], 0.0) * 3.0 }
+        else if is_word(data, name, "drop-shadow") { reach += std.f64.max(std.f64.abs(v[0]), std.f64.abs(v[1])) + std.f64.max(v[2], 0.0) * 3.0 }
+    }
+    if reach.is_finite() { reach } else { 0.0 }
+}
+
+/// The function at or after `i` in `raw`, as its name and what's in its brackets.
+priv fn next_function(data: [u8], raw: Span, mut i: u64) -> Option<(Span, Span)> {
+    let open = std.bytes.find_byte(data, i, raw.end, '(')
+    if open >= raw.end { return .None }
+    let name = trim_span(data, Span { start: i, end: open })
+    let depth: u64 = 1
+    let at = open + 1
+    while at < raw.end {
+        if data[at] == '(' { depth += 1 }
+        else if data[at] == ')' {
+            depth -= 1
+            if depth == 0 {
+                i = at + 1
+                return .Some((name, Span { start: open + 1, end: at }))
+            }
+        }
+        at += 1
+    }
+    .None
+}
+
+/// Reads up to three lengths and a colour, in any order.
+priv fn shadow_args(data: [u8], args: Span, mut lens: [f64], mut color: Rgba8) {
+    let i = skip_ws(data, args.start, args.end)
+    let n: u64 = 0
+    while i < args.end {
+        let from = i
+        let depth: u64 = 0
+        while i < args.end && (depth > 0 || !is_xml_ws(data[i])) {
+            if data[i] == '(' { depth += 1 } else if data[i] == ')' && depth > 0 { depth -= 1 }
+            i += 1
+        }
+        let word = Span { start: from, end: i }
+        let v = parse_length_em(data, word, 0.0, 12.0, std.f64.NAN)
+        if v.is_finite() { if n < lens.len { lens[n] = v }; n += 1 }
+        else if parse_color(data, word) is .Some(c) { color = c }
+        i = skip_ws(data, i, args.end)
+    }
+}
+
+/// Runs CSS filter functions. They work on the colours as written, not in linear light.
+priv fn run_functions(data: [u8], raw: Span, color: Rgba8, mut p: Planes, mut ctx: Context) -> bool {
+    let i = raw.start
+    while next_function(data, raw, mut i) is .Some((name, args)) {
+        p.steps += 1
+        if p.steps > MAX_FILTER_STEPS { return false }
+        let a = if p.held.len() > 2 { p.held.len() - 1 } else { SOURCE }
+        if is_word(data, name, "drop-shadow") {
+            let v = [0.0f64; 3]
+            let c = color
+            shadow_args(data, args, mut v, mut c)
+            if !drop_shadow(data, a, v[0], v[1], v[2], v[2], c, span_empty(), mut p, mut ctx) { return false }
+        } else if is_word(data, name, "blur") || is_word(data, name, "opacity") || is_word(data, name, "grayscale") {
+            let .Some(out) = plane_from(p, a, false, mut ctx) else { return false }
+            if is_word(data, name, "blur") {
+                let s = parse_length_em(data, args, 0.0, 12.0, 0.0)
+                if !blur(mut out, s * p.ux, s * p.uy, mut ctx) { drop_plane(move out, mut ctx); return false }
+            } else {
+                let _ = spend(mut ctx, p.w * p.h * MATRIX_COST)
+                let amount = parse_opacity(data, args, 1.0)
+                let m = if is_word(data, name, "opacity") { same_matrix() } else { saturate_matrix(1.0 - amount) }
+                if is_word(data, name, "opacity") { m[18] = amount.to_f32() }
+                color_matrix(mut out, m)
+            }
+            put_plane(data, mut p, move out, span_empty(), mut ctx)
+        }
+    }
+    true
+}
+
+priv fn same_matrix() -> [f32; 20] {
+    let m = [0.0f32; 20]
+    for k in 0..4 { m[k * 6] = 1.0f32 }
+    m
+}
+
+/// Makes a matrix's colour rows `(r, g, b)` weights plus `a` of the identity less them and `b` of `turn`.
+priv fn hue_matrix(a: f64, b: f64, turn: [f64; 9]) -> [f32; 20] {
+    let grey = [0.213f64, 0.715, 0.072]
+    let m = same_matrix()
+    for row in 0..3 {
+        for col in 0..3 {
+            let own = (if row == col { 1.0 } else { 0.0 }) - grey[col]
+            m[row * 5 + col] = (grey[col] + a * own + b * turn[row * 3 + col]).to_f32()
+        }
+    }
+    m
+}
+
+priv fn saturate_matrix(s: f64) -> [f32; 20] { hue_matrix(s, 0.0, [0.0; 9]) }
+
+priv fn matrix_of(data: [u8], attrs: [XmlAttr]) -> [f32; 20] {
+    let v = [0.0f64; 20]
+    let n = numbers_of(data, attrs, "values", mut v)
+    let kind = trim_span(data, find_attr(data, attrs, "type") ?? span_empty())
+    if span_eq(data, kind, "saturate") { return saturate_matrix(if n > 0 { v[0] } else { 1.0 }) }
+    if span_eq(data, kind, "hueRotate") {
+        let turn = v[0] * std.f64.PI / 180.0
+        return hue_matrix(std.f64.cos(turn), std.f64.sin(turn), [-0.213, -0.715, 0.928, 0.143, 0.140, -0.283, -0.787, 0.715, 0.072])
+    }
+    if span_eq(data, kind, "luminanceToAlpha") {
+        let m = [0.0f32; 20]
+        m[15] = 0.2126f32
+        m[16] = 0.7152f32
+        m[17] = 0.0722f32
+        return m
+    }
+    let m = same_matrix()
+    if n == 20 {
+        for k in 0..20 { m[k] = v[k].to_f32() }
+    }
+    m
+}
+
+@inline
+priv fn unit_f32(v: f32) -> f32 { if v > 0.0f32 { if v < 1.0f32 { v } else { 1.0f32 } } else { 0.0f32 } }
+
+/// Puts every pixel, without its alpha, through `m`.
+priv fn color_matrix(mut c: Canvas, m: [f32; 20]) {
+    let i: u64 = 0
+    while i < c.pixels.len() {
+        let px = std.bytes.load_u32_le(c.pixels, i)
+        let a = channel(px, 24u32)
+        let k = if a > 0.0f32 { 1.0f32 / a } else { 0.0f32 }
+        let r = channel(px, 0u32) * k
+        let g = channel(px, 8u32) * k
+        let b = channel(px, 16u32) * k
+        let na = unit_f32(m[15] * r + m[16] * g + m[17] * b + m[18] * a + m[19])
+        let out = unit_u32(na) << 24u32
+        for row in 0..3 {
+            let v = unit_f32(m[row * 5] * r + m[row * 5 + 1] * g + m[row * 5 + 2] * b + m[row * 5 + 3] * a + m[row * 5 + 4])
+            out |= unit_u32(v * na) << (row.to_u32() * 8u32)
+        }
+        put_px_buf(mut c.pixels, i, out)
+        i += 4
+    }
+}
+
+/// Puts `top` on `out` as `<feComposite>`'s `operator` says.
+priv fn composite_planes(data: [u8], attrs: [XmlAttr], top: Canvas, mut out: Canvas) {
+    let v = trim_span(data, find_attr(data, attrs, "operator") ?? span_empty())
+    let op: CompositeOp = if span_eq(data, v, "in") { .In } else if span_eq(data, v, "out") { .Out }
+        else if span_eq(data, v, "atop") { .Atop } else if span_eq(data, v, "xor") { .Xor }
+        else if span_eq(data, v, "lighter") { .Lighter } else if span_eq(data, v, "arithmetic") { .Arithmetic }
+        else { .Over }
+    let k = [0.0f32; 4]
+    for n in 0..4 { k[n] = number_of(data, attrs, ["k1", "k2", "k3", "k4"][n], 0.0).to_f32() }
+    let i: u64 = 0
+    while i < std.num.min(out.pixels.len(), top.pixels.len()) {
+        let s = std.bytes.load_u32_le(top.pixels, i)
+        let d = std.bytes.load_u32_le(out.pixels, i)
+        let sa = channel(s, 24u32)
+        let da = channel(d, 24u32)
+        let mixed = 0u32
+        let alpha = 0u32
+        for n in 0..4 {
+            let shift = 24u32 - n.to_u32() * 8u32
+            let c1 = channel(s, shift)
+            let c2 = channel(d, shift)
+            let v = unit_u32(match op {
+                .Over => c1 + c2 * (1.0f32 - sa)
+                .In => c1 * da
+                .Out => c1 * (1.0f32 - da)
+                .Atop => c1 * da + c2 * (1.0f32 - sa)
+                .Xor => c1 * (1.0f32 - da) + c2 * (1.0f32 - sa)
+                .Lighter => c1 + c2
+                .Arithmetic => k[0] * c1 * c2 + k[1] * c1 + k[2] * c2 + k[3]
+            })
+            if n == 0 { alpha = v }
+            mixed |= (if v < alpha { v } else { alpha }) << shift
+        }
+        put_px_buf(mut out.pixels, i, mixed)
+        i += 4
+    }
+}
+
+priv const LIGHT_STEPS: u64 = 1_024
+priv const SRGB_STEPS: u64 = 4_096
+
+/// The two curves between sRGB and linear light, as tables to read between.
+priv fn ready_curves(mut ctx: Context) {
+    if ctx.to_light.len() > 0 { return }
+    for i in 0..LIGHT_STEPS + 2 { ctx.to_light.push(srgb_decode(i.to_f64() / LIGHT_STEPS.to_f64()).to_f32()) }
+    for i in 0..SRGB_STEPS + 2 {
+        let l = i.to_f64() / SRGB_STEPS.to_f64()
+        ctx.to_srgb.push((if l <= 0.0031308 { l * 12.92 } else { 1.055 * std.f64.pow(l, 1.0 / 2.4) - 0.055 }).to_f32())
+    }
+}
+
+/// Puts every colour, without its alpha, along a curve.
+priv fn along_curve(mut c: Canvas, curve: [f32], steps: f32) {
+    let i: u64 = 0
+    let last = 0u32
+    let made = 0u32
+    while i < c.pixels.len() {
+        let px = std.bytes.load_u32_le(c.pixels, i)
+        if px != last {
+            last = px
+            let a = channel(px, 24u32)
+            made = px & 0xFF00_0000u32
+            if a > 0.0f32 {
+                for k in 0..3 {
+                    let shift = k.to_u32() * 8u32
+                    let at = unit_f32(channel(px, shift) / a) * steps
+                    let n = at.to_u64()
+                    let v = curve[n] + (curve[n + 1] - curve[n]) * (at - n.to_f32())
+                    made |= unit_u32(v * a) << shift
+                }
+            }
+        }
+        put_px_buf(mut c.pixels, i, made)
+        i += 4
+    }
+}
+
+priv fn to_linear(mut c: Canvas, mut ctx: Context) {
+    let _ = spend(mut ctx, c.width * c.height * 16)
+    ready_curves(mut ctx)
+    along_curve(mut c, ctx.to_light, LIGHT_STEPS.to_f32())
+}
+
+priv fn from_linear(mut c: Canvas, mut ctx: Context) {
+    let _ = spend(mut ctx, c.width * c.height * 16)
+    ready_curves(mut ctx)
+    along_curve(mut c, ctx.to_srgb, SRGB_STEPS.to_f32())
+}
+
+/// How wide a box three passes of come close to a Gaussian with this deviation.
+priv fn box_width(dev: f64, side: u64) -> u64 {
+    if !(dev > 0.0) { return 1 }
+    let d = std.f64.floor(dev * 1.8799712059732503 + 0.5)
+    if !(d > 1.0) { return 1 }
+    std.num.min((if d < MAX_BOX { d } else { MAX_BOX }).to_u64(), side * 2)
+}
+
+/// Blurs `c` by a deviation across and one down, in pixels.
+priv fn blur(mut c: Canvas, sx: f64, sy: f64, mut ctx: Context) -> bool {
+    let bx = box_width(sx, c.width)
+    let by = box_width(sy, c.height)
+    if bx <= 1 && by <= 1 { return true }
+    if !spend(mut ctx, c.width * c.height * 48) { return false }
+    let .Some(other) = take_canvas(c.width, c.height, mut ctx) else { return false }
+    for down in [false, true] {
+        let d = if down { by } else { bx }
+        if d <= 1 { continue }
+        // An even box leans one way, then the other, then is one wider.
+        let half = d / 2
+        let back = if d % 2 == 1 { [half, half, half] } else { [half, half - 1, half] }
+        let on = if d % 2 == 1 { [half, half, half] } else { [half - 1, half, half] }
+        for k in 0..3 {
+            if down { box_down(c, mut other, back[k], on[k]) } else { box_across(c, mut other, back[k], on[k]) }
+            std.mem.swap(mut c, mut other)
+        }
+    }
+    drop_plane(move other, mut ctx)
+    true
+}
+
+priv const LANES: u64 = 0x0000_00FF_0000_00FF
+
+/// Red and blue of a pixel, or green and alpha, in the halves of a word.
+@inline(always)
+@overflow(wrap)
+priv fn lanes(px: u32, shift: u32) -> u64 {
+    let v = (px >> shift).to_u64()
+    (v | (v << 16)) & LANES
+}
+
+/// The mean of `k` pixels from their sums, `m` being 2^32 / k rounded up.
+@inline(always)
+@overflow(wrap)
+priv fn mean_px(rb: u64, ga: u64, half: u64, m: u64) -> u32 {
+    let low = 0xFFFF_FFFFu64
+    let r = (((rb & low) + half) * m) >> 32
+    let b = (((rb >> 32) + half) * m) >> 32
+    let g = (((ga & low) + half) * m) >> 32
+    let a = (((ga >> 32) + half) * m) >> 32
+    (r | (g << 8) | (b << 16) | (a << 24)).to_u32()
+}
+
+/// Each pixel of `out` the mean of the ones from `back` before it to `on` after.
+@overflow(wrap)
+priv fn box_across(from: Canvas, mut out: Canvas, back: u64, on: u64) {
+    let w = from.width
+    let k = back + on + 1
+    let m = 4_294_967_296 / k + 1
+    let half = k / 2
+    for y in 0..from.height {
+        let s = from.pixels.view_of()[y * w * 4..(y + 1) * w * 4]
+        let d = out.pixels.slice_mut(y * w * 4, (y + 1) * w * 4)
+        let rb: u64 = 0
+        let ga: u64 = 0
+        for x in 0..std.num.min(on + 1, w) {
+            let px = std.bytes.load_u32_le(s, x * 4)
+            rb += lanes(px, 0u32)
+            ga += lanes(px, 8u32)
+        }
+        for x in 0..w {
+            std.bytes.store_u32_le_slice(mut d, x * 4, mean_px(rb, ga, half, m))
+            if x >= back {
+                let px = std.bytes.load_u32_le(s, (x - back) * 4)
+                rb -= lanes(px, 0u32)
+                ga -= lanes(px, 8u32)
+            }
+            if x + on + 1 < w {
+                let px = std.bytes.load_u32_le(s, (x + on + 1) * 4)
+                rb += lanes(px, 0u32)
+                ga += lanes(px, 8u32)
+            }
+        }
+    }
+}
+
+/// The same, down.
+@overflow(wrap)
+priv fn box_down(from: Canvas, mut out: Canvas, back: u64, on: u64) {
+    let w = from.width
+    let h = from.height
+    let k = back + on + 1
+    let m = 4_294_967_296 / k + 1
+    let half = k / 2
+    let rb: Vec<u64> = Vec.filled<u64>(w, 0)
+    let ga: Vec<u64> = Vec.filled<u64>(w, 0)
+    for y in 0..std.num.min(on + 1, h) {
+        for x in 0..w {
+            let px = std.bytes.load_u32_le(from.pixels, (y * w + x) * 4)
+            rb[x] += lanes(px, 0u32)
+            ga[x] += lanes(px, 8u32)
+        }
+    }
+    for y in 0..h {
+        let d = out.pixels.slice_mut(y * w * 4, (y + 1) * w * 4)
+        let leaves = y >= back
+        let comes = y + on + 1 < h
+        let old = (if leaves { y - back } else { 0 }) * w * 4
+        let new = (if comes { y + on + 1 } else { 0 }) * w * 4
+        for x in 0..w {
+            let r = rb[x]
+            let g = ga[x]
+            std.bytes.store_u32_le_slice(mut d, x * 4, mean_px(r, g, half, m))
+            if leaves {
+                let px = std.bytes.load_u32_le(from.pixels, old + x * 4)
+                r -= lanes(px, 0u32)
+                g -= lanes(px, 8u32)
+            }
+            if comes {
+                let px = std.bytes.load_u32_le(from.pixels, new + x * 4)
+                r += lanes(px, 0u32)
+                g += lanes(px, 8u32)
+            }
+            rb[x] = r
+            ga[x] = g
+        }
+    }
+}

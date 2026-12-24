@@ -1,0 +1,394 @@
+namespace mrow
+
+@derive(std.Json)
+priv struct Element {
+    priv path: str
+    priv role: str
+    priv rect: Vec<f64>
+    priv label: str
+    priv text: str
+    priv focusable: bool
+    /// Named as Rune's tree names it.
+    priv focusVisible: bool
+    priv focused: bool
+    priv description: str
+    priv shortcut: str = ""
+    priv active_descendant: u64 = 0
+    priv position: u64 = 0
+    priv set_size: u64 = 0
+    priv expandable: bool = false
+    priv checked: bool
+    priv selected: bool
+    priv expanded: bool
+}
+
+@derive(std.Json)
+priv struct Tree {
+    priv t: f64
+    priv viewport: Vec<f64>
+    priv scale: f64
+    priv dark_system: bool
+    priv reduced_motion: bool
+    priv accessibility: mrow.atspi.Capture
+    priv elements: Vec<Element> = []
+}
+
+priv fn span(bytes: Vec<u8>, at: u32, len: u32) -> str {
+    std.text.from_utf8_lossy(bytes[at.to_u64()..at.to_u64() + len.to_u64()])
+}
+
+/// Whether text is one letter of the icon font, which has the private use area to itself.
+priv fn is_icon(text: str) -> bool { text.len() == 3 && (text.byte(0) == 0xEEu8 || (text.byte(0) == 0xEFu8 && text.byte(1) < 0xA4u8)) }
+
+priv fn solid(text: str) -> str { text.replace(" ", "").replace("\n", "") }
+
+priv fn again(t: ui.engine.PaintTextAt) -> bool { t.cut_left > std.f32.NEG_INFINITY }
+
+priv fn within(d: ui.engine.Decl, i: u64) -> str {
+    let out = ""
+    for t in d.paint_texts {
+        if again(t) { continue }
+        let at = t.node.to_u64()
+        while at > i { at = d.parent[at].to_u64() }
+        if at != i { continue }
+        let run = span(d.bytes, t.byte_off, t.byte_len)
+        if !is_icon(run) { out.push(solid(run)) }
+    }
+    out
+}
+
+priv fn spoken_below(w: ui.Scene<Msg>, i: u64, words: str) -> bool {
+    let d = w.slab.v.decl
+    for child in (i + 1)..d.end[i].to_u64() {
+        if d.text_len[child] == 0 || w.slab.shown.style[child].color != .Some(ui.Color.clear()) { continue }
+        if span(d.bytes, d.text_at[child], d.text_len[child]).trim() == words.trim() { return true }
+    }
+    false
+}
+
+priv fn tree(w: ui.Scene<Msg>, app: App, opt: Options, window: u64 = MAIN) -> Tree {
+    let title = if app.seats.find_index({ seat => seat.id == window }) is .Some(i) { app.seats[i].title.clone() } else { "Mrow" }
+    let sem = mrow.atspi.scene_tree(window,w,true,title)
+    let out = Tree { t: opt.at, viewport: [w.vp().w.to_f64(), w.vp().h.to_f64()],
+                     accessibility: mrow.atspi.capture(sem,0),
+                     scale: opt.scale, dark_system: app.dark, reduced_motion: app.reduced }
+    let d = w.slab.v.decl
+    let says: Vec<(u32, u32)> = []
+    let named: Vec<Option<(u32, u32)>> = []
+    let roles: Vec<Option<ui.engine.Role>> = []
+    let hidden: Vec<bool> = []
+    let fields: Vec<bool> = []
+    for _i in 0..d.id.len() { says.push((0u32, 0u32)); named.push(.None); roles.push(.None); hidden.push(false); fields.push(false) }
+    for m in d.marks {
+        let i = m.node.to_u64()
+        if m.extra == .None && m.value_len > 0u32 { says[i] = (m.value_at, m.value_len) }
+        if m.aria is .Some(a) { roles[i] = a.role }
+        if m.name.is_some() { named[i] = m.name } else if m.field_label.is_some() { named[i] = m.field_label }
+        if m.field_label.is_some() { fields[i] = true }
+        if m.decorative { hidden[i] = true }
+    }
+    for i in 0..d.id.len() { let p = d.parent[i].to_u64(); if p < i && hidden[p] { hidden[i] = true } }
+    // The tip that's up is no element of Rust's either: Rune draws it over them.
+    let tip: Vec<bool> = []
+    for i in 0..d.id.len() {
+        let p = d.parent[i].to_u64()
+        tip.push(p < i && (tip[p] || d.id[i] == d.id[p].child("kit-tip")))
+    }
+    let painted: Vec<Vec<u64>> = []
+    for _i in 0..d.id.len() { painted.push([]) }
+    for t in 0..d.paint_texts.len() { if !again(d.paint_texts[t]) { painted[d.paint_texts[t].node.to_u64()].push(t) } }
+    let aside: Vec<Element> = []
+    let every = within(d, 0)
+    for i in 0..d.id.len() {
+        let id = d.id[i]
+        let rect = w.slab.shown.presented[i]
+        let p = d.parent[i].to_u64()
+        let path = if p < i { "${out.elements[p].path}/#${id.bits}" } else { "root" }
+        let role = if d.kind[i] is .Icon { "icon" } else { "group" }
+        let flags: u8 = 0
+        if tip[i] {
+            out.elements.push(Element { path, role: "group", label: "", text: "", description: "", focusable: false, focused: false, focusVisible: false,
+                rect: [rect.x.to_f64(), rect.y.to_f64(), rect.w.to_f64(), rect.h.to_f64()], checked: false, selected: false, expanded: false })
+            continue
+        }
+        let label = ""
+        let shortcut = ""
+        let active_descendant: u64 = 0
+        let position: u64 = 0
+        let set_size: u64 = 0
+        let expandable = false
+        let description = span(d.bytes, says[i].0, says[i].1)
+        let text = span(d.bytes, d.text_at[i], d.text_len[i])
+        if sem.find(id.bits) is .Some(node) {
+            role = if node.role == .Image { "img" } else { node.role.token() }
+            flags = node.flags
+            shortcut = node.shortcut.clone()
+            active_descendant = node.aria.active_descendant.bits
+            position = node.pos
+            set_size = node.size
+            expandable = node.aria.expandable || (flags & ui.EXPANDED) != 0
+            if node.role == .TextField && !(d.kind[i] is .Button) { text = node.text.clone() }
+            if roles[i] == .Some(.Label) && d.end[i].to_u64() > i + 1 && text.is_empty() { role = "group" }
+            else if node.role == .Label && text.is_empty() { text = node.text.clone() }
+            else if node.role != .Label || node.name != text { label = node.name.clone() }
+            description = node.description.clone()
+            if node.role == .TreeItem && node.aria.level != 0 { description = "level ${node.aria.level}" }
+            if node.role == .Radio && flags & ui.CHECKED != 0 { flags |= ui.SELECTED }
+        } else {
+            if fields[i] { role = "textbox" }
+            else if roles[i] is .Some(kind) {
+                role = if kind == .Image { "img" } else { kind.token() }
+                if kind == .TextField { text = std.mem.take(mut description) }
+            } else if !description.is_empty() {
+                let visual = mrow.atspi.Node { description: move description }
+                mrow.atspi.role_from_description(mut visual)
+                if visual.role != .Group { role = if visual.role == .Image { "img" } else { visual.role.token() } }
+                description = move visual.description
+            }
+            if role == "group" && !hidden[i] && d.has_routes && d.msg[i] is .Some(_) && !(d.kind[i] is .Scroll) { role = "button" }
+            if (!hidden[i] || role != "group") && named[i] is .Some(n) { label = span(d.bytes, n.0, n.1) }
+        }
+        if role == "img" && d.images.any({ image => image.node.to_u64() == i }) { role = "image" }
+        if text.is_empty() && role == "list-marker" { text = std.mem.take(mut label) }
+        if is_icon(text) { role = "icon"; text = "" }
+        else if role == "group" && !text.is_empty() { role = "text" }
+        else if role == "group" && label.is_empty() && !description.is_empty() {
+            role = "text"
+            text = std.mem.take(mut description)
+        }
+        if role == "textbox" && d.kind[i] is .Button && (text == label || d.marks.any({ m => m.node.to_u64() == i && m.field_label.is_some() && m.value_len == 0u32 })) { text = "" }
+        if role == "scrollview" { role = "group" }
+        let button = role == "button"
+        let cell = role == "cell" || role == "columnheader"
+        if text.is_empty() && (role == "group" || cell || button) {
+            let short = label.is_empty() && painted[i].fold(0u32, { n, t => n + d.paint_texts[t].byte_len }) <= 4u32
+            let own = role == "group" && !label.is_empty() &&
+                (if sem.find(id.bits).is_some() { within(d, i).contains(solid(label)) } else { every.contains(solid(label)) })
+            for t in painted[i] {
+                let mark = d.paint_texts[t]
+                let words = span(d.bytes, mark.byte_off, mark.byte_len)
+                if is_icon(words) || words.trim().is_empty() { continue }
+                if role == "group" {
+                    if !label.is_empty() && label.contains(words.trim()) { own = true; continue }
+                    if label.is_empty() && !short { continue }
+                    if short && spoken_below(w, i, words) { continue }
+                }
+                aside.push(Element { path: "$path/#paint-$t", role: "text", label: "", text: words, description: "", focusable: false, focused: false, focusVisible: false,
+                    rect: [(rect.x + mark.x).to_f64(), (rect.y + mark.y).to_f64(), mark.w.to_f64(), mark.h.to_f64()], checked: false, selected: false, expanded: false })
+            }
+            if cell && !painted[i].is_empty() { label = "" }
+            if role == "group" && roles[i] != .Some(.Group) && (own || (!label.is_empty() && (flags & ui.SELECTABLE) != 0)) {
+                role = if description.starts_with("Heading ") { "heading" } else { "text" }
+                text = std.mem.take(mut label)
+            }
+        }
+        let focusable = (flags & (ui.DISABLED | ui.NO_TAB)) == 0 && (d.kind[i] is .Button || button || role == "link" ||
+            (!(d.kind[i] is .Scroll) && d.has_routes && ui.engine.is_input_handler_node(d, i)))
+        out.elements.push(Element {
+            path, role, label, text, description, shortcut, active_descendant, position, set_size, expandable, focusable, focused: id == w.focused(), focusVisible: id == w.focused() && !w.eph.pointer_focus,
+            rect: [rect.x.to_f64(), rect.y.to_f64(), rect.w.to_f64(), rect.h.to_f64()],
+            checked: (flags & ui.CHECKED) != 0, selected: (flags & ui.SELECTED) != 0, expanded: (flags & ui.EXPANDED) != 0
+        })
+    }
+    out.elements.append_move(move aside)
+    out
+}
+
+priv struct OtherWindow { priv id: u64, priv scene: ui.Scene<Msg>, priv replay: Replay }
+
+priv fn close_others(move others: Vec<OtherWindow>) {
+    for other in move others { other.scene.close() }
+}
+
+priv fn switch_to(mut app: App, mut w: ui.Scene<Msg>, mut state: Replay, mut others: Vec<OtherWindow>, mut current: u64, key: str) fails { Invalid } {
+    let .Some(i) = app.seats.find_index({ seat => seat.key == key }) else { fail Invalid { message: "Unknown window: $key" } }
+    let id = app.seats[i].id
+    if current == id { return }
+    let _ = mrow.windows.swap(mut app, current)
+    let size = app.seats[i].size
+    if others.find_index({ other => other.id == id }) is .Some(j) {
+        std.mem.swap(mut w, mut others[j].scene)
+        std.mem.swap(mut state, mut others[j].replay)
+        others[j].id = current
+    } else {
+        let previous = std.mem.replace(mut w, ui.Scene.open<Msg>(256, size.w, size.h))
+        w.presence_step(16_666_667)
+        w.prefer(previous.motion.pref)
+        kit.focus_ring(mut w, app.pal())
+        others.push(OtherWindow { id: current, scene: move previous, replay: std.mem.replace(mut state, Replay {}) })
+    }
+    current = id
+    let _ = mrow.windows.swap(mut app, current)
+    w.invalidate()
+}
+
+priv fn check_size(w: f32, h: f32, scale: f64) fails { Invalid } {
+    let width = w.to_f64() * scale
+    let height = h.to_f64() * scale
+    if width > 16384.0 || height > 16384.0 || width * height > 67_108_864.0 {
+        fail Invalid { message: "Capture too large. Reduce --size or --scale." }
+    }
+}
+
+priv fn capture(mut app: App, id: u64, size: ui.app.Size, opt: Options, fonts: Fonts) -> u8
+    needs { ui.WindowHost, std.sys.Fs, Native, std.tasks.Tasks } fails { Invalid, std.sys.IoError } {
+    check_size(size.w, size.h, opt.scale)?
+    let events: Vec<Event> = []
+    if !opt.script.is_empty() {
+        let read: Option<str> = try std.sys.Fs.read_text(opt.script)
+        let .Some(text) = read else { fail Invalid { message: "Couldn’t read ${opt.script}" } }
+        events = script(text)?
+    }
+    let cursor: u64 = 0
+    Native.scale(opt.scale.to_f32())
+    defer Native.scale(0.0)
+    let mode = ui.SurfaceMode.Headless { scale: if opt.scale == 1.0 { .Scale1x } else { .Retina2x } }
+    let sh = ui.Window.open(size.w, size.h, "Mrow", if app.dark { .Dark } else { .Light }, mode)
+    if !sh.is_open() { fail Invalid { message: "Couldn’t open an offscreen window." } }
+    defer sh.close()
+    if !kit.register_fonts(mut sh, fonts.dir, fonts.icons) { fail Invalid { message: "Couldn’t load Mrow’s fonts." } }
+    if !mrow.windows.swap(mut app, id) { fail Invalid { message: "Unknown window: ${opt.window}" } }
+    let current = id
+    let state = Replay {}
+    let scale = opt.scale
+    let surface = size
+    let delay: u64 = 0
+    let waiting: Option<u64> = .None
+    defer { let _ = mrow.windows.swap(mut app, current) }
+    let others: Vec<OtherWindow> = []
+    defer close_others(move others)
+    let w = ui.Scene.open<Msg>(256, size.w, size.h)
+    w.presence_step(16_666_667)
+    kit.focus_ring(mut w, app.pal())
+    defer w.close()
+    let end = (opt.at * 1_000_000_000.0).to_u64()
+    if end == 0 && !events.is_empty() { end = events[events.len() - 1].at }
+    if end == 0 { w.prefer(.Instant) } else if app.reduced { w.prefer(.Reduced) }
+    let now: u64 = 0
+    let rounds: u64 = 0
+    loop {
+        if app.windows.raise_main || !app.windows.for_main.is_empty() {
+            let back = current
+            switch_to(mut app, mut w, mut state, mut others, mut current, "main")?
+            app.front = MAIN
+            while mrow.windows.next_asked(mut app) is .Some(cmd) {
+                if cmd is .Some(c) { play(mut w, mut app, MAIN, .Menu(c.id()))? }
+            }
+            app.windows.raise_main = false
+            if app.seats.find_index({ seat => seat.id == back }) is .Some(i) {
+                let key = app.seats[i].key.clone()
+                switch_to(mut app, mut w, mut state, mut others, mut current, key)?
+            }
+        }
+        if !app.seats.any({ seat => seat.id == current }) { switch_to(mut app, mut w, mut state, mut others, mut current, "main")? }
+        check_size(w.vp().w, w.vp().h, scale)?
+        for seat in mut app.seats { if seat.id == current { seat.scale = scale.to_f32() } }
+        app.images.begin()
+        app.images.in_window(current)
+        if poll(mut app, now) { w.invalidate() }
+        mrow.lightbox.prepare(mut app)
+        if mrow.images.capture(mut app, current, mut sh, scale) { w.invalidate() }
+        if app.reduced { w.prefer(.Instant) }
+        else if now >= end {
+            // Rune's --at picks the nearest 60 Hz frame. Round its time up to
+            // nanoseconds so a frame exactly on a sample boundary includes it.
+            let frame = std.f64.floor(opt.at * 60.0 + 0.5)
+            w.freeze_paints(if opt.at > 0.0 { std.f64.ceil(frame * 1.0e9 / 60.0).to_u64() } else { now })
+        }
+        input(mut w, mut app, current, .Tick(now))
+        if state.momentum.is_some() { coast(mut w, mut app, current, mut state, now) }
+        for _pass in 0..8u64 {
+            if current == MAIN && mrow.ask.settle(mut app) { w.invalidate() }
+            let kind = w.step_host_with(app, mut sh) { s, v => draw(current, s, mut v) }
+            if current == id && !(kind is .Idle) && !opt.snap.is_empty() { let _ = sh.present_offscreen(mut w, kind, false) }
+            let again = laid(mut app, current, mut w)
+            if mrow.images.capture(mut app, current, mut sh, scale) { again = true }
+            if !again { break }
+            w.invalidate()
+        }
+        if cursor < events.len() && events[cursor].at + delay <= now {
+            match events[cursor].action {
+                .Window(key) => switch_to(mut app, mut w, mut state, mut others, mut current, key)?
+                .Await(key, timeout) => {
+                    let start = waiting ?? now
+                    if (try target(w, key)).is_err() {
+                        if now >= start + timeout { fail Invalid { message: "Timed out waiting for $key" } }
+                        waiting = .Some(start)
+                        now = std.num.min(start + timeout, now + 16_666_667)
+                        continue
+                    }
+                    delay += now - start
+                    if opt.at == 0.0 { end += now - start }
+                    waiting = .None
+                }
+                .Scale(value) => {
+                    check_size(w.vp().w, w.vp().h, value)?
+                    scale = value
+                    sh.close()
+                    app.images.textures.clear()
+                    Native.scale(scale.to_f32())
+                    surface = ui.app.Size.new(w.vp().w, w.vp().h)
+                    sh = ui.Window.open(surface.w, surface.h, "Mrow", if app.dark { .Dark } else { .Light }, mode)
+                    if !sh.is_open() || !kit.register_fonts(mut sh, fonts.dir, fonts.icons) {
+                        fail Invalid { message: "Couldn’t change capture scale." }
+                    }
+                    w.invalidate()
+                }
+                .Menu(cmd) if mrow.windows.command_window(app, current, true) != current => {
+                    let .Some(i) = app.seats.find_index({ seat => seat.id == app.front }) else { fail Invalid { message: "Missing front window" } }
+                    let key = app.seats[i].key.clone()
+                    switch_to(mut app, mut w, mut state, mut others, mut current, key)?
+                    play(mut w, mut app, current, .Menu(cmd.clone()))?
+                    switch_to(mut app, mut w, mut state, mut others, mut current, "main")?
+                }
+                action => replay(mut w, mut app, current, mut state, action) { d, mut w, passes => d.draws_again_live(mut w, passes) }?
+            }
+            cursor += 1
+            continue
+        }
+        if now >= end && current != id {
+            switch_to(mut app, mut w, mut state, mut others, mut current, opt.window)?
+            continue
+        }
+        if now >= end && (surface.w != w.vp().w || surface.h != w.vp().h) {
+            surface = ui.app.Size.new(w.vp().w, w.vp().h)
+            sh.close()
+            app.images.textures.clear()
+            sh = ui.Window.open(surface.w, surface.h, "Mrow", if app.dark { .Dark } else { .Light }, mode)
+            if !sh.is_open() || !kit.register_fonts(mut sh, fonts.dir, fonts.icons) {
+                fail Invalid { message: "Couldn’t resize the capture." }
+            }
+            w.invalidate()
+            continue
+        }
+        if now >= end {
+            let told = if w.next_deadline_ns() is .Some(due) { due <= now } else { false }
+            if (told || w.wants_frame_now()) && rounds < 12 { rounds += 1; continue }
+            break
+        }
+        let next = if w.wants_frame_now() || state.momentum.is_some() { std.num.min(now + 16_666_667, end) } else { end }
+        if cursor < events.len() { next = std.num.min(next, events[cursor].at + delay) }
+        if w.next_deadline_ns() is .Some(due) && due > now { next = std.num.min(next, due) }
+        if app.deadline is .Some(due) && due > now { next = std.num.min(next, due) }
+        now = next
+    }
+    if opt.settle {
+        for _i in 0..8u64 {
+            input(mut w, mut app, id, .Tick(now))
+            if id == MAIN { let _ = mrow.ask.settle(mut app) }
+            w.invalidate()
+            let kind = w.step_host_with(app, mut sh) { s, v => draw(id, s, mut v) }
+            if !opt.snap.is_empty() { let _ = sh.present_offscreen(mut w, kind, false) }
+            if laid(mut app, id, mut w) { continue }
+            if !w.wants_frame_now() { break }
+        }
+    }
+    if !opt.tree.is_empty() {
+        let result = tree(w, app, opt, current)
+        result.scale = scale
+        result.t = now.to_f64() / 1.0e9
+        std.sys.write_text(opt.tree, std.json.encode(result))?
+    }
+    if !opt.snap.is_empty() && !sh.screenshot(opt.snap) { fail Invalid { message: "Couldn’t save ${opt.snap}" } }
+    0
+}

@@ -1,0 +1,125 @@
+namespace mrow.atspi
+
+@derive(std.Json)
+pub struct CustomAction { id: u64, description: str }
+
+@derive(std.Json)
+pub struct Capture {
+    key: str
+    role: str
+    bounds: Vec<f64>
+    name: str
+    description: str
+    shortcut: str
+    placeholder: str
+    url: str
+    current: str = ""
+    listStyle: str = ""
+    rowIndex: u64
+    columnIndex: u64
+    rowCount: u64
+    columnCount: u64
+    customActions: Vec<CustomAction> = []
+    actions: Vec<str> = []
+    states: Vec<str> = []
+    position: u64
+    setSize: u64
+    level: u32
+    orientation: str = ""
+    activeDescendant: str = ""
+    controls: Vec<str> = []
+    labelledBy: Vec<str> = []
+    describedBy: Vec<str> = []
+    range: Vec<f64> = []
+    scroll: Vec<f64> = []
+    value: str = ""
+    selection: Vec<i32> = []
+    children: Vec<Capture> = []
+}
+
+fn capture_role(n: Node) -> str {
+    match n.role {
+        .TextField => if n.aria.multiline { "multiline-text-input" } else { "text-input" }
+        .ListBox => "list-box"
+        .Option => "list-box-option"
+        .ListItem => "list-item"
+        .Label => "label"
+        .Separator => "splitter"
+        .Checkbox => "check-box"
+        .Radio => "radio-button"
+        .RadioGroup => "radio-group"
+        .ProgressBar => "progress-indicator"
+        .TabList => "tab-list"
+        .TabPanel => "tab-panel"
+        .ScrollView => "scroll-view"
+        .GridCell => "grid-cell"
+        .ColumnHeader => "column-header"
+        .RowHeader => "row-header"
+        .TreeItem => "tree-item"
+        .SpinButton => "spin-button"
+        _ => n.role.token()
+    }
+}
+
+pub fn capture(t: Tree, index: u64) -> Capture {
+    let n = t.nodes[index]
+    let b = n.rect
+    let node = Capture { key: "${n.id}", role: capture_role(n), name: n.name.clone(), description: n.description.clone(),
+        shortcut: n.shortcut.clone(), position: n.pos, setSize: n.size, level: n.aria.level.to_u32(),
+        placeholder: n.placeholder.clone(), url: n.url.clone(),
+        rowIndex: n.row, columnIndex: n.column, rowCount: n.rows, columnCount: n.columns,
+        bounds: [b.x.to_f64(),b.y.to_f64(),b.w.to_f64(),b.h.to_f64()] }
+    if n.aria.current_date { node.current = "date" }
+    if n.aria.numbered { node.listStyle = "numeric" }
+    if n.focused { node.states.push("focused") }
+    if n.aria.modal { node.states.push("modal") }
+    if n.aria.busy { node.states.push("busy") }
+    if n.aria.vertical { node.orientation = "vertical" }
+    else if n.role is .Slider | .TabList { node.orientation = "horizontal" }
+    if n.role is .ScrollView | .TabPanel | .List { node.states.push("clips") }
+    if n.aria.live == .Polite { node.states.push("live-polite") }
+    if n.aria.live == .Assertive { node.states.push("live-assertive") }
+    if n.flags & ui.DISABLED != 0 { node.states.push("disabled") }
+    if n.flags & ui.READ_ONLY != 0 { node.states.push("read-only") }
+    if n.flags & ui.SELECTED != 0 { node.states.push("selected") }
+    else if n.flags & ui.SELECTABLE != 0 || n.role is .Option | .Tab { node.states.push("unselected") }
+    if n.flags & ui.REQUIRED != 0 { node.states.push("required") }
+    if n.aria.mixed { node.states.push("mixed") }
+    else if n.flags & ui.CHECKED != 0 { node.states.push("checked") }
+    else if n.role is .Checkbox | .Radio | .Switch | .ToggleButton { node.states.push("unchecked") }
+    if n.flags & ui.EXPANDED != 0 { node.states.push("expanded") }
+    else if n.aria.expandable { node.states.push("collapsed") }
+    if !n.action.is_empty() { node.actions.push(n.action.clone()) }
+    if !n.alternate.is_empty() { node.actions.push(n.alternate.clone()) }
+    if !n.action.is_empty() && n.action != "click" { node.customActions.push(CustomAction { id: 0, description: n.action.clone() }) }
+    if !n.alternate.is_empty() { node.customActions.push(CustomAction { id: 1, description: n.alternate.clone() }) }
+    if n.focusable { node.actions.push("focus") }
+    if n.scroller != 0 { node.actions.push("scroll-into-view") }
+    if n.scroll is .Some((y,most)) {
+        node.scroll = [y.to_f64(),0.0,most.to_f64()]
+        node.actions.push("scroll-up")
+        node.actions.push("scroll-down")
+        node.actions.push("set-scroll-offset")
+    }
+    if !n.aria.active_descendant.is_none() { node.activeDescendant = "${n.aria.active_descendant.bits}" }
+    if !n.aria.controls.is_none() { node.controls.push("${n.aria.controls.bits}") }
+    if !n.aria.labelled_by.is_none() { node.labelledBy.push("${n.aria.labelled_by.bits}") }
+    if !n.aria.described_by.is_none() { node.describedBy.push("${n.aria.described_by.bits}") }
+    if n.aria.range is .Some(r) {
+        node.range = [r.now.to_f64(),r.min.to_f64(),r.max.to_f64(),r.step.to_f64()]
+        if n.role is .Slider | .ProgressBar { node.value = n.description.clone() }
+        if r.step > 0.0 && n.flags & (ui.READ_ONLY | ui.DISABLED) == 0 {
+            node.actions.push("increment")
+            node.actions.push("decrement")
+            if n.role != .SpinButton { node.actions.push("set-value") }
+        }
+    }
+    if n.role is .TextField | .SpinButton {
+        node.value = n.text.clone()
+        node.selection = [1,offset(n.text,n.selection.anchor),1,offset(n.text,n.selection.caret)]
+        node.actions.push("set-text-selection")
+        if n.flags & (ui.READ_ONLY | ui.DISABLED) == 0 { node.actions.push("set-value"); node.actions.push("replace-selected-text") }
+    }
+    for id in n.children { if t.by_id.lookup(id) is .Some(i) { node.children.push(capture(t,i)) } }
+    node
+}

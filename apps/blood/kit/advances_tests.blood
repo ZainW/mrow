@@ -1,0 +1,88 @@
+namespace kit.tests
+
+const ADVANCE_TOLERANCE: f32 = 0.03
+
+fn advance_type(r: AdvanceRow) -> kit.Type {
+    let ty = if r.family == 1u8 { kit.mono(r.size, r.weight) } else if r.family == 2u8 { kit.serif(r.size, r.weight) } else { kit.sans(r.size, r.weight) }
+    if r.italic { ty = ty.slanted() }
+    if r.tnum { ty = ty.tabular() }
+    if r.track != 0.0 { ty = ty.tracking(r.track) }
+    ty
+}
+
+test "a type with letter spacing draws from its own slot, and one with none it knows from the plain one" {
+    let title = kit.serif(27.0, kit.SEMIBOLD)
+    assert title.face() == kit.FACE_SERIF + 1u8
+    assert title.tracking(-0.2).face() == kit.FACE_TRACKED + (kit.FACE_SERIF + 1u8 - kit.FACE_SANS)
+    assert kit.sans(5.0, kit.BOLD).tracking(-0.2).face() == kit.FACE_TRACKED + 3u8
+    assert title.tracking(-0.2).lines(1.15).slanted().face() == kit.FACE_TRACKED + (kit.FACE_SERIF + 3u8 - kit.FACE_SANS)
+    assert title.tracking(-0.2).track == -0.2 && title.track == 0.0
+    assert title.tracking(0.7).face() == title.face()
+    assert title.tracking(0.0).face() == title.face()
+    assert kit.mono(12.0, kit.BOLD).slanted().tracking(-0.2).face() < 80u8
+    assert kit.serif(16.0, kit.BOLD).slanted().tracking(-0.2).face() < 80u8
+}
+
+test "every text style Mrow draws in measures what Rune measures" {
+    let rows: u64 = ADVANCE_ROWS.len()
+    assert rows == 57 && ADVANCE_STRINGS.len() == 8
+    provide { ui.WindowHost } {
+        if !ui.host_capabilities().is_empty() && std.os.target() is .Linux {
+            let sh = ui.Window.open(200.0, 100.0, "kit-advances", ui.tokens.Theme.Light, ui.SurfaceMode.Headless)
+            defer sh.close()
+            assert sh.is_open()
+            assert kit.register_fonts(mut sh, "../desktop/assets/fonts", "kit/assets/mrow-icons.ttf")
+            let worst: f32 = 0.0
+            let bad: u64 = 0
+            for r in ADVANCE_ROWS {
+                let ty = advance_type(r)
+                for t in 0u64..ADVANCE_STRINGS.len() {
+                    let got = sh.measure_text(ADVANCE_STRINGS[t], ty.size, ty.face(), "")
+                    let off = std.f32.abs(got - r.rune[t])
+                    if off > worst { worst = off }
+                    if off > ADVANCE_TOLERANCE {
+                        bad += 1
+                        dbg(r.family)
+                        dbg(r.size)
+                        dbg(r.weight)
+                        dbg(t)
+                        dbg(got)
+                        dbg(r.rune[t])
+                    }
+                }
+            }
+            dbg(worst)
+            assert bad == 0
+        }
+    }
+}
+
+test "letter spacing is so much after every letter, and takes a title back onto one line" {
+    let done = false
+    provide { ui.WindowHost } {
+        if !ui.host_capabilities().is_empty() && std.os.target() is .Linux {
+            let sh = ui.Window.open(200.0, 100.0, "kit-tracking", ui.tokens.Theme.Light, ui.SurfaceMode.Headless)
+            defer sh.close()
+            assert sh.is_open()
+            assert kit.register_fonts(mut sh, "../desktop/assets/fonts", "kit/assets/mrow-icons.ttf")
+            let title = kit.serif(27.0, kit.SEMIBOLD)
+            let tight = title.tracking(-0.2)
+            let words = ADVANCE_STRINGS[0]
+            let plain = sh.measure_text(words, title.size, title.face(), "")
+            let spaced = sh.measure_text(words, tight.size, tight.face(), "")
+            assert std.f32.abs((plain - spaced) - 0.2 * 50.0) < 0.01
+            assert plain > kit.READING_WIDTH && spaced < kit.READING_WIDTH
+            let one = sh.measure_text("e", tight.size, tight.face(), "") - sh.measure_text("e", title.size, title.face(), "")
+            let marked = sh.measure_text("e\u{301}", tight.size, tight.face(), "") - sh.measure_text("e\u{301}", title.size, title.face(), "")
+            assert std.f32.abs(one + 0.2) < 0.01 && std.f32.abs(marked + 0.2) < 0.01
+            // Spacing turns ligatures off, as Rune's does: "fi" is two letters wide of its own.
+            let inter = kit.sans(13.0, kit.REGULAR)
+            let fi = sh.measure_text("fi", inter.tracking(-0.2).size, inter.tracking(-0.2).face(), "")
+            let f = sh.measure_text("f", inter.size, inter.face(), "")
+            let i = sh.measure_text("i", inter.size, inter.face(), "")
+            assert std.f32.abs(fi - (f + i - 0.4)) < 0.02
+        }
+        done = true
+    }
+    assert done
+}

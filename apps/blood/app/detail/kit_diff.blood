@@ -1,0 +1,1506 @@
+namespace mrow.detail.kit_diff
+
+priv const FILES_ROOM: f32 = 234.0
+priv const DIFF_ROOM: f32 = 220.0
+priv const SIDE: f32 = mrow.detail.CHANGES_INSET
+priv const TOP: f32 = mrow.detail.CHANGES_TOP
+priv const FOOT: f32 = mrow.detail.CHANGES_TOP
+priv const HEADER: f32 = 37.0
+priv const LEAD: u64 = 4
+priv const LINE: f32 = 20.0
+priv const GAP: f32 = 32.0
+priv const BAR: f32 = 3.0
+priv const CODE_LEFT: f32 = 12.0
+priv const CODE_RIGHT: f32 = 24.0
+priv const EOF: f32 = 18.0
+priv const MOST: u64 = 4096
+priv const EDGE: f32 = 48.0
+priv const SPEED: f32 = 900.0
+priv const CARD: str = "kit-diff"
+priv const LIST: str = "diff-rows"
+priv const HUNK: f32 = 28.0
+priv const SECTION: f32 = 96.0
+
+pub struct Shown {
+    pub source: u64 = 0
+    pub head: Option<str> = .None
+    pub names: Vec<(str, i64)> = []
+    pub context: u64 = 0
+    pub entries: mrow.detail.Entries = mrow.detail.Entries.none()
+    pub threaded: bool = true
+    pub diff: kit.DiffView = kit.DiffView.new(kit.Diff {}, .Unified, SIZES)
+    pub headers: Vec<Vec<u64>> = []
+    pub threads_version: Option<u64> = .None
+    pub composing: Option<data.DraftKey> = .None
+    pub range_lit: Option<kit.DiffRange> = .None
+    pub asked: Set<u64> = Set.new<u64>()
+    pub waiting: Vec<(u64, str)> = []
+    pub keys: Vec<str> = []
+    pub folded: bool = false
+    pub noted: Option<(u64, u64)> = .None
+    pub keyboard: Option<u64> = .None
+    pub to_header: Option<u64> = .None
+    pub opened: u64 = 0
+    pub unfolds: u64 = 0
+    pub foreseen: Foreseen = Foreseen {}
+}
+
+@derive(Copy)
+pub struct Foreseen { rev: u64 = 0, width: f32 = 0.0, from: u64 = 0, to: u64 = 0 }
+
+priv fn Shown.file(s: Shown, e: u64) -> Option<u64> { s.entries.file(mrow.detail.Seat { e }) }
+
+priv fn Shown.seat(s: Shown, f: u64) -> Option<u64> { if s.entries.seat(f) is .Some(seat) { .Some(seat.e) } else { .None } }
+
+pub struct Opened {
+    pub version: u64 = 0
+    pub head: Option<str> = .None
+    pub files: Vec<(str, i64, kit.DiffOpened)> = []
+    pub asked: Vec<str> = []
+}
+
+priv const SIZES: kit.DiffSizes = kit.DiffSizes { header: HEADER, line: LINE, gap: GAP, note: 43.0, apart: 1.0 }
+
+pub struct State {
+    pub shown: Map<str, Shown> = Map.new<str, Shown>()
+    pub none: Vec<data.FileDiff> = []
+    pub colors: Option<Colors> = .None
+    pub held: kit.DiffHeld = .None
+    pub going: Option<Going> = .None
+    pub among: bool = false
+    pub on_more: Option<u64> = .None
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub rect: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    pub at_ns: u64 = 0
+    pub aims: Map<str, Aim> = Map.new<str, Aim>()
+}
+
+@derive(Copy, Eq, Show)
+pub enum Aim {
+    Top
+    Offset(f32)
+    File(u64)
+    Commit(u64)
+    Line(u64, u64)
+    Hunk(u64, u64)
+}
+
+pub enum Msg {
+    Rows { id: str, act: kit.DiffAct }
+    Down { x: f32, y: f32, shift: bool, clicks: u32 }
+    Move { x: f32, y: f32 }
+    Up
+    Cancel
+    Rect(ui.Rect)
+    Edge
+    Key(ui.KeyIn, ui.Mods)
+    Copy
+    All
+    Expand { e: u64, gap: u64, how: kit.DiffExpand }
+    Comment { e: u64, at: kit.DiffAt }
+}
+
+pub fn holds(app: mrow.App, id: str) -> bool { app.kit_diff.shown.contains(id) }
+
+pub fn State.of(s: State, id: str) -> Option<view kit.DiffView> from { s } {
+    if s.shown.get_view(id) is .Some(shown) { .Some(shown.diff) } else { .None }
+}
+
+pub fn turns(app: mrow.App, id: str) -> Option<u64> { if app.kit_diff.of(id) is .Some(d) { .Some(d.turns) } else { .None } }
+
+pub fn waits(app: mrow.App, id: str, f: u64) -> bool {
+    let files = files_in(app, id)
+    f < files.len() && mrow.detail.waits_for_click(files[f])
+}
+
+pub fn offset(app: mrow.App, id: str) -> Option<f32> { if app.kit_diff.of(id) is .Some(d) { .Some(d.offset()) } else { .None } }
+
+pub fn at_end(app: mrow.App, id: str) -> bool { if app.kit_diff.of(id) is .Some(d) { d.offset() > 0.0 && d.offset() + d.view >= d.total() - 0.5 } else { false } }
+
+priv fn files_in(app: mrow.App, id: str) -> [data.FileDiff] from { app } {
+    if app.pages.page(id) is .Some(page) { return mrow.detail.files_of(app, page) }
+    app.kit_diff.none.view_of()
+}
+
+fn change(mut app: mrow.App, id: str, f: |mut Shown| -> ()) {
+    if app.kit_diff.shown.index_of_opt(id) is .Some(i) { app.kit_diff.shown.with_value_mut(i, f) }
+    share(mut app, id)
+}
+
+priv fn share(mut app: mrow.App, id: str) {
+    let next: Option<Opened> = .None
+    if app.kit_diff.shown.get_view(id) is .Some(s) && s.unfolds != s.diff.unfolds {
+        let version = if app.kit_opened.get_view(id) is .Some(was) { was.version + 1 } else { 1u64 }
+        let files = files_in(app, id)
+        let now = Opened { version, head: s.head.clone() }
+        for e in 0..s.entries.len() {
+            let .Some(f) = s.file(e) else { continue }
+            if s.diff.opened_in(e) is .Some(open) { now.files.push((files[f].id(), files[f].digest, move open)) }
+        }
+        for f in s.asked.items_view() { if f < files.len() { now.asked.push(files[f].id()) } }
+        next = .Some(move now)
+    }
+    let .Some(now) = move next else { return }
+    if app.kit_diff.shown.index_of_opt(id) is .Some(i) {
+        app.kit_diff.shown.with_value_mut(i) { mut s => s.opened = now.version; s.unfolds = s.diff.unfolds }
+    }
+    app.kit_opened.insert(id.clone(), move now)
+}
+
+priv fn take_opened(app: mrow.App, id: str, mut shown: Shown) -> bool {
+    let .Some(o) = app.kit_opened.get_view(id) else { return false }
+    if o.version == shown.opened { return false }
+    shown.opened = o.version
+    if o.head != shown.head { return false }
+    let files = files_in(app, id)
+    let changed = false
+    for (name, digest, open) in o.files {
+        let .Some(f) = files.find_index({ x => x.digest == digest && x.id() == name }) else { continue }
+        let .Some(e) = shown.seat(f) else { continue }
+        if shown.diff.open_in(e, open) { changed = true }
+    }
+    for name in o.asked { if files.find_index({ x => x.id() == name }) is .Some(f) { let _ = shown.asked.insert(f) } }
+    shown.unfolds = shown.diff.unfolds
+    changed
+}
+
+pub fn follow(mut app: mrow.App) -> bool {
+    let shown = app.store.selected_id.clone()
+    app.kit_diff.shown.retain { id, _ => shown == .Some(id.clone()) }
+    app.kit_diff.aims.retain { id, _ => shown == .Some(id.clone()) }
+    if !app.kit_opened.is_empty() {
+        let ids = mrow.windows.on_screen(app)
+        app.kit_opened.retain { id, _ => ids.contains(id) }
+    }
+    let .Some(id) = shown else { return false }
+    let changed = (app.tab(id) == .Changes || holds(app, id)) && sync(mut app, id)
+    if holds(app, id) && app.kit_diff.aims.remove(id) is .Some(aim) { arrive(mut app, id, aim) }
+    if app.kit_diff.held != .None { drag(mut app, id) }
+    changed
+}
+
+priv fn sync(mut app: mrow.App, id: str) -> bool {
+    let was = app.kit_diff.shown.remove(id)
+    let .Some(page) = app.pages.page(id) else { return was.is_some() }
+    if page.entries.is_empty() { return was.is_some() }
+    let head: Option<str> = if app.store.diff_refs.get_view(id) is .Some(r) { .Some(r.head_sha.clone()) } else { .None }
+    let same = if was is .Some(s) { s.source == page.source && s.head == head } else { false }
+    let changed = false
+    let before: Option<Kept> = if !same && was is .Some(s) { .Some(kept_of(s)) } else { .None }
+    let shown = if same && move was is .Some(s) { move s } else {
+        changed = true
+        built(app, id, page.source, head, page.entries.clone(), page.threaded)
+    }
+    if before is .Some(kept) && kept.names != shown.names && app.spies.contains(id) {
+        mrow.detail.with_spy(mut app, id) { mut spy => spy.follow(kept.names, shown.names) }
+    }
+    if take_opened(app, id, mut shown) { changed = true }
+    let said: Option<str> = .None
+    if catch_up(app, id, mut shown, mut said) { changed = true }
+    if before is .Some(kept) { keep_place(mut shown, kept) }
+    if changed { shown.noted = .None }
+    app.kit_diff.shown.insert(id.clone(), move shown)
+    share(mut app, id)
+    if said is .Some(text) { app.store.show(text.clone()) }
+    changed
+}
+
+priv struct Kept {
+    entries: mrow.detail.Entries
+    names: Vec<(str, i64)>
+    folded: Vec<bool>
+    place: Option<Place>
+}
+
+priv struct Place { entry: u64, line: Option<kit.DiffAt>, under_top: f32 }
+
+priv fn kept_of(s: Shown) -> Kept {
+    let folded: Vec<bool> = Vec.with_capacity(s.entries.len())
+    for e in 0..s.entries.len() { folded.push(s.diff.collapsed(e)) }
+    let top = s.diff.on_screen().0
+    let place: Option<Place> = .None
+    if top > 0 || s.diff.offset() > 0.0 {
+        let found: Option<u64> = .None
+        for r in top..top + 2 + LEAD { if found.is_none() && s.diff.row(r) is .Some(row) && row.is_line() { found = .Some(r) } }
+        let at = found ?? top
+        if s.diff.row(at) is .Some(row) { place = .Some(Place { entry: row.file(), line: if found.is_some() { s.diff.at_of(row) } else { .None }, under_top: s.diff.top_of(at) - s.diff.offset() }) }
+    }
+    Kept { entries: s.entries.clone(), names: s.names.clone(), folded, place }
+}
+
+priv fn now_of(kept: Kept, shown: Shown, e: u64) -> Option<u64> {
+    let fresh = kept.names != shown.names
+    let to: Option<mrow.detail.Seat> = match kept.entries.at(mrow.detail.Seat { e }) {
+        .Some(.File(f)) => {
+            let f_now: Option<u64> = if !fresh { .Some(f) } else if f < kept.names.len() { shown.names.find_index({ n => n.0 == kept.names[f].0 }) } else { .None }
+            if f_now is .Some(n) { shown.entries.seat(n) } else { .None }
+        }
+        .Some(.Section(c)) => if fresh { .None } else { shown.entries.section(c) }
+        .None => .None
+    }
+    if to is .Some(seat) { .Some(seat.e) } else { .None }
+}
+
+priv fn keep_place(mut shown: Shown, kept: Kept) {
+    let .Some(Place { entry: was, line, under_top }) = kept.place else { return }
+    let to: Option<(u64, u64)> = .None
+    for e in was..kept.entries.len() {
+        if to.is_some() { break }
+        let .Some(n) = now_of(kept, shown, e) else { continue }
+        if shown.diff.collapsed(n) && !kept.folded[e] { continue }
+        to = .Some((e, n))
+    }
+    let .Some((e, n)) = to else { shown.diff.to_file(0); return }
+    if e == was && !shown.diff.collapsed(n) && line is .Some(at) && shown.diff.row_of(n, at) is .Some(row) { shown.diff.seat_at(row, under_top) } else { shown.diff.to_file(n) }
+}
+
+priv fn built(app: mrow.App, id: str, source: u64, head: Option<str>, move entries: mrow.detail.Entries, threaded: bool) -> Shown {
+    let out = Shown { source, head: head.clone(), threaded }
+    let files = files_in(app, id)
+    let set: Option<view data.CommitSet> = if app.pages.page(id) is .Some(page) && page.commits { data.loaded(app.store.commits, id) } else { .None }
+    let lines: u64 = 0
+    let bytes: u64 = 0
+    for e in 0..entries.len() {
+        if entries.file(mrow.detail.Seat { e }) is .Some(f) { lines += files[f].lines.len(); bytes += files[f].diff.len() }
+    }
+    for file in files { out.names.push((file.id(), file.digest)) }
+    let b = kit.DiffBuilder.with_room(entries.len(), lines, bytes)
+    for e in 0..entries.len() {
+        let .Some(f) = entries.file(mrow.detail.Seat { e }) else {
+            b.heading(SECTION)
+            out.headers.push([])
+            continue
+        }
+        let file: view data.FileDiff = files[f]
+        if mrow.detail.waits_for_click(file) {
+            out.waiting.push((e, if set is .Some(commits) { mrow.detail.commits.expand_key(id, commits, f) } else { app.fold_key(id, file.id()) }))
+        }
+        let headers: Vec<u64> = []
+        for l in 0..file.lines.len() {
+            if file.lines[l].kind == .Hunk { headers.push(l) }
+        }
+        out.headers.push(move headers)
+        add(mut b, file)
+    }
+    out.diff = kit.DiffView.new(b.finish(), layout_of(app.store.prefs.diff_mode), SIZES)
+    out.entries = move entries
+    out.context = app.store.context_version
+    out.diff.offer_tails(tails_of(app, id, out))
+    out
+}
+
+priv fn layout_of(mode: data.DiffMode) -> kit.DiffLayout {
+    match mode { .Unified => .Unified, .Inline => .Inline, .Split => .Split }
+}
+
+pub fn model(files: [data.FileDiff]) -> kit.Diff {
+    let lines: u64 = 0
+    let bytes: u64 = 0
+    for f in 0..files.len() {
+        let n = files[f].lines.len()
+        lines += n
+        bytes += files[f].diff.len()
+    }
+    let b = kit.DiffBuilder.with_room(files.len(), lines, bytes)
+    for f in 0..files.len() { add(mut b, files[f]) }
+    b.finish()
+}
+
+fn converted(file: data.FileDiff) -> kit.Diff {
+    let b = kit.DiffBuilder.new()
+    add(mut b, file)
+    b.finish()
+}
+
+priv fn add(mut b: kit.DiffBuilder, file: data.FileDiff) {
+    let status = data.kit_diff.status(file)
+    b.file(if status == .Added { .Some(.New) } else if status == .Deleted { .Some(.Old) } else { .None })
+    if !data.kit_diff.has_lines(file) { return }
+    let started = false
+    for at in 0..file.lines.len() {
+        let line: view data.DiffLine = file.lines[at]
+        if line.kind == .Hunk {
+            let range = data.diff.hunk_range(line.text) ?? data.diff.HunkRange { old_start: 0, old_count: 0, new_start: 0, new_count: 0 }
+            b.hunk(at, range.old_start, range.new_start, line.text)
+            started = true
+            continue
+        }
+        if !started { continue }
+        if line.kind == .Note { b.no_newline(); continue }
+        b.line(match line.kind { .Added => .Added, .Removed => .Removed, _ => .Context }, line.old_number, line.new_number, at, line.text)
+    }
+}
+
+priv fn catch_up(app: mrow.App, id: str, mut shown: Shown, mut said: Option<str>) -> bool {
+    let files = files_in(app, id)
+    let changed = shown.diff.set_layout(layout_of(app.store.prefs.diff_mode))
+    if (!shown.waiting.is_empty() || shown.folded || !app.collapsed.is_empty()) && fold(app, id, files, mut shown) { changed = true }
+    if shown.context != app.store.context_version {
+        shown.context = app.store.context_version
+        let was = shown.diff.rev
+        shown.diff.offer_tails(tails_of(app, id, shown))
+        if shown.diff.rev != was { changed = true }
+    }
+    let threads: Option<u64> = if shown.threaded && app.store.threads(id).is_some() { .Some(app.store.threads_version(id)) } else { .None }
+    let composing: Option<data.DraftKey> = if shown.threaded && app.line_comment is .Some(key) && key.item() == id { .Some(key.clone()) } else { .None }
+    if shown.threads_version != threads || shown.composing != composing {
+        if shown.composing.is_some() && composing.is_none() { shown.diff.set_selection(.None) }
+        note_lines(app, id, files, composing, mut shown)
+        shown.threads_version = threads
+        shown.composing = move composing
+        changed = true
+    }
+    let lit = lit_of(app, id, files, shown)
+    if shown.range_lit != lit {
+        if lit.is_some() || shown.diff.selection() == shown.range_lit { shown.diff.set_selection(lit) }
+        shown.range_lit = lit
+        changed = true
+    }
+    if !shown.asked.is_empty() && app.store.item(id) is .Some(item) {
+        for f in 0..files.len() {
+            if !shown.asked.contains(f) { continue }
+            let .Some(e) = shown.seat(f) else { continue }
+            if app.store.file_text(item, files[f]) is .Some(load) {
+                if load is .Loading { continue }
+                if load is .Loaded(lines) { shown.diff.attach_text(e, lines.len()) } else { shown.diff.fail_text(e) }
+                if load is .Failed(why) { said = .Some("Couldn’t load the file: $why") }
+            } else { shown.diff.fail_text(e) }
+            let _ = shown.asked.remove(f)
+            changed = true
+        }
+    }
+    shown.diff.compare()
+    pack(app, id, files, mut shown)
+    changed
+}
+
+priv fn pack(app: mrow.App, id: str, files: [data.FileDiff], mut shown: Shown) {
+    let (from, to) = shown.diff.on_screen()
+    let last: u64 = std.u64.MAX
+    let near: Vec<u64> = []
+    for i in from.saturating_sub(AHEAD)..std.num.min(to + AHEAD, shown.diff.len()) {
+        let .Some(r) = shown.diff.row(i) else { continue }
+        let e = r.file()
+        let (text, line): (bool, u64) = match r {
+            .Line { i, .. } => (false, shown.diff.diff.lines[i].at.to_u64())
+            .Pair { del, .. } => (false, shown.diff.diff.lines[del].at.to_u64())
+            .Merged { add, .. } => (false, shown.diff.diff.lines[add].at.to_u64())
+            .Ctx { new, .. } => (true, std.num.max(new - 1, 0).to_u64())
+            _ => continue
+        }
+        let key = kit.diff_chunk_key(e, text, line)
+        if key == last { continue }
+        last = key
+        near.push(key)
+        if shown.diff.runs.has(key) { continue }
+        let .Some(f) = shown.file(e) else { continue }
+        let start = line - line % kit.DIFF_CHUNK
+        if text { let _ = mrow.code.pack_text(app.code, mrow.detail.text_key(app, id, files[f]), mut shown.diff.runs, key, start) }
+        else { let _ = mrow.code.pack_lines(app.code, files[f], mut shown.diff.runs, key, start) }
+    }
+    if shown.diff.runs.bytes() * 2 > shown.diff.runs.max_bytes { shown.diff.runs.keep_only({ k => near.contains(k) }) }
+}
+
+priv fn lit_of(app: mrow.App, id: str, files: [data.FileDiff], shown: Shown) -> Option<kit.DiffRange> {
+    if !mrow.detail.ranges.enabled(app) { return .None }
+    let f: u64 = 0
+    let old = false
+    let from: i64 = 0
+    let to: i64 = 0
+    if shown.composing is .Some(key) {
+        let .Some(w) = app.line_range.written else { return .None }
+        if w.key != key { return .None }
+        let .Line(_, file, _) = key else { return .None }
+        f = files.find_index({ x => x.id() == file })?
+        old = w.span.old
+        from = w.span.from
+        to = w.span.to
+    } else {
+        let spy = app.spies.get_view(id)?
+        let .Some(here) = spy.thread[0] else { return .None }
+        let threads = app.store.threads(id)?
+        let t = threads.find_index({ x => x.id == here.what })?
+        let n = threads[t].notes.find_index({ n => !n.system })?
+        let .Some(position) = threads[t].notes[n].position else { return .None }
+        let lines = position.lines()?
+        f = (mrow.detail.line_of(threads[t], shown.head, files)?).0
+        old = lines.old_side
+        from = lines.first
+        to = lines.last
+    }
+    let e = shown.seat(f)?
+    let side: kit.DiffSide = if old { .Old } else { .New }
+    .Some(kit.DiffRange { file: e, start: kit.DiffAt { side, line: from }, end: kit.DiffAt { side, line: to } })
+}
+
+priv fn key_of(app: mrow.App, id: str, files: [data.FileDiff], shown: Shown, e: u64) -> str {
+    let .Some(f) = shown.file(e) else { return "" }
+    if app.pages.page(id) is .Some(page) && page.commits && data.loaded(app.store.commits, id) is .Some(set) { return mrow.detail.commits.expand_key(id, set, f) }
+    app.fold_key(id, files[f].id())
+}
+
+priv fn fold(app: mrow.App, id: str, files: [data.FileDiff], mut shown: Shown) -> bool {
+    let n = shown.entries.len()
+    let on: Vec<bool> = Vec.filled(n, false)
+    if !app.collapsed.is_empty() {
+        if shown.keys.len() != n { shown.keys = [key_of(app, id, files, shown, e) for e in 0..n] }
+        for e in 0..n { on[e] = !shown.keys[e].is_empty() && app.collapsed.contains(shown.keys[e]) }
+    }
+    for w in shown.waiting { if !app.expanded_large.contains(w.1) { on[w.0] = true } }
+    let any = false
+    let back: Option<u64> = .None
+    for e in 0..n {
+        if !on[e] { continue }
+        any = true
+        if !shown.diff.collapsed(e) && (shown.diff.stuck() == .Some(e) || shown.keyboard == .Some(e)) { back = .Some(e) }
+    }
+    shown.folded = any
+    if !shown.diff.set_collapsed(on) { return false }
+    if back is .Some(e) {
+        shown.diff.to_file(e)
+        if shown.keyboard == .Some(e) { shown.to_header = .Some(e) }
+    }
+    true
+}
+
+pub fn shown_whole(mut app: mrow.App, id: str, f: u64) {
+    change(mut app, id) { mut s => if s.entries.seat(f) is .Some(seat) && s.keyboard == .Some(seat.e) { s.to_header = .Some(seat.e) } }
+}
+
+priv fn note_lines(app: mrow.App, id: str, files: [data.FileDiff], composing: Option<data.DraftKey>, mut shown: Shown) {
+    let notes: Vec<kit.DiffNote> = []
+    let marks: Vec<(u64, kit.DiffAt)> = []
+    if shown.threaded && app.store.threads(id) is .Some(threads) {
+        for t in 0..threads.len() {
+            let .Some((f, l)) = mrow.detail.line_of(threads[t], shown.head, files) else { continue }
+            let .Some(e) = shown.seat(f) else { continue }
+            let .Some(at) = at_of(files[f].lines[l]) else { continue }
+            marks.push((e, at))
+            notes.push(kit.DiffNote { file: e, at, id: "t$t" })
+        }
+    }
+    let outside = if app.store.item(id) is .Some(item) { item.is_open() && item.forge.comments_outside_diff() } else { false }
+    if composing is .Some(key) {
+        match key {
+            .Line(_, file, l) => if files.find_index({ x => x.id() == file }) is .Some(f) && shown.seat(f) is .Some(e) && l < files[f].lines.len() && at_of(files[f].lines[l]) is .Some(at) {
+                notes.push(kit.DiffNote { file: e, at, id: "c" })
+            }
+            .Context(_, file, new) => if outside && files.find_index({ x => x.id() == file }) is .Some(f) && shown.seat(f) is .Some(e) {
+                notes.push(kit.DiffNote { file: e, at: kit.DiffAt { side: .New, line: new }, id: "c" })
+            }
+            _ => {}
+        }
+    }
+    shown.diff.set_marks(marks)
+    shown.diff.set_notes(move notes)
+}
+
+priv fn at_of(line: data.DiffLine) -> Option<kit.DiffAt> {
+    if data.kit_diff.at(line) is .Some(r) { .Some(kit.DiffAt { side: if r.side == .Old { .Old } else { .New }, line: r.line }) } else { .None }
+}
+
+priv fn index_of(file: data.FileDiff, at: kit.DiffAt) -> Option<u64> {
+    data.kit_diff.index(file, data.kit_diff.LineRef { side: if at.side == .Old { .Old } else { .New }, line: at.line })
+}
+
+pub fn bench_model(app: mrow.App, id: str) -> kit.Diff {
+    if data.loaded(app.store.diffs, id) is .Some(files) { model(files.view_of()) } else { model(app.kit_diff.none.view_of()) }
+}
+
+pub fn bench_view(move model: kit.Diff, layout: kit.DiffLayout) -> kit.DiffView { kit.DiffView.new(move model, layout, SIZES) }
+
+pub fn bench_laid(app: mrow.App, id: str) -> u64 { if app.kit_diff.of(id) is .Some(d) { d.laid } else { 0 } }
+
+pub fn bench_rows(app: mrow.App, id: str) -> u64 {
+    let .Some(d) = app.kit_diff.of(id) else { return 0 }
+    let built = d.shown()
+    std.num.min(built.end, d.len()).saturating_sub(built.first)
+}
+
+priv fn ready(mut app: mrow.App, id: str) -> bool {
+    let _ = mrow.detail.list_rows(mut app, id)
+    let _ = sync(mut app, id)
+    holds(app, id)
+}
+
+priv fn seat_of(app: mrow.App, id: str, f: u64) -> Option<u64> {
+    if app.kit_diff.shown.get_view(id) is .Some(s) { s.seat(f) } else { .None }
+}
+
+pub fn settle(mut app: mrow.App, id: str) { let _ = ready(mut app, id) }
+
+pub fn go(mut app: mrow.App, id: str, aim: Aim) {
+    if !ready(mut app, id) { app.kit_diff.aims.insert(id.clone(), aim); return }
+    let _ = app.kit_diff.aims.remove(id)
+    arrive(mut app, id, aim)
+}
+
+priv fn arrive(mut app: mrow.App, id: str, aim: Aim) {
+    let files = files_in(app, id)
+    let at: Option<kit.DiffAt> = if aim is .Line(f, l) && f < files.len() && l < files[f].lines.len() { at_of(files[f].lines[l]) } else { .None }
+    change(mut app, id) { mut s =>
+        match aim {
+            .Top => s.diff.to_file(0)
+            .Offset(y) => { let _ = s.diff.scroll_to(y) }
+            .File(f) => if s.seat(f) is .Some(e) { s.diff.to_file(e) }
+            .Commit(c) => if s.entries.section(c) is .Some(seat) { s.diff.to_file(seat.e) }
+            .Line(f, _) => if s.seat(f) is .Some(e) { near(mut s.diff, e, at) }
+            .Hunk(f, l) => if s.seat(f) is .Some(e) { over_hunk(mut s, e, l) }
+        }
+    }
+}
+
+priv fn line_at(app: mrow.App, id: str, f: u64, l: u64) -> Option<kit.DiffAt> {
+    let files = files_in(app, id)
+    if f < files.len() && l < files[f].lines.len() { at_of(files[f].lines[l]) } else { .None }
+}
+
+priv fn near(mut d: kit.DiffView, e: u64, at: Option<kit.DiffAt>) {
+    let .Some(line) = at else { d.to_file(e); return }
+    d.to_line(e, line)
+    let .Some(r) = d.row_of(e, line) else { return }
+    for i in r.saturating_sub(LEAD)..r {
+        let .Some(row) = d.row(i) else { continue }
+        if row.file() != e || !row.is_line() { continue }
+        if d.at_of(row) is .Some(over) { d.to_line(e, over) }
+        return
+    }
+}
+
+priv fn over_hunk(mut s: Shown, e: u64, l: u64) {
+    if e >= s.headers.len() { return }
+    let .Some(h) = s.headers[e].find_index({ x => x == l }) else { return }
+    s.diff.to_hunk(e, h)
+}
+
+pub fn to_found(mut app: mrow.App, id: str, f: u64, site: kit.DiffSite) -> bool {
+    if !ready(mut app, id) { return false }
+    let .Some(e) = seat_of(app, id, f) else { return false }
+    let at: Option<kit.DiffAt> = match site {
+        .Line(l) | .Struck(l) => line_at(app, id, f, l)
+        .Shown(new) => .Some(kit.DiffAt { side: .New, line: new })
+    }
+    let .Some(to) = at else { return true }
+    change(mut app, id) { mut s =>
+        let (first, end) = s.diff.on_screen()
+        let seen = if s.diff.row_of(e, to) is .Some(r) { r > first + 2 && r + 2 < end } else { false }
+        if !seen { s.diff.to_line(e, to) }
+    }
+    true
+}
+
+pub fn hidden(app: mrow.App, id: str, f: u64, gap: u64) -> Option<i64> {
+    let e = seat_of(app, id, f)?
+    if app.kit_diff.of(id) is .Some(d) { d.hidden(e, gap) } else { .None }
+}
+
+pub fn reveal(mut app: mrow.App, id: str, f: u64, gaps: [(u64, data.diff.Reveal)]) -> bool {
+    if !ready(mut app, id) { return false }
+    let .Some(e) = seat_of(app, id, f) else { return false }
+    let wanted = false
+    for (gap, how) in gaps {
+        let more: kit.DiffExpand = match how { .Down => .Down, .Up => .Up, .All => .All }
+        change(mut app, id) { mut s => if s.diff.expand(e, gap, more) { wanted = true } }
+    }
+    if wanted { fetch(mut app, id, f) }
+    true
+}
+
+priv fn fetch(mut app: mrow.App, id: str, f: u64) {
+    let .Some(found) = app.store.item(id) else { return }
+    let item = found.to_owned()
+    let files = files_in(app, id)
+    if f >= files.len() { return }
+    let file = files[f].clone()
+    if app.store.expandable(item, file) { app.store.load_file_text(item, file) }
+    change(mut app, id) { mut s => let _ = s.asked.insert(f); s.diff.unfolds += 1 }
+}
+
+priv fn takes_comment(file: data.FileDiff, at: kit.DiffAt, outside: bool) -> bool {
+    (outside && at.side == .New) || index_of(file, at).is_some()
+}
+
+fn comment(mut app: mrow.App, mut fx: mrow.Fx, id: str, range: kit.DiffRange) {
+    let outside = false
+    if app.store.item(id) is .Some(item) {
+        if !item.is_open() { return }
+        outside = item.forge.comments_outside_diff()
+    } else { return }
+    let on_file: Option<u64> = if app.kit_diff.shown.get_view(id) is .Some(s) && s.threaded { s.file(range.file) } else { .None }
+    let .Some(f) = on_file else { return }
+    let file: data.FileDiff = { let files = files_in(app, id); if f >= files.len() { return }; files[f].clone() }
+    if mrow.detail.ranges.enabled(app) && index_of(file, range.start) is .Some(a) && index_of(file, range.end) is .Some(b) {
+        if app.line_range.pick(id, file, range.start.side == .Old, a, b) is .Some(key) {
+            mrow.detail.focus_draft(mut app, fx, key)
+            app.line_comment = .Some(key.clone())
+            return
+        }
+    }
+    let last = if range.start.side == range.end.side && range.start.line > range.end.line { range.start } else { range.end }
+    if index_of(file, last) is .Some(l) { mrow.detail.comment_on_line(mut app, mut fx, id, f, l) }
+    else if outside && last.side == .New { mrow.detail.comment_on_shown(mut app, mut fx, id, f, last.line) }
+}
+
+pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    if m is .Rows { id, act } {
+        let to = id.clone()
+        rows_said(mut app, to, act)
+        return
+    }
+    let .Some(id) = app.store.selected_id.clone() else { return }
+    if !holds(app, id) { return }
+    match move m {
+        .Rows { .. } => {}
+        .Rect(r) => app.kit_diff.rect = r
+        .Down { x, y, shift, clicks } => press(mut app, id, x, y, shift, clicks)
+        .Move { x, y } => { app.kit_diff.x = x; app.kit_diff.y = y; drag(mut app, id) }
+        .Up => {
+            let was = app.kit_diff.held
+            release(mut app, id, false)
+            if was == .Code && selected(app, id) && copied(app, id) is .Some(text) { fx.select(fx.window, move text) }
+            if was is .Numbers(_) && mrow.detail.ranges.enabled(app) && app.kit_diff.of(id) is .Some(d) && d.selection() is .Some(range) && range.start != range.end {
+                comment(mut app, mut fx, id, range)
+            }
+        }
+        .Cancel => release(mut app, id, true)
+        .Edge => {
+            let dt = std.num.min((app.now - std.num.min(app.kit_diff.at_ns, app.now)).to_f32() / 1.0e9, 0.05)
+            app.kit_diff.at_ns = app.now
+            let by = speed(app.kit_diff) * dt
+            change(mut app, id) { mut s => s.diff.nudge(by) }
+            drag(mut app, id)
+        }
+        .Key(k, mods) => key(mut app, mut fx, id, k, mods)
+        .Copy => if copied(app, id) is .Some(text) { fx.push(.CopyCode(fx.window, move text)) }
+        .All => {
+            let _ = pointed(mut app, id, .All)
+            if selected(app, id) && copied(app, id) is .Some(text) { fx.select(fx.window, move text) }
+        }
+        .Expand { e, gap, how } => {
+            let wanted = false
+            let of: Option<u64> = .None
+            change(mut app, id) { mut s => wanted = s.diff.expand(e, gap, how); s.noted = .None; of = s.file(e) }
+            if wanted && of is .Some(f) { fetch(mut app, id, f) }
+        }
+        .Comment { e, at } => if app.kit_diff.of(id) is .Some(d) {
+            let range = d.range_for(e, at)
+            comment(mut app, mut fx, id, range)
+        }
+    }
+}
+
+priv fn rows_said(mut app: mrow.App, id: str, act: kit.DiffAct) {
+    let moves = act is .Scroll { .. } | .Thumb { .. }
+    change(mut app, id) { mut s => let _ = s.diff.apply(act.clone()) }
+    if moves { foresee(mut app, id) }
+}
+
+priv fn foresee(mut app: mrow.App, id: str) {
+    let .Some(s) = app.kit_diff.shown.get_view(id) else { return }
+    let d: view kit.DiffView = s.diff
+    let at = d.shown()
+    let width = inside(app.pages.card_of(id))
+    let was = s.foreseen
+    let same = was.rev == d.rev && was.width == width && was.to > was.from
+    if same && at.first >= was.from && at.end <= was.to { return }
+    let files = files_in(app, id)
+    let heights: Vec<f32> = Vec.with_capacity(at.end - at.first)
+    for i in at.first..at.end {
+        let known = same && i >= was.from && i < was.to
+        let h: f32 = -1.0
+        if !known && d.row(i) is .Some(r) && r.is_line() && !d.has_notes(r) {
+            h = (if d.leads(r).is_some() { HUNK } else { 0.0 }) + d.tall(r, width) { e, n => shown_text(app, id, s, files, e, n) }
+        }
+        heights.push(h)
+    }
+    let joins = same && at.first <= was.to && at.end >= was.from
+    let next = Foreseen { rev: d.rev, width, from: if joins { std.num.min(was.from, at.first) } else { at.first }, to: if joins { std.num.max(was.to, at.end) } else { at.end } }
+    let first = at.first
+    change(mut app, id) { mut s =>
+        let _ = s.diff.foresee(first, heights)
+        s.foreseen = next
+    }
+}
+
+priv fn key(mut app: mrow.App, mut fx: mrow.Fx, id: str, k: ui.KeyIn, mods: ui.Mods) {
+    let did: kit.DiffKey = .Ignored
+    change(mut app, id) { mut s => did = s.diff.key(k, mods) }
+    let .Comment(range) = did else { return }
+    let outside = if app.store.item(id) is .Some(item) { item.forge.comments_outside_diff() } else { false }
+    let on: Option<u64> = if app.kit_diff.shown.get_view(id) is .Some(s) { s.file(range.file) } else { .None }
+    let files = files_in(app, id)
+    if on is .Some(f) && f < files.len() && takes_comment(files[f], range.end, outside) { comment(mut app, mut fx, id, range) }
+}
+
+pub fn escape(mut app: mrow.App) -> bool {
+    let .Some(id) = app.store.selected_id.clone() else { return false }
+    if app.tab(id) != .Changes { return false }
+    if app.kit_diff.held != .None {
+        release(mut app, id, true)
+        return true
+    }
+    let let_go = false
+    change(mut app, id) { mut s =>
+        if s.composing.is_none() && s.diff.selection() != s.range_lit { let_go = s.diff.key(.Escape, ui.Mods {}) == .Select }
+    }
+    let_go
+}
+
+priv fn inside(card: f32) -> f32 { std.num.max(std.num.min(card - 2.0 * SIDE, mrow.detail.PAGE_WIDTH), 1.0) }
+
+priv enum Pointer { Down { x: f32, y: f32, shift: bool, clicks: u32 }, Drag { held: kit.DiffHeld, x: f32, y: f32 }, All }
+
+priv fn pointed(mut app: mrow.App, id: str, how: Pointer) -> kit.DiffHeld {
+    let .Some(taken) = app.kit_diff.shown.remove(id) else { return .None }
+    let s = move taken
+    let held: kit.DiffHeld = .None
+    let width = inside(app.pages.card_of(id))
+    let files = files_in(app, id)
+    let entries = s.entries.clone()
+    match how {
+        .Down { x, y, shift, clicks } => held = s.diff.pointer_down(x, y, HUNK, width, shift, clicks) { e, n => text_at(app, id, entries, files, e, n) }
+        .Drag { held: was, x, y } => s.diff.pointer_drag(was, x, y, HUNK, width) { e, n => text_at(app, id, entries, files, e, n) }
+        .All => { let _ = s.diff.select_all() { e, n => text_at(app, id, entries, files, e, n) } }
+    }
+    app.kit_diff.shown.insert(id.clone(), move s)
+    held
+}
+
+pub fn selected(app: mrow.App, id: str) -> bool { if app.kit_diff.of(id) is .Some(d) { d.selects_text() } else { false } }
+
+pub fn unselect(mut app: mrow.App) -> bool {
+    let .Some(id) = app.store.selected_id.clone() else { return false }
+    if !selected(app, id) { return false }
+    change(mut app, id) { mut s => let _ = s.diff.clear_text() }
+    true
+}
+
+pub fn copied(app: mrow.App, id: str) -> Option<str> {
+    let s = app.kit_diff.shown.get_view(id)?
+    let files = files_in(app, id)
+    s.diff.copied() { e, n => shown_text(app, id, s, files, e, n) }
+}
+
+priv fn hit(app: mrow.App, id: str, y: f32) -> Option<kit.DiffHit> {
+    let s = app.kit_diff.shown.get_view(id)?
+    let files = files_in(app, id)
+    s.diff.hit(y, HUNK, inside(app.pages.card_of(id))) { e, n => shown_text(app, id, s, files, e, n) }
+}
+
+priv fn shown_text(app: mrow.App, id: str, s: Shown, files: [data.FileDiff], e: u64, new: i64) -> str { text_at(app, id, s.entries, files, e, new) }
+
+priv fn text_at(app: mrow.App, id: str, entries: mrow.detail.Entries, files: [data.FileDiff], e: u64, new: i64) -> str {
+    if entries.file(mrow.detail.Seat { e }) is .Some(f) { line_of_text(app, id, files[f], new) } else { "" }
+}
+
+priv fn line_of_text(app: mrow.App, id: str, file: data.FileDiff, new: i64) -> str {
+    let .Some(item) = app.store.item(id) else { return "" }
+    let i = std.num.max(new - 1, 0).to_u64()
+    if app.store.file_text(item, file) is .Some(load) && load.value() is .Some(lines) && i < lines.len() { lines[i].clone() } else { "" }
+}
+
+pub struct Read { pub row: u64, pub site: kit.DiffSite, pub text: str = "" }
+
+pub fn read(app: mrow.App, id: str, f: u64) -> Option<Vec<Read>> {
+    let .Some(s) = app.kit_diff.shown.get_view(id) else { return .None }
+    let .Some(e) = s.seat(f) else { return .None }
+    if s.diff.collapsed(e) { return .None }
+    let files = files_in(app, id)
+    let out: Vec<Read> = []
+    let rows = s.diff.read(e)
+    for i in 0..rows.len() {
+        let site = rows[i].site
+        let text: str = match site {
+            .Line(_) => ""
+            .Struck(_) => rows[i].struck.clone()
+            .Shown(new) => if f < files.len() { line_of_text(app, id, files[f], new) } else { "" }
+        }
+        out.push(Read { row: rows[i].row, site, text })
+    }
+    .Some(move out)
+}
+
+pub fn row_in_file(app: mrow.App, id: str, f: u64, l: u64) -> u64 {
+    if app.kit_diff.shown.get_view(id) is .Some(s) && s.threaded && s.seat(f) is .Some(e) && line_at(app, id, f, l) is .Some(at) && s.diff.row_of(e, at) is .Some(r) {
+        return r - s.diff.file_rows(e).0
+    }
+    l + 1
+}
+
+pub fn revision(app: mrow.App, id: str) -> u64 { if app.kit_diff.of(id) is .Some(d) { d.rev } else { 0 } }
+
+priv fn press(mut app: mrow.App, id: str, x: f32, y: f32, shift: bool, clicks: u32) {
+    let _ = mrow.hover.dismiss(mut app)
+    app.kit_diff.x = x
+    app.kit_diff.y = y
+    app.kit_diff.at_ns = app.now
+    app.kit_diff.held = pointed(mut app, id, .Down { x, y, shift, clicks })
+}
+
+priv fn drag(mut app: mrow.App, id: str) {
+    let held = app.kit_diff.held
+    if held == .None { return }
+    let y = std.num.clamp(app.kit_diff.y, 0.0, std.num.max(app.kit_diff.rect.h - 1.0, 0.0))
+    let _ = pointed(mut app, id, .Drag { held, x: app.kit_diff.x, y })
+}
+
+priv fn release(mut app: mrow.App, id: str, cancelled: bool) {
+    let was = app.kit_diff.held
+    app.kit_diff.held = .None
+    change(mut app, id) { mut s => s.diff.pointer_up(was, cancelled) }
+}
+
+priv fn speed(s: State) -> f32 {
+    let zone = std.num.min(EDGE, s.rect.h / 3.0)
+    if zone <= 0.0 { return 0.0 }
+    if s.y < zone { -SPEED * std.num.min((zone - s.y) / zone, 1.0) }
+    else if s.y > s.rect.h - zone { SPEED * std.num.min((s.y - s.rect.h + zone) / zone, 1.0) }
+    else { 0.0 }
+}
+
+priv const KEYS: [ui.KeyIn; 10] = [.Down, .Up, .PageDown, .PageUp, .Home, .End, .Left, .Right, .Space, .Enter]
+
+priv fn is_own(key: ui.KeyIn) -> bool {
+    key is .Down | .Up | .PageDown | .PageUp | .Home | .End | .Left | .Right | .Space | .Enter
+}
+
+fn passes(app: mrow.App, id: str, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    app.kit_diff.of(id).is_none() || mods.cmd || mods.ctrl || mods.opt || !is_own(key)
+}
+
+priv fn heard(app: mrow.App, id: str, window: u64, move e: ui.InputEvent) -> ui.Reply<mrow.Msg> {
+    let held = app.kit_diff.held != .None
+    match e.kind {
+        .Down { button: .Left, clicks } => {
+            let .Some(d) = app.kit_diff.of(id) else { return .Pass }
+            if d.stuck() is .Some(over) && e.y < d.head(over) { return .Pass }
+            if hit(app, id, e.y) is .Some(h) && h.on { .Send(.DetailKitDiff(window, .Down { x: e.x, y: e.y, shift: e.mods.shift, clicks })) } else { .Pass }
+        }
+        .Move => if held { .Send(.DetailKitDiff(window, .Move { x: e.x, y: e.y })) } else { .Pass }
+        .Up { .. } => if held { .Send(.DetailKitDiff(window, .Up)) } else { .Pass }
+        .Cancel => if held { .Send(.DetailKitDiff(window, .Cancel)) } else { .Pass }
+        .Key { key, .. } => {
+            if e.mods == (ui.Mods { cmd: true }) {
+                return match key {
+                    .Char { ch: 'c' } => .Send(.DetailKitDiff(window, .Copy))
+                    .Char { ch: 'a' } => .Send(.DetailKitDiff(window, .All))
+                    _ => .Pass
+                }
+            }
+            if passes(app, id, key, e.mods) { return .Pass }
+            .Send(.DetailKitDiff(window, .Key(key, e.mods)))
+        }
+        _ => .Pass
+    }
+}
+
+pub fn spied(mut app: mrow.App, id: str) -> bool {
+    let rows: (u64, u64) = (0, 0)
+    if app.kit_diff.shown.get_view(id) is .Some(s) {
+        rows = s.diff.on_screen()
+        if s.noted == .Some(rows) { return false }
+    } else { return false }
+    change(mut app, id) { mut s => s.noted = .Some(rows) }
+    mrow.detail.with_spy(mut app, id) { mut _spy => }
+    let .Some(taken) = app.spies.remove(id) else { return false }
+    let spy = move taken
+    let unmarked = false
+    if app.kit_diff.shown.get_view(id) is .Some(s) {
+        let set: Option<view data.CommitSet> = if app.pages.page(id) is .Some(page) && page.commits { data.loaded(app.store.commits, id) } else { .None }
+        unmarked = observe(mut spy, s, files_in(app, id), set, rows)
+    }
+    app.spies.insert(id.clone(), move spy)
+    unmarked
+}
+
+priv fn observe(mut spy: mrow.detail.Spy, s: Shown, files: [data.FileDiff], set: Option<view data.CommitSet>, rows: (u64, u64)) -> bool {
+    let d: view kit.DiffView = s.diff
+    let top: Option<(u64, u64)> = .None
+    spy.top = .None
+    spy.first[0] = (0, 0)
+    spy.bottom = rows.1 >= d.len()
+    if d.row(rows.0) is .Some(r) {
+        let e = r.file()
+        match s.entries.at(mrow.detail.Seat { e }) {
+            .Some(.Section(c)) => spy.commit = .Some(c)
+            .Some(.File(f)) => {
+                spy.top = .Some(f)
+                if set is .Some(commits) && f < commits.owner.len() { spy.commit = .Some(commits.owner[f]) }
+                if d.hunk_of(r) is .Some(h) && h < s.headers[e].len() { top = .Some((f, s.headers[e][h])) }
+                spy.first[0] = (f, rows.0 - d.file_rows(e).0)
+            }
+            .None => {}
+        }
+    }
+    let unmarked = spy.hunks.observe(top, d.turns)
+    if spy.aimed is .Some(aim) && !(spy.bottom && s.seat(aim) is .Some(e) && headed(d, rows, e)) { spy.aimed = .None }
+    if spy.commit_aimed is .Some(aim) && !(spy.bottom && s.entries.section(aim) is .Some(seat) && headed(d, rows, seat.e)) { spy.commit_aimed = .None }
+    let file = std.mem.replace(mut spy.file, .None)
+    if move file is .Some(taken) {
+        let p = move taken
+        let here = spy.top == .Some(p.what) || (s.seat(p.what) is .Some(e) && headed(d, rows, e))
+        if p.stays(here) { spy.file = .Some(move p) } else { unmarked = true }
+    }
+    let thread = std.mem.replace(mut spy.thread[0], .None)
+    if move thread is .Some(taken) {
+        let p = move taken
+        let here = false
+        if p.on is .Some(on) && on.0 < files.len() && on.1 < files[on.0].lines.len() && at_of(files[on.0].lines[on.1]) is .Some(at) &&
+            s.seat(on.0) is .Some(e) && d.row_of(e, at) is .Some(r) { here = r >= rows.0 && r < rows.1 }
+        if p.stays(here) { spy.thread[0] = .Some(move p) } else { unmarked = true }
+    }
+    unmarked
+}
+
+priv fn headed(d: kit.DiffView, rows: (u64, u64), e: u64) -> bool {
+    for i in rows.0..rows.1 { if d.row(i) == .Some(.File(e)) { return true } }
+    false
+}
+
+@derive(Copy)
+pub struct Colors {
+    priv p: kit.Pal
+    priv lines: [kit.code.Inks; 10]
+    priv words: [kit.code.Inks; 4]
+    priv struck: ui.Color
+}
+
+priv fn Colors.of(p: kit.Pal, t: mrow.code.Theme) -> Colors {
+    let paper = t.inks_on(p.paper).kit()
+    let c = Colors { p, lines: [paper, paper, paper, paper, paper, paper, paper, paper, paper, paper], words: [paper, paper, paper, paper], struck: t.struck }
+    let fills: [ui.Color; 5] = [p.paper, t.added_ground, t.removed_ground, t.merged_ground, mrow.code.laid(p.amber, if p.dark { 0.16 } else { 0.14 }, p.paper)]
+    for i in 0u64..5 {
+        c.lines[i] = t.inks_on(fills[i]).kit()
+        c.lines[i + 5] = t.inks_on(kit.over(p.hover, fills[i])).kit()
+    }
+    c.words[0] = t.inks_on(t.kit_wash(true)).kit()
+    c.words[1] = t.inks_on(t.kit_wash(false)).kit()
+    c.words[2] = t.inks_on(t.wash(true, t.merged_ground)).kit()
+    c.words[3] = t.inks_on(t.wash(false, t.merged_ground)).kit()
+    c
+}
+
+priv fn colors_of(app: mrow.App, p: kit.Pal) -> Colors {
+    if app.kit_diff.colors is .Some(c) && c.p == p { return c }
+    Colors.of(p, mrow.code.theme_of(app.code, p))
+}
+
+pub fn prepare(mut app: mrow.App) {
+    if app.kit_diff.shown.is_empty() { return }
+    let p = app.pal()
+    if app.kit_diff.colors is .Some(c) && c.p == p { return }
+    app.kit_diff.colors = .Some(Colors.of(p, mrow.code.theme_of(app.code, p)))
+}
+
+priv const AHEAD: u64 = 80
+
+pub fn colour(app: mrow.App, id: str, mut colours: mrow.code.State) {
+    let .Some(s) = app.kit_diff.shown.get_view(id) else { return }
+    let d: view kit.DiffView = s.diff
+    let .Some(item) = app.store.item(id) else { return }
+    let files = files_in(app, id)
+    let (from, to) = d.on_screen()
+    let spare = mrow.code.AT_ONCE
+    let last: Option<u64> = .None
+    let text: Option<u64> = .None
+    for span in [(from, to), (to, std.num.min(to + AHEAD, d.len())), (from.saturating_sub(AHEAD), from)] {
+        for i in span.0..span.1 {
+            let .Some(r) = d.row(i) else { continue }
+            if !r.is_line() { continue }
+            let .Some(f) = s.file(r.file()) else { continue }
+            if r is .Ctx { .. } && text != .Some(f) {
+                text = .Some(f)
+                if app.store.file_text(item, files[f]) is .Some(load) && load.value() is .Some(lines) {
+                    mrow.code.text_styles(mut colours, mrow.detail.text_key(app, id, files[f]), files[f].new_path, lines.view_of())
+                }
+            }
+            if last == .Some(f) { continue }
+            last = .Some(f)
+            mrow.code.ready(mut colours, files[f], mut spare)
+        }
+    }
+}
+
+pub fn page(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
+    let .Some(shown) = app.kit_diff.shown.get_view(page.id) else { return }
+    let .Some(scroll) = app.pages.scroll(page.id, .Changes) else { return }
+    let window = at.window
+    let width = inside(at.card)
+    let mine = mrow.detail.At { width, i: 0, ..at }
+    let (from, end) = page.listed_rows()
+    v.col("page", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { top: TOP, bottom: FOOT } }) { mut v =>
+        v.name(mrow.detail.Tab.Changes.title())
+        v.describe(0u8, "tab panel")
+        keys(app, page.id, mut v, window)
+        mrow.detail.walk.bind(app, mut v, window, page.id, .Changes)
+        if app.pages.card_of(page.id) != at.card { v.tell(.Detail(window, .Card { id: page.id.clone(), width: at.card })) }
+        let height = if v.size_of(v.scope_id()) is .Some(s) { s.h - TOP - FOOT } else { 600.0 }
+        let over = mrow.detail.LIST_END_HEIGHT
+        for i in 0..from {
+            let me = mrow.detail.At { i, ..mine }
+            v.col_at("over", i, ui.Box { w: .Fixed(width) }) { mut v => mrow.detail.apart(app, page, mut v, me) }
+            over += mrow.detail.apart_height(app, page, me)
+        }
+        if !mrow.detail.list_hidden(app, page) {
+            let room = std.num.min(std.num.min(FILES_ROOM, scroll.total()), std.num.max(height - over - DIFF_ROOM, 0.0))
+            v.col("files", ui.Box { w: .Fixed(width), h: .Fixed(room) }) { mut v =>
+                mrow.detail.list.view(scroll, mut v, at.p, mrow.detail.Tab.Changes.list_key(), "",
+                    { move act => .Detail(window, .Rows { id: page.id.clone(), tab: .Changes, act: move act }) }, { move _e => .Pass }) { mut v, i =>
+                    mrow.detail.row(app, page, mut v, mrow.detail.At { i, ..mine })
+                }
+            }
+        }
+        if end < page.rows[1].len() { v.col("list-end", ui.Box { w: .Fixed(width) }) { mut v => mrow.detail.list_end(mut v, mine) } }
+        card(app, page, shown, mut v, mine)
+    }
+}
+
+pub fn list_id() -> ui.Id { mrow.detail.page_id().child(CARD).child("in").child(LIST) }
+
+priv fn keys(app: mrow.App, id: str, mut v: ui.View<mrow.Msg>, window: u64) {
+    if !app.focused.is_none() { return }
+    for k in KEYS {
+        v.key(k, ui.Mods {}, .DetailKitDiff(window, .Key(k, ui.Mods {})))
+        if k is .Left | .Right | .Space | .Enter { continue }
+        let shift = ui.Mods { shift: true }
+        v.key(k, shift, .DetailKitDiff(window, .Key(k, shift)))
+    }
+    if app.kit_diff.of(id) is .Some(d) && d.selection().is_some() { v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .DetailKitDiff(window, .Copy)) }
+}
+
+priv fn card(app: mrow.App, page: mrow.detail.Page, shown: Shown, mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
+    let p = at.p
+    let window = at.window
+    let id = page.id.clone()
+    let .Some(item) = app.store.item(id) else { return }
+    let d: view kit.DiffView = shown.diff
+    let colors = colors_of(app, p)
+    let look = (kit.DiffLook {
+        p, lines: colors.lines, words: colors.words, struck: colors.struck, width: at.width
+        takes: shown.threaded && item.is_open(), outside: shown.threaded && item.is_open() && item.forge.comments_outside_diff(), finding: mrow.detail.find.open_on(app, id)
+    }).stamped(d, shown.source)
+    let inner = at
+    let st = v.style(ui.Style { bg: .Some(p.paper), radius: 10.0, clip_children: true })
+    v.col(CARD, ui.Box { w: .Fixed(at.width), h: .Fill, style: st }) { mut v =>
+        v.stack("in", ui.Box { w: .Fixed(look.width), h: .Fill }) { mut v =>
+            kit.diff_rows(mut v, p, LIST, d, kit.RowsLook { pin: false, thumb: d.held, label: "Diff" }, "Changed lines",
+                { move act => .DetailKitDiff(window, .Rows { id: id.clone(), act: move act }) }, { mut v, i, _ =>
+                one_row(app, page, shown, look, mut v, inner, i)
+            }, { move e => heard(app, id, window, move e) })
+            v.passes_hover()
+            v.asked_alone()
+            let me = v.scope_id().child(LIST)
+            if v.rect_of(me) is .Some(r) && r != app.kit_diff.rect { v.tell(.DetailKitDiff(window, .Rect(r))) }
+            if app.kit_diff.held != .None && speed(app.kit_diff) != 0.0 { v.tell(.DetailKitDiff(window, .Edge)) }
+            if d.stuck() is .Some(e) && shown.file(e) is .Some(f) { v.col("stuck", ui.Box { w: .Fixed(look.width), h: .Fixed(d.head(e)) }) { mut v => header(app, page, mut v, inner, f, e > 0) } }
+            let edge = v.style(ui.Style { border: .Some(kit.over(p.strong_line, p.paper)), border_w: 1.0, radius: 10.0 })
+            v.rect("edge", ui.Box { w: .Fill, h: .Fill, style: edge })
+        }
+    }
+}
+
+priv fn one_row(app: mrow.App, page: mrow.detail.Page, s: Shown, look: kit.DiffLook, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, i: u64) {
+    let .Some(r) = s.diff.row(i) else { return }
+    let e = r.file()
+    let .Some(entry) = s.entries.at(mrow.detail.Seat { e }) else { return }
+    let f: u64 = match entry {
+        .Section(c) => {
+            if e > 0 { kit.rule(mut v, at.p, "apart") }
+            mrow.detail.commits.section(app, page, mut v, at, c)
+            return
+        }
+        .File(f) => f
+    }
+    match r {
+        .File(_) => {
+            header(app, page, mut v, at, f, e > 0)
+            under_header(app, page, mut v, at, f)
+        }
+        .Note(_) => note(app, page, mut v, at, f)
+        .Gap { gap, .. } => gap_row(app, page, s, mut v, at, e, f, gap)
+        _ => {
+            if s.diff.leads(r) is .Some(h) && h < s.headers[e].len() { hunk_row(app, page, mut v, at, f, s.headers[e][h]) }
+            lines(app, page, s, look, mut v, at.window, i, r)
+            if s.diff.has_notes(r) { notes(app, page, s, mut v, at, r) }
+        }
+    }
+}
+
+priv fn hunk_row(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, f: u64, l: u64) {
+    let p = at.p
+    let st = v.style(ui.Style { bg: .Some(p.well) })
+    v.row("hunk", ui.Box { w: .Fixed(at.width), h: .Fixed(HUNK), align: .Center, style: st, pad: ui.Insets { left: 12.0, right: 6.0 } }) { mut v =>
+        current(app, page.id, mut v, p, f, l)
+        let asks = asks(app, page)
+        let room = at.width - 18.0 - (if asks { 8.0 + mrow.detail.guide.ask_width(mut v, at) } else { 0.0 })
+        hunk_words(app, mut v, at, files_in(app, page.id)[f].lines[l].text, room)
+        if asks { mrow.detail.guide.ask(app, page, mut v, at, f, l) }
+    }
+}
+
+priv fn asks(app: mrow.App, page: mrow.detail.Page) -> bool {
+    !page.commits && (if app.store.item(page.id) is .Some(item) { mrow.detail.guide.asks(item) } else { false })
+}
+
+priv fn hunk_words(app: mrow.App, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, header: str, room: f32) {
+    let p = at.p
+    let quiet = kit.mono(12.0, kit.REGULAR)
+    let spans = hunk_spans(p, header)
+    v.row("header", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        let wide = kit.width_of(mut v, header, quiet)
+        let cut = wide > room
+        let _ = kit.para_with(mut v, "t", header, spans, quiet, p.tertiary, kit.Wrap { width: std.num.max(std.num.min(room, wide + 1.0), 1.0), single: true })
+        if cut { mrow.detail.pointer_tip(mut v, app, at, header) }
+    }
+}
+
+priv fn current(app: mrow.App, id: str, mut v: ui.View<mrow.Msg>, p: kit.Pal, f: u64, l: u64) {
+    if !mrow.detail.hunks.is_current(app, id, f, l) { return }
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(3.0, 5.0, 3.0, HUNK - 10.0), fill: p.accent, radius: 1.5 })
+}
+
+priv fn header(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, f: u64, apart: bool) {
+    let window = at.window
+    if apart { kit.rule(mut v, at.p, "apart") }
+    let picked = !page.commits && mrow.detail.is_picked(app, page, f)
+    let st = v.style(ui.Style { bg: .Some(if picked { kit.over(at.p.selected, at.p.paper) } else { at.p.paper }) })
+    let file = files_in(app, page.id)[f]
+    let renamed = if file.renamed_file && file.old_path != file.new_path { ", renamed from ${file.old_path}" } else { "" }
+    v.col_at("file", f, ui.Box { w: .Fixed(at.width), h: .Fixed(HEADER), style: st }) { mut v =>
+        v.name("${file.path()}$renamed, ${file.added} added, ${file.removed} removed")
+        v.describe(0u8, "heading")
+        if page.commits { mrow.detail.commits.file_bar(app, page, mut v, at, f) } else {
+            mrow.detail.file_bar(app, page, mut v, at, f, !mrow.detail.folded(app, page, f))
+            kit.opens_at_pointer(mut v) { under => .Detail(window, .FileMenu { f, at: under }) }
+        }
+        kit.rule(mut v, at.p, "rule")
+    }
+}
+
+priv fn under_header(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, f: u64) {
+    if !page.commits && mrow.detail.folded(app, page, f) { return }
+    if app.store.item(page.id).is_none() { return }
+    let file = files_in(app, page.id)[f]
+    if !page.commits {
+        let exports = f < page.exported.len() && !page.exported[f].is_empty()
+        let found = !exports && mrow.detail.guide.has_annotations(app, page, f)
+        if mrow.detail.author_note(app, page, f) is .Some(said) { mrow.detail.note_band(app, mut v, at, file.path(), said, exports || found) }
+        if found { mrow.detail.guide.annotations(app, page, mut v, at, f) }
+        if exports {
+            mrow.detail.exports.disclosure(app, page, mut v, at, f)
+            if app.expanded_exports.contains(app.fold_key(page.id, file.id())) {
+                for l in page.exported[f] { v.col_at("export", l, ui.Box { h: .Hug }) { mut v => mrow.detail.exports.item(app, page, mut v, at, f, l) } }
+            }
+        }
+        if mrow.detail.image_diff.enabled(app) && !file.lines.is_empty() && mrow.detail.image_diff.compares(file) { mrow.detail.image_diff.compare(app, page, mut v, at, f) }
+    }
+    let key = if page.commits && data.loaded(app.store.commits, page.id) is .Some(set) { mrow.detail.commits.expand_key(page.id, set, f) } else { app.fold_key(page.id, file.id()) }
+    if mrow.detail.unshown(file).is_none() && mrow.detail.waits_for_click(file) && !app.expanded_large.contains(key) {
+        mrow.detail.notice(app, page, mut v, at, f, .Waits(file.lines.len()))
+    }
+}
+
+priv fn note(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, f: u64) {
+    let file = files_in(app, page.id)[f]
+    if !page.commits && mrow.detail.image_diff.enabled(app) && file.lines.is_empty() && mrow.detail.image_diff.compares(file) {
+        mrow.detail.image_diff.compare(app, page, mut v, at, f)
+        return
+    }
+    let .Some(item) = app.store.item(page.id) else { return }
+    let said: str = if mrow.detail.unshown(file) is .Some(why) { why.words(item.forge) } else { "No changes to show." }
+    v.row("note", ui.Box { w: .Fixed(at.width), h: .Hug, justify: .Center, pad: ui.Insets.xy(0.0, 14.0) }) { mut v =>
+        v.describe(0u8, "note")
+        kit.label(mut v, "t", said, kit.sans(12.0, kit.REGULAR), at.p.secondary)
+    }
+}
+
+/// Whether `file` may go on under its last hunk, by lines nobody has counted. A diff has three
+/// unchanged lines under a change wherever the file does; a file whose text is read ends where it ends.
+priv fn goes_on(app: mrow.App, id: str, file: data.FileDiff) -> bool {
+    let .Some(item) = app.store.item(id) else { return false }
+    if !app.store.expandable(item, file) { return false }
+    let n = file.lines.len()
+    for l in n - std.num.min(n, 3)..n { if file.lines[l].kind != .Context { return false } }
+    if app.store.file_text(item, file) is .Some(load) && load.value() is .Some(lines) && file.lines[n - 1].new_number is .Some(last) && last >= lines.len().to_i64() { return false }
+    true
+}
+
+priv fn tails_of(app: mrow.App, id: str, shown: Shown) -> Vec<bool> {
+    let files = files_in(app, id)
+    let out: Vec<bool> = Vec.with_capacity(shown.entries.len())
+    for e in 0..shown.entries.len() {
+        out.push(if shown.threaded && shown.entries.file(mrow.detail.Seat { e }) is .Some(f) { goes_on(app, id, files[f]) } else { false })
+    }
+    out
+}
+
+priv fn more_row(s: Shown, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, e: u64, gap: u64) {
+    let p = at.p
+    let loading = s.diff.is_pending(e, gap)
+    let st = v.style(ui.Style { bg: .Some(p.well), hover_bg: .Some(kit.over(p.hover, p.well)) })
+    v.row("more", ui.Box { w: .Fixed(at.width), h: .Fixed(GAP), gap: 12.0, align: .Center, style: st }) { mut v =>
+        kit.press_within(mut v, .DetailKitDiff(at.window, .Expand { e, gap, how: .Down }), if loading { "Loading the file…" } else { "Show more: the lines under the last change" }, 0u8, "")
+        v.row("expand", ui.Box { w: .Fixed(s.diff.gutter(e)), h: .Fixed(GAP), align: .Center, justify: .Center }) { mut v =>
+            kit.icon(mut v, "i", kit.icons.CHEVRON_DOWN, 16.0, p.secondary)
+        }
+        v.row("says", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+            kit.label(mut v, "t", if loading { "Loading the file…" } else { "Show more" }, kit.mono(12.0, kit.REGULAR), p.secondary)
+        }
+    }
+}
+
+priv fn gap_row(app: mrow.App, page: mrow.detail.Page, s: Shown, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, e: u64, f: u64, gap: u64) {
+    let p = at.p
+    let d: view kit.DiffView = s.diff
+    let known = d.hidden(e, gap)
+    let n = known ?? 0
+    let last = gap == d.diff.hunk_count(e)
+    if last && known.is_none() { more_row(s, mut v, at, e, gap); return }
+    let quiet = kit.mono(12.0, kit.REGULAR)
+    let title = ""
+    let l: u64 = 0
+    if !last {
+        let h = d.diff.hunk(e, gap)
+        l = h.at
+        title = "@@ -${h.old_start},${h.old_count} +${h.new_start},${h.new_count} @@"
+        let section = data.kit_diff.section(files_in(app, page.id)[f].lines[h.at].text)
+        if !section.is_empty() { title.push(" $section") }
+    }
+    let count = "$n unchanged ${if n == 1 { "line" } else { "lines" }}"
+    let st = v.style(ui.Style { bg: .Some(p.well) })
+    v.row("gap", ui.Box { w: .Fixed(at.width), h: .Fixed(GAP), align: .Center, style: st, pad: ui.Insets { right: 6.0 } }) { mut v =>
+        v.name(if title.is_empty() { count.clone() } else { "$count, then $title" })
+        v.describe(0u8, "group")
+        if !last { current(app, page.id, mut v, p, f, l) }
+        v.row("expand", ui.Box { w: .Fixed(d.gutter(e)), h: .Fixed(GAP), gap: 2.0, align: .Center, justify: .Center }) { mut v =>
+            let step = std.num.min(n, kit.DIFF_STEP)
+            if !s.threaded {} else if n <= kit.DIFF_STEP { expander(mut v, at, e, gap, .All, "Show $n hidden ${if n == 1 { "line" } else { "lines" }}") } else {
+                if gap > 0 { expander(mut v, at, e, gap, .Down, "Show $step more lines below") }
+                if !last { expander(mut v, at, e, gap, .Up, "Show $step more lines above") }
+            }
+        }
+        v.spacer("apart", .Fixed(12.0), .Fixed(1.0))
+        let all = s.threaded && n > kit.DIFF_STEP
+        let hover = v.style(ui.Style { hover_bg: if all { .Some(kit.over(p.hover, p.well)) } else { .None }, radius: 6.0 })
+        v.row("all", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, style: hover, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+            if all { kit.press(mut v, .DetailKitDiff(at.window, .Expand { e, gap, how: .All }), "Show all $n lines", ui.NO_TAB, "") }
+            kit.label(mut v, "count", count, quiet, p.secondary)
+        }
+        v.spacer("between", .Fixed(12.0), .Fixed(1.0))
+        if !title.is_empty() { kit.line(mut v, "header", title, quiet, p.tertiary, .Fill) } else { v.spacer("rest", .Fill, .Fixed(1.0)) }
+        if !last && asks(app, page) { mrow.detail.guide.ask(app, page, mut v, at, f, l) }
+    }
+}
+
+priv fn expander(mut v: ui.View<mrow.Msg>, at: mrow.detail.At, e: u64, gap: u64, how: kit.DiffExpand, said: str) {
+    let p = at.p
+    let (key, glyph): (str, kit.Icon) = match how { .All => ("all", kit.icons.KIT_EXPAND_ALL), .Down => ("down", kit.icons.KIT_EXPAND_DOWN), .Up => ("up", kit.icons.KIT_EXPAND_UP) }
+    let st = v.style(ui.Style { hover_bg: .Some(kit.over(p.hover, p.well)), radius: 6.0 })
+    v.row(key, ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        kit.press(mut v, .DetailKitDiff(at.window, .Expand { e, gap, how }), said, ui.NO_TAB, "")
+        kit.icon(mut v, "i", glyph, 16.0, p.secondary)
+    }
+}
+
+priv fn lines(app: mrow.App, page: mrow.detail.Page, s: Shown, look: kit.DiffLook, mut v: ui.View<mrow.Msg>, window: u64, i: u64, r: kit.DiffRow) {
+    let files = files_in(app, page.id)
+    let id = page.id
+    kit.diff_lines(mut v, s.diff, look, i, r, { e, n => shown_text(app, id, s, files, e, n) },
+        { e, text, n =>
+            if s.file(e) is .Some(f) { if text { mrow.code.runs_of_text(app.code, mrow.detail.text_key(app, id, files[f]), n) } else { mrow.code.runs_of_line(app.code, files[f], n) } } else { [] }
+        },
+        { e, site => if s.file(e) is .Some(f) { mrow.detail.find.on_line(app, page, look.p, f, site) } else { [] } },
+        { e, to => .DetailKitDiff(window, .Comment { e, at: to }) })
+}
+
+priv const THREAD_INSET: f32 = 30.0
+priv const THREAD_END: f32 = 14.0
+
+priv fn notes(app: mrow.App, page: mrow.detail.Page, s: Shown, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, r: kit.DiffRow) {
+    let d: view kit.DiffView = s.diff
+    let e = r.file()
+    let .Some(f) = s.file(e) else { return }
+    if !d.is_split() || d.single(e).is_some() {
+        v.col("notes", ui.Box { w: .Fixed(at.width) }) { mut v =>
+            for side in [kit.DiffSide.Old, .New] {
+                if d.line_of(r, side) is .Some(line) { for n in d.notes_at(e, kit.DiffAt { side, line }) { hung(app, page, mut v, at, f, n) } }
+            }
+        }
+        return
+    }
+    let half = mrow.detail.At { width: at.width / 2.0, ..at }
+    v.row("notes", ui.Box { w: .Fixed(at.width), align: .Start }) { mut v =>
+        for side in [kit.DiffSide.Old, .New] {
+            v.col(if side == .Old { "old" } else { "new" }, ui.Box { w: .Fixed(half.width) }) { mut v =>
+                if d.line_of(r, side) is .Some(line) { for n in d.notes_at(e, kit.DiffAt { side, line }) { hung(app, page, mut v, half, f, n) } }
+            }
+        }
+    }
+}
+
+priv fn hung(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, f: u64, n: kit.DiffNote) {
+    let .Some(item) = app.store.item(page.id) else { return }
+    let p = at.p
+    let width = std.num.max(std.num.min(760.0, at.width - THREAD_INSET - THREAD_END), 1.0)
+    if n.id == "c" {
+        let .Some(key) = app.line_comment else { return }
+        if key.item() != item.id { return }
+        let number = n.at.line
+        if key is .Line(_, _, l) {
+            let files = files_in(app, page.id)
+            if f < files.len() && l < files[f].lines.len() { number = files[f].lines[l].new_number ?? files[f].lines[l].old_number ?? 0 }
+        }
+        mrow.detail.threads.line_box(app, mut v, mrow.detail.At { width: at.width, ..at }, key, number)
+        return
+    }
+    let threads = mrow.detail.threads_of(app, page)
+    let t = std.num.parse_u64(n.id[1..]) ?? threads.len()
+    if t >= threads.len() { return }
+    let open = mrow.detail.threads.shows_open(app, item, threads[t])
+    let st = v.style(ui.Style { bg: .Some(p.well) })
+    v.stack_at("thread", t, ui.Box { w: .Fixed(at.width), h: .Hug, style: st }) { mut v =>
+        v.col("band", ui.Box { w: .Fixed(at.width), h: .Hug, pad: ui.Insets { left: THREAD_INSET, right: THREAD_END, top: if open { 8.0 } else { 4.0 }, bottom: if open { 8.0 } else { 4.0 } } }) { mut v =>
+            let inner = mrow.detail.At { width, ..at }
+            v.col("card", ui.Box { w: .Fixed(width) }) { mut v =>
+                if open { mrow.detail.thread_card(app, mut v, inner, item, threads[t], .Bare) }
+                else { v.col("thread-${threads[t].id}", ui.Box {}) { mut v => mrow.detail.threads.folded(app, mut v, inner, item, threads[t]) } }
+            }
+        }
+        if open { mrow.detail.threads.fold_mark(app, mut v, at, threads[t]) }
+    }
+}
+
+pub struct Still { pub file: data.FileDiff, pub diff: kit.DiffView }
+
+pub fn still(file: data.FileDiff, mode: data.DiffMode) -> Still {
+    Still { file: file.clone(), diff: kit.DiffView.new(converted(file), layout_of(mode), SIZES) }
+}
+
+pub fn still_look(code: mrow.code.State, p: kit.Pal, s: Still, width: f32) -> kit.DiffLook {
+    let colors = Colors.of(p, mrow.code.theme_of(code, p))
+    (kit.DiffLook { p, lines: colors.lines, words: colors.words, struck: colors.struck, width }).stamped(s.diff, 0)
+}
+
+pub fn Still.len(s: Still) -> u64 { s.diff.len() }
+
+pub fn Still.new_line(s: Still, i: u64) -> Option<i64> { if s.diff.row(i) is .Some(r) && r.is_line() { s.diff.line_of(r, .New) } else { .None } }
+
+pub fn still_row(code: mrow.code.State, s: Still, look: kit.DiffLook, mut v: ui.View<mrow.Msg>, i: u64, headed: bool) -> f32 {
+    let .Some(r) = s.diff.row(i) else { return 0.0 }
+    if !r.is_line() { return 0.0 }
+    let p = look.p
+    let over: f32 = 0.0
+    if headed && s.diff.leads(r) is .Some(h) {
+        let at = s.file.lines.find_index({ l => l.kind == .Hunk }) ?? 0
+        let header: view str = hunk_header(s.file, h) ?? s.file.lines[at].text
+        let st = v.style(ui.Style { bg: .Some(p.well) })
+        v.row("hunk-$i", ui.Box { w: .Fixed(look.width), h: .Fixed(HUNK), align: .Center, style: st, pad: ui.Insets { left: 12.0, right: 6.0 } }) { mut v =>
+            v.decorative()
+            let _ = kit.para_with(mut v, "t", header, hunk_spans(p, header), kit.mono(12.0, kit.REGULAR), p.tertiary, kit.Wrap { width: std.num.max(look.width - 18.0, 1.0), single: true })
+        }
+        over = HUNK
+    }
+    v.col("row-$i", ui.Box { w: .Fixed(look.width), h: .Hug }) { mut v =>
+        kit.diff_lines(mut v, s.diff, look, i, r, { _, _ => "" }, { _, _, n => mrow.code.runs_of_line(code, s.file, n) }, { _, _ => [] }, { _, _ => mrow.Msg.Tick })
+    }
+    over + s.diff.tall(r, look.width) { _, _ => "" }
+}
+
+priv fn hunk_header(file: data.FileDiff, h: u64) -> Option<view str> from { file } {
+    let n: u64 = 0
+    for l in file.lines {
+        if l.kind != .Hunk { continue }
+        if n == h { return .Some(l.text) }
+        n += 1
+    }
+    .None
+}
+
+priv fn hunk_spans(p: kit.Pal, header: str) -> Vec<kit.Span> {
+    let from: u64 = header.len()
+    if header.starts_with("@@") { try { from = std.num.min(header[2..].find("@@")? + 4, header.len()) } catch { std.NotFound { .. } => {} } }
+    if from < header.len() { [kit.Span { from, to: header.len(), ty: kit.mono(12.0, kit.MEDIUM), color: p.secondary }] } else { [] }
+}
+
+pub fn laid(mut app: mrow.App, window: u64, scene: ui.Scene<mrow.Msg>) -> Option<ui.Id> {
+    if app.kit_diff.shown.is_empty() { return .None }
+    let .Some(id) = app.store.selected_id.clone() else { return .None }
+    let .Some(s) = app.kit_diff.shown.get_view(id) else { return .None }
+    let rows = list_id().child("col").child("rows")
+    let built = s.diff.shown()
+    let pictures: Vec<(u64, bool)> = []
+    if mrow.detail.image_diff.enabled(app) {
+        let (first, end) = s.diff.on_screen()
+        for i in built.first..std.num.min(built.end, s.diff.len()) {
+            let .Some(r) = s.diff.row(i) else { continue }
+            if r is .Note(_) | .File(_) && s.file(r.file()) is .Some(f) { pictures.push((f, i >= first && i < end)) }
+        }
+    }
+    let said: Vec<u64> = []
+    if !s.diff.notes().is_empty() && app.store.threads(id) is .Some(threads) {
+        for i in built.first..std.num.min(built.end, s.diff.len()) {
+            let .Some(r) = s.diff.row(i) else { continue }
+            if !s.diff.has_notes(r) { continue }
+            for side in [kit.DiffSide.Old, .New] {
+                let .Some(line) = s.diff.line_of(r, side) else { continue }
+                for n in s.diff.notes_at(r.file(), kit.DiffAt { side, line }) {
+                    if !n.id.starts_with("t") { continue }
+                    let t = std.num.parse_u64(n.id[1..]) ?? threads.len()
+                    if t < threads.len() { for note in threads[t].notes { if !note.system { said.push(mrow.detail.find.note_id(note.id)) } } }
+                }
+            }
+        }
+    }
+    let holding: Option<u64> = .None
+    let to: Option<ui.Id> = .None
+    let asked = s.to_header.is_some()
+    let now = scene.focused()
+    let among = false
+    let more: Option<u64> = .None
+    if !now.is_none() && row_holding(scene, now, rows, built, s.diff) is .Some(i) && s.diff.row(i) is .Some(r) {
+        among = true
+        if r is .Gap { f, gap } && gap == s.diff.diff.hunk_count(f) && s.diff.hidden(f, gap).is_none() { more = .Some(f) }
+        let stops = scene.stops_in(rows.index(s.diff.row_key(i)))
+        if !(r is .File(_)) || stops.find_index({ x => x == now }) is .Some(k) && k > 1 { holding = .Some(r.file()) }
+    }
+    if s.to_header is .Some(f) {
+        for i in built.first..std.num.min(built.end, s.diff.len()) {
+            if s.diff.row(i) == .Some(.File(f)) { let stops = scene.stops_in(rows.index(s.diff.row_key(i))); if !stops.is_empty() { to = .Some(stops[0]) } }
+        }
+    }
+    if app.kit_diff.on_more is .Some(e) && to.is_none() && scene.slab.v.decl.find(now).is_none() && e < s.entries.len() && s.diff.hidden(e, s.diff.diff.hunk_count(e)).is_some() {
+        to = .Some(list_id())
+    }
+    let width = inside(app.pages.card_of(id))
+    let was = s.keyboard
+    if was != holding || (asked && to.is_some()) {
+        let done = to.is_some()
+        change(mut app, id) { mut s =>
+            s.keyboard = holding
+            if done { s.to_header = .None }
+        }
+    }
+    if app.kit_diff.among != among { app.kit_diff.among = among }
+    if app.kit_diff.on_more != more { app.kit_diff.on_more = more }
+    for (f, visible) in pictures { mrow.detail.image_diff.want(mut app, f, visible, width) }
+    for doc in said { mrow.markdown.want_pictures(mut app, doc) }
+    to
+}
+
+fn row_holding(scene: ui.Scene<mrow.Msg>, id: ui.Id, rows: ui.Id, built: ui.ListAt, diff: kit.DiffView) -> Option<u64> {
+    let d: view ui.engine.Decl = scene.slab.v.decl
+    let i = d.find(id)?.to_u64()
+    while i > 0 {
+        let up = d.parent[i].to_u64()
+        if d.id[up] == rows {
+            for r in built.first..std.num.min(built.end, diff.len()) { if rows.index(diff.row_key(r)) == d.id[i] { return .Some(r) } }
+            return .None
+        }
+        if up >= i { return .None }
+        i = up
+    }
+    .None
+}
+
+pub fn is_focused(scene: ui.Scene<mrow.Msg>) -> bool { scene.focused() == list_id() }

@@ -1,0 +1,154 @@
+// A translucent stroke would blend twice at each joint. Replace its colour with
+// what it shows over the fills beneath it. Area fills keep their own alpha.
+namespace diagrams
+
+priv fn ink_same_color(a: Color, b: Color) -> bool {
+    a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a
+}
+
+priv fn ink_translucent(c: Color) -> bool { c.a > 0.0 && c.a < 1.0 }
+
+priv fn in_inks(inks: [Color], color: Color) -> bool {
+    for ink in inks {
+        if ink_same_color(ink,color) { return true }
+    }
+    false
+}
+
+priv fn collect_inks(mut inks: Vec<Color>, ops: [Path]) {
+    for op in ops {
+        if !op.fill && ink_translucent(op.color) && !in_inks(inks,op.color) {
+            inks.push(op.color)
+        }
+    }
+}
+
+priv fn flatten(mut ops: Vec<Path>, mut traces: Vec<Trace>, surface: Color) {
+    let inks: Vec<Color> = []
+    collect_inks(mut inks,ops)
+    for t in traces { collect_inks(mut inks,t.ops) }
+    if inks.is_empty() { return }
+    let areas: Vec<InkArea> = []
+    let n = ops.len()
+    for i in 0..n {
+        let op: view Path = ops[i]
+        if op.fill && !in_inks(inks,op.color) {
+            areas.push(InkArea { at:i,bounds:ink_bounds(op.points),points:op.points.clone(),color:op.color })
+        }
+    }
+    let backdrop = Backdrop.new(move areas,surface)
+    for i in 0..n { backdrop.flatten_op(mut ops[i],i,inks) }
+    for t in mut traces {
+        for op in mut t.ops { backdrop.flatten_op(mut op,n,inks) }
+    }
+}
+
+priv struct InkArea {
+    priv at: u64
+    priv bounds: Rect
+    priv points: Vec<Point>
+    priv color: Color
+}
+
+priv struct Backdrop {
+    priv areas: Vec<InkArea>
+    priv surface: Color
+    priv y_min: f32 = 0.0
+    priv y_max: f32 = 0.0
+    priv inv_strip: f32 = 0.0
+    priv strips: Vec<Vec<u64>> = []
+}
+
+priv fn ink_strip(y: f32, y_min: f32, inv_strip: f32, count: u64) -> u64 {
+    std.num.min(((y-y_min)*inv_strip).floor().to_u64(),count-1)
+}
+
+priv fn Backdrop.new(move areas: Vec<InkArea>, surface: Color) -> Backdrop {
+    let y_min = std.f32.MAX
+    let y_max = std.f32.MIN
+    for a in areas {
+        if a.bounds.y0.is_finite() && a.bounds.y1.is_finite() {
+            y_min = y_min.min(a.bounds.y0)
+            y_max = y_max.max(a.bounds.y1)
+        }
+    }
+    if areas.len() < 16 || y_min > y_max { return Backdrop { areas,surface } }
+    let span = (y_max-y_min).max(1.0)
+    let count = std.num.clamp((span/128.0).ceil().to_u64(),1,128)
+    let inv_strip = count.to_f32()/span
+    let strips: Vec<Vec<u64>> = []
+    for _ in 0..count { strips.push([]) }
+    for i in 0..areas.len() {
+        let b = areas[i].bounds
+        if !b.y0.is_finite() || !b.y1.is_finite() { continue }
+        let s0 = ink_strip(b.y0,y_min,inv_strip,count)
+        let s1 = ink_strip(b.y1,y_min,inv_strip,count)
+        for s in s0..=s1 { strips[s].push(i) }
+    }
+    Backdrop { areas,surface,y_min,y_max,inv_strip,strips }
+}
+
+priv fn Backdrop.flatten_op(bg: Backdrop, mut op: Path, at: u64, inks: [Color]) {
+    if op.fill {
+        if !in_inks(inks,op.color) { return }
+    } else if !ink_translucent(op.color) { return }
+    let p = if op.fill || op.closed { ink_centroid(op.points) } else { ink_midpoint(op.points) }
+    op.color = over(op.color,bg.under(p,at,op))
+}
+
+priv fn Backdrop.under(bg: Backdrop, p: Point, at: u64, op: Path) -> Color {
+    let under = bg.surface
+    let indexed = !bg.strips.is_empty()
+    let strip: u64 = 0
+    let count = bg.areas.len()
+    if indexed {
+        if !p.y.is_finite() || p.y < bg.y_min || p.y > bg.y_max { return under }
+        strip = ink_strip(p.y,bg.y_min,bg.inv_strip,bg.strips.len())
+        count = bg.strips[strip].len()
+    }
+    for i in 0..count {
+        let idx = if indexed { bg.strips[strip][i] } else { i }
+        let a: view InkArea = bg.areas[idx]
+        if a.at >= at { break }
+        let b = a.bounds
+        if p.x < b.x0 || p.x > b.x1 || p.y < b.y0 || p.y > b.y1 { continue }
+        if !op.fill && op.closed && ink_same_outline(op.points,a.points) { continue }
+        if contains_polygon(a.points,p) { under = over(a.color,under) }
+    }
+    under
+}
+
+priv fn ink_same_outline(a: [Point], b: [Point]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].x != b[i].x || a[i].y != b[i].y { return false }
+    }
+    true
+}
+
+priv fn ink_bounds(points: [Point]) -> Rect {
+    let b = rect(std.f32.MAX,std.f32.MAX,std.f32.MIN,std.f32.MIN)
+    for p in points {
+        b.x0 = b.x0.min(p.x)
+        b.y0 = b.y0.min(p.y)
+        b.x1 = b.x1.max(p.x)
+        b.y1 = b.y1.max(p.y)
+    }
+    b
+}
+
+priv fn ink_centroid(points: [Point]) -> Point {
+    let n = std.num.max(points.len(),1).to_f32()
+    let s = pt(0.0,0.0)
+    for p in points {
+        s.x += p.x
+        s.y += p.y
+    }
+    pt(s.x/n,s.y/n)
+}
+
+priv fn ink_midpoint(points: [Point]) -> Point {
+    let i = points.len()/2
+    if points.is_empty() { return pt(0.0,0.0) }
+    if points.len()%2 == 0 { lerp(points[i-1],points[i],0.5) } else { points[i] }
+}

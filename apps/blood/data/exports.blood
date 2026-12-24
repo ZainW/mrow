@@ -1,0 +1,26 @@
+namespace data.exports
+
+pub fn declarations(file: data.FileDiff) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let .Some(prefix) = marker(file.path()) else { return out }
+    for i in 0..file.lines.len() {
+        let line: view data.DiffLine = file.lines[i]
+        if (line.kind is .Added | .Removed) && data.trim_start(line.text).starts_with(prefix) { out.push(i) }
+    }
+    out
+}
+
+priv fn marker(path: str) -> Option<str> {
+    let dot: u64 = try { path.rfind(".")? } catch { std.NotFound {} => return .None }
+    match path[dot + 1..] {
+        "rs" => .Some("pub "),
+        "ts" | "tsx" | "js" | "jsx" | "mts" | "mjs" => .Some("export "),
+        _ => .None,
+    }
+}
+
+pub fn by_file(files: [data.FileDiff]) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    for i in 0..files.len() { out.push(declarations(files[i])) }
+    out
+}

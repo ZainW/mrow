@@ -1,0 +1,88 @@
+/// `<pattern>`: a tile drawn once, then repeated wherever a shape is.
+namespace svg
+
+/// The longest side of a tile, and the most pixels in one. A larger one is drawn smaller.
+priv const MAX_TILE_SIDE: f64 = 4_096.0
+priv const MAX_TILE_PIXELS: f64 = 16_777_216.0
+
+/// A tile on the shape's own coordinates and how many pixels it has to a unit.
+@derive(Copy)
+priv struct TileBox {
+    x: f64
+    y: f64
+    w: f64
+    h: f64
+    sx: f64
+    sy: f64
+}
+
+priv fn no_tile() -> TileBox { TileBox { x: 0.0, y: 0.0, w: 1.0, h: 1.0, sx: 1.0, sy: 1.0 } }
+
+/// Draws the tile of the pattern opened at `at` for the shape in `ctx.path`. None when it can't be
+/// used, and the paint's fallback is.
+priv fn pattern_shade(
+    data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], at: u64, st: RenderState, op: f64, mut ctx: Context,
+) -> Option<Shade> {
+    let p = inherited_attrs(data, events, event_attrs, at, "pattern", ctx)
+    if p.content == NO_EVENT || find_attr(data, p.attrs, "width") is .None || find_attr(data, p.attrs, "height") is .None { return .None }
+    let boxed = units_of(data, p.attrs, "patternUnits", .ObjectBoundingBox) is .ObjectBoundingBox
+    let box = path_bbox(ctx.path)
+    let bw = box.max_x - box.min_x
+    let bh = box.max_y - box.min_y
+    if boxed && !(box.valid && bw > 0.0 && bh > 0.0) { return .None }
+    let t = no_tile()
+    t.x = region_len(data, p.attrs, "x", boxed, bw, st.ref_w, st.font_size, 0.0) + (if boxed { box.min_x } else { 0.0 })
+    t.y = region_len(data, p.attrs, "y", boxed, bh, st.ref_h, st.font_size, 0.0) + (if boxed { box.min_y } else { 0.0 })
+    t.w = region_len(data, p.attrs, "width", boxed, bw, st.ref_w, st.font_size, 0.0)
+    t.h = region_len(data, p.attrs, "height", boxed, bh, st.ref_h, st.font_size, 0.0)
+    if !(t.w > 0.0) || !(t.h > 0.0) || !t.w.is_finite() || !t.h.is_finite() || !t.x.is_finite() || !t.y.is_finite() { return .None }
+    let placed = st.transform
+    if find_attr(data, p.attrs, "patternTransform") is .Some(v) { placed = tf_mul(placed, parse_transform(data, v)) }
+    let nothing = solid_shade(0u32)
+    let .Some(inv) = placed.invert() else { return .Some(nothing) }
+    let w = std.f64.floor(t.w * std.f64.hypot(placed.a, placed.b) + 0.5)
+    let h = std.f64.floor(t.h * std.f64.hypot(placed.c, placed.d) + 0.5)
+    if !(w >= 1.0) || !(h >= 1.0) { return .Some(nothing) }
+    w = std.f64.min(w, MAX_TILE_SIDE)
+    h = std.f64.floor(std.f64.min(std.f64.min(h, MAX_TILE_SIDE), MAX_TILE_PIXELS / w))
+    t.sx = w / t.w
+    t.sy = h / t.h
+    let inner = state_for(owner_of(st))
+    inner.ref_w = t.w
+    inner.ref_h = t.h
+    inner.transform = tf_scale(t.sx, t.sy)
+    if viewbox_of(data, p.attrs, t.w, t.h) is .Some(vb) { inner.transform = tf_mul(inner.transform, vb.0) }
+    else if units_of(data, p.attrs, "patternContentUnits", .UserSpaceOnUse) is .ObjectBoundingBox {
+        inner.transform = tf_mul(inner.transform, tf_scale(bw, bh))
+    }
+    if !inner.transform.is_finite() || !enter_ref(at, mut ctx) { return .None }
+    let fx = plain_fx()
+    fx.apart = true
+    let drawing = canvas_empty()
+    let drawn = begin_canvas(w.to_u64(), h.to_u64(), 1.0, true, move fx, mut drawing, mut ctx)
+    if !drawn { leave_ref(mut ctx); return .None }
+    let root_tf = ctx.root_tf
+    ctx.root_tf = inner.transform
+    draw_children(data, events, event_attrs, p.content, inner, mut drawing, mut ctx)
+    ctx.root_tf = root_tf
+    let (tile, y0, y1) = end_canvas(mut drawing, mut ctx)
+    leave_ref(mut ctx)
+    let out = move nothing
+    out.kind = .Tile
+    out.solid = (clamp_f64(op, 0.0, 1.0) * 255.0 + 0.5).to_u32()
+    out.inv = inv
+    out.tile = move tile
+    out.tile_box = t
+    out.tile_rows = (y0, y1)
+    .Some(out)
+}
+
+@inline
+priv fn tile_at(s: Shade, x: f64, y: f64) -> u32 {
+    let t = s.tile_box
+    let u = s.inv.a * x + s.inv.c * y + s.inv.e - t.x
+    let v = s.inv.b * x + s.inv.d * y + s.inv.f - t.y
+    if !u.is_finite() || !v.is_finite() { return 0u32 }
+    let px = sample(s.tile, (u - std.f64.floor(u / t.w) * t.w) * t.sx, (v - std.f64.floor(v / t.h) * t.h) * t.sy)
+    if s.solid == 255u32 { px } else { scale_premul(px, s.solid) }
+}

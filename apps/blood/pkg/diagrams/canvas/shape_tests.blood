@@ -1,0 +1,105 @@
+namespace diagrams
+
+priv const ALL_NODE_SHAPES: [NodeShape; 48] = [
+    .Rect, .Round, .Stadium, .Subroutine, .Cylinder, .Circle, .DoubleCircle,
+    .Asymmetric, .Diamond, .Hexagon, .LeanRight, .LeanLeft, .TrapBottom, .TrapTop,
+    .SmallCircle, .FilledCircle, .FramedCircle, .CrossedCircle, .Bang, .Cloud,
+    .Card, .Hourglass, .Bolt, .BraceLeft, .BraceRight, .Braces, .Delay,
+    .HCylinder, .LinedCylinder, .CurvedTrapezoid, .DividedRect, .Document,
+    .LinedDocument, .Documents, .TaggedDocument, .Triangle, .FlippedTriangle,
+    .Fork, .WindowPane, .LinedRect, .NotchedPentagon, .SlopedRect, .StackedRect,
+    .Flag, .BowRect, .TaggedRect, .Text, .Note
+]
+
+priv fn inside_shape_box(p: Point, c: Point, s: Point, slack: f32) -> bool {
+    (p.x - c.x).abs() <= s.x / 2.0 + slack && (p.y - c.y).abs() <= s.y / 2.0 + slack
+}
+
+test "every shape stays in its box and holds its label" {
+    let paint = Style.light()
+    let label = measure("Process step", paint.font, fixed)
+    let c = pt(100.0, 80.0)
+    let colors = (paint.palette.node_fill, paint.palette.node_border, paint.palette.text)
+    for shape in ALL_NODE_SHAPES {
+        let size = node_size(shape, label.size)
+        let poly = outline(shape, c, size)
+        assert poly.len() >= 3
+        for p in poly { assert inside_shape_box(p, c, size, 0.5) }
+        let canvas = Canvas {}
+        draw_shape(mut canvas, shape, label, c, size, colors, paint)
+        for op in canvas.ops {
+            for p in op.points { assert inside_shape_box(p, c, size, 0.5) }
+        }
+        if shape is .SmallCircle | .FilledCircle | .FramedCircle | .CrossedCircle | .Fork {
+            assert canvas.labels.is_empty()
+        } else {
+            assert canvas.labels.len() == 1
+            let l = canvas.labels[0]
+            let hi = pt(l.at.x + l.size.width, l.at.y + l.size.height)
+            assert inside_shape_box(l.at, c, size, 0.5) && inside_shape_box(hi, c, size, 0.5)
+        }
+    }
+}
+
+test "boundary points stay on or in the box" {
+    let c = pt(0.0, 0.0)
+    for shape in ALL_NODE_SHAPES {
+        let size = node_size(shape, pt(80.0, 18.0))
+        for toward in [pt(0.0, 200.0), pt(0.0, -200.0), pt(200.0, 0.0), pt(-150.0, 90.0)] {
+            let b = boundary(shape, c, size, toward)
+            assert inside_shape_box(b, c, size, 0.5)
+            assert b.x.abs() + b.y.abs() > 3.0
+        }
+    }
+}
+
+test "a ray leaves a triangle on its slanted side" {
+    let size = pt(100.0, 60.0)
+    let apex = boundary(.Triangle, pt(0.0, 0.0), size, pt(0.0, -100.0))
+    assert (apex.y + 30.0).abs() < 1e-3
+    let b = boundary(.Triangle, pt(0.0, 0.0), size, pt(100.0, -60.0))
+    assert b.x < 50.0 && b.x > 0.0 && b.y > -30.0
+}
+
+priv fn shape_points_match(a: [Point], b: [Point]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].x != b[i].x || a[i].y != b[i].y { return false }
+    }
+    true
+}
+
+test "a cylinder has mermaids rims and its label under the front one" {
+    let paint = Style.light()
+    let label = measure("Note: lasts, has versions", paint.font, fixed)
+    let size = node_size(.Cylinder, label.size)
+    let ry = rim(size.x)
+    assert (ry - size.x / 2.0 / (2.5 + size.x / 50.0)).abs() < 1e-3
+    let c = Canvas {}
+    let colors = (paint.palette.node_fill, paint.palette.node_border, paint.palette.text)
+    draw_shape(mut c, .Cylinder, label, pt(0.0, 0.0), size, colors, paint)
+    let top = -size.y / 2.0
+    let bottom = size.y / 2.0
+    let body = outline(.Cylinder, pt(0.0, 0.0), size)
+    let has_rim = false
+    for op in c.ops {
+        if shape_points_match(op.points, body) { continue }
+        has_rim = true
+        for p in op.points {
+            assert p.y >= top - 0.01 && p.y <= top + 2.0 * ry + 0.01
+        }
+    }
+    assert has_rim
+    let l = c.labels[0]
+    assert l.at.y >= top + 2.0 * ry
+    assert l.at.y + l.size.height <= bottom - ry
+}
+
+test "shape aliases preserve edge attachment rules" {
+    assert NodeShape.named("rectangle") is .Some(.Rect)
+    assert NodeShape.named("database") is .Some(.Cylinder)
+    assert NodeShape.named("manual-file") is .Some(.FlippedTriangle)
+    assert NodeShape.named("not-a-shape") is .None
+    assert NodeShape.Rect.flat()
+    assert !NodeShape.Cylinder.flat()
+}

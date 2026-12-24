@@ -1,0 +1,439 @@
+namespace tree_sitter
+
+// What the parser does with a token no version of its stack has an action for, as tree-sitter's
+// lib/src/parser.c does it (ts_parser__handle_error and what it calls), step for step: a tree with
+// errors in it is the same tree there and here only if every choice is.
+
+pub const ERROR_COST_PER_MISSING_TREE: u32 = 110
+pub const ERROR_COST_PER_SKIPPED_LINE: u32 = 30
+/// How many nodes down the stack a version may go back to.
+priv const MAX_SUMMARY_DEPTH: u32 = 16
+
+/// What a node's errors come to, and how many visible nodes are under it and right under it. Kept
+/// beside the tree, and only once a parse meets an error, since nothing else asks.
+@derive(Copy)
+priv struct Weight {
+    errors: u32
+    descendants: u32
+    children: u32
+}
+
+/// A state the parser was in before an error, and how far down the stack.
+@derive(Copy)
+priv struct Past {
+    pos: u32
+    row: u32
+    depth: u32
+    state: u16
+}
+
+@derive(Copy)
+priv struct Reduction {
+    symbol: u16
+    child_count: u8
+    production_id: u16
+    dyn_prec: i16
+}
+
+// ---- What errors cost ----
+
+/// Weighs the nodes made since the last time, once there has been an error. Nodes come after their
+/// children, so going up is enough.
+priv fn weigh(mut g: Gss, tree: Tree, lang: Language) {
+    if !g.weighing { return }
+    while g.weights.len() < tree.nodes.len() { g.weights.push(weight_of(g.weights, tree, lang, g.weights.len())) }
+}
+
+priv fn weight_of(weights: Vec<Weight>, tree: Tree, lang: Language, id: u64) -> Weight {
+    let n = tree.nodes[id]
+    let out = Weight { errors: 0, descendants: 0, children: 0 }
+    if n.child_count == 0 {
+        if node_is_missing(n) { out.errors = ERROR_COST_PER_MISSING_TREE + ERROR_COST_PER_RECOVERY }
+        return out
+    }
+    let in_error = n.symbol >= SYM_ERROR_REPEAT
+    let aliased = prod_aliased(lang, n.production_id)
+    let alias_base = n.production_id.to_u64() * lang.max_alias_seq_len.to_u64()
+    let structural: u32 = 0
+    let from = node_children_start(n)
+    for i in from..from + node_child_count(tree, n).to_u64() {
+        let child = tree.nodes[tree.children[i].to_u64()]
+        let w = weights[tree.children[i].to_u64()]
+        out.errors += w.errors
+        // Errors joined into one cost what one that long would.
+        if child.symbol == SYM_ERROR_REPEAT { out.errors -= span_cost(tree, child) }
+        else if in_error && !node_is_extra(child) && child.symbol != SYM_EOF {
+            out.errors += ERROR_COST_PER_SKIPPED_TREE * if node_is_visible(child) { 1 } else { w.children }
+        }
+        out.descendants += w.descendants
+        if node_is_visible(child) || (aliased && !node_is_extra(child) && child_is_aliased(lang, alias_base, lang.max_alias_seq_len, structural, child.symbol)) {
+            out.descendants += 1
+            out.children += 1
+        } else { out.children += w.children }
+        if !node_is_extra(child) { structural += 1 }
+    }
+    if in_error { out.errors += span_cost(tree, n) }
+    out
+}
+
+/// What an error costs for its length alone.
+priv fn span_cost(tree: Tree, n: Node) -> u32 {
+    ERROR_COST_PER_RECOVERY + n.size_bytes + ERROR_COST_PER_SKIPPED_LINE * node_point_extent(tree, n).size_row
+}
+
+priv fn node_rows(tree: Tree, n: Node) -> u32 {
+    if (n.flags & FLAG_HAS_NEWLINE) == 0 { return 0 }
+    let extent = node_point_extent(tree, n)
+    extent.pad_row + extent.size_row
+}
+
+/// From the first error on, the stack knows what its nodes cost. Until then all of them cost nothing.
+priv fn start_weighing(mut p: Parser, tree: Tree, lang: Language) {
+    if p.gss.weighing { return }
+    p.gss.weighing = true
+    weigh(mut p.gss, tree, lang)
+    for id in 0..p.gss.nodes.len() {
+        let count: u32 = 0
+        for i in 0..p.gss.nodes[id].link_count.to_u64() {
+            let link = p.gss.links[id * MAX_LINK_COUNT + i]
+            let through = p.gss.nodes[link.node.to_u64()].node_count + subtree_node_count(p.gss, tree, link.subtree)
+            if through > count { count = through }
+        }
+        p.gss.nodes[id].node_count = count
+    }
+    for i in 0..p.gss.heads.len() {
+        if p.gss.heads[i].status == STATUS_PAUSED { p.gss.heads[i].node_count_at_last_error = p.gss.nodes[p.gss.heads[i].node.to_u64()].node_count }
+    }
+}
+
+/// Whether a version that costs this much would lose to one there already is.
+priv fn better_version_exists(mut p: Parser, version: u32, cost: u32) -> bool {
+    if p.finished_tree != NODE_NONE && p.gss.weights[p.finished_tree.to_u64()].errors <= cost { return true }
+    let here = p.gss.nodes[p.gss.heads[version.to_u64()].node.to_u64()]
+    let status = ErrorStatus { cost, node_count: gss_node_count_since_error(mut p.gss, version), dyn_prec: here.dyn_prec, is_in_error: false }
+    for i in 0..p.gss.heads.len().to_u32() {
+        let head = p.gss.heads[i.to_u64()]
+        if i == version || head.status != STATUS_ACTIVE || p.gss.nodes[head.node.to_u64()].pos < here.pos { continue }
+        let which = compare_versions(status, version_status(mut p, i))
+        if which == CMP_TAKE_RIGHT { return true }
+    }
+    false
+}
+
+// ---- Going back ----
+
+/// The states down the stack from a version, for it to go back to.
+priv fn record_summary(mut g: Gss, tree: Tree, version: u32) {
+    let from = g.pasts.len()
+    g.iters.clear()
+    g.iters.push(GssIter { node: g.heads[version.to_u64()].node, trail: GSS_NONE, subtree_count: 0, is_pending: false })
+    while g.iters.len() > 0 {
+        let i: u64 = 0
+        let size = g.iters.len()
+        while i < size {
+            let at = g.iters[i]
+            let n = g.nodes[at.node.to_u64()]
+            if at.subtree_count <= MAX_SUMMARY_DEPTH { add_past(mut g, from, Past { pos: n.pos, row: n.row, depth: at.subtree_count, state: n.state }) }
+            if at.subtree_count > MAX_SUMMARY_DEPTH || n.link_count == 0 {
+                let _ = g.iters.remove(i) catch { NotFound => return }
+                size -= 1
+                continue
+            }
+            // The first link goes on in this one's place, the others at the end.
+            let base = at.node.to_u64() * MAX_LINK_COUNT
+            for j in 1..n.link_count.to_u64() {
+                if g.iters.len() < MAX_ITERATOR_COUNT { g.iters.push(down(tree, at, g.links[base + j])) }
+            }
+            g.iters[i] = down(tree, at, g.links[base])
+            i += 1
+        }
+    }
+    g.heads[version.to_u64()].past = from.to_u32()
+    g.heads[version.to_u64()].past_len = (g.pasts.len() - from).to_u32()
+}
+
+priv fn down(tree: Tree, at: GssIter, link: StackLink) -> GssIter {
+    let counts = link.subtree == NODE_NONE || !node_is_extra(tree.nodes[link.subtree.to_u64()])
+    GssIter { node: link.node, trail: GSS_NONE, subtree_count: at.subtree_count + if counts { 1 } else { 0 }, is_pending: false }
+}
+
+/// Unless there's one with the same state and depth.
+priv fn add_past(mut g: Gss, from: u64, past: Past) {
+    let i = g.pasts.len()
+    while i > from && g.pasts[i - 1].depth >= past.depth {
+        i -= 1
+        if g.pasts[i].depth == past.depth && g.pasts[i].state == past.state { return }
+    }
+    g.pasts.push(past)
+}
+
+/// Takes the error off the top of a version, if there is one.
+priv fn pop_error(mut g: Gss, tree: Tree, version: u32) -> u32 {
+    let top = g.heads[version.to_u64()].node.to_u64()
+    for i in 0..g.nodes[top].link_count.to_u64() {
+        let link = g.links[top * MAX_LINK_COUNT + i]
+        if link.subtree == NODE_NONE || tree.nodes[link.subtree.to_u64()].symbol != SYM_ERROR { continue }
+        g.heads[version.to_u64()].node = link.node
+        return link.subtree
+    }
+    NODE_NONE
+}
+
+/// A node over `p.tmp_children`.
+priv fn node_over(mut p: Parser, mut tree: Tree, lang: Language, symbol: u16, flags: u16) -> u32 {
+    let from = tree.children.len().to_u32()
+    tree.children.append_copy(p.tmp_children)
+    let id = tree_new_node(mut tree, lang, symbol, 0, STATE_NONE, from, p.tmp_children.len().to_u32(), flags, 0)
+    weigh(mut p.gss, tree, lang)
+    id
+}
+
+/// Goes back to a state `depth` nodes down, in new versions, with what was above it in an error.
+priv fn recover_to_state(mut p: Parser, mut tree: Tree, lang: Language, version: u32, depth: u32, goal: u16) -> bool {
+    gss_pop_count(mut p.gss, tree, version, depth)
+    let done = GSS_NONE
+    for i in 0..p.gss.slices.len() {
+        let slice = p.gss.slices[i]
+        let v = slice.version.to_u64()
+        if slice.version == done { continue }
+        if p.gss.nodes[p.gss.heads[v].node.to_u64()].state != goal {
+            gss_halt(mut p.gss, slice.version)
+            continue
+        }
+        let before = pop_error(mut p.gss, tree, slice.version)
+        p.tmp_children.clear()
+        if before != NODE_NONE {
+            // Right after another error, it's more of that one.
+            let n = tree.nodes[before.to_u64()]
+            let from = node_children_start(n)
+            for k in from..from + node_child_count(tree, n).to_u64() { p.tmp_children.push(tree.children[k]) }
+            if !p.tmp_children.is_empty() {
+                let inside = node_over(mut p, mut tree, lang, SYM_ERROR_REPEAT, 0)
+                p.tmp_children.clear()
+                p.tmp_children.push(inside)
+            }
+        }
+        let end = (slice.start + slice.len).to_u64()
+        let last = end
+        while last > slice.start.to_u64() && node_is_extra(tree.nodes[p.gss.slice_trees[last - 1].to_u64()]) { last -= 1 }
+        for k in slice.start.to_u64()..last { p.tmp_children.push(p.gss.slice_trees[k]) }
+        if !p.tmp_children.is_empty() {
+            let error = node_over(mut p, mut tree, lang, SYM_ERROR, FLAG_EXTRA)
+            gss_push(mut p.gss, tree, slice.version, error, false, goal)
+        }
+        for k in last..end { gss_push(mut p.gss, tree, slice.version, p.gss.slice_trees[k], false, goal) }
+        done = slice.version
+    }
+    done != GSS_NONE
+}
+
+/// Handles a token in the error state, in two ways at once: go back to a state that has an action
+/// for it, and skip it. Which was better shows later.
+priv fn recover(mut p: Parser, mut tree: Tree, lang: Language, version: u32, token: u32) {
+    let v = version.to_u64()
+    let count = p.gss.heads.len()
+    let head = p.gss.heads[v]
+    let here = p.gss.nodes[head.node.to_u64()]
+    let since_error = gss_node_count_since_error(mut p.gss, version)
+    let cost = gss_error_cost(p.gss, version)
+    let n = tree.nodes[token.to_u64()]
+
+    let went_back = false
+    if n.symbol != SYM_ERROR {
+        for i in 0..head.past_len {
+            let past = p.gss.pasts[(head.past + i).to_u64()]
+            if past.state == STATE_ERROR || past.pos == here.pos { continue }
+            let there = false
+            for j in 0..count {
+                let other = p.gss.nodes[p.gss.heads[j].node.to_u64()]
+                if other.state == past.state && other.pos == here.pos { there = true }
+            }
+            if there { continue }
+            let new_cost = cost + past.depth * ERROR_COST_PER_SKIPPED_TREE + (here.pos - past.pos) + (here.row - past.row) * ERROR_COST_PER_SKIPPED_LINE
+            if better_version_exists(mut p, version, new_cost) { break }
+            if !lang_has_actions(lang, past.state, n.symbol) { continue }
+            if recover_to_state(mut p, mut tree, lang, version, past.depth + if since_error > 0 { 1 } else { 0 }, past.state) {
+                went_back = true
+                break
+            }
+        }
+    }
+    let i = count
+    while i < p.gss.heads.len() {
+        if p.gss.heads[i].status == STATUS_ACTIVE { i += 1 } else { gss_remove_version(mut p.gss, i.to_u32()) }
+    }
+
+    // At the end there's nothing to go on to: everything is in an error.
+    if n.symbol == SYM_EOF {
+        p.tmp_children.clear()
+        let all = node_over(mut p, mut tree, lang, SYM_ERROR, 0)
+        p.gss.weights[all.to_u64()].errors = ERROR_COST_PER_RECOVERY
+        gss_push(mut p.gss, tree, version, all, false, 1)
+        gss_do_accept(mut p, mut tree, lang, version, token)
+        return
+    }
+    if went_back && (p.gss.heads.len() > MAX_VERSION_COUNT.to_u64() || (n.flags & FLAG_EXT_STATE_CHANGED) != 0) {
+        gss_halt(mut p.gss, version)
+        return
+    }
+    let new_cost = cost + ERROR_COST_PER_SKIPPED_TREE + node_total_bytes(n) + node_rows(tree, n) * ERROR_COST_PER_SKIPPED_LINE
+    if better_version_exists(mut p, version, new_cost) {
+        gss_halt(mut p.gss, version)
+        return
+    }
+    skip_token(mut p, mut tree, lang, version, token, since_error > 0)
+}
+
+/// Puts a token in an error on the stack, together with those skipped right before it.
+priv fn skip_token(mut p: Parser, mut tree: Tree, lang: Language, version: u32, token: u32, more: bool) {
+    let skipped = token
+    let entry = lang_action_entry(lang, 1, tree.nodes[token.to_u64()].symbol)
+    // A comment costs nothing here either.
+    if entry.count > 0 && lang.actions[entry.start.to_u64() + entry.count.to_u64() - 1] is .Shift { extra: true, .. } {
+        skipped = normalize_leaf_extra(mut tree, token, true, true)
+    }
+    p.tmp_children.clear()
+    p.tmp_children.push(skipped)
+    let error = node_over(mut p, mut tree, lang, SYM_ERROR_REPEAT, 0)
+    if more {
+        gss_pop_count(mut p.gss, tree, version, 1)
+        let first = p.gss.slices[0]
+        // Versions may have been joined here. One of their errors does for all.
+        while p.gss.heads.len() > first.version.to_u64() + 1 { gss_remove_version(mut p.gss, first.version + 1) }
+        gss_renumber_version(mut p.gss, first.version, version)
+        p.tmp_children.clear()
+        for k in first.start..first.start + first.len { p.tmp_children.push(p.gss.slice_trees[k.to_u64()]) }
+        p.tmp_children.push(error)
+        error = node_over(mut p, mut tree, lang, SYM_ERROR_REPEAT, 0)
+    }
+    gss_push(mut p.gss, tree, version, error, false, STATE_ERROR)
+    if node_has_ext_token(tree.nodes[token.to_u64()]) { p.gss.heads[version.to_u64()].last_ext_token = tree_last_external_token(tree, token) }
+}
+
+// ---- Meeting an error ----
+
+/// Notes what an entry of the parse table reduces. True if it shifts.
+priv fn add_reductions(mut p: Parser, lang: Language, entry: ActionEntry) -> bool {
+    let shifts = false
+    for i in 0..entry.count.to_u64() {
+        match lang.actions[entry.start.to_u64() + i] {
+            .Shift { extra, repetition, .. } => { if !extra && !repetition { shifts = true } }
+            .Recover => { shifts = true }
+            .Reduce { symbol, child_count, production_id, dyn_prec } => {
+                let known = child_count == 0
+                for r in p.reductions { if r.symbol == symbol && r.child_count == child_count { known = true } }
+                if !known { p.reductions.push(Reduction { symbol, child_count, production_id, dyn_prec }) }
+            }
+            .Accept => {}
+        }
+    }
+    shifts
+}
+
+/// Every reduction a state has, whatever the next token. The table's order matters, since the last
+/// reduction made is the one that stays: a small state's groups as they are, a large one's symbols.
+priv fn add_all_reductions(mut p: Parser, lang: Language, state: u16) -> bool {
+    let shifts = false
+    if state.to_u32() < lang.large_state_count {
+        for symbol in 1..lang.token_count {
+            if add_reductions(mut p, lang, lang_action_entry(lang, state, symbol.to_u16())) { shifts = true }
+        }
+    } else {
+        let at = lang.small_map[(state.to_u32() - lang.large_state_count).to_u64()].to_u64()
+        let groups = lang.small_table[at]
+        at += 1
+        for _ in 0..groups {
+            let entry = lang.small_table[at].to_u64()
+            let len = lang.small_table[at + 1].to_u64()
+            for symbol in lang.small_table.view_of()[at + 2..at + 2 + len] {
+                if symbol == SYM_EOF || symbol.to_u32() >= lang.token_count { continue }
+                if add_reductions(mut p, lang, lang.action_entries[entry]) { shifts = true }
+                break
+            }
+            at += 2 + len
+        }
+    }
+    for i in 1..p.reductions.len() {
+        let one = p.reductions[i]
+        let to = i
+        while to > 0 && p.reductions[to - 1].symbol < one.symbol {
+            p.reductions[to] = p.reductions[to - 1]
+            to -= 1
+        }
+        p.reductions[to] = one
+    }
+    shifts
+}
+
+/// Makes every reduction there is from a version, and from what those come to, whatever follows. With
+/// a `symbol`, only those it allows, and only versions that can shift it stay. True if one can.
+priv fn reduce_all(mut p: Parser, mut tree: Tree, lang: Language, first: u32, symbol: u16) -> bool {
+    let count = p.gss.heads.len().to_u32()
+    let can_shift = false
+    let version = first
+    let round: u32 = 0
+    loop {
+        let versions = p.gss.heads.len().to_u32()
+        if version >= versions { return can_shift }
+        round += 1
+        let merged = for other in count..version {
+            if gss_merge(mut p.gss, tree, other, version) { break true }
+        } else { false }
+        if merged { continue }
+        let state = p.gss.nodes[p.gss.heads[version.to_u64()].node.to_u64()].state
+        p.reductions.clear()
+        let shifts = if symbol != SYM_EOF { add_reductions(mut p, lang, lang_action_entry(lang, state, symbol)) } else { add_all_reductions(mut p, lang, state) }
+        let last = GSS_NONE
+        for i in 0..p.reductions.len() {
+            let r = p.reductions[i]
+            last = gss_do_reduce(mut p, mut tree, lang, version, r.symbol, r.child_count, r.dyn_prec, r.production_id, true, false)
+        }
+        if shifts { can_shift = true } else if last != GSS_NONE && round <= MAX_VERSION_COUNT {
+            gss_renumber_version(mut p.gss, last, version)
+            continue
+        } else if symbol != SYM_EOF {
+            gss_remove_version(mut p.gss, version)
+            continue
+        }
+        version = if version == first { versions } else { version + 1 }
+    }
+}
+
+/// Puts in a token that isn't there, if with it a version could take the next one.
+priv fn insert_missing(mut p: Parser, mut tree: Tree, lang: Language, version: u32, token: u32) -> bool {
+    let state = p.gss.nodes[p.gss.heads[version.to_u64()].node.to_u64()].state
+    let next = tree.nodes[token.to_u64()]
+    for symbol in 1..lang.token_count {
+        let after = lang_next_state(lang, state, symbol.to_u16())
+        if after == STATE_ERROR || after == state { continue }
+        let entry = lang_action_entry(lang, after, next.first_leaf_sym)
+        if entry.count == 0 || !(lang.actions[entry.start.to_u64()] is .Reduce { .. }) { continue }
+        let copy = p.gss.heads[version.to_u64()]
+        copy.past_len = 0
+        p.gss.heads.push(copy)
+        let with = p.gss.heads.len().to_u32() - 1
+        let missing = tree_new_missing_leaf(mut tree, lang, symbol.to_u16(), state, node_total_bytes(next) + next.lookahead_bytes)
+        weigh(mut p.gss, tree, lang)
+        gss_push(mut p.gss, tree, with, missing, false, after)
+        if reduce_all(mut p, mut tree, lang, with, next.first_leaf_sym) { return true }
+    }
+    false
+}
+
+/// Takes a version that can't go on into the error state, and handles the token it stopped at.
+priv fn handle_error(mut p: Parser, mut tree: Tree, lang: Language, version: u32, token: u32) {
+    p.glr_deep_rep = true
+    let before = p.gss.heads.len().to_u32()
+    let _ = reduce_all(mut p, mut tree, lang, version, SYM_EOF)
+    let count = p.gss.heads.len().to_u32()
+    let inserted = false
+    let v = version
+    while v < count {
+        if !inserted { inserted = insert_missing(mut p, mut tree, lang, v, token) }
+        gss_push(mut p.gss, tree, v, NODE_NONE, false, STATE_ERROR)
+        v = if v == version { before } else { v + 1 }
+    }
+    for _ in before..count { let _ = gss_merge(mut p.gss, tree, version, before) }
+    record_summary(mut p.gss, tree, version)
+    recover(mut p, mut tree, lang, version, token)
+}

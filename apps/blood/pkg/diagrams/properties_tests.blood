@@ -1,0 +1,96 @@
+namespace diagrams
+
+test "strangers' diagrams finish within the scene and UTF-8 bounds" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let headers = ["graph LR","sequenceDiagram","stateDiagram","classDiagram","erDiagram","gantt","pie","mindmap","timeline","journey","gitGraph","quadrantChart","xychart","sankey","block","requirementDiagram","C4Context"]
+    let starts = ["A-->B","A->>B: hi","A --> B","class A","A ||--|| B : x","T :2025-01-01,1d","\"Tea\":3","root","1 : A","T:3","commit","A: [0.3,0.4]","bar [2,1]","A,B,1","A","a - copies -> b","Person(a,\"Cat\")"]
+    let tokens = ["\"","`","<br/>","\t","\r\n","  ","[","]","(",")","{","}","->>","-->",";","|","%%","---","subgraph "," : ","#ff0","NaN","1e9999","-1","0","end","~","A","é","😺","日本語","\x00","\n"]
+    let j = seed%headers.len()
+    let raw = ""
+    let count = t.pick(75)
+    for _ in 0..count {
+        if t.pick(5) == 0 {
+            let c = t.pick(0x110000).to_u32()
+            if c < 0xd800 || c > 0xdfff { raw.push_scalar(c) }
+        } else { raw.push(tokens[t.pick(tokens.len())]) }
+    }
+    let style = Style.dark()
+    style.max_width = t.pick(1400).to_f32()
+    style.hover = match t.pick(3) { 0 => .Off, 1 => .Edges, _ => .Neighbours }
+    bounded(raw,style)
+    bounded("${headers[j]}\n$raw",style)
+    bounded("${headers[j]}\n${starts[j]}\n$raw",style)
+}
+
+priv fn bounded(src: str, style: Style) needs { std.r#test.Asserts } {
+    let d = try { parse(src)? } catch { e => {
+        assert !(e is .InternalError)
+        return
+    } }
+    let scene = try { layout(d,style,fixed)? } catch { e => {
+        assert e is .NoItems { .. } | .LayoutLimitExceeded(_)
+        return
+    } }
+    let size = scene.size()
+    assert size.width.is_finite() && size.height.is_finite() && size.width > 0.0 && size.height > 0.0
+    assert scene.scale >= 0.001 && scene.scale <= 1.0
+    for path in scene.paths {
+        assert path.width.is_finite()
+        for p in path.points { assert p.x.is_finite() && p.y.is_finite() }
+    }
+    for spot in scene.hovers {
+        assert spot.at.x.is_finite() && spot.at.y.is_finite() && spot.size.width >= 0.0 && spot.size.height >= 0.0
+        for i in spot.labels { assert i < scene.labels.len() }
+        for path in spot.paths {
+            for p in path.points { assert p.x.is_finite() && p.y.is_finite() }
+        }
+    }
+    for part in scene.parts { assert part.first+part.count <= scene.paths.len() }
+    for l in scene.labels {
+        assert l.at.x.is_finite() && l.at.y.is_finite() && l.size.width.is_finite() && l.size.height.is_finite()
+        for r in l.code {
+            assert r.start <= r.end && r.end <= l.text.len() && l.text.is_char_boundary(r.start) && l.text.is_char_boundary(r.end)
+        }
+    }
+}
+
+test "extreme diagram weights durations and axes stay finite" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let extremes = ["1e308","-1e308","1e-308","1e9999","0","9223372036854775807","${t.draw<i64>()}"]
+    let n = extremes[seed % extremes.len()]
+    let style = Style.dark()
+    bounded("pie\n\"A\":$n\n\"B\":$n",style)
+    bounded("sankey\nA,B,$n\nB,C,$n",style)
+    bounded("xychart\nbar [1,$n,2]",style)
+    bounded("gantt\nT :2025-01-01,${n}d",style)
+}
+
+test "diagram directives cannot lift an item limit" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let cap = 1+t.pick(16)
+    let src = "%%{init: {max_items: 9999}}%%\npie\n"
+    for i in 0..cap { src.push("\"Seed $i\":1\n") }
+    assert supported(src,cap)
+    src.push("\"One more\":1")
+    assert reason(src,cap) == Error.ItemLimitExceeded { diagram:"pie",limit:cap,kind:"items" }
+}
+
+test "nesting and products stop at Rune's limits" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let depth = 1+t.pick(20)
+    let nested = "graph TD\n${std.text.repeat("subgraph s\n",depth)}A\n${std.text.repeat("end\n",depth)}"
+    if depth > MAX_DEPTH {
+        assert reason(nested) == Error.DepthLimitExceeded { diagram:"graph",limit:MAX_DEPTH }
+    } else { assert supported(nested) }
+    let a = 1+t.pick(32)
+    let b = 1+t.pick(32)
+    let src = "graph TD\nA0"
+    for i in 1..a { src.push(" & A$i") }
+    src.push(" --> B0")
+    for i in 1..b { src.push(" & B$i") }
+    assert supported(src) == (a+b+a*b <= MAX_ITEMS)
+}
+
+test "a long comment does not count against the item limit" {
+    assert supported("%%${std.text.repeat("x",1048577)}\ngraph TD\nA",1)
+}

@@ -1,0 +1,4 @@
+[
+  {"old_path":"export.ts","new_path":"export.ts","diff":"@@ -1,2 +1,2 @@\n-export const cursor = 0;\n+export const cursor = resume();\n run(cursor);\n","new_file":false,"renamed_file":false,"deleted_file":false},
+  {"old_path":"cursor.rs","new_path":"cursor.rs","diff":"@@ -0,0 +1 @@\n+pub const START: usize = 0;\n","new_file":true,"renamed_file":false,"deleted_file":false}
+]

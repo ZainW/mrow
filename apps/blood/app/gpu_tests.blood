@@ -1,0 +1,26 @@
+namespace mrow
+
+priv fn machine(vendors: Vec<str>, module: bool) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let sys = "/tmp/mrow-blood-gpu-${std.sys.Process.pid()}"
+    std.sys.Fs.remove_tree(sys)?
+    std.sys.Fs.make_dir_all("$sys/bus/pci/devices")?
+    if module { std.sys.Fs.make_dir_all("$sys/module/nvidia")? }
+    for i in 0..vendors.len() {
+        let card = "$sys/bus/pci/devices/0000:0$i:00.0"
+        std.sys.Fs.make_dir_all(card)?
+        if !vendors[i].is_empty() { std.sys.Fs.write("$card/vendor", std.bytes.of_str("${vendors[i]}\n"))? }
+    }
+    sys
+}
+
+test "NVIDIA's driver is passed over only on a machine that surely has no NVIDIA card" {
+    provide { std.sys.Host } {
+        defer { let _ = try std.sys.Fs.remove_tree("/tmp/mrow-blood-gpu-${std.sys.Process.pid()}") }
+        assert lacks_nvidia(machine(["0x1022", "0x1002"], false)?)
+        assert !lacks_nvidia(machine(["0x1002", "0x10de"], false)?)
+        assert !lacks_nvidia(machine(["0x1002"], true)?)
+        assert !lacks_nvidia(machine(["0x1002", ""], false)?)
+        assert !lacks_nvidia(machine([], false)?)
+        assert !lacks_nvidia("/nowhere")
+    }
+}

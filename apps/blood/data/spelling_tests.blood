@@ -1,0 +1,98 @@
+namespace data.spelling
+
+priv fn skipped(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let end: u64 = 0
+    for r in not_prose(text) {
+        assert end <= r.start && r.start < r.end && r.end <= text.len()
+        assert text.is_char_boundary(r.start) && text.is_char_boundary(r.end)
+        out.push(text[r.start..r.end].clone())
+        end = r.end
+    }
+    out
+}
+
+test "only prose is left for spelling" {
+    let url = "https://gitlab.example.com/team/ledger/-/merge_requests/214"
+    let cases: [(str, str, Vec<str>); 24] = [
+        ("code spans", "Rename `fetch_rowz` to `fetch_rows`, pleese.", ["`fetch_rowz`","`fetch_rows`"]),
+        ("double ticks", "Two ticks: ``a `tick` inside`` and on.", ["``a `tick` inside``"]),
+        ("plain prose", "No code here, just a speling mistake.", []),
+        ("unclosed tick", "It's `unclosed and so on", []),
+        ("four ticks then one", "```` four then `one` after", ["`one`"]),
+        ("tick across a line", "open `here\nand `there` closed", ["`there`"]),
+        ("fenced code", "Before.\n\n```rust\nlet rowz = fetch();\n```\n\nAfter `x`.", ["```rust\nlet rowz = fetch();\n```","`x`"]),
+        ("tilde fence", "~~~\ncode with ``` inside\n~~~\ndone", ["~~~\ncode with ``` inside\n~~~"]),
+        ("nested fence", "````md\n```\ninner\n```\n````\ntail", ["````md\n```\ninner\n```\n````"]),
+        ("unclosed fence", "Try:\n```suggestion\nlet rows = fetch();", ["```suggestion\nlet rows = fetch();"]),
+        ("bare fence", "```", ["```"]),
+        ("two marks", "``\nnot a fence\n``", []),
+        ("indented fence", "     ```\nindented too far to be one", []),
+        ("three spaces", "   ```\nthree spaces is fine\n   ```", ["   ```\nthree spaces is fine\n   ```"]),
+        ("code span line", "```one``` line", ["```one```"]),
+        ("address", "See $url for more.", [url.clone()]),
+        ("link target", "As [the docs](/docs/exprots.md) say", ["](/docs/exprots.md)"]),
+        ("mentions", "cc @maya.lind and @tomas-v, thanks", ["@maya.lind","@tomas-v"]),
+        ("at before address", "@host://example", ["@host","://example"]),
+        ("many colons", "://".repeat(10000), []),
+        ("email", "mail robin@example.com about it", []),
+        ("tags", "<details><summary>Mor</summary>\n\ntext\n\n</details>", ["<details>","<summary>","</summary>","</details>"]),
+        ("angles", "a < b and b > c, 3 : 4", []),
+        ("sized picture", "![shot](/uploads/5f2c9a/dashbord.png){width=300}", ["](/uploads/5f2c9a/dashbord.png)"]),
+    ]
+    for (name, text, expected) in cases {
+        let got = skipped(text)
+        let same = got == expected
+        if !same { std.test.fail_msg(name) }
+        assert same
+    }
+}
+
+test "ranges fall on characters whatever is written" {
+    let text = "Café `naïve_fn` — «voilà» https://example.com/é\n```\n日本語\n```\nñ @zoë"
+    assert skipped(text) == ["`naïve_fn`","https://example.com/é","```\n日本語\n```","@zo"]
+    assert not_prose("").is_empty()
+}
+
+test "linux platform dispatches off thread" {
+    let tape = data.cli.Tape.new([])
+    defer std.sync.Shared.release_mutex(move tape)
+    let env = std.sys.EnvMap.from([("DICPATH","/dicts"),("LANG","fr_CA.UTF-8")])?
+    let landed = provide { std.sys.SystemProcess, std.sys.MemFs, std.sys.Env.Fixed(move env),
+        std.sys.Clock.Test, std.tasks.PoolTasks, data.Crawl.Only(1), data.Cli.Tape(tape) } {
+        std.sys.Fs.make_dir_all("/dicts")?
+        std.sys.write_text("/dicts/fr_FR.aff","SET UTF-8\n")?
+        std.sys.write_text("/dicts/fr_FR.dic","1\ncafé\n")?
+        scope {
+            let worker = fork { data.run_job(.LoadSpelling { request:3,languages:[] }) }
+            worker.join()
+        }
+    }
+    match move landed {
+        .Ok(.Spelling { request,checker }) => {
+            assert request == 3 && checker.loaded_tags() == ["fr-FR"]
+            let text = "café pleese `ignore this word`\n~~~\npleese\n~~~"
+            let prefs = data.Prefs {}
+            assert !on(prefs) && checked(prefs,checker,text).is_empty()
+            prefs.experimental_spellcheck = true
+            let shared = std.sync.Shared.new(move checker)
+            defer std.sync.Shared.release(move shared)
+            provide { std.tasks.PoolTasks } {
+                scope {
+                    let review = fork { shared.with({ c => checked(prefs,c,text) }) }
+                    let comment = fork { shared.with({ c => checked(prefs,c,"pleese café") }) }
+                    assert review.join() is .Ok(ranges) && ranges == [data.Range { start:6,end:12 }]
+                    assert comment.join() is .Ok(ranges) && ranges == [data.Range { start:0,end:6 }]
+                }
+            }
+        },
+        _ => assert false,
+    }
+}
+
+test "arbitrary markdown leaves ordered disjoint ranges" (seed: u64, mut t: std.Tape) {
+    let text = t.utf8(300)
+    let pieces = ["`","``","~~~","\n","](","@","abc://","<a","</a>",")","é"," ","\t"]
+    for _ in 0..40 { text.push(pieces[t.pick(pieces.len())]) }
+    let _ = skipped(text)
+}

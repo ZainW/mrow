@@ -1,0 +1,126 @@
+/// Dashed strokes: a subpath's points cut into the lengths `stroke-dasharray` draws.
+namespace svg
+
+/// The dashes one stroke may have. A stroke with more isn't drawn.
+priv const MAX_DASHES: u64 = 65_536
+priv const MAX_DASH_VALUES: u64 = 1_024
+
+/// Reads `stroke-dasharray` into `out`, an even number of lengths, or none when it's solid.
+priv fn read_dashes(data: [u8], v: Span, diag: f64, em: f64, mut out: Vec<f64>) {
+    out.clear()
+    let s = trim_span(data, v)
+    if s.is_empty() || span_eq_ascii_lower(data, s, "none") { return }
+    let total = 0.0
+    let i = skip_ws_comma(data, s.start, s.end)
+    while i < s.end && out.len() < MAX_DASH_VALUES {
+        let from = i
+        while i < s.end && !is_xml_ws(data[i]) && data[i] != ',' { i += 1 }
+        let n = parse_length_em(data, Span { start: from, end: i }, diag, em, -1.0)
+        if !(n >= 0.0) { out.clear(); return }
+        out.push(n)
+        total += n
+        i = skip_ws_comma(data, i, s.end)
+    }
+    if !(total > 0.0) || !total.is_finite() { out.clear(); return }
+    if out.len() % 2 == 1 {
+        for k in 0..out.len() {
+            let n = out[k]
+            out.push(n)
+        }
+    }
+}
+
+/// The point `d` along a polyline, in its segment `i`.
+priv fn point_along(pts: [Pt], at: [f64], i: u64, d: f64) -> Pt {
+    let len = at[i + 1] - at[i]
+    let t = if len > 0.0 { clamp_f64((d - at[i]) / len, 0.0, 1.0) } else { 0.0 }
+    Pt { x: pts[i].x + (pts[i + 1].x - pts[i].x) * t, y: pts[i].y + (pts[i + 1].y - pts[i].y) * t }
+}
+
+/// Puts on `out` the part of the polyline `pts` from `from` to `to` along it. `at` holds how far
+/// along each point is.
+priv fn cut_points(pts: [Pt], at: [f64], from: f64, to: f64, mut seg: u64, mut out: Vec<Pt>, eps: f64) {
+    let n = pts.len
+    while seg + 2 < n && at[seg + 1] <= from { seg += 1 }
+    let p = point_along(pts, at, seg, from)
+    push_unique_pt(mut out, p.x, p.y, eps)
+    let i = seg
+    while i + 2 < n && at[i + 1] < to {
+        push_unique_pt(mut out, pts[i + 1].x, pts[i + 1].y, eps)
+        i += 1
+    }
+    let q = point_along(pts, at, i, to)
+    push_unique_pt(mut out, q.x, q.y, eps)
+}
+
+/// Strokes the dashes of the subpath in `sc.pts`. Clears `out` and says false past `MAX_DASHES`.
+priv fn emit_dashes(
+    mut sc: StrokeScratch, closed: bool, st: StrokeStyle, tol: f64, eps: f64, tf: Transform,
+    mut dashes: u64, mut emitted: u64, mut out: PathBuf,
+) -> bool {
+    let pts = std.mem.replace(mut sc.pts, [])
+    if closed && pts.len() > 1 { let first = pts[0]; push_unique_pt(mut pts, first.x, first.y, eps) }
+    if pts.len() < 2 {
+        sc.pts = move pts
+        return true
+    }
+    let at: Vec<f64> = Vec.with_capacity(pts.len())
+    let length = 0.0
+    at.push(0.0)
+    for i in 1..pts.len() {
+        length += std.f64.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y)
+        at.push(length)
+    }
+    let period = 0.0
+    for d in sc.dashes { period += d }
+    let count = sc.dashes.len()
+    if !length.is_finite() || length / period * (count / 2).to_f64() > (MAX_DASHES - dashes).to_f64() {
+        out.clear()
+        return false
+    }
+    let off = sc.dash_offset - std.f64.floor(sc.dash_offset / period) * period
+    if !(off >= 0.0 && off < period) { off = 0.0 }
+    let first: u64 = 0
+    while first + 1 < count && off > 0.0 && off >= sc.dashes[first] {
+        off -= sc.dashes[first]
+        first += 1
+    }
+    let first_len = std.f64.max(sc.dashes[first] - off, 0.0)
+    // A closed path's first dash goes on from its last.
+    let wraps = closed && first % 2 == 0
+    let k = first
+    let d = 0.0
+    let next = first_len
+    let seg: u64 = 0
+    let skip = wraps && first_len < length
+    let still: u64 = 0
+    while d < length {
+        let to = d + next
+        if k % 2 == 0 && !skip {
+            dashes += 1
+            if dashes > MAX_DASHES { out.clear(); return false }
+            sc.pts.clear()
+            cut_points(pts, at, d, std.f64.min(to, length), mut seg, mut sc.pts, eps)
+            if wraps && to >= length && first_len < length {
+                let start: u64 = 0
+                cut_points(pts, at, 0.0, first_len, mut start, mut sc.pts, eps)
+                skip = true
+            }
+            emit_subpath_stroke(mut sc, false, st, tol, eps, tf, mut emitted, mut out)
+        } else if skip && d == 0.0 { skip = false }
+        still = if to > d { 0 } else { still + 1 }
+        if still > count { break }
+        d = to
+        k = if k + 1 == count { 0 } else { k + 1 }
+        next = sc.dashes[k]
+    }
+    if wraps && first_len < length && !skip {
+        // The gap ends the path, so the first dash stands alone.
+        sc.pts.clear()
+        let start: u64 = 0
+        cut_points(pts, at, 0.0, first_len, mut start, mut sc.pts, eps)
+        emit_subpath_stroke(mut sc, false, st, tol, eps, tf, mut emitted, mut out)
+    }
+    sc.pts = move pts
+    true
+}

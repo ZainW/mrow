@@ -1,0 +1,106 @@
+/// How many strings a `TextMeasureCache` holds: the room its host names, the default when it
+/// names none, and what a live window asks for.
+namespace ui.engine
+
+@derive(Copy)
+priv struct RoomHostCfg {
+    asked: u64 = 0u64
+}
+
+/// Every string is as wide as it is long, and every ask is counted.
+priv layer RoomMeasureHost(cfg_box: u64): ui.engine.MeasureTextHost {
+    fn measure(handle: u64, text: [u8], size_pt: f32, face: u8) -> f32 {
+        let cfg = std.hot.box_take<RoomHostCfg>(cfg_box)
+        cfg.asked = cfg.asked + 1u64
+        std.hot.box_put<RoomHostCfg>(cfg_box, cfg)
+        let _ = (handle, size_pt, face)
+        text.len().to_f32()
+    }
+}
+
+priv fn asked(cfg_box: u64) -> u64 {
+    let cfg = std.hot.box_take<RoomHostCfg>(cfg_box)
+    std.hot.box_put<RoomHostCfg>(cfg_box, cfg)
+    cfg.asked
+}
+
+/// Asks `c` for `n` strings named after `stem` in one frame, resolving between passes as a frame
+/// does, and says how many of them it holds at the end.
+priv fn fill_frame(mut c: ui.engine.TextMeasureCache, stem: str, n: u64) -> u64 needs { ui.engine.MeasureTextHost } {
+    // The last pass of a frame draws with what it has: nothing is resolved after it.
+    for pass in 0u8..ui.engine.MAX_MEASURE_PASSES {
+        for i in 0u64..n {
+            let _ = c.lookup_or_queue("${stem}${i}", 13.0, 1.0, ui.FACE_REGULAR)
+        }
+        if pass + 1u8 >= ui.engine.MAX_MEASURE_PASSES || c.resolve_pending() == 0u64 { break }
+    }
+    c.clear_pending()
+    let held: u64 = 0u64
+    for i in 0u64..n {
+        let (_w, missed) = c.lookup_or_queue("${stem}${i}", 13.0, 1.0, ui.FACE_REGULAR)
+        if !missed { held = held + 1u64 }
+    }
+    c.clear_pending()
+    held
+}
+
+test "a measure cache holds as many strings as its host gives it room for, and 1,024 when it gives none" {
+    let cfg_box = std.hot.box_new<RoomHostCfg>(RoomHostCfg {})
+    defer std.hot.box_drop<RoomHostCfg>(cfg_box)
+    provide { RoomMeasureHost(cfg_box) } {
+        // No room named: the 1,024 it always was, a quarter of them a pass.
+        let small = ui.engine.TextMeasureCache.empty()
+        small.sync_host(ui.engine.HostText { handle: 3u64, fallback_adv: 7.8, fontset_rev: 0u64 })
+        for i in 0u64..300u64 {
+            let _ = small.lookup_or_queue("p${i}", 13.0, 1.0, ui.FACE_REGULAR)
+        }
+        assert small.resolve_pending() == 256u64
+        small.sync_host(ui.engine.HostText { handle: 4u64, fallback_adv: 7.8, fontset_rev: 0u64 })
+        assert fill_frame(mut small, "w", 3000u64) == 768u64
+        small.advance_frame()
+        assert fill_frame(mut small, "w", 3000u64) == 1024u64
+
+        // A window's room: the three thousand words of a long description, measured in the one
+        // frame that first draws them, with one more pass over the tree and no third.
+        let wide = ui.engine.TextMeasureCache.empty()
+        wide.sync_host(ui.engine.HostText { handle: 3u64, fallback_adv: 7.8, fontset_rev: 0u64, strings: ui.engine.WINDOW_MEASURE_ENTRIES })
+        let before = asked(cfg_box)
+        assert fill_frame(mut wide, "word", 3000u64) == 3000u64
+        assert asked(cfg_box) == before + 3000u64
+        let (w, missed) = wide.lookup_or_queue("word2999", 13.0, 1.0, ui.FACE_REGULAR)
+        assert !missed && w == 8.0
+
+        // Its bounds are its own: past the room nothing in this frame is put out for a newcomer,
+        // and what the next frame doesn't ask for makes way.
+        let tight = ui.engine.TextMeasureCache.empty()
+        tight.sync_host(ui.engine.HostText { handle: 3u64, fallback_adv: 7.8, fontset_rev: 0u64, strings: 2048u64 })
+        assert fill_frame(mut tight, "a", 2048u64) == 1536u64
+        tight.advance_frame()
+        assert fill_frame(mut tight, "a", 2048u64) == 2048u64
+        let (_o, om) = tight.lookup_or_queue("one too many", 13.0, 1.0, ui.FACE_REGULAR)
+        assert om && tight.resolve_pending() == 0u64
+        tight.advance_frame()
+        let (_k, km) = tight.lookup_or_queue("a0", 13.0, 1.0, ui.FACE_REGULAR)
+        let (_n, nm) = tight.lookup_or_queue("a newcomer", 13.0, 1.0, ui.FACE_REGULAR)
+        assert !km && nm && tight.resolve_pending() == 1u64
+        let (_k2, km2) = tight.lookup_or_queue("a0", 13.0, 1.0, ui.FACE_REGULAR)
+        let (_g, gm) = tight.lookup_or_queue("a1", 13.0, 1.0, ui.FACE_REGULAR)
+        assert !km2 && gm
+
+        // A room no index could address is cut to the limit, not taken at its word.
+        let huge = ui.engine.TextMeasureCache.empty()
+        huge.sync_host(ui.engine.HostText { handle: 3u64, fallback_adv: 7.8, fontset_rev: 0u64, strings: 18446744073709551615u64 })
+        assert fill_frame(mut huge, "h", 5000u64) == 5000u64
+    }
+}
+
+test "a window with a host gives its measure cache a window's room, and one with none the default" {
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    assert sh.host_text() == ui.engine.HostText.headless()
+    sh.core.handle = 7u64
+    sh.core.gpu.plan.device_gen = 7u64
+    assert sh.host_text().handle == 7u64 && sh.host_text().strings == ui.engine.WINDOW_MEASURE_ENTRIES
+    assert ui.engine.WINDOW_MEASURE_ENTRIES >= 16u64 * ui.engine.MAX_MEASURE_ENTRIES
+    assert ui.engine.HostText.headless().strings == 0u64
+    assert ui.engine.HostText {}.strings == 0u64
+}

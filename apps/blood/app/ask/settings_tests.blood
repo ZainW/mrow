@@ -1,0 +1,177 @@
+namespace mrow
+
+priv fn ask_window(read_only: bool) -> Stage needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } {
+    let d = stage("ask-edit-new")?
+    if read_only { d.app.only_read() }
+    d.app.ask.choose_agent(.Pi, .Some(d.selected()), ask.unix_seconds(d.app.wall))
+    d.app.offline = false
+    d.app.ask.offline = false
+    d.settle()
+    move d
+}
+
+priv fn toggle_edit(mut d: Stage) needs { ui.WindowHost } {
+    let was = d.app.store.prefs.ask_can_edit
+    mrow.actions.show_settings(mut d.app, mut Fx {})
+    d.app.settings_tab = .Ask
+    d.settle()
+    let id = mrow.settings.pane_id(.Ask).child("ask").child("edit").child("check")
+    let .Some(r) = d.w.rect_of(id) else { assert false; return }
+    d.click(r.x + 8.0, r.y + 12.0)
+    assert d.app.store.prefs.ask_can_edit != was
+    d.hit(.Escape)
+}
+
+priv fn ask_question(mut d: Stage) needs { ui.WindowHost } {
+    mrow.ask.return_to_composer(mut d.app)
+    d.settle()
+    d.typed("Review this")
+    d.hit(.Enter)
+}
+
+priv fn checked_launch(mut d: Stage, id: str) needs { ui.WindowHost } {
+    let .Some(c) = d.app.ask.chat(id) else { assert false; return }
+    let key = c.key()
+    assert d.app.ask.jobs.any({ j => j.key == key && j.work is .Check(1, _, _, _) })
+    d.app.ask.land(.{ key: key.clone(), result: .Workspace(1, .Ok(.{ folder: "/worktree" })) }, ask.unix_seconds(d.app.wall))
+    d.settle()
+    assert d.app.ask.jobs.any({ j => j.key == key && j.work is .Launch(o, _) && o.reach == .Edit })
+}
+
+test "Settings stops an editing session and grants edits again only to a new chat" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = ask_window(false)?
+        defer d.close()
+        let id = d.selected()
+        let now = ask.unix_seconds(d.app.wall)
+        ask_question(mut d)
+        checked_launch(mut d, id)
+        let old = d.app.ask.chat(id).get()?.key()
+        d.app.ask.receive(.{ key: old.clone(), event: .Ready("editing", .{}) }, now)
+        d.app.ask.receive(.{ key: old.clone(), event: .Working }, now)
+        d.settle()
+        assert d.app.store.prefs.ask_sessions.contains(id)
+        d.app.set_ask_visible(false)
+        toggle_edit(mut d)
+        assert d.app.ask.requests.any({ r => r.key == old && r.input is .Send(.Stop) })
+        assert !d.app.ask.requests.any({ r => r.key == old && r.input is .Send(.Prompt(_)) })
+        assert !d.app.store.prefs.ask_sessions.contains(id)
+        assert d.app.ask.chat(id) is .Some(c) && c.session.is_none() && c.is_empty() && !c.edits()
+        d.app.set_ask_visible(true)
+        ask_question(mut d)
+        let read = d.app.ask.chat(id).get()?.key()
+        assert read != old && d.app.ask.jobs.any({ j => j.key == read && j.work is .Launch(o, _) && o.reach == .Read })
+        d.app.ask.receive(.{ key: read.clone(), event: .Ready("reading", .{}) }, now)
+        assert d.app.ask.requests.any({ r => r.key == read && r.input is .Send(.Prompt(parts)) && parts[0].contains("Don't change any files") })
+        d.app.ask.receive(.{ key: read.clone(), event: .Answered("end_turn") }, now)
+        toggle_edit(mut d)
+        ask_question(mut d)
+        assert d.app.ask.chat(id) is .Some(c) && c.key() == read && c.reach == .Read && c.session == .Some("reading")
+        assert d.app.ask.requests.any({ r => r.key == read && r.input is .Send(.Prompt(parts)) && parts == ["Review this"] })
+        mrow.ask.command(mut d.app, id, .NewChat, mut Fx {})
+        ask_question(mut d)
+        checked_launch(mut d, id)
+    }
+}
+
+test "Ask uses changed agent paths on the next launch" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = ask_window(false)?
+        defer d.close()
+        let id = d.selected()
+        d.app.store.prefs.ask_can_edit = false
+        d.app.store.prefs.agent_commands.insert("pi", "/new/pi")
+        d.app.store.prefs.agent_path = "/new/cursor"
+        ask_question(mut d)
+        assert d.app.ask.jobs.any({ j => j.key.chat == id && j.work is .Launch(o, "/new/pi") && o.reach == .Read })
+        d.app.ask.choose_agent(.Cursor, .Some(id.clone()), ask.unix_seconds(d.app.wall))
+        ask_question(mut d)
+        let key = d.app.ask.chat(id).get()?.key()
+        let i = d.app.ask.jobs.find_index({ j => j.key == key }).get()?
+        let .Launch(o, _) = d.app.ask.jobs[i].work else { assert false; return }
+        let open = o.clone()
+        d.app.ask.receive(.{ key: key.clone(), event: .NeedProcess(open) }, ask.unix_seconds(d.app.wall))
+        assert d.app.ask.jobs.any({ j => j.key == key && j.work is .Spawn(start, "/new/cursor") && start.reach == .Read })
+    }
+}
+
+test "a launch error stays in the model menu and the failed chat until retry" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = ask_window(true)?
+        defer d.close()
+        let id = d.selected()
+        let now = ask.unix_seconds(d.app.wall)
+        let catalog = d.app.ask.jobs.find_index({ j => j.key.catalog == .Some(.Pi) }).get()?
+        let list = d.app.ask.jobs[catalog].key.clone()
+        let error = "Couldn’t start pi at /test/pi: Permission denied"
+        d.app.ask.receive(.{ key: list.clone(), event: .Failed(error.clone()) }, now)
+        d.app.ask.receive(.{ key: list, event: .Exited }, now)
+        d.settle()
+        let r = d.w.rect_of(mrow.ask.model_id()).get()?
+        d.click(r.x + 5.0, r.y + 5.0)
+        assert d.app.popup is .Some(p) && p.rows.any({ item => item.title == error })
+        assert !d.app.ask.catalog(.Pi).loading
+        d.hit(.Escape)
+        ask_question(mut d)
+        let key = d.app.ask.chat(id).get()?.key()
+        d.app.ask.receive(.{ key: key.clone(), event: .Failed(error.clone()) }, now)
+        d.app.ask.receive(.{ key, event: .Exited }, now)
+        d.settle()
+        assert d.elements().any({ e => e.text == error }) && d.named("button", "Try Again").is_some()
+        d.app.store.prefs.agent_commands.insert("pi", "/other/pi")
+        d.settle()
+        assert d.app.ask.catalog(.Pi).loading
+        assert d.app.ask.jobs.any({ j => j.key.catalog == .Some(.Pi) && j.work is .Launch(_, "/other/pi") })
+    }
+}
+
+test "Ask shows a rejected setting, keeps the question and reports a lost session" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = ask_window(true)?
+        defer d.close()
+        let id = d.selected()
+        let now = ask.unix_seconds(d.app.wall)
+        let catalog = d.app.ask.jobs.find_index({ j => j.key.catalog == .Some(.Pi) }).get()?
+        let list = d.app.ask.jobs[catalog].key.clone()
+        d.app.ask.receive(.{ key: list, event: .Ready("models", .{ current: .Some("bad"), models: [.{ id: "bad" }] }) }, now)
+        d.app.ask.choose_model("bad", .Some(id.clone()), now)
+        ask_question(mut d)
+        let key = d.app.ask.chat(id).get()?.key()
+        d.app.ask.receive(.{ key: key.clone(), event: .Ready("session", .{}) }, now)
+        let p = ask.Protocol { start: .{ agent: .Pi, folder: "/" }, stage: .Ready }
+        let i = d.app.ask.requests.find_index({ r => r.key == key && r.input is .Send(.Set(_, _)) }).get()?
+        let .Send(cmd) = d.app.ask.requests[i].input else { assert false; return }
+        let out = p.command(cmd)
+        for event in move out.events { d.app.ask.receive(.{ key: key.clone(), event }, now) }
+        d.settle()
+        assert d.elements().any({ e => e.text.contains("pi names models as provider/model.") })
+        assert d.app.ask.requests.any({ r => r.key == key && r.input is .Send(.Prompt(parts)) && parts.contains("Review this") })
+        d.app.ask.receive(.{ key: key.clone(), event: .Working }, now)
+        d.app.ask.receive(.{ key: key.clone(), event: .Answered("end_turn") }, now)
+        let failed = p.command(.Set("speed", "high"))
+        for event in move failed.events { d.app.ask.receive(.{ key: key.clone(), event }, now) }
+        d.settle()
+        assert d.app.toasts.stack.items.any({ t => t.text == "pi has no speed setting." })
+        d.app.ask.receive(.{ key, event: .Exited }, now)
+        d.app.ask.choose_model("bad", .Some(id.clone()), now)
+        d.settle()
+        assert d.app.toasts.stack.items.any({ t => t.text.contains("This chat with pi has ended.") })
+        ask_question(mut d)
+        assert d.elements().any({ e => e.text == "pi stopped." }) && d.named("button", "Try Again").is_some()
+    }
+}
+
+test "read-only keeps a new Ask chat read-only across both Settings toggles" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = ask_window(true)?
+        defer d.close()
+        let id = d.selected()
+        toggle_edit(mut d)
+        toggle_edit(mut d)
+        assert d.app.store.prefs.ask_can_edit
+        mrow.ask.command(mut d.app, id, .NewChat, mut Fx {})
+        ask_question(mut d)
+        assert d.app.ask.jobs.any({ j => j.key.chat == id && j.work is .Launch(o, _) && o.reach == .Read })
+        assert !d.app.ask.jobs.any({ j => j.work is .Check(_, _, _, _) })
+    }
+}

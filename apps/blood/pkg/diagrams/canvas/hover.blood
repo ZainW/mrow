@@ -1,0 +1,217 @@
+namespace diagrams
+
+priv const EDGE_SLOP: f32 = 8.0
+priv const EDGE_HITS: u64 = 16
+priv const ALL_EDGE_HITS: u64 = 1200
+
+@derive(Copy)
+priv struct HitBox { priv x: f32, priv y: f32, priv w: f32, priv h: f32 }
+
+priv struct Trace {
+    priv ends: (u64,u64)
+    priv part: Option<PieceId>
+    priv ops: Vec<Path>
+    priv line: Vec<Point>
+    priv label: Option<(u64,Rect)>
+}
+
+pub fn Canvas.r#region(mut c: Canvas, i: u64, move outline: Vec<Point>) {
+    if c.hover.is_none() { return }
+    for _ in c.regions.len()..=i { c.regions.push([]) }
+    c.regions[i] = move outline
+}
+
+pub fn Canvas.trace(mut c: Canvas, from: u64, to: u64, start: u64, line: Color, label: Option<(u64,Rect,Color)>) {
+    let .Some(setting) = c.hover else { return }
+    let lit = setting.1
+    let path: Vec<Point> = []
+    let ops = c.ops.slice(start,c.ops.len())
+    for op in mut ops {
+        if !ink_same_color(op.color,line) { continue }
+        op.color = lit
+        if !op.fill {
+            if !op.closed { path.append_copy(op.points) }
+            op.width += 0.5
+        }
+    }
+    let target: Option<(u64,Rect)> = .None
+    if label is .Some(l) {
+        let g = l.1
+        target = .Some((l.0,g))
+        let pill = rounded_rect(g.x0,g.y0,g.x1,g.y1,4.0)
+        let tint = Color { a:lit.a*0.14,..lit }
+        for color in [l.2,tint] {
+            ops.push(Path { points:pill.clone(),color,fill:true,closed:false,width:0.0,cap:.Round })
+        }
+        ops.push(Path { points:pill,color:lit,fill:false,closed:true,width:1.0,cap:.Round })
+    }
+    let part = c.current_part()
+    c.traces.push(Trace { ends:(from,to),part,ops,line:path,label:target })
+}
+
+priv fn hover_key(c: Canvas, part: PieceId, mut seen: Map<str,u64>) -> str {
+    let base = "hover:${c.part_key(part).0}"
+    let n = seen.lookup(base) ?? 0
+    seen.insert(base.clone(),n+1)
+    if n == 0 { base } else { "$base~$n" }
+}
+
+priv fn hover_point(p: Point, origin: Point, pad: f32) -> Point {
+    pt(p.x-origin.x+pad,p.y-origin.y+pad)
+}
+
+priv fn hover_box(bounds: Rect, origin: Point, pad: f32) -> HitBox {
+    let a = hover_point(pt(bounds.x0,bounds.y0),origin,pad)
+    let z = hover_point(pt(bounds.x1,bounds.y1),origin,pad)
+    HitBox { x:a.x,y:a.y,w:z.x-a.x,h:z.y-a.y }
+}
+
+priv fn hover_spot(move key: str, r: HitBox, move paths: Vec<Path>, move labels: Vec<u64>) -> Spot {
+    Spot { key,at:pt(r.x,r.y),size:Size { width:r.w,height:r.h },paths,labels }
+}
+
+priv fn hover_paths(mut paths: Vec<Path>, trace: Trace, origin: Point, pad: f32) {
+    for op in trace.ops {
+        let mapped = op.clone()
+        for p in mut mapped.points { p = hover_point(p,origin,pad) }
+        paths.push(move mapped)
+    }
+}
+
+pub fn Canvas.hovers(c: Canvas, origin: Point, pad: f32) -> Vec<Spot> {
+    let .Some(setting) = c.hover else { return [] }
+    let boxes: Vec<HitBox> = []
+    let by_node: Vec<Vec<u64>> = []
+    for outline in c.regions {
+        by_node.push([])
+        if outline.len() >= 3 { boxes.push(hover_box(ink_bounds(outline),origin,pad)) }
+    }
+    let spots = Vec.with_capacity<Spot>(c.traces.len()*2+c.regions.len())
+    let seen: Map<str,u64> = []
+    let budget = ALL_EDGE_HITS
+    for k in 0..c.traces.len() {
+        let t: view Trace = c.traces[k]
+        let a = t.ends.0
+        let b = t.ends.1
+        if a < by_node.len() { by_node[a].push(k) }
+        if b != a && b < by_node.len() { by_node[b].push(k) }
+        let edge = if t.part is .Some(part) {
+            hover_key(c,part,mut seen)
+        } else {
+            hover_key(c,.Index(.Edge,k),mut seen)
+        }
+        if budget == 0 && t.label.is_none() { continue }
+        let paths: Vec<Path> = []
+        hover_paths(mut paths,t,origin,pad)
+        let labels: Vec<u64> = []
+        if t.label is .Some(l) { labels.push(l.0) }
+        if budget > 0 {
+            let line: Vec<Point> = [hover_point(p,origin,pad) for p in t.line]
+            let hits = cut_away(line_hits(line,EDGE_SLOP),boxes)
+            let n = std.num.min(hits.len(),budget)
+            budget -= n
+            for j in 0..n {
+                spots.push(hover_spot("$edge.$j",hits[j],paths.clone(),labels.clone()))
+            }
+        }
+        if t.label is .Some(l) {
+            spots.push(hover_spot("$edge.t",hover_box(l.1,origin,pad),move paths,move labels))
+        }
+    }
+    for v in 0..c.regions.len() {
+        if c.regions[v].len() < 3 || by_node[v].is_empty() { continue }
+        let paths: Vec<Path> = []
+        let labels: Vec<u64> = []
+        let near: Vec<u64> = []
+        for k in by_node[v] {
+            let t: view Trace = c.traces[k]
+            hover_paths(mut paths,t,origin,pad)
+            if t.label is .Some(l) { labels.push(l.0) }
+            if setting.0 == .Neighbours {
+                for u in [t.ends.0,t.ends.1] {
+                    if u < c.regions.len() && c.regions[u].len() >= 3 { near.push(u) }
+                }
+            }
+        }
+        near.sort()
+        for i in 0..near.len() {
+            if i > 0 && near[i] == near[i-1] { continue }
+            let points: Vec<Point> = [hover_point(p,origin,pad) for p in c.regions[near[i]]]
+            paths.push(Path { points,color:setting.1,fill:false,closed:true,width:1.0,cap:.Round })
+        }
+        let key = hover_key(c,.Index(.Node,v),mut seen)
+        let r = hover_box(ink_bounds(c.regions[v]),origin,pad)
+        spots.push(hover_spot(move key,r,move paths,move labels))
+    }
+    spots
+}
+
+priv fn hover_run(lo: Point, hi: Point, slop: f32) -> HitBox {
+    HitBox { x:lo.x-slop,y:lo.y-slop,w:hi.x-lo.x+2.0*slop,h:hi.y-lo.y+2.0*slop }
+}
+
+priv fn line_hits(line: [Point], slop: f32) -> Vec<HitBox> {
+    let pts: Vec<Point> = []
+    for i in 1..line.len() {
+        let a = line[i-1]
+        let b = line[i]
+        let n = (dist(a,b)/4.0).ceil().clamp(1.0,200.0).to_u64()
+        for j in 0..n { pts.push(lerp(a,b,j.to_f32()/n.to_f32())) }
+    }
+    if !line.is_empty() { pts.push(line[line.len()-1]) }
+    pts.retain { p => p.x.is_finite() && p.y.is_finite() }
+    if pts.is_empty() { return [] }
+    let thin = slop
+    let out = Vec.with_capacity<HitBox>(EDGE_HITS+1)
+    loop {
+        out.clear()
+        let lo = pts[0]
+        let hi = pts[0]
+        for i in 1..pts.len() {
+            let p = pts[i]
+            let nlo = pt(lo.x.min(p.x),lo.y.min(p.y))
+            let nhi = pt(hi.x.max(p.x),hi.y.max(p.y))
+            if (nhi.x-nlo.x).min(nhi.y-nlo.y) > thin {
+                out.push(hover_run(lo,hi,slop))
+                let prev = pts[i-1]
+                lo = pt(prev.x.min(p.x),prev.y.min(p.y))
+                hi = pt(prev.x.max(p.x),prev.y.max(p.y))
+            } else {
+                lo = nlo
+                hi = nhi
+            }
+        }
+        out.push(hover_run(lo,hi,slop))
+        if out.len() <= EDGE_HITS || thin > 4096.0 { return out }
+        thin *= 2.0
+    }
+}
+
+priv fn cut_away(hits: [HitBox], nodes: [HitBox]) -> Vec<HitBox> {
+    let out: Vec<HitBox> = []
+    for hit in hits {
+        let r = hit
+        let keep = for n in nodes {
+            let x1 = r.x+r.w
+            let y1 = r.y+r.h
+            let nx1 = n.x+n.w
+            let ny1 = n.y+n.h
+            if n.x >= x1 || nx1 <= r.x || n.y >= y1 || ny1 <= r.y { continue }
+            let best: f32 = 0.0
+            for side in [
+                HitBox { x:r.x,y:r.y,w:n.x-r.x,h:r.h },
+                HitBox { x:nx1,y:r.y,w:x1-nx1,h:r.h },
+                HitBox { x:r.x,y:r.y,w:r.w,h:n.y-r.y },
+                HitBox { x:r.x,y:ny1,w:r.w,h:y1-ny1 }
+            ] {
+                if side.w >= 4.0 && side.h >= 4.0 && side.w*side.h >= best {
+                    r = side
+                    best = side.w*side.h
+                }
+            }
+            if best == 0.0 { break false }
+        } else { true }
+        if keep { out.push(r) }
+    }
+    out
+}

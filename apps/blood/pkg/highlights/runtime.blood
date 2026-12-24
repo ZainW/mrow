@@ -1,0 +1,266 @@
+namespace highlights
+
+const PAGE: u64 = 65536
+
+@overflow(wrap)
+@inline(always)
+priv fn tick(mut g: Globals) -> bool {
+    g.fuel -= 1
+    g.fuel < 0
+}
+
+@cold
+priv fn trap(mut g: Globals) { g.fuel = -1 }
+
+// Counts a call that can reach itself. The lexers stop themselves before 128; one that didn't
+// would end its run here, not the stack.
+priv fn deeper(mut g: Globals) -> bool {
+    if g.depth >= 512 {
+        trap(mut g)
+        return true
+    }
+    g.depth += 1
+    false
+}
+
+@inline(always)
+priv fn bit(yes: bool) -> u32 { if yes { 1 } else { 0 } }
+
+priv fn pages(mem: [u8]) -> u32 { (mem.len()/PAGE).to_u32() }
+
+priv fn grow(more: u32, mem: [u8], mut g: Globals) -> u32 {
+    if more == 0 { return pages(mem) }
+    g.short = true
+    std.u32.MAX
+}
+
+priv fn divide(a: u32, b: u32, mut g: Globals) -> u32 {
+    if b == 0 {
+        trap(mut g)
+        return 0
+    }
+    a/b
+}
+
+priv fn remainder(a: u32, b: u32, mut g: Globals) -> u32 {
+    if b == 0 {
+        trap(mut g)
+        return 0
+    }
+    a%b
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn load8(at: u32, offset: u64, mem: [u8], mut g: Globals) -> u32 {
+    let i = at.to_u64()+offset
+    if i < mem.len() { return mem[i].to_u32() }
+    trap(mut g)
+    0
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn load16(at: u32, offset: u64, mem: [u8], mut g: Globals) -> u32 {
+    let i = at.to_u64()+offset
+    if i+2 <= mem.len() { return std.bytes.load_u16_le(mem,i).to_u32() }
+    trap(mut g)
+    0
+}
+
+@inline(always)
+priv fn load16s(at: u32, offset: u64, mem: [u8], mut g: Globals) -> u32 {
+    load16(at,offset,mem,mut g).to_i16().to_u32()
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn load32(at: u32, offset: u64, mem: [u8], mut g: Globals) -> u32 {
+    let i = at.to_u64()+offset
+    if i+4 <= mem.len() { return std.bytes.load_u32_le(mem,i) }
+    trap(mut g)
+    0
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn load64(at: u32, offset: u64, mem: [u8], mut g: Globals) -> u64 {
+    let i = at.to_u64()+offset
+    if i+8 <= mem.len() { return std.bytes.load_u64_le(mem,i) }
+    trap(mut g)
+    0
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn load128(at: u32, offset: u64, mem: [u8], mut g: Globals) -> simd<u8, 16> {
+    let i = at.to_u64()+offset
+    if i+16 <= mem.len() { return std.simd.u8x16.load_slice(mem,i) }
+    trap(mut g)
+    std.simd.u8x16.splat(0)
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn store8(at: u32, offset: u64, v: u32, mut mem: [u8], mut g: Globals) {
+    let i = at.to_u64()+offset
+    if i < mem.len() { mem[i] = v.to_u8() } else { trap(mut g) }
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn store16(at: u32, offset: u64, v: u32, mut mem: [u8], mut g: Globals) {
+    let i = at.to_u64()+offset
+    if i+2 <= mem.len() {
+        mem[i] = v.to_u8()
+        mem[i+1] = (v >> 8).to_u8()
+    } else { trap(mut g) }
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn store32(at: u32, offset: u64, v: u32, mut mem: [u8], mut g: Globals) {
+    let i = at.to_u64()+offset
+    if i+4 <= mem.len() { std.bytes.store_u32_le_slice(mut mem,i,v) } else { trap(mut g) }
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn store64(at: u32, offset: u64, v: u64, mut mem: [u8], mut g: Globals) {
+    let i = at.to_u64()+offset
+    if i+8 <= mem.len() { std.bytes.store_u64_le_slice(mut mem,i,v) } else { trap(mut g) }
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn store128(at: u32, offset: u64, v: simd<u8, 16>, mut mem: [u8], mut g: Globals) {
+    let i = at.to_u64()+offset
+    if i+16 <= mem.len() { std.simd.u8x16.store_slice(v,mut mem,i) } else { trap(mut g) }
+}
+
+priv fn copy(to: u32, from: u32, count: u32, mut mem: [u8], mut g: Globals) {
+    let a = to.to_u64()
+    let b = from.to_u64()
+    let n = count.to_u64()
+    if a+n > mem.len() || b+n > mem.len() {
+        trap(mut g)
+        return
+    }
+    // The two can overlap, so the copy starts at the end that isn't overwritten first.
+    if a <= b {
+        for i in 0..n { mem[a+i] = mem[b+i] }
+    } else {
+        for i in 0..n { mem[a+n-1-i] = mem[b+n-1-i] }
+    }
+}
+
+priv fn fill(at: u32, v: u32, count: u32, mut mem: [u8], mut g: Globals) {
+    let a = at.to_u64()
+    let b = a+count.to_u64()
+    if b > mem.len() {
+        trap(mut g)
+        return
+    }
+    let byte = v.to_u8()
+    for i in a..b { mem[i] = byte }
+}
+
+priv fn identifier(c: u32, bits: u8) -> bool {
+    let l: u64 = 0
+    let r = IDENTIFIERS.len()/5
+    while l < r {
+        let m = (l+r)/2
+        if std.bytes.load_u32_le(IDENTIFIERS,5*m) <= c { l = m+1 } else { r = m }
+    }
+    l > 0 && (IDENTIFIERS[5*l-1] & bits) != 0
+}
+
+/// Whether a name can start with `c` (Unicode's ID_Start).
+pub fn starts_name(c: u32) -> bool { identifier(c,1) }
+
+/// Whether a name can go on with `c`: ID_Continue, and the two joiners JavaScript allows.
+pub fn continues_name(c: u32) -> bool { c is 0x200c | 0x200d || identifier(c,2) }
+
+priv fn char_at(at: u32, count: u32, mem: [u8]) -> Option<u32> {
+    let a = at.to_u64()
+    let b = a+count.to_u64()
+    if count == 0 || b > mem.len() { return .None }
+    let s = mem[a..b].to_str() ?? return .None
+    .Some(s.decode_char(0).c)
+}
+
+priv fn is_id_start(at: u32, count: u32, mem: [u8]) -> bool {
+    if char_at(at,count,mem) is .Some(c) { starts_name(c) } else { false }
+}
+
+priv fn is_id_continue(at: u32, count: u32, mem: [u8]) -> bool {
+    if char_at(at,count,mem) is .Some(c) { continues_name(c) } else { false }
+}
+
+// More memory than this isn't kept between sources (Rune's `KEEP_PAGES`).
+const KEEP: u64 = 32*PAGE
+
+pub struct Lexer {
+    priv mem: Vec<u8> = []
+    priv g: Globals = Globals {}
+    priv at: u64 = 0
+    priv count: u64 = 0
+}
+
+pub fn Lexer.new() -> Lexer { Lexer {} }
+
+pub fn Lexer.len(l: Lexer) -> u64 { l.count }
+
+/// The UTF-16 offset run `i` ends at, and its token type: `MAX` where a line starts, 0 for none.
+@inline
+pub fn Lexer.run(l: Lexer, i: u64) -> (u32, u32) {
+    (std.bytes.load_u32_le(l.mem,l.at+8*i), std.bytes.load_u32_le(l.mem,l.at+8*i+4))
+}
+
+priv fn rounded(bytes: u64) -> u64 { (bytes+PAGE-1)/PAGE*PAGE }
+
+// What a run may spend, as Rune counts it: more for a source that needs more memory there.
+priv fn budget(source: u64) -> u64 { 4194304+32*rounded(MEMORY.len()+source+96) }
+
+pub fn Lexer.lex(mut l: Lexer, lang: u8, source: str) -> bool {
+    lex_within(mut l,lang,source,budget(source.len()))
+}
+
+priv fn lex_within(mut l: Lexer, lang: u8, source: str, fuel: u64) -> bool {
+    l.count = 0
+    let done = source.len() < 1 << 28 && attempt(mut l,lang,source,fuel)
+    if !done { l = Lexer {} }
+    done
+}
+
+priv fn attempt(mut l: Lexer, lang: u8, source: str, fuel: u64) -> bool {
+    let from = MEMORY.len()
+    let to = from+source.len()
+    let size = rounded(to+3*source.len()+2*PAGE)
+    if l.mem.len() > KEEP && l.mem.len() > size { l = Lexer {} }
+    loop {
+        if l.mem.is_empty() {
+            l.mem = Vec.with_capacity(size)
+            l.mem.push_bytes(MEMORY)
+        }
+        if l.mem.len() < size { l.mem.resize_u8(size,0) }
+        let text = l.mem.items.slice_mut(from,to)
+        std.slice.copy_bytes(mut text,source)
+        let mem = l.mem.items.slice_mut(0,l.mem.len())
+        // Lexers read a little past the end, where an earlier source may have been.
+        for i in to..to+96 { mem[i] = 0 }
+        mem[0] = lang
+        mem[1] = 3
+        std.bytes.store_u32_le_slice(mut mem,2,source.len().to_u32())
+        l.g.fuel = fuel.to_i64()
+        start(mut mem,mut l.g)
+        if !l.g.short { break }
+        size = 2*l.mem.len()
+        if size > 1 << 31 { return false }
+        l = Lexer {}
+    }
+    if l.g.fuel < 0 { return false }
+    l.at = std.bytes.load_u32_le(l.mem,6).to_u64()
+    l.count = std.bytes.load_u32_le(l.mem,10).to_u64()/8
+    l.at+8*l.count <= l.mem.len()
+}

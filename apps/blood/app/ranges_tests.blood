@@ -1,0 +1,493 @@
+namespace mrow
+
+fn one_file(on: bool) -> (Page, data.FileDiff) needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } {
+    let app = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let _ = mrow.scenes.prepare(mut app, "changes")?
+    app.dark = true
+    app.store.prefs.experimental_line_ranges = on
+    let files = mrow.fixtures.big_diff(1, 600)
+    let file = files[0].clone()
+    let id = app.store.selected_id.clone() ?? ""
+    app.store.diffs.insert(id.clone(), .Loaded(move files))
+    app.store.discussions.insert(id, .Loaded(Vec.new<data.Discussion>()))
+    (page_of(move app)?, move file)
+}
+
+/// Where the cells that show `text` are, left to right: each one's left edge, top and height.
+fn Page.cells(d: Page, text: str) -> Vec<(f32, f32, f32)> {
+    let out: Vec<(f32, f32, f32)> = []
+    for e in d.drawn() {
+        if e.role == "listitem" && e.rect[1] > 150.0 && e.rect[1] < 780.0 && e.label.ends_with(": $text") { out.push((e.rect[0].to_f32(), e.rect[1].to_f32(), e.rect[3].to_f32())) }
+    }
+    out.sort_by { (a: (f32, f32, f32), b: (f32, f32, f32)) -> Ordering => if a.0 < b.0 { .Less } else { .Greater } }
+    out
+}
+
+/// How far into its cell a line's code starts.
+fn Page.code_edge(d: Page) -> f32 { if d.app.kit_diff.of(d.id()) is .Some(v) { v.gutter(0) + 12.0 } else { 0.0 } }
+
+fn Page.line_at(d: Page, file: data.FileDiff, l: u64) -> Option<(f32, f32)> {
+    let cells = d.cells(file.lines[l].text)
+    if cells.is_empty() { return .None }
+    .Some((cells[0].0 + d.code_edge(), cells[0].1 + cells[0].2 / 2.0))
+}
+
+fn Page.gutter(mut d: Page, file: data.FileDiff, l: u64, plus: bool) -> (f32, f32) needs { ui.WindowHost, std.r#test.Asserts } {
+    let found = d.line_at(file, l)
+    assert found.is_some()
+    let at = found ?? (0.0, 0.0)
+    if !plus { return (at.0 - 24.0, at.1) }
+    d.now(.Move { x: at.0, y: at.1 })
+    d.settle()
+    for e in d.drawn() {
+        if e.label == "Comment on this line" && e.rect[1] < at.1.to_f64() && e.rect[1] + e.rect[3] > at.1.to_f64() { return ((e.rect[0] + e.rect[2] / 2.0).to_f32() + 3.0, at.1) }
+    }
+    assert false
+    at
+}
+
+fn plain(file: data.FileDiff) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for l in 0..file.lines.len() { if file.lines[l].kind == .Context { out.push(l) } }
+    out
+}
+
+fn Page.now(mut d: Page, move ev: ui.Input) needs { ui.WindowHost } { input(mut d.w, mut d.app, MAIN, move ev); d.frame() }
+
+fn Page.drag(mut d: Page, from: (f32, f32), to: (f32, f32)) needs { ui.WindowHost } {
+    d.now(.Move { x: from.0, y: from.1 })
+    d.now(.Down { x: from.0, y: from.1 })
+    d.now(.Move { x: to.0, y: to.1 })
+    d.now(.Up { x: to.0, y: to.1 })
+    d.settle()
+}
+
+fn Page.caption(d: Page) -> Option<str> {
+    for e in d.drawn() { if e.text.starts_with("Lines ") || e.text.starts_with("Old lines ") { return .Some(e.text.clone()) } }
+    .None
+}
+
+/// The lines picked in the diff, as the comment on them would name them.
+fn Page.picked(d: Page) -> Option<mrow.detail.ranges.Span> {
+    let s = d.app.kit_diff.of(d.id())?.selection()?
+    .Some(mrow.detail.ranges.Span { old: s.start.side == .Old, from: std.num.min(s.start.line, s.end.line), to: std.num.max(s.start.line, s.end.line) })
+}
+
+fn Page.tracking(d: Page) -> bool { if d.app.kit_diff.of(d.id()) is .Some(v) { v.picking() } else { false } }
+
+/// How many rows are drawn as picked.
+fn Page.tinted(d: Page) -> u64 {
+    let .Some(v) = d.app.kit_diff.of(d.id()) else { return 0 }
+    let .Some((first, last, old, _)) = v.picked() else { return 0 }
+    let n: u64 = 0
+    for i in first..last + 1 { if v.row(i) is .Some(r) && v.line_of(r, if old { .Old } else { .New }).is_some() { n += 1 } }
+    n
+}
+fn Page.key(d: Page, file: data.FileDiff, l: u64) -> data.DraftKey { .Line(d.id(), file.id(), l) }
+
+fn Page.written(d: Page, key: data.DraftKey) -> Option<mrow.detail.ranges.Span> {
+    if d.app.line_range.written is .Some(w) && w.key == key { .Some(w.span) } else { .None }
+}
+
+fn Page.offset(d: Page) -> f32 { mrow.detail.kit_diff.offset(d.app, d.id()) ?? 0.0 }
+
+test "dragging down the numbers opens one box under the last line" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let (d, file) = one_file(true)?
+        defer d.close()
+        let lines = plain(file)
+        let first = lines[2]
+        let last = lines[5]
+        let from = d.gutter(file, first, false)
+        let to = d.gutter(file, last, false)
+        d.now(.Move { x: from.0, y: from.1 })
+        d.now(.Down { x: from.0, y: from.1 })
+        d.now(.Move { x: to.0, y: to.1 })
+        d.settle()
+        let between: u64 = 0
+        for l in file.lines[first..last + 1] { if l.kind != .Removed { between += 1 } }
+        assert d.tinted() == between
+        d.now(.Up { x: to.0, y: to.1 })
+        d.settle()
+        let key = d.key(file, last)
+        assert d.app.line_comment == .Some(key.clone())
+        let span = d.written(key).get()?
+        assert file.lines[first].new_number == .Some(span.from) && file.lines[last].new_number == .Some(span.to)
+        assert (d.caption() ?? "none") == ("Lines ${span.from}–${span.to}")
+        d.press(.Escape, false)
+        assert d.app.line_comment.is_none()
+        assert d.picked().is_none()
+        assert d.caption().is_none()
+    }
+}
+
+test "a drag goes on when the row it began on has left the list" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let (d, file) = one_file(true)?
+        defer d.close()
+        let lines = plain(file)
+        let first = lines[2]
+        let from = d.gutter(file, first, false)
+        d.now(.Move { x: from.0, y: from.1 })
+        d.now(.Down { x: from.0, y: from.1 })
+        assert d.tracking()
+        for _ in 0..40u64 { d.now(.Wheel { x: 800.0, y: 500.0, dy: 300.0, precise: true }) }
+        d.settle()
+        let words = file.lines[first].text.clone()
+        assert !d.drawn().any({ e => e.text == words })
+        assert d.tracking()
+        let under = d.picked().get()?
+        assert under.to > under.from + 50
+        let last: Option<u64> = .None
+        for l in lines { if last.is_none() && d.line_at(file, l) is .Some(at) && at.1 > 400.0 { last = .Some(l) } }
+        let l = last.get()?
+        let to = d.gutter(file, l, false)
+        d.now(.Move { x: to.0, y: to.1 })
+        d.now(.Up { x: to.0, y: to.1 })
+        d.settle()
+        let key = d.key(file, l)
+        let span = d.written(key).get()?
+        assert file.lines[first].new_number == .Some(span.from) && file.lines[l].new_number == .Some(span.to)
+        assert d.app.line_comment == .Some(key)
+    }
+}
+
+test "a press held at the edge scrolls the page and one held still rebuilds nothing" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let (d, file) = one_file(true)?
+        defer d.close()
+        let at = d.gutter(file, plain(file)[2], false)
+        d.now(.Move { x: at.0, y: at.1 })
+        d.now(.Down { x: at.0, y: at.1 })
+        for _ in 0..3u64 { d.frame() }
+        assert !d.w.wants_frame()
+        let top = d.offset()
+        d.now(.Move { x: at.0, y: 805.0 })
+        for _ in 0..30u64 { d.frame() }
+        assert d.offset() > top + 100.0
+        let picked = d.picked().get()?
+        assert picked.to - picked.from > 20
+        d.now(.Key { key: .Escape })
+        for _ in 0..2u64 { d.frame() }
+        assert !d.tracking() && d.picked().is_none()
+        let rest = d.offset()
+        for _ in 0..10u64 { d.frame() }
+        assert d.offset() == rest
+    }
+}
+
+test "shift click picks through to another number and escape lets go" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let (d, file) = one_file(true)?
+        defer d.close()
+        let lines = plain(file)
+        let at = d.gutter(file, lines[1], false)
+        d.drag(at, at)
+        assert d.app.line_comment.is_none()
+        let one = d.picked().get()?
+        assert one.to == one.from
+        d.press(.Escape, false)
+        assert d.picked().is_none()
+        d.drag(at, at)
+        let to = d.gutter(file, lines[4], false)
+        // The toolkit's scripted presses carry no Shift: this is what the page sends for one.
+        let page = d.app.kit_diff.rect
+        d.tell(.DetailKitDiff(MAIN, .Down { x: to.0 - page.x, y: to.1 - page.y, shift: true, clicks: 1u32 }))
+        d.tell(.DetailKitDiff(MAIN, .Up))
+        let key = d.key(file, lines[4])
+        assert file.lines[lines[1]].new_number == .Some(d.written(key).get()?.from)
+        assert d.app.line_comment == .Some(key)
+    }
+}
+
+test "a click on the comment button comments on its line as ever" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for on in [true, false] {
+            let (d, file) = one_file(on)?
+            defer d.close()
+            let line = plain(file)[3]
+            let at = d.gutter(file, line, true)
+            d.drag(at, at)
+            assert d.app.line_comment == .Some(d.key(file, line))
+            assert d.app.line_range.written.is_none()
+            assert d.picked().is_none()
+            assert (d.caption() ?? "") == ""
+        }
+    }
+}
+
+fn Page.column(d: Page, file: data.FileDiff, l: u64, old: bool) -> (f32, f32) needs { std.r#test.Asserts } {
+    let cells = d.cells(file.lines[l].text)
+    assert cells.len() == 2
+    let at = cells[if old { 0 } else { 1 }]
+    (at.0 + d.code_edge() - 24.0, at.1 + 8.0)
+}
+
+test "in a split diff each column picks its own side" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let (d, file) = one_file(true)?
+        defer d.close()
+        d.app.store.prefs.diff_mode = .Split
+        d.settle()
+        let lines = plain(file)
+        let first = lines[2]
+        let last = lines[4]
+        for old in [true, false] {
+            let from = d.column(file, first, old)
+            let to = d.column(file, last, old)
+            d.drag(from, to)
+            let key = d.key(file, last)
+            let span = d.written(key).get()?
+            let a = if old { file.lines[first].old_number } else { file.lines[first].new_number }
+            let b = if old { file.lines[last].old_number } else { file.lines[last].new_number }
+            assert span.old == old && a == .Some(span.from) && b == .Some(span.to)
+            assert d.caption() == .Some("${if old { "Old lines" } else { "Lines" }} ${span.from}–${span.to}")
+            assert d.app.line_range.range(key, file) is .Ok(some) && some is .Some(r) && r.old_side == old
+        }
+    }
+}
+
+test "a comment that lands lets go of its lines" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let (d, file) = one_file(true)?
+        defer d.close()
+        let lines = plain(file)
+        let from = d.gutter(file, lines[2], false)
+        let to = d.gutter(file, lines[3], false)
+        d.drag(from, to)
+        let key = d.key(file, lines[3])
+        assert d.written(key).is_some()
+        d.app.posting.insert(7, key)
+        d.app.store.finished.insert(7, true)
+        let _ = d.app.settle_posts()
+        d.settle()
+        assert d.app.line_comment.is_none() && d.app.line_range.written.is_none() && d.picked().is_none()
+        assert d.caption().is_none()
+    }
+}
+
+test "a thread on several lines names them where the experiment is on" {
+    let position = data.Position {
+        new_path: .Some("a.rs"), old_path: .Some("a.rs"), new_line: .Some(18)
+        line_range: .Some(data.LineRange { start: data.RangeEnd { kind: .Some("new"), new_line: .Some(12) }, end: data.RangeEnd { kind: .Some("new"), new_line: .Some(18) } })
+    }
+    for on in [true, false] {
+        let app = App.new(data.Prefs { experimental_line_ranges: on }, time.TimeZone.utc(), "", true)
+        let said = mrow.detail.outbox.line_label(position, mrow.detail.ranges.enabled(app))
+        if on { assert said == .Some(":12–18") } else { assert said == .Some(":18") }
+    }
+    assert mrow.detail.ranges.words(false, 12, 18) == "Lines 12–18"
+}
+
+test "the comment button opens a box on its line alone" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let (d, file) = one_file(true)?
+        defer d.close()
+        let lines = plain(file)
+        let line = lines[3]
+        let y = d.gutter(file, line, true).1.to_f64()
+        let button = ui.Id.none()
+        for e in d.drawn() { if e.label == "Comment on this line" && e.rect[1] < y && e.rect[1] + e.rect[3] > y { button = ui.Id { bits: std.num.parse_u64(e.path[(data.models.rfind(e.path, "#") ?? 0) + 1..])? } } }
+        assert !button.is_none()
+        d.send(.Activate { id: button })
+        assert d.app.line_comment == .Some(d.key(file, line))
+        assert d.app.line_range.written.is_none() && d.picked().is_none()
+    }
+}
+
+test "escape lets go of the line picked before it closes find" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let (d, file) = one_file(true)?
+        defer d.close()
+        d.app.store.prefs.experimental_find = true
+        d.run(.Find)
+        d.type_in("entry_")
+        d.send(.Focus { id: ui.NO_KEY })
+        assert d.app.find.is_some()
+        let line: Option<u64> = .None
+        for l in plain(file) { if line.is_none() && d.line_at(file, l).is_some() { line = .Some(l) } }
+        let at = d.gutter(file, line.get()?, false)
+        d.drag(at, at)
+        assert d.picked().is_some() && d.app.find.is_some()
+        assert d.tinted() == 1
+        d.press(.Escape, false)
+        assert d.picked().is_none() && d.app.find.is_some()
+        d.press(.Escape, false)
+        assert d.app.find.is_none()
+    }
+}
+
+test "with the experiment off a drag down the numbers opens no box" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let (d, file) = one_file(false)?
+        defer d.close()
+        let lines = plain(file)
+        let from = d.gutter(file, lines[2], false)
+        let to = d.gutter(file, lines[5], false)
+        d.drag(from, to)
+        assert d.app.line_comment.is_none() && d.app.line_range.written.is_none() && !d.tracking()
+    }
+}
+
+test "the code still selects as text with the experiment on" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let (d, file) = one_file(true)?
+        defer d.close()
+        let lines = plain(file)
+        let from = d.line_at(file, lines[2]).get()?
+        let to = d.line_at(file, lines[3]).get()?
+        d.now(.Move { x: from.0 + 0.5, y: from.1 })
+        d.now(.Down { x: from.0 + 0.5, y: from.1 })
+        d.now(.Move { x: to.0 + 400.0, y: to.1 })
+        d.now(.Up { x: to.0 + 400.0, y: to.1 })
+        d.app.pending = []
+        d.now(.Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } })
+        let copied = ""
+        for e in d.app.pending { if e is .CopyCode(_, text) { copied = text.clone() } }
+        assert copied.starts_with(file.lines[lines[2]].text)
+        assert copied.split("\n").len() >= 2 && d.picked().is_none() && d.app.line_comment.is_none()
+    }
+}
+
+fn Page.stage(mut d: Page) {
+    let sha = "0".repeat(40)
+    d.app.store.diff_refs.insert(d.id(), data.DiffRefs { base_sha: sha.clone(), start_sha: sha.clone(), head_sha: "a".repeat(40) })
+    d.app.store.stage_sends()
+}
+
+fn Page.sending(mut d: Page) -> (data.DiffLine, Option<data.CommentRange>, str) fails { Invalid } {
+    let sent = d.app.store.answer_send(.Ok(()), .Nothing, d.app.wall)
+    let .Some(.CommentOnLine { line, from, body, .. }) = move sent else { fail Invalid { message: "no comment on a line was sent" } }
+    (move line, move from, move body)
+}
+
+fn Page.ctrl(mut d: Page, key: ui.KeyIn) needs { ui.WindowHost } { d.send(.Key { key, mods: ui.Mods { cmd: true } }) }
+
+test "a comment on the lines picked posts with the first of them" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let (d, file) = one_file(true)?
+        defer d.close()
+        d.stage()
+        d.settle()
+        let lines = plain(file)
+        let last = lines[5]
+        d.drag(d.gutter(file, lines[2], false), d.gutter(file, last, false))
+        assert d.caption().is_some() && d.tinted() > 0
+        assert d.app.line_comment == .Some(d.key(file, last))
+        d.type_in("Settle it here?")
+        d.ctrl(.Enter)
+        let (line, from, body) = d.sending()?
+        assert body == "Settle it here?" && line.new_number == file.lines[last].new_number
+        assert from.get()?.first.new_number == file.lines[lines[2]].new_number
+    }
+}
+
+test "a comment posted while an input method composes empties and closes its box" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let (d, file) = one_file(true)?
+        defer d.close()
+        d.stage()
+        let line = plain(file)[3]
+        let key = d.key(file, line)
+        let at = d.gutter(file, line, true)
+        d.drag(at, at)
+        d.type_in("Settle it here?")
+        d.ctrl(.Enter)
+        assert d.app.store.busy.is_some()
+        d.send(.Preedit { text: "に", cursor_start: 3u32, cursor_end: 3u32 })
+        assert d.app.composing == .Some(key.clone())
+        assert d.sending()?.2 == "Settle it here?"
+        d.settle()
+        assert !d.app.drafts.contains(key) && d.app.line_comment.is_none()
+        let again = d.gutter(file, line, true)
+        d.drag(again, again)
+        d.type_in("One more.")
+        d.ctrl(.Enter)
+        assert d.sending()?.2 == "One more."
+    }
+}
+
+test "a lines box put away with escape opens again with its caret and what undo takes back" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let (d, file) = one_file(true)?
+        defer d.close()
+        let l = plain(file)[3]
+        let key = d.key(file, l)
+        let at = d.gutter(file, l, true)
+        d.drag(at, at)
+        d.type_in("one two")
+        d.press(.Left, false)
+        d.press(.Left, false)
+        d.press(.Escape, false)
+        d.settle()
+        assert d.app.line_comment.is_none() && d.app.drafts.lookup(key) == .Some("one two")
+        let again = d.gutter(file, l, true)
+        d.drag(again, again)
+        d.type_in("X")
+        assert d.app.drafts.lookup(key) == .Some("one tXwo")
+        d.ctrl(.Char('z'))
+        d.ctrl(.Char('z'))
+        assert d.app.drafts.lookup(key).is_none() || d.app.drafts.lookup(key) == .Some("")
+    }
+}
+
+test "a drag past the hunk lights only the lines the comment is on" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let app = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+        let _ = mrow.scenes.prepare(mut app, "changes")?
+        app.dark = true
+        app.store.prefs.experimental_line_ranges = true
+        let file = mrow.fixtures.big_diff(1, 8)[0].clone()
+        file.diff = "@@ -1,4 +1,5 @@\n one\n two\n-three\n+THREE\n+three and a half\n four\n@@ -20,2 +21,2 @@\n twenty\n-twenty-one\n+TWENTY-ONE\n"
+        file = file.prepared()
+        let id = app.store.selected_id.clone() ?? ""
+        app.store.diffs.insert(id.clone(), .Loaded([file.clone()]))
+        app.store.discussions.insert(id, .Loaded(Vec.new<data.Discussion>()))
+        let d = page_of(move app)?
+        defer d.close()
+        let from = d.gutter(file, 2, false)
+        let to = d.gutter(file, 10, false)
+        d.drag(from, to)
+        // The box is under the last line of the hunk the drag began in, and those are the lines lit.
+        assert d.app.line_comment == .Some(d.key(file, 6))
+        assert d.picked() == .Some(mrow.detail.ranges.Span { old: false, from: 2, to: 5 })
+    }
+}
+
+test "shift click reaches a line that was scrolled to" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let (d, file) = one_file(true)?
+        defer d.close()
+        let lines = plain(file)
+        let first = lines[1]
+        let from = d.gutter(file, first, false)
+        d.drag(from, from)
+        for _ in 0..40u64 { d.now(.Wheel { x: 800.0, y: 500.0, dy: 300.0, precise: true }) }
+        d.settle()
+        assert d.line_at(file, first).is_none()
+        let last: Option<u64> = .None
+        for l in lines { if last.is_none() && d.line_at(file, l) is .Some(at) && at.1 > 600.0 { last = .Some(l) } }
+        let l = last.get()?
+        let to = d.gutter(file, l, false)
+        let page = d.app.kit_diff.rect
+        d.tell(.DetailKitDiff(MAIN, .Down { x: to.0 - page.x, y: to.1 - page.y, shift: true, clicks: 1u32 }))
+        d.tell(.DetailKitDiff(MAIN, .Up))
+        let span = d.written(d.key(file, l)).get()?
+        assert file.lines[first].new_number == .Some(span.from) && file.lines[l].new_number == .Some(span.to)
+    }
+}
+
+test "the lines of the thread the keys are on are lit until they move on" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = page_on("line-range-thread") { mut p => p.experimental_line_ranges = true }?
+        defer d.close()
+        assert d.picked() == .Some(mrow.detail.ranges.Span { old: false, from: 24, to: 28 })
+        // ⇧N: the next thread, open or not.
+        let fx = Fx { window: MAIN }
+        mrow.detail.step_thread(mut d.app, mut fx, true, .All)
+        for e in move fx.effects { d.app.pending.push(move e) }
+        d.settle()
+        assert d.app.spies.get_view(d.id()) is .Some(spy) && spy.thread[0] is .Some(t) && t.what != "t1"
+        assert d.picked().is_none()
+    }
+}

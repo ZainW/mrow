@@ -1,0 +1,324 @@
+namespace data
+
+const HEAD: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+const BASE: str = "0000000000000000000000000000000000000000"
+
+priv fn acting() -> Store {
+    let store = data.store_samples.store()
+    data.store_samples.with_heads(mut store)
+    data.store_samples.read_at_their_heads(mut store)
+    store.offline = false
+    store.diff_refs.insert(review(store).id.clone(), DiffRefs { base_sha: BASE, start_sha: BASE, head_sha: HEAD })
+    store
+}
+
+priv fn review(store: Store) -> MergeRequest { data.store_samples.item(store, .Gitlab, "214") }
+
+priv fn state_of(store: Store, id: str) -> ReviewState { if store.item(id) is .Some(m) { m.my_state } else { .Unknown } }
+
+priv fn is_listed(store: Store, mode: QueueMode, id: str) -> bool { store.items(mode).find_index({ p => store.at(p).id == id }) is .Some(_) }
+
+priv fn unasked_draft(mut store: Store) -> MergeRequest {
+    store.accounts[0].mine[0].draft = true
+    store.accounts[0].mine[0].reviewers = []
+    store.accounts[0].mine[0].clone()
+}
+
+priv fn asked_of(username: str) -> Reviewer { Reviewer { person: Person.new(username, username), state: .Unreviewed, approved: false, kind: .Person } }
+
+priv fn usernames(store: Store, id: str) -> Vec<str> {
+    let .Some(m) = store.item(id) else { return [] }
+    m.reviewers.map { r => r.person.username.clone() }
+}
+
+priv fn nobody() -> Learned { .Asked(.Ok(ReviewRequests { open: true, people: [] })) }
+
+priv fn now_of(store: Store, id: str) -> MergeRequest { if store.item(id) is .Some(m) { m.to_owned() } else { data.samples.request("0") } }
+
+test "since review records only the successfully approved revision" {
+    let store = acting()
+    let item = review(store)
+    store.approve(item)
+    assert answer(mut store, .Some("declined"))
+    assert store.prefs.review_checkpoints.lookup(item.web_url) is .None
+    store.approve(item)
+    assert store.prefs.review_checkpoints.lookup(item.web_url) is .None
+    store.diff_refs.insert(item.id.clone(), DiffRefs { base_sha: BASE, start_sha: BASE, head_sha: "b" })
+    assert answer(mut store, .None)
+    assert store.prefs.review_checkpoints.lookup(item.web_url) == .Some(HEAD)
+    let _ = store.comment(item, "Only one thought on this file.", data.samples.now())
+    assert answer(mut store, .None)
+    assert store.prefs.review_checkpoints.lookup(item.web_url) == .Some(HEAD)
+    let revision = store.prefs.reviewed_revisions.lookup(item.web_url).get()?
+    assert revision.head == .Some(HEAD)
+}
+
+test "an approval shows as soon as it goes through" {
+    let store = acting()
+    let item = review(store)
+    store.approve(item)
+    assert store.busy is .Some(_)
+    assert state_of(store, item.id) == .Unreviewed
+    assert answer(mut store, .None)
+    let now = now_of(store, item.id)
+    assert now.my_state == .Approved && now.approved_by.contains("robin")
+    let mine = now.reviewers.find_index({ r => r.person.username == "robin" }).get()?
+    assert now.reviewers[mine].approved && now.reviewers[mine].state == .Approved
+    assert !is_listed(store, .ToReview, item.id)
+    assert is_listed(store, .Reviewed, item.id)
+}
+
+test "a queue fetched before the approval doesn't undo it" {
+    let store = acting()
+    let item = review(store)
+    let before: Vec<Account> = store.accounts.clone()
+    let stale: u64 = start_refresh(mut store)
+    store.approve(item)
+    assert answer(mut store, .None)
+    land_queue(mut store, stale, queue_of(before))
+    assert state_of(store, item.id) == .Approved
+
+    let fresh: u64 = start_refresh(mut store)
+    land_queue(mut store, fresh, queue_of(before))
+    assert state_of(store, item.id) == .Unreviewed
+    let next: u64 = start_refresh(mut store)
+    let now: Vec<Account> = store.accounts.clone()
+    land_queue(mut store, next, queue_of(now))
+    assert state_of(store, item.id) == .Unreviewed
+}
+
+test "a failed fetch keeps the change until one lands" {
+    let store = acting()
+    let item = review(store)
+    let before: Vec<Account> = store.accounts.clone()
+    let stale: u64 = start_refresh(mut store)
+    store.approve(item)
+    assert answer(mut store, .None)
+    let failed: u64 = start_refresh(mut store)
+    land_queue(mut store, failed, [ForgeQueue { forge: item.forge, result: .Err(Failed.new("offline")) }])
+    assert state_of(store, item.id) == .Approved
+    land_queue(mut store, stale, queue_of(before))
+    assert state_of(store, item.id) == .Approved
+    let fresh: u64 = start_refresh(mut store)
+    land_queue(mut store, fresh, queue_of(before))
+    assert state_of(store, item.id) == .Unreviewed
+}
+
+test "a failed action changes nothing" {
+    let store = acting()
+    let item = review(store)
+    store.approve(item)
+    assert answer(mut store, .Some("You can't approve this."))
+    assert now_of(store, item.id) == item
+    assert last_said(mut store) == "You can't approve this."
+    let next: u64 = start_refresh(mut store)
+    let now: Vec<Account> = store.accounts.clone()
+    land_queue(mut store, next, queue_of(now))
+    assert now_of(store, item.id) == item
+}
+
+test "a merge leaves my list at once and stays merged over an older fetch" {
+    let now = data.samples.now()
+    let store = acting()
+    store.mode = .Mine
+    let ready = robins(store, "231")
+    assert store.status_of(ready, now).standing == .Ready && store.stack_of(ready) is .None
+    let before: Vec<Account> = store.accounts.clone()
+    let stale: u64 = start_refresh(mut store)
+    store.merge_here(ready, now)
+    assert answer(mut store, .None)
+    let merged = now_of(store, ready.id)
+    assert merged.state == "merged" && merged.merged_at is .Some(_)
+    assert !is_listed(store, .Mine, ready.id)
+
+    land_queue(mut store, stale, queue_of(before))
+    assert now_of(store, ready.id).state == "merged"
+
+    let after: Vec<Account> = before.clone()
+    let left: Vec<MergeRequest> = std.mem.take(mut after[0].mine)
+    left.retain { m => m.id != ready.id }
+    after[0].mine = left
+    let fresh: u64 = start_refresh(mut store)
+    land_queue(mut store, fresh, queue_of(after))
+    assert store.item(ready.id) is .None
+}
+
+test "submitting a review publishes my pending comments" {
+    let store = acting()
+    let item = review(store)
+    assert store.pending_count(item) > 0
+    let _ = store.submit_review(item, .RequestChanges, "")
+    assert answer(mut store, .None)
+    assert store.pending_count(item) == 0
+    assert state_of(store, item.id) == .RequestedChanges
+}
+
+test "marking a gitlab draft ready takes the prefix off" {
+    let store = acting()
+    store.accounts[0].mine[0].title = "Draft: Drop the legacy export endpoint"
+    let draft = unasked_draft(mut store)
+    store.mark_ready(draft, .None)
+    assert answer(mut store, .None)
+    let now = now_of(store, draft.id)
+    assert !now.draft && now.title == "Drop the legacy export endpoint"
+}
+
+test "the reviewer is asked only once the draft is ready" {
+    let store = acting()
+    let draft = unasked_draft(mut store)
+    let maya = Person.new("maya", "Maya Lindqvist")
+    store.mark_ready(draft, .Some(maya.clone()))
+    assert answer(mut store, .Some("no"))
+    assert now_of(store, draft.id).draft && usernames(store, draft.id).is_empty() && writes(store) == 0
+
+    store.mark_ready(draft, .Some(maya))
+    assert usernames(store, draft.id).is_empty() && writes(store) == 1
+    assert answer_with(mut store, .None, nobody())
+    assert answer(mut store, .None)
+    assert !now_of(store, draft.id).draft
+    assert usernames(store, draft.id) == ["maya"]
+}
+
+test "reviewers hold still while a draft is being marked ready" {
+    let now = data.samples.now()
+    let store = acting()
+    let draft = unasked_draft(mut store)
+    store.accounts[0].mine[0].reviewers.push(asked_of("sam"))
+    store.mark_ready(draft, .None)
+    assert store.is_readying(draft)
+
+    let here = now_of(store, draft.id)
+    store.add_reviewer(here, Person.new("maya", "Maya"))
+    store.remove_reviewer(here, asked_of("sam"))
+    store.ask_again(here, [asked_of("sam")], now)
+    assert writes(store) == 1
+    assert usernames(store, draft.id) == ["sam"]
+
+    assert answer(mut store, .None)
+    assert !store.is_readying(draft)
+    store.add_reviewer(now_of(store, draft.id), Person.new("maya", "Maya"))
+    assert answer(mut store, .None)
+    assert usernames(store, draft.id) == ["sam", "maya"]
+}
+
+test "a refused edit leaves a draft marked ready meanwhile" {
+    let store = acting()
+    let draft = unasked_draft(mut store)
+    store.set_open(draft, false, data.samples.now())
+    store.accounts[0].mine[0].draft = false
+    assert answer(mut store, .Some("no"))
+    let now = now_of(store, draft.id)
+    assert !now.draft
+    assert now.is_open() && now.closed_at is .None
+}
+
+test "an ask that no longer fits is dropped and the queue still refreshes" {
+    let store = acting()
+    let draft = unasked_draft(mut store)
+    store.refreshing = true
+    store.mark_ready(draft, .Some(Person.new("maya", "Maya")))
+    store.accounts[0].mine[0].state = "closed"
+    assert answer_with(mut store, .None, nobody())
+    assert writes(store) == 0 && !usernames(store, draft.id).contains("maya")
+    assert store.refresh_again
+    assert last_said(mut store).contains("Didn’t ask Maya")
+}
+
+test "someone else asked meanwhile still leaves the default to ask" {
+    let store = acting()
+    let draft = unasked_draft(mut store)
+    store.refreshing = true
+    store.mark_ready(draft, .Some(Person.new("maya", "Maya")))
+    store.accounts[0].mine[0].reviewers.push(asked_of("sam"))
+    assert answer_with(mut store, .None, .Asked(.Ok(ReviewRequests { open: true, people: ["sam"] })))
+    assert answer(mut store, .None)
+    assert usernames(store, draft.id).contains("maya")
+}
+
+test "a request with the same id on another host is left alone" {
+    let store = acting()
+    let draft = unasked_draft(mut store)
+    store.mark_ready(draft, .Some(Person.new("maya", "Maya")))
+    store.accounts[0].mine[0].host = .Some("gitlab.other.example")
+    assert !store.is_readying(now_of(store, draft.id))
+    assert answer_with(mut store, .None, nobody())
+    let now = now_of(store, draft.id)
+    assert now.draft && now.reviewers.is_empty() && writes(store) == 0
+    assert last_said(mut store).contains("Didn’t ask Maya")
+}
+
+test "what the host says after mark ready decides the ask" {
+    for why in ["Maya is asked already", "it isn’t open any more", "timed out"] {
+        let says: Learned = match why {
+            "timed out" => .Asked(.Err(Failed.new("timed out"))),
+            "Maya is asked already" => .Asked(.Ok(ReviewRequests { open: true, people: ["Maya"] })),
+            _ => .Asked(.Ok(ReviewRequests { open: false, people: [] })),
+        }
+        let store = acting()
+        let draft = unasked_draft(mut store)
+        store.refreshing = true
+        store.mark_ready(draft, .Some(Person.new("maya", "Maya")))
+        assert answer_with(mut store, .None, says)
+        assert usernames(store, draft.id).is_empty()
+        assert last_said(mut store).contains(why)
+        assert store.refresh_again
+    }
+}
+
+test "a mark ready that may have gone through refreshes once the hold is off" {
+    let store = acting()
+    let draft = unasked_draft(mut store)
+    store.refreshing = true
+    store.mark_ready(draft, .Some(Person.new("maya", "Maya")))
+    assert !store.refresh_again
+    assert answer(mut store, .Some("glab didn't answer within a minute"))
+    assert !store.is_readying(draft)
+    assert store.refresh_again
+}
+
+test "a refused reviewer edit undoes only its own reviewer" {
+    let now = data.samples.now()
+    let store = acting()
+    let draft = unasked_draft(mut store)
+    store.accounts[0].mine[0].reviewers = [asked_of("sam"), asked_of("amari")]
+    store.accounts[0].mine[0].reviewers[0].state = .Reviewed
+    let maya = Person.new("maya", "maya")
+
+    store.add_reviewer(now_of(store, draft.id), maya)
+    store.remove_reviewer(now_of(store, draft.id), asked_of("amari"))
+    assert answer(mut store, .Some("no")) && answer(mut store, .None)
+    assert usernames(store, draft.id) == ["sam"]
+
+    let here = now_of(store, draft.id)
+    store.remove_reviewer(here, here.reviewers[0])
+    store.add_reviewer(now_of(store, draft.id), maya)
+    assert answer(mut store, .Some("no")) && answer(mut store, .None)
+    assert usernames(store, draft.id) == ["sam", "maya"]
+
+    let again = now_of(store, draft.id)
+    store.ask_again(again, [again.reviewers[0].clone()], now)
+    store.add_reviewer(now_of(store, draft.id), Person.new("marta", "marta"))
+    assert answer(mut store, .Some("no")) && answer(mut store, .None)
+    assert usernames(store, draft.id) == ["sam", "maya", "marta"]
+    assert now_of(store, draft.id).reviewers[0].state == .Reviewed
+}
+
+test "a reviewer saved before their kind was kept is left alone" {
+    let now = data.samples.now()
+    let store = acting()
+    let core = Reviewer { person: Person.new("core", "Core"), state: .Unreviewed, approved: false }
+    assert core.kind == .Unknown
+    let item = unasked_draft(mut store)
+    store.accounts[0].mine[0].draft = false
+    store.accounts[0].mine[0].reviewers = [core.clone()]
+    store.accounts[0].mine[0].updated_at = now.plus(-30 * DAY_MS)
+    let here = now_of(store, item.id)
+    assert !data.mine.can_remove(here, core)
+    assert data.mine.ask_again(here, store.status_of(here, now)).is_empty()
+    store.remove_reviewer(here, core)
+    store.ask_again(here, [core], now)
+    store.add_reviewer(here, Person.new("core", "Core"))
+    assert writes(store) == 0
+    assert usernames(store, item.id) == ["core"]
+}

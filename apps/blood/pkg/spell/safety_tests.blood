@@ -1,0 +1,85 @@
+namespace spell
+
+priv fn exercise(aff: [u8], dic: [u8], word: str) {
+    if (try parse(aff,dic)) is .Ok(d) {
+        let _ = d.check(word)
+        let suggestions = d.suggest(word)
+        assert suggestions.len() <= MAX_SUGGESTIONS
+        for i in 0..suggestions.len() {
+            assert suggestions[i] != word
+            for j in 0..i { assert suggestions[i] != suggestions[j] }
+        }
+    }
+}
+
+// Use a native seeded test: Blood's VM refuses the dictionary call graph.
+test "arbitrary and damaged dictionaries do not trap" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let raw = t.bytes(256)
+    let word = t.utf8(12)
+    exercise(raw,t.bytes(256),word)
+    exercise("SET LATIN9\n",raw,word)
+    let pairs = [SHORT,CROSS,QUANT_NUM,ORDINAL,IGNORED,OVERRIDE,COMMENTS,QUANT_UTF,EDITS,LONG,STRIP]
+    let pair = pairs[t.pick(pairs.len())]
+    let aff = std.bytes.of_str(pair.0)
+    let dic = std.bytes.of_str(pair.1)
+    if t.bool() { aff[t.pick(aff.len())] = t.pick(256).to_u8() }
+    else { dic[t.pick(dic.len())] = t.pick(256).to_u8() }
+    exercise(aff,dic,word)
+    exercise(aff[..t.pick(aff.len()+1)],dic[..t.pick(dic.len()+1)],"cats")
+    let tail = t.utf8(50)
+    let directives = ["PFX A Y 1\nPFX A 0 x","COMPOUNDRULE 1\nCOMPOUNDRULE","IGNORE","MAP 1\nMAP","TRY","FLAG","ICONV 1\nICONV x"]
+    exercise("${directives[t.pick(directives.len())]} $tail\n","1\ncat/A\n$tail",word)
+}
+
+test "arbitrary text produces bounded ordered word ranges" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let s = "${t.utf8(256)} hello中文helo 🏳️‍🌈 ${t.utf8(128)} don’t"
+    let c = using(Dictionary.new("","2\nhello\ndon’t\n")?)
+    let end: u64 = 0
+    for r in c.misspelled(s) {
+        assert r.start >= end && r.start < r.end && r.end <= s.len()
+        assert s.is_char_boundary(r.start) && s.is_char_boundary(r.end)
+        assert checked(s[r.start..r.end])
+        end = r.end
+    }
+    assert c.suggest(t.utf8(24)).len() <= 5
+}
+
+test "extreme dictionary counts and expansion lengths stay bounded" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let counts = ["18446744073709551615", "18446744073709551616", "-1", "0", "${t.draw<u64>()}"]
+    let n = counts[seed % counts.len()]
+    let tail = "é".repeat(2047+t.pick(4))
+    let word = t.utf8(128)
+    exercise("COMPOUNDMIN $n\nCOMPOUNDFLAG C\n", "$n\ncat/C\n$word", "catcat")
+    exercise("ICONV 1\nICONV a $tail\n", "1\ncat", word)
+    let made = try Dictionary.new("COMPOUNDMIN $n\nCOMPOUNDFLAG C","1\ncat/C")
+    // As in Rust, a count that isn't a number, or doesn't fit in one, refuses the dictionary by its line.
+    if n == "-1" || n == "18446744073709551616" { assert made.err() == .Some(.InvalidNumber(1)) }
+    else { assert made is .Ok(d) && d.len() == 1 && d.check("cat") }
+}
+
+test "untrusted counts expansions and chains stay bounded" {
+    let d = Dictionary.new("COMPOUNDMIN 18446744073709551615\nCOMPOUNDFLAG C","18446744073709551615\na/C")?
+    assert d.len() == 1 && !d.check("aa")
+    assert (try Dictionary.new("","18446744073709551616")).err() == .Some(.InvalidWordCount)
+    let expansion = "x".repeat(4097)
+    let huge = Dictionary.new("ICONV 1\nICONV a $expansion","1\na")?
+    assert !huge.check("a") && huge.suggest("a").is_empty()
+    assert !d.check("-".repeat(4096)) && d.suggest("x".repeat(4097)).is_empty()
+    assert (try Dictionary.new("","1\n${"a".repeat(65536)}")).err() == .Some(.WordTooLong)
+    assert (try Dictionary.new("KEEPCASE","0")).err() == .Some(.InvalidDirective(1))
+    let escaped = Dictionary.new("", "1\nfoo\\ po:bar\n")?
+    assert escaped.check("foo\\ po:bar")
+}
+
+test "hostile compound and affix tables cannot multiply the search budget" {
+    let row = "COMPOUNDRULE ${"a*".repeat(256)}\n"
+    let aff = "COMPOUNDMIN 1\nTRY abcdefghijklmnopqrstuvwxyz\nCOMPOUNDRULE 256\n${row.repeat(256)}"
+    let d = Dictionary.new(aff,"1\na/a\n")?
+    assert !d.check("aaaaaaaa") && d.suggest("aaaaaaaa").is_empty()
+    let rules = "SFX S 0 s [${"x".repeat(1024)}]\n".repeat(1024)
+    let large = Dictionary.new("SFX S Y 1024\n$rules","1\nroot/S\n")?
+    assert !large.check("roots")
+}

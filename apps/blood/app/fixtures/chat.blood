@@ -1,0 +1,63 @@
+namespace mrow.fixtures
+
+priv const QUESTIONS: [str; 6] = [
+    "What could break, and where should I look first?",
+    "Is the cursor safe if the job restarts halfway through a batch?",
+    "Are any tests missing for the empty ledger case?",
+    "How does the batch size interact with very wide rows?",
+    "Walk me through what the replica sees while the export runs.",
+    "Which of the open threads does this change still leave unanswered?",
+]
+priv const FILES: [str; 5] = ["src/export/job.rs", "src/export/cursor.rs", "src/export/batch.rs", "tests/export_paging.rs", "src/ledger/replica.rs"]
+
+priv fn read(file: str, to: u64) -> (ask.EntryKind, str, f64) {
+    (.Tool { kind: "read", done: .Some(true) }, "Read $file (1 - $to)", 30.0)
+}
+
+pub fn long_chat(turns: u64) -> Vec<(ask.EntryKind, str, f64)> {
+    let out: Vec<(ask.EntryKind, str, f64)> = []
+    for turn in 0..turns {
+        let file = FILES[turn % FILES.len()]
+        let name = std.path.file_name(file) ?? file.clone()
+        out.push((.Question, "${QUESTIONS[turn % QUESTIONS.len()]} (round ${turn + 1})", 60.0))
+        if turn == 0 { out.push((.Context, "Description, 3 changed files, 2 threads", 60.0)) }
+        let thought = "Round ${turn + 1}: `$name` holds the part of the export this asks about. The job keeps a cursor across batches, so the question is what happens to rows written between two of them, and whether anything reports a batch that came back short."
+        out.push((.Thought, thought, (4 + turn % 9).to_f64()))
+        out.push(read(file, 80 + turn))
+        if turn % 2 == 0 { out.push((.Tool { kind: "search", done: .Some(true) }, "Grep \"Cursor::after\" in src", 20.0)) }
+        if turn % 3 == 0 { out.push(read(FILES[(turn + 2) % FILES.len()], 40 + turn)) }
+        out.push((.Answer, long_answer(turn, file, name), 10.0))
+    }
+    out
+}
+
+priv fn long_answer(turn: u64, file: str, name: str) -> str {
+    let parts: Vec<str> = []
+    parts.push("In round ${turn + 1} the place to look is `$name`. **The cursor is taken from the replica**, so a batch can miss rows written in the last second or two before it was read, and nothing in the job says so: the file is only shorter than the ledger.")
+    if turn % 2 == 0 { parts.push("1. **Replica lag.** `ExportJob` reads its cursor from the replica, not the primary.\n2. **The batch size.** `Batch::rows(5_000)` is fixed, whatever the width of a row.\n3. **The last batch.** An empty batch ends the job, and so does one that failed to read.") }
+    if turn % 3 == 0 { parts.push("```rust\n// $file\nlet rows = replica.rows(self.ledger, self.cursor.after(), self.batch)?;\nif rows.is_empty() {\n    return Ok(Exported::done(self.written));\n}\nwriter.write_all(&rows)?;\nself.written += rows.len() as u64;\nself.cursor = rows.last_cursor();\n```") }
+    if turn % 5 == 0 { parts.push("| Batch | Rows read | Held for |\n| --- | --- | --- |\n| First | 5,000 | 40 ms |\n| Middle | 5,000 | 55 ms |\n| Last | 312 | 9 ms |") }
+    if turn % 4 == 1 { parts.push("- The paging test in `tests/export_paging.rs` covers a full batch and a short one, not an empty one.\n- [The export guide](docs/export.md) says a job may be run again, which `$name` only allows from its first batch.\n- !88 changed the same lines last month.") }
+    if turn % 20 == 10 { parts.push("```comment src/export/job.rs:15\nThe cursor comes from the replica, so rows written just before a batch can be skipped. Could the job take its first cursor from the primary?\n```") }
+    parts.push("I’d add a check that compares the exported count with the primary’s once the job ends, and fail the job when they differ.")
+    std.text.join(parts, "\n\n")
+}
+
+pub fn long_release() -> data.releases.Release {
+    data.releases.Release {
+        version: "9.9.0", headline: "Every list, every pane and every sheet now answers to the keyboard alone",
+        hero: .Some(data.releases.Hero { title: "Read a change one commit at a time", body: "Changes steps through a request’s commits with [ and ], in any of its three diff views, and remembers which you’ve read.", demo: .CommitByCommit }),
+        features: [
+            data.releases.Feature { title: "A reading order", body: "Changes lists what changed again first, then the author’s walkthrough.", visual: .Shape },
+            data.releases.Feature { title: "Favourites, and a default reviewer among them", body: "Star people in the picker to keep them at its top.", visual: .Reviewers },
+            data.releases.Feature { title: "Panes that move", body: "The sidebar and Ask slide open and closed, and the review beside them follows their edge.", visual: .Panes },
+            data.releases.Feature { title: "Readable in every theme", body: "Small and muted text meets contrast in all forty-one themes.", visual: .Themes },
+            data.releases.Feature { title: "An agent on your own branch", body: "Ask can edit and run commands in a checkout of a request of yours, and leaves pushing to you.", visual: .AgentEdits },
+        ],
+        also: [
+            "Every control in a review is a Tab stop, on through the rows a long diff hasn’t drawn yet.",
+            "E resolves the thread the keys are on, or reopens it.",
+            "A failed load of the changes or the conversation can be tried again from its card.",
+        ],
+    }
+}

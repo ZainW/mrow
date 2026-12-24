@@ -1,0 +1,109 @@
+namespace data.releases
+
+@derive(Eq, Show, std.Json)
+pub struct Release {
+    pub version: str
+    pub headline: str
+    pub hero: Option<Hero>
+    pub features: Vec<Feature>
+    pub also: Vec<str>
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Hero {
+    pub title: str
+    pub body: str
+    pub demo: Demo
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum Demo {
+    CommitByCommit
+    ReturnVisit
+}
+
+@derive(Eq, Show)
+pub struct Chapter {
+    pub name: str
+    pub caption: str
+}
+
+pub fn Demo.chapters(d: Demo) -> Vec<Chapter> {
+    match d {
+        .CommitByCommit => [
+            Chapter { name: "Unified", caption: "One column, removed above added." },
+            Chapter { name: "Inline", caption: "Changed words marked in place." },
+            Chapter { name: "Split", caption: "Old on the left, new on the right." },
+            Chapter { name: "Commits", caption: "Step through commits with [ and ]." },
+        ]
+        .ReturnVisit => [
+            Chapter { name: "Revisit", caption: "Changes says which files to read again, and why." },
+            Chapter { name: "Threads", caption: "A thread hangs from its line. Resolved, it folds." },
+            Chapter { name: "Finish", caption: "Reread what’s pending, then send your verdict." },
+            Chapter { name: "Accounts", caption: "All accounts puts both accounts in one list." },
+        ]
+    }
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Feature {
+    pub title: str
+    pub body: str
+    pub visual: Visual
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum Visual {
+    AgentEdits
+    Themes
+    Reviewers
+    Shape
+    Panes
+    HunkKeys
+    HunkAsk
+    Inbox
+    KeptComment
+    Search
+}
+
+pub fn all() -> Vec<Release> fails { std.json.Bad } { std.json.decode<Vec<Release>>(data.embedded.RELEASES)? }
+
+pub fn changelog_url(version: str) -> str { "https://mrow.wania.app/changelog#v${version.replace(".", "-")}" }
+
+pub fn entry(notes: [Release], version: str) -> Option<view Release> {
+    for i in 0..notes.len() {
+        if notes[i].version == version { return .Some(notes[i]) }
+    }
+    .None
+}
+
+pub fn markdown(r: Release, demo: Option<str>) -> str {
+    let md = "## ${r.headline}\n\n"
+    if r.hero is .Some(hero) {
+        md.push("### ${hero.title}\n\n")
+        if demo is .Some(url) { md.push("![${hero.title}]($url)\n\n") }
+        md.push("${hero.body}\n\n")
+    }
+    for f in r.features { md.push("### ${f.title}\n\n${f.body}\n\n") }
+    if !r.also.is_empty() {
+        md.push("### Also\n\n")
+        for line in r.also { md.push("- $line\n") }
+        md.push("\n")
+    }
+    md
+}
+
+pub fn due(notes: [Release], running: str, seen: str, fresh: bool) -> Option<view Release> {
+    if fresh { return .None }
+    for i in 0..notes.len() {
+        if data.update.newer(notes[i].version, running) { continue }
+        return if seen.is_empty() || data.update.newer(notes[i].version, seen) { .Some(notes[i]) } else { .None }
+    }
+    .None
+}
+
+pub fn seen_now(seen: str) -> str {
+    if seen.is_empty() || data.update.newer(data.update.VERSION, seen) { data.update.VERSION.clone() } else { seen.clone() }
+}

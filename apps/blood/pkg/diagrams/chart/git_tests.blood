@@ -1,0 +1,66 @@
+namespace diagrams
+
+priv fn test_git(src: str) -> GitGraph fails { Error } {
+    let d = parse(src)?
+    let .Git(g) = d.model else { fail .InternalError }
+    g
+}
+
+test "branches merges and cherry picks" {
+    let g = test_git("""
+        gitGraph
+            commit id: "Alpha"
+            commit tag: "v1.0" type: HIGHLIGHT
+            branch develop order: 2
+            checkout develop
+            commit id:"Beta" type: REVERSE
+            commit
+            switch main
+            merge develop id: "M" tag: "v2"
+            branch "feature/x"
+            commit id: "F"
+            cherry-pick id: "Beta"
+            checkout nowhere
+            merge main
+            merge feature/x
+            bogus line
+        """)?
+    assert g.flow == .Right
+    let names: Vec<str> = [b.name.clone() for b in g.branches]
+    assert names == ["main", "develop", "feature/x"]
+    assert g.branches[1].order == .Some(2.0)
+    let shape: Vec<(Option<str>, GitKind, u64, Vec<u64>)> = []
+    for c in g.commits { shape.push((c.id.clone(), c.kind, c.branch, c.parents.clone())) }
+    assert shape == [
+        (.Some("Alpha"), .Normal, 0, []),
+        (.None, .Highlight, 0, [0]),
+        (.Some("Beta"), .Reverse, 1, [1]),
+        (.None, .Normal, 1, [2]),
+        (.Some("M"), .Merge, 0, [1, 3]),
+        (.Some("F"), .Normal, 2, [4]),
+        (.None, .CherryPick, 2, [5])
+    ]
+    assert g.commits[1].tag == .Some("v1.0")
+    assert g.commits[4].tag == .Some("v2")
+    assert g.commits[6].picked_from == .Some(2)
+}
+
+test "flows and bounds" {
+    assert test_git("gitGraph TB:\ncommit")?.flow == .Down
+    assert test_git("gitGraph BT:\ncommit")?.flow == .Up
+    assert (try parse("gitGraph\nbranch x")).is_err()
+    let budget = "gitGraph\n"
+    for _ in 0..=MAX_ITEMS { budget.push("commit\n") }
+    assert (try parse(budget)).is_err()
+}
+
+test "draws lanes ids and tags" {
+    for src in [
+        "gitGraph\ncommit id: \"A\" tag: \"v1\"\nbranch dev\ncommit id: \"B\"\ncheckout main\nmerge dev",
+        "gitGraph TB:\ncommit id: \"A\"\nbranch dev\ncommit id: \"B\" tag: \"t\""
+    ] {
+        let s = diagram(src, Style.light(), fixed)?
+        let texts: Vec<str> = [l.text.clone() for l in s.labels]
+        for t in ["main", "dev", "A", "B"] { assert texts.contains(t) }
+    }
+}

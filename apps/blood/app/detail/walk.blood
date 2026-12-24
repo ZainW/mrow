@@ -1,0 +1,329 @@
+/// Tab through a review's page, past the rows that are built, and focus that outlives its row.
+///
+/// A page builds only the rows near the screen, and the toolkit's Tab walks the controls that
+/// exist. So Tab from the last control built would go round to the window's header though the
+/// page has more to stop at further on: the next file's head, a long diff away. While the keyboard
+/// is among its rows the page binds Tab (`bind`) and, once the scene is laid out (`laid`), sends it on: to the next stop there is,
+/// or to the next row sure to hold one, scrolled into view.
+///
+/// `laid` also keeps the keyboard where it was when the rows change under it: a control keeps it
+/// as its row moves, and one whose file folded hands it to the file's head.
+namespace mrow.detail.walk
+
+struct Place { id: str, tab: mrow.detail.Tab, row: mrow.detail.Row, i: u64, stop: u64 }
+
+struct Entering { id: str, tab: mrow.detail.Tab, row: mrow.detail.Row, back: bool, stop: ui.Id = ui.Id.none(), tries: u64 = 0 }
+
+pub struct State {
+    asked: Option<(u64, bool)> = .None
+    entering: Option<Entering> = .None
+    focus: ui.Id = ui.Id.none()
+    place: Option<Place> = .None
+    away: bool = false
+    version: u64 = 0
+}
+
+priv const MOST_TRIES: u64 = 12
+
+pub fn State.waits(s: State) -> bool { s.asked.is_some() || s.entering.is_some() }
+
+pub fn hears(app: mrow.App, id: str, tab: mrow.detail.Tab) -> bool {
+    (tab == .Changes && (app.kit_diff.among || (app.pages.walk.away && app.pages.walk.place.is_none()))) || (app.pages.walk.place is .Some(p) && p.id == id && p.tab == tab)
+}
+
+pub fn bind(app: mrow.App, mut v: ui.View<mrow.Msg>, window: u64, id: str, tab: mrow.detail.Tab) {
+    if window != mrow.MAIN || !mrow.ask.goes_back(app) { v.key(.Tab, ui.Mods { shift: true }, .DetailWalk(window, .Tab(true))) }
+    if hears(app, id, tab) { v.key(.Tab, ui.Mods {}, .DetailWalk(window, .Tab(false))) }
+}
+
+@derive(Copy)
+pub enum Msg { Tab(bool) }
+
+pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    app.pages.walk.entering = .None
+    app.kit_diff.going = .None
+    app.pages.walk.asked = match m { .Tab(back) => .Some((fx.window, back)) }
+}
+
+pub fn stops(app: mrow.App, page: mrow.detail.Page, tab: mrow.detail.Tab, i: u64) -> bool {
+    let row = page.rows[tab.index()][i]
+    match row {
+        .SinceHead | .ListHead | .ModeBar | .Failed | .Composer | .Header | .Standing | .Pipeline => true
+        .Entry(f) => {
+            let files = mrow.detail.files_of(app, page)
+            f < files.len() && mrow.detail.since.of_file(page.since, files[f].path()) is .Some(file) && mrow.detail.since.stops(file)
+        }
+        .Thread(t) => {
+            let threads = mrow.detail.threads_of(app, page)
+            t < threads.len() && mrow.detail.takes_replies(threads[t])
+        }
+        _ => false
+    }
+}
+
+pub fn onward(app: mrow.App, page: mrow.detail.Page, tab: mrow.detail.Tab, from: u64, back: bool) -> Option<u64> {
+    let n = page.rows[tab.index()].len()
+    let i = std.num.min(from, n)
+    loop {
+        if back {
+            if i == 0 { return .None }
+            i -= 1
+            if stops(app, page, tab, i) { return .Some(i) }
+        } else {
+            if i >= n { return .None }
+            if stops(app, page, tab, i) { return .Some(i) }
+            i += 1
+        }
+    }
+}
+
+fn Built.holds(b: Built, scene: ui.Scene<mrow.Msg>, id: ui.Id) -> bool {
+    let d: view ui.engine.Decl = scene.slab.v.decl
+    let i = b.node
+    for _ in 0..3u64 {
+        if d.id[i] == id { return true }
+        i = d.parent[i].to_u64()
+    }
+    false
+}
+
+@derive(Copy)
+struct Built { list: ui.Id, node: u64, first: u64, end: u64 }
+
+fn built(scene: ui.Scene<mrow.Msg>, key: str, rows: u64) -> Option<Built> {
+    let d: view ui.engine.Decl = scene.slab.v.decl
+    for i in 1..d.id.len() {
+        if d.id[i] != d.id[d.parent[i].to_u64()].child(key) { continue }
+        let list = d.id[i].child("col").child("rows")
+        let .Some(at) = d.find(list) else { return .None }
+        let node = at.to_u64()
+        let first: Option<u64> = .None
+        let n: u64 = 0
+        for j in node + 1..d.id.len() {
+            if d.parent[j].to_u64() < node { break }
+            if d.parent[j].to_u64() != node { continue }
+            if first is .None {
+                for r in 0..rows { if list.index(r) == d.id[j] { first = .Some(r); break } }
+            }
+            n += 1
+        }
+        let from = first ?? 0
+        return .Some(Built { list, node, first: from, end: from + n })
+    }
+    .None
+}
+
+fn row_in(scene: ui.Scene<mrow.Msg>, b: Built, id: ui.Id) -> Option<u64> {
+    if id.is_none() { return .None }
+    let d: view ui.engine.Decl = scene.slab.v.decl
+    let .Some(at) = d.find(id) else { return .None }
+    let i = at.to_u64()
+    while i > b.node {
+        let up = d.parent[i].to_u64()
+        if up == b.node {
+            for r in b.first..b.end { if b.list.index(r) == d.id[i] { return .Some(r) } }
+            return .None
+        }
+        i = up
+    }
+    .None
+}
+
+enum Next {
+    Stay
+    Out(ui.Id)
+    Stop(ui.Id, mrow.detail.Row)
+    Set(mrow.detail.Row, bool)
+    Moved(Place, Option<ui.Id>)
+    Away
+    At(Option<Place>)
+}
+
+pub fn laid(mut app: mrow.App, window: u64, scene: ui.Scene<mrow.Msg>) -> Option<ui.Id> {
+    let now = scene.focused()
+    if !app.pages.walk.waits() && app.kit_diff.going.is_none() && now.is_none() && app.pages.walk.place.is_none() { return .None }
+    let asked = Option<bool>.None
+    if app.pages.walk.asked is .Some(a) && a.0 == window {
+        app.pages.walk.asked = .None
+        asked = .Some(a.1)
+    }
+    let .Some(id) = app.store.selected_id.clone() else { return plain(scene, asked) }
+    let tab = app.tab(id)
+    if tab == .Changes {
+        if app.kit_diff.going.is_some() { return mrow.detail.kit_diff.arriving(mut app, scene, id) }
+        let claimed = now.is_none() && app.pages.walk.away && app.pages.walk.place.is_none()
+        if asked is .Some(back) && mrow.detail.kit_diff.tab(mut app, scene, id, if claimed { app.pages.walk.focus } else { now }, back) is .Some(to) {
+            app.pages.walk.away = false
+            return to
+        }
+        if claimed && asked.is_none() { return .None }
+    }
+    let version = if app.pages.page(id) is .Some(page) { page.version } else { 0u64 }
+    if asked.is_none() && app.pages.walk.entering.is_none() && now == app.pages.walk.focus && version == app.pages.walk.version && scene.rect_of(now).is_some() { return .None }
+    let rows = if app.pages.page(id) is .Some(page) { page.rows[tab.index()].len() } else { 0u64 }
+    let .Some(b) = built(scene, tab.list_key(), rows) else { return plain(scene, asked) }
+    if app.pages.walk.entering.is_some() { return enter(mut app, scene, id, tab, b) }
+    let next = decide(app, scene, id, tab, b, asked)
+    if asked.is_none() { app.pages.walk.version = version }
+    match move next {
+        .Stay => .None
+        .Out(to) => if to.is_none() { .None } else { .Some(to) }
+        .Stop(to, row) => step(mut app, scene, id, tab, b, to, row)
+        .Set(row, back) => { app.pages.walk.place = .None; begin(mut app, id, tab, row, back); .None }
+        .Moved(place, to) => {
+            app.pages.walk.place = .Some(move place)
+            app.pages.walk.away = to.is_none()
+            if to is .Some(i) { app.pages.walk.focus = i }
+            to
+        }
+        .Away => { app.pages.walk.away = true; .None }
+        .At(place) => {
+            if place.is_some() && now != app.pages.walk.focus && scene.focus_visible() { show(mut app, scene, id, tab, b, now) }
+            app.pages.walk.focus = now
+            app.pages.walk.place = move place
+            app.pages.walk.away = false
+            .None
+        }
+    }
+}
+
+priv fn plain(scene: ui.Scene<mrow.Msg>, asked: Option<bool>) -> Option<ui.Id> {
+    let .Some(back) = asked else { return .None }
+    let to = scene.next_stop(back)
+    if to.is_none() { .None } else { .Some(to) }
+}
+
+priv fn decide(app: mrow.App, scene: ui.Scene<mrow.Msg>, id: str, tab: mrow.detail.Tab, b: Built, asked: Option<bool>) -> Next {
+    let .Some(page) = app.pages.page(id) else { return .Stay }
+    let rows = page.rows[tab.index()].view_of()
+    let now = scene.focused()
+    let at = row_in(scene, b, now)
+    let was: view State = app.pages.walk
+    let held = was.place is .Some(p) && p.id == id && p.tab == tab
+    if asked is .Some(back) {
+        let from = if now.is_none() && held && was.away { was.focus } else { now }
+        let at = row_in(scene, b, from)
+        if at.is_some() {
+            let d: view ui.engine.Decl = scene.slab.v.decl
+            let here = d.find(from) ?? 0u32
+            let to = Option<ui.Id>.None
+            for s in scene.stops_in(b.list) {
+                let there = d.find(s) ?? 0u32
+                if back { if there < here { to = .Some(s) } else { break } }
+                else if there > here { to = .Some(s); break }
+            }
+            if to is .Some(s) && row_in(scene, b, s) is .Some(r) && r < rows.len() { return .Stop(s, rows[r]) }
+        }
+        let past = if at.is_some() { if back { b.first } else { b.end } }
+            else if now.is_none() && held && was.place is .Some(p) && p.i < rows.len() && rows[p.i] == p.row { if back { p.i } else { p.i + 1 } }
+            else if back && comes_in(app, scene, id, tab, b) is .Some(s) && row_in(scene, b, s) is .Some(r) && r < rows.len() { return .Stop(s, rows[r]) }
+            else { return .Out(scene.next_stop(back)) }
+        return if onward(app, page, tab, past, back) is .Some(n) { .Set(rows[n], back) } else { .Out(scene.next_stop(back)) }
+    }
+    let gone = now.is_none() && (was.away || scene.rect_of(was.focus).is_none())
+    if held && (gone || now == was.focus) && was.place is .Some(p) {
+        let place = p.i
+        if page.version != was.version {
+            if rows.find_index({ r => r == p.row }) is .Some(i) { place = i } else { return .At(.None) }
+        }
+        if !gone && place == p.i { return .Stay }
+        let moved = Place { id: id.clone(), tab, row: rows[place], i: place, stop: p.stop }
+        if place < b.first || place >= b.end { return if place == p.i { .Away } else { .Moved(move moved, .None) } }
+        if place == p.i && !was.away { return .At(.None) }
+        let there = scene.stops_in(b.list.index(place))
+        if there.is_empty() { return .At(.None) }
+        let to = there[std.num.min(p.stop, there.len() - 1)]
+        return if scene.control(to).is_some() { .Moved(move moved, .Some(to)) } else { .Moved(move moved, .None) }
+    }
+    let .Some(r) = at else { return .At(.None) }
+    if r >= rows.len() { return .At(.None) }
+    let there = scene.stops_in(b.list.index(r))
+    .At(.Some(Place { id: id.clone(), tab, row: rows[r], i: r, stop: there.find_index({ s => s == now }) ?? 0 }))
+}
+
+/// The page's last built stop, when that's what's next going back from outside the page: the
+/// toolkit goes to the last one on screen, and what it goes to stands before the page's last or in it.
+priv fn comes_in(app: mrow.App, scene: ui.Scene<mrow.Msg>, id: str, tab: mrow.detail.Tab, b: Built) -> Option<ui.Id> {
+    if scene.control(mrow.detail.tab_id(tab)).is_none() { return .None }
+    let there = scene.stops_in(b.list)
+    if there.is_empty() { return .None }
+    let last = there[there.len() - 1]
+    let d: view ui.engine.Decl = scene.slab.v.decl
+    let to = d.find(last)?
+    let next = d.find(scene.next_stop(true))?
+    if next > to { return .None }
+    if d.find(scene.focused()) is .Some(here) && next < here && to > here { return .None }
+    .Some(last)
+}
+
+pub fn claim(mut app: mrow.App, scene: ui.Scene<mrow.Msg>, stop: ui.Id) -> bool {
+    let .Some(id) = app.store.selected_id.clone() else { return false }
+    let tab = app.tab(id)
+    let .Some(page) = app.pages.page(id) else { return false }
+    let rows = page.rows[tab.index()].view_of()
+    let version = page.version
+    let .Some(b) = built(scene, tab.list_key(), rows.len()) else { return claim_in_diff(mut app, scene, id, stop) }
+    let .Some(r) = row_in(scene, b, stop) else { return claim_in_diff(mut app, scene, id, stop) }
+    if r >= rows.len() { return false }
+    let at = scene.stops_in(b.list.index(r)).find_index({ s => s == stop }) ?? 0
+    let place = Place { id: id.clone(), tab, row: rows[r], i: r, stop: at }
+    app.pages.walk = State { focus: stop, place: .Some(move place), away: true, version }
+    true
+}
+
+priv fn claim_in_diff(mut app: mrow.App, scene: ui.Scene<mrow.Msg>, id: str, stop: ui.Id) -> bool {
+    if app.tab(id) != .Changes || mrow.detail.kit_diff.row_with(app, scene, id, stop).is_none() { return false }
+    app.pages.walk = State { focus: stop, away: true }
+    true
+}
+
+priv const ROOM: f32 = 96.0
+
+priv fn begin(mut app: mrow.App, id: str, tab: mrow.detail.Tab, row: mrow.detail.Row, back: bool) {
+    let is_near = false
+    if app.pages.scroll(id, tab) is .Some(s) && app.pages.page(id) is .Some(page) && page.rows[tab.index()].view_of().find_index({ r => r == row }) is .Some(i) {
+        let (from, end) = s.on_screen()
+        is_near = i >= from && i + 1 < end && s.at(i) >= 0.0
+    }
+    if !is_near { mrow.detail.land(mut app, id, tab, .At(row), ROOM) }
+    app.pages.walk.entering = .Some(Entering { id: id.clone(), tab, row, back })
+}
+
+/// Goes to a stop of the page's: at once, or when the page has brought it on screen, since what's
+/// clipped away can't have the keyboard.
+priv fn step(mut app: mrow.App, scene: ui.Scene<mrow.Msg>, id: str, tab: mrow.detail.Tab, b: Built, to: ui.Id, row: mrow.detail.Row) -> Option<ui.Id> {
+    show(mut app, scene, id, tab, b, to)
+    if scene.control(to).is_some() { return .Some(to) }
+    app.pages.walk.entering = .Some(Entering { id: id.clone(), tab, row, back: false, stop: to })
+    .None
+}
+
+priv fn enter(mut app: mrow.App, scene: ui.Scene<mrow.Msg>, id: str, tab: mrow.detail.Tab, b: Built) -> Option<ui.Id> {
+    let .Some(to) = std.mem.replace(mut app.pages.walk.entering, .None) else { return .None }
+    if to.id != id || to.tab != tab || to.tries > MOST_TRIES { return .None }
+    if !to.stop.is_none() && scene.control(to.stop).is_some() { return .Some(to.stop) }
+    let .Some(page) = app.pages.page(id) else { return .None }
+    let row = to.row
+    let .Some(i) = page.rows[tab.index()].view_of().find_index({ r => r == row }) else { return .None }
+    if to.stop.is_none() && i >= b.first && i < b.end {
+        let there = scene.stops_in(b.list.index(i))
+        if !there.is_empty() { return step(mut app, scene, id, tab, b, if to.back { there[there.len() - 1] } else { there[0] }, row) }
+        if to.tries > 2 {
+            let on = onward(app, page, tab, if to.back { i } else { i + 1 }, to.back)
+            let further = if on is .Some(n) { Option<mrow.detail.Row>.Some(page.rows[tab.index()][n]) } else { Option<mrow.detail.Row>.None }
+            if further is .Some(r) { begin(mut app, id, tab, r, to.back) }
+            return .None
+        }
+    }
+    app.pages.walk.entering = .Some(Entering { tries: to.tries + 1, ..to })
+    .None
+}
+
+priv fn show(mut app: mrow.App, scene: ui.Scene<mrow.Msg>, id: str, tab: mrow.detail.Tab, b: Built, stop: ui.Id) {
+    let .Some(r) = scene.rect_of(stop) else { return }
+    let .Some(page) = scene.rect_of(b.list) else { return }
+    let by = if r.y < page.y + AIR { r.y - page.y - AIR } else if r.y + r.h > page.y + page.h - AIR { r.y + r.h - page.y - page.h + AIR } else { return }
+    app.pages.change(id) { mut kept => kept.scrolls[tab.index()].nudge(by) }
+}
+
+priv const AIR: f32 = 8.0

@@ -1,0 +1,341 @@
+namespace mrow.ask
+
+pub struct State {
+    page: Page = Page {}
+    editor: kit.Editor = kit.Editor {}
+    edits: Map<str, kit.Editor> = Map.new<str, kit.Editor>()
+    documents: Set<u64> = Set.new<u64>()
+    walk: Walk = Walk {}
+    model_requested: Option<str> = .None
+    failure: Option<u64> = .None
+    pub announcement: Option<str> = .None
+    citations: ask.citations.Cache = ask.citations.Cache.new()
+    beat: u64 = 0
+}
+
+pub enum Msg {
+    New
+    Close
+    Remove
+    Focus
+    Send
+    SendTip(kit.TipAct, bool)
+    Stop
+    Retry
+    Suggest(str)
+    Type(kit.EditAct)
+    Break
+    Scroll(kit.RowsAct)
+    Travel(ui.Id, f32)
+    Toggle(str)
+    Comment(u64)
+    Card(str, CardAct)
+    Agent(ui.Rect)
+    Model
+    Clone
+}
+
+priv fn message(move act: Msg) -> mrow.Msg { .Ask(mrow.MAIN, move act) }
+
+priv fn panel_id() -> ui.Id { ui.key("root").child("panes").child("ask-slot").child("ask-column").child("ask") }
+
+pub fn command(mut s: mrow.App, id: str, cmd: mrow.actions.Cmd, mut fx: mrow.Fx) -> bool {
+    if !(cmd is .Ask | .NewChat | .ChooseModel) { return false }
+    if cmd == .NewChat { s.ask.new_chat(id) }
+    s.set_ask_visible(cmd != .Ask || !s.ask_visible)
+    if cmd == .ChooseModel {
+        s.chat_view.model_requested = .Some(id.clone())
+    } else if s.ask_visible {
+        return_to_composer(mut s)
+    }
+    true
+}
+
+pub fn send(mut s: mrow.App, id: str, question: str) {
+    if s.read_only && !s.ask.agent_for(id).can_be_held() {
+        s.store.show("Read-only: choose Claude or pi in the Ask menu.")
+        return
+    }
+    if s.ask.chat(id) is .Some(c) && c.phase != .Idle { s.ask.steer(id, question) }
+    else { s.ask.ask(id, question, ask.unix_seconds(s.wall)) }
+    bottom(mut s.chat_view.page)
+}
+
+pub fn on(mut s: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    let .Some(id) = s.store.selected_id.clone() else { return }
+    match move m {
+        .New => { let _ = command(mut s, id, .NewChat, mut fx) }
+        .Close => s.set_ask_visible(false)
+        .SendTip(act, steer) => {
+            let show = act is .Show { .. }
+            s.tips.apply(move act)
+            if show {
+                let keys = mrow.actions.caps(if steer { "escape" } else { "alt+enter" }, s.mac_keys)
+                s.tips.row(if steer { "Just stop" } else { "New line" }, move keys)
+            }
+        }
+        .Focus => return_to_composer(mut s)
+        .Remove => {
+            s.ask.chat_mut(id) { mut c => c.attachment = .None }
+            return_to_composer(mut s)
+        }
+        .Send => {
+            let question = s.chat_view.editor.text.clone()
+            send(mut s, id, question)
+        }
+        .Stop => s.ask.stop(id, ask.unix_seconds(s.wall))
+        .Retry => s.ask.retry(id, ask.unix_seconds(s.wall))
+        .Suggest(prompt) => send(mut s, id, prompt)
+        .Break => {
+            let r = s.chat_view.editor.selection()
+            on(mut s, .Type(kit.EditAct { kind: .Put { from: r.from, to: r.to, text: "\n", typed: false } }), mut fx)
+        }
+        .Type(act) => {
+            let change = s.chat_view.editor.apply(move act)
+            fx.edited(mrow.MAIN, change)
+            if !change.copy.is_empty() { fx.push(.Copy(mrow.MAIN, change.copy.clone())) }
+            if change.changed {
+                let text = s.chat_view.editor.text.clone()
+                s.ask.chat_mut(id) { mut c => c.draft = text.clone() }
+            }
+        }
+        .Scroll(act) => scroll(mut s.chat_view.page, move act)
+        .Travel(target, dy) => {
+            if dy != 0.0 { scroll(mut s.chat_view.page, .Scroll { dy }) }
+            mrow.landing.on(mut s, mrow.MAIN, target)
+        }
+        .Toggle(key) => if !s.ask_open.remove(key) { let _ = s.ask_open.insert(move key) }
+        .Comment(n) => draft_comment(mut s, id, n, mut fx)
+        .Card(key, act) => edit_card(mut s, id, key, move act, mut fx)
+        .Agent(anchor) => open_menu(mut s, id, false, anchor)
+        .Model => s.chat_view.model_requested = .Some(id.clone())
+        .Clone => if s.store.selected() is .Some(item) {
+            let started = s.ask.chat(id) is .Some(c) && !c.entries.is_empty()
+            let suffix = if started { ". This starts a new chat." } else { "" }
+            let dir = if s.ask.chat(id) is .Some(c) { c.checkout.clone() ?? "" } else { "" }
+            s.picks.push(desktop.Pick { request: id.clone(), title: "Choose your local clone of ${item.project_path}$suffix", folder: move dir })
+        }
+    }
+}
+
+pub fn settle(mut s: mrow.App) -> bool needs { std.sys.Fs } {
+    if s.main_hidden { return false }
+    if !s.asking() {
+        if !s.chat_view.page.id.is_empty() {
+            leave_chat(mut s)
+            s.chat_view.page = Page {}
+        }
+        s.chat_view.model_requested = .None
+        return false
+    }
+    let .Some(id) = s.store.selected_id.clone() else { return false }
+    if s.ask.chat(id).is_none() { s.ask.chat_mut(id) { mut _c => {} } }
+    let width = mrow.layout.frame(s, mrow.MAIN, s.seats[0].size.w).ask
+    let .Some(chat) = s.ask.chat(id) else { return false }
+    let switched = s.chat_view.page.id != id
+    if switched || (chat.is_empty() && !s.chat_view.page.rows.is_empty()) { leave_chat(mut s) }
+    let changed = switched || s.chat_view.editor.text != chat.draft
+    if switched { s.chat_view.editor = kit.Editor.of(chat.draft.clone()) }
+    else if changed { s.chat_view.editor.set(chat.draft) }
+    sync_rows(mut s.chat_view.page, chat, width)
+    let rows = s.chat_view.page.rows
+    if chat.phase == .Idle && !rows.is_empty() && rows[rows.len()-1] is .Failure(a) {
+        if s.chat_view.failure != .Some(a.id) {
+            s.chat_view.failure = .Some(a.id)
+            s.chat_view.announcement = .Some(chat.entries[a.index].text.clone())
+        }
+    } else { s.chat_view.failure = .None }
+    if chat.phase != .Idle {
+        let period = if s.reduced { 1_000_000_000u64 } else { 120_000_000u64 }
+        let beat = s.now / period
+        if beat != s.chat_view.beat { changed = true; s.chat_view.beat = beat }
+        s.wake_at((beat + 1) * period)
+    }
+    prepare_answers(mut s, id)
+    changed
+}
+
+priv fn help(s: mrow.App, mut v: ui.View<mrow.Msg>, text: str, keys: Vec<str> = []) {
+    kit.tip(mut v, s.tips, text, keys, { move act => mrow.Msg.Frame(mrow.MAIN, .Tip(move act)) })
+}
+
+priv fn spark(s: mrow.App, p: kit.Pal, size: f32, live: bool, mut v: ui.View<mrow.Msg>) {
+    // The bundled faces don't have the dingbats Rune uses for these frames.
+    let beat = if live && !s.reduced { s.chat_view.beat % 10 } else { 4 }
+    let i = std.num.min(beat, 10 - beat)
+    if i == 0 {
+        v.row("spark", ui.Box { w: .Fixed(size + 2.0), h: .Fixed(size + 2.0), align: .Center, justify: .Center, snap: true }) { mut v =>
+            v.decorative()
+            kit.label(mut v, "dot", "·", kit.sans(size, kit.SEMIBOLD), p.accent)
+        }
+        return
+    }
+    let n: u64 = if i == 1 { 4 } else if i == 2 { 8 } else { 6 }
+    let center = size * 0.5 + 1.0
+    let offset: f32 = match i { 1 => 0.0, 2 | 3 => -0.02, _ => 0.04 }
+    let origin = ui.canvas.Pt.new(center, center + size * offset)
+    v.canvas("spark", ui.Size { w: size + 2.0, h: size + 2.0 }) { mut cx, _ =>
+        if i != 2 {
+            let core: f32 = match i { 3 => 0.125, 4 => 0.075, _ => 0.04 }
+            let r = size * core
+            cx.arc(origin, r*0.5, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: r, ink: p.accent })
+        }
+        for j in 0..n {
+            let angle = j.to_f32() * 6.2831853 / n.to_f32()
+            let x = std.f32.sin(angle)
+            let y = std.f32.cos(angle)
+            if i == 2 {
+                cx.line(origin, origin.translate(x*size*0.375, y*size*0.375), ui.canvas.StrokeStyle { width: size * 0.05, ink: p.accent })
+            } else if i == 3 {
+                cx.line(origin, origin.translate(x*size*0.335, y*size*0.335),
+                    ui.canvas.StrokeStyle { width: size * 0.075, ink: p.accent, caps: ui.CAP_ROUND })
+            } else {
+                let r = size * (if i == 1 { 0.09 } else { 0.064 })
+                let d = size * (if i == 1 { 0.28 } else { 0.30 })
+                let tip = origin.translate(x*d, y*d)
+                let gap = if i == 4 { size * 0.075 } else { 0.0 }
+                cx.tri_solid(origin.translate(x*gap, y*gap), tip.translate(-y*r, x*r), tip.translate(y*r, -x*r), p.accent, 0u32)
+                cx.arc(tip, r*0.5, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: r, ink: p.accent })
+            }
+        }
+    }
+    v.decorative()
+}
+
+priv fn header(s: mrow.App, p: kit.Pal, item: data.MergeRequest, chat: ask.Chat, mut v: ui.View<mrow.Msg>) {
+    let title = "Ask ${s.ask.agent_for(item.id).name()}"
+    v.row("ask-header", ui.Box { h: .Fixed(40.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        let style = v.style(ui.Style { radius: 7.0, hover_bg: .Some(p.hover) })
+        let why = if chat.is_empty() { "Choose the agent" } else { "Choose the agent. Another agent starts a new chat." }
+        v.row("ask-agent", ui.Box { style, w: .Hug, h: .Fixed(28.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+            v.press_scale(kit.CHIP_PRESS)
+            kit.press(mut v, message(.Agent(ui.Rect.new(0.0, 0.0, 0.0, 0.0))), title, 0u8, why)
+            kit.icon(mut v, "spark", kit.icons.SPARK, 13.0, p.accent)
+            kit.label(mut v, "title", title, kit.sans(13.0, kit.SEMIBOLD), p.text)
+            kit.icon(mut v, "arrow", kit.icons.CHEVRON_DOWN, 8.0, p.tertiary)
+        }
+        kit.opens(mut v) { anchor => message(.Agent(anchor)) }
+        help(s, mut v, why)
+        if !chat.is_empty() {
+            kit.label(mut v, "ref", item.reference(), kit.mono(12.0, 400.0), p.tertiary)
+            v.describe(0u8, item.title)
+            help(s, mut v, item.title)
+        }
+        v.spacer("gap", .Fill, .Hug)
+        kit.tip_target(mut v, "ask-new", !chat.entries.is_empty()) { mut v =>
+            kit.chrome_button(mut v, p, "ask-new", kit.ChromeButton { title: "New Chat", icon: .Some(kit.icons.PENCIL_SQUARE),
+                icon_size: 13.0, enabled: !chat.entries.is_empty(), keys_said: mrow.actions.keys_label(s, .NewChat) }, message(.New))
+        }
+        help(s, mut v, "New Chat", mrow.sidebar.caps(s, .NewChat))
+        kit.chrome_button(mut v, p, "ask-close", kit.ChromeButton { title: "Close", icon: .Some(kit.icons.CLOSE),
+            icon_size: 12.0, keys_said: mrow.actions.keys_label(s, .Ask) }, message(.Close))
+        help(s, mut v, "Close", mrow.sidebar.caps(s, .Ask))
+    }
+    kit.rule(mut v, p, "line")
+}
+
+priv fn greeting(s: mrow.App, p: kit.Pal, item: data.MergeRequest, chat: ask.Chat, width: f32, mut v: ui.View<mrow.Msg>) {
+    let agent = s.ask.agent_for(item.id).name()
+    let text = if s.read_only && !s.ask.agent_for(item.id).can_be_held() {
+        "In read-only mode, choose Claude or pi from the Ask menu above. $agent can use tools Mrow has no say over."
+    } else if chat.edits() {
+        "$agent reads the description, the diff and the threads, and works in a checkout of ${item.source_branch}: it can edit files and run commands there. It commits only when you say so, and leaves pushing to you. It isn’t signed in to ${item.forge.name()}, so the comments it drafts post only when you post them."
+    } else {
+        let only = if chat.agent_only_reads() { " $agent only reads here; to edit and run commands, ask Claude, Cursor or pi." } else { "" }
+        "$agent reads the description, the diff, the threads and your clone. It can’t edit files or run commands, and the comments it drafts post only when you post them.$only"
+    }
+    v.col("ask-greeting", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets { left: 28.0, right: 28.0, bottom: 18.0 } }) { mut v =>
+        v.row("title", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            spark(s, p, 22.0, false, mut v)
+            kit.label(mut v, "about", "Ask about ${item.reference()}", kit.serif(22.0, kit.SEMIBOLD), p.text)
+        }
+        let ty = kit.sans(13.0, 400.0).lines(1.45)
+        let laid = kit.lay(mut v, text, [], ty, kit.Wrap { width: width - 56.0 })
+        v.col("description", ui.Box.fixed(laid.width, laid.height())) { mut v =>
+            v.name(text)
+            let font = ui.Font.aligned(ty.size, ty.face(), .Center)
+            for i in 0..laid.lines.to_u64() {
+                let start = kit.line_start(text, laid, i.to_u32())
+                let end = if i + 1 == laid.lines.to_u64() { text.len() } else { kit.line_start(text, laid, (i + 1).to_u32()) }
+                let at = ui.Rect.new(0.0, i.to_f32()*laid.lh, laid.width, laid.lh)
+                let _ = v.paint_text(data.trim(text[start..end]), ui.PaintText { at, color: p.secondary, font })
+            }
+        }
+    }
+}
+
+priv fn suggestions(edits: bool) -> Vec<(str, kit.Icon, str)> {
+    if edits { [
+        ("Address threads", kit.icons.BUBBLE_TEXT, "Address the open review threads: make the changes, then run the relevant tests"),
+        ("Run the tests", kit.icons.TESTS, "Run the tests that cover this change and fix what fails"),
+        ("Tidy up", kit.icons.SEAL_CHECK, "Tidy this change: fix lint and formatting, then check it still builds"),
+    ] } else { [
+        ("Summarize", kit.icons.LIST, "Summarize what this changes and why"),
+        ("What could break?", kit.icons.WARNING, "What could break, and where should I look first?"),
+        ("Missing tests", kit.icons.TESTS, "Are any tests missing for this change?"),
+        ("Trickiest part", kit.icons.PUZZLE, "Explain the trickiest part of the diff"),
+    ] }
+}
+
+priv fn chips(s: mrow.App, p: kit.Pal, edits: bool, width: f32, mut v: ui.View<mrow.Msg>) {
+    let items = suggestions(edits)
+    let ty = kit.sans(12.0, 400.0)
+    let style = v.style(ui.Style { radius: 15.0, bg: .Some(p.paper), border_w: 1.0, border: .Some(p.strong_line), hover_bg: .Some(p.hover) })
+    v.col("ask-chips", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets { top: 12.0 } }) { mut v =>
+        let first: u64 = 0
+        while first < items.len() {
+            let used = 0.0f32
+            let end = first
+            while end < items.len() {
+                let w = kit.width_of(mut v, items[end].0, ty) + 39.0
+                if end > first && used + w > width - 32.0 { break }
+                used += w + 6.0
+                end += 1
+            }
+            v.row("line-$first", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+                for i in first..end {
+                    let (title, icon, prompt) = items[i]
+                    v.row("suggest-$title", ui.Box { style, w: .Hug, h: .Fixed(30.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
+                        v.press_scale(kit.CHIP_PRESS)
+                        kit.press(mut v, message(.Suggest(prompt.clone())), title, 0u8, prompt)
+                        kit.icon_lit(mut v, "glyph", icon, 11.0, p.tertiary, p.accent)
+                        kit.label(mut v, "title", title, ty, p.secondary)
+                    }
+                    help(s, mut v, prompt)
+                }
+            }
+            first = end
+        }
+    }
+}
+
+pub fn view(s: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) {
+    let .Some(item) = s.store.selected() else { return }
+    let .Some(chat) = s.ask.chat(item.id) else { return }
+    let p = kit.pal_for(s.dark, if s.dark { s.store.prefs.dark_theme } else { s.store.prefs.light_theme })
+    let width = layout.ask
+    if !chat.is_empty() {
+        let walk = s.chat_view.walk
+        if walk.before is .Some(t) { v.key(.Tab, ui.Mods { shift: true }, message(.Travel(t.0, t.1))) }
+        if walk.after is .Some(t) { v.key(.Tab, ui.Mods {}, message(.Travel(t.0, t.1))) }
+    }
+    if s.images.documents.selection.lookup(mrow.MAIN) is .Some(sel) && !s.chat_view.editor.focused && s.proposal_editing.is_empty() {
+        if s.chat_view.documents.contains(sel.id) { v.key(.Char('c'), ui.Mods { cmd: true }, .Markdown(mrow.MAIN, .Copy(sel.id))) }
+    }
+    let style = v.style(ui.Style { radius: kit.CARD_RADIUS, bg: .Some(p.paper), border_w: 1.0, border: .Some(p.line), clip_children: true })
+    v.col("ask", ui.Box { style, h: .Fill }) { mut v =>
+            v.name("Ask ${s.ask.agent_for(item.id).name()}")
+            v.describe(0u8, "complementary")
+            header(s, p, item, chat, mut v)
+            if chat.is_empty() {
+                v.spacer("above", .Hug, .Fill)
+                greeting(s, p, item, chat, width, mut v)
+            } else { transcript(s, item, chat, p, mut v) }
+            let pad = ui.Insets { left: 12.0, right: 12.0, bottom: if chat.is_empty() { 0.0 } else { 12.0 } }
+            v.col("dock", ui.Box { pad }) { mut v => composer(s, p, item, chat, width - 24.0, mut v) }
+            if chat.is_empty() {
+                if chat.attachment.is_none() && chat.draft.is_empty() { chips(s, p, chat.edits(), width, mut v) }
+                v.spacer("below", .Hug, .Fill)
+            }
+    }
+}

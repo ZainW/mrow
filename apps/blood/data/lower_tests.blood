@@ -1,0 +1,7 @@
+namespace data
+
+test "a sigma that ends its word is lowercased as Rust does" {
+    for (text, lower) in [("ΓΙΩΡΓΟΣ ΠΑΠΑΣ", "γιωργος παπας"), ("ΣΑΣ, ΟΔΟΣ-ΣΟΥ", "σας, οδος-σου"), ("ΑΣ'Α ΑΣ.", "ασ'α ας."), ("Σ", "σ"), ("ﬁΣ ΐΣΑ", "ﬁς ΐσα"), ("ΑΣ\u{301}", "ας\u{301}"), ("ΑΣ1", "ας1"), ("İI", "i\u{307}i"), ("Straße", "straße")] {
+        assert lowercase(text) == lower
+    }
+}

@@ -1,0 +1,166 @@
+namespace ui.engine
+
+@derive(Copy, Eq)
+pub enum ExtraSpeech { None, Description, Shortcut, Action, Placeholder, Url }
+
+pub fn Role.token(role: Role) -> str {
+    match role {
+        .Group => "group"
+        .Grid => "grid"
+        .ScrollView => "scrollview"
+        .List => "list"
+        .ListItem => "listitem"
+        .Heading => "heading"
+        .Label => "text"
+        .Button => "button"
+        .TextField => "textbox"
+        .Switch => "switch"
+        .Dialog => "dialog"
+        .Embed => "embed"
+        .Application => "application"
+        .Window => "window"
+        .Alert => "alert"
+        .Status => "status"
+        .Log => "log"
+        .Region => "region"
+        .Note => "note"
+        .Search => "search"
+        .Complementary => "complementary"
+        .Figure => "figure"
+        .Image => "image"
+        .Link => "link"
+        .ListBox => "listbox"
+        .Option => "option"
+        .Tree => "tree"
+        .TreeItem => "treeitem"
+        .TabList => "tablist"
+        .Tab => "tab"
+        .TabPanel => "tabpanel"
+        .Checkbox => "checkbox"
+        .Radio => "radio"
+        .RadioGroup => "radiogroup"
+        .ProgressBar => "progressbar"
+        .Slider => "slider"
+        .SpinButton => "spinbutton"
+        .Separator => "separator"
+        .Table => "table"
+        .Row => "row"
+        .Cell => "cell"
+        .GridCell => "gridcell"
+        .ColumnHeader => "columnheader"
+        .RowHeader => "rowheader"
+        .Menu => "menu"
+        .MenuItem => "menuitem"
+        .Tooltip => "tooltip"
+        .Code => "code"
+        .BlockQuote => "blockquote"
+        .Mark => "mark"
+        .ListMarker => "list-marker"
+        .Presentation => "presentation"
+        .DefaultButton => "default-button"
+        .ToggleButton => "button"
+    }
+}
+
+namespace ui
+
+@derive(Copy, Eq)
+pub enum Live { Off, Polite, Assertive }
+
+@derive(Copy)
+pub struct AccessibleRange {
+    min: f32
+    max: f32
+    now: f32
+    step: f32 = 0.0
+}
+
+/// Stable IDs are window local. Selection offsets in a view are UTF-8 bytes.
+@derive(Copy)
+pub struct Aria {
+    role: Option<ui.engine.Role> = .None
+    level: u16 = 0
+    expandable: bool = false
+    mixed: bool = false
+    modal: bool = false
+    busy: bool = false
+    vertical: bool = false
+    multiline: bool = false
+    current_date: bool = false
+    numbered: bool = false
+    live: Live = .Off
+    active_descendant: ui.Id = ui.Id.none()
+    labelled_by: ui.Id = ui.Id.none()
+    described_by: ui.Id = ui.Id.none()
+    controls: ui.Id = ui.Id.none()
+    range: Option<AccessibleRange> = .None
+}
+
+@budget(max_heap_allocs: 0)
+fn Aria.signature(a: Aria) -> u64 {
+    let h = std.hash.FNV_BASIS
+    if a.role is .Some(r) {
+        let token = r.token()
+        for i in 0..token.len() { h = (h ^ token.byte(i).to_u64()).wrapping_mul(std.hash.FNV_PRIME) }
+    }
+    for n in [a.level.to_u64(), a.active_descendant.bits, a.labelled_by.bits, a.described_by.bits, a.controls.bits] {
+        h = (h ^ n).wrapping_mul(std.hash.FNV_PRIME)
+    }
+    if a.range is .Some(r) {
+        for n in [r.min, r.max, r.now, r.step] { h = (h ^ n.to_bits().to_u64()).wrapping_mul(std.hash.FNV_PRIME) }
+    }
+    for bit in [a.expandable, a.mixed, a.modal, a.busy, a.vertical, a.multiline, a.current_date, a.numbered, a.live == .Polite, a.live == .Assertive] {
+        h = (h ^ (if bit { 1u64 } else { 0u64 })).wrapping_mul(std.hash.FNV_PRIME)
+    }
+    h
+}
+
+/// Apply inside a container before its first child, or immediately after a leaf.
+pub fn View.aria<Msg>(mut v: ui.View<Msg>, spec: ui.Aria, target: u64 = 0) {
+    let .Some(node) = last_scoped_node(v) else { return }
+    v.decl.marks.push(ui.engine.Mark { node, aria: .Some(spec), action_id: target, flags: 0, value_at: 0, value_len: 0 })
+    v.edit_gen = v.edit_gen.wrapping_add(1)
+}
+
+pub fn View.role<Msg>(mut v: ui.View<Msg>, role: ui.engine.Role) { v.aria(ui.Aria { role: .Some(role) }) }
+
+/// A painted editor handles selection and replacement through its existing on_input callback.
+pub fn View.accessible_editor<Msg>(mut v: ui.View<Msg>, text: str, selection: ui.FieldSelection) {
+    let .Some(node) = last_scoped_node(v) else { return }
+    let at = v.decl.bytes.len().to_u32()
+    std.buf.push_str(mut v.decl.bytes.items, text)
+    v.decl.marks.push(ui.engine.Mark { node, aria: .Some(ui.Aria { role: .Some(.TextField), multiline: true }),
+        selection, flags: 0, value_at: at, value_len: text.len().to_u32() })
+    v.edit_gen = v.edit_gen.wrapping_add(1)
+}
+
+priv fn extra<Msg>(mut v: ui.View<Msg>, kind: ui.engine.ExtraSpeech, words: str) {
+    let .Some(node) = last_scoped_node(v) else { return }
+    if words.is_empty() { return }
+    let at = v.decl.bytes.len().to_u32()
+    std.buf.push_str(mut v.decl.bytes.items, words)
+    v.decl.marks.push(ui.engine.Mark { node, extra: kind, flags: 0, value_at: at, value_len: words.len().to_u32() })
+    v.edit_gen = v.edit_gen.wrapping_add(1)
+}
+
+pub fn View.description<Msg>(mut v: ui.View<Msg>, words: str) { extra(mut v, .Description, words) }
+pub fn View.shortcut<Msg>(mut v: ui.View<Msg>, words: str) { extra(mut v, .Shortcut, words) }
+pub fn View.action_name<Msg>(mut v: ui.View<Msg>, words: str) { extra(mut v, .Action, words) }
+pub fn View.placeholder<Msg>(mut v: ui.View<Msg>, words: str) { extra(mut v, .Placeholder, words) }
+pub fn View.link_url<Msg>(mut v: ui.View<Msg>, url: str) { extra(mut v, .Url, url) }
+
+/// Tips attach after a container closes. Keep its mark before those of its children.
+pub fn View.closed_shortcut<Msg>(mut v: ui.View<Msg>, keys: str) {
+    let node = v.last_closed
+    if node == ui.NO_NODE || node.to_u64() < v.msg_floor || keys.is_empty() { return }
+    let at = v.decl.marks.len()
+    extra(mut v, .Shortcut, keys)
+    if at == v.decl.marks.len() { return }
+    let mark = v.decl.marks[at]
+    mark.node = node
+    while at > 0 && v.decl.marks[at-1].node > node {
+        v.decl.marks[at] = v.decl.marks[at-1]
+        at -= 1
+    }
+    v.decl.marks[at] = mark
+}

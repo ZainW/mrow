@@ -1,0 +1,239 @@
+namespace mrow.windows
+
+pub fn request_of(key: str) -> Option<str> {
+    if key.starts_with("review:") { .Some(key[7..].clone()) } else { .None }
+}
+
+pub fn command_window(s: mrow.App, window: u64, menu_bar: bool) -> u64 {
+    if menu_bar && window == mrow.MAIN && s.seats.any({ seat => seat.id == s.front }) { s.front } else { window }
+}
+
+pub const TURN_ON: str = "Turn on Review windows in Settings → Experimental."
+
+pub fn open(mut s: mrow.App, id: str, mut fx: mrow.Fx) {
+    if !s.store.prefs.experimental_windows { s.store.show(TURN_ON.clone()); return }
+    let .Some(item) = s.store.item(id) else { return }
+    let title = title_of(item)
+    s.store.show_in_window(id, s.wall)
+    fx.push(.Open("review:$id", move title))
+}
+
+pub fn route(mut s: mrow.App, id: mrow.actions.Cmd, mut fx: mrow.Fx) -> bool {
+    if fx.window == mrow.MAIN { return false }
+    if id == .CloseTab { fx.push(.Close(fx.window)); return true }
+    match id {
+        .Settings | .WhatsNew | .Filter | .CloseOthers | .ToReview | .Reviewed | .Mine | .Done |
+        .FirstAccount | .SecondAccount | .AllAccounts | .ToggleSidebar | .Inbox | .Insights | .NextReview | .PreviousReview |
+        .NextTab | .PreviousTab | .MineAll | .MineReady | .MineNeedsYou | .MineWaiting | .MineDraft |
+        .Ask | .NewChat | .ChooseModel => {}
+        .Find if !mrow.detail.find.offered(s) => {}
+        _ => return false
+    }
+    let about: Option<str> = if id == .Ask || id == .NewChat || id == .ChooseModel { s.windows.turn.clone() } else { .None }
+    s.windows.for_main.push((.Some(id), move about))
+    s.windows.raise_main = true
+    true
+}
+
+pub fn next_asked(mut s: mrow.App) -> Option<Option<mrow.actions.Cmd>> {
+    let (cmd, about) = s.windows.for_main.remove(0) catch { std.NotFound { .. } => return .None }
+    if about is .Some(id) {
+        let _ = s.store.open_request(id, s.wall)
+        if !s.store.is_selected(id) { return .Some(.None) }
+    }
+    .Some(cmd)
+}
+
+pub fn each(mut s: mrow.App, turn: |mut mrow.App, u64| -> bool) -> bool {
+    let caller = if s.windows.turn is .Some(id) {
+        let key = "review:$id"
+        let .Some(i) = s.seats.find_index({ seat => seat.key == key }) else { return false }
+        s.seats[i].id
+    } else { mrow.MAIN }
+    let _ = swap(mut s, caller)
+    defer { let _ = swap(mut s, caller) }
+    let changed = false
+    for i in 0..s.seats.len() {
+        let window = s.seats[i].id
+        if window == mrow.MAIN && s.main_hidden { continue }
+        if !swap(mut s, window) { continue }
+        if turn(mut s, window) { changed = true }
+        let _ = swap(mut s, window)
+    }
+    changed
+}
+
+pub struct State {
+    pub turn: Option<str> = .None
+    pub held: bool = false
+    pub for_main: Vec<(Option<mrow.actions.Cmd>, Option<str>)> = []
+    pub raise_main: bool = false
+}
+
+pub struct Stage {
+    pub selected: Option<str> = .None
+    pub popup: Option<mrow.menus.Popup> = .None
+    pub review_panel: Option<str> = .None
+    pub reviewer_picker: Option<str> = .None
+    pub manage: mrow.manage.State = mrow.manage.State {}
+    pub reviewer_removing: Option<str> = .None
+    pub people_filter: str = ""
+    pub people_pick: u64 = 0
+    pub lightbox: mrow.lightbox.State = mrow.lightbox.State {}
+    pub palette: mrow.palette.State = mrow.palette.State {}
+    pub find: Option<mrow.detail.find.State> = .None
+    pub focused_log: Option<(str,ui.Id,f32)> = .None
+    pub destination: Option<mrow.detail.destination.Pending> = .None
+    pub jump: Option<mrow.detail.Jump> = .None
+    pub hover: mrow.hover.State = mrow.hover.State {}
+    pub tips: kit.Tips = kit.Tips {}
+    pub snooze_date: mrow.snooze_date.State = mrow.snooze_date.State {}
+    pub toasts: mrow.toasts.State = mrow.toasts.State {}
+    pub copied: Option<(str, u64)> = .None
+    pub settings_open: bool = false
+    pub inbox_open: bool = false
+    pub whats_new: Option<mrow.whats_new.State> = .None
+    pub insights: Option<mrow.insights.State> = .None
+    pub ask_visible: bool = false
+    pub into_view: bool = false
+    pub pages: mrow.detail.State = mrow.detail.State {}
+    pub spies: Map<str, mrow.detail.Spy> = Map.new<str, mrow.detail.Spy>()
+    pub review_history: mrow.detail.history.State = mrow.detail.history.State {}
+    pub kit_diff: mrow.detail.kit_diff.State = mrow.detail.kit_diff.State {}
+}
+
+pub fn swap(mut s: mrow.App, window: u64) -> bool {
+    if window == mrow.MAIN { return true }
+    let .Some(i) = s.seats.find_index({ seat => seat.id == window }) else { return false }
+    let stage = std.mem.replace(mut s.seats[i].stage, Stage {})
+    std.mem.swap(mut s.store.selected_id, mut stage.selected)
+    std.mem.swap(mut s.popup, mut stage.popup)
+    std.mem.swap(mut s.review_panel, mut stage.review_panel)
+    std.mem.swap(mut s.reviewer_picker, mut stage.reviewer_picker)
+    std.mem.swap(mut s.manage, mut stage.manage)
+    std.mem.swap(mut s.reviewer_removing, mut stage.reviewer_removing)
+    std.mem.swap(mut s.people_filter, mut stage.people_filter)
+    std.mem.swap(mut s.people_pick, mut stage.people_pick)
+    std.mem.swap(mut s.lightbox, mut stage.lightbox)
+    std.mem.swap(mut s.palette, mut stage.palette)
+    std.mem.swap(mut s.find, mut stage.find)
+    std.mem.swap(mut s.focused_log, mut stage.focused_log)
+    std.mem.swap(mut s.detail_destination, mut stage.destination)
+    std.mem.swap(mut s.pending_jump, mut stage.jump)
+    std.mem.swap(mut s.hover, mut stage.hover)
+    std.mem.swap(mut s.tips, mut stage.tips)
+    std.mem.swap(mut s.snooze_date, mut stage.snooze_date)
+    std.mem.swap(mut s.toasts, mut stage.toasts)
+    std.mem.swap(mut s.copied, mut stage.copied)
+    std.mem.swap(mut s.settings_open, mut stage.settings_open)
+    std.mem.swap(mut s.inbox_open, mut stage.inbox_open)
+    std.mem.swap(mut s.whats_new, mut stage.whats_new)
+    std.mem.swap(mut s.insights, mut stage.insights)
+    std.mem.swap(mut s.ask_visible, mut stage.ask_visible)
+    std.mem.swap(mut s.store.into_view, mut stage.into_view)
+    std.mem.swap(mut s.pages, mut stage.pages)
+    std.mem.swap(mut s.spies, mut stage.spies)
+    std.mem.swap(mut s.review_history, mut stage.review_history)
+    std.mem.swap(mut s.kit_diff, mut stage.kit_diff)
+    if s.windows.turn is .Some(own) {
+        let snoozed = !s.windows.held && s.store.hold_of(own).is_some()
+        if stage.selected is .Some(other) && other != own && !snoozed {
+            s.store.selected_id = .Some(other.clone())
+            s.store.into_view = true
+            s.windows.raise_main = true
+        }
+        stage.selected = .Some(own.clone())
+        s.windows.turn = .None
+    } else {
+        s.windows.turn = s.store.selected_id.clone()
+        s.windows.held = s.store.selected_id is .Some(id) && s.store.hold_of(id).is_some()
+    }
+    s.seats[i].stage = move stage
+    true
+}
+
+@derive(Copy)
+pub enum Msg { ShowInMain, Refresh, Close }
+
+pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    match m {
+        .ShowInMain => if app.windows.turn is .Some(id) {
+            app.windows.for_main.push((.None, .Some(id.clone())))
+            app.windows.raise_main = true
+        }
+        .Refresh => mrow.actions.dispatch(mut app, .Refresh, mut fx)
+        .Close => fx.push(.Close(fx.window))
+    }
+}
+
+pub fn title_of(item: data.MergeRequest) -> str { "${item.full_reference()} — ${item.title}" }
+
+priv fn header(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>, p: kit.Pal) {
+    let w = layout.window
+    let pad = v.style(ui.Style { pad: ui.Insets { left: kit.TRAFFIC_LIGHTS_WIDTH + 6.0, right: kit.GUTTER } })
+    v.row("header", ui.Box { h: .Fixed(kit.HEADER_HEIGHT), align: .Center, gap: 2.0, style: pad }) { mut v =>
+        if app.store.selected() is .Some(item) {
+            v.stack("request", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center }) { mut v => kit.icon(mut v, "glyph", kit.icons.PULL, 12.0, p.secondary) }
+            v.spacer("gap", .Fixed(4.0), .Hug)
+            v.row("window-title", ui.Box { w: .Fill, align: .Center }) { mut v =>
+                // The window already announces the full reference and title.
+                v.decorative()
+                kit.label(mut v, "reference", item.full_reference(), kit.mono(12.0, kit.MEDIUM), p.text)
+                kit.line(mut v, "title", "  ${item.title}", kit.sans(13.0, kit.REGULAR), p.secondary, .Fill)
+            }
+        } else if app.seats.find_index({ seat => seat.id == w }) is .Some(i) {
+            kit.line(mut v, "window-title", app.seats[i].title, kit.sans(13.0, kit.REGULAR), p.tertiary, .Fill)
+            v.decorative()
+        }
+        mrow.read_only.badge(app, layout, p, mut v)
+        kit.chrome_button(mut v, p, "refresh", kit.ChromeButton { icon: .Some(kit.icons.REFRESH), title: "Refresh",
+            keys_said: mrow.actions.keys_label(app, .Refresh), enabled: !app.store.is_loading, spinning: app.store.is_loading && !app.reduced },
+            mrow.Msg.Windows(w, .Refresh))
+        let keys = mrow.actions.keys_for(app, .Refresh)
+        if app.mac_keys && !std.os.macos() { keys = mrow.actions.on_a_mac(keys) }
+        kit.tip(mut v, app.tips, "Refresh", mrow.actions.caps(keys, app.mac_keys)) { move act => mrow.Msg.Frame(w, .Tip(move act)) }
+        kit.chrome_button(mut v, p, "show-in-main", kit.ChromeButton { icon: .Some(kit.icons.SIDEBAR), icon_size: 15.0,
+            title: "Show in Main Window", enabled: app.store.selected().is_some() }, mrow.Msg.Windows(w, .ShowInMain))
+        kit.tip(mut v, app.tips, "Show in Main Window", []) { move act => mrow.Msg.Frame(w, .Tip(move act)) }
+    }
+    mrow.frame.drag_header(mut v, w)
+}
+
+pub fn view(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) {
+    let p = kit.pal_for(app.dark, if app.dark { app.store.prefs.dark_theme } else { app.store.prefs.light_theme })
+    let wrap = v.style(ui.Style { pad: ui.Insets { left: kit.GUTTER, right: kit.GUTTER, bottom: kit.GUTTER } })
+    let card = v.style(ui.Style { bg: .Some(p.paper), border_w: 1.0, border: .Some(p.line), radius: kit.CARD_RADIUS, clip_children: true })
+    v.col("panes", ui.Box { h: .Fill }) { mut v =>
+        header(app, layout, mut v, p)
+        v.row("card-wrap", ui.Box { h: .Fill, style: wrap }) { mut v =>
+            v.col("card", ui.Box { h: .Fill, style: card }) { mut v =>
+                if app.store.selected().is_some() { mrow.detail.view(app, layout, mut v) }
+                else {
+                    v.col("gone", ui.Box { h: .Fill, align: .Center, gap: 10.0 }) { mut v =>
+                        v.spacer("above", .Hug, .Fill)
+                        kit.label(mut v, "title", "This ${app.store.noun()} has left your lists", kit.serif(22.0, kit.SEMIBOLD), p.text)
+                        kit.label(mut v, "why", "It was merged or closed, or it’s no longer waiting on you.", kit.sans(13.0, kit.REGULAR), p.secondary)
+                        v.col("act", ui.Box { w: .Hug, pad: ui.Insets { top: 6.0 } }) { mut v =>
+                            kit.action_button(mut v, p, "close-window", kit.ActionButton { title: "Close Window" }, mrow.Msg.Windows(layout.window, .Close))
+                            let keys = mrow.actions.keys_for(app, .CloseTab)
+                            if app.mac_keys && !std.os.macos() { keys = mrow.actions.on_a_mac(keys) }
+                            let caps = mrow.actions.caps(keys, app.mac_keys)
+                            if !caps.is_empty() { kit.tip(mut v, app.tips, "Close Window", caps) { move act => mrow.Msg.Frame(layout.window, .Tip(move act)) } }
+                        }
+                        v.spacer("below", .Hug, .Fill)
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn on_screen(app: mrow.App) -> Vec<str> {
+    let ids: Vec<str> = []
+    if app.windows.turn.is_some() {
+        if app.seats.find_index({ seat => seat.key == "review:${app.windows.turn.clone() ?? ""}" }) is .Some(i) &&
+            app.seats[i].stage.selected is .Some(id) { ids.push(id.clone()) }
+    } else if app.store.selected_id is .Some(id) { ids.push(id.clone()) }
+    for id in app.store.windowed { if !ids.contains(id) { ids.push(id.clone()) } }
+    ids
+}

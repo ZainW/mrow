@@ -1,7 +1,7 @@
 # Mrow
 
 `apps/desktop` is the app: Rust drawn with Anomaly's Rune, for macOS and Linux. `apps/web` is its
-TanStack Start site (pnpm).
+TanStack Start site (pnpm). `apps/blood` is the app again in Blood, an experiment: read its README first.
 
 ## Checks
 
@@ -19,7 +19,7 @@ TanStack Start site (pnpm).
 - Release only when I ask, and read the `release` skill (`apps/desktop/.claude/skills/release`)
   first. Don't deploy the site by hand: its download links name a version that may not exist yet.
 - Commit titles are the changelog. `feat:`, `fix:` and `perf:` reach the people who use the app, so
-  write those for them; `(web)` and the other kinds stay out.
+  write those for them; `(web)`, `(blood)` and the other kinds stay out.
 - With All accounts on, `store.forge` isn't the forge of the request on show. Act through the
   request: `item.kind()`, `item.cli()`, `me_of(item.kind())`.
 - `store::Reversal` (Undo) is only for what's kept on this device, never for something a forge heard.

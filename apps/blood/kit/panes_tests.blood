@@ -1,0 +1,180 @@
+namespace kit.tests
+
+struct Shell {
+    side: kit.Pane = kit.Pane.new(280.0, 240.0, 520.0, 280.0)
+    ask: kit.Pane = kit.Pane.new(360.0, 300.0, 600.0, 360.0)
+    saved: u64 = 0
+    strip: kit.TabStrip = kit.TabStrip {}
+    count: u64 = 3
+    open: u64 = 0
+    closed: u64 = kit.NO_ROW
+    focus: ui.Id = ui.Id.none()
+}
+
+@derive(Copy)
+enum ShellMsg { Side(kit.PaneAct), Ask(kit.PaneAct), Tab(kit.TabAct) }
+
+fn shell_tabs(n: u64) -> Vec<kit.Tab> {
+    [kit.Tab { lead: "!${200 + i}", title: "Batch the ledger export by account", unread: i == 2 } for i in 0u64..n]
+}
+
+fn shell_draw(s: Shell, mut v: ui.View<ShellMsg>) {
+    let p = kit.Pal.new(true)
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let items = shell_tabs(s.count)
+        kit.tabs(mut v, p, "tabs", s.strip, items, s.open, p.paper, kit.TabsLook {}) { a => ShellMsg.Tab(a) }
+        v.row("panes", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.spacer("side", .Fixed(s.side.width), .Fill)
+            kit.divider(mut v, p, "side-edge", s.side, "Sidebar width", "") { a => ShellMsg.Side(a) }
+            v.spacer("card", .Fill, .Fill)
+            kit.divider(mut v, p, "ask-edge", s.ask, "Ask width", "") { a => ShellMsg.Ask(a) }
+            v.spacer("ask", .Fixed(s.ask.width), .Fill)
+        }
+    }
+}
+
+fn shell_on(mut s: Shell, move m: ShellMsg, move c: ui.Cmds<ShellMsg>) -> ui.Cmds<ShellMsg> {
+    match move m {
+        .Side(a) => { if s.side.apply(a, false) { s.saved += 1 } }
+        .Ask(a) => { if s.ask.apply(a, true) { s.saved += 1 } }
+        .Tab(a) => {
+            match a {
+                .Open { ix } => {
+                    s.open = ix
+                    s.strip.reveal(ix, s.count, 0.0)
+                }
+                .Close { ix } => { s.closed = ix }
+                .Focus { to } => {
+                    s.focus = to
+                    c.focus(to)
+                }
+                _ => { let _ = s.strip.apply(a) }
+            }
+        }
+    }
+    move c
+}
+
+fn shell_settle(mut w: ui.Scene<ShellMsg>, mut s: Shell) {
+    w.invalidate()
+    for _ in 0u64..4 {
+        let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, shell_draw)
+        w.input_with(mut s, .Tick { now_ns: w.now_ns }, shell_draw, shell_on)
+    }
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, shell_draw)
+}
+
+fn shell_open(n: u64) -> (ui.Scene<ShellMsg>, Shell) {
+    let w = ui.Scene.open<ShellMsg>(512, 1200.0, 600.0)
+    w.prefer(.Instant)
+    let s = Shell { count: n }
+    shell_settle(mut w, mut s)
+    (move w, move s)
+}
+
+fn pane_edge(name: str) -> ui.Id { ui.key("root").child("panes").child(name) }
+
+test "a divider drags its pane within its range, and a double-click puts it back" {
+    let (w, s) = shell_open(3)
+    let .Some(r) = w.rect_of(pane_edge("side-edge")) else { assert false; return }
+    assert r.x == 280.0 && r.w == 8.0
+    let x = r.x + 4.0
+    let y: f32 = 300.0
+    w.input_with(mut s, .Move { x, y }, shell_draw, shell_on)
+    assert s.side.over && !s.side.held
+    w.input_with(mut s, .Down { x, y }, shell_draw, shell_on)
+    w.input_with(mut s, .Move { x: x + 1.0, y }, shell_draw, shell_on)
+    assert s.side.held && s.side.width == 280.0
+    w.input_with(mut s, .Move { x: x + 40.0, y }, shell_draw, shell_on)
+    assert s.side.width == 320.0 && s.saved == 0
+    w.input_with(mut s, .Move { x: 20.0, y }, shell_draw, shell_on)
+    assert s.side.width == 240.0
+    w.input_with(mut s, .Move { x: x + 60.0, y }, shell_draw, shell_on)
+    w.input_with(mut s, .Up { x: x + 60.0, y }, shell_draw, shell_on)
+    assert s.side.width == 340.0 && !s.side.held && s.saved == 1
+    shell_settle(mut w, mut s)
+    let .Some(a) = w.rect_of(pane_edge("ask-edge")) else { assert false; return }
+    w.input_with(mut s, .Down { x: a.x + 4.0, y }, shell_draw, shell_on)
+    w.input_with(mut s, .Move { x: a.x - 46.0, y }, shell_draw, shell_on)
+    w.input_with(mut s, .Up { x: a.x - 46.0, y }, shell_draw, shell_on)
+    assert s.ask.width == 410.0 && s.saved == 2
+    assert s.ask.apply(kit.PaneAct.Grab { x: 0.0, twice: true }, true) && s.ask.width == 360.0
+}
+
+test "the arrows step a divider, and it says its width" {
+    let (w, s) = shell_open(3)
+    let id = pane_edge("side-edge")
+    assert w.a11y.speak(id).starts_with("Sidebar width") && w.a11y.speak(id).contains("280 points wide")
+    w.input_with(mut s, .Focus { id }, shell_draw, shell_on)
+    assert s.side.focused
+    w.input_with(mut s, .Key { key: .Right }, shell_draw, shell_on)
+    assert s.side.width == 288.0 && s.saved == 1
+    w.input_with(mut s, .Key { key: .Left, mods: ui.Mods { shift: true } }, shell_draw, shell_on)
+    assert s.side.width == 256.0
+    w.input_with(mut s, .Key { key: .End }, shell_draw, shell_on)
+    assert s.side.width == 520.0
+    w.input_with(mut s, .Key { key: .Home }, shell_draw, shell_on)
+    assert s.side.width == 240.0
+    w.input_with(mut s, .Focus { id: pane_edge("ask-edge") }, shell_draw, shell_on)
+    assert !s.side.focused && s.ask.focused
+    w.input_with(mut s, .Key { key: .Left }, shell_draw, shell_on)
+    assert s.ask.width == 368.0
+}
+
+fn strip_id() -> ui.Id { ui.key("root").child("tabs") }
+
+fn tab_w(w: ui.Scene<ShellMsg>, ix: u64) -> f32 {
+    let .Some(r) = w.rect_of(kit.tab_id(strip_id(), ix)) else { return -1.0 }
+    r.w
+}
+
+test "tabs open on a press, say where they stand, and the arrows move among them" {
+    let (w, s) = shell_open(3)
+    assert s.strip.room == 1200.0
+    assert tab_w(w, 0) > 88.0 && tab_w(w, 0) <= 238.0
+    let said = w.a11y.speak(kit.tab_id(strip_id(), 1))
+    assert said.starts_with("!201 Batch the ledger export") && said.contains("2 of 3") && !said.contains("selected")
+    assert w.a11y.speak(kit.tab_id(strip_id(), 0)).contains("selected")
+    assert w.a11y.speak(kit.tab_id(strip_id(), 2)).contains("Unread")
+    let .Some(r) = w.rect_of(kit.tab_id(strip_id(), 1)) else { assert false; return }
+    w.input_with(mut s, .Move { x: r.x + 100.0, y: r.y + 14.0 }, shell_draw, shell_on)
+    w.input_with(mut s, .Down { x: r.x + 100.0, y: r.y + 14.0 }, shell_draw, shell_on)
+    w.input_with(mut s, .Up { x: r.x + 100.0, y: r.y + 14.0 }, shell_draw, shell_on)
+    assert s.open == 1
+    assert w.focused().is_none()
+    w.input_with(mut s, .Focus { id: kit.tab_id(strip_id(), 1) }, shell_draw, shell_on)
+    w.input_with(mut s, .Key { key: .Right }, shell_draw, shell_on)
+    assert s.focus == kit.tab_id(strip_id(), 2) && s.open == 1
+    w.input_with(mut s, .Key { key: .Home }, shell_draw, shell_on)
+    assert s.focus == kit.tab_id(strip_id(), 0)
+    shell_settle(mut w, mut s)
+    let close = kit.tab_id(strip_id(), 1).child("close-at").child("close")
+    let .Some(c) = w.rect_of(close) else { assert false; return }
+    w.input_with(mut s, .Down { x: c.x + 8.0, y: c.y + 8.0 }, shell_draw, shell_on)
+    w.input_with(mut s, .Up { x: c.x + 8.0, y: c.y + 8.0 }, shell_draw, shell_on)
+    assert s.closed == 1 && s.open == 1
+}
+
+test "tabs squeeze to fit, and scroll when they can't" {
+    let (w, s) = shell_open(8)
+    let each = tab_w(w, 0)
+    assert each < 238.0 && each >= 88.0 && tab_w(w, 7) == each
+    assert each * 8.0 + 7.0 * 3.0 <= 1200.0 && each * 8.0 + 7.0 * 3.0 > 1200.0 - 8.0
+    let (w2, s2) = shell_open(20)
+    assert tab_w(w2, 0) == 88.0 && w2.rect_of(kit.tab_id(strip_id(), 0).child("label").child("title")) is .None
+    assert w2.rect_of(kit.tab_id(strip_id(), 19)) is .Some(far) && far.x > 1200.0
+    assert w2.rect_of(strip_id().child("fades").child("l")) is .None && w2.rect_of(strip_id().child("fades").child("r")) is .Some(_)
+    w2.input_with(mut s2, .Wheel { x: 300.0, y: 14.0, dy: 0.0, dx: 100.0 }, shell_draw, shell_on)
+    shell_settle(mut w2, mut s2)
+    assert s2.strip.scroll == 100.0
+    let lane = strip_id().child("clip").child("lane")
+    let .Some(cut) = w2.rect_of(lane.index(1)) else { assert false; return }
+    assert cut.x == 0.0 && cut.w == 79.0 && w2.rect_of(lane.index(0)) is .Some(gone) && gone.w == 0.0
+    assert w2.rect_of(strip_id().child("fades").child("l")) is .Some(_)
+    s2.strip.reveal(19, 20, 0.0)
+    assert s2.strip.scroll == 617.0
+    w2.input_with(mut s2, .Wheel { x: 300.0, y: 14.0, dy: 5000.0 }, shell_draw, shell_on)
+    assert s2.strip.scroll == 617.0
+    s2.strip.reveal(0, 20, 0.0)
+    assert s2.strip.scroll == 0.0
+}

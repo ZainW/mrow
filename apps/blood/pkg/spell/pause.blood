@@ -1,0 +1,60 @@
+namespace spell
+
+priv const INITIAL_SELECTION: (u64,u64) = (0,0)
+
+pub struct Watch {
+    field: Option<str> = .None
+    text: u64 = 0
+    selection: (u64,u64) = INITIAL_SELECTION
+    deadline: Option<f64> = .None
+    pending: bool = false
+    arrived: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub struct Tick { pub wake: Option<f64>, pub redraw: bool }
+
+pub fn Watch.waiting_for(w: Watch, field: str, selection: (u64,u64)) -> Option<u64> {
+    if selection.0 == selection.1 && w.deadline.is_some() && w.field is .Some(name) && name == field {
+        return .Some(w.selection.1)
+    }
+    .None
+}
+
+pub fn Watch.observe(mut w: Watch, field: str, text: str, selection: (u64,u64), now: f64) -> Option<u64> {
+    let revision = std.Hash.hash(text)
+    let same = w.field is .Some(name) && name == field
+    if !same {
+        w.field = .Some(field.clone())
+        w.deadline = .None
+        w.pending = false
+        w.arrived = false
+    } else if w.text != revision {
+        let due = now + 1.0
+        w.pending = due.is_finite()
+        w.deadline = if w.pending { .Some(due) } else { .None }
+    } else if w.selection != selection {
+        w.deadline = .None
+        w.pending = false
+    }
+    w.text = revision
+    w.selection = selection
+    w.waiting_for(field,selection)
+}
+
+pub fn Watch.arrival(mut w: Watch) { w.arrived = true }
+
+pub fn Watch.tick(mut w: Watch, now: f64) -> Tick {
+    let fresh = w.arrived
+    w.arrived = false
+    if now.is_finite() && w.deadline is .Some(due) {
+        let pending = w.pending
+        w.pending = false
+        if now >= due {
+            w.deadline = .None
+            return Tick { wake: .None, redraw: true }
+        }
+        if pending { return Tick { wake: .Some(due), redraw: fresh } }
+    }
+    Tick { wake: .None, redraw: fresh }
+}

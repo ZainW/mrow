@@ -1,0 +1,104 @@
+namespace ask
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Roster {
+    pub models: Vec<ask.model.AgentModel> = []
+    pub fetched: f64 = 0.0
+    pub model: str = ""
+    pub recent: Vec<str> = []
+    pub efforts: Map<str, ask.model.EffortOptions> = Map.new<str, ask.model.EffortOptions>()
+    pub chosen_efforts: Map<str, str> = Map.new<str, str>()
+}
+
+pub struct Catalog {
+    pub loading: bool = false
+    pub error: Option<str> = .None
+    pub generation: u64 = 0
+    pub active: Option<u64> = .None
+    pub session: str = ""
+    pub describing: Option<str> = .None
+    pub retried: bool = false
+}
+
+pub fn Roster.load(agent: AgentKind, prefs: data.Prefs) -> Roster {
+    let r = Roster {}
+    if prefs.ask_rosters.get_view(agent.raw()) is .Some(v) && (try std.json.decode<Roster>(v.encode())) is .Ok(saved) {
+        r = saved
+    } else if agent == .Cursor {
+        for v in prefs.ask_models {
+            if (try std.json.decode<ask.model.AgentModel>(v.encode())) is .Ok(model) { r.models.push(model) }
+        }
+        r.fetched = prefs.ask_models_fetched
+        r.model = ask.model.AgentModel.base(prefs.ask_model).clone()
+        r.recent = prefs.ask_recent_models.clone()
+        r.chosen_efforts = prefs.ask_efforts.clone()
+        for (name, value) in prefs.ask_effort_options.entries() {
+            if (try std.json.decode<ask.model.EffortOptions>(value.encode())) is .Ok(o) { r.efforts.insert(name.clone(), o) }
+        }
+    }
+    if agent == .Cursor && r.models.any({ m => m.id.contains("[") }) { r.models = [] }
+    if r.models.is_empty() { r.fetched = 0.0 }
+    if r.model.is_empty() { r.model = agent.default_model() }
+    if agent == .Cursor && r.chosen_efforts.is_empty() { r.chosen_efforts.insert(agent.default_model(), "medium") }
+    r
+}
+
+pub fn Roster.chosen_model(r: Roster) -> Option<view ask.model.AgentModel> from { r } {
+    for i in 0..r.models.len() { if r.models[i].id == r.model { return .Some(r.models[i]) } }
+    .None
+}
+
+pub fn Roster.effort(r: Roster, model: str) -> Option<ask.model.EffortOption> {
+    let options = r.efforts.get_view(model)?
+    if r.chosen_efforts.get_view(model) is .Some(value) && options.option(value) is .Some(o) { return .Some(o) }
+    options.option(options.current)
+}
+
+pub fn Roster.keep_models(mut r: Roster, config: ask.model.Config, now: f64) {
+    if !config.models.is_empty() {
+        r.models = config.models.clone()
+        r.fetched = now
+    }
+}
+
+pub fn Roster.absorb(mut r: Roster, config: ask.model.Config) -> bool {
+    if config.current is .Some(id) {
+        let adopt = r.model.is_empty() && r.models.any({ m => m.id == id })
+        if !adopt && r.efforts.get_view(id) is .Some(previous) && previous == config.effort { return false }
+        if adopt { r.model = id.clone() }
+        r.efforts.insert(id.clone(), config.effort.clone())
+        return true
+    }
+    false
+}
+
+pub fn Roster.pick(mut r: Roster, model: str) {
+    r.model = model.clone()
+    let recent: Vec<str> = [model.clone()]
+    for id in r.recent {
+        if id != model { recent.push(id.clone()) }
+        if recent.len() == 4 { break }
+    }
+    r.recent = recent
+}
+
+pub struct ModelChoice {
+    pub model: str
+    pub known: bool
+    pub effort: Option<ask.model.EffortOptions>
+    pub chosen: Option<str>
+}
+
+pub fn Roster.choice(r: Roster) -> ModelChoice {
+    .{ model: r.model.clone(), known: r.chosen_model().is_some(), effort: r.efforts.get_cloned(r.model), chosen: r.chosen_efforts.get_cloned(r.model) }
+}
+
+pub fn ModelChoice.setting(r: ModelChoice, config: ask.model.Config, model: bool) -> Option<Command> {
+    let current = config.current == .Some(r.model.clone())
+    if model && !current && r.known { return .Some(.Set(config.model_id.clone(), r.model.clone())) }
+    let value = r.chosen.clone()?
+    let e = if current { config.effort.clone() } else { r.effort.clone()? }
+    if e.current == value || e.option(value).is_none() { return .None }
+    .Some(.Set(e.config_id.clone(), value.clone()))
+}

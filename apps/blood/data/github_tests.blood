@@ -1,0 +1,930 @@
+namespace data.github
+
+priv bundle Offline = { std.sys.Clock.Fixed, std.tasks.PoolTasks }
+
+priv const UNKNOWN_ID: str = "gh: Field 'fullDatabaseId' doesn't exist on type 'PullRequestReviewComment'"
+
+priv fn graphql(query: str, args: str) -> data.cli.Asked {
+    data.cli.Asked { name: "gh", on: .Some(""), said: "api graphql -f query=$query $args" }
+}
+
+priv const OK: str = r#"{"data":{}}"#
+priv const NO_PENDING: str = r#"{"data":{"node":{"reviews":{"nodes":[]}}}}"#
+priv const ON_A: str = r#"{"data":{"node":{"reviews":{"nodes":[{"id":"PRR_1","commit":{"oid":"a"}}]}}}}"#
+priv const LOOK_UP: str = r"query($id: ID!) { node(id: $id) { ... on PullRequest { reviews(states: PENDING, first: 1) { nodes { id commit { oid } } } } } }"
+priv const SUBMIT: str = r"mutation($review: ID!, $event: PullRequestReviewEvent!, $body: String) {
+                submitPullRequestReview(input: { pullRequestReviewId: $review, event: $event, body: $body }) { clientMutationId }
+            }"
+
+test "github names the commit of an approval and of nothing else" {
+    assert review_of(.Approve, "", .Some("abc")).encode() == r#"{"commit_id":"abc","event":"APPROVE"}"#
+    assert review_of(.Approve, "Nice", .Some("abc")).encode() == r#"{"body":"Nice","commit_id":"abc","event":"APPROVE"}"#
+    assert review_of(.Comment, "Hm", .Some("abc")).encode() == r#"{"body":"Hm","event":"COMMENT"}"#
+    assert head_moved("Unprocessable Entity: commit_id is not part of the pull request (HTTP 422)")
+    assert !head_moved("Bad credentials (HTTP 401)")
+    assert data.Forge.Gitlab.head_moved("HTTP 409") && !data.Forge.Github.head_moved("HTTP 409")
+    let item = pull(PULL)?
+    let tape = data.cli.Tape.new([
+        data.cli.Reply.ok("api user", r#"{"login":"me"}"#),
+        data.cli.Reply.ok("reviews?per_page", r#"[{"id":1,"state":"APPROVED","user":{"login":"me"}},{"id":2,"state":"APPROVED","user":{"login":"ME"}},{"id":3,"state":"APPROVED","user":{"login":"ann"}}]"#),
+        data.cli.Reply.ok("api -X", "{}"),
+    ])
+    defer Shared.release_mutex(move tape)
+    provide { Offline, data.Cli.Tape(tape) } {
+        approve(item, "abc")?
+        unapprove(item)?
+    }
+    let calls = data.cli.heard(tape)
+    assert calls.len() == 4
+    assert calls[0] == rest("POST", "pulls/7/reviews", r#"{"commit_id":"abc","event":"APPROVE"}"#)
+    assert calls[3] == rest("PUT", "pulls/7/reviews/2/dismissals", r#"{"event":"DISMISS","message":"Approval revoked."}"#)
+}
+
+test "a comment or a request for changes goes before the changes load" {
+    let item = pull(PULL)?
+    item.iid = "42"
+    for verdict in [data.Verdict.Comment, data.Verdict.RequestChanges] {
+        let tape = data.cli.Tape.new([data.cli.Reply.ok("reviews(states: PENDING", NO_PENDING), data.cli.Reply.ok("/reviews", "{}")])
+        defer Shared.release_mutex(move tape)
+        provide { Offline, data.Cli.Tape(tape) } {
+            item.forge.submit_review(item, verdict, "A thought.", .None)?
+        }
+        let event: str = if verdict == .Comment { "COMMENT" } else { "REQUEST_CHANGES" }
+        assert data.cli.heard(tape) == [graphql(LOOK_UP, "-f id=PR_1"), rest("POST", "pulls/42/reviews", "{\"body\":\"A thought.\",\"event\":\"$event\"}")]
+    }
+}
+
+test "a pending review started on another commit is never submitted as an approval" {
+    let item = pull(PULL)?
+    item.iid = "42"
+    let tape = data.cli.Tape.new([data.cli.Reply.ok("reviews(states: PENDING", ON_A), data.cli.Reply.ok("submitPullRequestReview", OK)])
+    defer Shared.release_mutex(move tape)
+    provide { Offline, data.Cli.Tape(tape) } {
+        let result = try item.forge.submit_review(item, .Approve, "Looks right.", .Some("b"))
+        assert result.err() == .Some(data.Stopped.whole(PENDING_ELSEWHERE.clone()))
+        assert data.cli.heard(tape) == [graphql(LOOK_UP, "-f id=PR_1")]
+        assert data.review.pending_elsewhere(.Github).ends_with("then approve the pull request.")
+        item.forge.submit_review(item, .Comment, "Looks right.", .None)?
+    }
+    let calls = data.cli.heard(tape)
+    assert calls.len() == 3
+    assert calls[2] == graphql(SUBMIT, "-f body=Looks right. -f event=COMMENT -f review=PRR_1")
+    let fresh = data.cli.Tape.new([data.cli.Reply.ok("reviews(states: PENDING", NO_PENDING), data.cli.Reply.ok("/reviews", "{}")])
+    defer Shared.release_mutex(move fresh)
+    provide { Offline, data.Cli.Tape(fresh) } { item.forge.submit_review(item, .Approve, "", .Some("b"))? }
+    assert data.cli.heard(fresh) == [graphql(LOOK_UP, "-f id=PR_1"), rest("POST", "pulls/42/reviews", r#"{"commit_id":"b","event":"APPROVE"}"#)]
+}
+
+test "a pending review on the commit read is submitted as the approval" {
+    let item = pull(PULL)?
+    let tape = data.cli.Tape.new([data.cli.Reply.ok("reviews(states: PENDING", ON_A), data.cli.Reply.ok("submitPullRequestReview", OK)])
+    defer Shared.release_mutex(move tape)
+    provide { Offline, data.Cli.Tape(tape) } {
+        item.forge.submit_review(item, .Approve, "  Looks right. \n", .Some("a"))?
+        item.forge.submit_review(item, .Approve, "  ", .Some("a"))?
+    }
+    assert data.cli.heard(tape) == [
+        graphql(LOOK_UP, "-f id=PR_1"), graphql(SUBMIT, "-f body=Looks right. -f event=APPROVE -f review=PRR_1"),
+        graphql(LOOK_UP, "-f id=PR_1"), graphql(SUBMIT, "-f event=APPROVE -f review=PRR_1"),
+    ]
+}
+
+test "a summary of nothing but unicode spaces is no summary" {
+    let item = pull(PULL)?
+    item.iid = "42"
+    for blank in ["\u{a0}", "\u{3000}", " \u{2003}\n"] {
+        let tape = data.cli.Tape.new([data.cli.Reply.ok("reviews(states: PENDING", NO_PENDING), data.cli.Reply.ok("/reviews", "{}")])
+        defer Shared.release_mutex(move tape)
+        provide { Offline, data.Cli.Tape(tape) } { item.forge.submit_review(item, .Approve, blank, .Some("b"))? }
+        assert data.cli.heard(tape) == [graphql(LOOK_UP, "-f id=PR_1"), rest("POST", "pulls/42/reviews", r#"{"commit_id":"b","event":"APPROVE"}"#)]
+    }
+}
+
+test "a failed submission on github publishes none of the review" {
+    let item = pull(PULL)?
+    let tape = data.cli.Tape.new([data.cli.Reply.ok("reviews(states: PENDING", ON_A), data.cli.Reply.err("submitPullRequestReview", "gh: HTTP 502")])
+    defer Shared.release_mutex(move tape)
+    provide { Offline, data.Cli.Tape(tape) } {
+        let result = try item.forge.submit_review(item, .Approve, "Looks right.", .Some("a"))
+        assert result.err() == .Some(data.Stopped.whole("gh: HTTP 502"))
+    }
+    assert data.cli.heard(tape) == [graphql(LOOK_UP, "-f id=PR_1"), graphql(SUBMIT, "-f body=Looks right. -f event=APPROVE -f review=PRR_1")]
+}
+
+test "github keeps reviewers who reviewed" {
+    let item = data.samples.request("1")
+    item.forge = .Gitlab
+    let asked = data.Reviewer { person: data.Person.new("sam", "Sam"), state: .Unreviewed, approved: false, kind: .Person }
+    let done = data.Reviewer { person: data.Person.new("maya", "Maya"), state: .Approved, approved: true, kind: .Person }
+    assert data.mine.can_remove(item, asked) && data.mine.can_remove(item, done)
+    item.forge = .Github
+    assert data.mine.can_remove(item, asked)
+    assert !data.mine.can_remove(item, done)
+}
+
+test "a team is asked and withdrawn as a team" {
+    let team: str = r#"{"reviewers":[],"team_reviewers":["core"]}"#
+    let person: str = r#"{"reviewers":["maya"]}"#
+    assert reviewer_request("core", true).encode() == team
+    assert reviewer_request("maya", false).encode() == person
+    let item = pull(PULL)?
+    let path: str = "pulls/7/requested_reviewers"
+    let tape = data.cli.Tape.new([data.cli.Reply.ok(path, "{}")])
+    defer Shared.release_mutex(move tape)
+    provide { Offline, data.Cli.Tape(tape) } {
+        add_reviewer(item, "maya")?
+        remove_reviewer(item, item.reviewers[0])?
+        ask_again(item, item.reviewers[1])?
+        ask_again(item, item.reviewers[2])?
+        let err = (try remove_reviewer(item, item.reviewers[2])).err()
+        assert err == .Some(data.Failed.new("bob already reviewed it, and GitHub keeps everyone who reviewed on the list."))
+    }
+    assert data.cli.heard(tape) == [
+        rest("POST", path, person), rest("DELETE", path, r#"{"reviewers":["me"]}"#),
+        rest("DELETE", path, team), rest("POST", path, team), rest("POST", path, r#"{"reviewers":["bob"]}"#),
+    ]
+}
+
+test "github sends only the requested pull and branch changes" {
+    let item = pull(PULL)?
+    let tape = data.cli.Tape.new([data.cli.Reply.ok("api ", OK)])
+    defer Shared.release_mutex(move tape)
+    provide { Offline, data.Cli.Tape(tape) } {
+        merge(item, "abc")?
+        item.merge_method = .Some("squash")
+        merge(item, "abc")?
+        set_auto_merge(item, .Some("abc"))?
+        set_auto_merge(item, .None)?
+        mark_ready(item)?
+        retarget(item, "new/main")?
+        update_branch(item)?
+        set_open(item, false)?
+        set_open(item, true)?
+        edit(item, .Some("title"), .None)?
+        edit(item, .None, .Some(""))?
+        edit(item, .Some("title"), .Some("body\n\"quoted\""))?
+    }
+    assert data.cli.heard(tape) == [
+        rest("PUT", "pulls/7/merge", r#"{"merge_method":"merge","sha":"abc"}"#),
+        rest("PUT", "pulls/7/merge", r#"{"merge_method":"squash","sha":"abc"}"#),
+        graphql(r"mutation($id: ID!, $head: GitObjectID!) { enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: SQUASH, expectedHeadOid: $head }) { clientMutationId } }", "-f head=abc -f id=PR_1"),
+        graphql(r"mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }", "-f id=PR_1"),
+        graphql(r"mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { clientMutationId } }", "-f id=PR_1"),
+        rest("PATCH", "pulls/7", r#"{"base":"new/main"}"#),
+        rest("PUT", "pulls/7/update-branch", "{}"),
+        rest("PATCH", "pulls/7", r#"{"state":"closed"}"#),
+        rest("PATCH", "pulls/7", r#"{"state":"open"}"#),
+        rest("PATCH", "pulls/7", r#"{"title":"title"}"#),
+        rest("PATCH", "pulls/7", r#"{"body":""}"#),
+        rest("PATCH", "pulls/7", r#"{"body":"body\n\"quoted\"","title":"title"}"#),
+    ]
+}
+
+priv const START: str = r"mutation($pull: ID!) {
+    addPullRequestReview(input: { pullRequestId: $pull }) { pullRequestReview { id } }
+}"
+priv const HOLD: str = r"mutation($review: ID!, $thread: ID!, $body: String!) {
+    addPullRequestReviewThreadReply(input: { pullRequestReviewId: $review, pullRequestReviewThreadId: $thread, body: $body }) {
+        comment { id fullDatabaseId }
+    }
+}"
+
+test "github opens a review without submitting it then replies by review and thread id" {
+    assert database_id(.Str("3123456789")) == .Some(3_123_456_789)
+    assert database_id(std.json.Value.from_i64(3_123_456_789)) == .Some(3_123_456_789)
+    let item = pull(PULL)?
+    let thread = data.Discussion { id: "rc-10", individual_note: false, notes: [], node_id: .Some("T_1") }
+    let tape = data.cli.Tape.new([
+        data.cli.Reply.ok("reviews(states: PENDING", NO_PENDING),
+        data.cli.Reply.ok("addPullRequestReview(input:", r#"{"data":{"addPullRequestReview":{"pullRequestReview":{"id":"R_1"}}}}"#),
+        data.cli.Reply.ok("addPullRequestReviewThreadReply", r#"{"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"C_9","fullDatabaseId":"3123456789"}}}}"#),
+    ])
+    defer Shared.release_mutex(move tape)
+    provide { Offline, data.Cli.Tape(tape) } {
+        assert draft_reply(item, thread, "Once is enough.")? == data.Drafted { id: 3_123_456_789, node: .Some("C_9") }
+    }
+    assert data.cli.heard(tape) == [
+        graphql(LOOK_UP, "-f id=PR_1"), graphql(START, "-f pull=PR_1"), graphql(HOLD, "-f body=Once is enough. -f review=R_1 -f thread=T_1"),
+    ]
+}
+
+test "an older github still holds a reply" {
+    let item = pull(PULL)?
+    let thread = data.Discussion { id: "t", individual_note: false, notes: [], node_id: .Some("T_1") }
+    let args: str = "-f body=Once is enough. -f review=R_1 -f thread=T_1"
+    for older in [true, false] {
+        let host: str = if older { "ghe.older.example" } else { "ghe.down.example" }
+        item.host = .Some(host.clone())
+        let tape = data.cli.Tape.new([
+            data.cli.Reply.err("fullDatabaseId", if older { UNKNOWN_ID } else { "gh: HTTP 502" }),
+            data.cli.Reply.ok("addPullRequestReviewThreadReply", r#"{"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"C_9","databaseId":9}}}}"#),
+            data.cli.Reply.ok("reviews(states: PENDING", r#"{"data":{"node":{"reviews":{"nodes":[{"id":"R_1"}]}}}}"#),
+        ])
+        defer Shared.release_mutex(move tape)
+        provide { Offline, data.Cli.Tape(tape) } {
+            let held = try draft_reply(item, thread, "Once is enough.")
+            if older { assert held == .Ok(data.Drafted { id: 9, node: .Some("C_9") }) }
+            else { assert held == .Err(data.Failed.new("gh: HTTP 502")) }
+        }
+        let calls: Vec<data.cli.Asked> = [graphql(LOOK_UP, "-f id=PR_1"), graphql(HOLD, args)]
+        if older { calls.push(graphql(HOLD.replace("fullDatabaseId", "databaseId"), args)) }
+        for i in 0..calls.len() {
+            calls[i].on = item.host.clone()
+            calls[i].said = calls[i].said.replace("api graphql", "api --hostname $host graphql")
+        }
+        assert data.cli.heard(tape) == calls
+    }
+}
+
+test "github addresses each kind of comment by its thread" {
+    let item = pull(PULL)?
+    let reviews = std.json.decode<Vec<GhReview>>(r#"[{"id":300,"body":"Ship it.","user":{"login":"me"},"state":"APPROVED","submitted_at":"2026-01-03T00:00:00Z"}]"#)?
+    let issue = std.json.decode<Vec<GhComment>>(r#"[{"id":40,"body":"Thanks!","user":{"login":"me"},"created_at":"2026-01-01T00:00:00Z"}]"#)?
+    let lines = std.json.decode<Vec<GhComment>>(GH_LINES)?
+    let threads = threads_of(issue, lines, reviews, [], .None, [])
+    assert threads.len() == 3
+    assert threads[0].id == "ic-40" && threads[1].id == "rc-10" && threads[2].id == "rv-300"
+    let summary = threads[2].clone()
+    assert !item.forge.deletes_note(summary)
+    assert item.forge.deletes_note(threads[0]) && item.forge.deletes_note(threads[1])
+    assert item.forge.written(summary, summary.notes[0]) == data.Written { verdict: "**Approved**\n\n", text: "Ship it." }
+    let tape = data.cli.Tape.new([data.cli.Reply.ok("api ", OK)])
+    defer Shared.release_mutex(move tape)
+    provide { Offline, data.Cli.Tape(tape) } {
+        for thread in threads { edit_note(item, thread, thread.notes[0], "Edit")? }
+        delete_note(item, threads[0], threads[0].notes[0])?
+        delete_note(item, threads[1], threads[1].notes[0])?
+        assert (try delete_note(item, summary, summary.notes[0])).err() == .Some(data.Failed.new("GitHub can’t delete a review’s summary. Edit it instead."))
+        comment(item, "General")?
+        reply(item, threads[0], "Conversation")?
+        reply(item, threads[1], "Line")?
+        threads[1].node_id = .Some("T_1")
+        set_resolved(item, threads[1], true)?
+        set_resolved(item, threads[1], false)?
+        let held = std.json.decode<Vec<GhComment>>(GH_PENDING)?
+        let draft = threads_of([], [], [], [], .Some(200), held)
+        edit_draft(item, draft[0].notes[0], "Still held")?
+        delete_draft(item, draft[0].notes[0])?
+    }
+    assert data.cli.heard(tape) == [
+        rest("PATCH", "issues/comments/40", r#"{"body":"Edit"}"#),
+        rest("PATCH", "pulls/comments/10", r#"{"body":"Edit"}"#),
+        rest("PUT", "pulls/7/reviews/300", r#"{"body":"Edit"}"#),
+        data.cli.Asked { name: "gh", on: .Some(""), said: "api -X DELETE repos/acme/web/issues/comments/40" },
+        data.cli.Asked { name: "gh", on: .Some(""), said: "api -X DELETE repos/acme/web/pulls/comments/10" },
+        rest("POST", "issues/7/comments", r#"{"body":"General"}"#),
+        rest("POST", "issues/7/comments", r#"{"body":"Conversation"}"#),
+        rest("POST", "pulls/7/comments/10/replies", r#"{"body":"Line"}"#),
+        graphql(r"mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { clientMutationId } }", "-f id=T_1"),
+        graphql(r"mutation($id: ID!) { unresolveReviewThread(input: { threadId: $id }) { clientMutationId } }", "-f id=T_1"),
+        graphql(r"mutation($id: ID!, $body: String!) { updatePullRequestReviewComment(input: { pullRequestReviewCommentId: $id, body: $body }) { clientMutationId } }", "-f body=Still held -f id=PRRC_21"),
+        graphql(r"mutation($id: ID!) { deletePullRequestReviewComment(input: { id: $id }) { clientMutationId } }", "-f id=PRRC_21"),
+    ]
+}
+
+priv fn hunk() -> data.FileDiff {
+    let diff: str = "@@ -10,3 +10,4 @@ fn a() {\n ten\n-eleven\n+ELEVEN\n+eleven and a half\n twelve\n"
+    data.FileDiff { old_path: "src/a.rs", new_path: "src/a.rs", diff }.prepared()
+}
+
+test "github takes the first line and its side beside the last" {
+    let item = pull(PULL)?
+    let file = hunk()
+    let refs = data.DiffRefs { base_sha: "base", start_sha: "start", head_sha: "head" }
+    let right = data.CommentRange { first: file.lines[3].clone(), old_side: false }
+    let left = data.CommentRange { first: file.lines[1].clone(), old_side: true }
+    let tape = data.cli.Tape.new([data.cli.Reply.ok("api -X POST", "{}")])
+    defer Shared.release_mutex(move tape)
+    provide { Offline, data.Cli.Tape(tape) } {
+        comment_on_line(item, file, file.lines[5], .None, refs, "Why?")?
+        comment_on_line(item, file, file.lines[5], .Some(right), refs, "Why?")?
+        comment_on_line(item, file, file.lines[2], .Some(left.clone()), refs, "Why?")?
+        comment_on_line(item, file, file.lines[5], .Some(left), refs, "Why?")?
+        let err = (try comment_on_line(item, file, file.lines[0], .None, refs, "Why?")).err()
+        assert err == .Some(data.Failed.new("GitHub can’t place a comment on that line."))
+    }
+    assert data.cli.heard(tape) == [
+        rest("POST", "pulls/7/comments", r#"{"body":"Why?","commit_id":"head","line":13,"path":"src/a.rs","side":"RIGHT"}"#),
+        rest("POST", "pulls/7/comments", r#"{"body":"Why?","commit_id":"head","line":13,"path":"src/a.rs","side":"RIGHT","start_line":11,"start_side":"RIGHT"}"#),
+        rest("POST", "pulls/7/comments", r#"{"body":"Why?","commit_id":"head","line":11,"path":"src/a.rs","side":"LEFT","start_line":10,"start_side":"LEFT"}"#),
+        rest("POST", "pulls/7/comments", r#"{"body":"Why?","commit_id":"head","line":12,"path":"src/a.rs","side":"LEFT","start_line":10,"start_side":"LEFT"}"#),
+    ]
+}
+
+test "a comment held in a github review says its first line too" {
+    let item = pull(PULL)?
+    let file = hunk()
+    let refs = data.DiffRefs { base_sha: "base", start_sha: "start", head_sha: "head" }
+    for pending in [true, false] {
+        let tape = data.cli.Tape.new([
+            data.cli.Reply.ok("reviews(states: PENDING", if pending { ON_A } else { NO_PENDING }),
+            data.cli.Reply.ok("addPullRequestReview", OK),
+        ])
+        defer Shared.release_mutex(move tape)
+        provide { Offline, data.Cli.Tape(tape) } {
+            draft_on_line(item, file, file.lines[5], .None, refs, "Why?")?
+            let left = data.CommentRange { first: file.lines[1].clone(), old_side: true }
+            draft_on_line(item, file, file.lines[5], .Some(left), refs, "Why?")?
+        }
+        let calls = data.cli.heard(tape)
+        assert calls.len() == 4 && calls[0] == graphql(LOOK_UP, "-f id=PR_1") && calls[2] == calls[0]
+        if pending {
+            assert calls[1] == graphql(r"mutation($review: ID!, $path: String!, $line: Int!, $side: DiffSide!, $body: String!) {
+                addPullRequestReviewThread(input: { pullRequestReviewId: $review, path: $path, line: $line, side: $side, body: $body }) { clientMutationId }
+            }", "-f body=Why? -f path=src/a.rs -f review=PRR_1 -f side=RIGHT -F line=13")
+            assert calls[3] == graphql(r"mutation($review: ID!, $path: String!, $line: Int!, $side: DiffSide!, $body: String!, $startLine: Int!, $startSide: DiffSide!) {
+                addPullRequestReviewThread(input: { pullRequestReviewId: $review, path: $path, line: $line, side: $side, body: $body, startLine: $startLine, startSide: $startSide }) { clientMutationId }
+            }", "-f body=Why? -f path=src/a.rs -f review=PRR_1 -f side=LEFT -f startSide=LEFT -F line=12 -F startLine=10")
+        } else {
+            assert calls[1] == graphql(r"mutation($pull: ID!, $commit: GitObjectID!, $path: String!, $line: Int!, $side: DiffSide!, $body: String!) {
+                addPullRequestReview(input: { pullRequestId: $pull, commitOID: $commit, threads: [{ path: $path, line: $line, side: $side, body: $body }] }) { clientMutationId }
+            }", "-f body=Why? -f commit=head -f path=src/a.rs -f pull=PR_1 -f side=RIGHT -F line=13")
+            assert calls[3] == graphql(r"mutation($pull: ID!, $commit: GitObjectID!, $path: String!, $line: Int!, $side: DiffSide!, $body: String!, $startLine: Int!, $startSide: DiffSide!) {
+                addPullRequestReview(input: { pullRequestId: $pull, commitOID: $commit, threads: [{ path: $path, line: $line, side: $side, body: $body, startLine: $startLine, startSide: $startSide }] }) { clientMutationId }
+            }", "-f body=Why? -f commit=head -f path=src/a.rs -f pull=PR_1 -f side=LEFT -f startSide=LEFT -F line=12 -F startLine=10")
+        }
+    }
+}
+
+test "an older github still says which threads are resolved" {
+    let item = pull(PULL)?
+    item.host = .Some("ghe.old.example")
+    item.iid = "42"
+    let tape = data.cli.Tape.new([
+        data.cli.Reply.err("fullDatabaseId", UNKNOWN_ID),
+        data.cli.Reply.ok("reviewThreads", r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"T_1","isResolved":true,"comments":{"nodes":[{"databaseId":77}]}}]}}}}}"#),
+        data.cli.Reply.ok("issues/42/comments", "[]"),
+        data.cli.Reply.ok("pulls/42/comments", r#"[{"id":77,"body":"Twice?","user":{"login":"mara"},"created_at":"2026-03-01T09:00:00Z","path":"src/a.rs","line":3,"side":"RIGHT","node_id":"C_77"}]"#),
+        data.cli.Reply.ok("pulls/42/reviews", "[]"),
+    ])
+    defer Shared.release_mutex(move tape)
+    provide { Offline, data.Cli.Tape(tape) } {
+        let count: u64 = 0
+        for round in 0..2 {
+            let found = item.forge.discussions(item)?
+            assert !found.pending_review && found.threads.len() == 1
+            assert found.threads[0].notes[0].body == "Twice?"
+            assert found.threads[0].node_id == .Some("T_1") && found.threads[0].notes[0].resolved == .Some(true)
+            let calls = data.cli.heard(tape)
+            let queries: u64 = 0
+            for i in count..calls.len() {
+                assert calls[i].on == item.host
+                if calls[i].said.contains("reviewThreads") { queries += 1 }
+            }
+            assert queries == (if round == 0 { 2 } else { 1 })
+            count = calls.len()
+        }
+    }
+}
+
+test "github pending review comments land in place and threads keep their node" {
+    let tape = data.cli.Tape.new([
+        data.cli.Reply.ok("reviewThreads", r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_1","isResolved":true,"comments":{"nodes":[{"fullDatabaseId":"10"}]}}]}}}}}"#),
+        data.cli.Reply.ok("issues/7/comments", "[]"),
+        data.cli.Reply.ok("pulls/7/comments", GH_LINES),
+        data.cli.Reply.ok("pulls/7/reviews/200/comments", GH_PENDING),
+        data.cli.Reply.ok("pulls/7/reviews", GH_REVIEWS),
+    ])
+    defer Shared.release_mutex(move tape)
+    let result = provide { Offline, data.Cli.Tape(tape) } { discussions(pull(PULL)?)? }
+    assert result.pending_review
+    let threads = result.threads
+    assert threads.len() == 2
+    assert threads[0].id == "rc-10" && threads[0].node_id == .Some("PRRT_1")
+    assert threads[0].notes.len() == 3
+    for i in 0..2 { assert !threads[0].notes[i].pending && threads[0].notes[i].resolved == .Some(true) }
+    let held = threads[0].notes[2].clone()
+    assert held.pending && held.node_id == .Some("PRRC_21") && held.author.username == "me"
+    assert threads[1].id == "pc-22" && threads[1].notes[0].pending
+    assert threads[1].position() is .Some(p) && p.new_line == .None && p.old_line == .Some(3)
+}
+
+test "a github thread on several lines reads its range" {
+    let lines = std.json.decode<Vec<GhComment>>(r#"[
+      {"id":10,"body":"These?","user":{"login":"ann"},"created_at":"2026-01-01T00:00:00Z","path":"a.rs","start_line":3,"start_side":"RIGHT","line":5,"side":"RIGHT","node_id":"PRRC_10"},
+      {"id":11,"body":"And these.","user":{"login":"ann"},"created_at":"2026-01-01T01:00:00Z","path":"a.rs","start_line":7,"start_side":"LEFT","line":8,"side":"LEFT","node_id":"PRRC_11"},
+      {"id":12,"body":"Just this.","user":{"login":"ann"},"created_at":"2026-01-01T02:00:00Z","path":"a.rs","start_line":null,"start_side":null,"line":9,"side":"RIGHT","node_id":"PRRC_12"},
+      {"id":13,"body":"Long gone.","user":{"login":"ann"},"created_at":"2026-01-01T03:00:00Z","path":"a.rs","start_line":null,"original_start_line":20,"start_side":"RIGHT",
+       "line":null,"original_line":22,"side":"RIGHT","original_commit_id":"old","node_id":"PRRC_13"}]"#)?
+    let threads = threads_of([], lines, [], [], .None, [])
+    let read: Vec<Option<data.Lines>> = []
+    for thread in threads { read.push((thread.position() ?? data.Position {}).lines()) }
+    assert read == [.Some(data.Lines { old_side: false, first: 3, last: 5 }), .Some(data.Lines { old_side: true, first: 7, last: 8 }), .None,
+                    .Some(data.Lines { old_side: false, first: 20, last: 22 })]
+    assert threads[1].position() is .Some(p) && p.old_line == .Some(8) && p.new_line == .None
+    assert threads[3].position() is .Some(pos) && pos.head_sha == .Some("old")
+}
+
+test "github filters open pulls by owner qualified head or base" {
+    let item = pull(PULL)?
+    item.project_path = "fieldnotes/ledger"
+    let below: str = "repos/fieldnotes/ledger/pulls?state=open&per_page=100&head=fieldnotes%3Aexports%2Fv2%2Bcsv"
+    assert stack_path(item, .Below, "exports/v2+csv") == below
+    assert stack_path(item, .Above, "exports/v2+csv") == "repos/fieldnotes/ledger/pulls?state=open&per_page=100&base=exports%2Fv2%2Bcsv"
+    let tape = data.cli.Tape.new([data.cli.Reply.ok(below, r#"[{"number":7,"title":"Export rows","html_url":"https://github.com/fieldnotes/ledger/pull/7",
+        "state":"open","draft":false,"head":{"ref":"exports/v2+csv","repo":{"id":3}},
+        "base":{"ref":"main","repo":{"id":3}}}]"#)])
+    defer Shared.release_mutex(move tape)
+    provide { Offline, data.Cli.Tape(tape) } {
+        let items = stack_parts(item, .Below, "exports/v2+csv")?
+        assert items[0].iid == "7"
+        assert items[0].source == "exports/v2+csv"
+        assert items[0].target == "main"
+        assert items[0].source_in_project == .Some(true)
+        assert items[0].state == "opened" && !items[0].draft
+        assert items[0].state_label() == "Open"
+    }
+}
+
+test "github commits and their files decode" {
+    let commits = commit_list(GITHUB_COMMITS)?
+    assert commits.len() == 2
+    assert commits[0].title == "feat: batch the export"
+    assert commits[0].body == "Pulls rows from the replica."
+    assert commits[0].author.username == "maya.lind"
+    assert commits[0].author.avatar_url == .Some("https://example.com/a.png")
+    assert commits[1].author.name == "Tomás Varga"
+    let files = commit_files(GITHUB_COMMIT)?
+    assert files.len() == 2
+    assert files[0].added == 2 && files[0].removed == 1
+    assert files[1].too_large
+    commits[0].set_files(files)
+    assert commits[0].added == 2 && commits[0].removed == 1
+}
+
+test "a commit whose files fail keeps its place" {
+    let tape = data.cli.Tape.new([
+        data.cli.Reply.ok("pulls/7/commits?per_page=100&page=1", GITHUB_COMMITS),
+        data.cli.Reply.ok("repos/acme/web/commits/1111111", r#"{"files":[{"filename":"a.rs","changes":1,"status":"added","patch":"+a"}]}"#),
+        data.cli.Reply.err("repos/acme/web/commits/2222222", "HTTP 502"),
+    ])
+    defer Shared.release_mutex(move tape)
+    let cache = data.commits.Cache.new()
+    let item = pull(PULL)?
+    provide { Offline, data.Crawl.Only(1), data.Cli.Tape(tape) } {
+        let commits = cache.fill(item.forge.commits(item, cache.shas(), 1)?) ?? []
+        assert commits.len() == 2
+        assert commits[0].files_read == .Whole && commits[0].files.len() == 1
+        assert commits[1].files_read == .Failed("HTTP 502") && commits[1].files.is_empty()
+        assert cache.get(commits[0].sha).is_some()
+        assert cache.get(commits[1].sha).is_none()
+    }
+}
+
+test "github is asked for a files raw bytes with its slashes kept" {
+    let sha: str = "6ffcdaf4da01c0de5a57e1c9b1e7b3a2d4c5e6f7"
+    let forge = data.Forge.Github
+    assert forge.file_args("northwind/atlas", "assets/logo.png", sha) == ["-H", "Accept: application/vnd.github.raw", "repos/northwind/atlas/contents/assets/logo.png?ref=$sha"]
+    assert forge.file_args("northwind/atlas", "docs/screen shots/état #1+2.png", sha) == ["-H", "Accept: application/vnd.github.raw", "repos/northwind/atlas/contents/docs/screen%20shots/%C3%A9tat%20%231%2B2.png?ref=$sha"]
+    assert forge.file_args("a/b", "x.svg", "feature/logo&x=#1") == ["-H", "Accept: application/vnd.github.raw", "repos/a/b/contents/x.svg?ref=feature%2Flogo%26x%3D%231"]
+    let item = pull(PULL)?
+    let tape = data.cli.Tape.new([data.cli.Reply.ok("contents/logo.png?ref=a", "a\0b")])
+    defer Shared.release_mutex(move tape)
+    provide { Offline, data.Cli.Tape(tape) } {
+        assert forge.file_bytes(item.tool(), item.project_path, "logo.png", "a", 3)? == .Some(std.bytes.of_str("a\0b"))
+        assert forge.file_bytes(item.tool(), item.project_path, "logo.png", "a", 2)? == .None
+        assert (try forge.file_at(item, "logo.png", "a")) == .Err(data.Failed.new("It’s a binary file."))
+    }
+}
+
+priv const REFS: str = r#"{"base":{"sha":"aaa"},"head":{"sha":"bbb"}}"#
+
+test "a github diff keeps its files when neither read of the head worked" {
+    let item = pull(PULL)?
+    let files: str = r#"[
+        {"filename":"new","previous_filename":"old","status":"renamed","changes":0},
+        {"filename":"added","status":"added","changes":1,"patch":"@@ -0,0 +1 @@\n+hi"},
+        {"filename":"gone","status":"removed","changes":1}
+    ]"#
+    let tape = data.cli.Tape.new([
+        data.cli.Reply.ok("pulls/7/files?per_page=100&page=1", files),
+        data.cli.Reply.err("pulls/7", "gh: HTTP 502"),
+    ])
+    defer Shared.release_mutex(move tape)
+    let result = provide { Offline, data.Cli.Tape(tape) } { diffs(item)? }
+    assert result.refs.is_none() && result.files.len() == 3
+    assert result.files[0].renamed_file && result.files[0].old_path == "old" && result.files[0].new_path == "new" && !result.files[0].too_large
+    assert result.files[1].new_file && result.files[1].added == 1
+    assert result.files[2].deleted_file && result.files[2].too_large
+    let calls = data.cli.heard(tape)
+    assert calls.len() == 3 && calls[0] == calls[2]
+    assert calls[0].said == "api repos/acme/web/pulls/7" && calls[1].said == "api repos/acme/web/pulls/7/files?per_page=100&page=1"
+}
+
+test "the largest signed hunk offset still decodes in a github patch" {
+    let files = commit_files(r#"{"files":[{"filename":"a","status":"modified","changes":2,
+        "patch":"@@ -9223372036854775807 +9223372036854775807 @@\n+x\n-y\n z\n@@ -9223372036854775807 +9223372036854775807 @@\n a\n b"}]}"#)?
+    let lines = files[0].lines
+    assert lines[1].new_number == .Some(std.i64.MAX) && lines[2].old_number == .Some(std.i64.MAX)
+    assert lines[3].new_number == .Some(std.i64.MIN) && lines[3].old_number == .Some(std.i64.MIN)
+    assert lines[6].new_number == .Some(std.i64.MIN) && lines[6].old_number == .Some(std.i64.MIN)
+}
+
+test "github reads at most 3000 pull files and probes for a 501st commit file" {
+    let item = pull(PULL)?
+    let rows: Vec<str> = []
+    for i in 0..100 { rows.push("{\"filename\":\"file$i\",\"status\":\"modified\",\"changes\":0}") }
+    let page = "[${std.text.join(rows, ",")}]"
+    let tape = data.cli.Tape.new([
+        data.cli.Reply.ok("pulls/7/files?per_page=100", page),
+        data.cli.Reply.ok("pulls/7", REFS),
+        data.cli.Reply.ok("commits/bbb?per_page=100", "{\"files\":$page}"),
+        data.cli.Reply.ok("commits/bbb?per_page=1&page=501", "{\"files\":[${rows[0]}]}"),
+    ])
+    defer Shared.release_mutex(move tape)
+    provide { Offline, data.Cli.Tape(tape) } {
+        let batch = diffs(item)?
+        assert batch.refs == .Some(data.DiffRefs { base_sha: "aaa", start_sha: "aaa", head_sha: "bbb" })
+        assert batch.files.len() == 3_000
+        let one = files_of_commit(item, "bbb")?
+        assert one.files.len() == 500 && one.capped
+    }
+    let calls = data.cli.heard(tape)
+    assert calls.len() == 38
+    for page in 1..=30 { assert calls[page].said == "api repos/acme/web/pulls/7/files?per_page=100&page=$page" }
+    for page in 1..=5 { assert calls[31 + page].said == "api repos/acme/web/commits/bbb?per_page=100&page=$page" }
+    assert calls[37].said == "api repos/acme/web/commits/bbb?per_page=1&page=501"
+}
+
+test "github keeps posted comments without resolution data and reports a pending read failure" {
+    let item = pull(PULL)?
+    for pending in [false, true] {
+        let tape = data.cli.Tape.new([
+            data.cli.Reply.err("reviewThreads", "gh: HTTP 502"),
+            data.cli.Reply.ok("issues/7/comments", "[]"),
+            data.cli.Reply.ok("pulls/7/comments", GH_LINES),
+            data.cli.Reply.err("pulls/7/reviews/200/comments", "Couldn’t load the pending review."),
+            data.cli.Reply.ok("pulls/7/reviews", if pending { GH_REVIEWS } else { "[]" }),
+        ])
+        defer Shared.release_mutex(move tape)
+        provide { Offline, data.Cli.Tape(tape) } {
+            if pending {
+                assert (try discussions(item)).err() == .Some(data.Failed.new("Couldn’t load the pending review."))
+            } else {
+                let result = discussions(item)?
+                assert !result.pending_review && result.threads.len() == 1
+                let thread = result.threads[0].clone()
+                assert thread.node_id.is_none() && thread.notes.len() == 3
+                for n in thread.notes { assert n.resolvable == .Some(false) && n.resolved.is_none() && !n.pending }
+            }
+        }
+        assert data.cli.heard(tape).len() == (if pending { 5 } else { 4 })
+    }
+}
+
+test "github checks without a start come first and ties go by id" {
+    let runs = std.json.decode<Vec<CheckRun>>(r#"[
+        {"id":4,"name":"compile","status":"completed","started_at":"2026-01-03T00:00:00Z"},
+        {"id":3,"name":"test","status":"completed","started_at":"2026-01-03T00:00:00Z"},
+        {"id":2,"name":"lint","status":"queued"},
+        {"id":1,"name":"format","status":"queued","started_at":null}
+    ]"#)?
+    let list = check_jobs(runs)
+    assert list.len() == 4
+    for i in 0..list.len() { assert list[i].id == i.to_i64() + 1 }
+}
+
+test "github check runs map onto jobs" {
+    let tape = data.cli.Tape.new([
+        data.cli.Reply.ok("api repos/acme/web/pulls/7", REFS),
+        data.cli.Reply.ok("commits/bbb/check-runs?per_page=100&page=1", CHECK_RUNS),
+        data.cli.Reply.ok("actions/jobs/9002/logs", "2026-01-01T10:01:00Z test failed"),
+        data.cli.Reply.ok("actions/jobs/9002/rerun", ""),
+    ])
+    defer Shared.release_mutex(move tape)
+    let item = pull(PULL)?
+    provide { Offline, data.Cli.Tape(tape) } {
+        let list = jobs(item)?
+        let names: Vec<str> = []
+        for j in list { names.push(j.name.clone()) }
+        assert names == ["build", "test (ubuntu)", "lint", "coverage"]
+        assert list[1].id == 9002 && list[1].status == .Failed && list[1].stage == "GitHub Actions"
+        assert list[1].offers_retry() && list[1].has_log
+        assert list[2].status == .Running && !list[2].retryable
+        assert list[3].status == .Failed && !list[3].retryable && !list[3].has_log
+        assert list[3].web_url == "https://ci.example.com/build/77"
+        assert data.PipelineStatus.from_check_run("completed", .Some("cancelled")) == .Canceled
+        assert data.PipelineStatus.from_check_run("completed", .Some("neutral")) == .Skipped
+        assert data.PipelineStatus.from_check_run("queued", .None) == .Pending
+        assert item.forge.job_log(item, list[1])?.lines.plain_text() == "test failed"
+        assert (try retry_job(item, list[3])).err() == .Some(data.Failed.new("Only GitHub Actions jobs can be re-run from here."))
+        retry_job(item, list[1])?
+    }
+    let calls = data.cli.heard(tape)
+    assert calls.len() == 4
+    assert calls[3] == rest("POST", "actions/jobs/9002/rerun", "{}")
+}
+
+priv fn rest(method: str, path: str, input: str) -> data.cli.Asked {
+    data.cli.Asked { name: "gh", on: .Some(""), said: "api -X $method -H Content-Type: application/json --input - repos/acme/web/$path", input: input.clone() }
+}
+
+test "github assignable users become people who can review" {
+    let tape = data.cli.Tape.new([
+        data.cli.Reply.ok("-f search=may", r#"{"data":{"repository":{"assignableUsers":{"nodes":[
+            {"login":"maya","name":"Maya Lindqvist","avatarUrl":"https://avatars.example/maya"},
+            {"login":"octo","name":null,"avatarUrl":null},null]}}}}"#),
+        data.cli.Reply.ok("assignableUsers", r#"{"data":{"repository":null}}"#),
+    ])
+    defer Shared.release_mutex(move tape)
+    provide { Offline, data.Cli.Tape(tape) } {
+        let item = pull(PULL)?
+        let people = find_people(item, " may ")?
+        assert people.len() == 2
+        assert people[0].username == "maya" && people[0].name == "Maya Lindqvist"
+        assert people[1].name == "octo"
+        assert find_people(item, "")?.is_empty()
+    }
+    // `gh` takes the document as `query` and refuses a second, so what I type goes by another name.
+    for call in data.cli.heard(tape) {
+        assert call.said.split("-f query=").len() == 2 && !call.said.contains("$$query")
+    }
+}
+
+priv fn asked(json: str) -> data.ReviewRequests needs { std.tasks.Tasks, std.sys.Clock } fails { data.Failed } {
+    let tape = data.cli.Tape.new([data.cli.Reply.ok("api repos/acme/web/pulls/7", json)])
+    defer Shared.release_mutex(move tape)
+    let item = try { pull(PULL)? } catch { e => fail data.Failed.new("$e") }
+    provide { data.Cli.Tape(tape) } { review_requests(item)? }
+}
+
+test "a hosts word on who is asked decodes" {
+    let empty = data.ReviewRequests { open: true, people: [] }
+    provide { Offline } {
+        assert asked(r#"{"state":"open","requested_reviewers":[],"requested_teams":[]}"#)? == empty
+        assert asked(r#"{"state":"open","requested_reviewers":[],"requested_teams":[{"slug":"core"}]}"#)? == empty
+        assert asked(r#"{"state":"closed","requested_reviewers":[{"login":"sam"}],"requested_teams":[]}"#)? == data.ReviewRequests { open: false, people: ["sam"] }
+        assert (try asked("{}")).is_err()
+    }
+}
+
+priv fn pull(raw: str) -> data.MergeRequest fails { std.json.Bad } { build(std.json.decode<PullNode>(raw)?, "me", false, "") }
+
+test "github pull maps onto the shared model" {
+    let item = pull(PULL)?
+    assert item.my_state == .Unreviewed
+    assert item.short_reference() == "web#7"
+    assert item.forge == .Github
+    assert item.reference() == "#7"
+    let project = item.project_url() ?? ""
+    assert item.web_url.starts_with(project) && project.ends_with("/")
+    assert item.requested_at.rfc3339() == "2026-01-03T01:00:00Z"
+    assert item.was_re_requested()
+    let names: Vec<str> = []
+    for r in item.reviewers { names.push(r.person.username.clone()) }
+    assert names == ["me", "core", "bob"]
+    assert item.pipeline == .Some(.Failed)
+    assert item.merge_status == .Some("need_rebase")
+    assert item.labels[0].color == "#d73a4a"
+    assert item.labels[0].text_color == "#ffffff"
+    assert text_color("fbca04") == "#1f2328"
+}
+
+priv fn reviewed(head: str, reviewed_oid: str, head_date: str) -> data.MergeRequest fails { std.json.Bad } {
+    pull("""
+    {"id":"PR_9","number":9,"title":"t","url":"https://github.com/acme/web/pull/9",
+     "createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-09T00:00:00Z","mergedAt":null,"closedAt":null,
+     "state":"OPEN","isDraft":false,"headRefName":"f","headRefOid":"$head","baseRefName":"main",
+     "additions":1,"deletions":2,"changedFiles":1,
+     "repository":{"nameWithOwner":"acme/web","name":"web"},"author":{"login":"ann","name":"Ann"},
+     "reviewRequests":{"nodes":[]},
+     "latestReviews":{"nodes":[{"state":"CHANGES_REQUESTED","submittedAt":"2026-01-05T00:00:00Z","commit":{"oid":"$reviewed_oid"},"author":{"login":"me"}}]},
+     "commits":{"nodes":[{"commit":{"committedDate":"$head_date"}}]},"timelineItems":{"nodes":[]}}
+    """)?
+}
+
+test "github says commits landed when the head is not what i reviewed" {
+    let pushed = reviewed("bbb", "aaa", "2026-01-07T00:00:00Z")?
+    assert pushed.my_state == .RequestedChanges
+    assert pushed.my_review_at == data.Date.parse("2026-01-05T00:00:00+00:00")
+    assert pushed.pushed_since_review == data.Date.parse("2026-01-07T00:00:00+00:00")
+    assert reviewed("aaa", "aaa", "2026-01-04T00:00:00Z")?.pushed_since_review == .None
+    assert reviewed("bbb", "aaa", "2026-01-02T00:00:00Z")?.pushed_since_review == data.Date.parse("2026-01-09T00:00:00+00:00")
+}
+
+test "a team never gets a star even with a favourites username" {
+    let item = pull(PULL.replace(r#"{"slug":"core","name":"Core"}}]"#, r#"{"slug":"maya","name":"Maya's team"}},{"requestedReviewer":{"login":"maya"}}]"#))?
+    let favourites = data.reviewers.Favourites.new()
+    favourites.toggle(data.Person.new("maya", "Maya"))
+    let stars: Vec<(data.ReviewerKind, Option<bool>)> = []
+    for r in item.reviewers {
+        if r.person.username == "maya" { stars.push((r.kind, favourites.star(r))) }
+    }
+    assert stars.len() == 2
+    assert stars[0].0 == .Team && stars[0].1 == .None
+    assert stars[1].0 == .Person && stars[1].1 == .Some(true)
+}
+
+priv const EMPTY_PAGE: str = r#"{"data":{"viewer":{"login":"me"},"search":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}"#
+
+test "each github search stops at its own page limit" {
+    let page = EMPTY_PAGE.replace(r#""hasNextPage":false"#, r#""hasNextPage":true,"endCursor":"cursor""#)
+    let tape = data.cli.Tape.new([data.cli.Reply.ok("is:pr archived:false", page)])
+    defer Shared.release_mutex(move tape)
+    provide { Offline, data.Cli.Tape(tape) } {
+        let result = queue(14)?
+        assert result.open.is_empty() && result.done.is_empty() && result.mine.is_empty() && result.mine_error.is_none()
+    }
+    let calls = data.cli.heard(tape)
+    assert calls.len() == 13
+    let limits: Vec<(str, u64)> = [("is:open review-requested:", 5), ("is:open reviewed-by:", 3), ("is:closed reviewed-by:", 2),
+                                   ("is:closed review-requested:", 1), ("is:open author:", 2)]
+    for (what, limit) in limits {
+        let count: u64 = 0
+        for call in calls {
+            if call.said.contains(what) {
+                assert call.said.contains("-f after=cursor") == (count > 0)
+                count += 1
+            }
+        }
+        assert count == limit
+    }
+}
+
+test "github checks the pull count only when the commit list could be cut short" {
+    let item = pull(PULL)?
+    let rows: Vec<str> = []
+    for _ in 0..100 { rows.push(r#"{"sha":"a","commit":{"message":"one","author":{"name":"Maya","date":"2026-01-01T00:00:00Z"}}}"#) }
+    let page = "[${std.text.join(rows, ",")}]"
+    for count in [249u64, 250, 251] {
+        let n: u64 = if count == 249 { 49 } else { 50 }
+        let last = "[${std.text.join(rows[..n].to_vec(), ",")}]"
+        let tape = data.cli.Tape.new([
+            data.cli.Reply.ok("/commits?per_page=100&page=3", last),
+            data.cli.Reply.ok("/commits?per_page=100", page),
+            data.cli.Reply.ok("pulls/7", "{\"commits\":$count}"),
+        ])
+        defer Shared.release_mutex(move tape)
+        provide { Offline, data.Cli.Tape(tape) } {
+            let list = list_commits(item)?
+            assert list.commits.len() == (if count == 249 { 249 } else { 250 })
+            if count > 250 { assert list.cut == .Some(.Newest) } else { assert list.cut == .None }
+        }
+        assert data.cli.heard(tape).len() == (if count == 249 { 3 } else { 4 })
+    }
+}
+
+priv fn parse_responses(bytes: [u8]) {
+    if (try from_json<PullNode>(bytes)) is .Ok(node) {
+        let item = build(node, "me", false, "")
+        assert item.forge == .Github
+    }
+    if (try from_json<Vec<GhComment>>(bytes)) is .Ok(comments) {
+        for c in comments {
+            let posted = note(c, .Some(line_position(c)))
+            assert posted.id == c.id && posted.position.is_some()
+        }
+    }
+    if (try from_json<CheckRuns>(bytes)) is .Ok(runs) {
+        let n = runs.check_runs.len()
+        assert check_jobs(runs.check_runs.clone()).len() == n
+    }
+    let _ = try commit_list(bytes)
+    let _ = try commit_files(bytes)
+    let _ = try from_json<Vec<GhReview>>(bytes)
+    let _ = try from_json<Vec<Pull>>(bytes)
+    let _ = try from_json<PeoplePayload>(bytes)
+    let _ = try from_json<SearchPayload>(bytes)
+    let _ = try from_json<ThreadPayload>(bytes)
+    let _ = try from_json<PendingPayload>(bytes)
+    let _ = try from_json<Now>(bytes)
+    let _ = try from_json<Revisions>(bytes)
+}
+
+test "github parsers accept or refuse arbitrary and truncated responses without trapping" (seed: u64, mut t: std.Tape) {
+    parse_responses(t.bytes(512))
+    let fixtures = [PULL, GH_LINES, GH_REVIEWS, GH_PENDING, GITHUB_COMMITS, GITHUB_COMMIT, CHECK_RUNS]
+    let raw = std.bytes.of_str(fixtures[t.pick(7)])
+    let at = t.pick(raw.len())
+    parse_responses(raw[..at])
+    raw[at] = t.pick(256).to_u8()
+    parse_responses(raw)
+    let text = t.utf8(80)
+    let color = text_color(text)
+    assert color == "#1f2328" || color == "#ffffff"
+    let id: i64 = match t.pick(8) { 0 => std.i64.MAX, 1 => std.i64.MIN, _ => t.draw<i64>() }
+    assert database_id(.Str("$id")) == .Some(id)
+    assert database_id(std.json.Value.from_i64(id)) == .Some(id)
+    let patch = std.json.encode("@@ -$id +$id @@\n+$text\n-removed\n context")
+    let files = commit_files("{\"files\":[{\"filename\":\"a\",\"status\":\"modified\",\"changes\":2,\"patch\":$patch}]}")?
+    assert files.len() == 1 && files[0].lines.len() >= 4
+}
+
+priv fn null_fields(mut t: std.Tape, fields: [str]) -> str {
+    let values: Vec<str> = []
+    for i in 0..fields.len() {
+        if t.bool() { values.push(",\"${fields[i]}\":null") }
+    }
+    std.text.join(values, "")
+}
+
+test "github defaults are the same for missing and null optional fields" (seed: u64, mut t: std.Tape) {
+    let optional = null_fields(mut t, [
+        "mergedAt", "closedAt", "headRefOid", "mergeStateStatus", "totalCommentsCount", "body", "headRepository", "author",
+        "reviewRequests", "latestReviews", "labels", "commits", "timelineItems", "reviewThreads", "autoMergeRequest",
+    ])
+    let repo = null_fields(mut t, ["defaultBranchRef", "viewerDefaultMergeMethod"])
+    let raw: str = r#"{"id":"PR_1","number":7,"title":"t","url":"https://github.com/acme/web/pull/7",
+        "createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-03T00:00:00Z","state":"OPEN","isDraft":false,
+        "headRefName":"f","baseRefName":"main","additions":1,"deletions":2,"changedFiles":1,
+        "repository":{"nameWithOwner":"acme/web","name":"web""#
+    let item = pull("$raw$repo}$optional}")?
+    assert item == pull("$raw}}")?
+    assert item.author == data.Person.new("ghost", "Unknown") && item.description == "" && item.comment_count == 0
+    assert item.my_state == .Unknown && item.approved_by.is_empty() && item.reviewers.is_empty() && item.labels.is_empty()
+    assert item.requested_at_is_guess && item.requested_at == item.created_at && item.first_requested_at == item.created_at && item.requested_by.is_none()
+    assert item.pipeline.is_none() && item.merge_status.is_none() && !item.auto_merge && item.unresolved_threads.is_none()
+    let opt = null_fields(mut t, ["body", "user", "path", "line", "original_line", "side", "start_line", "original_start_line", "start_side",
+                                 "original_commit_id", "in_reply_to_id", "pull_request_review_id", "node_id"])
+    let lines = std.json.decode<Vec<GhComment>>("[{\"id\":1,\"created_at\":\"2026-01-01T00:00:00Z\"$opt}]")?
+    let posted = note(lines[0], .Some(line_position(lines[0])))
+    assert posted.body == "" && posted.author == item.author
+    assert posted.position == .Some(data.Position { head_sha: .Some("outdated") })
+    let attrs = null_fields(mut t, ["patch", "previous_filename"])
+    let changes = t.pick(3)
+    let files = commit_files("{\"files\":[{\"filename\":\"f\",\"status\":\"modified\",\"changes\":$changes$attrs}]}")?
+    assert files[0].old_path == "f" && files[0].diff == "" && files[0].too_large == (changes > 0)
+    let fields = null_fields(mut t, ["app", "started_at", "completed_at", "conclusion", "html_url", "details_url"])
+    let checks = std.json.decode<Vec<CheckRun>>("[{\"id\":1,\"name\":\"a\",\"status\":\"queued\"$fields}]")?
+    let mapped = check_jobs(checks)
+    assert mapped[0].stage == "Checks" && mapped[0].web_url == "" && !mapped[0].has_log && !mapped[0].retryable
+}
+
+test "queue skips issues and nulls, deduplicates and keeps reviews when mine fails" {
+    let page = EMPTY_PAGE.replace("[]", "[null,{},$PULL,$PULL]")
+    let tape = data.cli.Tape.new([
+        data.cli.Reply.err("is:open author:@me", "failed"),
+        data.cli.Reply.ok("is:pr archived:false", page),
+    ])
+    defer Shared.release_mutex(move tape)
+    provide { data.Cli.Tape(tape), std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let q = queue(14)?
+        assert q.me == data.Person.new("me", "me")
+        assert q.open == [pull(PULL)?] && q.done == q.open
+        assert q.mine.is_empty() && q.mine_error == .Some("failed")
+    }
+    let calls = data.cli.heard(tape)
+    assert calls.len() == 5
+    for call in calls {
+        assert call.name == "gh" && call.on == .Some("")
+        assert call.said.starts_with(r"api graphql -f query=query($q: String!, $after: String)")
+        assert call.said.contains("viewerDefaultMergeMethod") == call.said.ends_with("is:open author:@me")
+    }
+}
+
+priv const PULL: str = r#"
+  {"id":"PR_1","number":7,"title":"t","url":"https://github.com/acme/web/pull/7",
+   "createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-03T00:00:00Z","mergedAt":null,"closedAt":null,
+   "state":"OPEN","isDraft":false,"headRefName":"f","baseRefName":"main","mergeStateStatus":"BEHIND",
+   "totalCommentsCount":2,"body":"b","additions":1,"deletions":2,"changedFiles":1,
+   "repository":{"nameWithOwner":"acme/web","name":"web"},"author":{"login":"ann","name":"Ann"},
+   "reviewRequests":{"nodes":[{"requestedReviewer":{"login":"me","name":"Me"}},
+                              {"requestedReviewer":{"slug":"core","name":"Core"}}]},
+   "latestReviews":{"nodes":[{"state":"APPROVED","author":{"login":"me"}},
+                             {"state":"CHANGES_REQUESTED","author":{"login":"bob"}}]},
+   "labels":{"nodes":[{"name":"bug","color":"d73a4a"}]},
+   "commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"FAILURE"}}}]},
+   "timelineItems":{"nodes":[{},
+     {"createdAt":"2026-01-01T01:00:00Z","actor":{"login":"ann"},"requestedReviewer":{"login":"me"}},
+     {"createdAt":"2026-01-02T01:00:00Z","actor":{"login":"ann"},"requestedReviewer":{"slug":"core"}},
+     {"createdAt":"2026-01-03T01:00:00Z","actor":{"login":"ann"},"requestedReviewer":{"login":"ME"}}]}}"#
+
+priv const GITHUB_COMMITS: str = r#"[
+  {"sha": "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "commit": {"message": "feat: batch the export\n\nPulls rows from the replica.", "author": {"name": "Maya Lindqvist", "date": "2024-11-13T09:00:00Z"}}, "author": {"login": "maya.lind", "avatar_url": "https://example.com/a.png"}},
+  {"sha": "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "commit": {"message": "test: resume", "author": {"name": "Tomás Varga", "date": "2024-11-14T10:30:00Z"}}, "author": null}
+]"#
+
+priv const GITHUB_COMMIT: str = r#"{"sha": "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "files": [
+  {"filename": "src/export/job.rs", "status": "modified", "changes": 3, "patch": "@@ -1,2 +1,3 @@\n fn a() {}\n-fn b() {}\n+fn b() { 1 }\n+fn c() {}"},
+  {"filename": "Cargo.lock", "status": "modified", "changes": 900}
+]}"#
+
+priv const CHECK_RUNS: str = r#"{"total_count":4,"check_runs":[
+  {"id":9002,"name":"test (ubuntu)","status":"completed","conclusion":"failure",
+   "html_url":"https://github.com/acme/web/actions/runs/1/job/9002","details_url":"https://github.com/acme/web/actions/runs/1/job/9002",
+   "started_at":"2026-01-01T10:01:00Z","completed_at":"2026-01-01T10:04:30Z","app":{"slug":"github-actions","name":"GitHub Actions"}},
+  {"id":9001,"name":"build","status":"completed","conclusion":"success","html_url":"https://github.com/acme/web/actions/runs/1/job/9001",
+   "started_at":"2026-01-01T10:00:00Z","completed_at":"2026-01-01T10:00:50Z","app":{"slug":"github-actions","name":"GitHub Actions"}},
+  {"id":9003,"name":"lint","status":"in_progress","conclusion":null,"html_url":"https://github.com/acme/web/actions/runs/1/job/9003",
+   "started_at":"2026-01-01T10:02:00Z","completed_at":null,"app":{"slug":"github-actions","name":"GitHub Actions"}},
+  {"id":77,"name":"coverage","status":"completed","conclusion":"timed_out","html_url":null,"details_url":"https://ci.example.com/build/77",
+   "started_at":"2026-01-01T10:00:30Z","completed_at":"2026-01-01T10:30:30Z","app":{"slug":"example-ci","name":"Example CI"}}
+]}"#
+
+priv const GH_LINES: str = r#"[
+  {"id":10,"body":"Off by one?","user":{"login":"ann"},"created_at":"2026-01-01T00:00:00Z","path":"a.rs","line":5,"side":"RIGHT",
+   "pull_request_review_id":100,"node_id":"PRRC_10"},
+  {"id":11,"body":"Yes, fixed.","user":{"login":"bob"},"created_at":"2026-01-01T01:00:00Z","path":"a.rs","line":5,"side":"RIGHT",
+   "in_reply_to_id":10,"pull_request_review_id":101,"node_id":"PRRC_11"},
+  {"id":21,"body":"Held reply","user":{"login":"me"},"created_at":"2026-01-02T00:00:00Z","path":"a.rs","line":5,"side":"RIGHT",
+   "in_reply_to_id":10,"pull_request_review_id":200,"node_id":"PRRC_21"}]"#
+
+priv const GH_REVIEWS: str = r#"[
+  {"id":100,"body":"","user":{"login":"ann"},"state":"COMMENTED","submitted_at":"2026-01-01T00:00:00Z"},
+  {"id":200,"body":"","user":{"login":"me"},"state":"PENDING"}]"#
+
+priv const GH_PENDING: str = r#"[
+  {"id":21,"body":"Held reply","user":{"login":"me"},"created_at":"2026-01-02T00:00:00Z","path":"a.rs","line":5,"side":"RIGHT",
+   "in_reply_to_id":10,"pull_request_review_id":200,"node_id":"PRRC_21"},
+  {"id":22,"body":"Held thread","user":{"login":"me"},"created_at":"2026-01-02T00:01:00Z","path":"b.rs","line":3,"side":"LEFT",
+   "pull_request_review_id":200,"node_id":"PRRC_22"}]"#

@@ -1,0 +1,162 @@
+namespace spell
+
+// UAX #29 classes used within a whitespace-delimited token. See unicode.blood.
+priv const LETTER: u32 = 1
+priv const FORMAT: u32 = 2
+priv const KATAKANA: u32 = 3
+priv const MID_LETTER: u32 = 4
+priv const MID_NUM: u32 = 5
+priv const NUMBER: u32 = 6
+priv const CONNECT: u32 = 7
+priv const EXTEND: u32 = 9
+priv const MID_BOTH: u32 = 11
+priv const REGIONAL: u32 = 13
+priv const HEBREW: u32 = 14
+priv const QUOTE: u32 = 15
+priv const DOUBLE_QUOTE: u32 = 16
+priv const ZWJ: u32 = 21
+
+priv fn letter(k: u32) -> bool { k == LETTER || k == HEBREW }
+priv fn extend(k: u32) -> bool { k == EXTEND || k == FORMAT || k == ZWJ }
+priv fn connected(k: u32) -> bool { letter(k) || k == NUMBER || k == CONNECT || k == KATAKANA }
+
+priv fn following(s: str, at: u64) -> u32 {
+    for c in s[at..].chars() {
+        let k = properties(c) & WORD_BREAK
+        if !extend(k) { return k }
+    }
+    0
+}
+
+priv fn segment_end(s: str, start: u64) -> u64 {
+    let first = s.decode_char(start)
+    let prev = properties(first.c) & WORD_BREAK
+    let zwj = prev == ZWJ
+    let i = start + first.len
+    while i < s.len() {
+        let ch = s.decode_char(i)
+        let props = properties(ch.c)
+        let k = props & WORD_BREAK
+        if extend(k) {
+            zwj = k == ZWJ
+            i += ch.len
+            continue
+        }
+        let join = zwj && (props & PICTOGRAPHIC) != 0
+        if letter(prev) || prev == NUMBER {
+            if letter(k) || k == NUMBER || k == CONNECT { join = true }
+            else if k == MID_LETTER || k == MID_NUM || k == MID_BOTH || k == QUOTE || k == DOUBLE_QUOTE {
+                let next = following(s,i+ch.len)
+                let both = k == MID_BOTH || k == QUOTE
+                if letter(prev) && (both || k == MID_LETTER) && letter(next)
+                    || prev == HEBREW && k == DOUBLE_QUOTE && next == HEBREW
+                    || prev == NUMBER && (both || k == MID_NUM) && next == NUMBER {
+                    i += ch.len
+                    zwj = false
+                    continue
+                }
+                if prev == HEBREW && k == QUOTE { join = true }
+            }
+        } else if prev == KATAKANA && (k == KATAKANA || k == CONNECT) || prev == CONNECT && connected(k) { join = true }
+        else if prev == REGIONAL && k == REGIONAL {
+            prev = 0
+            i += ch.len
+            zwj = false
+            continue
+        }
+        if !join { break }
+        prev = k
+        zwj = false
+        i += ch.len
+    }
+    i
+}
+
+priv fn checked(word: str) -> bool {
+    let letters: u64 = 0
+    let first = true
+    for c in word.chars() {
+        let props = properties(c)
+        if props & ALPHABETIC != 0 { letters += 1 }
+        else if c != 39 && c != 0x2019 { return false }
+        if !first && props & UPPERCASE != 0 { return false }
+        first = false
+    }
+    letters >= 2
+}
+
+priv fn code(chunk: str) -> bool {
+    for c in chunk.chars() {
+        if c is '/' | '@' | '`' | '_' | '\\' | '=' | '<' | '>' | '{' | '}' { return true }
+    }
+    chunk.contains("::")
+}
+
+@derive(Copy, Eq)
+pub struct Range { pub start: u64, pub end: u64 }
+
+pub fn words(text: str) -> Vec<Range> {
+    let out: Vec<Range> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let start = i
+        while i < text.len() {
+            let ch = text.decode_char(i)
+            if std.text.is_whitespace(ch.c) { break }
+            i += ch.len
+        }
+        let chunk = text[start..i]
+        if !chunk.is_empty() && !code(chunk) {
+            let at: u64 = 0
+            while at < chunk.len() {
+                let end = segment_end(chunk,at)
+                if checked(chunk[at..end]) { out.push(Range { start:start+at,end:start+end }) }
+                at = end
+            }
+        }
+        if i < text.len() { i += text.decode_char(i).len }
+    }
+    out
+}
+
+pub fn Checker.misspelled(c: Checker, text: str) -> Vec<Range> {
+    if c.loaded.is_empty() { return [] }
+    let out: Vec<Range> = []
+    let known: Map<str,bool> = []
+    for r in words(text) {
+        let word = text[r.start..r.end]
+        if word.len() > MAX_WORD { out.push(r); continue }
+        let good = if known.lookup_str(word) is .Some(hit) { hit } else {
+            let hit = for item in c.loaded { if item.dict.check(word) { break true } } else { false }
+            if known.len() < 8192 { known.put(word.clone(),hit) }
+            hit
+        }
+        if !good { out.push(r) }
+    }
+    out
+}
+
+priv fn checkable(s: str) -> bool {
+    let seen = false
+    for c in s.chars() {
+        if std.text.is_whitespace(c) { seen = false }
+        else if properties(c) & ALPHABETIC != 0 {
+            if seen { return true }
+            seen = true
+        }
+    }
+    false
+}
+
+/// Rune's menu shows at most five distinct alternatives across active languages.
+pub fn Checker.suggest(c: Checker, word: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if !checkable(word) { return out }
+    for item in c.loaded {
+        for s in item.dict.suggest(word) {
+            if s != word && !out.contains(s) { out.push(s.clone()) }
+            if out.len() == 5 { return out }
+        }
+    }
+    out
+}

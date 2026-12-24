@@ -1,0 +1,58 @@
+namespace ui.find_from_tests
+
+@derive(Copy, Eq)
+priv enum Msg {
+    Noop
+}
+
+@derive(Copy)
+priv struct App {
+    backwards: bool = false
+}
+
+priv fn draw(s: App, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { w: .Fixed(200.0), h: .Fixed(200.0) }, |mut v| {
+        let me = v.scope_id()
+        let names = if s.backwards { ["c", "missing", "a", "b"] } else { ["a", "b", "missing", "c"] }
+        let known: u64 = 0
+        for name in names { if v.size_of(me.child(name)) is .Some(sz) && std.f32.abs(sz.h - 10.0) < 0.01 { known += 1 } }
+        v.rect("a", ui.Box { w: .Fixed(50.0), h: .Fixed(10.0) })
+        v.rect("b", ui.Box { w: .Fixed(50.0), h: .Fixed(10.0) })
+        v.rect("c", ui.Box { w: .Fixed(50.0), h: .Fixed(10.0) })
+        if known == 3 { v.text("known", "k", ui.StyleId.none()) }
+    })
+}
+
+priv fn known(w: ui.Scene<Msg>) -> bool { w.slab.shown.find(ui.key("root").child("known")) is .Some(_) }
+
+test "find_from finds a node from anywhere, round the end, and says so when there is none" {
+    let text = ui.OutlineText {}
+    let sh = ui.FakeShell {}
+    let w = ui.Scene.open<Msg>(64u64, 240.0, 240.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(App {}, mut sh, text, draw)
+    let root = ui.key("root")
+    let d: view ui.engine.Decl = w.slab.v.decl
+    let n = d.len()
+    for name in ["a", "b", "c"] {
+        let id = root.child(name)
+        let at = d.find(id)
+        assert at.is_some()
+        for from in 0u64..n + 3 { assert d.find_from(id, from) == at }
+    }
+    for from in 0u64..n + 3 { assert d.find_from(root.child("missing"), from) is .None }
+}
+
+test "sizes asked in the order declared, or against it, are all answered" {
+    let text = ui.OutlineText {}
+    let sh = ui.FakeShell {}
+    for backwards in [false, true] {
+        let app = App { backwards }
+        let w = ui.Scene.open<Msg>(64u64, 240.0, 240.0)
+        w.prefer(.Instant)
+        assert w.step_with(app, mut sh, text, draw) is ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Open }
+        assert w.step_with(app, mut sh, text, draw) is ui.engine.FrameKind.Rebuild { .. }
+        assert known(w)
+        assert w.step_with(app, mut sh, text, draw) is ui.engine.FrameKind.Idle
+    }
+}

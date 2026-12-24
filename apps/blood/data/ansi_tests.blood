@@ -1,0 +1,142 @@
+namespace data.ansi
+
+test "ANSI codes come out of logs" {
+    assert data.strip_ansi("\x1b[1m\x1b[32mok\x1b[0m done") == "ok done"
+    assert data.strip_ansi("\x1b]0;title\x07after") == "after"
+    assert data.strip_ansi("\x1b]8;;https://x\x1b\\link\x1b]8;;\x1b\\") == "link"
+    assert data.strip_ansi("plain → text") == "plain → text"
+}
+
+test "a log keeps its last lines as a terminal shows them" {
+    let gl = "\x1b[0Ksection_start:1:step_script\r\x1b[0K\x1b[36;1mRunning the script\x1b[0;m\r\n50%\r100%\r\n\x1b[31mFAILED\x1b[0m\n\x1b[0Ksection_end:2:step_script\r\x1b[0K\n\n\n"
+    let log = data.JobLog.tail(gl,10).lines
+    assert log.plain_text() == "Running the script\n100%\nFAILED" && log.evicted == 0
+    let gh = "2026-01-01T10:00:00.1234567Z ##[group]Run cargo test\n2026-01-01T10:00:01.0000000Z test a ... ok\nno stamp here"
+    assert data.JobLog.tail(gh,10).lines.plain_text() == "##[group]Run cargo test\ntest a ... ok\nno stamp here"
+}
+
+test "a long log is cut to its end" {
+    let long = ""
+    for i in 1..=500 { long.push("line $i\n") }
+    let log = data.JobLog.tail(long,data.LOG_LINES).lines
+    assert log.evicted == 300 && log.lines.len() == 200
+    assert log.plain_text().starts_with("line 301\n") && log.plain_text().ends_with("line 500")
+    assert log.lines[0].number == 301
+    let whole = data.JobLog.tail(long,500).lines
+    assert whole.evicted == 0 && whole.lines.len() == 500
+}
+
+priv fn painted(log: Log, start: str, word: str) -> Style {
+    for line in log.lines {
+        if line.text.starts_with(start) {
+            for r in line.runs { if line.text[r.start..r.end] == word { return r.style } }
+        }
+    }
+    Style {}
+}
+
+test "a log keeps its colours without their codes" {
+    provide { std.sys.Host } {
+        let job = std.json.decode<str>(std.sys.Fs.read_text("data/testdata/job.json")?)?
+        let log = data.JobLog.tail(job,data.LOG_LINES).lines
+        let text = log.plain_text()
+        assert !text.contains("\x1b") && !text.contains("section_")
+        assert text.starts_with("Preparing environment\n") && text.ends_with("ERROR: Job failed: exit code 101")
+        assert painted(log,"test settings::caches_per_request","FAILED").fg == .Some(.Indexed(1))
+        assert painted(log,"test deliveries::queues_in_order","ok").fg == .Some(.Indexed(2))
+        assert painted(log,"12:01:44.203","12:01:44.203").dim
+        let heading = painted(log,"Preparing environment","Preparing environment")
+        assert heading.bold && heading.fg == .Some(.Indexed(6))
+        let carried = "\x1b[33m"
+        for i in 1..=300 { carried.push("line $i\n") }
+        assert data.JobLog.tail(carried,50).lines.lines[0].runs[0].style.fg == .Some(.Indexed(3))
+    }
+}
+
+test "split escapes preserve styles and line endings" {
+    let chunks = ["a\x1b[38;2;1;2", ";3;48;5;243;4:2;58:2::4:5:6m", "é", "!\x1b[0m\n\n", "\x1b]0;abc\x1b", "\\go\rwait\n\x1b[3"]
+    let p = Parser {}
+    for chunk in chunks { p.push(chunk) }
+    let log = p.finish()
+    assert log.plain_text() == "aé!\n\nwait\n[3"
+    assert log.lines[0].runs == [Run { start:1,end:4,style:Style { fg:.Some(.Rgb(1,2,3)),bg:.Some(.Indexed(243)),underline:.Double,underline_color:.Some(.Rgb(4,5,6)) } }]
+    assert log.find_matches("e").len() == 1 && log.find_matches("e",true).is_empty()
+    assert read("\x1b[38;2;999;1;2mplain",std.u64.MAX).lines[0].runs.is_empty()
+}
+
+priv fn paint(c: Option<Color>) -> str {
+    match c { .None => "-", .Some(.Indexed(i)) => "$i", .Some(.Rgb(r,g,b)) => "$r.$g.$b" }
+}
+
+test "ANSI lines and every style field agree with Rune" {
+    provide { std.sys.Host } {
+        let cases = std.json.decode<Vec<Vec<str>>>(std.sys.Fs.read_text("data/testdata/ansi.json")?)?
+        assert cases.len() == 24
+        for row in cases {
+            let log = read(row[0],std.u64.MAX)
+            assert log.plain_text() == row[1]
+            assert "${log.lines.len()}" == row[2]
+            let spans: Vec<str> = []
+            for i in 0..log.lines.len() {
+                for r in log.lines[i].runs {
+                    let t = r.style
+                    let flags = ""
+                    for on in [t.bold,t.dim,t.italic,t.inverse,t.hidden,t.strikethrough,t.overline] { flags.push(if on { "1" } else { "0" }) }
+                    let u = "${t.underline}".replace("Underline.","")
+                    spans.push("$i:${r.start}:${r.end}:${paint(t.fg)}:${paint(t.bg)}:${paint(t.underline_color)}:$u:$flags")
+                }
+            }
+            assert std.text.join(spans," ") == row[3]
+        }
+    }
+}
+
+test "colours become runs over the text without its codes" {
+    let log = read("a \u{1b}[31mred\u{1b}[0m b\n\u{1b}[1;32mok\u{1b}[m", 10)
+    assert log.lines.len() == 2
+    assert log.plain_text() == "a red b\nok"
+    assert log.lines[0].runs.len() == 1
+    assert log.lines[0].runs[0] == Run { start: 2, end: 5, style: Style { fg: .Some(.Indexed(1)) } }
+    assert log.lines[1].runs[0].style == Style { fg: .Some(.Indexed(2)), bold: true }
+}
+
+test "a colour set above the lines kept still holds in them" {
+    let log = read("\u{1b}[33mone\ntwo\nthree\n", 1)
+    assert log.evicted == 2
+    assert log.lines[0].number == 3
+    assert log.lines[0].text == "three"
+    assert log.lines[0].runs[0].style.fg == .Some(.Indexed(3))
+    assert log.trailing_newline
+}
+
+test "a carriage return starts its line over" {
+    assert read("10%\r50%\r100%\n", 5).lines[0].text == "100%"
+    assert read("kept\r\nnext", 5).plain_text() == "kept\nnext"
+    assert read("gone\r\u{1b}[Knew", 5).plain_text() == "new"
+}
+
+test "every form of a colour reads" {
+    let of = read("\u{1b}[38;5;208ma\u{1b}[0;48;2;1;2;3mb\u{1b}[0;38:2::9:8:7mc\u{1b}[0;91;4:2md\u{1b}[0;38;5;999;1me", 5)
+    let runs: [Run] = of.lines[0].runs
+    assert runs[0].style.fg == .Some(.Indexed(208))
+    assert runs[1].style.bg == .Some(.Rgb(1, 2, 3))
+    assert runs[2].style.fg == .Some(.Rgb(9, 8, 7))
+    assert runs[3].style == Style { fg: .Some(.Indexed(9)), underline: .Double }
+    assert runs[4].style == Style { bold: true }
+}
+
+test "links and titles go and what never ends is text" {
+    assert read("\u{1b}]8;;https://a.b\u{7}link\u{1b}]8;;\u{1b}\\ end", 5).plain_text() == "link end"
+    assert read("x\u{1b}[12", 5).plain_text() == "x[12"
+    assert read("\u{1b}(Bplain\u{1b}cé", 5).plain_text() == "plainé"
+}
+
+test "a long log keeps only its tail" {
+    let text: str = ""
+    for i in 0u64..1000 { text.push("line $i\n") }
+    let log = read(text, 200)
+    assert log.lines.len() == 200
+    assert log.evicted == 800
+    assert log.lines[0].text == "line 800"
+    assert log.lines[199].number == 1000
+}

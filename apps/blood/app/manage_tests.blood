@@ -1,0 +1,493 @@
+namespace mrow
+
+test "an edit after the editor closes leaves it closed" {
+    let s = App {}
+    s.request_edit = .Some(RequestEdit { id: "1", title: "Cache", description: kit.Editor.of("how") })
+    s.request_edit_slot { mut e => e.title = "Cache tenant" }
+    assert s.request_edit is .Some(e) && e.title == "Cache tenant"
+    s.request_edit = .None
+    s.request_edit_slot { mut e => e.title = "reopened" }
+    assert s.request_edit.is_none()
+}
+
+test "the next steps card asks before readying or closing and escape posts nothing" {
+    for name in ["mine-ready", "mine-close"] {
+        let s = App {}
+        let _ = mrow.scenes.prepare(mut s, name)?
+        let w = ui.Scene.open<Msg>(256, 1240.0, 820.0)
+        defer w.close()
+        let _ = poll(mut s, 1)
+        manage_frame(mut s, mut w)
+        let elements = tree(w, s, Options {}).elements
+        assert elements.any({ e => e.label == "Cancel" })
+        if name == "mine-ready" {
+            assert elements.any({ e => e.label == "Mark Ready and Ask" })
+            assert elements.any({ e => e.label == "Mark Ready Only" })
+        } else {
+            assert elements.any({ e => e.label == "Close" })
+        }
+        input(mut w, mut s, MAIN, .Key { key: .Escape })
+        assert s.confirm.is_none() && s.store.jobs.is_empty()
+    }
+}
+
+priv fn manage_frame(mut s: App, mut w: ui.Scene<Msg>) {
+    w.invalidate()
+    for _ in 0..4u64 {
+        let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}) { app, v => draw(MAIN, app, mut v) }
+        if !laid(mut s, MAIN, mut w) { break }
+        w.invalidate()
+    }
+}
+
+priv fn picking_among(mut s: App, mut w: ui.Scene<Msg>, extra: u64) fails { data.Failed } {
+    let _ = mrow.scenes.prepare(mut s, "reviewers-favourites")?
+    let .Some(item) = s.store.selected() else { assert false; return }
+    let key = s.store.people_key(item, "")
+    let people = mrow.fixtures.people()
+    for i in 0..extra { people.push(data.Person.new("extra.$i", "Extra Person $i")) }
+    s.store.people.insert(key, .Loaded(move people))
+    let _ = poll(mut s, 0)
+    manage_frame(mut s, mut w)
+}
+
+priv fn offered(s: App) -> Vec<data.Person> {
+    let .Some(item) = s.store.selected() else { assert false; return [] }
+    let .Ok(.Some(list)) = mrow.manage.candidates(s, item) else { assert false; return [] }
+    list
+}
+
+priv fn key_press(mut s: App, mut w: ui.Scene<Msg>, key: ui.KeyIn) -> u64 {
+    input(mut w, mut s, MAIN, .Key { key })
+    manage_frame(mut s, mut w)
+    s.people_pick
+}
+
+priv fn picker_focus(w: ui.Scene<Msg>) -> bool {
+    w.focused() == ui.key("root").child("reviewer-picker").child("at").child("panel").child("head").child("search").child("people-filter").child("f")
+}
+
+priv fn person_in_view(w: ui.Scene<Msg>, person: data.Person) -> bool {
+    let list = ui.key("root").child("reviewer-picker").child("at").child("panel").child("picker-scroll")
+    let .Some(viewport) = w.rect_of(list) else { return false }
+    assert viewport.y >= 0.0 && viewport.y + viewport.h <= w.vp().h
+    let .Some(row) = w.rect_of(list.child("pick-${person.username}").child("person-${person.username}")) else { return false }
+    row.y >= viewport.y - 0.5 && row.y + row.h <= viewport.y + viewport.h + 0.5
+}
+
+test "the picker moves through its people as the palette does its rows" {
+    let s = App {}
+    let w = ui.Scene.open<Msg>(256, 1240.0, 820.0)
+    defer w.close()
+    picking_among(mut s, mut w, 0)?
+    let last = offered(s).len() - 1
+    assert last >= 3
+    assert picker_focus(w)
+    assert key_press(mut s, mut w, .Down) == 1
+    assert key_press(mut s, mut w, .Up) == 0
+    assert key_press(mut s, mut w, .Up) == last
+    hear(mut w, mut s, MAIN, stroke(.Down, ui.Mods {}, true), "")
+    assert s.people_pick == last
+    assert key_press(mut s, mut w, .Down) == 0
+    hear(mut w, mut s, MAIN, stroke(.Up, ui.Mods {}, true), "")
+    assert s.people_pick == 0
+    assert key_press(mut s, mut w, .End) == last
+    assert key_press(mut s, mut w, .PageDown) == last
+    assert key_press(mut s, mut w, .Home) == 0
+    input(mut w, mut s, MAIN, .Key { key: .Char('n'), mods: ui.Mods { cmd: true } })
+    assert s.people_pick == 1
+    input(mut w, mut s, MAIN, .Key { key: .Char('p'), mods: ui.Mods { cmd: true } })
+    assert s.people_pick == 0 && picker_focus(w) && s.people_filter.is_empty()
+    for (key, mods) in strokes("ma") {
+        input(mut w, mut s, MAIN, .Key { key, mods })
+        manage_frame(mut s, mut w)
+    }
+    assert s.people_filter == "ma" && offered(s).len() > 1
+    assert key_press(mut s, mut w, .Down) == 1
+    assert key_press(mut s, mut w, .Home) == 1
+    assert key_press(mut s, mut w, .End) == 1
+}
+
+test "a long list builds the people in view and reveals the one the keyboard reaches" {
+    let s = App {}
+    let w = ui.Scene.open<Msg>(256, 1240.0, 820.0)
+    defer w.close()
+    picking_among(mut s, mut w, 60)?
+    let people = offered(s)
+    assert people.len() == 50
+    assert person_in_view(w, people[0])
+    let list = ui.key("root").child("reviewer-picker").child("at").child("panel").child("picker-scroll")
+    assert w.rect_of(list.child("pick-${people[49].username}")).is_none()
+    assert key_press(mut s, mut w, .End) == 49
+    assert person_in_view(w, people[49])
+    let nodes = tree(w,s,Options {}).elements
+    assert nodes.any({ e => e.label == "Ask ${people[49].name}" && e.selected && e.position == 50 && e.set_size == 50 })
+    assert nodes.any({ e => e.focused && e.role == "textbox" && e.active_descendant != 0 })
+    assert !person_in_view(w, people[0]) && picker_focus(w)
+    assert key_press(mut s, mut w, .PageUp) == 42
+    assert person_in_view(w, people[42])
+    assert key_press(mut s, mut w, .Down) == 43
+    assert key_press(mut s, mut w, .End) == 49
+    assert key_press(mut s, mut w, .Down) == 0
+    assert person_in_view(w, people[0]) && w.rect_of(list.child("pick-${people[49].username}")).is_none()
+}
+
+test "starring from the search keeps the keyboard on that person" {
+    let s = App {}
+    let w = ui.Scene.open<Msg>(256, 1240.0, 820.0)
+    defer w.close()
+    picking_among(mut s, mut w, 60)?
+    let people = offered(s)
+    let .Some(item) = s.store.selected() else { assert false; return }
+    let fav = data.reviewers.of(item, s.store.prefs)
+    assert fav.has(people[0].username) && fav.has(people[1].username) && !fav.has(people[2].username)
+    let at = key_press(mut s, mut w, .End)
+    input(mut w, mut s, MAIN, .Key { key: .Char('d'), mods: ui.Mods { cmd: true } })
+    manage_frame(mut s, mut w)
+    assert s.people_pick == 2 && offered(s)[2].username == people[at].username
+    assert person_in_view(w, people[at]) && picker_focus(w)
+}
+
+priv fn announced(mut s: App) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in move std.mem.take(mut s.pending) { if e is .Announce(_, words) { out.push(words.clone()) } }
+    out
+}
+
+test "a reader can unstar a reviewer through the option while the star stays out of the tree" {
+    let s = App {}
+    let w = ui.Scene.open<Msg>(256, 1240.0, 820.0)
+    defer w.close()
+    picking_among(mut s, mut w, 0)?
+    let _ = announced(mut s)
+    let first = offered(s)[0].clone()
+    let list = ui.key("root").child("reviewer-picker").child("at").child("panel").child("picker-scroll")
+    let row = list.child("pick-${first.username}")
+    assert w.a11y.node(row.child("star-${first.username}")).is_none()
+    let req = mrow.atspi.Request { window: MAIN, revision: w.a11y.revision, id: row.child("person-${first.username}").bits, op: .Alternate }
+    assert reader_action(mut s, mut w, move req)
+    manage_frame(mut s, mut w)
+    assert announced(mut s) == ["${first.name} is no longer a favourite"] && picker_focus(w)
+}
+
+test "starring says so and leaves the keyboard where it was" {
+    let s = App {}
+    let w = ui.Scene.open<Msg>(256, 1240.0, 820.0)
+    defer w.close()
+    picking_among(mut s, mut w, 60)?
+    let _ = announced(mut s)
+    let list = ui.key("root").child("reviewer-picker").child("at").child("panel").child("picker-scroll")
+    let last = offered(s)[2].clone()
+    let first = offered(s)[0].clone()
+    let _ = key_press(mut s, mut w, .Down)
+    let _ = key_press(mut s, mut w, .Down)
+    input(mut w, mut s, MAIN, .Key { key: .Char('d'), mods: ui.Mods { cmd: true } })
+    manage_frame(mut s, mut w)
+    assert announced(mut s) == ["${last.name} is a favourite"] && picker_focus(w)
+
+    let star = list.child("pick-${first.username}").child("star-${first.username}")
+    let .Some(r) = w.rect_of(star) else { assert false; return }
+    assert w.a11y.node(star).is_none()
+    input(mut w, mut s, MAIN, .Down { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 })
+    input(mut w, mut s, MAIN, .Up { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 })
+    manage_frame(mut s, mut w)
+    assert announced(mut s) == ["${first.name} is no longer a favourite"] && picker_focus(w)
+    for _ in 0..12u64 {
+        let _ = key_press(mut s, mut w, .Tab)
+        for p in offered(s) { assert w.focused() != list.child("pick-${p.username}").child("star-${p.username}") }
+    }
+
+    let .Some(item) = s.store.selected() else { assert false; return }
+    let fav = data.reviewers.of(item, s.store.prefs)
+    let .Some(at) = item.reviewers.find_index({ r => fav.star(r).is_some() }) else { assert false; return }
+    let person = item.reviewers[at].person.clone()
+    let was = fav.has(person.username)
+    let theirs = list.child("asked-${person.username}").child("star-${person.username}")
+    input(mut w, mut s, MAIN, .Focus { id: theirs })
+    assert w.focused() == theirs
+    let _ = key_press(mut s, mut w, .Enter)
+    assert w.focused() == theirs
+    assert announced(mut s) == ["${person.name} is ${if was { "no longer a favourite" } else { "a favourite" }}"]
+}
+
+test "the reviewers button says whether its picker is open" {
+    let s = App {}
+    let w = ui.Scene.open<Msg>(256, 1240.0, 820.0)
+    defer w.close()
+    picking_among(mut s, mut w, 0)?
+    assert declared(w, "Edit Reviewers") == ui.EXPANDED
+    s.reviewer_picker = .None
+    manage_frame(mut s, mut w)
+    assert declared(w, "Edit Reviewers") == 0u8
+    assert tree(w, s, Options {}).elements.any({ e => e.label == "Edit Reviewers" && e.expandable && !e.expanded && e.description.is_empty() })
+}
+
+test "an edit is saved after its request has merged" {
+    let s = App {}
+    let _ = mrow.scenes.prepare(mut s, "edit-request")?
+    let _ = poll(mut s, 0)
+    s.request_edit_slot { mut e => e.title = "Cache tenant settings" }
+    let id = s.store.selected_id.clone() ?? ""
+    for account in mut s.store.accounts { for item in mut account.mine { if item.id == id { item.state = "merged" } } }
+    let fx = Fx {}
+    on(mut s, .Manage(MAIN, .Save), mut fx)
+    assert s.request_edit is .Some(e) && e.saving.is_some()
+}
+
+test "an emptied title says why it can’t be saved" {
+    let s = App {}
+    let _ = mrow.scenes.prepare(mut s, "edit-request")?
+    let w = ui.Scene.open<Msg>(256, 1240.0, 820.0)
+    defer w.close()
+    let _ = poll(mut s, 0)
+    manage_frame(mut s, mut w)
+    assert !on_page(w, s, "A merge request needs a title.")
+    let .Some(field) = tagged(w, "edit-title") else { assert false; return }
+    let .Some(r) = w.rect_of(field) else { assert false; return }
+    input(mut w, mut s, MAIN, .Down { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 })
+    input(mut w, mut s, MAIN, .Up { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 })
+    assert w.focused() == field
+    input(mut w, mut s, MAIN, .Key { key: .Char('a'), mods: ui.Mods { cmd: true } })
+    let _ = key_press(mut s, mut w, .Backspace)
+    assert s.request_edit is .Some(e) && e.title.is_empty()
+    assert on_page(w, s, "A merge request needs a title.")
+    let _ = key_press(mut s, mut w, .Enter)
+    assert s.request_edit is .Some(e) && e.saving.is_none()
+    input(mut w, mut s, MAIN, .Key { key: .Enter, mods: ui.Mods { cmd: true } })
+    input(mut w, mut s, MAIN, .Commit { text: "Drop v1" })
+    manage_frame(mut s, mut w)
+    assert s.request_edit is .Some(e) && e.title == "Drop v1" && e.saving.is_none()
+    assert !on_page(w, s, "A merge request needs a title.")
+}
+
+priv fn tagged(w: ui.Scene<Msg>, key: str) -> Option<ui.Id> {
+    let d: view ui.engine.Decl = w.slab.v.decl
+    for share in d.shares {
+        if share.tag != ui.key(key) { continue }
+        let at = share.node
+        while w.control(d.id[at.to_u64()]) is .None && d.parent[at.to_u64()] != ui.NO_NODE { at = d.parent[at.to_u64()] }
+        return .Some(d.id[at.to_u64()])
+    }
+    .None
+}
+
+priv fn on_page(w: ui.Scene<Msg>, s: App, words: str) -> bool { tree(w, s, Options {}).elements.any({ e => e.text == words }) }
+
+test "editing happens on the page and keeps what was typed when a save is refused" {
+    let s = App {}
+    let _ = mrow.scenes.prepare(mut s, "edit-request")?
+    let w = ui.Scene.open<Msg>(256, 1240.0, 820.0)
+    defer w.close()
+    s.request_edit = .None
+    let _ = poll(mut s, 0)
+    manage_frame(mut s, mut w)
+    let .Some(button) = tagged(w, "edit-request") else { assert false; return }
+    let .Some(r) = w.rect_of(button) else { assert false; return }
+    input(mut w, mut s, MAIN, .Down { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 })
+    input(mut w, mut s, MAIN, .Up { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 })
+    manage_frame(mut s, mut w)
+    assert w.focused() == (tagged(w, "edit-title") ?? ui.Id.none())
+    assert on_page(w, s, "Before it merges") && !tree(w, s, Options {}).elements.any({ e => e.role == "dialog" })
+    input(mut w, mut s, MAIN, .Key { key: .Escape })
+    manage_frame(mut s, mut w)
+    assert s.request_edit.is_none() && w.focused() == (tagged(w, "edit-request") ?? ui.Id.none())
+
+    input(mut w, mut s, MAIN, .Key { key: .Enter })
+    manage_frame(mut s, mut w)
+    input(mut w, mut s, MAIN, .Key { key: .End })
+    input(mut w, mut s, MAIN, .Commit { text: " again" })
+    manage_frame(mut s, mut w)
+    input(mut w, mut s, MAIN, .Key { key: .Enter })
+    let .Some(e) = s.request_edit else { assert false; return }
+    let .Some(ticket) = e.saving else { assert false; return }
+    let typed = e.title.clone()
+    assert typed.ends_with(" again")
+    manage_frame(mut s, mut w)
+    assert tagged(w, "edit-title").is_none()
+    s.store.finished.insert(ticket, false)
+    assert settle_request_edit(mut s)
+    manage_frame(mut s, mut w)
+    assert s.request_edit is .Some(e) && e.saving.is_none() && e.title == typed
+    assert tagged(w, "edit-title").is_some()
+}
+
+priv fn breaks_in(s: App) -> u64 {
+    let n: u64 = 0
+    if s.request_edit is .Some(e) { for b in std.bytes.of_str(e.description.text) { if b == '\n' { n += 1 } } }
+    n
+}
+
+test "return is a new line in the description" {
+    let s = App {}
+    let _ = mrow.scenes.prepare(mut s, "edit-request")?
+    let w = ui.Scene.open<Msg>(256, 1240.0, 820.0)
+    defer w.close()
+    let _ = poll(mut s, 0)
+    manage_frame(mut s, mut w)
+    let .Some(box) = tree(w, s, Options {}).elements.find_index({ e => e.role == "textbox" && e.label == "Description of the merge request" }) else { assert false; return }
+    let r = tree(w, s, Options {}).elements[box].rect
+    let (x, y) = (r[0].to_f32() + 20.0, r[1].to_f32() + 20.0)
+    input(mut w, mut s, MAIN, .Down { x, y })
+    input(mut w, mut s, MAIN, .Up { x, y })
+    manage_frame(mut s, mut w)
+    let before = breaks_in(s)
+    input(mut w, mut s, MAIN, .Key { key: .Enter })
+    manage_frame(mut s, mut w)
+    assert s.request_edit is .Some(e) && breaks_in(s) == before + 1 && e.saving.is_none()
+    assert s.store.jobs.is_empty()
+}
+
+priv fn declared(w: ui.Scene<Msg>, label: str) -> u8 {
+    let d = w.slab.v.decl
+    let flags: u8 = 0
+    for m in d.marks {
+        let .Some(n) = m.name else { continue }
+        if span(d.bytes, n.0, n.1) != label { continue }
+        for other in d.marks { if other.node == m.node { flags = flags | other.flags } }
+    }
+    flags
+}
+
+priv fn editing(forge: data.Forge) -> (App, str) fails { data.Failed } {
+    let s = App {}
+    let _ = mrow.scenes.prepare(mut s, "mine")?
+    mrow.fixtures.github_extras(s.wall, mut s.store.accounts)
+    s.store.offline = false
+    let iid = if forge == .Gitlab { "231" } else { "44" }
+    let id = ""
+    for a in s.store.accounts { for m in a.mine { if a.forge == forge && m.iid == iid { id = m.id.clone() } } }
+    (s, id)
+}
+
+priv fn there(mut s: App, id: str, change: |mut data.MergeRequest| -> ()) {
+    for a in mut s.store.accounts { for m in mut a.mine { if m.id == id { change(mut m) } } }
+}
+
+priv fn save_edit(mut s: App, now: Option<str>) -> (Vec<str>, str) needs { std.sys.Process } {
+    let read = if now is .Some(text) {
+        let words = std.json.encode(text)
+        data.cli.Reply.ok("api ", "{\"description\":$words,\"body\":$words}")
+    } else { data.cli.Reply.err("api ", "offline") }
+    save_edit_on(mut s, [data.cli.Reply.ok("-X PUT", "{}"), data.cli.Reply.ok("-X PATCH", "{}"), read])
+}
+
+priv fn save_edit_on(mut s: App, replies: Vec<data.cli.Reply>) -> (Vec<str>, str) needs { std.sys.Process } {
+    s.store.jobs = []
+    let _ = s.store.take_said()
+    s.save_request_edit()
+    let sent: Vec<str> = []
+    let jobs = std.mem.take(mut s.store.jobs)
+    for job in move jobs {
+        if !(job is .Edit { .. }) { continue }
+        let tape = data.cli.Tape.new(replies)
+        defer std.sync.Shared.release_mutex(move tape)
+        let landed = provide {
+            data.Cli.Tape(tape), data.Crawl.Only(1), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.tasks.Tasks.Deterministic
+        } { data.run_job(move job) }
+        for call in data.cli.heard(tape) { if !call.input.is_empty() { sent.push(call.input.clone()) } }
+        s.store.land(landed, s.wall)
+    }
+    let _ = settle_request_edit(mut s)
+    let said = s.store.take_said()
+    (sent, if said.is_empty() { "" } else { said[said.len() - 1].text.clone() })
+}
+
+test "saving a title leaves a description changed there meanwhile" {
+    for forge in data.FORGES {
+        let (s, id) = editing(forge)?
+        s.edit_request(id)
+        there(mut s, id, { mut m => m.description = "Theirs, written since." })
+        s.request_edit_slot { mut e => e.title = "A better title" }
+        let (sent, said) = provide { std.sys.SystemProcess } { save_edit(mut s, .Some("Theirs, written since.")) }
+        assert sent == [r#"{"title":"A better title"}"#] && said == "Saved"
+        assert s.store.item(id) is .Some(m) && m.description == "Theirs, written since."
+        assert s.request_edit is .None
+    }
+}
+
+test "a description changed there meanwhile isn’t overwritten unasked" {
+    for forge in data.FORGES {
+        let (s, id) = editing(forge)?
+        s.edit_request(id)
+        s.request_edit_slot { mut e => e.description = kit.Editor.of("Mine.") }
+        let (sent, said) = provide { std.sys.SystemProcess } { save_edit(mut s, .Some("Theirs.")) }
+        assert sent.is_empty()
+        assert said == "The description changed on ${forge.name()} while you were editing. Save again to replace it with yours."
+        assert s.editing_request(id) is .Some(e) && e.description.text == "Mine."
+
+        let (again, _) = provide { std.sys.SystemProcess } { save_edit(mut s, .Some("Theirs again.")) }
+        assert again.is_empty()
+        let (last, done) = provide { std.sys.SystemProcess } { save_edit(mut s, .Some("Theirs again.")) }
+        assert last == [if forge == .Gitlab { r#"{"description":"Mine."}"# } else { r#"{"body":"Mine."}"# }] && done == "Saved"
+        assert s.request_edit is .None
+    }
+}
+
+test "a description nobody else changed saves at once" {
+    for forge in data.FORGES {
+        let (s, id) = editing(forge)?
+        there(mut s, id, { mut m => m.description = "One.\nTwo." })
+        s.edit_request(id)
+        there(mut s, id, { mut m => m.title = "Theirs" })
+        s.request_edit_slot { mut e => e.description = kit.Editor.of("Mine.") }
+        let (sent, _) = provide { std.sys.SystemProcess } { save_edit(mut s, .Some("One.\r\nTwo.")) }
+        assert sent == [if forge == .Gitlab { r#"{"description":"Mine."}"# } else { r#"{"body":"Mine."}"# }]
+        assert s.request_edit is .None
+    }
+}
+
+/// A read of the request on GitLab 19.7, which says the version a save can name.
+priv fn read_at(version: u64, text: str) -> data.cli.Reply { data.cli.Reply.ok("api ", "{\"description\":${std.json.encode(text)},\"lock_version\":$version}") }
+
+/// A save GitLab refuses: the title or the description changed since the version it named.
+priv fn overtaken_save() -> data.cli.Reply { data.cli.Reply.err("-X PUT", "glab: 409 Conflict: Resource lock (HTTP 409)") }
+
+priv fn rewriting() -> (App, str) fails { data.Failed } {
+    let (s, id) = editing(.Gitlab)?
+    there(mut s, id, { mut m => m.description = "Before." })
+    s.edit_request(id)
+    s.request_edit_slot { mut e => e.description = kit.Editor.of("Mine.") }
+    (s, id)
+}
+
+test "a description saved there between my read and my save isn’t overwritten" {
+    let (s, id) = rewriting()?
+    let (sent, said) = provide { std.sys.SystemProcess } { save_edit_on(mut s, [overtaken_save(), read_at(7, "Before."), read_at(8, "Theirs.")]) }
+    assert sent == [r#"{"description":"Mine.","lock_version":7}"#]
+    assert said == data.description_moved(.Gitlab)
+    assert s.editing_request(id) is .Some(e) && e.description.text == "Mine."
+
+    let (last, done) = provide { std.sys.SystemProcess } { save_edit_on(mut s, [data.cli.Reply.ok("-X PUT", "{}"), read_at(8, "Theirs.")]) }
+    assert last == [r#"{"description":"Mine.","lock_version":8}"#] && done == "Saved"
+    assert s.request_edit is .None
+}
+
+test "a title saved there between my read and my save doesn’t stop a description" {
+    let (s, _) = rewriting()?
+    // The version counts titles too: the description is as I read it.
+    let replies: Vec<data.cli.Reply> = [overtaken_save(), data.cli.Reply.ok("-X PUT", "{}"), read_at(7, "Before."), read_at(8, "Before.")]
+    let (sent, said) = provide { std.sys.SystemProcess } { save_edit_on(mut s, replies) }
+    assert sent == [r#"{"description":"Mine.","lock_version":7}"#, r#"{"description":"Mine.","lock_version":8}"#] && said == "Saved"
+    assert s.request_edit is .None
+}
+
+test "a host that counts no versions is sent none" {
+    for forge in data.FORGES {
+        let (s, id) = editing(forge)?
+        there(mut s, id, { mut m => m.description = "Before." })
+        s.edit_request(id)
+        s.request_edit_slot { mut e => e.description = kit.Editor.of("Mine.") }
+        let (sent, _) = provide { std.sys.SystemProcess } { save_edit(mut s, .Some("Before.")) }
+        assert sent == [if forge == .Gitlab { r#"{"description":"Mine."}"# } else { r#"{"body":"Mine."}"# }]
+        assert s.request_edit is .None
+    }
+}
+
+test "a description isn’t sent when the forge can’t say what it has" {
+    let (s, id) = editing(.Gitlab)?
+    s.edit_request(id)
+    s.request_edit_slot { mut e => e.description = kit.Editor.of("Mine.") }
+    let (sent, said) = provide { std.sys.SystemProcess } { save_edit(mut s, .None) }
+    assert sent.is_empty() && said == "offline"
+    assert s.editing_request(id) is .Some(e) && e.description.text == "Mine."
+}

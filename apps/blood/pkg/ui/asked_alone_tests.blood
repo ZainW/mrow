@@ -1,0 +1,74 @@
+namespace ui.asked_alone_tests
+
+priv enum Msg {
+    Heard { tag: u8 }
+}
+
+priv struct App {
+    /// 0: the pad is asked with everything declared, 1: it says it may be asked alone, 2: it says
+    /// so and is only there when the side's body ran, 3: it said so and a later handler hears first.
+    pad: u8
+    heard: Vec<u8> = []
+}
+
+priv fn draw(s: App, mut v: ui.View<Msg>) {
+    let pad = s.pad
+    v.col("root", ui.Box { w: .Fixed(200.0), h: .Fixed(100.0) }, |mut v| {
+        let side: u8 = 0u8
+        v.col("side", ui.Box { w: .Fixed(200.0), h: .Fixed(20.0) }, |mut v| {
+            side = 1u8
+            v.text("t", "beside", ui.StyleId.none())
+        })
+        if pad != 2u8 || side == 1u8 {
+            v.col("deep", ui.Box { w: .Fixed(200.0), h: .Fixed(60.0) }, |mut v| {
+                let inner: u8 = 0u8
+                v.col("pad", ui.Box { w: .Fixed(200.0), h: .Fixed(40.0) }, |mut v| {
+                    inner = 4u8
+                    v.col("row", ui.Box { w: .Fixed(200.0), h: .Fixed(20.0) }, |mut v| {
+                        inner += 8u8
+                        v.text("t", "a row", ui.StyleId.none())
+                    })
+                })
+                v.on_input(|move e| match e.kind {
+                    .Wheel { .. } => .Send(.Heard { tag: 16u8 + side + inner })
+                    _ => .Pass
+                })
+                if pad >= 1u8 { v.asked_alone() }
+                if pad == 3u8 { v.on_input(|move _e| .Send(.Heard { tag: 64u8 + side + inner })) }
+            })
+        }
+    })
+}
+
+priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg { .Heard { tag } => s.heard.push(tag) }
+    cmds
+}
+
+priv fn wheeled(pad: u8) -> Vec<u8> {
+    let text = ui.OutlineText {}
+    let sh = ui.Window.headless(.Dark)
+    let app = App { pad }
+    let w = ui.Scene.open<Msg>(32u64, 200.0, 100.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(app, mut sh, text, draw)
+    w.input_with(mut app, .Wheel { x: 50.0, y: 30.0, dy: 30.0, precise: true }, draw, on)
+    app.heard.clone()
+}
+
+test "a node asked with everything declared answers from all of it" {
+    assert wheeled(0u8) == [16u8 + 1u8 + 12u8]
+}
+
+test "a node asked alone is asked with its own body and the ones it is in, and nothing beside or under those" {
+    // The side's body did not run; the pad's did, the row's in it did not.
+    assert wheeled(1u8) == [16u8 + 0u8 + 4u8]
+}
+
+test "a node that was not come to alone is asked again with everything declared" {
+    assert wheeled(2u8) == [16u8 + 1u8 + 12u8]
+}
+
+test "a handler declared after the saying is asked with everything declared" {
+    assert wheeled(3u8) == [16u8 + 1u8 + 12u8]
+}

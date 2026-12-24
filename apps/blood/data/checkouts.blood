@@ -1,0 +1,69 @@
+namespace data.checkouts
+
+priv const ROOTS: [str; 9] = ["code", "src", "dev", "Developer", "projects", "repos", "work", "git", "GitHub"]
+
+priv const SKIP: [str; 9] = ["Library", "Applications", "Pictures", "Music", "Movies", "Downloads", "Documents", "Desktop", "Public"]
+
+pub fn find(project: str, saved: Option<str>) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if saved is .Some(path) && exists(path) { return .Some(path.clone()) }
+    let .Some(home) = std.sys.Env.var("HOME") else { return .None }
+    let name: str = if data.models.rfind(project, "/") is .Some(at) { project[at + 1..].clone() } else { project.clone() }
+    let folders: Vec<str> = []
+    for root in ROOTS { folders.push(std.path.join(home, root)) }
+    folders.push(home.clone())
+    for other in other_folders(home) { folders.push(other.clone()) }
+    for folder in folders {
+        let names: Vec<str> = []
+        for entry in entries(folder) {
+            if !entry.name.starts_with(".") { names.push(entry.name.clone()) }
+        }
+        names.sort_by { (a: str, b: str) -> Ordering => if (a == name) != (b == name) { if a == name { .Less } else { .Greater } } else { a.cmp(b) } }
+        for child in names {
+            let path: str = std.path.join(folder, child)
+            if matches(path, project) { return .Some(path) }
+        }
+    }
+    .None
+}
+
+priv fn other_folders(home: str) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    for entry in entries(home) {
+        if entry.kind == .Dir && !entry.name.starts_with(".") && !one_of(ROOTS, entry.name) && !one_of(SKIP, entry.name) { names.push(std.path.join(home, entry.name)) }
+    }
+    names.sort()
+    names
+}
+
+priv fn one_of(list: [str], name: str) -> bool {
+    for i in 0..list.len() {
+        if list[i] == name { return true }
+    }
+    false
+}
+
+priv fn entries(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } { try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => [] } }
+
+priv fn exists(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false } }
+
+/// A clone (not a worktree: those have a `.git` file) with a remote ending in the project path.
+pub fn matches(folder: str, project: str) -> bool needs { std.sys.Fs } {
+    let config: str = try { std.sys.Fs.read_text(std.path.join(folder, ".git/config"))? } catch {
+        std.sys.IoError { .. } => return false,
+        std.Malformed { .. } => return false,
+    }
+    for line in config.lines() {
+        let trimmed: str = data.trim(line)
+        if !trimmed.lower().starts_with("url") { continue }
+        if data.models.find(trimmed, "=") is .Some(at) && names(trimmed[at + 1..].clone(), project) { return true }
+    }
+    false
+}
+
+pub fn names(url: str, project: str) -> bool {
+    let at: str = data.trim(url).lower()
+    if at.ends_with(".git") { at = at[0..at.len() - 4].clone() }
+    if at.ends_with("/") { at = at[0..at.len() - 1].clone() }
+    let wanted: str = project.lower()
+    at.ends_with(":$wanted") || at.ends_with("/$wanted")
+}

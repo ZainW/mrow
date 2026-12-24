@@ -1,0 +1,88 @@
+namespace data.styler
+
+@derive(std.Json)
+struct Expected {
+    kinds: str
+    cases: Vec<Vec<str>>
+}
+
+const LETTERS: str = "abcdefghijklmnopqrstuvwxyz"
+
+fn packed(tokens: Vec<Token>, kinds: Vec<str>) -> str {
+    let out = ""
+    let at: u64 = 0
+    for tok in tokens {
+        if tok.start > at { out.push("${tok.start-at}+") }
+        let kind = "${tok.kind}".replace("Syntax.","")
+        out.push("${tok.end-tok.start}")
+        for i in 0..kinds.len() { if kinds[i] == kind { out.push(LETTERS[i..i+1]) } }
+        at = tok.end
+    }
+    out
+}
+
+test "syntax agrees with Rune ebedb25" {
+    provide { std.sys.Host } {
+        let expected = std.json.decode<Expected>(std.sys.Fs.read_text("data/testdata/syntax.json")?)?
+        let kinds = expected.kinds.split(" ")
+        let lexer = highlights.Lexer.new()
+        let count: u64 = 0
+        for row in expected.cases {
+            for i in 1..row.len() {
+                let bar = row[i].find("|")?
+                let spans = row[i][bar+1..]
+                let names = row[i][..bar].clone()
+                for name in names.split(" ") {
+                    let got = packed(highlight_with(mut lexer,name,row[0]),kinds)
+                    assert "$name ${row[0]} $got" == "$name ${row[0]} $spans"
+                    count += 1
+                }
+            }
+        }
+        assert count == 953
+    }
+}
+
+test "language paths follow Rune's aliases, special names and exclusions" {
+    assert lang_for_path("src/card.component.ts") == .Some("angular-ts")
+    assert lang_for_path("src/Dockerfile") == .Some("dockerfile")
+    assert lang_for_path("a.ZON") == .Some("zig")
+    assert lang_for_path("a.blood") == .Some("auto")
+    for name in [".env.dev", "LICENSE.MIT", "a.txt", "a.rs~", "a.png"] { assert lang_for_path(name).is_none() }
+}
+
+priv fn cut(mut t: std.Tape, text: str) -> str {
+    let from = t.pick(text.len()+1)
+    let to = from+t.pick(text.len()-from+1)
+    while !text.is_char_boundary(from) { from -= 1 }
+    while !text.is_char_boundary(to) { to -= 1 }
+    text[from..to].clone()
+}
+
+priv fn in_order(tokens: Vec<Token>, text: str) -> bool {
+    let at: u64 = 0
+    for tok in tokens {
+        if tok.start < at || tok.end <= tok.start || tok.end > text.len() { return false }
+        if !text.is_char_boundary(tok.start) || !text.is_char_boundary(tok.end) { return false }
+        if text[tok.start..tok.end].contains("\n") { return false }
+        at = tok.end
+    }
+    true
+}
+
+test "tokens are in order and between characters, whatever a lexer coloured before" (seed: u64) {
+    provide { std.sys.Host } {
+        let expected = std.json.decode<Expected>(std.sys.Fs.read_text("data/testdata/syntax.json")?)?
+        let texts = expected.cases
+        let lexer = highlights.Lexer.new()
+        verify.property(seed: seed, trials: 40) { mut t =>
+            let row = texts[t.pick(texts.len())]
+            let names = row[1+t.pick(row.len()-1)].split("|")[0].split(" ")
+            let name = names[t.pick(names.len())]
+            let text = cut(mut t,row[0])
+            text.push(cut(mut t,texts[t.pick(texts.len())][0]))
+            let tokens = highlight_with(mut lexer,name,text)
+            in_order(tokens,text) && tokens == highlight(name,text)
+        }
+    }
+}

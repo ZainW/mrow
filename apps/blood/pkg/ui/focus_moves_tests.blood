@@ -1,0 +1,84 @@
+/// A control keeps the keyboard while a draw puts another control around it: its ID and its lifetime
+/// are the same, and nobody took it away.
+namespace ui.focus_moves_tests
+
+priv enum Msg { Heard, Pressed, Edit { change: ui.FieldChange }, Take { id: ui.Id } }
+
+/// How the row round the controls is drawn.
+priv enum Around { Plain, HearingTheWheel, Empty }
+
+priv struct App { around: Around = .Plain, field: ui.TextField = ui.TextField { value: "words" }, pressed: u64 = 0 }
+
+priv fn draw(s: App, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box {}) { mut v =>
+        v.row("round", ui.Box { h: .Fixed(80.0) }) { mut v =>
+            if !(s.around is .Empty) {
+                v.button_box("go", "Go", .Fixed(80.0), .Fixed(30.0), ui.StyleId.none(), .Pressed)
+                v.text_field("field", "Words", s.field, ui.FieldSpec {}, { move change => .Edit { change: move change } })
+            }
+        }
+        if s.around is .HearingTheWheel { v.on_input { move e => if e.kind is .Wheel { .. } { .Send(.Heard) } else { .Pass } } }
+    }
+}
+
+priv fn on(mut s: App, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move m {
+        .Heard => {}
+        .Pressed => s.pressed += 1
+        .Edit { change } => { let _ = s.field.apply_change(change) }
+        .Take { id } => cmds.focus(id)
+    }
+    move cmds
+}
+
+priv fn round() -> ui.Id { ui.key("root").child("round") }
+
+test "a control keeps the keyboard when what is around it becomes a control or stops being one" {
+    let (app, sh, text) = (App {}, ui.Window.headless(.Dark), ui.OutlineText {})
+    let w = ui.Scene.open<Msg>(64, 320.0, 200.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(app, mut sh, text, draw)
+    for name in ["go", "field"] {
+        let id = round().child(name)
+        ui.dispatch_with(mut w, mut app, .Take { id }, draw, on)
+        let _ = w.step_with(app, mut sh, text, draw)
+        assert w.eph.focus == id
+        for hears in [true, false, true, false] {
+            app.around = if hears { .HearingTheWheel } else { .Plain }
+            w.invalidate()
+            let _ = w.step_with(app, mut sh, text, draw)
+            assert w.eph.focus == id && w.focus_visible()
+            // And it still works from the keyboard.
+            let before = app.pressed
+            w.input_with(mut app, .Key { key: .Enter, mods: ui.Mods {} }, draw, on)
+            assert app.pressed == before + (if name == "go" { 1 } else { 0 })
+            assert (w.eph.caret is .Some(_)) == (name == "field")
+        }
+    }
+}
+
+test "a control that goes or has its right taken away still loses the keyboard" {
+    let (app, sh, text) = (App {}, ui.Window.headless(.Dark), ui.OutlineText {})
+    let w = ui.Scene.open<Msg>(64, 320.0, 200.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(app, mut sh, text, draw)
+    let id = round().child("go")
+    ui.dispatch_with(mut w, mut app, .Take { id }, draw, on)
+    app.around = .HearingTheWheel
+    w.invalidate()
+    let _ = w.step_with(app, mut sh, text, draw)
+    assert w.eph.focus == id
+    let .Some(right) = w.authority.right(id.bits) else { assert false; return }
+    assert w.authority.revoke(right.target.owner)
+    let _ = w.release_unmounted()
+    assert w.eph.focus.is_none()
+
+    let _ = w.step_with(app, mut sh, text, draw)
+    ui.dispatch_with(mut w, mut app, .Take { id }, draw, on)
+    let _ = w.step_with(app, mut sh, text, draw)
+    assert w.eph.focus == id
+    app.around = .Empty
+    w.invalidate()
+    let _ = w.step_with(app, mut sh, text, draw)
+    assert w.eph.focus.is_none()
+}

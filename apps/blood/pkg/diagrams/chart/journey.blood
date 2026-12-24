@@ -1,0 +1,172 @@
+namespace diagrams
+
+priv struct JourneyTask {
+    priv name: str
+    priv score: f32
+    priv actors: Vec<u64>
+    priv section: Option<u64>
+}
+
+priv struct Journey {
+    priv title: Option<str> = .None
+    priv sections: Vec<str> = []
+    priv actors: Vec<str> = []
+    priv tasks: Vec<JourneyTask> = []
+}
+
+priv fn parse_journey(kind: str, _header: SourceLine, body: [SourceLine], max_items: u64) -> Journey fails { Error } {
+    let j = Journey {}
+    let actor_ids: Map<str, u64> = []
+    let skipped = Skipped {}
+    for line in body {
+        if word(line.text, "title") is .Some(rest) {
+            let title = clean(rest)
+            j.title = if title.is_empty() { .None } else { .Some(title) }
+            continue
+        }
+        if word(line.text, "section") is .Some(rest) {
+            if j.tasks.len() + j.sections.len() + j.actors.len() >= max_items { fail item_limit(kind, max_items) }
+            j.sections.push(clean(rest))
+            continue
+        }
+        if line.text.starts_with("accTitle") || line.text.starts_with("accDescr") { continue }
+        let parts = line.text.splitn(":", 3)
+        if parts.len() < 2 {
+            skipped.record(line.line, line.text)
+            continue
+        }
+        let score = std.num.parse_f32(trim_unicode(parts[1])) catch {
+            std.Malformed { .. } => {
+                skipped.record(line.line, line.text)
+                continue
+            }
+        }
+        if !score.is_finite() {
+            skipped.record(line.line, line.text)
+            continue
+        }
+        if j.tasks.len() + j.sections.len() + j.actors.len() >= max_items { fail item_limit(kind, max_items) }
+        let actors: Vec<u64> = []
+        let seen: Set<u64> = []
+        if parts.len() == 3 {
+            for raw in parts[2].split_views(",") {
+                let a = clean(raw)
+                if a.is_empty() { continue }
+                let i = if actor_ids.lookup(a) is .Some(id) { id } else {
+                    if j.tasks.len() + j.sections.len() + j.actors.len() + 1 >= max_items {
+                        fail item_limit(kind, max_items)
+                    }
+                    let next = j.actors.len()
+                    j.actors.push(a.clone())
+                    actor_ids.insert(move a, next)
+                    next
+                }
+                if seen.insert(i) { actors.push(i) }
+            }
+        }
+        let section: Option<u64> = if j.sections.is_empty() { .None } else { .Some(j.sections.len() - 1) }
+        j.tasks.push(JourneyTask { name: clean(parts[0]), score: score.max(1.0).min(5.0), actors, section })
+    }
+    if j.tasks.is_empty() { fail skipped.no_items(kind) }
+    j
+}
+
+priv const JOURNEY_COL: f32 = 112.0
+priv const JOURNEY_GAP: f32 = 10.0
+priv const JOURNEY_STEP: f32 = 20.0
+priv const JOURNEY_FACE: f32 = 11.0
+priv const JOURNEY_DOT: f32 = 4.5
+
+priv fn journey_x(i: u64) -> f32 { i.to_f32() * (JOURNEY_COL + JOURNEY_GAP) }
+
+priv fn actor_hue(i: u64) -> f32 { hue(i + 6) }
+
+priv fn journey_mood(score: f32, paint: Style) -> Color {
+    let h = 25.0 + (score - 1.0) / 4.0 * 125.0
+    if dark(paint) { oklch(0.7, 0.14, h) } else { oklch(0.8, 0.14, h) }
+}
+
+priv fn draw_journey(j: Journey, paint: Style, metric: Run -> Size) -> Option<Scene> {
+    let head = bold(paint.font)
+    let note = small(paint)
+    let c = Canvas {}
+    let y: f32 = 0.0
+
+    if !j.actors.is_empty() {
+        let x: f32 = 0.0
+        let names: Vec<Measured> = []
+        let h: f32 = 0.0
+        for a in j.actors {
+            let m = measure(a, note, metric)
+            h = h.max(m.size.y)
+            names.push(move m)
+        }
+        for i in 0..names.len() {
+            let r = JOURNEY_DOT + 1.0
+            c.fill(ellipse(pt(x + JOURNEY_DOT + 1.0, h / 2.0), r, r), solid(paint, actor_hue(i)))
+            c.label_at(names[i], pt(x + 2.0 * JOURNEY_DOT + 8.0, 0.0), note, paint.palette.muted, .Start)
+            x += 2.0 * JOURNEY_DOT + 8.0 + names[i].size.x + 16.0
+        }
+        y = h + 12.0
+    }
+
+    if !j.sections.is_empty() {
+        let titles: Vec<Measured> = []
+        let band: f32 = 0.0
+        for s in j.sections {
+            let m = measure_wrap(s, head, 3.0 * JOURNEY_COL, metric)
+            band = band.max(m.size.y)
+            titles.push(move m)
+        }
+        band += 14.0
+        section_bands(mut c, titles, j.tasks.len(), { i => j.tasks[i].section }, journey_x, JOURNEY_COL, y, band, head, paint)
+        y += band + 8.0
+    }
+
+    let names: Vec<Measured> = []
+    let box_h: f32 = 0.0
+    for task in j.tasks {
+        let m = measure_wrap(task.name, paint.font, JOURNEY_COL - 16.0, metric)
+        box_h = box_h.max(m.size.y)
+        names.push(move m)
+    }
+    box_h += 20.0
+    let faces_top = y + box_h + 22.0 + JOURNEY_FACE
+    let faces_bottom = faces_top + 4.0 * JOURNEY_STEP
+    let base = faces_bottom + JOURNEY_FACE + 8.0
+    for i in 0..j.tasks.len() {
+        let t = j.tasks[i]
+        let x = journey_x(i)
+        let h = hue(t.section ?? 0)
+        let mid = x + JOURNEY_COL / 2.0
+        let face = pt(mid, faces_top + (5.0 - t.score) * JOURNEY_STEP)
+        c.dashed([pt(mid, y + box_h), pt(mid, base)], 1.0, paint.palette.text.alpha(0.25), 4.0, 3.0)
+        c.shape(rounded_rect(x, y, x + JOURNEY_COL, y + box_h, 6.0), soft(paint, h), strong(paint, h), 1.0)
+        c.label(names[i], pt(mid, y + box_h / 2.0 + 2.0), paint.font, paint.palette.text, .Center)
+        for k in 0..t.actors.len() {
+            let dot = pt(x + 12.0 + k.to_f32() * (2.0 * JOURNEY_DOT + 4.0), y)
+            c.shape(ellipse(dot, JOURNEY_DOT, JOURNEY_DOT), solid(paint, actor_hue(t.actors[k])), paint.palette.surface, 1.5)
+        }
+        draw_journey_face(mut c, face, t.score, paint)
+    }
+    let right = journey_x(j.tasks.len() - 1) + JOURNEY_COL + 12.0
+    c.stroke([pt(-4.0, base), pt(right - 8.0, base)], false, 1.5, paint.palette.line)
+    c.fill(arrowhead(pt(right, base), pt(1.0, 0.0), 9.0, 8.0), paint.palette.line)
+    c.finish_fit(paint)
+}
+
+priv fn draw_journey_face(mut c: Canvas, at: Point, score: f32, paint: Style) {
+    let line = oklch(0.25, 0.02, 60.0)
+    c.shape(ellipse(at, JOURNEY_FACE, JOURNEY_FACE), journey_mood(score, paint), line.alpha(0.6), 1.0)
+    for dx in [-3.8f32, 3.8] {
+        c.fill(ellipse(pt(at.x + dx, at.y - 3.0), 1.4, 1.6), line)
+    }
+    let mouth: Vec<Point> = if score > 3.0 {
+        arc(pt(at.x, at.y + 1.0), 5.0, 4.0, 20.0, 160.0, 12)
+    } else if score < 3.0 {
+        arc(pt(at.x, at.y + 8.0), 5.0, 3.5, 200.0, 340.0, 12)
+    } else {
+        [pt(at.x - 4.5, at.y + 4.5), pt(at.x + 4.5, at.y + 4.5)]
+    }
+    c.stroke(move mouth, false, 1.3, line)
+}

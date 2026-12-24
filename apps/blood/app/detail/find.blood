@@ -1,0 +1,512 @@
+namespace mrow.detail.find
+
+const TOP: f32 = 52.0
+const RIGHT: f32 = 16.0
+pub const ROOM: f32 = 48.0
+pub struct State {
+    pub item: str = ""
+    pub tab: mrow.detail.Tab = .Overview
+    pub query: str = ""
+    pub back: ui.Id = ui.NO_KEY
+    pub found: Found = .Nothing
+    pub current: Option<u64> = .None
+    pub stamp: Option<Stamp> = .None
+    pub aim: bool = false
+    pub shown: bool = false
+    seek: Seek = .Still
+}
+
+@derive(Copy, Eq)
+enum Seek { Still, Row, Match { moved: bool } }
+
+@derive(Eq)
+pub struct Stamp {
+    pub query: str
+    pub tab: mrow.detail.Tab
+    pub version: u64
+}
+
+pub enum Found { Nothing, Code(Code), Prose(Prose) }
+
+pub struct Cell {
+    pub f: u64
+    pub site: kit.DiffSite
+    pub place: u64
+    pub text: str = ""
+}
+
+pub struct Code {
+    pub version: u64
+    pub cells: Vec<Cell> = []
+    pub hits: Vec<data.find.Hit> = []
+    pub more: bool = false
+    pub by_site: Map<(u64, kit.DiffSite), (u64, u64)> = Map.new<(u64, kit.DiffSite), (u64, u64)>()
+}
+
+@derive(Copy)
+pub struct Text { pub doc: u64, pub row: mrow.detail.Row, pub thread: u64 }
+
+pub struct Prose {
+    pub texts: Vec<Text> = []
+    pub hits: Vec<(u64, data.find.Hit)> = []
+    pub more: bool = false
+}
+
+@derive(Eq, Copy)
+priv enum Place {
+    Code { f: u64, site: kit.DiffSite, start: u64 }
+    Prose { doc: u64, cell: u64, start: u64 }
+}
+
+pub fn Found.total(f: Found) -> u64 {
+    match f { .Nothing => 0, .Code(c) => c.hits.len(), .Prose(p) => p.hits.len() }
+}
+
+pub fn Found.more(f: Found) -> bool {
+    match f { .Nothing => false, .Code(c) => c.more, .Prose(p) => p.more }
+}
+
+priv fn Found.place(f: Found, i: u64) -> Option<Place> {
+    match f {
+        .Nothing => .None
+        .Code(c) => {
+            if i >= c.hits.len() { return .None }
+            let hit = c.hits[i]
+            .Some(.Code { f: c.cells[hit.cell].f, site: c.cells[hit.cell].site, start: hit.range.start })
+        }
+        .Prose(p) => {
+            if i >= p.hits.len() { return .None }
+            let (t, hit) = p.hits[i]
+            .Some(.Prose { doc: p.texts[t].doc, cell: hit.cell, start: hit.range.start })
+        }
+    }
+}
+
+priv fn Found.at_or_after(found: Found, place: Place) -> Option<u64> {
+    match found {
+        .Code(c) => {
+            let .Code { f, site, start } = place else { return .None }
+            let cell = c.cells.find_index({ x => x.f == f && x.site == site })?
+            .Some(c.hits.find_index({ h => h.cell > cell || (h.cell == cell && h.range.start >= start) }) ?? 0)
+        }
+        .Prose(p) => {
+            let .Prose { doc, cell, start } = place else { return .None }
+            let t = p.texts.find_index({ x => x.doc == doc })?
+            .Some(p.hits.find_index({ h => h.0 > t || (h.0 == t && (h.1.cell > cell || (h.1.cell == cell && h.1.range.start >= start))) }) ?? 0)
+        }
+        .Nothing => .None
+    }
+}
+
+priv fn Found.from_reader(found: Found, app: mrow.App, id: str) -> u64 {
+    let .Some(spy) = app.spies.get_view(id) else { return 0 }
+    match found {
+        .Nothing => 0
+        .Code(c) => {
+            let (f, place) = spy.first[0]
+            let from: Option<u64> = c.cells.find_index({ x => x.f == f && x.place >= place })
+            if from.is_none() {
+                for i in 0..c.cells.len() { if c.cells[i].f == f { from = .Some(i + 1) } }
+            }
+            if from.is_none() && app.pages.page(id) is .Some(page) && page.entries.rank(f) is .Some(rank) {
+                from = c.cells.find_index({ x => if page.entries.rank(x.f) is .Some(r) { r.n > rank.n } else { false } })
+            }
+            let at = from ?? 0
+            c.hits.find_index({ h => h.cell >= at }) ?? 0
+        }
+        .Prose(p) => {
+            let thread = spy.first[1].0
+            p.hits.find_index({ h => p.texts[h.0].thread >= thread }) ?? 0
+        }
+    }
+}
+
+pub fn offered(s: mrow.App) -> bool { offered_when_chosen(s) && !s.palette.open }
+
+pub fn offered_when_chosen(s: mrow.App) -> bool {
+    s.store.prefs.experimental_find && s.store.selected_id.is_some() && !s.settings_open && !s.inbox_open &&
+        s.review_panel.is_none() && s.insights.is_none() && s.whats_new.is_none() && s.reviewer_picker.is_none() &&
+        s.lightbox.shown.is_none() && s.popup.is_none() && s.snooze_date.open.is_none()
+}
+
+pub fn bar_id() -> ui.Id { kit.find_bar_id(mrow.detail.card_id(), "find-bar") }
+
+priv fn in_bar(id: ui.Id) -> bool {
+    let bar = bar_id()
+    id == field_id() || id == bar.child("prev") || id == bar.child("next") || id == bar.child("close")
+}
+
+pub fn open_on(app: mrow.App, id: str) -> bool { if app.find is .Some(f) { f.item == id } else { false } }
+
+pub fn field_id() -> ui.Id { kit.find_field(mrow.detail.card_id(), "find-bar") }
+
+pub fn open(mut s: mrow.App, mut fx: mrow.Fx) {
+    if !offered(s) { return }
+    let .Some(id) = s.store.selected_id.clone() else { return }
+    if open_on(s, id) { mrow.landing.over(mut s, fx.window, field_id(), .Off); return }
+    s.find = .Some(State { item: id.clone(), tab: s.tab(id), back: s.focused })
+    fx.push(.FocusQuietly(field_id()))
+}
+
+pub fn close(mut s: mrow.App, mut fx: mrow.Fx) {
+    let .Some(f) = s.find else { return }
+    let back = f.back
+    let had = in_bar(s.focused)
+    s.find = .None
+    if had { fx.push(.FocusQuietly(back)) }
+}
+
+priv fn change(mut app: mrow.App, f: |mut State| -> ()) {
+    let .Some(taken) = std.mem.replace(mut app.find, .None) else { return }
+    let find = move taken
+    f(mut find)
+    app.find = .Some(move find)
+}
+
+pub fn step(mut s: mrow.App, forward: bool) {
+    let any = false
+    change(mut s) { mut f =>
+        if f.shown || f.current.is_none() { f.current = data.find.step(f.current, f.found.total(), forward) }
+        any = f.current.is_some()
+    }
+    if any { mrow.detail.history.remember(mut s) }
+    aim(mut s, true)
+}
+
+pub enum Msg {
+    Query(str)
+    Step(bool)
+    Close
+    At { top: f32, bottom: f32, page: f32, end: f32 }
+}
+
+pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    match move m {
+        .Query(text) => {
+            if app.find.is_none() { return }
+            change(mut app) { mut f => f.query = text.clone() }
+            let _ = search_now(mut app)
+            aim(mut app, false)
+        }
+        .Step(forward) => step(mut app, forward)
+        .Close => close(mut app, mut fx)
+        .At { top, bottom, page, end } => settle_on(mut app, top, bottom, page, end)
+    }
+}
+
+pub fn poll(mut app: mrow.App) -> bool {
+    let .Some(f) = app.find else { return false }
+    let here = app.store.prefs.experimental_find && app.store.selected_id == .Some(f.item.clone()) && app.store.selected().is_some()
+    if !here { app.find = .None; return true }
+    let aims = f.aim
+    let moved = f.tab != app.tab(f.item)
+    let searched = search_now(mut app)
+    if !searched && !aims { return false }
+    if moved || aims { aim(mut app, aims) }
+    true
+}
+
+priv fn stamp(app: mrow.App, id: str, query: str) -> Option<Stamp> {
+    let tab = app.tab(id)
+    let version: u64 = if tab == .Overview {
+        let .Some(item) = app.store.item(id) else { return .None }
+        std.hash.fnv1a(std.bytes.of_str(item.description))
+    } else {
+        let .Some(page) = app.pages.page(id) else { return .None }
+        if tab == .Changes { page.version.wrapping_mul(1099511628211).wrapping_add(mrow.detail.kit_diff.revision(app, id)) } else { page.version }
+    }
+    .Some(Stamp { query: query.clone(), tab, version })
+}
+
+priv fn search_now(mut app: mrow.App) -> bool {
+    let .Some(taken) = std.mem.replace(mut app.find, .None) else { return false }
+    let f = move taken
+    let now = stamp(app, f.item, f.query)
+    if now.is_none() || f.stamp == now { app.find = .Some(move f); return false }
+    let .Some(read) = move now else { return false }
+    let was: Option<(u64, Option<Place>)> = if f.current is .Some(i) { .Some((i, f.found.place(i))) } else { .None }
+    let old = std.mem.replace(mut f.found, .Nothing)
+    let found: Found = if read.query.is_empty() { .Nothing }
+        else if read.tab == .Changes {
+            let cells: Vec<Cell> = []
+            let kept = false
+            if old is .Code(c) && c.version == read.version { cells = std.mem.take(mut c.cells); kept = true }
+            if !kept { cells = hay(app, f.item) }
+            .Code(code(app, f.item, read.version, move cells, read.query))
+        } else {
+            let texts = read_texts(mut app, f.item, read.tab)
+            .Prose(prose(app, move texts, read.query))
+        }
+    let total = found.total()
+    f.current = if total == 0 { .None }
+        else if was is .Some(w) {
+            let again: Option<u64> = if w.1 is .Some(place) { found.at_or_after(place) } else { .None }
+            .Some(again ?? std.num.min(w.0, total - 1))
+        } else { .Some(found.from_reader(app, f.item)) }
+    f.tab = read.tab
+    f.found = move found
+    f.stamp = .Some(move read)
+    app.find = .Some(move f)
+    true
+}
+
+priv fn hay(app: mrow.App, id: str) -> Vec<Cell> {
+    let cells: Vec<Cell> = []
+    let .Some(page) = app.pages.page(id) else { return cells }
+    let files = mrow.detail.files_of(app, page)
+    for f in page.entries.order() {
+        if f >= files.len() { continue }
+        if mrow.detail.kit_diff.read(app, id, f) is .Some(rows) {
+            for r in rows { cells.push(Cell { f, site: r.site, place: r.row, text: r.text.clone() }) }
+            continue
+        }
+        if files[f].too_large { continue }
+        for l in 0..files[f].lines.len() {
+            if files[f].lines[l].kind is .Context | .Added | .Removed { cells.push(Cell { f, site: .Line(l), place: l + 1 }) }
+        }
+    }
+    cells
+}
+
+priv fn code(app: mrow.App, id: str, version: u64, move cells: Vec<Cell>, query: str) -> Code {
+    let out = Code { version }
+    let .Some(page) = app.pages.page(id) else { return out }
+    let files = mrow.detail.files_of(app, page)
+    let fold = data.find.Fold {}
+    for i in 0..cells.len() {
+        let c: view Cell = cells[i]
+        let text: view str = if c.site is .Line(l) { files[c.f].lines[l].text } else { c.text }
+        let first = out.hits.len()
+        for range in fold.find(text, query) {
+            if out.hits.len() == data.find.LIMIT { out.more = true; break }
+            out.hits.push(data.find.Hit { cell: i, range })
+        }
+        if out.hits.len() > first { out.by_site.insert((c.f, c.site), (first, out.hits.len() - first)) }
+        if out.more { break }
+    }
+    out.cells = move cells
+    out
+}
+
+pub fn note_id(note: i64) -> u64 { std.hash.fnv1a(std.bytes.of_str("note-$note")) }
+
+pub fn prepare_notes(mut app: mrow.App, id: str) {
+    let bodies: Vec<(i64, str, bool)> = []
+    let base: Option<str> = .None
+    let forge = data.Forge.Gitlab
+    if app.store.item(id) is .Some(item) && app.store.threads(id) is .Some(threads) {
+        base = item.project_url()
+        forge = item.forge
+        for t in threads {
+            let quiet = mrow.detail.resolved(t) == .Some(true)
+            for n in t.notes {
+                if n.system { continue }
+                if app.images.documents.docs.get_view(note_id(n.id)) is .Some(d) && d.doc.secondary == quiet && d.source == n.body { continue }
+                bodies.push((n.id, n.body.clone(), quiet))
+            }
+        }
+    }
+    for b in bodies {
+        mrow.markdown.read(mut app, note_id(b.0), mrow.markdown.Doc { key: "note-${b.0}", base: base.clone(), forge, serif: false, in_thread: true, secondary: b.2 }, b.1)
+    }
+}
+
+priv fn read_texts(mut app: mrow.App, id: str, tab: mrow.detail.Tab) -> Vec<Text> {
+    let out: Vec<Text> = []
+    if app.store.item(id).is_none() { return out }
+    if tab == .Overview {
+        if app.editing_request(id).is_none() { out.push(Text { doc: mrow.detail.description_id(id), row: .Description, thread: 0 }) }
+        return out
+    }
+    prepare_notes(mut app, id)
+    let .Some(threads) = app.store.threads(id) else { return out }
+    for t in 0..threads.len() {
+        for n in threads[t].notes { if !n.system { out.push(Text { doc: note_id(n.id), row: .Thread(t), thread: t }) } }
+    }
+    out
+}
+
+priv fn prose(app: mrow.App, move texts: Vec<Text>, query: str) -> Prose {
+    let out = Prose {}
+    for t in 0..texts.len() {
+        let .Some(d) = app.images.documents.docs.get_view(texts[t].doc) else { continue }
+        for hit in d.find(query, data.find.Fold {}) {
+            if out.hits.len() == data.find.LIMIT { out.more = true; break }
+            out.hits.push((t, hit))
+        }
+        if out.more { break }
+    }
+    out.texts = move texts
+    out
+}
+
+priv fn aim(mut app: mrow.App, reveal: bool) {
+    let .Some(taken) = std.mem.replace(mut app.find, .None) else { return }
+    let f = move taken
+    f.aim = false
+    f.shown = false
+    f.seek = .Still
+    if f.current is .Some(at) { f.shown = show(mut app, f, at, reveal) }
+    if f.shown && f.seek == .Still { f.seek = .Row }
+    app.find = .Some(move f)
+}
+
+priv fn show(mut app: mrow.App, f: State, at: u64, reveal: bool) -> bool {
+    let id: str = f.item.clone()
+    match f.found {
+        .Nothing => false
+        .Code(c) => {
+            if at >= c.hits.len() { return false }
+            let cell: view Cell = c.cells[c.hits[at].cell]
+            let i = cell.f
+            let site = cell.site
+            let key = ""
+            let waits = false
+            let hidden = false
+            if app.store.item(id) is .Some(item) && app.pages.page(id) is .Some(page) {
+                let files = mrow.detail.files_of(app, page)
+                if i >= files.len() { return false }
+                key = app.fold_key(id, files[i].id())
+                if !page.commits {
+                    waits = mrow.detail.waits_for_click(files[i]) && !app.expanded_large.contains(key)
+                    hidden = mrow.detail.filter.current(app, item, files).is_hidden(i)
+                }
+            } else { return false }
+            if app.collapsed.contains(key) || waits || hidden {
+                if !reveal { return false }
+                mrow.detail.filter.reveal(mut app, id, i)
+                let _ = app.collapsed.remove(key)
+                if waits { let _ = app.expanded_large.insert(key) }
+            }
+            if reveal { match site { .Line(l) | .Struck(l) => mrow.detail.hunks.aim_at_line(mut app, id, i, l), .Shown(_) => {} } }
+            let _ = mrow.detail.kit_diff.to_found(mut app, id, i, site)
+            true
+        }
+        .Prose(p) => {
+            if at >= p.hits.len() { return false }
+            let (t, hit) = p.hits[at]
+            let folded: Vec<str> = []
+            if app.images.documents.docs.get_view(p.texts[t].doc) is .Some(d) {
+                for s in d.parts[d.cells[hit.cell].part].inside { if !(app.details.lookup(s.0) ?? s.1) { folded.push(s.0.clone()) } }
+            } else { return false }
+            if folded.is_empty() { return true }
+            if !reveal { return false }
+            for key in folded { app.details.insert(key.clone(), true) }
+            true
+        }
+    }
+}
+
+pub fn seek(mut app: mrow.App) -> bool {
+    let .Some(f) = app.find else { return false }
+    if f.seek != .Row { return false }
+    let .Some(at) = f.current else { return false }
+    let id = f.item.clone()
+    let tab = f.tab
+    if f.found is .Code(_) { change(mut app) { mut g => g.seek = .Still }; return true }
+    let found = row_of(app, f, at)
+    let moved = false
+    let known = false
+    if found is .Some(row) {
+        app.pages.change(id) { mut kept =>
+            let t = tab.index()
+            if kept.scrolls[t].view() > 0.0 { known = true; moved = kept.scrolls[t].bring(row, ROOM) }
+        }
+    }
+    if !known { return false }
+    change(mut app) { mut g => g.seek = .Match { moved } }
+    moved
+}
+
+priv fn row_of(app: mrow.App, f: State, at: u64) -> Option<u64> {
+    let page = app.pages.page(f.item)?
+    let rows = page.rows[f.tab.index()].view_of()
+    match f.found {
+        .Nothing => .None
+        .Prose(p) => if at < p.hits.len() { rows.find_index({ r => r == p.texts[p.hits[at].0].row }) } else { .None }
+        .Code(_) => .None
+    }
+}
+
+priv fn settle_on(mut app: mrow.App, top: f32, bottom: f32, page: f32, end: f32) {
+    let .Some(f) = app.find else { return }
+    let .Match { moved } = f.seek else { return }
+    let id = f.item.clone()
+    let tab = f.tab
+    let found: Option<u64> = if f.current is .Some(at) { row_of(app, f, at) } else { .None }
+    change(mut app) { mut g => g.seek = .Still }
+    if !moved && top >= page + ROOM && bottom <= end { return }
+    let by = (top + bottom) / 2.0 - (page + end) / 2.0
+    if found is .Some(row) {
+        app.pages.change(id) { mut kept =>
+            let t = tab.index()
+            let to = kept.scrolls[t].at(row) - by
+            kept.scrolls[t].land(row, to)
+        }
+    }
+}
+
+pub fn here(app: mrow.App, mut v: ui.View<mrow.Msg>, window: u64, x: f32, y: f32, w: f32, h: f32) {
+    v.col("find-at", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.num.max(x, 0.0), top: y } }) { mut v =>
+        v.col("find-current", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+            v.describe(0u8, "current match")
+            v.decorative()
+            if app.find is .Some(f) && f.seek is .Match { .. } && v.rect_of(v.scope_id()) is .Some(r) && v.rect_of(mrow.detail.page_id()) is .Some(page) {
+                v.tell(.DetailFind(window, .At { top: r.y, bottom: r.y + r.h, page: page.y, end: page.y + page.h }))
+            }
+        }
+    }
+}
+
+pub fn highlight(p: kit.Pal, from: u64, to: u64, current: bool) -> kit.code.Found {
+    if p.dark {
+        if current { return kit.code.Found { from, to, fill: p.amber, ink: .Some(kit.hex(0x000000)) } }
+        return kit.code.Found { from, to, fill: kit.alpha(kit.hex(0xDFA21A), 0.24) }
+    }
+    if current { return kit.code.Found { from, to, fill: kit.alpha(kit.hex(0xFFB113), 0.58), ring: .Some(kit.hex(0xCF7D00)) } }
+    kit.code.Found { from, to, fill: kit.alpha(kit.hex(0xFEC84B), 0.42) }
+}
+
+pub fn on_line(app: mrow.App, page: mrow.detail.Page, p: kit.Pal, f: u64, site: kit.DiffSite) -> Vec<kit.code.Found> {
+    let out: Vec<kit.code.Found> = []
+    let .Some(find) = app.find else { return out }
+    let .Code(c) = find.found else { return out }
+    if find.item != page.id { return out }
+    let .Some((first, count)) = c.by_site.lookup((f, site)) else { return out }
+    for i in first..first + count { out.push(highlight(p, c.hits[i].range.start, c.hits[i].range.end, find.current == .Some(i))) }
+    out
+}
+
+pub fn in_doc(app: mrow.App, doc: u64) -> (str, Option<data.find.Hit>) {
+    let .Some(find) = app.find else { return ("", .None) }
+    let .Prose(p) = find.found else { return ("", .None) }
+    if !p.texts.any({ t => t.doc == doc }) { return ("", .None) }
+    if find.current is .Some(at) && at < p.hits.len() && p.texts[p.hits[at].0].doc == doc { return (find.query.clone(), .Some(p.hits[at].1)) }
+    (find.query.clone(), .None)
+}
+
+priv fn placeholder(tab: mrow.detail.Tab) -> str {
+    match tab {
+        .Changes => "Find in the changes"
+        .Conversation => "Find in the conversation"
+        .Overview => "Find in the description"
+    }
+}
+
+pub fn bar(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
+    let .Some(f) = app.find else { return }
+    if f.item != page.id { return }
+    let window = at.window
+    let width: f32 = if at.room == .Tight { 300.0 } else { 340.0 }
+    let total = f.found.total()
+    kit.find_bar(mut v, at.p, "find-bar", kit.FindBar {
+        label: "Find in review", placeholder: placeholder(at.tab), width, x: at.card - RIGHT - width, y: TOP, query: f.query.clone()
+        status: data.find.status(f.query, f.current, total, f.found.more()), none: total == 0
+        previous_keys: mrow.sidebar.caps(app, .FindPrevious), next_keys: mrow.sidebar.caps(app, .FindNext)
+        close_keys: mrow.actions.caps("escape", app.mac_keys)
+    }, app.tips, { move act => .DetailFind(window, match move act {
+        .Query(text) => Msg.Query(move text)
+        .Step(forward) => Msg.Step(forward)
+        .Close => Msg.Close
+    }) }, { move act => .Frame(window, .Tip(move act)) })
+}

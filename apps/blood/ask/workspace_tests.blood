@@ -1,0 +1,290 @@
+namespace ask.workspace
+
+priv const P: str = "acme/ledger"
+priv const FIX: str = "fix/rows"
+
+priv fn sh(dir: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Env } fails { data.Failed } {
+    let cmd = std.sys.command("git")
+    cmd.args = ["-C", dir.clone(), "-c", "user.name=Robin", "-c", "user.email=robin@example.com", "-c", "init.defaultBranch=main"]
+    cmd.args.append_cloned(args)
+    cmd.env = .Some(ask.agents.environment([("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_NOSYSTEM", "1")],
+        ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"]))
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { kind, .. } => fail data.Failed.new(kind.message()) }
+    if !(out.status is .Code(0)) { fail data.Failed.new("${std.text.join(args, " ")}: ${out.stderr}") }
+    out.stdout.trim()
+}
+
+priv fn setup(base: str) -> (str, str, Branch) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { data.Failed, std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$base/acme")?
+    let repo = "$base/ledger"
+    let _ = sh(base, ["init", "--quiet", "--bare", "$base/acme/ledger.git"])?
+    let _ = sh(base, ["clone", "--quiet", "$base/acme/ledger.git", repo.clone()])?
+    for branch in ["main", FIX] {
+        let _ = sh(repo, ["checkout", "-b", branch.clone()])?
+        let _ = sh(repo, ["commit", "--allow-empty", "-m", if branch == FIX { "Fix rows" } else { "Start" }])?
+        let _ = sh(repo, ["push", "origin", branch.clone()])?
+    }
+    let _ = sh(repo, ["checkout", "main"])?
+    (repo, "$base/mrow-blood/worktrees", Branch { project: P, branch: FIX })
+}
+
+priv fn push_from_elsewhere(base: str, subject: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { data.Failed, std.sys.IoError } {
+    let other = "$base/elsewhere"
+    if !std.sys.Fs.exists(other)? { let _ = sh(base, ["clone", "$base/acme/ledger.git", other.clone()])? }
+    let _ = sh(other, ["fetch", "origin"])?
+    let _ = sh(other, ["checkout", "-B", FIX, "origin/fix/rows"])?
+    let _ = sh(other, ["commit", "--allow-empty", "-m", subject.clone()])?
+    let _ = sh(other, ["push", "origin", FIX])?
+    sh(other, ["rev-parse", "HEAD"])?
+}
+
+test "checks out the branch beside the clone" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let (repo, root, b) = setup(t.path())?
+        let tip = sh(repo, ["rev-parse", FIX])?
+        let _ = sh(repo, ["checkout", FIX])?
+        let found = prepare(root, repo, b)?
+        assert same(found.folder, repo) && found.detached_from.is_none()
+        let c = Option.Some(repo.clone())
+        assert fits(root, repo, c, b)
+        let _ = sh(repo, ["checkout", "main"])?
+        assert !fits(root, repo, c, b)
+        let _ = sh(repo, ["branch", "-D", FIX])?
+        let made = prepare(root, repo, b)?
+        assert made.folder == mrow_folder(root, repo, b)
+        assert made.detached_from == .Some("origin") && made.at_tip
+        assert sh(made.folder, ["rev-parse", "--abbrev-ref", "HEAD"])? == "HEAD"
+        assert sh(made.folder, ["rev-parse", "HEAD"])? == tip
+        assert sh(repo, ["branch", "--list", FIX])? == ""
+        assert sh(repo, ["rev-parse", "--abbrev-ref", "HEAD"])? == "main"
+        assert fits(root, made.folder, c, b)
+        assert !fits(root, made.folder, c, .{ project: P, branch: "main" })
+        assert reopen(root, made.folder, c, b) is .Some(w) && w.detached_from == .Some("origin")
+        std.sys.write_text("${made.folder}/draft.txt", "wip")?
+        assert prepare(root, repo, b)? == Workspace { at_tip: false, ..made.clone() }
+        assert std.sys.Fs.exists("${made.folder}/draft.txt")?
+        let _ = sh(repo, ["branch", "local-only"])?
+        let local = Branch { project: P, branch: "local-only" }
+        assert prepare(root, repo, local)?.folder == mrow_folder(root, repo, local)
+        let _ = sh(repo, ["checkout", "local-only"])?
+        assert (try prepare(root, repo, .{ project: P, branch: "nowhere" })) is .Err(e) && e.message.starts_with("Couldn’t check out nowhere: ")
+    }
+}
+
+test "a stale local branch gives way to the remotes" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let (repo, root, b) = setup(t.path())?
+        let pushed = push_from_elsewhere(t.path(), "Pushed from elsewhere")?
+        let made = prepare(root, repo, b)?
+        assert sh(made.folder, ["rev-parse", "HEAD"])? == pushed
+        let _ = sh(repo, ["worktree", "remove", "--force", made.folder])?
+        let _ = sh(repo, ["checkout", FIX])?
+        let _ = sh(repo, ["merge", "--ff-only", "origin/fix/rows"])?
+        let _ = sh(repo, ["commit", "--allow-empty", "-m", "Not pushed"])?
+        let ahead = sh(repo, ["rev-parse", "HEAD"])?
+        let _ = sh(repo, ["checkout", "main"])?
+        assert sh(prepare(root, repo, b)?.folder, ["rev-parse", "HEAD"])? == ahead
+    }
+}
+
+test "a clean worktree moves to the new tip" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let (repo, root, b) = setup(t.path())?
+        let _ = sh(repo, ["branch", "-D", FIX])?
+        let made = prepare(root, repo, b)?
+        let pushed = push_from_elsewhere(t.path(), "Pushed from elsewhere")?
+        let again = prepare(root, repo, b)?
+        assert again.folder == made.folder && again.at_tip
+        assert sh(made.folder, ["rev-parse", "HEAD"])? == pushed
+        std.sys.write_text("${made.folder}/draft.txt", "wip")?
+        let _ = push_from_elsewhere(t.path(), "Pushed again")?
+        assert !prepare(root, repo, b)?.at_tip
+        assert sh(made.folder, ["rev-parse", "HEAD"])? == pushed
+        std.sys.Fs.remove_tree("${made.folder}/draft.txt")?
+        let _ = sh(made.folder, ["commit", "--allow-empty", "-m", "The agent's"])?
+        let own = sh(made.folder, ["rev-parse", "HEAD"])?
+        assert !prepare(root, repo, b)?.at_tip
+        assert sh(made.folder, ["rev-parse", "HEAD"])? == own
+    }
+}
+
+test "a data folder through a link is found again" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let (repo, root, b) = setup(t.path())?
+        std.sys.Fs.make_dir_all(t.join("mrow-blood"))?
+        std.sys.Fs.make_dir_all(t.join("real-data"))?
+        std.sys.Fs.symlink(t.join("real-data"), root)?
+        let made = prepare(root, repo, b)?
+        assert prepare(root, repo, b)?.folder == made.folder
+        assert fits(root, std.path.resolve(made.folder)?, .Some(repo), b)
+    }
+}
+
+test "a deleted worktree is made again" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let (repo, root, b) = setup(t.path())?
+        let made = prepare(root, repo, b)?
+        std.sys.Fs.remove_tree(made.folder)?
+        assert !fits(root, made.folder, .Some(repo.clone()), b)
+        let listing = sh(repo, ["worktree", "list", "--porcelain"])?
+        assert listing.contains("prunable")
+        for w in worktrees(listing) { assert w.path != made.folder }
+        assert prepare(root, repo, b)? == made
+        assert std.sys.Fs.stat("${made.folder}/.git")?.kind == .File
+        let other = t.join("elsewhere")?
+        let _ = sh(repo, ["worktree", "add", other.clone(), FIX])?
+        std.sys.Fs.remove_tree(other)?
+        assert worktrees("worktree $other\nHEAD 0\nbranch refs/heads/fix/rows\n").is_empty()
+    }
+}
+
+test "a managed worktree is recognized by its git file even on a named branch" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let (repo, root, b) = setup(t.path())?
+        let made = prepare(root, repo, b)?
+        let _ = sh(made.folder, ["checkout", "-b", "other"])?
+        assert fits(root, made.folder, .Some(repo.clone()), b)
+        assert prepare(root, repo, b)?.at_tip
+        assert sh(made.folder, ["rev-parse", "--abbrev-ref", "HEAD"])? == "HEAD"
+        assert sh(repo, ["rev-parse", "other"])? == sh(made.folder, ["rev-parse", "HEAD"])?
+    }
+}
+
+test "fetches into a single branch clone" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let (_, root, b) = setup(t.path())?
+        let single = t.join("single")?
+        let _ = sh(t.path(), ["clone", "--single-branch", "--branch", "main", t.join("acme/ledger.git")?, single.clone()])?
+        assert sh(prepare(root, single, b)?.folder, ["log", "-1", "--format=%s"])? == "Fix rows"
+    }
+}
+
+test "two clones get a worktree each" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let (repo, root, b) = setup(t.path())?
+        let second = t.join("second")?
+        let _ = sh(t.path(), ["clone", t.join("acme/ledger.git")?, second.clone()])?
+        let one = prepare(root, repo, b)?
+        assert one.folder != prepare(root, second, b)?.folder
+        assert !fits(root, one.folder, .Some(second), b)
+    }
+}
+
+priv fn make_fork(base: str, repo: str, branch: str, title: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { data.Failed, std.sys.IoError } {
+    let remote = "$base/robin/ledger.git"
+    std.sys.Fs.make_dir_all("$base/robin")?
+    let _ = sh(base, ["clone", "--bare", "$base/acme/ledger.git", remote.clone()])?
+    let work = "$base/fork-work"
+    let _ = sh(base, ["clone", remote.clone(), work.clone()])?
+    if branch == FIX { let _ = sh(work, ["checkout", FIX])? } else { let _ = sh(work, ["checkout", "-b", branch.clone()])? }
+    let _ = sh(work, ["commit", "--allow-empty", "-m", title.clone()])?
+    let _ = sh(work, ["push", "origin", branch.clone()])?
+    let _ = sh(repo, ["remote", "add", "robin", remote])?
+}
+
+test "a forks branch comes from the fork" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let (repo, root, _) = setup(t.path())?
+        let _ = sh(repo, ["remote", "rename", "origin", "upstream"])?
+        make_fork(t.path(), repo, "forked", "From the fork")?
+        let b = Branch { project: P, branch: "forked" }
+        let made = prepare(root, repo, .{ source: .Some("robin/ledger"), ..b.clone() })?
+        assert made.detached_from == .Some("robin")
+        assert sh(made.folder, ["log", "-1", "--format=%s"])? == "From the fork"
+        let other = prepare(root, repo, b)?
+        assert other.detached_from == .Some("robin")
+        let _ = sh(repo, ["worktree", "remove", "--force", other.folder])?
+        let retried = prepare(root, repo, b)?
+        assert retried.detached_from == .Some("robin") && remote_of(retried.folder) == .Some("robin")
+    }
+}
+
+test "a forks branch never takes a local one of the same name" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let (repo, root, b) = setup(t.path())?
+        b.source = .Some("robin/ledger")
+        make_fork(t.path(), repo, FIX, "Robin's fix/rows")?
+        let _ = sh(repo, ["checkout", FIX])?
+        let made = prepare(root, repo, b)?
+        assert made.folder == mrow_folder(root, repo, b)
+        assert made.detached_from == .Some("robin")
+        assert sh(made.folder, ["log", "-1", "--format=%s"])? == "Robin's fix/rows"
+        assert !fits(root, repo, .Some(repo.clone()), b)
+        assert fits(root, made.folder, .Some(repo.clone()), b)
+        let other = Branch { source: .Some("another/ledger"), ..b.clone() }
+        assert fits(root, made.folder, .Some(repo.clone()), other)
+        assert prepare(root, repo, other)? == Workspace { at_tip: false, ..made.clone() }
+        let t2 = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t2)
+        let (repo2, root2, _) = setup(t2.path())?
+        assert (try prepare(root2, repo2, b)) is .Err(e) && e.message.contains("robin/ledger")
+    }
+}
+
+test "the users ssh setup is left alone" {
+    assert batch_ssh(false, "") && batch_ssh(false, "\n")
+    assert !batch_ssh(true, "") && !batch_ssh(false, "ssh -i ~/.ssh/work\n")
+}
+
+test "an unrelated folder and an invalid ref are left alone" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let (repo, root, b) = setup(t.path())?
+        let folder = mrow_folder(root, repo, b)
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text("$folder/keep", "mine")?
+        assert (try prepare(root, repo, b)) is .Err(e) && e.message.contains("isn’t a worktree")
+        assert (try prepare(root, repo, .{ project: P, branch: "bad:ref" })).is_err()
+        assert std.sys.Fs.read_text("$folder/keep")? == "mine"
+    }
+}
+
+test "a project directory reached through a link reopens by its real path" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let (repo, root, b) = setup(t.path())?
+        std.sys.Fs.make_dir_all(root)?
+        let elsewhere = t.join("elsewhere")?
+        std.sys.Fs.make_dir_all(elsewhere)?
+        std.sys.Fs.symlink(elsewhere, "$root/acme-ledger")?
+        let made = prepare(root, repo, b)?
+        let real = std.path.resolve(made.folder)?
+        assert real.starts_with("$elsewhere/")
+        assert fits(root, real, .Some(repo), b)
+    }
+}
+
+test "folder names dont collide" {
+    provide { std.sys.Host } {
+        let repo = "/nowhere/ledger"
+        let b = Branch { project: P, branch: FIX }
+        let first = mrow_folder("/data", repo, b)
+        assert first != mrow_folder("/data", repo, .{ project: P, branch: "fix-rows" })
+        assert mrow_folder("/data", repo, .{ project: "a/b-c", branch: "x" }) != mrow_folder("/data", repo, .{ project: "a-b/c", branch: "x" })
+        assert first != mrow_folder("/data", "/nowhere/ledger-2", b)
+        assert first == mrow_folder("/data", repo, b)
+        assert first.starts_with("/data/acme-ledger/fix-rows-")
+    }
+}

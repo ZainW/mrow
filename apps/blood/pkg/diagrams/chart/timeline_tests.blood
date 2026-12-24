@@ -1,0 +1,71 @@
+namespace diagrams
+
+test "periods events and sections" {
+    let d = parse("timeline\n    title History of Social Media\n    2002 : LinkedIn\n    2004 : Facebook : Google\n         : MySpace\n    section Later\n    2010 : Instagram\n    2012\n    accTitle: skipped")?
+    let .Timeline(t) = d.model else { fail Error.InternalError }
+    assert t.title == .Some("History of Social Media")
+    assert t.sections == ["Later"]
+    let expected: Vec<(str, Vec<str>, Option<u64>)> = [
+        ("2002", ["LinkedIn"], .None),
+        ("2004", ["Facebook", "Google", "MySpace"], .None),
+        ("2010", ["Instagram"], .Some(0)),
+        ("2012", [], .Some(0))
+    ]
+    assert t.periods.len() == expected.len()
+    for i in 0..expected.len() {
+        assert t.periods[i].time == expected[i].0
+        assert t.periods[i].events == expected[i].1
+        assert t.periods[i].section == expected[i].2
+    }
+    assert !t.down
+    let td = parse("timeline TD\n2020 : a")?
+    let .Timeline(down) = td.model else { fail Error.InternalError }
+    assert down.down
+    assert (try parse("timeline\n    title Nothing")).is_err()
+    let budget = "timeline"
+    for i in 0..=MAX_ITEMS { budget.push("\n$i : e") }
+    assert (try parse(budget)).is_err()
+}
+
+priv fn timeline_y(scene: Scene, text: str) -> f32 fails { NotFound } {
+    for label in scene.labels {
+        if label.text == text { return label.at.y }
+    }
+    fail NotFound {}
+}
+
+test "runs across until it would not fit" {
+    let paint = Style.light()
+    let across = diagram("timeline\n2001 : a\n2002 : b\n2003 : c", paint, fixed)?
+    let ys: Vec<f32> = []
+    for text in ["2001", "2002", "2003"] { ys.push(timeline_y(across, text)?) }
+    for i in 1..ys.len() { assert (ys[i - 1] - ys[i]).abs() < 0.5 }
+    let many = "timeline"
+    for y in 2000..2012 { many.push("\n$y : event") }
+    let down = diagram(many, paint, fixed)?
+    assert timeline_y(down, "2001")? > timeline_y(down, "2000")?
+    assert timeline_y(down, "2011")? > timeline_y(down, "2010")?
+    assert down.size().width <= room(paint) + 2.01
+}
+
+test "caps trailing sections and handles infinite width" {
+    let sections = "timeline\n2024 : Launch"
+    for i in 0..MAX_ITEMS { sections.push("\nsection S$i") }
+    assert reason(sections) == .ItemLimitExceeded { diagram: "timeline", limit: MAX_ITEMS, kind: "items" }
+    assert (try parse("timeline\n2024 : Launch\nsection S0", 3)).is_ok()
+    assert reason("timeline\n2024 : Launch\nsection S0\nsection S1", 3) ==
+        .ItemLimitExceeded { diagram: "timeline", limit: 3, kind: "items" }
+
+    let inf = std.f32.from_bits(std.f32.INF)
+    let nan = std.f32.from_bits(0x7fc00000)
+    for src in ["timeline\n2020 : A\n2021 : B", "timeline TD\nsection S\n2020 : A long event description"] {
+        let paint = Style.light()
+        paint.max_width = inf
+        assert_finite_scene(diagram(src, paint, fixed)?, "timeline inf")
+        paint.min_scale = 0.0
+        for max_width in [nan, -inf, 34.0, std.f32.from_bits(0x7f7fffff)] {
+            paint.max_width = max_width
+            assert_finite_scene(diagram(src, paint, fixed)?, "timeline max_width=$max_width")
+        }
+    }
+}

@@ -1,0 +1,220 @@
+namespace mrow.detail
+
+pub struct Writing {
+    pub boxes: Map<data.DraftKey, kit.Editor> = Map.new<data.DraftKey, kit.Editor>()
+    pub notes: Map<str, (u64, Vec<u64>)> = Map.new<str, (u64, Vec<u64>)>()
+    pub anchors: Map<u64, ui.Rect> = Map.new<u64, ui.Rect>()
+}
+
+pub fn composer_key(key: data.DraftKey) -> str {
+    match key {
+        .Comment(id) => "compose-$id"
+        .Reply(id, thread) => "reply-$id-$thread"
+        .Line(id, file, line) => "line-$id-${data.fnv1a(file)}-$line"
+        .Edit(id, note) => "edit-$id-$note"
+        .Summary(id) => "summary-$id"
+        .Revise(id, thread, note) => "revise-$id-$thread-$note"
+        .Context(id, file, number) => "context-$id-${data.fnv1a(file)}-$number"
+    }
+}
+
+pub fn focus_draft(mut s: mrow.App, fx: mrow.Fx, key: data.DraftKey) {
+    mrow.landing.tagged(mut s, fx.window, composer_key(key), .Off)
+}
+
+pub fn follow_lines(mut s: mrow.App, step: data.drafts.Step) {
+    if step.moved.is_empty() { return }
+    let moved: Vec<(data.DraftKey, kit.Editor)> = []
+    for change in step.moved {
+        let .Some(box) = s.writing.boxes.remove(change.from) else { continue }
+        if change.to is .Some(key) { moved.push((key.clone(), move box)) }
+    }
+    for (key, box) in move moved { s.writing.boxes.insert(move key, move box) }
+    s.composing = step.open_box(s.composing)
+}
+
+pub fn closed(mut s: mrow.App, key: data.DraftKey) {
+    let _ = s.writing.boxes.remove(key)
+    if s.composing == .Some(key.clone()) { s.composing = .None }
+}
+
+pub fn after_send(mut s: mrow.App, key: data.DraftKey) {
+    let .Some(old) = s.writing.boxes.remove(key) else { return }
+    let text = s.drafts.lookup(key) ?? ""
+    let edit = kit.Editor.of(text.clone())
+    edit.focused = old.focused
+    if old.text.ends_with(text) {
+        let cut = old.text.len() - text.len()
+        edit.anchor = std.num.max(old.anchor, cut) - cut
+        edit.caret = std.num.max(old.caret, cut) - cut
+        edit.preedit = old.preedit.clone()
+    }
+    s.writing.boxes.insert(key.clone(), move edit)
+}
+
+@derive(Eq)
+pub enum ReviewAction { PostOnly(Option<str>), StartReview, AddToReview }
+
+pub fn review_action(s: mrow.App, key: data.DraftKey) -> ReviewAction {
+    let .Some(item) = s.store.item(key.item()) else { return .PostOnly(.None) }
+    if !item.is_open() { return .PostOnly(.None) }
+    match key {
+        .Line(_, _, _) | .Context(_, _, _) => {}
+        .Comment(_) if item.forge.drafts_general_comments() => {}
+        .Reply(id, thread) => {
+            let .Some(ts) = s.store.threads(id) else { return .PostOnly(.None) }
+            let .Some(i) = ts.find_index({ t => t.id == thread }) else { return .PostOnly(.None) }
+            if item.forge.draft_reply_limit(ts[i]) is .Some(why) { return .PostOnly(.Some(move why)) }
+        }
+        _ => return .PostOnly(.None)
+    }
+    if s.store.has_pending_review(item) { .AddToReview } else { .StartReview }
+}
+
+pub fn cancel(mut s: mrow.App, key: data.DraftKey) {
+    match key {
+        .Comment(_) | .Summary(_) => return
+        .Edit(_, _) | .Revise(_, _, _) => {
+            let _ = s.drafts.remove(key)
+            if s.editing == .Some(key.clone()) { s.editing = .None }
+            closed(mut s, key)
+            return
+        }
+        .Reply(id, thread) => { let _ = s.replying.remove("$id|$thread") }
+        .Line(_, _, _) | .Context(_, _, _) => {
+            if s.line_comment == .Some(key.clone()) { s.line_comment = .None }
+            s.line_range.forget(key)
+        }
+    }
+    if s.composing == .Some(key.clone()) { s.composing = .None }
+    if s.writing.boxes.remove(key) is .Some(e) {
+        e.preedit = ""
+        e.focused = false
+        s.writing.boxes.insert(key.clone(), move e)
+    }
+}
+
+pub fn input(mut s: mrow.App, move m: mrow.detail.composer.Msg, mut fx: mrow.Fx) {
+    match move m {
+        .Cancel(key) => cancel(mut s, key)
+        .Send(key, hold) => {
+            if s.composing == .Some(key.clone()) { return }
+            if hold {
+                if !(review_action(s, key) is .PostOnly(_)) { s.hold(key) }
+            } else { s.post(key) }
+        }
+        .Edit(key, act) => {
+            let text = s.drafts.lookup(key) ?? ""
+            let e = s.writing.boxes.remove(key) ?? kit.Editor.of(text.clone())
+            if e.text != text { e = kit.Editor.of(text.clone()) }
+            let result = e.apply(move act)
+            fx.edited(fx.window, result)
+            if !result.copy.is_empty() { fx.push(.Copy(fx.window, move result.copy)) }
+            if !e.preedit.is_empty() { s.composing = .Some(key.clone()) }
+            else if s.composing == .Some(key.clone()) { s.composing = .None }
+            if result.changed { s.drafts.insert(key.clone(), e.text.clone()) }
+            if data.spelling.on(s.store.prefs) {
+                let field = composer_key(key)
+                let now = s.now.to_f64() / 1.0e9
+                if result.changed { let _ = s.spelling.watch.observe(field, text, (e.anchor, e.caret), now) }
+                let _ = s.spelling.watch.observe(field, e.text, (e.anchor, e.caret), now)
+            }
+            s.writing.boxes.insert(move key, move e)
+        }
+    }
+}
+
+pub fn editor(s: mrow.App, window: u64, p: kit.Pal, key: data.DraftKey, look: kit.EditorLook, mut v: ui.View<mrow.Msg>) {
+    if s.writing.boxes.get_view(key) is .Some(e) && e.text == (s.drafts.lookup(key) ?? "") {
+        field(s, window, p, key, e, look, mut v)
+    } else {
+        field(s, window, p, key, kit.Editor.of(s.drafts.lookup(key) ?? ""), look, mut v)
+    }
+}
+
+priv fn field(s: mrow.App, window: u64, p: kit.Pal, key: data.DraftKey, e: kit.Editor, look: kit.EditorLook, mut v: ui.View<mrow.Msg>) {
+    let radius: f32 = if key is .Summary(_) { 8.0 } else { 10.0 }
+    let focused = v.is_focused(v.scope_id().child("field").child("input"))
+    let st = v.style(ui.Style {
+        bg: .Some(p.paper), border: .Some(if focused { p.focus() } else { p.line }), border_w: 1.0, radius
+        shadow_blur: 1.5, shadow_dy: 1.0, shadow_alpha: if focused { 0.0 } else if p.dark { 0.30 } else { 0.12 }
+    })
+    v.col("field", ui.Box { style: st }) { mut v =>
+        kit.editor_with(mut v, p, "input", e, kit.EditorLook { plain: true, ..look.clone() },
+            { move act => .DetailComposer(window, .Edit(key.clone(), move act)) },
+            { mut v, move laid, y => mrow.spelling.marks(s, mut v, composer_key(key), e, look, laid, y) },
+            { hit, point => if data.spelling.on(s.store.prefs) { .Send(.Spelling(window, .Open(.Draft(key.clone()), hit, point))) } else { .Pass } })
+        v.shared(composer_key(key))
+        if key is .Summary(_) && e.preedit.is_empty() {
+            mrow.detail.outbox.verdict_keys(mut v, window)
+        } else if e.preedit.is_empty() {
+            v.on_key(.Enter, ui.Mods { cmd: true }, .DetailComposer(window, .Send(key.clone(), review_action(s, key) == .AddToReview)))
+            v.on_key(.Escape, ui.Mods {}, .DetailComposer(window, .Cancel(key.clone())))
+        }
+    }
+}
+
+priv fn action_width(mut v: ui.View<mrow.Msg>, title: str, icon: bool) -> f32 {
+    32.0 + kit.width_of(mut v, title, kit.sans(13.0, kit.SEMIBOLD)) + (if icon { 19.0 } else { 0.0 })
+}
+
+pub fn compose_box(s: mrow.App, window: u64, p: kit.Pal, key: data.DraftKey, placeholder: str, submit: str, compact: bool, width: f32, mut v: ui.View<mrow.Msg>) {
+    let enabled = s.store.busy.is_none() && !s.draft_text(key).is_empty()
+    let action = review_action(s, key)
+    let editing = key is .Edit(_, _) | .Revise(_, _, _)
+    let shortcut = if s.mac_keys { "⌘↩" } else { "Ctrl+Enter" }
+    let hint = if editing { "$shortcut to save" } else if action == .AddToReview { "$shortcut to add to your review" } else { "$shortcut to post" }
+    v.col(composer_key(key), ui.Box { gap: 8.0 }) { mut v =>
+        editor(s, window, p, key, kit.EditorLook { label: placeholder.clone(), placeholder: placeholder.clone(), width,
+            pad: if compact { 8.0 } else { 12.0 }, min_rows: if compact { 3u32 } else { 4u32 } }, mut v)
+        if action is .PostOnly(.Some(why)) { let _ = kit.para(mut v, "limit", why, kit.sans(12.0, kit.REGULAR), p.secondary, width) }
+        v.row("buttons", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            let ty = kit.sans(12.0, kit.REGULAR)
+            let reserve: f32 = 8.0 + match action {
+                .AddToReview => action_width(mut v, "$submit Now", false) + action_width(mut v, "Add to Review", true)
+                .StartReview => action_width(mut v, "Start a Review", false) + action_width(mut v, submit, true)
+                .PostOnly(_) => action_width(mut v, submit, !editing)
+            }
+            if !(key is .Comment(_)) { reserve += action_width(mut v, "Cancel", false) }
+            let room = std.num.max<f32>(0.0, width - reserve)
+            kit.line(mut v, "hint", hint, ty, p.tertiary, .Fixed(std.num.min(room, kit.width_of(mut v, hint, ty))))
+            v.spacer("space", .Fill, .Fixed(1.0))
+            if !(key is .Comment(_)) {
+                kit.action_button(mut v, p, "cancel", kit.ActionButton { title: "Cancel" }, .DetailComposer(window, .Cancel(key.clone())))
+            }
+            let post = mrow.Msg.DetailComposer(window, .Send(key.clone(), false))
+            let hold = mrow.Msg.DetailComposer(window, .Send(key.clone(), true))
+            let primary = kit.ActionButton { title: submit.clone(), prominent: true, enabled,
+                glyph: if editing { .None } else { .Some(kit.icons.BUBBLE_TEXT) } }
+            match action {
+                .AddToReview => {
+                    kit.action_button(mut v, p, "post", kit.ActionButton { title: "$submit Now", enabled }, move post)
+                    kit.action_button(mut v, p, "hold", kit.ActionButton { title: "Add to Review", ..primary }, move hold)
+                }
+                .StartReview => {
+                    kit.action_button(mut v, p, "hold", kit.ActionButton { title: "Start a Review", enabled }, move hold)
+                    kit.action_button(mut v, p, "post", primary, move post)
+                }
+                .PostOnly(_) => kit.action_button(mut v, p, "post", primary, move post)
+            }
+        }
+    }
+}
+
+namespace mrow.detail.composer
+
+pub enum Msg {
+    Edit(data.DraftKey, kit.EditAct)
+    Cancel(data.DraftKey)
+    Send(data.DraftKey, bool)
+}
+
+pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) { mrow.detail.input(mut app, move m, mut fx) }
+
+pub fn view(app: mrow.App, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, key: data.DraftKey, placeholder: str, title: str, cancels: bool, width: f32) {
+    mrow.detail.compose_box(app, at.window, at.p, key, placeholder, title, cancels, width, mut v)
+}
+
+pub fn focus(mut app: mrow.App, mut fx: mrow.Fx, key: data.DraftKey) {
+    mrow.detail.focus_draft(mut app, fx, key)
+}

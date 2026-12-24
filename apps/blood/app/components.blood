@@ -1,0 +1,247 @@
+namespace mrow.components
+
+pub struct State {
+    pub copies: Map<u64, (str, str)> = Map.new<u64, (str, str)>()
+}
+
+pub fn field_caps(mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str, caps: [str]) {
+    kit.keycaps(mut v, p, key, caps, !p.dark)
+}
+
+pub fn link(mut v: ui.View<mrow.Msg>, url: str) {
+    v.role(.Link)
+    if mrow.openable(url) is .Some(whole) && (whole.starts_with("https://") || whole.starts_with("http://")) {
+        v.link_url(whole)
+    }
+}
+
+@derive(Copy)
+pub enum Msg { Copy(u64), Waiting }
+
+pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    match m {
+        .Waiting => {}
+        .Copy(id) => if app.images.controls.copies.lookup(id) is .Some(c) {
+            app.copied = .Some((c.0, app.now + 1_500_000_000))
+            fx.push(.Copy(fx.window, c.1))
+        }
+    }
+}
+
+pub fn action_button(mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str, b: kit.ActionButton, move msg: mrow.Msg) {
+    kit.action_button(mut v, p, key, b, if b.why.is_empty() { move msg } else { mrow.Msg.Components(0, .Waiting) })
+}
+
+pub fn State.bind(mut s: State, id: u64, key: str, value: str) {
+    s.copies.insert(id, (key.clone(), value.clone()))
+}
+
+pub fn copy_button(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, window: u64, id: u64, label: str) {
+    let .Some(c) = app.images.controls.copies.get_view(id) else { return }
+    let done = app.is_copied(c.0)
+    let skin = kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.selected, ink: p.secondary }
+    let st = v.style(skin.style(5.0, true))
+    v.row("copy-${c.0}", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        kit.press(mut v, .Components(window, .Copy(id)), label, 0u8, if done { "Copied" } else { "" })
+        if done { kit.icon(mut v, "check", kit.icons.CHECK, 12.0, p.green) }
+        else { kit.icon_lit(mut v, "copy", kit.icons.COPY, 12.0, p.secondary, p.text) }
+    }
+    kit.tip(mut v, app.tips, if done { "Copied" } else { label }, []) { move act => .Frame(window, .Tip(move act)) }
+}
+
+pub fn keys(mac: str, as_mac: bool) -> str {
+    if as_mac { return mac.clone() }
+    let out = ""
+    let ctrl = false
+    let alt = false
+    let shift = false
+    for c in mac.chars() {
+        if c == 0x2303 || c == 0x2318 { ctrl = true; continue }
+        if c == 0x2325 { alt = true; continue }
+        if c == 0x21e7 { shift = true; continue }
+        if ctrl { out.push("Ctrl+") }
+        if alt { out.push("Alt+") }
+        if shift { out.push("Shift+") }
+        if c == 0x21a9 { out.push("Enter") }
+        else if ctrl || alt || shift {
+            let letter = ""
+            letter.push_char(c)
+            out.push(std.text.upper(letter))
+        } else { out.push_char(c) }
+        ctrl = false
+        alt = false
+        shift = false
+    }
+    if ctrl { out.push("Ctrl+") }
+    if alt { out.push("Alt+") }
+    if shift { out.push("Shift+") }
+    out
+}
+
+pub fn avatar_url(person: data.Person, hostname: str) -> Option<str> {
+    let .Some(raw) = person.avatar_url else { return .None }
+    if raw.is_empty() { return .None }
+    if raw.starts_with("http") { return .Some(raw.clone()) }
+    let host = if hostname.trim().is_empty() { data.Forge.Gitlab.default_host() } else { hostname.trim() }
+    .Some("https://$host$raw")
+}
+
+pub fn want_avatar(mut app: mrow.App, person: data.Person) {
+    if avatar_url(person, app.store.prefs.hostname) is .Some(url) { mrow.images.want(mut app, url, .None) }
+}
+
+pub fn avatar(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, key: str, person: data.Person, size: f32, window: u64 = 0, named: bool = true, pointer: bool = false) {
+    let ring = v.style(ui.Style { radius: size / 2.0, border_w: 1.0, border: .Some(p.line) })
+    let disc = v.style(ui.Style { radius: size / 2.0, bg: .Some(p.accent_soft), clip_children: true })
+    let b = ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, style: disc }
+    v.stack(key, b) { mut v =>
+        // Decide it here: a name outranks a `decorative` after the call, and the person would be read twice.
+        if named { v.name(person.name) } else { v.decorative() }
+        if pointer || !mrow.hover.on_now(app) { v.past_tab() }
+        let url = avatar_url(person, app.store.prefs.hostname) ?? ""
+        if !url.is_empty() && mrow.images.ready(app, url, .None, window) is .Some(i) {
+            v.image_styled("photo", ui.Size { w: size, h: size }, i, disc)
+            v.decorative()
+        } else {
+            let ty = kit.sans((size * 0.42).round(), kit.SEMIBOLD)
+            let text = person.initials()
+            v.row("face", ui.Box { h: .Fill, justify: .Center, align: .Center }) { mut v =>
+                v.decorative()
+                kit.label(mut v,"initials",text,ty,p.accent)
+            }
+        }
+        v.rect("ring", ui.Box { w: .Fixed(size), h: .Fixed(size), style: ring })
+        v.decorative()
+    }
+    if !mrow.hover.on_now(app) {
+        kit.tip(mut v, app.tips, person.name, []) { move act => .Frame(window, .Tip(move act)) }
+    }
+}
+
+pub fn faces(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, key: str, people: [data.Person], size: f32, gap: f32, window: u64 = 0) {
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(size), align: .Center, gap }) { mut v =>
+        for i in 0..people.len() { avatar(mut v, app, p, "face-$i", people[i], size, window) }
+    }
+}
+
+pub fn forge_mark(mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str, forge: data.Forge, size: f32, quiet: bool = false) {
+    let lab = forge == .Gitlab
+    let edge = quiet || (!lab && p.dark)
+    let st = v.style(ui.Style {
+        radius: size * 0.28,
+        bg: if quiet { .None } else { .Some(if lab { kit.hex(0xe24329) } else if p.dark { p.elevated } else { p.text }) },
+        border_w: if edge { 1.0 } else { 0.0 },
+        border: if quiet { .Some(kit.alpha(p.tertiary, 0.55)) } else if edge { .Some(p.strong_line) } else { .None },
+    })
+    let ink = if quiet { p.tertiary } else if lab { kit.hex(0xffffff) } else if p.dark { p.text } else { p.paper }
+    let scale: f32 = if quiet { 0.5 } else { 0.42 }
+    v.row(key, ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.decorative()
+        kit.label(mut v, "mark", forge.monogram(), kit.sans((size * scale).round(), kit.BOLD), ink)
+    }
+}
+
+pub fn pipeline_color(p: kit.Pal, status: data.PipelineStatus) -> ui.Color {
+    match status {
+        .Success => p.green, .Failed => p.red, .Running | .Pending => p.amber,
+        .Canceled | .Skipped | .Manual => p.tertiary,
+    }
+}
+
+pub fn pipeline_dot(mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str, status: data.PipelineStatus) {
+    let st = v.style(ui.Style { bg: .Some(pipeline_color(p, status)), radius: 3.5 })
+    v.rect(key, ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: st })
+    v.name("Pipeline: ${status.label()}")
+    v.past_tab()
+}
+
+pub fn state_color(p: kit.Pal, state: data.ReviewState) -> ui.Color {
+    match state {
+        .Approved => p.green, .RequestedChanges => p.red, .Unapproved => p.amber,
+        .Reviewed | .ReviewStarted => p.blue, .Unreviewed | .Unknown => p.tertiary,
+    }
+}
+
+pub fn filled_mark(mut v: ui.View<mrow.Msg>, key: str, fill: kit.Icon, mark: kit.Icon, color: ui.Color, ink: ui.Color, size: f32) {
+    v.stack(key, ui.Box { w: .Fixed(size), h: .Fixed(size) }) { mut v =>
+        kit.icon(mut v, "base", fill, size, color)
+        kit.icon(mut v, "mark", mark, size, ink)
+    }
+}
+
+pub fn state_icon(mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str, state: data.ReviewState, size: f32) {
+    let c = state_color(p, state)
+    let glyph = match state {
+        .Approved => kit.icons.DISC, .Unreviewed => kit.icons.DASHED_CIRCLE,
+        .ReviewStarted => kit.icons.LEFT_HALF_CIRCLE, .Reviewed => kit.icons.BUBBLE_TEXT,
+        .RequestedChanges => kit.icons.EXCLAIM_CIRCLE, .Unapproved => kit.icons.UNDO_CIRCLE,
+        .Unknown => kit.icons.PLAIN_CIRCLE,
+    }
+    v.stack(key, ui.Box { w: .Fixed(size), h: .Fixed(size) }) { mut v =>
+        v.name(state.label())
+        kit.icon(mut v, "mark", glyph, size, c)
+        if state == .Approved { kit.icon(mut v, "check", kit.icons.SMALL_CHECK, size, p.paper) }
+    }
+}
+
+pub fn thread_label(n: u64, fresh: bool) -> str {
+    let words = if n == 1 { "1 thread" } else { "$n threads" }
+    if fresh { "$words, with a reply you haven’t seen" } else { words }
+}
+
+pub fn comment_count(mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str, n: u64, fresh: bool) {
+    if n == 0 { return }
+    let c = if fresh { p.accent } else { p.secondary }
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 3.0, align: .Center }) { mut v =>
+        v.name(thread_label(n, fresh))
+        v.past_tab()
+        kit.icon(mut v, "bubble", if fresh { kit.icons.BUBBLE_12 } else { kit.icons.BUBBLE_LINE_12 }, 12.0, c)
+        kit.face(mut v, "n", "$n", kit.mono(12.0, kit.MEDIUM).tabular(), c, c)
+    }
+}
+
+pub fn short_time(date: data.Date, now: data.Date, zone: time.TimeZone) -> str {
+    let s = now.seconds_since(date)
+    if s < 60 { "now" } else if s < 3600 { "${s / 60}m" } else if s < 86400 { "${s / 3600}h" }
+    else if s < 14 * 86400 { "${s / 86400}d" } else { month_day(date, zone) }
+}
+
+pub fn month_day(date: data.Date, zone: time.TimeZone) -> str {
+    let d = date.local(zone).date
+    "${std.time.month_short(d.month)} ${d.day.to_u64()}"
+}
+
+pub fn long_date(date: data.Date, zone: time.TimeZone) -> str {
+    "${month_day(date, zone)}, ${date.local(zone).date.year} at ${date.clock(zone)}"
+}
+
+pub fn message(mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str, glyph: Option<kit.Icon>, lines: [str], width: f32) {
+    message_with(mut v, p, key, glyph, lines, width) { mut _ => }
+}
+
+pub fn message_with(mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str, glyph: Option<kit.Icon>, lines: [str], width: f32, more: |mut ui.View<mrow.Msg>| -> ()) {
+    let w = std.num.clamp<f32>(width - 48.0, 1.0, 280.0)
+    let ty = kit.sans(13.0, kit.REGULAR).lines(1.4)
+    v.col(key, ui.Box { h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
+        if glyph is .Some(i) { kit.icon(mut v, "i", i, 20.0, p.secondary) }
+        for i in 0..lines.len() {
+            let laid = kit.lay(mut v, lines[i], [], ty, kit.Wrap { width: w })
+            let w = if laid.lines == 1 { std.num.min<f32>(kit.width_of(mut v, lines[i], ty), w) } else { w }
+            v.col_ix(i, ui.Box { w: .Fixed(w), h: .Fixed(laid.height()) }) { mut v =>
+                for seg in laid.segs {
+                    kit.line_aligned(mut v, "${seg.line}", lines[i][seg.from..seg.to], ty, p.secondary, .Fixed(w), .Center)
+                }
+            }
+        }
+        more(mut v)
+    }
+}
+
+pub fn prose(mut v: ui.View<mrow.Msg>, key: str, text: str, ty: kit.Type, ink: ui.Color, width: f32, top: f32 = 0.0) {
+    let l = kit.lay(mut v,text,[],ty,kit.Wrap { width })
+    if l.lines == 1u32 && top == 0.0 { kit.line(mut v,key,text,ty,ink,.Fixed(width)); return }
+    v.col(key,ui.Box { w: .Fixed(width),h: .Fixed(top+l.height()) }) { mut v =>
+        kit.paint_laid(mut v,text,[],ty,ink,l,0.0,top,kit.Range {},ui.Color.clear())
+        v.describe(0u8,text)
+    }
+}

@@ -1,0 +1,24 @@
+namespace kit
+
+@derive(Copy, Eq)
+pub struct Icon {
+    pub cp: u32
+    pub view: f32
+}
+
+pub fn Icon.glyph(i: kit.Icon) -> str { std.text.from_scalar(i.cp) }
+
+pub fn icon<Msg>(mut v: ui.View<Msg>, key: str, icon: kit.Icon, size: f32, color: ui.Color) {
+    let st = v.style(ui.Style { color: .Some(color), font: ui.Font.sized(size, FACE_ICONS), skip_text_measure: true })
+    v.text_box(key, icon.glyph(), .Fixed(size), .Fixed(size), st)
+    v.decorative()
+}
+
+pub fn icon_lit<Msg>(mut v: ui.View<Msg>, key: str, icon: kit.Icon, size: f32, rest: ui.Color, lit: ui.Color) {
+    let st = v.style(ui.Style {
+        color: .Some(rest), hover_color: .Some(lit), inherit_hover: true
+        font: ui.Font.sized(size, FACE_ICONS), skip_text_measure: true
+    })
+    v.text_box(key, icon.glyph(), .Fixed(size), .Fixed(size), st)
+    v.decorative()
+}

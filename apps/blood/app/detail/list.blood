@@ -1,0 +1,144 @@
+namespace mrow.detail.list
+
+pub struct Scroll {
+    priv rows: kit.Rows = kit.Rows.new([], [])
+    priv guess: Vec<f32> = []
+    priv held: Option<(u64, f32)> = .None
+    priv offset: Option<f32> = .None
+    priv height: f32 = 0.0
+    priv turned: u64 = 0
+}
+
+pub fn Scroll.of(heights: [f32]) -> Scroll { Scroll { rows: kit.Rows.new(heights, []), guess: heights.to_vec() } }
+
+pub fn Scroll.turns(s: Scroll) -> u64 { s.turned }
+
+pub fn Scroll.len(s: Scroll) -> u64 { s.rows.len() }
+
+pub fn Scroll.y(s: Scroll) -> f32 { s.rows.offset() }
+
+pub fn Scroll.built(s: Scroll) -> ui.ListAt { s.rows.index.shown() }
+
+pub fn Scroll.total(s: Scroll) -> f32 { s.rows.total() }
+
+pub fn Scroll.at_end(s: Scroll) -> bool { s.height > 0.0 && s.rows.offset() + s.height + 1.0 >= s.rows.total() }
+
+pub fn Scroll.top(s: Scroll) -> u64 { s.rows.first() }
+
+pub fn Scroll.tall(s: Scroll, i: u64) -> f32 { s.rows.height(i) }
+
+pub fn Scroll.at(s: Scroll, i: u64) -> f32 { s.rows.top(i) - s.rows.offset() }
+
+pub fn Scroll.on_screen(s: Scroll) -> (u64, u64) {
+    if s.len() == 0 { return (0, 0) }
+    let from = s.rows.first()
+    (from, std.num.max(s.row_at(std.num.max(s.height - 0.1, 0.0)).0 + 1, from + 1))
+}
+
+pub fn Scroll.row_at(s: Scroll, y: f32) -> (u64, f32) {
+    let at = s.rows.index.rows.seek(s.rows.index.offset() + ui.engine.units(y))
+    (at.row, y - ui.engine.points(at.top - s.rows.index.offset()))
+}
+
+pub fn Scroll.apply(mut s: Scroll, move act: kit.RowsAct) -> bool {
+    if act is .Laid { view, .. } {
+        if view > 0.0 { s.height = view }
+        let changed = s.rows.apply(move act)
+        return s.settle_held() || changed
+    }
+    let moved = s.rows.apply(move act)
+    if moved { s.held = .None; s.offset = .None; s.turned += 1 }
+    moved
+}
+
+pub fn Scroll.land(mut s: Scroll, i: u64, at: f32) {
+    s.offset = .None
+    s.held = .Some((i, at))
+    let _ = s.settle_held()
+}
+
+pub fn Scroll.go_to(mut s: Scroll, y: f32) {
+    s.held = .None
+    s.offset = .Some(y)
+    let _ = s.settle_held()
+}
+
+pub fn Scroll.free(mut s: Scroll) { s.held = .None; s.offset = .None }
+
+pub fn Scroll.nudge(mut s: Scroll, by: f32) {
+    s.held = .None
+    s.offset = .None
+    if s.rows.scroll_by(by) { s.turned += 1 }
+}
+
+pub fn Scroll.reveal(mut s: Scroll, i: u64, margin: f32) {
+    let top = s.at(i)
+    let bottom = top + s.tall(i)
+    if top < margin { s.land(i, margin) }
+    else if s.height > 0.0 && bottom > s.height - margin { s.land(i, std.num.max(margin, s.height - margin - s.tall(i))) }
+}
+
+pub fn Scroll.bring(mut s: Scroll, i: u64, room: f32) -> bool {
+    let top = s.at(i)
+    let bottom = top + s.tall(i)
+    if top >= room && bottom <= s.height { return false }
+    if s.tall(i) > s.height - room && bottom > room && top < s.height { return false }
+    s.land(i, std.num.max((s.height - s.tall(i)) / 2.0, room))
+    true
+}
+
+pub fn Scroll.view(s: Scroll) -> f32 { s.height }
+
+priv fn Scroll.settle_held(mut s: Scroll) -> bool {
+    if s.held is .Some(h) && h.0 < s.len() { return s.rows.scroll_to(s.rows.top(h.0) - h.1) }
+    if s.offset is .Some(y) { return s.rows.scroll_to(y) }
+    false
+}
+
+pub fn follow(was: Scroll, before: [mrow.detail.Row], now: [mrow.detail.Row], heights: [f32]) -> Scroll {
+    let n = now.len()
+    if was.len() == 0 || before.len() != was.len() || n == 0 {
+        let fresh = Scroll.of(heights)
+        fresh.sized(was)
+        return fresh
+    }
+    let head: u64 = 0
+    while head < before.len() && head < n && before[head] == now[head] { head += 1 }
+    let tail: u64 = 0
+    while tail < before.len() - head && tail < n - head && before[before.len() - 1 - tail] == now[n - 1 - tail] { tail += 1 }
+    let tall: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n {
+        let j = if i < head { i } else if i >= n - tail { i + before.len() - n } else { before.len() }
+        tall.push(if j < before.len() && was.guess[j] == heights[i] { was.tall(j) } else { heights[i] })
+    }
+    let next = Scroll { rows: kit.Rows.new(tall, []), guess: heights.to_vec() }
+    next.sized(was)
+    let to = place(was.top(), head, tail, before.len(), n)
+    let keeps = was.top() < head || was.top() >= before.len() - tail
+    let within = if keeps { 0.0 - was.at(was.top()) } else { 0.0 }
+    let _ = next.rows.scroll_to(next.rows.top(to) + std.num.min(within, next.rows.height(to)))
+    if was.held is .Some(h) {
+        next.held = .Some((place(h.0, head, tail, before.len(), n), h.1))
+        let _ = next.settle_held()
+    }
+    next
+}
+
+priv fn Scroll.sized(mut s: Scroll, was: Scroll) {
+    s.height = was.height
+    s.offset = was.offset
+    s.turned = was.turned
+    if was.height > 0.0 { s.rows.set_view(was.height) }
+}
+
+priv fn place(i: u64, head: u64, tail: u64, was: u64, now: u64) -> u64 {
+    if i < head { i } else if i >= was - tail { i + now - was } else { std.num.min(head, now - 1) }
+}
+
+pub fn row_id(scope: ui.Id, key: str, i: u64) -> ui.Id { scope.child(key).child("col").child("rows").index(i) }
+
+pub fn view(s: Scroll, mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str, label: str, wrap: |move kit.RowsAct| -> mrow.Msg,
+    heard: |move ui.InputEvent| -> ui.Reply<mrow.Msg>, row: |mut ui.View<mrow.Msg>, u64| -> (), h: ui.Sizing = .Fill, scale: f32 = 0.0) {
+    let shift = kit.snap_shift(-s.y(), scale)
+    kit.rows_input(mut v, p, key, s.rows, kit.RowsLook { h, shift, pin: false, thumb: s.rows.held, label: label.clone() }, wrap, { mut v, i, _ => row(mut v, i) }, heard)
+}

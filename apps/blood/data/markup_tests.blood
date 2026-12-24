@@ -1,0 +1,29 @@
+namespace data.markup
+
+test "details sections" {
+    let nested = parse("Intro\n\n<details>\n<summary>🟡 Other (1)</summary><blockquote>\n\n<details>\n<summary>inner</summary>\n\nbody\n\n</details>\n\n</blockquote></details>\n\nAfter")
+    assert nested.len() == 3
+    let .Details { summary,open,body } = nested[1] else { assert false; return }
+    assert summary == "🟡 Other (1)" && !open
+    let .Details { summary:inner,.. } = parse(body)[0] else { assert false; return }
+    assert inner == "inner"
+    assert parse("<details open><summary>x</summary>y</details>") == [Section.Details { summary:"x",open:true,body:"y" }]
+}
+
+test "HTML becomes markdown" {
+    let fence = "```html\n<b>bold</b>\n```"
+    assert parse(fence) == [Section.Markdown(fence)]
+    let .Markdown(list) = parse("<ul><li>one <code>x</code></li><li>two</li></ul>")[0] else { assert false; return }
+    let items: Vec<str> = []
+    for line in list.lines() { if !line.trim().is_empty() { items.push(line.trim().clone()) } }
+    assert items == ["- one `x`","- two"]
+    assert clean("<a href=\"https://c.dev/x\"><img alt=\"Open\" width=\"114\" height=\"28\" src=\"https://c.dev/o.png\"></a>") == "[![Open](https://c.dev/o.png){width=114 height=28}](https://c.dev/x)"
+}
+
+test "image sizes are read" {
+    let (text,sizes) = strip_sizes("Before:\n![image.png](/uploads/abc/image.png){width=900 height=117} after ![ok](https://x.dev/b.svg) done")
+    assert !text.contains("{width")
+    assert sizes == [Size { src:"/uploads/abc/image.png",width:.Some(900.0),height:.Some(117.0) }]
+    let (_,percent) = strip_sizes("![wide](/uploads/s/w.png){width=\"100%\"}")
+    assert percent[0].width.is_none()
+}

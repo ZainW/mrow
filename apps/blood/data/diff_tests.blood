@@ -1,0 +1,86 @@
+namespace data
+
+test "crlf diff splits into lines" {
+    let crlf = DiffLine.parse("@@ -1,2 +1,2 @@\r\n-a\r\n+b\r\n c\r\n")
+    assert crlf.len() == 4
+    let kinds: [LineKind; 4] = [.Hunk, .Removed, .Added, .Context]
+    let texts: [str; 4] = ["@@ -1,2 +1,2 @@", "a", "b", "c"]
+    for i in 0..4 {
+        assert crlf[i].kind == kinds[i]
+        assert crlf[i].text == texts[i]
+    }
+    assert crlf[3].old_number == .Some(2)
+    assert crlf[3].new_number == .Some(2)
+}
+
+test "marker before a combining mark" {
+    for (diff, want) in [("@@ -1 +1 @@\n+\u{301}x\n", "\u{301}x"), ("@@ -1 +1 @@\n+😀 \"é\"\n", "😀 \"é\"")] {
+        let lines = DiffLine.parse(diff)
+        let last = lines.len() - 1
+        assert lines[last].kind == .Added
+        assert lines[last].text == want
+    }
+}
+
+test "a diff mode is its lowercase name in JSON" {
+    assert std.json.encode(DiffMode.Split) == "\"split\""
+    assert std.json.decode<DiffMode>("\"inline\"")? == .Inline
+}
+
+namespace data.diff
+
+priv const FROM_THE_TOP: str = "@@ -1,3 +1,4 @@ fn main() {\n a\n+b\n c\n d\n@@ -10,2 +11,2 @@ fn other() {\n x\n-y\n+z\n"
+
+test "a hunk at the first line leaves no gap above it" {
+    let lines = data.DiffLine.parse(FROM_THE_TOP)
+    let found = gaps(lines, .Some(20))
+    assert found.len() == 2
+    assert found[0] == Gap { at: 5, new_start: 5, old_start: 4, len: .Some(6) }
+    assert found[1] == Gap { at: lines.len(), new_start: 13, old_start: 12, len: .Some(8) }
+    assert found[0].old_number(11) == 10
+    assert found[1].old_number(20) == 19
+    assert !found[0].is_first() && found[1].is_last(lines.len())
+    let open = gaps(lines, .None)
+    let waits = open[open.len() - 1] == Gap { at: lines.len(), new_start: 13, old_start: 12, len: .None }
+    if !waits { std.test.fail_msg("the gap below the last hunk waits for the file") }
+    assert waits
+    let closed = gaps(lines, .Some(12)).len() == 1
+    if !closed { std.test.fail_msg("a file that ends at the last hunk has no gap after it") }
+    assert closed
+}
+
+test "a gap above the first hunk and one after a deletion" {
+    let lines = data.DiffLine.parse("@@ -5,4 +5,2 @@\n e\n-f\n-g\n h\n@@ -30 +28 @@\n-old\n+new\n")
+    let found = gaps(lines, .Some(28))
+    assert found[0] == Gap { at: 0, new_start: 1, old_start: 1, len: .Some(4) }
+    assert found[0].is_first()
+    assert found[1] == Gap { at: 5, new_start: 7, old_start: 9, len: .Some(21) }
+    assert found[1].old_number(27) == 29
+    assert found.len() == 2
+    let removed = data.DiffLine.parse("@@ -3,2 +2,0 @@\n-a\n-b\n")
+    let around = gaps(removed, .Some(10))
+    assert around.len() == 2
+    assert around[0] == Gap { at: 0, new_start: 1, old_start: 1, len: .Some(2) }
+    assert around[1] == Gap { at: removed.len(), new_start: 3, old_start: 5, len: .Some(8) }
+}
+
+test "hunk headers without counts have one line" {
+    assert hunk_range("@@ -7 +7,2 @@ impl") == .Some(HunkRange { old_start: 7, old_count: 1, new_start: 7, new_count: 2 })
+    assert hunk_range("@@ -0,0 +1,6 @@") == .Some(HunkRange { old_start: 0, old_count: 0, new_start: 1, new_count: 6 })
+    assert hunk_range("not a hunk") is .None
+}
+
+test "a files text splits into its lines" {
+    let a = text_lines("a\r\nb\n")
+    assert a.len() == 2 && a[0] == "a" && a[1] == "b"
+    let b = text_lines("a\n\nb")
+    assert b.len() == 3 && b[1] == "" && b[2] == "b"
+    assert text_lines("").is_empty()
+}
+
+test "an item is found by either of its lines" {
+    let merged = data.diff.Item.Merged { old: 4, new: 7 }
+    assert merged.has(4) && merged.has(7) && !merged.has(5)
+    assert merged.anchor() == 7
+    assert data.diff.Item.Pair(.Some(3), .None).anchor() == 3
+}

@@ -1,0 +1,77 @@
+namespace data
+
+@derive(Eq, Show)
+pub struct Polled {
+    pub changed: bool,
+    pub effects: Effects,
+}
+
+pub fn Store.land(mut store: Store, move landed: Landed, now: Date) {
+    store.landed_any = true
+    match move landed {
+        .Queue { fetch, results } => landed_queue(mut store, fetch, results, now),
+        .Diffs { id, request, result } => landed_diffs(mut store, id, request, result),
+        .Threads { id, request, result } => landed_threads(mut store, id, request, result),
+        .Commits { id, request, result } => landed_commits(mut store, id, request, result),
+        .CiJobs { id, request, result } => landed_jobs(mut store, id, request, result),
+        .JobLog { key, request, result } => landed_log(mut store, key, request, result),
+        .Retried { id, job, name, was, result } => landed_retry(mut store, id, job, name, was, result),
+        .FileText { key, request, result } => landed_file_text(mut store, key, request, result),
+        .People { key, result } => match move result {
+            .Ok(found) => store.people.insert(key, .Loaded(found)),
+            .Err(e) => store.people.insert(key, .Failed(e.message.clone())),
+        },
+        .ReviewStack { key, at, result } => landed_stack(mut store, key, at, result),
+        .Compared { range, result } => landed_comparison(mut store, range, result),
+        .Resolved { id, thread, resolved, result } => landed_resolved(mut store, id, thread, resolved, result),
+        .NoteChanged { id, was, at, deleted, ticket, result } => landed_note(mut store, id, was, at, deleted, ticket, result),
+        .Done { result, learned, message, refresh, reload, ticket } => landed_action(mut store, result, learned, message, refresh, reload, ticket, now),
+        .Edited { result, learned, message, ticket } => landed_edit(mut store, result, learned, message, ticket),
+        .Cached { id, requests: (files, threads), detail } => {
+            let wanted: bool = is_wanted(store, diffs_key(id), files) && is_wanted(store, threads_key(id), threads)
+            landed_cached(mut store, id, if wanted { detail } else { .None })
+        },
+        .Picture { .. } | .Saved { .. } | .FoundUpdate(_) | .FetchedUpdate(_) | .Spelling { .. } => {},
+    }
+}
+
+pub fn Store.poll(mut store: Store, now: Date) -> Polled {
+    let changed: bool = std.mem.replace(mut store.landed_any, false)
+    let personal: Vec<data.inbox.Event> = std.mem.take(mut store.personal)
+    land_thread_events(mut store, personal, now)
+    if !store.offline && data.snooze.next_wake(store.holds) is .Some(at) {
+        if at <= now {
+            wake_holds(mut store, now)
+            store.badge_stale = true
+            changed = true
+        } else {
+            store.effects.wake_at = .Some(at)
+        }
+    }
+    if store.badge_stale {
+        store.badge_stale = false
+        store.effects.badge = .Some(badge(store))
+        changed = true
+    }
+    if changed { fetch_ahead(mut store, now) }
+    store.save_settings()
+    Polled { changed, effects: std.mem.replace(mut store.effects, Effects {}) }
+}
+
+priv fn landed_stack(mut store: Store, key: RequestKey, at: Date, move result: Result<Vec<data.stack.Part>, Failed>) {
+    let current: bool = if store.review_stacks.get_view(key) is .Some(read) { read.at == at } else { false }
+    if current && move result is .Ok(parts) { store.review_stacks.insert(key.clone(), StackRead { at, parts }) }
+}
+
+priv fn landed_comparison(mut store: Store, range: data.analysis.Range, move result: Result<data.analysis.Comparison, Failed>) {
+    let wanted: bool = if store.comparison is .Some(c) { c.range == range } else { false }
+    if !wanted { return }
+    match move result {
+        .Ok(found) => {
+            store.scoped_files = .Some(.Loaded(std.mem.take(mut found.files)))
+            new_version(mut store, "scoped")
+            store.comparison = .Some(Compared { range: range.clone(), state: .Loaded(found) })
+        },
+        .Err(e) => store.comparison = .Some(Compared { range: range.clone(), state: .Failed(e.message.clone()) }),
+    }
+}

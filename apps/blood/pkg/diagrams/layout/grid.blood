@@ -1,0 +1,97 @@
+namespace diagrams
+
+priv fn grid_overlaps(a: Rect, b: Rect) -> bool {
+    a.x0 <= b.x1 && a.x1 >= b.x0 && a.y0 <= b.y1 && a.y1 >= b.y0
+}
+
+priv struct Grid {
+    priv bounds: Rect
+    priv inv_cell: Point
+    priv nx: u64
+    priv ny: u64
+    priv offsets: Vec<u64>
+    priv entries: Vec<u64>
+}
+
+priv fn grid_finite(r: Rect) -> bool {
+    r.x0.is_finite() && r.x1.is_finite() && r.y0.is_finite() && r.y1.is_finite()
+}
+
+priv fn grid_index(x: f32, lo: f32, inv: f32, n: u64) -> u64 {
+    ((x - lo) * inv).floor().clamp(0.0, (n - 1).to_f32()).to_u64()
+}
+
+priv fn Grid.cells(g: Grid, r: Rect, visit: u64 -> bool) -> bool {
+    let x0 = grid_index(r.x0, g.bounds.x0, g.inv_cell.x, g.nx)
+    let x1 = grid_index(r.x1, g.bounds.x0, g.inv_cell.x, g.nx)
+    let y0 = grid_index(r.y0, g.bounds.y0, g.inv_cell.y, g.ny)
+    let y1 = grid_index(r.y1, g.bounds.y0, g.inv_cell.y, g.ny)
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            if !visit(y * g.nx + x) { return false }
+        }
+    }
+    true
+}
+
+priv fn grid_mapped<T>(items: [T], box_of: T -> Rect) -> Grid {
+    let x0 = std.f32.MAX
+    let y0 = std.f32.MAX
+    let x1 = std.f32.MIN
+    let y1 = std.f32.MIN
+    for item in items {
+        let r = box_of(item)
+        if !grid_finite(r) { continue }
+        x0 = x0.min(r.x0)
+        y0 = y0.min(r.y0)
+        x1 = x1.max(r.x1)
+        y1 = y1.max(r.y1)
+    }
+    if x0 > x1 {
+        return Grid { bounds:rect(0.0,0.0,0.0,0.0), inv_cell:pt(1.0,1.0), nx:0, ny:0, offsets:[], entries:[] }
+    }
+    let w = (x1 - x0).max(1.0)
+    let h = (y1 - y0).max(1.0)
+    let nx = (w / 128.0).ceil().clamp(1.0, 64.0).to_u64()
+    let ny = (h / 128.0).ceil().clamp(1.0, 128.0).to_u64()
+    let inv_cell = pt(1.0 / (w / nx.to_f32()).max(1.0), 1.0 / (h / ny.to_f32()).max(1.0))
+    let g = Grid { bounds:rect(x0,y0,x1,y1), inv_cell, nx, ny, offsets:[], entries:[] }
+    let cells = nx * ny
+    let cursor: Vec<u64> = Vec.filled(cells, 0)
+    for item in items {
+        let r = box_of(item)
+        if !grid_finite(r) { continue }
+        let _ = g.cells(r) { cell =>
+            cursor[cell] += 1
+            true
+        }
+    }
+    let offsets: Vec<u64> = Vec.filled(cells + 1, 0)
+    for i in 0..cells {
+        offsets[i + 1] = offsets[i] + cursor[i]
+        cursor[i] = offsets[i]
+    }
+    let entries: Vec<u64> = Vec.filled(offsets[cells], 0)
+    for i in 0..items.len() {
+        let r = box_of(items[i])
+        if !grid_finite(r) { continue }
+        let _ = g.cells(r) { cell =>
+            entries[cursor[cell]] = i
+            cursor[cell] += 1
+            true
+        }
+    }
+    g.offsets = offsets
+    g.entries = entries
+    g
+}
+
+priv fn grid_query(g: Grid, q: Rect, visit: u64 -> bool) -> bool {
+    if g.nx == 0 || !grid_overlaps(g.bounds, q) { return true }
+    g.cells(q) { cell =>
+        for k in g.offsets[cell]..g.offsets[cell + 1] {
+            if !visit(g.entries[k]) { return false }
+        }
+        true
+    }
+}

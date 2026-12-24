@@ -1,0 +1,461 @@
+namespace kit
+
+pub const NO_LINE: u32 = 4294967295u32
+
+@derive(Copy, Eq, Hash, Show)
+pub enum DiffSide { Old, New }
+
+pub fn DiffSide.other(s: kit.DiffSide) -> kit.DiffSide { if s == .Old { .New } else { .Old } }
+
+@derive(Copy, Eq, Show)
+pub enum DiffKind { Context, Added, Removed }
+
+@derive(Copy, Eq, Hash, Show)
+pub struct DiffAt { pub side: kit.DiffSide, pub line: i64 }
+
+@derive(Copy, Eq, Show)
+pub struct DiffPlace { pub file: u64, pub at: kit.DiffAt }
+
+@derive(Copy, Eq, Show)
+pub struct DiffRange { pub file: u64, pub start: kit.DiffAt, pub end: kit.DiffAt }
+
+pub fn DiffRange.line(file: u64, at: kit.DiffAt) -> kit.DiffRange { kit.DiffRange { file, start: at, end: at } }
+
+@derive(Copy, Eq, Show)
+pub struct DiffLine {
+    pub kind: kit.DiffKind
+    pub compared: bool = false
+    pub no_newline: bool = false
+    pub old: u32 = 0
+    pub new: u32 = 0
+    pub at: u32 = 0
+    pub pair: u32 = NO_LINE
+    pub from: u32 = 0
+    pub to: u32 = 0
+    pub merged: bool = false
+    words: u32 = 0
+    words_end: u32 = 0
+}
+
+pub fn DiffLine.number(l: kit.DiffLine, side: kit.DiffSide) -> Option<i64> {
+    let n = if side == .Old { l.old } else { l.new }
+    if n == 0 { .None } else { .Some(n.to_i64()) }
+}
+
+pub fn DiffLine.paired(l: kit.DiffLine) -> Option<u64> { if l.pair == NO_LINE { .None } else { .Some(l.pair.to_u64()) } }
+
+@derive(Copy, Eq, Show)
+pub struct DiffHunk {
+    pub at: u64
+    pub old_start: i64
+    pub old_count: i64 = 0
+    pub new_start: i64
+    pub new_count: i64 = 0
+    pub first: u32 = 0
+    pub end: u32 = 0
+    pub head_from: u32 = 0
+    pub head_to: u32 = 0
+}
+
+pub fn DiffHunk.first_on(h: kit.DiffHunk, side: kit.DiffSide) -> i64 {
+    let start = if side == .Old { h.old_start } else { h.new_start }
+    let count = if side == .Old { h.old_count } else { h.new_count }
+    if count == 0 { start + 1 } else { std.num.max(start, 1) }
+}
+
+pub fn DiffHunk.end_on(h: kit.DiffHunk, side: kit.DiffSide) -> i64 { h.first_on(side) + (if side == .Old { h.old_count } else { h.new_count }) }
+
+@derive(Copy, Eq, Show)
+pub struct DiffFile {
+    pub hunks: u32 = 0
+    pub hunks_end: u32 = 0
+    pub lines: u32 = 0
+    pub lines_end: u32 = 0
+    pub sole: Option<kit.DiffSide> = .None
+    pub heading: Option<f32> = .None
+    pub ordered: bool = true
+}
+
+@derive(Eq)
+pub struct Diff {
+    pub text: str = ""
+    pub lines: Vec<kit.DiffLine> = []
+    pub hunks: Vec<kit.DiffHunk> = []
+    pub files: Vec<kit.DiffFile> = []
+    words: Vec<kit.Range> = []
+    old_lines: Vec<u32> = []
+    new_lines: Vec<u32> = []
+    old_offs: Vec<u32> = [0u32]
+    new_offs: Vec<u32> = [0u32]
+}
+
+pub fn Diff.len(d: kit.Diff) -> u64 { d.files.len() }
+
+pub fn Diff.hunk_count(d: kit.Diff, f: u64) -> u64 { (d.files[f].hunks_end - d.files[f].hunks).to_u64() }
+
+pub fn Diff.hunk(d: kit.Diff, f: u64, h: u64) -> kit.DiffHunk { d.hunks[d.files[f].hunks.to_u64() + h] }
+
+pub fn Diff.hunks_of(d: kit.Diff, f: u64) -> [kit.DiffHunk] from { d } { d.hunks[d.files[f].hunks.to_u64()..d.files[f].hunks_end.to_u64()] }
+
+pub fn Diff.lines_of(d: kit.Diff, h: kit.DiffHunk) -> [kit.DiffLine] from { d } { d.lines[h.first.to_u64()..h.end.to_u64()] }
+
+pub fn Diff.text_of(d: kit.Diff, line: u64) -> str from { d } { d.text[d.lines[line].from.to_u64()..d.lines[line].to.to_u64()] }
+
+pub fn Diff.header_of(d: kit.Diff, h: kit.DiffHunk) -> str from { d } { d.text[h.head_from.to_u64()..h.head_to.to_u64()] }
+
+pub fn Diff.bytes(d: kit.Diff) -> u64 {
+    d.text.len() + d.lines.len() * 40 + d.words.len() * 16 + d.hunks.len() * 64 + d.files.len() * 32 + (d.old_lines.len() + d.new_lines.len() + d.old_offs.len() + d.new_offs.len()) * 4
+}
+
+fn Diff.numbered(d: kit.Diff, old: bool, i: u64) -> u64 { if old { d.old_lines[i].to_u64() } else { d.new_lines[i].to_u64() } }
+
+pub fn Diff.line_at(d: kit.Diff, f: u64, at: kit.DiffAt) -> Option<u64> {
+    if f >= d.files.len() || at.line <= 0 { return .None }
+    let old = at.side == .Old
+    let lo = if old { d.old_offs[f].to_u64() } else { d.new_offs[f].to_u64() }
+    let hi = if old { d.old_offs[f + 1].to_u64() } else { d.new_offs[f + 1].to_u64() }
+    let a = lo
+    let b = hi
+    while a < b {
+        let mid = (a + b) / 2
+        let l: view kit.DiffLine = d.lines[d.numbered(old, mid)]
+        if (if old { l.old } else { l.new }).to_i64() <= at.line { a = mid + 1 } else { b = mid }
+    }
+    if a == lo { return .None }
+    let found = d.numbered(old, a - 1)
+    let l: view kit.DiffLine = d.lines[found]
+    if (if old { l.old } else { l.new }).to_i64() == at.line { .Some(found) } else { .None }
+}
+
+pub fn Diff.hunk_of_line(d: kit.Diff, f: u64, line: u64) -> Option<u64> {
+    let from = d.files[f].hunks.to_u64()
+    let a = from
+    let b = d.files[f].hunks_end.to_u64()
+    while a < b {
+        let mid = (a + b) / 2
+        if d.hunks[mid].end.to_u64() <= line { a = mid + 1 } else { b = mid }
+    }
+    if a < d.files[f].hunks_end.to_u64() && d.hunks[a].first.to_u64() <= line { .Some(a - from) } else { .None }
+}
+
+pub fn Diff.words_of(d: kit.Diff, line: u64) -> [kit.Range] from { d } { d.words[d.lines[line].words.to_u64()..d.lines[line].words_end.to_u64()] }
+
+pub fn Diff.set_words(mut d: kit.Diff, line: u64, words: [kit.Range]) {
+    d.lines[line].compared = true
+    d.lines[line].words = d.words.len().to_u32()
+    for r in words { d.words.push(r) }
+    d.lines[line].words_end = d.words.len().to_u32()
+}
+
+pub fn Diff.compare(mut d: kit.Diff, del: u64, add: u64) {
+    if d.lines[del].compared && d.lines[add].compared { return }
+    let found = kit.diff_words(d.text_of(del), d.text_of(add))
+    let merged = false
+    if found is .Some(w) {
+        merged = kit.diff_merges(d.text_of(del), d.text_of(add), w.removed, w.inserted)
+        d.set_words(del, w.removed)
+        d.set_words(add, w.inserted)
+    } else {
+        d.set_words(del, [])
+        d.set_words(add, [])
+    }
+    d.lines[del].merged = merged
+    d.lines[add].merged = merged
+}
+
+pub fn Diff.compare_all(mut d: kit.Diff) {
+    for i in 0..d.lines.len() {
+        let l: view kit.DiffLine = d.lines[i]
+        if l.compared || l.pair == NO_LINE || l.kind != .Removed { continue }
+        let add = l.pair.to_u64()
+        d.compare(i, add)
+    }
+}
+
+pub fn Diff.merge_of(d: kit.Diff, del: u64, add: u64) -> kit.DiffMerge { kit.diff_merge(d.text_of(del), d.text_of(add), d.words_of(del), d.words_of(add)) }
+
+pub fn Diff.words_stamp(d: kit.Diff, line: u64) -> u64 {
+    let h: u64 = 0xcbf29ce484222325u64
+    for r in d.words_of(line) { h = ((h ^ r.from).wrapping_mul(0x100000001b3u64) ^ r.to).wrapping_mul(0x100000001b3u64) }
+    h
+}
+
+pub struct DiffBuilder {
+    diff: kit.Diff = kit.Diff {}
+    open: bool = false
+    hunk_open: bool = false
+    olds: i64 = 0
+    news: i64 = 0
+    mixed: bool = false
+    order: Vec<(u32, u32)> = []
+    removed: Vec<u32> = []
+    added: Vec<u32> = []
+    moved: Vec<kit.DiffLine> = []
+    bare: Vec<u8> = []
+    ends: Vec<u32> = []
+}
+
+pub fn DiffBuilder.new() -> kit.DiffBuilder { kit.DiffBuilder {} }
+
+pub fn DiffBuilder.with_room(files: u64, lines: u64, bytes: u64) -> kit.DiffBuilder {
+    let b = kit.DiffBuilder {}
+    b.diff.files.reserve(files)
+    b.diff.lines.reserve(lines)
+    b.diff.text.reserve(bytes)
+    b.diff.old_lines.reserve(lines)
+    b.diff.new_lines.reserve(lines)
+    b.diff.old_offs.reserve(files)
+    b.diff.new_offs.reserve(files)
+    b
+}
+
+fn DiffBuilder.seal(mut b: kit.DiffBuilder) {
+    if !b.hunk_open { return }
+    b.hunk_open = false
+    let h = b.diff.hunks.len() - 1
+    b.diff.hunks[h].end = b.diff.lines.len().to_u32()
+    b.diff.hunks[h].old_count = b.olds
+    b.diff.hunks[h].new_count = b.news
+    if b.mixed { b.pair(h) }
+}
+
+fn DiffBuilder.close(mut b: kit.DiffBuilder) {
+    if !b.open { return }
+    b.seal()
+    b.open = false
+    let f = b.diff.files.len() - 1
+    b.diff.files[f].hunks_end = b.diff.hunks.len().to_u32()
+    b.diff.files[f].lines_end = b.diff.lines.len().to_u32()
+    b.index(f)
+}
+
+pub fn DiffBuilder.file(mut b: kit.DiffBuilder, sole: Option<kit.DiffSide>) {
+    b.close()
+    b.open = true
+    let hunks = b.diff.hunks.len().to_u32()
+    let lines = b.diff.lines.len().to_u32()
+    b.diff.files.push(kit.DiffFile { hunks, hunks_end: hunks, lines, lines_end: lines, sole })
+}
+
+pub fn DiffBuilder.heading(mut b: kit.DiffBuilder, height: f32) {
+    b.file(.None)
+    let f = b.diff.files.len() - 1
+    b.diff.files[f].heading = .Some(height)
+}
+
+pub fn DiffBuilder.hunk(mut b: kit.DiffBuilder, at: u64, old_start: i64, new_start: i64, header: str) {
+    if !b.open { b.file(.None) }
+    b.seal()
+    b.hunk_open = true
+    b.olds = 0
+    b.news = 0
+    b.mixed = false
+    let n = b.diff.lines.len().to_u32()
+    let from = b.diff.text.len().to_u32()
+    b.diff.text.push(header)
+    b.diff.hunks.push(kit.DiffHunk { at, old_start, new_start, first: n, end: n, head_from: from, head_to: b.diff.text.len().to_u32() })
+}
+
+pub fn DiffBuilder.line(mut b: kit.DiffBuilder, kind: kit.DiffKind, old: Option<i64>, new: Option<i64>, at: u64, text: str) {
+    if !b.hunk_open { b.hunk(at, old ?? 0, new ?? 0, "") }
+    let from = b.diff.text.len().to_u32()
+    b.diff.text.push(text)
+    b.diff.lines.push(kit.DiffLine {
+        kind, at: at.to_u32(), from, to: from + text.len().to_u32()
+        old: if old is .Some(n) && n > 0 { n.to_u32() } else { 0u32 }
+        new: if new is .Some(n) && n > 0 { n.to_u32() } else { 0u32 }
+    })
+    if kind == .Context { b.olds += 1; b.news += 1 } else {
+        b.mixed = true
+        if kind == .Removed { b.olds += 1 } else { b.news += 1 }
+    }
+}
+
+pub fn DiffBuilder.no_newline(mut b: kit.DiffBuilder) {
+    if !b.hunk_open { return }
+    let n = b.diff.lines.len()
+    if n > b.diff.hunks[b.diff.hunks.len() - 1].first.to_u64() { b.diff.lines[n - 1].no_newline = true }
+}
+
+pub fn DiffBuilder.finish(move b: kit.DiffBuilder) -> kit.Diff {
+    b.close()
+    move b.diff
+}
+
+const DIFF_COMPARISONS: u64 = 4096
+
+fn DiffBuilder.pair(mut b: kit.DiffBuilder, h: u64) {
+    let first = b.diff.hunks[h].first.to_u64()
+    let end = b.diff.hunks[h].end.to_u64()
+    b.order.clear()
+    let i = first
+    let same = true
+    while i < end {
+        if b.diff.lines[i].kind == .Context { b.order.push((i.to_u32(), NO_LINE)); i += 1; continue }
+        b.removed.clear()
+        b.added.clear()
+        while i < end && b.diff.lines[i].kind != .Context {
+            if b.diff.lines[i].kind == .Removed {
+                if !b.added.is_empty() { same = false }
+                b.removed.push(i.to_u32())
+            } else { b.added.push(i.to_u32()) }
+            i += 1
+        }
+        let d = b.removed.len()
+        let a = b.added.len()
+        let shift = b.best_shift()
+        if shift != 0 { same = false }
+        let pairs = std.num.min(d, a)
+        let before: (u64, u64) = if shift == 0 { (0, 0) } else if a > d { (0, shift) } else { (shift, 0) }
+        let middle: (u64, u64) = if shift == 0 { (d, a) } else { (pairs, pairs) }
+        for k in 0..before.0 { b.order.push((b.removed[k], NO_LINE)) }
+        for k in 0..before.1 { b.order.push((b.added[k], NO_LINE)) }
+        let start = first + b.order.len()
+        for k in 0..middle.0 { b.order.push((b.removed[before.0 + k], if k < pairs { (start + middle.0 + k).to_u32() } else { NO_LINE })) }
+        for k in 0..middle.1 { b.order.push((b.added[before.1 + k], if k < pairs { (start + k).to_u32() } else { NO_LINE })) }
+        for k in before.0 + middle.0..d { b.order.push((b.removed[k], NO_LINE)) }
+        for k in before.1 + middle.1..a { b.order.push((b.added[k], NO_LINE)) }
+    }
+    if same {
+        for k in 0..b.order.len() { b.diff.lines[first + k].pair = b.order[k].1 }
+        return
+    }
+    b.moved.clear()
+    for o in b.order {
+        let l = b.diff.lines[o.0.to_u64()]
+        l.pair = o.1
+        b.moved.push(l)
+    }
+    for k in 0..b.moved.len() { b.diff.lines[first + k] = b.moved[k] }
+}
+
+fn DiffBuilder.best_shift(mut b: kit.DiffBuilder) -> u64 {
+    let d = b.removed.len()
+    let a = b.added.len()
+    let pairs = std.num.min(d, a)
+    let over = std.num.max(d, a) - pairs
+    if pairs == 0 || over == 0 || pairs * (over + 1) > DIFF_COMPARISONS { return 0 }
+    if !b.strip() { return best_shift_wide(b.diff, b.removed, b.added, pairs, over) }
+    let best: u64 = 0
+    let most: f64 = 0.0
+    for shift in 0..over + 1 {
+        let score: f64 = 0.0
+        for k in 0..pairs { score += if a > d { b.likeness(k, d + k + shift) } else { b.likeness(k + shift, d + k) } }
+        if shift == 0 { most = score + pairs.to_f64() * 0.5 } else if score > most { most = score; best = shift }
+    }
+    best
+}
+
+fn DiffBuilder.strip(mut b: kit.DiffBuilder) -> bool {
+    b.bare.clear()
+    b.ends.clear()
+    for side in 0..2u64 {
+        let n = if side == 0 { b.removed.len() } else { b.added.len() }
+        for k in 0..n {
+            let i = if side == 0 { b.removed[k].to_u64() } else { b.added[k].to_u64() }
+            let to = b.diff.lines[i].to.to_u64()
+            for at in b.diff.lines[i].from.to_u64()..to {
+                let c = b.diff.text.byte(at)
+                if c >= 128u8 { return false }
+                if c == 32u8 || (c >= 9u8 && c <= 13u8) { continue }
+                b.bare.push(c)
+            }
+            b.ends.push(b.bare.len().to_u32())
+        }
+    }
+    true
+}
+
+fn DiffBuilder.likeness(b: kit.DiffBuilder, x: u64, y: u64) -> f64 {
+    let a0 = if x == 0 { 0u64 } else { b.ends[x - 1].to_u64() }
+    let a1 = b.ends[x].to_u64()
+    let b0 = if y == 0 { 0u64 } else { b.ends[y - 1].to_u64() }
+    let b1 = b.ends[y].to_u64()
+    let most = std.num.max(a1 - a0, b1 - b0)
+    let least = std.num.min(a1 - a0, b1 - b0)
+    if most == 0 { return 1.0 }
+    if least == 0 { return 0.0 }
+    let head: u64 = 0
+    while head < least && b.bare[a0 + head] == b.bare[b0 + head] { head += 1 }
+    if head == most { return 1.0 }
+    let tail: u64 = 0
+    while tail < least - head && b.bare[a1 - 1 - tail] == b.bare[b1 - 1 - tail] { tail += 1 }
+    (head + tail).to_f64() / most.to_f64()
+}
+
+fn best_shift_wide(diff: kit.Diff, removed: [u32], added: [u32], pairs: u64, over: u64) -> u64 {
+    let d = removed.len()
+    let a = added.len()
+    let old: Vec<Vec<i64>> = [stripped(diff.text_of(i.to_u64())) for i in removed]
+    let new: Vec<Vec<i64>> = [stripped(diff.text_of(i.to_u64())) for i in added]
+    let best: u64 = 0
+    let most: f64 = 0.0
+    for shift in 0..over + 1 {
+        let score: f64 = 0.0
+        for k in 0..pairs { score += if a > d { likeness(old[k], new[k + shift]) } else { likeness(old[k + shift], new[k]) } }
+        if shift == 0 { most = score + pairs.to_f64() * 0.5 } else if score > most { most = score; best = shift }
+    }
+    best
+}
+
+fn stripped(text: str) -> Vec<i64> {
+    let out: Vec<i64> = Vec.with_capacity(text.len())
+    for c in std.text.chars(text) {
+        if c is 9 | 10 | 11 | 12 | 13 | 32 | 0xA0 | 0x1680 | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF || (c >= 0x2000 && c <= 0x200A) { continue }
+        out.push(c.to_i64())
+    }
+    out
+}
+
+fn likeness(a: [i64], b: [i64]) -> f64 {
+    let most = std.num.max(a.len(), b.len())
+    let least = std.num.min(a.len(), b.len())
+    if most == 0 { return 1.0 }
+    if least == 0 { return 0.0 }
+    let head: u64 = 0
+    while head < least && a[head] == b[head] { head += 1 }
+    if head == most { return 1.0 }
+    let tail: u64 = 0
+    while tail < least - head && a[a.len() - 1 - tail] == b[b.len() - 1 - tail] { tail += 1 }
+    (head + tail).to_f64() / most.to_f64()
+}
+
+fn DiffBuilder.index(mut b: kit.DiffBuilder, f: u64) {
+    let first = b.diff.files[f].lines.to_u64()
+    let end = b.diff.files[f].lines_end.to_u64()
+    let ordered = true
+    let old: u32 = 0
+    let new: u32 = 0
+    let old_from = b.diff.old_lines.len()
+    let new_from = b.diff.new_lines.len()
+    for i in first..end {
+        let l: view kit.DiffLine = b.diff.lines[i]
+        if l.old != 0 {
+            if l.old <= old { ordered = false }
+            old = l.old
+            b.diff.old_lines.push(i.to_u32())
+        }
+        if l.new != 0 {
+            if l.new <= new { ordered = false }
+            new = l.new
+            b.diff.new_lines.push(i.to_u32())
+        }
+    }
+    b.diff.files[f].ordered = ordered
+    if !ordered {
+        by_number(mut b.diff.old_lines, old_from, b.diff.lines, true)
+        by_number(mut b.diff.new_lines, new_from, b.diff.lines, false)
+    }
+    b.diff.old_offs.push(b.diff.old_lines.len().to_u32())
+    b.diff.new_offs.push(b.diff.new_lines.len().to_u32())
+}
+
+fn by_number(mut table: Vec<u32>, from: u64, lines: Vec<kit.DiffLine>, old: bool) {
+    let part: Vec<u32> = [table[i] for i in from..table.len()]
+    part.sort_by() { a, b =>
+        let x = if old { lines[a.to_u64()].old } else { lines[a.to_u64()].new }
+        let y = if old { lines[b.to_u64()].old } else { lines[b.to_u64()].new }
+        if x < y { .Less } else if x > y { .Greater } else if a < b { .Less } else if a > b { .Greater } else { .Equal }
+    }
+    for i in 0..part.len() { table[from + i] = part[i] }
+}

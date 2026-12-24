@@ -1,0 +1,196 @@
+namespace mrow
+
+priv fn Rig.asked(r: Rig) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = []
+    for j in r.s.store.jobs { if j is .Resolve { thread, resolved, .. } { out.push((thread.id.clone(), resolved)) } }
+    out
+}
+priv fn Rig.offered(r: Rig) -> str {
+    for c in mrow.actions.listed(r.s) { if c.id == .ResolveThread { return c.title.clone() } }
+    ""
+}
+priv fn Rig.refused(r: Rig) -> str {
+    for u in mrow.actions.unavailable(r.s) { if u.0.ends_with("Resolve Thread") { return u.1.clone() } }
+    ""
+}
+priv fn Rig.pick(mut r: Rig, thread: str) {
+    let tab = r.tab_now()
+    let jump = mrow.detail.pick_thread(mut r.s, tab, thread)
+    assert jump.is_some()
+    if move jump is .Some(j) { r.go(move j) }
+}
+priv fn Rig.in_box(r: Rig, thread: str) -> bool {
+    let d: view ui.engine.Decl = r.w.slab.v.decl
+    r.at() is .Some(e) && e.role == "textbox" && d.find(r.w.focused()) is .Some(i) && (thread.is_empty() || under(r.w, i.to_u64(), "thread-$thread"))
+}
+
+priv fn Rig.said(mut r: Rig, words: str) -> bool {
+    let said = r.s.store.take_said()
+    said.any({ x => x.text == words }) || r.s.toasts.stack.items.any({ t => t.text == words })
+}
+priv fn Rig.boxes(r: Rig) -> u64 {
+    let .Some(card) = r.find("", "thread-t1") else { return 0 }
+    let mark = "#${card.bits}/"
+    tree(r.w, r.s, Options {}).elements.count({ e => e.role == "textbox" && e.path.contains(mark) })
+}
+priv fn Rig.keyed(r: Rig, thread: str) -> bool {
+    let .Some(id) = r.find("thread-$thread", "resolve") else { return false }
+    let mark = "#${id.bits}"
+    tree(r.w, r.s, Options {}).elements.any({ e => e.path.ends_with(mark) && e.shortcut == "E" && !e.description.contains("E") })
+}
+priv fn Rig.resolve_tip(mut r: Rig, thread: str) -> str {
+    r.focus(r.find("thread-$thread", "reply"))
+    r.tab()
+    assert r.on("resolve")
+    r.frames(45)
+    let t: view kit.Tips = r.s.tips
+    if t.target == 0 || t.quiet { return "" }
+    let out = t.text.clone()
+    for k in t.keys { out = "$out $k" }
+    out
+}
+
+test "return and space resolve a thread and the keyboard stays as it redraws" {
+    let r = rig("discussion")?
+    r.s.store.offline = false
+    r.focus(r.find("thread-t1", "resolve"))
+    assert r.on("resolve") && r.name() == "Resolve Thread"
+    r.enter()
+    assert r.asked() == [("t1", true)]
+    assert r.on("resolve") && r.name() == "Unresolve Thread"
+    r.space()
+    assert r.on("resolve") && r.name() == "Resolve Thread"
+    assert r.asked() == [("t1", true)]
+    let id = r.id()
+    r.s.store.land(.Resolved { id, thread: "t1", resolved: true, result: .Ok(()) }, r.s.wall)
+    assert r.asked() == [("t1", true), ("t1", false)]
+    r.back_tab()
+    assert r.on("reply")
+    r.enter()
+    assert r.s.replying.contains("${r.id()}|t1")
+    assert r.in_box("t1")
+}
+
+test "a comment box opened from the keyboard has the caret on either tab" {
+    for scene in ["discussion", "changes"] {
+        for button in ["reply", "edit-7", "edit-21"] {
+            let r = rig(scene)?
+            if scene == "changes" { r.go(.Line("t1")) }
+            r.focus(r.find("thread-t1", button))
+            r.enter()
+            assert r.in_box("t1")
+            assert r.boxes() == 1 && r.tab_now() == (if scene == "changes" { .Changes } else { .Conversation })
+        }
+    }
+    let r = rig("talk-keys")?
+    r.letter('r')
+    assert r.in_box("t4")
+    let c = rig("changes")?
+    c.letter('c')
+    assert c.in_box("") && c.row() == .Some(.Composer)
+}
+
+test "deleting a comment asks with the keyboard on cancel and gives it back" {
+    let r = rig("discussion")?
+    r.focus(r.find("thread-t1", "delete-7"))
+    r.enter()
+    assert r.s.confirm_delete.is_some()
+    assert r.on("cancel")
+    r.key(.Escape, false)
+    assert r.s.confirm_delete.is_none()
+    assert r.on("delete-7")
+    r.space()
+    assert r.s.confirm_delete.is_some()
+    r.enter()
+    assert r.s.confirm_delete.is_none()
+    assert r.on("delete-7")
+}
+
+test "c and r put the caret in the comment box on the open tab" {
+    let c = rig("changes")?
+    c.letter('c')
+    assert c.in_box("") && c.row() == .Some(.Composer) && c.tab_now() == .Conversation
+    let r = rig("changes")?
+    r.pick("t1")
+    r.letter('r')
+    assert r.in_box("t1") && r.tab_now() == .Changes && r.spot() == .Some(.Line(0))
+    let t = rig("discussion")?
+    t.pick("t1")
+    t.letter('r')
+    assert t.in_box("t1") && t.tab_now() == .Conversation && t.row() is .Some(at) && at is .Thread(_)
+}
+
+test "e resolves the thread the keys are on and says when it cant" {
+    let r = rig("thread-fold")?
+    r.s.store.offline = false
+    assert r.offered() == "" && r.refused() == "Press N to pick a thread to resolve."
+    r.letter('e')
+    assert r.said("Press N to pick a thread to resolve.")
+    assert r.asked().is_empty()
+
+    r.pick("t1")
+    assert r.offered() == "Resolve Thread" && r.refused() == ""
+    assert mrow.actions.keys_for(r.s, .ResolveThread) == "e"
+    r.letter('e')
+    r.pick("t4")
+    assert r.offered() == "Unresolve Thread"
+    assert r.keyed("t4") && r.find("thread-t5", "resolve").is_some() && !r.keyed("t5")
+    assert r.resolve_tip("t4") == "Unresolve Thread E"
+    r.letter('e')
+    assert r.asked() == [("t1", true), ("t4", false)]
+    assert r.s.store.take_said().is_empty()
+    assert r.s.toasts.stack.items.all({ t => t.text == "Press N to pick a thread to resolve." })
+
+    r.pick("draft-22")
+    assert r.offered() == "" && r.refused() == "This thread can’t be resolved."
+    r.letter('e')
+    assert r.said("This thread can’t be resolved.")
+    assert r.asked().len() == 2
+}
+
+test "a press on a rows reason goes to its thread and on its name to the file" {
+    let r = rig("since-review")?
+    let id = r.id()
+    let .Some(row) = r.in_row(.Entry(0), "name") else { assert false; return }
+    r.click(.Some(row))
+    assert r.tab_now() == .Changes
+    assert r.s.spies.get_view(id) is .Some(spy) && ((spy.file is .Some(f) && f.what == 0) || spy.aimed == .Some(0))
+    r.go(.File(.None))
+    let .Some(reason) = r.in_row(.Entry(0), "reply") else { assert false; return }
+    r.click(.Some(reason))
+    assert r.tab_now() == .Conversation
+    let .Some(reply) = r.find("thread-t1", "reply") else { assert false; return }
+    assert r.w.rect_of(reply) is .Some(at) && at.y < 820.0
+}
+
+priv fn stop_at(stops: [Stop], name: str) -> u64 {
+    let i = stops.find_index({ s => s.name == name })
+    assert i.is_some()
+    i ?? 0
+}
+
+test "a job that opens on the forge is a stop like one with a log" {
+    let r = rig("pipeline")?
+    let stops = r.walk()
+    all_named(stops)
+    let (log, app, staging, run) = (stop_at(stops, "Log of test:migrations (Running)"), stop_at(stops, "Open deploy:review-app on GitLab"),
+        stop_at(stops, "Open deploy:staging on GitLab"), stop_at(stops, "Run deploy:staging"))
+    assert log < app && app < staging && staging < run
+    assert stops[staging].role == "button"
+}
+
+test "check my review attaches my held comments and sends nothing" {
+    let r = rig("changes")?
+    let id = r.id()
+    r.s.review_panel = .Some(id.clone())
+    r.frames(10)
+    r.click(r.find("", "check-review"))
+    let .Some(chat) = r.s.ask.chat(id) else { assert false; return }
+    assert chat.attachment is .Some(held) && held.label.starts_with("Your review · ") && held.excerpt.contains("private and not yet sent")
+    assert chat.entries.is_empty()
+    assert chat.draft == ask.review.CHECK_REVIEW
+    assert r.s.review_panel.is_none() && r.s.ask_visible
+    r.s.ask.chat_mut(id) { mut chat => chat.draft = "my own words"; chat.attachment = .None }
+    assert mrow.detail.outbox.attach_review(mut r.s, id)
+    assert r.s.ask.chat(id) is .Some(again) && again.draft == "my own words" && again.attachment is .Some(_)
+}

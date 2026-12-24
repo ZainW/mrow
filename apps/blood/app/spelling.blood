@@ -1,0 +1,327 @@
+namespace mrow.spelling
+
+pub struct State {
+    pub checker: Option<spell.Checker> = .None
+    pub watch: spell.Watch = spell.Watch {}
+    request: u64 = 0
+    pub revision: u64 = 0
+    pub menu: kit.MenuState = kit.MenuState {}
+    pub items: Vec<kit.MenuItem> = []
+    pub target: Option<Target> = .None
+    pub paste: Option<Target> = .None
+    pub title_offset: f32 = 0.0
+    pub title_id: ui.Id = ui.NO_KEY
+    pub title_selection: ui.FieldSelection = ui.FieldSelection { anchor: 0, caret: 0 }
+    pub title_composing: bool = false
+    pub title_change: Option<(u64, ui.FieldChange)> = .None
+}
+
+pub enum Field { Draft(data.DraftKey), Title(str), Description(str), Proposal(str) }
+
+pub struct Target {
+    pub window: u64
+    pub key: Field
+    pub revision: u64
+    pub range: kit.Range
+}
+
+priv fn Field.active(key: Field, s: mrow.App) -> bool {
+    match key {
+        .Draft(k) => s.store.is_selected(k.item()) && s.composing.is_none()
+        .Proposal(k) => s.ask_visible && s.proposal_editing.contains(k) && s.chat_view.edits.get_view(k) is .Some(e) && e.preedit.is_empty()
+        .Title(id) => s.store.is_selected(id) && s.editing_request(id).is_some() && !s.spelling.title_composing
+        .Description(id) => s.store.is_selected(id) && s.editing_request(id) is .Some(e) && e.description.preedit.is_empty()
+    }
+}
+
+priv fn Field.words(key: Field, s: mrow.App) -> str {
+    match key {
+        .Draft(k) => s.drafts.lookup(k) ?? ""
+        .Proposal(k) => s.proposal_edits.lookup(k) ?? ""
+        .Title(id) => if s.editing_request(id) is .Some(e) { e.title.clone() } else { "" }
+        .Description(id) => if s.editing_request(id) is .Some(e) { e.description.text.clone() } else { "" }
+    }
+}
+
+priv fn Field.selection(key: Field, s: mrow.App, text: str) -> kit.Range {
+    match key {
+        .Draft(k) => if s.writing.boxes.get_view(k) is .Some(box) && box.text == text { return box.selection() }
+        .Proposal(k) => if s.chat_view.edits.get_view(k) is .Some(e) { return e.selection() }
+        .Description(id) => if s.editing_request(id) is .Some(e) { return e.description.selection() }
+        .Title(_) => {
+            let sel = s.spelling.title_selection
+            if sel.end() <= text.len() { return kit.Range { from: sel.start(), to: sel.end() } }
+        }
+    }
+    kit.Range {}
+}
+
+priv fn menu_active(mut s: mrow.App, window: u64) -> bool {
+    if !data.spelling.on(s.store.prefs) { return false }
+    let already_in = s.windows.turn.is_some()
+    let scope = if already_in { mrow.MAIN } else { window }
+    if !mrow.windows.swap(mut s, scope) { return false }
+    defer { let _ = mrow.windows.swap(mut s, scope) }
+    s.spelling.target is .Some(t) && t.key.active(s)
+}
+
+pub fn poll(mut s: mrow.App) -> bool {
+    if s.spelling.target is .Some(t) && !menu_active(mut s, t.window) {
+        s.spelling.menu.hide()
+        s.spelling.target = .None
+        s.spelling.title_change = .None
+        return true
+    }
+    if !data.spelling.on(s.store.prefs) { return false }
+    if s.spelling.request == 0 && !s.offline {
+        s.spelling.request = 1
+        s.store.jobs.push(.LoadSpelling { request: 1, languages: [] })
+    }
+    let tick = s.spelling.watch.tick(s.now.to_f64() / 1.0e9)
+    if tick.wake is .Some(at) { s.wake_at((at * 1.0e9).to_u64()) }
+    if tick.redraw { s.spelling.revision += 1 }
+    tick.redraw
+}
+
+pub fn land(mut s: mrow.App, request: u64, move checker: spell.Checker) {
+    if request != s.spelling.request { return }
+    s.spelling.checker = .Some(move checker)
+    s.spelling.watch.arrival()
+}
+
+pub enum Msg {
+    Open(Field, u64, ui.Rect)
+    Menu(kit.MenuAct)
+}
+
+priv const LEARN: u32 = 6u32
+priv const CUT: u32 = 7u32
+priv const COPY: u32 = 8u32
+priv const PASTE: u32 = 9u32
+priv const ALL: u32 = 10u32
+
+priv fn word_menu(checker: spell.Checker, word: str) -> Vec<kit.MenuItem> {
+    let rows: Vec<kit.MenuItem> = []
+    if !word.is_empty() {
+        for suggestion in checker.suggest(word) {
+            rows.push(kit.MenuItem.new(rows.len().to_u32() + 1u32, suggestion))
+        }
+        if rows.is_empty() { rows.push(kit.MenuItem { title: "No Guesses Found", enabled: false }) }
+        rows.push(kit.MenuItem.line())
+        rows.push(kit.MenuItem.new(LEARN, "Learn Spelling"))
+        rows.push(kit.MenuItem.line())
+    }
+    rows
+}
+
+priv fn edit(mut s: mrow.App, mut fx: mrow.Fx, key: Field, move kind: kit.EditKind) {
+    match key {
+        .Draft(k) => mrow.detail.composer.on(mut s, .Edit(k.clone(), kit.EditAct { kind }), mut fx)
+        .Proposal(k) => mrow.ask.on(mut s, .Card(k.clone(), .Type(kit.EditAct { kind })), mut fx)
+        .Description(_) => mrow.manage.on(mut s, .Description(kit.EditAct { kind }), mut fx)
+        .Title(_) => {
+            let cut = kind is .Cut
+            let change = match move kind {
+                .Select { anchor, caret } => ui.FieldChange { operation: .Select, selection: ui.FieldSelection { anchor, caret } }
+                .Put { from, to, text, .. } => ui.FieldChange { operation: .Paste, selection: ui.FieldSelection { anchor: from, caret: to }, text }
+                .Copy | .Cut => {
+                    let sel = s.spelling.title_selection
+                    let text = key.words(s)
+                    fx.push(.Copy(fx.window, text[sel.start()..sel.end()].clone()))
+                    if !cut { return }
+                    ui.FieldChange { operation: .Cut, selection: sel }
+                }
+                _ => return
+            }
+            s.spelling.title_selection = change.selection
+            s.spelling.title_change = .Some((fx.window, move change))
+        }
+    }
+}
+
+priv fn open(mut s: mrow.App, mut fx: mrow.Fx, move key: Field, hit: u64, point: ui.Rect) {
+    if !data.spelling.on(s.store.prefs) || !key.active(s) { return }
+    let .Some(c) = s.spelling.checker else { return }
+    let text = key.words(s)
+    if hit > text.len() { return }
+    let range = kit.Range { from: hit, to: hit }
+    let sel = key.selection(s, text)
+    if sel.from <= hit && hit <= sel.to { range = sel }
+    let word = ""
+    for r in data.spelling.checked(s.store.prefs, c, text) {
+        if hit < r.start || hit > r.end { continue }
+        if range.is_empty() || (range.from == r.start && range.to == r.end) {
+            range = kit.Range { from: r.start, to: r.end }
+            word = text[r.start..r.end].clone()
+        }
+        break
+    }
+    let items = word_menu(c, word)
+    items.push(kit.MenuItem { id: CUT, title: "Cut", enabled: !range.is_empty() })
+    items.push(kit.MenuItem { id: COPY, title: "Copy", enabled: !range.is_empty() })
+    items.push(kit.MenuItem.new(PASTE, "Paste"))
+    if !std.os.macos() { items.push(kit.MenuItem.new(ALL, "Select All")) }
+    edit(mut s, mut fx, key, .Select { anchor: range.from, caret: range.to })
+    s.spelling.target = .Some(Target { window: fx.window, key, revision: std.Hash.hash(text), range })
+    s.spelling.items = move items
+    s.spelling.menu.show(point, s.spelling.items)
+}
+
+pub fn paste(mut s: mrow.App, target: Target, move text: str) {
+    if text.is_empty() || !mrow.windows.swap(mut s, target.window) { return }
+    defer { let _ = mrow.windows.swap(mut s, target.window) }
+    if !target.key.active(s) { return }
+    if std.Hash.hash(target.key.words(s)) != target.revision { return }
+    let fx = mrow.Fx { window: target.window }
+    edit(mut s, mut fx, target.key, .Put { from: target.range.from, to: target.range.to, text, typed: false })
+}
+
+pub fn on(mut s: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    match move m {
+        .Open(key, hit, point) => open(mut s, mut fx, move key, hit, point)
+        .Menu(act) => {
+            let done = s.spelling.menu.apply(act, s.spelling.items)
+            if done == .Nothing { return }
+            let .Some(target) = std.mem.replace(mut s.spelling.target, .None) else { return }
+            let items = std.mem.take(mut s.spelling.items)
+            if fx.window != target.window || !target.key.active(s) { return }
+            match target.key {
+                .Draft(k) => mrow.detail.focus_draft(mut s, fx, k)
+                .Proposal(k) => mrow.landing.tagged(mut s, fx.window, "proposal-edit-$k")
+                .Description(_) => mrow.landing.tagged(mut s, fx.window, "edit-description")
+                .Title(_) => mrow.landing.tagged(mut s, fx.window, "edit-title")
+            }
+            let .Picked(id) = done else { return }
+            let text = target.key.words(s)
+            if std.Hash.hash(text) != target.revision { return }
+            let r = target.range
+            if id == LEARN {
+                let .Some(c) = std.mem.replace(mut s.spelling.checker, .None) else { return }
+                c.learn(text[r.from..r.to])
+                s.spelling.checker = .Some(move c)
+                s.spelling.revision += 1
+            } else if id == PASTE { s.spelling.paste = .Some(move target) }
+            else if id == CUT { edit(mut s, mut fx, target.key, .Cut) }
+            else if id == COPY { edit(mut s, mut fx, target.key, .Copy) }
+            else if id == ALL { edit(mut s, mut fx, target.key, .Select { anchor: 0, caret: text.len() }) }
+            else if id > 0u32 && id < LEARN && items.find_index({ row => row.id == id }) is .Some(i) {
+                edit(mut s, mut fx, target.key, .Put { from: r.from, to: r.to, text: items[i].title.clone(), typed: false })
+            }
+        }
+    }
+}
+
+pub fn view(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) {
+    let .Some(target) = app.spelling.target else { return }
+    if layout.window != target.window { return }
+    let p = kit.pal_for(app.dark, if app.dark { app.store.prefs.dark_theme } else { app.store.prefs.light_theme })
+    kit.menu(mut v, p, "spelling", "Spelling", app.spelling.menu, app.spelling.items, 160.0) { act => .Spelling(layout.window, .Menu(act)) }
+}
+
+/// A single-line field keeps its scroll and selection in the window.
+pub fn title_laid(mut s: mrow.App, scene: ui.Scene<mrow.Msg>) -> bool {
+    let d = scene.slab.v.decl
+    let .Some(i) = d.shares.find_index({ share => share.tag == ui.key("edit-title") }) else { return false }
+    let id = d.id[d.shares[i].node.to_u64()]
+    s.spelling.title_id = id
+    for f in scene.slab.v.fields {
+        if f.id != id { continue }
+        let composing = scene.slab.shown.field_preedit_node == f.node
+        let dx: f32 = 0.0
+        for slide in scene.slab.shown.field_slides { if slide.node == f.node { dx = slide.dx; break } }
+        let changed = s.spelling.title_offset != dx || s.spelling.title_composing != composing
+        s.spelling.title_offset = dx
+        s.spelling.title_composing = composing
+        if s.spelling.target.is_none() { s.spelling.title_selection = f.selection }
+        if scene.focused() == id && s.request_edit is .Some(e) {
+            let pos = (f.selection.anchor, f.selection.caret)
+            let _ = s.spelling.watch.observe("edit-title", e.title, pos, s.now.to_f64() / 1.0e9)
+        }
+        return changed
+    }
+    false
+}
+
+pub fn title_marks(s: mrow.App, mut v: ui.View<mrow.Msg>, text: str, f: kit.Field) {
+    if !data.spelling.on(s.store.prefs) || text.is_empty() || s.spelling.title_composing { return }
+    let .Some(c) = s.spelling.checker else { return }
+    let .Some(size) = v.size_of(v.scope_id().child("f")) else { return }
+    let sel = s.spelling.title_selection
+    let waiting = s.spelling.watch.waiting_for("edit-title", (sel.anchor, sel.caret))
+    let edge = 8.0 + if f.lead.is_empty() { 0.0 } else { kit.width_of(mut v, f.lead, f.ty) + 6.0 }
+    let start = edge + s.spelling.title_offset
+    for r in data.spelling.checked(s.store.prefs, c, text) {
+        if s.focused == s.spelling.title_id && waiting is .Some(at) && r.start <= at && at <= r.end { continue }
+        let left = start + kit.width_of(mut v, text[..r.start], f.ty)
+        let right = start + kit.width_of(mut v, text[..r.end], f.ty)
+        underline(mut v, std.num.max(edge, left), std.num.min(edge + size.w, right), (f.height + f.ty.line_height()) / 2.0 - 3.0)
+    }
+}
+
+pub fn title_menu(s: mrow.App, mut v: ui.View<mrow.Msg>, window: u64, e: mrow.RequestEdit, ty: kit.Type) {
+    if !data.spelling.on(s.store.prefs) || s.spelling.title_composing || s.spelling.checker.is_none() { return }
+    let hit: u64 = 0
+    if v.input_request is .Some(r) && r.key == v.last_id().bits && r.event.kind is .Down { button: .Right, .. } {
+        hit = kit.fit_prefix(mut v, e.title, ty, r.event.x - s.spelling.title_offset)
+    }
+    v.on_input { move ev =>
+        if ev.kind is .Down { button: .Right, .. } {
+            let point = ui.Rect.new(ev.rect.x + ev.x, ev.rect.y + ev.y, 0.0, 0.0)
+            return .Send(.Spelling(window, .Open(.Title(e.id.clone()), hit, point)))
+        }
+        .Pass
+    }
+}
+
+priv fn underline(mut v: ui.View<mrow.Msg>, left: f32, right: f32, y: f32) {
+    if right <= left { return }
+    let red = kit.hex(0xFF3B30)
+    if std.os.macos() {
+        let n = std.num.max<f32>(0.0, std.f32.floor((right - left - 3.0) / 4.0)).to_u64()
+        let x = (left + right - n.to_f32() * 4.0 - 3.0) / 2.0
+        for i in 0..n+1 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + i.to_f32() * 4.0, y, 3.0, 3.0), radius: 1.5, fill: red }) }
+    } else {
+        let wave: [f32; 6] = [0.0, 1.0, 2.0, 2.0, 1.0, 0.0]
+        for i in 0..std.f32.ceil(right - left).to_u64() {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left + i.to_f32(), y + wave[i % 6], 1.0, 1.0), fill: red })
+        }
+    }
+}
+
+pub fn marks(s: mrow.App, mut v: ui.View<mrow.Msg>, field: str, e: kit.Editor, look: kit.EditorLook, laid: kit.Laid, y: f32) {
+    if !data.spelling.on(s.store.prefs) { return }
+    let .Some(c) = s.spelling.checker else { return }
+    let waiting = s.spelling.watch.waiting_for(field, (e.anchor, e.caret))
+    let ranges = data.spelling.checked(s.store.prefs, c, e.text)
+    let i: u64 = 0
+    for seg in laid.segs {
+        let top = y + laid.lh * seg.line.to_f32()
+        if top < look.pad - laid.lh || top > look.pad + laid.lh * look.max_rows.to_f32() { continue }
+        while i < ranges.len() && ranges[i].end <= seg.from { i += 1 }
+        let j = i
+        while j < ranges.len() && ranges[j].start < seg.to {
+            let r = ranges[j]
+            j += 1
+            if e.focused && waiting is .Some(caret) && r.start <= caret && caret <= r.end { continue }
+            let x = look.pad + seg.x
+            let left = if r.start <= seg.from { x } else { x + kit.width_of(mut v, e.text[seg.from..r.start], look.ty) }
+            let right = if r.end >= seg.to { x + seg.w } else { x + kit.width_of(mut v, e.text[seg.from..r.end], look.ty) }
+            underline(mut v, left, right, top + laid.lh - 3.0)
+        }
+    }
+}
+
+namespace mrow
+
+/// The field owns its undo history. It only accepts edits after the menu has returned focus.
+priv fn apply_title_change(mut app: App, id: u64, mut scene: ui.Scene<Msg>) -> bool {
+    if app.spelling.target.is_some() { return false }
+    if !(app.spelling.title_change is .Some(pending) && pending.0 == id) { return false }
+    let .Some((_, change)) = std.mem.replace(mut app.spelling.title_change, .None) else { return false }
+    if app.request_edit.is_none() { return false }
+    let field = app.spelling.title_id
+    scene.edit_field_with(mut app, field, change, { s, v => draw(id, s, mut v) }) { s, move msg, move cmds =>
+        update(mut s, move msg, mut cmds)
+        move cmds
+    }
+}

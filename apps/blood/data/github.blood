@@ -1,0 +1,1312 @@
+namespace data.github
+
+pub const PENDING_ELSEWHERE: str = "The pending review is on another commit."
+
+pub const APPROVED: str = "**Approved**\n\n"
+pub const CHANGES_REQUESTED: str = "**Requested changes**\n\n"
+
+/// Whether GitHub refused a review because its commit isn't one of the pull request's any more
+/// (a force-push drops it): a 422 about `commit_id`.
+pub fn head_moved(error: str) -> bool {
+    let said: str = error.lower()
+    said.contains("commit_id") || (said.contains("commit sha") && said.contains("not part of"))
+        || said.contains("head branch was modified") || said.contains("expected head")
+}
+
+/// What `gh api` is given for the bytes of `path` as it stands at `rev` (a commit, a branch or a
+/// tag) in `project` ("owner/repo"). The media type is the one without `+json`: asked for the
+/// documented `application/vnd.github.raw+json`, `gh` reads a picture's bytes as text and prints
+/// nothing ("transform: short source buffer").
+pub fn file_args(project: str, path: str, rev: str) -> Vec<str> {
+    let file: str = data.encode_path(path, true)
+    let at: str = data.encode_path(rev, false)
+    ["-H", "Accept: application/vnd.github.raw", "repos/$project/contents/$file?ref=$at"]
+}
+
+/// A review's summary stays: GitHub only lets it be edited.
+pub fn deletes_note(thread: data.Discussion) -> bool { !thread.id.starts_with("rv-") }
+
+pub fn written(thread: data.Discussion, note: data.Note) -> data.Written {
+    if thread.id.starts_with("rv-") {
+        for verdict in [APPROVED, CHANGES_REQUESTED] {
+            if note.body.starts_with(verdict) { return data.Written { verdict: verdict.clone(), text: note.body[verdict.len()..].clone() } }
+        }
+    }
+    data.Written { verdict: "", text: note.body.clone() }
+}
+
+priv const ACTOR: str = r"login avatarUrl ... on User { name }"
+
+priv fn pull_fields(mine: bool) -> str {
+    let checks: str = if mine { " contexts(first: 40) { nodes { ... on CheckRun { name conclusion } ... on StatusContext { context state } } }" } else { "" }
+    let threads: str = if mine { "reviewThreads(first: 100) { nodes { isResolved } } autoMergeRequest { enabledAt }" } else { "" }
+    let method: str = if mine { " viewerDefaultMergeMethod" } else { "" }
+    """
+    id number title url createdAt updatedAt mergedAt closedAt state isDraft
+        headRefName headRefOid baseRefName mergeStateStatus totalCommentsCount body
+        additions deletions changedFiles
+        repository { nameWithOwner name defaultBranchRef { name }${method} }
+        headRepository { nameWithOwner name }
+        author { ${ACTOR} }
+        reviewRequests(first: 20) {
+          nodes { requestedReviewer { ... on User { login name avatarUrl } ... on Team { slug name } } }
+        }
+        latestReviews(first: 30) { nodes { state submittedAt commit { oid } author { ${ACTOR} } } }
+        labels(first: 20) { nodes { name color } }
+        commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state${checks} } } } }
+        ${threads}
+        timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 50) {
+          nodes {
+            ... on ReviewRequestedEvent {
+              createdAt
+              actor { ${ACTOR} }
+              requestedReviewer { ... on User { login } ... on Team { slug } }
+            }
+          }
+        }
+    """.trim()
+}
+
+priv fn search_query(mine: bool) -> str {
+    """
+    query($$q: String!, $$after: String) {
+          viewer { login name avatarUrl }
+          search(query: $$q, type: ISSUE, first: 30, after: $$after) {
+            pageInfo { hasNextPage endCursor }
+            nodes { ... on PullRequest { ${pull_fields(mine)} } }
+          }
+        }
+    """.trim()
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Actor {
+    login: str,
+    name: Option<str>,
+    avatar_url: Option<str>,
+}
+
+@derive(std.Json)
+priv struct SearchPayload {
+    viewer: Option<Actor>,
+    search: Search,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Search {
+    page_info: SearchPageInfo,
+    /// Search results can include issues (empty objects), and unreadable nodes come back null.
+    nodes: Vec<Option<std.json.Value>>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct SearchPageInfo {
+    has_next_page: bool,
+    end_cursor: Option<str>,
+}
+
+@derive(std.Json)
+priv struct Nodes<T> {
+    nodes: Vec<T>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct RequestedReviewer {
+    /// A user has a login, a team a slug; each may have a name.
+    login: Option<str>,
+    slug: Option<str>,
+    name: Option<str>,
+    avatar_url: Option<str>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ReviewRequest {
+    requested_reviewer: Option<RequestedReviewer>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ReviewNode {
+    state: str,
+    author: Option<Actor>,
+    submitted_at: Option<data.Date>,
+    commit: Option<Oid>,
+}
+
+@derive(std.Json)
+priv struct Oid {
+    oid: str,
+}
+
+@derive(std.Json)
+priv struct LabelNode {
+    name: str,
+    color: str,
+}
+
+@derive(std.Json)
+priv struct CommitNode {
+    commit: CommitInner,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct CommitInner {
+    committed_date: Option<data.Date>,
+    status_check_rollup: Option<Rollup>,
+}
+
+@derive(std.Json)
+priv struct Rollup {
+    state: str,
+    contexts: Option<Nodes<Option<Check>>>,
+}
+
+/// A check run (name, conclusion) or a commit status (context, state).
+@derive(std.Json)
+priv struct Check {
+    name: Option<str>,
+    conclusion: Option<str>,
+    context: Option<str>,
+    state: Option<str>,
+}
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ThreadNode {
+    is_resolved: bool,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct RequestEvent {
+    created_at: Option<data.Date>,
+    actor: Option<Actor>,
+    requested_reviewer: Option<RequestedReviewer>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct PullNode {
+    id: str,
+    number: i64,
+    title: str,
+    url: str,
+    created_at: data.Date,
+    updated_at: data.Date,
+    merged_at: Option<data.Date>,
+    closed_at: Option<data.Date>,
+    state: str,
+    is_draft: bool,
+    head_ref_name: str,
+    head_ref_oid: Option<str>,
+    base_ref_name: str,
+    merge_state_status: Option<str>,
+    total_comments_count: Option<i64>,
+    body: Option<str>,
+    additions: i64,
+    deletions: i64,
+    changed_files: i64,
+    repository: Repo,
+    head_repository: Option<Repo>,
+    author: Option<Actor>,
+    review_requests: Option<Nodes<ReviewRequest>>,
+    latest_reviews: Option<Nodes<ReviewNode>>,
+    labels: Option<Nodes<LabelNode>>,
+    commits: Option<Nodes<CommitNode>>,
+    timeline_items: Option<Nodes<Option<RequestEvent>>>,
+    review_threads: Option<Nodes<ThreadNode>>,
+    /// Present (whatever is in it) when auto-merge is on.
+    auto_merge_request: Option<std.json.Value>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Repo {
+    name_with_owner: str,
+    name: str,
+    default_branch_ref: Option<BranchName>,
+    viewer_default_merge_method: Option<str>,
+}
+
+@derive(std.Json)
+priv struct BranchName {
+    name: str,
+}
+
+priv struct Found {
+    viewer: Option<Actor> = .None,
+    nodes: Vec<PullNode> = [],
+}
+
+pub fn queue(done_days: i64) -> data.QueueResult needs { data.Asking } fails { data.Failed } {
+    let since = data.Date.now().plus(-done_days * data.DAY_MS)
+    let day = std.time.format_civil(std.time.utc(since.stamp()), "%Y-%m-%d")
+    let host = data.Cli.host(data.Forge.Github.tool())
+    let tool = data.Forge.Github.tool().on(.Some(host.clone()))
+    let common: str = "is:pr archived:false"
+    let searches: Vec<(str, u64, bool)> = [
+        ("$common is:open review-requested:@me", 5, false),
+        ("$common is:open reviewed-by:@me -author:@me", 3, false),
+        ("$common is:closed reviewed-by:@me -author:@me updated:>=$day", 2, false),
+        ("$common is:closed review-requested:@me updated:>=$day", 1, false),
+        ("$common is:open author:@me", 2, true),
+    ]
+    let results: Vec<Result<Found, data.Failed>> = std.tasks.par_map(searches, { q => try search(tool, q.0, q.1, q.2) })
+    let found: Vec<Found> = []
+    let mine_error: Option<str> = .None
+    for result in move results {
+        match move result {
+            .Ok(page) => found.push(page),
+            .Err(e) => {
+                if found.len() < 4 { fail e }
+                mine_error = .Some(e.message)
+            },
+        }
+    }
+    let viewer = data.models.either(found[0].viewer, found[1].viewer)
+    if viewer is .None { fail data.Failed.new("gh isn’t signed in.") }
+    let me = person(viewer)
+    let open: Vec<data.MergeRequest> = []
+    let done: Vec<data.MergeRequest> = []
+    let mine: Vec<data.MergeRequest> = []
+    let seen = data.Names.new()
+    for i in 0..found.len() {
+        if i == 2 { seen = data.Names.new() }
+        for node in found[i].nodes {
+            if i < 4 && !seen.add(node.id) { continue }
+            let item = build(node, me.username, i == 0, host)
+            if i < 2 { open.push(item) } else if i < 4 { done.push(item) } else { mine.push(item) }
+        }
+    }
+    data.QueueResult { setting: host, me, open, done, mine, mine_error }
+}
+
+priv fn search(tool: data.Tool, query: str, pages: u64, mine: bool) -> Found needs { data.Cli } fails { data.Failed } {
+    let found = Found {}
+    let cursor: Option<str> = .None
+    let q = search_query(mine)
+    for _ in 0..pages {
+        let payload = data.cli.graphql<SearchPayload>(tool, q, [.Text("q", .Some(query.clone())), .Text("after", cursor.clone())])?
+        found.viewer = payload.viewer
+        for value in payload.search.nodes {
+            if value is .Some(node) && node.get_view("id").is_some() {
+                let pull = try { std.json.decode<PullNode>(node.encode())? } catch { e => fail data.Failed.new("GitHub sent something unexpected: ${e.format()}") }
+                found.nodes.push(pull)
+            }
+        }
+        if !payload.search.page_info.has_next_page || payload.search.page_info.end_cursor.is_none() { break }
+        cursor = payload.search.page_info.end_cursor
+    }
+    found
+}
+
+pub fn review_state(raw: str) -> data.ReviewState {
+    match raw {
+        "APPROVED" => .Approved,
+        "CHANGES_REQUESTED" => .RequestedChanges,
+        "COMMENTED" => .Reviewed,
+        "DISMISSED" => .Unapproved,
+        "PENDING" => .ReviewStarted,
+        _ => .Unknown,
+    }
+}
+
+priv fn person(actor: Option<Actor>) -> data.Person {
+    let .Some(a) = actor else { return data.Person.new("ghost", "Unknown") }
+    data.Person { username: a.login.clone(), name: a.name.clone() ?? a.login.clone(), avatar_url: a.avatar_url.clone() }
+}
+
+priv struct Requests {
+    first: data.Date,
+    last: data.Date,
+    by: Option<data.Person> = .None,
+}
+
+priv fn requests(node: PullNode, me: str) -> Requests {
+    let times = Requests { first: node.created_at, last: node.created_at }
+    let .Some(events) = node.timeline_items else { return times }
+    for team in [false, true] {
+        for value in events.nodes {
+            let .Some(event) = value else { continue }
+            let .Some(at) = event.created_at else { continue }
+            let .Some(who) = event.requested_reviewer else { continue }
+            if team {
+                if who.slug.is_none() { continue }
+            } else if !(who.login is .Some(login) && login.eq_ignore_ascii_case(me)) { continue }
+            if times.by.is_none() || at < times.first { times.first = at }
+            if times.by.is_none() || at >= times.last {
+                times.last = at
+                times.by = .Some(person(event.actor))
+            }
+        }
+        if times.by.is_some() { break }
+    }
+    times
+}
+
+priv fn failed_job(rollup: Rollup) -> Option<str> {
+    let .Some(contexts) = rollup.contexts else { return .None }
+    for value in contexts.nodes {
+        let .Some(check) = value else { continue }
+        if (check.conclusion ?? "") is "FAILURE" | "TIMED_OUT" | "STARTUP_FAILURE" | "ACTION_REQUIRED" {
+            if check.name.is_some() { return check.name.clone() }
+        } else if (check.state ?? "") is "FAILURE" | "ERROR" {
+            if check.context.is_some() { return check.context.clone() }
+        }
+    }
+    .None
+}
+
+priv fn build(node: PullNode, me: str, pending: bool, host: str) -> data.MergeRequest {
+    let reviewers: Vec<data.Reviewer> = []
+    let listed = data.Names.new()
+    let asked: bool = pending
+    if node.review_requests is .Some(group) {
+        for request in group.nodes {
+            let .Some(r) = request.requested_reviewer else { continue }
+            if r.login is .Some(login) {
+                if login.eq_ignore_ascii_case(me) { asked = true }
+                if !listed.add(login.lower()) { continue }
+                let who = data.Person { username: login.clone(), name: r.name.clone() ?? login.clone(), avatar_url: r.avatar_url.clone() }
+                reviewers.push(data.Reviewer { person: who, state: .Unreviewed, approved: false, kind: .Person })
+            } else if r.slug is .Some(slug) {
+                if !listed.add("team:$slug") { continue }
+                reviewers.push(data.Reviewer { person: data.Person.new(slug, r.name ?? slug), state: .Unreviewed, approved: false, kind: .Team })
+            }
+        }
+    }
+    let my_state: data.ReviewState = .Unknown
+    let my_review_at: Option<data.Date> = .None
+    let reviewed_oid: Option<str> = .None
+    let approved_by: Vec<str> = []
+    if node.latest_reviews is .Some(reviews) {
+        for review in reviews.nodes {
+            let author = person(review.author)
+            let state = review_state(review.state)
+            if author.username.eq_ignore_ascii_case(me) {
+                my_state = state
+                my_review_at = review.submitted_at
+                reviewed_oid = if review.commit is .Some(c) { .Some(c.oid.clone()) } else { .None }
+            }
+            if !listed.add(author.username.lower()) { continue }
+            if state == .Approved { approved_by.push(author.username.clone()) }
+            reviewers.push(data.Reviewer { person: author, state, approved: state == .Approved, kind: .Person })
+        }
+    }
+    if asked && my_state != .Unapproved { my_state = .Unreviewed }
+    let committed: Option<data.Date> = .None
+    let pipeline: Option<data.PipelineStatus> = .None
+    let failed: Option<str> = .None
+    if node.commits is .Some(commits) && !commits.nodes.is_empty() {
+        let last: u64 = commits.nodes.len() - 1
+        committed = commits.nodes[last].commit.committed_date
+        if commits.nodes[last].commit.status_check_rollup is .Some(rollup) {
+            failed = failed_job(rollup)
+            pipeline = match rollup.state {
+                "SUCCESS" => .Some(.Success),
+                "FAILURE" | "ERROR" => .Some(.Failed),
+                "PENDING" | "EXPECTED" => .Some(.Running),
+                _ => .None,
+            }
+        }
+    }
+    // A rebased commit keeps its old date: the pull request's last update stands for the push.
+    let pushed_since_review: Option<data.Date> = .None
+    if my_review_at is .Some(at) && reviewed_oid.is_some() && node.head_ref_oid.is_some() && reviewed_oid != node.head_ref_oid {
+        pushed_since_review = .Some(if committed is .Some(d) && d >= at { d } else { node.updated_at })
+    }
+    let times = requests(node, me)
+    let merge_status: Option<str> = match node.merge_state_status ?? "" {
+        "CLEAN" | "HAS_HOOKS" => .Some("mergeable"),
+        "DIRTY" => .Some("conflict"),
+        "BEHIND" => .Some("need_rebase"),
+        "BLOCKED" => .Some("blocked_status"),
+        "DRAFT" => .Some("draft_status"),
+        _ => .None,
+    }
+    let labels: Vec<data.Label> = []
+    if node.labels is .Some(group) {
+        for label in group.nodes {
+            labels.push(data.Label { title: label.name.clone(), color: "#${label.color}", text_color: text_color(label.color) })
+        }
+    }
+    let unresolved_threads: Option<i64> = .None
+    if node.review_threads is .Some(group) {
+        let count: i64 = 0
+        for thread in group.nodes { if !thread.is_resolved { count += 1 } }
+        unresolved_threads = .Some(count)
+    }
+    data.MergeRequest {
+        id: node.id.clone(), iid: "${node.number}", title: node.title.clone(), web_url: node.url.clone(),
+        project_path: node.repository.name_with_owner.clone(), project_name: node.repository.name.clone(),
+        author: person(node.author), created_at: node.created_at, updated_at: node.updated_at, merged_at: node.merged_at, closed_at: node.closed_at,
+        state: match node.state { "MERGED" => "merged", "CLOSED" => "closed", _ => "opened" }, draft: node.is_draft,
+        source_branch: node.head_ref_name.clone(), target_branch: node.base_ref_name.clone(), merge_status,
+        comment_count: node.total_comments_count ?? 0, description: node.body.clone() ?? "", reviewers, approved_by,
+        additions: node.additions, deletions: node.deletions, file_count: node.changed_files, pipeline, labels,
+        requested_at: times.last, first_requested_at: times.first, requested_at_is_guess: times.by.is_none(), requested_by: times.by,
+        my_state, forge: .Github, unresolved_threads, failed_job: failed, auto_merge: node.auto_merge_request.is_some(),
+        merge_method: if node.repository.viewer_default_merge_method is .Some(method) { .Some(method.lower()) } else { .None },
+        my_review_at, pushed_since_review, head_sha: node.head_ref_oid.clone(),
+        source_project: if node.head_repository is .Some(repo) { .Some(repo.name_with_owner.clone()) } else { .None },
+        default_branch: if node.repository.default_branch_ref is .Some(branch) { .Some(branch.name.clone()) } else { .None },
+        host: .Some(host.clone()),
+    }
+}
+
+priv fn channel(value: u64, shift: u64) -> f64 {
+    let c: f64 = ((value >> shift) & 255).to_f64() / 255.0
+    if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).pow(2.4) }
+}
+
+pub fn text_color(hex: str) -> str {
+    if hex.len() != 6 { return "#1f2328" }
+    let parsed: Option<u64> = try std.num.parse_u64_radix(hex, 16)
+    let .Some(value) = parsed else { return "#1f2328" }
+    let luminance: f64 = 0.2126 * channel(value, 16) + 0.7152 * channel(value, 8) + 0.0722 * channel(value, 0)
+    if luminance > 0.4 { "#1f2328" } else { "#ffffff" }
+}
+
+priv fn base(item: data.MergeRequest) -> str { "repos/${item.project_path}/pulls/${item.iid}" }
+
+@derive(std.Json)
+priv struct Pull {
+    number: u64,
+    title: str,
+    html_url: str,
+    state: str,
+    draft: bool,
+    head: Branch,
+    base: Branch,
+}
+
+@derive(std.Json)
+priv struct Branch {
+    @std.Json(rename: "ref")
+    branch: str,
+    repo: Option<Repository>,
+}
+
+@derive(Copy, std.Json)
+priv struct Repository {
+    id: u64,
+}
+
+priv fn stack_path(item: data.MergeRequest, direction: data.stack.Direction, branch: str) -> str {
+    let owner = item.project_path[..item.project_path.find("/") ?? item.project_path.len()]
+    let filter = match direction {
+        .Below => "head=${data.project_id("$owner:$branch")}",
+        .Above => "base=${data.project_id(branch)}",
+    }
+    "repos/${item.project_path}/pulls?state=open&per_page=100&$filter"
+}
+
+priv fn from_json<T: std.Json>(raw: [u8]) -> T fails { data.Failed } {
+    try { std.json.decode_bytes<T>(raw)? } catch { e => fail data.Failed.new(e.format()) }
+}
+
+pub fn stack_parts(item: data.MergeRequest, direction: data.stack.Direction, branch: str) -> Vec<data.stack.Part> needs { data.Asking } fails { data.Failed } {
+    let raw = data.cli.api(item.tool(), [stack_path(item, direction, branch)], .None)?
+    let pulls = from_json<Vec<Pull>>(raw)?
+    let parts: Vec<data.stack.Part> = []
+    for p in move pulls {
+        let same: Option<bool> = if p.head.repo is .Some(head) && p.base.repo is .Some(target) { .Some(head.id == target.id) } else { .None }
+        parts.push(data.stack.Part {
+            iid: "${p.number}", title: p.title, url: p.html_url, state: if p.state == "open" { "opened" } else { p.state },
+            draft: p.draft, source: p.head.branch, target: p.base.branch, source_in_project: same,
+        })
+    }
+    parts
+}
+
+@derive(std.Json)
+priv struct GhFile {
+    filename: str,
+    previous_filename: Option<str>,
+    status: str,
+    changes: i64,
+    patch: Option<str>,
+}
+
+@derive(std.Json)
+priv struct Revision { sha: str }
+
+@derive(std.Json)
+priv struct Revisions { base: Revision, head: Revision }
+
+priv fn refs(item: data.MergeRequest) -> data.DiffRefs needs { data.Cli } fails { data.Failed } {
+    let p = data.cli.api_json<Revisions>(item.tool(), base(item))?
+    data.DiffRefs { base_sha: p.base.sha.clone(), start_sha: p.base.sha, head_sha: p.head.sha }
+}
+
+priv fn prepared(move files: Vec<GhFile>) -> Vec<data.FileDiff> {
+    let result: Vec<data.FileDiff> = Vec.with_capacity(files.len())
+    for f in move files {
+        let old_path: str = match f.previous_filename {
+            .Some(previous) => previous,
+            .None => f.filename.clone(),
+        }
+        let file = data.FileDiff {
+            old_path, new_path: f.filename,
+            too_large: f.patch.is_none() && f.changes > 0, diff: f.patch ?? "",
+            new_file: f.status == "added", renamed_file: f.status == "renamed", deleted_file: f.status == "removed",
+        }
+        result.push(file.prepared())
+    }
+    result
+}
+
+priv fn files(item: data.MergeRequest) -> Vec<data.FileDiff> needs { data.Cli } fails { data.Failed } {
+    prepared(data.cli.paged_rest<GhFile>(item.tool(), "${base(item)}/files", 30)?)
+}
+
+pub fn diffs(item: data.MergeRequest) -> data.Diffs needs { data.Asking } fails { data.Failed } {
+    for _ in 0..2 {
+        let before = (try refs(item)).ok()
+        let batch = files(item)?
+        let after = (try refs(item)).ok()
+        if before == after { return data.Diffs { files: batch, refs: after } }
+    }
+    data.Diffs { files: files(item)? }
+}
+
+pub fn file_at(item: data.MergeRequest, path: str, sha: str) -> Vec<u8> needs { data.Asking } fails { data.Failed } {
+    data.cli.api(item.tool(), file_args(item.project_path, path, sha), .None)?
+}
+
+@derive(std.Json)
+priv struct GhCommit {
+    sha: str,
+    commit: GhCommitBody,
+    author: Option<GhCommitAuthor>,
+}
+
+@derive(std.Json)
+priv struct GhCommitBody {
+    message: str,
+    author: GhCommitWriter,
+}
+
+@derive(std.Json)
+priv struct GhCommitWriter {
+    name: str,
+    date: data.Date,
+}
+
+@derive(std.Json)
+priv struct GhCommitAuthor {
+    login: str,
+    avatar_url: Option<str>,
+}
+
+@derive(Copy, std.Json)
+priv struct CommitCount { commits: u64 }
+
+@derive(std.Json)
+priv struct CommitPage { files: Vec<GhFile> = [] }
+
+priv fn commit_list(raw: [u8]) -> Vec<data.Commit> fails { data.Failed } {
+    let list = from_json<Vec<GhCommit>>(raw)?
+    let commits: Vec<data.Commit> = []
+    for c in move list {
+        let writer = c.commit.author
+        let author = match c.author {
+            .Some(a) => data.Person { username: a.login.clone(), name: writer.name, avatar_url: a.avatar_url.clone() },
+            .None => data.Person.new(writer.name, writer.name),
+        }
+        commits.push(data.Commit.new(c.sha, c.commit.message, author, writer.date, []))
+    }
+    commits
+}
+
+/// GitHub lists only the first 250; the pull request's own count says whether there are more.
+pub fn list_commits(item: data.MergeRequest) -> data.CommitList needs { data.Asking } fails { data.Failed } {
+    let tool = item.tool()
+    let pages = data.cli.pages<data.Commit>(3, { per, page =>
+        commit_list(data.cli.api(tool, ["${base(item)}/commits?per_page=$per&page=$page"], .None)?)?
+    })?
+    let cut: Option<data.Cut> = .None
+    if pages.items.len() >= 250 && data.cli.api_json<CommitCount>(tool, base(item))?.commits > pages.items.len() { cut = .Some(.Newest) }
+    data.CommitList { commits: pages.items, cut }
+}
+
+priv fn commit_files(raw: [u8]) -> Vec<data.FileDiff> fails { data.Failed } {
+    let page = from_json<CommitPage>(raw)?
+    prepared(page.files)
+}
+
+pub fn files_of_commit(item: data.MergeRequest, sha: str) -> data.CommitFiles needs { data.Asking } fails { data.Failed } {
+    let tool = item.tool()
+    let pages = data.cli.pages<data.FileDiff>(5, { per, page =>
+        commit_files(data.cli.api(tool, ["repos/${item.project_path}/commits/$sha?per_page=$per&page=$page"], .None)?)?
+    })?
+    data.CommitFiles { files: pages.items, capped: pages.more }
+}
+
+@derive(std.Json)
+priv struct CheckRuns {
+    check_runs: Vec<CheckRun>,
+}
+
+@derive(std.Json)
+priv struct CheckRun {
+    id: i64,
+    name: str,
+    status: str,
+    conclusion: Option<str>,
+    html_url: Option<str>,
+    details_url: Option<str>,
+    started_at: Option<data.Date>,
+    completed_at: Option<data.Date>,
+    app: Option<CheckApp>,
+}
+
+@derive(std.Json)
+priv struct CheckApp {
+    slug: Option<str>,
+    name: Option<str>,
+}
+
+pub fn jobs(item: data.MergeRequest) -> Vec<data.CiJob> needs { data.Asking } fails { data.Failed } {
+    let head = refs(item)?.head_sha
+    let runs: Vec<CheckRun> = []
+    for page in 1..=5 {
+        let path = "repos/${item.project_path}/commits/$head/check-runs?per_page=100&page=$page"
+        let batch = data.cli.api_json<CheckRuns>(item.tool(), path)?
+        let n = batch.check_runs.len()
+        runs.append_move(batch.check_runs)
+        if n < 100 { break }
+    }
+    check_jobs(runs)
+}
+
+priv fn check_jobs(move runs: Vec<CheckRun>) -> Vec<data.CiJob> {
+    runs.sort_by { (a: CheckRun, b: CheckRun) -> Ordering =>
+        if a.started_at == b.started_at { a.id.cmp(b.id) }
+        else if a.started_at is .Some(left) && b.started_at is .Some(right) { left.cmp(right) }
+        else if a.started_at.is_none() { .Less }
+        else { .Greater }
+    }
+    let list: Vec<data.CiJob> = []
+    for run in move runs {
+        let actions = run.status == "completed" && run.app is .Some(app) && app.slug == .Some("github-actions")
+        let stage: str = if run.app is .Some(app) { app.name.clone() ?? "Checks" } else { "Checks" }
+        list.push(data.CiJob {
+            id: run.id, name: run.name, stage, retryable: actions, has_log: actions, allow_failure: false,
+            status: data.PipelineStatus.from_check_run(run.status, run.conclusion),
+            web_url: run.html_url ?? run.details_url ?? "", started_at: run.started_at, finished_at: run.completed_at,
+        })
+    }
+    data.by_stage(list)
+}
+
+pub fn retry_job(item: data.MergeRequest, job: data.CiJob) needs { data.Asking } fails { data.Failed } {
+    if !job.retryable { fail data.Failed.new("Only GitHub Actions jobs can be re-run from here.") }
+    let _ = data.cli.send(item.tool(), "repos/${item.project_path}/actions/jobs/${job.id}/rerun", "POST", std.json.object().finish())?
+}
+
+pub fn job_log(item: data.MergeRequest, job: data.CiJob) -> Vec<u8> needs { data.Asking } fails { data.Failed } {
+    data.cli.api(item.tool(), ["repos/${item.project_path}/actions/jobs/${job.id}/logs"], .None)?
+}
+
+/// What's typed goes in `$search`: `gh` takes the query itself as `query`, and refuses a second.
+priv const PEOPLE: str = r"query($owner: String!, $name: String!, $search: String) {
+      repository(owner: $owner, name: $name) {
+        assignableUsers(query: $search, first: 100) { nodes { login name avatarUrl } }
+      }
+    }"
+
+@derive(std.Json)
+priv struct PeoplePayload {
+    repository: Option<PeopleRepo>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct PeopleRepo {
+    assignable_users: Nodes<Option<Actor>>,
+}
+
+priv fn text(key: str, value: str) -> data.cli.Var { .Text(key.clone(), .Some(value.clone())) }
+
+priv fn nonempty(value: str) -> Option<str> { if value.is_empty() { .None } else { .Some(value.clone()) } }
+
+pub fn find_people(item: data.MergeRequest, query: str) -> Vec<data.Person> needs { data.Asking } fails { data.Failed } {
+    let .Some(at) = data.models.find(item.project_path, "/") else { fail data.Failed.new("GitHub didn’t say whose repository this is.") }
+    let vars: Vec<data.cli.Var> = [
+        .Text("owner", .Some(item.project_path[..at].clone())),
+        .Text("name", .Some(item.project_path[at + 1..].clone())),
+        .Text("search", nonempty(data.trim(query))),
+    ]
+    let payload = data.cli.graphql<PeoplePayload>(item.tool(), PEOPLE, vars)?
+    let people: Vec<data.Person> = []
+    if payload.repository is .Some(repo) {
+        for a in repo.assignable_users.nodes { if a.is_some() { people.push(person(a)) } }
+    }
+    people
+}
+
+@derive(std.Json)
+priv struct Now {
+    state: str,
+    requested_reviewers: Vec<GhUser>,
+}
+
+@derive(std.Json)
+priv struct GhUser { login: str }
+
+pub fn review_requests(item: data.MergeRequest) -> data.ReviewRequests needs { data.Asking } fails { data.Failed } {
+    let now = data.cli.api_json<Now>(item.tool(), base(item))?
+    let people: Vec<str> = []
+    for r in move now.requested_reviewers { people.push(r.login) }
+    data.ReviewRequests { open: now.state == "open", people }
+}
+
+@derive(std.Json)
+priv struct RestDescribed { body: Option<str> }
+
+/// GitHub counts no versions of a description, and neither its REST call nor its
+/// `updatePullRequest` takes anything to check a save against.
+pub fn description(item: data.MergeRequest) -> data.Described needs { data.Asking } fails { data.Failed } {
+    data.Described { text: data.cli.api_json<RestDescribed>(item.tool(), base(item))?.body ?? "" }
+}
+
+priv const COMMENT_NUMBER: str = "fullDatabaseId"
+
+priv const REVIEW_THREADS: str = r"query($owner: String!, $name: String!, $number: Int!) {
+      repository(owner: $owner, name: $name) {
+        pullRequest(number: $number) {
+          reviewThreads(first: 100) { nodes { id isResolved comments(first: 1) { nodes { fullDatabaseId } } } }
+        }
+      }
+    }"
+
+@derive(std.Json)
+priv struct GhComment {
+    id: i64,
+    body: Option<str>,
+    user: Option<GhUser>,
+    created_at: data.Date,
+    path: Option<str>,
+    line: Option<i64>,
+    original_line: Option<i64>,
+    side: Option<str>,
+    /// The first line of a comment on several, as `line`, `original_line` and `side` are its last.
+    start_line: Option<i64>,
+    original_start_line: Option<i64>,
+    start_side: Option<str>,
+    original_commit_id: Option<str>,
+    in_reply_to_id: Option<i64>,
+    pull_request_review_id: Option<i64>,
+    node_id: Option<str>,
+}
+
+@derive(std.Json)
+priv struct GhReview {
+    id: i64,
+    body: Option<str>,
+    user: Option<GhUser>,
+    state: str,
+    submitted_at: Option<data.Date>,
+}
+
+@derive(std.Json)
+priv struct ThreadPayload {
+    repository: Option<RepoT>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct RepoT {
+    pull_request: Option<PullT>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct PullT {
+    review_threads: Nodes<ThreadT>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ThreadT {
+    id: str,
+    is_resolved: bool,
+    comments: Nodes<std.json.Value>,
+}
+
+priv fn database_id(value: std.json.Value) -> Option<i64> {
+    if value.as_i64() is .Some(number) { return .Some(number) }
+    let .Some(raw) = value.as_str() else { return .None }
+    let number: Option<i64> = try std.num.parse_i64(raw)
+    number
+}
+
+/// Enterprise Server through 3.12 knew only the shorter name.
+priv fn with_comment_number(query: str, lacking: data.Names) -> str {
+    if lacking.has(COMMENT_NUMBER) { query.replace(COMMENT_NUMBER, "databaseId") } else { query.clone() }
+}
+
+/// REST doesn't say whether a thread is resolved. Without GraphQL it can't be resolved here.
+priv fn resolved_threads(item: data.MergeRequest) -> Map<i64, (str, bool)> needs { data.Cli } {
+    let .Some(at) = data.models.find(item.project_path, "/") else { return [] }
+    let parsed: Option<i64> = try std.num.parse_i64(item.iid)
+    let .Some(number) = parsed else { return [] }
+    let vars: Vec<data.cli.Var> = [
+        .Text("owner", .Some(item.project_path[..at].clone())),
+        .Text("name", .Some(item.project_path[at + 1..].clone())),
+        .Number("number", number),
+    ]
+    let response = try data.cli.graphql_sparing<ThreadPayload>(item.tool(), [COMMENT_NUMBER], { lacking => with_comment_number(REVIEW_THREADS, lacking) }, vars)
+    let .Ok(payload) = response else { return [] }
+    let .Some(repo) = payload.repository else { return [] }
+    let .Some(pull) = repo.pull_request else { return [] }
+    let result: Map<i64, (str, bool)> = []
+    for thread in pull.review_threads.nodes {
+        // The two names are aliases for one required field.
+        for comment in thread.comments.nodes {
+            if comment.get_view(COMMENT_NUMBER).is_some() == comment.get_view("databaseId").is_some() { return [] }
+        }
+        let .Some(first) = thread.comments.nodes.get_view(0) else { continue }
+        let raw = first.get(COMMENT_NUMBER) ?? first.get("databaseId") ?? std.json.Value.Null
+        if database_id(raw) is .Some(id) { result.insert(id, (thread.id.clone(), thread.is_resolved)) }
+    }
+    result
+}
+
+priv fn user(who: Option<GhUser>) -> data.Person {
+    if who is .Some(u) { data.Person.new(u.login, u.login) } else { data.Person.new("ghost", "Unknown") }
+}
+
+priv fn range_end(number: i64, side: str) -> data.RangeEnd {
+    if side == "LEFT" { data.RangeEnd { kind: .Some("old"), old_line: .Some(number) } }
+    else { data.RangeEnd { kind: .Some("new"), new_line: .Some(number) } }
+}
+
+priv fn line_range(c: GhComment) -> Option<data.LineRange> {
+    let first = if c.line.is_some() { c.start_line } else { c.original_start_line }
+    let last = if c.line.is_some() { c.line } else { c.original_line }
+    let .Some(start) = first else { return .None }
+    let .Some(end) = last else { return .None }
+    let side = c.side ?? ""
+    .Some(data.LineRange { start: range_end(start, c.start_side ?? side), end: range_end(end, side) })
+}
+
+/// Pin an outdated comment to its original commit so it's no longer placed in the diff.
+priv fn line_position(c: GhComment) -> data.Position {
+    let left = c.side == .Some("LEFT")
+    data.Position {
+        new_path: c.path.clone(), old_path: c.path.clone(),
+        new_line: if c.line.is_none() { c.original_line } else if left { .None } else { c.line },
+        old_line: if left { c.line } else { .None },
+        head_sha: if c.line.is_none() { .Some(c.original_commit_id.clone() ?? "outdated") } else { .None },
+        line_range: line_range(c),
+    }
+}
+
+priv fn note(c: GhComment, move position: Option<data.Position>) -> data.Note {
+    data.Note { id: c.id, body: c.body.clone() ?? "", author: user(c.user), created_at: c.created_at, system: false, position }
+}
+
+priv fn threads_of(comments: Vec<GhComment>, move lines: Vec<GhComment>, summaries: Vec<GhReview>, resolved: Map<i64, (str, bool)>,
+                   pending: Option<i64>, drafts: Vec<GhComment>) -> Vec<data.Discussion> {
+    let threads: Vec<data.Discussion> = []
+    for c in comments {
+        threads.push(data.Discussion { id: "ic-${c.id}", individual_note: true, notes: [note(c, .None)] })
+    }
+    for review in summaries {
+        let .Some(at) = review.submitted_at else { continue }
+        let body = data.trim((review.body ?? ""))
+        if body.is_empty() { continue }
+        let verdict: str = match review.state { "APPROVED" => APPROVED, "CHANGES_REQUESTED" => CHANGES_REQUESTED, _ => "" }
+        let summary = data.Note { id: review.id, body: "$verdict$body", author: user(review.user), created_at: at, system: false }
+        threads.push(data.Discussion { id: "rv-${review.id}", individual_note: true, notes: [summary] })
+    }
+    // Replies point at the first comment and share its position.
+    lines.sort_by_key { c => c.created_at.ms }
+    let roots: Map<i64, u64> = []
+    for c in lines {
+        if pending.is_some() && c.pull_request_review_id == pending { continue }
+        let root = c.in_reply_to_id ?? c.id
+        let at = roots.lookup(root) ?? threads.len()
+        let state = resolved.lookup(root)
+        if at == threads.len() {
+            roots.insert(root, at)
+            let node: Option<str> = if state is .Some(pair) { .Some(pair.0.clone()) } else { .None }
+            threads.push(data.Discussion { id: "rc-$root", individual_note: false, notes: [], node_id: node })
+        }
+        let position: Option<data.Position> = if threads[at].notes.is_empty() { .Some(line_position(c)) } else { threads[at].position() }
+        let posted = note(c, position)
+        posted.resolvable = .Some(state.is_some())
+        if state is .Some(pair) { posted.resolved = .Some(pair.1) }
+        threads[at].notes.push(posted)
+    }
+    threads.sort_by_key { t => t.notes[0].created_at.ms }
+    for c in drafts {
+        let draft = note(c, .Some(line_position(c)))
+        draft.pending = true
+        draft.node_id = c.node_id.clone()
+        let home: Option<u64> = .None
+        if c.in_reply_to_id is .Some(to) {
+            for i in 0..threads.len() {
+                if threads[i].id.starts_with("rc-") && threads[i].notes.any({ n => n.id == to }) {
+                    home = .Some(i)
+                    break
+                }
+            }
+        }
+        if home is .Some(i) { threads[i].notes.push(draft) }
+        else { threads.push(data.Discussion { id: "pc-${c.id}", individual_note: false, notes: [draft] }) }
+    }
+    threads
+}
+
+pub fn discussions(item: data.MergeRequest) -> data.Threads needs { data.Asking } fails { data.Failed } {
+    let tool = item.tool()
+    let (issues, lines, reviews, resolved) = all {
+        try data.cli.paged_rest<GhComment>(tool, "repos/${item.project_path}/issues/${item.iid}/comments", 10),
+        try data.cli.paged_rest<GhComment>(tool, "${base(item)}/comments", 10),
+        try data.cli.paged_rest<GhReview>(tool, "${base(item)}/reviews", 5),
+        resolved_threads(item),
+    }
+    let comments = match move issues { .Ok(batch) => batch, .Err(e) => fail e }
+    let posted = match move lines { .Ok(batch) => batch, .Err(e) => fail e }
+    let summaries = match move reviews { .Ok(batch) => batch, .Err(e) => fail e }
+    let pending: Option<i64> = .None
+    let drafts: Vec<GhComment> = []
+    for review in summaries {
+        if review.state == "PENDING" {
+            pending = .Some(review.id)
+            drafts = data.cli.paged_rest<GhComment>(tool, "${base(item)}/reviews/${review.id}/comments", 5)?
+            break
+        }
+    }
+    data.Threads { threads: threads_of(comments, posted, summaries, resolved, pending, drafts), pending_review: pending.is_some() }
+}
+
+priv const START_PENDING_REVIEW: str = r"mutation($pull: ID!) {
+    addPullRequestReview(input: { pullRequestId: $pull }) { pullRequestReview { id } }
+}"
+
+priv const DRAFT_REPLY: str = r"mutation($review: ID!, $thread: ID!, $body: String!) {
+    addPullRequestReviewThreadReply(input: { pullRequestReviewId: $review, pullRequestReviewThreadId: $thread, body: $body }) {
+        comment { id fullDatabaseId }
+    }
+}"
+
+@derive(std.Json)
+priv struct PendingPayload {
+    node: Option<PendingPull>,
+}
+
+@derive(std.Json)
+priv struct PendingPull {
+    reviews: Option<Nodes<Pending>>,
+}
+
+@derive(std.Json)
+priv struct Pending {
+    id: str,
+    commit: Option<Oid>,
+}
+
+priv fn draft_thread(pending: bool, ranged: bool) -> str {
+    let start_vars: str = if ranged { r", $startLine: Int!, $startSide: DiffSide!" } else { "" }
+    let start: str = if ranged { r", startLine: $startLine, startSide: $startSide" } else { "" }
+    if pending {
+        """
+        mutation($$review: ID!, $$path: String!, $$line: Int!, $$side: DiffSide!, $$body: String!${start_vars}) {
+                        addPullRequestReviewThread(input: { pullRequestReviewId: $$review, path: $$path, line: $$line, side: $$side, body: $$body${start} }) { clientMutationId }
+                    }
+        """.trim()
+    } else {
+        """
+        mutation($$pull: ID!, $$commit: GitObjectID!, $$path: String!, $$line: Int!, $$side: DiffSide!, $$body: String!${start_vars}) {
+                        addPullRequestReview(input: { pullRequestId: $$pull, commitOID: $$commit, threads: [{ path: $$path, line: $$line, side: $$side, body: $$body${start} }] }) { clientMutationId }
+                    }
+        """.trim()
+    }
+}
+
+priv fn pending_review(item: data.MergeRequest) -> Option<Pending> needs { data.Cli } fails { data.Failed } {
+    // Only its author sees a pending review, so the first is mine.
+    let query = r"query($id: ID!) { node(id: $id) { ... on PullRequest { reviews(states: PENDING, first: 1) { nodes { id commit { oid } } } } } }"
+    let payload = data.cli.graphql<PendingPayload>(item.tool(), query, [text("id", item.id)])?
+    if payload.node is .Some(pull) && pull.reviews is .Some(reviews) { return reviews.nodes.get_cloned(0) }
+    .None
+}
+
+priv fn mutation(item: data.MergeRequest, query: str, vars: Vec<data.cli.Var>) needs { data.Cli } fails { data.Failed } {
+    let _ = data.cli.graphql<std.json.Value>(item.tool(), query, vars)?
+}
+
+priv fn send(item: data.MergeRequest, path: str, method: str, body: std.json.Value) needs { data.Cli } fails { data.Failed } {
+    let _ = data.cli.send(item.tool(), path, method, body)?
+}
+
+priv fn field(key: str, value: str) -> std.json.Value {
+    let object = std.json.object()
+    object.push(key, .Str(value.clone()))
+    object.finish()
+}
+
+priv fn review_of(verdict: data.Verdict, body: str, sha: Option<str>) -> std.json.Value {
+    let review = std.json.object()
+    if !body.is_empty() { review.push("body", .Str(body.clone())) }
+    if verdict == .Approve && sha is .Some(commit) { review.push("commit_id", .Str(commit.clone())) }
+    review.push("event", .Str(verdict.event()))
+    review.finish()
+}
+
+pub fn approve(item: data.MergeRequest, sha: str) needs { data.Asking } fails { data.Failed } {
+    send(item, "${base(item)}/reviews", "POST", review_of(.Approve, "", .Some(sha.clone())))?
+}
+
+/// Submitting a pending review takes no commit. An approval would be recorded against
+/// the commit the review was started on, which has to be the one the reviewer read.
+pub fn submit_review(item: data.MergeRequest, verdict: data.Verdict, body: str, sha: Option<str>) needs { data.Asking } fails { data.Failed } {
+    if verdict == .Approve && sha.is_none() { fail data.Failed.new(data.review.NOT_LOADED.clone()) }
+    let summary = data.trim(body)
+    let .Some(review) = pending_review(item)? else {
+        send(item, "${base(item)}/reviews", "POST", review_of(verdict, summary, sha))?
+        return
+    }
+    if verdict == .Approve {
+        let .Some(commit) = review.commit else { fail data.Failed.new(PENDING_ELSEWHERE.clone()) }
+        if sha != .Some(commit.oid.clone()) { fail data.Failed.new(PENDING_ELSEWHERE.clone()) }
+    }
+    let query = r"mutation($review: ID!, $event: PullRequestReviewEvent!, $body: String) {
+                submitPullRequestReview(input: { pullRequestReviewId: $review, event: $event, body: $body }) { clientMutationId }
+            }"
+    mutation(item, query, [text("review", review.id), text("event", verdict.event()), .Text("body", nonempty(summary))])?
+}
+
+/// GitHub has no revoke approval. The repository may allow me to dismiss my approving review.
+pub fn unapprove(item: data.MergeRequest) needs { data.Asking } fails { data.Failed } {
+    let me = data.cli.api_json<GhUser>(item.tool(), "user")?
+    let reviews = data.cli.paged_rest<GhReview>(item.tool(), "${base(item)}/reviews", 5)?
+    for i in 0..reviews.len() {
+        let at = reviews.len() - i - 1
+        if reviews[at].state == "APPROVED" && reviews[at].user is .Some(u) && u.login.eq_ignore_ascii_case(me.login) {
+            let dismissal = std.json.object()
+            dismissal.push("event", .Str("DISMISS"))
+            dismissal.push("message", .Str("Approval revoked."))
+            send(item, "${base(item)}/reviews/${reviews[at].id}/dismissals", "PUT", dismissal.finish())?
+            return
+        }
+    }
+    fail data.Failed.new("There’s no approval of yours to revoke.")
+}
+
+/// On the old side of a range even unchanged lines take their old numbers.
+priv fn side_in(line: data.DiffLine, range: Option<data.CommentRange>) -> (i64, str) fails { data.Failed } {
+    if range is .Some(r) && r.old_side && line.kind != .Added && line.old_number is .Some(old) { return (old, "LEFT") }
+    let left = line.kind == .Removed
+    let number = if left { line.old_number } else { line.new_number }
+    let .Some(at) = number else { fail data.Failed.new("GitHub can’t place a comment on that line.") }
+    (at, if left { "LEFT" } else { "RIGHT" })
+}
+
+priv fn review_comment(file: data.FileDiff, line: data.DiffLine, from: Option<data.CommentRange>, refs: data.DiffRefs, body: str) -> std.json.Value fails { data.Failed } {
+    let (number, side) = side_in(line, from)?
+    let comment = std.json.object()
+    comment.push("body", .Str(body.clone()))
+    comment.push("commit_id", .Str(refs.head_sha.clone()))
+    comment.push("line", std.json.Value.from_i64(number))
+    comment.push("path", .Str(file.new_path.clone()))
+    comment.push("side", .Str(side))
+    if from is .Some(range) {
+        let (start, start_side) = side_in(range.first, from)?
+        comment.push("start_line", std.json.Value.from_i64(start))
+        comment.push("start_side", .Str(start_side))
+    }
+    comment.finish()
+}
+
+pub fn comment_on_line(item: data.MergeRequest, file: data.FileDiff, line: data.DiffLine, from: Option<data.CommentRange>, refs: data.DiffRefs, body: str) needs { data.Asking } fails { data.Failed } {
+    send(item, "${base(item)}/comments", "POST", review_comment(file, line, from, refs, body)?)?
+}
+
+pub fn draft_on_line(item: data.MergeRequest, file: data.FileDiff, line: data.DiffLine, from: Option<data.CommentRange>, refs: data.DiffRefs, body: str) needs { data.Asking } fails { data.Failed } {
+    let (number, side) = side_in(line, from)?
+    let vars: Vec<data.cli.Var> = [text("path", file.new_path), text("side", side), text("body", body), .Number("line", number)]
+    if from is .Some(range) {
+        let (start, start_side) = side_in(range.first, from)?
+        vars.push(text("startSide", start_side))
+        vars.push(.Number("startLine", start))
+    }
+    let pending = pending_review(item)?
+    if pending is .Some(review) {
+        vars.push(text("review", review.id))
+    } else {
+        vars.push(text("pull", item.id))
+        vars.push(text("commit", refs.head_sha))
+    }
+    mutation(item, draft_thread(pending.is_some(), from.is_some()), vars)?
+}
+
+priv const NO_THREAD: str = "GitHub didn’t say which thread this is. Refresh, then try again."
+priv const NO_COMMENT: str = "GitHub didn’t say which comment this is. Refresh, then try again."
+
+priv fn start_review(item: data.MergeRequest) -> str needs { data.Cli } fails { data.Failed } {
+    let result = data.cli.graphql<std.json.Value>(item.tool(), START_PENDING_REVIEW, [text("pull", item.id)])?
+    if result.get_view("addPullRequestReview") is .Some(added) && added.get_view("pullRequestReview") is .Some(review)
+        && review.get_view("id") is .Some(value) && value.as_str() is .Some(id) { return id }
+    fail data.Failed.new("GitHub didn’t return the new review’s ID.")
+}
+
+pub fn draft_reply(item: data.MergeRequest, thread: data.Discussion, body: str) -> data.Drafted needs { data.Asking } fails { data.Failed } {
+    let .Some(node) = thread.node_id else { fail data.Failed.new(NO_THREAD.clone()) }
+    let review = if pending_review(item)? is .Some(pending) { pending.id.clone() } else { start_review(item)? }
+    let vars: Vec<data.cli.Var> = [text("review", review), text("thread", node), text("body", body)]
+    // An unknown field rejects the mutation before it runs, so retrying never holds a reply twice.
+    let result = data.cli.graphql_sparing<std.json.Value>(item.tool(), [COMMENT_NUMBER], { lacking => with_comment_number(DRAFT_REPLY, lacking) }, vars)?
+    if result.get_view("addPullRequestReviewThreadReply") is .Some(added) && added.get_view("comment") is .Some(c)
+        && c.get_view("id") is .Some(value) && value.as_str() is .Some(id) {
+        for key in [COMMENT_NUMBER, "databaseId"] {
+            if c.get_view(key) is .Some(raw) && database_id(raw) is .Some(n) { return data.Drafted { id: n, node: .Some(id.clone()) } }
+        }
+    }
+    fail data.Failed.new("GitHub didn’t return the pending reply’s ID. Refresh before trying again.")
+}
+
+pub fn edit_draft(item: data.MergeRequest, note: data.Note, body: str) needs { data.Asking } fails { data.Failed } {
+    let .Some(id) = note.node_id else { fail data.Failed.new(NO_COMMENT.clone()) }
+    let query = r"mutation($id: ID!, $body: String!) { updatePullRequestReviewComment(input: { pullRequestReviewCommentId: $id, body: $body }) { clientMutationId } }"
+    mutation(item, query, [text("id", id), text("body", body)])?
+}
+
+pub fn delete_draft(item: data.MergeRequest, note: data.Note) needs { data.Asking } fails { data.Failed } {
+    let .Some(id) = note.node_id else { fail data.Failed.new(NO_COMMENT.clone()) }
+    let query = r"mutation($id: ID!) { deletePullRequestReviewComment(input: { id: $id }) { clientMutationId } }"
+    mutation(item, query, [text("id", id)])?
+}
+
+pub fn comment(item: data.MergeRequest, body: str) needs { data.Asking } fails { data.Failed } {
+    send(item, "repos/${item.project_path}/issues/${item.iid}/comments", "POST", field("body", body))?
+}
+
+pub fn reply(item: data.MergeRequest, thread: data.Discussion, body: str) needs { data.Asking } fails { data.Failed } {
+    if thread.id.starts_with("rc-") && thread.notes.get_view(0) is .Some(root) {
+        send(item, "${base(item)}/comments/${root.id}/replies", "POST", field("body", body))?
+    } else {
+        // Conversation comments aren't threaded on GitHub.
+        comment(item, body)?
+    }
+}
+
+pub fn set_resolved(item: data.MergeRequest, thread: data.Discussion, resolved: bool) needs { data.Asking } fails { data.Failed } {
+    let .Some(id) = thread.node_id else { fail data.Failed.new(NO_THREAD.clone()) }
+    let query = if resolved {
+        r"mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { clientMutationId } }"
+    } else {
+        r"mutation($id: ID!) { unresolveReviewThread(input: { threadId: $id }) { clientMutationId } }"
+    }
+    mutation(item, query, [text("id", id)])?
+}
+
+priv fn note_endpoint(item: data.MergeRequest, thread: data.Discussion, note: data.Note) -> (str, str) fails { data.Failed } {
+    let repo = "repos/${item.project_path}"
+    match thread.id.split("-").get_cloned(0) ?? "" {
+        "ic" => ("$repo/issues/comments/${note.id}", "PATCH"),
+        "rc" => ("$repo/pulls/comments/${note.id}", "PATCH"),
+        "rv" => ("${base(item)}/reviews/${note.id}", "PUT"),
+        _ => fail data.Failed.new("GitHub didn’t say what kind of comment this is. Refresh, then try again."),
+    }
+}
+
+pub fn edit_note(item: data.MergeRequest, thread: data.Discussion, note: data.Note, body: str) needs { data.Asking } fails { data.Failed } {
+    let (path, method) = note_endpoint(item, thread, note)?
+    send(item, path, method, field("body", body))?
+}
+
+pub fn delete_note(item: data.MergeRequest, thread: data.Discussion, note: data.Note) needs { data.Asking } fails { data.Failed } {
+    if !deletes_note(thread) { fail data.Failed.new("GitHub can’t delete a review’s summary. Edit it instead.") }
+    let (path, _) = note_endpoint(item, thread, note)?
+    let _ = data.cli.api(item.tool(), ["-X", "DELETE", path], .None)?
+}
+
+/// Merges the commit `sha` the way the repository merges for me (a merge commit when that's
+/// unknown). GitHub refuses with a 409 when it isn't the head any more.
+pub fn merge(item: data.MergeRequest, sha: str) needs { data.Asking } fails { data.Failed } {
+    let body = std.json.object()
+    body.push("merge_method", .Str((item.merge_method ?? "merge").clone()))
+    body.push("sha", .Str(sha.clone()))
+    send(item, "${base(item)}/merge", "PUT", body.finish())?
+}
+
+/// Has GitHub merge it once its requirements are met, or with none turns that off. GitHub refuses
+/// when the head isn't `at` as it's turned on, but later pushes don't turn it off, unless they're
+/// by someone who can't write to the repository.
+pub fn set_auto_merge(item: data.MergeRequest, at: Option<str>) needs { data.Asking } fails { data.Failed } {
+    let query = if at.is_some() {
+        let method = (item.merge_method ?? "merge").upper()
+        "mutation($$id: ID!, $$head: GitObjectID!) { enablePullRequestAutoMerge(input: { pullRequestId: $$id, mergeMethod: $method, expectedHeadOid: $$head }) { clientMutationId } }"
+    } else {
+        r"mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }"
+    }
+    mutation(item, query, [text("id", item.id), .Text("head", at.clone())])?
+}
+
+pub fn mark_ready(item: data.MergeRequest) needs { data.Asking } fails { data.Failed } {
+    let query = r"mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { clientMutationId } }"
+    mutation(item, query, [text("id", item.id)])?
+}
+
+pub fn retarget(item: data.MergeRequest, branch: str) needs { data.Asking } fails { data.Failed } {
+    send(item, base(item), "PATCH", field("base", branch))?
+}
+
+priv fn reviewer_request(name: str, team: bool) -> std.json.Value {
+    let request = std.json.object()
+    let names: Vec<str> = [name.clone()]
+    if team {
+        request.push("reviewers", data.models.value_of<Vec<str>>([]))
+        request.push("team_reviewers", data.models.value_of(names))
+    } else {
+        request.push("reviewers", data.models.value_of(names))
+    }
+    request.finish()
+}
+
+priv fn requested_reviewers(item: data.MergeRequest, method: str, name: str, team: bool) needs { data.Cli } fails { data.Failed } {
+    send(item, "${base(item)}/requested_reviewers", method, reviewer_request(name, team))?
+}
+
+pub fn add_reviewer(item: data.MergeRequest, username: str) needs { data.Asking } fails { data.Failed } {
+    requested_reviewers(item, "POST", username, false)?
+}
+
+pub fn remove_reviewer(item: data.MergeRequest, reviewer: data.Reviewer) needs { data.Asking } fails { data.Failed } {
+    if reviewer.state != .Unreviewed { fail data.Failed.new("${reviewer.person.name} already reviewed it, and GitHub keeps everyone who reviewed on the list.") }
+    requested_reviewers(item, "DELETE", reviewer.person.username, reviewer.kind == .Team)?
+}
+
+pub fn ask_again(item: data.MergeRequest, reviewer: data.Reviewer) needs { data.Asking } fails { data.Failed } {
+    // Withdraw a pending request first so asking again sends a notification.
+    if reviewer.state == .Unreviewed { remove_reviewer(item, reviewer)? }
+    requested_reviewers(item, "POST", reviewer.person.username, reviewer.kind == .Team)?
+}
+
+pub fn update_branch(item: data.MergeRequest) needs { data.Asking } fails { data.Failed } {
+    send(item, "${base(item)}/update-branch", "PUT", std.json.object().finish())?
+    // GitHub updates in the background. Give the refresh a chance to see the new commit.
+    std.sys.Clock.sleep(std.time.seconds(3))
+}
+
+pub fn set_open(item: data.MergeRequest, open: bool) needs { data.Asking } fails { data.Failed } {
+    send(item, base(item), "PATCH", field("state", if open { "open" } else { "closed" }))?
+}
+
+pub fn edit(item: data.MergeRequest, title: Option<str>, description: Option<str>) needs { data.Asking } fails { data.Failed } {
+    let body = std.json.object()
+    if description is .Some(value) { body.push("body", .Str(value.clone())) }
+    if title is .Some(value) { body.push("title", .Str(value.clone())) }
+    send(item, base(item), "PATCH", body.finish())?
+}

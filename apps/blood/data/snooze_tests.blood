@@ -1,0 +1,242 @@
+namespace data.snooze
+
+priv fn now() -> data.Date { data.samples.now() }
+
+priv fn request(iid: str) -> data.MergeRequest { data.samples.request(iid) }
+
+priv fn held(item: data.MergeRequest, hold: Hold, mine: bool) -> Snooze { Snooze.new(item, hold, mine, now()) }
+
+priv fn east() -> time.TimeZone { time.TimeZone.fixed(3600, "CET") }
+
+priv fn day_number(year: i32, month: u8, day: u8) -> i64 { std.time.days_from_civil(std.time.Date { year, month: std.time.Month(month), day: std.time.Day(day) }) }
+
+priv fn at(day: u8, hour: i64) -> data.Date { data.Date.at_local(day_number(2026, 11, day), hour, 30, east()) ?? now() }
+
+priv fn said(d: data.Date) -> str { std.time.format_civil(d.local(east()), "%a %d %H:%M") }
+
+test "tomorrow is the next working morning" {
+    let morning: [(u8, i64, str); 6] = [
+        (18, 15, "Thu 19 09:00"),
+        (20, 15, "Mon 23 09:00"),
+        (21, 11, "Mon 23 09:00"),
+        (22, 11, "Mon 23 09:00"),
+        (17, 2, "Tue 17 09:00"),
+        (20, 2, "Fri 20 09:00"),
+    ]
+    for (day, hour, wakes) in morning { assert said(morning_after(at(day, hour), east())) == wakes }
+    assert morning_word(at(18, 15), east()) == "Tomorrow"
+    assert morning_word(at(20, 15), east()) == "Monday"
+}
+
+test "the fold says when each comes back" {
+    let on = at(18, 15)
+    assert back_label(.Time(at(19, 9)), on, east()) == "Back tomorrow at 9:30"
+    assert back_label(.Time(at(23, 9)), on, east()) == "Back Monday at 9:30"
+    assert back_label(.Time(at(18, 20)), on, east()) == "Back at 20:30"
+    assert back_label(.Time(at(30, 9)), on, east()) == "Back on Nov 30 at 9:30"
+    assert back_label(.Change, on, east()) == "Back when it changes"
+    assert back_label(.Mute, on, east()) == "Muted"
+    assert fold_label(3, 0) == "3 snoozed" && fold_label(2, 1) == "2 snoozed, 1 muted" && fold_label(0, 1) == "1 muted"
+}
+
+test "a picked day wakes that morning" {
+    let on = at(18, 15)
+    let wakes_on = [(19u8, "Thu 19 09:00"), (21, "Sat 21 09:00"), (30, "Mon 30 09:00")]
+    for (d, wakes) in wakes_on {
+        assert until_day(day_number(2026, 11, d), on, east()) is .Some(.Time(when)) && said(when) == wakes
+    }
+    assert until_day(day_number(2026, 11, 19), on, east()) == .Some(.Time(morning_after(on, east())))
+    assert until_day(day_number(2026, 11, 18), on, east()) is .None
+    assert until_day(day_number(2026, 11, 17), on, east()) is .None
+    assert first_day(on, east()) == day_number(2026, 11, 19)
+    assert until_day(day_number(2026, 11, 18), at(18, 2), east()) is .Some(.Time(when)) && said(when) == "Wed 18 09:00"
+    assert first_day(at(18, 2), east()) == day_number(2026, 11, 18)
+    assert first_day(at(18, 9), east()) == day_number(2026, 11, 19)
+}
+
+test "a picked day is nine on the wall clock across a clock change" {
+    // Central Europe: the clocks go forward on March 28, 2027, a Sunday.
+    let springs = data.samples.zone("CET-1CEST,M3.5.0,M10.5.0/3", 4, "CET")?
+    let friday = data.Date.at_local(day_number(2027, 3, 26), 15, 0, springs).get()?
+    let utc: [(u8, str); 3] = [
+        (27, "2027-03-27T08:00:00Z"),
+        (28, "2027-03-28T07:00:00Z"),
+        (29, "2027-03-29T07:00:00Z"),
+    ]
+    for (d, wakes) in utc { assert until_day(day_number(2027, 3, d), friday, springs) == .Some(.Time(data.Date.parse(wakes).get()?)) }
+    assert back_label(until_day(day_number(2027, 3, 29), friday, springs).get()?, friday, springs) == "Back Monday at 9:00"
+    assert back_label(until_day(day_number(2027, 3, 27), friday, springs).get()?, friday, springs) == "Back tomorrow at 9:00"
+}
+
+test "a day further off is said by its date" {
+    let on = at(18, 15)
+    let days: [(i64, str); 5] = [
+        (day_number(2026, 11, 24), "Tuesday at 9:00"),
+        (day_number(2026, 11, 25), "Nov 25 at 9:00"),
+        (day_number(2026, 12, 3), "Dec 3 at 9:00"),
+        (day_number(2027, 1, 5), "Jan 5, 2027 at 9:00"),
+        (day_number(2028, 2, 29), "Feb 29, 2028 at 9:00"),
+    ]
+    for (d, words) in days {
+        let hold = until_day(d, on, east()).get()?
+        let .Time(when) = hold else { return }
+        assert when.local_day(east()) == d && when.clock(east()) == "09:00"
+        assert until(when, on, east()) == words
+        assert back_label(hold, on, east()) == (if words.starts_with("Tuesday") { "Back $words" } else { "Back on $words" })
+    }
+    let eve = data.Date.at_local(day_number(2026, 12, 31), 15, 0, east()).get()?
+    assert back_label(until_day(day_number(2027, 1, 1), eve, east()).get()?, eve, east()) == "Back tomorrow at 9:00"
+}
+
+test "a snooze until tomorrow wakes on the clock" {
+    let item = request("1")
+    let soon = now().plus(12 * data.HOUR_MS)
+    let s = held(item, .Time(soon), false)
+    assert wakes(s, .Some(item), now()) is .None
+    let commented = item.clone()
+    commented.comment_count += 3
+    assert wakes(s, .Some(commented), now()) is .None
+    assert wakes(s, .None, soon) == .Some(.Time)
+
+    let holds = Map.new<str, Snooze>()
+    holds.insert(item.id.clone(), s.clone())
+    let items: Vec<data.MergeRequest> = [item.clone()]
+    assert wake(mut holds, data.mine.views(items), now()).is_empty()
+    let want1: Vec<Woken> = [Woken { id: item.id.clone(), why: .Time }]
+    assert wake(mut holds, data.mine.views(items), soon.plus(1000)) == want1
+    assert holds.is_empty()
+}
+
+test "being asked again ends a snooze until tomorrow" {
+    let item = request("1")
+    let s = held(item, .Time(now().plus(12 * data.HOUR_MS)), false)
+    let again = item.clone()
+    again.requested_at = now()
+    assert wakes(s, .Some(again), now()) == .Some(.Changed)
+    again.requested_at_is_guess = true
+    assert wakes(s, .Some(again), now()) is .None
+}
+
+priv fn woke(item: data.MergeRequest, mine: bool, change: (mut data.MergeRequest) -> ()) -> Option<Wake> {
+    let s = held(item, .Change, mine)
+    let m = item.clone()
+    change(mut m)
+    wakes(s, .Some(m), now())
+}
+
+test "a review wakes on a push a comment or a new ask" {
+    let item = request("1")
+    assert woke(item, false, { _ => {} }) is .None
+    assert woke(item, false, { m => m.pipeline = .Some(.Success) }) is .None
+    assert woke(item, false, { m => m.updated_at = now() }) is .None
+    assert woke(item, false, { m => m.comment_count += 1 }) == .Some(.Changed)
+    assert woke(item, false, { m => m.additions += 6 }) == .Some(.Changed)
+    assert woke(item, false, { m => m.requested_at = now() }) == .Some(.Changed)
+}
+
+test "a list without diff stats is no push" {
+    let sized = request("1")
+    let bare = sized.clone()
+    bare.additions = 0
+    bare.deletions = 0
+    bare.file_count = 0
+    assert wakes(held(bare, .Change, false), .Some(sized), now()) is .None
+    assert wakes(held(sized, .Change, false), .Some(bare), now()) is .None
+}
+
+test "one of mine wakes on reviewers not on my own push" {
+    let item = request("2")
+    item.my_state = .Unknown
+    assert woke(item, true, { m => m.additions += 40 }) is .None
+    assert woke(item, true, { m => m.reviewers[0].state = .Unapproved }) is .None
+    assert woke(item, true, { m => {
+        m.reviewers[0].state = .Approved
+        m.approved_by.push("sam")
+    } }) == .Some(.Changed)
+    assert woke(item, true, { m => m.reviewers[0].state = .RequestedChanges }) == .Some(.Changed)
+    assert woke(item, true, { m => m.pipeline = .Some(.Failed) }) == .Some(.Changed)
+    assert woke(item, true, { m => m.unresolved_threads = .Some(2) }) == .Some(.Changed)
+    assert woke(item, true, { m => m.unresolved_threads = .Some(0) }) is .None
+}
+
+test "a mute holds through everything" {
+    let item = request("1")
+    let s = held(item, .Mute, false)
+    let busy = item.clone()
+    busy.requested_at = now()
+    busy.comment_count += 9
+    busy.additions += 100
+    assert wakes(s, .Some(busy), now().plus(30 * data.DAY_MS)) is .None
+}
+
+test "holds go once their request has" {
+    let a = request("1")
+    let b = request("2")
+    let c = request("3")
+    let other = request("4")
+    other.forge = .Github
+    let holds = Map.new<str, Snooze>()
+    for m in [a.clone(), b.clone(), c.clone(), other.clone()] { holds.insert(m.id.clone(), held(m, .Mute, false)) }
+    let open = Set.new<str>()
+    open.insert(a.id.clone())
+    let ended = Set.new<str>()
+    ended.insert(b.id.clone())
+    let none = Set.new<str>()
+    prune(mut holds, .Gitlab, open, ended, now())
+    assert holds.contains(a.id) && !holds.contains(b.id)
+    assert holds.lookup(c.id).get()?.missing_since == .Some(now())
+    assert holds.lookup(other.id).get()?.missing_since is .None
+
+    let both = Set.new<str>()
+    both.insert(a.id.clone())
+    both.insert(c.id.clone())
+    prune(mut holds, .Gitlab, both, none, now().plus(data.HOUR_MS))
+    assert holds.lookup(c.id).get()?.missing_since is .None
+    prune(mut holds, .Gitlab, open, none, now().plus(2 * data.HOUR_MS))
+    prune(mut holds, .Gitlab, open, none, now().plus(2 * data.DAY_MS))
+    assert holds.contains(c.id)
+    prune(mut holds, .Gitlab, open, none, now().plus(2 * data.DAY_MS + 2 * data.HOUR_MS))
+    assert !holds.contains(c.id)
+}
+
+priv fn event(request: data.MergeRequest, kind: data.inbox.Kind) -> data.inbox.Event {
+    data.inbox.Event {
+        id: "${request.id}|${kind.key()}",
+        request: request.id.clone(),
+        forge: request.forge,
+        kind,
+        title: kind.key(),
+        subject: request.title.clone(),
+        reference: request.short_reference(),
+        url: "",
+        at: now(),
+        done: false,
+    }
+}
+
+test "held requests neither ring nor light the bell" {
+    let snoozed = request("1")
+    let muted = request("2")
+    let free = request("3")
+    let holds = Map.new<str, Snooze>()
+    holds.insert(snoozed.id.clone(), held(snoozed, .Change, false))
+    holds.insert(muted.id.clone(), held(muted, .Mute, false))
+    let found: Vec<data.inbox.Event> = [event(snoozed, .AskedAgain), event(muted, .AskedAgain), event(free, .ReviewAsked)]
+    quiet(mut found, holds)
+    assert found.len() == 2
+    assert found[0].request == "id-1" && found[0].done
+    assert found[1].request == "id-3" && !found[1].done
+}
+
+test "a change that ends a snooze is still told" {
+    let item = request("1")
+    let holds = Map.new<str, Snooze>()
+    holds.insert(item.id.clone(), held(item, .Change, false))
+    let again = item.clone()
+    again.requested_at = now()
+    let items: Vec<data.MergeRequest> = [again.clone()]
+    assert wake(mut holds, data.mine.views(items), now()).len() == 1
+    let found: Vec<data.inbox.Event> = [event(again, .AskedAgain)]
+    quiet(mut found, holds)
+    assert found.len() == 1 && !found[0].done
+}

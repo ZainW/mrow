@@ -1,0 +1,56 @@
+namespace mrow
+
+priv fn typed_in_filter(words: str) -> Trial fails { data.Failed } {
+    let t = trial("to-review", 1240.0, 820.0)?
+    t.press("filter")
+    t.types(words)
+    t
+}
+
+test "a double click in the filter takes a word and a triple click all of it" {
+    for (n, left) in [(2u64, "x export"), (3u64, "x")] {
+        let t = typed_in_filter("ledger export")?
+        defer t.w.close()
+        let r = t.rect("filter").get()?
+        clicks(mut t.w, mut t.app, MAIN, r.x + 40.0, r.y + r.h / 2.0, n, PLAIN)
+        t.settle()
+        t.types("x")
+        assert t.app.filter == left
+    }
+}
+
+test "a press that leaves the window keeps selecting, and lets go when the button does" {
+    let t = typed_in_filter("ledger export")?
+    defer t.w.close()
+    let r = t.rect("filter").get()?
+    drags(mut t.w, mut t.app, MAIN, r.right() - 40.0, r.y + r.h / 2.0, -30.0, r.y - 400.0)
+    t.settle()
+    hear(mut t.w, mut t.app, MAIN, button(ui.engine.EV_MOVE, r.x + 90.0, r.y + r.h / 2.0, .Left, PLAIN, 0), "")
+    t.settle()
+    t.types("x")
+    assert t.app.filter == "x"
+}
+
+test "a button pressed and let go off the window does nothing" {
+    let t = trial("settings-queue", 1240.0, 820.0)?
+    defer t.w.close()
+    let r = t.rect("increment").get()?
+    drags(mut t.w, mut t.app, MAIN, r.x + 5.0, r.y + 5.0, 1300.0, 900.0)
+    t.settle()
+    assert t.app.store.prefs.done_days == 14
+}
+
+test "a word from an input method goes in the filter, and one given up leaves it alone" {
+    let t = typed_in_filter("a")?
+    defer t.w.close()
+    composes(mut t.w, mut t.app, MAIN, "にほ", 6)
+    t.settle()
+    assert t.app.filter == "a"
+    composes(mut t.w, mut t.app, MAIN, "", 0)
+    t.settle()
+    assert t.app.filter == "a"
+    composes(mut t.w, mut t.app, MAIN, "にほんご", 12)
+    settles_on(mut t.w, mut t.app, MAIN, "日本語")
+    t.settle()
+    assert t.app.filter == "a日本語"
+}

@@ -1,0 +1,101 @@
+namespace mrow.stack
+
+pub fn adjacent(s: mrow.App, above: bool) -> Option<data.stack.Part> {
+    let .Some(item) = s.store.selected() else { return .None }
+    if s.store.is_mine(item) {
+        let .Some(stack) = s.store.stack_of(item) else { return .None }
+        let .Some(i) = stack.parts.find_index({ place => s.store.at(place).id == item.id }) else { return .None }
+        if (!above && i == 0) || (above && i + 1 >= stack.parts.len()) { return .None }
+        return .Some(data.stack.Part.new(s.store.at(stack.parts[if above { i + 1 } else { i - 1 }])))
+    }
+    let chain = s.store.review_stack(item)
+    if chain.adjacent(item.iid, if above { .Above } else { .Below }) is .Some(part) { .Some(part.to_owned()) } else { .None }
+}
+
+pub fn step(mut s: mrow.App, above: bool, mut fx: mrow.Fx) {
+    let .Some(next) = adjacent(s, above) else { return }
+    let .Some(id) = s.store.selected_id.clone() else { return }
+    open(mut s, id, next, mut fx)
+}
+
+fn open(mut s: mrow.App, origin: str, part: data.stack.Part, mut fx: mrow.Fx) {
+    let .Some(item) = s.store.item(origin) else { return }
+    let .Some(place) = s.store.loaded_stack_part(item, part) else { fx.push(.Link(part.url.clone())); return }
+    let id = s.store.at(place).id.clone()
+    if fx.window != mrow.MAIN { mrow.windows.open(mut s, id, mut fx); return }
+    let _ = s.store.open_request(id, s.wall)
+}
+
+fn place_words(at: data.stack.Place, short: bool) -> str { if short { "${at.at}/${at.of}" } else { "${at.at} of ${at.of}" } }
+
+fn place_type() -> kit.Type { kit.sans(11.0, kit.MEDIUM).tabular() }
+
+pub fn place_chip_width(mut v: ui.View<mrow.Msg>, at: data.stack.Place, short: bool) -> f32 {
+    std.f32.ceil(kit.width_of(mut v, place_words(at, short), place_type())) + 10.0
+}
+
+pub fn place_chip(mut v: ui.View<mrow.Msg>, p: kit.Pal, at: data.stack.Place, short: bool) {
+    let st = v.style(ui.Style { radius: 4.0, bg: .Some(p.hover) })
+    let wide = place_chip_width(mut v, at, short)
+    v.row("place", ui.Box { w: .Fixed(wide), h: .Fixed(16.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        kit.face(mut v, "words", place_words(at, short), place_type(), p.secondary, p.secondary)
+    }
+}
+
+@derive(Copy)
+pub enum Msg {
+    Open { request: u64, part: u64 }
+}
+
+pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    let .Open { request: id, part: iid } = m
+    let .Some(item) = app.store.selected() else { return }
+    if mrow.sidebar.hash(item.id) != id { return }
+    let chain = app.store.review_stack(item)
+    let origin = item.id.clone()
+    for part in chain.parts { if mrow.sidebar.hash(part.iid) == iid { open(mut app, origin, part, mut fx); return } }
+    for part in chain.possible { if mrow.sidebar.hash(part.iid) == iid { open(mut app, origin, part, mut fx); return } }
+}
+
+pub fn section(app: mrow.App, item: data.MergeRequest, mut v: ui.View<mrow.Msg>, window: u64, p: kit.Pal, width: f32) {
+    let chain = app.store.review_stack(item)
+    let at = chain.place(item.iid)
+    if at.is_none() && chain.possible.is_empty() { return }
+    let heading = if at is .Some(one) { "Stack · ${one.at} of ${one.of}" } else { "Possible dependencies" }
+    v.col("stack-section", ui.Box { w: .Fixed(width), h: .Hug, gap: 8.0, pad: ui.Insets { top: 2.0 } }) { mut v =>
+        kit.label(mut v, "heading", heading, kit.sans(12.0, kit.MEDIUM), p.secondary)
+        if !chain.possible.is_empty() {
+            let _ = kit.para(mut v, "unsure", "The branch names don’t establish a single stack.", kit.sans(12.0, kit.REGULAR), p.secondary, width)
+        }
+        let st = v.style(ui.Style { radius: 10.0, border: .Some(p.line), border_w: 1.0 })
+        v.col("review-stack", ui.Box { w: .Fixed(width), h: .Hug, style: st, pad: ui.Insets.all(3.0) }) { mut v =>
+            for part in chain.parts { part_row(app, item, part, mut v, window, p) }
+            for part in chain.possible { part_row(app, item, part, mut v, window, p) }
+        }
+    }
+}
+
+fn part_row(app: mrow.App, item: data.MergeRequest, part: data.stack.Part, mut v: ui.View<mrow.Msg>, window: u64, p: kit.Pal) {
+    let here = part.iid == item.iid
+    let loaded = app.store.loaded_stack_part(item, part)
+    let relation = if loaded is .Some(at) && app.store.asked_to_review(app.store.at(at)) { "Your review" } else { "Context" }
+    let reference = "${item.forge.reference_mark()}${part.iid}"
+    let meta = "${part.state_label()} · $relation"
+    let mono = kit.mono(12.0, kit.REGULAR)
+    let number = std.num.max(42.0, kit.width_of(mut v, reference, mono))
+    let st = v.style(if here { ui.Style { radius: 7.0, bg: .Some(p.selected) } } else { ui.Style { radius: 7.0, hover_bg: .Some(p.hover), pressed_bg: .Some(p.hover) } })
+    v.row(part.iid, ui.Box { h: .Fixed(42.0), gap: 10.0, align: .Center, style: st, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        if !here { kit.press_within(mut v, .Stack(window, .Open { request: mrow.sidebar.hash(item.id), part: mrow.sidebar.hash(part.iid) }), "$reference, ${part.title}, $meta", 0u8, "") }
+        kit.line(mut v, "reference", reference, mono, p.secondary, .Fixed(number))
+        v.col("words", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+            kit.line(mut v, "title", part.title, kit.sans(13.0, kit.MEDIUM), p.text, .Fill)
+            kit.line(mut v, "meta", meta, kit.sans(11.0, kit.REGULAR), p.secondary, .Fill)
+        }
+        if here { kit.label(mut v, "current", "Current", kit.sans(11.0, kit.MEDIUM), p.accent) }
+        else { kit.icon(mut v, "go", if loaded.is_some() { kit.icons.CHEVRON_RIGHT } else { kit.icons.ARROW_UP_RIGHT }, 13.0, p.secondary) }
+    }
+    if !here {
+        let tip = if loaded.is_some() { "Open in Mrow" } else { "Open on ${item.forge.name()}" }
+        kit.tip(mut v, app.tips, tip, []) { move t => .Frame(window, .Tip(move t)) }
+    }
+}

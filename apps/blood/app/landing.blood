@@ -1,0 +1,225 @@
+/// Where the keyboard is on its way to. This is the only way the app moves it: `fx.push(.Focus(id))`
+/// asks through here, and what isn't an element yet is asked for by its tag.
+///
+/// The toolkit gives the keyboard to what's shown and in the open, and to nothing else, without a
+/// word: a box whose rows aren't drawn, a control under the sheet that's closing or scrolled out of
+/// its pane never got it. So an ask waits, as Rune's `focus_when_shown` does, through any number of
+/// layouts until its element can take the keyboard. The next key or press ends the wait, since the
+/// reader has gone on to something else, and so does another ask.
+namespace mrow.landing
+
+pub enum To {
+    Nowhere
+    Control(ui.Id)
+    Tag(str)
+}
+
+@derive(Copy, Eq)
+pub enum Ring {
+    Kept
+    On
+    Off
+}
+
+pub struct Ask {
+    pub window: u64
+    pub to: To
+    pub over: bool = false
+    pub ring: Ring = .Kept
+    priv heard: Option<u64> = .None
+    priv brought: bool = false
+}
+
+@derive(Copy)
+priv enum Button { Bell, Review, Reviewers }
+
+@derive(Copy)
+pub struct Held { priv window: u64, priv modal: ui.Id, priv back: ui.Id, priv hangs: Option<Button> = .None }
+
+fn Button.place(b: Button) -> To {
+    match b {
+        .Bell => .Control(mrow.inbox.bell_id())
+        .Review => .Tag("review-button")
+        .Reviewers => .Tag(mrow.manage.REVIEWERS_BUTTON.clone())
+    }
+}
+
+priv fn hangs(d: ui.engine.Decl, modal: ui.Id) -> Option<Button> {
+    let up = d.id[d.parent[d.find(modal)?.to_u64()].to_u64()]
+    if modal == up.child("inbox") { return .Some(.Bell) }
+    if modal == up.child("review-panel") { return .Some(.Review) }
+    if modal == up.child("reviewer-picker") { .Some(.Reviewers) } else { .None }
+}
+
+priv const ROOM: f32 = 24.0
+
+pub fn on(mut s: mrow.App, window: u64, to: ui.Id, ring: Ring = .Kept) {
+    s.landing = .Some(Ask { window, to: if to.is_none() { .Nowhere } else { .Control(to) }, ring })
+}
+
+pub fn tagged(mut s: mrow.App, window: u64, move tag: str, ring: Ring = .Kept) { s.landing = .Some(Ask { window, to: .Tag(move tag), ring }) }
+
+pub fn over(mut s: mrow.App, window: u64, to: ui.Id, ring: Ring) { s.landing = .Some(Ask { window, to: .Control(to), over: true, ring }) }
+
+priv fn tag_owner(scene: ui.Scene<mrow.Msg>, tag: str) -> Option<ui.Id> {
+    let wanted = ui.key(tag)
+    let d = scene.slab.v.decl
+    for share in d.shares {
+        if share.tag != wanted { continue }
+        let i = share.node.to_u64()
+        while d.msg[i].is_none() && scene.control(d.id[i]).is_none() && !ui.engine.is_input_handler_node(d, i) {
+            let parent = d.parent[i].to_u64()
+            if parent >= i { break }
+            i = parent
+        }
+        return .Some(d.id[i])
+    }
+    .None
+}
+
+pub fn place(scene: ui.Scene<mrow.Msg>, id: ui.Id) -> Option<ui.Rect> {
+    let node = scene.slab.v.decl.find(id)?
+    let i = node.to_u64()
+    if i < scene.slab.shown.presented.len() { .Some(scene.slab.shown.presented[i]) } else { .None }
+}
+
+priv fn bring(mut scene: ui.Scene<mrow.Msg>, id: ui.Id) -> bool {
+    let .Some(r) = place(scene, id) else { return false }
+    let .Some(node) = scene.slab.v.decl.find(id) else { return false }
+    let i = node.to_u64()
+    while i > 0 {
+        let up = scene.slab.v.decl.parent[i].to_u64()
+        if up >= i { return false }
+        i = up
+        let pane = scene.slab.v.decl.id[i]
+        let .Some(range) = scene.scroll_range_for(pane.bits) else { continue }
+        let .Some(view) = place(scene, pane) else { continue }
+        let (top, foot) = (r.y - ROOM - view.y, r.y + r.h + ROOM - view.y - view.h)
+        let dy = if top < 0.0 || r.h + 2.0 * ROOM > view.h { top } else if foot > 0.0 { foot } else { 0.0 }
+        if std.f32.abs(dy) < 0.5 || !scene.eph.scroll_by(pane, dy, range.most, scene.now_ns) { continue }
+        scene.scroll_moved = true
+        return true
+    }
+    false
+}
+
+priv fn front(scene: ui.Scene<mrow.Msg>) -> Option<ui.Id> {
+    let top = (scene.routing.displayed.top_modal?).to_u64()
+    let d = scene.slab.v.decl
+    for m in d.marks {
+        let i = m.node.to_u64()
+        if !m.is_dialog || i <= top { continue }
+        let up = d.parent[i].to_u64()
+        if d.id[i] == d.id[up].child("menu") { continue }
+        if inside(scene, i, top) { return .Some(d.id[top]) }
+    }
+    .None
+}
+
+priv fn inside(scene: ui.Scene<mrow.Msg>, node: u64, outer: u64) -> bool {
+    let i = node
+    while i > outer {
+        let up = scene.slab.v.decl.parent[i].to_u64()
+        if up >= i { return false }
+        i = up
+    }
+    i == outer
+}
+
+pub fn first_in(scene: ui.Scene<mrow.Msg>, modal: ui.Id) -> Option<ui.Id> {
+    let top = scene.slab.v.decl.find(modal)?
+    for t in scene.routing.displayed.tabs {
+        let id = ui.Id { bits: t.owner.key }
+        if scene.routing.displayed.is_occluded(id) || scene.control(id).is_none() { continue }
+        let .Some(node) = scene.slab.v.decl.find(id) else { continue }
+        if scene.slab.v.decl.marks.any({ m => m.node == node && m.decorative }) { continue }
+        if inside(scene, node.to_u64(), top.to_u64()) { return .Some(id) }
+    }
+    .None
+}
+
+pub fn reaches(scene: ui.Scene<mrow.Msg>, of: ui.Id) -> bool { scene.control(of).is_some() && !scene.routing.displayed.is_occluded(of) }
+
+priv fn follow(mut s: mrow.App, id: u64, scene: ui.Scene<mrow.Msg>) {
+    let now = front(scene)
+    let back: Option<ui.Id> = .None
+    let button: Option<Button> = .None
+    while top(s, id) is .Some(h) {
+        if now == .Some(h.modal) { break }
+        if now is .Some(modal) && !s.held.any({ o => o.window == id && o.modal == modal }) && scene.slab.v.decl.find(h.modal).is_some() { break }
+        back = .Some(h.back)
+        button = if scene.eph.navigated { h.hangs } else { .None }
+        s.held.retain { o => o.window != id || o.modal != h.modal }
+    }
+    let to: Option<ui.Id> = .None
+    if now is .Some(modal) && !(top(s, id) is .Some(h) && h.modal == modal) {
+        s.held.push(Held { window: id, modal, back: back ?? (s.last_focus.lookup(id) ?? ui.Id.none()), hangs: hangs(scene.slab.v.decl, modal) })
+        to = first_in(scene, modal)
+    } else { to = back }
+    let _ = s.last_focus.insert(id, scene.focused())
+    if s.landing.is_some() || reaches(scene, scene.focused()) { return }
+    if now is .None && button is .Some(b) { s.landing = .Some(Ask { window: id, to: b.place() }) }
+    else if to is .Some(one) { on(mut s, id, one) }
+}
+
+priv fn top(s: mrow.App, id: u64) -> Option<Held> {
+    let found: Option<Held> = .None
+    for h in s.held { if h.window == id { found = .Some(h) } }
+    found
+}
+
+pub fn held(s: mrow.App, window: u64) -> bool { s.held.any({ h => h.window == window }) }
+
+pub fn forget(mut s: mrow.App, window: u64) {
+    s.held.retain { h => h.window != window }
+    let _ = s.last_focus.remove(window)
+    if s.landing is .Some(ask) && ask.window == window { s.landing = .None }
+    mrow.heir.forget(mut s, window)
+}
+
+priv fn is_field(scene: ui.Scene<mrow.Msg>, id: ui.Id) -> bool {
+    if scene.slab.v.fields.any({ f => f.id == id }) { return true }
+    let d: view ui.engine.Decl = scene.slab.v.decl
+    let .Some(node) = d.find(id) else { return false }
+    d.marks.any({ m => m.node == node && m.aria is .Some(a) && a.role == .Some(.TextField) })
+}
+
+@derive(Copy)
+pub enum Step { Rest, Again, Land { to: ui.Id, over: bool, ring: bool } }
+
+pub fn step(mut s: mrow.App, id: u64, mut scene: ui.Scene<mrow.Msg>) -> Step {
+    follow(mut s, id, scene)
+    if !scene.focused().is_none() { mrow.heir.note(mut s, id, scene, front(scene)) }
+    else if !(s.landing is .Some(ask) && ask.window == id) && mrow.heir.of(mut s, id, scene, front(scene)) is .Some(to) {
+        return .Land { to, over: false, ring: scene.eph.navigated }
+    }
+    let .Some(ask) = s.landing.take() else { return .Rest }
+    if ask.window != id { s.landing = .Some(move ask); return .Rest }
+    if (ask.heard ?? scene.presses) != scene.presses { return .Rest }
+    ask.heard = .Some(scene.presses)
+    let to: Option<ui.Id> = match ask.to {
+        .Nowhere => {
+            mrow.heir.forget(mut s, id)
+            return if scene.focused().is_none() { .Rest } else { .Land { to: ui.Id.none(), over: false, ring: true } }
+        }
+        .Control(one) => .Some(one)
+        .Tag(tag) => tag_owner(scene, tag)
+    }
+    if to is .Some(control) {
+        if scene.control(control).is_some() {
+            if ask.ring != .Kept { scene.eph.navigated = ask.ring == .On }
+            let ring = scene.eph.navigated
+            // The toolkit may have put it there itself, without knowing about the ring. A field draws
+            // the same one either way.
+            let there = scene.focused() == control && (ring != scene.eph.pointer_focus || is_field(scene, control))
+            return if there && !ask.over { .Rest } else { .Land { to: control, over: ask.over, ring } }
+        }
+        if !ask.brought && bring(mut scene, control) {
+            ask.brought = true
+            s.landing = .Some(move ask)
+            return .Again
+        }
+    }
+    s.landing = .Some(move ask)
+    .Rest
+}

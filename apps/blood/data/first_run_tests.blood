@@ -1,0 +1,37 @@
+namespace data.first_run
+
+priv fn failed(forge: data.Forge, error: str) -> Option<Answer> from { error } { .Some(Answer { forge, setting: "", me: .None, error: .Some(error) }) }
+
+test "a missing tool and a signed out one are told apart by what the fetch said" {
+    let missing: str = "Couldn’t find gh. Install it (brew install gh) or set its path in Settings."
+    assert setup_of(.Github, true, failed(.Github, missing)) == .Some(.NotInstalled)
+    let wrong_path: str = "glab isn’t at /opt/nowhere/glab. Fix the path in Settings."
+    assert setup_of(.Gitlab, true, failed(.Gitlab, wrong_path)) == .Some(.WrongPath)
+    // The CLI answered, saying it has no token: what `gh` prints with none, through `tidy`.
+    let gh = data.Forge.Github.tool()
+    let printed: str = "To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable."
+    let signed_out: str = gh.tidy(printed, 4, data.samples.now(), time.TimeZone.utc())
+    assert setup_of(.Github, true, failed(.Github, signed_out)) == .Some(.SignedOut)
+    // One tool's words aren't the other's.
+    assert setup_of(.Gitlab, true, failed(.Gitlab, signed_out)) is .None
+}
+
+test "a failure that isnt about setup is left to the queue" {
+    for said in [
+        "gh didn't answer within a minute, so Mrow stopped it.",
+        "GitHub asked Mrow to slow down. Try again in a few minutes.",
+        "dial tcp: lookup api.github.com: no such host",
+    ] {
+        assert setup_of(.Github, true, failed(.Github, said)) is .None
+    }
+    assert setup_of(.Github, true, .None) is .None
+}
+
+test "a forge that works names who and where" {
+    let robin = data.Person.new("robin", "Robin")
+    let named: Option<Answer> = .Some(Answer { forge: .Gitlab, setting: "git.example.com", me: .Some(robin), error: .None })
+    assert setup_of(.Gitlab, true, named) == .Some(.SignedIn { username: "robin", host: "git.example.com" })
+    let blank: Option<Answer> = .Some(Answer { forge: .Gitlab, setting: "", me: .Some(robin), error: .None })
+    assert setup_of(.Gitlab, true, blank) == .Some(.SignedIn { username: "robin", host: "gitlab.com" })
+    assert setup_of(.Gitlab, false, blank) == .Some(.Off)
+}

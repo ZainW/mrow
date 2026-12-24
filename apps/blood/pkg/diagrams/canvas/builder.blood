@@ -1,0 +1,169 @@
+namespace diagrams
+
+priv const MIN_FIT_SCALE: f32 = 0.001
+
+priv fn canvas_fit(width: f32, paint: Style) -> f32 {
+    let avail = room(paint)
+    if !width.is_finite() || width <= 0.0 || avail.is_nan() || width <= avail {
+        return 1.0
+    }
+    let floor = if paint.min_scale.is_finite() { paint.min_scale.clamp(0.0, 1.0) } else { 0.75 }
+    (avail.max(0.0) / width).max(floor).clamp(MIN_FIT_SCALE, 1.0)
+}
+
+pub fn Canvas.fill(mut c: Canvas, move points: Vec<Point>, color: Color) {
+    if points.len() >= 3 {
+        c.ops.push(Path { points, color, fill: true, closed: false, width: 0.0, cap: .Round })
+    }
+}
+
+pub fn Canvas.stroke(mut c: Canvas, move points: Vec<Point>, closed: bool, width: f32, color: Color) {
+    if points.len() >= 2 {
+        c.ops.push(Path { points, color, fill: false, closed, width, cap: .Round })
+    }
+}
+
+pub fn Canvas.shape(mut c: Canvas, move points: Vec<Point>, fill: Color, border: Color, width: f32) {
+    c.fill(points.clone(), fill)
+    c.stroke(move points, true, width, border)
+}
+
+pub fn Canvas.dashed(mut c: Canvas, points: [Point], width: f32, color: Color, on: f32, off: f32) {
+    let dash: Vec<Point> = []
+    let drawing = true
+    let left = on
+    let budget: u64 = 20000
+    for i in 1..points.len() {
+        let a = points[i - 1]
+        let b = points[i]
+        let len = dist(a, b)
+        if !len.is_finite() { continue }
+        let t: f32 = 0.0
+        while t < len {
+            if budget == 0 { return }
+            budget -= 1
+            let step = left.min(len - t)
+            if drawing {
+                if dash.is_empty() { dash.push(lerp(a, b, t / len)) }
+                dash.push(lerp(a, b, (t + step) / len))
+            }
+            t += step
+            left -= step
+            if left <= 0.001 {
+                if drawing && dash.len() >= 2 {
+                    c.ops.push(Path {
+                        points: std.mem.take(mut dash), color, fill: false, closed: false, width, cap: .Butt
+                    })
+                }
+                dash.clear()
+                drawing = !drawing
+                left = if drawing { on } else { off }
+            }
+        }
+    }
+    if dash.len() >= 2 {
+        c.ops.push(Path { points: dash, color, fill: false, closed: false, width, cap: .Butt })
+    }
+}
+
+pub fn Canvas.label(mut c: Canvas, m: Measured, ctr: Point, font: Font, color: Color, align: Anchor) {
+    if m.text.is_empty() { return }
+    let at = pt(ctr.x - m.size.x / 2.0, ctr.y - m.size.y / 2.0)
+    c.label_at(m, at, font, color, align)
+}
+
+pub fn Canvas.label_at(mut c: Canvas, m: Measured, at: Point, font: Font, color: Color, align: Anchor) {
+    if m.text.is_empty() { return }
+    c.labels.push(Label {
+        text: m.text.clone(), code: m.code.clone(), whole_code: m.whole_code,
+        at, size: Size { width: m.size.x, height: m.size.y },
+        font: sanitize_font(font), color, wrap: m.wrap, anchor: align
+    })
+}
+
+pub fn Canvas.append(mut c: Canvas, move other: Canvas) {
+    let base = c.ops.len()
+    let shift = c.labels.len()
+    c.part(.None)
+    for mark in mut other.marks {
+        mark.op += base
+        mark.label += shift
+    }
+    for tr in mut other.traces {
+        if tr.label is .Some(pair) {
+            tr.label = .Some((pair.0 + shift, pair.1))
+        }
+    }
+    c.marks.append_move(move other.marks)
+    c.ops.append_move(move other.ops)
+    c.labels.append_move(move other.labels)
+    c.traces.append_move(move other.traces)
+}
+
+priv fn canvas_include(mut b: Rect, p: Point, r: f32) {
+    b.x0 = b.x0.min(p.x - r)
+    b.y0 = b.y0.min(p.y - r)
+    b.x1 = b.x1.max(p.x + r)
+    b.y1 = b.y1.max(p.y + r)
+}
+
+priv fn canvas_path_bounds(paths: [Path], origin: Point, pad: f32, extra: f32) -> Rect {
+    let b = rect(std.f32.MAX, std.f32.MAX, -std.f32.MAX, -std.f32.MAX)
+    for path in paths {
+        let r = if path.fill { 0.0 } else { path.width / 2.0 + extra }
+        for p in path.points {
+            canvas_include(mut b, pt(p.x - origin.x + pad, p.y - origin.y + pad), r)
+        }
+    }
+    b
+}
+
+priv fn canvas_bounds(c: Canvas) -> Rect {
+    let b = canvas_path_bounds(c.ops, pt(0.0, 0.0), 0.0, 0.0)
+    for l in c.labels {
+        canvas_include(mut b, l.at, 0.0)
+        canvas_include(mut b, pt(l.at.x + l.size.width, l.at.y + l.size.height), 0.0)
+    }
+    if b.x0 > b.x1 { rect(0.0, 0.0, 0.0, 0.0) } else { b }
+}
+
+pub fn Canvas.width(c: Canvas) -> f32 {
+    let b = canvas_bounds(c)
+    b.x1 - b.x0
+}
+
+pub fn Canvas.finish_fit(mut c: Canvas, paint: Style) -> Option<Scene> {
+    let scale = canvas_fit(c.width(), paint)
+    c.finish(scale, paint)
+}
+
+pub fn Canvas.finish(mut canvas: Canvas, scale: f32, paint: Style) -> Option<Scene> {
+    let c = std.mem.replace(mut canvas, Canvas {})
+    if c.ops.is_empty() && c.labels.is_empty() { return .None }
+    let fit = if scale.is_finite() { scale.max(MIN_FIT_SCALE) } else { 1.0 }
+    flatten(mut c.ops, mut c.traces, paint.palette.surface)
+    let b = canvas_bounds(c)
+    let origin = pt(b.x0, b.y0)
+    // Keep the drawing full size. The viewer scales lines and labels together.
+    let pad = 1.0 / fit
+    let parts = pieces(mut c, origin, pad)
+    let hovers = c.hovers(origin, pad)
+    for l in mut c.labels {
+        l.at = pt(l.at.x - b.x0 + pad, l.at.y - b.y0 + pad)
+    }
+    // Rune translates the base paths with one offset, unlike labels and hover paths.
+    let offset = pt(pad - b.x0, pad - b.y0)
+    for op in mut c.ops {
+        for p in mut op.points {
+            p.x += offset.x
+            p.y += offset.y
+        }
+    }
+    let lit = if c.hover is .Some(h) { h.1 } else { Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 } }
+    .Some(Scene {
+        full: Size { width: b.x1 - b.x0 + 2.0 * pad, height: b.y1 - b.y0 + 2.0 * pad },
+        scale: fit, turned: c.turned, parts, hovers, lit, pill: code_pill(paint),
+        paths: c.ops, labels: c.labels,
+        palette: paint.palette.clone()
+    })
+}

@@ -1,0 +1,229 @@
+namespace spell
+
+priv fn read_pair(pair: (str,str)) -> Dictionary fails { Error } { Dictionary.new(pair.0,pair.1)? }
+
+priv fn accepts(d: Dictionary, yes: [str], no: [str]) -> bool {
+    for word in yes { if !d.check(word) { return false } }
+    for word in no { if d.check(word) { return false } }
+    true
+}
+
+test "dictionary is send and sync" {
+    let shared = std.sync.Shared.new(read_pair(SHORT)?)
+    defer std.sync.Shared.release(move shared)
+    let reader = shared.share()
+    defer std.sync.Shared.release(move reader)
+    assert reader.with({ d => d.check("cats") })
+}
+
+test "flag mode short default and explicit" {
+    let d = read_pair(SHORT)?
+    assert d.flags.mode == .Short && d.len() == 2
+    assert accepts(d,["cat","cats","work","worker"],["cater"])
+    let other = read_pair(EXPLICIT)?
+    assert other.flags.mode == .Short && other.check("dogs")
+}
+
+test "flag mode long valid and odd rejected" {
+    let d = read_pair(LONG)?
+    assert d.flags.mode == .Long
+    assert accepts(d,["kind","unkind","kinds","unkinds"],[])
+    assert (try Dictionary.new("FLAG long\n","1\nkind/ABC\n")).err() == .Some(.InvalidFlag(2))
+}
+
+test "flag mode num valid and invalid" {
+    let d = read_pair(NUMERIC)?
+    assert d.flags.mode == .Num && accepts(d,["walk","walked","walking"],[])
+    for bad in ["65536","1,,2"] {
+        assert (try Dictionary.new("FLAG num\n","1\nwalk/$bad\n")).err() == .Some(.InvalidFlag(2))
+    }
+}
+
+test "flag mode utf8 non ascii flags" {
+    let d = read_pair(UTF8)?
+    assert d.flags.mode == .Utf8 && accepts(d,["play","plays","replay","replays"],[])
+}
+
+test "header validation bom crlf and unknown directives" {
+    assert (try Dictionary.new("","")).err() == .Some(.MissingWordCount)
+    assert (try Dictionary.new("","not-a-count\nhello\n")).err() == .Some(.InvalidWordCount)
+    assert (try Dictionary.new("FLAG bogus\n","0\n")).err() == .Some(.InvalidFlagMode(1))
+    let d = read_pair(HEADER)?
+    assert d.len() == 3
+    assert accepts(d,["hello","cats","New York"],[""])
+    let empty = Dictionary.new("","0\n")?
+    assert empty.len() == 0 && !empty.check("anything")
+}
+
+test "affix conditions strip and fullstrip" {
+    assert accepts(read_pair(CONDITIONS)?,["cities","boys","boxes","foo--x"],["citys","boies","foo_-x","xy"])
+    assert read_pair(FULL)?.check("xy")
+}
+
+test "cross product twofold and circumfix" {
+    assert accepts(read_pair(CROSS)?,["unkind","kinds","unkinds","redo","dos","create","creations","superhero","unsuperhero","legnagybb"],
+        ["redos","creation","nagy","legnagy","nagybb"])
+    assert accepts(read_pair(NEED)?,["undoable","legjobb"],["doable","legnagybb","legkicsibb"])
+}
+
+test "case folding keepcase and unicode" {
+    assert accepts(read_pair(CASE)?,["hello","Hello","HELLO","Paris","PARIS","USA","strict","Exact","über","Über","ÜBER"],
+        ["hELLO","paris","usa","Usa","Strict","STRICT","EXACT"])
+}
+
+test "case suggestions can expand one scalar to several" {
+    let d = Dictionary.new("MAXNGRAMSUGS 0\n","2\nSTRASSE\nFFI\n")?
+    assert d.suggest("straße") == ["STRASSE"]
+    assert d.suggest("ﬃ") == ["FFI"]
+    assert title("ßETA") == "SSeta" && lowercase("İΣ") == "i\u{307}ς"
+}
+
+test "forbiddenword and needaffix and pseudoroot" {
+    assert accepts(read_pair(FORBIDDEN)?,["man","bounds"],["mans","Mans","MANS","bound","goodbad","well-well"])
+    assert accepts(read_pair(PSEUDO)?,["stems"],["stem"])
+}
+
+test "compound rules positions min and onlyincompound" {
+    assert accepts(read_pair(ROLES)?,["ballfoot","bookshelf","booksshelf","workshop","workmidshop","workmidmidshop"],
+        ["football","work","workmidmidmidshop","shopwork","workmid","abcde"])
+    assert read_pair(MINIMUM)?.check("abcde")
+}
+
+test "iconv and oconv roundtrip" {
+    let d = read_pair(APOSTROPHE)?
+    assert accepts(d,["don’t","ﬁnd","ﬁx"],[])
+    assert d.suggest("dont") == ["don’t"]
+    let greek = read_pair(SIGMA)?
+    assert accepts(greek,["cas","sat","loσ"],["cas_"])
+    assert greek.suggest("ca") == ["caς"] && greek.suggest("zo") == ["zoo"]
+}
+
+test "suggestions rep map key try split case and nosuggest" {
+    let d = read_pair(EDITS)?
+    for pair in [("phish","fish"),("cafe","café"),("resume","résumé"),("strasse","straße"),("gello","hello"),
+                 ("helo","hello"),("helllo","hello"),("teh","the"),("Helo","Hello"),("TEH","THE"),("usa","USA"),("Strict","strict")] {
+        assert d.suggest(pair.0) == [pair.1.clone()]
+    }
+    assert d.suggest("alot") == ["a lot","lot"]
+    assert d.suggest("xat") == ["cat","bat"]
+    assert d.suggest("helloworld") == ["hello world","world"]
+    assert d.suggest("paris") == ["Paris","PARIS"]
+    assert d.check("badword") && d.suggest("badwrd") == ["world"]
+    assert d.suggest("nop").is_empty()
+}
+
+test "suggestions are deduplicated and capped" {
+    let out = read_pair(ALPHABET)?.suggest("9at")
+    assert out.len() == MAX_SUGGESTIONS
+    assert out == ["aat","bat","cat","dat","eat","fat","gat","hat","iat","jat","kat","lat","mat","nat","oat"]
+}
+
+test "break default disabled and custom" {
+    assert accepts(read_pair(DEFAULT_BREAK)?,["Self-driving","-self-","self-driving-fact"],["self--driving"])
+    assert !read_pair(DISABLED)?.check("self-driving")
+    assert accepts(read_pair(DOUBLE)?,["self--driving"],["self-driving"])
+    assert accepts(read_pair(BANNED)?,["fact-known"],["well-known","-well-known","well-known-","fact-well-known","fact-well-known-"])
+    assert !read_pair(SLASH)?.check("a-b/c")
+}
+
+test "add word escapes flags homonyms and validation" {
+    let d = read_pair(LEAD)?
+    assert d.check("leads") && d.check("leaded")
+    d.add("widget/S")?
+    assert d.check("widget") && d.check("widgets") && d.len() == 3
+    d.add("widget/S")?
+    assert d.len() == 3
+    d.add("widget/D")?
+    assert d.check("widgeted")
+    d.add(r"a\/b")?
+    d.add(r"a\\b")?
+    assert accepts(d,["a/b",r"a\b"],["a"])
+    assert d.suggest("widgt") == ["widget"]
+    for s in ["","   "] { assert (try d.add(s)).err() == .Some(.EmptyWord) }
+    assert (try d.add("a\nb")).err() == .Some(.InvalidWord)
+}
+
+test "malformed rules and bounds do not panic" {
+    for cond in ["[abc","[]"] {
+        assert (try Dictionary.new("SFX S Y 1\nSFX S 0 s $cond\n","0\n")).err() == .Some(.InvalidCondition(2))
+    }
+    assert (try Dictionary.new("MAP 1\nMAP (ss\n","0\n")).err() == .Some(.InvalidMap(2))
+    let huge = read_pair(HUGE)?
+    let long = "a".repeat(10000)
+    assert !huge.check(long) && huge.suggest(long).is_empty()
+    let alt = "b".repeat(5000)
+    let d = Dictionary.new("MAP 1\nMAP a($alt)\n","1\nhello\n")?
+    assert d.suggest("a".repeat(200)).is_empty() && d.suggest("a".repeat(64)).is_empty()
+}
+
+test "af flag aliases apply to dic affix continuations and add" {
+    let d = read_pair(ALIASES)?
+    assert accepts(d,["cat","cats","work","worker","workers"],["works"])
+    d.add("dog/1")?
+    d.add("bird/S")?
+    assert d.check("dogs") && d.check("birds")
+    assert accepts(read_pair(LONG_ALIAS)?,["cat","cats"],[])
+    assert read_pair(NO_ALIAS)?.check("cats")
+    for id in ["0","2"] {
+        assert (try Dictionary.new("AF 1\nAF S\n","1\ncat/$id\n")).err() == .Some(.InvalidFlag(2))
+        assert (try Dictionary.new("AF 1\nAF S\nSFX A Y 1\nSFX A 0 s/$id .\n","0\n")).err() == .Some(.InvalidFlag(4))
+    }
+}
+
+test "ignore directive strips chars after iconv and on stems" {
+    let d = read_pair(IGNORED)?
+    let x = "\u{ad}"
+    assert accepts(d,["cat","c${x}at","c${x}a${x}t${x}s","c~at","naive","na${x}ive","كَتُب"],["$x$x","d${x}og"])
+    d.add("b${x}ird")?
+    assert d.check("bird") && d.check("bi${x}rd")
+    assert (try d.add("$x$x")).err() == .Some(.EmptyWord)
+}
+
+test "latin1 and latin9 eight bit flags in short and long modes" {
+    let short = read_pair(LATIN)?
+    assert short.flags.mode == .Short
+    assert accepts(short,["plays","played","replay","replays","xa","xb","xc","xd","xe","xf","xg"],[])
+    let long = read_pair(LONG_LATIN)?
+    assert long.flags.mode == .Long && accepts(long,["unkind","kinds","unkinds"],[])
+    for pair in [("SFX é Y 1\nSFX é 0 s .\n","é"),("FLAG long\nSFX Aé Y 1\nSFX Aé 0 s .\n","Aé")] {
+        let flags = pair.1.repeat(2048)
+        assert (try Dictionary.new(pair.0,"1\na/$flags\n")).is_ok()
+        assert (try Dictionary.new(pair.0,"1\na/$flags${pair.1}\n")).err() == .Some(.LimitExceeded)
+    }
+    for bad in ["é","AéB","Aλ"] {
+        assert (try Dictionary.new("FLAG long\n","1\nkind/$bad\n")).err() == .Some(.InvalidFlag(2))
+    }
+    assert (try Dictionary.new("SFX λ Y 1\nSFX λ 0 s .\n","0\n")).err() == .Some(.InvalidFlag(1))
+}
+
+test "dic comments and early terminated aff blocks parse cleanly" {
+    let d = read_pair(COMMENTS)?
+    assert d.len() == 10
+    assert accepts(d,["undo","undos","redo","pla1","don~t","c^t","a#b","a0b"],["redos","1o","a1b"])
+    for pair in [("don''t","don~t"),("fizz","fiZ"),("phish","fish"),("oack","oak"),("1b","2b")] {
+        assert d.suggest(pair.0) == [pair.1.clone()]
+    }
+    let num = read_pair(NUM_COMMENTS)?
+    assert num.len() == 2 && accepts(num,["/path","/paths",r"\#tag",r"\#tags"],["#"])
+    assert (try num.add("/not-a-flag")).err() == .Some(.EmptyWord)
+}
+
+test "ignore chars work in suggest and affix strip rules" {
+    let d = read_pair(STRIP)?
+    assert accepts(d,["cafe","cafies","c\u{ad}af\u{ad}ies","walk","walked","able","unble"],[])
+    assert d.suggest("c\u{ad}x\u{ad}t") == ["cat"] && d.suggest("c~x~t") == ["cat"]
+    assert d.suggest("\u{ad}\u{ad}").is_empty()
+}
+
+test "runtime add overrides base forbiddenword and continuation keepcase holds" {
+    let d = read_pair(OVERRIDE)?
+    assert accepts(d,[],["banned","Banned","root","roots"])
+    d.add("banned")?
+    assert d.check("banned") && d.check("Banned") && d.suggest("banne") == ["banned"]
+    d.add("root/S")?
+    assert accepts(d,["root","roots","allowed"],[])
+    d.add("allowed/!")?
+    d.add("fresh/!")?
+    assert accepts(d,["foo","Foo","foos","unfoos","rebars","Worker","workers"],
+        ["allowed","Allowed","fresh","Foos","FOOS","Unfoos","UNFOOS","Rebars","REBARS","Workers","WORKERS"])
+}

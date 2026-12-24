@@ -1,0 +1,45 @@
+namespace mrow.detail.unplaced
+
+pub enum Msg { Copy(str), Discard(str, data.drafts.Unplaced) }
+
+pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    match move m {
+        .Copy(words) => {
+            fx.push(.Copy(fx.window, move words))
+            app.store.show("Copied your comment")
+        }
+        .Discard(id, draft) => {
+            app.drafts_save.discard_unplaced(id, draft)
+            app.store.show("Discarded the comment")
+        }
+    }
+}
+
+priv fn place(d: data.drafts.Unplaced) -> str { "line ${d.line} of ${d.path}" }
+
+pub fn said(d: data.drafts.Unplaced) -> str {
+    "A comment you were writing on ${place(d)}, which has changed: “${mrow.detail.outbox.excerpt(d.text)}”"
+}
+
+pub fn notices(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
+    let drafts = app.drafts_save.unplaced(page.id)
+    for i in 0..std.num.min<u64>(3, drafts.len()) { notice(app, mut v, at, page.id, drafts[i], i) }
+}
+
+priv fn notice(app: mrow.App, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, id: str, draft: data.drafts.Unplaced, i: u64) {
+    let words = said(draft)
+    mrow.detail.moved.strip(mut v, at, "unplaced-draft-$i", words) { mut v =>
+        let width = mrow.detail.moved.button_width(mut v, "Copy", true) + 2.0 + mrow.detail.moved.button_width(mut v, "Discard", true)
+        mrow.detail.moved.strip_words(app, mut v, at, words, width)
+        actions(mut v, at, id, draft, i)
+    }
+}
+
+priv fn actions(mut v: ui.View<mrow.Msg>, at: mrow.detail.At, id: str, draft: data.drafts.Unplaced, i: u64) {
+    v.row("actions", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
+        mrow.detail.moved.strip_button(mut v, at.p, "unplaced-copy-$i", .Some(kit.icons.COPY), "Copy",
+            "Copy the comment you were writing on ${place(draft)}", .DetailUnplaced(at.window, .Copy(draft.text.clone())))
+        mrow.detail.moved.strip_button(mut v, at.p, "unplaced-discard-$i", .Some(kit.icons.TRASH), "Discard",
+            "Discard the comment you were writing on ${place(draft)}", .DetailUnplaced(at.window, .Discard(id.clone(), draft.clone())))
+    }
+}

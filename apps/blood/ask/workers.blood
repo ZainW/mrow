@@ -1,0 +1,80 @@
+namespace ask
+
+@inline
+pub fn with_workers<T>(window: |Workers| -> T from { window }) -> T needs { std.tasks.Tasks, Runner, Wake, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } {
+    let w = Workers.new()
+    let env = std.sys.Env.snapshot()
+    let result = scope {
+        let prepare = fork { provide { std.sys.Env.Fixed(env.clone()) } { w.prepare() } }
+        let io = fork { w.serve() }
+        let value = window(w)
+        w.shutdown()
+        std.tasks.Task.join_ok(move io)
+        std.tasks.Task.join_ok(move prepare)
+        value
+    }
+    w.release()
+    result
+}
+
+pub struct Workers {
+    priv jobs: std.sync.Channel<Job>
+    priv landed: std.sync.Channel<Landed>
+    priv requests: Requests
+    priv events: std.sync.Channel<Message>
+}
+
+pub fn Workers.new() -> Workers {
+    Workers {
+        jobs: std.sync.Channel.unbounded<Job>(),
+        landed: std.sync.Channel.unbounded<Landed>(),
+        requests: Requests.new(),
+        events: std.sync.Channel.unbounded<Message>()
+    }
+}
+
+pub fn Workers.prepare(w: Workers) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, Wake, std.tasks.Tasks } {
+    work(w.jobs, w.landed)
+}
+
+pub fn Workers.serve(w: Workers) needs { Runner } {
+    Runner.serve(w.requests, w.events)
+}
+
+pub fn Workers.shutdown(w: Workers) {
+    w.requests.close()
+    w.jobs.close()
+}
+
+pub fn Workers.release(move w: Workers) {
+    let Workers { jobs, landed, requests, events } = move w
+    jobs.release()
+    landed.release()
+    requests.release()
+    events.release()
+}
+
+pub fn Workers.pending(w: Workers) -> bool { w.landed.len() != 0 || w.events.len() != 0 }
+
+pub fn Workers.drain(w: Workers, mut s: AskStore, now: f64) -> bool {
+    for _ in 0..128 {
+        let job = w.landed.try_recv()
+        let message = w.events.try_recv()
+        if job.is_err() && message.is_err() { return false }
+        if job is .Ok(done) { s.land(move done, now) }
+        if message is .Ok(m) { s.receive(move m, now) }
+    }
+    true
+}
+
+pub fn Workers.dispatch(w: Workers, mut s: AskStore) -> bool {
+    let requests = std.mem.take(mut s.requests)
+    for request in move requests {
+        if !w.requests.send(move request) { return false }
+    }
+    let jobs = std.mem.take(mut s.jobs)
+    for job in move jobs {
+        if w.jobs.try_send(move job).is_err() { return false }
+    }
+    true
+}

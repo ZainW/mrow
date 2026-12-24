@@ -1,0 +1,502 @@
+namespace mrow.detail
+
+@derive(Eq, Show)
+pub struct Placed {
+    pub at: Vec<Option<(u64, u64)>> = []
+    priv nothing: Vec<u64> = []
+    priv by_line: Map<(u64, u64), Vec<u64>> = Map.new<(u64, u64), Vec<u64>>()
+    pub by_file: Vec<Vec<u64>> = []
+    pub on_hidden: u64 = 0
+}
+
+pub fn Placed.new(threads: [data.Discussion], head: Option<str>, files: [data.FileDiff]) -> Placed {
+    let out = Placed {}
+    for _ in 0..files.len() { out.by_file.push([]) }
+    for t in 0..threads.len() {
+        let at = line_of(threads[t], head, files)
+        out.at.push(at)
+        if at is .Some(place) {
+            let i = out.by_line.ensure_default(place)
+            out.by_line.push_at(i, t)
+            out.by_file[place.0].push(t)
+        }
+    }
+    out
+}
+
+pub fn Placed.is_empty(p: Placed) -> bool { p.by_line.is_empty() }
+
+pub fn Placed.on(p: Placed, f: u64, l: u64) -> [u64] from { p } {
+    if p.by_line.get_view((f, l)) is .Some(under) { return under.view_of() }
+    p.nothing.view_of()
+}
+
+pub fn line_of(thread: data.Discussion, head: Option<str>, files: [data.FileDiff]) -> Option<(u64, u64)> {
+    let .Some(n) = thread.notes.find_index({ n => !n.system }) else { return .None }
+    let .Some(position) = thread.notes[n].position else { return .None }
+    if head is .Some(h) && position.head_sha is .Some(at) && at != h { return .None }
+    let new = position.new_line.is_some() && position.new_path.is_some()
+    let line = if new { position.new_line } else { position.old_line }
+    let named = if new { position.new_path } else { position.old_path }
+    let .Some(number) = line else { return .None }
+    let .Some(path) = named else { return .None }
+    for f in 0..files.len() {
+        if (if new { files[f].new_path } else { files[f].old_path }) != path { continue }
+        for l in 0..files[f].lines.len() {
+            let here = match files[f].lines[l].kind {
+                .Added | .Context => new && files[f].lines[l].new_number == .Some(number)
+                .Removed => !new && files[f].lines[l].old_number == .Some(number)
+                _ => false
+            }
+            if here { return .Some((f, l)) }
+        }
+        return .None
+    }
+    .None
+}
+
+pub struct Page {
+    pub id: str = ""
+    pub rows: Vec<Vec<Row>> = [[], [], []]
+    pub version: u64 = 0
+    pub changes: bool = false
+    pub talk: bool = false
+    pub mine: bool = false
+    pub commits: bool = false
+    pub entries: Entries = Entries.none()
+    pub source: u64 = 0
+    pub listed_from: u64 = 0
+    pub listed_end: u64 = 0
+    pub threaded: bool = false
+    pub tree: data.file_tree.FileTree = data.file_tree.FileTree {}
+    pub placed: Placed = Placed {}
+    pub conversation: Placed = Placed {}
+    pub steps: mrow.detail.guide.Steps = mrow.detail.guide.Steps {}
+    pub ordered: bool = false
+    pub since: Option<data.since.Since> = .None
+    pub fresh: bool = false
+    pub filter: data.file_category.Filtered = data.file_category.Filtered.off(0)
+    pub kept: Option<Vec<bool>> = .None
+    pub listed: mrow.detail.files.Listed = mrow.detail.files.Listed {}
+    pub exported: Vec<Vec<u64>> = []
+    priv no_files: Vec<data.FileDiff> = []
+    priv no_threads: Vec<data.Discussion> = []
+}
+
+pub fn files_of(app: mrow.App, page: Page) -> [data.FileDiff] from { app, page } {
+    if page.commits {
+        if data.loaded(app.store.commits, page.id) is .Some(set) { return set.files.view_of() }
+    } else if app.store.review_files(page.id) is .Some(load) && load.value() is .Some(files) { return files.view_of() }
+    page.no_files.view_of()
+}
+
+pub fn all_files(app: mrow.App, page: Page) -> [data.FileDiff] from { app, page } {
+    app.store.all_files(page.id) ?? page.no_files.view_of()
+}
+
+pub fn threads_of(app: mrow.App, page: Page) -> [data.Discussion] from { app, page } {
+    app.store.threads(page.id) ?? page.no_threads.view_of()
+}
+
+@derive(Eq)
+priv struct Inputs {
+    priv item: str
+    priv seen: Option<f64>
+    priv files: Stands
+    priv full: Stands
+    priv talk: Stands
+    priv set: Stands
+    priv head: Option<str>
+    priv reviewed_head: Option<Option<str>>
+    priv review_history: bool
+    priv file_count: i64
+    priv viewed_revision: u64
+    priv viewer: Option<str>
+    priv folds: Vec<u8>
+    priv expanded_exports: Vec<u64>
+    priv folders: Vec<(str, bool)>
+    priv context: u64
+    priv mode: data.DiffMode
+    priv commits: bool
+    priv commit_view: Vec<u8>
+    priv quick: Option<data.file_category.Hide>
+    priv revealed: Vec<u64>
+    priv find: Option<mrow.detail.files.Narrowing>
+    priv guided: bool
+    priv ordered: bool
+    priv description: u64
+    priv scoped: bool
+    priv pictures: bool
+    priv pipeline: bool
+    priv mine: bool
+    priv open: bool
+}
+
+@derive(Eq)
+priv enum Stands { Waiting, Failed(str), In(u64) }
+
+priv fn stands<T>(load: Option<view data.Loadable<T>>, version: u64) -> Stands {
+    if load is .Some(l) {
+        if l is .Loaded(_) { return .In(version) }
+        if l is .Failed(e) { return .Failed(e.clone()) }
+    }
+    .Waiting
+}
+
+pub struct Kept {
+    priv inputs: Inputs
+    pub page: Page
+    pub scrolls: [mrow.detail.list.Scroll; 3]
+    pub card: f32
+    priv noted: Option<(Tab, (u64, u64))> = .None
+}
+
+pub struct State {
+    pub kept: Map<str, Kept> = Map.new<str, Kept>()
+    pub version: u64 = 0
+    pub card: f32 = 920.0
+    pub landing: Option<Landing> = .None
+    pub strip: Option<TabsAt> = .None
+    pub job: Option<(str, mrow.pipeline.JobAt)> = .None
+    pub walk: mrow.detail.walk.State = mrow.detail.walk.State {}
+}
+
+pub struct TabsAt { pub id: str, pub open: Tab, pub x: f32 }
+
+@derive(Eq)
+pub struct Landing { pub id: str, pub tab: Tab, pub to: Landed, pub at: f32 = 0.0 }
+
+@derive(Copy, Eq)
+pub enum Landed { Top, Offset(f32), At(Row) }
+
+pub fn State.page(s: State, id: str) -> Option<view Page> from { s } {
+    if s.kept.get_view(id) is .Some(k) { .Some(k.page) } else { .None }
+}
+
+pub fn State.scroll(s: State, id: str, tab: Tab) -> Option<view mrow.detail.list.Scroll> from { s } {
+    if s.kept.get_view(id) is .Some(k) { .Some(k.scrolls[tab.index()]) } else { .None }
+}
+
+pub fn State.change(mut s: State, id: str, change: |mut Kept| -> ()) {
+    if s.kept.index_of_opt(id) is .Some(i) { s.kept.with_value_mut(i, change) }
+}
+
+pub fn State.free(mut s: State, id: str) { s.change(id, { mut k => for scroll in mut k.scrolls { scroll.free() } }) }
+
+pub fn State.card_of(s: State, id: str) -> f32 { if s.kept.get_view(id) is .Some(k) { k.card } else { s.card } }
+
+priv fn inputs_of(app: mrow.App, item: data.MergeRequest) -> Inputs {
+    let id: str = item.id.clone()
+    let p = app.store.prefs
+    let load = app.store.review_files(id)
+    let empty: Vec<data.FileDiff> = []
+    let files: [data.FileDiff] = if load is .Some(l) && l.value() is .Some(f) { f.view_of() } else { empty.view_of() }
+    let folds: Vec<u8> = []
+    if app.collapsed.is_empty() && app.expanded_large.is_empty() {
+        for _ in 0..files.len() { folds.push(0) }
+    } else {
+        for file in files {
+            let key = app.fold_key(id, file.id())
+            folds.push(if app.collapsed.contains(key) { 1u8 } else if app.expanded_large.contains(key) { 2u8 } else { 0u8 })
+        }
+    }
+    let commits = p.commits_mode
+    let quick = mrow.detail.filter.hide(app)
+    let folders: Vec<(str, bool)> = []
+    if !app.folders.is_empty() {
+        let prefix = "$id|"
+        for (key, open) in app.folders.entries() {
+            if key.starts_with(prefix) { folders.push((key[prefix.len()..].clone(), open)) }
+        }
+        folders.sort()
+    }
+    let scoped = app.store.scoped(id)
+    let mine = app.store.is_mine(item)
+    let reviewed_head: Option<Option<str>> =
+        if p.reviewed_revisions.get_view(item.web_url) is .Some(r) { .Some(r.head.clone()) } else { .None }
+    let seen = app.store.seen_before.lookup(id)
+    let history = item.is_open() && !mine && (reviewed_head.is_some() || p.review_checkpoints.contains(item.web_url) ||
+        item.my_review_at.is_some() || item.pushed_since_review.is_some() || (seen.is_some() && app.store.viewed_files.contains(id)))
+    let guided = !commits && mrow.detail.guide.guided(app, item)
+    let version = app.store.files_version(id)
+    let view_state: Vec<u8> = if commits && data.loaded(app.store.commits, id) is .Some(set) { mrow.detail.commits.view_state(app, item, set) } else { [] }
+    Inputs {
+        item: id.clone(), seen, mine, open: item.is_open()
+        files: stands(load, version)
+        full: if scoped { stands(app.store.diffs.get_view(id), 0) } else { .Waiting }
+        talk: stands(app.store.discussions.get_view(id), app.store.threads_version(id))
+        set: if commits { stands(app.store.commits.get_view(id), commits_version(app, id)) } else { .Waiting }
+        head: if app.store.diff_refs.get_view(id) is .Some(r) { .Some(r.head_sha.clone()) } else { .None }
+        reviewed_head, review_history: history, file_count: item.file_count
+        viewed_revision: if commits && !history { 0 } else { app.store.viewed_revision }
+        viewer: if app.store.me_of(item.forge) is .Some(me) { .Some(me.username.clone()) } else { .None }
+        folds, folders, commits, commit_view: view_state, scoped, guided
+        expanded_exports: mrow.detail.exports.expanded(app, item, files)
+        context: app.store.context_version, mode: p.diff_mode, quick
+        revealed: if quick.is_some() { mrow.detail.filter.revealed(app, item, files) } else { [] }
+        find: mrow.detail.files.narrowing(app, id)
+        ordered: guided && mrow.detail.guide.applies(app, item, files)
+        description: if guided { std.hash.fnv1a(std.bytes.of_str(item.description)) } else { 0 }
+        pictures: mrow.detail.image_diff.enabled(app)
+        pipeline: mrow.pipeline.shows(app, item)
+    }
+}
+
+priv fn commits_version(app: mrow.App, id: str) -> u64 {
+    let .Some(set) = data.loaded(app.store.commits, id) else { return 0 }
+    let h = set.files.len()
+    for c in set.commits { h = std.hash.fnv1a_from(h, std.bytes.of_str(c.sha)) }
+    h
+}
+
+pub fn prepare(mut app: mrow.App, window: u64) -> bool {
+    let shown: Option<str> = app.store.selected_id.clone()
+    let changed = if shown is .Some(id) { list_rows(mut app, id) } else { false }
+    app.pages.kept.retain { id, _ => shown == .Some(id.clone()) }
+    if mrow.detail.kit_diff.follow(mut app) { changed = true }
+    if land_now(mut app) { changed = true }
+    let .Some(id) = shown else { return changed }
+    let previous = app.images.window
+    app.images.in_window(window)
+    ready(mut app, id)
+    if app.tab(id) != .Overview { prepare_notes(mut app, id) }
+    app.images.in_window(previous)
+    changed
+}
+
+fn list_rows(mut app: mrow.App, id: str) -> bool {
+    let .Some(item) = app.store.item(id) else { return false }
+    let inputs = inputs_of(app, item)
+    if app.pages.kept.get_view(id) is .Some(k) && k.inputs == inputs { return false }
+    if app.pages.kept.get_view(id) is .Some(k) && only_find(k.inputs, inputs) {
+        if narrow(mut app, id, inputs) { return true }
+    }
+    let page = Page {}
+    make(app, item, inputs, mut page)
+    let card = app.pages.card_of(id)
+    app.pages.version += 1
+    page.version = app.pages.version
+    let scrolls = [mrow.detail.list.Scroll.of([]), mrow.detail.list.Scroll.of([]), mrow.detail.list.Scroll.of([])]
+    let was = app.pages.kept.remove(id)
+    for tab in TABS {
+        let t = tab.index()
+        let heights = heights_of(app, page, tab, card)
+        scrolls[t] = if was is .Some(w) { mrow.detail.list.follow(w.scrolls[t], w.page.rows[t], page.rows[t], heights) } else { mrow.detail.list.Scroll.of(heights) }
+    }
+    app.pages.kept.insert(id.clone(), Kept { inputs: move inputs, page: move page, scrolls: move scrolls, card })
+    true
+}
+
+priv fn only_find(was: Inputs, now: Inputs) -> bool {
+    if was.commits || was.find == now.find { return false }
+    let same = was.clone()
+    same.find = now.find.clone()
+    same == now
+}
+
+priv fn narrow(mut app: mrow.App, id: str, inputs: Inputs) -> bool {
+    let from: u64 = 0
+    let to: u64 = 0
+    if app.pages.page(id) is .Some(page) {
+        let .Some(head) = page.rows[1].find_index({ r => r == .ListHead }) else { return false }
+        let .Some(end) = page.rows[1].find_index({ r => r == .AllHidden || r == .ListEnd }) else { return false }
+        from = head + 1
+        to = end
+    }
+    let .Some(taken) = app.pages.kept.remove(id) else { return false }
+    let kept = move taken
+    let before = std.mem.replace(mut kept.page.rows[1], [])
+    let now: Vec<Row> = Vec.with_capacity(before.len())
+    for i in 0..from { now.push(before[i]) }
+    if app.store.item(id) is .Some(item) && app.store.review_files(id) is .Some(load) && load.value() is .Some(all) {
+        let files = all.view_of()
+        kept.page.kept = if inputs.find is .Some(find) { .Some(mrow.detail.files.matching(files, find)) } else { .None }
+        kept.page.listed = mrow.detail.files.listed(app, item, files, kept.page)
+        let order: Vec<u64> = if inputs.ordered { mrow.detail.guide.order(app, item, files, kept.page.filter) } else { [] }
+        mrow.detail.files.rows(app, item, kept.page, if inputs.ordered { .Some(order.view_of()) } else { .None }, mut now)
+    }
+    let at = now.len()
+    for i in to..before.len() { now.push(before[i]) }
+    let span = listed_span(now)
+    kept.page.listed_from = span.0
+    kept.page.listed_end = span.1
+    kept.page.rows[1] = move now
+    app.pages.version += 1
+    kept.page.version = app.pages.version
+    let heights = heights_of(app, kept.page, .Changes, kept.card)
+    kept.scrolls[1] = mrow.detail.list.follow(kept.scrolls[1], before, kept.page.rows[1], heights)
+    kept.inputs = inputs.clone()
+    app.pages.kept.insert(id.clone(), move kept)
+    true
+}
+
+const AHEAD: u64 = 80
+
+priv fn ready(mut app: mrow.App, id: str) {
+    let .Some(found) = app.store.item(id) else { return }
+    let tab = app.tab(id)
+    if tab == .Overview {
+        let item = found.to_owned()
+        for r in item.reviewers { mrow.components.want_avatar(mut app, r.person) }
+        mrow.components.want_avatar(mut app, item.author)
+        if item.requested_by is .Some(who) { mrow.components.want_avatar(mut app, who) }
+        mrow.markdown.read(mut app, description_id(id), mrow.markdown.Doc { key: id.clone(), base: item.project_url(), forge: item.forge, size: 16.0, in_thread: true }, item.description)
+        return
+    }
+    if tab != .Changes { return }
+    if app.store.prefs.commits_mode {
+        let authors: Vec<data.Person> = []
+        if data.loaded(app.store.commits, id) is .Some(set) { for c in set.commits { if !authors.any({ a => a.username == c.author.username }) { authors.push(c.author.clone()) } } }
+        for who in authors { mrow.components.want_avatar(mut app, who) }
+    }
+    let colours = std.mem.replace(mut app.code, mrow.code.State.new())
+    colour(app, id, mut colours)
+    app.code = move colours
+}
+
+priv fn colour(app: mrow.App, id: str, mut colours: mrow.code.State) {
+    let _ = mrow.code.theme(mut colours, kit.pal_for(app.dark, if app.dark { app.store.prefs.dark_theme } else { app.store.prefs.light_theme }))
+    let .Some(page) = app.pages.page(id) else { return }
+    if !page.entries.is_empty() { mrow.detail.kit_diff.colour(app, id, mut colours) }
+}
+
+pub fn text_key(app: mrow.App, id: str, file: data.FileDiff) -> str {
+    let head: str = if app.store.diff_refs.get_view(id) is .Some(r) { r.head_sha.clone() } else { "" }
+    "$head|${file.new_path}"
+}
+
+priv fn heights_of(app: mrow.App, page: Page, tab: Tab, card: f32) -> Vec<f32> {
+    let at = at_in(mrow.MAIN, kit.Pal.new(app.dark), tab, card)
+    let out: Vec<f32> = []
+    for i in 0..page.rows[tab.index()].len() { out.push(estimate(app, page, at, i)) }
+    out
+}
+
+priv fn measure_again(mut app: mrow.App, id: str, card: f32) {
+    app.pages.card = card
+    let all: Vec<Vec<f32>> = []
+    if app.pages.page(id) is .Some(page) { for tab in TABS { all.push(heights_of(app, page, tab, card)) } }
+    if all.is_empty() { return }
+    app.pages.change(id) { mut kept =>
+        kept.card = card
+        for t in 0u64..3 { kept.scrolls[t] = mrow.detail.list.follow(kept.scrolls[t], kept.page.rows[t], kept.page.rows[t], all[t]) }
+    }
+}
+
+pub fn note_place(mut app: mrow.App) -> bool {
+    let .Some(id) = app.store.selected_id.clone() else { return false }
+    let tab = app.tab(id)
+    if tab == .Changes { return mrow.detail.kit_diff.spied(mut app, id) }
+    let now: Option<(Tab, (u64, u64))> = .None
+    if app.pages.kept.get_view(id) is .Some(kept) {
+        now = .Some((tab, kept.scrolls[tab.index()].on_screen()))
+        if kept.noted == now { return false }
+    } else { return false }
+    app.pages.change(id) { mut kept => kept.noted = now }
+    follow(mut app, id, tab)
+}
+
+priv fn follow(mut app: mrow.App, id: str, tab: Tab) -> bool {
+    if tab != .Conversation { return false }
+    let .Some(taken) = app.spies.remove(id) else {
+        with_spy(mut app, id) { mut spy => spy.bottom = false }
+        return follow(mut app, id, tab)
+    }
+    let spy = move taken
+    let unmarked = false
+    if app.pages.kept.get_view(id) is .Some(kept) { unmarked = observe(mut spy, kept.page, threads_of(app, kept.page), kept.scrolls[tab.index()]) }
+    app.spies.insert(id.clone(), move spy)
+    unmarked
+}
+
+priv fn make(app: mrow.App, item: data.MergeRequest, inputs: Inputs, mut page: Page) {
+    let id: str = item.id.clone()
+    page.id = id.clone()
+    page.mine = inputs.mine
+    page.threaded = !inputs.commits && !inputs.scoped
+    page.changes = data.loaded(app.store.diffs, id).is_some()
+    page.talk = inputs.talk is .In(_)
+    page.commits = inputs.commits && inputs.set is .In(_)
+    let none: Vec<data.FileDiff> = []
+    let files: [data.FileDiff] = if app.store.review_files(id) is .Some(l) && l.value() is .Some(f) { f.view_of() } else { none.view_of() }
+    let quiet: Vec<data.Discussion> = []
+    let threads = app.store.threads(id) ?? quiet.view_of()
+    let head: Option<str> = inputs.head.clone()
+    page.since = mrow.detail.since.of(app, item, inputs.review_history, inputs.viewer)
+    page.placed = Placed.new(if inputs.scoped { threads[0..0] } else { threads }, head, files)
+    if inputs.quick is .Some(hide) { page.filter = mrow.detail.filter.filtered(files, hide, inputs.revealed) }
+    else { page.filter = data.file_category.Filtered.off(files.len()) }
+    let hidden = page.filter.hidden_count()
+    if hidden > 0 { page.placed.on_hidden = mrow.detail.filter.threads_on_hidden(files, threads, page.filter) }
+    let shown = page.filter.shown()
+    page.tree = if hidden == 0 { data.file_tree.FileTree.new(files) } else { data.file_tree.FileTree.of_kept(files, shown) }
+    if inputs.find is .Some(find) { page.kept = .Some(mrow.detail.files.matching(files, find)) }
+    if inputs.guided { page.steps = mrow.detail.guide.steps(item) }
+    page.ordered = inputs.ordered
+    page.exported = data.exports.by_file(files)
+    if !inputs.commits { page.listed = mrow.detail.files.listed(app, item, files, page) }
+    let rows = mrow.detail.since.rows(page.since, item)
+    if inputs.commits {
+        if data.loaded(app.store.commits, id) is .Some(set) {
+            mrow.detail.commits.rows(set, mut rows)
+            let folds: Vec<bool> = []
+            for c in 0..set.commits.len() { folds.push(mrow.detail.commits.folded(app, item, set, c)) }
+            page.entries = Entries.of_commits(set, folds)
+        }
+        else {
+            rows.push(.ModeBar)
+            rows.push(if inputs.set is .Failed(_) { .Failed } else { .Loading })
+        }
+    } else {
+        match inputs.files {
+            .Failed(_) => rows.push(.Failed)
+            .Waiting => rows.push(.Loading)
+            .In(_) => if files.is_empty() {
+                if inputs.scoped { rows.push(.ListHead); rows.push(.ListEnd) }
+                rows.push(.Empty(if inputs.scoped { .SinceCheckpoint } else { .Changes }))
+            } else {
+                rows.push(.ListHead)
+                let order: Vec<u64> = if inputs.ordered { mrow.detail.guide.order(app, item, files, page.filter) } else { shown.clone() }
+                let listed: Option<[u64]> = if inputs.ordered { .Some(order.view_of()) } else { .None }
+                mrow.detail.files.rows(app, item, page, listed, mut rows)
+                if hidden == files.len() { rows.push(.AllHidden) }
+                rows.push(.ListEnd)
+                page.entries = Entries.of_files(order, files.len())
+            }
+        }
+    }
+    let from: u64 = if page.commits { commits_version(app, id).wrapping_mul(2) + 1 } else { app.store.files_version(id).wrapping_mul(2) }
+    let range: u64 = if inputs.scoped && app.store.compared is .Some(r) { std.hash.fnv1a(std.bytes.of_str("${r.from}..${r.to}")) } else { 0 }
+    page.source = std.hash.mix64(std.hash.mix64(from ^ range) ^ page.entries.stamp())
+    let span = listed_span(rows)
+    page.listed_from = span.0
+    page.listed_end = span.1
+    page.rows[1] = move rows
+    page.rows[2] = conversation_rows(inputs.talk, threads.len())
+    page.fresh = inputs.seen.is_some() && threads.any({ t => app.store.has_fresh(item, t) })
+    let full: [data.FileDiff] = app.store.all_files(id) ?? none.view_of()
+    page.rows[0] = overview_rows(app, item, page, full)
+    page.conversation = Placed.new(threads, head, full)
+    if page.commits { page.placed = Placed {} }
+}
+
+priv fn overview_rows(app: mrow.App, item: data.MergeRequest, page: Page, files: [data.FileDiff]) -> Vec<Row> {
+    let leads = page.since.is_some() || (mrow.detail.guide.guided(app, item) && !files.is_empty())
+    let rows: Vec<Row> = if leads { [.Header, .Standing, .Description] } else { [.Header, .Description, .Standing] }
+    if mrow.pipeline.shows(app, item) { rows.push(.Pipeline) }
+    rows
+}
+
+fn conversation_rows(talk: Stands, threads: u64) -> Vec<Row> {
+    match talk {
+        .Failed(_) => [.Failed]
+        .Waiting => [.Loading]
+        .In(_) => {
+            let rows: Vec<Row> = []
+            if threads == 0 { rows.push(.Empty(.Comments)) }
+            for t in 0..threads { rows.push(.Thread(t)) }
+            rows.push(.Composer)
+            rows
+        }
+    }
+}

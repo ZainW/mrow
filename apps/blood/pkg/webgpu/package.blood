@@ -1,0 +1,17 @@
+/// `webgpu`: the functions of webgpu.h that `ui`'s Linux renderer calls, over bgpu instead of wgpu-native.
+///
+/// `tools/setup.sh` builds it as `libwgpu_native`, so `linux/wgpu_linux.c` stays as it is. Only what that file uses is
+/// here; anything else it may ask for one day is refused through its error callback, not ignored.
+Package {
+    name: "webgpu"
+    entry: "webgpu.main"
+    deps: [
+        Dep { name: "bgpu_core", caps: [.Env], allow_ffi: true }
+        Dep { name: "bgpu_hal", caps: [.Env], allow_ffi: true }
+        Dep { name: "bgpu_types", caps: [.Env] }
+        Dep { name: "bnaga" }
+    ]
+    // Only for `bgpu-types`, which can read options from the environment.
+    caps: [.Env]
+    ffi: Ffi { symbols: ["wgpu*", "@indirect", "malloc", "free", "memcpy"] }
+}

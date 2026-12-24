@@ -1,0 +1,266 @@
+namespace data.ansi
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Color { Indexed(u8), Rgb(u8,u8,u8) }
+@derive(Copy, Eq, Hash, Show)
+pub enum Underline { None, Single, Double }
+@derive(Copy, Eq, Hash, Show)
+pub struct Style {
+    pub fg: Option<Color> = .None
+    pub bg: Option<Color> = .None
+    pub underline_color: Option<Color> = .None
+    pub underline: Underline = .None
+    pub bold: bool = false
+    pub dim: bool = false
+    pub italic: bool = false
+    pub inverse: bool = false
+    pub hidden: bool = false
+    pub strikethrough: bool = false
+    pub overline: bool = false
+}
+@derive(Copy, Eq, Show)
+pub struct Run { pub start: u64, pub end: u64, pub style: Style }
+@derive(Eq, Show)
+pub struct Line { pub number: u64, pub text: str = "", pub runs: Vec<Run> = [] }
+@derive(Eq, Show)
+pub struct Log { pub evicted: u64 = 0, pub lines: Vec<Line> = [], pub trailing_newline: bool = false }
+
+pub fn resolve(color: Color, palette: [(u8,u8,u8);16]) -> (u8,u8,u8) {
+    let .Indexed(index) = color else {
+        let .Rgb(r,g,b) = color else { return palette[0] }
+        return (r,g,b)
+    }
+    if index < 16 { return palette[index.to_u64()] }
+    if index >= 232 {
+        let v = 8u8+(index-232)*10
+        return (v,v,v)
+    }
+    let cube = [0u8,95,135,175,215,255]
+    let v = index.to_u64()-16
+    (cube[v/36],cube[v/6%6],cube[v%6])
+}
+
+priv fn number(s: str, fallback: u16) -> u16 {
+    if s.is_empty() { return fallback }
+    for i in 0..s.len() { if !std.text.is_ascii_digit(s.byte(i)) { return fallback } }
+    std.num.parse_u16(s) ?? 65535
+}
+
+priv fn color(mut style: Style, code: u16, fields: [str], mut i: u64, colon: bool) {
+    if i >= fields.len() { return }
+    let mode = number(fields[i],0)
+    i += 1
+    let value: Color = .Indexed(0)
+    if mode == 5 && i < fields.len() {
+        let idx = number(fields[i],256)
+        i += 1
+        if idx > 255 { return }
+        value = .Indexed(idx.to_u8())
+    } else if mode == 2 {
+        if colon && i+4 <= fields.len() { i += 1 }
+        i += 3
+        if i > fields.len() { return }
+        let r = number(fields[i-3],256)
+        let g = number(fields[i-2],256)
+        let b = number(fields[i-1],256)
+        if r > 255 || g > 255 || b > 255 { return }
+        value = .Rgb(r.to_u8(),g.to_u8(),b.to_u8())
+    } else { return }
+    match code { 38 => { style.fg = .Some(value) }, 48 => { style.bg = .Some(value) }, _ => { style.underline_color = .Some(value) } }
+}
+
+priv fn sgr(mut s: Style, params: str) {
+    for j in 0..params.len() {
+        let b = params.byte(j)
+        if !std.text.is_ascii_digit(b) && !(b is ';' | ':') { return }
+    }
+    let fields = params.split(";")
+    let i: u64 = 0
+    while i < fields.len() {
+        let part = fields[i]
+        i += 1
+        if part.contains(":") {
+            let args = part.split(":")
+            let code = number(args[0],0)
+            if code == 4 {
+                match number(args[1],1) {
+                    0 => { s.underline = .None }, 2 => { s.underline = .Double },
+                    1 | 3 | 4 | 5 => { s.underline = .Single }, _ => ()
+                }
+            } else if code is 38 | 48 | 58 { let j: u64 = 1; color(mut s,code,args,mut j,true) }
+            continue
+        }
+        let code = number(part,0)
+        match code {
+            0 => { s = Style {} }, 1 => { s.bold = true }, 2 => { s.dim = true },
+            3 | 23 => { s.italic = code == 3 }, 4 => { s.underline = .Single },
+            7 | 27 => { s.inverse = code == 7 }, 8 | 28 => { s.hidden = code == 8 },
+            9 | 29 => { s.strikethrough = code == 9 }, 21 => { s.underline = .Double },
+            22 => { s.bold = false; s.dim = false }, 24 => { s.underline = .None },
+            38 | 48 | 58 => color(mut s,code,fields,mut i,false),
+            39 => { s.fg = .None }, 49 => { s.bg = .None }, 59 => { s.underline_color = .None },
+            53 | 55 => { s.overline = code == 53 },
+            _ => {
+                if code >= 30 && code <= 37 { s.fg = .Some(.Indexed((code-30).to_u8())) }
+                if code >= 40 && code <= 47 { s.bg = .Some(.Indexed((code-40).to_u8())) }
+                if code >= 90 && code <= 97 { s.fg = .Some(.Indexed((code-82).to_u8())) }
+                if code >= 100 && code <= 107 { s.bg = .Some(.Indexed((code-92).to_u8())) }
+            }
+        }
+    }
+}
+
+@derive(Copy, Eq)
+priv enum State { Ground, Escape, Intermediate, Csi, Osc, Payload, Terminator }
+
+pub struct Parser {
+    priv log: Log = Log {}
+    priv most: Option<u64> = .None
+    priv state: State = .Ground
+    priv pending: str = ""
+    priv cr: bool = false
+    pub style: Style = Style {}
+    pub overwrite_cr: bool = true
+}
+
+priv fn erase(mut p: Parser) {
+    let n = p.log.lines.len()
+    if n > 0 && !p.log.trailing_newline {
+        p.log.lines[n-1].text = ""
+        p.log.lines[n-1].runs.clear()
+    }
+    p.cr = false
+}
+
+priv fn trim(mut log: Log, most: u64) {
+    if log.lines.len() <= most { return }
+    let count = log.lines.len()-most
+    log.evicted += count
+    log.lines.drop_front(count)
+}
+
+priv fn start_line(mut p: Parser) {
+    let n = p.log.lines.len()
+    if p.most is .Some(most) && n/2 > most { trim(mut p.log,most) }
+    let number = p.log.evicted+p.log.lines.len()+1
+    p.log.lines.push(Line { number })
+}
+
+priv fn append(mut p: Parser,s: str) {
+    if s.is_empty() { return }
+    if p.cr && p.overwrite_cr { erase(mut p) }
+    p.cr = false
+    if p.log.trailing_newline || p.log.lines.is_empty() { start_line(mut p) }
+    p.log.trailing_newline = false
+    let i = p.log.lines.len()-1
+    let start = p.log.lines[i].text.len()
+    p.log.lines[i].text.push(s)
+    if p.style == (Style {}) { return }
+    let n = p.log.lines[i].runs.len()
+    if n > 0 && p.log.lines[i].runs[n-1].end == start && p.log.lines[i].runs[n-1].style == p.style {
+        p.log.lines[i].runs[n-1].end += s.len()
+    } else { p.log.lines[i].runs.push(Run { start,end:start+s.len(),style:p.style }) }
+}
+
+priv fn literal(mut p: Parser) {
+    let clean = ""
+    for c in p.pending.chars() { if c == 9 || (c >= 32 && c != 127) { clean.push_char(c) } }
+    append(mut p,clean)
+    p.state = .Ground
+    p.pending = ""
+}
+
+pub fn Parser.new() -> Parser { Parser {} }
+
+pub fn Parser.push(mut p: Parser,chunk: str) {
+    let i: u64 = 0
+    while i < chunk.len() {
+        let b = chunk.byte(i)
+        let start = i
+        i += std.text.scalar_len(b)
+        if p.state is .Ground {
+            if b == 27 { p.state = .Escape; p.pending = "\x1b" }
+            else if b == 13 { p.cr = true }
+            else if b == 10 {
+                if p.log.trailing_newline || p.log.lines.is_empty() { start_line(mut p) }
+                p.log.trailing_newline = true
+                p.cr = false
+            } else if b == 9 || (b >= 32 && b != 127) {
+                while i < chunk.len() && chunk.byte(i) >= 32 && chunk.byte(i) != 127 { i += 1 }
+                append(mut p,chunk[start..i])
+            }
+            continue
+        }
+        if p.state is .Terminator {
+            p.pending = "\x1b"
+            if b == '\\' { p.state = .Ground; p.pending = ""; continue }
+            p.state = .Escape
+        }
+        if b is 24 | 26 { p.pending = ""; p.state = .Ground; continue }
+        if p.state is .Osc | .Payload {
+            if b == 7 && p.state is .Osc { p.pending = ""; p.state = .Ground; continue }
+            if b == 27 { p.state = .Terminator; continue }
+            if (p.state is .Osc && b is 10 | 13) || p.pending.len()+i-start > 4096 { literal(mut p); i = start; continue }
+        } else if b == 27 { p.pending = "\x1b"; p.state = .Escape; continue }
+        else if p.state is .Escape && b is '[' | ']' | 'P' | 'X' | '^' | '_' {
+            p.state = match b { '[' => .Csi, ']' => .Osc, _ => .Payload }
+        } else {
+            let cut: u8 = if p.state is .Csi { 64 } else { 48 }
+            if b < 32 || b > 126 { literal(mut p); i = start; continue }
+            if b >= cut {
+                if p.state is .Csi {
+                    let params = p.pending[2..].clone()
+                    if b == 'm' { sgr(mut p.style,params) }
+                    if b == 'K' && p.overwrite_cr && (params == "2" || (p.cr && (params == "" || params == "0"))) { erase(mut p) }
+                }
+                p.pending = ""
+                p.state = .Ground
+                continue
+            }
+            if !(p.state is .Csi) { p.state = .Intermediate }
+            if p.pending.len() >= 4096 { literal(mut p); i = start; continue }
+        }
+        p.pending.push(chunk[start..i])
+    }
+}
+
+pub fn Parser.finish(move p: Parser) -> Log {
+    if !(p.state is .Ground) { literal(mut p) }
+    if p.most is .Some(most) { trim(mut p.log,most) }
+    p.log
+}
+
+pub fn read(text: str, most: u64) -> Log {
+    let p = Parser { most:.Some(most) }
+    p.push(text)
+    p.finish()
+}
+
+pub fn Log.plain_text(log: Log) -> str {
+    let text = ""
+    for i in 0..log.lines.len() {
+        if i > 0 { text.push("\n") }
+        text.push(log.lines[i].text)
+    }
+    if log.trailing_newline && !log.lines.is_empty() { text.push("\n") }
+    text
+}
+
+pub fn Log.find_matches(log: Log,q: str,sensitive: bool = false) -> Vec<data.find.Hit> {
+    let out: Vec<data.find.Hit> = []
+    if q.is_empty() { return out }
+    for cell in 0..log.lines.len() {
+        let text = log.lines[cell].text
+        if sensitive {
+            let i: u64 = 0
+            while i < text.len() {
+                let start = text.find_from(q,i) ?? break
+                i = start+q.len()
+                out.push(data.find.Hit { cell,range:data.Range { start,end:i } })
+            }
+        } else {
+            for r in (data.find.Fold {}).find(text,q) { out.push(data.find.Hit { cell,range:r }) }
+        }
+    }
+    out
+}

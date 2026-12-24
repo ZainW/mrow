@@ -1,0 +1,352 @@
+namespace data.mine
+
+priv fn now() -> data.Date { data.samples.now() }
+
+priv fn request(iid: str, title: str, source: str, target: str) -> data.MergeRequest { data.list_samples.mine(iid, title, source, target) }
+
+priv fn reviewer(name: str, state: data.ReviewState) -> data.Reviewer { data.list_samples.reviewer(name, state) }
+
+priv fn approved(move m: data.MergeRequest) -> data.MergeRequest {
+    m.reviewers = [reviewer("Maya Lind", .Approved)]
+    m.approved_by = ["maya"]
+    m.merge_status = .Some("mergeable")
+    m
+}
+
+priv fn alone(item: data.MergeRequest) -> Status { status(item, .None, now()) }
+
+priv fn said(standing: Standing, step: str) -> Status { Status { standing, step: step.clone() } }
+
+test "a quiet request offers to ask its waiting reviewers again" {
+    let asked = approved(request("1", "One", "a", "main"))
+    asked.reviewers.push(reviewer("Tomás Varga", .Unreviewed))
+    assert ask_again(asked, alone(asked)).is_empty()
+
+    asked.updated_at = now().plus(-4 * data.DAY_MS)
+    let quiet = alone(asked)
+    assert quiet.standing == .Quiet
+    let who = ask_again(asked, quiet)
+    assert who.len() == 1 && who[0].person.name == "Tomás Varga"
+    assert explain(asked, quiet, .None, .None, false, now()).contains("Ask again")
+    assert explain(asked, quiet, .None, .None, false, now()) == "Tomás Varga was asked 4 days ago and hasn’t reviewed yet. Ask again, or add someone else."
+
+    asked.auto_merge = true
+    assert ask_again(asked, alone(asked)).is_empty()
+    // And what a later push does to it, which is each forge's own.
+    assert explain(asked, alone(asked), .None, .None, false, now()) == asked.forge.merges_by_itself()
+    assert data.Forge.Gitlab.merges_by_itself().ends_with("A new push turns that off.")
+    assert data.Forge.Github.merges_by_itself().ends_with("with any commits pushed by then.")
+}
+
+test "a branch behind its target is offered an update" {
+    let behind = approved(request("1", "One", "a", "main"))
+    assert !needs_update(behind)
+    behind.merge_status = .Some("need_rebase")
+    let st = alone(behind)
+    assert st == said(.NeedsYou, "Needs a rebase")
+    assert needs_update(behind)
+    assert explain(behind, st, .None, .None, false, now()).contains("Rebase it")
+    behind.forge = .Github
+    // GitHub's word for it.
+    assert explain(behind, st, .None, .None, false, now()).contains("Update the branch")
+    behind.merge_status = .Some("conflict")
+    assert !needs_update(behind)
+    behind.merge_status = .Some("need_rebase")
+    behind.state = "closed"
+    assert !needs_update(behind)
+}
+
+test "github keeps reviewers who reviewed" {
+    let item = request("1", "One", "a", "main")
+    let asked = reviewer("Sam", .Unreviewed)
+    let done = reviewer("Maya", .Approved)
+    assert can_remove(item, asked) && can_remove(item, done)
+    item.forge = .Github
+    assert can_remove(item, asked)
+    assert !can_remove(item, done)
+}
+
+test "editing a title keeps a gitlab drafts prefix" {
+    let item = request("1", "Draft: Cache tenant settings", "a", "main")
+    item.draft = true
+    assert title_parts(item) == TitleParts { prefix: "Draft: ", rest: "Cache tenant settings" }
+    assert edited_title(item, "  Cache settings per request ") == "Draft: Cache settings per request"
+    let cases: [(str, str); 4] = [("[Draft] x", "[Draft] "), ("(draft)x", "(draft)"), ("WIP: x", "WIP: "), ("Draft - x", "Draft - ")]
+    for (title, prefix) in cases {
+        item.title = title.clone()
+        assert title_parts(item).prefix == prefix
+    }
+    item.draft = false
+    item.title = "Draft: notes on drafts"
+    assert title_parts(item) == TitleParts { prefix: "", rest: "Draft: notes on drafts" }
+    // GitHub keeps the flag apart from the title.
+    item.draft = true
+    item.forge = .Github
+    assert edited_title(item, "Draft: x") == "Draft: x"
+    assert title_parts(item).prefix == ""
+}
+
+test "whose move it is" {
+    let plain = request("1", "One", "a", "main")
+    assert alone(plain).step == "No reviewers yet"
+
+    let ready = approved(plain.clone())
+    assert alone(ready) == said(.Ready, "Approved by 1 · ready to merge")
+
+    let asked = ready.clone()
+    asked.reviewers.push(reviewer("Tomás Varga", .Unreviewed))
+    let st = alone(asked)
+    assert st.standing == .Waiting
+    assert st.step.starts_with("Waiting on Tomás")
+
+    let quiet = asked.clone()
+    quiet.updated_at = now().plus(-4 * data.DAY_MS)
+    assert alone(quiet).standing == .Quiet
+
+    let chatty = ready.clone()
+    chatty.unresolved_threads = .Some(1)
+    assert alone(chatty) == said(.Ready, "1 thread open · ready to merge")
+    let only: Vec<data.MergeRequest> = [chatty.clone()]
+    assert walk_step(.Some(only[0]), "main", views(only), now()) == .Merge
+    let forge_says: [Option<str>; 3] = [.Some("discussions_not_resolved"), .Some("checking"), .None]
+    for says in forge_says {
+        chatty.merge_status = says.clone()
+        assert alone(chatty) == said(.Ready, "1 thread open · ready to merge")
+    }
+    chatty.approved_by.clear()
+    chatty.reviewers.clear()
+    assert alone(chatty).standing == .Waiting
+
+    let changes = asked.clone()
+    changes.reviewers[1].state = .RequestedChanges
+    changes.unresolved_threads = .Some(2)
+    assert alone(changes) == said(.NeedsYou, "Tomás asked for changes · 2 threads open")
+
+    let failed = ready.clone()
+    failed.pipeline = .Some(.Failed)
+    failed.failed_job = .Some("lint")
+    assert alone(failed).step == "Pipeline failed · lint"
+
+    let conflict = ready.clone()
+    conflict.merge_status = .Some("conflict")
+    assert alone(conflict).standing == .NeedsYou
+
+    let draft = failed.clone()
+    draft.draft = true
+    assert alone(draft).standing == .Draft
+}
+
+test "a ready request on an unmerged one is held" {
+    let both: Vec<data.MergeRequest> = [approved(request("1", "Paging 1: columns", "paging-1", "main")), approved(request("2", "Paging 2: endpoint", "paging-2", "paging-1"))]
+    let all = views(both)
+    assert below(both[0], all) is .None
+    let st = status(both[1], below(both[1], all), now())
+    assert st == said(.Held, "Approved by 1 · held until !1 merges")
+    assert st.standing.group() == .Waiting && !st.standing.on_me()
+}
+
+priv fn walked(next: data.MergeRequest, under: Option<data.MergeRequest>) -> WalkStep {
+    let items: Vec<data.MergeRequest> = [next.clone()]
+    if under is .Some(m) { items.push(m.clone()) }
+    walk_step(.Some(items[0]), "main", views(items), now())
+}
+
+test "merging a stack goes one ready part at a time" {
+    let bottom = approved(request("1", "Paging 1", "paging-1", "main"))
+    let next = approved(request("2", "Paging 2", "paging-2", "paging-1"))
+    assert walk_step(.None, "main", [], now()) == .Done
+    assert walked(next, .Some(bottom)) == .Wait
+    assert walked(next, .None) == .Retarget("main")
+    next.target_branch = "main"
+    assert walked(next, .None) == .Merge
+    next.merge_status = .Some("ci_still_running")
+    next.pipeline = .Some(.Running)
+    assert walked(next, .None) == .Wait
+    next.pipeline = .Some(.Failed)
+    assert walked(next, .None) == .Stop("Pipeline failed")
+    next.pipeline = .Some(.Success)
+    next.reviewers.push(reviewer("Sam Achebe", .Unreviewed))
+    assert walked(next, .None) is .Stop(why) && why.starts_with("Waiting on Sam")
+    next.reviewers.truncate(1)
+    next.draft = true
+    assert walked(next, .None) is .Stop(_)
+}
+
+test "auto merge shows in the step" {
+    let m = request("1", "One", "a", "main")
+    m.reviewers = [reviewer("Tomás Varga", .Unreviewed)]
+    m.auto_merge = true
+    let st = alone(m)
+    assert st.standing == .Waiting
+    assert st.step.starts_with("Auto-merge on · waiting on Tomás")
+}
+
+test "stacks follow branches within a project" {
+    let a = request("10", "Paging 1: columns", "paging-1", "main")
+    let b = request("11", "Paging 2: endpoint", "paging-2", "paging-1")
+    let c = request("12", "Paging 3: client", "paging-3", "paging-2")
+    let other = request("13", "Something else", "other", "main")
+    let elsewhere = request("14", "Paging 9", "paging-9", "paging-3")
+    elsewhere.project_path = "group/another"
+    let merged = request("15", "Paging 0", "paging-0", "paging-3")
+    merged.state = "merged"
+    let items: Vec<data.MergeRequest> = [c, other, a, elsewhere, b, merged]
+    let found = stacks(views(items))
+    let ids: Vec<str> = ["id-10", "id-11", "id-12"]
+    let want: Vec<Stack> = [Stack { key: "id-10", name: "Paging", ids }]
+    assert found == want
+}
+
+test "a stack with nothing in common takes its branch name" {
+    let items: Vec<data.MergeRequest> = [request("1", "Add columns", "feature", "main"), request("2", "Use them", "feature-2", "feature")]
+    assert stacks(views(items))[0].name == "feature"
+}
+
+test "two requests targeting each other are no stack" {
+    let items: Vec<data.MergeRequest> = [request("1", "A", "x", "y"), request("2", "B", "y", "x")]
+    assert stacks(views(items)).is_empty()
+}
+
+test "review rows say who asked or what i said" {
+    let m = request("1", "One", "a", "main")
+    m.author = data.Person.new("maya", "Maya Lind")
+    m.my_state = .Unreviewed
+    assert review_reason(m) == .Some("Maya opened this")
+    m.requested_at_is_guess = false
+    m.requested_by = .Some(data.Person.new("sam", "Sam Achebe"))
+    assert review_reason(m) == .Some("Sam asked for your review")
+    m.first_requested_at = m.requested_at.plus(-5 * data.HOUR_MS)
+    assert review_reason(m) == .Some("Sam asked again")
+    m.my_state = .Approved
+    assert review_reason(m) == .Some("You approved")
+    m.state = "merged"
+    assert review_reason(m) is .None
+}
+
+test "a row gives its reason a line only when it is news" {
+    let m = request("1", "One", "a", "main")
+    m.author = data.Person.new("maya", "Maya Lind")
+    m.my_state = .Unreviewed
+    m.requested_at_is_guess = true
+    assert news_reason(m) is .None
+    m.requested_at_is_guess = false
+    m.requested_by = .Some(data.Person.new("maya", "Maya Lind"))
+    assert news_reason(m) is .None
+    m.requested_by = .Some(data.Person.new("sam", "Sam Achebe"))
+    assert news_reason(m) == .Some("Sam asked for your review")
+    m.requested_by = .Some(data.Person.new("maya", "Maya Lind"))
+    m.first_requested_at = m.requested_at.plus(-5 * data.HOUR_MS)
+    assert news_reason(m) == .Some("Maya asked again")
+    m.my_state = .Approved
+    assert news_reason(m) is .None
+}
+
+test "a request that came back says who brought it" {
+    let m = request("1", "One", "a", "main")
+    m.author = data.Person.new("maya", "Maya Lind")
+    assert came_back_reason(m, true) == "You moved this back"
+    assert came_back_reason(m, false) == "Maya pushed new commits"
+    assert waiting_line(m) == "No new commits"
+}
+
+priv fn tangle(mut t: std.Tape) -> Vec<data.MergeRequest> {
+    let items: Vec<data.MergeRequest> = []
+    for i in 0..t.uint_span(0, 9) {
+        let m = request("$i", "Part $i", "b${t.pick(6)}", "b${t.pick(6)}")
+        if t.pick(8) == 0 { m.state = "merged" }
+        if t.pick(8) == 0 { m.project_path = "group/another" }
+        items.push(m)
+        if t.pick(6) == 0 { items.push(items[t.pick(items.len())].clone()) }
+    }
+    items
+}
+
+test "a stack never loops whatever branches target each other" (seed: u64, mut t: std.Tape) {
+    let items = tangle(mut t)
+    let all = views(items)
+    for stack in stacks(all) {
+        assert stack.ids.len() >= 2 && stack.key == stack.ids[0]
+        let seen = Set.new<str>()
+        for id in stack.ids { assert seen.insert(id.clone()) }
+        for i in 1..stack.ids.len() {
+            let at = all.find_index({ m => m.id == stack.ids[i] }).get()?
+            assert all[at].is_open()
+            assert below(all[at], all) is .Some(under) && stack.ids.slice(0, i).contains(under.id)
+        }
+    }
+}
+
+priv fn yes(c: std.json.Cursor, i: u64) -> bool fails { std.json.Bad } { c.index(i)?.as_u64()? == 1 }
+
+test "every line about a request is the one the rust app says" {
+    provide { std.sys.SystemFs } {
+        let n: u64 = 0
+        for case in data.list_samples.asked_rust("mine")? {
+            let bytes = std.bytes.of_str(case)
+            let c = std.json.Cursor.new(bytes)
+            let f = c.index(0)?
+            let m = request("7", "One", "a", "main")
+            m.author = data.Person.new("me", "Robin Hale")
+            m.forge = if yes(f, 0)? { .Github } else { .Gitlab }
+            m.draft = yes(f, 1)?
+            m.merge_status = f.index(2)?.decode()?
+            m.pipeline = f.index(3)?.decode()?
+            m.failed_job = f.index(4)?.decode()?
+            m.auto_merge = yes(f, 5)?
+            m.unresolved_threads = f.index(6)?.decode()?
+            m.approved_by.clear()
+            for i in 0..f.index(7)?.as_u64()? { m.approved_by.push("p$i") }
+            m.updated_at = now().plus(-f.index(8)?.as_i64()? * data.MINUTE_MS - 20 * data.SECOND_MS)
+            let people = c.index(1)?
+            while people.next_elem()? is .Some(p) {
+                let name: str = p.index(0)?.as_str()?
+                m.reviewers.push(data.Reviewer { person: data.Person.new(name, name), state: p.index(1)?.decode()?, approved: yes(p, 2)?, kind: .Person })
+            }
+            let mine = c.index(3)?
+            m.my_state = mine.index(0)?.decode()?
+            m.requested_at_is_guess = yes(mine, 1)?
+            m.requested_by = if yes(mine, 2)? { .Some(data.Person.new("sam", "Sam Achebe")) } else { .None }
+            if yes(mine, 3)? { m.first_requested_at = m.requested_at.plus(-5 * data.HOUR_MS) }
+            let under = request("5", "Under", "u", "main")
+            let over = request("9", "Over", "o", "a")
+            under.forge = m.forge
+            over.forge = m.forge
+            let around = c.index(2)?
+            let below_it: Option<view data.MergeRequest> = if yes(around, 0)? { .Some(under) } else { .None }
+            let above_it: Option<view data.MergeRequest> = if yes(around, 1)? { .Some(over) } else { .None }
+            let st = status(m, below_it, now())
+            let want = c.index(4)?
+            assert st == Status { standing: want.index(0)?.decode()?, step: want.index(1)?.as_str()? }
+            assert explain(m, st, below_it, above_it, yes(around, 2)?, now()) == want.index(2)?.as_str()?
+            let reasons: Vec<Option<str>> = c.index(5)?.decode()?
+            assert review_reason(m) == reasons[0] && news_reason(m) == reasons[1]
+            assert ask_again(m, st).len() == c.index(6)?.as_u64()?
+            n += 1
+        }
+        assert n > 20
+    }
+}
+
+test "looking branches up finds what comparing every pair does" {
+    let branches = ["main", "a", "b", "c", "d"]
+    for seed in 0..40u64 {
+        let all: Vec<data.MergeRequest> = []
+        let roll = seed * 7919 + 13
+        for n in 0..14u64 {
+            roll = (roll * 48271) % 2147483647
+            let m = request("${n % 11}", "Part $n", branches[roll % 5], branches[(roll / 5) % 5])
+            if roll % 7 == 0 { m.state = "merged" }
+            if roll % 3 == 0 { m.project_path = "other/project" }
+            m.id = "${m.project_path}!${m.iid}"
+            all.push(move m)
+        }
+        let refs: Vec<view data.MergeRequest> = []
+        for i in 0..all.len() { let one: view data.MergeRequest = all[i]; refs.push(one) }
+        let found = unders(refs, refs)
+        for i in 0..refs.len() {
+            let slow = below(refs[i], refs)
+            let fast: Option<view data.MergeRequest> = if found[i] is .Some(at) { .Some(refs[at]) } else { .None }
+            if slow is .Some(a) { assert fast is .Some(b) && a.id == b.id && a.title == b.title } else { assert fast is .None }
+        }
+    }
+}

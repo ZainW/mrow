@@ -1,0 +1,156 @@
+namespace data.reviewers
+
+priv fn person(username: str, name: str) -> data.Person { data.Person.new(username, name) }
+
+priv fn team() -> Vec<data.Person> { [person("amari", "Amari Mensah"), person("maya", "Maya Lindqvist"), person("sam", "Samuel Achterberg"), person("marta", "Marta Nowak")] }
+
+priv fn starred(names: [str]) -> Favourites {
+    let favourites = Favourites.new()
+    let people = team()
+    for i in 0..names.len() { favourites.toggle(find(people, names[i]) ?? person(names[i], names[i])) }
+    favourites
+}
+
+priv fn usernames(list: [data.Person]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..list.len() { out.push(list[i].username.clone()) }
+    out
+}
+
+priv fn are(list: Vec<data.Person>, names: [str]) -> bool {
+    let got = usernames(list)
+    if got.len() != names.len() { return false }
+    for i in 0..names.len() {
+        if got[i] != names[i] { return false }
+    }
+    true
+}
+
+priv fn mine() -> data.MergeRequest {
+    let item = data.samples.request("231")
+    item.author = person("ola", "Ola Berg")
+    item.reviewers.clear()
+    item
+}
+
+test "favourites come first in the order they were starred" {
+    assert are(starred(["marta", "maya"]).offer(team(), true, "", { _ => false }), ["marta", "maya", "amari", "sam"])
+}
+
+test "a search and those already asked apply to favourites too" {
+    let favourites = starred(["sam", "maya"])
+    assert are(favourites.offer(team(), true, "MA", { _ => false }), ["maya", "amari", "marta"])
+    assert are(favourites.offer(team(), true, "ma lind", { _ => false }), ["maya"])
+    assert are(favourites.offer(team(), true, "", { p => p.username == "sam" }), ["maya", "amari", "marta"])
+}
+
+test "a Greek name is found however its last letter is typed" {
+    let pool = [person("ypapas", "ΓΙΑΝΝΗΣ ΠΑΠΑΣ"), person("sam", "Sam")]
+    for query in ["παπας", "ΠΑΠΑΣ", "γιαννης παπας"] {
+        assert are((Favourites {}).offer(pool, true, query, { _ => false }), ["ypapas"])
+    }
+}
+test "a favourite outside the project shows only when the list is cut short" {
+    let favourites = starred(["elsewhere"])
+    assert find(favourites.offer(team(), true, "", { _ => false }), "elsewhere") is .None
+    assert favourites.offer(team(), false, "", { _ => false })[0].username == "elsewhere"
+}
+
+test "unstarring the default leaves no default" {
+    let favourites = starred(["maya", "sam"])
+    favourites.set_default(.Some("amari"))
+    assert favourites.default_person() is .None
+    favourites.set_default(.Some("MAYA"))
+    let chosen = favourites.default_person().get()?
+    assert chosen.username == "maya"
+    favourites.toggle(person("Maya", "Maya Lindqvist"))
+    assert favourites.default_person() is .None
+    assert are(favourites.people, ["sam"])
+}
+
+test "the default is offered only while nobody is asked" {
+    let favourites = starred(["maya"])
+    favourites.set_default(.Some("maya"))
+    let item = mine()
+    assert favourites.default_for(item, .Some(team()), .None) is .Some(_)
+
+    let asked = item.clone()
+    asked.reviewers.push(data.Reviewer { person: person("sam", "Sam"), state: .Unreviewed, approved: false, kind: .Person })
+    assert favourites.default_for(asked, .Some(team()), .None) is .None
+    let own = item.clone()
+    own.author = person("maya", "Maya Lindqvist")
+    assert favourites.default_for(own, .Some(team()), .None) is .None
+    item.state = "closed"
+    assert favourites.default_for(item, .Some(team()), .None) is .None
+}
+
+test "the default is offered only where they can review" {
+    let favourites = starred(["maya"])
+    favourites.set_default(.Some("maya"))
+    let item = mine()
+    assert favourites.default_for(item, .None, .None) is .None
+    assert favourites.default_for(item, .Some(team()), .None).get()?.username == "maya"
+    let cut: Vec<data.Person> = []
+    for i in 0..PEOPLE_PAGE { cut.push(person("u$i", "Someone")) }
+    assert !complete(cut) && complete(team())
+    assert favourites.default_for(item, .Some(cut.clone()), .None) is .None
+    assert favourites.default_for(item, .Some(cut.clone()), .Some([person("maya.l", "Maya L")])) is .None
+    assert favourites.default_for(item, .Some(cut), .Some([person("Maya", "Maya Lindqvist")])).get()?.username == "Maya"
+}
+
+test "a host with no favourites left is dropped" {
+    let prefs = data.Prefs {}
+    let item = mine()
+    item.host = .Some("")
+    toggle(mut prefs, item, person("maya", "Maya Lindqvist"))
+    assert prefs.favourite_reviewers.len() == 1 && prefs.favourite_reviewers.contains("gitlab:")
+    assert of(item, prefs).has("maya")
+    toggle(mut prefs, item, person("maya", "Maya Lindqvist"))
+    assert prefs.favourite_reviewers.is_empty()
+}
+
+test "a team never gets a star even with a favourites username" {
+    let favourites = starred(["maya"])
+    let team_of_hers = data.Reviewer { person: person("maya", "Maya’s team"), state: .Unreviewed, approved: false, kind: .Team }
+    assert favourites.star(team_of_hers) is .None
+    let her = data.Reviewer { person: person("maya", "Maya"), state: .Unreviewed, approved: false, kind: .Person }
+    assert favourites.star(her) == .Some(true)
+}
+
+test "favourites are kept per forge and host and survive a reload" {
+    let prefs = data.Prefs {}
+    let item = mine()
+    item.host = .Some("gitlab.example.com")
+    assert scope_of(item, prefs) == "gitlab:gitlab.example.com"
+    let other = item.clone()
+    other.forge = .Github
+    other.host = .Some("github.com")
+    assert scope_of(other, prefs) == "github:"
+
+    let favourites = starred(["maya"])
+    favourites.set_default(.Some("maya"))
+    prefs.favourite_reviewers.insert(scope_of(item, prefs), favourites.clone())
+    let back = data.Prefs.decode(prefs.encode())?
+    assert back.favourite_reviewers.lookup(scope_of(item, back)).get()? == favourites
+    assert back.favourite_reviewers.lookup(scope_of(other, back)) is .None
+    assert data.Prefs.decode("{}")?.favourite_reviewers.is_empty()
+}
+
+test "calls go to the host a request was fetched from" {
+    let forges: [data.Forge; 2] = [.Gitlab, .Github]
+    for forge in forges {
+        let item = data.samples.request("1")
+        item.forge = forge
+        item.host = .Some("a.example.com")
+        let unset = item.clone()
+        unset.host = .Some("")
+        let old = item.clone()
+        old.host = .None
+        let prefs = data.Prefs { hostname: "b.example.com", github_host: "b.example.com" }
+        assert item.tool().host(prefs.tools()) == "a.example.com"
+        assert unset.tool().host(prefs.tools()) == ""
+        assert old.tool().host(prefs.tools()) == "b.example.com"
+        assert scope_of(item, prefs) == "${forge.raw()}:a.example.com"
+        assert scope_of(unset, prefs) == "${forge.raw()}:"
+    }
+}

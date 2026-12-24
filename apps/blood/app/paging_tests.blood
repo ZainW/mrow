@@ -1,0 +1,102 @@
+namespace mrow
+
+/// Where the first line of the diff is drawn, wherever the page has taken it.
+priv fn page_top(d: Stage) -> f64 {
+    for e in d.elements() { if e.role == "listitem" && e.label.contains(" line 1: ") { return e.rect[1] } }
+    9999.0
+}
+
+test "page down, end, page up and home scroll the page when nothing has the keyboard" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("changes")?
+        let top = page_top(d)
+        d.hit(.PageDown)
+        let id = d.app.store.selected_id.clone().get()?
+        let page = d.app.kit_diff.of(id).get()?
+        assert std.f32.abs(page.offset() - page.view * 0.9) < 0.1
+        assert page_top(d) != top
+        d.hit(.PageUp)
+        assert page_top(d) == top
+        d.hit(.End)
+        assert page_top(d) != top
+        d.hit(.Home)
+        assert page_top(d) == top
+        d.close()
+    }
+}
+
+test "repeated page keys between frames all count and clamp in order" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("big-diff")?
+        defer d.close()
+        d.move_to(800.0, 500.0)
+        for key in [ui.KeyIn.PageUp, .PageDown, .PageDown] {
+            input(mut d.w, mut d.app, MAIN, .Key { key, mods: ui.Mods {} })
+        }
+        d.settle()
+        let id = d.app.store.selected_id.clone().get()?
+        let page = d.app.kit_diff.of(id).get()?
+        assert std.f32.abs(page.offset() - 1.8 * page.view) < 0.1
+    }
+}
+
+test "the log under the pointer takes page keys and holds them at its ends" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage_on(stage_app("pipeline")?, 1240.0, 2300.0)?
+        defer d.close()
+        let log = d.named("log", "Log of").get()?
+        d.move_to(log.rect[0].to_f32() + 50.0, log.rect[1].to_f32() + 50.0)
+        for key in [ui.KeyIn.Home, .PageUp, .End, .PageDown] {
+            d.hit(key)
+            let first = d.elements().any({ e => e.text.starts_with("Running on runner-") })
+            assert first == (key is .Home | .PageUp)
+        }
+    }
+}
+
+test "a page key over Ask scrolls the chat and its end follows the last reply again" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("ask-long")?
+        defer d.close()
+        let page = d.app.chat_view.page
+        let r = d.w.rect_of(mrow.ask.transcript_id(page.id)).get()?
+        d.move_to(r.x + 20.0, r.y + 20.0)
+        d.hit(.Home)
+        assert d.app.chat_view.page.list.offset() == 0.0 && !d.app.chat_view.page.follow
+        d.hit(.PageDown)
+        assert std.f32.abs(d.app.chat_view.page.list.offset() - 0.9 * r.h) < 0.1
+        d.hit(.End)
+        assert d.app.chat_view.page.follow
+    }
+}
+
+test "page keys scroll the open sheet and leave the review behind it still" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage_on(stage_app("whats-new-long")?, 1024.0, 560.0)?
+        defer d.close()
+        let i = d.w.routing.displayed.scrolls.find_index({ r => r.most > 0.5 }).get()?
+        let body = d.w.routing.displayed.scrolls[i]
+        let key = ui.Id { bits: body.key }
+        d.hit(.PageDown)
+        assert std.f32.abs(d.w.scroll_of(key) - std.num.min<f32>(body.most, 0.9 * body.height)) < 0.1
+        d.hit(.Home)
+        assert d.w.scroll_of(key) == 0.0
+    }
+}
+
+test "home and end in a field on one line move its caret and not the page" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("changes")?
+        d.hit(.PageDown)
+        let at = page_top(d)
+        d.press(.Char('k'), ui.Mods { cmd: true })
+        d.typed("bc")
+        d.hit(.Home)
+        d.typed("a")
+        d.hit(.End)
+        d.typed("d")
+        assert d.app.filter == "abcd" && d.app.store.filter == "abcd"
+        assert page_top(d) == at
+        d.close()
+    }
+}

@@ -1,0 +1,57 @@
+namespace ask.acp
+
+test "a missing tool id stays absent and a malformed first permission option cancels" {
+    let p = ask.Protocol { start: .{ agent: .Cursor, folder: "/", session: "s" }, stage: .Answering }
+    let tool = p.line(r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call"}}}"#)
+    assert tool.events[0] is .Update(.Tool(.None, "other", "Working", .None))
+    let req = p.line(r#"{"id":4,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"kind":"read"},"options":[{"kind":"allow_once"},{"kind":"allow_always","optionId":"yes"}]}}"#)
+    let reply = p.permission(req.checks[0], true)
+    assert reply.lines[0].contains("\"outcome\":\"cancelled\"")
+}
+
+priv fn permits(r: ask.Reach, dir: str, raw: str) -> bool needs { std.sys.Fs, std.sys.Env } fails { std.json.Bad } {
+    let c = permission(std.json.Value.parse(raw)?)
+    c.allowed(r, c.resolve(dir))
+}
+
+test "changes stay inside the sessions folder" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let d = t.path()
+        let inner = ask.quote("$d/src/a.rs")
+        let edit = "{\"kind\":\"edit\",\"locations\":[{\"path\":$inner}],\"rawInput\":{\"path\":$inner}}"
+        assert permits(.Edit, d, edit)?
+        assert !permits(.Edit, d, r#"{"kind":"edit","locations":[{"path":"/etc/hosts"}],"rawInput":{}}"#)?
+        assert !permits(.Edit, d, "{\"kind\":\"edit\",\"locations\":[{\"path\":$inner}],\"rawInput\":{\"file_path\":\"/etc/hosts\"}}")?
+        assert !permits(.Edit, d, "{\"kind\":\"edit\",\"locations\":[],\"rawInput\":{\"filePath\":\"$d/../elsewhere.rs\"}}")?
+        assert !permits(.Edit, d, "{\"kind\":\"move\",\"rawInput\":{\"path\":$inner,\"destination\":\"/tmp/x.rs\"}}")?
+        assert !permits(.Edit, d, r#"{"kind":"delete","locations":[{"path":"/home"}]}"#)?
+        assert !permits(.Edit, d, "{\"kind\":\"move\",\"rawInput\":{\"source\":\"/etc/hosts\",\"newPath\":$inner}}")?
+        assert !permits(.Edit, d, "{\"kind\":\"move\",\"rawInput\":{\"oldPath\":$inner,\"target\":\"/tmp/x.rs\"}}")?
+        assert permits(.Edit, d, "{\"kind\":\"move\",\"rawInput\":{\"old_path\":$inner,\"newPath\":\"$d/b.rs\"}}")?
+        assert !permits(.Edit, d, r#"{"kind":"edit"}"#)?
+        assert !permits(.Edit, d, r#"{"kind":"delete","locations":[],"rawInput":{}}"#)?
+        assert permits(.Edit, d, r#"{"kind":"execute","locations":[{"path":"/"}]}"#)?
+        assert !permits(.Read, d, edit)?
+        assert permits(.Read, d, r#"{"kind":"read"}"#)?
+        assert !permits(.Edit, "", edit)?
+    }
+}
+
+test "Cursor waits for ask mode before accepting prompts and correlates JSON RPC replies" {
+    let p = ask.Protocol { start: .{ agent: .Cursor, folder: "/clone" } }
+    assert p.begin().lines[0].contains("parameterizedModelPicker")
+    assert p.line(r#"{"id":1,"result":{}}"#).lines[0].contains("session/new")
+    assert p.line(r#"{"id":2,"result":{"sessionId":"s"}}"#).lines[0].contains("\"modeId\":\"ask\"")
+    assert p.command(.Prompt(["not yet"])).lines.is_empty()
+    assert p.line(r#"{"id":3,"result":{}}"#).events[0] is .Ready("s", _)
+    let sent = p.command(.Prompt(["quote \" and\nline"]))
+    assert std.json.Value.parse(sent.lines[0])?.is_object()
+    assert p.line(r#"{"id":3,"result":{}}"#).events.is_empty()
+    let denied = p.line(r#"{"id":9,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"kind":"edit","toolCallId":"c"},"options":[{"kind":"reject_once","optionId":"no"}]}}"#)
+    let answer = p.permission(denied.checks[0], true)
+    assert answer.lines[0].contains("\"optionId\":\"no\"")
+    assert answer.events[0] is .Update(.Declined("c", "edit", false))
+    assert p.line(r#"{"id":4,"result":{"stopReason":"end_turn"}}"#).events[0] is .Answered("end_turn")
+}

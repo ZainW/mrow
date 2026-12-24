@@ -1,0 +1,521 @@
+namespace mrow.detail.outbox
+
+pub const WIDTH: f32 = 492.0
+pub const MAX_HEIGHT: f32 = 600.0
+pub const NOTE_ROOM: f32 = 62.0
+priv const LIST_MIN: f32 = 56.0
+
+pub fn summary_lines(room: Option<f32>, listed: bool) -> u32 {
+    let .Some(h) = room else { return 8u32 }
+    let spare = h - 280.0 - (if listed { LIST_MIN } else { 0.0 })
+    std.num.max<f32>(3.0, std.num.min<f32>(8.0, std.f32.floor(spare / 17.0))).to_u32()
+}
+
+@derive(Eq)
+pub enum Target { Line(str), File(u64), Thread(str) }
+
+pub struct Entry {
+    pub thread: str
+    pub note: i64
+    pub path: Option<str>
+    pub line: Option<str>
+    pub excerpt: str
+    pub stale: bool
+    pub file: Option<u64>
+    pub placed: bool
+    order: i64
+}
+
+pub fn Entry.target(e: Entry) -> Target {
+    if e.placed { .Line(e.thread.clone()) }
+    else if e.file is .Some(f) { .File(f) }
+    else { .Thread(e.thread.clone()) }
+}
+
+priv fn Entry.place(e: Entry) -> str {
+    if e.path is .Some(path) { "$path${e.line.clone() ?? ""}" } else { "On the request" }
+}
+
+pub fn Entry.said(e: Entry) -> str {
+    let gone = if e.stale { ", its line has changed" } else { "" }
+    "${e.place()}$gone: ${e.excerpt}"
+}
+
+pub fn line_label(position: data.Position, ranges: bool) -> Option<str> {
+    if ranges && position.lines() is .Some(r) { return .Some(":${r.first}–${r.last}") }
+    if position.new_line is .Some(n) { return .Some(":$n") }
+    if position.old_line is .Some(n) { return .Some(":$n") }
+    .None
+}
+
+pub fn entries(threads: [data.Discussion], head: Option<str>, files: [data.FileDiff], ranges: bool) -> Vec<Entry> {
+    let found: Vec<Entry> = []
+    for thread in threads {
+        if !thread.notes.any({ n => n.pending }) { continue }
+        let placed = mrow.detail.line_of(thread, head, files)
+        for n in thread.notes {
+            if !n.pending { continue }
+            let position = if n.position.is_some() { n.position.clone() } else { thread.position() }
+            let path: Option<str> = .None
+            let number: Option<i64> = .None
+            let line: Option<str> = .None
+            if position is .Some(pos) {
+                if pos.new_path is .Some(p) && !p.is_empty() { path = .Some(p.clone()) }
+                else if pos.old_path is .Some(p) && !p.is_empty() { path = .Some(p.clone()) }
+                number = if pos.new_line.is_some() { pos.new_line } else { pos.old_line }
+                line = line_label(pos, ranges)
+            }
+            let file: Option<u64> = .None
+            let order: i64 = 0
+            if placed is .Some(at) { file = .Some(at.0); order = at.1.to_i64() }
+            else if path is .Some(p) {
+                file = files.find_index({ f => f.new_path == p || f.old_path == p })
+                order = number ?? 0
+            }
+            let stale = path.is_some() && number.is_some() && placed.is_none()
+            found.push(Entry { thread: thread.id.clone(), note: n.id, path, line, excerpt: excerpt(n.body),
+                stale, file, placed: placed.is_some(), order })
+        }
+    }
+    found.sort_by { a, b => a.path.is_none().cmp(b.path.is_none())
+        .then((a.file ?? std.u64.MAX).cmp(b.file ?? std.u64.MAX))
+        .then(b.placed.cmp(a.placed)).then(a.order.cmp(b.order)).then(a.note.cmp(b.note)) }
+    found
+}
+
+pub fn held(threads: [data.Discussion], head: Option<str>, files: [data.FileDiff], ranges: bool) -> Vec<ask.review.Held> {
+    let out: Vec<ask.review.Held> = []
+    for e in entries(threads, head, files, ranges) {
+        let .Some(t) = threads.find_index({ t => t.id == e.thread }) else { continue }
+        let notes = threads[t].notes.view_of()
+        let .Some(n) = notes.find_index({ n => n.pending && n.id == e.note }) else { continue }
+        let reply: Option<str> = .None
+        if notes.find_index({ a => !a.pending && !a.system }) is .Some(i) { reply = .Some(notes[i].author.username.clone()) }
+        out.push(ask.review.Held { path: e.path.clone(), line: e.line.clone(), reply_to: reply, body: notes[n].body.clone() })
+    }
+    out
+}
+
+pub fn attach_review(mut s: mrow.App, id: str) -> bool {
+    let .Some(ts) = s.store.threads(id) else { return false }
+    let empty: Vec<data.FileDiff> = []
+    let files = s.store.all_files(id) ?? empty.view_of()
+    let .Some(item) = s.store.item(id) else { return false }
+    let list = held(ts, s.store.read_head(item), files, s.store.prefs.experimental_line_ranges)
+    let .Some(a) = ask.review.attachment(list) else { return false }
+    s.ask.chat_mut(id) { mut chat =>
+        chat.attachment = .Some(a.clone())
+        if chat.draft.trim().is_empty() { chat.draft = ask.review.CHECK_REVIEW.clone() }
+    }
+    true
+}
+
+pub fn excerpt(body: str) -> str {
+    let words: Vec<str> = []
+    for line in body.lines() {
+        let text = plain(line)
+        if !text.is_empty() { words.push(move text) }
+        if words.len() == 2 { break }
+    }
+    let joined = std.text.join(words, " ")
+    let end: u64 = 0
+    for _ in 0..239u64 {
+        if end == joined.len() { return joined }
+        end = kit.next_boundary(joined, end)
+    }
+    if kit.next_boundary(joined, end) < joined.len() { "${joined[0..end].trim_end()}…" } else { joined }
+}
+
+priv fn plain(line: str) -> str {
+    let rest = line.trim()
+    loop {
+        let start = rest.len()
+        let hashes: u64 = 0
+        while hashes < rest.len() && rest.byte(hashes) == 35u8 { hashes += 1 }
+        if hashes > 0 && hashes < rest.len() && rest.byte(hashes) == 32u8 { rest = rest[hashes..].trim_start() }
+        if rest.starts_with("> ") || rest.starts_with("- ") || rest.starts_with("* ") || rest.starts_with("+ ") {
+            rest = rest[2..].trim_start()
+        }
+        if rest.len() == start { break }
+    }
+    let out = ""
+    let i: u64 = 0
+    let code = false
+    let links = true
+    while i < rest.len() {
+        let c = rest.byte(i)
+        if c >= 128u8 {
+            let end = kit.next_boundary(rest, i)
+            out.push(rest[i..end])
+            i = end
+            continue
+        }
+        let next = if i+1 < rest.len() { rest.byte(i+1) } else { 32u8 }
+        if c == 96u8 { code = !code }
+        else if code { out.push(rest[i..i+1]) }
+        else if c == 42u8 {
+            if (i == 0 || rest.byte(i-1) <= 32u8) && next <= 32u8 { out.push_byte(c) }
+        } else if (c == 126u8 || c == 95u8) && next == c { i += 1 }
+        else if c == 91u8 && links {
+            let close = i+1
+            while close < rest.len() && rest.byte(close) != 93u8 && rest.byte(close) != 91u8 { close += 1 }
+            if close+1 < rest.len() && rest.byte(close) == 93u8 && rest.byte(close+1) == 40u8 {
+                let end = close+2
+                while end < rest.len() && rest.byte(end) != 41u8 { end += 1 }
+                if end < rest.len() {
+                    out.push(plain(rest[i+1..close]))
+                    i = end+1
+                    continue
+                }
+                links = false
+            }
+            out.push_byte(c)
+        } else if c != 33u8 || next != 91u8 { out.push(rest[i..i+1]) }
+        i += 1
+    }
+    std.text.join(data.split_whitespace(out), " ")
+}
+
+pub fn coverage(total: u64, viewed: u64, hidden: u64, unshown: u64) -> Option<str> {
+    if total == 0 { return .None }
+    let noun = if total == 1 { "file" } else { "files" }
+    let words = "$viewed of $total $noun viewed"
+    if hidden > 0 { words.push(" · $hidden hidden") }
+    if unshown == 1 { words.push(" · 1 diff too large to show") }
+    else if unshown > 1 { words.push(" · $unshown diffs too large to show") }
+    .Some(move words)
+}
+
+pub fn verdict_of(key: ui.KeyIn, mods: ui.Mods) -> Option<data.Verdict> {
+    if !(key is .Enter) || !mods.cmd || (mods.shift && mods.opt) { return .None }
+    if mods.shift { .Some(.Approve) } else if mods.opt { .Some(.RequestChanges) } else { .Some(.Comment) }
+}
+
+priv fn allowed(verdict: data.Verdict, idle: bool, said: bool, mine: bool) -> bool {
+    idle && match verdict { .Comment => said, .RequestChanges => said && !mine, .Approve => !mine }
+}
+
+pub enum Msg {
+    Toggle
+    Close
+    Open(Target)
+    Edit(Target, i64)
+    Delete(i64, str)
+    Check
+    Key(ui.KeyIn, ui.Mods)
+    Submit(data.Verdict)
+}
+
+priv fn open(mut s: mrow.App, mut fx: mrow.Fx, move target: Target) {
+    s.review_panel = .None
+    mrow.detail.go(mut s, mut fx, match move target {
+        .Line(thread) => .Line(move thread)
+        .File(f) => .Whole(f)
+        .Thread(thread) => .Thread(move thread)
+    })
+}
+
+priv fn said(s: mrow.App, item: data.MergeRequest) -> bool {
+    s.store.pending_count(item) > 0 || s.store.verdict_owed(item) || !s.draft_text(.Summary(item.id.clone())).is_empty()
+}
+
+pub fn on(mut s: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    if m is .Toggle { mrow.actions.review(mut s, mut fx); return }
+    if m is .Key(key, mods) {
+        let .Some(verdict) = verdict_of(key, mods) else { return }
+        m = .Submit(verdict)
+    }
+    let .Some(id) = s.review_panel.clone() else { return }
+    if !s.store.is_selected(id) { return }
+    let .Some(item) = s.store.item(id) else { return }
+    let idle = s.store.busy.is_none()
+    match move m {
+        .Close => s.review_panel = .None
+        .Open(target) => open(mut s, mut fx, move target)
+        .Edit(target, n) if idle => {
+            let .Some(note) = s.pending_note(id, n) else { return }
+            open(mut s, mut fx, move target)
+            s.edit_pending(id, note)
+            mrow.detail.focus_draft(mut s, fx, .Edit(id, n))
+        }
+        .Delete(n, after) if idle => {
+            let .Some(note) = s.pending_note(id, n) else { return }
+            let it = item.to_owned()
+            let _ = s.store.delete_draft(it, note)
+            mrow.landing.tagged(mut s, fx.window, move after, .Off)
+        }
+        .Check => if attach_review(mut s, id) {
+            s.review_panel = .None
+            s.set_ask_visible(true)
+            mrow.ask.return_to_composer(mut s)
+        }
+        .Submit(verdict) => if allowed(verdict, idle, said(s, item), s.store.is_mine(item)) && s.composing.is_none() {
+            s.submit_review(id, verdict)
+        }
+        _ => {}
+    }
+}
+
+pub fn summary_waits(app: mrow.App, item: data.MergeRequest) -> bool {
+    app.review_panel == .Some(item.id.clone()) || !app.draft_text(.Summary(item.id.clone())).is_empty()
+}
+
+priv fn keys(verdict: data.Verdict) -> ui.Mods {
+    ui.Mods { cmd: true, shift: verdict == .Approve, opt: verdict == .RequestChanges }
+}
+
+pub fn verdict_keys(mut v: ui.View<mrow.Msg>, window: u64) {
+    for verdict in data.VERDICTS {
+        v.on_key(.Enter, keys(verdict), .DetailOutbox(window, .Key(.Enter, keys(verdict))))
+    }
+    v.on_key(.Escape, ui.Mods {}, .DetailOutbox(window, .Close))
+}
+
+pub fn caps(verdict: data.Verdict, mac: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    if !mac { out.push("Ctrl") }
+    if verdict == .Approve { out.push(if mac { "⇧" } else { "Shift" }) }
+    if verdict == .RequestChanges { out.push(if mac { "⌥" } else { "Alt" }) }
+    if mac { out.push("⌘") }
+    out.push(if mac { "↩" } else { "Enter" })
+    out
+}
+
+priv fn hints(mut v: ui.View<mrow.Msg>, p: kit.Pal, mac: bool, mine: bool, width: f32) -> f32 {
+    let ty = kit.sans(12.0, kit.REGULAR)
+    let height = ty.line_height()
+    let left = width
+    let row = v.open_row("hints", ui.Box { gap: 4.0, align: .Center })
+    for verdict in data.VERDICTS {
+        if mine && verdict != .Comment { continue }
+        let shortcut = caps(verdict, mac)
+        let w = kit.keycaps_width(mut v, shortcut) + 5.0 + kit.width_of(mut v, verdict.title(), ty)
+        if left < width && w > left {
+            v.end(move row)
+            row = v.open_row("next-${verdict.event()}", ui.Box { gap: 4.0, align: .Center })
+            height += ty.line_height() + 14.0
+            left = width
+        }
+        v.row(verdict.event(), ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
+            v.decorative()
+            kit.keycaps(mut v, p, "keys", shortcut, false)
+            kit.line(mut v, "name", verdict.title(), ty, p.tertiary, .Hug)
+        }
+        left -= w + 4.0
+    }
+    v.end(move row)
+    height
+}
+
+priv fn verdicts(s: mrow.App, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, item: data.MergeRequest, mine: bool) {
+    let idle = s.store.busy.is_none()
+    let words = said(s, item)
+    let waits = if idle && !mine { s.store.approval_waits(item) ?? "" } else { "" }
+    buttons(mut v, at, idle, words, mine, waits) { mut v, verdict =>
+        if verdict == .Approve && !waits.is_empty() { mrow.detail.tip(mut v, s, at, waits) }
+        else {
+            let window = at.window
+            kit.tip(mut v, s.tips, verdict.title(), caps(verdict, s.mac_keys)) { move act => .Frame(window, .Tip(move act)) }
+        }
+    }
+}
+
+pub fn demo_buttons(mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
+    buttons(mut v, at, true, true, false, "") { mut _v, _verdict => }
+}
+
+priv fn buttons(mut v: ui.View<mrow.Msg>, at: mrow.detail.At, idle: bool, words: bool, mine: bool, waits: str,
+                tip: |mut ui.View<mrow.Msg>, data.Verdict| -> ()) {
+    kit.rule(mut v, at.p, "rule")
+    v.row("verdicts", ui.Box { gap: 8.0, pad: ui.Insets.all(12.0), justify: .End, align: .Center }) { mut v =>
+        for verdict in data.VERDICTS {
+            if mine && verdict != .Comment { continue }
+            let enabled = allowed(verdict, idle, words, mine)
+            let why = if enabled && verdict == .Approve { waits.clone() } else { "" }
+            let key = "verdict-${verdict.event()}"
+            let button = kit.ActionButton { title: verdict.title(), prominent: verdict == .Comment, enabled, why }
+            mrow.components.action_button(mut v, at.p, key, button, .DetailOutbox(at.window, .Submit(verdict)))
+            v.shared(key)
+            if enabled { tip(mut v, verdict) }
+        }
+    }
+}
+
+priv fn coverage_of(s: mrow.App, item: data.MergeRequest, files: [data.FileDiff]) -> Option<str> {
+    let hidden = mrow.detail.filter.current(s, item, files).hidden_count()
+    let unshown: u64 = 0
+    for f in files { if f.too_large || (f.diff.is_empty() && f.collapsed) { unshown += 1 } }
+    coverage(files.len(), s.store.viewed_count(files, item), hidden, unshown)
+}
+
+priv fn place(mut v: ui.View<mrow.Msg>, p: kit.Pal, e: Entry, width: f32, tipped: |mut ui.View<mrow.Msg>| -> ()) {
+    v.row("place", ui.Box { h: .Fixed(18.0), gap: 6.0, align: .Center }) { mut v =>
+        if e.path.is_some() {
+            kit.icon(mut v, "doc", kit.icons.DOC_ARROW, 11.0, p.secondary)
+            let ty = kit.mono(12.0, kit.REGULAR)
+            let mark = if e.stale { 18.0 + kit.width_of(mut v, "Line changed", kit.sans(12.0, kit.MEDIUM)) } else { 0.0 }
+            let room = std.num.max(1.0, width - 17.0 - mark)
+            let path = e.place()
+            let used = std.num.min(room, kit.width_of(mut v, path, ty))
+            kit.line(mut v, "path", path, ty, p.secondary, .Fixed(used))
+        } else { kit.line(mut v, "whole", "On the request", kit.sans(12.0, kit.MEDIUM), p.secondary, .Hug) }
+        if e.stale {
+            v.spacer("space", .Fill, .Fixed(1.0))
+            let style = v.style(ui.Style { bg: .Some(p.hover), radius: 5.0 })
+            v.row("changed", ui.Box { w: .Hug, h: .Fixed(18.0), pad: ui.Insets.xy(6.0, 0.0), style, align: .Center }) { mut v =>
+                kit.line(mut v, "mark", "Line changed", kit.sans(12.0, kit.MEDIUM), p.secondary, .Hug)
+            }
+            tipped(mut v)
+        }
+    }
+}
+
+pub fn entry_row(mut v: ui.View<mrow.Msg>, at: mrow.detail.At, e: Entry, width: f32, idle: bool, after: str, lines: u32, tipped: |mut ui.View<mrow.Msg>| -> ()) {
+    let p = at.p
+    let key = "outbox-${e.note}"
+    v.row("row-${e.note}", ui.Box { gap: 2.0, align: .Center, pad: ui.Insets { right: 6.0 } }) { mut v =>
+        let style = v.style(ui.Style { hover_bg: .Some(p.hover) })
+        v.col(key, ui.Box { gap: 3.0, pad: ui.Insets.xy(12.0, 9.0), style }) { mut v =>
+            v.shared(key)
+            kit.press_within(mut v, .DetailOutbox(at.window, .Open(e.target())), e.said(), 0u8, "")
+            place(mut v, p, e, width, tipped)
+            if lines == 1u32 { kit.line(mut v, "excerpt", e.excerpt, kit.sans(13.0, kit.REGULAR), p.text, .Fill) }
+            else { let _ = kit.para_clamped(mut v, "excerpt", e.excerpt, kit.sans(13.0, kit.REGULAR), p.text, width, lines) }
+        }
+        v.row("actions", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+            kit.chrome_button(mut v, p, "outbox-edit-${e.note}", kit.ChromeButton {
+                title: "Edit this comment", icon: .Some(kit.icons.PENCIL_SQUARE), icon_size: 13.0, enabled: idle
+            }, .DetailOutbox(at.window, .Edit(e.target(), e.note)))
+            kit.chrome_button(mut v, p, "outbox-delete-${e.note}", kit.ChromeButton {
+                title: "Delete from Review", icon: .Some(kit.icons.TRASH), icon_size: 13.0, enabled: idle
+            }, .DetailOutbox(at.window, .Delete(e.note, after.clone())))
+        }
+    }
+}
+
+priv fn list(app: mrow.App, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, rows: [Entry], width: f32, room: f32, summary: str, covered: Option<str>) {
+    let p = at.p
+    let words = std.num.max<f32>(1.0, width - 96.0)
+    let full: f32 = 0.0
+    for e in rows {
+        if full > 0.0 { full += 1.0 }
+        let laid = kit.lay(mut v, e.excerpt, [], kit.sans(13.0, kit.REGULAR), kit.Wrap { width: words, max_lines: 2u32 })
+        full += 39.0 + laid.height()
+        if full > room { break }
+    }
+    let height = std.num.max(LIST_MIN, std.num.min(room, full))
+    let style = v.style(ui.Style { border: .Some(p.line), border_w: 1.0, radius: 8.0, clip_children: true })
+    v.col("held", ui.Box { gap: 6.0 }) { mut v =>
+        v.col("inset", ui.Box { pad: ui.Insets { left: 10.0 }, gap: 6.0 }) { mut v =>
+            v.col("boxed", ui.Box { style, h: .Fixed(height) }) { mut v =>
+                v.scroll("review-outbox-scroll", ui.Box { h: .Fill }) { mut v =>
+                    v.col("review-outbox", ui.Box {}) { mut v =>
+                        v.name("Comments in your review")
+                        v.describe(0u8, "list")
+                        for i in 0..rows.len() {
+                            if i > 0 { kit.rule(mut v, p, "above-$i") }
+                            let after = if i+1 < rows.len() { "outbox-${rows[i+1].note}" }
+                                else if i > 0 { "outbox-${rows[i-1].note}" } else { summary.clone() }
+                            entry_row(mut v, at, rows[i], words, app.store.busy.is_none(), after, 2u32) { mut v =>
+                                mrow.detail.pointer_tip(mut v, app, at, "The line this was left on is no longer in the diff")
+                            }
+                        }
+                    }
+                }
+            }
+            if covered is .Some(text) { let _ = kit.para(mut v, "review-coverage", text, kit.sans(12.0, kit.REGULAR), p.secondary, width) }
+        }
+        let tip = if rows.len() == 1 { "Attach your pending comment to Ask. Nothing is sent." }
+            else { "Attach your ${rows.len()} pending comments to Ask. Nothing is sent." }
+        let wide = 40.0 + kit.width_of(mut v, "Check My Review", kit.sans(13.0, kit.MEDIUM).tabular())
+        v.row("check", ui.Box { w: .Hug }) { mut v =>
+            kit.chrome_button(mut v, p, "check-review", kit.ChromeButton { title: "Check My Review", style: .Text, says: tip.clone(), width: wide,
+                icon: .Some(kit.icons.SPARK), icon_size: 13.0 }, .DetailOutbox(at.window, .Check))
+            mrow.detail.tip(mut v, app, at, tip)
+        }
+    }
+}
+
+pub fn description(count: u64, mine: bool) -> str {
+    match count {
+        0 if mine => "Nothing pending. Your summary posts as a comment."
+        0 => "Nothing pending yet. Your summary and verdict post on their own."
+        1 => "1 pending comment posts with it."
+        _ => "$count pending comments post with it."
+    }
+}
+
+pub fn laid(mut app: mrow.App, window: u64, scene: ui.Scene<mrow.Msg>) -> bool {
+    let closing = app.landing is .Some(ask) && ask.window == window && ask.to is .Tag("review-button")
+    if app.review_panel.is_none() && !closing { return false }
+    let d: view ui.engine.Decl = scene.slab.v.decl
+    for i in 1..d.id.len() {
+        let parent = d.parent[i].to_u64()
+        if parent >= i || d.id[i] != d.id[parent].child("review-button") { continue }
+        let rect = scene.slab.laid.target[i]
+        if app.writing.anchors.lookup(window) == .Some(rect) { return false }
+        app.writing.anchors.insert(window, rect)
+        return true
+    }
+    false
+}
+
+pub fn panel(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, anchor: ui.Id) {
+    let .Some(item) = app.store.item(page.id) else { return }
+    if !mrow.detail.offers_review(app, item) { return }
+    let button = app.writing.anchors.lookup(at.window) ?? v.rect_of(anchor) ?? ui.Rect.new(v.width() - 38.0, 49.0, 30.0, kit.ACTION_HEIGHT)
+    let p = at.p
+    let room = v.height() - button.y - button.h
+    let mine = app.store.is_mine(item)
+    let files = mrow.detail.all_files(app, page)
+    let rows = entries(mrow.detail.threads_of(app, page), app.store.read_head(item), files, app.store.prefs.experimental_line_ranges)
+    let key = data.DraftKey.Summary(page.id.clone())
+    let note = app.store.review_note(item)
+    let width = std.num.min<f32>(WIDTH, v.width() - 16.0) - 28.0
+    let max_rows = summary_lines(.Some(room - (if note.is_some() { NOTE_ROOM } else { 0.0 })), !rows.is_empty())
+    let prompt = "Sum up your review, if you like. Markdown works."
+    let field = kit.EditorLook { label: prompt.clone(), placeholder: prompt, width, pad: 10.0, max_rows }
+    let look = kit.PanelLook { label: "Finish your review", width: WIDTH, max_h: MAX_HEIGHT, align: .End }
+    let compact = note.is_some() && room < 450.0 && !rows.is_empty()
+    kit.panel(mut v, p, "review-panel", kit.Panel { open: true, anchor: button }, look, mrow.Msg.DetailOutbox(at.window, .Close)) { mut v =>
+        mrow.paging.keys(at.window, mut v)
+        for verdict in data.VERDICTS { v.key(.Enter, keys(verdict), .DetailOutbox(at.window, .Key(.Enter, keys(verdict)))) }
+        let pad = ui.Insets { left: 4.0, ..ui.Insets.xy(14.0, if compact { 8.0 } else { 14.0 }) }
+        let gap: f32 = if compact { 4.0 } else { 10.0 }
+        v.col("body", ui.Box { pad, gap }) { mut v =>
+            let inset = ui.Box { pad: ui.Insets { left: 10.0 }, gap }
+            v.col("head", inset) { mut v =>
+                kit.line(mut v, "heading", "Finish your review", kit.sans(13.0, kit.SEMIBOLD), p.text, .Fill)
+                let _ = kit.para(mut v, "held-count", description(rows.len(), mine), kit.sans(12.0, kit.REGULAR), p.secondary, width)
+            }
+            if !rows.is_empty() {
+                let covered = coverage_of(app, item, files)
+                let field_height = kit.editor_height(mut v, kit.Editor.of(app.drafts.lookup(key) ?? ""), field)
+                let fixed = 59.25 + 55.0 + 40.0 + field_height + (if app.mac_keys || mine { 15.0 } else { 44.0 })
+                    + (if covered.is_some() { 55.0 } else { 34.0 }) + (if mine { 25.0 } else { 0.0 }) + (if note.is_some() { NOTE_ROOM } else { 0.0 })
+                list(app, mut v, at, rows, width, std.num.min(MAX_HEIGHT, room - 14.0) - fixed, mrow.detail.composer_key(key), covered)
+            }
+            v.col("tail", inset) { mut v =>
+                v.col("review-summary", ui.Box {}) { mut v => mrow.detail.editor(app, at.window, p, key, field, mut v) }
+                v.col("review-keys", ui.Box { gap: 14.0 }) { mut v => let _ = hints(mut v, p, app.mac_keys, mine, width) }
+                if mine {
+                    let _ = kit.para(mut v, "mine", "This ${item.forge.noun()} is yours, so you can only comment on it.", kit.sans(12.0, kit.REGULAR), p.tertiary, width)
+                }
+                if note is .Some(text) {
+                    v.row("review-note", ui.Box { gap: 8.0 }) { mut v =>
+                        kit.icon(mut v, "!", kit.icons.EXCLAIM_CIRCLE, 13.0, p.amber)
+                        let _ = kit.para(mut v, "why", text, kit.sans(12.0, kit.MEDIUM), p.text, width - 21.0)
+                    }
+                }
+            }
+        }
+        verdicts(app, mut v, at, item, mine)
+    }
+    if mrow.detail.approves(item, mine) && v.rect_of(mrow.detail.bar_id().child("approve")) is .Some(r) {
+        v.col("approve-over-panel", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }), pad: ui.Insets { left: r.x, top: r.y } }) { mut v =>
+            v.rect("press", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h) })
+            v.on_click(.Detail(at.window, .Approve))
+            v.decorative()
+        }
+    }
+}

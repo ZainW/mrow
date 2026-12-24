@@ -1,0 +1,253 @@
+namespace data
+
+@derive(Eq, Show)
+pub struct QueueSection {
+    pub title: str,
+    pub items: Vec<Place>,
+}
+
+@derive(Copy, Eq, Show)
+pub struct Listed {
+    pub item: Place,
+    pub mode: QueueMode,
+}
+
+@derive(Eq, Show)
+pub struct HeldItem {
+    pub item: Place,
+    pub snooze: data.snooze.Snooze,
+}
+
+pub const CAME_BACK: str = "Changes came in"
+
+priv fn list_date(store: Store, mode: QueueMode, m: MergeRequest) -> Date {
+    match mode {
+        .Done => m.finished_at(),
+        .ToReview => if store.came_back_at(m) is .Some(back) { back.at } else { m.requested_at },
+        _ => m.requested_at,
+    }
+}
+
+pub fn Store.items(store: Store, mode: QueueMode) -> Vec<Place> {
+    let items: Vec<Place> = match mode {
+        .Mine => mine_listed(store),
+        .Done => store.done_view(),
+        _ => store.open_view(),
+    }
+    let drafts: bool = store.prefs.show_drafts
+    if mode == .ToReview {
+        items.retain { p =>
+            let m: view MergeRequest = store.at(p)
+            store.turn_of(m).to_review() && (drafts || !m.draft) && !store.is_held(m)
+        }
+    }
+    if mode == .Reviewed { items.retain { p => store.turn_of(store.at(p)) == .Done } }
+    let oldest: bool = store.prefs.oldest_first
+    items.sort_by { (a: Place, b: Place) -> Ordering =>
+        let x: Date = list_date(store, mode, store.at(a))
+        let y: Date = list_date(store, mode, store.at(b))
+        if oldest { x.cmp(y) } else { y.cmp(x) }
+    }
+    items
+}
+
+pub fn Store.sections(store: Store, now: Date) -> Vec<QueueSection> {
+    let query: str = lowercase(trim(store.filter))
+    let back: Vec<QueueSection> = []
+    let sections: Vec<QueueSection> = []
+    for place in store.items(store.mode) {
+        let item: view MergeRequest = store.at(place)
+        if !passes(store, item, query) { continue }
+        if store.mode == .ToReview && store.turn_of(item) == .CameBack {
+            file_under(mut back, CAME_BACK, place)
+        } else {
+            file_under(mut sections, bucket(if store.mode == .Done { item.finished_at() } else { item.requested_at }, now, store.zone), place)
+        }
+    }
+    back.append_move(sections)
+    back
+}
+
+priv fn file_under(mut sections: Vec<QueueSection>, title: str, place: Place) {
+    for s in mut sections {
+        if s.title == title {
+            s.items.push(place)
+            return
+        }
+    }
+    sections.push(QueueSection { title: title.clone(), items: [place] })
+}
+
+priv fn passes(store: Store, item: MergeRequest, query: str) -> bool {
+    if !query.is_empty() && !request_matches(item, query) { return false }
+    if store.author_filter is .Some(a) { a == item.author.username } else { true }
+}
+
+pub fn Store.turn_of(store: Store, item: MergeRequest) -> data.turn.Turn { data.turn.Turn.of(item, store.moved_back.lookup(item.id)) }
+
+pub fn Store.came_back_at(store: Store, item: MergeRequest) -> Option<data.turn.CameBack> { data.turn.came_back(item, store.moved_back.lookup(item.id)) }
+
+pub fn Store.visible_items(store: Store, now: Date) -> Vec<Place> {
+    let items: Vec<Place> = []
+    if store.mode == .Mine {
+        for line in store.mine_lines(now) {
+            if line is .Item { item, .. } { items.push(item) }
+        }
+    } else {
+        for s in store.sections(now) { items.append_copy(s.items) }
+    }
+    if store.waiting_open { items.append_copy(store.waiting_items()) }
+    if store.snoozed_open {
+        for h in store.held_items(now) { items.push(h.item) }
+    }
+    items
+}
+
+pub fn Store.count(store: Store, mode: QueueMode, now: Date) -> u64 {
+    if mode != .Mine { return store.items(mode).len() }
+    let n: u64 = 0
+    for p in mine_listed(store) {
+        if store.status_of(store.at(p), now).standing.on_me() { n += 1 }
+    }
+    n
+}
+
+pub fn Store.authors(store: Store) -> Vec<Author> {
+    let out: Vec<Author> = []
+    for p in store.items(store.mode) {
+        let person: view Person = store.at(p).author
+        if out.find_index({ a => a.person.username == person.username }) is .Some(i) {
+            out[i].count += 1
+        } else {
+            out.push(Author { person: person.to_owned(), count: 1 })
+        }
+    }
+    out.sort_by { (a: Author, b: Author) -> Ordering => if a.count == b.count { a.person.name.cmp(b.person.name) } else { b.count.cmp(a.count) } }
+    out
+}
+
+pub fn Store.unread(store: Store, item: MergeRequest) -> bool { if store.is_mine(item) { store.has_news(item.id) } else { store.is_unread(item) } }
+
+pub fn Store.is_unread(store: Store, item: MergeRequest) -> bool {
+    if !item.is_open() { return false }
+    if store.last_seen.lookup(item.id) is .Some(seen) { item.updated_at.seconds().to_f64() > seen } else { true }
+}
+
+pub fn Store.listed_everywhere(store: Store) -> Vec<Listed> {
+    let found: Vec<Listed> = []
+    for forge in store.forges() {
+        let .Some(a) = store.account(forge) else { continue }
+        let known = Set.new<str>()
+        for index in 0..a.mine.len() {
+            if a.mine[index].is_open() {
+                let _ = known.insert(a.mine[index].id.clone())
+                found.push(Listed { item: Place { forge, shelf: .Mine, index }, mode: .Mine })
+            }
+        }
+        for index in 0..a.open.len() {
+            let m: view MergeRequest = a.open[index]
+            if known.contains(m.id) { continue }
+            let done: bool = store.turn_of(m) == .Done
+            if !done && m.draft && !store.prefs.show_drafts { continue }
+            let _ = known.insert(m.id.clone())
+            found.push(Listed { item: Place { forge, shelf: .Open, index }, mode: if done { .Reviewed } else { .ToReview } })
+        }
+        for index in 0..a.done.len() {
+            if known.insert(a.done[index].id.clone()) { found.push(Listed { item: Place { forge, shelf: .Done, index }, mode: .Done }) }
+        }
+    }
+    found
+}
+
+pub fn Store.filtering(store: Store) -> bool {
+    !is_blank(store.filter) || store.author_filter is .Some(_) || (store.mode == .Mine && store.mine_filter is .Some(_))
+}
+
+pub fn Store.waits(store: Store, item: MergeRequest) -> bool { item.is_open() && store.turn_of(item) == .Waiting }
+
+pub fn Store.waiting_items(store: Store) -> Vec<Place> {
+    if store.mode != .ToReview { return [] }
+    let query: str = lowercase(trim(store.filter))
+    let waiting: Vec<Place> = []
+    for p in store.open_view() {
+        let m: view MergeRequest = store.at(p)
+        if store.waits(m) && (store.prefs.show_drafts || !m.draft) && passes(store, m, query) { waiting.push(p) }
+    }
+    waiting.sort_by { (a: Place, b: Place) -> Ordering => reviewed_or_updated(store.at(b)).cmp(reviewed_or_updated(store.at(a))) }
+    waiting
+}
+
+priv fn reviewed_or_updated(m: MergeRequest) -> Date { m.my_review_at ?? m.updated_at }
+
+pub fn Store.held_items(store: Store, now: Date) -> Vec<HeldItem> {
+    if store.mode is .Reviewed | .Done { return [] }
+    let mine: bool = store.mode == .Mine
+    let query: str = lowercase(trim(store.filter))
+    let held: Vec<HeldItem> = []
+    for p in if mine { store.mine_view() } else { store.open_view() } {
+        let m: view MergeRequest = store.at(p)
+        let .Some(snooze) = store.holds.lookup(m.id) else { continue }
+        let listed: bool = if mine { m.is_open() } else { store.turn_of(m).to_review() && (store.prefs.show_drafts || !m.draft) }
+        if !listed || !passes(store, m, query) { continue }
+        if mine && store.mine_filter is .Some(f) && store.status_of(m, now).standing.group() != f { continue }
+        held.push(HeldItem { item: p, snooze })
+    }
+    held.sort_by { (a: HeldItem, b: HeldItem) -> Ordering =>
+        let x: (u64, i64) = hold_order(a.snooze)
+        let y: (u64, i64) = hold_order(b.snooze)
+        if x.0 == y.0 { x.1.cmp(y.1) } else { x.0.cmp(y.0) }
+    }
+    held
+}
+
+priv fn hold_order(s: data.snooze.Snooze) -> (u64, i64) {
+    match s.hold {
+        .Time(at) => (0, at.seconds()),
+        .Change => (1, -s.since.seconds()),
+        .Mute => (2, -s.since.seconds()),
+    }
+}
+
+pub fn request_matches(item: MergeRequest, query: str) -> bool {
+    let hay: Vec<str> = [
+        lowercase(item.title),
+        lowercase(item.full_reference()),
+        lowercase(item.author.name),
+        lowercase(item.author.username),
+        lowercase(item.source_branch),
+    ]
+    if item.requested_by is .Some(p) { hay.push(lowercase(p.name)) }
+    for l in item.labels { hay.push(lowercase(l.title)) }
+    for word in query.split(" ") {
+        if word.is_empty() { continue }
+        let found: bool = false
+        for h in hay { found = found || h.contains(word) }
+        if !found { return false }
+    }
+    true
+}
+
+pub fn bucket(date: Date, now: Date, zone: time.TimeZone) -> str {
+    let days: i64 = now.local_day(zone) - date.local_day(zone)
+    if days == 0 { return "Today" }
+    if days == 1 { return "Yesterday" }
+    if days < 7 { return "This week" }
+    if days < 30 { "This month" } else { "Older" }
+}
+
+/// "now", "5 minutes ago", "2 weeks ago", "7 years ago", as Foundation's named relative style.
+pub fn relative(date: Date, now: Date) -> str {
+    let secs: i64 = now.seconds_since(date)
+    if secs < 60 { return "now" }
+    if secs < 3_600 { return ago(secs / 60, "minute") }
+    if secs < 86_400 { return ago(secs / 3_600, "hour") }
+    if secs < 172_800 { return "yesterday" }
+    if secs < 604_800 { return ago(secs / 86_400, "day") }
+    if secs < 2_592_000 { return last_or_ago(secs / 604_800, "week") }
+    if secs < 31_536_000 { return last_or_ago(secs / 2_592_000, "month") }
+    last_or_ago(secs / 31_536_000, "year")
+}
+
+priv fn ago(n: i64, name: str) -> str { if n == 1 { "1 $name ago" } else { "$n ${name}s ago" } }
+
+priv fn last_or_ago(n: i64, name: str) -> str { if n == 1 { "last $name" } else { ago(n, name) } }

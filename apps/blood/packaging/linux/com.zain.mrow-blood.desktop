@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Mrow (Blood)
+Comment=A review queue for GitLab and GitHub
+Exec=mrow-blood
+Icon=com.zain.mrow-blood
+Terminal=false
+Categories=Development;
+StartupWMClass=com.zain.mrow-blood

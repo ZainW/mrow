@@ -1,0 +1,193 @@
+namespace diagrams
+
+priv fn hover_scene(src: str) -> Scene fails { Error } {
+    let paint = Style.light()
+    paint.hover_color = .Some(Color { r:0.9,g:0.2,b:0.5 })
+    layout(parse(src)?,paint,fixed)?
+}
+
+priv fn hover_label(s: Scene, text: str) -> u64 fails { NotFound } {
+    for i in 0..s.labels.len() {
+        if s.labels[i].text == text { return i }
+    }
+    fail NotFound {}
+}
+
+test "a node lights its edges labels" {
+    let s = hover_scene("flowchart TD\n  A -->|go| B")?
+    let go = hover_label(s,"go")?
+    for node in ["hover:n:A","hover:n:B"] {
+        let found = for h in s.hovers {
+            if h.key == node {
+                assert h.labels == [go]
+                break true
+            }
+        } else { false }
+        assert found
+    }
+}
+
+test "a node lights its edges labels in a state diagram" {
+    let s = hover_scene("stateDiagram-v2\n  Idle --> Busy : start")?
+    let start = hover_label(s,"start")?
+    for h in s.hovers {
+        if h.key.starts_with("hover:n:") { assert h.labels == [start] }
+    }
+}
+
+test "an edge lights itself and its label and nodes win" {
+    let s = hover_scene("stateDiagram-v2\n  Idle --> Busy : start\n  Busy --> Done")?
+    let start = hover_label(s,"start")?
+    let first: u64 = 0
+    let second: u64 = 0
+    let thin = std.f32.MAX
+    for h in s.hovers {
+        if !h.key.starts_with("hover:e:") { continue }
+        if h.key.starts_with("hover:e:Idle>Busy.") {
+            first += 1
+            assert h.labels == [start]
+            thin = thin.min(h.size.width.min(h.size.height))
+        }
+        if h.key.starts_with("hover:e:Busy>Done.") {
+            second += 1
+            assert h.labels.is_empty()
+        }
+        assert h.size.width >= 4.0 && h.size.height >= 4.0
+        assert h.at.x.is_finite() && h.at.y.is_finite()
+        assert h.size.width.is_finite() && h.size.height.is_finite()
+        for n in s.hovers {
+            if !n.key.starts_with("hover:n:") { continue }
+            let overlap = n.at.x < h.at.x+h.size.width && h.at.x < n.at.x+n.size.width
+                && n.at.y < h.at.y+h.size.height && h.at.y < n.at.y+n.size.height
+            assert !overlap
+        }
+    }
+    assert first >= 2 && second > 0
+    assert thin >= 2.0*EDGE_SLOP-0.5
+}
+
+test "a label lights itself and its edge" {
+    let s = hover_scene("flowchart LR\n  A -->|go on| B\n  B --> C")?
+    let go = hover_label(s,"go on")?
+    let l: view Label = s.labels[go]
+    let p = pt(l.at.x+l.size.width/2.0,l.at.y+l.size.height/2.0)
+    let found = false
+    for h in s.hovers {
+        if p.x >= h.at.x && p.x <= h.at.x+h.size.width && p.y >= h.at.y && p.y <= h.at.y+h.size.height {
+            found = true
+            assert h.key.starts_with("hover:e:A>B.") && h.labels == [go]
+        }
+    }
+    assert found
+}
+
+test "an unlit edges label stays unlit" {
+    let s = hover_scene("flowchart TD\n  A -->|go| B\n  C -->|stay| D")?
+    let go = hover_label(s,"go")?
+    let stay = hover_label(s,"stay")?
+    for h in s.hovers {
+        if h.key.starts_with("hover:n:A") || h.key.starts_with("hover:n:B") || h.key.starts_with("hover:e:A>B.") {
+            assert h.labels == [go] && !h.labels.contains(stay)
+        }
+        assert !(h.labels.contains(go) && h.labels.contains(stay))
+    }
+}
+
+test "off draws no hover groups" {
+    let paint = Style.light()
+    paint.hover = .Off
+    let s = layout(parse("flowchart TD\n  A -->|go| B")?,paint,fixed)?
+    assert s.hovers.is_empty()
+}
+
+test "hover groups are keyed by the piece they light" {
+    let s = hover_scene("flowchart TD\n  A -->|go| B\n  B --> C\n")?
+    let found_label = false
+    for h in s.hovers {
+        assert h.key.starts_with("hover:")
+        if h.key == "hover:e:A>B.t" { found_label = true }
+        let end = if h.key.starts_with("hover:e:") { h.key.rfind(".")? } else { h.key.len() }
+        let piece: view str = h.key[6..end]
+        let found = for part in s.parts {
+            if part.key == piece { break true }
+        } else { false }
+        assert found
+        if piece.starts_with("e:") && !h.labels.is_empty() {
+            assert s.labels[h.labels[0]].key == "$piece.t0"
+        }
+    }
+    assert found_label
+}
+
+test "line hits cover a bend and stay bounded" {
+    let hits = line_hits([pt(0.0,0.0),pt(0.0,100.0),pt(100.0,100.0)],EDGE_SLOP)
+    assert hits.len() == 2
+    let wiggle: Vec<Point> = []
+    for i in 0..400 { wiggle.push(pt(i.to_f32()*3.0,if i%2 == 0 { 0.0 } else { 30.0 })) }
+    assert line_hits(wiggle,EDGE_SLOP).len() <= 16
+    let cut = cut_away([HitBox { x:0.0,y:0.0,w:16.0,h:100.0 }],[HitBox { x:-10.0,y:80.0,w:40.0,h:40.0 }])
+    assert cut.len() == 1
+    assert cut[0].x == 0.0 && cut[0].y == 0.0 && cut[0].w == 16.0 && cut[0].h == 80.0
+    assert cut_away([HitBox { x:0.0,y:0.0,w:16.0,h:16.0 }],[HitBox { x:-10.0,y:-10.0,w:40.0,h:40.0 }]).is_empty()
+}
+
+test "the last equally large side wins a hit box cut" {
+    let hits = cut_away([HitBox { x:0.0,y:0.0,w:20.0,h:20.0 }],[HitBox { x:5.0,y:5.0,w:10.0,h:10.0 }])
+    assert hits.len() == 1
+    assert hits[0].x == 0.0 && hits[0].y == 15.0 && hits[0].w == 20.0 && hits[0].h == 5.0
+}
+
+test "neighbours add each connected outline once after the lit paths" {
+    let paint = Style.light()
+    let lit = paint.palette.text
+    let line = paint.palette.line
+    let c = Canvas { hover:.Some((.Neighbours,lit)) }
+    c.region(2,rounded_rect(100.0,0.0,120.0,20.0,0.0))
+    c.region(0,rounded_rect(0.0,0.0,20.0,20.0,0.0))
+    c.part(.Some(.Key(.Edge,"parallel")))
+    for i in 0..2 {
+        let y = 6.0+8.0*i.to_f32()
+        let start = c.ops.len()
+        c.stroke([pt(20.0,y),pt(100.0,y)],false,1.0,line)
+        c.trace(0,2,start,line,.None)
+    }
+    let spots = c.hovers(pt(-5.0,-7.0),1.0)
+    assert spots.len() == 4
+    assert spots[0].key == "hover:e:parallel.0"
+    assert spots[1].key == "hover:e:parallel~1.0"
+    assert spots[0].at.x == 26.0 && spots[0].size.width == 80.0
+    assert spots[2].key == "hover:n:#0" && spots[3].key == "hover:n:#2"
+    for j in 2..4 {
+        let paths: view Vec<Path> = spots[j].paths
+        assert paths.len() == 4
+        assert paths[0].width == 1.5 && !paths[0].closed
+        assert paths[0].points[0].x == 26.0 && paths[0].points[0].y == 14.0
+        assert paths[1].points[0].y == 22.0
+        assert paths[2].closed && paths[2].points[0].x == 6.0
+        assert paths[3].closed && paths[3].points[0].x == 106.0
+    }
+}
+
+test "the line budget never drops the label or doubles a loop" {
+    let paint = Style.dark()
+    let c = Canvas { hover:.Some((.Edges,paint.palette.text)) }
+    c.region(0,rounded_rect(0.0,0.0,20.0,20.0,0.0))
+    let line = paint.palette.line
+    for i in 0..1201 {
+        let start = c.ops.len()
+        c.stroke([pt(20.0,10.0),pt(60.0,10.0)],false,1.0,line)
+        let label: Option<(u64,Rect,Color)> = if i == 1200 {
+            .Some((0,rect(32.0,5.0,48.0,15.0),paint.palette.surface))
+        } else { .None }
+        c.trace(0,0,start,line,label)
+    }
+    let spots = c.hovers(pt(0.0,0.0),0.0)
+    assert spots.len() == 1202
+    assert spots[1199].key == "hover:e:#1199.0"
+    assert spots[1200].key == "hover:e:#1200.t"
+    assert spots[1200].paths.len() == 4 && spots[1200].paths[2].color.a == 0.14
+    assert spots[1200].paths[1].fill && !spots[1200].paths[1].closed
+    assert spots[1200].paths[2].fill && !spots[1200].paths[2].closed
+    assert !spots[1200].paths[3].fill && spots[1200].paths[3].closed
+    assert spots[1201].paths.len() == 1204 && spots[1201].labels == [0]
+}

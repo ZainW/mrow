@@ -1,0 +1,35 @@
+namespace kit.tests
+
+fn cells(s: str) -> f32 { s.len().to_f32() * kit.code.CELL }
+
+test "an operator of two characters or more is one word" {
+    let line = "    pub async fn run(&mut self, out: &mut Writer) -> Result<()> {"
+    let arrow = line.find("->")?
+    assert kit.code.operators(line) == [kit.Range { from: arrow, to: arrow + 2 }]
+    assert kit.code.operators("for i in 0..=n") == [kit.Range { from: 10, to: 13 }]
+    assert kit.code.operators("self.rows(.5)").is_empty()
+}
+
+test "a line that goes on is set in and takes its operator whole" {
+    let line = "    pub async fn run(&mut self, out: &mut Writer) -> Result<()> {"
+    let arrow = line.find("->")?
+    let s = kit.code.set(line, cells(line[0..arrow + 1]) + 1.0, kit.code.Setting {}) { said => cells(said) }
+    assert s.rows == [kit.code.Row { from: 0, to: arrow }, kit.code.Row { from: arrow, to: line.len() }]
+    assert s.height() == 2.0 * kit.code.LEADING
+    assert s.x_at(1, arrow) == 14.0 && s.x_at(0, 4) == cells("    ")
+    assert s.byte_at(line, 14.5, kit.code.LEADING + 9.0) == arrow
+    assert s.byte_at(line, 14.5 + kit.code.CELL, kit.code.LEADING + 9.0) == arrow + 1
+    assert s.byte_at(line, 0.0, kit.code.LEADING + 9.0) == arrow
+    assert kit.code.set(line, cells(line) + 1.0, kit.code.Setting {}) { said => cells(said) }.rows.len() == 1
+}
+
+test "a place on a line is a byte of what's written, past a tab's columns and a letter of several bytes" {
+    let tabbed = "\tlet x = a.b(c);"
+    let s = kit.code.set(tabbed, 2000.0, kit.code.Setting {}) { said => cells(said) }
+    assert s.byte_at(tabbed, 0.0, 9.0) == 0
+    assert s.byte_at(tabbed, 4.0 * kit.code.CELL + 0.5, 9.0) == 1
+    assert s.byte_at(tabbed, 5.0 * kit.code.CELL + 0.5, 9.0) == 2
+    let wide = "é = sum(b)"
+    let w = kit.code.set(wide, 2000.0, kit.code.Setting {}) { said => cells(said) }
+    assert w.byte_at(wide, kit.code.CELL + 0.5, 9.0) == 2 && w.byte_at(wide, 4000.0, 9.0) == wide.len()
+}

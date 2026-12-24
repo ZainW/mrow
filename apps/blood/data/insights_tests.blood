@@ -1,0 +1,380 @@
+namespace data.insights
+
+priv fn now() -> data.Date { data.Date.from_seconds(1_797_411_600) }
+
+priv fn zone() -> time.TimeZone { time.TimeZone.fixed(3600, "CET") }
+
+priv fn hours_ago(hours: i64) -> data.Date { now().plus(-hours * data.HOUR_MS) }
+
+const NOUN: str = "merge request"
+const MAYA: (str, str) = ("maya.lind", "Maya Lindqvist")
+const DEV: (str, str) = ("dev.k", "Devika Rao")
+const SAM: (str, str) = ("sam", "Samuel Achterberg")
+const ZED: (str, str) = ("zed", "Zed Young")
+
+priv fn request(forge: data.Forge, iid: str, author: (str, str)) -> data.MergeRequest {
+    let m = data.samples.request(iid)
+    m.forge = forge
+    m.author = data.Person.new(author.0, author.1)
+    m.created_at = now()
+    m.updated_at = now()
+    m.requested_at = now()
+    m.first_requested_at = now()
+    m
+}
+
+priv fn queue(authors: [(str, str)]) -> Vec<data.MergeRequest> {
+    let out: Vec<data.MergeRequest> = []
+    for i in 0..authors.len() { out.push(request(.Gitlab, "$i", authors[i].clone())) }
+    out
+}
+
+priv fn asked(items: [data.MergeRequest]) -> Vec<Asked> from { items } {
+    let out: Vec<Asked> = []
+    for i in 0..items.len() { out.push(Asked { item: items[i], since: items[i].requested_at }) }
+    out
+}
+
+priv fn waits(hours: [i64]) -> Ages {
+    let items: Vec<data.MergeRequest> = []
+    for _ in hours { items.push(request(.Gitlab, "1", MAYA)) }
+    let all = asked(items)
+    for i in 0..hours.len() { all[i].since = hours_ago(hours[i]) }
+    ages(all, now(), zone())
+}
+
+priv fn who(people: [(str, str)], most: u64) -> Authors {
+    let items = queue(people)
+    authors(asked(items), most)
+}
+
+priv fn listed(a: Authors) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in a.top { out.push("${x.person.name} ${x.count}") }
+    out
+}
+
+priv fn december(day: i64) -> i64 { now().local_day(zone()) - 16 + day }
+
+priv fn days(hours: [i64]) -> Pace {
+    let reviews: Vec<data.Date> = []
+    for h in hours { reviews.push(hours_ago(h)) }
+    pace(reviews, 14, now(), zone()) ?? Pace { days: [] }
+}
+
+test "a wait is bucketed by calendar days at each edge" {
+    let edges: [(i64, Age); 10] =
+        [(-1, .Today), (0, .Today), (1, .Recent), (2, .Recent), (3, .Days), (6, .Days), (7, .Week), (13, .Week), (14, .Older), (400, .Older)]
+    for (days, age) in edges { assert Age.of(days) == age }
+    let stale: [bool; 5] = [false, false, true, true, true]
+    for i in 0..5 { assert AGES[i].stale() == stale[i] }
+}
+
+test "days turn over at local midnight not after 24 hours" {
+    let read = waits([9, 11, 34, 58, 59, 14 * 24])
+    assert read.counts == [1, 3, 1, 0, 1]
+    assert read.total() == 6
+    assert read.stale() == 2
+}
+
+test "the time zone of the clock decides the day" {
+    let items = queue([MAYA])
+    let since = data.Date.parse("2026-12-15T23:30:00Z").get()?
+    let all: Vec<Asked> = [Asked { item: items[0], since }]
+    assert ages(all, now(), zone()).counts == [1, 0, 0, 0, 0]
+    assert ages(all, now(), time.TimeZone.utc()).counts == [0, 1, 0, 0, 0]
+}
+
+test "a request dated ahead of the clock counts as today" { assert waits([-30]).counts == [1, 0, 0, 0, 0] }
+
+test "an empty queue reads as nothing and has no headline" {
+    let read = ages([], now(), zone())
+    assert read.total() == 0 && read.stale() == 0 && read.guessed == 0
+    assert read.headline(NOUN) is .None
+    let nobody = authors([], 6)
+    assert nobody.top.is_empty() && nobody.people == 0 && nobody.requests == 0 && nobody.leader() is .None
+    assert nobody.rest() == Rest { people: 0, requests: 0 }
+    assert nobody.headline(NOUN) is .None
+    let mine = standings([])
+    assert mine.total() == 0 && mine.on_me() == 0
+    assert mine.headline(NOUN) is .None
+    let quiet = days([])
+    assert quiet.days.len() == 14 && quiet.total() == 0 && quiet.busiest() is .None
+    assert quiet.headline(NOUN) is .None
+}
+
+test "the age headline says how many have waited three days" {
+    let day: i64 = 24
+    let cases: [(Vec<i64>, str); 8] = [
+        ([1], "The one merge request waiting on you came in today."),
+        ([day], "The one merge request waiting on you came in within the last two days."),
+        ([5 * day], "The one merge request waiting on you has waited three days or more."),
+        ([1, 2], "All two merge requests waiting on you came in today."),
+        ([1, day, 2 * day], "All three merge requests waiting on you came in within the last two days."),
+        ([4 * day, 9 * day], "All two merge requests waiting on you have waited three days or more."),
+        ([1, day, 4 * day], "One of the three merge requests waiting on you has waited three days or more."),
+        ([1, 1, day, day, 2 * day, 3 * day, 5 * day, 8 * day, 20 * day], "Four of the nine merge requests waiting on you have waited three days or more."),
+    ]
+    for (hours, said) in cases { assert waits(hours).headline(NOUN) == .Some(said.clone()) }
+    for old in [10u64, 5] {
+        let hours: Vec<i64> = []
+        for i in 0u64..12 { hours.push(if i < old { 4 * day } else { 1 }) }
+        assert waits(hours).headline("pull request") == .Some("$old of the 12 pull requests waiting on you have waited three days or more.")
+    }
+}
+
+test "a wait with no request date is counted as a guess unless it came back" {
+    let items = queue([MAYA, DEV, SAM])
+    items[0].requested_at_is_guess = true
+    items[1].requested_at_is_guess = true
+    let all = asked(items)
+    all[1].since = hours_ago(-1)
+    assert ages(all, now(), zone()).guessed == 1
+}
+
+test "authors are counted most first and ties go by name" {
+    let people: Vec<(str, str)> = [SAM, MAYA, DEV, MAYA, SAM, ("zed", "adam Young")]
+    let all = who(people, 6)
+    let want: Vec<str> = ["Maya Lindqvist 2", "Samuel Achterberg 2", "adam Young 1", "Devika Rao 1"]
+    assert listed(all) == want
+    assert all.people == 4 && all.requests == 6 && all.rest() == Rest { people: 0, requests: 0 }
+    assert all.leader() is .None
+    assert who([MAYA, MAYA], 6).leader() is .None
+    let cut = who(people, 1)
+    assert cut.top.len() == 1 && cut.runner_up == 2 && cut.leader() is .None
+    assert cut.headline(NOUN) == .Some("Nobody has more than two merge requests waiting on you.")
+}
+
+test "the cut keeps the most and says what it left out" {
+    let people: Vec<(str, str)> = [SAM, MAYA, DEV, MAYA, SAM, ZED, MAYA]
+    let two = who(people, 2)
+    let want: Vec<str> = ["Maya Lindqvist 3", "Samuel Achterberg 2"]
+    assert listed(two) == want
+    assert two.people == 4 && two.requests == 7
+    assert two.leader() is .Some(a) && a.first_name() == "Maya"
+    assert two.rest() == Rest { people: 2, requests: 2 }
+    assert two.rest_line() == .Some("Two more people have two between them.")
+    assert who(people, 3).rest_line() == .Some("One more person has one.")
+    assert who(people, 4).rest_line() is .None
+}
+
+test "the same username on two forges is two people" {
+    let items: Vec<data.MergeRequest> = [
+        request(.Gitlab, "1", ("robin", "Robin Okafor")),
+        request(.Github, "1", ("robin", "Robin O.")),
+        request(.Github, "2", ("robin", "Robin O.")),
+        request(.Gitlab, "2", MAYA),
+    ]
+    let all = authors(asked(items), 6)
+    let want: Vec<str> = ["Robin O. 2", "Maya Lindqvist 1", "Robin Okafor 1"]
+    assert listed(all) == want
+    assert all.top[0].forge == .Github && all.top[2].forge == .Gitlab
+    assert all.people == 3
+    assert ages(asked(items), now(), zone()).counts == [4, 0, 0, 0, 0]
+}
+
+test "the author headline names a leader a pair or a crowd" {
+    let cases: [(Vec<(str, str)>, u64, str); 6] = [
+        ([MAYA, MAYA], 6, "Everything waiting on you is from Maya Lindqvist."),
+        ([MAYA, DEV, SAM], 6, "Each of the three merge requests waiting on you is from a different person."),
+        ([MAYA, DEV, MAYA, MAYA], 6, "Maya Lindqvist has the most waiting on you: three merge requests."),
+        ([MAYA, DEV, MAYA, DEV, SAM], 6, "Devika Rao and Maya Lindqvist each have two merge requests waiting on you."),
+        ([MAYA, DEV, MAYA, DEV, SAM, SAM, ZED], 6, "Three people each have two merge requests waiting on you."),
+        ([MAYA, DEV, MAYA, DEV, SAM, SAM, ZED], 2, "Nobody has more than two merge requests waiting on you."),
+    ]
+    for (people, most, said) in cases { assert who(people, most).headline(NOUN) == .Some(said.clone()) }
+}
+
+test "standings keep the lists order and leave out empty ones" {
+    let mine = standings([.Waiting, .Draft, .Ready, .Waiting, .NeedsYou, .Quiet, .Waiting])
+    let want: Vec<StandingCount> = [
+        StandingCount { standing: .Ready, count: 1 },
+        StandingCount { standing: .NeedsYou, count: 1 },
+        StandingCount { standing: .Quiet, count: 1 },
+        StandingCount { standing: .Waiting, count: 3 },
+        StandingCount { standing: .Draft, count: 1 },
+    ]
+    assert mine.counts == want
+    assert mine.total() == 7 && mine.on_me() == 2
+    assert mine.headline(NOUN) == .Some("Two of your seven open merge requests are your move.")
+}
+
+test "the standing headline agrees in number" {
+    let cases: [(Vec<data.mine.Standing>, str); 6] = [
+        ([.Held], "Your one open pull request is waiting on someone else."),
+        ([.Ready], "Your one open pull request is your move."),
+        ([.Waiting, .Draft], "None of your two open pull requests is your move."),
+        ([.Ready, .NeedsYou, .Ready], "All three of your open pull requests are your move."),
+        ([.Ready, .Waiting, .Draft], "One of your three open pull requests is your move."),
+        ([.Waiting, .Waiting, .Waiting, .Waiting, .Waiting, .Waiting, .Waiting, .Waiting, .Waiting, .Ready, .NeedsYou, .Ready, .Ready], "4 of your 13 open pull requests are your move."),
+    ]
+    for (all, said) in cases { assert standings(all).headline("pull request") == .Some(said.clone()) }
+}
+
+test "the pace covers the window ending on the day it was loaded" {
+    let read = days([1, 9, 20, 13 * 24, 14 * 24])
+    assert read.days.len() == 14
+    assert read.days[0] == Day { day: december(3), count: 1 }
+    assert read.days[12] == Day { day: december(15), count: 1 }
+    assert read.days[13] == Day { day: december(16), count: 2 }
+    assert read.total() == 4
+    assert read.busiest() == .Some(Day { day: december(16), count: 2 })
+    assert read.headline(NOUN) == .Some("You reviewed four merge requests in the last 14 days, two of them on 16 December.")
+}
+
+test "a review after the load or in another zones day is placed by the clock given" {
+    let late = data.Date.parse("2026-12-15T23:30:00Z").get()?
+    let ahead = hours_ago(-48)
+    let local = pace([late, ahead], 7, now(), zone()).get()?
+    assert local.days[6].count == 1
+    assert local.total() == 1
+    let utc = pace([late, ahead], 7, now(), time.TimeZone.utc()).get()?
+    assert utc.days[5].count == 1 && utc.days[6].count == 0
+}
+
+test "a window under a week draws no pace" {
+    assert pace([hours_ago(1)], 6, now(), zone()) is .None
+    assert pace([hours_ago(1)], 0, now(), zone()) is .None
+    assert pace([hours_ago(1)], 7, now(), zone()).get()?.days.len() == 7
+}
+
+test "the pace headline names a day only when one stands out" {
+    let spread: Vec<i64> = []
+    for i in 0i64..10 { spread.push(1 + 24 * (i % 8)) }
+    spread.push(2)
+    let cases: [(Vec<i64>, str); 6] = [
+        ([1], "You reviewed one merge request in the last 14 days."),
+        ([1, 30, 60], "You reviewed three merge requests in the last 14 days."),
+        ([1, 2, 30, 31], "You reviewed four merge requests in the last 14 days."),
+        ([1, 2, 3], "You reviewed three merge requests in the last 14 days."),
+        ([1, 30, 31, 32], "You reviewed four merge requests in the last 14 days, three of them on 15 December."),
+        (spread, "You reviewed 11 merge requests in the last 14 days, 3 of them on 16 December."),
+    ]
+    for (hours, said) in cases { assert days(hours).headline(NOUN) == .Some(said.clone()) }
+}
+
+test "what a chart sets apart is what its headline counts" {
+    let day: i64 = 24
+    let none: Vec<u64> = []
+    let first: Vec<u64> = [0]
+    let read = waits([1, 1, day, day, 2 * day, 3 * day, 5 * day, 8 * day, 20 * day])
+    assert read.headline(NOUN) == .Some("Four of the nine merge requests waiting on you have waited three days or more.")
+    let bars: Vec<u64> = [2, 3, 4]
+    assert read.marks() == bars
+    assert read.counts[2] + read.counts[3] + read.counts[4] == 4
+    let one: Vec<u64> = [2]
+    assert waits([1, day, 4 * day]).marks() == one
+    assert waits([1, day, 2 * day]).marks() == none
+
+    assert who([MAYA, MAYA], 6).marks() == first
+    assert who([MAYA, DEV, MAYA, MAYA], 6).marks() == first
+    assert who([MAYA, DEV, SAM], 6).marks() == none
+    assert who([MAYA, DEV, MAYA, DEV, SAM], 6).marks() == none
+    assert who([MAYA, DEV, MAYA, DEV, SAM, SAM], 2).marks() == none
+    assert who([], 6).marks() == none
+
+    let mine = standings([.Waiting, .Draft, .Ready, .Waiting, .NeedsYou, .Quiet, .Ready])
+    assert mine.headline(NOUN) == .Some("Three of your seven open merge requests are your move.")
+    let moves: Vec<u64> = [0, 1]
+    assert mine.marks() == moves
+    assert mine.counts[0].count + mine.counts[1].count == 3
+    assert standings([.Waiting, .Draft]).marks() == none
+
+    let named = days([1, 30, 31, 32])
+    assert named.headline(NOUN).get()?.ends_with("three of them on 15 December.")
+    let marks = named.marks()
+    assert marks.len() == 1 && named.days[marks[0]] == Day { day: december(15), count: 3 }
+    let unnamed: [Vec<i64>; 4] = [[1], [1, 30, 60], [1, 2, 30, 31], [1, 2, 3]]
+    for hours in unnamed { assert days(hours).marks() == none }
+}
+
+test "a count axis ends on a whole step" {
+    let cases: [(u64, u64); 14] =
+        [(0, 3), (1, 3), (3, 3), (4, 4), (5, 6), (7, 8), (8, 8), (9, 10), (17, 20), (21, 30), (40, 40), (41, 60), (99, 100), (400, 400)]
+    for (most, top) in cases { assert axis_top(most) == top }
+}
+
+const PEOPLE: [(str, str); 8] = [
+    ("maya.lind", "Maya Lindqvist"),
+    ("dev.k", "Devika Rao"),
+    ("sam", "Samuel Achterberg"),
+    ("zed", "adam Young"),
+    ("orn", "Ørn Åsland"),
+    ("eli", "élodie Petit"),
+    ("mono", "Cher"),
+    ("dev.k2", "devika rao"),
+]
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Said {
+    now: i64,
+    offset: i32,
+    noun: str,
+    most: u64,
+    asked: Vec<Vec<i64>>,
+    standings: Vec<u64>,
+    window: i64,
+    reviews: Vec<i64>,
+    counts: Vec<u64>,
+    guessed: u64,
+    age: Option<str>,
+    age_marks: Vec<u64>,
+    top: Vec<str>,
+    who: Option<str>,
+    rest: Option<str>,
+    who_marks: Vec<u64>,
+    mine: Option<str>,
+    mine_marks: Vec<u64>,
+    days: Option<Vec<u64>>,
+    pace: Option<str>,
+    pace_marks: Vec<u64>,
+    axis: u64,
+}
+
+test "every reading says what the rust app says" {
+    provide { std.sys.SystemFs } {
+        let n: u64 = 0
+        for line in data.list_samples.asked_rust("insights")? {
+            let c: Said = std.json.decode(line)?
+            let at = data.Date.from_seconds(c.now)
+            let zone = time.TimeZone.fixed(c.offset, "X")
+            let items: Vec<data.MergeRequest> = []
+            for row in c.asked {
+                let m = request(if row[1] == 1 { .Github } else { .Gitlab }, "1", PEOPLE[row[0].to_u64()].clone())
+                let since = at.plus(-row[2] * data.MINUTE_MS)
+                m.requested_at = if row[4] == 1 { since.plus(-9 * data.HOUR_MS) } else { since }
+                m.requested_at_is_guess = row[3] == 1
+                items.push(m)
+            }
+            let all = asked(items)
+            for i in 0..all.len() { all[i].since = at.plus(-c.asked[i][2] * data.MINUTE_MS) }
+            let old = ages(all, at, zone)
+            for i in 0..5 { assert old.counts[i] == c.counts[i] }
+            assert old.guessed == c.guessed && old.headline(c.noun) == c.age && old.marks() == c.age_marks
+            let them = authors(all, c.most)
+            let top: Vec<str> = []
+            for a in them.top { top.push("${a.person.username}|${a.forge.raw()}|${a.count}") }
+            assert top == c.top
+            assert them.headline(c.noun) == c.who
+            assert them.rest_line() == c.rest && them.marks() == c.who_marks
+            let order: [data.mine.Standing; 6] = [.Ready, .NeedsYou, .Quiet, .Waiting, .Held, .Draft]
+            let mine: Vec<data.mine.Standing> = []
+            for i in c.standings { mine.push(order[i]) }
+            let stands = standings(mine)
+            assert stands.headline(c.noun) == c.mine && stands.marks() == c.mine_marks
+            let reviews: Vec<data.Date> = []
+            for ago in c.reviews { reviews.push(at.plus(-ago * data.MINUTE_MS)) }
+            if pace(reviews, c.window, at, zone) is .Some(p) {
+                let days: Vec<u64> = []
+                for d in p.days { days.push(d.count) }
+                assert c.days == .Some(days)
+                assert p.headline(c.noun) == c.pace
+                assert p.marks() == c.pace_marks
+            } else { assert c.days is .None }
+            assert axis_top(n * 7) == c.axis
+            n += 1
+        }
+        assert n > 20
+    }
+}

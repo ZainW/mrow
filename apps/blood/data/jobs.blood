@@ -1,0 +1,248 @@
+namespace data
+
+@derive(Eq, Hash, Show)
+pub struct PeopleKey {
+    pub place: str,
+    pub query: str,
+}
+
+@derive(Eq, Show)
+pub enum Action {
+    Approve { sha: str }
+    Unapprove
+    Merge { sha: str }
+    Retarget { branch: str }
+    SetAutoMerge { at: Option<str> }
+    MarkReady { asking: bool }
+    UpdateBranch
+    Comment { body: str }
+    CommentOnLine { file: FileDiff, line: DiffLine, from: Option<CommentRange>, refs: DiffRefs, body: str }
+    Reply { thread: Discussion, body: str }
+    DraftComment { body: str }
+    DraftReply { thread: Discussion, body: str }
+    DraftOnLine { file: FileDiff, line: DiffLine, from: Option<CommentRange>, refs: DiffRefs, body: str }
+    EditDraft { note: Note, body: str }
+    DeleteDraft { note: Note }
+    SubmitReview { verdict: Verdict, body: str, sha: Option<str> }
+}
+
+pub enum Learned {
+    Nothing
+    Asked(Result<ReviewRequests, Failed>)
+    Drafted(Drafted)
+    Sent(Sent)
+    Overtaken(str)
+}
+
+@derive(Eq, Show)
+pub enum Edit {
+    AddReviewer { username: str }
+    RemoveReviewer { reviewer: Reviewer }
+    AskAgain { reviewers: Vec<Reviewer> }
+    SetOpen(bool)
+    Text { title: Option<str>, description: Option<str>, opened_with: str }
+}
+
+@derive(Eq, Show)
+pub enum Job {
+    LoadSpelling { request: u64, languages: Vec<str> }
+    Queue { fetch: u64, forges: Vec<Forge>, done_days: i64 }
+    Diffs { item: MergeRequest, request: u64 }
+    Threads { item: MergeRequest, request: u64 }
+    Commits { item: MergeRequest, request: u64, crawl: u64, held: Names }
+    CiJobs { item: MergeRequest, request: u64 }
+    JobLog { key: str, item: MergeRequest, job: CiJob, request: u64 }
+    Retry { item: MergeRequest, job: CiJob }
+    FileText { key: str, item: MergeRequest, path: str, sha: str, request: u64 }
+    People { key: PeopleKey, item: MergeRequest, query: str }
+    ReviewStack { item: MergeRequest, loaded: Vec<data.stack.Part> }
+    Compare { range: data.analysis.Range, project: str, saved: Option<str> }
+    Resolve { item: MergeRequest, thread: Discussion, resolved: bool }
+    ChangeNote { item: MergeRequest, was: Discussion, at: u64, note: Note, body: Option<str>, ticket: u64 }
+    Act { item: MergeRequest, action: Action, message: str, refresh: bool, reload: Option<MergeRequest>, ticket: Option<u64> }
+    Edit { item: MergeRequest, edit: Edit, message: str, ticket: u64 }
+    Picture { key: str, source: data.images.Source }
+    ReadDetail { disk: data.cache.Disk, id: str, requests: (u64, u64), updated_at: Date }
+    SaveDetail { disk: data.cache.Disk, id: str, detail: data.cache.Detail }
+    SaveQueue { disk: data.cache.Disk, queue: data.cache.SavedQueue }
+    SavePrefs(Prefs)
+    SaveText { path: str, text: str }
+    FindUpdate
+    FetchUpdate(data.update.Release)
+}
+
+pub enum Landed {
+    Spelling { request: u64, checker: spell.Checker }
+    Queue { fetch: u64, results: Vec<ForgeQueue> }
+    Diffs { id: str, request: u64, result: Result<Diffs, Failed> }
+    Threads { id: str, request: u64, result: Result<Threads, Failed> }
+    Commits { id: str, request: u64, result: Result<data.commits.Read, Failed> }
+    CiJobs { id: str, request: u64, result: Result<Vec<CiJob>, Failed> }
+    JobLog { key: str, request: u64, result: Result<JobLog, Failed> }
+    Retried { id: str, job: i64, name: str, was: PipelineStatus, result: Result<(), Failed> }
+    FileText { key: str, request: u64, result: Result<str, Failed> }
+    People { key: PeopleKey, result: Result<Vec<Person>, Failed> }
+    ReviewStack { key: RequestKey, at: Date, result: Result<Vec<data.stack.Part>, Failed> }
+    Compared { range: data.analysis.Range, result: Result<data.analysis.Comparison, Failed> }
+    Resolved { id: str, thread: str, resolved: bool, result: Result<(), Failed> }
+    NoteChanged { id: str, was: Discussion, at: u64, deleted: bool, ticket: u64, result: Result<(), Failed> }
+    Done { result: Result<(), Failed>, learned: Learned, message: str, refresh: bool, reload: Option<MergeRequest>, ticket: Option<u64> }
+    Edited { result: Result<(), Failed>, learned: Learned, message: str, ticket: u64 }
+    Picture { key: str, read: data.images.Read }
+    Cached { id: str, requests: (u64, u64), detail: Option<data.cache.Detail> }
+    Saved { what: Saving, result: Result<(), Failed> }
+    FoundUpdate(Result<Option<data.update.Release>, Failed>)
+    FetchedUpdate(Result<data.update.Ready, Failed>)
+}
+
+pub struct ForgeQueue {
+    pub forge: Forge,
+    pub result: Result<QueueResult, Failed>,
+}
+
+@derive(Eq, Show)
+pub enum Saving {
+    Prefs
+    Queue
+    Detail(str)
+    Text(str)
+}
+
+@derive(Copy, Eq, Show)
+pub enum Lane {
+    Any
+    Disk
+}
+
+pub fn Job.lane(j: Job) -> Lane { if j is .SavePrefs(_) | .SaveQueue { .. } | .SaveDetail { .. } | .SaveText { .. } { .Disk } else { .Any } }
+
+pub fn run_job(move job: Job) -> Landed
+    needs { Cli, Crawl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    match job {
+        .LoadSpelling { request, languages } => .Spelling { request, checker: spell.load(languages) },
+        .Queue { fetch, forges, done_days } => {
+            let results: Vec<ForgeQueue> = std.tasks.par_map(forges, { forge => ForgeQueue { forge, result: try forge.queue(done_days) } })
+            .Queue { fetch, results }
+        },
+        .Diffs { item, request } => .Diffs { id: item.id.clone(), request, result: try item.forge.diffs(item) },
+        .Threads { item, request } => .Threads { id: item.id.clone(), request, result: try item.forge.discussions(item) },
+        .Commits { item, request, crawl, held } => .Commits { id: item.id.clone(), request, result: try item.forge.commits(item, held, crawl) },
+        .CiJobs { item, request } => .CiJobs { id: item.id.clone(), request, result: try item.forge.jobs(item) },
+        .JobLog { key, item, job: ci, request } => .JobLog { key, request, result: try item.forge.job_log(item, ci) },
+        .Retry { item, job: ci } => .Retried { id: item.id.clone(), job: ci.id, name: ci.name.clone(), was: ci.status, result: try item.forge.retry_job(item, ci) },
+        .FileText { key, item, path, sha, request } => .FileText { key, request, result: try item.forge.file_at(item, path, sha) },
+        .People { key, item, query } => .People { key, result: try item.forge.find_people(item, query) },
+        .ReviewStack { item, loaded } => .ReviewStack { key: item.key(), at: item.updated_at, result: .Ok(data.stack.discover(item, loaded)) },
+        .Compare { range, project, saved } => .Compared { range: range.clone(), result: try {
+            let .Some(dir) = data.checkouts.find(project, saved) else { fail Failed.new("No local clone found. Choose the project folder in Ask and retry.") }
+            data.analysis.compare(dir, range)?
+        } },
+        .Resolve { item, thread, resolved } =>
+            .Resolved { id: item.id.clone(), thread: thread.id.clone(), resolved, result: try item.forge.set_resolved(item, thread, resolved) },
+        .ChangeNote { item, was, at, note, body, ticket } => {
+            let result: Result<(), Failed> = if body is .Some(text) { try item.forge.edit_note(item, was, note, text) } else { try item.forge.delete_note(item, was, note) }
+            .NoteChanged { id: item.id.clone(), was, at, deleted: body is .None, ticket, result }
+        },
+        .Act { item, action, message, refresh, reload, ticket } => {
+            let learned: Learned = .Nothing
+            let result: Result<(), Failed> = try act(item, action, mut learned)
+            .Done { result, learned, message, refresh, reload, ticket }
+        },
+        .Edit { item, edit, message, ticket } => {
+            let learned: Learned = .Nothing
+            let result: Result<(), Failed> = try apply(item, edit, mut learned)
+            .Edited { result, learned, message, ticket }
+        },
+        .Picture { key, source } => .Picture { key, read: source.read() },
+        .ReadDetail { disk, id, requests, updated_at } => .Cached { id: id.clone(), requests, detail: disk.read_detail(id, updated_at) },
+        .SaveDetail { disk, id, detail } => .Saved { what: .Detail(id.clone()), result: try disk.write_detail(id, detail) },
+        .SaveQueue { disk, queue } => .Saved { what: .Queue, result: try disk.write_queue(queue) },
+        .SavePrefs(prefs) => .Saved { what: .Prefs, result: try data.prefs.save(prefs) },
+        .SaveText { path, text } => .Saved { what: .Text(path.clone()), result: try save_text(path, text) },
+        .FindUpdate => .FoundUpdate(try data.update.find()),
+        .FetchUpdate(release) => .FetchedUpdate(try data.update.fetch(release)),
+    }
+}
+
+pub struct Errand {
+    pub job: Job,
+    pub tools: Tools,
+}
+
+pub fn work(errands: std.sync.Channel<Errand>, landed: std.sync.Channel<Landed>, around: data.cli.Around, memory: std.sync.Shared<std.sync.Mutex<data.cli.Memory>>)
+    needs { Crawl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    loop {
+        let errand = try { errands.recv()? } catch { std.sync.ChannelClosed {} => return }
+        let Errand { job, tools } = move errand
+        let done = provide { Cli.Live(tools, around, memory) } { run_job(job) }
+        if landed.send(done) is .Err(_) { return }
+    }
+}
+
+priv fn act(item: MergeRequest, action: Action, mut learned: Learned) needs { Asking } fails { Failed } {
+    let forge: Forge = item.forge
+    match action {
+        .Approve { sha } => try { forge.approve(item, sha)? } catch { Failed { message } => fail Failed.new(data.review.head_moved_or(forge, message)) },
+        .Unapprove => forge.unapprove(item)?,
+        .Merge { sha } => try { forge.merge(item, sha)? } catch { Failed { message } => fail Failed.new(data.review.said_moved(forge, message, data.review.MERGE_MOVED)) },
+        .Retarget { branch } => forge.retarget(item, branch)?,
+        .SetAutoMerge { at } => try { forge.set_auto_merge(item, at)? } catch { Failed { message } => fail Failed.new(data.review.said_moved(forge, message, data.review.AUTO_MERGE_MOVED)) },
+        .MarkReady { asking } => {
+            forge.mark_ready(item)?
+            if asking { learned = .Asked(try forge.review_requests(item)) }
+        },
+        .UpdateBranch => forge.update_branch(item)?,
+        .Comment { body } => forge.comment(item, body)?,
+        .CommentOnLine { file, line, from, refs, body } => forge.comment_on_line(item, file, line, from, refs, body)?,
+        .Reply { thread, body } => forge.reply(item, thread, body)?,
+        .DraftComment { body } => forge.draft_comment(item, body)?,
+        .DraftReply { thread, body } => learned = .Drafted(forge.draft_reply(item, thread, body)?),
+        .DraftOnLine { file, line, from, refs, body } => forge.draft_on_line(item, file, line, from, refs, body)?,
+        .EditDraft { note, body } => forge.edit_draft(item, note, body)?,
+        .DeleteDraft { note } => forge.delete_draft(item, note)?,
+        .SubmitReview { verdict, body, sha } => try { forge.submit_review(item, verdict, body, sha)? } catch {
+            stop => {
+                learned = .Sent(stop.sent)
+                fail Failed.new(data.review.stopped_message(forge, verdict, stop, !data.is_blank(body)))
+            },
+        },
+    }
+}
+
+priv fn apply(item: MergeRequest, edit: Edit, mut learned: Learned) needs { Asking } fails { Failed } {
+    let forge: Forge = item.forge
+    match edit {
+        .AddReviewer { username } => forge.add_reviewer(item, username)?,
+        .RemoveReviewer { reviewer } => forge.remove_reviewer(item, reviewer)?,
+        .AskAgain { reviewers } => for r in reviewers { forge.ask_again(item, r)? },
+        .SetOpen(open) => forge.set_open(item, open)?,
+        .Text { title, description, opened_with } => {
+            let .Some(mine) = description else {
+                forge.edit(item, title, .None, .None)?
+                return
+            }
+            for tried in 1..=SAVE_TRIES {
+                let now = forge.description(item)?
+                if !same_text(now.text, opened_with) && !same_text(now.text, mine) {
+                    learned = .Overtaken(now.text)
+                    fail Failed.new(description_moved(forge))
+                }
+                try {
+                    forge.edit(item, title, description, now.version)?
+                    return
+                } catch {
+                    e => if tried == SAVE_TRIES || !forge.edit_overtaken(e.message) { fail e },
+                }
+            }
+        },
+    }
+}
+
+priv const SAVE_TRIES: u64 = 3
+
+priv fn save_text(path: str, text: str) needs { std.sys.Fs } fails { Failed } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+        std.sys.Fs.write_atomic(path, text)?
+    } catch { std.sys.IoError { kind, .. } => fail Failed.new("Couldn’t save ${std.path.file_name(path) ?? path}: ${kind.message()}") }
+}

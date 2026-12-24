@@ -1,0 +1,170 @@
+namespace mrow.ask
+
+priv fn streamed_answer() -> str {
+    let parts: Vec<str> = [
+        "Yes, with one gap. The job writes its cursor after each batch, so a restart picks up at the batch that was under way, and that batch is read again from its first row. **Nothing is skipped**, but the rows of a half-written batch are written twice unless the writer is told where it stopped.",
+        "1. **The cursor is saved after the write.** A crash between the two leaves the file ahead of the cursor.\n2. **The writer appends.** It has no way to know the last batch is already in the file.\n3. **Nothing counts the rows.** The export ends without comparing what it wrote with what the ledger holds.",
+        "Here is the loop as it stands, with the two lines that matter in the middle:",
+    ]
+    let code = "```rust\nimpl ExportJob {\n    pub fn run(&mut self, replica: &Replica, writer: &mut Writer) -> Result<Exported, ExportError> {\n        loop {\n"
+    for step in 0..12 {
+        code.push("            let batch_$step = replica.rows(self.ledger, self.cursor.after(), self.batch)?;\n            writer.write_all(&batch_$step)?;\n")
+    }
+    code.push("            self.cursor = rows.last_cursor();\n            self.store.save(&self.cursor)?;\n        }\n    }\n}\n```")
+    parts.push(move code)
+    parts.push("Saving the cursor together with the writer’s offset closes the gap: on a restart the job truncates the file to the saved offset before it reads again. In the test that would look like this:")
+    parts.push("```ts\nit(\"resumes a batch it had half written\", async () => {\n  const job = await exportJob({ ledger, batch: 3 });\n  await job.runUntil(\"mid-batch\");\n  await job.restart();\n  expect(await rowsOf(job.file)).toEqual(await rowsOf(ledger));\n});\n```")
+    parts.push("| Crash lands | Cursor | File | After a restart |\n| --- | --- | --- | --- |\n| Before the write | Old | Old | Correct |\n| Between write and save | Old | Ahead | Rows twice |\n| After the save | New | New | Correct |")
+    for round in 1..7 {
+        parts.push("Looking at restart $round more closely: the replica answers `rows` from the cursor it is given, so the job only has to hand it the right one. `Cursor::after` is exclusive, which is why reading the saved cursor again never repeats a row on its own; the repeat comes from the file, not from the query.")
+    }
+    parts.push("So: safe from losing rows, not yet safe from repeating them. I’d save the offset with the cursor and add the test above.")
+    std.text.join(parts, "\n\n")
+}
+
+priv fn chunks(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let spaces: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) == 32u8 { spaces += 1 }
+        if spaces == 3 || i + 1 == text.len() {
+            out.push(text[start..i + 1].clone())
+            start = i + 1
+            spaces = 0
+        }
+    }
+    out
+}
+
+priv enum Step { Idle, Turn, Finish, Touch, Stream(str), Compose(str), Scroll(f32) }
+priv fn idle(mut plan: Vec<(u64, Step)>, n: u64) { for _ in 0..n { plan.push((0, .Idle)) } }
+
+priv fn plan() -> Vec<(u64, Step)> {
+    let out: Vec<(u64, Step)> = []
+    let parts = chunks(streamed_answer())
+    idle(mut out, 40)
+    out.push((0, .Turn))
+    for _ in 0..60 { out.push((1, .Touch)) }
+    for chunk in parts { out.push((2, .Stream(chunk.clone()))) }
+    out.push((0, .Finish))
+    idle(mut out, 10)
+    let typed = "Would the test catch that?"
+    for _ in 0..3 {
+        for i in 0..typed.len() { out.push((3, .Compose(typed[..i + 1].clone()))) }
+        out.push((0, .Compose("")))
+    }
+    idle(mut out, 10)
+    out.push((0, .Scroll(0.0)))
+    idle(mut out, 30)
+    for i in 1u64..601 { out.push((4, .Scroll(240.0 * i.to_f32()))) }
+    idle(mut out, 10)
+    for i in 1u64..601 { out.push((5, .Scroll(-240.0 * i.to_f32()))) }
+    idle(mut out, 10)
+    out.push((0, .Turn))
+    for i in 0..120 { out.push((6, .Stream(parts[i].clone()))) }
+    out.push((0, .Finish))
+    idle(mut out, 10)
+    out
+}
+
+priv fn change(mut s: mrow.App, id: str, step: Step, end: f32) -> bool {
+    match step {
+        .Idle => return false
+        .Touch => {}
+        .Turn => s.ask.insert_fixture(id, .Some("/Users/robin/code/ledger"), [
+            (.Question, "Is the cursor safe if the job restarts halfway through a batch?", 9.0),
+            (.Thought, "The export holds a cursor across batches, so this comes down to what a batch misses.", 6.0),
+            (.Tool { kind: "read", done: .Some(true) }, "Read src/export/job.rs (1 - 80)", 3.0),
+            (.Answer, "", 0.0),
+        ], .Working, ask.unix_seconds(s.wall))
+        .Finish => s.ask.chat_mut(id) { mut c => c.phase = .Idle }
+        .Stream(more) => s.ask.chat_mut(id) { mut c =>
+            let i = c.entries.len() - 1
+            c.entries[i].text.push(more)
+        }
+        .Compose(text) => s.ask.chat_mut(id) { mut c => c.draft = text.clone() }
+        .Scroll(by) => {
+            let y = if by < 0.0 { std.num.max(0.0f32, end + by) } else { by }
+            let dy = y - s.chat_view.page.list.offset()
+            scroll(mut s.chat_view.page, .Scroll { dy })
+        }
+    }
+    true
+}
+
+@derive(std.Json)
+priv struct Stat { name: str, unit: str = "ms", samples: Vec<f64> = [] }
+
+priv fn display(s: mrow.App, mut v: ui.View<mrow.Msg>) {
+    mrow.frame.view(s, mrow.layout.frame(s, mrow.MAIN, v.width()), mut v)
+}
+
+priv fn receive(mut s: mrow.App, move msg: mrow.Msg, move cmd: ui.Cmds<mrow.Msg>) -> ui.Cmds<mrow.Msg> {
+    mrow.on(mut s, move msg, mut mrow.Fx {})
+    move cmd
+}
+
+pub fn benchmark(folder: str, label: str, turns: u64, fonts: str, icons: str) -> u8
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, ui.WindowHost, mrow.Native } fails { std.sys.IoError, data.Failed } {
+    let s = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let _ = mrow.scenes.prepare(mut s, "ask")?
+    let .Some(id) = s.store.selected_id.clone() else { return 1 }
+    s.ask.insert_fixture(id, .Some("/Users/robin/code/ledger"), mrow.fixtures.long_chat(turns), .Idle, ask.unix_seconds(s.wall))
+    s.dark = true
+    let _ = mrow.detail.settle(mut s)
+    let w = ui.Scene.open<mrow.Msg>(256, 1240.0, 820.0)
+    defer w.close()
+    mrow.Native.scale(2.0)
+    defer mrow.Native.scale(0.0)
+    let sh = ui.Window.open(1240.0, 820.0, "Mrow", .Dark, .Headless { scale: .Retina2x })
+    defer sh.close()
+    if !sh.is_open() || !kit.register_fonts(mut sh, fonts, icons) { return 1 }
+    let names = ["", "redraw while the agent thinks, per frame", "stream a chunk at the end of the chat, per frame",
+                 "type in the composer under the chat, per keystroke", "scroll the chat down, per frame",
+                 "scroll the chat up, per frame", "stream a chunk while reading the top of the chat, per frame"]
+    let samples: Vec<Vec<u64>> = [[], [], [], [], [], [], []]
+    let end = 0.0f32
+    let steps = plan()
+    for i in 0..steps.len() {
+        let (lane, step) = steps[i]
+        let before = s.chat_view.page.list.offset()
+        let start = std.sys.Clock.now()
+        s.now = i * 16_666_667
+        w.input_with(mut s, .Tick(s.now), display, receive)
+        if change(mut s, id, step, end) { w.invalidate() }
+        if settle(mut s) { w.invalidate() }
+        let kind = w.step_host_with(s, mut sh, display)
+        if !(kind is .Idle) && sh.present_offscreen(mut w, kind, false) == 0 {
+            fail data.Failed { message: "Couldn’t present Ask frame $i" }
+        }
+        if laid(mut s, w) { w.invalidate() }
+        let ns = std.sys.Clock.now() - start
+        let offset = s.chat_view.page.list.offset()
+        if lane == 4 { end = std.num.max(end, offset) }
+        if lane == 0 || ((lane == 4 || lane == 5) && before == offset) { continue }
+        if kind is .Idle || (lane == 6 && offset > 0.5) { fail data.Failed { message: "Missing Ask frame $i" } }
+        samples[lane].push(ns)
+    }
+    let report: Vec<Stat> = []
+    std.sys.Stdio.write_out("chat scrolled: $end pt\n")?
+    for lane in 1..names.len() {
+        let stat = Stat { name: "${names[lane]} [frame]" }
+        for ns in samples[lane] { stat.samples.push(ns.to_f64() / 1.0e6) }
+        samples[lane].sort()
+        let times = samples[lane]
+        let n = times.len()
+        if n == 0 { fail data.Failed { message: "No frames for ${names[lane]}" } }
+        let median = times[n / 2].to_f64() / 1.0e6
+        let p95 = times[(n * 95 - 1) / 100].to_f64() / 1.0e6
+        let max = times[n - 1].to_f64() / 1.0e6
+        std.sys.Stdio.write_out("${stat.name} $median ms median  $p95 p95  $max max  (n=$n)\n")?
+        report.push(move stat)
+    }
+    if !(std.sys.Fs.exists(folder) ?? false) { std.sys.Fs.create_dir(folder)? }
+    if !sh.screenshot(std.path.join(folder, "check-ask-$label.png")) {
+        fail data.Failed { message: "Couldn’t read the final Ask frame" }
+    }
+    std.sys.write_text(std.path.join(folder, "results-ask-$label.json"), std.json.encode(report))?
+    0
+}

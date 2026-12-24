@@ -1,0 +1,13 @@
+# Blood 0.0.19 makes its thread pool once, at a program's first fork on it, and keeps the only pointers
+# to these two blocks on a page LeakSanitizer doesn't read. So it calls both lost, 147,456 bytes in all,
+# in any program that forks there: `scope { let t = fork { 1u64 + 1 }; let _ = t.join_ok() }`.
+leak:std.rt.pool_start_init_body
+leak:std.rt.pool_init_slot_with
+# The Linux host's text planner has one book of 430 KB for the whole process, kept until it ends, and
+# holds it by a number that isn't an address. Six windows opened in turn leave the same one.
+leak:ui.engine.plan_book_new
+# It also keeps one table for each font file, of the characters the font has. Fontconfig joins a
+# table's parts by how far apart they lie, so only its first block looks held. A whole table that's
+# lost is still reported.
+leak:FcCharSetFindLeafCreate
+leak:FcCharSetPutLeaf

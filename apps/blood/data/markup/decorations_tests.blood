@@ -1,0 +1,44 @@
+namespace data.markup
+
+priv fn mark(start: u64,end: u64) -> data.Range { data.Range { start,end } }
+
+test "references are read only as marks in prose" {
+    let cases: [(str, Vec<data.Range>); 11] = [
+        ("#12 and !7", [mark(0,3),mark(8,10)]),
+        ("see (#3).", [mark(5,7)]),
+        ("#1", [mark(0,2)]),
+        ("(#12", [mark(1,4)]),
+        ("word #12", [mark(5,8)]),
+        ("\"#12\"", [mark(1,4)]),
+        ("abc#12", []),
+        ("group/project#12", []),
+        ("file.rs:12:4#3", []),
+        ("#12a", []),
+        ("# 12", []),
+    ]
+    for (prose, expected) in cases {
+        let same = marks(prose) == expected
+        if !same { std.test.fail_msg(prose) }
+        assert same
+    }
+    for prose in ["#", "!important"] {
+        let same = marks(prose).is_empty()
+        if !same { std.test.fail_msg(prose) }
+        assert same
+    }
+}
+
+test "inline code and links keep their own decorations" {
+    let .Para(line) = parse_markdown(":a:b: #4 `:c: #7` [#9](doc) https://x.org/:d:")[0] else { assert false; return }
+    assert line.references() == [mark(6,8)]
+    assert resolve_link(line.links[0].url,"https://forge.example/team/") == "https://forge.example/team/doc"
+    assert resolve_link("/uploads/x","https://forge.example/team") == "https://forge.example/uploads/x"
+}
+
+test "task state and fence info survive the parse" {
+    let doc = parse_markdown("- [x] done\n- [ ] next\n\n```rust extra\nlet a = 1;\n```")
+    let .List { items,.. } = doc[0] else { assert false; return }
+    assert items[0].checked == .Some(true) && items[1].checked == .Some(false)
+    let .Code { lang,.. } = doc[1] else { assert false; return }
+    assert lang == "rust"
+}

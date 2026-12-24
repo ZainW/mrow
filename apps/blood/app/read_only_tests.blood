@@ -1,0 +1,239 @@
+namespace mrow
+
+priv struct Held { app: App, w: ui.Scene<Msg>, sh: ui.Window, id: u64 }
+
+priv fn held(scene: str, width: f32, sidebar: f32, dark: bool) -> Held needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } {
+    let app = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let _ = mrow.scenes.prepare(mut app, scene)?
+    app.dark = dark
+    app.only_read()
+    app.sidebar_width = sidebar
+    app.compact_sidebar_width = .Some(sidebar)
+    let sh = ui.Window.open(width, 820.0, "Mrow", .Dark, .Headless { scale: .Scale1x })
+    if !sh.is_open() { fail Invalid { message: "no window" } }
+    let fonts = font_paths()?
+    if !kit.register_fonts(mut sh, fonts.dir, fonts.icons) { fail Invalid { message: "no fonts" } }
+    let d = Held { app: move app, w: ui.Scene.open<Msg>(512, width, 820.0), sh: move sh, id: MAIN }
+    d.w.prefer(.Instant)
+    d.settle()
+    move d
+}
+
+priv fn Held.settle(mut d: Held) needs { ui.WindowHost } {
+    d.w.invalidate()
+    let id = d.id
+    for _ in 0..6u64 {
+        let _ = poll(mut d.app, d.w.now_ns)
+        input(mut d.w, mut d.app, id, .Tick { now_ns: d.w.now_ns + 16_666_667 })
+        let _ = d.w.step_host_with(d.app, mut d.sh) { s, v => draw(id, s, mut v) }
+    }
+}
+
+priv fn Held.send(mut d: Held, move ev: ui.Input) needs { ui.WindowHost } {
+    input(mut d.w, mut d.app, d.id, move ev)
+    d.settle()
+}
+priv fn Held.close(mut d: Held) needs { ui.WindowHost } {
+    d.w.close()
+    d.sh.close()
+}
+priv fn Held.tree(d: Held) -> Vec<Element> { tree(d.w, d.app, Options {}).elements }
+
+priv fn Held.node(d: Held, id: ui.Id) -> Option<Element> {
+    for e in move d.tree() { if e.path.ends_with("#${id.bits}") { return .Some(move e) } }
+    .None
+}
+
+test "a read-only run says so over the footer at every width and in both themes" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let line = mrow.sidebar.id().child("read-only").child("said")
+        for dark in [true, false] {
+            for (scene, width, sidebar) in [("to-review", 1240.0f32, 300.0f32), ("footer-full", 1240.0, 240.0), ("footer-full", 760.0, 250.0), ("first-run", 760.0, 250.0)] {
+                let d = held(scene, width, sidebar, dark)?
+                let .Some(said) = d.node(line) else { assert false; return }
+                assert said.role == "status"
+                assert said.label == mrow.read_only.WHOLE
+                for _ in 0..40u64 {
+                    d.send(.Key { key: .Tab, mods: ui.Mods {} })
+                    assert d.w.focused() != line
+                }
+                let .Some(foot) = d.node(mrow.sidebar.id().child("footer")) else { assert false; return }
+                assert said.rect[1] + said.rect[3] <= foot.rect[1] + 0.5 && foot.rect[1] + foot.rect[3] <= 820.5
+                assert said.rect[0] >= 0.0 && said.rect[0] + said.rect[2] <= sidebar.to_f64() + 0.5
+                assert d.node(ui.key("root").child("header").child("read-only").child("said")).is_none()
+                d.close()
+            }
+        }
+    }
+}
+
+test "with no sidebar the header says it" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for width in [1240.0f32, 760.0] {
+            let d = held("to-review", width, 300.0, true)?
+            d.app.sidebar_visible = false
+            d.settle()
+            let .Some(said) = d.node(ui.key("root").child("header").child("read-only").child("said")) else { assert false; return }
+            assert said.role == "status" && said.label == mrow.read_only.WHOLE
+            let .Some(search) = d.node(ui.key("root").child("header").child("search")) else { assert false; return }
+            assert said.rect[2] > 40.0 && said.rect[0] + said.rect[2] <= search.rect[0]
+            d.close()
+        }
+    }
+}
+
+test "a review's own window says it too" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = held("to-review", 760.0, 250.0, true)?
+        d.app.store.prefs.experimental_windows = true
+        let id = open_review(mut d.app, queue_ids(d.app)[1])
+        d.id = id
+        d.settle()
+        assert d.node(ui.key("root").child("panes").child("header").child("read-only").child("said")) is .Some(said) && said.label == mrow.read_only.WHOLE
+        d.close()
+    }
+}
+
+test "a run that can write says nothing of it" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = held("to-review", 1240.0, 300.0, true)?
+        for shown in [true, false] {
+            d.app.read_only = false
+            d.app.sidebar_visible = shown
+            d.settle()
+            assert !d.tree().any({ e => e.text.starts_with(mrow.read_only.SHORT) || e.label.starts_with(mrow.read_only.SHORT) })
+        }
+        d.close()
+    }
+}
+
+priv fn standing_of(d: Stage) -> str {
+    let out = ""
+    for a in d.app.store.accounts {
+        for m in a.open { out.push("${m.id} ${m.state} ${m.my_state} ${m.comment_count} ${m.approved_by.len()}\n") }
+        for m in a.mine { out.push("${m.id} ${m.state} ${m.my_state} ${m.auto_merge}\n") }
+        for m in a.done { out.push("${m.id} ${m.state} ${m.my_state}\n") }
+        for m in a.open { if d.app.store.threads(m.id) is .Some(ts) { for t in ts { for n in t.notes { out.push("${t.id} ${n.id} ${n.body} ${n.resolved} ${n.pending}\n") } } } }
+    }
+    out
+}
+
+priv fn carry_out(mut d: Stage, dir: str) -> u64 needs { std.sys.Host, ui.WindowHost } {
+    let ran: u64 = 0
+    let around = data.cli.Around { env: ["PATH=$dir"], dirs: [dir.clone()], shell: "/usr/bin/false", zone: time.TimeZone.utc(), read_only: d.app.read_only }
+    let memory = std.sync.Shared.new_mutex(data.cli.Memory.new())
+    defer std.sync.Shared.release_mutex(move memory)
+    provide { std.tasks.Tasks.Deterministic, data.Crawl.Only(1), data.Cli.Live(data.Tools {}, around, memory) } {
+        for job in move std.mem.take(mut d.app.store.jobs) {
+            if !(job is .Act { .. } | .Resolve { .. } | .Edit { .. } | .ChangeNote { .. }) { continue }
+            ran += 1
+            receive(mut d.app, data.run_job(move job))
+        }
+    }
+    d.settle()
+    ran
+}
+
+priv fn Stage.push(mut d: Stage, label: str) needs { ui.WindowHost } fails { Invalid } {
+    for e in move d.elements() {
+        if e.role != "button" || e.label != label { continue }
+        let at = at_of(e)
+        d.click(at.x + at.w / 2.0, at.y + at.h / 2.0)
+        return ()
+    }
+    fail Invalid { message: "nothing is called $label" }
+}
+
+const HELD_KEYS: ui.Mods = ui.Mods { cmd: true, shift: true }
+
+priv fn perform(mut d: Stage, action: str) needs { ui.WindowHost } fails { Invalid } {
+    match action {
+        "approve" => d.press(.Char('a'), HELD_KEYS)
+        "approve in the panel" => { d.press(.Char('a'), HELD_KEYS); d.typed(WRITTEN); d.press(.Enter, HELD_KEYS) }
+        "comment" => { d.hit(.Char('c')); d.typed(WRITTEN); d.press(.Enter, ui.Mods { cmd: true }) }
+        "resolve" => { d.hit(.Char('n')); d.hit(.Char('e')) }
+        "merge" => { d.push("Merge")?; d.push("Merge")? }
+        "review" => { d.press(.Char('r'), HELD_KEYS); d.typed(WRITTEN); d.press(.Enter, ui.Mods { cmd: true }) }
+        _ => fail Invalid { message: action.clone() }
+    }
+}
+
+const WRITTEN: str = "Hold this one."
+
+const STAND_IN: str = r#"#!/bin/sh
+{ printf '%s %s < ' "${0##*/}" "$*"; /usr/bin/cat; } | /usr/bin/tr '\n' ' ' >> "${0%/*}/calls"
+echo >> "${0%/*}/calls"
+case "$*" in *draft_notes\?*) printf '[]';; *graphql*) printf '{"data":{}}';; *) printf '{}';; esac
+"#
+
+priv fn could_write(call: str) -> bool {
+    let words = call.split(" ")
+    if words.len() < 3 || words[1] != "api" { return true }
+    if words.any({ w => w.starts_with("-X") || w.starts_with("--method") || w.starts_with("--input") }) { return true }
+    let fields = words.any({ w => w.starts_with("-f") || w.starts_with("-F") || w.starts_with("--field") || w.starts_with("--raw-field") })
+    (fields && !words.contains("graphql")) || call.contains("mutation")
+}
+
+test "a refused action says so on screen and is as if it never was" {
+    provide { ui.WindowHost, std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        for name in ["gh", "glab"] {
+            std.sys.Fs.write("$dir/$name", std.bytes.of_str(STAND_IN))?
+            let _ = std.sys.Process.run(std.sys.Command { args: ["755", "$dir/$name"], ..std.sys.command("/bin/chmod") })?
+        }
+        let wrong: Vec<str> = []
+        for (action, scene) in [("approve", "changes"), ("approve in the panel", "changes"), ("comment", "discussion"), ("resolve", "discussion"),
+                                ("merge", "mine-open"), ("review", "changes"), ("comment", "github"), ("review", "github")] {
+            for free in [true, false] {
+                let app = stage_app(scene)?
+                if !free { app.only_read() }
+                let id = app.store.selected_id.clone() ?? ""
+                app.store.diff_refs.insert(id.clone(), data.DiffRefs { base_sha: "b".repeat(40), start_sha: "b".repeat(40), head_sha: "a".repeat(40) })
+                app.store.set_head(id, "a".repeat(40))
+                let d = stage_on(move app, 1240.0, 820.0)?
+                if action == "approve" || scene == "github" {
+                    d.app.store.fixture_threads(d.selected(), data.Threads { threads: [] }, d.app.wall)
+                    d.settle()
+                }
+                d.app.store.offline = false
+                d.app.offline = false
+                d.app.store.jobs = []
+                let .Some(shown) = d.app.store.selected() else { fail Invalid { message: "$scene shows nothing" } }
+                let item = shown.to_owned()
+                let before = standing_of(d)
+                let who = "$action, $scene, ${if free { "let" } else { "refused" }}"
+                if action == "approve in the panel" && d.app.store.pending_count(item) == 0 { wrong.push("$who: nothing pending") }
+                if (try perform(mut d, action)) is .Err(e) { wrong.push("$who: ${e.message}") }
+                let ran = carry_out(mut d, dir)
+                let calls = std.sys.Fs.read_text("$dir/calls") ?? ""
+                std.sys.Fs.write("$dir/calls", std.bytes.of_str(""))?
+                let wrote = calls.lines().any({ c => could_write(c) })
+                let box: Option<data.DraftKey> = match action {
+                    "comment" => .Some(.Comment(item.id.clone()))
+                    "review" | "approve in the panel" => .Some(.Summary(item.id.clone()))
+                    _ => .None
+                }
+                let kept = box is .None || (box is .Some(k) && d.app.draft_text(k) == WRITTEN)
+                let same = standing_of(d) == before
+                let said = d.elements().any({ e => e.text.ends_with(data.read_only.REFUSED) || e.label.ends_with(data.read_only.REFUSED) })
+                if ran != 1 { wrong.push("$who: $ran jobs, says ${d.app.toasts.stack.items.map({ t => t.text.clone() })}") }
+                if free {
+                    if !wrote { wrong.push("$who: called $calls") }
+                    if said { wrong.push("$who: says it was refused") }
+                    if same && (box is .None || kept) { wrong.push("$who: nothing changed") }
+                } else {
+                    if wrote { wrong.push("$who: called $calls") }
+                    if !said { wrong.push("$who: says nothing") }
+                    if !same { wrong.push("$who: left changed") }
+                    if !kept { wrong.push("$who: lost what was written") }
+                    if d.app.store.busy.is_some() { wrong.push("$who: still busy") }
+                }
+                d.close()
+            }
+        }
+        for w in wrong { std.sys.Stdio.eprintln(w) }
+        assert wrong.is_empty()
+    }
+}

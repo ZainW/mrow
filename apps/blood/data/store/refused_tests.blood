@@ -1,0 +1,80 @@
+namespace data
+
+priv layer Yes(held: bool): Cli {
+    fn run(tool: Tool, args: Vec<str>, input: Option<Vec<u8>>, cap: u64) -> Option<Vec<u8>> fails { Failed } {
+        if held && !data.read_only.allows(tool, args, input) { fail Failed.new(data.read_only.REFUSED.clone()) }
+        let said = std.text.join(args, " ")
+        .Some(std.bytes.of_str(if said.contains("draft_notes?") { "[]" } else if said.contains("graphql") { r#"{"data":{}}"# } else { "{}" }))
+    }
+    fn executable(tool: Tool) -> str fails { Failed } { tool.name() }
+    fn host(tool: Tool) -> str { "" }
+    fn slowed_down(tool: Tool, hit: data.limits.Hit) -> str { "" }
+    fn lacks(tool: Tool, field: str) -> bool { false }
+    fn learn_lacking(tool: Tool, field: str) {}
+}
+
+priv fn as_shown(store: Store) -> str {
+    let out = ""
+    for a in store.accounts {
+        for list in [a.open.clone(), a.mine.clone(), a.done.clone()] {
+            for m in list {
+                out.push("${m.id} ${m.state} ${m.my_state} ${m.draft} ${m.auto_merge} ${m.title} ${m.reviewers.len()} ${m.comment_count}\n")
+                let threads = store.threads(m.id) ?? continue
+                for t in threads { for n in t.notes { out.push("  ${t.id} ${n.id} ${n.pending} ${n.resolved} ${n.body}\n") } }
+            }
+        }
+    }
+    out
+}
+
+priv const REFUSABLE: [str; 12] = ["approve", "comment", "reply", "resolve", "edit a comment", "delete a comment", "merge", "review", "review with changes asked", "mark ready", "close", "edit"]
+
+priv fn begin(mut store: Store, name: str) -> Option<u64> {
+    let now = data.samples.now()
+    let item = review(store)
+    let thread = (store.threads(item.id) ?? [])[0].clone()
+    let mine = store.accounts[0].mine[0].clone()
+    match name {
+        "approve" => { store.approve(item); .None }
+        "comment" => .Some(store.comment(item, "Hold this one.", now))
+        "reply" => .Some(store.reply(item, thread, "Hold this one.", now))
+        "resolve" => { store.set_resolved(item, thread, !(thread.notes[0].resolved ?? false)); .None }
+        "edit a comment" => .Some(store.edit_note(item, "t1", 7, "Fixed a typo."))
+        "delete a comment" => .Some(store.delete_note(item, "t1", 7))
+        "merge" => { store.merge_here(robins(store, "231"), now); .None }
+        "review" => .Some(store.submit_review(item, .Approve, "Looks right."))
+        "review with changes asked" => .Some(store.submit_review(item, .RequestChanges, "Not yet."))
+        "mark ready" => { store.mark_ready(unasked_draft(mut store), .None); .None }
+        "close" => { store.set_open(mine, false, now); .None }
+        "edit" => .Some(store.edit_request(mine, Wording {}, "Another title", "Another description"))
+        _ => .None
+    }
+}
+
+test "what read-only stops says so and leaves everything as it was" {
+    let wrong: Vec<str> = []
+    for name in REFUSABLE {
+        for held in [false, true] {
+            let store = acting()
+            if name == "mark ready" { let _ = unasked_draft(mut store) }
+            let _ = heard(mut store)
+            let before = as_shown(store)
+            let ticket = begin(mut store, name)
+            let .Some(job) = take_write(mut store) else { wrong.push("$name asked for nothing: ${heard(mut store)}"); continue }
+            let landed = provide { Yes(held), std.sys.Clock.Test, std.tasks.Tasks.Deterministic, Crawl.Only(1), std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } { run_job(move job) }
+            store.land(move landed, data.samples.now())
+            let _ = store.poll(data.samples.now())
+            let said = last_said(mut store)
+            let after = as_shown(store)
+            if store.busy is .Some(_) { wrong.push("$name is still busy") }
+            if held {
+                if !said.ends_with(data.read_only.REFUSED) { wrong.push("$name said $said") }
+                if after != before { wrong.push("$name left something behind") }
+                if ticket is .Some(t) && store.finished.remove(t) != .Some(false) { wrong.push("$name didn't say it failed") }
+            } else {
+                if said.contains(data.read_only.REFUSED) || after == before { wrong.push("$name let through changed nothing: $said") }
+            }
+        }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}

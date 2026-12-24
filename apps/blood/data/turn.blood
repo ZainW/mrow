@@ -1,0 +1,62 @@
+namespace data.turn
+
+@derive(Copy, Eq, Show)
+pub enum Turn {
+    Mine
+    CameBack
+    Waiting
+    Done
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct MovedBack {
+    pub forge: data.Forge,
+    pub at: data.Date,
+    pub review: Option<i64> = .None,
+}
+
+priv fn reviewed_at(item: data.MergeRequest) -> Option<i64> { if item.my_review_at is .Some(d) { .Some(d.seconds()) } else { .None } }
+
+pub fn MovedBack.new(item: data.MergeRequest, now: data.Date) -> MovedBack { MovedBack { forge: item.forge, at: now, review: reviewed_at(item) } }
+
+priv fn MovedBack.holds_for(m: MovedBack, item: data.MergeRequest) -> bool { m.review == reviewed_at(item) }
+
+pub fn Turn.of(item: data.MergeRequest, moved: Option<MovedBack>) -> Turn {
+    if item.my_state.needs_review() { return .Mine }
+    if item.my_state != .RequestedChanges { return .Done }
+    let held: bool = if moved is .Some(m) { m.holds_for(item) } else { false }
+    if held || item.pushed_since_review is .Some(_) { .CameBack } else { .Waiting }
+}
+
+pub fn Turn.to_review(t: Turn) -> bool { t is .Mine | .CameBack }
+
+@derive(Copy, Eq, Show)
+pub struct CameBack {
+    pub at: data.Date,
+    pub by_me: bool,
+}
+
+pub fn came_back(item: data.MergeRequest, moved: Option<MovedBack>) -> Option<CameBack> {
+    if Turn.of(item, moved) != .CameBack { return .None }
+    if item.pushed_since_review is .Some(at) { return .Some(CameBack { at, by_me: false }) }
+    if moved is .Some(m) { .Some(CameBack { at: m.at, by_me: true }) } else { .None }
+}
+
+pub fn prune(mut moved: Map<str, MovedBack>, open: [view data.MergeRequest], loaded: [data.Forge]) {
+    moved.retain { id, m => !has_forge(loaded, m.forge) || still_open(open, id, m) }
+}
+
+priv fn still_open(open: [view data.MergeRequest], id: str, m: MovedBack) -> bool {
+    for i in 0..open.len() {
+        if open[i].id == id && m.holds_for(open[i]) { return true }
+    }
+    false
+}
+
+priv fn has_forge(forges: [data.Forge], forge: data.Forge) -> bool {
+    for f in forges {
+        if f == forge { return true }
+    }
+    false
+}

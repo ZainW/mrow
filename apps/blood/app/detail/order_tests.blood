@@ -1,0 +1,454 @@
+namespace mrow
+
+priv const PATHS: [str; 5] = ["src/a.rs", "src/b.test.ts", "src/c.rs", "src/d.png", "src/e.rs"]
+
+const PLACES: [f32; 5] = [10.0, 900.0, 1900.0, 3400.0, 5100.0]
+
+fn ordered_files() -> Vec<data.FileDiff> {
+    let files = mrow.fixtures.filter_files(PATHS)
+    for f in 0..files.len() {
+        if files[f].path().ends_with(".png") { continue }
+        let diff = ""
+        for from in [1u64, 101, 201] {
+            diff.push("@@ -$from,24 +$from,30 @@\n")
+            for at in 0..30u64 { diff.push(if at % 5 == 0 { "+added ${from + at}\n" } else { " line ${from + at}\n" }) }
+        }
+        files[f].diff = move diff
+        files[f] = files[f].clone().prepared()
+        files[f].digest = f.to_i64()
+    }
+    files[3].diff = ""
+    files[3].lines = []
+    files
+}
+
+fn fill_order(mut s: App) {
+    let id = s.store.selected_id.clone() ?? ""
+    let files = ordered_files()
+    let first = if data.loaded(s.store.discussions, id) is .Some(threads) { threads[0].clone() } else { data.Discussion { id: "", individual_note: false, notes: [] } }
+    let threads: Vec<data.Discussion> = []
+    for file in files {
+        if file.lines.is_empty() { continue }
+        for line in [6i64, 116, 226] {
+            let t = threads.len()
+            let thread = first.clone()
+            thread.id = "on-$t"
+            for n in 0..thread.notes.len() {
+                thread.notes[n].id += 1000 * (t.to_i64() + 1)
+                { let had = thread.notes[n].position.clone(); if had is .Some(was) { thread.notes[n].position = .Some(data.Position { new_path: .Some(file.path().clone()), new_line: .Some(line), old_line: .None, ..was }) } }
+            }
+            threads.push(move thread)
+        }
+    }
+    s.store.discussions.insert(id.clone(), .Loaded(move threads))
+    s.store.put_diffs(id, move files)
+}
+
+fn guided(mut s: App) {
+    let id = s.store.selected_id.clone() ?? ""
+    for a in mut s.store.accounts { for m in mut a.open { if m.id == id { m.description = "## Review guide\n- `src/d.png` — The new picture\n- `src/c.rs` — Start here\n- `src/e.rs` — Then this" } } }
+}
+
+fn ordered(reading: bool, filtered: bool, mode: data.DiffMode) -> Rig fails { data.Failed } {
+    let r = rig("changes")?
+    fill_order(mut r.s)
+    if reading { guided(mut r.s) }
+    if filtered { r.s.store.prefs.quick_filter_hidden = ["tests"] }
+    r.s.store.prefs.diff_mode = mode
+    r.frames(12)
+    r
+}
+
+fn Rig.scroll(mut r: Rig, y: f32) {
+    let id = r.id()
+    if r.s.spies.index_of_opt(id) is .Some(i) { r.s.spies.with_value_mut(i) { mut spy => spy.thread = [.None, .None] } }
+    input(mut r.w, mut r.s, MAIN, .Focus { id: ui.Id.none() })
+    mrow.detail.kit_diff.change(mut r.s, id) { mut s => let _ = s.diff.scroll_to(y - 2.0) }
+    r.frames(6)
+    r.wheel(2.0)
+    r.frames(6)
+}
+
+fn Rig.picked(r: Rig) -> Option<str> {
+    if r.s.spies.get_view(r.id()) is .Some(spy) && spy.thread[0] is .Some(p) { .Some(p.what.clone()) } else { .None }
+}
+
+priv fn Rig.hung(r: Rig) -> Vec<(u64, str)> fails { Invalid } {
+    let d = r.view()?
+    let threads: Vec<str> = []
+    if r.s.pages.page(r.id()) is .Some(page) { for t in mrow.detail.threads_of(r.s, page) { threads.push(t.id.clone()) } }
+    let out: Vec<(u64, str)> = []
+    for n in d.notes() {
+        let .Some(row) = d.row_of(n.file, n.at) else { continue }
+        let t = std.num.parse_u64(n.id[1..]) ?? threads.len()
+        if t < threads.len() { out.push((row, threads[t].clone())) }
+    }
+    out
+}
+
+test "n and p go to the nearest thread drawn below and above the top of the view" {
+    for (reading, mode, count) in [(false, data.DiffMode.Unified, 9u64), (true, .Inline, 12)] {
+        let r = ordered(reading, !reading, mode)?
+        let drawn = r.hung()?
+        assert drawn.len() == count
+        for y in PLACES {
+            for down in [true, false] {
+                r.scroll(y)
+                let top = r.view()?.on_screen().0
+                let want: Option<(u64, str)> = .None
+                for at in drawn {
+                    if down { if at.0 >= top && !(want is .Some(w) && w.0 <= at.0) { want = .Some(at.clone()) } }
+                    else if at.0 < top && !(want is .Some(w) && w.0 >= at.0) { want = .Some(at.clone()) }
+                }
+                r.letter(if down { 'n' } else { 'p' })
+                assert r.picked() == (if want is .Some(w) { Option<str>.Some(w.1.clone()) } else { .None })
+            }
+        }
+    }
+}
+
+test "the next open thread is found from one just resolved" {
+    let r = rig("changes")?
+    fill_order(mut r.s)
+    let id = r.id()
+    let threads: Vec<data.Discussion> = if data.loaded(r.s.store.discussions, id) is .Some(list) { list.to_owned() } else { [] }
+    for t in 0..3u64 {
+        for n in 0..threads[t].notes.len() { { let had = threads[t].notes[n].position.clone(); if had is .Some(was) { threads[t].notes[n].position = .Some(data.Position { new_line: .Some(6 + t.to_i64()), ..was }) } } }
+    }
+    r.s.store.discussions.insert(id.clone(), .Loaded(threads.clone()))
+    r.frames(8)
+    for _ in 0..2u64 {
+        mrow.detail.step_thread(mut r.s, mut Fx {}, true, .Open)
+        r.frames(6)
+    }
+    assert r.picked() == .Some("on-1")
+    for n in 0..threads[1].notes.len() { threads[1].notes[n].resolved = .Some(true) }
+    r.s.store.discussions.insert(id, .Loaded(move threads))
+    mrow.detail.step_thread(mut r.s, mut Fx {}, true, .Open)
+    assert r.picked() == .Some("on-2")
+}
+
+test "l and h go to the next hunk drawn and go back returns" {
+    let r = ordered(true, true, .Unified)?
+    let id = r.id()
+    let all: Vec<data.FileDiff> = if r.s.store.all_files(id) is .Some(list) { list.to_vec() } else { [] }
+    let drawn: Vec<(u64, u64, (u64, u64))> = []
+    let entries = if r.s.pages.page(id) is .Some(page) { page.entries.order() } else { [] }
+    for e in 0..entries.len() {
+        let f = entries[e]
+        let h: u64 = 0
+        for l in 0..all[f].lines.len() {
+            if all[f].lines[l].kind != .Hunk { continue }
+            let .Some(at) = data.kit_diff.at(all[f].lines[l + 1]) else { assert false; return }
+            let .Some(row) = r.view()?.row_of(e, kit.DiffAt { side: if at.side == .Old { .Old } else { .New }, line: at.line }) else { assert false; return }
+            drawn.push((row - (if r.view()?.hidden(e, h) != .Some(0) { 1 } else { 0 }), e, (f, l)))
+            h += 1
+        }
+    }
+    assert drawn.len() == 9
+    for y in PLACES {
+        for down in [true, false] {
+            r.scroll(y)
+            let top = r.view()?.on_screen().0
+            let under = r.view()?.row(top).get()?.file()
+            let on = top
+            for at in drawn { if at.0 <= top && at.1 == under { on = at.0 } }
+            let want: Option<(u64, u64)> = .None
+            for at in drawn {
+                if down { if at.0 > on && want.is_none() { want = .Some(at.2) } }
+                else if at.0 < on { want = .Some(at.2) }
+            }
+            let was = (r.hunk(), r.offset())
+            r.letter(if down { 'l' } else { 'h' })
+            let .Some(place) = want else { continue }
+            assert r.hunk() == .Some(place)
+            mrow.detail.history.back(mut r.s, mut Fx {})
+            r.frames(6)
+            assert (r.hunk(), r.offset()) == was
+        }
+    }
+}
+
+test "j and k go to the next file drawn" {
+    let r = ordered(true, true, .Unified)?
+    let id = r.id()
+    let entries = if r.s.pages.page(id) is .Some(page) { page.entries.order() } else { [] }
+    assert entries.len() == 4
+    for y in PLACES {
+        for by in [1i64, -1] {
+            r.scroll(y)
+            let top = r.view()?.on_screen().0
+            let on = r.view()?.row(top).get()?.file()
+            if (by < 0 && on == 0) || (by > 0 && on + 1 >= entries.len()) { continue }
+            let want = entries[if by > 0 { on + 1 } else { on - 1 }]
+            r.letter(if by > 0 { 'j' } else { 'k' })
+            let went: Option<u64> = if r.s.spies.get_view(id) is .Some(spy) { if spy.aimed.is_some() { spy.aimed } else { spy.top } } else { .None }
+            assert went == .Some(want)
+        }
+    }
+}
+
+fn in_comparison(of: [u64], set: |mut App| -> ()) -> Rig fails { data.Failed } {
+    let r = rig("comparison")?
+    fill_order(mut r.s)
+    let all = ordered_files()
+    let some: Vec<data.FileDiff> = []
+    for f in of { some.push(all[f].clone()) }
+    r.s.store.scoped_files = .Some(.Loaded(move some))
+    set(mut r.s)
+    let files: Vec<data.FileDiff> = if r.s.store.scoped_files is .Some(.Loaded(list)) { list.clone() } else { [] }
+    r.s.store.put_scoped(move files)
+    r.frames(12)
+    r
+}
+
+fn plain_text(mut s: App) {
+    let id = s.store.selected_id.clone() ?? ""
+    for a in mut s.store.accounts { for m in mut a.open { if m.id == id { m.description = "" } } }
+}
+
+fn Rig.at_top(r: Rig) -> str fails { Invalid, std.NotFound } {
+    let e = r.view()?.row(r.view()?.on_screen().0).get()?.file()
+    let .Some(page) = r.s.pages.page(r.id()) else { fail Invalid { message: "no page" } }
+    let .Some(f) = page.entries.file(mrow.detail.Seat { e }) else { fail Invalid { message: "a commit is at the top" } }
+    mrow.detail.files_of(r.s, page)[f].path().clone()
+}
+
+fn Rig.marked(r: Rig) -> Option<str> {
+    let .Some(spy) = r.s.spies.get_view(r.id()) else { return .None }
+    let .Some(picked) = spy.file else { return .None }
+    let .Some(load) = r.s.store.review_files(r.id()) else { return .None }
+    let .Some(shown) = load.value() else { return .None }
+    if picked.what < shown.len() { .Some(shown[picked.what].path().clone()) } else { .None }
+}
+
+test "the review panel goes to its file from a comparison and from commits" {
+    for commits in [false, true] {
+        let r = in_comparison([2, 0]) { mut _s => }?
+        r.s.store.prefs.commits_mode = commits
+        r.frames(6)
+        let id = r.id()
+        let thread = if data.loaded(r.s.store.discussions, id) is .Some(threads) { threads[0].clone() } else { data.Discussion { id: "", individual_note: false, notes: [] } }
+        thread.notes.truncate(1)
+        thread.notes[0].pending = true
+        { let had = thread.notes[0].position.clone(); if had is .Some(was) { thread.notes[0].position = .Some(data.Position { new_path: .Some("src/b.test.ts"), new_line: .Some(9999), ..was }) } }
+        let entries = mrow.detail.outbox.entries([move thread], .None, ordered_files(), false)
+        r.s.review_panel = .Some(id.clone())
+        mrow.detail.outbox.on(mut r.s, .Open(entries[0].target()), mut Fx {})
+        r.frames(8)
+        assert r.at_top()? == "src/b.test.ts" && r.marked() == .Some("src/b.test.ts")
+        mrow.detail.history.back(mut r.s, mut Fx {})
+        r.frames(8)
+        assert r.s.store.prefs.commits_mode == commits && r.s.store.scoped(id) == !commits
+    }
+}
+
+test "go back into a comparison leaves no file marked by its place in all changes" {
+    let r = in_comparison([2, 0]) { mut s =>
+        let short: Vec<data.FileDiff> = if s.store.scoped_files is .Some(.Loaded(files)) { files.clone() } else { [] }
+        for f in 0..short.len() { short[f].lines.truncate(5) }
+        s.store.scoped_files = .Some(.Loaded(move short))
+    }?
+    if mrow.detail.pick_thread(mut r.s, .Changes, "on-3") is .Some(jump) { mrow.detail.go(mut r.s, mut Fx {}, jump) }
+    r.frames(8)
+    assert r.marked() == .Some("src/b.test.ts")
+    mrow.detail.history.back(mut r.s, mut Fx {})
+    r.frames(8)
+    assert r.s.store.scoped(r.id()) && r.marked().is_none()
+}
+
+test "a marked file stays marked when a push adds one before it" {
+    let r = ordered(false, false, .Unified)?
+    r.go(.File(.Some(2)))
+    assert r.marked() == .Some("src/c.rs")
+    let files = ordered_files()
+    let added = files[0].clone()
+    added.old_path = "src/a0.rs"
+    added.new_path = "src/a0.rs"
+    files.insert(0, move added)?
+    r.s.store.put_diffs(r.id(), move files)
+    r.frames(8)
+    assert r.at_top()? == "src/c.rs" && r.marked() == .Some("src/c.rs")
+    r.letter('j')
+    assert r.marked() == .Some("src/d.png")
+}
+
+test "the overview counts and names the files of all changes during a comparison" {
+    let r = in_comparison([1, 2]) { mut s =>
+        s.store.prefs.quick_filter_hidden = ["tests"]
+        let id = s.store.selected_id.clone() ?? ""
+        s.store.discussions.insert(id.clone(), .Loaded([]))
+        let _ = s.store.viewed_files.remove(id)
+        plain_text(mut s)
+    }?
+    assert r.s.store.scoped(r.id())
+    r.go(.Tab(.Overview))
+    let said: Option<str> = .None
+    for e in tree(r.w, r.s, Options {}).elements { if e.text.contains("hidden by") { said = .Some(e.text.clone()) } }
+    assert said == .Some("Starts with src/a.rs  ·  1 hidden by the quick filter")
+}
+
+test "v in a comparison goes on to the files not viewed there" {
+    for reading in [true, false] {
+        let r = in_comparison([0, 2, 4]) { mut s =>
+            s.store.prefs.reading_order = reading
+            let id = s.store.selected_id.clone() ?? ""
+            let _ = s.store.viewed_files.remove(id)
+            s.store.scoped_marks = Set.new<str>()
+            let later: Vec<data.FileDiff> = if s.store.scoped_files is .Some(.Loaded(files)) { files.clone() } else { [] }
+            for f in 0..later.len() { later[f].digest += 1 }
+            s.store.scoped_files = .Some(.Loaded(move later))
+        }?
+        r.go(.File(.Some(1)))
+        let went: Vec<str> = [r.marked() ?? ""]
+        for _ in 0..2u64 {
+            r.letter('v')
+            went.push(r.marked() ?? "")
+        }
+        assert went == ["src/c.rs", "src/e.rs", "src/a.rs"]
+        r.letter('v')
+        assert r.s.store.scoped_marks.len() == 3
+        for e in 0..3u64 { assert r.view()?.collapsed(e) }
+        r.s.store.compared = .None
+        r.frames(8)
+        assert !r.s.store.scoped(r.id())
+        for e in 0..r.view()?.len() { if r.view()?.row(e) is .Some(.File(f)) { assert !r.view()?.collapsed(f) } }
+    }
+}
+
+test "n out of a comparison starts with the first file of all changes viewed there or not" {
+    let r = in_comparison([0, 2]) { mut s =>
+        plain_text(mut s)
+        let id = s.store.selected_id.clone() ?? ""
+        let _ = s.store.viewed_files.remove(id.clone())
+        s.store.scoped_marks = Set.new<str>()
+        if s.store.item(id) is .Some(found) { let item = found.to_owned(); s.store.set_viewed(true, ordered_files()[0], item) }
+        let _ = s.spies.remove(id)
+    }?
+    assert r.s.store.scoped(r.id())
+    r.letter('n')
+    assert !r.s.store.scoped(r.id()) && r.picked() == .Some("on-0")
+}
+
+test "n and p leave a comparison for the first and last thread of all changes" {
+    for down in [true, false] {
+        let r = in_comparison([2, 0]) { mut s =>
+            let id = s.store.selected_id.clone() ?? ""
+            let head = if s.store.diff_refs.get_view(id) is .Some(refs) { refs.head_sha.clone() } else { "" }
+            let threads: Vec<data.Discussion> = if data.loaded(s.store.discussions, id) is .Some(list) { list.to_owned() } else { [] }
+            for t in 0..threads.len() { for n in 0..threads[t].notes.len() { { let had = threads[t].notes[n].position.clone(); if had is .Some(was) { threads[t].notes[n].position = .Some(data.Position { head_sha: .Some(head.clone()), ..was }) } } } }
+            s.store.discussions.insert(id.clone(), .Loaded(move threads))
+            let all = ordered_files()
+            if s.store.item(id) is .Some(found) {
+                let item = found.to_owned()
+                s.store.set_viewed(true, all[0], item)
+                let again = all[4].clone()
+                again.digest += 100
+                s.store.set_viewed(true, again, item)
+            }
+        }?
+        assert r.s.store.scoped(r.id())
+        r.letter(if down { 'n' } else { 'p' })
+        assert !r.s.store.scoped(r.id())
+        let paths: Vec<str> = []
+        if r.s.pages.page(r.id()) is .Some(page) { for f in page.entries.order() { paths.push(mrow.detail.files_of(r.s, page)[f].path().clone()) } }
+        assert paths == ["src/e.rs", "src/b.test.ts", "src/c.rs", "src/d.png", "src/a.rs"]
+        assert r.picked() == .Some(if down { "on-9" } else { "on-2" })
+    }
+}
+
+test "a folder in a comparison counts the files viewed there" {
+    let r = in_comparison([0]) { mut s =>
+        s.store.prefs.reading_order = false
+        let paths: Vec<str> = []
+        for n in 0..9u64 { paths.push("src/$n.rs") }
+        let files = mrow.fixtures.filter_files(paths)
+        s.store.viewed_files = Map.new<str, Map<str, i64>>()
+        s.store.scoped_marks = Set.new<str>()
+        for f in 0..4u64 { let _ = s.store.scoped_marks.insert(files[f].id()) }
+        s.store.scoped_files = .Some(.Loaded(move files))
+    }?
+    let folder: Option<str> = .None
+    for e in tree(r.w, r.s, Options {}).elements { if e.label.starts_with("src/,") { folder = .Some(e.label.clone()) } }
+    assert folder == .Some("src/, 4 of 9 viewed")
+}
+
+test "what stands under a header comes and goes without moving the row after it" {
+    let r = ordered(true, false, .Unified)?
+    r.go(.File(.Some(2)))
+    assert r.shows("Start here")
+    let .Some(first) = r.code("added 1") else { assert false; return }
+    let under = r.view()?.row_key(r.view()?.file_rows(r.view()?.row(r.view()?.on_screen().0).get()?.file()).0 + 1)
+    let id = r.id()
+    for a in mut r.s.store.accounts { for m in mut a.open { if m.id == id { m.description = m.description.replace(" — Start here", "") } } }
+    r.frames(8)
+    assert !r.shows("Start here")
+    let e = r.view()?.row(r.view()?.on_screen().0).get()?.file()
+    assert r.view()?.row_key(r.view()?.file_rows(e).0 + 1) == under
+    assert r.code("added 1") is .Some(now) && now.y < first.y
+}
+
+test "a search starts from the first match drawn below the top of the view" {
+    let r = ordered(true, false, .Unified)?
+    r.s.store.prefs.experimental_find = true
+    let id = r.id()
+    let all: Vec<data.FileDiff> = if r.s.store.all_files(id) is .Some(list) { list.to_vec() } else { [] }
+    for y in PLACES {
+        mrow.detail.find.close(mut r.s, mut Fx {})
+        r.scroll(y)
+        let top = r.view()?.on_screen().0
+        let want: Option<(u64, (u64, u64))> = .None
+        for f in 0..all.len() {
+            let sat: Option<mrow.detail.Seat> = if r.s.pages.page(id) is .Some(page) { page.entries.seat(f) } else { .None }
+            let .Some(seat) = sat else { continue }
+            for l in 0..all[f].lines.len() {
+                if !all[f].lines[l].text.starts_with("added") { continue }
+                let .Some(at) = data.kit_diff.at(all[f].lines[l]) else { continue }
+                let .Some(row) = r.view()?.row_of(seat.e, kit.DiffAt { side: if at.side == .Old { .Old } else { .New }, line: at.line }) else { continue }
+                if row >= top && !(want is .Some(w) && w.0 <= row) { want = .Some((row, (f, l))) }
+            }
+        }
+        r.run("find")
+        for (key, mods) in strokes("added") { input(mut r.w, mut r.s, MAIN, .Key { key, mods }) }
+        r.frames(8)
+        let on: Option<(u64, u64)> = .None
+        if r.s.find is .Some(f) && f.found is .Code(c) && f.current is .Some(i) && c.cells[c.hits[i].cell].site is .Line(l) { on = .Some((c.cells[c.hits[i].cell].f, l)) }
+        assert on == (if want is .Some(w) { Option<(u64, u64)>.Some(w.1) } else { .None })
+    }
+}
+
+fn Rig.lines_of(r: Rig, e: u64) -> u64 fails { Invalid } {
+    let d = r.view()?
+    let n: u64 = 0
+    for i in 0..d.len() { if d.row(i) is .Some(row) && row.is_line() && row.file() == e { n += 1 } }
+    n
+}
+
+test "a comparison's files fold and open apart from the whole diff's" {
+    let r = in_comparison([0, 2, 4]) { mut s =>
+        s.store.prefs.reading_order = false
+        let id = s.store.selected_id.clone() ?? ""
+        let _ = s.store.viewed_files.remove(id)
+        s.store.scoped_marks = Set.new<str>()
+        let files: Vec<data.FileDiff> = if s.store.scoped_files is .Some(.Loaded(list)) { list.clone() } else { [] }
+        files[1].generated_file = true
+        s.store.scoped_files = .Some(.Loaded(move files))
+    }?
+    assert r.s.store.scoped(r.id())
+    assert !r.view()?.collapsed(0) && r.view()?.collapsed(1) && !r.view()?.collapsed(2)
+    assert r.lines_of(0)? > 0 && r.lines_of(1)? == 0 && r.lines_of(2)? > 0
+    r.click(r.in_spot(.Head(0), "fold"))
+    assert r.view()?.collapsed(0)
+    r.click(r.find("", "show-diff"))
+    assert !r.view()?.collapsed(1) && r.lines_of(1)? > 0
+    r.click(r.in_spot(.Head(0), "fold"))
+    assert !r.view()?.collapsed(0)
+    for _ in 0..3u64 { r.letter('v') }
+    for e in 0..3u64 { assert r.view()?.collapsed(e) }
+    r.s.store.compared = .None
+    r.frames(8)
+    assert !r.s.store.scoped(r.id())
+    let heads: u64 = 0
+    for e in 0..r.view()?.len() { if r.view()?.row(e) is .Some(.File(f)) { heads += 1; assert !r.view()?.collapsed(f) } }
+    assert heads == 5
+}

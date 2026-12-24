@@ -1,0 +1,168 @@
+namespace mrow.detail
+
+pub fn review_scene(name: str) -> mrow.App fails { data.Failed } {
+    let s = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    mrow.scenes.apply(mut s, mrow.scenes.setup(name, data.Date.from_seconds(1772539200))?)
+    assert s.offline && s.store.offline
+    s.store.stage_sends()
+    let _ = settle(mut s)
+    s
+}
+
+priv fn request(s: mrow.App) -> str { s.store.selected_id.clone() ?? "" }
+
+priv fn edit(mut s: mrow.App, key: data.DraftKey, move kind: kit.EditKind) {
+    let fx = mrow.Fx {}
+    mrow.detail.composer.on(mut s, .Edit(key.clone(), kit.EditAct { kind }), mut fx)
+}
+
+priv fn type_words(mut s: mrow.App, key: data.DraftKey, words: [str]) {
+    for word in words {
+        let n = (s.drafts.lookup(key) ?? "").len()
+        edit(mut s, key, .Put { from: n, to: n, text: word.clone(), typed: true })
+    }
+}
+
+priv fn land_send(mut s: mrow.App) {
+    assert s.store.busy.is_some() && s.store.jobs.is_empty()
+    assert s.store.answer_send(.Ok(()), .Nothing, s.wall).is_some()
+    assert s.settle_posts()
+    assert s.store.busy.is_none() && s.store.jobs.is_empty()
+}
+
+priv fn typed_since(mut s: mrow.App) {
+    let said = s.store.take_said()
+    assert !said.is_empty() && said[said.len() - 1].text == mrow.TYPED_SINCE
+}
+
+test "the reply shortcut adds to an existing review and posts otherwise" {
+    let s = review_scene("discussion")?
+    let id = request(s)
+    let key = data.DraftKey.Reply(id.clone(), "t1")
+    assert review_action(s, key) == .AddToReview
+    let .Some(.Loaded(list)) = s.store.discussions.remove(id) else { assert false; return }
+    let ts: Vec<data.Discussion> = []
+    for t in list {
+        let notes = t.notes.clone()
+        notes.retain { n => !n.pending }
+        ts.push(data.Discussion { notes, ..t.clone() })
+    }
+    s.store.discussions.insert(id.clone(), .Loaded(ts.clone()))
+    assert review_action(s, key) == .StartReview
+    s.store.discussions.insert(id.clone(), .Failed("Try again"))
+    s.store.fixture_threads(id, data.Threads { threads: move ts, pending_review: true }, s.wall)
+    assert s.store.selected() is .Some(item) && s.store.pending_count(item) == 0
+    assert review_action(s, key) == .AddToReview
+}
+
+test "a refused held reply stays in its box" {
+    let s = review_scene("discussion")?
+    let id = request(s)
+    let key = data.DraftKey.Reply(id.clone(), "t1")
+    let .Some(item) = s.store.selected() else { assert false; return }
+    let count = s.store.pending_count(item)
+    let _ = s.replying.insert("$id|t1")
+    type_words(mut s, key, ["Please keep these words."])
+    s.hold(key)
+    assert s.store.answer_send(.Err(data.Failed.new("Cannot add to your review")), .Nothing, s.wall) is .Some(.DraftReply { .. })
+    assert s.settle_posts()
+    assert s.draft_text(key) == "Please keep these words."
+    assert s.replying.contains("$id|t1")
+    assert s.store.selected() is .Some(it) && s.store.pending_count(it) == count
+    assert s.store.jobs.is_empty()
+}
+
+test "words typed in the summary while it was sent stay when the verdict then fails" {
+    for (before, replace, more, expected) in [
+        ("Not yet.", false, "\n\nAnd the retry path?", "And the retry path?"),
+        ("Not yet.", true, "Not quite yet: see the retry path.", "Not quite yet: see the retry path."),
+        ("Not yet", false, "i again", "Not yeti again")
+    ] {
+        let s = review_scene("review-outbox")?
+        let id = request(s)
+        let key = data.DraftKey.Summary(id.clone())
+        s.drafts.insert(key.clone(), before.clone())
+        s.submit_review(id, .RequestChanges)
+        assert s.store.busy.is_some()
+        edit(mut s, key, .Put { from: if replace { 0 } else { before.len() }, to: before.len(), text: more.clone(), typed: true })
+        let result = s.store.answer_send(.Err(data.Failed.new("Field 'mergeRequestRequestChanges' doesn't exist on type 'Mutation'")),
+            .Sent(data.Sent { summary: true, comments: true }), s.wall)
+        assert result is .Some(.SubmitReview { verdict: .RequestChanges, body, .. }) && body == before
+        assert s.settle_posts()
+        assert s.draft_text(key) == expected
+        typed_since(mut s)
+        assert s.review_panel.is_some() && s.store.jobs.is_empty()
+    }
+}
+
+test "a send landing never rewrites a box an input method is composing in" {
+    let s = review_scene("discussion")?
+    let key = data.DraftKey.Comment(request(s))
+    type_words(mut s, key, ["First thought."])
+    s.post(key)
+    type_words(mut s, key, [" ", "And", " "])
+    edit(mut s, key, .Compose { text: "にほ" })
+    land_send(mut s)
+    assert s.composing == .Some(key.clone())
+    assert s.writing.boxes.get_view(key) is .Some(e) && e.preedit == "にほ" && e.text == "First thought. And "
+    typed_since(mut s)
+    type_words(mut s, key, ["日本"])
+    assert s.drafts.lookup(key) == .Some("First thought. And 日本")
+    assert s.composing.is_none()
+}
+
+test "no undo brings back words that were posted" {
+    let s = review_scene("discussion")?
+    let key = data.DraftKey.Comment(request(s))
+    type_words(mut s, key, ["First thought."])
+    s.post(key)
+    type_words(mut s, key, [" ", "And", " ", "a", " ", "second."])
+    land_send(mut s)
+    let rest = "And a second."
+    assert s.writing.boxes.get_view(key) is .Some(e) && e.text == rest && e.caret == rest.len()
+    for redo in [false, true] {
+        for _ in 0..256u64 {
+            edit(mut s, key, if redo { .Redo } else { .Undo })
+            assert s.draft_text(key) == rest
+        }
+    }
+    type_words(mut s, key, [" ", "Maybe."])
+    assert s.draft_text(key) == "And a second. Maybe."
+    for _ in 0..256u64 {
+        edit(mut s, key, .Undo)
+        assert !s.draft_text(key).contains("First thought")
+    }
+    assert s.draft_text(key) == rest
+}
+
+priv fn sending(mut s: mrow.App, key: data.DraftKey, text: str, more: str, expected: str) {
+    s.drafts.insert(key.clone(), text.clone())
+    s.post(key)
+    assert s.store.busy.is_some()
+    if !more.is_empty() { type_words(mut s, key, [more.clone()]) }
+    land_send(mut s)
+    assert s.draft_text(key) == expected
+}
+
+test "words typed in any box while it was sent are still there when it lands" {
+    let s = review_scene("discussion")?
+    let id = request(s)
+    let key = data.DraftKey.Comment(id.clone())
+    sending(mut s, key, "First thought.", " And a second.", "And a second.")
+    typed_since(mut s)
+    sending(mut s, key, "And a second.", "", "")
+    let _ = s.replying.insert("$id|t1")
+    sending(mut s, .Reply(id.clone(), "t1"), "Yes.", "\nThough not for exports.", "Though not for exports.")
+    assert s.replying.contains("$id|t1")
+    let .Some(files) = s.store.all_files(id) else { assert false; return }
+    let line = data.DraftKey.Line(id.clone(), files[0].id(), 8)
+    s.store.diff_refs.insert(id.clone(), data.DiffRefs { base_sha: "0".repeat(40), start_sha: "0".repeat(40), head_sha: "a".repeat(40) })
+    s.line_comment = .Some(line.clone())
+    sending(mut s, line, "Why a new type?", " It reads well, mind.", "It reads well, mind.")
+    assert s.line_comment == .Some(line.clone())
+    let .Some(note) = s.pending_note(id, 21) else { assert false; return }
+    s.edit_pending(id, note)
+    let pending = data.DraftKey.Edit(id.clone(), note.id)
+    sending(mut s, pending, "Reworded.", " And once more.", "Reworded. And once more.")
+    assert s.editing == .Some(pending.clone())
+}

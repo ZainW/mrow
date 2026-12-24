@@ -1,0 +1,370 @@
+namespace mrow.insights
+
+priv fn noon() -> data.Date { data.Date.from_seconds(1797422400) }
+
+priv fn scene(name: str = "insights") -> mrow.App fails { data.Failed } {
+    let s = mrow.App.new(data.Prefs {},time.TimeZone.utc(),"",true)
+    mrow.scenes.apply(mut s,mrow.scenes.setup(name,noon())?)
+    move s
+}
+
+priv fn fixed() -> mrow.App fails { data.Failed } {
+    let s = scene()?
+    let waits: [(str,i64);7] = [("226",1),("221",1),("223",36),("205",108),("199",132),("162",240),("118",480)]
+    let reviews: [(str,i64);5] = [("207",48),("203",48),("201",48),("198",120),("196",192)]
+    s.store.accounts[0].last_refreshed = .Some(noon())
+    let open = std.mem.take(mut s.store.accounts[0].open)
+    let done = std.mem.take(mut s.store.accounts[0].done)
+    for item in move open { if waits.any({ w => w.0 == item.iid }) { s.store.accounts[0].open.push(move item) } }
+    for item in move done { if reviews.any({ w => w.0 == item.iid }) { s.store.accounts[0].done.push(move item) } }
+    for item in mut s.store.accounts[0].open {
+        for w in waits {
+            if item.iid != w.0 { continue }
+            let asked = noon().plus(-w.1*data.HOUR_MS)
+            item.requested_at = asked
+            item.first_requested_at = asked
+            item.created_at = asked
+            item.updated_at = asked
+            item.my_review_at = .None
+            item.pushed_since_review = .None
+        }
+    }
+    for item in mut s.store.accounts[0].done {
+        for w in reviews { if item.iid == w.0 { item.my_review_at = .Some(noon().plus(-w.1*data.HOUR_MS)) } }
+    }
+    move s
+}
+
+priv fn draw(s: mrow.App, mut v: ui.View<mrow.Msg>) {
+    let layout = mrow.layout.frame(s,mrow.MAIN,v.width())
+    mrow.frame.view(s,layout,mut v)
+}
+
+priv fn dispatch(mut s: mrow.App, move msg: mrow.Msg, move cmds: ui.Cmds<mrow.Msg>) -> ui.Cmds<mrow.Msg> {
+    let fx = mrow.Fx {}
+    mrow.on(mut s,move msg,mut fx)
+    move cmds
+}
+
+priv fn settle(mut w: ui.Scene<mrow.Msg>, s: mrow.App) {
+    w.invalidate()
+    let _ = w.step_with(s,mut ui.FakeShell {},ui.OutlineText {},draw)
+}
+
+priv fn window(s: mrow.App, width: f32 = 1240.0, height: f32 = 820.0) -> ui.Scene<mrow.Msg> {
+    let w = ui.Scene.open<mrow.Msg>(512,width,height)
+    w.prefer(.Instant)
+    settle(mut w,s)
+    move w
+}
+
+priv fn sheet() -> ui.Id { ui.key("root").child("insights").child("mid").child("sheet") }
+priv fn page() -> ui.Id { sheet().child("insights-page").child("page") }
+priv fn leader() -> ui.Id { page().child("insights-who").child("claim").child("insights-show-leader") }
+priv fn frame(name: str) -> ui.Id {
+    let row = match name { "ages" => "waiting", "authors" => "who", _ => "$name-row" }
+    let parent = page().child("insights-$row").child("evidence")
+    if name == "ages" || name == "pace" { parent.child("insights-$name-frame") } else { parent.child("insights-$name") }
+}
+priv fn chart(name: str) -> ui.Id {
+    if name == "ages" || name == "pace" { frame(name).child("chart").child("insights-$name") } else { frame(name) }
+}
+priv fn band(name: str,i: u64) -> ui.Id {
+    let parent = if name == "authors" || name == "mine" { chart(name).child("row-$i") }
+        else { chart(name).child("insights-$name-plot").child("bands") }
+    parent.child("insights-$name-band-$i")
+}
+priv fn mark(name: str,i: u64) -> ui.Id {
+    let parent = if name == "authors" || name == "mine" { band(name,i) } else { frame(name) }
+    let key = "insights-$name-mark-$i"
+    parent.child("at-$key").child(key)
+}
+priv fn fill(w: ui.Scene<mrow.Msg>, id: ui.Id) -> ui.Color {
+    let d = w.slab.v.decl
+    if d.find(id) is .Some(i) { return d.style_of(i.to_u64()).bg ?? ui.Color.clear() }
+    ui.Color.clear()
+}
+priv fn words(w: ui.Scene<mrow.Msg>) -> str {
+    let d = w.slab.v.decl
+    std.text.from_utf8_lossy(d.bytes)
+}
+// Access.speak replaces every non-ASCII byte with '?'. Read the UTF-8 a screen reader receives.
+priv fn said(w: ui.Scene<mrow.Msg>, id: ui.Id, description: bool = false) -> str {
+    let tree = w.a11y.curr
+    let .Some(i) = tree.find(id) else { return "" }
+    let n = tree.nodes[i]
+    let at = if description { n.value_at } else { n.label_at }
+    let len = if description { n.value_len } else { n.label_len }
+    std.text.from_utf8_lossy(tree.bytes[at.to_u64()..at.to_u64()+len.to_u64()])
+}
+priv fn point(mut w: ui.Scene<mrow.Msg>,mut s: mrow.App,id: ui.Id,click: bool = false) {
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    let x = r.x+r.w/2.0
+    let y = r.y+r.h/2.0
+    w.input_with(mut s,.Move { x,y },draw,dispatch)
+    if click {
+        w.input_with(mut s,.Down { x,y },draw,dispatch)
+        w.input_with(mut s,.Up { x,y },draw,dispatch)
+    }
+    settle(mut w,s)
+}
+
+test "the command does nothing until the experiment is on" {
+    let s = scene("to-review")?
+    let fx = mrow.Fx {}
+    mrow.actions.dispatch(mut s,.Insights,mut fx)
+    let w = window(s)
+    defer w.close()
+    assert s.insights.is_none() && w.rect_of(sheet()).is_none()
+    assert s.store.take_said().any({ msg => msg.text == "Turn on Insights in Settings → Experimental." })
+    assert !mrow.actions.listed(s).any({ cmd => cmd.id == .Insights })
+    s.store.prefs.experimental_insights = true
+    assert mrow.actions.listed(s).any({ cmd => cmd.id == .Insights })
+    s.settings_open = true
+    s.settings.done_days = ""
+    mrow.actions.dispatch(mut s,.Insights,mut fx)
+    assert !s.settings_open && s.settings.done_days == "${s.store.prefs.done_days}"
+    settle(mut w,s)
+    assert w.rect_of(sheet()).is_some()
+    s.store.prefs.experimental_insights = false
+    settle(mut w,s)
+    assert w.rect_of(sheet()).is_none() && !is_open(s)
+}
+
+test "a chart is ink but for what its sentence is about" {
+    let s = fixed()?
+    let w = window(s,1240.0,1100.0)
+    defer w.close()
+    let r = read(s.store,noon())
+    let p = kit.Pal.new(s.dark)
+    assert p.secondary != p.accent
+    assert r.ages.total() == 7 && r.ages.stale() == 4 && r.who.top[0].count == 2 && r.who.runner_up == 1
+    let pace = r.pace.get()?
+    assert pace.total() == 5 && pace.busiest().get()?.count == 3 && pace.busiest().get()?.day == noon().local_day(s.store.zone)-2
+    assert r.ages.marks() == [2u64,3u64,4u64] && r.who.marks() == [0u64] && pace.marks() == [11u64]
+    assert !r.mine.marks().is_empty()
+    for name in ["ages","authors","mine","pace"] {
+        let places = match name { "ages" => r.ages.marks(), "authors" => r.who.marks(), "mine" => r.mine.marks(), _ => pace.marks() }
+        for i in 0..14u64 {
+            let id = mark(name,i)
+            assert w.rect_of(id).is_some() == places.contains(i)
+            if !places.contains(i) { continue }
+            assert fill(w,id) == p.accent && w.a11y.speak(id).is_empty()
+            let at = w.rect_of(id).get()?
+            let b = w.rect_of(band(name,i)).get()?
+            if name == "ages" {
+                assert at.x>b.x && at.x+at.w<b.x+b.w
+                assert (at.y+at.h-b.y-b.h).abs()<0.01
+                assert (at.h-r.ages.counts[i].to_f32()/3.0*b.h-0.5).abs()<0.01
+            } else if name == "authors" {
+                assert (at.x-b.x).abs()<0.01 && at.y>b.y && at.y+at.h<b.y+b.h
+                let value = w.rect_of(band(name,i).child("value").child("n")).get()?
+                assert (at.x+at.w-value.x+6.0-0.5).abs()<0.01
+            } else if name == "pace" { assert (at.x+at.w/2.0-b.x-b.w/2.0).abs()<0.01 }
+        }
+    }
+    let quiet = scene("insights-quiet")?
+    settle(mut w,quiet)
+    for name in ["ages","authors","mine","pace"] { for i in 0..14u64 { assert w.rect_of(mark(name,i)).is_none() } }
+}
+
+test "a mark thins with the bars around it when another is pointed at" {
+    let s = fixed()?
+    let w = window(s,1240.0,1100.0)
+    defer w.close()
+    let p = kit.Pal.new(s.dark)
+    let clay = fill(w,mark("mine",0))
+    s.insights = .Some(State { hover: .Some((.Mine,3)) })
+    settle(mut w,s)
+    let thin = fill(w,mark("mine",0))
+    assert thin != clay && thin.a == 1.0 && thin == kit.over(kit.on(p.accent,0.45,p.elevated),p.elevated)
+    s.insights = .Some(State { hover: .Some((.Mine,0)) })
+    settle(mut w,s)
+    assert fill(w,mark("mine",0)) == clay && fill(w,mark("mine",1)) != clay && fill(w,mark("authors",0)) == clay
+}
+
+test "each chart reads out its finding and every bar" {
+    let s = scene()?
+    let w = window(s)
+    defer w.close()
+    let r = read(s.store,noon())
+    assert r.ages.total() == 10
+    let finding = r.ages.headline("merge request").get()?
+    assert w.a11y.speak(chart("ages")).contains("Waiting on you. $finding")
+    let plot = w.rect_of(chart("ages").child("insights-ages-plot")).get()?
+    let most = 0u64
+    for n in r.ages.counts { most = std.num.max(most,n) }
+    for i in 0..5u64 {
+        let n = r.ages.counts[i]
+        assert said(w,band("ages",i)) == "${data.insights.AGES[i].label()}: $n"
+        let key = "insights-ages-count-$i"
+        let id = frame("ages").child("at-$key").child(key)
+        assert w.a11y.speak(id).contains("$n")
+        let count = w.rect_of(id).get()?
+        let b = w.rect_of(band("ages",i)).get()?
+        assert (count.x+count.w/2.0-b.x-b.w/2.0).abs()<1.0
+        assert (plot.y+(1.0-n.to_f32()/data.insights.axis_top(most).to_f32())*plot.h-count.y-count.h-2.0).abs()<1.0
+    }
+    assert w.a11y.speak(chart("authors")).contains("Who is waiting. Maya Lindqvist has the most waiting on you: three merge requests.")
+    assert w.a11y.speak(band("authors",0)).contains("Maya Lindqvist: 3")
+    assert r.who.rest().people == 1 && r.who.rest().requests == 1
+    assert w.a11y.speak(band("mine",0)).contains("Ready to merge: ")
+    for i in 0..r.mine.counts.len() { assert w.rect_of(band("mine",i)).is_some() }
+    let pace = r.pace.get()?
+    for i in 0..14u64 { assert w.a11y.speak(band("pace",i)).contains("Reviewed ${pace.days[i].count}") }
+}
+
+priv fn drawn(w: ui.Scene<mrow.Msg>, id: ui.Id) -> str {
+    let d = w.slab.v.decl
+    for i in 0..d.id.len() {
+        let at = d.text_at[i].to_u64()
+        if d.id[i] == id { return std.text.from_utf8_lossy(d.bytes[at..at+d.text_len[i].to_u64()]) }
+    }
+    ""
+}
+
+test "nothing a chart shows needs the pointer" {
+    let s = scene()?
+    let w = window(s)
+    defer w.close()
+    let r = read(s.store,noon())
+    let pace = r.pace.get()?
+    let most = 0u64
+    let fewest = std.u64.MAX
+    for d in pace.days { most = std.num.max(most,d.count); fewest = std.num.min(fewest,d.count) }
+    let last = day_name(pace.days[13].day)
+    let root = page().child("insights-pace-row").child("evidence").child("insights-pace-figures")
+    let labels = ["Most in a day","Fewest",last.clone()]
+    let nums = [most,fewest,pace.days[13].count]
+    for i in 0..3u64 {
+        let printed = [root.child("pair-$i").child("name"), root.child("pair-$i").child("count")]
+        assert drawn(w,printed[0]) == labels[i] && drawn(w,printed[1]) == "${nums[i]}"
+        assert w.a11y.speak(printed[0]).is_empty() && w.a11y.speak(printed[1]).is_empty()
+    }
+    let ages: Vec<kit.Sample> = []
+    for i in 0..5u64 { ages.push(kit.Sample { name: data.insights.AGES[i].label(),count: r.ages.counts[i] }) }
+    assert said(w,chart("ages"),true) == kit.figures(ages)
+    assert w.a11y.speak(chart("authors")).contains("Maya Lindqvist 3, ")
+    assert w.a11y.speak(chart("mine")).contains("Ready to merge ")
+    assert w.a11y.speak(chart("pace")).contains("Most in a day $most, Fewest $fewest, $last ")
+}
+
+test "the two charts of names start their bars at the same place" {
+    let s = scene()?
+    let w = window(s)
+    defer w.close()
+    let a = w.rect_of(band("authors",0)).get()?
+    let b = w.rect_of(band("mine",0)).get()?
+    assert (a.x-b.x).abs()<=1.0 && (a.w-b.w).abs()<=1.0
+    let ty = kit.chart_type()
+    assert kit.width_of(mut w.slab.v,"Samuel Achterberg",ty)-kit.width_of(mut w.slab.v,"Ready to merge",ty)>4.0
+}
+
+test "hovering a bar is kept for its chart and dropped on leaving it" {
+    let s = scene()?
+    let w = window(s)
+    defer w.close()
+    point(mut w,mut s,band("authors",1))
+    assert s.insights.get()?.hover == .Some((Chart.Authors,1u64))
+    point(mut w,mut s,band("mine",2))
+    assert s.insights.get()?.hover == .Some((Chart.Mine,2u64))
+    point(mut w,mut s,band("ages",2))
+    assert s.insights.get()?.hover.is_none()
+    let before = w.rect_of(band("authors",0)).get()?
+    point(mut w,mut s,sheet().child("header").child("close-insights"))
+    assert s.insights.get()?.hover.is_none() && before == w.rect_of(band("authors",0)).get()?
+}
+
+test "the leaders button closes the sheet onto their requests" {
+    let s = scene()?
+    let w = window(s)
+    defer w.close()
+    assert said(w,leader()) == "Show Maya’s in To review" && w.a11y.speak(leader()).contains(", button")
+    point(mut w,mut s,leader(),true)
+    assert s.insights.is_none() && s.store.mode == .ToReview && s.store.author_filter == .Some("maya.lind")
+    let listed = s.store.visible_items(s.wall)
+    assert listed.len() == 3
+    for place in listed { assert s.store.at(place).author.username == "maya.lind" }
+}
+
+test "the leaders button takes return from the keyboard" {
+    let s = scene()?
+    let w = window(s)
+    defer w.close()
+    for _i in 0..24u64 {
+        if w.focused() == leader() { break }
+        w.input_with(mut s,.Key { key: .Tab },draw,dispatch)
+        settle(mut w,s)
+    }
+    assert w.focused() == leader()
+    w.input_with(mut s,.Key { key: .Enter },draw,dispatch)
+    assert s.insights.is_none() && s.store.author_filter == .Some("maya.lind")
+}
+
+test "the sheet stays inside the smallest window" {
+    let w = window(scene()?,760.0,460.0)
+    defer w.close()
+    let r = w.rect_of(sheet()).get()?
+    assert r.x>=16.0 && r.x+r.w<=744.0 && r.y>=16.0 && r.y+r.h<=444.0
+    assert w.rect_of(chart("ages")).get()?.w>300.0
+}
+
+test "escape closes the sheet and the review keys wait behind it" {
+    let s = scene()?
+    let w = window(s)
+    defer w.close()
+    let selected = s.store.selected_id.clone()
+    w.input_with(mut s,.Key { key: .Char('j') },draw,dispatch)
+    settle(mut w,s)
+    assert is_open(s) && s.store.selected_id == selected
+    w.input_with(mut s,.Key { key: .Escape },draw,dispatch)
+    assert s.insights.is_none()
+}
+
+test "a queue that has not loaded says so and claims nothing of it" {
+    let s = scene("insights-empty")?
+    let w = window(s)
+    defer w.close()
+    let status = page().child("insights-unloaded")
+    let why = status.child("why")
+    assert said(w,status,true) == "status"
+    assert "${said(w,why)}${said(w,why,true)}" == "The GitLab queue hasn’t loaded yet, so there is nothing to count."
+    for key in ["waiting","who","mine-row","pace-row","colophon"] { assert w.rect_of(page().child("insights-$key")).is_none() }
+    assert !words(w).contains("Nothing is waiting on your review.")
+    s.store.set_account(data.Account { forge: .Gitlab,error: .Some("glab isn’t signed in.") })
+    settle(mut w,s)
+    assert "${said(w,why)}${said(w,why,true)}" == "The GitLab queue couldn’t be loaded: glab isn’t signed in."
+}
+
+test "an empty queue says what is missing and draws no chart" {
+    let w = window(scene("insights-quiet")?)
+    defer w.close()
+    let said = words(w)
+    for line in ["GitLab · updated just now","Nothing is waiting on your review.","You have no open merge requests.",
+        "None of the loaded merge requests has a review of yours in the last 14 days."] { assert said.contains(line) }
+    assert w.rect_of(page().child("insights-who")).is_none()
+    for name in ["ages","authors","mine","pace"] { assert w.rect_of(chart(name)).is_none() }
+}
+
+test "the colophon says what was left out and where a date is a guess" {
+    let s = scene()?
+    s.store.accounts[0].last_refreshed = .None
+    for item in mut s.store.accounts[0].open { if item.iid == "214" { item.requested_at_is_guess = true } }
+    s.store.holds = mrow.fixtures.holds(s.wall,s.store.accounts[0].open,[("88",mrow.fixtures.tomorrow(s.wall,s.store.zone))],false)
+    let r = read(s.store,s.wall)
+    assert r.ages.total() == 9 && r.ages.guessed == 1 && r.snoozed == 1
+    let text = included(r)
+    assert text.starts_with("Counted from the GitLab queue Mrow already holds. Nothing more is fetched and nothing is estimated.")
+    assert text.contains(" One has no request date, so its wait runs from when it was opened.")
+    assert text.contains(" One snoozed merge request is left out.")
+    assert text.contains("Finished merge requests are loaded 14 days back (Settings → Queue)")
+}
+
+test "a short done window says so instead of drawing a pace" {
+    let s = scene()?
+    s.store.prefs.done_days = 3
+    let w = window(s)
+    defer w.close()
+    assert w.rect_of(chart("pace")).is_none()
+    assert words(w).contains("Finished merge requests are loaded 3 days back, too few to draw a pace from. Settings → Queue sets how far Done looks.")
+}

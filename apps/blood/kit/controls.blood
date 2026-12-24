@@ -1,0 +1,541 @@
+namespace kit
+
+pub fn focus_ring<Msg>(mut w: ui.Scene<Msg>, p: kit.Pal) {
+    w.set_focus_ring(p.accent, 2.0, RING_OUT)
+    w.set_field_selection(p.selection())
+}
+const RING_OUT: f32 = 3.0
+pub const FIELD_RING: ui.FocusRing = .Edge { width: 1u8, percent: 55u8 }
+
+fn laid_over(top: ui.Color, bottom: ui.Color) -> ui.Color {
+    if bottom.a <= 0.0 { top } else if bottom.a >= 1.0 { over(top, bottom) } else {
+        let a = 1.0 - (1.0 - top.a) * (1.0 - bottom.a)
+        let t = if a > 0.0 { top.a / a } else { 0.0 }
+        ui.Color { r: laid(top.r, bottom.r, t), g: laid(top.g, bottom.g, t), b: laid(top.b, bottom.b, t), a }
+    }
+}
+
+@derive(Copy)
+pub struct Skin {
+    pub fill: ui.Color
+    pub hover: ui.Color
+    pub press: ui.Color
+    pub ink: ui.Color
+    pub border: ui.Color = ui.Color.clear()
+}
+
+/// The box of a control with `skin`: its fill at rest, under the pointer and held. The engine
+/// swaps one fill for another where Rune lays a wash over the fill, so each is worked out here.
+pub fn Skin.style(s: kit.Skin, radius: f32, enabled: bool) -> ui.Style {
+    let hover = laid_over(s.hover, s.fill)
+    let press = laid_over(s.press, hover)
+    ui.Style {
+        bg: if s.fill.a > 0.0 { .Some(s.fill) } else { .None }
+        hover_bg: if enabled { .Some(hover) } else { .None }
+        pressed_bg: if enabled { .Some(press) } else { .None }
+        border_w: if s.border.a > 0.0 { 1.0 } else { 0.0 }
+        border: if s.border.a > 0.0 { .Some(s.border) } else { .None }
+        radius
+    }
+}
+
+/// Makes the row, column or stack just opened one control that sends `msg` when pressed, and
+/// tells a screen reader about it as `say` does. Call it first in the block, before any child:
+/// the toolkit hangs a press, a name and a description on the node declared last, which after
+/// a child is that child. `flags` with `ui.DISABLED` leaves it out of reach. It gets the window's
+/// focus ring (`focus_ring`) round it, from the keyboard alone, with nothing more to ask for:
+/// `press_within` for one that fills a clipped row.
+pub fn press<Msg>(mut v: ui.View<Msg>, move msg: Msg, name: str, flags: u8, more: str) {
+    kit.press_taking_focus(mut v, move msg, name, flags, more)
+    v.focus_by_keys()
+}
+
+pub fn press_taking_focus<Msg>(mut v: ui.View<Msg>, move msg: Msg, name: str, flags: u8, more: str) {
+    // One that's off is still a button, which is what a screen reader hears; the engine keeps
+    // the pointer and the keyboard off it.
+    v.on_click(move msg)
+    kit.say(mut v, name, flags, more)
+}
+
+pub fn press_within<Msg>(mut v: ui.View<Msg>, move msg: Msg, name: str, flags: u8, more: str) {
+    kit.press(mut v, move msg, name, flags, more)
+    ring_within(mut v, 8.0)
+}
+
+pub fn ring_within<Msg>(mut v: ui.View<Msg>, radius: f32) { v.focus_ring(.At { out: 0, radius: radius.to_u8() }) }
+
+pub fn ring_radius<Msg>(mut v: ui.View<Msg>, radius: f32) { v.focus_ring(.At { out: RING_OUT.to_i8(), radius: radius.to_u8() }) }
+
+pub fn say<Msg>(mut v: ui.View<Msg>, name: str, flags: u8, more: str) {
+    v.name(name)
+    kit.tell(mut v, flags, more)
+}
+
+pub fn tell<Msg>(mut v: ui.View<Msg>, flags: u8, more: str) {
+    let (role, rest) = kit.kind_of(more)
+    if role is .Some(r) { v.role(r) }
+    if flags != 0u8 || !rest.is_empty() { v.describe(flags, rest) }
+}
+
+const KINDS: [(str, ui.engine.Role); 25] = [
+    ("tab list", ui.engine.Role.TabList), ("tab panel", ui.engine.Role.TabPanel), ("tab", ui.engine.Role.Tab),
+    ("list box", ui.engine.Role.ListBox), ("list item", ui.engine.Role.ListItem), ("option", ui.engine.Role.Option),
+    ("tree item", ui.engine.Role.TreeItem), ("tree", ui.engine.Role.Tree),
+    ("menu item", ui.engine.Role.MenuItem), ("menu", ui.engine.Role.Menu),
+    ("radio", ui.engine.Role.Radio), ("checkbox", ui.engine.Role.Checkbox),
+    ("image", ui.engine.Role.Image), ("link", ui.engine.Role.Link), ("heading", ui.engine.Role.Heading),
+    ("status", ui.engine.Role.Status), ("message", ui.engine.Role.Status), ("alert", ui.engine.Role.Alert),
+    ("note", ui.engine.Role.Note), ("tooltip", ui.engine.Role.Tooltip), ("region", ui.engine.Role.Region),
+    ("separator", ui.engine.Role.Separator), ("divider", ui.engine.Role.Separator),
+    ("text box", ui.engine.Role.TextField), ("group", ui.engine.Role.Group)
+]
+
+pub fn kind_of(more: str) -> (Option<ui.engine.Role>, str) {
+    for k in KINDS {
+        if more == k.0 { return (.Some(k.1), "") }
+        // Asked of every control in every picture, so nothing is put together to compare with.
+        if more.len() > k.0.len() + 1 && more.starts_with(k.0) && more[k.0.len()..].starts_with(", ") {
+            return (.Some(k.1), more[k.0.len() + 2..].clone())
+        }
+    }
+    (.None, more.clone())
+}
+
+pub fn face<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, rest: ui.Color, lit: ui.Color) {
+    let st = v.style(ui.Style { color: .Some(rest), hover_color: .Some(lit), inherit_hover: true, font: ty.font() })
+    v.text_box(key, text, .Hug, .Fixed(ty.line_height()), st)
+    v.decorative()
+}
+
+pub fn face_in<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, rest: ui.Color, lit: ui.Color, w: ui.Sizing) {
+    let st = v.style(ui.Style { color: .Some(rest), hover_color: .Some(lit), inherit_hover: true, font: ty.font() })
+    v.text_box(key, text, w, .Fixed(ty.line_height()), st)
+    v.decorative()
+}
+
+const CAP_H: f32 = 14.0
+const CAP_PAD: f32 = 4.0
+const CAP_GAP: f32 = 2.0
+
+fn cap_type() -> kit.Type { kit.sans(11.0, kit.MEDIUM).lh_pt(11.0) }
+
+priv fn cap_width<Msg>(mut v: ui.View<Msg>, cap: str, whole: bool) -> f32 {
+    let w = width_of(mut v, cap, cap_type())
+    std.num.max<f32>((if whole { std.f32.ceil(w) } else { w }) + CAP_PAD * 2.0, CAP_H)
+}
+
+/// How wide `keycaps` draws `caps`: each cap its text and 8 points, 14 at least, 2 apart. `whole` is a
+/// tip's, which Rune draws itself and lays out in whole points.
+pub fn keycaps_width<Msg>(mut v: ui.View<Msg>, caps: [str], whole: bool = false) -> f32 {
+    let w: f32 = 0.0
+    for i in 0u64..caps.len() {
+        if i > 0 { w += CAP_GAP }
+        w += cap_width(mut v, caps[i], whole)
+    }
+    w
+}
+
+pub fn keycaps<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, caps: [str], edged: bool) { caps_row(mut v, p, key, caps, edged, false) }
+
+pub fn keycaps_whole<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, caps: [str]) { caps_row(mut v, p, key, caps, false, true) }
+
+priv fn caps_row<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, caps: [str], edged: bool, whole: bool) {
+    if caps.len() == 0 { return }
+    let ty = cap_type()
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(CAP_H), gap: CAP_GAP, align: .Center }) { mut v =>
+        v.decorative()
+        for i in 0u64..caps.len() {
+            let w = cap_width(mut v, caps[i], whole)
+            let st = v.style(ui.Style {
+                bg: .Some(p.layer(3u8)), radius: RADIUS_XS, color: .Some(p.secondary)
+                border_w: if edged { 1.0 } else { 0.0 }, border: if edged { .Some(p.strong_line) } else { .None }
+                font: ui.Font.aligned(ty.size, ty.face(), .Center)
+            })
+            v.row_ix(i, ui.Box { w: .Fixed(w), h: .Fixed(CAP_H), style: st, align: .Center, justify: .Center }) { mut v =>
+                let ink = v.style(ui.Style { color: .Some(p.secondary), font: ty.font() })
+                v.text_box("k", caps[i], .Hug, .Fixed(ty.line_height()), ink)
+            }
+        }
+    }
+}
+
+pub fn keycaps_in<Msg>(mut v: ui.View<Msg>, key: str, caps: [str], fill: ui.Color, ink: ui.Color) {
+    let ty = cap_type()
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(CAP_H), gap: CAP_GAP, align: .Center }) { mut v =>
+        v.decorative()
+        for i in 0u64..caps.len() {
+            let w = cap_width(mut v, caps[i], false)
+            let st = v.style(ui.Style { bg: .Some(fill), radius: RADIUS_XS, color: .Some(ink), font: ui.Font.aligned(ty.size, ty.face(), .Center) })
+            v.row_ix(i, ui.Box { w: .Fixed(w), h: .Fixed(CAP_H), style: st, align: .Center, justify: .Center }) { mut v =>
+                let words = v.style(ui.Style { color: .Some(ink), font: ty.font() })
+                v.text_box("k", caps[i], .Hug, .Fixed(ty.line_height()), words)
+            }
+        }
+    }
+}
+
+pub fn pill<Msg>(mut v: ui.View<Msg>, key: str, count: str, size: f32, fill: ui.Color, ink: ui.Color) {
+    let ty = kit.sans(11.0, kit.SEMIBOLD).tabular()
+    let w = std.num.max<f32>(std.f32.ceil(width_of(mut v, count, ty)) + 8.0, size)
+    let st = v.style(ui.Style { bg: .Some(fill), radius: size / 2.0 })
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(size), style: st, align: .Center, justify: .Center }) { mut v =>
+        let t = v.style(ui.Style { color: .Some(ink), font: ty.font() })
+        v.text_box("n", count, .Hug, .Fixed(ty.line_height()), t)
+    }
+}
+
+pub fn count_pill<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, count: str, size: f32) {
+    pill(mut v, key, count, size, p.accent, p.paper)
+}
+
+pub fn count_pill_on_accent<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, count: str, size: f32) {
+    pill(mut v, key, count, size, p.paper, p.accent)
+}
+
+pub fn chip<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, glyph: Option<kit.Icon>, label: str, tint: ui.Color, fill: ui.Color, is_mono: bool) {
+    let ty = if is_mono { kit.mono(12.0, kit.REGULAR) } else { kit.sans(12.0, kit.MEDIUM) }
+    let st = v.style(ui.Style { bg: .Some(if fill.a > 0.0 { fill } else { p.hover }), radius: RADIUS_SM })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(22.0), gap: 5.0, align: .Center, style: st, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        if glyph is .Some(i) { kit.icon(mut v, "i", i, 11.0, tint) }
+        kit.label(mut v, "t", label, ty, tint)
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Chrome { Icon, Text, Field }
+
+pub struct ChromeButton {
+    pub icon: Option<kit.Icon> = .None
+    pub icon_size: f32 = 14.0
+    pub title: str
+    pub shown: str = ""
+    pub says: str = ""
+    pub style: kit.Chrome = kit.Chrome.Icon
+    pub keys: Vec<str> = []
+    pub keys_said: str = ""
+    pub on: bool = false
+    pub opens: bool = false
+    pub pointer_only: bool = false
+    pub enabled: bool = true
+    pub spinning: bool = false
+    pub width: f32 = 0.0
+    pub pad: f32 = 10.0
+    pub count: u64 = 0
+    pub has_count: bool = false
+    pub badge: u64 = 0
+    pub has_badge: bool = false
+    pub dot: bool = false
+    pub strong: bool = false
+}
+
+fn chrome_glyph<Msg>(mut v: ui.View<Msg>, b: kit.ChromeButton, rest: ui.Color, lit: ui.Color) {
+    if b.icon is .Some(i) {
+        if b.spinning && i == kit.icons.REFRESH { refresh_arrow(mut v, b.icon_size, rest) }
+        else { kit.icon_lit(mut v, "i", i, b.icon_size, rest, lit) }
+    }
+}
+
+fn refresh_arrow<Msg>(mut v: ui.View<Msg>, size: f32, ink: ui.Color) {
+    let u = size / 16.0
+    let center = ui.canvas.Pt.new(8.0 * u, 8.0 * u)
+    let st = ui.canvas.StrokeStyle { width: 1.4 * u, ink, caps: ui.CAP_ROUND, drift: .Rotate { center, period_ns: 1_000_000_000 } }
+    v.canvas("spin", ui.Size { w: size, h: size }) { mut cx, _ =>
+        cx.arc(center, 5.0 * u, 0.0, 5.456, st)
+        let tip = ui.canvas.Pt.new(11.8 * u, 4.6 * u)
+        cx.line(ui.canvas.Pt.new(11.8 * u, 2.0 * u), tip, st)
+        cx.line(tip, ui.canvas.Pt.new(9.2 * u, 4.6 * u), st)
+    }
+    v.decorative()
+}
+
+fn chrome_press<Msg>(mut v: ui.View<Msg>, b: kit.ChromeButton, move msg: Msg, flags: u8, more: str) {
+    kit.press(mut v, move msg, b.title, if b.pointer_only { flags | ui.NO_TAB } else { flags }, more)
+    if b.pointer_only { v.decorative() }
+}
+
+pub fn chrome_button<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, b: kit.ChromeButton, move msg: Msg) {
+    let field = b.style == kit.Chrome.Field
+    let rest = if !b.enabled { p.tertiary } else if field || !b.on { p.secondary } else { p.text }
+    let lit = if b.enabled && !field { p.text } else { rest }
+    let on = b.on && b.enabled
+    let fill = if on && b.strong { p.selected } else if field || on { p.hover } else { ui.Color.clear() }
+    let weight = if on && b.strong { kit.SEMIBOLD } else { kit.MEDIUM }
+    let skin = kit.Skin { fill, hover: if field { p.selected } else { p.hover }, press: p.hover, ink: rest }
+    let st = v.style(skin.style(7.0, b.enabled))
+    let wide: ui.Sizing = if b.width > 0.0 && !b.has_badge { .Fixed(b.width) } else { .Hug }
+    let flags: u8 = (if !b.enabled { ui.DISABLED } else { 0u8 }) | (if !b.on { 0u8 } else if b.opens { ui.EXPANDED } else if b.style != kit.Chrome.Field { ui.SELECTED } else { 0u8 })
+    let more = if b.opens && !b.on { "collapsed" } else { "" }
+    if !b.says.is_empty() { more = if more.is_empty() { b.says.clone() } else { "$more, ${b.says}" } }
+    if !b.keys_said.is_empty() { more = if more.is_empty() { b.keys_said.clone() } else { "$more, ${b.keys_said}" } }
+    if b.style == kit.Chrome.Icon && !b.has_badge {
+        let side: ui.Sizing = if b.width > 0.0 { .Fixed(b.width) } else { .Fixed(CHROME_HEIGHT) }
+        v.row(key, ui.Box { w: side, h: .Fixed(CHROME_HEIGHT), style: st, align: .Center, justify: .Center }) { mut v =>
+            chrome_press(mut v, b, move msg, flags, more)
+            chrome_glyph(mut v, b, rest, lit)
+        }
+    } else if b.style == kit.Chrome.Icon {
+        let left = std.num.max<f32>((CHROME_HEIGHT - b.icon_size) / 2.0, 0.0)
+        let shown = if b.badge > 99 { "99+" } else { "${b.badge}" }
+        v.row(key, ui.Box { w: .Hug, h: .Fixed(CHROME_HEIGHT), style: st, gap: 4.0, align: .Center, pad: ui.Insets { left, right: 6.0 } }) { mut v =>
+            chrome_press(mut v, b, move msg, flags, more)
+            chrome_glyph(mut v, b, rest, lit)
+            kit.count_pill(mut v, p, "count", shown, 16.0)
+        }
+    } else {
+        let words = if b.shown.is_empty() { b.title } else { b.shown }
+        let ty = kit.sans(13.0, if field { kit.REGULAR } else { weight }).tabular()
+        v.row(key, ui.Box { w: wide, h: .Fixed(CHROME_HEIGHT), style: st, gap: 7.0, align: .Center, pad: ui.Insets.xy(b.pad, 0.0) }) { mut v =>
+            chrome_press(mut v, b, move msg, flags, more)
+            chrome_glyph(mut v, b, rest, lit)
+            if b.width > 0.0 && b.keys.is_empty() { kit.face_in(mut v, "t", words, ty, rest, lit, .Fill) } else { kit.face(mut v, "t", words, ty, rest, lit) }
+            if b.has_count {
+                kit.face(mut v, "n", "${b.count}", kit.sans(13.0, kit.MEDIUM).tabular(), if on { p.secondary } else { p.tertiary }, if on { p.secondary } else { p.tertiary })
+            }
+            if b.dot {
+                let d = v.style(ui.Style { bg: .Some(p.accent), radius: 2.5 })
+                v.col("dot", ui.Box { w: .Fixed(5.0), h: .Fixed(CHROME_HEIGHT), pad: ui.Insets { top: 6.0 } }) { mut v =>
+                    v.rect("d", ui.Box { w: .Fixed(5.0), h: .Fixed(5.0), style: d })
+                }
+            }
+            if b.keys.len() > 0 {
+                if b.width > 0.0 { v.spacer("room", .Fill, .Fixed(1.0)) } else { v.spacer("room", .Fixed(14.0), .Fixed(1.0)) }
+                kit.keycaps(mut v, p, "keys", b.keys, field && !p.dark)
+            }
+        }
+    }
+}
+
+pub struct ActionButton {
+    pub glyph: Option<kit.Icon> = .None
+    pub title: str
+    pub name: str = ""
+    pub prominent: bool = false
+    pub enabled: bool = true
+    pub icon_only: bool = false
+    /// Only the look goes quiet: Return and Space still send the button's message, so its caller has to give an idle one.
+    pub why: str = ""
+    pub says: str = ""
+}
+
+pub fn action_skin(p: kit.Pal, prominent: bool) -> kit.Skin { action_skin_at(p, prominent, true) }
+
+priv fn action_skin_at(p: kit.Pal, prominent: bool, enabled: bool) -> kit.Skin {
+    if prominent && enabled {
+        let wash = if p.dark { glow(0.10) } else { shade(0.08) }
+        kit.Skin { fill: p.accent, hover: wash, press: wash, ink: p.paper }
+    } else {
+        kit.Skin { fill: p.elevated, hover: p.hover, press: p.hover, ink: if enabled { p.text } else { p.tertiary }, border: p.line }
+    }
+}
+
+pub fn action_button<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, b: kit.ActionButton, move msg: Msg) {
+    let waiting = !b.why.is_empty()
+    let live = b.enabled && !waiting
+    let skin = action_skin_at(p, b.prominent, live)
+    let st = v.style(skin.style(RADIUS_MD, live))
+    let flags = if live { 0u8 } else if waiting { ui.WAITING } else { ui.DISABLED }
+    let says = if waiting { "Unavailable. ${b.why}" } else { b.says }
+    let name: view str = if b.name.is_empty() { b.title } else { b.name }
+    if b.icon_only {
+        v.row(key, ui.Box { w: .Fixed(ACTION_HEIGHT), h: .Fixed(ACTION_HEIGHT), style: st, align: .Center, justify: .Center }) { mut v =>
+            if live { v.press_scale(ACTION_PRESS) }
+            kit.press(mut v, move msg, name, flags, says)
+            if b.glyph is .Some(i) { kit.icon(mut v, "i", i, 13.0, skin.ink) }
+        }
+    } else {
+        v.row(key, ui.Box { w: .Hug, h: .Fixed(ACTION_HEIGHT), style: st, gap: 6.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            if live { v.press_scale(ACTION_PRESS) }
+            kit.press(mut v, move msg, name, flags, says)
+            if b.glyph is .Some(i) { kit.icon(mut v, "i", i, 13.0, skin.ink) }
+            kit.face(mut v, "t", b.title, kit.sans(13.0, kit.SEMIBOLD), skin.ink, skin.ink)
+        }
+    }
+    if waiting {
+        v.on_input { move e => match e.kind { .Down { button: _, clicks: _ } => ui.Reply.Take, _ => ui.Reply.Pass } }
+    }
+}
+
+pub fn link<Msg>(mut v: ui.View<Msg>, key: str, text: str, ty: kit.Type, rest: ui.Color, lit: ui.Color, move msg: Msg) {
+    let st = v.style(ui.Style { radius: RADIUS_XS, cursor: .Some(.Pointer) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(ty.line_height()), style: st, align: .Center }) { mut v =>
+        kit.press(mut v, move msg, text, 0u8, "link")
+        kit.face(mut v, "t", text, ty, rest, lit)
+    }
+}
+
+pub fn switch<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, label: str, on: bool, move msg: Msg) { switch_at(mut v, p, key, label, on, true, move msg) }
+
+pub fn switch_dimmed<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, label: str, on: bool, move msg: Msg) { switch_at(mut v, p, key, label, on, false, move msg) }
+
+priv fn switch_at<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, label: str, on: bool, enabled: bool, move msg: Msg) {
+    let track = v.style(ui.Style {
+        bg: .Some(if on { p.accent } else { p.strong_line }), radius: 8.0
+        opacity: if enabled { 1.0 } else { 0.5 }
+    })
+    v.row(key, ui.Box { w: .Fixed(28.0), h: .Fixed(16.0), style: track, align: .Center, justify: if on { .End } else { .Start }, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+        kit.press(mut v, move msg, label, if enabled { 0u8 } else { ui.DISABLED }, "")
+        if enabled { v.describe_switch(on) }
+        let knob = v.style(ui.Style { bg: .Some(if p.dark && !on { p.text } else { hex(0xFFFFFF) }), radius: 6.0, shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.2, animate: true })
+        v.rect("knob", ui.Box { w: .Fixed(12.0), h: .Fixed(12.0), style: knob })
+    }
+}
+
+pub fn checkbox<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, label: str, description: str, checked: bool, move msg: Msg) {
+    v.row(key, ui.Box { h: .Hug, gap: 12.0, align: .Start }) { mut v =>
+        kit.press_taking_focus(mut v, move msg, label, if checked { ui.CHECKED } else { 0u8 }, if description.is_empty() { "checkbox" } else { "checkbox, ${description}" })
+        v.col("box", ui.Box { w: .Fixed(16.0), h: .Fixed(24.0), justify: .Center }) { mut v =>
+            let st = v.style(ui.Style {
+                bg: .Some(if checked { p.accent } else { p.paper }), radius: RADIUS_SM
+                border_w: 1.0, border: .Some(if checked { p.accent } else { p.strong_line })
+            })
+            v.row("b", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), style: st, align: .Center, justify: .Center }) { mut v =>
+                if checked { kit.icon(mut v, "c", kit.icons.SMALL_CHECK, 10.0, p.paper) }
+            }
+        }
+        v.col("words", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+            kit.face(mut v, "l", label, kit.sans(13.0, kit.REGULAR).lh_pt(24.0), p.text, p.text)
+            if !description.is_empty() {
+                kit.face_in(mut v, "d", description, kit.sans(12.0, kit.REGULAR), p.secondary, p.secondary, .Fill)
+            }
+        }
+    }
+}
+
+pub fn segmented<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, label: str, options: [str], selected: u64, pick: |u64| -> Msg) {
+    let n = options.len()
+    if n == 0 { return }
+    let ty = kit.sans(13.0, kit.REGULAR).lh_pt(13.0)
+    let cell: f32 = 0.0
+    for i in 0u64..n { cell = std.num.max<f32>(cell, width_of(mut v, options[i], ty) + 24.0) }
+    let msgs: Vec<Msg> = []
+    for i in 0u64..n { msgs.push(pick(i)) }
+    let track = v.style(ui.Style {
+        bg: .Some(if p.dark { p.well } else { p.layer(1u8) }), radius: RADIUS_MD, border_w: 0.5, border: .Some(p.line)
+    })
+    let me = v.scope_id().child(key)
+    v.row(key, ui.Box { w: .Fixed(cell * n.to_f32()), h: .Fixed(28.0), style: track }) { mut v =>
+        kit.say(mut v, label, 0u8, "radio group")
+        let snap = ui.motion.Spring { duration: 0.25, bounce: 0.0 }
+        let x = v.spring("mark", cell * selected.to_f32(), ui.motion.Token { enter: snap, exit: snap })
+        if selected < n {
+            let _ = v.paint_rect(ui.PaintRect {
+                at: ui.Rect.new(x, 0.0, cell, 28.0), fill: if p.dark { p.elevated } else { p.paper }
+                radius: RADIUS_MD, border_w: 0.5, border_color: p.strong_line
+            })
+        }
+        for i in 0u64..n {
+            let here = i == selected
+            let st = v.style(ui.Style {
+                focus_for: if here { me } else { ui.NO_KEY }, focus_ring: .At { out: 0, radius: RADIUS_MD.to_u8() }
+            })
+            v.row_ix(i, ui.Box { w: .Fixed(cell), h: .Fixed(28.0), style: st, align: .Center, justify: .Center }) { mut v =>
+                kit.say(mut v, options[i], if here { ui.CHECKED } else { 0u8 }, "radio")
+                v.position(i + 1, n)
+                let ink = v.style(ui.Style {
+                    color: .Some(if here { p.text } else { p.secondary }), font: ui.Font.aligned(ty.size, ty.face(), .Center)
+                })
+                v.text_box("t", options[i], .Hug, .Fixed(ty.line_height()), ink)
+                v.decorative()
+            }
+        }
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button, clicks: _ } => {
+                let i = if e.rect.w > 0.0 { (e.x / (e.rect.w / n.to_f32())).to_u64() } else { 0 }
+                if button is .Left && i < n { ui.Reply.Send(msgs[i].clone()) } else { ui.Reply.Pass }
+            }
+            .Key { key: k, repeat: _ } => {
+                let to: u64 = match k {
+                    .Left | .Up => if selected > 0 { selected - 1 } else { n - 1 }
+                    .Right | .Down => if selected + 1 < n { selected + 1 } else { 0 }
+                    .Home => 0
+                    .End => n - 1
+                    _ => n
+                }
+                if to < n && !e.mods.cmd && !e.mods.ctrl && !e.mods.opt { ui.Reply.Send(msgs[to].clone()) } else { ui.Reply.Pass }
+            }
+            _ => ui.Reply.Pass
+        }
+    }
+}
+
+pub fn disclosure<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, title: str, open: bool, move msg: Msg) {
+    let st = v.style(ui.Style { hover_bg: .Some(p.hover), pressed_bg: .Some(p.selected), radius: RADIUS_SM })
+    v.row(key, ui.Box { h: .Fixed(32.0), style: st, gap: 6.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+        kit.press_taking_focus(mut v, move msg, title, if open { ui.EXPANDED } else { 0u8 }, if open { "" } else { "collapsed" })
+        v.row("a", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center }) { mut v =>
+            kit.icon_lit(mut v, "i", if open { kit.icons.CHEVRON_DOWN } else { kit.icons.CHEVRON_RIGHT }, 12.0, p.secondary, p.text)
+        }
+        kit.face_in(mut v, "t", title, kit.sans(13.0, kit.MEDIUM), p.text, p.text, .Fill)
+    }
+}
+
+pub fn rule<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str) {
+    let st = v.style(ui.Style { bg: .Some(p.line) })
+    v.rect(key, ui.Box { w: .Fill, h: .Fixed(1.0), style: st })
+    v.decorative()
+}
+
+pub fn vrule<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, h: f32) {
+    let st = v.style(ui.Style { bg: .Some(p.line) })
+    v.rect(key, ui.Box { w: .Fixed(1.0), h: .Fixed(h), style: st })
+    v.decorative()
+}
+
+pub fn progress_bar<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, fraction: f32, width: f32, said: bool = true) {
+    let f = ui.clamp01(fraction)
+    let track = v.style(ui.Style { bg: .Some(p.strong_line), radius: BAR_HEIGHT / 2.0, clip_children: true })
+    v.row(key, ui.Box { w: .Fixed(width), h: .Fixed(BAR_HEIGHT), style: track }) { mut v =>
+        if said {
+            v.name("Progress")
+            v.describe(0u8, "progress bar, ${std.f32.round(f * 100.0).to_u64()}%")
+        } else { v.decorative() }
+        let fill = v.style(ui.Style { bg: .Some(if f >= 1.0 { p.green } else { p.accent }), radius: BAR_HEIGHT / 2.0 })
+        if f > 0.0 { v.rect("fill", ui.Box { w: .Fixed(std.num.max<f32>(width * f, BAR_HEIGHT)), h: .Fixed(BAR_HEIGHT), style: fill }) }
+    }
+}
+
+pub fn failed_mark<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str) {
+    let st = ui.canvas.StrokeStyle { width: 1.0, ink: kit.hex(if p.dark { 0xFF847D } else { 0xA83634 }) }
+    v.canvas(key, ui.Size { w: 16.0, h: 16.0 }) { mut cx, _ =>
+        cx.arc(ui.canvas.Pt.new(8.0, 8.0), 6.5, 0.0, 6.2831853, st)
+        cx.line(ui.canvas.Pt.new(6.0, 6.0), ui.canvas.Pt.new(10.0, 10.0), st)
+        cx.line(ui.canvas.Pt.new(10.0, 6.0), ui.canvas.Pt.new(6.0, 10.0), st)
+    }
+    v.decorative()
+}
+
+pub fn skeleton<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, w: f32, h: f32, radius: f32) {
+    let r = std.num.min<f32>(radius, h / 2.0)
+    v.canvas(key, ui.Size { w, h }) { mut cx, _ =>
+        // Only strokes breathe, and their ink is see-through, so the pieces of a rounded bar meet
+        // and never overlap: its middle, the strips above and below it, and a quarter disc a corner.
+        let st = ui.canvas.StrokeStyle { width: h, ink: p.hover, drift: ui.canvas.Drift.Breathe { period_ns: 2000000000u64, low: 0.5 } }
+        if r >= h / 2.0 {
+            cx.line(ui.canvas.Pt.new(r, r), ui.canvas.Pt.new(std.num.max<f32>(w - r, r + 0.01), r), ui.canvas.StrokeStyle { caps: ui.CAP_ROUND, ..st })
+        } else {
+            cx.line(ui.canvas.Pt.new(0.0, h / 2.0), ui.canvas.Pt.new(w, h / 2.0), ui.canvas.StrokeStyle { width: h - 2.0 * r, ..st })
+            if r > 0.0 {
+                let edge = ui.canvas.StrokeStyle { width: r, ..st }
+                for y in [r / 2.0, h - r / 2.0] { cx.line(ui.canvas.Pt.new(r, y), ui.canvas.Pt.new(w - r, y), edge) }
+                let quarter = std.f32.PI / 2.0
+                for (x, y, from) in [(r, r, 2.0f32), (w - r, r, 3.0f32), (w - r, h - r, 0.0f32), (r, h - r, 1.0f32)] {
+                    cx.arc(ui.canvas.Pt.new(x, y), r / 2.0, from * quarter, (from + 1.0) * quarter, edge)
+                }
+            }
+        }
+    }
+    v.decorative()
+}
+
+pub fn skeleton_lines<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, w: f32, n: u64) {
+    v.col(key, ui.Box { w: .Fixed(w), gap: 8.0 }) { mut v =>
+        v.decorative()
+        for i in 0u64..n {
+            v.row_ix(i, ui.Box { h: .Fixed(14.0) }) { mut v =>
+                kit.skeleton(mut v, p, "b", if i + 1 == n && n > 1 { w * 0.6 } else { w }, 14.0, RADIUS_SM)
+            }
+        }
+    }
+}

@@ -1,0 +1,148 @@
+namespace mrow.atspi
+
+const CACHE_IFACE: str = "org.a11y.atspi.Cache"
+const OBJECT: str = "org.a11y.atspi.Event.Object"
+
+fn call(mut s: Server, m: dbus.Message, mut requests: Vec<Request>) -> dbus.Message fails { dbus.Bad } {
+    let args = m.values()?
+    if m.path == CACHE && m.interface == CACHE_IFACE && m.member == "GetItems" {
+        let items: Vec<dbus.Value> = [record(s.name,0,s.root)]
+        for t in s.windows { for n in t.nodes { items.push(record(s.name,t.window,n)) } }
+        return m.reply().with([.Array { item: ITEM, items }])?
+    }
+    if m.path == ROOT {
+        if m.interface == PROPS && m.member == "Set" && args.len() == 3 && get_str(args,0) == APP && get_str(args,1) == "Id"
+            && args[2].bare() is .I32(number) {
+            s.number = number
+            return m.reply()
+        }
+        if query(s,Tree { window: 0, revision: 0 },s.root,m,args,mut requests) is .Some(v) { return m.reply().with(v)? }
+    } else {
+        let .Some((w,id)) = target(m.path) else { return gone(m)? }
+        let .Some(i) = s.windows.find_index({ t => t.window == w }) else { return gone(m)? }
+        let t = s.windows[i]
+        let .Some(n) = t.find(id) else { return gone(m)? }
+        if query(s,t,n,m,args,mut requests) is .Some(v) { return m.reply().with(v)? }
+    }
+    m.refuse("org.freedesktop.DBus.Error.UnknownMethod","Unsupported AT-SPI call")?
+}
+
+fn gone(m: dbus.Message) -> dbus.Message fails { dbus.Bad } {
+    m.refuse("org.freedesktop.DBus.Error.UnknownObject","This accessible has gone away")?
+}
+
+fn event(mut c: dbus.Client, at: str, member: str, kind: str, first: i32, second: i32, move value: dbus.Value) {
+    let made = try dbus.signal(at,OBJECT,member).with([dbus.text(kind),.I32(first),.I32(second),dbus.variant(move value),dbus.options([])])
+    if made is .Ok(m) { transmit(mut c,m) }
+}
+
+fn transmit(mut c: dbus.Client, message: dbus.Message) {
+    if (try c.send(message)).is_err() { c.close(.Broken) }
+}
+
+fn cache(mut c: dbus.Client, add: bool, move value: dbus.Value) {
+    let m = try dbus.signal(CACHE,CACHE_IFACE,if add { "AddAccessible" } else { "RemoveAccessible" }).with([move value])
+    if m is .Ok(msg) { transmit(mut c,msg) }
+}
+
+fn changed(mut c: dbus.Client, name: str, w: u64, old: Node, n: Node) {
+    let at = path(w,n.id)
+    let before = states(old)
+    let after = states(n)
+    if before != after {
+        for (i,word) in [(3u64,"busy"),(4,"checked"),(5,"collapsed"),(7,"editable"),(8,"enabled"),(9,"expandable"),
+            (10,"expanded"),(11,"focusable"),(12,"focused"),(14,"horizontal"),(16,"modal"),(17,"multi-line"),(20,"pressed"),(22,"selectable"),(23,"selected"),
+            (24,"sensitive"),(25,"showing"),(26,"single-line"),(29,"vertical"),(30,"visible"),(32,"indeterminate"),(33,"required"),
+            (38,"selectable-text"),(39,"is-default"),(41,"checkable"),(43,"read-only")] {
+            if ((before ^ after) & bit(i)) != 0 {
+                event(mut c,at,"StateChanged",word,if (after & bit(i)) != 0 { 1 } else { 0 },0,.I32(0))
+            }
+        }
+    }
+    if old.name != n.name { event(mut c,at,"PropertyChange","accessible-name",0,0,dbus.text(n.name)) }
+    if old.description != n.description { event(mut c,at,"PropertyChange","accessible-description",0,0,dbus.text(n.description)) }
+    if old.aria.active_descendant != n.aria.active_descendant {
+        let id = n.aria.active_descendant
+        event(mut c,at,"ActiveDescendantChanged","",0,0,if id.is_none() { null_ref() } else { reference(name,path(w,id.bits)) })
+    }
+    if n.aria.range is .Some(r) && !(old.aria.range is .Some(prev) && prev.now == r.now) {
+        event(mut c,at,"PropertyChange","accessible-value",0,0,.F64(r.now.to_f64()))
+    }
+    if old.text != n.text {
+        let a = old.text
+        let b = n.text
+        let lo: u64 = 0
+        while lo < a.len() && lo < b.len() && a.byte(lo) == b.byte(lo) { lo += 1 }
+        lo = a.floor_char_boundary(lo)
+        let tail: u64 = 0
+        while tail < a.len()-lo && tail < b.len()-lo && a.byte(a.len()-1-tail) == b.byte(b.len()-1-tail) { tail += 1 }
+        while tail > 0 && !a.is_char_boundary(a.len()-tail) { tail -= 1 }
+        let from = offset(a,lo)
+        let removed = a[lo..a.len()-tail].clone()
+        let added = b[lo..b.len()-tail].clone()
+        if !removed.is_empty() { event(mut c,at,"TextChanged","delete",from,offset(removed,removed.len()),dbus.text(removed)) }
+        if !added.is_empty() { event(mut c,at,"TextChanged","insert",from,offset(added,added.len()),dbus.text(added)) }
+    }
+    let a = old.selection
+    let b = n.selection
+    if a.caret != b.caret { event(mut c,at,"TextCaretMoved","",offset(n.text,b.caret),0,.I32(0)) }
+    if (!a.empty() || !b.empty()) && (a.anchor != b.anchor || a.caret != b.caret) {
+        event(mut c,at,"TextSelectionChanged","",0,0,.I32(0))
+    }
+    if n.aria.live != .Off && old.name != n.name {
+        event(mut c,at,"Announcement","",if n.aria.live == .Assertive { 2 } else { 1 },0,dbus.text(n.name))
+    }
+}
+
+fn child(mut c: dbus.Client, name: str, w: u64, n: Node, add: bool) {
+    let parent = if n.role == .Window { ROOT } else { path(w,n.parent) }
+    event(mut c,parent,"ChildrenChanged",if add { "add" } else { "remove" },n.index.to_i32(),0,reference(name,path(w,n.id)))
+}
+
+fn install(mut s: Server, mut c: dbus.Client, move next: Tree) {
+    let w = next.window
+    let i = s.windows.find_index({ t => t.window == w }) ?? s.windows.len()
+    if i == s.windows.len() {
+        if next.nodes.is_empty() { return }
+        s.windows.push(Tree { window: w, revision: 0 })
+        s.root.children.push(w)
+    }
+    if !next.nodes.is_empty() { next.nodes[0].index = i }
+    let old = std.mem.replace(mut s.windows[i],move next)
+    let now = s.windows[i]
+    for k in 0..old.nodes.len() {
+        let n = old.nodes[old.nodes.len()-k-1]
+        if now.find(n.id) is .Some(new) {
+            if new.parent != n.parent || new.index != n.index { child(mut c,s.name,w,n,false) }
+            continue
+        }
+        if n.focused { event(mut c,path(w,n.id),"StateChanged","focused",0,0,.I32(0)) }
+        child(mut c,s.name,w,n,false)
+        cache(mut c,false,reference(s.name,path(w,n.id)))
+    }
+    for n in now.nodes {
+        if old.find(n.id) is .Some(prev) {
+            changed(mut c,s.name,w,prev,n)
+            if prev.parent == n.parent && prev.index == n.index {
+                if prev.role != n.role || prev.action.is_empty() != n.action.is_empty() || prev.url.is_empty() != n.url.is_empty() ||
+                    prev.aria.range.is_some() != n.aria.range.is_some() || prev.text.is_empty() != n.text.is_empty() ||
+                    ((prev.flags ^ n.flags) & (ui.READ_ONLY | ui.DISABLED)) != 0 {
+                    cache(mut c,true,record(s.name,w,n))
+                }
+                continue
+            }
+        }
+        cache(mut c,true,record(s.name,w,n))
+        child(mut c,s.name,w,n,true)
+        if !old.by_id.contains(n.id) {
+            if n.focused { event(mut c,path(w,n.id),"StateChanged","focused",1,0,.I32(0)) }
+            if n.aria.live != .Off && !n.name.is_empty() {
+                event(mut c,path(w,n.id),"Announcement","",if n.aria.live == .Assertive { 2 } else { 1 },0,dbus.text(n.name))
+            }
+        }
+    }
+    if now.nodes.is_empty() {
+        if (try s.windows.remove(i)).is_err() || (try s.root.children.remove(i)).is_err() { c.close(.Broken); return }
+        for j in i..s.windows.len() { s.windows[j].nodes[0].index = j }
+    }
+}

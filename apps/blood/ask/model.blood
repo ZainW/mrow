@@ -1,0 +1,204 @@
+namespace ask.model
+
+@derive(Eq, std.Json)
+pub struct AgentModel {
+    pub id: str
+    pub name: str = ""
+    @std.Json(omit_empty: true)
+    pub detail: str = ""
+}
+
+pub const MAKERS: [str; 6] = ["Cursor", "Anthropic", "OpenAI", "Google", "xAI", "Other"]
+pub const FEATURED: [(str, str); 5] = [
+    ("auto", "Cursor picks a model for each question"),
+    ("claude-opus", "Most capable, for the hardest questions"),
+    ("claude-sonnet", "Smart and quick, for most reviews"),
+    ("claude-haiku", "Fastest, for quick lookups"),
+    ("composer", "Cursor’s own model, built for code")
+]
+
+priv fn version_part(s: str) -> bool {
+    for i in 0..s.len() {
+        if s.byte(i) != '.' && !std.text.is_ascii_digit(s.byte(i)) { return false }
+    }
+    !s.is_empty()
+}
+
+pub fn AgentModel.new(id: str, name: str) -> AgentModel { .{ id: id.clone(), name: name.clone() } }
+pub fn AgentModel.base(id: str) -> str { id[..(id.find("[") ?? id.len())] }
+pub fn AgentModel.is_alias(m: AgentModel) -> bool { !m.id.contains("-") }
+pub fn AgentModel.title(m: AgentModel) -> str {
+    if m.name.is_empty() || m.name == m.id { pretty(m.id) } else { m.name.clone() }
+}
+
+priv fn bare(s: str) -> str {
+    if (try s.rfind("/")) is .Ok(at) { return s[at + 1..].clone() }
+    s.clone()
+}
+
+pub fn AgentModel.short_title(m: AgentModel) -> str {
+    let s = bare(m.title())
+    s = s.strip_suffix(" (recommended)") ?? s
+    s.strip_prefix("Claude ") ?? s
+}
+
+priv fn has(id: str, words: [str]) -> bool {
+    for word in words { if id.contains(word) { return true } }
+    false
+}
+
+pub fn AgentModel.maker(m: AgentModel) -> str {
+    let id = data.lowercase(m.id)
+    let part = bare(m.id)
+    if part[..(part.find("-") ?? part.len())] is "auto" | "composer" { return "Cursor" }
+    if has(id, ["claude", "anthropic", "opus", "sonnet", "haiku", "fable"]) { return "Anthropic" }
+    if has(id, ["gpt", "openai", "codex"]) { return "OpenAI" }
+    if has(id, ["gemini", "google"]) { return "Google" }
+    if has(id, ["grok", "xai"]) { return "xAI" }
+    "Other"
+}
+
+pub fn AgentModel.family(m: AgentModel) -> str {
+    if m.id.starts_with("auto") { return "auto" }
+    std.text.join(bare(m.id).split("-").filter { p => !version_part(p) }, "-")
+}
+
+pub fn AgentModel.version(m: AgentModel) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for part in bare(m.id).split("-") {
+        if version_part(part) {
+            for n in part.split(".") {
+                let parsed: Option<i64> = try std.num.parse_i64(n)
+                if parsed is .Some(x) { out.push(x) }
+            }
+        }
+    }
+    out
+}
+
+pub fn AgentModel.newer(m: AgentModel, other: AgentModel) -> bool {
+    let x = m.version()
+    let y = other.version()
+    for i in 0..std.num.max(x.len(), y.len()) {
+        let a = x.get(i) ?? 0
+        let b = y.get(i) ?? 0
+        if a != b { return a > b }
+    }
+    false
+}
+
+pub fn AgentModel.blurb(m: AgentModel) -> Option<str> {
+    let family = m.family()
+    for (f, b) in FEATURED { if f == family { return .Some(b.clone()) } }
+    .None
+}
+
+pub fn aliases(models: Vec<AgentModel>) -> Vec<AgentModel> { models.filter { m => m.is_alias() } }
+
+pub fn featured(models: Vec<AgentModel>) -> Vec<AgentModel> {
+    let out: Vec<AgentModel> = []
+    for (family, _) in FEATURED {
+        let best = models.len()
+        for i in 0..models.len() {
+            if models[i].family() == family && (best == models.len() || models[i].newer(models[best])) { best = i }
+        }
+        if best < models.len() { out.push(models[best].clone()) }
+    }
+    out
+}
+
+priv fn capital(p: str) -> str {
+    if p.is_empty() { return "" }
+    for (i, _) in p.char_indices() {
+        if i > 0 { return "${p[..i].upper()}${p[i..]}" }
+    }
+    p.upper()
+}
+
+pub fn pretty(id: str) -> str {
+    let parts = id.split("-")
+    let gpt = parts.len() > 1 && parts[0] == "gpt"
+    let words: Vec<str> = []
+    if gpt { words.push("GPT-${parts[1]}") }
+    for i in 0..parts.len() {
+        if gpt && i < 2 { continue }
+        let p: view str = parts[i]
+        let n = words.len()
+        if !gpt && n > 0 && version_part(p) && version_part(words[n - 1]) {
+            words[n - 1].push(".$p")
+        } else {
+            words.push(if p == "glm" { "GLM" } else { capital(p) })
+        }
+    }
+    std.text.join(words, " ")
+}
+
+@derive(Eq, std.Json)
+pub struct EffortOption { pub value: str, pub name: str }
+
+@derive(Eq, std.Json)
+pub struct EffortOptions {
+    pub config_id: str = ""
+    pub values: Vec<EffortOption> = []
+    pub current: str = ""
+}
+
+pub fn EffortOptions.option(e: EffortOptions, value: str) -> Option<EffortOption> {
+    for o in e.values { if o.value == value { return .Some(o.clone()) } }
+    .None
+}
+
+pub fn levels(id: str, current: str, values: Vec<std.json.Value>) -> EffortOptions {
+    let out = EffortOptions { config_id: id.clone(), current: current.clone() }
+    for v in values {
+        if v.as_str() is .Some(value) {
+            let name = if value == "xhigh" { "Extra High" } else { capital(value) }
+            out.values.push(.{ value: value.clone(), name })
+        }
+    }
+    out
+}
+
+pub struct Config {
+    pub models: Vec<AgentModel> = []
+    pub model_id: str = "model"
+    pub current: Option<str> = .None
+    pub effort: EffortOptions = EffortOptions {}
+}
+
+priv fn choices(v: std.json.Value, mut out: Vec<AgentModel>, top: bool) {
+    for o in ask.array(v, "options") {
+        if o.get_view("options").is_some() {
+            choices(o, mut out, false)
+        } else if ask.field(o, "value").as_str() is .Some(id) {
+            out.push(.{ id: id.clone(), name: ask.field(o, "name").as_str() ?? id.clone(), detail: if top { ask.string(o, "description") } else { "" } })
+        }
+    }
+}
+
+pub fn options(reply: std.json.Value) -> Config {
+    let out = Config {}
+    let model = false
+    let thought = false
+    for o in ask.array(reply, "configOptions") {
+        let category = ask.string(o, "category")
+        if !model && (ask.string(o, "id") == "model" || category == "model") {
+            model = true
+            out.model_id = ask.field(o, "id").as_str() ?? "model"
+            out.current = ask.field(o, "currentValue").as_str()
+            choices(o, mut out.models, true)
+        }
+        if !thought && category == "thought_level" {
+            thought = true
+            let .Some(id) = ask.field(o, "id").as_str() else { continue }
+            let effort = EffortOptions { config_id: id.clone(), current: ask.string(o, "currentValue") }
+            for choice in ask.array(o, "options") {
+                if ask.field(choice, "value").as_str() is .Some(value) {
+                    effort.values.push(.{ value: value.clone(), name: ask.field(choice, "name").as_str() ?? value.clone() })
+                }
+            }
+            out.effort = effort
+        }
+    }
+    out
+}

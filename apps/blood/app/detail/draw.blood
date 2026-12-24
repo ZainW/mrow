@@ -1,0 +1,120 @@
+namespace mrow.detail
+
+const PAGE_WIDTH: f32 = 1100.0
+const CHANGES_INSET: f32 = 18.0
+const CHANGES_TOP: f32 = 16.0
+const PAGE_TOP: f32 = 34.0
+const PAGE_BOTTOM: f32 = 60.0
+
+const LIST_ROW: f32 = 26.0
+const FILE_HEAD: f32 = 36.0
+const CARD_GAP: f32 = 14.0
+const LIST_END_HEIGHT: f32 = 6.0 + CARD_GAP
+const LIST_TOOLBAR: f32 = 34.0
+const LIST_CHIPS: f32 = 43.0
+const CODE_LINE: f32 = 20.0
+const UNKNOWN: f32 = 22.0
+
+fn column_width(tab: Tab, card: f32) -> f32 {
+    let inset: f32 = if tab == .Changes { CHANGES_INSET } else if room(card) == .Wide { 44.0 } else { 22.0 }
+    let most = if tab == .Changes { PAGE_WIDTH } else { kit.READING_WIDTH }
+    std.num.max(0.0, std.num.min(card - 2.0 * inset, most))
+}
+
+pub fn at_in(window: u64, p: kit.Pal, tab: Tab, card: f32) -> At {
+    At { window, p, tab, room: room(card), card, width: column_width(tab, card), wash: kit.over(p.hover, p.well) }
+}
+
+pub fn estimate(app: mrow.App, page: Page, at: At, i: u64) -> f32 {
+    let rows = page.rows[at.tab.index()].view_of()
+    if page.is_apart(at.tab, i) { return 0.0 }
+    let height: f32 = match rows[i] {
+        .SinceHead | .SinceNote => mrow.detail.since.estimate(page, at, rows[i])
+        .ListHead => list_head_height(app, page, at)
+        .ModeBar => 6.0 + LIST_TOOLBAR + CARD_GAP
+        .CommitHead => mrow.detail.commits.head_height(app, page)
+        .CommitEntry(_) => mrow.detail.commits.ENTRY_HEIGHT
+        .Folder(_) | .Entry(_) => LIST_ROW
+        .ListEnd => LIST_END_HEIGHT
+        _ => UNKNOWN
+    }
+    if page.shows_diff() && at.tab == .Changes { return height }
+    height + (if i == 0 { top_of(at.tab) } else { 0.0 }) + (if i + 1 == rows.len() { PAGE_BOTTOM } else { 0.0 })
+}
+
+fn Page.is_apart(page: Page, tab: Tab, i: u64) -> bool {
+    if !page.shows_diff() || tab != .Changes { return false }
+    let (from, end) = page.listed_rows()
+    i < from || i >= end
+}
+
+pub fn Page.shows_diff(page: Page) -> bool { !page.entries.is_empty() }
+
+pub fn Page.listed_rows(page: Page) -> (u64, u64) { (page.listed_from, page.listed_end) }
+
+fn listed_span(rows: [Row]) -> (u64, u64) {
+    let head = rows.find_index({ r => r == .ListHead || r == .CommitHead }) ?? 0
+    let end = rows.find_index({ r => r == .ListEnd }) ?? rows.len()
+    (std.num.min(head + 1, end), end)
+}
+
+priv fn top_of(tab: Tab) -> f32 { if tab == .Changes { CHANGES_TOP } else { PAGE_TOP } }
+
+pub fn row(app: mrow.App, page: Page, mut v: ui.View<mrow.Msg>, at: At) {
+    let rows = page.rows[at.tab.index()].view_of()
+    if page.is_apart(at.tab, at.i) { return }
+    let kit_page = page.shows_diff() && at.tab == .Changes
+    let pad = if kit_page { ui.Insets {} } else { ui.Insets { left: 0.0, right: 0.0, top: if at.i == 0 { top_of(at.tab) } else { 0.0 },
+        bottom: if at.i + 1 == rows.len() { PAGE_BOTTOM } else { 0.0 } } }
+    let key = rows[at.i].key(files_of(app, page), threads_of(app, page))
+    v.col(key, ui.Box { h: .Hug, pad, align: .Center }) { mut v =>
+        v.col("row", ui.Box { w: .Fixed(at.width), h: .Hug }) { mut v => content(app, page, mut v, at, rows[at.i]) }
+    }
+}
+
+fn apart(app: mrow.App, page: Page, mut v: ui.View<mrow.Msg>, at: At) {
+    let rows = page.rows[at.tab.index()].view_of()
+    if at.i < rows.len() { content(app, page, mut v, at, rows[at.i]) }
+}
+
+pub fn apart_height(app: mrow.App, page: Page, at: At) -> f32 {
+    let rows = page.rows[at.tab.index()].view_of()
+    if at.i >= rows.len() { return 0.0 }
+    match rows[at.i] {
+        .SinceHead | .SinceNote => mrow.detail.since.estimate(page, at, rows[at.i])
+        .ListHead => list_head_height(app, page, at)
+        .CommitHead => mrow.detail.commits.head_height(app, page)
+        _ => 0.0
+    }
+}
+
+priv fn content(app: mrow.App, page: Page, mut v: ui.View<mrow.Msg>, at: At, r: Row) {
+    match r {
+        .Header => header(app, page, mut v, at)
+        .Description => description(app, page, mut v, at)
+        .Standing => standing(app, page, mut v, at)
+        .Loading => loading(app, page, mut v, at)
+        .Failed => failed(app, page, mut v, at)
+        .Empty(why) => nothing(mut v, at, why)
+        .SinceHead => mrow.detail.since.head(app, page, mut v, at)
+        .SinceNote => mrow.detail.since.note(app, page, mut v, at)
+        .ListHead => list_head(app, page, mut v, at)
+        .ModeBar => mrow.detail.commits.mode_bar(app, page, mut v, at)
+        .CommitHead => mrow.detail.commits.head(app, page, mut v, at)
+        .CommitEntry(c) => mrow.detail.commits.entry(app, page, mut v, at, c)
+        .Folder(d) => folder_row(app, page, mut v, at, d)
+        .Entry(f) => entry_row(app, page, mut v, at, f)
+        .AllHidden => mrow.detail.filter.all_hidden(app, page, mut v, at)
+        .NoMatch => mrow.detail.files.no_match(app, page, mut v, at)
+        .ListEnd => list_end(mut v, at)
+        .Thread(t) => {
+            if at.i > 0 { v.spacer("over", .Fill, .Fixed(16.0)) }
+            mrow.detail.threads.card(app, page, mut v, at, t, page.conversation.at[t].is_some())
+        }
+        .Composer => {
+            if at.i > 0 { v.spacer("over", .Fill, .Fixed(24.0)) }
+            mrow.detail.composer.view(app, mut v, at, .Comment(page.id.clone()), "Leave a comment. Markdown works.", "Comment", false, at.width)
+        }
+        .Pipeline => mrow.pipeline.section(app, page, mut v, at)
+    }
+}

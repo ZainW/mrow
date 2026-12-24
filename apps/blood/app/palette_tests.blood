@@ -1,0 +1,338 @@
+namespace mrow
+
+priv fn palette_app(query: str) -> App fails { data.Failed } {
+    let t = trial("to-review", 1240.0, 820.0)?
+    t.app.palette = mrow.palette.State { query: query.clone(), open: true }
+    move t.app
+}
+
+priv fn both_accounts(query: str) -> App fails { data.Failed } {
+    let t = trial("all-accounts-palette", 1240.0, 820.0)?
+    t.app.store.set_all_accounts(false, t.app.wall)
+    t.app.palette = mrow.palette.State { query: query.clone(), open: true }
+    move t.app
+}
+
+priv fn opened() -> Trial fails { data.Failed } {
+    let t = trial("to-review", 1240.0, 820.0)?
+    t.key_with(.Char('p'), ui.Mods { cmd: true, shift: true })
+    assert t.app.palette.open && t.focus_in(mrow.palette.field_id())
+    t
+}
+
+priv fn named(s: App) -> Vec<str> { [match e { .Command(c) => c.title.clone(), .Request { reference, .. } => reference.clone() } for e in mrow.palette.entries(s)] }
+
+priv fn requests_found(s: App) -> Vec<(str, data.Forge, data.QueueMode)> {
+    let out: Vec<(str, data.Forge, data.QueueMode)> = []
+    for e in mrow.palette.entries(s) { if e is .Request { reference, forge, mode, .. } { out.push((reference.clone(), forge, mode)) } }
+    out
+}
+
+priv fn found_titles(s: App) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in mrow.palette.entries(s) { if e is .Request { title, .. } { out.push(title.clone()) } }
+    out
+}
+
+priv fn id_of(s: App, forge: data.Forge, iid: str) -> str {
+    for one in s.store.listed_everywhere() {
+        let m: view data.MergeRequest = s.store.at(one.item)
+        if m.forge == forge && m.iid == iid { return m.id.clone() }
+    }
+    assert "no request numbered $iid" == ""
+    ""
+}
+
+priv fn at_after(mut t: Trial, key: ui.KeyIn) -> u64 { t.key(key); t.app.palette.pick }
+
+priv fn at_held(mut t: Trial, key: ui.KeyIn) -> u64 {
+    t.repeats(key)
+    t.app.palette.pick
+}
+
+priv fn in_view(t: Trial, key: str) -> bool {
+    let (Option.Some(view), Option.Some(row)) = (t.rect("palette-scroll"), t.rect(key)) else { return false }
+    row.y >= view.y - 0.5 && row.y + row.h <= view.y + view.h + 0.5
+}
+
+test "return is said to open a request and to run a command" {
+    let (request, command) = (mrow.palette.footer(false, mrow.palette.returns(true)), mrow.palette.footer(false, mrow.palette.returns(false)))
+    assert request[1].1 == "to open"
+    assert command[1].1 == "to run"
+    assert request[0].1 == "to choose" && request[2].1 == "to close"
+}
+
+test "the references column is as wide as the longest showing" {
+    let row = mrow.palette.Entry.Request { id: "a", reference: "!61", title: "A title", forge: .Gitlab, mode: .Mine, mark: false }
+    let longer = mrow.palette.Entry.Request { id: "b", reference: "!214", title: "A title", forge: .Gitlab, mode: .Mine, mark: false }
+    let other = mrow.palette.Entry.Request { id: "c", reference: "#39", title: "A title", forge: .Gitlab, mode: .Mine, mark: false }
+    let longest = mrow.palette.Entry.Request { id: "d", reference: "platform/fieldnotes-ledger!21400", title: "A title", forge: .Gitlab, mode: .Mine, mark: false }
+    let none: Vec<mrow.palette.Entry> = []
+    assert mrow.palette.reference_width(none) == 0.0
+    let short = mrow.palette.reference_width([row.clone()])
+    let mixed = mrow.palette.reference_width([row.clone(), longer.clone(), other])
+    assert mixed > short
+    assert mixed == mrow.palette.reference_width([longer.clone()])
+    assert mixed == std.f32.ceil(4.0 * mrow.palette.REFERENCE_CHAR)
+    assert mrow.palette.reference_width([longest]) == std.f32.ceil(mrow.palette.REFERENCE_MOST.to_f32() * mrow.palette.REFERENCE_CHAR)
+}
+
+test "the keys on the selected row stand out of it in every theme" {
+    let every: Vec<kit.Pal> = [kit.Pal.new(false), kit.Pal.new(true)]
+    for i in 0..kit.rex.COUNT { every.push(kit.Pal.from_rex(kit.rex.THEMES[i])) }
+    for p in every {
+        let (fill, ink) = mrow.palette.cap_look(p, true)
+        assert fill == p.elevated && ink == p.text
+        assert p.selected.a > 0.0 && p.selected != p.elevated
+        let (stock, quiet) = mrow.palette.cap_look(p, false)
+        assert stock == p.layer(3u8) && quiet == p.secondary
+    }
+}
+
+test "commands that cannot run are left out and say why when asked for" {
+    let s = palette_app("approve")?
+    s.store.select(.None, s.wall)
+    assert named(s).is_empty()
+    assert mrow.palette.empty_line(s, "approve") == "Approve can’t run now. Open a merge request first."
+    assert !named(palette_app("")?).contains("Command Palette…")
+    let some = palette_app("approve")?
+    assert named(some)[0] == "Approve"
+    assert mrow.palette.empty_line(some, "zzzz") == "Nothing in this list matches “zzzz”."
+}
+
+priv fn keys_listed(s: App, id: str) -> str {
+    for e in mrow.palette.entries(s) { if e is .Command(c) && c.id.id() == id { return c.keys.clone() } }
+    "not listed"
+}
+
+test "a command lists the keys it answers to now" {
+    let s = palette_app("")?
+    assert keys_listed(s, "refresh") == mrow.actions.keys_for(s, .Refresh) && keys_listed(s, "refresh") != ""
+    assert keys_listed(s, "mark-read") == ""
+    s.store.prefs.experimental_shortcuts = true
+    let _ = s.store.prefs.shortcuts.insert("refresh", "ctrl+alt+g")
+    let _ = s.store.prefs.shortcuts.insert("inbox", "")
+    assert keys_listed(s, "refresh") == "ctrl+alt+g"
+    assert keys_listed(s, "inbox") == ""
+}
+
+test "a field edit leaves a closed palette closed" {
+    let s = palette_app("")?
+    s.palette.open = false
+    let fx = Fx { window: MAIN }
+    on(mut s, .Palette(MAIN, .Typed("Settings")), mut fx)
+    assert !s.palette.open
+    assert s.palette.query == "Settings"
+}
+
+test "arrows go round the ends and a held key stops at them" {
+    let t = opened()?
+    let last = mrow.palette.entries(t.app).len() - 1
+    assert last > 12
+    assert at_after(mut t, .Down) == 1
+    assert at_after(mut t, .Up) == 0
+    assert at_after(mut t, .Up) == last
+    assert at_held(mut t, .Down) == last
+    assert at_after(mut t, .Down) == 0
+    assert at_held(mut t, .Up) == 0
+    assert at_held(mut t, .Down) == 1
+    t.key_with(.Char('n'), CONTROL)
+    assert t.app.palette.pick == 2
+    t.key_with(.Char('p'), CONTROL)
+    assert t.app.palette.pick == 1
+    assert t.focus_in(mrow.palette.field_id())
+    assert t.app.palette.query == ""
+}
+
+test "home end and page keys move through the list until something is typed" {
+    let t = opened()?
+    let last = mrow.palette.entries(t.app).len() - 1
+    let page = mrow.palette.PAGE
+    assert page == 10
+    assert at_after(mut t, .End) == last
+    assert at_after(mut t, .PageDown) == last
+    assert at_after(mut t, .Home) == 0
+    assert at_after(mut t, .PageUp) == 0
+    assert at_after(mut t, .PageDown) == page
+    assert at_after(mut t, .PageDown) == 2 * page
+    assert at_after(mut t, .PageUp) == page
+
+    t.types("e")
+    assert t.app.palette.query == "e" && t.app.palette.pick == 0
+    let count = mrow.palette.entries(t.app).len()
+    assert count > 2
+    assert at_after(mut t, .Down) == 1
+    assert at_after(mut t, .End) == 1
+    assert at_after(mut t, .Home) == 1
+    assert at_after(mut t, .PageDown) == std.num.min(1 + page, count - 1)
+    assert t.focus_in(mrow.palette.field_id())
+}
+
+test "the row the keyboard reaches is brought into view" {
+    let t = opened()?
+    let list = mrow.palette.entries(t.app)
+    let (first, last) = (list[0].key(), list[list.len() - 1].key())
+    assert in_view(t, first) && !in_view(t, last)
+    t.key(.End)
+    assert in_view(t, last) && !in_view(t, first)
+    assert t.focus_in(mrow.palette.field_id())
+    t.key(.Down)
+    assert in_view(t, first) && t.app.palette.scroll == 0.0
+
+    t.key(.End)
+    t.types("e")
+    let found = mrow.palette.entries(t.app)
+    assert in_view(t, found[0].key())
+    assert found[found.len() - 1] is .Request { .. }
+    let end = found[found.len() - 1].key()
+    assert !in_view(t, end)
+    t.key(.Up)
+    assert in_view(t, end)
+    let seen = t.seen()
+    assert seen.any({ e => e.focused && e.role == "textbox" && e.active_descendant != 0 &&
+        seen.any({ row => row.path.ends_with("/#${e.active_descendant}") && row.selected && row.position == found.len() && row.set_size == found.len() })
+    })
+    t.types("x")
+    assert t.shows("caption-go-to") && t.shows("caption-commands")
+}
+
+test "only the rows in view are built" {
+    let t = opened()?
+    let all = mrow.palette.entries(t.app)
+    let built: u64 = 0
+    for e in all { if t.shows(e.key()) { built += 1 } }
+    assert built >= 12 && built < all.len()
+}
+
+test "the headers search field opens the palette" {
+    for width in [1240.0f32, 760.0f32] {
+        let t = trial("to-review", width, 820.0)?
+        t.press("search")
+        assert t.app.palette.open && t.focus_in(mrow.palette.field_id())
+        t.types("214")
+        assert named(t.app).any({ n => n.contains("214") })
+        t.key(.Escape)
+        assert !t.app.palette.open
+        t.key_with(.Char('k'), ui.Mods { cmd: true })
+        assert !t.app.palette.open
+        assert t.focus_in(mrow.sidebar.filter_id())
+    }
+}
+
+test "a pressed row runs what it names and return runs the keyboards" {
+    let t = opened()?
+    let id = id_of(t.app, .Gitlab, "214")
+    t.types("214")
+    t.app.store.select(.None, t.app.wall)
+    t.w.invalidate()
+    t.settle()
+    t.press("go-$id")
+    assert !t.app.palette.open
+    assert t.app.store.selected_id == .Some(id.clone())
+
+    t.app.store.select(.None, t.app.wall)
+    t.key_with(.Char('p'), ui.Mods { cmd: true, shift: true })
+    t.types("214")
+    t.key(.Enter)
+    assert !t.app.palette.open
+    assert t.app.store.selected_id == .Some(id.clone())
+}
+
+test "go to finds requests of every account in every list" {
+    let s = both_accounts("export")?
+    let found = requests_found(s)
+    assert found.contains(("!214", data.Forge.Gitlab, data.QueueMode.ToReview))
+    assert found.contains(("!61", data.Forge.Gitlab, data.QueueMode.Mine))
+    assert found.contains(("#39", data.Forge.Github, data.QueueMode.Done))
+    assert !s.store.combined()
+    for e in mrow.palette.entries(s) { if e is .Request { mark, .. } { assert mark } }
+}
+
+test "go to ranks by fit then list and stops at twenty in the palette" {
+    let s = both_accounts("42")?
+    assert requests_found(s)[0].0 == "#42"
+    let retry = found_titles(both_accounts("retry")?)
+    assert retry[0] == "Retry flaky registry pulls with a backoff"
+    assert retry.any({ t => t.contains("webhook") })
+
+    let many = both_accounts("a")?
+    fill(mut many, 30)
+    assert found_titles(many).len() == mrow.palette.MOST_REQUESTS
+}
+
+priv fn fill(mut s: App, n: u64) {
+    let .Some(a) = s.store.accounts.find_index({ a => a.forge == .Gitlab }) else { assert false; return }
+    for i in 0..n {
+        let m = s.store.accounts[a].open[0].clone()
+        m.id = "many-$i"
+        m.iid = "${9000 + i}"
+        m.title = "Another change $i"
+        s.store.accounts[a].open.push(move m)
+    }
+}
+
+priv fn go_to(mut t: Trial, query: str) {
+    t.key_with(.Char('p'), ui.Mods { cmd: true, shift: true })
+    t.types(query)
+    t.key(.Enter)
+}
+
+test "a found request opens in its list and its account" {
+    let t = trial("all-accounts", 1240.0, 820.0)?
+    t.app.store.set_all_accounts(false, t.app.wall)
+    t.app.filter = "zzz"
+    t.app.store.filter = "zzz"
+    t.w.invalidate()
+    t.settle()
+    let done = id_of(t.app, .Github, "39")
+    let mine = id_of(t.app, .Gitlab, "61")
+    go_to(mut t, "Export the config")
+    assert t.app.store.selected_id == .Some(done.clone())
+    assert t.app.store.mode == .Done && t.app.store.forge == .Github
+    assert t.app.store.filter == "" && t.app.filter == ""
+    go_to(mut t, "Exports rework 1")
+    assert t.app.store.selected_id == .Some(mine.clone())
+    assert t.app.store.mode == .Mine && t.app.store.forge == .Gitlab
+
+    t.app.store.set_all_accounts(true, t.app.wall)
+    t.w.invalidate()
+    t.settle()
+    go_to(mut t, "Export the config")
+    assert t.app.store.selected_id == .Some(done.clone())
+    assert t.app.store.mode == .Done && t.app.store.forge == .Gitlab
+    assert t.app.store.combined()
+}
+
+test "requests in the list follow the commands" {
+    let s = palette_app("214")?
+    assert named(s) == ["!214"]
+    let all = mrow.palette.entries(palette_app("")?)
+    assert all[all.len() - 1] is .Command(_)
+}
+
+test "the palette is worked from the keyboard, which goes back where it was" {
+    let t = trial("to-review", 1240.0, 820.0)?
+    let more = ui.key("root").child("header").child("more")
+    for _i in 0..60 {
+        if t.w.focused() == more { break }
+        t.key(.Tab)
+    }
+    assert t.w.focused() == more
+    t.key_with(.Char('p'), ui.Mods { cmd: true, shift: true })
+    assert t.focus_in(mrow.palette.field_id())
+    t.key(.Down)
+    t.key(.Escape)
+    assert !t.app.palette.open && t.w.focused() == more
+    t.key_with(.Char('p'), ui.Mods { cmd: true, shift: true })
+    t.key_with(.Char('p'), ui.Mods { cmd: true, shift: true })
+    assert !t.app.palette.open && t.w.focused() == more
+    go_to(mut t, "settings")
+    assert t.app.settings_open && t.focus_in(mrow.settings.nav_id())
+    t.key_with(.Char('p'), ui.Mods { cmd: true, shift: true })
+    assert t.app.palette.open && t.focus_in(mrow.palette.field_id())
+    t.key(.Escape)
+    assert !t.app.palette.open && t.app.settings_open && t.focus_in(mrow.settings.nav_id())
+    t.key(.Escape)
+    assert !t.app.settings_open
+    assert t.w.focused() == more
+}

@@ -1,0 +1,40 @@
+namespace data.prefs
+
+test "damaged settings preserve unrelated values when only the frame is bad" (seed: u64, mut t: std.Tape) {
+    let host = t.utf8(64)
+    let days = t.draw<i64>()
+    let frame = ["false", "[]", "42", std.json.encode(t.utf8(24))]
+    let text = "{\"hostname\":${std.json.encode(host)},\"doneDays\":$days,\"windowFrame\":${frame[seed%frame.len()]}}"
+    let prefs = data.Prefs.decode(text)?
+    assert prefs.hostname == host && prefs.done_days == days && prefs.window_frame.is_none()
+    let cut = text.floor_char_boundary(t.pick(text.len()))
+    for raw in [text[..cut].clone(), t.utf8(128), text] {
+        if (try data.Prefs.decode(raw)) is .Ok(p) { assert data.Prefs.decode(p.encode())? == p }
+    }
+}
+
+namespace data.drafts
+
+test "damaged draft files keep only current nonblank drafts and round trip" (seed: u64, mut t: std.Tape) {
+    let wall = 1800000000.0f64
+    let key = SavedKey.Comment { item: t.utf8(30) }
+    let words = "draft ${t.utf8(96)}"
+    let drafts: Vec<SavedDraft> = [
+        plain(key, "previous", wall-1.0),
+        plain(key, words, wall),
+        plain(.Reply { item: "x", thread: "t" }, "old", wall-MAX_AGE_SECS-1.0),
+        plain(.Summary { item: "x" }, " \t\n", wall),
+    ]
+    if seed%2 == 0 { drafts.reverse() }
+    let raw = std.json.encode(SavedFile { version: VERSION, drafts })
+    let kept = decode(raw,wall)
+    assert kept.len() == 1 && kept[0].key == key && kept[0].text == words
+    let cut = raw.floor_char_boundary(t.pick(raw.len()))
+    let end = raw.floor_char_boundary(t.uint_span(cut,raw.len()))
+    for text in [t.utf8(128), raw[..cut].clone(), "${raw[..cut]}${t.utf8(12)}${raw[end..]}"] {
+        let back = decode(text,wall)
+        assert back.len() <= MAX_DRAFTS
+        for d in back { assert !blank(d.text) && d.text.len() <= MAX_DRAFT_BYTES && wall-d.updated_at <= MAX_AGE_SECS }
+        assert decode(encode(back.clone(),wall),wall) == back
+    }
+}

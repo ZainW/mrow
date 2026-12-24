@@ -1,0 +1,83 @@
+namespace mrow
+
+test "a long diff scrolls by what the wheel asked with no row correcting it" {
+    let r = rig("big-diff")?
+    let at = r.offset()
+    for _ in 0..60u64 {
+        let anchor: Option<(u64, f32)> = if r.s.kit_diff.of(r.id()) is .Some(d) { let row = d.on_screen().1.saturating_sub(2); .Some((row, d.top_of(row))) } else { .None }
+        assert anchor.is_some()
+        r.wheel(380.0)
+        assert std.f32.abs(r.offset() - at - 380.0) < 0.5
+        if anchor is .Some((row, was)) && r.s.kit_diff.of(r.id()) is .Some(d) { assert std.f32.abs(d.top_of(row) - was) < 0.5 }
+        at = r.offset()
+    }
+    assert at > 20000.0
+}
+
+test "select all copies every line of a big diff" {
+    let files = mrow.fixtures.big_diff(60, 300)
+    let want = code_lines(files)
+    assert want.len() > 10000
+    let r = changes_of(move files, { _ => })?
+    let got = r.copy_all("    fn entry_").split("\n")
+    assert got.len() == want.len()
+    for i in 0..want.len() { if got[i] != want[i] { assert got[i] == want[i] } }
+}
+
+test "copying takes the lines shown from a gap" {
+    let file = mrow.fixtures.job_rs_wide()
+    let r = changes_of([file.clone()], { _ => })?
+    let id = r.id()
+    r.s.store.diff_refs.insert(id.clone(), data.DiffRefs { base_sha: "a07c3e", start_sha: "a07c3e", head_sha: mrow.fixtures.HEAD.clone() })
+    r.s.store.insert_file_text(mrow.fixtures.HEAD, file.new_path, mrow.fixtures.JOB_RS)
+    r.frames(2)
+    mrow.detail.kit_diff.on(mut r.s, .Expand { e: 0, gap: 0, how: .All }, mut Fx {})
+    r.frames(6)
+    let above: Vec<str> = []
+    for l in mrow.fixtures.JOB_RS.lines() {
+        if l.starts_with("/// Writes a ledger") { break }
+        above.push(l.clone())
+    }
+    assert r.copy_all("/// Writes a ledger").starts_with("${std.text.join(above, "\n")}\n/// Writes a ledger")
+}
+
+test "a click in the split tabs old column aims select all at it" {
+    let r = changes_of([mrow.fixtures.job_rs_wide()], { mut s => s.store.prefs.diff_mode = .Split })?
+    let copied = r.copy_all("/// Writes a ledger")
+    assert copied.contains("cursor: Option<RowId>,") && !copied.contains("cursor: Cursor,")
+    assert r.s.selected is .Some((MAIN, kept)) && kept == copied
+}
+
+test "a drag takes the lines it crosses and a press elsewhere lets go of them" {
+    let r = changes_of([mrow.fixtures.job_rs_wide()], { _ => })?
+    let .Some(at) = r.line_at("/// Writes a ledger") else { assert false; return }
+    let x = at.x + r.view()?.gutter(0) + 13.0
+    input(mut r.w, mut r.s, MAIN, .Move { x, y: at.y + 9.0 })
+    input(mut r.w, mut r.s, MAIN, .Down { x, y: at.y + 9.0 })
+    input(mut r.w, mut r.s, MAIN, .Move { x: x + 700.0, y: at.y + 9.0 })
+    assert r.s.selected is .None
+    input(mut r.w, mut r.s, MAIN, .Up { x: x + 700.0, y: at.y + 9.0 })
+    r.frames(2)
+    assert mrow.detail.kit_diff.copied(r.s, r.id()) is .Some(text) && text.starts_with("/// Writes a ledger") && !text.contains("\n")
+    assert r.s.selected is .Some((MAIN, kept)) && mrow.detail.kit_diff.copied(r.s, r.id()) == .Some(kept.clone())
+    r.click(r.find("", "diff-view"))
+    assert mrow.detail.kit_diff.copied(r.s, r.id()).is_none()
+}
+
+priv fn Rig.turn(mut r: Rig, dy: f32, precise: bool, frames: u64) {
+    input(mut r.w, mut r.s, MAIN, .Wheel { x: 800.0, y: 500.0, dy, precise })
+    r.frames(frames)
+}
+
+test "wheel notches accumulate but precise input and reduced motion move directly" {
+    let r = rig("big-diff")?
+    r.turn(72.0, false, 2)
+    assert r.offset() > 0.0 && r.offset() < 72.0
+    r.turn(72.0, false, 35)
+    assert std.f32.abs(r.offset() - 144.0) < 0.5
+    r.turn(-12.0, true, 1)
+    assert std.f32.abs(r.offset() - 132.0) < 0.5
+    r.s.reduced = true
+    r.turn(72.0, false, 1)
+    assert std.f32.abs(r.offset() - 204.0) < 0.5
+}

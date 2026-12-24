@@ -1,0 +1,462 @@
+namespace mrow.fixtures
+
+priv const DIFF_RS: str = r#"@@ -12,21 +12,29 @@ use crate::ledger::Ledger;
+ /// Writes a ledger out as CSV.
+ pub struct ExportJob {
+     ledger: LedgerId,
+-    cursor: Option<RowId>,
++    cursor: Cursor,
++    batch: Batch,
+ }
+
+ impl ExportJob {
+-    pub fn new(ledger: LedgerId) -> Self {
+-        ExportJob { ledger, cursor: None }
++    pub fn new(ledger: LedgerId, batch: Batch) -> Self {
++        ExportJob { ledger, cursor: Cursor::start(), batch }
+     }
+
+-    pub async fn run(&mut self, out: &mut Writer) -> Result<()> {
+-        while let Some(row) = self.next_row().await? {
+-            out.write_row(&row)?;
++    /// Streams the rows in batches, flushing after each one, so a slow
++    /// reader never holds the writer for long.
++    pub async fn run(&mut self, out: &mut Writer) -> Result<usize> {
++        let mut written = 0;
++        while let Some(rows) = self.next_batch().await? {
++            out.write_rows(&rows)?;
++            out.flush()?;
++            written += rows.len();
+         }
+-        Ok(())
++        Ok(written)
+     }
+ }
+
+ impl ExportJob {
+-    async fn total(&self) -> Result<u64> {
+-        let total = self.ledger.count().await;
+-            Ok(total)
++    async fn total(&self) -> Result<u64> {
++        let total = self.ledger.count().await?;
++        Ok(total)
+     }
+ }
+"#
+
+priv const DIFF_TS: str = r#"@@ -1,9 +1,12 @@
+-import { startExport } from "./api";
++import { startExport, exportStatus } from "./api";
+
+ export async function exportLedger(id: string) {
+-  const file = await startExport(id);
+-  return file.url;
++  const job = await startExport(id);
++  // The export runs in the background now; poll until the file is there.
++  const done = await exportStatus(job.id, { every: 2_000 });
++  return done.url;
+ }
+"#
+
+priv const DIFF_MD: str = r#"@@ -0,0 +1,6 @@
++# Exports
++
++Exports run in the background on a read replica. The API returns a job id;
++poll `GET /exports/:id` until `state` is `done`.
++
++Partial files from failed jobs are kept for an hour.
+"#
+
+priv const DIFF_HOOK: str = r#"@@ -18,5 +18,13 @@ pub async fn receive(req: Request, queue: &Queue) -> Result<Response> {
+     let body = req.bytes().await?;
++    let Some(sent) = req.header("X-Signature-256") else {
++        return Ok(Response::unauthorized());
++    };
++    // Compare in constant time, so the check leaks nothing about the secret.
++    if !signature::matches(&secret(), &body, sent) {
++        return Ok(Response::unauthorized());
++    }
+     queue.push(Delivery::new(body)).await?;
+     Ok(Response::accepted())
+ }
+"#
+
+priv const DIFF_HOOK_TEST: str = r#"@@ -40,3 +40,11 @@ async fn accepts_a_delivery() {
+     assert_eq!(queue.len(), 1);
+ }
++
++#[tokio::test]
++async fn turns_away_a_bad_signature() {
++    let queue = Queue::default();
++    let res = receive(signed("wrong", BODY), &queue).await.unwrap();
++    assert_eq!(res.status(), 401);
++    assert!(queue.is_empty());
++}
+"#
+
+priv const DIFF_LEGACY: str = r#"@@ -31,9 +31,6 @@ pub fn routes() -> Router {
+     Router::new()
+         .route("/exports", post(start))
+         .route("/exports/:id", get(status))
+-        // The old synchronous export, for clients before 4.2.
+-        .route("/export.csv", get(legacy::download))
+-        .layer(legacy::warn_header())
+ }
+"#
+
+priv const DIFF_PAGING: str = r#"@@ -9,6 +9,8 @@ pub struct Page {
+     pub rows: Vec<Row>,
+-    pub offset: usize,
+-    pub total: usize,
++    /// Where the next page starts; none on the last one.
++    pub next: Option<Cursor>,
+ }
+"#
+
+priv const DIFF_CARGO_TOML: str = r#"@@ -14,5 +14,7 @@ [dependencies]
+ axum = "0.7"
+-tokio = { version = "1.37", features = ["rt-multi-thread", "macros"] }
+-sqlx = { version = "0.7", features = ["postgres", "runtime-tokio"] }
++tokio = { version = "1.41", features = ["rt-multi-thread", "macros", "io-util"] }
++sqlx = { version = "0.8", features = ["postgres", "runtime-tokio", "tls-rustls"] }
++csv-async = { version = "1.3", features = ["tokio"] }
++futures-util = "0.3"
+ serde = { version = "1", features = ["derive"] }
+ tracing = "0.1"
+"#
+
+priv const DIFF_BATCH_RS: str = r#"@@ -0,0 +1,14 @@
++//! Rows read from the replica a batch at a time.
++
++use crate::Result;
++
++/// How many rows one batch holds, from EXPORT_BATCH_ROWS.
++pub struct Batch {
++    pub rows: usize,
++}
++
++/// Where the last batch ended, so a retry picks up after it.
++#[derive(Clone, Copy)]
++pub struct Cursor(pub i64);
++
++impl Cursor {
++    pub fn start() -> Self {
++        Cursor(0)
++    }
++}
+"#
+
+priv const DIFF_REPLICA_RS: str = r#"@@ -21,6 +21,12 @@ impl Replica {
+         self.pool.acquire().await
+     }
++
++    /// The rows after `cursor`, at most `limit` of them.
++    pub async fn rows_after(&self, cursor: Cursor, limit: usize) -> Result<Vec<Row>> {
++        let sql = "select * from entries where id > $1 order by id limit $2";
++        Ok(sqlx::query_as(sql).bind(cursor.0).bind(limit as i64).fetch_all(&self.pool).await?)
++    }
+ }
+"#
+
+priv const DIFF_FLUSH_RS: str = r#"@@ -34,7 +34,8 @@ impl ExportJob {
+         while let Some(rows) = self.next_batch().await? {
+             out.write_rows(&rows)?;
++            out.flush()?;
+             written += rows.len();
+         }
+         Ok(written)
+     }
+"#
+
+priv const DIFF_RESUME_RS: str = r#"@@ -0,0 +1,9 @@
++use ledger::export::{Batch, Cursor, ExportJob};
++
++#[tokio::test]
++async fn resumes_after_a_dropped_connection() {
++    let mut job = ExportJob::new(ledger_id(), Batch { rows: 50 });
++    job.drop_connection_after(2);
++    let written = job.run(&mut sink()).await.unwrap();
++    assert_eq!(written, 180);
++}
+"#
+
+pub const HEAD: str = "5e1f0a9c2b7d"
+
+pub const JOB_RS: str = r#"//! The ledger export: rows out to CSV, a batch at a time.
+
+use std::time::Duration;
+
+use crate::db::Replica;
+use crate::export::batch::{Batch, Cursor};
+use crate::export::writer::Writer;
+use crate::Result;
+use crate::ledger::LedgerId;
+use crate::ledger::Ledger;
+
+/// Writes a ledger out as CSV.
+pub struct ExportJob {
+    ledger: LedgerId,
+    cursor: Cursor,
+    batch: Batch,
+}
+
+impl ExportJob {
+    pub fn new(ledger: LedgerId, batch: Batch) -> Self {
+        ExportJob { ledger, cursor: Cursor::start(), batch }
+    }
+
+    /// Streams the rows in batches, flushing after each one, so a slow
+    /// reader never holds the writer for long.
+    pub async fn run(&mut self, out: &mut Writer) -> Result<usize> {
+        let mut written = 0;
+        while let Some(rows) = self.next_batch().await? {
+            out.write_rows(&rows)?;
+            out.flush()?;
+            written += rows.len();
+        }
+        Ok(written)
+    }
+}
+
+impl ExportJob {
+    /// The next batch of rows after the cursor, or none once the ledger is done.
+    async fn next_batch(&mut self) -> Result<Option<Vec<Row>>> {
+        let replica = Replica::connect().await?;
+        self.back_off(replica.lag().await?).await;
+        let rows = replica.rows(self.ledger, self.cursor.after(), self.batch).await?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        self.cursor = rows.last_cursor();
+        Ok(Some(rows))
+    }
+
+    /// How far along the export is, for the status endpoint.
+    pub fn progress(&self, total: usize) -> f32 {
+        if total == 0 {
+            return 1.0;
+        }
+        self.cursor.position() as f32 / total as f32
+    }
+
+    /// Waits between batches while the replica falls behind, so the export
+    /// doesn't read rows the primary hasn't handed over yet.
+    async fn back_off(&self, lag: Duration) {
+        if lag > Duration::from_secs(2) {
+            tokio::time::sleep(lag / 2).await;
+        }
+    }
+
+    /// The file name a finished export is offered under.
+    pub fn file_name(&self, ledger: &Ledger) -> String {
+        let day = ledger.closed_on().format("%Y-%m-%d");
+        format!("{}-{day}.csv", ledger.slug())
+    }
+
+    /// Whether the job can pick up where a crashed one stopped.
+    pub fn resumable(&self) -> bool {
+        self.cursor != Cursor::start()
+    }
+
+    /// Starts again from a cursor kept by a crashed job.
+    pub fn resume(ledger: LedgerId, batch: Batch, cursor: Cursor) -> Self {
+        ExportJob { ledger, cursor, batch }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_empty_ledger_writes_nothing() {
+        let mut job = ExportJob::new(LedgerId::EMPTY, Batch::rows(100));
+        let mut out = Writer::memory();
+        assert_eq!(job.run(&mut out).await.unwrap(), 0);
+        assert!(out.is_empty());
+    }
+
+    #[tokio::test]
+    async fn batches_are_flushed_one_by_one() {
+        let mut job = ExportJob::new(LedgerId::SAMPLE, Batch::rows(2));
+        let mut out = Writer::memory();
+        job.run(&mut out).await.unwrap();
+        assert_eq!(out.flushes(), 3);
+    }
+}
+"#
+
+pub const JOB_LOG: str = "\u{1b}[0Ksection_start:1731571200:prepare_script\r\u{1b}[0K\u{1b}[0K\u{1b}[36;1mPreparing environment\u{1b}[0;m\nRunning on runner-x7k2 via ci-shared-4...\n\u{1b}[0Ksection_end:1731571203:prepare_script\r\u{1b}[0K\n\u{1b}[0Ksection_start:1731571203:step_script\r\u{1b}[0K\u{1b}[0K\u{1b}[36;1mExecuting \"step_script\" stage of the job script\u{1b}[0;m\n\u{1b}[32;1m$$ cargo test --test integration -- --test-threads 4\u{1b}[0;m\n\u{1b}[1m\u{1b}[32m   Compiling\u{1b}[0m hooks v0.4.0 (/builds/fieldnotes/hooks)\n\u{1b}[1m\u{1b}[32m    Finished\u{1b}[0m `test` profile [unoptimized + debuginfo] target(s) in 38.12s\n\u{1b}[1m\u{1b}[32m     Running\u{1b}[0m tests/integration.rs (target/debug/deps/integration-5c1e)\n\nrunning 14 tests\ntest deliveries::accepts_a_signed_delivery ... \u{1b}[32mok\u{1b}[0m\ntest deliveries::queues_in_order ... \u{1b}[32mok\u{1b}[0m\ntest deliveries::retries_after_a_timeout ... \u{1b}[32mok\u{1b}[0m\ntest settings::caches_per_request ... \u{1b}[31mFAILED\u{1b}[0m\ntest settings::reads_the_tenant_once ... \u{1b}[32mok\u{1b}[0m\ntest settings::falls_back_without_a_tenant ... \u{1b}[32mok\u{1b}[0m\n\nfailures:\n\n---- settings::caches_per_request stdout ----\n\u{1b}[2m12:01:44.203\u{1b}[0m \u{1b}[33m WARN\u{1b}[0m hooks::settings: no tenant on the request, reading the default\n\u{1b}[2m12:01:44.611\u{1b}[0m \u{1b}[31mERROR\u{1b}[0m hooks::settings: settings read again for request 7f3a\nthread 'settings::caches_per_request' panicked at tests/integration.rs:212:9:\nassertion `left == right` failed: the second request read the settings again\n  left: 2\n right: 1\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\nfailures:\n    settings::caches_per_request\n\ntest result: \u{1b}[31mFAILED\u{1b}[0m. 13 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.41s\n\n\u{1b}[31;1merror\u{1b}[0m: test failed, to rerun pass `--test integration`\n\u{1b}[0Ksection_end:1731571290:step_script\r\u{1b}[0K\n\u{1b}[31;1mERROR: Job failed: exit code 101\n\u{1b}[0;m\n"
+
+priv const BIG_DIFF_PATHS: [str; 40] = [
+    "Cargo.toml",
+    "docs/exports.md",
+    "migrations/0042_cursor_columns.sql",
+    "migrations/0043_export_batches.sql",
+    "src/api/exports.rs",
+    "src/api/routes.rs",
+    "src/config.rs",
+    "src/db/pool.rs",
+    "src/db/replica.rs",
+    "src/db/replica/health.rs",
+    "src/db/replica/lag.rs",
+    "src/export/batch.rs",
+    "src/export/csv/escape.rs",
+    "src/export/csv/header.rs",
+    "src/export/csv/mod.rs",
+    "src/export/csv/row.rs",
+    "src/export/cursor.rs",
+    "src/export/job.rs",
+    "src/export/mod.rs",
+    "src/export/writer.rs",
+    "src/ledger/entry.rs",
+    "src/ledger/mod.rs",
+    "src/ledger/paging.rs",
+    "src/ledger/totals.rs",
+    "src/lib.rs",
+    "src/main.rs",
+    "tests/export_csv.rs",
+    "tests/export_paging.rs",
+    "tests/fixtures/ledger_small.csv",
+    "tests/fixtures/ledger_wide.csv",
+    "tests/replica_lag.rs",
+    "web/src/exports/ExportButton.tsx",
+    "web/src/exports/ExportDialog.tsx",
+    "web/src/exports/api.ts",
+    "web/src/exports/format.ts",
+    "web/src/exports/progress.ts",
+    "web/src/settings/ExportSettings.tsx",
+    "web/src/settings/defaults.ts",
+    "web/tests/exports.test.ts",
+    "web/tests/settings.test.ts",
+]
+
+pub const FILTER_PATHS: [str; 41] = [
+    "docs/architecture/exports/streaming-ledger-exports.md",
+    "packages/ledger-web/src/__generated__/gql.ts",
+    "packages/ledger-web/src/__generated__/graphql.ts",
+    "packages/ledger-web/src/features/exports/api/client.ts",
+    "packages/ledger-web/src/features/exports/api/exportJob.graphql",
+    "packages/ledger-web/src/features/exports/components/ExportProgressPanel/ExportProgressPanel.stories.tsx",
+    "packages/ledger-web/src/features/exports/components/ExportProgressPanel/ExportProgressPanel.test.tsx",
+    "packages/ledger-web/src/features/exports/components/ExportProgressPanel/ExportProgressPanel.tsx",
+    "packages/ledger-web/src/features/exports/components/ExportProgressPanel/index.ts",
+    "packages/ledger-web/src/features/exports/components/RetryBanner/RetryBanner.stories.tsx",
+    "packages/ledger-web/src/features/exports/components/RetryBanner/RetryBanner.test.tsx",
+    "packages/ledger-web/src/features/exports/components/RetryBanner/RetryBanner.tsx",
+    "packages/ledger-web/src/features/exports/hooks/__tests__/useCursorPagination.test.ts",
+    "packages/ledger-web/src/features/exports/hooks/useCursorPagination.ts",
+    "packages/ledger-web/src/features/exports/hooks/useExportProgress.ts",
+    "packages/ledger-web/src/features/settings/ExportSettingsForm.tsx",
+    "packages/ui/src/components/ProgressBar/ProgressBar.stories.tsx",
+    "packages/ui/src/components/ProgressBar/ProgressBar.test.tsx",
+    "packages/ui/src/components/ProgressBar/ProgressBar.tsx",
+    "packages/ui/src/components/ProgressBar/__snapshots__/ProgressBar.test.tsx.snap",
+    "pnpm-lock.yaml",
+    "proto/export/v1/export.pb.go",
+    "proto/export/v1/export.proto",
+    "schema.graphql",
+    "services/export/go.mod",
+    "services/export/go.sum",
+    "services/export/internal/cursor/cursor.go",
+    "services/export/internal/cursor/cursor_test.go",
+    "services/export/internal/replica/lag.go",
+    "services/export/internal/replica/lag_test.go",
+    "services/export/internal/replica/testdata/lag_samples.csv",
+    "services/export/internal/writer/csv_writer.go",
+    "services/export/internal/writer/csv_writer_test.go",
+    "services/export/openapi/server_types.go",
+    "services/export/server/handler.go",
+    "services/export/server/routes.go",
+    "spec/openapi/exports.yaml",
+    "spec/requests/exports_spec.rb",
+    "tests/e2e/export-a-very-large-ledger-and-resume-after-the-replica-falls-behind.spec.ts",
+    "tests/fixtures/ledger-with-two-million-rows.json",
+    "web/stories/StoryViewer.tsx",
+]
+
+pub const FILTER_FORGE_GENERATED: str = "services/export/openapi/server_types.go"
+
+pub const FILTER_ONLY_SKIMMABLE: [str; 6] = [
+    "packages/ledger-web/src/__generated__/graphql.ts",
+    "packages/ledger-web/src/features/exports/components/RetryBanner/RetryBanner.stories.tsx",
+    "packages/ledger-web/src/features/exports/components/RetryBanner/RetryBanner.test.tsx",
+    "pnpm-lock.yaml",
+    "services/export/internal/cursor/cursor_test.go",
+    "tests/e2e/export-a-very-large-ledger-and-resume-after-the-replica-falls-behind.spec.ts",
+]
+
+pub fn inbox_reply(now: data.Date) -> data.Discussion {
+    data.Discussion {
+        id: "t1",
+        individual_note: false,
+        notes: [
+            note(now, 1, ("robin", "Robin Okafor"), "Does this count rows it would skip?", 2, .None),
+            note(now, 2, ("ines", "Ines"), "Yes. The summary prints the number of rows that would be skipped.", 1, .None),
+        ],
+        node_id: .None,
+    }
+}
+
+pub fn read_thread(now: data.Date) -> data.Discussion {
+    data.Discussion {
+        id: "t5",
+        individual_note: false,
+        notes: [
+            note(now,
+                31,
+                ("tomas.v", "Tomás Varga"),
+                "Should the poll stop after a while? A job that never finishes keeps this loop going.",
+                80,
+                .Some(at("web/src/exports.ts", 6)),
+            ),
+            note(now,
+                32,
+                ("maya.lind", "Maya Lindqvist"),
+                "The job fails itself after ten minutes, and `exportStatus` throws then.",
+                79,
+                .Some(at("web/src/exports.ts", 6)),
+            ),
+        ],
+        node_id: .None,
+    }
+}
+
+pub fn references_thread(now: data.Date) -> data.Discussion {
+    data.Discussion {
+        id: "t-refs",
+        individual_note: false,
+        notes: [note(now,
+            41,
+            ("maya.lind", "Maya Lindqvist"),
+            "This builds on !240, the cursor columns. !169 already caches the lookups it needs, and #12 tracks the import half.",
+            1,
+            .None,
+        )],
+        node_id: .None,
+    }
+}
+
+pub fn screenshots_thread(now: data.Date) -> data.Discussion {
+    data.Discussion {
+        id: "t-shots",
+        individual_note: false,
+        notes: [
+            note(now,
+                31,
+                ("dev.k", "Devika Rao"),
+                "Here’s the dashboard during a 1.4M-row export on staging. No stalls this time:\n\n![The ledger dashboard while an export runs](/uploads/5f2c9a/dashboard.png)",
+                3,
+                .None,
+            ),
+            note(now,
+                32,
+                ("maya.lind", "Maya Lindqvist"),
+                "And the export’s own progress, batch by batch:\n\n![Export progress, batch by batch](/uploads/8b41d0/progress.png)\n\n```mermaid\nsequenceDiagram\n    API->>Queue: ExportJob\n    Queue->>Replica: read batch\n    Replica-->>Queue: 5,000 rows\n    Queue->>Bucket: write CSV\n```",
+                2,
+                .None,
+            ),
+        ],
+        node_id: .None,
+    }
+}

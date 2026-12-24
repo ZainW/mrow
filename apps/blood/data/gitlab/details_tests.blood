@@ -1,0 +1,299 @@
+namespace data.gitlab
+
+priv fn request() -> data.MergeRequest {
+    let item = data.samples.request("214")
+    item.project_path = "fieldnotes/ledger"
+    item.project_name = "ledger"
+    item
+}
+
+test "gitlab filters open project merge requests by either branch" {
+    let item = request()
+    let branch = "exports/v2+csv"
+    assert stack_path(item, .Below, branch) == "projects/fieldnotes%2Fledger/merge_requests?scope=all&state=opened&per_page=100&source_branch=exports%2Fv2%2Bcsv"
+    assert stack_path(item, .Above, branch) == "projects/fieldnotes%2Fledger/merge_requests?scope=all&state=opened&per_page=100&target_branch=exports%2Fv2%2Bcsv"
+    let tape = data.cli.Tape.new([data.cli.Reply.ok("source_branch=", r#"[{"iid":7,"title":"Export rows","web_url":"https://gitlab.example/fieldnotes/ledger/-/merge_requests/7",
+        "state":"opened","draft":true,"work_in_progress":true,"source_branch":"exports/v2+csv","target_branch":"main",
+        "source_project_id":8,"target_project_id":3}]"#)])
+    defer Shared.release_mutex(move tape)
+    provide { data.Cli.Tape(tape), std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        let items = stack_parts(item, .Below, branch)?
+        assert items[0].iid == "7"
+        assert items[0].source == branch
+        assert items[0].target == "main"
+        assert items[0].source_in_project == .Some(false)
+        assert items[0].state == "opened" && items[0].draft
+    }
+}
+
+test "gitlab drafts land in place as pending" {
+    let tape = data.cli.Tape.new([
+        data.cli.Reply.ok("/discussions?", GITLAB_THREADS), data.cli.Reply.ok("/draft_notes?", GITLAB_DRAFTS),
+        data.cli.Reply.ok("api user", r#"{"username":"me","name":"Me"}"#),
+    ])
+    defer Shared.release_mutex(move tape)
+    let result = provide { data.Cli.Tape(tape), std.sys.Clock.Test, std.tasks.Tasks.Deterministic } { discussions(request())? }
+    assert !result.pending_review
+    let threads = result.threads
+    assert threads.len() == 3
+    let reply = threads[0].notes[1]
+    assert reply.pending && reply.body == "Because of the cache." && reply.author == data.Person.new("me", "Me")
+    assert !threads[0].notes[0].pending
+    assert threads[1].id == "draft-8"
+    assert threads[1].position() is .Some(p) && p.new_line == .Some(9)
+    assert !threads[1].individual_note
+    assert threads[2].individual_note && threads[2].position() is .None
+    let pending: u64 = 0
+    for thread in threads { for note in thread.notes { if note.pending { pending += 1 } } }
+    assert pending == 3
+}
+
+test "without draft notes the threads still load and there is no need to ask who I am" {
+    let tape = data.cli.Tape.new([data.cli.Reply.ok("/discussions?", GITLAB_THREADS), data.cli.Reply.err("/draft_notes?", "404")])
+    defer Shared.release_mutex(move tape)
+    let result = provide { data.Cli.Tape(tape), std.sys.Clock.Test, std.tasks.Tasks.Deterministic } { discussions(request())? }
+    assert result.threads == discussions_from_json(GITLAB_THREADS)?
+    assert data.cli.heard(tape).len() == 2
+}
+
+test "a gitlab thread on several lines reads its range" {
+    let threads = discussions_from_json(GITLAB)?
+    let lines: Vec<Option<data.Lines>> = []
+    for thread in threads { lines.push(if thread.position() is .Some(p) { p.lines() } else { .None }) }
+    assert lines == [.Some(data.Lines { old_side: false, first: 10, last: 12 }), .None, .None, .Some(data.Lines { old_side: true, first: 7, last: 9 })]
+    assert threads[0].position() is .Some(p) && p.new_line == .Some(12)
+    assert threads[1].position() is .Some(p) && p.line_range.is_some()
+    assert threads[2].position() is .Some(p) && p.old_line == .Some(3) && p.line_range.is_none()
+}
+
+test "a range is kept on disk and what was kept before ranges still loads" {
+    let threads = discussions_from_json(GITLAB)?
+    let disk = data.cache.Disk { dir: "/saved" }
+    let at = data.samples.now()
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        disk.write_detail("gitlab:a!1", data.cache.Detail { updated_at: at, files: [], threads: threads.clone() })?
+        let read = disk.read_detail("gitlab:a!1", at).get()?
+        assert read.threads == threads
+        assert read.threads[0].position().get()?.lines() == .Some(data.Lines { old_side: false, first: 10, last: 12 })
+        let path = disk.detail_file("gitlab:a!1")
+        let saved = std.sys.Fs.read_text(path)?
+        for thread in threads {
+            let field = ",\"line_range\":${std.json.encode(thread.position().get()?.line_range)}"
+            assert saved.contains(field)
+            saved = saved.replace(field, "")
+        }
+        assert !saved.contains("\"line_range\"")
+        std.sys.Fs.write(path, std.bytes.of_str(saved))?
+        let old = disk.read_detail("gitlab:a!1", at).get()?
+        assert old.threads.len() == threads.len()
+        for thread in old.threads { assert thread.position().get()?.line_range is .None }
+        assert old.threads[0].position().get()?.new_line == .Some(12)
+    }
+}
+
+test "gitlab members become people who can review" {
+    let tape = data.cli.Tape.new([data.cli.Reply.ok("api projects/fieldnotes%2Fledger/members/all?per_page=100&query=Ma%20%2B", MEMBERS)])
+    defer Shared.release_mutex(move tape)
+    let people = provide { data.Cli.Tape(tape), std.sys.Clock.Test, std.tasks.Tasks.Deterministic } { find_people(request(), " Ma + ")? }
+    assert people.len() == 2 && people[0].username == "maya.lind" && people[1].username == "sam"
+    assert people[0].avatar_url == .Some("https://gitlab.example.com/a/7.png")
+}
+
+test "a hosts word on who is asked decodes" {
+    for open in [true, false] {
+        let answer = if open { r#"{"state":"opened","reviewers":[]}"# } else { r#"{"state":"merged","reviewers":[{"username":"sam"}]}"# }
+        let tape = data.cli.Tape.new([data.cli.Reply.ok("api projects/fieldnotes%2Fledger/merge_requests/214", answer)])
+        defer Shared.release_mutex(move tape)
+        let now = provide { data.Cli.Tape(tape), std.sys.Clock.Test, std.tasks.Tasks.Deterministic } { review_requests(request())? }
+        assert now.open == open
+        if open { assert now.people.is_empty() } else { assert now.people == ["sam"] }
+    }
+}
+
+test "gitlab jobs map by stage in running order" {
+    let tape = data.cli.Tape.new([
+        data.cli.Reply.ok("/pipelines?per_page=1", r#"[{"id":77,"project_id":42}]"#),
+        data.cli.Reply.ok("projects/42/pipelines/77/jobs?include_retried=false&per_page=100&page=1", GITLAB_JOBS),
+        data.cli.Reply.ok("projects/42/jobs/306/trace", "\u{1b}[31merror\u{1b}[0m\n"),
+    ])
+    defer Shared.release_mutex(move tape)
+    provide { data.Cli.Tape(tape), std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        let got = jobs(request())?
+        let names: Vec<str> = []
+        for j in got { names.push(j.name.clone()); assert j.project == .Some(42) }
+        assert names == ["lint", "compile", "test:docs", "test:unit", "test:e2e", "deploy:staging"]
+        assert got[1].status == .Failed
+        assert got[1].failed_hard() && got[1].offers_retry()
+        assert got[1].seconds(data.samples.now()) == .Some(287)
+        assert !got[4].failed_hard()
+        assert got[3].status == .Running
+        assert got[3].active() && !got[3].offers_retry()
+        assert got[2].status == .Pending
+        assert !got[2].has_log
+        assert got[5].status == .Manual
+        assert got[5].offers_run() && !got[5].has_log
+        assert got[0].web_url == "https://gitlab.example.com/acme/web/-/jobs/301"
+        assert data.Forge.Gitlab.job_log(request(), got[1])?.lines.plain_text() == "error"
+    }
+}
+
+test "gitlab commits read oldest first with title and body" {
+    let tape = data.cli.Tape.new([data.cli.Reply.ok("/214/commits?per_page=100&page=1", GITLAB_COMMITS), data.cli.Reply.ok("/215/commits?", "{}")])
+    defer Shared.release_mutex(move tape)
+    provide { data.Cli.Tape(tape), std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        let commits = list_commits(request())?.commits
+        assert commits.len() == 2
+        assert commits[0].title == "feat: batch the export"
+        assert commits[0].body == ""
+        assert commits[0].short() == "a1b2c3d"
+        assert commits[1].title == "fix: flush after each batch"
+        assert commits[1].body == "Slow readers no longer hold the writer."
+        assert commits[1].author.name == "Maya Lindqvist"
+        assert (try list_commits(data.samples.request("215"))).is_err()
+    }
+}
+
+// Git lets an author date a commit any year, and one such commit mustn't hide the others.
+test "a commit dated in the far future is listed with the rest" {
+    let far: str = GITLAB_COMMITS.replace("2024-", "2300-")
+    let tape = data.cli.Tape.new([data.cli.Reply.ok("/214/commits?per_page=100&page=1", far)])
+    defer Shared.release_mutex(move tape)
+    provide { data.Cli.Tape(tape), std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        let commits = list_commits(request())?.commits
+        assert commits.len() == 2
+        assert commits[0].authored_at.rfc3339().starts_with("2300-")
+    }
+}
+
+priv const FILES: str = r#"[{"old_path":"before","new_path":"after","diff":"@@ -1 +1 @@\n-old\n+new\n","new_file":false,
+    "renamed_file":true,"deleted_file":false,"too_large":null,"collapsed":false,"generated_file":true}]"#
+
+test "a request and its commits prepare the same files" {
+    let tape = data.cli.Tape.new([
+        data.cli.Reply.ok("/214/commits?", GITLAB_COMMITS), data.cli.Reply.ok("/214/diffs?", FILES),
+        data.cli.Reply.ok("/214", r#"{"diff_refs":{"base_sha":"b","start_sha":"s","head_sha":"h"}}"#),
+        data.cli.Reply.ok("/repository/commits/a1b2c3d", FILES), data.cli.Reply.err("/repository/commits/b2c3d4", "Not found"),
+    ])
+    defer Shared.release_mutex(move tape)
+    provide { data.Cli.Tape(tape), std.sys.Clock.Test, std.tasks.Tasks.Deterministic, data.Crawl.Only(1) } {
+        let changes = diffs(request())?
+        assert changes.refs == .Some(data.DiffRefs { base_sha: "b", start_sha: "s", head_sha: "h" })
+        assert changes.files == file_diffs_from_json(FILES)?
+        let read = data.Forge.Gitlab.commits(request(), data.Names.new(), 1)?
+        assert read.cut is .None && read.commits[0].files_read == .Whole
+        assert read.commits[0].files == changes.files
+        assert read.commits[0].added == 1 && read.commits[0].removed == 1
+        assert read.commits[1].files_read == .Failed("Not found")
+    }
+}
+
+priv layer Pushing(tape: Shared<Mutex<data.cli.Tape>>, settles: bool): data.Cli needs { data.Cli } {
+    fn run(tool: data.Tool, args: Vec<str>, input: Option<Vec<u8>>, cap: u64) -> Option<Vec<u8>> fails { data.Failed } {
+        Shared.with_mutex(tape, { t => {
+            let n = t.asked.len()
+            let head = if settles && n >= 2 { 2u64 } else { n }
+            let refs = "{\"diff_refs\":{\"base_sha\":\"b\",\"start_sha\":\"s\",\"head_sha\":\"$head\"}}"
+            t.replies = [data.cli.Reply.ok("/diffs?", FILES.replace("before", "before$n")), data.cli.Reply.ok("/214", refs)]
+        } })
+        data.Cli.run(tool, args, input, cap)?
+    }
+    ..
+}
+
+test "a push while the diffs load makes them load again and a second leaves out the refs" {
+    let read = glab("api $MR")
+    let files = glab("api $MR/diffs?per_page=100&page=1")
+    for settles in [true, false] {
+        let tape = data.cli.Tape.new([])
+        defer Shared.release_mutex(move tape)
+        let got = provide { data.Cli.Tape(tape), std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+            provide { Pushing(tape, settles) } { diffs(request())? }
+        }
+        let calls: Vec<data.cli.Asked> = [read.clone(), files.clone(), read.clone(), read.clone(), files.clone(), read.clone()]
+        if settles {
+            assert got.refs is .Some(r) && r.head_sha == "2"
+            assert got.files[0].old_path == "before4"
+        } else {
+            calls.push(files.clone())
+            assert got.refs is .None
+            assert got.files[0].old_path == "before6"
+        }
+        assert data.cli.heard(tape) == calls
+    }
+}
+
+test "gitlab is asked for a files raw bytes with its path escaped whole" {
+    let sha = "6ffcdaf4da01c0de5a57e1c9b1e7b3a2d4c5e6f7"
+    let f = data.Forge.Gitlab
+    assert f.file_args("fieldnotes/ledger", "assets/logo.png", sha) == ["projects/fieldnotes%2Fledger/repository/files/assets%2Flogo.png/raw?ref=$sha&lfs=true"]
+    assert f.file_args("group/sub-group/my.project", "docs/screen shots/état #1+2.png", sha) == ["projects/group%2Fsub%2Dgroup%2Fmy%2Eproject/repository/files/docs%2Fscreen%20shots%2F%C3%A9tat%20%231%2B2.png/raw?ref=$sha&lfs=true"]
+    assert f.file_args("a/b", "x.svg", "feature/logo&x=#1") == ["projects/a%2Fb/repository/files/x.svg/raw?ref=feature%2Flogo%26x%3D%231&lfs=true"]
+    assert file_args("a%2Fb", "src/lib.rs", sha, false) == ["projects/a%2Fb/repository/files/src%2Flib.rs/raw?ref=$sha"]
+    let tape = data.cli.Tape.new([data.cli.Reply.ok("&lfs=true", "a\0b"), data.cli.Reply.ok("/raw?ref=", "text")])
+    defer Shared.release_mutex(move tape)
+    provide { data.Cli.Tape(tape), std.sys.Clock.Test, std.tasks.Tasks.Deterministic } {
+        assert f.file_bytes(f.tool(), "a/b", "x.svg", sha, 3)? == .Some(std.bytes.of_str("a\0b"))
+        assert f.file_bytes(f.tool(), "a/b", "x.svg", sha, 2)? is .None
+        assert f.file_at(request(), "src/lib.rs", sha)? == "text"
+    }
+}
+
+priv const GITLAB_THREADS: str = r#"[
+  {"id":"d1","individual_note":false,"notes":[
+    {"id":1,"body":"Why a mutex?","author":{"username":"ann","name":"Ann"},"created_at":"2026-01-01T00:00:00Z","system":false,
+     "resolvable":true,"resolved":false,"position":{"new_path":"a.rs","old_path":"a.rs","new_line":4,"old_line":null,"head_sha":"h"}}]}]"#
+
+priv const GITLAB_DRAFTS: str = r#"[
+  {"id":7,"author_id":3,"merge_request_id":9,"resolve_discussion":false,"discussion_id":"d1","note":"Because of the cache.","commit_id":null,"line_code":null,
+   "position":null},
+  {"id":8,"author_id":3,"merge_request_id":9,"resolve_discussion":false,"discussion_id":null,"note":"Rename this?","commit_id":null,"line_code":null,
+   "position":{"base_sha":"b","start_sha":"b","head_sha":"h","old_path":"a.rs","new_path":"a.rs","position_type":"text","old_line":null,"new_line":9,"line_range":null}},
+  {"id":9,"author_id":3,"merge_request_id":9,"resolve_discussion":false,"discussion_id":null,"note":"Looks good overall.","commit_id":null,"line_code":null,
+   "position":{"base_sha":null,"start_sha":null,"head_sha":null,"old_path":null,"new_path":null,"position_type":"text","old_line":null,"new_line":null,"line_range":null}}]"#
+
+priv const GITLAB_COMMITS: str = r#"[
+  {"id": "b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1", "message": "fix: flush after each batch\n\nSlow readers no longer hold the writer.\n", "author_name": "Maya Lindqvist", "authored_date": "2024-11-14T10:30:00.000+00:00"},
+  {"id": "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0", "message": "feat: batch the export", "author_name": "Maya Lindqvist", "authored_date": "2024-11-13T09:00:00.000+00:00"}
+]"#
+
+priv const GITLAB_JOBS: str = r#"[
+  {"id":307,"name":"deploy:staging","stage":"deploy","status":"manual","web_url":"https://gitlab.example.com/acme/web/-/jobs/307",
+   "started_at":null,"finished_at":null,"allow_failure":false},
+  {"id":305,"name":"test:e2e","stage":"test","status":"failed","web_url":"https://gitlab.example.com/acme/web/-/jobs/305",
+   "started_at":"2026-01-01T10:02:00Z","finished_at":"2026-01-01T10:03:10Z","allow_failure":true},
+  {"id":304,"name":"test:unit","stage":"test","status":"running","web_url":"https://gitlab.example.com/acme/web/-/jobs/304",
+   "started_at":"2026-01-01T10:02:00Z","finished_at":null,"allow_failure":false},
+  {"id":306,"name":"compile","stage":"build","status":"failed","web_url":"https://gitlab.example.com/acme/web/-/jobs/306",
+   "started_at":"2026-01-01T10:05:00Z","finished_at":"2026-01-01T10:09:47Z","allow_failure":false},
+  {"id":301,"name":"lint","stage":"build","status":"success","web_url":"https://gitlab.example.com/acme/web/-/jobs/301",
+   "started_at":"2026-01-01T10:00:00Z","finished_at":"2026-01-01T10:00:41Z","allow_failure":false},
+  {"id":303,"name":"test:docs","stage":"test","status":"waiting_for_resource","web_url":"https://gitlab.example.com/acme/web/-/jobs/303",
+   "started_at":null,"finished_at":null}
+]"#
+
+priv const GITLAB: str = r#"[
+      {"id":"d1","individual_note":false,"notes":[
+        {"id":1,"body":"These three?","author":{"username":"ann","name":"Ann"},"created_at":"2026-01-01T00:00:00Z","system":false,
+         "resolvable":true,"resolved":false,"position":{"base_sha":"b","start_sha":"s","head_sha":"h","old_path":"package.json","new_path":"package.json",
+           "position_type":"text","old_line":null,"new_line":12,"line_range":{
+             "start":{"line_code":"588440f66559714280628a4f9799f0c4eb880a4a_10_10","type":"new","old_line":null,"new_line":10},
+             "end":{"line_code":"588440f66559714280628a4f9799f0c4eb880a4a_10_12","type":"new","old_line":null,"new_line":12}}}}]},
+      {"id":"d2","individual_note":false,"notes":[
+        {"id":2,"body":"This one.","author":{"username":"ann","name":"Ann"},"created_at":"2026-01-01T00:00:00Z","system":false,
+         "resolvable":true,"resolved":false,"position":{"old_path":"package.json","new_path":"package.json","old_line":27,"new_line":27,"head_sha":"h","line_range":{
+             "start":{"line_code":"588440f66559714280628a4f9799f0c4eb880a4a_27_27","type":null,"old_line":27,"new_line":27},
+             "end":{"line_code":"588440f66559714280628a4f9799f0c4eb880a4a_27_27","type":null,"old_line":27,"new_line":27}}}}]},
+      {"id":"d3","individual_note":false,"notes":[
+        {"id":3,"body":"Odd.","author":{"username":"ann","name":"Ann"},"created_at":"2026-01-01T00:00:00Z","system":false,
+         "resolvable":true,"resolved":false,"position":{"old_path":"a.rs","new_path":"a.rs","old_line":3,"new_line":null,"head_sha":"h","line_range":{"start":null,"end":7}}}]},
+      {"id":"d4","individual_note":false,"notes":[
+        {"id":4,"body":"Both gone.","author":{"username":"ann","name":"Ann"},"created_at":"2026-01-01T00:00:00Z","system":false,
+         "resolvable":true,"resolved":false,"position":{"old_path":"a.rs","new_path":"a.rs","old_line":9,"new_line":null,"head_sha":"h","line_range":{
+             "start":{"line_code":"x_7_7","type":"old","old_line":7,"new_line":null},"end":{"line_code":"x_9_7","type":"old","old_line":9,"new_line":null}}}}]}]"#
+
+priv const MEMBERS: str = r#"[
+        {"id": 7, "username": "maya.lind", "name": "Maya Lindqvist", "state": "active", "avatar_url": "https://gitlab.example.com/a/7.png", "access_level": 30},
+        {"id": 9, "username": "gone", "name": "Left Long Ago", "state": "blocked", "avatar_url": null},
+        {"id": 7, "username": "Maya.Lind", "name": "Maya Lindqvist", "state": "active", "avatar_url": null},
+        {"id": 11, "username": "sam", "name": "Samuel Achterberg"}
+    ]"#

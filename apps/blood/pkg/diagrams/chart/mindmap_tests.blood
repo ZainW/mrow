@@ -1,0 +1,72 @@
+namespace diagrams
+
+priv fn test_mindmap(src: str) -> Mindmap fails { Error } {
+    let d = parse(src)?
+    let .Mindmap(m) = d.model else { fail .InternalError }
+    m
+}
+
+priv fn mind_texts(m: Mindmap, i: u64) -> Vec<str> {
+    [m.nodes[k].text.clone() for k in m.nodes[i].children]
+}
+
+test "nests by indentation with shapes" {
+    let m = test_mindmap("""
+        mindmap
+          root((mindmap))
+            Origins
+              Long history
+              ::icon(fa fa-book)
+              Popularisation
+                British author
+            Research
+              a[On effectiveness<br/>and features]
+              b))Bang((
+              c)Cloud(
+              d{{Hex}}
+              e(Rounded):::urgent
+            Tools
+              f[unclosed
+        """)?
+    assert m.nodes[0].text == "mindmap"
+    assert m.nodes[0].look == .Circle
+    assert mind_texts(m, 0) == ["Origins", "Research", "Tools"]
+    assert mind_texts(m, 1) == ["Long history", "Popularisation"]
+    let research = m.nodes[0].children[1]
+    assert mind_texts(m, research) == ["On effectiveness\nand features", "Bang", "Cloud", "Hex", "Rounded"]
+    let looks: Vec<MindLook> = [m.nodes[k].look for k in m.nodes[research].children]
+    assert looks == [.Square, .Bang, .Cloud, .Hexagon, .Rounded]
+    let tools = m.nodes[0].children[2]
+    let f = m.nodes[tools].children[0]
+    assert m.nodes[f].text == "f[unclosed" && m.nodes[f].look == .Plain
+}
+
+test "one root and bounds" {
+    let m = test_mindmap("mindmap\n    Root\n  Shallower\n  Sibling\n    Child")?
+    assert mind_texts(m, 0) == ["Shallower", "Sibling"]
+    assert mind_texts(m, 2) == ["Child"]
+    assert reason("mindmap") is .NoItems { .. }
+    let deep = "mindmap\n"
+    for d in 0..=MAX_DEPTH + 1 {
+        deep.push(" ".repeat(d * 2))
+        deep.push("n$d\n")
+    }
+    assert reason(deep) is .DepthLimitExceeded { .. }
+    let wide = "mindmap\nroot"
+    for i in 0..MAX_ITEMS { wide.push("\n  n$i") }
+    assert reason(wide) is .ItemLimitExceeded { .. }
+}
+
+priv fn mind_label_x(s: Scene, text: str) -> f32 fails { NotFound } {
+    for l in s.labels {
+        if l.text == text { return l.at.x + l.size.width / 2.0 }
+    }
+    fail NotFound {}
+}
+
+test "branches split left and right" {
+    let s = diagram("mindmap\n  Centre\n    One\n    Two\n    Three\n    Four", Style.dark(), fixed)?
+    let centre = mind_label_x(s, "Centre")?
+    assert mind_label_x(s, "One")? > centre && mind_label_x(s, "Two")? > centre
+    assert mind_label_x(s, "Three")? < centre && mind_label_x(s, "Four")? < centre
+}

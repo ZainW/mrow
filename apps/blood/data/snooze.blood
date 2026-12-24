@@ -1,0 +1,275 @@
+namespace data.snooze
+
+pub const MORNING_HOUR: i64 = 9
+priv const NIGHT_ENDS_HOUR: i64 = 5
+priv const GONE_DAYS: i64 = 2
+priv const SAME_ASK_SECONDS: i64 = 60
+
+@derive(Copy, Eq, Show)
+pub enum Hold {
+    Time(data.Date)
+    Change
+    Mute
+}
+
+pub fn Hold.muted(h: Hold) -> bool { h is .Mute }
+
+@derive(Copy, Eq, Show)
+pub struct Size {
+    pub additions: i64 = 0,
+    pub deletions: i64 = 0,
+    pub files: i64 = 0,
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Mark {
+    pub asked: Option<i64> = .None,
+    pub comments: i64 = 0,
+    pub size: Size = Size {},
+    pub approved_by: data.Names = data.Names.new(),
+    pub reviews: Map<str, data.ReviewState> = Map.new<str, data.ReviewState>(),
+    pub failed: bool = false,
+    pub threads: Option<i64> = .None,
+}
+
+pub fn Mark.of(item: data.MergeRequest) -> Mark {
+    let mark = Mark {
+        asked: if item.requested_at_is_guess { .None } else { .Some(item.requested_at.seconds()) },
+        comments: item.comment_count,
+        size: Size { additions: item.additions, deletions: item.deletions, files: item.file_count },
+        approved_by: data.Names.of(item.approved_by),
+        failed: item.pipeline == .Some(.Failed),
+        threads: item.unresolved_threads,
+    }
+    for i in 0..item.reviewers.len() { mark.reviews.insert(item.reviewers[i].person.username.clone(), item.reviewers[i].state) }
+    mark
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Snooze {
+    pub forge: data.Forge,
+    pub hold: Hold,
+    pub since: data.Date,
+    pub mine: bool,
+    pub mark: Mark,
+    pub missing_since: Option<data.Date> = .None,
+}
+
+pub fn Snooze.new(item: data.MergeRequest, hold: Hold, mine: bool, now: data.Date) -> Snooze {
+    Snooze { forge: item.forge, hold, since: now, mine, mark: Mark.of(item) }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Wake {
+    Time
+    Changed
+}
+
+@derive(Eq, Show)
+pub struct Woken {
+    pub id: str,
+    pub why: Wake,
+}
+
+priv fn weekday(day: i64) -> i64 {
+    let from: i64 = (day + 3) % 7
+    if from < 0 { from + 7 } else { from }
+}
+
+pub fn morning_after(now: data.Date, zone: time.TimeZone) -> data.Date {
+    let day: i64 = now.local_day(zone)
+    if hour_of(now, zone) >= NIGHT_ENDS_HOUR { day += 1 }
+    while weekday(day) >= 5 { day += 1 }
+    morning_on(day, zone) ?? now.plus(data.DAY_MS)
+}
+
+pub fn morning_on(day: i64, zone: time.TimeZone) -> Option<data.Date> {
+    data.models.either(data.Date.at_local(day, MORNING_HOUR, 0, zone), data.Date.at_local(day, MORNING_HOUR + 1, 0, zone))
+}
+
+pub fn first_day(now: data.Date, zone: time.TimeZone) -> i64 {
+    let today: i64 = now.local_day(zone)
+    if until_day(today, now, zone) is .Some(_) { today } else { today + 1 }
+}
+
+pub fn until_day(day: i64, now: data.Date, zone: time.TimeZone) -> Option<Hold> {
+    if morning_on(day, zone) is .Some(at) && at > now { .Some(.Time(at)) } else { .None }
+}
+
+pub fn morning_word(now: data.Date, zone: time.TimeZone) -> str {
+    if morning_after(now, zone).local_day(zone) - now.local_day(zone) > 1 { "Monday" } else { "Tomorrow" }
+}
+
+pub fn back_label(hold: Hold, now: data.Date, zone: time.TimeZone) -> str {
+    match hold {
+        .Mute => "Muted",
+        .Change => "Back when it changes",
+        .Time(at) => match day(at, now, zone) {
+            .Today => "Back at ${until(at, now, zone)}",
+            .Date(_) => "Back on ${until(at, now, zone)}",
+            _ => "Back ${until(at, now, zone)}",
+        },
+    }
+}
+
+pub fn until(at: data.Date, now: data.Date, zone: time.TimeZone) -> str {
+    let clock: str = at.clock(zone)
+    if clock.starts_with("0") { clock = clock[1..].clone() }
+    match day(at, now, zone) {
+        .Today => clock,
+        .Tomorrow => "tomorrow at $clock",
+        .Weekday(name) => "$name at $clock",
+        .Date(name) => "$name at $clock",
+    }
+}
+
+priv const WEEKDAYS: [str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+priv enum Day {
+    Today
+    Tomorrow
+    Weekday(str)
+    Date(str)
+}
+
+priv fn day(at: data.Date, now: data.Date, zone: time.TimeZone) -> Day {
+    let on: i64 = at.local_day(zone)
+    let days: i64 = on - now.local_day(zone)
+    if days <= 0 { return .Today }
+    if days == 1 { return .Tomorrow }
+    if days <= 6 { return .Weekday(WEEKDAYS[weekday(on).to_u64()].clone()) }
+    let date = at.local(zone).date
+    let said: str = "${std.time.month_short(date.month)} ${date.day.to_i64()}"
+    if date.year == now.local(zone).date.year { .Date(said) } else { .Date("$said, ${date.year}") }
+}
+
+priv fn hour_of(at: data.Date, zone: time.TimeZone) -> i64 { std.num.parse_i64(at.clock(zone)[0..2].clone()) ?? 0 }
+
+pub fn changed(snooze: Snooze, item: data.MergeRequest) -> bool {
+    let was: view Mark = snooze.mark
+    let now = Mark.of(item)
+    if now.comments > was.comments { return true }
+    if !snooze.mine {
+        let pushed: bool = was.size != (Size {}) && now.size != (Size {}) && now.size != was.size
+        return asked_again(was, now) || pushed
+    }
+    for r in item.reviewers {
+        let state: Option<data.ReviewState> = now.reviews.lookup(r.person.username)
+        if (r.state is .Reviewed | .RequestedChanges | .Approved) && state == .Some(r.state) && was.reviews.lookup(r.person.username) != state { return true }
+    }
+    let more_threads: bool = if was.threads is .Some(a) && now.threads is .Some(b) { b > a } else { false }
+    !now.approved_by.within(was.approved_by) || (now.failed && !was.failed) || more_threads
+}
+
+priv fn asked_again(was: Mark, now: Mark) -> bool {
+    let .Some(b) = now.asked else { return false }
+    if was.asked is .Some(a) { b > a.saturating_add(SAME_ASK_SECONDS) } else { true }
+}
+
+pub fn wakes(snooze: Snooze, item: Option<view data.MergeRequest>, now: data.Date) -> Option<Wake> {
+    match snooze.hold {
+        .Mute => .None,
+        .Time(at) => {
+            if now >= at { return .Some(.Time) }
+            if item is .Some(m) && !snooze.mine && asked_again(snooze.mark, Mark.of(m)) { .Some(.Changed) } else { .None }
+        },
+        .Change => if item is .Some(m) && changed(snooze, m) { .Some(.Changed) } else { .None },
+    }
+}
+
+pub fn wake(mut holds: Map<str, Snooze>, items: [view data.MergeRequest], now: data.Date) -> Vec<Woken> {
+    let woken: Vec<Woken> = []
+    for id in data.Names.of(holds.keys_view()).list() {
+        let .Some(snooze) = holds.get_view(id) else { continue }
+        let item: Option<view data.MergeRequest> = .None
+        for i in 0..items.len() {
+            if items[i].id == id {
+                item = .Some(items[i])
+                break
+            }
+        }
+        if wakes(snooze, item, now) is .Some(why) { woken.push(Woken { id: id.clone(), why }) }
+    }
+    for w in woken { let _ = holds.remove(w.id) }
+    woken
+}
+
+pub fn next_wake(holds: Map<str, Snooze>) -> Option<data.Date> {
+    let soonest: Option<data.Date> = .None
+    holds.for_each { _, snooze =>
+        if snooze.hold is .Time(at) { soonest = .Some(at.min(soonest ?? at)) }
+    }
+    soonest
+}
+
+pub fn prune(mut holds: Map<str, Snooze>, forge: data.Forge, open: Set<str>, ended: Set<str>, now: data.Date) {
+    holds.for_each_mut { id, s =>
+        if s.forge == forge { s.missing_since = if open.contains(id) { .None } else { .Some(s.missing_since ?? now) } }
+    }
+    holds.retain { id, s =>
+        let long_gone: bool = now.since(s.missing_since ?? now) >= GONE_DAYS * data.DAY_MS
+        s.forge != forge || !(ended.contains(id) || long_gone)
+    }
+}
+
+pub fn quiet(mut found: Vec<data.inbox.Event>, holds: Map<str, Snooze>) {
+    found.retain { e => !(holds.get_view(e.request) is .Some(s) && s.hold.muted()) }
+    for e in mut found {
+        if holds.contains(e.request) { e.done = true }
+    }
+}
+
+pub fn fold_label(snoozed: u64, muted: u64) -> str {
+    if muted == 0 { return "$snoozed snoozed" }
+    if snoozed == 0 { return "$muted muted" }
+    "$snoozed snoozed, $muted muted"
+}
+
+@derive(std.Json)
+priv struct SavedHold {
+    until: str,
+    @std.Json(omit_empty: true)
+    at: Option<data.Date>,
+}
+
+impl std.Json for Hold {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let saved: SavedHold = match x {
+            .Time(when) => SavedHold { until: "time", at: .Some(when) },
+            .Change => SavedHold { until: "change", at: .None },
+            .Mute => SavedHold { until: "mute", at: .None },
+        }
+        std.Json.to_json(saved, mut out, mut at)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Hold fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Hold fails { std.json.Bad } {
+        let start: u64 = std.json.skip_ws(bytes, at)
+        let saved: SavedHold = std.Json.from_json_at(bytes, mut at, depth)?
+        match saved.until {
+            "time" => if saved.at is .Some(when) { return .Time(when) },
+            "change" => return .Change,
+            "mute" => return .Mute,
+            _ => {},
+        }
+        fail std.json.Bad { at: start, field: .None, expected: "a hold", found: .Other }
+    }
+    fn absent() -> Hold fails { std.json.Bad } { fail data.models.missing("a hold") }
+}
+
+/// Three numbers in a row, as Rust writes a tuple.
+impl std.Json for Size {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let three: Vec<i64> = [x.additions, x.deletions, x.files]
+        std.Json.to_json(three, mut out, mut at)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Size fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Size fails { std.json.Bad } {
+        let start: u64 = std.json.skip_ws(bytes, at)
+        let three: Vec<i64> = std.Json.from_json_at(bytes, mut at, depth)?
+        if three.len() != 3 { fail std.json.Bad { at: start, field: .None, expected: "three numbers", found: .OpenList } }
+        Size { additions: three[0], deletions: three[1], files: three[2] }
+    }
+    fn absent() -> Size fails { std.json.Bad } { fail data.models.missing("three numbers") }
+}

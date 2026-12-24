@@ -1,0 +1,241 @@
+namespace data.stack
+
+priv const PARTS: u64 = 8
+priv const LOOKUPS: u64 = 3
+
+@derive(Eq, Show)
+pub struct Part {
+    pub iid: str,
+    pub title: str,
+    pub url: str,
+    pub state: str,
+    pub draft: bool,
+    pub source: str,
+    pub target: str,
+    pub source_in_project: Option<bool> = .None,
+}
+
+pub fn Part.new(item: data.MergeRequest) -> Part {
+    Part {
+        iid: item.iid.clone(),
+        title: item.title.clone(),
+        url: item.web_url.clone(),
+        state: item.state.clone(),
+        draft: item.draft,
+        source: item.source_branch.clone(),
+        target: item.target_branch.clone(),
+        source_in_project: if item.source_project is .Some(p) { .Some(p.eq_ignore_ascii_case(item.project_path)) } else { .None },
+    }
+}
+
+pub fn Part.state_label(p: Part) -> str {
+    match p.state {
+        "opened" => if p.draft { "Draft" } else { "Open" },
+        "merged" => "Merged",
+        "closed" => "Closed",
+        _ => "Unknown state",
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Direction {
+    Below
+    Above
+}
+
+priv fn Direction.reverse(d: Direction) -> Direction { if d == .Below { .Above } else { .Below } }
+
+priv fn Direction.branch(d: Direction, part: Part, default: Option<str>) -> Option<str> {
+    if d == .Above && part.source_in_project == .Some(false) { return .None }
+    let branch: str = if d == .Below { part.target.clone() } else { part.source.clone() }
+    if branch.is_empty() || (default is .Some(main) && main == branch) { .None } else { .Some(branch) }
+}
+
+@derive(Eq, Show)
+pub struct Chain {
+    pub parts: Vec<Part>,
+    pub possible: Vec<Part>,
+}
+
+@derive(Copy, Eq, Show)
+pub struct Place {
+    pub at: u64,
+    pub of: u64,
+}
+
+pub fn Chain.place(c: Chain, iid: str) -> Option<Place> {
+    if c.parts.len() < 2 || !c.possible.is_empty() { return .None }
+    if c.parts.find_index({ p => p.iid == iid }) is .Some(i) { .Some(Place { at: i + 1, of: c.parts.len() }) } else { .None }
+}
+
+pub fn Chain.adjacent(c: Chain, iid: str, direction: Direction) -> Option<view Part> from { c } {
+    let .Some(place) = c.place(iid) else { return .None }
+    if direction == .Above { return c.parts.get_view(place.at) }
+    if place.at < 2 { .None } else { c.parts.get_view(place.at - 2) }
+}
+
+priv struct Parts {
+    items: Vec<Part>,
+}
+
+priv fn Parts.slot(p: Parts, iid: str) -> u64 { std.slice.partition_point(p.items, { x => x.iid.cmp(iid) == .Less }) }
+
+priv fn Parts.has(p: Parts, iid: str) -> bool {
+    let at: u64 = p.slot(iid)
+    at < p.items.len() && p.items[at].iid == iid
+}
+
+priv fn Parts.add(mut p: Parts, part: Part) {
+    let at: u64 = p.slot(part.iid)
+    if at < p.items.len() && p.items[at].iid == part.iid {
+        if p.items[at].source == part.source && p.items[at].source_in_project is .None { p.items[at].source_in_project = part.source_in_project }
+        return
+    }
+    p.items.push(part.clone())
+    let i: u64 = p.items.len() - 1
+    while i > at {
+        p.items.swap(i, i - 1)
+        i -= 1
+    }
+}
+
+priv fn Parts.put(mut p: Parts, part: Part) {
+    let at: u64 = p.slot(part.iid)
+    if at < p.items.len() && p.items[at].iid == part.iid { p.items[at] = part.clone() } else { p.add(part) }
+}
+
+priv fn candidates(parts: Parts, at: Part, direction: Direction, default: Option<str>) -> Vec<Part> {
+    let .Some(branch) = direction.branch(at, default) else { return [] }
+    let below: bool = direction == .Below
+    parts.items.filter { p => p.state == "opened" && (if below { p.source == branch && p.source_in_project != .Some(false) } else { p.target == branch }) }
+}
+
+priv struct Edge {
+    direction: Direction,
+    at: Part,
+}
+
+priv struct Walked {
+    chain: Chain,
+    reverse: Vec<Edge>,
+}
+
+priv fn walk(root: Part, move parts: Parts, default: Option<str>, probe: (Direction, str) -> Vec<Part>) -> Walked {
+    let ordered: Vec<Part> = [root.clone()]
+    let possible = Parts { items: [] }
+    let reverse: Vec<Edge> = []
+    for direction in [Direction.Below, Direction.Above] {
+        let at: Part = root.clone()
+        while ordered.len() < PARTS {
+            let .Some(branch) = direction.branch(at, default) else { break }
+            for found in probe(direction, branch) { parts.add(found) }
+            let found = candidates(parts, at, direction, default)
+            if found.is_empty() { break }
+            if found.len() > 1 || ordered.any({ p => p.iid == found[0].iid }) {
+                for part in found { possible.put(part) }
+                break
+            }
+            let next: Part = found[0].clone()
+            if direction == .Below && at.iid == root.iid && direction.reverse().branch(next, default) is .Some(up) {
+                for sibling in probe(direction.reverse(), up) { parts.add(sibling) }
+            }
+            let backwards = candidates(parts, next, direction.reverse(), default)
+            let in_project: Option<bool> = if direction == .Below { next.source_in_project } else { at.source_in_project }
+            if backwards.len() > 1 || in_project != .Some(true) {
+                possible.put(next)
+                for part in backwards { possible.put(part) }
+                break
+            }
+            reverse.push(Edge { direction: direction.reverse(), at: next.clone() })
+            ordered.push(next.clone())
+            if direction == .Below {
+                let i: u64 = ordered.len() - 1
+                while i > 0 {
+                    ordered.swap(i, i - 1)
+                    i -= 1
+                }
+            }
+            at = next
+        }
+    }
+    let uncertain: bool = !possible.items.is_empty()
+    possible.items.retain { p => !ordered.any({ o => o.iid == p.iid }) }
+    if uncertain && possible.items.is_empty() {
+        for part in ordered {
+            if part.iid != root.iid { possible.put(part) }
+        }
+        ordered = [root.clone()]
+    }
+    possible.items.truncate(PARTS - ordered.len())
+    let Parts { items } = possible
+    Walked { chain: Chain { parts: ordered, possible: items }, reverse }
+}
+
+priv fn gather(root: Part, loaded: [Part]) -> Parts {
+    let parts = Parts { items: [] }
+    parts.add(root)
+    for i in 0..loaded.len() { parts.add(loaded[i]) }
+    parts
+}
+
+pub fn chain(root: Part, loaded: [Part], default: Option<str>) -> Chain {
+    let parts = gather(root, loaded)
+    let from: Part = parts.items[parts.slot(root.iid)].clone()
+    let Walked { chain: found, .. } = walk(from, parts, default, { _, _ => [] })
+    found
+}
+
+pub fn same_project(a: data.MergeRequest, b: data.MergeRequest) -> bool {
+    a.forge == b.forge && (a.host ?? "") == (b.host ?? "") && a.project_path.eq_ignore_ascii_case(b.project_path)
+}
+
+pub fn should_lookup(item: data.MergeRequest, loaded: [Part]) -> bool {
+    let root = Part.new(item)
+    let default: view Option<str> = item.default_branch
+    if default is .Some(_) && Direction.Below.branch(root, default) is .Some(_) { return true }
+    let .Some(branch) = Direction.Above.branch(root, default) else { return false }
+    for i in 0..loaded.len() {
+        if loaded[i].iid != root.iid && loaded[i].state == "opened" && loaded[i].target == branch { return true }
+    }
+    false
+}
+
+pub fn discover(item: data.MergeRequest, loaded: Vec<Part>) -> Vec<Part> needs { data.Asking } {
+    discover_from(Part.new(item), loaded, item.default_branch) { direction, branch =>
+        try { item.forge.stack_parts(item, direction, branch)? } catch { data.Failed { .. } => [] }
+    }
+}
+
+priv struct Search {
+    below: Vec<str>,
+    above: Vec<str>,
+    found: Parts,
+}
+
+priv fn Search.probe(mut s: Search, direction: Direction, branch: str, read: (Direction, str) -> Vec<Part>) -> Vec<Part> {
+    let asked: Vec<str> = if direction == .Below { s.below.clone() } else { s.above.clone() }
+    if asked.len() >= LOOKUPS || asked.contains(branch) { return [] }
+    if direction == .Below { s.below.push(branch.clone()) } else { s.above.push(branch.clone()) }
+    let matches = read(direction, branch)
+    for part in matches { s.found.add(part) }
+    matches
+}
+
+priv fn discover_from(root: Part, loaded: [Part], default: Option<str>, read: (Direction, str) -> Vec<Part>) -> Vec<Part> {
+    let search = Search { below: [], above: [], found: Parts { items: [] } }
+    let parts = gather(root, loaded)
+    let Walked { reverse, .. } = walk(root, parts.clone(), default, { direction, branch => search.probe(direction, branch, read) })
+    for edge in reverse {
+        if edge.direction.branch(edge.at, default) is .Some(branch) { let _ = search.probe(edge.direction, branch, read) }
+    }
+    for part in search.found.items { parts.add(part) }
+    let result = chain(root, parts.items, default)
+    let out: Vec<Part> = []
+    for part in result.parts {
+        if search.found.has(part.iid) { out.push(search.found.items[search.found.slot(part.iid)].clone()) }
+    }
+    for part in result.possible {
+        if search.found.has(part.iid) { out.push(search.found.items[search.found.slot(part.iid)].clone()) }
+    }
+    out
+}

@@ -1,0 +1,573 @@
+namespace mrow.detail.guide
+
+pub fn cannot_ask_hunk(s: mrow.App) -> Option<str> {
+    if !(s.store.selected() is .Some(item) && item.is_open()) { return .Some("Open a review that’s still open first.") }
+    if s.tab(s.store.selected_id.clone() ?? "") != .Changes { return .Some("Open the Changes tab first.") }
+    if s.store.prefs.commits_mode { return .Some("Switch the Changes tab to Files first.") }
+    if mrow.detail.hunks.current(s) is .Err(why) { .Some(move why) } else { .None }
+}
+
+pub enum Msg {
+    Start { id: str, since: bool, me: ui.Id }
+    SinceCheckpoint(str)
+    OrderMenu(ui.Rect)
+    CheckpointMenu(ui.Rect)
+    Scope(bool)
+    Analyze
+    Retry(bool)
+    Notes(u64)
+    Note { f: u64, i: u64 }
+    Ask { id: str, f: u64, l: u64, send: bool }
+}
+
+pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    let .Some(id) = app.store.selected_id.clone() else { return }
+    match move m {
+        .Start { id: of, since, me } => {
+            if of != id { return }
+            if since {
+                mrow.detail.since.show_files(mut app, mut fx, id)
+                app.file_list.to_all = app.focused == me
+                return
+            }
+            if app.store.prefs.commits_mode { mrow.detail.set_commits_mode(mut app, false) }
+            mrow.detail.forget_place(mut app, id)
+            app.store.compared = .None
+            let first: Option<u64> = if app.store.item(id) is .Some(item) { mrow.detail.first_unviewed(app, item) } else { .None }
+            mrow.detail.go(mut app, mut fx, .File(first))
+        }
+        .SinceCheckpoint(of) => {
+            if of != id { return }
+            if app.store.prefs.commits_mode { mrow.detail.set_commits_mode(mut app, false) }
+            mrow.detail.forget_place(mut app, id)
+            app.store.compare(true)
+            mrow.detail.go(mut app, mut fx, .File(.None))
+        }
+        .OrderMenu(under) => open_menu(mut app, id, under, [("order-reading", "Reading Order"), ("order-forge", "As the Forge Lists Them")])
+        .CheckpointMenu(under) => {
+            let saved = if app.store.item(id) is .Some(item) { checkpoint(app, item).is_some() } else { false }
+            if saved { open_menu(mut app, id, under, [("checkpoint-save", "Save Checkpoint Now"), ("checkpoint-clear", "Clear Checkpoint")]) }
+            else { open_menu(mut app, id, under, [("checkpoint-save", "Save Checkpoint Now")]) }
+        }
+        .Scope(since) => {
+            if since { app.store.compare(true) } else { app.store.compared = .None }
+            mrow.detail.forget_place(mut app, id)
+            mrow.detail.land(mut app, id, .Changes, .Top, 0.0)
+        }
+        .Analyze => app.store.compare(false)
+        .Retry(since) => app.store.compare(since)
+        .Notes(f) => {
+            let key = ""
+            if app.store.review_files(id) is .Some(load) && load.value() is .Some(files) && f < files.len() { key = "$id|${files[f].path()}" }
+            if key.is_empty() { return }
+            if !app.store.expanded_notes.remove(key) { let _ = app.store.expanded_notes.insert(key) }
+        }
+        .Note { f, i } => {
+            let to: Option<(u64, Option<i64>)> = .None
+            if app.pages.page(id) is .Some(page) && found(app, page, f) is .Some(notes) && i < notes.len() {
+                let path = notes[i].path
+                if mrow.detail.files_of(app, page).find_index({ x => x.path() == path }) is .Some(at) { to = .Some((at, notes[i].line)) }
+            }
+            if to is .Some(place) { mrow.detail.open_source(mut app, mut fx, place.0, place.1) }
+        }
+        .Ask { id: of, f, l, send } => if of == id { attach_hunk(mut app, mut fx, id, f, l, send) }
+    }
+}
+
+priv fn open_menu(mut app: mrow.App, id: str, under: ui.Rect, picks: [(str, str)]) {
+    let menu = mrow.menus.State { kind: .Guide }
+    for pick in picks { menu.add(pick.0, pick.1.clone()) }
+    mrow.menus.show(mut app, id, move menu)
+    mrow.menus.anchor(mut app, under)
+}
+
+pub fn picked(mut app: mrow.App, id: str, cmd: str) {
+    match cmd {
+        "order-reading" | "order-forge" => {
+            app.store.prefs.reading_order = cmd == "order-reading"
+            app.store.settings_changed()
+        }
+        "checkpoint-save" | "checkpoint-clear" => if app.store.is_selected(id) { save(mut app, id, cmd == "checkpoint-clear") }
+        _ => {}
+    }
+}
+
+pub fn checkpoint(app: mrow.App, item: data.MergeRequest) -> Option<str> { app.store.prefs.review_checkpoints.lookup(item.web_url) }
+
+pub fn save(mut app: mrow.App, id: str, clear: bool) {
+    let url: str = if app.store.item(id) is .Some(item) { item.web_url.clone() } else { return }
+    let head: str = if app.store.diff_refs.get_view(id) is .Some(refs) { refs.head_sha.clone() } else { return }
+    if clear { let _ = app.store.prefs.review_checkpoints.remove(url) } else { app.store.prefs.review_checkpoints.insert(move url, move head) }
+    app.store.settings_changed()
+    app.store.compared = .None
+    mrow.detail.forget_place(mut app, id)
+    app.store.show(if clear { "Checkpoint cleared." } else { "Checkpoint saved on this device." })
+}
+
+@derive(Copy, Eq, Show)
+pub struct Mix { pub again: u64 = 0, pub steps: u64 = 0, pub other: u64 = 0 }
+
+priv fn noun(n: u64, one: str, many: str) -> str { "$n ${if n == 1 { one } else { many }}" }
+
+pub fn Mix.words(m: Mix) -> str {
+    let parts: Vec<str> = []
+    if m.again > 0 { parts.push("${noun(m.again, "file", "files")} changed again") }
+    if m.steps > 0 { parts.push(noun(m.steps, "walkthrough step", "walkthrough steps")) }
+    if m.other > 0 { parts.push(noun(m.other, "other file", "other files")) }
+    std.text.join(parts, "  ·  ")
+}
+
+pub struct Plan {
+    pub again: Vec<u64> = []
+    pub steps: Vec<(u64, u64)> = []
+    pub other: Vec<u64> = []
+}
+
+@derive(Eq)
+pub struct Step { pub number: u64, pub note: str }
+
+pub struct Steps { pub of: Map<str, Step> = Map.new<str, Step>() }
+
+pub fn guided(app: mrow.App, item: data.MergeRequest) -> bool { item.is_open() && !app.store.is_mine(item) }
+
+pub fn local_tools(app: mrow.App, item: data.MergeRequest) -> bool { app.store.prefs.experimental_guided_review && guided(app, item) }
+
+pub fn offers(app: mrow.App, item: data.MergeRequest, files: [data.FileDiff]) -> bool {
+    if !guided(app, item) { return false }
+    let named = steps(item)
+    if named.of.is_empty() && !app.store.viewed_files.contains(item.id) { return false }
+    let scoped = compares(app, item, files)
+    files.any({ f => (!named.of.is_empty() && named.of.contains(f.path())) || viewed_in(app, f, item, scoped) == .Changed })
+}
+
+pub fn applies(app: mrow.App, item: data.MergeRequest, files: [data.FileDiff]) -> bool {
+    app.store.prefs.reading_order && offers(app, item, files)
+}
+
+pub fn viewed(app: mrow.App, file: data.FileDiff, item: data.MergeRequest) -> data.Viewed { viewed_in(app, file, item, app.store.scoped(item.id)) }
+
+priv fn compares(app: mrow.App, item: data.MergeRequest, files: [data.FileDiff]) -> bool {
+    if !app.store.scoped(item.id) { return false }
+    let .Some(load) = app.store.scoped_files else { return false }
+    let .Some(active) = load.value() else { return false }
+    if active.len() != files.len() { return false }
+    for f in 0..files.len() {
+        if files[f].digest != active[f].digest || files[f].new_path != active[f].new_path || files[f].old_path != active[f].old_path { return false }
+    }
+    true
+}
+
+priv fn viewed_in(app: mrow.App, file: data.FileDiff, item: data.MergeRequest, scoped: bool) -> data.Viewed {
+    if !scoped { return app.store.viewed(file, item) }
+    let id = file.id()
+    if app.store.scoped_marks.contains(id) { return .Yes }
+    if app.store.viewed_files.get_view(item.id) is .Some(marks) && marks.contains(id) { return .Changed }
+    .No
+}
+
+priv const STEPS: u64 = 24
+
+pub fn steps(item: data.MergeRequest) -> Steps {
+    let out = Steps {}
+    let inside = false
+    let fence = ""
+    for raw in item.description.split("\n") {
+        let line = data.trim(raw)
+        let marker = if line.starts_with("```") { "```" } else if line.starts_with("~~~") { "~~~" } else { "" }
+        if !marker.is_empty() {
+            if fence == marker { fence = "" } else if fence.is_empty() { fence = marker }
+            continue
+        }
+        if !fence.is_empty() { continue }
+        if line.starts_with("#") { inside = std.text.lower(line) == "## review guide"; continue }
+        if !inside || !line.starts_with("- `") { continue }
+        let rest = line[3..].clone()
+        let end = rest.find("`") ?? continue
+        let path = rest[0..end].clone()
+        if path.is_empty() || out.of.contains(path) { continue }
+        let note = rest[end + 1..].clone()
+        loop {
+            if note.starts_with(" ") || note.starts_with("-") || note.starts_with(":") { note = note[1..].clone() }
+            else if note.starts_with("—") { note = note["—".len()..].clone() }
+            else { break }
+        }
+        out.of.insert(path, Step { number: out.of.len() + 1, note })
+        if out.of.len() == STEPS { break }
+    }
+    out
+}
+
+pub fn plan(app: mrow.App, item: data.MergeRequest, files: [data.FileDiff], filter: data.file_category.Filtered) -> Plan {
+    let out = Plan {}
+    let named = steps(item)
+    let scoped = compares(app, item, files)
+    for f in 0..files.len() {
+        if filter.is_hidden(f) { continue }
+        match viewed_in(app, files[f], item, scoped) {
+            .Yes => {}
+            .Changed => out.again.push(f)
+            .No => if named.of.get_view(files[f].path()) is .Some(step) { out.steps.push((step.number, f)) } else { out.other.push(f) }
+        }
+    }
+    out.steps.sort()
+    out
+}
+
+pub fn Plan.order(p: Plan) -> Vec<u64> {
+    let out = p.again.clone()
+    for step in p.steps { out.push(step.1) }
+    for f in p.other { out.push(f) }
+    out
+}
+
+pub fn Plan.first(p: Plan) -> Option<u64> {
+    let order = p.order()
+    if order.is_empty() { .None } else { .Some(order[0]) }
+}
+
+pub fn Plan.after(p: Plan, current: u64) -> Option<u64> {
+    let order = p.order()
+    if order.find_index({ f => f == current }) is .Some(i) && i + 1 < order.len() { return .Some(order[i + 1]) }
+    for f in order { if f != current { return .Some(f) } }
+    .None
+}
+
+pub fn order(app: mrow.App, item: data.MergeRequest, files: [data.FileDiff], filter: data.file_category.Filtered) -> Vec<u64> {
+    let out = plan(app, item, files, filter).order()
+    let scoped = compares(app, item, files)
+    for f in filter.shown() { if viewed_in(app, files[f], item, scoped) == .Yes { out.push(f) } }
+    out
+}
+
+pub fn Plan.mix(p: Plan) -> Mix { Mix { again: p.again.len(), steps: p.steps.len(), other: p.other.len() } }
+
+pub fn overview(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
+    let .Some(item) = app.store.item(page.id) else { return }
+    let p = at.p
+    let files = mrow.detail.all_files(app, page)
+    let changed: u64 = 0
+    let which: u64 = 0
+    for f in 0..files.len() { if app.store.viewed(files[f], item) == .Changed { if changed == 0 { which = f }; changed += 1 } }
+    let local = local_tools(app, item)
+    let saved: Option<str> = if local { checkpoint(app, item) } else { .None }
+    let newer = saved is .Some(sha) && app.store.diff_refs.get_view(item.id) is .Some(refs) && sha != refs.head_sha
+    let since = page.since is .Some(s) && s is .Updated(_)
+    let scoped = if app.store.scoped(page.id) { mrow.detail.filter.current(app, item, files) } else { data.file_category.Filtered.off(0) }
+    let filter: view data.file_category.Filtered = if app.store.scoped(page.id) { scoped } else { page.filter }
+    let left = plan(app, item, files, filter)
+    let first = left.first()
+    let mix = left.mix()
+    let viewed = app.store.viewed_count(files, item)
+    let hidden = filter.hidden_count()
+    let status: str = if since && page.since is .Some(s) { mrow.detail.since.sentence(s) }
+        else if changed == 1 && at.room == .Wide && !local { "Changed since you viewed it  ·  ${files[which].path()}" }
+        else if changed > 0 { "${noun(changed, "file", "files")} changed since you viewed ${if changed == 1 { "it" } else { "them" }}" }
+        else if newer { "New changes since your checkpoint" }
+        else if viewed == files.len() { "All files viewed" }
+        else if first is .Some(f) { if viewed == 0 { "${noun(files.len(), "file", "files")} to review" } else { "Next  ·  ${files[f].path()}" } }
+        else { "Every file shown is viewed" }
+    let progress = "$viewed of ${files.len()} viewed"
+    if viewed == 0 && first is .Some(f) && !since && changed == 0 {
+        progress = if mix.steps == 0 { "Starts with ${files[f].path()}" }
+            else { "The author wrote a walkthrough of ${noun(mix.steps, "file", "files")}, then ${noun(mix.other, "other file", "other files")}" }
+    }
+    if page.talk && !(viewed == 0 && !since) {
+        let open: u64 = 0
+        for t in mrow.detail.threads_of(app, page) { if mrow.detail.is_open(t) { open += 1 } }
+        progress.push("  ·  $open open ${if open == 1 { "thread" } else { "threads" }}")
+    }
+    if hidden > 0 { progress.push("  ·  $hidden hidden by the quick filter") }
+    let label = if since || (viewed > 0 && first.is_some()) || changed > 0 { "Continue Reading" } else if first.is_some() { "Start Reading" } else { "Open Changes" }
+    let all_hidden = first.is_none() && hidden > 0
+
+    let strong = kit.sans(13.0, kit.SEMIBOLD)
+    let ends = 12.0 + 24.0 + kit.width_of(mut v, label, strong)
+    if all_hidden || newer || local {
+        ends += 12.0
+        let n: f32 = 0.0
+        if all_hidden { ends += 24.0 + kit.width_of(mut v, "Show All", strong); n += 1.0 }
+        if newer { ends += 20.0 + kit.width_of(mut v, "Since Checkpoint", kit.sans(13.0, kit.MEDIUM).tabular()); n += 1.0 }
+        if local { ends += 28.0; n += 1.0 }
+        ends += 8.0 * (n - 1.0)
+    }
+    let inside = at.width - 28.0
+    let beside = inside - ends >= 160.0
+    let words = if beside { inside - ends } else { inside }
+    let ending = Ending { label, since, all_hidden, newer, local }
+    v.spacer("over", .Fill, .Fixed(20.0))
+    let st = v.style(ui.Style { bg: .Some(p.well), border: .Some(p.line), border_w: 1.0, radius: kit.RADIUS_LG })
+    let card = ui.Box { w: .Fixed(at.width), h: .Hug, gap: 12.0, style: st, pad: ui.Insets.xy(14.0, 12.0) }
+    if beside {
+        v.row("reading", ui.Box { align: .Center, ..card }) { mut v =>
+            standing_words(mut v, p, status, progress, words)
+            ends_of(app, page, mut v, at, ending)
+        }
+    } else {
+        v.col("reading", card) { mut v =>
+            standing_words(mut v, p, status, progress, words)
+            v.row("ends", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center }) { mut v => ends_of(app, page, mut v, at, ending) }
+        }
+    }
+}
+
+priv fn standing_words(mut v: ui.View<mrow.Msg>, p: kit.Pal, status: str, progress: str, width: f32) {
+    v.col("said", ui.Box { w: .Fixed(width), h: .Hug, gap: 4.0 }) { mut v =>
+        let _ = kit.para(mut v, "status", status, kit.sans(14.0, kit.MEDIUM), p.text, width)
+        let _ = kit.para(mut v, "progress", progress, kit.sans(12.0, kit.REGULAR).tabular(), p.secondary, width)
+    }
+}
+
+priv struct Ending { priv label: str, priv since: bool, priv all_hidden: bool, priv newer: bool, priv local: bool }
+
+priv fn ends_of(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, e: Ending) {
+    let p = at.p
+    let id: str = page.id.clone()
+    if e.all_hidden || e.newer || e.local {
+        v.row("actions", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            if e.all_hidden { mrow.detail.filter.show_all_button(mut v, at, "overview-show-all") }
+            if e.newer {
+                kit.chrome_button(mut v, p, "compare-checkpoint", kit.ChromeButton { title: "Since Checkpoint", style: .Text }, .DetailGuide(at.window, .SinceCheckpoint(id.clone())))
+                mrow.detail.tip(mut v, app, at, "Compare against your checkpoint, read from your local clone.")
+            }
+            if e.local { checkpoint_menu(app, mut v, at) }
+        }
+    }
+    kit.action_button(mut v, p, "start-changes", kit.ActionButton { title: e.label.clone() }, .DetailGuide(at.window, .Start { id: id.clone(), since: e.since, me: v.scope_id().child("start-changes") }))
+}
+
+pub const TOOLBAR_HEIGHT: f32 = 36.0
+pub const ORDER_LINE_HEIGHT: f32 = 30.0
+
+priv fn orders(page: mrow.detail.Page) -> bool { !page.commits && page.listed.offers }
+
+pub fn shows_order_line(app: mrow.App, page: mrow.detail.Page) -> bool { orders(page) && !mrow.detail.since.marks_files(page.since) }
+
+pub fn order_line(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
+    if !shows_order_line(app, page) { return }
+    let mixed = page.listed.mix.words()
+    let words = if !app.store.prefs.reading_order { "As the forge lists them" } else if mixed.is_empty() { "Nothing left in the reading order" } else { mixed }
+    let room = at.width - 26.0 - 8.0 - (order_menu_width(app, page, false) ?? 0.0)
+    v.row("reading-order", ui.Box { h: .Hug, min_h: ORDER_LINE_HEIGHT, gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        let _ = kit.para(mut v, "words", words, kit.sans(12.0, kit.REGULAR).tabular(), at.p.secondary, std.num.max(room, 1.0))
+        order_menu(app, page, mut v, at, false)
+    }
+}
+
+pub fn order_menu_width(app: mrow.App, page: mrow.detail.Page, short: bool) -> Option<f32> {
+    if !orders(page) { return .None }
+    .Some(37.0 + (if short { 35.6 } else if app.store.prefs.reading_order { 89.6 } else { 160.0 }))
+}
+
+pub fn order_menu(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, short: bool) {
+    if !orders(page) { return }
+    let now = if app.store.prefs.reading_order { "Reading Order" } else { "As the Forge Lists Them" }
+    v.row("reading-order-menu", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        let under = v.rect_of(v.scope_id()) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        let b = kit.ChromeButton { title: if short { "Order: $now" } else { now.clone() }, shown: if short { "Order" } else { now.clone() }, icon: .Some(kit.icons.CHEVRON_DOWN), icon_size: 10.0, style: .Text }
+        kit.chrome_button(mut v, at.p, "button", b, .DetailGuide(at.window, .OrderMenu(under)))
+        mrow.detail.tip(mut v, app, at, if short { "The order the files are listed in: ${std.text.lower(now)}" } else { "The order the files are listed in" })
+    }
+}
+
+priv fn checkpoint_menu(app: mrow.App, mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
+    v.row("checkpoint-menu", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        let under = v.rect_of(v.scope_id()) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        kit.chrome_button(mut v, at.p, "button", kit.ChromeButton { title: "Review Checkpoint", icon: .Some(kit.icons.ELLIPSIS), icon_size: 16.0 }, .DetailGuide(at.window, .CheckpointMenu(under)))
+        mrow.detail.tip(mut v, app, at, "Review Checkpoint")
+    }
+}
+
+pub fn toolbar(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
+    let .Some(item) = app.store.item(page.id) else { return }
+    let .Some(range) = app.store.comparison_range(page.id) else { return }
+    let p = at.p
+    let window = at.window
+    let small = kit.sans(12.0, kit.REGULAR)
+    let saved = checkpoint(app, item).is_some()
+    let newer = saved && range.from != range.to
+    let busy = false
+    let loaded = false
+    let failed = ""
+    if app.store.comparison is .Some(c) && c.range == range {
+        match c.state { .Loading => busy = true, .Loaded(_) => loaded = true, .Failed(why) => failed = why.clone(), .Idle => {} }
+    }
+    let scoped = app.store.scoped(page.id) || (busy && app.store.compared is .Some(r) && r == range)
+    v.row("checkpoint-bar", ui.Box { h: .Hug, min_h: TOOLBAR_HEIGHT, gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 4.0) }) { mut v =>
+        if newer {
+            kit.segmented(mut v, p, "scope", "Changes to review", ["All Changes", "Since Checkpoint"], if scoped { 1 } else { 0 }) { i => .DetailGuide(window, .Scope(i == 1)) }
+            mrow.detail.pointer_tip(mut v, app, at, "${range.label()} · Switch to All Changes to comment on lines.")
+        }
+        if busy {
+            kit.spinner(mut v, "busy", 12.0, p.text)
+            v.name("Comparing revisions…")
+            if at.room == .Wide || !newer { kit.label(mut v, "comparing", "Comparing…", small, p.secondary) }
+        } else if !newer && !saved && !loaded {
+            kit.chrome_button(mut v, p, "analyze-files", kit.ChromeButton { title: "Analyze Functions", style: .Text }, .DetailGuide(window, .Analyze))
+            mrow.detail.tip(mut v, app, at, "Find changed functions and possible callers in your local clone.")
+        } else if !newer || at.room == .Wide {
+            let short = ask.first(range.from, 8)
+            kit.label(mut v, "caption", if !saved { "Local analysis" } else if newer { short } else { "$short · current checkpoint" }, kit.mono(11.5, kit.REGULAR), p.secondary)
+            mrow.detail.pointer_tip(mut v, app, at, range.label())
+        }
+        v.spacer("room", .Fill, .Fixed(1.0))
+        checkpoint_menu(app, mut v, at)
+    }
+    if !failed.is_empty() {
+        let room = at.width - 26.0 - 8.0 - 20.0 - kit.width_of(mut v, "Retry", kit.sans(13.0, kit.MEDIUM))
+        v.row("comparison-failed", ui.Box { h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 12.0, right: 12.0, bottom: 6.0 } }) { mut v =>
+            let _ = kit.para(mut v, "why", failed, small, p.secondary, std.num.max(room, 1.0))
+            kit.chrome_button(mut v, p, "retry-comparison", kit.ChromeButton { title: "Retry", style: .Text }, .DetailGuide(window, .Retry(newer)))
+        }
+    }
+}
+
+pub fn annotation_surface(mut v: ui.View<mrow.Msg>, at: mrow.detail.At) -> ui.Group {
+    let g = mrow.detail.slab(mut v, "band", at.width, ui.Box { h: .Hug }, .Middle, at.p.well, at.p.strong_line)
+    v.role(.Group)
+    g
+}
+
+pub fn disclosure(app: mrow.App, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, key: str, title: str, says: str, open: bool, width: f32, move msg: mrow.Msg) {
+    let p = at.p
+    let st = v.style(ui.Style { hover_bg: .Some(kit.over(p.hover, p.well)), radius: 6.0 })
+    v.row(key, ui.Box { w: .Fixed(width), h: .Fixed(28.0), gap: 8.5, align: .Center, style: st, pad: ui.Insets.xy(2.5, 0.0) }) { mut v =>
+        kit.press_within(mut v, move msg, title, if open { ui.EXPANDED } else { 0u8 }, if open { "" } else { "collapsed" })
+        kit.icon(mut v, "arrow", if open { kit.icons.CHEVRON_DOWN } else { kit.icons.CHEVRON_RIGHT }, 11.0, p.secondary)
+        kit.face(mut v, "t", title, kit.sans(12.0, kit.MEDIUM), p.secondary, p.secondary)
+    }
+    mrow.detail.tip(mut v, app, at, says)
+}
+
+pub const HEADS: ui.Insets = ui.Insets { left: 9.5, right: 12.0 }
+
+priv fn found(app: mrow.App, page: mrow.detail.Page, f: u64) -> Option<[data.analysis.Note]> from { app } {
+    let .Some(item) = app.store.item(page.id) else { return .None }
+    if !local_tools(app, item) { return .None }
+    let .Some(c) = app.store.comparison else { return .None }
+    let .Loaded(got) = c.state else { return .None }
+    if c.range.id != page.id || app.store.comparison_range(page.id) != .Some(c.range.clone()) { return .None }
+    if checkpoint(app, item).is_some() && !app.store.scoped(page.id) { return .None }
+    if got.notes.get_view(mrow.detail.files_of(app, page)[f].path()) is .Some(notes) { .Some(notes.view_of()) } else { .None }
+}
+
+pub fn has_annotations(app: mrow.App, page: mrow.detail.Page, f: u64) -> bool { found(app, page, f).is_some() }
+
+priv const NOTES_SHOWN: u64 = 50
+
+priv fn notes_open(app: mrow.App, page: mrow.detail.Page, f: u64) -> bool { app.store.expanded_notes.contains("${page.id}|${mrow.detail.files_of(app, page)[f].path()}") }
+
+pub fn annotation_head(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, f: u64, width: f32) {
+    let .Some(notes) = found(app, page, f) else { return }
+    let callers: u64 = 0
+    for n in notes { if n.caller { callers += 1 } }
+    let label = noun(notes.len() - callers, "function", "functions")
+    if callers > 0 { label.push("  ·  ${noun(callers, "possible caller", "possible callers")}") }
+    if app.store.comparison is .Some(c) && c.state is .Loaded(got) && got.skipped > 0 { label.push("  ·  Partial analysis") }
+    disclosure(app, mut v, at, "notes-$f", label, "Matches names in changed Rust, JavaScript and TypeScript files. Macros and dynamic calls can hide callers.",
+        notes_open(app, page, f), width, .DetailGuide(at.window, .Notes(f)))
+}
+
+pub fn annotation_list(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, f: u64) {
+    let .Some(notes) = found(app, page, f) else { return }
+    if !notes_open(app, page, f) { return }
+    let p = at.p
+    let files = mrow.detail.files_of(app, page)
+    let code = kit.mono(12.0, kit.REGULAR)
+    let room = at.width - 48.0
+    v.col("notes", ui.Box { h: .Hug, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        for i in 0..std.num.min(notes.len(), NOTES_SHOWN) {
+            let note = notes[i]
+            let title: str = if note.line is .Some(n) && !note.caller { "${note.label}  ·  ${note.path}:$n" } else { note.label.clone() }
+            let links = files.any({ x => x.path() == note.path })
+            let st = v.style(ui.Style { hover_bg: if links { .Some(kit.over(p.hover, p.well)) } else { .None }, radius: 5.0 })
+            v.row("note-$f-$i", ui.Box { h: .Fixed(26.0), align: .Center, style: st, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                if links { kit.press(mut v, .DetailGuide(at.window, .Note { f, i }), title, 0u8, "") }
+                let shown = kit.fit_middle(mut v, title, code, room)
+                kit.label(mut v, "t", shown, code, p.text)
+                if links { v.decorative() }
+                if shown != title { mrow.detail.pointer_tip(mut v, app, at, title) }
+            }
+        }
+        if notes.len() > NOTES_SHOWN { kit.label(mut v, "more", "${notes.len() - NOTES_SHOWN} more matches", kit.sans(12.0, kit.REGULAR), p.secondary) }
+    }
+}
+
+pub fn annotations(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, f: u64) {
+    if !has_annotations(app, page, f) { return }
+    let g = annotation_surface(mut v, at)
+    v.row("head", ui.Box { h: .Hug, pad: HEADS }) { mut v => annotation_head(app, page, mut v, at, f, at.width - 24.0) }
+    annotation_list(app, page, mut v, at, f)
+    v.end(move g)
+}
+
+pub fn attachment(file: data.FileDiff, l: u64, base: Option<str>) -> ask.Attachment {
+    let start: u64 = 0
+    for i in 0..l + 1 { if file.lines[i].kind == .Hunk { start = i } }
+    let end = start + 1
+    while end < file.lines.len() && file.lines[end].kind != .Hunk { end += 1 }
+    let number: Option<i64> = .None
+    for i in start..end { if number.is_none() && file.lines[i].kind == .Added { number = file.lines[i].new_number } }
+    if number.is_none() { for i in start..end { if number.is_none() { number = file.lines[i].old_number } } }
+    let label = mrow.detail.name_of(file.path())
+    if number is .Some(n) { label.push(":$n") }
+    if base is .Some(sha) { label.push(" · since ${ask.first(sha, 8)}") }
+    let excerpt = "${file.path()}\n"
+    for i in start..std.num.min(end, start + 80) {
+        let sign = match file.lines[i].kind { .Added => "+", .Removed => "-", _ => " " }
+        excerpt.push("$sign${ask.first(file.lines[i].text, 240)}\n")
+    }
+    ask.Attachment { label, excerpt }
+}
+
+priv fn attach_hunk(mut app: mrow.App, mut fx: mrow.Fx, id: str, f: u64, l: u64, send: bool) {
+    let base: Option<str> = if app.store.scoped(id) && app.store.compared is .Some(r) { .Some(r.from.clone()) } else { .None }
+    let hunk: Option<ask.Attachment> = .None
+    if app.store.review_files(id) is .Some(load) && load.value() is .Some(files) && f < files.len() && l < files[f].lines.len() { hunk = .Some(attachment(files[f], l, base)) }
+    if hunk.is_none() { return }
+    let idle = if app.ask.chat(id) is .Some(c) { c.phase == .Idle } else { true }
+    app.ask.chat_mut(id) { mut c =>
+        c.attachment = hunk.clone()
+        if send && !idle { c.draft = ask.review.EXPLAIN_HUNK.clone() }
+    }
+    app.set_ask_visible(true)
+    if send && idle { mrow.ask.send(mut app, id, ask.review.EXPLAIN_HUNK) }
+    mrow.ask.return_to_composer(mut app)
+}
+
+pub fn ask_hunk(mut app: mrow.App, mut fx: mrow.Fx, send: bool) {
+    if cannot_ask_hunk(app).is_some() { return }
+    let .Ok(at) = mrow.detail.hunks.current(app) else { return }
+    let .Some(id) = app.store.selected_id.clone() else { return }
+    attach_hunk(mut app, mut fx, id, at.0, at.1, send)
+}
+
+pub fn asks(item: data.MergeRequest) -> bool { item.is_open() }
+
+priv fn ask_type() -> kit.Type { kit.sans(12.0, kit.REGULAR) }
+priv fn ask_one(mut v: ui.View<mrow.Msg>, at: mrow.detail.At, title: str) -> f32 { if at.room == .Wide { 28.0 + kit.width_of(mut v, title, ask_type()) } else { 28.0 } }
+
+pub fn ask_width(mut v: ui.View<mrow.Msg>, at: mrow.detail.At) -> f32 { ask_one(mut v, at, "Ask") + 2.0 + ask_one(mut v, at, "Explain") + 6.0 }
+
+pub fn ask(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, f: u64, l: u64) {
+    v.row("asks", ui.Box { w: .Hug, h: .Fixed(22.0), gap: 2.0, align: .Center }) { mut v =>
+        ask_button(app, page, mut v, at, f, l, "Ask", kit.icons.SPARK, "Attach this hunk to Ask", false)
+        ask_button(app, page, mut v, at, f, l, "Explain", kit.icons.LIGHTBULB, "Attach this hunk to Ask and ask what it does and what to check", true)
+    }
+}
+
+priv fn ask_button(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, f: u64, l: u64, title: str, glyph: kit.Icon, says: str, send: bool) {
+    let p = at.p
+    let wide = at.room == .Wide
+    let window = at.window
+    let ink = if mrow.detail.hunks.is_current(app, page.id, f, l) { p.secondary } else { p.tertiary }
+    let width = ask_one(mut v, at, title)
+    let st = v.style(ui.Style { hover_bg: .Some(p.hover), radius: 6.0 })
+    let key = "${if send { "explain" } else { "ask" }}-hunk-$f-$l"
+    v.row(key, ui.Box { w: .Fixed(width), h: .Fixed(22.0), style: st, gap: 4.0, align: .Center,
+        pad: ui.Insets.xy(if wide { 6.0 } else { 7.0 }, 0.0) }) { mut v =>
+        kit.press(mut v, mrow.Msg.DetailGuide(window, .Ask { id: page.id.clone(), f, l, send }), title, ui.NO_TAB, "")
+        kit.icon_lit(mut v, "i", glyph, if wide { 12.0 } else { 14.0 }, ink, p.secondary)
+        if wide { kit.face(mut v, "t", title, ask_type(), ink, p.secondary) }
+    }
+    mrow.detail.pointer_tip(mut v, app, at, says)
+}

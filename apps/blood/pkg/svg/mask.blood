@@ -1,0 +1,101 @@
+/// `mask`: a drawing whose brightness, or alpha, is how much of an element shows.
+namespace svg
+
+/// Masks rows `y0..y1` of `layer` with the `<mask>` opened at `at`. False when nothing of it shows.
+priv fn apply_mask(
+    data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], at: u64, o: Owner,
+    mut layer: Canvas, y0: u64, y1: u64, mut ctx: Context,
+) -> bool {
+    if u64_slice_contains(ctx.refs.view_of(), at) { return true }
+    if !enter_ref(at, mut ctx) { return false }
+    let shows = mask_layer(data, events, event_attrs, at, o, mut layer, y0, y1, mut ctx)
+    leave_ref(mut ctx)
+    shows
+}
+
+/// A length of a mask's, a filter's or a pattern's region: of `ref_len` in the viewport, or a part
+/// of the box, `len` long.
+priv fn region_len(data: [u8], attrs: [XmlAttr], name: str, boxed: bool, len: f64, ref_len: f64, em: f64, fallback: f64) -> f64 {
+    let size = if boxed { len } else { ref_len }
+    let .Some(raw) = find_attr(data, attrs, name) else { return fallback * size }
+    let v = trim_span(data, raw)
+    if boxed && !v.is_empty() && data[v.end - 1] != '%' { return parse_length_em(data, v, 1.0, em, std.f64.NAN) * size }
+    parse_length_em(data, v, size, em, std.f64.NAN)
+}
+
+/// The region an element's `x`, `y`, `width` and `height` give, 10% around the box when it says
+/// nothing. None when it's empty.
+priv fn region_of(data: [u8], attrs: [XmlAttr], units: str, o: Owner) -> Option<BBox> {
+    let boxed = units_of(data, attrs, units, .ObjectBoundingBox) is .ObjectBoundingBox
+    if boxed && !o.box.valid { return .None }
+    let bw = o.box.max_x - o.box.min_x
+    let bh = o.box.max_y - o.box.min_y
+    let x = region_len(data, attrs, "x", boxed, bw, o.ref_w, o.font_size, -0.1)
+    let y = region_len(data, attrs, "y", boxed, bh, o.ref_h, o.font_size, -0.1)
+    let w = region_len(data, attrs, "width", boxed, bw, o.ref_w, o.font_size, 1.2)
+    let h = region_len(data, attrs, "height", boxed, bh, o.ref_h, o.font_size, 1.2)
+    if boxed { x += o.box.min_x; y += o.box.min_y }
+    if !(w > 0.0) || !(h > 0.0) || !x.is_finite() || !y.is_finite() || !(x + w).is_finite() || !(y + h).is_finite() { return .None }
+    .Some(BBox { valid: true, min_x: x, min_y: y, max_x: x + w, max_y: y + h })
+}
+
+/// The pixels whose middles are from `min` to `max`, within `limit`.
+priv fn middles(min: f64, max: f64, limit: u64) -> (u64, u64) {
+    let most = limit.to_f64()
+    (clamp_f64(std.f64.ceil(min - 0.5), 0.0, most).to_u64(), clamp_f64(std.f64.ceil(max - 0.5), 0.0, most).to_u64())
+}
+
+priv fn mask_layer(
+    data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], at: u64, o: Owner,
+    mut layer: Canvas, y0: u64, y1: u64, mut ctx: Context,
+) -> bool {
+    let (from, to) = attrs_at(events, at)
+    let attrs = event_attrs[from..to]
+    let .Some(area) = region_of(data, attrs, "maskUnits", o) else { return false }
+    let on = bbox_map(area, o.tf)
+    if !on.valid { return false }
+    let (x0, x1) = middles(on.min_x, on.max_x, layer.width)
+    let (r0, r1) = middles(on.min_y, on.max_y, layer.height)
+    if x0 >= x1 || r0 >= r1 { return false }
+    resolve_props(data, ctx.sheet, at, attrs, mut ctx.inline, mut ctx.props)
+    let by_alpha = if prop_value(data, ctx.props, P_MASK_TYPE) is .Some(v) { is_word(data, v, "alpha") } else { false }
+    let around = NO_EVENT
+    if prop_value(data, ctx.props, P_MASK) is .Some(v) { around = find_ref(data, events, url_id(data, v), "mask", ctx) }
+    let st = state_for(o)
+    if units_of(data, attrs, "maskContentUnits", .UserSpaceOnUse) is .ObjectBoundingBox { st.transform = tf_mul(o.tf, bbox_tf(o.box)) }
+    if !st.transform.is_finite() { return false }
+    let fx = plain_fx()
+    fx.apart = true
+    let drawing = canvas_empty()
+    if !begin_canvas(layer.width, layer.height, 1.0, true, move fx, mut drawing, mut ctx) { return false }
+    draw_children(data, events, event_attrs, at, st, mut drawing, mut ctx)
+    let (mask, m0, m1) = end_canvas(mut drawing, mut ctx)
+    let _ = spend(mut ctx, (y1 - y0) * layer.width * 8)
+    mask_rows(mut layer, mask, by_alpha, y0, y1, std.num.max(r0, m0), std.num.min(r1, m1), x0, x1)
+    give_canvas(move mask, m0, m1, mut ctx)
+    around == NO_EVENT || apply_mask(data, events, event_attrs, around, o, mut layer, y0, y1, mut ctx)
+}
+
+/// Keeps of `layer`'s rows `y0..y1` what `mask` shows, and nothing outside the box given.
+@overflow(wrap)
+priv fn mask_rows(mut layer: Canvas, mask: Canvas, by_alpha: bool, y0: u64, y1: u64, r0: u64, r1: u64, x0: u64, x1: u64) {
+    let w = layer.width
+    let n = layer.pixels.len()
+    if y1 * w * 4 > n || mask.pixels.len() != n || x1 > w { return }
+    let px = layer.pixels.slice_mut(0, n)
+    let mv = mask.pixels.view_of()[0..n]
+    for y in y0..y1 {
+        let row = y * w * 4
+        if y < r0 || y >= r1 { fill_u32_slice(mut px, row, row + w * 4, 0u32); continue }
+        fill_u32_slice(mut px, row, row + x0 * 4, 0u32)
+        fill_u32_slice(mut px, row + x1 * 4, row + w * 4, 0u32)
+        for x in x0..x1 {
+            let at = row + x * 4
+            let d = std.bytes.load_u32_le(px, at)
+            if d == 0u32 { continue }
+            let m = std.bytes.load_u32_le(mv, at)
+            let k = if by_alpha { m >> 24u32 } else { (54u32 * (m & 255u32) + 183u32 * ((m >> 8u32) & 255u32) + 18u32 * ((m >> 16u32) & 255u32) + 127u32) / 255u32 }
+            if k != 255u32 { std.bytes.store_u32_le_slice(mut px, at, if k == 0u32 { 0u32 } else { scale_premul(d, k) }) }
+        }
+    }
+}

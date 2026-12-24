@@ -1,0 +1,230 @@
+namespace spell
+
+priv const EN_AFF: str = "SET UTF-8\nTRY esianrtolcdugmphbyfvkwz'\nSFX S Y 1\nSFX S 0 s .\n"
+priv const EN_DIC: str = "5\nhello\nworld\ncat/S\ndon't\nspelling\n"
+priv const DE_AFF: str = "SET UTF-8\nTRY enisratdhulcgmobwfkz\n"
+priv const DE_DIC: str = "3\nhallo\nwelt\nkatze\n"
+
+priv fn install(path: str, aff: str, dic: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("$path.aff",aff)?
+    std.sys.write_text("$path.dic",dic)?
+}
+
+priv fn bad(c: Checker, s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in c.misspelled(s) { out.push(s[r.start..r.end].clone()) }
+    out
+}
+
+priv fn using(move dict: Dictionary) -> Checker {
+    Checker { loaded:[Loaded { tag:"test",size:0,dict }] }
+}
+
+test "non checkable inputs short circuit without worker or com init" {
+    let c = using(parse(EN_AFF,EN_DIC)?)
+    for text in ["","   \n\t ","12345","...","/","@","---",":)","a","a b c","/h","1 + 2 = 3"] {
+        assert !checkable(text) && c.misspelled(text).is_empty()
+        assert c.suggest(text).is_empty()
+    }
+    for s in ["ok","teh","don't","café","123 hello 456"] { assert checkable(s) }
+    assert words("123 hello ... a wrld") == [Range { start:4,end:9 },Range { start:16,end:20 }]
+    c.learn("")
+    c.learn("   \t\n ")
+    assert c.learned.is_empty()
+}
+
+test "normalize tag handles bcp47 and rejects invalid" {
+    for pair in [("en_US","en-US"),("en_us","en-US"),("DE_at","de-AT"),("zh_hans","zh-Hans"),
+                 ("zh_hans_cn","zh-Hans-CN"),("es_419","es-419"),("fr","fr"),("de_DE_frami","de-DE-frami")] {
+        assert normalize_tag(pair.0) == .Some(pair.1.clone())
+    }
+    for tag in ["","   ","a","123_US","en__US","-en","en.US"] { assert normalize_tag(tag).is_none() }
+}
+
+test "preferred from follows posix precedence and skips c posix" {
+    let env = std.sys.EnvMap.from([("LANGUAGE","de_AT:C:fr_FR.UTF-8@euro:POSIX:de-AT"),
+        ("LC_ALL","es_MX.UTF-8"),("LC_MESSAGES","fr_FR.UTF-8"),("LANG","en_US.UTF-8")])?
+    provide { std.sys.Env.Fixed(move env) } { assert preferred() == ["de-AT","fr-FR","es-MX","en-US"] }
+    let c = std.sys.EnvMap.from([("LC_ALL","C.UTF-8"),("LANG","POSIX")])?
+    provide { std.sys.Env.Fixed(move c) } { assert preferred().is_empty() }
+    provide { std.sys.Env.Test } { assert preferred().is_empty() }
+}
+
+test "search dirs from follows dicpath xdg and system order" {
+    let env = std.sys.EnvMap.from([("DICPATH","/custom/one:/custom/two::/custom/one"),("XDG_DATA_HOME","/xdg/data"),
+        ("XDG_DATA_DIRS","relative/ignored:/opt/share:/usr/local/share:/usr/share")])?
+    provide { std.sys.Env.Fixed(move env) } {
+        let dirs: Vec<str> = ["/custom/one","/custom/two","/xdg/data/hunspell","/opt/share/hunspell",
+            "/usr/local/share/hunspell","/usr/share/hunspell"]
+        if std.os.macos() { dirs.append_move(["/Library/Spelling","/opt/homebrew/share/hunspell"]) }
+        dirs.append_move(["/usr/share/myspell/dicts","/usr/share/myspell"])
+        assert search_dirs() == dirs
+    }
+    let fallback = std.sys.EnvMap.from([("HOME","/home/user"),("XDG_DATA_HOME","relative")])?
+    provide { std.sys.Env.Fixed(move fallback) } { assert search_dirs()[0] == "/home/user/.local/share/hunspell" }
+}
+
+test "regional variants and underscores match available dictionaries" {
+    assert resolve_languages(["de-DE","en-US"],[],["de-AT"]) == ["de-DE","en-US"]
+    assert resolve_languages(["en-GB"],[],["en-AU"]) == ["en-GB"]
+    assert resolve_languages(["en-US"],[],["en_US"]) == ["en-US"]
+    assert resolve_languages(["en_US","fr-FR"],[],["fr-CA"]) == ["fr-FR","en_US"]
+}
+
+test "exact and bare matches win over regional fallback" {
+    assert resolve_languages(["de-DE","de","de-AT"],[],["de-AT"]) == ["de-AT"]
+    assert resolve_languages(["de-DE","de"],[],["de-AT"]) == ["de"]
+}
+
+test "prefix similar language tags do not cross match" {
+    assert resolve_languages(["est-EE","en-US"],[],["es-MX"]) == ["en-US"]
+    assert resolve_languages(["eng-GB"],[],["en-AU"]).is_empty()
+}
+
+test "chosen languages match case underscores and regional variants" {
+    assert resolve_languages(["en-US","de-DE"],["en_us","de-AT"],["fr-FR"]) == ["en-US","de-DE"]
+    assert resolve_languages(["en-GB","en-US"],["en-GB","en-US"],[]) == ["en-GB","en-US"]
+    assert resolve_languages(["en-US"],["fr-FR"],["en-AU"]) == ["en-US"]
+}
+
+test "hunspell decoding handles utf8 bom iso8859 1 and iso8859 15" {
+    let en = parse("\u{feff}$EN_AFF","\u{feff}$EN_DIC")?
+    assert en.check("hello") && en.check("cats")
+    let latin = parse("SET ISO8859-1\n",[49,10,99,97,102,233,10])?
+    assert latin.check("café") && !latin.check("cafez")
+    assert parse("SET ISO8859-15\n",[49,10,99,189,117,114,10])?.check("cœur")
+    assert (try parse("SET KOI8-R\n",[49,10,255,254,10])).err() == .Some(.InvalidEncoding)
+}
+
+test "hunspell word filtering skips code urls acronyms and checks rtl" {
+    let en = using(parse(EN_AFF,EN_DIC)?)
+    assert en.misspelled("").is_empty() && en.misspelled("   \n\t ").is_empty()
+    assert bad(en,"hello helo https://example.com foo/bar std::vec a_b HTTP camelCase v2 a don't") == ["helo"]
+    let ar = using(parse("SET UTF-8\nTRY ابلتثجحخدذرزسشصضطظعغفقكلمنهوي\n","2\nمرحبا\nعالم\n")?)
+    assert bad(ar,"مرحبا خطااا عالم") == ["خطااا"]
+}
+
+test "hunspell misspelled with matches direct rune hunspell parity" {
+    let text = "Hello world, don't miss cats or teh wrld! HTTP camelCase a/b foo_bar a::b 1234"
+    let d = parse(EN_AFF,EN_DIC)?
+    let via_words: Vec<Range> = []
+    for r in words(text) { if !d.check(text[r.start..r.end]) { via_words.push(r) } }
+    let c = using(move d)
+    assert c.misspelled(text) == via_words
+    assert bad(c,text) == ["miss","or","teh","wrld"]
+}
+
+test "uax29 word bounds split cjk into single chars skipped by checked" {
+    assert segment_end("中文",0) == 3 && segment_end("中文",3) == 6
+    assert !checked("中") && !checked("文") && words("中文").is_empty()
+    let mixed = "hello中文helo"
+    for pair in [(0u64,5u64),(5,8),(8,11),(11,15)] { assert segment_end(mixed,pair.0) == pair.1 }
+    let en = using(parse(EN_AFF,EN_DIC)?)
+    assert en.misspelled(mixed) == [Range { start:11,end:15 }]
+    for i in [0u64,3,6,9] { assert segment_end("ひらがな",i) == i+3 }
+    assert words("ひらがな ภาษา").is_empty()
+    for s in ["don't","don’t"] { assert segment_end(s,0) == s.len() }
+}
+
+test "discover in pairs dicts overrides by priority and ignores orphans" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/hi")?
+        std.sys.Fs.make_dir_all("/lo")?
+        install("/hi/en_US",EN_AFF,"1\noverrideword\n")?
+        std.sys.write_text("/hi/hyph_en_US.dic","1\nhyphen\n")?
+        std.sys.write_text("/hi/orphan.aff",EN_AFF)?
+        install("/lo/en-US",EN_AFF,EN_DIC)?
+        install("/lo/de_DE",DE_AFF,DE_DIC)?
+        let found = discover_in(["/hi","/lo"])
+        assert found.len() == 2 && found[0].tag == "en-US" && found[1].tag == "de-DE"
+        assert found[0].dic == "/hi/en_US.dic"
+    }
+}
+
+test "linux backend lifecycle check suggest learn multilingual and reload" {
+    let env = std.sys.EnvMap.from([("DICPATH","/dicts"),("LANG","de_AT.UTF-8")])?
+    provide { std.sys.MemFs,std.sys.Env.Fixed(move env) } {
+        std.sys.Fs.make_dir_all("/dicts")?
+        install("/dicts/de_DE",DE_AFF,DE_DIC)?
+        install("/dicts/en_US",EN_AFF,EN_DIC)?
+        let catalog = discover_in(search_dirs())
+        assert catalog.len() == 2 && catalog[0].tag == "de-DE" && catalog[1].tag == "en-US"
+        assert resolve_languages(["de-DE","en-US"],[],preferred()) == ["de-DE","en-US"]
+        let c = load([])
+        assert bad(c,"hello hallo cats helo") == ["helo"]
+        assert c.loaded_tags() == ["de-DE","en-US"] && c.suggest("helo").contains("hello")
+        c.learn(" helo ")
+        assert c.misspelled("hello helo").is_empty()
+        std.sys.Fs.remove("/dicts/de_DE.dic")?
+        c.reload(catalog,["de"],preferred())
+        assert bad(c,"hello hallo helo") == ["hello"] && c.loaded_tags() == ["de-DE"]
+        c.reload(catalog,["de","en"],preferred())
+        assert c.misspelled("hello hallo helo").is_empty() && c.loaded_tags() == ["de-DE","en-US"]
+    }
+}
+
+test "active dicts excludes deselected loaded dictionaries" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/dicts")?
+        install("/dicts/de_DE",DE_AFF,DE_DIC)?
+        install("/dicts/en_US",EN_AFF,EN_DIC)?
+        let catalog = discover_in(["/dicts"])
+        let c = Checker {}
+        c.reload(catalog,["en-US"],[])
+        assert c.loaded_tags() == ["en-US"]
+        c.reload(catalog,["de_de"],[])
+        assert c.loaded_tags() == ["de-DE"]
+        c.reload(catalog,["en-US","de-DE"],[])
+        assert c.loaded_tags() == ["en-US","de-DE"]
+        c.reload([],["fr-FR"],[])
+        assert c.loaded_tags().is_empty()
+    }
+}
+
+test "linux backend handles missing and corrupt dictionaries gracefully" {
+    provide { std.sys.MemFs,std.sys.Env.Test } {
+        assert discover_in(search_dirs()).is_empty()
+        let empty = load([])
+        assert empty.misspelled("helo wrld").is_empty() && empty.suggest("helo").is_empty()
+        std.sys.Fs.make_dir_all("/usr/share/hunspell")?
+        install("/usr/share/hunspell/en_US",EN_AFF,"bad count")?
+        install("/usr/share/hunspell/de_DE",DE_AFF,DE_DIC)?
+        let mixed = load(["de","en"])
+        assert bad(mixed,"hallo helo") == ["helo"] && mixed.loaded_tags() == ["de-DE"]
+    }
+}
+
+test "escape dic word handles plain and slash words" {
+    assert escape_word("hello") == "hello" && escape_word("a/b") == r"a\/b" && escape_word(r"a\b") == r"a\\b"
+}
+
+test "discover in follows symlinks like distro hunspell dirs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/dicts")?
+        install("/dicts/en_US",EN_AFF,EN_DIC)?
+        for ext in ["aff","dic"] { std.sys.Fs.symlink("/dicts/en_US.$ext","/dicts/en_CA.$ext")? }
+        let pairs = discover_in(["/dicts"])
+        assert pairs.len() == 2 && pairs[0].tag == "en-CA" && pairs[1].tag == "en-US"
+        let c = Checker {}
+        c.reload(pairs,["en-CA"],[])
+        assert c.misspelled("hello world").is_empty() && c.misspelled("helo") == [Range { start:0,end:4 }]
+    }
+}
+
+test "hunspell compoundrule ordinals and everyday typo suggestions" {
+    let ord = parse(ORDINAL.0,ORDINAL.1)?
+    assert accepts(ord,["1st","2nd","11th","21st","22nd","100th"],["1th","11st","21th"])
+    let dic = "6\ntomorrow\ndisappoint\nrestaurant\nrhythm\nbridge\nWednesday\n"
+    let d = parse(TYPOS.0,dic)?
+    for pair in [("tommorow","tomorrow"),("dissapoint","disappoint"),("restaraunt","restaurant"),
+                 ("rythym","rhythm"),("brigde","bridge"),("wednsday","Wednesday")] {
+        assert d.suggest(pair.0).contains(pair.1)
+    }
+    assert d.suggest("zzzzzz").is_empty()
+    provide { std.sys.MemFs,std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/usr/share/hunspell")?
+        install("/usr/share/hunspell/en_US",TYPOS.0,dic)?
+        let c = load(["en-US"])
+        assert c.suggest("tommorow").contains("tomorrow") && c.suggest("rythym").contains("rhythm")
+    }
+}

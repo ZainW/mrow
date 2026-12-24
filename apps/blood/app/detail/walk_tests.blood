@@ -1,0 +1,275 @@
+namespace mrow
+
+test "tab goes on to rows a long diff hasnt built and shift tab back" {
+    let r = rig("big-diff")?
+    r.focus(r.in_spot(.Head(0), "viewed"))
+    assert r.in_spot(.Head(1), "fold").is_none()
+    r.tab()
+    assert r.spot() == .Some(.Head(1)) && r.on("fold")
+    assert r.w.focus_visible() && r.y() > 80.0 && r.y() < 400.0
+    r.tab()
+    assert r.spot() == .Some(.Head(1)) && r.on("viewed")
+    r.back_tab()
+    r.back_tab()
+    assert r.spot() == .Some(.Head(0)) && r.on("viewed")
+
+    r.tab()
+    r.tab()
+    assert r.spot() == .Some(.Head(1)) && r.on("viewed")
+    r.focus(r.find("", "refresh"))
+    assert r.on("refresh")
+
+    r.go(.File(.Some(0)))
+    r.focus(r.in_spot(.Head(0), "viewed"))
+    for _ in 0..25u64 {
+        r.tab()
+        if r.spot() is .Some(at) && at is .Line(_) { break }
+    }
+    assert r.on("fold")
+    let folded = r.spot()
+    assert folded is .Some(at) && at.file() == .Some(11)
+    r.tab()
+    assert r.spot() == .Some(.Head(12)) && r.on("fold")
+    r.back_tab()
+    assert r.spot() == folded && r.on("fold")
+
+    r.go(.File(.Some(39)))
+    r.focus(r.in_spot(.Head(39), "viewed"))
+    r.tab()
+    assert r.on("toggle-sidebar")
+}
+
+test "return and space fold a file and mark it viewed and the keyboard stays" {
+    let r = rig("changes")?
+    let id = r.id()
+    r.go(.File(.Some(1)))
+    r.focus(r.in_spot(.Head(1), "fold"))
+    assert r.expanded() == .Some(true)
+    r.enter()
+    assert r.spot() == .Some(.Head(1)) && r.on("fold") && r.expanded() == .Some(false)
+    r.space()
+    assert r.spot() == .Some(.Head(1)) && r.on("fold") && r.expanded() == .Some(true)
+    r.tab()
+    assert r.on("viewed")
+    r.enter()
+    assert mrow.detail.is_viewed(r.s, id, 1)
+    assert r.s.kit_diff.of(id) is .Some(d) && d.collapsed(1)
+    assert r.spot() == .Some(.Head(1)) && r.on("viewed")
+    r.space()
+    assert !mrow.detail.is_viewed(r.s, id, 1) && r.on("viewed")
+}
+
+test "a long files lines are asked for from the keyboard which goes to its head" {
+    let r = rig("changes")?
+    r.s.store.diffs.insert(r.id(), .Loaded(mrow.fixtures.big_diff(2, mrow.detail.LARGE_FILE * 2 + 50)))
+    r.frames(8)
+    r.focus(r.in_spot(.Head(0), "viewed"))
+    r.tab()
+    let .Some(notice) = r.at() else { assert false; return }
+    assert r.spot() == .Some(.Head(0))
+    assert notice.role == "button" && notice.label.ends_with("Show the diff")
+    r.enter()
+    assert r.s.expanded_large.len() == 1
+    assert r.spot() == .Some(.Head(0)) && r.on("fold")
+}
+
+test "a file folded from under the keyboard hands it to its head" {
+    let r = rig("changes")?
+    r.go(.Line("t1"))
+    r.focus(r.find("thread-t1", "reply"))
+    assert r.spot() == .Some(.Line(0))
+    r.letter(118)
+    assert mrow.detail.is_viewed(r.s, r.id(), 0)
+    assert r.spot() == .Some(.Head(0)) && r.on("fold")
+    assert r.expanded() == .Some(false) && r.name() == "src/export/job.rs"
+}
+
+test "the keyboard stays on its control as rows arrive over it" {
+    let r = rig("changes")?
+    let id = r.id()
+    r.go(.File(.Some(1)))
+    r.focus(r.in_spot(.Head(1), "viewed"))
+    let key = r.s.fold_key(id, (mrow.detail.file_id(r.s, id, 0)) ?? "")
+    let _ = r.s.collapsed.insert(move key)
+    r.frames(8)
+    assert r.spot() == .Some(.Head(1)) && r.on("viewed")
+}
+
+priv fn stop_index(found: Option<u64>) -> u64 { assert found.is_some(); found ?? 0 }
+
+test "tab reads the changes in the order they show" {
+    let r = rig("changes")?
+    let stops = r.walk()
+    all_named(stops)
+    let bar = mrow.detail.bar_id()
+    let header = stop_index(stops.find_index({ s => s.id == ui.key("root").child("header").child("toggle-sidebar") }))
+    let queue = stop_index(stops.find_index({ s => s.id == mrow.sidebar.list_id() }))
+    let tab = stop_index(stops.find_index({ s => s.role == "tab" && s.name.starts_with("Changes") }))
+    let approve = stop_index(stops.find_index({ s => s.id == bar.child("approve") || s.id == bar.child("approve").child("button") }))
+    assert header < queue && queue < tab && tab < approve
+    let list: Vec<u64> = []
+    for i in approve + 1..stops.len() { if stops[i].role == "treeitem" { list.push(i) } }
+    assert list.len() == 1
+    let after: Vec<str> = []
+    for s in stops[list[0] + 1..] { after.push(if s.name.starts_with("Show the thread on ") { s.name[..s.name.find(":") ?? 0].clone() } else { s.name.clone() }) }
+    assert after.len() == 19
+    assert after[..17] == [
+        "Changed lines",
+        "src/export/job.rs", "Viewed", "4 exported items changed", "Edit", "Delete", "Edit", "Delete from Review", "Reply", "Resolve Thread", "Edit", "Delete from Review",
+        "web/src/exports.ts", "Viewed", "Show the thread on web/src/exports.ts line 7",
+        "docs/exports.md", "Viewed"
+    ]
+    assert after[18] == "Viewed" && stops[stops.len() - 1].spot.is_none() && stops[stops.len() - 2].spot.is_none()
+    let page: Vec<str> = []
+    for s in stops {
+        if s.spot.is_some() { page.push(s.name.clone()) }
+    }
+    assert page.len() > 0 && page[0] == "src/export/job.rs" && page[1] == "Viewed"
+    let fold = stops.find_index({ s => s.name == "src/export/job.rs" && s.spot == .Some(.Head(0)) })
+    assert fold is .Some(i) && stops[i].role == "button" && stops[i + 1].role == "checkbox"
+    r.go(.File(.Some(0)))
+    r.focus(r.in_spot(.Head(0), "fold"))
+    assert r.expanded() == .Some(true)
+    assert page.contains("Reply") && page.contains("Resolve Thread")
+    assert page.any({ n => n.starts_with("Show the thread on ") })
+    assert !stops.any({ s => s.role == "listitem" || s.name.starts_with("Comment on ") || s.name.starts_with("Show ") && s.name.contains("hidden") || s.name.starts_with("Fold the thread") })
+    for f in 0..3u64 { assert stops.any({ s => s.spot == .Some(.Head(f)) }) }
+}
+
+test "tab reads the conversation thread by thread down to the comment box" {
+    let r = rig("discussion")?
+    let stops = r.walk()
+    all_named(stops)
+    let page = page_names(stops)
+    assert page == [
+        "Show src/export/job.rs:28 in the changes", "Edit", "Delete", "Edit", "Delete from Review", "Reply", "Resolve Thread",
+        "Reply", "Unresolve Thread",
+        "Show web/src/exports.ts:7 in the changes", "Reply", "Unresolve Thread",
+        "Show src/export/job.rs:31 in the changes", "Edit", "Delete from Review",
+        "Edit", "Delete from Review",
+        "Leave a comment. Markdown works."
+    ]
+    let boxes = stops.filter({ s => s.row == .Some(.Composer) })
+    assert boxes.len() == 1 && boxes[0].role == "textbox"
+}
+
+test "return on a threads place shows its line and on the branch copies it" {
+    let r = rig("discussion")?
+    r.focus(r.find("thread-t1", "show-line"))
+    assert r.at() is .Some(e) && e.role == "button"
+    r.enter()
+    assert r.tab_now() == .Changes
+
+    let o = rig("to-review")?
+    o.focus(o.find("overview-rows", "branch"))
+    assert o.name() == "Copy branch name maya/batched-exports" && o.at() is .Some(e) && e.role == "button"
+    for copies in [1u64, 2] {
+        if copies == 1 { o.enter() } else { o.space() }
+        assert o.s.pending.count({ e => e is .Copy(_, text) && text == "maya/batched-exports" }) == copies
+        let said = o.s.toasts.stack.items.view_of()
+        assert said.len() == 1 && said[0].text == "Copied maya/batched-exports" && said[0].rung == copies - 1
+        assert o.on("branch")
+    }
+}
+
+test "a failed load offers another try from the keyboard" {
+    let r = rig("load-failed")?
+    let .Some(again) = r.find("conversation-rows", "load-again") else { assert false; return }
+    r.focus(.Some(again))
+    assert r.name() == "Try loading the conversation again" && r.at() is .Some(e) && e.role == "button"
+    r.enter()
+    assert r.on("load-again")
+    assert r.s.store.discussions.get_view(r.id()) is .Some(.Failed(_))
+}
+
+test "a return visits reasons are on the files rows and a threads goes to the thread" {
+    let r = rig("since-review")?
+    let said = tree(r.w, r.s, Options {})
+    assert said.elements.any({ e => e.text == "3 files to revisit, 1 no longer in the diff; 1 viewed patch is unchanged." || e.label == "3 files to revisit, 1 no longer in the diff; 1 viewed patch is unchanged." })
+    let .Some(card) = r.find("", "since-all") else { assert false; return }
+    let .Some(all) = said.elements.find_index({ e => e.path.ends_with("#${card.bits}") }) else { assert false; return }
+    let line = said.elements[all].path[..said.elements[all].path.len() - "/#${card.bits}".len()].clone()
+    for e in said.elements { if e.path.starts_with(line) { assert !e.text.contains("exports") && !e.label.contains("exports") && !e.text.contains("job.rs") && !e.label.contains("job.rs") } }
+    assert r.find("", "since-more").is_none()
+    assert [e.label.clone() for e in said.elements if e.role == "treeitem"] == [
+        "src/export/job.rs, 4 exported, unseen reply, changed again, thread on older lines",
+        "docs/exports.md, not marked viewed",
+        "tests/export_retry.rs, new in the diff",
+        "web/src/exports.ts"
+    ]
+    for written in ["Unseen reply", "Changed again", "1 more", "New in the diff"] { assert said.elements.any({ e => e.text == written }) }
+    for unwritten in ["Thread on older lines", "Not marked viewed", "Changed"] { assert !said.elements.any({ e => e.text == unwritten }) }
+    r.focus(.Some(card))
+    let stops: Vec<(str, str)> = []
+    for _ in 0..12u64 {
+        r.tab()
+        if r.on("fold") { break }
+        let .Some(e) = r.at() else { assert false; return }
+        stops.push((e.role.clone(), e.label.clone()))
+    }
+    assert r.on("fold") && stops[stops.len() - 2] == ("button", "Show thread: Unseen reply, src/export/job.rs")
+    assert stops[stops.len() - 1] == ("group", "Changed lines")
+    assert stops.count({ s => s.0 == "treeitem" }) == 1
+    r.back_tab()
+    r.back_tab()
+    assert r.name() == "Show thread: Unseen reply, src/export/job.rs"
+    r.enter()
+    assert r.tab_now() == .Conversation
+    let .Some(reply) = r.find("thread-t1", "reply") else { assert false; return }
+    assert r.w.rect_of(reply) is .Some(b) && b.y < 820.0
+}
+
+test "the hidden files line counts those that want another look" {
+    let r = rig("changes-stacked")?
+    let .Some(page) = r.s.pages.page(r.id()) else { assert false; return }
+    assert mrow.detail.since.hidden(r.s, page) == "2 new"
+}
+
+test "a review's tabs are one stop and the arrows go between them" {
+    let r = rig("changes")?
+    let tabs: Vec<str> = []
+    for s in r.walk() { if s.role == "tab" && s.row.is_none() { for name in ["Overview", "Changes", "Conversation"] { if s.name.starts_with(name) { tabs.push(s.name.clone()) } } } }
+    assert tabs == ["Changes 3"]
+    r.focus(r.find("", "tab-1"))
+    r.key(.Right, false)
+    assert r.tab_now() == .Conversation && r.name().starts_with("Conversation")
+    r.key(.Home, false)
+    assert r.tab_now() == .Overview && r.name() == "Overview"
+}
+
+test "a file's head stays under the pointer as it unfolds, wherever the last jump went" {
+    let r = rig("start-file")?
+    let head = r.in_spot(.Head(0), "fold")
+    let .Some(at) = r.w.rect_of(head ?? ui.Id.none()) else { assert false; return }
+    r.click(head)
+    r.frames(12)
+    let .Some(now) = r.w.rect_of(r.in_spot(.Head(0), "fold") ?? ui.Id.none()) else { assert false; return }
+    assert std.f32.abs(now.y - at.y) < 0.6
+}
+
+test "shift tab from the window's first control goes to the last stop the page has built" {
+    for scene in ["discussion"] {
+        for from_header in [true, false] {
+            let r = rig(scene)?
+            let tab = r.tab_now()
+            let rows = if r.s.pages.page(r.id()) is .Some(page) { page.rows[tab.index()].len() } else { 0u64 }
+            let .Some(b) = mrow.detail.walk.built(r.w, tab.list_key(), rows) else { assert false; return }
+            let there = r.w.stops_in(b.list)
+            let want = there[there.len() - 1]
+            if from_header { r.tab() }
+            let first = r.w.focused()
+            assert first.is_none() != from_header
+            r.back_tab()
+            assert r.w.focused() == want
+            assert r.w.control(want).is_some()
+            let .Some(at) = r.w.rect_of(want) else { assert false; return }
+            assert at.y >= 48.0 && at.y + at.h <= 820.0
+        }
+    }
+    let r = rig("changes")?
+    r.s.settings_open = true
+    r.frames(8)
+    let y = r.offset()
+    r.back_tab()
+    assert r.offset() == y && r.row().is_none()
+}

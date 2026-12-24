@@ -1,0 +1,199 @@
+namespace desktop.model
+
+priv const ORDERS: u8 = 2
+priv const LEFT: u8 = 2
+
+@derive(Eq, Hash, Copy)
+priv enum Window { Between, Half }
+
+@derive(Eq, Hash, Copy)
+priv enum Thread {
+    Taking
+    Taken
+    Asleep
+    Ended
+}
+
+@derive(Eq, Hash, Copy)
+priv enum Leaving {
+    No
+    Asked(u8)
+    Free
+}
+
+@derive(Eq, Hash, Copy)
+priv struct State {
+    priv window: Window
+    priv ordered: u8
+    priv queued: u8
+    priv taken: u8
+    priv woken: bool
+    priv thread: Thread
+    priv leaving: Leaving
+}
+
+@derive(Eq, Hash, Copy)
+priv enum Act { Order, Finish, Thread, Answer, Tick, Rest }
+
+@derive(Eq, Copy)
+priv enum Bug {
+    None
+    WakesFirst
+    WipesLate
+    Patient
+}
+
+@derive(Copy)
+priv struct Lines { priv bug: Bug }
+
+priv fn put(s: State) -> State {
+    let n = s
+    n.ordered += 1
+    n.queued += 1
+    n
+}
+
+priv fn window(m: Lines, s: State) -> Option<State> {
+    let n = s
+    match s.window {
+        .Between => {
+            if s.ordered > ORDERS { return .None }
+            if m.bug == .WakesFirst { n.woken = true } else { n = put(s) }
+            n.window = .Half
+        }
+        .Half => {
+            if m.bug == .WakesFirst { n = put(s) } else { n.woken = true }
+            n.window = .Between
+        }
+    }
+    .Some(n)
+}
+
+priv fn thread(m: Lines, s: State) -> Option<State> {
+    let n = s
+    match s.thread {
+        .Taking => {
+            n.taken += s.queued
+            n.queued = 0
+            if n.taken > ORDERS && s.leaving is .No { n.leaving = .Asked(LEFT) }
+            n.thread = if n.leaving is .Free { .Ended } else { .Taken }
+        }
+        .Taken => {
+            n.thread = if s.woken && m.bug != .WipesLate { .Taking } else { .Asleep }
+            n.woken = false
+        }
+        .Asleep => {
+            if !s.woken && !(s.leaving is .Free) { return .None }
+            n.woken = false
+            n.thread = .Taking
+        }
+        .Ended => return .None
+    }
+    .Some(n)
+}
+
+impl verify.Model<State, Act> for Lines {
+    fn init(_m: Self, mut out: Vec<State>) {
+        out.push(State { window: .Between, ordered: 0, queued: 0, taken: 0, woken: false, thread: .Taking, leaving: .No })
+    }
+
+    fn actions(m: Self, s: State, mut out: Vec<Act>) {
+        if window(m, s).is_some() { out.push(if s.window is .Half { .Finish } else { .Order }) }
+        if thread(m, s).is_some() { out.push(.Thread) }
+        if s.leaving is .Asked(_) {
+            out.push(.Answer)
+            out.push(.Tick)
+        }
+        if s.window is .Between && thread(m, s).is_none() { out.push(.Rest) }
+    }
+
+    fn step(m: Self, s: State, a: Act) -> Option<State> {
+        let n = s
+        match a {
+            .Order | .Finish => return window(m, s)
+            .Thread => return thread(m, s)
+            .Answer => n.leaving = .Free
+            .Tick => if s.leaving is .Asked(left) {
+                n.leaving = if left > 1 { .Asked(left - 1) } else if m.bug == .Patient { s.leaving } else { .Free }
+            }
+            .Rest => {}
+        }
+        .Some(n)
+    }
+
+    fn check(_m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if s.thread is .Ended && s.taken <= ORDERS { broken.push(verify.FailureId.invariant("quit", .Custom("left early"))) }
+        if s.ordered != s.queued + s.taken { broken.push(verify.FailureId.invariant("queue", .Custom("lost one"))) }
+    }
+}
+
+impl verify.Named<Act> for Lines {
+    fn action_name(_m: Self, a: Act) -> str {
+        match a {
+            .Order => "order"
+            .Finish => "finish"
+            .Thread => "thread"
+            .Answer => "answer"
+            .Tick => "tick"
+            .Rest => "rest"
+        }
+    }
+}
+
+@derive(Eq, Copy)
+priv enum Fact { Ordered(u8), Taken(u8), Quit, Ended }
+
+@derive(Eq, Copy)
+priv enum Law { Finish, Thread, Time }
+
+impl verify.Temporal<State, Act, Fact, Law> for Lines {
+    fn holds(_m: Self, p: Fact, s: State) -> bool {
+        match p {
+            .Ordered(n) => s.ordered >= n
+            .Taken(n) => s.taken >= n
+            .Quit => s.ordered > ORDERS
+            .Ended => s.thread is .Ended
+        }
+    }
+
+    fn law(_m: Self, a: Act) -> Option<Law> {
+        match a {
+            .Finish => .Some(.Finish)
+            .Thread => .Some(.Thread)
+            .Tick => .Some(.Time)
+            .Order | .Answer | .Rest => .None
+        }
+    }
+
+    fn law_bit(_m: Self, law: Law) -> u8 {
+        match law { .Finish => 0, .Thread => 1, .Time => 2 }
+    }
+
+    fn properties(_m: Self, mut props: Vec<verify.Property<Fact>>, mut fair: Vec<verify.Fairness<Law>>) {
+        for n in 1..ORDERS + 2 { props.push(.LeadsTo { trigger: .Ordered(n), response: .Taken(n) }) }
+        props.push(.LeadsTo { trigger: .Quit, response: .Ended })
+        fair.push(.Weak { law: .Thread })
+        fair.push(.Weak { law: .Time })
+        fair.push(.Weak { law: .Finish })
+    }
+}
+
+priv fn verdict(bug: Bug) -> verify.Proof<Act> {
+    let spec = verify.spec<Lines, State, Act>(Lines { bug })
+    let found = spec.try_explore(.{ name: "desktop_line", deadlock: true })
+    if !(found.verdict is .Proved { .. }) { return found.verdict.clone() }
+    spec.try_liveness(found.space, .{ name: "desktop_line" })
+}
+
+test "every order is taken up and quitting always ends the thread" {
+    let proof = verdict(.None)
+    proof.assert_proved()
+}
+
+test "the model notices a lost wake and an end that waits for the bus" {
+    verify.assert_all_break([
+        verify.breaks("wakes first", verdict(.WakesFirst), op: .None, kind: .None),
+        verify.breaks("wipes the mark late", verdict(.WipesLate), op: .None, kind: .None),
+        verify.breaks("waits for the bus", verdict(.Patient), op: .None, kind: .Some(.Liveness))
+    ])
+}

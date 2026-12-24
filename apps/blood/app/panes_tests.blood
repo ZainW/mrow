@@ -1,0 +1,479 @@
+namespace mrow
+
+priv fn pane_stage(sidebar: f64, ask: f64) -> Stage needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } {
+    let app = stage_app("ask")?
+    app.store.prefs.sidebar_width = sidebar
+    app.store.prefs.ask_width = ask
+    app.sidebar_width = sidebar.to_f32()
+    app.ask_width = ask.to_f32()
+    app.sidebar_visible = true
+    app.ask_visible = true
+    stage_on(move app, 1240.0, 820.0)?
+}
+priv fn pane_window() -> Stage needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } { pane_stage(300.0, 400.0)? }
+
+priv fn edge(ask: bool) -> ui.Id { ui.key("root").child("panes").child(if ask { "ask-edge" } else { "sidebar-edge" }).child("divider") }
+priv fn edge_box(d: Stage, ask: bool) -> Option<ui.Rect> { d.w.rect_of(edge(ask)) }
+priv fn chosen(d: Stage) -> (f32, f32) { (d.app.sidebar_width, d.app.ask_width) }
+priv fn stored(d: Stage) -> (f64, f64) { (d.app.store.prefs.sidebar_width, d.app.store.prefs.ask_width) }
+priv fn width_drawn(d: Stage, id: ui.Id) -> f32 { if d.w.rect_of(id) is .Some(r) { r.w } else { 0.0 } }
+priv fn drawn(d: Stage) -> (f32, f32, f32) {
+    let panes = ui.key("root").child("panes")
+    let ask = width_drawn(d, panes.child("ask-slot").child("ask-column"))
+    (width_drawn(d, mrow.sidebar.id()), width_drawn(d, panes.child("card-wrap").child("card")), if ask > 0.0 { ask - kit.GUTTER } else { 0.0 })
+}
+priv fn grab(mut d: Stage, ask: bool) -> (f32, f32) needs { ui.WindowHost } {
+    let r = edge_box(d, ask) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    let at = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    d.quick(.Move { x: at.0, y: at.1 })
+    d.quick(.Down { x: at.0, y: at.1 })
+    at
+}
+priv fn pull(mut d: Stage, x: f32, y: f32) needs { ui.WindowHost } { d.quick(.Move { x, y }); d.tick(17) }
+priv fn window_to(mut d: Stage, w: f32) needs { ui.WindowHost } {
+    d.send(.Resize { width: w, height: 820.0 })
+    update_now(mut d, .Changed(MAIN, ui.WindowInfo { w, h: 820.0, focused: true }))
+}
+priv fn command(mut d: Stage, cmd: mrow.actions.Cmd) needs { ui.WindowHost } {
+    update_now(mut d, .Actions(MAIN, .Run(cmd)))
+}
+priv fn update_now(mut d: Stage, move msg: Msg) needs { ui.WindowHost } {
+    dispatch_event(mut d.w, mut d.app, MAIN, move msg)
+    d.settle()
+}
+priv fn reader_asks(mut d: Stage, ask: bool, move op: mrow.atspi.Operation) -> bool needs { ui.WindowHost } {
+    let took = reader_action(mut d.app, mut d.w, mrow.atspi.Request { window: MAIN, revision: d.w.a11y.revision, id: edge(ask).bits, op })
+    d.settle()
+    took
+}
+priv fn range_of(d: Stage, ask: bool) -> Option<ui.AccessibleRange> { d.w.a11y.node(edge(ask))?.aria.range }
+
+test "a closing pane gives up its controls and reverses in place at full content width" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = pane_window()?
+        defer d.close()
+        d.w.prefer(.Full)
+        let panes = ui.key("root").child("panes")
+        for ask in [false, true] {
+            let cmd: mrow.actions.Cmd = if ask { .Ask } else { .ToggleSidebar }
+            let slot = panes.child(if ask { "ask-slot" } else { "sidebar-slot" })
+            let body = if ask { slot.child("ask-column") } else { mrow.sidebar.id() }
+            let full = width_drawn(d, slot)
+            assert full > 0.0 && width_drawn(d, body) == full
+            command(mut d, cmd)
+            let part = width_drawn(d, slot)
+            assert part > 0.0 && part < full && d.w.rect_of(body).is_none() && edge_box(d, ask).is_none()
+            command(mut d, cmd)
+            assert width_drawn(d, slot) > part && width_drawn(d, slot) < full && width_drawn(d, body) == full
+            d.wait(1000)
+            assert width_drawn(d, slot) == full && edge_box(d, ask).is_some()
+        }
+        d.w.prefer(.Instant)
+        command(mut d, .ToggleSidebar)
+        assert width_drawn(d, panes.child("sidebar-slot")) == 0.0
+    }
+}
+
+test "the arrows step a divider within its range" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = pane_window()?
+        assert chosen(d) == (300.0, 400.0)
+        d.focus(edge(false))
+        d.quick(.Key { key: .Right })
+        assert d.app.sidebar_width == 308.0 && drawn(d).0 == 308.0
+        let shift = ui.Mods { shift: true }
+        d.press(.Right, shift)
+        assert d.app.sidebar_width == 340.0
+        d.hit(.Left)
+        assert d.app.sidebar_width == 332.0 && stored(d).0 == 332.0
+        d.hit(.End)
+        d.hit(.Right)
+        assert d.app.sidebar_width == 520.0
+        d.hit(.Home)
+        d.press(.Left, shift)
+        assert d.app.sidebar_width == 240.0 && d.app.sidebar_visible
+        d.hit(.Enter)
+        assert d.app.sidebar_width == 300.0 && stored(d).0 == 300.0
+
+        d.focus(edge(true))
+        d.hit(.Left)
+        assert d.app.ask_width == 408.0 && drawn(d).2 == 408.0
+        d.press(.Left, shift)
+        d.hit(.Right)
+        assert d.app.ask_width == 432.0 && stored(d).1 == 432.0
+        d.hit(.Home)
+        assert d.app.ask_width == 320.0
+        d.hit(.End)
+        assert d.app.ask_width == 564.0 && drawn(d).1 == mrow.layout.CARD_FLOOR
+        d.hit(.Space)
+        assert d.app.ask_width == 400.0 && stored(d).1 == 400.0
+        assert d.app.sidebar_width == 300.0
+        d.close()
+    }
+}
+
+priv fn pane_id(part: str) -> ui.Id {
+    let panes = ui.key("root").child("panes")
+    match part {
+        "sidebar" => mrow.sidebar.id()
+        "ask-column" => panes.child("ask-slot").child(part)
+        _ => panes.child(part)
+    }
+}
+
+priv fn part_of(d: Stage, id: ui.Id) -> str {
+    for e in d.elements() {
+        if !e.path.ends_with("#${id.bits}") { continue }
+        for part in ["sidebar", "card-wrap", "ask-column"] {
+            if e.path.contains("#${pane_id(part).bits}/") { return part.clone() }
+        }
+        return "elsewhere"
+    }
+    "gone"
+}
+
+test "tab comes to each divider between the panes it parts" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = pane_window()?
+        let stops: Vec<ui.Id> = []
+        for _ in 0u64..250 {
+            d.hit(.Tab)
+            let at = d.w.focused()
+            if at.is_none() { continue }
+            if !stops.is_empty() && stops[0] == at { break }
+            stops.push(at)
+        }
+        let _panes = ui.key("root").child("panes")
+        let side = stops.find_index({ s => s == edge(false) }) ?? 0
+        let ask = stops.find_index({ s => s == edge(true) }) ?? 0
+        assert side > 0 && ask > 0
+        assert part_of(d, stops[side - 1]) == "sidebar"
+        let row = ""
+        for e in d.elements() {
+            for part in ["sidebar", "sidebar-edge", "card-wrap", "ask-edge", "ask-column"] {
+                if e.path.ends_with("#${pane_id(part).bits}") { row = "$row $part" }
+            }
+        }
+        assert row == " sidebar sidebar-edge card-wrap ask-edge ask-column"
+        let page = false
+        let chat = false
+        for s in stops {
+            let part = part_of(d, s)
+            if part == "card-wrap" { page = true }
+            if part == "ask-column" { chat = true }
+        }
+        assert if page { part_of(d, stops[side + 1]) == "card-wrap" && part_of(d, stops[ask - 1]) == "card-wrap" } else { ask == side + 1 }
+        assert if chat { part_of(d, stops[ask + 1]) == "ask-column" } else { ask > side }
+        d.focus(edge(false))
+        assert d.app.grips.sidebar.focused
+        d.focus(edge(true))
+        let p = grab(mut d, false)
+        d.send(.Up { x: p.0, y: p.1 })
+        assert d.w.focused() == edge(true) && d.app.grips.ask.focused && !d.app.grips.sidebar.focused
+        d.close()
+    }
+}
+
+test "a drag follows the pointer and stops at the ends" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = pane_window()?
+        let (x, y) = grab(mut d, false)
+        pull(mut d, x + 60.0, y)
+        assert d.app.sidebar_width == 360.0 && drawn(d).0 == 360.0 && stored(d).0 == 300.0
+        pull(mut d, x + 600.0, y)
+        assert d.app.sidebar_width == 520.0
+        pull(mut d, x - 600.0, y)
+        assert d.app.sidebar_width == 240.0 && d.app.sidebar_visible && edge_box(d, false).is_some()
+        pull(mut d, x - 20.5, y)
+        assert d.app.sidebar_width == 280.0
+        d.send(.Up { x: x - 20.5, y })
+        assert chosen(d).0 == 280.0 && stored(d).0 == 280.0 && !d.app.grips.held()
+
+        let (ax, ay) = grab(mut d, true)
+        pull(mut d, ax - 50.0, ay)
+        assert d.app.ask_width == 450.0 && drawn(d).2 == 450.0
+        pull(mut d, ax + 500.0, ay)
+        assert d.app.ask_width == 320.0 && d.app.ask_visible
+        d.send(.Up { x: ax + 500.0, y: ay })
+        assert stored(d) == (280.0, 320.0)
+        d.close()
+    }
+}
+
+test "a click leaves the width and a double click goes back to the default" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = pane_stage(420.0, 440.0)?
+        assert chosen(d) == (420.0, 440.0) && drawn(d).0 == 420.0
+        let (x, y) = grab(mut d, false)
+        pull(mut d, x + 1.0, y)
+        d.send(.Up { x: x + 1.0, y })
+        d.wait(1000)
+        assert d.app.sidebar_width == 420.0
+        for ask in [false, true] {
+            let r = edge_box(d, ask) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+            for _ in 0u64..2 {
+                d.quick(.Down { x: r.x + 4.0, y: 400.0 })
+                d.quick(.Up { x: r.x + 4.0, y: 400.0 })
+            }
+            assert chosen(d) == (300.0, if ask { 400.0 } else { 440.0 }) && stored(d) == (300.0, if ask { 400.0 } else { 440.0 })
+            d.tick(50)
+            let mid = if ask { drawn(d).2 } else { drawn(d).0 }
+            assert mid > (if ask { 400.0 } else { 300.0 }) && mid < (if ask { 440.0 } else { 420.0 })
+            assert d.app.now < d.app.panes_moving_until
+            d.wait(1000)
+        }
+        assert drawn(d) == (300.0, 524.0, 400.0)
+        d.close()
+    }
+}
+
+test "escape puts a drag back where it started" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = pane_window()?
+        let (x, y) = grab(mut d, true)
+        pull(mut d, x - 120.0, y)
+        assert d.app.ask_width == 520.0
+        d.quick(.Key { key: .Escape })
+        assert d.app.ask_width == 400.0 && stored(d).1 == 400.0 && !d.app.grips.held()
+        assert d.app.ask_visible
+        d.tick(50)
+        let mid = drawn(d).2
+        assert mid > 400.0 && mid < 520.0 && d.app.now < d.app.panes_moving_until
+        pull(mut d, x - 60.0, y)
+        d.quick(.Up { x: x - 60.0, y })
+        d.wait(1000)
+        assert d.app.ask_width == 400.0 && drawn(d).2 == 400.0
+        d.close()
+    }
+}
+
+test "a drag cut short or never released lets go" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = pane_window()?
+        let (x, y) = grab(mut d, false)
+        pull(mut d, x + 60.0, y)
+        assert d.app.grips.held() && d.app.sidebar_width == 360.0
+        command(mut d, .ToggleSidebar)
+        d.wait(1000)
+        assert edge_box(d, false).is_none() && !d.app.grips.held()
+        assert d.app.sidebar_width == 300.0 && stored(d).0 == 300.0
+        d.send(.Up { x: x + 60.0, y })
+
+        command(mut d, .ToggleSidebar)
+        d.wait(1000)
+        d.app.sidebar_width = 372.0
+        let _ = d.app.grips.sidebar.apply(.Grab { x: 300.0, twice: false }, false)
+        d.settle()
+        pull(mut d, 500.0, 300.0)
+        assert d.app.grips.held()
+        pull(mut d, 520.0, 300.0)
+        assert !d.app.grips.held() && d.app.sidebar_width == 372.0 && stored(d).0 == 372.0
+        let (x2, y2) = grab(mut d, false)
+        pull(mut d, x2 + 20.0, y2)
+        d.send(.Up { x: x2 + 20.0, y: y2 })
+        assert d.app.sidebar_width == 392.0 && stored(d).0 == 392.0
+        let (x3, y3) = grab(mut d, false)
+        pull(mut d, x3 + 40.0, y3)
+        d.send(.Cancel)
+        assert d.app.sidebar_width == 392.0 && stored(d).0 == 392.0 && !d.app.grips.held()
+        d.close()
+    }
+}
+
+test "a screen reader hears two separators and sets their widths" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = pane_window()?
+        let tree = mrow.atspi.scene_tree(MAIN, d.w, true)
+        for ask in [false, true] {
+            let name = if ask { "Resize Ask" } else { "Resize Sidebar" }
+            let .Some(range) = range_of(d,ask) else { assert false; return }
+            let .Some(e) = d.node(edge(ask)) else { assert false; return }
+            assert e.role == "separator" && e.label == name
+            let .Some(splitter) = tree.find(edge(ask).bits) else { assert false; return }
+            let .Some(target) = tree.find(splitter.aria.controls.bits) else { assert false; return }
+            assert target.rect.w == (if ask { 400.0 + kit.GUTTER } else { 300.0 })
+            assert range.now == (if ask { 400.0 } else { 300.0 }) && range.step == 8.0
+            assert range.min == (if ask { 320.0 } else { 240.0 }) && range.max == (if ask { 564.0 } else { 520.0 })
+            assert e.description.contains("Default width ${mrow.actions.written("enter", d.app.mac_keys)}")
+            let .Some(said) = d.w.a11y.node(edge(ask)) else { assert false; return }
+            assert said.aria.vertical && said.focusable
+            assert said.aria.controls == pane_id(if ask { "ask-column" } else { "sidebar" })
+            assert d.w.a11y.node(said.aria.controls).is_some()
+        }
+        assert reader_asks(mut d, false, .Adjust(308.0)) && chosen(d).0 == 308.0
+        assert reader_asks(mut d, true, .Adjust(392.0)) && chosen(d).1 == 392.0
+        assert reader_asks(mut d, true, .Adjust(351.4))
+        assert chosen(d) == (308.0, 351.0) && stored(d) == (308.0, 351.0)
+        assert range_of(d, true) is .Some(r) && r.now == 351.0
+        assert reader_asks(mut d, false, .Adjust(900.0))
+        assert chosen(d).0 == 520.0 && stored(d) == (520.0, 351.0)
+        assert reader_asks(mut d, false, .Adjust(300.0))
+        d.focus(edge(false))
+        d.hit(.Right)
+        assert range_of(d,false) is .Some(r) && r.now == 308.0
+        d.hit(.End)
+        assert range_of(d,false) is .Some(r) && r.now == 520.0 && d.app.sidebar_width == 520.0
+        d.focus(edge(true))
+        d.hit(.Right)
+        assert stored(d) == (520.0, d.app.ask_width.to_f64())
+        d.close()
+    }
+}
+
+test "a closed pane has no divider and the header above one still moves the window" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = pane_window()?
+        for ask in [false, true] {
+            let .Some(r) = edge_box(d, ask) else { assert false; return }
+            assert r == ui.Rect.new(if ask { 824.0 } else { 296.0 }, kit.HEADER_HEIGHT, 8.0, 772.0)
+            let x = r.x + 4.0
+            d.quick(.Move { x, y: 20.0 })
+            d.quick(.Down { x, y: 20.0 })
+            pull(mut d, x + 80.0, 20.0)
+            assert !d.app.grips.held()
+            d.send(.Up { x: x + 80.0, y: 20.0 })
+        }
+        assert chosen(d) == (300.0, 400.0)
+        command(mut d, .ToggleSidebar)
+        command(mut d, .Ask)
+        d.wait(1000)
+        assert edge_box(d, false).is_none() && edge_box(d, true).is_none()
+        assert drawn(d).0 == 0.0 && drawn(d).2 == 0.0
+        assert chosen(d) == (300.0, 400.0)
+        d.close()
+    }
+}
+
+priv fn fits(w: f32, side: Option<f32>, ask: Option<f32>) -> (Option<f32>, bool) {
+    let f = Fit.of(w, side, ask)
+    (f.ask, f.sidebar_capped)
+}
+
+test "the panes fit a window by what the review's card needs" {
+    assert fits(900.0, .Some(300.0), .None) == (.None, false)
+    assert fits(0.0, .Some(300.0), .Some(400.0)) == (.None, false)
+    assert fits(1240.0, .Some(300.0), .Some(400.0)) == (.Some(564.0), false)
+    assert fits(1000.0, .Some(300.0), .Some(400.0)) == (.Some(324.0), false)
+    assert fits(900.0, .Some(300.0), .Some(400.0)) == (.Some(320.0), true)
+    assert fits(900.0, .Some(240.0), .Some(400.0)) == (.Some(320.0), false)
+    assert fits(700.0, .None, .Some(400.0)) == (.Some(320.0), false)
+}
+
+test "ask gives the review's card room in a small window and keeps the width chosen" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = pane_window()?
+        assert drawn(d) == (300.0, 524.0, 400.0)
+        window_to(mut d, 1000.0)
+        assert drawn(d) == (300.0, 360.0, 324.0) && chosen(d) == (300.0, 400.0) && stored(d) == (300.0, 400.0)
+        assert range_of(d,true) is .Some(r) && r.now == 324.0 && r.min == 320.0 && r.max == 324.0
+
+        let over = edge_box(d, true) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        d.move_to(over.x + over.w / 2.0, over.y + 200.0)
+        d.focus(edge(true))
+        assert d.app.squeezed_ask_width.is_none()
+        window_to(mut d, 1020.0)
+        assert drawn(d).2 == 344.0
+        window_to(mut d, 1000.0)
+        assert drawn(d).2 == 324.0
+
+        let (x, y) = grab(mut d, true)
+        pull(mut d, x + 3.0, y)
+        assert drawn(d).2 == 321.0
+        pull(mut d, x - 200.0, y)
+        assert drawn(d).2 == 324.0
+        pull(mut d, x + 2.0, y)
+        d.send(.Up { x: x + 2.0, y })
+        assert drawn(d).2 == 322.0 && chosen(d).1 == 400.0 && stored(d).1 == 400.0
+
+        d.wait(500)
+        let (cx, cy) = grab(mut d, true)
+        pull(mut d, cx + 20.0, cy)
+        command(mut d, .Ask)
+        d.wait(1000)
+        d.send(.Up { x: cx + 20.0, y: cy })
+        assert chosen(d).1 == 400.0 && !d.app.grips.held()
+        assert !d.app.ask_visible
+        command(mut d, .Ask)
+        d.wait(1000)
+        assert drawn(d).2 == 324.0
+
+        window_to(mut d, 900.0)
+        assert drawn(d) == (250.0, 314.0, 320.0)
+        let (sx, sy) = grab(mut d, false)
+        pull(mut d, sx - 6.0, sy)
+        d.send(.Up { x: sx - 6.0, y: sy })
+        assert drawn(d).0 == 244.0 && chosen(d).0 == 300.0 && stored(d).0 == 300.0
+
+        command(mut d, .Ask)
+        d.wait(1000)
+        assert drawn(d).0 == 300.0
+        command(mut d, .Ask)
+        window_to(mut d, 1240.0)
+        d.wait(1000)
+        assert drawn(d) == (300.0, 524.0, 400.0)
+        d.close()
+    }
+}
+
+test "a compact drag starts at the drawn edge and keeps the chosen width" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = pane_stage(420.0, 520.0)?
+        window_to(mut d, 760.0)
+        assert drawn(d).0 == 250.0
+        let (x, y) = grab(mut d, false)
+        pull(mut d, x - 4.0, y)
+        assert drawn(d).0 == 246.0 && d.app.sidebar_width == 420.0
+        pull(mut d, x + 100.0, y)
+        assert drawn(d).0 == 250.0
+        pull(mut d, x - 200.0, y)
+        assert drawn(d).0 == 240.0
+        d.send(.Up { x: x - 200.0, y })
+        assert d.app.sidebar_width == 420.0 && stored(d).0 == 420.0
+        window_to(mut d, 1240.0)
+        assert d.app.sidebar_width == 420.0 && drawn(d).0 == 420.0
+        window_to(mut d, 760.0)
+        assert drawn(d).0 == 250.0
+        d.close()
+    }
+}
+
+test "the arrows and reset in a compact window follow the compact range and keep the chosen width" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = pane_stage(420.0, 520.0)?
+        window_to(mut d, 760.0)
+        d.focus(edge(false))
+        d.hit(.Left)
+        assert drawn(d).0 == 242.0 && d.app.sidebar_width == 420.0 && stored(d).0 == 420.0
+        d.hit(.End)
+        assert drawn(d).0 == 250.0
+        d.hit(.Home)
+        assert drawn(d).0 == 240.0 && range_of(d,false) is .Some(r) && r.now == 240.0 && r.min == 240.0 && r.max == 250.0
+        d.hit(.Enter)
+        assert drawn(d).0 == 250.0 && d.app.sidebar_width == 420.0 && stored(d).0 == 420.0
+        d.hit(.Home)
+        let .Some(r) = edge_box(d, false) else { assert false; return }
+        for _ in 0u64..2 {
+            d.quick(.Down { x: r.x + 4.0, y: 400.0 })
+            d.quick(.Up { x: r.x + 4.0, y: 400.0 })
+        }
+        d.wait(1000)
+        assert drawn(d).0 == 250.0 && d.app.sidebar_width == 420.0 && stored(d).0 == 420.0
+        d.close()
+    }
+}
+
+test "the pointer over a divider hears its gestures and the keyboard its keys" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = pane_window()?
+        d.move_to(300.0, 400.0)
+        d.wait(1000)
+        assert d.app.tips.text == "Drag to resize" && d.app.tips.more[0].0 == "Double-click for the default width"
+        assert d.w.cursor() == .ResizeEW
+        d.move_to(600.0, 400.0)
+        d.wait(400)
+        assert d.app.tips.target == 0 && d.w.cursor() != .ResizeEW
+        d.focus(edge(false))
+        assert d.app.tips.text == "Resize with the arrow keys" && d.app.tips.more[0].0 == "Default width"
+        d.close()
+    }
+}

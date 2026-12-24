@@ -1,0 +1,622 @@
+namespace data
+
+@derive(Eq, Show)
+pub enum Loadable<T> {
+    Idle
+    Loading
+    Loaded(T)
+    Failed(str)
+}
+
+pub fn Loadable.value<T>(l: Loadable<T>) -> Option<view T> { if l is .Loaded(v) { .Some(v) } else { .None } }
+
+pub fn listed<T>(l: Loadable<Vec<T>>) -> Option<[T]> {
+    if l is .Loaded(v) { return .Some(v[0..]) }
+    .None
+}
+
+pub fn loaded<T>(all: Map<str, Loadable<T>>, key: str) -> Option<view T> from { all } {
+    if all.get_view(key) is .Some(l) && l is .Loaded(v) { .Some(v) } else { .None }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum QueueMode {
+    ToReview
+    Reviewed
+    Mine
+    Done
+}
+
+pub const QUEUE_MODES: [QueueMode; 4] = [.ToReview, .Reviewed, .Mine, .Done]
+
+pub fn QueueMode.title(m: QueueMode) -> str {
+    match m {
+        .ToReview => "To review",
+        .Reviewed => "Reviewed",
+        .Mine => "Mine",
+        .Done => "Done",
+    }
+}
+
+@derive(Eq, Show)
+pub struct Account {
+    pub forge: Forge,
+    pub setting: str = "",
+    pub me: Option<Person> = .None,
+    pub open: Vec<MergeRequest> = [],
+    pub done: Vec<MergeRequest> = [],
+    pub mine: Vec<MergeRequest> = [],
+    pub mine_error: Option<str> = .None,
+    pub error: Option<str> = .None,
+    pub last_refreshed: Option<Date> = .None,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Shelf {
+    Open
+    Done
+    Mine
+}
+
+@derive(Copy, Eq, Show)
+pub struct Place {
+    pub forge: Forge,
+    pub shelf: Shelf,
+    pub index: u64,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Viewed {
+    No
+    Yes
+    Changed
+}
+
+@derive(Eq, Show)
+pub struct Walk {
+    pub ids: Vec<str>,
+    heads: Map<str, str>,
+    pub target: str,
+    pub forge: Forge,
+    pub merged: Vec<str> = [],
+    pub moved_at: Date,
+}
+
+@derive(Eq, Show)
+priv struct Resolving {
+    item: MergeRequest,
+    thread: Discussion,
+    has: bool,
+    want: bool,
+}
+
+@derive(Eq, Show)
+priv struct Settled {
+    id: str,
+    thread: str,
+    resolved: bool,
+}
+
+@derive(Eq, Show)
+pub struct StackRead {
+    pub at: Date,
+    pub parts: Vec<data.stack.Part>,
+}
+
+@derive(Eq, Show)
+pub struct Compared {
+    pub range: data.analysis.Range,
+    pub state: Loadable<data.analysis.Comparison>,
+}
+
+@derive(Eq, Show)
+pub struct JobsPoll {
+    pub id: str,
+    pub due: Option<Date>,
+}
+
+@derive(Eq, Show)
+pub struct Effects {
+    pub badge: Option<u64> = .None,
+    pub notify: Vec<data.inbox.Notice> = [],
+    pub wake_at: Option<Date> = .None,
+}
+
+@derive(Eq, Show)
+pub struct Said {
+    pub text: str,
+    pub undo: Option<Reversal> = .None,
+}
+
+@derive(Eq, Show)
+pub struct Reversal {
+    pub id: str,
+    pub was: Option<data.snooze.Snooze> = .None,
+    pub set: Option<HoldSet> = .None,
+    pub news: Vec<str> = [],
+    pub moved_to: Option<Option<str>> = .None,
+}
+
+@derive(Copy, Eq, Show)
+pub struct HoldSet {
+    pub hold: data.snooze.Hold,
+    pub since: Date,
+}
+
+@derive(Eq, Show)
+pub struct Author {
+    pub person: Person,
+    pub count: u64,
+}
+
+pub struct Store {
+    pub accounts: Vec<Account> = [],
+    pub forge: Forge = .Gitlab,
+    pub all_accounts: bool = false,
+    pub is_loading: bool = false,
+    pub mode: QueueMode = .ToReview,
+    pub filter: str = "",
+    pub author_filter: Option<str> = .None,
+    pub mine_filter: Option<data.mine.Standing> = .None,
+    pub open_stacks: Set<str> = Set.new<str>(),
+    pub review_stacks: Map<RequestKey, StackRead> = Map.new<RequestKey, StackRead>(),
+    pub walks: Vec<Walk> = [],
+    resolving: Vec<Resolving> = [],
+    settled: Vec<Settled> = [],
+    pub selected_id: Option<str> = .None,
+    pub into_view: bool = false,
+    pub windowed: Vec<str> = [],
+    pub tabs: Vec<str> = [],
+    pub last_seen: Map<str, f64> = Map.new<str, f64>(),
+    pub inbox: Vec<data.inbox.Event> = [],
+    pub holds: Map<str, data.snooze.Snooze> = Map.new<str, data.snooze.Snooze>(),
+    pub snoozed_open: bool = false,
+    pub moved_back: Map<str, data.turn.MovedBack> = Map.new<str, data.turn.MovedBack>(),
+    pub waiting_open: bool = false,
+    priv badge_stale: bool = false,
+    priv merged_here: Set<str> = Set.new<str>(),
+    pub seen_before: Map<str, f64> = Map.new<str, f64>(),
+    pub viewed_files: Map<str, Map<str, i64>> = Map.new<str, Map<str, i64>>(),
+    pub commit_marks: Map<str, Map<str, CommitMark>> = Map.new<str, Map<str, CommitMark>>(),
+    pub commits: Map<str, Loadable<CommitSet>> = Map.new<str, Loadable<CommitSet>>(),
+    priv commit_cache: data.commits.Cache = data.commits.Cache.new(),
+    priv commit_crawl: Option<str> = .None,
+    pub crawl: u64 = 0,
+    pub diffs: Map<str, Loadable<Vec<FileDiff>>> = Map.new<str, Loadable<Vec<FileDiff>>>(),
+    pub discussions: Map<str, Loadable<Vec<Discussion>>> = Map.new<str, Loadable<Vec<Discussion>>>(),
+    priv versions: Map<str, u64> = Map.new<str, u64>(),
+    priv last_version: u64 = 0,
+    priv pending_reviews: Set<str> = Set.new<str>(),
+    priv review_notes: Map<str, str> = Map.new<str, str>(),
+    priv verdicts_owed: Set<str> = Set.new<str>(),
+    pub summaries_sent: Set<u64> = Set.new<u64>(),
+    pub diff_refs: Map<str, DiffRefs> = Map.new<str, DiffRefs>(),
+    pub comparison: Option<Compared> = .None,
+    pub compared: Option<data.analysis.Range> = .None,
+    pub scoped_marks: Set<str> = Set.new<str>(),
+    pub viewed_revision: u64 = 0,
+    pub scoped_files: Option<Loadable<Vec<FileDiff>>> = .None,
+    pub expanded_notes: Set<str> = Set.new<str>(),
+    pub busy: Option<str> = .None,
+    pub offline: bool = false,
+    priv fixture: Option<FixtureSend> = .None,
+    priv refreshing: bool = false,
+    priv refresh_again: bool = false,
+    priv slowdowns: data.limits.Slowdowns = data.limits.Slowdowns.new(),
+    priv refresh_gen: u64 = 0,
+    priv overlays: Vec<Overlay> = [],
+    priv outcomes: Map<u64, Outcome> = Map.new<u64, Outcome>(),
+    priv requests: Map<str, u64> = Map.new<str, u64>(),
+    pub finished: Map<u64, bool> = Map.new<u64, bool>(),
+    pub overtaken: Map<u64, str> = Map.new<u64, str>(),
+    priv next_ticket: u64 = 0,
+    pub jobs: Vec<Job> = [],
+    priv said: Vec<Said> = [],
+    pub ci_jobs: Map<str, Loadable<Vec<CiJob>>> = Map.new<str, Loadable<Vec<CiJob>>>(),
+    pub job_logs: Map<str, Loadable<JobLog>> = Map.new<str, Loadable<JobLog>>(),
+    pub open_logs: Set<str> = Set.new<str>(),
+    priv jobs_poll: Option<JobsPoll> = .None,
+    priv polling: Map<str, u64> = Map.new<str, u64>(),
+    pub people: Map<PeopleKey, Loadable<Vec<Person>>> = Map.new<PeopleKey, Loadable<Vec<Person>>>(),
+    pub file_texts: Map<str, Loadable<Vec<str>>> = Map.new<str, Loadable<Vec<str>>>(),
+    pub context_version: u64 = 0,
+    pub fetched_ahead: Map<str, Date> = Map.new<str, Date>(),
+    pub saved: data.cache.Saved = data.cache.Saved {},
+    pub prefs: Prefs = Prefs {},
+    priv unsaved: bool = false,
+    pub zone: time.TimeZone = time.TimeZone.utc(),
+    priv effects: Effects = Effects {},
+    priv personal: Vec<data.inbox.Event> = [],
+    priv landed_any: bool = false,
+}
+
+pub fn Store.new(move prefs: Prefs, move zone: time.TimeZone) -> Store {
+    Store {
+        forge: prefs.active_forge,
+        all_accounts: prefs.all_accounts,
+        tabs: prefs.tabs.clone(),
+        last_seen: prefs.last_seen.clone(),
+        inbox: prefs.inbox.clone(),
+        holds: prefs.snoozed.clone(),
+        moved_back: prefs.moved_back.clone(),
+        viewed_files: prefs.viewed_files.clone(),
+        commit_marks: prefs.commit_marks.clone(),
+        prefs,
+        zone,
+    }
+}
+
+pub fn Store.settings_changed(mut store: Store) { store.unsaved = true }
+
+pub fn Store.save_settings(mut store: Store) {
+    if store.unsaved && !store.offline { store.jobs.push(.SavePrefs(store.prefs.clone())) }
+    store.unsaved = false
+}
+
+pub fn Store.account(store: Store, forge: Forge) -> Option<view Account> from { store } {
+    for i in 0..store.accounts.len() {
+        if store.accounts[i].forge == forge { return .Some(store.accounts[i]) }
+    }
+    .None
+}
+
+priv fn account_slot(mut store: Store, forge: Forge) -> u64 {
+    for i in 0..store.accounts.len() {
+        if store.accounts[i].forge == forge { return i }
+    }
+    store.accounts.push(Account { forge })
+    store.accounts.sort_by { a, b => a.forge.cmp(b.forge) }
+    for i in 0..store.accounts.len() {
+        if store.accounts[i].forge == forge { return i }
+    }
+    0
+}
+
+pub fn Store.set_account(mut store: Store, move account: Account) {
+    let at: u64 = account_slot(mut store, account.forge)
+    store.accounts[at] = account
+}
+
+pub fn Store.at(store: Store, place: Place) -> view MergeRequest from { store } {
+    let slot: u64 = 0
+    for i in 0..store.accounts.len() {
+        if store.accounts[i].forge == place.forge { slot = i }
+    }
+    let a: view Account = store.accounts[slot]
+    if place.shelf == .Mine { return a.mine[place.index] }
+    if place.shelf == .Done { return a.done[place.index] }
+    a.open[place.index]
+}
+
+priv fn push_shelf(store: Store, forge: Forge, shelf: Shelf, mut out: Vec<Place>) {
+    let .Some(a) = store.account(forge) else { return }
+    let n: u64 = match shelf {
+        .Open => a.open.len(),
+        .Done => a.done.len(),
+        .Mine => a.mine.len(),
+    }
+    for index in 0..n { out.push(Place { forge, shelf, index }) }
+}
+
+priv fn shelf_of(store: Store, forge: Forge, shelf: Shelf) -> Vec<Place> {
+    let out: Vec<Place> = []
+    push_shelf(store, forge, shelf, mut out)
+    out
+}
+
+priv fn on_show(store: Store, shelf: Shelf) -> Vec<Place> {
+    let out: Vec<Place> = []
+    for forge in store.viewed_forges() { push_shelf(store, forge, shelf, mut out) }
+    out
+}
+
+pub fn Store.open_view(store: Store) -> Vec<Place> { on_show(store, .Open) }
+
+pub fn Store.done_view(store: Store) -> Vec<Place> { on_show(store, .Done) }
+
+pub fn Store.mine_view(store: Store) -> Vec<Place> { on_show(store, .Mine) }
+
+pub fn Store.open(store: Store) -> Vec<Place> { shelf_of(store, store.forge, .Open) }
+
+pub fn Store.done(store: Store) -> Vec<Place> { shelf_of(store, store.forge, .Done) }
+
+pub fn Store.mine(store: Store) -> Vec<Place> { shelf_of(store, store.forge, .Mine) }
+
+pub fn Store.noun(store: Store) -> str { if store.combined() { "request" } else { store.forge.noun() } }
+
+pub fn Store.combined(store: Store) -> bool { store.all_accounts && store.forges().len() > 1 }
+
+pub fn Store.viewed_forges(store: Store) -> Vec<Forge> { if store.combined() { store.forges() } else { [store.forge] } }
+
+pub fn Store.me(store: Store) -> Option<Person> { store.me_of(store.forge) }
+
+pub fn Store.me_of(store: Store, forge: Forge) -> Option<Person> { if store.account(forge) is .Some(a) { a.me.clone() } else { .None } }
+
+pub fn Store.last_refreshed(store: Store) -> Option<Date> {
+    let oldest: Option<Date> = .None
+    for forge in store.viewed_forges() {
+        if store.account(forge) is .Some(a) && a.last_refreshed is .Some(at) { oldest = .Some(at.min(oldest ?? at)) }
+    }
+    oldest
+}
+
+pub fn Store.error(store: Store) -> Option<str> {
+    if store.forges().is_empty() { return .Some("Turn on GitLab or GitHub in Settings.") }
+    let first: Option<str> = .None
+    for forge in store.viewed_forges() {
+        let .Some(a) = store.account(forge) else { return .None }
+        let .Some(e) = a.error else { return .None }
+        if first is .None { first = .Some(e.clone()) }
+    }
+    first
+}
+
+pub fn Store.is_offline(store: Store, forge: Forge) -> bool { if store.account(forge) is .Some(a) { a.error is .Some(_) } else { false } }
+
+pub fn Store.forges(store: Store) -> Vec<Forge> { store.prefs.enabled_forges() }
+
+pub fn Store.waiting_count(store: Store, forge: Forge) -> u64 {
+    let .Some(a) = store.account(forge) else { return 0 }
+    let n: u64 = 0
+    for m in a.open {
+        if store.turn_of(m).to_review() && (store.prefs.show_drafts || !m.draft) && !store.is_held(m) { n += 1 }
+    }
+    n
+}
+
+pub fn Store.switch_forge(mut store: Store, forge: Forge, now: Date) {
+    let was_combined: bool = store.all_accounts
+    store.all_accounts = false
+    if was_combined { save_all_accounts(mut store) }
+    if forge == store.forge && !was_combined { return }
+    if forge != store.forge { set_forge(mut store, forge) }
+    if store.selected() is .Some(s) && s.forge == forge { return }
+    let next: Option<str> = first_of(store, forge, now)
+    store.select(next, now)
+}
+
+pub fn Store.set_all_accounts(mut store: Store, on: bool, now: Date) {
+    if on == store.all_accounts || (on && store.forges().len() < 2) { return }
+    store.all_accounts = on
+    store.author_filter = .None
+    save_all_accounts(mut store)
+    if !on && store.selected() is .Some(s) && s.forge != store.forge {
+        let next: Option<str> = first_of(store, store.forge, now)
+        store.select(next, now)
+    }
+}
+
+priv fn first_of(store: Store, forge: Forge, now: Date) -> Option<str> {
+    for place in store.tab_items() {
+        if place.forge == forge { return .Some(store.at(place).id.clone()) }
+    }
+    let rows: Vec<Place> = store.visible_items(now)
+    if rows.is_empty() { .None } else { .Some(store.at(rows[0]).id.clone()) }
+}
+
+priv fn save_all_accounts(mut store: Store) {
+    if store.offline { return }
+    store.prefs.all_accounts = store.all_accounts
+    store.unsaved = true
+}
+
+priv fn set_forge(mut store: Store, forge: Forge) {
+    store.forge = forge
+    if !store.offline {
+        store.prefs.active_forge = forge
+        store.unsaved = true
+    }
+    store.author_filter = .None
+}
+
+priv fn every_item(store: Store) -> Vec<Place> {
+    let out: Vec<Place> = []
+    for i in 0..store.accounts.len() {
+        let forge: Forge = store.accounts[i].forge
+        push_shelf(store, forge, .Open, mut out)
+        push_shelf(store, forge, .Done, mut out)
+        push_shelf(store, forge, .Mine, mut out)
+    }
+    out
+}
+
+priv fn live_ids(store: Store) -> Set<str> {
+    let live = Set.new<str>()
+    for a in store.accounts {
+        for m in a.open { let _ = live.insert(m.id.clone()) }
+        for m in a.done { let _ = live.insert(m.id.clone()) }
+        for m in a.mine { let _ = live.insert(m.id.clone()) }
+    }
+    live
+}
+
+pub fn Store.every_id(store: Store) -> Vec<str> {
+    let ids: Vec<str> = []
+    for place in every_item(store) {
+        let m: view MergeRequest = store.at(place)
+        if !ids.contains(m.id) { ids.push(m.id.clone()) }
+    }
+    ids
+}
+
+priv fn index_in(list: [MergeRequest], id: str) -> Option<u64> {
+    for i in 0..list.len() {
+        if list[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Store.find(store: Store, id: str) -> Option<Place> {
+    for a in store.accounts {
+        if index_in(a.open, id) is .Some(index) { return .Some(Place { forge: a.forge, shelf: .Open, index }) }
+        if index_in(a.done, id) is .Some(index) { return .Some(Place { forge: a.forge, shelf: .Done, index }) }
+        if index_in(a.mine, id) is .Some(index) { return .Some(Place { forge: a.forge, shelf: .Mine, index }) }
+    }
+    .None
+}
+
+pub fn Store.item(store: Store, id: str) -> Option<view MergeRequest> from { store } { if store.find(id) is .Some(place) { .Some(store.at(place)) } else { .None } }
+
+pub fn Store.selected(store: Store) -> Option<view MergeRequest> { if store.selected_id is .Some(id) { store.item(id) } else { .None } }
+
+pub fn Store.is_selected(store: Store, id: str) -> bool { if store.selected_id is .Some(s) { s == id } else { false } }
+
+pub fn Store.comparison_range(store: Store, id: str) -> Option<data.analysis.Range> {
+    let .Some(refs) = store.diff_refs.get_view(id) else { return .None }
+    let .Some(item) = store.item(id) else { return .None }
+    let from: str = store.prefs.review_checkpoints.lookup(item.web_url) ?? refs.base_sha.clone()
+    .Some(data.analysis.Range { id: id.clone(), from, to: refs.head_sha.clone() })
+}
+
+pub fn Store.scoped(store: Store, id: str) -> bool {
+    let .Some(range) = store.compared else { return false }
+    if range.id != id || store.scoped_files is .None { return false }
+    let .Some(refs) = store.diff_refs.get_view(id) else { return false }
+    let .Some(m) = store.item(id) else { return false }
+    refs.head_sha == range.to
+        && m.is_open()
+        && !store.is_mine(m)
+        && store.prefs.experimental_guided_review
+        && !store.prefs.commits_mode
+        && store.prefs.review_checkpoints.lookup(m.web_url) == .Some(range.from.clone())
+}
+
+pub fn Store.review_files(store: Store, id: str) -> Option<view Loadable<Vec<FileDiff>>> from { store } {
+    if store.scoped(id) && store.scoped_files is .Some(files) { return .Some(files) }
+    store.diffs.get_view(id)
+}
+
+pub fn Store.compare(mut store: Store, scoped: bool) {
+    let .Some(item) = store.selected() else { return }
+    let project: str = item.project_path.clone()
+    let .Some(range) = store.comparison_range(item.id) else { return }
+    if !store.prefs.experimental_guided_review { return }
+    store.compared = if scoped { .Some(range.clone()) } else { .None }
+    if store.comparison is .Some(c) && c.range == range && (c.state is .Loaded(_) | .Loading) { return }
+    if store.offline {
+        store.compared = .None
+        return
+    }
+    store.expanded_notes.clear()
+    store.scoped_files = .None
+    store.scoped_marks.clear()
+    store.comparison = .Some(Compared { range: range.clone(), state: .Loading })
+    let saved: Option<str> = store.prefs.checkouts.lookup(project)
+    store.jobs.push(.Compare { range, project, saved })
+}
+
+pub fn Store.show(mut store: Store, move message: str) { store.said.push(Said { text: message }) }
+
+pub fn Store.take_said(mut store: Store) -> Vec<Said> { std.mem.replace(mut store.said, []) }
+
+priv fn new_ticket(mut store: Store) -> u64 {
+    store.next_ticket += 1
+    store.next_ticket
+}
+
+priv fn finished_ticket(mut store: Store, ok: bool) -> u64 {
+    let ticket: u64 = new_ticket(mut store)
+    store.finished.insert(ticket, ok)
+    ticket
+}
+
+priv fn start_request(mut store: Store, key: str) -> u64 {
+    let n: u64 = (store.requests.lookup(key) ?? 0) + 1
+    store.requests.insert(key.clone(), n)
+    n
+}
+
+priv fn is_wanted(store: Store, key: str, request: u64) -> bool { store.requests.lookup(key) == .Some(request) }
+
+priv fn diffs_key(id: str) -> str { "diffs $id" }
+
+priv fn threads_key(id: str) -> str { "threads $id" }
+
+@derive(Copy)
+pub struct Whole { priv list: [FileDiff] }
+
+pub fn Whole.len(w: Whole) -> u64 { w.list.len() }
+
+pub fn Whole.is_empty(w: Whole) -> bool { w.list.is_empty() }
+
+pub fn Whole.named(w: Whole, id: str) -> Option<view FileDiff> from { w } {
+    for i in 0..w.list.len() { if w.list[i].id() == id { return .Some(w.list[i]) } }
+    .None
+}
+
+pub fn Store.files(store: Store, id: str) -> Option<Whole> from { store } {
+    if store.all_files(id) is .Some(list) { .Some(Whole { list }) } else { .None }
+}
+
+pub fn Store.all_files(store: Store, id: str) -> Option<[FileDiff]> from { store } {
+    if store.diffs.get_view(id) is .Some(l) { return listed(l) }
+    .None
+}
+
+pub fn Store.threads(store: Store, id: str) -> Option<[Discussion]> from { store } {
+    if store.discussions.get_view(id) is .Some(l) { return listed(l) }
+    .None
+}
+
+pub fn Store.files_version(store: Store, id: str) -> u64 { store.versions.lookup(if store.scoped(id) { "scoped" } else { diffs_key(id) }) ?? 0 }
+
+pub fn Store.threads_version(store: Store, id: str) -> u64 { store.versions.lookup(threads_key(id)) ?? 0 }
+
+priv fn new_version(mut store: Store, move key: str) {
+    store.last_version += 1
+    store.versions.insert(key, store.last_version)
+}
+
+/// A request's files as a load has just read them, for what stands in for a fetch.
+pub fn Store.put_diffs(mut store: Store, id: str, move files: Vec<FileDiff>) { put_files(mut store, id, .Loaded(files)) }
+
+/// A comparison's files as a load has just read them, for what stands in for a fetch.
+pub fn Store.put_scoped(mut store: Store, move files: Vec<FileDiff>) {
+    store.scoped_files = .Some(.Loaded(files))
+    new_version(mut store, "scoped")
+}
+
+priv fn put_files(mut store: Store, id: str, move files: Loadable<Vec<FileDiff>>) {
+    store.diffs.insert(id.clone(), files)
+    new_version(mut store, diffs_key(id))
+}
+
+priv fn put_threads(mut store: Store, id: str, move threads: Loadable<Vec<Discussion>>) {
+    store.discussions.insert(id.clone(), threads)
+    new_version(mut store, threads_key(id))
+}
+
+priv fn change_threads(mut store: Store, id: str, change: |mut Vec<Discussion>| -> ()) -> bool {
+    let .Some(at) = store.discussions.index_of_opt(id) else { return false }
+    let changed: bool = false
+    let all = store.discussions.values_view_mut()
+    match move std.mem.replace(mut all[at], .Idle) {
+        .Loaded(threads) => {
+            change(mut threads)
+            all[at] = .Loaded(threads)
+            changed = true
+        },
+        other => { all[at] = other },
+    }
+    if changed { new_version(mut store, threads_key(id)) }
+    changed
+}
+
+pub fn Store.load_fixture(mut store: Store, move accounts: Vec<Account>, move diffs: Map<str, Vec<FileDiff>>, move threads: Map<str, Vec<Discussion>>) {
+    store.offline = true
+    store.accounts = accounts
+    store.review_stacks.clear()
+    store.pending_reviews.clear()
+    store.diffs = Map.new<str, Loadable<Vec<FileDiff>>>()
+    store.discussions = Map.new<str, Loadable<Vec<Discussion>>>()
+    for id in diffs.keys() { put_files(mut store, id, .Loaded(diffs.lookup(id) ?? [])) }
+    for id in threads.keys() { put_threads(mut store, id, .Loaded(threads.lookup(id) ?? [])) }
+}
+
+priv fn drop_at<T>(mut list: Vec<T>, at: u64) {
+    let _ = try { list.remove(at)? } catch { std.NotFound {} => return }
+}
+
+priv fn put_at<T>(mut list: Vec<T>, at: u64, move item: T) {
+    list.insert(std.num.min(at, list.len()), item) catch { std.NotFound {} => return }
+}

@@ -1,0 +1,464 @@
+namespace data.read_only
+
+priv const GH: data.Tool = data.Tool { forge: .Github }
+priv const GLAB: data.Tool = data.Tool { forge: .Gitlab }
+
+priv struct Sent { tool: data.Tool, args: Vec<str>, body: bool }
+
+priv layer Watched(log: std.sync.Shared<std.sync.Mutex<Vec<Sent>>>, held: bool): data.Cli {
+    fn run(tool: data.Tool, args: Vec<str>, input: Option<Vec<u8>>, cap: u64) -> Option<Vec<u8>> fails { data.Failed } {
+        if held && !allows(tool, args, input) { fail data.Failed.new(REFUSED.clone()) }
+        let sent = Sent { tool: tool.clone(), args: args.clone(), body: input.is_some() }
+        std.sync.Shared.with_mutex(log, { l => l.push(sent) })
+        .Some(std.bytes.of_str(answer(std.text.join(args, " "))))
+    }
+    fn executable(tool: data.Tool) -> str fails { data.Failed } { tool.name() }
+    fn host(tool: data.Tool) -> str { "" }
+    fn slowed_down(tool: data.Tool, hit: data.limits.Hit) -> str { "" }
+    fn lacks(tool: data.Tool, field: str) -> bool { false }
+    fn learn_lacking(tool: data.Tool, field: str) {}
+}
+
+priv const ANSWERS: [(str, str); 24] = [
+    ("reviews(states: PENDING", r#"{"data":{"node":{"reviews":{"nodes":[{"id":"PRR_1","commit":{"oid":"abc"}}]}}}}"#),
+    ("addPullRequestReviewThreadReply", r#"{"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"C_9","fullDatabaseId":"9"}}}}"#),
+    ("user(username:", r#"{"data":{"user":{"id":"gid://gitlab/User/9"}}}"#),
+    ("reviewThreads", r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}"#),
+    ("currentUser", r#"{"data":{"currentUser":{"id":"gid://gitlab/User/1","username":"me","name":"Me","list":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}"#),
+    ("is:pr archived:false", r#"{"data":{"viewer":{"login":"me","name":"Me"},"search":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}"#),
+    ("graphql", r#"{"data":{}}"#),
+    ("api user", r#"{"login":"me","username":"me","id":1,"name":"Me"}"#),
+    ("reviews?per_page", r#"[{"id":1,"state":"APPROVED","user":{"login":"me"}}]"#),
+    ("draft_notes?", r#"[{"id":7,"note":"Held."}]"#),
+    ("/draft_notes ", r#"{"id":44,"note":"Hm."}"#),
+    ("/check-runs", r#"{"total_count":0,"check_runs":[]}"#),
+    ("/files?", "[]"),
+    ("/commits?", "[]"),
+    ("/diffs?", "[]"),
+    ("/discussions?", "[]"),
+    ("/comments?", "[]"),
+    ("/pipelines?", r#"[{"id":5}]"#),
+    ("/jobs?", "[]"),
+    ("/members/", "[]"),
+    ("pulls?", "[]"),
+    ("merge_requests?", "[]"),
+    ("pulls/7", r#"{"state":"open","base":{"sha":"a"},"head":{"sha":"abc"},"commits":0,"requested_reviewers":[],"requested_teams":[]}"#),
+    ("merge_requests/7", r#"{"state":"opened","diff_refs":{"base_sha":"a","start_sha":"a","head_sha":"abc"},"reviewers":[],"iid":7}"#),
+]
+
+priv fn answer(said: str) -> str {
+    for (marker, body) in ANSWERS { if said.contains(marker) { return body.clone() } }
+    "{}"
+}
+
+priv fn writes(sent: Sent) -> bool {
+    let said = std.text.join(sent.args, " ")
+    sent.body || said.contains("-X ") || said.contains("--method") || said.contains("mutation")
+}
+
+priv const READS: [str; 12] = ["queue", "diffs", "stack_parts", "discussions", "jobs", "review_requests", "description", "find_people", "job_log",
+    "file_at", "file_bytes", "commits"]
+priv const WRITES: [str; 23] = ["approve", "unapprove", "merge", "set_auto_merge", "mark_ready", "retarget", "comment", "comment_on_line",
+    "reply", "set_resolved", "draft_on_line", "edit_draft", "delete_draft", "retry_job", "edit_note", "delete_note", "add_reviewer",
+    "remove_reviewer", "ask_again", "update_branch", "set_open", "edit", "draft_comment"]
+priv const LATE_WRITES: [str; 2] = ["draft_reply", "submit_review"]
+
+test "every action on a forge is known here for a read or a write" {
+    provide { std.sys.SystemFs } {
+        let known: Vec<str> = READS.to_vec()
+        known.append_move(WRITES.to_vec())
+        known.append_move(LATE_WRITES.to_vec())
+        let found: Vec<str> = []
+        for line in std.sys.Fs.read_text("data/forge.blood")?.split("\n") {
+            if !line.starts_with("pub fn Forge.") || !line.contains(" needs {") { continue }
+            let rest = line["pub fn Forge.".len()..].clone()
+            found.push(rest[0..rest.find("(") ?? 0].clone())
+        }
+        let undecided: Vec<str> = found.filter({ name => !known.contains(name) })
+        let gone: Vec<str> = known.filter({ name => !found.contains(name) })
+        assert undecided == []
+        assert gone == []
+    }
+}
+
+priv fn request(forge: data.Forge) -> data.MergeRequest {
+    let sam = data.Reviewer { person: data.Person.new("sam", "Sam"), state: .Unreviewed, approved: false, kind: .Person }
+    data.MergeRequest { forge, iid: "7", project_path: "acme/web", id: "PR_1", head_sha: .Some("abc"), reviewers: [sam], ..data.samples.request("7") }
+}
+
+priv fn act(name: str, forge: data.Forge) needs { data.Asking, data.Crawl } fails { data.Failed, data.Stopped } {
+    let item = request(forge)
+    let file = data.samples.file("src/a.rs")
+    let line = data.DiffLine { kind: .Added, text: "b", new_number: .Some(1) }
+    let refs = data.DiffRefs { base_sha: "a", start_sha: "a", head_sha: "abc" }
+    let place = data.Position { new_path: .Some("src/a.rs"), new_line: .Some(1), head_sha: .Some("abc") }
+    let note = data.Note { id: 9, body: "Hm.", author: data.Person.new("me", "Me"), created_at: data.samples.now(), system: false, resolvable: .Some(true), position: .Some(place), node_id: .Some("C_9") }
+    let held = data.Note { pending: true, ..note.clone() }
+    let thread = data.Discussion { id: if forge == .Github { "rc-90" } else { "90" }, individual_note: false, notes: [note.clone()], node_id: .Some("T_1") }
+    let job = data.CiJob { id: 5, name: "test", stage: "test", status: .Failed, web_url: "", allow_failure: false, retryable: true, has_log: true }
+    let sam = item.reviewers[0].clone()
+    match name {
+        "queue" => { let _ = forge.queue(7)? }
+        "diffs" => { let _ = forge.diffs(item)? }
+        "stack_parts" => for way in [data.stack.Direction.Below, .Above] { let _ = forge.stack_parts(item, way, "a/b c")? }
+        "discussions" => { let _ = forge.discussions(item)? }
+        "jobs" => { let _ = forge.jobs(item)? }
+        "review_requests" => { let _ = forge.review_requests(item)? }
+        "description" => { let _ = forge.description(item)? }
+        "find_people" => for typed in ["", "a b&c=#d"] { let _ = forge.find_people(item, typed)? }
+        "job_log" => { let _ = forge.job_log(item, job)? }
+        "file_at" => for path in ["a.rs", "src/été/a b#c?d&e{owner}:id%.rs"] { let _ = forge.file_at(item, path, "abc")? }
+        "file_bytes" => { let _ = forge.file_bytes(item.tool(), "acme/web", "src/a [1].png", "feature/x y", 1000)? }
+        "commits" => { let _ = forge.commits(item, data.Names.new(), 1)? }
+        "approve" => forge.approve(item, "abc")?
+        "unapprove" => forge.unapprove(item)?
+        "merge" => forge.merge(item, "abc")?
+        "set_auto_merge" => forge.set_auto_merge(item, .Some("abc"))?
+        "mark_ready" => forge.mark_ready(item)?
+        "retarget" => forge.retarget(item, "main")?
+        "comment" => forge.comment(item, "Hm.")?
+        "comment_on_line" => forge.comment_on_line(item, file, line, .None, refs, "Hm.")?
+        "reply" => forge.reply(item, thread, "Hm.")?
+        "set_resolved" => forge.set_resolved(item, thread, true)?
+        "draft_on_line" => forge.draft_on_line(item, file, line, .None, refs, "Hm.")?
+        "edit_draft" => forge.edit_draft(item, held, "Hm.")?
+        "delete_draft" => forge.delete_draft(item, held)?
+        "retry_job" => forge.retry_job(item, job)?
+        "edit_note" => {
+            forge.edit_note(item, thread, note, "Hm.")?
+            for id in ["ic-9", "rv-9"] {
+                forge.edit_note(item, data.Discussion { id: id.clone(), ..thread.clone() }, note, "Hm.")?
+            }
+            forge.edit_note(item, thread, held, "Hm.")?
+        }
+        "delete_note" => forge.delete_note(item, thread, note)?
+        "add_reviewer" => forge.add_reviewer(item, "sam")?
+        "remove_reviewer" => forge.remove_reviewer(item, sam)?
+        "ask_again" => forge.ask_again(item, sam)?
+        "update_branch" => forge.update_branch(item)?
+        "set_open" => forge.set_open(item, false)?
+        "edit" => forge.edit(item, .Some("T"), .Some("D"), .Some(7))?
+        "draft_comment" => forge.draft_comment(item, "Hm.")?
+        "draft_reply" => { let _ = forge.draft_reply(item, thread, "Hm.")? }
+        "submit_review" => for verdict in data.VERDICTS { forge.submit_review(item, verdict, "Hm.", .Some("abc"))? }
+        _ => fail data.Failed.new("no such action")
+    }
+}
+
+priv fn sent_by(name: str, forge: data.Forge, held: bool) -> (Option<str>, Vec<Sent>) {
+    let log: std.sync.Shared<std.sync.Mutex<Vec<Sent>>> = std.sync.Shared.new_mutex([])
+    defer std.sync.Shared.release_mutex(move log)
+    let said: Option<str> = provide { Watched(log, held), std.sys.Clock.Test, std.tasks.Tasks.Deterministic, data.Crawl.Only(1) } {
+        try {
+            act(name, forge)?
+            .None
+        } catch {
+            data.Failed { message } => .Some(message)
+            data.Stopped { error: why, .. } => .Some(why)
+        }
+    }
+    (said, std.sync.Shared.with_mutex(log, { l => l.clone() }))
+}
+
+test "read-only refuses every write and sends every read" {
+    let wrong: Vec<str> = []
+    for forge in [data.Forge.Gitlab, .Github] {
+        for name in READS {
+            let (said, sent) = sent_by(name, forge, true)
+            if said is .Some(message) { wrong.push("$name on ${forge.name()} failed: $message") }
+            if sent.is_empty() || sent.any({ s => writes(s) }) { wrong.push("$name on ${forge.name()} asked nothing, or wrote") }
+        }
+        let names = WRITES.to_vec()
+        names.append_move(LATE_WRITES.to_vec())
+        for name in names {
+            // GitHub has no such thing, and Mrow says so without asking it.
+            if forge == .Github && name == "draft_comment" { continue }
+            let (_, free) = sent_by(name, forge, false)
+            if !free.any({ s => writes(s) }) { wrong.push("$name on ${forge.name()} wrote nothing") }
+            for s in free {
+                let body: Option<Vec<u8>> = if s.body { .Some([]) } else { .None }
+                if allows(s.tool, s.args, body) == writes(s) { wrong.push("$name on ${forge.name()}: ${std.text.join(s.args, " ")}") }
+            }
+            let (said, sent) = sent_by(name, forge, true)
+            if said != .Some(REFUSED.clone()) { wrong.push("$name on ${forge.name()} said $said") }
+            if sent.any({ s => writes(s) }) { wrong.push("$name on ${forge.name()} wrote") }
+        }
+    }
+    assert wrong == []
+}
+
+priv fn rest_read(path: str) -> bool { allows(GH, ["api", path.clone()], .None) }
+priv fn asks(document: str) -> bool { allows(GH, ["api", "graphql", "-f", "query=$document"], .None) }
+
+test "a call in any shape but a read's is refused" {
+    assert rest_read("repos/a/b/pulls/7") && allows(GH, ["api", "--hostname", "git.example.com:8443", "repos/acme/web/pulls/7/files?per_page=100&page=2"], .None)
+    let refused: Vec<Vec<str>> = [
+        [], ["api"], ["repos/a/b/pulls/7"], ["pr", "merge", "7"], ["pr", "view", "7"], ["mr", "approve", "7"], ["auth", "token"], ["alias", "set", "api", "x"],
+        ["--help", "api", "repos/a/b/pulls/7"], ["api", "", "repos/a/b/pulls/7"], ["api", "repos/a/b/pulls/7", "user"], ["api", "--", "repos/a/b/pulls/7"],
+        ["api", "-X", "POST", "repos/a/b/pulls/7"], ["api", "-X", "GET", "repos/a/b/pulls/7"], ["api", "-XPOST", "repos/a/b/pulls/7"], ["api", "-X=POST", "repos/a/b/pulls/7"], ["api", "--method", "PUT", "repos/a/b/pulls/7"],
+        ["api", "--method=DELETE", "repos/a/b/pulls/7"], ["api", "repos/a/b/pulls/7", "-X", "DELETE"], ["api", "-iXPOST", "repos/a/b/pulls/7"], ["api", "-i", "repos/a/b/pulls/7"], ["api", "--paginate", "repos/a/b/pulls/7"],
+        ["api", "--input", "-", "repos/a/b/pulls/7"], ["api", "--input", "/tmp/body", "repos/a/b/pulls/7"], ["api", "--input=/tmp/body", "repos/a/b/pulls/7"],
+        ["api", "-f", "body=x", "repos/a/b/pulls/7"], ["api", "-fbody=x", "repos/a/b/pulls/7"], ["api", "-F", "id=1", "repos/a/b/pulls/7"], ["api", "--field", "a=1", "repos/a/b/pulls/7"],
+        ["api", "--raw-field", "a=1", "repos/a/b/pulls/7"], ["api", "--raw-field=a=1", "repos/a/b/pulls/7"], ["api", "--form", "a=1", "repos/a/b/pulls/7"],
+        ["api", "-H", "X-HTTP-Method-Override: DELETE", "repos/a/b/pulls/7"], ["api", "-HX-HTTP-Method-Override: PUT", "repos/a/b/pulls/7"],
+        ["api", "-H", "Accept: application/vnd.github.raw\r\nX-HTTP-Method-Override: PUT", "repos/a/b/pulls/7"], ["api", "-H", "Content-Type: application/json", "repos/a/b/pulls/7"],
+        ["api", "--hostname", "-XPOST", "repos/a/b/pulls/7"], ["api", "--hostname=evil.example", "repos/a/b/pulls/7"], ["api", "--hostname", "a/b", "repos/a/b/pulls/7"], ["api", "--hostname", "", "repos/a/b/pulls/7"],
+        ["api", "--hostname"], ["api", "repos/a/b/pulls/7", "-X"], ["api", "repos/a/b/pulls/7", "-H"], ["api", "--jq", ".", "repos/a/b/pulls/7"], ["api", "-p", "x", "repos/a/b/pulls/7"],
+        ["api", "https://api.github.com/repos/acme/web/pulls/7"], ["api", "/repos/acme/web/pulls/7"], ["api", "repos/acme/web/pulls/7/merge"], ["api", "repos/acme/web/pulls/7/../7/merge"], ["api", "repos/acme/web/pulls/7/%2e%2E/merge"],
+        ["api", "repos/acme/web/pulls/7/"], ["api", "repos/{owner}/{repo}/pulls/7"], ["api", "repos/:owner/web/pulls"], ["api", "repos/acme/web/pulls/x"], ["api", "repos/acme/web/pulls/7#x"],
+        ["api", "repos/acme/web/pulls/7\n"], ["api", "repos/acme/web/pulls/7 files"], ["api", "repos/acme//pulls"], ["api", "?"], ["api", "graphql"], ["api", "graphql?x", "-f", "query={a}"],
+        ["api", "/graphql", "-f", "query={a}"], ["api", "graphql", "-F", "query={a}"], ["api", "graphql", "-F", "query=@/tmp/q"],
+        ["api", "graphql", "-f", "query={a}", "-f", "query=mutation{b}"], ["api", "graphql", "-f", "query=mutation{b}", "-f", "query={a}"],
+        ["api", "graphql", "-f", "query={a}", "-f", "query[]=mutation{b}"], ["api", "graphql", "-f", "query={a}", "-F", "n=@/tmp/q"], ["api", "graphql", "-f", "query={a}", "-F", "n=true"], ["api", "graphql", "-f", "query={a}", "-F", "query=5"],
+        ["api", "projects/1/merge_requests/1?_method=DELETE"], ["api", "repos/a/b/pulls/7?per_page=1&_method=PUT"], ["api", "repos/a/b/pulls?per_page"], ["api", "repos/a/b/pulls?"], ["api", "repos/a/b/pulls?per_page=1&"],
+        ["api", "repos/a/b/pulls?per%5Fpage=1"], ["api", "repos/a/b/pulls?page=1;_method=PUT"], ["api", "repos/a/b/contents/x#y"], ["api", "repos/a/b/contents/../pulls/7/merge"],
+        ["api", "graphql", "-f", "query={a}", "-f", "=x"], ["api", "graphql", "-f", "query={a}", "-f", "x"], ["api", "graphql", "-f", "n=1"],
+        ["api", "graphql", "-f", "query={a}", "repos/a/b/pulls/7"],
+    ]
+    let through: Vec<Vec<str>> = refused.filter({ args => allows(GH, args, .None) || allows(GLAB, args, .None) })
+    assert through == []
+    assert !allows(GH, ["api", "repos/a/b/pulls/7"], .Some([])) && !allows(GH, ["api", "graphql", "-f", "query={a}"], .Some([]))
+    // Each forge has its own paths.
+    assert !allows(GLAB, ["api", "repos/a/b/pulls/7"], .None) && !rest_read("projects/a%2Fb/merge_requests/7")
+    assert allows(GLAB, ["api", "projects/a%2Fb/merge_requests/7"], .None)
+}
+
+test "a graphql document is sent only when all of it is queries" {
+    for document in ["{ a }", "query { a }", "query($$a: [ID!]! = [\"}\"]) { a(b: $$a) { c } }", " \n\tquery Q { ...F } fragment F on T { a }",
+                     "query A { a } query B { b }", "{ a(b: \"mutation { x }\") }", "{ a(b: \"\"\"x \\\"\"\" } mutation { y } \"\"\") }", "{ mutation }", "{ a(b: \"\\\"\") }", "{ a(b: \"\") }",
+                     "query mutation { a }", "{ a(b: \"é\") }", "query @d { a }", "query Q($$a: Int = 1) @d(b: 2) @e { a }", "query Q @d(b: 1) { a }", "query($$a: Int) @d { ...F } fragment F on T @d(b: 1) @e { a }"] {
+        assert asks(document)
+    }
+    let refused: Vec<str> = ["", " ", "mutation { a }", "mutation($$a: ID!) { a }", "\n  mutation{a}", "subscription { a }", "Mutation { a }", "fragment F on T { a }",
+        "{ a } mutation { b }", "{a}mutation{b}", "query { a } , mutation { b }", "fragment F on T { a } mutation { b }", "query A { a } mutation B { b } query C { c }",
+        "# { a }\nmutation { b }", "{ a } # x\rmutation { b }", "{ a(b: \"#\") } mutation { b }", "{ a(b: \"\\\\\") } mutation { b(c: \"\") }",
+        "{ a(b: \"\"\"\\\\\"\"\") } mutation { b(c: \"\"\"\"\"\") }", "{ a(b: \"\") } mutation { b(c: \"\") }", "{ a(b: \"\"\"\"\"\") } mutation { b }",
+        "{ a(b: \"x\n\") } mutation { b(c: \"\") }", "\u{feff}mutation { a }", "\u{a0}{ a }", "{ a", "{ a }}", "{ a(} mutation { b })", "query Q", "query Q mutation { a }}",
+        "extend type T { a }", "type T { a }", "schema { mutation: M }", "\"x\" mutation { a }", "\"\"\"{ a }\"\"\" mutation { b }", "@d mutation { a }", "a", "query { a } b", "{ a } \"x\"", "query \"x\" { a }", "{ é }",
+        // One definition each, and no server takes them: nothing but a name, variables, directives or `on T` stands before a body.
+        "query()mutation{b}", "query($$a:Int)mutation{b}", "query Q mutation { b }", "query @d mutation { b }", "query @d(a: 1) mutation { b }", "query($$a: Int) Q { a }", "query(a: 1)(b: 1) { a }", "query @ { a }", "query @(a: 1) { b }",
+        "query [a] { a }", "query $$a { a }", "query: Q { a }", "query = { a }", "{ a } fragment F { b }", "{ a } fragment { b }", "{ a } fragment on on T { b }", "{ a } fragment F on { b }", "{ a } fragment F on T mutation { b }", "{ a } fragment F on T(a: 1) { b }", "{ a } fragment F(a: 1) on T { b }"]
+    let through: Vec<str> = refused.filter({ d => asks(d) })
+    assert through == []
+}
+
+priv const WORDS: [str; 44] = ["api", "api", "graphql", "graphql", "user", "repos/a/b/pulls/7", "repos/a/b/pulls/7", "repos/a/b/pulls/7/merge",
+    "projects/a%2Fb/merge_requests/7", "projects/a%2Fb/merge_requests/7/merge", "--hostname", "git.example.com", "-H", "-H",
+    "Accept: application/vnd.github.raw", "Accept: application/vnd.github.raw", "X-HTTP-Method-Override: PUT", "-X", "POST", "GET", "--method", "--method=POST", "-XPUT",
+    "-f", "-f", "-f", "-F", "-F", "-fa=1", "--field", "--raw-field=a=1", "--input", "-", "--input=x", "a=1", "n=@x", "query={ a }", "query={ a }",
+    "query=query($$n: Int) { a }", "query=mutation { a }", "query={ a } mutation { b }", "query[]=x", "--paginate", "-i"]
+
+/// Whether these words would write, read as gh and glab read them: a flag's value is the rest of
+/// its word or the next one, a field or a body makes a POST, and a method is what was last said.
+priv fn would_write(args: [str], body: bool) -> bool {
+    if args.is_empty() || args[0] != "api" { return true }
+    let method: Option<str> = .None
+    let posts = body
+    let paths: Vec<str> = []
+    let query: str = ""
+    let i: u64 = 1
+    while i < args.len() {
+        let word = args[i].clone()
+        i += 1
+        if !word.starts_with("-") || word == "-" {
+            paths.push(word)
+            continue
+        }
+        if word == "--paginate" || word == "-i" { continue }
+        let flag: str = word[0..if word.starts_with("--") { word.find("=") ?? word.len() } else { std.num.min(2u64, word.len()) }].clone()
+        let rest: str = word[flag.len()..].clone()
+        let value: Option<str> = if rest.is_empty() { .None } else if word.starts_with("--") { .Some(rest[1..].clone()) } else { .Some(rest) }
+        let said = if value is .Some(v) { v } else {
+            if i == args.len() { return true }
+            i += 1
+            args[i - 1].clone()
+        }
+        match flag {
+            "-X" | "--method" => method = .Some(said)
+            "-H" => if said.contains("Override") { return true }
+            "--input" => posts = true
+            "-f" | "-F" | "--field" | "--raw-field" => {
+                posts = true
+                if said.starts_with("query") { query = "$query ${said["query".len()..]}" }
+            }
+            _ => {}
+        }
+    }
+    if paths.contains("graphql") { return query.contains("mutation") || !query.contains("{") || method is .Some(_) }
+    (method ?? (if posts { "POST" } else { "GET" })) != "GET"
+}
+
+test "no words made up at random write" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let sent: u64 = 0
+    for _ in 0..3000 {
+        let args: Vec<str> = if t.pick(8) == 0 { [] } else { ["api"] }
+        for _ in 0..t.pick(8) { args.push(WORDS[t.pick(WORDS.len())].clone()) }
+        let input: Option<Vec<u8>> = if t.pick(10) == 0 { .Some([]) } else { .None }
+        for tool in [GH, GLAB] {
+            if !allows(tool, args, input) { continue }
+            sent += 1
+            assert !would_write(args, input.is_some())
+        }
+    }
+    assert sent > 0
+}
+
+priv const PIECES: [str; 25] = ["query", "query", "mutation", "subscription", "fragment", "F on T", " ", "\n", ",", "{", "{", "}", "}", "(", ")", "[", "]", "a", "b: ",
+    "\"", "\"\"\"", "\\", "#", "$$n", "{ a }"]
+
+priv fn without_strings(document: str) -> Option<str> {
+    let out: str = ""
+    let rest = document.clone()
+    while !rest.is_empty() {
+        if rest.starts_with("\"\"\"") {
+            rest = rest[3..].clone()
+            while !rest.starts_with("\"\"\"") {
+                if rest.is_empty() { return .None }
+                rest = rest[(if rest.starts_with("\\\"\"\"") { 4u64 } else { 1 })..].clone()
+            }
+            rest = rest[3..].clone()
+        } else if rest.starts_with("\"") {
+            rest = rest[1..].clone()
+            while !rest.starts_with("\"") {
+                if rest.len() < 2 || rest.starts_with("\n") { return .None }
+                rest = rest[(if rest.starts_with("\\") { 2u64 } else { 1 })..].clone()
+            }
+            rest = rest[1..].clone()
+        } else {
+            out.push(rest[0..1])
+            rest = rest[1..].clone()
+        }
+    }
+    .Some(out)
+}
+
+test "no document made up at random hides a mutation" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let sent: u64 = 0
+    for _ in 0..3000 {
+        let document: str = ["", "{ a }", "query { a(b: ", "{ a(b: \""][t.pick(4)].clone()
+        for _ in 0..t.pick(9) { document.push(PIECES[t.pick(PIECES.len())]) }
+        document.push(["", " mutation { b }", "}", "\") }"][t.pick(4)])
+        if !asks(document) { continue }
+        sent += 1
+        let .Some(bare) = without_strings(document) else {
+            assert false
+            continue
+        }
+        // What stands before each body is nothing, `query`, its name and its variables, or `fragment F on T`.
+        let depth: i64 = 0
+        let before: str = ""
+        for i in 0..bare.len() {
+            let c = bare[i..i + 1].clone()
+            if "{([".contains(c) {
+                if depth == 0 { before.push(if c == "{" { " " } else { " $c " }) }
+                depth += 1
+            }
+            else if "})]".contains(c) { depth -= 1 }
+            else if depth == 0 { before.push(if ",\n$$:".contains(c) { " " } else { c }) }
+            if c == "}" && depth == 0 {
+                let words: Vec<str> = before.split(" ").filter({ w => !w.is_empty() })
+                if !words.is_empty() {
+                    let called = words.len() > 1 && words[1] != "("
+                    let most: u64 = if called { 3 } else { 2 }
+                    assert words[0] == "query" && words.len() <= most && !words.contains("[") && (words.len() < most || words[most - 1] == "(")
+                        || words[0] == "fragment" && words.len() == 4 && called && words[2] == "on" && words[3] != "("
+                }
+                before = ""
+            }
+        }
+        assert depth == 0 && data.trim(before).is_empty() && !bare.contains("#")
+    }
+    assert sent > 0
+}
+
+priv const STARTS: [(str, u64); 8] = [("data/analysis.blood", 1), ("data/cli.blood", 2), ("data/images.blood", 1), ("data/prefs.blood", 1), ("data/update.blood", 2),
+    ("ask/agents.blood", 4), ("ask/workspace/git.blood", 1), ("app/platform.blood", 1)]
+
+priv fn starts(dir: str, mut found: Vec<(str, u64)>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for e in std.sys.Fs.list(dir)? {
+        let path: str = "$dir/${e.name}"
+        if e.kind == .Dir { starts(path, mut found)? }
+        if !e.name.ends_with(".blood") || e.name.ends_with("_tests.blood") { continue }
+        let n = std.sys.Fs.read_text(path)?.split("std.sys.command(").len() - 1
+        if n > 0 { found.push((path, n)) }
+    }
+}
+
+test "no program is started from anywhere new" {
+    provide { std.sys.SystemFs } {
+        let found: Vec<(str, u64)> = []
+        for dir in ["data", "ask", "app"] { starts(dir, mut found)? }
+        for place in found { assert STARTS.to_vec().contains(place) }
+        assert found.len() == STARTS.len()
+    }
+}
+
+test "what's refused never reaches the tool" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
+        std.sys.Fs.write("$dir/gh", std.bytes.of_str("#!/bin/sh\necho \"$*\" >> $dir/log\nprintf '[]'\n"))?
+        let _ = std.sys.Process.run(std.sys.Command { args: ["755", "$dir/gh"], ..std.sys.command("/bin/chmod") })?
+        let memory = std.sync.Shared.new_mutex(data.cli.Memory.new())
+        defer std.sync.Shared.release_mutex(move memory)
+        let around = data.cli.Around { env: ["PATH=/usr/bin:/bin"], dirs: [], shell: "/bin/sh", zone: time.TimeZone.utc(), read_only: true }
+        provide { std.tasks.Tasks.Deterministic, data.Cli.Live(data.Tools { gh_path: "$dir/gh", glab_path: "$dir/gh" }, around, memory) } {
+            let item = request(.Github)
+            assert data.cli.api(GH, ["repos/a/b/pulls"], .None)?.len() == 2
+            assert (try item.forge.comment(item, "Hm.")) is .Err(e) && e.message == REFUSED
+            assert (try data.cli.api_up_to(GH, ["-X", "DELETE", "repos/a/b/pulls/7"], 10)) is .Err(e) && e.message == REFUSED
+        }
+        assert std.sys.Fs.read_text("$dir/log")? == "api repos/a/b/pulls\n"
+    }
+}
+
+priv fn says(vars: Vec<(str, str)>) -> bool fails { std.Malformed } { provide { std.sys.Env.Fixed(std.sys.EnvMap.from(vars)?) } { on() } }
+
+test "anything but 0 in the environment turns it on" {
+    assert !says([])? && !says([("MROW_READ_ONLY", "")])? && !says([("MROW_READ_ONLY", " 0 ")])? && !says([("MROW_UPDATES", "1")])?
+    for value in ["1", "true", "yes", "false", "00"] { assert says([("MROW_READ_ONLY", value.clone())])? }
+    assert says([("mrow_read_only", "1")])? && says([("MROW_READONLY", "1")])?
+}
+
+priv fn git_in(path: str) -> Vec<Vec<str>> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let found: Vec<Vec<str>> = []
+    for line in std.sys.Fs.read_text(path)?.split("\n") {
+        for call in ["git(", "run(dir, "] {
+            let parts = line.split(call)
+            for i in 1..parts.len() {
+                let from = parts[i].find("[\"") ?? continue
+                if from > 16 { continue }
+                let rest = parts[i][from + 1..].clone()
+                let words = rest[0..rest.find("]") ?? 0].clone().split(", ")
+                found.push(words.map { w => if w.starts_with("\"") { w.replace("\"", "") } else { "main" } })
+            }
+        }
+    }
+    found
+}
+
+test "every git command mrow has is one it looks with or one that's refused" {
+    provide { std.sys.SystemFs } {
+        let all = git_in("data/analysis.blood")?
+        all.append_move(git_in("ask/workspace/git.blood")?)
+        assert all.len() >= 15
+        let refused: Vec<str> = []
+        for args in all { if !allows_git(args) { refused.push(std.text.join(args, " ")) } }
+        refused.sort()
+        assert refused == ["checkout --quiet --detach main", "fetch --quiet main +refs/heads/$$branch:$$tip", "worktree add --quiet --detach main main", "worktree prune"]
+    }
+}
+
+test "git does nothing in any other words" {
+    let refused: Vec<Vec<str>> = [[], ["push"], ["fetch", "origin"], ["-C", "/x", "push"], ["-c", "a=b", "status", "--porcelain"], ["worktree"], ["worktree", "add", "x"],
+        ["remote"], ["remote", "add", "a", "b"], ["remote", "-v", "update"], ["config", "a.b", "c"], ["config", "--get", "user.name"], ["commit"], ["pull"], ["ls-remote"], ["send-pack"],
+        ["symbolic-ref", "HEAD", "refs/heads/x"], ["symbolic-ref", "--quiet", "--short", "HEAD", "refs/heads/x"], ["diff", "--output=/tmp/x"], ["diff", "--ext-diff"], ["worktree", "list", "x"],
+        ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--submodule=short", "--unified=3", "--output=/tmp/x", "main", "--"],
+        ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--submodule=short", "--unified=3", "main", "--ext-diff", "--"],
+        ["rev-parse", "--verify", "--quiet", "--exec-path=/tmp"], ["rev-parse", "--verify", "--quiet", ""], ["merge-base", "--is-ancestor", "main"], ["cat-file", "--batch"], ["status"]]
+    let through: Vec<Vec<str>> = refused.filter({ args => allows_git(args) })
+    assert through == []
+}

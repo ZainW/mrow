@@ -1,0 +1,341 @@
+namespace mrow.mine
+
+@derive(Copy)
+pub enum Act {
+    Ask(mrow.Confirm)
+    Never
+    Merge
+    MergeStack
+    StopWalk
+    Threads
+    Below
+    BelowInItsList
+    Retry
+    Pipeline
+    AutoMerge(bool)
+    Ready
+    Part(u64)
+    Jobs
+}
+
+pub struct Step {
+    pub key: str
+    pub button: kit.ActionButton
+    pub msg: mrow.Msg
+    pub tip: str = ""
+}
+
+pub fn act(mut app: mrow.App, mut fx: mrow.Fx, id: u64, what: Act) {
+    let .Some(found) = app.store.selected() else { return }
+    if mrow.sidebar.hash(found.id) != id { return }
+    let item = found.to_owned()
+    let now = app.wall
+    let idle = app.store.busy.is_none()
+    match what {
+        .Ask(how) => app.confirm = .Some((item.id.clone(), how))
+        .Never => app.confirm = .None
+        .Merge if idle => { app.confirm = .None; app.store.merge_here(item, now) }
+        .MergeStack if idle => { app.confirm = .None; app.store.merge_stack(item, now) }
+        .StopWalk if idle => app.store.stop_walk(item.id)
+        .AutoMerge(on) if idle => app.store.set_auto_merge(item, on)
+        .Ready if idle => app.store.mark_ready(item, .None)
+        .Merge | .MergeStack | .StopWalk | .AutoMerge(_) | .Ready => {}
+        .Threads => mrow.detail.destination.thread(mut app, mut fx, .None)
+        .Below => if neighbours(app, item).0 is .Some(p) { visit(mut app, app.store.at(p).id.clone()) }
+        .BelowInItsList => if neighbours(app, item).0 is .Some(p) {
+            let below = app.store.at(p).id.clone()
+            let _ = app.store.open_request(below, now)
+        }
+        .Retry => if app.store.failed_job(item) is .Some(job) {
+            let again = job.to_owned()
+            app.store.retry_job(item, again)
+        }
+        .Pipeline => fx.push(.Link(pipeline_url(item)))
+        .Jobs => {
+            if mrow.pipeline.shows(app, item) { mrow.detail.destination.pipeline(mut app, mut fx, item.failed_job) }
+            else { fx.push(.Link(pipeline_url(item))) }
+        }
+        .Part(part) => {
+            let .Some(stack) = app.store.stack_of(item) else { return }
+            for p in stack.parts {
+                let one = app.store.at(p).id.clone()
+                if mrow.sidebar.hash(one) == part { visit(mut app, move one); return }
+            }
+        }
+    }
+}
+
+fn visit(mut app: mrow.App, move id: str) { app.store.select_here(.Some(id), app.wall) }
+
+fn pipeline_url(item: data.MergeRequest) -> str {
+    "${item.web_url}/${if item.forge == .Gitlab { "pipelines" } else { "checks" }}"
+}
+
+fn neighbours(app: mrow.App, item: data.MergeRequest) -> (Option<data.Place>, Option<data.Place>) {
+    let .Some(stack) = app.store.stack_of(item) else { return (.None, .None) }
+    let .Some(i) = stack.parts.find_index({ p => app.store.at(p).id == item.id }) else { return (.None, .None) }
+    (if i > 0 { .Some(stack.parts[i - 1]) } else { .None }, if i + 1 < stack.parts.len() { .Some(stack.parts[i + 1]) } else { .None })
+}
+
+fn asking(app: mrow.App, item: data.MergeRequest, standing: data.mine.Standing) -> Option<mrow.Confirm> {
+    let .Some((id, how)) = app.confirm else { return .None }
+    if id != item.id { return .None }
+    let applies = match how {
+        .Ready => item.draft && app.store.default_reviewer(item).is_some()
+        .Close => true
+        .Merge | .Stack => standing == .Ready && app.store.walk_of(item.id).is_none()
+    }
+    if applies { .Some(how) } else { .None }
+}
+
+fn question(app: mrow.App, item: data.MergeRequest, how: mrow.Confirm, above: Option<data.Place>) -> str {
+    match how {
+        .Ready => {
+            let .Some(person) = app.store.default_reviewer(item) else { return "" }
+            "Mark ${item.reference()} ready and ask ${person.name} to review? ${data.mine.first_name(person.name)} is your default reviewer."
+        }
+        .Close => "Close ${item.reference()} without merging? Its branch stays, and you can reopen it from ${item.forge.name()}."
+        .Merge | .Stack => {
+            if how == .Stack && above is .Some(a) {
+                return "Merge ${item.reference()} into ${item.target_branch} now, then ${app.store.at(a).reference()} and each part above it once it’s approved and green? It stops at the first part that isn’t."
+            }
+            "Merge ${item.reference()} into ${item.target_branch}?"
+        }
+    }
+}
+
+fn answers(app: mrow.App, item: data.MergeRequest, how: mrow.Confirm, stacked: bool, window: u64) -> Vec<Step> {
+    let idle = app.store.busy.is_none()
+    let id = mrow.sidebar.hash(item.id)
+    match how {
+        .Ready => [
+            Step { key: "ready-and-ask", button: kit.ActionButton { glyph: .Some(kit.icons.CHECK), title: "Mark Ready and Ask", prominent: true, enabled: idle }, msg: .Manage(window, .Ready(true)) },
+            Step { key: "ready-only", button: kit.ActionButton { title: "Mark Ready Only", enabled: idle }, msg: .Manage(window, .Ready(false)) },
+            Step { key: "cancel-ready", button: kit.ActionButton { title: "Cancel" }, msg: .Mine(window, .Card(id, .Never)) },
+        ]
+        .Close => [
+            Step { key: "confirm-close", button: kit.ActionButton { glyph: .Some(kit.icons.CLOSE), title: "Close", prominent: true, enabled: idle }, msg: .Manage(window, .Close) },
+            Step { key: "cancel-close", button: kit.ActionButton { title: "Cancel" }, msg: .Mine(window, .Card(id, .Never)) },
+        ]
+        .Merge | .Stack => {
+            let all = how == .Stack && stacked
+            let title = if all { "Merge the Stack" } else { "Merge" }
+            [
+                Step { key: "confirm-merge", button: kit.ActionButton { glyph: .Some(kit.icons.MERGE), title, prominent: true, enabled: idle }, msg: .Mine(window, .Card(id, if all { .MergeStack } else { .Merge })) },
+                Step { key: "cancel-merge", button: kit.ActionButton { title: "Cancel" }, msg: .Mine(window, .Card(id, .Never)) },
+            ]
+        }
+    }
+}
+
+fn step(key: str, move button: kit.ActionButton, window: u64, id: u64, what: Act) -> Step {
+    Step { key: key.clone(), button: move button, msg: .Mine(window, .Card(id, what)) }
+}
+
+fn steps(app: mrow.App, item: data.MergeRequest, standing: data.mine.Standing, below: Option<data.Place>, above: Option<data.Place>, window: u64) -> Vec<Step> {
+    let store: view data.Store = app.store
+    let idle = store.busy.is_none()
+    let id = mrow.sidebar.hash(item.id)
+    let threads = (item.unresolved_threads ?? 0) > 0
+    let out = mrow.manage.next_step_actions(app, item, standing, window)
+    match standing {
+        .Ready => {
+            out.push(step("merge", kit.ActionButton { glyph: .Some(kit.icons.MERGE), title: "Merge", prominent: true, enabled: idle }, window, id, .Ask(.Merge)))
+            if above is .Some(a) && store.is_mine(store.at(a)) { out.push(step("merge-stack", kit.ActionButton { title: "Merge the Stack…", enabled: idle }, window, id, .Ask(.Stack))) }
+            if threads { out.push(step("threads", kit.ActionButton { glyph: .Some(kit.icons.BUBBLE_TEXT), title: "Go to the Threads" }, window, id, .Threads)) }
+        }
+        .Held => if below is .Some(b) { out.push(step("go-below", kit.ActionButton { title: "Go to ${store.at(b).reference()}" }, window, id, .Below)) }
+        .NeedsYou if item.pipeline == .Some(.Failed) => {
+            let retry = false
+            if store.failed_job(item) is .Some(job) {
+                retry = true
+                out.push(step("retry-failed", kit.ActionButton { glyph: .Some(kit.icons.REFRESH), title: "Retry ${job.name}", prominent: true }, window, id, .Retry))
+            }
+            out.push(step("pipeline", kit.ActionButton { glyph: .Some(kit.icons.ARROW_UP_RIGHT), title: "Open the Pipeline", prominent: !retry }, window, id, .Pipeline))
+        }
+        .NeedsYou => if threads { out.push(step("threads", kit.ActionButton { glyph: .Some(kit.icons.BUBBLE_TEXT), title: "Go to the Threads", prominent: true }, window, id, .Threads)) }
+        .Waiting | .Quiet => {
+            if item.auto_merge { out.push(step("auto-merge-off", kit.ActionButton { title: "Turn Auto-Merge Off", enabled: idle }, window, id, .AutoMerge(false))) }
+            else {
+                out.push(Step { key: "auto-merge", button: kit.ActionButton { glyph: .Some(kit.icons.MERGE), title: "Merge When Ready", enabled: idle },
+                    msg: .Mine(window, .Card(id, .AutoMerge(true))), tip: item.forge.merges_by_itself() })
+            }
+        }
+        .Draft => {
+            if store.default_reviewer(item).is_some() { out.push(step("ready", kit.ActionButton { glyph: .Some(kit.icons.CHECK), title: "Mark Ready…", enabled: idle }, window, id, .Ask(.Ready))) }
+            else { out.push(step("ready", kit.ActionButton { glyph: .Some(kit.icons.CHECK), title: "Mark Ready", enabled: idle }, window, id, .Ready)) }
+        }
+    }
+    out
+}
+
+fn step_width(mut v: ui.View<mrow.Msg>, b: kit.ActionButton) -> f32 {
+    24.0 + (if b.glyph.is_some() { 19.0 } else { 0.0 }) + kit.width_of(mut v, b.title, kit.sans(13.0, kit.SEMIBOLD))
+}
+
+pub fn next_step(app: mrow.App, item: data.MergeRequest, mut v: ui.View<mrow.Msg>, window: u64, p: kit.Pal, width: f32) {
+    let store: view data.Store = app.store
+    let status = store.status_of(item, app.wall)
+    let near = neighbours(app, item)
+    let below: Option<view data.MergeRequest> = if near.0 is .Some(b) { .Some(store.at(b)) } else { .None }
+    let above: Option<view data.MergeRequest> = if near.1 is .Some(a) { .Some(store.at(a)) } else { .None }
+    let why = data.mine.explain(item, status, below, above, store.default_reviewer(item).is_some(), app.wall)
+    let note = ""
+    let actions: Vec<Step> = []
+    if asking(app, item, status.standing) is .Some(how) {
+        note = question(app, item, how, near.1)
+        actions = answers(app, item, how, near.1.is_some(), window)
+    } else if store.walk_of(item.id).is_some() {
+        note = "Merging the stack: each part merges as soon as it’s ready. Keep Mrow open until it’s done."
+        actions.push(Step { key: "stop-walk", button: kit.ActionButton { glyph: .Some(kit.icons.CLOSE), title: "Stop" }, msg: .Mine(window, .Card(mrow.sidebar.hash(item.id), .StopWalk)) })
+    } else { actions = steps(app, item, status.standing, near.0, near.1, window) }
+    let room = std.num.max(width - 28.0, 1.0)
+    let st = v.style(ui.Style { radius: 10.0, bg: .Some(p.well), border: .Some(p.line), border_w: 1.0 })
+    let body = kit.sans(13.0, kit.REGULAR).lines(1.45)
+    v.col("next", ui.Box { w: .Fixed(width), h: .Hug, pad: ui.Insets { top: 4.0 } }) { mut v =>
+        v.col("next-step", ui.Box { w: .Fixed(width), h: .Hug, gap: 8.0, style: st, pad: ui.Insets.all(14.0) }) { mut v =>
+            v.row("headline", ui.Box { w: .Fixed(room), h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                v.row("stands", ui.Box { w: .Fixed(15.0), h: .Fixed(15.0) }) { mut v => standing_mark(mut v, p, "mark", status.standing, 15.0, p.well) }
+                kit.tip(mut v, app.tips, status.standing.label(), []) { move act => .Frame(window, .Tip(move act)) }
+                let _ = kit.para(mut v, "step", status.step, kit.sans(14.0, kit.SEMIBOLD), p.text, std.num.max(room - 23.0, 1.0))
+            }
+            let _ = kit.para(mut v, "why", why, body, p.secondary, room)
+            if !note.is_empty() { let _ = kit.para(mut v, "note", note, body, p.text, room) }
+            if !actions.is_empty() {
+                let widths: Vec<f32> = []
+                for a in actions { widths.push(step_width(mut v, a.button)) }
+                v.col("actions", ui.Box { w: .Fixed(room), h: .Hug, pad: ui.Insets { top: 4.0 } }) { mut v =>
+                    mrow.detail.wrapped(mut v, "lines", widths, room, (8.0, 8.0), 0.0) { mut v, i =>
+                        let a: view Step = actions[i]
+                        kit.action_button(mut v, p, a.key, a.button.clone(), a.msg.clone())
+                        if !a.tip.is_empty() { kit.tip(mut v, app.tips, a.tip, []) { move t => .Frame(window, .Tip(move t)) } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn stack_section(app: mrow.App, item: data.MergeRequest, mut v: ui.View<mrow.Msg>, window: u64, p: kit.Pal, width: f32) {
+    let store: view data.Store = app.store
+    let .Some(found) = store.stack_of(item) else { return }
+    if found.parts.is_empty() { return }
+    let base = store.at(found.parts[0]).target_branch.clone()
+    let mono = kit.mono(12.0, kit.REGULAR)
+    v.col("stack-section", ui.Box { w: .Fixed(width), h: .Hug, gap: 8.0, pad: ui.Insets { top: 2.0 } }) { mut v =>
+        kit.label(mut v, "caption", "Stack · ${found.stack.name}", kit.sans(12.0, kit.MEDIUM), p.tertiary)
+        let st = v.style(ui.Style { radius: 10.0, border: .Some(p.line), border_w: 1.0 })
+        v.col("stack", ui.Box { w: .Fixed(width), h: .Hug, style: st, pad: ui.Insets.all(3.0) }) { mut v =>
+            v.row("base", ui.Box { h: .Fixed(24.0), align: .Center, pad: ui.Insets { left: 31.0 } }) { mut v => kit.label(mut v, "branch", base, mono, p.tertiary) }
+            for place in found.parts {
+                let part: view data.MergeRequest = store.at(place)
+                let here = part.id == item.id
+                let mine = store.is_mine(part)
+                let st = v.style(if here { ui.Style { radius: 7.0, bg: .Some(p.selected) } } else { ui.Style { radius: 7.0, hover_bg: .Some(p.hover), pressed_bg: .Some(p.hover) } })
+                v.row(part.id, ui.Box { h: .Fixed(30.0), gap: 9.0, align: .Center, style: st, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+                    if !here { kit.press(mut v, .Mine(window, .Card(mrow.sidebar.hash(item.id), .Part(mrow.sidebar.hash(part.id)))), "Go to ${part.title}", 0u8, "") }
+                    let note = ""
+                    if mine {
+                        let standing = store.status_of(part, app.wall).standing
+                        standing_mark(mut v, p, "mark", standing, 13.0, p.paper)
+                        note = standing.label()
+                    } else {
+                        mrow.components.state_icon(mut v, p, "mark", part.my_state, 13.0)
+                        note = part.author.name.clone()
+                    }
+                    if here { note = "This one" }
+                    kit.label(mut v, "reference", part.reference(), mono, p.tertiary)
+                    kit.line(mut v, "title", part.title, kit.sans(13.0, kit.REGULAR), p.text, .Fill)
+                    kit.label(mut v, "note", note, kit.sans(12.0, kit.REGULAR), p.tertiary)
+                }
+                if mine {
+                    let label = store.status_of(part, app.wall).standing.label()
+                    let row = mrow.sidebar.hash(part.id)
+                    v.on_input { move e => match e.kind {
+                        .Move | .Leave => {
+                            let over = e.x >= 9.0 && e.x < 22.0 && e.y >= 8.5 && e.y < 21.5
+                            mrow.sidebar.point(e, app, window, row, if over { .Some((0, ui.Rect.new(9.0, 8.5, 13.0, 13.0))) } else { .None }, { _ => label.clone() }, [])
+                        }
+                        _ => ui.Reply.Pass
+                    } }
+                }
+            }
+        }
+    }
+}
+
+@derive(Copy, Eq)
+enum Check { Ok, Bad, Wait }
+
+struct CheckLine {
+    check: Check
+    title: str
+    detail: str
+    go: Option<Act> = .None
+}
+
+fn checks(app: mrow.App, item: data.MergeRequest) -> Vec<CheckLine> {
+    let out: Vec<CheckLine> = []
+    let pending: Vec<str> = []
+    let asked_changes: Option<str> = .None
+    for r in item.reviewers {
+        if r.state.needs_review() && !r.approved { pending.push(r.person.name.clone()) }
+        if asked_changes.is_none() && r.state == .RequestedChanges { asked_changes = .Some(r.person.name.clone()) }
+    }
+    let approved = item.approved_by.len()
+    let approvals = if asked_changes is .Some(who) { (Check.Bad, "$approved approved · $who asked for changes") }
+        else if pending.is_empty() { if approved > 0 { (Check.Ok, "$approved approved") } else { (Check.Wait, "nobody asked yet") } }
+        else if pending.len() == 1 { (Check.Wait, "$approved approved · waiting on ${pending[0]}") }
+        else { (Check.Wait, "$approved approved · waiting on ${pending.len()}") }
+    out.push(CheckLine { check: approvals.0, title: "Approvals", detail: approvals.1.clone() })
+    if item.pipeline is .Some(pipe) {
+        let check: Check = match pipe {
+            .Success | .Skipped => .Ok
+            .Failed | .Canceled => .Bad
+            _ => .Wait
+        }
+        let detail = if item.failed_job is .Some(job) && pipe == .Failed { "$job failed" } else { data.lowercase(pipe.label()) }
+        out.push(CheckLine { check, title: "Pipeline", detail: move detail, go: .Some(.Jobs) })
+    }
+    if item.unresolved_threads is .Some(open) {
+        out.push(if open > 0 { CheckLine { check: .Wait, title: "Threads", detail: "$open open", go: .Some(.Threads) } } else { CheckLine { check: .Ok, title: "Threads", detail: "none open" } })
+    }
+    if item.merge_status is .Some(status) {
+        out.push(match status {
+            "conflict" => CheckLine { check: .Bad, title: "Conflicts", detail: "with ${item.target_branch}" }
+            "need_rebase" => CheckLine { check: .Bad, title: "Conflicts", detail: "needs a rebase" }
+            _ => CheckLine { check: .Ok, title: "Conflicts", detail: "none" }
+        })
+    }
+    if neighbours(app, item).0 is .Some(b) { out.push(CheckLine { check: .Wait, title: "Stack", detail: "waits for ${app.store.at(b).reference()}", go: .Some(.BelowInItsList) }) }
+    out
+}
+
+pub fn checklist(app: mrow.App, item: data.MergeRequest, mut v: ui.View<mrow.Msg>, window: u64, p: kit.Pal, width: f32) {
+    let all = checks(app, item)
+    let title = kit.sans(13.0, kit.MEDIUM)
+    let words = kit.sans(13.0, kit.REGULAR)
+    v.col("checks", ui.Box { w: .Fixed(width), h: .Hug }) { mut v =>
+        for i in 0..all.len() {
+            let line: view CheckLine = all[i]
+            let taken = 14.0 + 20.0 + kit.width_of(mut v, line.title, title) + (if line.go.is_some() { 20.0 } else { 0.0 })
+            let st = v.style(ui.Style { radius: 6.0 })
+            v.row("check-${data.lowercase(line.title)}", ui.Box { h: .Fixed(32.0), gap: 10.0, align: .Center, style: st }) { mut v =>
+                if line.go is .Some(go) { kit.press(mut v, .Mine(window, .Card(mrow.sidebar.hash(item.id), go)), "${line.title}: ${line.detail}", 0u8, ""); kit.ring_radius(mut v, 6.0) }
+                match line.check {
+                    .Ok => mrow.components.filled_mark(mut v, "mark", kit.icons.DISC, kit.icons.SMALL_CHECK, p.green, p.paper, 14.0)
+                    .Bad => kit.icon(mut v, "mark", kit.icons.EXCLAIM_CIRCLE, 14.0, p.red)
+                    .Wait => kit.icon(mut v, "mark", kit.icons.CLOCK, 14.0, p.tertiary)
+                }
+                kit.label(mut v, "title", line.title, title, p.text)
+                let ink = if line.check == .Bad { p.red } else { p.secondary }
+                let wide = std.num.min(kit.width_of(mut v, line.detail, words), std.num.max(width - taken, 0.0))
+                if line.go.is_some() {
+                    kit.face_in(mut v, "detail", line.detail, words, ink, p.text, .Fixed(wide))
+                    kit.icon_lit(mut v, "go", kit.icons.CHEVRON_RIGHT, 10.0, p.tertiary, p.text)
+                } else { kit.line(mut v, "detail", line.detail, words, ink, .Fixed(wide)) }
+            }
+            if i + 1 < all.len() { kit.rule(mut v, p, "rule-$i") }
+        }
+    }
+}

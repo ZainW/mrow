@@ -1,0 +1,14 @@
+namespace desktop
+
+test "what the macOS host says is read back as the event it was" {
+    assert happened(b"d1") == .Some(.Dark(true)) && happened(b"d0") == .Some(.Dark(false))
+    assert happened(b"r1") == .Some(.Reduced(true))
+    assert happened(b"b560") == .Some(.Caret(560)) && happened(b"b0") == .Some(.Caret(0)) && happened(b"b").is_none()
+    assert happened(b"mnew-chat") == .Some(.Command("new-chat")) && happened(b"q") == .Some(.Quit)
+    assert happened(b"a") == .Some(.Activated(""))
+    assert happened(b"cgithub:harbor/ledger#7") == .Some(.Clicked { request: "github:harbor/ledger#7", token: "" })
+    assert happened(std.bytes.of_str("fchat\u{0}/Users/maya/Notes é")) == .Some(.Picked { request: "chat", choice: .Folder("/Users/maya/Notes é") })
+    assert happened(b"xchat") == .Some(.Picked { request: "chat", choice: .Cancelled })
+    assert happened(b"echat") == .Some(.Picked { request: "chat", choice: .Failed })
+    assert happened(b"").is_none() && happened(b"fchat").is_none() && happened(b"?1").is_none()
+}

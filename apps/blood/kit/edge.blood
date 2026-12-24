@@ -1,0 +1,72 @@
+/// A held drag that keeps its list scrolling while the pointer is at or past the list's top or
+/// bottom edge: Rune's selection edge scroll (`rune-runtime`'s `selection/edge_scroll.rs`), which
+/// is AppKit's. The list moves faster the further past the edge the pointer is, and the selection
+/// is carried on to the row that comes under the pointer.
+namespace kit
+
+const EDGE_RATE: f32 = 10.0
+/// The least distance past the edge a step counts, so a pointer held at the edge (a window flush
+/// with the screen's edge stops it there) still scrolls, at 80 points a second.
+const EDGE_MIN_PAST: f32 = 8.0
+const EDGE_MAX_SPEED: f32 = 4000.0
+const EDGE_AT: f32 = 1.0
+const EDGE_TICK_NS: i64 = 16_000_000
+
+pub fn edge_tick() -> std.time.Duration { std.time.Duration { ns: EDGE_TICK_NS } }
+
+pub fn edge_speed(y: f32, height: f32) -> f32 {
+    if !std.f32.is_finite(y) || !std.f32.is_finite(height) || height <= 0.0 { return 0.0 }
+    if y <= EDGE_AT { return -std.num.min<f32>(std.num.max<f32>(-y, EDGE_MIN_PAST) * EDGE_RATE, EDGE_MAX_SPEED) }
+    if y >= height - EDGE_AT { return std.num.min<f32>(std.num.max<f32>(y - height, EDGE_MIN_PAST) * EDGE_RATE, EDGE_MAX_SPEED) }
+    0.0
+}
+
+@derive(Copy)
+pub struct EdgeScroll {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    height: f32 = 0.0
+    live: bool = false
+    flying: bool = false
+}
+
+pub fn EdgeScroll.active(s: kit.EdgeScroll) -> bool { s.live }
+
+pub fn EdgeScroll.moved(mut s: kit.EdgeScroll, x: f32, y: f32, height: f32) -> bool {
+    s.x = x
+    s.y = y
+    s.height = height
+    if kit.edge_speed(y, height) == 0.0 {
+        s.live = false
+        return false
+    }
+    s.live = true
+    if s.flying { return false }
+    s.flying = true
+    true
+}
+
+pub fn EdgeScroll.step(mut s: kit.EdgeScroll) -> f32 {
+    s.flying = false
+    if !s.live { return 0.0 }
+    let dy = kit.edge_speed(s.y, s.height) * (EDGE_TICK_NS.to_f32() / 1000000000.0)
+    if dy == 0.0 { s.live = false }
+    dy
+}
+
+pub fn EdgeScroll.again(mut s: kit.EdgeScroll, went: bool) -> bool {
+    if !went {
+        s.live = false
+        return false
+    }
+    s.flying = true
+    true
+}
+
+pub fn EdgeScroll.stop(mut s: kit.EdgeScroll) { s.live = false }
+
+pub fn Rows.edge_scroll(mut r: kit.Rows, mut edge: kit.EdgeScroll) -> bool {
+    let dy = edge.step()
+    if dy == 0.0 { return false }
+    edge.again(r.scroll_by(dy))
+}

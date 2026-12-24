@@ -1,0 +1,255 @@
+namespace data.read_only
+
+pub const REFUSED: str = "Read-only: Mrow didn’t send this."
+
+pub fn on() -> bool needs { std.sys.Env } {
+    if std.os.args().contains("--read-only") { return true }
+    for pair in std.sys.Env.vars_bytes() {
+        let .Ok(name) = try pair.key.to_str() else { continue }
+        if std.text.upper(name).replace("_", "") != "MROWREADONLY" { continue }
+        let .Ok(value) = try pair.value.to_str() else { return true }
+        let said = data.trim(value)
+        if !said.is_empty() && said != "0" { return true }
+    }
+    false
+}
+
+priv const RAW: str = "Accept: application/vnd.github.raw"
+
+/// Whether `<cli> args`, with `input` on its stdin, can only read. The words are held to the ones
+/// Mrow writes itself: `api`, a host, a header, and either a REST path it reads or a GraphQL
+/// document of nothing but queries. Without a method, a body or a field, both CLIs send a GET.
+pub fn allows(tool: data.Tool, args: [str], input: Option<Vec<u8>>) -> bool {
+    if input.is_some() || args.is_empty() || args[0] != "api" { return false }
+    let path: Option<str> = .None
+    let query: Option<str> = .None
+    let fields = false
+    let i: u64 = 1
+    while i < args.len() {
+        let word = args[i].clone()
+        i += 1
+        if !word.starts_with("-") {
+            if path.is_some() { return false }
+            path = .Some(word)
+            continue
+        }
+        if i == args.len() { return false }
+        let value = args[i].clone()
+        i += 1
+        match word {
+            "--hostname" => if !is_host(value) { return false }
+            "-H" => if value != RAW { return false }
+            "-f" => {
+                let (name, said) = field(value) ?? return false
+                fields = true
+                if name == "query" {
+                    if query.is_some() { return false }
+                    query = .Some(said)
+                }
+            }
+            // The CLIs read a file for an "@" here, and fill in a "{owner}".
+            "-F" => {
+                let (name, said) = field(value) ?? return false
+                fields = true
+                if name == "query" || !is_number(said) { return false }
+            }
+            _ => return false
+        }
+    }
+    let .Some(to) = path else { return false }
+    if to == "graphql" { return query is .Some(document) && only_queries(document) }
+    !fields && is_route(tool.forge, to)
+}
+
+priv fn field(text: str) -> Option<(str, str)> {
+    let at = text.find("=") ?? return .None
+    let name = text[0..at].clone()
+    if name.is_empty() || !std.bytes.of_str(name).all({ b => is_word(b) }) { return .None }
+    .Some((name, text[at + 1..].clone()))
+}
+
+priv fn is_word(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || is_digit(b) || b == '_' }
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn is_number(text: str) -> bool {
+    let digits = if text.starts_with("-") { text[1..].clone() } else { text.clone() }
+    !digits.is_empty() && std.bytes.of_str(digits).all({ b => is_digit(b) })
+}
+
+priv fn is_host(text: str) -> bool {
+    !text.is_empty() && !text.starts_with("-") && std.bytes.of_str(text).all({ b => is_word(b) || b == '.' || b == '-' || b == ':' })
+}
+
+priv const GITHUB: [str; 13] = [
+    "user",
+    "repos/*/*/pulls",
+    "repos/*/*/pulls/#",
+    "repos/*/*/pulls/#/files",
+    "repos/*/*/pulls/#/commits",
+    "repos/*/*/pulls/#/comments",
+    "repos/*/*/pulls/#/reviews",
+    "repos/*/*/pulls/#/reviews/#/comments",
+    "repos/*/*/issues/#/comments",
+    "repos/*/*/commits/*",
+    "repos/*/*/commits/*/check-runs",
+    "repos/*/*/actions/jobs/#/logs",
+    "repos/*/*/contents/**",
+]
+
+priv const GITLAB: [str; 14] = [
+    "user",
+    "projects/*/merge_requests",
+    "projects/*/merge_requests/#",
+    "projects/*/merge_requests/#/diffs",
+    "projects/*/merge_requests/#/commits",
+    "projects/*/merge_requests/#/draft_notes",
+    "projects/*/merge_requests/#/discussions",
+    "projects/*/merge_requests/#/pipelines",
+    "projects/*/members/all",
+    "projects/*/pipelines/#/jobs",
+    "projects/*/jobs/#/trace",
+    "projects/*/repository/files/*/raw",
+    "projects/*/repository/commits/*/diff",
+    "projects/*/uploads/*/**",
+]
+
+priv const NAMES: [str; 13] = ["per_page", "page", "state", "scope", "head", "base", "source_branch", "target_branch", "query", "ref", "lfs",
+    "include_retried", "include_rebase_in_progress"]
+
+priv fn is_route(forge: data.Forge, path: str) -> bool {
+    for b in std.bytes.of_str(path) {
+        if b <= ' ' || b >= 127 || b == '#' || b == '{' || b == '}' || b == '\\' { return false }
+    }
+    let end = path.find("?") ?? path.len()
+    let parts = path[0..end].clone().split("/")
+    for part in parts {
+        let plain = part.replace("%2e", ".").replace("%2E", ".")
+        // GitLab's CLI fills in a ":id".
+        if plain.is_empty() || plain == "." || plain == ".." || plain.starts_with(":") { return false }
+    }
+    // GitLab takes a `_method` in a query, though only of a POST. Some servers part names at a ";".
+    if end < path.len() {
+        if path[end..].contains(";") { return false }
+        for pair in path[end + 1..].clone().split("&") {
+            let at = pair.find("=") ?? return false
+            if !NAMES.to_vec().contains(pair[0..at].clone()) { return false }
+        }
+    }
+    let known = if forge == .Gitlab { GITLAB.to_vec() } else { GITHUB.to_vec() }
+    known.any({ route => fits(route, parts) })
+}
+
+priv fn fits(route: str, parts: [str]) -> bool {
+    let wanted = route.split("/")
+    for i in 0..wanted.len() {
+        if i >= parts.len() { return false }
+        match wanted[i] {
+            "**" => return true
+            "*" => {}
+            "#" => if !is_number(parts[i]) || parts[i].starts_with("-") { return false }
+            word => if parts[i] != word { return false }
+        }
+    }
+    parts.len() == wanted.len()
+}
+
+pub fn only_queries(document: str) -> bool {
+    let b = std.bytes.of_str(document)
+    let open: Vec<u8> = []
+    let queries: u64 = 0
+    let head: str = ""
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == ',' {
+            i += 1
+            continue
+        }
+        if c == '"' {
+            if open.is_empty() { return false }
+            i = after_string(b, i) ?? return false
+            continue
+        }
+        if c <= ' ' || c >= 127 || c == '#' || c == '\\' { return false }
+        if open.is_empty() {
+            let from = i
+            while i < b.len() && is_word(b[i]) { i += 1 }
+            let word = document[from..i]
+            if !word.is_empty() {
+                if head.is_empty() && word != "query" && word != "fragment" { return false }
+                if head.is_empty() && word == "query" { queries += 1 }
+                head.push(if head.is_empty() { word[0..1] } else if word == "on" { "o" } else { "w" })
+                continue
+            }
+            // `{` alone is a query too.
+            if c == '{' && head.is_empty() { queries += 1 }
+            else if c == '{' { if !heads(head) { return false } }
+            else if !head.is_empty() && (c == '(' || c == '@') { head.push(document[i..i + 1]) }
+            else { return false }
+        }
+        if c == '{' || c == '(' || c == '[' { open.push(c) }
+        else if c == '}' || c == ')' || c == ']' {
+            let .Ok(before) = try open.pop() else { return false }
+            if before != (if c == '}' { '{' } else if c == ')' { '(' } else { '[' }) { return false }
+            if open.is_empty() && c == '}' { head = "" }
+        }
+        i += 1
+    }
+    open.is_empty() && head.is_empty() && queries > 0
+}
+
+priv fn heads(head: str) -> bool {
+    let rest = if head.starts_with("f") { past(head, "fwow") } else { past(past(past(head, "q"), "w"), "(") }
+    while rest.starts_with("@w") { rest = past(past(rest, "@w"), "(") }
+    rest.is_empty()
+}
+
+priv fn past(text: str, start: str) -> str { text[(if text.starts_with(start) { start.len() } else { 0 })..].clone() }
+
+priv fn quotes(b: [u8], i: u64) -> bool { i + 2 < b.len() && b[i] == '"' && b[i + 1] == '"' && b[i + 2] == '"' }
+
+priv fn after_string(b: [u8], at: u64) -> Option<u64> {
+    let i = at + 1
+    if quotes(b, at) {
+        i = at + 3
+        while i < b.len() {
+            if b[i] == '\\' && quotes(b, i + 1) { i += 4 }
+            else if quotes(b, i) { return .Some(i + 3) }
+            else { i += 1 }
+        }
+        return .None
+    }
+    while i < b.len() {
+        if b[i] == '\n' || b[i] == '\r' { return .None }
+        if b[i] == '"' { return .Some(i + 1) }
+        i += if b[i] == '\\' { 2 } else { 1 }
+    }
+    .None
+}
+
+priv const GIT: [str; 12] = [
+    "rev-parse --absolute-git-dir",
+    "rev-parse --verify --quiet ^",
+    "symbolic-ref --quiet --short HEAD",
+    "worktree list --porcelain",
+    "remote -v",
+    "config --get core.sshCommand",
+    "merge-base --is-ancestor ^ ^",
+    "status --porcelain",
+    "diff --raw --no-abbrev -z --no-renames --no-ext-diff --no-textconv --no-color ^ ^ --",
+    "diff --no-ext-diff --no-textconv --no-renames --no-color --submodule=short --unified=3 ^ ^ --",
+    "cat-file --batch-check=%(objectsize)",
+    "cat-file --batch --buffer",
+]
+
+pub fn allows_git(args: [str]) -> bool {
+    GIT.to_vec().any({ line =>
+        let words = line.split(" ")
+        let same = words.len() == args.len()
+        for i in 0..std.num.min(words.len(), args.len()) {
+            if words[i] == "^" { if args[i].is_empty() || args[i].starts_with("-") { same = false } }
+            else if words[i] != args[i] { same = false }
+        }
+        same
+    })
+}

@@ -1,0 +1,132 @@
+namespace dbus
+
+pub struct Entry {
+    pub key: Value
+    pub value: Value
+}
+
+pub enum Value {
+    Byte(u8)
+    Bool(bool)
+    I16(i16)
+    U16(u16)
+    I32(i32)
+    U32(u32)
+    I64(i64)
+    U64(u64)
+    F64(f64)
+    Str(str)
+    Path(str)
+    Signature(str)
+    Fd(u32)
+    Bytes(Vec<u8>)
+    Array { item: str, items: Vec<Value> }
+    Dict { pair: str, entries: Vec<Entry> }
+    Struct(Vec<Value>)
+    /// Exactly one value ([[variant]] makes it). A `Vec` and not a `Box`, because Blood 0.0.19 can't
+    /// lend what's in a payload's `Box` past the `match`.
+    Variant(Vec<Value>)
+}
+
+pub fn text(s: str) -> Value { .Str(s.clone()) }
+
+pub fn variant(move v: Value) -> Value { .Variant([move v]) }
+
+pub fn strings(xs: [str]) -> Value {
+    .Array { item: "s", items: [text(x) for x in xs] }
+}
+
+pub fn entry(key: str, move v: Value) -> Entry { Entry { key: text(key), value: variant(move v) } }
+
+pub fn options(move entries: Vec<Entry>) -> Value { .Dict { pair: "sv", entries } }
+
+pub fn Value.bare(v: Value) -> view Value from { v } {
+    match v {
+        .Variant(inner) if inner.len() == 1 => inner[0].bare()
+        _ => v
+    }
+}
+
+pub fn Value.as_str(v: Value) -> Option<view str> from { v } {
+    match v {
+        .Str(s) => .Some(s)
+        .Path(s) => .Some(s)
+        .Signature(s) => .Some(s)
+        .Variant(inner) if inner.len() == 1 => inner[0].as_str()
+        _ => .None
+    }
+}
+
+pub fn Value.as_u32(v: Value) -> Option<u32> {
+    if v.bare() is .U32(n) { .Some(n) } else { .None }
+}
+
+pub fn Value.as_bool(v: Value) -> Option<bool> {
+    if v.bare() is .Bool(on) { .Some(on) } else { .None }
+}
+
+pub fn Value.items(v: Value) -> Option<[Value]> from { v } {
+    match v {
+        .Array { items, .. } => .Some(items)
+        .Struct(items) => .Some(items)
+        .Variant(inner) if inner.len() == 1 => inner[0].items()
+        _ => .None
+    }
+}
+
+pub fn Value.entries(v: Value) -> Option<[Entry]> from { v } {
+    match v {
+        .Dict { entries, .. } => .Some(entries)
+        .Variant(inner) if inner.len() == 1 => inner[0].entries()
+        _ => .None
+    }
+}
+
+pub fn Value.lookup(v: Value, key: str) -> Option<view Value> from { v } {
+    let .Some(entries) = v.entries() else { return .None }
+    for i in 0..entries.len() {
+        let at = entries.len() - 1 - i
+        if entries[at].key.as_str() is .Some(k) && k == key { return .Some(entries[at].value.bare()) }
+    }
+    .None
+}
+
+impl std.Eq for Value {
+    fn eq(a: Value, b: Value) -> bool {
+        match a {
+            .Byte(x) => if b is .Byte(y) { x == y } else { false }
+            .Bool(x) => if b is .Bool(y) { x == y } else { false }
+            .I16(x) => if b is .I16(y) { x == y } else { false }
+            .U16(x) => if b is .U16(y) { x == y } else { false }
+            .I32(x) => if b is .I32(y) { x == y } else { false }
+            .U32(x) => if b is .U32(y) { x == y } else { false }
+            .I64(x) => if b is .I64(y) { x == y } else { false }
+            .U64(x) => if b is .U64(y) { x == y } else { false }
+            .F64(x) => if b is .F64(y) { x.to_bits() == y.to_bits() } else { false }
+            .Str(x) => if b is .Str(y) { x == y } else { false }
+            .Path(x) => if b is .Path(y) { x == y } else { false }
+            .Signature(x) => if b is .Signature(y) { x == y } else { false }
+            .Fd(x) => if b is .Fd(y) { x == y } else { false }
+            .Bytes(x) => if b is .Bytes(y) { x.view_of().eq(y.view_of()) } else { false }
+            .Array { item: x, items: xs } => if b is .Array { item: y, items: ys } { x == y && same(xs, ys) } else { false }
+            .Dict { pair: x, entries: xs } => {
+                let .Dict { pair: y, entries: ys } = b else { return false }
+                if !(x == y) || xs.len() != ys.len() { return false }
+                for i in 0..xs.len() {
+                    if !(xs[i].key == ys[i].key && xs[i].value == ys[i].value) { return false }
+                }
+                true
+            }
+            .Struct(xs) => if b is .Struct(ys) { same(xs, ys) } else { false }
+            .Variant(x) => if b is .Variant(y) { same(x, y) } else { false }
+        }
+    }
+}
+
+pub fn same(a: [Value], b: [Value]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if !(a[i] == b[i]) { return false }
+    }
+    true
+}

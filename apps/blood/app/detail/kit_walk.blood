@@ -1,0 +1,193 @@
+/// Tab through the diff, past the rows that are built.
+///
+/// The diff builds only the rows near the screen, and the toolkit's Tab walks the controls that
+/// exist. So while the keyboard is among the diff's rows the page binds Tab (`walk.bind`) and asks
+/// here first (`tab`): for the next control built, on screen or past the edge, and after the last of
+/// those for the next stop the diff is sure of (`Stop`), scrolled to and given the keyboard once
+/// it's drawn (`arriving`).
+namespace mrow.detail.kit_diff
+
+@derive(Copy, Eq, Show)
+pub enum Stop { Head(u64), Thread(u64), Box, More(u64), Built(ui.Id) }
+
+pub struct Going { pub id: str, pub stop: Stop, pub back: bool, pub tries: u64 = 0 }
+
+priv const MOST_TRIES: u64 = 12
+
+priv const AIR: f32 = 8.0
+
+priv const LAST: u64 = std.u64.MAX
+
+priv fn rows_id() -> ui.Id { list_id().child("col").child("rows") }
+
+priv fn before(a: (u64, u64), b: (u64, u64)) -> bool { a.0 < b.0 || (a.0 == b.0 && a.1 < b.1) }
+
+pub fn tab(mut app: mrow.App, scene: ui.Scene<mrow.Msg>, id: str, now: ui.Id, back: bool) -> Option<Option<ui.Id>> {
+    if now.is_none() { return .None }
+    let near: Option<ui.Id> = .None
+    let far: Option<Stop> = .None
+    if app.kit_diff.shown.get_view(id) is .Some(s) {
+        let rows = rows_id()
+        let i = row_holding(scene, now, rows, s.diff.shown(), s.diff)?
+        let d: view ui.engine.Decl = scene.slab.v.decl
+        let here = d.find(now) ?? 0u32
+        for stop in scene.stops_in(rows) {
+            let there = d.find(stop) ?? 0u32
+            if back { if there < here { near = .Some(stop) } else { break } }
+            else if there > here { near = .Some(stop); break }
+        }
+        if near.is_none() { far = onward(app, id, s, place_of(scene, s, i, now), back) }
+    } else { return .None }
+    if near is .Some(stop) {
+        if scene.control(stop).is_some() { return .Some(.Some(stop)) }
+        show(mut app, scene, id, stop)
+        app.kit_diff.going = .Some(Going { id: id.clone(), stop: .Built(stop), back })
+        return .Some(.None)
+    }
+    let stop = far?
+    change(mut app, id) { mut s => land_on(mut s, stop) }
+    app.kit_diff.going = .Some(Going { id: id.clone(), stop, back })
+    .Some(.None)
+}
+
+pub fn arriving(mut app: mrow.App, scene: ui.Scene<mrow.Msg>, id: str) -> Option<ui.Id> {
+    let .Some(g) = std.mem.replace(mut app.kit_diff.going, .None) else { return .None }
+    if g.id != id || g.tries > MOST_TRIES { return .None }
+    let to: Option<ui.Id> = if app.kit_diff.shown.get_view(id) is .Some(s) { drawn(app, scene, id, s, g.stop, g.back) } else { .None }
+    if to is .Some(stop) {
+        if scene.control(stop).is_some() { return .Some(stop) }
+        show(mut app, scene, id, stop)
+    }
+    app.kit_diff.going = .Some(Going { tries: g.tries + 1, ..g })
+    .None
+}
+
+priv fn stops(app: mrow.App, id: str, s: Shown) -> Vec<((u64, u64), Stop)> {
+    let out: Vec<((u64, u64), Stop)> = []
+    let d: view kit.DiffView = s.diff
+    let commits = if app.pages.page(id) is .Some(page) { page.commits } else { false }
+    for e in 0..s.entries.len() {
+        let (first, end) = d.file_rows(e)
+        if s.entries.file(mrow.detail.Seat { e }).is_none() { out.push(((first, 0), .Head(e))); continue }
+        let waits = s.waiting.any({ w => w.0 == e && !app.expanded_large.contains(w.1) })
+        if !commits || waits { out.push(((first, 0), .Head(e))) }
+        if end > first && d.row(end - 1) is .Some(.Gap { gap, .. }) && gap == d.diff.hunk_count(e) && d.hidden(e, gap).is_none() { out.push(((end - 1, LAST), .More(e))) }
+    }
+    let .Some(item) = app.store.item(id) else { return out }
+    let threads: [data.Discussion] = if app.pages.page(id) is .Some(page) { mrow.detail.threads_of(app, page) } else { [] }
+    let notes = d.notes()
+    for k in 0..notes.len() {
+        let n = notes[k]
+        let .Some(row) = d.row_of(n.file, n.at) else { continue }
+        if n.id == "c" { out.push(((row, k + 1), .Box)); continue }
+        let t = std.num.parse_u64(n.id[1..]) ?? threads.len()
+        if t < threads.len() && (mrow.detail.takes_replies(threads[t]) || !mrow.detail.threads.shows_open(app, item, threads[t])) { out.push(((row, k + 1), .Thread(t))) }
+    }
+    out
+}
+
+priv fn onward(app: mrow.App, id: str, s: Shown, here: (u64, u64), back: bool) -> Option<Stop> {
+    let best: Option<((u64, u64), Stop)> = .None
+    for (place, stop) in stops(app, id, s) {
+        if back {
+            if before(place, here) && !(best is .Some(b) && before(place, b.0)) { best = .Some((place, stop)) }
+        } else if before(here, place) && !(best is .Some(b) && before(b.0, place)) { best = .Some((place, stop)) }
+    }
+    if best is .Some(b) { .Some(b.1) } else { .None }
+}
+
+priv fn place_of(scene: ui.Scene<mrow.Msg>, s: Shown, i: u64, now: ui.Id) -> (u64, u64) {
+    let d: view ui.engine.Decl = scene.slab.v.decl
+    let .Some(r) = s.diff.row(i) else { return (i, 0) }
+    if r is .File(_) { return (i, 0) }
+    let row = rows_id().index(s.diff.row_key(i))
+    let notes = s.diff.notes()
+    let .Some(at) = d.find(now) else { return (i, 0) }
+    let j = at.to_u64()
+    while j > 0 && d.id[j] != row {
+        let up = d.parent[j].to_u64()
+        if up >= j { break }
+        if d.id[j] == d.id[up].child("more") { return (i, LAST) }
+        for k in 0..notes.len() {
+            if s.diff.row_of(notes[k].file, notes[k].at) != .Some(i) { continue }
+            if d.id[j] == note_id(d.id[up], notes[k]) { return (i, k + 1) }
+        }
+        j = up
+    }
+    (i, 0)
+}
+
+priv fn note_id(parent: ui.Id, n: kit.DiffNote) -> ui.Id {
+    if n.id == "c" { parent.child("line-comment") } else { parent.child("thread").index(std.num.parse_u64(n.id[1..]) ?? 0) }
+}
+
+priv fn noted(s: Shown, name: str) -> Option<(u64, kit.DiffAt)> {
+    for n in s.diff.notes() { if n.id == name { return .Some((n.file, n.at)) } }
+    .None
+}
+
+priv fn land_on(mut s: Shown, stop: Stop) {
+    match stop {
+        .Head(e) => s.diff.to_file(e)
+        .More(e) => s.diff.to_gap(e, s.diff.diff.hunk_count(e))
+        .Box => if noted(s, "c") is .Some((e, line)) { s.diff.to_line(e, line) }
+        .Thread(t) => if noted(s, "t$t") is .Some((e, line)) { s.diff.to_line(e, line) }
+        .Built(_) => {}
+    }
+}
+
+priv fn end_of(there: Vec<ui.Id>, last: bool) -> Option<ui.Id> {
+    if there.is_empty() { .None } else if last { .Some(there[there.len() - 1]) } else { .Some(there[0]) }
+}
+
+priv fn drawn(app: mrow.App, scene: ui.Scene<mrow.Msg>, id: str, s: Shown, stop: Stop, back: bool) -> Option<ui.Id> {
+    let d: view ui.engine.Decl = scene.slab.v.decl
+    let rows = rows_id()
+    match stop {
+        .Built(to) => if d.find(to).is_some() { .Some(to) } else { .None }
+        .Head(e) => end_of(scene.stops_in(rows.index(s.diff.row_key(s.diff.file_rows(e).0))), back)
+        .More(e) => {
+            let (first, last) = s.diff.file_rows(e)
+            if last > first { end_of(scene.stops_in(rows.index(s.diff.row_key(last - 1))), false) } else { .None }
+        }
+        .Box | .Thread(_) => {
+            let name = if stop is .Thread(t) { "t$t" } else { "c" }
+            let (e, line) = noted(s, name)?
+            let n = kit.DiffNote { file: e, at: line, id: name.clone() }
+            let row = d.find(rows.index(s.diff.row_key(s.diff.row_of(e, line)?)))?.to_u64()
+            for j in row + 1..d.end[row].to_u64() {
+                if d.id[j] != note_id(d.id[d.parent[j].to_u64()], n) { continue }
+                if stop is .Thread(t) {
+                    let threads: [data.Discussion] = if app.pages.page(id) is .Some(page) { mrow.detail.threads_of(app, page) } else { [] }
+                    let replying = t < threads.len() && (if app.store.item(id) is .Some(item) { app.is_replying(item, threads[t]) } else { false })
+                    return end_of(scene.stops_in(d.id[j].child("band")), back && !replying)
+                }
+                return end_of(scene.stops_in(d.id[j]), false)
+            }
+            .None
+        }
+    }
+}
+
+priv fn show(mut app: mrow.App, scene: ui.Scene<mrow.Msg>, id: str, stop: ui.Id) {
+    let .Some(r) = scene.rect_of(stop) else { return }
+    let .Some(page) = scene.rect_of(list_id()) else { return }
+    let held = if app.kit_diff.of(id) is .Some(d) && d.stuck() is .Some(e) { d.head(e) } else { 0.0 }
+    let top = page.y + held + AIR
+    let by = if r.y < top { r.y - top } else if r.y + r.h > page.y + page.h - AIR { r.y + r.h - page.y - page.h + AIR } else { return }
+    change(mut app, id) { mut s => s.diff.nudge(by) }
+}
+
+pub fn row_with(app: mrow.App, scene: ui.Scene<mrow.Msg>, id: str, ctl: ui.Id) -> Option<kit.DiffRow> {
+    let .Some(s) = app.kit_diff.shown.get_view(id) else { return .None }
+    let .Some(i) = row_holding(scene, ctl, rows_id(), s.diff.shown(), s.diff) else { return .None }
+    s.diff.row(i)
+}
+
+pub fn picture_id(app: mrow.App, id: str, f: u64) -> Option<ui.Id> {
+    let .Some(s) = app.kit_diff.shown.get_view(id) else { return .None }
+    let .Some(seat) = s.entries.seat(f) else { return .None }
+    let (first, end) = s.diff.file_rows(seat.e)
+    let row = if first + 1 < end && s.diff.row(first + 1) is .Some(.Note(_)) { first + 1 } else { first }
+    .Some(rows_id().index(s.diff.row_key(row)))
+}

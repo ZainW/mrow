@@ -1,0 +1,160 @@
+namespace ask
+
+pub fn AgentKind.shared(agent: AgentKind) -> bool { agent is .Cursor | .Opencode }
+
+pub struct Session { pub key: Key, pub protocol: Protocol }
+pub struct Delivery { pub key: Key, pub output: Output }
+
+pub struct Registry {
+    priv next: u64 = 0
+    priv scopes: Map<str, (Reach, str)> = Map.new<str, (Reach, str)>()
+}
+
+/// The process owns the JSON-RPC id space. A session owns its folder, reach, and turn.
+/// Claude and pi have just one session in a client.
+pub struct Client {
+    pub agent: AgentKind
+    pub generation: u64
+    pub sessions: Vec<Session> = []
+    pub stopping: bool = false
+    priv registry: Registry = Registry {}
+    priv initializing: Option<u64> = .None
+    priv initialized: bool = false
+    priv abandoned: Map<u64, (Reach, str)> = Map.new<u64, (Reach, str)>()
+}
+
+pub fn Client.find(c: Client, key: Key) -> Option<u64> {
+    for i in 0..c.sessions.len() { if c.sessions[i].key == key { return .Some(i) } }
+    .None
+}
+
+pub fn Client.add(mut c: Client, move key: Key, move start: Open) -> Output {
+    let p = Protocol { start, next: c.registry.next }
+    let out = Output {}
+    if !c.agent.shared() { out = p.begin() }
+    else if c.initialized { c.registry.open_session(mut p, mut out) }
+    else if c.initializing.is_none() {
+        out = p.begin()
+        c.initializing = .Some(p.next)
+        let _ = p.acp.waiting.remove(p.next)
+    }
+    c.registry.next = p.next
+    c.sessions.push(.{ key, protocol: p })
+    out
+}
+
+priv fn Registry.open_session(mut registry: Registry, mut p: Protocol, mut out: Output) {
+    if !p.start.resume && !p.start.session.is_empty() {
+        p.ready(.{}, mut out)
+        return
+    }
+    if p.start.resume { registry.scopes.insert(p.start.session.clone(), (p.start.reach, p.start.folder.clone())) }
+    ask.acp.open(mut p, mut out)
+}
+
+// A detached session can still ask for permission, even after the process restarts.
+fn Client.revoke_edits(mut c: Client) {
+    c.registry.scopes.clear()
+    for id in c.abandoned.keys() { c.abandoned.insert(id, (.Read, "")) }
+    for s in mut c.sessions { s.protocol.start.reach = .Read }
+}
+
+pub fn Client.command(mut c: Client, i: u64, cmd: Command) -> Output {
+    if cmd is .Stop && c.agent.shared() {
+        let out = Output {}
+        let start: view Open = c.sessions[i].protocol.start
+        if !start.session.is_empty() { out.lines.push(ask.acp.cancel(start.session)) }
+        for (id, method) in c.sessions[i].protocol.acp.waiting.entries() {
+            if method == "session/new" { c.abandoned.insert(id, (start.reach, start.folder.clone())) }
+        }
+        let _ = c.sessions.swap_remove(i) catch { std.NotFound {} => return out }
+        out.events.push(.Exited)
+        return out
+    }
+    c.sessions[i].protocol.next = c.registry.next
+    let out = c.sessions[i].protocol.command(cmd)
+    c.registry.next = c.sessions[i].protocol.next
+    if cmd is .Stop { c.stopping = true }
+    out
+}
+
+priv fn Client.initialized_reply(mut c: Client, v: std.json.Value) -> Vec<Delivery> {
+    c.initializing = .None
+    c.stopping = v.get_view("error").is_some()
+    c.initialized = !c.stopping
+    let replies: Vec<Delivery> = []
+    for i in 0..c.sessions.len() {
+        let out = Output {}
+        if c.stopping {
+            let error = field(field(v, "error"), "message").as_str() ?? "The agent returned an error."
+            c.sessions[i].protocol.failed(error, mut out)
+        } else {
+            c.sessions[i].protocol.next = c.registry.next
+            c.registry.open_session(mut c.sessions[i].protocol, mut out)
+            c.registry.next = c.sessions[i].protocol.next
+        }
+        replies.push(.{ key: c.sessions[i].key.clone(), output: out })
+    }
+    replies
+}
+
+pub fn Client.line(mut c: Client, bytes: [u8]) -> Vec<Delivery> {
+    if c.stopping { return [] }
+    if !c.agent.shared() {
+        let output = c.sessions[0].protocol.line(bytes)
+        if c.sessions[0].protocol.stage == .Stopping { c.stopping = true }
+        return [.{ key: c.sessions[0].key.clone(), output }]
+    }
+    let .Ok(v) = try std.json.Value.parse_bytes(bytes) else { return [] }
+    let method = field(v, "method").as_str()
+    let id = field(v, "id").as_u64()
+    if method.is_none() && id.is_some() && id == c.initializing { return c.initialized_reply(v) }
+    if method.is_none() && id is .Some(n) && c.abandoned.remove(n) is .Some(scope) {
+        let session = string(field(v, "result"), "sessionId")
+        if session.is_empty() { return [] }
+        c.registry.scopes.insert(session.clone(), scope)
+        return [.{ key: .{ chat: "" }, output: .{ lines: [ask.acp.cancel(session)] } }]
+    }
+    let session = string(field(v, "params"), "sessionId")
+    for i in 0..c.sessions.len() {
+        if method.is_none() {
+            if !(id is .Some(n) && c.sessions[i].protocol.acp.waiting.contains(n)) { continue }
+        } else if session.is_empty() || c.sessions[i].protocol.start.session != session { continue }
+        let key = c.sessions[i].key.clone()
+        let output = Output {}
+        c.sessions[i].protocol.next = c.registry.next
+        let opening = c.sessions[i].protocol.start.session.is_empty()
+        ask.acp.receive(mut c.sessions[i].protocol, v, mut output)
+        c.registry.next = c.sessions[i].protocol.next
+        let start: view Open = c.sessions[i].protocol.start
+        if opening && !start.session.is_empty() {
+            c.registry.scopes.insert(start.session.clone(), (start.reach, start.folder.clone()))
+        }
+        if c.sessions[i].protocol.stage == .Stopping {
+            let _ = c.sessions.swap_remove(i) catch { std.NotFound {} => return [] }
+            output.events.push(.Exited)
+        }
+        return [.{ key, output }]
+    }
+    if method.is_some() && v.get_view("id").is_some() {
+        let p = Protocol { start: .{ agent: c.agent, folder: "" } }
+        let output = Output {}
+        ask.acp.receive(mut p, v, mut output)
+        for check in mut output.checks {
+            check.detached = .Some(c.registry.scopes.get_cloned(session) ?? (Reach.Read, ""))
+        }
+        return [.{ key: .{ chat: "" }, output }]
+    }
+    []
+}
+
+pub fn Client.exit(mut c: Client, generation: u64, stderr: str) -> Vec<Delivery> {
+    if c.generation != generation { return [] }
+    let replies: Vec<Delivery> = []
+    for session in move std.mem.take(mut c.sessions) {
+        let Session { key, protocol } = move session
+        replies.push(.{ key, output: protocol.exit(stderr) })
+    }
+    c.stopping = true
+    replies
+}

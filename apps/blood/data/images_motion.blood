@@ -1,0 +1,469 @@
+/// Animated pictures: a GIF's, a WebP's and a PNG's frames, put together as the Rust app's Rune
+/// puts them together, and which of them is due when.
+namespace data.images
+
+/// The most an animation's frames may take, counted as Rune counts them (a third more than their
+/// pixels). One that takes more shows its first frame, still.
+priv const MOTION_CAP: u64 = 268_435_456
+priv const FRAME_COST: u64 = 1_024
+
+pub struct Motion {
+    pub rest: Vec<Vec<u8>>
+    pub ends: Vec<f64>
+    pub plays: Option<u32>
+}
+
+@derive(Copy, Eq, Show)
+pub struct Due {
+    pub frame: u64
+    pub next: Option<f64>
+}
+
+/// What's due `t` seconds after the animation started, which is when it was first drawn. Reduce
+/// Motion doesn't hold it, as it doesn't in the Rust app.
+pub fn Motion.due(m: Motion, t: f64) -> Due { due_at(m.ends, m.plays, t) }
+
+pub fn Motion.delay(m: Motion, i: u64) -> f64 {
+    if i >= m.ends.len() { 0.0 } else if i == 0 { m.ends[0] } else { m.ends[i] - m.ends[i - 1] }
+}
+
+priv fn due_at(ends: [f64], plays: Option<u32>, t: f64) -> Due {
+    if ends.len() == 0 { return Due { frame: 0, next: .None } }
+    let last = ends.len() - 1
+    let period = ends[last]
+    let since = if t.is_finite() && t > 0.0 { t } else { 0.0 }
+    let play = std.f64.floor(since / period)
+    if plays is .Some(n) && play >= n.to_f64() { return Due { frame: last, next: .None } }
+    let within = since - play * period
+    let low: u64 = 0
+    let high = last
+    while low < high {
+        let middle = low + (high - low) / 2
+        if ends[middle] <= within { low = middle + 1 } else { high = middle }
+    }
+    Due { frame: low, next: .Some(play * period + ends[low]) }
+}
+
+/// A frame's delay in seconds. One of 10 ms or less shows for 100 ms, as in browsers, so a file
+/// that asks for "as fast as possible" doesn't spin.
+priv fn seconds(ms: f64) -> f64 { if !ms.is_finite() || ms <= 10.0 { 0.1 } else { ms / 1000.0 } }
+
+struct Reel {
+    w: u64
+    h: u64
+    frames: Vec<Vec<u8>>
+    ends: Vec<f64>
+    plays: Option<u32> = Option.None
+    canvas: Vec<u8>
+}
+
+@derive(Copy)
+priv struct Rect { x: u64, y: u64, w: u64, h: u64 }
+
+fn Reel.new(w: u64, h: u64) -> Option<Reel> {
+    if w == 0 || h == 0 || w > LONGEST_SIDE || h > LONGEST_SIDE || w * h * 4 > MOTION_CAP { return .None }
+    .Some(Reel { w, h, frames: [], ends: [], canvas: Vec.filled(w * h * 4, 0u8) })
+}
+
+fn Reel.fits(r: Reel) -> bool { (r.frames.len() + 1) * (r.w * r.h * 16 / 3 + FRAME_COST) <= MOTION_CAP }
+
+fn Reel.show(mut r: Reel, move frame: Vec<u8>, ms: f64) {
+    let before = if r.ends.is_empty() { 0.0 } else { r.ends[r.ends.len() - 1] }
+    r.ends.push(before + seconds(ms))
+    r.frames.push(move frame)
+}
+
+fn Reel.done(move r: Reel, whole: bool) -> Option<Picture> {
+    if r.frames.is_empty() { return .None }
+    let Reel { w, h, frames, ends, plays, canvas: _ } = move r
+    let taken: Option<Vec<u8>> = try frames.remove(0)
+    let first = taken?
+    let moves = whole && !frames.is_empty()
+    .Some(Picture {
+        size: (w.to_f64(), h.to_f64())
+        w: w.to_u32()
+        h: h.to_u32()
+        pixels: move first
+        text_lost: false
+        motion: if moves { .Some(Motion { rest: move frames, ends: move ends, plays }) } else { .None }
+    })
+}
+
+priv fn moving(bytes: [u8]) -> Option<Picture> {
+    if starts(bytes, 0, b"GIF87a") || starts(bytes, 0, b"GIF89a") { return moving_gif(bytes) }
+    if starts(bytes, 0, b"RIFF") && starts(bytes, 8, b"WEBPVP8X") { return moving_webp(bytes) }
+    if starts(bytes, 0, PNG_SIGNATURE) { return moving_png(bytes) }
+    .None
+}
+
+priv fn starts(bytes: [u8], at: u64, with: [u8]) -> bool {
+    bytes.len() >= at && bytes.len() - at >= with.len() && std.bytes.eq(bytes[at..at + with.len()], with)
+}
+
+priv fn part(file: [u8], w: u64, h: u64) -> Option<Vec<u8>> {
+    let caps = image.Caps { max_pixels: LONGEST_SIDE * LONGEST_SIDE, ..image.Caps.default() }
+    let got: Option<image.Image> = try image.decode(file, caps)
+    let i = got?
+    if i.w.to_u64() != w || i.h.to_u64() != h || i.pixels.len() != w * h * 4 { return .None }
+    .Some(i.pixels)
+}
+
+priv fn u16_at(bytes: [u8], at: u64) -> u64 { bytes[at].to_u64() | (bytes[at + 1].to_u64() << 8) }
+
+priv fn past_blocks(bytes: [u8], at: u64) -> Option<u64> {
+    let i = at
+    loop {
+        if i >= bytes.len() { return .None }
+        let long = bytes[i].to_u64()
+        i += 1
+        if long == 0 { return .Some(i) }
+        if long > bytes.len() - i { return .None }
+        i += long
+    }
+}
+
+@derive(Copy)
+priv struct Control { ms: f64 = 0.0, dispose: u8 = 0, clear: Option<u8> = Option.None }
+
+@derive(Copy)
+priv struct Gif { at: u64, control: Control = Control {}, plays: Option<u32> = Option.None }
+
+priv fn Gif.to_frame(mut g: Gif, bytes: [u8]) -> Option<bool> {
+    loop {
+        if g.at >= bytes.len() { return .None }
+        let kind = bytes[g.at]
+        g.at += 1
+        if kind == 0x2c { return .Some(true) }
+        if kind == 0x3b { return .Some(false) }
+        if kind != 0x21 || g.at >= bytes.len() { return .None }
+        let label = bytes[g.at]
+        g.at += 1
+        if label == 0xf9 {
+            if bytes.len() - g.at < 6 || bytes[g.at] != 4 || bytes[g.at + 5] != 0 { return .None }
+            let flags = bytes[g.at + 1]
+            g.control = Control {
+                ms: u16_at(bytes, g.at + 2).to_f64() * 10.0
+                dispose: (flags >> 2) & 7
+                clear: if flags & 1 != 0 { .Some(bytes[g.at + 4]) } else { .None }
+            }
+            g.at += 6
+            continue
+        }
+        // A picture of text takes the control before it.
+        if label == 0x01 { g.control = Control {} }
+        if label == 0xff && (starts(bytes, g.at, b"\x0bNETSCAPE2.0") || starts(bytes, g.at, b"\x0bANIMEXTS1.0") || starts(bytes, g.at, b"\x0bANIMEXTS2.0")) {
+            let said = g.at + 12
+            if bytes.len() - said >= 4 && bytes[said] >= 3 && bytes[said + 1] == 1 {
+                // The count is of plays after the first; none at all is for ever.
+                let again = u16_at(bytes, said + 2)
+                g.plays = if again == 0 { .None } else { .Some(again.to_u32() + 1) }
+            }
+        }
+        g.at = past_blocks(bytes, g.at)?
+    }
+}
+
+priv fn moving_gif(bytes: [u8]) -> Option<Picture> {
+    if bytes.len() < 13 { return .None }
+    let reel = Reel.new(u16_at(bytes, 6), u16_at(bytes, 8))?
+    let g = Gif { at: 13 }
+    let shared = palette(bytes, bytes[10], mut g.at)?
+    while true {
+        let more: Option<bool> = g.to_frame(bytes)
+        if more != .Some(true) { break }
+        let .Some(cel) = gif_frame(bytes, mut g, shared, reel) else { break }
+        if !reel.frames.is_empty() && !reel.fits() { return reel.done(false) }
+        let Cel { rect, pixels, dispose, ms } = move cel
+        reel.lay_gif(rect, pixels, dispose, ms)
+    }
+    reel.plays = g.plays
+    reel.done(true)
+}
+
+priv struct Cel { rect: Rect, pixels: Vec<u8>, dispose: u8, ms: f64 }
+
+priv fn palette(bytes: [u8], flags: u8, mut at: u64) -> Option<Vec<u8>> {
+    let colours: Vec<u8> = []
+    if flags & 0x80 != 0 {
+        let long = 3u64 << ((flags & 7).to_u64() + 1)
+        if bytes.len() < at || bytes.len() - at < long { return .None }
+        colours.push_bytes(bytes[at..at + long])
+        at += long
+    }
+    .Some(colours)
+}
+
+priv fn gif_frame(bytes: [u8], mut g: Gif, shared: [u8], reel: Reel) -> Option<Cel> {
+    if bytes.len() - g.at < 9 { return .None }
+    let rect = Rect { x: u16_at(bytes, g.at), y: u16_at(bytes, g.at + 2), w: u16_at(bytes, g.at + 4), h: u16_at(bytes, g.at + 6) }
+    let flags = bytes[g.at + 8]
+    g.at += 9
+    if rect.w == 0 || rect.h == 0 || rect.x + rect.w > reel.w || rect.y + rect.h > reel.h { return .None }
+    let own = palette(bytes, flags, mut g.at)?
+    if own.is_empty() && shared.len() == 0 { return .None }
+    let data = g.at
+    if data >= bytes.len() || bytes[data] < 2 || bytes[data] > 8 { return .None }
+    g.at = past_blocks(bytes, data + 1)?
+    let control = std.mem.replace(mut g.control, Control {})
+    let file: Vec<u8> = []
+    file.push_bytes(b"GIF89a")
+    let size: [u8; 4] = [(rect.w & 255).to_u8(), (rect.w >> 8).to_u8(), (rect.h & 255).to_u8(), (rect.h >> 8).to_u8()]
+    file.push_bytes(size)
+    file.push_bytes(b"\xf7\x00\x00")
+    file.push_bytes(if own.is_empty() { shared } else { own.view_of() })
+    file.resize_u8(13 + 768, 0)
+    if control.clear is .Some(index) {
+        file.push_bytes(b"\x21\xf9\x04\x01\x00\x00")
+        file.push(index)
+        file.push(0)
+    }
+    file.push_bytes(b"\x2c\x00\x00\x00\x00")
+    file.push_bytes(size)
+    file.push(flags & 0x40)
+    file.push_bytes(bytes[data..g.at])
+    file.push(0x3b)
+    let pixels = part(file, rect.w, rect.h)?
+    .Some(Cel { rect, pixels: move pixels, dispose: control.dispose, ms: control.ms })
+}
+
+priv fn Reel.lay_gif(mut r: Reel, rect: Rect, pixels: [u8], dispose: u8, ms: f64) {
+    let shown = r.canvas.clone()
+    for y in 0..rect.h {
+        let to = ((rect.y + y) * r.w + rect.x) * 4
+        let from = y * rect.w * 4
+        for x in 0..rect.w {
+            if pixels[from + x * 4 + 3] != 0 { copy_pixel(mut shown, to + x * 4, pixels, from + x * 4) }
+        }
+        let long = rect.w * 4
+        if dispose == 2 { wipe(mut r.canvas, to, long) } else if dispose != 3 { r.canvas.items.copy_from_slice(to, shown, to, long) }
+    }
+    r.show(move shown, ms)
+}
+
+priv fn copy_pixel(mut to: Vec<u8>, at: u64, from: [u8], i: u64) { std.bytes.store_u32_le(mut to.items, at, std.bytes.load_u32_le(from, i)) }
+
+priv fn wipe(mut v: Vec<u8>, at: u64, long: u64) { for i in at..at + long { v[i] = 0 } }
+
+priv fn u24_at(bytes: [u8], at: u64) -> u64 { u16_at(bytes, at) | (bytes[at + 2].to_u64() << 16) }
+
+priv fn u32_at(bytes: [u8], at: u64) -> u64 { u16_at(bytes, at) | (u16_at(bytes, at + 2) << 16) }
+
+@derive(Copy)
+priv struct Chunk { start: u64, body: u64, long: u64, next: u64 }
+
+priv fn chunk_at(bytes: [u8], at: u64, end: u64) -> Option<Chunk> {
+    if at > end || end - at < 8 { return .None }
+    let long = u32_at(bytes, at + 4)
+    let next = at + 8 + long + (long & 1)
+    if next > end { .None } else { .Some(Chunk { start: at, body: at + 8, long, next }) }
+}
+
+priv fn moving_webp(bytes: [u8]) -> Option<Picture> {
+    if bytes.len() < 30 { return .None }
+    let end = u32_at(bytes, 4) + 8
+    if end > bytes.len() || bytes[20] & 2 == 0 { return .None }
+    let reel = Reel.new(u24_at(bytes, 24) + 1, u24_at(bytes, 27) + 1)?
+    let at = chunk_at(bytes, 12, end)?.next
+    let hole: Option<Rect> = .None
+    while chunk_at(bytes, at, end) is .Some(chunk) {
+        at = chunk.next
+        if starts(bytes, chunk.start, b"ANIM") && chunk.long >= 6 {
+            let plays = u16_at(bytes, chunk.body + 4)
+            reel.plays = if plays == 0 { .None } else { .Some(plays.to_u32()) }
+        }
+        if !starts(bytes, chunk.start, b"ANMF") { continue }
+        if chunk.long < 16 { break }
+        let b = chunk.body
+        let rect = Rect { x: u24_at(bytes, b) * 2, y: u24_at(bytes, b + 3) * 2, w: u24_at(bytes, b + 6) + 1, h: u24_at(bytes, b + 9) + 1 }
+        if rect.x + rect.w > reel.w || rect.y + rect.h > reel.h { break }
+        let .Some(pixels) = webp_frame(bytes, b + 16, b + chunk.long, rect) else { break }
+        if !reel.frames.is_empty() && !reel.fits() { return reel.done(false) }
+        if hole is .Some(h) { reel.clear(h) }
+        let flags = bytes[b + 15]
+        reel.lay(rect, pixels, flags & 2 == 0, true)
+        hole = if flags & 1 != 0 { .Some(rect) } else { .None }
+        let seen = reel.canvas.clone()
+        reel.show(move seen, u24_at(bytes, b + 12).to_f64())
+    }
+    reel.done(true)
+}
+
+priv fn webp_frame(bytes: [u8], from: u64, end: u64, rect: Rect) -> Option<Vec<u8>> {
+    let body: Vec<u8> = []
+    let alpha = false
+    let at = from
+    while chunk_at(bytes, at, end) is .Some(c) {
+        at = c.next
+        let picture = starts(bytes, c.start, b"VP8 ") || starts(bytes, c.start, b"VP8L")
+        if starts(bytes, c.start, b"ALPH") && !alpha { alpha = true } else if !picture { continue }
+        body.push_bytes(bytes[c.start..c.next])
+        if picture { break }
+    }
+    let file: Vec<u8> = []
+    file.push_bytes(b"RIFF")
+    push_u32_le(mut file, 4 + body.len() + (if alpha { 18 } else { 0 }))
+    file.push_bytes(b"WEBP")
+    if alpha {
+        file.push_bytes(b"VP8X\x0a\x00\x00\x00\x10\x00\x00\x00")
+        for side in [rect.w - 1, rect.h - 1] {
+            file.push((side & 255).to_u8())
+            file.push(((side >> 8) & 255).to_u8())
+            file.push(((side >> 16) & 255).to_u8())
+        }
+    }
+    file.push_bytes(body)
+    part(file, rect.w, rect.h)
+}
+
+priv fn push_u32_le(mut v: Vec<u8>, n: u64) { for shift in [0u64, 8, 16, 24] { v.push(((n >> shift) & 255).to_u8()) } }
+
+priv fn Reel.clear(mut r: Reel, rect: Rect) { for y in rect.y..rect.y + rect.h { wipe(mut r.canvas, (y * r.w + rect.x) * 4, rect.w * 4) } }
+
+/// Lays a frame on the canvas: over what's there, or instead of it. WebP rounds a blend its own
+/// way and PNG another.
+priv fn Reel.lay(mut r: Reel, rect: Rect, pixels: [u8], over: bool, webp: bool) {
+    for y in 0..rect.h {
+        let to = ((rect.y + y) * r.w + rect.x) * 4
+        let from = y * rect.w * 4
+        if !over {
+            r.canvas.items.copy_from_slice(to, pixels, from, rect.w * 4)
+            continue
+        }
+        for x in 0..rect.w {
+            let (d, s) = (to + x * 4, from + x * 4)
+            let sa = pixels[s + 3].to_u64()
+            let da = r.canvas[d + 3].to_u64()
+            if sa == 0 { continue }
+            if sa == 255 || da == 0 {
+                copy_pixel(mut r.canvas, d, pixels, s)
+            } else if webp {
+                let left = da * (255 - sa)
+                let all = sa * 255 + left
+                for c in 0..3 { r.canvas[d + c] = ((pixels[s + c].to_u64() * sa * 255 + r.canvas[d + c].to_u64() * left + all / 2) / all).to_u8() }
+                r.canvas[d + 3] = ((all + 127) / 255).to_u8()
+            } else {
+                let (fa, ba): (f32, f32) = (sa.to_f32() / 255.0, da.to_f32() / 255.0)
+                let all = ba + fa - ba * fa
+                let one = 1.0f32 / all
+                for c in 0..3 {
+                    let (bg, fg): (f32, f32) = (r.canvas[d + c].to_f32() / 255.0, pixels[s + c].to_f32() / 255.0)
+                    r.canvas[d + c] = byte_of((fg * fa + bg * ba * (1.0 - fa)) * one)
+                }
+                r.canvas[d + 3] = byte_of(all)
+            }
+        }
+    }
+}
+
+priv fn byte_of(v: f32) -> u8 { (std.f32.min(std.f32.max(v, 0.0), 1.0) * 255.0).round().to_u8() }
+
+priv const PNG_SIGNATURE: [u8; 8] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+
+priv fn be32_at(bytes: [u8], at: u64) -> u64 { be16_at(bytes, at) << 16 | be16_at(bytes, at + 2) }
+
+priv fn be16_at(bytes: [u8], at: u64) -> u64 { (bytes[at].to_u64() << 8) | bytes[at + 1].to_u64() }
+
+priv fn push_chunk(mut file: Vec<u8>, kind: [u8], body: [u8]) {
+    let start = file.len() + 4
+    push_be32(mut file, body.len())
+    file.push_bytes(kind)
+    file.push_bytes(body)
+    let sum = std.hash.crc32(file.view_of()[start..])
+    push_be32(mut file, sum.to_u64())
+}
+
+priv fn push_be32(mut v: Vec<u8>, n: u64) { for shift in [24u64, 16, 8, 0] { v.push(((n >> shift) & 255).to_u8()) } }
+
+@derive(Copy)
+priv struct Step { rect: Rect, ms: f64, dispose: u8, over: bool }
+
+priv fn step_at(bytes: [u8], b: u64, reel: Reel) -> Option<Step> {
+    let rect = Rect { w: be32_at(bytes, b + 4), h: be32_at(bytes, b + 8), x: be32_at(bytes, b + 12), y: be32_at(bytes, b + 16) }
+    if rect.w == 0 || rect.h == 0 || rect.x + rect.w > reel.w || rect.y + rect.h > reel.h { return .None }
+    let under = be16_at(bytes, b + 22)
+    let ms = be16_at(bytes, b + 20).to_f64() * 1000.0 / (if under == 0 { 100.0 } else { under.to_f64() })
+    .Some(Step { rect, ms, dispose: bytes[b + 24], over: bytes[b + 25] == 1 })
+}
+
+priv struct Png {
+    head: Vec<u8>
+    colours: Vec<u8> = []
+    step: Option<Step> = Option.None
+    data: Vec<u8> = []
+    left: Option<Step> = Option.None
+    before: Vec<u8> = []
+}
+
+priv fn moving_png(bytes: [u8]) -> Option<Picture> {
+    if bytes.len() < 33 || !starts(bytes, 12, b"IHDR") || be32_at(bytes, 8) != 13 { return .None }
+    let reel = Reel.new(be32_at(bytes, 16), be32_at(bytes, 20))?
+    let p = Png { head: bytes[16..29].to_vec() }
+    let count: Option<u64> = .None
+    let at: u64 = 33
+    while bytes.len() - at >= 12 {
+        let long = be32_at(bytes, at)
+        if long > bytes.len() - at - 12 { break }
+        let b = at + 8
+        let kind = bytes[at + 4..at + 8]
+        at = b + long + 4
+        if std.bytes.eq(kind, b"acTL") && long == 8 && count is .None {
+            count = .Some(be32_at(bytes, b))
+            let plays = be32_at(bytes, b + 4)
+            reel.plays = if plays == 0 { .None } else { .Some(plays.to_u32()) }
+        } else if std.bytes.eq(kind, b"PLTE") || std.bytes.eq(kind, b"tRNS") {
+            push_chunk(mut p.colours, kind, bytes[b..b + long])
+        } else if std.bytes.eq(kind, b"IDAT") {
+            // Without a control before it this is the still for whoever can't play the rest.
+            if count is .None { return .None }
+            if p.step is .Some(_) { p.data.push_bytes(bytes[b..b + long]) }
+        } else if std.bytes.eq(kind, b"fdAT") && long >= 4 {
+            if p.step is .Some(_) { p.data.push_bytes(bytes[b + 4..b + long]) }
+        } else if (std.bytes.eq(kind, b"fcTL") && long == 26) || std.bytes.eq(kind, b"IEND") {
+            if p.step is .Some(_) {
+                if !reel.frames.is_empty() && !reel.fits() { return reel.done(false) }
+                if !p.lay(mut reel) { break }
+                if reel.frames.len() >= (count ?? 0) { break }
+            }
+            if long != 26 { break }
+            let .Some(step) = step_at(bytes, b, reel) else { break }
+            p.step = .Some(step)
+            p.data.clear()
+        }
+    }
+    reel.done(true)
+}
+
+priv fn Png.lay(mut p: Png, mut reel: Reel) -> bool {
+    let .Some(step) = std.mem.replace(mut p.step, Option.None) else { return false }
+    let head: Vec<u8> = []
+    push_be32(mut head, step.rect.w)
+    push_be32(mut head, step.rect.h)
+    head.push_bytes(p.head.view_of()[8..13])
+    let file = PNG_SIGNATURE.to_vec()
+    push_chunk(mut file, b"IHDR", head)
+    file.push_bytes(p.colours)
+    push_chunk(mut file, b"IDAT", p.data)
+    push_chunk(mut file, b"IEND", b"")
+    let .Some(pixels) = part(file, step.rect.w, step.rect.h) else { return false }
+    // The canvas kept for "as it was before" is the one an undisposed frame was last on, holes
+    // and all, as Rune keeps it.
+    if p.left is .Some(left) {
+        if left.dispose == 2 {
+            for y in left.rect.y..left.rect.y + left.rect.h {
+                let row = (y * reel.w + left.rect.x) * 4
+                if p.before.len() == reel.canvas.len() { reel.canvas.items.copy_from_slice(row, p.before, row, left.rect.w * 4) }
+            }
+        } else {
+            p.before = reel.canvas.clone()
+            if left.dispose == 1 { reel.clear(left.rect) }
+        }
+    } else {
+        p.before = reel.canvas.clone()
+    }
+    let (over, ms) = (step.over, step.ms)
+    reel.lay(step.rect, pixels, over, false)
+    p.left = .Some(step)
+    let seen = reel.canvas.clone()
+    reel.show(move seen, ms)
+    true
+}

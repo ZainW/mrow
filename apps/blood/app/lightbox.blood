@@ -1,0 +1,293 @@
+namespace mrow.lightbox
+
+@derive(Eq, Show)
+pub enum Shot { Picture(str, Option<str>, str), Diagram(str), File(data.images.Source, str) }
+
+pub struct Entry { pub id: str, pub shot: Shot }
+
+priv fn id(doc: str, what: str) -> str {
+    "shot-${std.text.fmt_hex_u64(data.fnv1a("$doc\u{1f}$what").to_u64(), 16)}"
+}
+
+pub fn tag(key: str) -> u64 { ui.key(key).bits }
+
+pub fn picture(doc: str, src: str, base: Option<str>, alt: str) -> Entry from {} {
+    Entry { id: id(doc, src), shot: .Picture(src.clone(), base.clone(), alt.clone()) }
+}
+
+pub fn file(source: data.images.Source, alt: str) -> Entry from {} {
+    Entry { id: id("changes", source.key()), shot: .File(source.clone(), alt.clone()) }
+}
+
+pub fn diagram(doc: str, source: str) -> Entry from {} {
+    Entry { id: id(doc, "mermaid\u{1f}${data.trim(source)}"), shot: .Diagram(source.clone()) }
+}
+
+pub fn Entry.name(e: Entry) -> str {
+    match e.shot {
+        .Picture(_, _, alt) | .File(_, alt) => if data.is_blank(alt) { "Image" } else { data.trim(alt) }
+        .Diagram(_) => "Diagram"
+    }
+}
+
+pub fn Entry.source(e: Entry) -> Option<data.images.Source> {
+    match e.shot {
+        .Picture(src, base, _) => data.images.Source.resolve(src, base)
+        .File(source, _) => .Some(source.clone())
+        .Diagram(_) => .None
+    }
+}
+
+pub struct Shown {
+    pub item: Option<str>
+    pub entries: Vec<Entry>
+    pub at: u64
+    pub thread: bool
+    pub window: u64 = mrow.MAIN
+    pub home: ui.Id = ui.Id.none()
+    pub stepped: bool = false
+}
+
+pub fn Shown.neighbor(g: Shown, by: i64) -> u64 {
+    let count = g.entries.len().to_i64()
+    if count < 2 { return g.at }
+    ((g.at.to_i64() + by % count + count) % count).to_u64()
+}
+
+pub fn Shown.step(mut g: Shown, by: i64) -> bool {
+    if g.entries.len() < 2 { return false }
+    g.at = g.neighbor(by)
+    g.stepped = true
+    true
+}
+
+pub fn Shown.current(g: Shown) -> Option<view Entry> { g.entries.get_view(g.at) }
+
+pub struct State {
+    pub shown: Option<Shown> = .None
+    pub zoom: Zoom = Zoom {}
+    pub tips: kit.Tips = kit.Tips {}
+}
+
+pub fn showing(app: mrow.App) -> Option<str> {
+    let .Some(g) = app.lightbox.shown else { return .None }
+    .Some(g.current()?.id.clone())
+}
+
+pub fn document(key: str, part: mrow.markdown.Part) -> str {
+    if part.inside.is_empty() { key.clone() } else { part.inside[part.inside.len()-1].0.clone() }
+}
+
+priv fn scan(mut out: Vec<Entry>, key: str, blocks: [data.markup.Block], base: Option<str>) {
+    for b in blocks {
+        match b {
+            .Image { src, alt, .. } => out.push(picture(key, src, base, alt))
+            .Mermaid(text) => out.push(diagram(key, text))
+            .Quote(inner) => scan(mut out, key, inner, base)
+            .List { items, .. } => for item in items { scan(mut out, key, item.blocks, base) }
+            _ => {}
+        }
+    }
+}
+
+priv fn collect(mut out: Vec<Entry>, key: str, source: str, base: Option<str>) {
+    for part in mrow.markdown.parts(key, source) {
+        if !part.summary { scan(mut out, document(key, part), data.markup.parse_markdown(part.source), base) }
+    }
+}
+
+pub fn extract(docs: [(str, str)], base: Option<str>) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for (key, source) in docs { collect(mut out, key, source, base) }
+    out
+}
+
+pub fn thread(app: mrow.App) -> Vec<Entry> {
+    let .Some(item) = app.store.selected() else { return [] }
+    let out: Vec<Entry> = []
+    let base = item.project_url()
+    collect(mut out, item.id, item.description, base)
+    if data.loaded(app.store.discussions, item.id) is .Some(list) {
+        for discussion in list.view_of() {
+            for note in discussion.notes {
+                if !note.system { collect(mut out, "note-${note.id}", note.body, base) }
+            }
+        }
+    }
+    out
+}
+
+priv fn can_show(app: mrow.App, entry: Entry) -> bool {
+    match entry.shot {
+        .Diagram(source) => data.markup.supported(source)
+        .Picture(src, base, _) => !mrow.images.lost(app, src, base)
+        .File(source, _) => !mrow.images.lost_source(app, source)
+    }
+}
+
+pub fn prepare(mut app: mrow.App) {
+    let .Some(g) = std.mem.take(mut app.lightbox.shown) else { return }
+    for e in g.entries {
+        if e.source() is .Some(source) { let _ = mrow.images.side(mut app, source) }
+    }
+    app.lightbox.shown = .Some(move g)
+}
+
+pub fn preview_id() -> ui.Id { ui.key("root").child("lightbox").child("image-preview") }
+pub fn large_id(entry: str) -> ui.Id { preview_id().child("center").child("pan").child("place").child("$entry-large") }
+
+pub fn open_set(mut app: mrow.App, move entries: Vec<Entry>, at: u64, mut fx: mrow.Fx, home: ui.Id = ui.Id.none(), in_thread: bool = false) {
+    if at >= entries.len() { return }
+    app.lightbox.zoom = Zoom {}
+    app.lightbox.shown = .Some(Shown { item: app.store.selected_id.clone(), entries, at, thread: in_thread, window: fx.window, home })
+    fx.push(.FocusQuietly(preview_id()))
+    prepare(mut app)
+}
+
+pub fn open(mut app: mrow.App, move picked: Entry, in_thread: bool, home: ui.Id, mut fx: mrow.Fx) {
+    let entries = if in_thread { thread(app) } else { [] }
+    for e in entries {
+        if e.shot is .Picture(src, base, _) { mrow.images.want(mut app, src, base) }
+    }
+    entries.retain { e => can_show(app, e) }
+    if entries.find_index({ e => e.id == picked.id }) is .Some(at) {
+        open_set(mut app, move entries, at, mut fx, home, in_thread)
+    } else { open_set(mut app, [move picked], 0, mut fx, home, in_thread) }
+}
+
+priv fn pick(mut app: mrow.App, key: u64, in_thread: bool, home: ui.Id, mut fx: mrow.Fx) {
+    if in_thread {
+        for e in move thread(app) {
+            if tag(e.id) == key { open(mut app, move e, true, home, mut fx); return }
+        }
+    }
+    if mrow.markdown.shot(app.images.documents, key) is .Some(e) {
+        open(mut app, move e, in_thread, home, mut fx)
+    }
+}
+
+pub fn show(mut app: mrow.App, kind: mrow.scenes.Lightbox) {
+    let entries = thread(app)
+    for at in 0..entries.len() {
+        if (entries[at].shot is .Diagram(_)) != (kind == .Diagram) { continue }
+        app.lightbox.zoom = Zoom {}
+        app.lightbox.shown = .Some(Shown { item: app.store.selected_id.clone(), entries, at, thread: true })
+        prepare(mut app)
+        return
+    }
+}
+
+pub fn close(mut app: mrow.App, mut fx: mrow.Fx) {
+    let .Some(g) = std.mem.take(mut app.lightbox.shown) else { return }
+    if !g.home.is_none() { fx.push(.FocusAsBefore(g.home)) } else if g.current() is .Some(e) { mrow.landing.tagged(mut app, g.window, e.id.clone()) }
+    app.lightbox.tips = kit.Tips {}
+}
+
+pub fn follow(mut app: mrow.App, refreshed: bool) -> bool {
+    let .Some(g) = app.lightbox.shown else { return false }
+    let gone = if g.item != app.store.selected_id { true }
+        else if g.current() is .Some(e) {
+            let lost = if e.source() is .Some(source) { mrow.images.lost_source(app, source) } else { !(e.shot is .Diagram(_)) }
+            lost || (refreshed && g.thread && !thread(app).any({ other => other.id == e.id }))
+        } else { true }
+    if gone { app.lightbox.shown = .None; app.lightbox.tips = kit.Tips {} }
+    gone
+}
+
+@derive(Copy, Eq)
+priv enum Copies { Image, NotYet, Offline, Source }
+
+priv fn copy_label(c: Copies) -> str {
+    if c == .Source { "Copy Diagram Source" } else { "Copy Image" }
+}
+
+priv fn copy_tip(c: Copies, mac: bool) -> (str, Vec<str>) {
+    if c == .Offline { return ("Copying images is unavailable in offline scenes", []) }
+    if c == .NotYet { ("The image is still loading", []) } else { (copy_label(c), [if mac { "⌘" } else { "Ctrl" }, "C"]) }
+}
+
+priv fn copies(app: mrow.App, e: Entry) -> Copies {
+    if e.shot is .Diagram(_) { return .Source }
+    if e.source() is .Some(src) && mrow.images.pixels(app, src) is .Some(_) {
+        return if app.offline { .Offline } else { .Image }
+    }
+    .NotYet
+}
+
+@derive(Copy, Eq)
+pub enum Reply { Copied, Superseded, TooLarge, NotReady, Failed }
+
+priv fn copied(reply: Reply) -> Option<str> {
+    match reply {
+        .Copied => .Some("Copied image")
+        .TooLarge => .Some("That image is too large to copy")
+        .NotReady | .Failed => .Some("Couldn’t copy the image")
+        .Superseded => .None
+    }
+}
+
+/// Encode off the event thread. The clipboard accepts up to 64 MP or 32 MiB of PNG.
+pub fn encode(picture: image.Image) -> Result<Vec<u8>, Reply> {
+    if picture.w.to_u64() * picture.h.to_u64() > 64 * 1024 * 1024 { return .Err(.TooLarge) }
+    let .Ok(bytes) = try image.png_encode(picture) else { return .Err(.Failed) }
+    if bytes.len() > 32 * 1024 * 1024 { .Err(.TooLarge) } else { .Ok(move bytes) }
+}
+
+pub fn supersede(mut app: mrow.App) { app.clipboard_ticket += 1 }
+
+pub fn current(app: mrow.App, ticket: u64) -> bool { app.clipboard_ticket == ticket }
+
+pub fn complete(mut app: mrow.App, ticket: u64, reply: Reply) -> bool {
+    if !current(app, ticket) { return false }
+    supersede(mut app)
+    if copied(reply) is .Some(text) { app.store.show(move text) }
+    true
+}
+
+pub fn encoded(mut app: mrow.App, ticket: u64, move png: Result<Vec<u8>, Reply>) {
+    if !current(app, ticket) { return }
+    match move png {
+        .Ok(bytes) => app.pending.push(.CopyImage(ticket, move bytes))
+        .Err(reply) => { let _ = complete(mut app, ticket, reply) }
+    }
+}
+
+pub fn written(mut app: mrow.App, ticket: u64, took: bool) -> bool {
+    complete(mut app, ticket, if took { .Copied } else { .Failed })
+}
+
+pub fn copy(mut app: mrow.App, mut fx: mrow.Fx) {
+    let .Some(g) = app.lightbox.shown else { return }
+    let .Some(e) = g.current() else { return }
+    if e.shot is .Diagram(source) {
+        fx.push(.Copy(fx.window, data.trim(source)))
+        supersede(mut app)
+        app.store.show("Copied diagram source")
+    } else if !app.offline && e.source() is .Some(src) && mrow.images.pixels(app, src) is .Some(p) {
+        let pixels = image.Image { w: p.w, h: p.h, pixels: p.pixels.clone() }
+        supersede(mut app)
+        app.clipboard_window = fx.window
+        fx.push(.ViewerImage(app.clipboard_ticket, move pixels))
+    }
+}
+
+namespace mrow.images
+
+pub fn pixels(app: mrow.App, source: data.images.Source) -> Option<view data.images.Picture> from { app } {
+    let loaded = app.images.loaded.get_view(source.key())?
+    borrowed(loaded.picture)
+}
+
+priv fn borrowed<T>(o: Option<T>) -> Option<view T> { if o is .Some(x) { .Some(x) } else { .None } }
+
+namespace mrow.markdown
+
+pub fn shot(s: State, key: u64) -> Option<mrow.lightbox.Entry> {
+    for id in s.docs.keys_view() {
+        let .Some(d) = s.docs.get_view(id) else { continue }
+        for e in move mrow.lightbox.extract([(d.doc.key.clone(), d.source.clone())], d.doc.base) {
+            if mrow.lightbox.tag(e.id) == key { return .Some(move e) }
+        }
+    }
+    .None
+}

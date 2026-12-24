@@ -1,0 +1,65 @@
+namespace diagrams
+
+test "empty diagram labels have no line height" {
+    let m = measure_balanced("",Font {},fixed)
+    assert m.size.x == 0.0 && m.size.y == 0.0
+    assert m.text.is_empty() && !m.wrap && !m.whole_code && m.code.is_empty()
+}
+
+test "wrapped labels balance their lines" {
+    let font = Style.light().font
+    let m = measure_balanced("newest turn is a result you haven't read",font,fixed)
+    let one = measure_balanced("newest",font,fixed).size.y
+    assert m.wrap && m.size.y < one*2.5
+    assert m.size.x < 160.0
+}
+
+test "whole code labels wrap later without balancing" {
+    let short = "`1234567890123456789012345678901234567890`"
+    let m = measure_balanced(short,Font {},fixed)
+    assert m.whole_code && !m.wrap
+    assert m.size.x == 240.0 && m.size.y == 18.0
+    let narrow = measure_wrap(short,Font {},200.0,fixed)
+    assert narrow.whole_code && narrow.wrap
+    assert narrow.size.x == 198.0 && narrow.size.y == 36.0
+    let long = measure_balanced("`123456789012345678901234567890123456789012345678901234567890`",Font {},fixed)
+    assert long.whole_code && long.wrap
+    assert long.size.x == 318.0 && long.size.y == 36.0
+}
+
+test "an exact width fits without wrapping" {
+    let one = measure_wrap("a b",Font {},18.0,fixed)
+    assert !one.wrap && one.size.x == 18.0 && one.size.y == 18.0
+    let two = measure_wrap("a b",Font {},17.99,fixed)
+    assert two.wrap && two.size.x == 12.0 && two.size.y == 36.0
+}
+
+test "balancing stops when a custom metric exceeds single point precision" {
+    let m = measure_balanced("A long line",Font {}) { run =>
+        let w = run.max_width ?? 0.0
+        Size { width:33554432.0,height:if w == 200.0 { 36.0 } else { 54.0 } }
+    }
+    assert m.wrap && m.size.x == 33554432.0 && m.size.y == 36.0
+}
+
+test "balanced prose retains inline code and passes the sanitized font to the measurer" {
+    let font = Font { size:-1.0,weight:2000.0,line_height:-1.0,italic:true }
+    let m = measure_balanced("call `load()` here",font) { run =>
+        assert run.text == "call load() here"
+        assert run.font.size == 13.0 && run.font.weight == 1000.0
+        assert run.font.line_height == 0.0 && run.font.italic
+        assert run.code.len() == 1
+        assert run.code[0].start == 5 && run.code[0].end == 11 && run.code[0].mono_size == 12.0
+        if run.max_width is .Some(w) {
+            if w >= 200.0 { Size { width:192.0,height:36.0 } }
+            else if w >= 96.0 { Size { width:95.5,height:36.5 } }
+            else { Size { width:60.0,height:36.51 } }
+        } else {
+            Size { width:250.0,height:18.0 }
+        }
+    }
+    assert m.wrap && !m.whole_code
+    assert m.size.x == 95.5 && m.size.y == 36.0
+    assert m.text == "call load() here" && m.code.len() == 1
+    assert m.code[0].start == 5 && m.code[0].end == 11 && m.code[0].mono_size == 12.0
+}

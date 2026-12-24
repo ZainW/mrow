@@ -1,0 +1,149 @@
+namespace data.markup
+
+priv fn array(values: Vec<str>) -> str { "[${std.text.join(values,",")}]" }
+priv fn inline_json(line: Inline) -> str {
+    let spans: Vec<str> = []
+    for s in line.spans {
+        let key = "${s.style}".replace("Style.","")
+        spans.push("[${s.start},${s.end},\"$key\"]")
+    }
+    let links: Vec<str> = []
+    for l in line.links { links.push("[${l.start},${l.end},${std.json.encode(l.url)}]") }
+    "[${std.json.encode(line.text)},${array(spans)},${array(links)}]"
+}
+priv fn cells_json(cells: [Inline]) -> str {
+    let parts: Vec<str> = []
+    for c in cells { parts.push(inline_json(c)) }
+    array(parts)
+}
+priv fn table_json(t: Table) -> str {
+    let cols: Vec<str> = []
+    for col in t.align { cols.push("$col".replace("Align.","")) }
+    let rows: Vec<str> = []
+    for row in t.rows { rows.push(cells_json(row)) }
+    "[\"t\",${std.json.encode(cols)},${cells_json(t.head)},${array(rows)},${t.open}]"
+}
+priv fn blocks_json(bs: [Block]) -> str {
+    let values: Vec<str> = []
+    for b in bs {
+        let v = match b {
+            .Para(line) => "[\"p\",${inline_json(line)}]",
+            .Heading(level,line) => "[\"h\",$level,${inline_json(line)}]",
+            .Code { text,.. } => "[\"code\",${std.json.encode(text)}]",
+            .Diff(s) => "[\"diff\",${std.json.encode(s)}]",
+            .Mermaid(s) => "[\"mermaid\",${std.json.encode(s)}]",
+            .Image { src,alt,title } => "[\"img\",${std.json.encode(src)},${std.json.encode(alt)},${std.json.encode(title)}]",
+            .Quote(children) => "[\"q\",${blocks_json(children)}]",
+            .List { start,items } => {
+                let children: Vec<str> = []
+                for item in items { children.push(blocks_json(item.blocks)) }
+                "[\"l\",${std.json.encode(start)},${array(children)}]"
+            },
+            .Rule => "[\"r\"]",
+            .Table(t) => table_json(t)
+        }
+        values.push(v)
+    }
+    array(values)
+}
+priv fn size_json(n: Option<f32>) -> str {
+    let v = std.json.encode(n)
+    if v == "null" || v.contains(".") { v } else { "$v.0" }
+}
+priv fn document_json(s: str) -> str {
+    let out: Vec<str> = []
+    for part in parse(s) {
+        match part {
+            .Markdown(text) => {
+                let (src,sizes) = strip_sizes(text)
+                let dims: Vec<str> = []
+                for d in sizes { dims.push("[${std.json.encode(d.src)},${size_json(d.width)},${size_json(d.height)}]") }
+                out.push("[\"md\",${blocks_json(parse_markdown(src))},${array(dims)}]")
+            },
+            .Details { summary,open,body } => out.push("[\"details\",${std.json.encode(summary)},$open,${document_json(body)}]")
+        }
+    }
+    array(out)
+}
+
+test "Markdown sections and every public Rune block field agree with ebedb25" {
+    provide { std.sys.Host } {
+        let cases = std.json.decode<Vec<Vec<str>>>(std.sys.Fs.read_text("data/testdata/markup.json")?)?
+        assert cases.len() == 150
+        for i in 0..cases.len() {
+            let got = document_json(cases[i][0])
+            assert "$i $got" == "$i ${cases[i][1]}"
+        }
+    }
+}
+
+test "flowcharts produce drawable geometry" {
+    let scene = diagram("flowchart LR\nA --> B",diagrams.Style.light(),diagrams.fixed)?
+    assert scene.size().width > 0.0 && scene.size().height > 0.0
+    let nodes: u64 = 0
+    let edges: u64 = 0
+    for k in scene.parts {
+        if k.key.starts_with("n:") { nodes += 1 }
+        if k.key.starts_with("e:") { edges += 1 }
+    }
+    assert nodes == 2 && edges == 1
+    assert !scene.paths.is_empty() && !scene.labels.is_empty()
+}
+
+test "a broken or unknown diagram keeps its source and stays out of the lightbox" {
+    for s in ["kanban\nTodo","sequenceDiagram\nnot a sequence message","pie\n\"bad\" : -5"] {
+        let blocks = parse_markdown("```Mermaid\n$s\n```")
+        assert blocks[0] is .Mermaid(src) && src == s
+        assert !supported(s)
+        assert (try diagram(s,diagrams.Style.dark(),diagrams.fixed)) is .Err(_)
+    }
+    assert supported("sequenceDiagram\nA->>B: hello")
+    assert supported("pie\n\"red\":3")
+}
+
+test "a fence names its language first, before a space or a comma" {
+    assert parse_markdown("```mermaid,x\ngraph TD\n```")[0] is .Mermaid("graph TD")
+    assert parse_markdown("```diff title=\"a\"\n+a\n```")[0] is .Diff("+a")
+    for info in ["rust,ignore", "rust title=\"a.rs\"", " rust , x"] {
+        assert parse_markdown("```$info\na\n```")[0] is .Code { lang, .. } && lang == "rust"
+    }
+    assert parse_markdown("```,\na\n```")[0] is .Code { lang, .. } && lang.is_empty()
+}
+
+test "the lightbox can parse a fence even when the layout hits a limit" {
+    let s = "graph LR"
+    for i in 0..130 { s.push("\nN$i --> N${(i*7+1)%130} & N${(i*13+5)%130}") }
+    assert supported(s)
+    let blocks = parse_markdown("```mermaid\n$s\n```")
+    assert blocks[0] is .Mermaid(src) && src == s
+    assert (try diagram(s,diagrams.Style.light(),diagrams.fixed)) is .Err(.LayoutLimitExceeded("graph"))
+    let tiny = diagrams.Style.light()
+    tiny.max_items = 1
+    assert (try diagram("graph TD\nA --> B",tiny,diagrams.fixed)) is .Err(.ItemLimitExceeded { .. })
+}
+
+priv fn bottom(blocks: [Block], depth: u64) -> (u64, str) {
+    if blocks.is_empty() { return (depth, "") }
+    match blocks[0] {
+        .Quote(inside) => bottom(inside, depth + 1)
+        .List { items, .. } => bottom(items[0].blocks, depth + 1)
+        .Para(line) => {
+            let words: Vec<str> = []
+            for b in blocks { if b is .Para(l) { words.push(l.text.clone()) } }
+            (depth, std.text.join(words, " "))
+        }
+        _ => (depth, "")
+    }
+}
+
+test "quotes and lists stop nesting where Rune's do, and keep the words that were deeper" {
+    for mark in ["> ", "- ", "1. "] {
+        let cases: Vec<(u64, u64)> = [(1, 1), (127, 127), (128, 128), (129, 128), (5_000, 128)]
+        for (marks, levels) in cases {
+            let read = parse_markdown("${mark.repeat(marks)}deep\n\nafter")
+            assert bottom(read, 0) == (levels, "deep")
+            assert read.len() == 2 && read[1] is .Para(line) && line.text == "after"
+        }
+    }
+    assert bottom(parse_markdown("${"- ".repeat(140)}one\n${" ".repeat(278)}- two"), 0) == (128, "one two")
+}

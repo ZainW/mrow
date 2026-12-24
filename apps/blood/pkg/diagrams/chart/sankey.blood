@@ -1,0 +1,225 @@
+namespace diagrams
+
+priv struct Sankey {
+    priv nodes: Vec<str> = []
+    priv links: Vec<(u64, u64, f32)> = []
+}
+
+priv fn parse_sankey(kind: str, _header: SourceLine, body: [SourceLine], max_items: u64) -> Sankey fails { Error } {
+    let s = Sankey {}
+    let ids: Map<str, u64> = []
+    let skipped = Skipped {}
+    for line in body {
+        let .Some((a, b, v)) = sankey_row(line.text) else {
+            skipped.record(line.line, line.text)
+            continue
+        }
+        let from = sankey_node(mut s.nodes, mut ids, move a)
+        let to = sankey_node(mut s.nodes, mut ids, move b)
+        s.links.push((from, to, v))
+        if s.nodes.len() + s.links.len() > max_items { fail item_limit(kind, max_items) }
+    }
+    if s.links.is_empty() { fail skipped.no_items(kind) }
+    s
+}
+
+priv fn sankey_row(line: str) -> Option<(str, str, f32)> {
+    let f = sankey_fields(line)
+    if f.len() != 3 { return .None }
+    let v = std.num.parse_f32(trim_unicode(f[2])) ?? return .None
+    if !v.is_finite() || v < 0.0 { return .None }
+    let a = clean(f[0])
+    let b = clean(f[1])
+    if a.is_empty() || b.is_empty() || a == b { return .None }
+    .Some((a, b, v))
+}
+
+priv fn sankey_node(mut nodes: Vec<str>, mut ids: Map<str, u64>, move name: str) -> u64 {
+    if ids.lookup(name) is .Some(id) { return id }
+    let next = nodes.len()
+    ids.insert(name.clone(), next)
+    nodes.push(move name)
+    next
+}
+
+priv fn sankey_fields(line: str) -> Vec<str> {
+    if !line.contains("\"") { return line.split(",") }
+    let out: Vec<str> = Vec.with_capacity(3)
+    let field = ""
+    let quoted = false
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < line.len() {
+        let c = line.byte(i)
+        i += 1
+        if c == '"' {
+            field.push(line[start..i - 1])
+            if quoted && i < line.len() && line.byte(i) == '"' {
+                field.push("\"")
+                i += 1
+            } else { quoted = !quoted }
+            start = i
+        } else if c == ',' && !quoted {
+            field.push(line[start..i - 1])
+            out.push(std.mem.take(mut field))
+            start = i
+        }
+    }
+    field.push(line[start..])
+    out.push(move field)
+    out
+}
+
+priv fn sankey_columns(s: Sankey) -> Vec<u64> {
+    let n = s.nodes.len()
+    let depth: Vec<u64> = Vec.filled(n, 0)
+    for _ in 0..n {
+        let moved = false
+        for link in s.links {
+            let next = depth[link.0] + 1
+            if depth[link.1] < next && next < n {
+                depth[link.1] = next
+                moved = true
+            }
+        }
+        if !moved { break }
+    }
+    let has_out = Vec.filled(n, false)
+    for link in s.links { has_out[link.0] = true }
+    let last: u64 = 0
+    for d in depth { last = std.num.max(last, d) }
+    for i in 0..n {
+        if !has_out[i] { depth[i] = last }
+    }
+    depth
+}
+
+priv const SANKEY_HEIGHT: f32 = 300.0
+priv const SANKEY_NODE_W: f32 = 10.0
+priv const SANKEY_PAD: f32 = 12.0
+
+priv fn sankey_stack(mut y: Vec<f32>, members: [u64], h: [f32], height: f32) {
+    if members.is_empty() { return }
+    let total: f32 = 0.0
+    for i in members { total += h[i] }
+    total += SANKEY_PAD * (members.len() - 1).to_f32()
+    let at = (height - total) / 2.0
+    for i in members {
+        y[i] = at
+        at += h[i] + SANKEY_PAD
+    }
+}
+
+priv fn sankey_mid(s: Sankey, i: u64, forward: bool, y: [f32], h: [f32]) -> f32 {
+    let sum: f64 = 0.0
+    let weight: f64 = 0.0
+    for link in s.links {
+        let (a, b, v) = link
+        let other = if b == i && forward { a } else if a == i && !forward { b } else { continue }
+        sum += (y[other] + h[other] / 2.0).to_f64() * v.to_f64()
+        weight += v.to_f64()
+    }
+    if weight > 0.0 { (sum / weight).to_f32() } else { y[i] + h[i] / 2.0 }
+}
+
+priv fn sankey_positions(s: Sankey, move order: Vec<Vec<u64>>, h: [f32], height: f32) -> Vec<f32> {
+    let y: Vec<f32> = Vec.filled(s.nodes.len(), 0.0)
+    for members in order { sankey_stack(mut y, members, h, height) }
+    let keys: Vec<f32> = Vec.filled(s.nodes.len(), 0.0)
+    for pass in 0u64..4 {
+        let forward = pass % 2 == 0
+        for step in 0..order.len() {
+            let c = if forward { step } else { order.len() - 1 - step }
+            for i in order[c] { keys[i] = sankey_mid(s, i, forward, y, h) }
+            order[c].sort_by { a, b => keys[a].cmp(keys[b]) }
+            sankey_stack(mut y, order[c], h, height)
+        }
+    }
+    y
+}
+
+priv fn sankey_ends(s: Sankey, y: Vec<f32>, ky: f64) -> Vec<Point> {
+    let links = [i for i in 0..s.links.len()]
+    let ends = Vec.filled(s.links.len(), pt(0.0, 0.0))
+    let out_at = y.clone()
+    let in_at = y.clone()
+    links.sort_by { p, q => y[s.links[p].1].cmp(y[s.links[q].1]) }
+    for k in links {
+        let (a, _, v) = s.links[k]
+        ends[k].x = out_at[a]
+        out_at[a] += (v.to_f64() * ky).to_f32()
+    }
+    links.sort_by { p, q => y[s.links[p].0].cmp(y[s.links[q].0]) }
+    for k in links {
+        let (_, b, v) = s.links[k]
+        ends[k].y = in_at[b]
+        in_at[b] += (v.to_f64() * ky).to_f32()
+    }
+    ends
+}
+
+priv fn draw_sankey(s: Sankey, paint: Style, metric: Run -> Size) -> Option<Scene> {
+    let n = s.nodes.len()
+    let note = small(paint)
+    let col = sankey_columns(s)
+    let cols: u64 = 1
+    for c in col { cols = std.num.max(cols, c + 1) }
+    let ins: Vec<f64> = Vec.filled(n, 0.0)
+    let outs: Vec<f64> = Vec.filled(n, 0.0)
+    for link in s.links {
+        let (a, b, v) = link
+        outs[a] += v.to_f64()
+        ins[b] += v.to_f64()
+    }
+    let value = [ins[i].max(outs[i]) for i in 0..n]
+    let members: Vec<Vec<u64>> = Vec.filled(cols, [])
+    for i in 0..n { members[col[i]].push(i) }
+    let max_rows: u64 = 1
+    for m in members { max_rows = std.num.max(max_rows, m.len()) }
+    let height = SANKEY_HEIGHT.max(max_rows.to_f32() * (SANKEY_PAD + 6.0))
+    let ky = std.f64.MAX
+    for m in members {
+        if m.is_empty() { continue }
+        let sum: f64 = 0.0
+        for i in m { sum += value[i] }
+        let available = height.to_f64() - SANKEY_PAD.to_f64() * (m.len() - 1).to_f64()
+        ky = ky.min(available / sum.max(1e-6))
+    }
+    ky = ky.max(0.0)
+    let h = [(v * ky).to_f32().max(1.0) for v in value]
+    let y = sankey_positions(s, move members, h, height)
+
+    let width = chart_room(paint, SANKEY_NODE_W + 80.0)
+    let xs: Vec<f32> = []
+    for c in 0..cols {
+        let x = if cols == 1 { 0.0 } else {
+            (c.to_f64() * (width.to_f64() - SANKEY_NODE_W.to_f64()) / (cols - 1).to_f64()).to_f32()
+        }
+        xs.push(x)
+    }
+    let c = Canvas {}
+    let ends = sankey_ends(s, y, ky)
+    for k in 0..s.links.len() {
+        let (a, b, v) = s.links[k]
+        let t = (v.to_f64() * ky).to_f32().max(0.5)
+        let sx = xs[col[a]] + SANKEY_NODE_W
+        let tx = xs[col[b]]
+        let band = s_curve(pt(sx, ends[k].x), pt(tx, ends[k].y), false)
+        band.append_move(s_curve(pt(tx, ends[k].y + t), pt(sx, ends[k].x + t), false))
+        c.fill(move band, solid(paint, hue(a)).alpha(0.42))
+    }
+    for i in 0..n {
+        let x = xs[col[i]]
+        let right = x + SANKEY_NODE_W
+        let bottom = y[i] + h[i]
+        c.fill([pt(x, y[i]), pt(right, y[i]), pt(right, bottom), pt(x, bottom)], solid(paint, hue(i)))
+        let m = measure("${s.nodes[i]} ${number(value[i])}", note, metric)
+        let mid = y[i] + h[i] / 2.0 - m.size.y / 2.0
+        if col[i] + 1 == cols && cols > 1 {
+            c.label_at(m, pt(x - 6.0 - m.size.x, mid), note, paint.palette.text, .End)
+        } else {
+            c.label_at(m, pt(right + 6.0, mid), note, paint.palette.text, .Start)
+        }
+    }
+    c.finish_fit(sanitize_fit_paint(paint))
+}

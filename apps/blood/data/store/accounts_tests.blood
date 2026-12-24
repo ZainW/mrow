@@ -1,0 +1,322 @@
+namespace data
+
+priv fn both() -> Store {
+    let accounts = data.store_samples.accounts()
+    data.store_samples.github_extras(mut accounts)
+    let store = data.store_samples.store_of(accounts)
+    data.store_samples.load_all(mut store)
+    store.set_all_accounts(true, data.samples.now())
+    store
+}
+
+priv fn only(mut store: Store, forge: Forge) {
+    store.set_all_accounts(false, data.samples.now())
+    store.forge = forge
+}
+
+priv fn sorted(move ids: Vec<str>) -> Vec<str> {
+    ids.sort()
+    ids
+}
+
+priv fn forges_in(places: [Place]) -> Vec<Forge> {
+    let out: Vec<Forge> = []
+    for p in places {
+        if !out.contains(p.forge) { out.push(p.forge) }
+    }
+    out.sort()
+    out
+}
+
+test "the choice is kept beside the old key and old files still read" {
+    let now = data.samples.now()
+    let store = both()
+    store.offline = false
+    store.set_all_accounts(false, now)
+    store.set_all_accounts(true, now)
+    assert store.prefs.all_accounts
+    store.switch_forge(.Github, now)
+    assert !store.combined()
+    assert !store.prefs.all_accounts && store.prefs.active_forge == .Github
+}
+
+test "it is offered only with two accounts" {
+    let now = data.samples.now()
+    let store = both()
+    store.prefs.github_enabled = false
+    assert !store.combined()
+    store.set_all_accounts(false, now)
+    store.set_all_accounts(true, now)
+    assert !store.all_accounts
+}
+
+test "every list is both accounts sorted as one and the counts are sums" {
+    let now = data.samples.now()
+    let store = both()
+    for mode in QUEUE_MODES {
+        let together = ids_in(store, mode)
+        let count: u64 = store.count(mode, now)
+        let places = store.items(mode)
+        only(mut store, .Gitlab)
+        let union = ids_in(store, mode)
+        let gitlab: u64 = store.count(mode, now)
+        assert !union.is_empty()
+        only(mut store, .Github)
+        let github = ids_in(store, mode)
+        assert !github.is_empty() || mode == .Reviewed
+        union.append_move(github)
+        assert count == gitlab + store.count(mode, now)
+        store.set_all_accounts(true, now)
+
+        assert sorted(together) == sorted(union)
+        if mode is .Reviewed | .Done {
+            for i in 1..places.len() { assert list_date(store, mode, store.at(places[i - 1])).ms >= list_date(store, mode, store.at(places[i])).ms }
+        }
+    }
+    assert forges_in(store.items(.ToReview)) == [.Gitlab, .Github]
+}
+
+test "to review groups by time across accounts" {
+    let now = data.samples.now()
+    let store = both()
+    let sections = store.sections(now)
+    let titles = Set.new<str>()
+    let listed: u64 = 0
+    let mixed: bool = false
+    for s in sections {
+        assert titles.insert(s.title.clone())
+        listed += s.items.len()
+        mixed = mixed || forges_in(s.items).len() == 2
+    }
+    assert mixed && listed == store.items(.ToReview).len()
+    let newest = ids_in(store, .ToReview)
+    store.prefs.oldest_first = true
+    assert ids_in(store, .ToReview).len() == newest.len()
+    let first = store.item(ids_in(store, .ToReview)[0]).get()?
+    let last = store.item(newest[newest.len() - 1]).get()?
+    assert first.requested_at == last.requested_at
+}
+
+test "a stack never spans the accounts" {
+    let now = data.samples.now()
+    let store = both()
+    let bottom = robins(store, "240")
+    for m in mut store.accounts[1].mine {
+        if m.iid == "45" {
+            m.target_branch = bottom.source_branch.clone()
+            m.project_path = bottom.project_path.clone()
+        }
+    }
+    let part = data.store_samples.item(store, .Github, "45")
+    assert store.stack_of(part) is .None
+    for p in store.items(.Mine) {
+        let .Some(stack) = store.stack_of(store.at(p)) else { continue }
+        for other in stack.parts { assert other.forge == p.forge }
+    }
+    let whole: bool = false
+    let listed: bool = false
+    for line in store.mine_lines(now) {
+        whole = whole || (line is .StackHead { count, .. } && count == 4)
+        listed = listed || (line is .Item { item, .. } && store.at(item).id == part.id)
+    }
+    assert whole && listed
+    assert store.mine_count(.Ready, now) > 0
+}
+
+test "a selection from either account leaves the list and its filters alone" {
+    let now = data.samples.now()
+    let store = both()
+    store.author_filter = .Some("jo-w")
+    let github = data.store_samples.item(store, .Github, "42")
+    store.select(.Some(github.id.clone()), now)
+    assert store.forge == .Gitlab && store.author_filter == .Some("jo-w")
+    for p in store.visible_items(now) { assert store.at(p).author.username == "jo-w" }
+    assert rows(store).contains(github.id)
+    store.author_filter = .None
+    store.filter = "retry"
+    assert forges_in(store.visible_items(now)) == [.Gitlab, .Github]
+    store.filter = ""
+    let people = store.authors()
+    let jo = people.find_index({ a => a.person.username == "jo-w" }).get()?
+    assert people[jo].count >= 2
+}
+
+test "an account that cannot be reached keeps its rows and is named" {
+    let store = both()
+    let before = ids_in(store, .ToReview)
+    store.accounts[1].error = .Some("gh couldn't reach github.com")
+    assert ids_in(store, .ToReview) == before
+    assert store.error() is .None
+    assert store.is_offline(.Github) && !store.is_offline(.Gitlab)
+    store.accounts[0].error = .Some("glab couldn't reach gitlab")
+    assert store.error() is .Some(_)
+}
+
+priv fn act_on(mut store: Store, what: str, item: MergeRequest) {
+    let now = data.samples.now()
+    let thread = Discussion {
+        id: "t1",
+        individual_note: false,
+        notes: [data.store_samples.note(1, data.store_samples.robin(), "Does this count rows it would skip?", 2, .None)],
+        // GitHub resolves a thread by its own node, which it has to have said.
+        node_id: .Some("PRRT_thread"),
+    }
+    match what {
+        "approve" => store.approve(item),
+        "revoke" => store.unapprove(item),
+        "submit" => { let _ = store.submit_review(item, .Approve, "Fine.") },
+        "request changes" => { let _ = store.submit_review(item, .RequestChanges, "Not yet.") },
+        "comment" => { let _ = store.comment(item, "Hm.", now) },
+        "reply" => { let _ = store.reply(item, thread, "Yes.", now) },
+        "resolve" => {
+            put_threads(mut store, item.id, .Loaded([thread.clone()]))
+            store.set_resolved(item, thread, true)
+        },
+        "merge" => store.merge(item, now),
+        "auto-merge" => store.set_auto_merge(item, true),
+        "close" => store.set_open(item, false, now),
+        "edit" => { let _ = store.edit_request(item, Wording {}, "A new title", "A new description") },
+        "update branch" => store.update_branch(item),
+        "add reviewer" => store.add_reviewer(item, Person.new("zed", "Zed Zhao")),
+        "find people" => store.find_people(item, "ze"),
+        "diffs and threads" => {
+            let _ = store.diffs.remove(item.id)
+            let _ = store.discussions.remove(item.id)
+            store.load_details_if_needed(item)
+        },
+        _ => store.load_jobs(item),
+    }
+}
+
+priv fn astray(acts: [str], gitlab: str, github: str) -> str needs { std.sys.Process } {
+    for what in acts {
+        for forge in FORGES {
+            let store = both()
+            hold_refreshes(mut store)
+            let item = data.store_samples.item(store, forge, if forge == .Gitlab { gitlab } else { github })
+            store.forge = if forge == .Gitlab { .Github } else { .Gitlab }
+            store.selected_id = .Some(item.id.clone())
+            for id in store.every_id() {
+                if !store.diffs.contains(id) { put_files(mut store, id, .Loaded([])) }
+                if !store.discussions.contains(id) { put_threads(mut store, id, .Loaded([])) }
+            }
+            store.diff_refs.insert(item.id.clone(), DiffRefs { base_sha: BASE, start_sha: BASE, head_sha: HEAD })
+            act_on(mut store, what, item)
+            let calls = scripted(mut store, [])
+            if calls.is_empty() { return "$what on ${forge.name()} reached nothing" }
+            for c in calls {
+                if c.name != forge.tool().name() { return "$what on ${forge.name()} reached ${c.name}: ${c.said}" }
+            }
+        }
+    }
+    ""
+}
+
+test "reviews go to their own forge" {
+    provide { std.sys.SystemProcess } { assert astray(["approve", "revoke", "submit", "request changes"], "214", "42") == "" }
+}
+
+test "comments and threads go to their own forge" {
+    provide { std.sys.SystemProcess } { assert astray(["comment", "reply", "resolve"], "214", "42") == "" }
+}
+
+test "merging and the state of a request go to its own forge" {
+    provide { std.sys.SystemProcess } { assert astray(["merge", "auto-merge", "close", "edit", "update branch"], "231", "44") == "" }
+}
+
+test "asking people goes to the requests own forge" {
+    provide { std.sys.SystemProcess } { assert astray(["add reviewer", "find people"], "231", "44") == "" }
+}
+
+test "what a request shows is read from its own forge" {
+    provide { std.sys.SystemProcess } { assert astray(["diffs and threads", "jobs"], "214", "42") == "" }
+}
+
+test "who i am is the requests own account" {
+    let store = both()
+    assert store.me_of(.Github).get()?.username == "rokafor"
+    assert store.me_of(.Gitlab).get()?.username == "robin"
+    assert store.is_mine(data.store_samples.item(store, .Github, "44"))
+}
+
+priv fn limited(mut store: Store, forge: Forge) {
+    let fetch: u64 = start_refresh(mut store)
+    land_queue(mut store, fetch, [ForgeQueue { forge, result: .Err(Failed.new(data.limits.message(forge.name(), .None, time.TimeZone.utc()))) }])
+}
+
+test "a refresh that hits a limit pauses that forge alone" {
+    let now = data.samples.now()
+    let store = data.store_samples.store()
+    assert store.auto_forges(now) == [.Gitlab, .Github]
+    limited(mut store, .Github)
+    assert store.auto_forges(now) == [.Gitlab]
+    let waiting = store.slowed_down(now).get()?
+    assert waiting.forge == .Github
+    assert waiting.until.ms > now.ms && waiting.until.ms <= now.ms + 2 * 60 * SECOND_MS
+    let later = waiting.until.plus(SECOND_MS)
+    assert store.auto_forges(later) == [.Gitlab, .Github]
+    assert store.slowed_down(later) is .None
+}
+
+test "a manual refresh isnt held back and a success ends the pause" {
+    let now = data.samples.now()
+    let store = data.store_samples.store()
+    store.offline = false
+    limited(mut store, .Gitlab)
+    assert store.slowed_down(now) is .Some(_)
+    store.jobs = []
+    store.refresh_auto(now)
+    assert store.jobs[0] is .Queue { forges, .. } && forges == [.Github]
+    store.refreshing = false
+    store.jobs = []
+    store.refresh()
+    assert store.jobs[0] is .Queue { forges, .. } && forges == [.Gitlab, .Github]
+    land_queue(mut store, store.refresh_gen, queue_of([store.accounts[0].clone()]))
+    assert store.slowed_down(now) is .None
+    assert store.auto_forges(now) == [.Gitlab, .Github]
+}
+
+test "other errors pause nothing" {
+    let now = data.samples.now()
+    let store = data.store_samples.store()
+    let fetch: u64 = start_refresh(mut store)
+    land_queue(mut store, fetch, [
+        ForgeQueue { forge: .Github, result: .Err(Failed.new("gh: Not Found (HTTP 404)")) },
+        ForgeQueue { forge: .Gitlab, result: .Err(Failed.new("glab didn't answer within a minute, so Mrow stopped it.")) },
+    ])
+    assert store.slowed_down(now) is .None
+    assert store.auto_forges(now) == [.Gitlab, .Github]
+    assert store.accounts[1].error == .Some("gh: Not Found (HTTP 404)")
+}
+
+test "a default missing from the first page is searched for" {
+    let now = data.samples.now()
+    let store = data.store_samples.store()
+    store.offline = false
+    store.accounts[0].mine[0].reviewers = []
+    let item = store.accounts[0].mine[0].clone()
+    data.reviewers.toggle(mut store.prefs, item, Person.new("maya", "Maya Lindqvist"))
+    data.reviewers.set_default(mut store.prefs, data.reviewers.scope_of(item, store.prefs), .Some("maya"))
+    store.selected_id = .Some(item.id.clone())
+
+    assert store.find_default_reviewer()
+    assert !store.find_default_reviewer()
+    let page: Vec<Person> = []
+    for i in 0..data.reviewers.PEOPLE_PAGE { page.push(Person.new("u$i", "Someone")) }
+    store.land(.People { key: store.people_key(item, ""), result: .Ok(page) }, now)
+    assert store.default_reviewer(item) is .None
+    assert store.find_default_reviewer()
+    assert !store.find_default_reviewer()
+    store.land(.People { key: store.people_key(item, "maya"), result: .Ok([Person.new("maya", "Maya Lindqvist")]) }, now)
+    assert store.default_reviewer(item).get()?.username == "maya"
+}
+
+test "people are cached per host" {
+    let store = data.store_samples.store()
+    let item = robins(store, "231")
+    let here = store.people_key(item, "")
+    item.web_url = "https://web.gitlab.example.com:8443/fieldnotes/ledger/-/merge_requests/231"
+    assert store.people_key(item, "") == here
+    item.host = .Some("gitlab.other.example")
+    assert store.people_key(item, "") != here
+}

@@ -1,0 +1,97 @@
+/// What a handle of webgpu.h names here, and how C's memory is read.
+///
+/// - A buffer, texture, view, sampler, layout, group, shader, pipeline or command buffer is a [[Named]] on C's heap: the id
+///   bgpu gave, and the device it is good for.
+/// - An instance, adapter, device, queue, surface, encoder or pass is a slot of `std.hot`, which any thread may claim.
+///   A claim is short: a device is shared out of its slot, so that nobody waits while another thread builds a pipeline.
+///
+/// `wgpu_linux.c` never adds a reference, so each handle has one owner and its release frees it.
+namespace webgpu
+
+/// C's heap, and the callbacks C gives.
+extern service C {
+    fn malloc(bytes: u64) -> u64 = "malloc"
+    fn free(p: u64) = "free"
+    priv fn copy_in(@ptr mut to: [u8], from_: u64, bytes: u64) -> u64 = "memcpy"
+    priv fn copy_out(to: u64, @ptr from_: [u8], bytes: u64) -> u64 = "memcpy"
+    @indirect fn call_with(f: u64, status: u32, made: u64, move message: StringView, user1: u64, user2: u64)
+    @indirect fn call_mapped(f: u64, status: u32, move message: StringView, user1: u64, user2: u64)
+    @indirect fn call_error(f: u64, device: u64, kind: u32, move message: StringView, user1: u64, user2: u64)
+}
+
+fn load<T: std.Copy>(at: u64) -> T needs { std.Unsafe } { std.ffi.Ptr.from_raw<T>(at).read() }
+fn load_at<T: std.Copy>(at: u64, i: u64) -> T needs { std.Unsafe } { std.ffi.Ptr.from_raw<T>(at).read_at(i) }
+fn store<T: std.Copy>(at: u64, move value: T) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<T>(at).write(move value) }
+
+fn text(s: StringView) -> str needs { std.Unsafe, C } {
+    if s.data == 0 || s.length == 0 { return "" }
+    let n = s.length
+    if n == u64.MAX {
+        n = 0
+        while load_at<u8>(s.data, n) != 0 { n += 1 }
+    }
+    let bytes = Vec.filled(n, 0u8)
+    let _ = C.copy_in(mut bytes, s.data, n)
+    std.text.from_utf8_lossy(bytes)
+}
+
+/// `bytes` on C's heap, until `C.free`.
+fn on_heap(bytes: [u8]) -> u64 needs { C } {
+    if bytes.is_empty() { return 0 }
+    let p = C.malloc(bytes.len())
+    if p != 0 { let _ = C.copy_out(p, bytes, bytes.len()) }
+    p
+}
+
+fn heap_text(s: str) -> StringView needs { C } { StringView { data: on_heap(s), length: s.len() } }
+
+fn heap_numbers(xs: Vec<u32>) -> u64 needs { std.Unsafe, C } {
+    if xs.is_empty() { return 0 }
+    let p = C.malloc(xs.len() * 4)
+    if p != 0 { for i in 0..xs.len() { store<u32>(p + i * 4, xs[i]) } }
+    p
+}
+
+/// An id of bgpu's and the device it belongs to.
+@derive(Copy) struct Named<I> { device: u64, id: I }
+
+fn named<I: std.Copy>(device: u64, id: I) -> u64 needs { std.Unsafe, C } {
+    let p = C.malloc(std.mem.size_of<Named<I>>())
+    if p != 0 { store<Named<I>>(p, Named { device, id }) }
+    p
+}
+
+fn id_at<I: std.Copy>(handle: u64) -> I needs { std.Unsafe } { load<Named<I>>(handle).id }
+
+/// A buffer, with what C asks of it without a call to the device.
+@derive(Copy) struct NamedBuffer { device: u64, id: bgpu_core.BufferId, size: u64, mapped: u64 }
+
+/// A texture, and the surface that gave it, if one did.
+@derive(Copy) struct NamedTexture { device: u64, id: bgpu_core.TextureId, surface: u64 }
+
+@derive(Copy) struct Callback { f: u64 = 0, user1: u64 = 0, user2: u64 = 0 }
+
+/// A mapping whose callback is still to be called.
+@derive(Copy) struct Waiting { buffer: bgpu_core.BufferId, done: Callback }
+
+linear struct InstanceBox { it: bgpu_core.Instance, devices: Vec<u64> }
+linear struct AdapterBox { it: bgpu_core.Adapter, instance: u64 }
+/// A device, or its queue: that one has a device of its own, whose `lost` and `waiting` are unused.
+linear struct DeviceBox { it: bgpu_core.Device, error: Callback, lost: Callback, waiting: Vec<Waiting> }
+linear struct SurfaceBox { it: bgpu_core.Surface, device: u64, has_frame: bool }
+linear struct EncoderBox { it: bgpu_core.CommandEncoder, device: u64 }
+linear struct PassBox { it: bgpu_core.RenderPass, encoder: u64 }
+
+const INSTANCE: std.hot.BoxKey<InstanceBox> = std.hot.box_key<InstanceBox>()
+const ADAPTER: std.hot.BoxKey<AdapterBox> = std.hot.box_key<AdapterBox>()
+const DEVICE: std.hot.BoxKey<DeviceBox> = std.hot.box_key<DeviceBox>()
+const SURFACE: std.hot.BoxKey<SurfaceBox> = std.hot.box_key<SurfaceBox>()
+const ENCODER: std.hot.BoxKey<Vec<EncoderBox>> = std.hot.box_key<Vec<EncoderBox>>()
+const PASS: std.hot.BoxKey<Vec<PassBox>> = std.hot.box_key<Vec<PassBox>>()
+
+/// One of something large, so that a claim of its slot moves a few words and not all of it.
+fn alone<T: std.Storable + ?Discard>(move it: T) -> Vec<T> {
+    let out: Vec<T> = Vec.new_linear()
+    out.push_linear(move it)
+    out
+}

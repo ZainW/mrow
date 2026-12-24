@@ -1,0 +1,30 @@
+namespace mrow.read_only
+
+pub const SHORT: str = "Read-only"
+pub const WHOLE: str = "Read-only: nothing is sent"
+priv const TIP: str = "Mrow was started read-only, so approvals, comments and merges aren’t sent to GitLab or GitHub. Start it without that to act."
+
+fn type_of() -> kit.Type { kit.sans(12.0, kit.MEDIUM) }
+
+pub fn line(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, mut v: ui.View<mrow.Msg>) {
+    if !app.read_only { return }
+    notice(app, layout.window, "read-only", ui.Insets { left: 16.0, right: 16.0, top: 8.0 }, layout.sidebar - 32.0, p, mut v)
+}
+
+pub fn badge(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, mut v: ui.View<mrow.Msg>) {
+    if !app.read_only || layout.sidebar > 0.0 { return }
+    notice(app, layout.window, "read-only", ui.Insets { left: 6.0, right: 10.0 }, 0.0, p, mut v)
+}
+
+fn notice(app: mrow.App, window: u64, key: str, pad: ui.Insets, room: f32, p: kit.Pal, mut v: ui.View<mrow.Msg>) {
+    v.col(key, ui.Box { w: if room > 0.0 { .Fill } else { .Hug }, pad }) { mut v =>
+        v.col("said", ui.Box { w: if room > 0.0 { .Fill } else { .Hug } }) { mut v =>
+            v.name(WHOLE)
+            v.describe(0u8, "status")
+            if room > 0.0 { let _ = kit.para(mut v, "words", WHOLE, type_of(), p.secondary, room) }
+            else { kit.label(mut v, "words", SHORT, type_of(), p.secondary) }
+            v.decorative()
+        }
+    }
+    kit.tip(mut v, app.tips, TIP, []) { move act => mrow.Msg.Frame(window, .Tip(move act)) }
+}

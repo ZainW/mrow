@@ -1,0 +1,27 @@
+namespace diagrams
+
+priv fn reason(src: str,cap: u64 = MAX_ITEMS) -> Error {
+    let .Err(e) = try parse(src,cap) else { return .InternalError }
+    e
+}
+
+priv fn assert_prefixes_never_panic(src: str,dark: bool) needs { std.r#test.Asserts } {
+    let style = if dark { Style.dark() } else { Style.light() }
+    style.hover = .Off
+    for i in 0..src.len() {
+        if !src.is_char_boundary(i) { continue }
+        let out = try diagram(src[0..i],style,fixed)
+        assert !(out is .Err(.InternalError))
+    }
+    assert (try diagram(src,style,fixed)) is .Ok(_)
+}
+
+test "other diagram types and garbage are unsupported" {
+    for src in ["","kanban\n  Todo","pie title Pets","gantt\ntitle x","erDiagram","hello","%% only a comment"] {
+        assert !supported(src)
+    }
+    let s = diagram("---\ntitle: Hi\n---\ngraph TD\nA-->B",Style.dark(),fixed)?
+    assert s.title is .Some(t) && t.text == "Hi"
+    assert supported("%%{\n  init: {'theme': 'dark'}\n}%%\nflowchart LR\nA-->B")
+    assert supported("flowchart TD\n  A[Runtime&lt;S&gt;] --> B[a; b]; B --> C")
+}

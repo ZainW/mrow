@@ -1,0 +1,144 @@
+namespace mrow.scenes
+
+priv fn approval(mut s: Setup, first: str) {
+    s.tip_held = .Some(.Approve)
+    if s.name == "approve-waits" {
+        s.store.discussions.insert(first.clone(), .Loaded([]))
+        s.store.diffs.insert(first.clone(), .Loading)
+        return
+    }
+    select(mut s, "301")
+    let .Some(id) = s.store.selected_id.clone() else { return }
+    s.store.diffs.insert(id.clone(), .Loaded(mrow.fixtures.filter_files(["src/a.rs"])))
+    s.store.discussions.insert(id, .Loaded([]))
+    if s.name == "approve-failed" {
+        for m in mut s.store.accounts[0].open {
+            if m.iid == "301" { m.draft = false; m.title = m.title.replace("Draft: ", "") }
+        }
+    }
+}
+
+priv fn comment(mut s: Setup, id: str) {
+    s.pending_jump = .Some(.Tab(.Conversation))
+    match s.name {
+        "submit-review" => { s.summary = "Nice work. Two small things inline; neither blocks."; s.review_panel = true },
+        "edit-draft" | "edit-comment" => {
+            let pending = s.name == "edit-draft"
+            let number: i64 = if pending { 21 } else { 7 }
+            let .Some(item) = s.store.selected() else { return }
+            for t in threads(s, id) {
+                if t.id != "t1" { continue }
+                for n in t.notes {
+                    if n.id != number { continue }
+                    s.draft = if pending { n.body.clone() } else { item.forge.written(t, n).text }
+                    s.comment = .Some(if pending { .EditPending(number) } else { .EditPosted(t.id.clone(), number) })
+                    return
+                }
+            }
+        },
+        "delete-comment" => s.comment = .Some(.Delete("t1", 7)),
+        "unplaced-draft" => {
+            s.pending_jump = .Some(.Tab(.Changes))
+            s.comment = .Some(.Unplaced { path: "src/export/job.rs", line: 27 })
+            s.draft = "`written` should start from the cursor here, or a job that resumes counts its rows twice.\n\nSee the retry path."
+        },
+        _ => {
+            s.pending_jump = .Some(.Tab(.Changes))
+            let file = files(s, id)[0].id()
+            if s.name == "line-range" {
+                s.store.prefs.experimental_line_ranges = true
+                s.comment = .Some(.Range { file, start: 12, end: 14 })
+            } else {
+                s.comment = .Some(.Line { file, index: 8 })
+                if s.name == "composer-spellcheck" {
+                    s.store.prefs.experimental_spellcheck = true
+                    s.draft = "Could this recieve its cursor from the primery instead? `replica.rowz()` can lag a second behind.\n\n```rust\nlet cursr = primary.cursor(self.ledger)?;\n```"
+                }
+            }
+        }
+    }
+}
+
+priv fn pending(pattern: data.Discussion, number: i64, path: str, line: i64, body: str) -> data.Discussion {
+    let t = pattern.clone()
+    t.id = "draft-$number"
+    for n in mut t.notes {
+        n.id = number
+        n.body = body.clone()
+        if n.position is .Some(p) {
+            let pos = p.clone()
+            pos.old_path = .Some(path.clone())
+            pos.new_path = .Some(path.clone())
+            pos.new_line = .Some(line)
+            n.position = .Some(pos)
+        }
+    }
+    t
+}
+
+priv fn earlier(mut s: Setup) {
+    s.store.switch_forge(.Github, s.now)
+    select(mut s, "42")
+    let .Some(found) = s.store.selected() else { return }
+    let item = found.to_owned()
+    let thread = mrow.fixtures.inbox_reply(s.now)
+    for n in mut thread.notes { n.pending = true }
+    s.store.discussions.insert(item.id.clone(), .Loaded([thread]))
+    let list = mrow.fixtures.filter_files(["src/import/dry_run.rs", "src/import/mod.rs", "tests/dry_run.rs"])
+    s.store.diffs.insert(item.id.clone(), .Loaded(list))
+    s.summary = "Looks right to me now."
+    s.store.set_review_note(item)
+    s.store.show(data.review.pending_elsewhere(.Github))
+}
+
+priv fn own_notes(mut s: Setup, pattern: data.Discussion) {
+    s.store.set_mode(.Mine, s.now)
+    select(mut s, "90")
+    let .Some(id) = s.store.selected_id.clone() else { return }
+    let list = threads(s, id)
+    list.push(pending(pattern, 41, "src/hooks/receive.rs", 22, "Note to self: the header’s name should be a constant."))
+    list.push(pending(pattern, 42, "tests/hooks.rs", 45, "Add the case of a missing header before this merges."))
+    if s.name == "review-outbox-mine-summary" {
+        for t in mut list { for n in mut t.notes { n.pending = false } }
+        s.summary = "Both notes are for me: I’ll fix them before this merges."
+        s.store.show("Your comments were posted, but your summary couldn’t be: glab: 502 Bad Gateway (HTTP 502). It’s still in the box.")
+    }
+    s.store.discussions.insert(id, .Loaded(list))
+}
+
+priv fn outbox(mut s: Setup, id: str) {
+    s.review_panel = true
+    if s.name == "review-outbox-earlier" { earlier(mut s); return }
+    s.pending_jump = .Some(.Tab(.Changes))
+    let list = threads(s, id)
+    let .Some(index) = list.find_index({ t => t.id == "draft-22" }) else { return }
+    let pattern = list[index].clone()
+    if s.name.starts_with("review-outbox-mine") { own_notes(mut s, pattern); return }
+    if s.name != "review-outbox-one" { s.summary = "Nice work overall. The inline notes are small." }
+    match s.name {
+        "review-outbox-one" => list.retain { t => t.id == "draft-22" || !t.notes.any({ n => n.pending }) },
+        "review-outbox-many" => {
+            for i in 0..MORE.len() {
+                let (path, line, body) = MORE[i]
+                list.push(pending(pattern, 30 + i.to_i64(), path, line, body))
+            }
+        },
+        _ => list.push(pending(pattern, 24, "src/export/job.rs", 212, "This loop is quadratic in the batch size.\nCan it collect first?")),
+    }
+    s.store.discussions.insert(id.clone(), .Loaded(list))
+}
+
+priv const MORE: [(str, i64, str); 12] = [
+    ("src/export/job.rs", 15, "Worth a word on why the cursor is its own type now."),
+    ("src/export/job.rs", 16, "Is `Batch` ever zero? The loop below wouldn’t end."),
+    ("src/export/job.rs", 20, "Nit: `batch` first reads better at the call sites."),
+    ("src/export/job.rs", 24, "Good comment."),
+    ("src/export/job.rs", 26, "`usize` here, but the API returns a `u64`.\nOne of them should give."),
+    ("src/export/job.rs", 27, "Could `written` start from the cursor, for a job that resumes?"),
+    ("web/src/exports.ts", 3, "This import is unused once the poll below goes."),
+    ("web/src/exports.ts", 7, "Ten seconds feels long for the first poll."),
+    ("web/src/exports.ts", 9, "What does the dashboard show while this waits?"),
+    ("docs/exports.md", 1, "The title could say **batches**, since that’s the change."),
+    ("docs/exports.md", 3, "Link the job id to the API reference."),
+    ("docs/exports.md", 5, "This paragraph repeats the one above it."),
+]

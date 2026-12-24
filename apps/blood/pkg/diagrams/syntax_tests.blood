@@ -1,0 +1,31 @@
+namespace diagrams
+
+test "clean turns markup into text" {
+    assert clean("a<br>b<br/>c<BR />d\\ne") == "a\nb\nc\nd\ne"
+    assert clean("#quot;hi#quot; &amp; &lt;3 &apos;ok&apos;") == "\"hi\" & <3 'ok'"
+    assert clean("`**md**`") == "**md**"
+    assert clean("# not an entity & also not") == "# not an entity & also not"
+    assert clean_quoted(" \"capuchin ≈ Cappuccino\" ") == "capuchin ≈ Cappuccino"
+}
+
+test "directive end keeps a diagram on the same line" {
+    let (_,unicode) = cleaned("　mindmap　\n　　root")
+    assert unicode[0].text == "mindmap" && unicode[1].indent == 6
+    for directive in ["%%{init: {}}%%","%%{\ninit: {}\n}%%"] {
+        let (_,lines) = cleaned("$directive mindmap\n  root\n    child")
+        assert lines.len() == 3 && lines[0].indent == 0 && lines[0].text == "mindmap"
+        assert lines[1].indent == 2 && lines[1].text == "root"
+        assert lines[2].indent == 4 && lines[2].text == "child"
+    }
+}
+
+test "semicolons in quoted labels and entities survive splitting" {
+    let parts = statements("a[one;two]; \"a;\\\"b\"; &amp; #59; ; style a fill:#333; b")
+    assert parts.len() == 5
+    assert parts[2] == "&amp; #59;" && parts[3] == "style a fill:#333"
+    let c = Cur.new("  苗xy")
+    c.skip_ws()
+    assert c.peek() == .Some(0x82d7) && c.peek2() == .Some('x')
+    c.bump()
+    assert c.eat("xy") && c.done()
+}

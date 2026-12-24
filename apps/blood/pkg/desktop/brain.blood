@@ -1,0 +1,544 @@
+namespace desktop
+
+priv const SECOND: u64 = 1_000_000_000
+priv const PROBE: u64 = 2 * SECOND
+priv const DOING: u64 = 5 * SECOND
+priv const HANDOVER: u64 = 1_500_000_000
+priv const SETTINGS: u64 = 25 * SECOND
+priv const RELEASE: u64 = SECOND
+priv const PATIENCE: u64 = 3 * SECOND
+priv const REDIAL_FIRST: u64 = 2 * SECOND
+priv const REDIAL_MOST: u64 = 60 * SECOND
+priv const RETRY_MOST: u64 = 8 * SECOND
+priv const RETRIES: u32 = 5
+priv const WAITING: u64 = 256
+
+@derive(Copy, Eq, Show)
+priv enum Claim {
+    Open
+    First
+    Second
+    Told
+}
+
+@derive(Copy, Eq, Show)
+priv enum Server {
+    None
+    Portal(u32)
+    Daemon(Caps)
+}
+
+@derive(Eq, Show)
+priv enum Asked {
+    Name
+    Handover
+    PortalOwner
+    DaemonOwner
+    Settings
+    PortalVersion
+    DaemonCaps
+    Posted(str)
+    Opening
+    Done
+    Release
+    Nothing
+}
+
+priv struct Out { priv id: u32, priv asked: Asked }
+
+priv enum Job { Post(Note), Close(str) }
+
+priv struct Queued {
+    priv job: Job
+    priv until: u64
+}
+
+pub struct Brain {
+    priv reader: Reader = Reader {}
+    priv app: App
+    priv boxed: bool
+    priv token: str
+    priv claim: Claim
+    priv independent: bool = false
+    priv tell: bool = true
+    priv ready: bool
+    priv me: str = ""
+    priv outs: Vec<Out>
+    priv events: Vec<Event>
+    priv portal_owner: str
+    priv daemon_owner: str
+    priv look: Look
+    priv server: Server
+    priv probe: u32
+    priv portal_slow: bool
+    priv denied: bool
+    priv retry: Option<u64>
+    priv retries: u32
+    priv shown: Shown
+    priv queue: Vec<Queued>
+    priv busy: u32
+    priv count: u64
+    priv picks: Vec<Picking> = []
+    priv picked: u64 = 0
+    priv redial: Option<u64>
+    priv delay: u64
+    priv quitting: Option<u64>
+    priv released: bool
+}
+
+pub fn Brain.new(app: App, boxed: bool, token: str) -> Brain {
+    Brain {
+        app: app.clone(), boxed, token: token.clone(), claim: .Open, ready: false, outs: [], events: [],
+        portal_owner: "", daemon_owner: "", look: Look {}, server: .None, probe: 0, portal_slow: false, denied: false,
+        retry: .None, retries: 0, shown: Shown {}, queue: [], busy: 0, count: 0,
+        redial: .Some(0), delay: REDIAL_FIRST, quitting: .None, released: false
+    }
+}
+
+priv fn ask(mut b: Brain, mut c: dbus.Client, m: dbus.Message, move asked: Asked, now: u64, timeout: u64) -> u32 {
+    let id = c.call(m, now, timeout) ?? return 0
+    b.outs.push(Out { id, asked: move asked })
+    id
+}
+
+priv fn bus_call(member: str, args: [dbus.Value]) -> dbus.Message { with(dbus.bus().call(member), args) }
+
+priv fn with(move m: dbus.Message, args: [dbus.Value]) -> dbus.Message {
+    let empty = m.clone()
+    m.with(args) ?? empty
+}
+
+priv fn rules(boxed: bool) -> Vec<dbus.Rule> {
+    let out = [
+        dbus.Rule { sender: dbus.BUS, interface: dbus.BUS, member: "NameOwnerChanged", arg0: .Some(PORTAL) },
+        dbus.Rule { sender: dbus.BUS, interface: dbus.BUS, member: "NameOwnerChanged", arg0: .Some(FDO) },
+        dbus.Rule { sender: PORTAL, path: PORTAL_PATH, interface: PORTAL_SETTINGS, member: "SettingChanged" },
+        dbus.Rule { sender: FDO, path: daemon().path, interface: FDO }
+    ].to_vec()
+    if boxed { out.push(dbus.Rule { sender: PORTAL, path: PORTAL_PATH, interface: PORTAL_NOTES, member: "ActionInvoked" }) }
+    out
+}
+
+priv fn settle(mut b: Brain, mut c: dbus.Client, now: u64) {
+    b.claim = .First
+    for r in rules(b.boxed) { let _ = ask(mut b, mut c, bus_call("AddMatch", [dbus.text(r.text())]), .Nothing, now, DOING) }
+    let _ = ask(mut b, mut c, bus_call("GetNameOwner", [dbus.text(PORTAL)]), .PortalOwner, now, DOING)
+    let _ = ask(mut b, mut c, bus_call("GetNameOwner", [dbus.text(FDO)]), .DaemonOwner, now, DOING)
+    read_settings(mut b, mut c, now)
+    if b.count > 0 { tell_count(b, mut c) }
+    look_for_server(mut b, mut c, now)
+    b.reader.start(mut c, now)
+}
+
+/// The first thing said to a portal is who the app is, for the dialogs it shows. It only takes that
+/// from the first call of a connection, and an older one doesn't know what's meant.
+priv fn read_settings(mut b: Brain, mut c: dbus.Client, now: u64) {
+    let who = with(portal("org.freedesktop.host.portal.Registry").call("Register"), [dbus.text(b.app.id), dbus.options([])])
+    let _ = ask(mut b, mut c, who, .Nothing, now, SETTINGS)
+    let call = with(portal(PORTAL_SETTINGS).call("ReadAll"), [dbus.strings([APPEARANCE, GNOME])])
+    let _ = ask(mut b, mut c, call, .Settings, now, SETTINGS)
+}
+
+priv fn look_for_server(mut b: Brain, mut c: dbus.Client, now: u64) {
+    b.retries = 0
+    probe(mut b, mut c, now)
+}
+
+priv fn probe(mut b: Brain, mut c: dbus.Client, now: u64) {
+    b.server = .None
+    b.retry = .None
+    b.portal_slow = false
+    b.denied = false
+    if !b.boxed {
+        probe_daemon(mut b, mut c, now)
+        return
+    }
+    let args = [dbus.text(PORTAL_NOTES), dbus.text("version")]
+    let call = with(portal("org.freedesktop.DBus.Properties").call("Get"), args)
+    b.probe = ask(mut b, mut c, call, .PortalVersion, now, PROBE)
+}
+
+priv fn probe_daemon(mut b: Brain, mut c: dbus.Client, now: u64) {
+    b.server = .None
+    b.retry = .None
+    b.probe = ask(mut b, mut c, daemon().call("GetCapabilities"), .DaemonCaps, now, PROBE)
+}
+
+priv fn found(mut b: Brain, mut c: dbus.Client, server: Server, now: u64) {
+    b.probe = 0
+    b.server = server
+    b.retries = 0
+    next_job(mut b, mut c, now)
+}
+
+priv fn not_found(mut b: Brain, why: Fault, now: u64) {
+    b.probe = 0
+    if why == .Denied {
+        b.queue = []
+        return
+    }
+    if (why == .Other || b.portal_slow) && b.retries < RETRIES {
+        b.retry = .Some(now + std.num.min(SECOND << b.retries.to_u64(), RETRY_MOST))
+        b.retries += 1
+    }
+}
+
+priv fn why(answer: dbus.Answer) -> Fault {
+    match answer {
+        .Error(m) => fault(m.error)
+        _ => .Other
+    }
+}
+
+pub fn Brain.order(mut b: Brain, mut c: dbus.Client, move o: Order, now: u64) {
+    if b.quitting.is_some() { return }
+    match move o {
+        .Post(note) => {
+            let clean = Note { request: note.request.replace("\0", ""), title: note.title.replace("\0", ""), body: note.body.replace("\0", "") }
+            forget(mut b, clean.request)
+            b.queue.push(Queued { job: .Post(move clean), until: now + PATIENCE })
+            // A daemon can be started by asking for it, and one that said no may have changed.
+            if b.ready && b.claim == .First && b.server is .None && b.probe == 0 && b.retry.is_none() {
+                look_for_server(mut b, mut c, now)
+            }
+        }
+        .Close(request) => {
+            forget(mut b, request)
+            b.queue.push(Queued { job: .Close(move request), until: now + PATIENCE })
+        }
+        .PickFolder(p) => pick(mut b, mut c, p, now)
+        .StopPicking(request) => unpick(mut b, mut c, request, now)
+        .Badge(count) => {
+            if count == b.count { return }
+            b.count = count
+            if b.ready { tell_count(b, mut c) }
+        }
+        .Quit => {
+            b.quitting = .Some(now + RELEASE)
+            b.queue = []
+            if !b.ready {
+                b.released = true
+                return
+            }
+            if b.count > 0 {
+                b.count = 0
+                tell_count(b, mut c)
+            }
+            for p in move std.mem.take(mut b.picks) { close_dialog(mut b, mut c, p.path, now) }
+            let finish = if b.independent { bus_call("GetId", []) } else { bus_call("ReleaseName", [dbus.text(b.app.id)]) }
+            let _ = ask(mut b, mut c, finish, .Release, now, RELEASE)
+        }
+    }
+    if b.queue.len() > WAITING { let _ = b.queue.try_remove(0) }
+    next_job(mut b, mut c, now)
+}
+
+priv fn forget(mut b: Brain, request: str) {
+    b.queue.retain { q => !(match q.job { .Post(note) => note.request == request, .Close(other) => other == request }) }
+}
+
+priv fn next_job(mut b: Brain, mut c: dbus.Client, now: u64) {
+    if c.is_closed() { return }
+    while b.busy == 0 && !(b.server is .None) && !b.queue.is_empty() {
+        let Queued { job, .. } = b.queue.try_remove(0) ?? return
+        b.busy = match job {
+            .Post(note) => post(mut b, mut c, note, now)
+            .Close(request) => take_down(mut b, mut c, request, now)
+        }
+    }
+}
+
+priv fn post(mut b: Brain, mut c: dbus.Client, note: Note, now: u64) -> u32 {
+    match b.server {
+        .Portal(version) => {
+            let call = with(portal(PORTAL_NOTES).call("AddNotification"), add_notification(note, version))
+            ask(mut b, mut c, call, .Done, now, DOING)
+        }
+        .Daemon(caps) => {
+            let call = with(daemon().call("Notify"), notify(b.app, note, b.shown.number(note.request), caps))
+            ask(mut b, mut c, call, .Posted(note.request.clone()), now, DOING)
+        }
+        .None => 0
+    }
+}
+
+priv fn take_down(mut b: Brain, mut c: dbus.Client, request: str, now: u64) -> u32 {
+    if b.server is .Portal(_) {
+        return ask(mut b, mut c, with(portal(PORTAL_NOTES).call("RemoveNotification"), [dbus.text(request)]), .Done, now, DOING)
+    }
+    let number = b.shown.number(request)
+    if number == 0 { return 0 }
+    b.shown.remove(number)
+    ask(mut b, mut c, with(daemon().call("CloseNotification"), [.U32(number)]), .Done, now, DOING)
+}
+
+/// The number on the app's icon, as docks take it from Unity's launcher.
+priv fn tell_count(b: Brain, mut c: dbus.Client) {
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    for i in 0..b.app.id.len() { hash = std.u64.wrapping_mul(hash ^ b.app.id.byte(i).to_u64(), 0x100_0000_01b3) }
+    let path = std.bytes.Bytes.new()
+    path.push_hex(hash, 16, .Lower)
+    let m = dbus.signal("/com/canonical/unity/launcherentry/e${std.text.from_utf8_lossy(path)}", "com.canonical.Unity.LauncherEntry", "Update")
+    let count = std.num.min(b.count, 0x7fff_ffff_ffff_ffff).to_i64()
+    c.send(with(move m, [
+        dbus.text("application://${b.app.id}.desktop"),
+        dbus.options([
+            dbus.entry("count", .I64(count)),
+            dbus.entry("count-visible", .Bool(count > 0)),
+            dbus.entry("progress", .F64(0.0)),
+            dbus.entry("progress-visible", .Bool(false)),
+            dbus.entry("urgent", .Bool(false))
+        ])
+    ])) ?? ()
+}
+
+pub fn Brain.hear(mut b: Brain, mut c: dbus.Client, move e: dbus.Event, now: u64) {
+    if b.reader.hear(mut c, e, now) is .Some(address) { b.events.push(.Reader(move address)) }
+    match move e {
+        .Ready(name) => {
+            b.ready = true
+            b.me = move name
+            b.delay = REDIAL_FIRST
+            if b.independent { settle(mut b, mut c, now); return }
+            // 4 is not to queue: one copy runs, and it's the one that has the name.
+            let _ = ask(mut b, mut c, bus_call("RequestName", [dbus.text(b.app.id), .U32(4)]), .Name, now, HANDOVER)
+        }
+        .Answered { id, answer } => {
+            let .Some(i) = b.outs.find_index({ o => o.id == id }) else { return }
+            let Out { asked, .. } = b.outs.try_remove(i) ?? return
+            answered(mut b, mut c, id, asked, answer, now)
+        }
+        .Signal(m) => signal(mut b, mut c, m, now)
+        .Called(m) => called(mut b, mut c, m)
+        .Closed(_) => {
+            b.ready = false
+            while !b.picks.is_empty() { picked(mut b, mut c, 0, .Failed, now) }
+            b.outs = []
+            b.portal_owner = ""
+            b.daemon_owner = ""
+            b.server = .None
+            b.shown = Shown {}
+            b.probe = 0
+            b.busy = 0
+            b.retry = .None
+            if b.quitting.is_some() { b.released = true }
+            back_off(mut b, now)
+        }
+    }
+}
+
+priv fn answered(mut b: Brain, mut c: dbus.Client, id: u32, asked: Asked, answer: dbus.Answer, now: u64) {
+    let values: Vec<dbus.Value> = if answer is .Reply(m) { m.values() ?? [] } else { [] }
+    let one = values.len() == 1
+    match asked {
+        .Name => {
+            // 3 is that someone else has it. On a later connection that changes nothing.
+            if b.claim == .Open && one && values[0].as_u32() == .Some(3) {
+                if b.tell {
+                    b.claim = .Second
+                    hand_over(mut b, mut c, now)
+                } else { b.claim = .Told }
+            } else if !(answer is .Lost) {
+                settle(mut b, mut c, now)
+            }
+        }
+        .Handover => b.claim = .Told
+        .PortalOwner => if b.portal_owner.is_empty() && one { b.portal_owner = (values[0].as_str() ?? "").to_owned() }
+        .DaemonOwner => if b.daemon_owner.is_empty() && one { b.daemon_owner = (values[0].as_str() ?? "").to_owned() }
+        .Settings => if one { b.look.set_all(values[0], mut b.events) }
+        .PortalVersion => {
+            if id != b.probe { return }
+            let version = if one { values[0].bare().as_u32() ?? 0 } else { 0 }
+            if version > 0 {
+                found(mut b, mut c, .Portal(version), now)
+                return
+            }
+            let reason = why(answer)
+            if reason == .Denied {
+                b.denied = true
+                not_found(mut b, reason, now)
+            } else {
+                b.portal_slow = reason == .Other
+                probe_daemon(mut b, mut c, now)
+            }
+        }
+        .DaemonCaps => {
+            if id != b.probe { return }
+            if one && values[0].items().is_some() {
+                found(mut b, mut c, .Daemon(Caps.of(values[0])), now)
+            } else {
+                not_found(mut b, why(answer), now)
+            }
+        }
+        .Posted(request) => {
+            // The daemon this went to can be gone, and its numbers with it.
+            if id != b.busy { return }
+            if one && values[0].as_u32() is .Some(number) && number != 0 { b.shown.add(request, number) }
+            job_done(mut b, mut c, answer, now)
+        }
+        .Opening => opening(mut b, mut c, id, answer, values, now)
+        .Done => if id == b.busy { job_done(mut b, mut c, answer, now) }
+        .Release => b.released = true
+        .Nothing => {}
+    }
+}
+
+priv fn job_done(mut b: Brain, mut c: dbus.Client, answer: dbus.Answer, now: u64) {
+    b.busy = 0
+    if answer is .Error(m) && fault(m.error) == .Absent { b.server = .None }
+    next_job(mut b, mut c, now)
+}
+
+priv fn hand_over(mut b: Brain, mut c: dbus.Client, now: u64) {
+    let first = dbus.Remote { name: b.app.id.clone(), path: b.app.path(), interface: "org.freedesktop.Application" }
+    let given: Vec<dbus.Entry> = if b.token.is_empty() { [] } else { [dbus.entry("activation-token", dbus.text(b.token))] }
+    if ask(mut b, mut c, with(first.call("Activate"), [dbus.options(move given)]), .Handover, now, HANDOVER) == 0 { b.claim = .Told }
+}
+
+priv fn signal(mut b: Brain, mut c: dbus.Client, m: dbus.Message, now: u64) {
+    let v = m.values() ?? return
+    if m.sender == dbus.BUS {
+        if m.member != "NameOwnerChanged" || m.signature != "sss" { return }
+        let new = (v[2].as_str() ?? "").to_owned()
+        if v[0].as_str() == .Some(PORTAL) {
+            portal_changed(mut b, mut c, new, now)
+        } else if v[0].as_str() == .Some(FDO) {
+            daemon_changed(mut b, mut c, new, now)
+        }
+    } else if m.sender == b.portal_owner && m.interface == PORTAL_SETTINGS {
+        if m.member != "SettingChanged" || m.signature != "ssv" { return }
+        if b.look.set(v[0].as_str() ?? "", v[1].as_str() ?? "", v[2].bare()) is .Some(e) { b.events.push(e) }
+    } else if m.sender == b.portal_owner && m.interface == PORTAL_REQUEST {
+        responded(mut b, mut c, m, now)
+    } else if m.sender == b.portal_owner && m.interface == PORTAL_NOTES {
+        if m.member != "ActionInvoked" || m.signature != "ssav" { return }
+        b.events.push(.Clicked { request: (v[0].as_str() ?? "").to_owned(), token: portal_token(v[2]) })
+    } else if m.sender == b.daemon_owner && m.interface == FDO {
+        if v.len() != 2 { return }
+        let number = v[0].as_u32() ?? return
+        match m.member {
+            "ActivationToken" => b.shown.give(number, v[1].as_str() ?? "")
+            "ActionInvoked" => if b.shown.click(number) is .Some(e) { b.events.push(e) }
+            "NotificationClosed" => b.shown.remove(number)
+            _ => {}
+        }
+    }
+}
+
+priv fn portal_token(params: dbus.Value) -> str {
+    for p in params.items() ?? [] {
+        let token = token_in(p.bare())
+        if !token.is_empty() { return token }
+    }
+    ""
+}
+
+priv fn token_in(given: dbus.Value) -> str {
+    for key in ["activation-token", "desktop-startup-id"] {
+        let .Some(value) = given.lookup(key) else { continue }
+        let token = value.as_str() ?? ""
+        if !token.is_empty() { return token.to_owned() }
+    }
+    ""
+}
+
+priv fn portal_changed(mut b: Brain, mut c: dbus.Client, new: str, now: u64) {
+    if new == b.portal_owner { return }
+    while !b.portal_owner.is_empty() && !b.picks.is_empty() { picked(mut b, mut c, 0, .Failed, now) }
+    b.portal_owner = new.clone()
+    if !new.is_empty() { read_settings(mut b, mut c, now) }
+    if !b.boxed { return }
+    if !new.is_empty() {
+        b.busy = 0
+        look_for_server(mut b, mut c, now)
+    } else if b.server is .Portal(_) {
+        b.busy = 0
+        b.retries = 0
+        probe_daemon(mut b, mut c, now)
+    }
+}
+
+priv fn daemon_changed(mut b: Brain, mut c: dbus.Client, new: str, now: u64) {
+    if new == b.daemon_owner { return }
+    b.daemon_owner = new.clone()
+    if b.boxed && (b.denied || b.server is .Portal(_)) { return }
+    // Its numbers went with it.
+    b.shown = Shown {}
+    b.busy = 0
+    if new.is_empty() {
+        b.server = .None
+        b.probe = 0
+        b.retry = .None
+    } else {
+        look_for_server(mut b, mut c, now)
+    }
+}
+
+priv fn called(mut b: Brain, mut c: dbus.Client, m: dbus.Message) {
+    let at: Option<u64> = if m.interface != "org.freedesktop.Application" && !m.interface.is_empty() {
+        .None
+    } else {
+        match m.member {
+            "Activate" if m.signature == "a{sv}" => .Some(0)
+            "Open" if m.signature == "asa{sv}" => .Some(1)
+            "ActivateAction" if m.signature == "sava{sv}" => .Some(2)
+            _ => .None
+        }
+    }
+    let known = m.path == b.app.path()
+    if at is .Some(i) && known {
+        let v = m.values() ?? []
+        if i < v.len() { b.events.push(.Activated(token_in(v[i]))) }
+    }
+    if m.flags & dbus.NO_REPLY != 0 { return }
+    let answer = if !known {
+        try m.refuse("org.freedesktop.DBus.Error.UnknownObject", "Nothing is at ${m.path}.")
+    } else if at.is_none() {
+        try m.refuse("org.freedesktop.DBus.Error.UnknownMethod", "There is no ${m.member} (${m.signature}) here.")
+    } else {
+        std.Result<dbus.Message, dbus.Bad>.Ok(m.reply())
+    }
+    if answer is .Ok(a) { c.send(a) ?? () }
+}
+
+pub fn Brain.tick(mut b: Brain, mut c: dbus.Client, now: u64) {
+    if b.quitting is .Some(at) && now >= at { b.released = true }
+    if b.retry is .Some(at) && now >= at { probe(mut b, mut c, now) }
+    if b.server is .None { b.queue.retain { q => q.until > now } }
+}
+
+pub fn Brain.due(b: Brain) -> Option<u64> {
+    let first = std.u64.MAX
+    for at in [b.quitting, b.retry, b.redial] { first = std.num.min(first, at ?? std.u64.MAX) }
+    if b.server is .None && !b.queue.is_empty() { first = std.num.min(first, b.queue[0].until) }
+    if first == std.u64.MAX { .None } else { .Some(first) }
+}
+
+pub fn Brain.wants_dial(b: Brain, now: u64) -> bool { b.quitting.is_none() && (b.redial ?? std.u64.MAX) <= now }
+
+pub fn Brain.dialled(mut b: Brain, connected: bool, now: u64) {
+    if connected { b.redial = .None } else { back_off(mut b, now) }
+}
+
+priv fn back_off(mut b: Brain, now: u64) {
+    b.redial = .Some(now + b.delay)
+    b.delay = std.num.min(b.delay * 2, REDIAL_MOST)
+}
+
+pub fn Brain.no_bus(mut b: Brain) { b.redial = .None }
+
+pub fn Brain.events(mut b: Brain) -> Vec<Event> { std.mem.take(mut b.events) }
+
+pub fn Brain.is_first(b: Brain) -> Option<bool> {
+    match b.claim {
+        .First => .Some(true)
+        .Told => .Some(false)
+        .Open | .Second => .None
+    }
+}
+
+pub fn Brain.is_handing_over(b: Brain) -> bool { b.claim == .Second }
+
+pub fn Brain.go_first(mut b: Brain) { if b.claim == .Open { b.claim = .First } }
+
+pub fn Brain.is_done(b: Brain) -> bool { b.released }

@@ -1,0 +1,312 @@
+namespace mrow.detail
+
+pub fn command(mut s: mrow.App, cmd: mrow.actions.Cmd, mut fx: mrow.Fx) -> bool {
+    match cmd {
+        .GoOverview => go(mut s, mut fx, .Tab(.Overview))
+        .GoChanges => go(mut s, mut fx, .Tab(.Changes))
+        .GoConversation => go(mut s, mut fx, .Tab(.Conversation))
+        .NextFile => step(mut s, mut fx, 1)
+        .PreviousFile => step(mut s, mut fx, -1)
+        .NextCommit => if s.store.prefs.commits_mode { mrow.detail.commits.step(mut s, mut fx, 1) }
+        .PreviousCommit => if s.store.prefs.commits_mode { mrow.detail.commits.step(mut s, mut fx, -1) }
+        .NextOpenThread => step_thread(mut s, mut fx, true, .Open)
+        .PreviousOpenThread => step_thread(mut s, mut fx, false, .Open)
+        .NextThread => step_thread(mut s, mut fx, true, .All)
+        .PreviousThread => step_thread(mut s, mut fx, false, .All)
+        .ToggleViewed => toggle_viewed(mut s, mut fx)
+        .ShowAllFiles => mrow.detail.filter.show_all(mut s, mut fx)
+        .Reply => reply_to_picked(mut s, mut fx)
+        .ResolveThread => mrow.detail.threads.resolve_picked(mut s, mut fx)
+        .FoldThread => mrow.detail.threads.toggle_picked(mut s, mut fx)
+        .FoldThreads => mrow.detail.threads.set_all(mut s, mut fx, false)
+        .UnfoldThreads => mrow.detail.threads.set_all(mut s, mut fx, true)
+        .Comment => go(mut s, mut fx, .Composer)
+        .GoBack => mrow.detail.history.back(mut s, mut fx)
+        .NextHunk | .PreviousHunk | .FoldFile | .UnfoldFile | .ContextAbove | .ContextBelow | .ContextAll |
+        .CommentHunk | .CopyFilePath => mrow.detail.hunks.run(mut s, mut fx, cmd)
+        .AskHunk => mrow.detail.guide.ask_hunk(mut s, mut fx, false)
+        .ExplainHunk => mrow.detail.guide.ask_hunk(mut s, mut fx, true)
+        _ => return false
+    }
+    true
+}
+
+@derive(Copy, Eq, Hash)
+pub enum Tab { Overview, Changes, Conversation }
+
+pub fn Tab.title(t: Tab) -> str { match t { .Overview => "Overview", .Changes => "Changes", .Conversation => "Conversation" } }
+
+pub fn Tab.list_key(t: Tab) -> str { match t { .Overview => "overview-rows", .Changes => "changes-rows", .Conversation => "conversation-rows" } }
+
+pub const TABS: [Tab; 3] = [.Overview, .Changes, .Conversation]
+
+pub fn Tab.index(t: Tab) -> u64 { match t { .Overview => 0, .Changes => 1, .Conversation => 2 } }
+
+pub enum Msg {
+    Go(Tab)
+    Arrow(Tab)
+    TabsTo(f32)
+    Forge
+    Review
+    Approve
+    Revoke
+    File(u64)
+    LoadAgain(Tab)
+    Reload
+    Commits(bool)
+    ListToggle
+    Mode(u64)
+    ModeMenu(ui.Rect)
+    Folder(u64)
+    Fold(u64)
+    Viewed(u64)
+    ShowDiff(u64)
+    FileMenu { f: u64, at: ui.Rect }
+    SinceAll(ui.Id)
+    SinceShown(ui.Id)
+    SinceThread { f: u64, reply: bool }
+    CopyBranch
+    Rows { id: str, tab: Tab, act: kit.RowsAct }
+    Card { id: str, width: f32 }
+}
+
+pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    if m is .Folder(_) | .Fold(_) | .Viewed(_) | .ShowDiff(_) && app.store.selected_id.clone() is .Some(id) { app.pages.free(id) }
+    match move m {
+        .Go(tab) => go(mut app, mut fx, .Tab(tab))
+        .Arrow(tab) => {
+            go(mut app, mut fx, .Tab(tab))
+            if app.store.selected_id.clone() is .Some(id) { fx.push(.Focus(tab_id(tab))) }
+        }
+        .TabsTo(x) => if app.store.selected_id.clone() is .Some(id) {
+            let open = app.tab(id)
+            app.pages.strip = .Some(TabsAt { id, open, x })
+        }
+        .Forge => mrow.actions.dispatch(mut app, .OpenInBrowser, mut fx)
+        .Review => mrow.actions.review(mut app, mut fx)
+        .Approve => mrow.actions.approve(mut app, mut fx)
+        .Revoke => {
+            let .Some(found) = app.store.selected() else { return }
+            let item = found.to_owned()
+            if app.store.busy.is_none() { app.store.unapprove(item) }
+        }
+        .File(f) => go(mut app, mut fx, .File(.Some(f)))
+        .LoadAgain(tab) => {
+            let .Some(found) = app.store.selected() else { return }
+            let item = found.to_owned()
+            if tab == .Changes && app.store.prefs.commits_mode { app.store.reload_commits(item) } else { app.store.reload_details(item) }
+        }
+        .Reload => {
+            let .Some(found) = app.store.selected() else { return }
+            let item = found.to_owned()
+            app.store.reload_changes(item)
+        }
+        .Commits(on) => mrow.detail.commits.choose(mut app, on)
+        .ListToggle => {
+            app.store.prefs.files_hidden = !app.store.prefs.files_hidden
+            app.store.settings_changed()
+        }
+        .Mode(i) => {
+            app.store.prefs.diff_mode = MODES[i]
+            app.store.settings_changed()
+        }
+        .ModeMenu(under) => mode_menu(mut app, under)
+        .FileMenu { f, at } => file_menu(mut app, f, at)
+        .SinceAll(me) => if app.store.selected_id.clone() is .Some(id) {
+            mrow.detail.since.show_files(mut app, mut fx, id)
+            app.file_list.show = app.focused == me
+        }
+        .SinceShown(me) => if app.file_list.to_all { app.file_list.to_all = false; fx.push(.Focus(me)) }
+        .SinceThread { f, reply } => if app.store.selected_id.clone() is .Some(id) { mrow.detail.since.show_thread(mut app, mut fx, id, f, reply) }
+        .Folder(d) => if app.store.selected_id.clone() is .Some(id) { turn_folder(mut app, id, d) }
+        .Fold(f) => if app.store.selected_id.clone() is .Some(id) { turn_file(mut app, mut fx, id, f) }
+        .Viewed(f) => if app.store.selected_id.clone() is .Some(id) {
+            let on = is_viewed(app, id, f)
+            set_viewed(mut app, id, f, !on)
+        }
+        .ShowDiff(f) => if app.store.selected_id.clone() is .Some(id) {
+            if expand_key(app, id, f) is .Some(key) { let _ = app.expanded_large.insert(move key) }
+            mrow.detail.kit_diff.shown_whole(mut app, id, f)
+        }
+        .CopyBranch => {
+            let .Some(item) = app.store.selected() else { return }
+            let branch = item.source_branch.clone()
+            fx.push(.Copy(fx.window, branch.clone()))
+            app.store.show("Copied $branch")
+        }
+        .Rows { id, tab, act } => {
+            let .Some(kept) = app.pages.kept.remove(id) else { return }
+            let _ = kept.scrolls[tab.index()].apply(move act)
+            app.pages.kept.insert(id.clone(), move kept)
+            let _ = follow(mut app, id, tab)
+        }
+        .Card { id, width } => measure_again(mut app, id, width)
+    }
+}
+
+fn arrive(mut app: mrow.App, window: u64) -> bool {
+    let changed = false
+    if app.pending_jump.is_some() && app.store.selected_id.is_some() {
+        let jump = std.mem.replace(mut app.pending_jump, .None)
+        let fx = mrow.Fx { window }
+        if jump is .Some(to) { go_untracked(mut app, mut fx, to) }
+        for e in move fx.effects { app.pending.push(move e) }
+        changed = true
+    }
+    if mrow.detail.destination.settle(mut app) { changed = true }
+    changed
+}
+
+fn find_on(mut app: mrow.App, window: u64) -> bool {
+    let changed = false
+    if mrow.detail.find.poll(mut app) { let _ = prepare(mut app, window); changed = true }
+    if mrow.detail.find.seek(mut app) { changed = true }
+    changed
+}
+
+pub fn settle(mut app: mrow.App) -> bool { mrow.windows.each(mut app, { mut one, window => settle_in(mut one, window) }) }
+
+priv fn settle_in(mut app: mrow.App, window: u64) -> bool {
+    let changed = arrive(mut app, window)
+    if prepare(mut app, window) { changed = true }
+    if find_on(mut app, window) { changed = true }
+    if note_place(mut app) { changed = true }
+    mrow.detail.kit_diff.prepare(mut app)
+    changed
+}
+
+pub fn laid(mut app: mrow.App, window: u64, scene: ui.Scene<mrow.Msg>) -> bool {
+    let again = mrow.diagram_view.follow(mut app, window, scene)
+    let .Some(id) = app.store.selected_id.clone() else { return again }
+    let tab = app.tab(id)
+    let .Some(scroll) = app.pages.scroll(id, tab) else { return again }
+    let built = scroll.built()
+    mrow.markdown.prepare_page(mut app, id, tab, built)
+    if tab == .Overview && land_on_job(mut app, id, scene) { return true }
+    again
+}
+
+pub fn let_go(mut app: mrow.App, scene: ui.Scene<mrow.Msg>) -> bool {
+    app.kit_diff.held == .None && !mrow.detail.kit_diff.is_focused(scene) && mrow.detail.kit_diff.unselect(mut app)
+}
+
+pub fn card_id() -> ui.Id { ui.key("root").child("panes").child("card-wrap").child("card").child("review-card") }
+pub fn review_id() -> ui.Id { card_id().child("review") }
+pub fn page_id() -> ui.Id { review_id().child("page") }
+
+pub fn view(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) {
+    let p = kit.pal_for(app.dark, if app.dark { app.store.prefs.dark_theme } else { app.store.prefs.light_theme })
+    v.stack("review-card", ui.Box { h: .Fill }) { mut v =>
+        if app.store.selected_id is .Some(id) && app.pages.page(id) is .Some(page) { review(app, page, layout, mut v, p) }
+    }
+}
+
+priv fn review(app: mrow.App, page: Page, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>, p: kit.Pal) {
+    let id: view str = page.id
+    let tab = app.tab(id)
+    let at = at_in(layout.window, p, tab, layout.card_width)
+    v.col("review", ui.Box { h: .Fill }) { mut v =>
+        bar(app, page, mut v, at)
+        mrow.detail.moved.notice(app, page, mut v, at)
+        mrow.detail.unplaced.notices(app, page, mut v, at)
+        if tab == .Changes { mrow.detail.filter.status(app, page, mut v, at) }
+        if tab == .Changes && page.shows_diff() && mrow.detail.kit_diff.holds(app, id) {
+            mrow.detail.kit_diff.page(app, page, mut v, at)
+        } else { tab_page(app, page, mut v, at) }
+    }
+    mrow.detail.find.bar(app, page, mut v, at)
+}
+
+priv fn tab_page(app: mrow.App, page: Page, mut v: ui.View<mrow.Msg>, at: At) {
+    let .Some(scroll) = app.pages.scroll(page.id, at.tab) else { return }
+    let window = at.window
+    let tab = at.tab
+    v.col("page", ui.Box { h: .Fill }) { mut v =>
+        v.name(tab.title())
+        v.role(.TabPanel)
+        mrow.detail.walk.bind(app, mut v, window, page.id, tab)
+        if app.pages.card_of(page.id) != at.card { v.tell(.Detail(window, .Card { id: page.id.clone(), width: at.card })) }
+        mrow.detail.list.view(scroll, mut v, at.p, tab.list_key(), "", { move act => .Detail(window, .Rows { id: page.id.clone(), tab, act: move act }) },
+            { move _e => .Pass },
+            { mut v, i => row(app, page, mut v, At { i, ..at }) }, .Fill, app.window_scale(window))
+        mrow.select.listen(app, mut v, window, .Page(tab.index()), v.scope_id().child(tab.list_key()))
+    }
+}
+
+priv fn turn_folder(mut app: mrow.App, id: str, d: u64) {
+    let path = ""
+    let open = false
+    if app.pages.page(id) is .Some(page) && d < page.tree.folders.len() {
+        path = page.tree.folders[d].path.clone()
+        open = mrow.detail.files.is_open(app, id, page.tree, d)
+    }
+    if !path.is_empty() { mrow.detail.files.set_open(mut app, id, path, !open) }
+}
+
+priv fn turn_file(mut app: mrow.App, mut fx: mrow.Fx, id: str, f: u64) {
+    let .Some(file) = file_id(app, id, f) else { return }
+    if mrow.detail.kit_diff.holds(app, id) && mrow.detail.kit_diff.waits(app, id, f) {
+        let key = app.fold_key(id, file)
+        if !app.collapsed.contains(key) && app.expanded_large.insert(move key) { return }
+    }
+    app.toggle_collapsed(id, file)
+}
+
+fn is_viewed(app: mrow.App, id: str, f: u64) -> bool {
+    let .Some(item) = app.store.item(id) else { return false }
+    let .Some(load) = app.store.review_files(id) else { return false }
+    let .Some(files) = load.value() else { return false }
+    f < files.len() && mrow.detail.guide.viewed(app, files[f], item) == .Yes
+}
+
+priv fn expand_key(app: mrow.App, id: str, f: u64) -> Option<str> {
+    if app.store.prefs.commits_mode {
+        let .Some(set) = data.loaded(app.store.commits, id) else { return .None }
+        return if f < set.files.len() { .Some(mrow.detail.commits.expand_key(id, set, f)) } else { .None }
+    }
+    if file_id(app, id, f) is .Some(file) { .Some(app.fold_key(id, file)) } else { .None }
+}
+
+priv fn mode_menu(mut app: mrow.App, under: ui.Rect) {
+    let menu = mrow.menus.State { kind: .Page }
+    for i in 0..MODES.len() { menu.items.push(mrow.menus.Item { id: "mode:$i", title: mode_title(MODES[i]) }) }
+    let id = app.store.selected_id.clone() ?? ""
+    mrow.menus.show(mut app, id, move menu)
+    mrow.menus.anchor(mut app, under)
+}
+
+priv fn file_menu(mut app: mrow.App, f: u64, at: ui.Rect) {
+    let .Some(id) = app.store.selected_id.clone() else { return }
+    let menu = mrow.menus.State { kind: .Page }
+    menu.add("copy-path:$f", "Copy Path")
+    if app.store.scoped(id) && whole_of(app, id, f).is_some() { menu.add("show-in-all:$f", "Show in All Changes") }
+    mrow.menus.show(mut app, id, move menu)
+    mrow.menus.anchor(mut app, at)
+}
+
+priv fn whole_of(app: mrow.App, id: str, f: u64) -> Option<u64> {
+    let .Some(load) = app.store.review_files(id) else { return .None }
+    let .Some(files) = load.value() else { return .None }
+    let .Some(all) = data.loaded(app.store.diffs, id) else { return .None }
+    if f >= files.len() { return .None }
+    all.find_index({ x => x.path() == files[f].path() })
+}
+
+pub fn picked(mut app: mrow.App, mut fx: mrow.Fx, id: str, cmd: str) {
+    let parts = cmd.split(":")
+    if parts.len() != 2 { return }
+    let read: Option<u64> = try std.num.parse_u64(parts[1])
+    let .Some(n) = read else { return }
+    match parts[0] {
+        "mode" => on(mut app, .Mode(n), mut fx)
+        "copy-path" => if app.store.review_files(id) is .Some(load) && load.value() is .Some(files) && n < files.len() { fx.push(.Copy(fx.window, files[n].new_path.clone()))
+            app.store.show("Copied")
+        }
+        "show-in-all" => if whole_of(app, id, n) is .Some(f) {
+            app.store.compared = .None
+            forget_place(mut app, id)
+            go(mut app, mut fx, .File(.Some(f)))
+        }
+        _ => {}
+    }
+}

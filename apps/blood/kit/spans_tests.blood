@@ -1,0 +1,33 @@
+namespace kit.tests
+
+/// The rectangles and the words `file.rs` draws with `rs` on a ground: `padded` gives it room, else
+/// it bleeds a point past them.
+fn spans_drawn(padded: bool) -> (Vec<ui.Rect>, Vec<ui.Rect>) {
+    let w = ui.Scene.open<u32>(64, 400.0, 100.0)
+    w.prefer(.Instant)
+    let ty = kit.mono(12.0, kit.REGULAR)
+    let p = kit.Pal.new(false)
+    let span = kit.Span { from: 5, to: 7, ty, color: p.text, bg: p.accent_soft }
+    if padded { span.pad = 1.0 } else { span.bleed = 1.0 }
+    let _ = w.step_with(span, mut ui.FakeShell {}, ui.OutlineText {}) { s, mut v =>
+        let _ = kit.para_with(mut v, "name", "file.rs.txt", [s], kit.mono(12.0, kit.REGULAR), kit.Pal.new(false).text, kit.Wrap { width: 300.0, single: true })
+    }
+    let grounds: Vec<ui.Rect> = []
+    let words: Vec<ui.Rect> = []
+    for m in w.slab.v.decl.paints { grounds.push(m.mark.at) }
+    for t in w.slab.v.decl.paint_texts { words.push(ui.Rect.new(t.x, t.y, t.w, t.h)) }
+    (move grounds, move words)
+}
+
+test "a ground that bleeds leaves every letter where it was, and is as tall as Rune's" {
+    let (grounds, words) = spans_drawn(false)
+    assert grounds.len() == 1 && words.len() == 3
+    // The two points past each run are slack.
+    assert words[1].x == words[0].x + words[0].w - 2.0 && words[2].x == words[1].x + words[1].w - 2.0
+    let at = grounds[0]
+    assert at.x == words[1].x - 1.0 && at.w == words[1].w
+    // 12-point Geist Mono on a 15-point line: its baseline is 11.5 down, its capitals 8.52 tall.
+    assert at.y == words[1].y && at.h == 16.0
+    let (_, spread) = spans_drawn(true)
+    assert spread[1].x == words[1].x + 1.0 && spread[2].x == words[2].x + 2.0
+}

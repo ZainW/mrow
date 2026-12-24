@@ -1,0 +1,872 @@
+/// The plan for a line its own face can't draw alone: which face draws each part, at which
+/// bidirectional level, and in what order the parts go across the line.
+///
+/// The Linux host shapes and measures through this (linux/plan_linux.c calls `text_plan` for any
+/// run that holds more than Latin, and `text_stops` for a caret map), so a width, a wrap, a caret
+/// and the drawn glyphs all come from one division of the text. The host answers only what the
+/// machine knows: Fontconfig's sorted faces for a family and language, and each face's coverage.
+/// Both are asked once and kept (`PlanBook`), so a frame never asks twice.
+///
+/// A face is chosen a grapheme at a time, so a sequence (a flag, a family, a keycap, a base and
+/// its marks) is never split between two faces: an emoji goes to the colour face, anything the
+/// run's own face has stays in it, and the rest goes to the first face of the sorted set that has
+/// all of it. Levels are UAX #9 (P2/P3, W1-W7, N1/N2, I1/I2, L1) over those graphemes and the
+/// order across the line is L2, as `ui.bidi_offsets` lays out a field's carets.
+///
+/// In a fixed-pitch face what another face draws keeps to the grid: a wide character (Han, kana,
+/// hangul, an emoji) is given two of the face's cells and a narrow one from a plain script one,
+/// as Rune's monospace quantization gives them, so the columns of code stay columns.
+namespace ui.engine
+
+/// The host's flags for a face (`UI_BOOK_*` in linux/plan_linux.h).
+priv const BOOK_COLOR: u64 = 1u64
+priv const BOOK_MONO: u64 = 4u64
+priv const BOOK_SERIF: u64 = 8u64
+
+/// Fontconfig's generic families, as `LinuxText.sorted` numbers them.
+priv const GENERIC_SANS: u64 = 0u64
+priv const GENERIC_SERIF: u64 = 1u64
+priv const GENERIC_MONO: u64 = 2u64
+priv const GENERIC_EMOJI: u64 = 3u64
+/// Not a generic family: the families named in the tag, in their order, then every other face.
+priv const GENERIC_NAMED: u64 = 4u64
+
+/// The faces a symbol is looked for in before any other, as Rune names them on Linux
+/// (`LINUX_SYMBOL_FAMILIES`): an arrow, a key's sign or a tick is drawn alike in both apps, and
+/// not by whichever face of another script happens to hold one.
+priv const SYMBOL_FACES: str = "DejaVu Sans,Noto Sans,Noto Sans Symbols 2,Noto Sans Symbols2,Noto Sans Symbols,DejaVu Sans Mono"
+priv const LANG_SYMBOLS: u64 = 4u64
+
+/// The languages a run can ask its faces in: the machine's own, or the one its letters name.
+priv const LANG_ANY: u64 = 0u64
+priv const LANG_JA: u64 = 1u64
+priv const LANG_KO: u64 = 2u64
+priv const LANG_ZH: u64 = 3u64
+
+/// Segments a plan may hold: four words each in the host's buffer.
+priv const PLAN_SEG_WORDS: u64 = 4u64
+
+/// Coverage pages kept (a power of two), sorted sets kept, and the faces all of them may hold.
+priv const PAGE_SLOTS: u64 = 4096u64
+/// Choices kept (a power of two): the face a set gave a scalar.
+priv const PICK_SLOTS: u64 = 2048u64
+priv const LIST_SLOTS: u64 = 64u64
+priv const FACE_ROOM: u64 = 16384u64
+/// Face numbers the host gives out (`BOOK_CAP` in linux/plan_linux.c), and "not asked yet".
+priv const FLAG_ROOM: u64 = 1025u64
+priv const FLAGS_UNKNOWN: u8 = 0xFFu8
+/// Graphemes a line may hold before the rest goes to its last segment: more than the host's
+/// shaper takes glyphs for one run.
+priv const LINE_ROOM: u64 = 4096u64
+
+/// What the planner has learned of the machine's faces, and the room it works in. Everything is
+/// made once (`plan_book_new`, when a window opens) and never grows: the host calls the planner
+/// from inside frames and measures that are budgeted to allocate nothing.
+priv struct PlanBook {
+    /// Open-addressed coverage pages: `face << 16 | code point >> 8`, plus one, at the slot its
+    /// four words are at in `page_bits`; zero is an empty slot.
+    page_key: Vec<u64>
+    page_bits: Vec<u64>
+    pages: u64
+    /// Sorted sets by key (`plan_list_key`, plus one) and where each lies in `faces`.
+    list_key: Vec<u64>
+    list_lo: Vec<u32>
+    list_hi: Vec<u32>
+    faces: Vec<u32>
+    flags: Vec<u8>
+    /// Open-addressed choices: `plan_pick_key`, and the face chosen (zero for none).
+    pick_key: Vec<u64>
+    pick_face: Vec<u32>
+    picks: u64
+    /// A line's graphemes: where each starts, its face, its class, and its level.
+    starts: Vec<u32>
+    g_face: Vec<u32>
+    g_cells: Vec<u8>
+    cls: Vec<u8>
+    work: Vec<u8>
+    levels: Vec<u8>
+    /// Its segments, and the order they go across the line.
+    seg_lo: Vec<u32>
+    seg_face: Vec<u32>
+    seg_level: Vec<u8>
+    seg_cells: Vec<u8>
+    order: Vec<u64>
+    /// A shaped line's clusters, for its caret stops.
+    c_at: Vec<u32>
+    c_x: Vec<f32>
+    c_w: Vec<f32>
+}
+
+priv fn filled_u64(n: u64) -> Vec<u64> { Vec.filled<u64>(n, 0u64) }
+
+/// The planner's box: its number is handed to the host, which hands it back with every call.
+pub fn plan_book_new() -> u64 {
+    let flags = Vec.filled<u8>(FLAG_ROOM, FLAGS_UNKNOWN)
+    let pick_face = Vec.filled<u32>(PICK_SLOTS, 0u32)
+    std.hot.box_new<PlanBook>(PlanBook {
+        page_key: filled_u64(PAGE_SLOTS)
+        page_bits: filled_u64(PAGE_SLOTS * 4u64)
+        pages: 0u64
+        list_key: Vec.with_capacity<u64>(LIST_SLOTS)
+        list_lo: Vec.with_capacity<u32>(LIST_SLOTS)
+        list_hi: Vec.with_capacity<u32>(LIST_SLOTS)
+        faces: Vec.with_capacity<u32>(FACE_ROOM)
+        flags
+        pick_key: filled_u64(PICK_SLOTS)
+        pick_face
+        picks: 0u64
+        starts: Vec.with_capacity<u32>(LINE_ROOM)
+        g_face: Vec.with_capacity<u32>(LINE_ROOM)
+        g_cells: Vec.with_capacity<u8>(LINE_ROOM)
+        cls: Vec.with_capacity<u8>(LINE_ROOM)
+        work: Vec.with_capacity<u8>(LINE_ROOM)
+        levels: Vec.with_capacity<u8>(LINE_ROOM)
+        seg_lo: Vec.with_capacity<u32>(LINE_ROOM)
+        seg_face: Vec.with_capacity<u32>(LINE_ROOM)
+        seg_level: Vec.with_capacity<u8>(LINE_ROOM)
+        seg_cells: Vec.with_capacity<u8>(LINE_ROOM)
+        order: Vec.with_capacity<u64>(LINE_ROOM)
+        c_at: Vec.with_capacity<u32>(LINE_ROOM)
+        c_x: Vec.with_capacity<f32>(LINE_ROOM)
+        c_w: Vec.with_capacity<f32>(LINE_ROOM)
+    })
+}
+
+/// Whether `face` has a glyph for `cp`, from its coverage page, asked of the host once.
+priv fn plan_covers(mut book: PlanBook, face: u32, cp: u32) -> bool needs { ui.LinuxText } {
+    let key = ((face.to_u64() << 16u64) | (cp >> 8u32).to_u64()) + 1u64
+    let slot = std.u64.wrapping_mul(key, 0x9E37_79B9_7F4A_7C15u64) >> 52u64
+    let probes: u64 = 0u64
+    while book.page_key[slot] != key {
+        if book.page_key[slot] == 0u64 || probes >= PAGE_SLOTS {
+            // Three quarters full is full: start over, and what is asked again is fetched again.
+            if book.pages * 4u64 >= PAGE_SLOTS * 3u64 || probes >= PAGE_SLOTS {
+                for i in 0..PAGE_SLOTS { book.page_key[i] = 0u64 }
+                book.pages = 0u64
+                slot = std.u64.wrapping_mul(key, 0x9E37_79B9_7F4A_7C15u64) >> 52u64
+            }
+            let words: [u64; 4] = [0u64; 4]
+            let _ = ui.LinuxText.page(face.to_u64(), (cp >> 8u32).to_u64(), mut words)
+            for i in 0..4 { book.page_bits[slot * 4u64 + i] = words[i] }
+            book.page_key[slot] = key
+            book.pages = book.pages + 1u64
+        } else {
+            slot = (slot + 1u64) & (PAGE_SLOTS - 1u64)
+            probes = probes + 1u64
+        }
+    }
+    let bit = (cp & 0xFFu32).to_u64()
+    ((book.page_bits[slot * 4u64 + (bit >> 6u64)] >> (bit & 63u64)) & 1u64) != 0u64
+}
+
+priv fn plan_flags(mut book: PlanBook, face: u32) -> u64 needs { ui.LinuxText } {
+    let at = face.to_u64()
+    if at < FLAG_ROOM && book.flags[at] != FLAGS_UNKNOWN { return book.flags[at].to_u64() }
+    let none: [u8; 1] = [0u8; 1]
+    let flags = (ui.LinuxText.face(at, mut none) >> 32u64) & 0x7Fu64
+    if at < FLAG_ROOM { book.flags[at] = flags.to_u8() }
+    flags
+}
+
+priv fn plan_list_key(generic: u64, lang: u64, wght: u64, slant: u64) -> u64 {
+    generic | (slant << 2u64) | (lang << 4u64) | (wght << 16u64)
+}
+
+/// The sorted set for a family, language and style as `(first, past)` in `book.faces`.
+priv fn plan_list(mut book: PlanBook, generic: u64, lang: u64, wght: u64, slant: u64) -> (u64, u64) needs { ui.LinuxText } {
+    let key = plan_list_key(generic, lang, wght, slant) + 1u64
+    for i in 0..book.list_key.len() {
+        if book.list_key[i] == key { return (book.list_lo[i].to_u64(), book.list_hi[i].to_u64()) }
+    }
+    // No room for another: start the sets over, and the choices made from them with them.
+    if book.list_key.len() >= LIST_SLOTS || book.faces.len() + 512u64 > FACE_ROOM {
+        book.list_key.clear()
+        book.list_lo.clear()
+        book.list_hi.clear()
+        book.faces.clear()
+        for i in 0..PICK_SLOTS { book.pick_key[i] = 0u64 }
+        book.picks = 0u64
+    }
+    let lo = book.faces.len()
+    let ids: [u32; 512] = [0u32; 512]
+    if lang == LANG_SYMBOLS {
+        // The names, on the stack: nothing here may allocate.
+        let names: [u8; 128] = [0u8; 128]
+        let names_len = if SYMBOL_FACES.len() < 128u64 { SYMBOL_FACES.len() } else { 128u64 }
+        for i in 0..names_len { names[i] = SYMBOL_FACES.byte(i) }
+        let n = ui.LinuxText.sorted(GENERIC_NAMED, names[0u64..names_len], wght, slant, mut ids)
+        let count = if n > 512u64 { 512u64 } else { n }
+        for i in 0..count { book.faces.push(ids[i]) }
+        book.list_key.push(key)
+        book.list_lo.push(lo.to_u32())
+        book.list_hi.push(book.faces.len().to_u32())
+        return (lo, book.faces.len())
+    }
+    // The language's tag, in bytes a literal needn't be copied to give.
+    let tag: [u8; 5] = [0x7Au8, 0x68u8, 0x2Du8, 0x63u8, 0x6Eu8]
+    let tag_len: u64 = 5u64
+    if lang == LANG_JA {
+        tag[0] = 0x6Au8
+        tag[1] = 0x61u8
+        tag_len = 2u64
+    } else if lang == LANG_KO {
+        tag[0] = 0x6Bu8
+        tag[1] = 0x6Fu8
+        tag_len = 2u64
+    } else if lang != LANG_ZH {
+        tag_len = 0u64
+    }
+    let n = ui.LinuxText.sorted(generic, tag[0u64..tag_len], wght, slant, mut ids)
+    let count = if n > 512u64 { 512u64 } else { n }
+    for i in 0..count { book.faces.push(ids[i]) }
+    book.list_key.push(key)
+    book.list_lo.push(lo.to_u32())
+    book.list_hi.push(book.faces.len().to_u32())
+    (lo, book.faces.len())
+}
+
+/// Scalars that ask nothing of a face: joiners, variation selectors, the marks that steer
+/// direction, tags. A face that lacks them still draws the sequence they are in.
+@budget(max_heap_allocs: 0)
+priv fn plan_weightless(cp: u32) -> bool {
+    cp == 0x200Cu32 || cp == 0x200Du32 || cp == 0x200Eu32 || cp == 0x200Fu32 || cp == 0x00ADu32
+        || (cp >= 0x202Au32 && cp <= 0x202Eu32) || (cp >= 0x2060u32 && cp <= 0x2069u32)
+        || (cp >= 0xFE00u32 && cp <= 0xFE0Fu32) || cp == 0xFEFFu32
+        || (cp >= 0xE0000u32 && cp <= 0xE01EFu32)
+}
+
+/// Unicode's Emoji_Presentation: a scalar drawn as an emoji with nothing asking for it.
+@budget(max_heap_allocs: 0)
+pub fn emoji_presentation(cp: u32) -> bool {
+    if cp < 0x231Au32 { return false }
+    if cp < 0x1F000u32 {
+        return cp == 0x231Au32 || cp == 0x231Bu32 || (cp >= 0x23E9u32 && cp <= 0x23ECu32) || cp == 0x23F0u32 || cp == 0x23F3u32
+            || cp == 0x25FDu32 || cp == 0x25FEu32 || cp == 0x2614u32 || cp == 0x2615u32 || (cp >= 0x2648u32 && cp <= 0x2653u32)
+            || cp == 0x267Fu32 || cp == 0x2693u32 || cp == 0x26A1u32 || cp == 0x26AAu32 || cp == 0x26ABu32
+            || cp == 0x26BDu32 || cp == 0x26BEu32 || cp == 0x26C4u32 || cp == 0x26C5u32 || cp == 0x26CEu32 || cp == 0x26D4u32
+            || cp == 0x26EAu32 || cp == 0x26F2u32 || cp == 0x26F3u32 || cp == 0x26F5u32 || cp == 0x26FAu32 || cp == 0x26FDu32
+            || cp == 0x2705u32 || cp == 0x270Au32 || cp == 0x270Bu32 || cp == 0x2728u32 || cp == 0x274Cu32 || cp == 0x274Eu32
+            || (cp >= 0x2753u32 && cp <= 0x2755u32) || cp == 0x2757u32 || (cp >= 0x2795u32 && cp <= 0x2797u32)
+            || cp == 0x27B0u32 || cp == 0x27BFu32 || cp == 0x2B1Bu32 || cp == 0x2B1Cu32 || cp == 0x2B50u32 || cp == 0x2B55u32
+    }
+    if cp < 0x1F300u32 {
+        return cp == 0x1F004u32 || cp == 0x1F0CFu32 || cp == 0x1F18Eu32 || (cp >= 0x1F191u32 && cp <= 0x1F19Au32)
+            || (cp >= 0x1F1E6u32 && cp <= 0x1F1FFu32) || cp == 0x1F201u32 || cp == 0x1F21Au32 || cp == 0x1F22Fu32
+            || (cp >= 0x1F232u32 && cp <= 0x1F236u32) || (cp >= 0x1F238u32 && cp <= 0x1F23Au32) || cp == 0x1F250u32 || cp == 0x1F251u32
+    }
+    if cp <= 0x1F64Fu32 {
+        return cp <= 0x1F320u32 || (cp >= 0x1F32Du32 && cp <= 0x1F335u32) || (cp >= 0x1F337u32 && cp <= 0x1F37Cu32)
+            || (cp >= 0x1F37Eu32 && cp <= 0x1F393u32) || (cp >= 0x1F3A0u32 && cp <= 0x1F3CAu32) || (cp >= 0x1F3CFu32 && cp <= 0x1F3D3u32)
+            || (cp >= 0x1F3E0u32 && cp <= 0x1F3F0u32) || cp == 0x1F3F4u32 || (cp >= 0x1F3F8u32 && cp <= 0x1F43Eu32) || cp == 0x1F440u32
+            || (cp >= 0x1F442u32 && cp <= 0x1F4FCu32) || (cp >= 0x1F4FFu32 && cp <= 0x1F53Du32) || (cp >= 0x1F54Bu32 && cp <= 0x1F54Eu32)
+            || (cp >= 0x1F550u32 && cp <= 0x1F567u32) || cp == 0x1F57Au32 || cp == 0x1F595u32 || cp == 0x1F596u32 || cp == 0x1F5A4u32
+            || cp >= 0x1F5FBu32
+    }
+    if cp <= 0x1F7FFu32 {
+        return (cp >= 0x1F680u32 && cp <= 0x1F6C5u32) || cp == 0x1F6CCu32 || (cp >= 0x1F6D0u32 && cp <= 0x1F6D2u32)
+            || (cp >= 0x1F6D5u32 && cp <= 0x1F6D7u32) || (cp >= 0x1F6DCu32 && cp <= 0x1F6DFu32) || cp == 0x1F6EBu32 || cp == 0x1F6ECu32
+            || (cp >= 0x1F6F4u32 && cp <= 0x1F6FCu32) || (cp >= 0x1F7E0u32 && cp <= 0x1F7EBu32) || cp == 0x1F7F0u32
+    }
+    if cp <= 0x1F9FFu32 {
+        return (cp >= 0x1F90Cu32 && cp <= 0x1F93Au32) || (cp >= 0x1F93Cu32 && cp <= 0x1F945u32) || cp >= 0x1F947u32
+    }
+    (cp >= 0x1FA70u32 && cp <= 0x1FA7Cu32) || (cp >= 0x1FA80u32 && cp <= 0x1FA89u32) || (cp >= 0x1FA8Fu32 && cp <= 0x1FAC6u32)
+        || (cp >= 0x1FACEu32 && cp <= 0x1FADCu32) || (cp >= 0x1FADFu32 && cp <= 0x1FAE9u32) || (cp >= 0x1FAF0u32 && cp <= 0x1FAF8u32)
+}
+
+/// Whether the grapheme `text[lo..hi]` is drawn as an emoji: it asks to be (a variation selector
+/// 16, a keycap, a skin tone, a flag's letters, a tag), or its first scalar is one by default.
+/// A variation selector 15 asks for text, and wins.
+@budget(max_heap_allocs: 0)
+pub fn emoji_grapheme(text: [u8], lo: u64, hi: u64) -> bool {
+    let pos = lo
+    let asked = false
+    let first: u32 = 0u32
+    while pos < hi {
+        let (cp, step) = ui.utf8_scalar(text, pos, hi)
+        if step == 0u64 { break }
+        if pos == lo { first = cp }
+        if cp == 0xFE0Eu32 { return false }
+        if cp == 0xFE0Fu32 || cp == 0x20E3u32 || (cp >= 0x1F3FBu32 && cp <= 0x1F3FFu32)
+            || (cp >= 0x1F1E6u32 && cp <= 0x1F1FFu32) || (cp >= 0xE0020u32 && cp <= 0xE007Fu32) {
+            asked = true
+        }
+        pos = pos + step
+    }
+    asked || emoji_presentation(first)
+}
+
+/// The language a run's letters name, where one script serves several: kana is Japanese and
+/// hangul Korean, so the Han beside them is drawn in that language's forms. Han with neither is
+/// taken for Simplified Chinese, as Rune takes it.
+@budget(max_heap_allocs: 0)
+priv fn plan_lang(text: [u8]) -> u64 {
+    let pos: u64 = 0u64
+    let len = text.len()
+    let han = false
+    while pos < len {
+        // Kana, hangul and Han are three bytes or more in UTF-8, from E1 on.
+        if text[pos] < 0xE1u8 {
+            pos = pos + 1u64
+        } else {
+            let (cp, step) = ui.utf8_scalar(text, pos, len)
+            if (cp >= 0x3040u32 && cp <= 0x30FFu32) || (cp >= 0x31F0u32 && cp <= 0x31FFu32) || (cp >= 0xFF66u32 && cp <= 0xFF9Fu32) { return LANG_JA }
+            if (cp >= 0xAC00u32 && cp <= 0xD7AFu32) || (cp >= 0x1100u32 && cp <= 0x11FFu32) || (cp >= 0x3130u32 && cp <= 0x318Fu32) { return LANG_KO }
+            if (cp >= 0x4E00u32 && cp <= 0x9FFFu32) || (cp >= 0x3400u32 && cp <= 0x4DBFu32) || (cp >= 0x20000u32 && cp <= 0x323AFu32) { han = true }
+            pos = pos + (if step > 0u64 { step } else { 1u64 })
+        }
+    }
+    if han { LANG_ZH } else { LANG_ANY }
+}
+
+/// Whether `face` has every scalar of `text[lo..hi]` that needs a glyph.
+priv fn plan_has_all(mut book: PlanBook, face: u32, text: [u8], lo: u64, hi: u64) -> bool needs { ui.LinuxText } {
+    let pos = lo
+    while pos < hi {
+        let (cp, step) = ui.utf8_scalar(text, pos, hi)
+        if step == 0u64 { break }
+        if !plan_weightless(cp) && !plan_covers(mut book, face, cp) { return false }
+        pos = pos + step
+    }
+    true
+}
+
+/// The first face of `book.faces[first..past]` that has all of the grapheme, else the first
+/// that has its first scalar, else zero. `colour` asks for a colour face (an emoji); without it
+/// a face that draws in ink is taken before a colour one, so a symbol that is not an emoji by
+/// default (an umbrella, an aeroplane told to be text) is drawn as text where a face has it.
+priv fn plan_scan(mut book: PlanBook, first: u64, past: u64, text: [u8], lo: u64, hi: u64, colour: bool) -> u32 needs { ui.LinuxText } {
+    let (lead, _) = ui.utf8_scalar(text, lo, hi)
+    let partial: u32 = 0u32
+    let coloured: u32 = 0u32
+    for i in first..past {
+        let face = book.faces[i]
+        if !plan_covers(mut book, face, lead) { continue }
+        let is_colour = (plan_flags(mut book, face) & BOOK_COLOR) != 0u64
+        if colour && !is_colour { continue }
+        if !colour && is_colour {
+            if coloured == 0u32 { coloured = face }
+            continue
+        }
+        if plan_has_all(mut book, face, text, lo, hi) { return face }
+        if partial == 0u32 { partial = face }
+    }
+    if partial != 0u32 { partial } else { coloured }
+}
+
+/// `plan_scan`, remembered by the set and the grapheme's first scalar: a scalar no face has is
+/// looked for through the whole set once, not every frame.
+priv fn plan_pick(mut book: PlanBook, first: u64, past: u64, text: [u8], lo: u64, hi: u64, colour: bool) -> u32 needs { ui.LinuxText } {
+    if past <= first { return 0u32 }
+    let (lead, _) = ui.utf8_scalar(text, lo, hi)
+    let key = ((first << 22u64) | (lead.to_u64() << 1u64) | (if colour { 1u64 } else { 0u64 })) + 1u64
+    let slot = std.u64.wrapping_mul(key, 0x9E37_79B9_7F4A_7C15u64) >> 53u64
+    let probes: u64 = 0u64
+    while book.pick_key[slot] != 0u64 && book.pick_key[slot] != key && probes < PICK_SLOTS {
+        slot = (slot + 1u64) & (PICK_SLOTS - 1u64)
+        probes = probes + 1u64
+    }
+    if book.pick_key[slot] == key {
+        let kept = book.pick_face[slot]
+        // The same first scalar in a longer sequence may need another face: look again then.
+        if kept == 0u32 || plan_has_all(mut book, kept, text, lo, hi) { return kept }
+        return plan_scan(mut book, first, past, text, lo, hi, colour)
+    }
+    let found = plan_scan(mut book, first, past, text, lo, hi, colour)
+    if book.picks * 4u64 >= PICK_SLOTS * 3u64 || book.pick_key[slot] != 0u64 {
+        for i in 0..PICK_SLOTS { book.pick_key[i] = 0u64 }
+        book.picks = 0u64
+        slot = std.u64.wrapping_mul(key, 0x9E37_79B9_7F4A_7C15u64) >> 53u64
+    }
+    book.pick_key[slot] = key
+    book.pick_face[slot] = found
+    book.picks = book.picks + 1u64
+    found
+}
+
+/// A scalar of no script: punctuation, arrows, signs, shapes, and a Latin letter's marks.
+@budget(max_heap_allocs: 0)
+priv fn plan_symbol(cp: u32) -> bool {
+    cp < 0x0370u32 || (cp >= 0x2000u32 && cp <= 0x2BFFu32) || (cp >= 0x1F000u32 && cp <= 0x1FAFFu32)
+}
+
+/// East Asian Wide and Fullwidth, near enough: the scalars a fixed-pitch line gives two cells.
+@budget(max_heap_allocs: 0)
+priv fn plan_wide(cp: u32) -> bool {
+    if cp < 0x1100u32 { return false }
+    (cp <= 0x115Fu32) || (cp >= 0x2E80u32 && cp <= 0x303Eu32) || (cp >= 0x3041u32 && cp <= 0x33FFu32)
+        || (cp >= 0x3400u32 && cp <= 0x4DBFu32) || (cp >= 0x4E00u32 && cp <= 0xA4CFu32) || (cp >= 0xA960u32 && cp <= 0xA97Fu32)
+        || (cp >= 0xAC00u32 && cp <= 0xD7A3u32) || (cp >= 0xF900u32 && cp <= 0xFAFFu32) || (cp >= 0xFE30u32 && cp <= 0xFE6Fu32)
+        || (cp >= 0xFF00u32 && cp <= 0xFF60u32) || (cp >= 0xFFE0u32 && cp <= 0xFFE6u32)
+        || (cp >= 0x20000u32 && cp <= 0x3FFFDu32) || emoji_presentation(cp)
+}
+
+/// The cells a fixed-pitch line gives the grapheme `text[lo..hi]`, which is not plain ASCII: 2
+/// for a wide one, 1 for a narrow one of a script that sits on a grid (Latin, Greek, Cyrillic,
+/// punctuation and symbols), and 0 for one that keeps the advance its face gives it (a joined
+/// or stacked script, a mark alone). `Rune's `cluster_cell_count`.
+@budget(max_heap_allocs: 0)
+pub fn plan_cells(text: [u8], lo: u64, hi: u64) -> u8 {
+    let pos = lo
+    let first: u32 = 0u32
+    let flags: u64 = 0u64
+    let vs15 = false
+    let vs16 = false
+    while pos < hi {
+        let (cp, step) = ui.utf8_scalar(text, pos, hi)
+        if step == 0u64 { break }
+        if cp == 0xFE0Eu32 { vs15 = true }
+        if cp == 0xFE0Fu32 { vs16 = true }
+        if cp >= 0x1F1E6u32 && cp <= 0x1F1FFu32 { flags = flags + 1u64 }
+        if first == 0u32 && !plan_weightless(cp) && cp >= 0x20u32 { first = cp }
+        pos = pos + step
+    }
+    if first == 0u32 { return 0u8 }
+    let c = ui.tokens.bidi_class(first)
+    if c == ui.tokens.BIDI_NSM || c == ui.tokens.BIDI_BN { return 0u8 }
+    if flags > 0u64 { return if flags >= 2u64 { 2u8 } else { 1u8 } }
+    if plan_wide(first) {
+        let cjk = first < 0x1F000u32 && !emoji_presentation(first)
+        return if vs15 && !cjk { 1u8 } else { 2u8 }
+    }
+    if vs16 { return 2u8 }
+    // Latin, Greek and Cyrillic with their marks and extensions, then punctuation through the
+    // symbols, arrows, boxes and Braille.
+    if first < 0x0530u32 || (first >= 0x1E00u32 && first <= 0x2BFFu32) { return 1u8 }
+    0u8
+}
+
+/// UAX #9's weak, neutral and implicit rules over one class a grapheme, as `ui.bidi_offsets`
+/// resolves them: `book.cls` in, embedding levels into `book.levels`. `base` is the paragraph's
+/// level. `book.work` is the classes as the rules rewrite them.
+priv fn plan_levels(mut book: PlanBook, base: u8) {
+    let n = book.cls.len()
+    let sor = if base == 1u8 { ui.tokens.BIDI_R } else { ui.tokens.BIDI_L }
+    book.work.clear()
+    book.levels.clear()
+    for i in 0..n { book.work.push(book.cls[i]) }
+
+    // W1: a mark takes the type before it.
+    let prev = sor
+    for i in 0..n {
+        if book.work[i] == ui.tokens.BIDI_NSM {
+            book.work[i] = prev
+        } else if book.work[i] != ui.tokens.BIDI_BN {
+            prev = book.work[i]
+        }
+    }
+    // W2: a European number after an Arabic letter is an Arabic number.
+    let strong = sor
+    for i in 0..n {
+        let c = book.work[i]
+        if c == ui.tokens.BIDI_L || c == ui.tokens.BIDI_R || c == ui.tokens.BIDI_AL {
+            strong = c
+        } else if c == ui.tokens.BIDI_EN && strong == ui.tokens.BIDI_AL {
+            book.work[i] = ui.tokens.BIDI_AN
+        }
+    }
+    // W3.
+    for i in 0..n {
+        if book.work[i] == ui.tokens.BIDI_AL { book.work[i] = ui.tokens.BIDI_R }
+    }
+    // W4: one separator between two numbers of a kind joins them.
+    prev = sor
+    for i in 0..n {
+        let c = book.work[i]
+        if c != ui.tokens.BIDI_BN {
+            if c == ui.tokens.BIDI_ES || c == ui.tokens.BIDI_CS {
+                let after = sor
+                let j = i + 1u64
+                while j < n && book.work[j] == ui.tokens.BIDI_BN { j = j + 1u64 }
+                if j < n { after = book.work[j] }
+                if prev == ui.tokens.BIDI_EN && after == ui.tokens.BIDI_EN {
+                    book.work[i] = ui.tokens.BIDI_EN
+                } else if c == ui.tokens.BIDI_CS && prev == ui.tokens.BIDI_AN && after == ui.tokens.BIDI_AN {
+                    book.work[i] = ui.tokens.BIDI_AN
+                }
+            }
+            prev = book.work[i]
+        }
+    }
+    // W5: terminators beside a European number are part of it.
+    prev = sor
+    let i: u64 = 0u64
+    while i < n {
+        if book.work[i] == ui.tokens.BIDI_BN {
+            i = i + 1u64
+        } else if book.work[i] == ui.tokens.BIDI_ET {
+            let j = i + 1u64
+            while j < n && (book.work[j] == ui.tokens.BIDI_ET || book.work[j] == ui.tokens.BIDI_BN) { j = j + 1u64 }
+            let after = if j < n { book.work[j] } else { sor }
+            if prev == ui.tokens.BIDI_EN || after == ui.tokens.BIDI_EN {
+                for k in i..j {
+                    if book.work[k] == ui.tokens.BIDI_ET { book.work[k] = ui.tokens.BIDI_EN }
+                }
+                prev = ui.tokens.BIDI_EN
+            } else {
+                prev = ui.tokens.BIDI_ET
+            }
+            i = j
+        } else {
+            prev = book.work[i]
+            i = i + 1u64
+        }
+    }
+    // W6.
+    for k in 0..n {
+        let c = book.work[k]
+        if c == ui.tokens.BIDI_ES || c == ui.tokens.BIDI_ET || c == ui.tokens.BIDI_CS { book.work[k] = ui.tokens.BIDI_ON }
+    }
+    // W7: a European number after a left-to-right letter reads with it.
+    strong = sor
+    for k in 0..n {
+        let c = book.work[k]
+        if c == ui.tokens.BIDI_L || c == ui.tokens.BIDI_R {
+            strong = c
+        } else if c == ui.tokens.BIDI_EN && strong == ui.tokens.BIDI_L {
+            book.work[k] = ui.tokens.BIDI_L
+        }
+    }
+    // N1/N2: neutrals take the direction both their sides agree on, else the paragraph's.
+    let left = sor
+    i = 0u64
+    while i < n {
+        let c = book.work[i]
+        if !plan_neutral(c) {
+            left = if c == ui.tokens.BIDI_L { ui.tokens.BIDI_L } else { ui.tokens.BIDI_R }
+            i = i + 1u64
+        } else {
+            let j = i + 1u64
+            while j < n && plan_neutral(book.work[j]) { j = j + 1u64 }
+            let right = if j < n { if book.work[j] == ui.tokens.BIDI_L { ui.tokens.BIDI_L } else { ui.tokens.BIDI_R } } else { sor }
+            let to = if left == right { left } else { sor }
+            for k in i..j { book.work[k] = to }
+            i = j
+        }
+    }
+    // I1/I2.
+    for k in 0..n {
+        let c = book.work[k]
+        let lv = base
+        if base == 0u8 {
+            if c == ui.tokens.BIDI_R {
+                lv = 1u8
+            } else if c == ui.tokens.BIDI_EN || c == ui.tokens.BIDI_AN {
+                lv = 2u8
+            }
+        } else if c == ui.tokens.BIDI_L || c == ui.tokens.BIDI_EN || c == ui.tokens.BIDI_AN {
+            lv = 2u8
+        }
+        book.levels.push(lv)
+    }
+    // L1: the line's trailing spaces go back to the paragraph's level.
+    let t = n
+    while t > 0u64 && (book.cls[t - 1u64] == ui.tokens.BIDI_WS || book.cls[t - 1u64] == ui.tokens.BIDI_BN) {
+        book.levels[t - 1u64] = base
+        t = t - 1u64
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn plan_neutral(c: u8) -> bool {
+    c == ui.tokens.BIDI_WS || c == ui.tokens.BIDI_ON || c == ui.tokens.BIDI_BN
+}
+
+/// L2: the order runs at `levels` take across the line, left to right, as indices into them,
+/// written over `order` (which must have room for them).
+pub fn visual_order(levels: Vec<u8>, mut order: Vec<u64>) {
+    let n = levels.len()
+    order.clear()
+    let top: u8 = 0u8
+    for i in 0..n {
+        order.push(i)
+        if levels[i] > top { top = levels[i] }
+    }
+    let lv = top
+    while lv >= 1u8 {
+        let a0: u64 = 0u64
+        while a0 < n {
+            if levels[order[a0]] < lv {
+                a0 = a0 + 1u64
+            } else {
+                let b0 = a0 + 1u64
+                while b0 < n && levels[order[b0]] >= lv { b0 = b0 + 1u64 }
+                let a = a0
+                let b = b0 - 1u64
+                while a < b {
+                    order.swap(a, b)
+                    a = a + 1u64
+                    b = b - 1u64
+                }
+                a0 = b0
+            }
+        }
+        lv = lv - 1u8
+    }
+}
+
+/// The class of the grapheme `text[lo..hi]`: its first scalar that is neither a boundary neutral
+/// nor a mark, else a mark's if it holds one.
+@budget(max_heap_allocs: 0)
+priv fn plan_class(text: [u8], lo: u64, hi: u64) -> u8 {
+    let pos = lo
+    let marked = false
+    while pos < hi {
+        let (cp, step) = ui.utf8_scalar(text, pos, hi)
+        if step == 0u64 { break }
+        let c = ui.tokens.bidi_class(cp)
+        if c != ui.tokens.BIDI_BN && c != ui.tokens.BIDI_NSM { return c }
+        if c == ui.tokens.BIDI_NSM { marked = true }
+        pos = pos + step
+    }
+    if marked { ui.tokens.BIDI_NSM } else { ui.tokens.BIDI_BN }
+}
+
+/// The plan for `text`, whose own face is `primary` in `style` (its `wght`, and bit 16 when it
+/// slants): segments of `(first byte, byte count, face, level | cells << 8)` into `out`, in the order they go
+/// across the line. `base` is the paragraph's direction (1 left to right, 2 right to left) or 0
+/// to take it from the text. Answers the segment count, with the paragraph's level at bit 32.
+priv fn plan_into(mut book: PlanBook, text: [u8], primary: u32, style: u64, base: u64, mut out: [u32]) -> u64 needs { ui.LinuxText } {
+    let len = text.len()
+    let room = out.len() / PLAN_SEG_WORDS
+    if len == 0u64 || len > 0xFFFF_FFFFu64 || room == 0u64 || primary == 0u32 { return 0u64 }
+    let wght = style & 0xFFFFu64
+    let slant = (style >> 16u64) & 1u64
+    let own = plan_flags(mut book, primary)
+    let grid = (own & BOOK_MONO) != 0u64
+    let generic = if (own & BOOK_MONO) != 0u64 { GENERIC_MONO } else if (own & BOOK_SERIF) != 0u64 { GENERIC_SERIF } else { GENERIC_SANS }
+    let lang = plan_lang(text)
+
+    // A face and a class for each grapheme.
+    book.starts.clear()
+    book.g_face.clear()
+    book.g_cells.clear()
+    book.cls.clear()
+    let any_rtl = false
+    let first_strong: u8 = 0u8
+    let held: u32 = 0u32
+    let pos: u64 = 0u64
+    while pos < len {
+        // A line longer than there is room for ends in one grapheme that holds the rest of it.
+        let next = if book.starts.len() + 1u64 >= LINE_ROOM { len } else { std.text.next_grapheme_bytes(text, pos) }
+        let hi = if next > pos && next <= len { next } else { len }
+        let c = plan_class(text, pos, hi)
+        if c == ui.tokens.BIDI_R || c == ui.tokens.BIDI_AL {
+            any_rtl = true
+            if first_strong == 0u8 { first_strong = 2u8 }
+        } else if c == ui.tokens.BIDI_AN {
+            any_rtl = true
+        } else if c == ui.tokens.BIDI_L && first_strong == 0u8 {
+            first_strong = 1u8
+        }
+        let face = primary
+        let cells: u8 = 0u8
+        // One ASCII byte is the face's own; anything longer may be a letter with a mark, or a keycap.
+        if text[pos] >= 0x80u8 || hi > pos + 1u64 {
+            let (lead, _) = ui.utf8_scalar(text, pos, hi)
+            let colour: u32 = 0u32
+            if emoji_grapheme(text, pos, hi) {
+                let (e_lo, e_hi) = plan_list(mut book, GENERIC_EMOJI, LANG_ANY, 400u64, 0u64)
+                colour = plan_pick(mut book, e_lo, e_hi, text, pos, hi, true)
+            }
+            if colour != 0u32 {
+                face = colour
+            } else if !plan_has_all(mut book, primary, text, pos, hi) {
+                // The face the last grapheme went to keeps the run while it can, so a word stays in one face.
+                if held != 0u32 && plan_covers(mut book, held, lead) && plan_has_all(mut book, held, text, pos, hi) {
+                    face = held
+                } else {
+                    let (f_lo, f_hi) = if plan_symbol(lead) {
+                        plan_list(mut book, generic, LANG_SYMBOLS, wght, slant)
+                    } else {
+                        plan_list(mut book, generic, lang, wght, slant)
+                    }
+                    let found = plan_pick(mut book, f_lo, f_hi, text, pos, hi, false)
+                    if found != 0u32 {
+                        face = found
+                        held = found
+                    }
+                }
+            }
+            // On a grid, what another face draws is fitted to the cells; the face's own already is.
+            if grid && face != primary { cells = plan_cells(text, pos, hi) }
+        }
+        book.starts.push(pos.to_u32())
+        book.g_face.push(face)
+        book.g_cells.push(cells)
+        book.cls.push(c)
+        pos = hi
+    }
+    let n = book.starts.len()
+    if n == 0u64 { return 0u64 }
+
+    let para: u8 = if base == 2u64 { 1u8 } else if base == 1u64 { 0u8 } else if first_strong == 2u8 { 1u8 } else { 0u8 }
+    let leveled = any_rtl || para == 1u8
+    if leveled { plan_levels(mut book, para) }
+
+    // Segments: graphemes in a row with one face at one level.
+    book.seg_lo.clear()
+    book.seg_face.clear()
+    book.seg_level.clear()
+    book.seg_cells.clear()
+    for i in 0..n {
+        let lv = if leveled { book.levels[i] } else { 0u8 }
+        let last = book.seg_lo.len()
+        let joins = last > 0u64 && book.seg_face[last - 1u64] == book.g_face[i] && book.seg_level[last - 1u64] == lv
+            && book.seg_cells[last - 1u64] == book.g_cells[i]
+        if !joins && last < room {
+            book.seg_lo.push(book.starts[i])
+            book.seg_face.push(book.g_face[i])
+            book.seg_level.push(lv)
+            book.seg_cells.push(book.g_cells[i])
+        }
+    }
+    let nseg = book.seg_lo.len()
+    visual_order(book.seg_level, mut book.order)
+    for v in 0..nseg {
+        let s = book.order[v]
+        let lo = book.seg_lo[s]
+        let hi = if s + 1u64 < nseg { book.seg_lo[s + 1u64] } else { len.to_u32() }
+        let at = v * PLAN_SEG_WORDS
+        out[at] = lo
+        out[at + 1u64] = hi - lo
+        out[at + 2u64] = book.seg_face[s]
+        out[at + 3u64] = book.seg_level[s].to_u32() | (book.seg_cells[s].to_u32() << 8u32)
+    }
+    nseg | (para.to_u64() << 32u64)
+}
+
+/// The host's way in (linux/plan_linux.c, `ui_plan_shape`). `box` is the planner's box
+/// (`plan_book_new`), which the host was handed when its window opened.
+@c_fn("blood_ui_text_plan")
+pub fn text_plan(text: [u8], primary: u64, style: u64, base: u64, box: u64, mut out: [u32]) -> u64 needs { ui.LinuxText } {
+    if box == 0u64 { return 0u64 }
+    let book: PlanBook = std.hot.box_take<PlanBook>(box)
+    let got = plan_into(mut book, text, primary.to_u32(), style, base, mut out)
+    std.hot.box_put<PlanBook>(box, move book)
+    got
+}
+
+/// How many graphemes `text[lo..hi]` holds.
+priv fn plan_graphemes(text: [u8], lo: u64, hi: u64) -> u64 {
+    let count: u64 = 0u64
+    let pos = lo
+    while pos < hi {
+        let next = std.text.next_grapheme_bytes(text, pos)
+        pos = if next > pos && next <= hi { next } else { hi }
+        count = count + 1u64
+    }
+    count
+}
+
+/// Caret stops from a shaped line: `xs[i]` is where the caret before byte `bytes[i]` stands, in
+/// the units of `advances`, from the line's left edge.
+///
+/// A stop with bit 62 set asks instead for the leading edge of the letter (grapheme) that starts
+/// at that byte, and with bit 63 for its trailing edge: the box a selection paints behind it,
+/// which in a line of two directions is not the stretch between two carets.
+///
+/// `clusters`, `advances` and `levels` are the line's glyphs left to right: the byte each glyph's
+/// cluster starts at, its advance, and its run's level. `rtl` is the paragraph's direction. A
+/// stop inside a cluster of several graphemes (a ligature) divides its advance evenly. Where
+/// two runs meet, and at the line's ends, the stop takes the edge of the lower level, as
+/// `ui.bidi_offsets` places it.
+priv fn stops_into(mut book: PlanBook, text: [u8], clusters: [u32], advances: [f32], levels: [u8], rtl: bool, bytes: [u64], mut xs: [f32]) -> u64 {
+    let n = clusters.len()
+    let count = bytes.len()
+    if n == 0u64 || n > LINE_ROOM || advances.len() != n || levels.len() != n || count == 0u64 || xs.len() < count { return 0u64 }
+    let len = text.len()
+    // One entry a cluster: where it starts in the text, its left edge, its width and its level.
+    book.c_at.clear()
+    book.c_x.clear()
+    book.c_w.clear()
+    book.work.clear()
+    book.order.clear()
+    let pen: f32 = 0.0
+    for g in 0..n {
+        let last = book.c_at.len()
+        if last > 0u64 && book.c_at[last - 1u64] == clusters[g] && book.work[last - 1u64] == levels[g] {
+            book.c_w[last - 1u64] = book.c_w[last - 1u64] + advances[g]
+        } else {
+            book.c_at.push(clusters[g])
+            book.c_x.push(pen)
+            book.c_w.push(advances[g])
+            book.work.push(levels[g])
+        }
+        pen = pen + advances[g]
+    }
+    let total = pen
+    // The clusters in the text's order. Runs come in order or reversed, so an insertion sort
+    // from whichever end is nearer in order moves little.
+    let m = book.c_at.len()
+    for i in 0..m { book.order.push(i) }
+    for i in 1..m {
+        let j = i
+        while j > 0u64 && book.c_at[book.order[j - 1u64]] > book.c_at[book.order[j]] {
+            book.order.swap(j - 1u64, j)
+            j = j - 1u64
+        }
+    }
+    let base: u8 = if rtl { 1u8 } else { 0u8 }
+    let k: u64 = 0u64
+    for i in 0..count {
+        let b = bytes[i] & 0x3FFF_FFFF_FFFF_FFFFu64
+        let edge = bytes[i] >> 62u64
+        while k + 1u64 < m && book.c_at[book.order[k + 1u64]].to_u64() <= b { k = k + 1u64 }
+        let c = book.order[k]
+        let lo = book.c_at[c].to_u64()
+        let hi = if k + 1u64 < m { book.c_at[book.order[k + 1u64]].to_u64() } else { len }
+        let lv = book.work[c]
+        let odd = (lv & 1u8) != 0u8
+        let lead = if odd { book.c_x[c] + book.c_w[c] } else { book.c_x[c] }
+        let trail = if odd { book.c_x[c] } else { book.c_x[c] + book.c_w[c] }
+        let x: f32 = lead
+        if edge != 0u64 {
+            // Not a caret: an edge of the letter that starts here, wherever a caret would stand.
+            if b >= hi {
+                x = trail
+            } else {
+                let all = plan_graphemes(text, lo, hi)
+                let done = plan_graphemes(text, lo, b) + (if edge == 2u64 { 1u64 } else { 0u64 })
+                let part = if all > 0u64 { book.c_w[c] * done.to_f32() / all.to_f32() } else { 0.0 }
+                x = if odd { lead - part } else { lead + part }
+            }
+        } else if b <= lo {
+            // Before this cluster: its leading edge, unless a lower level ends here.
+            let before = if k > 0u64 { book.work[book.order[k - 1u64]] } else { base }
+            if before < lv {
+                if k > 0u64 {
+                    let p = book.order[k - 1u64]
+                    x = if (book.work[p] & 1u8) != 0u8 { book.c_x[p] } else { book.c_x[p] + book.c_w[p] }
+                } else {
+                    x = if rtl { total } else { 0.0 }
+                }
+            }
+        } else if b >= hi {
+            // Past the last cluster: the line's end, or this cluster's trailing edge.
+            x = if base < lv { if rtl { 0.0 } else { total } } else { trail }
+        } else {
+            let all = plan_graphemes(text, lo, hi)
+            let done = plan_graphemes(text, lo, b)
+            let part = if all > 0u64 { book.c_w[c] * done.to_f32() / all.to_f32() } else { 0.0 }
+            x = if odd { lead - part } else { lead + part }
+        }
+        xs[i] = x
+    }
+    count
+}
+
+/// The host's way in for a caret map (linux/plan_linux.c, `ui_plan_stops`).
+@c_fn("blood_ui_text_stops")
+pub fn text_stops(text: [u8], clusters: [u32], advances: [f32], levels: [u8], rtl: u64, box: u64, bytes: [u64], mut out: [f32]) -> u64 {
+    shaped_stops(box, text, clusters, advances, levels, rtl != 0u64, bytes, mut out)
+}
+
+/// `stops_into` in the planner's box `box`: caret stops (and letter edges) of a shaped line.
+pub fn shaped_stops(box: u64, text: [u8], clusters: [u32], advances: [f32], levels: [u8], rtl: bool, bytes: [u64], mut out: [f32]) -> u64 {
+    if box == 0u64 { return 0u64 }
+    let book: PlanBook = std.hot.box_take<PlanBook>(box)
+    let got = stops_into(mut book, text, clusters, advances, levels, rtl, bytes, mut out)
+    std.hot.box_put<PlanBook>(box, move book)
+    got
+}

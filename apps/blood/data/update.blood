@@ -1,0 +1,562 @@
+/// Updates from this app's own GitHub prerelease, `blood-experimental`, whose files are replaced at
+/// each publish: "latest" is always the Rust app's. It carries `latest.json`, which names the version
+/// and each platform's archive with its SHA-256, and `latest.json.sig`, an Ed25519 signature of
+/// it made by the release workflow. Mrow fetches both with `curl`, checks the signature against
+/// the key it was built with, downloads and checks its platform's archive, unpacks it into the
+/// cache folder, and puts it in place when the person restarts.
+///
+/// Only builds made by the release workflow (`MROW_UPDATES` set when tools/embed.sh ran) update
+/// themselves; anything built from source updates from git.
+///
+/// The manifest has the shape of the one the Rust app reads. This app looks in it only for an archive
+/// of its own, `mrow-blood-<version>-<system>-<arch>.tar.gz`, so a release that has none is never
+/// unpacked and the Rust app can't be put in this one's place.
+///
+/// A version is the Rust app's that a build keeps up with, then a dash and which build of it this is:
+/// `0.7.1-2` is newer than `0.7.1-1`, that than `0.7.1`, and `0.7.2-1` than all three (`newer`).
+namespace data.update
+
+pub const VERSION: str = data.embedded.VERSION
+pub const ENABLED: bool = data.embedded.UPDATES
+pub const RELEASES: str = "https://github.com/ZainW/mrow/releases"
+/// The tag of the prerelease every experimental build is published under.
+pub const CHANNEL: str = "blood-experimental"
+
+priv const FIRST_CHECK: f64 = 20.0
+priv const CHECK_EVERY: f64 = 21_600.0
+
+priv const MANIFEST_CAP: u64 = 1_048_576
+priv const ARCHIVE_CAP: u64 = 268_435_456
+priv const UNPACKED_CAP: u64 = 536_870_912
+
+priv const BINARY: str = "mrow-blood"
+/// What a Mac's archive holds, and nothing beside it (tools/package-mac.sh).
+priv const BUNDLE: str = "Mrow (Blood).app"
+
+priv const HANDOVER_NS: i64 = 10_000_000_000
+priv const HANDOVER_STEP: std.time.Duration = std.time.Duration { ns: 20_000_000 }
+priv const HANDOVER: str = "MROW_RELAUNCH_AFTER"
+
+@derive(Eq, Show)
+pub enum Phase {
+    Idle
+    Checking
+    Current
+    Downloading { version: str }
+    Ready { ready: Ready }
+    Failed { error: str }
+}
+
+@derive(Eq, Show)
+pub struct Release {
+    pub version: str
+    pub notes_url: str
+    pub url: str
+    pub sha256: str
+}
+
+@derive(Eq, Show)
+pub struct Ready {
+    pub version: str
+    pub notes_url: str
+    pub payload: str
+}
+
+pub bundle Fetching = { std.sys.Process, std.sys.Env, std.sys.Fs }
+
+@derive(Eq, Show, std.Json)
+priv struct Manifest {
+    version: str
+    notes_url: str
+    assets: Map<str, Asset>
+}
+
+@derive(Eq, Show, std.Json)
+priv struct Asset {
+    url: str
+    sha256: str
+}
+
+@derive(Eq, Show)
+pub struct Updater {
+    pub phase: Phase
+    priv next_check: f64
+    priv manual: bool
+    pub offline: bool
+    priv enabled: bool
+}
+
+@derive(Copy, Eq, Show)
+pub struct Due {
+    pub changed: bool = false
+    pub start: bool = false
+    pub wake: Option<f64> = Option.None
+}
+
+@derive(Eq, Show)
+pub struct Asked {
+    pub start: bool
+    pub say: Option<str>
+}
+
+@derive(Eq, Show)
+pub struct Found {
+    pub fetch: Option<Release> = Option.None
+    pub say: Option<str> = Option.None
+}
+
+pub fn Updater.new() -> Updater { Updater { phase: .Idle, next_check: 0.0, manual: false, offline: false, enabled: ENABLED } }
+
+pub fn Updater.insert_fixture(mut u: Updater, version: str) {
+    u.phase = .Ready { ready: Ready { version: version.clone(), notes_url: "$RELEASES/tag/v$version", payload: "" } }
+}
+
+pub fn Updater.busy(u: Updater) -> bool {
+    match u.phase {
+        .Checking | .Downloading { .. } => true
+        _ => false
+    }
+}
+
+pub fn Updater.ready(u: Updater) -> Option<Ready> {
+    match u.phase {
+        .Ready { ready } => .Some(ready.clone())
+        _ => .None
+    }
+}
+
+pub fn Updater.poll(mut u: Updater, clock: f64, automatic: bool) -> Due {
+    if !u.enabled || u.offline { return Due {} }
+    let due = Due {}
+    if u.next_check == 0.0 { u.next_check = clock + FIRST_CHECK }
+    if automatic && clock >= u.next_check {
+        u.next_check = clock + CHECK_EVERY
+        if !u.busy() && u.ready() is .None {
+            u.phase = .Checking
+            due.start = true
+            due.changed = true
+        }
+    }
+    if automatic { due.wake = .Some(u.next_check) }
+    due
+}
+
+pub fn Updater.found(mut u: Updater, found: Result<Option<Release>, data.Failed>) -> Found {
+    match found {
+        .Ok(.Some(release)) => {
+            let say = u.heard(.Downloading { version: release.version.clone() })
+            Found { fetch: .Some(release.clone()), say }
+        }
+        .Ok(.None) => Found { say: u.heard(.Current) }
+        .Err(failed) => Found { say: u.heard(.Failed { error: failed.message.clone() }) }
+    }
+}
+
+pub fn Updater.fetched(mut u: Updater, fetched: Result<Ready, data.Failed>) -> Option<str> {
+    match fetched {
+        .Ok(ready) => u.heard(.Ready { ready: ready.clone() })
+        .Err(failed) => u.heard(.Failed { error: failed.message.clone() })
+    }
+}
+
+priv fn Updater.heard(mut u: Updater, move phase: Phase) -> Option<str> {
+    let was_ready = u.ready() is .Some(_)
+    let say: Option<str> = match phase {
+        .Ready { ready } => if was_ready { .None } else { .Some(restart_line(ready.version)) }
+        .Current => if u.manual { .Some("Mrow ${running()} is the latest version.") } else { .None }
+        .Failed { error } => if u.manual { .Some("Couldn’t check for updates: $error") } else { .None }
+        _ => .None
+    }
+    u.phase = phase
+    if !u.busy() { u.manual = false }
+    say
+}
+
+pub fn Updater.check_now(mut u: Updater) -> Asked {
+    if !u.enabled { return Asked { start: false, say: .Some("This copy of Mrow was built from source, so it updates from git.") } }
+    if u.ready() is .Some(r) { return Asked { start: false, say: .Some(restart_line(r.version)) } }
+    u.manual = true
+    let start = !u.busy()
+    if start { u.phase = .Checking }
+    Asked { start, say: .None }
+}
+
+priv fn restart_line(version: str) -> str { "Mrow $version is ready. Restart to update." }
+
+pub service Download {
+    fn get(url: str, limit: u64) -> Vec<u8> fails { data.Failed }
+}
+
+pub layer Curl: Download needs { std.sys.Env, std.sys.Process } {
+    fn get(url: str, limit: u64) -> Vec<u8> fails { data.Failed } {
+        let proto = if std.sys.Env.var(FEED) is .Some(_) { "=https,file" } else { "=https" }
+        let curl = std.sys.command("/usr/bin/curl")
+        curl.args = ["-sSfL", "--proto", proto, "--proto-redir", "=https", "--max-time", "600", "-A", "Mrow/$VERSION", "--url", url.clone()]
+        let out = try { std.sys.run_bytes(curl, limit)? } catch { std.sys.IoError { kind, .. } => fail data.Failed.new("couldn’t run curl: $kind") }
+        if out.truncated { fail data.Failed.new("the release is larger than it should be") }
+        let worked = match out.status { .Code { code } => code == 0, _ => false }
+        if !worked {
+            let err = data.trim(std.text.from_utf8_lossy(out.stderr))
+            if err.starts_with("curl: ") { err = err["curl: ".len()..].clone() }
+            fail data.Failed.new(if err.contains("404") { "no release is published yet" } else { err })
+        }
+        out.stdout
+    }
+}
+
+@derive(Eq, Show)
+pub struct Source {
+    pub feed: str
+    pub key: str
+    pub running: str
+    pub system: str
+    pub arch: str
+    pub cache: str
+}
+
+priv const FEED: str = "MROW_UPDATE_FEED"
+
+pub fn Source.here() -> Source needs { std.sys.Env } {
+    Source { feed: std.sys.Env.var(FEED) ?? "$RELEASES/download/$CHANNEL", key: data.embedded.UPDATE_KEY.clone(), running: running(), system: if std.os.macos() { "macos" } else { "linux" }, arch: arch(), cache: data.paths.cache_dir() }
+}
+
+priv fn arch() -> str {
+    match std.os.host_arch_raw() {
+        .Some(.Aarch64) => "aarch64"
+        _ => "x86_64"
+    }
+}
+
+pub fn find() -> Option<Release> needs { Fetching } fails { data.Failed } { provide { Curl } { look(Source.here())? } }
+
+pub fn fetch(release: Release) -> Ready needs { Fetching } fails { data.Failed } { provide { Curl } { take(Source.here(), release)? } }
+
+priv fn look(from: Source) -> Option<Release> needs { Download } fails { data.Failed } {
+    let latest = "${from.feed}/latest.json"
+    let bytes = Download.get(latest, MANIFEST_CAP)?
+    let signature = Download.get("$latest.sig", MANIFEST_CAP)?
+    check_signature(from.key, bytes, signature)?
+    let manifest = read_manifest(bytes)?
+    if !newer(manifest.version, from.running) { return .None }
+    let version = manifest.version.clone()
+    let platform = "${from.system}-${from.arch}"
+    // The workflow names each archive's entry by its file, less "mrow-" and ".tar.gz".
+    let .Some(asset) = manifest.assets.lookup_str("blood-$version-$platform") else { fail data.Failed.new("$version has no build for $platform") }
+    if !asset.url.ends_with("/mrow-blood-$version-$platform.tar.gz") { fail data.Failed.new("$version has no build for $platform") }
+    .Some(Release { version, notes_url: manifest.notes_url.clone(), url: asset.url.clone(), sha256: asset.sha256.clone() })
+}
+
+priv fn take(from: Source, release: Release) -> Ready needs { Download, std.sys.Fs } fails { data.Failed } {
+    let archive = Download.get(release.url, ARCHIVE_CAP)?
+    if std.enc.hex_32(std.crypto.sha256(archive)) != std.text.ascii_lower_str(release.sha256) { fail data.Failed.new("the download didn’t match its checksum") }
+    let payload = unpack(from, release.version, archive)?
+    Ready { version: release.version.clone(), notes_url: release.notes_url.clone(), payload }
+}
+
+priv fn read_manifest(bytes: [u8]) -> Manifest fails { data.Failed } {
+    let text = try { std.text.from_utf8_slice(bytes)? } catch { std.Malformed { .. } => fail data.Failed.new("the release’s manifest didn’t read: it isn’t text") }
+    try { std.json.decode<Manifest>(text)? } catch { bad => fail data.Failed.new("the release’s manifest didn’t read: ${said(bad)}") }
+}
+
+priv fn said(bad: std.json.Bad) -> str {
+    let place = if bad.field is .Some(field) { " in $field" } else { "" }
+    "expected ${bad.expected}$place at byte ${bad.at}"
+}
+
+priv fn check_signature(key: str, manifest: [u8], signature: [u8]) fails { data.Failed } {
+    let public: [u8; 32] = [0; 32]
+    let signed: [u8; 64] = [0; 64]
+    let text: Option<str> = try std.text.from_utf8_slice(signature)
+    let checked = unhex(data.trim(key), mut public) && unhex(data.trim((text ?? "")), mut signed) && std.crypto.ed25519_verify_bytes(public, manifest, signed) == .Valid
+    if !checked { fail data.Failed.new("the release’s signature didn’t check out") }
+}
+
+priv fn unhex(s: str, mut out: [u8]) -> bool {
+    if s.len() != out.len() * 2 { return false }
+    let bytes = try { std.enc.hex_decode_vec(s)? } catch { std.Malformed { .. } => return false }
+    if bytes.len() != out.len() { return false }
+    for i in 0..out.len() { out[i] = bytes[i] }
+    true
+}
+
+priv fn unpack(from: Source, version: str, archive: [u8]) -> str needs { std.sys.Fs } fails { data.Failed } {
+    let dir = "${staging_root(from.cache)}/$version"
+    let mac = from.system == "macos"
+    let payload = if mac { "$dir/$BUNDLE" } else { "$dir/mrow-blood-${from.system}-${from.arch}/bin" }
+    let binary = if mac { "$payload/Contents/MacOS/$BINARY" } else { "$payload/$BINARY" }
+    try {
+        std.sys.Fs.remove_tree(dir)?
+        extract(archive, dir)?
+        if !is_file(binary)? { fail data.Failed.new("the download didn’t hold the app") }
+    } catch {
+        std.sys.IoError { path, kind } => { let _ = discard(dir); fail data.Failed.new("couldn’t unpack the download: $path: $kind") }
+        data.Failed { message } => { let _ = discard(dir); fail data.Failed.new(message) }
+    }
+    payload
+}
+
+priv fn discard(dir: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove_tree(dir)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn extract(archive: [u8], dir: str) needs { std.sys.Fs } fails { std.sys.IoError, data.Failed } {
+    let bytes = try { std.compress.gzip.decompress(archive, UNPACKED_CAP)? } catch {
+        std.compress.gzip.Error.OutputTooLarge => fail data.Failed.new("couldn’t unpack the download: it’s larger than it should be")
+        _ => fail data.Failed.new("couldn’t unpack the download: it’s damaged")
+    }
+    std.sys.Fs.make_dir_all(dir)?
+    let reader = tar.Reader.with_options(tar.Options.extract())
+    reader.push(bytes)
+    reader.finish()
+    let to = ""
+    let runs = false
+    let content: Vec<u8> = []
+    try {
+        loop {
+            match reader.next()? {
+                .Entry { header } => {
+                    to = ""
+                    match header.kind {
+                        .Directory => std.sys.Fs.make_dir_all("$dir/${header.path}")?
+                        .Regular => {
+                            to = "$dir/${header.path}"
+                            runs = header.mode & 0o100 != 0
+                        }
+                        _ => fail data.Failed.new("couldn’t unpack the download: it holds a link, ${header.path}")
+                    }
+                }
+                .Data { at, len } => content.push_bytes(reader.buffer()[at..at + len])
+                .EntryEnd => {
+                    if !to.is_empty() { write_new(to, content, runs)? }
+                    content.clear()
+                }
+                .NeedMore | .End => break
+            }
+        }
+        reader.expect_end()?
+    } catch {
+        tar.Error.PathRejected { .. } | tar.Error.LinkRejected { .. } => fail data.Failed.new("couldn’t unpack the download: a name in it isn’t safe")
+        std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind }
+        data.Failed { message } => fail data.Failed { message }
+        _ => fail data.Failed.new("couldn’t unpack the download: it’s damaged")
+    }
+}
+
+priv fn write_new(path: str, bytes: [u8], runs: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(parent(path))?
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, if runs { 0o755 } else { 0o644 })?
+    let wrote = try std.sys.Fs.write_all(fd, bytes)
+    std.sys.Fs.close(fd)?
+    wrote?
+}
+
+priv fn staging_root(cache: str) -> str { "$cache/updates" }
+
+pub fn sweep(exe: Option<str>) -> bool needs { std.sys.Env, std.sys.Fs } { ENABLED && tidy(data.paths.cache_dir(), exe) }
+
+priv fn tidy(cache: str, exe: Option<str>) -> bool needs { std.sys.Fs } {
+    let gone = discard(staging_root(cache))
+    if exe is .Some(at) { gone = discard(incoming_for(bundle_of(at) ?? parent(at))) && gone }
+    gone
+}
+
+/// This build's own version: `0.7.1-2`, or `0.7.1` when it was given no number.
+pub fn running() -> str { named(VERSION, data.embedded.BUILD) }
+
+priv fn named(version: str, build: u64) -> str { if build == 0 { version.clone() } else { "$version-$build" } }
+
+/// Whether `candidate` comes after `current`, number by number and the build last. What isn't a
+/// version comes after nothing.
+pub fn newer(candidate: str, current: str) -> bool {
+    let (.Some(a), .Some(b)) = (parts(candidate), parts(current)) else { return false }
+    for i in 0..4 { if a[i] != b[i] { return a[i] > b[i] } }
+    false
+}
+
+/// A version's three numbers and its build, 0 when it names none.
+priv fn parts(version: str) -> Option<[u64; 4]> {
+    let left = data.trim(version)
+    while left.starts_with("v") { left = left[1..].clone() }
+    let build: u64 = 0
+    let dash: Option<u64> = try left.find("-")
+    if dash is .Some(dash) {
+        let number: Option<u64> = try std.num.parse_u64(left[dash + 1..])
+        build = number?
+        left = left[..dash].clone()
+    }
+    let numbers: Vec<u64> = []
+    for part in left.split(".") {
+        let number: Option<u64> = try std.num.parse_u64(part)
+        numbers.push(number?)
+    }
+    if numbers.len() == 3 { .Some([numbers[0], numbers[1], numbers[2], build]) } else { .None }
+}
+
+pub fn run_cli(exe: Option<str>, print: |str|) -> u8 needs { Fetching } {
+    if !ENABLED {
+        print("This copy of Mrow was built from source, so it updates from git.")
+        return 1
+    }
+    let release = try { find()? } catch {
+        data.Failed { message } => {
+            print("Couldn't update: $message")
+            return 1
+        }
+    }
+    let .Some(newest) = release else {
+        print("Mrow ${running()} is the latest version.")
+        return 0
+    }
+    print("Downloading ${newest.version}…")
+    let ready = try { fetch(newest)? } catch {
+        data.Failed { message } => {
+            print("Couldn't update: $message")
+            return 1
+        }
+    }
+    try { install(ready, exe)? } catch {
+        data.Failed { message } => {
+            print(message)
+            return 1
+        }
+    }
+    print("Updated to ${ready.version}. Quit and reopen Mrow if it's running.")
+    0
+}
+
+/// Where the running binary is. Ask at launch, before anything can replace it: once it has been
+/// replaced, Linux reports its path with " (deleted)" on the end.
+pub fn running_exe() -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let said: Option<str> = try std.sys.Process.self_path()
+    let path = said?
+    let real: Option<str> = try std.sys.Fs.resolve(path)
+    real
+}
+
+/// The bundle a Mac's binary is in: the app is replaced and reopened whole.
+priv fn bundle_of(exe: str) -> Option<str> {
+    let macos = parent(exe)
+    let contents = parent(macos)
+    let app = parent(contents)
+    if app.ends_with(".app") && contents == "$app/Contents" && macos == "$contents/MacOS" { .Some(app) } else { .None }
+}
+
+pub fn install(ready: Ready, exe: Option<str>) needs { std.sys.Fs } fails { data.Failed } {
+    let .Some(target) = exe else { fail data.Failed.new("couldn’t tell where Mrow is running from") }
+    let in_bundle = bundle_of(target) is .Some(_)
+    if ready.payload.ends_with(".app") && !in_bundle { fail data.Failed.new("Mrow isn’t running from an app bundle") }
+    let folder = bundle_of(target) ?? parent(target)
+    try { replace(ready.payload, folder, !in_bundle)? } catch {
+        data.Failed { message } => fail data.Failed.new(message)
+        std.sys.IoError { kind: .Denied, .. } => fail data.Failed.new("Mrow can’t write to ${parent(folder)}. Download ${ready.version} from the releases page instead.")
+        std.sys.IoError { kind, path } => fail data.Failed.new("Couldn’t put the update in place: $path: $kind")
+    }
+}
+
+priv const PARTS: [str; 4] = ["mrow-blood", "lib", "fonts", "licenses"]
+
+priv fn replace(new: str, folder: str, may_be_shared: bool) needs { std.sys.Fs } fails { std.sys.IoError, data.Failed } {
+    if may_be_shared { for entry in std.sys.Fs.list(folder)? {
+        if !PARTS.to_vec().contains(entry.name) { fail data.Failed.new("Mrow shares ${folder} with ${entry.name}, so it can’t replace itself there. Install the new version from the releases page.") }
+    } }
+    let incoming = incoming_for(folder)
+    let copied: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.remove_tree(incoming)?
+        copy_folder(new, incoming)?
+    }
+    if copied is .Err(_) {
+        let _ = discard(incoming)
+        fail std.sys.IoError { kind: .Denied, path: incoming }
+    }
+    if (try std.sys.Fs.exchange(incoming, folder)) is .Err(_) { swap_in_steps(incoming, folder)? }
+}
+
+priv fn swap_in_steps(incoming: str, folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let aside = "$incoming.old"
+    std.sys.Fs.remove_tree(aside)?
+    std.sys.Fs.rename(folder, aside)?
+    let moved: Result<(), std.sys.IoError> = try std.sys.Fs.rename(incoming, folder)
+    if moved is .Err(e) {
+        std.sys.Fs.rename(aside, folder)?
+        let _ = discard(incoming)
+        fail e
+    }
+    std.sys.Fs.rename(aside, incoming)?
+}
+
+priv fn copy_folder(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(to)?
+    for entry in std.sys.Fs.list(from)? {
+        let (source, copy) = ("$from/${entry.name}", "$to/${entry.name}")
+        match entry.kind {
+            .Dir => copy_folder(source, copy)?
+            .File => {
+                std.sys.Fs.copy_file(source, copy)?
+                let fd = std.sys.Fs.open(copy, .Read)?
+                let synced = try std.sys.Fs.sync(fd, .Stable)
+                std.sys.Fs.close(fd)?
+                synced?
+            }
+            _ => {}
+        }
+    }
+}
+
+priv fn incoming_for(folder: str) -> str {
+    let (above, name) = apart(folder)
+    "$above/.$name.incoming"
+}
+
+priv fn apart(path: str) -> (str, str) {
+    let at = path.len()
+    while at > 0 {
+        at -= 1
+        if path.byte(at) == '/' { return (path[..at].clone(), path[at + 1..].clone()) }
+    }
+    (".", path.clone())
+}
+
+priv fn parent(path: str) -> str { apart(path).0 }
+
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.exists(path)? && std.sys.Fs.stat(path)?.kind == .File
+}
+
+pub fn start_replacement(exe: Option<str>, args: [str]) needs { std.sys.Env, std.sys.Process } fails { data.Failed } {
+    let .Some(program) = exe else { fail data.Failed.new("couldn’t tell where Mrow is running from") }
+    let waits = "$HANDOVER=${std.sys.Process.pid()}"
+    // The Dock and notifications belong to the app the system opened, so a bundle is opened, not run.
+    let app = bundle_of(program)
+    let next = std.sys.command(if app is .Some(_) { "/usr/bin/open" } else { program })
+    if app is .Some(path) { next.args = ["-n", "--env", waits.clone(), path, "--args"] }
+    for a in args { next.args.push(a.clone()) }
+    let env: Vec<str> = [waits]
+    for pair in std.sys.Env.vars() {
+        if pair.0 != HANDOVER { env.push("${pair.0}=${pair.1}") }
+    }
+    next.env = .Some(env)
+    next.stdout = .Null
+    next.stderr = .Null
+    let child = try { std.sys.spawn_io(next, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })? } catch {
+        std.sys.IoError { kind, .. } => fail data.Failed.new("couldn’t start the new version: $kind")
+    }
+    match child.detach() {
+        .Ok(_) => {}
+        // Only Windows can fail to let go, and then the child ends with this process.
+        .Err(e) => { let std.sys.IoDetachError { child: held, .. } = e; held.abort() }
+    }
+}
+
+pub fn await_previous() needs { std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let .Some(said) = std.sys.Env.var(HANDOVER) else { return }
+    let named: Option<u64> = try std.num.parse_u64(said)
+    let .Some(pid) = named else { return }
+    let waited: i64 = 0
+    while waited < HANDOVER_NS && (try std.sys.Process.kill(pid, 0)).is_ok() {
+        std.sys.Clock.sleep(HANDOVER_STEP)
+        waited += HANDOVER_STEP.ns
+    }
+}

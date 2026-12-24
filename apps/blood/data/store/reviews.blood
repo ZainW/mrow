@@ -1,0 +1,230 @@
+namespace data
+
+priv const LINES_MOVED: str = "The changes moved while loading. Refresh, then comment on the line again."
+
+pub fn Store.comment(mut store: Store, item: MergeRequest, body: str, now: Date) -> u64 {
+    let shown: Outcome = if store.me_of(item.forge) is .Some(me) { on_threads(item, .Posted(posted(me.clone(), body, now))) } else { Outcome {} }
+    perform(mut store, item, "Posting comment…", "Comment posted", true, true, shown, .Comment { body: body.clone() })
+}
+
+pub fn Store.comment_on_line(mut store: Store, item: MergeRequest, file: FileDiff, line: DiffLine, from: Option<CommentRange>, refs: Option<DiffRefs>, body: str) -> u64 {
+    let .Some(at) = refs else {
+        store.show(LINES_MOVED.clone())
+        return finished_ticket(mut store, false)
+    }
+    let action: Action = .CommentOnLine { file: file.clone(), line: line.clone(), from: from.clone(), refs: at.clone(), body: body.clone() }
+    perform(mut store, item, "Posting comment…", "Comment posted", false, true, Outcome {}, action)
+}
+
+pub fn Store.reply(mut store: Store, item: MergeRequest, thread: Discussion, body: str, now: Date) -> u64 {
+    let shown: Outcome = if store.me_of(item.forge) is .Some(me) {
+        on_threads(item, .Replied { thread: thread.id.clone(), note: posted(me.clone(), body, now) })
+    } else {
+        Outcome {}
+    }
+    perform(mut store, item, "Posting reply…", "Reply posted", false, true, shown, .Reply { thread: thread.clone(), body: body.clone() })
+}
+
+pub fn Store.set_resolved(mut store: Store, item: MergeRequest, thread: Discussion, resolved: bool) {
+    if store.offline || !show_resolved(mut store, item.id, thread.id, resolved) { return }
+    if resolving_at(store, item.id, thread.id) is .Some(i) {
+        store.resolving[i].want = resolved
+        return
+    }
+    send_resolved(mut store, Resolving { item: item.clone(), thread: thread.clone(), has: !resolved, want: resolved })
+}
+
+priv fn resolving_at(store: Store, id: str, thread: str) -> Option<u64> { store.resolving.find_index { r => r.item.id == id && r.thread.id == thread } }
+
+priv fn send_resolved(mut store: Store, move ask: Resolving) {
+    store.jobs.push(.Resolve { item: ask.item.clone(), thread: ask.thread.clone(), resolved: ask.want })
+    store.resolving.push(ask)
+}
+
+priv fn show_threads(mut store: Store, id: str, move threads: Vec<Discussion>, fresh: bool) {
+    for s in store.settled {
+        if s.id == id { mark_resolved(mut threads, s.thread, s.resolved) }
+    }
+    for r in mut store.resolving {
+        if r.item.id != id { continue }
+        if fresh && is_resolved_in(threads, r.thread.id) is .Some(has) { r.has = has }
+        mark_resolved(mut threads, r.thread.id, r.want)
+    }
+    put_threads(mut store, id, .Loaded(threads))
+}
+
+priv fn is_resolved_in(threads: Vec<Discussion>, thread: str) -> Option<bool> {
+    let at: u64 = threads.find_index({ t => t.id == thread }) ?? { return .None }
+    for n in threads[at].notes {
+        if n.resolvable == .Some(true) { return .Some(n.resolved == .Some(true)) }
+    }
+    .None
+}
+
+priv fn mark_resolved(mut threads: Vec<Discussion>, thread: str, resolved: bool) {
+    let .Some(at) = (threads.find_index { t => t.id == thread }) else { return }
+    for n in mut threads[at].notes {
+        if n.resolvable == .Some(true) { n.resolved = .Some(resolved) }
+    }
+}
+
+priv fn show_resolved(mut store: Store, id: str, thread: str, resolved: bool) -> bool {
+    if thread_at(store, id, thread) is .None { return false }
+    change_threads(mut store, id, { mut threads => mark_resolved(mut threads, thread, resolved) })
+}
+
+priv fn thread_at(store: Store, id: str, thread: str) -> Option<u64> {
+    let .Some(threads) = store.threads(id) else { return .None }
+    threads.find_index { t => t.id == thread }
+}
+
+priv fn landed_resolved(mut store: Store, id: str, thread: str, resolved: bool, result: Result<(), Failed>) {
+    let .Some(at) = resolving_at(store, id, thread) else { return }
+    let ask: Resolving = store.resolving[at].clone()
+    drop_at(mut store.resolving, at)
+    if result is .Err(e) {
+        let _ = show_resolved(mut store, id, thread, ask.has)
+        let verb: str = if resolved { "resolve" } else { "reopen" }
+        store.show("Couldn’t $verb the thread: ${e.message}")
+        return
+    }
+    store.settled.retain { s => s.id != id || s.thread != thread }
+    store.settled.push(Settled { id: id.clone(), thread: thread.clone(), resolved })
+    defer keep_detail(mut store, id)
+    if ask.want != resolved {
+        ask.has = resolved
+        send_resolved(mut store, ask)
+        return
+    }
+    store.show(if resolved { "Resolved the thread" } else { "Reopened the thread" })
+    let mine: bool = if store.item(id) is .Some(m) { store.is_mine(m) } else { false }
+    if mine { store.refresh() }
+}
+
+pub fn Store.pending_count(store: Store, item: MergeRequest) -> u64 {
+    let .Some(threads) = store.threads(item.id) else { return 0 }
+    let n: u64 = 0
+    for t in threads {
+        for note in t.notes {
+            if note.pending { n += 1 }
+        }
+    }
+    n
+}
+
+pub fn Store.review_note(store: Store, item: MergeRequest) -> Option<str> { if store.has_pending_review(item) { store.review_notes.lookup(item.id) } else { .None } }
+
+pub fn Store.set_review_note(mut store: Store, item: MergeRequest) { store.review_notes.insert(item.id.clone(), data.review.pending_elsewhere(item.forge)) }
+
+pub fn Store.verdict_owed(store: Store, item: MergeRequest) -> bool { store.verdicts_owed.contains(item.id) }
+
+pub fn Store.has_pending_review(store: Store, item: MergeRequest) -> bool { store.pending_reviews.contains(item.id) || store.pending_count(item) > 0 }
+
+priv const HOLDING: str = "Adding to your review…"
+priv const HELD: str = "Added to your review"
+
+pub fn Store.hold(mut store: Store, item: MergeRequest, body: str) -> u64 {
+    perform(mut store, item, HOLDING, HELD.clone(), false, true, Outcome {}, .DraftComment { body: body.clone() })
+}
+
+pub fn Store.hold_reply(mut store: Store, item: MergeRequest, thread: Discussion, body: str, now: Date) -> u64 {
+    let note: Note = posted(store.me_of(item.forge) ?? Person.new("", "You"), body, now)
+    note.pending = true
+    let shown = on_threads(item, .Held { thread: thread.id.clone(), note })
+    shown.reload_on_failure = true
+    perform(mut store, item, HOLDING, HELD.clone(), false, true, shown, .DraftReply { thread: thread.clone(), body: body.clone() })
+}
+
+pub fn Store.hold_on_line(mut store: Store, item: MergeRequest, file: FileDiff, line: DiffLine, from: Option<CommentRange>, refs: Option<DiffRefs>, body: str) -> u64 {
+    let .Some(at) = refs else {
+        store.show(LINES_MOVED.clone())
+        return finished_ticket(mut store, false)
+    }
+    let action: Action = .DraftOnLine { file: file.clone(), line: line.clone(), from: from.clone(), refs: at.clone(), body: body.clone() }
+    perform(mut store, item, HOLDING, HELD.clone(), false, true, Outcome {}, action)
+}
+
+pub fn Store.edit_draft(mut store: Store, item: MergeRequest, note: Note, body: str) -> u64 {
+    let shown = on_threads(item, .DraftEdited { note: note.id, body: body.clone() })
+    perform(mut store, item, "Saving…", "Saved", false, true, shown, .EditDraft { note: note.clone(), body: body.clone() })
+}
+
+pub fn Store.delete_draft(mut store: Store, item: MergeRequest, note: Note) -> u64 {
+    perform(mut store, item, "Deleting…", "Deleted from your review", false, true, on_threads(item, .DraftDeleted(note.id)), .DeleteDraft { note: note.clone() })
+}
+
+pub fn Store.submit_review(mut store: Store, item: MergeRequest, verdict: Verdict, body: str) -> u64 {
+    let sha: Option<str> = .None
+    if verdict == .Approve {
+        sha = head_to_approve(mut store, item)
+        if sha is .None { return finished_ticket(mut store, false) }
+    }
+    let reference: str = item.short_reference()
+    let done: str = match verdict {
+        .Comment => "Reviewed $reference",
+        .Approve => "Approved $reference",
+        .RequestChanges => "Requested changes on $reference",
+    }
+    let state: ReviewState = match verdict {
+        .Approve => .Approved,
+        .RequestChanges => .RequestedChanges,
+        .Comment => if item.my_state == .Approved { .Approved } else { .Reviewed },
+    }
+    let shown = on_item(item, .Reviewed { me: store.me_of(item.forge), state })
+    shown.threads = .Some(ThreadsChange { id: item.id.clone(), change: .Submitted })
+    shown.review_submitted = true
+    let _ = store.review_notes.remove(item.id)
+    let whole: Outcome = review_after(store, item, shown)
+    perform(mut store, item, "Submitting your review…", done, true, true, whole, .SubmitReview { verdict, body: body.clone(), sha })
+}
+
+pub fn Store.wrote(store: Store, item: MergeRequest, note: Note) -> bool {
+    if note.system || note.pending || note.id <= 0 { return false }
+    if store.account(item.forge) is .Some(a) && a.me is .Some(me) { me.username == note.author.username } else { false }
+}
+
+pub fn Store.edit_note(mut store: Store, item: MergeRequest, thread: str, note: i64, body: str) -> u64 { change_note(mut store, item, thread, note, .Some(body.clone())) }
+
+pub fn Store.delete_note(mut store: Store, item: MergeRequest, thread: str, note: i64) -> u64 { change_note(mut store, item, thread, note, .None) }
+
+priv fn change_note(mut store: Store, item: MergeRequest, thread: str, note: i64, move body: Option<str>) -> u64 {
+    let .Some(at) = thread_at(store, item.id, thread) else { return finished_ticket(mut store, false) }
+    let .Some(threads) = store.threads(item.id) else { return finished_ticket(mut store, false) }
+    let was: Discussion = threads[at].clone()
+    let .Some(index) = (was.notes.find_index { n => n.id == note && !n.pending }) else { return finished_ticket(mut store, false) }
+    let before: Note = was.notes[index].clone()
+    let text: Option<str> = if body is .Some(b) { .Some("${item.forge.written(was, before).verdict}$b") } else { .None }
+    let _ = change_threads(mut store, item.id, { mut all =>
+        if text is .Some(t) {
+            all[at].notes[index].body = t.clone()
+        } else {
+            drop_at(mut all[at].notes, index)
+            if all_system(all[at]) { drop_at(mut all, at) }
+        }
+    })
+    if store.offline { return finished_ticket(mut store, true) }
+    let ticket: u64 = new_ticket(mut store)
+    store.jobs.push(.ChangeNote { item: item.clone(), was, at, note: before, body, ticket })
+    ticket
+}
+
+priv fn landed_note(mut store: Store, id: str, move was: Discussion, at: u64, deleted: bool, ticket: u64, result: Result<(), Failed>) {
+    store.finished.insert(ticket, result is .Ok(_))
+    if result is .Err(e) {
+        restore_thread(mut store, id, was, at)
+        let verb: str = if deleted { "delete" } else { "save" }
+        store.show("Couldn’t $verb your comment: ${e.message}")
+    } else {
+        store.show(if deleted { "Deleted your comment" } else { "Saved your comment" })
+    }
+    let .Some(found) = store.item(id) else { return }
+    let item: MergeRequest = found.to_owned()
+    load_discussions(mut store, item)
+}
+
+priv fn restore_thread(mut store: Store, id: str, was: Discussion, at: u64) {
+    let here: Option<u64> = thread_at(store, id, was.id)
+    let _ = change_threads(mut store, id, { mut threads =>
+        if here is .Some(i) { threads[i] = was.clone() } else { put_at(mut threads, at, was.clone()) }
+    })
+}

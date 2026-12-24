@@ -1,0 +1,146 @@
+namespace data.limits
+
+priv fn at(h: i64, m: i64, s: i64) -> data.Date {
+    let midnight: data.Date = data.Date.parse("2026-12-18T00:00:00Z") ?? data.Date.from_ms(0)
+    midnight.plus(((h * 60 + m) * 60 + s) * 1000)
+}
+
+test "github limits are recognized from what gh prints" {
+    let said: [str; 5] = [
+        "gh: API rate limit exceeded for user ID 134870110. If you reach out to GitHub Support for help, please include the request ID 88C6. (HTTP 403)",
+        "HTTP 403: API rate limit exceeded for user ID 134870110. (https://api.github.com/search/code?q=apples)",
+        "gh: API rate limit already exceeded for user ID 134870110.",
+        "gh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (HTTP 403)",
+        "failed to set variable: HTTP 429: 429 Too Many Requests (https://api.github.com/x)",
+    ]
+    for s in said { assert recognize(s) == .Some(Hit { wait: .None }) }
+}
+
+test "gitlab limits are recognized and their time read" {
+    assert recognize("glab: HTTP 429") == .Some(Hit { wait: .None })
+    assert recognize("glab: Retry later (HTTP 429)") == .Some(Hit { wait: .None })
+    assert recognize("glab: This endpoint has been requested too many times. Try again later. (HTTP 429)\nglab: rate limited by search_rate_limit, retry after 1m0s\n") == .Some(Hit { wait: .Some(60_000) })
+    assert recognize("glab: HTTP 429\nglab: rate limited by throttle_authenticated_api, retry after 17s") == .Some(Hit { wait: .Some(17_000) })
+    assert recognize("glab: HTTP 429\nglab: rate limited, retry after 1h2m3s") == .Some(Hit { wait: .Some(3_723_000) })
+    assert recognize("glab: HTTP 429\nglab: rate limited, retry after 9999h") == .Some(Hit { wait: .Some(LONGEST_WAIT) })
+}
+
+test "other errors are not limits" {
+    let said: [str; 7] = [
+        "gh: Resource not accessible by integration (HTTP 403)",
+        "gh: Must have admin rights to Repository. (HTTP 403)",
+        "GitHub rejected gh's token. Run `gh auth login` in a terminal, then refresh.",
+        "glab: 404 Not Found (HTTP 404)",
+        "glab: could not find merge request !429 in group/project",
+        "gh: Could not resolve to a PullRequest with the number of 4290. (HTTP 200)",
+        "gh didn't answer within a minute, so Mrow stopped it.",
+    ]
+    for s in said { assert recognize(s) is .None }
+}
+
+test "the message is plain and reads back as a time" {
+    let zone = time.TimeZone.fixed(-5 * 3600, "EST")
+    let now = at(19, 30, 0)
+    let said = message("GitHub", .Some(at(19, 31, 20)), zone)
+    assert said == "GitHub asked Mrow to slow down. Try again after 14:32."
+    assert is_slow_down(said)
+    assert resume_at(said, now, zone) == .Some(at(19, 32, 0))
+    let vague = message("GitLab", .None, zone)
+    assert vague == "GitLab asked Mrow to slow down. Try again in a few minutes."
+    assert resume_at(vague, now, zone) is .None
+    assert !is_slow_down("glab: HTTP 429")
+    assert resume_at("glab: HTTP 429", now, zone) is .None
+}
+
+test "a time that has passed on the clock is tomorrows" {
+    let utc = time.TimeZone.utc()
+    let said = message("GitHub", .Some(at(0, 10, 0)), utc)
+    assert resume_at(said, at(23, 50, 0).plus(-data.DAY_MS), utc) == .Some(at(0, 10, 0))
+    assert resume_at(said, at(0, 11, 0), utc) == .Some(at(0, 10, 0).plus(data.DAY_MS))
+}
+
+test "with no time given the wait doubles from a minute to half an hour" {
+    let held = Slowdowns.new()
+    let now = at(12, 0, 0)
+    let want: [i64; 8] = [1, 2, 4, 8, 16, 30, 30, 30]
+    for minutes in want {
+        held.hit(.Github, .None, now)
+        let until = held.until(.Github, now) ?? now
+        assert until.minutes_since(now) == minutes
+        now = until
+        assert !held.is_waiting(.Github, now)
+    }
+}
+
+test "a success starts the wait over" {
+    let held = Slowdowns.new()
+    let now = at(12, 0, 0)
+    for _ in 0..4 { held.hit(.Gitlab, .None, now) }
+    assert held.until(.Gitlab, now) == .Some(now.plus(8 * data.MINUTE_MS))
+    held.succeeded(.Gitlab)
+    assert held.until(.Gitlab, now) is .None
+    held.hit(.Gitlab, .None, now)
+    assert held.until(.Gitlab, now) == .Some(now.plus(data.MINUTE_MS))
+}
+
+test "a time the forge gave is kept to and leaves the backoff alone" {
+    let held = Slowdowns.new()
+    let now = at(12, 0, 0)
+    held.hit(.Gitlab, .Some(at(12, 17, 0)), now)
+    assert held.until(.Gitlab, now) == .Some(at(12, 17, 0))
+    held.hit(.Gitlab, .Some(at(11, 0, 0)), now)
+    assert held.until(.Gitlab, now) == .Some(now.plus(data.MINUTE_MS))
+}
+
+test "each forge waits on its own" {
+    let held = Slowdowns.new()
+    let now = at(12, 0, 0)
+    held.hit(.Github, .None, now)
+    assert held.is_waiting(.Github, now)
+    assert !held.is_waiting(.Gitlab, now)
+    assert held.waiting(.Gitlab, now) == .Some(Waiting { forge: .Github, until: now.plus(data.MINUTE_MS) })
+    held.hit(.Gitlab, .Some(at(12, 20, 0)), now)
+    assert held.waiting(.Gitlab, now) == .Some(Waiting { forge: .Gitlab, until: at(12, 20, 0) })
+    assert held.next_end(now) == .Some(now.plus(data.MINUTE_MS))
+    assert held.next_end(now.plus(2 * data.MINUTE_MS)) == .Some(at(12, 20, 0))
+    assert held.next_end(at(13, 0, 0)) is .None
+}
+
+test "a wait is a Go duration or nothing" {
+    let read = [
+        ("1.5s", Option.Some(1500i64)), ("1.s", .Some(1000)), (".5s", .Some(500)), ("250ms", .Some(250)), ("1m0s.", .None), ("0s", .Some(0)), ("90", .None), ("s", .None), ("", .None),
+        ("1.2.3s", .None), ("5m30", .None), ("3d", .None), ("1h, then", .Some(data.HOUR_MS)), ("99999999999999999999999999h", .Some(LONGEST_WAIT)),
+    ]
+    for one in read { assert recognize("rate limited, retry after ${one.0}") == .Some(Hit { wait: one.1 }) }
+}
+
+priv const PIECES: [str; 24] = [
+    "HTTP 429", "rate limited", "retry after ", "Retry After ", "1h", "2m", "3.5s", "ms", "9", ".", "99999999999999999999", "\n", " ", "é", "İ", "K",
+    "asked Mrow to slow down", "Try again after ", "14:32", "24:00", "09:6", ":", "0", "😀",
+]
+
+test "no output or message stops it, and a wait is never past a day" (seed: u64) {
+    let zone = time.TimeZone.fixed(-5 * 3600, "EST")
+    verify.property(seed: seed, trials: 60) { mut t =>
+        let said = ""
+        for _ in 0..t.pick(14) { said.push(PIECES[t.pick(PIECES.len())]) }
+        let now = data.Date.from_ms(t.draw<u32>().to_i64() * 1000)
+        let ok = true
+        if recognize(said) is .Some(hit) && hit.wait is .Some(ms) { ok = ms >= 0 && ms <= LONGEST_WAIT }
+        if resume_at(said, now, zone) is .Some(then) { ok = ok && then > now && then.since(now) <= data.DAY_MS }
+        ok
+    }
+}
+
+test "the message reads back as the next time that isn't before the limit is over" (seed: u64) {
+    verify.property(seed: seed, trials: 60) { mut t =>
+        let zone = time.TimeZone.fixed((t.pick(27).to_i32() - 12) * 3600, "X")
+        let now = data.Date.from_ms(1_700_000_000_000 + t.draw<u32>().to_i64() * 7)
+        let over = now.plus(1000 + t.pick(23 * 3600 * 1000).to_i64())
+        let said = message("GitLab", .Some(over), zone)
+        match resume_at(said, now, zone) {
+            .Some(then) => then.seconds() >= over.seconds() && then.since(over) <= data.MINUTE_MS
+            .None => false
+        }
+    }
+}

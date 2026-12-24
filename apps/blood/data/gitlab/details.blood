@@ -1,0 +1,302 @@
+namespace data.gitlab
+
+priv fn base(item: data.MergeRequest) -> str { "projects/${item.project_id()}/merge_requests/${item.iid}" }
+
+@derive(std.Json)
+priv struct Request {
+    iid: u64,
+    title: str,
+    web_url: str,
+    state: str,
+    draft: Option<bool>,
+    work_in_progress: Option<bool>,
+    source_branch: str,
+    target_branch: str,
+    source_project_id: Option<u64>,
+    target_project_id: u64,
+}
+
+priv fn stack_path(item: data.MergeRequest, direction: data.stack.Direction, branch: str) -> str {
+    let field = if direction == .Below { "source_branch" } else { "target_branch" }
+    "projects/${item.project_id()}/merge_requests?scope=all&state=opened&per_page=100&$field=${data.encode_path(branch, false)}"
+}
+
+priv fn decode<T: std.Json>(raw: [u8]) -> T fails { data.Failed } {
+    try { std.json.decode_bytes<T>(raw)? } catch { e => fail data.Failed.new(e.format()) }
+}
+
+pub fn stack_parts(item: data.MergeRequest, direction: data.stack.Direction, branch: str) -> Vec<data.stack.Part> needs { data.Asking } fails { data.Failed } {
+    let raw = data.cli.api(item.tool(), [stack_path(item, direction, branch)], .None)?
+    let requests = decode<Vec<Request>>(raw)?
+    let parts: Vec<data.stack.Part> = []
+    for m in move requests {
+        parts.push(data.stack.Part {
+            iid: "${m.iid}", title: m.title, url: m.web_url, state: m.state,
+            draft: m.draft ?? m.work_in_progress ?? false, source: m.source_branch, target: m.target_branch,
+            source_in_project: if m.source_project_id is .Some(id) { .Some(id == m.target_project_id) } else { .None },
+        })
+    }
+    parts
+}
+
+@derive(std.Json)
+priv struct RestDiff {
+    old_path: str,
+    new_path: str,
+    diff: str,
+    new_file: bool,
+    renamed_file: bool,
+    deleted_file: bool,
+    too_large: Option<bool>,
+    collapsed: Option<bool>,
+    generated_file: Option<bool>,
+}
+
+@derive(std.Json)
+priv struct Refs {
+    diff_refs: Option<data.DiffRefs>,
+}
+
+priv fn diff_refs(item: data.MergeRequest) -> Option<data.DiffRefs> needs { data.Cli } {
+    let .Ok(payload) = (try data.cli.api_json<Refs>(item.tool(), base(item))) else { return .None }
+    payload.diff_refs
+}
+
+pub fn diffs(item: data.MergeRequest) -> data.Diffs needs { data.Asking } fails { data.Failed } {
+    for _ in 0..2 {
+        let before = diff_refs(item)
+        let files = file_diffs(item)?
+        let after = diff_refs(item)
+        if before == after { return data.Diffs { files, refs: after } }
+    }
+    data.Diffs { files: file_diffs(item)? }
+}
+
+priv fn file_diffs(item: data.MergeRequest) -> Vec<data.FileDiff> needs { data.Cli } fails { data.Failed } {
+    prepare(data.cli.paged_rest<RestDiff>(item.tool(), "${base(item)}/diffs", 10)?)
+}
+
+pub fn file_diffs_from_json(raw: [u8]) -> Vec<data.FileDiff> fails { data.Failed } { prepare(decode<Vec<RestDiff>>(raw)?) }
+
+priv fn prepare(move files: Vec<RestDiff>) -> Vec<data.FileDiff> {
+    let out: Vec<data.FileDiff> = Vec.with_capacity(files.len())
+    for f in move files {
+        let file = data.FileDiff {
+            old_path: f.old_path, new_path: f.new_path, diff: f.diff,
+            new_file: f.new_file, renamed_file: f.renamed_file, deleted_file: f.deleted_file,
+            too_large: f.too_large ?? false, collapsed: f.collapsed ?? false, generated_file: f.generated_file ?? false,
+        }
+        out.push(file.prepared())
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct RestCommit {
+    id: str,
+    message: str,
+    author_name: str,
+    authored_date: data.Date,
+}
+
+/// GitLab lists newest first, so past five pages it's the oldest that are left out.
+pub fn list_commits(item: data.MergeRequest) -> data.CommitList needs { data.Asking } fails { data.Failed } {
+    let list = data.cli.pages<RestCommit>(5, { per, page => {
+        let raw = data.cli.api(item.tool(), ["${base(item)}/commits?per_page=$per&page=$page"], .None)?
+        decode<Vec<RestCommit>>(raw)?
+    } })?
+    let commits: Vec<data.Commit> = []
+    for c in move list.items {
+        commits.push(data.Commit.new(c.id, c.message, data.Person.new(c.author_name, c.author_name), c.authored_date, []))
+    }
+    commits.reverse()
+    data.CommitList { commits, cut: if list.more { .Some(.Oldest) } else { .None } }
+}
+
+pub fn files_of_commit(item: data.MergeRequest, sha: str) -> data.CommitFiles needs { data.Asking } fails { data.Failed } {
+    let path = "projects/${item.project_id()}/repository/commits/$sha/diff"
+    let list = data.cli.pages<RestDiff>(10, { per, page => data.cli.api_json<Vec<RestDiff>>(item.tool(), "$path?per_page=$per&page=$page")? })?
+    data.CommitFiles { files: prepare(list.items), capped: list.more }
+}
+
+/// The commit can be on a fork's branch: the project keeps a ref to each merge request's head.
+pub fn file_at(item: data.MergeRequest, path: str, sha: str) -> Vec<u8> needs { data.Asking } fails { data.Failed } {
+    data.cli.api(item.tool(), file_args(item.project_id(), path, sha, false), .None)?
+}
+
+@derive(std.Json)
+priv struct RestDiscussion {
+    id: str,
+    individual_note: bool,
+    notes: Vec<RestNote>,
+}
+
+@derive(std.Json)
+priv struct RestNote {
+    id: i64,
+    body: str,
+    author: data.Person,
+    created_at: data.Date,
+    system: bool,
+    resolvable: Option<bool>,
+    resolved: Option<bool>,
+    position: Option<data.Position>,
+}
+
+@derive(std.Json)
+priv struct RestDraft {
+    id: i64,
+    note: str,
+    discussion_id: Option<str>,
+    position: Option<data.Position>,
+}
+
+priv fn drafts(item: data.MergeRequest) -> Vec<RestDraft> needs { data.Cli } fails { data.Failed } {
+    data.cli.paged_rest<RestDraft>(item.tool(), "${base(item)}/draft_notes", 5)?
+}
+
+pub fn discussions(item: data.MergeRequest) -> data.Threads needs { data.Asking } fails { data.Failed } {
+    let (held, rest) = all {
+        drafts(item) ?? [],
+        data.cli.paged_rest<RestDiscussion>(item.tool(), "${base(item)}/discussions", 10)?,
+    }
+    // A GitLab too old for drafts still shows the threads.
+    let threads = as_threads(rest)
+    if !held.is_empty() {
+        let me = data.cli.api_json<data.Person>(item.tool(), "user")?
+        with_drafts(mut threads, held, me, data.Date.now())
+    }
+    data.Threads { threads }
+}
+
+pub fn discussions_from_json(raw: [u8]) -> Vec<data.Discussion> fails { data.Failed } { as_threads(decode<Vec<RestDiscussion>>(raw)?) }
+
+priv fn as_threads(move rest: Vec<RestDiscussion>) -> Vec<data.Discussion> {
+    let threads: Vec<data.Discussion> = []
+    for d in move rest {
+        let notes: Vec<data.Note> = []
+        for n in move d.notes {
+            notes.push(data.Note {
+                id: n.id, body: n.body, author: n.author, created_at: n.created_at, system: n.system,
+                resolvable: n.resolvable, resolved: n.resolved, position: n.position,
+            })
+        }
+        threads.push(data.Discussion { id: d.id, individual_note: d.individual_note, notes })
+    }
+    threads
+}
+
+/// GitLab keeps no date on a draft; `now` stands in, so new ones sort last.
+priv fn with_drafts(mut threads: Vec<data.Discussion>, move held: Vec<RestDraft>, me: data.Person, now: data.Date) {
+    for draft in move held {
+        // A draft on the whole merge request comes with a position of nulls.
+        let position = draft.position
+        if position is .Some(p) && p.new_path is .None && p.old_path is .None { position = .None }
+        let individual_note = position is .None
+        let note = data.Note { id: draft.id, body: draft.note, author: me.clone(), created_at: now, system: false, position, pending: true }
+        let at: Option<u64> = .None
+        if draft.discussion_id is .Some(id) {
+            for i in 0..threads.len() {
+                if threads[i].id == id { at = .Some(i); break }
+            }
+        }
+        if at is .Some(i) { threads[i].notes.push(note) }
+        else { threads.push(data.Discussion { id: "draft-${draft.id}", individual_note, notes: [note] }) }
+    }
+}
+
+@derive(std.Json)
+priv struct Now {
+    state: str,
+    reviewers: Vec<Username>,
+}
+
+pub fn review_requests(item: data.MergeRequest) -> data.ReviewRequests needs { data.Asking } fails { data.Failed } {
+    let now = data.cli.api_json<Now>(item.tool(), base(item))?
+    let people: Vec<str> = []
+    for r in move now.reviewers { people.push(r.username) }
+    data.ReviewRequests { open: now.state == "opened", people }
+}
+
+@derive(std.Json)
+priv struct RestDescribed {
+    description: Option<str>,
+    lock_version: Option<i64>,
+}
+
+pub fn description(item: data.MergeRequest) -> data.Described needs { data.Asking } fails { data.Failed } {
+    let now = data.cli.api_json<RestDescribed>(item.tool(), base(item))?
+    data.Described { text: now.description ?? "", version: now.lock_version }
+}
+
+@derive(std.Json)
+priv struct RestMember {
+    username: str,
+    name: str,
+    avatar_url: Option<str>,
+    /// "active", "blocked", "awaiting"…; only active people can review.
+    state: Option<str>,
+}
+
+/// Active members, directly or through the project's groups, each once.
+pub fn find_people(item: data.MergeRequest, query: str) -> Vec<data.Person> needs { data.Asking } fails { data.Failed } {
+    let path = "projects/${item.project_id()}/members/all?per_page=100&query=${data.encode_path(data.trim(query), false)}"
+    let members = data.cli.api_json<Vec<RestMember>>(item.tool(), path)?
+    let seen = data.Names.new()
+    let people: Vec<data.Person> = []
+    for m in move members {
+        if (m.state ?? "active") == "active" && seen.add(m.username.lower()) {
+            people.push(data.Person { username: m.username, name: m.name, avatar_url: m.avatar_url })
+        }
+    }
+    people
+}
+
+@derive(Copy, std.Json)
+priv struct RestPipeline {
+    id: i64,
+    project_id: Option<i64>,
+}
+
+@derive(std.Json)
+priv struct RestJob {
+    id: i64,
+    name: str,
+    stage: Option<str>,
+    status: str,
+    web_url: Option<str>,
+    started_at: Option<data.Date>,
+    finished_at: Option<data.Date>,
+    allow_failure: bool = false,
+}
+
+priv fn project_id(item: data.MergeRequest, project: Option<i64>) -> str { if project is .Some(p) { "$p" } else { item.project_id() } }
+
+priv fn job_path(item: data.MergeRequest, job: data.CiJob) -> str { "projects/${project_id(item, job.project)}/jobs/${job.id}" }
+
+pub fn jobs(item: data.MergeRequest) -> Vec<data.CiJob> needs { data.Asking } fails { data.Failed } {
+    let latest = data.cli.api_json<Vec<RestPipeline>>(item.tool(), "${base(item)}/pipelines?per_page=1")?
+    let .Some(pipeline) = latest.get_view(0) else { return [] }
+    // A fork's merge request runs its pipeline in the fork.
+    let path = "projects/${project_id(item, pipeline.project_id)}/pipelines/${pipeline.id}/jobs?include_retried=false"
+    gitlab_jobs(data.cli.paged_rest<RestJob>(item.tool(), path, 10)?, pipeline.project_id)
+}
+
+priv fn gitlab_jobs(move rest: Vec<RestJob>, project: Option<i64>) -> Vec<data.CiJob> {
+    rest.sort_by { a, b => a.id.cmp(b.id) }
+    let out: Vec<data.CiJob> = []
+    for j in move rest {
+        let status = data.PipelineStatus.from_gitlab_job(j.status)
+        out.push(data.CiJob {
+            id: j.id, name: j.name, stage: j.stage ?? "", status, web_url: j.web_url ?? "",
+            started_at: j.started_at, finished_at: j.finished_at, allow_failure: j.allow_failure, project,
+            retryable: status is .Failed | .Canceled | .Success | .Manual,
+            has_log: !(status is .Manual | .Skipped | .Pending),
+        })
+    }
+    data.by_stage(out)
+}
+
+pub fn job_log(item: data.MergeRequest, job: data.CiJob) -> Vec<u8> needs { data.Asking } fails { data.Failed } {
+    data.cli.api(item.tool(), ["${job_path(item, job)}/trace"], .None)?
+}

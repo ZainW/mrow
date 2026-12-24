@@ -1,0 +1,156 @@
+/// What the CLIs print, which is all there is to read (neither passes a response's headers on):
+/// - `gh api`: `gh: API rate limit exceeded for user ID 1. … (HTTP 403)`, or `HTTP 403: …` from
+///   the commands that wrap it (cli/cli#10426); a GraphQL call says `API rate limit already
+///   exceeded`; a secondary limit is `You have exceeded a secondary rate limit. Please wait a few
+///   minutes before you try again. (HTTP 403)` or `HTTP 429` (cli/cli#4443, #10240). GitHub
+///   documents both limits as a 403 or 429, and the reset only in headers `gh` doesn't print without
+///   `--include`: https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
+/// - `glab api`: `glab: HTTP 429`, or the GitLab message with `(HTTP 429)` (`Retry later` by
+///   default), and from glab 1.131 a second line `glab: rate limited by search_rate_limit, retry
+///   after 1m0s` taken from `Retry-After` or `RateLimit-Reset`
+///   (gitlab.com/gitlab-org/cli, `internal/api/ratelimit.go`, `internal/commands/api/api.go`).
+///
+/// A time is given only by glab's second line, so for GitHub, and for older glab, the wait is the
+/// backoff.
+namespace data.limits
+
+@derive(Copy, Eq, Show)
+pub struct Hit {
+    pub wait: Option<i64>,
+}
+
+priv const FIRST_BACKOFF: i64 = 60_000
+priv const LONGEST_BACKOFF: i64 = 1_800_000
+/// A wait a CLI asks for is believed up to this: an hour is the longest a primary limit lasts,
+/// and the time is shown as a clock time, which can't say tomorrow.
+pub const LONGEST_WAIT: i64 = 86_400_000
+
+priv const PHRASE: str = "asked Mrow to slow down"
+priv const TRY_AGAIN: str = "Try again after "
+priv const RETRY_AFTER: str = "retry after "
+
+/// Whether a CLI's output is a rate limit: a 429, or the words GitHub and GitLab put in one
+/// (a 403 alone is a permission, never a limit).
+pub fn recognize(output: str) -> Option<Hit> {
+    let lower: str = output.lower()
+    let words: [str; 6] = ["http 429", "429 too many requests", "secondary rate limit", "rate limit exceeded", "rate limit already exceeded", "rate limited"]
+    for word in words {
+        if lower.contains(word) { return .Some(Hit { wait: wait_in(lower) }) }
+    }
+    .None
+}
+
+/// glab's `retry after 1m0s`, a Go duration.
+priv fn wait_in(lower: str) -> Option<i64> {
+    let .Some(found) = data.models.find(lower, RETRY_AFTER) else { return .None }
+    let at: u64 = found + RETRY_AFTER.len()
+    let total: f64 = 0.0
+    let parts: u64 = 0
+    loop {
+        let from: u64 = at
+        while at < lower.len() && (std.text.is_ascii_digit(lower.byte(at)) || lower.byte(at) == '.') { at += 1 }
+        if at == from { break }
+        let number: f64 = try { std.num.parse_f64(lower[from..at].clone())? } catch { std.Malformed { .. } => return .None }
+        let start: u64 = at
+        while at < lower.len() && std.text.is_ascii_alpha(lower.byte(at)) { at += 1 }
+        total += number * match lower[start..at].clone() {
+            "h" => 3_600_000.0,
+            "m" => 60_000.0,
+            "s" => 1_000.0,
+            "ms" => 1.0,
+            _ => return .None,
+        }
+        parts += 1
+    }
+    if parts == 0 { return .None }
+    .Some(if total >= LONGEST_WAIT.to_f64() { LONGEST_WAIT } else { total.to_i64() })
+}
+
+pub fn message(service: str, resume: Option<data.Date>, zone: time.TimeZone) -> str {
+    match resume {
+        .Some(at) => "$service $PHRASE. $TRY_AGAIN${time_of_day(at, zone)}.",
+        .None => "$service $PHRASE. Try again in a few minutes.",
+    }
+}
+
+pub fn is_slow_down(error: str) -> bool { error.contains(PHRASE) }
+
+pub fn resume_at(error: str, now: data.Date, zone: time.TimeZone) -> Option<data.Date> {
+    if !is_slow_down(error) { return .None }
+    let .Some(found) = data.models.find(error, TRY_AGAIN) else { return .None }
+    let at: u64 = found + TRY_AGAIN.len()
+    if at + 5 > error.len() || error.byte(at + 2) != ':' { return .None }
+    for i: u64 in [at, at + 1, at + 3, at + 4] {
+        if !std.text.is_ascii_digit(error.byte(i)) { return .None }
+    }
+    let hour: i64 = digit(error, at) * 10 + digit(error, at + 1)
+    let minute: i64 = digit(error, at + 3) * 10 + digit(error, at + 4)
+    if hour > 23 || minute > 59 { return .None }
+    let day: i64 = now.local_day(zone)
+    let .Some(today) = data.Date.at_local(day, hour, minute, zone) else { return .None }
+    if today > now { .Some(today) } else { data.Date.at_local(day + 1, hour, minute, zone) }
+}
+
+priv fn digit(text: str, at: u64) -> i64 { (text.byte(at) - '0').to_i64() }
+
+pub fn time_of_day(at: data.Date, zone: time.TimeZone) -> str { at.plus(59 * data.SECOND_MS).clock(zone) }
+
+priv fn backoff(streak: u64) -> i64 {
+    let wait: i64 = FIRST_BACKOFF
+    for _ in 0..std.num.min(streak, 8) { wait *= 2 }
+    std.num.min(wait, LONGEST_BACKOFF)
+}
+
+@derive(Copy, Eq, Show)
+priv struct Held {
+    until: data.Date,
+    streak: u64,
+}
+
+@derive(Copy, Eq, Show)
+pub struct Slowdowns {
+    priv gitlab: Option<Held> = .None,
+    priv github: Option<Held> = .None,
+}
+
+pub fn Slowdowns.new() -> Slowdowns { Slowdowns {} }
+
+priv fn Slowdowns.held(s: Slowdowns, forge: data.Forge) -> Option<Held> { if forge == .Gitlab { s.gitlab } else { s.github } }
+
+priv fn Slowdowns.set(mut s: Slowdowns, forge: data.Forge, held: Option<Held>) { if forge == .Gitlab { s.gitlab = held } else { s.github = held } }
+
+pub fn Slowdowns.hit(mut s: Slowdowns, forge: data.Forge, said: Option<data.Date>, now: data.Date) {
+    let streak: u64 = if s.held(forge) is .Some(h) { h.streak } else { 0 }
+    let held: Held = if said is .Some(at) && at > now { Held { until: at, streak } } else { Held { until: now.plus(backoff(streak)), streak: streak + 1 } }
+    s.set(forge, .Some(held))
+}
+
+pub fn Slowdowns.succeeded(mut s: Slowdowns, forge: data.Forge) { s.set(forge, .None) }
+
+pub fn Slowdowns.until(s: Slowdowns, forge: data.Forge, now: data.Date) -> Option<data.Date> {
+    if s.held(forge) is .Some(h) && h.until > now { .Some(h.until) } else { .None }
+}
+
+pub fn Slowdowns.is_waiting(s: Slowdowns, forge: data.Forge, now: data.Date) -> bool { s.until(forge, now) is .Some(_) }
+
+@derive(Copy, Eq, Show)
+pub struct Waiting {
+    pub forge: data.Forge,
+    pub until: data.Date,
+}
+
+pub fn Slowdowns.waiting(s: Slowdowns, first: data.Forge, now: data.Date) -> Option<Waiting> {
+    let other: data.Forge = if first == .Gitlab { .Github } else { .Gitlab }
+    for forge: data.Forge in [first, other] {
+        if s.until(forge, now) is .Some(until) { return .Some(Waiting { forge, until }) }
+    }
+    .None
+}
+
+pub fn Slowdowns.next_end(s: Slowdowns, now: data.Date) -> Option<data.Date> {
+    let soonest: Option<data.Date> = .None
+    for forge in data.FORGES {
+        if s.until(forge, now) is .Some(at) { soonest = .Some(at.min(soonest ?? at)) }
+    }
+    soonest
+}

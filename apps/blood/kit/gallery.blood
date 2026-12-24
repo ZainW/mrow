@@ -1,0 +1,179 @@
+namespace kit.gallery
+
+@derive(Copy, Eq) pub enum Msg { Nop }
+@derive(Copy) pub struct State {
+    page: u8 = 0u8
+    shot: ui.ImageId = ui.ImageId.none()
+}
+
+pub const HALF: f32 = 640.0
+pub const PAD: f32 = 20.0
+pub const INNER: f32 = 600.0
+
+fn head<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, text: str) {
+    v.col(key, ui.Box { pad: ui.Insets { top: 14.0, bottom: 2.0 } }) { mut v =>
+        kit.label(mut v, "t", text, kit.sans(11.0, kit.SEMIBOLD), p.tertiary)
+    }
+}
+
+fn at(text: str, needle: str) -> u64 {
+    try { text.find(needle)? } catch { std.NotFound { .. } => 0 }
+}
+
+fn type_scale<Msg>(mut v: ui.View<Msg>, p: kit.Pal) {
+    head(mut v, p, "h-type", "TYPE")
+    kit.label(mut v, "t27", "Stream ledger exports in batches", kit.serif(27.0, kit.SEMIBOLD), p.text)
+    kit.label(mut v, "t16", "Charis SIL 16 for what the forge wrote, with italics", kit.serif(16.0, kit.REGULAR).lines(1.5), p.text)
+    kit.label(mut v, "t16i", "Charis SIL 16 italic, and bold italic beside it", kit.serif(16.0, kit.REGULAR).slanted().lines(1.5), p.text)
+    v.row("w", ui.Box { gap: 14.0 }) { mut v =>
+        kit.label(mut v, "a", "Inter 13 regular", kit.sans(13.0, kit.REGULAR), p.text)
+        kit.label(mut v, "b", "medium", kit.sans(13.0, kit.MEDIUM), p.text)
+        kit.label(mut v, "c", "semibold", kit.sans(13.0, kit.SEMIBOLD), p.text)
+        kit.label(mut v, "d", "bold", kit.sans(13.0, kit.BOLD), p.text)
+        kit.label(mut v, "e", "slanted", kit.sans(13.0, kit.REGULAR).slanted(), p.text)
+    }
+    v.row("n", ui.Box { gap: 14.0 }) { mut v =>
+        kit.label(mut v, "a", "1,111.11", kit.sans(13.0, kit.REGULAR), p.secondary)
+        kit.label(mut v, "b", "1,111.11", kit.sans(13.0, kit.REGULAR).tabular(), p.secondary)
+        kit.label(mut v, "c", "fn main() -> u8 { 0 }", kit.mono(12.0, kit.REGULAR), p.text)
+        kit.label(mut v, "d", "medium", kit.mono(12.0, kit.MEDIUM), p.text)
+        kit.label(mut v, "e", "slanted", kit.mono(12.0, kit.REGULAR).slanted(), p.tertiary)
+    }
+}
+
+fn paragraphs<Msg>(mut v: ui.View<Msg>, p: kit.Pal) {
+    head(mut v, p, "h-para", "PARAGRAPHS")
+    let body = "Exports ran on the primary and held a table lock for as long as the customer had rows. This streams them in batches of five hundred from a read replica instead, and writes each batch as it arrives."
+    let _ = kit.para(mut v, "p1", body, kit.sans(14.0, kit.REGULAR).lines(1.5), p.text, 420.0)
+    v.spacer("s1", .Fill, .Fixed(8.0))
+    let _ = kit.para_clamped(mut v, "p2", body, kit.sans(12.0, kit.REGULAR), p.secondary, 300.0, 2u32)
+    v.spacer("s2", .Fill, .Fixed(8.0))
+    let words = "Review !214 before merging: the exporter in ledger/export.rs now reads a replica, and the old path is gone."
+    let code = kit.mono(12.0, kit.REGULAR)
+    let ref_at = at(words, "!214")
+    let file_at = at(words, "ledger/export.rs")
+    let old_at = at(words, "the old path")
+    let spans: Vec<kit.Span> = [
+        kit.Span { from: ref_at, to: ref_at + 4, ty: kit.sans(14.0, kit.MEDIUM), color: p.accent, bg: p.accent_soft, pad: 4.0, link: 1u32 },
+        kit.Span { from: file_at, to: file_at + 16, ty: code, color: p.text, bg: p.well, pad: 3.0 },
+        kit.Span { from: old_at, to: old_at + 12, ty: kit.sans(14.0, kit.REGULAR), color: p.tertiary, strike: true },
+    ]
+    let _ = kit.rich(mut v, "p3", words, spans, kit.sans(14.0, kit.REGULAR).lines(1.5), p.text, 420.0)
+    v.spacer("s3", .Fill, .Fixed(8.0))
+    let path = "apps/desktop/src/ui/detail/image_diff/tests.rs"
+    kit.line(mut v, "l1", path, kit.mono(12.0, kit.REGULAR), p.text, .Fixed(220.0))
+    kit.line_head(mut v, "l2", path, kit.mono(12.0, kit.REGULAR), p.text, 220.0)
+    kit.line_middle(mut v, "l3", path, kit.mono(12.0, kit.REGULAR), p.text, 220.0)
+}
+
+fn icon_sheet<Msg>(mut v: ui.View<Msg>, p: kit.Pal) {
+    head(mut v, p, "h-icons", "ICONS")
+    for r in 0u64..4u64 {
+        v.row_ix(r, ui.Box { gap: 10.0, h: .Fixed(24.0), align: .Center }) { mut v =>
+            for c in 0u64..17u64 {
+                let i = r * 17 + c
+                if i < kit.icons.COUNT {
+                    v.col_ix(c, ui.Box { w: .Hug }) { mut v => kit.icon(mut v, "i", kit.icons.ALL[i], 16.0, p.secondary) }
+                }
+            }
+        }
+    }
+    v.row("sizes", ui.Box { gap: 12.0, h: .Fixed(40.0), align: .Center }) { mut v =>
+        kit.icon(mut v, "a", kit.icons.SEARCH, 12.0, p.text)
+        kit.icon(mut v, "b", kit.icons.SEARCH, 14.0, p.text)
+        kit.icon(mut v, "c", kit.icons.SEARCH, 16.0, p.text)
+        kit.icon(mut v, "d", kit.icons.SEARCH, 24.0, p.accent)
+        kit.icon(mut v, "e", kit.icons.SEARCH, 32.0, p.green)
+        kit.icon(mut v, "f", kit.icons.SIDEBAR, 15.0, p.secondary)
+        kit.icon(mut v, "g", kit.icons.REFRESH, 14.0, p.secondary)
+        kit.icon(mut v, "h", kit.icons.CLOSE, 14.0, p.red)
+    }
+}
+
+fn page(p: kit.Pal, key: str, s: State, mut v: ui.View<Msg>) {
+    let which = s.page
+    let st = v.style(ui.Style { bg: .Some(p.paper) })
+    v.col(key, ui.Box { w: .Fixed(HALF), h: .Fill, gap: 4.0, style: st, pad: ui.Insets.all(PAD) }) { mut v =>
+        let theme = if p.dark { "dark" } else { "light" }
+        kit.label(mut v, "title", "Mrow kit: ${page_name(which)}, ${theme}", kit.sans(22.0, kit.SEMIBOLD), p.text)
+        match which {
+            1u8 => controls(mut v, p)
+            2u8 => floats_page(mut v, p)
+            3u8 => {}
+            4u8 => lists_page(mut v, p)
+            5u8 => scripts_page(mut v, p)
+            6u8 => pictures_page(mut v, p, s.shot)
+            _ => {
+                type_scale(mut v, p)
+                paragraphs(mut v, p)
+                icon_sheet(mut v, p)
+            }
+        }
+    }
+}
+
+pub fn page_name(which: u8) -> str {
+    match which {
+        1u8 => "controls"
+        2u8 => "floats"
+        3u8 => "sheet"
+        4u8 => "lists"
+        5u8 => "scripts"
+        6u8 => "pictures"
+        _ => "text"
+    }
+}
+
+fn page_of(name: str) -> u8 {
+    for i in 0u8..PAGES { if page_name(i) == name { return i } }
+    0u8
+}
+
+pub const PAGES: u8 = 7u8
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("pages", ui.Box { h: .Fill }) { mut v =>
+            page(kit.Pal.new(false), "light", s, mut v)
+            page(kit.Pal.new(true), "dark", s, mut v)
+        }
+        if s.page == 2u8 {
+            v.row("floats", ui.Box { h: .Fill }) { mut v =>
+                v.stack("light", ui.Box { w: .Fixed(HALF), h: .Fill }) { mut v => floats(mut v, kit.Pal.new(false)) }
+                v.stack("dark", ui.Box { w: .Fixed(HALF), h: .Fill }) { mut v => floats(mut v, kit.Pal.new(true)) }
+            }
+        }
+        if s.page == 3u8 { sheet_page(mut v, kit.Pal.new(true)) }
+    }
+}
+
+fn shot(path: str, fonts: str, icons: str, page: u8) -> u8 needs { ui.WindowHost } {
+    let w_pt: f32 = HALF * 2.0
+    let h_pt: f32 = 1400.0
+    let sh = ui.Window.open(w_pt, h_pt, "Mrow kit", ui.tokens.Theme.Light, ui.SurfaceMode.Headless)
+    if !sh.is_open() { return 2 }
+    if !kit.register_fonts(mut sh, fonts, icons) { return 3 }
+    let w = ui.Scene.open<Msg>(4096, w_pt, h_pt)
+    w.prefer(.Instant)
+    let shot = if page == 6u8 { sh.replace_image(ui.ImageId.none(), picture_pixels(), PICTURE_W, PICTURE_H) } else { ui.ImageId.none() }
+    let s = State { page, shot }
+    // A second step lets widths measured in the first settle.
+    let _ = w.step_host_with(s, mut sh, draw)
+    w.invalidate()
+    let kind = w.step_host_with(s, mut sh, draw)
+    let _ = sh.present_offscreen(mut w, kind, w.wants_frame())
+    let ok = sh.screenshot(path)
+    sh.close()
+    if ok { 0 } else { 5 }
+}
+
+pub fn main() -> u8 {
+    let a = provide { std.sys.Host } { std.os.args() }
+    if a.len() < 3 { return 1 }
+    if a[0] == "--live" {
+        let got = provide { ui.WindowHost, std.sys.SystemStdio } { kit.probe.live(a[1], a[2]) }
+        return if got == "no window" { 2 } else { 0 }
+    }
+    let page = if a.len() > 3 { page_of(a[3]) } else { 0u8 }
+    provide { ui.WindowHost } { shot(a[0], a[1], a[2], page) }
+}

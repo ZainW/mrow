@@ -1,0 +1,123 @@
+namespace mrow
+
+test "a saved review has its changes, threads and viewed folds before the first poll" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let scene = stage_app("changes")?
+        let .Some(item) = scene.store.selected() else { assert false; return }
+        let .Some(files) = scene.store.all_files(item.id) else { assert false; return }
+        let .Some(threads) = scene.store.threads(item.id) else { assert false; return }
+        let disk = data.cache.Disk { dir: "/cache" }
+        let accounts = data.cache.SavedAccounts {}
+        accounts.set(item.forge, data.cache.SavedAccount { host: "", me: data.Person.new("reader", "Reader"),
+            open: [item.to_owned()], done: [], mine: [], refreshed_at: scene.wall })
+        disk.write_queue(data.cache.SavedQueue { saved_at: scene.wall, selected: .Some(item.id.clone()), accounts })?
+        disk.write_detail(item.id, data.cache.Detail { updated_at: item.updated_at, files: files.to_vec(), threads: threads.to_vec() })?
+        let app = App.new(data.Prefs {}, time.TimeZone.utc(), "", false)
+        app.store.set_viewed(true, files[0], item)
+        restore_review(mut app, move disk)
+        assert !app.started && app.store.is_selected(item.id)
+        assert app.store.threads(item.id) is .Some(saved) && saved.len() == threads.len()
+        assert app.collapsed.contains("${item.id}|${files[0].id()}")
+    }
+}
+
+test "closing keeps the queue's refresh and saves the last keystroke; quit is separate" {
+    let app = App.new(data.Prefs { refresh_minutes: 5 }, time.TimeZone.utc(), "", false)
+    app.drafts_save = data.drafts.Saver.open("/drafts.json", .None, mut app.drafts, app.wall)
+    let _ = poll(mut app, 5)
+    app.store.jobs.clear()
+    let scene = stage_app("changes")?
+    let .Some(item) = scene.store.selected() else { assert false; return }
+    let result = data.QueueResult { setting: "", me: data.Person.new("reader", "Reader"), open: [], done: [], mine: [], mine_error: .None }
+    app.store.land(.Queue { fetch: 1, results: [data.ForgeQueue { forge: item.forge, result: .Ok(result.clone()) }] }, app.wall)
+    app.drafts.insert(.Comment("change"), "last keystroke")
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut app, .Close(MAIN), mut cmds)
+    assert cmds.is_empty()
+    assert app.store.jobs.any({ j => j is .SaveText { text, .. } && text.contains("last keystroke") })
+    let _ = poll(mut app, 300_000_000_005)
+    assert app.store.jobs.any({ j => j is .Queue { fetch: 2, .. } })
+    result.open.push(item.to_owned())
+    app.store.land(.Queue { fetch: 2, results: [data.ForgeQueue { forge: item.forge, result: .Ok(move result) }] }, app.wall)
+    let _ = poll(mut app, 300_000_000_006)
+    assert app.main_hidden && app.pending.any({ e => e is .Badge(1) })
+    assert app.pending.any({ e => e is .Notify(id, _, _) && id == item.id })
+    update(mut app, .Quit, mut cmds)
+    assert !cmds.is_empty()
+}
+
+test "closing during an Ask reply suspends the working indicator until reopen" {
+    provide { std.sys.MemFs } {
+        let app = stage_app("ask-chat")?
+        hide_main(mut app)
+        app.deadline = .None
+        let _ = mrow.ask.settle(mut app)
+        assert app.deadline.is_none()
+        reopen(mut app)
+        let _ = mrow.ask.settle(mut app)
+        assert app.deadline.is_some()
+    }
+}
+
+test "returning to System uses the desktop change that arrived during forced Light" {
+    let app = App { settings_open: true }
+    let orders = std.sync.Channel.unbounded<desktop.Order>()
+    let events = std.sync.Channel.unbounded<desktop.Event>()
+    defer orders.release()
+    defer events.release()
+    mrow.settings.on(mut app, .Mode(1), mut Fx {})
+    assert !app.system_theme && app.store.prefs.appearance == .Light
+    assert events.send(.Dark(true)).is_ok()
+    let access: Option<mrow.atspi.Line> = .None
+    provide { desktop.Desk.Scripted(orders, events) } {
+        assert desktop_events(mut app, access)
+        app.main_hidden = true
+        assert events.send(.Clicked { request: "review", token: "click-token" }).is_ok()
+        assert desktop_events(mut app, access)
+        assert !app.main_hidden && app.reveal_token == .Some("click-token")
+        assert app.launch_click == "review"
+    }
+    provide { std.sys.Host } { if move access is .Some(line) { line.release() } }
+    assert !app.dark
+    mrow.settings.on(mut app, .Mode(0), mut Fx {})
+    assert app.dark
+}
+
+test "what a menu bar outside the window asks for waits for the loop" {
+    let app = App {}
+    let orders = std.sync.Channel.unbounded<desktop.Order>()
+    let events = std.sync.Channel.unbounded<desktop.Event>()
+    defer orders.release()
+    defer events.release()
+    for said in [desktop.Event.Command("new-chat"), .Command("no-such-command"), .Quit] { assert events.send(said.clone()).is_ok() }
+    let access: Option<mrow.atspi.Line> = .None
+    provide { desktop.Desk.Scripted(orders, events) } { assert desktop_events(mut app, access) }
+    provide { std.sys.Host } { if move access is .Some(line) { line.release() } }
+    assert app.actions.picked == [mrow.actions.Cmd.NewChat].to_vec()
+    assert app.pending.any({ e => e is .Quit })
+}
+
+test "the menu bar's items lose their keys while a shortcut is recorded" {
+    let app = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    app.actions.menu = mrow.actions.menu_items(app.store.prefs, true)
+    let bar = menu_bar(app)
+    assert bar.starts_with("\u{0}settings\u{0}Settings…\u{0}super+comma\n")
+    assert bar.contains("\nFile\u{0}\u{0}\u{0}\n") && bar.contains("\nView\u{0}next-file\u{0}Next File\u{0}\n")
+    app.shortcuts.recording = .Some(.Settings)
+    assert menu_bar(app).starts_with("\u{0}settings\u{0}Settings…\u{0}\n")
+}
+
+test "background saves do not keep interrupting the review on a read-only disk" {
+    let app = App {}
+    receive(mut app, .Saved { what: .Prefs, result: .Err(data.Failed.new("read only")) })
+    assert app.store.take_said().is_empty()
+}
+
+test "the launch tour starts at the first frame regardless of uptime" {
+    let app = App { now: 86_407_000_000_000 }
+    mrow.whats_new.launch(mut app, "0.7.0")
+    let .Some(tour) = app.whats_new else { assert false; return }
+    let first = tour.beat
+    let _ = poll(mut app, app.now + 1_000_000)
+    assert app.whats_new is .Some(t) && t.chapter == 0 && t.beat == first && t.start > 86_400.0
+}

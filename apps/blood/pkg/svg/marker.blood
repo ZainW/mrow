@@ -1,0 +1,187 @@
+/// `<marker>`s: where along a path they go, which way they turn, and drawing them.
+namespace svg
+
+/// How deep `render_subtree` may be inside itself, through uses and references alike.
+priv const MAX_NESTING: u64 = 24
+
+/// One point of a path, with the directions it's reached and left by.
+@derive(Copy)
+priv struct Vertex {
+    at: Pt
+    from: Pt
+    to: Pt
+    /// Of its subpath: its first point, its last one, and whether that's closed.
+    first: bool
+    last: bool
+    closed: bool
+}
+
+priv fn is_apart(a: Pt, b: Pt) -> bool { std.f64.hypot(a.x - b.x, a.y - b.y) > 1e-5 }
+priv fn step(a: Pt, b: Pt) -> Pt { Pt { x: b.x - a.x, y: b.y - a.y } }
+
+/// The points of `path` in order.
+priv fn path_vertices(path: PathBuf) -> Vec<Vertex> {
+    let out: Vec<Vertex> = []
+    let still = Pt { x: 0.0, y: 0.0 }
+    let start = still
+    let last = still
+    for cmd in path.cmds {
+        let p = last
+        let to = still
+        let from = still
+        match cmd {
+            .Move { x, y } => {
+                if out.len() > 0 { out[out.len() - 1].last = true }
+                start = Pt { x, y }
+                last = start
+                out.push(Vertex { at: start, from: still, to: still, first: true, last: false, closed: false })
+                continue
+            }
+            .Line { x, y } => { p = Pt { x, y }; to = step(last, p); from = to }
+            .Quad { cx, cy, x, y } => {
+                let c = Pt { x: cx, y: cy }
+                p = Pt { x, y }
+                to = step(last, if is_apart(c, last) { c } else { p })
+                from = step(if is_apart(p, c) { c } else { last }, p)
+            }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => {
+                let c1 = Pt { x: c1x, y: c1y }
+                let c2 = Pt { x: c2x, y: c2y }
+                p = Pt { x, y }
+                to = step(last, if is_apart(c1, last) { c1 } else if is_apart(c2, last) { c2 } else { p })
+                from = step(if is_apart(p, c2) { c2 } else if is_apart(p, c1) { c1 } else { last }, p)
+            }
+            .Close => {
+                let n = out.len()
+                if n == 0 { continue }
+                out[n - 1].closed = true
+                if !is_apart(start, last) { last = start; continue }
+                p = start
+                to = step(last, p)
+                from = to
+            }
+        }
+        let n = out.len()
+        if n == 0 { continue }
+        out[n - 1].to = to
+        let closed = out[n - 1].closed
+        out[n - 1].closed = false
+        out.push(Vertex { at: p, from, to: still, first: false, last: false, closed })
+        last = p
+    }
+    if out.len() > 0 { out[out.len() - 1].last = true }
+    out
+}
+
+priv fn angle_of(d: Pt) -> f64 { if std.f64.hypot(d.x, d.y) <= 1e-6 { 0.0 } else { std.f64.atan2(d.y, d.x) } }
+
+/// The angle halfway between two directions.
+priv fn angle_between(a: Pt, b: Pt) -> f64 {
+    let la = std.f64.hypot(a.x, a.y)
+    let lb = std.f64.hypot(b.x, b.y)
+    if !(la > 1e-6) { return angle_of(b) }
+    if !(lb > 1e-6) { return angle_of(a) }
+    let mid = Pt { x: a.x / la + b.x / lb, y: a.y / la + b.y / lb }
+    if std.f64.hypot(mid.x, mid.y) <= 1e-5 { angle_of(b) } else { angle_of(mid) }
+}
+
+/// The way a marker turns at a point whose direction is `along`.
+priv fn marker_angle(data: [u8], attrs: [XmlAttr], along: f64, is_start: bool) -> f64 {
+    let .Some(raw) = find_attr(data, attrs, "orient") else { return 0.0 }
+    let v = trim_span(data, raw)
+    if span_eq(data, v, "auto") { return along }
+    if span_eq(data, v, "auto-start-reverse") { return if is_start { along + std.f64.PI } else { along } }
+    let .Some((n, end)) = parse_f64_at(data, v.start, v.end) else { return 0.0 }
+    let unit = trim_span(data, Span { start: end, end: v.end })
+    let turn = if unit.is_empty() || span_eq(data, unit, "deg") { 360.0 }
+        else if span_eq(data, unit, "grad") { 400.0 }
+        else if span_eq(data, unit, "rad") { 2.0 * std.f64.PI }
+        else if span_eq(data, unit, "turn") { 1.0 }
+        else { return 0.0 }
+    let angle = n / turn * 2.0 * std.f64.PI
+    if angle.is_finite() { angle } else { 0.0 }
+}
+
+/// Draws what's inside the element opened at `at` as `st` says.
+priv fn draw_children(
+    data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], at: u64, st: RenderState,
+    mut canvas: Canvas, mut ctx: Context,
+) {
+    if ctx.sheet.nodes[at].end <= at { return }
+    let path = std.mem.replace(mut ctx.path, path_buf_new(0))
+    let stroke_path = std.mem.replace(mut ctx.stroke_path, path_buf_new(0))
+    render_subtree(data, events, event_attrs, at + 1, false, st, 0, mut canvas, mut ctx)
+    ctx.path = move path
+    ctx.stroke_path = move stroke_path
+}
+
+/// Draws the markers of the shape in `ctx.path`.
+priv fn draw_markers(
+    data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], st: RenderState,
+    mut canvas: Canvas, mut ctx: Context,
+) {
+    let targets = [NO_EVENT; 3]
+    for i in 0..3 { targets[i] = find_ref(data, events, st.markers[i], "marker", ctx) }
+    if targets[0] == NO_EVENT && targets[1] == NO_EVENT && targets[2] == NO_EVENT { return }
+    let points = path_vertices(ctx.path)
+    let n = points.len()
+    let leaves = Pt { x: 0.0, y: 0.0 }
+    for i in 0..n {
+        let v = points[i]
+        if v.first { leaves = v.to }
+        let at = targets[if i == 0 { 0 } else if i + 1 == n { 2 } else { 1 }]
+        if at == NO_EVENT { continue }
+        let along = if v.first { angle_of(v.to) }
+            else if v.last { if v.closed { angle_between(v.from, leaves) } else { angle_of(v.from) } }
+            else { angle_between(v.from, v.to) }
+        if !enter_ref(at, mut ctx) {
+            if spent(ctx) { return }
+            continue
+        }
+        draw_marker(data, events, event_attrs, at, v.at, along, i == 0, st, mut canvas, mut ctx)
+        leave_ref(mut ctx)
+    }
+}
+
+priv fn draw_marker(
+    data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], at: u64, p: Pt, along: f64, is_start: bool,
+    st: RenderState, mut canvas: Canvas, mut ctx: Context,
+) {
+    let (from, to) = attrs_at(events, at)
+    let attrs = event_attrs[from..to]
+    let w = attr_len(data, attrs, "markerWidth", st.ref_w, st.font_size, 3.0)
+    let h = attr_len(data, attrs, "markerHeight", st.ref_h, st.font_size, 3.0)
+    let scale = if units_of(data, attrs, "markerUnits", .ObjectBoundingBox) is .UserSpaceOnUse { 1.0 } else { st.stroke_width }
+    if !(w > 0.0) || !(h > 0.0) || !(scale > 0.0) { return }
+    let inner = state_for(owner_of(st))
+    inner.ref_w = w
+    inner.ref_h = h
+    let fit = tf_identity()
+    if viewbox_of(data, attrs, w, h) is .Some(vb) {
+        fit = vb.0
+        inner.ref_w = vb.1
+        inner.ref_h = vb.2
+    }
+    let hot = fit.apply(
+        attr_len(data, attrs, "refX", inner.ref_w, st.font_size, 0.0),
+        attr_len(data, attrs, "refY", inner.ref_h, st.font_size, 0.0),
+    )
+    let turn = marker_angle(data, attrs, along, is_start)
+    let s = std.f64.sin(turn) * scale
+    let c = std.f64.cos(turn) * scale
+    let placed = tf_mul(tf_mul(st.transform, Transform { a: c, b: s, c: -s, d: c, e: p.x, f: p.y }), tf_translate(-hot.x, -hot.y))
+    inner.transform = tf_mul(placed, fit)
+    if !placed.is_finite() || !inner.transform.is_finite() { return }
+    let shown = if find_attr(data, attrs, "overflow") is .Some(v) { is_word(data, trim_span(data, v), "visible") } else { false }
+    if shown {
+        draw_children(data, events, event_attrs, at, inner, mut canvas, mut ctx)
+        return
+    }
+    let rect = ClipRect { on: true, x: 0.0, y: 0.0, w, h, tf: placed }
+    record_box(mut ctx, BBox { valid: true, min_x: 0.0, min_y: 0.0, max_x: w, max_y: h }, placed)
+    let fx = layer_fx(inner)
+    fx.rect = move rect
+    if !begin_canvas(canvas.width, canvas.height, 1.0, true, move fx, mut canvas, mut ctx) { return }
+    draw_children(data, events, event_attrs, at, inner, mut canvas, mut ctx)
+    close_layer(data, events, event_attrs, mut canvas, mut ctx)
+}

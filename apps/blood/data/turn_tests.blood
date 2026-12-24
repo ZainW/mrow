@@ -1,0 +1,52 @@
+namespace data.turn
+
+priv fn asked_changes() -> data.MergeRequest {
+    let m = data.samples.request("183")
+    m.my_state = .RequestedChanges
+    m.my_review_at = .Some(data.samples.now().plus(-2 * data.DAY_MS))
+    m
+}
+
+test "asked changes lands by whether anything came since" {
+    let waits = asked_changes()
+    assert Turn.of(waits, .None) == .Waiting
+    assert !Turn.of(waits, .None).to_review()
+    assert came_back(waits, .None) is .None
+    let rises = waits.clone()
+    let pushed = data.samples.now().plus(-data.HOUR_MS)
+    rises.pushed_since_review = .Some(pushed)
+    assert Turn.of(rises, .None) == .CameBack
+    assert Turn.of(rises, .None).to_review()
+    let back = came_back(rises, .None).get()?
+    assert back == CameBack { at: pushed, by_me: false }
+    assert Turn.of(data.samples.request("1"), .None) == .Mine
+    let done = waits.clone()
+    done.my_state = .Approved
+    assert Turn.of(done, .None) == .Done
+}
+
+test "reviewing again by hand lasts until i review" {
+    let waits = asked_changes()
+    let now = data.samples.now()
+    let moved = MovedBack.new(waits, now)
+    assert Turn.of(waits, .Some(moved)) == .CameBack
+    let back = came_back(waits, .Some(moved)).get()?
+    assert back == CameBack { at: now, by_me: true }
+
+    let again = waits.clone()
+    again.my_review_at = .Some(now)
+    assert Turn.of(again, .Some(moved)) == .Waiting
+    let kept: Map<str, MovedBack> = Map.new<str, MovedBack>()
+    kept.insert(waits.id.clone(), moved)
+    let held = kept.clone()
+    prune(mut held, [waits.clone()], [.Gitlab])
+    assert held.len() == 1
+    prune(mut held, [again], [.Gitlab])
+    assert held.is_empty()
+
+    held = kept.clone()
+    prune(mut held, [], [.Github])
+    assert held.len() == 1
+    prune(mut held, [], [.Gitlab])
+    assert held.is_empty()
+}

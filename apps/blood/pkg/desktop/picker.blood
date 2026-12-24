@@ -1,0 +1,137 @@
+/// Choosing a folder in the desktop's own dialog, through its file chooser portal. The portal
+/// answers a call to open one at once and says what was chosen later, by a signal from an object
+/// made for this one request, so nothing here waits for the person.
+namespace desktop
+
+priv const PORTAL_FILES: str = "org.freedesktop.portal.FileChooser"
+priv const PORTAL_REQUEST: str = "org.freedesktop.portal.Request"
+priv const OPENING: u64 = 30 * SECOND
+priv const CLOSING: u64 = 2 * SECOND
+
+priv struct Picking {
+    priv request: str
+    priv opening_call: u32
+    priv path: str
+    priv stopped: bool = false
+}
+
+/// Where the portal puts the request of the connection `me` (`:1.42`) that has this token.
+priv fn request_path(me: str, token: str) -> str {
+    "$PORTAL_PATH/request/${me.replace(":", "").replace(".", "_")}/$token"
+}
+
+priv fn response_rule(path: str) -> str {
+    dbus.Rule { sender: PORTAL, path: path.clone(), interface: PORTAL_REQUEST, member: "Response" }.text()
+}
+
+/// The arguments of `OpenFile` (`ssa{sv}`) for one folder.
+priv fn open_folder(p: Pick, token: str) -> Vec<dbus.Value> {
+    let given = [
+        dbus.entry("handle_token", dbus.text(token)),
+        dbus.entry("modal", .Bool(true)),
+        dbus.entry("directory", .Bool(true))
+    ].to_vec()
+    if !p.folder.is_empty() {
+        // File names travel as bytes with a NUL after them.
+        let name = std.bytes.of_str(p.folder)
+        name.push(0)
+        given.push(dbus.entry("current_folder", .Bytes(move name)))
+    }
+    [dbus.text(p.parent), dbus.text(p.title), dbus.options(move given)]
+}
+
+priv fn pick(mut b: Brain, mut c: dbus.Client, p: Pick, now: u64) {
+    if b.picks.any({ o => o.request == p.request && !o.stopped }) { return }
+    if !b.ready {
+        b.events.push(.Picked { request: p.request.clone(), choice: .Failed })
+        return
+    }
+    b.picked += 1
+    let token = "folder_${b.picked}"
+    let path = request_path(b.me, token)
+    // Listening comes first: the answer can be there before the call has returned.
+    let _ = ask(mut b, mut c, bus_call("AddMatch", [dbus.text(response_rule(path))]), .Nothing, now, DOING)
+    let call = ask(mut b, mut c, with(portal(PORTAL_FILES).call("OpenFile"), open_folder(p, token)), .Opening, now, OPENING)
+    b.picks.push(Picking { request: p.request.clone(), opening_call: call, path })
+    if call == 0 { picked(mut b, mut c, b.picks.len() - 1, .Failed, now) }
+}
+
+priv fn picked(mut b: Brain, mut c: dbus.Client, i: u64, move choice: Choice, now: u64) {
+    let p = b.picks.try_remove(i) ?? return
+    if !c.is_closed() { let _ = ask(mut b, mut c, bus_call("RemoveMatch", [dbus.text(response_rule(p.path))]), .Nothing, now, DOING) }
+    if !p.stopped { b.events.push(.Picked { request: p.request.clone(), choice: move choice }) }
+}
+
+priv fn close_dialog(mut b: Brain, mut c: dbus.Client, path: str, now: u64) {
+    let _ = ask(mut b, mut c, dbus.Remote { name: PORTAL, path: path.clone(), interface: PORTAL_REQUEST }.call("Close"), .Nothing, now, CLOSING)
+}
+
+priv fn opening(mut b: Brain, mut c: dbus.Client, id: u32, answer: dbus.Answer, values: [dbus.Value], now: u64) {
+    let i = b.picks.find_index({ p => p.opening_call == id }) ?? return
+    let was = b.picks[i].path.clone()
+    if values.len() == 1 && values[0] is .Path(path) {
+        b.picks[i].opening_call = 0
+        if path != was {
+            // Portals from before `handle_token` choose the place themselves.
+            let _ = ask(mut b, mut c, bus_call("AddMatch", [dbus.text(response_rule(path))]), .Nothing, now, DOING)
+            let _ = ask(mut b, mut c, bus_call("RemoveMatch", [dbus.text(response_rule(was))]), .Nothing, now, DOING)
+            b.picks[i].path = path.clone()
+        }
+        if !b.picks[i].stopped { return }
+        close_dialog(mut b, mut c, path, now)
+    } else if answer is .Timeout { close_dialog(mut b, mut c, was, now) }
+    picked(mut b, mut c, i, .Failed, now)
+}
+
+/// The person has chosen, or closed the dialog: `Response`, 0 for a choice, 1 when they cancelled
+/// it and 2 when it ended some other way, with its window say.
+priv fn responded(mut b: Brain, mut c: dbus.Client, m: dbus.Message, now: u64) {
+    if m.member != "Response" || m.signature != "ua{sv}" { return }
+    let i = b.picks.find_index({ p => p.path == m.path }) ?? return
+    let v = m.values() ?? return
+    let choice: Choice = match v[0].as_u32() ?? 3 {
+        0 => if v[1].lookup("uris") is .Some(uris) && uris.items() is .Some(list) && !list.is_empty() {
+            if uri_path(list[0].as_str() ?? "") is .Some(path) { .Folder(path) } else { .Failed }
+        } else { .Cancelled }
+        1 | 2 => .Cancelled
+        _ => .Failed
+    }
+    picked(mut b, mut c, i, move choice, now)
+}
+
+priv fn unpick(mut b: Brain, mut c: dbus.Client, request: str, now: u64) {
+    let i = b.picks.find_index({ p => p.request == request && !p.stopped }) ?? return
+    let path = b.picks[i].path.clone()
+    b.picks[i].stopped = true
+    close_dialog(mut b, mut c, path, now)
+    if b.picks[i].opening_call == 0 { picked(mut b, mut c, i, .Cancelled, now) }
+}
+
+priv fn uri_path(uri: str) -> Option<str> {
+    if !uri.starts_with("file://") { return .None }
+    let rest = std.bytes.of_str(uri[7..])
+    let start = std.bytes.find_byte(rest, 0, rest.len(), '/')
+    if start >= rest.len() { return .None }
+    if start > 0 && std.text.ascii_lower_str(uri[7..7 + start].clone()) != "localhost" { return .None }
+    let out: Vec<u8> = []
+    let i = start
+    while i < rest.len() && rest[i] != '?' && rest[i] != '#' {
+        if rest[i] == '%' && i + 2 < rest.len() && hex(rest[i + 1]) is .Some(high) && hex(rest[i + 2]) is .Some(low) {
+            out.push(high * 16 + low)
+            i += 3
+        } else {
+            out.push(rest[i])
+            i += 1
+        }
+    }
+    try std.text.from_utf8_slice(out)
+}
+
+priv fn hex(b: u8) -> Option<u8> {
+    match b {
+        x if x >= '0' && x <= '9' => .Some(x - '0')
+        x if x >= 'a' && x <= 'f' => .Some(x - 'a' + 10)
+        x if x >= 'A' && x <= 'F' => .Some(x - 'A' + 10)
+        _ => .None
+    }
+}

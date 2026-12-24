@@ -1,0 +1,19 @@
+namespace mrow.markdown
+
+pub fn prepare_page(mut app: mrow.App, id: str, tab: mrow.detail.Tab, built: ui.ListAt) {
+    let docs: Vec<u64> = []
+    if app.pages.page(id) is .Some(page) {
+        let rows = page.rows[tab.index()].view_of()
+        let threads = mrow.detail.threads_of(app, page)
+        for i in built.first..std.num.min(built.end, rows.len()) {
+            let shown: Vec<u64> = []
+            match rows[i] {
+                .Description => docs.push(mrow.detail.description_id(id))
+                .Thread(t) => shown.push(t)
+                _ => {}
+            }
+            for t in shown { if t < threads.len() { for note in threads[t].notes { if !note.system { docs.push(mrow.detail.find.note_id(note.id)) } } } }
+        }
+    }
+    for doc in docs { want_pictures(mut app, doc) }
+}

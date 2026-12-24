@@ -1,0 +1,243 @@
+namespace kit
+
+@derive(Eq)
+pub struct DiffWords { pub removed: Vec<kit.Range> = [], pub inserted: Vec<kit.Range> = [] }
+
+pub struct DiffMerge {
+    pub text: str = ""
+    pub cuts: Vec<(u64, u64)> = []
+    pub removed: Vec<kit.Range> = []
+    pub whitespace: bool = false
+    pub apart: bool = false
+}
+
+pub fn DiffMerge.shift(m: kit.DiffMerge, at: u64, start: bool) -> u64 {
+    let pos = at
+    for cut in m.cuts { if cut.0 < at || (start && cut.0 == at) { pos += cut.1 } }
+    pos
+}
+
+pub fn DiffMerge.unshift(m: kit.DiffMerge, at: u64) -> u64 {
+    let gone: u64 = 0
+    for r in m.removed {
+        if at <= r.from { break }
+        gone += std.num.min(at, r.to) - r.from
+    }
+    at - gone
+}
+
+fn own(s: str) -> str {
+    let out = ""
+    out.push(s)
+    out
+}
+
+fn spans_fit(s: str, spans: [kit.Range]) -> bool {
+    let last: u64 = 0
+    for r in spans {
+        if r.from < last || r.from > r.to || r.to > s.len() || !s.is_char_boundary(r.from) || !s.is_char_boundary(r.to) { return false }
+        last = r.to
+    }
+    true
+}
+
+fn is_blank(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        let one = s.byte(i)
+        if one is ' ' | '\t' { i += 1; continue }
+        let ch = s.decode_char(i)
+        if !std.text.is_whitespace(ch.c) { return false }
+        i += ch.len
+    }
+    true
+}
+
+fn all_blank(s: str, spans: [kit.Range]) -> bool {
+    for r in spans { if !is_blank(s[r.from..r.to]) { return false } }
+    true
+}
+
+pub fn diff_merge(old: str, new: str, removed: [kit.Range], inserted: [kit.Range]) -> kit.DiffMerge { merged(old, new, removed, inserted, true) }
+
+pub fn diff_merges(old: str, new: str, removed: [kit.Range], inserted: [kit.Range]) -> bool { !merged(old, new, removed, inserted, false).apart }
+
+fn merged(old: str, new: str, removed: [kit.Range], inserted: [kit.Range], written: bool) -> kit.DiffMerge {
+    if !written { return placed(old, new, removed, inserted) }
+    if !spans_fit(old, removed) || !spans_fit(new, inserted) { return kit.DiffMerge { text: own(new), apart: true } }
+    if all_blank(old, removed) && all_blank(new, inserted) { return kit.DiffMerge { text: own(new), whitespace: true } }
+    let out = kit.DiffMerge {}
+    let last: u64 = 0
+    let gone: u64 = 0
+    let added: u64 = 0
+    let j: u64 = 0
+    for r in removed {
+        let kept = r.from - gone
+        gone += r.to - r.from
+        if is_blank(old[r.from..r.to]) { continue }
+        while j < inserted.len() && kept > inserted[j].from - added {
+            added += inserted[j].to - inserted[j].from
+            j += 1
+        }
+        let pos = std.num.min(new.len(), kept + added)
+        if pos < last || !new.is_char_boundary(pos) { return kit.DiffMerge { text: own(new), apart: true } }
+        out.text.push(new[last..pos])
+        last = pos
+        let start = out.text.len()
+        out.text.push(old[r.from..r.to])
+        out.removed.push(kit.Range { from: start, to: out.text.len() })
+        out.cuts.push((pos, r.to - r.from))
+    }
+    out.text.push(new[last..])
+    out
+}
+
+fn placed(old: str, new: str, removed: [kit.Range], inserted: [kit.Range]) -> kit.DiffMerge {
+    if !spans_fit(old, removed) || !spans_fit(new, inserted) { return kit.DiffMerge { apart: true } }
+    if all_blank(old, removed) && all_blank(new, inserted) { return kit.DiffMerge { whitespace: true } }
+    let last: u64 = 0
+    let gone: u64 = 0
+    let added: u64 = 0
+    let j: u64 = 0
+    for r in removed {
+        let kept = r.from - gone
+        gone += r.to - r.from
+        if is_blank(old[r.from..r.to]) { continue }
+        while j < inserted.len() && kept > inserted[j].from - added {
+            added += inserted[j].to - inserted[j].from
+            j += 1
+        }
+        let pos = std.num.min(new.len(), kept + added)
+        if pos < last || !new.is_char_boundary(pos) { return kit.DiffMerge { apart: true } }
+        last = pos
+    }
+    kit.DiffMerge {}
+}
+
+fn word_kind(c: std.text.Char) -> u8 {
+    if c == '_' || c >= 128 || std.text.is_ascii_alnum(c.to_u8()) { return 2 }
+    if c is ' ' | '\t' { 1 } else { 0 }
+}
+
+fn word_tokens(s: str) -> Vec<kit.Range> {
+    let out: Vec<kit.Range> = []
+    let i: u64 = 0
+    let prev: u8 = 0
+    while i < s.len() {
+        let one = s.byte(i)
+        let (k, end): (u8, u64) = if one < 128 { (if one is '_' || std.text.is_ascii_alnum(one) { 2u8 } else if one is ' ' | '\t' { 1u8 } else { 0u8 }, i + 1) } else {
+            let ch = s.decode_char(i)
+            (word_kind(ch.c), i + ch.len)
+        }
+        if k != 0 && k == prev {
+            let last = out.len() - 1
+            out[last].to = end
+        } else { out.push(kit.Range { from: i, to: end }) }
+        prev = k
+        i = end
+    }
+    out
+}
+
+const WORD_HASHED: u64 = 0x8000000000000000u64
+
+fn word_marks(s: str, words: [kit.Range]) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(words.len())
+    for r in words {
+        let len = r.to - r.from
+        if len <= 7 {
+            let h: u64 = len << 56
+            for k in 0..len { h = h | (s.byte(r.from + k).to_u64() << (8 * k)) }
+            out.push(h)
+        } else {
+            let h: u64 = 0xcbf29ce484222325u64
+            for k in r.from..r.to { h = (h ^ s.byte(k).to_u64()).wrapping_mul(0x100000001b3u64) }
+            out.push(h | WORD_HASHED)
+        }
+    }
+    out
+}
+
+fn same_word(a: str, x: kit.Range, b: str, y: kit.Range) -> bool { a[x.from..x.to] == b[y.from..y.to] }
+
+fn alone(keep: [bool], i: u64) -> bool { i > 0 && i + 1 < keep.len() && !keep[i - 1] && !keep[i + 1] }
+
+fn unkept(words: [kit.Range], keep: [bool]) -> Vec<kit.Range> {
+    let out: Vec<kit.Range> = []
+    for i in 0..words.len() {
+        if keep[i] { continue }
+        let n = out.len()
+        if n > 0 && out[n - 1].to == words[i].from { out[n - 1].to = words[i].to } else { out.push(words[i]) }
+    }
+    out
+}
+
+fn spoken(s: str, words: [kit.Range]) -> u64 {
+    let count: u64 = 0
+    for r in words { if !std.text.is_ascii_space(s.byte(r.from)) { count += 1 } }
+    count
+}
+
+pub fn diff_words(a: str, b: str) -> Option<kit.DiffWords> {
+    if a.is_empty() || b.is_empty() || a.len() > 1000 || b.len() > 1000 || a == b { return .None }
+    let wa = word_tokens(a)
+    let wb = word_tokens(b)
+    let head: u64 = 0
+    while head < wa.len() && head < wb.len() && same_word(a, wa[head], b, wb[head]) { head += 1 }
+    let ea = wa.len()
+    let eb = wb.len()
+    while ea > head && eb > head && same_word(a, wa[ea - 1], b, wb[eb - 1]) { ea -= 1; eb -= 1 }
+    let x = wa.view_of()[head..ea]
+    let y = wb.view_of()[head..eb]
+    let n = x.len()
+    let m = y.len()
+    let left = Vec.filled(n, false)
+    let right = Vec.filled(m, false)
+    let pairs: Vec<(u64, u64)> = Vec.with_capacity(std.num.min(n, m))
+    if n * m > 0 && n * m <= 40000 {
+        let w = m + 1
+        let ha = word_marks(a, x)
+        let hb = word_marks(b, y)
+        let dp: Vec<u32> = Vec.filled((n + 1) * w, 0)
+        for ii in 0..n {
+            let i = n - 1 - ii
+            let mine = ha[i]
+            let row = i * w
+            let right: u32 = 0
+            let across: u32 = 0
+            for jj in 0..m {
+                let j = m - 1 - jj
+                let below = dp[row + w + j]
+                right = if mine == hb[j] && (mine < WORD_HASHED || same_word(a, x[i], b, y[j])) { across + 1 } else { std.num.max(below, right) }
+                dp[row + j] = right
+                across = below
+            }
+        }
+        let i: u64 = 0
+        let j: u64 = 0
+        while i < n && j < m {
+            if ha[i] == hb[j] && (ha[i] < WORD_HASHED || same_word(a, x[i], b, y[j])) {
+                left[i] = true
+                right[j] = true
+                pairs.push((i, j))
+                i += 1
+                j += 1
+            } else if dp[(i + 1) * w + j] >= dp[i * w + j + 1] { i += 1 } else { j += 1 }
+        }
+    }
+    let kept = spoken(a, wa.view_of()[..head]) + spoken(a, wa.view_of()[ea..])
+    let joins: Vec<(u64, u64)> = []
+    for pair in pairs {
+        let r = x[pair.0]
+        if !std.text.is_ascii_space(a.byte(r.from)) { kept += 1 }
+        if a[r.from..r.to] == " " && alone(left, pair.0) && alone(right, pair.1) { joins.push(pair) }
+    }
+    if kept * 2 < std.num.min(spoken(a, wa), spoken(b, wb)) { return .None }
+    for pair in joins { left[pair.0] = false; right[pair.1] = false }
+    let removed = unkept(x, left)
+    let inserted = unkept(y, right)
+    let bytes = a.len()
+    for r in removed { bytes -= r.to - r.from }
+    if bytes.to_f64() < std.num.min(a.len(), b.len()).to_f64() * 0.4 { return .None }
+    .Some(kit.DiffWords { removed, inserted })
+}

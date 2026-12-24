@@ -1,0 +1,348 @@
+namespace mrow.images
+
+pub struct State {
+    pub reads: Map<str, data.images.Read> = Map.new<str, data.images.Read>()
+    pub offline: bool = false
+    pub held: Set<str> = Set.new<str>()
+    pub controls: mrow.components.State = mrow.components.State {}
+    pub documents: mrow.markdown.State = mrow.markdown.State {}
+    pub sources: Map<u64, data.images.Source> = Map.new<u64, data.images.Source>()
+    pub serial: u64 = 0
+    pub pending: Map<str, str> = Map.new<str, str>()
+    pub decoding: Map<str, u64> = Map.new<str, u64>()
+    pub loaded: Map<str, Loaded> = Map.new<str, Loaded>()
+    pub seen: Map<str, u64> = Map.new<str, u64>()
+    pub turn: u64 = 0
+    pub window: u64 = 0
+    pub visible: Set<str> = Set.new<str>()
+    pub shown: Set<(u64,str)> = Set.new<(u64,str)>()
+    pub textures: Map<(u64, str), Texture> = Map.new<(u64, str), Texture>()
+}
+
+pub enum Side {
+    Offline
+    Loading
+    TooLarge
+    Failed(str)
+    NotPicture
+    Ready { size: (f32, f32), bytes: u64, text_lost: bool }
+}
+
+pub struct Loaded {
+    priv side: Side
+    priv picture: Option<data.images.Picture> = .None
+    priv version: u64 = 0
+}
+
+@derive(Copy)
+pub struct Texture { priv image: ui.ImageId, priv version: u64, priv start: u64, priv frame: u64 }
+
+pub struct Decode { priv key: str, priv version: u64, priv bytes: Vec<u8>, priv scale: f64 }
+pub struct Decoded { priv key: str, priv loaded: Loaded }
+
+pub fn decode(move job: Decode) -> Decoded {
+    let picture = data.images.decode(job.bytes, job.scale)
+    let side: Side = if picture is .Some(p) {
+        .Ready { size: (p.size.0.to_f32(), p.size.1.to_f32()), bytes: job.bytes.len(), text_lost: p.text_lost }
+    } else { .NotPicture }
+    Decoded { key: job.key, loaded: Loaded { side, picture, version: job.version } }
+}
+
+pub fn worker(input: std.sync.Channel<Decode>, output: std.sync.Channel<Decoded>) needs { ask.Wake } {
+    while (try input.recv()) is .Ok(job) {
+        if output.send(decode(move job)).is_err() { return }
+        ask.Wake.notify()
+    }
+}
+
+pub struct Decoder {
+    priv input: std.sync.Channel<Decode>
+    priv output: std.sync.Channel<Decoded>
+}
+
+pub fn Decoder.new() -> Decoder {
+    Decoder { input: std.sync.Channel.unbounded<Decode>(), output: std.sync.Channel.unbounded<Decoded>() }
+}
+
+pub fn Decoder.serve(d: Decoder) needs { ask.Wake } { worker(d.input,d.output) }
+pub fn Decoder.close(d: Decoder) { d.input.close() }
+pub fn Decoder.release(move d: Decoder) { d.input.release(); d.output.release() }
+
+pub fn Decoder.present(d: Decoder, mut app: mrow.App, mut runner: ui.app.Runner<u64,mrow.Msg>) -> bool needs { ui.WindowHost } {
+    let scale: f64 = 1.0
+    for seat in app.seats {
+        if runner.window(seat.id) is .Some(info) { scale = std.num.max(scale,info.scale.to_f64()) }
+    }
+    let changed = app.images.poll(d.input,d.output,scale)
+    app.images.finish()
+    for key in app.images.textures.keys() {
+        if !runner.is_open(key.0) { let _ = app.images.textures.remove(key) }
+    }
+    if app.images.shown.is_empty() && app.images.textures.is_empty() { return changed }
+    for i in 0..app.seats.len() {
+        let id = app.seats[i].id
+        let .Some(ix) = runner.find_slot(id) else { continue }
+        let .Some(slot) = runner.take_slot(ix) else { continue }
+        if upload(mut app,id,mut slot.sh) { changed = true }
+        runner.restore_slot(ix,move slot)
+    }
+    changed
+}
+
+priv layer Offline: ask.Wake { fn notify() {} }
+
+pub fn capture(mut app: mrow.App, id: u64, mut sh: ui.Window, scale: f64) -> bool needs { ui.WindowHost, std.tasks.Tasks } {
+    if !app.images.reads.is_empty() && !app.images.visible.is_empty() {
+        let d = Decoder.new()
+        provide { Offline } {
+            scope {
+                let handle = fork { d.serve() }
+                let _ = app.images.poll(d.input,d.output,scale)
+                d.close()
+                handle.join_ok()
+            }
+        }
+        let _ = app.images.poll(d.input,d.output,scale)
+        d.release()
+    }
+    app.images.finish()
+    upload(mut app,id,mut sh)
+}
+
+pub fn State.land(mut s: State, move result: Decoded) -> bool {
+    if s.decoding.lookup(result.key) != .Some(result.loaded.version) { return false }
+    let _ = s.decoding.remove(result.key)
+    s.loaded.insert(result.key, result.loaded)
+    true
+}
+
+pub fn State.begin(mut s: State) {
+    s.in_window(mrow.MAIN)
+    s.turn += 1
+    s.visible.clear()
+    s.shown.clear()
+}
+
+pub fn State.in_window(mut s: State, window: u64) { s.window = window }
+
+pub fn State.asked(s: State, source: data.images.Source) -> bool {
+    let key = source.key()
+    s.pending.contains(key) || s.held.contains(key) || s.reads.contains(key) || s.decoding.contains(key) || s.loaded.contains(key)
+}
+
+pub fn peek(app: mrow.App, source: data.images.Source) -> Side {
+    let s: view State = app.images
+    let key = source.key()
+    if s.loaded.get_view(key) is .Some(l) { return l.side.clone() }
+    if s.reads.get_view(key) is .Some(read) {
+        return match read { .TooLarge => .TooLarge, .Failed(e) => .Failed(e.clone()), .Bytes(_) => .Loading }
+    }
+    if s.offline && !s.asked(source) { .Offline } else { .Loading }
+}
+
+pub fn side(mut app: mrow.App, source: data.images.Source) -> Side {
+    let key = source.key()
+    let _ = app.images.visible.insert(key.clone())
+    let _ = app.images.shown.insert((app.images.window,key.clone()))
+    if !app.images.offline && !app.images.asked(source) {
+        app.images.serial += 1
+        let ticket = "read:${app.images.serial}"
+        app.images.pending.insert(key, ticket.clone())
+        app.store.jobs.push(.Picture { key: ticket, source: source.clone() })
+    }
+    peek(app, source)
+}
+
+pub fn want(mut app: mrow.App, src: str, base: Option<str>) {
+    if data.images.Source.resolve(src, base) is .Some(source) { let _ = side(mut app, source) }
+}
+
+pub fn retry(mut app: mrow.App, source: data.images.Source) {
+    let key = source.key()
+    let _ = app.images.loaded.remove(key)
+    let _ = app.images.pending.remove(key)
+    let _ = app.images.decoding.remove(key)
+    let _ = app.images.reads.remove(key)
+    let _ = app.images.held.remove(key)
+}
+
+pub fn State.take_jobs(mut s: State, scale: f64) -> Vec<Decode> {
+    let jobs: Vec<Decode> = []
+    for key in s.visible.items_view() {
+        let ticket = s.pending.lookup(key) ?? key.clone()
+        let .Some(read) = s.reads.remove(ticket) else { continue }
+        let _ = s.pending.remove(key)
+        match move read {
+            .TooLarge => s.loaded.insert(key.clone(), Loaded { side: .TooLarge })
+            .Failed(e) => s.loaded.insert(key.clone(), Loaded { side: .Failed(e) })
+            .Bytes(bytes) => {
+                s.serial += 1
+                s.decoding.insert(key.clone(), s.serial)
+                jobs.push(Decode { key: key.clone(), version: s.serial, bytes, scale })
+            }
+        }
+    }
+    jobs
+}
+
+pub fn State.poll(mut s: State, input: std.sync.Channel<Decode>, output: std.sync.Channel<Decoded>, scale: f64) -> bool {
+    let changed = false
+    while output.try_recv() is .Ok(result) { if s.land(move result) { changed = true } }
+    let before = s.loaded.len()
+    for job in move s.take_jobs(scale) {
+        if input.send(move job).is_err() { break }
+    }
+    changed || s.loaded.len() != before
+}
+
+pub fn ready_source(app: mrow.App, source: data.images.Source, window: u64 = 0) -> Option<ui.ImageId> {
+    let key = source.key()
+    let t = app.images.textures.lookup((window, key.clone()))?
+    let l = app.images.loaded.get_view(key)?
+    if t.version == l.version && !t.image.is_none() { .Some(t.image) } else { .None }
+}
+
+pub fn ready(app: mrow.App, src: str, base: Option<str>, window: u64 = 0) -> Option<ui.ImageId> {
+    ready_source(app, data.images.Source.resolve(src, base)?, window)
+}
+
+pub fn lost_source(app: mrow.App, source: data.images.Source) -> bool {
+    !(peek(app, source) is .Loading | .Ready { .. })
+}
+
+pub fn lost(app: mrow.App, src: str, base: Option<str>) -> bool {
+    if data.images.Source.resolve(src, base) is .Some(source) { lost_source(app, source) } else { true }
+}
+
+priv fn due(motion: Option<data.images.Motion>, start: u64, now: u64) -> (u64, Option<u64>) {
+    let .Some(m) = motion else { return (0,.None) }
+    let elapsed = std.num.max(start,now)-start
+    let d = m.due(elapsed.to_f64()/1.0e9)
+    let .Some(next) = d.next else { return (d.frame,.None) }
+    (d.frame,.Some(std.num.max(now+1,start+(next*1.0e9).ceil().to_u64())))
+}
+
+pub fn broken(app: mrow.App, window: u64) -> Option<ui.ImageId> {
+    let t = app.images.textures.lookup((window, BROKEN_KEY.clone()))?
+    if t.image.is_none() { .None } else { .Some(t.image) }
+}
+
+pub fn upload(mut app: mrow.App, window: u64, mut sh: ui.Window) -> bool needs { ui.WindowHost } {
+    let changed = false
+    let wake = std.u64.MAX
+    for k in app.images.textures.keys() {
+        if k.0 == window && k.1 != BROKEN_KEY && (!app.images.shown.contains(k) || !app.images.loaded.contains(k.1)) {
+            if app.images.textures.remove(k) is .Some(t) { sh.release_image(t.image) }
+        }
+    }
+    let spare = (window, BROKEN_KEY.clone())
+    if !app.images.textures.contains(spare) {
+        let image = sh.upload_image(broken_pixels(), 16, 16)
+        app.images.textures.insert(spare, Texture { image, version: 0, start: app.now, frame: 0 })
+        changed = true
+    }
+    for k in app.images.shown.items_view() {
+        if k.0 != window { continue }
+        let .Some(l) = app.images.loaded.get_view(k.1) else { continue }
+        let .Some(p) = l.picture else { continue }
+        let old = app.images.textures.lookup(k)
+        let start = if old is .Some(t) && t.version == l.version { t.start } else { app.now }
+        let (frame,next) = due(p.motion,start,app.now)
+        if next is .Some(at) { wake = std.num.min(wake,at) }
+        if old is .Some(t) && t.version == l.version && t.frame == frame { continue }
+        let id = if old is .Some(prev) { prev.image } else { ui.ImageId.none() }
+        let image = sh.replace_image(id, p.frame(frame), p.w.to_u64(), p.h.to_u64())
+        app.images.textures.insert(k.clone(), Texture { image, version: l.version, start, frame })
+        changed = true
+    }
+    if wake != std.u64.MAX { app.wake_at(wake) }
+    changed
+}
+
+const KEPT_BYTES: u64 = 200_000_000
+const ONION_KEYS: str = "onion|"
+
+pub fn State.finish(mut s: State) {
+    for key in s.pending.keys() {
+        if !s.visible.contains(key) && s.pending.lookup(key) is .Some(ticket) && s.reads.contains(ticket) {
+            let _ = s.pending.remove(key)
+            let _ = s.reads.remove(ticket)
+        }
+    }
+    s.trim(KEPT_BYTES)
+    for ticket in s.reads.keys() {
+        if !ticket.starts_with("read:") { continue }
+        let live = for key in s.pending.keys() { if s.pending.lookup(key) == .Some(ticket.clone()) { break true } } else { false }
+        if !live { let _ = s.reads.remove(ticket) }
+    }
+}
+
+fn State.trim(mut s: State, most: u64) {
+    let held: u64 = 0
+    let unseen: Vec<(u64, str, u64)> = []
+    for key in s.loaded.keys() {
+        let .Some(l) = s.loaded.get_view(key) else { continue }
+        let .Some(p) = l.picture else { continue }
+        let size = p.memory()
+        if s.visible.contains(key) { s.seen.insert(key.clone(), s.turn) }
+        else if key.starts_with(ONION_KEYS) { let _ = s.loaded.remove(key); let _ = s.seen.remove(key); continue }
+        else { unseen.push((s.seen.lookup(key) ?? 0, key.clone(), size)) }
+        held += size
+    }
+    if s.offline || held <= most { return }
+    unseen.sort_by_key({ u => u.0 })
+    for (_, key, size) in unseen {
+        if held <= most { break }
+        let _ = s.loaded.remove(key)
+        let _ = s.seen.remove(key)
+        held -= size
+    }
+}
+
+pub fn checks(dark: bool) -> Vec<u8> {
+    let a: Vec<u8> = if dark { [43,43,46,255] } else { [255,255,255,255] }
+    let b: Vec<u8> = if dark { [58,58,62,255] } else { [227,227,230,255] }
+    let pixels: Vec<u8> = []
+    for cell in [a.clone(), b.clone(), b, a] { for c in cell { pixels.push(c) } }
+    pixels
+}
+
+@derive(Copy)
+pub enum Msg { Retry(u64) }
+
+pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    match m {
+        .Retry(id) => if app.images.sources.lookup(id) is .Some(src) { retry(mut app, src) }
+    }
+}
+
+priv const BROKEN_KEY: str = "broken"
+
+priv const BROKEN: [str; 16] = [
+    "a3a3a3ffa3a3a3ffa3a3a3ffa3a3a3ffa3a3a3ffa3a3a3ffa3a3a3ffa3a3a3ffa3a3a3ffa3a3a3ffa3a3a3ff9b9b9b7516161605000000000000000000000000",
+    "a2a2a3ffe3e7ecfff1f6fefff1f6fefff1f6fefff1f6fefff1f6fefff1f6fefff1f6fefff1f6fdffb2b4b6ff9c9c9dff9e9e9e93000000050000000000000000",
+    "a1a1a2ffd7deebffdde8fbffdae6fbffdae6fbffdae6fbffdae6fbffdae6fbffdae6fbffdee9faffadb0b5ffd1d1d1ffd5d5d6ff9e9e9fb20000000800000000",
+    "a0a0a0ffd0dbebffd2e1faffcedef9ffe3ecfbfffffffffff5f8fdffcedef9ffcedef9ffd6e2f8ffaaaeb4ffd1d1d1ffffffffffe1e1e1ff9f9f9fd10000000a",
+    "9e9e9fffcfdaebffd1e0f9ffe9f0fbfffffffffffffffffffffffffffbfcfeffd0dff8ffd5e1f8ffa6aab1ff919191ff919191ff919191ff939393ff9e9e9fff",
+    "9d9d9effcfd9ebfff3f7fefffffffffffffffffffffffffffffffffffbfcfeffceddf7ffcddbf3ffdde7f8ffeaf0fbffeef3fcffeff4fcffe2e6ecff9d9d9eff",
+    "9b9b9cffcfd8eaffcedef7ffc9daf5ffc9daf5ffc9daf5ffc9daf5ffc9daf5ffc9daf5ffcbdbf5ffd0def6ffd3e1f7ffd5e2f7ffd9e5f8ffd5dceaff9b9b9cff",
+    "9a9a9bffcdd7e9ffcbdcf6ffc6d8f4ffc6d8f4ffc6d8f4ffc6d8f4ffc6d8f4ffc6d8f4ffc6d8f4ffc6d8f4ffc6d8f4ffc6d8f4ffcbdcf6ffcdd7e9ff9a9a9bff",
+    "989899ffccd7e9ffcadbf5ffc5d6f3ffc5d6f3ffc5d6f3ffc5d6f3ffc5d6f3ffc5d6f3ffc5d6f3ffc5d6f3ffc5d6f3ffc5d6f3ffcadbf5ffd8e5fbcf00000000",
+    "969697ffcbd6e9ffc9d9f5ffc3d4f3ffc3d4f3ffc2d4f2ffbed2ebffb1ced4ffb3ced8ffc0d3eeffc3d4f3ffc3d4f3ffc3d4f3ffc3d3f3af0000000000000000",
+    "959596ffcad6e8ffc7d7f3ffc0d1f0ffb1ccd7ff88bc8fff56a938ff58ae39ff58ae39ff69b257ff9cc4b2ffb9cee5ffc1d1f18f000000000000000000000000",
+    "939394ffc9d4e8ffc5d6f3ffa4c7c3ff78b873ff58ae39ff58ae39ff58ae39ff58ae39ff58ae39ff5bae3fff5bae406f00000000000000009393932f939394ff",
+    "929293ffc9d4e8ffaececaff76b76fff58ae39ff58ae39ff58ae39ff58ae39ff58ae39ff58ae39ff57ae364f0000000000000000d5e5fc4fc9d4e8ff929293ff",
+    "909092ffbcced6ff7fbe78ff5bae3eff58ae39ff58ae39ff58ae39ff58ae39ff58ae39ff57ae372f00000000000000006eb3626f8dc292ffc7d3e6ff909092ff",
+    "8f8f90ff80b577ff63b34aff58ae39ff58ae39ff58ae39ff58ae39ff57ae38ef59ac370f000000000000000058ad3a8f58ae39ff68b552ff8dbb8cff8d908eff",
+    "868687ff838384ff838384ff838384ff838384ff838384ff828284cf000000000000000000000000838383af838384ff838384ff838384ff848485ff8a8b8bff"
+]
+
+fn broken_pixels() -> Vec<u8> {
+    let out: Vec<u8> = []
+    for row in BROKEN {
+        for i in 0..row.len() / 2 { out.push(nibble(row.byte(2 * i)) * 16 + nibble(row.byte(2 * i + 1))) }
+    }
+    out
+}
+
+priv fn nibble(b: u8) -> u8 { if b <= '9' { b - '0' } else { b - 'a' + 10 } }

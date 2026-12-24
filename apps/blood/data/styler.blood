@@ -1,0 +1,120 @@
+namespace data.styler
+
+pub struct LineStyle { pub tokens: Vec<Token> = [], pub marks: Vec<data.Range> = [] }
+
+priv fn side(lines: [data.DiffLine], lex: str -> Vec<Token>, old: bool, mut out: [LineStyle]) {
+    let text = ""
+    let starts: Vec<(u64,u64)> = []
+    for i in 0..lines.len() {
+        let k = lines[i].kind
+        if k is .Note | .Hunk || (k is .Added && old) || (k is .Removed && !old) { continue }
+        if !old || k is .Removed { starts.push((i,text.len())) }
+        text.push(lines[i].text)
+        text.push("\n")
+    }
+    if starts.is_empty() { return }
+    let tokens = lex(text)
+    let cursor: u64 = 0
+    for row in starts {
+        let at = row.1
+        let last = at+lines[row.0].text.len()
+        while cursor < tokens.len() && tokens[cursor].end <= at { cursor += 1 }
+        let j = cursor
+        while j < tokens.len() && tokens[j].start < last {
+            let tok = tokens[j]
+            let start = std.num.max(at,tok.start)-at
+            let end = std.num.min(last,tok.end)-at
+            if start < end { out[row.0].tokens.push(Token { start,end,kind:tok.kind }) }
+            j += 1
+        }
+    }
+}
+
+priv fn group(lines: [data.DiffLine], at: u64) -> (u64,u64) {
+    let mid = at
+    while mid < lines.len() && lines[mid].kind is .Removed { mid += 1 }
+    let end = mid
+    while end < lines.len() && lines[end].kind is .Added { end += 1 }
+    (mid,end)
+}
+
+pub fn word_marks(lines: [data.DiffLine]) -> Vec<LineStyle> {
+    let out = Vec.filled(lines.len(),LineStyle {})
+    let i: u64 = 0
+    while i < lines.len() {
+        if !(lines[i].kind is .Removed) { i += 1
+                                         continue }
+        let (mid,end) = group(lines,i)
+        for j in 0..std.num.min(mid-i,end-mid) {
+            if data.words.changed_ranges(lines[i+j].text,lines[mid+j].text) is .Some(c) {
+                out[i+j].marks = c.removed.clone()
+                out[mid+j].marks = c.inserted.clone()
+            }
+        }
+        i = end
+    }
+    out
+}
+
+pub fn style_file(file: data.FileDiff) -> Vec<LineStyle> {
+    styles(file.lines,lang_for_path(file.new_path) ?? "")
+}
+
+pub fn styles(lines: [data.DiffLine], lang: str) -> Vec<LineStyle> {
+    if lang.is_empty() { return word_marks(lines) }
+    let lexer = highlights.Lexer.new()
+    styles_with(lines, |text| highlight_with(mut lexer,lang,text))
+}
+
+pub fn styles_with(lines: [data.DiffLine], lex: str -> Vec<Token>) -> Vec<LineStyle> {
+    let out = word_marks(lines)
+    let start: u64 = 0
+    for i in 0..=lines.len() {
+        if i == lines.len() || lines[i].kind is .Hunk {
+            if i > start {
+                side(lines[start..i],lex,false,mut out.slice_mut(start,i))
+                side(lines[start..i],lex,true,mut out.slice_mut(start,i))
+            }
+            start = i+1
+        }
+    }
+    out
+}
+
+pub fn items(file: data.FileDiff, mode: data.DiffMode) -> Vec<data.diff.Item> {
+    if mode is .Inline { return layout(file.lines,mode,word_marks(file.lines)) }
+    layout(file.lines,mode,[])
+}
+
+pub fn layout(lines: [data.DiffLine], mode: data.DiffMode, styled: [LineStyle]) -> Vec<data.diff.Item> {
+    let out: Vec<data.diff.Item> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        if mode is .Unified || !(lines[i].kind is .Removed | .Added) {
+            out.push(.Line(i))
+            i += 1
+            continue
+        }
+        let (mid,end) = group(lines,i)
+        let n = mid-i
+        let m = end-mid
+        if mode is .Split {
+            for j in 0..std.num.max(n,m) {
+                out.push(.Pair(if j < n { .Some(i+j) } else { .None }, if j < m { .Some(mid+j) } else { .None }))
+            }
+        } else {
+            let merged = Vec.filled(std.num.min(n,m),false)
+            for j in 0..n {
+                if j < m && mid+j < styled.len() && (!styled[i+j].marks.is_empty() || !styled[mid+j].marks.is_empty()) {
+                    merged[j] = true
+                } else { out.push(.Line(i+j)) }
+            }
+            for j in 0..m {
+                if j < n && merged[j] { out.push(.Merged { old:i+j,new:mid+j }) }
+                else { out.push(.Line(mid+j)) }
+            }
+        }
+        i = end
+    }
+    out
+}

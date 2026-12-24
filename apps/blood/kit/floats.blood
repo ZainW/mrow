@@ -1,0 +1,567 @@
+namespace kit
+
+@derive(Copy, Eq)
+pub enum Side { Below, Above, Right, Left }
+
+@derive(Copy, Eq)
+pub enum Align { Start, Center, End }
+
+@derive(Copy)
+pub struct Spot {
+    pub anchor: ui.Rect
+    pub side: kit.Side = kit.Side.Below
+    pub align: kit.Align = kit.Align.Start
+    pub gap: f32 = 4.0
+    pub margin: f32 = 8.0
+}
+
+@derive(Copy)
+pub struct Placed {
+    pub x: f32
+    pub y: f32
+    pub above: bool = false
+    pub room: f32
+    pub side: kit.Side
+}
+
+fn clamp(x: f32, lo: f32, hi: f32) -> f32 { if hi < lo { lo } else { std.num.min<f32>(std.num.max<f32>(x, lo), hi) } }
+
+pub fn Spot.place(s: kit.Spot, vp: ui.Size, w: f32, h: f32) -> kit.Placed {
+    let a = s.anchor
+    let m = s.margin
+    if s.side == kit.Side.Below || s.side == kit.Side.Above {
+        let want = match s.align {
+            .Start => a.x
+            .Center => a.x + (a.w - w) / 2.0
+            .End => a.x + a.w - w
+        }
+        let x = clamp(want, m, vp.w - m - w)
+        let below = vp.h - m - (a.y + a.h + s.gap)
+        let over = a.y - s.gap - m
+        let up = if s.side == kit.Side.Above { !(over < h && below > over) } else { below < h && over > below }
+        if up { kit.Placed { x, y: a.y - s.gap, above: true, room: std.num.max<f32>(over, 0.0), side: kit.Side.Above } }
+        else { kit.Placed { x, y: a.y + a.h + s.gap, room: std.num.max<f32>(below, 0.0), side: kit.Side.Below } }
+    } else {
+        let right = vp.w - m - (a.x + a.w + s.gap)
+        let left = a.x - s.gap - m
+        let to_left = if s.side == kit.Side.Left { !(left < w && right > left) } else { right < w && left > right }
+        let x = if to_left { a.x - s.gap - w } else { a.x + a.w + s.gap }
+        let want = match s.align {
+            .Start => a.y
+            .Center => a.y + (a.h - h) / 2.0
+            .End => a.y + a.h - h
+        }
+        let y = clamp(want, m, vp.h - m - h)
+        kit.Placed { x: clamp(x, m, vp.w - m - w), y, room: std.num.max<f32>(vp.h - m - y, 0.0), side: if to_left { kit.Side.Left } else { kit.Side.Right } }
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Raise { Tip, Panel, Sheet }
+
+pub fn surface(p: kit.Pal, raise: kit.Raise) -> ui.Style {
+    let (radius, blur, dy, shade): (f32, f32, f32, f32) = match raise {
+        .Tip => (RADIUS_SM, 8.0, 4.0, if p.dark { 0.30 } else { 0.12 })
+        .Panel => (RADIUS_LG, 28.0, 8.0, if p.dark { 0.45 } else { 0.14 })
+        .Sheet => (RADIUS_XL, 40.0, 12.0, if p.dark { 0.50 } else { 0.18 })
+    }
+    ui.Style {
+        overlay: true, blocks_input: true
+        bg: .Some(p.elevated), border_w: 1.0, border: .Some(over(p.line, p.elevated)), radius
+        shadow_blur: blur, shadow_dy: dy, shadow_alpha: shade
+    }
+}
+
+fn nothing_up<Msg>(mut v: ui.View<Msg>, key: str) {
+    v.col(key, ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { _ => () }
+}
+
+pub fn origin(side: kit.Side, align: kit.Align) -> (f32, f32) {
+    let along: f32 = match align { .Start => 0.0, .Center => 0.5, .End => 1.0 }
+    match side {
+        .Below => (along, 0.0)
+        .Above => (along, 1.0)
+        .Right => (0.0, along)
+        .Left => (1.0, along)
+    }
+}
+
+priv fn grow(side: kit.Side, align: kit.Align) -> ui.Transform {
+    let (x, y) = origin(side, align)
+    ui.Transform { x, y, scale: 0.96, opacity: 0.0 }
+}
+
+priv fn sheet_motion(scale: f32) -> ui.Presence {
+    ui.Presence { from: ui.Transform { scale, opacity: 0.0 }, enter: .Spring(0.25), exit: .Spring(0.18) }
+}
+
+@inline
+fn stand<Msg>(mut v: ui.View<Msg>, key: str, at: kit.Placed, layered: bool, body: |mut ui.View<Msg>| -> ()) {
+    let vp = v.vp()
+    let st = if layered { v.style(ui.Style { overlay: true, blocks_input: false }) } else { ui.StyleId.none() }
+    let pad = if at.above { ui.Insets { left: at.x, bottom: std.num.max<f32>(vp.h - at.y, 0.0) } } else { ui.Insets { left: at.x, top: at.y } }
+    v.col(key, ui.Box { w: .Fill, h: .Fill, style: st, pad, justify: if at.above { .End } else { .Start } }) { mut v => body(mut v) }
+}
+
+@inline
+fn modal<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, tint: ui.Color, close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, close.clone())
+        if tint.a > 0.0 {
+            let scrim = v.style(ui.Style { bg: .Some(tint) })
+            v.stack("scrim", ui.Box { w: .Fill, h: .Fill, style: scrim }) { mut v =>
+                v.presence(sheet_motion(1.0))
+                v.decorative()
+            }
+        }
+        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        v.rect("outside", ui.Box { w: .Fill, h: .Fill, style: clear })
+        v.on_click(close.clone())
+        v.decorative()
+        body(mut v)
+    }
+}
+
+fn closed_id<Msg>(v: ui.View<Msg>) -> ui.Id {
+    if v.last_closed == ui.NO_NODE || v.last_closed.to_u64() >= v.decl.len() { return ui.NO_KEY }
+    v.decl.id[v.last_closed.to_u64()]
+}
+
+pub fn opens<Msg>(mut v: ui.View<Msg>, open: |ui.Rect| -> Msg) {
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button, clicks: _ } => if button is .Left { ui.Reply.Send(open(e.rect)) } else { ui.Reply.Pass }
+            .Key { key, repeat } => if !repeat && (key is .Enter || key is .Space) && !e.mods.cmd && !e.mods.ctrl && !e.mods.opt { ui.Reply.Send(open(e.rect)) } else { ui.Reply.Pass }
+            _ => ui.Reply.Pass
+        }
+    }
+}
+
+/// A right press on the node just closed sends `open` with where the pointer is. It is that node's
+/// only handler: a pointer going over it and a wheel are never asked of it.
+pub fn opens_at_pointer<Msg>(mut v: ui.View<Msg>, open: |ui.Rect| -> Msg) {
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button, clicks: _ } => if button is .Right { ui.Reply.Send(open(ui.Rect.new(e.rect.x + e.x, e.rect.y + e.y, 0.0, 0.0))) } else { ui.Reply.Pass }
+            _ => ui.Reply.Pass
+        }
+    }
+    v.passes_hover()
+    v.passes_wheel()
+}
+
+@derive(Copy)
+pub struct Panel {
+    pub open: bool = false
+    pub anchor: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+
+pub struct PanelLook {
+    pub label: str
+    pub width: f32 = 320.0
+    pub max_h: f32 = 0.0
+    pub min_h: f32 = 120.0
+    pub side: kit.Side = kit.Side.Below
+    pub align: kit.Align = kit.Align.Start
+    pub gap: f32 = 6.0
+    pub pad: f32 = 0.0
+    pub still: bool = false
+}
+
+@inline
+pub fn panel<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, s: kit.Panel, look: kit.PanelLook, close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    if !s.open { return }
+    let vp = v.vp()
+    let w = std.num.min<f32>(look.width, std.num.max<f32>(vp.w - 16.0, 1.0))
+    let at = kit.Spot { anchor: s.anchor, side: look.side, align: look.align, gap: look.gap }.place(vp, w, look.min_h)
+    let most = if look.max_h > 0.0 { std.num.min<f32>(look.max_h, at.room) } else { at.room }
+    kit.modal(mut v, key, ui.Color.clear(), close) { mut v =>
+        kit.stand(mut v, "at", at, false) { mut v =>
+            let st = v.style(ui.Style { clip_children: true, ..kit.surface(p, kit.Raise.Panel) })
+            v.col("panel", ui.Box { w: .Fixed(w), h: .Hug, max_h: most, style: st, pad: ui.Insets.all(look.pad) }) { mut v =>
+                if !look.still {
+                    v.presence(ui.Presence { from: grow(look.side, look.align), enter: .Spring(0.20), exit: .Spring(0.15) })
+                }
+                v.describe_dialog()
+                v.name(look.label)
+                body(mut v)
+            }
+        }
+    }
+}
+
+@inline
+pub fn sheet<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, title: str, width: f32, height: f32, close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    kit.sheet_in(mut v, p, key, title, width, height, 16.0, close) { mut v => body(mut v) }
+}
+
+@inline
+pub fn sheet_edge<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, title: str, width: f32, height: f32, close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    kit.sheet_in(mut v, p, key, title, width, height, 0.0, close) { mut v => body(mut v) }
+}
+
+@inline
+fn sheet_in<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, title: str, width: f32, height: f32, pad: f32, close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let vp = v.vp()
+    let w = std.num.min<f32>(width, std.num.max<f32>(vp.w - 32.0, 1.0))
+    let most = std.num.max<f32>(vp.h - 32.0, 1.0)
+    let tall: ui.Sizing = if height > 0.0 { .Fixed(std.num.min<f32>(height, most)) } else { .Hug }
+    kit.modal(mut v, key, p.scrim(), close) { mut v =>
+        v.col("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.presence(sheet_motion(0.96))
+            let st = v.style(ui.Style { clip_children: true, ..kit.surface(p, kit.Raise.Sheet) })
+            v.col("sheet", ui.Box { w: .Fixed(w), h: tall, max_h: most, style: st, pad: ui.Insets.all(pad) }) { mut v =>
+                v.describe_dialog()
+                v.name(title)
+                body(mut v)
+            }
+        }
+    }
+}
+
+const TIP_DELAY_NS: u64 = 600000000u64
+const TIP_WARM_NS: u64 = 300000000u64
+
+pub struct Tips {
+    pub target: u64 = 0
+    pub anchor: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    pub text: str = ""
+    pub keys: Vec<str> = []
+    pub more: Vec<(str, Vec<str>)> = []
+    pub at_once: bool = false
+    pub by_focus: bool = false
+    pub quiet: bool = false
+    hidden_ns: u64 = 0
+}
+
+pub enum TipAct {
+    Show { id: u64, anchor: ui.Rect, text: str, keys: Vec<str>, at_ns: u64, focus: bool }
+    Hide { id: u64, at_ns: u64 }
+}
+
+pub fn Tips.apply(mut t: kit.Tips, move act: kit.TipAct) {
+    match move act {
+        .Show { id, anchor, text, keys, at_ns, focus } => {
+            // A tip opens at once within 300 ms of another hiding, and on keyboard focus.
+            t.at_once = focus || (t.hidden_ns > 0 && at_ns >= t.hidden_ns && at_ns - t.hidden_ns < TIP_WARM_NS) || (t.target != 0 && t.target != id && !t.quiet)
+            t.target = id
+            t.anchor = anchor
+            t.more = []
+            let first = true
+            for line in text.split("\n") {
+                if first { t.text = line.clone(); first = false } else { t.more.push((line.clone(), [])) }
+            }
+            t.keys = move keys
+            t.by_focus = focus
+            t.quiet = false
+        }
+        .Hide { id, at_ns } => {
+            if t.target == id {
+                if !t.quiet { t.hidden_ns = at_ns }
+                t.target = 0
+                t.quiet = false
+            }
+        }
+    }
+}
+
+pub fn Tips.row(mut t: kit.Tips, move text: str, move keys: Vec<str>) { t.more.push((move text, move keys)) }
+
+pub fn Tips.dismiss(mut t: kit.Tips) {
+    if t.target != 0 { t.quiet = true }
+}
+
+pub fn Tips.dismiss_on_press(mut t: kit.Tips) -> bool {
+    if t.target == 0 || t.quiet { return false }
+    t.dismiss()
+    true
+}
+
+pub fn tip_target<Msg>(mut v: ui.View<Msg>, key: str, enabled: bool, draw: |mut ui.View<Msg>| -> ()) {
+    if enabled { draw(mut v) }
+    else { v.row("$key-tip", ui.Box { w: .Hug, h: .Hug }) { mut v => draw(mut v) } }
+}
+
+priv fn tip_shortcut<Msg>(mut v: ui.View<Msg>, keys: [str]) {
+    if keys.is_empty() { return }
+    let mac = std.os.macos() || keys[0] == "⌘" || keys[0] == "⇧" || keys[0] == "⌥" || keys[0] == "⌃"
+    v.closed_shortcut(std.text.join(caps_of(keys), if mac { "" } else { "+" }))
+}
+
+pub fn tip<Msg>(mut v: ui.View<Msg>, t: kit.Tips, text: str, keys: [str], wrap: |move kit.TipAct| -> Msg) {
+    let id = closed_id(v).bits
+    if !keys.is_empty() { described(mut v, text, keys) }
+    v.on_input { move e => if t.heard(id, e, text, keys, true) is .Some(act) { ui.Reply.Send(wrap(move act)) } else { ui.Reply.Pass } }
+}
+
+pub fn Tips.heard(t: kit.Tips, id: u64, e: ui.InputEvent, text: str, keys: [str], keyboard: bool) -> Option<kit.TipAct> {
+    let mine = t.target == id
+    match e.kind {
+        .Move if !mine => .Some(kit.TipAct.Show { id, anchor: e.rect, text: text.clone(), keys: caps_of(keys), at_ns: e.time_ns, focus: false })
+        .Focus if !mine && keyboard && !e.quiet => .Some(kit.TipAct.Show { id, anchor: e.rect, text: text.clone(), keys: caps_of(keys), at_ns: e.time_ns, focus: true })
+        .Leave if mine && !t.by_focus => .Some(kit.TipAct.Hide { id, at_ns: e.time_ns })
+        .Blur if mine && keyboard => .Some(kit.TipAct.Hide { id, at_ns: e.time_ns })
+        _ => .None
+    }
+}
+
+fn beyond(text: str, name: str) -> str {
+    let said = std.text.trim(text)
+    if name.is_empty() { return said.clone() }
+    if name.starts_with(said) { return "" }
+    if !said.starts_with(name) { return said.clone() }
+    let at = name.len()
+    while at < said.len() && (said.byte(at) == 32u8 || said.byte(at) == 46u8 || said.byte(at) == 44u8 || said.byte(at) == 58u8 || said.byte(at) == 59u8) { at += 1 }
+    said[at..].clone()
+}
+
+fn described<Msg>(mut v: ui.View<Msg>, text: str, keys: [str]) {
+    let node = v.last_closed
+    if node == ui.NO_NODE { return }
+    let name = ""
+    let had = ""
+    for m in v.decl.marks {
+        if m.node != node { continue }
+        if m.name is .Some((at, len)) { name = std.text.from_utf8_lossy(v.decl.bytes[at.to_u64()..(at + len).to_u64()]) }
+        if m.value_len > 0u32 { had = std.text.from_utf8_lossy(v.decl.bytes[m.value_at.to_u64()..(m.value_at + m.value_len).to_u64()]) }
+    }
+    if name.is_empty() { return }
+    tip_shortcut(mut v, keys)
+    let says = ""
+    for line in text.split("\n") {
+        let words = if says.is_empty() { beyond(line, name) } else { line.clone() }
+        if words.is_empty() || had.contains(words) { continue }
+        says = if says.is_empty() { move words } else { "$says. $words" }
+    }
+    if !says.is_empty() { v.describe_closed(if had.is_empty() { move says } else { "$says, $had" }) }
+}
+
+fn caps_of(keys: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in keys { out.push(k.clone()) }
+    move out
+}
+
+pub fn tips<Msg>(mut v: ui.View<Msg>, p: kit.Pal, t: kit.Tips) {
+    if t.target == 0 || t.quiet || (t.text.is_empty() && t.keys.len() == 0) { nothing_up(mut v, "kit-tip"); return }
+    let ty = kit.sans(12.0, kit.MEDIUM).lh_pt(16.0).tabular()
+    let none: Vec<kit.Span> = []
+    let first_caps = kit.keycaps_width(mut v, t.keys, true)
+    let first = kit.lay(mut v, t.text, none, ty, kit.Wrap { width: tip_room(first_caps) })
+    let across = tip_across(first.width, first_caps)
+    let tall = std.num.max<f32>(first.height(), 16.0)
+    let wrapped = first.lines > 1u32
+    let rows: Vec<kit.Laid> = []
+    for row in t.more {
+        let caps = kit.keycaps_width(mut v, row.1, true)
+        let l = kit.lay(mut v, row.0, none, ty, kit.Wrap { width: tip_room(caps) })
+        across = std.num.max<f32>(across, tip_across(l.width, caps))
+        tall += std.num.max<f32>(l.height(), 16.0) + TIP_GAP
+        wrapped = wrapped || l.lines > 1u32
+        rows.push(move l)
+    }
+    // Rune counts the space a wrapped line ends in.
+    let space = if wrapped { std.num.min<f32>(3.5, std.num.max<f32>(300.0 - across, 0.0)) } else { 0.0 }
+    let w = across + space + 16.0
+    let h = tall + 10.0
+    let at = tip_spot(t.anchor, v.vp(), w, h)
+    kit.stand(mut v, "kit-tip", at, true) { mut v =>
+        let look = kit.surface(p, kit.Raise.Tip)
+        let st = v.style(ui.Style { blocks_input: false, ..look })
+        v.col_ix(t.target, ui.Box { w: .Fixed(w), h: .Fixed(h), style: st, gap: TIP_GAP, pad: ui.Insets.xy(8.0, 5.0) }) { mut v =>
+            v.presence(ui.Presence { from: grow(at.side, .Center), enter: .EaseOut(0.12), exit: .EaseIn(0.08),
+                delay_ns: if t.at_once { 0 } else { TIP_DELAY_NS }, fade_when_reduced: false, crossfade: true })
+            v.decorative()
+            tip_line(mut v, p, "first", t.text, first, ty, t.keys)
+            for i in 0..rows.len() { tip_line(mut v, p, "more-$i", t.more[i].0, rows[i], ty, t.more[i].1) }
+        }
+    }
+}
+
+fn tip_spot(a: ui.Rect, vp: ui.Size, w: f32, h: f32) -> kit.Placed {
+    let x = clamp(a.x + (a.w - w) / 2.0, TIP_EDGE, vp.w - w - TIP_EDGE)
+    let under = a.y + a.h + 4.0
+    let over = a.y - 4.0 - h
+    let up = under + h > vp.h - TIP_EDGE && over >= TIP_EDGE
+    let y = clamp(if up { over } else { under }, TIP_EDGE, vp.h - h - TIP_EDGE)
+    kit.Placed { x, y, room: vp.h - TIP_EDGE - y, side: if up { kit.Side.Above } else { kit.Side.Below } }
+}
+
+const TIP_EDGE: f32 = 8.0
+const TIP_GAP: f32 = 6.0
+fn tip_room(caps: f32) -> f32 { std.num.max<f32>(300.0 - (if caps > 0.0 { caps + 6.0 } else { 0.0 }), 40.0) }
+fn tip_across(words: f32, caps: f32) -> f32 {
+    let w = std.f32.ceil(words)
+    w + (if caps > 0.0 { caps + (if w > 0.0 { 6.0 } else { 0.0 }) } else { 0.0 })
+}
+
+fn tip_line<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, text: str, l: kit.Laid, ty: kit.Type, keys: [str]) {
+    let none: Vec<kit.Span> = []
+    let text_w = std.f32.ceil(l.width)
+    v.row(key, ui.Box { h: .Fixed(std.num.max<f32>(l.height(), 16.0)), gap: 6.0, align: .Center }) { mut v =>
+        if text_w > 0.0 {
+            v.col("t", ui.Box { w: .Fixed(text_w), h: .Fixed(l.height()) }) { mut v =>
+                kit.paint_laid(mut v, text, none, ty, p.text, l, 0.0, 0.0, kit.Range {}, ui.Color.clear())
+            }
+        }
+        kit.keycaps_whole(mut v, p, "k", keys)
+    }
+}
+
+pub const HOVER_REST_NS: u64 = 300_000_000
+pub const HOVER_GRACE_NS: u64 = 200_000_000
+const HOVER_GAP: f32 = 6.0
+
+@derive(Copy, Eq)
+pub enum HoverPhase { Closed, Opening(u64), Open, Closing(u64) }
+
+@derive(Copy)
+pub struct Hover {
+    pub target: ui.Id = ui.NO_KEY
+    pub anchor: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    pub what: u64 = 0
+    pub phase: kit.HoverPhase = kit.HoverPhase.Closed
+    pub on_anchor: bool = false
+    pub on_card: bool = false
+    pub focused: bool = false
+    pub at_once: bool = false
+    fresh: bool = false
+    presses: u64 = 0
+    stirs: u64 = 0
+    held_at: Option<(f32, f32)> = .None
+    pub dismissed: ui.Id = ui.NO_KEY
+}
+
+@derive(Copy)
+pub enum HoverAct {
+    Enter { id: ui.Id, at: ui.Rect, at_ns: u64 }
+    Focus { id: ui.Id, at: ui.Rect }
+    Blur { id: ui.Id, at_ns: u64 }
+}
+
+pub fn Hover.shown(h: kit.Hover) -> bool { h.what != 0 && h.phase is .Open | .Closing(_) }
+pub fn Hover.idle(h: kit.Hover) -> bool { h.phase is .Closed }
+pub fn Hover.due(h: kit.Hover) -> u64 { match h.phase { .Opening(at) | .Closing(at) => at, _ => 0 } }
+
+fn Hover.aim(mut h: kit.Hover, id: ui.Id, at: ui.Rect, what: u64) {
+    if h.what != what { h.phase = .Closed; h.on_anchor = false; h.on_card = false; h.focused = false }
+    h.what = what
+    h.target = id
+    h.anchor = at
+    h.fresh = true
+}
+
+pub fn Hover.apply(mut h: kit.Hover, act: kit.HoverAct, what: u64) {
+    match act {
+        .Enter { id, at, at_ns } => {
+            h.aim(id, at, what)
+            if h.on_anchor { return }
+            h.on_anchor = true
+            let dragged = if h.held_at is .Some(p) { inside(at, p.0, p.1) } else { false }
+            h.held_at = .None
+            if dragged { return }
+            match h.phase {
+                .Closed => { h.phase = .Opening(at_ns + HOVER_REST_NS); h.at_once = false }
+                .Closing(_) => h.phase = .Open
+                _ => {}
+            }
+        }
+        .Focus { id, at } => {
+            h.aim(id, at, what)
+            h.focused = true
+            if !(h.phase is .Open | .Closing(_)) { h.at_once = true }
+            h.phase = .Open
+        }
+        .Blur { id, at_ns } => if h.target == id { h.focused = false; h.let_close(at_ns) }
+    }
+}
+
+pub fn Hover.leave(mut h: kit.Hover, now: u64) { h.on_anchor = false; h.let_close(now) }
+
+pub fn Hover.over_card(mut h: kit.Hover, on: bool, now: u64) {
+    h.on_card = on
+    if !on { h.let_close(now) } else if h.phase is .Closing(_) { h.phase = .Open }
+}
+
+fn Hover.let_close(mut h: kit.Hover, now: u64) {
+    if h.on_anchor || h.on_card || h.focused { return }
+    if h.phase is .Opening(_) { h.phase = .Closed }
+    else if h.phase is .Open { h.phase = .Closing(now + HOVER_GRACE_NS) }
+}
+
+pub fn Hover.dismiss(mut h: kit.Hover) -> bool {
+    let was = !h.idle()
+    if h.shown() { h.dismissed = hover_card_id(h) }
+    h.phase = .Closed
+    h.on_card = false
+    was
+}
+
+pub fn Hover.clear(mut h: kit.Hover) { h = kit.Hover { presses: h.presses, stirs: h.stirs, held_at: h.held_at } }
+
+pub fn Hover.tick(mut h: kit.Hover, now: u64) -> bool {
+    match h.phase {
+        .Opening(due) => if now >= due { h.phase = .Open; return true }
+        .Closing(due) => if now >= due { h.phase = .Closed; return true }
+        _ => {}
+    }
+    false
+}
+
+fn inside(r: ui.Rect, x: f32, y: f32) -> bool { r.x <= x && x < r.x + r.w && r.y <= y && y < r.y + r.h }
+
+pub fn Hover.look<Msg>(mut h: kit.Hover, w: ui.Scene<Msg>) -> bool {
+    h.dismissed = ui.NO_KEY
+    let (x, y) = (w.eph.pointer_x, w.eph.pointer_y)
+    let pressing = !w.eph.press.is_none() || w.eph.input_grip.is_some() || w.eph.drag.is_some()
+    if pressing { h.held_at = .Some((x, y)) }
+    else if h.held_at is .Some(p) && (p.0 != x || p.1 != y) { h.held_at = .None }
+    let before = h.phase
+    let showed = h.shown()
+    let on_card = showed && (if w.rect_of(hover_card_id(h)) is .Some(r) { inside(r, x, y) } else { false })
+    if h.what != 0 && !h.fresh && (w.eph.stirs != h.stirs || (w.eph.presses != h.presses && !on_card)) { let _ = h.dismiss() }
+    h.fresh = false
+    h.presses = w.eph.presses
+    h.stirs = w.eph.stirs
+    let moved = false
+    let here = w.rect_of(h.target)
+    if here is .Some(r) && r != h.anchor { h.anchor = r; moved = showed }
+    if h.on_anchor && !(if here is .Some(r) { inside(r, x, y) } else { false }) { h.leave(w.now_ns) }
+    if h.shown() && on_card != h.on_card { h.over_card(on_card, w.now_ns) }
+    moved || before != h.phase
+}
+
+pub fn hovers<Msg>(mut v: ui.View<Msg>, h: kit.Hover, what: u64, wrap: |kit.HoverAct| -> Msg) {
+    let id = closed_id(v)
+    let mine = h.target == id && h.what == what
+    let on = mine && h.on_anchor
+    let focused = mine && h.focused
+    v.on_input { move e =>
+        match e.kind {
+            .Move => if on { ui.Reply.Pass } else { ui.Reply.Send(wrap(kit.HoverAct.Enter { id, at: e.rect, at_ns: e.time_ns })) }
+            .Focus if !e.quiet => ui.Reply.Send(wrap(kit.HoverAct.Focus { id, at: e.rect }))
+            .Blur => if focused { ui.Reply.Send(wrap(kit.HoverAct.Blur { id, at_ns: e.time_ns })) } else { ui.Reply.Pass }
+            _ => ui.Reply.Pass
+        }
+    }
+}
+
+pub fn no_hover_card<Msg>(mut v: ui.View<Msg>) { nothing_up(mut v, "kit-hover-at") }
+
+pub fn hover_card_id(h: kit.Hover) -> ui.Id { ui.key("root").child("kit-hover-at").index(h.what) }
+
+@inline
+pub fn hover_card<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, h: kit.Hover, label: str, width: f32, height: f32, close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    if !h.shown() || h.target == ui.NO_KEY { return no_hover_card(mut v) }
+    let at = kit.Spot { anchor: h.anchor, side: kit.Side.Above, align: kit.Align.Start, gap: HOVER_GAP }.place(v.vp(), width, height)
+    kit.stand(mut v, "kit-hover-at", at, true) { mut v =>
+        v.key_first(.Escape, ui.Mods {}, close.clone())
+        let st = v.style(ui.Style { clip_children: true, ..kit.surface(p, kit.Raise.Panel) })
+        v.col_ix(h.what, ui.Box { w: .Fixed(width), h: .Fixed(height), style: st, pad: ui.Insets.all(4.0) }) { mut v =>
+            v.presence(ui.Presence { from: grow(.Above, .Start), enter: if h.at_once { .Instant } else { .Spring(0.30) }, exit: .Spring(0.24) })
+            v.name(label)
+            kit.tell(mut v, 0u8, "note")
+            body(mut v)
+        }
+    }
+}

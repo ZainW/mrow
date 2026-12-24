@@ -1,0 +1,7 @@
+Package {
+    name: "ask"
+    deps: [Dep { name: "data", caps: [.Fs, .Env, .Process, .Clock] }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+    ffi: .Some { value: Ffi { symbols: ["pidfd_open", "kqueue", "kevent64", "posix_spawn*", "pipe", "pipe2", "fcntl", "close", "read", "write",
+                         "waitpid", "waitid", "kill"] } }
+}

@@ -1,0 +1,302 @@
+namespace kit.tests
+
+fn word_of(text: str, at: u64) -> str {
+    let r = kit.pick_word(text, at)
+    text[r.from..r.to].clone()
+}
+
+test "a double press takes a word as Rune cuts them" {
+    assert word_of("review the push", 8) == "the"
+    assert word_of("foo.bar baz", 1) == "foo"
+    assert word_of("foo.bar baz", 3) == "."
+    assert word_of("foo.bar baz", 5) == "bar"
+    assert word_of("std::fmt", 4) == ":"
+    assert word_of("it can't be", 5) == "can't"
+    assert word_of("it can’t be", 5) == "can’t"
+    assert word_of("costs 1,000.50 now", 8) == "1,000.50"
+    assert word_of("costs 1,000. Now", 8) == "1,000"
+    assert word_of("snake_case_2 x", 7) == "snake_case_2"
+    assert word_of("a   b", 2) == "   "
+    assert word_of("wait... what", 5) == "."
+    assert word_of("héllo wörld", 9) == "wörld"
+    assert word_of("one two", 7) == "two"
+    assert word_of("one two\nthree", 7) == "two"
+    assert word_of("one two\nthree", 8) == "three"
+    assert kit.pick_word("", 0).is_empty()
+    assert kit.pick_word("a\n\nb", 2).is_empty()
+}
+
+test "a word is cut down to the one a dictionary finds in it" {
+    let text = "abc\u{65E5}\u{672C}\u{8A9E}\u{3092}\u{8A71}\u{3059} x"
+    let whole = kit.reach_at(text, 0, 5, .Word)
+    assert whole.from == 0 && whole.to == 21
+    let cuts: Vec<u64> = [3, 12, 18, 21]
+    assert kit.reach_between(whole, 1, cuts) == kit.Reach { text: 0, from: 0, to: 3 }
+    assert kit.reach_between(whole, 3, cuts) == kit.Reach { text: 0, from: 3, to: 12 }
+    assert kit.reach_between(whole, 11, cuts) == kit.Reach { text: 0, from: 3, to: 12 }
+    assert kit.reach_between(whole, 12, cuts) == kit.Reach { text: 0, from: 12, to: 18 }
+    assert kit.reach_between(whole, 20, cuts) == kit.Reach { text: 0, from: 18, to: 21 }
+    assert kit.reach_between(whole, 21, cuts) == kit.Reach { text: 0, from: 18, to: 21 }
+    assert kit.reach_between(whole, 5, []) == whole
+    let line = kit.reach_at(text, 0, 5, .Paragraph)
+    assert line.from == 0 && line.to == text.len()
+}
+
+test "a triple press takes the line and its end" {
+    let text = "one\ntwo three\nfour"
+    assert kit.pick_paragraph(text, 6) == kit.Range { from: 4, to: 14 }
+    assert kit.pick_paragraph(text, 0) == kit.Range { from: 0, to: 4 }
+    assert kit.pick_paragraph(text, 16) == kit.Range { from: 14, to: 18 }
+    assert kit.pick_unit(1u32) == kit.PickUnit.Char && kit.pick_unit(2u32) == kit.PickUnit.Word
+    assert kit.pick_unit(3u32) == kit.PickUnit.Paragraph && kit.pick_unit(7u32) == kit.PickUnit.Paragraph
+}
+
+const PICK_LINE: str = "review the push again"
+
+test "a drag after a double press goes on by words and keeps the first one" {
+    let s = kit.Pick {}
+    s.press(7, kit.reach_at(PICK_LINE, 0, 8, .Word), 2u32, false)
+    assert s.range_in(7, 0, PICK_LINE.len()) == kit.Range { from: 7, to: 10 }
+    s.drag(kit.reach_at(PICK_LINE, 0, 13, .Word))
+    assert s.range_in(7, 0, PICK_LINE.len()) == kit.Range { from: 7, to: 15 }
+    s.drag(kit.reach_at(PICK_LINE, 0, 2, .Word))
+    assert s.range_in(7, 0, PICK_LINE.len()) == kit.Range { from: 0, to: 10 }
+    assert s.anchor == kit.Place { text: 0, byte: 10 } && s.focus == kit.Place { text: 0, byte: 0 }
+    s.release()
+    s.drag(kit.reach_at(PICK_LINE, 0, 20, .Word))
+    assert s.range_in(7, 0, PICK_LINE.len()) == kit.Range { from: 0, to: 10 }
+    assert s.range_in(8, 0, PICK_LINE.len()).is_empty()
+}
+
+test "shift and a press reaches from where the selection began" {
+    let s = kit.Pick {}
+    s.press(7, kit.reach_at(PICK_LINE, 0, 7, .Char), 1u32, false)
+    assert s.is_empty() && s.held_by(7)
+    s.release()
+    s.press(7, kit.reach_at(PICK_LINE, 0, 15, .Char), 1u32, true)
+    assert s.range_in(7, 0, PICK_LINE.len()) == kit.Range { from: 7, to: 15 }
+    s.release()
+    s.press(7, kit.reach_at(PICK_LINE, 0, 0, .Char), 1u32, true)
+    assert s.range_in(7, 0, PICK_LINE.len()) == kit.Range { from: 0, to: 7 }
+    s.release()
+    s.press(9, kit.reach_at(PICK_LINE, 0, 3, .Char), 1u32, true)
+    assert s.held_by(9) && s.is_empty()
+}
+
+test "a selection runs over the texts between its ends and copies them a line each" {
+    let texts: Vec<str> = ["Fix the ledger", "It summed twice.", "Now it doesn't."]
+    let s = kit.Pick {}
+    s.press(3, kit.reach_at(texts[0], 0, 4, .Char), 1u32, false)
+    s.drag(kit.reach_at(texts[2], 2, 3, .Char))
+    assert s.range_in(3, 0, texts[0].len()) == kit.Range { from: 4, to: 14 }
+    assert s.range_in(3, 1, texts[1].len()) == kit.Range { from: 0, to: 16 }
+    assert s.range_in(3, 2, texts[2].len()) == kit.Range { from: 0, to: 3 }
+    assert s.words(3, texts) == "the ledger\nIt summed twice.\nNow"
+    s.drag(kit.reach_at(texts[0], 0, 0, .Char))
+    assert s.words(3, texts) == "Fix "
+    s.all(3, kit.Place { text: 2, byte: texts[2].len() })
+    assert s.words(3, texts) == "Fix the ledger\nIt summed twice.\nNow it doesn't."
+}
+
+struct Page {
+    picking: kit.Picking = kit.Picking {}
+    pressed: u32 = 0u32
+    primary: Vec<str> = []
+}
+
+enum PageMsg { Pick(kit.PickAct), Press }
+
+const PAGE_TITLE: str = "Sum the ledger once"
+const PAGE_NOTE: str = "It summed twice.\nNow it doesn't."
+const PAGE_MIXED: str = "ledger\u{65E5}\u{672C}\u{8A9E}"
+
+fn page_draw(s: Page, mut v: ui.View<PageMsg>) {
+    let p = kit.Pal.new(false)
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("card", ui.Box { w: .Fixed(400.0), h: .Fill, gap: 12.0, pad: ui.Insets.all(10.0) }) { mut v =>
+            let _ = kit.para_pick(mut v, "title", PAGE_TITLE, [], kit.sans(15.0, kit.SEMIBOLD), p.text, kit.Wrap { width: 380.0 },
+                s.picking, kit.PickLook { holder: kit.pick_id("title"), sel: p.selection() }) { move a => PageMsg.Pick(move a) }
+            let _ = kit.para_pick(mut v, "note", PAGE_NOTE, [], kit.sans(13.0, kit.REGULAR), p.text, kit.Wrap { width: 380.0 },
+                s.picking, kit.PickLook { holder: kit.pick_id("note"), sel: p.selection(), pad: ui.Insets.xy(6.0, 4.0) }) { move a => PageMsg.Pick(move a) }
+            kit.chrome_button(mut v, p, "go", kit.ChromeButton { title: "Approve", style: kit.Chrome.Text }, PageMsg.Press)
+            let _ = kit.para_pick(mut v, "mixed", PAGE_MIXED, [], kit.sans(13.0, kit.REGULAR), p.text, kit.Wrap { width: 380.0 },
+                s.picking, kit.PickLook { holder: kit.pick_id("mixed"), sel: p.selection() }) { move a => PageMsg.Pick(move a) }
+        }
+        kit.pick_menu(mut v, p, s.picking) { move a => PageMsg.Pick(move a) }
+    }
+}
+
+fn page_on(mut s: Page, move m: PageMsg, move c: ui.Cmds<PageMsg>) -> ui.Cmds<PageMsg> {
+    match move m {
+        .Pick(a) => {
+            let did = s.picking.apply(move a)
+            if did.primary is .Some(text) { s.primary.push(text.clone()) }
+            if did.copy is .Some(text) { c.copy_text(text) }
+        }
+        .Press => { s.pressed += 1u32 }
+    }
+    move c
+}
+
+fn page_step(mut w: ui.Scene<PageMsg>, s: Page) {
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, page_draw)
+}
+
+fn page_open() -> (ui.Scene<PageMsg>, Page) {
+    let w = ui.Scene.open<PageMsg>(256, 600.0, 400.0)
+    w.prefer(.Instant)
+    let s = Page {}
+    page_step(mut w, s)
+    page_step(mut w, s)
+    (move w, move s)
+}
+
+fn page_send(mut w: ui.Scene<PageMsg>, mut s: Page, e: ui.Input) {
+    w.input_with(mut s, e, page_draw, page_on)
+    page_step(mut w, s)
+}
+
+fn page_rect(w: ui.Scene<PageMsg>, key: str) -> ui.Rect {
+    w.rect_of(ui.key("root").child("card").child(key)) ?? ui.Rect.zero()
+}
+
+test "a drag across a paragraph selects it, and the copy chord copies it" {
+    let (w, s) = page_open()
+    let r = page_rect(w, "title")
+    assert r.w == 380.0
+    let y = r.y + r.h / 2.0
+    page_send(mut w, mut s, .Move { x: r.x + 0.5, y })
+    assert w.cursor() == ui.PointerCursor.Text
+    page_send(mut w, mut s, .Down { x: r.x + 0.5, y })
+    assert s.picking.pick.held_by(kit.pick_id("title")) && s.picking.pick.dragging && s.picking.pick.is_empty()
+    page_send(mut w, mut s, .Move { x: r.x + r.w - 1.0, y })
+    assert s.picking.pick.range_in(kit.pick_id("title"), 0, PAGE_TITLE.len()) == kit.Range { from: 0, to: PAGE_TITLE.len() }
+    page_send(mut w, mut s, .Move { x: r.x + r.w - 1.0, y: r.y + r.h + 200.0 })
+    page_send(mut w, mut s, .Up { x: r.x + r.w - 1.0, y: r.y + r.h + 200.0 })
+    assert !s.picking.pick.dragging && s.picking.text == PAGE_TITLE
+    page_send(mut w, mut s, .Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } })
+    assert w.copied() == PAGE_TITLE
+}
+
+test "two presses take a word, three its line, and all of it is the select-all chord's" {
+    let (w, s) = page_open()
+    let r = page_rect(w, "note")
+    let note = kit.pick_id("note")
+    assert r.w == 392.0
+    let (x, y) = (r.x + 2.0, r.y + r.h * 0.7)
+    page_send(mut w, mut s, .Move { x, y })
+    page_send(mut w, mut s, .Down { x, y })
+    page_send(mut w, mut s, .Up { x, y })
+    assert s.picking.pick.held_by(note) && s.picking.pick.is_empty() && s.picking.text.is_empty()
+    page_send(mut w, mut s, .Down { x, y })
+    page_send(mut w, mut s, .Up { x, y })
+    assert s.picking.text == "Now"
+    page_send(mut w, mut s, .Down { x, y })
+    page_send(mut w, mut s, .Up { x, y })
+    assert s.picking.text == "Now it doesn't."
+    page_send(mut w, mut s, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+    assert s.picking.text == PAGE_NOTE
+    assert s.picking.pick.range_in(note, 0, PAGE_NOTE.len()) == kit.Range { from: 0, to: PAGE_NOTE.len() }
+    let t = page_rect(w, "title")
+    page_send(mut w, mut s, .Move { x: t.x + 2.0, y: t.y + 4.0 })
+    page_send(mut w, mut s, .Down { x: t.x + 2.0, y: t.y + 4.0 })
+    page_send(mut w, mut s, .Up { x: t.x + 2.0, y: t.y + 4.0 })
+    assert s.picking.pick.held_by(kit.pick_id("title")) && s.picking.text.is_empty()
+    assert s.picking.pick.range_in(note, 0, PAGE_NOTE.len()).is_empty()
+}
+
+test "two presses on letters that run into Japanese take the word a dictionary ends there" {
+    let (w, s) = page_open()
+    let r = page_rect(w, "mixed")
+    let (x, y) = (r.x + 2.0, r.y + r.h / 2.0)
+    page_send(mut w, mut s, .Move { x, y })
+    for _ in 0..2 {
+        page_send(mut w, mut s, .Down { x, y })
+        page_send(mut w, mut s, .Up { x, y })
+    }
+    assert s.picking.text == "ledger"
+    assert kit.pick_word(PAGE_MIXED, 1) == kit.Range { from: 0, to: PAGE_MIXED.len() }
+}
+
+test "what is selected is said for the primary selection as the button comes up and as all is taken, and never for none" {
+    let (w, s) = page_open()
+    let r = page_rect(w, "note")
+    let (x, y) = (r.x + 2.0, r.y + r.h * 0.7)
+    page_send(mut w, mut s, .Move { x, y })
+    page_send(mut w, mut s, .Down { x, y })
+    page_send(mut w, mut s, .Up { x, y })
+    assert s.primary.is_empty()
+    page_send(mut w, mut s, .Down { x, y })
+    assert s.primary.is_empty()
+    page_send(mut w, mut s, .Up { x, y })
+    assert s.primary == ["Now"]
+    page_send(mut w, mut s, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+    assert s.primary == ["Now", PAGE_NOTE]
+    let t = page_rect(w, "title")
+    let ty = t.y + t.h / 2.0
+    page_send(mut w, mut s, .Move { x: t.x + 0.5, y: ty })
+    page_send(mut w, mut s, .Down { x: t.x + 0.5, y: ty })
+    page_send(mut w, mut s, .Move { x: t.x + 100.0, y: ty })
+    page_send(mut w, mut s, .Move { x: t.x + t.w - 1.0, y: ty })
+    assert s.primary.len() == 2
+    page_send(mut w, mut s, .Up { x: t.x + t.w - 1.0, y: ty })
+    assert s.primary == ["Now", PAGE_NOTE, PAGE_TITLE]
+    page_send(mut w, mut s, .Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } })
+    assert s.primary.len() == 3
+}
+
+test "the other button offers Copy, which copies what is selected" {
+    let (w, s) = page_open()
+    let r = page_rect(w, "title")
+    let (x, y) = (r.x + 2.0, r.y + r.h / 2.0)
+    page_send(mut w, mut s, .Move { x, y })
+    w.input_button_with(mut s, ui.Input.Down { x, y }, .Right, page_draw, page_on)
+    w.input_button_with(mut s, ui.Input.Up { x, y }, .Right, page_draw, page_on)
+    page_step(mut w, s)
+    assert s.picking.menu.open
+    page_send(mut w, mut s, .Key { key: .Escape })
+    assert !s.picking.menu.open
+    page_send(mut w, mut s, .Down { x, y })
+    page_send(mut w, mut s, .Up { x, y })
+    page_send(mut w, mut s, .Down { x, y })
+    page_send(mut w, mut s, .Up { x, y })
+    assert s.picking.text == "Sum"
+    w.input_button_with(mut s, ui.Input.Down { x, y }, .Right, page_draw, page_on)
+    w.input_button_with(mut s, ui.Input.Up { x, y }, .Right, page_draw, page_on)
+    page_step(mut w, s)
+    assert s.picking.menu.open && s.picking.text == "Sum"
+    page_send(mut w, mut s, .Key { key: .Down })
+    page_send(mut w, mut s, .Key { key: .Enter })
+    assert !s.picking.menu.open
+    assert w.copied() == "Sum"
+    assert s.picking.pick.range_in(kit.pick_id("title"), 0, PAGE_TITLE.len()) == kit.Range { from: 0, to: 3 }
+}
+
+test "a press on a control lets the selection go" {
+    let (w, s) = page_open()
+    let r = page_rect(w, "title")
+    let (x, y) = (r.x + 2.0, r.y + r.h / 2.0)
+    page_send(mut w, mut s, .Move { x, y })
+    page_send(mut w, mut s, .Down { x, y })
+    page_send(mut w, mut s, .Up { x, y })
+    page_send(mut w, mut s, .Down { x, y })
+    page_send(mut w, mut s, .Up { x, y })
+    assert s.picking.text == "Sum"
+    let b = page_rect(w, "go")
+    page_send(mut w, mut s, .Move { x: b.x + b.w / 2.0, y: b.y + b.h / 2.0 })
+    page_send(mut w, mut s, .Down { x: b.x + b.w / 2.0, y: b.y + b.h / 2.0 })
+    page_send(mut w, mut s, .Up { x: b.x + b.w / 2.0, y: b.y + b.h / 2.0 })
+    assert s.pressed == 1u32
+    assert !w.routing.displayed.tabs.any({ t => t.owner.key == ui.key("root").child("card").child("title").bits })
+    assert s.picking.pick.is_empty() && s.picking.text.is_empty() && !s.picking.pick.held_by(kit.pick_id("title"))
+    page_send(mut w, mut s, .Move { x, y })
+    page_send(mut w, mut s, .Down { x, y })
+    page_send(mut w, mut s, .Up { x, y })
+    page_send(mut w, mut s, .Down { x, y })
+    page_send(mut w, mut s, .Up { x, y })
+    assert s.picking.text == "Sum"
+    page_send(mut w, mut s, .Move { x: 520.0, y: 330.0 })
+    page_send(mut w, mut s, .Down { x: 520.0, y: 330.0 })
+    page_send(mut w, mut s, .Up { x: 520.0, y: 330.0 })
+    assert s.picking.pick.is_empty() && s.picking.text.is_empty()
+}

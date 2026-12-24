@@ -1,0 +1,23 @@
+namespace data.embedded
+
+priv fn desktop(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let root: str = "."
+    for _ in 0..12 {
+        let at = "$root/apps/desktop/$path"
+        if std.sys.Fs.exists(at)? { return std.sys.Fs.read_text(at)? }
+        root.push("/..")
+    }
+    fail std.sys.IoError { kind: .NotFound, path: path.clone() }
+}
+
+test "what's compiled in is what the Rust app's files say now" {
+    provide { std.sys.Host } {
+        assert RELEASES == desktop("src/data/releases.json")?
+        assert UPDATE_KEY == desktop("packaging/update-key.hex")?.trim()
+        assert desktop("Cargo.toml")?.contains("\nversion = \"$VERSION\"\n")
+    }
+}
+
+test "a build from the repo never updates itself" {
+    assert !UPDATES
+}

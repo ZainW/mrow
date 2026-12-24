@@ -1,0 +1,633 @@
+namespace mrow.manage
+
+pub const MORE_BUTTON: str = "manage-more"
+pub const REVIEWERS_BUTTON: str = "edit-reviewers"
+priv const PERSON_ROW: f32 = 40.0
+priv const PICKER_FRAME: f32 = 117.25
+priv const PICKER_MOST: f32 = 480.0
+priv const PICKER_HEIGHT: f32 = PICKER_MOST - PICKER_FRAME
+/// What Page Up and Page Down go by, as Rust counts it.
+priv const PICKER_PAGE: f32 = 358.0
+priv const CAPTION: f32 = 29.0
+priv const NOTE_HEIGHT: f32 = 32.25
+priv const NOTE_WIDTH: f32 = 336.0
+
+pub fn ask_again_title(waiting: [data.Reviewer]) -> str {
+    match waiting.len() {
+        1 => "Ask ${data.mine.first_name(waiting[0].person.name)} Again"
+        2 => "Ask Both Again"
+        n => "Ask All $n Again"
+    }
+}
+
+pub fn menu_items(mut menu: mrow.menus.State, item: data.MergeRequest, idle: bool) {
+    if !item.is_open() {
+        menu.items.push(mrow.menus.Item { id: "reopen", title: "Reopen", enabled: idle && item.state == "closed" })
+        return
+    }
+    menu.add("edit-title", "Edit Title and Description")
+    menu.add("edit-reviewers", "Edit Reviewers…")
+    let waiting = waiting_on(item)
+    if !waiting.is_empty() {
+        let title = ask_again_title(waiting)
+        menu.items.push(mrow.menus.Item { id: "ask-again", title: move title, enabled: idle })
+    }
+    menu.items.push(mrow.menus.Item { id: "update-branch", title: item.forge.update_branch_title(), enabled: idle })
+    menu.separator()
+    menu.items.push(mrow.menus.Item { id: "close", title: "Close Without Merging…", enabled: idle })
+}
+
+pub fn waiting_on(item: data.MergeRequest) -> Vec<data.Reviewer> {
+    let out: Vec<data.Reviewer> = []
+    for r in item.reviewers { if r.state.needs_review() && !r.approved { out.push(r.clone()) } }
+    out
+}
+
+fn picker_id() -> ui.Id { ui.key("root").child("reviewer-picker").child("at").child("panel") }
+fn picker_list_id() -> ui.Id { picker_id().child("picker-scroll") }
+fn picker_field() -> ui.Id { picker_id().child("head").child("search").child("people-filter").child("f") }
+
+priv const TITLE_FIELD: str = "edit-title"
+priv const EDIT_BUTTON: str = "edit-request"
+
+pub fn command(mut s: mrow.App, cmd: mrow.actions.Cmd, mut fx: mrow.Fx) -> bool {
+    let .Some(found) = s.store.selected() else { return true }
+    if !s.store.is_mine(found) { s.store.show("That works on your own ${found.forge.noun()}s only."); return true }
+    let item = found.to_owned()
+    if cmd == .Reopen && item.state == "closed" && s.store.busy.is_none() { s.store.set_open(item, true, s.wall); return true }
+    if !item.is_open() { return true }
+    if cmd == .EditTitle || cmd == .EditReviewers || cmd == .CloseRequest {
+        mrow.detail.go(mut s, mut fx, .Tab(.Overview))
+        mrow.detail.land(mut s, item.id, .Overview, .Top, 0.0)
+    }
+    match cmd {
+        .EditTitle => edit(mut s, item.id, fx.window)
+        .EditReviewers => { s.pick_reviewers(item.id); fx.push(.FocusAsBefore(picker_field())) }
+        .AskAgain if s.store.busy.is_none() => {
+            let waiting = waiting_on(item)
+            if !waiting.is_empty() { s.store.ask_again(item, waiting, s.wall) }
+            else { s.store.show("Nobody is waiting to review it.") }
+        }
+        .UpdateBranch if s.store.busy.is_none() => s.store.update_branch(item)
+        .CloseRequest if s.store.busy.is_none() => s.confirm = .Some((item.id.clone(), .Close))
+        .AskAgain | .UpdateBranch | .CloseRequest | .Reopen => {}
+        _ => return false
+    }
+    true
+}
+
+priv fn edit(mut s: mrow.App, id: str, window: u64) {
+    s.edit_request(id)
+    mrow.landing.tagged(mut s, window, TITLE_FIELD.clone(), .On)
+}
+
+@derive(Copy)
+pub struct State {
+    pub anchor: Option<ui.Rect> = .None
+    pub offset: f32 = 0.0
+    pub height: f32 = PICKER_HEIGHT
+}
+
+pub fn start_field(mut s: mrow.App) {
+    if s.reviewer_picker.is_some() { mrow.landing.on(mut s, mrow.MAIN, picker_field()) }
+    else if s.request_edit.is_some() { mrow.landing.tagged(mut s, mrow.MAIN, TITLE_FIELD.clone()) }
+}
+
+pub fn laid(mut s: mrow.App, scene: ui.Scene<mrow.Msg>) -> bool {
+    if !showing(s) { return false }
+    let changed = false
+    if scene.rect_of(picker_list_id()) is .Some(r) && r.h > 0.0 { s.manage.height = r.h }
+    let d: view ui.engine.Decl = scene.slab.v.decl
+    for i in 1..d.id.len() {
+        if d.parent[i].to_u64() >= i { continue }
+        if d.id[i] != d.id[d.parent[i].to_u64()].child(REVIEWERS_BUTTON) { continue }
+        let rect = scene.slab.laid.target[i]
+        if s.manage.anchor != .Some(rect) { s.manage.anchor = .Some(rect); changed = true }
+        break
+    }
+    changed
+}
+
+pub enum Msg {
+    More(Option<ui.Rect>), Edit, Reviewers(Option<ui.Rect>), Dismiss
+    Title(str), Description(kit.EditAct), Save, Cancel
+    Search(str), Navigate(ui.KeyIn, bool), Scroll(f32, f32, f32), Choose, Favourite
+    Ask(str), Star(str), Again(str), Remove(str)
+    Close, Ready(bool), Reopen, Default, Update, AskAgain(str)
+}
+
+priv fn more(mut s: mrow.App, at: Option<ui.Rect>) {
+    let .Some(item) = s.store.selected() else { return }
+    let id = item.id.clone()
+    let menu = mrow.menus.State { kind: .Manage }
+    mrow.menus.snooze_items(s, mut menu, item)
+    if s.store.is_mine(item) {
+        if !menu.items.is_empty() { menu.separator() }
+        menu_items(mut menu, item, s.store.busy.is_none())
+    }
+    if mrow.menus.snoozes(s, item) {
+        if !menu.items.is_empty() { menu.separator() }
+        mrow.menus.mute_item(s, mut menu, item)
+    }
+    if menu.items.is_empty() { return }
+    mrow.menus.show(mut s, id, move menu)
+    if at is .Some(rect) { mrow.menus.anchor(mut s, rect) }
+}
+
+priv fn taken(item: data.MergeRequest, p: data.Person) -> bool {
+    item.author.username.eq_ignore_ascii_case(p.username) ||
+        item.reviewers.any({ r => r.kind != .Team && r.person.username.eq_ignore_ascii_case(p.username) })
+}
+
+priv fn offered(s: mrow.App, item: data.MergeRequest, pool: [data.Person], complete: bool, query: str) -> Vec<data.Person> {
+    data.reviewers.of(item, s.store.prefs).offer(pool, complete, query, { p => taken(item, p) })
+}
+
+pub fn candidates(s: mrow.App, item: data.MergeRequest) -> Result<Option<Vec<data.Person>>, str> {
+    let query = data.lowercase(data.trim(s.people_filter))
+    let .Some(first) = s.store.people_found(item, "") else { return .Ok(.None) }
+    if first is .Failed(e) { return .Err(e.clone()) }
+    let .Loaded(base) = first else { return .Ok(.None) }
+    let complete = data.reviewers.complete(base)
+    if !query.is_empty() && s.store.people_found(item, query) is .Some(.Loaded(pool)) {
+        return .Ok(.Some(offered(s, item, pool, complete, query)))
+    }
+    let found = offered(s, item, base, complete, query)
+    if found.is_empty() && !query.is_empty() && s.store.people_found(item, query) is .Some(.Loading) { return .Ok(.None) }
+    .Ok(.Some(move found))
+}
+
+priv fn pinned(fav: data.reviewers.Favourites, list: [data.Person]) -> u64 {
+    for i in 0..list.len() { if !fav.has(list[i].username) { return i } }
+    list.len()
+}
+
+priv fn asked_height(item: data.MergeRequest) -> f32 {
+    if item.reviewers.is_empty() { NOTE_HEIGHT } else { item.reviewers.len().to_f32() * PERSON_ROW }
+}
+
+priv fn person_y(item: data.MergeRequest, stars: u64, i: u64) -> f32 {
+    asked_height(item) + i.to_f32() * PERSON_ROW + (if stars > 0 && i >= stars { 3.0 } else { 2.0 }) * CAPTION
+}
+
+priv fn reveal(mut s: mrow.App, item: data.MergeRequest, list: [data.Person]) {
+    let n = pinned(data.reviewers.of(item, s.store.prefs), list)
+    let y = person_y(item, n, s.people_pick)
+    let h = s.manage.height
+    s.manage.offset = std.num.clamp(s.manage.offset, std.num.max(0.0, y + PERSON_ROW - h), y)
+}
+
+priv fn navigate(mut s: mrow.App, item: data.MergeRequest, list: [data.Person], key: ui.KeyIn, repeat: bool) {
+    if list.is_empty() { return }
+    let last = list.len() - 1
+    let i = std.num.min(last, s.people_pick)
+    let page = (PICKER_PAGE / PERSON_ROW).to_u64() - 1
+    s.people_pick = match key {
+        .Up => if i > 0 { i - 1 } else if repeat { 0 } else { last }
+        .Down => if i < last { i + 1 } else if repeat { last } else { 0 }
+        .PageUp => if i > page { i - page } else { 0 }
+        .PageDown => std.num.min(last, i + page)
+        .Home if s.people_filter.is_empty() => 0
+        .End if s.people_filter.is_empty() => last
+        _ => i
+    }
+    reveal(mut s, item, list)
+}
+
+priv fn name(r: data.Reviewer) -> str {
+    if r.kind == .Team { "team:${r.person.username}" } else { r.person.username.clone() }
+}
+
+priv fn toggle(mut s: mrow.App, item: data.MergeRequest, list: [data.Person], person: data.Person, mut fx: mrow.Fx) {
+    let starred = data.reviewers.of(item, s.store.prefs).has(person.username)
+    fx.push(.Announce(fx.window, if starred { "${person.name} is no longer a favourite" } else { "${person.name} is a favourite" }))
+    let was = if list.is_empty() { "" } else { list[std.num.min(s.people_pick, list.len() - 1)].username.clone() }
+    data.reviewers.toggle(mut s.store.prefs, item, person)
+    s.store.settings_changed()
+    if candidates(s, item) is .Ok(.Some(now)) {
+        s.people_pick = now.find_index({ p => p.username == was }) ?? 0
+        reveal(mut s, item, now)
+    }
+}
+
+priv fn picker_action(mut s: mrow.App, item: data.MergeRequest, move m: Msg, mut fx: mrow.Fx) {
+    if s.reviewer_picker != .Some(item.id.clone()) || !item.is_open() { return }
+    if m is .Scroll(dy, height, most) {
+        s.manage.height = height
+        s.manage.offset = std.num.clamp(s.manage.offset + dy, 0.0, most)
+        return
+    }
+    let armed = std.mem.take(mut s.reviewer_removing)
+    let found: Vec<data.Person> = if candidates(s, item) is .Ok(.Some(list)) { move list } else { [] }
+    match move m {
+        .Search(text) => {
+            s.people_filter = move text
+            s.people_pick = 0
+            s.manage.offset = 0.0
+            let q = data.trim(s.people_filter)
+            if !q.is_empty() && kit.next_boundary(q, 0) < q.len() &&
+                s.store.people_found(item, "") is .Some(.Loaded(base)) && !data.reviewers.complete(base) {
+                s.store.find_people(item, q)
+            }
+        }
+        .Navigate(key, repeat) => navigate(mut s, item, found, key, repeat)
+        .Choose => if !found.is_empty() { s.store.add_reviewer(item, found[std.num.min(s.people_pick, found.len() - 1)]) }
+        .Favourite => if !found.is_empty() { toggle(mut s, item, found, found[std.num.min(s.people_pick, found.len() - 1)], mut fx) }
+        .Ask(user) => if found.find_index({ p => p.username == user }) is .Some(i) { s.store.add_reviewer(item, found[i]) }
+        .Star(user) => {
+            if found.find_index({ p => p.username == user }) is .Some(i) { toggle(mut s, item, found, found[i], mut fx) }
+            else if item.reviewers.find_index({ r => r.kind != .Team && r.person.username == user }) is .Some(i) {
+                toggle(mut s, item, found, item.reviewers[i].person, mut fx)
+            }
+        }
+        .Again(user) => if item.reviewers.find_index({ r => name(r) == user }) is .Some(i) {
+            s.store.ask_again(item, [item.reviewers[i].clone()], s.wall)
+        }
+        .Remove(user) => if item.reviewers.find_index({ r => name(r) == user }) is .Some(i) &&
+            data.mine.can_remove(item, item.reviewers[i]) && !s.store.is_readying(item) {
+            if armed == .Some(user.clone()) { s.store.remove_reviewer(item, item.reviewers[i]) }
+            else { s.reviewer_removing = .Some(move user) }
+        }
+        _ => {}
+    }
+}
+
+pub fn on(mut s: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    if m is .Dismiss { s.reviewer_picker = .None; s.reviewer_removing = .None; return }
+    if m is .More(at) { more(mut s, at); return }
+    if m is .AskAgain(id) {
+        let .Some(found) = s.store.item(id) else { return }
+        if s.store.busy.is_some() || !s.store.is_mine(found) { return }
+        let waiting = data.mine.ask_again(found, s.store.status_of(found, s.wall))
+        let item = found.to_owned()
+        if !waiting.is_empty() { s.store.ask_again(item, waiting, s.wall) }
+        return
+    }
+    let .Some(found) = s.store.selected() else { return }
+    let mine = s.store.is_mine(found)
+    let id = found.id.clone()
+    if m is .Title(_) | .Description(_) | .Cancel | .Save {
+        if s.editing_request(id).is_none() { return }
+        match move m {
+            .Title(text) => s.request_edit_slot { mut e => e.title = text.clone() }
+            .Description(act) => if std.mem.take(mut s.request_edit) is .Some(e) {
+                let before = if data.spelling.on(s.store.prefs) { e.description.text.clone() } else { "" }
+                let changed = e.description.apply(move act)
+                if data.spelling.on(s.store.prefs) {
+                    let now = s.now.to_f64() / 1.0e9
+                    let pos = (e.description.anchor, e.description.caret)
+                    if changed.changed { let _ = s.spelling.watch.observe("edit-description", before, pos, now) }
+                    let _ = s.spelling.watch.observe("edit-description", e.description.text, pos, now)
+                }
+                s.request_edit = .Some(move e)
+                fx.edited(fx.window, changed)
+                if !changed.copy.is_empty() { fx.push(.Copy(fx.window, move changed.copy)) }
+            }
+            .Save => s.save_request_edit()
+            .Cancel => { s.request_edit = .None; mrow.landing.tagged(mut s, fx.window, EDIT_BUTTON.clone()) }
+            _ => {}
+        }
+        return
+    }
+    if !mine { return }
+    let item = found.to_owned()
+    match move m {
+        .Edit if item.is_open() => edit(mut s, id, fx.window)
+        .Reviewers(at) => {
+            if s.reviewer_picker.is_some() { s.reviewer_picker = .None; return }
+            let _ = command(mut s, .EditReviewers, mut fx)
+            s.manage.anchor = at
+        }
+        .Close if s.confirm == .Some((id.clone(), .Close)) && item.is_open() && s.store.busy.is_none() => {
+            s.confirm = .None
+            s.store.set_open(item, false, s.wall)
+        }
+        .Ready(both) if s.confirm == .Some((id.clone(), .Ready)) && item.draft && item.is_open() && s.store.busy.is_none() => {
+            let person: Option<data.Person> = if both { s.store.default_reviewer(item) } else { .None }
+            if both && person.is_none() { return }
+            s.confirm = .None
+            s.store.mark_ready(item, person)
+        }
+        .Default if !item.draft && s.store.busy.is_none() => if s.store.default_reviewer(item) is .Some(p) { s.store.add_reviewer(item, p) }
+        .Update => { let _ = command(mut s, .UpdateBranch, mut fx) }
+        .Reopen => { let _ = command(mut s, .Reopen, mut fx) }
+        other => picker_action(mut s, item, move other, mut fx)
+    }
+}
+
+pub fn showing(s: mrow.App) -> bool {
+    let .Some(item) = s.store.selected() else { return false }
+    item.is_open() && s.store.is_mine(item) && s.reviewer_picker == s.store.selected_id
+}
+
+pub fn more_id() -> ui.Id { mrow.detail.bar_id().child(MORE_BUTTON) }
+
+pub fn more_button(item: data.MergeRequest, mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
+    kit.chrome_button(mut v, at.p, MORE_BUTTON, kit.ChromeButton {
+        title: "More for this ${item.forge.noun()}", icon: .Some(kit.icons.ELLIPSIS) }, mrow.Msg.Manage(at.window, .More(.None)))
+    kit.opens(mut v) { rect => mrow.Msg.Manage(at.window, .More(.Some(rect))) }
+}
+
+pub fn reviewers_button(s: mrow.App, item: data.MergeRequest, mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
+    kit.chrome_button(mut v, at.p, REVIEWERS_BUTTON, kit.ChromeButton { title: "Edit Reviewers",
+        shown: if item.reviewers.is_empty() { "Add Reviewers" } else { "Edit" }, icon: .Some(kit.icons.PERSON),
+        icon_size: 13.0, pad: 8.0, style: .Text, on: s.reviewer_picker == .Some(item.id.clone()), opens: true },
+        mrow.Msg.Manage(at.window, .Reviewers(.None)))
+    v.shared(REVIEWERS_BUTTON)
+    kit.opens(mut v) { rect => mrow.Msg.Manage(at.window, .Reviewers(.Some(rect))) }
+}
+
+pub fn edit_button(mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
+    kit.chrome_button(mut v, at.p, EDIT_BUTTON, kit.ChromeButton { title: "Edit Title and Description", shown: "Edit",
+        icon: .Some(kit.icons.PENCIL_SQUARE), icon_size: 13.0, pad: 8.0, style: .Text }, mrow.Msg.Manage(at.window, .Edit))
+    v.shared(EDIT_BUTTON)
+}
+
+pub fn ask_again_width(mut v: ui.View<mrow.Msg>, bell: bool) -> f32 {
+    if bell { 22.0 } else { 29.0 + std.f32.ceil(kit.width_of(mut v, "Ask Again", kit.sans(12.0, kit.MEDIUM))) }
+}
+
+pub fn next_step_actions(s: mrow.App, item: data.MergeRequest, standing: data.mine.Standing, window: u64) -> Vec<mrow.mine.Step> {
+    let out: Vec<mrow.mine.Step> = []
+    let idle = s.store.busy.is_none()
+    let waiting = data.mine.ask_again(item, s.store.status_of(item, s.wall))
+    if standing == .Quiet && !waiting.is_empty() {
+        out.push(mrow.mine.Step { key: "ask-again", button: kit.ActionButton { glyph: .Some(kit.icons.BELL), title: ask_again_title(waiting),
+            prominent: true, enabled: idle }, msg: .Manage(window, .AskAgain(item.id.clone())) })
+    }
+    if !item.draft && s.store.default_reviewer(item) is .Some(person) {
+        out.push(mrow.mine.Step { key: "ask-default", button: kit.ActionButton { glyph: .Some(kit.icons.STAR_FILL),
+            title: "Ask ${data.mine.first_name(person.name)} to Review", prominent: standing == .Waiting, enabled: idle }, msg: .Manage(window, .Default) })
+    }
+    if standing == .NeedsYou && data.mine.needs_update(item) {
+        out.push(mrow.mine.Step { key: "update-branch", button: kit.ActionButton { glyph: .Some(kit.icons.BRANCH),
+            title: item.forge.update_branch_title(), prominent: true, enabled: idle }, msg: .Manage(window, .Update) })
+    }
+    out
+}
+
+pub fn reopen_button(s: mrow.App, item: data.MergeRequest, mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
+    if item.state == "closed" && s.store.is_mine(item) {
+        kit.action_button(mut v, at.p, "reopen", kit.ActionButton { glyph: .Some(kit.icons.UNDO), title: "Reopen",
+            enabled: s.store.busy.is_none() }, mrow.Msg.Manage(at.window, .Reopen))
+    }
+}
+
+pub fn title_field(s: mrow.App, item: data.MergeRequest, e: mrow.RequestEdit, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, w: f32) {
+    let p = at.p
+    let window = at.window
+    let ty = kit.serif(24.0, kit.SEMIBOLD)
+    let prefix = data.trim_end(data.mine.title_parts(item).prefix)
+    let empty = data.is_blank(e.title)
+    let wrong = if empty { "A ${item.forge.noun()} needs a title." } else { "" }
+    v.col("title", ui.Box { w: .Fixed(w), h: .Hug, gap: 6.0 }) { mut v =>
+        let f = kit.Field { label: "Title of the ${item.forge.noun()}", placeholder: "Title", height: 48.0, ty, lead: prefix.clone(), invalid: empty, says: wrong.clone() }
+        kit.text_input_marked(mut v, p, "edit-title", kit.Field { lead: "", ..f.clone() }, e.title, { move text => mrow.Msg.Manage(window, .Title(move text)) }, { mut v =>
+            v.shared(TITLE_FIELD)
+            v.describe(ui.REQUIRED, "")
+            v.on_key(.Enter, ui.Mods {}, .Manage(window, .Save))
+            v.on_key(.Enter, ui.Mods { cmd: true }, .Manage(window, .Save))
+            v.on_key(.Escape, ui.Mods {}, .Manage(window, .Cancel))
+            mrow.spelling.title_menu(s, mut v, window, e, f.ty)
+        }, { mut _v => }, { mut v =>
+            mrow.spelling.title_marks(s, mut v, e.title, f)
+            if !prefix.is_empty() {
+                kit.label(mut v, "lead", prefix, ty, p.tertiary)
+                tip(s, mut v, window, "Stays a draft: the prefix is kept as it is")
+            }
+        })
+        if empty { kit.label(mut v, "error", wrong, kit.sans(12.0, kit.REGULAR), p.red) }
+    }
+}
+
+pub fn description_editor(s: mrow.App, item: data.MergeRequest, e: mrow.RequestEdit, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, w: f32) {
+    let p = at.p
+    let window = at.window
+    let look = kit.EditorLook { label: "Description of the ${item.forge.noun()}", placeholder: "Describe the change. Markdown works.",
+        width: w, pad: 12.0, radius: kit.RADIUS_LG, min_rows: 8u32, max_rows: 28u32 }
+    v.col("edit-description", ui.Box { w: .Fixed(w), h: .Hug, gap: 10.0, pad: ui.Insets { top: 30.0 } }) { mut v =>
+        kit.editor_with(mut v, p, "field", e.description, look,
+            { move act => mrow.Msg.Manage(window, .Description(move act)) },
+            { mut v, move laid, y => mrow.spelling.marks(s, mut v, "edit-description", e.description, look, laid, y) },
+            { hit, point => if data.spelling.on(s.store.prefs) { .Send(.Spelling(window, .Open(.Description(e.id.clone()), hit, point))) } else { .Pass } })
+        v.shared("edit-description")
+        if e.description.preedit.is_empty() {
+            v.on_key(.Enter, ui.Mods { cmd: true }, .Manage(window, .Save))
+            v.on_key(.Escape, ui.Mods {}, .Manage(window, .Cancel))
+        }
+        v.row("buttons", ui.Box { w: .Fixed(w), align: .Center, gap: 8.0 }) { mut v =>
+            kit.line(mut v, "hint", mrow.components.keys("⌘↩ to save   esc to cancel", s.mac_keys),
+                kit.sans(12.0, kit.REGULAR), p.tertiary, .Fill)
+            kit.action_button(mut v, p, "cancel-edit", kit.ActionButton { title: "Cancel" }, mrow.Msg.Manage(window, .Cancel))
+            kit.action_button(mut v, p, "save-edit", kit.ActionButton { title: "Save", prominent: true,
+                enabled: !data.is_blank(e.title) && s.store.busy.is_none() }, mrow.Msg.Manage(window, .Save))
+        }
+    }
+}
+
+priv fn tip(s: mrow.App, mut v: ui.View<mrow.Msg>, w: u64, words: str) {
+    kit.tip(mut v, s.tips, words, []) { move act => .Frame(w, .Tip(move act)) }
+}
+
+priv fn star(s: mrow.App, mut v: ui.View<mrow.Msg>, p: kit.Pal, w: u64, person: data.Person, on: bool, stop: bool) {
+    let title = if on { "Remove ${person.name} from favourites" } else { "Add ${person.name} to favourites" }
+    kit.chrome_button(mut v, p, "star-${person.username}", kit.ChromeButton { title: title.clone(), icon_size: 13.0, pointer_only: !stop
+        icon: .Some(if on { kit.icons.STAR_FILL } else { kit.icons.STAR }) }, mrow.Msg.Manage(w, .Star(person.username.clone())))
+    tip(s, mut v, w, title)
+}
+
+priv fn identity(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, w: u64, person: data.Person, state: Option<data.ReviewState>) {
+    v.row("face", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0) }) { mut v =>
+        v.decorative()
+        mrow.components.avatar(mut v, app, p, "picture", person, 22.0, w, false)
+    }
+    v.col("who", ui.Box { gap: 1.0 }) { mut v =>
+        kit.line(mut v, "name", person.name, kit.sans(13.0, kit.MEDIUM), p.text, .Fill)
+        let small = kit.sans(12.0, kit.REGULAR)
+        if state is .Some(r) {
+            v.row("detail", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                v.row("state", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0) }) { mut v =>
+                    v.decorative()
+                    mrow.components.state_icon(mut v, p, "mark", r, 10.0)
+                }
+                kit.line(mut v, "said", r.label(), small, p.tertiary, .Fill)
+            }
+        } else { kit.line(mut v, "detail", "@${person.username}", small, p.tertiary, .Fill) }
+    }
+}
+
+priv fn reviewer_row(s: mrow.App, item: data.MergeRequest, r: data.Reviewer, fav: data.reviewers.Favourites,
+                     mut v: ui.View<mrow.Msg>, w: u64, p: kit.Pal) {
+    let user = name(r)
+    let first = data.mine.first_name(r.person.name)
+    let idle = !s.store.is_readying(item)
+    let removable = data.mine.can_remove(item, r)
+    let armed = s.reviewer_removing == .Some(user.clone())
+    v.row("asked-$user", ui.Box { h: .Fixed(PERSON_ROW), align: .Center, gap: 10.0, pad: ui.Insets { left: 8.0, right: 2.0 } }) { mut v =>
+        identity(mut v, s, p, w, r.person, .Some(r.state))
+        kit.chrome_button(mut v, p, "again-$user", kit.ChromeButton { title: "Ask $first Again", icon: .Some(kit.icons.BELL),
+            icon_size: 13.0, enabled: r.kind != .Unknown && idle }, mrow.Msg.Manage(w, .Again(user.clone())))
+        tip(s, mut v, w, "Ask $first Again")
+        let title = if armed { "Remove $first from the review" } else if removable || r.kind == .Unknown { "Remove $first" }
+            else { "$first reviewed it, so ${item.forge.name()} keeps them listed" }
+        kit.chrome_button(mut v, p, "remove-$user", kit.ChromeButton { title: title.clone(), shown: if armed { "Remove?" } else { "" },
+            icon: if armed { .None } else { .Some(kit.icons.CLOSE) }, icon_size: 12.0, style: if armed { .Text } else { .Icon },
+            enabled: removable && idle }, mrow.Msg.Manage(w, .Remove(user.clone())))
+        tip(s, mut v, w, if armed { "Press again to remove $first" } else { title })
+        if fav.star(r) is .Some(on) { star(s, mut v, p, w, r.person, on, true) }
+        else { v.spacer("no-star", .Fixed(28.0), .Hug) }
+    }
+}
+
+priv fn person_row(s: mrow.App, mut v: ui.View<mrow.Msg>, p: kit.Pal, w: u64, person: data.Person, on: bool, starred: bool, i: u64, count: u64) {
+    let st = v.style(ui.Style { radius: 7.0, hover_bg: .Some(p.hover), bg: if on { .Some(p.hover) } else { .None } })
+    v.row("pick-${person.username}", ui.Box { h: .Fixed(PERSON_ROW), gap: 2.0, align: .Center, pad: ui.Insets { right: 2.0 } }) { mut v =>
+        let favourite = v.scope_id().child("star-${person.username}")
+        v.row("person-${person.username}", ui.Box { h: .Fill, gap: 10.0, align: .Center, style: st, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            let label = if starred { "Ask ${person.name}, a favourite" } else { "Ask ${person.name}" }
+            v.aria(ui.Aria { role: .Some(.Option) }, favourite.bits)
+            v.action_name(if starred { "Remove from favourites" } else { "Add to favourites" })
+            kit.press(mut v, mrow.Msg.Manage(w, .Ask(person.username.clone())), label, if on { ui.SELECTED } else { 0u8 }, "")
+            v.position(i + 1,count)
+            identity(mut v, s, p, w, person, .None)
+            kit.icon(mut v, "add", kit.icons.PLUS, 12.0, if on { p.text } else { p.tertiary })
+        }
+        star(s, mut v, p, w, person, starred, false)
+    }
+}
+
+priv fn caption(mut v: ui.View<mrow.Msg>, p: kit.Pal, title: str) {
+    v.row(title, ui.Box { h: .Fixed(CAPTION), pad: ui.Insets { left: 8.0, top: 10.0 } }) { mut v =>
+        kit.label(mut v, "caption", title, kit.sans(12.0, kit.MEDIUM), p.tertiary)
+    }
+}
+
+priv fn quiet(mut v: ui.View<mrow.Msg>, p: kit.Pal, text: str, looking: bool) {
+    v.row("quiet-$text", ui.Box { h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.all(8.0) }) { mut v =>
+        if looking { kit.spinner(mut v, "looking", 12.0, p.text) }
+        let _ = kit.para(mut v, "words", text, kit.sans(13.0, kit.REGULAR), p.secondary, NOTE_WIDTH)
+    }
+}
+
+priv fn people(s: mrow.App, item: data.MergeRequest, mut v: ui.View<mrow.Msg>, p: kit.Pal, w: u64, room: f32) {
+    let fav = data.reviewers.of(item, s.store.prefs)
+    let error = false
+    let looking = false
+    let message = ""
+    let query = data.trim(s.people_filter)
+    let list: Vec<data.Person> = []
+    match candidates(s, item) {
+        .Err(e) => { error = true; message = "Couldn’t load people: $e" }
+        .Ok(.None) => { looking = true; message = "Finding people…" }
+        .Ok(.Some(found)) => {
+            if found.is_empty() {
+                message = if query.is_empty() { "Everyone who can review in ${item.project_name} is asked already." }
+                    else { "Nobody in ${item.project_name} matches “$query”." }
+            }
+            list = move found
+        }
+    }
+    let stars = pinned(fav, list)
+    let asked = std.num.max(1u64, item.reviewers.len())
+    let split = stars > 0 && stars < list.len()
+    let rest = asked + 2
+    let count = rest + std.num.max(1u64, list.len()) + (if split { 1 } else { 0 })
+    let none: Vec<kit.Span> = []
+    let last = if !list.is_empty() { PERSON_ROW } else {
+        let width = if error { NOTE_WIDTH - 52.0 } else { NOTE_WIDTH }
+        let lines = kit.lay(mut v, message, none, kit.sans(13.0, kit.REGULAR), kit.Wrap { width }).lines.to_f32()
+        lines * kit.sans(13.0, kit.REGULAR).line_height() + (if error { 42.0 } else { 16.0 })
+    }
+    let total = person_y(item, stars, std.num.max(1u64, list.len()) - 1) + last + 6.0
+    let height = std.num.min(total, room)
+    let most = total - height
+    let offset = std.num.min(most, s.manage.offset)
+    let first: u64 = 0
+    let end = count
+    let y = 0.0
+    let top = -offset
+    for i in 0..count {
+        let heading = i == 0 || i == asked + 1 || (split && i == rest + stars)
+        if y >= height + offset { end = i; break }
+        if y <= offset { first = i; top = y - offset }
+        y += if heading { CAPTION } else if i <= asked { asked_height(item) / asked.to_f32() } else { PERSON_ROW }
+    }
+    top -= v.wheel_port(v.scope_id().child("picker-scroll"), offset, most)
+    let at = ui.ListAt { first, end, anchor: first, top, sticky: .None, count }
+    v.list("picker-scroll", ui.Box { h: .Fixed(height), pad: ui.Insets.xy(4.0, 0.0) }, at) { mut v =>
+        v.role(.ListBox)
+        v.name("People who can review")
+        v.on_input { move ev => if ev.kind is .Wheel { dy, .. } { .Send(.Manage(w, .Scroll(dy, height, most))) } else { .Pass } }
+        for i in first..end {
+            if i == 0 { caption(mut v, p, "Asked") }
+            else if i <= asked {
+                if item.reviewers.is_empty() { quiet(mut v, p, "Nobody yet.", false) }
+                else { reviewer_row(s, item, item.reviewers[i - 1], fav, mut v, w, p) }
+            } else if i == asked + 1 { caption(mut v, p, if stars > 0 { "Favourites" } else { "Add a reviewer" }) }
+            else if list.is_empty() && error {
+                v.col("failed", ui.Box { h: .Hug, pad: ui.Insets.all(8.0) }) { mut v => mrow.detail.callout(mut v, p, "why", message, NOTE_WIDTH) { mut _ => } }
+            } else if list.is_empty() { quiet(mut v, p, message, looking) }
+            else if split && i == rest + stars { caption(mut v, p, "Add a reviewer") }
+            else {
+                let n = i - rest - (if split && i > rest + stars { 1 } else { 0 })
+                person_row(s, mut v, p, w, list[n], n == std.num.min(s.people_pick, list.len() - 1), n < stars, n, list.len())
+            }
+        }
+    }
+}
+
+priv fn picker_keys(mut v: ui.View<mrow.Msg>, w: u64, empty: bool) {
+    v.on_key(.Enter, ui.Mods {}, .Manage(w, .Choose))
+    v.on_key(.Char('d'), ui.Mods { cmd: true }, .Manage(w, .Favourite))
+    v.on_input { move e =>
+        let .Key { key, repeat } = e.kind else { return .Pass }
+        if e.mods.shift || e.mods.opt { return .Pass }
+        if e.mods.ctrl || e.mods.cmd {
+            if key == .Char('n') { return .Send(.Manage(w, .Navigate(.Down, repeat))) }
+            if key == .Char('p') { return .Send(.Manage(w, .Navigate(.Up, repeat))) }
+        } else if key is .Up | .Down | .PageUp | .PageDown || (empty && (key is .Home | .End)) {
+            return .Send(.Manage(w, .Navigate(key, repeat)))
+        }
+        .Pass
+    }
+}
+
+priv fn picker(s: mrow.App, item: data.MergeRequest, layout: mrow.layout.Layout, p: kit.Pal, mut v: ui.View<mrow.Msg>) {
+    let w = layout.window
+    let anchor = s.manage.anchor ?? ui.Rect.new(layout.sidebar + layout.card_width * 0.35, kit.HEADER_HEIGHT, 0.0, 0.0)
+    let room = kit.Spot { anchor, gap: 6.0 }.place(v.vp(), 360.0, PICKER_MOST).room
+    let look = kit.PanelLook { label: "Reviewers", width: 360.0, min_h: PICKER_MOST, max_h: PICKER_MOST }
+    kit.panel(mut v, p, "reviewer-picker", kit.Panel { open: true, anchor }, look, mrow.Msg.Manage(w, .Dismiss)) { mut v =>
+        let choices = v.scope_id().child("picker-scroll")
+        v.col("head", ui.Box { gap: 10.0, pad: ui.Insets.all(12.0) }) { mut v =>
+            v.row("heading", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                kit.line(mut v, "title", "Reviewers", kit.sans(13.0, kit.SEMIBOLD), p.text, .Fill)
+                kit.label(mut v, "reference", item.reference(), kit.sans(12.0, kit.REGULAR), p.tertiary)
+            }
+            let ground = v.style(ui.Style { bg: .Some(p.hover), radius: 7.0 })
+            v.row("search", ui.Box { h: .Fixed(32.0), gap: 14.0, align: .Center, style: ground, pad: ui.Insets { left: 9.0, right: 12.0 } }) { mut v =>
+                kit.icon(mut v, "glass", kit.icons.SEARCH, 12.0, p.tertiary)
+                v.decorative()
+                let f = kit.Field { label: "Find people to ask for a review", placeholder: "Find people in ${item.project_name}", height: 30.0, plain: true }
+                kit.text_input_with(mut v, p, "people-filter", f, s.people_filter, { move text => mrow.Msg.Manage(w, .Search(move text)) }) { mut v =>
+                    v.aria(ui.Aria { controls: choices })
+                    picker_keys(mut v, w, s.people_filter.is_empty())
+                }
+            }
+        }
+        kit.rule(mut v, p, "top")
+        people(s, item, mut v, p, w, std.num.clamp(room - PICKER_FRAME, PERSON_ROW, PICKER_HEIGHT))
+        kit.rule(mut v, p, "bottom")
+        v.row("foot", ui.Box { pad: ui.Insets.xy(12.0, 9.0) }) { mut v =>
+            kit.line(mut v, "hint", mrow.components.keys("↑↓ choose   ↩ ask   ⌘D favourite   esc close", s.mac_keys),
+                kit.sans(12.0, kit.REGULAR), p.tertiary, .Fill)
+        }
+    }
+}
+
+pub fn view(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) {
+    if !showing(app) { return }
+    let .Some(item) = app.store.selected() else { return }
+    let p = kit.pal_for(app.dark, if app.dark { app.store.prefs.dark_theme } else { app.store.prefs.light_theme })
+    picker(app, item, layout, p, mut v)
+}

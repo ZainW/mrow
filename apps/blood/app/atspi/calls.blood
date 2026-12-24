@@ -1,0 +1,281 @@
+namespace mrow.atspi
+
+pub enum Operation {
+    Focus
+    Click
+    Choose
+    Alternate
+    Adjust(f32)
+    Scroll(f32)
+    Edit(ui.FieldChange)
+}
+
+pub struct Request {
+    pub window: u64
+    pub revision: u64
+    pub id: u64
+    pub op: Operation
+}
+
+pub fn Request.current(req: Request, window: u64, revision: u64) -> bool {
+    req.window == window && req.revision == revision
+}
+
+struct Server {
+    name: str = ""
+    windows: Vec<Tree> = []
+    root: Node = Node { role: .Application, name: "mrow" }
+    number: i32 = 0
+}
+
+fn target(p: str) -> Option<(u64,u64)> {
+    let prefix = "/org/a11y/atspi/accessible/w"
+    if !p.starts_with(prefix) { return .None }
+    let parts = p[prefix.len()..].clone().split("_")
+    if parts.len() != 2 { return .None }
+    let w: Option<u64> = try std.num.parse_u64(parts[0])
+    let id: Option<u64> = try std.num.parse_u64(parts[1])
+    .Some((w?,id?))
+}
+
+fn get_int(args: [dbus.Value], i: u64) -> i32 {
+    if i < args.len() && args[i] is .I32(v) { return v }
+    -1
+}
+
+fn get_str(args: [dbus.Value], i: u64) -> str {
+    if i < args.len() && args[i].as_str() is .Some(s) { return s.to_owned() }
+    ""
+}
+
+fn address(name: str, t: Tree, n: Node, i: i32) -> dbus.Value {
+    if i < 0 || i.to_u64() >= n.children.len() { return null_ref() }
+    let id = n.children[i.to_u64()]
+    reference(name,if n.role == .Application { path(id,0) } else { path(t.window,id) })
+}
+
+fn selected(t: Tree, n: Node) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for id in n.children {
+        if t.find(id) is .Some(k) && (k.flags & (ui.SELECTED | ui.CHECKED)) != 0 { ids.push(id) }
+    }
+    ids
+}
+
+fn properties(s: Server, t: Tree, n: Node, interface: str) -> Vec<dbus.Entry> {
+    let out: Vec<dbus.Entry> = []
+    match interface {
+        _ if interface == ACCESS => {
+            let parent = if n.role == .Application { reference(REGISTRY,ROOT) }
+                else if n.role == .Window { reference(s.name,ROOT) }
+                else { reference(s.name,path(t.window,n.parent)) }
+            out.push(dbus.entry("Name",dbus.text(n.name)))
+            out.push(dbus.entry("Description",dbus.text(n.description)))
+            out.push(dbus.entry("Parent",move parent))
+            out.push(dbus.entry("ChildCount",.I32(n.children.len().to_i32())))
+            out.push(dbus.entry("Locale",.Str("en_US.UTF-8")))
+            out.push(dbus.entry("AccessibleId",.Str("${n.id}")))
+        }
+        _ if interface == APP => {
+            out.push(dbus.entry("ToolkitName",.Str("Blood")))
+            out.push(dbus.entry("Version",.Str("1")))
+            out.push(dbus.entry("AtspiVersion",.Str("2.1")))
+            out.push(dbus.entry("Id",.I32(s.number)))
+        }
+        _ if interface == ACTION => out.push(dbus.entry("NActions",.I32(if !n.alternate.is_empty() { 2 } else { 1 })))
+        _ if interface == HYPERLINK => {
+            // libatspi reads NAnchors as an int32 even though Rune declares an int16.
+            out.push(dbus.entry("NAnchors",.I32(1)))
+            out.push(dbus.entry("StartIndex",.I32(-1)))
+            out.push(dbus.entry("EndIndex",.I32(-1)))
+        }
+        _ if interface == SELECTION => out.push(dbus.entry("NSelectedChildren",.I32(selected(t,n).len().to_i32())))
+        _ if interface == VALUE => if n.aria.range is .Some(r) {
+            out.push(dbus.entry("MinimumValue",.F64(r.min.to_f64())))
+            out.push(dbus.entry("MaximumValue",.F64(r.max.to_f64())))
+            out.push(dbus.entry("CurrentValue",.F64(r.now.to_f64())))
+            out.push(dbus.entry("MinimumIncrement",.F64(r.step.to_f64())))
+            out.push(dbus.entry("Text",dbus.text(n.description)))
+        }
+        _ if interface == TEXT => {
+            out.push(dbus.entry("CharacterCount",.I32(offset(n.text,n.text.len()))))
+            out.push(dbus.entry("CaretOffset",.I32(offset(n.text,n.selection.caret))))
+        }
+        _ if interface == TABLE => {
+            out.push(dbus.entry("NRows",.I32(n.rows.to_i32())))
+            out.push(dbus.entry("NColumns",.I32(n.columns.to_i32())))
+            out.push(dbus.entry("NSelectedRows",.I32(0)))
+            out.push(dbus.entry("NSelectedColumns",.I32(0)))
+            out.push(dbus.entry("Caption",null_ref()))
+            out.push(dbus.entry("Summary",null_ref()))
+        }
+        _ => {}
+    }
+    out
+}
+
+fn ask(t: Tree, n: Node, move op: Operation, mut requests: Vec<Request>) -> bool {
+    if n.flags & ui.DISABLED != 0 || n.id == 0 { return false }
+    if n.group_choice && op is .Click { op = .Choose }
+    if n.group_choice && op is .Focus {
+        if n.flags & (ui.CHECKED | ui.SELECTED) == 0 { return false }
+        requests.push(Request { window: t.window, revision: t.revision, id: n.parent, op })
+        return true
+    }
+    requests.push(Request { window: t.window, revision: t.revision, id: n.id, op })
+    true
+}
+
+fn query(s: Server, t: Tree, n: Node, m: dbus.Message, args: [dbus.Value], mut requests: Vec<Request>) -> Option<Vec<dbus.Value>> {
+    let method = m.member
+    let i = get_int(args,0)
+    if m.interface == PROPS {
+        let iface = get_str(args,0)
+        let key = get_str(args,1)
+        if !interfaces(n).contains(iface) { return .None }
+        if method == "Set" && iface == VALUE && key == "CurrentValue" && args.len() == 3 && args[2].bare() is .F64(v) {
+            if n.aria.range is .Some(r) && r.step > 0.0 && v >= r.min.to_f64() && v <= r.max.to_f64() && n.flags & ui.READ_ONLY == 0 {
+                let op: Operation = if n.role == .SpinButton {
+                    .Edit(ui.FieldChange { operation: .Commit, text: "${v.to_i64()}", selection: ui.FieldSelection { caret: n.text.len() } })
+                } else { .Adjust(v.to_f32()) }
+                if ask(t,n,move op,mut requests) { return .Some([]) }
+            }
+            return .None
+        }
+        let props = properties(s,t,n,iface)
+        if method == "GetAll" { return .Some([dbus.options(move props)]) }
+        if method == "Get" {
+            for p in move props { if p.key.as_str() is .Some(k) && k == key { return .Some([move p.value]) } }
+        }
+        return .None
+    }
+    if !interfaces(n).contains(m.interface) { return .None }
+    let name = s.name
+    let a = n.rect
+    let ox: f32 = 0.0
+    let oy: f32 = 0.0
+    if m.interface == COMPONENT && n.parent != 0 {
+        let coord = if method == "Contains" || method == "GetAccessibleAtPoint" { 2u64 } else { 0u64 }
+        if coord < args.len() && args[coord].as_u32() == .Some(2) && t.find(n.parent) is .Some(parent) {
+            ox = parent.rect.x
+            oy = parent.rect.y
+        }
+    }
+    let x = (a.x-ox).to_i32()
+    let y = (a.y-oy).to_i32()
+    let w = a.w.to_i32()
+    let h = a.h.to_i32()
+    let v: dbus.Value = match m.interface {
+        _ if m.interface == ACCESS => match method {
+            "GetRole" => .U32(role(n.role).0)
+            "GetRoleName" | "GetLocalizedRoleName" => .Str(role(n.role).1)
+            "GetState" => state_words(n)
+            "GetAttributes" => attributes(t,n)
+            "GetRelationSet" => relations(t,name,n)
+            "GetApplication" => reference(name,ROOT)
+            "GetInterfaces" => dbus.strings(interfaces(n))
+            "GetIndexInParent" => .I32(if n.role == .Application { -1 } else { n.index.to_i32() })
+            "GetChildAtIndex" => address(name,t,n,i)
+            "GetChildren" => .Array { item: "(so)", items: [address(name,t,n,j.to_i32()) for j in 0..n.children.len()] }
+            _ => return .None
+        }
+        _ if m.interface == APP => match method {
+            "GetLocale" => .Str("en_US.UTF-8")
+            "GetApplicationBusAddress" => .Str("")
+            _ => return .None
+        }
+        _ if m.interface == COMPONENT => match method {
+            "GetExtents" => .Struct([.I32(x),.I32(y),.I32(w),.I32(h)])
+            "GetPosition" => return .Some([.I32(x),.I32(y)])
+            "GetSize" => return .Some([.I32(w),.I32(h)])
+            "GetLayer" => .U32(if n.role == .Window { 7 } else { 3 })
+            "GetMDIZOrder" => .I16(0)
+            "GetAlpha" => .F64(1.0)
+            "GrabFocus" => .Bool(n.focusable && ask(t,n,.Focus,mut requests))
+            "Contains" => .Bool(a.contains(i.to_f32()+ox,get_int(args,1).to_f32()+oy))
+            "GetAccessibleAtPoint" => {
+                for id in n.children {
+                    if t.find(id) is .Some(child) && child.showing && child.rect.contains(i.to_f32()+ox,get_int(args,1).to_f32()+oy) {
+                        return .Some([reference(name,path(t.window,id))])
+                    }
+                }
+                null_ref()
+            }
+            "ScrollTo" | "ScrollToPoint" => {
+                if n.scroller == 0 || args.is_empty() { return .Some([.Bool(false)]) }
+                let frame = t.find(n.scroller)?
+                let (y,most) = frame.scroll?
+                let top = a.y - frame.rect.y
+                let bottom = top + a.h - frame.rect.h
+                let by = if method == "ScrollToPoint" {
+                    if args.len() != 3 { return .None }
+                    a.y - oy - get_int(args,2).to_f32()
+                } else {
+                    match args[0].as_u32()? {
+                        0 | 2 => top
+                        1 | 3 => bottom
+                        4 | 5 | 6 => if top < 0.0 { top } else { std.num.max(0.0,bottom) }
+                        _ => return .Some([.Bool(false)])
+                    }
+                }
+                .Bool(ask(t,frame,.Scroll(std.num.clamp(y+by,0.0,most)),mut requests))
+            }
+            "SetExtents" | "SetPosition" | "SetSize" => .Bool(false)
+            _ => return .None
+        }
+        _ if m.interface == HYPERLINK => match method {
+            "GetObject" => if i == 0 { reference(name,path(t.window,n.id)) } else { null_ref() }
+            "GetURI" => if i == 0 { dbus.text(n.url) } else { .Str("") }
+            "IsValid" => .Bool(true)
+            _ => return .None
+        }
+        _ if m.interface == ACTION => match method {
+            "GetActions" => {
+                let items: Vec<dbus.Value> = [.Struct([dbus.text(n.action),.Str(""),dbus.text(n.shortcut)])]
+                if !n.alternate.is_empty() { items.push(.Struct([dbus.text(n.alternate),.Str(""),.Str("")])) }
+                .Array { item: "(sss)", items }
+            }
+            "GetName" | "GetLocalizedName" => dbus.text(if i == 0 { n.action } else if i == 1 { n.alternate } else { "" })
+            "GetKeyBinding" => dbus.text(if i == 0 { n.shortcut } else { "" })
+            "GetDescription" => .Str("")
+            "DoAction" => .Bool((i == 0 && ask(t,n,.Click,mut requests)) ||
+                (i == 1 && !n.alternate.is_empty() && ask(t,n,.Alternate,mut requests)))
+            _ => return .None
+        }
+        _ if m.interface == TEXT || m.interface == EDIT => return text_call(t,n,m,args,mut requests)
+        _ if m.interface == SELECTION => {
+            let ids = selected(t,n)
+            match method {
+                "GetSelectedChild" => if i >= 0 && i.to_u64() < ids.len() { reference(name,path(t.window,ids[i.to_u64()])) } else { null_ref() }
+                "IsChildSelected" => .Bool(i >= 0 && i.to_u64() < n.children.len() && ids.contains(n.children[i.to_u64()]))
+                "SelectChild" => .Bool(i >= 0 && i.to_u64() < n.children.len() && t.find(n.children[i.to_u64()]) is .Some(k)
+                    && !k.action.is_empty() && (ids.contains(k.id) || ask(t,k,.Click,mut requests)))
+                "DeselectChild" | "DeselectSelectedChild" | "SelectAll" | "ClearSelection" => .Bool(false)
+                _ => return .None
+            }
+        }
+        _ if m.interface == TABLE => {
+            let j = get_int(args,1)
+            let cols = std.num.max(1i32,n.columns.to_i32())
+            match method {
+                "GetAccessibleAt" => if i >= 0 && i.to_u64() < n.children.len() && t.find(n.children[i.to_u64()]) is .Some(row) {
+                    address(name,t,row,j)
+                } else { null_ref() }
+                "GetIndexAt" => .I32(if i >= 0 && i.to_u64() < n.children.len() && j >= 0 && j < cols { i * cols + j } else { -1 })
+                "GetRowAtIndex" => .I32(i / cols)
+                "GetColumnAtIndex" => .I32(i % cols)
+                "GetRowExtentAt" | "GetColumnExtentAt" => .I32(1)
+                "GetSelectedRows" | "GetSelectedColumns" => .Array { item: "i", items: [] }
+                "GetColumnHeader" => if !n.children.is_empty() && t.find(n.children[0]) is .Some(row) &&
+                    i >= 0 && i.to_u64() < row.children.len() && t.find(row.children[i.to_u64()]) is .Some(cell) &&
+                    cell.role == .ColumnHeader { reference(name,path(t.window,cell.id)) } else { null_ref() }
+                "GetRowHeader" => null_ref()
+                "GetRowDescription" | "GetColumnDescription" => .Str("")
+                "IsSelected" | "IsRowSelected" | "IsColumnSelected" => .Bool(false)
+                _ => return .None
+            }
+        }
+        _ => return .None
+    }
+    .Some([move v])
+}

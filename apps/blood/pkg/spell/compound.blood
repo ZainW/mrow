@@ -1,0 +1,111 @@
+namespace spell
+
+priv fn offsets(word: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let i: u64 = 0
+    while i < word.len() { out.push(i); i += word.decode_char(i).len }
+    out.push(word.len())
+    out
+}
+
+priv fn by_role(d: Dictionary, word: str, at: [u64], start: u64, depth: u64, opts: Options, mut steps: u64, mut work: Work) -> bool {
+    let n = at.len()-1
+    let min = d.aff.minimum
+    let part = opts
+    for i in start+min..=n-min {
+        if steps == 0 || work.left == 0 { return false }
+        steps -= 1
+        part.pos = if depth == 0 { .Begin } else { .Middle }
+        if single_word(d,word[at[start]..at[i]],part,mut work) != .Valid { continue }
+        part.pos = .End
+        if single_word(d,word[at[i]..],part,mut work) == .Valid { return true }
+        if depth < 2 && (n-i)/2 >= min && by_role(d,word,at,i,depth+1,opts,mut steps,mut work) { return true }
+    }
+    false
+}
+
+priv fn closure(mut states: Vec<u64>, r: u64, first: u64, atoms: [Atom], mut transitions: u64, mut work: Work) -> bool {
+    for a in first..atoms.len() {
+        if transitions == 0 || !spend(mut work) { return false }
+        transitions -= 1
+        let key = r*256+a
+        if states.is_empty() || states[states.len()-1] < key { states.push(key) }
+        else {
+            let lo: u64 = 0
+            let hi = states.len()
+            while lo < hi {
+                let mid = (lo+hi)/2
+                if states[mid] < key { lo = mid+1 } else { hi = mid }
+            }
+            if states[lo] == key { return false }
+            states.insert_copy(lo,key) catch { NotFound {} => return false }
+        }
+        if atoms[a].quant == 0 { return false }
+    }
+    true
+}
+
+priv fn by_rule(d: Dictionary, word: str, at: [u64], opts: Options, mut work: Work) -> bool {
+    let n = at.len()-1
+    let min = d.aff.minimum
+    let active: Vec<Vec<u64>> = []
+    for _ in 0..=n { active.push([]) }
+    let transitions: u64 = 65536
+    let steps: u64 = 2048
+    for r in 0..d.aff.patterns.len() {
+        let _ = closure(mut active[0],r,0,d.aff.patterns[r],mut transitions,mut work)
+        if transitions == 0 || work.left == 0 { return false }
+    }
+    let part = opts
+    for i in 0..=n-min {
+        if active[i].is_empty() { continue }
+        let states = active[i].clone()
+        let needed: Vec<u32> = []
+        for state in states {
+            if transitions == 0 || !spend(mut work) { return false }
+            transitions -= 1
+            needed.push(d.aff.patterns[state/256][state%256].flag)
+        }
+        needed.sort_unstable()
+        needed.dedup()
+        for j in i+min..=n {
+            if i == 0 && j == n || j < n && n-j < min { continue }
+            let s = word[at[i]..at[j]]
+            if needed.len() > 1 {
+                if steps == 0 { return false }
+                steps -= 1
+                part.pos = .Any
+                if single_word(d,s,part,mut work) != .Valid { continue }
+            }
+            let matched: Vec<u32> = []
+            for flag in needed {
+                if steps == 0 || work.left == 0 { return false }
+                steps -= 1
+                part.pos = .Flag(flag)
+                if single_word(d,s,part,mut work) == .Valid { matched.push(flag) }
+            }
+            if matched.is_empty() { continue }
+            for state in states {
+                if transitions == 0 || !spend(mut work) { return false }
+                transitions -= 1
+                let r = state/256
+                let a = state%256
+                let atom = d.aff.patterns[r][a]
+                if (try matched.binary_search(atom.flag)).is_err() { continue }
+                let next = if atom.quant == '*' { a } else { a+1 }
+                if closure(mut active[j],r,next,d.aff.patterns[r],mut transitions,mut work) && j == n { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn compound(d: Dictionary, word: str, opts: Options, mut work: Work) -> bool {
+    let roles = d.aff.compound != ABSENT || d.aff.begin != ABSENT || d.aff.middle != ABSENT || d.aff.end != ABSENT
+    if !roles && d.aff.patterns.is_empty() || word.len()/2 < d.aff.minimum { return false }
+    let at = offsets(word)
+    if (at.len()-1)/2 < d.aff.minimum { return false }
+    let steps: u64 = 256
+    if roles && by_role(d,word,at,0,0,opts,mut steps,mut work) { return true }
+    !d.aff.patterns.is_empty() && at.len() <= 65 && by_rule(d,word,at,opts,mut work)
+}

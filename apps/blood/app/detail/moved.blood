@@ -1,0 +1,46 @@
+namespace mrow.detail.moved
+
+pub const SAID: str = "New changes arrived. Reload to read them before you approve."
+
+pub fn strip(mut v: ui.View<mrow.Msg>, at: mrow.detail.At, key: str, said: str, body: |mut ui.View<mrow.Msg>| -> ()) {
+    let st = v.style(ui.Style { bg: .Some(at.p.paper) })
+    v.col(key, ui.Box { h: .Fixed(36.0), align: .Center, style: st }) { mut v =>
+        if !said.is_empty() { v.name(said); v.aria(ui.Aria { role: .Some(.Status), live: .Polite }) }
+        let width = std.num.min(at.card - 2.0 * mrow.detail.CHANGES_INSET, mrow.detail.PAGE_WIDTH)
+        v.row("line", ui.Box { w: .Fixed(width), h: .Fixed(35.0), pad: ui.Insets { top: 1.0 }, gap: 8.0, align: .Center }) { mut v => body(mut v) }
+        kit.rule(mut v, at.p, "rule")
+    }
+}
+
+pub fn words_type() -> kit.Type { kit.sans(12.0, kit.MEDIUM).tabular() }
+
+pub fn strip_words(app: mrow.App, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, says: str, action: f32) {
+    let most = std.num.min(at.card - 2.0 * mrow.detail.CHANGES_INSET, mrow.detail.PAGE_WIDTH) - 16.0 - action
+    if kit.width_of(mut v, says, words_type()) <= most { kit.label(mut v, "says", says, words_type(), at.p.secondary) } else {
+        kit.line(mut v, "says", says, words_type(), at.p.secondary, .Fixed(std.num.max(most, 0.0)))
+        mrow.detail.pointer_tip(mut v, app, at, says)
+    }
+    v.spacer("room", .Fill, .Fixed(1.0))
+}
+
+pub fn button_width(mut v: ui.View<mrow.Msg>, title: str, glyph: bool) -> f32 { 16.0 + (if glyph { 17.0 } else { 0.0 }) + kit.width_of(mut v, title, kit.sans(12.0, kit.MEDIUM)) }
+
+pub fn strip_button(mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str, glyph: Option<kit.Icon>, title: str, label: str, move msg: mrow.Msg) {
+    let st = v.style(ui.Style { hover_bg: .Some(p.hover), pressed_bg: .Some(p.selected), radius: kit.RADIUS_SM })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(24.0), gap: 5.0, align: .Center, style: st, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        kit.press(mut v, move msg, label, 0u8, "")
+        if glyph is .Some(g) { kit.icon(mut v, "i", g, 12.0, p.text) }
+        kit.label(mut v, "t", title, kit.sans(12.0, kit.MEDIUM), p.text)
+    }
+}
+
+pub fn notice(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
+    let .Some(item) = app.store.item(page.id) else { return }
+    if !app.store.changes_moved(item) { return }
+    let window = at.window
+    strip(mut v, at, "moved-notice", SAID) { mut v =>
+        let action = button_width(mut v, "Reload", true)
+        strip_words(app, mut v, at, SAID, action)
+        strip_button(mut v, at.p, "reload-moved", .Some(kit.icons.REFRESH), "Reload", "Reload the changes of this ${item.forge.noun()}", .Detail(window, .Reload))
+    }
+}

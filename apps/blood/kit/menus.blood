@@ -1,0 +1,402 @@
+namespace kit
+
+pub struct MenuItem {
+    pub id: u32 = 0u32
+    pub title: str = ""
+    pub icon: Option<kit.Icon> = .None
+    pub keys: str = ""
+    pub tickable: bool = false
+    pub ticked: bool = false
+    pub enabled: bool = true
+    pub danger: bool = false
+    pub sub: Vec<kit.MenuItem> = []
+    pub rule: bool = false
+}
+
+pub fn MenuItem.new(id: u32, title: str) -> kit.MenuItem { kit.MenuItem { id, title: title.clone() } }
+pub fn MenuItem.choice(id: u32, title: str, ticked: bool) -> kit.MenuItem { kit.MenuItem { id, title: title.clone(), tickable: true, ticked } }
+pub fn MenuItem.line() -> kit.MenuItem { kit.MenuItem { rule: true } }
+pub fn MenuItem.more(title: str, move sub: Vec<kit.MenuItem>) -> kit.MenuItem { kit.MenuItem { title: title.clone(), sub: move sub } }
+
+fn MenuItem.takes(i: kit.MenuItem) -> bool { !i.rule && i.enabled }
+
+pub const NO_ROW: u64 = 0xFFFFFFFFFFFFFFFFu64
+
+pub struct MenuState {
+    pub open: bool = false
+    pub anchor: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    pub lit: Vec<u64> = []
+    start: u64 = NO_ROW
+    fresh: bool = false
+    waiting: Option<MenuWait> = .None
+    previous: Option<(f32, f32)> = .None
+    lock: Option<u64> = .None
+}
+
+@derive(Copy)
+struct MenuWait { level: u64, ix: u64, enabled: bool, opens: bool, at: u64, grace: u64 = 0 }
+
+@derive(Copy)
+pub enum MenuAct {
+    Open { anchor: ui.Rect }
+    Close
+    Point { level: u64, ix: u64, x: f32, y: f32, now: u64, child: Option<ui.Rect> }
+    Leave { level: u64, ix: u64 }
+    Press { level: u64, ix: u64 }
+    Key { key: ui.KeyIn }
+}
+
+@derive(Copy, Eq)
+pub enum MenuDone { Nothing, Picked(u32), Closed }
+
+pub fn MenuState.show(mut s: kit.MenuState, anchor: ui.Rect, items: [kit.MenuItem]) {
+    s.cancel_wait()
+    s.open = true
+    s.anchor = anchor
+    s.lit.clear()
+    s.lit.push(NO_ROW)
+    s.start = items.find_index({ i => i.ticked && i.takes() }) ?? NO_ROW
+    s.fresh = true
+}
+
+pub fn MenuState.settle(mut s: kit.MenuState, items: [kit.MenuItem], by_keys: bool) -> bool {
+    if !s.open || !s.fresh { return false }
+    s.fresh = false
+    if !by_keys || s.lit.len() != 1 || s.lit[0] != NO_ROW { return false }
+    s.lit[0] = if s.start != NO_ROW { s.start } else { step(items, NO_ROW, true) }
+    s.lit[0] != NO_ROW
+}
+
+pub fn MenuState.hide(mut s: kit.MenuState) {
+    s.cancel_wait()
+    s.open = false
+    s.lit.clear()
+}
+
+priv fn MenuState.cancel_wait(mut s: MenuState) {
+    s.waiting = .None
+    s.previous = .None
+    s.lock = .None
+}
+
+pub fn MenuState.due(s: MenuState) -> Option<u64> {
+    let w = s.waiting?
+    .Some(w.at)
+}
+
+pub fn MenuState.tick(mut s: MenuState, now: u64) -> bool {
+    let .Some(w) = s.waiting else { return false }
+    if now < w.at { return false }
+    if w.grace > now + 100_000 {
+        w.at = std.num.max(w.grace, now + 10_000_000)
+        s.waiting = .Some(w)
+        return false
+    }
+    s.waiting = .None
+    s.lock = .None
+    s.lit.truncate(w.level + 1)
+    s.lit[w.level] = if w.enabled { w.ix } else { NO_ROW }
+    if w.opens { s.lit.push(NO_ROW) }
+    true
+}
+
+priv fn MenuState.aim(mut s: MenuState, mut w: MenuWait, r: ui.Rect, x: f32, y: f32, now: u64) {
+    let .Some((px, py)) = s.previous else { return }
+    let dir: f32 = if px <= r.x + r.w * 0.5 { 1.0 } else { -1.0 }
+    let edge = if dir > 0.0 { r.x } else { r.x + r.w }
+    let distance = (edge - px) * dir + 4.0
+    let progress = (x - px) * dir
+    let t = (progress + 4.0) / std.num.max<f32>(1.0, distance)
+    if distance < 2.0 || progress < 0.0 || t > 1.0 || y < py + (r.y - 8.0 - py)*t || y > py + (r.y + r.h + 8.0 - py)*t {
+        w.grace = 0
+    } else if progress > 0.0 {
+        let start = s.lock ?? now
+        s.lock = .Some(start)
+        w.grace = std.num.min(now + 100_000_000, start + 1_000_000_000)
+    }
+}
+
+fn step(items: [kit.MenuItem], from: u64, forward: bool) -> u64 {
+    let n = items.len()
+    if n == 0 { return NO_ROW }
+    let at = from
+    for _ in 0u64..n {
+        at = if forward { if at == NO_ROW || at + 1 >= n { 0 } else { at + 1 } } else { if at == NO_ROW || at == 0 { n - 1 } else { at - 1 } }
+        if items[at].takes() { return at }
+    }
+    NO_ROW
+}
+
+fn lower(b: u8) -> u8 { if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b } }
+
+fn MenuState.key_in(mut s: kit.MenuState, items: [kit.MenuItem], key: ui.KeyIn) -> kit.MenuDone {
+    let level = s.lit.len() - 1
+    let at = s.lit[level]
+    match key {
+        .Down | .Up if level == 0 && at == NO_ROW && s.start != NO_ROW => s.lit[0] = s.start
+        .Down => { s.lit[level] = step(items, at, true) }
+        .Up => { s.lit[level] = step(items, at, false) }
+        .Home => { s.lit[level] = step(items, NO_ROW, true) }
+        .End => { s.lit[level] = step(items, NO_ROW, false) }
+        .Left => { if level > 0 { s.lit.truncate(level) } }
+        .Escape => {
+            if level > 0 { s.lit.truncate(level); return .Nothing }
+            s.hide()
+            return kit.MenuDone.Closed
+        }
+        .Right => {
+            if at != NO_ROW && items[at].sub.len() > 0 && items[at].enabled { s.lit.push(step(items[at].sub, NO_ROW, true)) }
+        }
+        .Enter | .Space => {
+            if at != NO_ROW && items[at].takes() {
+                if items[at].sub.len() > 0 { s.lit.push(step(items[at].sub, NO_ROW, true)) } else {
+                    let id = items[at].id
+                    s.hide()
+                    return kit.MenuDone.Picked(id)
+                }
+            }
+        }
+        .Char { ch } => {
+            let want = if ch < 128u32 { lower(ch.to_u8()) } else { 0u8 }
+            let n = items.len()
+            let from = if at == NO_ROW { 0 } else { at + 1 }
+            for k in 0u64..n {
+                let i = (from + k) % n
+                if items[i].takes() && items[i].title.len() > 0 && lower(items[i].title.byte(0)) == want {
+                    s.lit[level] = i
+                    break
+                }
+            }
+        }
+        _ => {}
+    }
+    kit.MenuDone.Nothing
+}
+
+fn MenuState.act_at(mut s: kit.MenuState, items: [kit.MenuItem], depth: u64, level: u64, act: kit.MenuAct) -> kit.MenuDone {
+    if depth < level {
+        let at = s.lit[depth]
+        if at == NO_ROW || at >= items.len() { return kit.MenuDone.Nothing }
+        return s.act_at(items[at].sub, depth + 1, level, act)
+    }
+    match act {
+        .Key { key } => s.key_in(items, key)
+        .Point { ix, x, y, now, child, .. } => {
+            if ix < items.len() && !items[ix].rule {
+                let switching = s.lit.len() > level + 1
+                let enabled = items[ix].enabled
+                let opens = enabled && !items[ix].sub.is_empty()
+                if !switching { s.lit[level] = if enabled { ix } else { NO_ROW }; s.lock = .None }
+                if (switching && s.lit[level] != ix) || (!switching && opens) {
+                    let wait = if s.waiting is .Some(old) && old.level == level && old.ix == ix { old }
+                        else { MenuWait { level, ix, enabled, opens, at: now + (if switching { 100_000_000 } else { 200_000_000 }) } }
+                    if child is .Some(r) { s.aim(mut wait, r, x, y, now) }
+                    s.waiting = .Some(wait)
+                } else {
+                    s.waiting = .None
+                }
+                s.previous = .Some((x, y))
+            }
+            kit.MenuDone.Nothing
+        }
+        .Press { level: _, ix } => {
+            if ix >= items.len() || !items[ix].takes() { return kit.MenuDone.Nothing }
+            if items[ix].sub.len() > 0 {
+                s.lit.truncate(level + 1)
+                s.lit[level] = ix
+                s.lit.push(NO_ROW)
+                kit.MenuDone.Nothing
+            } else {
+                let id = items[ix].id
+                s.hide()
+                kit.MenuDone.Picked(id)
+            }
+        }
+        _ => kit.MenuDone.Nothing
+    }
+}
+
+pub fn MenuState.apply(mut s: kit.MenuState, act: kit.MenuAct, items: [kit.MenuItem]) -> kit.MenuDone {
+    match act {
+        .Open { anchor } => {
+            if s.open { s.hide(); return kit.MenuDone.Closed }
+            s.show(anchor, items)
+            kit.MenuDone.Nothing
+        }
+        .Close => {
+            if !s.open { return kit.MenuDone.Nothing }
+            s.hide()
+            kit.MenuDone.Closed
+        }
+        .Key { key } => {
+            s.cancel_wait()
+            if !s.open || s.lit.len() == 0 { return kit.MenuDone.Nothing }
+            let level = s.lit.len() - 1
+            s.act_at(items, 0, level, act)
+        }
+        .Leave { level, ix } => {
+            if s.waiting is .Some(w) && w.level == level && w.ix == ix { s.waiting = .None }
+            .Nothing
+        }
+        .Point { level, .. } => {
+            if !s.open || level >= s.lit.len() { return kit.MenuDone.Nothing }
+            s.act_at(items, 0, level, act)
+        }
+        .Press { level, ix } => {
+            s.cancel_wait()
+            if !s.open || level >= s.lit.len() { return kit.MenuDone.Nothing }
+            s.act_at(items, 0, level, act)
+        }
+    }
+}
+
+const MENU_ROW: f32 = 28.0
+const MENU_PAD: f32 = 2.0
+const MENU_RULE: f32 = 5.0
+const MENU_SLOT: f32 = 16.0
+
+fn menu_height(items: [kit.MenuItem]) -> f32 {
+    let h: f32 = MENU_PAD * 2.0
+    for i in items { h += if i.rule { MENU_RULE } else { MENU_ROW } }
+    h
+}
+
+fn row_top(items: [kit.MenuItem], ix: u64) -> f32 {
+    let y: f32 = MENU_PAD
+    for k in 0u64..std.num.min<u64>(ix, items.len()) { y += if items[k].rule { MENU_RULE } else { MENU_ROW } }
+    y
+}
+
+fn menu_slots(items: [kit.MenuItem]) -> u64 {
+    let slots = 0u64
+    for i in items {
+        if i.tickable && !i.sub.is_empty() { return 2 }
+        if i.tickable || !i.sub.is_empty() { slots = 1 }
+    }
+    slots
+}
+
+fn menu_width<Msg>(mut v: ui.View<Msg>, items: [kit.MenuItem], least: f32) -> f32 {
+    let label = kit.sans(13.0, kit.REGULAR)
+    let small = kit.sans(11.0, kit.MEDIUM)
+    let widest = std.num.max<f32>(least, 160.0)
+    let slots = menu_slots(items)
+    let base = MENU_PAD * 2.0 + 18.0 + slots.to_f32() * (MENU_SLOT + 8.0)
+    for i in items {
+        if i.rule { continue }
+        let w = base + width_of(mut v, i.title, label)
+        if i.icon.is_some() { w += 22.0 }
+        if slots > 0 || !i.keys.is_empty() { w += 8.0 }
+        if !i.keys.is_empty() { w += 8.0 + width_of(mut v, i.keys, small) }
+        widest = std.num.max(widest, w)
+    }
+    widest
+}
+
+fn menu_level<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, label: str, s: kit.MenuState, items: [kit.MenuItem], level: u64, at: kit.Placed, w: f32,
+    wrap: |kit.MenuAct| -> Msg) {
+    let lit = if level < s.lit.len() { s.lit[level] } else { NO_ROW }
+    let child: Option<ui.Rect> = if level + 1 < s.lit.len() && lit < items.len() {
+        let top = if at.above { at.y - menu_height(items) } else { at.y }
+        let row = ui.Rect.new(at.x, top + row_top(items, lit) - MENU_PAD, w, MENU_ROW)
+        let width = menu_width(mut v, items[lit].sub, 160.0)
+        let height = menu_height(items[lit].sub)
+        let sub = kit.Spot { anchor: row, side: .Right, gap: 2.0 }.place(v.vp(), width, height)
+        .Some(ui.Rect.new(sub.x, sub.y, width, height))
+    } else { .None }
+    let slots = menu_slots(items)
+    let count: u64 = 0
+    for i in items {
+        if i.rule { continue }
+        count += 1
+    }
+    kit.stand(mut v, "at", at, false) { mut v =>
+        let st = v.style(ui.Style { radius: RADIUS_MD, ..kit.surface(p, kit.Raise.Panel) })
+        v.col("menu", ui.Box { w: .Fixed(w), h: .Hug, style: st, pad: ui.Insets.all(MENU_PAD) }) { mut v =>
+            v.presence(ui.Presence { from: ui.Transform { opacity: 0.0 }, enter: .Instant, exit: .Spring(0.25) })
+            // It stays a dialog to the toolkit, which keeps what is under one out of reach.
+            v.describe_dialog()
+            v.role(.Menu)
+            v.name(label)
+            let place: u64 = 0
+            for ix in 0u64..items.len() {
+                let it = items[ix]
+                if it.rule {
+                    v.col_ix(ix, ui.Box { h: .Fixed(MENU_RULE), justify: .Center }) { mut v =>
+                        v.decorative()
+                        let line = v.style(ui.Style { bg: .Some(p.line) })
+                        v.rect("l", ui.Box { w: .Fill, h: .Fixed(1.0), style: line })
+                    }
+                    continue
+                }
+                place += 1
+                let on = lit == ix
+                let ink = if !it.enabled { p.tertiary } else if it.danger { p.red } else { p.text }
+                let row = v.style(ui.Style { bg: if on { .Some(p.hover) } else { .None }, radius: RADIUS_SM })
+                v.row_ix(ix, ui.Box { h: .Fixed(MENU_ROW), style: row, gap: 8.0, align: .Center, pad: ui.Insets { left: 12.0, right: 6.0 } }) { mut v =>
+                    if it.enabled { v.on_click(wrap(kit.MenuAct.Press { level, ix })) }
+                    v.name(it.title)
+                    let flags = (if it.ticked { ui.CHECKED } else { 0u8 }) | (if !it.enabled { ui.DISABLED } else { 0u8 })
+                        | (if it.sub.len() > 0 && on && s.lit.len() > level + 1 { ui.EXPANDED } else { 0u8 })
+                    kit.tell(mut v, flags, if it.sub.len() > 0 { "menu item, submenu" } else if it.keys.is_empty() { "menu item" } else { "menu item, ${it.keys}" })
+                    v.position(place, count)
+                    if it.icon is .Some(g) {
+                        kit.icon(mut v, "i", g, 14.0, if it.danger && it.enabled { p.red } else if it.enabled { p.secondary } else { p.tertiary })
+                    }
+                    kit.face_in(mut v, "t", it.title, kit.sans(13.0, kit.REGULAR), ink, ink, .Fill)
+                    if !it.keys.is_empty() { kit.face(mut v, "k", it.keys, kit.sans(11.0, kit.MEDIUM), p.tertiary, p.tertiary) }
+                    if slots == 2 || it.tickable {
+                        v.row("tick", ui.Box { w: .Fixed(MENU_SLOT), h: .Fixed(MENU_SLOT), align: .Center, justify: .Center }) { mut v =>
+                            if it.ticked { kit.icon(mut v, "c", kit.icons.SMALL_CHECK, 14.0, p.secondary) }
+                        }
+                    }
+                    if slots == 2 || (slots == 1 && !it.tickable) {
+                        v.row("sub", ui.Box { w: .Fixed(MENU_SLOT), h: .Fixed(MENU_SLOT), align: .Center, justify: .Center }) { mut v =>
+                            if it.sub.len() > 0 { kit.icon(mut v, "c", kit.icons.CHEVRON_RIGHT, 16.0, p.tertiary) }
+                        }
+                    }
+                }
+                if it.enabled || level + 1 < s.lit.len() {
+                    v.on_input { move e => match e.kind {
+                        .Move => ui.Reply.Send(wrap(.Point { level, ix, x: e.rect.x + e.x, y: e.rect.y + e.y, now: e.time_ns, child }))
+                        .Leave => ui.Reply.Send(wrap(.Leave { level, ix }))
+                        _ => ui.Reply.Pass
+                    } }
+                }
+            }
+        }
+    }
+}
+
+pub fn menu<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, label: str, s: kit.MenuState, items: [kit.MenuItem], least: f32, wrap: |kit.MenuAct| -> Msg) {
+    if !s.open { return }
+    let vp = v.vp()
+    kit.modal(mut v, key, ui.Color.clear(), wrap(kit.MenuAct.Close)) { mut v =>
+        let keys: [ui.KeyIn; 8] = [.Up, .Down, .Left, .Right, .Enter, .Space, .Home, .End]
+        for k in keys { v.key(k, ui.Mods {}, wrap(kit.MenuAct.Key { key: k })) }
+        for ch in 97u32..123u32 { v.key(.Char { ch }, ui.Mods {}, wrap(kit.MenuAct.Key { key: .Char { ch } })) }
+        let w0 = menu_width(mut v, items, least)
+        let at0 = kit.Spot { anchor: s.anchor, gap: 4.0 }.place(vp, w0, menu_height(items))
+        kit.menu_level(mut v, p, label, s, items, 0, at0, w0, wrap)
+        if s.lit.len() > 1 && s.lit[0] != NO_ROW && s.lit[0] < items.len() {
+            let top0 = if at0.above { at0.y - menu_height(items) } else { at0.y }
+            let from = items[s.lit[0]]
+            let w1 = menu_width(mut v, from.sub, 160.0)
+            let row = ui.Rect.new(at0.x, top0 + row_top(items, s.lit[0]) - MENU_PAD, w0, MENU_ROW)
+            let at1 = kit.Spot { anchor: row, side: kit.Side.Right, gap: 2.0 }.place(vp, w1, menu_height(from.sub))
+            v.stack("sub1", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.key_first(.Escape, ui.Mods {}, wrap(.Key { key: .Escape }))
+                kit.menu_level(mut v, p, from.title, s, from.sub, 1, at1, w1, wrap)
+            }
+            if s.lit.len() > 2 && s.lit[1] != NO_ROW && s.lit[1] < from.sub.len() {
+                let next = from.sub[s.lit[1]]
+                let w2 = menu_width(mut v, next.sub, 160.0)
+                let row2 = ui.Rect.new(at1.x, at1.y + row_top(from.sub, s.lit[1]) - MENU_PAD, w1, MENU_ROW)
+                let at2 = kit.Spot { anchor: row2, side: kit.Side.Right, gap: 2.0 }.place(vp, w2, menu_height(next.sub))
+                v.stack("sub2", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    kit.menu_level(mut v, p, next.title, s, next.sub, 2, at2, w2, wrap)
+                }
+            }
+        }
+    }
+}

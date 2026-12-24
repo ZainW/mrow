@@ -1,0 +1,152 @@
+namespace mrow.tabs
+
+const STRIP_END: f32 = 12.0
+const SETTLE_NS: u64 = 350_000_000
+const FRAME_NS: u64 = 16_666_667
+
+pub struct State {
+    pub strip: kit.TabStrip = kit.TabStrip {}
+    pub focused: u64 = kit.NO_ROW
+    revealed: u64 = 0
+    revealed_room: f32 = 0.0
+    crept_at: u64 = 0
+}
+
+@derive(Copy)
+pub enum Msg {
+    Act(kit.TabAct)
+}
+
+pub fn shown(s: mrow.App) -> (Vec<str>, u64) {
+    let out: Vec<str> = []
+    for at in s.store.tab_items() { out.push(s.store.at(at).id.clone()) }
+    let kept = out.len()
+    if s.store.selected() is .Some(item) && !s.store.tabs.contains(item.id) { out.push(item.id.clone()) }
+    (move out, kept)
+}
+
+fn movable(s: mrow.App) -> bool { s.store.prefs.experimental_tab_reorder }
+
+pub fn follow(mut s: mrow.App) -> bool {
+    let (ids, kept) = shown(s)
+    let apart = if movable(s) && kept > 0 && ids.len() > kept { kit.TAB_GAP } else { 0.0 }
+    let changed = false
+    let on: u64 = if s.store.selected_id is .Some(id) { mrow.sidebar.hash(id) } else { 0 }
+    if (on != s.tab_drag.revealed || s.tab_drag.revealed_room != s.tab_drag.strip.room) && s.tab_drag.strip.room > 0.0 {
+        s.tab_drag.revealed = on
+        s.tab_drag.revealed_room = s.tab_drag.strip.room
+        if ids.find_index({ id => mrow.sidebar.hash(id) == on }) is .Some(i) {
+            let was = s.tab_drag.strip.scroll
+            s.tab_drag.strip.reveal(i, ids.len(), apart)
+            changed = s.tab_drag.strip.scroll != was
+        }
+    }
+    if s.tab_drag.strip.held is .Some(h) {
+        if !movable(s) || h.ix >= ids.len() || mrow.sidebar.hash(ids[h.ix]) != h.id {
+            let _ = s.tab_drag.strip.apply(.LetGo)
+            changed = true
+        } else if h.live {
+            if s.now >= s.tab_drag.crept_at + FRAME_NS {
+                s.tab_drag.crept_at = s.now
+                if s.tab_drag.strip.creep(ids.len(), apart) { changed = true }
+            }
+            s.wake_at(s.tab_drag.crept_at + FRAME_NS)
+        }
+    }
+    if s.tabs_settle_until != 0 {
+        if s.now >= s.tabs_settle_until { s.tabs_settle_until = 0; changed = true } else { s.wake_at(s.tabs_settle_until) }
+    }
+    changed
+}
+
+pub fn let_go(mut s: mrow.App) -> bool {
+    if !s.tab_drag.strip.dragging() { return false }
+    s.tabs_settle_until = s.now + SETTLE_NS
+    s.tab_drag.strip.apply(.LetGo)
+}
+
+pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    match m { .Act(act) => acted(mut app, act, mut fx) }
+}
+
+priv fn acted(mut s: mrow.App, act: kit.TabAct, mut fx: mrow.Fx) {
+    let (ids, kept) = shown(s)
+    let apart = if movable(s) && kept > 0 && ids.len() > kept { kit.TAB_GAP } else { 0.0 }
+    match act {
+        .Open { ix } => if ix < ids.len() { select(mut s, ids[ix]) }
+        .Close { ix } => if ix < ids.len() { s.store.close_tab(ids[ix], s.wall) }
+        .Keep { ix } => if ix >= kept && ix < ids.len() { s.store.open_tab(ids[ix], true, s.wall) }
+        .Menu { ix, at } => if ix < ids.len() { mrow.menus.tab(mut s, ids[ix], ix >= kept, (at.x, at.y)) }
+        .Focus { to, ix } => {
+            s.tab_drag.strip.reveal(ix, ids.len(), apart)
+            fx.push(.Focus(to))
+        }
+        .Stand { ix, on } => {
+            let id = if ix < ids.len() { mrow.sidebar.hash(ids[ix]) } else { 0 }
+            if on {
+                s.tab_drag.focused = id
+                s.tab_drag.strip.reveal(ix, ids.len(), apart)
+            } else if s.tab_drag.focused == id { s.tab_drag.focused = kit.NO_ROW }
+        }
+        .Move { ix, to } => if ix < kept && to < kept {
+            s.store.move_tab(ids[ix], to)
+            s.tab_drag.strip.reveal(to, ids.len(), apart)
+        }
+        .Point { ix, on_close, over, at, at_ns } => if ix < ids.len() { tip(mut s, ids[ix], ix >= kept, on_close, over, at, at_ns) }
+        .Grab { hold } => {
+            let _ = s.tab_drag.strip.apply(act)
+            if hold.ix < ids.len() { select(mut s, ids[hold.ix]) }
+        }
+        .Drop => {
+            if s.tab_drag.strip.dragging() { s.tabs_settle_until = s.now + SETTLE_NS }
+            if s.tab_drag.strip.dropped() is .Some((from, to)) && from < kept { s.store.move_tab(ids[from], to) }
+        }
+        .LetGo => { let _ = let_go(mut s); let _ = s.tab_drag.strip.apply(.LetGo) }
+        _ => { let _ = s.tab_drag.strip.apply(act) }
+    }
+}
+
+priv fn select(mut s: mrow.App, id: str) {
+    if !s.store.is_selected(id) { s.store.select_here(.Some(id.clone()), s.wall) }
+}
+
+priv fn tip(mut s: mrow.App, request: str, preview: bool, on_close: bool, over: bool, at: ui.Rect, at_ns: u64) {
+    let id = ui.Id { bits: mrow.sidebar.hash(request) }.index(if on_close { 101 } else { 100 }).bits
+    if !over { s.tips.apply(.Hide { id, at_ns }); return }
+    if s.tips.target == id { return }
+    let words = ""
+    let keys: Vec<str> = []
+    if on_close {
+        words = if preview { "Close Preview" } else { "Close Tab" }
+        if !preview { keys = command_caps(s, .CloseTab) }
+    } else if s.store.item(request) is .Some(item) { words = item.full_reference() }
+    s.tips.apply(.Show { id, anchor: at, text: move words, keys: move keys, at_ns, focus: false })
+    if preview && !on_close { s.tips.row("Double-click to keep it open", command_caps(s, .Keep)) }
+}
+
+priv fn command_caps(s: mrow.App, id: mrow.actions.Cmd) -> Vec<str> {
+    let keys = mrow.actions.keys_for(s, id)
+    mrow.actions.caps(if s.mac_keys && !std.os.macos() { mrow.actions.on_a_mac(keys) } else { keys.clone() }, s.mac_keys)
+}
+
+pub fn view(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) {
+    let p = kit.pal_for(app.dark, if app.dark { app.store.prefs.dark_theme } else { app.store.prefs.light_theme })
+    let (ids, kept) = shown(app)
+    let window = layout.window
+    let items: Vec<kit.Tab> = []
+    let open = kit.NO_ROW
+    for i in 0..ids.len() {
+        let .Some(item) = app.store.item(ids[i]) else { continue }
+        let on = app.store.is_selected(ids[i])
+        if on { open = items.len() }
+        let preview = i >= kept
+        items.push(kit.Tab { id: mrow.sidebar.hash(ids[i]), lead: "${item.forge.reference_mark()}${item.iid}", title: item.title.clone(),
+            name: "${item.full_reference()}, ${item.title}",
+            says: if preview { "Double-click to keep it open ${std.text.join(command_caps(app, .Keep), if app.mac_keys { "" } else { "+" })}" } else { "" },
+            unread: !preview && app.store.unread(item), preview })
+    }
+    v.row("tabs", ui.Box { h: .Fixed(28.0), pad: ui.Insets { right: STRIP_END } }) { mut v =>
+        let look = kit.TabsLook { name: "Open tabs", movable: movable(app), settling: app.tabs_settle_until != 0, focused: app.tab_drag.focused, room: layout.strip_room() }
+        kit.tabs(mut v, p, "tab-list", app.tab_drag.strip, items, open, p.chrome, look) { act => .Tabs(window, .Act(act)) }
+    }
+}

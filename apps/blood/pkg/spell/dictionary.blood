@@ -1,0 +1,280 @@
+namespace spell
+
+@derive(Copy, Eq)
+pub enum Error {
+    MissingWordCount, InvalidWordCount, InvalidFlagMode(u64), InvalidFlag(u64),
+    InvalidDirective(u64), InvalidNumber(u64), InvalidCondition(u64), InvalidMap(u64),
+    EmptyWord, InvalidWord, WordTooLong, TooManyFlagSets, LimitExceeded, InvalidEncoding,
+}
+
+@derive(Copy, Eq)
+pub enum FlagMode { Short, Long, Num, Utf8 }
+
+priv const ABSENT: u32 = std.u32.MAX
+priv const MAX_WORD: u64 = 4096
+priv const MAX_FILE: u64 = 32 * 1024 * 1024
+priv const MAX_ARENA: u64 = 128 * 1024 * 1024
+
+priv struct Flags {
+    mode: FlagMode = .Short
+    aliases: Vec<u64> = []
+    sets: Vec<Vec<u32>> = []
+    index: Map<str,u64> = Map.new()
+}
+
+priv fn latin9(c: u32) -> u32 {
+    match c {
+        164 => 8364, 166 => 352, 168 => 353, 180 => 381,
+        184 => 382, 188 => 338, 189 => 339, 190 => 376, _ => c,
+    }
+}
+
+priv fn number(s: str, line: u64) -> u64 fails { Error } {
+    let start: u64 = if s.starts_with("+") { 1 } else { 0 }
+    if start == s.len() { fail .InvalidNumber(line) }
+    let n: u64 = 0
+    for i in start..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { fail .InvalidNumber(line) }
+        let digit = b.to_u64() - 48
+        if n > (std.u64.MAX - digit) / 10 { fail .InvalidNumber(line) }
+        n = n * 10 + digit
+    }
+    n
+}
+
+priv fn decode_flags(mode: FlagMode, raw: str, line: u64) -> Vec<u32> fails { Error } {
+    let out: Vec<u32> = []
+    if raw.is_empty() { return out }
+    if mode == .Num {
+        let at: u64 = 0
+        loop {
+            let end = raw.find_from(",", at) ?? raw.len()
+            let n = number(raw[at..end],line) catch { _ => fail .InvalidFlag(line) }
+            if n > 65535 { fail .InvalidFlag(line) }
+            if out.len() >= 2048 { fail .LimitExceeded }
+            out.push(n.to_u32())
+            if end == raw.len() { break }
+            at = end + 1
+        }
+    } else {
+        let hi = ABSENT
+        for c in raw.chars() {
+            let f: u32 = c
+            if mode != .Utf8 && f > 255 {
+                for b in [164u32,166,168,180,184,188,189,190] { if latin9(b) == c { f = b } }
+                if f > 255 { fail .InvalidFlag(line) }
+            }
+            if mode == .Long {
+                if hi == ABSENT { hi = f; continue }
+                f += hi * 256
+                hi = ABSENT
+            }
+            if out.len() >= 2048 { fail .LimitExceeded }
+            out.push(f)
+        }
+        if hi != ABSENT { fail .InvalidFlag(line) }
+    }
+    out
+}
+
+priv fn single(f: Flags, s: str, line: u64) -> u32 fails { Error } {
+    let flags = decode_flags(f.mode,s,line)?
+    if flags.len() != 1 { fail .InvalidFlag(line) }
+    flags[0]
+}
+
+priv fn intern(mut f: Flags, raw: str, line: u64, alias: bool) -> u64 fails { Error } {
+    if raw.is_empty() { return 0 }
+    if alias && !f.aliases.is_empty() && !raw.starts_with("+") {
+        let parsed: Option<u64> = try number(raw,line)
+        if parsed is .Some(n) {
+            if n == 0 || n > f.aliases.len() { fail .InvalidFlag(line) }
+            return f.aliases[n-1]
+        }
+        let digits = for c in raw.chars() { if c < '0' || c > '9' { break false } } else { true }
+        if digits { fail .InvalidFlag(line) }
+    }
+    let flags = decode_flags(f.mode,raw,line)?
+    flags.sort_unstable()
+    flags.dedup()
+    if flags.len() > 1024 { fail .LimitExceeded }
+    let key = ""
+    for flag in flags { key.push("$flag,") }
+    if f.index.lookup(key) is .Some(id) { return id }
+    let id = f.sets.len()
+    if id > 65535 { fail .TooManyFlagSets }
+    f.index.put(move key,id)
+    f.sets.push(move flags)
+    id
+}
+
+priv fn has(f: Flags, id: u64, flag: u32) -> bool {
+    if id == 0 || flag == ABSENT { return false }
+    if f.sets[id].len() <= 8 { return f.sets[id].contains(flag) }
+    (try f.sets[id].binary_search(flag)).is_ok()
+}
+
+@derive(Copy, Eq)
+priv struct Entry { start: u32, size: u16, flags: u16 }
+
+priv struct Words {
+    arena: str = ""
+    entries: Vec<Entry> = []
+}
+
+priv fn entry_stem(w: view Words, e: Entry) -> view str {
+    let at = e.start.to_u64()
+    w.arena[at..at + e.size.to_u64()]
+}
+
+priv fn lower_bound(w: Words, word: str, flags: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = w.entries.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let e = w.entries[mid]
+        let order = entry_stem(w,e).cmp(word)
+        if order == .Less || (order == .Equal && e.flags.to_u64() < flags) { lo = mid + 1 }
+        else { hi = mid }
+    }
+    lo
+}
+
+pub struct Dictionary {
+    aff: Aff
+    flags: Flags
+    base: Words
+    added: Words
+}
+
+pub fn Dictionary.len(d: Dictionary) -> u64 { d.base.entries.len() + d.added.entries.len() }
+
+priv fn whitespace(b: u8) -> bool { b == 32 || b == 9 || b == 10 || b == 12 || b == 13 }
+
+priv fn fields(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < s.len() && out.len() < 5 {
+        if whitespace(s.byte(i)) { i += 1; continue }
+        let begin = i
+        while i < s.len() && !whitespace(s.byte(i)) { i += 1 }
+        out.push(s[begin..i].clone())
+    }
+    out
+}
+
+priv fn unignore(s: str, ignore: Map<u32,bool>) -> str from {} {
+    if ignore.is_empty() { return s.clone() }
+    let out = ""
+    for c in s.chars() { if !ignore.contains(c) { out.push_char(c) } }
+    out
+}
+
+priv fn dic_line(raw: str, line: u64, mut flags: Flags, ignore: Map<u32,bool>) -> (str,u64) fails { Error } {
+    let end = raw.find("\t") ?? raw.len()
+    let word = ""
+    let i: u64 = 0
+    while i < end {
+        let b = raw.byte(i)
+        if b == '/' { break }
+        if b == ' ' {
+            let start = i
+            while i < end && whitespace(raw.byte(i)) { i += 1 }
+            if i+2 < end && raw.byte(i+2) == ':' && lower_ascii(raw.byte(i)) && lower_ascii(raw.byte(i+1)) { break }
+            if i < end { word.push(raw[start..i]) }
+            continue
+        }
+        if b == '\\' && i+1 < end {
+            i += 1
+            if raw.byte(i) != '/' && raw.byte(i) != '\\' { word.push("\\") }
+        }
+        let ch = raw.decode_char(i)
+        word.push_char(ch.c)
+        i += ch.len
+    }
+    let size = word.len()
+    while size > 0 && word.byte(size-1) == ' ' { size -= 1 }
+    let stem = if size == word.len() && ignore.is_empty() { move word } else { unignore(word[..size].clone(),ignore) }
+    if stem.len() > 65535 { fail .WordTooLong }
+    let id: u64 = 0
+    if !stem.is_empty() && i < end && raw.byte(i) == '/' {
+        let stop = raw[..end].find_from(" ",i+1) ?? end
+        id = intern(mut flags,raw[i+1..stop],line,true)?
+    }
+    (move stem,id)
+}
+
+priv fn lower_ascii(b: u8) -> bool { b >= 'a' && b <= 'z' }
+
+priv fn Words.append(mut w: Words, stem: str, id: u64) -> Entry fails { Error } {
+    if w.arena.len() + stem.len() > MAX_ARENA || w.entries.len() >= 4_000_000 { fail .LimitExceeded }
+    let e = Entry { start:w.arena.len().to_u32(), size:stem.len().to_u16(), flags:id.to_u16() }
+    w.arena.push(stem)
+    e
+}
+
+pub fn Dictionary.add(mut d: Dictionary, word: str) fails { Error } {
+    if word.contains("\n") || word.contains("\r") { fail .InvalidWord }
+    if word.len() > MAX_FILE { fail .LimitExceeded }
+    let pair = dic_line(word,1,mut d.flags,d.aff.ignore)?
+    if pair.0.is_empty() { fail .EmptyWord }
+    let i = lower_bound(d.added,pair.0,pair.1)
+    if i < d.added.entries.len() {
+        let e = d.added.entries[i]
+        if e.flags.to_u64() == pair.1 && entry_stem(d.added,e) == pair.0 { return }
+    }
+    let e = d.added.append(pair.0,pair.1)?
+    d.added.entries.insert_copy(i,e) catch { _ => fail .LimitExceeded }
+}
+
+priv fn entry_order(arena: str, a: Entry, b: Entry) -> Ordering {
+    let i = a.start.to_u64()
+    let j = b.start.to_u64()
+    let ord = arena[i..i+a.size.to_u64()].cmp(arena[j..j+b.size.to_u64()])
+    if ord == .Equal { a.flags.cmp(b.flags) } else { ord }
+}
+
+priv fn without_bom(s: view str) -> view str {
+    if s.starts_with("\u{feff}") { s[3..] } else { s }
+}
+
+pub fn Dictionary.new(aff: str, dic: str) -> Dictionary fails { Error } {
+    if aff.len() > MAX_ARENA || dic.len() > MAX_ARENA { fail .LimitExceeded }
+    let d = Dictionary { aff:Aff { prefixes:Table {},suffixes:Table {} },flags:Flags {},base:Words {},added:Words {} }
+    d.flags.sets.push([])
+    parse_aff(without_bom(aff),mut d.aff,mut d.flags)?
+    let text = without_bom(dic)
+    if text.is_empty() { fail .MissingWordCount }
+    let first = text.find("\n") ?? text.len()
+    let head = fields(text[..first])
+    if head.is_empty() { fail .InvalidWordCount }
+    let count = number(head[0],1) catch { _ => fail .InvalidWordCount }
+    let entries: Vec<Entry> = Vec.with_capacity(std.num.min(std.num.min(count,text.len()/2+1),4_000_000))
+    let i = first + 1
+    let line: u64 = 1
+    let sorted = true
+    while i < text.len() {
+        line += 1
+        let next = text.find_from("\n",i) ?? text.len()
+        let end = next
+        while end > i && (text.byte(end-1) == '\r' || text.byte(end-1) == ' ' || text.byte(end-1) == '\t') { end -= 1 }
+        let start = i
+        i = next + 1
+        let k = start
+        while k < end && (text.byte(k) == ' ' || text.byte(k) == '\t') { k += 1 }
+        if k == end || text.byte(k) == '#' { continue }
+        let pair = dic_line(text[start..end],line,mut d.flags,d.aff.ignore)?
+        if pair.0.is_empty() { continue }
+        if entries.len() >= 4_000_000 { fail .LimitExceeded }
+        let e = d.base.append(pair.0,pair.1)?
+        if sorted && !entries.is_empty() && entry_order(d.base.arena,entries[entries.len()-1],e) != .Less { sorted = false }
+        entries.push(e)
+    }
+    if !sorted {
+        entries.sort_unstable_by { a,b => entry_order(d.base.arena,a,b) }
+        entries.dedup_by { a,b => entry_order(d.base.arena,a,b) == .Equal }
+    }
+    d.base.entries = move entries
+    d
+}

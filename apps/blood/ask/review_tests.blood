@@ -1,0 +1,36 @@
+namespace ask.review
+
+test "held comments attach with their places and say what they are" {
+    assert attachment([]).is_none()
+    let a = attachment([
+        .{ path: .Some("src/a.rs"), line: .Some(":28"), body: "Rename this." },
+        .{ path: .Some("src/a.rs"), line: .Some(":12–18"), reply_to: .Some("maya"), body: "Is this safe?\nSecond line." },
+        .{ body: "Looks good overall." }
+    ]) ?? ask.Attachment { label: "", excerpt: "" }
+    assert a.label == "Your review · 3 comments"
+    assert a.excerpt.starts_with("These are the 3 comments pending in my review. They are private and not yet sent;")
+    assert a.excerpt.contains("1. src/a.rs:28\n    Rename this.")
+    assert a.excerpt.contains("2. src/a.rs:12–18 (a reply in @maya’s thread)\n    Is this safe?\n    Second line.")
+    assert a.excerpt.contains("3. On the whole request\n    Looks good overall.")
+    assert !a.excerpt.contains("Not attached") && !a.excerpt.contains("cut at")
+    assert attachment([.{ body: "x" }]) is .Some(one) && one.label == "Your review · 1 comment"
+    for part in ["comments pending in my review, not yet sent", "contradicted by another changed file", "existing test", "author's reply", "at most five findings", "file and lines", "nothing found"] {
+        assert CHECK_REVIEW.contains(part)
+    }
+}
+
+test "held comments are capped in number and length and the cut is said" {
+    let many: Vec<Held> = []
+    for i in 0..MAX_COMMENTS + 3 {
+        many.push(.{ path: .Some("a.rs"), line: .Some(":${i + 1}"), body: "note $i" })
+    }
+    let a = attachment(many) ?? ask.Attachment { label: "", excerpt: "" }
+    assert a.label == "Your review · 40 comments"
+    assert a.excerpt.contains("40. a.rs:40")
+    assert !a.excerpt.contains("41. a.rs")
+    assert a.excerpt.contains("Not attached: 3 more pending comments, past the first 40.")
+    let long = attachment([.{ body: "x".repeat(2500) }, .{ body: "y".repeat(2000) }]) ?? ask.Attachment { label: "", excerpt: "" }
+    assert long.excerpt.contains("${"x".repeat(2000)} …") && !long.excerpt.contains("x".repeat(2001))
+    assert long.excerpt.contains("y".repeat(2000))
+    assert long.excerpt.contains("1 comment cut at 2000 characters.")
+}

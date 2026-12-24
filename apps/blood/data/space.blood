@@ -1,0 +1,57 @@
+/// Trimming and splitting by Unicode's White_Space, as Rust's `trim` and `split_whitespace` do.
+/// `str.trim` and `str.split_whitespace` only know ASCII, so a summary of one no-break space, or
+/// the ideographic space a Japanese keyboard types, would count as words to send.
+namespace data
+
+pub fn trim(s: str) -> str {
+    let from: u64 = first_word(s, 0)
+    s[from..last_word(s, from)].clone()
+}
+
+pub fn trim_start(s: str) -> str { s[first_word(s, 0)..s.len()].clone() }
+
+pub fn trim_end(s: str) -> str { s[..last_word(s, 0)].clone() }
+
+pub fn is_blank(s: str) -> bool { first_word(s, 0) == s.len() }
+
+pub fn split_whitespace(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = first_word(s, 0)
+    while from < s.len() {
+        let to: u64 = word_end(s, from)
+        out.push(s[from..to].clone())
+        from = first_word(s, to)
+    }
+    out
+}
+
+pub fn word_end(s: str, from: u64) -> u64 {
+    let to: u64 = from
+    while to < s.len() {
+        let c = std.text.decode_char(s, to)
+        if std.text.is_whitespace(c.c) { break }
+        to += c.len
+    }
+    to
+}
+
+pub fn first_word(s: str, from: u64) -> u64 {
+    let at: u64 = from
+    while at < s.len() {
+        let c = std.text.decode_char(s, at)
+        if !std.text.is_whitespace(c.c) { return at }
+        at += c.len
+    }
+    at
+}
+
+priv fn last_word(s: str, from: u64) -> u64 {
+    let end: u64 = s.len()
+    while end > from {
+        let at: u64 = end - 1
+        while !s.is_char_boundary(at) { at -= 1 }
+        if !std.text.is_whitespace(std.text.decode_char(s, at).c) { return end }
+        end = at
+    }
+    from
+}

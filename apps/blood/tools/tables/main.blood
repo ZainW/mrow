@@ -1,0 +1,39 @@
+namespace tables
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 4 {
+        std.sys.Stdio.eprintln("usage: tables <parser.c> <what it's from> <namespace> <out.blood>")
+        return 2
+    }
+    try {
+        let tables = bstb(std.sys.Fs.read_text(args[0])?)?
+        std.sys.Fs.write(args[3], source(tables.view_of(), args[1], args[2]).into_vec())?
+        0
+    } catch {
+        Bad { what, at } => { std.sys.Stdio.eprintln("${args[0]}: $what, at byte $at"); 1 }
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("${args[0]} isn't text"); 1 }
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("can't read ${args[0]} or write ${args[3]}"); 1 }
+    }
+}
+
+priv fn source(tables: [u8], from: str, namespace_name: str) -> std.bytes.Bytes {
+    let small = std.compress.deflate.deflate_level(tables, 9)
+    let out = std.bytes.Bytes.new()
+    out.push_str("/// Written by tools/tables.sh from a grammar's parser.c. Don't edit it: run that again.\nnamespace $namespace_name\n\n")
+    out.push_str("/// The crate, its version and its SHA-256.\npub const FROM: str = \"$from\"\n\n")
+    out.push_str("/// How long the tables are.\npub const LEN: u64 = ${tables.len()}\n\n")
+    out.push_str("/// The tables, deflated.\npub const TABLES: [u8; ${small.len()}] = b\"")
+    let digits = "0123456789abcdef"
+    for b in small {
+        if b >= ' ' && b < 127 && b != '"' && b != '\\' && b != '$' {
+            out.push_byte(b)
+            continue
+        }
+        out.push_str("\\x")
+        out.push_str(digits[(b >> 4).to_u64()..(b >> 4).to_u64() + 1])
+        out.push_str(digits[(b & 15).to_u64()..(b & 15).to_u64() + 1])
+    }
+    out.push_str("\"\n")
+    out
+}

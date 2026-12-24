@@ -1,0 +1,355 @@
+namespace diagrams
+
+priv struct Entity {
+    priv id: str
+    priv label: str
+    priv attrs: Vec<Attr> = []
+    priv style: NodeStyle = NodeStyle {}
+}
+
+@derive(Eq, Show)
+priv struct Attr {
+    priv ty: str
+    priv name: str
+    priv keys: str
+    priv comment: str
+}
+
+priv struct ErDiagram {
+    priv title: Option<str> = .None
+    priv dir: Dir = .Down
+    priv entities: Vec<Entity> = []
+    priv edges: Vec<Edge> = []
+}
+
+priv struct ErParser {
+    priv d: ErDiagram = ErDiagram {}
+    priv ids: Map<str, u64> = Map.new()
+    priv open_entity: Option<u64> = .None
+    priv styles: StyleSheet = StyleSheet {}
+    priv attrs: u64 = 0
+    priv max_items: u64
+    priv kind: str
+    priv limit: Option<Error> = .None
+}
+
+priv fn parse_er(kind: str, header: SourceLine, body: [SourceLine], max_items: u64) -> ErDiagram fails { Error } {
+    let p = ErParser { kind:kind.clone(), max_items }
+    let reader = Reader {}
+    er_line(mut p, mut reader, header)?
+    for line in body { er_line(mut p, mut reader, line)? }
+    if p.d.entities.is_empty() { fail reader.no_items(kind) }
+    for entity in mut p.d.entities { entity.style = p.styles.get(entity.id) }
+    p.d
+}
+
+priv fn er_line(mut p: ErParser, mut reader: Reader, line: SourceLine) fails { Error } {
+    for s in statements(line.text) {
+        if reader.skip(s) { continue }
+        let entities = p.d.entities.len()
+        let edges = p.d.edges.len()
+        if er_statement(mut p, s) { continue }
+        if p.limit is .Some(err) { fail err.clone() }
+        for i in entities..p.d.entities.len() { let _ = p.ids.remove(p.d.entities[i].id) }
+        p.d.entities.truncate(entities)
+        p.d.edges.truncate(edges)
+        reader.reject(line.line, s)
+    }
+}
+
+priv fn er_budget(mut p: ErParser) -> bool {
+    let max_attrs = p.max_items.saturating_mul(4)
+    if p.d.entities.len() + p.d.edges.len() >= p.max_items {
+        p.limit = .Some(item_limit(p.kind, p.max_items))
+    } else if p.attrs > max_attrs {
+        p.limit = .Some(item_limit(p.kind, max_attrs, "attributes"))
+    }
+    p.limit.is_none()
+}
+
+priv fn er_add_attr(mut p: ErParser, i: u64, s: str) -> bool {
+    let .Some(attr) = er_parse_attr(s) else { return false }
+    p.attrs += 1
+    if !er_budget(mut p) { return false }
+    p.d.entities[i].attrs.push(move attr)
+    true
+}
+
+priv fn er_statement(mut p: ErParser, s: str) -> bool {
+    if p.open_entity is .Some(i) {
+        if s == "}" {
+            p.open_entity = .None
+            return true
+        }
+        return er_add_attr(mut p, i, s)
+    }
+    let key = keyword(s)
+    match key {
+        "title" => {
+            if parse_title_rest(s) is .Some(t) { p.d.title = .Some(t) }
+            return true
+        },
+        "direction" => {
+            let .Some(dir) = Dir.parse(trim_unicode(s[key.len()..])) else { return false }
+            p.d.dir = dir
+            return true
+        },
+        "accTitle" | "accDescr" => return true,
+        "classDef" => return p.styles.class_def(s[key.len()..]),
+        "class" => {
+            let rest = trim_unicode(s[key.len()..])
+            let at = er_after_last_space(rest) ?? return false
+            let cls = trim_unicode(rest[at..])
+            for id in rest[..at].clone().split(",") { p.styles.add_class(trim_unicode(id), cls) }
+            return true
+        },
+        "style" => return p.styles.style(s[key.len()..]),
+        _ => {}
+    }
+    if er_relation(mut p, s) { return true }
+    if p.limit.is_some() { return false }
+    // NAME, NAME["Alias"] or "Name with spaces", optionally opening a block.
+    let at = s.find("{") ?? s.len()
+    let .Some(i) = er_entity(mut p, s[..at]) else { return false }
+    if at == s.len() { return true }
+    let rest = trim_unicode(s[at+1..])
+    if rest.is_empty() {
+        p.open_entity = .Some(i)
+        return true
+    }
+    // NAME { string id } on one line.
+    if !rest.ends_with("}") { return false }
+    let inner = trim_unicode(rest[..rest.len()-1])
+    inner.is_empty() || er_add_attr(mut p, i, inner)
+}
+
+priv fn er_relation(mut p: ErParser, s: str) -> bool {
+    let at = er_colon(s) ?? s.len()
+    let lhs = trim_unicode(s[..at])
+    let relation = er_symbolic(lhs)
+    if relation.is_none() { relation = er_worded(lhs) }
+    let .Some((a, start, line, end, b)) = relation else { return false }
+    let .Some(from) = er_entity(mut p, a) else { return false }
+    let .Some(to) = er_entity(mut p, b) else { return false }
+    if !er_budget(mut p) { return false }
+    let label: Option<str> = .None
+    if at < s.len() {
+        let text = clean_quoted(s[at+1..])
+        if !text.is_empty() { label = .Some(text) }
+    }
+    p.d.edges.push(Edge { from, to, label, line, start, end })
+    true
+}
+
+priv fn er_entity(mut p: ErParser, raw: str) -> Option<u64> {
+    let class_at = raw.find(":::") ?? raw.len()
+    let head = trim_unicode(raw[..class_at])
+    let at = head.find("[") ?? head.len()
+    let aliased = at > 0 && at < head.len() && head.ends_with("]")
+    let name = if aliased { trim_unicode(head[..at]) } else { head }
+    let id = if name.len() > 2 && name.starts_with("\"") && name.ends_with("\"") {
+        let quoted: view str = name[1..name.len()-1]
+        if quoted.contains("\"") { return .None }
+        quoted.to_owned()
+    } else {
+        if name.is_empty() { return .None }
+        for c in name.chars() {
+            if !(c is '_' | '-' | '.' | '*') && !std.text.is_alphanumeric(std.text.Char(c)) { return .None }
+        }
+        name.to_owned()
+    }
+    if class_at < raw.len() { p.styles.add_class(id, trim_unicode(raw[class_at+3..])) }
+    let i = if p.ids.lookup(id) is .Some(idx) { idx } else {
+        if !er_budget(mut p) { return .None }
+        let idx = p.d.entities.len()
+        p.d.entities.push(Entity { id:id.clone(), label:clean(id) })
+        p.ids.insert(move id, idx)
+        idx
+    }
+    if aliased {
+        let alias = clean_quoted(head[at+1..head.len()-1])
+        if !alias.is_empty() { p.d.entities[i].label = alias }
+    }
+    .Some(i)
+}
+
+// Two marks on either side of -- (identifying) or .. (non-identifying).
+priv fn er_symbolic(s: str) -> Option<(str, Head, Line, Head, str)> {
+    for i in 2..s.len().saturating_sub(3) {
+        let line: Line = match (s.byte(i), s.byte(i+1)) {
+            ('-', '-') => .Solid,
+            ('.', '.') => .Dotted,
+            _ => continue
+        }
+        let left: Head = match (s.byte(i-2), s.byte(i-1)) {
+            ('|', '|') => .OnlyOne,
+            ('|', 'o') => .ZeroOrOne,
+            ('}', '|') => .OneOrMore,
+            ('}', 'o') => .ZeroOrMore,
+            _ => continue
+        }
+        let right: Head = match (s.byte(i+2), s.byte(i+3)) {
+            ('|', '|') => .OnlyOne,
+            ('o', '|') => .ZeroOrOne,
+            ('|', '{') => .OneOrMore,
+            ('o', '{') => .ZeroOrMore,
+            _ => continue
+        }
+        let a = trim_unicode(s[..i-2])
+        let z = trim_unicode(s[i+4..])
+        if a.is_empty() || z.is_empty() { return .None }
+        return .Some((a.to_owned(), left, line, right, z.to_owned()))
+    }
+    .None
+}
+
+// CAR only one to zero or more DRIVER, with "optionally to" for a dotted line.
+priv fn er_worded(s: str) -> Option<(str, Head, Line, Head, str)> {
+    let (a, tail) = er_first_token(s)?
+    let (middle, z) = er_last_token(tail)?
+    let words = trim_unicode(middle)
+    let dotted = " optionally to "
+    let solid = " to "
+    let (at, line, len): (u64, Line, u64) = if (try words.find(dotted)) is .Ok(i) {
+        (i, .Dotted, dotted.len())
+    } else {
+        (words.find(solid) ?? return .None, .Solid, solid.len())
+    }
+    let left = er_card(trim_unicode(words[..at]))?
+    let right = er_card(trim_unicode(words[at+len..]))?
+    .Some((a, left, line, right, z))
+}
+
+priv fn er_card(s: str) -> Option<Head> {
+    if s.len() > 16 { return .None }
+    match std.text.ascii_lower_str(s) {
+        "only one" | "1" | "one" | "exactly one" => .Some(.OnlyOne),
+        "zero or one" | "one or zero" => .Some(.ZeroOrOne),
+        "one or more" | "one or many" | "many(1)" | "1+" => .Some(.OneOrMore),
+        "zero or more" | "zero or many" | "many(0)" | "0+" | "many" => .Some(.ZeroOrMore),
+        _ => .None
+    }
+}
+
+priv fn er_first_token(raw: str) -> Option<(str, str)> {
+    let s = trim_unicode(raw)
+    if s.starts_with("\"") {
+        let end = (s.find_from("\"", 1) ?? return .None) + 1
+        return .Some((s[..end].clone(), s[end..].clone()))
+    }
+    for (i, c) in s.char_indices() {
+        if std.text.is_whitespace(c) { return .Some((s[..i].clone(), s[i..].clone())) }
+    }
+    .None
+}
+
+priv fn er_after_last_space(s: str) -> Option<u64> {
+    let end = s.len()
+    while end > 0 {
+        let at = s.floor_char_boundary(end-1)
+        if std.text.is_whitespace(s.decode_char(at).c) { return .Some(end) }
+        end = at
+    }
+    .None
+}
+
+priv fn er_last_token(raw: str) -> Option<(str, str)> {
+    let s = trim_unicode(raw)
+    let start = if s.ends_with("\"") {
+        s[..s.len()-1].rfind("\"") ?? return .None
+    } else { er_after_last_space(s)? }
+    .Some((s[..start].clone(), s[start..].clone()))
+}
+
+priv fn er_colon(s: str) -> Option<u64> {
+    let quoted = false
+    for (i, c) in s.char_indices() {
+        if c == '"' { quoted = !quoted }
+        if c == ':' && !quoted && !s[i..].starts_with(":::") && (i == 0 || s.byte(i-1) != ':') {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+// type name [PK|FK|UK[, ...]] ["comment"]
+priv fn er_parse_attr(s: str) -> Option<Attr> {
+    let at = s.find("\"") ?? s.len()
+    let body: view str = s[..at]
+    let words: Vec<str> = []
+    let start: u64 = 0
+    for (i, c) in body.char_indices() {
+        if std.text.is_whitespace(c) {
+            if start < i { words.push(body[start..i].clone()) }
+            start = i + std.text.scalar_len(body.byte(i))
+        }
+    }
+    if start < at { words.push(body[start..at].clone()) }
+    if words.len() < 2 { return .None }
+    let keys: Vec<str> = []
+    for w in words[2..] {
+        for k in w.split(",") {
+            if k.is_empty() { continue }
+            if !(k is "PK" | "FK" | "UK") { return .None }
+            keys.push(k.clone())
+        }
+    }
+    .Some(Attr {
+        ty:er_generics(words[0]), name:words[1].clone(),
+        keys:std.text.join(keys, ", "), comment:clean_quoted(s[at..])
+    })
+}
+
+priv fn er_generics(s: str) -> str {
+    let result = ""
+    let open = false
+    let start: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) != '~' { continue }
+        result.push(s[start..i])
+        open = !open
+        result.push(if open { "<" } else { ">" })
+        start = i+1
+    }
+    result.push(s[start..])
+    result
+}
+
+priv fn draw_er(d: ErDiagram, paint: Style, metric: Run -> Size) -> Option<Scene> {
+    let head_font = bold(paint.font)
+    let row_font = small(paint)
+    let nodes: Vec<DrawNode> = []
+    for e in d.entities {
+        let name = measure_wrap(e.label, head_font, 220.0, metric)
+        let rows: Vec<Vec<Measured>> = []
+        let cols: Vec<f32> = [0.0, 0.0, 0.0, 0.0]
+        let row_height: f32 = 0.0
+        for a in e.attrs {
+            let row: Vec<Measured> = [
+                measure_wrap(a.ty, row_font, 180.0, metric),
+                measure_wrap(a.name, row_font, 180.0, metric),
+                measure_wrap(a.keys, row_font, 180.0, metric),
+                measure_wrap(a.comment, row_font, 180.0, metric)
+            ]
+            for i in 0..row.len() {
+                if !row[i].text.is_empty() {
+                    cols[i] = cols[i].max(row[i].size.x + ENTITY_PAD.x * 2.0)
+                }
+            }
+            row_height += entity_row_h(row)
+            rows.push(move row)
+        }
+        let table: f32 = 0.0
+        let last: Option<u64> = .None
+        for i in 0..cols.len() {
+            table += cols[i]
+            if cols[i] > 0.0 { last = .Some(i) }
+        }
+        let w = table.max(name.size.x + 28.0).max(90.0)
+        if last is .Some(i) { cols[i] += w - table }
+        let h = name.size.y + ENTITY_PAD.y * 2.0 + row_height
+        nodes.push(.Entity(EntityNode { name, rows, cols, size:pt(w, h.max(36.0)), style:e.style.clone() }))
+    }
+    let spacing = Spacing { node:40.0, rank:52.0, cluster:16.0 }
+    draw_layered(d.dir, nodes, d.edges, [], spacing, paint, metric)
+}

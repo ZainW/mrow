@@ -1,0 +1,74 @@
+namespace kit.gallery
+
+fn floats_page(mut v: ui.View<Msg>, p: kit.Pal) {
+    head(mut v, p, "h-f", "A TIP, A PANEL, A MENU WITH A SUBMENU, A HOVER CARD, MESSAGES")
+    v.row("anchors", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        kit.chrome_button(mut v, p, "a", kit.ChromeButton { title: "Refresh", icon: .Some(kit.icons.REFRESH) }, Msg.Nop)
+        kit.chrome_button(mut v, p, "b", kit.ChromeButton { title: "Inbox", icon: .Some(kit.icons.TRAY), on: true }, Msg.Nop)
+        v.spacer("gap", .Fixed(180.0), .Fixed(1.0))
+        kit.chrome_button(mut v, p, "c", kit.ChromeButton { title: "Unified", style: kit.Chrome.Text, on: true }, Msg.Nop)
+    }
+    v.spacer("room", .Fixed(1.0), .Fixed(330.0))
+    kit.link(mut v, "who", "@mara.lindqvist", kit.sans(13.0, kit.MEDIUM), p.accent, p.text, Msg.Nop)
+}
+
+fn floats(mut v: ui.View<Msg>, p: kit.Pal) {
+    let top: f32 = PAD + 34.0 + 22.0
+    let panel = kit.Panel { open: true, anchor: ui.Rect.new(PAD + 36.0, top, 28.0, 28.0) }
+    kit.panel(mut v, p, "panel", panel, kit.PanelLook { label: "Inbox", width: 200.0, pad: 8.0, gap: 30.0 }, Msg.Nop) { mut v =>
+        kit.label(mut v, "h", "Inbox", kit.sans(13.0, kit.SEMIBOLD), p.text)
+        kit.rule(mut v, p, "r")
+        kit.line(mut v, "a", "Mara approved !214", kit.sans(13.0, kit.REGULAR), p.text, .Fill)
+        kit.line(mut v, "b", "Pipeline failed on main", kit.sans(13.0, kit.REGULAR), p.text, .Fill)
+        kit.line(mut v, "c", "Ines replied to your comment", kit.sans(13.0, kit.REGULAR), p.secondary, .Fill)
+    }
+    let sub: Vec<kit.MenuItem> = [kit.MenuItem.new(21u32, "Later today"), kit.MenuItem.new(22u32, "Tomorrow"), kit.MenuItem.new(23u32, "Pick a Date…")]
+    let items: Vec<kit.MenuItem> = [
+        kit.MenuItem.choice(1u32, "Unified", true),
+        kit.MenuItem.choice(2u32, "Split", false),
+        kit.MenuItem { enabled: false, ..kit.MenuItem.choice(3u32, "Inline", false) },
+        kit.MenuItem.line(),
+        kit.MenuItem.more("Snooze", move sub),
+        kit.MenuItem { keys: "Ctrl+C", icon: .Some(kit.icons.COPY), ..kit.MenuItem.new(5u32, "Copy Link") },
+        kit.MenuItem { danger: true, icon: .Some(kit.icons.TRASH), ..kit.MenuItem.new(6u32, "Discard Draft") },
+    ]
+    let lit: Vec<u64> = [4, 1]
+    let state = kit.MenuState { open: true, anchor: ui.Rect.new(PAD + 252.0, top, 70.0, 28.0), lit: move lit }
+    kit.menu(mut v, p, "menu", "Diff layout", state, items, 0.0) { _a => Msg.Nop }
+    let hover = kit.Hover { target: ui.key("x"), anchor: ui.Rect.new(PAD, top + 362.0, 110.0, 18.0), what: 1, phase: .Open }
+    hover_demo(mut v, p, hover)
+    let t = kit.Toasts {}
+    let _ = t.show("Link copied", false, 0)
+    let _ = t.show("Snoozed fieldnotes/ledger!214 until tomorrow", true, 0)
+    kit.toasts(mut v, p, t, 0) { _a => Msg.Nop }
+    let keys: Vec<str> = ["Ctrl", "R"]
+    let tips = kit.Tips { target: 1, anchor: ui.Rect.new(PAD, top, 28.0, 28.0), text: "Refresh", keys: move keys, at_once: true }
+    kit.tips(mut v, p, tips)
+}
+
+fn hover_demo(mut v: ui.View<Msg>, p: kit.Pal, h: kit.Hover) {
+    let at = kit.Spot { anchor: h.anchor, side: kit.Side.Above, gap: 6.0 }.place(v.vp(), 240.0, 70.0)
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("hover", ui.Box { w: .Fill, h: .Fill, style: layer, justify: .End, pad: ui.Insets { left: at.x, bottom: v.vp().h - at.y } }) { mut v =>
+        let st = v.style(kit.surface(p, kit.Raise.Panel))
+        v.col("card", ui.Box { w: .Fixed(240.0), h: .Hug, style: st, pad: ui.Insets.all(10.0), gap: 2.0 }) { mut v =>
+            kit.label(mut v, "n", "Mara Lindqvist", kit.sans(13.0, kit.SEMIBOLD), p.text)
+            kit.label(mut v, "u", "@mara.lindqvist", kit.sans(12.0, kit.REGULAR), p.secondary)
+            kit.label(mut v, "s", "Reviewing 3 of yours, waiting on 1", kit.sans(12.0, kit.REGULAR), p.secondary)
+        }
+    }
+}
+
+fn sheet_page(mut v: ui.View<Msg>, p: kit.Pal) {
+    kit.sheet(mut v, p, "sheet", "Settings", 480.0, 0.0, Msg.Nop) { mut v =>
+        kit.label(mut v, "t", "Settings", kit.serif(20.0, kit.SEMIBOLD), p.text)
+        v.spacer("g", .Fixed(1.0), .Fixed(10.0))
+        kit.checkbox(mut v, p, "a", "Notify me when a review is asked of me", "A banner, and a count on the dock.", true, Msg.Nop)
+        kit.checkbox(mut v, p, "b", "Play a sound", "", false, Msg.Nop)
+        v.spacer("g2", .Fixed(1.0), .Fixed(12.0))
+        v.row("foot", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+            kit.action_button(mut v, p, "c", kit.ActionButton { title: "Cancel" }, Msg.Nop)
+            kit.action_button(mut v, p, "d", kit.ActionButton { title: "Done", prominent: true }, Msg.Nop)
+        }
+    }
+}

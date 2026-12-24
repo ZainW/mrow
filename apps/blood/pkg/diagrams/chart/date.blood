@@ -1,0 +1,383 @@
+namespace diagrams
+
+priv const SEC: f64 = 1000.0
+priv const MINUTE: f64 = 60.0 * SEC
+priv const HOUR: f64 = 60.0 * MINUTE
+priv const DAY: f64 = 24.0 * HOUR
+
+priv fn date_div(a: i64, b: i64) -> i64 {
+    if a % b < 0 { a / b - 1 } else { a / b }
+}
+
+priv fn date_mod(a: i64, b: i64) -> i64 {
+    let r = a % b
+    if r < 0 { r + b } else { r }
+}
+
+priv fn days_from_civil(year: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { year - 1 } else { year }
+    let era = date_div(y, 400)
+    let yoe = y - era * 400
+    let mp = (m + 9) % 12
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146_097 + doe - 719_468
+}
+
+priv fn civil_from_days(day: i64) -> (i64, i64, i64) {
+    let z = day + 719_468
+    let era = date_div(z, 146_097)
+    let doe = z - era * 146_097
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    (if m <= 2 { yoe + era * 400 + 1 } else { yoe + era * 400 }, m, d)
+}
+
+priv fn days_in_month(y: i64, m: i64) -> i64 {
+    match m {
+        2 if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+@derive(Copy)
+priv struct DateFields {
+    priv y: i64 = 1970
+    priv mo: i64 = 1
+    priv d: i64 = 1
+    priv h: i64 = 0
+    priv mi: i64 = 0
+    priv s: i64 = 0
+    priv ms: i64 = 0
+    priv wd: i64 = 0
+}
+
+priv fn date_fields(t: f64) -> DateFields {
+    let day = (t / DAY).floor().to_i64()
+    let rest = (t - day.to_f64() * DAY).max(0.0).to_i64()
+    if rest >= DAY.to_i64() {
+        day += 1
+        rest = 0
+    }
+    let (y, mo, d) = civil_from_days(day)
+    DateFields {
+        y, mo, d,
+        h: rest / HOUR.to_i64(),
+        mi: rest / MINUTE.to_i64() % 60,
+        s: rest / SEC.to_i64() % 60,
+        ms: rest % 1000,
+        wd: date_mod(day + 4, 7),
+    }
+}
+
+priv fn civil_ms(f: DateFields) -> f64 {
+    days_from_civil(f.y, f.mo, f.d).to_f64() * DAY + f.h.to_f64() * HOUR +
+        f.mi.to_f64() * MINUTE + f.s.to_f64() * SEC + f.ms.to_f64()
+}
+
+priv fn date_at(f: DateFields) -> Option<f64> {
+    if f.mo < 1 || f.mo > 12 || f.d < 1 || f.d > days_in_month(f.y, f.mo) ||
+        f.h >= 24 || f.mi >= 60 || f.s >= 60 || f.y < -9999 || f.y > 9999 {
+        return .None
+    }
+    .Some(civil_ms(f))
+}
+
+priv fn add_months(t: f64, n: i64) -> f64 {
+    let f = date_fields(t)
+    let m0 = f.y * 12 + f.mo - 1 + n
+    f.y = date_div(m0, 12)
+    f.mo = date_mod(m0, 12) + 1
+    f.d = std.num.min(f.d, days_in_month(f.y, f.mo))
+    civil_ms(f)
+}
+
+priv const DATE_MONTHS: [str; 12] = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+]
+priv const DATE_DAYS: [str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+priv const DATE_TOKENS: [str; 20] = [
+    "YYYY", "MMMM", "MMM", "SSS", "YY", "MM", "DD", "HH", "hh", "mm",
+    "ss", "Do", "M", "D", "H", "h", "m", "s", "A", "a",
+]
+
+priv fn parse_date(s: str, format: str) -> Option<f64> {
+    let text = trim_unicode(s)
+    if date_with_format(text, format) is .Some(t) { return .Some(t) }
+    for fmt in ["YYYY-MM-DDTHH:mm:ss", "YYYY-MM-DD HH:mm:ss", "YYYY-MM-DDTHH:mm", "YYYY-MM-DD HH:mm", "YYYY-MM-DD"] {
+        if date_with_format(text, fmt) is .Some(t) { return .Some(t) }
+    }
+    .None
+}
+
+priv fn date_number(s: str, mut pos: u64, max: u64) -> Option<i64> {
+    let start = pos
+    let n: i64 = 0
+    while pos < s.len() && pos - start < max && std.text.is_ascii_digit(s.byte(pos)) {
+        n = n * 10 + (s.byte(pos) - '0').to_i64()
+        pos += 1
+    }
+    if pos == start { .None } else { .Some(n) }
+}
+
+priv fn date_decimal(s: str, mut pos: u64) -> Option<f64> {
+    let start = pos
+    while pos < s.len() && (std.text.is_ascii_digit(s.byte(pos)) || s.byte(pos) == '.') { pos += 1 }
+    (try std.num.parse_f64(s[start..pos])).ok()
+}
+
+priv fn date_month(s: str, mut pos: u64) -> Option<i64> {
+    for i in 0..DATE_MONTHS.len() {
+        let name = DATE_MONTHS[i]
+        for n in [name.len(), 3] {
+            if pos + n <= s.len() && s.is_char_boundary(pos + n) && s[pos..pos+n].eq_ignore_ascii_case(name[0..n]) {
+                pos += n
+                return .Some(i.to_i64() + 1)
+            }
+        }
+    }
+    .None
+}
+
+priv fn date_with_format(s: str, format: str) -> Option<f64> {
+    let f = DateFields {}
+    let pm: Option<bool> = .None
+    let pos: u64 = 0
+    let i: u64 = 0
+    while i < format.len() {
+        if format.byte(i) == '[' {
+            let end = format.find_from("]", i) ?? format.len()
+            let literal: view str = format[i+1..end]
+            if !s[pos..s.len()].starts_with(literal) { return .None }
+            pos += literal.len()
+            i = end + 1
+            continue
+        }
+        if format.byte(i) is 'X' | 'x' {
+            let neg = pos < s.len() && s.byte(pos) == '-'
+            while pos < s.len() && s.byte(pos) == '-' { pos += 1 }
+            let v = date_decimal(s, mut pos)?
+            if neg { v = -v }
+            if format.byte(i) == 'X' { v *= SEC }
+            if trim_unicode(s[pos..]).is_empty() && v.abs() < 2.5e14 { return .Some(v) }
+            return .None
+        }
+        let tok = ""
+        for token in DATE_TOKENS {
+            if format[i..format.len()].starts_with(token) {
+                tok = token.clone()
+                break
+            }
+        }
+        if tok.is_empty() {
+            let ch = format.decode_char(i)
+            if pos == s.len() || ch.c != s.decode_char(pos).c { return .None }
+            i += ch.len
+            pos += ch.len
+            continue
+        }
+        match tok {
+            "YYYY" => f.y = date_number(s, mut pos, 4)?,
+            "YY" => f.y = 2000 + date_number(s, mut pos, 2)?,
+            "MMMM" | "MMM" => f.mo = date_month(s, mut pos)?,
+            "MM" | "M" => f.mo = date_number(s, mut pos, 2)?,
+            "DD" | "D" => f.d = date_number(s, mut pos, 2)?,
+            "Do" => {
+                f.d = date_number(s, mut pos, 2)?
+                if pos + 2 > s.len() || !s.is_char_boundary(pos + 2) || !std.text.is_ascii_alpha(s.byte(pos)) { return .None }
+                pos += 2
+            },
+            "HH" | "H" | "hh" | "h" => f.h = date_number(s, mut pos, 2)?,
+            "mm" | "m" => f.mi = date_number(s, mut pos, 2)?,
+            "ss" | "s" => f.s = date_number(s, mut pos, 2)?,
+            "SSS" => f.ms = date_number(s, mut pos, 3)?,
+            _ => {
+                if pos + 2 > s.len() || !s.is_char_boundary(pos + 2) { return .None }
+                let head: view str = s[pos..pos+2]
+                if head.eq_ignore_ascii_case("am") { pm = .Some(false) }
+                else if head.eq_ignore_ascii_case("pm") { pm = .Some(true) }
+                else { return .None }
+                pos += 2
+            },
+        }
+        i += tok.len()
+    }
+    if !trim_unicode(s[pos..]).is_empty() { return .None }
+    if pm is .Some(afternoon) { f.h = f.h % 12 + if afternoon { 12 } else { 0 } }
+    date_at(f)
+}
+
+@derive(Copy)
+priv enum DateSpan { Ms(f64), Months(f64) }
+
+priv fn date_after(span: DateSpan, t: f64) -> f64 {
+    match span {
+        .Ms(ms) => t + ms,
+        .Months(n) => {
+            let whole = n.trunc()
+            add_months(t, whole.to_i64()) + (n - whole) * 30.0 * DAY
+        },
+    }
+}
+
+priv fn date_span(s: str) -> Option<DateSpan> {
+    let text = trim_unicode(s)
+    let pos: u64 = 0
+    let v = date_decimal(text, mut pos)?
+    if !v.is_finite() || v > 1e6 { return .None }
+    match trim_unicode(text[pos..]) {
+        "ms" => .Some(.Ms(v)),
+        "s" => .Some(.Ms(v * SEC)),
+        "m" => .Some(.Ms(v * MINUTE)),
+        "h" => .Some(.Ms(v * HOUR)),
+        "d" => .Some(.Ms(v * DAY)),
+        "w" => .Some(.Ms(v * 7.0 * DAY)),
+        "M" => .Some(.Months(v)),
+        "y" => .Some(.Months(v * 12.0)),
+        _ => .None,
+    }
+}
+
+priv fn date_print_num(mut out: str, v: i64, width: u64, pad: u32) {
+    let digits = "$v"
+    if pad == '-' || digits.len() >= width {
+        out.push(digits)
+        return
+    }
+    let signed = v < 0 && pad == '0'
+    if signed { out.push("-") }
+    for _ in digits.len()..width { out.push(if pad == '_' { " " } else { "0" }) }
+    out.push(if signed { digits[1..digits.len()] } else { digits })
+}
+
+// d3 time formats allow a padding flag after '%'.
+priv fn format_date(t: f64, fmt: str) -> str {
+    let f = date_fields(t)
+    let out = ""
+    let i: u64 = 0
+    while i < fmt.len() {
+        let ch = fmt.decode_char(i)
+        i += ch.len
+        if ch.c != '%' {
+            out.push_char(ch.c)
+            continue
+        }
+        let pad: u32 = '0'
+        if i < fmt.len() && (fmt.byte(i) is '-' | '_' | '0') {
+            pad = fmt.byte(i).to_u32()
+            i += 1
+        } else if i < fmt.len() && fmt.byte(i) == 'e' { pad = '_' }
+        if i == fmt.len() {
+            out.push("%")
+            break
+        }
+        let code = fmt.decode_char(i)
+        i += code.len
+        match code.c {
+            'Y' => date_print_num(mut out, f.y, 4, pad),
+            'y' => date_print_num(mut out, date_mod(f.y, 100), 2, pad),
+            'm' => date_print_num(mut out, f.mo, 2, pad),
+            'd' | 'e' => date_print_num(mut out, f.d, 2, pad),
+            'H' => date_print_num(mut out, f.h, 2, pad),
+            'I' => date_print_num(mut out, (f.h + 11) % 12 + 1, 2, pad),
+            'M' => date_print_num(mut out, f.mi, 2, pad),
+            'S' => date_print_num(mut out, f.s, 2, pad),
+            'L' => date_print_num(mut out, f.ms, 3, pad),
+            'j' => {
+                let doy = days_from_civil(f.y, f.mo, f.d) - days_from_civil(f.y, 1, 1) + 1
+                date_print_num(mut out, doy, 3, pad)
+            },
+            'p' => out.push(if f.h < 12 { "AM" } else { "PM" }),
+            'b' => out.push(DATE_MONTHS[f.mo.to_u64()-1][0..3]),
+            'B' => out.push(DATE_MONTHS[f.mo.to_u64()-1]),
+            'a' => out.push(DATE_DAYS[f.wd.to_u64()][0..3]),
+            'A' => out.push(DATE_DAYS[f.wd.to_u64()]),
+            _ => out.push_char(code.c),
+        }
+    }
+    out
+}
+
+@derive(Copy)
+priv enum DateStep { Ms(f64), Days(i64), Weeks(i64), Months(i64) }
+
+priv fn date_step_len(step: DateStep) -> f64 {
+    match step {
+        .Ms(ms) => ms,
+        .Days(n) => n.to_f64() * DAY,
+        .Weeks(n) => n.to_f64() * 7.0 * DAY,
+        .Months(n) => n.to_f64() * 30.44 * DAY,
+    }
+}
+
+priv fn date_step(s: str) -> Option<DateStep> {
+    let text = trim_unicode(s)
+    let n: u64 = 0
+    while n < text.len() && std.text.is_ascii_digit(text.byte(n)) { n += 1 }
+    let v = (try std.num.parse_i64(text[0..n])).ok()?
+    if v < 1 || v > 1000 { return .None }
+    match trim_unicode(text[n..]) {
+        "millisecond" => .Some(.Ms(v.to_f64())),
+        "second" => .Some(.Ms(v.to_f64() * SEC)),
+        "minute" => .Some(.Ms(v.to_f64() * MINUTE)),
+        "hour" => .Some(.Ms(v.to_f64() * HOUR)),
+        "day" => .Some(.Days(v)),
+        "week" => .Some(.Weeks(v)),
+        "month" => .Some(.Months(v)),
+        _ => .None,
+    }
+}
+
+priv const DATE_LADDER: [DateStep; 21] = [
+    .Ms(SEC), .Ms(5.0 * SEC), .Ms(15.0 * SEC), .Ms(30.0 * SEC),
+    .Ms(MINUTE), .Ms(5.0 * MINUTE), .Ms(15.0 * MINUTE), .Ms(30.0 * MINUTE),
+    .Ms(HOUR), .Ms(3.0 * HOUR), .Ms(6.0 * HOUR), .Ms(12.0 * HOUR),
+    .Days(1), .Days(2), .Weeks(1), .Weeks(2),
+    .Months(1), .Months(3), .Months(6), .Months(12), .Months(60),
+]
+
+priv fn date_ticks(step: DateStep, lo: f64, hi: f64, max: u64) -> Vec<f64> {
+    let t = match step {
+        .Ms(ms) => (lo / ms).ceil() * ms,
+        .Days(n) => {
+            let day = (lo / DAY).ceil().to_i64()
+            while (civil_from_days(day).2 - 1) % n != 0 { day += 1 }
+            day.to_f64() * DAY
+        },
+        .Weeks(_) => {
+            let day = (lo / DAY).ceil().to_i64()
+            (day + (7 - date_mod(day + 4, 7)) % 7).to_f64() * DAY
+        },
+        .Months(n) => {
+            let f = date_fields(lo)
+            let m0 = f.y * 12 + f.mo - 1
+            if civil_ms(DateFields { y:f.y, mo:f.mo }) < lo { m0 += 1 }
+            while date_mod(m0, n) != 0 { m0 += 1 }
+            civil_ms(DateFields { y:date_div(m0, 12), mo:date_mod(m0, 12) + 1 })
+        },
+    }
+    let out: Vec<f64> = []
+    while t <= hi + 1e-6 && out.len() < max {
+        let cur = t
+        out.push(cur)
+        t = match step {
+            .Ms(ms) => cur + ms,
+            .Weeks(n) => cur + n.to_f64() * 7.0 * DAY,
+            .Days(n) => {
+                // Back to the first at month ends, as d3 does.
+                let next = cur + n.to_f64() * DAY
+                let g = date_fields(next)
+                if g.mo != date_fields(cur).mo && g.d > 1 { civil_ms(DateFields { y:g.y, mo:g.mo }) } else { next }
+            },
+            .Months(n) => add_months(cur, n),
+        }
+        if !t.is_finite() || t <= cur { break }
+    }
+    out
+}

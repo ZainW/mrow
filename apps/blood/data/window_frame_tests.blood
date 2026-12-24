@@ -1,0 +1,113 @@
+namespace data.window_frame
+
+priv const MIN_W: f64 = 760.0
+priv const MIN_H: f64 = 460.0
+
+priv fn at(x: i64, y: i64, w: i64, h: i64) -> Placement { Placement { position: Point { x, y }, content_size: Size { w, h }, scale: 2.0 } }
+
+test "a frame comes back as the placement it was saved from" {
+    let now = at(-1800, 240, 2480, 1640)
+    let frame = WindowFrame.after(.None, now).get()?
+    let back = std.json.decode<WindowFrame>(std.json.encode(frame))?
+    assert back == frame
+    // A second display to the left has negative coordinates, which are kept as they are.
+    assert back.placement(MIN_W, MIN_H).get()? == now
+}
+
+test "a window filling the screen keeps the frame it returns to" {
+    let normal = WindowFrame.after(.None, at(200, 120, 2480, 1640))
+    let kept = WindowFrame.after(normal, Placement { maximized: true, ..at(0, 50, 5120, 2780) }).get()?
+    assert kept.position == Point { x: 200, y: 120 }
+    assert kept.size == Size { w: 2480, h: 1640 }
+    assert kept.maximized
+    let full = WindowFrame.after(.Some(kept), Placement { full_screen: true, ..at(0, 0, 5120, 2880) }).get()?
+    assert full.size == Size { w: 2480, h: 1640 }
+    assert !full.maximized && full.full_screen
+    let moved = WindowFrame.after(.Some(full), at(300, 160, 2000, 1400)).get()?
+    assert moved.position == Point { x: 300, y: 160 }
+    assert moved.size == Size { w: 2000, h: 1400 }
+    assert !moved.full_screen
+}
+
+test "a first launch maximized keeps what it has" {
+    let kept = WindowFrame.after(.None, Placement { maximized: true, ..at(0, 50, 5120, 2780) }).get()?
+    assert kept.size == Size { w: 5120, h: 2780 }
+    assert kept.maximized
+}
+
+test "the systems own record of the frame wins" {
+    // Windows minimized: the window itself is parked far off the desktop.
+    let record = Frame { position: Point { x: 90, y: 80 }, size: Size { w: 1240, h: 820 } }
+    let kept = WindowFrame.after(.None, Placement { minimized: true, restore: .Some(record), ..at(-32_000, -32_000, 160, 28) }).get()?
+    assert kept.position == record.position && kept.size == record.size
+}
+
+test "a minimized or senseless report changes nothing" {
+    let before = WindowFrame.after(.None, at(200, 120, 2480, 1640))
+    assert WindowFrame.after(before, Placement { minimized: true, ..at(0, 0, 10, 10) }) == before
+    assert WindowFrame.after(before, at(0, 0, 0, 900)) == before
+    assert WindowFrame.after(before, Placement { scale: 0.0, ..at(0, 0, 900, 900) }) == before
+    assert WindowFrame.after(before, Placement { scale: std.f64.NAN, ..at(0, 0, 900, 900) }) == before
+}
+
+test "a frame too small opens at the least size and a damaged one not at all" {
+    let small = WindowFrame { position: Point { x: 40, y: 40 }, size: Size { w: 300, h: 200 }, scale: 2.0 }
+    assert small.placement(MIN_W, MIN_H).get()?.content_size == Size { w: 1520, h: 920 }
+    let damaged: [WindowFrame; 4] = [
+        WindowFrame { size: Size { w: 0, h: 800 }, ..small },
+        WindowFrame { size: Size { w: 1200, h: 4_000_000 }, ..small },
+        WindowFrame { scale: 0.0, ..small },
+        WindowFrame { scale: std.f64.INFINITY, ..small },
+    ]
+    for frame in damaged { assert frame.placement(MIN_W, MIN_H) is .None }
+}
+
+test "a frame from an older file without its states still loads" {
+    let frame = std.json.decode<WindowFrame>("{\"position\":[10,20],\"size\":[1240,820],\"scale\":1.0}")?
+    assert !frame.maximized && !frame.full_screen
+}
+
+test "a moved window is kept once it settles" {
+    let moving = Moving {}
+    moving.moved(at(200, 120, 2480, 1640), .None, 0.0)
+    assert moving.settle(0.33) is .None
+    moving.moved(at(260, 120, 2480, 1640), .None, 0.33)
+    assert moving.settle(0.66) is .None
+    let kept = moving.settle(0.84).get()?
+    assert kept.position == Point { x: 260, y: 120 }
+    assert moving == Moving {}
+
+    moving.moved(at(260, 120, 2480, 1640), .Some(kept), 5.0)
+    assert moving == Moving {}
+
+    moving.moved(at(300, 160, 2480, 1640), .Some(kept), 6.0)
+    assert moving.take().get()?.position == Point { x: 300, y: 160 }
+    assert moving == Moving {}
+}
+
+test "the file is the Rust app's to the letter" {
+    let frame = WindowFrame.after(.None, at(-1800, 240, 2480, 1640)).get()?
+    assert std.json.encode(frame) == r#"{"position":[-1800,240],"size":[2480,1640],"scale":2.0,"maximized":false,"fullScreen":false}"#
+}
+
+priv fn read(json: str) -> Option<WindowFrame> { try std.json.decode<WindowFrame>(json) }
+
+test "what isn't a frame is none" {
+    assert read("null") is .None
+    assert read(r#"{"position":[10],"size":[1240,820],"scale":1.0}"#) is .None
+    assert read(r#"{"position":[10,20],"size":[-1,820],"scale":1.0}"#) is .None
+    assert read(r#"{"position":{"x":1},"size":[1,820],"scale":1.0}"#) is .None
+    assert read(r#"{"position":[3000000000,20],"size":[1240,820],"scale":1.0}"#) is .None
+    assert read(r#"{"position":[10,-3000000000],"size":[1240,820],"scale":1.0}"#) is .None
+    assert read(r#"{"position":[10,20],"size":[1240,5000000000],"scale":1.0}"#) is .None
+    assert read(r#"{"position":[-2147483648,2147483647],"size":[1240,820],"scale":2}"#) is .Some(_)
+}
+
+test "a window that closes before it settles keeps its frame once" {
+    let moving = Moving {}
+    assert moving.take() is .None
+    moving.moved(at(300, 160, 2480, 1640), .None, 4.0)
+    assert moving.due == .Some(4.5)
+    assert moving.take() is .Some(_)
+    assert moving.take() is .None && moving.settle(9.0) is .None
+}

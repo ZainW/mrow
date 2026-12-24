@@ -1,0 +1,52 @@
+namespace ui.unhear_tests
+
+priv enum Msg {
+    Heard
+}
+
+priv struct App {
+    deaf: bool
+    heard: u64 = 0
+}
+
+priv fn draw(s: App, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { w: .Fixed(200.0), h: .Fixed(100.0) }, |mut v| {
+        let marks = v.decl.marks.len()
+        v.col("pad", ui.Box { w: .Fixed(200.0), h: .Fixed(40.0) }, |mut v| {
+            v.text("t", "a control", ui.StyleId.none())
+        })
+        v.on_input(|move e| match e.kind {
+            .Down { .. } => .Send(.Heard)
+            _ => .Pass
+        })
+        if s.deaf { v.unhear_since(marks) }
+    })
+}
+
+priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg { .Heard => s.heard += 1 }
+    cmds
+}
+
+priv fn pressed(deaf: bool) -> (u64, bool) {
+    let text = ui.OutlineText {}
+    let sh = ui.Window.headless(.Dark)
+    let app = App { deaf }
+    let w = ui.Scene.open<Msg>(32u64, 200.0, 100.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(app, mut sh, text, draw)
+    let takes = false
+    let d = w.slab.v.decl
+    for i in 0..d.id.len() { if ui.engine.is_input_handler_node(d, i) { takes = true } }
+    w.input_with(mut app, .Down { x: 50.0, y: 20.0 }, draw, on)
+    w.input_with(mut app, .Up { x: 50.0, y: 20.0 }, draw, on)
+    (app.heard, takes)
+}
+
+test "a control hears a press" {
+    assert pressed(false) == (1u64, true)
+}
+
+test "a control whose handlers were taken off hears nothing and no node says it takes input" {
+    assert pressed(true) == (0u64, false)
+}

@@ -1,0 +1,318 @@
+namespace mrow.hover
+
+@derive(Eq)
+pub enum Subject {
+    Request(str)
+    Person(data.Person, str)
+}
+
+@derive(Eq)
+pub struct Target { pub anchor: str, pub subject: Subject }
+
+pub struct State {
+    pub card: kit.Hover = kit.Hover {}
+    pub target: Option<Target> = .None
+    over: Option<(str, mrow.detail.Tab)> = .None
+}
+
+pub fn State.shown(s: State) -> Option<view Target> from { s } {
+    if !s.card.shown() { return .None }
+    if s.target is .Some(t) { .Some(t) } else { .None }
+}
+pub fn State.clear(mut s: State) { s.card.clear(); s.target = .None; s.over = .None }
+
+pub fn State.pin(mut s: State, move target: Target) {
+    s.card = kit.Hover { what: number(target.anchor), phase: .Open, focused: true, at_once: true }
+    s.target = .Some(move target)
+    s.over = .None
+}
+
+priv fn number(anchor: str) -> u64 { std.hash.fnv1a(std.bytes.of_str(anchor)) | 1 }
+
+pub fn on_now(app: mrow.App) -> bool { app.store.prefs.experimental_hover_cards }
+
+pub enum Msg {
+    Act(kit.HoverAct, Target)
+    Found(ui.Id)
+    Dismiss
+}
+
+pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    match move m {
+        .Act(act, target) => {
+            if !(act is .Blur { .. }) {
+                if covered(app) || !on_now(app) { return }
+                app.hover.over = place(app)
+            }
+            app.hover.card.apply(act, number(target.anchor))
+            if !(act is .Blur { .. }) { app.hover.target = .Some(move target) }
+        }
+        .Found(id) => app.hover.card.target = id
+        .Dismiss => { let _ = dismiss(mut app) }
+    }
+}
+
+pub fn dismiss(mut app: mrow.App) -> bool { app.hover.card.dismiss() }
+
+priv fn place(app: mrow.App) -> Option<(str, mrow.detail.Tab)> {
+    let .Some(id) = app.store.selected_id else { return .None }
+    .Some((id.clone(), app.tab(id)))
+}
+
+pub fn covered(app: mrow.App) -> bool { app.palette.open || covered_behind_palette(app) }
+
+pub fn covered_behind_palette(app: mrow.App) -> bool {
+    app.settings_open || app.inbox_open || app.review_panel.is_some() || app.reviewer_picker.is_some() || app.whats_new.is_some()
+        || app.insights.is_some() || app.popup.is_some() || app.lightbox.shown.is_some() || app.snooze_date.open.is_some()
+}
+
+pub fn follow(mut app: mrow.App) -> bool {
+    let changed = false
+    for i in 0..app.seats.len() {
+        let window = app.seats[i].id
+        let _ = mrow.windows.swap(mut app, window)
+        if app.hover.target.is_some() {
+            let gone = if app.hover.over is .Some(o) { place(app) is .Some(p) && p == o } else { true }
+            if !gone || covered(app) || !on_now(app) {
+                if app.hover.card.shown() { changed = true }
+                app.hover.clear()
+            } else {
+                if app.hover.card.tick(app.now) { changed = true }
+                let due = app.hover.card.due()
+                if due != 0 { app.wake_at(due) }
+            }
+        }
+        let _ = mrow.windows.swap(mut app, window)
+    }
+    changed
+}
+
+pub fn look(mut app: mrow.App, scene: ui.Scene<mrow.Msg>) -> bool { app.hover.card.look(scene) }
+
+priv fn trigger(mut v: ui.View<mrow.Msg>, app: mrow.App, window: u64, move target: Target) {
+    let what = number(target.anchor)
+    let id = v.closed_id()
+    if app.hover.card.what == what && app.hover.card.target != id { v.tell(.Hover(window, .Found(id))) }
+    kit.hovers(mut v, app.hover.card, what) { act => .Hover(window, .Act(act, target.clone())) }
+}
+
+priv fn in_project(item: data.MergeRequest, base: str) -> bool {
+    if !item.web_url.starts_with(base) { return false }
+    let rest = item.web_url[base.len()..]
+    rest.starts_with("/-/merge_requests/") || rest.starts_with("/pull/")
+}
+
+/// The request a reference (`!12`, `#12`) in prose names, when it's one of the project at `base`
+/// in Mrow's lists. GitLab's `!12` is a merge request and its `#12` an issue; GitHub's `#12` is
+/// whichever has that number. The request on screen isn't one: its card would say what the page
+/// already does. None with the experiment off.
+pub fn reference(app: mrow.App, forge: data.Forge, base: Option<str>, reference: str) -> Option<str> {
+    if !on_now(app) || reference.len() < 2 || !reference.starts_with(forge.reference_mark()) { return .None }
+    let .Some(at) = base else { return .None }
+    let end = at.len()
+    while end > 0 && at.byte(end - 1) == '/' { end -= 1 }
+    let project = at[..end]
+    let number = reference[1..]
+    let .Some(account) = app.store.account(forge) else { return .None }
+    for list in [account.open.view_of(), account.mine.view_of(), account.done.view_of()] {
+        for m in list {
+            if m.iid != number || !in_project(m, project) { continue }
+            if app.store.selected_id is .Some(here) && here == m.id { continue }
+            return .Some(m.id.clone())
+        }
+    }
+    .None
+}
+
+pub fn reference_key(doc: str, reference: str, nth: u64) -> str { "hover-ref-$doc-$reference-$nth" }
+
+pub fn pill(mut v: ui.View<mrow.Msg>, app: mrow.App, window: u64, move key: str, id: str) {
+    trigger(mut v, app, window, Target { anchor: move key, subject: .Request(id.clone()) })
+    v.focus_by_keys()
+}
+
+pub fn person_key(slot: str) -> str { "hover-person-$slot" }
+
+pub fn person(mut v: ui.View<mrow.Msg>, app: mrow.App, window: u64, slot: str, who: data.Person, item: data.MergeRequest) -> bool {
+    if !on_now(app) { return false }
+    trigger(mut v, app, window, Target { anchor: person_key(slot), subject: .Person(who.clone(), item.id.clone()) })
+    true
+}
+
+pub fn person_stop(mut v: ui.View<mrow.Msg>, app: mrow.App, window: u64, slot: str, who: data.Person, item: data.MergeRequest) -> bool {
+    if !person(mut v, app, window, slot, who, item) { return false }
+    v.picture_stop()
+    true
+}
+
+const REQUEST_WIDTH: f32 = 320.0
+const PERSON_WIDTH: f32 = 264.0
+const PADS: f32 = 24.0
+
+@derive(Eq)
+pub enum Stands {
+    Mine(data.mine.Standing, str)
+    Merged
+    Closed
+    Draft
+    Review(data.ReviewState)
+    Open
+}
+
+pub fn standing(app: mrow.App, item: data.MergeRequest) -> Stands {
+    match item.state {
+        "merged" => return .Merged
+        "closed" => return .Closed
+        _ => {}
+    }
+    if app.store.is_mine(item) {
+        let status = app.store.status_of(item, app.wall)
+        return .Mine(status.standing, status.step.clone())
+    }
+    if item.draft { .Draft } else if item.my_state == .Unknown { .Open } else { .Review(item.my_state) }
+}
+
+@derive(Eq, Copy, Show)
+pub enum Known {
+    Author
+    Asked
+    Reviewer(data.ReviewState)
+    Team
+    Favourite
+}
+
+pub fn known(who: data.Person, item: data.MergeRequest, prefs: data.Prefs) -> Vec<Known> {
+    let me = std.text.lower(who.username)
+    let out: Vec<Known> = []
+    if std.text.lower(item.author.username) == me { out.push(.Author) }
+    else if item.requested_by is .Some(by) && std.text.lower(by.username) == me && !item.requested_at_is_guess { out.push(.Asked) }
+    for r in item.reviewers {
+        if std.text.lower(r.person.username) != me { continue }
+        out.push(if r.kind == .Team { .Team } else { .Reviewer(r.state) })
+        break
+    }
+    if data.reviewers.of(item, prefs).has(who.username) { out.push(.Favourite) }
+    out
+}
+
+pub fn view(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) {
+    if app.hover.card.dismissed != ui.NO_KEY { v.cut_exit(app.hover.card.dismissed) }
+    let .Some(target) = app.hover.shown() else { kit.no_hover_card(mut v); return }
+    let p = kit.pal_for(app.dark, if app.dark { app.store.prefs.dark_theme } else { app.store.prefs.light_theme })
+    match target.subject {
+        .Request(id) => if app.store.item(id) is .Some(item) { request_card(app, item, mut v, layout.window, p) } else { kit.no_hover_card(mut v) }
+        .Person(who, on) => if app.store.item(on) is .Some(item) { person_card(app, who, item, mut v, layout.window, p) } else { kit.no_hover_card(mut v) }
+    }
+}
+
+priv fn fact_type() -> kit.Type { kit.sans(12.5, kit.MEDIUM).lh_pt(17.0) }
+priv fn title_type() -> kit.Type { kit.sans(14.0, kit.SEMIBOLD).lh_pt(18.0) }
+
+priv fn tall(mut v: ui.View<mrow.Msg>, words: str, ty: kit.Type, wide: f32) -> f32 {
+    let none: Vec<kit.Span> = []
+    kit.lay(mut v, words, none, ty, kit.Wrap { width: wide, max_lines: 2u32 }).height()
+}
+
+priv fn fact(mut v: ui.View<mrow.Msg>, key: str, words: str, ink: ui.Color, wide: f32, mark: |mut ui.View<mrow.Msg>| -> ()) {
+    v.row(key, ui.Box { w: .Fixed(wide), h: .Hug, gap: 7.0, align: .Start }) { mut v =>
+        v.row("mark", ui.Box { w: .Fixed(14.0), h: .Fixed(17.0), align: .Center, justify: .Center }) { mut v => mark(mut v); v.decorative() }
+        let _ = kit.para_clamped(mut v, "words", words, fact_type(), ink, wide - 21.0, 2u32)
+    }
+}
+
+priv fn request_card(app: mrow.App, item: data.MergeRequest, mut v: ui.View<mrow.Msg>, window: u64, p: kit.Pal) {
+    let wide = REQUEST_WIDTH - PADS
+    let stands = standing(app, item)
+    let words: str = match stands {
+        .Mine(_, step) => step.clone()
+        .Merged => "Merged"
+        .Closed => "Closed"
+        .Draft => "Draft"
+        .Review(state) => "Your review: ${std.text.lower(state.label())}"
+        .Open => "Open"
+    }
+    let age = if item.merged_at is .Some(at) { "merged ${data.relative(at, app.wall)}" }
+        else if item.closed_at is .Some(at) { "closed ${data.relative(at, app.wall)}" }
+        else { "opened ${data.relative(item.created_at, app.wall)}" }
+    let title = tall(mut v, item.title, title_type(), wide)
+    let height = 88.0 + title + tall(mut v, words, fact_type(), wide - 21.0)
+    kit.hover_card(mut v, p, app.hover.card, "${item.full_reference()} ${item.title}", REQUEST_WIDTH, height, .Hover(window, .Dismiss)) { mut v =>
+        v.col("body", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.all(8.0) }) { mut v =>
+            v.row("top", ui.Box { w: .Fill, h: .Fixed(15.0), gap: 8.0, align: .Center }) { mut v =>
+                kit.line(mut v, "reference", item.full_reference(), kit.mono(12.0, kit.REGULAR), p.secondary, .Fill)
+                if item.pipeline is .Some(pipe) {
+                    v.row("pipeline", ui.Box { w: .Hug, h: .Fixed(15.0), gap: 5.0, align: .Center }) { mut v =>
+                        mrow.components.pipeline_dot(mut v, p, "dot", pipe)
+                        v.decorative()
+                        kit.label(mut v, "said", pipe.label(), kit.sans(12.0, kit.REGULAR), p.tertiary)
+                    }
+                }
+            }
+            let _ = kit.para_clamped(mut v, "title", item.title, title_type(), p.text, wide, 2u32)
+            v.row("by", ui.Box { w: .Fill, h: .Fixed(16.0), gap: 6.0, align: .Center }) { mut v =>
+                mrow.components.avatar(mut v, app, p, "face", item.author, 16.0, window, false)
+                let quiet = kit.sans(12.0, kit.REGULAR)
+                let named = kit.sans(12.0, kit.MEDIUM)
+                let when = "· $age"
+                let room = std.num.max<f32>(wide - 28.0 - kit.width_of(mut v, when, quiet), 0.0)
+                if kit.width_of(mut v, item.author.name, named) <= room { kit.label(mut v, "name", item.author.name, named, p.secondary) }
+                else { kit.line(mut v, "name", item.author.name, named, p.secondary, .Fixed(room)) }
+                kit.label(mut v, "when", when, quiet, p.tertiary)
+            }
+            kit.rule(mut v, p, "rule")
+            fact(mut v, "stands", words, if stands is .Draft | .Open { p.secondary } else { p.text }, wide) { mut v =>
+                match stands {
+                    .Mine(at, _) => mrow.mine.standing_mark(mut v, p, "i", at, 13.0, p.elevated)
+                    .Merged => kit.icon(mut v, "i", kit.icons.MERGE, 13.0, p.blue)
+                    .Closed => kit.icon(mut v, "i", kit.icons.CLOSE, 13.0, p.red)
+                    .Draft => kit.icon(mut v, "i", kit.icons.DASHED_CIRCLE, 13.0, p.tertiary)
+                    .Review(state) => mrow.components.state_icon(mut v, p, "i", state, 13.0)
+                    .Open => kit.icon(mut v, "i", kit.icons.PULL, 13.0, p.secondary)
+                }
+            }
+        }
+    }
+}
+
+priv fn person_card(app: mrow.App, who: data.Person, item: data.MergeRequest, mut v: ui.View<mrow.Msg>, window: u64, p: kit.Pal) {
+    let wide = PERSON_WIDTH - PADS
+    let me = if app.store.me_of(item.forge) is .Some(m) { std.text.lower(m.username) == std.text.lower(who.username) } else { false }
+    let name = if me { "${who.name} (you)" } else { who.name.clone() }
+    let facts = known(who, item, app.store.prefs)
+    let n = facts.len().to_f32()
+    let height: f32 = 60.0 + (if n > 0.0 { 17.0 + n * 22.0 - 5.0 } else { 0.0 })
+    kit.hover_card(mut v, p, app.hover.card, who.name, PERSON_WIDTH, height, .Hover(window, .Dismiss)) { mut v =>
+        v.col("body", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.all(8.0) }) { mut v =>
+            v.row("head", ui.Box { w: .Fill, h: .Fixed(36.0), gap: 10.0, align: .Center }) { mut v =>
+                mrow.components.avatar(mut v, app, p, "face", who, 36.0, window, false)
+                v.col("names", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                    kit.line(mut v, "name", name, title_type(), p.text, .Fill)
+                    kit.line(mut v, "username", "@${who.username}", kit.mono(12.0, kit.REGULAR), p.tertiary, .Fill)
+                }
+            }
+            if facts.len() > 0 {
+                kit.rule(mut v, p, "rule")
+                v.col("facts", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                    for i in 0..facts.len() {
+                        let (words, ink): (str, ui.Color) = match facts[i] {
+                            .Author => ("Opened this ${item.forge.noun()}", p.text)
+                            .Asked => ("Asked for your review", p.text)
+                            .Reviewer(state) => ("Reviewer · ${state.label()}", p.text)
+                            .Team => ("A team asked to review", p.text)
+                            .Favourite => ("One of your favourite reviewers", p.secondary)
+                        }
+                        fact(mut v, "fact-$i", words, ink, wide) { mut v =>
+                            match facts[i] {
+                                .Author => kit.icon(mut v, "i", kit.icons.PULL, 13.0, p.secondary)
+                                .Asked => kit.icon(mut v, "i", kit.icons.PERSON, 13.0, p.secondary)
+                                .Reviewer(state) => mrow.components.state_icon(mut v, p, "i", state, 13.0)
+                                .Team => kit.icon(mut v, "i", kit.icons.PERSON_FILL, 13.0, p.secondary)
+                                .Favourite => kit.icon(mut v, "i", kit.icons.STAR_FILL, 13.0, p.amber)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

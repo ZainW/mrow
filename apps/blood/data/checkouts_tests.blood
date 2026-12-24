@@ -1,0 +1,25 @@
+namespace data.checkouts
+
+test "a remote is a project's by how its address ends" {
+    let same: [str; 5] = ["git@gitlab.example.com:acme/api.git", "https://gitlab.example.com/acme/api", "https://gitlab.example.com/Acme/API/", " ssh://git@host/acme/api.git ", "host:acme/api"]
+    for url in same { assert names(url, "acme/api") }
+    let others: [str; 3] = ["git@gitlab.example.com:acme/api-hotfix.git", "https://host/bigacme/api", "https://host/acme/api/more"]
+    for url in others { assert !names(url, "acme/api") }
+}
+
+test "a clone is found in the usual places and one picked by hand wins" {
+    let map = std.sys.EnvMap.from([("HOME", "/home/me")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(map) } {
+        let config: str = "[remote \"origin\"]\n\turl = git@gitlab.example.com:acme/api.git\n"
+        let clones: [str; 3] = ["/home/me/acme/api", "/home/me/code/api-hotfix", "/home/me/code/api"]
+        assert find("acme/api", .None) is .None
+        for at in clones {
+            std.sys.Fs.make_dir_all("$at/.git")?
+            std.sys.Fs.write("$at/.git/config", std.bytes.of_str(config))?
+            assert find("acme/api", .None) == .Some(at.clone())
+        }
+        assert find("acme/web", .None) is .None
+        assert find("acme/api", .Some("/home/me/acme/api")) == .Some("/home/me/acme/api")
+        assert find("acme/api", .Some("/home/me/old")) == .Some("/home/me/code/api")
+    }
+}

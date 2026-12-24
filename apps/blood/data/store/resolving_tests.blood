@@ -1,0 +1,102 @@
+namespace data
+
+priv fn with_thread() -> (Store, MergeRequest, Discussion) {
+    let store = data.store_samples.store()
+    hold_refreshes(mut store)
+    let item = data.store_samples.item(store, .Gitlab, "214")
+    let note = data.store_samples.note(1, data.store_samples.robin(), "Does this count rows it would skip?", 2, .None)
+    let thread = data.store_samples.thread("t1", false, [note])
+    put_threads(mut store, item.id, .Loaded([thread.clone()]))
+    store.jobs = []
+    (store, item, thread)
+}
+
+priv fn is_shown_resolved(store: Store, item: MergeRequest) -> bool {
+    let .Some(threads) = store.threads(item.id) else { return false }
+    threads[0].notes[0].resolved == .Some(true)
+}
+
+test "pressed twice and refused it stands as the forge has it" {
+    let (store, item, thread) = with_thread()
+    store.set_resolved(item, thread, true)
+    store.set_resolved(item, thread, false)
+    assert writes(store) == 1 && answer(mut store, .Some("no"))
+    assert writes(store) == 0
+    assert !is_shown_resolved(store, item)
+    assert last_said(mut store) == "Couldn’t resolve the thread: no"
+}
+
+test "what i pressed last goes out once the first lands" {
+    for refused in [false, true] {
+        let (store, item, thread) = with_thread()
+        store.set_resolved(item, thread, true)
+        store.set_resolved(item, thread, false)
+        assert !is_shown_resolved(store, item) && writes(store) == 1
+        assert answer(mut store, .None)
+        assert !is_shown_resolved(store, item) && writes(store) == 1 && heard(mut store).is_empty()
+        assert answer(mut store, if refused { .Some("no") } else { .None })
+        assert is_shown_resolved(store, item) == refused
+        assert last_said(mut store) == (if refused { "Couldn’t reopen the thread: no" } else { "Reopened the thread" })
+        assert writes(store) == 0
+    }
+}
+
+test "pressed three times it asks the forge once" {
+    let (store, item, thread) = with_thread()
+    for want in [true, false, true] { store.set_resolved(item, thread, want) }
+    assert writes(store) == 1 && answer(mut store, .None) && writes(store) == 0
+    assert is_shown_resolved(store, item)
+    assert last_said(mut store) == "Resolved the thread"
+}
+
+test "threads read before a change lands show what i pressed" {
+    let (store, item, thread) = with_thread()
+    store.set_resolved(item, thread, true)
+    load_discussions(mut store, item)
+    let job: Job = store.jobs[store.jobs.find_index({ j => j is .Threads { .. } }).get()?].clone()
+    if job is .Threads { request, .. } { store.land(.Threads { id: item.id.clone(), request, result: .Ok(Threads { threads: [thread.clone()] }) }, data.samples.now()) }
+    assert is_shown_resolved(store, item)
+    assert answer(mut store, .Some("no")) && !is_shown_resolved(store, item)
+}
+
+priv fn start_load(mut store: Store, item: MergeRequest) -> u64 {
+    load_discussions(mut store, item)
+    store.requests.lookup(threads_key(item.id)) ?? 0
+}
+
+priv fn read_threads(mut store: Store, item: MergeRequest, thread: Discussion, request: u64, resolved: bool) {
+    let there: Discussion = thread.clone()
+    for n in mut there.notes { n.resolved = .Some(resolved) }
+    store.land(.Threads { id: item.id.clone(), request, result: .Ok(Threads { threads: [there] }) }, data.samples.now())
+}
+
+test "refused it stands as a load meanwhile found it" {
+    let (store, item, thread) = with_thread()
+    store.set_resolved(item, thread, true)
+    let request = start_load(mut store, item)
+    read_threads(mut store, item, thread, request, true)
+    assert is_shown_resolved(store, item)
+    assert answer(mut store, .Some("no")) && is_shown_resolved(store, item)
+}
+
+test "threads read before it was resolved dont open it again" {
+    let (store, item, thread) = with_thread()
+    let before = start_load(mut store, item)
+    store.set_resolved(item, thread, true)
+    assert answer(mut store, .None)
+    read_threads(mut store, item, thread, before, false)
+    assert is_shown_resolved(store, item)
+    let after = start_load(mut store, item)
+    read_threads(mut store, item, thread, after, false)
+    assert !is_shown_resolved(store, item)
+}
+
+test "a refused reopening goes back to resolved over threads read before that" {
+    let (store, item, thread) = with_thread()
+    let before = start_load(mut store, item)
+    store.set_resolved(item, thread, true)
+    assert answer(mut store, .None)
+    store.set_resolved(item, thread, false)
+    read_threads(mut store, item, thread, before, false)
+    assert answer(mut store, .Some("no")) && is_shown_resolved(store, item)
+}

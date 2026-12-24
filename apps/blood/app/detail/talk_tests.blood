@@ -1,0 +1,275 @@
+namespace mrow
+
+fn review_frame(mut s: App, mut w: ui.Scene<Msg>) {
+    let _ = mrow.detail.settle(mut s)
+    w.invalidate()
+    for _ in 0..10u64 {
+        let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}) { app, v => draw(MAIN, app, mut v) }
+        if !laid(mut s, MAIN, mut w) { break }
+        w.invalidate()
+    }
+}
+
+priv fn thread_open(s: App, name: str) -> bool {
+    let .Some(item) = s.store.selected() else { assert false; return false }
+    let .Some(ts) = s.store.threads(item.id) else { assert false; return false }
+    let .Some(i) = ts.find_index({ t => t.id == name }) else { assert false; return false }
+    mrow.detail.threads.shows_open(s, item, ts[i])
+}
+
+test "a resolved thread starts folded and what wants eyes starts open" {
+    let s = mrow.detail.review_scene("thread-fold")?
+    assert !thread_open(s, "t4")
+    assert thread_open(s, "t1") && thread_open(s, "draft-22") && thread_open(s, "t5")
+    let .Some(item) = s.store.selected() else { assert false; return }
+    let id = item.id.clone()
+    let .Some(ts) = s.store.threads(id) else { assert false; return }
+    let .Some(i) = ts.find_index({ t => t.id == "t4" }) else { assert false; return }
+    let resolved = ts[i].clone()
+    let extra = resolved.notes[0].clone()
+    extra.pending = true
+    resolved.notes.push(move extra)
+    assert mrow.detail.threads.starts_open(s, item, resolved)
+    let _ = s.replying.insert("$id|t4")
+    assert thread_open(s, "t4")
+    s.replying.clear()
+    mrow.detail.threads.set_open(mut s, id, "t4", true)
+    assert thread_open(s, "t4")
+    mrow.detail.threads.set_open(mut s, id, "t1", false)
+    assert !thread_open(s, "t1")
+}
+
+test "fold all and unfold all take every thread on a line" {
+    let s = mrow.detail.review_scene("thread-fold")?
+    let fx = Fx {}
+    mrow.detail.command(mut s, .FoldThreads, mut fx)
+    for t in ["t1", "t4", "t5", "draft-22"] { assert !thread_open(s, t) }
+    let id = s.store.selected_id.clone() ?? ""
+    for t in ["t3", "draft-23"] { assert s.thread_folds.lookup("$id|$t").is_none() }
+    mrow.detail.command(mut s, .UnfoldThreads, mut fx)
+    for t in ["t1", "t4", "t5", "draft-22"] { assert thread_open(s, t) }
+    let offered = mrow.actions.listed(s)
+    for (key, title) in [(mrow.actions.Cmd.FoldThread, "Fold Thread"), (.FoldThreads, "Fold All Threads"), (.UnfoldThreads, "Unfold All Threads")] {
+        assert offered.any({ c => c.id == key && c.title == title && c.keys.is_empty() })
+    }
+}
+
+test "the conversation tab keeps every card open and unmarked" {
+    let s = mrow.detail.review_scene("thread-fold")?
+    let w = ui.Scene.open<Msg>(256, 1240.0, 820.0)
+    defer w.close()
+    mrow.detail.go(mut s, mut Fx {}, .Tab(.Conversation))
+    review_frame(mut s, mut w)
+    assert !thread_open(s, "t4")
+    let nodes = tree(w, s, Options {}).elements
+    assert nodes.any({ e => e.label == "Resolve Thread" })
+    assert !nodes.any({ e => e.label.starts_with("Thread on ") || e.label.starts_with("Show the thread on ") })
+}
+
+fn named_node(s: App, w: ui.Scene<Msg>, name: str) -> ui.Id {
+    let nodes = tree(w, s, Options {}).elements
+    let .Some(i) = nodes.find_index({ e => e.label == name && e.rect[2] > 0.0 }) else { assert false; return ui.Id.none() }
+    let id = w.slab.v.decl.id[i]
+    assert w.routing.displayed.tabs.any({ t => t.owner.key == id.bits })
+    id
+}
+
+priv fn press_named(mut s: App, mut w: ui.Scene<Msg>, name: str) {
+    let id = named_node(s, w, name)
+    input(mut w, mut s, MAIN, .Focus { id })
+    assert w.focused() == id
+    review_frame(mut s, mut w)
+    input(mut w, mut s, MAIN, .Key { key: .Enter })
+    review_frame(mut s, mut w)
+}
+
+test "a comment on no line is said copied whole and only discarded by a press" {
+    let s = mrow.detail.review_scene("unplaced-draft")?
+    let id = s.store.selected_id.clone() ?? ""
+    let w = ui.Scene.open<Msg>(256, 1240.0, 820.0)
+    defer w.close()
+    let label = "A comment you were writing on line 27 of src/export/job.rs, which has changed: “written should start from the cursor here, or a job that resumes counts its rows twice. See the retry path.”"
+    for tab in [mrow.detail.Tab.Overview, .Conversation, .Changes] {
+        s.detail_tabs.insert(id.clone(), tab)
+        review_frame(mut s, mut w)
+        assert tree(w, s, Options {}).elements.any({ e => e.label == label })
+    }
+    press_named(mut s, mut w, "Copy the comment you were writing on line 27 of src/export/job.rs")
+    let words = "`written` should start from the cursor here, or a job that resumes counts its rows twice.\n\nSee the retry path."
+    assert s.pending.any({ e => e is .Copy(window, text) && window == MAIN && text == words })
+    assert s.drafts_save.unplaced(id).len() == 1 && s.store.busy.is_none()
+    press_named(mut s, mut w, "Discard the comment you were writing on line 27 of src/export/job.rs")
+    assert s.drafts_save.unplaced(id).is_empty()
+    assert !tree(w, s, Options {}).elements.any({ e => e.label == label })
+}
+
+test "at most three rows show at once" {
+    let s = mrow.detail.review_scene("unplaced-draft")?
+    let id = s.store.selected_id.clone() ?? ""
+    let w = ui.Scene.open<Msg>(256, 1240.0, 820.0)
+    defer w.close()
+    for line in [30i64, 31, 32] { s.drafts_save.set_unplaced(id, "web/src/exports.ts", line, "Another one", s.wall) }
+    review_frame(mut s, mut w)
+    let nodes = tree(w, s, Options {}).elements
+    assert nodes.any({ e => e.label.starts_with("A comment you were writing on line 31 ") })
+    assert s.drafts_save.unplaced(id).len() == 4
+    assert nodes.count({ e => e.label.starts_with("A comment you were writing on line ") }) == 3
+}
+
+test "my own request offers only comment" {
+    let s = mrow.detail.review_scene("review-outbox-mine")?
+    let w = ui.Scene.open<Msg>(256, 1240.0, 820.0)
+    defer w.close()
+    review_frame(mut s, mut w)
+    let nodes = tree(w, s, Options {}).elements
+    assert nodes.any({ e => e.label == "Finish your review" })
+    assert nodes.any({ e => e.label == "Comment" })
+    assert !nodes.any({ e => e.label == "Approve" || e.label == "Request Changes" })
+}
+
+test "the summary takes the caret and keeps it through an edit" {
+    let s = mrow.detail.review_scene("discussion")?
+    let key = data.DraftKey.Summary(s.store.selected_id.clone() ?? "")
+    let w = ui.Scene.open<Msg>(256, 1240.0, 820.0)
+    defer w.close()
+    mrow.actions.review(mut s, mut Fx {})
+    review_frame(mut s, mut w)
+    assert s.review_panel.is_some() && !w.focused().is_none()
+    for (key, mods) in strokes("Nice work.") {
+        input(mut w, mut s, MAIN, .Key { key, mods })
+        review_frame(mut s, mut w)
+    }
+    assert s.draft_text(key) == "Nice work."
+    input(mut w, mut s, MAIN, .Key { key: .Escape })
+    assert s.review_panel.is_none() && s.store.jobs.is_empty()
+}
+
+fn Stage.review_node(d: Stage, key: str, card: str = "") -> Option<ui.Id> {
+    let decl: view ui.engine.Decl = d.w.slab.v.decl
+    for i in 1..decl.id.len() {
+        let p = decl.parent[i].to_u64()
+        if p >= i || decl.id[i] != decl.id[p].child(key) { continue }
+        if card.is_empty() { return .Some(decl.id[i]) }
+        let j = p
+        while j > 0 {
+            let parent = decl.parent[j].to_u64()
+            if parent >= j { break }
+            if decl.id[j] == decl.id[parent].child(card) { return .Some(decl.id[i]) }
+            j = parent
+        }
+    }
+    .None
+}
+
+fn Stage.review_rect(d: Stage, key: str, card: str = "") -> ui.Rect fails { Invalid } {
+    let .Some(id) = d.review_node(key, card) else { fail Invalid { message: "missing $key in $card" } }
+    let .Some(r) = d.w.rect_of(id) else { fail Invalid { message: "no layout for $key in $card" } }
+    r
+}
+
+priv fn Stage.go_review(mut d: Stage, jump: mrow.detail.Jump) needs { ui.WindowHost } {
+    mrow.detail.go(mut d.app, mut Fx {}, jump)
+    d.settle()
+}
+
+priv fn Stage.pick_line(mut d: Stage, name: str) needs { ui.WindowHost } {
+    let .Some(jump) = mrow.detail.pick_thread(mut d.app, .Changes, name) else { assert false; return }
+    d.go_review(jump)
+}
+
+test "a jump to a thread unfolds it from wherever it comes" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("thread-fold")?
+        defer d.close()
+        assert !thread_open(d.app, "t4")
+        d.go_review(.Line("t4"))
+        assert thread_open(d.app, "t4")
+        assert d.review_node("resolve", "thread-t4").is_some()
+        assert d.review_node("fold", "thread-t4").is_none()
+        d.go_review(.Line("t5"))
+        assert d.app.thread_folds.len() == 1
+    }
+}
+
+test "n and p step onto a folded thread and open it" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("thread-fold")?
+        defer d.close()
+        let id = d.selected()
+        d.pick_line("t5")
+        assert !thread_open(d.app, "t4")
+        d.press(.Char('n'), ui.Mods { shift: true })
+        assert mrow.detail.picked_thread(d.app, id) == .Some("t4") && thread_open(d.app, "t4")
+        mrow.detail.threads.set_open(mut d.app, id, "t5", false)
+        d.press(.Char('p'), ui.Mods { shift: true })
+        assert mrow.detail.picked_thread(d.app, id) == .Some("t5") && thread_open(d.app, "t5")
+    }
+}
+
+test "r on a folded thread opens it and its reply box" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("thread-fold")?
+        defer d.close()
+        let id = d.selected()
+        d.pick_line("t4")
+        mrow.detail.command(mut d.app, .FoldThread, mut Fx {})
+        d.settle()
+        assert !thread_open(d.app, "t4")
+        d.hit(.Char('r'))
+        assert thread_open(d.app, "t4") && d.app.replying.contains("$id|t4")
+        assert d.review_node("reply", "thread-t4").is_none() && d.review_node("fold", "thread-t4").is_none()
+        assert d.review_node("input", "thread-t4") == .Some(d.w.focused())
+        d.typed("I can reproduce this.")
+        assert d.app.draft_text(.Reply(id, "t4")) == "I can reproduce this."
+        let fresh = stage("thread-fold")?
+        defer fresh.close()
+        mrow.detail.command(mut fresh.app, .FoldThread, mut Fx {})
+        let said = fresh.app.store.take_said()
+        assert !said.is_empty() && said[said.len() - 1].text == "Press N to pick a thread on the changes to fold."
+        assert fresh.app.thread_folds.is_empty()
+    }
+}
+
+priv fn Stage.arrow_on(d: Stage, line: i64) -> Element fails { Invalid } {
+    let .Some(e) = d.named("button", "Fold the thread on web/src/exports.ts line $line") else { fail Invalid { message: "no arrow by the thread on $line" } }
+    e
+}
+
+test "the folded row opens with a press and the mark beside its card folds it again" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("thread-fold")?
+        defer d.close()
+        d.go_review(.File(.Some(1)))
+        let .Some(id) = d.review_node("fold", "thread-t4") else { assert false; return }
+        let .Some(row) = d.node(id) else { assert false; return }
+        assert row.role == "button" && !row.expanded && row.focusable
+        assert row.label.contains("web/src/exports.ts line 7") && row.label.contains("Every two seconds")
+        let r = at_of(row)
+        assert r.h >= 26.0 && r.h <= 34.0
+        assert !d.elements().any({ e => e.label.starts_with("Thread on web/src/exports.ts") })
+        assert d.arrow_on(6)?.expanded
+        assert d.named("button", "Fold the thread on web/src/exports.ts line 7").is_none()
+        assert d.w.routing.displayed.tabs.count({ t => t.owner.key == id.bits }) == 1
+        d.click(r.x + r.w / 2.0, r.y + r.h / 2.0)
+        assert thread_open(d.app, "t4")
+        let area = at_of(d.arrow_on(7)?)
+        d.click(area.x + area.w / 2.0, area.y + area.h / 2.0)
+        assert !thread_open(d.app, "t4") && d.review_node("fold", "thread-t4").is_some()
+    }
+}
+
+test "a thread's card starts under its line in every layout, its arrow before it" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for scene in ["thread-fold", "thread-fold-inline", "thread-fold-split"] {
+            let d = stage(scene)?
+            defer d.close()
+            d.go_review(.File(.Some(1)))
+            let arrow = at_of(d.arrow_on(6)?)
+            let card = d.review_rect("reply", "thread-t5")?
+            let .Some(code) = d.elements().find_index({ e => e.text.contains("const done") }) else { assert false; return }
+            let line = at_of(d.elements()[code])
+            assert arrow.x + arrow.w <= card.x + 1.0 && card.x - line.x < 20.0 && card.x - arrow.x < 30.0
+            assert arrow.y >= line.y + line.h - 1.0 && arrow.y - line.y - line.h < 16.0 && card.y > arrow.y
+        }
+    }
+}

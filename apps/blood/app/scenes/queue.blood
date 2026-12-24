@@ -1,0 +1,224 @@
+namespace mrow.scenes
+
+priv fn first_run(mut s: Setup) {
+    if s.name == "first-run" { s.store.prefs.hostname = "git.fieldnotes.example" }
+    for forge in [data.Forge.Gitlab, data.Forge.Github] {
+        let tool = forge.tool()
+        let error = if s.name == "first-run-one" && forge == .Github { tool.missing() }
+            else { tool.tidy("no authentication source is provided. Login first", 4, s.now, s.store.zone) }
+        s.store.set_account(data.Account { forge, error: .Some(error) })
+    }
+}
+
+priv fn insights(mut s: Setup) {
+    s.store.prefs.experimental_insights = true
+    s.insights = true
+    if s.name == "insights-empty" { return }
+    if s.name == "insights-quiet" {
+        s.store.set_account(data.Account { forge: .Gitlab, last_refreshed: .Some(s.now) })
+        return
+    }
+    let (open, done) = mrow.fixtures.insights_queue(s.now)
+    s.store.accounts[0].open.append_move(open)
+    s.store.accounts[0].done.append_move(done)
+    if s.name == "insights-hover" { s.pace_hover = .Some(9) }
+}
+
+priv fn visible_ids(s: Setup) -> Vec<str> {
+    let ids: Vec<str> = []
+    for p in s.store.visible_items(s.now) { ids.push(s.store.at(p).id.clone()) }
+    ids
+}
+
+priv fn tabs(mut s: Setup) {
+    let reorder = s.name.starts_with("tabs-reorder")
+    let overflow = s.name.ends_with("overflow")
+    s.store.prefs.experimental_tab_reorder = reorder
+    let ids = if overflow { s.store.every_id() } else { visible_ids(s) }
+    let count = if overflow { ids.len() } else { 2 }
+    for i in 0..count { s.store.open_tab(ids[i], false, s.now) }
+    let active: u64 = if overflow { 1 } else if reorder { 2 } else { 0 }
+    s.store.select(.Some(ids[active].clone()), s.now)
+    if s.name == "tabs" { s.detail_open = .Some("${ids[0]}#1") }
+}
+
+priv fn snoozes(mut s: Setup) {
+    if s.name.starts_with("snooze-date") {
+        s.store.prefs.experimental_snooze_date = true
+        s.snooze_date = .Some(if s.name == "snooze-date" { .Row } else { .Command })
+        return
+    }
+    let morning = mrow.fixtures.tomorrow(s.now, s.store.zone)
+    if s.name == "mine-snoozed" {
+        s.store.set_mode(.Mine, s.now)
+        s.store.holds = mrow.fixtures.holds(s.now, s.store.accounts[0].mine, [("90", morning), ("307", .Change), ("233", .Mute)], true)
+        s.store.snoozed_open = true
+        return
+    }
+    let more = mrow.fixtures.more_reviews(s.now)
+    s.store.holds = mrow.fixtures.holds(s.now, more, [("97", morning), ("312", .Change), ("58", .Mute)], false)
+    s.store.accounts[0].open.append_move(more)
+    s.store.snoozed_open = s.name == "snoozed"
+    if s.name == "waiting" {
+        s.store.accounts[0].open.push(mrow.fixtures.pushed_review(s.now))
+        s.store.waiting_open = true
+    }
+}
+
+priv fn favourites(mut s: Setup) {
+    let fav = data.reviewers.Favourites.new()
+    for p in mrow.fixtures.people() {
+        if p.username == "marta.n" || p.username == "maya.lind" { fav.toggle(p) }
+    }
+    fav.set_default(.Some("maya.lind"))
+    s.store.prefs.favourite_reviewers.insert("gitlab:gitlab.example.com", fav)
+}
+
+priv fn reviewers(mut s: Setup) {
+    select(mut s, if s.name == "mine-ready" { "233" } else { "307" })
+    favourites(mut s)
+    let .Some(item) = s.store.selected() else { return }
+    let key = s.store.people_key(item, "")
+    s.store.people.insert(key, .Loaded(mrow.fixtures.people()))
+    match s.name {
+        "mine-ready" => s.confirm = .Some(.Ready),
+        "mine-unasked" => {
+            for m in mut s.store.accounts[0].mine { if m.iid == "307" { m.reviewers.clear() } }
+        },
+        "reviewers" => s.people_filter = .Some("ma"),
+        _ => s.people_filter = .Some(""),
+    }
+}
+
+priv fn expand(mut s: Setup, iid: str) {
+    for p in s.store.mine_view() {
+        if s.store.at(p).iid == iid {
+            let id = s.store.at(p).id.clone()
+            s.store.toggle_stack(id)
+            return
+        }
+    }
+}
+
+priv fn mine(mut s: Setup) {
+    s.store.set_mode(.Mine, s.now)
+    match s.name {
+        "mine-stack" => select(mut s, "241"),
+        "mine-open" | "mine-confirm" | "mine-merging" => {
+            expand(mut s, "240")
+            select(mut s, "240")
+            if s.name == "mine-confirm" { s.confirm = .Some(.Stack) }
+            if s.name == "mine-merging" && s.store.selected() is .Some(item) {
+                let bottom = item.to_owned()
+                s.store.diff_refs.insert(bottom.id.clone(), refs("0".repeat(40), CURRENT))
+                s.store.merge_stack(bottom, s.now)
+                s.store.busy = .Some("Merging !240…")
+            }
+        },
+        "mine-work" => select(mut s, "90"),
+        "mine-waiting" => {
+            s.store.mine_filter = .Some(.Waiting)
+            let ids = visible_ids(s)
+            s.store.select(if ids.is_empty() { .None } else { .Some(ids[0].clone()) }, s.now)
+        },
+        "mine-quiet" => select(mut s, "307"),
+        "reviewers" | "reviewers-favourites" | "mine-ready" | "mine-unasked" => reviewers(mut s),
+        "edit-request" => {
+            select(mut s, "231")
+            let .Some(item) = s.store.selected() else { return }
+            s.request_edit = .Some(RequestEdit {
+                title: data.mine.title_parts(item).rest,
+                description: "The v1 export endpoint has had no callers since March.\n\nThis removes the route, its handler and the tests that covered it. Clients on v1 get a 410 with a link to the v2 docs.",
+            })
+        },
+        "mine-rebase" => {
+            for m in mut s.store.accounts[0].mine { if m.iid == "231" { m.merge_status = .Some("need_rebase") } }
+            select(mut s, "231")
+        },
+        "mine-close" => { select(mut s, "92"); s.confirm = .Some(.Close) },
+        _ => {}
+    }
+}
+
+priv fn slowdown(mut s: Setup, forge: data.Forge) {
+    let said = data.limits.message(forge.name(), .Some(s.now.plus(7 * data.MINUTE_MS)), s.store.zone)
+    let failed = data.ForgeQueue { forge, result: .Err(data.Failed.new(said)) }
+    s.store.land(.Queue { fetch: 1, results: [failed] }, s.now)
+}
+
+priv fn combined(mut s: Setup) {
+    mrow.fixtures.github_extras(s.now, mut s.store.accounts)
+    s.store.set_all_accounts(true, s.now)
+    let ids = visible_ids(s)
+    s.store.select(.Some(ids[0].clone()), s.now)
+    match s.name {
+        "all-accounts-mine" => {
+            s.store.set_mode(.Mine, s.now)
+            expand(mut s, "240")
+            expand(mut s, "44")
+            select(mut s, "45")
+        },
+        "all-accounts-palette" => s.palette = .Some(Palette { query: "export", pick: 1 }),
+        "queue-crowded" => {
+            select(mut s, "214")
+            mrow.fixtures.review_stack(mut s.store)
+            for m in mut s.store.accounts[0].open {
+                if m.iid == "214" {
+                    m.draft = true
+                    m.first_requested_at = m.requested_at.plus(-2 * data.DAY_MS)
+                    m.pipeline = .Some(.Failed)
+                }
+            }
+        },
+        "all-accounts-offline" | "footer-full" => {
+            s.store.accounts[1].error = .Some("gh couldn’t reach github.com.")
+            if s.name == "footer-full" { slowdown(mut s, .Gitlab); s.update_version = .Some("9.9.9") }
+        },
+        _ => {}
+    }
+}
+
+priv fn jobs(mut s: Setup, id: str, url: str) {
+    let list = mrow.fixtures.jobs(s.now, url)
+    if s.name != "pipeline-mine" {
+        for job in list {
+            if !job.failed_hard() { continue }
+            let key = data.log_key(id, job.id)
+            let log = data.JobLog.tail(std.bytes.of_str(mrow.fixtures.JOB_LOG), data.LOG_LINES)
+            s.store.job_logs.insert(key.clone(), .Loaded(log))
+            if s.name != "inbox-grouped" { let _ = s.store.open_logs.insert(key.clone()) }
+            if s.name == "pipeline-log-search" {
+                s.store.prefs.experimental_log_search = true
+                s.log_find = .Some(LogFind { key, query: "failed", current: 1 })
+            }
+            break
+        }
+    }
+    s.store.ci_jobs.insert(id.clone(), .Loaded(list))
+}
+
+priv fn pipeline(mut s: Setup) {
+    if s.name == "pipeline-mine" { s.store.set_mode(.Mine, s.now); select(mut s, "92") }
+    else { select(mut s, "88") }
+    if s.store.selected() is .Some(m) {
+        let item = m.to_owned()
+        jobs(mut s, item.id, item.web_url)
+    }
+}
+
+priv fn inbox(mut s: Setup) {
+    s.inbox_open = s.name != "inbox-mine"
+    match s.name {
+        "inbox-mine" => { s.store.set_mode(.Mine, s.now); s.store.inbox = mrow.fixtures.events(s.now) },
+        "inbox-empty" => s.store.inbox.clear(),
+        "inbox-grouped" => {
+            s.store.inbox = mrow.fixtures.grouped_events(s.now)
+            s.store.discussions.insert("github:fieldnotes/cli!42", .Loaded([mrow.fixtures.inbox_reply(s.now)]))
+            if s.store.inbox.find_index({ e => e.kind == .PipelineFailed }) is .Some(i) {
+                let failed = s.store.inbox[i].clone()
+                jobs(mut s, failed.request, failed.url)
+            }
+        },
+        _ => {}
+    }
+}

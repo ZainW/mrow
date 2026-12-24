@@ -1,0 +1,80 @@
+namespace diagrams
+
+test "civil days round trip" {
+    assert days_from_civil(1970, 1, 1) == 0
+    assert days_from_civil(2000, 3, 1) == 11_017
+    let days: Vec<i64> = [-800_000, -1, 0, 59, 11_016, 19_723, 2_000_000]
+    for z in days {
+        let (y, m, d) = civil_from_days(z)
+        assert days_from_civil(y, m, d) == z
+    }
+    assert date_fields(days_from_civil(2024, 1, 7).to_f64() * DAY).wd == 0
+}
+
+test "reads dayjs formats and iso" {
+    let jan5 = days_from_civil(2024, 1, 5).to_f64() * DAY
+    assert parse_date("2024-01-05", "YYYY-MM-DD") is .Some(t) && t == jan5
+    assert parse_date("05/01/2024", "DD/MM/YYYY") is .Some(t) && t == jan5
+    assert parse_date("2024-01-05 13:30", "YYYY-MM-DD HH:mm") is .Some(t) && t == jan5 + 13.5 * HOUR
+    assert parse_date("Jan 5 2024 1:30 pm", "MMM D YYYY h:mm a") is .Some(t) && t == jan5 + 13.5 * HOUR
+    assert parse_date("2024-01-05", "DD.MM.YY") is .Some(t) && t == jan5
+    assert parse_date("1704412800", "X") is .Some(t) && t == jan5
+    assert parse_date("2024-02-30", "YYYY-MM-DD").is_none()
+    assert parse_date("soon", "YYYY-MM-DD").is_none()
+    assert parse_date("99999999999999999999", "X").is_none()
+}
+
+test "spans and months" {
+    let jan31 = days_from_civil(2024, 1, 31).to_f64() * DAY
+    assert date_span("3d") is .Some(.Ms(n)) && n == 3.0 * DAY
+    assert date_span("1.5h") is .Some(.Ms(n)) && n == 1.5 * HOUR
+    assert date_span("2w") is .Some(.Ms(n)) && n == 14.0 * DAY
+    assert date_span("3x").is_none()
+    assert date_after(.Months(1.0), jan31) == days_from_civil(2024, 2, 29).to_f64() * DAY
+}
+
+test "prints d3 formats" {
+    let t = days_from_civil(2024, 3, 7).to_f64() * DAY + 15.0 * HOUR + 4.0 * MINUTE
+    assert format_date(t, "%Y-%m-%d") == "2024-03-07"
+    assert format_date(t, "%b %-d") == "Mar 7"
+    assert format_date(t, "%a %e %I:%M %p") == "Thu  7 03:04 PM"
+    assert format_date(t, "%B %j %%") == "March 067 %"
+}
+
+priv fn tick_days(ts: [f64]) -> Vec<(i64, i64, i64)> {
+    let days: Vec<(i64, i64, i64)> = []
+    for t in ts { days.push(civil_from_days((t / DAY).to_i64())) }
+    days
+}
+
+test "ticks land on the calendar" {
+    let lo = days_from_civil(2024, 1, 3).to_f64() * DAY + HOUR
+    let hi = days_from_civil(2024, 4, 20).to_f64() * DAY
+    let weeks = date_ticks(.Weeks(1), lo, hi, 100)
+    assert tick_days(weeks)[0] == (2024, 1, 7)
+    for t in weeks { assert date_fields(t).wd == 0 }
+    let months = date_ticks(.Months(1), lo, hi, 100)
+    assert tick_days(months) == [(2024, 2, 1), (2024, 3, 1), (2024, 4, 1)]
+    assert date_ticks(.Days(1), lo, hi, 5).len() == 5
+    assert date_step("2week") is .Some(.Weeks(2))
+    assert date_step("6hour") is .Some(.Ms(ms)) && ms == 6.0 * HOUR
+}
+
+test "ticks advance past year 9999 and fields roll over sub ms negative" {
+    let lo = days_from_civil(9999, 12, 1).to_f64() * DAY
+    let hi = days_from_civil(10_000, 3, 1).to_f64() * DAY
+    let months = date_ticks(.Months(1), lo, hi, 100)
+    assert tick_days(months) == [(9999, 12, 1), (10_000, 1, 1), (10_000, 2, 1), (10_000, 3, 1)]
+    for i in 1..months.len() { assert months[i] > months[i-1] }
+    let mid = days_from_civil(9999, 12, 15).to_f64() * DAY
+    let aligned = date_ticks(.Months(1), mid, hi, 100)
+    assert tick_days(aligned) == [(10_000, 1, 1), (10_000, 2, 1), (10_000, 3, 1)]
+    assert date_at(DateFields { y:10_000 }).is_none()
+    assert date_at(DateFields { y:-10_000 }).is_none()
+    assert date_ticks(.Ms(1.0), 1e20, 1e20 + 1e10, 100).len() == 1
+    let f = date_fields(-1e-9)
+    assert (f.y, f.mo, f.d) == (1970, 1, 1)
+    assert (f.h, f.mi, f.s) == (0, 0, 0)
+    assert f.ms == 0
+    assert f.wd == 4
+}

@@ -1,0 +1,64 @@
+namespace mrow.scenes
+
+test "every scene in Rust list order builds offline" {
+    let registry = names()
+    let lines = "${std.text.join(registry, "\n")}\n"
+    assert std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(lines))) == "064a2309d1d939856e8b4bedd7f6b22c5bfa8ae74785f0ccbc9adc02f86a88ab"
+    let now = data.Date.from_seconds(1772539200)
+    for name in registry {
+        let s = setup(name, now)?
+        assert s.store.offline && s.ask.offline
+        assert s.store.jobs.is_empty() && s.ask.jobs.is_empty()
+        match name {
+            "bench" | "empty" | "queue-loading" | "insights-empty" | "insights-quiet" | "first-run" | "first-run-one" => {
+                assert s.store.selected_id is .None
+            },
+            _ => assert s.store.selected() is .Some(_),
+        }
+        if name.starts_with("whats-new") { assert s.whats_new is .Some(_) }
+        if name.starts_with("window-review") {
+            assert s.window is .Some(w) && w.key == "review:gitlab:fieldnotes/ledger!214"
+            assert s.store.selected() is .Some(selected) && selected.iid == "88"
+        }
+        if name == "mine-waiting" { assert s.store.selected() is .Some(waiting) && waiting.iid == "307" }
+        if name == "mine-merging" {
+            assert s.store.selected() is .Some(bottom) && s.store.walk_of(bottom.id).is_some()
+        }
+        if name == "review-outbox" {
+            let list = threads(s, s.store.selected_id.clone().get()?)
+            assert list[6].notes[0].body == "This loop is quadratic in the batch size.\nCan it collect first?"
+        }
+    }
+}
+
+test "the merging scene merges its stack" {
+    let s = setup("mine-merging", data.Date.from_seconds(1772539200))?
+    assert s.store.selected_id is .Some(id) && s.store.walk_of(id).is_some()
+    assert s.store.selected() is .Some(item) && s.store.read_head(item) == .Some(CURRENT)
+}
+
+test "a second instant drives the review visit, jobs, chat and snoozes" {
+    let now = data.Date.parse("2026-03-14T23:15:00Z").get()?
+    let review = setup("ask-chat", now)?
+    let id = review.store.selected_id.get()?
+    assert review.store.seen_before.lookup(id) == .Some(now.plus(-90 * data.MINUTE_MS).seconds().to_f64())
+    assert review.ask.chat(id) is .Some(c) && c.entries[0].started == now.seconds().to_f64() - 60.0
+    let pipeline = setup("pipeline-log-search", now)?
+    let key = pipeline.store.selected_id.get()?
+    assert pipeline.store.ci_jobs.lookup(key) is .Some(.Loaded(list)) && list[0].started_at == .Some(now.plus(-14 * data.MINUTE_MS))
+    assert pipeline.log_find is .Some(f) && pipeline.store.open_logs.contains(f.key)
+    let queue = setup("snoozed", now)?
+    let hold = queue.store.holds.lookup("gitlab:fieldnotes/hooks!97").get()?
+    assert hold.hold is .Time(at) && at.rfc3339() == "2026-03-16T09:00:00Z"
+}
+
+test "the review and comparison attachments are ready in Ask without sending" {
+    let now = data.Date.from_seconds(1772539200)
+    let s = setup("ask-review", now)?
+    let id = s.store.selected_id.get()?
+    assert s.ask.chat(id) is .Some(chat) && chat.draft == ask.review.CHECK_REVIEW && chat.entries.is_empty()
+    assert s.ask.chat(id) is .Some(c) && c.attachment is .Some(a) && a.excerpt.contains("A one-line comment")
+    let g = setup("guide-ask", now)?
+    assert g.store.scoped(id)
+    assert g.ask.chat(id) is .Some(guide) && guide.attachment is .Some(hunk) && hunk.label == "job.rs:19 · since a8b3741d"
+}

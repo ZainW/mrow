@@ -1,0 +1,101 @@
+/// Mrow's changed files put as another diff model's: a patch written from the lines Mrow already
+/// parsed rather than from the forge's text, and where each line is in it.
+///
+/// The Rust app hands that patch to rune-kit's own parser for the experimental Rune's diff view.
+/// Each hunk's header gets the counts of the lines under it, so whatever reads the patch numbers
+/// every line as Mrow does whatever the forge wrote there.
+namespace data.kit_diff
+
+pub fn has_lines(file: data.FileDiff) -> bool { !(file.too_large || (file.diff.is_empty() && file.collapsed) || file.lines.is_empty()) }
+
+pub fn hunks(file: data.FileDiff) -> str {
+    let out: str = ""
+    for at in 0..file.lines.len() {
+        let line: view data.DiffLine = file.lines[at]
+        match line.kind {
+            .Hunk => {
+                let range = data.diff.hunk_range(line.text) ?? data.diff.HunkRange { old_start: 0, old_count: 0, new_start: 0, new_count: 0 }
+                let old: u64 = 0
+                let new: u64 = 0
+                for i in at + 1..file.lines.len() {
+                    match file.lines[i].kind {
+                        .Hunk => break,
+                        .Context => {
+                            old += 1
+                            new += 1
+                        },
+                        .Removed => { old += 1 },
+                        .Added => { new += 1 },
+                        .Note => {},
+                    }
+                }
+                out.push("@@ -${range.old_start},$old +${range.new_start},$new @@")
+                let section: str = section(line.text)
+                if !section.is_empty() { out.push(" $section") }
+            },
+            .Context => {
+                out.push(" ")
+                out.push(line.text)
+            },
+            .Added => {
+                out.push("+")
+                out.push(line.text)
+            },
+            .Removed => {
+                out.push("-")
+                out.push(line.text)
+            },
+            .Note => out.push("\\ No newline at end of file"),
+        }
+        out.push("\n")
+    }
+    out
+}
+
+pub fn section(header: str) -> str {
+    let end: u64 = try { header.find_from("@@", header.find("@@")? + 2)? } catch { std.NotFound {} => return "" }
+    data.trim(header[end + 2..].clone())
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Side {
+    Old
+    New
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct LineRef {
+    pub side: Side,
+    pub line: i64,
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum FileStatus {
+    Added
+    Deleted
+    Renamed
+    Modified
+}
+
+pub fn status(file: data.FileDiff) -> FileStatus {
+    if file.new_file { return .Added }
+    if file.deleted_file { return .Deleted }
+    if file.renamed_file && file.old_path != file.new_path { .Renamed } else { .Modified }
+}
+
+pub fn at(line: data.DiffLine) -> Option<LineRef> {
+    match line.kind {
+        .Added | .Context => if line.new_number is .Some(n) { .Some(LineRef { side: .New, line: n }) } else { .None },
+        .Removed => if line.old_number is .Some(n) { .Some(LineRef { side: .Old, line: n }) } else { .None },
+        .Hunk | .Note => .None,
+    }
+}
+
+pub fn index(file: data.FileDiff, at: LineRef) -> Option<u64> {
+    file.lines.find_index({ l =>
+        match at.side {
+            .New => (l.kind is .Added | .Context) && l.new_number == .Some(at.line),
+            .Old => (l.kind is .Removed | .Context) && l.old_number == .Some(at.line),
+        }
+    })
+}

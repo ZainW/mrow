@@ -1,0 +1,5 @@
+namespace diagrams
+
+test "class scenes agree with Rune" {
+    provide { std.sys.Host } { corpus("class")? }
+}

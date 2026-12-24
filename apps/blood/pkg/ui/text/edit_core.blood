@@ -1,0 +1,320 @@
+/// The one editing core every text field shares: grapheme, word and line caret steps, the word
+/// run a double-click selects, boundary snapping, UTF-16 offsets for the IME, and the keyboard
+/// shortcut table. Offsets are UTF-8 bytes relative to the span `bytes[base..base + len]`;
+/// `TextField` passes its whole value and `View.field` its span of `Decl.bytes`, so both
+/// editors step the same UAX #29 clusters with zero heap allocations.
+namespace ui
+
+/// How far one caret step or deletion reaches: one grapheme cluster, past the next word, or to
+/// the edge of the line.
+@derive(Eq, Show, Copy)
+pub enum CaretUnit { Grapheme, Word, Line }
+
+/// What a key chord asks of a focused text field, decoded once for every editor.
+@derive(Eq, Show, Copy)
+pub enum EditKey {
+    Pass
+    Move { unit: ui.CaretUnit, right: bool, extend: bool }
+    Delete { unit: ui.CaretUnit, right: bool }
+    SelectAll
+    Copy
+    Cut
+    Paste
+    Undo
+    Redo
+}
+
+/// The shortcut table both `TextField.key` and `View.field` read. `Mods.cmd` is Command on
+/// macOS and Control on Linux/Windows (`ui.mac_mods`); macOS adds the Emacs Control chords.
+/// Option (or Control off macOS) steps words and Command on macOS steps line edges.
+@budget(max_heap_allocs: 0)
+pub fn edit_key(key: ui.KeyIn, mods: ui.Mods) -> ui.EditKey {
+    edit_key_on(key, mods, std.os.macos())
+}
+
+/// `edit_key` with the platform spelled out, so one host's tests can pin another's chords.
+@budget(max_heap_allocs: 0)
+pub fn edit_key_on(key: ui.KeyIn, mods: ui.Mods, mac: bool) -> ui.EditKey {
+    let ch: u32 = match key {
+        ui.KeyIn.Char { ch } => if ch >= 'A' && ch <= 'Z' { ch + 32u32 } else { ch }
+        _ => 0u32
+    }
+    if mods.cmd && !mods.opt && !mods.ctrl && (!mods.shift || ch == 'z') {
+        if ch == 'a' { return .SelectAll }
+        if ch == 'c' { return .Copy }
+        if ch == 'x' { return .Cut }
+        if ch == 'v' { return .Paste }
+        if ch == 'z' { return if mods.shift { .Redo } else { .Undo } }
+        if ch == 'y' && !mac { return .Redo }
+    }
+    if mac && mods.ctrl && !mods.cmd && !mods.opt {
+        if ch == 'a' || ch == 'e' { return .Move { unit: .Line, right: ch == 'e', extend: mods.shift } }
+        if ch == 'b' || ch == 'f' { return .Move { unit: .Grapheme, right: ch == 'f', extend: mods.shift } }
+        if ch == 'd' || ch == 'h' { return .Delete { unit: .Grapheme, right: ch == 'd' } }
+        if ch == 'k' || ch == 'u' { return .Delete { unit: .Line, right: ch == 'k' } }
+    }
+    // Control on macOS (outside the Emacs chords above) and Super/Win elsewhere never edit text.
+    if mods.ctrl { return .Pass }
+    let unit: ui.CaretUnit = if mods.cmd && mac { .Line } else if mods.opt || mods.cmd { .Word } else { .Grapheme }
+    match key {
+        ui.KeyIn.Left => .Move { unit, right: false, extend: mods.shift }
+        ui.KeyIn.Right => .Move { unit, right: true, extend: mods.shift }
+        ui.KeyIn.Home => .Move { unit: .Line, right: false, extend: mods.shift }
+        ui.KeyIn.End => .Move { unit: .Line, right: true, extend: mods.shift }
+        ui.KeyIn.Backspace => .Delete { unit, right: false }
+        ui.KeyIn.Delete => .Delete { unit, right: true }
+        ui.KeyIn.Char { ch: 8u32 } => .Delete { unit, right: false }
+        _ => .Pass
+    }
+}
+
+@derive(Eq, Copy)
+enum EditClass { Word, Space, Symbol }
+
+@budget(max_heap_allocs: 0)
+fn edit_unit(bytes: [u8], at: u64, limit: u64) -> EditClass {
+    let (c, _) = ui.utf8_scalar(bytes, at, limit)
+    // `utf8_scalar` yields a valid scalar or U+FFFD, so the `Char` rule always holds.
+    if std.text.is_whitespace(std.text.Char(c)) { return .Space }
+    if c < 128u32 { return if std.text.is_ascii_alnum(c.to_u8()) || c == '_' { .Word } else { .Symbol } }
+    if c == 0x3005u32 || c == 0x3007u32 { return .Word }
+    if (c >= 0x2000u32 && c <= 0x206fu32) || (c >= 0x2190u32 && c <= 0x2bffu32)
+        || (c >= 0x3000u32 && c <= 0x303fu32) || (c >= 0x1f000u32 && c <= 0x1faffu32) { return .Symbol }
+    .Word
+}
+
+/// An apostrophe between letters belongs to the word, and so do the point and the commas of a number.
+/// Punctuation beside a word does not, so double-clicking "don't," leaves the comma behind.
+@budget(max_heap_allocs: 0)
+fn edit_class(bytes: [u8], base: u64, limit: u64, at: u64) -> EditClass {
+    let (cp, _) = ui.utf8_scalar(bytes, at, limit)
+    if at > base && (cp == 39u32 || cp == 0x2019u32) {
+        let next = ui.next_utf8_cluster(bytes, at, limit)
+        if next < limit && edit_unit(bytes, ui.prev_utf8_cluster(bytes, base, at), limit) is .Word
+            && edit_unit(bytes, next, limit) is .Word {
+            return .Word
+        }
+    }
+    if at > base && at + 1 < limit && (cp == '.' || cp == ',' || cp == ';') && bytes[at - 1] >= 48u8 && bytes[at - 1] <= 57u8 && bytes[at + 1] >= 48u8 && bytes[at + 1] <= 57u8 { return .Word }
+    edit_unit(bytes, at, limit)
+}
+
+/// The span's length clamped to `bytes`.
+@budget(max_heap_allocs: 0)
+fn edit_len(bytes: [u8], base: u64, len: u64) -> u64 {
+    if base >= bytes.len { 0u64 } else if len > bytes.len - base { bytes.len - base } else { len }
+}
+
+/// `pos` clamped into the span and moved down to a grapheme boundary.
+@budget(max_heap_allocs: 0)
+pub fn edit_snap(bytes: [u8], base: u64, len: u64, pos: u64) -> u64 {
+    let n = edit_len(bytes, base, len)
+    let at = if pos > n { n } else { pos }
+    ui.snap_utf8_cluster(bytes, base, base + n, base + at) - base
+}
+
+/// The scripts whose words only a dictionary can tell apart: none, Chinese and Japanese, Thai, Lao,
+/// Khmer, Burmese.
+@budget(max_heap_allocs: 0)
+fn edit_script(c: u32) -> u8 {
+    if c < 0x0E00u32 { return 0u8 }
+    if c <= 0x0E7Fu32 { return if c == 0x0E3Fu32 || (c >= 0x0E50u32 && c <= 0x0E59u32) { 0u8 } else { 2u8 } }
+    if c <= 0x0EFFu32 { return if c >= 0x0ED0u32 && c <= 0x0ED9u32 { 0u8 } else { 3u8 } }
+    if c >= 0x1000u32 && c <= 0x109Fu32 { return if (c >= 0x1040u32 && c <= 0x1049u32) || (c >= 0x1090u32 && c <= 0x1099u32) { 0u8 } else { 5u8 } }
+    if c >= 0x1780u32 && c <= 0x17FFu32 { return if c >= 0x17E0u32 && c <= 0x17E9u32 { 0u8 } else { 4u8 } }
+    if c == 0x30FBu32 { return 0u8 }
+    if c == 0x3005u32 || c == 0x3007u32 || (c >= 0x3041u32 && c <= 0x30FFu32) || (c >= 0x31F0u32 && c <= 0x31FFu32)
+        || (c >= 0x3400u32 && c <= 0x4DBFu32) || (c >= 0x4E00u32 && c <= 0x9FFFu32) || (c >= 0xF900u32 && c <= 0xFAFFu32)
+        || (c >= 0xFF66u32 && c <= 0xFF9Fu32) || (c >= 0x20000u32 && c <= 0x3FFFFu32) { return 1u8 }
+    0u8
+}
+
+/// The longest run a dictionary is asked about, in bytes, and how many letters one answer covers.
+priv const WORDS_CAP: u64 = 4096
+priv const WORDS_PART: u64 = 23
+
+/// Where dictionaries end words within `bytes`, for `edit_step` and `edit_run`: byte offsets in
+/// order, for the runs that touch `from..to`, and those runs' own ends. `ask` answers for one part of
+/// a run, a bit for each letter that starts a word, or nothing when there's no telling.
+pub fn edit_cuts(bytes: [u8], from: u64, to: u64, ask: |[u8], u64| -> Option<u32>) -> Vec<u64> {
+    let cuts: Vec<u64> = []
+    let n = bytes.len
+    let p: u64 = 0
+    while p < n {
+        if bytes[p] < 0xE0u8 { p += 1; continue }
+        let (c, step) = ui.utf8_scalar(bytes, p, n)
+        let script = edit_script(c)
+        if script == 0u8 { p += step; continue }
+        let start = p
+        let starts: Vec<u64> = []
+        while p < n {
+            let (d, by) = ui.utf8_scalar(bytes, p, n)
+            if edit_script(d) != script && d != 0x200Du32 && d != 0x200Cu32 { break }
+            starts.push(p)
+            p += by
+        }
+        if p < from || start > to { continue }
+        if start > 0 { cuts.push(start) }
+        if p - start <= WORDS_CAP && starts.len() > 1 {
+            for part in 0..(starts.len() - 1) / WORDS_PART + 1 {
+                let .Some(bits) = ask(bytes[start..p], part) else { continue }
+                for i in 0..WORDS_PART {
+                    let at = part * WORDS_PART + i
+                    if at > 0 && at < starts.len() && (bits >> i.to_u32()) & 1u32 == 1u32 { cuts.push(starts[at]) }
+                }
+            }
+        }
+        if p < n { cuts.push(p) }
+    }
+    cuts
+}
+
+/// `edit_cuts`'s answer from the host, which gives it as a measurement (`UI_FACE_WORDS`).
+pub const WORDS_FACE: u8 = 254
+
+@budget(max_heap_allocs: 0)
+fn is_cut(cuts: [u64], at: u64) -> bool {
+    for c in cuts { if c == at { return true } }
+    false
+}
+
+/// What a step by word goes over at once: a word, a run of punctuation, spaces, or one line break.
+@derive(Eq, Copy)
+enum EditStretch { Word, Symbol, Space, Break }
+
+@budget(max_heap_allocs: 0)
+fn edit_stretch(bytes: [u8], base: u64, limit: u64, at: u64) -> EditStretch {
+    if bytes[at] == 10u8 || (bytes[at] == 13u8 && at + 1 < limit && bytes[at + 1] == 10u8) { return .Break }
+    match edit_class(bytes, base, limit, at) { .Word => .Word, .Space => .Space, .Symbol => .Symbol }
+}
+
+@budget(max_heap_allocs: 0)
+fn stretch_end(bytes: [u8], base: u64, limit: u64, from: u64, cuts: [u64]) -> u64 {
+    let kind = edit_stretch(bytes, base, limit, from)
+    let p = ui.next_utf8_cluster(bytes, from, limit)
+    while kind != .Break && p < limit && edit_stretch(bytes, base, limit, p) == kind && !is_cut(cuts, p - base) { p = ui.next_utf8_cluster(bytes, p, limit) }
+    p
+}
+
+@budget(max_heap_allocs: 0)
+fn stretch_start(bytes: [u8], base: u64, limit: u64, from: u64, cuts: [u64]) -> u64 {
+    let p = ui.prev_utf8_cluster(bytes, base, from)
+    let kind = edit_stretch(bytes, base, limit, p)
+    while kind != .Break && p > base && !is_cut(cuts, p - base) {
+        let q = ui.prev_utf8_cluster(bytes, base, p)
+        if edit_stretch(bytes, base, limit, q) != kind { break }
+        p = q
+    }
+    p
+}
+
+/// A step by word from `p`, as Chromium takes it on each platform. Punctuation is a stop of its
+/// own. Back goes to the start of the word before; forward goes to the end of the next one on a
+/// Mac, and elsewhere past the spaces after it too, to where the next word starts on the line.
+@budget(max_heap_allocs: 0)
+fn edit_word(bytes: [u8], base: u64, limit: u64, from: u64, right: bool, mac: bool, cuts: [u64]) -> u64 {
+    let p = from
+    if !right {
+        while p > base {
+            let to = stretch_start(bytes, base, limit, p, cuts)
+            let kind = edit_stretch(bytes, base, limit, to)
+            // Spaces back to the line's start stop there.
+            if kind is .Word | .Symbol || (kind is .Space && to > base && bytes[to - 1] == 10u8) { return to }
+            p = to
+        }
+        return p
+    }
+    if mac {
+        while p < limit {
+            let kind = edit_stretch(bytes, base, limit, p)
+            p = stretch_end(bytes, base, limit, p, cuts)
+            if kind is .Word | .Symbol { break }
+        }
+        return p
+    }
+    if p >= limit { return limit }
+    let kind = edit_stretch(bytes, base, limit, p)
+    p = stretch_end(bytes, base, limit, p, cuts)
+    if kind is .Space | .Break || p >= limit || edit_stretch(bytes, base, limit, p) != .Space { return p }
+    let next = stretch_end(bytes, base, limit, p, cuts)
+    if next < limit && edit_stretch(bytes, base, limit, next) != .Break { next } else { p }
+}
+
+/// Where one caret step from `from` lands: the next (or previous) grapheme cluster, a word on
+/// (`edit_word`), or the line's edge. A caret inside a cluster steps to that cluster's end (right)
+/// or its start (left).
+@budget(max_heap_allocs: 0)
+pub fn edit_step(bytes: [u8], base: u64, len: u64, from: u64, right: bool, unit: ui.CaretUnit) -> u64 {
+    edit_step_on(bytes, base, len, from, right, unit, std.os.macos())
+}
+
+/// `edit_step` with where a dictionary ends words (`edit_cuts`, counted from `base`).
+@budget(max_heap_allocs: 0)
+pub fn edit_step_cut(bytes: [u8], base: u64, len: u64, from: u64, right: bool, unit: ui.CaretUnit, cuts: [u64]) -> u64 {
+    edit_step_between(bytes, base, len, from, right, unit, std.os.macos(), cuts)
+}
+
+/// `edit_step` with the platform spelled out, as `edit_key_on`.
+@budget(max_heap_allocs: 0)
+pub fn edit_step_on(bytes: [u8], base: u64, len: u64, from: u64, right: bool, unit: ui.CaretUnit, mac: bool) -> u64 {
+    edit_step_between(bytes, base, len, from, right, unit, mac, [])
+}
+
+@budget(max_heap_allocs: 0)
+priv fn edit_step_between(bytes: [u8], base: u64, len: u64, from: u64, right: bool, unit: ui.CaretUnit, mac: bool, cuts: [u64]) -> u64 {
+    let n = edit_len(bytes, base, len)
+    if n == 0u64 { return 0u64 }
+    if unit is .Line { return if right { n } else { 0u64 } }
+    let limit = base + n
+    let p = base + edit_snap(bytes, base, n, from)
+    if right {
+        if unit is .Grapheme { return ui.next_utf8_cluster(bytes, p, limit) - base }
+    } else {
+        if unit is .Grapheme {
+            let inside = (if from < n { from } else { n }) > p - base
+            return if inside { p - base } else { ui.prev_utf8_cluster(bytes, base, p) - base }
+        }
+    }
+    edit_word(bytes, base, limit, p, right, mac, cuts) - base
+}
+
+/// What a double-click selects around `at`, as `(start, end)`: a word, a run of spaces or one
+/// symbol; at the very end, the one before it.
+@budget(max_heap_allocs: 0)
+pub fn edit_run(bytes: [u8], base: u64, len: u64, at: u64) -> (u64, u64) { edit_run_cut(bytes, base, len, at, []) }
+
+/// `edit_run` with where a dictionary ends words (`edit_cuts`, counted from `base`).
+@budget(max_heap_allocs: 0)
+pub fn edit_run_cut(bytes: [u8], base: u64, len: u64, at: u64, cuts: [u64]) -> (u64, u64) {
+    let n = edit_len(bytes, base, len)
+    if n == 0u64 { return (0u64, 0u64) }
+    let limit = base + n
+    let snapped = base + edit_snap(bytes, base, n, at)
+    let start = if snapped == limit { ui.prev_utf8_cluster(bytes, base, snapped) } else { snapped }
+    let kind = edit_class(bytes, base, limit, start)
+    let lo = start
+    let hi = ui.next_utf8_cluster(bytes, start, limit)
+    if kind is .Symbol { return (lo - base, hi - base) }
+    while lo > base && !is_cut(cuts, lo - base) {
+        let prev = ui.prev_utf8_cluster(bytes, base, lo)
+        if edit_class(bytes, base, limit, prev) != kind { break }
+        lo = prev
+    }
+    while hi < limit && !is_cut(cuts, hi - base) && edit_class(bytes, base, limit, hi) == kind { hi = ui.next_utf8_cluster(bytes, hi, limit) }
+    (lo - base, hi - base)
+}
+
+/// UTF-16 code units in the span's first `upto` bytes, for the IME ranges AppKit and TSF read.
+@budget(max_heap_allocs: 0)
+pub fn edit_utf16(bytes: [u8], base: u64, len: u64, upto: u64) -> u32 {
+    let n = edit_len(bytes, base, len)
+    let limit = base + (if upto < n { upto } else { n })
+    let units: u32 = 0u32
+    let p = base
+    while p < limit {
+        let (cp, step) = ui.utf8_scalar(bytes, p, limit)
+        units += if cp >= 0x10000u32 { 2u32 } else { 1u32 }
+        p += step
+    }
+    units
+}

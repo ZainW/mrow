@@ -1,0 +1,91 @@
+namespace ask.citations
+
+priv fn header(line: str) -> Option<(u64, u64, str)> {
+    if !line.starts_with("```") { return .None }
+    let parts = line[3..].clone().splitn(":", 3)
+    if parts.len() != 3 || parts[2].is_empty() || parts[2].contains("`") { return .None }
+    let a: Option<u64> = try std.num.parse_u64(parts[0])
+    let b: Option<u64> = try std.num.parse_u64(parts[1])
+    let start = a?
+    let end = b?
+    .Some((start, std.num.max(start, end), data.trim(parts[2])))
+}
+
+pub fn dedent(code: str) -> str {
+    let lines = code.split("\n")
+    let common = std.u64.MAX
+    for line in lines {
+        if data.is_blank(line) { continue }
+        let i: u64 = 0
+        while i < line.len() && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
+        common = std.num.min(common, i)
+    }
+    if common == 0 || common == std.u64.MAX { return code.clone() }
+    let out: Vec<str> = []
+    for line in lines {
+        if data.is_blank(line) { out.push("") } else { out.push(line[common..].clone()) }
+    }
+    std.text.join(out, "\n")
+}
+
+pub struct Cache {
+    priv files: Map<str, Option<Vec<str>>> = Map.new<str, Option<Vec<str>>>()
+}
+
+pub fn Cache.new() -> Cache { Cache {} }
+
+priv fn read(full: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let .Ok(meta) = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(full)) else { return .None }
+    if meta.len >= 2_000_000 { return .None }
+    let text: Option<str> = try std.sys.Fs.read_text(full)
+    .Some(text?.split("\n"))
+}
+
+priv fn cited(mut cache: Cache, path: str, start: u64, end: u64, checkout: Option<str>) -> str needs { std.sys.Fs } {
+    if start == 0 || end < start || end - start >= 400 { return "" }
+    let full = if path.starts_with("/") { path.clone() } else if checkout is .Some(root) { std.path.join(root, path) } else { return "" }
+    if !cache.files.contains(full) { cache.files.insert(full.clone(), read(full)) }
+    let .Some(.Some(lines)) = cache.files.get_view(full) else { return "" }
+    if start > lines.len() { return "" }
+    "${std.text.join(lines.slice(start - 1, std.num.min(end, lines.len())), "\n")}\n"
+}
+
+pub fn Cache.expand(mut cache: Cache, text: str, checkout: Option<str>) -> str needs { std.sys.Fs } {
+    if !text.contains("```") { return text.clone() }
+    let root = checkout.clone() ?? ""
+    let lines = text.split("\n")
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i].clone()
+        i += 1
+        let .Some((start, end, raw)) = header(line) else {
+            out.push(line)
+            continue
+        }
+        let close = i
+        while close < lines.len() {
+            let last: view str = lines[close]
+            let n = last.len()
+            while n > 0 && (last.byte(n - 1) == ' ' || last.byte(n - 1) == '\t') { n -= 1 }
+            if last[..n] == "```" { break }
+            close += 1
+        }
+        if close == lines.len() {
+            out.push(line)
+            continue
+        }
+        let path = if checkout.is_none() { raw.clone() } else { raw.strip_prefix("$root/") ?? raw.clone() }
+        let code = std.text.join(lines.slice(i, close), "\n")
+        if data.is_blank(code) { code = cited(mut cache, path, start, end, checkout) } else { code.push("\n") }
+        let place = if start == end { "line $start" } else { "lines $start–$end" }
+        if code.is_empty() {
+            out.push("`${std.path.file_name(path) ?? path.clone()}` · $place")
+            out.push("")
+        } else {
+            out.push("```$path $place\n${dedent(code)}```")
+        }
+        i = close + 1
+    }
+    std.text.join(out, "\n")
+}

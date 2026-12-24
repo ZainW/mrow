@@ -1,0 +1,319 @@
+namespace mrow
+
+fn Rig.view(r: Rig) -> view kit.DiffView from { r } fails { Invalid } {
+    let .Some(d) = r.s.kit_diff.of(r.id()) else { fail Invalid { message: "no diff is shown" } }
+    d
+}
+
+fn Rig.code(r: Rig, code: str) -> Option<ui.Rect> {
+    for e in tree(r.w, r.s, Options {}).elements {
+        if e.role == "listitem" && e.label.ends_with(": $code") { return .Some(ui.Rect.new(e.rect[0].to_f32(), e.rect[1].to_f32(), e.rect[2].to_f32(), e.rect[3].to_f32())) }
+    }
+    .None
+}
+
+fn Rig.named(r: Rig, role: str, name: str) -> Option<ui.Rect> {
+    for e in tree(r.w, r.s, Options {}).elements {
+        if e.role == role && e.label == name { return .Some(ui.Rect.new(e.rect[0].to_f32(), e.rect[1].to_f32(), e.rect[2].to_f32(), e.rect[3].to_f32())) }
+    }
+    .None
+}
+
+fn edited(under: [u64]) -> Vec<data.FileDiff> {
+    let names: Vec<str> = []
+    for f in 0..under.len() { names.push("src/part_$f.rs") }
+    let files = mrow.fixtures.filter_files(names)
+    for f in 0..files.len() {
+        let diff = "@@ -200,${1 + under[f]} +200,${51 + under[f]} @@\n before\n"
+        for n in 0..50u64 { diff.push("+added $n\n") }
+        for n in 0..under[f] { diff.push(" after $n\n") }
+        files[f].diff = move diff
+        files[f] = files[f].clone().prepared()
+    }
+    files
+}
+
+fn at_head(mut s: App) {
+    let id = s.store.selected_id.clone() ?? ""
+    s.store.diff_refs.insert(id, data.DiffRefs { base_sha: "a07c3e", start_sha: "a07c3e", head_sha: mrow.fixtures.HEAD.clone() })
+}
+
+fn numbered(n: u64) -> str {
+    let text = ""
+    for i in 1..n + 1 { text.push("line $i\n") }
+    text
+}
+
+test "the lines under a file's last change open from the keyboard in every layout" {
+    for mode in [data.DiffMode.Unified, .Split, .Inline] {
+        let r = changes_of(edited([3, 3])) { mut s =>
+            s.store.prefs.diff_mode = mode
+            at_head(mut s)
+            s.store.file_texts.insert("${mrow.fixtures.HEAD}|src/part_0.rs", .Loading)
+        }?
+        r.focus(r.in_spot(.Head(0), "viewed"))
+        assert !(r.in_spot(.Gap(0), "more") is .Some(far) && r.w.control(far).is_some())
+        r.tab()
+        assert r.on("more") && r.spot() == .Some(.Gap(0))
+        r.tab()
+        assert r.on("fold") && r.spot() == .Some(.Head(1))
+        r.back_tab()
+        assert r.on("more") && r.name() == "Show more: the lines under the last change"
+        assert r.at() is .Some(e) && e.role == "button"
+        let .Some(more) = r.w.rect_of(r.w.focused()) else { assert false; return }
+        let .Some(last) = r.code("after 2") else { assert false; return }
+        assert more.y >= last.y + last.h - 0.5 && more.y < last.y + 2.0 * last.h
+
+        r.enter()
+        assert r.view()?.is_pending(0, 1)
+        assert r.on("more") && r.name() == "Loading the file…"
+
+        r.s.store.insert_file_text(mrow.fixtures.HEAD, "src/part_0.rs", numbered(300))
+        r.frames(8)
+        assert r.view()?.hidden(0, 1) == .Some(300 - 253 - kit.DIFF_STEP)
+        assert r.code("line 254").is_some() && r.in_spot(.Gap(0), "more").is_none()
+        assert r.w.focused() == mrow.detail.kit_diff.list_id()
+        r.s.kit_diff.going = .None
+        mrow.detail.kit_diff.change(mut r.s, r.id()) { mut s => s.diff.to_line(0, kit.DiffAt { side: .New, line: 273 }) }
+        r.frames(6)
+        let .Some(counted) = r.named("group", "27 unchanged lines") else { assert false; return }
+        assert counted.h == more.h
+    }
+}
+
+fn Rig.offers(mut r: Rig, f: u64) -> bool {
+    let e = if r.s.pages.page(r.id()) is .Some(page) && page.entries.seat(f) is .Some(seat) { seat.e } else { f }
+    mrow.detail.kit_diff.change(mut r.s, r.id()) { mut s => s.diff.to_line(e, kit.DiffAt { side: .New, line: 250 + f.to_i64() }) }
+    r.frames(6)
+    r.in_spot(.Gap(f), "more").is_some()
+}
+
+test "nothing offers more lines where a file ends or its text cannot be read" {
+    let r = changes_of(edited([0, 1, 2, 3, 4])) { mut s => at_head(mut s) }?
+    let offered: Vec<bool> = []
+    for f in 0..5u64 { offered.push(r.offers(f)) }
+    assert offered == [false, false, false, true, true]
+    r.s.store.insert_file_text(mrow.fixtures.HEAD, "src/part_3.rs", numbered(253))
+    r.frames(6)
+    assert !r.offers(3)
+    let _ = r.s.store.diff_refs.remove(r.id())
+    r.frames(6)
+    assert !r.offers(4)
+    let c = rig("comparison")?
+    assert c.s.store.scoped(c.id())
+    for f in 0..3u64 { assert !c.offers(f) }
+}
+
+fn two_hunks_far(file: data.FileDiff, digest: i64) -> Vec<data.FileDiff> {
+    let diff = ""
+    for from in [200u64, 400] { diff.push("@@ -$from,3 +$from,3 @@\n line\n-old $from\n+new $from\n line\n") }
+    let out = file.clone()
+    out.diff = move diff
+    out = out.prepared()
+    out.digest = digest
+    [move out]
+}
+
+test "a fold opened part of the way stays as it is when the diff is laid out again" {
+    let r = rig("diff-context")?
+    let id = r.id()
+    let .Some(all) = r.s.store.all_files(id) else { assert false; return }
+    let first = all[0].clone()
+    r.s.store.put_diffs(id, two_hunks_far(first, 1))
+    r.frames(8)
+    let head = if r.s.store.diff_refs.get_view(id) is .Some(refs) { refs.head_sha.clone() } else { "" }
+    r.s.store.insert_file_text(head, first.new_path, "line\n".repeat(600))
+    for (gap, how) in [(0u64, kit.DiffExpand.Up), (1, .Up), (1, .Up), (1, .Down), (2, .Up)] {
+        mrow.detail.kit_diff.on(mut r.s, .Expand { e: 0, gap, how }, mut Fx {})
+        r.frames(3)
+    }
+    r.frames(6)
+    let was = (r.opened()?, r.hidden()?)
+    assert was.0 == [(20, 180), (20, 203), (40, 360), (20, 403)]
+    for mode in [data.DiffMode.Inline, .Split, .Unified] {
+        r.s.store.prefs.diff_mode = mode
+        r.frames(6)
+        assert (r.opened()?, r.hidden()?) == was
+    }
+    let key = r.s.fold_key(id, first.id())
+    let _ = r.s.collapsed.insert(key.clone())
+    r.frames(6)
+    r.s.store.put_diffs(id, two_hunks_far(first, 1))
+    r.frames(6)
+    let _ = r.s.collapsed.remove(key)
+    r.frames(6)
+    assert (r.opened()?, r.hidden()?) == was
+    r.s.store.put_diffs(id, two_hunks_far(first, 2))
+    r.frames(8)
+    let left: u64 = 0
+    for run in r.opened()? { left += run.0 }
+    assert left == 0
+}
+
+fn Rig.opened(r: Rig) -> Vec<(u64, i64)> fails { Invalid } {
+    let d = r.view()?
+    let out: Vec<(u64, i64)> = []
+    for (from, to) in [(180i64, 199i64), (203, 222), (360, 399), (403, 422)] {
+        let n: u64 = 0
+        for line in from..to + 1 { if d.row_of(0, kit.DiffAt { side: .New, line }).is_some() { n += 1 } }
+        out.push((n, from))
+    }
+    out
+}
+
+fn Rig.hidden(r: Rig) -> Vec<i64> fails { Invalid } {
+    let d = r.view()?
+    let out: Vec<i64> = []
+    for gap in 0..3u64 { out.push(d.hidden(0, gap) ?? -1) }
+    out
+}
+
+test "the list folds to its toolbar and the diff takes its room" {
+    for (scene, hide, show, width) in [("changes", "Hide Files", "Show Files", 1240.0f32), ("commits", "Hide Commits", "Show Commits", 1240.0),
+        ("changes", "Hide Files", "Show Files", 760.0), ("commits", "Hide Commits", "Show Commits", 760.0)] {
+        let r = rig_wide(scene, width)?
+        let .Some(toggle) = r.find("list-toggle", "button") else { assert false; return }
+        let .Some(card) = r.w.rect_of(mrow.detail.kit_diff.list_id()) else { assert false; return }
+        let .Some(bar) = r.w.rect_of(toggle) else { assert false; return }
+        r.focus(.Some(toggle))
+        assert r.name() == hide && r.at() is .Some(e) && e.role == "button"
+        r.enter()
+        assert r.s.store.prefs.files_hidden && r.find("", mrow.detail.Tab.Changes.list_key()).is_none()
+        assert r.w.focused() == toggle && r.name() == show
+        assert r.w.rect_of(r.w.focused()) is .Some(now) && now.y == bar.y
+        assert r.w.rect_of(mrow.detail.kit_diff.list_id()) is .Some(now) && now.h > card.h + 50.0
+        r.enter()
+        assert !r.s.store.prefs.files_hidden && r.find("", mrow.detail.Tab.Changes.list_key()).is_some()
+        assert r.w.rect_of(mrow.detail.kit_diff.list_id()) == .Some(card)
+    }
+}
+
+test "a commit's section stands over its files unless it is folded" {
+    let commits = mrow.fixtures.commits(data.Date.parse("2026-12-22T00:00:00Z") ?? data.Date { ms: 0 })
+    let set = data.CommitSet { files: ordered_files()[0..3].to_vec(), commits: commits[0..2].to_vec(), spans: [data.Range { start: 0, end: 2 }, data.Range { start: 2, end: 3 }], owner: [0, 0, 1] }
+    let all = mrow.detail.Entries.of_commits(set, [false, false])
+    let listed: Vec<mrow.detail.Entry> = []
+    for e in 0..all.len() { if all.at(mrow.detail.Seat { e }) is .Some(entry) { listed.push(entry) } }
+    assert listed == [.Section(0), .File(0), .File(1), .Section(1), .File(2)]
+    assert all.file(mrow.detail.Seat { e: 0 }).is_none() && all.file(mrow.detail.Seat { e: 2 }) == .Some(1) && all.file(mrow.detail.Seat { e: 9 }).is_none()
+    assert all.seat(2) == .Some(mrow.detail.Seat { e: 4 }) && all.section(1) == .Some(mrow.detail.Seat { e: 3 })
+    let folded = mrow.detail.Entries.of_commits(set, [true, false])
+    assert folded.len() == 3 && folded.seat(1).is_none() && folded.seat(2) == .Some(mrow.detail.Seat { e: 2 })
+}
+
+test "a file's header is pinned once its own height has scrolled away" {
+    let r = rig("changes")?
+    let .Some(card) = r.w.rect_of(mrow.detail.kit_diff.list_id()) else { assert false; return }
+    let .Some(head) = r.in_spot(.Head(0), "fold") else { assert false; return }
+    let .Some(at) = r.w.rect_of(head) else { assert false; return }
+    let within = at.y - card.y
+    for _ in 0..10u64 { r.wheel(3.8) }
+    for _ in 0..20u64 {
+        let top = r.fold_top()
+        assert top - card.y >= within - 1.0 && top - card.y < within + 3.0
+        r.wheel(4.0)
+    }
+}
+
+fn Rig.fold_top(r: Rig) -> f32 {
+    let top: f32 = -1.0e9
+    for e in tree(r.w, r.s, Options {}).elements {
+        if e.role == "button" && e.label == "src/export/job.rs" && e.rect[1].to_f32() > top { top = e.rect[1].to_f32() }
+    }
+    top
+}
+
+fn Rig.reading(r: Rig) -> (str, i64) fails { Invalid } {
+    let st = r.view()?
+    let .Some(files) = r.s.store.all_files(r.id()) else { fail Invalid { message: "no files" } }
+    for i in st.first()..st.len() {
+        if st.row(i) is .Some(row) && row.is_line() && st.line_of(row, .New) is .Some(n) { return (files[row.file()].new_path.clone(), n) }
+    }
+    fail Invalid { message: "no line of code is in view" }
+}
+
+test "the line being read stays at the top when a refresh or a push builds the diff again" {
+    let r = rig("big-diff")?
+    let id = r.id()
+    for _ in 0..7u64 { r.wheel(310.0) }
+    r.frames(4)
+    let was = r.reading()?
+    let at = r.offset()
+    assert at > 2000.0
+    let .Some(all) = r.s.store.all_files(id) else { assert false; return }
+    let files: Vec<data.FileDiff> = []
+    for f in all { files.push(f.clone()) }
+    let st = r.view()?
+    let within = st.offset() - st.top_of(st.first())
+    assert within > 0.0
+    for _ in 0..3u64 {
+        r.s.store.put_diffs(id, files.clone())
+        r.frames(8)
+        let now = r.view()?
+        assert r.reading()? == was && std.f32.abs(now.offset() - now.top_of(now.first()) - within) < 0.5
+    }
+    let added = mrow.fixtures.big_diff(1, 40)[0].clone()
+    added.new_path = "src/aaa_first.rs"
+    added.old_path = "src/aaa_first.rs"
+    let pushed: Vec<data.FileDiff> = [added.prepared()]
+    for f in files { pushed.push(f.clone()) }
+    r.s.store.put_diffs(id, move pushed)
+    r.frames(8)
+    let now = r.view()?
+    assert r.reading()? == was && r.offset() > at + 300.0 && std.f32.abs(now.offset() - now.top_of(now.first()) - within) < 0.5
+}
+
+test "the layout of the settings is the view's" {
+    let r = rig("changes")?
+    assert r.view()?.layout() == .Unified
+    for mode in [data.DiffMode.Split, .Inline, .Unified] {
+        r.s.store.prefs.diff_mode = mode
+        r.frames(4)
+        assert r.view()?.layout() == (match mode { .Split => kit.DiffLayout.Split, .Inline => .Inline, .Unified => .Unified })
+    }
+}
+
+test "the card is a stop whose arrows move the cursor and return comments" {
+    let r = rig("changes")?
+    let files = if r.s.store.all_files(r.id()) is .Some(all) { all.len() } else { 0 }
+    r.focus(.Some(mrow.detail.kit_diff.list_id()))
+    r.frames(2)
+    r.key(.Down, false)
+    let at = r.view()?.cursor().get()?.at
+    r.key(.Down, false)
+    assert r.view()?.cursor().get()?.at != at
+    r.key(.End, false)
+    assert r.view()?.cursor().get()?.file == files - 1
+    r.key(.Home, false)
+    r.enter()
+    r.frames(4)
+    assert r.s.line_comment.is_some()
+    assert r.at() is .Some(e) && e.role == "textbox" && r.spot() is .Some(.Line(0))
+}
+
+fn rig_wide(scene: str, width: f32) -> Rig fails { data.Failed } {
+    let s = App {}
+    let _ = mrow.scenes.prepare(mut s, scene)?
+    s.store.stage_sends()
+    let r = Rig { s: move s, w: ui.Scene.open<Msg>(1024, width, 820.0) }
+    r.frames(12)
+    r
+}
+
+fn head_at(scene: str, width: f32) -> f32 fails { data.Failed, std.NotFound, Invalid } {
+    let r = rig_wide(scene, width)?
+    let d: view ui.engine.Decl = r.w.slab.v.decl
+    let .Some(toolbar) = r.find("head", "toolbar") else { fail Invalid { message: "the list has no toolbar" } }
+    for i in 1..d.id.len() { if d.id[i] == toolbar { return r.w.rect_of(d.id[d.parent[i].to_u64()]).get()?.h } }
+    fail Invalid { message: "the toolbar is in nothing" }
+}
+
+test "a wider card never has the taller toolbar" {
+    for scene in ["changes-stacked", "changes-filtered", "changes"] {
+        let heights: Vec<f32> = []
+        for step in 0..15u64 { heights.push(head_at(scene, 1060.0 + 30.0 * step.to_f32())?) }
+        for i in 1..heights.len() { assert heights[i] <= heights[i - 1] }
+        assert heights[0] - heights[14] > 30.0
+    }
+    assert head_at("changes-stacked", 760.0)? - head_at("changes-stacked", 1240.0)? > 30.0
+}

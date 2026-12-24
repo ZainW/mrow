@@ -1,0 +1,277 @@
+namespace mrow
+
+pub enum Msg {
+    Actions(u64, mrow.actions.Msg)
+    Ask(u64, mrow.ask.Msg)
+    Components(u64, mrow.components.Msg)
+    DetailCommits(u64, mrow.detail.commits.Msg)
+    DetailComposer(u64, mrow.detail.composer.Msg)
+    DetailExports(u64, mrow.detail.exports.Msg)
+    DetailFiles(u64, mrow.detail.files.Msg)
+    DetailFilter(u64, mrow.detail.filter.Msg)
+    DetailFind(u64, mrow.detail.find.Msg)
+    DetailGuide(u64, mrow.detail.guide.Msg)
+    DetailImageDiff(u64, mrow.detail.image_diff.Msg)
+    DetailKitDiff(u64, mrow.detail.kit_diff.Msg)
+    DetailOutbox(u64, mrow.detail.outbox.Msg)
+    DetailThreads(u64, mrow.detail.threads.Msg)
+    DetailUnplaced(u64, mrow.detail.unplaced.Msg)
+    DetailWalk(u64, mrow.detail.walk.Msg)
+    Detail(u64, mrow.detail.Msg)
+    FirstRun(u64, mrow.first_run.Msg)
+    Hover(u64, mrow.hover.Msg)
+    Images(u64, mrow.images.Msg)
+    Inbox(u64, mrow.inbox.Msg)
+    Insights(u64, mrow.insights.Msg)
+    Lightbox(u64, mrow.lightbox.Msg)
+    Manage(u64, mrow.manage.Msg)
+    Markdown(u64, mrow.markdown.Msg)
+    Menus(u64, mrow.menus.Msg)
+    Mine(u64, mrow.mine.Msg)
+    Frame(u64, mrow.frame.Msg)
+    Palette(u64, mrow.palette.Msg)
+    Panes(u64, mrow.panes.Msg)
+    Pipeline(u64, mrow.pipeline.Msg)
+    Select(u64, mrow.select.Msg)
+    SettingsShortcuts(u64, mrow.settings.shortcuts.Msg)
+    Settings(u64, mrow.settings.Msg)
+    Sidebar(u64, mrow.sidebar.Msg)
+    SnoozeDate(u64, mrow.snooze_date.Msg)
+    Spelling(u64, mrow.spelling.Msg)
+    Stack(u64, mrow.stack.Msg)
+    Tabs(u64, mrow.tabs.Msg)
+    Toasts(u64, mrow.toasts.Msg)
+    WhatsNew(u64, mrow.whats_new.Msg)
+    Windows(u64, mrow.windows.Msg)
+    Close(u64)
+    Changed(u64, ui.WindowInfo)
+    Tick
+    Quit
+}
+
+priv fn window_of(msg: Msg) -> u64 {
+    match msg {
+        .Actions(id, _) | .Ask(id, _) | .Components(id, _) | .DetailCommits(id, _) | .DetailComposer(id, _) |
+        .DetailExports(id, _) | .DetailFiles(id, _) | .DetailFilter(id, _) | .DetailFind(id, _) | .DetailGuide(id, _) |
+        .DetailImageDiff(id, _) | .DetailKitDiff(id, _) | .DetailOutbox(id, _) | .DetailThreads(id, _) | .DetailUnplaced(id, _) |
+        .DetailWalk(id, _) | .Detail(id, _) | .FirstRun(id, _) | .Hover(id, _) | .Images(id, _) |
+        .Inbox(id, _) | .Insights(id, _) | .Lightbox(id, _) | .Manage(id, _) | .Markdown(id, _) | .Menus(id, _) |
+        .Mine(id, _) | .Frame(id, _) | .Palette(id, _) | .Panes(id, _) | .Pipeline(id, _) | .Select(id, _) |
+        .SettingsShortcuts(id, _) | .Settings(id, _) | .Sidebar(id, _) | .SnoozeDate(id, _) | .Spelling(id, _) |
+        .Stack(id, _) | .Tabs(id, _) | .Toasts(id, _) |
+        .WhatsNew(id, _) | .Windows(id, _) => id
+        .Close(_) | .Changed(_, _) | .Tick | .Quit => MAIN
+    }
+}
+
+priv fn unasked(msg: Msg) -> bool {
+    match msg {
+        .Frame(_, .Tip(_)) | .Sidebar(_, .AccountTip(_)) | .Ask(_, .SendTip(_, _)) | .Tick | .Changed(_, _) => true
+        .Tabs(_, .Act(.Point { .. } | .Room { .. })) => true
+        .Panes(_, .Act(_, .Over { .. } | .Focus { .. }, _)) => true
+        .Toasts(_, m) => mrow.toasts.passing(m)
+        .Hover(_, _) => true
+        .Sidebar(_, .Rows(.Laid { .. }) | .Keep | .AccountTip(_)) | .Inbox(_, .Rows(.Laid { .. })) => true
+        .Detail(_, .Card { .. } | .Rows { act: .Laid { .. }, .. }) => true
+        _ => false
+    }
+}
+
+pub fn on(mut app: App, move msg: Msg, mut fx: Fx) {
+    let window = if app.windows.turn.is_some() { MAIN } else { window_of(msg) }
+    if !mrow.windows.swap(mut app, window) { return }
+    defer { let _ = mrow.windows.swap(mut app, window) }
+    if !unasked(msg) { app.tips.dismiss() }
+    match move msg {
+        .Actions(id, event) => {
+            fx.window = id
+            mrow.actions.on(mut app, move event, mut fx)
+        }
+        .Ask(id, event) => {
+            fx.window = id
+            mrow.ask.on(mut app, move event, mut fx)
+        }
+        .Components(id, event) => {
+            fx.window = id
+            mrow.components.on(mut app, move event, mut fx)
+        }
+        .DetailCommits(id, event) => {
+            fx.window = id
+            mrow.detail.commits.on(mut app, move event, mut fx)
+        }
+        .DetailComposer(id, event) => {
+            fx.window = id
+            mrow.detail.composer.on(mut app, move event, mut fx)
+        }
+        .DetailExports(id, event) => {
+            fx.window = id
+            mrow.detail.exports.on(mut app, move event, mut fx)
+        }
+        .DetailFiles(id, event) => {
+            fx.window = id
+            mrow.detail.files.on(mut app, move event, mut fx)
+        }
+        .DetailFilter(id, event) => {
+            fx.window = id
+            mrow.detail.filter.on(mut app, move event, mut fx)
+        }
+        .DetailFind(id, event) => {
+            fx.window = id
+            mrow.detail.find.on(mut app, move event, mut fx)
+        }
+        .DetailGuide(id, event) => {
+            fx.window = id
+            mrow.detail.guide.on(mut app, move event, mut fx)
+        }
+        .DetailImageDiff(id, event) => {
+            fx.window = id
+            mrow.detail.image_diff.on(mut app, move event, mut fx)
+        }
+        .DetailKitDiff(id, event) => {
+            fx.window = id
+            mrow.detail.kit_diff.on(mut app, move event, mut fx)
+        }
+        .DetailOutbox(id, event) => {
+            fx.window = id
+            mrow.detail.outbox.on(mut app, move event, mut fx)
+        }
+        .DetailThreads(id, event) => {
+            fx.window = id
+            mrow.detail.threads.on(mut app, move event, mut fx)
+        }
+        .DetailUnplaced(id, event) => {
+            fx.window = id
+            mrow.detail.unplaced.on(mut app, move event, mut fx)
+        }
+        .DetailWalk(id, event) => {
+            fx.window = id
+            mrow.detail.walk.on(mut app, move event, mut fx)
+        }
+        .Detail(id, event) => {
+            fx.window = id
+            mrow.detail.on(mut app, move event, mut fx)
+        }
+        .FirstRun(id, event) => {
+            fx.window = id
+            mrow.first_run.on(mut app, move event, mut fx)
+        }
+        .Hover(id, event) => {
+            fx.window = id
+            mrow.hover.on(mut app, move event, mut fx)
+        }
+        .Images(id, event) => {
+            fx.window = id
+            mrow.images.on(mut app, move event, mut fx)
+        }
+        .Inbox(id, event) => {
+            fx.window = id
+            mrow.inbox.on(mut app, move event, mut fx)
+        }
+        .Insights(id, event) => {
+            fx.window = id
+            mrow.insights.on(mut app, move event, mut fx)
+        }
+        .Lightbox(id, event) => {
+            fx.window = id
+            mrow.lightbox.on(mut app, move event, mut fx)
+        }
+        .Manage(id, event) => {
+            fx.window = id
+            mrow.manage.on(mut app, move event, mut fx)
+        }
+        .Markdown(id, event) => {
+            fx.window = id
+            mrow.markdown.on(mut app, move event, mut fx)
+        }
+        .Menus(id, event) => {
+            fx.window = id
+            mrow.menus.on(mut app, move event, mut fx)
+        }
+        .Mine(id, event) => {
+            fx.window = id
+            mrow.mine.on(mut app, move event, mut fx)
+        }
+        .Frame(id, event) => {
+            fx.window = id
+            mrow.frame.on(mut app, move event, mut fx)
+        }
+        .Palette(id, event) => {
+            fx.window = id
+            mrow.palette.on(mut app, move event, mut fx)
+        }
+        .Panes(id, event) => {
+            fx.window = id
+            mrow.panes.on(mut app, move event, mut fx)
+        }
+        .Pipeline(id, event) => {
+            fx.window = id
+            mrow.pipeline.on(mut app, move event, mut fx)
+        }
+        .SettingsShortcuts(id, event) => {
+            fx.window = id
+            mrow.settings.shortcuts.on(mut app, move event, mut fx)
+        }
+        .Settings(id, event) => {
+            fx.window = id
+            mrow.settings.on(mut app, move event, mut fx)
+        }
+        .Sidebar(id, event) => {
+            fx.window = id
+            mrow.sidebar.on(mut app, move event, mut fx)
+        }
+        .SnoozeDate(id, event) => {
+            fx.window = id
+            mrow.snooze_date.on(mut app, move event, mut fx)
+        }
+        .Spelling(id, event) => {
+            fx.window = id
+            mrow.spelling.on(mut app, move event, mut fx)
+        }
+        .Select(id, act) => {
+            fx.window = id
+            mrow.select.on(mut app, move act, mut fx)
+        }
+        .Stack(id, event) => {
+            fx.window = id
+            mrow.stack.on(mut app, move event, mut fx)
+        }
+        .Tabs(id, event) => {
+            fx.window = id
+            mrow.tabs.on(mut app, move event, mut fx)
+        }
+        .Toasts(id, event) => {
+            fx.window = id
+            mrow.toasts.on(mut app, move event, mut fx)
+        }
+        .WhatsNew(id, event) => {
+            fx.window = id
+            mrow.whats_new.on(mut app, move event, mut fx)
+        }
+        .Windows(id, event) => {
+            fx.window = id
+            mrow.windows.on(mut app, move event, mut fx)
+        }
+        .Close(id) => fx.push(.Close(id))
+        .Changed(id, info) => {
+            for seat in mut app.seats { if seat.id == id { seat.scale = info.scale } }
+            if info.focused { app.front = id }
+            else if mrow.windows.swap(mut app, id) {
+                app.popup = .None
+                if id == MAIN { app.settings_ui.menu = .None }
+                app.hover.clear()
+                app.tips.dismiss()
+                let _ = mrow.windows.swap(mut app, id)
+            }
+            mrow.placement.moved(mut app, id, info)
+            mrow.toasts.seen(mut app, id, !info.hidden && (id != MAIN || !app.main_hidden))
+            if id == MAIN && info.w > 0.0 {
+                app.grips.window = info.w
+            }
+            if id == MAIN { mrow.whats_new.focus(mut app,info.focused) }
+        }
+        .Tick => {}
+        .Quit => fx.push(.Quit)
+    }
+    mrow.panes.fit(mut app)
+    mrow.sidebar.follow(mut app)
+}

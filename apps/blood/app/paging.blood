@@ -1,0 +1,85 @@
+/// Page Up, Page Down, Home and End, when nothing else took them: what they scroll, as Rune's
+/// `page_scroll` picks it. The scroller round what has the keyboard, else the one under the
+/// pointer, else the first in the window with more than it shows.
+namespace mrow.paging
+
+pub fn keys(w: u64, mut v: ui.View<mrow.Msg>) {
+    for key in [ui.KeyIn.PageUp, .PageDown, .Home, .End] {
+        for shift in [false, true] { v.key(key, ui.Mods { shift }, .Actions(w, .Page(key))) }
+    }
+}
+
+@derive(Copy)
+priv struct Scroller {
+    priv id: ui.Id
+    priv pane: bool
+    priv view: f32
+    priv at: f32
+    priv most: f32
+}
+
+priv fn scrollers(scene: ui.Scene<mrow.Msg>) -> Vec<Scroller> {
+    let out: Vec<Scroller> = []
+    for p in scene.slab.v.ports {
+        if scene.rect_of(p.id) is .Some(r) {
+            out.push(Scroller { id: p.id, pane: false, view: r.h, at: p.offset, most: p.most })
+        }
+    }
+    for r in scene.routing.displayed.scrolls {
+        let id = ui.Id { bits: r.key }
+        out.push(Scroller { id, pane: true, view: r.height, at: scene.eph.scroll_at(id, scene.now_ns).x, most: r.most })
+    }
+    out.retain { one => one.most > 0.5 && scene.rect_of(one.id).is_some() && !scene.routing.displayed.is_occluded(one.id) }
+    out
+}
+
+priv fn round(all: [Scroller], scene: ui.Scene<mrow.Msg>, from: ui.Id) -> Option<u64> {
+    let node = scene.slab.v.decl.find(from)?
+    let i = node.to_u64()
+    loop {
+        let id = scene.slab.v.decl.id[i]
+        if all.find_index({ one => one.id == id }) is .Some(k) { return .Some(k) }
+        let up = scene.slab.v.decl.parent[i].to_u64()
+        if up >= i { return .None }
+        i = up
+    }
+}
+
+priv fn under(all: [Scroller], scene: ui.Scene<mrow.Msg>, x: f32, y: f32) -> Option<u64> {
+    let best: Option<u64> = .None
+    let small = std.f32.MAX
+    for k in 0..all.len() {
+        let r = scene.rect_of(all[k].id) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        if x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h && r.w * r.h < small { best = .Some(k); small = r.w * r.h }
+    }
+    best
+}
+
+priv fn first(all: [Scroller], scene: ui.Scene<mrow.Msg>) -> Option<u64> {
+    let best: Option<u64> = .None
+    let least: u64 = 0
+    for k in 0..all.len() {
+        let .Some(node) = scene.slab.v.decl.find(all[k].id) else { continue }
+        if best.is_none() || node.to_u64() < least { best = .Some(k); least = node.to_u64() }
+    }
+    best
+}
+
+pub fn step(mut s: mrow.App, id: u64, mut scene: ui.Scene<mrow.Msg>) -> Option<(ui.Id, f32)> {
+    if !s.paging.any({ pair => pair.0 == id }) { return .None }
+    defer { s.paging.retain { pair => pair.0 != id } }
+    let all = scrollers(scene)
+    let k = round(all, scene, scene.focused()) ?? under(all, scene, scene.eph.pointer_x, scene.eph.pointer_y) ?? first(all, scene)?
+    let one: view Scroller = all[k]
+    let at = one.at
+    for (window, key) in s.paging {
+        if window != id { continue }
+        let to: f32 = match key { .PageUp => at - 0.9 * one.view, .PageDown => at + 0.9 * one.view, .Home => 0.0, _ => one.most }
+        at = std.num.clamp<f32>(to, 0.0, one.most)
+    }
+    let dy = at - one.at
+    if dy == 0.0 { return .None }
+    if !one.pane { return .Some((one.id, dy)) }
+    if scene.eph.scroll_by(one.id, dy, one.most, scene.now_ns) { scene.scroll_moved = true; scene.invalidate() }
+    .None
+}

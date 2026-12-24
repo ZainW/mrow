@@ -1,0 +1,420 @@
+namespace data.mine
+
+priv const QUIET_DAYS: i64 = 3
+
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum Standing {
+    Ready
+    NeedsYou
+    Waiting
+    Quiet
+    Held
+    Draft
+}
+
+pub const FILTERS: [Standing; 4] = [.Ready, .NeedsYou, .Waiting, .Draft]
+
+pub fn Standing.label(s: Standing) -> str {
+    match s {
+        .Ready => "Ready to merge",
+        .NeedsYou => "Needs you",
+        .Waiting => "Waiting",
+        .Quiet => "Gone quiet",
+        .Held => "Held",
+        .Draft => "Draft",
+    }
+}
+
+pub fn Standing.word(s: Standing) -> str {
+    match s {
+        .Ready => "ready",
+        .NeedsYou => "needs you",
+        .Waiting => "waiting",
+        .Quiet => "quiet",
+        .Held => "held",
+        .Draft => "draft",
+    }
+}
+
+pub fn Standing.on_me(s: Standing) -> bool { s is .Ready | .NeedsYou }
+
+pub fn Standing.group(s: Standing) -> Standing { if s is .Quiet | .Held { .Waiting } else { s } }
+
+pub fn Standing.rank(s: Standing) -> u64 {
+    match s {
+        .Ready => 0,
+        .NeedsYou => 1,
+        .Quiet => 2,
+        .Held | .Waiting => 3,
+        .Draft => 4,
+    }
+}
+
+@derive(Eq, Show)
+pub struct Status {
+    pub standing: Standing,
+    pub step: str,
+}
+
+pub fn views(items: [data.MergeRequest]) -> Vec<view data.MergeRequest> from { items } {
+    let all: Vec<view data.MergeRequest> = []
+    for i in 0..items.len() {
+        let m: view data.MergeRequest = items[i]
+        all.push(m)
+    }
+    all
+}
+
+pub fn together(a: [data.MergeRequest], b: [data.MergeRequest]) -> Vec<view data.MergeRequest> from { a, b } {
+    let all = views(a)
+    for i in 0..b.len() {
+        let m: view data.MergeRequest = b[i]
+        all.push(m)
+    }
+    all
+}
+
+pub fn first_name(name: str) -> str { name[0..std.bytes.find_byte(name, 0, name.len(), ' ')].clone() }
+
+priv fn plural(n: i64) -> str { if n == 1 { "" } else { "s" } }
+
+priv fn span(since: data.Date, now: data.Date) -> str {
+    let minutes: i64 = std.num.max(now.minutes_since(since), 0)
+    if minutes < 60 { return unit(std.num.max(minutes, 1), "minute") }
+    if minutes < 1440 { return unit(minutes / 60, "hour") }
+    unit(minutes / 1440, "day")
+}
+
+priv fn unit(n: i64, name: str) -> str { "$n $name${plural(n)}" }
+
+pub fn first_letter(text: str, upper: bool) -> str {
+    let first: str = data.models.first_char(text)
+    "${if upper { std.text.upper(first) } else { std.text.lower(first) }}${text[first.len()..]}"
+}
+
+priv fn threads(n: i64) -> str { "$n thread${plural(n)} open" }
+
+pub fn names(people: [str]) -> str {
+    match people.len() {
+        0 => "",
+        1 => people[0].clone(),
+        2 => "${people[0]} and ${people[1]}",
+        n => "${people[0]} and ${n - 1} others",
+    }
+}
+
+priv fn is_pending(r: data.Reviewer) -> bool { r.state.needs_review() && !r.approved }
+
+priv fn changes_asker(item: data.MergeRequest) -> Option<str> {
+    for r in item.reviewers {
+        if r.state == .RequestedChanges { return .Some(r.person.name.clone()) }
+    }
+    .None
+}
+
+pub fn status(item: data.MergeRequest, below: Option<view data.MergeRequest>, now: data.Date) -> Status {
+    let open_threads: i64 = item.unresolved_threads ?? 0
+    let running: bool = item.pipeline == .Some(.Running) || item.pipeline == .Some(.Pending)
+    let merge_status: str = item.merge_status ?? ""
+
+    if item.draft {
+        return Status { standing: .Draft, step: if item.reviewers.is_empty() { "Draft · nobody asked yet" } else { "Draft · not ready for review" } }
+    }
+    if merge_status == "conflict" { return Status { standing: .NeedsYou, step: "Has conflicts" } }
+    if merge_status == "need_rebase" { return Status { standing: .NeedsYou, step: "Needs a rebase" } }
+    if item.pipeline == .Some(.Failed) {
+        return Status { standing: .NeedsYou, step: if item.failed_job is .Some(job) { "Pipeline failed · $job" } else { "Pipeline failed" } }
+    }
+    if changes_asker(item) is .Some(asker) {
+        let step: str = "${first_name(asker)} asked for changes"
+        if open_threads > 0 { step.push(" · ${threads(open_threads)}") }
+        return Status { standing: .NeedsYou, step }
+    }
+    let pending: Vec<str> = []
+    for r in item.reviewers {
+        if is_pending(r) { pending.push(first_name(r.person.name)) }
+    }
+    let approvals: u64 = item.approved_by.len()
+    // Open threads never hold the merge: reviews leave threads of thumbs-ups nobody resolves. An
+    // approval is enough while the forge is still working its status out, or only names threads.
+    let settled: bool = approvals > 0 && !running
+    let mergeable: bool = if item.merge_status is .None { settled } else {
+        match merge_status {
+            "mergeable" => true,
+            "discussions_not_resolved" | "checking" | "unchecked" | "approvals_syncing" => settled,
+            _ => false,
+        }
+    }
+    if mergeable && pending.is_empty() {
+        let approved: str = if open_threads != 0 { "${threads(open_threads)} · " } else if approvals > 0 { "Approved by $approvals · " } else { "" }
+        return if below is .Some(b) {
+            Status { standing: .Held, step: first_letter("${approved}held until ${b.reference()} merges", true) }
+        } else {
+            Status { standing: .Ready, step: first_letter("${approved}ready to merge", true) }
+        }
+    }
+    let label: Option<str> = item.merge_status_label()
+    let step: str = if !pending.is_empty() {
+        "Waiting on ${names(pending)} · ${span(item.updated_at, now)}"
+    } else if item.reviewers.is_empty() {
+        "No reviewers yet"
+    } else if approvals > 0 {
+        if !running && label is .Some(said) { "Approved by $approvals · ${said.lower()}" } else { "Approved by $approvals" }
+    } else {
+        label ?? "Waiting"
+    }
+    if running { step.push(" · pipeline running") }
+    let quiet: bool = !pending.is_empty() && now.days_since(item.updated_at) >= QUIET_DAYS
+    if item.auto_merge { step = "Auto-merge on · ${first_letter(step, false)}" }
+    Status { standing: if quiet { .Quiet } else { .Waiting }, step }
+}
+
+@derive(Eq, Show)
+pub enum WalkStep {
+    Done
+    Wait
+    Retarget(str)
+    Merge
+    Stop(str)
+}
+
+pub fn walk_step(next: Option<view data.MergeRequest>, target: str, all: [view data.MergeRequest], now: data.Date) -> WalkStep {
+    let .Some(part) = next else { return .Done }
+    let under = below(part, all)
+    if part.target_branch != target { return if under is .Some(_) { .Wait } else { .Retarget(target.clone()) } }
+    let at = status(part, under, now)
+    match at.standing {
+        .Ready => .Merge,
+        .Held => .Wait,
+        .Waiting | .Quiet => if part.reviewers.any({ r => is_pending(r) }) { .Stop(at.step.clone()) } else { .Wait },
+        .NeedsYou | .Draft => .Stop(at.step.clone()),
+    }
+}
+
+pub fn review_reason(item: data.MergeRequest) -> Option<str> {
+    if !item.is_open() { return .None }
+    if item.my_state.needs_review() {
+        if item.requested_at_is_guess { return .Some("${first_name(item.author.name)} opened this") }
+        let asker: str = first_name(if item.requested_by is .Some(p) { p.name.clone() } else { item.author.name.clone() })
+        return .Some(if item.was_re_requested() { "$asker asked again" } else { "$asker asked for your review" })
+    }
+    .Some(match item.my_state {
+        .Approved => "You approved",
+        .RequestedChanges => "You asked for changes",
+        _ => "You commented",
+    })
+}
+
+pub fn news_reason(item: data.MergeRequest) -> Option<str> {
+    if !item.is_open() || !item.my_state.needs_review() || item.requested_at_is_guess { return .None }
+    let by_another: bool = if item.requested_by is .Some(asker) { asker.name != item.author.name } else { false }
+    if item.was_re_requested() || by_another { review_reason(item) } else { .None }
+}
+
+pub fn came_back_reason(item: data.MergeRequest, moved: bool) -> str {
+    if moved { "You moved this back" } else { "${first_name(item.author.name)} pushed new commits" }
+}
+
+pub fn waiting_line(_item: data.MergeRequest) -> str { "No new commits" }
+
+@derive(Eq, Show)
+pub struct Stack {
+    pub key: str,
+    pub name: str,
+    pub ids: Vec<str>,
+}
+
+priv fn sits_on(item: data.MergeRequest, other: data.MergeRequest) -> bool {
+    other.source_branch == item.target_branch
+        && other.id != item.id
+        && other.is_open()
+        && other.forge == item.forge
+        && other.project_path == item.project_path
+}
+
+pub fn below(item: data.MergeRequest, all: [view data.MergeRequest]) -> Option<view data.MergeRequest> from { all } {
+    for i in 0..all.len() {
+        if sits_on(item, all[i]) { return .Some(all[i]) }
+    }
+    .None
+}
+
+priv fn branch_key(project: str, branch: str) -> u64 { project.hash().rotate_left(17) ^ branch.hash() }
+
+pub fn unders(items: [view data.MergeRequest], all: [view data.MergeRequest]) -> Vec<Option<u64>> {
+    let first: Map<u64, u64> = Map.new<u64, u64>()
+    let next: Vec<u64> = []
+    for _ in 0..all.len() { next.push(all.len()) }
+    for back in 0..all.len() {
+        let i = all.len() - 1 - back
+        let key = branch_key(all[i].project_path, all[i].source_branch)
+        next[i] = first.lookup(key) ?? all.len()
+        first.insert(key, i)
+    }
+    let out: Vec<Option<u64>> = []
+    for i in 0..items.len() {
+        let at = first.lookup(branch_key(items[i].project_path, items[i].target_branch)) ?? all.len()
+        while at < all.len() && !sits_on(items[i], all[at]) { at = next[at] }
+        out.push(if at < all.len() { .Some(at) } else { .None })
+    }
+    out
+}
+
+pub fn stacks(all: [view data.MergeRequest]) -> Vec<Stack> {
+    let open: Vec<view data.MergeRequest> = []
+    for i in 0..all.len() {
+        let m: view data.MergeRequest = all[i]
+        if m.is_open() { open.push(m) }
+    }
+    let under: Vec<Option<u64>> = unders(open, open)
+    let stacked: Vec<u64> = []
+    for i in 0..under.len() { if under[i] is .Some(_) { stacked.push(i) } }
+    if stacked.is_empty() { return [] }
+    let found: Vec<Stack> = []
+    for bottom in 0..open.len() {
+        if under[bottom] is .Some(_) { continue }
+        let parts: Vec<u64> = [bottom]
+        climb(bottom, open, under, stacked, mut parts)
+        if parts.len() < 2 { continue }
+        let name: str = stack_name(open, parts) ?? open[bottom].source_branch.clone()
+        let ids: Vec<str> = []
+        for p in parts { ids.push(open[p].id.clone()) }
+        found.push(Stack { key: open[bottom].id.clone(), name, ids })
+    }
+    found
+}
+
+priv fn climb(from: u64, open: [view data.MergeRequest], under: [Option<u64>], stacked: [u64], mut parts: Vec<u64>) {
+    let above: Vec<u64> = []
+    for i in stacked {
+        if under[i] is .Some(j) && open[j].id == open[from].id { above.push(i) }
+    }
+    above.sort_by { a, b => number(open[a]).cmp(number(open[b])) }
+    for i in above {
+        if parts.any({ p => open[p].id == open[i].id }) { continue }
+        parts.push(i)
+        climb(i, open, under, stacked, mut parts)
+    }
+}
+
+priv fn number(item: data.MergeRequest) -> i64 {
+    try { std.num.parse_i64(item.iid)? } catch {
+        std.Malformed { .. } => 0,
+        std.Overflow { .. } => 0,
+    }
+}
+
+priv fn stack_name(open: [view data.MergeRequest], parts: [u64]) -> Option<str> {
+    let first = data.split_whitespace(open[parts[0]].title)
+    let shared: u64 = first.len()
+    for i in 1..parts.len() {
+        let words = data.split_whitespace(open[parts[i]].title)
+        let same: u64 = 0
+        while same < shared && same < words.len() && words[same] == first[same] { same += 1 }
+        shared = same
+    }
+    first.truncate(shared)
+    let name: str = std.text.join(first, " ")
+    let end: u64 = name.len()
+    while end > 0 {
+        let at: u64 = name.floor_char_boundary(end - 1)
+        if std.text.is_alphanumeric(std.text.Char(std.text.decode_char(name, at).c)) { break }
+        end = at
+    }
+    let from: u64 = 0
+    while from + 6 <= end && name[from..from + 6] == "Draft:" { from += 6 }
+    let said: str = data.trim(name[from..end].clone())
+    let letters: u64 = 0
+    for _ in said.chars() { letters += 1 }
+    if letters >= 3 { .Some(said) } else { .None }
+}
+
+pub fn explain(
+    item: data.MergeRequest,
+    status: Status,
+    below: Option<view data.MergeRequest>,
+    above: Option<view data.MergeRequest>,
+    offers_reviewer: bool,
+    now: data.Date,
+) -> str {
+    let pending: Vec<str> = []
+    for r in item.reviewers {
+        if is_pending(r) { pending.push(r.person.name.clone()) }
+    }
+    let has: str = if pending.len() == 1 { "hasn’t" } else { "haven’t" }
+    let was: str = if pending.len() == 1 { "was" } else { "were" }
+    if item.auto_merge && (status.standing is .Waiting | .Quiet) { return item.forge.merges_by_itself() }
+    match status.standing {
+        .Ready => {
+            let first: str = match item.unresolved_threads ?? 0 {
+                0 => "Nothing blocks the merge.",
+                1 => "The open thread doesn’t block the merge.",
+                _ => "The open threads don’t block the merge.",
+            }
+            if above is .Some(a) { "$first ${a.reference()} moves onto ${item.target_branch} when this merges." } else { first }
+        },
+        .Held => if below is .Some(b) {
+            "It sits on ${b.reference()}, which hasn’t merged. It becomes ready the moment that does."
+        } else {
+            "It sits on a request that hasn’t merged."
+        },
+        .NeedsYou => {
+            let merge_status: str = item.merge_status ?? ""
+            if merge_status == "conflict" { return "It conflicts with ${item.target_branch}. Rebase it, or merge ${item.target_branch} in." }
+            if merge_status == "need_rebase" {
+                return if item.forge == .Github {
+                    "${item.target_branch} has moved on. Update the branch before it can merge."
+                } else {
+                    "${item.target_branch} has moved on. Rebase it before it can merge."
+                }
+            }
+            if item.pipeline == .Some(.Failed) { return "The pipeline failed on the latest push." }
+            if changes_asker(item) is .Some(asker) { "$asker asked for changes. Push a fix or reply, then ask again." } else { "Something on the request needs you before it can merge." }
+        },
+        .Quiet => "${names(pending)} $was asked ${span(item.updated_at, now)} ago and $has reviewed yet. Ask again, or add someone else.",
+        .Waiting => {
+            if !pending.is_empty() { return "Nothing for you to do. ${names(pending)} $has reviewed yet." }
+            if offers_reviewer { "Nobody asked yet." } else { "Nothing for you to do right now." }
+        },
+        .Draft => "Nobody is asked to review a draft. Mark it ready when you want reviews.",
+    }
+}
+
+pub fn ask_again(item: data.MergeRequest, status: Status) -> Vec<data.Reviewer> {
+    if status.standing != .Quiet || item.auto_merge { return [] }
+    item.reviewers.filter { r => r.kind != .Unknown && is_pending(r) }
+}
+
+/// Whether its branch has to catch up with the target before it can merge: the forge offers a
+/// rebase (GitLab) or an update (GitHub). A conflict needs a person, so it isn't offered then.
+pub fn needs_update(item: data.MergeRequest) -> bool { item.is_open() && (item.merge_status ?? "") == "need_rebase" }
+
+pub fn can_remove(item: data.MergeRequest, reviewer: data.Reviewer) -> bool {
+    reviewer.kind != .Unknown && (item.forge.removes_reviewed() || reviewer.state == .Unreviewed)
+}
+
+priv const DRAFT_PREFIXES: [str; 6] = ["draft -", "draft:", "[draft]", "(draft)", "[wip]", "wip:"]
+
+@derive(Eq, Show)
+pub struct TitleParts {
+    pub prefix: str,
+    pub rest: str,
+}
+
+/// A title split into its draft prefix (with the space after it) and the rest. GitLab keeps a
+/// draft's flag in its title, so the prefix is set aside while editing and put back on save:
+/// an edit never turns a draft ready, or a ready one into a draft, without saying so.
+pub fn title_parts(item: data.MergeRequest) -> TitleParts {
+    let title: view str = item.title
+    if item.forge == .Gitlab && item.draft {
+        for prefix in DRAFT_PREFIXES {
+            let n: u64 = prefix.len()
+            if n > title.len() || !title.is_char_boundary(n) || !title[0..n].eq_ignore_ascii_case(prefix) { continue }
+            let rest: str = data.trim_start(title[n..].clone())
+            return TitleParts { prefix: title[0..title.len() - rest.len()].clone(), rest }
+        }
+    }
+    TitleParts { prefix: "", rest: title.to_owned() }
+}
+
+pub fn edited_title(item: data.MergeRequest, typed: str) -> str { "${title_parts(item).prefix}${data.trim(typed)}" }

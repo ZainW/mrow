@@ -1,0 +1,254 @@
+namespace spell
+
+@derive(Copy, Eq)
+priv enum Encoding { Utf8, Latin1, Latin9 }
+
+priv fn bom(bytes: [u8]) -> u64 {
+    if bytes.len() >= 3 && bytes[0] == 239 && bytes[1] == 187 && bytes[2] == 191 { 3 } else { 0 }
+}
+
+// Read SET before treating either file as UTF-8. Rune tries unknown encodings as UTF-8.
+priv fn encoding(bytes: [u8]) -> Encoding {
+    let i = bom(bytes)
+    while i < bytes.len() {
+        while i < bytes.len() && whitespace(bytes[i]) { i += 1 }
+        let start = i
+        while i < bytes.len() && !whitespace(bytes[i]) { i += 1 }
+        if i-start == 3 && (bytes[start] | 32) == 's' && (bytes[start+1] | 32) == 'e' && (bytes[start+2] | 32) == 't' {
+            while i < bytes.len() && bytes[i] != 10 && whitespace(bytes[i]) { i += 1 }
+            let name = i
+            while i < bytes.len() && !whitespace(bytes[i]) { i += 1 }
+            let token = std.bytes.to_str(bytes[name..i]) ?? ""
+            return match token.upper() {
+                "ISO8859-1" | "ISO-8859-1" | "ISO_8859-1" | "LATIN1" => .Latin1,
+                "ISO8859-15" | "ISO-8859-15" | "ISO_8859-15" | "LATIN9" => .Latin9,
+                _ => .Utf8,
+            }
+        }
+        while i < bytes.len() && bytes[i] != 10 { i += 1 }
+    }
+    .Utf8
+}
+
+priv fn decode(bytes: [u8], enc: Encoding) -> str fails { Error } {
+    if enc == .Utf8 { return std.bytes.to_str(bytes[bom(bytes)..]) ?? fail .InvalidEncoding }
+    let out = std.text.Builder.with_capacity(bytes.len())
+    for b in bytes {
+        let c = if enc == .Latin9 { latin9(b.to_u32()) } else { b.to_u32() }
+        let _ = out.push_scalar(c)
+    }
+    out.finish()
+}
+
+pub fn parse(aff: [u8], dic: [u8]) -> Dictionary fails { Error } {
+    if aff.len() > MAX_FILE || dic.len() > MAX_FILE { fail .LimitExceeded }
+    let enc = encoding(aff)
+    Dictionary.new(decode(aff,enc)?,decode(dic,enc)?)?
+}
+
+pub fn normalize_tag(raw: str) -> Option<str> {
+    let name = raw.trim().replace("_","-")
+    if !name.is_ascii() { return .None }
+    let parts = name.split("-")
+    let out = ""
+    for i in 0..parts.len() {
+        let n = parts[i].len()
+        if n == 0 { return .None }
+        let alpha = true
+        for j in 0..n {
+            let b = parts[i].byte(j)
+            if b >= '0' && b <= '9' { alpha = false }
+            else if !lower_ascii(b | 32) { return .None }
+        }
+        if i == 0 {
+            if !alpha || n < 2 || n > 8 { return .None }
+            out.push(parts[i].lower())
+        } else {
+            out.push("-")
+            if i == 1 && alpha && n == 4 { out.push(title(parts[i])) }
+            else if i <= 2 && alpha && n == 2 { out.push(parts[i].upper()) }
+            else { out.push(parts[i]) }
+        }
+    }
+    if out.is_empty() { .None } else { .Some(move out) }
+}
+
+priv fn normalized(tag: str) -> str { tag.trim().replace("_","-").lower() }
+
+priv fn language(tag: str) -> str {
+    let s = normalized(tag)
+    s[..s.find("-") ?? s.len()].clone()
+}
+
+priv fn append_unique(mut out: Vec<str>, tag: str, by_base: bool) {
+    for t in out {
+        if by_base && language(t) == language(tag) || !by_base && normalized(t) == normalized(tag) { return }
+    }
+    out.push(tag.clone())
+}
+
+priv fn match_tag(available: [str], tag: str) -> Option<str> {
+    let base = language(tag)
+    if base.is_empty() { return .None }
+    for t in available { if normalized(t) == normalized(tag) { return .Some(t.clone()) } }
+    for t in available { if normalized(t) == base { return .Some(t.clone()) } }
+    for t in available { if language(t) == base { return .Some(t.clone()) } }
+    .None
+}
+
+pub fn resolve_languages(available: [str], chosen: [str], preferred: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for tag in chosen {
+        if match_tag(available,tag) is .Some(t) { append_unique(mut out,t,false) }
+    }
+    if !out.is_empty() { return out }
+    for tag in preferred {
+        if match_tag(available,tag) is .Some(t) { append_unique(mut out,t,true) }
+    }
+    for t in available { if normalized(t) == "en-us" { append_unique(mut out,t,true); break } }
+    out
+}
+
+pub fn preferred() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    let names = (std.sys.Env.var("LANGUAGE") ?? "").split(":")
+    for key in ["LC_ALL","LC_MESSAGES","LANG"] { names.push(std.sys.Env.var(key) ?? "") }
+    for name in names {
+        let end = std.num.min(name.find(".") ?? name.len(),name.find("@") ?? name.len())
+        if normalize_tag(name[..end]) is .Some(t) && t != "posix" { append_unique(mut out,t,false) }
+    }
+    out
+}
+
+priv fn directory(mut dirs: Vec<str>, path: str) {
+    if !path.is_empty() && !dirs.contains(path) { dirs.push(path.clone()) }
+}
+
+pub fn search_dirs() -> Vec<str> needs { std.sys.Env } {
+    let dirs: Vec<str> = []
+    for path in (std.sys.Env.var("DICPATH") ?? "").split(":") { directory(mut dirs,path) }
+    let data = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    if data.starts_with("/") { directory(mut dirs,std.path.join(data,"hunspell")) }
+    else if std.sys.Env.var("HOME") is .Some(home) && !home.is_empty() {
+        directory(mut dirs,std.path.join(home,".local/share/hunspell"))
+    }
+    for path in (std.sys.Env.var("XDG_DATA_DIRS") ?? "").split(":") {
+        if path.starts_with("/") { directory(mut dirs,std.path.join(path,"hunspell")) }
+    }
+    if std.os.macos() {
+        // Where macOS keeps the Hunspell dictionaries a person adds, and where Homebrew does.
+        if std.sys.Env.var("HOME") is .Some(home) && !home.is_empty() { directory(mut dirs,std.path.join(home,"Library/Spelling")) }
+        for path in ["/Library/Spelling","/opt/homebrew/share/hunspell"] { directory(mut dirs,path) }
+    }
+    for path in ["/usr/local/share/hunspell","/usr/share/hunspell","/usr/share/myspell/dicts","/usr/share/myspell"] {
+        directory(mut dirs,path)
+    }
+    dirs
+}
+
+pub struct Pair { pub tag: str, pub aff: str, pub dic: str }
+
+pub fn discover_in(dirs: [str]) -> Vec<Pair> needs { std.sys.Fs } {
+    let out: Vec<Pair> = []
+    let seen: Map<str,bool> = []
+    for dir in dirs {
+        let files = std.sys.Fs.list(dir) ?? continue
+        let aff: Map<str,str> = []
+        let dic: Map<str,str> = []
+        for file in files {
+            let name = file.name.clone()
+            if name.len() <= 4 || name.byte(name.len()-4) != '.' { continue }
+            let ext = name[name.len()-3..].lower()
+            if ext != "aff" && ext != "dic" { continue }
+            let path = std.path.join(dir,name)
+            if file.kind != .File {
+                let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) ?? continue
+                if stat.kind != .File { continue }
+            }
+            let stem = name[..name.len()-4].clone()
+            if ext == "aff" { aff.put(stem.clone(),path.clone()) }
+            else { dic.put(stem.clone(),path.clone()) }
+        }
+        let stems = aff.keys()
+        stems.sort()
+        for stem in stems {
+            let .Some(tag) = normalize_tag(stem) else { continue }
+            if seen.contains(tag.lower()) { continue }
+            let .Some(path) = dic.lookup(stem) else { continue }
+            let .Some(rules) = aff.lookup(stem) else { continue }
+            seen.put(tag.lower(),true)
+            out.push(Pair { tag,aff:rules,dic:path })
+            if out.len() == 256 { return out }
+        }
+    }
+    out
+}
+
+pub struct Checker {
+    loaded: Vec<Loaded> = []
+    learned: Vec<str> = []
+}
+
+priv struct Loaded { tag: str, size: u64, dict: Dictionary }
+
+pub fn Checker.loaded_tags(c: Checker) -> Vec<str> {
+    let tags: Vec<str> = []
+    for item in c.loaded { tags.push(item.tag.clone()) }
+    tags
+}
+
+priv fn escape_word(word: str) -> str { word.replace("\\","\\\\").replace("/","\\/") }
+
+pub fn Checker.learn(mut c: Checker, raw: str) {
+    let word = raw.trim()
+    if word.is_empty() || word.len() > 256 { return }
+    if c.learned.len() < 4096 && !c.learned.contains(word) { c.learned.push(word.clone()) }
+    let escaped = escape_word(word)
+    for item in mut c.loaded { item.dict.add(escaped) ?? continue }
+}
+
+priv fn load_pair(pair: Pair, remaining: u64, learned: [str]) -> Option<Loaded> needs { std.sys.Fs } {
+    let aff = std.sys.Fs.read_regular_bounded(pair.aff,MAX_FILE) ?? return .None
+    let dic = std.sys.Fs.read_regular_bounded(pair.dic,MAX_FILE) ?? return .None
+    let size = aff.len()+dic.len()
+    if size > remaining { return .None }
+    let dict = parse(aff.view_of(),dic.view_of()) ?? return .None
+    for word in learned { dict.add(escape_word(word)) ?? continue }
+    .Some(Loaded { tag:pair.tag.clone(),size,dict })
+}
+
+pub fn Checker.reload(mut c: Checker, catalog: [Pair], chosen: [str], preferred: [str]) needs { std.sys.Fs } {
+    let available: Vec<str> = []
+    for pair in catalog { available.push(pair.tag.clone()) }
+    let active = resolve_languages(available,chosen,preferred)
+    let next: Vec<Loaded> = []
+    let remaining: u64 = 64*1024*1024
+    for i in 0..std.num.min(active.len(),8) {
+        let existing = for j in 0..c.loaded.len() {
+            if normalized(c.loaded[j].tag) == normalized(active[i]) { break j }
+        } else { c.loaded.len() }
+        if existing < c.loaded.len() {
+            let item = c.loaded.remove(existing) ?? continue
+            if item.size <= remaining {
+                remaining -= item.size
+                next.push(move item)
+            }
+            continue
+        }
+        for pair in catalog {
+            if pair.tag != active[i] { continue }
+            if load_pair(pair,remaining,c.learned) is .Some(item) {
+                remaining -= item.size
+                next.push(move item)
+            }
+            break
+        }
+    }
+    c.loaded = move next
+}
+
+pub fn load(chosen: [str]) -> Checker needs { std.sys.Fs, std.sys.Env } {
+    let c = Checker {}
+    c.reload(discover_in(search_dirs()),chosen,preferred())
+    c
+}

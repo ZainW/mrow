@@ -1,0 +1,673 @@
+namespace mrow
+
+priv fn tab_stage(scene: str, movable: bool, extra: str, w: f32, h: f32) -> Stage needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } {
+    let app = stage_app(scene)?
+    app.store.prefs.experimental_tab_reorder = movable
+    let all = app.store.visible_items(app.wall)
+    let third = app.store.at(all[2]).id.clone()
+    if extra == "kept" { app.store.open_tab(third, false, app.wall) }
+    if extra == "preview" { app.store.select(.Some(third), app.wall) }
+    stage_on(move app, w, h)?
+}
+priv fn tab_strip() -> ui.Id { ui.key("root").child("header").child("strip").child("tabs").child("tab-list") }
+priv fn tab_node(id: str) -> ui.Id { kit.tab_id(tab_strip(), mrow.sidebar.hash(id)) }
+priv fn three_tabs(movable: bool) -> Stage needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } { tab_stage("tabs", movable, "kept", 1240.0, 820.0)? }
+priv fn tabs_and_preview(movable: bool) -> Stage needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } { tab_stage("tabs", movable, "preview", 1240.0, 820.0)? }
+
+priv fn tab_box(d: Stage, id: str) -> ui.Rect { d.w.rect_of(tab_node(id)) ?? ui.Rect.new(-1.0, -1.0, 0.0, 0.0) }
+priv fn tab_mid(d: Stage, id: str) -> (f32, f32) { let r = tab_box(d, id); (r.x + r.w / 2.0, r.y + r.h / 2.0) }
+priv fn tabs_of(d: Stage) -> str { std.text.join(d.app.store.tabs, " ") }
+priv fn joined(ids: [str]) -> str {
+    let out = ""
+    for id in ids { out = if out.is_empty() { id.clone() } else { "$out $id" } }
+    out
+}
+priv fn focus_tab(d: Stage, id: str) -> bool { d.w.focused() == tab_node(id) }
+
+priv fn tip_up(d: Stage) -> bool { d.app.tips.target != 0 && !d.app.tips.quiet }
+
+priv fn drag_tab(mut d: Stage, from: str, onto: str) needs { ui.WindowHost } {
+    let at = tab_mid(d, from)
+    let r = tab_box(d, onto)
+    let end = if r.x > at.0 { r.x + r.w - 4.0 } else { r.x + 4.0 }
+    d.quick(.Move { x: at.0, y: at.1 })
+    d.quick(.Down { x: at.0, y: at.1 })
+    d.glide(at, (end, at.1))
+    d.quick(.Up { x: end, y: at.1 })
+    d.wait(500)
+}
+
+priv fn said_of(d: Stage, id: str) -> str {
+    let want = tab_node(id)
+    for e in d.elements() {
+        if !e.path.ends_with("#${want.bits}") { continue }
+        let place = d.place_of(e)
+        return "${e.role}|${e.label}|${e.selected}|${place.0} of ${place.1}"
+    }
+    "nothing"
+}
+
+test "the strip is a tab list that says which tab is open" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for movable in [false, true] {
+            let d = three_tabs(movable)?
+            let tabs = d.app.store.tabs.clone()
+            let .Some(list) = d.node(tab_strip()) else { assert false; return }
+            assert list.role == "tablist" && list.label == "Open tabs"
+            for i in 0..tabs.len() {
+                let .Some(item) = d.app.store.item(tabs[i]) else { assert false; return }
+                assert said_of(d, tabs[i]) == "tab|${item.full_reference()}, ${item.title}|${i == 0}|${i + 1} of ${tabs.len()}"
+                d.focus(tab_node(tabs[i]))
+                assert focus_tab(d, tabs[i])
+            }
+            d.close()
+        }
+    }
+}
+
+test "movable tabs expose their full name once even when the strip overflows" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for scene in ["tabs-reorder", "tabs-reorder-overflow"] {
+            let d = stage_on(stage_app(scene)?, 900.0, 700.0)?
+            defer d.close()
+            let sem = d.w.a11y.curr
+            let (ids, _) = mrow.tabs.shown(d.app)
+            assert !ids.is_empty()
+            for i in 0..ids.len() {
+                let id = ids[i]
+                let item = d.app.store.item(id).get()?
+                let ix = sem.find(tab_node(id)).get()?
+                let n = sem.nodes[ix]
+                assert n.role == .Tab
+                assert n.pos_in_set == i + 1 && n.set_size == ids.len()
+                assert ((n.flags & ui.SELECTED) != 0) == d.app.store.is_selected(id)
+                assert span(sem.bytes, n.label_at, n.label_len) == "${item.full_reference()}, ${item.title}"
+                let label = tab_node(id).child("in").child("label")
+                assert sem.find(label.child("lead")).is_none() && sem.find(label.child("title")).is_none()
+                assert sem.find(label.child("title").child("words")).is_none()
+            }
+        }
+    }
+}
+
+test "Tab crosses the header strip in one stop in either direction" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for movable in [false, true] {
+            let d = tabs_and_preview(movable)?
+            defer d.close()
+            let preview = d.selected()
+            let tabs = d.app.store.tabs.clone()
+            let back = ui.Mods { shift: true }
+            d.focus(in_header("refresh"))
+            d.hit(.Tab)
+            assert focus_tab(d, preview)
+            d.hit(.Left)
+            assert focus_tab(d, tabs[1])
+            d.hit(.Tab)
+            assert d.w.focused() == in_header("search")
+            d.press(.Tab, back)
+            assert focus_tab(d, preview)
+            d.hit(.Home)
+            d.press(.Tab, back)
+            assert d.w.focused() == in_header("refresh")
+            assert d.selected() == preview
+
+            d.app.store.select(.None, d.app.wall)
+            d.settle()
+            d.hit(.Tab)
+            assert focus_tab(d, tabs[0])
+            assert d.selected().is_empty() && !d.node(tab_node(tabs[0])).get()?.selected
+            d.hit(.Tab)
+            assert d.w.focused() == in_header("search")
+        }
+    }
+}
+
+test "closing the focused tab by key leaves the keyboard on its neighbour, then Search after the last tab" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for movable in [false, true] {
+            let d = three_tabs(movable)?
+            defer d.close()
+            let tabs = d.app.store.tabs.clone()
+            d.focus(in_header("refresh"))
+            d.hit(.Tab)
+            assert focus_tab(d, tabs[0])
+            d.hit(.Right)
+            d.hit(.Enter)
+            assert d.selected() == tabs[1] && focus_tab(d, tabs[1])
+            let close = ui.Mods { cmd: true }
+            d.press(.Char('w'), close)
+            assert d.selected() == tabs[2] && focus_tab(d, tabs[2])
+            d.press(.Char('w'), close)
+            assert d.selected() == tabs[0] && focus_tab(d, tabs[0])
+            d.press(.Char('w'), close)
+            assert d.app.store.tabs.is_empty() && d.w.focused() == in_header("search")
+        }
+    }
+}
+
+test "arrowing to an unread tab leaves it unread until Space and Delete does not close it" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for movable in [false, true] {
+            let d = three_tabs(movable)?
+            defer d.close()
+            let tabs = d.app.store.tabs.clone()
+            let _ = d.app.store.last_seen.remove(tabs[1])
+            d.focus(tab_node(tabs[0]))
+            d.hit(.Up)
+            assert focus_tab(d, tabs[2])
+            d.hit(.Down)
+            assert focus_tab(d, tabs[0])
+            d.hit(.Right)
+            d.hit(.Delete)
+            assert tabs_of(d) == joined(tabs) && focus_tab(d, tabs[1])
+            assert d.selected() == tabs[0] && d.app.store.last_seen.lookup(tabs[1]).is_none()
+            let reader = mrow.atspi.scene_tree(MAIN, d.w, true)
+            assert reader.find(tab_strip().bits) is .Some(list) && list.role == .TabList && !list.focusable
+            for i in 0..tabs.len() {
+                let .Some(tab) = reader.find(tab_node(tabs[i]).bits) else { assert false; return }
+                assert tab.role == .Tab && tab.focusable && tab.focused == (i == 1)
+                assert (tab.flags & ui.SELECTED != 0) == (i == 0)
+            }
+            assert reader.nodes.any({ n => n.name == "Close Tab" && n.role == .Button && !n.focusable && n.action == "click" })
+            assert !tip_up(d)
+            d.hit(.Space)
+            assert d.selected() == tabs[1] && d.app.store.last_seen.lookup(tabs[1]).is_some()
+            assert d.node(tab_node(tabs[1])).get()?.selected && !d.node(tab_node(tabs[0])).get()?.selected
+            d.hit(.Home)
+            d.press(.Char('w'), ui.Mods { cmd: true })
+            assert tabs_of(d) == joined([tabs[0].clone(), tabs[2].clone()])
+        }
+    }
+}
+
+test "the arrow keys move among the tabs and return opens the one in focus" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for movable in [false, true] {
+            let d = three_tabs(movable)?
+            let tabs = d.app.store.tabs.clone()
+            d.focus(tab_node(tabs[0]))
+            d.hit(.Right)
+            assert focus_tab(d, tabs[1])
+            assert d.selected() == tabs[0]
+            d.hit(.End)
+            assert focus_tab(d, tabs[2])
+            d.hit(.Home)
+            assert focus_tab(d, tabs[0])
+            d.hit(.Left)
+            assert focus_tab(d, tabs[2])
+            d.hit(.Enter)
+            assert d.selected() == tabs[2]
+            assert tabs_of(d) == joined(tabs)
+            d.close()
+        }
+    }
+}
+
+test "a press on a tab keeps the keyboard off it" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for movable in [false, true] {
+            let d = three_tabs(movable)?
+            let tabs = d.app.store.tabs.clone()
+            let at = tab_mid(d, tabs[1])
+            d.quick(.Down { x: at.0, y: at.1 })
+            d.send(.Up { x: at.0, y: at.1 })
+            assert d.selected() == tabs[1]
+            assert d.w.focused().is_none()
+            d.focus(mrow.sidebar.filter_id())
+            let other = tab_mid(d, tabs[2])
+            d.click(other.0, other.1)
+            assert d.selected() == tabs[2] && d.w.focused() == mrow.sidebar.filter_id()
+            d.close()
+        }
+    }
+}
+
+test "a middle click closes a tab without showing it" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for movable in [false, true] {
+            let d = three_tabs(movable)?
+            let tabs = d.app.store.tabs.clone()
+            let at = tab_mid(d, tabs[1])
+            d.button(at.0, at.1, .Middle)
+            assert tabs_of(d) == joined([tabs[0].clone(), tabs[2].clone()])
+            assert d.selected() == tabs[0]
+            let last = tab_mid(d, tabs[2])
+            d.button(last.0, last.1, .Right)
+            assert d.app.popup.is_some() && d.app.store.tabs.len() == 2 && d.selected() == tabs[0]
+            d.close()
+        }
+    }
+}
+
+test "the close button takes the glyph's place and closes its tab" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for movable in [false, true] {
+            let d = three_tabs(movable)?
+            let tabs = d.app.store.tabs.clone()
+            let tab = tab_box(d, tabs[1])
+            let found: Option<ui.Rect> = .None
+            for e in d.under(tab_node(tabs[1])) {
+                if e.role == "button" && e.label == "Close Tab" { found = .Some(at_of(e)) }
+            }
+            let .Some(close) = found else { assert false; return }
+            assert close == ui.Rect.new(tab.x + 6.0, tab.y + 6.0, 16.0, 16.0)
+            d.click(close.x + 8.0, close.y + 8.0)
+            assert tabs_of(d) == joined([tabs[0].clone(), tabs[2].clone()])
+            assert d.selected() == tabs[0]
+            d.close()
+        }
+    }
+}
+
+test "a double click keeps the preview in a tab" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for movable in [false, true] {
+            let d = tabs_and_preview(movable)?
+            let preview = d.selected()
+            assert !d.app.store.tabs.contains(preview)
+            let at = tab_mid(d, preview)
+            for _ in 0u64..2 {
+                d.quick(.Down { x: at.0, y: at.1 })
+                d.quick(.Up { x: at.0, y: at.1 })
+            }
+            d.settle()
+            assert d.app.store.tabs.len() == 3 && d.app.store.tabs[2] == preview
+            assert d.selected() == preview
+            d.close()
+        }
+    }
+}
+
+test "more tabs than fit scroll and the open one comes into view" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for movable in [false, true] {
+            let d = tab_stage("tabs-overflow", movable, "", 900.0, 700.0)?
+            let tabs = d.app.store.tabs.clone()
+            assert tabs.len() > 6
+            let .Some(strip) = d.w.rect_of(tab_strip()) else { assert false; return }
+            let .Some(search) = d.named("button", "Search") else { assert false; return }
+            assert strip.x + strip.w <= at_of(search).x
+            for id in tabs { assert std.f32.abs(tab_box(d, id).w - 88.0) < 0.5 }
+            let last = tabs[tabs.len() - 1].clone()
+            let start = tab_box(d, last)
+            assert start.x > strip.x + strip.w
+            d.send(.Wheel { x: strip.x + 20.0, y: strip.y + 14.0, dx: 100.0, dy: 0.0 })
+            assert tab_box(d, last).x == start.x - 100.0
+            d.app.store.select(.Some(last.clone()), d.app.wall)
+            d.settle()
+            assert d.w.a11y.curr.find(tab_node(tabs[0])).is_some()
+            let r = tab_box(d, last)
+            assert r.x >= strip.x - 0.5 && r.x + r.w <= strip.x + strip.w + 0.5
+            d.close()
+        }
+    }
+}
+
+test "the keyboard reveals clipped tabs without opening them" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for movable in [false, true] {
+            let d = tab_stage("tabs-overflow", movable, "", 900.0, 700.0)?
+            defer d.close()
+            let tabs = d.app.store.tabs.clone()
+            let strip = d.w.rect_of(tab_strip()).get()?
+            let open = d.selected()
+            d.focus(in_header("refresh"))
+            d.hit(.Tab)
+            assert focus_tab(d, open)
+            for (key, i) in [(ui.KeyIn.End, tabs.len() - 1), (.Home, 0u64), (.Left, tabs.len() - 1), (.Right, 0u64)] {
+                d.hit(key)
+                assert focus_tab(d, tabs[i]) && d.selected() == open
+                let r = tab_box(d, tabs[i])
+                assert r.x >= strip.x - 0.5 && r.x + r.w <= strip.x + strip.w + 0.5
+            }
+            d.hit(.End)
+            d.hit(.Tab)
+            assert d.w.focused() == in_header("search")
+            d.press(.Tab, ui.Mods { shift: true })
+            assert focus_tab(d, open) && tab_box(d, open).x >= strip.x - 0.5
+        }
+    }
+}
+
+test "tabs that fit are squeezed before anything scrolls" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = three_tabs(false)?
+        let tabs = d.app.store.tabs.clone()
+        let .Some(strip) = d.w.rect_of(tab_strip()) else { assert false; return }
+        let .Some(search) = d.named("button", "Search") else { assert false; return }
+        let last = tab_box(d, tabs[2])
+        assert strip.x + strip.w <= at_of(search).x - 12.0 && last.x + last.w <= strip.x + strip.w + 0.5
+        assert last.w > 88.0
+        d.quick(.Wheel { x: strip.x + 20.0, y: strip.y + 14.0, dx: 60.0, dy: 0.0 })
+        d.settle()
+        assert tab_box(d, tabs[2]) == last && d.app.tab_drag.strip.scroll == 0.0
+        d.close()
+    }
+}
+
+test "with the experiment off no drag or key moves a tab" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = tab_stage("tabs", false, "", 1240.0, 820.0)?
+        let tabs = d.app.store.tabs.clone()
+        let before = tab_box(d, tabs[0])
+        let at = tab_mid(d, tabs[0])
+        d.quick(.Down { x: at.0, y: at.1 })
+        d.glide(at, (at.0 + 200.0, at.1))
+        assert d.app.tab_drag.strip.held.is_none() && tab_box(d, tabs[0]) == before
+        d.send(.Up { x: at.0 + 200.0, y: at.1 })
+        assert tabs_of(d) == joined(tabs)
+        d.focus(tab_node(tabs[0]))
+        d.press(.Right, ui.Mods { opt: true })
+        assert tabs_of(d) == joined(tabs)
+        let .Some(strip) = d.w.rect_of(tab_strip()) else { assert false; return }
+        let last = tab_box(d, tabs[1])
+        let .Some(search) = d.named("button", "Search") else { assert false; return }
+        assert strip.x + strip.w == last.x + last.w && strip.x + strip.w + 40.0 < at_of(search).x
+        d.close()
+    }
+}
+
+test "with the experiment on a drag moves a tab" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = three_tabs(true)?
+        let tabs = d.app.store.tabs.clone()
+        drag_tab(mut d, tabs[0], tabs[1])
+        assert tabs_of(d) == joined([tabs[1].clone(), tabs[0].clone(), tabs[2].clone()])
+        assert d.selected() == tabs[0] && d.app.tab_drag.strip.held.is_none() && d.app.tabs_settle_until == 0
+        let a = tab_box(d, tabs[1])
+        let b = tab_box(d, tabs[0])
+        let c = tab_box(d, tabs[2])
+        assert a.x == 300.0 && std.f32.abs(b.x - a.x - a.w - 3.0) < 0.1 && std.f32.abs(c.x - b.x - b.w - 3.0) < 0.1
+        drag_tab(mut d, tabs[0], tabs[1])
+        assert tabs_of(d) == joined(tabs)
+        d.close()
+    }
+}
+
+test "with the experiment on option and an arrow move the focused tab" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = three_tabs(true)?
+        let tabs = d.app.store.tabs.clone()
+        d.focus(tab_node(tabs[0]))
+        d.press(.Right, ui.Mods { opt: true })
+        assert tabs_of(d) == joined([tabs[1].clone(), tabs[0].clone(), tabs[2].clone()])
+        assert focus_tab(d, tabs[0])
+        d.press(.Left, ui.Mods { opt: true })
+        assert tabs_of(d) == joined(tabs)
+        d.press(.Left, ui.Mods { opt: true })
+        assert tabs_of(d) == joined(tabs) && focus_tab(d, tabs[0])
+        d.hit(.Right)
+        d.press(.Right, ui.Mods { opt: true })
+        assert focus_tab(d, tabs[1]) && d.selected() == tabs[0]
+        assert tabs_of(d) == joined([tabs[0].clone(), tabs[2].clone(), tabs[1].clone()])
+        d.hit(.Tab)
+        assert d.w.focused() == in_header("search")
+        d.close()
+    }
+}
+
+test "no tab moves past the preview" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = tabs_and_preview(true)?
+        let tabs = d.app.store.tabs.clone()
+        let preview = d.selected()
+        d.focus(tab_node(tabs[1]))
+        d.press(.Right, ui.Mods { opt: true })
+        assert tabs_of(d) == joined(tabs)
+        d.focus(tab_node(preview))
+        d.press(.Left, ui.Mods { opt: true })
+        assert tabs_of(d) == joined(tabs)
+        drag_tab(mut d, preview, tabs[0])
+        assert tabs_of(d) == joined(tabs) && d.selected() == preview
+        let last = tab_box(d, preview).x
+        for id in tabs { assert tab_box(d, id).x < last }
+        d.close()
+    }
+}
+
+priv fn dot_of(d: Stage, id: str) -> (f32, f32) {
+    let tab = tab_box(d, id)
+    for e in d.under(tab_node(id)) {
+        if e.rect[2] == 5.0 && e.rect[3] == 5.0 { let r = at_of(e); return (tab.x + tab.w - r.x - r.w, r.y - tab.y) }
+    }
+    (-1.0, -1.0)
+}
+
+test "rune s strip draws a tab as the drawn row does" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let a = tab_stage("tabs", false, "", 1240.0, 820.0)?
+        let b = tab_stage("tabs", true, "", 1240.0, 820.0)?
+        let tabs = a.app.store.tabs.clone()
+        for id in tabs {
+            let one = tab_box(a, id)
+            let two = tab_box(b, id)
+            assert one.h == two.h && std.f32.abs(one.w - two.w) <= 12.0
+        }
+        assert tab_box(a, tabs[0]).x == tab_box(b, tabs[0]).x
+        assert dot_of(a, tabs[1]) == (10.0, 11.5) && dot_of(b, tabs[1]) == (10.0, 11.5)
+        a.close()
+        b.close()
+    }
+}
+
+test "a moved tab is saved in its new place" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let app = stage_app("tabs")?
+        let all = app.store.visible_items(app.wall)
+        let third = app.store.at(all[2]).id.clone()
+        app.store.open_tab(third, false, app.wall)
+        let tabs = app.store.tabs.clone()
+        app.store.offline = false
+        app.store.move_tab(tabs[0], 2)
+        assert joined(app.store.tabs) == joined([tabs[1].clone(), tabs[2].clone(), tabs[0].clone()])
+        assert joined(app.store.prefs.tabs) == joined(app.store.tabs)
+
+        app.store.tabs = [tabs[1].clone(), "not-loaded", tabs[2].clone(), tabs[0].clone()]
+        app.store.move_tab(tabs[0], 0)
+        assert joined(app.store.tabs) == joined([tabs[0].clone(), "not-loaded", tabs[1].clone(), tabs[2].clone()])
+        assert joined(app.store.prefs.tabs) == joined(app.store.tabs)
+
+        app.store.move_tab(tabs[0], 99)
+        assert joined(app.store.tabs) == joined([tabs[1].clone(), "not-loaded", tabs[2].clone(), tabs[0].clone()])
+        let before = joined(app.store.tabs)
+        app.store.move_tab("nobody", 0)
+        app.store.move_tab("not-loaded", 0)
+        assert joined(app.store.tabs) == before
+        app.store.offline = true
+    }
+}
+
+test "moving tabs is off in settings that never heard of it" {
+    let p = data.Prefs.decode("{\"hostname\":\"gitlab.example.com\",\"tabs\":[\"a\",\"b\"]}")?
+    assert !p.experimental_tab_reorder && joined(p.tabs) == "a b"
+}
+
+test "a tab follows the pointer and the ones it passes step aside" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = three_tabs(true)?
+        let tabs = d.app.store.tabs.clone()
+        let one = tab_box(d, tabs[0])
+        let two = tab_box(d, tabs[1])
+        let three = tab_box(d, tabs[2])
+        let at = tab_mid(d, tabs[0])
+        d.quick(.Down { x: at.0, y: at.1 })
+        d.quick(.Move { x: at.0 + 3.0, y: at.1 })
+        d.settle()
+        assert !d.app.tab_drag.strip.dragging() && tab_box(d, tabs[0]) == one
+        d.glide((at.0 + 3.0, at.1), (at.0 + 60.0, at.1))
+        d.wait(500)
+        assert d.app.tab_drag.strip.dragging() && std.f32.abs(tab_box(d, tabs[0]).x - one.x - 60.0) < 0.1 && tab_box(d, tabs[1]) == two
+        d.glide((at.0 + 60.0, at.1), (at.0 + 140.0, at.1))
+        d.wait(500)
+        assert std.f32.abs(tab_box(d, tabs[1]).x - one.x) < 0.1 && tab_box(d, tabs[2]) == three
+        d.glide((at.0 + 140.0, at.1), (at.0 - 200.0, at.1))
+        d.wait(500)
+        assert tab_box(d, tabs[0]) == one && tab_box(d, tabs[1]) == two
+        d.glide((at.0 - 200.0, at.1), (at.0 + 900.0, at.1))
+        d.wait(500)
+        let end = tab_box(d, tabs[0])
+        assert std.f32.abs(end.x + end.w - three.x - three.w) < 0.1
+        d.glide((at.0 + 900.0, at.1), (at.0 + 140.0, at.1))
+        d.glide((at.0 + 140.0, at.1), at)
+        d.wait(500)
+        assert tab_box(d, tabs[1]) == two && tabs_of(d) == joined(tabs)
+        d.send(.Up { x: at.0, y: at.1 })
+        assert tabs_of(d) == joined(tabs) && tab_box(d, tabs[0]) == one
+        d.close()
+    }
+}
+
+test "escape or a lost release puts a dragged tab back" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for escaped in [true, false] {
+            let d = three_tabs(true)?
+            let tabs = d.app.store.tabs.clone()
+            let one = tab_box(d, tabs[0])
+            let at = tab_mid(d, tabs[0])
+            d.quick(.Down { x: at.0, y: at.1 })
+            d.glide(at, (at.0 + 220.0, at.1))
+            assert d.app.tab_drag.strip.dragging()
+            if escaped { d.hit(.Escape) } else { d.send(.Cancel) }
+            assert !d.app.tab_drag.strip.dragging()
+            d.glide((at.0 + 220.0, at.1), (at.0 + 300.0, at.1))
+            d.quick(.Up { x: at.0 + 300.0, y: at.1 })
+            d.wait(500)
+            assert tabs_of(d) == joined(tabs) && tab_box(d, tabs[0]) == one && d.app.tab_drag.strip.held.is_none()
+            drag_tab(mut d, tabs[0], tabs[1])
+            assert tabs_of(d) == joined([tabs[1].clone(), tabs[0].clone(), tabs[2].clone()])
+            d.close()
+        }
+    }
+}
+
+test "a tab closed while it's dragged lets the drag go" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = three_tabs(true)?
+        let tabs = d.app.store.tabs.clone()
+        let at = tab_mid(d, tabs[0])
+        d.quick(.Down { x: at.0, y: at.1 })
+        d.glide(at, (at.0 + 220.0, at.1))
+        d.app.store.close_tab(tabs[0], d.app.wall)
+        d.settle()
+        assert d.app.tab_drag.strip.held.is_none()
+        d.send(.Up { x: at.0 + 220.0, y: at.1 })
+        assert tabs_of(d) == joined([tabs[1].clone(), tabs[2].clone()])
+        d.close()
+    }
+}
+
+test "a tab held at the strip's end scrolls it and lands where it's let go" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = tab_stage("tabs-overflow", true, "", 900.0, 700.0)?
+        let tabs = d.app.store.tabs.clone()
+        let .Some(strip) = d.w.rect_of(tab_strip()) else { assert false; return }
+        let at = tab_mid(d, tabs[0])
+        let end = strip.x + strip.w - 1.0
+        d.quick(.Down { x: at.0, y: at.1 })
+        d.glide(at, (end, at.1))
+        let early = d.app.tab_drag.strip.scroll
+        d.wait(500)
+        let later = d.app.tab_drag.strip.scroll
+        assert early > 0.0 || later > 0.0
+        assert later > early + 60.0
+        d.wait(8000)
+        assert d.app.tab_drag.strip.scroll == 1726.0 - strip.w
+        d.quick(.Up { x: end, y: at.1 })
+        d.wait(500)
+        assert d.app.store.tabs[d.app.store.tabs.len() - 1] == tabs[0]
+        let rest = d.app.tab_drag.strip.scroll
+        d.wait(300)
+        assert d.app.tab_drag.strip.scroll == rest
+        d.close()
+    }
+}
+
+test "the wheel scrolls the tabs no further than their ends" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for movable in [false, true] {
+            let d = tab_stage("tabs-overflow", movable, "", 900.0, 700.0)?
+            let .Some(strip) = d.w.rect_of(tab_strip()) else { assert false; return }
+            let x = strip.x + 100.0
+            let y = strip.y + 14.0
+            let before = d.app.tab_drag.strip.scroll
+            d.quick(.Wheel { x, y, dx: 0.0, dy: 50.0 })
+            d.settle()
+            assert d.app.tab_drag.strip.scroll == before + 50.0
+            d.quick(.Wheel { x, y, dx: 9000.0, dy: 0.0 })
+            d.settle()
+            assert d.app.tab_drag.strip.scroll == 1726.0 - strip.w
+            d.quick(.Wheel { x, y, dx: -9000.0, dy: 0.0 })
+            d.settle()
+            assert d.app.tab_drag.strip.scroll == 0.0
+            d.close()
+        }
+    }
+}
+
+test "a tab's tip is the pointer's and says how to keep a preview" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for movable in [false, true] {
+            let d = tabs_and_preview(movable)?
+            let tabs = d.app.store.tabs.clone()
+            let preview = d.selected()
+            d.focus(tab_node(tabs[0]))
+            d.hit(.Right)
+            d.wait(1000)
+            assert !tip_up(d)
+            let at = tab_mid(d, tabs[0])
+            d.move_to(at.0, at.1)
+            d.wait(1000)
+            d.glide(at, (at.0 + 20.0, at.1))
+            assert tip_up(d)
+            let full = if d.app.store.item(tabs[0]) is .Some(item) { item.full_reference() } else { "" }
+            assert tip_up(d) && d.app.tips.text == full && d.app.tips.more.is_empty()
+            let on = tab_mid(d, preview)
+            d.move_to(on.0, on.1)
+            d.wait(1000)
+            assert d.app.tips.more[0].0 == "Double-click to keep it open" && joined(d.app.tips.more[0].1) == here("Ctrl T", "⌘ T")
+            assert d.node(tab_node(preview)).get()?.description.contains(here("Double-click to keep it open Ctrl+T", "Double-click to keep it open ⌘T"))
+            let r = tab_box(d, tabs[0])
+            d.move_to(r.x + 14.0, r.y + 14.0)
+            d.wait(1000)
+            assert d.app.tips.text == "Close Tab" && joined(d.app.tips.keys) == here("Ctrl W", "⌘ W")
+            d.move_to(at.0, at.1)
+            d.wait(1000)
+            assert d.app.tips.text == full
+            d.quick(.Down { x: at.0, y: at.1 })
+            d.quick(.Up { x: at.0, y: at.1 })
+            assert !tip_up(d)
+            d.move_to(700.0, 500.0)
+            d.wait(400)
+            assert !tip_up(d)
+            d.close()
+        }
+    }
+}
+
+test "the arrow keys switch the parts of a request" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("to-review")?
+        let id = d.selected()
+        let .Some(list) = d.node(mrow.detail.tabs_id()) else { assert false; return }
+        assert list.role == "tablist"
+        for i in 0..3u64 {
+            let .Some(tab) = d.node(mrow.detail.tab_id(mrow.detail.TABS[i])) else { assert false; return }
+            assert tab.role == "tab" && tab.selected == (i == 0) && d.place_of(tab) == (i + 1, 3)
+        }
+        let steps: Vec<(ui.KeyIn, mrow.detail.Tab)> = [
+            (.Right, .Changes), (.End, .Conversation), (.Right, .Overview), (.Left, .Conversation), (.Home, .Overview),
+        ]
+        d.focus(mrow.detail.tab_id(.Overview))
+        for (key, lands) in steps {
+            d.hit(key)
+            assert d.app.tab(id) == lands && d.w.focused() == mrow.detail.tab_id(lands)
+        }
+        let r = d.w.rect_of(mrow.detail.tab_id(.Changes)) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        d.click(r.x + r.w / 2.0, r.y + r.h / 2.0)
+        assert d.app.tab(id) == .Changes
+        run_command(mut d, .GoConversation)
+        assert d.app.tab(id) == .Conversation
+        d.close()
+    }
+}

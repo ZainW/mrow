@@ -1,0 +1,11 @@
+namespace mrow.detail.files
+
+test "a match is marked in the part of the path a row shows" {
+    let path = "src/ledger/entry.rs"
+    let folder: u64 = 11
+    assert marked(path, 0, "ledger") == [(4, 10)]
+    assert marked(path, folder, "ledger").is_empty()
+    assert marked(path, folder, "ENTRY") == [(0, 5)]
+    assert marked(path, folder, "ger/en") == [(0, 2)]
+    assert matching(mrow.fixtures.filter_files(["src/Export.rs", "docs/notes.md"]), Narrowing { words: "export", closed: [] }) == [true, false]
+}

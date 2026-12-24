@@ -1,0 +1,62 @@
+namespace mrow
+
+priv fn wants_paste(mut d: Stage) -> bool {
+    let any = false
+    for e in move std.mem.take(mut d.app.pending) { if e is .PastePrimary(MAIN) { any = true } }
+    any
+}
+
+priv fn kept_words(mut d: Stage) -> str {
+    if std.mem.replace(mut d.app.selected, .None) is .Some((MAIN, text)) { text } else { "" }
+}
+
+test "a middle press in the sidebar's filter puts the caret there, and what is on the primary selection goes in at it" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("to-review")?
+        defer d.close()
+        let filter = mrow.sidebar.filter_id()
+        let .Some(field) = d.w.rect_of(filter) else { assert false; return }
+        let y = field.y + field.h / 2.0
+        d.click(field.x + 4.0, y)
+        d.typed("ledger")
+        assert d.app.store.filter == "ledger" && d.w.take_primary_paste().is_none()
+        d.hit(.Down)
+        assert d.w.focused() != filter
+        d.button(field.x + 0.5, y, .Middle)
+        assert d.w.focused() == filter && d.w.take_primary_paste() == filter
+        d.w.clipboard = "copied"
+        pastes_primary(mut d.w, mut d.app, MAIN, "old ")
+        d.settle()
+        assert d.app.store.filter == "old ledger" && d.w.clipboard == "copied"
+        d.hit(.Down)
+        pastes_primary(mut d.w, mut d.app, MAIN, "stray")
+        d.settle()
+        assert d.app.store.filter == "old ledger" && d.w.clipboard == "copied"
+    }
+}
+
+test "a middle press in the Ask box asks for the primary selection, and words selected there are kept for it" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("ask")?
+        defer d.close()
+        let ask = ui.key("root").child("panes").child("ask-slot").child("ask-column").child("ask")
+        let .Some(field) = d.w.rect_of(ask.child("dock").child("ask-composer").child("ask-field")) else { assert false; return }
+        d.click(field.x + 4.0, field.y + 3.0)
+        d.typed("two")
+        assert d.app.chat_view.editor.text == "two" && d.app.chat_view.editor.caret == 3
+        assert kept_words(mut d).is_empty() && !wants_paste(mut d)
+        let .Some(box) = d.w.rect_of(ask.child("dock").child("ask-composer").child("ask-field").child("ask-composer-input")) else { assert false; return }
+        d.button(box.x + 1.0, box.y + box.h / 2.0, .Middle)
+        assert d.app.chat_view.editor.caret == 0 && wants_paste(mut d)
+        d.w.clipboard = "copied"
+        pastes_primary(mut d.w, mut d.app, MAIN, "one ")
+        d.settle()
+        assert d.app.chat_view.editor.text == "one two" && d.w.clipboard == "copied"
+        d.press(.Left, ui.Mods { shift: true })
+        assert kept_words(mut d) == " "
+        d.press(.Left, ui.Mods { shift: true })
+        assert kept_words(mut d) == "e "
+        d.hit(.Left)
+        assert kept_words(mut d).is_empty() && !wants_paste(mut d)
+    }
+}

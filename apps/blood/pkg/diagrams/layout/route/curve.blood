@@ -1,0 +1,98 @@
+namespace diagrams
+
+priv fn route_controls(a: Point, b: Point, m0: f32, m1: f32) -> Option<(Point,Point,u64)> {
+    let dy = b.y - a.y
+    let (c1,c2) = if m0 == 0.0 && m1 == 0.0 {
+        if (b.x - a.x).abs() < 0.25 { return .None }
+        (pt(a.x,a.y + dy * 0.5), pt(b.x,b.y - dy * 0.5))
+    } else {
+        (pt(a.x + m0 * dy / 3.0,a.y + dy / 3.0), pt(b.x - m1 * dy / 3.0,b.y - dy / 3.0))
+    }
+    let len = dist(a,c1) + dist(c1,c2) + dist(c2,b)
+    .Some((c1,c2,(len / 3.0).ceil().clamp(8.0,96.0).to_u64()))
+}
+
+priv fn route_segment_ok(a: Point, b: Point, ok: Point -> bool) -> bool {
+    let steps = (dist(a,b) / 3.0).ceil().max(1.0).to_u64()
+    for k in 0..steps {
+        if !ok(lerp(a,b,k.to_f32() / steps.to_f32())) { return false }
+    }
+    true
+}
+
+priv fn samples_ok(a: Point, b: Point, m0: f32, m1: f32, ok: Point -> bool) -> bool {
+    let .Some((c1,c2,steps)) = route_controls(a,b,m0,m1) else {
+        return route_segment_ok(a,b,ok) && ok(b)
+    }
+    let prev = a
+    for s in 1..=steps {
+        let cur = bezier(a,c1,c2,b,s.to_f32() / steps.to_f32())
+        if !route_segment_ok(prev,cur,ok) { return false }
+        prev = cur
+    }
+    ok(b)
+}
+
+priv fn route_slope(a: Point, b: Point) -> (f32,f32) {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    (dy, if dx.abs() < 0.25 || dy.abs() < 0.0001 { 0.0 } else { dx / dy })
+}
+
+priv fn anchor_slopes(anchors: [Point]) -> Vec<f32> {
+    let n = anchors.len()
+    let slopes: Vec<f32> = Vec.filled(n, 0.0)
+    if n < 3 { return slopes }
+    for k in 1..n-1 {
+        let (dy0,d0) = route_slope(anchors[k - 1],anchors[k])
+        let (dy1,d1) = route_slope(anchors[k],anchors[k + 1])
+        if dy0 * dy1 > 0.0 && d0 * d1 > 0.0 {
+            let h0 = dy0.abs()
+            let h1 = dy1.abs()
+            let w1 = 2.0 * h1 + h0
+            let w2 = h1 + 2.0 * h0
+            slopes[k] = (w1 + w2) / (w1 / d0 + w2 / d1)
+        }
+    }
+    slopes
+}
+
+priv fn curve_with_slopes(anchors: [Point], slopes: [f32]) -> Vec<Point> {
+    let out: Vec<Point> = [anchors[0]]
+    for k in 1..anchors.len() {
+        let a = anchors[k - 1]
+        let b = anchors[k]
+        if route_controls(a,b,slopes[k - 1],slopes[k]) is .Some((c1,c2,steps)) {
+            for s in 1..=steps {
+                out.push(bezier(a,c1,c2,b,s.to_f32() / steps.to_f32()))
+            }
+        } else {
+            out.push(b)
+        }
+    }
+    out
+}
+
+priv fn route_along(pts: [Point], y: f32) -> Option<f32> {
+    for k in 1..pts.len() {
+        let a = pts[k - 1]
+        let b = pts[k]
+        if (a.y - y) * (b.y - y) > 0.0 || (a.y - b.y).abs() < 0.00001 { continue }
+        return .Some(a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y))
+    }
+    .None
+}
+
+priv fn straddles(r: Rect, c: Rect) -> bool {
+    let overlaps = r.x0 < c.x1 && r.x1 > c.x0 && r.y0 < c.y1 && r.y1 > c.y0
+    let within = r.x0 >= c.x0 && r.x1 <= c.x1 && r.y0 >= c.y0 && r.y1 <= c.y1
+    overlaps && !within
+}
+
+priv fn seg_dist(p: Point, a: Point, b: Point) -> f32 {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let l = dx * dx + dy * dy
+    let t: f32 = if l < 0.000001 { 0.0 } else { (((p.x - a.x) * dx + (p.y - a.y) * dy) / l).clamp(0.0,1.0) }
+    dist(p,pt(a.x + dx * t,a.y + dy * t))
+}

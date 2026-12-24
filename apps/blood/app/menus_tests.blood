@@ -1,0 +1,597 @@
+namespace mrow
+
+test "a panel grows from the corner at its control" {
+    assert kit.origin(.Below, .End) == (1.0, 0.0)
+    assert kit.origin(.Below, .Start) == (0.0, 0.0)
+    assert kit.origin(.Above, .Center) == (0.5, 1.0)
+    assert kit.origin(.Right, .Start) == (0.0, 0.0)
+}
+
+priv fn presented(t: Trial, id: ui.Id) -> (ui.Rect, f32) {
+    let .Some(i) = t.w.slab.shown.find(id) else { assert false; return (ui.Rect.zero(), 0.0) }
+    (t.w.slab.shown.presented[i], t.w.slab.shown.alpha[i])
+}
+
+test "sheets and panels move as they did" {
+    let root = ui.key("root")
+    let s = trial("to-review", 1240.0, 820.0)?
+    defer s.w.close()
+    s.w.prefer(.Full)
+    play(mut s.w, mut s.app, MAIN, .Menu("settings"))?
+    s.turns(3)
+    let layer = root.child("settings").child("mid")
+    let scrim = root.child("settings").child("scrim")
+    let early = presented(s, layer).0.w
+    let fading = presented(s, scrim).1
+    assert fading > 0.0 && fading < 1.0
+    s.turns(30)
+    let full = presented(s, layer).0.w
+    assert full == 1240.0
+    assert early >= 0.96 * full && early < full
+    assert presented(s, scrim).1 > 0.99
+
+    let p = trial("discussion", 1240.0, 820.0)?
+    defer p.w.close()
+    p.w.prefer(.Full)
+    play(mut p.w, mut p.app, MAIN, .Menu("review"))?
+    p.turns(3)
+    let panel = root.child("review-panel").child("at").child("panel")
+    let r = presented(p, panel).0
+    p.turns(30)
+    let rest = presented(p, panel).0
+    assert r.w >= 0.96 * rest.w && r.w < rest.w
+    assert (r.right() - rest.right()).abs() < 0.01 && (r.y - rest.y).abs() < 0.01
+
+    let b = trial("to-review", 1240.0, 820.0)?
+    defer b.w.close()
+    b.w.prefer(.Full)
+    play(mut b.w, mut b.app, MAIN, .Menu("inbox"))?
+    b.turns(1)
+    let inbox = root.child("inbox").child("at").child("panel")
+    let first = presented(b, inbox)
+    b.turns(30)
+    assert presented(b, inbox) == first
+    assert first.1 == 1.0
+}
+
+priv fn mine_menu(s: App, mut v: ui.View<Msg>) {
+    let .Some(item) = s.store.selected() else { return }
+    let layout = mrow.layout.frame(s, MAIN, v.vp().w)
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let p = kit.Pal.new(s.dark)
+        mrow.manage.more_button(item, mut v, mrow.detail.At {
+            window: MAIN, p, tab: .Overview, room: .Wide,
+            card: layout.card_width, width: layout.card_width, wash: kit.over(p.hover, p.well) })
+        mrow.menus.view(s, layout, mut v)
+    }
+}
+
+test "a menu goes when the review under it changes" {
+    let s = App {}
+    let _ = mrow.scenes.prepare(mut s, "mine")?
+    let w = ui.Scene.open<Msg>(512, 1240.0, 820.0)
+    defer w.close()
+    let ids = queue_ids(s)
+    let .Some(other) = ids.find_index({ id => !s.store.is_selected(id) }) else { assert false; return }
+    for i in 0..2u64 {
+        let _ = poll(mut s, i)
+        w.invalidate()
+        let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, mine_menu)
+        assert s.popup.is_none() && !drawn_key(w, "menu")
+        let (x, y) = position(w, "manage-more", 0.0, 0.0)?
+        for ev in [ui.Input.Down { x, y }, ui.Input.Up { x, y }] {
+            w.input_with(mut s, ev, mine_menu) { app, move m, move cmds =>
+                update(mut app, move m, mut cmds)
+                move cmds
+            }
+        }
+        let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, mine_menu)
+        assert s.popup.is_some() && drawn_key(w, "menu")
+        if i == 0 { s.store.select(.Some(ids[other].clone()), s.wall) }
+    }
+}
+
+priv fn overlays(s: App) -> Vec<bool> {
+    [s.settings_open, s.whats_new.is_some(), s.insights.is_some(), s.inbox_open, s.review_panel.is_some(), s.reviewer_picker.is_some()]
+}
+
+priv const LAYERS: [(str, str); 6] = [
+    ("settings", "settings"), ("whats-new", "whats-new"), ("insights", "insights"),
+    ("inbox", "inbox"), ("submit-review", "review-panel"), ("reviewers", "reviewer-picker")
+]
+
+test "escape closes every overlay" {
+    for i in 0..LAYERS.len() {
+        let (name, key) = LAYERS[i]
+        let t = trial(name, 1240.0, 820.0)?
+        defer t.w.close()
+        let layer = ui.key("root").child(key)
+        assert overlays(t.app)[i] && t.w.rect_of(layer).is_some()
+        t.key(.Escape)
+        assert !overlays(t.app).any({ open => open }) && t.w.rect_of(layer).is_none()
+    }
+}
+
+test "a press or a scroll outside an overlay stops at it" {
+    for i in 0..LAYERS.len() {
+        let t = trial(LAYERS[i].0, 1240.0, 820.0)?
+        defer t.w.close()
+        let id = t.app.store.selected_id.clone().get()?
+        let ids = queue_ids(t.app)
+        let other = ids.find_index({ k => k != id }).get()?
+        let r = t.w.rect_of(mrow.sidebar.row_id(t.app, ids[other])).get()?
+        let tab = t.app.tab(id)
+        let before = t.app.pages.scroll(id, tab).get()?.y()
+        input(mut t.w, mut t.app, MAIN, .Wheel { x: 1200.0, y: 780.0, dy: 240.0 })
+        t.settle()
+        assert t.app.pages.scroll(id, tab).get()?.y() == before && overlays(t.app)[i]
+        t.press_at(r.x + r.w * 0.5, r.y + r.h * 0.5)
+        assert !overlays(t.app).any({ open => open }) && t.app.store.is_selected(id)
+    }
+}
+
+test "a held comment in the review panel opens its line and keeps the summary" {
+    let t = trial("review-outbox", 1240.0, 820.0)?
+    defer t.w.close()
+    let id = t.app.store.selected_id.clone().get()?
+    assert t.shows("review-panel") && t.shows("outbox-21")
+    t.app.detail_tabs.insert(id.clone(), .Conversation)
+    t.w.invalidate()
+    t.settle()
+    t.press("outbox-21")
+    assert t.app.review_panel.is_none() && !t.shows("review-panel")
+    assert t.app.tab(id) == .Changes && t.app.draft_text(.Summary(id.clone())).contains("Nice work overall")
+}
+
+test "a panel doesnt outlive the request it hangs from" {
+    let t = trial("submit-review", 1240.0, 820.0)?
+    defer t.w.close()
+    let id = t.app.store.selected_id.clone().get()?
+    assert t.shows("review-panel")
+    play(mut t.w, mut t.app, MAIN, .Menu("next"))?
+    t.settle()
+    let second = t.app.store.selected_id.clone().get()?
+    assert second != id && !t.shows("review-panel")
+    t.app.confirm_delete = .Some((second, "t1", 7))
+    t.key(.Escape)
+    assert t.app.confirm_delete.is_none() && t.app.review_panel.is_none()
+    play(mut t.w, mut t.app, MAIN, .Menu("previous"))?
+    t.settle()
+    assert t.app.store.is_selected(id) && !t.shows("review-panel")
+    let m = trial("reviewers", 1240.0, 820.0)?
+    defer m.w.close()
+    let mine = m.app.store.selected_id.clone().get()?
+    assert m.shows("reviewer-picker")
+    m.app.reviewer_removing = .Some("maya")
+    for a in mut m.app.store.accounts {
+        for item in mut a.mine { if item.id == mine { item.state = "merged" } }
+    }
+    m.settle()
+    assert !m.shows("reviewer-picker")
+    m.app.confirm = .Some((mine, .Close))
+    m.key(.Escape)
+    assert m.app.confirm.is_none() && m.app.reviewer_picker.is_none() && m.app.reviewer_removing.is_none()
+}
+
+test "an overlay takes the keyboard and gives it back" {
+    for (name, key, panel) in [("to-review", "inbox-bell", "inbox"), ("discussion", "review-button", "review-panel"),
+                               ("mine-quiet", "edit-reviewers", "reviewer-picker")] {
+        let t = trial(name, 1240.0, 820.0)?
+        defer t.w.close()
+        t.press(key)
+        assert t.shows(panel) && t.w.focused() != ui.Id.none()
+        t.key(.Escape)
+        let button = target(t.w, key)?
+        let control = if key == "review-button" { button.child("over").child("button") } else { button }
+        assert !t.shows(panel) && (t.w.focused().is_none() || t.focus_in(control))
+    }
+    let t = trial("to-review", 1240.0, 820.0)?
+    defer t.w.close()
+    t.press("filter")
+    t.key(.Char('a'))
+    assert t.app.filter == "a"
+    play(mut t.w, mut t.app, MAIN, .Menu("settings"))?
+    t.settle()
+    t.key(.Char('b'))
+    assert t.app.filter == "a" && t.app.settings_open
+    t.key(.Escape)
+    assert !t.app.settings_open
+    t.key(.Char('c'))
+    assert t.app.filter == "ac"
+}
+
+test "escape closes the topmost overlay and nothing behind it" {
+    let s = App {}
+    let _ = mrow.scenes.prepare(mut s, "settings")?
+    let w = ui.Scene.open<Msg>(512, 1240.0, 820.0)
+    defer w.close()
+    window_frame(mut s, MAIN, mut w)
+    play(mut w, mut s, MAIN, .Menu("palette"))?
+    window_frame(mut s, MAIN, mut w)
+    assert s.palette.open && s.settings_open
+    input(mut w, mut s, MAIN, .Key { key: .Escape })
+    window_frame(mut s, MAIN, mut w)
+    assert !s.palette.open && s.settings_open
+    input(mut w, mut s, MAIN, .Key { key: .Escape })
+    assert !s.settings_open
+    let _ = mrow.scenes.prepare(mut s, "mine-close")?
+    w.invalidate()
+    window_frame(mut s, MAIN, mut w)
+    play(mut w, mut s, MAIN, .Menu("inbox"))?
+    window_frame(mut s, MAIN, mut w)
+    assert s.inbox_open && s.confirm.is_some()
+    input(mut w, mut s, MAIN, .Key { key: .Escape })
+    window_frame(mut s, MAIN, mut w)
+    assert !s.inbox_open && s.confirm.is_some()
+    input(mut w, mut s, MAIN, .Key { key: .Escape })
+    assert s.confirm.is_none()
+}
+
+priv fn menu_closed(t: Trial) -> bool {
+    t.app.popup.is_none() && t.app.settings_ui.menu.is_none() && !t.shows("menu")
+}
+
+priv fn pick_row(mut t: Trial, title: str) {
+    for e in t.seen() {
+        if e.label != title { continue }
+        t.press_at((e.rect[0] + e.rect[2] * 0.5).to_f32(), (e.rect[1] + e.rect[3] * 0.5).to_f32())
+        return
+    }
+    assert "missing row $title" == ""
+}
+
+priv fn secondary(mut t: Trial, x: f32, y: f32) {
+    for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
+        hear(mut t.w, mut t.app, MAIN, button(kind, x, y, .Right, ui.Mods {}, t.now), "")
+    }
+    t.settle()
+}
+
+/// Where the first changed file's header is.
+priv fn file_head(t: Trial) -> Option<ui.Rect> {
+    for e in t.seen() { if e.role == "heading" && e.label.contains(" added, ") { return .Some(ui.Rect.new(e.rect[0].to_f32(), e.rect[1].to_f32(), e.rect[2].to_f32(), e.rect[3].to_f32())) } }
+    .None
+}
+
+priv fn secondary_at(mut t: Trial, r: ui.Rect) {
+    secondary(mut t, r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+test "a text fields menu acts on it and leaves it focused" {
+    let t = trial("to-review", 1240.0, 820.0)?
+    defer t.w.close()
+    t.press("filter")
+    t.types("ledger")
+    assert t.app.filter == "ledger"
+    for title in ["Select All", "Cut"] {
+        let r = t.rect("filter").get()?
+        secondary_at(mut t, r)
+        pick_row(mut t, title)
+        assert menu_closed(t) && t.focus_in(mrow.sidebar.filter_id())
+    }
+    assert t.app.filter.is_empty() && t.w.clipboard == "ledger"
+    t.types("x")
+    assert t.app.filter == "x"
+}
+
+test "reopening takes down a menu left over" {
+    let t = trial("to-review", 1240.0, 820.0)?
+    defer t.w.close()
+    let r = t.rect("filter").get()?
+    secondary_at(mut t, r)
+    assert t.shows("menu") && t.app.popup.is_some()
+    play(mut t.w, mut t.app, MAIN, .Reopen)?
+    t.settle()
+    assert menu_closed(t) && t.app.front == MAIN
+    t.press("more")
+    assert t.shows("menu") && t.app.popup.is_some()
+}
+
+test "every menu mrow builds opens" {
+    for (scene, key, named) in [("to-review", "account", true), ("to-review", "author", true), ("to-review", "more", true),
+        ("to-review", "queue-row", false), ("tabs", "tab", false), ("changes", "file", false),
+        ("mine", "manage-more", true), ("mine", "queue-row", false), ("ask", "ask-agent", true), ("ask", "ask-model", true),
+        ("settings-queue", "refresh-every", true), ("settings-queue", "sort-order", true),
+        ("settings-queue", "default-reviewer-gitlab:gitlab.example.com", true)] {
+        let t = trial(scene, 1240.0, 820.0)?
+        defer t.w.close()
+        if named { t.press(key) }
+        else {
+            let id = t.app.store.selected_id.clone().get()?
+            let r = if key == "queue-row" { t.w.rect_of(mrow.sidebar.row_id(t.app, id)).get()? }
+                else if key == "tab" { t.w.rect_of(tab_node(id)).get()? }
+                else if key == "file" { file_head(t).get()? }
+                else { t.rect(key).get()? }
+            secondary_at(mut t, r)
+        }
+        if !t.shows("menu") { assert "missing $scene $key" == "" }
+        let anchor = if t.app.popup is .Some(p) { p.state.anchor }
+            else if t.app.settings_ui.menu is .Some(menu) { menu.state.anchor }
+            else { assert false; return }
+        if named != (anchor.w > 0.0) { assert "wrong anchor $scene $key" == "" }
+        t.key(.Escape)
+        assert menu_closed(t)
+    }
+}
+
+test "a relative links menu copies the whole address" {
+    let s = stage_app("to-review")?
+    let id = s.store.selected_id.clone().get()?
+    for a in mut s.store.accounts {
+        for item in mut a.open { if item.id == id { item.description = "[Notes](docs/notes.md)" } }
+    }
+    let item = s.store.selected().get()?
+    let whole = data.markup.resolve_link("docs/notes.md", item.project_url().get()?)
+    assert whole.starts_with("https://")
+    let t = trial_of(move s, 1240.0, 820.0)
+    defer t.w.close()
+    let reader = mrow.atspi.scene_tree(MAIN,t.w,true)
+    let i = reader.nodes.find_index({ n => n.role == .Link && n.name == "Notes" && n.url == whole }).get()?
+    secondary_at(mut t, reader.nodes[i].rect)
+    pick_row(mut t, "Copy Link")
+    assert t.copied() == whole
+}
+
+test "copy on selected text reaches the clipboard" {
+    let t = trial("to-review", 1240.0, 820.0)?
+    defer t.w.close()
+    let seen = t.seen()
+    let i = seen.find_index({ e => e.role == "text" && e.text.len() > 60 && e.rect[0] > 300.0 }).get()?
+    let x = seen[i].rect[0].to_f32() + 12.0
+    let y = seen[i].rect[1].to_f32() + 8.0
+    let state = Replay {}
+    for event in script("[{\"type\":\"double-click\",\"x\":$x,\"y\":$y}]")? {
+        input(mut t.w, mut t.app, MAIN, .Tick(t.now + event.at))
+        replay(mut t.w, mut t.app, MAIN, mut state, event.action) { _d, mut _w, _passes => false }?
+    }
+    t.now = t.w.now_ns
+    t.settle()
+    secondary(mut t, x, y)
+    pick_row(mut t, "Copy")
+    assert menu_closed(t) && !data.is_blank(t.copied()) && seen[i].text.contains(t.copied())
+}
+
+test "a settings picker opens picks and closes" {
+    let t = trial("settings-queue", 1240.0, 820.0)?
+    defer t.w.close()
+    t.press("sort-order")
+    assert t.shows("menu") && t.seen().any({ e => e.label == "Waiting longest first" })
+    t.key(.Escape)
+    assert menu_closed(t) && t.app.settings_open && !t.app.store.prefs.oldest_first
+    t.press("sort-order")
+    pick_row(mut t, "Waiting longest first")
+    assert menu_closed(t) && t.app.store.prefs.oldest_first
+    t.press("sort-order")
+    t.key(.Up)
+    t.key(.Up)
+    t.key(.Enter)
+    assert menu_closed(t) && !t.app.store.prefs.oldest_first
+    t.press("refresh-every")
+    t.key(.Char('n'))
+    t.key(.Enter)
+    assert menu_closed(t) && t.app.store.prefs.refresh_minutes == 0
+    t.press("sort-order")
+    t.press_at(5.0, 400.0)
+    assert menu_closed(t) && t.app.settings_open
+    t.press("sort-order")
+    play(mut t.w, mut t.app, MAIN, .Active(false))?
+    t.settle()
+    assert menu_closed(t) && !t.app.store.prefs.oldest_first
+    play(mut t.w, mut t.app, MAIN, .Active(true))?
+    t.settle()
+    t.press("sort-order")
+    assert t.app.settings_ui.menu.is_some() && t.shows("menu")
+}
+
+test "a menu goes when its button does" {
+    let t = trial("settings-queue", 1240.0, 820.0)?
+    defer t.w.close()
+    t.press("sort-order")
+    assert t.shows("menu")
+    t.app.settings_open = false
+    t.settle()
+    assert menu_closed(t)
+}
+
+test "the settings pickers work from the keyboard" {
+    let t = trial("settings-queue", 1240.0, 820.0)?
+    defer t.w.close()
+    let scope = "gitlab:gitlab.example.com"
+    for key in ["refresh-every", "sort-order", "default-reviewer-$scope"] {
+        let control = target(t.w, key)?
+        for _ in 0..40 {
+            if t.focus_in(control) { break }
+            t.key(.Tab)
+        }
+        assert t.focus_in(control)
+        for open in [ui.KeyIn.Enter, ui.KeyIn.Space] {
+            t.key(open)
+            assert t.shows("menu")
+            t.key(.Escape)
+            assert menu_closed(t) && t.focus_in(control) && t.app.settings_open
+        }
+        if key == "refresh-every" { continue }
+        t.key(.Enter)
+        t.key(if key == "sort-order" { .Down } else { .Up })
+        t.key(.Enter)
+        assert menu_closed(t) && t.focus_in(control)
+        if key == "sort-order" { assert t.app.store.prefs.oldest_first }
+    }
+    let favourites = t.app.store.prefs.favourite_reviewers.lookup(scope).get()?
+    assert !(favourites.default_person() is .Some(person) && person.username == "maya.lind")
+}
+
+test "the author menu filters and goes back to everyone" {
+    let t = trial("to-review", 1240.0, 820.0)?
+    defer t.w.close()
+    let who = t.app.store.authors()[0]
+    t.press("author")
+    pick_row(mut t, "${who.person.name}  ${who.count}")
+    assert t.app.store.author_filter == .Some(who.person.username.clone())
+    t.press("author")
+    pick_row(mut t, "Everyone")
+    assert menu_closed(t) && t.app.store.author_filter.is_none()
+}
+
+test "More wakes to open Sort and Escape returns to More before closing it" {
+    let t = trial("to-review", 1240.0, 820.0)?
+    defer t.w.close()
+    t.press("more")
+    let rows = t.seen()
+    let i = rows.find_index({ e => e.label == "Sort" }).get()?
+    let r = at_of(rows[i])
+    input(mut t.w, mut t.app, MAIN, .Move { x: r.x + 12.0, y: r.y + r.h / 2.0 })
+    let due = t.now + 200_000_000
+    t.turns(11)
+    assert t.app.deadline == .Some(due) && !t.says("Newest Request First")
+    t.turns(1)
+    assert t.says("Newest Request First")
+    t.key(.Escape)
+    assert !t.says("Newest Request First") && t.says("Sort") && !menu_closed(t)
+    t.key(.Escape)
+    assert menu_closed(t)
+}
+
+test "shortcuts wait while a menu is open" {
+    let s = reviews()?
+    let w = ui.Scene.open<Msg>(512, 1240.0, 820.0)
+    defer w.close()
+    window_frame(mut s, MAIN, mut w)
+    play(mut w, mut s, MAIN, .Pointer("down", "more", 0.0, 0.0, 0.0, 0.0))?
+    play(mut w, mut s, MAIN, .Pointer("up", "more", 0.0, 0.0, 0.0, 0.0))?
+    window_frame(mut s, MAIN, mut w)
+    assert s.popup.is_some() && drawn_key(w, "menu")
+    let settings = ui.Input.Key { key: .Char(','), mods: ui.Mods { cmd: true } }
+    input(mut w, mut s, MAIN, settings.clone())
+    assert !s.settings_open
+    input(mut w, mut s, MAIN, .Key { key: .Escape })
+    window_frame(mut s, MAIN, mut w)
+    assert s.popup.is_none() && !drawn_key(w, "menu")
+    input(mut w, mut s, MAIN, settings.clone())
+    assert s.settings_open
+}
+
+test "the account menu shows the keys that switch" {
+    let s = reviews()?
+    let w = ui.Scene.open<Msg>(512, 1240.0, 820.0)
+    defer w.close()
+    window_frame(mut s, MAIN, mut w)
+    play(mut w, mut s, MAIN, .Pointer("down", "account", 0.0, 0.0, 0.0, 0.0))?
+    play(mut w, mut s, MAIN, .Pointer("up", "account", 0.0, 0.0, 0.0, 0.0))?
+    let .Some(p) = s.popup else { assert false; return }
+    let first = s.store.forges()[0].raw()
+    let .Some(i) = p.menu.items.find_index({ it => it.id == first }) else { assert false; return }
+    assert p.rows[i].keys == here("Alt+1", "⌃1")
+}
+
+test "a key the menu shows picks it" {
+    let s = reviews()?
+    let w = ui.Scene.open<Msg>(512, 1240.0, 820.0)
+    defer w.close()
+    let forges = s.store.forges()
+    assert forges.len() > 1
+    let .Some(i) = forges.find_index({ f => f != s.store.forge }) else { assert false; return }
+    window_frame(mut s, MAIN, mut w)
+    play(mut w, mut s, MAIN, .Pointer("down", "account", 0.0, 0.0, 0.0, 0.0))?
+    play(mut w, mut s, MAIN, .Pointer("up", "account", 0.0, 0.0, 0.0, 0.0))?
+    window_frame(mut s, MAIN, mut w)
+    assert s.popup.is_some() && drawn_key(w, "menu")
+    input(mut w, mut s, MAIN, .Key { key: .Char(49u32 + i.to_u32()), mods: ACCOUNTS })
+    window_frame(mut s, MAIN, mut w)
+    assert s.popup.is_none() && !drawn_key(w, "menu")
+    assert s.store.forge == forges[i]
+}
+
+priv fn opened_menu(scene: str, open: |mut App| -> ()) -> App fails { data.Failed } {
+    let s = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    s.store.prefs.experimental_windows = true
+    s.store.prefs.experimental_snooze_date = true
+    let _ = mrow.scenes.prepare(mut s, scene)?
+    open(mut s)
+    move s
+}
+
+priv fn unanswered(scene: str, open: |mut App| -> ()) -> Vec<str> fails { data.Failed } {
+    let out: Vec<str> = []
+    let first = opened_menu(scene, open)?
+    let items: Vec<(str, bool)> = []
+    if first.popup is .Some(p) { for i in p.menu.items { items.push((i.id.clone(), i.enabled)) } }
+    if items.is_empty() { out.push("$scene: no menu") }
+    for i in 0..items.len() {
+        if !items[i].1 { continue }
+        let s = opened_menu(scene, open)?
+        let fx = mrow.Fx {}
+        if !mrow.menus.pick(mut s, i, mut fx) { out.push("$scene: ${items[i].0}") }
+    }
+    out
+}
+
+priv fn gather(mut into: Vec<str>, move more: Vec<str>) { for one in move more { into.push(move one) } }
+
+test "every item of every menu is answered" {
+    let lost: Vec<str> = []
+    for scene in ["to-review", "all-accounts", "first-run-one"] {
+        gather(mut lost, unanswered(scene, { s => mrow.menus.accounts(mut s) })?)
+    }
+    for scene in ["to-review", "mine", "mine-stack", "done", "all-accounts"] {
+        let s = opened_menu(scene, { _s => })?
+        for at in 0..queue_ids(s).len() {
+            gather(mut lost, unanswered(scene, { s => { let id = queue_ids(s)[at].clone(); mrow.menus.row(mut s, id, (10.0, 10.0)) } })?)
+        }
+        for width in [300.0f32, 900.0] { gather(mut lost, unanswered(scene, { s => mrow.menus.more(mut s, width) })?) }
+        for preview in [false, true] {
+            gather(mut lost, unanswered(scene, { s => { let id = queue_ids(s)[0].clone(); mrow.menus.tab(mut s, id, preview, (10.0, 10.0)) } })?)
+        }
+    }
+    for scene in ["mine", "to-review"] {
+        gather(mut lost, unanswered(scene, { s => { let fx = mrow.Fx {}; mrow.manage.on(mut s, .More(.None), mut fx) } })?)
+    }
+    assert lost == []
+}
+
+test "a menu starts on its ticked item, lit at once from the keyboard and by the first arrow after a click" {
+    let rows = [kit.MenuItem.choice(0, "One", false), kit.MenuItem.choice(1, "Two", true), kit.MenuItem.choice(2, "Three", false)]
+    let plain = [kit.MenuItem.new(0, "One"), kit.MenuItem.new(1, "Two")]
+    let at = ui.Rect.new(0.0, 0.0, 10.0, 10.0)
+    for (key, first, second) in [(ui.KeyIn.Down, 1u64, 2u64), (.Up, 1u64, 0u64)] {
+        let clicked = kit.MenuState {}
+        clicked.show(at, rows)
+        assert !clicked.settle(rows, false) && clicked.lit == [kit.NO_ROW]
+        assert clicked.apply(.Key { key: .Enter }, rows) == .Nothing
+        let _ = clicked.apply(.Key { key }, rows)
+        assert clicked.lit == [first]
+        let _ = clicked.apply(.Key { key }, rows)
+        assert clicked.lit == [second]
+
+        let keyed = kit.MenuState {}
+        keyed.show(at, rows)
+        assert keyed.settle(rows, true) && keyed.lit == [1u64]
+        let _ = keyed.apply(.Key { key }, rows)
+        assert keyed.lit == [second]
+    }
+    let none = kit.MenuState {}
+    none.show(at, plain)
+    assert none.settle(plain, true) && none.lit == [0u64]
+    none.show(at, plain)
+    let _ = none.settle(plain, false)
+    let _ = none.apply(.Key { key: .Down }, plain)
+    assert none.lit == [0u64]
+}
+
+test "a menu is called what its button is" {
+    for (scene, open, name) in [("to-review", 0u64, "Account"), ("to-review", 1u64, "Filter by Author"), ("to-review", 2u64, "More"),
+        ("mine", 3u64, "More for this merge request"), ("to-review", 4u64, "Context menu")] {
+        let s = opened_menu(scene, { s => {
+            let fx = mrow.Fx {}
+            let id = s.store.selected_id.clone() ?? ""
+            match open {
+                0 => mrow.menus.accounts(mut s)
+                1 => mrow.sidebar.authors_menu(mut s)
+                2 => mrow.menus.more(mut s, 900.0)
+                3 => mrow.manage.on(mut s, .More(.None), mut fx)
+                _ => mrow.menus.row(mut s, id, (10.0, 10.0))
+            }
+        } })?
+        assert mrow.menus.title_of(s) == name
+    }
+}

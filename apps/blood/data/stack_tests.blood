@@ -1,0 +1,200 @@
+namespace data.stack
+
+priv fn part(iid: str, source: str, target: str) -> Part {
+    Part {
+        iid: iid.clone(),
+        title: "Part $iid",
+        url: "https://example.test/pull/$iid",
+        state: "opened",
+        draft: false,
+        source: source.clone(),
+        target: target.clone(),
+        source_in_project: .Some(true),
+    }
+}
+
+priv fn ids(parts: [Part]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..parts.len() { out.push(parts[i].iid.clone()) }
+    out
+}
+
+priv fn answer(available: [Part], direction: Direction, branch: str) -> Vec<Part> {
+    let out: Vec<Part> = []
+    for i in 0..available.len() {
+        if (if direction == .Below { available[i].source == branch } else { available[i].target == branch }) { out.push(available[i].clone()) }
+    }
+    out
+}
+
+const MAIN: Option<str> = .Some("main")
+
+test "a linear review stack follows both directions and lists bottom first" {
+    let root = part("2", "two", "one")
+    let third = part("3", "three", "two")
+    let available: Vec<Part> = [part("1", "one", "main"), root.clone(), third.clone(), part("4", "four", "three")]
+    let found = discover_from(root, [third], MAIN, { d, b => answer(available, d, b) })
+    let stack = chain(root, found, MAIN)
+    let want: Vec<str> = ["1", "2", "3", "4"]
+    assert ids(stack.parts) == want
+    assert stack.place("2") == .Some(Place { at: 2, of: 4 })
+    assert stack.adjacent("2", .Above) is .Some(p) && p.iid == "3"
+    assert stack.adjacent("2", .Below) is .Some(p) && p.iid == "1"
+    assert stack.adjacent("1", .Below) is .None && stack.adjacent("4", .Above) is .None
+}
+
+test "branching on either side is only a possible dependency" {
+    let root = part("2", "two", "one")
+    let below = part("1", "one", "main")
+    let other_above = part("4", "four", "one")
+    let stack = chain(root, [below.clone(), part("3", "one", "maintenance")], MAIN)
+    let first: Vec<str> = ["1", "3"]
+    assert ids(stack.possible) == first
+    assert stack.place("2") is .None
+
+    let forge: Vec<Part> = [below, root.clone(), other_above]
+    let found = discover_from(root, [], MAIN, { d, b => if b == "one" { answer(forge, d, b) } else { [] } })
+    let second = chain(root, found, MAIN)
+    let maybe: Vec<str> = ["1", "4"]
+    assert ids(second.possible) == maybe
+    assert second.adjacent("2", .Below) is .None
+}
+
+test "a branch with the same name in a fork is not the parent" {
+    let root = part("2", "two", "one")
+    let fork_part = part("1", "one", "main")
+    fork_part.source_in_project = .Some(false)
+    let stack = chain(root, [fork_part], MAIN)
+    let only: Vec<str> = ["2"]
+    assert ids(stack.parts) == only
+    assert stack.possible.is_empty()
+}
+
+test "a cycle has no stack position" {
+    let stack = chain(part("1", "one", "two"), [part("2", "two", "one")], MAIN)
+    let parts: Vec<str> = ["1"]
+    let possible: Vec<str> = ["2"]
+    assert ids(stack.parts) == parts
+    assert ids(stack.possible) == possible
+    assert stack.place("1") is .None
+}
+
+test "long stacks stop at eight parts and three reads each way" {
+    let available: Vec<Part> = []
+    for i in 1..=15 { available.push(part("$i", "b$i", "b${i - 1}")) }
+    let root = available[7].clone()
+    let bottom: Option<str> = .Some("b0")
+    assert chain(root, available, bottom).parts.len() == 8
+    let below: u64 = 0
+    let above: u64 = 0
+    let found = discover_from(root, [], bottom, { d, b =>
+        if d == .Below { below += 1 } else { above += 1 }
+        answer(available, d, b)
+    })
+    assert below == 3
+    assert above == 3
+    let want: Vec<str> = ["5", "6", "7", "8", "9", "10"]
+    assert ids(chain(root, found, bottom).parts) == want
+}
+
+test "a request becomes a part of its own project or a fork" {
+    let item = data.samples.request("7")
+    assert Part.new(item).source_in_project is .None && Part.new(item).state_label() == "Open"
+    item.source_project = .Some("Group/Project")
+    item.draft = true
+    assert Part.new(item).source_in_project == .Some(true) && Part.new(item).state_label() == "Draft"
+    item.source_project = .Some("someone/project")
+    item.state = "merged"
+    assert Part.new(item).source_in_project == .Some(false) && Part.new(item).state_label() == "Merged"
+}
+
+test "a stack is asked for only where one could be" {
+    let item = data.samples.request("7")
+    item.default_branch = .Some("main")
+    assert !should_lookup(item, [])
+    assert should_lookup(item, [part("8", "eight", item.source_branch)])
+    item.target_branch = "feature"
+    assert should_lookup(item, [])
+    item.default_branch = .None
+    assert !should_lookup(item, [])
+}
+
+test "a stack never loops whatever its branches target" (seed: u64, mut t: std.Tape) {
+    let available: Vec<Part> = []
+    for i in 0..t.uint_span(1, 14) {
+        let p = part("$i", "b${t.pick(9)}", "b${t.pick(9)}")
+        p.source_in_project = match t.pick(6) {
+            0 => .None,
+            1 => .Some(false),
+            _ => .Some(true),
+        }
+        if t.pick(8) == 0 { p.state = "merged" }
+        available.push(p)
+    }
+    let root = available[t.pick(available.len())].clone()
+    let default: Option<str> = if t.bool() { .Some("b0") } else { .None }
+    let reads: u64 = 0
+    let found = discover_from(root, [], default, { d, b =>
+        reads += 1
+        answer(available, d, b)
+    })
+    assert reads <= 2 * LOOKUPS
+    let loaded: [Vec<Part>; 2] = [found, available.clone()]
+    for known in loaded {
+        let stack = chain(root, known, default)
+        assert stack.parts.len() + stack.possible.len() <= PARTS
+        let seen = Set.new<str>()
+        for p in stack.parts { assert seen.insert(p.iid.clone()) }
+        for p in stack.possible { assert seen.insert(p.iid.clone()) }
+        assert ids(stack.parts).contains(root.iid)
+        for i in 1..stack.parts.len() { assert stack.parts[i].target == stack.parts[i - 1].source }
+    }
+}
+
+test "every stack is the one the rust app finds" {
+    provide { std.sys.SystemFs } {
+        let n: u64 = 0
+        for case in data.list_samples.asked_rust("stack")? {
+            let bytes = std.bytes.of_str(case)
+            let c = std.json.Cursor.new(bytes)
+            let titles: Vec<str> = c.index(7)?.decode()?
+            let available: Vec<Part> = []
+            let items: Vec<data.MergeRequest> = []
+            let rows = c.index(0)?
+            while rows.next_elem()? is .Some(r) {
+                let p = part("${items.len() + 1}", r.index(0)?.as_str()?, r.index(1)?.as_str()?)
+                p.source_in_project = match r.index(2)?.as_u64()? {
+                    0 => .Some(false),
+                    1 => .Some(true),
+                    _ => .None,
+                }
+                p.state = r.index(3)?.as_str()?
+                let m = data.samples.request(p.iid)
+                m.title = titles[items.len()].clone()
+                m.source_branch = p.source.clone()
+                m.target_branch = p.target.clone()
+                m.state = p.state.clone()
+                items.push(m)
+                available.push(p)
+            }
+            let root = available[std.num.parse_u64(c.index(1)?.as_str()?)? - 1].clone()
+            let default: Option<str> = c.index(2)?.decode()?
+            let whole = chain(root, available, default)
+            assert std.text.join(ids(whole.parts), " ") == c.index(3)?.as_str()?
+            assert std.text.join(ids(whole.possible), " ") == c.index(4)?.as_str()?
+            let asked: Vec<str> = []
+            let found = discover_from(root, [], default, { d, b =>
+                asked.push("${if d == .Below { "-" } else { "+" }}$b")
+                answer(available, d, b)
+            })
+            assert std.text.join(ids(found), " ") == c.index(5)?.as_str()?
+            assert std.text.join(asked, " ") == c.index(6)?.as_str()?
+            let stacks: Vec<str> = []
+            for s in data.mine.stacks(data.mine.views(items)) { stacks.push("${s.name}=${std.text.join(s.ids, " ")}") }
+            let want: Vec<str> = c.index(8)?.decode()?
+            assert stacks == want
+            n += 1
+        }
+        assert n > 20
+    }
+}

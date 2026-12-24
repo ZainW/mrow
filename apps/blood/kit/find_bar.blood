@@ -1,0 +1,87 @@
+namespace kit
+
+const FIND_HEIGHT: f32 = 32.0
+const FIND_BUTTON: f32 = 24.0
+
+pub enum FindAct {
+    Query(str)
+    Step(bool)
+    Close
+}
+
+pub struct FindBar {
+    pub label: str
+    pub placeholder: str
+    pub width: f32 = 340.0
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub query: str
+    pub status: str
+    pub none: bool = false
+    pub previous_keys: Vec<str> = []
+    pub next_keys: Vec<str> = []
+    pub close_keys: Vec<str> = []
+}
+
+pub fn find_bar_id(stack: ui.Id, key: str) -> ui.Id { stack.child("over").child("ring").child(key) }
+pub fn find_field(stack: ui.Id, key: str) -> ui.Id { find_bar_id(stack, key).child("query").child("f") }
+
+pub fn find_bar<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, b: kit.FindBar, t: kit.Tips, act: |move kit.FindAct| -> Msg, tipped: |move kit.TipAct| -> Msg) {
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false })
+    let shadow = ui.Style { focus_for: v.scope_id().child("over").child("ring").child(key).child("query").child("f"), focus_ring: .Never, cursor: .Some(.Text), blocks_input: true, bg: .Some(p.elevated), radius: RADIUS_MD, border_w: 0.5, border: .Some(over(p.line, p.elevated)) }
+    // rune-kit's floating shadow ends in a ring half a point wide, outside the hairline.
+    let ring = v.style(ui.Style { bg: .Some(if p.dark { mix(p.paper, p.text, 0.06) } else { mix(p.paper, p.text, 0.16) }), radius: RADIUS_MD + 0.5
+        shadow_blur: 8.0, shadow_dy: 4.0, shadow_alpha: if p.dark { 0.54 } else { 0.26 } })
+    let forward = act(.Step(true))
+    let back = act(.Step(false))
+    let shut = act(.Close)
+    v.col("over", ui.Box { w: .Fill, h: .Fill, style: layer, pad: ui.Insets { left: b.x - 0.5, top: b.y - 0.5 } }) { mut v =>
+        let st = v.style(shadow)
+        v.col("ring", ui.Box { w: .Fixed(b.width + 1.0), h: .Fixed(FIND_HEIGHT + 1.0), style: ring, pad: ui.Insets.all(0.5) }) { mut v =>
+        v.row(key, ui.Box { w: .Fixed(b.width), h: .Fixed(FIND_HEIGHT), style: st, gap: 4.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+            v.name(b.label)
+            v.spacer("in", .Fixed(4.0), .Fixed(1.0))
+            kit.icon(mut v, "i", kit.icons.KIT_SEARCH, 14.0, p.tertiary)
+            v.decorative()
+            let ty = kit.sans(13.0, kit.REGULAR)
+            let words = v.style(ui.Style {
+                bg: .Some(ui.Color.clear()), pad: ui.Insets.zero(), caret_ink: .Some(p.text), font: ty.font()
+                color: .Some(if b.query.is_empty() { p.tertiary } else { p.text })
+            })
+            v.row("query", ui.Box { w: .Fill, h: .Fixed(FIND_BUTTON), align: .Center, pad: ui.Insets { left: 2.0 } }) { mut v =>
+                v.field("f", b.placeholder, b.query, ui.FieldSpec { w: .Fill, h: .Fixed(std.num.max<f32>(ty.line_height() + 4.0, 20.0)), style: words }) { move text => act(.Query(move text)) }
+                v.name(b.label)
+                v.on_key(.Enter, ui.Mods {}, forward.clone())
+                v.on_key(.Enter, ui.Mods { shift: true }, back.clone())
+                v.on_key(.Escape, ui.Mods {}, shut.clone())
+            }
+            if !b.status.is_empty() {
+                let ty = kit.sans(11.0, kit.REGULAR).tabular()
+                v.row("status", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                    kit.say(mut v, b.status, 0u8, "status")
+                    let ink = v.style(ui.Style { color: .Some(if b.none { p.red } else { p.secondary }), font: ty.font() })
+                    v.text_box("label", b.status, .Hug, .Fixed(ty.line_height()), ink)
+                    v.decorative()
+                }
+            }
+            let hair = v.style(ui.Style { bg: .Some(p.line) })
+            v.row("divider", ui.Box { w: .Fixed(5.0), h: .Fixed(16.0), pad: ui.Insets.xy(2.0, 0.0) }) { mut v => v.rect("line", ui.Box { w: .Fixed(1.0), h: .Fixed(16.0), style: hair }) }
+            find_button(mut v, p, "prev", kit.icons.KIT_CHEVRON_UP, "Previous match", !b.none, back.clone())
+            kit.tip(mut v, t, "Previous match", b.previous_keys, tipped)
+            find_button(mut v, p, "next", kit.icons.KIT_CHEVRON_DOWN, "Next match", !b.none, forward.clone())
+            kit.tip(mut v, t, "Next match", b.next_keys, tipped)
+            find_button(mut v, p, "close", kit.icons.KIT_CLOSE, "Close", true, shut.clone())
+            kit.tip(mut v, t, "Close", b.close_keys, tipped)
+        }
+        }
+    }
+}
+
+fn find_button<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, glyph: kit.Icon, title: str, enabled: bool, move msg: Msg) {
+    let ink = if enabled { p.tertiary } else { kit.mix(p.elevated, p.tertiary, 0.5) }
+    let st = v.style(kit.Skin { fill: ui.Color.clear(), hover: p.hover, press: p.hover, ink }.style(RADIUS_SM, enabled))
+    v.row(key, ui.Box { w: .Fixed(FIND_BUTTON), h: .Fixed(FIND_BUTTON), style: st, align: .Center, justify: .Center }) { mut v =>
+        kit.press(mut v, move msg, title, if enabled { 0u8 } else { ui.DISABLED }, "")
+        kit.icon_lit(mut v, "i", glyph, 16.0, ink, if enabled { p.text } else { ink })
+    }
+}

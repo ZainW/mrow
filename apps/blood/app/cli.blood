@@ -1,0 +1,193 @@
+namespace mrow
+
+priv fn argument(args: Vec<str>, flag: str, offset: u64) -> Option<str> {
+    let .Some(i) = args.find_index({ a => a == flag }) else { return .None }
+    if i + offset >= args.len() { .None } else { .Some(args[i + offset].clone()) }
+}
+
+priv fn tell(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(text) ?? () }
+
+priv fn notes_output(args: Vec<str>, demo: Option<str>) -> str fails { Invalid } {
+    let .Ok(notes) = try data.releases.all() else { fail Invalid { message: "Couldn’t read the release notes." } }
+    if args.contains("--release-notes") {
+        let .Some(v) = argument(args, "--release-notes", 1) else { return "" }
+        let .Some(r) = data.releases.entry(notes, v) else { return "" }
+        return data.releases.markdown(r, argument(args, "--release-notes", 2))
+    }
+    let version = argument(args, "--demo-timing", 1)
+    if version.is_none() { version = demo.clone() }
+    for r in notes {
+        if version is .Some(v) && v != r.version { continue }
+        if r.hero.is_some() { return mrow.whats_new.demo.timing(r) }
+    }
+    ""
+}
+
+priv fn debug_text(text: Option<str>) -> str {
+    if text is .Some(t) { "Some(${std.json.encode(t)})" } else { "None" }
+}
+
+priv fn review_line(m: data.MergeRequest) -> str {
+    let reviewers: Vec<str> = []
+    for r in m.reviewers { reviewers.push("${r.person.username}:${r.state}") }
+    let by = if m.requested_by is .Some(p) { p.username.clone() } else { "?" }
+    let ci = if m.pipeline is .Some(p) { p.label() } else { "-" }
+    let asked = m.requested_at.rfc3339().replace("Z", "+00:00")
+    "  ${m.full_reference()} [${m.state}] mine=${m.my_state} asked=$asked by=$by guess=${m.requested_at_is_guess} +${m.additions}/-${m.deletions} files=${m.file_count} ci=$ci merge=${m.merge_status.clone() ?? "-"} reviewers=[${std.text.join(reviewers, ",")}]\n"
+}
+
+priv fn queue_text(f: data.Forge, q: data.QueueResult, now: data.Date) -> str {
+    let out = "${f.name()} as ${q.me.name} (@${q.me.username})\nopen: ${q.open.len()}, done: ${q.done.len()}, mine: ${q.mine.len()}\n"
+    if q.mine_error is .Some(e) { out.push("mine error: $e\n") }
+    let all: Vec<view data.MergeRequest> = []
+    for i in 0..q.mine.len() { let item: view data.MergeRequest = q.mine[i]; all.push(item) }
+    for i in 0..q.open.len() { let item: view data.MergeRequest = q.open[i]; all.push(item) }
+    for item in q.mine {
+        let st = data.mine.status(item, data.mine.below(item, all), now)
+        let threads = if item.unresolved_threads is .Some(n) { "Some($n)" } else { "None" }
+        out.push("  mine ${item.full_reference()} [${st.standing}] ${st.step} (threads=$threads failed=${debug_text(item.failed_job)} merge=${debug_text(item.merge_status)})\n")
+    }
+    for stack in data.mine.stacks(all) { out.push("  stack ${std.json.encode(stack.name)}: ${stack.ids.len()} parts\n") }
+    for m in q.open { out.push(review_line(m)) }
+    for m in q.done { out.push(review_line(m)) }
+    out
+}
+
+priv fn read_queue(f: data.Forge) needs { data.Asking, std.sys.Stdio } fails { data.Failed } {
+    let q = f.queue(14)?
+    tell(queue_text(f, q, data.Date.now()))
+    let item: view data.MergeRequest = if !q.open.is_empty() { q.open[0] } else if !q.done.is_empty() { q.done[0] } else { return }
+    let diffs = f.diffs(item)?
+    let lines: u64 = 0
+    for file in diffs.files { lines += file.lines.len() }
+    let head = if diffs.refs is .Some(r) { r.head_sha[0..std.num.min(8u64, r.head_sha.len())].clone() } else { "nil" }
+    tell("diffs of ${item.full_reference()}: ${diffs.files.len()} files, $lines lines, head=$head\n")
+    let discussions = f.discussions(item)?
+    let placed: u64 = 0
+    for t in discussions.threads { if t.position().is_some() { placed += 1 } }
+    tell("threads: ${discussions.threads.len()}, on lines: $placed\n")
+}
+
+priv fn dump_queue(name: str) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, std.sys.Process }
+    fails { std.sys.IoError } {
+    let .Some(f) = data.Forge.from_raw(std.text.lower(name)) else {
+        std.sys.Stdio.write_out("unknown forge $name; use gitlab or github\n")?
+        return 2
+    }
+    let memory = std.sync.Shared.new_mutex(data.cli.Memory.new())
+    defer std.sync.Shared.release_mutex(move memory)
+    let tools = data.prefs.load().prefs.tools()
+    let around = data.cli.Around.read()
+    let result = provide { data.Cli.Live(tools, around, memory) } { try read_queue(f) }
+    if result is .Err(e) { tell("error: ${e.message}\n") }
+    if result.is_ok() { 0 } else { 1 }
+}
+
+priv layer Signal(notices: std.sync.Channel<bool>): ask.Wake {
+    fn notify() { let _ = notices.try_send(true) }
+}
+
+priv fn elapsed(start: u64) -> str needs { std.sys.Clock } {
+    std.text.fmt_f64_fixed((std.sys.Clock.now() - start).to_f64() / 1.0e9, 1)
+}
+
+priv fn entry_label(k: ask.EntryKind) -> str {
+    match k {
+        .Question => "Question"
+        .Answer => "Answer"
+        .Thought => "Thought"
+        .Tool { kind, done } => "Tool { kind: ${std.json.encode(kind)}, done: $done }"
+        .Context => "Context"
+        .Declined => "Declined"
+        .Note => "Note"
+        .Failure => "Failure"
+    }
+}
+
+priv fn excerpt(text: str) -> str {
+    let count: u64 = 0
+    for (at, _) in std.text.char_indices(text) {
+        if count == 160 { return text[0..at].clone().replace("\n", " ") }
+        count += 1
+    }
+    text.replace("\n", " ")
+}
+
+priv fn models(mut s: ask.AskStore, w: ask.Workers, notices: std.sync.Channel<bool>, question: Option<str>) -> u8
+    needs { std.sys.Stdio, std.sys.Clock } {
+    let agent = s.agent
+    let started = std.sys.Clock.now()
+    s.load_models(agent, true, ask.unix_seconds(data.Date.now()))
+    loop {
+        let now = ask.unix_seconds(data.Date.now())
+        let more = w.drain(mut s, now)
+        if !s.catalog(agent).loading {
+            if s.catalog(agent).error.is_some() { break }
+            let model = s.roster(agent).model.clone()
+            if model.is_empty() || s.roster(agent).models.is_empty() { break }
+            s.describe(agent, now)
+            if s.roster(agent).efforts.contains(model) { break }
+        }
+        if !w.dispatch(mut s) { tell("error: Ask stopped.\n"); return 1 }
+        let at = std.sys.Clock.now()
+        if at >= started + 90_000_000_000 { break }
+        if !more { let _ = notices.recv_timeout(started + 90_000_000_000 - at) }
+    }
+    if s.catalog(agent).error is .Some(e) { tell("error: $e\n"); return 1 }
+    let r = s.roster(agent)
+    let short = if agent == .Claude { ask.model.aliases(r.models) } else { ask.model.featured(r.models) }
+    let titles: Vec<str> = []
+    for m in short { titles.push(m.title()) }
+    tell("${agent.name()}: ${r.models.len()} models (${elapsed(started)}s)\nfeatured: ${std.text.join(titles, ", ")}\n")
+    if r.efforts.get_view(r.model) is .Some(e) {
+        let values: Vec<str> = []
+        for v in e.values { values.push(v.name.clone()) }
+        tell("${r.model}: effort ${e.config_id} = ${e.current} (of ${std.text.join(values, ", ")})\n")
+    } else { tell("${r.model}: no effort levels learned\n") }
+    if question is .Some(q) {
+        let start = std.sys.Clock.now()
+        s.ask("selftest", q, ask.unix_seconds(data.Date.now()))
+        let working = false
+        loop {
+            let now = ask.unix_seconds(data.Date.now())
+            let more = w.drain(mut s, now)
+            let due = s.poll("selftest", .None, [], [], true, now)
+            let at = std.sys.Clock.now()
+            let end = start + 180_000_000_000
+            if s.chat("selftest") is .Some(c) {
+                if c.phase == .Working { working = true }
+                if c.phase == .Idle {
+                    if working || at >= start + 5_000_000_000 { break }
+                    end = start + 5_000_000_000
+                }
+            }
+            if at >= end || !w.dispatch(mut s) { break }
+            if due is .Some(d) { end = std.num.min(end, at + (std.num.max(0.001f64, d - now) * 1.0e9).to_u64()) }
+            if !more { let _ = notices.recv_timeout(end - at) }
+        }
+        tell("answered in ${elapsed(start)}s; permission requests declined: ${s.declined(agent)}\n")
+        if s.chat("selftest") is .Some(c) {
+            for e in c.entries { tell("[${entry_label(e.kind)}] ${excerpt(e.text)}\n") }
+        }
+    }
+    0
+}
+
+priv fn dump_models(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process,
+    std.sys.Random, std.sys.Poll, std.tasks.Tasks, std.os.Libc, std.sys.ProcSys, ask.Exits } {
+    let .Some(agent) = ask.AgentKind.from_raw(argument(args, "--agent", 1) ?? "cursor") else {
+        std.sys.Stdio.eprintln("--agent takes cursor, claude, opencode or pi")
+        return 2
+    }
+    let s = ask.AskStore.new(data.prefs.load().prefs, std.sys.Env.var("HOME") ?? "", false)
+    if data.read_only.on() { s.only_read() }
+    s.remembers_sessions = false
+    s.agent = agent
+    let notices = std.sync.Channel.new<bool>(1)
+    defer notices.release()
+    let question = argument(args, "--ask-models", 1).filter({ q => !q.starts_with("--") })
+    let code = provide { Signal(notices) } {
+        provide { ask.Live } { ask.with_workers { w => models(mut s, w, notices, question) } }
+    }
+    code
+}

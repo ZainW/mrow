@@ -1,0 +1,227 @@
+namespace mrow.sidebar
+
+@derive(Eq, Show)
+pub enum Stop { Request(str), Head(Head) }
+
+@derive(Eq, Show)
+pub struct Head {
+    pub row: str
+    pub open: bool
+    pub folds: Folds
+}
+
+@derive(Eq, Show)
+pub enum Folds {
+    Snoozed
+    Waiting
+    Stack(str)
+}
+
+pub fn Folds.set_open(f: Folds, mut store: data.Store, open: bool) {
+    match f {
+        .Snoozed => store.snoozed_open = open
+        .Waiting => store.waiting_open = open
+        .Stack(key) => if store.open_stacks.contains(key) != open { store.toggle_stack(key) }
+    }
+}
+
+pub fn hash(key: str) -> u64 { key.hash() }
+
+pub fn row_id(s: mrow.App, key: str) -> ui.Id {
+    let at = if place(s, hash(key)) is .Some(p) { p.1 } else { 0 }
+    list_id().child("rows").child("col").child("rows").index(at).child(key)
+}
+
+fn head_id(s: mrow.App, key: str) -> ui.Id { row_id(s, key).child("head") }
+
+fn stop(line: Line, store: data.Store) -> Option<Stop> {
+    if line.request() is .Some(p) { return .Some(.Request(store.at(p).id.clone())) }
+    let row = line.key(store)
+    match line {
+        .WaitingHead { open, .. } => .Some(.Head(Head { row, open, folds: .Waiting }))
+        .HeldHead { open, .. } => .Some(.Head(Head { row, open, folds: .Snoozed }))
+        .Mine(m) => match m {
+            .StackHead { key, open, .. } => .Some(.Head(Head { row, open, folds: .Stack(key.clone()) }))
+            .Folded { key, .. } | .Whole { key, .. } => .Some(.Head(Head { row, open: false, folds: .Stack(key.clone()) }))
+            _ => .None
+        }
+        _ => .None
+    }
+}
+
+pub fn stops(s: mrow.App) -> Vec<Stop> {
+    let out: Vec<Stop> = []
+    for line in lines(s) { if stop(line, s.store) is .Some(one) { out.push(move one) } }
+    out
+}
+
+pub fn request(s: mrow.App, row: u64) -> Option<str> {
+    for line in lines(s) {
+        if line.request() is .Some(p) && hash(s.store.at(p).id) == row { return .Some(s.store.at(p).id.clone()) }
+    }
+    .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum Step { Up, Down, PageUp(u64), PageDown(u64), Home, End }
+
+fn target(stops: [Stop], at: Option<u64>, step: Step, requests: bool) -> Option<u64> {
+    let rows: Vec<u64> = []
+    let from: Option<u64> = .None
+    for i in 0..stops.len() {
+        if at == .Some(i) { from = .Some(rows.len()) } else if requests && stops[i] is .Head(_) { continue }
+        rows.push(i)
+    }
+    if rows.is_empty() { return .None }
+    let last = rows.len() - 1
+    let to = if from is .Some(n) {
+        match step {
+            .Up => n.saturating_sub(1)
+            .Down => std.num.min<u64>(n + 1, last)
+            .PageUp(by) => n.saturating_sub(by)
+            .PageDown(by) => std.num.min<u64>(n + by, last)
+            .Home => 0
+            .End => last
+        }
+    } else if step == .End { last } else { 0 }
+    .Some(rows[to])
+}
+
+fn is_list_key(key: ui.KeyIn, mods: ui.Mods, on_head: bool) -> bool {
+    if mods.cmd || mods.ctrl || mods.opt { return false }
+    match key {
+        .Up | .Down | .Home | .End | .PageUp | .PageDown | .Left | .Right | .Enter => true
+        .Space => on_head
+        .Char { ch } => ch == 'j' || ch == 'k'
+        _ => false
+    }
+}
+
+/// What a key pressed on the list (`row` 0) or on a head sends. Letters come as text.
+fn typed(e: ui.InputEvent, window: u64, row: u64) -> ui.Reply<mrow.Msg> {
+    let key: ui.KeyIn = match e.kind {
+        .Key { key, .. } => key
+        .Text { text } => if text == "j" { .Char { ch: 'j' } } else if text == "k" { .Char { ch: 'k' } } else if text == " " { .Space } else { return .Pass }
+        _ => return .Pass
+    }
+    if key is .Tab { return tabbed(e, window, 0) }
+    if is_list_key(key, e.mods, row != 0) { .Send(.Sidebar(window, .Key { head: row, key })) } else { .Pass }
+}
+
+pub fn tabbed(e: ui.InputEvent, window: u64, row: u64) -> ui.Reply<mrow.Msg> {
+    if e.mods.cmd || e.mods.ctrl || e.mods.opt { return .Pass }
+    .Send(.Sidebar(window, .Past { row, back: e.mods.shift }))
+}
+
+fn stand_on(mut s: mrow.App, stop: Stop, mut fx: mrow.Fx) {
+    match stop {
+        .Request(id) => {
+            s.store.select(.Some(id.clone()), s.wall)
+            fx.push(.Focus(list_id()))
+        }
+        .Head(head) => {
+            reveal(mut s, head.row)
+            fx.push(.Focus(head_id(s, head.row)))
+        }
+    }
+}
+
+fn fold(mut s: mrow.App, head: Head, open: bool, mut fx: mrow.Fx) {
+    head.folds.set_open(mut s.store, open)
+    for one in stops(s) {
+        if one is .Head(now) && now.folds == head.folds {
+            if now.row != head.row { stand_on(mut s, one, mut fx) }
+            return
+        }
+    }
+    fx.push(.Focus(list_id()))
+}
+
+pub fn page_rows(s: mrow.App) -> u64 {
+    std.num.max<u64>(std.f32.floor(s.sidebar.rows.view / row_height(s.store)).to_u64(), 2) - 1
+}
+
+fn press(mut s: mrow.App, row: u64, key: ui.KeyIn, mut fx: mrow.Fx) {
+    let all = stops(s)
+    let head: Option<u64> = .None
+    let chosen: Option<u64> = .None
+    for i in 0..all.len() {
+        match all[i] {
+            .Head(h) => if row != 0 && hash(h.row) == row { head = .Some(i) }
+            .Request(id) => if s.store.is_selected(id) { chosen = .Some(i) }
+        }
+    }
+    let at = if head is .Some(_) { head } else { chosen }
+    if head is .Some(i) && all[i] is .Head(h) {
+        let open: Option<bool> = match key { .Right => .Some(true), .Left => .Some(false), .Enter | .Space => .Some(!h.open), _ => .None }
+        if open is .Some(to) { fold(mut s, h, to, mut fx); return }
+    }
+    let page = page_rows(s)
+    let step: Step = match key {
+        .Up => .Up
+        .Down => .Down
+        .Home => .Home
+        .End => .End
+        .PageUp => .PageUp(page)
+        .PageDown => .PageDown(page)
+        .Char { ch } => if ch == 'j' { .Down } else { .Up }
+        .Enter => {
+            if s.store.selected() is .Some(item) { fx.push(.Link(item.web_url.clone())) }
+            return
+        }
+        .Left | .Right => { unfold(mut s, key is .Right, mut fx); return }
+        _ => return
+    }
+    if target(all, at, step, key is .Char { .. }) is .Some(to) && at != .Some(to) { stand_on(mut s, all[to], mut fx) }
+}
+
+fn unfold(mut s: mrow.App, open: bool, mut fx: mrow.Fx) {
+    if s.store.mode == .Mine { s.store.unfold_stacks(open) }
+    if s.store.mode is .ToReview | .Mine { s.store.set_folds_open(open, s.wall) }
+    s.store.into_view = true
+}
+
+/// Tab from the list, a head or a button in a row. The list is one stop, whatever its rows are
+/// made of, and the engine would walk them all: so Tab goes on to the footer, by way of the
+/// rows' own Ask Again buttons, and back to the filter's end of the sidebar.
+const FROM_FOOTER: u64 = std.u64.MAX
+
+fn past(s: mrow.App, row: u64, back: bool, mut fx: mrow.Fx) {
+    let stops: Vec<(u64, ui.Id)> = [(0, list_id())]
+    for line in lines(s) {
+        if line is .Mine(m) && m is .Item { item, status, .. } && !data.mine.ask_again(s.store.at(item), status).is_empty() {
+            let id = s.store.at(item).id
+            stops.push((hash(id), mrow.mine.ask_id(s, id)))
+        }
+    }
+    let at: u64 = if row == FROM_FOOTER { stops.len() } else { 0 }
+    for i in 0..stops.len() { if stops[i].0 == row { at = i } }
+    fx.push(.Focus(if back {
+        if at > 0 { stops[at - 1].1 } else { before_list(s) }
+    } else if at + 1 < stops.len() { stops[at + 1].1 } else { settings_id() }))
+}
+
+fn reveal(mut s: mrow.App, row: str) {
+    follow(mut s)
+    if place(s, hash(row)) is .Some(p) { s.sidebar.rows.reveal(p.1) }
+}
+
+pub fn reveal_selected(mut s: mrow.App) {
+    if s.store.selected_id.clone() is .Some(id) { reveal(mut s, id) }
+}
+
+fn keep(mut s: mrow.App, mut fx: mrow.Fx) {
+    let .Some(was) = s.sidebar.held else { return }
+    s.sidebar.held = place(s, was.0)
+    if s.sidebar.held is .None { fx.push(.Focus(list_id())); return }
+    for one in stops(s) {
+        if one is .Head(h) && hash(h.row) == was.0 { fx.push(.Focus(head_id(s, h.row))); return }
+    }
+    if request(s, was.0) is .Some(id) { fx.push(.Focus(mrow.mine.ask_id(s, id))) }
+}
+
+fn before_list(s: mrow.App) -> ui.Id {
+    if s.store.mode == .Mine { return mrow.mine.filter_chip_id(s.store.mine_filter) }
+    if s.store.author_filter.is_some() { return everyone_id() }
+    sort_id()
+}

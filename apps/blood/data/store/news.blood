@@ -1,0 +1,319 @@
+namespace data
+
+priv fn note_changes(mut store: Store, fresh: [Fresh], every_loaded: bool, now: Date) {
+    if store.offline { return }
+    let merged_here: Set<str> = store.merged_here.clone()
+    for w in store.walks {
+        for id in w.merged { let _ = merged_here.insert(id.clone()) }
+    }
+    let next: data.inbox.Snapshot = last_snapshot(store, fresh)
+    let found: Vec<data.inbox.Event> = []
+    for i in 0..fresh.len() {
+        let .Some(a) = store.account(fresh[i].forge) else { continue }
+        let me: str = if a.me is .Some(p) { p.username.clone() } else { "" }
+        let look = data.inbox.Look {
+            forge: a.forge,
+            me,
+            open: a.open,
+            mine: if a.mine_error is .None { .Some(a.mine) } else { .None },
+            mine_capped: a.mine.len() >= MINE_PAGE_FLOOR,
+            ended: data.mine.together(a.done, fresh[i].ended),
+        }
+        let data.inbox.Found { snapshot, events } = data.inbox.detect(next, [look], merged_here, now)
+        next = snapshot
+        found.append_move(events)
+    }
+    let notices: Vec<data.inbox.Notice> = add_news(mut store, found)
+    let waiting = Set.new<str>()
+    let forges: Vec<Forge> = []
+    for i in 0..fresh.len() {
+        forges.push(fresh[i].forge)
+        let .Some(a) = store.account(fresh[i].forge) else { continue }
+        for m in a.open {
+            if store.turn_of(m).to_review() { let _ = waiting.insert(m.id.clone()) }
+        }
+    }
+    for e in mut store.inbox {
+        if e.kind.review_turn() && forges.contains(e.forge) && !waiting.contains(e.request) { e.done = true }
+    }
+    let whole: bool = every_loaded
+    for a in store.accounts { whole = whole && a.error is .None && a.mine_error is .None }
+    if whole {
+        let live = live_ids(store)
+        store.merged_here.retain { id => live.contains(id) }
+        data.inbox.prune(mut store.inbox, now, .Some(live))
+    } else {
+        data.inbox.prune(mut store.inbox, now, .None)
+    }
+    store.prefs.inbox_snapshot = .Some(next)
+    store.prefs.known_requests = Names.new()
+    save_inbox(mut store)
+    store.effects.notify.append_move(notices)
+}
+
+priv fn last_snapshot(store: Store, fresh: [Fresh]) -> data.inbox.Snapshot {
+    if store.prefs.inbox_snapshot is .Some(kept) { return kept.clone() }
+    if !store.prefs.known_requests_initialized { return data.inbox.Snapshot {} }
+    let forges: Vec<Forge> = []
+    for i in 0..fresh.len() { forges.push(fresh[i].forge) }
+    let places: Vec<Place> = []
+    for a in store.accounts { push_shelf(store, a.forge, .Open, mut places) }
+    places.retain { p => store.at(p).my_state.needs_review() }
+    with_requests(store, places, { waiting => data.inbox.Snapshot.from_known(store.prefs.known_requests, waiting, forges) })
+}
+
+priv fn add_news(mut store: Store, move found: Vec<data.inbox.Event>) -> Vec<data.inbox.Notice> {
+    found.retain { e => store.prefs.inbox_levels.level(e.kind) != .Off }
+    data.snooze.quiet(mut found, store.holds)
+    let loud: Vec<data.inbox.Event> = found.clone()
+    loud.retain { e => !e.done }
+    data.inbox.add(mut store.inbox, found)
+    data.inbox.notices(loud, store.prefs.inbox_levels, store.prefs.notify)
+}
+
+priv fn land_thread_events(mut store: Store, move found: Vec<data.inbox.Event>, now: Date) {
+    if found.is_empty() { return }
+    let known = Set.new<str>()
+    for e in store.inbox { let _ = known.insert(e.id.clone()) }
+    let fresh: Vec<data.inbox.Event> = []
+    for e in move found {
+        let kept: bool = store.prefs.inbox_levels.level(e.kind) != .Off && now.since(e.at) < data.inbox.KEEP_DAYS * DAY_MS
+        if kept && known.insert(e.id.clone()) { fresh.push(e) }
+    }
+    data.snooze.quiet(mut fresh, store.holds)
+    if fresh.is_empty() { return }
+    data.inbox.add(mut store.inbox, fresh.clone())
+    data.inbox.prune(mut store.inbox, now, .None)
+    save_inbox(mut store)
+    let stays = Set.new<str>()
+    for e in store.inbox { let _ = stays.insert(e.id.clone()) }
+    fresh.retain { e => !e.done && stays.contains(e.id) }
+    store.effects.notify.append_move(data.inbox.notices(fresh, store.prefs.inbox_levels, store.prefs.notify))
+}
+
+priv fn thread_events(store: Store, id: str, threads: [Discussion]) -> Vec<data.inbox.Event> {
+    if store.offline { return [] }
+    let .Some(item) = store.item(id) else { return [] }
+    let .Some(me) = store.me_of(item.forge) else { return [] }
+    let on_screen: bool = store.is_selected(id) || store.windowed.contains(id)
+    let .Some(seen) = (if on_screen { store.seen_before.lookup(id) } else { store.last_seen.lookup(id) }) else { return [] }
+    data.inbox.from_threads(item, me.username, threads, { n => n.created_at.seconds().to_f64() > seen })
+}
+
+pub fn Store.news_count(store: Store) -> u64 {
+    let seen = Set.new<str>()
+    for e in store.inbox {
+        if !e.done { let _ = seen.insert(e.request.clone()) }
+    }
+    seen.len()
+}
+
+pub fn Store.has_news(store: Store, id: str) -> bool {
+    for e in store.inbox {
+        if !e.done && e.request == id { return true }
+    }
+    false
+}
+
+priv fn save_inbox(mut store: Store) {
+    if store.offline { return }
+    store.prefs.inbox = store.inbox.clone()
+    store.unsaved = true
+}
+
+pub fn Store.mark_all_done(mut store: Store) {
+    let any: bool = false
+    for e in mut store.inbox {
+        any = any || !e.done
+        e.done = true
+    }
+    if any { save_inbox(mut store) }
+}
+
+pub fn Store.mark_request_done(mut store: Store, id: str) {
+    if !store.has_news(id) { return }
+    for e in mut store.inbox {
+        if e.request == id { e.done = true }
+    }
+    save_inbox(mut store)
+}
+
+pub fn Store.open_request(mut store: Store, id: str, now: Date) -> Option<str> {
+    let .Some(item) = store.item(id) else {
+        let url: str = ""
+        if store.inbox.find_index({ e => e.request == id }) is .Some(i) { url = store.inbox[i].url.clone() }
+        store.mark_request_done(id)
+        return if url.is_empty() { .None } else { .Some(url) }
+    }
+    let turn: data.turn.Turn = store.turn_of(item)
+    let mode: QueueMode = if store.is_mine(item) {
+        .Mine
+    } else if !item.is_open() {
+        .Done
+    } else if turn == .Done {
+        .Reviewed
+    } else {
+        .ToReview
+    }
+    if mode == .ToReview && turn == .Waiting { store.waiting_open = true }
+    store.mode = mode
+    store.select(.Some(id.clone()), now)
+    .None
+}
+
+pub fn Store.open_event(mut store: Store, event: str, now: Date) -> Option<str> {
+    let .Some(i) = (store.inbox.find_index { e => e.id == event }) else { return .None }
+    let request: str = store.inbox[i].request.clone()
+    store.open_request(request, now)
+}
+
+pub fn Store.is_held(store: Store, item: MergeRequest) -> bool { store.holds.contains(item.id) }
+
+pub fn Store.hold_of(store: Store, id: str) -> Option<view data.snooze.Snooze> from { store } { store.holds.get_view(id) }
+
+pub fn Store.can_snooze(store: Store, item: MergeRequest) -> bool { item.is_open() && (store.is_mine(item) || store.turn_of(item).to_review()) }
+
+pub fn Store.snooze(mut store: Store, id: str, hold: data.snooze.Hold, now: Date) {
+    let .Some(found) = store.item(id) else { return }
+    if !store.can_snooze(found) { return }
+    let noun: str = found.forge.noun()
+    let held = data.snooze.Snooze.new(found, hold, store.is_mine(found), now)
+    let before: Vec<str> = []
+    for p in store.visible_items(now) { before.push(store.at(p).id.clone()) }
+    let was: Option<data.snooze.Snooze> = store.holds.remove(id)
+    store.holds.insert(id.clone(), held)
+    save_holds(mut store)
+    let news: Vec<str> = []
+    for e in store.inbox {
+        if e.request == id && !e.done { news.push(e.id.clone()) }
+    }
+    store.mark_request_done(id)
+    let moved_to: Option<Option<str>> = .None
+    if store.is_selected(id) && before.find_index({ b => b == id }) is .Some(at) {
+        let next: Option<str> = next_row(store, before, at)
+        moved_to = .Some(next.clone())
+        store.select(next, now)
+    }
+    let message: str = match hold {
+        .Time(at) => "Snoozed until ${data.snooze.until(at, now, store.zone)}",
+        .Change => "Snoozed until it changes",
+        .Mute => "Muted this $noun",
+    }
+    store.said.push(Said { text: message, undo: .Some(Reversal { id: id.clone(), was, set: .Some(HoldSet { hold, since: now }), news, moved_to }) })
+    store.badge_stale = true
+}
+
+priv fn next_row(store: Store, rows: [str], at: u64) -> Option<str> {
+    for i in at + 1..rows.len() {
+        if !store.holds.contains(rows[i]) { return .Some(rows[i].clone()) }
+    }
+    let i: u64 = at
+    while i > 0 {
+        i -= 1
+        if !store.holds.contains(rows[i]) { return .Some(rows[i].clone()) }
+    }
+    .None
+}
+
+pub fn Store.unsnooze(mut store: Store, id: str) {
+    let .Some(was) = store.holds.remove(id) else { return }
+    save_holds(mut store)
+    let message: str = if was.hold.muted() { "Unmuted" } else { "Unsnoozed" }
+    store.said.push(Said { text: message, undo: .Some(Reversal { id: id.clone(), was: .Some(was) }) })
+    store.badge_stale = true
+}
+
+pub fn Store.undo(mut store: Store, undo: Reversal, now: Date) -> bool {
+    let is_set: Option<HoldSet> = if store.holds.get_view(undo.id) is .Some(h) { .Some(HoldSet { hold: h.hold, since: h.since }) } else { .None }
+    if is_set != undo.set { return false }
+    if undo.was is .Some(was) { store.holds.insert(undo.id.clone(), was.clone()) } else { let _ = store.holds.remove(undo.id) }
+    save_holds(mut store)
+    if undo.moved_to is .Some(to) && to == store.selected_id && store.find(undo.id) is .Some(_) { store.select(.Some(undo.id.clone()), now) }
+    let reopened: bool = false
+    for e in mut store.inbox {
+        if e.done && undo.news.contains(e.id) {
+            e.done = false
+            reopened = true
+        }
+    }
+    if reopened { save_inbox(mut store) }
+    store.badge_stale = true
+    store.into_view = true
+    true
+}
+
+priv fn wake_holds(mut store: Store, now: Date) {
+    if !store.holds.is_empty() {
+        let open: Vec<Place> = every_item(store)
+        open.retain { p =>
+            let m: view MergeRequest = store.at(p)
+            m.is_open() && store.holds.contains(m.id)
+        }
+        let holds: Map<str, data.snooze.Snooze> = store.holds.clone()
+        let woken: Vec<data.snooze.Woken> = with_requests(store, open, { items => data.snooze.wake(mut holds, items, now) })
+        if !woken.is_empty() {
+            store.holds = holds
+            save_holds(mut store)
+        }
+    }
+    if store.holds.is_empty() { store.snoozed_open = false }
+}
+
+priv fn prune_holds(mut store: Store, fresh: [Fresh], now: Date) {
+    let holds: Map<str, data.snooze.Snooze> = store.holds.clone()
+    for i in 0..fresh.len() {
+        let .Some(a) = store.account(fresh[i].forge) else { continue }
+        if holds.is_empty() || a.mine_error is .Some(_) || a.mine.len() >= MINE_PAGE_FLOOR { continue }
+        let open = Set.new<str>()
+        for m in a.open {
+            if m.is_open() { let _ = open.insert(m.id.clone()) }
+        }
+        for m in a.mine {
+            if m.is_open() { let _ = open.insert(m.id.clone()) }
+        }
+        let ended = Set.new<str>()
+        for m in a.done { let _ = ended.insert(m.id.clone()) }
+        for m in fresh[i].ended { let _ = ended.insert(m.id.clone()) }
+        data.snooze.prune(mut holds, a.forge, open, ended, now)
+    }
+    if holds != store.holds {
+        store.holds = holds
+        save_holds(mut store)
+    }
+}
+
+priv fn save_holds(mut store: Store) {
+    if store.holds.is_empty() { store.snoozed_open = false }
+    if store.offline { return }
+    store.prefs.snoozed = store.holds.clone()
+    store.unsaved = true
+}
+
+pub fn Store.review_again(mut store: Store, id: str, now: Date) {
+    let .Some(item) = store.item(id) else { return }
+    if !store.waits(item) { return }
+    let moved = data.turn.MovedBack.new(item, now)
+    store.moved_back.insert(id.clone(), moved)
+    save_moved_back(mut store)
+    store.show("Moved back to To review")
+    store.badge_stale = true
+}
+
+priv fn save_moved_back(mut store: Store) {
+    if store.offline { return }
+    store.prefs.moved_back = store.moved_back.clone()
+    store.unsaved = true
+}
+
+priv fn prune_moved_back(mut store: Store, loaded: [Forge]) {
+    if store.moved_back.is_empty() { return }
+    let open: Vec<Place> = []
+    for a in store.accounts { push_shelf(store, a.forge, .Open, mut open) }
+    open.retain { p => store.at(p).is_open() }
+    let moved: Map<str, data.turn.MovedBack> = store.moved_back.clone()
+    with_requests(store, open, { items => data.turn.prune(mut moved, items, loaded) })
+    if moved != store.moved_back {
+        store.moved_back = moved
+        save_moved_back(mut store)
+    }
+}

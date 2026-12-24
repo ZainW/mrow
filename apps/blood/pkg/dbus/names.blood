@@ -1,0 +1,71 @@
+namespace dbus
+
+@derive(Copy, Eq, Show)
+pub enum Bad {
+    Short
+    Padding
+    Boolean
+    Text
+    Name
+    Path
+    Signature
+    Depth
+    Size
+    Type
+    Header
+    Extra
+}
+
+pub const MAX_NAME: u64 = 255
+
+priv fn word(c: u8) -> bool {
+    c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'
+}
+
+priv fn dotted(name: [u8], dash: bool, digits: bool, least: u64) -> bool {
+    if name.len() == 0 || name.len() > MAX_NAME { return false }
+    let dots: u64 = 0
+    let start = true
+    for c in name {
+        if c == '.' {
+            if start { return false }
+            dots += 1
+            start = true
+            continue
+        }
+        if !(word(c) || dash && c == '-') { return false }
+        if start && !digits && c >= '0' && c <= '9' { return false }
+        start = false
+    }
+    !start && dots + 1 >= least
+}
+
+pub fn is_interface(name: str) -> bool { dotted(name, false, false, 2) }
+
+pub fn is_member(name: str) -> bool { dotted(name, false, false, 1) && !name.contains(".") }
+
+pub fn is_unique(name: str) -> bool {
+    let all: [u8] = name
+    all.len() > 1 && all.len() <= MAX_NAME && all[0] == ':' && dotted(all[1..], true, true, 2)
+}
+
+pub fn is_well_known(name: str) -> bool { dotted(name, true, false, 2) }
+
+pub fn is_bus_name(name: str) -> bool { is_unique(name) || is_well_known(name) }
+
+/// `/org/freedesktop/DBus`. A path has no length limit of its own.
+pub fn is_path(path: str) -> bool {
+    let all: [u8] = path
+    if all.len() == 0 || all[0] != '/' { return false }
+    if all.len() == 1 { return true }
+    let slash = false
+    for c in all {
+        if c == '/' {
+            if slash { return false }
+        } else if !word(c) {
+            return false
+        }
+        slash = c == '/'
+    }
+    !slash
+}

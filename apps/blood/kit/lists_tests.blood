@@ -1,0 +1,345 @@
+namespace kit.tests
+
+fn stepped(key: ui.KeyIn, mods: ui.Mods, ends: bool) -> Option<u64> {
+    if ends { kit.list_key(key, mods, false, 10, 40, 7) } else { kit.list_key_typing(key, mods, false, 10, 40, 7) }
+}
+
+test "arrows pages and control letters move whatever is typed" {
+    for typed in ["", "re"] {
+        let ends = typed.is_empty()
+        let ctrl = ui.Mods { ctrl: true }
+        assert stepped(.Down, ui.Mods {}, ends) == .Some(11)
+        assert stepped(.Up, ui.Mods {}, ends) == .Some(9)
+        assert stepped(.PageDown, ui.Mods {}, ends) == .Some(17)
+        assert stepped(.PageUp, ui.Mods {}, ends) == .Some(3)
+        assert stepped(.Char('n'), ctrl, ends) == .Some(11)
+        assert stepped(.Char('p'), ctrl, ends) == .Some(9)
+    }
+}
+
+test "home and end are the lists until there is text to move in" {
+    assert kit.list_key(.Home, ui.Mods {}, false, 2, 5, 7) == .Some(0)
+    assert kit.list_key(.End, ui.Mods {}, false, 2, 5, 7) == .Some(4)
+    assert kit.list_key_typing(.Home, ui.Mods {}, false, 2, 5, 7).is_none()
+    assert kit.list_key_typing(.End, ui.Mods {}, false, 2, 5, 7).is_none()
+}
+
+test "the fields own keys stay the fields" {
+    for key in [ui.KeyIn.Char('n'), .Left, .Backspace, .Enter, .Escape] {
+        assert kit.list_key_typing(key, ui.Mods {}, false, 2, 5, 7).is_none()
+    }
+    assert kit.list_key_typing(.Down, ui.Mods { opt: true }, false, 2, 5, 7).is_none()
+    assert kit.list_key_typing(.Up, ui.Mods { cmd: true }, false, 2, 5, 7).is_none()
+}
+
+test "a press goes round the ends and a held key stops at them" {
+    assert kit.list_key(.Down, ui.Mods {}, false, 4, 5, 7) == .Some(0)
+    assert kit.list_key(.Up, ui.Mods {}, false, 0, 5, 7) == .Some(4)
+    assert kit.list_key(.Down, ui.Mods {}, true, 4, 5, 7) == .Some(4)
+    assert kit.list_key(.Up, ui.Mods {}, true, 0, 5, 7) == .Some(0)
+    assert kit.list_key(.Down, ui.Mods {}, true, 2, 5, 7) == .Some(3)
+    assert kit.list_key(.Down, ui.Mods {}, false, 0, 0, 7).is_none()
+}
+
+test "pages and ends never go round" {
+    assert kit.list_key(.PageDown, ui.Mods {}, false, 2, 5, 7) == .Some(4)
+    assert kit.list_key(.PageUp, ui.Mods {}, false, 2, 5, 7) == .Some(0)
+    assert kit.list_key(.PageDown, ui.Mods {}, false, 10, 40, 3) == .Some(13)
+    assert kit.list_key(.Home, ui.Mods {}, false, 3, 5, 7) == .Some(0)
+    assert kit.list_key(.End, ui.Mods {}, false, 1, 5, 7) == .Some(4)
+    let list = kit.Rows.even(40, 32.0)
+    list.set_view(374.0)
+    assert list.page() == 10
+}
+
+struct Feed {
+    rows: kit.Rows
+    laid: u64 = 0
+    scale: f32 = 0.0
+}
+
+enum FeedMsg { Rows(kit.RowsAct) }
+
+fn feed_head(i: u64) -> bool { i % 20 == 0 }
+fn feed_h(i: u64) -> f32 { if feed_head(i) { 24.0 } else { 20.0 + (i % 5).to_f32() * 8.0 } }
+
+fn feed_new(n: u64) -> Feed {
+    let est: Vec<f32> = [30.0 for _ in 0u64..n]
+    let heads: Vec<bool> = [feed_head(i) for i in 0u64..n]
+    Feed { rows: kit.Rows.new(est, heads) }
+}
+
+fn feed_body(mut v: ui.View<FeedMsg>, p: kit.Pal, i: u64) {
+    let st = v.style(ui.Style { bg: if feed_head(i) { .Some(p.layer(1u8)) } else { .None } })
+    v.col("body", ui.Box { w: .Fill, h: .Hug, style: st }) { mut v => v.spacer("gap", .Fill, .Fixed(feed_h(i))) }
+}
+
+fn feed_draw(s: Feed, mut v: ui.View<FeedMsg>) {
+    let p = kit.Pal.new(true)
+    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: 50.0 } }) { mut v =>
+        let shift = kit.snap_shift(-s.rows.offset(), s.scale)
+        kit.rows(mut v, p, "feed", s.rows, kit.RowsLook { label: "Requests", shift }, { move a => FeedMsg.Rows(move a) }) { mut v, i, _pinned => feed_body(mut v, p, i) }
+    }
+}
+
+fn feed_on(mut s: Feed, move m: FeedMsg, move c: ui.Cmds<FeedMsg>) -> ui.Cmds<FeedMsg> {
+    match move m {
+        .Rows(a) => {
+            if a is .Laid { .. } { s.laid += 1 }
+            let _ = s.rows.apply(move a)
+        }
+    }
+    move c
+}
+
+fn feed_settle(mut w: ui.Scene<FeedMsg>, mut s: Feed) {
+    w.invalidate()
+    for _ in 0u64..8 {
+        let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, feed_draw)
+        w.input_with(mut s, .Tick { now_ns: w.now_ns }, feed_draw, feed_on)
+    }
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, feed_draw)
+}
+
+fn feed_open(n: u64) -> (ui.Scene<FeedMsg>, Feed) {
+    let w = ui.Scene.open<FeedMsg>(1024, 300.0, 450.0)
+    w.prefer(.Instant)
+    let s = feed_new(n)
+    feed_settle(mut w, mut s)
+    (move w, move s)
+}
+
+fn feed_row(i: u64) -> ui.Id { ui.key("root").child("feed").child("col").child("rows").index(i) }
+
+fn feed_y(w: ui.Scene<FeedMsg>, i: u64) -> f32 {
+    let .Some(r) = w.rect_of(feed_row(i)) else { return -9999.0 }
+    r.y
+}
+
+test "a list learns its view and its rows' heights from what layout made of them" {
+    let (w, s) = feed_open(200)
+    assert s.rows.view == 400.0
+    assert s.rows.height(0) == 24.0 && s.rows.height(1) == 28.0 && s.rows.height(4) == 52.0 && s.rows.height(150) == 30.0
+    let said = s.laid
+    feed_settle(mut w, mut s)
+    assert s.laid == said
+    assert w.rect_of(feed_row(1)) is .Some(_) && w.rect_of(feed_row(100)) is .None
+    assert w.a11y.speak(ui.key("root").child("feed").child("col").child("rows")).starts_with("Requests")
+}
+
+test "a list rounds its translation at the window scale without losing fractional wheel input" {
+    let (w, s) = feed_open(200)
+    defer w.close()
+    let y = feed_y(w, 1)
+    s.scale = 2.0
+    let _ = s.rows.scroll_by(1.75)
+    feed_settle(mut w, mut s)
+    assert feed_y(w, 1) == y - 1.5 && s.rows.offset() == 1.75
+    s.scale = 1.0
+    feed_settle(mut w, mut s)
+    assert feed_y(w, 1) == y - 2.0 && s.rows.offset() == 1.75
+    let _ = s.rows.scroll_by(0.75)
+    feed_settle(mut w, mut s)
+    assert feed_y(w, 1) == y - 2.0 && s.rows.offset() == 2.5
+}
+
+test "the wheel scrolls a list, and its last row stops at the view's foot" {
+    let (w, s) = feed_open(200)
+    w.input_with(mut s, .Wheel { x: 100.0, y: 200.0, dy: 90.0 }, feed_draw, feed_on)
+    feed_settle(mut w, mut s)
+    assert s.rows.offset() == 90.0
+    for _ in 0u64..2 {
+        w.input_with(mut s, .Wheel { x: 100.0, y: 200.0, dy: 100000.0 }, feed_draw, feed_on)
+        feed_settle(mut w, mut s)
+    }
+    assert std.f32.abs(feed_y(w, 199) + feed_h(199) - 450.0) < 0.1
+    assert std.f32.abs(s.rows.offset() + s.rows.view - s.rows.total()) < 0.1
+}
+
+test "a row gone to stays put while the rows above it turn out another height" {
+    let (w, s) = feed_open(200)
+    s.rows.go_to(105)
+    feed_settle(mut w, mut s)
+    assert std.f32.abs(feed_y(w, 105) - (50.0 + 24.0)) < 0.1
+    let before = feed_y(w, 105)
+    w.input_with(mut s, .Wheel { x: 100.0, y: 200.0, dy: -60.0 }, feed_draw, feed_on)
+    feed_settle(mut w, mut s)
+    assert std.f32.abs(feed_y(w, 105) - (before + 60.0)) < 0.1
+    assert std.f32.abs(feed_y(w, 104) + feed_h(104) - feed_y(w, 105)) < 0.1
+    assert s.rows.height(103) == feed_h(103)
+}
+
+test "a group's head pins to the top of the view and the next one pushes it out" {
+    let (w, s) = feed_open(200)
+    let pin = ui.key("root").child("feed").child("col").child("pin")
+    s.rows.go_to(30)
+    feed_settle(mut w, mut s)
+    let .Some(at) = w.rect_of(pin.index(20)) else { assert false; return }
+    assert std.f32.abs(at.y - 50.0) < 0.1 && at.h == 24.0
+    let _ = s.rows.scroll_to(s.rows.top(40) - 10.0)
+    feed_settle(mut w, mut s)
+    let .Some(box) = w.rect_of(pin) else { assert false; return }
+    assert std.f32.abs(box.h - 10.0) < 0.1
+    assert std.f32.abs(feed_y(w, 40) - 60.0) < 0.1
+    let _ = s.rows.scroll_to(s.rows.top(40))
+    feed_settle(mut w, mut s)
+    assert w.rect_of(pin.index(40)) is .Some(_) && std.f32.abs(feed_y(w, 41) - 74.0) < 0.1
+}
+
+test "reveal scrolls the least that shows a row whole" {
+    let (w, s) = feed_open(200)
+    s.rows.reveal(3)
+    assert s.rows.offset() == 0.0
+    s.rows.reveal(30)
+    feed_settle(mut w, mut s)
+    assert std.f32.abs(feed_y(w, 30) + feed_h(30) - 450.0) < 0.1
+    s.rows.go_to(60)
+    feed_settle(mut w, mut s)
+    s.rows.reveal(45)
+    feed_settle(mut w, mut s)
+    assert std.f32.abs(feed_y(w, 45) - 74.0) < 0.1
+}
+
+test "other rows keep the one that was at the top where it was" {
+    let (w, s) = feed_open(200)
+    let _ = s.rows.scroll_to(s.rows.top(50) + 7.0)
+    feed_settle(mut w, mut s)
+    assert s.rows.first() == 50
+    let est: Vec<f32> = [30.0 for _ in 0u64..210]
+    let none: Vec<bool> = []
+    s.rows.reset(est, none, 60)
+    assert s.rows.first() == 60 && s.rows.len() == 210
+    let grown = kit.Rows.even(3, 30.0)
+    for _ in 0u64..100 { grown.push(30.0, false) }
+    assert grown.len() == 103 && grown.total() == 3090.0
+}
+
+test "the scroll thumb drags the list" {
+    let (w, s) = feed_open(200)
+    w.input_with(mut s, .Down { x: 296.0, y: 250.0 }, feed_draw, feed_on)
+    assert s.rows.held && s.rows.offset() > 0.0
+    w.input_with(mut s, .Move { x: 296.0, y: 449.0 }, feed_draw, feed_on)
+    w.input_with(mut s, .Up { x: 296.0, y: 449.0 }, feed_draw, feed_on)
+    assert !s.rows.held && std.f32.abs(s.rows.offset() + s.rows.view - s.rows.total()) < 0.1
+}
+
+test "a list's keys go round the ends on a press and stop at them when held" {
+    let none = ui.Mods {}
+    assert kit.list_key(.Down, none, false, kit.NO_ROW, 5, 3) == .Some(0)
+    assert kit.list_key(.Down, none, false, 4, 5, 3) == .Some(0)
+    assert kit.list_key(.Down, none, true, 4, 5, 3) == .Some(4)
+    assert kit.list_key(.Up, none, false, 0, 5, 3) == .Some(4)
+    assert kit.list_key(.Up, none, true, 0, 5, 3) == .Some(0)
+    assert kit.list_key(.PageDown, none, false, 1, 5, 3) == .Some(4)
+    assert kit.list_key(.PageUp, none, false, 1, 5, 3) == .Some(0)
+    assert kit.list_key(.End, none, false, 1, 5, 3) == .Some(4)
+    assert kit.list_key_typing(.Home, none, false, 1, 5, 3) is .None
+    assert kit.list_key(.Char { ch: 110u32 }, ui.Mods { ctrl: true }, false, 1, 5, 3) == .Some(2)
+    assert kit.list_key(.Char { ch: 110u32 }, none, false, 1, 5, 3) is .None
+    assert kit.list_key(.Down, none, false, 0, 0, 3) is .None
+}
+
+test "a tree's arrows open, close and climb" {
+    let none = ui.Mods {}
+    let rows: Vec<kit.TreeRow> = [
+        kit.TreeRow { folder: true, open: true },
+        kit.TreeRow { depth: 1u32, folder: true },
+        kit.TreeRow { depth: 1u32 },
+        kit.TreeRow {},
+    ]
+    assert kit.tree_key(.Right, none, false, 0, rows, 3) == .Some(kit.TreeMove.To(1))
+    assert kit.tree_key(.Right, none, false, 1, rows, 3) == .Some(kit.TreeMove.Open(1))
+    assert kit.tree_key(.Left, none, false, 0, rows, 3) == .Some(kit.TreeMove.Close(0))
+    assert kit.tree_key(.Left, none, false, 2, rows, 3) == .Some(kit.TreeMove.To(0))
+    assert kit.tree_key(.Left, none, false, 3, rows, 3) is .None
+    assert kit.tree_key(.Enter, none, false, 1, rows, 3) == .Some(kit.TreeMove.Open(1))
+    assert kit.tree_key(.Down, none, false, 3, rows, 3) == .Some(kit.TreeMove.To(0))
+    assert kit.tree_key(.Right, none, false, 2, rows, 3) is .None
+}
+
+fn feed_forget(mut s: Feed, move m: FeedMsg, move c: ui.Cmds<FeedMsg>) -> ui.Cmds<FeedMsg> {
+    let first = s.laid == 0
+    let out = feed_on(mut s, move m, move c)
+    if first { s.rows = feed_new(200).rows }
+    move out
+}
+
+test "a list drawn ahead of its frame, for what it said itself, still learns its rows' heights" {
+    let w = ui.Scene.open<FeedMsg>(1024, 300.0, 450.0)
+    w.prefer(.Instant)
+    let s = feed_new(200)
+    w.invalidate()
+    for _ in 0u64..12 {
+        let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, feed_draw)
+        if !w.wants_frame() { break }
+        w.input_with(mut s, .Tick { now_ns: w.now_ns }, feed_draw, feed_forget)
+    }
+    assert s.rows.view == 400.0
+    assert s.rows.height(1) == feed_h(1)
+}
+
+priv enum WatchMsg { Rows(kit.RowsAct), Press { x: f32, y: f32, clicks: u32 }, Drag(f32), Lift, Row(u64) }
+priv struct Watched { rows: kit.Rows, presses: Vec<(f32, f32, u32)>, last: f32 = 0.0, lifted: bool = false, clicked: Option<u64> = .None }
+
+priv fn watched_row(mut v: ui.View<WatchMsg>, i: u64) {
+    v.col("row", ui.Box { h: .Fixed(20.0) }) { mut v =>
+        if i == 1 { v.on_click(WatchMsg.Row(i)) }
+        v.text("t", "row", ui.StyleId.none())
+    }
+}
+
+priv fn watched_draw(s: Watched, mut v: ui.View<WatchMsg>) {
+    v.col("root", ui.Box { w: .Fixed(200.0), h: .Fixed(100.0) }) { mut v =>
+        kit.rows_input(mut v, kit.Pal.new(true), "list", s.rows, kit.RowsLook {}, { move a => WatchMsg.Rows(move a) }, { mut v, i, _ =>
+            watched_row(mut v, i)
+            v.on_input() { move _e => .Pass }
+        }) { move e =>
+            match e.kind {
+                .Down { clicks, .. } => .Send(WatchMsg.Press { x: e.x, y: e.y, clicks })
+                .Move => .Send(WatchMsg.Drag(e.y))
+                .Up { .. } => .Send(WatchMsg.Lift)
+                _ => .Pass
+            }
+        }
+    }
+}
+
+priv fn watched_on(mut s: Watched, move m: WatchMsg, move c: ui.Cmds<WatchMsg>) -> ui.Cmds<WatchMsg> {
+    match move m {
+        .Rows(a) => { let _ = s.rows.apply(move a) }
+        .Press { x, y, clicks } => s.presses.push((x, y, clicks))
+        .Drag(y) => s.last = y
+        .Lift => s.lifted = true
+        .Row(i) => s.clicked = .Some(i)
+    }
+    c
+}
+
+test "a press a row only watches is its list's, clicks counted, and a row with a click of its own keeps it" {
+    let heights: Vec<f32> = []
+    for _ in 0..50u64 { heights.push(20.0) }
+    let s = Watched { rows: kit.Rows.new(heights, []), presses: [] }
+    s.rows.set_view(100.0)
+    let w = ui.Scene.open<WatchMsg>(64, 200.0, 100.0)
+    for _ in 0..3u64 { let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, watched_draw); w.input_with(mut s, .Tick { now_ns: w.now_ns + 16_000_000 }, watched_draw, watched_on) }
+    w.input_with(mut s, .Down { x: 50.0, y: 50.0 }, watched_draw, watched_on)
+    w.input_with(mut s, .Move { x: 50.0, y: 170.0 }, watched_draw, watched_on)
+    w.input_with(mut s, .Up { x: 50.0, y: 170.0 }, watched_draw, watched_on)
+    let got = "${s.presses.len()} ${s.last} ${s.lifted}"
+    assert got == "1 170.0 true"
+    assert s.presses[0] == (50.0, 50.0, 1u32)
+    w.input_with(mut s, .Down { x: 50.0, y: 50.0 }, watched_draw, watched_on)
+    w.input_with(mut s, .Up { x: 50.0, y: 50.0 }, watched_draw, watched_on)
+    assert s.presses.len() == 2 && s.presses[1].2 == 2u32
+    w.input_with(mut s, .Down { x: 50.0, y: 30.0 }, watched_draw, watched_on)
+    w.input_with(mut s, .Up { x: 50.0, y: 30.0 }, watched_draw, watched_on)
+    assert s.presses.len() == 2 && s.clicked == .Some(1)
+}
+
+test "shift and a page key or home and end select in the field" {
+    for key in [ui.KeyIn.PageUp, .PageDown, .Home, .End] {
+        assert kit.list_key(key, ui.Mods { shift: true }, false, 2, 5, 7).is_none()
+        assert kit.list_key_typing(key, ui.Mods { shift: true }, false, 2, 5, 7).is_none()
+    }
+    assert kit.list_key_typing(.Down, ui.Mods { shift: true }, false, 2, 5, 7) == .Some(3)
+}

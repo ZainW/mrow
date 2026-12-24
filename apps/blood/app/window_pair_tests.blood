@@ -1,0 +1,193 @@
+namespace mrow
+
+struct Pair { app: App, near: ui.Scene<Msg>, near_sh: ui.Window, far: ui.Scene<Msg>, far_sh: ui.Window, id: u64, request: str, again: bool }
+
+priv const NEAR: f32 = 1240.0
+priv const FAR: f32 = 760.0
+
+fn pair_on(move app: App) -> Pair needs { ui.WindowHost, std.sys.Fs } fails { Invalid } {
+    app.store.prefs.experimental_windows = true
+    update(mut app, .Actions(MAIN, .Run(.OpenWindow)), mut ui.Cmds.new<Msg>())
+    if app.seats.len() != 2 { fail Invalid { message: "no second window" } }
+    let id = app.seats[1].id
+    let request = app.store.selected_id.clone() ?? ""
+    let near_sh = ui.Window.open(NEAR, 820.0, "Mrow", .Dark, .Headless { scale: .Scale1x })
+    let far_sh = ui.Window.open(FAR, 780.0, "Mrow", .Dark, .Headless { scale: .Scale1x })
+    if !near_sh.is_open() || !far_sh.is_open() { fail Invalid { message: "no window" } }
+    let fonts = font_paths()?
+    if !kit.register_fonts(mut near_sh, fonts.dir, fonts.icons) || !kit.register_fonts(mut far_sh, fonts.dir, fonts.icons) { fail Invalid { message: "no fonts" } }
+    let d = Pair { app: move app, near: ui.Scene.open<Msg>(256, NEAR, 820.0), near_sh: move near_sh, far: ui.Scene.open<Msg>(256, FAR, 780.0), far_sh: move far_sh, id, request: move request, again: true }
+    d.near.prefer(.Instant)
+    d.far.prefer(.Instant)
+    move d
+}
+
+fn pair(scene: str) -> Pair needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } { pair_on(stage_app(scene)?)? }
+
+priv fn pictured(mut app: App, mut w: ui.Scene<Msg>, mut sh: ui.Window, id: u64, now: u64) -> bool needs { ui.WindowHost } {
+    w.invalidate()
+    input(mut w, mut app, id, .Tick { now_ns: now })
+    assert mrow.windows.swap(mut app, id)
+    let _ = w.step_host_with(app, mut sh) { s, v => draw(id, s, mut v) }
+    let again = laid(mut app, id, mut w)
+    assert mrow.windows.swap(mut app, id)
+    again || w.wants_frame_now() || (w.next_deadline_ns() is .Some(due) && due <= now)
+}
+
+priv fn Pair.turn(mut d: Pair) needs { ui.WindowHost } {
+    let now = std.num.max(d.near.now_ns, d.far.now_ns) + 17_000_000
+    let changed = poll(mut d.app, now)
+    if !changed && !d.again { d.near.now_ns = now; d.far.now_ns = now; return }
+    let near = pictured(mut d.app, mut d.near, mut d.near_sh, MAIN, now)
+    let far = pictured(mut d.app, mut d.far, mut d.far_sh, d.id, now)
+    d.again = near || far
+}
+
+priv fn Pair.sleeps(mut d: Pair) -> bool needs { ui.WindowHost } {
+    d.again = true
+    for _ in 0..60u64 {
+        d.turn()
+        if !d.again { break }
+    }
+    if d.again { return false }
+    let from = (d.near.shown_ns, d.far.shown_ns)
+    for _ in 0..60u64 { d.turn() }
+    !d.again && (d.near.shown_ns, d.far.shown_ns) == from && (d.app.deadline is .None || (d.app.deadline ?? 0) > d.app.now + 1_000_000_000)
+}
+
+priv fn Pair.in_far(mut d: Pair, turn: |mut App| -> ()) {
+    assert mrow.windows.swap(mut d.app, d.id)
+    turn(mut d.app)
+    assert mrow.windows.swap(mut d.app, d.id)
+}
+
+priv fn Pair.key(mut d: Pair, far: bool, key: ui.KeyIn) needs { ui.WindowHost } {
+    if far { input(mut d.far, mut d.app, d.id, .Key { key, mods: ui.Mods {} }) } else { input(mut d.near, mut d.app, MAIN, .Key { key, mods: ui.Mods {} }) }
+    assert d.sleeps()
+}
+
+@derive(Copy)
+priv struct Place { priv y: f32, priv card: f32, priv total: f32, priv rows: u64, priv file: Option<u64> }
+
+priv fn place(app: App, id: str) -> Place fails { Invalid } {
+    let file: Option<u64> = if app.spies.get_view(id) is .Some(spy) { if spy.file is .Some(p) { .Some(p.what) } else { spy.top } } else { .None }
+    if app.tab(id) == .Changes && app.kit_diff.of(id) is .Some(d) { return Place { y: d.offset(), card: app.pages.card_of(id), total: d.total(), rows: d.len(), file } }
+    let .Some(page) = app.pages.page(id) else { fail Invalid { message: "no page" } }
+    let .Some(scroll) = app.pages.scroll(id, app.tab(id)) else { fail Invalid { message: "no scroll" } }
+    Place { y: scroll.y(), card: app.pages.card_of(id), total: scroll.total(), rows: page.rows[app.tab(id).index()].len(), file }
+}
+
+priv fn Pair.places(mut d: Pair) -> (Place, Place) fails { Invalid } {
+    let near = place(d.app, d.request)?
+    assert mrow.windows.swap(mut d.app, d.id)
+    let far = try place(d.app, d.request)
+    assert mrow.windows.swap(mut d.app, d.id)
+    (near, far?)
+}
+
+test "two windows on one request at different widths come to rest" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for scene in ["to-review", "discussion", "changes", "diff-inline", "diff-split", "commits"] {
+            let app = stage_app(scene)?
+            for account in mut app.store.accounts { for item in mut account.open { item.pipeline = .None } }
+            let d = pair_on(move app)?
+            defer d.close()
+            assert d.sleeps()
+            let (near, far) = d.places()?
+            assert near.card != far.card
+        }
+    }
+}
+
+priv fn Pair.close(mut d: Pair) needs { ui.WindowHost } {
+    d.near.close()
+    d.far.close()
+    d.near_sh.close()
+    d.far_sh.close()
+}
+
+test "each window on a request keeps its own heights, place and next file" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = pair("changes")?
+        defer d.close()
+        assert d.sleeps()
+        d.key(false, .Char('j'))
+        d.key(false, .Char('j'))
+        let (near, far) = d.places()?
+        assert near.rows == far.rows && near.total != far.total
+        assert near.y > 0.0 && far.y == 0.0
+        assert near.file == .Some(2)
+        d.key(true, .Char('j'))
+        let (still, went) = d.places()?
+        assert went.file == .Some(1) && went.y > 0.0
+        assert still.y == near.y && still.file == near.file
+        update(mut d.app, .Actions(d.id, .Run(.GoBack)), mut ui.Cmds.new<Msg>())
+        assert d.sleeps()
+        let (kept, returned) = d.places()?
+        assert returned.y == 0.0 && kept.y == near.y
+    }
+}
+
+test "a fold in one window shows in the other, and both rest" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for scene in ["changes", "diff-split", "diff-inline"] {
+            let d = pair(scene)?
+            defer d.close()
+            assert d.sleeps()
+            let rows = d.lines()
+            assert rows.0 == rows.1
+            for window in [d.id, MAIN] {
+                update(mut d.app, .Detail(window, .Fold(0)), mut ui.Cmds.new<Msg>())
+                assert d.sleeps()
+                let now = d.lines()
+                assert now.0 == now.1
+                assert if window == MAIN { now.0 == rows.0 } else { now.0 < rows.0 }
+            }
+        }
+    }
+}
+
+priv fn lines_of(app: App, id: str) -> u64 {
+    if app.kit_diff.of(id) is .Some(diff) { return diff.len() }
+    if app.pages.page(id) is .Some(page) { page.rows[mrow.detail.Tab.Changes.index()].len() } else { 0 }
+}
+
+priv fn Pair.lines(mut d: Pair) -> (u64, u64) {
+    let near = lines_of(d.app, d.request)
+    assert mrow.windows.swap(mut d.app, d.id)
+    let far = lines_of(d.app, d.request)
+    assert mrow.windows.swap(mut d.app, d.id)
+    (near, far)
+}
+
+test "lines opened around a hunk in one window open in the other, and in one opened later" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let app = stage_app("changes")?
+        wide_job(mut app)
+        let d = pair_on(move app)?
+        defer d.close()
+        assert d.sleeps()
+        let before = d.lines()
+        update(mut d.app, .DetailKitDiff(d.id, .Expand { e: 0, gap: 1, how: .All }), mut ui.Cmds.new<Msg>())
+        assert d.sleeps()
+        let after = d.lines()
+        assert before.0 == before.1 && after.0 == after.1 && after.0 > before.0
+        d.in_far { mut app => app.kit_diff = mrow.detail.kit_diff.State {} }
+        assert d.sleeps()
+        assert d.lines() == after
+    }
+}
+
+test "code selected in one window isn't let go of by the other" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = pair("changes")?
+        defer d.close()
+        assert d.sleeps()
+        let request = d.app.store.selected_id.clone() ?? ""
+        update(mut d.app, .DetailKitDiff(d.id, .All), mut ui.Cmds.new<Msg>())
+        assert mrow.detail.kit_diff.copied(d.app, request).is_none()
+        let kept = false
+        d.in_far { mut app => kept = mrow.detail.kit_diff.copied(app, request).is_some() }
+        assert kept
+    }
+}

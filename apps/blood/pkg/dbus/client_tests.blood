@@ -1,0 +1,277 @@
+namespace dbus
+
+priv const SECOND: u64 = 1_000_000_000
+
+priv fn open_client() -> Client {
+    let c = Client.new(1000, 0, SECOND, MAX_MESSAGE)
+    c.feed(b"OK 0123456789abcdef0123456789abcdef\r\n")
+    from_bus(mut c, reply_to(1, BUS, [text(":1.5")]))
+    c
+}
+
+priv fn call(name: str, path: str, interface: str, member: str) -> Message {
+    Remote { name: name.clone(), path: path.clone(), interface: interface.clone() }.call(member)
+}
+
+priv fn reply_to(serial: u32, sender: str, values: [Value]) -> Message {
+    let m = Message { kind: .Return, reply_to: serial, sender: sender.clone() }
+    m.with(values) ?? Message { kind: .Unknown }
+}
+
+priv fn from_bus(mut c: Client, m: Message) {
+    let bytes = m.encode(9) ?? []
+    assert bytes.len() > 0
+    c.feed(bytes)
+}
+
+priv fn ask(mut c: Client, to: str) -> u32 {
+    c.call(call(to, "/a", "com.example.Ledger", "Add"), 0, SECOND) ?? 0
+}
+
+priv fn Why.text(w: Why) -> str { std.text.show(w).replace("Why.", "") }
+
+priv fn told(mut c: Client) -> str {
+    let out = ""
+    for e in c.events() {
+        if !out.is_empty() { out.push(" ") }
+        match e {
+            .Ready(name) => out.push("ready$name")
+            .Answered { id, answer } => out.push(match answer {
+                .Reply(_) => "reply$id"
+                .Error(_) => "error$id"
+                .Timeout => "timeout$id"
+                .Lost => "lost$id"
+            })
+            .Signal(m) => out.push("signal:${m.member}")
+            .Called(m) => out.push("called:${m.member}")
+            .Closed(why) => out.push("closed:${why.text()}")
+        }
+    }
+    out
+}
+
+test "extreme wire lengths or a truncated reply settle a pending call exactly once" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let c = open_client()
+    let _ = c.events()
+    let id = ask(mut c, BUS)
+    assert id != 0
+    let bytes = reply_to(id, BUS, [.U32(t.draw<u32>())]).encode(9)?
+    let at = if t.bool() { 4u64 } else { 12u64 }
+    let end = if seed % 3 == 0 { t.pick(bytes.len()) } else { bytes.len() }
+    if seed % 3 == 1 { for i in at..at+4 { bytes[i] = 255 } }
+    let cut = t.pick(end+1)
+    c.feed(bytes[..cut])
+    c.feed(bytes[cut..end])
+    c.close(.HungUp)
+    c.feed(t.bytes(128))
+    let events = c.events()
+    assert events.len() == 2 && events[1] is .Closed(_)
+    if seed % 3 == 2 { assert events[0] is .Answered { id: got, answer: .Reply(_) } && got == id }
+    else { assert events[0] is .Answered { id: got, answer: .Lost } && got == id }
+}
+
+test "the login is the specification's, and Hello follows it" {
+    let c = Client.new(1000, 0, SECOND, MAX_MESSAGE)
+    assert c.unsent().eq(b"\0AUTH EXTERNAL 31303030\r\n")
+    c.sent(c.unsent().len())
+    c.feed(b"OK 0123456789abcdef")
+    assert c.unsent().len() == 0
+    c.feed(b"0123456789abcdef\r\n")
+    assert c.unsent()[..7].eq(b"BEGIN\r\n")
+    let hello = Message.decode(c.unsent()[7..])?
+    assert hello.member == "Hello" && hello.serial == 1 && hello.destination == BUS
+    from_bus(mut c, reply_to(1, BUS, [text(":1.5")]))
+    assert told(mut c) == "ready:1.5"
+}
+
+test "a login that is refused, broken or never answered closes" {
+    for (line, want) in [
+        ("REJECTED EXTERNAL\r\n", "closed:Refused"), ("ERROR\r\n", "closed:Refused"), ("nonsense\n", "closed:Refused")
+    ] {
+        let c = Client.new(1000, 0, SECOND, MAX_MESSAGE)
+        c.feed(line)
+        assert told(mut c) == want
+    }
+    let slow = Client.new(1000, 0, SECOND, MAX_MESSAGE)
+    assert slow.due() is .Some(1_000_000_000)
+    slow.tick(SECOND - 1)
+    assert told(mut slow) == ""
+    slow.tick(SECOND)
+    assert told(mut slow) == "closed:Stuck" && slow.due() is .None
+    let endless = Client.new(1000, 0, SECOND, MAX_MESSAGE)
+    for _ in 0..200 { endless.feed(b"0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789") }
+    assert told(mut endless) == "closed:Broken" && endless.incoming.len() == 0
+}
+
+test "answers find their calls in any order" {
+    let c = open_client()
+    let a = ask(mut c, "com.example.A")
+    let b = ask(mut c, "com.example.B")
+    from_bus(mut c, reply_to(b, ":1.9", []))
+    from_bus(mut c, Message { kind: .Error, error: "com.example.No", reply_to: a, sender: ":1.8" })
+    from_bus(mut c, reply_to(a, ":1.8", []))
+    from_bus(mut c, reply_to(77, ":1.8", []))
+    assert told(mut c) == "ready:1.5 reply$b error$a"
+}
+
+test "a call ends at its time, and an answer after that is for no call" {
+    let c = open_client()
+    let a = ask(mut c, "com.example.A")
+    assert c.due() is .Some(1_000_000_000)
+    c.tick(SECOND)
+    from_bus(mut c, reply_to(a, ":1.8", []))
+    assert told(mut c) == "ready:1.5 timeout$a" && c.due() is .None
+}
+
+test "only the one who was asked can answer, when that is known" {
+    let c = open_client()
+    let bus = ask(mut c, BUS)
+    let peer = ask(mut c, ":1.7")
+    from_bus(mut c, reply_to(bus, ":1.66", []))
+    from_bus(mut c, reply_to(peer, ":1.66", []))
+    assert told(mut c) == "ready:1.5"
+    from_bus(mut c, reply_to(bus, BUS, []))
+    from_bus(mut c, reply_to(peer, ":1.7", []))
+    assert told(mut c) == "reply$bus reply$peer"
+}
+
+test "calls that are out when the connection goes are lost, and so is a call after it" {
+    let c = open_client()
+    let a = ask(mut c, "com.example.A")
+    c.close(.HungUp)
+    let b = ask(mut c, "com.example.A")
+    c.close(.Asked)
+    assert told(mut c) == "ready:1.5 lost$a closed:HungUp lost$b"
+    assert c.unsent().len() == 0
+}
+
+test "what is sent before the login is over goes after Hello" {
+    let c = Client.new(1000, 0, SECOND, MAX_MESSAGE)
+    let _ = ask(mut c, "com.example.A")
+    c.sent(c.unsent().len())
+    c.feed(b"OK 0\r\n")
+    let out = c.unsent()[7..]
+    let first = message_size(out)?
+    assert Message.decode(out[..first])?.member == "Hello"
+    assert Message.decode(out[first..])?.member == "Add"
+}
+
+test "a serial is never 0 and never one still waited for" {
+    let c = open_client()
+    let a = ask(mut c, "com.example.A")
+    c.last = std.u32.MAX - 1
+    assert ask(mut c, "com.example.A") == std.u32.MAX
+    c.last = std.u32.MAX
+    c.waits[0].id = 1
+    assert ask(mut c, "com.example.A") == 2 && a == 2
+}
+
+test "messages cut anywhere come out whole and in order" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let c = open_client()
+    let bytes: Vec<u8> = []
+    let want = "ready:1.5"
+    for i in 0..1 + t.pick(6) {
+        let words: Vec<str> = ["x" for _ in 0..t.pick(40)]
+        let long = strings(words)
+        bytes.append_copy(signal("/a", "com.example.Ledger", "S$i").with([long])?.encode(i.to_u32() + 1)?)
+        want.push(" signal:S$i")
+    }
+    let at: u64 = 0
+    while at < bytes.len() {
+        let n = std.num.min(1 + t.pick(50), bytes.len() - at)
+        c.feed(bytes.view_of()[at..at + n])
+        at += n
+    }
+    assert told(mut c) == want && c.incoming.len() == 0
+}
+
+test "a message longer than wanted is stepped over, however it is cut" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let c = open_client()
+    c.most = 300
+    let long: Value = .Bytes([7 for _ in 0..200 + t.pick(3000)])
+    let bytes = signal("/a", "com.example.Ledger", "Long").with([long])?.encode(1)?
+    bytes.append_copy(signal("/a", "com.example.Ledger", "Next").encode(2)?)
+    let at: u64 = 0
+    while at < bytes.len() {
+        let n = std.num.min(1 + t.pick(700), bytes.len() - at)
+        c.feed(bytes.view_of()[at..at + n])
+        assert c.incoming.len() < 1000
+        at += n
+    }
+    let got = told(mut c)
+    assert got == "ready:1.5 signal:Next" || got == "ready:1.5 signal:Long signal:Next" && bytes.len() < 700
+}
+
+test "bytes that are no message close the connection" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let c = open_client()
+    let a = ask(mut c, "com.example.A")
+    let _ = c.events()
+    let good = signal("/a", "com.example.Ledger", "S").encode(1)?
+    for _ in 0..40 {
+        let bad = good.clone()
+        bad[t.pick(bad.len())] = t.uint_span(0, 255).to_u8()
+        c.feed(bad)
+        let more: Vec<u8> = [t.uint_span(0, 255).to_u8() for _ in 0..t.pick(40)]
+        c.feed(more)
+    }
+    c.close(.Asked)
+    let got = told(mut c)
+    assert got.contains("lost$a") && got.split("closed").len() == 2
+}
+
+test "the bus going quiet can't fill the memory" {
+    let c = open_client()
+    let big = signal("/a", "com.example.Ledger", "S").with([.Bytes([0 for _ in 0..4_000_000])])?
+    for _ in 0..4 { c.send(big)? }
+    assert told(mut c) == "ready:1.5"
+    c.send(big)?
+    assert told(mut c) == "closed:Stuck" && c.outgoing.len() == 0
+}
+
+test "a ping is answered, and other calls are handed on" {
+    let c = open_client()
+    c.sent(c.unsent().len())
+    let ping = call(":1.5", "/", PEER, "Ping")
+    ping.sender = ":1.8"
+    from_bus(mut c, ping)
+    let pong = Message.decode(c.unsent())?
+    assert pong.kind == .Return && pong.reply_to == 9 && pong.destination == ":1.8"
+    let other = call(":1.5", "/a", "com.example.Ledger", "Open")
+    other.sender = ":1.8"
+    from_bus(mut c, other)
+    assert told(mut c) == "ready:1.5 called:Open"
+    let no = other.refuse("org.freedesktop.DBus.Error.UnknownMethod", "No.")?
+    assert no.kind == .Error && no.destination == ":1.8" && no.signature == "s"
+}
+
+test "a message that breaks a rule is refused before anything is sent" {
+    let c = open_client()
+    let before = c.unsent().len()
+    assert (try c.call(call("nobody", "/a", "a.b", "C"), 0, 1)) is .Err(.Name)
+    assert (try c.call(call("a.b", "a", "a.b", "C"), 0, 1)).is_err()
+    assert (try c.call(signal("/a", "a.b", "C"), 0, 1)) is .Err(.Header)
+    assert (try c.send(call("a.b", "/a", "a.b", "C"))) is .Err(.Header)
+    assert c.unsent().len() == before && c.due() is .None
+}
+
+test "a rule reads as the bus wants it" {
+    let r = Rule {
+        sender: "org.a11y.Bus", path: "/org/a11y/bus", interface: "org.freedesktop.DBus.Properties",
+        member: "PropertiesChanged", arg0: .Some("it's")
+    }
+    assert r.text() == r"type='signal',sender='org.a11y.Bus',path='/org/a11y/bus',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',arg0='it'\''s'"
+}
+
+test "an address gives the sockets it names" {
+    assert places("unix:path=/run/user/1000/bus") == [Place.File("/run/user/1000/bus")]
+    assert places("tcp:host=a;unix:guid=1,path=/tmp/a%20b%3bc;unix:abstract=/tmp/x%00y") == [
+        Place.File("/tmp/a b;c"), Place.Abstract(b"/tmp/x\0y")
+    ]
+    for bad in ["", "unix:", "unix:path=", "unix:path=%", "unix:path=%zz", "unix:path=%f", "unix:tmpdir=/tmp", "é"] {
+        assert places(bad).is_empty()
+    }
+}

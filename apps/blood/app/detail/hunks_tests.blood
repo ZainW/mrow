@@ -1,0 +1,110 @@
+namespace mrow
+
+priv fn multi() -> Rig fails { data.Failed } {
+    let r = rig("changes")?
+    let id = r.id()
+    let files = mrow.fixtures.big_diff(2, 900)
+    files[0].diff = "@@ -5 +5 @@ One\n-old\n+first\n@@ -51 +51 @@ Two\n-old\n+second\n"
+    files[0] = files[0].clone().prepared()
+    let _ = r.s.collapsed.insert(r.s.fold_key(id, files[1].id()))
+    r.s.store.discussions.insert(id.clone(), .Loaded([]))
+    r.s.store.diffs.insert(id.clone(), .Loaded(move files))
+    r.frames(10)
+    r
+}
+
+test "keys cross hunks and files opening folded and long diffs and stop at the ends" {
+    let r = multi()?
+    assert r.in_kit()
+    assert r.cannot("previous-hunk") == "No hunks further up."
+    r.letter('l')
+    assert r.hunk() == .Some((0, 0))
+    assert r.cannot("previous-hunk") == "No hunks further up."
+    r.letter('l')
+    assert r.hunk() == .Some((0, 3))
+    r.letter('l')
+    assert r.hunk() == .Some((1, 0))
+    assert r.cannot("next-hunk") == "No hunks further down."
+    let id = r.id()
+    let .Some(files) = r.s.store.all_files(id) else { assert false; return }
+    let key = r.s.fold_key(id, files[1].id())
+    assert r.s.expanded_large.contains(key) && !r.s.collapsed.contains(key)
+    r.letter('h')
+    assert r.hunk() == .Some((0, 3))
+}
+
+test "the wheel moves the hunk cursor and ask uses it" {
+    let r = multi()?
+    let id = r.id()
+    let .Some(files) = r.s.store.all_files(id) else { assert false; return }
+    let key = r.s.fold_key(id, files[1].id())
+    let _ = r.s.collapsed.remove(key)
+    let _ = r.s.expanded_large.insert(move key)
+    r.frames(6)
+    r.letter('l')
+    assert r.hunk() == .Some((0, 0))
+    for _ in 0..8u64 {
+        r.wheel(40.0)
+        r.frames(6)
+        if r.hunk() == .Some((0, 3)) { break }
+    }
+    assert r.hunk() == .Some((0, 3))
+    let fx = Fx {}
+    mrow.detail.guide.ask_hunk(mut r.s, mut fx, false)
+    assert r.s.ask.chat(id) is .Some(c) && c.attachment is .Some(a) && a.excerpt.contains("+second")
+}
+
+test "hunks stay within a commit even when its section started folded" {
+    let r = rig("commits")?
+    r.go(.Commit(.Some(0)))
+    r.letter('l')
+    let id = r.id()
+    let .Some(first) = r.hunk() else { assert false; return }
+    let owner: Vec<u64> = if data.loaded(r.s.store.commits, id) is .Some(set) { set.owner.clone() } else { [] }
+    assert owner[first.0] == 0
+    for _ in 0..10u64 {
+        if !r.cannot("next-hunk").is_empty() { break }
+        r.letter('l')
+        assert r.hunk() is .Some(h) && owner[h.0] == 0
+    }
+    assert r.cannot("next-hunk") == "No hunks further down."
+    assert r.cannot("fold-file") == "Switch the Changes tab to Files to fold individual files."
+    assert r.cannot("context-all") == "Show All Changes in Files to reveal unchanged lines."
+    assert r.cannot("comment-hunk") == "Show All Changes in Files to comment on a line."
+}
+
+test "file hunk and context commands act and explain why they cannot" {
+    let r = multi()?
+    let id = r.id()
+    let .Some(files) = r.s.store.all_files(id) else { assert false; return }
+    let path = files[0].path()
+    let file = files[0].id()
+    let new_path = files[0].new_path.clone()
+    r.s.store.diff_refs.insert(id.clone(), data.DiffRefs { base_sha: "base", start_sha: "base", head_sha: "hunk-context" })
+    r.s.store.insert_file_text("hunk-context", new_path, "unchanged\n".repeat(100))
+    r.frames(6)
+    assert r.in_kit() && r.cannot("comment-hunk") == "Move to a hunk first."
+    r.go(.Tab(.Overview))
+    assert r.cannot("copy-file-path") == "Open the Changes tab first."
+    r.go(.Tab(.Changes))
+    r.letter('l')
+    let fx = Fx {}
+    mrow.detail.hunks.run(mut r.s, mut fx, .CopyFilePath)
+    assert fx.effects.len() == 1 && fx.effects[0] is .Copy(_, copied) && copied == path
+    assert r.cannot("unfold-file") == "This file is already unfolded."
+    assert r.cannot("context-above") == ""
+    r.run("context-above")
+    assert r.cannot("context-above") == "No hidden context above this hunk."
+    assert r.cannot("context-below") == ""
+    r.run("context-below")
+    r.run("context-all")
+    assert r.cannot("context-all") == "No hidden context in this file."
+    r.run("comment-hunk")
+    assert r.s.line_comment == .Some(data.DraftKey.Line(id.clone(), file, 1))
+    assert r.at() is .Some(e) && e.role == "textbox"
+    r.run("fold-file")
+    assert r.cannot("fold-file") == "This file is already folded."
+    assert r.cannot("comment-hunk") == "Move to a hunk first."
+    r.run("unfold-file")
+    assert r.cannot("unfold-file") == "This file is already unfolded."
+}

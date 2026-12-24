@@ -1,0 +1,53 @@
+namespace mrow
+
+priv fn wide(forge: data.Forge) -> App {
+    let s = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let item = mrow.fixtures.pushed_review(s.wall)
+    item.id = "wide"
+    item.forge = forge
+    let files = Map.new<str, Vec<data.FileDiff>>()
+    files.insert("wide", [mrow.fixtures.job_rs_wide()])
+    s.store.load_fixture([data.Account { forge, open: [move item] }], move files, Map.new())
+    s.store.diff_refs.insert("wide", data.DiffRefs { base_sha: "a", start_sha: "a", head_sha: mrow.fixtures.HEAD.clone() })
+    s
+}
+
+priv fn placed(s: App, info: str) -> Option<(data.LineKind, Option<i64>, Option<i64>)> {
+    let segments = ask.proposals.split("```comment $info\nHm.\n```")
+    let .Comment(p) = segments[0] else { assert false; return .None }
+    if s.proposal_target("wide", p) is .Line(_, l) { .Some((l.kind, l.old_number, l.new_number)) } else { .None }
+}
+
+test "drafted comments land on their lines" {
+    let s = wide(.Gitlab)
+    assert placed(s, "src/export/job.rs:15") == .Some((.Added, .None, .Some(15)))
+    assert placed(s, "b/src/export/job.rs#L15") == .Some((.Added, .None, .Some(15)))
+    assert placed(s, "src/export/job.rs:15") == placed(s, "job.rs line 15")
+    assert placed(s, "src/export/job.rs:40") == .Some((.Context, .Some(39), .Some(40)))
+    assert placed(s, "src/export/job.rs:200").is_none()
+    assert placed(s, "src/other.rs:15").is_none()
+    assert placed(s, "src/export/job.rs").is_none()
+}
+
+test "github comments stay in the hunks" {
+    let s = wide(.Github)
+    assert s.store.item("wide") is .Some(m) && m.forge == .Github
+    assert placed(s, "src/export/job.rs:15") == .Some((.Added, .None, .Some(15)))
+    assert placed(s, "src/export/job.rs:40").is_none()
+}
+
+test "words typed while a comment is being sent stay in its box" {
+    let s = App {}
+    let key = data.DraftKey.Comment("a")
+    s.drafts.insert(key.clone(), "  Not yet.  More.  ")
+    assert take_sent(mut s, key, .Some("Not yet."))
+    assert s.drafts.lookup(key) == .Some("More.  ")
+    assert take_sent(mut s, key, .Some("Mor"))
+    assert s.drafts.lookup(key) == .Some("More.  ")
+    assert !take_sent(mut s, key, .Some("More."))
+    assert !s.drafts.contains(key)
+    s.drafts.insert(key.clone(), "　Sent. Next.　")
+    assert s.draft_text(key) == "Sent. Next."
+    assert take_sent(mut s, key, .Some("Sent."))
+    assert s.drafts.lookup(key) == .Some("Next.　")
+}

@@ -1,0 +1,365 @@
+namespace diagrams
+
+@derive(Copy, Eq, Show)
+priv enum GitKind { Normal, Reverse, Highlight, Merge, CherryPick }
+
+priv struct GitCommit {
+    priv id: Option<str> = .None
+    priv tag: Option<str> = .None
+    priv kind: GitKind
+    priv branch: u64
+    priv parents: Vec<u64>
+    priv picked_from: Option<u64> = .None
+}
+
+priv struct GitBranch {
+    priv name: str
+    priv order: Option<f32> = .None
+}
+
+@derive(Copy, Eq, Show)
+priv enum GitFlow { Right, Down, Up }
+
+priv struct GitGraph {
+    priv flow: GitFlow
+    priv branches: Vec<GitBranch>
+    priv commits: Vec<GitCommit> = []
+}
+
+priv fn parse_git(kind: str, header: SourceLine, body: [SourceLine], max_items: u64) -> GitGraph fails { Error } {
+    let h = trim_unicode(header.text)
+    let end = h.len()
+    while end > 0 && h.byte(end - 1) == ':' { end -= 1 }
+    let flow: GitFlow = match h[0..end] {
+        "TB" | "TD" => .Down,
+        "BT" => .Up,
+        _ => .Right
+    }
+    let g = GitGraph { flow, branches: [GitBranch { name: "main" }] }
+    let heads: Vec<Option<u64>> = [.None]
+    let cur: u64 = 0
+    let skipped = Skipped {}
+    for line in body {
+        for stmt in statements(line.text) {
+            if g.commits.len() + g.branches.len() > max_items { fail item_limit(kind, max_items) }
+            let i = git_word_end(stmt, 0)
+            let cmd: view str = stmt[0..i]
+            let rest = trim_unicode(stmt[i..]).to_owned()
+            match cmd {
+                "commit" => {
+                    let a = git_attrs(rest)
+                    g.commits.push(GitCommit {
+                        id: git_attr(a, "id"), tag: git_attr(a, "tag"), kind: git_kind(a) ?? .Normal,
+                        branch: cur, parents: git_parents(heads[cur])
+                    })
+                    heads[cur] = .Some(g.commits.len() - 1)
+                },
+                "branch" => {
+                    let (name, tail) = git_name(rest)
+                    if name.is_empty() || git_branch(g, name).is_some() { continue }
+                    let order: Option<f32> = if git_attr(git_attrs(tail), "order") is .Some(s) { sheet_number(s) } else { .None }
+                    g.branches.push(GitBranch { name, order })
+                    let head = heads[cur]
+                    heads.push(head)
+                    cur = g.branches.len() - 1
+                },
+                "checkout" | "switch" => {
+                    if git_branch(g, git_name(rest).0) is .Some(b) { cur = b }
+                },
+                "merge" => {
+                    let (name, tail) = git_name(rest)
+                    let .Some(b) = git_branch(g, name) else { continue }
+                    if b == cur { continue }
+                    let .Some(theirs) = heads[b] else { continue }
+                    if heads[cur] is .Some(ours) && git_reaches(g.commits, ours, theirs) { continue }
+                    let a = git_attrs(tail)
+                    let parents = git_parents(heads[cur])
+                    parents.push(theirs)
+                    g.commits.push(GitCommit {
+                        id: git_attr(a, "id"), tag: git_attr(a, "tag"), kind: git_kind(a) ?? .Merge,
+                        branch: cur, parents
+                    })
+                    heads[cur] = .Some(g.commits.len() - 1)
+                },
+                "cherry-pick" => {
+                    let a = git_attrs(rest)
+                    let .Some(id) = git_attr(a, "id") else { continue }
+                    let .Some(src) = g.commits.find_index({ c => c.id is .Some(s) && s == id }) else { continue }
+                    if g.commits[src].branch == cur { continue }
+                    g.commits.push(GitCommit {
+                        tag: git_attr(a, "tag"), kind: .CherryPick, branch: cur,
+                        parents: git_parents(heads[cur]), picked_from: .Some(src)
+                    })
+                    heads[cur] = .Some(g.commits.len() - 1)
+                },
+                _ => skipped.record(line.line, stmt)
+            }
+        }
+    }
+    if g.commits.is_empty() { fail skipped.no_items(kind) }
+    g
+}
+
+priv fn git_branch(g: GitGraph, name: str) -> Option<u64> {
+    g.branches.find_index { b => b.name == name }
+}
+
+priv fn git_parents(head: Option<u64>) -> Vec<u64> {
+    if head is .Some(i) { [i] } else { [] }
+}
+
+priv fn git_reaches(commits: [GitCommit], from: u64, to: u64) -> bool {
+    let seen: Vec<bool> = [false for _ in 0..commits.len()]
+    let stack: Vec<u64> = [from]
+    while (try stack.pop()).ok() is .Some(c) {
+        if c == to { return true }
+        if seen[c] { continue }
+        seen[c] = true
+        stack.append_copy(commits[c].parents)
+    }
+    false
+}
+
+priv fn git_word_end(s: str, start: u64) -> u64 {
+    let i = start
+    while i < s.len() {
+        let ch = s.decode_char(i)
+        if std.text.is_whitespace(ch.c) { break }
+        i += ch.len
+    }
+    i
+}
+
+priv fn git_name(s: str) -> (str, str) {
+    if s.starts_with("\"") && (try s.find_from("\"", 1)).ok() is .Some(end) {
+        return (clean(s[1..end]), s[end + 1..s.len()].clone())
+    }
+    let end = git_word_end(s, 0)
+    (clean(s[0..end]), s[end..s.len()].clone())
+}
+
+priv fn git_attrs(s: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let colon = s.find_from(":", i) ?? break
+        let key = trim_unicode(s[i..colon])
+        let start: u64 = 0
+        for j in 0..key.len() {
+            if !key.is_char_boundary(j) { continue }
+            let ch = key.decode_char(j)
+            if std.text.is_whitespace(ch.c) { start = j + ch.len }
+        }
+        i = colon + 1 + indent_bytes(s[colon + 1..])
+        let quoted = i < s.len() && s.byte(i) == '"'
+        if quoted { i += 1 }
+        let end = if quoted { s.find_from("\"", i) ?? s.len() } else { git_word_end(s, i) }
+        out.push((key[start..key.len()].clone(), clean(s[i..end])))
+        i = if quoted && end < s.len() { end + 1 } else { end }
+    }
+    out
+}
+
+priv fn git_attr(attrs: [(str, str)], key: str) -> Option<str> {
+    for pair in attrs {
+        if pair.0 == key { return if pair.1.is_empty() { .None } else { .Some(pair.1.clone()) } }
+    }
+    .None
+}
+
+priv fn git_kind(attrs: [(str, str)]) -> Option<GitKind> {
+    let .Some(t) = git_attr(attrs, "type") else { return .None }
+    match t {
+        "REVERSE" => .Some(.Reverse),
+        "HIGHLIGHT" => .Some(.Highlight),
+        "NORMAL" => .Some(.Normal),
+        _ => .None
+    }
+}
+
+priv const GIT_R: f32 = 9.0
+priv const GIT_STEP: f32 = 44.0
+priv const GIT_PAD_X: f32 = 6.0
+priv const GIT_PAD_Y: f32 = 2.0
+
+priv fn git_order(g: GitGraph, i: u64) -> f32 {
+    g.branches[i].order ?? if i == 0 { -3.4028235e38 } else { i.to_f32() }
+}
+
+priv fn git_boxed(m: Measured) -> f32 {
+    if m.text.is_empty() { 0.0 } else { m.size.x + 2.0 * GIT_PAD_X }
+}
+
+priv fn git_point(flow: GitFlow, u: f32, v: f32) -> Point {
+    match flow {
+        .Right => pt(u, v),
+        .Down => pt(v, u),
+        .Up => pt(v, -u)
+    }
+}
+
+priv fn draw_git(g: GitGraph, paint: Style, metric: Run -> Size) -> Option<Scene> {
+    let note = small(paint)
+    let head = bold(note)
+    let lanes: Vec<u64> = [i for i in 0..g.branches.len()]
+    lanes.sort_unstable_by { a, b =>
+        let x = git_order(g, a)
+        let y = git_order(g, b)
+        if x < y { .Less }
+        else if x > y { .Greater }
+        else if x.to_bits() != y.to_bits() { y.to_bits().cmp(x.to_bits()) }
+        else { a.cmp(b) }
+    }
+    let lane_of: Vec<u64> = [0 for _ in lanes]
+    for pos in 0..lanes.len() { lane_of[lanes[pos]] = pos }
+    let labels: Vec<Measured> = []
+    let tags: Vec<Measured> = []
+    let names: Vec<Measured> = []
+    let colors: Vec<Color> = []
+    for commit in g.commits {
+        labels.push(if commit.id is .Some(t) { measure(t, note, metric) } else { Measured {} })
+    }
+    for commit in g.commits {
+        tags.push(if commit.tag is .Some(t) { measure(t, note, metric) } else { Measured {} })
+    }
+    for b in 0..g.branches.len() {
+        names.push(measure(g.branches[b].name, head, metric))
+        colors.push(solid(paint, hue(b)))
+    }
+    let line_h = note.line_height + 2.0 * GIT_PAD_Y
+    let across = g.flow == .Right
+
+    let along: Vec<f32> = []
+    let last_on: Vec<Option<u64>> = [.None for _ in lanes]
+    let tagged: Vec<bool> = [false for _ in lanes]
+    for k in 0..g.commits.len() {
+        let branch = g.commits[k].branch
+        let u: f32 = if k == 0 { 0.0 } else { along[k - 1] + GIT_STEP }
+        if across && last_on[branch] is .Some(p) {
+            let prev = git_boxed(labels[p]).max(git_boxed(tags[p]))
+            let here = git_boxed(labels[k]).max(git_boxed(tags[k]))
+            u = u.max(along[p] + (prev + here) / 2.0 + 10.0)
+        }
+        along.push(u)
+        last_on[branch] = .Some(k)
+        if !tags[k].text.is_empty() { tagged[branch] = true }
+    }
+    let lane_v: Vec<f32> = []
+    if across {
+        let v: f32 = 0.0
+        for b in lanes {
+            if tagged[b] { v += line_h + 10.0 }
+            lane_v.push(v)
+            v += 2.0 * GIT_R + 22.0 + line_h
+        }
+    } else {
+        let label_w: f32 = 0.0
+        let tag_w: f32 = 0.0
+        for m in labels { label_w = label_w.max(git_boxed(m)) }
+        for m in tags { tag_w = tag_w.max(git_boxed(m)) }
+        let gap: f32 = if tagged.contains(true) { 10.0 } else { 0.0 }
+        let lane = 2.0 * GIT_R + 28.0 + label_w + tag_w + gap
+        for m in names { lane = lane.max(m.size.x + 24.0) }
+        for pos in 0..lanes.len() { lane_v.push(tag_w + pos.to_f32() * lane) }
+    }
+    let end = (if along.is_empty() { 0.0 } else { along[along.len() - 1] }) + 2.0 * GIT_R
+    let c = Canvas {}
+    for b in 0..names.len() {
+        let v = lane_v[lane_of[b]]
+        let w = names[b].size.x + 16.0
+        let h = names[b].size.y + 8.0
+        let start = git_point(g.flow, -2.0 * GIT_R, v)
+        let at = match g.flow {
+            .Right => pt(-2.0 * GIT_R - 10.0 - w, v - h / 2.0),
+            .Down => pt(v - w / 2.0, -2.0 * GIT_R - 10.0 - h),
+            .Up => pt(v - w / 2.0, 2.0 * GIT_R + 10.0)
+        }
+        c.dashed([start, git_point(g.flow, end, v)], 1.0, colors[b].alpha(0.45), 5.0, 4.0)
+        c.fill(rounded_rect(at.x, at.y, at.x + w, at.y + h, h / 2.0), colors[b])
+        c.label_at(names[b], pt(at.x + 8.0, at.y + 4.0), head, ink(colors[b]), .Start)
+    }
+    for k in 0..g.commits.len() {
+        let branch = g.commits[k].branch
+        let vk = lane_of[branch]
+        let b = git_point(g.flow, along[k], lane_v[vk])
+        for p in g.commits[k].parents {
+            let parent = g.commits[p].branch
+            let vp = lane_of[parent]
+            let a = git_point(g.flow, along[p], lane_v[vp])
+            let pts: Vec<Point> = if vp == vk { [a, b] }
+            else if vp < vk { git_elbow(a, git_point(g.flow, along[p], lane_v[vk]), b) }
+            else { git_elbow(a, git_point(g.flow, along[k], lane_v[vp]), b) }
+            c.stroke(move pts, false, 2.0, colors[if vp < vk { branch } else { parent }])
+        }
+        if g.commits[k].picked_from is .Some(src) {
+            let v = lane_v[lane_of[g.commits[src].branch]]
+            let a = git_point(g.flow, along[src], v)
+            c.dashed(git_elbow(a, git_point(g.flow, along[k], v), b), 1.5, colors[branch], 4.0, 3.0)
+        }
+    }
+    for k in 0..g.commits.len() {
+        let branch = g.commits[k].branch
+        let at = git_point(g.flow, along[k], lane_v[lane_of[branch]])
+        git_glyph(mut c, g.commits[k].kind, at, colors[branch], paint)
+        if !labels[k].text.is_empty() {
+            let w = git_boxed(labels[k])
+            let o = if across { pt(at.x - w / 2.0, at.y + GIT_R + 6.0) }
+            else { pt(at.x + GIT_R + 8.0, at.y - line_h / 2.0) }
+            c.fill(rounded_rect(o.x, o.y, o.x + w, o.y + line_h, 4.0),
+                   oklab_mix(paint.palette.surface, paint.palette.text, 0.08))
+            c.label_at(labels[k], pt(o.x + GIT_PAD_X, o.y + GIT_PAD_Y), note, paint.palette.muted, .Start)
+        }
+        if !tags[k].text.is_empty() {
+            let w = git_boxed(tags[k])
+            let o = if across { pt(at.x - w / 2.0, at.y - GIT_R - 8.0 - line_h) }
+            else { pt(at.x - GIT_R - 8.0 - w, at.y - line_h / 2.0) }
+            c.shape(rounded_rect(o.x, o.y, o.x + w, o.y + line_h, 3.0),
+                    paint.palette.note_fill, paint.palette.note_border, 1.0)
+            c.label_at(tags[k], pt(o.x + GIT_PAD_X, o.y + GIT_PAD_Y), note, paint.palette.text, .Start)
+        }
+    }
+    c.finish_fit(paint)
+}
+
+priv fn git_elbow(a: Point, k: Point, b: Point) -> Vec<Point> {
+    let r = 10.0f32.min(dist(a, k) / 2.0).min(dist(k, b) / 2.0)
+    if r < 0.5 { return [a, b] }
+    let ua = unit(k, a)
+    let ub = unit(k, b)
+    let p = pt(k.x + ua.x * r, k.y + ua.y * r)
+    let q = pt(k.x + ub.x * r, k.y + ub.y * r)
+    let pts: Vec<Point> = [a]
+    for i in 0..=6 {
+        let t = i.to_f32() / 6.0
+        pts.push(lerp(lerp(p, k, t), lerp(k, q, t), t))
+    }
+    pts.push(b)
+    pts
+}
+
+priv fn git_glyph(mut c: Canvas, kind: GitKind, at: Point, fill: Color, paint: Style) {
+    let x = at.x
+    let y = at.y
+    let r = GIT_R
+    let mark = ink(fill)
+    if kind == .Highlight {
+        c.shape(rounded_rect(x - r, y - r, x + r, y + r, 3.0), fill, paint.palette.surface, 2.0)
+        c.fill(rounded_rect(x - r / 2.0, y - r / 2.0, x + r / 2.0, y + r / 2.0, 1.5), mark.alpha(0.4))
+    } else {
+        c.shape(ellipse(at, r, r), fill, paint.palette.surface, 2.0)
+    }
+    match kind {
+        .Merge => c.fill(ellipse(at, r * 0.45, r * 0.45), paint.palette.surface),
+        .Reverse => {
+            let d = r * 0.45
+            c.stroke([pt(x - d, y - d), pt(x + d, y + d)], false, 1.75, mark)
+            c.stroke([pt(x - d, y + d), pt(x + d, y - d)], false, 1.75, mark)
+        },
+        .CherryPick => {
+            c.fill(ellipse(pt(x - 2.6, y + 2.0), 2.3, 2.3), mark)
+            c.fill(ellipse(pt(x + 2.6, y + 2.0), 2.3, 2.3), mark)
+            c.stroke([pt(x - 2.0, y), pt(x + 0.5, y - 5.0), pt(x + 2.4, y)], false, 1.0, mark)
+        },
+        .Highlight | .Normal => ()
+    }
+}

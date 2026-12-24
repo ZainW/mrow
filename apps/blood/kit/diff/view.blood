@@ -1,0 +1,1061 @@
+namespace kit
+
+@derive(Eq, Show)
+pub struct DiffNote { pub file: u64, pub at: kit.DiffAt, pub id: str }
+
+@derive(Copy)
+enum DiffPress {
+    Idle(Option<kit.DiffRange>)
+    Unselecting(kit.DiffRange)
+    Selecting(kit.DiffRange, Option<kit.DiffRange>)
+}
+
+@derive(Copy, Eq)
+pub struct DiffSizes { pub header: f32 = 44.0, pub line: f32 = 20.0, pub gap: f32 = 32.0, pub note: f32 = 40.0, pub apart: f32 = 0.0 }
+
+pub enum DiffAct {
+    Scroll { dy: f32, precise: bool = true }
+    Laid { view: f32, rev: u64, first: u64, heights: Vec<f32> }
+    Thumb { y: f32, track: f32, press: bool }
+    Release
+}
+
+pub struct DiffView {
+    pub diff: kit.Diff
+    pub turns: u64 = 0
+    pub unfolds: u64 = 0
+    pub laid: u64 = 0
+    pub rev: u64 = 0
+    pub view: f32 = 600.0
+    pub held: bool = false
+    pub held_head: Option<f32> = .None
+    pub runs: kit.DiffRuns = kit.DiffRuns {}
+    layout: kit.DiffLayout = .Unified
+    split: bool = false
+    sizes: kit.DiffSizes
+    lay: DiffLaid = DiffLaid {}
+    collapsed: Vec<bool> = []
+    gaps: Vec<DiffGap> = []
+    folds: Vec<DiffFold> = []
+    gap_offs: Vec<u32> = [0u32]
+    texts: Vec<i64> = []
+    digits: Vec<u8> = []
+    revs: Vec<u32> = []
+    tall: Map<u64, i32> = Map.new<u64, i32>()
+    top: u64 = 0
+    within: i64 = 0
+    aim: u64 = NO_ROW
+    aim_foot: bool = false
+    aim_bare: bool = false
+    drawn: bool = false
+    notes: Vec<kit.DiffNote> = []
+    noted: Map<u64, (u32, u32)> = Map.new<u64, (u32, u32)>()
+    press: DiffPress = .Idle(.None)
+    cursor: Option<kit.DiffPlace> = .None
+    cursor_side: kit.DiffSide = .New
+    cursor_before: Option<kit.DiffPlace> = .None
+    nav: Option<u64> = .None
+    cells: Vec<DiffCell> = []
+    each: Vec<i32> = []
+    sel: Option<kit.DiffPicked> = .None
+    sel_dragging: bool = false
+    sel_old: bool = false
+    marked: Set<u64> = Set.new<u64>()
+    tails: Vec<bool> = []
+    units: DiffUnits = DiffUnits {}
+}
+
+@derive(Copy)
+struct DiffUnits { first: i64 = 0, header: i64 = 0, line: i64 = 0, gap: i64 = 0, note: i64 = 0 }
+
+pub fn DiffView.new(move diff: kit.Diff, layout: kit.DiffLayout, sizes: kit.DiffSizes) -> kit.DiffView {
+    let d = kit.DiffView { diff: move diff, layout, split: layout == .Split, sizes }
+    d.units = DiffUnits { first: ui.engine.height_units(sizes.header), header: ui.engine.height_units(sizes.header + sizes.apart), line: ui.engine.height_units(sizes.line),
+        gap: ui.engine.height_units(sizes.gap), note: ui.engine.height_units(sizes.note) }
+    if layout == .Inline { d.diff.compare_all() }
+    let files = d.diff.files.len()
+    d.collapsed = Vec.filled(files, false)
+    d.tails = Vec.filled(files, false)
+    let none: i64 = -1
+    d.texts = Vec.filled(files, none)
+    d.revs = Vec.filled(files, 0u32)
+    d.digits = Vec.with_capacity(files)
+    d.gap_offs = Vec.with_capacity(files + 1)
+    d.gap_offs.push(0u32)
+    d.gaps.reserve(d.diff.hunks.len() + files)
+    for f in 0..files {
+        d.gaps_of(f, -1)
+        d.gap_offs.push(d.gaps.len().to_u32())
+        d.digits.push(d.digits_of(f, -1))
+        if d.diff.files[f].heading.is_some() { d.collapsed[f] = true }
+    }
+    d.folds = Vec.filled(d.gaps.len(), DiffFold.Folded { top: 0, bottom: 0 })
+    d.held_head = .Some(sizes.header)
+    d.relay_all()
+    d
+}
+
+fn DiffView.gaps_of(mut d: kit.DiffView, f: u64, text: i64) {
+    let old: i64 = 1
+    let new: i64 = 1
+    let hunks = d.diff.hunks_of(f)
+    for h in hunks {
+        d.gaps.push(DiffGap { old, new, len: std.num.max(h.first_on(.Old) - old, 0) })
+        old = h.end_on(.Old)
+        new = h.end_on(.New)
+    }
+    d.gaps.push(DiffGap { old, new, len: if hunks.is_empty() || d.ends(f) { 0i64 } else if text >= 0 { std.num.max(text + 1 - new, 0) } else { -1i64 } })
+}
+
+fn DiffView.ends(d: kit.DiffView, f: u64) -> bool {
+    let hunks = d.diff.hunks_of(f)
+    if hunks.is_empty() { return true }
+    let last = hunks[hunks.len() - 1]
+    if d.diff.files[f].sole == .Some(.Old) { return true }
+    last.end > last.first && d.diff.lines[last.end.to_u64() - 1].no_newline && d.diff.lines[last.end.to_u64() - 1].kind != .Removed
+}
+
+fn DiffView.digits_of(d: kit.DiffView, f: u64, text: i64) -> u8 {
+    let last: i64 = std.num.max(text, 1)
+    for h in d.diff.hunks_of(f) { last = std.num.max(last, std.num.max(h.end_on(.Old), h.end_on(.New)) - 1) }
+    let digits: u8 = 1
+    while last >= 10 { last = last / 10; digits += 1 }
+    std.num.max(digits, 3u8)
+}
+
+fn DiffView.gap(d: kit.DiffView, f: u64, g: u64) -> u64 { d.gap_offs[f].to_u64() + g }
+fn DiffView.gap_count(d: kit.DiffView, f: u64) -> u64 { (d.gap_offs[f + 1] - d.gap_offs[f]).to_u64() }
+
+pub fn DiffView.head(d: kit.DiffView, f: u64) -> f32 { d.sizes.header + (if f > 0 { d.sizes.apart } else { 0.0 }) }
+
+fn DiffView.estimate(d: kit.DiffView, c: DiffCell) -> i64 {
+    let k = c.kind()
+    if k >= CELL_CTX { return d.units.line }
+    if k == CELL_GAP { return d.units.gap }
+    if k == CELL_NOTE { return d.units.note }
+    if d.diff.files[c.file()].heading is .Some(pt) { ui.engine.height_units(pt) } else if c.file() > 0 { d.units.header } else { d.units.first }
+}
+
+fn DiffView.rows_of(d: kit.DiffView, f: u64, mut out: Vec<DiffCell>) {
+    out.push(DiffCell.of(CELL_FILE, f, 0, 0))
+    if d.collapsed[f] { return }
+    let file: view kit.DiffFile = d.diff.files[f]
+    if file.hunks == file.hunks_end { out.push(DiffCell.of(CELL_NOTE, f, 0, 0)); return }
+    if d.layout == .Inline { d.rows_inline(f, mut out) } else { d.rows_apart(f, mut out) }
+}
+
+fn DiffView.rows_inline(d: kit.DiffView, f: u64, mut out: Vec<DiffCell>) {
+    let file: view kit.DiffFile = d.diff.files[f]
+    let base = d.gap_offs[f].to_u64()
+    let hunks = (file.hunks_end - file.hunks).to_u64()
+    for g in 0..hunks + 1 {
+        let gap = d.gaps[base + g]
+        let (top, bottom) = d.folds[base + g].shown(gap.len)
+        for k in 0..top { out.push(DiffCell.of(CELL_CTX, f, g, k.to_u64())) }
+        let n = std.num.max(gap.len, 0)
+        if n - top - bottom > 0 || (gap.len < 0 && g == hunks && d.tails[f]) { out.push(DiffCell.of(CELL_GAP, f, g, 0)) }
+        for k in n - bottom..n { out.push(DiffCell.of(CELL_CTX, f, g, k.to_u64())) }
+        if g >= hunks { break }
+        d.inline_rows(f, d.diff.hunks[file.hunks.to_u64() + g], mut out)
+    }
+}
+
+fn DiffView.rows_apart(d: kit.DiffView, f: u64, mut out: Vec<DiffCell>) {
+    let file: view kit.DiffFile = d.diff.files[f]
+    let base = d.gap_offs[f].to_u64()
+    let hunks = (file.hunks_end - file.hunks).to_u64()
+    for g in 0..hunks + 1 {
+        let gap = d.gaps[base + g]
+        let (top, bottom) = d.folds[base + g].shown(gap.len)
+        for k in 0..top { out.push(DiffCell.of(CELL_CTX, f, g, k.to_u64())) }
+        let n = std.num.max(gap.len, 0)
+        if n - top - bottom > 0 || (gap.len < 0 && g == hunks && d.tails[f]) { out.push(DiffCell.of(CELL_GAP, f, g, 0)) }
+        for k in n - bottom..n { out.push(DiffCell.of(CELL_CTX, f, g, k.to_u64())) }
+        if g >= hunks { break }
+        let h: view kit.DiffHunk = d.diff.hunks[file.hunks.to_u64() + g]
+        if !d.split {
+            for i in h.first.to_u64()..h.end.to_u64() { out.push(DiffCell.of(CELL_LINE, f, i, 0)) }
+        } else {
+            for i in h.first.to_u64()..h.end.to_u64() {
+                let l: view kit.DiffLine = d.diff.lines[i]
+                if l.pair == NO_LINE { out.push(DiffCell.of(CELL_LINE, f, i, 0)) }
+                else if l.kind == .Removed { out.push(DiffCell.of(CELL_PAIR, f, i, l.pair.to_u64())) }
+            }
+        }
+    }
+}
+
+fn DiffView.inline_rows(d: kit.DiffView, f: u64, h: kit.DiffHunk, mut out: Vec<DiffCell>) {
+    let first = h.first.to_u64()
+    let end = h.end.to_u64()
+    let any = false
+    for i in first..end { if d.diff.lines[i].merged { any = true; break } }
+    if !any {
+        for i in first..end { out.push(DiffCell.of(CELL_LINE, f, i, 0)) }
+        return
+    }
+    let placed: Vec<(u32, u32)> = Vec.with_capacity(end - first)
+    let old: u32 = 0
+    let new: u32 = 0
+    for i in first..end {
+        let l: view kit.DiffLine = d.diff.lines[i]
+        if l.kind == .Removed {
+            if l.merged { old += 1 } else { placed.push((2 * old, i.to_u32())) }
+        } else if l.merged {
+            placed.push((2 * new + 1, i.to_u32()))
+            new += 1
+        } else { placed.push((2 * new, i.to_u32())) }
+    }
+    placed.sort_by() { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else if a.1 < b.1 { .Less } else if a.1 > b.1 { .Greater } else { .Equal } }
+    for at in placed {
+        let i = at.1.to_u64()
+        if at.0 % 2 == 1 { out.push(DiffCell.of(CELL_MERGED, f, d.diff.lines[i].pair.to_u64(), i)) } else { out.push(DiffCell.of(CELL_LINE, f, i, 0)) }
+    }
+}
+
+fn DiffView.heights_of(d: kit.DiffView, cells: [DiffCell], mut out: Vec<i32>) {
+    if d.tall.is_empty() {
+        for c in cells { out.push(d.estimate(c).to_i32()) }
+        return
+    }
+    for c in cells {
+        out.push(d.tall.get(d.key_of(c)) ?? d.estimate(c).to_i32())
+    }
+}
+
+fn DiffView.key_of(d: kit.DiffView, c: DiffCell) -> u64 {
+    let f = c.file()
+    let k = c.kind()
+    let (kind, n): (u64, u64) = if k == CELL_FILE { (0, 0) } else if k == CELL_NOTE { (1, 0) } else if k == CELL_GAP { (2, c.a.to_u64()) }
+        else if k == CELL_CTX { (3, (d.gaps[d.gap_offs[f].to_u64() + c.a.to_u64()].new + c.b.to_i64()).to_u64()) }
+        else {
+            let i = if k == CELL_MERGED { c.b.to_u64() } else { c.a.to_u64() }
+            let l: view kit.DiffLine = d.diff.lines[i]
+            if !d.diff.files[f].ordered { (6, i - d.diff.files[f].lines.to_u64()) }
+            else if l.kind == .Removed { (4, l.old.to_u64()) } else { (5, l.new.to_u64()) }
+        }
+    (kind << 60) | (f << 32) | (n & 4294967295u64)
+}
+
+fn DiffView.unpack(d: kit.DiffView, c: DiffCell) -> kit.DiffRow {
+    let f = c.file()
+    let k = c.kind()
+    if k == CELL_FILE { return .File(f) }
+    if k == CELL_NOTE { return .Note(f) }
+    if k == CELL_GAP { return .Gap { f, gap: c.a.to_u64() } }
+    if k == CELL_CTX {
+        let g = d.gaps[d.gap_offs[f].to_u64() + c.a.to_u64()]
+        return .Ctx { f, old: g.old + c.b.to_i64(), new: g.new + c.b.to_i64() }
+    }
+    if k == CELL_LINE { .Line { f, i: c.a.to_u64() } } else if k == CELL_PAIR { .Pair { f, del: c.a.to_u64(), add: c.b.to_u64() } }
+    else { .Merged { f, del: c.a.to_u64(), add: c.b.to_u64() } }
+}
+
+fn DiffView.keep_place(d: kit.DiffView) -> (u64, kit.DiffRow, i64) {
+    if d.lay.len() == 0 { return (NO_ROW, .File(0), 0) }
+    let c = d.lay.cells[d.top]
+    (d.key_of(c), d.unpack(c), d.within)
+}
+
+fn DiffView.find_place(d: kit.DiffView, f: u64, key: u64, was: kit.DiffRow) -> u64 {
+    if f >= d.lay.files() { return NO_ROW }
+    let a = d.lay.start(f)
+    for i in a..d.lay.end(f) { if d.key_of(d.lay.cells[i]) == key { return i } }
+    for side in [kit.DiffSide.New, .Old] {
+        if d.line_of(was, side) is .Some(n) && d.row_of(f, kit.DiffAt { side, line: n }) is .Some(i) { return i }
+    }
+    a
+}
+
+fn DiffView.settle(mut d: kit.DiffView, keep: u64, within: i64) {
+    d.aim = NO_ROW
+    d.nav = .None
+    d.rev += 1
+    d.sel = .None
+    d.sel_dragging = false
+    if keep != NO_ROW && keep < d.lay.len() {
+        let _ = d.scroll_units(d.lay.top(keep) + std.num.min(within, d.lay.height(keep)))
+    } else {
+        d.top = 0
+        d.within = 0
+    }
+    if d.cursor is .Some(c) && !d.can_stand(c) { d.cursor = .None }
+}
+
+fn DiffView.relay_all(mut d: kit.DiffView) {
+    let (key, was, within) = d.keep_place()
+    let files = d.diff.files.len()
+    let cells: Vec<DiffCell> = Vec.with_capacity(std.num.max(d.lay.len(), d.diff.lines.len() + files * 2))
+    let starts: Vec<u32> = Vec.with_capacity(files + 1)
+    for f in 0..files {
+        starts.push(cells.len().to_u32())
+        d.rows_of(f, mut cells)
+    }
+    starts.push(cells.len().to_u32())
+    let each: Vec<i32> = Vec.with_capacity(cells.len())
+    d.heights_of(cells, mut each)
+    d.lay.reset(move cells, move each, move starts)
+    d.laid += files
+    for f in 0..files { d.revs[f] += 1 }
+    d.settle(if key == NO_ROW { NO_ROW } else { d.find_place(was.file(), key, was) }, within)
+}
+
+fn DiffView.relay(mut d: kit.DiffView, f: u64) {
+    let (key, was, within) = d.keep_place()
+    let at = d.top
+    let a = d.lay.start(f)
+    let b = d.lay.end(f)
+    let cells = std.mem.take(mut d.cells)
+    let each = std.mem.take(mut d.each)
+    cells.clear()
+    each.clear()
+    d.rows_of(f, mut cells)
+    d.heights_of(cells, mut each)
+    d.lay.splice(f, cells, each)
+    d.cells = move cells
+    d.each = move each
+    d.laid += 1
+    d.revs[f] += 1
+    let keep: u64 = if key == NO_ROW { NO_ROW } else if at < a { at } else if at >= b { at + d.lay.end(f) - b } else { d.find_place(f, key, was) }
+    d.settle(keep, within)
+}
+
+fn DiffView.relay_some(mut d: kit.DiffView, changed: [bool], count: u64) {
+    if count == 0 { return }
+    if count == 1 {
+        for f in 0..changed.len() { if changed[f] { d.relay(f); return } }
+    }
+    if count * 4 >= changed.len() { d.relay_all(); return }
+    let (key, was, within) = d.keep_place()
+    let files = d.diff.files.len()
+    let cells: Vec<DiffCell> = Vec.with_capacity(d.lay.len())
+    let each: Vec<i32> = Vec.with_capacity(d.lay.len())
+    let starts: Vec<u32> = Vec.with_capacity(files + 1)
+    for f in 0..files {
+        starts.push(cells.len().to_u32())
+        if f < changed.len() && changed[f] {
+            let from = cells.len()
+            d.rows_of(f, mut cells)
+            d.heights_of(cells[from..cells.len()], mut each)
+            d.revs[f] += 1
+        } else {
+            for i in d.lay.start(f)..d.lay.end(f) { cells.push(d.lay.cells[i]); each.push(d.lay.each[i]) }
+        }
+    }
+    starts.push(cells.len().to_u32())
+    d.lay.reset(move cells, move each, move starts)
+    d.laid += count
+    d.settle(if key == NO_ROW { NO_ROW } else { d.find_place(was.file(), key, was) }, within)
+}
+
+pub fn DiffView.is_split(d: kit.DiffView) -> bool { d.split }
+pub fn DiffView.layout(d: kit.DiffView) -> kit.DiffLayout { d.layout }
+pub fn DiffView.len(d: kit.DiffView) -> u64 { d.lay.len() }
+pub fn DiffView.row(d: kit.DiffView, i: u64) -> Option<kit.DiffRow> { if i < d.lay.len() { .Some(d.unpack(d.lay.cells[i])) } else { .None } }
+pub fn DiffView.row_key(d: kit.DiffView, i: u64) -> u64 { if i < d.lay.len() { d.key_of(d.lay.cells[i]) } else { 0 } }
+pub fn DiffView.file_rev(d: kit.DiffView, f: u64) -> u64 { if f < d.revs.len() { d.revs[f].to_u64() } else { 0 } }
+pub fn DiffView.file_rows(d: kit.DiffView, f: u64) -> (u64, u64) { if f < d.lay.files() { (d.lay.start(f), d.lay.end(f)) } else { (0, 0) } }
+pub fn DiffView.digits(d: kit.DiffView, f: u64) -> u64 { d.digits[f].to_u64() }
+pub fn DiffView.collapsed(d: kit.DiffView, f: u64) -> bool { f < d.collapsed.len() && d.collapsed[f] }
+pub fn DiffView.notes(d: kit.DiffView) -> [kit.DiffNote] from { d } { d.notes.view_of() }
+pub fn DiffView.cursor(d: kit.DiffView) -> Option<kit.DiffPlace> { d.cursor }
+pub fn DiffView.cursor_row(d: kit.DiffView) -> Option<u64> { if d.cursor is .Some(c) { d.row_of(c.file, c.at) } else { .None } }
+pub fn DiffView.single(d: kit.DiffView, f: u64) -> Option<kit.DiffSide> { if d.split { d.diff.files[f].sole } else { .None } }
+pub fn DiffView.can_expand(d: kit.DiffView, f: u64) -> bool { f < d.texts.len() && d.texts[f] >= 0 }
+pub fn DiffView.kept_heights(d: kit.DiffView) -> u64 { d.tall.len() }
+pub fn DiffView.is_heading(d: kit.DiffView, f: u64) -> bool { f < d.diff.files.len() && d.diff.files[f].heading.is_some() }
+
+pub fn DiffView.bytes(d: kit.DiffView) -> u64 {
+    d.diff.bytes() + d.lay.bytes() + d.gaps.len() * 48 + d.collapsed.len() * 14 + d.tall.len() * 24 + d.notes.len() * 48
+}
+
+pub fn DiffView.hidden(d: kit.DiffView, f: u64, gap: u64) -> Option<i64> {
+    if f >= d.collapsed.len() || gap >= d.gap_count(f) { return .None }
+    d.folds[d.gap(f, gap)].hidden(d.gaps[d.gap(f, gap)].len)
+}
+
+pub fn DiffView.is_pending(d: kit.DiffView, f: u64, gap: u64) -> bool { f < d.collapsed.len() && gap < d.gap_count(f) && d.folds[d.gap(f, gap)] is .Pending { .. } }
+
+pub fn DiffView.line_of(d: kit.DiffView, r: kit.DiffRow, side: kit.DiffSide) -> Option<i64> {
+    match r {
+        .Ctx { old, new, .. } => .Some(if side == .Old { old } else { new })
+        .Line { i, .. } => if i < d.diff.lines.len() { d.diff.lines[i].number(side) } else { .None }
+        .Pair { del, add, .. } | .Merged { del, add, .. } => d.diff.lines[if side == .Old { del } else { add }].number(side)
+        _ => .None
+    }
+}
+
+pub fn DiffView.at_of(d: kit.DiffView, r: kit.DiffRow) -> Option<kit.DiffAt> {
+    if d.line_of(r, .New) is .Some(n) { return .Some(kit.DiffAt { side: .New, line: n }) }
+    if d.line_of(r, .Old) is .Some(n) { .Some(kit.DiffAt { side: .Old, line: n }) } else { .None }
+}
+
+fn DiffView.before_line(d: kit.DiffView, c: DiffCell, f: u64, line: u64) -> bool {
+    let k = c.kind()
+    if k == CELL_FILE || k == CELL_NOTE { return true }
+    if k == CELL_GAP || k == CELL_CTX {
+        let file: view kit.DiffFile = d.diff.files[f]
+        let g = c.a.to_u64()
+        let edge = if g < (file.hunks_end - file.hunks).to_u64() { d.diff.hunks[file.hunks.to_u64() + g].first.to_u64() } else { file.lines_end.to_u64() }
+        return edge <= line
+    }
+    c.a.to_u64() < line
+}
+
+fn DiffView.row_from(d: kit.DiffView, f: u64, line: u64) -> u64 {
+    let a = d.lay.start(f)
+    let b = d.lay.end(f)
+    while a < b {
+        let mid = (a + b) / 2
+        if d.before_line(d.lay.cells[mid], f, line) { a = mid + 1 } else { b = mid }
+    }
+    a
+}
+
+fn DiffView.row_of_line(d: kit.DiffView, f: u64, line: u64) -> Option<u64> {
+    let l: view kit.DiffLine = d.diff.lines[line]
+    if d.layout == .Inline {
+        let h = d.diff.hunk(f, d.diff.hunk_of_line(f, line)?)
+        let r = d.row_from(f, h.first.to_u64())
+        while r < d.lay.end(f) {
+            let c = d.lay.cells[r]
+            if c.kind() < CELL_LINE || c.a >= h.end { break }
+            if c.a.to_u64() == line || (c.kind() == CELL_MERGED && c.b.to_u64() == line) { return .Some(r) }
+            r += 1
+        }
+        return .None
+    }
+    let want = if d.split && l.pair != NO_LINE && l.kind == .Added { l.pair.to_u64() } else { line }
+    let r = d.row_from(f, want)
+    if r < d.lay.end(f) && d.lay.cells[r].kind() >= CELL_LINE && d.lay.cells[r].a.to_u64() == want { .Some(r) } else { .None }
+}
+
+pub fn DiffView.row_of(d: kit.DiffView, f: u64, at: kit.DiffAt) -> Option<u64> {
+    if f >= d.lay.files() || d.collapsed[f] { return .None }
+    if d.diff.line_at(f, at) is .Some(line) { return d.row_of_line(f, line) }
+    let base = d.gap_offs[f].to_u64()
+    let file: view kit.DiffFile = d.diff.files[f]
+    let hunks = (file.hunks_end - file.hunks).to_u64()
+    for g in 0..d.gap_count(f) {
+        let gap = d.gaps[base + g]
+        if gap.len <= 0 { continue }
+        let k = at.line - (if at.side == .Old { gap.old } else { gap.new })
+        if k < 0 || k >= gap.len { continue }
+        let (top, bottom) = d.folds[base + g].shown(gap.len)
+        let edge = if g < hunks { d.diff.hunks[file.hunks.to_u64() + g].first.to_u64() } else { file.lines_end.to_u64() }
+        let r = d.row_from(f, edge)
+        let fold: u64 = if gap.len - top - bottom > 0 { 1 } else { 0 }
+        if k >= gap.len - bottom { return .Some(r - (gap.len - k).to_u64()) }
+        if k < top { return .Some(r - bottom.to_u64() - fold - (top - k).to_u64()) }
+        return .None
+    }
+    .None
+}
+
+pub fn DiffView.set_view(mut d: kit.DiffView, h: f32) { d.view = h }
+pub fn DiffView.offset(d: kit.DiffView) -> f32 { ui.engine.points(d.offset_units()) }
+pub fn DiffView.total(d: kit.DiffView) -> f32 { ui.engine.points(d.lay.total()) }
+pub fn DiffView.height(d: kit.DiffView, row: u64) -> f32 { if row < d.lay.len() { ui.engine.points(d.lay.height(row)) } else { 0.0 } }
+pub fn DiffView.top_of(d: kit.DiffView, row: u64) -> f32 { ui.engine.points(d.lay.top(std.num.min(row, d.lay.len()))) }
+pub fn DiffView.first(d: kit.DiffView) -> u64 { d.top }
+
+fn DiffView.offset_units(d: kit.DiffView) -> i64 { if d.lay.len() == 0 { 0 } else { d.lay.top(d.top) + d.within } }
+
+fn DiffView.scroll_units(mut d: kit.DiffView, y: i64) -> bool {
+    let most = d.lay.total() - ui.engine.height_units(d.view)
+    let to = if y > most { most } else { y }
+    let clamped: i64 = if to < 0 { 0 } else { to }
+    let s = d.lay.seek(clamped)
+    let moved = s.row != d.top || clamped - s.top != d.within
+    d.top = s.row
+    d.within = clamped - s.top
+    moved
+}
+
+pub fn DiffView.scroll_by(mut d: kit.DiffView, dy: f32) -> bool {
+    d.aim = NO_ROW
+    if !std.f32.is_finite(dy) { false } else { d.scroll_units(d.offset_units() + ui.engine.units(dy)) }
+}
+
+pub fn DiffView.scroll_to(mut d: kit.DiffView, y: f32) -> bool {
+    d.aim = NO_ROW
+    d.scroll_units(ui.engine.units(y))
+}
+
+fn DiffView.cover(d: kit.DiffView, row: u64) -> f32 {
+    if row >= d.lay.len() || d.lay.cells[row].kind() == CELL_FILE { 0.0 } else if d.held_head.is_some() { d.head(d.lay.cells[row].file()) } else { d.height(d.lay.start(d.lay.cells[row].file())) }
+}
+
+fn DiffView.seat(mut d: kit.DiffView) -> bool {
+    if d.aim >= d.lay.len() { return false }
+    if d.aim_foot { d.scroll_units(ui.engine.units(d.top_of(d.aim) + d.height(d.aim) - d.view)) } else {
+        d.scroll_units(d.lay.top(d.aim) - ui.engine.units(if d.aim_bare { 0.0 } else { d.cover(d.aim) }))
+    }
+}
+
+pub fn DiffView.go_to(mut d: kit.DiffView, row: u64) {
+    if row >= d.lay.len() { return }
+    d.aim = row
+    d.aim_foot = false
+    d.aim_bare = false
+    let _ = d.seat()
+}
+
+pub fn DiffView.hold(mut d: kit.DiffView, row: u64) {
+    if row >= d.lay.len() { return }
+    d.aim = row
+    d.aim_foot = false
+    d.aim_bare = true
+    let _ = d.seat()
+}
+
+pub fn DiffView.seat_at(mut d: kit.DiffView, row: u64, under: f32) {
+    if row >= d.lay.len() { return }
+    d.aim = NO_ROW
+    let _ = d.scroll_units(d.lay.top(row) - ui.engine.units(under))
+}
+
+pub fn DiffView.reveal(mut d: kit.DiffView, row: u64) {
+    if row >= d.lay.len() { return }
+    let top = d.top_of(row)
+    let off = d.offset()
+    if top - d.cover(row) < off { d.go_to(row) } else if top + d.height(row) > off + d.view {
+        d.aim = row
+        d.aim_foot = true
+        let _ = d.seat()
+    }
+}
+
+fn DiffView.resize(mut d: kit.DiffView, row: u64, h: f32) -> bool {
+    let units = ui.engine.height_units(h)
+    if !d.lay.set(row, units) { return false }
+    let c = d.lay.cells[row]
+    if units == d.estimate(c) { let _ = d.tall.remove(d.key_of(c)) } else { d.tall.insert(d.key_of(c), units.to_i32()) }
+    let most = d.lay.total() - ui.engine.height_units(d.view)
+    if (row == d.top && d.within >= d.lay.height(row)) || d.offset_units() > (if most < 0 { 0i64 } else { most }) {
+        let _ = d.scroll_units(d.offset_units())
+    }
+    true
+}
+
+pub fn DiffView.foresee(mut d: kit.DiffView, first: u64, heights: [f32]) -> bool {
+    let changed = false
+    for k in 0..heights.len() {
+        if heights[k] >= 0.0 && first + k < d.lay.len() && d.resize(first + k, heights[k]) { changed = true }
+    }
+    if changed && d.seat() { changed = true }
+    changed
+}
+
+pub fn DiffView.shown(d: kit.DiffView) -> ui.ListAt {
+    let n = d.lay.len()
+    let off = d.offset_units()
+    let view = ui.engine.height_units(d.view)
+    let over = ui.engine.height_units(std.num.max(d.view, 300.0))
+    let first = d.lay.seek(off - over).row
+    let end = if n == 0 { 0u64 } else { d.lay.seek_upper(off + view + over).row + 1 }
+    ui.ListAt { first, end, anchor: d.top, top: ui.engine.points(0 - d.within), sticky: .None, count: n }
+}
+
+pub fn DiffView.on_screen(d: kit.DiffView) -> (u64, u64) {
+    let n = d.lay.len()
+    if n == 0 { return (0, 0) }
+    let from = std.num.min(d.top, n - 1)
+    let last = d.lay.seek(d.offset_units() + ui.engine.units(std.num.max(d.view - 0.1, 0.0))).row
+    (from, std.num.max(std.num.min(last + 1, n), from + 1))
+}
+
+pub fn DiffView.row_at(d: kit.DiffView, y: f32) -> (u64, f32) {
+    let at = d.lay.seek(d.offset_units() + ui.engine.units(y))
+    (at.row, y - ui.engine.points(at.top - d.offset_units()))
+}
+
+pub fn DiffView.stuck(d: kit.DiffView) -> Option<u64> {
+    if d.lay.len() == 0 { return .None }
+    let c = d.lay.cells[d.on_screen().0]
+    if c.kind() == CELL_FILE && d.within <= 0 { .None } else { .Some(c.file()) }
+}
+
+pub fn DiffView.hunk_of(d: kit.DiffView, r: kit.DiffRow) -> Option<u64> {
+    let f = r.file()
+    let hunks = d.diff.hunk_count(f)
+    if hunks == 0 { return .None }
+    match r {
+        .Gap { gap, .. } => .Some(std.num.min(gap, hunks - 1))
+        .Line { i, .. } => d.diff.hunk_of_line(f, i)
+        .Pair { del, .. } | .Merged { del, .. } => d.diff.hunk_of_line(f, del)
+        .Ctx { new, .. } => {
+            let on: Option<u64> = .None
+            let all = d.diff.hunks_of(f)
+            for h in 0..all.len() { if all[h].first_on(.New) <= new { on = .Some(h) } }
+            on
+        }
+        _ => .None
+    }
+}
+
+pub fn DiffView.leads(d: kit.DiffView, r: kit.DiffRow) -> Option<u64> {
+    let (f, i): (u64, u64) = match r { .Line { f, i } => (f, i), .Pair { f, del, add } | .Merged { f, del, add } => (f, std.num.min(del, add)), _ => return .None }
+    let h = d.diff.hunk_of_line(f, i)?
+    if d.diff.hunk(f, h).first.to_u64() == i && d.hidden(f, h) == .Some(0) { .Some(h) } else { .None }
+}
+
+pub fn DiffView.first_line(d: kit.DiffView, f: u64, h: u64) -> Option<kit.DiffAt> {
+    if f >= d.diff.files.len() || h >= d.diff.hunk_count(f) { return .None }
+    let hunk = d.diff.hunk(f, h)
+    if hunk.end == hunk.first { return .None }
+    let l: view kit.DiffLine = d.diff.lines[hunk.first.to_u64()]
+    if l.new != 0 { .Some(kit.DiffAt { side: .New, line: l.new.to_i64() }) } else if l.old != 0 { .Some(kit.DiffAt { side: .Old, line: l.old.to_i64() }) } else { .None }
+}
+
+pub fn DiffView.set_layout(mut d: kit.DiffView, layout: kit.DiffLayout) -> bool {
+    if d.layout == layout { return false }
+    d.layout = layout
+    d.split = layout == .Split
+    if layout == .Inline { d.diff.compare_all() }
+    d.tall = Map.new<u64, i32>()
+    d.relay_all()
+    true
+}
+
+pub fn DiffView.set_collapsed(mut d: kit.DiffView, on: [bool]) -> bool {
+    let n = std.num.min(on.len(), d.collapsed.len())
+    let count: u64 = 0
+    for f in 0..n { if d.collapsed[f] != (on[f] || d.diff.files[f].heading.is_some()) { count += 1 } }
+    if count == 0 { return false }
+    let changed: Vec<bool> = Vec.with_capacity(n)
+    for f in 0..n {
+        let to = on[f] || d.diff.files[f].heading.is_some()
+        changed.push(d.collapsed[f] != to)
+        d.collapsed[f] = to
+    }
+    d.relay_some(changed, count)
+    true
+}
+
+pub fn DiffView.fold(mut d: kit.DiffView, f: u64, on: bool) -> bool {
+    if f >= d.collapsed.len() || d.collapsed[f] == on || d.diff.files[f].heading.is_some() { return false }
+    d.collapsed[f] = on
+    d.relay(f)
+    true
+}
+
+pub fn DiffView.expand(mut d: kit.DiffView, f: u64, gap: u64, how: kit.DiffExpand) -> bool {
+    if f >= d.collapsed.len() || gap >= d.gap_count(f) { return false }
+    let g = d.gap(f, gap)
+    let len = d.gaps[g].len
+    let was = d.folds[g]
+    if was.hidden(len) == .Some(0) { return false }
+    if was is .Pending { .. } { return false }
+    let .Folded { top, bottom } = was else { return false }
+    d.unfolds += 1
+    if !d.can_expand(f) {
+        d.folds[g] = .Pending { top, bottom, how }
+        return true
+    }
+    d.folds[g] = opened(top, bottom, how, len, gap + 1 == d.gap_count(f))
+    d.relay(f)
+    false
+}
+
+fn DiffView.set_text(mut d: kit.DiffView, f: u64, lines: i64) {
+    d.texts[f] = lines
+    let tail = d.gap(f, d.gap_count(f) - 1)
+    let hunks = d.diff.hunk_count(f)
+    d.gaps[tail].len = if hunks == 0 || d.ends(f) { 0i64 } else if lines >= 0 { std.num.max(lines + 1 - d.gaps[tail].new, 0) } else { -1i64 }
+    d.digits[f] = d.digits_of(f, lines)
+}
+
+pub fn DiffView.attach_text(mut d: kit.DiffView, f: u64, lines: u64) {
+    if f >= d.collapsed.len() { return }
+    d.unfolds += 1
+    d.set_text(f, lines.to_i64())
+    let n = d.gap_count(f)
+    for g in 0..n {
+        let at = d.gap(f, g)
+        if d.folds[at] is .Pending { top, bottom, how } { d.folds[at] = opened(top, bottom, how, d.gaps[at].len, g + 1 == n) }
+    }
+    d.relay(f)
+}
+
+pub fn DiffView.fail_text(mut d: kit.DiffView, f: u64) {
+    if f >= d.collapsed.len() { return }
+    d.unfolds += 1
+    for g in 0..d.gap_count(f) {
+        let at = d.gap(f, g)
+        if d.folds[at] is .Pending { top, bottom, .. } { d.folds[at] = .Folded { top, bottom } }
+    }
+}
+
+pub fn DiffView.opened_in(d: kit.DiffView, f: u64) -> Option<kit.DiffOpened> {
+    if f >= d.texts.len() { return .None }
+    let any = d.texts[f] >= 0
+    let folds: Vec<DiffFold> = []
+    for g in d.gap_offs[f].to_u64()..d.gap_offs[f + 1].to_u64() {
+        folds.push(d.folds[g])
+        if d.folds[g] != (DiffFold.Folded { top: 0, bottom: 0 }) { any = true }
+    }
+    if any { .Some(kit.DiffOpened { folds: move folds, text: d.texts[f] }) } else { .None }
+}
+
+pub fn DiffView.open_in(mut d: kit.DiffView, f: u64, o: kit.DiffOpened) -> bool {
+    if f >= d.texts.len() || o.folds.len() != d.gap_count(f) { return false }
+    let base = d.gap_offs[f].to_u64()
+    let same = d.texts[f] == o.text
+    if same { for g in 0..o.folds.len() { if d.folds[base + g] != o.folds[g] { same = false; break } } }
+    if same { return false }
+    for g in 0..o.folds.len() { d.folds[base + g] = o.folds[g] }
+    if d.texts[f] != o.text { d.set_text(f, o.text) }
+    d.unfolds += 1
+    d.relay(f)
+    true
+}
+
+pub fn DiffView.offer_tails(mut d: kit.DiffView, on: [bool]) {
+    for f in 0..std.num.min(on.len(), d.tails.len()) {
+        if d.tails[f] == on[f] { continue }
+        d.tails[f] = on[f]
+        if !d.collapsed[f] && d.texts[f] < 0 { d.relay(f) }
+    }
+}
+
+fn note_key(f: u64, at: kit.DiffAt) -> u64 { (f << 33) | ((if at.side == .Old { 1u64 } else { 0u64 }) << 32) | (at.line.to_u64() & 4294967295u64) }
+
+pub fn DiffView.set_notes(mut d: kit.DiffView, move notes: Vec<kit.DiffNote>) {
+    for i in 0..d.notes.len() {
+        let f = d.notes[i].file
+        if f < d.revs.len() { d.revs[f] += 1 }
+    }
+    let order: Vec<(u64, u64)> = [(note_key(notes[i].file, notes[i].at), i) for i in 0..notes.len()]
+    order.sort_by() { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else if a.1 < b.1 { .Less } else if a.1 > b.1 { .Greater } else { .Equal } }
+    d.notes = [notes[o.1].clone() for o in order]
+    d.noted = Map.new<u64, (u32, u32)>()
+    let i: u64 = 0
+    while i < order.len() {
+        let from = i
+        while i < order.len() && order[i].0 == order[from].0 { i += 1 }
+        d.noted.insert(order[from].0, (from.to_u32(), i.to_u32()))
+        let f = d.notes[from].file
+        if f < d.revs.len() { d.revs[f] += 1 }
+    }
+}
+
+pub fn DiffView.set_marks(mut d: kit.DiffView, at: [(u64, kit.DiffAt)]) {
+    d.marked = Set.new<u64>()
+    for m in at { let _ = d.marked.insert(note_key(m.0, m.1)) }
+}
+
+pub fn DiffView.is_marked(d: kit.DiffView, f: u64, side: kit.DiffSide, line: i64) -> bool {
+    !d.marked.is_empty() && d.marked.contains(note_key(f, kit.DiffAt { side, line }))
+}
+
+pub fn DiffView.notes_at(d: kit.DiffView, f: u64, at: kit.DiffAt) -> [kit.DiffNote] from { d } {
+    let r: (u32, u32) = d.noted.get(note_key(f, at)) ?? (0u32, 0u32)
+    d.notes[r.0.to_u64()..r.1.to_u64()]
+}
+
+pub fn DiffView.has_notes(d: kit.DiffView, r: kit.DiffRow) -> bool {
+    if d.notes.is_empty() { return false }
+    let f = r.file()
+    if d.line_of(r, .Old) is .Some(line) && d.noted.contains(note_key(f, kit.DiffAt { side: .Old, line })) { return true }
+    if d.line_of(r, .New) is .Some(line) { d.noted.contains(note_key(f, kit.DiffAt { side: .New, line })) } else { false }
+}
+
+pub fn DiffView.apply(mut d: kit.DiffView, move act: kit.DiffAct) -> bool {
+    match move act {
+        .Scroll { dy, precise: _ } => {
+            let moved = d.scroll_by(dy)
+            if moved { d.turns += 1 }
+            moved
+        }
+        .Laid { view, rev, first, heights } => {
+            d.drawn = true
+            let changed = false
+            if view > 0.0 && std.f32.abs(view - d.view) > 0.25 {
+                d.view = view
+                let _ = d.scroll_units(d.offset_units())
+                changed = true
+            }
+            if rev == d.rev {
+                for k in 0..heights.len() {
+                    if heights[k] >= 0.0 && first + k < d.lay.len() && d.resize(first + k, heights[k]) { changed = true }
+                }
+            }
+            if changed && d.seat() { changed = true }
+            changed
+        }
+        .Thumb { y, track, press } => {
+            if press { d.held = true }
+            if !d.held { return false }
+            let total = d.total()
+            let thumb = thumb_height(d.view, total, track)
+            if total <= d.view || track <= thumb { return false }
+            let t = std.num.min<f32>(std.num.max<f32>((y - thumb / 2.0) / (track - thumb), 0.0), 1.0)
+            let moved = d.scroll_to(t * (total - d.view))
+            if moved { d.turns += 1 }
+            moved
+        }
+        .Release => {
+            d.held = false
+            false
+        }
+    }
+}
+
+pub fn DiffView.nudge(mut d: kit.DiffView, by: f32) { if d.scroll_by(by) { d.turns += 1 } }
+
+pub fn DiffView.to_file(mut d: kit.DiffView, f: u64) {
+    if f >= d.lay.files() { return }
+    let r = d.lay.start(f)
+    d.hold(r)
+    d.nav = .Some(r)
+}
+
+pub fn DiffView.to_line(mut d: kit.DiffView, f: u64, at: kit.DiffAt) {
+    if f >= d.collapsed.len() || d.diff.files[f].heading.is_some() { return }
+    if d.collapsed[f] { d.collapsed[f] = false; d.relay(f) }
+    if d.row_of(f, at).is_none() && d.texts[f] >= 0 {
+        let base = d.gap_offs[f].to_u64()
+        for g in 0..d.gap_count(f) {
+            let gap = d.gaps[base + g]
+            let first = if at.side == .Old { gap.old } else { gap.new }
+            if at.line >= first && (gap.len < 0 || at.line < first + gap.len) {
+                let _ = d.expand(f, g, .All)
+                break
+            }
+        }
+    }
+    let .Some(r) = d.row_of(f, at) else { return }
+    d.under_header(r)
+    d.nav = .Some(r)
+}
+
+pub fn DiffView.to_gap(mut d: kit.DiffView, f: u64, gap: u64) {
+    if f >= d.lay.files() { return }
+    for i in d.lay.start(f)..d.lay.end(f) {
+        let c = d.lay.cells[i]
+        if c.kind() == CELL_GAP && c.a.to_u64() == gap { d.go_to(i); d.nav = .Some(i); return }
+    }
+}
+
+pub fn DiffView.to_hunk(mut d: kit.DiffView, f: u64, h: u64) {
+    let .Some(at) = d.first_line(f, h) else { return }
+    d.to_line(f, at)
+    if d.hidden(f, h) is .Some(n) && n > 0 { d.to_gap(f, h) }
+    let start = d.lay.start(f)
+    if d.nav == .Some(start + 1) { d.hold(start) }
+}
+
+const HEADER_UNDRAWN: f32 = 44.0
+
+fn DiffView.rough(d: kit.DiffView, row: u64) -> f32 { ui.engine.points(d.estimate(d.lay.cells[row])) }
+
+fn DiffView.under_header(mut d: kit.DiffView, r: u64) {
+    let top = r
+    let room: f32 = 0.0
+    let header = if d.drawn { d.sizes.header } else { HEADER_UNDRAWN }
+    while top > 0 && room < header {
+        if d.lay.cells[top].kind() == CELL_FILE { break }
+        top -= 1
+        room += d.rough(top)
+    }
+    d.hold(top)
+}
+
+fn DiffView.under_stuck(d: kit.DiffView) -> u64 {
+    let r = d.on_screen().0
+    if d.stuck().is_none() { return r }
+    let room: f32 = 0.0
+    while r + 1 < d.lay.len() && room < d.sizes.header {
+        room += d.rough(r)
+        r += 1
+    }
+    r
+}
+
+fn DiffView.position(d: kit.DiffView) -> u64 {
+    let top = d.under_stuck()
+    if d.nav is .Some(n) && std.num.max(n, top) - std.num.min(n, top) <= 3 { n } else { top }
+}
+
+pub fn DiffView.selection(d: kit.DiffView) -> Option<kit.DiffRange> {
+    match d.press { .Idle(s) => s, .Unselecting(s) => .Some(s), .Selecting(s, _) => .Some(s) }
+}
+
+pub fn DiffView.set_selection(mut d: kit.DiffView, to: Option<kit.DiffRange>) { d.press = .Idle(to) }
+
+pub fn DiffView.picking(d: kit.DiffView) -> bool { !(d.press is .Idle(_)) }
+
+fn DiffView.span(d: kit.DiffView, s: kit.DiffRange) -> Option<(u64, u64)> {
+    let a = d.row_of(s.file, s.start)?
+    let b = d.row_of(s.file, s.end)?
+    .Some((std.num.min(a, b), std.num.max(a, b)))
+}
+
+pub fn DiffView.picked(d: kit.DiffView) -> Option<(u64, u64, bool, bool)> {
+    let s = d.selection()?
+    let (a, b) = d.span(s)?
+    .Some((a, b, s.start.side == .Old || s.end.side == .Old, s.start.side == .New || s.end.side == .New))
+}
+
+pub fn DiffView.range_for(d: kit.DiffView, f: u64, at: kit.DiffAt) -> kit.DiffRange {
+    if d.selection() is .Some(s) && s.file == f && d.span(s) is .Some(r) && d.row_of(f, at) is .Some(i) && i >= r.0 && i <= r.1 { return s }
+    kit.DiffRange.line(f, at)
+}
+
+fn DiffView.stand(mut d: kit.DiffView, p: kit.DiffPlace) { if d.can_stand(p) { d.cursor = .Some(p); d.cursor_side = p.at.side } }
+
+pub fn DiffView.press_line(mut d: kit.DiffView, f: u64, at: kit.DiffAt, shift: bool) {
+    d.cursor_before = d.cursor
+    let was = d.selection()
+    let one = kit.DiffRange.line(f, at)
+    if shift && was is .Some(s) && s.file == f {
+        if d.row_of(f, s.start) is .Some(a) && d.row_of(f, s.end) is .Some(b) && d.row_of(f, at) is .Some(here) {
+            let keeps = if a <= b { here >= a } else { here <= b }
+            d.press = .Selecting(kit.DiffRange { file: f, start: if keeps { s.start } else { s.end }, end: at }, was)
+        } else { d.press = .Idle(was) }
+    } else if was == .Some(one) { d.press = .Unselecting(one) } else { d.press = .Selecting(one, was) }
+    d.stand(kit.DiffPlace { file: f, at })
+}
+
+pub fn DiffView.drag_line(mut d: kit.DiffView, f: u64, at: kit.DiffAt) {
+    match d.press {
+        .Unselecting(s) => if s.file == f && s.start != at { d.press = .Selecting(kit.DiffRange { end: at, ..s }, .Some(s)) }
+        .Selecting(s, before) => if s.file == f { d.press = .Selecting(kit.DiffRange { end: at, ..s }, before) }
+        .Idle(_) => return
+    }
+    d.stand(kit.DiffPlace { file: f, at })
+}
+
+pub fn DiffView.release_line(mut d: kit.DiffView) {
+    d.cursor_before = .None
+    match d.press { .Idle(_) => {}, .Unselecting(_) => d.press = .Idle(.None), .Selecting(s, _) => d.press = .Idle(.Some(s)) }
+}
+
+pub fn DiffView.cancel_line(mut d: kit.DiffView) {
+    match d.press { .Idle(_) => return, .Unselecting(s) => d.press = .Idle(.Some(s)), .Selecting(_, before) => d.press = .Idle(before) }
+    d.cursor = d.cursor_before
+    if d.cursor is .Some(c) { d.cursor_side = c.at.side }
+    d.cursor_before = .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum DiffKey { Ignored, Handled, Select, Comment(kit.DiffRange) }
+
+fn DiffView.can_stand(d: kit.DiffView, c: kit.DiffPlace) -> bool {
+    if d.row_of(c.file, c.at).is_none() { return false }
+    if d.single(c.file) is .Some(sole) { c.at.side == sole } else { true }
+}
+
+fn DiffView.place_on(d: kit.DiffView, r: u64) -> Option<kit.DiffPlace> {
+    let row = d.unpack(d.lay.cells[r])
+    let f = row.file()
+    let on: Option<kit.DiffSide> = d.single(f)
+    let side = if on is .Some(sole) { sole } else if d.split { d.cursor_side } else { kit.DiffSide.New }
+    if d.line_of(row, side) is .Some(line) { return .Some(kit.DiffPlace { file: f, at: kit.DiffAt { side, line } }) }
+    if on is .Some(_) { return .None }
+    if d.line_of(row, side.other()) is .Some(line) { .Some(kit.DiffPlace { file: f, at: kit.DiffAt { side: side.other(), line } }) } else { .None }
+}
+
+fn DiffView.line_from(d: kit.DiffView, from: u64) -> Option<u64> {
+    for r in from..d.lay.len() { if d.lay.cells[r].is_line() { return .Some(r) } }
+    .None
+}
+
+fn DiffView.line_up_to(d: kit.DiffView, last: u64) -> Option<u64> {
+    let r = std.num.min(last + 1, d.lay.len())
+    while r > 0 { r -= 1; if d.lay.cells[r].is_line() { return .Some(r) } }
+    .None
+}
+
+fn DiffView.step(d: kit.DiffView, from: u64, by: i64) -> Option<u64> {
+    let at = from
+    let last: Option<u64> = if d.lay.cells[from].is_line() { .Some(from) } else { .None }
+    let left = if by < 0 { -by } else { by }
+    while left > 0 && (if by > 0 { at + 1 < d.lay.len() } else { at > 0 }) {
+        if by > 0 { at += 1 } else { at -= 1 }
+        if d.lay.cells[at].is_line() { last = .Some(at); left -= 1 }
+    }
+    last
+}
+
+fn DiffView.page_step(d: kit.DiffView) -> i64 {
+    let (a, b) = d.on_screen()
+    let lines: i64 = 0
+    for r in a..b { if d.lay.cells[r].is_line() { lines += 1 } }
+    std.num.max(lines - 1, 1)
+}
+
+pub fn DiffView.key(mut d: kit.DiffView, key: ui.KeyIn, mods: ui.Mods) -> kit.DiffKey {
+    if mods.cmd || mods.ctrl || mods.opt || d.lay.len() == 0 { return .Ignored }
+    let shift = mods.shift
+    match key {
+        .Down => d.move_by(1, shift)
+        .Up => d.move_by(-1, shift)
+        .PageDown => d.move_by(d.page_step(), shift)
+        .PageUp => d.move_by(-d.page_step(), shift)
+        .Home => d.move_to(d.line_from(0), shift)
+        .End => d.move_to(d.line_up_to(d.lay.len() - 1), shift)
+        .Left if !shift => d.change_side(.Old)
+        .Right if !shift => d.change_side(.New)
+        .Space if !shift => {
+            let .Some(c) = d.cursor else { return .Ignored }
+            let one = kit.DiffRange.line(c.file, c.at)
+            d.set_selection(if d.selection() == .Some(one) { .None } else { .Some(one) })
+            .Select
+        }
+        .Enter if !shift => if d.cursor is .Some(c) { .Comment(d.range_for(c.file, c.at)) } else { .Ignored }
+        .Escape if !shift && d.selection().is_some() => { d.set_selection(.None); .Select }
+        _ => .Ignored
+    }
+}
+
+fn DiffView.move_by(mut d: kit.DiffView, by: i64, extend: bool) -> kit.DiffKey {
+    let to: Option<u64> = if d.cursor_row() is .Some(r) { d.step(r, by) } else {
+        let from = d.position()
+        let near = if by > 0 { d.line_from(from) } else { d.line_up_to(from) }
+        if near.is_some() { near } else { d.line_from(0) }
+    }
+    d.move_to(to, extend)
+}
+
+fn DiffView.move_to(mut d: kit.DiffView, to: Option<u64>, extend: bool) -> kit.DiffKey {
+    let .Some(r) = to else { return .Ignored }
+    let .Some(next) = d.place_on(r) else { return .Ignored }
+    let prev = d.cursor
+    d.cursor = .Some(next)
+    d.nav = .Some(r)
+    let top = d.under_stuck()
+    if r < top { d.under_header(r) } else if r + 1 >= d.on_screen().1 { d.reveal(r) }
+    if !extend { return .Handled }
+    let before = d.selection()
+    let sel = kit.DiffRange.line(next.file, next.at)
+    if prev is .Some(p) && p.file == next.file {
+        sel.start = if before is .Some(s) && s.file == next.file && s.end == p.at { s.start } else { p.at }
+    }
+    d.set_selection(.Some(sel))
+    if before != .Some(sel) { .Select } else { .Handled }
+}
+
+fn DiffView.change_side(mut d: kit.DiffView, side: kit.DiffSide) -> kit.DiffKey {
+    let .Some(c) = d.cursor else { return .Ignored }
+    if !d.split || c.at.side == side || d.single(c.file).is_some() { return .Ignored }
+    let .Some(r) = d.cursor_row() else { return .Ignored }
+    let .Some(line) = d.line_of(d.unpack(d.lay.cells[r]), side) else { return .Ignored }
+    d.cursor = .Some(kit.DiffPlace { file: c.file, at: kit.DiffAt { side, line } })
+    d.cursor_side = side
+    .Handled
+}
+
+pub fn DiffView.compare(mut d: kit.DiffView) {
+    let at = d.shown()
+    for row in at.first..std.num.min(at.end, d.lay.len()) {
+        let c = d.lay.cells[row]
+        if c.kind() < CELL_LINE { continue }
+        let i = c.a.to_u64()
+        let l: view kit.DiffLine = d.diff.lines[i]
+        if l.compared || l.pair == NO_LINE { continue }
+        let other = l.pair.to_u64()
+        if l.kind == .Removed { d.diff.compare(i, other) } else { d.diff.compare(other, i) }
+    }
+}

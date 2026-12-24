@@ -1,0 +1,127 @@
+{
+  "data": {
+    "currentUser": {
+      "username": "robin",
+      "name": "Robin",
+      "list": {
+        "nodes": [
+          {
+            "id": "gid://gitlab/MergeRequest/217",
+            "iid": "217",
+            "title": "Render résumé",
+            "webUrl": "https://gitlab.example/fieldnotes/ledger/-/merge_requests/217",
+            "createdAt": "2025-12-31T01:00:00Z",
+            "updatedAt": "2026-01-02T11:00:00Z",
+            "state": "opened",
+            "draft": true,
+            "sourceBranch": "render",
+            "targetBranch": "main",
+            "detailedMergeStatus": "ci_must_pass",
+            "description": "Please review.",
+            "userNotesCount": 11,
+            "project": {
+              "fullPath": "fieldnotes/ledger",
+              "name": "ledger",
+              "repository": {
+                "rootRef": "main"
+              }
+            },
+            "sourceProject": {
+              "fullPath": "fork/ledger",
+              "name": "ledger"
+            },
+            "author": {
+              "username": "mia",
+              "name": "Mia",
+              "avatarUrl": "https://gitlab.example/a"
+            },
+            "reviewers": {
+              "nodes": [
+                {
+                  "username": "robin",
+                  "name": "Robin",
+                  "mergeRequestInteraction": {
+                    "reviewState": "APPROVED",
+                    "approved": true
+                  }
+                },
+                {
+                  "username": "mia",
+                  "name": "Mia",
+                  "avatarUrl": "https://gitlab.example/a"
+                }
+              ]
+            },
+            "approvedBy": {
+              "nodes": [
+                {
+                  "username": "robin"
+                }
+              ]
+            },
+            "diffStatsSummary": {
+              "additions": 3,
+              "deletions": 1,
+              "fileCount": 2
+            },
+            "headPipeline": {
+              "status": "FAILED",
+              "jobs": {
+                "nodes": [
+                  {
+                    "name": null
+                  },
+                  {
+                    "name": "compile"
+                  }
+                ]
+              }
+            },
+            "labels": {
+              "nodes": [
+                {
+                  "title": "review",
+                  "color": "#fff",
+                  "textColor": "#000"
+                }
+              ]
+            },
+            "notes": {
+              "nodes": [
+                {
+                  "body": "approved this merge request",
+                  "createdAt": "2026-01-01T03:00:00Z",
+                  "author": {
+                    "username": "robin",
+                    "name": "Robin"
+                  }
+                },
+                {
+                  "body": "added 2 commits",
+                  "createdAt": "2026-01-01T05:00:00Z",
+                  "author": {
+                    "username": "mia",
+                    "name": "Mia",
+                    "avatarUrl": "https://gitlab.example/a"
+                  }
+                }
+              ],
+              "pageInfo": {
+                "hasPreviousPage": false,
+                "startCursor": "past"
+              }
+            },
+            "diffHeadSha": "abc",
+            "resolvableDiscussionsCount": 5,
+            "resolvedDiscussionsCount": 2,
+            "autoMergeEnabled": true
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": "next"
+        }
+      }
+    }
+  }
+}

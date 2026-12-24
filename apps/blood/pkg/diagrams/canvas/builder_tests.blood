@@ -1,0 +1,112 @@
+namespace diagrams
+
+test "dashes cover the line in on off runs" {
+    let c = Canvas {}
+    c.dashed([pt(0.0, 0.0), pt(10.0, 0.0), pt(10.0, 10.0)], 1.0, Style.light().palette.node_fill, 3.0, 1.0)
+    assert c.ops.len() == 5
+    for path in c.ops { assert !path.fill && !path.closed && path.cap == .Butt }
+    assert c.ops[0].points[0].x == 0.0 && c.ops[0].points[0].y == 0.0
+    let corner = c.ops[2].points.view_of()
+    assert corner.len() == 3
+    assert dist(corner[0], pt(8.0, 0.0)) < 0.0001
+    assert dist(corner[1], pt(10.0, 0.0)) < 0.0001
+    assert dist(corner[2], pt(10.0, 1.0)) < 0.0001
+}
+
+test "dashes stop on huge and non finite lengths" {
+    let ink = Color { r: 0.0, g: 0.0, b: 0.0 }
+    for end in [std.f32.INFINITY, std.f32.NAN, 1.0e9] {
+        let c = Canvas {}
+        c.dashed([pt(0.0, 0.0), pt(end, 0.0)], 1.0, ink, 4.0, 3.0)
+        assert c.ops.len() <= 20000
+    }
+}
+
+priv fn canvas_for_scale() -> Canvas {
+    let c = Canvas {}
+    c.fill([pt(0.0, 0.0), pt(40.0, 0.0), pt(40.0, 20.0), pt(0.0, 20.0)], Style.light().palette.node_fill)
+    c
+}
+
+priv fn assert_positive_scene(drawn: Scene, expected: f32) {
+    assert drawn.scale == expected
+    let size = drawn.size()
+    for length in [size.width, size.height, drawn.full.width, drawn.full.height] {
+        assert length.is_finite() && length > 0.0
+    }
+}
+
+test "zero and non finite fit scales stay positive finite" {
+    let paint = Style.dark()
+    let f = parse("flowchart TD\n  A --> B")?
+    paint.min_scale = 0.0
+    for width in [std.f32.NEG_INFINITY, std.f32.NAN, std.f32.INFINITY, 0.0, -50.0] {
+        paint.max_width = width
+        let drawn = layout(f, paint, fixed)?
+        assert_positive_scene(drawn, if width <= 0.0 { 0.001 } else { 1.0 })
+    }
+    paint.max_width = 0.0
+    for bad in [std.f32.NAN, std.f32.INFINITY, std.f32.NEG_INFINITY] {
+        paint.min_scale = bad
+        assert sanitize_style(paint).min_scale == 0.75
+        let drawn = layout(f, paint, fixed)?
+        assert_positive_scene(drawn, 0.75)
+    }
+    for scale in [std.f32.NAN, std.f32.INFINITY, std.f32.NEG_INFINITY, 0.0, -1.0, 1.0e-9] {
+        let c = canvas_for_scale()
+        let .Some(drawn) = c.finish(scale, paint) else { assert false; return }
+        assert_positive_scene(drawn, if scale.is_finite() { 0.001 } else { 1.0 })
+    }
+    let zero = Canvas {}
+    zero.stroke([pt(5.0, 0.0), pt(5.0, 20.0)], false, 0.0, paint.palette.text)
+    paint.min_scale = 0.0
+    let .Some(drawn) = zero.finish_fit(paint) else { assert false; return }
+    assert drawn.scale == 1.0
+}
+
+test "base paths use the scene offset while labels and hover paths move before padding" {
+    let paint = Style.dark()
+    let ink = paint.palette.text
+    let c = Canvas { hover: .Some((.Edges, ink)) }
+    let p = pt(-0.3, 1.0)
+    c.stroke([p, pt(10.0, 1.0)], false, 0.0, ink)
+    c.trace(0, 1, 0, ink, .None)
+    c.label_at(Measured { text: "a", size: pt(6.0, 18.0) }, p, paint.font, ink, .Start)
+    let .Some(s) = c.finish(1.0, paint) else { assert false; return }
+    assert s.paths[0].points[0].x == 0.99999994
+    assert s.labels[0].at.x == 1.0
+    assert s.hovers[0].paths[0].points[0].x == 1.0
+}
+
+test "short paths and empty labels leave the canvas empty" {
+    let paint = Style.light()
+    let c = Canvas {}
+    c.fill([pt(-50.0, 0.0), pt(1.0, 1.0)], paint.palette.node_fill)
+    c.stroke([pt(-20.0, 0.0)], false, 2.0, paint.palette.line)
+    c.label(Measured {}, pt(200.0, 0.0), paint.font, paint.palette.text, .Start)
+    assert c.finish_fit(paint).is_none()
+}
+
+test "finish keeps full size strokes and includes label overhang when fitting" {
+    let paint = Style.light()
+    paint.max_width = 84.0
+    paint.min_scale = 0.0
+    let c = Canvas { turned: true }
+    c.shape([pt(1.0, 0.0), pt(50.0, 0.0), pt(50.0, 30.0)], paint.palette.node_fill, paint.palette.line, 2.0)
+    let m = Measured { text: "X", size: pt(6.0, 18.0) }
+    c.label(m, pt(97.0, 10.0), paint.font, paint.palette.text, .Center)
+    assert c.width() == 100.0
+    let .Some(s) = c.finish_fit(paint) else { assert false; return }
+    assert s.turned && s.scale == 0.5
+    assert s.full.width == 104.0 && s.full.height == 36.0
+    assert s.size().width == 52.0 && s.size().height == 18.0
+    assert s.paths.len() == 2 && s.paths[0].fill && !s.paths[1].fill
+    assert s.paths[1].width == 2.0 && s.paths[1].closed && s.paths[1].cap == .Round
+    assert s.paths[1].points[0].x == 3.0 && s.paths[1].points[0].y == 3.0
+    assert s.parts.len() == 1 && s.parts[0].key == "shape"
+    assert s.parts[0].at.x == 1.0 && s.parts[0].at.y == 1.0
+    assert s.parts[0].size.width == 53.0 && s.parts[0].size.height == 34.0
+    assert s.labels.len() == 1 && s.labels[0].key == "t0"
+    assert s.labels[0].at.x == 96.0 && s.labels[0].at.y == 4.0
+    assert s.labels[0].anchor == .Center && s.labels[0].font.size == 13.0
+}

@@ -1,0 +1,140 @@
+namespace data.text_tests
+
+// serde_json sorts object keys in the oracle. Keep its wire format out of data.Range.
+pub fn range_json(r: Option<data.Range>) -> str {
+    let .Some(v) = r else { return "null" }
+    "{\"end\":${v.end},\"start\":${v.start}}"
+}
+
+pub fn ranges_json(ranges: [data.Range]) -> str {
+    let values: Vec<str> = []
+    for r in ranges { values.push(range_json(.Some(r))) }
+    "[${std.text.join(values,",")}]"
+}
+
+priv fn sample(mut t: std.Tape) -> str {
+    let pieces = ["a", "Ω", "é", "é", "😺", "👩‍💻", "日本語", "\u{2066}", "אב", "\u{202e}",
+                  "\n", "\r\n", "\r", "\t", " ", "\x00", "|", "**", "~", "```", "`", "\"", "\\",
+                  "[", "](", "){", "}", "width=3", "<br>", "<details>", "</details>", "<!--", "-->",
+                  "#42", "!8", "- [x] ", "> ", "\x1b[", "\x1b]", "31m", "\x07", "\x1b\\", "$$", "//", "/*", "*/", "foo"]
+    let s = ""
+    let n = t.pick(42)
+    for _ in 0..n {
+        if t.pick(4) == 0 {
+            let c = t.pick(0x110000).to_u32()
+            if c < 0xd800 || c > 0xdfff { s.push_scalar(c) }
+        } else { s.push(pieces[t.pick(pieces.len())]) }
+    }
+    s
+}
+
+priv fn valid(s: str, a: u64, b: u64) needs { std.r#test.Asserts } {
+    assert a <= b && b <= s.len() && s.is_char_boundary(a) && s.is_char_boundary(b)
+}
+
+priv fn inline_ranges(line: data.markup.Inline) needs { std.r#test.Asserts } {
+    for span in line.spans { valid(line.text,span.start,span.end) }
+    for link in line.links { valid(line.text,link.start,link.end) }
+    for r in line.references() { valid(line.text,r.start,r.end) }
+}
+
+priv fn check_blocks(bs: [data.markup.Block]) needs { std.r#test.Asserts } {
+    for b in bs {
+        match b {
+            .Para(line) => inline_ranges(line),
+            .Heading(_,line) => inline_ranges(line),
+            .List { items,.. } => { for item in items { check_blocks(item.blocks) } },
+            .Quote(q) => check_blocks(q),
+            .Table(t) => {
+                for c in t.head { inline_ranges(c) }
+                for row in t.rows { for c in row { inline_ranges(c) } }
+            },
+            _ => ()
+        }
+    }
+}
+
+test "arbitrary markup keeps all inline ranges on UTF-8 boundaries" (seed: u64, mut t: std.Tape) {
+    let s = sample(mut t)
+    for section in data.markup.parse(s) {
+        let text = match section { .Markdown(src) => src.clone(), .Details { body,.. } => body.clone() }
+        let (src,_) = data.markup.strip_sizes(text)
+        check_blocks(data.markup.parse_markdown(src))
+    }
+    check_blocks(data.markup.parse_markdown(s))
+    assert !data.markup.clean(s).contains("<!--")
+}
+
+test "arbitrary diff marks and merges preserve UTF-8 and the new text" (seed: u64, mut t: std.Tape) {
+    let old = sample(mut t)
+    let new = sample(mut t)
+    let (a,b) = data.words.word_diff(old,new)
+    if a is .Some(r) { valid(old,r.start,r.end) }
+    if b is .Some(r) { valid(new,r.start,r.end) }
+    let prefix = sample(mut t)
+    let left = "$prefix $old $prefix"
+    let right = "$prefix $new $prefix"
+    if data.words.changed_ranges(left,right) is .Some(c) {
+        for r in c.removed { valid(left,r.start,r.end) }
+        for r in c.inserted { valid(right,r.start,r.end) }
+        let m = data.words.merge_words(left,right,c.removed,c.inserted)
+        let restored = ""
+        let i: u64 = 0
+        for r in m.removed {
+            valid(m.text,r.start,r.end)
+            restored.push(m.text[i..r.start])
+            i = r.end
+        }
+        restored.push(m.text[i..])
+        assert restored == right
+        for r in c.inserted { valid(m.text,m.shift(r.start,true),m.shift(r.end,false)) }
+    }
+    assert old == new || a.is_some() || b.is_some()
+}
+
+test "arbitrary source has ordered UTF-8 colour runs" (seed: u64, mut t: std.Tape) {
+    let s = sample(mut t)
+    let tags = ["rust","js","python","toml","auto","html","sql","go","java","yaml","markdown","cpp","tsx","bash"]
+    let tag = tags[t.pick(tags.len())]
+    let rows: Vec<data.DiffLine> = [data.DiffLine { kind:.Removed,text:s.clone() },data.DiffLine { kind:.Added,text:s.clone() }]
+    let result = data.styler.styles(rows,tag)
+    assert result.len() == 2
+    for row in result {
+        let end: u64 = 0
+        for tok in row.tokens {
+            valid(s,tok.start,tok.end)
+            assert tok.start >= end && tok.start < tok.end
+            end = tok.end
+        }
+    }
+}
+
+test "arbitrary log chunks agree and colours cover complete UTF-8 slices" (seed: u64, mut t: std.Tape) {
+    let s = sample(mut t)
+    let pos = s.floor_char_boundary(t.pick(s.len()+1))
+    let log = data.ansi.read(s,std.u64.MAX)
+    let p = data.ansi.Parser.new()
+    p.push(s[..pos])
+    p.push(s[pos..])
+    assert p.finish() == log
+    for line in log.lines { for r in line.runs { valid(line.text,r.start,r.end) } }
+    let _ = data.JobLog.tail(s,t.pick(10))
+}
+
+test "arbitrary folded searches stay on UTF-8 boundaries" (seed: u64, mut t: std.Tape) {
+    let s = sample(mut t)
+    let pos = s.floor_char_boundary(t.pick(s.len()+1))
+    let q = sample(mut t)
+    let log = data.ansi.read(s,std.u64.MAX)
+    for h in log.find_matches(q) { valid(log.lines[h.cell].text,h.range.start,h.range.end) }
+    for h in data.find.hits([s.clone()],q).hits { valid(s,h.range.start,h.range.end) }
+    for h in data.find.hits([s.clone()],s[..pos]).hits { valid(s,h.range.start,h.range.end) }
+    assert (data.find.Fold {}).contains(s,"")
+}
+
+test "arbitrary palette inputs are safe" (seed: u64, mut t: std.Tape) {
+    let s = sample(mut t)
+    let q = sample(mut t)
+    assert data.fuzzy.fit("",s) == .Some(0)
+    let _ = data.fuzzy.fit(q,s)
+}

@@ -1,0 +1,145 @@
+/// What a keyboard, an input method and a mouse send a window, for the tests and `--script`: the
+/// events of the Linux host (`pkg/ui/linux`), read by the reader the live window uses. The live app
+/// calls none of this.
+///
+/// A key is one event of the host's inbox. `key_down_sym_repeat` (`shell_linux.c`) decides which:
+/// Space, Return and every named key are `EV_KEY` by their code; a character under Ctrl or Super is
+/// `EV_KEY`, in lowercase; any other is `EV_TEXT`, the character with Shift and AltGr already in it.
+/// A dead key and the Compose key send nothing until the character they make, which is an `EV_TEXT`
+/// too (`keys_linux.h`, run against the real tables by `linux_keys_tests.blood`).
+namespace mrow
+
+priv const PLAIN: ui.Mods = ui.Mods {}
+const HELD_SHIFT: ui.Mods = ui.Mods { shift: true }
+/// Ctrl, which the toolkit calls `cmd` off a Mac.
+const HELD_CTRL: ui.Mods = ui.Mods { cmd: true }
+
+priv fn code_of(key: ui.KeyIn) -> i32 {
+    match key {
+        .Tab => 9, .Enter => 13, .Escape => 27, .Space => 32, .Backspace => 127
+        .Up => 0xF700, .Down => 0xF701, .Left => 0xF702, .Right => 0xF703
+        .F { n } => 0xF704 + n.to_i32() - 1
+        .Delete => 0xF728, .Home => 0xF729, .End => 0xF72B, .PageUp => 0xF72C, .PageDown => 0xF72D
+        .Char { ch } => ch.to_i32()
+        .Hotkey { .. } => 0
+    }
+}
+
+fn stroke(key: ui.KeyIn, mods: ui.Mods, repeat: bool) -> ui.engine.HostEvent {
+    let bits = ui.engine.mac_mod_bits(mods) | (if repeat { ui.engine.MOD_REPEAT } else { 0 })
+    let code = code_of(key)
+    let chord = mods.cmd || mods.ctrl
+    if !(key is .Char { .. }) || code == 32 { return ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: bits, a: code, b: 0, t_ns: 0 } }
+    if chord {
+        let small = if code >= 65 && code <= 90 { code + 32 } else { code }
+        return ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: bits, a: small, b: 0, t_ns: 0 }
+    }
+    ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: bits, a: 0, b: code, t_ns: 0 }
+}
+
+priv const SHIFTED: str = "~!@#$%^&*()_+{}|:\"<>?"
+
+/// The position on a US keyboard, in the evdev codes Wayland sends.
+fn physical_code(k: ui.KeyIn) -> u32 {
+    match k {
+        .Char { ch } => {
+            for (row, first) in [("1234567890-=", 2u32), ("qwertyuiop[]", 16u32), ("asdfghjkl;'`", 30u32), ("\\zxcvbnm,./", 43u32)] {
+                for i in 0..row.len() {
+                    if row.byte(i).to_u32() == ch { return first + i.to_u32() }
+                }
+            }
+            0
+        }
+        .Escape => 1, .Backspace => 14, .Tab => 15, .Enter => 28, .Space => 57
+        .F { n } => if n <= 10 { n.to_u32() + 58 } else if n <= 12 { n.to_u32() + 76 } else { n.to_u32() + 170 }
+        .Home => 102, .Up => 103, .PageUp => 104, .Left => 105, .Right => 106
+        .End => 107, .Down => 108, .PageDown => 109, .Delete => 111, .Hotkey { .. } => 0
+    }
+}
+
+fn physical_stroke(key: ui.KeyIn, mods: ui.Mods, repeat: bool, code: u32) -> ui.engine.HostEvent {
+    let ev = stroke(key, mods, repeat)
+    if ev.kind == ui.engine.EV_TEXT { ev.a = code.to_i32() } else { ev.b = code.to_i32() }
+    ev
+}
+
+fn strokes(text: str) -> Vec<(ui.KeyIn, ui.Mods)> {
+    let out: Vec<(ui.KeyIn, ui.Mods)> = []
+    for c in text.chars() {
+        let shifted = (c >= 'A' && c <= 'Z') || SHIFTED.contains(std.text.from_scalar(c))
+        let key: ui.KeyIn = if c == ' ' { .Space } else if c == '\n' { .Enter } else if c == '\t' { .Tab } else { .Char { ch: c } }
+        out.push((key, if shifted { HELD_SHIFT } else { PLAIN }))
+    }
+    out
+}
+
+fn hear(mut w: ui.Scene<Msg>, mut app: App, id: u64, ev: ui.engine.HostEvent, text: str) {
+    let swap = id != MAIN && app.windows.turn.is_none()
+    if swap && !mrow.windows.swap(mut app, id) { return }
+    defer { if swap { let _ = mrow.windows.swap(mut app, id) } }
+    app.focused = w.focused()
+    let meta = ev.meta(w.now_ns)
+    if ev.kind == ui.engine.EV_MODS { deliver(mut w, mut app, id, .Tick(w.now_ns), ui.engine.InputMeta { mods: ui.engine.mac_mods(ev.mods), ..meta }, "mods"); return }
+    let heard = if ev.kind == ui.engine.EV_PREEDIT || ev.kind == ui.engine.EV_COMMIT { ev.ime_input(text.clone()) }
+        else { ev.input(w.eph.pointer_x, w.eph.pointer_y) }
+    if move heard is .Some(input) { deliver(mut w, mut app, id, move input, meta, "") }
+}
+
+/// What an input method composes at the caret, `caret` bytes into it: `preedit_string`, `done`
+/// (`ti_done` in `wayland_linux.c`). Empty gives the composition up.
+fn composes(mut w: ui.Scene<Msg>, mut app: App, id: u64, text: str, caret: u64) {
+    let at = caret.to_i32()
+    hear(mut w, mut app, id, ui.engine.HostEvent { kind: ui.engine.EV_PREEDIT, mods: text.len().to_u32(), a: at, b: at, t_ns: 0 }, text)
+}
+
+/// The word an input method settles on: `commit_string`, `done`, which the host says as the words
+/// and then an end to what was being composed.
+fn settles_on(mut w: ui.Scene<Msg>, mut app: App, id: u64, text: str) {
+    hear(mut w, mut app, id, ui.engine.HostEvent { kind: ui.engine.EV_COMMIT, mods: ui.engine.COMMIT_COMPOSED, a: text.len().to_i32(), b: 0, t_ns: 0 }, text)
+    composes(mut w, mut app, id, "", 0)
+}
+
+/// Ctrl+V with `text` on the clipboard: the host reads it into the window before the key goes in
+/// (`sync_field_clipboard_in`).
+fn pastes(mut w: ui.Scene<Msg>, mut app: App, id: u64, text: str) {
+    w.clipboard = text.clone()
+    hear(mut w, mut app, id, stroke(.Char('v'), HELD_CTRL, false), "")
+}
+
+/// The pointer at a place in points, its button going down or up (`push_button`), `ms` from now. The
+/// scene counts a double and a triple press from the times.
+fn button(kind: u32, x: f32, y: f32, which: ui.Button, mods: ui.Mods, at_ns: u64) -> ui.engine.HostEvent {
+    let b: u32 = match which { .Left => 0, .Right => 1, .Middle => 2, .Back => 4, .Forward => 5 }
+    ui.engine.HostEvent { kind, mods: ui.engine.mac_mod_bits(mods) | (b << ui.engine.BUTTON_SHIFT), a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: at_ns }
+}
+
+fn clicks(mut w: ui.Scene<Msg>, mut app: App, id: u64, x: f32, y: f32, n: u64, mods: ui.Mods) {
+    hear(mut w, mut app, id, button(ui.engine.EV_MOVE, x, y, .Left, mods, 0), "")
+    let from = w.now_ns + 1_000_000_000
+    for i in 0..n {
+        hear(mut w, mut app, id, button(ui.engine.EV_DOWN, x, y, .Left, mods, from + i * 120_000_000), "")
+        hear(mut w, mut app, id, button(ui.engine.EV_UP, x, y, .Left, mods, from + i * 120_000_000 + 60_000_000), "")
+    }
+}
+
+/// A wheel turned `parts` 120ths of a notch toward the reader, so 120 is one notch and 15 a step of
+/// a high-resolution wheel (`axis_value120`): 120 points a notch, as `axis_flush` says it.
+fn turn(parts: i32, mods: ui.Mods) -> ui.engine.HostEvent {
+    let by = 0 - parts * 16
+    let side = mods.shift && !mods.cmd
+    ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: ui.engine.mac_mod_bits(mods), a: if side { by } else { 0 }, b: if side { 0 } else { by }, t_ns: 0 }
+}
+
+/// The button pressed at `(x, y)`, held while the pointer goes to `(to_x, to_y)` and let go there,
+/// which may be off the window: a button held keeps the pointer (`ptr_motion` goes on past the
+/// edge), and only once it's up does the host say the pointer is over nothing (`ptr_leave`).
+fn drags(mut w: ui.Scene<Msg>, mut app: App, id: u64, x: f32, y: f32, to_x: f32, to_y: f32) {
+    let from = w.now_ns + 1_000_000_000
+    hear(mut w, mut app, id, button(ui.engine.EV_MOVE, x, y, .Left, PLAIN, from), "")
+    hear(mut w, mut app, id, button(ui.engine.EV_DOWN, x, y, .Left, PLAIN, from), "")
+    hear(mut w, mut app, id, button(ui.engine.EV_MOVE, to_x, to_y, .Left, PLAIN, from + 60_000_000), "")
+    hear(mut w, mut app, id, button(ui.engine.EV_UP, to_x, to_y, .Left, PLAIN, from + 120_000_000), "")
+    if to_x < 0.0 || to_y < 0.0 || to_x >= w.slab.v.vw || to_y >= w.slab.v.vh {
+        hear(mut w, mut app, id, button(ui.engine.EV_MOVE, -16.0, -16.0, .Left, PLAIN, from + 120_000_000), "")
+    }
+}

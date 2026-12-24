@@ -1,0 +1,271 @@
+namespace mrow
+
+priv fn calendar_trial(name: str, on: bool) -> (Trial, str) fails { data.Failed } {
+    let t = trial(name, 1240.0, 820.0)?
+    t.app.store.prefs.experimental_snooze_date = on
+    t.w.invalidate()
+    t.settle()
+    let id = t.app.store.selected_id.clone() ?? ""
+    assert !id.is_empty()
+    (move t, move id)
+}
+
+priv fn pick_from_row(mut t: Trial, id: str) {
+    mrow.menus.row(mut t.app, id, (100.0, 200.0))
+    t.w.invalidate()
+    t.settle()
+    try { play(mut t.w, mut t.app, MAIN, .Pick("snooze-date"))? } catch { Invalid { .. } => assert false }
+    t.settle()
+}
+
+priv fn pick_from_more(mut t: Trial) {
+    t.press(mrow.manage.MORE_BUTTON)
+    try { play(mut t.w, mut t.app, MAIN, .Pick("snooze-date"))? } catch { Invalid { .. } => assert false }
+    t.settle()
+}
+
+priv fn lose_focus(mut t: Trial) {
+    t.w.eph.focus = ui.Id.none()
+    t.settle()
+    assert t.focus_in(ui.NO_KEY)
+}
+
+priv fn calendar_drawn(t: Trial) -> bool { t.app.snooze_date.open.is_some() && t.shows("days") }
+priv fn shut(t: Trial) -> bool { t.app.snooze_date.open.is_none() && !t.shows("days") }
+priv fn on_day(t: Trial, day: i64) -> bool { t.on() == mrow.snooze_date.spoken(day) }
+
+priv fn start_day(t: Trial) -> i64 { data.snooze.morning_after(t.app.wall, t.app.store.zone).local_day(t.app.store.zone) }
+
+priv fn caption(t: Trial, day: i64) -> str {
+    let hold = data.snooze.until_day(day, t.app.wall, t.app.store.zone) ?? data.snooze.Hold.Mute
+    data.snooze.back_label(hold, t.app.wall, t.app.store.zone)
+}
+
+priv fn hold_on(t: Trial, id: str) -> Option<data.snooze.Hold> { if t.app.store.hold_of(id) is .Some(h) { .Some(h.hold) } else { .None } }
+
+priv fn offers(t: Trial, id: str) -> Vec<str> {
+    let menu = mrow.menus.State {}
+    if t.app.store.item(id) is .Some(item) { mrow.menus.snooze_items(t.app, mut menu, item) }
+    let out: Vec<str> = []
+    for i in menu.items { if !i.id.is_empty() { out.push(i.id.clone()) } }
+    out
+}
+
+test "off the menus and the palette have no date and nothing opens" {
+    let (t, id) = calendar_trial("to-review", false)?
+    assert offers(t, id) == ["snooze-morning", "snooze-change"]
+    assert !mrow.actions.listed(t.app).any({ c => c.id == .SnoozeDate })
+    assert mrow.actions.not_now(t.app, .SnoozeDate) == .Some("Turn on Snooze until a date in Settings → Experimental.")
+    mrow.snooze_date.open(mut t.app, id, .Row)
+    t.settle()
+    assert shut(t) && hold_on(t, id).is_none()
+
+    t.app.store.prefs.experimental_snooze_date = true
+    assert offers(t, id) == ["snooze-morning", "snooze-change", "snooze-date"]
+    assert mrow.actions.listed(t.app).any({ c => c.id == .SnoozeDate })
+    mrow.snooze_date.open(mut t.app, id, .Row)
+    t.w.invalidate()
+    t.settle()
+    assert calendar_drawn(t)
+    t.app.store.prefs.experimental_snooze_date = false
+    t.w.invalidate()
+    t.settle()
+    assert shut(t)
+}
+
+test "a day picked with the keyboard snoozes until its morning" {
+    let (t, id) = calendar_trial("to-review", true)?
+    pick_from_row(mut t, id)
+    assert t.app.popup.is_none() && calendar_drawn(t)
+    let first = start_day(t)
+    assert on_day(t, first)
+    assert t.says(caption(t, first))
+
+    t.key(.Right)
+    assert on_day(t, first + 1)
+    t.key(.Down)
+    assert on_day(t, first + 8)
+    t.key(.Up)
+    t.key(.PageDown)
+    let day = mrow.snooze_date.add_months(first + 1, 1)
+    assert on_day(t, day)
+    t.key(.PageDown)
+    t.key(.PageUp)
+    assert calendar_drawn(t) && on_day(t, day)
+    assert t.says(caption(t, day))
+
+    let .Some(hold) = data.snooze.until_day(day, t.app.wall, t.app.store.zone) else { assert false; return }
+    t.key(.Enter)
+    assert shut(t)
+    assert hold_on(t, id) == .Some(hold)
+    let .Time(at) = hold else { assert false; return }
+    assert t.told() == "Snoozed until ${data.snooze.until(at, t.app.wall, t.app.store.zone)}"
+    assert !t.app.store.visible_items(t.app.wall).any({ p => t.app.store.at(p).id == id })
+    assert t.focus_in(mrow.sidebar.list_id())
+}
+
+test "days whose morning has passed cant be picked" {
+    let (t, id) = calendar_trial("to-review", true)?
+    pick_from_row(mut t, id)
+    assert calendar_drawn(t)
+    let earliest = data.snooze.first_day(t.app.wall, t.app.store.zone)
+    for _i in 0..12 { t.key(.Left) }
+    t.key(.PageUp)
+    assert on_day(t, earliest)
+    let past = mrow.snooze_date.day_key(earliest - 1)
+    assert t.shows(past)
+    t.press(past)
+    assert calendar_drawn(t) && hold_on(t, id).is_none()
+    let fx = Fx {}
+    mrow.snooze_date.on(mut t.app, .Pick(earliest - 1), mut fx)
+    t.w.invalidate()
+    t.settle()
+    assert calendar_drawn(t) && hold_on(t, id).is_none()
+    assert t.told() == "That morning has passed."
+    t.press(mrow.snooze_date.day_key(earliest + 2))
+    assert shut(t)
+    assert hold_on(t, id) == data.snooze.until_day(earliest + 2, t.app.wall, t.app.store.zone)
+}
+
+test "escape closes it and the keyboard goes back where the menu was" {
+    let (t, id) = calendar_trial("to-review", true)?
+    pick_from_row(mut t, id)
+    assert calendar_drawn(t)
+    t.key(.Escape)
+    assert shut(t) && hold_on(t, id).is_none()
+    assert t.focus_in(mrow.sidebar.list_id())
+
+    pick_from_row(mut t, id)
+    t.types("j")
+    t.key(.Char('j'))
+    assert calendar_drawn(t) && t.app.store.selected_id == .Some(id.clone())
+    let first = mrow.snooze_date.spoken(start_day(t))
+    let stops: Vec<str> = []
+    for _i in 0..8 {
+        t.key(.Tab)
+        stops.push(t.on())
+    }
+    let inside: Vec<str> = [first.clone(), "Close", "Previous month", "Next month"]
+    for s in stops { assert inside.contains(s) }
+    assert stops.contains("Close") && stops.contains("Next month")
+    let rounds: u64 = 0
+    for s in stops { if s == first { rounds += 1 } }
+    assert rounds >= 2
+    t.key_with(.Tab, ui.Mods { shift: true })
+    assert calendar_drawn(t) && inside.contains(t.on())
+
+    t.press_at(5.0, 700.0)
+    assert shut(t) && hold_on(t, id).is_none()
+
+    let (m, mine) = calendar_trial("mine", true)?
+    pick_from_more(mut m)
+    assert calendar_drawn(m)
+    let .Some(button) = m.w.rect_of(mrow.manage.more_id()) else { assert false; return }
+    let .Some(panel) = m.w.rect_of(mrow.snooze_date.panel_id()) else { assert false; return }
+    assert std.f32.abs(panel.y - (button.y + button.h + 6.0)) < 1.0
+    assert std.f32.abs((panel.x + panel.w) - (button.x + button.w)) < 1.0
+    m.types("j")
+    m.key(.Char('j'))
+    assert m.app.store.selected_id == .Some(mine.clone())
+    let day = mrow.snooze_date.spoken(start_day(m))
+    let there: Vec<str> = [day.clone(), "Close", "Previous month", "Next month"]
+    let around: Vec<str> = []
+    for _ in 0..8u64 {
+        m.key(.Tab)
+        assert there.contains(m.on())
+        around.push(m.on())
+    }
+    assert around.contains("Close") && around.count({ at => at == day }) >= 2
+    m.key_with(.Tab, ui.Mods { shift: true })
+    assert calendar_drawn(m) && there.contains(m.on())
+    m.key(.Escape)
+    assert shut(m) && hold_on(m, mine).is_none()
+    assert m.focus_in(mrow.manage.more_id()) || m.focus_in(mrow.sidebar.list_id())
+
+    pick_from_more(mut m)
+    lose_focus(mut m)
+    m.key(.Down)
+    assert m.on() == day && m.app.store.selected_id == .Some(mine.clone())
+    lose_focus(mut m)
+    m.key(.Escape)
+    assert shut(m)
+
+    pick_from_more(mut m)
+    assert calendar_drawn(m)
+    m.press_at(5.0, 400.0)
+    assert shut(m)
+}
+
+test "the calendar hangs under a button with its right edge on the buttons" {
+    let (t, id) = calendar_trial("to-review", true)?
+    mrow.snooze_date.open(mut t.app, id, .Button(mrow.manage.MORE_BUTTON.clone()))
+    t.w.invalidate()
+    t.settle()
+    assert calendar_drawn(t)
+    let .Some(button) = t.w.rect_of(mrow.manage.more_id()) else { assert false; return }
+    let .Some(panel) = t.w.rect_of(mrow.snooze_date.panel_id()) else { assert false; return }
+    assert std.f32.abs(panel.y - (button.y + button.h + 6.0)) < 1.0
+    assert std.f32.abs((panel.x + panel.w) - (button.x + button.w)) < 1.0
+    t.key(.Escape)
+    assert t.focus_in(mrow.manage.more_id())
+}
+
+test "the command opens it centred and a muted request gets none" {
+    let (t, id) = calendar_trial("to-review", true)?
+    let fx = Fx {}
+    mrow.actions.dispatch(mut t.app, .SnoozeDate, mut fx)
+    t.w.invalidate()
+    t.settle()
+    assert calendar_drawn(t)
+    let .Some(r) = t.w.rect_of(mrow.snooze_date.panel_id()) else { assert false; return }
+    assert std.f32.abs(r.x + r.w / 2.0 - 620.0) < 1.0
+    assert r.y > kit.HEADER_HEIGHT && r.y + r.h / 2.0 < 410.0
+    assert on_day(t, start_day(t))
+    t.key(.Enter)
+    assert shut(t)
+    assert hold_on(t, id) == .Some(.Time(data.snooze.morning_after(t.app.wall, t.app.store.zone)))
+
+    let next = t.app.store.selected_id.clone() ?? ""
+    mrow.snooze_date.open(mut t.app, next, .Command)
+    t.w.invalidate()
+    t.settle()
+    assert calendar_drawn(t)
+    t.app.store.snooze(next, .Mute, t.app.wall)
+    t.w.invalidate()
+    t.settle()
+    assert shut(t)
+    t.app.store.select(.Some(next.clone()), t.app.wall)
+    mrow.actions.dispatch(mut t.app, .SnoozeDate, mut fx)
+    t.w.invalidate()
+    t.settle()
+    assert shut(t)
+    assert t.told() == "It’s muted. Unmute it first."
+    assert offers(t, next).is_empty()
+}
+
+test "a day is the same day as a number, a key and in words" {
+    for (y, m, d) in [(2026i32, 12u8, 17u8), (2027i32, 1u8, 1u8), (2028i32, 2u8, 29u8), (2026i32, 3u8, 29u8), (2026i32, 10u8, 25u8)] {
+        let day = mrow.snooze_date.number_of(y, m, d)
+        let mm = if m < 10 { "0$m" } else { "$m" }
+        let dd = if d < 10 { "0$d" } else { "$d" }
+        assert mrow.snooze_date.day_key(day) == "$y-$mm-$dd"
+    }
+    assert mrow.snooze_date.spoken(mrow.snooze_date.number_of(2026, 12, 18)) == "Friday, December 18, 2026"
+    assert mrow.snooze_date.number_of(9999, 12, 31) == mrow.snooze_date.LAST_DAY
+    assert mrow.snooze_date.add_months(mrow.snooze_date.number_of(2027, 1, 31), 1) == mrow.snooze_date.number_of(2027, 2, 28)
+    assert mrow.snooze_date.add_months(mrow.snooze_date.number_of(2027, 1, 15), -1) == mrow.snooze_date.number_of(2026, 12, 15)
+    assert mrow.snooze_date.month_start(mrow.snooze_date.number_of(2026, 12, 9), 1) == mrow.snooze_date.number_of(2027, 1, 1)
+}
+
+test "the pick is the id the command table matches on" {
+    assert mrow.actions.COMMANDS.any({ c => c.id == .Some(.SnoozeDate) })
+}
+
+test "the week starts where the system says and on monday otherwise" {
+    let first_days: [(str, i64); 8] = [("", 1), ("C", 1), ("en-US", 0), ("en_US.UTF-8", 0), ("en-GB", 1), ("ar-EG", 6), ("sv", 1), ("en", 0)]
+    for (locale, day) in first_days {
+        assert mrow.snooze_date.week_starts(locale) == day
+    }
+    assert mrow.snooze_date.locale_of(["", "C", "de_DE.UTF-8", "en_US.UTF-8"]) == "de_DE"
+    assert mrow.snooze_date.locale_of(["en_GB:en", ""]) == "en_GB"
+}

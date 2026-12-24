@@ -1,0 +1,836 @@
+namespace mrow.actions
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Cmd {
+    Settings, CheckUpdates, WhatsNew, Filter, Find, FindNext, FindPrevious, Keep, OpenWindow, CloseTab,
+    CloseOthers, Palette, ToReview, Reviewed, Mine, Done, MineAll, MineReady, MineNeedsYou, MineWaiting,
+    MineDraft, FirstAccount, SecondAccount, AllAccounts, GoOverview, GoChanges, GoConversation, NextFile,
+    PreviousFile, NextCommit, PreviousCommit, NextOpenThread, PreviousOpenThread, NextThread, PreviousThread,
+    ToggleViewed, ShowAllFiles, Reply, ResolveThread, FoldThread, FoldThreads, UnfoldThreads, Comment,
+    NextHunk, PreviousHunk, FoldFile, UnfoldFile, ContextAbove, ContextBelow, ContextAll, CommentHunk,
+    CopyFilePath, GoBack, AskHunk, ExplainHunk, ToggleSidebar, Ask, NewChat, ChooseModel, Inbox, Toasts,
+    Insights, Drafts, DiffView, Refresh, NextReview, PreviousReview, NextInStack, PreviousInStack,
+    OpenInBrowser, CopyLink, Approve, FinishReview, EditTitle, EditReviewers, AskAgain, UpdateBranch,
+    CloseRequest, Reopen, SnoozeMorning, SnoozeChange, SnoozeDate, Unsnooze, ReviewAgain, Mute, Unmute, Undo,
+    MarkRead, NextTab, PreviousTab
+}
+
+pub fn Cmd.id(c: Cmd) -> str {
+    match c {
+        .Settings => "settings"
+        .CheckUpdates => "check-updates"
+        .WhatsNew => "whats-new"
+        .Filter => "filter"
+        .Find => "find"
+        .FindNext => "find-next"
+        .FindPrevious => "find-previous"
+        .Keep => "keep"
+        .OpenWindow => "open-window"
+        .CloseTab => "close-tab"
+        .CloseOthers => "close-others"
+        .Palette => "palette"
+        .ToReview => "mode-0"
+        .Reviewed => "mode-1"
+        .Mine => "mode-2"
+        .Done => "mode-3"
+        .MineAll => "mine-all"
+        .MineReady => "mine-ready"
+        .MineNeedsYou => "mine-needs-you"
+        .MineWaiting => "mine-waiting"
+        .MineDraft => "mine-draft"
+        .FirstAccount => "account-0"
+        .SecondAccount => "account-1"
+        .AllAccounts => "account-all"
+        .GoOverview => "go-overview"
+        .GoChanges => "go-changes"
+        .GoConversation => "go-conversation"
+        .NextFile => "next-file"
+        .PreviousFile => "previous-file"
+        .NextCommit => "next-commit"
+        .PreviousCommit => "previous-commit"
+        .NextOpenThread => "next-open-thread"
+        .PreviousOpenThread => "previous-open-thread"
+        .NextThread => "next-thread"
+        .PreviousThread => "previous-thread"
+        .ToggleViewed => "toggle-viewed"
+        .ShowAllFiles => "show-all-files"
+        .Reply => "reply"
+        .ResolveThread => "resolve-thread"
+        .FoldThread => "fold-thread"
+        .FoldThreads => "fold-threads"
+        .UnfoldThreads => "unfold-threads"
+        .Comment => "comment"
+        .NextHunk => "next-hunk"
+        .PreviousHunk => "previous-hunk"
+        .FoldFile => "fold-file"
+        .UnfoldFile => "unfold-file"
+        .ContextAbove => "context-above"
+        .ContextBelow => "context-below"
+        .ContextAll => "context-all"
+        .CommentHunk => "comment-hunk"
+        .CopyFilePath => "copy-file-path"
+        .GoBack => "go-back"
+        .AskHunk => "ask-hunk"
+        .ExplainHunk => "explain-hunk"
+        .ToggleSidebar => "sidebar"
+        .Ask => "ask"
+        .NewChat => "new-chat"
+        .ChooseModel => "choose-model"
+        .Inbox => "inbox"
+        .Toasts => "toasts"
+        .Insights => "insights"
+        .Drafts => "drafts"
+        .DiffView => "diff-view"
+        .Refresh => "refresh"
+        .NextReview => "next"
+        .PreviousReview => "previous"
+        .NextInStack => "next-in-stack"
+        .PreviousInStack => "previous-in-stack"
+        .OpenInBrowser => "open"
+        .CopyLink => "copy-link"
+        .Approve => "approve"
+        .FinishReview => "review"
+        .EditTitle => "edit-title"
+        .EditReviewers => "edit-reviewers"
+        .AskAgain => "ask-again"
+        .UpdateBranch => "update-branch"
+        .CloseRequest => "close-request"
+        .Reopen => "reopen"
+        .SnoozeMorning => "snooze-morning"
+        .SnoozeChange => "snooze-change"
+        .SnoozeDate => "snooze-date"
+        .Unsnooze => "unsnooze"
+        .ReviewAgain => "review-again"
+        .Mute => "mute"
+        .Unmute => "unmute"
+        .Undo => "undo"
+        .MarkRead => "mark-read"
+        .NextTab => "next-tab"
+        .PreviousTab => "previous-tab"
+    }
+}
+
+pub fn named(id: str) -> Option<Cmd> {
+    for row in COMMANDS { if row.id is .Some(c) && c.id() == id { return .Some(c) } }
+    .None
+}
+
+pub fn list(mode: data.QueueMode) -> Cmd { match mode { .ToReview => .ToReview, .Reviewed => .Reviewed, .Mine => .Mine, .Done => .Done } }
+
+pub struct Command {
+    pub menu: str
+    pub id: Option<Cmd> = .None
+    pub title: str = ""
+    pub keys: str = ""
+    pub other: str = ""
+    pub letter: str = ""
+}
+
+pub const COMMANDS: [Command; 99] = [
+    Command { menu: "", id: .Some(.Settings), title: "Settings…", keys: "cmd+comma" },
+    Command { menu: "", id: .Some(.CheckUpdates), title: "Check for Updates…" },
+    Command { menu: "", id: .Some(.WhatsNew), title: "What’s New…" },
+    Command { menu: "File", id: .Some(.Filter), title: "Filter", keys: "cmd+k" },
+    Command { menu: "File", id: .Some(.Find), title: "Find", keys: "cmd+f" },
+    Command { menu: "File", id: .Some(.FindNext), title: "Find Next", keys: "cmd+g" },
+    Command { menu: "File", id: .Some(.FindPrevious), title: "Find Previous", keys: "cmd+shift+g" },
+    Command { menu: "File" },
+    Command { menu: "File", id: .Some(.Keep), title: "Keep Open in Tab", keys: "cmd+t" },
+    Command { menu: "File", id: .Some(.OpenWindow), title: "Open in New Window", keys: "cmd+alt+o" },
+    Command { menu: "File", id: .Some(.CloseTab), title: "Close Tab", keys: "cmd+w" },
+    Command { menu: "File", id: .Some(.CloseOthers), title: "Close Other Tabs", keys: "cmd+alt+w" },
+    Command { menu: "View", id: .Some(.Palette), title: "Command Palette…", keys: "cmd+shift+p" },
+    Command { menu: "View" },
+    Command { menu: "View", id: .Some(.ToReview), title: "To review", keys: "cmd+1" },
+    Command { menu: "View", id: .Some(.Reviewed), title: "Reviewed", keys: "cmd+2" },
+    Command { menu: "View", id: .Some(.Mine), title: "Mine", keys: "cmd+3" },
+    Command { menu: "View", id: .Some(.Done), title: "Done", keys: "cmd+4" },
+    Command { menu: "View", id: .Some(.MineAll), title: "Show Mine: All" },
+    Command { menu: "View", id: .Some(.MineReady), title: "Show Mine: Ready" },
+    Command { menu: "View", id: .Some(.MineNeedsYou), title: "Show Mine: Needs You" },
+    Command { menu: "View", id: .Some(.MineWaiting), title: "Show Mine: Waiting" },
+    Command { menu: "View", id: .Some(.MineDraft), title: "Show Mine: Draft" },
+    Command { menu: "View" },
+    Command { menu: "View", id: .Some(.FirstAccount), title: "Account 1", keys: "ctrl+1", other: "alt+1" },
+    Command { menu: "View", id: .Some(.SecondAccount), title: "Account 2", keys: "ctrl+2", other: "alt+2" },
+    Command { menu: "View", id: .Some(.AllAccounts), title: "All Accounts", keys: "ctrl+0", other: "alt+0" },
+    Command { menu: "View" },
+    Command { menu: "View", id: .Some(.GoOverview), title: "Overview", keys: "cmd+alt+1" },
+    Command { menu: "View", id: .Some(.GoChanges), title: "Changes", keys: "cmd+alt+2" },
+    Command { menu: "View", id: .Some(.GoConversation), title: "Conversation", keys: "cmd+alt+3" },
+    Command { menu: "View", id: .Some(.NextFile), title: "Next File", letter: "j" },
+    Command { menu: "View", id: .Some(.PreviousFile), title: "Previous File", letter: "k" },
+    Command { menu: "View", id: .Some(.NextCommit), title: "Next Commit", letter: "bracketright" },
+    Command { menu: "View", id: .Some(.PreviousCommit), title: "Previous Commit", letter: "bracketleft" },
+    Command { menu: "View", id: .Some(.NextOpenThread), title: "Next Open Thread", letter: "n" },
+    Command { menu: "View", id: .Some(.PreviousOpenThread), title: "Previous Open Thread", letter: "p" },
+    Command { menu: "View", id: .Some(.NextThread), title: "Next Thread", letter: "shift+n" },
+    Command { menu: "View", id: .Some(.PreviousThread), title: "Previous Thread", letter: "shift+p" },
+    Command { menu: "View", id: .Some(.ToggleViewed), title: "Toggle File Viewed", letter: "v" },
+    Command { menu: "View", id: .Some(.ShowAllFiles), title: "Show All Files" },
+    Command { menu: "View", id: .Some(.Reply), title: "Reply to Thread", letter: "r" },
+    Command { menu: "View", id: .Some(.ResolveThread), title: "Resolve Thread", letter: "e" },
+    Command { menu: "View", id: .Some(.FoldThread), title: "Fold Thread" },
+    Command { menu: "View", id: .Some(.FoldThreads), title: "Fold All Threads" },
+    Command { menu: "View", id: .Some(.UnfoldThreads), title: "Unfold All Threads" },
+    Command { menu: "View", id: .Some(.Comment), title: "Write a Comment", letter: "c" },
+    Command { menu: "View", id: .Some(.NextHunk), title: "Next Hunk", letter: "l" },
+    Command { menu: "View", id: .Some(.PreviousHunk), title: "Previous Hunk", letter: "h" },
+    Command { menu: "View", id: .Some(.FoldFile), title: "Fold File" },
+    Command { menu: "View", id: .Some(.UnfoldFile), title: "Unfold File" },
+    Command { menu: "View", id: .Some(.ContextAbove), title: "Show Context Above" },
+    Command { menu: "View", id: .Some(.ContextBelow), title: "Show Context Below" },
+    Command { menu: "View", id: .Some(.ContextAll), title: "Show All Context in File" },
+    Command { menu: "View", id: .Some(.CommentHunk), title: "Comment on This Hunk’s First Changed Line" },
+    Command { menu: "View", id: .Some(.CopyFilePath), title: "Copy File Path" },
+    Command { menu: "View", id: .Some(.GoBack), title: "Go Back", keys: "cmd+bracketleft" },
+    Command { menu: "View", id: .Some(.AskHunk), title: "Ask About This Hunk" },
+    Command { menu: "View", id: .Some(.ExplainHunk), title: "Explain This Hunk" },
+    Command { menu: "View" },
+    Command { menu: "View", id: .Some(.ToggleSidebar), title: "Toggle Sidebar", keys: "cmd+ctrl+s" },
+    Command { menu: "View", id: .Some(.Ask), title: "Ask an Agent", keys: "cmd+l" },
+    Command { menu: "View", id: .Some(.NewChat), title: "New Chat", keys: "cmd+shift+l" },
+    Command { menu: "View", id: .Some(.ChooseModel), title: "Choose Model…", keys: "cmd+alt+l" },
+    Command { menu: "View", id: .Some(.Inbox), title: "Inbox", keys: "cmd+shift+i" },
+    Command { menu: "View", id: .Some(.Toasts), title: "Go to the Message" },
+    Command { menu: "View", id: .Some(.Insights), title: "Insights" },
+    Command { menu: "View", id: .Some(.Drafts), title: "Show Drafts" },
+    Command { menu: "View", id: .Some(.DiffView), title: "Cycle Diff View" },
+    Command { menu: "View", id: .Some(.Refresh), title: "Refresh", keys: "cmd+r" },
+    Command { menu: "Review", id: .Some(.NextReview), title: "Next Review", keys: "cmd+alt+bracketright" },
+    Command { menu: "Review", id: .Some(.PreviousReview), title: "Previous Review", keys: "cmd+alt+bracketleft" },
+    Command { menu: "Review", id: .Some(.NextInStack), title: "Next in Stack" },
+    Command { menu: "Review", id: .Some(.PreviousInStack), title: "Previous in Stack" },
+    Command { menu: "Review" },
+    Command { menu: "Review", id: .Some(.OpenInBrowser), title: "Open in Browser", keys: "cmd+o" },
+    Command { menu: "Review", id: .Some(.CopyLink), title: "Copy Link", keys: "cmd+shift+c" },
+    Command { menu: "Review", id: .Some(.Approve), title: "Approve", keys: "cmd+shift+a" },
+    Command { menu: "Review", id: .Some(.FinishReview), title: "Finish Review…", keys: "cmd+shift+r" },
+    Command { menu: "Review" },
+    Command { menu: "Review", id: .Some(.EditTitle), title: "Edit Title and Description" },
+    Command { menu: "Review", id: .Some(.EditReviewers), title: "Edit Reviewers…" },
+    Command { menu: "Review", id: .Some(.AskAgain), title: "Ask Reviewers Again" },
+    Command { menu: "Review", id: .Some(.UpdateBranch), title: "Update Branch" },
+    Command { menu: "Review", id: .Some(.CloseRequest), title: "Close Without Merging…" },
+    Command { menu: "Review", id: .Some(.Reopen), title: "Reopen" },
+    Command { menu: "Review" },
+    Command { menu: "Review", id: .Some(.SnoozeMorning), title: "Snooze Until Morning", keys: "cmd+shift+s" },
+    Command { menu: "Review", id: .Some(.SnoozeChange), title: "Snooze Until It Changes" },
+    Command { menu: "Review", id: .Some(.SnoozeDate), title: "Snooze Until a Date…" },
+    Command { menu: "Review", id: .Some(.Unsnooze), title: "Unsnooze" },
+    Command { menu: "Review", id: .Some(.ReviewAgain), title: "Review Again" },
+    Command { menu: "Review", id: .Some(.Mute), title: "Mute" },
+    Command { menu: "Review", id: .Some(.Unmute), title: "Unmute" },
+    Command { menu: "Review", id: .Some(.Undo), title: "Undo Snooze or Mute", letter: "mod+z" },
+    Command { menu: "Review" },
+    Command { menu: "Review", id: .Some(.MarkRead), title: "Mark All as Read" },
+    Command { menu: "Window", id: .Some(.NextTab), title: "Show Next Tab", keys: "cmd+shift+bracketright" },
+    Command { menu: "Window", id: .Some(.PreviousTab), title: "Show Previous Tab", keys: "cmd+shift+bracketleft" },
+]
+
+pub struct State {
+    pub menu: Vec<Command> = []
+    /// Picked in a menu bar outside the windows, for the loop to run.
+    pub picked: Vec<Cmd> = []
+}
+
+@derive(Copy)
+pub enum Msg {
+    Run(Cmd)
+    Letter(Cmd)
+    Escape, NextTab(bool), Page(ui.KeyIn), Pick(u64), RestartToUpdate, ReleaseNotes }
+
+pub struct Binding {
+    pub id: Cmd
+    pub menu: str
+    pub title: str
+    pub keys: str
+    pub own: str
+    pub fixed: bool
+}
+
+pub fn Binding.changed(b: Binding) -> bool { b.keys != b.own }
+
+priv fn switched_off(p: data.Prefs, id: Cmd) -> bool {
+    match id {
+        .FindNext | .FindPrevious => !(p.experimental_find || p.experimental_log_search)
+        .Insights => !p.experimental_insights
+        .SnoozeDate => !p.experimental_snooze_date
+        _ => false
+    }
+}
+
+pub fn key_in(name: str) -> Option<ui.KeyIn> {
+    if name.len() == 1 { return .Some(.Char(std.bytes.of_str(name)[0].to_u32())) }
+    if name.starts_with("f") {
+        let n = std.num.parse_u64(name[1..].clone()) ?? 0
+        if n > 0 && n <= 24 { return .Some(.F(n.to_u8())) }
+    }
+    match name {
+        "bracketleft" => .Some(.Char('['))
+        "bracketright" => .Some(.Char(']'))
+        "comma" => .Some(.Char(','))
+        "period" => .Some(.Char('.'))
+        "slash" => .Some(.Char('/'))
+        "backslash" => .Some(.Char('\\'))
+        "minus" => .Some(.Char('-'))
+        "equal" => .Some(.Char('='))
+        "semicolon" => .Some(.Char(';'))
+        "quote" => .Some(.Char('\''))
+        "backquote" => .Some(.Char('`'))
+        "tab" => .Some(.Tab)
+        "space" => .Some(.Space)
+        "enter" => .Some(.Enter)
+        "escape" => .Some(.Escape)
+        "delete" => .Some(.Delete)
+        "backspace" => .Some(.Backspace)
+        "home" => .Some(.Home)
+        "end" => .Some(.End)
+        "pageup" => .Some(.PageUp)
+        "pagedown" => .Some(.PageDown)
+        "left" => .Some(.Left)
+        "right" => .Some(.Right)
+        "up" => .Some(.Up)
+        "down" => .Some(.Down)
+        _ => .None
+    }
+}
+
+pub fn parse(keys: str, mac: bool) -> str {
+    if keys.is_empty() { return "" }
+    let parts = std.text.lower(keys).split("+")
+    let name = parts[parts.len() - 1]
+    if key_in(name).is_none() { return "" }
+    let ctrl = false
+    let alt = false
+    let shift = false
+    let command = false
+    for i in 0..(parts.len() - 1) {
+        match parts[i] {
+            "mod" => if mac { command = true } else { ctrl = true }
+            "ctrl" | "control" => ctrl = true
+            "shift" => shift = true
+            "opt" | "alt" => alt = true
+            "cmd" | "super" | "meta" => command = true
+            _ => return ""
+        }
+    }
+    let out: str = ""
+    if ctrl { out = "ctrl+" }
+    if alt { out = "${out}alt+" }
+    if shift { out = "${out}shift+" }
+    if command { out = "${out}super+" }
+    "$out$name"
+}
+
+priv fn own(c: Command, mac: bool) -> str {
+    if mac { parse(c.keys, true) }
+    else if !c.other.is_empty() { parse(c.other, false) }
+    else { parse(c.keys.replace("cmd", "mod"), false) }
+}
+
+pub fn bound(p: data.Prefs, c: Command, mac: bool) -> str {
+    if !c.letter.is_empty() { return "" }
+    if p.experimental_shortcuts && c.id is .Some(id) && p.shortcuts.get_view(id.id()) is .Some(raw) {
+        let keys = parse(raw, mac)
+        if raw.is_empty() || !keys.is_empty() { return keys }
+    }
+    own(c, mac)
+}
+
+pub fn keys_for(s: mrow.App, id: Cmd) -> str {
+    for c in COMMANDS {
+        if c.id == .Some(id) {
+            if !c.letter.is_empty() { return parse(c.letter, std.os.macos()) }
+            return bound(s.store.prefs, c, std.os.macos())
+        }
+    }
+    ""
+}
+
+pub fn on_a_mac(keys: str) -> str {
+    if keys.is_empty() { return "" }
+    for c in COMMANDS {
+        if own(c, false) == keys { return own(c, true) }
+    }
+    for pair in KEPT { if parse(pair.0, false) == keys { return parse(pair.0, true) } }
+    parse(keys.replace("ctrl", "super"), true)
+}
+
+pub fn caps(keys: str, mac: bool) -> Vec<str> {
+    if keys.is_empty() { return [] }
+    let parts: Vec<str> = []
+    for part in keys.split("+") {
+        parts.push(match part {
+            "ctrl" => if mac { "⌃" } else { "Ctrl" }
+            "alt" => if mac { "⌥" } else { "Alt" }
+            "shift" => if mac { "⇧" } else { "Shift" }
+            "super" => if mac { "⌘" } else { "Super" }
+            "bracketleft" => "["
+            "bracketright" => "]"
+            "comma" => ","
+            "period" => "."
+            "slash" => "/"
+            "semicolon" => ";"
+            "quote" => "'"
+            "backslash" => "\\"
+            "backquote" => "`"
+            "minus" => "-"
+            "equal" => "="
+            "left" => "←"
+            "right" => "→"
+            "up" => "↑"
+            "down" => "↓"
+            "space" => "Space"
+            "enter" => if mac { "↩" } else { "Enter" }
+            "tab" => if mac { "⇥" } else { "Tab" }
+            "escape" => if mac { "⎋" } else { "Esc" }
+            "backspace" => if mac { "⌫" } else { "Backspace" }
+            "delete" => if mac { "⌦" } else { "Delete" }
+            "home" => if mac { "↖" } else { "Home" }
+            "end" => if mac { "↘" } else { "End" }
+            "pageup" => if mac { "⇞" } else { "Page Up" }
+            "pagedown" => if mac { "⇟" } else { "Page Down" }
+            "insert" => "Insert"
+            _ => std.text.upper(part)
+        })
+    }
+    parts
+}
+
+pub fn written(keys: str, mac: bool) -> str {
+    std.text.join(caps(keys, mac), if mac { "" } else { "+" })
+}
+
+pub fn keys_label(s: mrow.App, id: Cmd) -> str {
+    let keys = keys_for(s, id)
+    written(if s.mac_keys && !std.os.macos() { on_a_mac(keys) } else { keys.clone() }, s.mac_keys)
+}
+
+pub fn tab_command(tab: mrow.detail.Tab) -> Cmd {
+    match tab { .Overview => .GoOverview, .Changes => .GoChanges, .Conversation => .GoConversation }
+}
+
+pub fn title(s: mrow.App, c: Command) -> str {
+    let .Some(id) = c.id else { return "" }
+    match id {
+        .GoOverview | .GoChanges | .GoConversation => "Show ${c.title}"
+        .FirstAccount | .SecondAccount => {
+            let i: u64 = if id == .FirstAccount { 0 } else { 1 }
+            let forges = s.store.forges()
+            if i < forges.len() { "Switch to ${forges[i].name()}" } else { c.title.clone() }
+        }
+        .AllAccounts => "Show All Accounts"
+        .SnoozeMorning => "Snooze Until ${data.snooze.morning_word(s.wall, s.store.zone)}"
+        .ToReview | .Reviewed | .Mine | .Done | .Inbox | .Insights => "Show ${c.title}"
+        .Filter => "Filter the List"
+        .Find => if mrow.detail.find.offered_when_chosen(s) { "Find in Review" } else { "Find in the List" }
+        .Undo => mrow.toasts.undo_title(s) ?? c.title.clone()
+        .ResolveThread if mrow.detail.picked_is_resolved(s) == .Some(true) => "Unresolve Thread"
+        .CloseTab if s.windows.turn.is_some() => "Close Window"
+        _ => c.title.clone()
+    }
+}
+
+pub fn not_now(s: mrow.App, id: Cmd) -> Option<str> {
+    let store: view data.Store = s.store
+    if switched_off(store.prefs, id) {
+        return .Some(match id {
+            .Insights => "Turn on Insights in Settings → Experimental."
+            .SnoozeDate => mrow.snooze_date.TURN_ON
+            _ => "Turn on Find in a review in Settings → Experimental."
+        })
+    }
+    match id {
+        .NextHunk | .PreviousHunk | .FoldFile | .UnfoldFile | .ContextAbove | .ContextBelow |
+        .ContextAll | .CommentHunk | .CopyFilePath => return mrow.detail.hunks.unavailable(s, id)
+        .GoBack => return mrow.detail.history.unavailable(s)
+        .FindNext | .FindPrevious => return if s.find.is_none() { .Some("Open Find in a review first.") } else { .None }
+        .MineAll | .MineReady | .MineNeedsYou | .MineWaiting | .MineDraft =>
+            return if store.mode != .Mine { .Some("Show Mine first.") } else { .None }
+        .FirstAccount | .SecondAccount | .AllAccounts => {
+            let fs = store.forges()
+            let i: u64 = if id == .FirstAccount { 0 } else { 1 }
+            if i >= fs.len() { return .Some("Add a second account in Settings first.") }
+            if id == .AllAccounts {
+                if store.combined() { return .Some("You’re on All accounts already.") }
+            } else if fs[i] == store.forge && !store.combined() { return .Some("You’re on ${fs[i].name()} already.") }
+            return .None
+        }
+        .NextReview | .PreviousReview => return if store.visible_items(s.wall).is_empty() { .Some("The list is empty.") } else { .None }
+        .NextInStack | .PreviousInStack => {
+            if mrow.stack.adjacent(s, id == .NextInStack).is_none() {
+                return .Some("There’s no request in that direction in this stack.")
+            }
+            return .None
+        }
+        .Filter | .Find => return if mrow.first_run.showing(s) { .Some("Connect a forge first: there’s no list to filter yet.") } else { .None }
+        .Toasts => return if s.toasts.is_empty() { .Some("No message is showing.") } else { .None }
+        .Undo => return if mrow.toasts.undo_title(s).is_none() { .Some("There’s nothing to undo.") } else { .None }
+        .NextTab | .PreviousTab => {
+            let preview = store.selected() is .Some(m) && !store.tabs.contains(m.id)
+            if store.tabs.len() > 1 || (preview && !store.tabs.is_empty()) { return .None }
+            return .Some("There’s no other tab to show.")
+        }
+        .Keep | .OpenWindow | .CloseTab | .CloseOthers | .OpenInBrowser | .CopyLink | .Ask | .NewChat | .ChooseModel |
+        .GoOverview | .GoChanges | .GoConversation | .NextFile | .PreviousFile | .NextCommit | .PreviousCommit |
+        .Approve | .FinishReview | .EditTitle | .EditReviewers | .UpdateBranch | .CloseRequest | .AskAgain | .Reopen |
+        .NextOpenThread | .PreviousOpenThread | .NextThread | .PreviousThread | .ToggleViewed | .Reply |
+        .ResolveThread | .AskHunk | .ExplainHunk | .FoldThread | .FoldThreads | .UnfoldThreads | .Comment |
+        .SnoozeMorning | .SnoozeChange | .SnoozeDate | .Unsnooze | .ReviewAgain | .Mute | .Unmute => {}
+        _ => return .None
+    }
+    let .Some(item) = store.selected() else { return .Some("Open a ${store.noun()} first.") }
+    let noun = item.forge.noun()
+    let mine = store.is_mine(item)
+    let held = store.hold_of(item.id)
+    let muted = held is .Some(h) && h.hold.muted()
+    let busy = store.busy.is_some()
+    let changes = s.tab(item.id) == .Changes
+    let others = store.tabs.any({ t => t != item.id })
+    match id {
+        .Keep if store.tabs.contains(item.id) => .Some("It’s open in a tab already.")
+        .OpenWindow if !store.prefs.experimental_windows => .Some(mrow.windows.TURN_ON)
+        .OpenWindow if s.windows.turn.is_some() => .Some("It’s in its own window already.")
+        .CloseOthers if !others => .Some("No other tabs are open.")
+        .Approve if store.pending_count(item) > 0 => .None
+        .Approve | .FinishReview if !item.is_open() => .Some("This $noun isn’t open.")
+        .Approve if mine => .Some("You can’t approve your own $noun.")
+        .Approve if busy => .Some("Wait for the last change to land.")
+        .Approve => store.approval_waits(item)
+        .FinishReview if !mrow.detail.offers_review(s, item) => .Some("Leave a comment to send with the review first.")
+        .EditTitle | .EditReviewers | .UpdateBranch | .CloseRequest | .AskAgain | .Reopen if !mine =>
+            .Some("That works on your own ${noun}s only.")
+        .EditTitle | .EditReviewers | .UpdateBranch | .CloseRequest | .AskAgain if !item.is_open() => .Some("This $noun isn’t open.")
+        .AskAgain if mrow.manage.waiting_on(item).is_empty() => .Some("Nobody is waiting to review it.")
+        .Reopen if item.state != "closed" => .Some("This $noun isn’t closed.")
+        .UpdateBranch | .CloseRequest | .AskAgain | .Reopen if busy => .Some("Wait for the last change to land.")
+        .ToggleViewed | .PreviousFile | .FoldThread | .FoldThreads | .UnfoldThreads if !changes => .Some("Open the Changes tab first.")
+        .NextCommit | .PreviousCommit if !store.prefs.commits_mode => .Some("Switch the Changes tab to Commits first.")
+        .NextCommit | .PreviousCommit if !changes => .Some("Open the Changes tab first.")
+        .ResolveThread => mrow.detail.cannot_resolve(s)
+        .AskHunk | .ExplainHunk => mrow.detail.guide.cannot_ask_hunk(s)
+        .ReviewAgain if !store.waits(item) => .Some("It isn’t waiting on its author.")
+        .Unsnooze if held.is_none() || muted => .Some("It isn’t snoozed.")
+        .Unmute if !muted => .Some("It isn’t muted.")
+        .SnoozeMorning | .SnoozeChange | .SnoozeDate | .Mute if muted => .Some("It’s muted. Unmute it first.")
+        .SnoozeMorning | .SnoozeChange | .SnoozeDate | .Mute if !store.can_snooze(item) =>
+            .Some("Only reviews waiting on you and your own open ${noun}s can be snoozed.")
+        _ => .None
+    }
+}
+
+pub fn bindings(s: mrow.App) -> Vec<Binding> {
+    let out: Vec<Binding> = []
+    for c in COMMANDS {
+        let .Some(id) = c.id else { continue }
+        let fixed = !c.letter.is_empty()
+        let name = match id {
+            .SnoozeMorning | .ResolveThread => c.title.clone()
+            .Find if s.store.prefs.experimental_find => "Find in Review"
+            _ => title(s, c)
+        }
+        let keys = keys_for(s, id)
+        out.push(Binding { id, menu: c.menu.clone(), fixed,
+            title: if name.ends_with("…") { name[0..(name.len() - 3)].clone() } else { name.clone() },
+            own: if fixed { keys.clone() } else { own(c, std.os.macos()) }, keys: move keys })
+    }
+    out
+}
+
+pub struct Listed { pub id: Cmd, pub title: str, pub keys: str, pub label: str }
+
+pub fn listed(s: mrow.App) -> Vec<Listed> {
+    let out: Vec<Listed> = []
+    for c in COMMANDS {
+        if c.id is .Some(id) && id != .Palette && not_now(s, id).is_none() {
+            out.push(Listed { id, title: title(s, c), keys: keys_for(s, id), label: keys_label(s, id) })
+        }
+    }
+    out
+}
+
+pub fn unavailable(s: mrow.App) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for c in COMMANDS {
+        if c.id is .Some(id) && id != .Palette && not_now(s, id) is .Some(why) { out.push((title(s, c), move why)) }
+    }
+    out
+}
+
+priv const KEPT: [(str, str); 9] = [
+    ("mod+c", "Copy"), ("mod+x", "Cut"), ("mod+v", "Paste"), ("mod+a", "Select All"), ("mod+z", "Undo"),
+    ("mod+shift+z", "Redo"), ("mod+q", "Quit"), ("ctrl+tab", "Show Next Tab"), ("ctrl+shift+tab", "Show Previous Tab")
+]
+priv const MAC: [(str, str); 4] = [
+    ("cmd+h", "Hide Mrow"), ("cmd+alt+h", "Hide Others"), ("cmd+m", "Minimize"), ("cmd+ctrl+f", "Enter Full Screen")
+]
+
+pub fn holder(s: mrow.App, id: Cmd, keys: str) -> Option<str> {
+    for pair in KEPT { if parse(pair.0, std.os.macos()) == keys { return .Some(pair.1.clone()) } }
+    if std.os.macos() {
+        for pair in MAC { if parse(pair.0, true) == keys { return .Some(pair.1.clone()) } }
+    }
+    for b in bindings(s) { if b.id != id && b.keys == keys { return .Some(b.title.clone()) } }
+    .None
+}
+
+@derive(Copy, Eq)
+pub enum ShortcutError { UnknownId, Conflict, Invalid }
+
+pub fn rebind(mut s: mrow.App, id: Cmd, keys: str) -> Result<(), ShortcutError> {
+    let .Some(i) = COMMANDS.find_index({ c => c.id == .Some(id) && c.letter.is_empty() }) else { return .Err(.UnknownId) }
+    let parsed = parse(keys, std.os.macos())
+    if !keys.is_empty() && parsed.is_empty() { return .Err(.Invalid) }
+    if !parsed.is_empty() && holder(s, id, parsed).is_some() { return .Err(.Conflict) }
+    if parsed == own(COMMANDS[i], std.os.macos()) { let _ = s.store.prefs.shortcuts.remove(id.id()) }
+    else { s.store.prefs.shortcuts.insert(id.id(), move parsed) }
+    s.actions.menu = menu_items(s.store.prefs, std.os.macos())
+    s.store.settings_changed()
+    .Ok(())
+}
+
+pub fn reset_shortcuts(mut s: mrow.App) {
+    s.store.prefs.shortcuts.clear()
+    s.actions.menu = menu_items(s.store.prefs, std.os.macos())
+    s.store.settings_changed()
+}
+
+pub fn menu_keys(p: data.Prefs, c: Command, mac: bool) -> str {
+    if mac { return bound(p, c, true) }
+    if p.experimental_shortcuts && c.id is .Some(id) && p.shortcuts.contains(id.id()) { return "" }
+    parse(c.keys, false)
+}
+
+pub fn menu_items(p: data.Prefs, mac: bool) -> Vec<Command> {
+    let out: Vec<Command> = []
+    for c in COMMANDS {
+        if c.id is .Some(id) && switched_off(p, id) { continue }
+        let keys = menu_keys(p, c, mac)
+        if keys.is_empty() && c.id is .Some(.NextInStack | .PreviousInStack) { continue }
+        out.push(Command { keys: move keys, ..c.clone() })
+    }
+    out
+}
+
+pub fn chord(key: str) -> Option<(ui.KeyIn, ui.Mods)> {
+    if key.is_empty() { return .None }
+    let parts = key.split("+")
+    let .Some(k) = key_in(parts[parts.len() - 1]) else { return .None }
+    let mods = ui.Mods { cmd: parts.contains(if std.os.macos() { "super" } else { "ctrl" }),
+        ctrl: parts.contains(if std.os.macos() { "ctrl" } else { "super" }), opt: parts.contains("alt"), shift: parts.contains("shift") }
+    .Some((k, mods))
+}
+
+pub fn bind(mut v: ui.View<mrow.Msg>, key: str, window: u64, m: Msg) {
+    if chord(key) is .Some((k, mods)) {
+        v.key(k, mods, .Actions(window, m))
+        // Without Ctrl a letter arrives as it's typed: a capital with Shift or Caps Lock.
+        if k is .Char { ch } && ch >= 97u32 && ch <= 122u32 && !mods.cmd && !mods.ctrl {
+            v.key(.Char { ch: ch - 32u32 }, mods, .Actions(window, m))
+        }
+    }
+}
+
+pub fn view(s: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) {
+    let w = layout.window
+    if s.popup.is_some() { mrow.menus.view(s, layout, mut v); return }
+    v.key(.Escape, ui.Mods {}, .Actions(w, .Escape))
+    if s.spelling.menu.open || (s.settings_open && s.settings_ui.menu.is_some()) { return }
+    let over = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("commands", ui.Box { w: .Fill, h: .Fill, style: over }) { mut v => keys(s, w, mut v) }
+}
+
+priv fn keys(s: mrow.App, w: u64, mut v: ui.View<mrow.Msg>) {
+    let blocked = s.whats_new.is_some() || s.snooze_date.open.is_some()
+    if !blocked {
+        bind(mut v, "ctrl+tab", w, .NextTab(true))
+        bind(mut v, "ctrl+shift+tab", w, .NextTab(false))
+    }
+    if s.snooze_date.open.is_none() { mrow.paging.keys(w, mut v) }
+    for c in COMMANDS {
+        let .Some(id) = c.id else { continue }
+        if switched_off(s.store.prefs, id) { continue }
+        if id == .Undo { continue }
+        if !blocked && !c.letter.is_empty() {
+            if !s.settings_open && !s.inbox_open && s.insights.is_none() && !s.palette.open {
+                bind(mut v, c.letter, w, .Letter(id))
+            }
+        } else if !blocked { bind(mut v, bound(s.store.prefs, c, std.os.macos()), w, .Run(id)) }
+    }
+}
+
+priv fn escape(mut s: mrow.App, mut fx: mrow.Fx) {
+    if mrow.tabs.let_go(mut s) || mrow.panes.let_go(mut s) { return }
+    if s.popup.is_some() { s.popup = .None }
+    else if s.snooze_date.open.is_some() { s.snooze_date.open = .None }
+    else if s.whats_new.is_some() { s.whats_new = .None }
+    else if s.lightbox.shown.is_some() { s.lightbox.shown = .None }
+    else if s.palette.open { mrow.palette.on(mut s, .Close, mut fx) }
+    else if s.settings_open { mrow.settings.on(mut s, .Close, mut fx) }
+    else if s.insights.is_some() { s.insights = .None }
+    else if s.inbox_open { s.inbox_open = false }
+    else if s.reviewer_picker.is_some() { s.reviewer_picker = .None }
+    else if s.review_panel.is_some() { s.review_panel = .None }
+    else if s.confirm_delete.is_some() { mrow.detail.threads.cancel_delete(mut s, fx.window) }
+    else if s.confirm.is_some() { s.confirm = .None }
+    else if mrow.detail.kit_diff.escape(mut s) {}
+    else if s.find.is_some() { mrow.detail.find.close(mut s, mut fx) }
+    else if s.focused == mrow.ask.composer_id() { fx.push(.Focus(ui.Id.none())) }
+}
+
+pub fn on(mut s: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    match m {
+        .Escape => escape(mut s, mut fx)
+        .Pick(i) => mrow.menus.on(mut s, .Pick(i), mut fx)
+        .Page(key) => s.paging.push((fx.window, key))
+        .NextTab(next) => dispatch(mut s, if next { .NextTab } else { .PreviousTab }, mut fx)
+        .Run(id) => dispatch(mut s, id, mut fx)
+        .Letter(id) => {
+            let changes = s.store.selected_id is .Some(open) && s.tab(open) == .Changes
+            let quiet = match id {
+                .NextCommit | .PreviousCommit => !s.store.prefs.commits_mode || !changes
+                .ToggleViewed | .PreviousFile => !changes
+                _ => false
+            }
+            if !quiet { dispatch(mut s, id, mut fx) }
+        }
+        .RestartToUpdate => if !s.offline && s.updater.ready() is .Some(ready) { fx.push(.Install(move ready)) }
+        .ReleaseNotes => {
+            let link = if s.updater.ready() is .Some(r) { r.notes_url.clone() } else { "${data.update.RELEASES}/tag/v${data.update.VERSION}" }
+            fx.push(.Link(move link))
+        }
+    }
+}
+
+pub fn show_settings(mut s: mrow.App, mut fx: mrow.Fx) {
+    s.settings = mrow.SettingsDraft.load(s.store.prefs)
+    if !s.settings_open { s.settings_ui.back = s.focused }
+    s.settings_open = true
+}
+
+pub fn copy(mut s: mrow.App, mut fx: mrow.Fx, move value: str) {
+    fx.push(.Copy(fx.window, move value))
+    s.store.show("Copied")
+}
+
+pub fn review(mut s: mrow.App, mut fx: mrow.Fx) {
+    if s.review_panel.is_some() { s.review_panel = .None; return }
+    let .Some(item) = s.store.selected() else { return }
+    if !mrow.detail.offers_review(s, item) { return }
+    s.review_panel = .Some(item.id.clone())
+    mrow.detail.focus_draft(mut s, fx, .Summary(item.id.clone()))
+}
+
+pub fn approve(mut s: mrow.App, mut fx: mrow.Fx) {
+    let .Some(item) = s.store.selected() else { return }
+    if s.store.pending_count(item) > 0 {
+        if s.review_panel.is_none() { review(mut s, mut fx) }
+        else if item.is_open() && !s.store.is_mine(item) { mrow.landing.tagged(mut s, fx.window, "verdict-APPROVE", .Off) }
+    } else if item.is_open() && s.store.is_mine(item) {
+        // Rust sends this one, though its palette says the same words: nothing goes to a forge here
+        // that the app says can't.
+        s.store.show("You can’t approve your own ${item.forge.noun()}.")
+    } else if item.is_open() && s.store.busy.is_none() {
+        let request = item.to_owned()
+        s.store.approve(request)
+    }
+}
+
+pub fn dispatch(mut s: mrow.App, cmd: Cmd, mut fx: mrow.Fx) { let _ = run(mut s, cmd, mut fx) }
+
+fn run(mut s: mrow.App, cmd: Cmd, mut fx: mrow.Fx) -> bool {
+    if cmd == .Insights && !s.store.prefs.experimental_insights { mrow.insights.show(mut s,mut fx); return true }
+    if cmd == .SnoozeDate && !s.store.prefs.experimental_snooze_date { s.store.show(mrow.snooze_date.TURN_ON.clone()); return true }
+    if switched_off(s.store.prefs, cmd) { return true }
+    let _ = mrow.hover.dismiss(mut s)
+    if mrow.windows.route(mut s, cmd, mut fx) { return true }
+    let selected = s.store.selected_id.clone()
+    match cmd {
+        .Settings => show_settings(mut s, mut fx)
+        .WhatsNew => mrow.whats_new.show(mut s)
+        .CheckUpdates => {
+            let asked = s.updater.check_now()
+            if asked.start { s.store.jobs.push(.FindUpdate) }
+            if asked.say is .Some(text) { s.store.show(move text) }
+        }
+        .Find if s.store.prefs.experimental_find && s.focused_log is .Some((key,_,_)) && s.log_finds.contains(key) => {
+            if s.focused_log is .Some((k,field,_)) { mrow.pipeline.on(mut s, .Refocus(k.clone(),field), mut fx) }
+        }
+        .Find if mrow.detail.find.offered(s) => mrow.detail.find.open(mut s, mut fx)
+        .Filter | .Find => {
+            if mrow.first_run.showing(s) { return true }
+            if !s.sidebar_visible { s.set_sidebar_visible(true) }
+            mrow.settings.close(mut s)
+            mrow.landing.over(mut s, mrow.MAIN, mrow.sidebar.filter_id(), .On)
+        }
+        .FindNext | .FindPrevious => {
+            let forward = cmd == .FindNext
+            if s.focused_log is .Some((key,_,width)) && s.log_finds.contains(key) {
+                mrow.pipeline.on(mut s, .Step(key.clone(),forward,width), mut fx)
+            } else if s.store.prefs.experimental_find { mrow.detail.find.step(mut s, forward) }
+        }
+        .ToggleSidebar => {
+            s.set_sidebar_visible(!s.sidebar_visible)
+            if !s.sidebar_visible { s.inbox_open = false }
+        }
+        .Palette => mrow.palette.toggle(mut s, mut fx)
+        .Inbox => mrow.inbox.toggle(mut s, mut fx)
+        .Insights => mrow.insights.show(mut s, mut fx)
+        .Toasts => mrow.toasts.focus(s, mut fx)
+        .Undo => mrow.toasts.undo(mut s)
+        .Refresh => if !s.offline { s.store.refresh() }
+        .MarkRead => s.store.mark_all_seen(s.wall)
+        .ToReview => s.store.set_mode(.ToReview, s.wall)
+        .Reviewed => s.store.set_mode(.Reviewed, s.wall)
+        .Mine => s.store.set_mode(.Mine, s.wall)
+        .Done => s.store.set_mode(.Done, s.wall)
+        .MineAll => s.store.mine_filter = .None
+        .MineReady => s.store.mine_filter = .Some(.Ready)
+        .MineNeedsYou => s.store.mine_filter = .Some(.NeedsYou)
+        .MineWaiting => s.store.mine_filter = .Some(.Waiting)
+        .MineDraft => s.store.mine_filter = .Some(.Draft)
+        .FirstAccount | .SecondAccount => {
+            let fs = s.store.forges()
+            let i: u64 = if cmd == .FirstAccount { 0 } else { 1 }
+            if i < fs.len() { s.store.switch_forge(fs[i], s.wall) }
+        }
+        .AllAccounts => s.store.set_all_accounts(true, s.wall)
+        .Drafts => { s.store.prefs.show_drafts = !s.store.prefs.show_drafts; s.store.settings_changed() }
+        .DiffView => { s.store.prefs.diff_mode = s.store.prefs.diff_mode.next(); s.store.settings_changed() }
+        .NextReview | .PreviousReview => {
+            s.store.select_offset(if cmd == .NextReview { 1 } else { -1 }, s.wall)
+            mrow.sidebar.reveal_selected(mut s)
+        }
+        .NextInStack | .PreviousInStack => mrow.stack.step(mut s, cmd == .NextInStack, mut fx)
+        .NextTab | .PreviousTab => s.store.select_tab(if cmd == .NextTab { 1 } else { -1 }, s.wall)
+        .CloseTab => {
+            if s.settings_open { mrow.settings.close(mut s) }
+            else if selected is .Some(id) { s.store.close_tab(id, s.wall) }
+            else { fx.push(.Close(fx.window)) }
+        }
+        .Keep => if selected is .Some(id) { s.store.open_tab(id, true, s.wall) }
+        .CloseOthers => if selected is .Some(id) { s.store.close_other_tabs(id, s.wall) }
+        .OpenWindow => if selected is .Some(id) { mrow.windows.open(mut s, id, mut fx) }
+        .OpenInBrowser => if s.store.selected() is .Some(item) { fx.push(.Link(item.web_url.clone())) }
+        .CopyLink => if s.store.selected() is .Some(item) { fx.push(.Copy(fx.window, item.web_url.clone())); s.store.show("Copied link") }
+        .Approve => approve(mut s, mut fx)
+        .FinishReview => review(mut s, mut fx)
+        .EditTitle | .EditReviewers | .AskAgain | .UpdateBranch | .CloseRequest | .Reopen => return mrow.manage.command(mut s, cmd, mut fx)
+        .Ask | .NewChat | .ChooseModel => if selected is .Some(id) { return mrow.ask.command(mut s, id, cmd, mut fx) }
+        .ReviewAgain => if s.store.selected() is .Some(item) && s.store.waits(item) {
+            let id = item.id.clone()
+            s.store.review_again(id, s.wall)
+        } else { s.store.show("It isn’t waiting on its author.") }
+        .SnoozeMorning | .SnoozeChange | .SnoozeDate | .Mute | .Unmute | .Unsnooze => {
+            let .Some(id) = selected else { return true }
+            if not_now(s, cmd) is .Some(reason) { s.store.show(move reason) } else { return mrow.menus.run_snooze(mut s, id, cmd, .Command) }
+        }
+        .GoOverview | .GoChanges | .GoConversation | .NextFile | .PreviousFile | .NextCommit | .PreviousCommit |
+        .NextOpenThread | .PreviousOpenThread | .NextThread | .PreviousThread | .ToggleViewed | .ShowAllFiles | .Reply |
+        .ResolveThread | .FoldThread | .FoldThreads | .UnfoldThreads | .Comment | .GoBack | .NextHunk | .PreviousHunk |
+        .FoldFile | .UnfoldFile | .ContextAbove | .ContextBelow | .ContextAll | .CommentHunk | .CopyFilePath | .AskHunk |
+        .ExplainHunk => return mrow.detail.command(mut s, cmd, mut fx)
+    }
+    true
+}

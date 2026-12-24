@@ -1,0 +1,380 @@
+namespace mrow.whats_new
+
+priv fn draw(s: mrow.App, mut v: ui.View<mrow.Msg>) {
+    mrow.frame.view(s,mrow.layout.frame(s,mrow.MAIN,v.width()),mut v)
+}
+
+priv fn step(mut w: ui.Scene<mrow.Msg>, s: mrow.App) {
+    w.invalidate()
+    let _ = w.step_with(s,mut ui.FakeShell {},ui.OutlineText {},draw)
+}
+
+priv fn sheet() -> ui.Id { ui.key("root").child("whats-new").child("mid").child("sheet") }
+priv fn content() -> ui.Id { sheet().child("body").child("content") }
+
+priv fn route(mut s: mrow.App, move msg: mrow.Msg, move cmds: ui.Cmds<mrow.Msg>) -> ui.Cmds<mrow.Msg> {
+    let fx = mrow.Fx {}
+    mrow.on(mut s,move msg,mut fx)
+    for e in move fx.effects { s.pending.push(move e) }
+    move cmds
+}
+
+test "the stage holds under the pointer and chapter picks and arrows work while held" {
+    let s = mrow.App.new(data.Prefs {},time.TimeZone.utc(),"",true)
+    mrow.scenes.apply(mut s,mrow.scenes.setup("whats-new",data.Date.from_seconds(1772539200))?)
+    let w = ui.Scene.open<mrow.Msg>(512,1240.0,820.0)
+    defer w.close()
+    w.prefer(.Instant)
+    step(mut w,s)
+    let key = continue_id()
+    w.input_with(mut s,.Focus { id: key },draw,route)
+    step(mut w,s)
+    assert w.focused() == key
+    let demo = content().child("demo")
+    let stage = w.rect_of(demo.child("whats-new-stage")).get()?
+    w.input_with(mut s,.Move { x: stage.x+20.0,y: stage.y+20.0 },draw,route)
+    step(mut w,s)
+    assert s.whats_new is .Some(t) && t.hovered && t.held.is_some()
+    let pill = demo.child("controls").child("whats-new-chapters").child("chapter-2")
+    let r = w.rect_of(pill).get()?
+    let x = r.x+12.0
+    let y = r.y+10.0
+    w.input_with(mut s,.Move { x,y },draw,route)
+    w.input_with(mut s,.Down { x,y },draw,route)
+    w.input_with(mut s,.Up { x,y },draw,route)
+    step(mut w,s)
+    assert s.whats_new is .Some(t) && t.chapter == 2
+    assert s.whats_new is .Some(t) && t.held.is_some()
+    w.input_with(mut s,.Key { key: .Right },draw,route)
+    step(mut w,s)
+    assert s.whats_new is .Some(t) && t.chapter == 3
+    w.input_with(mut s,.Move { x: 1.0,y: 1.0 },draw,route)
+    step(mut w,s)
+    assert s.whats_new is .Some(t) && !t.hovered && t.held.is_none()
+    w.input_with(mut s,.Key { key: .Escape },draw,route)
+    assert s.whats_new.is_none()
+}
+
+priv fn name(w: ui.Scene<mrow.Msg>, id: ui.Id) -> str {
+    let tree = w.a11y.curr
+    let .Some(i) = tree.find(id) else { return "" }
+    let n = tree.nodes[i]
+    let from = n.label_at.to_u64()
+    std.text.from_utf8_lossy(tree.bytes[from..from+n.label_len.to_u64()])
+}
+
+test "each entry is drawn with a card for every feature" {
+    for r in data.releases.all()? {
+        for dark in [false,true] {
+            let s = mrow.App.new(data.Prefs {},time.TimeZone.utc(),"",true)
+            mrow.scenes.apply(mut s,mrow.scenes.setup("to-review",data.Date.from_seconds(1772539200))?)
+            s.dark = dark
+            s.whats_new = .Some(start(r,0.0,false))
+            let w = ui.Scene.open<mrow.Msg>(512,1240.0,820.0)
+            defer w.close()
+            w.prefer(.Instant)
+            step(mut w,s)
+            let across = if r.features.len() == 4 { 2u64 } else { 3u64 }
+            for i in 0..r.features.len() {
+                let card = content().child("cards").child("row-${i/across}").child("feature-$i")
+                assert name(w,card.child("copy").child("title")) == mrow.components.keys(r.features[i].title,s.mac_keys)
+                assert w.rect_of(card.child("picture")).get()?.h == 72.0
+            }
+            let button = sheet().child("footer").child("buttons").child("whats-new-continue")
+            assert w.a11y.speak(button).contains("Continue, button")
+        }
+    }
+}
+
+test "each demo is drawn at every beat" {
+    for r in data.releases.all()? {
+        let .Some(h) = r.hero else { continue }
+        let s = mrow.App.new(data.Prefs {},time.TimeZone.utc(),"",true)
+        mrow.scenes.apply(mut s,mrow.scenes.setup("to-review",data.Date.from_seconds(1772539200))?)
+        s.dark = true
+        s.whats_new = .Some(start(r,0.0,false))
+        let w = ui.Scene.open<mrow.Msg>(512,1240.0,820.0)
+        defer w.close()
+        w.prefer(.Instant)
+        step(mut w,s)
+        let clock = 1.0f64/60.0
+        let from = -mrow.whats_new.demo.chapter(h.demo,0).beats[mrow.whats_new.demo.entry(h.demo)]
+        let chapters = h.demo.chapters()
+        for i in 0..chapters.len() {
+            let ch = mrow.whats_new.demo.chapter(h.demo,i)
+            for j in 0..ch.beats.len() {
+                let at = from+ch.beats[j]+0.05
+                if at<clock { continue }
+                clock = at
+                s.now = (at*1.0e9).to_u64()
+                let _ = poll(mut s)
+                step(mut w,s)
+                assert s.whats_new is .Some(t) && t.chapter == i && t.beat == j
+                let stage = content().child("demo").child("whats-new-stage")
+                assert name(w,stage) == "${h.title}: ${chapters[i].caption}"
+                let chapter = content().child("demo").child("controls").child("whats-new-chapters").child("chapter-$i")
+                let sem = w.a11y.curr
+                assert (sem.nodes[sem.find(chapter).get()?].flags & ui.SELECTED) != 0
+                let ids = Set.new<ui.Id>()
+                for id in w.slab.v.decl.id {
+                    assert !ids.contains(id)
+                    ids.insert(id)
+                }
+            }
+            from += ch.length
+        }
+    }
+}
+
+priv fn frame_at(mut w: ui.Scene<mrow.Msg>, mut s: mrow.App, frame: u64) {
+    s.now = frame * 1_000_000_000 / 60
+    w.now_ns = s.now
+    let _ = poll(mut s)
+    step(mut w,s)
+}
+
+priv fn alpha(w: ui.Scene<mrow.Msg>, id: ui.Id) -> f32 {
+    let .Some(i) = w.slab.shown.find(id) else { return -1.0 }
+    w.slab.shown.alpha[i]
+}
+
+test "the demo fades one layout into the next as its height follows and grows the next commit key" {
+    let s = mrow.App.new(data.Prefs {},time.TimeZone.utc(),"",true)
+    select_version(mut s,"0.4.0")
+    let w = ui.Scene.open<mrow.Msg>(512,1240.0,820.0)
+    defer w.close()
+    w.presence_step(16_666_667)
+    let picture = content().child("demo").child("whats-new-stage").child("picture")
+    let review = picture.child("review")
+    let file = review.child("files")
+    let lines = file.child("lines")
+    frame_at(mut w,mut s,203)
+    let held = w.rect_of(lines).get()?.h
+    frame_at(mut w,mut s,204)
+    frame_at(mut w,mut s,207)
+    let height = w.rect_of(lines).get()?.h
+    assert (alpha(w,lines.child("mode-1")) - 0.499).abs() < 0.002
+    assert (alpha(w,lines.child("mode-0")) - 0.079).abs() < 0.002
+    frame_at(mut w,mut s,260)
+    let rest = w.rect_of(lines).get()?.h
+    assert rest < held && ((height - rest) / (held - rest) - 0.501).abs() < 0.002
+    assert w.rect_of(lines.child("mode-0")).is_none()
+    frame_at(mut w,mut s,617)
+    frame_at(mut w,mut s,618)
+    let commits = review.child("commits")
+    assert (alpha(w,commits) - 0.048).abs() < 0.002
+    assert (alpha(w,file) - 0.903).abs() < 0.002
+    frame_at(mut w,mut s,728)
+    let second = commits.child("commit-1")
+    let before = w.rect_of(second).get()?
+    frame_at(mut w,mut s,729)
+    frame_at(mut w,mut s,732)
+    let after = w.rect_of(second).get()?
+    assert after.h > before.h && (after.y + after.h - before.y - before.h).abs() < 0.01
+    assert (alpha(w,second.child("diff")) - 0.407).abs() < 0.002
+    let cap = picture.child("keycap-3")
+    let box = w.rect_of(picture).get()?
+    let r = w.rect_of(cap).get()?
+    assert (r.w / box.w - 0.9848).abs() < 0.0001
+    assert (r.x+r.w*0.5 - box.x-box.w*0.5).abs() < 0.01
+    assert (alpha(w,cap) - 0.619).abs() < 0.002
+    frame_at(mut w,mut s,813)
+    assert w.rect_of(cap).is_none() && (alpha(w,cap) - 0.845).abs() < 0.002
+}
+
+test "a return visit lands its keys and arrow picks at once but fades between chapters" {
+    let s = mrow.App.new(data.Prefs {},time.TimeZone.utc(),"",true)
+    select_version(mut s,"0.7.0")
+    let w = ui.Scene.open<mrow.Msg>(512,1240.0,820.0)
+    defer w.close()
+    w.presence_step(16_666_667)
+    let picture = content().child("demo").child("whats-new-stage").child("picture")
+    frame_at(mut w,mut s,131)
+    frame_at(mut w,mut s,132)
+    assert alpha(w,picture.child("keycap-1")) == 1.0
+    assert w.rect_of(picture.child("keycap-1")).get()? == w.rect_of(picture).get()?
+    frame_at(mut w,mut s,287)
+    assert alpha(w,picture.child("keycap-2")) == 1.0 && alpha(w,picture.child("keycap-1")) < 0.0
+    frame_at(mut w,mut s,288)
+    assert (alpha(w,picture.child("pose-1")) - 0.048).abs() < 0.002
+    assert (alpha(w,picture.child("keycap-2")) - 0.845).abs() < 0.002
+    frame_at(mut w,mut s,291)
+    w.input_with(mut s,.Key { key: .Right },draw,route)
+    step(mut w,s)
+    assert alpha(w,picture.child("pose-2")) == 1.0 && alpha(w,picture.child("pose-1")) < 0.0
+    assert (alpha(w,picture.child("pose-0")) - 0.381).abs() < 0.002
+}
+
+test "the demo plays through its chapters and loops" {
+    for r in data.releases.all()? {
+        let .Some(h) = r.hero else { continue }
+        let t = start(r,10.0,false)
+        assert t.chapter == 0
+        let clock = 10.0f64
+        let seen: Vec<u64> = [0]
+        for _i in 0..200u64 {
+            let (_,wake) = t.tick(clock)
+            clock = wake.get()?
+            if seen[seen.len()-1] != t.chapter { seen.push(t.chapter) }
+        }
+        let n = h.demo.chapters().len()
+        for i in 0..n+1 { assert seen[i] == i%n }
+    }
+}
+
+test "a pause holds the chapter and its progress" {
+    for r in data.releases.all()? {
+        if r.hero.is_none() { continue }
+        let t = start(r,10.0,false)
+        let _ = t.tick(11.0)
+        let before = t.progress(11.0)
+        t.hovered = true
+        t.repause(11.0)
+        let (changed,wake) = t.tick(30.0)
+        assert !changed && wake.is_none() && t.chapter == 0
+        assert t.progress(30.0) == before
+        t.hovered = false
+        t.repause(30.0)
+        let _ = t.tick(30.0)
+        assert t.progress(30.0) == before
+    }
+}
+
+test "arrows wrap around the chapters" {
+    for r in data.releases.all()? {
+        let .Some(h) = r.hero else { continue }
+        let t = start(r,10.0,false)
+        t.step(false,12.0)
+        assert t.chapter == h.demo.chapters().len()-1
+        t.step(true,12.0)
+        assert t.chapter == 0
+    }
+}
+
+test "leaving the window pauses playback until both focus and the pointer allow it" {
+    let s = mrow.App.new(data.Prefs {},time.TimeZone.utc(),"",true)
+    select_version(mut s,"0.7.0")
+    s.now = 1_000_000_000
+    focus(mut s,false)
+    let fx = mrow.Fx {}
+    on(mut s,.Hover(true),mut fx)
+    s.now = 20_000_000_000
+    focus(mut s,true)
+    assert !poll(mut s)
+    assert s.whats_new is .Some(t) && t.held == .Some(1.0)
+    on(mut s,.Hover(false),mut fx)
+    assert poll(mut s)
+    assert s.whats_new is .Some(t) && t.start == 19.0 && t.held.is_none()
+    s.now = 24_000_000_000
+    assert poll(mut s)
+    assert s.whats_new is .Some(t) && t.chapter == 1
+}
+
+test "the recorder is told how long a demo is" {
+    let entries = data.releases.all()?
+    let .Some(first) = data.releases.entry(entries,"0.4.0") else { assert false; return }
+    let .Some(second) = data.releases.entry(entries,"0.6.0") else { assert false; return }
+    assert mrow.whats_new.demo.timing(first) == "{\"poster\":6.4,\"seconds\":15.0,\"version\":\"0.4.0\"}\n"
+    assert mrow.whats_new.demo.timing(second) == ""
+}
+
+namespace mrow
+
+test "return still continues past what's new" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("whats-new")?
+        defer d.close()
+        d.wait(400)
+        assert d.app.whats_new.is_some()
+        assert d.named("button","Continue").get()?.focused
+        assert !d.w.focus_visible()
+        d.hit(.Enter)
+        assert d.app.whats_new.is_none()
+        assert d.app.store.prefs.whats_new_seen == data.update.VERSION
+    }
+}
+
+test "an update is remembered on dismissal and a fresh install skips the sheet" {
+    let app = App.new(data.Prefs {},time.TimeZone.utc(),"",true)
+    let fx = Fx {}
+    mrow.whats_new.launch(mut app)
+    assert app.whats_new.is_some() && app.store.prefs.whats_new_seen.is_empty()
+    mrow.whats_new.on(mut app,.Changelog,mut fx)
+    assert app.whats_new.is_some() && app.store.prefs.whats_new_seen.is_empty()
+    mrow.whats_new.on(mut app,.Close,mut fx)
+    mrow.whats_new.launch(mut app)
+    assert app.whats_new.is_none() && app.store.prefs.whats_new_seen == data.update.VERSION
+    app.fresh = true
+    app.store.prefs.whats_new_seen = ""
+    mrow.whats_new.launch(mut app)
+    assert app.whats_new.is_none() && app.store.prefs.whats_new_seen == data.update.VERSION
+}
+
+test "the recorder only opens a release with a demo" {
+    let app = stage_app("whats-new")?
+    for version in ["0.6.0","unknown"] {
+        mrow.whats_new.select_version(mut app,version)
+        assert app.whats_new.is_none()
+        assert notes_output(["--demo-timing"],.Some(version.clone()))? == ""
+    }
+    assert notes_output(["--demo-timing"],.None)? == "{\"poster\":2.15,\"seconds\":19.0,\"version\":\"0.7.0\"}\n"
+    assert notes_output(["--demo-timing","0.4.0"],.Some("0.7.0"))? == notes_output(["--demo-timing"],.Some("0.4.0"))?
+}
+
+test "controls in a demo keep their names without taking the keyboard or handling clicks" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("whats-new-inline")?
+        defer d.close()
+        let image = d.named("img","Review commit by commit").get()?
+        let selected = d.selected()
+        for node in d.elements() {
+            if !node.path.starts_with(image.path) { continue }
+            assert !node.focusable
+        }
+        let target = d.named("radio","Commits").get()?
+        assert target.path.starts_with(image.path)
+        d.click(target.rect[0].to_f32()+5.0,target.rect[1].to_f32()+5.0)
+        assert d.selected() == selected && d.app.whats_new is .Some(t) && t.chapter == 1
+        d.hit(.Right)
+        assert d.app.whats_new is .Some(t) && t.chapter == 2
+    }
+}
+
+test "reduce motion holds each chapter on its still while the arrows keep working" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for version in ["0.4.0","0.7.0"] {
+            let app = stage_app("whats-new")?
+            app.reduced = true
+            mrow.whats_new.select_version(mut app,version)
+            let d = stage_on(move app,1240.0,820.0)?
+            defer d.close()
+            for i in 0..4u64 {
+                let before = d.named("img","").get()?.label
+                d.tick(26000)
+                assert d.app.whats_new is .Some(t) && t.chapter == i && t.held.is_some()
+                assert d.named("img","").get()?.label == before
+                if i == 3 {
+                    let expected = if version == "0.4.0" { "Next commit" } else { "All Accounts" }
+                    assert d.elements().any({ e => e.text == expected })
+                }
+                d.hit(.Right)
+            }
+            assert d.app.whats_new is .Some(t) && t.chapter == 0
+        }
+    }
+}
+
+test "a chapter's caption is read out when it changes" {
+    let s = mrow.App.new(data.Prefs {},time.TimeZone.utc(),"",false)
+    s.now = 1
+    mrow.whats_new.select_version(mut s,"0.7.0")
+    let chapters = data.releases.Demo.ReturnVisit.chapters()
+    let _ = mrow.whats_new.poll(mut s)
+    assert !s.pending.any({ e => e is .Announce(_,_) })
+    mrow.whats_new.on(mut s,.Step(true),mut mrow.Fx {})
+    let _ = mrow.whats_new.poll(mut s)
+    let _ = mrow.whats_new.poll(mut s)
+    let said: Vec<str> = []
+    for e in s.pending { if e is .Announce(_,text) { said.push(text.clone()) } }
+    assert said == [chapters[1].caption.clone()]
+}

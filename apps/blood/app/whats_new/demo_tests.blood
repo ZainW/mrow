@@ -1,0 +1,19 @@
+namespace mrow.whats_new.demo
+
+test "every chapter has its beats in order inside its length" {
+    for d in [data.releases.Demo.CommitByCommit,data.releases.Demo.ReturnVisit] {
+        for i in 0..d.chapters().len() {
+            let c = chapter(d,i)
+            assert c.beats[0] == 0.0
+            for j in 1..c.beats.len() { assert c.beats[j-1] < c.beats[j] }
+            assert c.beats[c.beats.len()-1] < c.length
+            assert entry(d) < c.beats.len() && c.still < c.beats.len()
+        }
+    }
+}
+
+test "a return visit loops in whole seconds with its poster in the first chapter" {
+    let (seconds,poster) = recording(.ReturnVisit)
+    assert (seconds-seconds.round()).abs() < 1.0e-9
+    assert poster > 0.0 && poster < chapter(.ReturnVisit,0).beats[1]
+}

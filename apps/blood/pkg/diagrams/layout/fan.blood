@@ -1,0 +1,78 @@
+namespace diagrams
+
+priv const PORT_GAP: f32 = 14.0
+
+@derive(Copy)
+priv struct Departure { priv x: f32, priv rise: f32 }
+
+@derive(Copy)
+priv struct FanEnd {
+    priv node: u64
+    priv side: i8
+    priv natural: f32
+    priv target: Departure
+    priv edge: u64
+    priv start: bool
+}
+
+/// Rust's total_cmp also orders -0 before +0.
+priv fn route_cmp(a: f32, b: f32) -> Ordering {
+    if a == b { return b.to_bits().cmp(a.to_bits()) }
+    a.cmp(b)
+}
+
+priv fn departure(anchors: [Point], from_start: bool) -> Departure {
+    let last = anchors.len() - 1
+    let p = anchors[if from_start { 0 } else { last }]
+    let target = p
+    for i in 1..=last {
+        target = anchors[if from_start { i } else { last - i }]
+        if (target.x - p.x).abs() >= 0.5 { break }
+    }
+    Departure { x:target.x,rise:(target.y - p.y).abs().max(0.001) }
+}
+
+priv fn spread(group: [FanEnd], c: f32, reach: f32) -> Vec<f32> {
+    let n = group.len()
+    let order: Vec<u64> = Vec.from_fn(n) { i => i }
+    let xs: Vec<f32> = Vec.filled(n,0.0)
+    let first: u64 = 0
+    while first < n {
+        let end = first + 1
+        let mid = group[first].natural
+        while end < n && group[end].natural - group[end - 1].natural < PORT_GAP {
+            mid += group[end].natural
+            end += 1
+        }
+        mid /= (end - first).to_f32()
+        let run = order.slice_mut(first,end)
+        run.sort_by { a,b =>
+            let p = group[a]
+            let q = group[b]
+            let slope = route_cmp((p.target.x - mid) / p.target.rise,(q.target.x - mid) / q.target.rise)
+            if slope is .Equal {
+                let natural = route_cmp(p.natural,q.natural)
+                if natural is .Equal { p.edge.cmp(q.edge) } else { natural }
+            } else { slope }
+        }
+        for k in first..end {
+            xs[k] = mid + ((k - first).to_f32() - (end - first - 1).to_f32() / 2.0) * PORT_GAP
+        }
+        first = end
+    }
+    for k in 1..n {
+        xs[k] = xs[k].max(xs[k - 1] + PORT_GAP)
+    }
+    let lo = c - reach
+    let hi = c + reach
+    if xs[n - 1] - xs[0] > hi - lo {
+        let count = std.num.max(n - 1,1).to_f32()
+        for k in 0..n { xs[k] = lo + (hi - lo) * k.to_f32() / count }
+    } else {
+        let shift = (lo - xs[0]).max(0.0) + (hi - xs[n - 1]).min(0.0)
+        for x in mut xs { x += shift }
+    }
+    let out: Vec<f32> = Vec.filled(n,0.0)
+    for k in 0..n { out[order[k]] = xs[k] }
+    out
+}

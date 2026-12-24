@@ -1,0 +1,150 @@
+namespace data.markup
+
+@derive(Copy, Eq, Show)
+pub enum Style { Code, CodePad, Strong, Em, Strike, Link, Math }
+@derive(Copy, Eq, Show)
+pub struct Span { pub start: u64, pub end: u64, pub style: Style }
+pub struct Link { pub start: u64, pub end: u64, pub url: str }
+pub struct Inline { pub text: str = "", pub spans: Vec<Span> = [], pub links: Vec<Link> = [] }
+@derive(Copy, Eq, Show)
+pub enum Align { Start, Center, End }
+pub struct Table {
+    pub align: Vec<Align> = []
+    pub head: Vec<Inline> = []
+    pub rows: Vec<Vec<Inline>> = []
+    pub open: bool = false
+}
+
+pub struct Item { pub checked: Option<bool> = .None, pub blocks: Vec<Block> = [] }
+
+pub enum Block {
+    Para(Inline)
+    Heading(u64,Inline)
+    Rule
+    Image { src: str, alt: str, title: str }
+    Code { lang: str, text: str }
+    Diff(str)
+    Mermaid(str)
+    Table(Table)
+    Quote(Vec<Block>)
+    List { start: Option<u64>, items: Vec<Item> }
+}
+
+pub fn supported(source: str) -> bool { diagrams.supported(source) }
+
+pub fn diagram(source: str, style: diagrams.Style, measure: diagrams.Run -> diagrams.Size) -> diagrams.Scene fails { diagrams.Error } {
+    diagrams.diagram(source,style,measure)?
+}
+
+priv struct Frame {
+    priv blocks: Vec<Block> = []
+    priv list: bool = false
+    priv start: Option<u64> = .None
+    priv items: Vec<Item> = []
+    priv checked: Option<bool> = .None
+}
+
+/// How deep quotes and lists nest, as in Rune's parser. Whatever walks the blocks calls itself for each
+/// level, and a comment has room for thousands. What's deeper is kept in the last level, where Rune
+/// writes its marks out as text.
+pub const MAX_NESTING: u64 = 128
+
+priv struct Levels { priv frames: Vec<Frame> = [Frame {}], priv over: u64 = 0 }
+
+priv fn nest(mut o: Levels, move frame: Frame) {
+    if o.frames.len() > MAX_NESTING { o.over += 1 } else { o.frames.push(frame) }
+}
+
+priv fn finish_item(mut f: Frame) {
+    f.items.push(Item { checked:f.checked,blocks:std.mem.replace(mut f.blocks,[]) })
+}
+
+priv fn close(mut o: Levels, count: u64) {
+    let over = std.num.min(o.over,count)
+    o.over -= over
+    for _ in over..count {
+        if o.frames.len() <= 1 { break }
+        let frame = o.frames.pop() ?? break
+        let n = o.frames.len()-1
+        if frame.list {
+            finish_item(mut frame)
+            o.frames[n].blocks.push(.List { start:frame.start,items:frame.items })
+        } else { o.frames[n].blocks.push(.Quote(frame.blocks)) }
+    }
+}
+
+priv fn table(data: [u8], layout: md.TableLayout, cols: [md.TableColumn], mut sc: md.Inlines, open: bool, mut room: u64) -> Table {
+    let t = Table { open }
+    for c in layout.start..layout.end {
+        t.align.push(match cols[c].align { .Center => .Center, .Right => .End, _ => .Start })
+        t.head.push(cell(cols[c].cell.slice(data),mut sc,mut room))
+    }
+    let at = layout.body
+    let spans: Vec<md.Span> = []
+    while at < data.len() {
+        let end = std.bytes.find_byte(data,at,data.len(),10)
+        let row = data[at..end]
+        md.split_table_row(row,mut spans)
+        let cells: Vec<Inline> = []
+        for span in spans {
+            if cells.len() == t.head.len() { break }
+            cells.push(cell(span.slice(row),mut sc,mut room))
+        }
+        while !cells.is_empty() && cells[cells.len()-1].text.is_empty() { cells.truncate(cells.len()-1) }
+        t.rows.push(cells)
+        at = end+1
+    }
+    t
+}
+
+priv fn code(info: [u8], raw: [u8]) -> Block {
+    // `rust,ignore` and `ts title="a.ts"` name their language first.
+    let name: view str = info.to_str() ?? ""
+    if (try name.find(",")) is .Ok(end) { name = name[..end] }
+    let words = data.split_whitespace(name)
+    let lang = if words.is_empty() { "" } else { words[0].clone() }
+    let text = (raw.to_str() ?? "").clone()
+    if text.ends_with("\n") { text = text[..text.len()-1].clone() }
+    match lang.ascii_lower_str() {
+        "diff" | "patch" => .Diff(text), "mermaid" => .Mermaid(text), _ => .Code { lang,text }
+    }
+}
+
+priv fn blocks(batch: md.Batch, mut sc: md.Inlines, mut o: Levels, src: str, mut room: u64) {
+    for ev in batch.events {
+        let n = o.frames.len()-1
+        match ev {
+            .Quote { count } => { for _ in 0..count { nest(mut o,Frame {}) } },
+            .EndQuote { count } => close(mut o,count),
+            .Item { kind,position,task } => {
+                if position is .First {
+                    let number: Option<u64> = if kind is .Ordered { start } { .Some(start) } else { .None }
+                    nest(mut o,Frame { list:true,start:number })
+                } else if o.over == 0 { finish_item(mut o.frames[n]) }
+                if o.over > 0 { continue }
+                let last = o.frames.len()-1
+                o.frames[last].checked = match task { .None => .None, .Checked => .Some(true), .Unchecked => .Some(false) }
+            },
+            .EndItem => (),
+            .EndList { count,.. } => close(mut o,count),
+            .Rule => o.frames[n].blocks.push(.Rule),
+            .Code { info,text } => o.frames[n].blocks.push(code(info.slice(batch.text),text.slice(batch.text))),
+            .Table { text,layout } => {
+                let open = batch.source_span(text).end >= src.len() && !src.ends_with("\n")
+                o.frames[n].blocks.push(.Table(table(text.slice(batch.text),layout,batch.columns,mut sc,open,mut room)))
+            },
+            .Heading { level,text } => paragraph(text.slice(batch.text),mut sc,level,mut o.frames[n].blocks,mut room),
+            .Para { text,.. } => paragraph(text.slice(batch.text),mut sc,0,mut o.frames[n].blocks,mut room),
+            .Raw { .. } => ()
+        }
+    }
+}
+
+pub fn parse_markdown(src: str) -> Vec<Block> {
+    let o = Levels {}
+    let room = src.len() + std.num.max(src.len(),SHARED)
+    md.parse_events(src,.Gfm,|batch,mut sc| { blocks(batch,mut sc,mut o,src,mut room) })
+    close(mut o,o.over+o.frames.len()-1)
+    let root = o.frames.pop() ?? Frame {}
+    root.blocks
+}

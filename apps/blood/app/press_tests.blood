@@ -1,0 +1,27 @@
+namespace mrow
+
+priv fn gives(scene: str) -> Vec<str> needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } {
+    let d = stage(scene)?
+    let out: Vec<str> = []
+    for t in d.w.slab.v.decl.transforms {
+        let .Some(to) = t.press else { continue }
+        let .Some(e) = d.node(d.w.slab.v.decl.id[t.node]) else { continue }
+        out.push("${e.label} $to")
+    }
+    d.close()
+    out
+}
+
+test "the buttons that give under a press are the ones that do in Rust" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        assert gives("ask")? == ["Review, 3 pending comments 0.98", "Approve… 0.98", "Start Reading 0.98", "Ask Cursor 0.97", "ledger 0.97", "Model 0.97",
+            "Summarize 0.97", "What could break? 0.97", "Missing tests 0.97", "Trickiest part 0.97"]
+        assert gives("ask-chat")? == ["Review, 3 pending comments 0.98", "Approve… 0.98", "Start Reading 0.98", "Ask Cursor 0.97", "ledger 0.97", "Model 0.97", "Stop 0.97"]
+        assert gives("whats-new")? == ["Review, 3 pending comments 0.98", "Approve… 0.98", "Start Reading 0.98", "Revisit 0.97", "Threads 0.97", "Finish 0.97",
+            "Accounts 0.97", "Full Changelog 0.98", "Continue 0.98"]
+        assert gives("approve-waits")? == ["Review 0.98", "See the Changes 0.98"]
+        assert gives("load-failed")? == ["Review 0.98", "Approve 0.98", "Try loading the conversation again 0.98", "Ask Cursor 0.97", "Try Again 0.98", "ledger 0.97", "Model 0.97"]
+        assert gives("pipeline-mine")? == ["Retry test:integration 0.98", "Open the Pipeline 0.98", "Retry test:integration 0.98", "Retry test:e2e-flaky 0.98", "Run deploy:staging 0.98"]
+        assert gives("toast-stack")? == ["Review 0.98", "See the Changes 0.98"]
+    }
+}

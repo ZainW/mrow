@@ -1,0 +1,113 @@
+namespace data
+
+pub shareable service Crawl {
+    fn wanted() -> u64
+}
+
+pub layer Crawl.Only(crawl: u64): Crawl {
+    fn wanted() -> u64 { crawl }
+}
+
+pub layer Crawl.Shared(now: std.sync.Shared<std.sync.Atomic<u64>>): Crawl {
+    fn wanted() -> u64 { std.sync.Shared.with(now, { n => n.load(.Relaxed) }) }
+}
+
+pub shareable service CommitReader {
+    fn read(item: MergeRequest, sha: str) -> CommitFiles fails { Failed }
+}
+
+pub layer CommitReader.Live: CommitReader needs { Asking } {
+    fn read(item: MergeRequest, sha: str) -> CommitFiles fails { Failed } {
+        if item.forge == .Gitlab { data.gitlab.files_of_commit(item, sha)? } else { data.github.files_of_commit(item, sha)? }
+    }
+}
+
+namespace data.commits
+
+priv const AT_ONCE: u64 = 6
+
+priv const CACHED_FILES: u64 = 5_000
+
+@derive(Eq, Show)
+pub struct Read {
+    pub commits: Vec<data.Commit>,
+    pub cut: Option<data.Cut> = .None,
+    pub held: data.Names = data.Names.new(),
+}
+
+@derive(Eq, Show)
+pub struct Cache {
+    priv files: Map<str, data.CommitFiles> = Map.new<str, data.CommitFiles>(),
+    priv order: Vec<str> = [],
+    priv held: u64 = 0,
+}
+
+pub fn Cache.new() -> Cache { Cache {} }
+
+pub fn Cache.get(c: Cache, sha: str) -> Option<data.CommitFiles> { c.files.lookup(sha) }
+
+pub fn Cache.has(c: Cache, sha: str) -> bool { c.files.contains(sha) }
+
+pub fn Cache.shas(c: Cache) -> data.Names { data.Names.of(c.order) }
+
+pub fn Cache.put(mut c: Cache, sha: str, move files: data.CommitFiles) {
+    if c.files.contains(sha) { return }
+    c.held += files.files.len()
+    c.files.insert(sha.clone(), files)
+    c.order.push(sha.clone())
+    let gone: u64 = 0
+    while c.held > CACHED_FILES && c.order.len() - gone > 1 {
+        if c.files.lookup(c.order[gone]) is .Some(old) { c.held -= old.files.len() }
+        let _ = c.files.remove(c.order[gone])
+        gone += 1
+    }
+    c.order.drop_front(gone)
+}
+
+pub fn Cache.fill(mut c: Cache, move read: Read) -> Option<Vec<data.Commit>> {
+    let commits: Vec<data.Commit> = read.commits
+    for i in 0..commits.len() {
+        if !read.held.has(commits[i].sha) { continue }
+        let .Some(kept) = c.get(commits[i].sha) else { return .None }
+        give(mut commits[i], .Ok(kept))
+    }
+    for i in 0..commits.len() {
+        if commits[i].files_read is .Failed(_) || read.held.has(commits[i].sha) { continue }
+        c.put(commits[i].sha, data.CommitFiles { files: commits[i].files.clone(), capped: commits[i].files_read == .Capped })
+    }
+    .Some(commits)
+}
+
+pub fn with_files(item: data.MergeRequest, move list: data.CommitList, held: data.Names, crawl: u64) -> Read needs { data.CommitReader, data.Crawl, std.tasks.Tasks } {
+    let commits: Vec<data.Commit> = list.commits
+    let missing: Vec<u64> = []
+    let shas: Vec<str> = []
+    let had = data.Names.new()
+    for i in 0..commits.len() {
+        if held.has(commits[i].sha) {
+            let _ = had.add(commits[i].sha)
+        } else {
+            missing.push(i)
+            shas.push(commits[i].sha.clone())
+        }
+    }
+    let got = std.tasks.for_n_bounded<Result<data.CommitFiles, data.Failed>>(shas.len(), AT_ONCE, { i =>
+        if data.Crawl.wanted() != crawl { .Err(data.Failed.new("Stopped.")) } else { try data.CommitReader.read(item, shas[i]) }
+    })
+    let next: u64 = 0
+    got.drain_with { move files =>
+        give(mut commits[missing[next]], files)
+        next += 1
+    }
+    Read { commits, cut: list.cut, held: had }
+}
+
+priv fn give(mut commit: data.Commit, move got: Result<data.CommitFiles, data.Failed>) {
+    match got {
+        .Ok(files) => {
+            commit.files_read = if files.capped { .Capped } else { .Whole }
+            commit.set_files(files.files)
+        },
+        .Err(e) => commit.files_read = .Failed(e.message.clone()),
+    }
+}

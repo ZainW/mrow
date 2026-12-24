@@ -1,0 +1,565 @@
+namespace data.inbox
+
+pub const CAP: u64 = 100
+pub const KEEP_DAYS: i64 = 14
+priv const GONE_DAYS: i64 = 2
+priv const MAX_NOTICES: u64 = 5
+priv const SAME_ASK_SECONDS: i64 = 60
+
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub enum Kind {
+    ReviewAsked
+    AskedAgain
+    Pushed
+    ChangesRequested
+    PipelineFailed
+    Ready
+    Approved
+    Threads
+    Mention
+    Reply
+    Closed
+}
+
+pub const KINDS: [Kind; 11] = [
+    .ReviewAsked,
+    .AskedAgain,
+    .Pushed,
+    .ChangesRequested,
+    .PipelineFailed,
+    .Ready,
+    .Approved,
+    .Threads,
+    .Mention,
+    .Reply,
+    .Closed,
+]
+
+pub fn Kind.label(k: Kind) -> str {
+    match k {
+        .ReviewAsked => "Review requested",
+        .AskedAgain => "Review requested again",
+        .Pushed => "New commits pushed",
+        .ChangesRequested => "Changes requested",
+        .PipelineFailed => "Pipeline failed",
+        .Ready => "Ready to merge",
+        .Approved => "Approved",
+        .Threads => "New threads",
+        .Mention => "Mentioned you",
+        .Reply => "Replied to you",
+        .Closed => "Merged or closed",
+    }
+}
+
+pub fn Kind.key(k: Kind) -> str {
+    match k {
+        .ReviewAsked => "reviewAsked",
+        .AskedAgain => "askedAgain",
+        .Pushed => "pushed",
+        .ChangesRequested => "changesRequested",
+        .PipelineFailed => "pipelineFailed",
+        .Ready => "ready",
+        .Approved => "approved",
+        .Threads => "threads",
+        .Mention => "mention",
+        .Reply => "reply",
+        .Closed => "closed",
+    }
+}
+
+pub fn Kind.id(k: Kind) -> str {
+    match k {
+        .ReviewAsked => "ReviewAsked",
+        .AskedAgain => "AskedAgain",
+        .Pushed => "Pushed",
+        .ChangesRequested => "ChangesRequested",
+        .PipelineFailed => "PipelineFailed",
+        .Ready => "Ready",
+        .Approved => "Approved",
+        .Threads => "Threads",
+        .Mention => "Mention",
+        .Reply => "Reply",
+        .Closed => "Closed",
+    }
+}
+
+pub fn Kind.default_level(k: Kind) -> Level { if k is .Approved | .Threads | .Closed { .Inbox } else { .Notify } }
+
+pub fn Kind.weight(k: Kind) -> u64 {
+    match k {
+        .ChangesRequested => 0,
+        .PipelineFailed => 1,
+        .Ready => 2,
+        .ReviewAsked => 3,
+        .AskedAgain => 4,
+        .Mention => 5,
+        .Reply => 6,
+        .Pushed => 7,
+        .Approved => 8,
+        .Threads => 9,
+        .Closed => 10,
+    }
+}
+
+pub fn Kind.review_turn(k: Kind) -> bool { k is .ReviewAsked | .AskedAgain | .Pushed }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub enum Level {
+    Notify
+    Inbox
+    Off
+}
+
+pub const LEVELS: [Level; 3] = [.Notify, .Inbox, .Off]
+
+pub fn Level.name(l: Level) -> str {
+    match l {
+        .Notify => "Notify",
+        .Inbox => "Inbox",
+        .Off => "Off",
+    }
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(transparent)
+pub struct Levels {
+    priv by_kind: Map<str, Level>,
+}
+
+pub fn Levels.new() -> Levels { Levels { by_kind: Map.new<str, Level>() } }
+
+pub fn Levels.level(l: Levels, kind: Kind) -> Level { l.by_kind.lookup(kind.key()) ?? kind.default_level() }
+
+pub fn Levels.set(mut l: Levels, kind: Kind, level: Level) { l.by_kind.insert(kind.key(), level) }
+
+@derive(Eq, Show)
+pub enum Target {
+    Request
+    Pipeline(Option<str>)
+    OpenThread
+    Thread(str)
+    NewCommits
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Event {
+    pub id: str,
+    pub request: str,
+    pub forge: data.Forge,
+    pub kind: Kind,
+    pub title: str,
+    pub subject: str,
+    pub reference: str,
+    pub url: str,
+    pub at: data.Date,
+    pub target: Target = .Request,
+    pub done: bool,
+}
+
+pub fn Event.new(item: Own, request: str, kind: Kind, title: str, at: data.Date, move target: Target) -> Event {
+    Event {
+        id: "$request|${kind.id()}|${at.seconds()}",
+        request: request.clone(),
+        forge: item.forge,
+        kind,
+        title: title.clone(),
+        subject: item.title.clone(),
+        reference: item.reference.clone(),
+        url: item.url.clone(),
+        at,
+        target,
+        done: false,
+    }
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Snapshot {
+    pub review_forges: Vec<data.Forge> = [],
+    pub mine_forges: Vec<data.Forge> = [],
+    pub reviews: Map<str, Asked> = Map.new<str, Asked>(),
+    pub mine: Map<str, Own> = Map.new<str, Own>(),
+    pub pushed: Map<str, Pushed> = Map.new<str, Pushed>(),
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Pushed {
+    pub forge: data.Forge,
+    pub at: i64,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Asked {
+    pub forge: data.Forge,
+    pub at: i64,
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Own {
+    pub forge: data.Forge = .Gitlab,
+    pub standing: data.mine.Standing = .Waiting,
+    pub approved_by: data.Names = data.Names.new(),
+    pub changes_by: data.Names = data.Names.new(),
+    pub failed: bool = false,
+    pub threads: Option<i64> = .None,
+    pub title: str = "",
+    pub reference: str = "",
+    pub url: str = "",
+}
+
+pub fn Own.new(item: data.MergeRequest, standing: data.mine.Standing) -> Own {
+    let changes_by = data.Names.new()
+    for r in item.reviewers {
+        if r.state == .RequestedChanges { let _ = changes_by.add(r.person.username) }
+    }
+    Own {
+        forge: item.forge,
+        standing,
+        approved_by: data.Names.of(item.approved_by),
+        changes_by,
+        failed: item.pipeline == .Some(.Failed),
+        threads: item.unresolved_threads,
+        title: item.title.clone(),
+        reference: item.short_reference(),
+        url: item.web_url.clone(),
+    }
+}
+
+pub fn Snapshot.from_known(known: data.Names, waiting: [view data.MergeRequest], forges: [data.Forge]) -> Snapshot {
+    let snapshot = Snapshot {}
+    for forge in forges { note_forge(mut snapshot.review_forges, forge) }
+    for entry in known.list() {
+        let .Some(at) = data.models.rfind(entry, "@") else { continue }
+        let id: view str = entry[0..at]
+        let seconds: i64 = try { std.num.parse_i64(entry[at + 1..].clone())? } catch {
+            std.Malformed { .. } => continue,
+            std.Overflow { .. } => continue,
+        }
+        for i in 0..waiting.len() {
+            if waiting[i].id == id {
+                snapshot.reviews.insert(id.to_owned(), Asked { forge: waiting[i].forge, at: seconds })
+                break
+            }
+        }
+    }
+    snapshot
+}
+
+priv fn note_forge(mut forges: Vec<data.Forge>, forge: data.Forge) {
+    if forges.contains(forge) { return }
+    forges.push(forge)
+    forges.sort()
+}
+
+pub struct Look {
+    pub forge: data.Forge,
+    pub me: view str,
+    pub open: [data.MergeRequest],
+    pub mine: Option<[data.MergeRequest]>,
+    pub mine_capped: bool = false,
+    pub ended: [view data.MergeRequest],
+}
+
+pub struct Found {
+    pub snapshot: Snapshot,
+    pub events: Vec<Event>,
+}
+
+pub fn detect(prev: Snapshot, looks: [Look], merged_here: Set<str>, now: data.Date) -> Found {
+    let next = prev.clone()
+    let events: Vec<Event> = []
+    for l in 0..looks.len() {
+        detect_reviews(prev, looks[l], now, mut next, mut events)
+        detect_pushes(prev, looks[l], mut next, mut events)
+        detect_mine(prev, looks[l], merged_here, now, mut next, mut events)
+        note_forge(mut next.review_forges, looks[l].forge)
+    }
+    Found { snapshot: next, events }
+}
+
+priv fn detect_reviews(prev: Snapshot, look: Look, now: data.Date, mut next: Snapshot, mut events: Vec<Event>) {
+    let forge: data.Forge = look.forge
+    let first: bool = !prev.review_forges.contains(forge)
+    next.reviews.retain { _, a => a.forge != forge }
+    for i in 0..look.open.len() {
+        let m: view data.MergeRequest = look.open[i]
+        if !m.my_state.needs_review() { continue }
+        let asked: i64 = m.requested_at.seconds()
+        let before: Option<Asked> = prev.reviews.lookup(m.id)
+        let same: bool = if before is .Some(a) { m.requested_at_is_guess || asked <= a.at.saturating_add(SAME_ASK_SECONDS) } else { false }
+        let at: i64 = if same && before is .Some(a) { a.at } else { asked }
+        next.reviews.insert(m.id.clone(), Asked { forge, at })
+        if first || same { continue }
+        let asker: str = if m.requested_by is .Some(p) { p.name.clone() } else { m.author.name.clone() }
+        let again: bool = before is .Some(_) || (m.was_re_requested() && !m.requested_at_is_guess)
+        let when: data.Date = if m.requested_at_is_guess { now } else { m.requested_at }
+        let own = Own.new(m, .Waiting)
+        events.push(if again {
+            Event.new(own, m.id, .AskedAgain, "$asker asked again", when, .Request)
+        } else {
+            Event.new(own, m.id, .ReviewAsked, "$asker asked for your review", when, .Request)
+        })
+    }
+}
+
+priv fn detect_pushes(prev: Snapshot, look: Look, mut next: Snapshot, mut events: Vec<Event>) {
+    let forge: data.Forge = look.forge
+    let first: bool = !prev.review_forges.contains(forge)
+    next.pushed.retain { _, p => p.forge != forge }
+    for i in 0..look.open.len() {
+        let m: view data.MergeRequest = look.open[i]
+        if data.turn.Turn.of(m, .None) != .CameBack { continue }
+        let .Some(at) = m.pushed_since_review else { continue }
+        next.pushed.insert(m.id.clone(), Pushed { forge, at: at.seconds() })
+        let known: bool = if prev.pushed.lookup(m.id) is .Some(p) { at.seconds() <= p.at } else { false }
+        if first || known { continue }
+        events.push(Event.new(Own.new(m, .Waiting), m.id, .Pushed, "${m.author.name} pushed new commits", at, .NewCommits))
+    }
+}
+
+priv fn detect_mine(prev: Snapshot, look: Look, merged_here: Set<str>, now: data.Date, mut next: Snapshot, mut events: Vec<Event>) {
+    let .Some(mine) = look.mine else { return }
+    let forge: data.Forge = look.forge
+    let first: bool = !prev.mine_forges.contains(forge)
+    let all = data.mine.together(mine, look.open)
+    let seen = Set.new<str>()
+    next.mine.retain { _, o => o.forge != forge }
+    for i in 0..mine.len() {
+        let m: view data.MergeRequest = mine[i]
+        let own = Own.new(m, data.mine.status(m, data.mine.below(m, all), now).standing)
+        if !first && prev.mine.get_view(m.id) is .Some(before) { changes(m, before, own, look.me, now, mut events) }
+        seen.insert(m.id.clone())
+        next.mine.insert(m.id.clone(), own)
+    }
+    note_forge(mut next.mine_forges, forge)
+    if first || look.mine_capped { return }
+    for id in data.Names.of(prev.mine.keys_view()).list() {
+        let .Some(before) = prev.mine.get_view(id) else { continue }
+        if before.forge != forge || seen.contains(id) || merged_here.contains(id) { continue }
+        let title: str = "Merged or closed"
+        for i in 0..look.ended.len() {
+            if look.ended[i].id != id { continue }
+            if look.ended[i].state == "merged" { title = "Merged" }
+            if look.ended[i].state == "closed" { title = "Closed" }
+            break
+        }
+        events.push(Event.new(before, id, .Closed, title, now, .Request))
+    }
+}
+
+priv fn changes(item: data.MergeRequest, before: Own, own: Own, me: str, now: data.Date, mut events: Vec<Event>) {
+    let ready: bool = own.standing == .Ready && before.standing != .Ready
+    let asked = newcomers(item, own.changes_by, before.changes_by, me)
+    if !asked.is_empty() { events.push(Event.new(own, item.id, .ChangesRequested, "${data.mine.names(asked)} asked for changes", now, .Request)) }
+    if own.failed && !before.failed {
+        let title: str = if item.failed_job is .Some(job) { "Pipeline failed · $job" } else { "Pipeline failed" }
+        events.push(Event.new(own, item.id, .PipelineFailed, title, now, .Pipeline(item.failed_job.clone())))
+    }
+    if ready { events.push(Event.new(own, item.id, .Ready, "Ready to merge", now, .Request)) }
+    let approvals = newcomers(item, own.approved_by, before.approved_by, me)
+    if !approvals.is_empty() && !ready { events.push(Event.new(own, item.id, .Approved, "${data.mine.names(approvals)} approved", now, .Request)) }
+    if before.threads is .Some(was) && own.threads is .Some(is_now) && is_now > was {
+        let more: i64 = is_now - was
+        events.push(Event.new(own, item.id, .Threads, "$more new thread${if more == 1 { "" } else { "s" }}", now, .OpenThread))
+    }
+}
+
+priv fn newcomers(item: data.MergeRequest, now: data.Names, before: data.Names, me: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for username in now.list() {
+        if username == me || before.has(username) { continue }
+        let name: str = username.clone()
+        for r in item.reviewers {
+            if r.person.username == username {
+                name = r.person.name.clone()
+                break
+            }
+        }
+        out.push(name)
+    }
+    out
+}
+
+priv fn handle_char(c: u32) -> bool { c == '-' || c == '_' || std.text.is_alphanumeric(std.text.Char(c)) }
+
+priv fn char_at(text: str, at: u64) -> Option<u32> { if at < text.len() { .Some(std.text.decode_char(text, at).c) } else { .None } }
+
+priv fn mentions(body: str, me: str) -> bool {
+    for at in 0..body.len() {
+        if body.byte(at) != '@' { continue }
+        if at > 0 && char_at(body, body.floor_char_boundary(at - 1)) is .Some(c) && (handle_char(c) || c == '.' || c == '@' || c == '/') { continue }
+        let end: u64 = at + 1 + me.len()
+        if end > body.len() || !body.is_char_boundary(end) || !body[at + 1..end].eq_ignore_ascii_case(me) { continue }
+        let next: Option<u32> = char_at(body, end)
+        if next is .Some(c) && handle_char(c) { continue }
+        if next == .Some('.') && char_at(body, end + 1) is .Some(c) && handle_char(c) { continue }
+        return true
+    }
+    false
+}
+
+pub fn from_threads(item: data.MergeRequest, me: str, threads: [data.Discussion], fresh: data.Note -> bool) -> Vec<Event> {
+    let found: Vec<Event> = []
+    if me.is_empty() { return found }
+    let own = Own.new(item, .Waiting)
+    for t in 0..threads.len() {
+        let thread: view data.Discussion = threads[t]
+        let joined: Option<(data.Date, i64)> = .None
+        for n in thread.notes {
+            if n.system || n.pending || !n.author.username.eq_ignore_ascii_case(me) { continue }
+            if joined is .None || (joined is .Some(first) && earlier((n.created_at, n.id), first)) { joined = .Some((n.created_at, n.id)) }
+        }
+        for n in thread.notes {
+            if n.system || n.pending || n.author.username.eq_ignore_ascii_case(me) || !fresh(n) { continue }
+            let mention: bool = mentions(n.body, me)
+            if !mention && !(joined is .Some(first) && earlier(first, (n.created_at, n.id))) { continue }
+            let event = if mention {
+                Event.new(own, item.id, .Mention, "${n.author.name} mentioned you", n.created_at, .Thread(thread.id.clone()))
+            } else {
+                Event.new(own, item.id, .Reply, "${n.author.name} replied to you", n.created_at, .Thread(thread.id.clone()))
+            }
+            event.id = "${item.id}|note|${thread.id}|${n.id}"
+            found.push(event)
+        }
+    }
+    found
+}
+
+priv fn earlier(a: (data.Date, i64), b: (data.Date, i64)) -> bool { a.0 < b.0 || (a.0 == b.0 && a.1 < b.1) }
+
+priv fn by_priority(a: Event, b: Event) -> Ordering { a.kind.weight().cmp(b.kind.weight()).then(b.at.cmp(a.at)) }
+
+priv fn by_done(a: Event, b: Event) -> Ordering { if a.done == b.done { .Equal } else if a.done { .Greater } else { .Less } }
+
+@derive(Copy)
+pub struct Group {
+    pub lead: view Event,
+    pub newest: data.Date,
+    priv more: u64,
+    priv second: Option<view Event>,
+}
+
+pub fn Group.summary(g: Group) -> Option<str> {
+    let .Some(other) = g.second else { return .None }
+    if g.more > 1 { return .Some("${g.more} more updates") }
+    .Some(if other.kind == .Pushed { "New commits" } else { other.title.clone() })
+}
+
+pub fn groups(inbox: [Event]) -> Vec<Group> from { inbox } {
+    let events: Vec<view Event> = []
+    for i in 0..inbox.len() {
+        let e: view Event = inbox[i]
+        events.push(e)
+    }
+    events.sort_by { a, b => a.request.cmp(b.request).then(by_done(a, b)).then(by_priority(a, b)) }
+    let out: Vec<Group> = []
+    let at: u64 = 0
+    while at < events.len() {
+        let group = Group { lead: events[at], newest: events[at].at, more: 0, second: .None }
+        at += 1
+        while at < events.len() && events[at].request == group.lead.request {
+            if events[at].done == group.lead.done {
+                group.newest = group.newest.max(events[at].at)
+                if group.more == 0 { group.second = .Some(events[at]) }
+                group.more += 1
+            }
+            at += 1
+        }
+        out.push(group)
+    }
+    out.sort_by { a, b => by_done(a.lead, b.lead).then(b.newest.cmp(a.newest)).then(by_priority(a.lead, b.lead)) }
+    out
+}
+
+pub fn add(mut inbox: Vec<Event>, move found: Vec<Event>) {
+    let held = Set.new<str>()
+    for e in inbox { held.insert(e.id.clone()) }
+    for e in move found {
+        if held.insert(e.id.clone()) { inbox.push(e) }
+    }
+    inbox.sort_by { a, b => b.at.cmp(a.at).then(a.kind.weight().cmp(b.kind.weight())) }
+}
+
+pub fn prune(mut inbox: Vec<Event>, now: data.Date, live: Option<Set<str>>) {
+    inbox.retain { e =>
+        let age: i64 = now.since(e.at)
+        let gone: bool = if live is .Some(ids) { !ids.contains(e.request) && e.kind != .Closed } else { false }
+        age < KEEP_DAYS * data.DAY_MS && !(gone && age >= GONE_DAYS * data.DAY_MS)
+    }
+    inbox.truncate(CAP)
+}
+
+@derive(Eq, Show)
+pub struct Notice {
+    pub request: str,
+    pub title: str,
+    pub body: str,
+}
+
+pub fn notices(found: [Event], levels: Levels, banners: bool) -> Vec<Notice> {
+    let out: Vec<Notice> = []
+    if !banners { return out }
+    let leads: Vec<(u64, u64)> = []
+    let told = Set.new<str>()
+    for i in 0..found.len() {
+        if levels.level(found[i].kind) == .Off || !told.insert(found[i].request.clone()) { continue }
+        let lead: Option<u64> = .None
+        let count: u64 = 0
+        for j in i..found.len() {
+            if found[j].request != found[i].request { continue }
+            let level: Level = levels.level(found[j].kind)
+            if level != .Off { count += 1 }
+            if level == .Notify && (lead is .None || (lead is .Some(at) && by_priority(found[j], found[at]) == .Less)) { lead = .Some(j) }
+        }
+        if lead is .Some(at) { leads.push((at, count)) }
+    }
+    leads.sort_by { a, b => found[a.0].kind.weight().cmp(found[b.0].kind.weight()) }
+    leads.truncate(MAX_NOTICES)
+    for (at, n) in leads {
+        let e: view Event = found[at]
+        let count: str = if n > 1 { " · $n updates" } else { "" }
+        out.push(Notice { request: e.request.clone(), title: e.title.clone(), body: "${e.reference}$count\n${e.subject}" })
+    }
+    out
+}
+
+impl std.Json for Target {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Request => std.Json.to_json("request", mut out, mut at),
+            .OpenThread => std.Json.to_json("openThread", mut out, mut at),
+            .NewCommits => std.Json.to_json("newCommits", mut out, mut at),
+            .Pipeline(job) => std.Json.to_json(PipelineTarget { pipeline: job.clone() }, mut out, mut at),
+            .Thread(id) => std.Json.to_json(ThreadTarget { thread: id.clone() }, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Target fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Target fails { std.json.Bad } {
+        let start: u64 = std.json.skip_ws(bytes, at)
+        let value: std.json.Value = std.Json.from_json_at(bytes, mut at, depth)?
+        if value.as_str() is .Some(word) {
+            match word {
+                "request" => return .Request,
+                "openThread" => return .OpenThread,
+                "newCommits" => return .NewCommits,
+                _ => {},
+            }
+        }
+        if value.get_view("pipeline") is .Some(job) { return .Pipeline(job.as_str()) }
+        if value.get_view("thread") is .Some(id) && id.as_str() is .Some(id) { return .Thread(id) }
+        fail std.json.Bad { at: start, field: .None, expected: "a target", found: .Other }
+    }
+    fn absent() -> Target fails { std.json.Bad } { fail data.models.missing("a target") }
+}
+
+@derive(std.Json)
+priv struct PipelineTarget { pipeline: Option<str> }
+
+@derive(std.Json)
+priv struct ThreadTarget { thread: str }

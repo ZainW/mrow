@@ -1,0 +1,654 @@
+namespace mrow
+
+const MS: u64 = 1_000_000
+const SECOND: u64 = 1_000_000_000
+
+priv fn come(mut h: kit.Hover, what: u64, at_ns: u64) { h.apply(.Enter { id: ui.key("$what"), at: ui.Rect.new(0.0, 0.0, 10.0, 10.0), at_ns }, what) }
+priv fn land_on(mut h: kit.Hover, what: u64) { h.apply(.Focus { id: ui.key("$what"), at: ui.Rect.new(0.0, 0.0, 10.0, 10.0) }, what) }
+
+test "a rest opens the card and a pass does not" {
+    let h = kit.Hover {}
+    come(mut h, 1, SECOND)
+    assert h.due() == 1300 * MS && !h.shown() && !h.idle()
+    let _ = h.tick(1299 * MS)
+    assert !h.shown()
+    assert h.tick(1300 * MS) && h.shown() && h.what == 1
+    let g = kit.Hover {}
+    come(mut g, 1, SECOND)
+    g.leave(1100 * MS)
+    assert g.due() == 0
+    let _ = g.tick(1500 * MS)
+    assert !g.shown() && g.idle()
+}
+
+test "the card waits while the pointer crosses to it" {
+    let h = kit.Hover {}
+    come(mut h, 1, 0)
+    let _ = h.tick(300 * MS)
+    h.leave(SECOND)
+    assert h.due() == 1200 * MS && h.shown()
+    h.over_card(true, 1100 * MS)
+    let _ = h.tick(5 * SECOND)
+    assert h.shown()
+    h.over_card(false, 6 * SECOND)
+    assert h.due() == 6200 * MS
+    come(mut h, 1, 6100 * MS)
+    let _ = h.tick(9 * SECOND)
+    assert h.shown()
+    h.leave(10 * SECOND)
+    let _ = h.tick(10_100 * MS)
+    assert h.shown()
+    let _ = h.tick(10_200 * MS)
+    assert !h.shown() && h.idle()
+}
+
+test "a dismissal closes at once and stays closed until the pointer comes back" {
+    let h = kit.Hover {}
+    come(mut h, 1, 0)
+    let _ = h.tick(300 * MS)
+    assert h.dismiss() && !h.shown() && h.idle()
+    come(mut h, 1, SECOND)
+    let _ = h.tick(5 * SECOND)
+    assert !h.shown() && h.idle()
+    h.leave(6 * SECOND)
+    come(mut h, 1, 7 * SECOND)
+    let _ = h.tick(7300 * MS)
+    assert h.shown()
+    let g = kit.Hover {}
+    come(mut g, 1, 0)
+    assert g.dismiss()
+    let _ = g.tick(SECOND)
+    assert !g.shown() && !g.dismiss()
+}
+
+test "there is one card and another takes its place" {
+    let h = kit.Hover {}
+    come(mut h, 1, 0)
+    let _ = h.tick(300 * MS)
+    come(mut h, 2, SECOND)
+    assert !h.shown()
+    h.apply(.Blur { id: ui.key("1"), at_ns: 1050 * MS }, 1)
+    assert h.due() == 1300 * MS
+    let _ = h.tick(1300 * MS)
+    assert h.shown() && h.what == 2
+}
+
+test "the keyboard opens it at once and blur closes it" {
+    let h = kit.Hover {}
+    land_on(mut h, 1)
+    assert h.shown() && h.what == 1
+    h.apply(.Blur { id: ui.key("1"), at_ns: 3 * SECOND }, 1)
+    assert h.due() == 3200 * MS
+    let _ = h.tick(3200 * MS)
+    assert !h.shown()
+}
+
+const LEDGER: str = "https://gitlab.example.com/fieldnotes/ledger"
+
+test "a reference names a request only as its forge writes one" {
+    let s = stage_app("hover-reference")?
+    let base: Option<str> = .Some(LEDGER.clone())
+    let .Some(id) = mrow.hover.reference(s, .Gitlab, base, "!240") else { assert false; return }
+    assert id == "gitlab:fieldnotes/ledger!240"
+    assert mrow.hover.reference(s, .Gitlab, base, "#240").is_none()
+    assert mrow.hover.reference(s, .Gitlab, base, "!12").is_none()
+    let hub: Option<(str, str)> = .None
+    if s.store.account(.Github) is .Some(a) { for m in a.open { if hub.is_none() && m.project_url() is .Some(url) { hub = .Some((url.clone(), m.iid.clone())) } } }
+    let .Some((url, iid)) = hub else { assert false; return }
+    assert mrow.hover.reference(s, .Github, .Some(url.clone()), "#$iid").is_some()
+    assert mrow.hover.reference(s, .Github, .Some(url.clone()), "!$iid").is_none()
+    assert mrow.hover.reference_key("note-1", "!240", 0) != mrow.hover.reference_key("note-2", "!240", 0)
+    assert mrow.hover.reference_key("note-1", "!240", 0) != mrow.hover.reference_key("note-1", "!240", 1)
+}
+
+priv fn comment() -> Stage needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } {
+    let d = stage("hover-reference")?
+    d.wait(300)
+    d.app.hover.clear()
+    d.settle()
+    move d
+}
+
+priv fn card_of(d: Stage) -> Option<Element> {
+    for e in move d.elements() { if e.role == "note" { return .Some(move e) } }
+    .None
+}
+priv fn card_says(d: Stage, words: str) -> bool {
+    let .Some(card) = card_of(d) else { return false }
+    for e in d.elements() { if e.path.starts_with("${card.path}/") && (e.text == words || e.label == words) { return true } }
+    false
+}
+priv fn pill_of(d: Stage, reference: str) -> Element fails { Invalid } {
+    for e in move d.elements() { if e.label == reference && e.focusable { return move e } }
+    fail Invalid { message: "no pill for $reference" }
+}
+priv fn node_of(d: Stage, e: Element) -> ui.Id {
+    for id in d.w.slab.v.decl.id { if e.path.ends_with("#${id.bits}") { return id } }
+    ui.Id.none()
+}
+priv fn middle_of(r: ui.Rect) -> (f32, f32) { (r.x + r.w / 2.0, r.y + r.h / 2.0) }
+priv fn over(a: ui.Rect, b: ui.Rect) -> bool { a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h }
+
+priv fn point_at(mut d: Stage, reference: str) -> (f32, f32) needs { ui.WindowHost } fails { Invalid } {
+    let (x, y) = middle_of(at_of(pill_of(d, reference)?))
+    d.move_to(x, y)
+    (x, y)
+}
+priv fn rest_on_240(mut d: Stage) -> (f32, f32) needs { ui.WindowHost } fails { Invalid } {
+    let at = point_at(mut d, "!240")?
+    d.wait(500)
+    assert card_of(d).is_some()
+    at
+}
+
+test "resting on a reference opens its card clear of the pill and passing over does not" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = comment()?
+        let _ = point_at(mut d, "!240")?
+        d.wait(150)
+        assert card_of(d).is_none()
+        d.move_to(40.0, 700.0)
+        d.wait(600)
+        assert card_of(d).is_none() && d.app.hover.card.idle()
+        let _ = point_at(mut d, "!240")?
+        d.wait(250)
+        assert card_of(d).is_none()
+        d.wait(300)
+        let .Some(card) = card_of(d) else { assert false; return }
+        assert card.label.starts_with("fieldnotes/ledger!240 ")
+        let (at, pill) = (at_of(card), at_of(pill_of(d, "!240")?))
+        assert !over(at, pill)
+        assert at.x >= 0.0 && at.y >= 0.0 && at.x + at.w <= 1240.0 && at.y + at.h <= 820.0
+        let .Some(item) = d.app.store.item("gitlab:fieldnotes/ledger!240") else { assert false; return }
+        let step = d.app.store.status_of(item, d.app.wall).step.clone()
+        assert card_says(d, item.title) && card_says(d, step)
+        assert pill_of(d, "!240")?.description == "" && pill_of(d, "#12")?.description == "Open in GitLab"
+        d.close()
+    }
+}
+
+test "the card stays while the pointer is on it and goes a moment after it leaves" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = comment()?
+        let _ = rest_on_240(mut d)?
+        let .Some(card) = card_of(d) else { assert false; return }
+        let (x, y) = middle_of(at_of(card))
+        d.move_to(x, y)
+        d.wait(1000)
+        assert card_of(d).is_some()
+        d.move_to(40.0, 700.0)
+        d.wait(100)
+        assert card_of(d).is_some()
+        d.wait(600)
+        assert card_of(d).is_none()
+        let _ = rest_on_240(mut d)?
+        let was = at_of(pill_of(d, "!240")?)
+        d.send(.Resize { width: 1100.0, height: 780.0 })
+        d.app.hover.card.focused = true
+        d.settle()
+        let .Some(moved) = card_of(d) else { assert false; return }
+        let now = at_of(pill_of(d, "!240")?)
+        assert now != was && std.f32.abs(at_of(moved).y + at_of(moved).h + 6.0 - now.y) < 1.0 && std.f32.abs(at_of(moved).x - now.x) < 1.0
+        d.app.hover.clear()
+        let _ = rest_on_240(mut d)?
+        d.move_to(-16.0, -16.0)
+        d.wait(400)
+        assert card_of(d).is_none()
+        d.close()
+    }
+}
+
+test "escape a scroll a press and another key each take it down at once" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for what in ["Escape", "a scroll", "a press", "a key"] {
+            let d = comment()?
+            let (x, y) = rest_on_240(mut d)?
+            match what {
+                "Escape" => d.quick(.Key { key: .Escape, mods: ui.Mods {} })
+                "a scroll" => d.quick(.Wheel { x, y, dy: 40.0 })
+                "a press" => { d.quick(.Down { x: 700.0, y: 110.0 }); d.quick(.Up { x: 700.0, y: 110.0 }) }
+                _ => d.quick(.Key { key: .Char('x'), mods: ui.Mods {} })
+            }
+            assert !d.app.hover.card.shown()
+            d.wait(300)
+            assert card_of(d).is_none()
+            if what == "Escape" {
+                d.move_to(x + 1.0, y)
+                d.wait(1000)
+                assert card_of(d).is_none()
+            }
+            d.close()
+        }
+        let d = comment()?
+        let _ = rest_on_240(mut d)?
+        let .Some(card) = card_of(d) else { assert false; return }
+        let (x, y) = middle_of(at_of(card))
+        d.move_to(x, y)
+        d.click(x, y)
+        d.wait(500)
+        assert card_of(d).is_some()
+        let (px, py) = point_at(mut d, "!240")?
+        d.click(px, py)
+        d.wait(500)
+        assert card_of(d).is_none() && d.w.focused() != node_of(d, pill_of(d, "!240")?)
+        d.close()
+    }
+}
+
+test "the card sits above its pill and below when there is no room and the scroll goes on" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let s = stage_app("hover-person")?
+        s.hover.clear()
+        let id = s.store.selected_id.clone() ?? ""
+        let words = "See !240 for the columns.\n\n"
+        for n in 1u64..40 { words.push("Paragraph $n of a long description.\n\n") }
+        for a in mut s.store.accounts { for m in mut a.open { if m.id == id { m.description = words.clone() } } }
+        let d = stage_on(move s, 1240.0, 820.0)?
+        d.wait(300)
+        let (x, y) = rest_on_240(mut d)?
+        let .Some(card) = card_of(d) else { assert false; return }
+        let (above, at) = (at_of(card), at_of(pill_of(d, "!240")?))
+        assert above.y + above.h <= at.y && std.f32.abs(above.x - at.x) < 1.0
+        d.quick(.Wheel { x, y, dy: at.y - 92.0, precise: true })
+        assert !d.app.hover.card.shown()
+        d.wait(300)
+        assert std.f32.abs(at_of(pill_of(d, "!240")?).y - 92.0) < 2.0
+        d.move_to(40.0, 700.0)
+        d.wait(300)
+        let _ = rest_on_240(mut d)?
+        let .Some(under) = card_of(d) else { assert false; return }
+        let (below, now) = (at_of(under), at_of(pill_of(d, "!240")?))
+        assert below.y >= now.y + now.h && below.y + below.h <= 820.0 && below.x + below.w <= 1240.0
+        d.close()
+    }
+}
+
+test "a key goes on to the field being typed in and escape is spent on the card" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = comment()?
+        let draft = data.DraftKey.Comment(d.selected())
+        let field: Option<ui.Rect> = .None
+        for e in d.elements() { if e.role == "textbox" && e.rect[0] > 400.0 { field = .Some(at_of(e)) } }
+        let .Some(r) = field else { assert false; return }
+        let (x, y) = middle_of(r)
+        d.click(x, y)
+        let typing = d.w.focused()
+        assert !typing.is_none()
+        let _ = rest_on_240(mut d)?
+        d.quick(.Commit { text: "x" })
+        d.settle()
+        assert card_of(d).is_none() && d.app.draft_text(draft) == "x"
+        d.move_to(40.0, 700.0)
+        d.wait(400)
+        let _ = rest_on_240(mut d)?
+        d.hit(.Escape)
+        assert card_of(d).is_none()
+        assert d.w.focused() == typing && d.app.draft_text(draft) == "x"
+
+        let reply: Option<ui.Rect> = .None
+        for e in d.elements() { if e.role == "button" && e.label == "Reply" && e.rect[1] < 800.0 { reply = .Some(at_of(e)) } }
+        let .Some(b) = reply else { assert false; return }
+        let (rx, ry) = middle_of(b)
+        d.click(rx, ry)
+        d.wait(500)
+        let answering = d.w.focused()
+        assert !answering.is_none() && answering != typing
+        let _ = rest_on_240(mut d)?
+        d.hit(.Escape)
+        assert card_of(d).is_none() && d.w.focused() == answering && d.w.rect_of(answering).is_some()
+        d.hit(.Escape)
+        assert d.w.rect_of(answering).is_none()
+        d.close()
+    }
+}
+
+test "a press before the rest is up means no card" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = comment()?
+        let _ = point_at(mut d, "!240")?
+        d.wait(100)
+        d.quick(.Down { x: 700.0, y: 110.0 })
+        d.quick(.Up { x: 700.0, y: 110.0 })
+        d.wait(600)
+        assert card_of(d).is_none()
+        d.close()
+    }
+}
+
+test "a selection dragged across a reference opens nothing" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = comment()?
+        let (x, y) = middle_of(at_of(pill_of(d, "!240")?))
+        d.move_to(x + 160.0, y)
+        d.quick(.Down { x: x + 160.0, y })
+        d.wait(17)
+        d.move_to(x, y)
+        d.wait(600)
+        assert card_of(d).is_none() && d.app.hover.card.idle()
+        d.quick(.Up { x, y })
+        d.move_to(x + 1.0, y)
+        d.wait(600)
+        assert card_of(d).is_none() && d.app.hover.card.idle()
+        d.move_to(40.0, 700.0)
+        let _ = rest_on_240(mut d)?
+        d.close()
+    }
+}
+
+test "the keyboard reaching a reference opens its card at once" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = comment()?
+        let id = node_of(d, pill_of(d, "!169")?)
+        d.quick(.Focus { id })
+        d.tick(17)
+        let .Some(card) = card_of(d) else { assert false; return }
+        assert card.label.starts_with("fieldnotes/ledger!169 ")
+        assert d.w.focused() == id && !card.focused
+        assert card_says(d, "Merged")
+        d.hit(.Tab)
+        d.wait(300)
+        assert card_of(d).is_none()
+        d.close()
+    }
+}
+
+test "a reference mrow doesnt have stays a plain link" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = comment()?
+        assert pill_of(d, "#12")?.description == "Open in GitLab"
+        let _ = point_at(mut d, "#12")?
+        d.wait(1000)
+        assert card_of(d).is_none() && d.app.hover.card.idle()
+        d.close()
+    }
+}
+
+test "the card goes with the review it opened over" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = comment()?
+        let _ = rest_on_240(mut d)?
+        let other = ""
+        for p in d.app.store.visible_items(d.app.wall) { if d.app.store.at(p).iid == "88" { other = d.app.store.at(p).id.clone() } }
+        assert !other.is_empty()
+        d.app.store.selected_id = .Some(other)
+        d.wait(100)
+        assert card_of(d).is_none() && !d.app.hover.card.shown()
+        d.close()
+        let t = comment()?
+        let _ = rest_on_240(mut t)?
+        t.app.detail_tabs.insert(t.selected(), .Changes)
+        t.wait(100)
+        assert card_of(t).is_none() && !t.app.hover.card.shown()
+        t.close()
+    }
+}
+
+priv fn cover_with(mut s: App, what: str) {
+    match what {
+        "Settings" => s.settings_open = true
+        "the palette" => s.palette.open = true
+        "the inbox" => s.inbox_open = true
+        _ => s.review_panel = s.store.selected_id.clone()
+    }
+}
+
+test "a card never shares the window with a sheet a panel or the palette" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for what in ["Settings", "the palette", "the inbox", "the review panel"] {
+            let d = comment()?
+            let _ = rest_on_240(mut d)?
+            cover_with(mut d.app, what)
+            d.wait(100)
+            assert card_of(d).is_none() && !d.app.hover.card.shown()
+            d.close()
+            let e = comment()?
+            let id = node_of(e, pill_of(e, "!169")?)
+            cover_with(mut e.app, what)
+            e.wait(100)
+            e.quick(.Focus { id })
+            e.wait(600)
+            assert card_of(e).is_none() && e.app.hover.card.idle()
+            e.close()
+        }
+    }
+}
+
+priv fn arrives(reduced: bool) -> f32 needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } {
+    let d = comment()?
+    d.w.prefer(if reduced { .Reduced } else { .Full })
+    d.tick(17)
+    let _ = point_at(mut d, "!240")?
+    let first: Option<f32> = .None
+    for _ in 0..60u64 {
+        d.tick(17)
+        if d.w.rect_of(kit.hover_card_id(d.app.hover.card)) is .Some(r) { first = .Some(r.y); break }
+    }
+    let .Some(y) = first else { fail Invalid { message: "the card never came" } }
+    d.wait(1500)
+    let .Some(r) = d.w.rect_of(kit.hover_card_id(d.app.hover.card)) else { fail Invalid { message: "the card went" } }
+    d.close()
+    std.f32.abs(y - r.y)
+}
+
+test "reduce motion shows the card without its motion" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        assert arrives(false)? > 1.0
+        assert arrives(true)? < 0.001
+    }
+}
+
+test "with the experiment off the page is as it was" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = comment()?
+        d.app.store.prefs.experimental_hover_cards = false
+        d.settle()
+        assert pill_of(d, "!240")?.description == "Open in GitLab"
+        let _ = point_at(mut d, "!240")?
+        d.wait(1000)
+        assert card_of(d).is_none() && d.app.hover.card.idle() && d.app.hover.target.is_none()
+        d.close()
+        let t = stage("hover-reference")?
+        t.wait(300)
+        assert card_of(t).is_some()
+        t.app.store.prefs.experimental_hover_cards = false
+        t.wait(100)
+        assert card_of(t).is_none()
+        t.close()
+        let p = stage("hover-person")?
+        assert p.named("img", "Tomás Varga").is_some()
+        p.app.store.prefs.experimental_hover_cards = false
+        p.settle()
+        assert p.named("img", "Tomás Varga").is_none()
+        p.close()
+    }
+}
+
+test "resting on a reviewer opens their card" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("hover-person")?
+        d.wait(300)
+        let .Some(pinned) = card_of(d) else { assert false; return }
+        assert pinned.label == "Tomás Varga"
+        d.app.hover.clear()
+        d.settle()
+        assert card_of(d).is_none()
+        let .Some(line) = d.named("img", "Tomás Varga, Approved") else { assert false; return }
+        let (x, y) = middle_of(at_of(line))
+        d.move_to(x, y)
+        d.wait(800)
+        let .Some(card) = card_of(d) else { assert false; return }
+        assert !over(at_of(card), at_of(line))
+        assert card_says(d, "@tomas.v") && card_says(d, "Reviewer · Approved") && card_says(d, "One of your favourite reviewers")
+        assert d.app.tips.target == 0
+        d.move_to(40.0, 700.0)
+        d.wait(400)
+        let .Some(asker) = d.named("img", "Maya Lindqvist") else { assert false; return }
+        let (ax, ay) = middle_of(at_of(asker))
+        for i in 0u64..4 { d.move_to(ax + i.to_f32(), ay); d.wait(200) }
+        assert card_says(d, "Opened this merge request")
+        assert d.app.tips.target == 0
+        let id = node_of(d, line)
+        d.move_to(40.0, 700.0)
+        d.wait(400)
+        d.click(x, y)
+        assert d.w.focused() != id
+        d.move_to(40.0, 700.0)
+        let stops: u64 = 0
+        for _ in 0..80u64 { d.quick(.Key { key: .Tab, mods: ui.Mods {} }); if d.w.focused() == id { stops += 1; break } }
+        assert stops == 1
+        d.tick(17)
+        assert card_of(d).is_some()
+        d.close()
+    }
+}
+
+test "what mrow knows about someone is their part in the review" {
+    let s = stage_app("to-review")?
+    let .Some(found) = s.store.item("gitlab:fieldnotes/ledger!214") else { assert false; return }
+    let item = found.to_owned()
+    assert mrow.hover.known(item.author, item, s.store.prefs) == [mrow.hover.Known.Author]
+    let .Some(i) = item.reviewers.find_index({ r => r.person.username == "tomas.v" }) else { assert false; return }
+    let tomas = item.reviewers[i].person.clone()
+    assert mrow.hover.known(tomas, item, s.store.prefs) == [mrow.hover.Known.Reviewer(.Approved)]
+    let prefs = s.store.prefs.clone()
+    data.reviewers.toggle(mut prefs, item, tomas)
+    assert mrow.hover.known(tomas, item, prefs) == [mrow.hover.Known.Reviewer(.Approved), mrow.hover.Known.Favourite]
+    assert mrow.hover.known(data.Person.new("jonah.ek", "Jonah Ek"), item, prefs).is_empty()
+}
+
+test "references are looked up in the lists mrow has and nowhere else" {
+    let s = stage_app("to-review")?
+    s.store.prefs.experimental_hover_cards = true
+    s.store.selected_id = .Some("gitlab:fieldnotes/ledger!214")
+    let slashed: Option<str> = .Some("$LEDGER/")
+    assert mrow.hover.reference(s, .Gitlab, slashed, "!240").is_some()
+    assert mrow.hover.reference(s, .Gitlab, slashed, "!169").is_some()
+    assert mrow.hover.reference(s, .Gitlab, slashed, "!214").is_none()
+    assert mrow.hover.reference(s, .Gitlab, slashed, "!88").is_none()
+    assert mrow.hover.reference(s, .Gitlab, slashed, "!9999").is_none()
+    assert mrow.hover.reference(s, .Gitlab, .Some(LEDGER.clone()), "!").is_none()
+    assert mrow.hover.reference(s, .Gitlab, .None, "!240").is_none()
+    assert mrow.hover.reference(s, .Gitlab, .Some("https://gitlab.example.com/fieldnotes/led"), "!240").is_none()
+    s.store.prefs.experimental_hover_cards = false
+    assert mrow.hover.reference(s, .Gitlab, .Some(LEDGER.clone()), "!240").is_none()
+}
+
+test "a request stands by its next step when its mine and by my review when it isnt" {
+    let s = stage_app("to-review")?
+    let .Some(mine) = s.store.item("gitlab:fieldnotes/ledger!240") else { assert false; return }
+    let status = s.store.status_of(mine, s.wall)
+    assert mrow.hover.standing(s, mine) == mrow.hover.Stands.Mine(status.standing, status.step.clone())
+    let .Some(asked) = s.store.item("gitlab:fieldnotes/ledger!214") else { assert false; return }
+    assert mrow.hover.standing(s, asked) == mrow.hover.Stands.Review(.Unreviewed)
+    let .Some(merged) = s.store.item("gitlab:fieldnotes/ledger!169") else { assert false; return }
+    assert mrow.hover.standing(s, merged) == mrow.hover.Stands.Merged
+}
+
+priv fn stops_of(mut d: Stage) -> Vec<Element> needs { ui.WindowHost } {
+    let out: Vec<Element> = []
+    let first = ui.Id.none()
+    for _ in 0..120u64 {
+        d.hit(.Tab)
+        let at = d.w.focused()
+        if at.is_none() { continue }
+        if at == first { break }
+        if first.is_none() { first = at }
+        for e in move d.elements() { if e.path.ends_with("#${at.bits}") { out.push(move e); break } }
+    }
+    move out
+}
+priv fn pictures(stops: [Element]) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in stops { if e.role == "img" { out.push(e.label.clone()) } }
+    out
+}
+
+test "the people at the head of a review are stops while their cards are on" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("hover-person")?
+        d.app.hover.clear()
+        d.settle()
+        assert pictures(stops_of(mut d)) == ["Maya Lindqvist", "Robin Okafor, Not reviewed", "Tomás Varga, Approved"]
+        let .Some(robin) = d.named("img", "Robin Okafor, Not reviewed") else { assert false; return }
+        let id = node_of(d, robin)
+        d.quick(.Focus { id })
+        d.tick(17)
+        let .Some(card) = card_of(d) else { assert false; return }
+        assert card.label == "Robin Okafor"
+        d.app.detail_tabs.insert(d.selected(), .Conversation)
+        d.settle()
+        assert pictures(stops_of(mut d)).is_empty()
+        d.close()
+        let e = stage("to-review")?
+        assert pictures(stops_of(mut e)).is_empty()
+        e.close()
+    }
+}
+
+priv fn picking(d: Stage) -> bool { if d.app.kit_diff.of(d.selected()) is .Some(v) { v.picking() } else { false } }
+
+test "a press on a number takes a hover card down and none opens while it is held" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let s = stage_app("line-range-thread")?
+        s.store.prefs.experimental_hover_cards = true
+        let d = stage_on(move s, 1240.0, 820.0)?
+        d.wait(600)
+        let .Some(code) = d.elements().find_index({ e => e.text.trim() == "out.flush()?;" }) else { assert false; return }
+        let line = at_of(d.elements()[code])
+        let (x, y) = middle_of(d.review_rect("face", "thread-t1")?)
+        d.move_to(x, y)
+        d.wait(1000)
+        assert card_of(d).is_some()
+        let (nx, ny) = (line.x - 30.0, line.y + 8.0)
+        d.move_to(nx, ny)
+        d.quick(.Down { x: nx, y: ny })
+        d.wait(48)
+        assert picking(d) && card_of(d).is_none()
+        d.move_to(x, y)
+        d.wait(1000)
+        assert card_of(d).is_none() && d.app.hover.card.idle()
+        d.quick(.Up { x, y })
+        d.wait(48)
+        assert !picking(d)
+        d.close()
+    }
+}
+
+priv fn window_turn(mut s: App, id: u64, mut w: ui.Scene<Msg>, now: u64) {
+    let _ = poll(mut s, now)
+    input(mut w, mut s, id, .Tick(now))
+    w.invalidate()
+    window_frame(mut s, id, mut w)
+    assert mrow.windows.swap(mut s, id)
+    let _ = laid(mut s, id, mut w)
+    assert mrow.windows.swap(mut s, id)
+}
+priv fn asker_in(s: App, w: ui.Scene<Msg>) -> Option<(f32, f32)> {
+    for e in tree(w, s, Options {}).elements { if e.role == "img" && e.focusable && e.label == "Maya Lindqvist" { return .Some(middle_of(at_of(e))) } }
+    .None
+}
+priv fn card_up(s: App, w: ui.Scene<Msg>) -> bool { tree(w, s, Options {}).elements.any({ e => e.role == "note" }) }
+
+test "a hover card opens in the window under the pointer only" {
+    let s = two_windows()?
+    s.store.prefs.experimental_hover_cards = true
+    s.store.selected_id = .Some(s.store.windowed[0].clone())
+    let id = s.seats[1].id
+    let other = ui.Scene.open<Msg>(256, 1040.0, 780.0)
+    defer other.close()
+    let main = ui.Scene.open<Msg>(256, 1240.0, 820.0)
+    defer main.close()
+    let now: u64 = 0
+    for _ in 0u64..3 { now += 20 * MS; window_turn(mut s, MAIN, mut main, now); window_turn(mut s, id, mut other, now) }
+    let (here, there) = (asker_in(s, main), asker_in(s, other))
+    let (.Some(a), .Some(b)) = (here, there) else { assert false; return }
+    input(mut other, mut s, id, .Move { x: b.0, y: b.1 })
+    for _ in 0u64..60 { now += 16 * MS; window_turn(mut s, MAIN, mut main, now); window_turn(mut s, id, mut other, now) }
+    assert card_up(s, other) && !card_up(s, main) && s.hover.card.idle()
+    input(mut other, mut s, id, .Move { x: 4.0, y: 4.0 })
+    for _ in 0u64..60 { now += 16 * MS; window_turn(mut s, MAIN, mut main, now); window_turn(mut s, id, mut other, now) }
+    assert !card_up(s, other)
+    input(mut main, mut s, MAIN, .Move { x: a.0, y: a.1 })
+    for _ in 0u64..60 { now += 16 * MS; window_turn(mut s, MAIN, mut main, now); window_turn(mut s, id, mut other, now) }
+    assert card_up(s, main) && !card_up(s, other)
+}

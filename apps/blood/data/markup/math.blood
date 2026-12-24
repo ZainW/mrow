@@ -1,0 +1,100 @@
+namespace data.markup
+
+priv fn math_end(s: str, at: u64) -> Option<u64> {
+    if at+1 >= s.len() { return .None }
+    let slash = s.byte(at) == '\\'
+    let double = !slash && s.byte(at+1) == '$'
+    let single = !slash && !double
+    let start = if single { at+1 } else { at+2 }
+    if start >= s.len() || (double && s.byte(start) == '$') { return .None }
+    if single && ((at > 0 && std.text.is_ascii_alnum(s.byte(at-1))) || std.text.is_ascii_space(s.byte(start))) { return .None }
+    let i = start
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '\n' { return .None }
+        if c == '\\' {
+            if i+1 == s.len() || s.byte(i+1) == '\n' { return .None }
+            if slash && s.byte(i+1) == (if s.byte(at+1) == '(' { ')' } else { ']' }) {
+                if data.is_blank(s[start..i]) { return .None }
+                return .Some(i+2)
+            }
+            i += 2
+            continue
+        }
+        if c == '$' && single {
+            if i == start || std.text.is_ascii_space(s.byte(i-1)) { return .None }
+            if i+1 < s.len() && (std.text.is_ascii_alnum(s.byte(i+1)) || s.byte(i+1) == '_') { return .None }
+            return .Some(i+1)
+        }
+        if c == '$' && double && i+1 < s.len() && s.byte(i+1) == '$' { return .Some(i+2) }
+        i += 1
+    }
+    .None
+}
+
+priv fn display(src: str) -> Option<str> {
+    let s = data.trim(src)
+    if !s.starts_with("$$") && !s.starts_with("\\[") { return .None }
+    let first = s.find("\n") ?? s.len()
+    if first == s.len() {
+        if (s.starts_with("$$$$") || s.starts_with("\\[")) && math_end(s,0) == .Some(s.len()) {
+            return .Some(s[2..s.len()-2].clone())
+        }
+        return .None
+    }
+    let last = s.rfind("\n") ?? return .None
+    if last <= first+1 { return .None }
+    let close = match data.trim(s[..first]) {
+        "$$" => "$$", "$$$$" => "$$$$", "\\[" => "\\]", _ => return .None
+    }
+    if data.trim(s[last+1..]) != close || data.is_blank(s[first+1..last]) { return .None }
+    .Some(s[first+1..last].clone())
+}
+
+priv fn unescaped(s: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '\\' && i+1 < s.len() {
+            let c = s.byte(i+1)
+            if c > 32 && c < 127 && !std.text.is_ascii_alnum(c) { i += 1 }
+        }
+        let ch = s.decode_char(i)
+        out.push_char(ch.c)
+        i += ch.len
+    }
+    out
+}
+
+// Markdown reports an escaped punctuation mark as its own text event.
+// Match the joined prose, but keep the TeX spelling, including backslashes.
+priv fn math_prose(mut b: Builder, source: str, s: str) {
+    let from: u64 = 0
+    let i: u64 = 0
+    let no_paren = false
+    let no_bracket = false
+    while i < s.len() {
+        let c = s.byte(i)
+        i += 1
+        if c != '$' && !(c == '(' && !no_paren) && !(c == '[' && !no_bracket) { continue }
+        let needle = if c == '$' { "$$" } else if c == '(' { "\\(" } else { "\\[" }
+        let at = source.find_from(needle,b.math_from) ?? {
+            if c == '(' { no_paren = true } else if c == '[' { no_bracket = true }
+            continue
+        }
+        b.math_from = at+needle.len()
+        if at == 0 && c == '(' { continue }
+        if at > 0 && source.byte(at-1) == '\\' { continue }
+        let end = math_end(source,at) ?? continue
+        let label = unescaped(source[at..end].clone())
+        if !s[i-1..].starts_with(label) { continue }
+        b.line.text.push(s[from..i-1])
+        let start = b.line.text.len()
+        b.line.text.push(source[at..end])
+        span(mut b.line,start,.Math)
+        i = i-1+label.len()
+        from = i
+        b.math_from = end
+    }
+    b.line.text.push(s[from..])
+}

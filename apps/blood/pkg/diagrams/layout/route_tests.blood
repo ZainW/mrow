@@ -1,0 +1,406 @@
+namespace diagrams
+
+priv fn sharpest_turn(pts: [Point]) -> f32 {
+    let best: f32 = 0.0
+    let prev: Option<f32> = .None
+    for k in 1..pts.len() {
+        let a = pts[k - 1]
+        let b = pts[k]
+        if dist(a,b) <= 0.001 { continue }
+        let dir = (b.y - a.y).atan2(b.x - a.x)
+        if prev is .Some(p) {
+            let turn = ((dir - p) * 57.29577951308232).abs()
+            best = best.max(if turn > 180.0 { 360.0 - turn } else { turn })
+        }
+        prev = .Some(dir)
+    }
+    best
+}
+
+test "curves leave and arrive along the rank axis" {
+    let anchors: Vec<Point> = [pt(0.0,0.0),pt(40.0,100.0),pt(40.0,200.0)]
+    let pts = curve_with_slopes(anchors,anchor_slopes(anchors))
+    assert pts[0].x == 0.0 && pts[0].y == 0.0
+    assert pts[pts.len() - 1].x == 40.0 && pts[pts.len() - 1].y == 200.0
+    let a = pts[0]
+    let b = pts[1]
+    assert (b.x - a.x).abs() < (b.y - a.y).abs() * 0.05
+    assert sharpest_turn(pts) < 6.0
+    assert curve_with_slopes([pt(5.0,0.0),pt(5.0,90.0)],[0.0,0.0]).len() == 2
+}
+
+test "multi bend curve flows through monotonic bends without flat shelves" {
+    let anchors: Vec<Point> = [pt(0.0,0.0),pt(20.0,40.0),pt(50.0,100.0),pt(25.0,160.0),pt(0.0,200.0)]
+    let slopes = anchor_slopes(anchors)
+    assert slopes[0] == 0.0 && slopes[4] == 0.0 && slopes[2] == 0.0
+    assert slopes[1] > 0.3 && slopes[3] < -0.3
+    assert sharpest_turn(curve_with_slopes(anchors,slopes)) < 12.0
+}
+
+test "grid queries include touching boxes and skip nonfinite boxes" {
+    let boxes: Vec<Rect> = [rect(-10.0,0.0,130.0,40.0),rect(130.0,40.0,480.0,320.0),rect(0.0,0.0,std.f32.NAN,20.0)]
+    let grid = grid_mapped(boxes) { r => r }
+    let hits: Vec<u64> = []
+    let _ = grid_query(grid,rect(130.0,40.0,130.0,40.0)) { i =>
+        hits.push(i)
+        true
+    }
+    assert hits.len() == 2 && hits[0] == 0 && hits[1] == 1
+    assert grid_query(grid,rect(-100.0,-100.0,-99.0,-99.0),{ _ => false })
+}
+
+test "fan departure and spread order by slope and skip collinear bends" {
+    let a = departure([pt(90.0,334.0),pt(90.0,305.0),pt(90.0,273.0),pt(48.0,216.0)],true)
+    let b = departure([pt(48.0,216.0),pt(90.0,273.0),pt(90.0,305.0),pt(90.0,334.0)],false)
+    let c = departure([pt(90.0,300.0),pt(90.0,280.0),pt(90.0,100.0)],true)
+    assert a.x == 48.0 && a.rise == 118.0 && b.x == 48.0 && b.rise == 118.0
+    assert c.x == 90.0 && c.rise == 200.0
+    let slots = spread([
+        FanEnd { node:3,side:-1,natural:90.0,target:Departure { x:75.5,rise:29.0 },edge:2,start:false },
+        FanEnd { node:3,side:-1,natural:90.0,target:Departure { x:74.1,rise:260.0 },edge:3,start:true }
+    ],90.0,20.0)
+    assert slots[0] < slots[1]
+    let parallel = spread([
+        FanEnd { node:0,side:1,natural:96.0,target:Departure { x:96.0,rise:100.0 },edge:9,start:true },
+        FanEnd { node:0,side:1,natural:104.0,target:Departure { x:104.0,rise:100.0 },edge:1,start:true }
+    ],100.0,40.0)
+    assert parallel[0] < parallel[1]
+}
+
+test "labels break the line instead of covering it" {
+    let box = rect(10.0,40.0,30.0,60.0)
+    let runs = outside([pt(20.0,0.0),pt(20.0,50.0),pt(20.0,100.0)],box)
+    assert runs.len() == 2
+    assert (runs[0][runs[0].len() - 1].y - 40.0).abs() < 0.1 && (runs[1][0].y - 60.0).abs() < 0.1
+    assert outside([pt(0.0,0.0),pt(0.0,9.0)],box).len() == 1
+}
+
+test "routes keep the tip on the outline while trimming the shaft" {
+    let a = pt(25.0,30.0)
+    let b = pt(25.0,180.0)
+    let placed = Placed { centers:[a,b], paths:[[a,b]], labels:[.None], clusters:[] }
+    let ctx = Ctx.new(move placed,[pt(50.0,40.0),pt(50.0,40.0)],[.Rect,.Rect],[.None],false,[(0,1)],3.0)
+    ctx.fanned(false)
+    let r = ctx.route(0,false,pt(3.0,8.0))
+    assert r.tip_start.y == 50.0 && r.tip_end.y == 160.0
+    assert r.dir_start.y == -1.0 && r.dir_end.y == 1.0
+    assert r.curve.len() == 2 && r.curve[0].y == 53.0 && r.curve[1].y == 152.0
+    assert ctx.right_outline_x(0,30.0) == 50.0
+}
+
+test "a horizontal edge can stop at a cluster border before its target node" {
+    let a = pt(25.0,30.0)
+    let b = pt(25.0,180.0)
+    let placed = Placed { centers:[a,b], paths:[[a,b]], labels:[.None], clusters:[rect(-5.0,130.0,55.0,230.0)] }
+    let ctx = Ctx.new(move placed,[pt(50.0,40.0),pt(50.0,40.0)],[.Rect,.Rect],[.None],true,[(0,1)],3.0)
+    ctx.cluster_ends([(.None,.Some(0))])
+    ctx.homes([[],[0]],[[0]])
+    ctx.fanned(false)
+    let r = ctx.route(0,false,pt(0.0,8.0))
+    assert r.tip_start.x == 55.0 && r.tip_end.x == 130.0
+    assert r.tip_start.y == 25.0 && r.tip_end.y == 25.0
+    assert r.dir_end.x == 1.0 && r.dir_end.y == 0.0
+    assert r.curve.len() == 2 && r.curve[1].x == 122.0
+}
+
+test "a full sized node grid keeps straight edges between consecutive ranks" {
+    let n = MAX_ITEMS_CEILING
+    let centers = Vec.from_fn(n) { i => pt(25.0,i.to_f32() * 100.0) }
+    let paths: Vec<Vec<Point>> = Vec.from_fn(n - 1) { i => [centers[i],centers[i + 1]] }
+    let labels: Vec<Option<Point>> = Vec.filled(n - 1,.None)
+    let placed = Placed { centers, paths, labels:labels.clone(), clusters:[] }
+    let sizes = Vec.filled(n,pt(50.0,40.0))
+    let ends: Vec<(u64,u64)> = Vec.from_fn(n - 1) { i => (i,i + 1) }
+    let ctx = Ctx.new(move placed,sizes,Vec.filled(n,.Rect),labels,false,ends,3.0)
+    ctx.fanned(false)
+    for i in 0..n-1 {
+        let r = ctx.route(i,false,pt(0.0,8.0))
+        let top = i.to_f32() * 100.0
+        assert r.tip_start.y == top + 20.0 && r.tip_end.y == top + 80.0
+        assert r.curve.len() == 2 && r.curve[1].y == top + 72.0
+    }
+}
+
+priv fn route_canvas(source: str, paint: Style) -> Canvas fails { Error } {
+    let d = parse(source)?
+    let .Flowchart(f) = d.model else { fail .InternalError }
+    let .Some(c) = flowchart_canvas(f,paint,fixed) else { fail .InternalError }
+    c
+}
+
+priv fn route_lines(c: Canvas, paint: Style) -> Vec<u64> {
+    let lines: Vec<u64> = []
+    for i in 0..c.ops.len() {
+        let op = c.ops[i]
+        if !op.fill && !op.closed && ink_same_color(op.color,paint.palette.line) { lines.push(i) }
+    }
+    lines
+}
+
+priv fn route_tips(c: Canvas, paint: Style) -> Vec<Point> {
+    let tips: Vec<Point> = []
+    for op in c.ops {
+        if op.fill && op.points.len() == 3 && ink_same_color(op.color,paint.palette.line) {
+            tips.push(op.points[0])
+        }
+    }
+    tips
+}
+
+priv fn route_touching(c: Canvas, tip: Point) -> Option<u64> {
+    for i in 0..c.regions.len() {
+        let r = c.regions[i].view_of()
+        for k in 0..r.len() {
+            if seg_dist(tip,r[k],r[(k + 1) % r.len()]) < 1.0 { return .Some(i) }
+        }
+    }
+    .None
+}
+
+priv fn route_audio(second: str) -> str {
+    """
+    flowchart TD
+      A[Audio] --> B[$second]
+      B --> C{Any word that looks<br/>or sounds like a term?}
+      C -- no --> F[Paste as is]
+      C -- "capuchin ≈ Cappuccino" --> D[Score the same audio twice:<br/>as 'capuchin' and as 'Cappuccino']
+      D --> E{Cappuccino score + boost<br/>≥ capuchin score?}
+      E -- yes --> G[Write Cappuccino]
+      E -- no --> F
+    """
+}
+
+test "flowchart edges draw without kinks" {
+    let paint = Style.dark()
+    let source = route_audio("Parakeet writes text<br/>'went to the capuchin'")
+    let c = route_canvas(source,paint)?
+    let lines = route_lines(c,paint)
+    assert lines.len() == 11
+    for i in lines { assert sharpest_turn(c.ops[i].points) < 12.0 }
+    assert c.traces.len() == 7
+    assert (try diagram(source,paint,fixed)).is_ok()
+}
+
+test "arrows point into the node they reach" {
+    let paint = Style.dark()
+    let c = route_canvas("flowchart TD\n  A[Audio] --> B[Parakeet]",paint)?
+    let tips = route_tips(c,paint)
+    assert !tips.is_empty()
+    let top = std.f32.MAX
+    for p in c.regions[1] { top = top.min(p.y) }
+    assert (tips[0].y - top).abs() < 0.5
+}
+
+test "long edges stay clear of the nodes they pass" {
+    let paint = Style.dark()
+    let c = route_canvas(route_audio("Parakeet writes text"),paint)?
+    let lines = route_lines(c,paint)
+    for idx in 2..4 {
+        let line = c.ops[lines[idx]].points.view_of()
+        for j in 1..line.len() {
+            for k in 0..=8 {
+                let p = lerp(line[j - 1],line[j],k.to_f32() / 8.0)
+                assert !contains_polygon(c.regions[4],p) && !contains_polygon(c.regions[5],p)
+            }
+        }
+    }
+}
+
+priv fn route_branches(dir: str) -> str {
+    "flowchart $dir\n  A[Start] --> B[Left]\n  A --> C[Right]\n  B --> D[End]\n  C -- label --> D\n  A --> D"
+}
+
+test "every direction draws smooth edges that reach their nodes" {
+    let paint = Style.dark()
+    for dir in ["TD","BT","LR","RL"] {
+        let c = route_canvas(route_branches(dir),paint)?
+        let lines = route_lines(c,paint)
+        assert lines.len() >= 5
+        for i in lines { assert sharpest_turn(c.ops[i].points) < 12.0 }
+        let tips = route_tips(c,paint)
+        assert tips.len() == 5
+        for t in tips { assert route_touching(c,t).is_some() }
+    }
+}
+
+test "lr single incoming arrows center vertically on target nodes" {
+    let paint = Style.dark()
+    let c = route_canvas("""
+        flowchart LR
+          subgraph S1["Backend"]
+            D[diff] --> I[core]
+            I --> O[ops]
+            O --> M[tools]
+          end
+          subgraph S2["Admin"]
+            E[drawer]
+            R[models]
+          end
+          I --> E
+          I --> R
+        """,paint)?
+    let tips = route_tips(c,paint)
+    assert tips.len() == 5
+    for tip in tips {
+        let .Some(i) = route_touching(c,tip) else { fail Error.InternalError }
+        let lo = std.f32.MAX
+        let hi = std.f32.MIN
+        for p in c.regions[i] {
+            lo = lo.min(p.y)
+            hi = hi.max(p.y)
+        }
+        assert (tip.y - (lo + hi) / 2.0).abs() < 0.5
+    }
+}
+
+test "bypass edges glide along one level lane without wobble" {
+    let paint = Style.dark()
+    paint.max_width = 1600.0
+    for dir in ["LR","RL","TD","BT"] {
+        let across = dir == "LR" || dir == "RL"
+        let c = route_canvas(route_branches(dir),paint)?
+        let bypass = c.traces[4].line.view_of()
+        assert sharpest_turn(bypass) < 10.0
+        let peak = std.f32.MIN
+        for p in bypass { peak = peak.max(if across { p.y } else { p.x }) }
+        let flat: f32 = 0.0
+        let peaked = false
+        for k in 1..bypass.len() {
+            let a = bypass[k - 1]
+            let b = bypass[k]
+            let u = if across { a.y } else { a.x }
+            let v = if across { b.y } else { b.x }
+            if (u - peak).abs() < 0.1 && (v - peak).abs() < 0.1 { flat += dist(a,b) }
+            if v - u < -0.001 { peaked = true } else if v - u > 0.001 { assert !peaked }
+        }
+        assert flat > (if across { 20.0 } else { 4.0 })
+        let sub = route_canvas("""
+            flowchart $dir
+              A[start] --> B[finish]
+              subgraph S[In between]
+                M1[one] --> M2[two] --> M3[three]
+              end
+              A --> M1
+              M3 --> B
+              A --> C[aside] --> B
+            """,paint)?
+        for t in sub.traces { assert sharpest_turn(t.line) < 9.0 }
+    }
+}
+
+priv fn route_crossing(a: Point, b: Point, c: Point, d: Point) -> bool {
+    let r = pt(b.x - a.x,b.y - a.y)
+    let s = pt(d.x - c.x,d.y - c.y)
+    let denom = r.x * s.y - r.y * s.x
+    if denom.abs() < 0.000001 { return false }
+    let qp = pt(c.x - a.x,c.y - a.y)
+    let t = (qp.x * s.y - qp.y * s.x) / denom
+    let u = (qp.x * r.y - qp.y * r.x) / denom
+    let eps: f32 = 0.0001
+    t > eps && t < 1.0 - eps && u > eps && u < 1.0 - eps
+}
+
+priv fn route_crossings(p: [Point], q: [Point]) -> bool {
+    for i in 1..p.len() {
+        for j in 1..q.len() {
+            if route_crossing(p[i - 1],p[i],q[j - 1],q[j]) { return true }
+        }
+    }
+    false
+}
+
+priv fn assert_no_crossings(traces: [Trace]) {
+    for i in 0..traces.len() {
+        for j in i+1..traces.len() {
+            assert !route_crossings(traces[i].line,traces[j].line)
+        }
+    }
+}
+
+priv fn route_font(size: f32) -> Style {
+    let paint = Style.light()
+    paint.font = Font { size, line_height:size + 4.0 }
+    paint
+}
+
+test "flowchart retry edge stays separate from incoming edge issue 4324" {
+    let src = """
+        flowchart LR
+            A[Request] --> B{Status?}
+            B -->|2xx| C([Done])
+            B -->|503| D[Wait backoff]
+            D --> A
+        """
+    let rev = """
+        flowchart LR
+            A[Request] --> B{Status?}
+            D[Wait backoff] --> A
+            B -->|2xx| C([Done])
+            B -->|503| D
+        """
+    let s12 = route_font(12.0)
+    let drawing = route_canvas(src,s12)?
+    let strokes: Vec<u64> = []
+    for i in 0..drawing.ops.len() {
+        let op = drawing.ops[i]
+        if !op.fill && !op.closed && op.width == 1.5 && op.points.len() >= 2 { strokes.push(i) }
+    }
+    assert strokes.len() >= 4
+    for i in 0..strokes.len() {
+        for j in i+1..strokes.len() {
+            assert !route_crossings(drawing.ops[strokes[i]].points,drawing.ops[strokes[j]].points)
+        }
+    }
+    for dir in ["LR","RL","TD","BT"] {
+        let c = route_canvas(src.replace("LR",dir),s12)?
+        assert_no_crossings(c.traces)
+    }
+    let cases: Vec<(str,u64,u64)> = [(src,2,3),(rev,3,1)]
+    let sizes: [f32;6] = [10.0,11.0,12.0,13.0,14.0,16.0]
+    for item in cases {
+        for size in sizes {
+            let c = route_canvas(item.0,route_font(size))?
+            assert_no_crossings(c.traces)
+            let incoming = c.traces[item.1].line.view_of()
+            let retry = c.traces[item.2].line.view_of()
+            assert retry[0].y - incoming[incoming.len() - 1].y >= PORT_GAP - 0.5
+            assert retry[retry.len() - 1].y - c.traces[0].line[0].y >= PORT_GAP - 0.5
+        }
+    }
+}
+
+priv fn assert_retry_clear(src: str, incoming: u64, retry: u64, sizes: [f32]) fails { Error } {
+    for size in sizes {
+        let c = route_canvas(src,route_font(size))?
+        assert !route_crossings(c.traces[incoming].line,c.traces[retry].line)
+    }
+}
+
+test "multi branch and bypass reordered retry edges do not cross at shared node" {
+    assert_retry_clear("""
+        flowchart LR
+          A[Request] --> B{Status?}
+          B -->|200| C1[OK]
+          B -->|400| C2[Bad]
+          B -->|503| D[Wait backoff]
+          D --> A
+        """,3,4,[10.0,12.0,13.0,16.0])?
+    assert_retry_clear("""
+        flowchart LR
+          A[Request] --> B{Status?}
+          B -->|200| C1[OK]
+          B -->|201| C2[Created]
+          B -->|204| C3[No Content]
+          B -->|400| C4[Bad Request]
+          B -->|503| D[Wait backoff]
+          D --> A
+        """,5,6,[10.0,12.0,13.0,16.0])?
+    assert_retry_clear("""
+        flowchart LR
+          Idle --> Running
+          Running -->|ok| Done
+          Running -->|timeout| Backoff
+          Running -->|503| Backoff
+          Backoff --> Idle
+        """,3,4,[12.0,13.0,15.0])?
+}

@@ -1,0 +1,443 @@
+namespace desktop
+
+priv const LONG: u64 = 5 * SECOND
+
+bundle System = {
+    std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live
+}
+
+priv fn private_bus(folder: std.r#test.TempDir) -> std.sys.PipeChild
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } { private_bus_at(folder, "bus")? }
+
+priv fn private_bus_at(folder: std.r#test.TempDir, name: str) -> std.sys.PipeChild
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let conf = "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\" \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\"><busconfig><type>session</type><listen>unix:path=${folder.path()}/$name</listen><auth>EXTERNAL</auth><policy context=\"default\"><allow send_destination=\"*\"/><allow receive_sender=\"*\"/><allow own=\"*\"/></policy></busconfig>"
+    let file = folder.join("$name.conf")?
+    std.sys.write_text(file, conf)?
+    let cmd = std.sys.command("sh")
+    cmd.args = ["-c", "dbus-daemon --config-file=\"$$1\" --nofork --nopidfile & read -r _; kill $$!; wait", "sh", file]
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    std.sys.spawn_stdin(cmd)?
+}
+
+priv fn stop(move daemon: std.sys.PipeChild) needs { std.sys.Process } { let _ = try daemon.close_exit() }
+
+priv fn around(folder: str, token: str, startup: str = "") -> std.sys.EnvMap fails { std.Malformed } {
+    std.sys.EnvMap.from([("DBUS_SESSION_BUS_ADDRESS", "unix:path=$folder/bus"), ("XDG_RUNTIME_DIR", folder.clone()),
+                         ("XDG_ACTIVATION_TOKEN", token.clone()), ("DESKTOP_STARTUP_ID", startup.clone())])?
+}
+
+priv layer Bell(rings: std.sync.Channel<bool>): Nudge {
+    fn nudge() { let _ = rings.send(true) }
+}
+
+priv linear struct Actor {
+    priv link: dbus.Link
+    priv client: dbus.Client
+    priv calls: Vec<dbus.Message>
+    priv ready: bool
+}
+
+priv fn Actor.new() -> Actor needs { std.sys.Poll } fails { std.sys.IoError } {
+    Actor { link: dbus.Link.open()?, client: dbus.Client.new(0, 0, 0, 0), calls: [], ready: false }
+}
+
+priv fn Actor.leave(move a: Actor) needs { std.sys.Poll, std.sys.Net } {
+    let Actor { link, .. } = move a
+    link.close()
+}
+
+priv fn Actor.join(mut a: Actor, folder: str, socket: str, names: [str])
+    needs { dbus.Dial, std.sys.Clock, std.sys.Poll, std.sys.Net } fails { std.sys.IoError, dbus.Bad } {
+    let there = false
+    for _ in 0..500 {
+        let found = dbus.Dial.dial(dbus.places("unix:path=$folder/$socket"))
+        match move found {
+            .Some(fd) => {
+                a.link.attach(move fd)?
+                there = true
+            }
+            .None => std.sys.Clock.sleep(std.time.millis(10))
+        }
+        if there { break }
+    }
+    a.ready = false
+    a.calls = []
+    a.client = dbus.Client.new(std.os.current_euid() ?? 0, std.sys.Clock.now(), LONG, LONGEST)
+    for n in names { a.ask("RequestName", [dbus.text(n), .U32(4)])? }
+    while !a.ready { a.turn()? }
+}
+
+priv fn Actor.ask(mut a: Actor, member: str, args: [dbus.Value]) needs { std.sys.Clock } fails { dbus.Bad } {
+    let _ = a.client.call(dbus.bus().call(member).with(args)?, std.sys.Clock.now(), LONG)?
+}
+
+priv fn Actor.turn(mut a: Actor) needs { std.sys.Clock, std.sys.Poll, std.sys.Net } fails { std.sys.IoError } {
+    let start = std.sys.Clock.now()
+    a.link.turn(mut a.client, .Some(start + LONG))?
+    if std.sys.Clock.now() - start >= LONG { fail std.sys.io(.TimedOut, "nothing came") }
+    let events = a.client.events()
+    for e in move events {
+        match move e {
+            .Ready(_) => a.ready = true
+            .Called(m) => a.calls.push(move m)
+            .Closed(_) => fail std.sys.io(.NotFound, "the bus is gone")
+            _ => {}
+        }
+    }
+}
+
+priv fn Actor.push(mut a: Actor) needs { std.sys.Clock, std.sys.Poll, std.sys.Net } fails { std.sys.IoError } {
+    a.link.turn(mut a.client, .Some(0))?
+}
+
+priv fn Actor.called(mut a: Actor, member: str) -> dbus.Message
+    needs { std.sys.Clock, std.sys.Poll, std.sys.Net } fails { std.sys.IoError } {
+    loop {
+        if a.calls.find_index({ m => m.member == member }) is .Some(i) && a.calls.try_remove(i) is .Some(m) { return move m }
+        a.turn()?
+    }
+}
+
+priv fn Actor.answer(mut a: Actor, member: str, args: [dbus.Value]) -> dbus.Message
+    needs { std.sys.Clock, std.sys.Poll, std.sys.Net } fails { std.sys.IoError, dbus.Bad } {
+    let m = a.called(member)?
+    a.client.send(m.reply().with(args)?)?
+    a.push()?
+    m
+}
+
+priv fn Actor.say(mut a: Actor, from: dbus.Remote, member: str, args: [dbus.Value])
+    needs { std.sys.Clock, std.sys.Poll, std.sys.Net } fails { std.sys.IoError, dbus.Bad } {
+    a.client.send(dbus.signal(from.path, from.interface, member).with(args)?)?
+    a.push()?
+}
+
+priv fn heard(line: Line, rings: std.sync.Channel<bool>, mut left: Vec<Event>) -> Event fails { std.sys.IoError } {
+    loop {
+        if left.try_remove(0) is .Some(e) { return move e }
+        if rings.recv_timeout(LONG) is .Err(_) { fail std.sys.io(.TimedOut, "no nudge") }
+        provide { Desk.Live(line) } { left = Desk.events() }
+    }
+}
+
+priv fn scheme(n: u32) -> Vec<dbus.Value> { [dbus.text(APPEARANCE), dbus.text("color-scheme"), dbus.variant(.U32(n))] }
+
+priv fn launch(folder: str, token: str, tell: bool = true, startup: str = "") -> bool
+    needs { dbus.Dial, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Env.Fixed(around(folder, token, startup)?) } {
+        let s = Station.open(mrow())?
+        let first = s.claim(tell)
+        s.close()
+        first
+    }
+}
+
+priv fn play(mut a: Actor, line: Line, rings: std.sync.Channel<bool>, folder: str)
+    needs { dbus.Dial, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Net, std.test.Asserts }
+    fails { std.sys.IoError, std.Malformed, dbus.Bad } {
+    let left: Vec<Event> = []
+    let look = dbus.Value.Dict { pair: "sa{sv}", entries: [
+        dbus.Entry { key: dbus.text(APPEARANCE), value: dbus.options([dbus.entry("color-scheme", .U32(1))]) }
+    ] }
+    let _ = a.answer("ReadAll", [move look])?
+    assert heard(line, rings, mut left)? == .Dark(true)
+    a.say(portal(PORTAL_SETTINGS), "SettingChanged", scheme(2))?
+    assert heard(line, rings, mut left)? == .Dark(false)
+
+    provide { Desk.Live(line) } {
+        Desk.post(note("r1", "One"))
+        let _ = a.answer("GetCapabilities", [dbus.strings(["actions", "body-markup"])])?
+        let first = a.answer("Notify", [.U32(7)])?.values()?
+        assert first[1].as_u32() == .Some(0) && first[3].as_str() == .Some("One")
+
+        Desk.post(note("r1", "Two"))
+        let second = a.answer("Notify", [.U32(7)])?.values()?
+        assert second[1].as_u32() == .Some(7) && second[3].as_str() == .Some("Two")
+
+        a.say(daemon(), "ActivationToken", [.U32(7), dbus.text("tok")])?
+        a.say(daemon(), "ActionInvoked", [.U32(7), dbus.text("default")])?
+        assert heard(line, rings, mut left)? == Event.Clicked { request: "r1", token: "tok" }
+
+        Desk.close("r1")
+        assert dbus.same(a.answer("CloseNotification", [])?.values()?, [.U32(7)])
+
+        Desk.post(note("r2", "Three"))
+        let _ = a.answer("Notify", [.U32(8)])?
+        a.say(daemon(), "NotificationClosed", [.U32(8), .U32(2)])?
+        a.say(portal(PORTAL_SETTINGS), "SettingChanged", scheme(1))?
+        assert heard(line, rings, mut left)? == .Dark(true)
+        Desk.post(note("r2", "Four"))
+        assert a.answer("Notify", [.U32(9)])?.values()?[1].as_u32() == .Some(0)
+
+        a.ask("ReleaseName", [dbus.text(FDO)])?
+        a.ask("RequestName", [dbus.text(FDO), .U32(4)])?
+        let _ = a.answer("GetCapabilities", [dbus.strings([])])?
+        Desk.post(note("r2", "Five"))
+        let after = a.answer("Notify", [.U32(1)])?.values()?
+        assert after[1].as_u32() == .Some(0) && after[4].as_str() == .Some("a < b & c")
+
+        Desk.post(note("r3", "Six"))
+        let start = std.sys.Clock.now()
+        for i in 0..100 { Desk.post(note("s$i", "Many")) }
+        assert std.sys.Clock.now() - start < 100_000_000
+        a.say(portal(PORTAL_SETTINGS), "SettingChanged", scheme(0))?
+        assert heard(line, rings, mut left)? == .Dark(false)
+    }
+
+    assert !launch(folder, "tok-2", true, "startup")?
+    assert heard(line, rings, mut left)? == .Activated("tok-2")
+    assert !launch(folder, "", true, "startup")?
+    assert heard(line, rings, mut left)? == .Activated("startup")
+    assert !launch(folder, "tok-3", false)?
+    assert !launch(folder, "")?
+    assert heard(line, rings, mut left)? == .Activated("")
+}
+
+priv fn whole_run() needs { dbus.Dial, std.os.Libc, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock,
+    std.sys.Poll, std.sys.Net, std.test.Asserts } fails { std.sys.IoError, std.Malformed, dbus.Bad } {
+    let folder = std.r#test.TempDir.new_in("/tmp", "mrow-desk")?
+    defer folder.close_quiet()
+    let bus = private_bus(folder)?
+    defer stop(move bus)
+    let a = Actor.new()?
+    defer a.leave()
+    a.join(folder.path(), "bus", [FDO, PORTAL])?
+    let rings = std.sync.Channel.unbounded<bool>()
+    defer rings.release()
+    let s = provide { std.sys.Env.Fixed(around(folder.path(), "")?) } { Station.open(mrow())? }
+    let first = s.claim(true)
+    let line = s.line()?
+    defer line.release()
+    assert first
+    provide { Bell(rings) } {
+        scope {
+            let thread = fork { line.serve() }
+            let done: Option<()> = try play(mut a, line, rings, folder.path())
+            line.quit()
+            thread.join_ok()
+            assert done.is_some()
+        }
+    }
+    assert launch(folder.path(), "")?
+}
+
+test "a whole run over a real bus" {
+    provide { System, std.sys.SystemEnv, std.tasks.PoolTasks, dbus.Dial.Live, dbus.Kernel, std.os.Libc } { whole_run()? }
+}
+
+priv fn served(move s: Station, window: |Line, std.sync.Channel<bool>| -> bool from { window })
+    -> bool needs { dbus.Dial, std.os.Libc, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Net } fails { std.sys.IoError } {
+    let rings = std.sync.Channel.unbounded<bool>()
+    defer rings.release()
+    let line = s.line()?
+    defer line.release()
+    provide { Bell(rings) } {
+        scope {
+            let thread = fork { line.serve() }
+            let good = window(line, rings)
+            line.quit()
+            thread.join_ok()
+            good
+        }
+    }
+}
+
+priv fn outlive(mut a: Actor, line: Line, mut bus: std.sys.PipeChild, folder: str) -> bool
+    needs { dbus.Dial, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Net }
+    fails { std.sys.IoError, dbus.Bad } {
+    let _ = a.answer("GetCapabilities", [dbus.strings(["actions"])])?
+    bus.close_stdin()
+    while !a.client.is_closed() { let _ = try a.turn() }
+    a.join(folder, "next", [FDO])?
+    std.sys.Fs.rename("$folder/next", "$folder/bus")?
+    provide { Desk.Live(line) } { Desk.post(note("r1", "Late")) }
+    let _ = a.answer("GetCapabilities", [dbus.strings(["actions"])])?
+    a.called("Notify")?.values()?[3].as_str() == .Some("Late")
+}
+
+priv fn bus_dies() needs { dbus.Dial, std.os.Libc, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock,
+    std.sys.Poll, std.sys.Net, std.test.Asserts } fails { std.sys.IoError, std.Malformed, dbus.Bad } {
+    let folder = std.r#test.TempDir.new_in("/tmp", "mrow-desk")?
+    defer folder.close_quiet()
+    let bus = private_bus(folder)?
+    defer stop(move bus)
+    let next = private_bus_at(folder, "next")?
+    defer stop(move next)
+    let a = Actor.new()?
+    defer a.leave()
+    a.join(folder.path(), "bus", [FDO])?
+    let s = provide { std.sys.Env.Fixed(around(folder.path(), "")?) } { Station.open(mrow())? }
+    let first = s.claim(true)
+    let done = served(move s) { line, _ =>
+        let out: Option<bool> = try outlive(mut a, line, mut bus, folder.path())
+        out ?? false
+    }?
+    assert first
+    assert done
+}
+
+test "a bus that goes away is found again, and what was ordered meanwhile is done" {
+    provide { System, std.sys.SystemEnv, std.tasks.PoolTasks, dbus.Dial.Live, dbus.Kernel, std.os.Libc } { bus_dies()? }
+}
+
+test "without a bus one copy runs, and gives up its place when it ends" {
+    provide { System, std.sys.SystemEnv, dbus.Dial.Live, dbus.Kernel, std.os.Libc } {
+        let folder = std.r#test.TempDir.new_in("/tmp", "mrow-desk")?
+        defer folder.close_quiet()
+        provide { std.sys.Env.Fixed(around(folder.path(), "")?) } {
+            let one = Station.open(mrow())?
+            defer one.close()
+            assert one.claim(true) && !launch(folder.path(), "")?
+        }
+        assert launch(folder.path(), "")?
+    }
+}
+
+priv fn mute(folder: str) -> std.os.Fd needs { std.sys.Unix } fails { std.sys.IoError } {
+    std.sys.Unix.listen("$folder/bus", 8)?
+}
+
+test "a bus that says nothing holds up neither the start nor the end" {
+    provide { System, std.sys.SystemEnv, std.sys.Unix.Live, std.tasks.PoolTasks, dbus.Dial.Live, dbus.Kernel, std.os.Libc } {
+        let folder = std.r#test.TempDir.new_in("/tmp", "mrow-desk")?
+        defer folder.close_quiet()
+        let silent = mute(folder.path())?
+        defer std.sys.Net.close_quiet(move silent)
+        let start = std.sys.Clock.now()
+        let s = provide { std.sys.Env.Fixed(around(folder.path(), "")?) } { Station.open(mrow())? }
+        let first = s.claim(true)
+        let claimed = std.sys.Clock.now()
+        let _ = served(move s) { _, _ => true }?
+        assert first && claimed - start < 2 * SECOND && std.sys.Clock.now() - claimed < SECOND
+    }
+}
+
+test "a first copy that hangs doesn't hang the second" {
+    provide { System, std.sys.SystemEnv, dbus.Dial.Live, dbus.Kernel, std.os.Libc } {
+        let folder = std.r#test.TempDir.new_in("/tmp", "mrow-desk")?
+        defer folder.close_quiet()
+        let bus = private_bus(folder)?
+        defer stop(move bus)
+        let a = Actor.new()?
+        defer a.leave()
+        a.join(folder.path(), "bus", [mrow().id])?
+        let start = std.sys.Clock.now()
+        assert !launch(folder.path(), "")?
+        assert std.sys.Clock.now() - start < 2 * SECOND
+    }
+}
+
+test "the thread ends with the scope it runs in, though nobody told it to quit" {
+    provide { System, std.sys.SystemEnv, std.sys.Unix.Live, std.tasks.PoolTasks, dbus.Dial.Live, dbus.Kernel, std.os.Libc } {
+        let folder = std.r#test.TempDir.new_in("/tmp", "mrow-desk")?
+        defer folder.close_quiet()
+        let s = provide { std.sys.Env.Fixed(around(folder.path(), "")?) } { Station.open(mrow())? }
+        s.join()
+        let line = s.line()?
+        defer line.release()
+        let rings = std.sync.Channel.unbounded<bool>()
+        defer rings.release()
+        let start = std.sys.Clock.now()
+        provide { Bell(rings) } {
+            scope {
+                let bus = fork { line.serve() }
+                std.sys.Clock.sleep(std.time.millis(100))
+                bus.cancel()
+            }
+        }
+        assert std.sys.Clock.now() - start < SECOND
+    }
+}
+
+priv fn answer_with(mut a: Actor, path: str, status: u32, uris: [str])
+    needs { std.sys.Clock, std.sys.Poll, std.sys.Net } fails { std.sys.IoError, dbus.Bad } {
+    let at = dbus.Remote { name: PORTAL, path: path.clone(), interface: PORTAL_REQUEST }
+    a.say(at, "Response", [.U32(status), dbus.options([dbus.entry("uris", dbus.strings(uris))])])?
+}
+
+priv fn show_dialog(mut a: Actor) -> str
+    needs { std.sys.Clock, std.sys.Poll, std.sys.Net } fails { std.sys.IoError, dbus.Bad } {
+    let m = a.called("OpenFile")?
+    let given = m.values()?
+    let token = if given[2].lookup("handle_token") is .Some(t) { (t.as_str() ?? "").to_owned() } else { "" }
+    let path = request_path(m.sender, token)
+    a.client.send(m.reply().with([.Path(path.clone())])?)?
+    a.push()?
+    path
+}
+
+priv fn choose_some(mut a: Actor, line: Line, rings: std.sync.Channel<bool>, folder: str) -> bool
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Net } fails { std.sys.IoError, dbus.Bad } {
+    let left: Vec<Event> = []
+    std.sys.Fs.make_dir_all("$folder/my clone")?
+    std.sys.write_text("$folder/file", "Not a folder.")?
+    provide { Desk.Live(line) } {
+        for (request, status, uri, choice) in [
+            ("a", 0u32, "file://$folder/my%20clone", Choice.Folder("$folder/my clone")), ("cancelled", 1, "", .Cancelled),
+            ("a file", 0, "file://$folder/file", .Failed), ("nothing there", 0, "file://$folder/gone", .Failed)
+        ] {
+            let start = std.sys.Clock.now()
+            Desk.pick_folder(Pick { request: request.clone(), title: "Choose", folder: folder.clone() })
+            if std.sys.Clock.now() - start >= 100_000_000 { return false }
+            let path = show_dialog(mut a)?
+            a.say(portal(PORTAL_SETTINGS), "SettingChanged", scheme(1))?
+            if heard(line, rings, mut left)? != .Dark(true) { return false }
+            a.say(portal(PORTAL_SETTINGS), "SettingChanged", scheme(2))?
+            if heard(line, rings, mut left)? != .Dark(false) { return false }
+            let uris: Vec<str> = if uri.is_empty() { [] } else { [uri.clone()] }
+            answer_with(mut a, path, status, uris)?
+            let want: Event = .Picked { request: request.clone(), choice: choice.clone() }
+            if heard(line, rings, mut left)? != want { return false }
+        }
+        Desk.pick_folder(Pick { request: "b", title: "Choose" })
+        let path = show_dialog(mut a)?
+        Desk.stop_picking("b")
+        if a.called("Close")?.path != path { return false }
+        Desk.pick_folder(Pick { request: "c", title: "Choose" })
+        let _ = show_dialog(mut a)?
+    }
+    true
+}
+
+priv fn with_portal(window: |mut Actor, Line, std.sync.Channel<bool>, mut std.sys.PipeChild, str| -> bool from { window }) -> bool
+    needs { dbus.Dial, std.os.Libc, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Net }
+    fails { std.sys.IoError, std.Malformed, dbus.Bad } {
+    let folder = std.r#test.TempDir.new_in("/tmp", "mrow-desk")?
+    defer folder.close_quiet()
+    let bus = private_bus(folder)?
+    defer stop(move bus)
+    let a = Actor.new()?
+    defer a.leave()
+    a.join(folder.path(), "bus", [PORTAL])?
+    let s = provide { std.sys.Env.Fixed(around(folder.path(), "")?) } { Station.open(mrow())? }
+    let first = s.claim(true)
+    let good = served(move s) { line, rings => window(mut a, line, rings, mut bus, folder.path()) }?
+    first && good
+}
+
+test "a folder is chosen in the portal's dialog while everything else goes on, and quitting closes it" {
+    provide { System, std.sys.SystemEnv, std.tasks.PoolTasks, dbus.Dial.Live, dbus.Kernel, std.os.Libc } {
+        assert with_portal { mut a, line, rings, mut _bus, folder =>
+            let done: Option<bool> = try choose_some(mut a, line, rings, folder)
+            let start = std.sys.Clock.now()
+            line.quit()
+            let closed: Option<dbus.Message> = try a.called("Close")
+            done == .Some(true) && closed.is_some() && std.sys.Clock.now() - start < SECOND
+        }?
+    }
+}
+
+test "a bus that goes away takes the open dialog with it" {
+    provide { System, std.sys.SystemEnv, std.tasks.PoolTasks, dbus.Dial.Live, dbus.Kernel, std.os.Libc } {
+        assert with_portal { mut a, line, rings, mut bus, _folder =>
+            provide { Desk.Live(line) } { Desk.pick_folder(Pick { request: "r1", title: "Choose" }) }
+            let shown: Option<str> = try show_dialog(mut a)
+            bus.close_stdin()
+            let left: Vec<Event> = []
+            let end: Option<Event> = try heard(line, rings, mut left)
+            shown.is_some() && end == .Some(Event.Picked { request: "r1", choice: .Failed })
+        }?
+    }
+}

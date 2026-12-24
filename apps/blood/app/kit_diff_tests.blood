@@ -1,0 +1,861 @@
+namespace mrow
+
+priv fn kit_window(scene: str, set: |mut App| -> ()) -> Page needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } {
+    let app = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let _ = mrow.scenes.prepare(mut app, scene)?
+    app.dark = true
+    set(mut app)
+    page_of(move app)?
+}
+
+priv fn kit_scene(scene: str) -> Page needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } { kit_window(scene) { mut _app => }? }
+
+priv fn kit_context() -> Page needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } {
+    kit_window("changes") { mut s => wide_job(mut s) }?
+}
+
+fn wide_job(mut s: App) {
+    let id = s.store.selected_id.clone() ?? ""
+    let files: Vec<data.FileDiff> = []
+    if data.loaded(s.store.diffs, id) is .Some(list) { files = list.to_owned() }
+    let wide = mrow.fixtures.job_rs_wide()
+    files[0] = wide.clone()
+    s.store.diffs.insert(id.clone(), .Loaded(move files))
+    s.store.diff_refs.insert(id.clone(), data.DiffRefs { base_sha: "a07c3e", start_sha: "a07c3e", head_sha: mrow.fixtures.HEAD.clone() })
+    s.store.insert_file_text(mrow.fixtures.HEAD, wide.new_path, mrow.fixtures.JOB_RS)
+}
+
+priv fn Page.diff(d: Page) -> view kit.DiffView from { d } fails { Invalid } {
+    let .Some(kept) = d.app.kit_diff.of(d.id()) else { fail Invalid { message: "the kit doesn't show the request" } }
+    kept
+}
+
+priv fn Page.changed(d: Page) -> Vec<data.FileDiff> { if data.loaded(d.app.store.diffs, d.id()) is .Some(files) { files.to_owned() } else { [] } }
+
+priv fn Page.element(d: Page, id: ui.Id) -> Option<Element> {
+    for e in move d.drawn() { if e.path.ends_with("#${id.bits}") { return .Some(move e) } }
+    .None
+}
+
+priv fn kit_mark() -> str { "#${mrow.detail.kit_diff.list_id().bits}" }
+priv fn Page.has_kit(d: Page) -> bool { d.drawn().any({ e => e.path.contains(kit_mark()) }) }
+priv fn Page.in_kit(d: Page, words: str) -> bool { d.drawn().any({ e => e.path.contains(kit_mark()) && (e.text.starts_with(words) || e.label.starts_with(words)) }) }
+
+priv fn Page.kit_line(d: Page, what: str) -> Option<ui.Rect> {
+    for e in d.drawn() {
+        if e.path.contains(kit_mark()) && e.label.starts_with("$what: ") { return .Some(rect_of(e)) }
+    }
+    .None
+}
+
+priv fn rect_of(e: Element) -> ui.Rect { ui.Rect.new(e.rect[0].to_f32(), e.rect[1].to_f32(), e.rect[2].to_f32(), e.rect[3].to_f32()) }
+
+priv fn Page.said_at(d: Page, words: str) -> Option<ui.Rect> {
+    for e in d.drawn() { if (e.text.starts_with(words) || e.label.starts_with(words)) && e.rect[3] > 0.0 && e.rect[1] < 820.0 { return .Some(rect_of(e)) } }
+    .None
+}
+
+priv fn Page.click_on(mut d: Page, r: ui.Rect) needs { ui.WindowHost } {
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    d.drag((x, y), (x, y))
+}
+
+priv fn Page.plus(mut d: Page, what: str) needs { ui.WindowHost } fails { Invalid } {
+    let .Some(line) = d.kit_line(what) else { fail Invalid { message: "$what isn't on screen" } }
+    d.now(.Move { x: line.x + line.w - 40.0, y: line.y + 10.0 })
+    d.settle()
+    for e in d.drawn() {
+        if e.label != "Comment on this line" { continue }
+        let r = rect_of(e)
+        if r.y >= line.y && r.y < line.y + line.h && r.x >= line.x && r.x < line.x + line.w { d.click_on(r); return }
+    }
+    fail Invalid { message: "$what has no comment button" }
+}
+
+priv fn Page.toggles(mut d: Page, f: u64) needs { ui.WindowHost } {
+    let id = d.id()
+    let file = d.changed()[f].id()
+    d.app.toggle_collapsed(id, file)
+    d.settle()
+}
+
+priv fn Page.kit_notes(d: Page) -> Vec<str> fails { Invalid } {
+    let out = ["${n.file} ${if n.at.side == .Old { "old" } else { "new" }} ${n.at.line} ${n.id}" for n in d.diff()?.notes()]
+    out.sort()
+    move out
+}
+
+priv fn Page.holder(d: Page) -> Option<Element> {
+    for e in move d.drawn() { if e.focused { return .Some(move e) } }
+    .None
+}
+
+priv fn Page.picks(mut d: Page, thread: str) needs { ui.WindowHost } {
+    if mrow.detail.pick_thread(mut d.app, .Changes, thread) is .Some(jump) {
+        let fx = Fx { window: MAIN }
+        mrow.detail.go(mut d.app, mut fx, jump)
+        for e in move fx.effects { d.app.pending.push(move e) }
+    }
+    d.settle()
+}
+
+test "the exported changes disclosure is under the file header" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = kit_window("changes") { mut s =>
+            let id = s.store.selected_id.clone() ?? ""
+            s.store.diffs.insert(id, .Loaded(mrow.fixtures.exported_changes()))
+        }?
+        defer d.close()
+        assert d.has_kit()
+        let words = "${d.app.pages.page(d.id()).get()?.exported[0].len()} exported item"
+        let head = d.said_at(words).get()?
+        d.click_on(head)
+        let file = d.changed()[0].clone()
+        assert d.app.expanded_exports.contains(d.app.fold_key(d.id(), file.id()))
+        let item = d.said_at("${data.trim(file.lines[1].text)}, jump to").get()?
+        assert item.y > head.y
+        d.click_on(item)
+        let went = d.app.spies.get_view(d.id()) is .Some(spy) && spy.file is .Some(p) && p.what == 0
+        assert went
+    }
+}
+
+test "one view draws every file under the file list" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = kit_scene("changes")?
+        defer d.close()
+        assert d.has_kit()
+        let all = d.changed()
+        let st = d.diff()?
+        assert st.diff.files.len() == all.len()
+        assert st.runs.len() > 0 && st.runs.bytes() <= st.runs.max_bytes
+        for f in 0..all.len() {
+            for i in st.diff.files[f].lines.to_u64()..st.diff.files[f].lines_end.to_u64() {
+                let l = st.diff.lines[i]
+                assert all[f].lines[l.at.to_u64()].new_number == l.number(.New) && all[f].lines[l.at.to_u64()].old_number == l.number(.Old)
+            }
+        }
+        let list = d.said_at("0 of 3 viewed").get()?
+        let code = d.kit_line("unchanged line 13").get()?
+        assert list.y < code.y
+        assert d.drawn().any({ e => e.role == "checkbox" && e.label.starts_with("Viewed") && e.path.contains(kit_mark()) })
+    }
+}
+
+test "inline and commits are the same views as unified and split" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = kit_scene("changes")?
+        defer d.close()
+        assert d.has_kit() && d.diff()?.layout() == .Unified
+        d.app.store.prefs.diff_mode = .Inline
+        d.settle()
+        assert d.has_kit() && d.diff()?.layout() == .Inline
+        d.app.store.prefs.diff_mode = .Split
+        d.settle()
+        assert d.has_kit() && d.diff()?.is_split()
+        let c = kit_scene("commits")?
+        defer c.close()
+        let files = c.diff()?.diff.files.len()
+        let plain: u64 = 0
+        for e in 0..files { if !c.diff()?.is_heading(e) { plain += 1 } }
+        assert c.has_kit() && c.diff()?.is_heading(0) && plain > 0 && plain < files
+    }
+}
+
+test "threads and a pending draft sit under their lines in both modes" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for split in [false, true] {
+            let d = kit_window("thread-line") { mut s => if split { s.store.prefs.diff_mode = .Split } }?
+            defer d.close()
+            let all = d.changed()
+            let threads: Vec<data.Discussion> = d.app.store.threads(d.id()).get()?.to_vec()
+            let t1 = threads.find_index({ t => t.id == "t1" }).get()?
+            let notes = d.kit_notes()?
+            assert notes.contains("0 new 28 t$t1")
+            assert notes.any({ n => n.starts_with("0 new 31 ") })
+            for n in d.diff()?.notes() { assert data.kit_diff.index(all[n.file], data.kit_diff.LineRef { side: if n.at.side == .Old { .Old } else { .New }, line: n.at.line }).is_some() }
+            let line = d.kit_line("added line 28").get()?
+            let thread = d.said_at("Should the flush be optional?").get()?
+            assert line.y > 240.0 && thread.y > line.y && thread.y - line.y < 90.0
+            if !split {
+                let pending = d.said_at("A one-line comment there would settle").get()?
+                assert pending.y > thread.y && d.said_at("Pending").is_some()
+            }
+            let shown = d.app.kit_diff.shown.get_view(d.id()).get()?
+            assert shown.diff.is_marked(0, .New, 28) && !shown.diff.is_marked(0, .New, 27)
+        }
+    }
+}
+
+test "only the line under the pointer shows its plus" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = kit_scene("changes")?
+        defer d.close()
+        let line = d.kit_line("removed line 15").get()?
+        d.now(.Move { x: line.x + line.w - 40.0, y: line.y + 10.0 })
+        d.settle()
+        let shown: Vec<f32> = []
+        let there: u64 = 0
+        let decl = d.w.slab.v.decl
+        for i in 1..decl.id.len() {
+            if decl.parent[i].to_u64() >= i { continue }
+            if decl.id[i] != decl.id[decl.parent[i].to_u64()].child("plus") { continue }
+            let .Some(row) = d.w.slab.shown.find(decl.id[i]) else { continue }
+            there += 1
+            if d.w.slab.shown.alpha[row] > 0.0 { shown.push(d.w.slab.shown.presented[row].y) }
+        }
+        assert there > 5
+        assert shown.len() == 1
+        assert shown[0] >= line.y && shown[0] < line.y + line.h
+    }
+}
+
+test "the plus opens a box on the line it is on" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = kit_scene("changes")?
+        defer d.close()
+        let all = d.changed()
+        d.plus("removed line 15")?
+        let l = all[0].lines.find_index({ l => l.kind == .Removed && l.old_number == .Some(15) }).get()?
+        assert d.app.line_comment == .Some(d.key(all[0], l))
+        assert d.kit_notes()?.contains("0 old 15 c")
+        let line = d.kit_line("removed line 15").get()?
+        assert d.said_at("Cancel").get()?.y > line.y
+        let caret = d.holder().get()?
+        assert caret.role == "textbox" && caret.path.contains(kit_mark())
+        let key = d.app.line_comment.clone().get()?
+        mrow.detail.cancel(mut d.app, key)
+        d.settle()
+        assert d.app.line_comment.is_none()
+        assert !d.kit_notes()?.any({ n => n.ends_with(" c") })
+    }
+}
+
+test "e and r act on the thread the keys are on under its line" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = kit_scene("changes")?
+        defer d.close()
+        d.picks("t1")
+        assert d.in_kit("Should the flush be optional?")
+        d.app.store.offline = false
+        d.now(.Key { key: .Char { ch: 'e' } })
+        d.app.store.offline = true
+        let asked: Vec<str> = []
+        for job in d.app.store.jobs { if job is .Resolve { thread, resolved, .. } { asked.push("${thread.id} $resolved") } }
+        assert asked == ["t1 true"]
+        d.app.store.jobs = []
+        d.press(.Char { ch: 'r' }, false)
+        let caret = d.holder().get()?
+        assert caret.role == "textbox" && caret.path.contains(kit_mark())
+        assert d.in_kit("Add to Review") && d.in_kit("Reply Now")
+        d.app.store.stage_sends()
+        d.type_in("I'll take another look.")
+        d.send(.Key { key: .Enter, mods: ui.Mods { cmd: true } })
+        assert d.app.store.busy == .Some("Adding to your review…")
+    }
+}
+
+test "tab reaches a files head and a fold hands the keyboard back to it" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = kit_scene("thread-line")?
+        defer d.close()
+        let path = d.changed()[0].new_path.clone()
+        let stops: Vec<str> = [e.label.clone() for e in d.drawn() if e.focusable && e.path.contains(kit_mark())]
+        assert stops.contains(path) && stops.any({ s => s.starts_with("Viewed") }) && stops.any({ s => s.starts_with("Reply") })
+        let reply: Option<ui.Id> = .None
+        for e in d.drawn() {
+            if e.focusable && e.label.starts_with("Reply") && e.path.contains(kit_mark()) && reply.is_none() {
+                reply = .Some(ui.Id { bits: std.num.parse_u64(e.path[(data.models.rfind(e.path, "#") ?? 0) + 1..])? })
+            }
+        }
+        d.send(.Focus { id: reply.get()? })
+        assert d.holder().get()?.label.starts_with("Reply")
+        d.toggles(0)
+        assert d.diff()?.collapsed(0)
+        assert d.holder().get()?.label == path
+        let rows = d.diff()?.on_screen()
+        for _ in 0..40u64 { d.now(.Key { key: .Tab }) }
+        assert d.diff()?.on_screen() == rows
+        assert d.holder().is_some()
+    }
+}
+
+test "undo and a bare escape are left to the window" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = kit_scene("changes")?
+        defer d.close()
+        assert mrow.detail.kit_diff.passes(d.app, d.id(), .Char { ch: 'z' }, ui.Mods { cmd: true })
+        assert mrow.detail.kit_diff.passes(d.app, d.id(), .Escape, ui.Mods {})
+        assert mrow.detail.kit_diff.passes(d.app, d.id(), .Tab, ui.Mods {})
+        assert !mrow.detail.kit_diff.escape(mut d.app)
+    }
+}
+
+test "a changed picture is compared under its file header" {
+    provide { ui.WindowHost, std.sys.SystemFs, std.tasks.PoolTasks } {
+        let d = kit_scene("image-diff")?
+        defer d.close()
+        assert d.has_kit()
+        let _ = mrow.images.capture(mut d.app, MAIN, mut d.sh, 1.0)
+        d.settle()
+        assert d.in_kit("Side by Side") && d.in_kit("Before") && d.in_kit("After")
+        assert d.said_at("Before").get()?.y > d.said_at("Side by Side").get()?.y + 100.0
+        assert d.diff()?.diff.files.len() == 5
+    }
+}
+
+test "in split the plus of each side comments on that side" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = kit_scene("diff-split")?
+        defer d.close()
+        let all = d.changed()
+        d.plus("removed line 15")?
+        let old = all[0].lines.find_index({ l => l.kind == .Removed && l.old_number == .Some(15) }).get()?
+        assert d.app.line_comment == .Some(d.key(all[0], old))
+        d.plus("added line 15")?
+        let new = all[0].lines.find_index({ l => l.kind == .Added && l.new_number == .Some(15) }).get()?
+        assert d.app.line_comment == .Some(d.key(all[0], new))
+        assert d.kit_notes()?.contains("0 new 15 c")
+    }
+}
+
+test "several lines get one comment while the experiment is on" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = kit_scene("changes")?
+        defer d.close()
+        let file = d.changed()[0].clone()
+        let first = file.lines.find_index({ l => l.kind == .Added && l.new_number == .Some(24) }).get()?
+        let last = file.lines.find_index({ l => l.kind == .Added && l.new_number == .Some(27) }).get()?
+        let a = kit.DiffAt { side: .New, line: 24 }
+        let b = kit.DiffAt { side: .New, line: 27 }
+        let range = kit.DiffRange { file: 0, start: a, end: b }
+        let id = d.id()
+        let fx = Fx { window: MAIN }
+        mrow.detail.kit_diff.comment(mut d.app, mut fx, id, range)
+        d.settle()
+        assert d.app.line_comment == .Some(d.key(file, last)) && d.app.line_range.written.is_none()
+        d.app.store.prefs.experimental_line_ranges = true
+        mrow.detail.kit_diff.comment(mut d.app, mut fx, id, range)
+        d.settle()
+        let key = d.key(file, last)
+        assert d.app.line_comment == .Some(key.clone())
+        let span = d.written(key).get()?
+        assert span.from == 24 && span.to == 27 && first < last
+        assert d.app.line_range.range(key, file) is .Ok(some) && some is .Some(r) && !r.old_side
+        assert d.caption() == .Some("Lines 24–27")
+        mrow.detail.kit_diff.comment(mut d.app, mut fx, id, kit.DiffRange { file: 0, start: b, end: b })
+        d.settle()
+        assert d.app.line_comment == .Some(key) && d.app.line_range.written.is_none() && d.caption().is_none()
+    }
+}
+
+test "a new thread is one annotation more and the diff is not built again" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = kit_scene("changes")?
+        defer d.close()
+        let id = d.id()
+        let before = d.kit_notes()?.len()
+        d.app.kit_diff.shown.with_value_mut(d.app.kit_diff.shown.index_of_opt(id).get()?) { mut s => s.diff.turns = 77 }
+        let threads: Vec<data.Discussion> = d.app.store.threads(id).get()?.to_vec()
+        let thread = threads[0].clone()
+        thread.id = "t-new"
+        for n in mut thread.notes {
+            n.id += 9000
+            if n.position is .Some(at) { let on = at.clone(); on.new_line = .Some(20); n.position = .Some(move on) }
+        }
+        threads.push(move thread)
+        d.app.store.fixture_threads(id, data.Threads { threads: move threads }, d.app.wall)
+        d.settle()
+        let now = d.kit_notes()?
+        assert now.len() == before + 1 && now.any({ n => n.starts_with("0 new 20 ") })
+        assert d.diff()?.turns == 77
+    }
+}
+
+test "j and k go by file and the arrows move the cursor" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = kit_scene("changes")?
+        defer d.close()
+        assert d.diff()?.cursor().is_none()
+        d.press(.Char { ch: 'j' }, false)
+        assert d.app.spies.get_view(d.id()).get()?.file is .Some(p) && p.what == 1
+        assert d.diff()?.on_screen().0 > 0
+        assert d.diff()?.cursor().is_none()
+        d.press(.Char { ch: 'k' }, false)
+        assert d.diff()?.on_screen().0 == 0
+        d.press(.Down, false)
+        let at = d.diff()?.cursor().get()?
+        assert at.file == 0
+        d.press(.Down, true)
+        let picked = d.diff()?.selection().get()?
+        assert picked.start == at.at && picked.end != at.at
+        d.press(.Escape, false)
+        assert d.diff()?.selection().is_none()
+    }
+}
+
+test "v folds the file and goes on" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = kit_scene("changes")?
+        defer d.close()
+        let rows = d.diff()?.len()
+        assert !d.diff()?.collapsed(0)
+        d.press(.Char { ch: 'v' }, false)
+        assert d.diff()?.collapsed(0)
+        assert d.diff()?.len() < rows
+        let item = d.app.store.selected().get()?.to_owned()
+        assert d.app.store.viewed(d.changed()[0], item) == .Yes
+        d.toggles(0)
+        assert !d.diff()?.collapsed(0)
+        assert d.diff()?.len() == rows
+    }
+}
+
+test "a fold of unchanged lines opens from the file the store has" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = kit_context()?
+        defer d.close()
+        let rows = d.diff()?.len()
+        assert !d.diff()?.can_expand(0)
+        let hidden = d.diff()?.hidden(0, 0).get()?
+        assert hidden > 0
+        let show: Option<ui.Rect> = .None
+        for e in d.drawn() { if show.is_none() && e.label.starts_with("Show ") && e.label.contains("hidden line") { show = .Some(rect_of(e)) } }
+        d.click_on(show.get()?)
+        assert d.diff()?.can_expand(0)
+        assert d.diff()?.hidden(0, 0) == .Some(0)
+        assert d.diff()?.len() >= rows + hidden.to_u64() - 1
+        assert d.kit_line("unchanged line 1").is_some() && d.in_kit("unchanged line 1: //! The ledger export")
+    }
+}
+
+test "a file whose text cannot be had folds back instead of waiting" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = kit_scene("changes")?
+        defer d.close()
+        let id = d.id()
+        let fx = Fx { window: MAIN }
+        mrow.detail.kit_diff.on(mut d.app, .Expand { e: 0, gap: 0, how: .All }, mut fx)
+        assert d.diff()?.is_pending(0, 0)
+        d.settle()
+        assert !d.diff()?.is_pending(0, 0)
+        assert d.app.kit_diff.shown.get_view(id).get()?.asked.is_empty()
+    }
+}
+
+test "stepping through find scrolls the diff" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = kit_window("changes") { mut s => s.store.prefs.experimental_find = true }?
+        defer d.close()
+        d.run(.Find)
+        d.type_in("exportStatus")
+        let all = d.changed()
+        let l = all[1].lines.find_index({ l => l.text.contains("exportStatus") }).get()?
+        let at = data.kit_diff.at(all[1].lines[l]).get()?
+        d.run(.FindNext)
+        let row = d.diff()?.row_of(1, kit.DiffAt { side: if at.side == .Old { .Old } else { .New }, line: at.line }).get()?
+        let (first, end) = d.diff()?.on_screen()
+        assert row >= first && row < end && d.app.find.is_some()
+        let page = d.app.pages.page(d.id()).get()?
+        assert !mrow.detail.find.on_line(d.app, page, d.app.pal(), 1, .Line(l)).is_empty()
+    }
+}
+
+test "split draws an added file as one column and a changed one as two" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = kit_scene("diff-split")?
+        defer d.close()
+        let added = d.changed().find_index({ f => f.new_file }).get()?
+        assert d.diff()?.single(added) == .Some(.New)
+        assert d.diff()?.single(0).is_none()
+    }
+}
+
+test "an added file has a new side alone, a deleted one an old, and a pair its changed words" {
+    let file = mrow.fixtures.big_diff(1, 2)[0].clone()
+    for (new, old, renamed, text, sole) in [(true, false, false, "@@ -0,0 +1,2 @@\n+one\n+two\n", Option<kit.DiffSide>.Some(.New)),
+        (false, true, false, "@@ -1,2 +0,0 @@\n-one\n-two\n", Option<kit.DiffSide>.Some(.Old)),
+        (false, false, true, "@@ -1 +1 @@\n-a\n+b\n", Option<kit.DiffSide>.None)] {
+        let f = data.FileDiff { old_path: "src/old name.rs", new_path: "src/new \"name\".rs", new_file: new, deleted_file: old, renamed_file: renamed, diff: text.clone(), ..file.clone() }
+        let made = mrow.detail.kit_diff.converted(f.prepared())
+        assert made.files[0].sole == sole
+        assert made.hunks.len() == 1 && made.lines.len() == 2
+    }
+    let two = data.FileDiff { diff: "@@ -1,2 +1,3 @@\n one\n+one and a half\n two\n@@ -20,2 +21,2 @@\n twenty\n-old\n+new\n", ..move file }
+    let ready = two.prepared()
+    let made = mrow.detail.kit_diff.converted(ready)
+    assert made.hunks.len() == 2
+    let last = made.lines[made.lines.len() - 1]
+    assert last.kind == .Added && last.new == 22
+    assert made.lines[last.pair.to_u64()].kind == .Removed && kit.diff_words(made.text_of(last.pair.to_u64()), made.text_of(made.lines.len() - 1)).is_none()
+}
+
+test "each changed word has a mark of its own" {
+    let file = mrow.fixtures.big_diff(1, 2)[0].clone()
+    file.diff = "@@ -1 +1 @@\n-let total = price * count + tax; // old\n+let sum = price * count + tax; // new\n"
+    let ready = file.prepared()
+    let made = mrow.detail.kit_diff.converted(ready)
+    let added = made.lines[made.lines.find_index({ l => l.kind == .Added }).get()?]
+    assert !added.compared && added.pair == 0
+    made.compare(0, 1)
+    let each = data.words.changed_ranges(ready.lines[1].text, ready.lines[2].text).get()?.inserted
+    assert each.len() == 2 && ran_all(each) == made.words_of(1).to_vec()
+    assert made.lines[0].merged && made.lines[1].merged
+}
+
+test "select all and copy takes both sides' code without numbers" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = kit_scene("changes")?
+        defer d.close()
+        let line = d.kit_line("unchanged line 13").get()?
+        d.now(.Move { x: line.x + 100.0, y: line.y + 10.0 })
+        d.now(.Down { x: line.x + 100.0, y: line.y + 10.0 })
+        d.now(.Up { x: line.x + 100.0, y: line.y + 10.0 })
+        assert d.w.focused() == mrow.detail.kit_diff.list_id()
+        d.app.pending = []
+        d.now(.Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+        d.now(.Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } })
+        let copied = ""
+        for e in d.app.pending { if e is .CopyCode(_, text) { copied = text.clone() } }
+        assert copied.contains("pub struct ExportJob {")
+        assert d.app.selected is .Some((MAIN, kept)) && kept == copied
+        assert copied.contains("    cursor: Cursor,")
+        assert copied.contains("    cursor: Option<RowId>,")
+        for said in copied.split("\n") { assert (std.num.parse_u64(data.trim(said)) ?? 0) == 0 }
+    }
+}
+
+priv fn Page.said_in(d: Page, what: str) -> Vec<str> fails { Invalid } {
+    let all = d.drawn()
+    let .Some(i) = all.find_index({ e => e.role == "listitem" && e.path.contains(kit_mark()) && e.label.starts_with("$what: ") }) else { fail Invalid { message: "$what isn't drawn" } }
+    let inside = "${all[i].path}/"
+    [e.text.clone() for e in all if e.role == "text" && e.path.starts_with(inside)]
+}
+
+test "a lines numbers and code are said on its row" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = kit_scene("changes")?
+        defer d.close()
+        let code = "    cursor: Option<RowId>,"
+        assert d.said_in("unchanged line 12")? == ["12", "12", "/// Writes a ledger out as CSV."]
+        assert d.said_in("removed line 15")? == ["15", "−", code]
+        assert d.said_in("added line 15")? == ["15", "+", "    cursor: Cursor,"]
+        assert d.drawn().any({ e => e.role == "heading" && e.label == "src/export/job.rs, 16 added, 10 removed" })
+        assert d.drawn().any({ e => e.role == "list" && e.label == "Diff" })
+        d.app.store.prefs.diff_mode = .Split
+        d.settle()
+        assert d.said_in("unchanged line 12")? == ["12", "/// Writes a ledger out as CSV."]
+        let old = d.kit_line("removed line 15").get()?
+        let new = d.kit_line("added line 15").get()?
+        assert old.y == new.y && old.x < new.x
+    }
+}
+
+test "only the lines that are built are in the tree" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = kit_scene("huge-diff")?
+        defer d.close()
+        let lines: u64 = 0
+        for f in d.changed() { lines += f.lines.len() }
+        let said = d.drawn().filter({ e => e.role == "listitem" && e.path.contains(kit_mark()) && e.label.contains(" line ") }).len()
+        assert lines > 2000 && said > 10 && said < 100
+    }
+}
+
+test "changed words are looked for where the view is and the same wherever it goes" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for split in [false, true] {
+            let d = kit_scene("big-diff")?
+            defer d.close()
+            d.app.store.prefs.diff_mode = if split { .Split } else { .Unified }
+            d.settle()
+            let all = d.changed()
+            let (pairs, compared) = compared_in(d.diff()?)
+            assert compared > 0 && compared * 10 < pairs
+            for _ in 0..30u64 { d.send(.Wheel { x: 800.0, y: 600.0, dy: 900.0, precise: true }) }
+            let k: view kit.DiffView = d.diff()?
+            assert compared_in(k).1 > compared
+            for f in 0..k.diff.files.len() { for i in k.diff.files[f].lines.to_u64()..k.diff.files[f].lines_end.to_u64() {
+                let l = k.diff.lines[i]
+                if !l.compared || l.kind != .Removed { continue }
+                let other = k.diff.lines[l.pair.to_u64()]
+                let each = data.words.changed_ranges(all[f].lines[l.at.to_u64()].text, all[f].lines[other.at.to_u64()].text)
+                assert k.diff.words_of(i).to_vec() == (if each is .Some(c) { ran_all(c.removed) } else { [] })
+                assert k.diff.words_of(l.pair.to_u64()).to_vec() == (if each is .Some(c) { ran_all(c.inserted) } else { [] })
+            } }
+        }
+    }
+}
+
+priv fn ran_all(r: [data.Range]) -> Vec<kit.Range> { [kit.Range { from: x.start, to: x.end } for x in r] }
+
+priv fn compared_in(d: kit.DiffView) -> (u64, u64) {
+    let pairs: u64 = 0
+    let done: u64 = 0
+    for l in d.diff.lines {
+        if l.kind != .Removed || l.pair == kit.NO_LINE { continue }
+        pairs += 1
+        if l.compared { done += 1 }
+    }
+    (pairs, done)
+}
+
+test "a frame of a thousand files makes nothing for each of them" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = kit_scene("huge-diff")?
+        defer d.close()
+        d.settle()
+        let files = d.changed().len()
+        let was = std.perf.heap_allocs()
+        for _ in 0..4u64 { let _ = mrow.detail.kit_diff.follow(mut d.app) }
+        assert files >= 1000 && std.perf.heap_allocs() - was < 400
+    }
+}
+
+test "a jump into the tab shows a line more over the line than one made in it" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        // Rune's view leaves room for its own taller header until it has been drawn.
+        let d = kit_scene("thread-line")?
+        defer d.close()
+        let id = d.id()
+        let file = d.changed()[0].clone()
+        let l = file.lines.find_index({ x => x.new_number == .Some(28) }).get()?
+        let top = d.diff()?.on_screen().0
+        assert d.kit_line("removed line 25").is_some()
+        let opened = d.kit_line("added line 28").get()?.y
+        mrow.detail.kit_diff.go(mut d.app, id, .Line(0, l))
+        d.settle()
+        assert d.diff()?.on_screen().0 == top + 1
+        assert d.kit_line("added line 28").get()?.y == opened - 20.0
+    }
+}
+
+priv struct Picture { px: Vec<u8>, w: u64, h: u64 }
+
+priv fn Page.picture(mut d: Page) -> Picture needs { ui.WindowHost } fails { Invalid } {
+    d.w.invalidate()
+    let kind = d.w.step_host_with(d.app, mut d.sh) { s, v => draw(MAIN, s, mut v) }
+    let _ = d.sh.present_offscreen(mut d.w, kind, d.w.wants_frame())
+    let size = d.sh.pixel_size()
+    let w = size.w.to_u64()
+    let h = size.h.to_u64()
+    let raw: buf<u8> = std.buf.filled<u8>(w * h * 4, 0u8)
+    let dst: [u8] = std.buf.slice_mut<u8>(mut raw, 0, w * h * 4)
+    if w == 0 || d.sh.read_pixels(mut dst) != w * h * 4 { fail Invalid { message: "no picture" } }
+    let px: Vec<u8> = Vec.with_capacity(w * h * 4)
+    for i in 0..w * h * 4 { px.push(dst[i]) }
+    Picture { px: move px, w, h }
+}
+
+priv fn same_in(a: Picture, b: Picture, r: ui.Rect) -> bool {
+    if a.w != b.w || a.h != b.h { return false }
+    let y1 = std.num.min((r.y + r.h).to_u64(), a.h)
+    let x1 = std.num.min((r.x + r.w).to_u64(), a.w)
+    for y in r.y.to_u64()..y1 {
+        for i in (y * a.w + r.x.to_u64()) * 4..(y * a.w + x1) * 4 { if a.px[i] != b.px[i] { return false } }
+    }
+    true
+}
+
+priv fn Page.band(d: Page, side: kit.DiffSide, n: i64) -> ui.Rect fails { Invalid } {
+    let changed = if side == .Old { "removed" } else { "added" }
+    let best: Option<ui.Rect> = .None
+    for e in d.drawn() {
+        if !e.path.contains(kit_mark()) || !(e.label.starts_with("$changed line $n: ") || e.label.starts_with("unchanged line $n: ") || e.label.starts_with("changed line $n: ")) { continue }
+        let r = rect_of(e)
+        if best is .Some(b) && (if side == .Old { b.x <= r.x } else { b.x >= r.x }) { continue }
+        best = .Some(r)
+    }
+    let .Some(r) = best else { fail Invalid { message: "line $n is not drawn" } }
+    ui.Rect.new(0.0, r.y, 1240.0, r.h)
+}
+
+priv fn Page.in_diff(mut d: Page, set: |mut kit.DiffView| -> ()) fails { Invalid } {
+    let id = d.id()
+    let .Some(at) = d.app.kit_diff.shown.index_of_opt(id) else { fail Invalid { message: "the kit doesn't show the request" } }
+    d.app.kit_diff.shown.with_value_mut(at) { mut s => set(mut s.diff) }
+}
+
+test "a line is drawn again when anything it shows is another thing" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for mode in data.DIFF_MODES {
+            let d = kit_window("changes") { mut s => s.store.prefs.diff_mode = mode }?
+            defer d.close()
+            let first = d.picture()?
+            assert same_in(first, d.picture()?, ui.Rect.new(0.0, 0.0, 1240.0, 820.0))
+
+            let half = d.kit_line(if mode == .Inline { "changed line 15" } else { "removed line 15" }).get()?
+            let line = d.band(.Old, 15)?
+            d.now(.Move { x: half.x + half.w - 40.0, y: half.y + 10.0 })
+            d.settle()
+            assert !same_in(first, d.picture()?, line)
+            d.now(.Move { x: 4.0, y: 4.0 })
+            d.settle()
+            assert same_in(first, d.picture()?, line)
+
+            let mid = d.band(.New, 25)?
+            let range = kit.DiffRange { file: 0, start: kit.DiffAt { side: .New, line: 24 }, end: kit.DiffAt { side: .New, line: 27 } }
+            d.in_diff({ mut k => k.set_selection(.Some(range)) })?
+            d.settle()
+            assert !same_in(first, d.picture()?, mid)
+            d.in_diff({ mut k => k.set_selection(.None) })?
+            d.settle()
+            assert same_in(first, d.picture()?, mid)
+
+            d.press(.Down, false)
+            let on = d.diff()?.cursor().get()?
+            let under = d.band(on.at.side, on.at.line)?
+            let with_cursor = d.picture()?
+            assert !same_in(first, with_cursor, under)
+            d.press(.Down, false)
+            assert !same_in(with_cursor, d.picture()?, under)
+
+            let before = d.picture()?
+            d.in_diff({ mut k =>
+                for i in 0..k.diff.lines.len() {
+                    if k.diff.lines[i].kind == .Removed && k.diff.lines[i].old == 15 { k.diff.set_words(i, []); break }
+                }
+            })?
+            d.settle()
+            assert !same_in(before, d.picture()?, line)
+
+            let on_twenty = d.band(.New, 20)?
+            let before = d.picture()?
+            let id = d.id()
+            let threads: Vec<data.Discussion> = d.app.store.threads(id).get()?.to_vec()
+            let thread = threads[0].clone()
+            thread.id = "t-new"
+            for n in mut thread.notes {
+                n.id += 9000
+                if n.position is .Some(at) { let to = at.clone(); to.new_line = .Some(20); n.position = .Some(move to) }
+            }
+            threads.push(move thread)
+            d.app.store.fixture_threads(id, data.Threads { threads: move threads }, d.app.wall)
+            d.settle()
+            assert !same_in(before, d.picture()?, on_twenty)
+
+            let top = d.band(.New, 12)?
+            let coloured = d.picture()?
+            mrow.code.forget_styles(mut d.app.code)
+            d.in_diff({ mut k => k.runs.clear() })?
+            assert !same_in(coloured, d.picture()?, top)
+            d.settle()
+            assert same_in(coloured, d.picture()?, top)
+        }
+    }
+}
+
+test "a line drawn before the theme or the width changed is the one a new window draws" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for mode in data.DIFF_MODES {
+            let all = ui.Rect.new(0.0, 0.0, 1240.0, 820.0)
+            let d = kit_window("changes") { mut s => s.store.prefs.diff_mode = mode }?
+            defer d.close()
+            let dark = d.picture()?
+
+            d.app.dark = false
+            d.settle()
+            let light = kit_window("changes") { mut s => s.store.prefs.diff_mode = mode; s.dark = false }?
+            defer light.close()
+            let lit = d.picture()?
+            assert !same_in(dark, lit, all)
+            assert same_in(lit, light.picture()?, all)
+
+            d.app.sidebar_width = 620.0
+            d.settle()
+            let narrow = kit_window("changes") { mut s => s.store.prefs.diff_mode = mode; s.dark = false; s.sidebar_width = 620.0 }?
+            defer narrow.close()
+            let squeezed = d.picture()?
+            assert !same_in(lit, squeezed, all)
+            assert same_in(squeezed, narrow.picture()?, all)
+        }
+    }
+}
+
+priv fn Page.laid_out(mut d: Page, mode: data.DiffMode) needs { ui.WindowHost } {
+    d.app.store.prefs.diff_mode = mode
+    d.settle()
+}
+
+priv fn Page.place(d: Page) -> i64 fails { Invalid } {
+    let st = d.diff()?
+    for i in st.first()..st.len() {
+        if st.row(i) is .Some(r) && r.is_line() && st.line_of(r, .New) is .Some(n) { return n }
+    }
+    fail Invalid { message: "no line of code is in view" }
+}
+
+test "a comment on an edited line is on the new one" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = kit_scene("diff-inline")?
+        defer d.close()
+        assert d.diff()?.layout() == .Inline
+        let all = d.changed()
+        d.plus("changed line 15")?
+        let new = all[0].lines.find_index({ l => l.text == "    cursor: Cursor," }).get()?
+        assert d.app.line_comment == .Some(d.key(all[0], new))
+        assert d.kit_notes()?.contains("0 new 15 c")
+    }
+}
+
+test "threads of either line hang under the edited one" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = kit_scene("diff-inline")?
+        defer d.close()
+        let id = d.id()
+        let threads: Vec<data.Discussion> = d.app.store.threads(id).get()?.to_vec()
+        let t1 = threads.find_index({ t => t.id == "t1" }).get()?
+        for (name, words, old) in [("was", "Was the option needed?", true), ("now", "Is a cursor enough?", false)] {
+            let thread = threads[t1].clone()
+            thread.id = name.clone()
+            let first = thread.notes[0].clone()
+            first.id = if old { 9_001 } else { 9_002 }
+            first.body = words.clone()
+            if first.position is .Some(at) {
+                let on = at.clone()
+                on.old_line = if old { .Some(15) } else { .None }
+                on.new_line = if old { .None } else { .Some(15) }
+                first.position = .Some(move on)
+            }
+            thread.notes = [move first]
+            threads.push(move thread)
+        }
+        d.app.store.fixture_threads(id, data.Threads { threads: move threads }, d.app.wall)
+        d.settle()
+        let notes = d.kit_notes()?
+        assert notes.any({ n => n.starts_with("0 old 15 t") }) && notes.any({ n => n.starts_with("0 new 15 t") })
+        let line = d.kit_line("changed line 15").get()?
+        let under = d.kit_line("added line 16").get()?
+        let was = d.said_at("Was the option needed?").get()?
+        let now = d.said_at("Is a cursor enough?").get()?
+        assert was.y > line.y && now.y > line.y && was.y < under.y && now.y < under.y
+        assert d.drawn().any({ e => e.text == "~" && e.rect[1].to_f32() >= line.y && e.rect[1].to_f32() < line.y + line.h })
+    }
+}
+
+test "changing the layout keeps the place, the box and an opened fold" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = kit_scene("diff-context")?
+        defer d.close()
+        let id = d.id()
+        let file = d.changed()[0].clone()
+        let old = file.lines.find_index({ l => l.old_number == .Some(15) && l.new_number.is_none() }).get()?
+        let key = d.key(file, old)
+        d.app.draft_mut(key) { mut text => text.push("Why drop the option?") }
+        d.app.line_comment = .Some(key.clone())
+        d.settle()
+        assert mrow.detail.kit_diff.reveal(mut d.app, id, 0, [(0, .All)])
+        mrow.detail.kit_diff.go(mut d.app, id, .Line(0, old))
+        d.settle()
+        let was = d.place()?
+        for mode in [data.DiffMode.Inline, .Split, .Inline, .Unified] {
+            d.laid_out(mode)
+            assert (d.place()? - was).abs() <= 3
+            assert d.diff()?.hidden(0, 0) == .Some(0)
+            assert d.app.line_comment == .Some(key.clone())
+            assert d.kit_notes()?.contains("0 old 15 c")
+            assert d.drawn().any({ e => e.path.contains(kit_mark()) && e.text == "Why drop the option?" })
+        }
+    }
+}

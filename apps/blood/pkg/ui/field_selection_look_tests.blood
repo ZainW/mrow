@@ -1,0 +1,122 @@
+/// How a one-line field shows what is selected in it once a scene has said (`Scene.set_field_selection`):
+/// the scene's colour behind the line of text and no taller, corners of 2 points, no caret while
+/// anything is selected, and a caret four fifths of the line when nothing is. A scene that says
+/// nothing draws the blue block and the full-height caret it always did.
+namespace ui.field_selection_look_tests
+
+priv enum Msg { Set(str) }
+
+priv struct Form { words: str = "hello wide world" }
+
+priv fn form_draw(s: Form, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { w: .Fixed(300.0), h: .Fixed(300.0) }) { mut v =>
+        v.field("words", "Words", s.words, ui.FieldSpec { w: .Fixed(300.0), h: .Fixed(30.0), font: .Some(ui.Font.sized(13.0, ui.FACE_REGULAR)) }) { move val => Msg.Set(move val) }
+    }
+}
+
+priv fn form_on(mut s: Form, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move m { .Set(text) => s.words = move text }
+    move c
+}
+
+priv fn form_step(mut w: ui.Scene<Msg>, s: Form) {
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, form_draw)
+}
+
+priv fn form_send(mut w: ui.Scene<Msg>, mut s: Form, ev: ui.Input) {
+    w.input_with(mut s, ev, form_draw, form_on)
+    form_step(mut w, s)
+}
+
+priv fn form_open() -> (ui.Scene<Msg>, Form) {
+    let w = ui.Scene.open<Msg>(64, 300.0, 300.0)
+    w.prefer(.Instant)
+    let s = Form {}
+    form_step(mut w, s)
+    form_step(mut w, s)
+    form_send(mut w, mut s, .Move { x: 20.0, y: 15.0 })
+    form_send(mut w, mut s, .Down { x: 20.0, y: 15.0 })
+    form_send(mut w, mut s, .Up { x: 20.0, y: 15.0 })
+    (move w, move s)
+}
+
+priv fn near(a: f32, b: f32) -> bool { a - b < 0.01 && b - a < 0.01 }
+priv fn same(a: ui.Color, b: ui.Color) -> bool { near(a.r, b.r) && near(a.g, b.g) && near(a.b, b.b) && near(a.a, b.a) }
+
+test "a scene that says nothing of a field's selection draws the block and the caret it always did" {
+    let (w, s) = form_open()
+    form_send(mut w, mut s, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+    let marks = w.slab.shown.field_paints.len()
+    assert marks == 2u64
+    let sel = w.slab.shown.field_paints[0u64].mark
+    let caret = w.slab.shown.field_paints[1u64].mark
+    assert same(sel.fill, ui.Color.srgb(88u8, 132u8, 255u8, 0.32)) && sel.radius == 0.0
+    assert near(caret.at.w, 1.5) && near(caret.at.h, sel.at.h) && near(caret.at.y, sel.at.y) && sel.at.h > 16.5
+}
+
+test "with a look set the selection is the scene's colour behind the line of text, with no caret at its end" {
+    let (w, s) = form_open()
+    let clay = ui.Color.srgb(193u8, 95u8, 60u8, 0.3)
+    w.set_field_selection(clay)
+    form_send(mut w, mut s, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+    assert w.slab.shown.field_paints.len() == 1u64
+    let sel = w.slab.shown.field_paints[0u64].mark
+    assert same(sel.fill, clay) && sel.radius == 2.0 && !w.slab.shown.field_paints[0u64].caret_ink
+    // 13 points of type have a line of 16.5: 1.25 times the size, to the half point.
+    assert near(sel.at.h, 16.5) && sel.at.w > 40.0
+    // It is centred in the field, on a half point of the window.
+    let .Some(field) = w.rect_of(ui.key("root").child("words")) else { assert false; return }
+    let top = field.y + sel.at.y
+    assert near(top * 2.0, std.f32.round(top * 2.0))
+    let off = top + sel.at.h / 2.0 - (field.y + field.h / 2.0)
+    assert off < 0.51 && off > -0.51
+
+    // Nothing selected: the caret alone, 1.5 points wide and four fifths of the line, inside it.
+    form_send(mut w, mut s, .Key { key: .Right, mods: ui.Mods {} })
+    assert w.slab.shown.field_paints.len() == 1u64
+    let caret = w.slab.shown.field_paints[0u64]
+    assert caret.caret_ink && near(caret.mark.at.w, 1.5) && near(caret.mark.at.h, 13.2)
+    assert near(caret.mark.at.y, sel.at.y + 1.65)
+
+    // Shift and an arrow selects again, and the caret goes.
+    form_send(mut w, mut s, .Key { key: .Left, mods: ui.Mods { shift: true } })
+    assert w.slab.shown.field_paints.len() == 1u64 && same(w.slab.shown.field_paints[0u64].mark.fill, clay)
+}
+
+test "with a look set composed text has no fill: the part being changed is underlined twice as thick, and the caret stands at its end" {
+    let (w, s) = form_open()
+    w.set_field_selection(ui.Color.srgb(193u8, 95u8, 60u8, 0.3))
+    form_send(mut w, mut s, .Key { key: .End, mods: ui.Mods {} })
+    form_send(mut w, mut s, .Preedit { text: "paging", cursor_start: 2u32, cursor_end: 6u32 })
+    let thin: u64 = 0
+    let thick: u64 = 0
+    let carets: u64 = 0
+    for m in w.slab.shown.field_paints {
+        assert m.caret_ink
+        if near(m.mark.at.h, 1.0) { thin += 1 } else if near(m.mark.at.h, 2.0) { thick += 1 } else if near(m.mark.at.w, 1.5) && near(m.mark.at.h, 13.2) { carets += 1 }
+    }
+    assert thin == 1 && thick == 1 && carets == 1 && w.slab.shown.field_paints.len() == 3u64
+}
+
+test "a field's lone caret has a mark that changes as it moves, and is left out while the scene's carets are hidden" {
+    let (w, s) = form_open()
+    w.set_field_selection(ui.Color.srgb(193u8, 95u8, 60u8, 0.3))
+    form_send(mut w, mut s, .Key { key: .End, mods: ui.Mods {} })
+    let at_end = w.caret_mark()
+    assert at_end != 0u64 && w.slab.shown.field_paints.len() == 1u64
+    form_send(mut w, mut s, .Key { key: .Left, mods: ui.Mods {} })
+    let moved = w.caret_mark()
+    assert moved != 0u64 && moved != at_end
+    // The dark half of a blink: nothing is painted for it, and saying so twice changes nothing.
+    assert w.set_caret_hidden(true) && !w.set_caret_hidden(true)
+    form_step(mut w, s)
+    assert w.slab.shown.field_paints.is_empty() && w.caret_mark() == moved
+    form_step(mut w, s)
+    assert w.slab.shown.field_paints.is_empty()
+    assert w.set_caret_hidden(false)
+    form_step(mut w, s)
+    assert w.slab.shown.field_paints.len() == 1u64
+    // A selection has no caret to blink, hidden or not.
+    form_send(mut w, mut s, .Key { key: .Left, mods: ui.Mods { shift: true } })
+    assert w.caret_mark() == 0u64
+}

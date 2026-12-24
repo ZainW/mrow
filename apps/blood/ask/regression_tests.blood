@@ -1,0 +1,167 @@
+namespace ask
+
+test "a slow fetch never queues another chat behind it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Quiet } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let home = temp.path().clone()
+        let repo = temp.join("ledger")?
+        std.sys.write_text("$home/slow.sh", "sleep 3\nexit 1\n")?
+        let cmd = std.sys.command("/bin/sh")
+        cmd.args = ["-ec", "git init -q '$repo'; cd '$repo'; git config protocol.ext.allow always; git remote add origin 'ext::/bin/sh $home/slow.sh'"]
+        assert std.sys.Process.run_status(cmd)?.status is .Code(0)
+        let env = std.sys.EnvMap.from([("HOME", home), ("SHELL", "/usr/bin/true"), ("PATH", "/usr/bin:/bin")])?
+        let input = std.sync.Channel.unbounded<Job>()
+        let output = std.sync.Channel.unbounded<Landed>()
+        scope {
+            let worker = fork { provide { std.sys.Env.Fixed(env.clone()) } { work(input, output) } }
+            let from = std.sys.Clock.now()
+            let _ = input.send(.{ key: .{ chat: "editing" }, work: .Check(1, .{ project: "acme/ledger", branch: "fix" }, .Some(repo), .None) })
+            let _ = input.send(.{ key: .{ chat: "reading" }, work: .Launch(.{ agent: .Pi, folder: "/" }, "/usr/bin/true") })
+            let first = output.recv_timeout(5_000_000_000)
+            let took = (std.sys.Clock.now() - from) / 1_000_000
+            let other = output.recv_timeout(5_000_000_000)
+            let total = (std.sys.Clock.now() - from) / 1_000_000
+            input.close()
+            std.tasks.Task.join_ok(move worker)
+            assert first is .Ok(m) && m.key.chat == "reading" && m.result is .Prepared(.Ok(_))
+            assert other is .Ok(m) && m.key.chat == "editing" && m.result is .Workspace(_, .Err(_))
+            assert took < 1500 && total >= 3000
+        }
+        input.release()
+        output.release()
+    }
+}
+
+test "switching agents keeps a clone lookup in flight" {
+    let s = AskStore.new(data.Prefs {}, "/home/robin", false)
+    let item = data.samples.request("1")
+    s.prepare(item, true)
+    let key = s.jobs[0].key.clone()
+    s.choose_agent(.Claude, .Some(item.id.clone()), 1.0)
+    assert s.jobs.any({ j => j.key == key && j.work is .Find(_, _, _) })
+    assert s.chat(item.id) is .Some(c) && c.looking
+    s.land(.{ key, result: .Checkout(.{ path: .Some("/home/robin/ledger") }) }, 2.0)
+    assert s.chat(item.id) is .Some(c) && c.checkout == .Some("/home/robin/ledger") && !c.looking && c.agent == .Claude
+}
+
+test "Unicode white space trims questions, steering and drafts" {
+    let s = AskStore.new(data.Prefs {}, "", false)
+    s.ask("x", "\u{3000}", 1.0)
+    assert s.chat("x") is .Some(c) && c.is_empty()
+    s.ask("x", "\u{a0}Why?\u{2003}", 2.0)
+    s.steer("x", "\u{2002}")
+    s.steer("x", "\u{3000}Check\u{202f}")
+    assert s.chat("x") is .Some(c) && c.entries[0].text == "Why?\n\nCheck"
+    let chat = Chat { id: "y", draft: "\u{a0}", steer: .Some("again") }
+    chat.restore()
+    assert chat.draft == "again"
+}
+
+test "Unicode white space delimits comment fences and their targets" {
+    for space in ["\u{a0}", "\u{85}", "\u{1680}", "\u{2007}", "\u{202f}", "\u{3000}"] {
+        let text = "${space}```${space}comment${space}src/a.rs${space}lines${space}42–44\n${space}body$space\n${space}```$space"
+        assert ask.proposals.has_comments(text)
+        assert ask.proposals.split(text) == [ask.proposals.Segment.Comment(.{ path: .Some("src/a.rs"), line: .Some(42), body: "body" })]
+    }
+}
+
+test "an agent closing stdin can still finish an interrupted turn" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys, Exits, Quiet, Live } {
+        let input = Requests.new()
+        let output = std.sync.Channel.unbounded<Message>()
+        scope {
+            let worker = fork { Runner.serve(input, output) }
+            let _ = input.send(fixture("""
+                read -r init
+                echo '{"id":1,"result":{}}'
+                read -r new
+                echo '{"id":2,"result":{"sessionId":"s"}}'
+                read -r prompt
+                exec 0<&-
+                echo '{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"here"}}}}'
+                sleep 0.3
+                echo '{"id":3,"result":{"stopReason":"end_turn"}}'
+                """))
+            let ready = output.recv_timeout(3_000_000_000)
+            let _ = input.send(.{ key: .{ chat: "x" }, input: .Send(.Prompt(["question"])) })
+            let working = output.recv_timeout(3_000_000_000)
+            let chunk = output.recv_timeout(3_000_000_000)
+            let _ = input.send(.{ key: .{ chat: "x" }, input: .Send(.Interrupt) })
+            let end = output.recv_timeout(3_000_000_000)
+            let exit = output.recv_timeout(3_000_000_000)
+            input.close()
+            std.tasks.Task.join_ok(move worker)
+            assert ready is .Ok(m) && m.event is .Ready("s", _)
+            assert working is .Ok(m) && m.event is .Working
+            assert chunk is .Ok(m) && m.event is .Update(.Chunk(.Answer, "here"))
+            assert end is .Ok(m) && m.event is .Answered("end_turn")
+            assert exit is .Ok(m) && m.event is .Exited
+        }
+        input.release()
+        output.release()
+    }
+}
+
+priv fn switches() -> Map<str, u64> needs { std.sys.Fs } {
+    let result = Map.new<str, u64>()
+    for thread in (std.sys.Fs.list("/proc/self/task") ?? []) {
+        let status = std.sys.Fs.read_text("/proc/self/task/${thread.name}/status") ?? ""
+        for line in status.lines() {
+            if (try line.strip_prefix("voluntary_ctxt_switches:")) is .Ok(n) {
+                result.insert(thread.name.clone(), std.num.parse_u64(data.trim(n)) ?? 0)
+            }
+        }
+    }
+    result
+}
+
+test "an idle runner sleeps until the next message" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys, Exits, Quiet, Live } {
+        let input = Requests.new()
+        let output = std.sync.Channel.unbounded<Message>()
+        let samples: Vec<u64> = []
+        let runner: Vec<u64> = []
+        scope {
+            let worker = fork { Runner.serve(input, output) }
+            let _ = input.send(fixture("""
+                read -r init
+                echo '{"id":1,"result":{}}'
+                read -r new
+                echo '{"id":2,"result":{"sessionId":"s"}}'
+                read -r prompt
+                echo '{"id":3,"result":{"stopReason":"end_turn"}}'
+                read -r quit
+                """))
+            let ready = output.recv_timeout(3_000_000_000)
+            std.sys.Clock.sleep(std.time.millis(50))
+            for _ in 0..5 {
+                let before = switches()
+                std.sys.Clock.sleep(std.time.millis(200))
+                let after = switches()
+                let most: u64 = 0
+                for (tid, n) in before.entries() {
+                    if after.get_cloned(tid) is .Some(last) && last >= n {
+                        most = std.num.max(most, last - n)
+                        let at = std.sys.Fs.read_text("/proc/self/task/$tid/wchan") ?? ""
+                        if at.contains("ep_poll") { runner.push(last - n) }
+                    }
+                }
+                samples.push(most)
+            }
+            let _ = input.send(.{ key: .{ chat: "x" }, input: .Send(.Prompt(["question"])) })
+            let working = output.recv_timeout(3_000_000_000)
+            let end = output.recv_timeout(3_000_000_000)
+            input.close()
+            std.tasks.Task.join_ok(move worker)
+            assert ready is .Ok(m) && m.event is .Ready("s", _)
+            assert working is .Ok(m) && m.event is .Working
+            assert end is .Ok(m) && m.event is .Answered("end_turn")
+        }
+        input.release()
+        output.release()
+        // The measuring thread sleeps once per sample. Some kernels hide wchan.
+        assert samples.len() == 5 && samples.all({ n => n <= 5 })
+        assert runner.all({ n => n <= 1 })
+    }
+}

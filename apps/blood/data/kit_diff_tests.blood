@@ -1,0 +1,89 @@
+namespace data.kit_diff
+
+priv fn made(diff: str) -> data.FileDiff { data.list_samples.file("a.rs", "a.rs", diff, false) }
+
+priv fn body(lines: [data.DiffLine]) -> Vec<data.DiffLine> {
+    let out: Vec<data.DiffLine> = []
+    for i in 0..lines.len() {
+        if lines[i].kind != .Hunk { out.push(lines[i].clone()) }
+    }
+    out
+}
+
+priv fn reads_back(file: data.FileDiff) -> bool { body(data.DiffLine.parse(hunks(file))) == body(file.lines) }
+
+test "a files lines keep their kinds numbers and text" {
+    for file in data.list_samples.files(["src/a.rs", "web/b.ts", "README.md"]) {
+        assert reads_back(file)
+    }
+}
+
+test "a header with the wrong counts numbers lines as mrow does" {
+    let file = made("@@ -10,2 +10,2 @@ fn main() {\n one\n-two\n+TWO\n three\n four\n+five\n")
+    assert hunks(file) == "@@ -10,4 +10,5 @@ fn main() {\n one\n-two\n+TWO\n three\n four\n+five\n"
+    assert reads_back(file)
+}
+
+test "two hunks keep their own numbers" {
+    let file = made("@@ -1,2 +1,3 @@\n one\n+one and a half\n two\n@@ -20,2 +21,2 @@\n twenty\n-old\n+new\n")
+    assert hunks(file) == file.diff
+    let read = data.DiffLine.parse(hunks(file))
+    assert reads_back(file) && read.count({ l => l.kind == .Hunk }) == 2
+    let last = read[read.len() - 1]
+    assert last.kind == .Added && last.new_number == .Some(22)
+}
+
+test "a rename an added and a deleted file say what they are" {
+    let f = data.FileDiff { old_path: "src/old name.rs", new_path: "src/new \"name\".rs" }
+    assert status(f) == .Modified
+    f.renamed_file = true
+    assert status(f) == .Renamed
+    f.deleted_file = true
+    assert status(f) == .Deleted
+    f.new_file = true
+    assert status(f) == .Added
+    assert status(data.FileDiff { old_path: "a", new_path: "a", renamed_file: true }) == .Modified
+    assert reads_back(made("@@ -0,0 +1,2 @@\n+one\n+two\n")) && reads_back(made("@@ -1,2 +0,0 @@\n-one\n-two\n"))
+    assert hunks(made("@@ -0,0 +1,2 @@\n+one\n+two\n")) == "@@ -0,0 +1,2 @@\n+one\n+two\n"
+    assert hunks(made("@@ -1,2 +0,0 @@\n-one\n-two\n")) == "@@ -1,2 +0,0 @@\n-one\n-two\n"
+}
+
+test "a file with no lines has no hunks" {
+    let binary = made("")
+    assert !has_lines(binary) && hunks(binary) == ""
+    let large = made("@@ -1 +1 @@\n-a\n+b\n")
+    assert has_lines(large)
+    large.too_large = true
+    assert !has_lines(large)
+}
+
+test "a file ending without a newline says so on its last line" {
+    let file = made("@@ -1,2 +1,2 @@\n one\n-two\n\\ No newline at end of file\n+TWO\n\\ No newline at end of file\n")
+    assert hunks(file) == file.diff
+}
+
+test "lines that look like a patchs own headers stay lines" {
+    let file = made("@@ -1,3 +1,3 @@\n--- a/x\n+++ b/y\n @@ -1 +1 @@\n diff --git a/z b/z\n")
+    assert hunks(file) == file.diff
+    assert reads_back(file)
+}
+
+test "every line is found again by where the patch has it" {
+    for file in data.list_samples.files(["src/a.rs", "web/b.ts", "README.md"]) {
+        for l in 0..file.lines.len() {
+            if at(file.lines[l]) is .Some(place) { assert index(file, place) == .Some(l) } else { assert file.lines[l].kind is .Hunk | .Note }
+        }
+        assert index(file, LineRef { side: .New, line: 9_999 }) is .None
+    }
+}
+
+test "an unchanged line is found from either side" {
+    let file = made("@@ -5,3 +7,3 @@\n same\n-old\n+new\n after\n")
+    assert index(file, LineRef { side: .Old, line: 5 }) == .Some(1)
+    assert index(file, LineRef { side: .New, line: 7 }) == .Some(1)
+    assert index(file, LineRef { side: .Old, line: 6 }) == .Some(2)
+    assert index(file, LineRef { side: .New, line: 8 }) == .Some(3)
+    assert index(file, LineRef { side: .New, line: 6 }) is .None
+    assert at(file.lines[1]) == .Some(LineRef { side: .New, line: 7 })
+    assert at(file.lines[2]) == .Some(LineRef { side: .Old, line: 6 })
+}

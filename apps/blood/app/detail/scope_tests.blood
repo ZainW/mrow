@@ -1,0 +1,95 @@
+namespace mrow
+
+fn half_written() -> Rig fails { data.Failed } {
+    let r = rig("comparison")?
+    assert r.s.store.scoped(r.id())
+    let id = r.id()
+    let own: Vec<data.FileDiff> = []
+    if data.loaded(r.s.store.diffs, id) is .Some(files) { own = files.to_owned() }
+    let shown = if r.s.store.review_files(id) is .Some(l) && l.value() is .Some(files) { files.len() } else { 0u64 }
+    assert shown > 0 && own.len() > shown
+    let last: view data.FileDiff = own[own.len() - 1]
+    let at = last.lines.find_index({ l => l.kind == .Added }) ?? 0
+    let number = last.lines[at].new_number
+    let threads: Vec<data.Discussion> = if r.s.store.threads(id) is .Some(ts) { ts.to_vec() } else { [] }
+    if threads.is_empty() { threads = mrow.fixtures.load(r.s.wall).threads.values()[0].clone() }
+    let t = threads[0].clone()
+    t.id = "far"
+    for n in mut t.notes { n.position = .Some(data.Position { new_path: .Some(last.new_path.clone()), old_path: .Some(last.old_path.clone()), new_line: number }) }
+    threads.push(move t)
+    r.s.store.discussions.insert(id, .Loaded(move threads))
+    r.frames(6)
+    r
+}
+
+test "no jump or key goes wrong between a comparison and the whole request" {
+    let r = half_written()?
+    let id = r.id()
+    let own = if data.loaded(r.s.store.diffs, id) is .Some(files) { files.len() } else { 0u64 }
+    let cmds = ["next-open-thread", "previous-open-thread", "next-thread", "previous-thread", "next-hunk", "previous-hunk", "next-file", "previous-file",
+        "comment-hunk", "context-all", "context-above", "fold-file", "unfold-file", "toggle-viewed", "go-back", "reply"]
+    for start in [false, true] {
+        for cmd in cmds {
+            r.s.store.compared = .None
+            r.frames(2)
+            let fx = Fx {}
+            mrow.detail.open_diff_line(mut r.s, id, own - 1, 0)
+            mrow.detail.comment_on_line(mut r.s, mut fx, id, own - 1, 1)
+            r.frames(2)
+            if start { r.s.store.compare(true); r.frames(2); assert r.s.store.scoped(id) }
+            if r.cannot(cmd).is_empty() { r.run(cmd) }
+            r.s.store.compare(true)
+            r.frames(2)
+        }
+    }
+}
+
+test "leaving a comparison reads nothing from the clone" {
+    let leave: [str; 2] = ["files", "all"]
+    for how in leave {
+        let r = half_written()?
+        let id = r.id()
+        r.s.store.offline = false
+        r.s.store.comparison = .None
+        let fx = Fx {}
+        if how == "files" { mrow.detail.since.show_files(mut r.s, mut fx, id) }
+        else { mrow.detail.picked(mut r.s, mut fx, id, "show-in-all:0") }
+        assert !r.s.store.scoped(id) && r.s.store.compared.is_none()
+        assert !r.s.store.jobs.any({ j => j is .Compare { .. } })
+        assert r.s.store.comparison.is_none()
+    }
+}
+
+test "a jump to a failed job shows the job and not the head of its pipeline" {
+    let r = rig("pipeline")?
+    let id = r.id()
+    let jobs: Vec<data.CiJob> = []
+    if data.loaded(r.s.store.ci_jobs, id) is .Some(list) { jobs = list.to_owned() }
+    let .Some(f) = jobs.find_index({ j => j.failed_hard() }) else { assert false; return }
+    let around: Vec<data.CiJob> = []
+    for i in 0i64..60 {
+        let j = jobs[f].clone()
+        j.id = 9000 + i
+        j.name = "filler-$i"
+        j.stage = if i < 30 { "before" } else { "past" }
+        j.status = .Success
+        around.push(move j)
+    }
+    let all: Vec<data.CiJob> = []
+    for i in 0u64..30 { all.push(around[i].clone()) }
+    for j in jobs { all.push(j.clone()) }
+    for i in 30u64..60 { all.push(around[i].clone()) }
+    let (name, job) = (jobs[f].name.clone(), jobs[f].id)
+    r.s.store.ci_jobs.insert(id.clone(), .Loaded(move all))
+    for asked in [Option<str>.Some(name), .None] {
+        r.go(.Tab(.Overview))
+        let fx = Fx {}
+        mrow.detail.destination.pipeline(mut r.s, mut fx, asked)
+        r.frames(12)
+        let .Some(row) = r.w.rect_of(r.find("", "job-$job") ?? ui.Id.none()) else { assert false; return }
+        let .Some(page) = r.w.rect_of(mrow.detail.page_id()) else { assert false; return }
+        // Sixteen points under the top of the page, as Rust leaves it.
+        assert std.f32.abs(row.y - page.y - 16.0) < 1.0
+        r.wheel(-4000.0)
+    }
+}

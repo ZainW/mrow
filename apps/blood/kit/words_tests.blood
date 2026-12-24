@@ -1,0 +1,66 @@
+namespace kit.tests
+
+const MANY_WORDS: u64 = 3000
+
+fn many_words() -> str {
+    let out: str = ""
+    for i in 0u64..MANY_WORDS {
+        if i > 0 { out.push(" ") }
+        out.push("illi${i}")
+    }
+    out
+}
+
+fn words_draw(height_box: u64, mut v: ui.View<u8>) {
+    let h = kit.para(mut v, "prose", many_words(), kit.sans(13.0, kit.REGULAR), kit.Pal.new(false).text, 600.0)
+    let _ = std.hot.box_take<f32>(height_box)
+    std.hot.box_put<f32>(height_box, h)
+}
+
+fn words_height(height_box: u64) -> f32 {
+    let h = std.hot.box_take<f32>(height_box)
+    std.hot.box_put<f32>(height_box, h)
+    h
+}
+
+test "three thousand different words wrap by their real widths in the first frame that draws them" {
+    let done = false
+    let height_box = std.hot.box_new<f32>(0.0)
+    defer std.hot.box_drop<f32>(height_box)
+    provide { ui.WindowHost } {
+        if !ui.host_capabilities().is_empty() && std.os.target() is .Linux {
+            let sh = ui.Window.open(640.0, 400.0, "kit-words", ui.tokens.Theme.Light, ui.SurfaceMode.Headless)
+            defer sh.close()
+            assert sh.is_open()
+            assert kit.register_fonts(mut sh, "../desktop/assets/fonts", "kit/assets/mrow-icons.ttf")
+            let w = ui.Scene.open<u8>(1024, 640.0, 400.0)
+            w.prefer(.Instant)
+            let _ = w.step_host_with(height_box, mut sh, words_draw)
+            let first = words_height(height_box)
+            w.invalidate()
+            let _ = w.step_host_with(height_box, mut sh, words_draw)
+            w.invalidate()
+            let _ = w.step_host_with(height_box, mut sh, words_draw)
+            let settled = words_height(height_box)
+            let ty = kit.sans(13.0, kit.REGULAR)
+            let space = sh.measure_text(" ", ty.size, ty.face(), "")
+            let x: f32 = 0.0
+            let lines: f32 = 1.0
+            for i in 0u64..MANY_WORDS {
+                let word = sh.measure_text("illi${i}", ty.size, ty.face(), "")
+                if x > 0.0 && x + space + word > 600.0 {
+                    lines = lines + 1.0
+                    x = word
+                } else {
+                    x = if x > 0.0 { x + space + word } else { word }
+                }
+            }
+            assert first == settled
+            assert std.f32.abs(settled - lines * ty.line_height()) < 0.01
+            done = true
+        } else {
+            done = true
+        }
+    }
+    assert done
+}

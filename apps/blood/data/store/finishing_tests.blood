@@ -1,0 +1,287 @@
+namespace data
+
+const HEAD_B: str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+const NO_PENDING: str = r#"{"data":{"node":{"reviews":{"nodes":[]}}}}"#
+
+const ON_A: str = r#"{"data":{"node":{"reviews":{"nodes":[{"id":"PRR_1","commit":{"oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}]}}}}"#
+
+const ON_B: str = r#"{"data":{"node":{"reviews":{"nodes":[{"id":"PRR_1","commit":{"oid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}]}}}}"#
+
+const SUBMITTED: str = r#"{"data":{"submitPullRequestReview":{"clientMutationId":null}}}"#
+
+const A_DRAFT: str = r#"[{"id":7,"note":"Hm","discussion_id":null,"position":null}]"#
+
+priv fn unread() -> Store {
+    let store = data.store_samples.store_of(data.store_samples.accounts())
+    hold_refreshes(mut store)
+    store
+}
+
+priv fn show_changes(mut store: Store, item: MergeRequest, head: str, paths: Vec<str>) {
+    store.diff_refs.insert(item.id.clone(), DiffRefs { base_sha: BASE, start_sha: BASE, head_sha: head.clone() })
+    put_files(mut store, item.id, .Loaded(data.list_samples.files(paths)))
+    if !store.discussions.contains(item.id) { put_threads(mut store, item.id, .Loaded([])) }
+}
+
+priv fn reviewing() -> Store {
+    let store = acting()
+    hold_refreshes(mut store)
+    store.selected_id = .Some(review(store).id)
+    settle_neighbours(mut store)
+    store
+}
+
+priv fn settle_neighbours(mut store: Store) {
+    for id in store.every_id() {
+        if !store.diffs.contains(id) { put_files(mut store, id, .Loaded([])) }
+        if !store.discussions.contains(id) { put_threads(mut store, id, .Loaded([])) }
+    }
+}
+
+priv fn reviewing_on_github(head: str) -> Store {
+    let store = unread()
+    let item = data.store_samples.item(store, .Github, "42")
+    store.selected_id = .Some(item.id.clone())
+    put_threads(mut store, item.id, .Loaded([Discussion { id: "t1", individual_note: false, notes: [data.store_samples.draft(1, "Does this count rows it would skip?", .None)] }]))
+    show_changes(mut store, item, head, ["src/a.rs"])
+    store.set_head(item.id, head)
+    settle_neighbours(mut store)
+    store
+}
+
+priv fn approves(said: str) -> bool {
+    said.contains("submitPullRequestReview") || (said.contains("-X POST") && (said.contains("/approve") || said.contains("/reviews") || said.contains("bulk_publish")))
+}
+
+priv fn any_said(calls: [data.cli.Asked], has: str) -> bool {
+    for c in calls {
+        if c.said.contains(has) { return true }
+    }
+    false
+}
+
+priv fn posts(calls: [data.cli.Asked], end: str) -> bool {
+    for c in calls {
+        if c.said.contains("-X POST") && c.said.ends_with(end) { return true }
+    }
+    false
+}
+
+priv fn any_approves(calls: [data.cli.Asked]) -> bool {
+    for c in calls {
+        if approves(c.said) { return true }
+    }
+    false
+}
+
+priv fn ok(marker: str, body: str) -> data.cli.Reply { data.cli.Reply.ok(marker, body) }
+
+priv fn refuse(marker: str, why: str) -> data.cli.Reply { data.cli.Reply.err(marker, why) }
+
+priv fn verdict_said(mut store: Store) -> str {
+    let all = heard(mut store)
+    if all.is_empty() { "" } else { all[0].clone() }
+}
+
+test "nothing is approved before the changes have loaded" {
+    provide { std.sys.SystemProcess } {
+        for forge in FORGES {
+            let iid: str = if forge == .Gitlab { "214" } else { "42" }
+            let first = unread()
+            let item = data.store_samples.item(first, forge, iid)
+            first.approve(item)
+            let calls = scripted(mut first, [])
+            assert !any_approves(calls)
+            assert verdict_said(mut first) == data.review.NOT_LOADED
+            assert any_said(calls, "/diffs") || any_said(calls, "/files")
+            assert state_of(first, item.id) != .Approved
+
+            let again = unread()
+            let ticket: u64 = again.submit_review(item, .Approve, "Fine.")
+            assert !any_approves(scripted(mut again, []))
+            assert verdict_said(mut again) == data.review.NOT_LOADED
+            assert again.finished.lookup(ticket) == .Some(false)
+        }
+    }
+}
+
+test "nothing is approved while the loaded changes name no commit" {
+    provide { std.sys.SystemProcess } {
+        let store = reviewing()
+        let item = review(store)
+        let _ = store.diff_refs.remove(item.id)
+        store.approve(item)
+        let calls = scripted(mut store, [])
+        assert !any_approves(calls)
+        assert verdict_said(mut store) == data.review.NO_COMMIT
+        assert any_said(calls, "/diffs")
+    }
+}
+
+test "the notice is for changes that trail the head" {
+    let store = acting()
+    let item = review(store)
+    assert !store.changes_moved(item)
+    store.set_head(item.id, HEAD)
+    assert !store.changes_moved(review(store))
+    store.set_head(item.id, HEAD_B)
+    assert store.changes_moved(review(store))
+    let _ = store.diff_refs.remove(item.id)
+    assert !store.changes_moved(review(store))
+}
+
+test "an approval over a newer head isnt sent" {
+    let store = acting()
+    let item = review(store)
+    store.set_head(item.id, HEAD_B)
+    store.approve(item)
+    assert store.busy is .None && writes(store) == 0
+    assert last_said(mut store) == data.review.HEAD_MOVED
+    assert state_of(store, item.id) == item.my_state
+    let ticket: u64 = store.submit_review(item, .Approve, "")
+    assert writes(store) == 0 && store.finished.lookup(ticket) == .Some(false)
+    let _ = store.submit_review(item, .Comment, "A thought")
+    assert store.busy is .Some(_) && writes(store) == 1
+}
+
+test "a forge refusing the head reads as new changes, and nothing is shown approved" {
+    let store = acting()
+    let item = review(store)
+    store.approve(item)
+    assert answer(mut store, .Some(data.review.HEAD_MOVED))
+    assert last_said(mut store) == data.review.HEAD_MOVED
+    assert state_of(store, item.id) != .Approved
+}
+
+test "a refused head leaves the review whole, to send again" {
+    provide { std.sys.SystemProcess } {
+        let store = reviewing()
+        let item = review(store)
+        let pending: u64 = store.pending_count(item)
+        let ticket: u64 = store.submit_review(item, .Approve, "Fine.")
+        let moved: str = "glab: SHA does not match HEAD of source branch (HTTP 409)"
+        let calls = scripted(mut store, [ok("/draft_notes?", A_DRAFT), refuse("/approve", moved), ok("bulk_publish", "{}"), ok("214/notes", "{}")])
+        assert posts(calls, "/approve") && !posts(calls, "bulk_publish") && !posts(calls, "214/notes")
+        assert verdict_said(mut store) == data.review.HEAD_MOVED
+        assert store.pending_count(item) == pending
+        assert store.finished.lookup(ticket) == .Some(false) && !store.summaries_sent.contains(ticket)
+    }
+}
+
+test "an approval whose comments then fail shows as given and keeps them pending" {
+    provide { std.sys.SystemProcess } {
+        let store = reviewing()
+        let item = review(store)
+        let pending: u64 = store.pending_count(item)
+        let ticket: u64 = store.submit_review(item, .Approve, "Fine.")
+        let down: str = "glab: 500 Internal Server Error (HTTP 500)"
+        let calls = scripted(mut store, [ok("/draft_notes?", A_DRAFT), refuse("bulk_publish", down), ok("214/approve", "{}")])
+        assert !posts(calls, "214/notes")
+        assert verdict_said(mut store) == "Approved, but your comments couldn’t be posted: $down. They’re still pending, and your summary is still in the box."
+        assert state_of(store, item.id) == .Approved
+        assert store.pending_count(item) == pending
+        assert !store.summaries_sent.contains(ticket)
+        assert store.prefs.reviewed_revisions.lookup(item.web_url).get()?.head == .Some(HEAD)
+    }
+}
+
+test "a verdict that failed after its summary is owed and the summary leaves its box" {
+    provide { std.sys.SystemProcess } {
+        let store = reviewing()
+        let item = review(store)
+        let ticket: u64 = store.submit_review(item, .RequestChanges, "Not yet.")
+        let old: str = "Field 'mergeRequestRequestChanges' doesn't exist on type 'Mutation'"
+        let calls = scripted(mut store, [ok("/draft_notes?", A_DRAFT), ok("bulk_publish", "{}"), ok("214/notes", "{}"), refuse("mergeRequestRequestChanges", old)])
+        assert posts(calls, "bulk_publish") && posts(calls, "214/notes")
+        assert verdict_said(mut store) == "Your comments and summary were posted, but changes couldn’t be requested: $old."
+        assert store.pending_count(item) == 0
+        assert store.finished.lookup(ticket) == .Some(false) && store.summaries_sent.contains(ticket)
+        assert state_of(store, item.id) != .RequestedChanges && store.verdict_owed(item)
+
+        let _ = store.submit_review(item, .RequestChanges, "")
+        let done: str = r#"{"data":{"mergeRequestRequestChanges":{"errors":[]}}}"#
+        let again = scripted(mut store, [ok("/draft_notes?", "[]"), ok("mergeRequestRequestChanges", done)])
+        assert !posts(again, "214/notes") && !posts(again, "bulk_publish")
+        assert state_of(store, item.id) == .RequestedChanges && !store.verdict_owed(item)
+    }
+}
+
+test "a summary that fails after the comments stays in its box, on a review and on my own" {
+    provide { std.sys.SystemProcess } {
+        for iid in ["214", "90"] {
+            let store = reviewing()
+            let item = data.store_samples.item(store, .Gitlab, iid)
+            store.selected_id = .Some(item.id.clone())
+            if iid == "90" { put_threads(mut store, item.id, .Loaded([Discussion { id: "draft-41", individual_note: true, notes: [data.store_samples.draft(41, "Note to self.", .None)] }])) }
+            assert store.pending_count(item) > 0
+            let ticket: u64 = store.submit_review(item, .Comment, "A thought.")
+            let calls = scripted(mut store, [ok("/draft_notes?", A_DRAFT), ok("bulk_publish", "{}"), refuse("$iid/notes", "glab: 502 Bad Gateway (HTTP 502)")])
+            assert posts(calls, "bulk_publish")
+            assert verdict_said(mut store) == "Your comments were posted, but your summary couldn’t be: glab: 502 Bad Gateway (HTTP 502). It’s still in the box."
+            assert store.pending_count(item) == 0
+            assert store.verdict_owed(item) && !store.summaries_sent.contains(ticket)
+
+            let _ = store.submit_review(item, .Comment, "A thought.")
+            let again = scripted(mut store, [ok("/draft_notes?", "[]"), ok("$iid/notes", "{}")])
+            assert posts(again, "$iid/notes") && !posts(again, "bulk_publish")
+            assert !store.verdict_owed(item)
+        }
+    }
+}
+
+test "an approval held up by comments on another commit says so until they're sent" {
+    provide { std.sys.SystemProcess } {
+        let store = reviewing_on_github(HEAD_B)
+        let item = data.store_samples.item(store, .Github, "42")
+        let pending: u64 = store.pending_count(item)
+        let elsewhere: str = data.review.pending_elsewhere(.Github)
+        let _ = store.submit_review(item, .Approve, "Looks right.")
+        let calls = scripted(mut store, [ok("reviews(states: PENDING", ON_A), ok("submitPullRequestReview", SUBMITTED)])
+        assert !any_said(calls, "submitPullRequestReview") && !posts(calls, "/reviews")
+        assert verdict_said(mut store) == elsewhere
+        assert store.pending_count(item) == pending && store.review_note(item) == .Some(elsewhere)
+        assert state_of(store, item.id) != .Approved
+
+        let _ = store.submit_review(item, .Comment, "Looks right.")
+        let sent = scripted(mut store, [ok("reviews(states: PENDING", ON_A), ok("submitPullRequestReview", SUBMITTED)])
+        assert any_said(sent, "event=COMMENT")
+        assert store.pending_count(item) == 0 && store.review_note(item) is .None
+
+        let _ = store.submit_review(item, .Approve, "")
+        let alone = scripted(mut store, [ok("reviews(states: PENDING", NO_PENDING), ok("/reviews", "{}")])
+        assert posts(alone, "pulls/42/reviews")
+        assert state_of(store, item.id) == .Approved
+    }
+}
+
+test "a pending review on the commit read shows as the approval" {
+    provide { std.sys.SystemProcess } {
+        let store = reviewing_on_github(HEAD_B)
+        let item = data.store_samples.item(store, .Github, "42")
+        let _ = store.submit_review(item, .Approve, "Looks right.")
+        let calls = scripted(mut store, [ok("reviews(states: PENDING", ON_B), ok("submitPullRequestReview", SUBMITTED)])
+        assert any_said(calls, "event=APPROVE")
+        assert state_of(store, item.id) == .Approved
+    }
+}
+
+test "the baseline is the commit on screen not the one the forge put the verdict on" {
+    provide { std.sys.SystemProcess } {
+        let store = unread()
+        let item = data.store_samples.item(store, .Github, "42")
+        item.file_count = 2
+        show_changes(mut store, item, HEAD, ["src/a.rs", "src/b.rs"])
+        store.set_head(item.id, HEAD_B)
+        let _ = store.submit_review(item, .RequestChanges, "Not yet.")
+        let calls = scripted(mut store, [ok("reviews(states: PENDING", NO_PENDING), ok("/reviews", r#"{"id":1,"commit_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}"#)])
+        assert any_said(calls, "pulls/42/reviews")
+        let recorded = store.prefs.reviewed_revisions.lookup(item.web_url).get()?
+        assert recorded.head == .Some(HEAD)
+        assert recorded.paths.clone().get()?.len() == 2
+        let files = data.list_samples.files(["src/a.rs", "src/b.rs", "src/c.rs"])
+        let changes = data.since.Changes { head: .Some(HEAD_B), files: .Some(files), complete: true }
+        let .Updated(update) = data.since.compare(.Some(recorded), changes, .None, .None, .None, { _ => false }) else { fail NotFound {} }
+        assert update.files.lookup("src/c.rs").get()?.patch == .Some(.New)
+    }
+}

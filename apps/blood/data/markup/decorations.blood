@@ -1,0 +1,49 @@
+namespace data.markup
+
+priv fn joins(b: u8) -> bool { std.text.is_ascii_alnum(b) || b is '_' | '/' | '.' | '-' | ':' }
+
+pub fn marks(s: str) -> Vec<data.Range> {
+    let found: Vec<data.Range> = []
+    for i in 0..s.len() {
+        if !(s.byte(i) is '#' | '!') || (i > 0 && joins(s.byte(i-1))) { continue }
+        let end = i+1
+        while end < s.len() && std.text.is_ascii_digit(s.byte(end)) { end += 1 }
+        if end > i+1 && (end == s.len() || !joins(s.byte(end))) { found.push(data.Range { start:i,end }) }
+    }
+    found
+}
+
+priv fn closed(line: Inline) -> Vec<data.Range> {
+    let found: Vec<data.Range> = []
+    for s in line.spans { if s.style is .Code | .CodePad | .Math { found.push(data.Range { start:s.start,end:s.end }) } }
+    for l in line.links { found.push(data.Range { start:l.start,end:l.end }) }
+    found.sort_by({ a,b => a.start.cmp(b.start) })
+    let out: Vec<data.Range> = []
+    for r in found {
+        let last = out.len()
+        if last > 0 && r.start < out[last-1].end { out[last-1].end = std.num.max(out[last-1].end,r.end) } else { out.push(r) }
+    }
+    out
+}
+
+pub fn Inline.references(line: Inline) -> Vec<data.Range> {
+    let blocked = closed(line)
+    let out: Vec<data.Range> = []
+    let i: u64 = 0
+    for r in marks(line.text) {
+        while i < blocked.len() && blocked[i].end <= r.start { i += 1 }
+        if i == blocked.len() || blocked[i].start >= r.end { out.push(r) }
+    }
+    out
+}
+
+pub fn resolve_link(url: str, base: str) -> str {
+    if base.is_empty() || url.contains("://") || url.starts_with("mailto:") { return url.clone() }
+    let end = base.len()
+    if url.starts_with("/") {
+        if (try base.find("://")) is .Ok(start) { end = base.find_from("/",start+3) ?? end }
+        return "${base[..end]}$url"
+    }
+    while end > 0 && base.byte(end-1) == '/' { end -= 1 }
+    "${base[..end]}/$url"
+}

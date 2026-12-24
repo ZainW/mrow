@@ -1,0 +1,303 @@
+namespace data.file_category
+
+priv fn strays(paths: [str], wanted: Option<Category>) -> Vec<str> {
+    let wrong: Vec<str> = []
+    for path in paths {
+        if category_of_path(path) != wanted { wrong.push(path.clone()) }
+    }
+    wrong
+}
+
+test "lockfiles schemas and codegen output are generated" {
+    assert strays(
+        [
+            "pnpm-lock.yaml",
+            "apps/web/package-lock.json",
+            "Cargo.lock",
+            "go.sum",
+            "api/graphql.schema.json",
+            "src/__generated__/schema.graphql",
+            "schema.generated.graphql",
+            "src/__generated__/graphql.ts",
+            "src/generated/client.ts",
+            "proto/ledger.pb.go",
+            "proto/ledger_pb2.py",
+            "src/routeTree.gen.ts",
+            "src/queries.generated.tsx",
+            "pkg/apis/zz_generated.deepcopy.go",
+            "public/vendor.min.js",
+            "lib/model.freezed.dart",
+        ],
+        .Some(.Generated),
+    ).is_empty()
+}
+
+test "tests by name and by folder" {
+    assert strays(
+        [
+            "web/src/export.test.ts",
+            "web/src/Button.spec.tsx",
+            "pkg/ledger/cursor_test.go",
+            "spec/models/ledger_spec.rb",
+            "engines/billing/spec/models/invoice_spec.rb",
+            "spec/models/ledger.rb",
+            "tests/export.rs",
+            "tests/fixtures/ledger.json",
+            "src/__tests__/Export.js",
+            "src/__snapshots__/Export.test.tsx.snap",
+            "web/__snapshots__/table.snap",
+            "scripts/test_export.py",
+            "tests/conftest.py",
+            "src/test/java/LedgerTest.java",
+            "Tests/LedgerTests/LedgerTests.swift",
+            "app/src/androidTest/java/com/acme/LedgerTest.kt",
+            "Ledger.Tests/ExportTests.cs",
+            "tests/export_test.cc",
+            "test/ledger_test.exs",
+            "lib/ledger_test.exs",
+            "pkg/ledger/ledger_test.go",
+            "tests/ledger_test.py",
+            "pkg/tests/test_x.py",
+            "pkg/tests/helpers.py",
+            "src/acme/test_results.py",
+            "src/net/ledger_browsertest.cc",
+            "src/net/ledger_unittest.cc",
+            "test/ledger_test.dart",
+            "integration_test/app_test.dart",
+            "packages/ui/test/button_test.dart",
+            "src/test/resources/rows.json",
+            "e2e/export.spec.ts",
+            "e2e/login.cy.ts",
+            "cypress/e2e/login.cy.ts",
+            "apps/web/e2e/login.ts",
+            "apps/web/src/export.e2e.ts",
+            "pkg/testdata/rows.csv",
+        ],
+        .Some(.Tests),
+    ).is_empty()
+}
+
+test "stories by name" {
+    assert strays(["web/src/Button.stories.tsx", "web/src/Button.story.vue", "docs/Intro.stories.mdx", "src/__stories__/Table.tsx"], .Some(.Stories)).is_empty()
+}
+
+test "look alikes are ordinary source" {
+    assert strays(
+        [
+            "src/export/job.rs",
+            "src/contest.ts",
+            "src/latest.go",
+            "src/testing.ts",
+            "src/test.ts",
+            "src/spec.ts",
+            "src/stories/StoryViewer.tsx",
+            "src/story.ts",
+            "internal/crypto/key_gen.go",
+            "internal/crypto/id_gen.go",
+            "internal/crypto/token_gen.go",
+            "app/src/main/kotlin/TweenSpec.kt",
+            "app/src/main/kotlin/AnimationSpec.kt",
+            "Sources/Layout/LayoutSpec.swift",
+            "src/main/java/com/acme/analytics/ABTest.java",
+            "src/main/kotlin/LoadTest.kt",
+            "src/ab_test.ts",
+            "src/speed_test.rs",
+            "app/services/ab_test.rb",
+            "app/services/ab_spec.ts",
+            "src/spec/parser.rs",
+            "packages/spec/src/index.ts",
+            "src/e2e/runner.ts",
+            "lib/e2e/browser.rb",
+            "apps/web/src/messages.cy.ts",
+            "src/routes/api.story.$$storyId.ts",
+            "spec/openapi.yaml",
+            "docs/protocol.spec.md",
+            "app/models/product_spec.rb",
+            "app/models/tech_spec.rb",
+            "lib/acme/api_spec.rb",
+            "lib/services/ab_test.dart",
+            "lib/features/speed_test/speed_test.dart",
+            "services/ab_test.py",
+            "app/experiments/ab_test.py",
+            "src/net/speed_test.cc",
+            "src/ab_test.cpp",
+            "src/pages/tests/[id].tsx",
+            "app/routes/tests/index.tsx",
+            "app/views/tests/show.html.erb",
+            "src/features/tests/TestList.tsx",
+            "django/test/client.py",
+            "django/test/runner.py",
+            "src/main/java/com/acme/test/ABTest.java",
+            "src/routes/api.story.ts",
+            "src/routes/api.stories.ts",
+            "src/routes/account.test.tsx",
+            "src/routes/account.spec.tsx",
+            "app/routes/api.story.$$storyId.ts",
+            "src/routes/api.gen.ts",
+            "app/routes/images.gen.tsx",
+            "src/routes/reports.generated.tsx",
+            "src/pages/api/health.test.ts",
+            "pages/reports.generated.tsx",
+            "pages/api/users.spec.ts",
+            "src/Acme.Web/Features/ABTests/ABTest.cs",
+            "Acme/Features/SplitTests/SplitTest.cs",
+            "Sources/App/SpeedTests/SpeedTest.swift",
+            "Sources/Experiments/ABTests/ABTests.swift",
+            "src/ABTests/ABTest.php",
+            "app/Http/Controllers/LoadTests/LoadTest.php",
+            "spec/v1/config.go",
+            "spec/types.rs",
+            "lib/src/test/test_mode.dart",
+            "src/reports/generated/ReportList.tsx",
+            "app/features/generated/Card.tsx",
+            "spec/openapi.ts",
+            "spec/swagger.js",
+            "api/ledger.graphql",
+            "schema.graphql",
+            "api/schema.gql",
+            "src/generator.ts",
+            "src/regenerated/notes.ts",
+            "package.json",
+            "README.md",
+            "Makefile",
+            "",
+        ],
+        .None,
+    ).is_empty()
+}
+
+test "what a folder or a framework does hold still counts" {
+    assert strays(["src/routes/__tests__/account.tsx", "app/routes/__tests__/api.story.ts"], .Some(.Tests)).is_empty()
+    assert strays(["src/routes/routeTree.gen.ts", "app/routeTree.gen.ts", "routeTree.gen.ts"], .Some(.Generated)).is_empty()
+    assert strays(
+        ["generated/api.ts", "apps/web/generated/client.ts", "src/generated/client.ts", "a/b/__generated__/c.ts", "node_modules/x/index.js"],
+        .Some(.Generated),
+    ).is_empty()
+    assert strays(["test/Ledger.java", "crates/ledger/tests/export.rs", "src/test/java/com/acme/LedgerTest.java"], .Some(.Tests)).is_empty()
+    assert strays(["pages/__tests__/index.tsx"], .Some(.Tests)).is_empty()
+    assert strays(
+        ["LedgerTests/ExportTests.cs", "Tests/LedgerTests/LedgerTests.swift", "tests/Acme.Tests/LedgerTests.cs", "src/Acme.Tests/LedgerTests.cs"],
+        .Some(.Tests),
+    ).is_empty()
+    assert strays(["spec/models/ledger.rb", "spec/ledger.ts", "spec/ledger.js"], .Some(.Tests)).is_empty()
+    assert strays(["test/ledger_test.dart", "packages/ui/test/button_test.dart"], .Some(.Tests)).is_empty()
+}
+
+test "one category each generated before stories before tests" {
+    assert category_of_path("tests/__generated__/mocks.ts") == .Some(.Generated)
+    assert category_of_path("tests/Button.stories.tsx") == .Some(.Stories)
+}
+
+priv fn file(old: str, new: str) -> data.FileDiff { data.FileDiff { old_path: old.clone(), new_path: new.clone() } }
+
+test "a renamed or deleted file goes by where it is" {
+    assert category(file("src/export.ts", "tests/export.ts")) == .Some(.Tests)
+    assert category(file("src/export.test.ts", "")) == .Some(.Tests)
+}
+
+test "the forge's word beats the path" {
+    assert category(file("src/api/client.ts", "src/api/client.ts")) is .None
+    assert category(data.FileDiff { generated_file: true, ..file("src/api/client.ts", "src/api/client.ts") }) == .Some(.Generated)
+}
+
+priv fn request() -> Vec<Option<Category>> {
+    let paths = [
+        "src/export.rs", "src/export.test.ts", "src/import.test.ts", "tests/rows.rs", "web/Button.stories.tsx", "web/Table.stories.tsx", "pnpm-lock.yaml",
+        "src/api/client.ts", "README.md",
+    ]
+    let found: Vec<Option<Category>> = []
+    for i in 0..paths.len() { found.push(category(data.FileDiff { generated_file: i == 7, ..file(paths[i], paths[i]) })) }
+    found
+}
+
+priv fn filtered(categories: [Option<Category>], hide: Hide, shown_anyway: [u64]) -> Filtered {
+    let exports: Vec<Vec<u64>> = []
+    for _ in categories { exports.push([]) }
+    Filtered.new(categories, exports, hide, shown_anyway)
+}
+
+test "nothing is hidden until a category is" {
+    let f = filtered(request(), Hide {}, [])
+    assert f.hidden_count() == 0
+    assert f.shown() == [0, 1, 2, 3, 4, 5, 6, 7, 8]
+    assert f.offers()
+}
+
+test "each chip counts its files hidden or not" {
+    for hide in [Hide {}, (Hide {}).toggled(.Tests)] {
+        let f = filtered(request(), hide, [])
+        assert f.count(.Tests) == 3 && f.count(.Stories) == 2 && f.count(.Generated) == 2
+        assert f.files() == 9
+    }
+    assert Category.Tests.counted(1) == "1 test" && Category.Tests.counted(3) == "3 tests"
+    assert Category.Stories.counted(1) == "1 story" && Category.Stories.counted(2) == "2 stories"
+    assert Category.Generated.counted(1) == "1 generated"
+}
+
+test "hiding a category leaves the other files in order" {
+    let f = filtered(request(), (Hide {}).toggled(.Tests), [])
+    assert f.hidden_count() == 3
+    assert f.shown() == [0, 4, 5, 6, 7, 8]
+    assert f.is_hidden(1) && !f.is_hidden(0) && !f.is_hidden(99)
+    let all = filtered(request(), (Hide {}).toggled(.Tests).toggled(.Stories).toggled(.Generated), [])
+    assert all.shown() == [0, 8]
+    assert all.hidden_count() == 7
+}
+
+test "a jump shows a hidden file without changing the counts" {
+    let f = filtered(request(), (Hide {}).toggled(.Tests), [2])
+    assert f.hidden_count() == 2
+    assert !f.is_hidden(2)
+    assert f.count(.Tests) == 3
+}
+
+test "a diff with nothing to filter offers nothing" {
+    let f = filtered([category(file("src/a.rs", "src/a.rs")), category(file("README.md", "README.md"))], (Hide {}).toggled(.Tests), [])
+    assert !f.offers()
+    assert f.hidden_count() == 0
+    assert !Filtered.off(4).offers()
+    assert Filtered.off(4).shown() == [0, 1, 2, 3]
+}
+
+test "exported changes compose with hidden categories and revealed files" {
+    let categories: [Option<Category>; 3] = [.None, .Some(.Tests), .None]
+    let exports: Vec<Vec<u64>> = [[1, 3], [2], []]
+    let only = Hide.from_keys([EXPORTED_CHANGES])
+    assert only.keys() == [EXPORTED_CHANGES]
+    let f = Filtered.new(categories, exports, only, [])
+    assert f.exported == 2
+    assert f.shown() == [0, 1]
+    assert f.hidden_count() == 1
+    let hide_tests = only.toggled(.Tests)
+    assert Filtered.new(categories, exports, hide_tests, []).shown() == [0]
+    assert Filtered.new(categories, exports, hide_tests, [2]).shown() == [0, 2]
+    let plain: [Option<Category>; 1] = [.None]
+    let no_exports = filtered(plain, only, [])
+    assert no_exports.offers_exports()
+    assert no_exports.hidden_count() == 1
+}
+
+test "what a jump revealed is per request, and only a change moves the version" {
+    let r = Revealed.new()
+    r.clear()
+    assert r.version() == 0
+    r.insert("gitlab:a!1", "src/a.test.ts")
+    r.insert("gitlab:a!1", "src/a.test.ts")
+    assert r.version() == 1
+    assert r.holds("gitlab:a!1", "src/a.test.ts") && !r.holds("gitlab:a!2", "src/a.test.ts")
+    r.clear()
+    assert r.version() == 2 && !r.holds("gitlab:a!1", "src/a.test.ts")
+}
+
+priv const PARTS: [str; 22] = [
+    "/", "/", "/", ".", ".", "src", "test", "tests", "Tests", "spec", "apps", "routes", "generated", "gen", "stories", "é", "", "ts", "rb", "py", "java", "_test",
+]
+
+test "every path has a category or none" (seed: u64) {
+    verify.property(seed: seed, trials: 100) { mut t =>
+        let path = ""
+        for _ in 0..t.pick(12) { path.push(PARTS[t.pick(PARTS.len())]) }
+        let found = category_of_path(path)
+        category_of_path("__generated__/$path") == .Some(.Generated) && category(data.FileDiff { generated_file: true, ..file("", path) }) == .Some(.Generated) && found == category(file("a.rs", if path.is_empty() { "a.rs" } else { path }))
+    }
+}

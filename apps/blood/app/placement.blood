@@ -1,0 +1,51 @@
+/// The main window's size between launches: kept as it settles, and what the next one opens at.
+///
+/// Wayland never tells a window where it is, so no place is kept: the size, and whether it filled
+/// the screen. The settings of an earlier app may hold a place, which stays as it was. Where the
+/// system says nothing of how the window stands (`WindowInfo.stands`), nothing is kept at all: a
+/// maximized window's size can't be told from its own there.
+namespace mrow.placement
+
+pub const LEAST: ui.app.Size = ui.app.Size { w: 760.0, h: 460.0 }
+
+pub fn moved(mut s: mrow.App, window: u64, info: ui.WindowInfo) {
+    if s.offline || window != mrow.MAIN { return }
+    if info.stands is .Some(stands) && info.w > 0.0 && info.h > 0.0 {
+        let saved = s.store.prefs.window_frame
+        let kept: Option<data.window_frame.WindowFrame> = if s.placement.latest.is_some() { s.placement.latest } else { saved }
+        let position = if kept is .Some(f) { f.position } else { data.window_frame.Point { x: 0, y: 0 } }
+        let scale = info.scale.to_f64()
+        let size = data.window_frame.Size { w: (info.w.to_f64() * scale).round().to_i64(), h: (info.h.to_f64() * scale).round().to_i64() }
+        if stands.snapped && !stands.maximized && !stands.full_screen && kept is .Some(f) { size = f.size; scale = f.scale }
+        s.placement.moved(data.window_frame.Placement {
+            position, content_size: size, scale, maximized: stands.maximized, full_screen: stands.full_screen
+        }, saved, clock(s))
+    }
+    if info.hidden { save(mut s) }
+}
+
+pub fn settle(mut s: mrow.App) {
+    if s.placement.settle(clock(s)) is .Some(frame) { keep(mut s, frame) }
+    if s.placement.due is .Some(at) { s.wake_at((at * 1.0e9).ceil().to_u64()) }
+}
+
+pub fn save(mut s: mrow.App) {
+    if s.placement.take() is .Some(frame) { keep(mut s, frame) }
+}
+
+pub fn reopen(mut s: mrow.App) {
+    if s.offline { return }
+    let .Some(frame) = s.store.prefs.window_frame else { return }
+    let .Some(at) = frame.placement(LEAST.w.to_f64(), LEAST.h.to_f64()) else { return }
+    let .Some(i) = s.seats.find_index({ seat => seat.id == mrow.MAIN }) else { return }
+    s.seats[i].size = ui.app.Size.new((at.content_size.w.to_f64() / at.scale).to_f32(), (at.content_size.h.to_f64() / at.scale).to_f32())
+    s.seats[i].maximized = at.maximized
+    s.seats[i].full_screen = at.full_screen
+}
+
+priv fn clock(s: mrow.App) -> f64 { s.now.to_f64() / 1.0e9 }
+
+priv fn keep(mut s: mrow.App, frame: data.window_frame.WindowFrame) {
+    s.store.prefs.window_frame = .Some(frame)
+    s.store.settings_changed()
+}

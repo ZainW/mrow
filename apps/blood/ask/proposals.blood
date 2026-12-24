@@ -1,0 +1,120 @@
+namespace ask.proposals
+
+pub fn instructions(outside: bool) -> str {
+    let unshown = if outside {
+        "A line the diff doesn't show works too, in a file the diff changes, numbered as in the new version of the file."
+    } else {
+        "Pick a line the diff shows: a comment on any other line can't go on its line."
+    }
+    "## Drafting review comments\n\nYou can't post anything. When I ask you to draft review comments, or when one would help, write each comment in its own fenced block with the info string `comment`, and I'll decide whether to post it:\n\n````\n```comment\nA comment on the whole merge request.\n```\n\n```comment src/export/job.rs:42\nA comment on line 42 of the new version of src/export/job.rs.\n```\n````\n\nWhen a comment is about particular code, give its place after `comment` as `path:line`, so it posts on that line; leave the place out only for a comment on the whole change. Write the path from the repository root, as the diff names it. Take the line number from the diff, where each line shows its numbers: the new number, or the old one for a removed line. $unshown If a comment holds a code block, fence the comment with four backticks. Write the comment exactly as it should be posted, with nothing else in the block.\n"
+}
+
+@derive(Eq)
+pub struct Proposal {
+    pub path: Option<str> = .None
+    pub line: Option<i64> = .None
+    pub body: str
+    pub open: bool = false
+}
+
+@derive(Eq)
+pub enum Segment { Text(str), Comment(Proposal) }
+
+pub fn Proposal.key(p: Proposal, item: str) -> str {
+    let line = match p.line { .Some(n) => "$n", .None => "" }
+    let place = p.path.clone() ?? ""
+    let hash = data.fnv1a("$place:$line\n${p.body}").to_u64()
+    "$item|${std.text.fmt_hex_u64(hash, 16)}"
+}
+
+priv fn opening(line: str) -> Option<(str, str)> {
+    let s = data.trim_start(line)
+    if !s.starts_with("```") && !s.starts_with("~~~") { return .None }
+    let n: u64 = 3
+    while n < s.len() && s.byte(n) == s.byte(0) { n += 1 }
+    let info = data.trim(s[n..])
+    if !info.starts_with("comment") { return .None }
+    let rest = info[7..]
+    if !rest.is_empty() && !std.text.is_whitespace(std.text.decode_char(rest, 0).c) { return .None }
+    .Some((s[..n].clone(), data.trim(rest)))
+}
+
+priv fn number(text: str) -> Option<i64> {
+    let s = data.trim(text)
+    let offset: u64 = if s.starts_with("lines") { 5 } else if s.starts_with("line") { 4 } else { 0 }
+    let end = s.len()
+    for sep in ["-", "–", ","] { end = std.num.min(end, s.find(sep) ?? s.len()) }
+    if end <= offset { return .None }
+    let first = data.trim(s[offset..end])
+    let digits = first.strip_prefix("L") ?? first.strip_prefix("l") ?? first
+    for i in 0..digits.len() {
+        if !std.text.is_ascii_digit(digits.byte(i)) { return .None }
+    }
+    let n = std.num.parse_i64(digits) ?? 0
+    if n > 0 { .Some(n) } else { .None }
+}
+
+priv fn target(info: str) -> (Option<str>, Option<i64>) {
+    let s = data.trim(data.trim(info).trim_matches("`"))
+    if s.is_empty() { return (.None, .None) }
+    let colon = s.rfind(":") ?? s.len()
+    for mark in [":", "#"] {
+        let at = s.rfind(mark) ?? s.len()
+        if at == s.len() || data.is_blank(s[..at]) { continue }
+        if number(s[at + 1..]) is .Some(n) {
+            if mark == ":" {
+                let prev = s[..at].rfind(":") ?? at
+                if prev > 0 && prev < at && number(s[prev + 1..at]) is .Some(line) {
+                    return (.Some(data.trim(s[..prev])), .Some(line))
+                }
+            }
+            return (.Some(data.trim(s[..at])), .Some(n))
+        }
+    }
+    let words = data.split_whitespace(s)
+    if words.len() >= 2 && words[1].starts_with("line") {
+        let rest = data.trim_start(s[words[0].len()..])
+        let end = words[0].len()
+        while end > 0 && words[0].byte(end - 1) == ':' { end -= 1 }
+        let prefix: u64 = if rest.starts_with("lines") { 5 } else { 4 }
+        if end > 0 && number(rest[prefix..]) is .Some(n) {
+            return (.Some(words[0][..end].clone()), .Some(n))
+        }
+    }
+    (.Some(data.trim(s[..colon])), .None)
+}
+
+pub fn split(text: str) -> Vec<Segment> {
+    let lines = text.split("\n")
+    let out: Vec<Segment> = []
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < lines.len() {
+        let .Some((fence, info)) = opening(lines[i]) else {
+            i += 1
+            continue
+        }
+        if start < i { out.push(.Text(std.text.join(lines.slice(start, i), "\n"))) }
+        i += 1
+        let body_start = i
+        while i < lines.len() {
+            let t = data.trim(lines[i])
+            if t.starts_with(fence) && t.trim_matches(fence[..1]).is_empty() { break }
+            i += 1
+        }
+        let (path, line) = target(info)
+        let body = data.trim(std.text.join(lines.slice(body_start, i), "\n"))
+        out.push(.Comment(.{ path, line, body, open: i == lines.len() }))
+        i += 1
+        start = i
+    }
+    if start < lines.len() { out.push(.Text(std.text.join(lines.slice(start, lines.len()), "\n"))) }
+    out
+}
+
+pub fn has_comments(text: str) -> bool {
+    for line in text.split("\n") {
+        if opening(line).is_some() { return true }
+    }
+    false
+}

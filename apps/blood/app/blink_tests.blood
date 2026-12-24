@@ -1,0 +1,57 @@
+namespace mrow.blink
+
+priv const MS: u64 = 1_000_000
+
+test "a caret is lit for half a second and dark for half a second, by the clock it is handed" {
+    let b = Blink {}
+    let t: u64 = 7_000 * MS
+    assert b.step(1, 42, t) == Phase { hidden: false, due: t + 500 * MS }
+    assert b.step(1, 42, t + 499 * MS) == Phase { hidden: false, due: t + 500 * MS }
+    assert b.step(1, 42, t + 500 * MS) == Phase { hidden: true, due: t + 1_000 * MS }
+    assert b.step(1, 42, t + 999 * MS) == Phase { hidden: true, due: t + 1_000 * MS }
+    assert b.step(1, 42, t + 1_000 * MS) == Phase { hidden: false, due: t + 1_500 * MS }
+    assert b.step(1, 42, t + 3_700 * MS) == Phase { hidden: true, due: t + 4_000 * MS }
+}
+
+test "a caret that moves, or another window's, is lit again from that moment" {
+    let b = Blink {}
+    let t: u64 = 1_000 * MS
+    let _ = b.step(1, 42, t)
+    assert b.step(1, 42, t + 700 * MS).hidden
+    assert b.step(1, 43, t + 700 * MS) == Phase { hidden: false, due: t + 1_200 * MS }
+    assert b.step(1, 43, t + 1_200 * MS).hidden
+    assert b.step(2, 43, t + 1_300 * MS) == Phase { hidden: false, due: t + 1_800 * MS }
+    assert b.step(2, 43, t) == Phase { hidden: false, due: t + 500 * MS }
+}
+
+test "a caret left alone for a minute is lit for good, and the loop is asked for nothing more" {
+    let b = Blink {}
+    let t: u64 = 5_000 * MS
+    let _ = b.step(1, 42, t)
+    assert b.step(1, 42, t + 59_600 * MS) == Phase { hidden: true, due: t + 60_000 * MS }
+    assert b.step(1, 42, t + 60_000 * MS) == Phase {}
+    assert b.step(1, 42, t + 600_000 * MS) == Phase {}
+    assert b.step(1, 44, t + 600_000 * MS) == Phase { hidden: false, due: t + 600_500 * MS }
+}
+
+test "with no caret there is nothing to wake for, and the next one starts lit" {
+    let b = Blink {}
+    let _ = b.step(1, 42, 0)
+    assert b.step(1, 42, 600 * MS).hidden
+    assert b.step(1, 0, 700 * MS) == Phase {}
+    assert b.step(1, 42, 800 * MS) == Phase { hidden: false, due: 1_300 * MS }
+    b.stop()
+    assert b.step(1, 42, 1_400 * MS) == Phase { hidden: false, due: 1_900 * MS }
+}
+
+test "the desktop's own time is the blink's, and a desktop that says none has a caret that stays lit" {
+    let b = Blink { half: 300 * MS }
+    assert b.step(1, 42, 0) == Phase { hidden: false, due: 300 * MS }
+    assert b.step(1, 42, 300 * MS) == Phase { hidden: true, due: 600 * MS }
+    assert b.step(1, 42, 600 * MS) == Phase { hidden: false, due: 900 * MS }
+    b.half = 0
+    assert b.step(1, 42, 700 * MS) == Phase {}
+    assert b.step(1, 42, 5_000 * MS) == Phase {}
+    b.half = 500 * MS
+    assert b.step(1, 42, 5_100 * MS) == Phase { hidden: false, due: 5_600 * MS }
+}

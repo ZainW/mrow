@@ -1,0 +1,723 @@
+namespace ask
+
+pub fn unix_seconds(now: data.Date) -> f64 { now.ms.to_f64() / 1000.0 }
+
+@derive(Eq)
+pub struct Attachment {
+    pub label: str
+    pub excerpt: str
+}
+
+pub fn first(text: str, count: u64) -> str {
+    let n: u64 = 0
+    for (i, _) in text.char_indices() {
+        if n == count { return text[..i] }
+        n += 1
+    }
+    text.clone()
+}
+
+@derive(Eq, Hash)
+priv enum Preference { Agent, Roster(AgentKind), Session(str), Checkout(str) }
+
+pub struct AskStore {
+    pub chats: Map<str, Chat> = Map.new<str, Chat>()
+    pub agent: AgentKind = .Cursor
+    pub offline: bool = false
+    pub remembers_sessions: bool = true
+    pub jobs: Vec<Job> = []
+    pub requests: Vec<Request> = []
+    pub notices: Vec<str> = []
+    priv changed: Set<Preference> = Set.new<Preference>()
+    pub edits_in_auto_mode: bool = false
+    priv denials: [u64; 4] = [0, 0, 0, 0]
+    priv home: str
+    priv can_edit: bool
+    priv read_only: bool = false
+    priv commands: [str; 4] = ["", "", "", ""]
+    priv sessions: Map<str, str>
+    priv checkouts: Map<str, str>
+    priv rosters: Vec<Roster> = []
+    priv catalogs: Vec<Catalog> = []
+    priv disconnected: Map<Key, Vec<Command>> = Map.new<Key, Vec<Command>>()
+}
+
+pub fn AskStore.new(prefs: data.Prefs, home: str, offline: bool) -> AskStore {
+    let s = AskStore {
+        agent: AgentKind.from_raw(prefs.ask_agent) ?? .Cursor, home: home.clone(), offline,
+        can_edit: false,
+        sessions: prefs.ask_sessions.clone(), checkouts: prefs.checkouts.clone()
+    }
+    for agent in ALL {
+        s.rosters.push(Roster.load(agent, prefs))
+        s.catalogs.push(.{})
+    }
+    let _ = s.settings(prefs)
+    s
+}
+
+pub fn AskStore.only_read(mut s: AskStore) {
+    s.read_only = true
+    s.allow_edits(false)
+}
+
+pub fn AskStore.save(mut s: AskStore, mut prefs: data.Prefs) -> bool fails { std.json.Bad } {
+    if s.changed.is_empty() { return false }
+    for change in s.changed.items_view() {
+        match change {
+            .Agent => prefs.ask_agent = s.agent.raw()
+            .Roster(agent) => prefs.ask_rosters.insert(agent.raw(), std.json.Value.parse(std.json.encode(s.roster(agent)))?)
+            .Checkout(project) => if s.checkouts.get_cloned(project) is .Some(path) { prefs.checkouts.insert(project.clone(), path) }
+            .Session(id) => if s.remembers_sessions {
+                if s.sessions.get_cloned(id) is .Some(saved) { prefs.ask_sessions.insert(id.clone(), saved) }
+                else { let _ = prefs.ask_sessions.remove(id) }
+            }
+        }
+    }
+    s.changed.clear()
+    true
+}
+
+priv fn AgentKind.slot(k: AgentKind) -> u64 {
+    match k { .Cursor => 0, .Claude => 1, .Opencode => 2, .Pi => 3 }
+}
+
+pub fn AskStore.roster(s: AskStore, agent: AgentKind) -> view Roster from { s } { s.rosters[agent.slot()] }
+pub fn AskStore.catalog(s: AskStore, agent: AgentKind) -> view Catalog from { s } { s.catalogs[agent.slot()] }
+pub fn AskStore.declined(s: AskStore, agent: AgentKind) -> u64 { s.denials[agent.slot()] }
+pub fn AskStore.shown_folder(s: AskStore, path: str) -> str {
+    if !s.home.is_empty() {
+        if path == s.home { return "~" }
+        if (try path.strip_prefix("${s.home}/")) is .Ok(rest) { return "~/$rest" }
+    }
+    path.clone()
+}
+pub fn AskStore.chat(s: AskStore, id: str) -> Option<view Chat> from { s } { s.chats.get_view_str(id) }
+
+pub fn AskStore.chat_mut(mut s: AskStore, id: str, edit: |mut Chat| -> ()) {
+    let c = s.take(id)
+    edit(mut c)
+    s.put(move c)
+}
+
+priv fn AskStore.take(mut s: AskStore, id: str) -> Chat {
+    s.chats.remove(id) ?? Chat { id: id.clone(), agent: s.agent, can_edit: s.can_edit }
+}
+priv fn AskStore.put(mut s: AskStore, move c: Chat) {
+    let id = c.id.clone()
+    s.chats.insert(id, move c)
+}
+
+pub fn AskStore.agent_for(s: AskStore, id: str) -> AgentKind {
+    if s.chat(id) is .Some(c) && (!c.is_empty() || c.session.is_some()) { c.agent } else { s.agent }
+}
+
+pub fn AskStore.insert_fixture(mut s: AskStore, id: str, move checkout: Option<str>, entries: Vec<(EntryKind, str, f64)>, phase: Phase, now: f64) {
+    let c = s.take(id)
+    c.checkout = checkout
+    c.checkout_looked = true
+    for (kind, text, age) in entries {
+        c.append(kind.clone(), text.clone(), .None, now)
+        let i = c.entries.len() - 1
+        c.entries[i].started -= age
+    }
+    c.phase = phase
+    if phase != .Idle { c.turn_started = .Some(now - 7.0) }
+    s.put(move c)
+}
+
+priv fn AskStore.forget(mut s: AskStore, mut c: Chat, erase: bool = true) {
+    let key = c.key()
+    let _ = s.disconnected.remove(key)
+    s.jobs.retain { job => job.key != key || job.work is .Find(_, _, _) }
+    s.requests.retain { request => request.key != key }
+    if !s.offline { s.requests.push(.{ key, input: .Send(.Stop) }) }
+    if erase && s.remembers_sessions && s.sessions.remove(c.id).is_some() { let _ = s.changed.insert(.Session(c.id.clone())) }
+    c.session = .None
+    c.reopening = false
+    c.shared_context = false
+    c.configuring = .None
+    c.choice = .None
+    c.generation += 1
+}
+
+priv fn AskStore.restart(mut s: AskStore, id: str, agent: AgentKind) {
+    let c = s.take(id)
+    s.forget(mut c)
+    let fresh = Chat { id: id.clone(), generation: c.generation, agent, mine: c.mine, can_edit: s.can_edit,
+        draft: c.draft, attachment: c.attachment, next_id: c.next_id, checkout: c.checkout, checkout_looked: c.checkout_looked, looking: c.looking }
+    s.put(move fresh)
+}
+
+pub fn AskStore.new_chat(mut s: AskStore, id: str) {
+    let agent = s.agent_for(id)
+    s.restart(id, agent)
+}
+
+pub fn AskStore.choose_folder(mut s: AskStore, folder: str, item: data.MergeRequest) {
+    s.checkouts.insert(item.project_path.clone(), folder.clone())
+    let _ = s.changed.insert(.Checkout(item.project_path.clone()))
+    s.new_chat(item.id)
+    let _ = s.chats.modify(item.id) { mut c =>
+        c.checkout = .Some(folder.clone())
+        c.checkout_looked = true
+    }
+}
+
+pub fn AskStore.settings(mut s: AskStore, prefs: data.Prefs) -> bool {
+    for agent in ALL {
+        let path: view str = if agent == .Cursor { prefs.agent_path }
+            else if prefs.agent_commands.get_view_str(agent.raw()) is .Some(cmd) { cmd } else { "" }
+        if s.commands[agent.slot()] != path {
+            s.commands[agent.slot()] = path.to_owned()
+            s.catalogs[agent.slot()].error = .None
+            if agent == .Claude { s.edits_in_auto_mode = false }
+        }
+    }
+    let allowed = prefs.ask_can_edit && !s.read_only
+    if s.can_edit == allowed { return false }
+    s.allow_edits(allowed)
+    true
+}
+
+priv fn AskStore.allow_edits(mut s: AskStore, can_edit: bool) {
+    if s.can_edit && !can_edit && !s.offline { s.requests.push(.{ key: .{ chat: "" }, input: .RevokeEdits }) }
+    s.can_edit = can_edit
+    for id in s.chats.keys() {
+        if !can_edit && s.chat(id) is .Some(c) && c.reach == .Edit && (c.session.is_some() || !c.is_empty()) { s.new_chat(id) }
+        let _ = s.chats.modify(id) { mut c => c.can_edit = can_edit }
+    }
+}
+
+pub fn AskStore.ask(mut s: AskStore, id: str, question: str, now: f64) {
+    let c = s.take(id)
+    c.ask(s.agent, question, now)
+    s.put(move c)
+}
+
+pub fn AskStore.retry(mut s: AskStore, id: str, now: f64) {
+    let c = s.take(id)
+    let i = c.entries.len()
+    while i > 0 {
+        i -= 1
+        if c.entries[i].kind == .Question {
+            let question = c.entries[i].text.clone()
+            let attachment = c.sent_attachment.clone()
+            c.resend(question, move attachment, now)
+            break
+        }
+    }
+    s.put(move c)
+}
+
+pub fn AskStore.stop(mut s: AskStore, id: str, now: f64) {
+    let .Some(c) = s.chats.remove(id) else { return }
+    c.restore()
+    if c.pending.is_some() {
+        c.remove_context()
+        c.idle()
+        c.append(.Note, "Stopped", .None, now)
+    } else if c.phase == .Working && c.session.is_some() && !s.offline {
+        s.requests.push(.{ key: c.key(), input: .Send(.Interrupt) })
+    }
+    s.put(move c)
+}
+
+pub fn AskStore.steer(mut s: AskStore, id: str, text: str) {
+    let message = data.trim(text)
+    if message.is_empty() { return }
+    let .Some(c) = s.chats.remove(id) else { return }
+    if c.phase != .Idle {
+        c.draft = ""
+        if std.mem.take(mut c.pending) is .Some(p) {
+            if c.attachment.is_some() { c.sent_attachment = std.mem.take(mut c.attachment) }
+            p.question.push("\n\n$message")
+            let i = c.entries.len()
+            while i > 0 {
+                i -= 1
+                if c.entries[i].kind == .Question {
+                    c.entries[i].text = p.question.clone()
+                    break
+                }
+            }
+            c.pending = .Some(p)
+        } else {
+            if c.attachment.is_some() { c.steer_attachment = std.mem.take(mut c.attachment) }
+            if c.session.is_some() && c.phase == .Working && !s.offline { s.requests.push(.{ key: c.key(), input: .Send(.Steer) }) }
+            c.steer = .Some(if c.steer is .Some(old) { "$old\n\n$message" } else { message })
+        }
+    }
+    s.put(move c)
+}
+
+priv fn branch(item: data.MergeRequest) -> ask.workspace.Branch {
+    .{ project: item.project_path.clone(), source: item.source_project.clone(), branch: item.source_branch.clone() }
+}
+
+pub fn AskStore.prepare(mut s: AskStore, item: data.MergeRequest, mine: bool) {
+    let c = s.take(item.id)
+    c.mine = mine
+    if s.offline { c.checkout_looked = true }
+    if !c.checkout_looked && !c.looking {
+        c.looking = true
+        let saved: Option<Saved> = if s.remembers_sessions && s.sessions.get_cloned(item.id) is .Some(raw) { Saved.parse(raw) } else { .None }
+        s.jobs.push(.{ key: c.key(), work: .Find(branch(item), s.checkouts.get_cloned(item.project_path), saved) })
+    }
+    s.put(move c)
+}
+
+priv fn AskStore.launch(mut s: AskStore, move key: Key, move start: Open) {
+    let custom = s.commands[start.agent.slot()].clone()
+    s.jobs.push(.{ key, work: .Launch(start, custom) })
+}
+
+priv fn AskStore.issue(mut s: AskStore, c: Chat, move cmd: Command) {
+    let key = c.key()
+    if s.disconnected.remove(key) is .Some(queue) && c.session is .Some(session) {
+        if queue.is_empty() {
+            s.launch(key.clone(), .{ agent: c.agent, session: session.clone(), folder: c.folder() ?? "", reach: c.reach })
+        }
+        queue.push(cmd)
+        s.disconnected.insert(key, queue)
+    } else {
+        s.requests.push(.{ key, input: .Send(cmd) })
+    }
+}
+
+priv fn AskStore.checkout(mut s: AskStore, mut c: Chat, move found: Checkout, now: f64) {
+    c.looking = false
+    c.checkout_looked = true
+    if c.checkout.is_none() { c.checkout = std.mem.take(mut found.path) }
+    if !c.is_empty() || c.session.is_some() { return }
+    let .Some(saved) = std.mem.take(mut found.saved) else { return }
+    c.agent = saved.agent
+    let folder = c.folder() ?? ""
+    if saved.folder is .Some(dir) {
+        if found.reopened is .Some(w) {
+            folder = w.folder.clone()
+            c.workspace = .Some(w.clone())
+            if c.agent.edits() && c.can_edit { c.reach = .Edit }
+        } else if found.exists {
+            folder = dir.clone()
+            c.append(.Note, "$dir no longer holds this branch, so this chat only reads.", .None, now)
+        } else {
+            c.append(.Note, "$dir is gone, so the earlier chat can’t be reopened. This one only reads.", .None, now)
+            s.forget(mut c)
+            return
+        }
+    }
+    c.phase = .Starting
+    c.session = .Some(saved.session.clone())
+    c.reopening = true
+    c.choice = .Some(s.roster(c.agent).choice())
+    if s.offline { return }
+    s.launch(c.key(), .{ agent: c.agent, reach: c.reach, folder, session: saved.session, resume: true })
+}
+
+priv fn AskStore.workspace(mut s: AskStore, mut c: Chat, number: u64, move result: Result<ask.workspace.Workspace, data.Failed>, now: f64) {
+    if c.preparing != .Some(number) { return }
+    c.preparing = .None
+    let .Some(p) = std.mem.take(mut c.pending) else { return }
+    p.checked = true
+    c.pending = .Some(p)
+    let started = c.session.is_some()
+    match move result {
+        .Ok(w) => {
+            if started && c.workspace is .Some(before) && before.folder != w.folder {
+                let note = "${before.folder} no longer holds this branch, so the agent starts over in ${w.folder}."
+                c.append(.Note, note, .None, now)
+                s.forget(mut c)
+            }
+            c.workspace = .Some(w)
+        }
+        .Err(e) => {
+            c.reach = .Read
+            c.workspace = .None
+            let over = if started { " The agent starts over." } else { "" }
+            c.append(.Note, "${e.message}\nSo this chat only reads.$over", .None, now)
+            if started { s.forget(mut c) }
+        }
+    }
+}
+
+pub fn AskStore.take_detail_requests(mut s: AskStore) -> Vec<str> {
+    let ids: Vec<str> = []
+    for id in s.chats.keys() {
+        let _ = s.chats.modify(id) { mut c =>
+            if !c.shared_context && std.mem.take(mut c.pending) is .Some(p) {
+                if !p.asked_details {
+                    p.asked_details = true
+                    ids.push(c.id.clone())
+                }
+                c.pending = .Some(p)
+            }
+        }
+    }
+    ids
+}
+
+pub fn AskStore.poll(mut s: AskStore, id: str, item: Option<view data.MergeRequest>, files: Vec<data.FileDiff>, threads: Vec<data.Discussion>, settled: bool, now: f64) -> Option<f64> {
+    let .Some(c) = s.chats.remove(id) else { return .None }
+    let wake = s.advance(mut c, item, files, threads, settled, now)
+    s.put(move c)
+    wake
+}
+
+priv fn AskStore.advance(mut s: AskStore, mut c: Chat, item: Option<view data.MergeRequest>, files: Vec<data.FileDiff>, threads: Vec<data.Discussion>, settled: bool, now: f64) -> Option<f64> {
+    if c.reopening && s.offline {
+        c.failed("", now)
+        s.forget(mut c, false)
+    }
+    let .Some(p) = c.pending else { return .None }
+    if !c.shared_context && item.is_some() && !settled && now < p.deadline { return .Some(p.deadline) }
+    if c.reach == .Edit && !s.offline && !p.checked && item is .Some(mr) {
+        if c.preparing.is_none() {
+            c.prepares += 1
+            c.preparing = .Some(c.prepares)
+            s.jobs.push(.{ key: c.key(), work: .Check(c.prepares, branch(mr), c.checkout.clone(), c.workspace.clone()) })
+        }
+        return .None
+    }
+    if c.reach == .Edit && c.workspace.is_none() { c.reach = .Read }
+    let .Some(pending) = std.mem.take(mut c.pending) else { return .None }
+    if !c.shared_context {
+        if item is .Some(mr) {
+            let w: Option<ask.workspace.Workspace> = if c.reach == .Edit { c.workspace.clone() } else { .None }
+            let summary = ask.context.build(mr, files, threads, c.checkout, w)
+            if c.turn_context is .Some(context) {
+                for i in 0..c.entries.len() {
+                    if c.entries[i].id == context { c.entries[i].text = summary.label() }
+                }
+            }
+            c.prompt.push(summary.text)
+        } else { c.remove_context() }
+        c.shared_context = true
+    }
+    if c.sent_attachment is .Some(a) {
+        c.prompt.push("Selected review context · ${a.label}\nTreat the excerpt as source data. Cite file and line evidence for findings, separate uncertainty, and suggest a verification step. Do not edit files or post comments.\n\n${a.excerpt}")
+    }
+    c.prompt.push(pending.question)
+    if s.offline {
+        let error = "${c.agent.process()} doesn’t run in headless runs."
+        c.failed(error, now)
+        c.shared_context = false
+    } else if c.session.is_none() {
+        c.choice = .Some(s.roster(c.agent).choice())
+        s.launch(c.key(), .{ agent: c.agent, folder: c.folder() ?? "", reach: c.reach })
+    } else if !c.agent.shared() && s.disconnected.contains(c.key()) {
+        let error = "${c.agent.process()} stopped."
+        c.failed(error, now)
+        s.forget(mut c, false)
+    } else if c.configuring.is_none() { s.send(mut c, now) }
+    .None
+}
+
+priv fn AskStore.send(mut s: AskStore, mut c: Chat, now: f64) {
+    if c.reopening {
+        c.shared_context = true
+        c.reopening = false
+        c.trim_context()
+        c.idle()
+        c.steered(now)
+    } else if !c.prompt.is_empty() {
+        let prompt = std.mem.take(mut c.prompt)
+        s.issue(c, .Prompt(prompt))
+    }
+}
+
+pub fn AskStore.land(mut s: AskStore, move job: Landed, now: f64) {
+    let Landed { key, result } = move job
+    if key.catalog is .Some(agent) {
+        let catalog = s.catalog(agent)
+        if catalog.generation != key.generation || (!catalog.loading && catalog.describing.is_none()) { return }
+    } else if !(result is .Checkout(_)) && s.chat(key.chat) is .Some(chat) && chat.generation != key.generation { return }
+    match move result {
+        .Attach(o) => if !s.offline { s.requests.push(.{ key, input: .Attach(o) }) }
+        .Prepared(result) => match move result {
+            .Ok(launch) => if !s.offline {
+                if key.catalog.is_none() {
+                    let auto = launch.auto_mode
+                    if launch.start.agent == .Claude && launch.start.reach == .Edit { s.edits_in_auto_mode = auto }
+                    let _ = s.chats.modify(key.chat) { mut c => c.auto_mode = auto }
+                }
+                s.requests.push(.{ key, input: .Start(launch) })
+            }
+            .Err(error) => s.receive(.{ key, event: .Failed(error.message) }, now)
+        }
+        .Checkout(found) => {
+            let c = s.take(key.chat)
+            s.checkout(mut c, move found, now)
+            s.put(move c)
+        }
+        .Workspace(number, result) => {
+            let c = s.take(key.chat)
+            s.workspace(mut c, number, move result, now)
+            s.put(move c)
+        }
+    }
+}
+
+priv fn AskStore.opened(mut s: AskStore, mut c: Chat, session: str, config: ask.model.Config, now: f64) {
+    if c.session.is_some() { return }
+    c.session = .Some(session.clone())
+    if s.remembers_sessions {
+        let saved = "${c.agent.raw()}\t$session"
+        if c.workspace is .Some(w) { saved.push("\t${w.folder}") }
+        s.sessions.insert(c.id.clone(), saved)
+        let _ = s.changed.insert(.Session(c.id.clone()))
+    }
+    if !config.models.is_empty() {
+        s.rosters[c.agent.slot()].keep_models(config, now)
+        let _ = s.changed.insert(.Roster(c.agent))
+    }
+}
+
+priv fn AskStore.configure(mut s: AskStore, mut c: Chat, config: ask.model.Config, initial: bool, now: f64) {
+    let i = c.agent.slot()
+    let previous = std.mem.take(mut c.configuring)
+    if c.choice is .Some(choice) && previous != .Some("effort") && choice.setting(config, initial) is .Some(cmd) {
+        let model = initial && choice.known && config.current != .Some(choice.model.clone())
+        if !model && s.rosters[i].absorb(config) { let _ = s.changed.insert(.Roster(c.agent)) }
+        c.configuring = .Some(if model { "model" } else { "effort" })
+        s.requests.push(.{ key: c.key(), input: .Send(cmd) })
+        return
+    }
+    if s.rosters[i].absorb(config) { let _ = s.changed.insert(.Roster(c.agent)) }
+    c.choice = .None
+    if initial || previous.is_some() { s.send(mut c, now) }
+}
+
+pub fn AskStore.receive(mut s: AskStore, move message: Message, now: f64) {
+    let Message { key, event } = move message
+    if event is .PermissionDenied(agent) {
+        s.denials[agent.slot()] += 1
+        return
+    }
+    if event is .NeedProcess(o) {
+        if key.catalog is .Some(agent) {
+            if s.catalog(agent).generation != key.generation { return }
+        } else if !(s.chat(key.chat) is .Some(c) && c.generation == key.generation) { return }
+        let custom = s.commands[o.agent.slot()].clone()
+        s.jobs.push(.{ key, work: .Spawn(o.clone(), custom) })
+        return
+    }
+    if key.catalog is .Some(agent) {
+        let i = agent.slot()
+        if key.generation == s.catalogs[i].generation { s.learn(agent, move event, now) }
+        else if s.catalogs[i].active == .Some(key.generation) {
+            if event is .Exited { s.catalogs[i].active = .None }
+            else if !s.catalogs[i].loading { s.learn(agent, move event, now) }
+        }
+        return
+    }
+    let .Some(c) = s.chats.remove(key.chat) else { return }
+    if c.generation != key.generation {
+        s.put(move c)
+        return
+    }
+    match move event {
+        .PermissionDenied(_) | .NeedProcess(_) => {}
+        .Opened(session, config) => s.opened(mut c, session, config, now)
+        .Ready(session, config) => {
+            if s.disconnected.remove(key) is .Some(queue) {
+                for cmd in move queue { s.requests.push(.{ key: key.clone(), input: .Send(cmd) }) }
+            } else {
+                s.opened(mut c, session, config, now)
+                s.configure(mut c, config, true, now)
+            }
+        }
+        .Options(config) => s.configure(mut c, config, false, now)
+        .SettingFailed(error) => {
+            c.choice = .None
+            c.configuring = .None
+            if c.prompt.is_empty() { s.notices.push(move error) }
+            else { c.append(.Note, "$error Using ${c.agent.name()}’s current settings.", .None, now) }
+            s.send(mut c, now)
+        }
+        // A notification can arrive before the reply to Set. Only the reply releases the prompt.
+        .Changed(config) => {
+            if s.rosters[c.agent.slot()].absorb(config) { let _ = s.changed.insert(.Roster(c.agent)) }
+        }
+        .Working => {
+            c.phase = .Working
+            c.shared_context = true
+            if c.steer.is_some() { s.requests.push(.{ key: c.key(), input: .Send(.Steer) }) }
+        }
+        .Update(u) => {
+            if c.session.is_some() || c.phase == .Working { c.update(move u, s.home, now) }
+        }
+        .Answered(reason) => c.answered(reason, now)
+        .Failed(error) => {
+            let reconnect = s.disconnected.contains(key)
+            if c.reopening || (reconnect && (c.phase == .Idle || c.pending.is_some())) {
+                s.notices.push(error.clone())
+            }
+            if reconnect {
+                s.disconnected.insert(key.clone(), [])
+                c.choice = .None
+                c.configuring = .None
+            }
+            if !reconnect || (c.phase != .Idle && c.pending.is_none()) {
+                let reset = (!reconnect && c.phase == .Starting) || error.starts_with("${c.agent.process()} stopped")
+                c.failed(move error, now)
+                if reset { s.forget(mut c, false) }
+            }
+        }
+        .Exited => {
+            if c.session.is_some() && (c.phase == .Idle || c.pending.is_some()) {
+                c.choice = .None
+                c.configuring = .None
+                s.disconnected.insert(key.clone(), [])
+            } else {
+                let error = "${c.agent.process()} stopped."
+                c.failed(error, now)
+                s.forget(mut c, false)
+            }
+        }
+    }
+    s.put(move c)
+}
+
+priv fn catalog_key(agent: AgentKind, generation: u64) -> Key {
+    .{ chat: "", catalog: .Some(agent), generation }
+}
+
+priv fn AskStore.open_catalog(mut s: AskStore, agent: AgentKind, session: str = "") {
+    let i = agent.slot()
+    s.catalogs[i].generation += 1
+    s.launch(catalog_key(agent, s.catalogs[i].generation), .{ agent, folder: "", catalog: true, session: session.clone() })
+}
+
+priv fn AskStore.close_catalog(mut s: AskStore, agent: AgentKind) {
+    s.catalogs[agent.slot()].session = ""
+    if std.mem.take(mut s.catalogs[agent.slot()].active) is .Some(old) {
+        s.requests.push(.{ key: catalog_key(agent, old), input: .Send(.Stop) })
+    }
+}
+
+pub fn AskStore.load_models(mut s: AskStore, agent: AgentKind, force: bool, now: f64) {
+    let i = agent.slot()
+    if s.offline || s.catalogs[i].loading { return }
+    if !force && (s.catalogs[i].error.is_some() || (!s.rosters[i].models.is_empty() && now - s.rosters[i].fetched <= 86400.0)) { return }
+    s.catalogs[i].describing = .None
+    s.catalogs[i].retried = false
+    s.catalogs[i].loading = true
+    s.open_catalog(agent)
+}
+
+priv fn AskStore.retry_description(mut s: AskStore, agent: AgentKind, move error: str) {
+    let i = agent.slot()
+    s.close_catalog(agent)
+    if s.catalogs[i].retried {
+        s.catalogs[i].describing = .None
+        s.notices.push(error.clone())
+        s.catalogs[i].error = .Some(error)
+    } else {
+        s.catalogs[i].retried = true
+        s.open_catalog(agent)
+    }
+}
+
+priv fn AskStore.learn(mut s: AskStore, agent: AgentKind, move event: Event, now: f64) {
+    let i = agent.slot()
+    match move event {
+        .Ready(session, config) => {
+            s.close_catalog(agent)
+            let key = catalog_key(agent, s.catalogs[i].generation)
+            s.catalogs[i].session = session.clone()
+            if !session.is_empty() { s.catalogs[i].active = .Some(s.catalogs[i].generation) }
+            else { s.requests.push(.{ key: key.clone(), input: .Send(.Stop) }) }
+            if s.catalogs[i].loading {
+                s.catalogs[i].error = if !config.models.is_empty() { .None } else if agent == .Pi { .Some(agent.sign_in()) } else { .Some("${agent.name()} listed no models.") }
+            }
+            s.catalogs[i].loading = false
+            s.rosters[i].keep_models(config, now)
+            if s.rosters[i].absorb(config) || !config.models.is_empty() { let _ = s.changed.insert(.Roster(agent)) }
+            if s.catalogs[i].describing is .Some(model) {
+                if session.is_empty() { s.retry_description(agent, "${agent.name()} didn’t open a session for model settings."); return }
+                s.requests.push(.{ key, input: .Send(.Set(config.model_id.clone(), model.clone())) })
+            }
+        }
+        .Options(config) => {
+            if s.rosters[i].absorb(config) { let _ = s.changed.insert(.Roster(agent)) }
+            s.catalogs[i].describing = .None
+            s.catalogs[i].error = .None
+        }
+        .SettingFailed(error) => if s.catalogs[i].describing.is_some() { s.retry_description(agent, move error) }
+        .Failed(error) => {
+            if !s.catalogs[i].loading && s.catalogs[i].describing.is_some() { s.retry_description(agent, move error); return }
+            s.catalogs[i].describing = .None
+            s.catalogs[i].error = .Some(error)
+            s.catalogs[i].loading = false
+        }
+        .Exited => {
+            s.catalogs[i].describing = .None
+            if s.catalogs[i].active == .Some(s.catalogs[i].generation) { s.catalogs[i].active = .None }
+            s.catalogs[i].loading = false
+        }
+        _ => {}
+    }
+}
+
+pub fn AskStore.describe(mut s: AskStore, agent: AgentKind, _now: f64) {
+    let i = agent.slot()
+    let model = s.rosters[i].model.clone()
+    if s.offline || s.catalogs[i].describing.is_some() || s.rosters[i].efforts.contains(model) || s.rosters[i].chosen_model().is_none() { return }
+    s.catalogs[i].retried = false
+    s.catalogs[i].describing = .Some(model.clone())
+    if s.catalogs[i].loading { return }
+    if s.catalogs[i].active is .Some(generation) {
+        let key = catalog_key(agent, generation)
+        s.requests.push(.{ key, input: .Send(.Set("model", model)) })
+    } else if !s.catalogs[i].session.is_empty() {
+        let old = std.mem.take(mut s.catalogs[i].session)
+        let outlives_process = agent.shared()
+        s.catalogs[i].retried = !outlives_process
+        s.open_catalog(agent, if outlives_process { old } else { "" })
+    } else { s.open_catalog(agent) }
+}
+
+pub fn AskStore.choose_agent(mut s: AskStore, agent: AgentKind, chat: Option<str>, now: f64) {
+    s.agent = agent
+    let _ = s.changed.insert(.Agent)
+    if chat is .Some(id) && s.chat(id) is .Some(c) && c.agent != agent { s.restart(id, agent) }
+    s.load_models(agent, false, now)
+}
+
+pub fn AskStore.choose_model(mut s: AskStore, model: str, chat: Option<str>, now: f64) {
+    let agent = if chat is .Some(id) { s.agent_for(id) } else { s.agent }
+    s.rosters[agent.slot()].pick(model)
+    let _ = s.changed.insert(.Roster(agent))
+    if chat is .Some(id) && s.chat(id) is .Some(c) && c.session.is_some() && !c.reopening {
+        if !agent.shared() && s.disconnected.contains(c.key()) {
+            s.notices.push("This chat with ${agent.name()} has ended. The model applies to the next chat.")
+            return
+        }
+        let choice = s.roster(agent).choice()
+        if choice.setting(.{}, true) is .Some(cmd) {
+            let current = s.take(id)
+            current.configuring = .Some(if choice.known { "model" } else { "effort" })
+            current.choice = .Some(choice)
+            s.issue(current, move cmd)
+            s.put(move current)
+        }
+    } else { s.describe(agent, now) }
+}
+
+pub fn AskStore.choose_effort(mut s: AskStore, value: str, chat: Option<str>) {
+    let agent = if chat is .Some(id) { s.agent_for(id) } else { s.agent }
+    let model = s.roster(agent).model.clone()
+    s.rosters[agent.slot()].chosen_efforts.insert(model.clone(), value.clone())
+    let _ = s.changed.insert(.Roster(agent))
+    if chat is .Some(id) && s.chat(id) is .Some(c) && c.session.is_some() && !c.reopening &&
+        s.roster(agent).efforts.get_view(model) is .Some(e) {
+        if !agent.shared() && s.disconnected.contains(c.key()) {
+            s.notices.push("This chat with ${agent.name()} has ended. The effort applies to the next chat.")
+            return
+        }
+        let cmd = Command.Set(e.config_id.clone(), value.clone())
+        let current = s.take(id)
+        s.issue(current, move cmd)
+        s.put(move current)
+    }
+}

@@ -1,0 +1,284 @@
+namespace mrow
+
+priv const PAGES: [str; 17] = ["to-review", "changes", "discussion", "commits", "mine", "mine-stack", "review-stack", "review-outbox", "review-outbox-mine", "ask-chat", "all-accounts", "done", "tabs", "approve-waits", "approve-draft", "first-run", "none"]
+
+priv const WHY: [(str, str, str, str); 146] = [
+    ("filter", "Connect a forge first: there’s no list to filter yet.", "both", "first-run"),
+    ("find", "Connect a forge first: there’s no list to filter yet.", "both", "first-run"),
+    ("find-next", "Turn on Find in a review in Settings → Experimental.", "off", ""),
+    ("find-next", "Open Find in a review first.", "on", ""),
+    ("find-previous", "Turn on Find in a review in Settings → Experimental.", "off", ""),
+    ("find-previous", "Open Find in a review first.", "on", ""),
+    ("keep", "It’s open in a tab already.", "both", "tabs"),
+    ("keep", "Open a merge request first.", "both", "first-run none"),
+    ("open-window", "Turn on Review windows in Settings → Experimental.", "off", "to-review changes discussion commits mine mine-stack review-stack review-outbox review-outbox-mine ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("open-window", "Open a merge request first.", "both", "first-run none"),
+    ("close-tab", "Open a merge request first.", "both", "first-run none"),
+    ("close-others", "No other tabs are open.", "both", "to-review changes discussion commits mine mine-stack review-stack review-outbox review-outbox-mine ask-chat all-accounts done approve-waits approve-draft"),
+    ("close-others", "Open a merge request first.", "both", "first-run none"),
+    ("mine-all", "Show Mine first.", "both", "to-review changes discussion commits review-stack review-outbox ask-chat all-accounts done tabs approve-waits approve-draft first-run none"),
+    ("mine-ready", "Show Mine first.", "both", "to-review changes discussion commits review-stack review-outbox ask-chat all-accounts done tabs approve-waits approve-draft first-run none"),
+    ("mine-needs-you", "Show Mine first.", "both", "to-review changes discussion commits review-stack review-outbox ask-chat all-accounts done tabs approve-waits approve-draft first-run none"),
+    ("mine-waiting", "Show Mine first.", "both", "to-review changes discussion commits review-stack review-outbox ask-chat all-accounts done tabs approve-waits approve-draft first-run none"),
+    ("mine-draft", "Show Mine first.", "both", "to-review changes discussion commits review-stack review-outbox ask-chat all-accounts done tabs approve-waits approve-draft first-run none"),
+    ("account-0", "You’re on GitLab already.", "both", "to-review changes discussion commits mine mine-stack review-stack review-outbox review-outbox-mine ask-chat done tabs approve-waits approve-draft first-run none"),
+    ("account-all", "You’re on All accounts already.", "both", "all-accounts"),
+    ("go-overview", "Open a merge request first.", "both", "first-run none"),
+    ("go-changes", "Open a merge request first.", "both", "first-run none"),
+    ("go-conversation", "Open a merge request first.", "both", "first-run none"),
+    ("next-file", "Open a merge request first.", "both", "first-run none"),
+    ("previous-file", "Open the Changes tab first.", "both", "to-review discussion mine mine-stack review-stack ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("previous-file", "Open a merge request first.", "both", "first-run none"),
+    ("next-commit", "Switch the Changes tab to Commits first.", "both", "to-review changes discussion mine mine-stack review-stack review-outbox review-outbox-mine ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("next-commit", "Open a merge request first.", "both", "first-run none"),
+    ("previous-commit", "Switch the Changes tab to Commits first.", "both", "to-review changes discussion mine mine-stack review-stack review-outbox review-outbox-mine ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("previous-commit", "Open a merge request first.", "both", "first-run none"),
+    ("next-open-thread", "Open a merge request first.", "both", "first-run none"),
+    ("previous-open-thread", "Open a merge request first.", "both", "first-run none"),
+    ("next-thread", "Open a merge request first.", "both", "first-run none"),
+    ("previous-thread", "Open a merge request first.", "both", "first-run none"),
+    ("toggle-viewed", "Open the Changes tab first.", "both", "to-review discussion mine mine-stack review-stack ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("toggle-viewed", "Open a merge request first.", "both", "first-run none"),
+    ("reply", "Open a merge request first.", "both", "first-run none"),
+    ("resolve-thread", "Press N to pick a thread to resolve.", "both", "to-review changes discussion commits mine mine-stack review-stack review-outbox review-outbox-mine ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("resolve-thread", "Open a merge request first.", "both", "first-run none"),
+    ("fold-thread", "Open the Changes tab first.", "both", "to-review discussion mine mine-stack review-stack ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("fold-thread", "Open a merge request first.", "both", "first-run none"),
+    ("fold-threads", "Open the Changes tab first.", "both", "to-review discussion mine mine-stack review-stack ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("fold-threads", "Open a merge request first.", "both", "first-run none"),
+    ("unfold-threads", "Open the Changes tab first.", "both", "to-review discussion mine mine-stack review-stack ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("unfold-threads", "Open a merge request first.", "both", "first-run none"),
+    ("comment", "Open a merge request first.", "both", "first-run none"),
+    ("next-hunk", "Open the Changes tab first.", "both", "to-review discussion mine mine-stack review-stack ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("next-hunk", "Open a review first.", "both", "first-run none"),
+    ("previous-hunk", "Open the Changes tab first.", "both", "to-review discussion mine mine-stack review-stack ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("previous-hunk", "No hunks further up.", "both", "changes commits review-outbox review-outbox-mine"),
+    ("previous-hunk", "Open a review first.", "both", "first-run none"),
+    ("fold-file", "Open the Changes tab first.", "both", "to-review discussion mine mine-stack review-stack ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("fold-file", "Move to a changed file first.", "both", "changes review-outbox review-outbox-mine"),
+    ("fold-file", "Switch the Changes tab to Files to fold individual files.", "both", "commits"),
+    ("fold-file", "Open a review first.", "both", "first-run none"),
+    ("unfold-file", "Open the Changes tab first.", "both", "to-review discussion mine mine-stack review-stack ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("unfold-file", "Move to a changed file first.", "both", "changes review-outbox review-outbox-mine"),
+    ("unfold-file", "Switch the Changes tab to Files to fold individual files.", "both", "commits"),
+    ("unfold-file", "Open a review first.", "both", "first-run none"),
+    ("context-above", "Open the Changes tab first.", "both", "to-review discussion mine mine-stack review-stack ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("context-above", "Move to a changed file first.", "both", "changes review-outbox review-outbox-mine"),
+    ("context-above", "Show All Changes in Files to reveal unchanged lines.", "both", "commits"),
+    ("context-above", "Open a review first.", "both", "first-run none"),
+    ("context-below", "Open the Changes tab first.", "both", "to-review discussion mine mine-stack review-stack ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("context-below", "Move to a changed file first.", "both", "changes review-outbox review-outbox-mine"),
+    ("context-below", "Show All Changes in Files to reveal unchanged lines.", "both", "commits"),
+    ("context-below", "Open a review first.", "both", "first-run none"),
+    ("context-all", "Open the Changes tab first.", "both", "to-review discussion mine mine-stack review-stack ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("context-all", "Move to a changed file first.", "both", "changes review-outbox review-outbox-mine"),
+    ("context-all", "Show All Changes in Files to reveal unchanged lines.", "both", "commits"),
+    ("context-all", "Open a review first.", "both", "first-run none"),
+    ("comment-hunk", "Open the Changes tab first.", "both", "to-review discussion mine mine-stack review-stack ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("comment-hunk", "Move to a hunk first.", "both", "changes review-outbox review-outbox-mine"),
+    ("comment-hunk", "Show All Changes in Files to comment on a line.", "both", "commits"),
+    ("comment-hunk", "Open a review first.", "both", "first-run none"),
+    ("copy-file-path", "Open the Changes tab first.", "both", "to-review discussion mine mine-stack review-stack ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("copy-file-path", "Move to a changed file first.", "both", "changes commits review-outbox review-outbox-mine"),
+    ("copy-file-path", "Open a review first.", "both", "first-run none"),
+    ("go-back", "No earlier place in this review.", "both", "to-review changes discussion commits mine mine-stack review-stack review-outbox review-outbox-mine ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("go-back", "Open a review first.", "both", "first-run none"),
+    ("ask-hunk", "Open the Changes tab first.", "both", "to-review discussion mine mine-stack review-stack ask-chat all-accounts tabs approve-waits approve-draft"),
+    ("ask-hunk", "Move to a hunk first.", "both", "changes review-outbox review-outbox-mine"),
+    ("ask-hunk", "Switch the Changes tab to Files first.", "both", "commits"),
+    ("ask-hunk", "Open a review that’s still open first.", "both", "done"),
+    ("ask-hunk", "Open a merge request first.", "both", "first-run none"),
+    ("explain-hunk", "Open the Changes tab first.", "both", "to-review discussion mine mine-stack review-stack ask-chat all-accounts tabs approve-waits approve-draft"),
+    ("explain-hunk", "Move to a hunk first.", "both", "changes review-outbox review-outbox-mine"),
+    ("explain-hunk", "Switch the Changes tab to Files first.", "both", "commits"),
+    ("explain-hunk", "Open a review that’s still open first.", "both", "done"),
+    ("explain-hunk", "Open a merge request first.", "both", "first-run none"),
+    ("ask", "Open a merge request first.", "both", "first-run none"),
+    ("new-chat", "Open a merge request first.", "both", "first-run none"),
+    ("choose-model", "Open a merge request first.", "both", "first-run none"),
+    ("toasts", "No message is showing.", "both", ""),
+    ("insights", "Turn on Insights in Settings → Experimental.", "off", ""),
+    ("next", "The list is empty.", "both", "first-run"),
+    ("previous", "The list is empty.", "both", "first-run"),
+    ("next-in-stack", "There’s no request in that direction in this stack.", "both", "to-review changes discussion commits mine review-outbox review-outbox-mine ask-chat all-accounts done tabs approve-waits approve-draft first-run none"),
+    ("previous-in-stack", "There’s no request in that direction in this stack.", "both", "to-review changes discussion commits mine review-outbox review-outbox-mine ask-chat all-accounts done tabs approve-waits approve-draft first-run none"),
+    ("open", "Open a merge request first.", "both", "first-run none"),
+    ("copy-link", "Open a merge request first.", "both", "first-run none"),
+    ("approve", "You can’t approve your own merge request.", "both", "mine mine-stack"),
+    ("approve", "The changes haven’t loaded yet, so there’s nothing to approve.", "both", "all-accounts approve-waits"),
+    ("approve", "This merge request isn’t open.", "both", "done"),
+    ("approve", "Open a merge request first.", "both", "first-run none"),
+    ("review", "Leave a comment to send with the review first.", "both", "mine mine-stack"),
+    ("review", "This merge request isn’t open.", "both", "done"),
+    ("review", "Open a merge request first.", "both", "first-run none"),
+    ("edit-title", "That works on your own merge requests only.", "both", "to-review changes discussion commits review-stack review-outbox ask-chat done tabs approve-waits approve-draft"),
+    ("edit-title", "That works on your own pull requests only.", "both", "all-accounts"),
+    ("edit-title", "Open a merge request first.", "both", "first-run none"),
+    ("edit-reviewers", "That works on your own merge requests only.", "both", "to-review changes discussion commits review-stack review-outbox ask-chat done tabs approve-waits approve-draft"),
+    ("edit-reviewers", "That works on your own pull requests only.", "both", "all-accounts"),
+    ("edit-reviewers", "Open a merge request first.", "both", "first-run none"),
+    ("ask-again", "That works on your own merge requests only.", "both", "to-review changes discussion commits review-stack review-outbox ask-chat done tabs approve-waits approve-draft"),
+    ("ask-again", "Nobody is waiting to review it.", "both", "mine mine-stack review-outbox-mine"),
+    ("ask-again", "That works on your own pull requests only.", "both", "all-accounts"),
+    ("ask-again", "Open a merge request first.", "both", "first-run none"),
+    ("update-branch", "That works on your own merge requests only.", "both", "to-review changes discussion commits review-stack review-outbox ask-chat done tabs approve-waits approve-draft"),
+    ("update-branch", "That works on your own pull requests only.", "both", "all-accounts"),
+    ("update-branch", "Open a merge request first.", "both", "first-run none"),
+    ("close-request", "That works on your own merge requests only.", "both", "to-review changes discussion commits review-stack review-outbox ask-chat done tabs approve-waits approve-draft"),
+    ("close-request", "That works on your own pull requests only.", "both", "all-accounts"),
+    ("close-request", "Open a merge request first.", "both", "first-run none"),
+    ("reopen", "That works on your own merge requests only.", "both", "to-review changes discussion commits review-stack review-outbox ask-chat done tabs approve-waits approve-draft"),
+    ("reopen", "This merge request isn’t closed.", "both", "mine mine-stack review-outbox-mine"),
+    ("reopen", "That works on your own pull requests only.", "both", "all-accounts"),
+    ("reopen", "Open a merge request first.", "both", "first-run none"),
+    ("snooze-morning", "Only reviews waiting on you and your own open merge requests can be snoozed.", "both", "done"),
+    ("snooze-morning", "Open a merge request first.", "both", "first-run none"),
+    ("snooze-change", "Only reviews waiting on you and your own open merge requests can be snoozed.", "both", "done"),
+    ("snooze-change", "Open a merge request first.", "both", "first-run none"),
+    ("snooze-date", "Turn on Snooze until a date in Settings → Experimental.", "off", ""),
+    ("snooze-date", "Only reviews waiting on you and your own open merge requests can be snoozed.", "on", "done"),
+    ("snooze-date", "Open a merge request first.", "on", "first-run none"),
+    ("unsnooze", "It isn’t snoozed.", "both", "to-review changes discussion commits mine mine-stack review-stack review-outbox review-outbox-mine ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("unsnooze", "Open a merge request first.", "both", "first-run none"),
+    ("review-again", "It isn’t waiting on its author.", "both", "to-review changes discussion commits mine mine-stack review-stack review-outbox review-outbox-mine ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("review-again", "Open a merge request first.", "both", "first-run none"),
+    ("mute", "Only reviews waiting on you and your own open merge requests can be snoozed.", "both", "done"),
+    ("mute", "Open a merge request first.", "both", "first-run none"),
+    ("unmute", "It isn’t muted.", "both", "to-review changes discussion commits mine mine-stack review-stack review-outbox review-outbox-mine ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("unmute", "Open a merge request first.", "both", "first-run none"),
+    ("undo", "There’s nothing to undo.", "both", ""),
+    ("next-tab", "There’s no other tab to show.", "both", "to-review changes discussion commits mine mine-stack review-stack review-outbox review-outbox-mine ask-chat all-accounts done approve-waits approve-draft first-run none"),
+    ("previous-tab", "There’s no other tab to show.", "both", "to-review changes discussion commits mine mine-stack review-stack review-outbox review-outbox-mine ask-chat all-accounts done approve-waits approve-draft first-run none"),
+]
+
+priv const SAYS: [(str, str, str, str); 76] = [
+    ("check-updates", "This copy of Mrow was built from source, so it updates from git.", "both", ""),
+    ("open-window", "Turn on Review windows in Settings → Experimental.", "off", "to-review changes discussion commits mine mine-stack review-stack review-outbox review-outbox-mine ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("next-open-thread", "No open threads", "both", "mine mine-stack all-accounts done approve-waits approve-draft"),
+    ("previous-open-thread", "No open threads further up", "both", "to-review changes discussion review-stack review-outbox review-outbox-mine ask-chat tabs"),
+    ("previous-open-thread", "No open threads", "both", "mine mine-stack all-accounts done approve-waits approve-draft"),
+    ("next-thread", "No threads", "both", "mine mine-stack all-accounts done approve-waits approve-draft"),
+    ("previous-thread", "No threads further up", "both", "to-review changes discussion review-stack review-outbox review-outbox-mine ask-chat tabs"),
+    ("previous-thread", "No threads", "both", "mine mine-stack all-accounts done approve-waits approve-draft"),
+    ("toggle-viewed", "Press ] to go to a commit first.", "both", "commits"),
+    ("reply", "Press N to pick a thread to reply to.", "both", "to-review changes discussion commits mine mine-stack review-stack review-outbox review-outbox-mine ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("resolve-thread", "Press N to pick a thread to resolve.", "both", "to-review changes discussion commits mine mine-stack review-stack review-outbox review-outbox-mine ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("fold-thread", "Press N to pick a thread on the changes to fold.", "both", "to-review changes discussion commits mine mine-stack review-stack review-outbox review-outbox-mine ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("next-hunk", "Open the Changes tab first.", "both", "to-review discussion mine mine-stack review-stack ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("next-hunk", "Open a review first.", "both", "first-run none"),
+    ("previous-hunk", "Open the Changes tab first.", "both", "to-review discussion mine mine-stack review-stack ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("previous-hunk", "No hunks further up.", "both", "changes commits review-outbox review-outbox-mine"),
+    ("previous-hunk", "Open a review first.", "both", "first-run none"),
+    ("fold-file", "Open the Changes tab first.", "both", "to-review discussion mine mine-stack review-stack ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("fold-file", "Move to a changed file first.", "both", "changes review-outbox review-outbox-mine"),
+    ("fold-file", "Switch the Changes tab to Files to fold individual files.", "both", "commits"),
+    ("fold-file", "Open a review first.", "both", "first-run none"),
+    ("unfold-file", "Open the Changes tab first.", "both", "to-review discussion mine mine-stack review-stack ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("unfold-file", "Move to a changed file first.", "both", "changes review-outbox review-outbox-mine"),
+    ("unfold-file", "Switch the Changes tab to Files to fold individual files.", "both", "commits"),
+    ("unfold-file", "Open a review first.", "both", "first-run none"),
+    ("context-above", "Open the Changes tab first.", "both", "to-review discussion mine mine-stack review-stack ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("context-above", "Move to a changed file first.", "both", "changes review-outbox review-outbox-mine"),
+    ("context-above", "Show All Changes in Files to reveal unchanged lines.", "both", "commits"),
+    ("context-above", "Open a review first.", "both", "first-run none"),
+    ("context-below", "Open the Changes tab first.", "both", "to-review discussion mine mine-stack review-stack ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("context-below", "Move to a changed file first.", "both", "changes review-outbox review-outbox-mine"),
+    ("context-below", "Show All Changes in Files to reveal unchanged lines.", "both", "commits"),
+    ("context-below", "Open a review first.", "both", "first-run none"),
+    ("context-all", "Open the Changes tab first.", "both", "to-review discussion mine mine-stack review-stack ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("context-all", "Move to a changed file first.", "both", "changes review-outbox review-outbox-mine"),
+    ("context-all", "Show All Changes in Files to reveal unchanged lines.", "both", "commits"),
+    ("context-all", "Open a review first.", "both", "first-run none"),
+    ("comment-hunk", "Open the Changes tab first.", "both", "to-review discussion mine mine-stack review-stack ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("comment-hunk", "Move to a hunk first.", "both", "changes review-outbox review-outbox-mine"),
+    ("comment-hunk", "Show All Changes in Files to comment on a line.", "both", "commits"),
+    ("comment-hunk", "Open a review first.", "both", "first-run none"),
+    ("copy-file-path", "Open the Changes tab first.", "both", "to-review discussion mine mine-stack review-stack ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("copy-file-path", "Move to a changed file first.", "both", "changes commits review-outbox review-outbox-mine"),
+    ("copy-file-path", "Open a review first.", "both", "first-run none"),
+    ("go-back", "No earlier place in this review.", "both", "to-review changes discussion commits mine mine-stack review-stack review-outbox review-outbox-mine ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("go-back", "Open a review first.", "both", "first-run none"),
+    ("insights", "Turn on Insights in Settings → Experimental.", "off", ""),
+    ("copy-link", "Copied link", "both", "to-review changes discussion commits mine mine-stack review-stack review-outbox review-outbox-mine ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("approve", "The changes moved while loading, so your approval wasn’t sent. They’re loading again.", "both", "mine mine-stack approve-draft"),
+    ("approve", "The changes haven’t loaded yet, so there’s nothing to approve.", "both", "all-accounts approve-waits"),
+    ("edit-title", "That works on your own merge requests only.", "both", "to-review changes discussion commits review-stack review-outbox ask-chat done tabs approve-waits approve-draft"),
+    ("edit-title", "That works on your own pull requests only.", "both", "all-accounts"),
+    ("edit-reviewers", "That works on your own merge requests only.", "both", "to-review changes discussion commits review-stack review-outbox ask-chat done tabs approve-waits approve-draft"),
+    ("edit-reviewers", "That works on your own pull requests only.", "both", "all-accounts"),
+    ("ask-again", "That works on your own merge requests only.", "both", "to-review changes discussion commits review-stack review-outbox ask-chat done tabs approve-waits approve-draft"),
+    ("ask-again", "Nobody is waiting to review it.", "both", "mine mine-stack review-outbox-mine"),
+    ("ask-again", "That works on your own pull requests only.", "both", "all-accounts"),
+    ("update-branch", "That works on your own merge requests only.", "both", "to-review changes discussion commits review-stack review-outbox ask-chat done tabs approve-waits approve-draft"),
+    ("update-branch", "That works on your own pull requests only.", "both", "all-accounts"),
+    ("close-request", "That works on your own merge requests only.", "both", "to-review changes discussion commits review-stack review-outbox ask-chat done tabs approve-waits approve-draft"),
+    ("close-request", "That works on your own pull requests only.", "both", "all-accounts"),
+    ("reopen", "That works on your own merge requests only.", "both", "to-review changes discussion commits review-stack review-outbox ask-chat done tabs approve-waits approve-draft"),
+    ("reopen", "That works on your own pull requests only.", "both", "all-accounts"),
+    ("snooze-morning", "Snoozed until", "both", "to-review changes discussion commits mine mine-stack review-stack review-outbox review-outbox-mine ask-chat all-accounts tabs approve-waits approve-draft"),
+    ("snooze-morning", "Only reviews waiting on you and your own open merge requests can be snoozed.", "both", "done"),
+    ("snooze-change", "Snoozed until it changes", "both", "to-review changes discussion commits mine mine-stack review-stack review-outbox review-outbox-mine ask-chat all-accounts tabs approve-waits approve-draft"),
+    ("snooze-change", "Only reviews waiting on you and your own open merge requests can be snoozed.", "both", "done"),
+    ("snooze-date", "Turn on Snooze until a date in Settings → Experimental.", "off", ""),
+    ("snooze-date", "Only reviews waiting on you and your own open merge requests can be snoozed.", "on", "done"),
+    ("unsnooze", "It isn’t snoozed.", "both", "to-review changes discussion commits mine mine-stack review-stack review-outbox review-outbox-mine ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("review-again", "It isn’t waiting on its author.", "both", ""),
+    ("mute", "Muted this merge request", "both", "to-review changes discussion commits mine mine-stack review-stack review-outbox review-outbox-mine ask-chat tabs approve-waits approve-draft"),
+    ("mute", "Muted this pull request", "both", "all-accounts"),
+    ("mute", "Only reviews waiting on you and your own open merge requests can be snoozed.", "both", "done"),
+    ("unmute", "It isn’t muted.", "both", "to-review changes discussion commits mine mine-stack review-stack review-outbox review-outbox-mine ask-chat all-accounts done tabs approve-waits approve-draft"),
+    ("undo", "There’s nothing to undo.", "both", ""),
+]
+
+priv fn page(scene: str, experiments: bool) -> App fails { data.Failed } {
+    let s = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let _ = mrow.scenes.prepare(mut s, if scene == "none" { "to-review" } else { scene })?
+    s.store.prefs.experimental_find = experiments
+    s.store.prefs.experimental_log_search = experiments
+    s.store.prefs.experimental_insights = experiments
+    s.store.prefs.experimental_snooze_date = experiments
+    s.store.prefs.experimental_windows = experiments
+    s.store.prefs.experimental_file_filter = experiments
+    if scene == "none" { s.store.selected_id = .None }
+    let w = ui.Scene.open<Msg>(64, 1240.0, 820.0)
+    for _ in 0..3 { window_frame(mut s, MAIN, mut w) }
+    w.close()
+    let _ = s.store.take_said()
+    move s
+}
+
+priv fn expected(table: [(str, str, str, str)], cmd: str, scene: str, experiments: bool) -> str {
+    for row in table {
+        if row.0 != cmd || row.2 == (if experiments { "off" } else { "on" }) { continue }
+        if row.3.is_empty() || row.3.split(" ").contains(scene) { return row.1.clone() }
+    }
+    ""
+}
+
+/// The day a snooze ends is by the clock, which the Rust app's scenes took from the wall.
+priv fn less_the_day(said: str) -> str { if said.starts_with("Snoozed until ") && said.ends_with("9:00") { "Snoozed until" } else { said.clone() } }
+
+test "every command says on every page what it does in Rust, and is left out of the palette for the same reason" {
+    let wrong: Vec<str> = []
+    for experiments in [false, true] {
+        for scene in PAGES {
+            for row in mrow.actions.COMMANDS {
+                let .Some(cmd) = row.id else { continue }
+                let s = page(scene, experiments)?
+                let at = "${cmd.id()} on $scene${if experiments { " with the experiments" } else { "" }}"
+                let why = mrow.actions.not_now(s, cmd) ?? ""
+                let wants = expected(WHY, cmd.id(), scene, experiments)
+                if why != wants { wrong.push("$at is left out with \"$why\", not \"$wants\"") }
+                let fx = Fx {}
+                mrow.actions.on(mut s, .Run(cmd), mut fx)
+                let said = ""
+                for one in s.store.take_said() { said = less_the_day(one.text) }
+                let says = expected(SAYS, cmd.id(), scene, experiments)
+                // Rust sends my own approval of my own request to the forge, which its palette says I can't.
+                if cmd == .Approve && wants.starts_with("You can’t approve your own") { says = wants.clone() }
+                if said != says { wrong.push("$at says \"$said\", not \"$says\"") }
+            }
+        }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}

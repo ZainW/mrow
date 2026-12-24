@@ -1,0 +1,98 @@
+namespace diagrams
+
+priv fn small(paint: Style) -> Font {
+    let f = sanitize_font(paint.font)
+    f.size = (f.size-1.0).max(0.5)
+    if f.line_height > 0.0 { f.line_height = (f.line_height-2.0).max(0.5) }
+    f
+}
+
+priv fn bold(font: Font) -> Font { Font { weight:600.0,..font } }
+
+priv fn chart_room(paint: Style,min: f32) -> f32 {
+    let raw = room(paint)
+    if raw.is_finite() { raw.max(min).min(1000000.0) } else { 646.0f32.max(min) }
+}
+
+priv fn sanitize_fit_paint(paint: Style) -> Style {
+    let p = paint.clone()
+    if p.max_width.is_finite() {
+        p.max_width = p.max_width.max(36.0).min(1000034.0)
+    } else if !(p.max_width > 0.0) { p.max_width = 680.0 }
+    p.min_scale = if p.min_scale.is_finite() { p.min_scale.max(0.001).min(1.0) } else { 0.75 }
+    p
+}
+
+priv fn hue(i: u64) -> f32 {
+    let hues: Vec<f32> = [255.0,25.0,150.0,70.0,305.0,195.0,350.0,110.0,280.0,170.0,45.0,225.0]
+    hues[i%hues.len()]
+}
+
+priv fn dark(paint: Style) -> bool { paint.palette.surface.to_oklab().0 < 0.5 }
+
+priv fn solid(paint: Style,h: f32) -> Color {
+    if dark(paint) { oklch(0.62,0.12,h) } else { oklch(0.72,0.12,h) }
+}
+
+priv fn soft(paint: Style,h: f32) -> Color {
+    if dark(paint) { oklch(0.38,0.07,h) } else { oklch(0.9,0.05,h) }
+}
+
+priv fn strong(paint: Style,h: f32) -> Color {
+    if dark(paint) { oklch(0.7,0.12,h) } else { oklch(0.56,0.13,h) }
+}
+
+priv fn ink(fill: Color) -> Color {
+    if fill.to_oklab().0 > 0.6 { oklch(0.22,0.01,260.0) } else { oklch(0.97,0.005,260.0) }
+}
+
+priv fn s_curve(a: Point,b: Point,upright: bool) -> Vec<Point> {
+    let (c1,c2) = if upright {
+        let m = (a.y+b.y)/2.0
+        (pt(a.x,m),pt(b.x,m))
+    } else {
+        let m = (a.x+b.x)/2.0
+        (pt(m,a.y),pt(m,b.y))
+    }
+    let out: Vec<Point> = []
+    for i in 0..=20 { out.push(bezier(a,c1,c2,b,i.to_f32()/20.0)) }
+    out
+}
+
+priv fn section_bands(mut c: Canvas,titles: [Measured],cols: u64,section_of: u64 -> Option<u64>,
+                      x_of: u64 -> f32,col_w: f32,y: f32,band_h: f32,font: Font,paint: Style) {
+    for s in 0..titles.len() {
+        let first = cols
+        let last: u64 = 0
+        for i in 0..cols {
+            if section_of(i) == .Some(s) {
+                if first == cols { first = i }
+                last = i
+            }
+        }
+        if first == cols { continue }
+        let fill = solid(paint,hue(s))
+        let x0 = x_of(first)
+        let x1 = x_of(last)
+        c.fill(rounded_rect(x0,y,x1+col_w,y+band_h,6.0),fill)
+        c.label(titles[s],pt((x0+x1+col_w)/2.0,y+band_h/2.0),font,ink(fill),.Center)
+    }
+}
+
+priv fn axis_x(mut c: Canvas,ticks: [(f32,Measured)],xs: Point,ys: Point,font: Font,paint: Style) {
+    let grid = paint.palette.text.alpha(0.08)
+    let border = paint.palette.surface_border
+    c.stroke([pt(xs.x,ys.y),pt(xs.y,ys.y)],false,1.0,border)
+    let right: f32 = -3.4028235e38
+    for tick in ticks {
+        let x = tick.0
+        if x < xs.x-0.5 || x > xs.y+0.5 { continue }
+        c.stroke([pt(x,ys.x),pt(x,ys.y)],false,1.0,grid)
+        c.stroke([pt(x,ys.y),pt(x,ys.y+4.0)],false,1.0,border)
+        let w = tick.1.size.x
+        let left = (x-w/2.0).max(xs.x).min((xs.y-w).max(xs.x))
+        if left < right+8.0 { continue }
+        c.label_at(tick.1,pt(left,ys.y+6.0),font,paint.palette.muted,.Start)
+        right = left+w
+    }
+}

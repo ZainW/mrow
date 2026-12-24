@@ -1,0 +1,354 @@
+namespace ui
+
+@derive(Copy)
+pub enum Timing {
+    Instant
+    Spring(f32)
+    EaseIn(f32)
+    EaseOut(f32)
+    EaseInOut(f32)
+}
+
+@derive(Copy)
+pub struct Presence {
+    from: Transform
+    enter: Timing
+    exit: Timing
+    delay_ns: u64 = 0
+    fade_when_reduced: bool = true
+    /// Tooltips crossfade from the last frame the reader actually saw.
+    crossfade: bool = false
+    /// Leaves where it was last seen, whatever its parent does: a message whose stack closes up.
+    stays: bool = false
+    /// Layers in a group can land together, without cutting unrelated motion.
+    group: Id = ui.NO_KEY
+}
+
+/// Fixed-step renderers dispatch events at the start of the frame and paint
+/// its end. Wall-clock renderers sample the instant of presentation instead.
+pub fn Scene.presence_step<Msg>(mut w: Scene<Msg>, step_ns: u64) {
+    w.motion.presence_step_ns = step_ns
+}
+
+pub fn View.presence<Msg>(mut v: View<Msg>, spec: Presence) {
+    let .Some(node) = v.paint_group() else { return }
+    v.memo_edit(node.to_u64())
+    v.decl.transforms.push(ui.engine.TransformAt { node: node.to_u64(), fx: spec.from, presence: .Some(spec) })
+}
+
+/// An explicit dismissal can bypass the timed exit of a previous layer.
+pub fn View.cut_exit<Msg>(mut v: View<Msg>, id: Id) { v.decl.cut_exits.push(id) }
+
+namespace ui.engine
+
+@derive(Copy)
+struct Flight {
+    start: u64
+    end: u64
+    seed: ui.motion.Pose
+    target: f32
+    timing: ui.Timing
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ease(x: f32, a: f32, b: f32) -> f32 {
+    let low: f32 = 0.0
+    let high: f32 = 1.0
+    for _ in 0..20 {
+        let u = (low + high) * 0.5
+        let v = 1.0 - u
+        if 3.0*u*v*(a*v + b*u) + u*u*u < x { low = u } else { high = u }
+    }
+    low*low*(3.0 - 2.0*low)
+}
+
+@budget(max_heap_allocs: 0)
+fn Flight.at(f: Flight, now: u64) -> ui.motion.Pose {
+    if now >= f.end { return ui.motion.Pose { x: f.target, v: 0.0 } }
+    if now <= f.start { return f.seed }
+    let dt = (now - f.start).to_f32() / 1.0e9
+    let x = match f.timing {
+        .Spring(d) => return ui.motion.sample(ui.motion.Spring { duration: d, bounce: 0.0 }, f.seed.x, f.seed.v, f.target, dt)
+        .EaseIn(d) => ease(dt/d, 0.42, 1.0)
+        .EaseOut(d) => ease(dt/d, 0.0, 0.58)
+        .EaseInOut(d) => ease(dt/d, 0.42, 0.58)
+        .Instant => 1.0
+    }
+    ui.motion.Pose { x: f.seed.x + (f.target - f.seed.x)*x, v: 0.0 }
+}
+
+@budget(max_heap_allocs: 0)
+fn fly(spec: ui.Presence, seed: ui.motion.Pose, entering: bool, start: u64, pref: ui.MotionPref) -> Flight {
+    let timing = if entering { spec.enter } else { spec.exit }
+    if pref is .Instant || (pref is .Reduced && !spec.fade_when_reduced) { timing = .Instant }
+    else if pref is .Reduced && !(timing is .Instant) { timing = .EaseInOut(0.18) }
+    let target: f32 = if entering { 1.0 } else { 0.0 }
+    let span = match timing {
+        .Instant => 0.0
+        .Spring(d) => {
+            let (_, settle) = ui.motion.bounded_spring(ui.motion.Spring { duration: d, bounce: 0.0 }, seed.x, seed.v, target, 0.0001)
+            settle
+        }
+        .EaseIn(d) | .EaseOut(d) | .EaseInOut(d) => d
+    }
+    Flight { start, end: ui.sat_add_u64(start, (span * 1.0e9).to_u64()), seed, target, timing }
+}
+
+@budget(max_heap_allocs: 0)
+fn effect(spec: ui.Presence, p: f32, pref: ui.MotionPref) -> ui.Transform {
+    let a = spec.from
+    let scale = if pref is .Full { a.scale * (1.0-p) + p } else { 1.0 }
+    ui.Transform { scale, opacity: a.opacity * (1.0-p) + p, ..a }
+}
+
+@derive(Copy)
+struct Layer {
+    id: ui.Id
+    spec: ui.Presence
+    flight: Flight
+    node: u64
+    end: u64
+    base: u64
+    leaving: bool = false
+    last: f32 = 1.0
+    parent: ui.Id = ui.NO_KEY
+    parent_box: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    outer: ui.Id = ui.NO_KEY
+}
+
+/// The resting frame before the layer's transform, including scroll offsets.
+@derive(Copy)
+struct Kept {
+    box: ui.Rect
+    alpha: f32
+    parent: u32
+    clips: bool
+    style: ui.Style
+    payload: u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn remember(d: Decl, layer: Layer, now: u64, mut s: Shown) {
+    let first = layer.node
+    let end = layer.end
+    let icon: u64 = 0
+    let slide: u64 = 0
+    for i in first..end {
+        let nt = s.fade_texts.len()
+        let ni = s.fade_icons.len()
+        snapshot_fade_content(d, i, mut icon, mut slide, mut s)
+        let payload = if nt < s.fade_texts.len() { nt.to_u32() }
+            else if ni < s.fade_icons.len() { ni.to_u32() } else { ui.NO_NODE }
+        let clips = d.clips_children(i) || d.kind[i] is .Scroll | .List { at: _ }
+        s.kept.push(Kept { box: s.presented[i], alpha: s.alpha[i], style: s.style[i], parent: d.parent[i], clips, payload })
+    }
+    // Sidecars are indexed by node. A nested layer already has its own
+    // range of the outer snapshot, including the bytes of painted text.
+    if layer.outer != ui.NO_KEY { return }
+    for p in d.paints {
+        if p.node.to_u64() >= first && p.node.to_u64() < end { s.layer_paints.push(p) }
+    }
+    for im in d.images {
+        if im.node.to_u64() >= first && im.node.to_u64() < end { s.layer_images.push(im) }
+    }
+    for tri in d.tris {
+        if tri.node.to_u64() >= first && tri.node.to_u64() < end { s.layer_tris.push(tri) }
+    }
+    for rec in d.canvases {
+        if rec.node.to_u64() < first || rec.node.to_u64() >= end { continue }
+        let from = s.layer_strokes.len().to_u32()
+        for i in rec.from.to_u64()..rec.to.to_u64() {
+            s.layer_strokes.push(if rec.drifts { ui.canvas.drifted(d.strokes[i], d.drift[i], now) } else { d.strokes[i] })
+            s.layer_clips.push(d.canvas_clip[i])
+        }
+        s.layer_canvases.push(ui.canvas.Rec { from, to: s.layer_strokes.len().to_u32(), drifts: false, ..rec })
+    }
+    for w in d.paint_texts {
+        if w.node.to_u64() < first || w.node.to_u64() >= end { continue }
+        if s.push_fade_bytes(d.bytes.view_of(), w.byte_off.to_u64(), w.byte_len.to_u64()) is .Some(off) {
+            s.layer_words.push(PaintTextAt { byte_off: off, ..w })
+        }
+    }
+}
+
+/// A control on its way to its pressed size, held there, or on its way back.
+@derive(Copy)
+struct Squeeze {
+    id: ui.Id
+    spring: ui.motion.Spring
+    from: ui.motion.Pose
+    to: f32
+    start: u64
+    end: u64
+}
+
+@budget(max_heap_allocs: 0)
+fn Squeeze.at(q: Squeeze, now: u64) -> ui.motion.Pose {
+    if now >= q.end { return ui.motion.Pose { x: q.to, v: 0.0 } }
+    if now <= q.start { return q.from }
+    ui.motion.sample(q.spring, q.from.x, q.from.v, q.to, (now - q.start).to_f32() / 1.0e9)
+}
+
+/// `View.press_scale`: down on Rune's `INSTANT` spring and back on its `POP`
+/// (rune-runtime's `apply_node_press_tracks`). Off the control, a held press lets it go.
+@budget(max_heap_allocs: 0)
+priv fn squeeze(d: Decl, item: TransformAt, to: f32, prev: Shown, mut motion: Tracks, now: u64, mut s: Shown) {
+    if !(motion.pref is .Full) { return }
+    let id = d.id[item.node]
+    let held = ui.engine.PRESS | ui.engine.HOVER
+    let want = if (s.state[item.node] & held) == held { to } else { 1.0 }
+    let q = Squeeze { id, spring: ui.motion.POP.enter, from: ui.motion.Pose { x: 1.0, v: 0.0 }, to: 1.0, start: now, end: now }
+    for old in prev.squeezes { if old.id == id { q = old; break } }
+    if q.to != want {
+        let spring = if want == 1.0 { ui.motion.POP.enter } else { ui.motion.INSTANT.enter }
+        let from = q.at(now)
+        let (_, settle) = ui.motion.bounded_spring(spring, from.x, from.v, want, 0.0001)
+        q = Squeeze { id, spring, from, to: want, start: now, end: ui.sat_add_u64(now, (settle * 1.0e9).to_u64()) }
+    }
+    if q.to == 1.0 && now >= q.end { return }
+    s.squeezes.push(q)
+    motion.presence_until = std.num.max(motion.presence_until, q.end)
+    apply_transform(d, TransformAt { fx: ui.Transform { scale: q.at(ui.sat_add_u64(now, motion.presence_step_ns)).x }, ..item }, mut s)
+}
+
+@budget(max_heap_allocs: 0)
+fn mount_layers(d: Decl, prev: Shown, mut motion: Tracks, now: u64, mut s: Shown) {
+    for item in d.transforms {
+        if item.press is .Some(to) { squeeze(d, item, to, prev, mut motion, now, mut s); continue }
+        let .Some(spec) = item.presence else { apply_transform(d, item, mut s); continue }
+        if motion.pref is .Instant { continue }
+        let id = d.id[item.node]
+        let parent = d.parent[item.node]
+        let outer = ui.NO_KEY
+        let rides = false
+        for layer in s.layers {
+            if layer.node < item.node && item.node < layer.end {
+                outer = layer.id
+                rides = layer.flight.end > now
+            }
+        }
+        let prior: Option<Layer> = .None
+        for old in prev.layers {
+            if old.id != id { continue }
+            prior = .Some(old)
+            break
+        }
+        let f = if prior is .Some(old) {
+            if old.leaving { fly(spec, old.flight.at(now), true, now, motion.pref) } else { old.flight }
+        } else {
+            let flight = fly(spec, ui.motion.Pose { x: 0.0, v: 0.0 }, true, ui.sat_add_u64(now, spec.delay_ns), motion.pref)
+            if rides || prev.id.is_empty() || (prev.layers.is_empty() && prev.find(id).is_some()) { flight.end = now }
+            flight
+        }
+        if spec.group != ui.NO_KEY && d.cut_exits.any({ cut => cut == spec.group }) { f.end = now }
+        let sample = if spec.enter is .Spring(_) { ui.sat_add_u64(now, motion.presence_step_ns) } else { now }
+        let layer = Layer { id, spec, flight: f, node: item.node, end: d.end[item.node].to_u64(), base: s.kept.len(), last: f.at(sample).x, outer }
+        if parent != ui.NO_NODE {
+            layer.parent = d.id[parent.to_u64()]
+            layer.parent_box = s.presented[parent.to_u64()]
+        }
+        s.layers.push(layer)
+        remember(d, layer, now, mut s)
+        motion.presence_until = std.num.max(motion.presence_until, f.end)
+        if sample < f.end {
+            apply_transform(d, TransformAt { fx: effect(spec, layer.last, motion.pref), ..item }, mut s)
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn copy_marks(prev: Shown, old: Layer, first: u64, mut s: Shown) {
+    for p in prev.layer_paints {
+        let j = p.node.to_u64()
+        if j >= old.node && j < old.end { s.layer_paints.push(PaintAt { node: (first + (j-old.node)).to_u32(), ..p }) }
+    }
+    for im in prev.layer_images {
+        let j = im.node.to_u64()
+        if j >= old.node && j < old.end { s.layer_images.push(ImageAt { node: (first + (j-old.node)).to_u32(), ..im }) }
+    }
+    for tri in prev.layer_tris {
+        let j = tri.node.to_u64()
+        if j >= old.node && j < old.end { s.layer_tris.push(TriAt { node: (first + (j-old.node)).to_u32(), ..tri }) }
+    }
+    for rec in prev.layer_canvases {
+        let j = rec.node.to_u64()
+        if j < old.node || j >= old.end { continue }
+        let from = s.layer_strokes.len().to_u32()
+        for i in rec.from.to_u64()..rec.to.to_u64() {
+            s.layer_strokes.push(prev.layer_strokes[i])
+            s.layer_clips.push(prev.layer_clips[i])
+        }
+        s.layer_canvases.push(ui.canvas.Rec { node: (first + (j-old.node)).to_u32(), from, to: s.layer_strokes.len().to_u32(), ..rec })
+    }
+    for w in prev.layer_words {
+        let j = w.node.to_u64()
+        if j < old.node || j >= old.end { continue }
+        if s.push_fade_bytes(prev.fade_bytes.view_of(), w.byte_off.to_u64(), w.byte_len.to_u64()) is .Some(off) {
+            s.layer_words.push(PaintTextAt { node: (first + (j-old.node)).to_u32(), byte_off: off, ..w })
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+fn leave_layers(d: Decl, prev: Shown, mut motion: Tracks, now: u64, mut s: Shown) {
+    if motion.pref is .Instant { return }
+    for old in prev.layers {
+        if s.layers.any({ live => live.id == old.id }) { continue }
+        if d.cut_exits.any({ id => id == old.id || (!old.leaving && id == old.spec.group) }) { continue }
+        if old.outer != ui.NO_KEY && !s.layers.any({ live => live.id == old.outer && !live.leaving }) { continue }
+        if d.find(old.id).is_some() { continue }
+        let seed = if old.spec.crossfade && !old.leaving { ui.motion.Pose { x: old.last, v: 0.0 } } else { old.flight.at(now) }
+        if seed.x <= 0.0 { continue }
+        let f = if old.leaving { old.flight } else { fly(old.spec, seed, false, now, motion.pref) }
+        let sample = if old.spec.exit is .Spring(_) { ui.sat_add_u64(now, motion.presence_step_ns) } else { now }
+        if sample >= f.end { continue }
+        let first = s.id.len()
+        let end = first + (old.end - old.node)
+        let layer = Layer { node: first, end, base: s.kept.len(), flight: f, leaving: true, ..old }
+        let dx: f32 = 0.0
+        let dy: f32 = 0.0
+        let clip = prev.clip[old.node]
+        let radii = prev.clip_radii_at(old.node)
+        if !old.spec.stays && old.parent != ui.NO_KEY && d.find(old.parent) is .Some(p) {
+            let parent = p.to_u64()
+            layer.parent_box = s.presented[parent]
+            dx = layer.parent_box.x - old.parent_box.x
+            dy = layer.parent_box.y - old.parent_box.y
+            clip = s.clip[parent]
+            radii = s.clip_radii_at(parent)
+            if d.clips_children(parent) {
+                let (inner, own) = inner_clip_box(s.style[parent], layer.parent_box)
+                let (c, r) = clip_rounded_to(clip, radii, inner, own)
+                clip = c
+                radii = r
+            }
+        }
+        s.layers.push(layer)
+        motion.presence_until = std.num.max(motion.presence_until, f.end)
+        while s.ghost_payload.len() < first - d.len() { s.ghost_payload.push(ui.NO_NODE) }
+        for j in old.node..old.end {
+            let i = s.id.len()
+            let k = prev.kept[old.base + (j - old.node)]
+            k.box = k.box.offset(dx, dy)
+            let kind = prev.kind[j]
+            let text = if kind is .Button | .Text { k.payload } else { ui.NO_NODE }
+            let icon = if kind is .Icon { k.payload } else { ui.NO_NODE }
+            let payload = copy_ghost_payload(prev, i.to_u32(), text, icon, false, .None, mut s)
+            let parent = if j == old.node { ui.NO_NODE } else { (first + (k.parent.to_u64() - old.node)).to_u32() }
+            s.kept.push(Kept { payload, parent, ..k })
+            s.ghost_payload.push(payload)
+            s.id.push(prev.id[j])
+            s.kind.push(kind)
+            s.laid.push(prev.laid[j])
+            s.presented.push(k.box)
+            s.clip.push(clip)
+            s.clip_radii.push(radii)
+            s.alpha.push(k.alpha)
+            s.state.push(prev.state[j])
+            s.style.push(k.style)
+        }
+        copy_marks(prev, old, first, mut s)
+        let fx = effect(old.spec, f.at(sample).x, motion.pref)
+        apply_transform(d, TransformAt { node: first, end, base: layer.base, fx }, mut s)
+    }
+}

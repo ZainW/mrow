@@ -1,0 +1,46 @@
+namespace data
+
+priv fn next_up(store: Store) -> Vec<str> { store.ahead(data.samples.now()).map { p => store.at(p).id.clone() } }
+
+test "the next request loads ahead then the one before" {
+    let now = data.samples.now()
+    let store = store_in(.ToReview)
+    let list = rows(store)
+    assert list.len() >= 3
+    store.select(.Some(list[0].clone()), now)
+    assert next_up(store) == [list[1].clone()]
+
+    store.select(.Some(list[1].clone()), now)
+    assert next_up(store).is_empty()
+    put_files(mut store, list[1], .Loaded([]))
+    put_threads(mut store, list[1], .Failed("offline"))
+    assert next_up(store) == [list[2].clone()]
+    let _ = store.diffs.remove(list[0])
+    assert next_up(store) == [list[2].clone()]
+    let _ = store.discussions.remove(list[0])
+    assert next_up(store) == [list[2].clone(), list[0].clone()]
+
+    put_files(mut store, list[2], .Loading)
+    assert next_up(store) == [list[0].clone()]
+    for id in ["elsewhere-1", "elsewhere-2"] {
+        store.fetched_ahead.insert(id.clone(), now)
+        put_files(mut store, id, .Loading)
+    }
+    assert next_up(store).is_empty()
+}
+
+test "with nothing selected the first loads ahead" {
+    let store = store_in(.ToReview)
+    let first: str = rows(store)[0].clone()
+    store.selected_id = .None
+    assert next_up(store).is_empty()
+    let _ = store.diffs.remove(first)
+    let _ = store.discussions.remove(first)
+    assert next_up(store) == [first]
+}
+
+test "threads loaded ahead go stale after two minutes" {
+    let now = data.samples.now()
+    assert !stale_ahead(now.plus(-90 * SECOND_MS), now)
+    assert stale_ahead(now.plus(-180 * SECOND_MS), now)
+}

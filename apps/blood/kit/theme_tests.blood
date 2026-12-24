@@ -1,0 +1,204 @@
+/// Colour laid over colour. Rune lays them in sRGB, as CSS does, and Mrow's washes were chosen
+/// there, so a kit window blends the same way and a wash is written as `theme.rs` writes it.
+namespace kit.tests
+
+fn level(v: f32) -> f32 {
+    let c = ui.clamp01(v)
+    (if c <= 0.0031308 { c * 12.92 } else { 1.055 * std.f32.pow(c, 1.0 / 2.4) - 0.055 }) * 255.0
+}
+
+fn near(c: ui.Color, r: f32, g: f32, b: f32, within: f32) -> bool {
+    std.f32.abs(level(c.r) - r) <= within && std.f32.abs(level(c.g) - g) <= within && std.f32.abs(level(c.b) - b) <= within
+}
+
+test "one colour over another is mixed as CSS mixes it: by the levels on screen" {
+    assert near(kit.over(kit.alpha(kit.hex(0x3F9A55), 0.22), kit.hex(0xFDFCF9)), 211.2, 230.44, 212.92, 0.05)
+    assert near(kit.over(kit.alpha(kit.hex(0xE5655A), 0.22), kit.hex(0x1B1B1B)), 71.44, 43.28, 40.86, 0.05)
+    assert near(kit.over(kit.glow(0.05), kit.hex(0x131313)), 30.8, 30.8, 30.8, 0.05)
+    assert near(kit.over(kit.alpha(kit.hex(0xB95A33), 0.12), kit.hex(0xF3F1EB)), 236.04, 222.88, 212.92, 0.05)
+    assert near(kit.over(kit.hex(0x123456), kit.hex(0xFDFCF9)), 18.0, 52.0, 86.0, 0.05)
+    assert near(kit.over(kit.alpha(kit.hex(0x123456), 0.0), kit.hex(0xFDFCF9)), 253.0, 252.0, 249.0, 0.05)
+}
+
+test "a wash is written as Rune writes it: nothing is solved for a surface" {
+    let light = kit.Pal.new(false)
+    assert light.added_word == kit.alpha(kit.hex(0x3F9A55), 0.22)
+    assert light.removed_line == kit.alpha(kit.hex(0xC9483C), 0.09)
+    assert light.hover == kit.alpha(kit.hex(0x3C2D1E), 0.05)
+    let dark = kit.Pal.new(true)
+    assert dark.selected == kit.glow(0.12)
+    assert dark.accent_soft == kit.alpha(kit.hex(0xE08A66), 0.16)
+    assert kit.on(kit.hex(0x3F9A55), 0.3, light.chrome) == kit.alpha(kit.hex(0x3F9A55), 0.3)
+    assert kit.on(kit.hex(0x3F9A55), 0.3, dark.paper) == kit.alpha(kit.hex(0x3F9A55), 0.3)
+}
+
+@derive(Copy)
+struct Swatch {
+    ground: ui.Color
+    wash: ui.Color
+    second: ui.Color = ui.Color.clear()
+}
+
+struct Swatches { all: Vec<Swatch> }
+
+@derive(Copy)
+enum SwatchMsg { Nop }
+
+const SWATCH: f32 = 12.0
+
+fn swatch_draw(s: Swatches, mut v: ui.View<SwatchMsg>) {
+    v.col("sw", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        for i in 0..s.all.len() {
+            v.col_ix(i, ui.Box { w: .Fixed(SWATCH), h: .Fixed(SWATCH), style: v.style(ui.Style { bg: .Some(s.all[i].ground) }) }) { mut v =>
+                v.col("wash", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(s.all[i].wash) }) }) { mut v =>
+                    if s.all[i].second.a > 0.0 {
+                        v.rect("second", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(s.all[i].second) }) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn swatches_of(p: kit.Pal) -> Vec<Swatch> {
+    let out: Vec<Swatch> = []
+    let grounds: [ui.Color; 4] = [p.chrome, p.paper, p.elevated, p.well]
+    let washes: [ui.Color; 9] = [p.line, p.strong_line, p.hover, p.selected, p.accent_soft, p.added_line, p.removed_line, p.added_word, p.removed_word]
+    for g in 0u64..4u64 {
+        for w in 0u64..9u64 { out.push(Swatch { ground: grounds[g], wash: washes[w] }) }
+    }
+    out.push(Swatch { ground: p.paper, wash: p.added_line, second: p.added_word })
+    out.push(Swatch { ground: p.paper, wash: p.removed_line, second: p.removed_word })
+    out.push(Swatch { ground: p.chrome, wash: p.selected, second: p.hover })
+    out.push(Swatch { ground: p.chrome, wash: p.scrim() })
+    out.push(Swatch { ground: p.accent, wash: if p.dark { kit.glow(0.10) } else { kit.shade(0.08) } })
+    out.push(Swatch { ground: p.paper, wash: p.focus() })
+    out
+}
+
+test "a live window lays a wash over a surface as Rune does, on every surface and over another wash" {
+    let all = swatches_of(kit.Pal.new(false))
+    for s in swatches_of(kit.Pal.new(true)) { all.push(s) }
+    assert all.len() == 84
+    provide { ui.WindowHost } {
+        if !ui.host_capabilities().is_empty() && std.os.target() is .Linux {
+            let width: f32 = 32.0
+            let height: f32 = all.len().to_f32() * SWATCH
+            let sh = ui.Window.open(width, height, "kit-washes", ui.tokens.Theme.Light, ui.SurfaceMode.Headless)
+            defer sh.close()
+            assert sh.is_open()
+            assert kit.register_fonts(mut sh, "../desktop/assets/fonts", "kit/assets/mrow-icons.ttf")
+            let w = ui.Scene.open<SwatchMsg>(1024, width, height)
+            w.prefer(.Instant)
+            let state = Swatches { all }
+            let _ = w.step_host_with(state, mut sh, swatch_draw)
+            w.invalidate()
+            let kind = w.step_host_with(state, mut sh, swatch_draw)
+            let _ = sh.present_offscreen(mut w, kind, w.wants_frame())
+            let size = sh.pixel_size()
+            let pw = size.w.to_u64()
+            let ph = size.h.to_u64()
+            assert pw > 0u64 && ph > 0u64
+            let scale = pw.to_f32() / width
+            let px: buf<u8> = std.buf.filled<u8>(pw * ph * 4u64, 0u8)
+            let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, pw * ph * 4u64)
+            assert sh.read_pixels(mut dst) == pw * ph * 4u64
+            let worst: f32 = 0.0
+            for i in 0..state.all.len() {
+                let s = state.all[i]
+                let want = kit.over(s.wash, s.ground)
+                if s.second.a > 0.0 { want = kit.over(s.second, want) }
+                let x = (SWATCH * 0.5 * scale).to_u64()
+                let y = ((i.to_f32() + 0.5) * SWATCH * scale).to_u64()
+                let at = (y * pw + x) * 4u64
+                // Blue, green, red, alpha.
+                let off = std.f32.max(std.f32.abs(dst[at + 2u64].to_f32() - level(want.r)), std.f32.max(std.f32.abs(dst[at + 1u64].to_f32() - level(want.g)), std.f32.abs(dst[at].to_f32() - level(want.b))))
+                worst = std.f32.max(worst, off)
+                dbg(i)
+                assert dst[at + 3u64] == 255u8
+                assert off <= (if s.second.a > 0.0 { 1.6 } else { 1.1 })
+            }
+            assert worst <= 1.6
+        }
+    }
+}
+
+test "selected text shows and still reads in every theme" {
+    let every: Vec<kit.Pal> = [kit.Pal.new(false), kit.Pal.new(true)]
+    for i in 0..kit.rex.COUNT { every.push(kit.Pal.from_rex(kit.rex.THEMES[i])) }
+    for p in every {
+        assert p.quiet_selection() == (p.selection(), p.text)
+        for under in [p.paper, p.well] {
+            let lit = kit.over(p.selection(), under)
+            let step = std.f32.max(std.f32.max(std.f32.abs(level(lit.r) - level(under.r)), std.f32.abs(level(lit.g) - level(under.g))), std.f32.abs(level(lit.b) - level(under.b)))
+            assert step >= 0.08 * 255.0
+            assert kit.contrast(p.text, lit) >= 4.5
+        }
+    }
+}
+
+priv fn palettes() -> Vec<kit.Pal> {
+    let out: Vec<kit.Pal> = [kit.Pal.new(false), kit.Pal.new(true)]
+    for i in 0..kit.rex.COUNT { out.push(kit.Pal.from_rex(kit.rex.THEMES[i])) }
+    out
+}
+
+test "rex themes are well formed" {
+    let ids: Vec<str> = []
+    for i in 0..kit.rex.COUNT {
+        let id = kit.rex.id(i).clone()
+        assert !ids.contains(id) && id != kit.MROW_THEME && !id.is_empty() && !kit.rex.name(i).is_empty()
+        ids.push(id.clone())
+        let t = kit.rex.THEMES[i]
+        for c in [t.bg, t.sidebar, t.raised, t.pane, t.border, t.border_strong, t.hover, t.selected, t.text, t.text_secondary, t.text_tertiary, t.accent, t.accent_dim, t.danger, t.success, t.warning, t.info] {
+            assert c.rgb <= 0xFFFFFF && c.a >= 0.0 && c.a <= 1.0
+        }
+        assert kit.pal_for(t.dark, id).dark == t.dark
+    }
+    assert ids.len() > 1
+    for dark in [false, true] { assert kit.theme_options(dark)[0].id == kit.MROW_THEME }
+}
+
+test "a palettes status washes are opaque and their own in every theme" {
+    for p in palettes() {
+        for ink in [p.green, p.red, p.amber, p.blue] {
+            let (bg, border) = (p.state_bg(ink), p.state_border(ink))
+            assert bg.a == 1.0 && bg != p.paper && border != bg
+        }
+    }
+    assert kit.Pal.new(true).paper != kit.Pal.new(false).paper
+}
+
+test "label chips read on their wash in every theme" {
+    for p in palettes() {
+        for color in ["#3C6A9E", "#E9D8A6"] {
+            let .Some(label) = kit.parse_hex(color) else { assert false; return }
+            let (fill, ink) = p.label_colors(label)
+            assert fill.a == 1.0 && kit.contrast(ink, fill) >= 4.5
+        }
+    }
+    assert kit.parse_hex("not-a-colour").is_none()
+}
+
+test "the accent reads as small text on the paper in both of mrows themes" {
+    for p in [kit.Pal.new(false), kit.Pal.new(true)] {
+        for under in [p.paper, kit.over(p.hover, p.paper)] { assert kit.contrast(p.accent, under) >= 4.5 }
+    }
+}
+
+test "unknown or wrong appearance theme is mrow" {
+    let m = kit.Pal.new(true)
+    assert kit.pal_for(true, "nope").chrome == m.chrome
+    let light = kit.theme_options(false)[1].id.clone()
+    assert kit.pal_for(false, light).chrome != kit.Pal.new(false).chrome && kit.pal_for(true, light).chrome == m.chrome
+}
+
+test "the look is the kits timing on mrows floating surface in every theme" {
+    for p in palettes() {
+        let look = kit.surface(p, kit.Raise.Tip)
+        assert look.bg == .Some(p.elevated) && look.border_w == 1.0 && look.border == .Some(kit.over(p.line, p.elevated)) && look.radius == 6.0
+        assert p.secondary != p.text
+    }
+    assert kit.TIP_WARM_NS == 300_000_000
+    assert kit.Pal.new(true).elevated != kit.Pal.new(false).elevated
+}

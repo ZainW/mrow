@@ -1,0 +1,335 @@
+namespace mrow.menus
+
+@derive(Copy, Eq)
+pub enum Kind { Accounts, Authors, More, Row, Tab, Model, Manage, Page, Guide, Filter, Text }
+
+pub struct Popup {
+    pub request: str
+    pub over: (data.Forge, Option<str>)
+    pub menu: State
+    pub state: kit.MenuState
+    pub rows: Vec<kit.MenuItem>
+}
+
+pub struct Item {
+    pub id: str = ""
+    pub title: str = ""
+    pub keys: str = ""
+    pub checked: bool = false
+    pub enabled: bool = true
+    pub submenu: str = ""
+}
+
+pub struct State {
+    pub kind: Kind = .Accounts
+    pub at: Option<(f32, f32)> = .None
+    pub items: Vec<Item> = []
+}
+
+pub enum Msg {
+    Filter((f32, f32))
+    Accounts, More(f32), MoreAt(f32, ui.Rect)
+    Row(str, (f32, f32)), Tab(str, bool, (f32, f32))
+    Pick(u64), Cancel, Menu(kit.MenuAct)
+}
+
+pub fn State.add(mut menu: State, id: str, move title: str) { menu.items.push(Item { id: id.clone(), title: move title }) }
+pub fn State.separator(mut menu: State) { menu.items.push(Item { enabled: false }) }
+
+priv fn append(mut rows: Vec<kit.MenuItem>, path: [str], move item: kit.MenuItem) {
+    if path.is_empty() { rows.push(move item); return }
+    if rows.is_empty() || rows[rows.len() - 1].title != path[0] { rows.push(kit.MenuItem.more(path[0], [])) }
+    let i = rows.len() - 1
+    append(mut rows[i].sub, path[1..], move item)
+}
+
+pub fn show(mut s: mrow.App, id: str, move menu: State) {
+    let rows: Vec<kit.MenuItem> = []
+    for i in 0..menu.items.len() {
+        let item: view Item = menu.items[i]
+        if item.id.is_empty() { rows.push(kit.MenuItem.line()); continue }
+        let tickable = item.checked || item.id == "drafts" || item.submenu == "Sort" ||
+            (menu.kind == .Accounts && item.id != "settings") ||
+            menu.kind == .Authors || (menu.kind == .Model && item.id != "refresh" && item.enabled)
+        let keys = if s.mac_keys && !std.os.macos() { mrow.actions.on_a_mac(item.keys) } else { item.keys.clone() }
+        let row = kit.MenuItem { id: i.to_u32(), title: item.title.clone(), enabled: item.enabled, tickable,
+            ticked: item.checked, keys: mrow.actions.written(keys, s.mac_keys) }
+        if item.submenu.is_empty() { rows.push(move row) }
+        else { append(mut rows, item.submenu.split("/"), move row) }
+    }
+    let state = kit.MenuState {}
+    let at = menu.at ?? (kit.GUTTER, kit.HEADER_HEIGHT)
+    state.show(ui.Rect.new(at.0, at.1, 0.0, 0.0), rows)
+    s.popup = .Some(Popup { request: id.clone(), over: (s.store.forge, s.store.selected_id.clone()), menu: move menu,
+        state: move state, rows: move rows })
+}
+
+pub fn anchor(mut s: mrow.App, rect: ui.Rect) {
+    if std.mem.take(mut s.popup) is .Some(p) {
+        p.state.anchor = rect
+        s.popup = .Some(move p)
+    }
+}
+
+pub fn settle(mut s: mrow.App, by_keys: bool) -> bool {
+    let lit = false
+    if std.mem.take(mut s.popup) is .Some(p) {
+        lit = p.state.settle(p.rows, by_keys)
+        s.popup = .Some(move p)
+    }
+    if std.mem.take(mut s.settings_ui.menu) is .Some(m) {
+        lit = m.state.settle(m.rows, by_keys) || lit
+        s.settings_ui.menu = .Some(move m)
+    }
+    lit
+}
+
+pub fn accounts(mut s: mrow.App) {
+    let menu = State {}
+    let fs = s.store.forges()
+    for i in 0..fs.len() {
+        let f = fs[i]
+        let host = f.tool().host(s.store.prefs.tools())
+        let detail = if s.store.is_offline(f) { "Offline" }
+            else if s.store.me_of(f) is .Some(me) { "@${me.username} · ${if host.is_empty() { f.default_host() } else { host.clone() }}" }
+            else { "Signing in through ${f.tool().name()}…" }
+        let n = s.store.waiting_count(f)
+        let suffix = if n > 0 { "  ($n waiting)" } else { "" }
+        menu.items.push(Item { id: f.raw(), title: "${f.name()} — $detail$suffix", checked: s.store.forge == f && !s.store.combined(),
+            keys: mrow.actions.keys_for(s, if i == 0 { .FirstAccount } else { .SecondAccount }) })
+    }
+    if fs.len() > 1 {
+        menu.items.push(Item { id: "all-accounts", title: "All Accounts — one list", checked: s.store.combined(),
+            keys: mrow.actions.keys_for(s, .AllAccounts) })
+    }
+    menu.separator()
+    menu.add("settings", if fs.len() == data.FORGES.len() { "Account Settings…" } else { "Add an Account…" })
+    show(mut s, "", move menu)
+}
+
+priv fn window_item(s: mrow.App, mut menu: State) {
+    if s.store.prefs.experimental_windows {
+        menu.items.push(Item { id: "open-window", title: "Open in New Window", keys: mrow.actions.keys_for(s, .OpenWindow) })
+    }
+}
+
+priv fn copy_items(mut menu: State) {
+    menu.add("copy-link", "Copy Link")
+    menu.add("copy-reference", "Copy Reference")
+    menu.add("copy-branch", "Copy Branch Name")
+}
+
+pub fn snoozes(s: mrow.App, item: data.MergeRequest) -> bool { s.store.can_snooze(item) || s.store.is_held(item) }
+
+pub fn snooze_shown(s: mrow.App, item: data.MergeRequest) -> bool {
+    if s.store.hold_of(item.id) is .Some(h) { !h.hold.muted() } else { s.store.can_snooze(item) }
+}
+
+pub fn snooze_items(s: mrow.App, mut menu: State, item: data.MergeRequest) {
+    if s.store.hold_of(item.id) is .Some(h) {
+        if !h.hold.muted() { menu.add("unsnooze", "Unsnooze") }
+    } else if s.store.can_snooze(item) {
+        menu.add("snooze-morning", "Snooze Until ${data.snooze.morning_word(s.wall, s.store.zone)}")
+        menu.add("snooze-change", "Snooze Until It Changes")
+        if s.store.prefs.experimental_snooze_date { menu.add("snooze-date", "Pick a Date…") }
+    }
+}
+
+pub fn mute_item(s: mrow.App, mut menu: State, item: data.MergeRequest) {
+    if s.store.hold_of(item.id) is .Some(h) && h.hold.muted() { menu.add("unmute", "Unmute") }
+    else if s.store.can_snooze(item) { menu.add("mute", "Mute") }
+}
+
+pub fn run_snooze(mut s: mrow.App, id: str, pick: mrow.actions.Cmd, move origin: mrow.snooze_date.From) -> bool {
+    match pick {
+        .SnoozeDate if s.store.prefs.experimental_snooze_date => {
+            mrow.snooze_date.open(mut s, id, move origin)
+        }
+        .SnoozeMorning => {
+            let morning = data.snooze.morning_after(s.wall, s.store.zone)
+            s.store.snooze(id, .Time(morning), s.wall)
+        }
+        .SnoozeChange => s.store.snooze(id, .Change, s.wall)
+        .Mute => s.store.snooze(id, .Mute, s.wall)
+        .Unsnooze | .Unmute => s.store.unsnooze(id)
+        _ => return false
+    }
+    if pick == .SnoozeMorning || pick == .SnoozeChange || pick == .Mute { mrow.sidebar.reveal_selected(mut s) }
+    true
+}
+
+pub fn row(mut s: mrow.App, id: str, at: (f32, f32)) {
+    let .Some(item) = s.store.item(id) else { return }
+    let menu = State { kind: .Row, at: .Some(at) }
+    if s.store.tabs.contains(id) { menu.add("close-tab", "Close Tab") } else { menu.add("open-tab", "Open in New Tab") }
+    window_item(s, mut menu)
+    menu.add("open", "Open in ${item.forge.name()}")
+    menu.separator()
+    if s.store.waits(item) { menu.add("review-again", "Review Again"); menu.separator() }
+    if snooze_shown(s, item) { snooze_items(s, mut menu, item); menu.separator() }
+    let only = s.store.author_filter == .Some(item.author.username.clone())
+    menu.add("author", if only { "Show Everyone’s" } else { "Show Only from ${item.author.name}" })
+    menu.separator()
+    copy_items(mut menu)
+    if snoozes(s, item) { menu.separator(); mute_item(s, mut menu, item) }
+    if s.store.is_mine(item) { menu.separator(); mrow.manage.menu_items(mut menu, item, s.store.busy.is_none()) }
+    show(mut s, id, move menu)
+}
+
+pub fn tab(mut s: mrow.App, id: str, preview: bool, at: (f32, f32)) {
+    let .Some(item) = s.store.item(id) else { return }
+    let menu = State { kind: .Tab, at: .Some(at) }
+    if preview { menu.add("keep", "Keep Open in Tab") }
+    menu.add("close", if preview { "Close Preview" } else { "Close Tab" })
+    if !preview { menu.add("close-others", "Close Other Tabs") }
+    menu.separator()
+    window_item(s, mut menu)
+    menu.add("open", "Open in ${item.forge.name()}")
+    show(mut s, id, move menu)
+}
+
+pub fn more(mut s: mrow.App, width: f32) {
+    let menu = State { kind: .More }
+    if s.store.selected() is .Some(item) && width < 400.0 && !s.store.is_mine(item) && snoozes(s, item) {
+        snooze_items(s, mut menu, item)
+        if snooze_shown(s, item) { menu.separator() }
+        mute_item(s, mut menu, item)
+        menu.separator()
+    }
+    let id = s.store.selected_id.clone() ?? ""
+    if !id.is_empty() { copy_items(mut menu); menu.separator() }
+    menu.items.push(Item { id: "newest", title: "Newest Request First", submenu: "Sort", checked: !s.store.prefs.oldest_first })
+    menu.items.push(Item { id: "oldest", title: "Waiting Longest First", submenu: "Sort", checked: s.store.prefs.oldest_first })
+    menu.items.push(Item { id: "drafts", title: "Show Drafts", checked: s.store.prefs.show_drafts })
+    menu.separator()
+    menu.add("read", "Mark All as Read")
+    menu.add("settings", "Settings…")
+    show(mut s, id, move menu)
+}
+
+fn pick(mut s: mrow.App, i: u64, mut fx: mrow.Fx) -> bool {
+    let .Some(p) = std.mem.take(mut s.popup) else { return true }
+    if i >= p.menu.items.len() || !p.menu.items[i].enabled { return true }
+    let cmd = p.menu.items[i].id
+    let id = p.request
+    if p.menu.kind == .Filter {
+        s.filter_edit = match cmd {
+            "cut" => .Some(.Char('x'))
+            "copy" => .Some(.Char('c'))
+            "paste" => .Some(.Char('v'))
+            "select-all" => .Some(.Char('a'))
+            _ => .None
+        }
+        return true
+    }
+    if p.menu.kind == .Text {
+        if cmd == "open-link" { fx.push(.Link(id)) }
+        else { fx.push(.Copy(fx.window, id)) }
+        return true
+    }
+    if p.menu.kind == .Model { mrow.ask.pick_model(mut s, id, cmd); return true }
+    if p.menu.kind == .Accounts && data.Forge.from_raw(cmd) is .Some(f) { s.store.switch_forge(f, s.wall); return true }
+    if p.menu.kind == .Authors { mrow.sidebar.pick_author(mut s, cmd); return true }
+    if p.menu.kind == .Guide { mrow.detail.guide.picked(mut s, id, cmd); return true }
+    if p.menu.kind == .Page { mrow.detail.picked(mut s, mut fx, id, cmd); return true }
+    let from: mrow.snooze_date.From = match p.menu.kind {
+        .Row => .Row
+        .Manage => .Button(mrow.manage.MORE_BUTTON.clone())
+        _ => .Button("more")
+    }
+    let command = mrow.actions.named(cmd)
+    if command is .Some(c) && run_snooze(mut s, id, c, move from) { return true }
+    match cmd {
+        "all-accounts" => s.store.set_all_accounts(true, s.wall)
+        "settings" => mrow.actions.dispatch(mut s, .Settings, mut fx)
+        "drafts" => mrow.actions.dispatch(mut s, .Drafts, mut fx)
+        "read" => s.store.mark_all_seen(s.wall)
+        "newest" | "oldest" => { s.store.prefs.oldest_first = cmd == "oldest"; s.store.settings_changed() }
+        "close-tab" => s.store.close_tab(id, s.wall)
+        "close" if p.menu.kind == .Tab => s.store.close_tab(id, s.wall)
+        "open-tab" | "keep" => s.store.open_tab(id, cmd == "keep", s.wall)
+        "close-others" => s.store.close_other_tabs(id, s.wall)
+        "open-window" => mrow.windows.open(mut s, id, mut fx)
+        "review-again" => s.store.review_again(id, s.wall)
+        "open" => if s.store.item(id) is .Some(item) { fx.push(.Link(item.web_url.clone())) }
+        "author" => if s.store.item(id) is .Some(item) {
+            let user = item.author.username.clone()
+            s.store.author_filter = if s.store.author_filter == .Some(user.clone()) { .None } else { .Some(move user) }
+        }
+        "copy-link" | "copy-reference" | "copy-branch" => if s.store.item(id) is .Some(item) {
+            let text = match cmd { "copy-link" => item.web_url.clone(), "copy-reference" => item.full_reference(), _ => item.source_branch.clone() }
+            mrow.actions.copy(mut s, mut fx, move text)
+        }
+        _ => {
+            if !s.store.is_selected(id) { s.store.select_here(.Some(id.clone()), s.wall) }
+            let what: Option<mrow.actions.Cmd> = if cmd == "close" { .Some(.CloseRequest) } else { command }
+            return if what is .Some(c) { mrow.manage.command(mut s, c, mut fx) } else { false }
+        }
+    }
+    true
+}
+
+pub fn hover(mut s: mrow.App) -> bool {
+    let .Some(p) = std.mem.take(mut s.popup) else { return false }
+    let changed = p.state.tick(s.now)
+    if p.state.due() is .Some(at) { s.wake_at(at) }
+    s.popup = .Some(move p)
+    changed
+}
+
+pub fn on(mut s: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    match move m {
+        .Filter(at) => {
+            let menu = State { kind: .Filter, at: .Some(at) }
+            menu.add("cut", "Cut")
+            menu.add("copy", "Copy")
+            menu.add("paste", "Paste")
+            menu.add("select-all", "Select All")
+            show(mut s, "", move menu)
+        }
+        .Row(id, at) => row(mut s, id, at)
+        .Tab(id, preview, at) => tab(mut s, id, preview, at)
+        .Accounts => accounts(mut s)
+        .More(width) => more(mut s, width)
+        .MoreAt(width, rect) => { more(mut s, width); anchor(mut s, rect) }
+        .Menu(act) => {
+            let .Some(p) = std.mem.take(mut s.popup) else { return }
+            let done = p.state.apply(act, p.rows)
+            s.popup = .Some(move p)
+            match done {
+                .Closed => s.popup = .None
+                .Picked(i) => { let _ = pick(mut s, i.to_u64(), mut fx) }
+                .Nothing => {}
+            }
+        }
+        .Pick(i) => { let _ = pick(mut s, i, mut fx) }
+        .Cancel => s.popup = .None
+    }
+}
+
+pub fn title_of(s: mrow.App) -> str {
+    let .Some(p) = s.popup else { return "" }
+    match p.menu.kind {
+        .Filter => "Edit"
+        .Text => "Text"
+        .Accounts => "Account"
+        .Authors => "Filter by Author"
+        .More => "More"
+        .Manage => if s.store.selected() is .Some(item) { "More for this ${item.forge.noun()}" } else { "Context menu" }
+        .Model => "Model"
+        .Row | .Tab | .Page | .Guide => "Context menu"
+    }
+}
+
+pub fn view(s: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) {
+    let .Some(p) = s.popup else { return }
+    let pal = kit.pal_for(s.dark, if s.dark { s.store.prefs.dark_theme } else { s.store.prefs.light_theme })
+    let label = title_of(s)
+    kit.menu(mut v, pal, "menu", label, p.state, p.rows, 0.0) { act => mrow.Msg.Menus(layout.window, .Menu(act)) }
+    v.stack("menu-keys", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        for i in 0..p.menu.items.len() {
+            let item = p.menu.items[i]
+            if item.enabled && !item.keys.is_empty() { mrow.actions.bind(mut v, item.keys, layout.window, .Pick(i)) }
+        }
+    }
+}

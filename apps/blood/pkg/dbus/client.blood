@@ -1,0 +1,236 @@
+namespace dbus
+
+pub const BUS: str = "org.freedesktop.DBus"
+
+pub fn bus() -> Remote { Remote { name: BUS, path: "/org/freedesktop/DBus", interface: BUS } }
+
+priv const PEER: str = "org.freedesktop.DBus.Peer"
+
+priv const MAX_UNSENT: u64 = 16_777_216
+priv const MAX_LINE: u64 = 16_384
+
+@derive(Copy, Eq, Show)
+pub enum Why {
+    Asked
+    HungUp
+    Refused
+    Broken
+    Stuck
+}
+
+pub enum Answer {
+    Reply(Message)
+    Error(Message)
+    Timeout
+    Lost
+}
+
+pub enum Event {
+    Ready(str)
+    Answered { id: u32, answer: Answer }
+    Signal(Message)
+    Called(Message)
+    Closed(Why)
+}
+
+@derive(Copy, Eq)
+priv enum Phase { Login, Open, Closed }
+
+priv struct Wait {
+    priv id: u32
+    priv due: u64
+    priv from_: str
+}
+
+pub struct Client {
+    priv phase: Phase
+    priv hello: u32
+    priv last: u32
+    priv waits: Vec<Wait>
+    priv incoming: std.bytes.Bytes
+    priv skip: u64
+    priv most: u64
+    priv outgoing: std.bytes.Bytes
+    priv held: std.bytes.Bytes
+    priv events: Vec<Event>
+}
+
+pub fn Client.new(user: u32, now: u64, timeout: u64, most: u64) -> Client {
+    let digits = "$user"
+    let line = std.bytes.Bytes.from_vec(b"\0AUTH EXTERNAL ")
+    for i in 0..digits.len() { line.push_hex(digits.byte(i).to_u64(), 2, .Lower) }
+    line.push_str("\r\n")
+    let c = Client {
+        phase: .Login, hello: 0, last: 0, waits: [], incoming: std.bytes.Bytes.new(), skip: 0,
+        most: std.num.min(most, MAX_MESSAGE), outgoing: move line, held: std.bytes.Bytes.new(), events: []
+    }
+    c.hello = start(mut c, bus().call("Hello"), now, timeout) ?? 0
+    c
+}
+
+pub fn Client.is_closed(c: Client) -> bool { c.phase == .Closed }
+
+priv fn next_serial(mut c: Client) -> u32 {
+    loop {
+        c.last = if c.last == std.u32.MAX { 1 } else { c.last + 1 }
+        let taken = false
+        for w in c.waits {
+            if w.id == c.last { taken = true }
+        }
+        if !taken { break c.last }
+    }
+}
+
+priv fn write(mut c: Client, bytes: [u8]) {
+    if c.phase == .Login { c.held.push_bytes(bytes) } else { c.outgoing.push_bytes(bytes) }
+    if c.held.len() + c.outgoing.len() > MAX_UNSENT { end(mut c, .Stuck) }
+}
+
+priv fn start(mut c: Client, m: Message, now: u64, timeout: u64) -> u32 fails { Bad } {
+    let id = next_serial(mut c)
+    let bytes = m.encode(id)?
+    if c.phase == .Closed {
+        c.events.push(.Answered { id, answer: .Lost })
+        return id
+    }
+    // A name that isn't unique can change hands, and the answer comes from whoever has it.
+    let known = m.destination == BUS || m.destination.starts_with(":")
+    c.waits.push(Wait { id, due: std.u64.saturating_add(now, timeout), from_: if known { m.destination.clone() } else { "" } })
+    write(mut c, bytes)
+    id
+}
+
+pub fn Client.call(mut c: Client, m: Message, now: u64, timeout: u64) -> u32 fails { Bad } {
+    if m.kind != .Call || m.flags & NO_REPLY != 0 { fail .Header }
+    start(mut c, m, now, timeout)?
+}
+
+pub fn Client.send(mut c: Client, m: Message) fails { Bad } {
+    if m.kind == .Call && m.flags & NO_REPLY == 0 { fail .Header }
+    let bytes = m.encode(next_serial(mut c))?
+    if c.phase != .Closed { write(mut c, bytes) }
+}
+
+pub fn Client.close(mut c: Client, why: Why) { end(mut c, why) }
+
+priv fn end(mut c: Client, why: Why) {
+    if c.phase == .Closed { return }
+    c.phase = .Closed
+    c.incoming = std.bytes.Bytes.new()
+    c.outgoing = std.bytes.Bytes.new()
+    c.held = std.bytes.Bytes.new()
+    let waits = std.mem.take(mut c.waits)
+    for w in waits {
+        if w.id != c.hello { c.events.push(.Answered { id: w.id, answer: .Lost }) }
+    }
+    c.events.push(.Closed(why))
+}
+
+pub fn Client.tick(mut c: Client, now: u64) {
+    let i: u64 = 0
+    while i < c.waits.len() {
+        if c.waits[i].due > now {
+            i += 1
+            continue
+        }
+        let id = c.waits[i].id
+        c.waits.retain { w => w.id != id }
+        if id == c.hello {
+            end(mut c, .Stuck)
+            return
+        }
+        c.events.push(.Answered { id, answer: .Timeout })
+    }
+}
+
+pub fn Client.due(c: Client) -> Option<u64> {
+    let first: Option<u64> = .None
+    for w in c.waits { first = .Some(std.num.min(first ?? w.due, w.due)) }
+    first
+}
+
+pub fn Client.unsent(c: Client) -> [u8] from { c } { c.outgoing.view_of() }
+
+pub fn Client.sent(mut c: Client, n: u64) { c.outgoing.consume(n) }
+
+pub fn Client.events(mut c: Client) -> Vec<Event> { std.mem.take(mut c.events) }
+
+pub fn Client.feed(mut c: Client, bytes: [u8]) {
+    if c.phase == .Closed { return }
+    let skipped = std.num.min(c.skip, bytes.len())
+    c.skip -= skipped
+    c.incoming.push_bytes(bytes[skipped..])
+    if c.phase == .Login && !log_in(mut c) { return }
+    let at: u64 = 0
+    while c.phase == .Open && c.incoming.len() - at >= 16 {
+        let .Ok(size) = try message_size(c.incoming.view_range(at, at + 16)) else {
+            end(mut c, .Broken)
+            return
+        }
+        let have = c.incoming.len() - at
+        if size > c.most {
+            c.skip = size - std.num.min(size, have)
+            at += std.num.min(size, have)
+            continue
+        }
+        if have < size { break }
+        let .Ok(m) = try Message.decode(c.incoming.view_range(at, at + size)) else {
+            end(mut c, .Broken)
+            return
+        }
+        at += size
+        receive(mut c, move m)
+    }
+    if c.phase == .Open { c.incoming.consume(at) }
+}
+
+priv fn log_in(mut c: Client) -> bool {
+    let end_of_line = std.bytes.find_byte(c.incoming, 0, c.incoming.len(), '\n')
+    if end_of_line == c.incoming.len() {
+        if end_of_line > MAX_LINE { end(mut c, .Broken) }
+        return false
+    }
+    if !std.bytes.starts_with(c.incoming.view_of(), b"OK ") {
+        end(mut c, .Refused)
+        return false
+    }
+    c.incoming.consume(end_of_line + 1)
+    c.phase = .Open
+    c.outgoing.push_str("BEGIN\r\n")
+    let held = std.mem.replace(mut c.held, std.bytes.Bytes.new())
+    c.outgoing.push_bytes(held)
+    true
+}
+
+priv fn receive(mut c: Client, move m: Message) {
+    match m.kind {
+        .Return | .Error => settle(mut c, move m)
+        .Signal => c.events.push(.Signal(move m))
+        .Call => {
+            if m.interface == PEER && m.member == "Ping" {
+                if m.flags & NO_REPLY == 0 && (try c.send(m.reply())).is_err() { end(mut c, .Broken) }
+            } else {
+                c.events.push(.Called(move m))
+            }
+        }
+        .Unknown => {}
+    }
+}
+
+priv fn settle(mut c: Client, move m: Message) {
+    let .Some(i) = c.waits.find_index({ w => w.id == m.reply_to }) else { return }
+    if !c.waits[i].from_.is_empty() && m.sender != c.waits[i].from_ { return }
+    let id = c.waits[i].id
+    c.waits.retain { w => w.id != id }
+    if id == c.hello {
+        let values = m.values() ?? []
+        if m.kind == .Return && values.len() == 1 && values[0].as_str() is .Some(name) {
+            c.events.push(.Ready(name.to_owned()))
+        } else {
+            end(mut c, .Refused)
+        }
+        return
+    }
+    let answer: Answer = if m.kind == .Error { .Error(move m) } else { .Reply(move m) }
+    c.events.push(.Answered { id, answer: move answer })
+}

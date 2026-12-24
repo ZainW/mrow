@@ -1,0 +1,13 @@
+namespace mrow
+
+test "the word after a flag is its value, even one that looks like a flag" {
+    let args = ["--ask-models", "--agent", "--foo"].to_vec()
+    assert argument(args, "--agent", 1) == .Some("--foo")
+    assert argument(args, "--agent", 2).is_none() && argument(args, "--queue", 1).is_none()
+}
+
+test "a version that looks like a flag has no notes and no demo, and never the default's" {
+    assert notes_output(["--demo-timing", "--theme"], .None)? == ""
+    let linked = notes_output(["--release-notes", "0.7.0", "--demo.gif"], .None)?
+    assert linked.contains("--demo.gif") && linked != notes_output(["--release-notes", "0.7.0"], .None)?
+}

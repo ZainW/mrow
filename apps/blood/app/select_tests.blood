@@ -1,0 +1,159 @@
+namespace mrow
+
+priv fn copied_text(mut d: Stage) -> str {
+    let out = ""
+    for e in move std.mem.take(mut d.app.pending) {
+        if e is .Copy(MAIN, text) { out = text.clone() }
+    }
+    out
+}
+
+priv fn selected_here(d: Stage) -> str {
+    if d.app.picking.get_view(MAIN) is .Some(s) { s.text.clone() } else { "" }
+}
+
+test "a request's title is selected by the word and copied" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("to-review")?
+        defer d.close()
+        let .Some(item) = d.app.store.selected() else { assert false; return }
+        let title = item.title.clone()
+        let .Some(e) = d.elements().find({ e => e.text == title && e.rect[2] > 300.0 }) else { assert false; return }
+        let r = at_of(e)
+        d.click(r.x + 4.0, r.y + 12.0)
+        assert selected_here(d).is_empty()
+        d.click(r.x + 4.0, r.y + 12.0)
+        let word = selected_here(d)
+        assert !word.is_empty() && title.starts_with(word) && !word.contains(" ")
+        assert d.app.selected is .Some((MAIN, kept)) && kept == word
+        d.press(.Char('c'), ui.Mods { cmd: true })
+        assert copied_text(mut d) == word
+        d.press(.Char('a'), ui.Mods { cmd: true })
+        assert selected_here(d) == title
+        assert d.app.selected is .Some((MAIN, kept)) && kept == title
+        d.button(r.x + 4.0, r.y + 12.0, .Right)
+        assert d.app.picking.get_view(MAIN) is .Some(s) && s.menu.open
+        let .Some(row) = d.named("menuitem", "Copy") else { assert false; return }
+        let at = at_of(row)
+        d.click(at.x + at.w / 2.0, at.y + at.h / 2.0)
+        assert copied_text(mut d) == title
+        assert selected_here(d) == title
+    }
+}
+
+test "a commit's message is selected by the line, and a press in a comment's words lets it go" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("commits")?
+        defer d.close()
+        let id = d.selected()
+        let .Some(set) = data.loaded(d.app.store.commits, id) else { assert false; return }
+        let .Some(c) = set.commits.find({ c => !c.body.is_empty() }) else { assert false; return }
+        let body = c.body.clone()
+        let first = body.split("\n")[0].clone()
+        let .Some(e) = d.elements().find({ e => e.text == body }) else { assert false; return }
+        let r = at_of(e)
+        for _ in 0..3 { d.click(r.x + 3.0, r.y + 6.0) }
+        let line = selected_here(d)
+        assert line.starts_with(first) && line.trim() == first
+        mrow.select.drop(mut d.app, MAIN)
+        assert selected_here(d).is_empty() && d.app.picking.get_view(MAIN) is .None
+    }
+}
+
+priv fn page_y(d: Stage, tab: mrow.detail.Tab) -> f32 {
+    if d.app.pages.scroll(d.selected(), tab) is .Some(s) { s.y() } else { -1.0 }
+}
+
+test "a drag over a title held past the page's foot scrolls the page, and what's selected goes on to its end" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage_on(stage_app("to-review")?, 1240.0, 420.0)?
+        defer d.close()
+        let .Some(item) = d.app.store.selected() else { assert false; return }
+        let title = item.title.clone()
+        let .Some(e) = d.elements().find({ e => e.text == title && e.rect[2] > 300.0 }) else { assert false; return }
+        let r = at_of(e)
+        let (x, y) = (r.x + 40.0, r.y + 12.0)
+        d.quick(.Move { x, y })
+        d.quick(.Down { x, y })
+        d.quick(.Move { x: x + 30.0, y })
+        for _ in 0..4u64 { d.tick(16) }
+        assert page_y(d, .Overview) == 0.0
+        // Past its foot and past its last word: Rune's eighty points a second at the least, faster
+        // the further past.
+        let far = r.x + r.w + 20.0
+        d.quick(.Move { x: far, y: 440.0 })
+        for _ in 0..30u64 { d.tick(16) }
+        let went = page_y(d, .Overview)
+        assert went > 0.0
+        assert went > 60.0
+        d.send(.Up { x: far, y: 440.0 })
+        let got = selected_here(d)
+        assert !got.is_empty()
+        assert got != title && title.ends_with(got)
+        for _ in 0..10u64 { d.tick(16) }
+        assert page_y(d, .Overview) == went
+        assert !d.app.select_held.contains(MAIN)
+    }
+}
+
+test "a drag over a comment's words held past the page's foot scrolls the page and goes on to the words that come under it" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage_on(stage_app("to-review")?, 1240.0, 420.0)?
+        defer d.close()
+        let found: Option<(f32, f32)> = .None
+        for e in d.elements() {
+            if e.text.len() < 24 || e.rect[1] > 400.0 || e.rect[0] < 400.0 { continue }
+            let r = at_of(e)
+            d.quick(.Move { x: r.x + 6.0, y: r.y + 6.0 })
+            d.quick(.Down { x: r.x + 6.0, y: r.y + 6.0 })
+            if d.app.images.documents.selection.lookup(MAIN) is .Some(_) { found = .Some((r.x + 6.0, r.y + 6.0)); break }
+            d.quick(.Up { x: r.x + 6.0, y: r.y + 6.0 })
+        }
+        let .Some(at) = found else { assert false; return }
+        d.quick(.Move { x: at.0 + 200.0, y: 440.0 })
+        let .Some(before) = d.app.images.documents.selection.lookup(MAIN) else { assert false; return }
+        assert before.dragging && d.app.select_held.contains(MAIN)
+        for _ in 0..40u64 { d.tick(16) }
+        assert page_y(d, .Overview) > 60.0
+        let .Some(after) = d.app.images.documents.selection.lookup(MAIN) else { assert false; return }
+        assert after.anchor == before.anchor && after.cursor.cell > before.cursor.cell
+        d.send(.Up { x: at.0 + 200.0, y: 440.0 })
+        let went = page_y(d, .Overview)
+        for _ in 0..10u64 { d.tick(16) }
+        assert page_y(d, .Overview) == went && !d.app.select_held.contains(MAIN)
+        d.press(.Char('c'), ui.Mods { cmd: true })
+        assert copied_text(mut d).contains("\n")
+    }
+}
+
+test "a drag over the words of Ask's chat held past its top scrolls the chat" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage_on(stage_app("ask-chat")?, 1240.0, 600.0)?
+        defer d.close()
+        let end = d.app.chat_view.page.list.offset()
+        assert end > 100.0
+        let found: Option<(f32, f32)> = .None
+        for e in d.elements() {
+            if e.text.len() < 24 || e.rect[0] < 840.0 || e.rect[1] < 90.0 || e.text.starts_with("Thought") { continue }
+            let r = at_of(e)
+            d.quick(.Move { x: r.x + 6.0, y: r.y + 6.0 })
+            d.quick(.Down { x: r.x + 6.0, y: r.y + 6.0 })
+            let held = d.app.images.documents.selection.lookup(MAIN) is .Some(_) ||
+                (if d.app.picking.get_view(MAIN) is .Some(s) { s.pick.holder != 0 } else { false })
+            if held { found = .Some((r.x + 6.0, r.y + 6.0)); break }
+            d.quick(.Up { x: r.x + 6.0, y: r.y + 6.0 })
+        }
+        let .Some(at) = found else { assert false; return }
+        d.quick(.Move { x: at.0 + 40.0, y: at.1 })
+        for _ in 0..4u64 { d.tick(16) }
+        assert d.app.chat_view.page.list.offset() == end
+        d.quick(.Move { x: at.0 + 40.0, y: 40.0 })
+        for _ in 0..30u64 { d.tick(16) }
+        assert d.app.chat_view.page.list.offset() < end - 60.0
+        assert page_y(d, .Overview) == 0.0
+        d.send(.Up { x: at.0 + 40.0, y: 40.0 })
+        let rest = d.app.chat_view.page.list.offset()
+        for _ in 0..10u64 { d.tick(16) }
+        assert d.app.chat_view.page.list.offset() == rest
+    }
+}

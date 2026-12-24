@@ -1,0 +1,151 @@
+namespace kit.tests
+
+priv fn radar_draw(s: Board, mut v: ui.View<BoardMsg>) {
+    let clipped = v.style(ui.Style { clip_children: true })
+    v.col("root", ui.Box {}) { mut v =>
+        if s.ticked { v.rect("outside", ui.Box { h: .Fixed(104.0) }) }
+        v.col("clip", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0), style: clipped }) { mut v =>
+            if s.on { v.rect("space", ui.Box { h: .Fixed(44.0) }) }
+            if !s.open {
+                kit.spinner(mut v, "one", 16.0, kit.hex(0xffffff))
+                kit.spinner(mut v, "two", 10.0, kit.hex(0xffffff))
+            }
+        }
+    }
+}
+
+priv fn radar_tick(mut w: ui.Scene<BoardMsg>, mut s: Board, now: u64) -> ui.engine.FrameKind {
+    w.input_with(mut s, .Tick { now_ns: now }, radar_draw, board_on)
+    w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, radar_draw)
+}
+
+test "two radars share one 30 Hz wake and only repaint for the 54 frames of a turn" {
+    let w = ui.Scene.open<BoardMsg>(32, 100.0, 100.0)
+    defer w.close()
+    let s = Board {}
+    let _ = radar_tick(mut w, mut s, 0)
+    assert w.slab.v.decl.paints.len() == 50
+    let corner = w.slab.v.decl.paints[24].mark
+    assert corner.at.x == 13.0 && corner.at.y == 13.0 && corner.at.w == 2.0 && corner.at.h == 2.0
+    assert corner.radius == 0.48
+    assert w.slab.v.decl.paints[2].mark.fill.a == 1.0
+    assert w.slab.v.decl.paints[12].mark.fill.a == 0.64
+    for frame in 1..55u64 {
+        let due = (frame * 1_000_000_000 + 29) / 30
+        assert !w.wants_frame_now() && w.next_deadline_ns() == .Some(due)
+        assert radar_tick(mut w, mut s, due - 1) is .Idle
+        assert radar_tick(mut w, mut s, due) is .Paint
+        assert w.slab.ran.len() == 2 && w.slab.ran[0] is .Paint && w.slab.ran[1] is .Present
+        for j in 0..25u64 {
+            assert w.slab.v.decl.paints[j].mark.fill.a == w.slab.v.decl.paints[j+25].mark.fill.a
+        }
+        if frame == 27 { assert w.slab.v.decl.paints[22].mark.fill.a == 1.0 }
+    }
+    let _ = radar_tick(mut w, mut s, 2_123_000_000)
+    assert w.next_deadline_ns() == .Some(2_133_333_334)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn warm_radar(mut w: ui.Scene<BoardMsg>, mut s: Board, mut fb: ui.engine.FrameBuffers) {
+    for _ in 0..54u64 {
+        let due = w.next_deadline_ns() ?? 0
+        let _ = radar_tick(mut w, mut s, due)
+        ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, ui.tokens.Theme.Dark, mut fb)
+    }
+}
+
+test "a warm radar turn through GPU encoding allocates nothing" {
+    let w = ui.Scene.open<BoardMsg>(32, 100.0, 100.0)
+    defer w.close()
+    let s = Board {}
+    let fb = ui.engine.FrameBuffers.new()
+    let _ = radar_tick(mut w, mut s, 0)
+    warm_radar(mut w, mut s, mut fb)
+    let before = std.perf.heap_allocs()
+    warm_radar(mut w, mut s, mut fb)
+    assert std.perf.heap_allocs() == before
+    assert w.now_ns == 3_600_000_000 && fb.quads.len() >= 50
+}
+
+test "a redraw between radar wakes holds the previous frame" {
+    let w = ui.Scene.open<BoardMsg>(32, 100.0, 100.0)
+    defer w.close()
+    let s = Board {}
+    let _ = radar_tick(mut w, mut s, 100_000_000)
+    let before = w.slab.v.decl.paints[0].mark.fill.a
+    w.invalidate()
+    let _ = radar_tick(mut w, mut s, 133_333_333)
+    assert w.slab.v.decl.paints[0].mark.fill.a == before
+    assert w.next_deadline_ns() == .Some(133_333_334)
+    let _ = radar_tick(mut w, mut s, 133_333_334)
+    assert w.slab.v.decl.paints[0].mark.fill.a < before
+}
+
+test "a snapshot samples the requested radar frame while layout is instant" {
+    let w = ui.Scene.open<BoardMsg>(32, 100.0, 100.0)
+    defer w.close()
+    let s = Board {}
+    w.prefer(.Instant)
+    w.freeze_paints(900_000_000)
+    let _ = radar_tick(mut w, mut s, 0)
+    assert w.slab.v.decl.paints[22].mark.fill.a == 1.0
+    assert w.slab.v.decl.paints[2].mark.fill.a == 0.2
+    assert w.next_deadline_ns().is_none() && !w.wants_frame_now()
+}
+
+test "a memoized radar still samples the right marks after an earlier mark appears" {
+    let v = ui.View.new<BoardMsg>(16, 100.0, 100.0)
+    for pass in 0..2u64 {
+        if pass > 0 {
+            v.begin()
+            v.stack("before", ui.Box {}) { mut v =>
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 1.0, 1.0), fill: kit.hex(0xffffff) })
+            }
+        }
+        if v.begin_memo("busy", 1) is .Some(g) {
+            assert pass == 0
+            kit.spinner(mut v, "one", 16.0, kit.hex(0xffffff))
+            v.end_memo(move g)
+        }
+        v.finish_build()
+        assert v.decl.paint_loops.len() == 24
+        assert v.decl.paint_loops[0].start == pass && v.decl.paint_loops[23].start == 24 + pass
+    }
+}
+
+test "hidden, clipped, resting and removed radars leave the window asleep" {
+    let w = ui.Scene.open<BoardMsg>(32, 100.0, 100.0)
+    defer w.close()
+    let s = Board {}
+    let _ = radar_tick(mut w, mut s, 0)
+    w.paint_hidden = true
+    assert w.next_deadline_ns().is_none() && !w.wants_frame_now()
+    assert radar_tick(mut w, mut s, 100_000_000) is .Idle
+    w.paint_hidden = false
+    assert radar_tick(mut w, mut s, 100_000_000) is .Paint
+    for pref in [ui.MotionPref.Reduced, ui.MotionPref.Instant] {
+        w.prefer(pref)
+        let _ = radar_tick(mut w, mut s, 100_000_000)
+        assert w.next_deadline_ns().is_none() && !w.wants_frame_now()
+        assert w.slab.v.decl.paints[2].mark.fill.a == 0.337
+        assert w.slab.v.decl.paints[14].mark.fill.a == 1.0
+    }
+    w.prefer(.Full)
+    s.on = true
+    w.invalidate()
+    let _ = radar_tick(mut w, mut s, 200_000_000)
+    assert w.next_deadline_ns().is_none() && !w.wants_frame_now()
+    s.on = false
+    s.ticked = true
+    w.invalidate()
+    let _ = radar_tick(mut w, mut s, 250_000_000)
+    assert w.next_deadline_ns().is_none() && !w.wants_frame_now()
+    s.ticked = false
+    w.invalidate()
+    let _ = radar_tick(mut w, mut s, 300_000_000)
+    assert w.next_deadline_ns().is_some()
+    s.open = true
+    w.invalidate()
+    let _ = radar_tick(mut w, mut s, 400_000_000)
+    assert w.next_deadline_ns().is_none() && !w.wants_frame_now()
+}

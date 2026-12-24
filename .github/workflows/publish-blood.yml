@@ -1,0 +1,234 @@
+# Builds the Blood app for each platform and puts it up as the `blood-experimental` prerelease, whose
+# files each run replaces: Actions → Publish the Blood app → Run workflow. It never touches the Rust
+# app's releases, which "latest" goes on naming.
+name: Publish the Blood app
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Put it up for download (off keeps the files with the run)
+        type: boolean
+        default: true
+
+concurrency:
+  group: publish-blood
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: 0.0.21
+  TAG: blood-experimental
+
+jobs:
+  plan:
+    runs-on: boat-small
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      build: ${{ steps.version.outputs.build }}
+    steps:
+      - name: Published builds come from main
+        if: inputs.publish && github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Publish from main, not ${GITHUB_REF}."
+          exit 1
+      - uses: actions/checkout@v7
+      - name: Pick the version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          # An installed copy takes only a higher version, so each publish of the same one counts its build up.
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' apps/desktop/Cargo.toml | head -1)"
+          files="$(gh api --paginate "repos/$REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | .assets[].name")"
+          build=1
+          if grep -qx latest.json <<<"$files"; then
+            last="$(curl -fsSL "https://github.com/$REPO/releases/download/$TAG/latest.json" | jq -er .version)"
+            if [[ ! "$last" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]]; then
+              echo "::error::The published version reads '$last'."
+              exit 1
+            fi
+            if [[ "${last%-*}" == "$version" ]]; then
+              build=$((${last##*-} + 1))
+            elif [[ "$(printf '%s\n' "${last%-*}" "$version" | sort -V | tail -1)" != "$version" ]]; then
+              echo "::error::$last is published already, and $version is older."
+              exit 1
+            fi
+          fi
+          echo "version=$version-$build" >>"$GITHUB_OUTPUT"
+          echo "build=$build" >>"$GITHUB_OUTPUT"
+          echo "Building $version-$build (after ${last:-nothing}) from ${GITHUB_SHA::8}"
+
+  build:
+    needs: plan
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - key: macos-aarch64
+            os: macos-26
+            blood: macos-arm64
+            sum: 6e9ab48ee402bbec2d22ac5fcf414ab01d2fe5faec5a52c6204df1d299245f5a
+          - key: linux-x86_64
+            os: boat-large
+            blood: linux-x86_64
+            sum: d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c
+          - key: linux-aarch64
+            os: ubuntu-24.04-arm
+            blood: linux-arm64
+            sum: 6b64e1616218c160e4d42788cf559bff881f454b457e60e7df96f60ffa298870
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: apps/blood
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      MROW_BUILD: ${{ needs.plan.outputs.build }}
+      MROW_UPDATES: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Blood
+        env:
+          ARCHIVE: blood-${{ env.BLOOD_VERSION }}-${{ matrix.blood }}.tar.gz
+          SUM: ${{ matrix.sum }}
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/$ARCHIVE" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/$ARCHIVE"
+          echo "$SUM  $RUNNER_TEMP/$ARCHIVE" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/blood"
+          tar -xzf "$RUNNER_TEMP/$ARCHIVE" -C "$RUNNER_TEMP/blood"
+          bin="$(find "$RUNNER_TEMP/blood" -type f -name blood -perm -u+x | head -1)"
+          dirname "$bin" >>"$GITHUB_PATH"
+          "$bin" --version
+      - name: Linux build packages
+        if: runner.os == 'Linux'
+        run: |
+          # clang before 19 doesn't know `#embed`.
+          sudo apt-get update -qq
+          sudo env NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            clang-19 lld-19 libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libharfbuzz-dev \
+            libfontconfig-dev libfreetype-dev
+          echo /usr/lib/llvm-19/bin >>"$GITHUB_PATH"
+      - run: blood pkg fetch
+      - name: Developer ID certificate (macOS)
+        if: runner.os == 'macOS'
+        env:
+          # The same five secrets as the other Mac apps; macos-sign's bin/set-secrets copies them
+          # from 1Password. (That action is private, so this public repository can't use it.)
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          # A browser marks what it downloads, and Gatekeeper then opens only apps signed with a
+          # Developer ID and notarized by Apple: an ad hoc signature gets "couldn't verify".
+          for name in CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::The $name secret isn't set."
+              exit 1
+            fi
+          done
+          umask 077
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(openssl rand -hex 24)"
+          printf '%s' "$CSC_LINK" | base64 --decode >"$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 5400 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$CSC_KEY_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)"
+          if [[ -z "$identity" ]]; then
+            echo "::error::CSC_LINK holds no Developer ID Application identity."
+            exit 1
+          fi
+          echo "MROW_SIGN_IDENTITY=$identity" >>"$GITHUB_ENV"
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          tools/package-mac.sh --dmg
+          mv "dist/mrow-blood-$VERSION-macos-aarch64.dmg" dist/mrow-blood-macos-aarch64.dmg
+      - name: Forget the certificate (macOS)
+        if: always() && runner.os == 'macOS'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/certificate.p12"
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          tools/package-linux.sh
+          cp "dist/mrow-blood-$VERSION-${{ matrix.key }}.tar.gz" "dist/mrow-blood-${{ matrix.key }}.tar.gz"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mrow-blood-${{ matrix.key }}
+          path: |
+            apps/blood/dist/mrow-blood-*.tar.gz
+            apps/blood/dist/mrow-blood-*.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    if: inputs.publish
+    needs: [plan, build]
+    runs-on: boat-small
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Manifest and signature
+        env:
+          SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [[ -z "$SIGNING_KEY" ]]; then
+            echo "::error::The UPDATE_SIGNING_KEY secret isn't set."
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' "$SIGNING_KEY" >"$RUNNER_TEMP/key.pem"
+          trap 'rm -f "$RUNNER_TEMP/key.pem"' EXIT
+          apps/blood/tools/manifest.sh "$VERSION" dist "$RUNNER_TEMP/key.pem"
+          cat dist/latest.json
+          for file in macos-aarch64.dmg linux-x86_64.tar.gz linux-aarch64.tar.gz; do test -s "dist/mrow-blood-$file"; done
+      - name: Put it up
+        run: |
+          latest="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
+          { cat apps/blood/packaging/release-notes.md; printf '\nThis is build %s, from %s.\n' "$VERSION" "$GITHUB_SHA"; } >"$RUNNER_TEMP/notes.md"
+          git push --force origin "$GITHUB_SHA:refs/tags/$TAG"
+          about=(--title "Mrow in Blood (experimental)" --notes-file "$RUNNER_TEMP/notes.md" --prerelease --latest=false)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" "${about[@]}"
+          else
+            gh release create "$TAG" "${about[@]}" --verify-tag
+          fi
+          # The list of files goes up after the files it names, and the last build's files go after that.
+          gh release upload "$TAG" dist/mrow-blood-* --clobber
+          gh release upload "$TAG" dist/latest.json.sig --clobber
+          gh release upload "$TAG" dist/latest.json --clobber
+          gh release view "$TAG" --json assets --jq '.assets[].name' | while IFS= read -r file; do
+            [[ -e "dist/$file" ]] || gh release delete-asset "$TAG" "$file" --yes
+          done
+          now="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
+          if [[ "$now" != "$latest" ]]; then
+            echo "::error::The latest release was $latest and is $now: the Rust app's updates and the install script read that one."
+            exit 1
+          fi

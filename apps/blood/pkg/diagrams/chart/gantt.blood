@@ -1,0 +1,408 @@
+namespace diagrams
+
+priv fn task_ids(s: str) -> Vec<str> {
+    let ids: Vec<str> = []
+    let at: u64 = 0
+    while next_word_range(s,at) is .Some((start,end)) {
+        ids.push(s[start..end].clone())
+        at = end
+    }
+    ids
+}
+
+@derive(Copy)
+priv struct GanttTags {
+    priv done: bool = false
+    priv active: bool = false
+    priv crit: bool = false
+    priv milestone: bool = false
+    priv vert: bool = false
+}
+
+priv struct GanttTask {
+    priv name: str
+    priv section: Option<u64>
+    priv start: f64
+    priv end: f64
+    priv tags: GanttTags
+}
+
+priv struct Gantt {
+    priv title: Option<str> = .None
+    priv sections: Vec<str> = []
+    priv tasks: Vec<GanttTask> = []
+    priv axis: str = "%Y-%m-%d"
+    priv tick: Option<DateStep> = .None
+    priv excludes: GanttExcludes
+}
+
+priv struct GanttExcludes {
+    priv weekdays_from_sunday: [bool; 7]
+    priv days: Set<i64>
+}
+
+priv fn GanttExcludes.any(e: GanttExcludes) -> bool {
+    for excluded in e.weekdays_from_sunday { if excluded { return true } }
+    !e.days.is_empty()
+}
+
+priv fn GanttExcludes.has(e: GanttExcludes, day: i64) -> bool {
+    e.weekdays_from_sunday[date_mod(day + 4, 7).to_u64()] || e.days.contains(day)
+}
+
+priv enum GanttFrom { Prev, At(f64), After(Vec<str>) }
+priv enum GanttTo { At(f64), Span(DateSpan), Until(Vec<str>) }
+
+priv struct GanttRaw {
+    priv name: str
+    priv section: Option<u64>
+    priv tags: GanttTags
+    priv id: Option<str>
+    priv from: GanttFrom
+    priv to: GanttTo
+}
+
+priv fn parse_gantt(kind: str, header: SourceLine, body: [SourceLine], max_items: u64) -> Gantt fails { Error } {
+    let g = Gantt { excludes: GanttExcludes { weekdays_from_sunday: [false; 7], days: [] } }
+    let format = "YYYY-MM-DD"
+    let inclusive = false
+    let weekend_friday = false
+    let weekends = false
+    let lines: Vec<(u64, str)> = []
+    for i in 0..=body.len() {
+        let line: view SourceLine = if i == 0 { header } else { body[i-1] }
+        for stmt in statements(line.text) {
+            let n: u64 = 0
+            while n < stmt.len() {
+                let ch = stmt.decode_char(n)
+                if std.text.is_whitespace(ch.c) { break }
+                n += ch.len
+            }
+            let rest = trim_unicode(stmt[n..]).to_owned()
+            match stmt[0..n] {
+                "dateFormat" if !rest.is_empty() => format = rest,
+                "axisFormat" if !rest.is_empty() => g.axis = rest,
+                "tickInterval" => {
+                    if date_step(rest) is .Some(step) { g.tick = .Some(step) }
+                },
+                "inclusiveEndDates" => inclusive = true,
+                "weekend" => weekend_friday = rest.eq_ignore_ascii_case("friday"),
+                "title" => {
+                    let title = clean_quoted(rest)
+                    g.title = if title.is_empty() { .None } else { .Some(title) }
+                },
+                "excludes" => {
+                    let dates = false
+                    let parts = rest.replace(",", " ")
+                    for raw in parts.split_views(" ") {
+                        let part = trim_unicode(raw)
+                        if part.is_empty() { continue }
+                        if part.eq_ignore_ascii_case("weekends") {
+                            weekends = true
+                            continue
+                        }
+                        for wd in 0..DATE_DAYS.len() {
+                            if part.eq_ignore_ascii_case(DATE_DAYS[wd]) {
+                                g.excludes.weekdays_from_sunday[wd] = true
+                                break
+                            }
+                        } else { dates = true }
+                    }
+                    if dates { lines.push((line.line, stmt.clone())) }
+                },
+                "includes" | "todayMarker" | "topAxis" | "weekday" | "displayMode" | "click" | "accTitle" | "accDescr" => (),
+                _ => lines.push((line.line, stmt.clone())),
+            }
+        }
+    }
+    if weekends {
+        g.excludes.weekdays_from_sunday[6] = true
+        let other: u64 = if weekend_friday { 5 } else { 0 }
+        g.excludes.weekdays_from_sunday[other] = true
+    }
+    let skipped = Skipped {}
+    let raws: Vec<GanttRaw> = []
+    for (line_no, stmt) in move lines {
+        if stmt.starts_with("excludes") {
+            let parts = stmt[8..stmt.len()].clone().replace(",", " ")
+            for raw in parts.split_views(" ") {
+                let part = trim_unicode(raw)
+                if !part.is_empty() && parse_date(part, format) is .Some(t) {
+                    let _ = g.excludes.days.insert((t / DAY).floor().to_i64())
+                }
+            }
+            continue
+        }
+        if stmt.starts_with("section") {
+            if g.sections.len() + raws.len() >= max_items { fail item_limit(kind, max_items) }
+            g.sections.push(clean(stmt[7..stmt.len()]))
+            continue
+        }
+        let colon = stmt.find(":") ?? stmt.len()
+        if colon == stmt.len() {
+            skipped.record(line_no, stmt)
+            continue
+        }
+        let section: Option<u64> = if g.sections.is_empty() { .None } else { .Some(g.sections.len() - 1) }
+        if gantt_task(clean(stmt[0..colon]), section, stmt[colon+1..stmt.len()], format, inclusive) is .Some(r) {
+            if g.sections.len() + raws.len() >= max_items { fail item_limit(kind, max_items) }
+            raws.push(r)
+        } else {
+            skipped.record(line_no, stmt)
+        }
+    }
+    g.tasks = resolve_gantt(raws, g.excludes)
+    if g.tasks.is_empty() { fail skipped.no_items(kind) }
+    g
+}
+
+priv fn gantt_task(move name: str, section: Option<u64>, meta: str, format: str, inclusive: bool) -> Option<GanttRaw> {
+    let parts = meta.split(",")
+    let tags = GanttTags {}
+    let i: u64 = 0
+    while i < parts.len() {
+        match trim_unicode(parts[i]) {
+            "done" => tags.done = true,
+            "active" => tags.active = true,
+            "crit" => tags.crit = true,
+            "milestone" => tags.milestone = true,
+            "vert" => tags.vert = true,
+            _ => break,
+        }
+        i += 1
+    }
+    let count = parts.len() - i
+    if count == 0 || count > 3 { return .None }
+    let id: Option<str> = .None
+    if count == 3 {
+        let key = trim_unicode(parts[i]).to_owned()
+        if !key.is_empty() { id = .Some(key) }
+    }
+    let from: GanttFrom = if count == 1 { .Prev } else {
+        let start = trim_unicode(parts[parts.len()-2])
+        if start.starts_with("after ") { .After(task_ids(start[6..])) }
+        else { .At(parse_date(start, format)?) }
+    }
+    let end = trim_unicode(parts[parts.len()-1])
+    let to: GanttTo = if end.starts_with("until ") {
+        .Until(task_ids(end[6..]))
+    } else if date_span(end) is .Some(span) {
+        .Span(span)
+    } else {
+        .At(parse_date(end, format)? + if inclusive { DAY } else { 0.0 })
+    }
+    .Some(GanttRaw { name, section, tags, id, from, to })
+}
+
+priv fn gantt_linked(names: [str], ids: Map<str, u64>, times: [Option<(f64, f64)>], after: bool) -> Option<f64> {
+    let best: Option<f64> = .None
+    for name in names {
+        let .Some(k) = ids.lookup(name) else { continue }
+        let (start, end) = times[k]?
+        if after { best = .Some((best ?? end).max(end)) }
+        else { best = .Some((best ?? start).min(start)) }
+    }
+    best
+}
+
+priv fn resolve_gantt(raws: [GanttRaw], excludes: GanttExcludes) -> Vec<GanttTask> {
+    let ids: Map<str, u64> = []
+    let times: Vec<Option<(f64, f64)>> = []
+    for i in 0..raws.len() {
+        if raws[i].id is .Some(id) { ids.insert(id.clone(), i) }
+        times.push(.None)
+    }
+    for _ in 0..=raws.len() {
+        let changed = false
+        for i in 0..raws.len() {
+            if times[i].is_some() { continue }
+            let start: Option<f64> = match raws[i].from {
+                .At(t) => .Some(t),
+                .Prev => if i > 0 && times[i-1] is .Some(prev) { .Some(prev.1) } else { .None },
+                .After(names) => gantt_linked(names, ids, times, true),
+            }
+            let .Some(a) = start else { continue }
+            let end: Option<f64> = match raws[i].to {
+                .At(t) => .Some(t),
+                .Span(span) => .Some(gantt_skip_excluded(a, date_after(span, a), excludes)),
+                .Until(names) => gantt_linked(names, ids, times, false),
+            }
+            if end is .Some(b) {
+                times[i] = .Some((a, b.max(a)))
+                changed = true
+            }
+        }
+        if !changed { break }
+    }
+    let tasks: Vec<GanttTask> = []
+    for i in 0..raws.len() {
+        if times[i] is .Some(pair) {
+            tasks.push(GanttTask {
+                name: raws[i].name.clone(), section: raws[i].section, tags: raws[i].tags,
+                start: pair.0, end: pair.1,
+            })
+        }
+    }
+    tasks
+}
+
+priv fn gantt_skip_excluded(start: f64, end: f64, excludes: GanttExcludes) -> f64 {
+    if !excludes.any() { return end }
+    let until = end
+    let day = (start / DAY).floor().to_i64()
+    for _ in 0u64..3660 {
+        if day.to_f64() * DAY >= until { break }
+        if excludes.has(day) { until += DAY }
+        day += 1
+    }
+    until
+}
+
+priv const NON_CRITICAL_HUES: [f32; 8] = [255.0, 150.0, 70.0, 305.0, 195.0, 110.0, 280.0, 225.0]
+priv const GANTT_CRIT: f32 = 25.0
+priv const GANTT_BAR: f32 = 22.0
+priv const GANTT_PITCH: f32 = 28.0
+
+priv fn gantt_hue(section: u64) -> f32 { NON_CRITICAL_HUES[section % NON_CRITICAL_HUES.len()] }
+
+@derive(Copy)
+priv struct GanttScale {
+    priv lo: f64
+    priv hi: f64
+    priv x0: f32
+    priv x1: f32
+}
+
+priv fn GanttScale.x(s: GanttScale, t: f64) -> f32 {
+    s.x0 + ((t - s.lo) / (s.hi - s.lo)).to_f32() * (s.x1 - s.x0)
+}
+
+priv fn GanttScale.step(s: GanttScale, probe: f32) -> DateStep {
+    for step in DATE_LADDER {
+        let len = date_step_len(step)
+        let px = len / (s.hi - s.lo) * (s.x1 - s.x0).to_f64()
+        if px >= probe.to_f64() && (s.hi - s.lo) / len <= 40.0 { return step }
+    }
+    .Months(60)
+}
+
+priv fn draw_gantt(g: Gantt, paint: Style, metric: Run -> Size) -> Option<Scene> {
+    let font = small(paint)
+    let heading = bold(font)
+    let w = chart_room(paint, 120.0)
+    let side = (w * 0.28).floor()
+    let titles: Vec<Measured> = []
+    for section in g.sections {
+        titles.push(measure_wrap(section, heading, (side - 16.0).max(24.0), metric))
+    }
+    let marks: Vec<u64> = []
+    let rows: Vec<u64> = []
+    let left: f32 = 0.0
+    let lo = std.f64.MAX
+    let hi = -std.f64.MAX
+    for i in 0..g.tasks.len() {
+        let task: view GanttTask = g.tasks[i]
+        lo = lo.min(task.start)
+        hi = hi.max(task.end)
+        if task.tags.vert {
+            marks.push(i)
+        } else {
+            rows.push(i)
+            if task.section is .Some(s) { left = left.max(titles[s].size.x + 16.0) }
+        }
+    }
+    left = left.min(side)
+    let x0 = left + 4.0
+    let x1 = w - 4.0
+    if hi - lo < 1.0 { hi = lo + DAY }
+    let scale = GanttScale { lo, hi, x0, x1 }
+    let mark_labels: Vec<Measured> = []
+    let top: f32 = 0.0
+    for i in marks {
+        let m = measure(g.tasks[i].name, font, metric)
+        top = top.max(m.size.y + 6.0)
+        mark_labels.push(move m)
+    }
+    let bottom = top + rows.len().to_f32() * GANTT_PITCH + 4.0
+    let c = Canvas {}
+    let text = paint.palette.text
+
+    let r0: u64 = 0
+    while r0 < rows.len() {
+        let sec = g.tasks[rows[r0]].section
+        let r1 = r0 + 1
+        while r1 < rows.len() && g.tasks[rows[r1]].section == sec { r1 += 1 }
+        let y0 = top + r0.to_f32() * GANTT_PITCH
+        let y1 = top + r1.to_f32() * GANTT_PITCH + if r1 == rows.len() { 4.0 } else { 0.0 }
+        if sec is .Some(s) {
+            c.fill([pt(0.0, y0), pt(x1, y0), pt(x1, y1), pt(0.0, y1)], strong(paint, gantt_hue(s)).alpha(0.07))
+            c.label(titles[s], pt(left / 2.0, (y0 + y1) / 2.0), heading, text, .Center)
+        }
+        r0 = r1
+    }
+    let d0 = (lo / DAY).floor().to_i64()
+    let d1 = (hi / DAY).ceil().to_i64()
+    if g.excludes.any() && d1 - d0 <= 400 {
+        for day in d0..d1 {
+            if !g.excludes.has(day) { continue }
+            let a = scale.x(day.to_f64() * DAY).max(x0)
+            let b = scale.x((day + 1).to_f64() * DAY).min(x1)
+            c.fill([pt(a, top), pt(b, top), pt(b, bottom), pt(a, bottom)], text.alpha(0.05))
+        }
+    }
+    let probe = measure(format_date(lo, g.axis), font, metric).size.x + 16.0
+    let step = g.tick ?? scale.step(probe)
+    let ticks: Vec<(f32, Measured)> = []
+    for t in date_ticks(step, lo, hi, 200) {
+        ticks.push((scale.x(t), measure(format_date(t, g.axis), font, metric)))
+    }
+    axis_x(mut c, ticks, pt(x0, x1), pt(top, bottom), font, paint)
+
+    for i in 0..marks.len() {
+        let task: view GanttTask = g.tasks[marks[i]]
+        let m: view Measured = mark_labels[i]
+        let x = scale.x(task.start)
+        let color = if task.tags.crit { strong(paint, GANTT_CRIT) } else { paint.palette.muted }
+        c.dashed([pt(x, top - 2.0), pt(x, bottom)], 1.25, color, 4.0, 3.0)
+        let label_x = (x - m.size.x / 2.0).max(0.0).min((x1 - m.size.x).max(0.0))
+        c.label_at(m, pt(label_x, 0.0), font, color, .Start)
+    }
+    for r in 0..rows.len() {
+        let t: view GanttTask = g.tasks[rows[r]]
+        let y = top + r.to_f32() * GANTT_PITCH + (GANTT_PITCH - GANTT_BAR) / 2.0 + 2.0
+        let h = if t.tags.crit { GANTT_CRIT } else { gantt_hue(t.section ?? 0) }
+        let fill = soft(paint, h)
+        let border = strong(paint, h)
+        let width: f32 = 1.0
+        if t.tags.active {
+            fill = oklab_mix(fill, paint.palette.surface, 0.55)
+            width = 1.5
+        }
+        if t.tags.done {
+            fill = over_linear(text.alpha(0.12), paint.palette.surface)
+            if !t.tags.crit { border = paint.palette.node_border }
+        }
+        let m = measure(t.name, font, metric)
+        let a = scale.x(t.start)
+        let b = scale.x(t.end).max(a + 2.0)
+        let mid = y + GANTT_BAR / 2.0
+        if t.tags.milestone {
+            let radius = GANTT_BAR / 2.0
+            c.shape([pt(a, mid - radius), pt(a + radius, mid), pt(a, mid + radius), pt(a - radius, mid)], fill, border, width)
+            let x = if a + radius + 6.0 + m.size.x <= x1 { a + radius + 6.0 }
+                else { (a - radius - 6.0 - m.size.x).max(0.0) }
+            c.label_at(m, pt(x, mid - m.size.y / 2.0), font, text, .Start)
+            continue
+        }
+        c.shape(rounded_rect(a, y, b, y + GANTT_BAR, 3.0), fill, border, width)
+        let (x, color) = if m.size.x + 12.0 <= b - a {
+            ((a + b - m.size.x) / 2.0, ink(fill))
+        } else if b + 6.0 + m.size.x <= x1 {
+            (b + 6.0, text)
+        } else {
+            ((a - 6.0 - m.size.x).max(0.0), text)
+        }
+        c.label_at(m, pt(x, mid - m.size.y / 2.0), font, color, .Start)
+    }
+    c.finish_fit(sanitize_fit_paint(paint))
+}

@@ -1,0 +1,837 @@
+namespace mrow
+
+priv fn reviews() -> App fails { data.Failed } {
+    let s = App {}
+    let _ = mrow.scenes.prepare(mut s, "to-review")?
+    s.store.prefs.experimental_windows = true
+    let _ = poll(mut s, 0)
+    s
+}
+
+priv fn queue_ids(s: App) -> Vec<str> {
+    let rows = s.store.visible_items(s.wall)
+    rows.map { p => s.store.at(p).id.clone() }
+}
+
+priv fn open_review(mut s: App, request: str) -> u64 {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Menus(MAIN, .Row(request.clone(), (100.0, 180.0))), mut cmds)
+    let .Some(p) = s.popup else { assert false; return MAIN }
+    let .Some(i) = p.menu.items.find_index({ it => it.id == "open-window" }) else { assert false; return MAIN }
+    update(mut s, .Menus(MAIN, .Pick(i)), mut cmds)
+    assert s.seats.len() == 2 && s.seats[1].key == "review:$request"
+    s.seats[1].id
+}
+
+test "a request opens in one window of its own" {
+    let s = reviews()?
+    let ids = queue_ids(s)
+    let id = open_review(mut s, ids[1])
+    assert s.store.windowed == [ids[1].clone()] && !s.store.windowed.contains(ids[0])
+    assert s.store.is_selected(ids[0])
+    let w = ui.Scene.open<Msg>(512, 1040.0, 780.0)
+    defer w.close()
+    review_frames(mut s, mut w, id)
+    let .Some(item) = s.store.item(ids[1]) else { assert false; return }
+    assert tree(w, s, Options {}).elements.any({ e => e.text.contains(item.title) })
+    assert drawn_key(w, "review") && !drawn_key(w, "sidebar")
+    assert s.seats[1].title == "${item.full_reference()} — ${item.title}"
+    let reader = mrow.atspi.scene_tree(id, w, true, s.seats[1].title)
+    assert reader.nodes.filter({ n => n.name == s.seats[1].title }).len() == 1
+    assert reader.nodes[0].role == .Window && reader.nodes[0].name == s.seats[1].title
+    assert open_review(mut s, ids[1]) == id
+    assert s.pending.any({ e => e is .Activate(a) && a == id })
+}
+
+test "a review window still takes its turn while the main window is hidden" {
+    let s = reviews()?
+    let ids = queue_ids(s)
+    let id = open_review(mut s, ids[1])
+    hide_main(mut s)
+    assert !mrow.windows.each(mut s, { mut one, window => window == MAIN && one.store.is_selected(ids[0]) })
+    assert mrow.windows.each(mut s, { mut one, window => window == id && one.store.is_selected(ids[1]) })
+    assert s.store.is_selected(ids[0])
+    reopen(mut s)
+    assert mrow.windows.each(mut s, { mut one, window => window == MAIN && one.store.is_selected(ids[0]) })
+}
+
+test "closing a window lets its request go" {
+    let s = reviews()?
+    let ids = queue_ids(s)
+    let id = open_review(mut s, ids[1])
+    let w = ui.Scene.open<Msg>(512, 1040.0, 780.0)
+    defer w.close()
+    review_frames(mut s, mut w, id)
+    input(mut w, mut s, id, .Key { key: .Char('w'), mods: ui.Mods { cmd: true } })
+    assert s.seats.len() == 1 && s.store.windowed.is_empty() && s.store.is_selected(ids[0])
+    let again = open_review(mut s, ids[1])
+    update(mut s, .Close(again), mut ui.Cmds.new<Msg>())
+    assert s.seats.len() == 1 && s.store.windowed.is_empty()
+    let _ = open_review(mut s, ids[1])
+}
+
+test "a review window's panel never delays the first letter typed in the main filter" {
+    let s = reviews()?
+    let ids = queue_ids(s)
+    let main = ui.Scene.open<Msg>(512, 1240.0, 820.0)
+    defer main.close()
+    review_frames(mut s, mut main, MAIN)
+    let id = open_review(mut s, ids[1])
+    let w = ui.Scene.open<Msg>(512, 1040.0, 780.0)
+    defer w.close()
+    review_frames(mut s, mut w, id)
+    input(mut w, mut s, id, .Key { key: .Char('r'), mods: ui.Mods { cmd: true, shift: true } })
+    review_frames(mut s, mut w, id)
+    assert drawn_key(w, "review-panel") && w.focused() != ui.NO_KEY
+    for closed in [false, true] {
+        if closed {
+            update(mut s, .Close(id), mut ui.Cmds.new<Msg>())
+            assert s.held.is_empty() && !s.last_focus.contains(id)
+        }
+        let box = main.rect_of(filter_box_id()).get()?
+        let y = box.y + box.h / 2.0
+        input(mut main, mut s, MAIN, .Down { x: box.x + 8.0, y })
+        input(mut main, mut s, MAIN, .Up { x: box.x + 8.0, y })
+        input(mut main, mut s, MAIN, .Key { key: .Char('e'), mods: ui.Mods {} })
+        assert s.filter == "e"
+        input(mut main, mut s, MAIN, .Key { key: .Escape, mods: ui.Mods {} })
+        review_frames(mut s, mut main, MAIN)
+        assert s.filter.is_empty()
+    }
+}
+
+test "going to another request from a window shows it in the main one" {
+    let s = reviews()?
+    let ids = queue_ids(s)
+    let id = open_review(mut s, ids[1])
+    assert mrow.windows.swap(mut s, id)
+    s.store.select(.Some(ids[2].clone()), s.wall)
+    assert mrow.windows.swap(mut s, id)
+    assert s.store.is_selected(ids[2]) && s.windows.raise_main
+    let w = ui.Scene.open<Msg>(512, 1040.0, 780.0)
+    defer w.close()
+    review_frames(mut s, mut w, id)
+    let .Some(item) = s.store.item(ids[1]) else { assert false; return }
+    assert tree(w, s, Options {}).elements.any({ e => e.text.contains(item.title) })
+    s.store.select(.Some(ids[0].clone()), s.wall)
+    assert mrow.windows.swap(mut s, id)
+    s.store.snooze(ids[1], .Change, s.wall)
+    assert mrow.windows.swap(mut s, id)
+    assert s.store.hold_of(ids[1]).is_some() && s.store.is_selected(ids[0])
+}
+
+test "a closed tab or a request gone from the lists leaves the window standing" {
+    let s = reviews()?
+    let ids = queue_ids(s)
+    s.store.open_tab(ids[1], true, s.wall)
+    let id = open_review(mut s, ids[1])
+    s.store.close_tab(ids[1], s.wall)
+    let w = ui.Scene.open<Msg>(512, 1040.0, 780.0)
+    defer w.close()
+    review_frames(mut s, mut w, id)
+    assert s.seats.len() == 2 && s.seats[1].key == "review:${ids[1]}" && drawn_key(w, "review")
+    for i in 0..s.store.accounts.len() {
+        let open = std.mem.take(mut s.store.accounts[i].open)
+        open.retain { item => item.id != ids[1] }
+        s.store.accounts[i].open = move open
+    }
+    review_frames(mut s, mut w, id)
+    assert !drawn_key(w, "review") && drawn_key(w, "gone")
+    assert tree(w, s, Options {}).elements.any({ e => e.text.contains("has left your lists") })
+    play(mut w, mut s, id, .Pointer("down", "close-window", 0.0, 0.0, 0.0, 0.0))?
+    play(mut w, mut s, id, .Pointer("up", "close-window", 0.0, 0.0, 0.0, 0.0))?
+    assert s.seats.len() == 1 && s.store.windowed.is_empty()
+}
+
+priv fn own_colours(s: App, id: str) -> u64 {
+    let .Some(files) = s.store.all_files(id) else { assert false; return 0 }
+    let own: u64 = 0
+    for f in files { if mrow.code.is_kept(s.code, f) { own += 1 } }
+    own
+}
+
+test "at rest a request in a window keeps its colours" {
+    let s = reviews()?
+    let ids = queue_ids(s)
+    s.detail_tabs.insert(ids[0].clone(), .Changes)
+    let main = ui.Scene.open<Msg>(512, 1240.0, 820.0)
+    defer main.close()
+    assert next_changes(mut s, mut main) == ids[1]
+    let id = open_review(mut s, ids[0])
+    let w = ui.Scene.open<Msg>(512, 1040.0, 780.0)
+    defer w.close()
+    review_frames(mut s, mut w, id)
+    let a = own_colours(s, ids[0])
+    let b = own_colours(s, ids[1])
+    assert a > 0 && b > 0
+    mrow.rest.rest(mut s)
+    assert own_colours(s, ids[0]) == a && own_colours(s, ids[1]) == b
+    assert mrow.windows.swap(mut s, id)
+    let _ = mrow.rest.trim(mut s)
+    assert mrow.windows.swap(mut s, id)
+    assert own_colours(s, ids[0]) == a && own_colours(s, ids[1]) == b
+    update(mut s, .Close(id), mut ui.Cmds.new<Msg>())
+    mrow.rest.rest(mut s)
+    assert own_colours(s, ids[0]) == 0 && own_colours(s, ids[1]) == b
+}
+
+priv fn refresh_lists(mut s: App) {
+    let results: Vec<data.ForgeQueue> = []
+    for a in s.store.accounts {
+        let .Some(me) = a.me else { assert false; return }
+        results.push(data.ForgeQueue { forge: a.forge, result: .Ok(data.QueueResult {
+            setting: a.setting.clone(), me: me.clone(), open: a.open.clone(), done: a.done.clone(), mine: a.mine.clone() }) })
+    }
+    s.store.jobs.clear()
+    s.store.offline = false
+    s.store.refresh()
+    let .Queue { fetch, .. } = s.store.jobs[0] else { assert false; return }
+    s.store.land(.Queue { fetch, results: move results }, s.wall)
+    s.store.offline = true
+}
+
+test "my own keys work in a review window and open one" {
+    let s = reviews()?
+    let ids = queue_ids(s)
+    s.store.prefs.experimental_shortcuts = true
+    let bindings = mrow.actions.bindings(s)
+    let .Some(i) = bindings.find_index({ b => b.id == .OpenWindow }) else { assert false; return }
+    assert bindings[i].title == "Open in New Window" && bindings[i].keys == here("ctrl+alt+o", "alt+super+o")
+    assert mrow.actions.rebind(mut s, .OpenWindow, here("ctrl+alt+u", "alt+super+u")).is_ok()
+    s.store.select(.Some(ids[1].clone()), s.wall)
+    let main = ui.Scene.open<Msg>(512, 1240.0, 820.0)
+    defer main.close()
+    review_frames(mut s, mut main, MAIN)
+    let mods = ui.Mods { cmd: true, opt: true }
+    input(mut main, mut s, MAIN, .Key { key: .Char('o'), mods })
+    assert s.seats.len() == 1
+    input(mut main, mut s, MAIN, .Key { key: .Char('u'), mods })
+    assert s.seats.len() == 2 && s.seats[1].key == "review:${ids[1]}"
+    let id = s.seats[1].id
+    s.store.select(.Some(ids[0].clone()), s.wall)
+    assert mrow.actions.rebind(mut s, .GoChanges, here("ctrl+alt+9", "alt+super+9")).is_ok()
+    let w = ui.Scene.open<Msg>(512, 1040.0, 780.0)
+    defer w.close()
+    review_frames(mut s, mut w, id)
+    input(mut w, mut s, id, .Key { key: .Char('2'), mods })
+    assert s.tab(ids[1]) == .Overview
+    input(mut w, mut s, id, .Key { key: .Char('9'), mods })
+    assert s.tab(ids[1]) == .Changes && s.tab(ids[0]) == .Overview
+    assert mrow.actions.rebind(mut s, .Reviewed, here("ctrl+alt+8", "alt+super+8")).is_ok()
+    review_frames(mut s, mut w, id)
+    input(mut w, mut s, id, .Key { key: .Char('8'), mods })
+    assert s.windows.raise_main && s.windows.for_main.len() == 1
+    let (cmd, about) = s.windows.for_main.pop()?
+    assert about.is_none()
+    play(mut main, mut s, MAIN, .Menu((cmd ?? .Settings).id()))?
+    assert s.store.mode == .Reviewed
+}
+
+test "a refresh keeps the changes of a request in a window" {
+    let s = reviews()?
+    let ids = queue_ids(s)
+    let .Some(files) = s.store.diffs.lookup(ids[0]) else { assert false; return }
+    for i in 1u64..3 {
+        s.store.diffs.insert(ids[i].clone(), files.clone())
+        s.store.discussions.insert(ids[i].clone(), .Loaded([]))
+    }
+    s.store.select(.Some(ids[0].clone()), s.wall)
+    s.store.show_in_window(ids[1], s.wall)
+    refresh_lists(mut s)
+    assert s.store.diffs.contains(ids[0])
+    assert s.store.diffs.contains(ids[1]) && s.store.discussions.contains(ids[1])
+    assert !s.store.diffs.contains(ids[2])
+    s.store.leave_window(ids[1])
+    refresh_lists(mut s)
+    assert !s.store.diffs.contains(ids[1])
+}
+
+priv fn two_windows() -> App fails { data.Failed } {
+    let s = App {}
+    let _ = mrow.scenes.prepare(mut s, "window-review")?
+    assert s.seats.len() == 2 && s.store.windowed.len() == 1
+    let _ = poll(mut s, 0)
+    s
+}
+
+test "a review that left the queue keeps its own title when polled from its window" {
+    let s = App {}
+    let _ = mrow.scenes.prepare(mut s, "window-review-gone")?
+    let id = s.seats[1].id
+    let w = ui.Scene.open<Msg>(512, 1040.0, 780.0)
+    defer w.close()
+    assert mrow.windows.swap(mut s, id)
+    let _ = poll(mut s, 0)
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}) { app, v => draw(id, app, mut v) }
+    assert drawn_key(w, "gone")
+    assert tree(w, s, Options {}).elements.any({ e => e.text.starts_with("fieldnotes/ledger!214 — ") })
+    assert mrow.windows.swap(mut s, id)
+    assert s.store.is_selected("gitlab:fieldnotes/hooks!88")
+}
+
+test "only the queues commands leave a review window" {
+    let s = two_windows()?
+    let id = s.seats[1].id
+    let fx = Fx { window: id }
+    assert mrow.windows.swap(mut s, id)
+    assert s.windows.turn == .Some("gitlab:fieldnotes/ledger!214")
+    for cmd in [mrow.actions.Cmd.Approve, .FinishReview, .GoChanges, .CopyLink, .OpenInBrowser, .Refresh, .Palette, .NextFile, .Keep,
+                .SnoozeMorning, .SnoozeDate, .Toasts, .FindNext] {
+        assert !mrow.windows.route(mut s, cmd, mut fx)
+    }
+    for cmd in [mrow.actions.Cmd.Settings, .Filter, .Find, .ToReview, .SecondAccount, .ToggleSidebar, .Inbox, .Insights, .NextReview,
+                .PreviousTab, .MineAll, .MineDraft] {
+        assert mrow.windows.route(mut s, cmd, mut fx)
+        assert s.windows.for_main.pop()? == (.Some(cmd), .None)
+    }
+    for cmd in [mrow.actions.Cmd.Ask, .NewChat, .ChooseModel] {
+        assert mrow.windows.route(mut s, cmd, mut fx)
+        assert s.windows.for_main.pop()? == (.Some(cmd), s.windows.turn.clone())
+    }
+    assert mrow.windows.route(mut s, .CloseTab, mut fx)
+    assert fx.effects.len() == 1 && fx.effects[0] is .Close(w) && w == id
+    s.store.prefs.experimental_find = true
+    assert !mrow.windows.route(mut s, .Find, mut fx)
+    assert mrow.windows.route(mut s, .Filter, mut fx)
+    assert mrow.windows.swap(mut s, id) && s.windows.turn.is_none()
+    assert mrow.windows.request_of(s.seats[1].key) == .Some("gitlab:fieldnotes/ledger!214")
+    assert mrow.windows.request_of("main").is_none()
+}
+
+test "a menu bar pick is the front windows" {
+    let s = reviews()?
+    let ids = queue_ids(s)
+    let id = open_review(mut s, ids[1])
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Changed(id, ui.WindowInfo { focused: true }), mut cmds)
+    let target_id = mrow.windows.command_window(s, MAIN, true)
+    assert target_id == id
+    update(mut s, .Actions(target_id, .Run(.GoChanges)), mut cmds)
+    assert s.tab(ids[1]) == .Changes && s.tab(ids[0]) == .Overview
+    update(mut s, .Changed(MAIN, ui.WindowInfo { focused: true }), mut cmds)
+    assert mrow.windows.command_window(s, MAIN, true) == MAIN
+    update(mut s, .Changed(id, ui.WindowInfo { focused: true }), mut cmds)
+    assert mrow.windows.command_window(s, MAIN, false) == MAIN
+}
+
+priv fn window_frame(mut s: App, id: u64, mut w: ui.Scene<Msg>) {
+    assert mrow.windows.swap(mut s, id)
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}) { app, v => draw(id, app, mut v) }
+    assert mrow.windows.swap(mut s, id)
+}
+
+test "a windows keys act on its own request" {
+    let s = two_windows()?
+    let first = s.store.selected_id.clone() ?? ""
+    let second = s.store.windowed[0].clone()
+    let id = s.seats[1].id
+    let w = ui.Scene.open<Msg>(256, 1040.0, 780.0)
+    defer w.close()
+    window_frame(mut s, id, mut w)
+    let mods = ui.Mods { cmd: true, opt: true }
+    input(mut w, mut s, id, .Key { key: .Char('2'), mods })
+    assert s.tab(second) == .Changes && s.tab(first) == .Overview && s.store.is_selected(first)
+    let main = ui.Scene.open<Msg>(256, 1240.0, 820.0)
+    defer main.close()
+    window_frame(mut s, MAIN, mut main)
+    input(mut main, mut s, MAIN, .Key { key: .Char('3'), mods })
+    assert s.tab(first) == .Conversation && s.tab(second) == .Changes
+}
+
+test "a tip opens in the window whose button the pointer rests on" {
+    let s = two_windows()?
+    let id = s.seats[1].id
+    let w = ui.Scene.open<Msg>(256, 1040.0, 780.0)
+    defer w.close()
+    window_frame(mut s, id, mut w)
+    play(mut w, mut s, id, .Pointer("move", "refresh", 0.0, 0.0, 0.0, 0.0))?
+    window_frame(mut s, id, mut w)
+    input(mut w, mut s, id, .Tick(700_000_000))
+    window_frame(mut s, id, mut w)
+    assert s.tips.target == 0 && s.seats[1].stage.tips.text == "Refresh"
+    assert s.seats[1].stage.tips.keys == mrow.actions.caps(mrow.actions.keys_for(s, .Refresh), s.mac_keys)
+    input(mut w, mut s, id, .Move { x: 4.0, y: 200.0 })
+    let main = ui.Scene.open<Msg>(256, 1240.0, 820.0)
+    defer main.close()
+    window_frame(mut s, MAIN, mut main)
+    play(mut main, mut s, MAIN, .Pointer("move", "toggle-sidebar", 0.0, 0.0, 0.0, 0.0))?
+    assert s.tips.text == "Toggle Sidebar" && s.seats[1].stage.tips.target == 0
+}
+
+test "at rest a request in a window keeps its diff" {
+    let s = two_windows()?
+    let first = s.store.selected_id.clone() ?? ""
+    let second = s.store.windowed[0].clone()
+    for key in [first.clone(), second.clone(), "gone"] {
+        s.kit_diff.shown.insert(key.clone(), mrow.detail.kit_diff.Shown {})
+    }
+    mrow.rest.rest(mut s)
+    assert s.kit_diff.shown.contains(first) && s.kit_diff.shown.contains(second)
+    assert !s.kit_diff.shown.contains("gone") && s.rest.trim && s.rest.due == 0
+}
+
+test "off it opens nothing" {
+    let s = App {}
+    let _ = mrow.scenes.prepare(mut s, "to-review")?
+    s.store.prefs.experimental_windows = false
+    let .Some(request) = s.store.selected_id else { assert false; return }
+    let fx = Fx {}
+    mrow.windows.open(mut s, request, mut fx)
+    assert fx.effects.is_empty() && s.seats.len() == 1 && s.store.windowed.is_empty()
+    assert s.store.said.len() == 1 && s.store.said[0].text == "Turn on Review windows in Settings → Experimental."
+    assert mrow.actions.not_now(s, .OpenWindow).is_some()
+}
+
+test "the rows menu offers it only while the experiment is on" {
+    let s = App {}
+    let _ = mrow.scenes.prepare(mut s, "to-review")?
+    let .Some(request) = s.store.selected_id.clone() else { assert false; return }
+    let w = ui.Scene.open<Msg>(256, 1240.0, 820.0)
+    defer w.close()
+    for enabled in [false, true] {
+        s.store.prefs.experimental_windows = enabled
+        dispatch_event(mut w, mut s, MAIN, .Menus(MAIN, .Row(request.clone(), (160.0, 190.0))))
+        window_frame(mut s, MAIN, mut w)
+        let ui_tree = tree(w, s, Options {})
+        let row = ui_tree.elements.find_index({ e => e.label == "Open in New Window" })
+        assert row.is_some() == enabled
+        if row is .Some(i) {
+            let rect = ui_tree.elements[i].rect
+            let x = (rect[0] + rect[2] * 0.5).to_f32()
+            let y = (rect[1] + rect[3] * 0.5).to_f32()
+            input(mut w, mut s, MAIN, .Down { x, y })
+            input(mut w, mut s, MAIN, .Up { x, y })
+            assert s.seats.len() == 2 && s.seats[1].key == "review:$request"
+        }
+    }
+}
+
+priv fn running() -> App fails { data.Failed } {
+    let s = reviews()?
+    s.offline = false
+    s.started = true
+    assert s.store.offline
+    s
+}
+
+priv fn handed_over(mut s: App) -> u64 {
+    assert s.windows.raise_main
+    s.windows.raise_main = false
+    let n = s.windows.for_main.len()
+    while mrow.windows.next_asked(mut s) is .Some(cmd) {
+        let .Some(what) = cmd else { continue }
+        update(mut s, .Actions(MAIN, .Run(what)), mut ui.Cmds.new<Msg>())
+    }
+    n
+}
+
+priv fn page_says(w: ui.Scene<Msg>, s: App, words: str) -> bool {
+    tree(w, s, Options {}).elements.any({ e => e.text.contains(words) || e.label.contains(words) })
+}
+
+test "the queues commands go to the main window" {
+    let s = reviews()?
+    let ids = queue_ids(s)
+    let id = open_review(mut s, ids[1])
+    let w = ui.Scene.open<Msg>(512, 1040.0, 780.0)
+    defer w.close()
+    review_frames(mut s, mut w, id)
+    input(mut w, mut s, id, .Key { key: .Char('2'), mods: ui.Mods { cmd: true } })
+    assert s.store.mode == .ToReview && handed_over(mut s) == 1 && s.store.mode == .Reviewed
+    input(mut w, mut s, id, .Key { key: .Char(','), mods: ui.Mods { cmd: true } })
+    assert handed_over(mut s) == 1
+    assert s.settings_open && !s.seats[1].stage.settings_open
+    assert s.seats.len() == 2 && s.store.windowed == [ids[1].clone()]
+}
+
+test "a toast shows in the window in front" {
+    let s = running()?
+    let ids = queue_ids(s)
+    let id = open_review(mut s, ids[1])
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Changed(id, ui.WindowInfo { focused: true }), mut cmds)
+    let w = ui.Scene.open<Msg>(512, 1040.0, 780.0)
+    defer w.close()
+    review_frames(mut s, mut w, id)
+    input(mut w, mut s, id, .Key { key: .Char('c'), mods: ui.Mods { cmd: true, shift: true } })
+    let _ = poll(mut s, s.now + 1)
+    let own = s.seats[1].stage.toasts.stack
+    assert own.items.len() == 1 && own.items[0].text == "Copied link"
+    assert s.toasts.stack.items.is_empty()
+    update(mut s, .Changed(MAIN, ui.WindowInfo { focused: true }), mut cmds)
+    s.store.show("Marked as read")
+    let _ = poll(mut s, s.now + 1)
+    assert s.toasts.stack.items.len() == 1 && s.toasts.stack.items[0].text == "Marked as read"
+    let still = s.seats[1].stage.toasts.stack
+    assert still.items.len() == 1 && still.items[0].text == "Copied link"
+}
+
+test "what one window does shows in the other" {
+    let s = reviews()?
+    let ids = queue_ids(s)
+    let both = ids[1].clone()
+    s.store.stage_sends()
+    s.store.select(.Some(both.clone()), s.wall)
+    s.store.discussions.insert(both.clone(), .Loaded([]))
+    if !s.store.diffs.contains(both) { s.store.diffs.insert(both.clone(), .Loaded(mrow.fixtures.big_diff(1, 4))) }
+    s.store.diff_refs.insert(both.clone(), data.DiffRefs { base_sha: "0", start_sha: "0", head_sha: "a" })
+    let id = open_review(mut s, both)
+    let main = ui.Scene.open<Msg>(512, 1240.0, 820.0)
+    defer main.close()
+    let w = ui.Scene.open<Msg>(512, 1040.0, 780.0)
+    defer w.close()
+    review_frames(mut s, mut main, MAIN)
+    review_frames(mut s, mut w, id)
+    assert drawn_key(main, "approve") && drawn_key(w, "approve")
+    input(mut w, mut s, id, .Key { key: .Char('a'), mods: ui.Mods { cmd: true, shift: true } })
+    assert s.store.busy.is_some()
+    assert s.store.answer_send(.Ok(()), .Nothing, s.wall).is_some()
+    review_frames(mut s, mut main, MAIN)
+    review_frames(mut s, mut w, id)
+    assert drawn_key(main, "revoke") && drawn_key(w, "revoke")
+
+    let said = "Checked against the replica, looks right."
+    let key = data.DraftKey.Comment(both.clone())
+    s.drafts.insert(key.clone(), said.clone())
+    s.post(key)
+    let note = data.Note { id: 900, body: said.clone(), author: data.Person { username: "me", name: "Me" }, created_at: s.wall, system: false }
+    let thread = data.Discussion { id: "said", individual_note: true, notes: [move note] }
+    assert s.store.answer_send(.Ok(()), .Nothing, s.wall).is_some()
+    s.store.discussions.insert(both.clone(), .Loaded([move thread]))
+    input(mut w, mut s, id, .Key { key: .Char('3'), mods: ui.Mods { cmd: true, opt: true } })
+    assert s.tab(both) == .Conversation
+    review_frames(mut s, mut main, MAIN)
+    review_frames(mut s, mut w, id)
+    assert page_says(w, s, said) && page_says(main, s, said)
+}
+
+test "a panel is the window it opened ins" {
+    let s = reviews()?
+    let ids = queue_ids(s)
+    let review = ui.Input.Key { key: .Char('r'), mods: ui.Mods { cmd: true, shift: true } }
+    let main = ui.Scene.open<Msg>(512, 1240.0, 820.0)
+    defer main.close()
+    review_frames(mut s, mut main, MAIN)
+    input(mut main, mut s, MAIN, review.clone())
+    review_frames(mut s, mut main, MAIN)
+    assert s.review_panel == .Some(ids[0].clone()) && drawn_key(main, "review-panel")
+
+    let id = open_review(mut s, ids[1])
+    let w = ui.Scene.open<Msg>(512, 1040.0, 780.0)
+    defer w.close()
+    review_frames(mut s, mut w, id)
+    input(mut w, mut s, id, review.clone())
+    review_frames(mut s, mut w, id)
+    assert drawn_key(w, "review-panel") && w.focused() != ui.NO_KEY
+    assert s.review_panel == .Some(ids[0].clone())
+    assert s.seats[1].stage.review_panel == .Some(ids[1].clone())
+
+    input(mut w, mut s, id, .Key { key: .Escape, mods: ui.Mods {} })
+    review_frames(mut s, mut w, id)
+    review_frames(mut s, mut main, MAIN)
+    assert !drawn_key(w, "review-panel") && drawn_key(main, "review-panel")
+    let left = w.focused()
+    assert left == ui.NO_KEY || left == mrow.detail.review_button_id().child("over").child("button")
+    assert s.review_panel == .Some(ids[0].clone())
+
+    input(mut w, mut s, id, review.clone())
+    review_frames(mut s, mut w, id)
+    assert drawn_key(w, "review-panel")
+    input(mut w, mut s, id, .Down { x: 400.0, y: 20.0 })
+    input(mut w, mut s, id, .Up { x: 400.0, y: 20.0 })
+    review_frames(mut s, mut w, id)
+    assert !drawn_key(w, "review-panel") && s.review_panel == .Some(ids[0].clone())
+
+    input(mut w, mut s, id, review.clone())
+    review_frames(mut s, mut w, id)
+    input(mut main, mut s, MAIN, .Key { key: .Escape, mods: ui.Mods {} })
+    review_frames(mut s, mut main, MAIN)
+    review_frames(mut s, mut w, id)
+    assert s.review_panel.is_none() && !drawn_key(main, "review-panel")
+    assert drawn_key(w, "review-panel")
+
+    s.store.stage_sends()
+    if !s.store.diffs.contains(ids[1]) { s.store.diffs.insert(ids[1].clone(), .Loaded([])) }
+    s.store.diff_refs.insert(ids[1].clone(), data.DiffRefs { base_sha: "0".repeat(40), start_sha: "0".repeat(40), head_sha: "a".repeat(40) })
+    assert mrow.windows.swap(mut s, id)
+    s.submit_review(ids[1], .Approve)
+    assert mrow.windows.swap(mut s, id)
+    review_frames(mut s, mut w, id)
+    assert s.store.busy.is_some() && drawn_key(w, "review-panel")
+    assert s.store.answer_send(.Ok(()), .Nothing, s.wall).is_some()
+    review_frames(mut s, mut w, id)
+    assert !drawn_key(w, "review-panel")
+}
+
+test "a windows panel goes when its request can no longer be reviewed" {
+    let s = running()?
+    let ids = queue_ids(s)
+    let id = open_review(mut s, ids[1])
+    let review = ui.Input.Key { key: .Char('r'), mods: ui.Mods { cmd: true, shift: true } }
+    let main = ui.Scene.open<Msg>(512, 1240.0, 820.0)
+    defer main.close()
+    let w = ui.Scene.open<Msg>(512, 1040.0, 780.0)
+    defer w.close()
+    review_frames(mut s, mut main, MAIN)
+    input(mut main, mut s, MAIN, review.clone())
+    review_frames(mut s, mut w, id)
+    input(mut w, mut s, id, move review)
+    review_frames(mut s, mut w, id)
+    assert drawn_key(w, "review-panel") && s.review_panel.is_some()
+    for account in mut s.store.accounts {
+        for item in mut account.open { if item.id == ids[1] { item.state = "merged" } }
+    }
+    review_frames(mut s, mut w, id)
+    assert s.seats[1].stage.review_panel.is_none()
+    assert !drawn_key(w, "review-panel")
+    s.confirm_delete = .Some((ids[1].clone(), "t1", 7))
+    review_frames(mut s, mut w, id)
+    input(mut w, mut s, id, .Key { key: .Escape, mods: ui.Mods {} })
+    assert s.confirm_delete.is_none() && s.review_panel == .Some(ids[0].clone())
+}
+
+test "the viewer and its copy are the windows own" {
+    let s = running()?
+    let id = open_review(mut s, queue_ids(s)[1])
+    update(mut s, .Changed(id, ui.WindowInfo { focused: true }), mut ui.Cmds.new<Msg>())
+    let w = ui.Scene.open<Msg>(512, 1040.0, 780.0)
+    defer w.close()
+    let main = ui.Scene.open<Msg>(512, 1240.0, 820.0)
+    defer main.close()
+    review_frames(mut s, mut w, id)
+    assert mrow.windows.swap(mut s, id)
+    let shots = mrow.lightbox.thread(s)
+    let .Some(i) = shots.find_index({ e => e.shot is .Diagram(_) }) else { assert false; return }
+    mrow.lightbox.open(mut s, shots[i].clone(), true, ui.Id.none(), mut Fx { window: id })
+    assert s.lightbox.shown.is_some()
+    assert mrow.windows.swap(mut s, id)
+    review_frames(mut s, mut w, id)
+    review_frames(mut s, mut main, MAIN)
+    assert s.seats[1].stage.lightbox.shown.is_some()
+    assert drawn_key(w, "lightbox-copy")
+    assert drawn_key(w, "lightbox")
+    assert s.lightbox.shown.is_none() && !drawn_key(main, "lightbox")
+    let fx = Fx { window: id }
+    assert mrow.windows.swap(mut s, id)
+    mrow.lightbox.copy(mut s, mut fx)
+    assert mrow.windows.swap(mut s, id)
+    let _ = poll(mut s, s.now + 1)
+    let own = s.seats[1].stage.toasts.stack
+    assert own.items.len() == 1 && own.items[0].text == "Copied diagram source" && s.toasts.stack.items.is_empty()
+    review_frames(mut s, mut w, id)
+    assert drawn_key(w, "lightbox")
+}
+
+test "the new sheets open where they belong" {
+    let s = reviews()?
+    s.store.prefs.experimental_insights = true
+    s.store.prefs.experimental_snooze_date = true
+    let ids = queue_ids(s)
+    let id = open_review(mut s, ids[1])
+    let .Some(insights) = mrow.actions.named("insights") else { assert false; return }
+    update(mut s, .Actions(id, .Run(insights)), mut ui.Cmds.new<Msg>())
+    assert handed_over(mut s) == 1
+    assert s.insights.is_some() && s.seats[1].stage.insights.is_none()
+    let w = ui.Scene.open<Msg>(512, 1040.0, 780.0)
+    defer w.close()
+    review_frames(mut s, mut w, id)
+    input(mut w, mut s, id, .Key { key: .Char('2'), mods: ui.Mods { cmd: true, opt: true } })
+    assert s.tab(ids[1]) == .Changes
+    s.insights = .None
+    let .Some(pick) = mrow.actions.named("snooze-date") else { assert false; return }
+    update(mut s, .Actions(id, .Run(pick)), mut ui.Cmds.new<Msg>())
+    assert s.seats[1].stage.snooze_date.open.is_some() && s.snooze_date.open.is_none()
+    assert s.store.is_selected(ids[0]) && s.windows.for_main.is_empty()
+    review_frames(mut s, mut w, id)
+    input(mut w, mut s, id, .Key { key: .Enter, mods: ui.Mods {} })
+    assert s.store.hold_of(ids[1]).is_some() && s.store.hold_of(ids[0]).is_none()
+    assert s.store.is_selected(ids[0]) && s.seats[1].stage.snooze_date.open.is_none()
+}
+
+test "a review windows own menus are drawn in it" {
+    let s = reviews()?
+    let ids = queue_ids(s)
+    let id = open_review(mut s, ids[1])
+    let w = ui.Scene.open<Msg>(512, 1040.0, 780.0)
+    defer w.close()
+    review_frames(mut s, mut w, id)
+    play(mut w, mut s, id, .Pointer("down", mrow.manage.MORE_BUTTON.clone(), 0.0, 0.0, 0.0, 0.0))?
+    play(mut w, mut s, id, .Pointer("up", mrow.manage.MORE_BUTTON.clone(), 0.0, 0.0, 0.0, 0.0))?
+    review_frames(mut s, mut w, id)
+    assert s.popup.is_none() && s.seats[1].stage.popup.is_some()
+    assert page_says(w, s, "Snooze Until It Changes")
+    input(mut w, mut s, id, .Key { key: .Escape, mods: ui.Mods {} })
+    assert s.seats[1].stage.popup.is_none() && s.store.said.is_empty()
+}
+
+test "find in a review window finds in that windows review" {
+    let s = reviews()?
+    s.store.prefs.experimental_find = true
+    let ids = queue_ids(s)
+    s.detail_tabs.insert(ids[0].clone(), .Changes)
+    s.store.select(.Some(ids[1].clone()), s.wall)
+    let id = open_review(mut s, ids[0])
+    let find = ui.Input.Key { key: .Char('f'), mods: ui.Mods { cmd: true } }
+    let w = ui.Scene.open<Msg>(512, 1040.0, 780.0)
+    defer w.close()
+    let main = ui.Scene.open<Msg>(512, 1240.0, 820.0)
+    defer main.close()
+    review_frames(mut s, mut main, MAIN)
+    review_frames(mut s, mut w, id)
+    input(mut w, mut s, id, find.clone())
+    review_frames(mut s, mut w, id)
+    assert drawn_key(w, "find-bar") && s.find.is_none() && !s.windows.raise_main
+    input(mut w, mut s, id, .Commit { text: "cursor" })
+    assert s.seats[1].stage.find is .Some(f) && f.query == "cursor"
+
+    input(mut main, mut s, MAIN, find.clone())
+    review_frames(mut s, mut main, MAIN)
+    assert drawn_key(main, "find-bar") && s.find is .Some(f) && f.query.is_empty()
+    input(mut w, mut s, id, .Key { key: .Escape, mods: ui.Mods {} })
+    review_frames(mut s, mut w, id)
+    assert !drawn_key(w, "find-bar") && s.seats[1].stage.find.is_none() && s.find.is_some()
+
+    s.store.prefs.experimental_find = false
+    s.find = .None
+    review_frames(mut s, mut w, id)
+    input(mut w, mut s, id, move find)
+    assert s.seats[1].stage.find.is_none() && s.windows.raise_main
+    assert s.windows.for_main[0] == (.Some(.Find), .None)
+}
+
+priv fn waiting_window() -> (App, u64, str) fails { data.Failed } {
+    let s = running()?
+    let request = queue_ids(s)[1].clone()
+    let id = open_review(mut s, request)
+    s.store.offline = false
+    assert !s.store.is_selected(request)
+    (move s, id, request)
+}
+
+test "a jump in a review window lands once its threads are there" {
+    let (s, id, request) = waiting_window()?
+    let main = s.store.selected_id.clone()
+    let _ = s.store.discussions.remove(request)
+    assert mrow.windows.swap(mut s, id)
+    mrow.detail.destination.thread(mut s, mut Fx { window: id }, .None)
+    assert mrow.windows.swap(mut s, id)
+    let _ = poll(mut s, s.now + 1)
+    assert s.seats[1].stage.destination.is_some() && s.tab(request) == .Conversation
+
+    s.store.discussions.insert(request.clone(), .Loaded([]))
+    assert poll(mut s, s.now + 1)
+    assert s.seats[1].stage.destination.is_none()
+    assert s.store.selected_id == main && s.detail_destination.is_none()
+}
+
+test "a jump asked of a review window goes there and not in the main one" {
+    let (s, _, request) = waiting_window()?
+    let main = s.store.selected_id.clone() ?? ""
+    s.seats[1].stage.jump = .Some(.Tab(.Changes))
+    let _ = poll(mut s, s.now + 1)
+    assert s.seats[1].stage.jump.is_none()
+    assert s.tab(request) == .Changes && s.tab(main) == .Overview
+}
+
+test "a review window's overview loads its pipeline's jobs" {
+    let (s, _, request) = waiting_window()?
+    for account in mut s.store.accounts {
+        for item in mut account.open { if item.id == request { item.pipeline = .Some(.Running) } }
+    }
+    let _ = s.store.ci_jobs.remove(request)
+    s.detail_tabs.insert(request.clone(), .Changes)
+    let _ = poll(mut s, s.now + 1)
+    assert !s.store.ci_jobs.contains(request)
+    s.detail_tabs.insert(request.clone(), .Overview)
+    let _ = poll(mut s, s.now + 1)
+    assert s.store.ci_jobs.contains(request)
+}
+
+test "a step in the stack from a review window opens a window for that part" {
+    let s = App {}
+    let _ = mrow.scenes.prepare(mut s, "mine-stack")?
+    s.store.prefs.experimental_windows = true
+    let here = s.store.selected_id.clone() ?? ""
+    let id = open_review(mut s, here)
+    let w = ui.Scene.open<Msg>(512, 1040.0, 780.0)
+    defer w.close()
+    review_frames(mut s, mut w, id)
+    let up = mrow.windows.swap(mut s, id)
+    let above = mrow.stack.adjacent(s, true).is_some()
+    let _ = mrow.windows.swap(mut s, id)
+    assert up
+    let cmd = if above { "next-in-stack" } else { "previous-in-stack" }
+    let .Some(i) = mrow.actions.named(cmd) else { assert false; return }
+    update(mut s, .Actions(id, .Run(i)), mut ui.Cmds.new<Msg>())
+    assert s.seats.len() == 3 && s.seats[2].key != s.seats[1].key
+    assert s.store.is_selected(here) && !s.windows.raise_main
+    assert s.seats[1].stage.selected == .Some(here.clone())
+    let .Some(own) = mrow.actions.named("open-window") else { assert false; return }
+    update(mut s, .Actions(id, .Run(own)), mut ui.Cmds.new<Msg>())
+    assert s.seats.len() == 3 && s.pending.any({ e => e is .Activate(a) && a == id })
+}
+
+priv fn stood(mut s: App, window: u64, w: f32, stands: ui.Stands) {
+    update(mut s, .Changed(window, ui.WindowInfo { w, h: 780.0, scale: 2.0, focused: true, stands: .Some(stands) }), mut ui.Cmds.new<Msg>())
+}
+
+test "a review window never moves the frame the main window reopens at" {
+    let s = running()?
+    let id = open_review(mut s, queue_ids(s)[1])
+    stood(mut s, id, 900.0, ui.Stands {})
+    mrow.placement.save(mut s)
+    assert s.store.prefs.window_frame is .None
+    stood(mut s, MAIN, 1040.0, ui.Stands {})
+    stood(mut s, id, 900.0, ui.Stands {})
+    mrow.placement.save(mut s)
+    assert s.store.prefs.window_frame.get()?.size == data.window_frame.Size { w: 2080, h: 1560 }
+}
+
+test "a scene in a window leaves the saved frame alone" {
+    let frame = data.window_frame.WindowFrame {
+        position: data.window_frame.Point { x: 120, y: 80 }, size: data.window_frame.Size { w: 2480, h: 1640 }, scale: 2.0, maximized: true
+    }
+    let own = App.new(data.Prefs { window_frame: .Some(frame) }, time.TimeZone.utc(), "", false)
+    own.seats[0].size = ui.app.Size.new(900.0, 600.0)
+    mrow.placement.reopen(mut own)
+    assert own.seats[0].size == ui.app.Size.new(1240.0, 820.0) && own.seats[0].maximized
+
+    let scene = App.new(data.Prefs { window_frame: .Some(frame) }, time.TimeZone.utc(), "", true)
+    scene.seats[0].size = ui.app.Size.new(900.0, 600.0)
+    mrow.placement.reopen(mut scene)
+    assert scene.seats[0].size == ui.app.Size.new(900.0, 600.0) && !scene.seats[0].maximized
+    stood(mut scene, MAIN, 700.0, ui.Stands {})
+    mrow.placement.save(mut scene)
+    assert scene.store.prefs.window_frame == .Some(frame)
+}
+
+test "the window's size is kept once it settles or goes out of sight" {
+    let s = running()?
+    s.now = 1_000_000_000
+    stood(mut s, MAIN, 1000.0, ui.Stands {})
+    s.deadline = .None
+    mrow.placement.settle(mut s)
+    assert s.store.prefs.window_frame is .None && s.deadline == .Some(1_500_000_000)
+    s.now = 1_500_000_000
+    mrow.placement.settle(mut s)
+    assert s.store.prefs.window_frame.get()?.size.w == 2000
+    update(mut s, .Changed(MAIN, ui.WindowInfo { w: 1100.0, h: 780.0, scale: 2.0, hidden: true, stands: .Some(ui.Stands {}) }), mut ui.Cmds.new<Msg>())
+    assert s.store.prefs.window_frame.get()?.size.w == 2200
+}
+
+test "a window that fills its screen or half of it keeps the size it had" {
+    let s = running()?
+    stood(mut s, MAIN, 1000.0, ui.Stands {})
+    stood(mut s, MAIN, 2560.0, ui.Stands { maximized: true })
+    mrow.placement.save(mut s)
+    let filled = s.store.prefs.window_frame.get()?
+    assert filled.maximized && filled.size.w == 2000
+    stood(mut s, MAIN, 1280.0, ui.Stands { snapped: true })
+    mrow.placement.save(mut s)
+    let snapped = s.store.prefs.window_frame.get()?
+    assert !snapped.maximized && snapped.size.w == 2000
+    // Where the system doesn't say how it stands, its size may be the screen's.
+    update(mut s, .Changed(MAIN, ui.WindowInfo { w: 2560.0, h: 1400.0, scale: 2.0 }), mut ui.Cmds.new<Msg>())
+    mrow.placement.save(mut s)
+    assert s.store.prefs.window_frame == .Some(snapped)
+}

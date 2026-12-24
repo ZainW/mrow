@@ -1,0 +1,333 @@
+namespace ask
+
+@derive(Eq, Hash)
+pub struct Key { pub chat: str, pub generation: u64 = 0, pub catalog: Option<AgentKind> = .None }
+
+pub enum Input { Attach(Open), Start(ask.agents.Launch), Send(Command), RevokeEdits }
+pub struct Request { pub key: Key, pub input: Input }
+pub struct Message { pub key: Key, pub event: Event }
+
+pub struct Requests {
+    queue: std.sync.Channel<Request>
+    wake: std.sync.Mutex<Option<std.sys.Waker>>
+}
+
+pub fn Requests.new() -> Requests {
+    Requests { queue: std.sync.Channel.unbounded<Request>(), wake: std.sync.Mutex.new<Option<std.sys.Waker>>(.None) }
+}
+
+priv fn Requests.signal(q: Requests) {
+    let waker: Option<std.sys.Waker> = q.wake.with { mut slot => if slot is .Some(w) { .Some(w.share()) } else { .None } }
+    if (move waker) is .Some(w) {
+        w.wake()
+        w.release()
+    }
+}
+
+pub fn Requests.send(q: Requests, move r: Request) -> bool {
+    if q.queue.try_send(move r).is_err() { return false }
+    q.signal()
+    true
+}
+
+pub fn Requests.close(q: Requests) {
+    q.queue.close()
+    q.signal()
+}
+
+priv fn Requests.hear(q: Requests, move waker: Option<std.sys.Waker>) {
+    let last = q.wake.with { mut slot => std.mem.replace(mut slot, move waker) }
+    if (move last) is .Some(w) { w.release() }
+}
+
+pub fn Requests.release(move q: Requests) {
+    let Requests { queue, wake } = move q
+    queue.release()
+    let left = std.sync.Mutex.into_inner(move wake)
+    if (move left) is .Some(w) { w.release() }
+}
+
+pub shareable service Wake {
+    fn notify();
+}
+
+pub shareable service Runner {
+    fn serve(input: Requests, output: std.sync.Channel<Message>);
+}
+
+pub layer Live: Runner needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Poll, Wake, std.os.Libc, std.sys.ProcSys, Exits } {
+    fn serve(input: Requests, output: std.sync.Channel<Message>) {
+        serve_live(input, output) catch {
+            std.sys.IoError { kind, .. } => {
+                while (try input.queue.recv()) is .Ok(req) {
+                    emit(req.key, .Failed(kind.message()), output)
+                    emit(req.key, .Exited, output)
+                }
+            }
+        }
+    }
+}
+
+priv struct Running {
+    generation: u64
+    home: str
+    client: Client
+    child: Pipes
+    send: std.bytes.Bytes = std.bytes.Bytes.new()
+    awaiting_write: bool = false
+    lines: std.bytes.Bytes = std.bytes.Bytes.new()
+    scanned: u64 = 0
+    errors: std.bytes.Bytes = std.bytes.Bytes.new()
+    deadline: u64 = 0
+    exited: bool = false
+}
+
+priv struct Runtime {
+    generation: u64 = 0
+    clients: Map<AgentKind, Registry> = Map.new<AgentKind, Registry>()
+    log: Option<std.os.Fd> = .None
+}
+
+priv fn trace(path: Option<str>) -> Option<std.os.Fd> needs { std.sys.Fs } {
+    let .Some(file) = path else { return .None }
+    (try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(file), .Truncate, 0o666)).ok()
+}
+
+priv fn Runtime.record(rt: Runtime, agent: AgentKind, direction: str, line: [u8]) needs { std.sys.Fs } {
+    let .Some(fd) = rt.log else { return }
+    let bytes = std.bytes.Bytes.new()
+    if agent == .Pi { bytes.push_str("pi") }
+    bytes.push_str(direction)
+    bytes.push_bytes(line)
+    bytes.push_byte('\n')
+    std.sys.Fs.write_all(fd, bytes.view_of()) catch { std.sys.IoError { .. } => return }
+}
+
+priv fn emit(key: Key, move event: Event, output: std.sync.Channel<Message>) needs { Wake } {
+    let _ = output.send(.{ key: key.clone(), event })
+    Wake.notify()
+}
+
+priv fn Running.accept(mut r: Running, key: Key, move out: Output, rt: Runtime, output: std.sync.Channel<Message>) needs { std.sys.Fs, Wake } {
+    let Output { lines, events, checks } = move out
+    if !lines.is_empty() && r.client.find(key) is .Some(i) {
+        let p = r.client.sessions[i].protocol
+        if p.stage is .Starting | .Answering || p.configuring() { r.awaiting_write = true }
+    }
+    for line in lines {
+        rt.record(r.client.agent, ">> ", line)
+        r.send.push_str(line)
+        r.send.push_byte('\n')
+    }
+    for event in move events { emit(key, move event, output) }
+    for c in checks {
+        if c.detached is .Some((reach, folder)) {
+            let allowed = c.allowed(reach, c.confined(folder, r.home))
+            if !allowed { emit(key, .PermissionDenied(r.client.agent), output) }
+            let reply = Output {}
+            ask.acp.respond(c, allowed, mut reply)
+            r.accept(key, move reply, rt, output)
+            continue
+        }
+        let .Some(i) = r.client.find(key) else { continue }
+        let confined = c.confined(r.client.sessions[i].protocol.start.folder, r.home)
+        let reply = r.client.sessions[i].protocol.permission(c, confined)
+        if !reply.events.is_empty() { emit(key, .PermissionDenied(r.client.agent), output) }
+        r.accept(key, move reply, rt, output)
+    }
+}
+
+priv fn start(move key: Key, move launch: ask.agents.Launch, mut rt: Runtime, mut poll: std.sys.Poller, mut live: Vec<Running>, output: std.sync.Channel<Message>) needs { std.sys.Poll, std.sys.Fs, std.sys.Clock, Wake, std.os.Libc, std.sys.ProcSys, Exits } {
+    let ask.agents.Launch { start, command, home, log, .. } = move launch
+    let result = try open_pipes(command, mut poll)
+    match move result {
+        .Err(e) => {
+            emit(key, .Failed("Couldn’t start ${start.agent.process()} at ${command.program}: ${e.kind.message()}"), output)
+            emit(key, .Exited, output)
+        }
+        .Ok(child) => {
+            if rt.generation == 0 {
+                let previous = std.mem.replace(mut rt.log, trace(log))
+                if (move previous) is .Some(fd) { std.sys.close_quiet(move fd) }
+            }
+            rt.generation += 1
+            let generation = rt.generation
+            let registry = rt.clients.remove(start.agent) ?? Registry {}
+            let r = Running { generation, home, client: .{ agent: start.agent, generation, registry }, child: move child, deadline: std.sys.Clock.now() + 60_000_000_000 }
+            let hello = r.client.add(key.clone(), move start)
+            r.accept(key, move hello, rt, output)
+            live.push(move r)
+        }
+    }
+}
+
+priv fn attach(key: Key, open: Open, rt: Runtime, mut live: Vec<Running>, output: std.sync.Channel<Message>) -> bool needs { std.sys.Fs, Wake } {
+    for r in mut live {
+        if r.client.find(key).is_some() { return true }
+        if open.agent.shared() && r.client.agent == open.agent {
+            let hello = r.client.add(key.clone(), open.clone())
+            r.accept(key, move hello, rt, output)
+            return true
+        }
+    }
+    false
+}
+
+priv fn handle(move request: Request, mut rt: Runtime, mut poll: std.sys.Poller, mut live: Vec<Running>, output: std.sync.Channel<Message>) needs { std.sys.Poll, std.sys.Fs, std.sys.Clock, Wake, std.os.Libc, std.sys.ProcSys, Exits } {
+    let Request { key, input } = move request
+    match move input {
+        .RevokeEdits => {
+            for agent in rt.clients.keys() {
+                let _ = rt.clients.modify(agent) { mut registry => registry.scopes.clear() }
+            }
+            for r in mut live { r.client.revoke_edits() }
+        }
+        .Attach(o) => if !attach(key, o, rt, mut live, output) { emit(key, .NeedProcess(o), output) }
+        .Start(launch) => {
+            if attach(key, launch.start, rt, mut live, output) { return }
+            for i in 0..live.len() {
+                if launch.start.resume && !launch.start.agent.shared() && live[i].client.agent == launch.start.agent &&
+                    live[i].client.sessions[0].protocol.start.session == launch.start.session {
+                    live[i].client.stopping = true
+                }
+            }
+            start(move key, move launch, mut rt, mut poll, mut live, output)
+        }
+        .Send(cmd) => {
+            for i in 0..live.len() {
+                let .Some(j) = live[i].client.find(key) else { continue }
+                let response = live[i].client.command(j, cmd)
+                live[i].accept(key, move response, rt, output)
+                if cmd is .Set(_, _) {
+                    live[i].deadline = std.sys.Clock.now() + 60_000_000_000
+                }
+                return
+            }
+            if cmd is .Set(_, _) { emit(key, .SettingFailed("The agent isn’t running. Start a new chat to change the setting."), output) }
+            if cmd is .Prompt(_) { emit(key, .Exited, output) }
+        }
+    }
+}
+
+priv fn Running.receive(mut r: Running, bytes: [u8], rt: Runtime, output: std.sync.Channel<Message>) needs { std.sys.Fs, Wake } {
+    let line = std.text.from_utf8_lossy(bytes)
+    if r.client.agent == .Pi {
+        let end = line.len()
+        while end > 0 && line.byte(end - 1) == '\r' { end -= 1 }
+        if end < line.len() { line = line[..end].clone() }
+        if line.is_empty() { return }
+    }
+    rt.record(r.client.agent, "<< ", line)
+    let replies = if r.client.agent == .Claude { r.client.line(bytes) } else { r.client.line(line) }
+    for d in move replies {
+        let Delivery { key, output: response } = move d
+        r.accept(key, move response, rt, output)
+    }
+}
+
+priv fn Running.flush_input(mut r: Running, mut poll: std.sys.Poller) -> bool needs { std.sys.Poll, std.os.Libc } {
+    flush(mut r.child, mut r.send, mut poll)
+    if r.awaiting_write && r.child.input < 0 { return false }
+    if r.send.len() == 0 { r.awaiting_write = false }
+    true
+}
+
+priv fn Running.tick(mut r: Running, rt: Runtime, mut poll: std.sys.Poller, output: std.sync.Channel<Message>) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, Wake, std.os.Libc, std.sys.ProcSys } {
+    if !r.client.stopping && r.client.agent == .Claude && std.sys.Clock.now() >= r.deadline {
+        if r.client.sessions[0].protocol.stage == .Starting {
+            emit(r.client.sessions[0].key, .Failed("Claude Code didn’t answer."), output)
+            let _ = r.client.command(0, .Stop)
+            return false
+        }
+        if r.client.sessions[0].protocol.configuring() {
+            r.client.sessions[0].protocol.claude.waiting.clear()
+            emit(r.client.sessions[0].key, .SettingFailed("Claude Code didn’t confirm the setting within a minute."), output)
+        }
+    }
+    let sent = r.flush_input(mut poll)
+    if r.client.stopping { return false }
+    if read_pipe(r.child.err, mut r.errors) == .Some(0) { close_pipe(mut r.child.err) }
+    if r.errors.len() > 2000 {
+        let cut = r.errors.len() - 2000
+        while cut < r.errors.len() && r.errors.view_of()[cut] & 0xc0 == 0x80 { cut += 1 }
+        r.errors.consume(cut)
+    }
+    // Ask before reading: what it writes between the two and then exits would be lost the other way round.
+    r.exited = child_exited(r.child)
+    let read = read_pipe(r.child.out, mut r.lines)
+    if read.is_none() && !r.exited { return sent }
+    let n = read ?? 0
+    let from: u64 = 0
+    for i in r.scanned..r.lines.len() {
+        if r.lines.view_of()[i] == '\n' {
+            if i > from { r.receive(r.lines.view_range(from, i), rt, output) }
+            from = i + 1
+        }
+    }
+    if from > 0 { r.lines.consume(from) }
+    r.scanned = r.lines.len()
+    if n == 0 && r.scanned > 0 {
+        r.receive(r.lines.view_of(), rt, output)
+    }
+    let flushed = r.flush_input(mut poll)
+    n > 0 && !r.client.stopping && flushed
+}
+
+priv fn finish(move r: Running, output: std.sync.Channel<Message>) needs { Wake, std.os.Libc, std.sys.ProcSys } {
+    let Running { child, client, generation, errors, .. } = move r
+    abort_child(move child)
+    let replies = client.exit(generation, std.bytes.Bytes.into_str_lossy(move errors))
+    for reply in move replies {
+        let Delivery { key, output: result } = move reply
+        for event in move result.events { emit(key, move event, output) }
+    }
+}
+
+priv fn serve_live(input: Requests, output: std.sync.Channel<Message>) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Poll, Wake, std.os.Libc, std.sys.ProcSys, Exits } fails { std.sys.IoError } {
+    let guard = std.sys.ignore_sigpipe_scoped() catch { std.os.Errno { code } => fail std.sys.io_of(code, "SIGPIPE") }
+    defer guard.restore()
+    let poll = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    let waker = poll.waker(std.sys.WAKE_TOKEN)?
+    input.hear(.Some(waker.share()))
+    let rt = Runtime {}
+    pump(input.queue, output, mut rt, mut poll)
+    input.hear(.None)
+    waker.release()
+    let Runtime { log, .. } = move rt
+    if (move log) is .Some(fd) { std.sys.close_quiet(move fd) }
+}
+
+priv fn pump(input: std.sync.Channel<Request>, output: std.sync.Channel<Message>, mut rt: Runtime, mut poll: std.sys.Poller) needs { std.sys.Poll, std.sys.Fs, std.sys.Clock, Wake, std.os.Libc, std.sys.ProcSys, Exits } {
+    let live: Vec<Running> = []
+    let seen: Vec<std.sys.PollEvent> = []
+    while !input.is_closed() {
+        // Nothing new while a shared process drains: its ids and permission scopes have to be back before the next start.
+        if !live.any({ r => r.exited && r.client.agent.shared() }) && input.try_recv() is .Ok(request) {
+            handle(request, mut rt, mut poll, mut live, output)
+        } else {
+            let until: Option<u64> = .None
+            for r in live {
+                if r.client.agent != .Claude { continue }
+                let protocol = r.client.sessions[0].protocol
+                if protocol.stage == .Starting || protocol.configuring() {
+                    until = .Some(std.num.min(until ?? r.deadline, r.deadline))
+                }
+            }
+            let timeout: Option<u64> = if until is .Some(t) { .Some(t.saturating_sub(std.sys.Clock.now())) } else { .None }
+            if (try std.sys.Poll.wait(mut poll, mut seen, timeout)) is .Err(_) { break }
+        }
+        let i: u64 = 0
+        while i < live.len() {
+            if live[i].tick(rt, mut poll, output) { i += 1 }
+            else if (try live.swap_remove(i)) is .Ok(r) {
+                if r.client.agent.shared() { rt.clients.insert(r.client.agent, std.mem.replace(mut r.client.registry, Registry {})) }
+                finish(move r, output)
+            }
+        }
+    }
+    for r in move live {
+        for s in mut r.client.sessions { let _ = s.protocol.command(.Stop) }
+        finish(move r, output)
+    }
+}

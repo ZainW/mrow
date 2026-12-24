@@ -1,0 +1,158 @@
+namespace data
+
+priv fn worst(n: u64) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for p in ["[", "![", "]", "[a](", "[a][", "[a]: b\n", "![a](b)", "![a](b){width=1}", "){", "*a_", "*", "_a ", "**a", "~~a", "> ", "- ", "- a\n", "1. ", "    ", "\t", "`", "`a``b", "```\n", "~~~\n",
+        "<", "<a ", "<!--", "<!---->", "<details>", "</details>", "<details></details>", "<details><summary>a</summary></details>", "<summary>", "<img ", "<img src=\"a\">", "<img src=\"a\" width=\"1\">", "<br>", " <br>", "<b>", "<li>", "<a href=\"", "<a href=\"b\">c</a>",
+        "&", "&amp;", "&#", "|a", "|-", "\\", "#", "# a\n", ":a", ":a:", "@a", "@", "!1", "#1 [a](b) ", "#1 `a` ", ":a: `b` ", ":a: [b](c) ", "http://a.b #1 ", "http://", "://", "http://a.b ", "www.", "a@b.", "$$$$", "$$a", "\n", "\r\n", "a\n=\n", "a", "a ", " ", "é", "😺", "\u{200d}", "\u{301}",
+        "{", "{\"a\":", "\"", "/", "../", "-", "+", "@@ -1 +1 @@\n", "+a\n", "-a\n", "-a\n+b\n", " a\n", "\x1b[", "\x1b[1m", "\x1b[38;2;1;2;3m", "\x1b]8;;", "\x1b", "\x08", ";", "(", ")", "'", "/*", "//", "\"\"\"", "r#", "$${"] {
+        out.push((std.json.encode(p), p.repeat(n / p.len())))
+    }
+    for (a, b) in [("[", "]"), ("[", "](a)"), ("(", ")"), ("*", "*"), ("`a", "`"), ("<b>", "</b>"), ("<b ", ">"), ("<!--", "-->"), ("<details>", "</details>"), ("<details ", ">"), ("<summary>", "</summary>"), ("<a ", "</a>"), ("<a >", "</a>"),
+        ("<a href=\"b\">", "</a>"), ("<a href=\"b\"><i>", "</a>"), ("<img ", ">"), ("<img src=", "\">"), ("src=", "\">"), ("){a", "}"), ("{\"a\":", "}"), ("\x1b]", "\x07"), ("/*", "*/")] {
+        let m = n / (a.len() + b.len())
+        out.push(("${std.json.encode(a)} closed by as many ${std.json.encode(b)}", "${a.repeat(m)}x${b.repeat(m)}"))
+        out.push(("${std.json.encode(a)} closed by one ${std.json.encode(b)}", "${a.repeat(n / a.len())}x$b"))
+    }
+    let runs = ""
+    let k: u64 = 1
+    while runs.len() + k < n { runs.push("`".repeat(k)); runs.push("a"); k += 1 }
+    out.push(("runs of `", runs))
+    out.push(("a long table", "|a|b|\n|-|-|\n${"|c|d|\n".repeat(n / 6)}"))
+    out.push(("a wide table", "${"|a".repeat(1_000)}\n${"|-".repeat(1_000)}\n${"|\n".repeat(n / 2)}"))
+    out.push(("one long address, used many times", "[a]: ${"b".repeat(n / 2)}\n\n${"[a] ".repeat(n / 8)}"))
+    out.push(("a long line of blanks, then <br> over and over", "${" ".repeat(n / 2)}${"<br>".repeat(n / 8)}"))
+    out.push(("a table of <br>", "|a|\n|-|\n|${"<br>".repeat(n / 4)}|"))
+    out
+}
+
+priv const READERS: [str; 15] = ["references", "parse_markdown", "parse", "clean", "markdown_for_images", "strip_sizes", "marks", "not_prose", "DiffLine.parse", "word_marks", "ansi.read", "strip_ansi", "JSON", "Prefs", "limits"]
+
+priv fn decorated(blocks: [data.markup.Block]) -> u64 {
+    let n: u64 = 0
+    for block in blocks {
+        n += 1
+        match block {
+            .Para(line) | .Heading(_, line) => { n += line.references().len() }
+            .Quote(inside) => { n += decorated(inside) }
+            .List { items, .. } => { for item in items { n += decorated(item.blocks) } }
+            .Table(t) => { for row in t.rows { for cell in row { n += cell.references().len() } } }
+            _ => {}
+        }
+    }
+    n
+}
+
+priv fn read(which: u64, s: str) -> u64 {
+    match which {
+        0 => decorated(data.markup.parse_markdown(s))
+        1 => data.markup.parse_markdown(s).len()
+        2 => data.markup.parse(s).len()
+        3 => data.markup.clean(s).len()
+        4 => data.markup.markdown_for_images(s).len()
+        5 => data.markup.strip_sizes(s).0.len()
+        6 => data.markup.marks(s).len()
+        7 => data.spelling.not_prose(s).len()
+        8 => data.DiffLine.parse(s).len()
+        9 => data.styler.word_marks(data.DiffLine.parse(s)).len()
+        10 => data.ansi.read(s,std.u64.MAX).lines.len()
+        11 => data.strip_ansi(s).len()
+        12 => if (try std.json.Value.parse(s)).is_ok() { 1 } else { 2 }
+        13 => if (try data.Prefs.decode(s)).is_ok() { 1 } else { 2 }
+        _ => if data.limits.recognize(s).is_some() { 1 } else { 2 }
+    }
+}
+
+priv fn spent(counters: std.perf.HwCounters) -> u64 { counters.read().cycles ?? std.perf.now_ns() }
+
+priv fn least(counters: std.perf.HwCounters, which: u64, s: str, tries: u64) -> u64 needs { std.test.Asserts } {
+    let best = std.u64.MAX
+    for _ in 0..tries {
+        let began = spent(counters)
+        let made = read(which, s)
+        let took = spent(counters) - began
+        assert made < std.u64.MAX
+        best = std.num.min(best, took)
+    }
+    best
+}
+
+test "no text takes longer to read than in proportion to its length" {
+    let slow: Vec<str> = []
+    let whole = worst(128_000)
+    let quarter = worst(32_000)
+    let counters = std.perf.HwCounters.open()
+    for which in 0..READERS.len() {
+        for i in 0..whole.len() {
+            if least(counters, which, whole[i].1, 1) < 40_000_000 { continue }
+            let took = least(counters, which, whole[i].1, 3)
+            let grown = took / std.num.max(least(counters, which, quarter[i].1, 3), 1)
+            if took > 40_000_000 && grown >= 8 { slow.push("${READERS[which]} over ${whole[i].0}, $grown times what a quarter takes") }
+        }
+    }
+    counters.close()
+    assert "${slow.len()} slow, ${if slow.is_empty() { "" } else { slow[0].clone() }}" == "0 slow, "
+}
+
+priv fn addresses(blocks: [data.markup.Block]) -> u64 {
+    let n: u64 = 0
+    for block in blocks {
+        match block {
+            .Para(line) | .Heading(_, line) => { for link in line.links { n += link.url.len() } }
+            .Image { src, title, .. } => { n += src.len() + title.len() }
+            .Quote(inside) => { n += addresses(inside) }
+            .List { items, .. } => { for item in items { n += addresses(item.blocks) } }
+            .Table(t) => {
+                for cell in t.head { for link in cell.links { n += link.url.len() } }
+                for row in t.rows { for cell in row { for link in cell.links { n += link.url.len() } } }
+            }
+            _ => {}
+        }
+    }
+    n
+}
+
+test "an address written once isn't copied for any number of links and pictures" {
+    let long = "b".repeat(16_000)
+    for text in ["[a] ".repeat(4_000), "[a]\n\n".repeat(4_000), "|a|\n|-|\n${"|[a]|\n".repeat(4_000)}", "![x][a]\n\n".repeat(4_000), "![x][t]\n\n".repeat(4_000)] {
+        let source = "$text\n\n[a]: $long\n[t]: c \"$long\"\n"
+        let copied = addresses(data.markup.parse_markdown(source))
+        assert copied > 50_000 && copied <= source.len() + data.markup.SHARED
+    }
+    let deep = "> ".repeat(100)
+    for (uses, label) in [("[^a] ".repeat(4_000), "[^a]"), ("[x][^a] ".repeat(4_000), "[^a]"), ("- [a]\n".repeat(4_000), "[a]"), ("> [a\n> b]\n".repeat(4_000), "[a b]"),
+        ("$deep${"[a] ".repeat(4_000)}", "$deep[a]"), ("[a\\]: x] ".repeat(4_000), "[a\\]: x]"), ("[A] ".repeat(4_000), "[a]"), ("|a|\n|-|\n${"|[a\\|b]|\n".repeat(4_000)}", "[a|b]"),
+        ("# [a]\n".repeat(4_000), "[a]"), ("[a] ".repeat(4_000), "$$\nx\n$$\n[a]"), ("$$x*y$$ z* ${"[$*$] ".repeat(4_000)}", "[$*$]")] {
+        let source = "$uses\n\n$label: $long\n"
+        assert addresses(data.markup.parse_markdown(source)) <= source.len() + data.markup.SHARED
+    }
+    let deeper = "> ".repeat(400)
+    for (uses, definition) in [("- [b][a]\n".repeat(4_000), "> [a]:\n> <$long>"), ("[a] ".repeat(4_000), "[a]: $long\n[a]: $long"),
+        ("$$x*y$$ z* ${"[$*$] ".repeat(4_000)}", "[$$a$$]: $long"), ("[a][${"x".repeat(1_000)}] ".repeat(500), "[a]: $long"),
+        ("$deeper${"[a] ".repeat(4_000)}", "$deeper[a]: $long")] {
+        let source = "$uses\n\n$definition\n\n[c]\n\n[c]: https://a.example/c\n"
+        let blocks = data.markup.parse_markdown(source)
+        assert addresses(blocks) <= source.len() + std.num.max(source.len(), data.markup.SHARED)
+        assert blocks[blocks.len()-1] is .Para(c) && c.links.len() == 1 && c.links[0].url == "https://a.example/c"
+    }
+    let line = data.markup.parse_markdown("${"[a] ".repeat(400)}\n\n[a]: https://a.example/${"b".repeat(200)}")
+    assert addresses(line) == 400 * 218
+    let picture = "data:image/png;base64,${"b".repeat(150_000)}"
+    let images = "![][1]\n\n![image2][image2]\n\n[1]: <$picture>\n\n[image2]: <$picture> \"Two\""
+    assert addresses(data.markup.parse_markdown(images)) == 2 * picture.len() + 3
+}
+
+test "code is not counted as links and is never written into" {
+    let python = "${"print(a[0])\n".repeat(110)}if a[0]: test(\"${"x".repeat(1_000)}\")"
+    let docs = "https://docs.example/a.md"
+    let fence = "```python\n$python\n```"
+    for more in ["", "${"[a] ".repeat(4_000)}\n\n[a]: ${"b".repeat(16_000)}\n\n"] {
+        for written in [fence.clone(), "    ${python.replace("\n", "\n    ")}", "It costs $$5 to run.\n\n$fence", "$$$$\nx\n$$$$\n\n$fence"] {
+            let source = "The [docs][0] say how.\n\n[0]: $docs\n\n$more$written\n"
+            let blocks = data.markup.parse_markdown(source)
+            assert blocks[0] is .Para(line) && line.links.len() == 1 && line.links[0].url == docs
+            assert blocks[blocks.len()-1] is .Code { text, .. } && text == python
+            assert addresses(blocks) <= source.len() + data.markup.SHARED
+        }
+    }
+}

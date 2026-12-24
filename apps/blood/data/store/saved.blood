@@ -1,0 +1,138 @@
+namespace data
+
+pub fn Store.restore(mut store: Store, move disk: data.cache.Disk, move saved: Option<data.cache.SavedQueue>, now: Date) needs { std.sys.Fs } {
+    if store.offline { return }
+    store.saved.disk = .Some(disk)
+    let .Some(kept) = move saved else { return }
+    let data.cache.SavedQueue { selected, accounts, .. } = move kept
+    let data.cache.SavedAccounts { gitlab, github } = move accounts
+    restore_account(mut store, .Gitlab, gitlab)
+    restore_account(mut store, .Github, github)
+    if store.saved.restored.is_empty() || store.selected_id is .Some(_) { return }
+    let next: Option<str> = if selected is .Some(id) && store.find(id) is .Some(_) { .Some(id.clone()) } else { first_of(store, store.forge, now) }
+    let .Some(id) = next else { return }
+    let .Some(found) = store.item(id) else { return }
+    let item: MergeRequest = found.to_owned()
+    if !store.combined() && item.forge != store.forge { set_forge(mut store, item.forge) }
+    start_visit(mut store, item.id)
+    store.selected_id = .Some(item.id.clone())
+    load_review_stack(mut store, item)
+    let .Some(cache) = store.saved.disk else { return }
+    let detail = cache.read_detail(item.id, item.updated_at)
+    landed_cached(mut store, item.id, move detail)
+}
+
+priv fn restore_account(mut store: Store, forge: Forge, move saved: Option<data.cache.SavedAccount>) {
+    let .Some(a) = move saved else { return }
+    let data.cache.SavedAccount { host, me, open, done, mine, mine_error, refreshed_at } = move a
+    if !store.prefs.is_enabled(forge) || host.trim() != forge.tool().host(store.prefs.tools()) || store.account(forge) is .Some(_) { return }
+    name_host(mut open, host)
+    name_host(mut done, host)
+    name_host(mut mine, host)
+    store.set_account(Account { forge, setting: host, me: .Some(me), open, done, mine, mine_error, last_refreshed: .Some(refreshed_at) })
+    store.saved.restored.push(forge)
+}
+
+priv fn name_host(mut items: Vec<MergeRequest>, host: str) {
+    for m in mut items {
+        if m.host is .None { m.host = .Some(host.trim().clone()) }
+    }
+}
+
+pub fn Store.from_cache(store: Store) -> bool {
+    for forge in store.viewed_forges() {
+        if store.saved.restored.contains(forge) { return true }
+    }
+    false
+}
+
+pub fn Store.save_now(mut store: Store, now: Date) {
+    if store.offline { return }
+    let .Some(disk) = store.saved.disk.clone() else { return }
+    let accounts = data.cache.SavedAccounts {}
+    for a in store.accounts {
+        let .Some(me) = a.me.clone() else { continue }
+        let .Some(refreshed_at) = a.last_refreshed else { continue }
+        let (open, done, mine) = (a.open.clone(), a.done.clone(), a.mine.clone())
+        take_back_edits(store, mut open)
+        take_back_edits(store, mut done)
+        take_back_edits(store, mut mine)
+        accounts.set(a.forge, data.cache.SavedAccount {
+            host: a.setting.clone(),
+            me,
+            open,
+            done,
+            mine,
+            mine_error: a.mine_error.clone(),
+            refreshed_at,
+        })
+    }
+    store.jobs.push(.SaveQueue { disk, queue: data.cache.SavedQueue { saved_at: now, selected: store.selected_id.clone(), accounts } })
+}
+
+priv fn take_back_edits(store: Store, mut items: Vec<MergeRequest>) {
+    for i in 0..store.overlays.len() {
+        let o: view Overlay = store.overlays[store.overlays.len() - 1 - i]
+        if o.saving is .Some(edit) && o.change is .Edited(shown) {
+            for m in mut items {
+                if m.has_key(o.key) { undo_edit(shown, mut m, edit.was) }
+            }
+        }
+    }
+}
+
+priv fn read_saved_detail(mut store: Store, item: MergeRequest) {
+    let .Some(disk) = store.saved.disk.clone() else { return }
+    let requests: (u64, u64) = (store.requests.lookup(diffs_key(item.id)) ?? 0, store.requests.lookup(threads_key(item.id)) ?? 0)
+    store.jobs.push(.ReadDetail { disk, id: item.id.clone(), requests, updated_at: item.updated_at })
+}
+
+priv fn landed_cached(mut store: Store, id: str, move read: Option<data.cache.Detail>) {
+    if move read is .Some(detail) { show_cached(mut store, id, detail) }
+    if !store.is_selected(id) { return }
+    let files: bool = store.diffs.contains(id)
+    let threads: bool = store.discussions.contains(id)
+    if files && threads { return }
+    let .Some(found) = store.item(id) else { return }
+    let item: MergeRequest = found.to_owned()
+    if !files { load_diffs(mut store, item) }
+    if !threads { load_discussions(mut store, item) }
+}
+
+priv fn show_cached(mut store: Store, id: str, move detail: data.cache.Detail) {
+    let current: bool = if store.item(id) is .Some(m) { m.updated_at == detail.updated_at } else { false }
+    if !current { return }
+    let print: i64 = data.cache.fingerprint(detail)
+    let need_files: bool = store.files(id) is .None
+    let need_threads: bool = store.threads(id) is .None
+    let data.cache.Detail { updated_at, files, refs, threads } = move detail
+    if need_files {
+        put_refs(mut store, id, refs)
+        put_files(mut store, id, .Loaded(files))
+        store.saved.basis.insert(diffs_key(id), updated_at)
+    }
+    if need_threads {
+        show_threads(mut store, id, threads, false)
+        store.saved.basis.insert(threads_key(id), updated_at)
+    }
+    if need_files && need_threads { store.saved.kept.insert(id.clone(), print) }
+}
+
+priv fn keep_detail(mut store: Store, id: str) {
+    if store.offline || store.saved.disk is .None || !store.is_selected(id) { return }
+    let .Some(item) = store.item(id) else { return }
+    let updated_at: Date = item.updated_at
+    if store.saved.basis.lookup(diffs_key(id)) != .Some(updated_at) || store.saved.basis.lookup(threads_key(id)) != .Some(updated_at) { return }
+    let .Some(files) = store.all_files(id) else { return }
+    let .Some(shown) = store.threads(id) else { return }
+    let threads: Vec<Discussion> = shown.to_vec()
+    for r in store.resolving {
+        if r.item.id == id { mark_resolved(mut threads, r.thread.id, r.has) }
+    }
+    let print: i64 = data.cache.fingerprint_of(updated_at, files, store.diff_refs.get_view(id), threads)
+    if store.saved.kept.lookup(id) == .Some(print) { return }
+    let detail = data.cache.Detail { updated_at, files: [], refs: store.diff_refs.lookup(id), threads }
+    for i in 0..files.len() { detail.files.push(files[i].clone()) }
+    if store.saved.disk.clone() is .Some(disk) { store.jobs.push(.SaveDetail { disk, id: id.clone(), detail }) }
+    store.saved.kept.insert(id.clone(), print)
+}

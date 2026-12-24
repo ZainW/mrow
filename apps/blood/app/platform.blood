@@ -1,0 +1,269 @@
+namespace mrow
+
+pub shareable extern service Wake {
+    fn post(host: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
+}
+
+/// What the window's host is told besides `ui.WindowHost`. Mrow has no C of its own: these are the
+/// toolkit's (pkg/ui/PATCHES.md).
+pub extern service Native {
+    fn diagnostics(fd: i32) = "blood_ui_gpu_diagnostics"
+    /// Names the windows opened from here on.
+    fn set_app_id(id: [u8]) = "blood_ui_set_app_id"
+    /// Ctrl+Q comes to Mrow, which has things to save, and doesn't close the window.
+    fn take_quit() = "blood_ui_app_takes_quit"
+    fn scale(n: f32) = "blood_ui_set_capture_scale"
+    fn activate(host: u64, source: u64, token: [u8]) -> u64 = "blood_ui_activate"
+    fn begin_move(host: u64) = "blood_ui_begin_move"
+    fn window_diagnostic(code: [u8], message: [u8]) = "blood_ui_window_diagnostic"
+    fn sleep_begin(host: u64, mut fds: [i32]) -> u64 = "blood_ui_sleep_begin"
+    fn sleep_end(host: u64, readable: u64) = "blood_ui_sleep_end"
+    fn disconnected(host: u64) -> u64 = "blood_ui_disconnected"
+    /// Bytes on the clipboard as one named type: 1 once the window's selection offers them, 0 when
+    /// it can't (no window, no clipboard for this client, more than 32 MiB).
+    fn copy_bytes(host: u64, kind: [u8], bytes: [u8]) -> u64 = "blood_ui_clipboard_write_as"
+    /// Words on the primary selection, which a middle click pastes: 1 once the window offers them,
+    /// 0 when it can't (no window, a compositor without the protocol, none or more than 4 MiB).
+    fn primary_write(host: u64, text: [u8]) -> u64 = "blood_ui_primary_write"
+    /// The words on the primary selection: how many bytes with no room given, which the next call
+    /// then copies out. 0 for none.
+    fn primary_read(host: u64, mut out: [u8]) -> u64 = "blood_ui_primary_read"
+}
+
+priv fn writes_mac_keys(headless: bool, asked: str) -> bool { std.os.macos() || (headless && asked == "mac") }
+
+priv fn identity() -> desktop.App { desktop.App { id: "com.zain.mrow-blood", name: "Mrow" } }
+
+priv layer Nudge(host: u64): desktop.Nudge needs { Wake } {
+    fn nudge() { if host != 0 { let _ = Wake.post(host, 0x4002, 0, 0, 0) } }
+}
+
+priv fn claim(tell: bool) -> Option<desktop.Line>
+    needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Net, dbus.Dial }
+    fails { std.sys.IoError } {
+    let station = desktop.Station.open(identity())?
+    if !data.update.ENABLED {
+        station.join()
+        return .Some(station.line()?)
+    }
+    if station.claim(tell) { return .Some(station.line()?) }
+    station.close()
+    .None
+}
+
+priv fn let_go(move line: Option<desktop.Line>) needs { std.os.Libc, std.sys.Poll, std.sys.Net } {
+    match move line {
+        .Some(l) => l.release()
+        .None => {}
+    }
+}
+
+priv const BANNER_POSTED: str = "posted; click it within 15 seconds to check the click\n"
+priv const BANNER: desktop.Note = desktop.Note {
+    request: "example", title: "Approved by Maya", body: "Ledger: page the export by cursor · harbor/ledger"
+}
+
+priv fn mac_banner_check() -> u8 needs { std.sys.Stdio, desktop.Mac } fails { std.sys.IoError } {
+    if std.os.target() is .MacOs {
+        let clicked: Option<str> = .None
+        desktop.Mac.start()
+        provide { desktop.Desk.Native } {
+            desktop.Desk.post(BANNER)
+            std.sys.Stdio.write_out(BANNER_POSTED)?
+            for _ in 0..150 {
+                desktop.Mac.wait(100)
+                for event in desktop.Desk.events() { if event is .Clicked { request, .. } { clicked = .Some(request.clone()) } }
+            }
+        }
+        std.sys.Stdio.write_out("clicked request: ${debug_text(clicked)}\n")?
+        0
+    } else { 1 }
+}
+
+priv fn banner_check() -> u8
+    needs { std.os.Libc, Wake, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Poll,
+            std.sys.Net, dbus.Dial }
+    fails { std.sys.IoError } {
+    let station = desktop.Station.open(identity())?
+    station.join()
+    let line = station.line()?
+    defer line.release()
+    let clicked: Option<str> = .None
+    std.sys.Stdio.write_out(BANNER_POSTED)?
+    provide { desktop.Desk.Live(line), Nudge(0) } {
+        scope {
+            let bus = fork { line.serve() }
+            desktop.Desk.post(BANNER)
+            for _ in 0..150 {
+                std.sys.Clock.sleep(std.time.millis(100))
+                for event in desktop.Desk.events() {
+                    if event is .Clicked { request, token } {
+                        clicked = .Some(request.clone())
+                        tell("clicked, activation token: ${if token.is_empty() { "none" } else { "given" }}\n")
+                    }
+                }
+            }
+            line.quit()
+            bus.join_ok()
+        }
+    }
+    std.sys.Stdio.write_out("clicked request: ${debug_text(clicked)}\n")?
+    0
+}
+
+priv fn open_clicked(mut app: App, id: str) {
+    if app.store.accounts.is_empty() {
+        app.launch_click = id.clone()
+        return
+    }
+    if app.store.open_request(id, app.wall) is .Some(url) { app.pending.push(.Link(move url)) }
+}
+
+priv const NO_PICKER: str = "Couldn’t open the folder picker."
+
+priv fn desktop_events(mut app: App, access: Option<mrow.atspi.Line>) -> bool needs { desktop.Desk } {
+    let events = desktop.Desk.events()
+    let changed = !events.is_empty()
+    for event in move events {
+        // A fictional scene keeps the look it was made with.
+        if app.offline && event is .Dark(_) | .Reduced(_) | .Caret(_) { continue }
+        match move event {
+            .Reader(address) => if access is .Some(line) { line.reader(move address) }
+            .Dark(on) => {
+                app.system_dark = on
+                if app.system_theme { app.dark = on }
+            }
+            .Reduced(on) => app.reduced = on
+            .Caret(half) => app.blink.half = half.to_u64() * 1_000_000
+            .Clicked { request, token } => {
+                open_clicked(mut app, request)
+                reopen(mut app, move token)
+            }
+            .Activated(token) => reopen(mut app, move token)
+            .Picked { request, choice } => match choice {
+                .Folder(path) => mrow.ask.folder_chosen(mut app, request, path)
+                .Cancelled => {}
+                .Failed => app.store.show(NO_PICKER.clone())
+            }
+            .Command(id) => if mrow.actions.named(id) is .Some(cmd) { app.actions.picked.push(cmd) }
+            .Quit => app.pending.push(.Quit)
+        }
+    }
+    changed
+}
+
+/// The menu bar as `desktop.Mac` takes it. While a shortcut is recorded its items have no keys: a
+/// menu hears a key before the window does.
+fn menu_bar(app: App) -> str {
+    let recording = app.shortcuts.recording.is_some()
+    let out = ""
+    for c in app.actions.menu {
+        let id: str = if c.id is .Some(id) { id.id() } else { "" }
+        let keys: str = if recording { "" } else { c.keys.clone() }
+        out = "$out${c.menu}\u{0}$id\u{0}${c.title}\u{0}$keys\n"
+    }
+    out
+}
+
+priv const LINK_MOST: u64 = 8192
+
+fn openable(url: str) -> Option<str> {
+    let link: str = data.trim(url)
+    if link.is_empty() || link.len() > LINK_MOST { return .None }
+    let at: u64 = 0
+    while at < link.len() {
+        let c = std.text.decode_char(link, at)
+        at += c.len
+        if c.c < 32 || (c.c >= 127 && c.c < 160) || std.text.is_whitespace(std.text.Char(c.c)) { return .None }
+    }
+    for i in 0..link.len() {
+        let b = link.byte(i)
+        if b == 92u8 || b == '"' || b == '<' || b == '>' || b == '`' || b == '^' || b == '{' || b == '|' || b == '}' { return .None }
+        if b == '%' {
+            if i + 2 >= link.len() || !is_hex(link.byte(i + 1)) || !is_hex(link.byte(i + 2)) || link[i + 1..i + 3] == "00" { return .None }
+        }
+    }
+    let colon = link.find(":") ?? return .None
+    let scheme: str = link[..colon].lower()
+    let rest: view str = link[colon + 1..]
+    match scheme {
+        "http" | "https" => {
+            if !rest.starts_with("//") { return .None }
+            let after: view str = rest[2..]
+            let end = after.len()
+            for i in 0..after.len() { if after.byte(i) == '/' || after.byte(i) == '?' || after.byte(i) == '#' { end = i; break } }
+            if after[end..].contains("[") || after[end..].contains("]") || !is_authority(after[..end]) { return .None }
+        }
+        "mailto" => if rest.is_empty() || rest.starts_with("//") || rest.contains("[") || rest.contains("]") { return .None }
+        _ => return .None
+    }
+    .Some("$scheme:$rest")
+}
+
+priv fn is_hex(b: u8) -> bool { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') }
+
+priv fn is_authority(s: str) -> bool {
+    let host: str = s.clone()
+    if (try s.rfind("@")) is .Ok(at) {
+        let user: view str = s[..at]
+        if user.is_empty() || user.contains("[") || user.contains("]") || user.contains("@") { return false }
+        host = s[at + 1..].clone()
+    }
+    let port: Option<str> = .None
+    if host.starts_with("[") {
+        let close = host.find("]") ?? return false
+        let six: view str = host[1..close]
+        if six.len() < 2 || !six.contains(":") || six.starts_with(".") || six.contains("..") { return false }
+        for i in 0..six.len() { if !is_hex(six.byte(i)) && six.byte(i) != ':' && six.byte(i) != '.' { return false } }
+        let after: view str = host[close + 1..]
+        if !after.is_empty() {
+            if !after.starts_with(":") { return false }
+            port = .Some(after[1..].clone())
+        }
+    } else {
+        if host.contains("[") || host.contains("]") { return false }
+        if (try host.find(":")) is .Ok(at) { port = .Some(host[at + 1..].clone()); host = host[..at].clone() }
+        if host.is_empty() || host.starts_with(".") || host.contains("..") || host.contains("%") { return false }
+    }
+    if port is .Some(p) { return !p.is_empty() && (std.num.parse_u64(p) ?? 65536) <= 65535 }
+    true
+}
+
+priv fn open_link(url: str) -> Landed needs { std.sys.Process } {
+    let .Some(link) = openable(url) else { return .Failed("Invalid link.") }
+    let mail = link.starts_with("mailto:")
+    let cmd = std.sys.command(if std.os.macos() { "/usr/bin/open" } else { "xdg-open" })
+    cmd.args.push(move link)
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    cmd.timeout_ns = 10_000_000_000
+    let result: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    // xdg-open can fail after the browser took the link; open only fails when nothing did.
+    if result is .Some(out) && (!std.os.macos() || out.status is .Code(0)) { .Opened } else { .Failed(if mail { "Couldn’t open your mail app." } else { "Couldn’t open your browser." }) }
+}
+
+/// Puts words just selected on the primary selection, offered by the window with this handle.
+/// False when it's refused, which is nothing to say: a desktop without one has no middle-click paste.
+pub fn offer_primary(host: u64, text: str) -> bool needs { Native } {
+    host != 0 && !text.is_empty() && Native.primary_write(host, text) == 1
+}
+
+pub fn primary_text(host: u64) -> str needs { Native } {
+    if host == 0 { return "" }
+    provide { std.mem.Arena } {
+        let empty: [u8] = std.slice.new<u8>(0, 0)
+        let n = Native.primary_read(host, mut empty)
+        if n == 0 || n > PRIMARY_MOST { return "" }
+        let out: [u8] = std.slice.new<u8>(n, 0)
+        // Another's selection can change between the two.
+        if Native.primary_read(host, mut out) != n { return "" }
+        std.text.from_utf8_lossy(out[0..n])
+    }
+}
+
+/// The most the primary selection is read or offered: the host's bound for text.
+priv const PRIMARY_MOST: u64 = 4 * 1024 * 1024
+
+pub fn copy_png(host: u64, png: Vec<u8>) -> bool needs { Native } {
+    host != 0 && !png.is_empty() && Native.copy_bytes(host, "image/png", png) == 1
+}

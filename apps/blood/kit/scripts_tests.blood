@@ -1,0 +1,131 @@
+namespace kit.tests
+
+fn scripts_view() -> ui.View<u8> {
+    let v = ui.View.new<u8>(64, 400.0, 300.0)
+    v.begin()
+    move v
+}
+
+fn lines_of(text: str, l: kit.Laid) -> Vec<str> {
+    let out: Vec<str> = []
+    for _ in 0u32..l.lines { out.push("") }
+    for s in l.segs {
+        let piece: view str = text[s.from..s.to]
+        out[s.line.to_u64()].push(piece)
+    }
+    out
+}
+
+test "a step is a whole letter: its marks, a flag, a family joined by joiners" {
+    let marked = "e\u{301}x"
+    assert kit.next_boundary(marked, 0) == 3
+    assert kit.prev_boundary(marked, 3) == 0
+    assert kit.prev_boundary(marked, 4) == 3
+    let flag = "a🇨🇦b"
+    assert kit.next_boundary(flag, 1) == 9
+    assert kit.prev_boundary(flag, 9) == 1
+    let family = "👨\u{200D}👩\u{200D}👧!"
+    assert kit.next_boundary(family, 0) == family.len() - 1
+    assert kit.prev_boundary(family, family.len() - 1) == 0
+    let thai = "นี้a"
+    assert kit.next_boundary(thai, 0) == 9
+    assert kit.next_boundary(thai, 9) == 10
+    assert kit.next_boundary("ab", 2) == 2 && kit.prev_boundary("ab", 0) == 0
+}
+
+test "text reads the way its first strong letter does" {
+    assert kit.direction_of("Review", 0, 6) == 1u8
+    assert kit.direction_of("مراجعة", 0, 12) == 2u8
+    assert kit.direction_of("בדיקה", 0, 10) == 2u8
+    assert kit.direction_of("12 (3)", 0, 6) == 0u8
+    let lead = "2026: مراجعة"
+    assert kit.direction_of(lead, 0, lead.len()) == 2u8
+    let mixed = "Fix تسجيل"
+    assert kit.direction_of(mixed, 0, mixed.len()) == 1u8
+    assert kit.direction_of(mixed, 4, mixed.len()) == 2u8
+    assert kit.direction_of("审查", 0, 6) == 1u8
+}
+
+test "a Chinese paragraph breaks between its characters, never before a stop" {
+    let v = scripts_view()
+    let ty = kit.sans(13.0, kit.REGULAR)
+    let one = v.measure_text("审", ty.font())
+    let text = "导出程序在写入。此更改"
+    let l = kit.lay(mut v, text, [], ty, kit.Wrap { width: one * 7.0 + 0.5 })
+    let lines = lines_of(text, l)
+    assert lines.len() == 2
+    assert lines[0] == "导出程序在写" && lines[1] == "入。此更改"
+    let quoted = "导出程序在「写入」"
+    let q = kit.lay(mut v, quoted, [], ty, kit.Wrap { width: one * 6.0 + 0.5 })
+    let ql = lines_of(quoted, q)
+    assert ql[0] == "导出程序在" && ql[1] == "「写入」"
+}
+
+test "Latin beside ideographs breaks at either side of the word, not inside it" {
+    let v = scripts_view()
+    let ty = kit.sans(13.0, kit.REGULAR)
+    let one = v.measure_text("a", ty.font())
+    let text = "导出ledger的行"
+    let l = kit.lay(mut v, text, [], ty, kit.Wrap { width: one * 5.0 + 0.5 })
+    let lines = lines_of(text, l)
+    assert lines.len() == 3
+    assert lines[0] == "导出" && lines[1] == "ledger" && lines[2] == "的行"
+}
+
+test "a paragraph that reads right to left stands against the right edge" {
+    let v = scripts_view()
+    let ty = kit.sans(13.0, kit.REGULAR)
+    let one = v.measure_text("a", ty.font())
+    let text = "مرحبا بكم هنا"
+    let width = one * 9.5
+    let l = kit.lay(mut v, text, [], ty, kit.Wrap { width })
+    assert l.lines == 2u32
+    for s in l.segs {
+        assert s.rtl
+        assert std.f32.abs(s.x + s.w - width) < 0.01
+    }
+    let mixed = "Fix مرحبا now"
+    let m = kit.lay(mut v, mixed, [], ty, kit.Wrap { width: one * 40.0 })
+    assert m.segs.len() == 1 && !m.segs[0].rtl && m.segs[0].x == 0.0
+}
+
+test "each paragraph of a text reads its own way" {
+    let v = scripts_view()
+    let ty = kit.sans(13.0, kit.REGULAR)
+    let text = "Hello\nمرحبا\nBye"
+    let l = kit.lay(mut v, text, [], ty, kit.Wrap { width: 300.0 })
+    assert l.lines == 3u32 && l.segs.len() == 3
+    assert !l.segs[0].rtl && l.segs[1].rtl && !l.segs[2].rtl
+    assert l.segs[0].x == 0.0 && l.segs[2].x == 0.0
+    assert std.f32.abs(l.segs[1].x + l.segs[1].w - 300.0) < 0.01
+}
+
+test "a run of Thai wider than its paragraph is broken where it fits" {
+    let v = scripts_view()
+    let ty = kit.sans(13.0, kit.REGULAR)
+    let one = v.measure_text("a", ty.font())
+    let text = "ตรวจสอบคำขอ"
+    let l = kit.lay(mut v, text, [], ty, kit.Wrap { width: one * 6.0 + 0.5 })
+    assert l.lines >= 2u32
+    let word = "abcdefghijkl"
+    let w = kit.lay(mut v, word, [], ty, kit.Wrap { width: one * 6.0 + 0.5 })
+    assert w.lines == 1u32
+}
+
+test "a point in a line finds the letter under it, whatever the script" {
+    let v = scripts_view()
+    let ty = kit.sans(13.0, kit.REGULAR)
+    let text = "审查这个合并"
+    let l = kit.lay(mut v, text, [], ty, kit.Wrap { width: 400.0 })
+    let (x, line) = kit.place_of(mut v, text, [], ty, l, 9)
+    assert line == 0u32
+    assert kit.index_at(mut v, text, [], ty, l, x + 0.2, 4.0) == 9
+    assert kit.index_at(mut v, text, [], ty, l, -5.0, 4.0) == 0
+    assert kit.index_at(mut v, text, [], ty, l, 399.0, 4.0) == text.len()
+    let family = "a👨\u{200D}👩\u{200D}👧b"
+    let f = kit.lay(mut v, family, [], ty, kit.Wrap { width: 400.0 })
+    for px in 0u32..60u32 {
+        let at = kit.index_at(mut v, family, [], ty, f, px.to_f32(), 4.0)
+        assert at == 0 || at == 1 || at == family.len() - 1 || at == family.len()
+    }
+}

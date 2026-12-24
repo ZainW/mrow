@@ -1,0 +1,222 @@
+namespace spell
+
+priv struct Candidate { score: i64, word: str, flags: u64 = 0 }
+priv fn better(a: Candidate, b: Candidate) -> bool { a.score > b.score }
+
+priv fn folded(s: str, mut chars: Vec<u32>) -> u64 {
+    chars.clear()
+    let mask: u64 = 0
+    for c in s.chars() {
+        if chars.len() > 64 { return 0 }
+        let lc: u32 = lower_scalar(c)
+        mask |= 1u64 << (lc & 63)
+        chars.push(lc)
+        if c == 0x130 {
+            chars.push(0x307)
+            mask |= 128
+        }
+    }
+    mask
+}
+
+priv fn similarity(input: [u32], word: [u32], mask: u64, both: bool) -> i64 {
+    let score: i64 = 0
+    for n in 1..=3 {
+        if input.len() < n || word.len() < n { break }
+        let hits: i64 = 0
+        for i in 0..=input.len()-n {
+            if mask & (1u64 << (input[i] & 63)) == 0 { continue }
+            for j in 0..=word.len()-n {
+                if input[i] != word[j] { continue }
+                if n >= 2 && input[i+1] != word[j+1] { continue }
+                if n == 3 && input[i+2] != word[j+2] { continue }
+                hits += 1
+                break
+            }
+        }
+        if hits == 0 { break }
+        score += hits
+    }
+    let delta = word.len().to_i64()-input.len().to_i64()
+    if both && delta < 0 { delta = -delta }
+    score - std.num.max(delta-2,0)
+}
+
+priv fn lcs(a: [u32], b: [u32]) -> i64 {
+    let row: [i64;65] = [0;65]
+    for c in a {
+        let prev: i64 = 0
+        for j in 0..b.len() {
+            let old = row[j+1]
+            row[j+1] = if c == b[j] { prev+1 } else { std.num.max(old,row[j]) }
+            prev = old
+        }
+    }
+    row[b.len()]
+}
+
+priv fn score_word(input: [u32], word: [u32], mask: u64) -> i64 {
+    let ng = similarity(input,word,mask,true)
+    if ng < 2 { return 0 }
+    let delta = input.len().to_i64()-word.len().to_i64()
+    let score = 2*ng + 2*lcs(word,input) - std.num.max(delta,-delta)
+    for suffix in [false,true] {
+        for i in 0..2 {
+            if i >= word.len() || i >= input.len() { break }
+            let x = if suffix { input.len()-1-i } else { i }
+            let y = if suffix { word.len()-1-i } else { i }
+            if input[x] != word[y] { break }
+            score += 1
+        }
+    }
+    score
+}
+
+priv fn excluded(d: Dictionary, id: u64) -> bool {
+    has(d.flags,id,d.aff.forbidden) || has(d.flags,id,d.aff.nosuggest) || has(d.flags,id,d.aff.only)
+}
+
+priv fn collect_roots(d: Dictionary, words: Words, input: [u32], mask: u64, mut roots: Vec<Candidate>) {
+    let minimum: u64 = if input.len() >= 3 { 2 } else { 1 }
+    let chars: Vec<u32> = []
+    for e in words.entries {
+        let id = e.flags.to_u64()
+        if e.size > 256 || excluded(d,id) { continue }
+        let word = entry_stem(words,e)
+        let bits = folded(word,mut chars)
+        if chars.len() > 64 || (bits & mask).popcount() < minimum { continue }
+        let score = similarity(input,chars,bits,false)
+        if score > 0 && (roots.len() < 64 || score > roots[63].score) {
+            roots.insert_top_k(Candidate { score,word:word[..].clone(),flags:id },64,better)
+        }
+    }
+}
+
+priv struct Scorer {
+    input: Vec<u32>
+    chars: Vec<u32> = []
+    scored: Vec<Candidate> = []
+    count: u64 = 0
+}
+
+priv fn Scorer.consider(mut s: Scorer, word: str) {
+    if s.count >= 2048 || word.is_empty() || word.len() > 256 { return }
+    s.count += 1
+    let bits = folded(word,mut s.chars)
+    if s.chars.len() > 64 { return }
+    let score = score_word(s.input,s.chars,bits)
+    if score == 0 || (s.scored.len() == 64 && score <= s.scored[63].score) { return }
+    for c in s.scored { if c.word == word { return } }
+    s.scored.insert_top_k(Candidate { score,word:word.clone() },64,better)
+}
+
+priv struct Active { prefixes: Vec<u64> = [], suffixes: Vec<u64> = [] }
+
+priv fn active_rules(d: Dictionary, roots: [Candidate]) -> Active {
+    let flags: Map<u32,bool> = []
+    for root in roots { for flag in d.flags.sets[root.flags] { flags.put(flag,true) } }
+    let active = Active {}
+    if flags.is_empty() { return active }
+    let pref = flags.clone()
+    let extra: Map<u32,bool> = []
+    let seen: Map<u64,bool> = []
+    let suffixes = d.aff.suffixes.rules[..]
+    let prefixes = d.aff.prefixes.rules[..]
+    for i in 0..suffixes.len() {
+        let id = suffixes[i].cont
+        if !flags.contains(suffixes[i].flag) || excluded(d,id) { continue }
+        active.suffixes.push(i)
+        if suffixes[i].cross && !seen.contains(id) {
+            seen.put(id,true)
+            for flag in d.flags.sets[id] { pref.put(flag,true) }
+        }
+    }
+    seen.clear()
+    for i in 0..prefixes.len() {
+        let id = prefixes[i].cont
+        if !pref.contains(prefixes[i].flag) || excluded(d,id) { continue }
+        active.prefixes.push(i)
+        if prefixes[i].cross && flags.contains(prefixes[i].flag) && !seen.contains(id) {
+            seen.put(id,true)
+            for flag in d.flags.sets[id] { if !flags.contains(flag) { extra.put(flag,true) } }
+        }
+    }
+    if !extra.is_empty() {
+        for i in 0..suffixes.len() {
+            if extra.contains(suffixes[i].flag) && !excluded(d,suffixes[i].cont) { active.suffixes.push(i) }
+        }
+    }
+    active
+}
+
+priv fn expand_pair(d: Dictionary, root: Candidate, p: Rule, s: Rule, mut scorer: Scorer) {
+    if !s.cross || has(d.flags,p.cont,d.aff.circum) != has(d.flags,s.cont,d.aff.circum) { return }
+    let hp = has(d.flags,root.flags,p.flag)
+    let hs = has(d.flags,root.flags,s.flag)
+    if hs && !has(d.flags,p.cont,d.aff.need) && (hp || has(d.flags,s.cont,p.flag)) {
+        if transform(root.word,s,false,d.aff.fullstrip,true) is .Some(mid) && transform(mid,p,true,d.aff.fullstrip,true) is .Some(word) {
+            scorer.consider(word)
+            return
+        }
+    }
+    if hp && !has(d.flags,s.cont,d.aff.need) && (hs || has(d.flags,p.cont,s.flag)) {
+        if transform(root.word,p,true,d.aff.fullstrip,true) is .Some(mid) && transform(mid,s,false,d.aff.fullstrip,true) is .Some(word) {
+            scorer.consider(word)
+        }
+    }
+}
+
+priv fn expand(d: Dictionary, roots: [Candidate], mut scorer: Scorer) {
+    let active = active_rules(d,roots)
+    for root in roots { if !has(d.flags,root.flags,d.aff.need) { scorer.consider(root.word) } }
+    let work: u64 = 16384
+    for root in roots {
+        if root.flags == 0 { continue }
+        for prefix in [true,false] {
+            let t = table(d.aff,prefix)
+            let ids = if prefix { active.prefixes[..] } else { active.suffixes[..] }
+            for i in ids {
+                if work == 0 || scorer.count >= 2048 { return }
+                work -= 1
+                let id = t.rules[i].cont
+                if !has(d.flags,root.flags,t.rules[i].flag) || has(d.flags,id,d.aff.circum) || has(d.flags,id,d.aff.need) { continue }
+                if transform(root.word,t.rules[i],prefix,d.aff.fullstrip,true) is .Some(word) { scorer.consider(word) }
+            }
+        }
+    }
+    if active.suffixes.is_empty() { return }
+    for root in roots {
+        if root.flags == 0 { continue }
+        for i in active.prefixes {
+            if work == 0 || scorer.count >= 2048 { return }
+            work -= 1
+            if !d.aff.prefixes.rules[i].cross { continue }
+            for j in active.suffixes {
+                if work == 0 || scorer.count >= 2048 { return }
+                work -= 1
+                expand_pair(d,root,d.aff.prefixes.rules[i],d.aff.suffixes.rules[j],mut scorer)
+            }
+        }
+    }
+}
+
+priv fn ngrams(d: Dictionary, s: str, kind: Case, mut ctx: Suggestions) {
+    let input: Vec<u32> = []
+    let mask = folded(s,mut input)
+    if input.is_empty() || input.len() > 64 { return }
+    let roots: Vec<Candidate> = []
+    collect_roots(d,d.added,input,mask,mut roots)
+    collect_roots(d,d.base,input,mask,mut roots)
+    if roots.is_empty() { return }
+    let self_score = 2*similarity(input,input,mask,true)+2*input.len().to_i64()+2*std.num.min(input.len().to_i64(),2)
+    let minimum = self_score*(10-d.aff.max_diff.to_i64())/10
+    let scorer = Scorer { input }
+    expand(d,roots,mut scorer)
+    let emitted: u64 = 0
+    for c in scorer.scored {
+        if emitted >= d.aff.ngrams || ctx.out.len() >= MAX_SUGGESTIONS { break }
+        if c.score < minimum {
+            if emitted > 0 || d.aff.only_max || adapted(d,c.word,kind,mut ctx) { break }
+        } else if adapted(d,c.word,kind,mut ctx) { emitted += 1 }
+    }
+}

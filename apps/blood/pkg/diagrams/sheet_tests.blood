@@ -1,0 +1,104 @@
+namespace diagrams
+
+test "node stroke width reads mermaid px" {
+    assert parse_style_props("stroke:#333,stroke-width:2px").width is .Some(w) && w == 2.0
+    assert parse_style_props("stroke-width:4").width is .Some(w) && w == 4.0
+    assert parse_style_props("stroke-width:wide").width.is_none()
+}
+
+test "node style keeps contrast in dark and light themes" {
+    let pastel = parse_style_props("fill:#dcf5dc,stroke:#333")
+    for style in [Style.dark(), Style.light()] {
+        let (fill, _, text) = pastel.resolve(style)
+        let diff = (fill.to_oklab().0 - text.to_oklab().0).abs()
+        assert diff > 0.45
+    }
+    assert parse_color_spec("rgb(30, 60, 90)").is_some()
+    assert parse_color_spec("lightgreen").is_some()
+}
+
+test "parse color spec rejects non finite and malformed rgb components" {
+    for bad in [
+        "rgb()", "rgb(1, 2)", "rgb(1, 2, )", "rgb(1, 2, 3, )", "rgb(1, 2, 3, 1, 5)",
+        "rgba(255, bad, 0, 1)", "rgb(255, , 0, 1)", "rgb(NaN, 0, 0)", "rgb(0, inf, 0)",
+        "rgb(0, 0, -inf)", "rgb(0, 0, infinity)", "rgba(0, 0, 0, NaN)", "rgba(0, 0, 0, inf)",
+        "rgba(0, 0, 0, -inf)", "rgb(1, 2, 3", "rgb(1, 2, 3))"
+    ] {
+        assert parse_color_spec(bad).is_none()
+    }
+    let rgb = parse_color_spec("rgb(30, 60, 90)") ?? { assert false; return }
+    assert rgb.a == 1.0
+    let rgba = parse_color_spec("rgba(30, 60, 90, 0.5)") ?? { assert false; return }
+    assert rgba.a == 0.5
+    assert rgba.r == rgb.r && rgba.g == rgb.g && rgba.b == rgb.b
+    let rgb4 = parse_color_spec("RGB(30, 60, 90, 0.5)") ?? { assert false; return }
+    assert same_color(rgb4, rgba)
+}
+
+test "edge styles keep a visible width and merge separate overrides" {
+    let edge = parse_edge_style_props("stroke:#00f;stroke-width:-4px !important")
+    assert edge.width is .Some(w) && w == 0.75
+    assert edge.stroke is .Some(c) && same_color(c, Color { r:0.0, g:0.0, b:1.0 })
+    let wide = edge.merge(parse_edge_style_props("fill:red,stroke-width:20"))
+    assert wide.width is .Some(w) && w == 5.0
+    assert wide.stroke is .Some(c) && same_color(c, Color { r:0.0, g:0.0, b:1.0 })
+    let red = wide.merge(parse_edge_style_props("stroke: #f00!important,stroke-width:NaN"))
+    assert red.stroke is .Some(c) && same_color(c, Color { r:1.0, g:0.0, b:0.0 })
+    assert red.width is .Some(w) && w == 5.0
+    assert parse_edge_style_props("stroke-width:1px,stroke-width:inf").width.is_none()
+    assert parse_style_props("stroke-width:-4px").width is .Some(w) && w == 0.0
+    assert parse_style_props("stroke-width:10px").width is .Some(w) && w == 5.0
+}
+
+test "class rules resolve in assignment order and inline styles win" {
+    let sheet = StyleSheet {}
+    assert sheet.style("a,b stroke:#f00")
+    assert sheet.style("b stroke-width:2px")
+    assert sheet.assign_classes("a,b hot, ,cold")
+    assert sheet.strip_inline(" c ::: alias ") is .Some("c")
+    assert sheet.class_def("hot,alias fill:#fff,stroke:#000,color:#00f")
+    assert sheet.class_def("cold fill:#000")
+    let a = sheet.get("a")
+    assert a.fill is .Some(c) && same_color(c, Color { r:0.0, g:0.0, b:0.0 })
+    assert a.stroke is .Some(c) && same_color(c, Color { r:1.0, g:0.0, b:0.0 })
+    assert a.color is .Some(c) && same_color(c, Color { r:0.0, g:0.0, b:1.0 })
+    assert a.width.is_none()
+    let b = sheet.get("b")
+    assert b.width is .Some(w) && w == 2.0
+    assert b.stroke is .Some(c) && same_color(c, Color { r:1.0, g:0.0, b:0.0 })
+    assert sheet.get("c").fill is .Some(c) && same_color(c, Color { r:1.0, g:1.0, b:1.0 })
+    assert sheet.get("missing").fill.is_none()
+    assert sheet.strip_inline("  plain ") is .Some("plain")
+    assert sheet.strip_inline(":::hot").is_none()
+    assert sheet.strip_inline("a:::  ").is_none()
+    assert !sheet.class_def("hot")
+    assert !sheet.assign_classes("a")
+    assert !sheet.style("b")
+}
+
+test "explicit text colour needs contrast against the resolved fill" {
+    let light = Style.light()
+    let dark = Style.dark()
+    let white = parse_style_props("color:#fff")
+    assert same_color(white.resolve(light).2, light.palette.text)
+    assert same_color(white.resolve(dark).2, Color { r:1.0, g:1.0, b:1.0 })
+    let tinted = parse_style_props("fill:blue")
+    let (_, border, _) = tinted.resolve(light)
+    assert border.a == 1.0
+    assert (border.to_oklab().0 - 0.60).abs() < 1e-5
+    assert parse_style_props("stroke:#333").resolve(dark).1.a == dark.palette.node_border.a
+}
+
+test "colour names and rgb channels accept mixed case and unicode whitespace" {
+    let sheet = StyleSheet {}
+    assert sheet.style("a　fill:  LiGhTgReEn  ; stroke-width:　1.5px")
+    let style = sheet.get("a")
+    let expected = parse_color_spec("#22c55e") ?? { assert false; return }
+    assert style.fill is .Some(c) && same_color(c, expected)
+    assert style.width is .Some(w) && w == 1.5
+    let clamped = parse_color_spec("rGbA(300, -1, 0, 2)") ?? { assert false; return }
+    assert same_color(clamped, Color { r:1.0, g:0.0, b:0.0 })
+    assert parse_color_spec("rgbé").is_none()
+    assert parse_color_spec("rgbaé").is_none()
+    assert parse_color_spec("rgb(1e60,0,0)").is_none()
+}

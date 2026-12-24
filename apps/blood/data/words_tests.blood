@@ -1,0 +1,89 @@
+namespace data.words
+
+priv fn compare(a: str,b: str) -> str {
+    let ranges = word_diff(a,b)
+    let kit = "[${data.text_tests.range_json(ranges.0)},${data.text_tests.range_json(ranges.1)}]"
+    let .Some(c) = changed_ranges(a,b) else { return "[$kit,null]" }
+    let m = merge_words(a,b,c.removed,c.inserted)
+    let cuts: Vec<str> = []
+    for cut in m.cuts { cuts.push("[${cut.0},${cut.1}]") }
+    let list = std.text.join(cuts,",")
+    "[$kit,[${data.text_tests.ranges_json(c.removed)},${data.text_tests.ranges_json(c.inserted)},${std.json.encode(m.text)},[$list],${data.text_tests.ranges_json(m.removed)},${m.whitespace},${m.apart}]]"
+}
+
+test "word marks and inline merges agree with Mrow and Rune" {
+    provide { std.sys.Host } {
+        let cases = std.json.decode<Vec<Vec<str>>>(std.sys.Fs.read_text("data/testdata/words.json")?)?
+        assert cases.len() == 181
+        for row in cases { assert compare(row[0],row[1]) == row[2] }
+    }
+}
+
+test "one changed word on each side" {
+    let a = "let total = price * count;"
+    let b = "let total = price * quantity;"
+    let c = changed_ranges(a,b) ?? Changes {}
+    assert c.removed.len() == 1 && c.inserted.len() == 1
+    assert a[c.removed[0].start..c.removed[0].end] == "count"
+    assert b[c.inserted[0].start..c.inserted[0].end] == "quantity"
+    assert changed_ranges("abc","xyz completely different").is_none()
+    assert changed_ranges("    return file.url;","    // The export runs in the background now; poll until the file is there.").is_none()
+    assert changed_ranges("    cursor: Option<RowId>,","    cursor: Cursor,").is_some()
+}
+
+test "a whitespace only edit marks only whitespace" {
+    let c = changed_ranges("    return x;","  return x;") ?? Changes {}
+    assert !c.removed.is_empty() && blank("    return x;",c.removed) && blank("  return x;",c.inserted)
+}
+
+test "removed words go back just before their replacement" {
+    let old = "    cursor: Option<RowId>,"
+    let new = "    cursor: Cursor,"
+    let c = changed_ranges(old,new) ?? Changes {}
+    let m = merge_words(old,new,c.removed,c.inserted)
+    assert m.text == "    cursor: Option<RowId>Cursor,"
+    assert m.text[m.removed[0].start..m.removed[0].end] == "Option<RowId>"
+    assert m.shift(c.inserted[0].start,true) == m.removed[0].end
+    assert m.shift(c.inserted[0].end,false) == m.text.len()-1
+}
+
+test "a pure insertion puts nothing back and whitespace is not struck" {
+    let a = "new(a: A) -> Self {"
+    let b = "new(a: A, b: B) -> Self {"
+    let c = changed_ranges(a,b) ?? Changes {}
+    let m = merge_words(a,b,c.removed,c.inserted)
+    assert m.text == b && m.removed.is_empty() && !m.whitespace
+    let d = changed_ranges("    return x;","  return x;") ?? Changes {}
+    let w = merge_words("    return x;","  return x;",d.removed,d.inserted)
+    assert w.whitespace && w.text == "  return x;" && w.removed.is_empty()
+}
+
+priv fn check_merge(a: str,b: str) -> Merge needs { std.r#test.Asserts } {
+    let changes = changed_ranges(a,b)
+    assert changes.is_some()
+    let c = changes ?? Changes {}
+    let m = merge_words(a,b,c.removed,c.inserted)
+    assert !m.apart
+    let rest = ""
+    let last: u64 = 0
+    for r in m.removed {
+        rest.push(m.text[last..r.start])
+        last = r.end
+    }
+    rest.push(m.text[last..])
+    assert rest == b
+    for r in c.inserted { assert m.text[m.shift(r.start,true)..m.shift(r.end,false)] == b[r.start..r.end] }
+    m
+}
+
+test "a space both sides keep between changed words does not shift the merge" {
+    let _ = check_merge("a =é="," é")
+    let _ = check_merge(" =é","ab é é")
+    let m = check_merge("let count = old_total + 1;","let count = new_total - 1;")
+    assert m.text == "let count = old_total +new_total - 1;"
+}
+
+test "removed words that cannot be placed leave the lines apart" {
+    let m = merge_words("ab","é",[data.Range { start:1,end:2 }],[])
+    assert m.apart && m.text == "é" && m.removed.is_empty()
+}

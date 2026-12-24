@@ -1,0 +1,59 @@
+namespace diagrams
+
+test "ink reads on every series fill" {
+    for p in [Style.light(),Style.dark()] {
+        for i in 0..12 {
+            for fill in [solid(p,hue(i)),soft(p,hue(i))] {
+                assert (ink(fill).to_oklab().0-fill.to_oklab().0).abs() > 0.35
+            }
+        }
+    }
+}
+
+test "axis labels stay inside and never overlap" {
+    let p = Style.light()
+    let c = Canvas {}
+    let ticks: Vec<(f32,Measured)> = []
+    for x in [0.0f32,10.0,60.0,200.0] { ticks.push((x,measure("2024-01-01",p.font,fixed))) }
+    axis_x(mut c,ticks,pt(0.0,200.0),pt(0.0,100.0),p.font,p)
+    assert c.labels.len() < 4 && !c.labels.is_empty()
+    let right: f32 = 0.0
+    for l in c.labels {
+        assert l.at.x >= right && l.at.x+l.size.width <= 200.01
+        right = l.at.x+l.size.width
+    }
+}
+
+priv fn assert_finite_scene(s: Scene,_ctx: str) needs { std.r#test.Asserts } {
+    for v in [s.size().width,s.size().height,s.full.width,s.full.height,s.scale] {
+        assert v.is_finite() && v > 0.0
+    }
+    for l in s.labels {
+        for v in [l.at.x,l.at.y,l.size.width,l.size.height] { assert v.is_finite() }
+    }
+    for part in s.parts {
+        for v in [part.at.x,part.at.y,part.size.width,part.size.height] { assert v.is_finite() }
+    }
+    for path in s.paths {
+        for p in path.points { assert p.x.is_finite() && p.y.is_finite() }
+    }
+}
+
+test "degenerate font metrics stay finite and positive" {
+    let nan = std.f32.NAN
+    let high = std.f32.MAX
+    let f = sanitize_font(Font { size:nan,weight:nan,line_height:-3.0 })
+    assert f.size == 13.0 && f.weight == 400.0 && f.line_height == 0.0
+    let clamped = sanitize_font(Font { size:0.1,weight:2000.0,line_height:high })
+    assert clamped.size == 0.5 && clamped.weight == 1000.0 && clamped.line_height == 4096.0
+    let neg = sanitize_font(Font { size:high,weight:-10.0,line_height:std.f32.INFINITY })
+    assert neg.size == 1024.0 && neg.weight == 0.0 && neg.line_height == 0.0
+    assert mono_size(Font { size:0.5 }) == 0.5 && mono_size(Font { size:nan }) == 12.0
+    let paint = Style.light()
+    paint.font = Font { size:high,line_height:high }
+    let tf = title_font(paint)
+    assert tf.size == 1024.0 && tf.weight == 600.0 && tf.line_height == 4096.0
+    paint.font = Font { line_height:0.0 }
+    let auto = title_font(paint)
+    assert auto.size == 14.0 && auto.line_height == 0.0
+}

@@ -1,0 +1,133 @@
+namespace grammars
+
+priv fn told(language: Language, text: str) -> str {
+    let .Some(found) = outline(language, text) else { return "no grammar" }
+    let out = if found.broken { "broken" } else { "whole" }
+    for item in found.items {
+        let what = match item.what { .Function { .. } => "fn", .Call => "call" }
+        out.push("; $what ${text[item.name.from..item.name.to]} ${item.line}")
+    }
+    out
+}
+
+test "Rust: functions, and calls of names, fields and nothing else" {
+    assert told(.Rust, "fn a() { b(); x.c(); d::e(); f!(); }\ntrait T {\n    fn g();\n    fn h() {}\n}\n") == "whole; fn h 4; fn a 1; call e 1; call c 1; call b 1"
+    assert told(.Rust, "") == "whole"
+}
+
+test "TypeScript, TSX and JavaScript: methods and generators too" {
+    assert told(.TypeScript, "function a(): void { b(); x.c(); }\nclass K { m() {} }\nfunction* g() {}\n") == "whole; fn g 3; fn m 2; fn a 1; call c 1; call b 1"
+    assert told(.Tsx, "function A() {\n  return <p>{b()}</p>;\n}\n") == "whole; fn A 1; call b 2"
+    assert told(.JavaScript, "async function a() { await b(); c?.d(); }\n") == "whole; fn a 1; call d 1; call b 1"
+    assert told(.TypeScript, "const x = <T>y;\nfunction a() {}\n") == "whole; fn a 2"
+    assert told(.Tsx, "const x = <T>y;\nfunction a() {}\n").starts_with("broken")
+}
+
+test "a syntax error says so, and what's whole beside it is still found" {
+    assert told(.Rust, "fn a() { b(); }\nfn c( { }\n") == "broken; fn a 1; call b 1"
+}
+
+priv const BROKEN: [(Language, str, str); 15] = [
+    (Language.Rust, "fn a() { b(; }\nfn c() { d() }\n", "broken; fn c 2; call d 2"),
+    (Language.Rust, "impl K {\n    fn a() { b() }\n    fn c() { d()\n}\nfn e() { f() }\n", "broken; fn e 5; call f 5; fn c 3; call d 3; fn a 2; call b 2"),
+    (Language.Rust, "fn a() { let x = ; b(x) }\nstruct S { x: }\nfn c() { d() }\n", "broken; fn c 3; call d 3; call b 1"),
+    (Language.Rust, "fn a() { b(\"no end) }\nfn c() { d() }\n", "broken; fn c 2; call d 2"),
+    (Language.Rust, "fn a() { r#\"no end\"; b() }\nfn c() {}\n", "broken; fn c 2; call b 1"),
+    (Language.Rust, "<<<<<<< ours\nfn a() { b() }\n=======\nfn a() { c() }\n>>>>>>> theirs\nfn d() { e() }\n", "broken"),
+    (Language.TypeScript, "function a() { b( }\nfunction c() { d() }\n", "broken; fn c 2; call d 2"),
+    (Language.TypeScript, "class K {\n  a() { b() }\n  c( { d() }\n  e() { f() }\n}\n", "broken; fn e 4; call f 4; fn a 2; call b 2"),
+    (Language.TypeScript, "const x = `one $${a(} two`\nfunction b() { c() }\n", "broken; fn b 2; call c 2"),
+    (Language.TypeScript, "type T = { a: ; }\nfunction b(): { c() }\nfunction d() { e() }\n", "broken; fn d 3; call e 3"),
+    (Language.Tsx, "function A() {\n  return <p>{b()}</q>\n}\nfunction c() { d() }\n", "whole; fn c 4; call d 4; fn A 1; call b 2"),
+    (Language.Tsx, "{...r()=>{(){})", "broken; call r 1"),
+    (Language.Tsx, "{(()=>{e(M{s++})", "broken"),
+    (Language.JavaScript, "function a() { if (b() { c() } }\nfunction* d() { e() }\n", "broken; fn d 2; call e 2; call c 1; call b 1"),
+    (Language.JavaScript, "const a = { b() { c() }, d( }\ne()\n", "broken; call e 2; fn b 1; call c 1"),
+]
+
+test "what's found around a syntax error is what tree-sitter's C found" {
+    for one in BROKEN { assert told(one.0, one.1) == one.2 }
+}
+
+test "spans are bytes, and the last item has nothing after it" {
+    let text = "// é\nfn a() { b() }"
+    let .Some(found) = outline(.Rust, text) else { assert false; return }
+    assert found.items.len() == 2
+    let .Function { whole, body } = found.items[0].what else { assert false; return }
+    assert text[whole.from..whole.to] == "fn a() { b() }" && text[body.from..body.to] == "{ b() }"
+    assert found.items[0].more && found.items[1].more
+    let .Some(empty) = outline(.Rust, "fn a() {}") else { assert false; return }
+    assert empty.items[0].more
+}
+
+priv const PIECES: [str; 24] = ["fn ", "function ", "a", "(", ")", "{", "}", "<", ">", "`", "$${", "\"", "r#\"", "'", "/*", "*/", "//", "\n", ";", "=>", "class ", "é", "😀", "\0"]
+
+test "no text stops the parser" (seed: u64) {
+    let reader = Reader.new()
+    verify.property(seed: seed, trials: 40) { mut t =>
+        let text = ""
+        for _ in 0..t.pick(60) { text.push(PIECES[t.pick(PIECES.len())]) }
+        let ok = true
+        for language in [Language.Rust, .TypeScript, .Tsx, .JavaScript] {
+            let .Some(found) = reader.outline(language, text) else { ok = false; continue }
+            for item in found.items { ok = ok && item.name.from <= item.name.to && item.name.to <= text.len() }
+        }
+        ok
+    }
+}
+
+test "any bytes at all are read, and a reader used before finds what a new one does" (seed: u64) {
+    let reader = Reader.new()
+    verify.property(seed: seed, trials: 6) { mut t =>
+        let bytes: Vec<u8> = []
+        for _ in 0..t.pick(3000) { bytes.push(if t.pick(4) == 0 { t.pick(256).to_u8() } else { (32 + t.pick(95)).to_u8() }) }
+        let text = std.text.from_utf8_lossy(bytes)
+        let language = [Language.Rust, .TypeScript, .Tsx, .JavaScript][t.pick(4)]
+        reader.outline(language, text) == outline(language, text)
+    }
+}
+
+test "bytes that aren't text don't stop the parser either" (seed: u64) {
+    let ready: Vec<Grammar> = []
+    for language in [Language.Rust, .TypeScript, .Tsx, .JavaScript] { ready.push(load(language) ?? { assert false; return }) }
+    verify.property(seed: seed, trials: 10) { mut t =>
+        let bytes: Vec<u8> = []
+        for _ in 0..t.pick(400) {
+            if t.pick(2) == 0 { bytes.push(t.pick(256).to_u8()) } else { for b in std.bytes.of_str(PIECES[t.pick(PIECES.len())]) { bytes.push(b) } }
+        }
+        let g = ready[t.pick(4)]
+        let parser = tree_sitter.parser_new()
+        let ok = tree_sitter.parser_set_scanner(mut parser, g.tables)
+        let tree = tree_sitter.parse_fresh(mut parser, g.tables, bytes)
+        if tree_sitter.tree_place(tree) is .Some(root) { ok && root.to(tree).to_u64() <= bytes.len() && walk(g, tree, root).items.len() <= bytes.len() } else { false }
+    }
+}
+
+test "deep nesting and one error after another end soon" {
+    let reader = Reader.new()
+    for piece in ["(", "{", "a<", "fn f(){", "\"", "/*", "`$${", "<a>", "a ", ")"] {
+        let text = ""
+        for _ in 0..4000 { text.push(piece) }
+        for language in [Language.Rust, .TypeScript, .Tsx, .JavaScript] { assert reader.outline(language, text) is .Some(_) }
+    }
+}
+
+priv fn checkout(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let root: str = "."
+    for _ in 0..12 {
+        if std.sys.Fs.exists("$root/$path")? { return std.sys.Fs.read_text("$root/$path")? }
+        root.push("/..")
+    }
+    fail std.sys.IoError { kind: .NotFound, path: path.clone() }
+}
+
+test "the tables are from the grammars the Rust app pins" {
+    provide { std.sys.Host } {
+        let lock = checkout("apps/desktop/Cargo.lock")?
+        for from in [rust.FROM, typescript.FROM, tsx.FROM, javascript.FROM] {
+            let parts = from.split(" ")
+            let pin = "name = \"${parts[0]}\"\nversion = \"${parts[1]}\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"${parts[2]}\"\n"
+            assert lock.contains(pin)
+        }
+    }
+}

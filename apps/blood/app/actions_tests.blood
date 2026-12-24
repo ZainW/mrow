@@ -1,0 +1,334 @@
+namespace mrow.actions
+
+priv fn frame() -> mrow.App { mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true) }
+
+test "the review keys move through real hunks and attach the chosen one" {
+    let s = frame()
+    assert mrow.scenes.prepare(mut s, "changes")? is .Ready
+    let id = s.store.selected_id.clone() ?? ""
+    let fx = mrow.Fx {}
+    let _ = mrow.detail.settle(mut s)
+    dispatch(mut s, .NextHunk, mut fx)
+    let .Some(files) = s.store.all_files(id) else { assert false; return }
+    let .Some(first) = files[0].lines.find_index({ l => l.kind == .Hunk }) else { assert false; return }
+    assert mrow.detail.hunks.current(s) == .Ok((0, first))
+    dispatch(mut s, .CopyFilePath, mut fx)
+    assert fx.effects.any({ e => e is .Copy(_, text) && !text.is_empty() })
+    dispatch(mut s, .AskHunk, mut fx)
+    assert s.ask_visible && s.ask.chat(id) is .Some(c) && c.attachment is .Some(a) && a.excerpt.contains("@@")
+    dispatch(mut s, .CommentHunk, mut fx)
+    assert s.line_comment is .Some(.Line(_, _, _))
+    dispatch(mut s, .Comment, mut fx)
+    assert s.tab(id) == .Conversation
+    dispatch(mut s, .GoBack, mut fx)
+    assert s.tab(id) == .Changes
+    dispatch(mut s, .FoldFile, mut fx)
+    assert not_now(s, .FoldFile) == .Some("This file is already folded.")
+    dispatch(mut s, .UnfoldFile, mut fx)
+    assert not_now(s, .FoldFile).is_none()
+    assert s.store.jobs.is_empty()
+}
+
+test "thread navigation picks a reply target and folding keeps it" {
+    let s = frame()
+    assert mrow.scenes.prepare(mut s, "changes")? is .Ready
+    let id = s.store.selected_id.clone() ?? ""
+    let fx = mrow.Fx {}
+    let _ = mrow.detail.settle(mut s)
+    dispatch(mut s, .NextOpenThread, mut fx)
+    let .Some(key) = mrow.detail.picked_thread(s, id) else { assert false; return }
+    assert s.tab(id) == .Changes && key == "t1"
+    dispatch(mut s, .FoldThread, mut fx)
+    assert s.thread_folds.lookup("$id|$key") == .Some(false)
+    dispatch(mut s, .Reply, mut fx)
+    assert s.replying.contains("$id|$key") && s.thread_folds.lookup("$id|$key") == .Some(true)
+    assert s.store.jobs.is_empty()
+}
+
+priv fn command_named(id: Cmd) -> Command {
+    for c in COMMANDS { if c.id == .Some(id) { return c.clone() } }
+    assert false
+    Command { menu: "" }
+}
+
+priv fn answer(p: data.Prefs, key: str, mac: bool) -> str {
+    for c in COMMANDS {
+        if c.id is .Some(id) && !switched_off(p, id) && bound(p, c, mac) == key { return id.id() }
+    }
+    ""
+}
+
+test "every commands keys parse and never clash" {
+    for mac in [false, true] {
+        let used = Set.new<str>()
+        for c in COMMANDS {
+            if c.keys.is_empty() { continue }
+            let key = bound(data.Prefs {}, c, mac)
+            assert !key.is_empty() && used.insert(key.clone())
+            for pair in KEPT { assert key != parse(pair.0, mac) }
+            for pair in MAC { assert key != parse(pair.0, mac) }
+        }
+    }
+}
+
+test "the shortcuts pane lists find and its steps with their keys" {
+    let s = frame()
+    let rows = bindings(s)
+    for (id, title) in [(Cmd.Find, "Find in the List"), (.FindNext, "Find Next"), (.FindPrevious, "Find Previous")] {
+        assert rows.any({ b => b.id == id && b.title == title && !b.fixed && !b.changed() })
+    }
+    s.store.prefs.experimental_find = true
+    assert bindings(s).any({ b => b.id == .Find && b.title == "Find in Review" })
+    for mac in [false, true] {
+        assert bound(s.store.prefs, command_named(.Find), mac) == if mac { "super+f" } else { "ctrl+f" }
+        assert bound(s.store.prefs, command_named(.FindNext), mac) == if mac { "super+g" } else { "ctrl+g" }
+        assert bound(s.store.prefs, command_named(.FindPrevious), mac) == if mac { "shift+super+g" } else { "ctrl+shift+g" }
+    }
+}
+
+test "the keys of an experiment that is off are nobodys" {
+    let p = data.Prefs {}
+    assert answer(p, "ctrl+g", false) == "" && answer(p, "ctrl+shift+g", false) == ""
+    assert answer(p, "ctrl+f", false) == "find"
+    p.experimental_find = true
+    assert answer(p, "ctrl+g", false) == "find-next" && answer(p, "ctrl+shift+g", false) == "find-previous"
+    p.experimental_find = false
+    p.experimental_log_search = true
+    assert answer(p, "ctrl+g", false) == "find-next"
+    p.experimental_shortcuts = true
+    p.shortcuts.insert("insights", "ctrl+alt+i")
+    assert answer(p, "ctrl+alt+i", false) == ""
+    p.experimental_insights = true
+    assert answer(p, "ctrl+alt+i", false) == "insights"
+}
+
+test "the menu bar carries an experiments commands only while it is on" {
+    let s = frame()
+    let off = menu_items(s.store.prefs, false)
+    assert off.any({ c => c.id == .Some(.Find) })
+    let experiments: Vec<(data.Prefs, Vec<Cmd>)> = [(data.Prefs { experimental_find: true }, [Cmd.FindNext, .FindPrevious]),
+        (data.Prefs { experimental_log_search: true }, [Cmd.FindNext, .FindPrevious]),
+        (data.Prefs { experimental_insights: true }, [Cmd.Insights]),
+        (data.Prefs { experimental_snooze_date: true }, [Cmd.SnoozeDate])]
+    for (p, ids) in experiments {
+        let on = menu_items(p, false)
+        for id in ids {
+            assert !off.any({ c => c.id == .Some(id) }) && on.any({ c => c.id == .Some(id) })
+            assert not_now(s, id) is .Some(reason) && reason.contains("Settings → Experimental")
+        }
+        assert on.len() == off.len() + ids.len()
+    }
+}
+
+test "off macos ctrl stands in for cmd and the accounts take alt" {
+    for (id, linux, mac) in [(Cmd.Approve, "ctrl+shift+a", "shift+super+a"), (.ToggleSidebar, "ctrl+s", "ctrl+super+s"),
+        (.Settings, "ctrl+comma", "super+comma"), (.FirstAccount, "alt+1", "ctrl+1"), (.AllAccounts, "alt+0", "ctrl+0")] {
+        assert own(command_named(id), false) == linux && own(command_named(id), true) == mac
+    }
+}
+
+test "all accounts is offered with two accounts and not while on" {
+    let s = frame()
+    let q = mrow.fixtures.load(s.wall)
+    s.store.load_fixture(move q.accounts, move q.diffs, move q.threads)
+    assert not_now(s, .AllAccounts).is_none()
+    s.store.set_all_accounts(true, s.wall)
+    assert not_now(s, .AllAccounts) == .Some("You’re on All accounts already.")
+    assert not_now(s, .FirstAccount).is_none()
+    s.store.prefs.github_enabled = false
+    s.store.set_all_accounts(false, s.wall)
+    assert not_now(s, .AllAccounts) == .Some("Add a second account in Settings first.")
+}
+
+test "my keys replace a commands own and blank ones take them away" {
+    let p = data.Prefs { experimental_shortcuts: true }
+    p.shortcuts.insert("approve", "ctrl+shift+y")
+    p.shortcuts.insert("refresh", "")
+    p.shortcuts.insert("mute", "ctrl+alt+m")
+    p.shortcuts.insert("open", "not a key")
+    for mac in [false, true] {
+        assert own(command_named(.Mute), mac).is_empty()
+        assert bound(p, command_named(.Approve), mac) == "ctrl+shift+y"
+        assert bound(p, command_named(.Refresh), mac).is_empty()
+        assert bound(p, command_named(.Mute), mac) == "ctrl+alt+m"
+        for id in [Cmd.FinishReview, .OpenInBrowser] { assert bound(p, command_named(id), mac) == own(command_named(id), mac) }
+    }
+}
+
+test "the review letters are never mine to change" {
+    let s = frame()
+    s.store.prefs.experimental_shortcuts = true
+    s.store.prefs.shortcuts.insert("next-file", "ctrl+j")
+    assert answer(s.store.prefs, "ctrl+j", false) == "" && keys_for(s, .NextFile) == "j"
+    assert rebind(mut s, .NextFile, "ctrl+j") is .Err(.UnknownId)
+}
+
+test "with custom shortcuts off my keys are ignored" {
+    let s = frame()
+    s.store.prefs.shortcuts.insert("approve", "ctrl+shift+y")
+    s.store.prefs.shortcuts.insert("refresh", "")
+    assert keys_for(s, .Approve) == mrow.here("ctrl+shift+a", "shift+super+a") && keys_for(s, .Refresh) == mrow.here("ctrl+r", "super+r")
+    assert keys_label(s, .Approve) == mrow.here("Ctrl+Shift+A", "⇧⌘A")
+    s.store.prefs.experimental_shortcuts = true
+    assert keys_for(s, .Approve) == "ctrl+shift+y" && keys_for(s, .Refresh).is_empty()
+    assert keys_label(s, .Approve) == mrow.here("Ctrl+Shift+Y", "⌃⇧Y") && keys_label(s, .Refresh).is_empty()
+}
+
+test "keys something else answers to are refused with its name" {
+    let s = frame()
+    s.store.prefs.experimental_shortcuts = true
+    assert holder(s, .Approve, mrow.here("ctrl+r", "super+r")) == .Some("Refresh")
+    assert rebind(mut s, .Approve, mrow.here("ctrl+r", "super+r")) is .Err(.Conflict)
+    assert holder(s, .Approve, mrow.here("ctrl+c", "super+c")) == .Some("Copy")
+    assert holder(s, .Approve, "ctrl+shift+tab") == .Some("Show Previous Tab")
+    for b in bindings(s) { if !b.fixed && !b.own.is_empty() { assert holder(s, b.id, b.own).is_none() } }
+    assert keys_for(s, .Approve) == mrow.here("ctrl+shift+a", "shift+super+a")
+    assert holder(s, .Approve, mrow.here("ctrl+shift+a", "shift+super+a")).is_none()
+    assert rebind(mut s, .Approve, "ctrl+shift+y").is_ok()
+    assert keys_for(s, .Approve) == "ctrl+shift+y"
+    assert rebind(mut s, .Mute, mrow.here("ctrl+shift+a", "shift+super+a")).is_ok()
+    assert holder(s, .Refresh, "ctrl+shift+y") == .Some("Approve")
+    assert rebind(mut s, .Mute, "").is_ok() && rebind(mut s, .Approve, "").is_ok()
+    assert keys_for(s, .Approve).is_empty() && s.store.prefs.shortcuts.len() == 1
+    assert s.store.prefs.shortcuts.lookup("approve") == .Some("")
+    assert rebind(mut s, .Approve, mrow.here("ctrl+shift+a", "shift+super+a")).is_ok() && s.store.prefs.shortcuts.is_empty()
+    assert rebind(mut s, .Approve, "ctrl+shift+y").is_ok() && rebind(mut s, .Refresh, "").is_ok()
+    reset_shortcuts(mut s)
+    assert keys_for(s, .Approve) == mrow.here("ctrl+shift+a", "shift+super+a") && keys_for(s, .Refresh) == mrow.here("ctrl+r", "super+r")
+}
+
+test "the menu bar carries my keys on macos and drops changed ones elsewhere" {
+    let p = data.Prefs { experimental_shortcuts: true }
+    let approve = command_named(.Approve)
+    for mac in [true, false] { assert menu_keys(p, approve, mac) == "shift+super+a" }
+    p.shortcuts.insert("approve", "ctrl+shift+y")
+    p.shortcuts.insert("refresh", "")
+    assert menu_keys(p, command_named(.FinishReview), false) == "shift+super+r"
+    assert menu_keys(p, approve, true) == "ctrl+shift+y" && menu_keys(p, approve, false).is_empty()
+    for mac in [true, false] { assert menu_keys(p, command_named(.Refresh), mac).is_empty() }
+}
+
+test "the tabs tips name their commands keys" {
+    let s = frame()
+    let tabs: [mrow.detail.Tab; 3] = [.Overview, .Changes, .Conversation]
+    for i in 0..tabs.len() {
+        let id = tab_command(tabs[i])
+        assert command_named(id).keys == "cmd+alt+${i+1}" && keys_label(s, id) == mrow.here("Ctrl+Alt+${i+1}", "⌥⌘${i+1}")
+    }
+}
+
+test "the palette and the tips write keys as the platform does" {
+    let s = frame()
+    for (id, label) in [(Cmd.Approve, mrow.here("Ctrl+Shift+A", "⇧⌘A")), (.NextReview, mrow.here("Ctrl+Alt+]", "⌥⌘]")), (.ToggleSidebar, mrow.here("Ctrl+S", "⌃⌘S")),
+        (.Settings, mrow.here("Ctrl+,", "⌘,")), (.Palette, mrow.here("Ctrl+Shift+P", "⇧⌘P")), (.NextFile, "J"), (.NextCommit, "]"),
+        (.NextThread, mrow.here("Shift+N", "⇧N")), (.Mute, "")] { assert keys_label(s, id) == label }
+}
+
+test "j and k are plain letters on every platform" {
+    for mac in [true, false] {
+        assert parse(command_named(.NextFile).letter, mac) == "j"
+        assert parse(command_named(.PreviousFile).letter, mac) == "k"
+    }
+    let r = mrow.rig("changes")?
+    let at = r.offset() > 0.0
+    r.key(.Char('j'), true)
+    assert (r.offset() > 0.0) == at
+    r.key(.Char('j'), false)
+    assert r.offset() > 0.0
+}
+
+test "the review letters are plain and shifted letters on every platform" {
+    for mac in [true, false] {
+        for key in ["j","k","l","h","n","p","v","r","e","c","bracketleft","bracketright"] {
+            let count: u64 = 0
+            let shifted: u64 = 0
+            for c in COMMANDS {
+                let letter = parse(c.letter, mac)
+                if letter == key { count += 1 }
+                if letter == "shift+$key" { shifted += 1 }
+                assert letter != "super+$key" && letter != "ctrl+$key"
+            }
+            assert count == 1 && shifted == if key == "n" || key == "p" { 1u64 } else { 0u64 }
+        }
+    }
+}
+
+test "every review letter has its menu command" {
+    for id in [Cmd.NextFile,.PreviousFile,.NextHunk,.PreviousHunk,.NextCommit,.PreviousCommit,.NextOpenThread,
+        .PreviousOpenThread,.NextThread,.PreviousThread,.ToggleViewed,.Reply,.ResolveThread,.Comment] {
+        let c = command_named(id)
+        assert c.menu == "View" && c.keys.is_empty() && !c.letter.is_empty()
+    }
+}
+
+test "keycaps are glyphs on the mac and mrows names elsewhere" {
+    for (keys, here) in [("ctrl+shift+a", "Ctrl Shift A"), ("alt+enter", "Alt Enter"), ("escape", "Esc"), ("backspace", "Backspace")] {
+        assert std.text.join(caps(parse(keys, false), false), " ") == here
+    }
+    for (keys, mac) in [("cmd+shift+a", "⇧ ⌘ A"), ("alt+enter", "⌥ ↩"), ("escape", "⎋"), ("backspace", "⌫")] {
+        assert std.text.join(caps(parse(keys, true), true), " ") == mac
+    }
+    assert written(parse("ctrl+shift+a", false), false) == "Ctrl+Shift+A" && written(parse("cmd+shift+a", true), true) == "⇧⌘A"
+    assert written(parse("alt+enter", false), false) == "Alt+Enter"
+    assert parse("not a key", false).is_empty()
+}
+
+test "every command is answered, on a review and with nothing open" {
+    let lost: Vec<str> = []
+    for scene in ["to-review", "changes", "mine", "commits", "ask-chat", "done"] {
+        for row in COMMANDS {
+            let .Some(cmd) = row.id else { continue }
+            let s = frame()
+            let _ = mrow.scenes.prepare(mut s, scene)?
+            s.store.prefs.experimental_find = true
+            s.store.prefs.experimental_insights = true
+            s.store.prefs.experimental_snooze_date = true
+            s.store.prefs.experimental_windows = true
+            let fx = mrow.Fx {}
+            if !run(mut s, cmd, mut fx) { lost.push("$scene: ${cmd.id()}") }
+        }
+    }
+    for row in COMMANDS {
+        let .Some(cmd) = row.id else { continue }
+        let s = frame()
+        let fx = mrow.Fx {}
+        if !run(mut s, cmd, mut fx) { lost.push("nothing open: ${cmd.id()}") }
+    }
+    assert lost == []
+}
+
+test "every command is in the table once, under the name it is found by" {
+    let seen = Set.new<str>()
+    for row in COMMANDS {
+        if row.id is .Some(cmd) {
+            assert seen.insert(cmd.id())
+            assert named(cmd.id()) == .Some(cmd)
+        }
+    }
+    assert seen.len() == 90
+    assert named("restart-update").is_none() && named("").is_none()
+}
+
+test "keycaps name the keys as the menus do" {
+    for (keys, linux, mac) in [("escape", "Esc", "⎋"), ("alt+enter", "Alt+Enter", "⌥↩"), ("space", "Space", "Space"), ("pageup", "Page Up", "⇞"),
+        ("pagedown", "Page Down", "⇟"), ("delete", "Delete", "⌦"), ("backspace", "Backspace", "⌫"), ("ctrl+tab", "Ctrl+Tab", "⌃⇥"),
+        ("home", "Home", "↖"), ("end", "End", "↘"), ("alt+left", "Alt+←", "⌥←"), ("right", "→", "→"), ("up", "↑", "↑"), ("down", "↓", "↓"),
+        ("ctrl+minus", "Ctrl+-", "⌃-"), ("ctrl+equal", "Ctrl+=", "⌃="), ("semicolon", ";", ";"), ("quote", "'", "'"), ("backslash", "\\", "\\"),
+        ("backquote", "`", "`"), ("f5", "F5", "F5"), ("ctrl+shift+a", "Ctrl+Shift+A", "⌃⇧A")] {
+        assert written(keys, false) == linux
+        assert written(keys, true) == mac
+    }
+}
+
+test "a review letter with nothing to do here says nothing" {
+    for (scene, cmd) in [("overview-first", Cmd.ToggleViewed), ("overview-first", .PreviousFile), ("discussion", .ToggleViewed),
+        ("discussion", .PreviousFile), ("changes", .NextCommit), ("changes", .PreviousCommit)] {
+        let s = frame()
+        let _ = mrow.scenes.prepare(mut s, scene)?
+        let fx = mrow.Fx {}
+        on(mut s, .Letter(cmd), mut fx)
+        assert s.store.said.is_empty()
+        on(mut s, .Run(cmd), mut fx)
+        assert s.store.said.is_empty() && not_now(s, cmd).is_some()
+    }
+}

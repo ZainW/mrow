@@ -1,0 +1,511 @@
+namespace data
+
+@derive(Eq, Show)
+priv enum Change {
+    Reviewed { me: Option<Person>, state: ReviewState }
+    Merged
+    Retargeted(str)
+    AutoMerge(bool)
+    MadeReady
+    BranchUpdated
+    Edited(EditShown)
+}
+
+@derive(Eq, Show)
+priv enum ThreadChange {
+    Posted(Note)
+    Replied { thread: str, note: Note }
+    Held { thread: str, note: Note }
+    DraftEdited { note: i64, body: str }
+    DraftDeleted(i64)
+    Submitted
+}
+
+@derive(Eq, Show)
+priv struct Recorded {
+    url: str,
+    revision: data.since.ReviewedRevision,
+}
+
+@derive(Eq, Show)
+priv struct Readying {
+    key: RequestKey,
+    ask: Option<Person>,
+}
+
+@derive(Eq, Show)
+priv struct ItemChange {
+    key: RequestKey,
+    change: Change,
+}
+
+@derive(Eq, Show)
+priv struct ThreadsChange {
+    id: str,
+    change: ThreadChange,
+}
+
+@derive(Eq, Show)
+priv struct Outcome {
+    reviewed: Option<Recorded> = .None,
+    item: Option<ItemChange> = .None,
+    threads: Option<ThreadsChange> = .None,
+    /// A failed write may have created the review before it failed to add the reply.
+    reload_on_failure: bool = false,
+    review_submitted: bool = false,
+    readies: Option<Readying> = .None,
+}
+
+priv fn on_item(item: MergeRequest, move change: Change) -> Outcome { Outcome { item: .Some(ItemChange { key: item.key(), change }) } }
+
+priv fn on_threads(item: MergeRequest, move change: ThreadChange) -> Outcome { Outcome { threads: .Some(ThreadsChange { id: item.id.clone(), change }) } }
+
+@derive(Eq, Show)
+priv struct Overlay {
+    key: RequestKey,
+    from: u64,
+    change: Change,
+    saving: Option<OnItsWay> = .None,
+}
+
+@derive(Eq, Show)
+priv struct OnItsWay {
+    ticket: u64,
+    was: MergeRequest,
+}
+
+priv fn Change.apply(c: Change, mut m: MergeRequest, now: Date) {
+    match c {
+        .Reviewed { me, state } => show_reviewed(mut m, me, state, now),
+        .Merged => {
+            m.state = "merged"
+            m.merged_at = .Some(now)
+        },
+        .Retargeted(branch) => m.target_branch = branch.clone(),
+        .AutoMerge(on) => m.auto_merge = on,
+        // GitLab keeps a draft's flag in its title, and takes it off with the flag.
+        .MadeReady => {
+            m.title = data.mine.title_parts(m).rest
+            m.draft = false
+        },
+        // The forge works out again whether it can merge; until it says, nothing's known.
+        .BranchUpdated => if data.mine.needs_update(m) || (m.merge_status ?? "") == "need_rebase" { m.merge_status = .None },
+        .Edited(shown) => lay_edit(shown, mut m),
+    }
+}
+
+priv fn show_reviewed(mut m: MergeRequest, me: Option<Person>, state: ReviewState, now: Date) {
+    m.my_state = state
+    if state != .Unapproved {
+        m.my_review_at = .Some(now)
+        m.pushed_since_review = .None
+    }
+    let .Some(mine) = me else { return }
+    let approved: bool = state == .Approved
+    if state != .Approved && state != .Unapproved {
+        for u in m.approved_by { approved = approved || u.eq_ignore_ascii_case(mine.username) }
+    }
+    m.approved_by.retain { u => !u.eq_ignore_ascii_case(mine.username) }
+    if approved { m.approved_by.push(mine.username.clone()) }
+    for r in mut m.reviewers {
+        if r.person.username.eq_ignore_ascii_case(mine.username) {
+            r.state = state
+            r.approved = approved
+        }
+    }
+}
+
+priv fn ThreadChange.apply(c: ThreadChange, mut threads: Vec<Discussion>) {
+    match c {
+        .Posted(note) => threads.push(Discussion { id: "posted${note.id}", individual_note: true, notes: [note.clone()] }),
+        .Replied { thread, note } => {
+            for t in mut threads {
+                if t.id != thread { continue }
+                // It takes the thread's resolved state, as the forge's would.
+                let one: Note = note.clone()
+                if !t.notes.is_empty() {
+                    one.resolvable = t.notes[t.notes.len() - 1].resolvable
+                    one.resolved = t.notes[t.notes.len() - 1].resolved
+                }
+                t.notes.push(one)
+                break
+            }
+        },
+        .Held { thread, note } => {
+            for t in mut threads {
+                if t.id != thread { continue }
+                hold_note(mut t.notes, note)
+                break
+            }
+        },
+        .DraftEdited { note, body } => {
+            for t in mut threads {
+                for n in mut t.notes {
+                    if n.pending && n.id == note { n.body = body.clone() }
+                }
+            }
+        },
+        .DraftDeleted(note) => {
+            for t in mut threads { drop_draft(mut t.notes, note) }
+            threads.retain { t => !all_system(t) }
+        },
+        .Submitted => {
+            for t in mut threads {
+                for n in mut t.notes { n.pending = false }
+            }
+        },
+    }
+}
+
+priv fn hold_note(mut notes: Vec<Note>, note: Note) {
+    for n in notes {
+        if n.pending && n.id == note.id { return }
+    }
+    notes.push(note.clone())
+}
+
+priv fn drop_draft(mut notes: Vec<Note>, id: i64) { notes.retain { n => !(n.pending && n.id == id) } }
+
+/// A comment of mine the forge took, shown until the reload brings its own. The forge's ids
+/// are positive, so this one can't be mistaken for one to edit or reply to.
+priv fn posted(move me: Person, body: str, now: Date) -> Note { Note { id: -now.ms, body: body.clone(), author: me, created_at: now, system: false } }
+
+priv fn perform(
+    mut store: Store,
+    item: MergeRequest,
+    label: str,
+    move message: str,
+    refresh: bool,
+    reload: bool,
+    move outcome: Outcome,
+    move action: Action,
+) -> u64 {
+    if store.offline && store.fixture.is_none() { return finished_ticket(mut store, false) }
+    let ticket: u64 = new_ticket(mut store)
+    store.busy = .Some(label.clone())
+    store.outcomes.insert(ticket, outcome)
+    let again: Option<MergeRequest> = if reload { .Some(item.clone()) } else { .None }
+    if store.offline {
+        store.fixture = .Some(.Sending { ticket, action, message, refresh, reload: again })
+    } else {
+        store.jobs.push(.Act { item: item.clone(), action, message, refresh, reload: again, ticket: .Some(ticket) })
+    }
+    ticket
+}
+
+priv fn show_outcome(mut store: Store, move outcome: Outcome, now: Date) {
+    let Outcome { item, threads, review_submitted, .. } = move outcome
+    if move item is .Some(it) {
+        let ItemChange { key, change } = move it
+        if review_submitted {
+            let _ = store.pending_reviews.remove(key.id)
+            let _ = store.verdicts_owed.remove(key.id)
+        }
+        change_request(mut store, key, change, now)
+        store.overlays.push(Overlay { key, from: store.refresh_gen + 1, change })
+    }
+    if threads is .Some(t) { let _ = change_threads(mut store, t.id, { mut all => t.change.apply(mut all) }) }
+}
+
+priv fn show_sent(mut store: Store, move outcome: Outcome, sent: Sent, ticket: Option<u64>, now: Date) {
+    outcome.review_submitted = false
+    if sent.verdict {
+        if outcome.reviewed is .Some(r) { record_reviewed(mut store, r) }
+    } else {
+        if outcome.item is .Some(it) { let _ = store.verdicts_owed.insert(it.key.id.clone()) }
+        outcome.item = .None
+    }
+    if !sent.comments { outcome.threads = .None }
+    if sent.summary && ticket is .Some(t) { let _ = store.summaries_sent.insert(t) }
+    show_outcome(mut store, outcome, now)
+}
+
+priv fn reshape(mut store: Store, key: RequestKey, change: |mut MergeRequest| -> ()) {
+    for a in mut store.accounts {
+        for m in mut a.open {
+            if m.has_key(key) { change(mut m) }
+        }
+        for m in mut a.done {
+            if m.has_key(key) { change(mut m) }
+        }
+        for m in mut a.mine {
+            if m.has_key(key) { change(mut m) }
+        }
+    }
+}
+
+priv fn change_request(mut store: Store, key: RequestKey, change: Change, now: Date) { reshape(mut store, key, { mut m => change.apply(mut m, now) }) }
+
+priv fn landed_action(
+    mut store: Store,
+    result: Result<(), Failed>,
+    move learned: Learned,
+    message: str,
+    refresh: bool,
+    reload: Option<MergeRequest>,
+    ticket: Option<u64>,
+    now: Date,
+) {
+    store.busy = .None
+    let outcome: Option<Outcome> = if ticket is .Some(t) { store.outcomes.remove(t) } else { .None }
+    if result is .Err(e) {
+        action_refused(mut store, e.message, outcome, learned, refresh, reload, ticket, now)
+    } else {
+        action_done(mut store, outcome, learned, message, refresh, reload, now)
+    }
+    if ticket is .Some(t) { store.finished.insert(t, result is .Ok(_)) }
+}
+
+priv fn action_done(mut store: Store, move outcome: Option<Outcome>, move learned: Learned, message: str, refresh: bool, reload: Option<MergeRequest>, now: Date) {
+    let readied: Option<Readying> = .None
+    if move outcome is .Some(o) {
+        if o.reviewed is .Some(r) { record_reviewed(mut store, r) }
+        readied = o.readies.clone()
+        if learned is .Drafted(d) { name_held(mut o, d) }
+        show_outcome(mut store, o, now)
+        store.effects.badge = .Some(badge(store))
+    }
+    store.show(message.clone())
+    if reload is .Some(item) { load_discussions(mut store, item) }
+    let asking: bool = if readied is .Some(ready) { ask_once_ready(mut store, ready, learned) } else { false }
+    if refresh && !asking { store.refresh() }
+}
+
+priv fn name_held(mut o: Outcome, drafted: Drafted) {
+    let .Some(t) = o.threads.clone() else { return }
+    if t.change is .Held { thread, note } {
+        let named: Note = note.clone()
+        named.id = drafted.id
+        named.node_id = drafted.node.clone()
+        o.threads = .Some(ThreadsChange { id: t.id.clone(), change: .Held { thread: thread.clone(), note: named } })
+    }
+}
+
+priv fn action_refused(
+    mut store: Store,
+    error: str,
+    move outcome: Option<Outcome>,
+    learned: Learned,
+    refresh: bool,
+    reload: Option<MergeRequest>,
+    ticket: Option<u64>,
+    now: Date,
+) {
+    let reload_threads: bool = if outcome is .Some(o) { o.reload_on_failure } else { false }
+    let moved: Option<MergeRequest> = .None
+    if (error == data.review.MERGE_MOVED || error == data.review.AUTO_MERGE_MOVED) && outcome is .Some(o) && o.item is .Some(it) && store.diffs.contains(it.key.id) {
+        if store.item(it.key.id) is .Some(m) { moved = .Some(m.to_owned()) }
+    }
+    if learned is .Sent(sent) && sent != (Sent {}) && move outcome is .Some(o) {
+        show_sent(mut store, o, sent, ticket, now)
+        store.effects.badge = .Some(badge(store))
+        reload_threads = true
+    }
+    if reload is .Some(item) {
+        if error == data.review.HEAD_MOVED { store.reload_changes(item) }
+        if error == data.review.pending_elsewhere(item.forge) { store.review_notes.insert(item.id.clone(), error.clone()) }
+    }
+    if moved is .Some(item) { store.reload_changes(item) }
+    if store.walks.is_empty() {
+        store.show(error.clone())
+    } else {
+        store.walks.clear()
+        store.show("Stopped merging the stack: $error")
+    }
+    // A timeout may have gone through all the same.
+    if refresh { store.refresh() }
+    if reload_threads && reload is .Some(item) { load_discussions(mut store, item) }
+}
+
+priv fn record_reviewed(mut store: Store, reviewed: Recorded) {
+    let url: str = reviewed.url.clone()
+    if reviewed.revision.head is .Some(sha) { store.prefs.review_checkpoints.insert(url.clone(), sha.clone()) }
+    if reviewed.revision.head is .Some(_) || !store.prefs.reviewed_revisions.contains(url) {
+        store.prefs.reviewed_revisions.insert(url, reviewed.revision.clone())
+    }
+    store.settings_changed()
+}
+
+priv fn review_after(store: Store, item: MergeRequest, move shown: Outcome) -> Outcome {
+    if store.is_mine(item) { return shown }
+    let head: Option<str> = store.read_head(item)
+    let paths: Option<Names> = .None
+    if head is .Some(_) && store.all_files(item.id) is .Some(files) && files.len().to_i64() == item.file_count {
+        let all: Vec<str> = []
+        for f in files { all.push(f.path()) }
+        paths = .Some(Names.of(all))
+    }
+    shown.reviewed = .Some(Recorded { url: item.web_url.clone(), revision: data.since.ReviewedRevision { head, paths } })
+    shown
+}
+
+pub fn Store.read_head(store: Store, item: MergeRequest) -> Option<str> {
+    if store.diff_refs.get_view(item.id) is .Some(r) { .Some(r.head_sha.clone()) } else { .None }
+}
+
+pub fn Store.changes_moved(store: Store, item: MergeRequest) -> bool {
+    let .Some(read) = store.diff_refs.get_view(item.id) else { return false }
+    let .Some(listed) = store.item(item.id) else { return false }
+    if listed.head_sha is .Some(head) { head != read.head_sha } else { false }
+}
+
+pub fn Store.set_head(mut store: Store, id: str, sha: str) {
+    for a in mut store.accounts {
+        for m in mut a.open {
+            if m.id == id { m.head_sha = .Some(sha.clone()) }
+        }
+        for m in mut a.done {
+            if m.id == id { m.head_sha = .Some(sha.clone()) }
+        }
+        for m in mut a.mine {
+            if m.id == id { m.head_sha = .Some(sha.clone()) }
+        }
+    }
+}
+
+pub fn Store.reload_changes(mut store: Store, item: MergeRequest) {
+    let listed: MergeRequest = if store.item(item.id) is .Some(m) { m.to_owned() } else { item.clone() }
+    load_diffs(mut store, listed)
+    load_discussions(mut store, listed)
+}
+
+pub fn Store.approval_waits(store: Store, item: MergeRequest) -> Option<str> {
+    let .Some(files) = store.diffs.get_view(item.id) else { return .Some(data.review.NOT_LOADED) }
+    match files {
+        .Loaded(_) => .None,
+        .Failed(_) => .Some(data.review.NOT_LOADED_FAILED),
+        _ => .Some(data.review.NOT_LOADED),
+    }
+}
+
+/// The commit an approval of `item` names: the head its changes on screen were loaded at.
+/// Every approval goes through here, since one that names no commit is for whatever the
+/// forge has by the time it arrives. None when there's no such head, or the request has
+/// moved past it: the reason is said, and the changes are on their way.
+priv fn head_to_approve(mut store: Store, item: MergeRequest) -> Option<str> {
+    if store.changes_moved(item) {
+        store.show(data.review.HEAD_MOVED.clone())
+        store.reload_changes(item)
+        return .None
+    }
+    if store.approval_waits(item) is .Some(why) {
+        store.show(why)
+        store.load_details_if_needed(item)
+        store.reload_details(item)
+        return .None
+    }
+    let head: Option<str> = store.read_head(item)
+    if head is .None {
+        store.show(data.review.NO_COMMIT.clone())
+        load_diffs(mut store, item)
+    }
+    head
+}
+
+pub fn Store.approve(mut store: Store, item: MergeRequest) {
+    let .Some(sha) = head_to_approve(mut store, item) else { return }
+    let shown: Outcome = review_after(store, item, on_item(item, .Reviewed { me: store.me_of(item.forge), state: .Approved }))
+    let _ = perform(mut store, item, "Approving…", "Approved ${item.short_reference()}", true, true, shown, .Approve { sha })
+}
+
+pub fn Store.unapprove(mut store: Store, item: MergeRequest) {
+    let shown = on_item(item, .Reviewed { me: store.me_of(item.forge), state: .Unapproved })
+    let _ = perform(mut store, item, "Revoking approval…", "Approval revoked", true, false, shown, .Unapprove)
+}
+
+/// The commit a merge of `item` names: the head its changes on screen were loaded at, or with
+/// none loaded the one the last refresh found. Every merge names one, since one that doesn't
+/// takes whatever was pushed by the time it arrives. None when the request has moved past
+/// what's on screen, or a push landed while that was loading, so it came without its commit:
+/// that says `moved` and loads the changes. None too when no head is known.
+priv fn head_to_merge(mut store: Store, item: MergeRequest, moved: str) -> Option<str> {
+    let on_screen: bool = store.diffs.get_view(item.id) is .Some(l) && l is .Loaded(_)
+    if store.changes_moved(item) || (on_screen && store.read_head(item) is .None) {
+        store.show(moved.clone())
+        store.reload_changes(item)
+        return .None
+    }
+    let head: Option<str> = store.read_head(item)
+    if head is .None { head = if store.item(item.id) is .Some(listed) { listed.head_sha.clone() } else { item.head_sha.clone() } }
+    if head is .None { store.show(data.review.NO_HEAD.clone()) }
+    head
+}
+
+pub fn Store.merge(mut store: Store, item: MergeRequest, now: Date) {
+    if !store.is_mine(item) || store.status_of(item, now).standing != .Ready {
+        store.show("It isn’t ready to merge.")
+        return
+    }
+    let .Some(sha) = head_to_merge(mut store, item, data.review.MERGE_MOVED) else { return }
+    send_merge(mut store, item, sha)
+}
+
+priv fn send_merge(mut store: Store, item: MergeRequest, sha: str) {
+    let _ = perform(mut store, item, "Merging ${item.reference()}…", "Merged ${item.short_reference()}", true, false, on_item(item, .Merged), .Merge { sha: sha.clone() })
+}
+
+pub fn Store.merge_here(mut store: Store, item: MergeRequest, now: Date) {
+    store.merge(item, now)
+    if store.busy is .Some(_) { let _ = store.merged_here.insert(item.id.clone()) }
+}
+
+pub fn Store.set_auto_merge(mut store: Store, item: MergeRequest, on: bool) {
+    let at: Option<str> = .None
+    if on {
+        let .Some(sha) = head_to_merge(mut store, item, data.review.AUTO_MERGE_MOVED) else { return }
+        at = .Some(sha)
+    }
+    let label: str = if on { "Turning auto-merge on…" } else { "Turning auto-merge off…" }
+    let done: str = if on { "It merges once everything passes" } else { "Auto-merge is off" }
+    let _ = perform(mut store, item, label, done, true, false, on_item(item, .AutoMerge(on)), .SetAutoMerge { at })
+}
+
+pub fn Store.mark_ready(mut store: Store, item: MergeRequest, reviewer: Option<Person>) {
+    let shown = on_item(item, .MadeReady)
+    shown.readies = .Some(Readying { key: item.key(), ask: reviewer.clone() })
+    let _ = perform(mut store, item, "Marking it ready…", "${item.short_reference()} is ready for review", true, false, shown, .MarkReady { asking: reviewer is .Some(_) })
+}
+
+pub fn Store.is_readying(store: Store, item: MergeRequest) -> bool {
+    for o in store.outcomes.values_view() {
+        if o.readies is .Some(r) && item.has_key(r.key) { return true }
+    }
+    false
+}
+
+priv fn ask_once_ready(mut store: Store, ready: Readying, learned: Learned) -> bool {
+    let .Some(person) = ready.ask else { return false }
+    let item: Option<MergeRequest> = .None
+    if store.item(ready.key.id) is .Some(m) && m.has_key(ready.key) { item = .Some(m.to_owned()) }
+    let reference: str = "It"
+    let why: str = "it isn’t listed any more"
+    if item is .Some(m) {
+        reference = m.short_reference()
+        why = why_not_asked(m, person, learned)
+        if why.is_empty() {
+            store.add_reviewer(m, person)
+            return true
+        }
+    }
+    store.show("$reference is ready. Didn’t ask ${person.name}: $why.")
+    false
+}
+
+priv fn why_not_asked(item: MergeRequest, person: Person, learned: Learned) -> str {
+    let .Asked(said) = learned else { return "couldn’t check who’s asked (its host didn’t say who’s asked)" }
+    match said {
+        .Err(e) => "couldn’t check who’s asked (${e.message})",
+        .Ok(now) => {
+            if !now.open || !item.is_open() { return "it isn’t open any more" }
+            // Code owners GitHub adds on ready don't count: I said to ask them. Only they do.
+            if now.has(person.username) || is_asked(item, person) { "${person.name} is asked already" } else { "" }
+        },
+    }
+}
+
+priv fn is_asked(item: MergeRequest, person: Person) -> bool {
+    for r in item.reviewers {
+        if r.kind != .Team && r.person.username.eq_ignore_ascii_case(person.username) { return true }
+    }
+    false
+}

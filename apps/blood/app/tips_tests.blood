@@ -1,0 +1,417 @@
+namespace mrow
+
+priv fn tips_on(scene: str) -> Stage needs { ui.WindowHost, std.sys.Fs } fails { Invalid, data.Failed } {
+    let d = stage(scene)?
+    d.w.prefer(.Full)
+    d
+}
+
+fn tip_words(d: Stage) -> str {
+    if d.app.lightbox.shown.is_some() { return shown_tip(d, d.app.lightbox.tips) }
+    if d.app.pipeline.tips.get_view(MAIN) is .Some(t) && t.target != 0 { return shown_tip(d, t) }
+    shown_tip(d, d.app.tips)
+}
+
+priv fn shown_tip(d: Stage, t: kit.Tips) -> str {
+    if t.target == 0 || t.quiet { return "" }
+    let .Some(i) = d.w.slab.v.decl.find(ui.key("root").child("kit-tip").index(t.target)) else { return "" }
+    if !(d.w.slab.shown.alpha[i.to_u64()] > 0.0) { return "" }
+    let out = t.text.clone()
+    for k in t.keys { out.push(" $k") }
+    for row in t.more {
+        out.push("|${row.0}")
+        for k in row.1 { out.push(" $k") }
+    }
+    out
+}
+
+priv fn tip_of(d: Stage, title: str, id: mrow.actions.Cmd) -> str {
+    let out = title.clone()
+    for k in mrow.sidebar.caps(d.app, id) { out.push(" $k") }
+    out
+}
+
+priv fn in_header(key: str) -> ui.Id { ui.key("root").child("header").child(key) }
+
+priv fn hover_on(mut d: Stage, id: ui.Id) needs { ui.WindowHost } {
+    let r = d.w.rect_of(id)
+    assert r.is_some()
+    if r is .Some(at) { d.move_to(at.x + at.w / 2.0, at.y + at.h / 2.0) }
+}
+priv fn hover_off(mut d: Stage) needs { ui.WindowHost } { d.move_to(700.0, 816.0) }
+
+priv fn hover_rest(mut d: Stage, id: ui.Id) needs { ui.WindowHost } {
+    hover_off(mut d)
+    d.wait(500)
+    hover_on(mut d, id)
+    d.wait(750)
+}
+
+priv fn shortcut_of(d: Stage, id: ui.Id) -> str { if d.node(id) is .Some(e) { e.shortcut.clone() } else { "nothing there" } }
+
+priv fn told_of(d: Stage, id: ui.Id) -> str { if d.node(id) is .Some(e) { e.description.clone() } else { "nothing there" } }
+
+test "a tip opens after its delay and not before" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = tips_on("to-review")?
+        defer d.close()
+        hover_on(mut d, in_header("refresh"))
+        d.wait(550)
+        assert tip_words(d) == ""
+        d.wait(150)
+        assert tip_words(d) == tip_of(d, "Refresh", .Refresh)
+        let .Some(tip) = d.w.rect_of(ui.key("root").child("kit-tip").index(d.app.tips.target)) else { assert false; return }
+        let .Some(button) = d.w.rect_of(in_header("refresh")) else { assert false; return }
+        assert tip.y >= button.y + button.h && tip.x >= 8.0
+        hover_off(mut d)
+        assert tip_words(d) == ""
+    }
+}
+
+test "the next button along shows its tip at once and a pause brings the wait back" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = tips_on("to-review")?
+        defer d.close()
+        hover_on(mut d, in_header("refresh"))
+        d.wait(750)
+        assert tip_words(d) != ""
+        hover_on(mut d, in_header("toggle-sidebar"))
+        d.wait(17)
+        assert tip_words(d) == tip_of(d, "Toggle Sidebar", .ToggleSidebar)
+        hover_off(mut d)
+        d.wait(200)
+        hover_on(mut d, in_header("more"))
+        d.wait(17)
+        assert tip_words(d) == "More"
+        hover_off(mut d)
+        d.wait(400)
+        hover_on(mut d, in_header("refresh"))
+        d.wait(300)
+        assert tip_words(d) == ""
+        d.wait(450)
+        assert tip_words(d) != ""
+    }
+}
+
+test "keycaps are the keys the command answers to now" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = tips_on("to-review")?
+        d.app.store.prefs.experimental_shortcuts = true
+        d.app.store.prefs.shortcuts.insert("refresh", "ctrl+alt+g")
+        d.settle()
+        assert mrow.actions.keys_for(d.app, .Refresh) == "ctrl+alt+g"
+        hover_rest(mut d, in_header("refresh"))
+        assert tip_words(d) == tip_of(d, "Refresh", .Refresh) && tip_words(d).len() > "Refresh ".len()
+        assert shortcut_of(d, in_header("refresh")) == mrow.actions.keys_label(d.app, .Refresh)
+
+        for id in ["refresh", "mode-1"] { d.app.store.prefs.shortcuts.insert(id.clone(), "") }
+        d.settle()
+        hover_rest(mut d, in_header("refresh"))
+        assert tip_words(d) == "Refresh" && shortcut_of(d, in_header("refresh")) == ""
+        d.close()
+    }
+}
+
+test "no tip opens under a menu a panel or a sheet" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = tips_on("to-review")?
+        hover_rest(mut d, in_header("more"))
+        assert tip_words(d) == "More"
+        let .Some(at) = d.w.rect_of(in_header("more")) else { assert false; return }
+        d.click(at.x + at.w / 2.0, at.y + at.h / 2.0)
+        d.wait(1000)
+        assert d.app.popup.is_some()
+        assert tip_words(d) == ""
+        hover_on(mut d, in_header("refresh"))
+        d.wait(1000)
+        assert tip_words(d) == ""
+        d.close()
+        for scene in ["inbox", "settings", "palette"] {
+            let e = tips_on(scene)?
+            hover_on(mut e, in_header("refresh"))
+            e.wait(1000)
+            assert tip_words(e) == ""
+            e.close()
+        }
+    }
+}
+
+test "a press hides the tip until the pointer has left" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = tips_on("to-review")?
+        defer d.close()
+        hover_rest(mut d, in_header("toggle-sidebar"))
+        assert tip_words(d) != ""
+        let .Some(r) = d.w.rect_of(in_header("toggle-sidebar")) else { assert false; return }
+        let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+        d.quick(.Down { x, y })
+        assert tip_words(d) == ""
+        d.quick(.Up { x, y })
+        d.wait(1000)
+        assert tip_words(d) == ""
+        hover_rest(mut d, in_header("refresh"))
+        assert tip_words(d) != ""
+        d.quick(.Key { key: .Escape, mods: ui.Mods {} })
+        assert tip_words(d) == ""
+    }
+}
+
+test "pressing a picture or pipeline control hides its own tip before release" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let controls: [(str, f32, str, str); 2] = [("lightbox", 820.0, "Zoom to Fit", "Zoom to Fit"),
+            ("pipeline", 2300.0, "Open deploy:review-app on GitLab", "Open on GitLab")]
+        for (name, height, label, words) in controls {
+            let d = stage_on(stage_app(name)?, 1240.0, height)?
+            defer d.close()
+            let r = at_of(d.named("button", label).get()?)
+            let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+            d.move_to(x, y)
+            d.tick(750)
+            assert tip_words(d) == words
+            d.quick(.Down { x, y })
+            assert tip_words(d) == ""
+        }
+    }
+}
+
+test "Search shows its shortcut once and a disabled header button still has a tip" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("empty")?
+        defer d.close()
+        hover_rest(mut d, in_header("search"))
+        assert tip_words(d) == "Find a merge request or run a command"
+        hover_rest(mut d, in_header("open-tip"))
+        assert tip_words(d) == here("Open in Browser Ctrl O", "Open in Browser ⌘ O")
+        let target = d.node(in_header("open-tip")).get()?
+        assert target.text.is_empty() && target.shortcut.is_empty()
+    }
+}
+
+test "the pipeline dot shows its status without adding a Tab stop" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("to-review")?
+        defer d.close()
+        let reader = mrow.atspi.scene_tree(MAIN, d.w, true)
+        let .Some(dot) = reader.nodes.find_index({ n => n.name == "Pipeline: Passed" }) else { assert false; return }
+        assert !reader.nodes[dot].focusable
+        let r = reader.nodes[dot].rect
+        d.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0)
+        d.wait(750)
+        assert tip_words(d) == "Pipeline: Passed"
+    }
+}
+
+test "the account count has its own tip and still opens the account menu" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("to-review")?
+        defer d.close()
+        let account = mrow.sidebar.id().child("account-bar").child("account")
+        hover_rest(mut d, account)
+        assert d.app.tips.text == "Switch account"
+        assert d.app.tips.more == [("GitLab", [here("Alt", "⌃"), "1"]), ("GitHub", [here("Alt", "⌃"), "2"]), ("All accounts", [here("Alt", "⌃"), "0"])]
+        let badge = account.index(1)
+        hover_rest(mut d, badge)
+        assert tip_words(d) == "1 waiting in GitHub"
+        let r = d.w.rect_of(badge).get()?
+        d.click(r.x + r.w / 2.0, r.y + r.h / 2.0)
+        assert d.app.popup.is_some()
+        assert tip_words(d) == ""
+    }
+}
+
+test "the keyboard landing on a button shows its tip at once" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = tips_on("to-review")?
+        defer d.close()
+        for (key, title, command) in [("toggle-sidebar", "Toggle Sidebar", mrow.actions.Cmd.ToggleSidebar), ("refresh", "Refresh", .Refresh)] {
+            d.quick(.Key { key: .Tab, mods: ui.Mods {} })
+            d.wait(34)
+            assert d.w.focused() == in_header(key)
+            assert tip_words(d) == tip_of(d, title, command)
+        }
+    }
+}
+
+priv fn file_row_focused(d: Stage) -> bool { d.elements().any({ e => e.role == "treeitem" && e.focused }) }
+
+test "the keyboard moving down a list opens no tip under each row" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = tips_on("changes-tree-cursor")?
+        defer d.close()
+        d.wait(200)
+        assert file_row_focused(d) && tip_words(d) == ""
+        for _ in 0..3u64 {
+            d.quick(.Key { key: .Down, mods: ui.Mods {} })
+            d.wait(100)
+            assert file_row_focused(d) && tip_words(d) == ""
+        }
+        for (path, tip) in [("src/export/cursor.rs", true), ("Cargo.toml", false)] {
+            // The list has its own room over the diff: Home brings its first row back into it.
+            if !tip { d.quick(.Key { key: .Home, mods: ui.Mods {} }); d.wait(100) }
+            let .Some(row) = d.elements().find_index({ e => e.role == "treeitem" && e.label == path }) else { assert false; return }
+            let r = at_of(d.elements()[row])
+            hover_off(mut d)
+            d.wait(500)
+            d.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0)
+            d.wait(750)
+            assert tip_words(d) == (if tip { path.clone() } else { "" })
+        }
+    }
+}
+
+priv fn review_tab(d: Stage, name: str) -> Option<u64> { d.elements().find_index({ e => e.role == "tab" && e.label.starts_with(name) && e.rect[1] > 40.0 }) }
+
+test "the arrows among a reviews tabs open no tip and the pointer shows their keys" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = tips_on("to-review")?
+        defer d.close()
+        assert review_tab(d, "Overview").is_some()
+        for _ in 0..60u64 {
+            d.hit(.Tab)
+            if d.elements().any({ e => e.role == "tab" && e.focused && e.label.starts_with("Overview") }) { break }
+        }
+        d.wait(300)
+        assert d.elements().any({ e => e.role == "tab" && e.focused && e.label.starts_with("Overview") }) && tip_words(d) == ""
+        d.hit(.Right)
+        d.wait(200)
+        assert d.elements().any({ e => e.role == "tab" && e.focused && e.label.starts_with("Changes") }) && tip_words(d) == ""
+        hover_off(mut d)
+        d.wait(500)
+        let .Some(i) = review_tab(d, "Conversation") else { assert false; return }
+        let last = d.elements()[i].clone()
+        let r = at_of(last)
+        d.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0)
+        d.wait(750)
+        assert tip_words(d) == tip_of(d, "Conversation", .GoConversation)
+        assert last.description.contains(mrow.actions.keys_label(d.app, .GoConversation))
+    }
+}
+
+test "the arrows down the queue open no tip on a folds head" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = tips_on("waiting")?
+        defer d.close()
+        d.focus(mrow.sidebar.list_id())
+        let (waiting, snoozed) = (mrow.sidebar.row_id(d.app, "waiting").child("head"), mrow.sidebar.row_id(d.app, "snoozed").child("head"))
+        let heads: u64 = 0
+        for _ in 0..12u64 {
+            d.quick(.Key { key: .Down, mods: ui.Mods {} })
+            d.wait(200)
+            if d.w.focused() == waiting || d.w.focused() == snoozed { heads += 1 }
+            assert tip_words(d) == ""
+        }
+        assert heads >= 2
+        for (head, open) in [(waiting, d.app.store.waiting_open), (snoozed, d.app.store.snoozed_open)] {
+            hover_rest(mut d, head)
+            assert tip_words(d) == (if open { "Hide them ←" } else { "Show them →" })
+        }
+    }
+}
+
+test "a stacks head under the keyboard opens no tip" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = tips_on("mine-stack")?
+        defer d.close()
+        d.focus(mrow.sidebar.list_id())
+        let head = ui.NO_KEY
+        for _ in 0..12u64 {
+            d.quick(.Key { key: .Down, mods: ui.Mods {} })
+            d.wait(200)
+            if d.elements().any({ e => e.focused && e.role == "button" }) { head = d.w.focused() }
+            assert tip_words(d) == ""
+        }
+        assert head != ui.NO_KEY
+        hover_rest(mut d, head)
+        assert tip_words(d).starts_with("Show") || tip_words(d).starts_with("Fold")
+    }
+}
+
+test "a panes divider tells the keyboard its keys and the pointer its gestures" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = tips_on("ask")?
+        defer d.close()
+        for part in ["sidebar-edge", "ask-edge"] {
+            let id = ui.key("root").child("panes").child(part).child("divider")
+            hover_off(mut d)
+            d.focus(id)
+            d.wait(300)
+            assert d.w.focused() == id && tip_words(d) == here("Resize with the arrow keys|Default width Enter", "Resize with the arrow keys|Default width ↩")
+            assert tip_fits(d)
+            assert told_of(d, id).contains(here("Resize with the arrow keys. Default width Enter", "Resize with the arrow keys. Default width ↩"))
+            d.focus(mrow.sidebar.list_id())
+            hover_rest(mut d, id)
+            assert tip_words(d) == "Drag to resize|Double-click for the default width"
+            assert tip_fits(d)
+        }
+    }
+}
+priv fn tip_fits(d: Stage) -> bool {
+    d.w.rect_of(ui.key("root").child("kit-tip").index(d.app.tips.target)) is .Some(r) && r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= 1240.0 && r.y + r.h <= 820.0
+}
+
+test "a screen reader hears a tips keys once" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = tips_on("to-review")?
+        defer d.close()
+        for (key, command) in [("refresh", mrow.actions.Cmd.Refresh), ("toggle-sidebar", .ToggleSidebar)] {
+            let e = d.node(in_header(key)).get()?
+            assert e.shortcut == mrow.actions.keys_label(d.app, command) && !e.shortcut.is_empty()
+            assert e.description.is_empty()
+        }
+        let keys = mrow.actions.keys_label(d.app, .Palette)
+        let search = d.node(in_header("search")).get()?
+        assert search.description == "Find a merge request or run a command" && search.shortcut == keys
+        assert shortcut_of(d, in_header("more")) == ""
+        for e in d.elements() {
+            let last: Vec<str> = []
+            for part in e.description.split(", ") { last.push(part.clone()) }
+            if e.role != "button" || last.len() < 2 || !last[last.len() - 1].contains("+") { continue }
+            let own = last[last.len() - 1].clone()
+            assert !e.label.contains(own) && !e.description[..e.description.len() - own.len()].contains(own)
+        }
+    }
+}
+
+test "reduce motion shows a tip whole in its first frame" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for reduced in [false, true] {
+            let d = stage("to-review")?
+            d.w.prefer(if reduced { .Reduced } else { .Full })
+            d.app.reduced = reduced
+            hover_on(mut d, in_header("refresh"))
+            let partly = false
+            for _ in 0..60u64 {
+                d.wait(16)
+                let .Some(i) = d.w.slab.v.decl.find(ui.key("root").child("kit-tip").index(d.app.tips.target)) else { continue }
+                let a = d.w.slab.shown.alpha[i.to_u64()]
+                if a > 0.01 && a < 0.99 { partly = true }
+            }
+            assert tip_words(d) != "" && partly == !reduced
+            d.close()
+        }
+    }
+}
+
+test "a headless scene asked to writes keys as a mac does and answers to the same ones" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = tips_on("to-review")?
+        defer d.close()
+        let answers = mrow.actions.keys_for(d.app, .FinishReview)
+        assert mrow.actions.keys_label(d.app, .FinishReview) == here("Ctrl+Shift+R", "⇧⌘R")
+        d.app.mac_keys = true
+        d.settle()
+        assert mrow.actions.keys_label(d.app, .FinishReview) == "⇧⌘R" && mrow.actions.keys_label(d.app, .Approve) == "⇧⌘A"
+        hover_rest(mut d, in_header("refresh"))
+        assert tip_words(d) == "Refresh ⌘ R" && shortcut_of(d, in_header("refresh")) == "⌘R"
+        assert mrow.actions.keys_label(d.app, .AllAccounts) == "⌃0" && mrow.actions.keys_label(d.app, .ToReview) == "⌘1"
+        assert mrow.actions.keys_for(d.app, .FinishReview) == answers
+        let shown = d.app.sidebar_visible
+        d.press(.Char('s'), ui.Mods { cmd: true, ctrl: std.os.macos() })
+        assert d.app.sidebar_visible == !shown
+    }
+}
+
+test "only a headless run asking for a macs keys gets them" {
+    for (headless, asked) in [(false, "mac"), (true, "linux"), (true, ""), (false, "")] { assert writes_mac_keys(headless, asked) == std.os.macos() }
+    assert writes_mac_keys(true, "mac")
+}

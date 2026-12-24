@@ -1,0 +1,53 @@
+/// The caret's blink, as Rune keeps it (`rune-runtime/src/runtime/selection/blink.rs`): lit as it
+/// arrives and whenever it moves, then dark and lit by turns, and lit for good once it has stood
+/// still for a minute, so a window left alone stops waking. It is a clock and nothing else: the
+/// loop asks it when to look again (`run.blood`), and a scene leaves its carets out in the dark
+/// half (`ui.Scene.set_caret_hidden`). Captures and scripts never ask, so theirs is always lit.
+/// A caret is another one whenever its place or its text's length changes, so an edit, a move, a
+/// selection let go, composed text taken and the keyboard coming back all light it again.
+namespace mrow.blink
+
+/// Rune's times where the desktop names none (`CaretBlinkTiming::DEFAULT`, which is what Linux
+/// gets without a `cursor-blink-time`): half a second lit, half a second dark.
+pub const ON_NS: u64 = 500_000_000
+/// How long a caret blinks without moving: Rune's `IDLE_TIMEOUT_SECS`.
+pub const IDLE_NS: u64 = 60_000_000_000
+
+@derive(Copy, Eq)
+pub struct Blink {
+    pub window: u64 = 0
+    pub mark: u64 = 0
+    pub started: u64 = 0
+    /// How long it is lit, and how long dark: the desktop's own time when it names one
+    /// (`desktop.Event.Caret`), and 0 when the desktop says carets don't blink.
+    pub half: u64 = ON_NS
+}
+
+@derive(Copy, Eq)
+pub struct Phase { pub hidden: bool = false, pub due: u64 = 0 }
+
+pub fn Blink.step(mut b: Blink, window: u64, mark: u64, now: u64) -> Phase {
+    if mark == 0 || b.half == 0 {
+        b.window = 0
+        b.mark = 0
+        return Phase {}
+    }
+    if b.window != window || b.mark != mark || now < b.started {
+        b.window = window
+        b.mark = mark
+        b.started = now
+        return Phase { hidden: false, due: now + b.half }
+    }
+    let elapsed = now - b.started
+    if elapsed >= IDLE_NS { return Phase {} }
+    let period = b.half * 2
+    let turn = b.started + (elapsed / period) * period
+    let rests = b.started + IDLE_NS
+    if now - turn < b.half { Phase { hidden: false, due: std.num.min<u64>(turn + b.half, rests) } }
+    else { Phase { hidden: true, due: std.num.min<u64>(turn + period, rests) } }
+}
+
+pub fn Blink.stop(mut b: Blink) {
+    b.window = 0
+    b.mark = 0
+}

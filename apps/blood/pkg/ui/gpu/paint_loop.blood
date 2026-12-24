@@ -1,0 +1,83 @@
+namespace ui
+
+/// Linear opacity stops in fractions of a turn. The first and last levels hold
+/// through the ends of the turn. All instances sample the same wall clock.
+pub struct PaintCycle {
+    pub fps: u64
+    pub period: f32
+    pub phase: f32
+    pub still: f32
+    pub stops: [(f32, f32); 16]
+}
+
+priv fn PaintCycle.opacity(c: PaintCycle, time: Option<u64>) -> f32 {
+    let .Some(ns) = time else { return c.still }
+    let hz = c.fps.to_f64()
+    let sample = std.f64.floor(ns.to_f64() / 1.0e9 * hz + 1.0e-9) / hz
+    let turn = sample / c.period.to_f64() - c.phase.to_f64()
+    let x = (turn - std.f64.floor(turn)).to_f32()
+    if x <= c.stops[0].0 { return c.stops[0].1 }
+    for i in 1..c.stops.len() {
+        let (end, b) = c.stops[i]
+        if x <= end {
+            let (start, a) = c.stops[i - 1]
+            return a + (b - a) * (x - start) / (end - start)
+        }
+    }
+    c.stops[15].1
+}
+
+namespace ui.engine
+
+pub struct PaintLoop {
+    start: u64
+    alpha: f32
+    cycle: ui.PaintCycle
+}
+
+namespace ui
+
+/// Animate a local mark without rebuilding or laying out.
+pub fn View.paint_cycle<Msg>(mut v: View<Msg>, mark: ui.PaintRect, move cycle: ui.PaintCycle) {
+    let start = v.decl.paints.len()
+    if !v.paint_rect(mark) || v.decl.paints.len() == start { return }
+    if cycle.fps == 0 || cycle.fps > 1000 || !(cycle.period > 0.0) { return }
+    v.decl.paint_loops.push(ui.engine.PaintLoop { start, alpha: mark.fill.a, cycle: move cycle })
+}
+
+/// All instances use the next shared clock boundary, even after a late wake.
+fn next_sample(now: u64, fps: u64) -> u64 {
+    let second = 1_000_000_000u64
+    let part = now % second
+    let frame = part * fps / second + 1
+    sat_add_u64(now - part, (frame * second + fps - 1) / fps)
+}
+
+@budget(max_heap_allocs: 0)
+fn Scene.sample_paints<Msg>(mut w: Scene<Msg>) {
+    w.paint_due = .None
+    if w.slab.v.decl.paint_loops.is_empty() { return }
+    let s: view ui.engine.Shown = w.slab.shown
+    let viewport = ui.Rect.new(0.0, 0.0, w.slab.v.vw, w.slab.v.vh)
+    let clock: Option<u64> = if w.paint_at.is_some() || !(w.motion.pref is .Full) { w.paint_at } else { .Some(w.now_ns) }
+    let armed: u64 = 0
+    for group in w.slab.v.decl.paint_loops {
+        let paint = w.slab.v.decl.paints[group.start]
+        let i = paint.node.to_u64()
+        let box = s.presented[i]
+        if box.w <= 0.0 || box.h <= 0.0 || s.alpha[i] * group.alpha < 1.0 / 255.0 { continue }
+        let bounds = rect_intersect(viewport, ui.engine.clip_to(s.clip[i], paint.mark.placed(box)))
+        if bounds.w <= 0.0 || bounds.h <= 0.0 { continue }
+        if clock.is_some() && w.paint_at.is_none() && group.cycle.fps != armed {
+            armed = group.cycle.fps
+            w.paint_due = .Some(std.num.min(w.paint_due ?? std.u64.MAX, next_sample(w.now_ns, group.cycle.fps)))
+        }
+        w.slab.v.decl.paints[group.start].mark.fill.a = group.alpha * ui.clamp01(group.cycle.opacity(clock))
+    }
+}
+
+/// A headless capture samples loops exactly at its timestamp, even between wakes.
+pub fn Scene.freeze_paints<Msg>(mut w: Scene<Msg>, at: u64) {
+    w.paint_at = .Some(at)
+    if !w.slab.v.decl.paint_loops.is_empty() { w.pending = w.pending.join(.Paint) }
+}

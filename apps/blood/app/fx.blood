@@ -1,0 +1,89 @@
+namespace mrow
+
+pub enum Effect {
+    Focus(ui.Id)
+    FocusQuietly(ui.Id)
+    FocusAsBefore(ui.Id)
+    ScrollTo(u64, ui.Id, f32)
+    Copy(u64, str)
+    CopyCode(u64, str)
+    CopyImage(u64, Vec<u8>)
+    ViewerImage(u64, image.Image)
+    PastePrimary(u64)
+    Announce(u64, str)
+    Link(str)
+    Notify(str, str, str)
+    Badge(u64)
+    Install(data.update.Ready)
+    Open(str, str)
+    Activate(u64)
+    MoveWindow(u64)
+    Close(u64)
+    Quit
+}
+
+pub struct Fx {
+    pub window: u64 = MAIN
+    pub effects: Vec<Effect> = []
+    pub selected: Option<(u64, str)> = .None
+}
+
+pub fn Fx.push(mut fx: Fx, move effect: Effect) { fx.effects.push(move effect) }
+
+pub fn Fx.select(mut fx: Fx, window: u64, move text: str) {
+    if !text.is_empty() { fx.selected = .Some((window, move text)) }
+}
+
+pub fn Fx.edited(mut fx: Fx, window: u64, did: kit.Edited) {
+    fx.select(window, did.primary.clone())
+    if did.paste { fx.push(.PastePrimary(window)) }
+}
+
+priv fn update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    let fx = Fx {}
+    on(mut app, move msg, mut fx)
+    let _ = mrow.detail.settle(mut app)
+    if std.mem.replace(mut fx.selected, .None) is .Some(words) { app.selected = .Some(move words) }
+    for e in move fx.effects {
+        match move e {
+            .Focus(key) => {
+                if !mrow.landing.held(app, fx.window) { cmds.focus(key) }
+                mrow.landing.on(mut app, fx.window, key, .On)
+            }
+            .FocusQuietly(key) => {
+                if !mrow.landing.held(app, fx.window) { cmds.focus_quietly(key) }
+                mrow.landing.on(mut app, fx.window, key, .Off)
+            }
+            .FocusAsBefore(key) => {
+                if !mrow.landing.held(app, fx.window) { cmds.focus_quietly(key) }
+                mrow.landing.on(mut app, fx.window, key)
+            }
+            .Quit => cmds.quit()
+            .Close(id) => {
+                if id == MAIN {
+                    if app.offline { cmds.quit() }
+                    else { hide_main(mut app) }
+                }
+                else {
+                    if app.windows.turn.is_some() { let _ = mrow.windows.swap(mut app, id) }
+                    if app.seats.find_index({ seat => seat.id == id }) is .Some(i) && app.seats[i].stage.selected is .Some(request) {
+                        app.store.leave_window(request)
+                    }
+                    mrow.landing.forget(mut app, id)
+                    app.seats.retain { seat => seat.id != id }
+                    if app.front == id { app.front = MAIN }
+                }
+            }
+            .Open(key, title) => {
+                if app.seats.find_index({ s => s.key == key }) is .Some(i) {
+                    app.pending.push(.Activate(app.seats[i].id))
+                } else {
+                    let stage = mrow.windows.Stage { selected: mrow.windows.request_of(key) }
+                    app.seats.push(Seat { id: app.next_id, key: move key, title: move title, stage: move stage, size: ui.app.Size.new(1040.0, 780.0) })
+                    app.next_id += 1
+                }
+            }
+            other => app.pending.push(move other)
+        }
+    }
+}

@@ -1,0 +1,67 @@
+namespace mrow
+
+priv fn revision(mut s: App, id: str, head: str, diff: str) {
+    let file = mrow.fixtures.new_test_file()
+    file.diff = diff.clone()
+    s.store.diffs.insert(id.clone(), .Loaded([file.prepared()]))
+    s.store.diff_refs.insert(id.clone(), data.DiffRefs { base_sha: "base", start_sha: "base", head_sha: head.clone() })
+}
+
+priv fn write_draft(mut s: App, key: data.DraftKey, words: str) {
+    let kind = kit.EditKind.Put { from: 0, to: 0, text: words.clone(), typed: true }
+    mrow.detail.composer.on(mut s, .Edit(key.clone(), kit.EditAct { kind }), mut Fx {})
+}
+
+test "a restart restores comments replies and summaries and finds a moved line before opening it" {
+    provide { std.sys.MemFs } {
+        let path = data.drafts.path_in("/session")
+        std.sys.Fs.make_dir_all("/session")?
+        let before = stage_app("changes")?
+        let id = before.store.selected_id.clone() ?? ""
+        let file = mrow.fixtures.new_test_file().id()
+        let line = data.DraftKey.Line(id.clone(), file.clone(), 2)
+        let reply = data.DraftKey.Reply(id.clone(), "t1")
+        let comment = data.DraftKey.Comment(id.clone())
+        let summary = data.DraftKey.Summary(id.clone())
+        before.drafts_save = data.drafts.Saver.open(path, .None, mut before.drafts, before.wall)
+        revision(mut before, id, "first", "@@ -1,1 +1,3 @@\n a\n+first()\n+last()\n")
+        write_draft(mut before, line, "Keep the first call")
+        write_draft(mut before, reply, "Café ☕")
+        write_draft(mut before, comment, "One more thing")
+        write_draft(mut before, summary, "Looks good")
+        write_draft(mut before, .Revise(id.clone(), "t1", 7), "posted edit")
+        write_draft(mut before, .Edit(id.clone(), 21), "pending edit")
+        let saved = before.drafts_save.save_now(mut before.drafts, changes(before.store), before.wall)
+        let .Some(.SaveText { path: dest, text }) = saved else { assert false; return }
+        assert dest == path && before.store.jobs.is_empty()
+        std.sys.write_text(dest, text)?
+
+        let after = stage_app("changes")?
+        after.drafts_save = data.drafts.Saver.open(path, data.drafts.read(path), mut after.drafts, after.wall)
+        assert after.drafts.len() == 3 && !after.drafts.contains(line)
+        assert after.draft_text(reply) == "Café ☕" && after.draft_text(comment) == "One more thing"
+        assert after.draft_text(summary) == "Looks good"
+        revision(mut after, id, "second", "@@ -1,1 +1,4 @@\n a\n+new()\n+first()\n+last()\n")
+        assert drafts_turn(mut after)
+        let moved = data.DraftKey.Line(id.clone(), file, 3)
+        assert after.draft_text(moved) == "Keep the first call" && !after.drafts.contains(line)
+        after.line_comment = .Some(moved.clone())
+        write_draft(mut after, moved, "Please: ")
+        let _ = drafts_turn(mut after)
+        revision(mut after, id, "third", "@@ -1,1 +1,3 @@\n a\n+first()\n+last()\n")
+        assert drafts_turn(mut after)
+        assert after.line_comment == .Some(line.clone()) && !after.writing.boxes.contains(moved)
+        assert after.writing.boxes.get_view(line) is .Some(e) && e.caret == 8 && e.text == "Please: Keep the first call"
+
+        revision(mut after, id, "fourth", "@@ -1,1 +1,3 @@\n a\n+different()\n+last()\n")
+        assert drafts_turn(mut after)
+        assert after.line_comment.is_none() && !after.drafts.contains(line) && !after.writing.boxes.contains(line)
+        let unplaced = after.drafts_save.unplaced(id)
+        assert unplaced.len() == 1 && unplaced[0].text == "Please: Keep the first call"
+        after.store.stage_sends()
+        after.post(line)
+        after.hold(line)
+        assert after.posting.is_empty() && after.store.busy.is_none()
+        for job in after.store.jobs { assert job is .SaveText { .. } }
+    }
+}

@@ -1,0 +1,232 @@
+namespace data
+
+pub fn Store.people_key(store: Store, item: MergeRequest, query: str) -> PeopleKey {
+    PeopleKey { place: "${data.reviewers.scope_of(item, store.prefs)}/${item.project_path}", query: lowercase(trim(query)) }
+}
+
+pub fn Store.people_found(store: Store, item: MergeRequest, query: str) -> Option<view Loadable<Vec<Person>>> from { store } { store.people.get_view(store.people_key(item, query)) }
+
+pub fn Store.find_people(mut store: Store, item: MergeRequest, query: str) {
+    if store.offline { return }
+    let key: PeopleKey = store.people_key(item, query)
+    if store.people.get_view(key) is .Some(l) && (l is .Loading | .Loaded(_)) { return }
+    store.people.insert(key.clone(), .Loading)
+    store.jobs.push(.People { key, item: item.clone(), query: trim(query) })
+}
+
+priv fn people_in(store: Store, item: MergeRequest, query: str) -> Option<[Person]> from { store } {
+    if store.people_found(item, query) is .Some(l) { return listed(l) }
+    .None
+}
+
+pub fn Store.default_reviewer(store: Store, item: MergeRequest) -> Option<Person> {
+    if !data.reviewers.could_ask(item) || !store.is_mine(item) { return .None }
+    let favourites = data.reviewers.of(item, store.prefs)
+    let .Some(chosen) = favourites.default_person() else { return .None }
+    favourites.default_for(item, people_in(store, item, ""), people_in(store, item, chosen.username))
+}
+
+pub fn Store.find_default_reviewer(mut store: Store) -> bool {
+    let .Some(found) = store.selected() else { return false }
+    if store.offline || !data.reviewers.could_ask(found) || !store.is_mine(found) { return false }
+    let favourites = data.reviewers.of(found, store.prefs)
+    let .Some(chosen) = favourites.wanted_for(found) else { return false }
+    let query: str = ""
+    if store.people_found(found, "") is .Some(_) {
+        let listed: Option<[Person]> = people_in(store, found, "")
+        if listed is .None || favourites.default_for(found, listed, .None) is .Some(_) { return false }
+        query = chosen.username.clone()
+    }
+    if store.people_found(found, query) is .Some(_) { return false }
+    let item: MergeRequest = found.to_owned()
+    store.find_people(item, query)
+    true
+}
+
+@derive(Eq, Show)
+priv enum EditShown {
+    Asked(Reviewer)
+    Unasked(Reviewer)
+    AskedAgain { reviewers: Vec<Reviewer>, at: Date }
+    Opened
+    Closed(Date)
+    Rewritten { title: Option<str>, description: Option<str> }
+}
+
+priv fn perform_edit(mut store: Store, item: MergeRequest, label: str, move message: str, move edit: Edit, move shown: EditShown) -> u64 {
+    if store.offline { return finished_ticket(mut store, false) }
+    let ticket: u64 = new_ticket(mut store)
+    let key: RequestKey = item.key()
+    let was: MergeRequest = if store.item(item.id) is .Some(m) && m.has_key(key) { m.to_owned() } else { item.clone() }
+    reshape(mut store, key, { mut m => lay_edit(shown, mut m) })
+    store.overlays.push(Overlay { key, from: store.refresh_gen + 1, change: .Edited(shown), saving: .Some(OnItsWay { ticket, was }) })
+    store.busy = .Some(label.clone())
+    store.jobs.push(.Edit { item: item.clone(), edit, message, ticket })
+    ticket
+}
+
+priv fn landed_edit(mut store: Store, result: Result<(), Failed>, learned: Learned, message: str, ticket: u64) {
+    store.busy = .None
+    store.finished.insert(ticket, result is .Ok(_))
+    if learned is .Overtaken(theirs) { store.overtaken.insert(ticket, theirs.clone()) }
+    let saving: Option<u64> = store.overlays.find_index { o => o.saving is .Some(edit) && edit.ticket == ticket }
+    if result is .Err(e) {
+        if saving is .Some(at) {
+            let o: Overlay = store.overlays[at].clone()
+            drop_at(mut store.overlays, at)
+            if o.change is .Edited(shown) && o.saving is .Some(edit) { reshape(mut store, o.key, { mut m => undo_edit(shown, mut m, edit.was) }) }
+        }
+        store.show(e.message.clone())
+    } else {
+        if saving is .Some(at) {
+            store.overlays[at].saving = .None
+            store.overlays[at].from = store.refresh_gen + 1
+        }
+        store.show(message.clone())
+    }
+    store.refresh()
+}
+
+priv fn lay_edit(e: EditShown, mut m: MergeRequest) {
+    match e {
+        .Asked(who) => if m.reviewers.find_index({ r => same_reviewer(r, who) }) is .None { m.reviewers.push(who.clone()) },
+        .Unasked(who) => drop_reviewer(mut m, who),
+        .AskedAgain { reviewers, at } => {
+            if at > m.updated_at { m.updated_at = at }
+            for r in mut m.reviewers {
+                if is_among(reviewers, r) { r.state = .Unreviewed }
+            }
+        },
+        .Opened => {
+            m.state = "opened"
+            m.closed_at = .None
+        },
+        .Closed(at) => {
+            m.state = "closed"
+            m.closed_at = .Some(at)
+        },
+        .Rewritten { title, description } => {
+            if title is .Some(t) { m.title = t.clone() }
+            if description is .Some(d) { m.description = d.clone() }
+        },
+    }
+}
+
+priv fn undo_edit(e: EditShown, mut m: MergeRequest, was: MergeRequest) {
+    match e {
+        .Asked(who) => if was.reviewers.find_index({ r => same_reviewer(r, who) }) is .None { drop_reviewer(mut m, who) },
+        .Unasked(who) => {
+            if m.reviewers.find_index({ r => same_reviewer(r, who) }) is .Some(_) { return }
+            if was.reviewers.find_index({ r => same_reviewer(r, who) }) is .Some(at) { put_at(mut m.reviewers, at, was.reviewers[at].clone()) }
+        },
+        .AskedAgain { reviewers, at } => {
+            for r in mut m.reviewers {
+                if r.state != .Unreviewed || !is_among(reviewers, r) { continue }
+                for w in was.reviewers {
+                    if same_reviewer(w, r) {
+                        r.state = w.state
+                        break
+                    }
+                }
+            }
+            if m.updated_at == at { m.updated_at = was.updated_at }
+        },
+        .Opened | .Closed(_) => {
+            m.state = was.state.clone()
+            m.closed_at = was.closed_at
+        },
+        .Rewritten { title, description } => {
+            if title is .Some(_) { m.title = was.title.clone() }
+            if description is .Some(_) { m.description = was.description.clone() }
+        },
+    }
+}
+
+priv fn drop_reviewer(mut m: MergeRequest, who: Reviewer) { m.reviewers.retain { r => !same_reviewer(r, who) } }
+
+/// Whether two entries are the same reviewer. A team's slug may be someone's username.
+priv fn same_reviewer(a: Reviewer, b: Reviewer) -> bool { a.kind == b.kind && a.person.username.eq_ignore_ascii_case(b.person.username) }
+
+priv fn is_among(reviewers: [Reviewer], r: Reviewer) -> bool {
+    for i in 0..reviewers.len() {
+        if same_reviewer(reviewers[i], r) { return true }
+    }
+    false
+}
+
+priv fn reviewers_held(mut store: Store, item: MergeRequest) -> bool {
+    let held: bool = store.is_readying(item)
+    if held { store.show("Reviewers can change once ${item.short_reference()} is marked ready.") }
+    held
+}
+
+priv fn first_name(p: Person) -> str { p.name.split(" ")[0].clone() }
+
+pub fn Store.add_reviewer(mut store: Store, item: MergeRequest, person: Person) {
+    if is_asked(item, person) || reviewers_held(mut store, item) { return }
+    let first: str = first_name(person)
+    let added = Reviewer { person: person.clone(), state: .Unreviewed, approved: false, kind: .Person }
+    let edit: Edit = .AddReviewer { username: person.username.clone() }
+    let _ = perform_edit(mut store, item, "Asking $first…", "Asked $first to review", edit, .Asked(added))
+}
+
+pub fn Store.remove_reviewer(mut store: Store, item: MergeRequest, reviewer: Reviewer) {
+    if reviewer.kind == .Unknown || reviewers_held(mut store, item) { return }
+    let name: str = reviewer.person.name.clone()
+    if !data.mine.can_remove(item, reviewer) {
+        store.show("$name already reviewed it, and ${item.forge.name()} keeps everyone who reviewed on the list.")
+        return
+    }
+    let edit: Edit = .RemoveReviewer { reviewer: reviewer.clone() }
+    let _ = perform_edit(mut store, item, "Removing $name…", "Removed $name", edit, .Unasked(reviewer.clone()))
+}
+
+pub fn Store.ask_again(mut store: Store, item: MergeRequest, reviewers: Vec<Reviewer>, now: Date) {
+    if reviewers.is_empty() { return }
+    for r in reviewers {
+        if r.kind == .Unknown { return }
+    }
+    if reviewers_held(mut store, item) { return }
+    let who: str = first_name(reviewers[0].person)
+    if reviewers.len() == 2 { who = "$who and ${first_name(reviewers[1].person)}" }
+    if reviewers.len() > 2 { who = "$who and ${reviewers.len() - 1} others" }
+    let shown: EditShown = .AskedAgain { reviewers: reviewers.clone(), at: now }
+    let _ = perform_edit(mut store, item, "Asking $who again…", "Asked $who again", .AskAgain { reviewers: reviewers.clone() }, shown)
+}
+
+/// Rebases it (GitLab) or merges the target in (GitHub).
+pub fn Store.update_branch(mut store: Store, item: MergeRequest) {
+    let done: str = "${item.forge.updated_branch()} ${item.short_reference()}"
+    let _ = perform(mut store, item, item.forge.updating_branch(), done, true, false, on_item(item, .BranchUpdated), .UpdateBranch)
+}
+
+pub fn Store.set_open(mut store: Store, item: MergeRequest, open: bool, now: Date) {
+    let label: str = if open { "Reopening…" } else { "Closing…" }
+    let done: str = if open { "Reopened" } else { "Closed" }
+    let shown: EditShown = if open { .Opened } else { .Closed(now) }
+    let _ = perform_edit(mut store, item, label, "$done ${item.short_reference()}", .SetOpen(open), shown)
+}
+
+/// A request's title, without a GitLab draft's prefix, and its description.
+@derive(Eq, Show)
+pub struct Wording {
+    pub title: str = "",
+    pub description: str = "",
+}
+
+pub fn Wording.of(item: MergeRequest) -> Wording { Wording { title: data.mine.title_parts(item).rest, description: item.description.clone() } }
+
+/// Whether two descriptions read the same: a forge may keep the line endings of the browser
+/// they were typed in.
+priv fn same_text(a: str, b: str) -> bool { trim_end(a).replace("\r\n", "\n") == trim_end(b).replace("\r\n", "\n") }
+
+pub fn description_moved(forge: Forge) -> str { "The description changed on ${forge.name()} while you were editing. Save again to replace it with yours." }
+
+pub fn Store.edit_request(mut store: Store, item: MergeRequest, from: Wording, title: str, description: str) -> u64 {
+    let new_title: Option<str> = if trim(title) != trim(from.title) { .Some(data.mine.edited_title(item, title)) } else { .None }
+    let written: str = trim_end(description)
+    let new_description: Option<str> = if written != trim_end(from.description) { .Some(written) } else { .None }
+    if new_title is .None && new_description is .None { return finished_ticket(mut store, true) }
+    let edit: Edit = .Text { title: new_title.clone(), description: new_description.clone(), opened_with: from.description.clone() }
+    perform_edit(mut store, item, "Saving…", "Saved", edit, .Rewritten { title: new_title, description: new_description })
+}

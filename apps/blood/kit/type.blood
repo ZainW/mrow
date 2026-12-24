@@ -1,0 +1,149 @@
+namespace kit
+
+pub const REGULAR: f32 = 400.0
+pub const MEDIUM: f32 = 500.0
+pub const SEMIBOLD: f32 = 600.0
+pub const BOLD: f32 = 700.0
+
+pub const FACE_SANS: u8 = 16u8
+pub const FACE_MONO: u8 = 32u8
+/// Charis SIL: regular, bold, italic, bold italic. Semibold draws as bold, as it does in Rune.
+pub const FACE_SERIF: u8 = 40u8
+pub const FACE_ICONS: u8 = 44u8
+pub const FACE_TRACKED: u8 = 48u8
+
+const TRACKS: [f32; 1] = [-0.2]
+const TRACK_SPECS: [str; 1] = ["track=-0.2"]
+
+@derive(Copy, Eq)
+pub enum Family { Sans, Mono, Serif }
+
+@derive(Copy, Eq)
+pub struct Type {
+    pub size: f32
+    pub weight: f32 = 400.0
+    pub family: kit.Family = kit.Family.Sans
+    pub italic: bool = false
+    pub tnum: bool = false
+    /// The line's height in points; 0 is Rune's own, 1.25 times the size.
+    pub lh: f32 = 0.0
+    pub track: f32 = 0.0
+}
+
+@inline
+pub fn sans(size: f32, weight: f32) -> kit.Type { kit.Type { size, weight } }
+
+@inline
+pub fn mono(size: f32, weight: f32) -> kit.Type { kit.Type { size, weight, family: kit.Family.Mono } }
+
+@inline
+pub fn serif(size: f32, weight: f32) -> kit.Type { kit.Type { size, weight, family: kit.Family.Serif } }
+
+pub fn Type.lines(t: kit.Type, multiple: f32) -> kit.Type {
+    kit.Type { lh: std.f32.round(t.size * multiple * 2.0) / 2.0, ..t }
+}
+
+@inline
+pub fn Type.lh_pt(t: kit.Type, pt: f32) -> kit.Type { kit.Type { lh: pt, ..t } }
+
+@inline
+pub fn Type.slanted(t: kit.Type) -> kit.Type { kit.Type { italic: true, ..t } }
+
+@inline
+pub fn Type.tabular(t: kit.Type) -> kit.Type { kit.Type { tnum: true, ..t } }
+
+/// Letter spacing: `pt` points after every letter, the last one too, and no ligatures, as
+/// Rune's `.tracking(pt)`. Only the spacings in `TRACKS` exist (Mrow's is -0.2); any other
+/// draws with none.
+@inline
+pub fn Type.tracking(t: kit.Type, pt: f32) -> kit.Type { kit.Type { track: pt, ..t } }
+
+@inline
+pub fn Type.weighted(t: kit.Type, weight: f32) -> kit.Type { kit.Type { weight, ..t } }
+
+pub fn Type.line_height(t: kit.Type) -> f32 {
+    if t.lh > 0.0 { t.lh } else { t.size * 1.25 }
+}
+
+fn weight_ix(weight: f32) -> u8 {
+    if weight < 450.0 { 0u8 } else if weight < 550.0 { 1u8 } else if weight < 650.0 { 2u8 } else { 3u8 }
+}
+
+pub fn Type.face(t: kit.Type) -> u8 {
+    let plain: u8 = match t.family {
+        .Sans => FACE_SANS + weight_ix(t.weight) + (if t.italic { 4u8 } else { 0u8 }) + (if t.tnum { 8u8 } else { 0u8 })
+        .Mono => FACE_MONO + weight_ix(t.weight) + (if t.italic { 4u8 } else { 0u8 })
+        .Serif => FACE_SERIF + (if t.weight >= 600.0 { 1u8 } else { 0u8 }) + (if t.italic { 2u8 } else { 0u8 })
+    }
+    if t.track == 0.0 { return plain }
+    for i in 0u64..TRACKS.len() {
+        if std.f32.abs(TRACKS[i] - t.track) < 0.005 { return FACE_TRACKED + 32u8 * i.to_u8() + (plain - FACE_SANS) }
+    }
+    plain
+}
+
+/// One face slot's registration: the file, weight and OpenType features, plus the features to
+/// fall back to where a host refuses letter spacing.
+pub struct FaceSpec {
+    pub face: u8
+    pub spec: str
+    pub weight: u8 = 0u8
+    pub features: str = ""
+    pub fallback: str = ""
+}
+
+priv fn add_face(mut out: Vec<kit.FaceSpec>, slot: u8, spec: str, weight: u8, feats: str) {
+    out.push(kit.FaceSpec { face: slot, spec: spec.clone(), weight, features: feats.clone() })
+    for i in 0u64..TRACKS.len() {
+        let at = FACE_TRACKED + 32u8 * i.to_u8() + (slot - FACE_SANS)
+        let features = if feats.is_empty() { TRACK_SPECS[i].clone() } else { "${feats},${TRACK_SPECS[i]}" }
+        out.push(kit.FaceSpec { face: at, spec: spec.clone(), weight, features, fallback: feats.clone() })
+    }
+}
+
+/// Every face slot Mrow registers, in order: one per weight and slant of Inter and Geist Mono,
+/// the four Charis SIL faces, each with its tracked bank, and the icon face.
+pub fn face_specs(fonts: str, icons: str) -> Vec<kit.FaceSpec> {
+    let out: Vec<kit.FaceSpec> = []
+    let inter = "${fonts}/InterVariable.ttf"
+    let inter_oblique = "${inter}#oblique"
+    let geist = "${fonts}/GeistMono-Variable.ttf"
+    let geist_oblique = "${geist}#oblique"
+    // The toolkit's body face (slot 0, `ui.FACE_REGULAR`) is Mrow's Inter, as Rune's is, so a
+    // widget that asks for no face draws Inter and no Fontconfig match is needed to start.
+    out.push(kit.FaceSpec { face: 0u8, spec: inter.clone(), weight: 0u8 })
+    for w in 0u8..4u8 {
+        add_face(mut out, FACE_SANS + w, inter, w, "")
+        add_face(mut out, FACE_SANS + 4u8 + w, inter_oblique, w, "")
+        add_face(mut out, FACE_SANS + 8u8 + w, inter, w, "tnum")
+        add_face(mut out, FACE_SANS + 12u8 + w, inter_oblique, w, "tnum")
+        add_face(mut out, FACE_MONO + w, geist, w, "")
+        add_face(mut out, FACE_MONO + 4u8 + w, geist_oblique, w, "")
+    }
+    add_face(mut out, FACE_SERIF, "${fonts}/CharisSIL-Regular.ttf", 0u8, "")
+    add_face(mut out, FACE_SERIF + 1u8, "${fonts}/CharisSIL-Bold.ttf", 0u8, "")
+    add_face(mut out, FACE_SERIF + 2u8, "${fonts}/CharisSIL-Italic.ttf", 0u8, "")
+    add_face(mut out, FACE_SERIF + 3u8, "${fonts}/CharisSIL-BoldItalic.ttf", 0u8, "")
+    out.push(kit.FaceSpec { face: FACE_ICONS, spec: icons.clone(), weight: 0u8 })
+    out
+}
+
+@inline
+pub fn Type.font(t: kit.Type) -> ui.Font { ui.Font.sized(t.size, t.face()) }
+
+pub fn register_fonts(mut sh: ui.Window, fonts: str, icons: str) -> bool needs { ui.WindowHost } {
+    let ok = true
+    for f in face_specs(fonts, icons) {
+        ok = sh.font(f.face, f.spec, f.weight) && ok
+        if !f.features.is_empty() {
+            let got = sh.font_features(f.face, f.features)
+            if !got && !f.fallback.is_empty() {
+                ok = sh.font_features(f.face, f.fallback) && ok
+            } else if !got { ok = false }
+        }
+    }
+    // Mrow's colours were chosen where one is laid over another in sRGB, as Rune and CSS lay
+    // them. Blood's hosts blend in linear light unless asked; only the Linux host can be.
+    let _ = sh.blend_srgb(true)
+    ok
+}

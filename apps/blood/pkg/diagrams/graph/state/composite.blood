@@ -1,0 +1,132 @@
+namespace diagrams
+
+priv fn composite_ends(d: StateDiagram, cid: u64, leaving: bool, skip: [bool]) -> Vec<u64> {
+    let scopes: Vec<u64> = []
+    for r in 0..d.composites.len() {
+        if d.composites[r].r#region && d.composites[r].parent == .Some(cid) { scopes.push(r) }
+    }
+    if scopes.is_empty() { scopes.push(cid) }
+    let ends: Vec<u64> = []
+    for scope in scopes {
+        for n in 0..d.states.len() {
+            let i = if leaving { d.states.len() - 1 - n } else { n }
+            if i < skip.len() && skip[i] { continue }
+            let kind = d.states[i].kind
+            if kind == .Note || (leaving && kind == .Start) { continue }
+            if state_within(d, d.states[i].cluster, scope) {
+                ends.push(i)
+                break
+            }
+        }
+    }
+    ends
+}
+
+priv fn resolve_composites(mut p: StateParser) {
+    let candidates: Vec<(u64, u64)> = []
+    p.composite_ids.for_each { id, cid =>
+        if p.ids.lookup(id) is .Some(at) && !state_within(p.d, p.d.states[at].cluster, cid) {
+            candidates.push((cid, at))
+        }
+    }
+    if candidates.is_empty() { return }
+    let gone = Vec.filled(p.d.states.len(), false)
+    for (_, at) in candidates { gone[at] = true }
+    loop {
+        let clear: Vec<u64> = []
+        for (cid, at) in candidates {
+            if !gone[at] { continue }
+            if composite_ends(p.d, cid, false, gone).is_empty() || composite_ends(p.d, cid, true, gone).is_empty() {
+                clear.push(at)
+            }
+        }
+        if clear.is_empty() { break }
+        // Only after the loop: every candidate is tested against the same mask, or the order they come in decides.
+        for at in clear { gone[at] = false }
+    }
+    if !gone.contains(true) { return }
+    let enter: Vec<Vec<u64>> = Vec.filled(gone.len(), [])
+    let leave: Vec<Vec<u64>> = Vec.filled(gone.len(), [])
+    for (cid, at) in candidates {
+        if gone[at] {
+            enter[at] = composite_ends(p.d, cid, false, gone)
+            leave[at] = composite_ends(p.d, cid, true, gone)
+        }
+    }
+    let edges = p.d.edges.len()
+    for i in 0..edges {
+        let a = p.d.edges[i].from
+        let b = p.d.edges[i].to
+        if !gone[a] && !gone[b] { continue }
+        let source: [u64; 1] = [a]
+        let target: [u64; 1] = [b]
+        let from: [u64] = if gone[a] { leave[a].view_of() } else { source[..] }
+        let to: [u64] = if gone[b] { enter[b].view_of() } else { target[..] }
+        p.d.edges[i].from = from[0]
+        p.d.edges[i].to = to[0]
+        hold_regions(mut p, from, to)
+    }
+    let remap: Vec<u64> = Vec.with_capacity(gone.len())
+    let kept: u64 = 0
+    for removed in gone {
+        remap.push(kept)
+        if !removed { kept += 1 }
+    }
+    for e in mut p.d.edges {
+        e.from = remap[e.from]
+        e.to = remap[e.to]
+    }
+    let index: u64 = 0
+    p.d.states.retain { _ =>
+        index += 1
+        !gone[index - 1]
+    }
+    p.ids.clear()
+}
+
+priv fn state_within(d: StateDiagram, cluster: Option<u64>, cid: u64) -> bool {
+    let scope = cluster
+    for _ in 0..=MAX_DEPTH {
+        let c = scope ?? return false
+        if c == cid { return true }
+        scope = d.composites[c].parent
+    }
+    false
+}
+
+// The first `--` puts earlier states and nested composites in a region of
+// their own. Each separator opens the next region under the same parent.
+priv fn state_divide(mut p: StateParser) -> bool {
+    let top = state_scope(p) ?? return false
+    let parent = if p.d.composites[top].r#region {
+        p.stack.truncate(p.stack.len() - 1)
+        p.d.composites[top].parent ?? return false
+    } else {
+        let first = state_region(mut p, top) ?? return false
+        for st in mut p.d.states {
+            if st.cluster == .Some(top) { st.cluster = .Some(first) }
+        }
+        for i in 0..first {
+            if p.d.composites[i].parent == .Some(top) { p.d.composites[i].parent = .Some(first) }
+        }
+        top
+    }
+    let next = state_region(mut p, parent) ?? return false
+    p.stack.push(next)
+    true
+}
+
+priv fn state_composite_budget(mut p: StateParser) -> bool {
+    if !state_budget(mut p) { return false }
+    if p.stack.len() >= MAX_DEPTH {
+        p.limit = .Some(depth_limit(p.kind))
+        return false
+    }
+    true
+}
+
+priv fn state_region(mut p: StateParser, parent: u64) -> Option<u64> {
+    if !state_composite_budget(mut p) { return .None }
+    p.d.composites.push(Composite { title: "", parent: .Some(parent), r#region: true })
+    .Some(p.d.composites.len() - 1)
+}

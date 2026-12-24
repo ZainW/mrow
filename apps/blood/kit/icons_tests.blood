@@ -1,0 +1,266 @@
+namespace kit.tests
+
+fn font_u16(f: Vec<u8>, at: u64) -> u64 { (f[at].to_u64() << 8u64) | f[at + 1u64].to_u64() }
+
+fn font_i16(f: Vec<u8>, at: u64) -> i64 {
+    let v = font_u16(f, at).to_i64()
+    if v >= 32768 { v - 65536 } else { v }
+}
+
+fn font_u32(f: Vec<u8>, at: u64) -> u64 { (font_u16(f, at) << 16u64) | font_u16(f, at + 2u64) }
+
+fn font_table(f: Vec<u8>, tag: str) -> u64 {
+    let t = std.bytes.of_str(tag)
+    let n = font_u16(f, 4u64)
+    for i in 0..n {
+        let rec = 12u64 + i * 16u64
+        if f[rec] == t[0u64] && f[rec + 1u64] == t[1u64] && f[rec + 2u64] == t[2u64] && f[rec + 3u64] == t[3u64] {
+            return font_u32(f, rec + 8u64)
+        }
+    }
+    0u64
+}
+
+/// One glyph of the icon font, in font units: its bearing, the box its header gives (which holds
+/// the control points of its curves too) and the box of the ink itself.
+@derive(Copy)
+struct IconInk {
+    bearing: i64
+    x_min: i64
+    x_max: i64
+    y_min: i64
+    y_max: i64
+    drawn: bool
+    ink: ui.Rect = ui.Rect.zero()
+}
+
+fn curve_span(a: f32, c: f32, b: f32) -> (f32, f32) {
+    let lo = std.f32.min(a, b)
+    let hi = std.f32.max(a, b)
+    let bend = a - 2.0 * c + b
+    if bend != 0.0 {
+        let t = (a - c) / bend
+        if t > 0.0 && t < 1.0 {
+            let at = (1.0 - t) * (1.0 - t) * a + 2.0 * t * (1.0 - t) * c + t * t * b
+            lo = std.f32.min(lo, at)
+            hi = std.f32.max(hi, at)
+        }
+    }
+    (lo, hi)
+}
+
+fn glyph_ink(f: Vec<u8>, at: u64) -> ui.Rect {
+    let contours = font_u16(f, at)
+    let ends: Vec<u64> = []
+    for c in 0..contours { ends.push(font_u16(f, at + 10u64 + c * 2u64)) }
+    let count = ends[contours - 1u64] + 1u64
+    let p = at + 10u64 + contours * 2u64
+    p = p + 2u64 + font_u16(f, p)
+    let flags: Vec<u8> = []
+    while flags.len() < count {
+        let fl = f[p]
+        p += 1u64
+        flags.push(fl)
+        if fl & 8u8 != 0u8 {
+            for _ in 0..f[p].to_u64() { flags.push(fl) }
+            p += 1u64
+        }
+    }
+    let xs: Vec<f32> = []
+    let x: i64 = 0
+    for i in 0..count {
+        let fl = flags[i]
+        if fl & 2u8 != 0u8 {
+            let d = f[p].to_i64()
+            p += 1u64
+            x = if fl & 16u8 != 0u8 { x + d } else { x - d }
+        } else if fl & 16u8 == 0u8 {
+            x = x + font_i16(f, p)
+            p += 2u64
+        }
+        xs.push(x.to_f32())
+    }
+    let ys: Vec<f32> = []
+    let y: i64 = 0
+    for i in 0..count {
+        let fl = flags[i]
+        if fl & 4u8 != 0u8 {
+            let d = f[p].to_i64()
+            p += 1u64
+            y = if fl & 32u8 != 0u8 { y + d } else { y - d }
+        } else if fl & 32u8 == 0u8 {
+            y = y + font_i16(f, p)
+            p += 2u64
+        }
+        ys.push(y.to_f32())
+    }
+    let x0: f32 = 1.0e9
+    let x1: f32 = -1.0e9
+    let y0: f32 = 1.0e9
+    let y1: f32 = -1.0e9
+    let first: u64 = 0u64
+    for c in 0..contours {
+        let n = ends[c] + 1u64 - first
+        for k in 0..n {
+            let i = first + k
+            if flags[i] & 1u8 != 0u8 {
+                x0 = std.f32.min(x0, xs[i])
+                x1 = std.f32.max(x1, xs[i])
+                y0 = std.f32.min(y0, ys[i])
+                y1 = std.f32.max(y1, ys[i])
+                continue
+            }
+            // A control point: its curve runs between its neighbours, or halfway to one that is
+            // a control point too.
+            let before = first + (k + n - 1u64) % n
+            let after = first + (k + 1u64) % n
+            let ax = if flags[before] & 1u8 != 0u8 { xs[before] } else { (xs[before] + xs[i]) / 2.0 }
+            let ay = if flags[before] & 1u8 != 0u8 { ys[before] } else { (ys[before] + ys[i]) / 2.0 }
+            let bx = if flags[after] & 1u8 != 0u8 { xs[after] } else { (xs[after] + xs[i]) / 2.0 }
+            let by = if flags[after] & 1u8 != 0u8 { ys[after] } else { (ys[after] + ys[i]) / 2.0 }
+            let (lx, hx) = curve_span(ax, xs[i], bx)
+            let (ly, hy) = curve_span(ay, ys[i], by)
+            x0 = std.f32.min(x0, lx)
+            x1 = std.f32.max(x1, hx)
+            y0 = std.f32.min(y0, ly)
+            y1 = std.f32.max(y1, hy)
+        }
+        first = ends[c] + 1u64
+    }
+    ui.Rect.new(x0, y0, x1 - x0, y1 - y0)
+}
+
+struct IconFont {
+    upm: i64
+    glyphs: Vec<IconInk>
+}
+
+fn icon_font() -> IconFont needs { std.sys.Fs } {
+    let f = std.sys.Fs.read("kit/assets/mrow-icons.ttf") ?? []
+    assert f.len() > 12u64
+    let head = font_table(f, "head")
+    let hmtx = font_table(f, "hmtx")
+    let loca = font_table(f, "loca")
+    let glyf = font_table(f, "glyf")
+    assert head != 0u64 && hmtx != 0u64 && loca != 0u64 && glyf != 0u64
+    let count = font_u16(f, font_table(f, "maxp") + 4u64)
+    let metrics = font_u16(f, font_table(f, "hhea") + 34u64)
+    let long = font_i16(f, head + 50u64) != 0
+    let glyphs: Vec<IconInk> = []
+    for g in 0..count {
+        let from = if long { font_u32(f, loca + g * 4u64) } else { font_u16(f, loca + g * 2u64) * 2u64 }
+        let to = if long { font_u32(f, loca + g * 4u64 + 4u64) } else { font_u16(f, loca + g * 2u64 + 2u64) * 2u64 }
+        // Past the last full metric a glyph has a bearing alone, after the metrics.
+        let bearing = if g < metrics { font_i16(f, hmtx + g * 4u64 + 2u64) } else { font_i16(f, hmtx + metrics * 4u64 + (g - metrics) * 2u64) }
+        let at = glyf + from
+        if to > from {
+            glyphs.push(IconInk { bearing, x_min: font_i16(f, at + 2u64), y_min: font_i16(f, at + 4u64), x_max: font_i16(f, at + 6u64), y_max: font_i16(f, at + 8u64), drawn: true, ink: glyph_ink(f, at) })
+        } else {
+            glyphs.push(IconInk { bearing, x_min: 0, x_max: 0, y_min: 0, y_max: 0, drawn: false })
+        }
+    }
+    IconFont { upm: font_u16(f, head + 18u64).to_i64(), glyphs }
+}
+
+test "every icon's glyph says where its ink starts" {
+    provide { std.sys.SystemFs } {
+        let font = icon_font()
+        assert font.glyphs.len() == kit.icons.COUNT + 9u64
+        assert kit.icons.KIT_SEARCH.cp.to_u64() == 0xE000u64 + kit.icons.COUNT
+        assert kit.icons.KIT_EXPAND_ALL.cp.to_u64() == 0xE000u64 + kit.icons.COUNT + 7u64
+        for i in kit.icons.COUNT..kit.icons.COUNT + 8u64 {
+            let k = font.glyphs[i + 1u64]
+            assert k.drawn && k.bearing == k.x_min
+        }
+        let off_centre: u64 = 0u64
+        for i in 0..kit.icons.COUNT {
+            let g = font.glyphs[i + 1u64]
+            assert kit.icons.ALL[i].cp.to_u64() == 0xE000u64 + i
+            assert g.drawn
+            assert g.bearing == g.x_min
+            assert g.ink.x >= 0.0 && g.ink.x + g.ink.w <= font.upm.to_f32() && g.ink.y >= 0.0 && g.ink.y + g.ink.h <= font.upm.to_f32()
+            assert g.x_min.to_f32() <= g.ink.x && g.x_max.to_f32() >= g.ink.x + g.ink.w
+            if g.x_min > 0 { off_centre += 1u64 }
+        }
+        assert off_centre > kit.icons.COUNT / 2u64
+    }
+}
+
+@derive(Copy)
+enum IconMsg { Nop }
+
+const ICON_SIDE: f32 = 16.0
+const ICON_PAD: f32 = 8.0
+const ICON_GAP: f32 = 4.0
+
+fn icon_column(_s: u8, mut v: ui.View<IconMsg>) {
+    let p = kit.Pal.new(false)
+    v.col("icons", ui.Box { w: .Fill, h: .Fill, gap: ICON_GAP, pad: ui.Insets.all(ICON_PAD), style: v.style(ui.Style { bg: .Some(p.chrome) }) }) { mut v =>
+        for i in 0..kit.icons.COUNT {
+            v.col_ix(i, ui.Box { w: .Fixed(ICON_SIDE), h: .Fixed(ICON_SIDE) }) { mut v =>
+                kit.icon(mut v, "i", kit.icons.ALL[i], ICON_SIDE, p.text)
+            }
+        }
+    }
+}
+
+test "a live host draws each icon's ink where its drawing has it in the box" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let font = icon_font()
+        assert font.upm == 2048
+        if !ui.host_capabilities().is_empty() && std.os.target() is .Linux {
+            let width: f32 = 64.0
+            let height: f32 = ICON_PAD * 2.0 + kit.icons.COUNT.to_f32() * (ICON_SIDE + ICON_GAP)
+            let sh = ui.Window.open(width, height, "kit-icons", ui.tokens.Theme.Light, ui.SurfaceMode.Headless)
+            defer sh.close()
+            assert sh.is_open()
+            assert kit.register_fonts(mut sh, "../desktop/assets/fonts", "kit/assets/mrow-icons.ttf")
+            let w = ui.Scene.open<IconMsg>(1024, width, height)
+            w.prefer(.Instant)
+            let _ = w.step_host_with(0u8, mut sh, icon_column)
+            w.invalidate()
+            let kind = w.step_host_with(0u8, mut sh, icon_column)
+            let _ = sh.present_offscreen(mut w, kind, w.wants_frame())
+            let size = sh.pixel_size()
+            let pw = size.w.to_u64()
+            let ph = size.h.to_u64()
+            assert pw > 0u64 && ph > 0u64
+            let scale = pw.to_f32() / width
+            let px: buf<u8> = std.buf.filled<u8>(pw * ph * 4u64, 0u8)
+            let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, pw * ph * 4u64)
+            assert sh.read_pixels(mut dst) == pw * ph * 4u64
+            let paper = dst[1u64].to_i64()
+            let side = (ICON_SIDE * scale).to_u64()
+            let unit = ICON_SIDE * scale / font.upm.to_f32()
+            let column = ui.Id.root().child("icons")
+            for i in 0..kit.icons.COUNT {
+                let at = w.rect_of(column.index(i)) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+                assert at.w == ICON_SIDE
+                let x0 = (at.x * scale).to_u64()
+                let y0 = (at.y * scale).to_u64()
+                let left = side
+                let right: u64 = 0u64
+                let top = side
+                let bottom: u64 = 0u64
+                for y in 0..side {
+                    for x in 0..side {
+                        let g = dst[((y0 + y) * pw + x0 + x) * 4u64 + 1u64].to_i64()
+                        if paper - g > 40 {
+                            if x < left { left = x }
+                            if x > right { right = x }
+                            if y < top { top = y }
+                            if y > bottom { bottom = y }
+                        }
+                    }
+                }
+                let g = font.glyphs[i + 1u64]
+                dbg(kit.icons.name(i))
+                assert right >= left
+                assert std.f32.abs(left.to_f32() - g.ink.x * unit) <= 1.0
+                assert std.f32.abs(right.to_f32() + 1.0 - (g.ink.x + g.ink.w) * unit) <= 1.0
+                assert std.f32.abs(top.to_f32() - (font.upm.to_f32() - g.ink.y - g.ink.h) * unit) <= 1.0
+                assert std.f32.abs(bottom.to_f32() + 1.0 - (font.upm.to_f32() - g.ink.y) * unit) <= 1.0
+            }
+        }
+    }
+}

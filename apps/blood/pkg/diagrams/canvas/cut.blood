@@ -1,0 +1,42 @@
+namespace diagrams
+
+priv fn outside(curve: [Point], box: Rect) -> Vec<Vec<Point>> {
+    let runs: Vec<Vec<Point>> = []
+    let run: Vec<Point> = []
+    for i in 1..curve.len() {
+        let a = curve[i-1]
+        let b = curve[i]
+        if run.is_empty() { run.push(a) }
+        if inside_span(a,b,box) is .Some(span) {
+            if span.0 > 0.0 { run.push(lerp(a,b,span.0)) }
+            if run.len() >= 2 { runs.push(std.mem.take(mut run)) }
+            else { run.clear() }
+            if span.1 < 1.0 {
+                run.push(lerp(a,b,span.1))
+                run.push(b)
+            }
+        } else {
+            run.push(b)
+        }
+    }
+    if run.len() >= 2 { runs.push(move run) }
+    runs
+}
+
+priv fn inside_span(a: Point, b: Point, box: Rect) -> Option<(f32,f32)> {
+    let dx = b.x-a.x
+    let dy = b.y-a.y
+    let t0: f32 = 0.0
+    let t1: f32 = 1.0
+    for side in [(-dx,a.x-box.x0),(dx,box.x1-a.x),(-dy,a.y-box.y0),(dy,box.y1-a.y)] {
+        let p = side.0
+        let q = side.1
+        if p.abs() < 1e-9 {
+            if q < 0.0 { return .None }
+        } else {
+            let r = q/p
+            if p < 0.0 { t0 = t0.max(r) } else { t1 = t1.min(r) }
+        }
+    }
+    if t0 < t1 { .Some((t0,t1)) } else { .None }
+}

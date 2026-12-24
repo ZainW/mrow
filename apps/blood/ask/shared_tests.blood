@@ -1,0 +1,220 @@
+namespace ask
+
+test "Cursor routes load replay and permissions by session before the load reply" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let c = Client { agent: .Cursor, generation: 1 }
+        let a = t.join("one")?
+        let b = t.join("two")?
+        std.sys.Fs.make_dir_all(a)?
+        std.sys.Fs.make_dir_all(b)?
+        let hello = c.add(.{ chat: "x" }, .{ agent: .Cursor, reach: .Edit, folder: a.clone(), session: "a", resume: true })
+        assert hello.lines.len() == 1
+        assert c.add(.{ chat: "y" }, .{ agent: .Cursor, folder: b.clone() }).lines.is_empty()
+        let opens = c.line(r#"{"id":1,"result":{}}"#)
+        assert opens[0].output.lines[0].contains("session/load") && opens[0].output.lines[0].contains("\"reach\":\"edit\"")
+        assert opens[1].output.lines[0].contains("session/new")
+        let replay = c.line(r#"{"method":"session/update","params":{"sessionId":"a","update":{"sessionUpdate":"user_message_chunk","content":{"text":"earlier"}}}}"#)
+        assert replay[0].key.chat == "x" && replay[0].output.events[0] is .Update(.Chunk(.Question, "earlier"))
+        assert c.line(r#"{"id":3,"result":{"sessionId":"b"}}"#)[0].output.lines[0].contains("\"modeId\":\"ask\"")
+        for (session, path, allowed) in [("a", a.clone(), true), ("a", b.clone(), false), ("b", b.clone(), false)] {
+            let replies = c.line("{\"id\":\"permission\",\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"$session\",\"toolCall\":{\"kind\":\"edit\",\"rawInput\":{\"path\":\"$path/new\"}},\"options\":[{\"kind\":\"allow_once\",\"optionId\":1},{\"kind\":\"reject\",\"optionId\":2}]}}")
+            let index: u64 = if session == "a" { 0 } else { 1 }
+            assert c.find(replies[0].key) == .Some(index)
+            let check = replies[0].output.checks[0].clone()
+            let folder = c.sessions[index].protocol.start.folder.clone()
+            let reply = c.sessions[index].protocol.permission(check, check.resolve(folder))
+            assert reply.lines[0].contains("\"optionId\":1") == allowed
+            assert reply.events.is_empty() == allowed
+        }
+        let unknown = c.line(r#"{"id":7,"method":"session/request_permission","params":{"sessionId":"other","toolCall":{"kind":"read"},"options":[{"kind":"allow_once","optionId":1}]}}"#)
+        assert unknown[0].output.checks[0].detached == .Some((Reach.Read, "")) && unknown[0].output.events.is_empty()
+        assert c.line(r#"{"id":2,"result":{}}"#)[0].output.lines[0].contains("\"modeId\":\"agent\"")
+        assert c.line(r#"{"id":5,"error":{"message":"no agent mode"}}"#)[0].output.events[0] is .Ready("a", _)
+        assert c.line(r#"{"id":4,"result":{}}"#)[0].output.events[0] is .Ready("b", _)
+        let _ = c.command(0, .Stop)
+        let late = c.line(r#"{"id":8,"method":"session/request_permission","params":{"sessionId":"a","toolCall":{"kind":"edit"}}}"#)
+        assert late[0].output.checks[0].detached == .Some((Reach.Edit, a.clone()))
+        let _ = c.exit(1, "")
+        let replacement = Client { agent: .Cursor, generation: 2, registry: c.registry }
+        let init = replacement.add(.{ chat: "z" }, .{ agent: .Cursor, folder: b.clone() })
+        assert init.lines[0].contains("\"id\":6")
+        let old = replacement.line(r#"{"id":9,"method":"session/request_permission","params":{"sessionId":"a","toolCall":{"kind":"edit"}}}"#)
+        assert old[0].output.checks[0].detached == .Some((Reach.Edit, a))
+        assert replacement.exit(1, "stale").is_empty() && !replacement.stopping
+    }
+}
+
+test "revoking edits reaches active, detached and unfinished sessions across a restart" {
+    let c = Client { agent: .Cursor, generation: 1 }
+    let _ = c.add(.{ chat: "x" }, .{ agent: .Cursor, reach: .Edit, folder: "/one", session: "a", resume: true })
+    let _ = c.line(r#"{"id":1,"result":{}}"#)
+    let _ = c.add(.{ chat: "y" }, .{ agent: .Cursor, reach: .Edit, folder: "/two" })
+    let _ = c.add(.{ chat: "z" }, .{ agent: .Cursor, reach: .Edit, folder: "/three", session: "c", resume: true })
+    let _ = c.command(1, .Stop)
+    let _ = c.command(0, .Stop)
+    c.revoke_edits()
+    assert c.sessions[0].protocol.start.reach == .Read
+    let _ = c.command(0, .Stop)
+    assert c.line(r#"{"id":3,"result":{"sessionId":"b"}}"#)[0].output.lines == [ask.acp.cancel("b")]
+    let replacement = Client { agent: .Cursor, generation: 2, registry: c.registry }
+    for session in ["a", "b", "c"] {
+        let late = replacement.line("{\"id\":9,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"$session\",\"toolCall\":{\"kind\":\"edit\"}}}")
+        assert late[0].output.checks[0].detached is .Some((Reach.Read, _))
+    }
+}
+
+test "a late new session is cancelled without closing a sibling catalog" {
+    let c = Client { agent: .Cursor, generation: 1 }
+    let _ = c.add(.{ chat: "x" }, .{ agent: .Cursor, folder: "/one" })
+    let _ = c.line(r#"{"id":1,"result":{}}"#)
+    let _ = c.command(0, .Stop)
+    let catalog = c.add(.{ chat: "", catalog: .Some(.Cursor) }, .{ agent: .Cursor, folder: "/empty", catalog: true })
+    assert catalog.lines.len() == 1 && catalog.lines[0].contains("session/new")
+    let late = c.line(r#"{"id":2,"result":{"sessionId":"old"}}"#)
+    assert late[0].output.lines == [ask.acp.cancel("old")]
+    let ready = c.line(r#"{"id":3,"result":{"sessionId":"catalog"}}"#)
+    assert ready[0].output.lines.is_empty() && ready[0].output.events[0] is .Ready("catalog", _)
+    assert !c.stopping && c.sessions.len() == 1
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Pair {
+    left: ask.Stage = .Ready
+    right: ask.Stage = .Ready
+    restarted: bool = false
+    broken: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum Move { Prompt(u64), Cancel(u64), Reply(u64), Update(u64), Exit, Restart, StaleExit }
+
+@derive(Copy)
+priv struct Shared { broadcast_cancel: bool = false }
+
+priv fn connected(generation: u64) -> ask.Client {
+    let c = ask.Client { agent: .Opencode, generation }
+    let _ = c.add(.{ chat: "x" }, .{ agent: .Opencode, folder: "/x" })
+    let _ = c.add(.{ chat: "y" }, .{ agent: .Opencode, folder: "/y" })
+    let _ = c.line(r#"{"id":1,"result":{}}"#)
+    let _ = c.line(r#"{"id":2,"result":{"sessionId":"a"}}"#)
+    let _ = c.line(r#"{"id":3,"result":{"sessionId":"b"}}"#)
+    c
+}
+
+priv fn restore(s: Pair) -> ask.Client {
+    let c = connected(if s.restarted { 2 } else { 1 })
+    for (i, stage) in [(0u64, s.left), (1u64, s.right)] {
+        if stage != .Ready { let _ = c.command(i, .Prompt(["test"])) }
+        if stage == .Interrupted { let _ = c.command(i, .Interrupt) }
+    }
+    c
+}
+
+impl verify.Model<Pair, Move> for Shared {
+    fn init(_m: Self, mut out: Vec<Pair>) { out.push(.{}) }
+    fn actions(_m: Self, s: Pair, mut out: Vec<Move>) {
+        if s.left == .Exited { out.push(.Restart); return }
+        out.push(.Exit)
+        if s.restarted { out.push(.StaleExit) }
+        for (i, stage) in [(0u64, s.left), (1u64, s.right)] {
+            if stage == .Ready { out.push(.Prompt(i)) }
+            else {
+                out.push(.Reply(i))
+                if stage == .Answering {
+                    out.push(.Cancel(i))
+                    out.push(.Update(i))
+                }
+            }
+        }
+    }
+
+    fn step(m: Self, s: Pair, action: Move) -> Option<Pair> {
+        let n = s
+        let c = if action == .Restart { connected(2) } else { restore(s) }
+        match action {
+            .Exit => {
+                let gen = c.generation
+                let replies = c.exit(gen, "")
+                n.broken = !c.stopping || !c.sessions.is_empty() || replies.len() != 2 ||
+                    !replies.any({ d => d.key.chat == "x" && d.output.events.any({ e => e is .Exited }) }) ||
+                    !replies.any({ d => d.key.chat == "y" && d.output.events.any({ e => e is .Exited }) })
+                n.left = .Exited
+                n.right = .Exited
+                return .Some(n)
+            }
+            .Restart => {
+                n.restarted = true
+                n.broken = c.sessions[0].protocol.stage != .Ready || c.sessions[1].protocol.stage != .Ready
+            }
+            .StaleExit => n.broken = !c.exit(1, "").is_empty() || c.stopping || c.sessions.len() != 2
+            .Prompt(i) => {
+                let out = c.command(i, .Prompt(["test"]))
+                n.broken = out.lines.len() != 1 || !(out.events[0] is .Working)
+            }
+            .Cancel(i) => {
+                let out = c.command(i, .Interrupt)
+                if m.broadcast_cancel { let _ = c.command(1 - i, .Interrupt) }
+                let expected = if i == 0 { "a" } else { "b" }
+                n.broken = out.lines != [ask.acp.cancel(expected)] || c.stopping ||
+                    c.sessions[i].protocol.stage != .Interrupted ||
+                    c.sessions[1 - i].protocol.stage != (if i == 0 { s.right } else { s.left })
+            }
+            .Update(i) => {
+                let session = if i == 0 { "a" } else { "b" }
+                let replies = c.line("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"$session\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"text\":\"word\"}}}}")
+                n.broken = replies.len() != 1 || replies[0].key != c.sessions[i].key ||
+                    !(replies[0].output.events[0] is .Update(.Chunk(.Answer, "word")))
+            }
+            .Reply(i) => {
+                let id: u64 = if i == 1 && s.left != .Ready { 5 } else { 4 }
+                let replies = c.line("{\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}")
+                n.broken = replies.len() != 1 || replies[0].key != c.sessions[i].key ||
+                    !(replies[0].output.events[0] is .Answered(_)) || c.sessions[i].protocol.stage != .Ready
+            }
+        }
+        if !n.broken {
+            n.left = c.sessions[0].protocol.stage
+            n.right = c.sessions[1].protocol.stage
+        }
+        .Some(n)
+    }
+    fn check(_m: Self, s: Pair, mut broken: Vec<verify.FailureId>) {
+        if s.broken { broken.push(verify.FailureId.invariant("routing", .Custom("shared process isolation"))) }
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Predicate { Cancelled(u64), Ended(u64), Down, Restarted }
+
+impl verify.Temporal<Pair, Move, Predicate, u8> for Shared {
+    fn holds(_m: Self, p: Predicate, s: Pair) -> bool {
+        match p {
+            .Cancelled(i) => (if i == 0 { s.left } else { s.right }) == .Interrupted
+            .Ended(i) => (if i == 0 { s.left } else { s.right }) is .Ready | .Exited
+            .Down => s.left == .Exited
+            .Restarted => s.restarted && s.left == .Ready && s.right == .Ready
+        }
+    }
+    fn law(_m: Self, a: Move) -> Option<u8> {
+        match a { .Restart => .Some(0), .Reply(0) => .Some(1), .Reply(1) => .Some(2), _ => .None }
+    }
+    fn law_bit(_m: Self, b: u8) -> u8 { b }
+    fn properties(_m: Self, mut props: Vec<verify.Property<Predicate>>, mut fair: Vec<verify.Fairness<u8>>) {
+        props.push(.LeadsTo { trigger: .Down, response: .Restarted })
+        for i in 0..2 { props.push(.LeadsTo { trigger: .Cancelled(i), response: .Ended(i) }) }
+        for i in 0u8..3u8 { fair.push(.Weak(i)) }
+    }
+}
+
+test "cancel is local, exit reaches both chats and restart serves both" {
+    let spec = verify.spec<Shared, Pair, Move>(Shared {})
+    let space = spec.explore(.{ deadlock: true })
+    spec.liveness(space, .{})
+    assert space.states_len() == 20
+    assert space.generated_edges() == 89
+    let mutant = verify.spec<Shared, Pair, Move>(Shared { broadcast_cancel: true })
+    let bad = mutant.try_explore(.{ deadlock: true })
+    verify.breaks("cancel hits both", bad.verdict, kind: .Some(.Custom("shared process isolation"))).assert_caught()
+}

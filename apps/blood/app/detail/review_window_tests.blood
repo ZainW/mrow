@@ -1,0 +1,286 @@
+namespace mrow
+
+priv fn Stage.painted_in(d: Stage, key: str) -> str fails { Invalid } {
+    let .Some(id) = d.review_node(key) else { fail Invalid { message: "missing $key" } }
+    let decl: view ui.engine.Decl = d.w.slab.v.decl
+    let text = ""
+    for run in decl.paint_texts {
+        let i = run.node.to_u64()
+        while i > 0 {
+            if decl.id[i] == id {
+                let start = run.byte_off.to_u64()
+                text.push(std.text.from_utf8_lossy(decl.bytes[start..start + run.byte_len.to_u64()]))
+                break
+            }
+            i = decl.parent[i].to_u64()
+        }
+    }
+    text
+}
+
+priv fn Stage.span_of(d: Stage, key: str) -> (f32, f32) fails { Invalid } {
+    let r = d.review_rect(key, "review-panel")?
+    (r.y, r.y + r.h)
+}
+
+test "the first pending comment takes focus and Tab reveals the ring" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("review-outbox")?
+        defer d.close()
+        let first = d.w.focused()
+        assert d.elements().any({ e => e.focused && e.label.starts_with("src/export/job.rs:28:") })
+        assert !d.w.focus_visible()
+        d.hit(.Tab)
+        assert d.w.focused() != first && d.w.focus_visible()
+    }
+}
+
+test "only the list gives way in a short window" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for name in ["review-outbox-one", "review-outbox", "review-outbox-many"] {
+            for (width, height) in [(1240.0f32, 820.0f32), (1000.0, 480.0), (760.0, 820.0)] {
+                let d = stage_on(stage_app(name)?, width, height)?
+                defer d.close()
+                let panel = d.span_of("panel")?
+                let list = d.span_of("review-outbox-scroll")?
+                let check = d.span_of("check-review")?
+                let action = d.named("button", "Check My Review").get()?
+                assert d.elements().any({ e => e.text == "Finish your review" && std.f64.abs(action.rect[0] + 10.0 - e.rect[0]) < 0.01 })
+                let summary = d.span_of("review-summary")?
+                let keys = d.span_of("review-keys")?
+                let comment = d.span_of("verdict-COMMENT")?
+                assert panel.1 <= height
+                assert list.1 - list.0 >= 50.0
+                assert list.1 <= check.0 && check.1 <= summary.0
+                assert summary.1 - summary.0 >= 60.0
+                assert summary.1 <= keys.0 && keys.1 <= comment.0 && comment.1 <= panel.1
+            }
+        }
+    }
+}
+
+test "the panel keeps saying why an approval wasnt sent" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for (width, height) in [(1240.0f32, 820.0f32), (1000.0, 480.0)] {
+            let d = stage_on(stage_app("review-outbox-earlier")?, width, height)?
+            defer d.close()
+            let panel = d.span_of("panel")?
+            let summary = d.span_of("review-summary")?
+            let keys = d.span_of("review-keys")?
+            let note = d.span_of("review-note")?
+            let comment = d.span_of("verdict-COMMENT")?
+            assert keys.1 <= note.0 && note.1 <= comment.0 && comment.1 <= panel.1 && panel.1 <= height
+            assert summary.1 - summary.0 >= 60.0
+        }
+    }
+}
+
+priv fn Stage.toggle_review(mut d: Stage) needs { ui.WindowHost } {
+    mrow.actions.review(mut d.app, mut Fx {})
+    d.settle()
+}
+
+priv fn Stage.focus_summary(mut d: Stage) needs { ui.WindowHost } {
+    let key = data.DraftKey.Summary(d.selected())
+    mrow.detail.focus_draft(mut d.app, Fx {}, key)
+    d.settle()
+    assert d.review_node("input", "review-summary") == .Some(d.w.focused())
+}
+
+test "approve with the panel open goes to the panels approve" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("to-review")?
+        defer d.close()
+        assert d.app.review_panel.is_none()
+        mrow.actions.approve(mut d.app, mut Fx {})
+        d.settle()
+        assert d.app.review_panel.is_some() && d.review_node("review-panel").is_some()
+        mrow.actions.approve(mut d.app, mut Fx {})
+        d.settle()
+        assert d.app.review_panel.is_some()
+        assert d.review_node("verdict-APPROVE") == .Some(d.w.focused())
+        d.focus_summary()
+        assert d.review_node("verdict-APPROVE") != .Some(d.w.focused())
+        let bar = d.review_rect("approve", "bar")?
+        d.click(bar.x + bar.w / 2.0, bar.y + bar.h / 2.0)
+        assert d.app.review_panel.is_some() && d.app.store.busy.is_none()
+        assert d.review_node("verdict-APPROVE") == .Some(d.w.focused())
+        // Opened with the keyboard nowhere and pressed, it's nowhere again; moved about in by its
+        // keys, the panel leaves it on its button, as Rust's does.
+        d.hit(.Escape)
+        assert d.app.review_panel.is_none() && d.w.focused().is_none()
+        d.toggle_review()
+        d.hit(.Tab)
+        d.hit(.Escape)
+        assert d.app.review_panel.is_none()
+        assert d.review_node("button", "review-button") == .Some(d.w.focused())
+    }
+}
+
+priv fn Stage.action_state(d: Stage, key: str) -> (bool, bool) fails { Invalid } {
+    let .Some(id) = d.review_node(key) else { fail Invalid { message: "missing $key" } }
+    let decl: view ui.engine.Decl = d.w.slab.v.decl
+    let .Some(i) = decl.find(id) else { fail Invalid { message: "missing button for $key" } }
+    let disabled = decl.marks.any({ m => m.node == i && (m.flags & (ui.DISABLED | ui.WAITING)) != 0 })
+    (disabled, d.w.routing.displayed.tabs.any({ t => t.owner.key == id.bits }))
+}
+
+test "approve waits for the changes in the bar and in the panel" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("approve-waits")?
+        defer d.close()
+        assert d.action_state("approve")? == (true, true)
+        let bar = d.review_rect("approve", "bar")?
+        d.click(bar.x + bar.w / 2.0, bar.y + bar.h / 2.0)
+        assert d.app.store.busy.is_none() && d.app.review_panel.is_none()
+        d.toggle_review()
+        assert d.action_state("verdict-APPROVE")? == (true, true)
+        assert d.action_state("verdict-REQUEST_CHANGES")? == (true, false)
+        let id = d.selected()
+        d.app.store.diffs.insert(id, .Loaded([]))
+        d.settle()
+        assert !d.action_state("approve")?.0 && !d.action_state("verdict-APPROVE")?.0
+    }
+}
+
+test "my own request keeps its panel while a summary waits" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("review-outbox-mine-summary")?
+        defer d.close()
+        assert d.app.review_panel.is_some() && d.review_node("review-panel").is_some()
+        assert d.review_node("review-button").is_some() && d.review_node("review-outbox").is_none()
+        assert !d.action_state("verdict-COMMENT")?.0
+        assert d.review_node("verdict-APPROVE").is_none() && d.review_node("verdict-REQUEST_CHANGES").is_none()
+        let key = data.DraftKey.Summary(d.selected())
+        assert d.app.draft_text(key).contains("I’ll fix them before this merges")
+        assert d.review_node("input", "review-summary").is_some()
+        assert d.painted_in("review-summary")?.contains("I’ll fix them before this merges")
+        d.toggle_review()
+        assert d.app.review_panel.is_none()
+        d.toggle_review()
+        assert d.review_node("review-panel").is_some()
+        let _ = d.app.drafts.remove(key)
+        d.toggle_review()
+        assert d.review_node("review-button").is_none() && d.app.review_panel.is_none()
+    }
+}
+
+test "clearing the summary to rewrite it leaves the panel and the caret" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("review-outbox-mine-summary")?
+        defer d.close()
+        let key = data.DraftKey.Summary(d.selected())
+        d.focus_summary()
+        d.press(.Char('a'), ui.Mods { cmd: true })
+        d.hit(.Backspace)
+        assert d.app.draft_text(key) == ""
+        assert d.app.review_panel.is_some() && d.review_node("review-panel").is_some()
+        assert d.review_node("review-button").is_some()
+        d.typed("Fixed")
+        d.hit(.Space)
+        d.typed("both.")
+        assert d.app.draft_text(key) == "Fixed both."
+        d.press(.Char('a'), ui.Mods { cmd: true })
+        d.hit(.Backspace)
+        assert d.review_node("review-panel").is_some()
+        d.hit(.Escape)
+        assert d.app.review_panel.is_none() && d.review_node("review-panel").is_none() && d.review_node("review-button").is_none()
+    }
+}
+
+test "each verdict shortcut submits the words in the focused summary once" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for verdict in data.VERDICTS {
+            let d = stage("review-outbox")?
+            defer d.close()
+            let id = d.selected()
+            let head = "a".repeat(40)
+            d.app.store.set_head(id, head)
+            d.app.store.diff_refs.insert(id, data.DiffRefs { base_sha: "0".repeat(40), start_sha: "0".repeat(40), head_sha: head.clone() })
+            d.app.store.stage_sends()
+            d.focus_summary()
+            d.press(.Char('a'), ui.Mods { cmd: true })
+            d.typed("A note about the flush.")
+            let mods = ui.Mods { cmd: true, shift: verdict == .Approve, opt: verdict == .RequestChanges }
+            d.press(.Enter, mods)
+            assert d.app.store.busy.is_some() && d.app.store.jobs.is_empty()
+            d.press(.Enter, mods)
+            let send = d.app.store.answer_send(.Err(data.Failed.new("Rejected")), .Nothing, d.app.wall)
+            let .Some(.SubmitReview { verdict: got, body, sha }) = send else { assert false; return }
+            assert got == verdict && body == "A note about the flush."
+            assert sha == (if got == .Approve { .Some(head) } else { .None })
+            d.settle()
+            assert d.app.review_panel.is_some()
+            assert d.app.store.busy.is_none()
+            assert d.app.posting.is_empty()
+            assert d.app.draft_text(.Summary(d.selected())) == "A note about the flush."
+        }
+    }
+}
+
+priv fn Stage.press_review(mut d: Stage, key: str, card: str = "") needs { ui.WindowHost } fails { Invalid } {
+    let r = d.review_rect(key, card)?
+    d.click(r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+test "a refused edit from the outbox keeps the replacement in its box" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("review-outbox-one")?
+        defer d.close()
+        d.app.store.stage_sends()
+        let key = data.DraftKey.Edit(d.selected(), 22)
+        d.press_review("outbox-edit-22")?
+        assert d.app.review_panel.is_none() && d.app.editing == .Some(key.clone())
+        assert d.review_node("input", "note-22") == .Some(d.w.focused())
+        d.press(.Char('a'), ui.Mods { cmd: true })
+        d.typed("Revised note")
+        d.press(.Enter, ui.Mods { cmd: true })
+        let send = d.app.store.answer_send(.Err(data.Failed.new("Refused")), .Nothing, d.app.wall)
+        assert send is .Some(.EditDraft { note, body }) && note.id == 22 && body == "Revised note"
+        d.settle()
+        assert d.app.editing == .Some(key.clone()) && d.app.draft_text(key) == "Revised note"
+        d.hit(.Escape)
+        assert d.app.editing.is_none() && !d.app.drafts.contains(key)
+        assert d.app.pending_note(d.selected(), 22) is .Some(n) && n.body != "Revised note"
+        assert d.app.store.jobs.is_empty()
+    }
+}
+
+test "deleting the last pending comment returns to the summary" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("review-outbox-one")?
+        defer d.close()
+        d.app.store.stage_sends()
+        d.press_review("outbox-delete-22")?
+        let send = d.app.store.answer_send(.Ok(()), .Nothing, d.app.wall)
+        assert send is .Some(.DeleteDraft { note }) && note.id == 22
+        d.settle()
+        assert d.review_node("review-outbox").is_none() && d.app.pending_note(d.selected(), 22).is_none()
+        assert d.review_node("input", "review-summary") == .Some(d.w.focused())
+        assert d.app.store.jobs.is_empty()
+    }
+}
+
+test "a posted edit replaces the note and a confirmed deletion removes only that note" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("discussion")?
+        defer d.close()
+        let id = d.selected()
+        d.press_review("edit-7", "thread-t1")?
+        assert d.review_node("input", "note-7") == .Some(d.w.focused())
+        d.press(.Char('a'), ui.Mods { cmd: true })
+        d.typed("Try this:\n```suggestion\nflush();\n```")
+        d.press(.Enter, ui.Mods { cmd: true })
+        assert d.app.editing.is_none() && d.app.posted_note(id, "t1", 7) is .Some(pair) && pair.1.contains("flush();")
+        assert d.painted_in("note-7")?.contains("flush();")
+        d.press_review("delete-7", "thread-t1")?
+        assert d.review_node("cancel", "confirm-delete-7") == .Some(d.w.focused())
+        d.hit(.Escape)
+        assert d.review_node("delete-7", "thread-t1") == .Some(d.w.focused())
+        assert d.app.posted_note(id, "t1", 7).is_some()
+        d.press_review("delete-7", "thread-t1")?
+        d.press_review("delete", "confirm-delete-7")?
+        assert d.app.posted_note(id, "t1", 7).is_none() && d.app.pending_note(id, 21).is_some()
+        assert d.app.store.jobs.is_empty() && d.app.confirm_delete.is_none()
+    }
+}

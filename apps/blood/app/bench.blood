@@ -1,0 +1,358 @@
+namespace mrow
+
+@derive(std.Json)
+priv struct BenchQueue {
+    priv me: data.Person
+    priv open: Vec<data.MergeRequest> = []
+    priv done: Vec<data.MergeRequest> = []
+}
+
+priv struct Recording {
+    priv queue: BenchQueue
+    priv ids: Vec<str> = []
+    priv raw: Map<str, Vec<u8>> = Map.new<str, Vec<u8>>()
+    priv threads: Map<str, Vec<data.Discussion>> = Map.new<str, Vec<data.Discussion>>()
+}
+
+priv fn snake(key: str) -> str {
+    if key == "webURL" { return "web_url" }
+    let out = ""
+    for c in key.chars() {
+        if c >= 'A' && c <= 'Z' { out.push("_"); out.push_char(std.text.Char(c + 32u32)) }
+        else { out.push_char(c) }
+    }
+    out
+}
+
+priv fn pascal(raw: str) -> str {
+    let out = ""
+    for part in raw.split("_") {
+        let first = true
+        for c in std.text.lower(part).chars() {
+            out.push_char(if first && c >= 'a' && c <= 'z' { std.text.Char(c - 32u32) } else { c })
+            first = false
+        }
+    }
+    out
+}
+
+/// Swift dates count seconds from 2001. Only the queue uses Swift's encoding;
+/// the files beside it are unmodified GitLab responses.
+priv fn swift(v: std.json.Value, parent: str) -> std.json.Value {
+    if v is .List { items } {
+        let list = std.buf.new<std.json.Value>()
+        for i in 0..items.len() { list.push(swift(items[i], parent)) }
+        return .List { items: move list }
+    }
+    let .Object { keys, values } = v else { return v.clone() }
+    let request = parent == "open" || parent == "done"
+    let obj = std.json.object()
+    for i in 0..keys.len() {
+        let key = snake(keys[i])
+        let value: view std.json.Value = values[i]
+        if request && key == "forge" { continue }
+        let date_field = match key {
+            "created_at" | "updated_at" | "requested_at" | "first_requested_at" | "merged_at" | "closed_at" => true
+            _ => false
+        }
+        if request && date_field
+            && value.as_f64() is .Some(seconds) {
+            let date = data.Date.from_ms(((seconds + 978307200.0) * 1000.0).to_i64())
+            obj.push(key, .Str { value: date.rfc3339() })
+        } else if ((request && (key == "my_state" || key == "pipeline")) || (parent == "reviewers" && key == "state"))
+            && value.as_str() is .Some(raw) {
+            obj.push(key, .Str { value: pascal(raw) })
+        } else { obj.push(key, swift(value, key)) }
+    }
+    if request { obj.push("forge", .Str { value: "gitlab" }) }
+    obj.finish()
+}
+
+priv fn recording(folder: str) -> Recording needs { std.sys.Fs } fails { std.sys.IoError, Invalid } {
+    let bytes = std.sys.Fs.read("$folder/queue.json")?
+    let .Ok(v) = try std.json.Value.parse_bytes(bytes) else { fail Invalid { message: "Invalid queue.json" } }
+    let .Ok(queue) = try std.json.decode<BenchQueue>(swift(v, "").encode()) else {
+        fail Invalid { message: "Expected a Swift queue recording with me, open and done." }
+    }
+    let rec = Recording { queue: move queue }
+    for item in rec.queue.open { rec.ids.push(item.id.clone()) }
+    for item in rec.queue.done { rec.ids.push(item.id.clone()) }
+    if rec.ids.is_empty() { fail Invalid { message: "No recorded requests." } }
+    for id in rec.ids {
+        let parts = id.split("/")
+        let key = parts[parts.len() - 1]
+        if (try std.sys.Fs.read("$folder/$key.diffs.json")) is .Ok(raw) { rec.raw.insert(id.clone(), move raw) }
+        if (try std.sys.Fs.read("$folder/$key.discussions.json")) is .Ok(raw) {
+            rec.threads.insert(id.clone(), data.gitlab.discussions_from_json(raw) ?? [])
+        }
+    }
+    rec
+}
+
+priv fn decode_diffs(rec: Recording) -> Map<str, Vec<data.FileDiff>> {
+    let diffs = Map.new<str, Vec<data.FileDiff>>()
+    for (id, raw) in rec.raw.entries() {
+        diffs.insert(id.clone(), data.gitlab.file_diffs_from_json(raw) ?? [])
+    }
+    diffs
+}
+
+priv fn synthetic_file() -> data.FileDiff fails { data.Failed } {
+    let diff = "@@ -1,6000 +1,6000 @@\n"
+    for i in 0..6000u64 {
+        diff.push(match i % 10 {
+            0 => " /** Handles item $i. Spans\n"
+            1 => "  * two lines. */\n"
+            3 => "-export const value$i = compute(\"old\", $i, { retries: 3 });\n"
+            4 => "+export const value$i = compute(\"new\", ${i * 2}, { retries: 5, backoff: true });\n"
+            6 => " const message = `item $${value$i} is $${\"ready\"}`;\n"
+            _ => " function handler$i(input: Record<string, number>): Promise<void> { return run(input); }\n"
+        })
+    }
+    let json = "[{\"old_path\":\"big.ts\",\"new_path\":\"big.ts\",\"diff\":${std.json.encode(diff)},\"new_file\":false,\"renamed_file\":false,\"deleted_file\":false}]"
+    let files = data.gitlab.file_diffs_from_json(std.bytes.of_str(json))?
+    files.remove(0) catch { std.NotFound {} => fail data.Failed.new("Missing synthetic diff.") }
+}
+
+priv fn synthetic_pairs() -> Vec<(str, str)> {
+    let pairs: Vec<(str, str)> = []
+    for i in 0..2000u64 {
+        let words: Vec<str> = []
+        for j in 0..45u64 { words.push("word${(j * 7 + i) % 13}") }
+        let original = std.text.join(words, " ")
+        words[i % 45] = "changed"
+        words[(i * 3) % 45] = "edited"
+        pairs.push((move original, std.text.join(words, " ")))
+    }
+    pairs
+}
+
+@derive(std.Json)
+priv struct Stat { priv name: str, priv unit: str = "ms", priv samples: Vec<f64> = [] }
+
+priv fn measure(mut stats: Vec<Stat>, move name: str, work: || -> ()) needs { std.sys.Clock } {
+    let stat = Stat { name: move name }
+    work()
+    for _i in 0..7u64 {
+        let start = std.sys.Clock.now()
+        work()
+        stat.samples.push((std.sys.Clock.now() - start).to_f64() / 1.0e6)
+    }
+    stats.push(move stat)
+}
+
+priv fn bench_data(mut stats: Vec<Stat>, rec: Recording, mut s: App)
+    needs { std.sys.Clock } fails { data.Failed } {
+    let diffs = Map.new<str, Vec<data.FileDiff>>()
+    measure(mut stats, "decode + parse every diff") { => diffs = decode_diffs(rec) }
+    let count: u64 = 0
+    let lines: u64 = 0
+    for (_, files) in diffs.entries() {
+        count += files.len()
+        for file in files { lines += file.lines.len() }
+    }
+    measure(mut stats, "highlight every diff ($count files, $lines lines)") { =>
+        for (_, files) in diffs.entries() { for file in files { let _ = mrow.code.style_file(file) } }
+    }
+    measure(mut stats, "  … of which lexing alone") { =>
+        for (_, files) in diffs.entries() {
+            for file in files {
+                if data.styler.lang_for_path(file.new_path) is .Some(lang) {
+                    let code = ""
+                    for i in 0..file.lines.len() {
+                        if i > 0 { code.push("\n") }
+                        code.push(file.lines[i].text)
+                    }
+                    let _ = data.styler.highlight(lang, code)
+                }
+            }
+        }
+    }
+    let big = synthetic_file()?
+    measure(mut stats, "highlight one 6,000-line TypeScript diff") { => let _ = mrow.code.style_file(big) }
+    let pairs = synthetic_pairs()
+    measure(mut stats, "word diff 2,000 long line pairs") { =>
+        for (a, b) in pairs { let _ = data.words.changed_ranges(a, b) }
+    }
+    let texts: Vec<str> = []
+    for item in rec.queue.open { texts.push(item.description.clone()) }
+    for item in rec.queue.done { texts.push(item.description.clone()) }
+    for (_, threads) in rec.threads.entries() {
+        for thread in threads { for note in thread.notes { texts.push(note.body.clone()) } }
+    }
+    measure(mut stats, "parse markdown (${texts.len()} descriptions and notes)") { =>
+        for text in texts {
+            for section in data.markup.parse(text) {
+                match section {
+                    .Markdown(source) => { let _ = data.markup.parse_markdown(source) }
+                    .Details { summary, body, .. } => {
+                        let _ = data.markup.parse_markdown(summary)
+                        let _ = data.markup.parse_markdown(body)
+                    }
+                }
+            }
+        }
+    }
+    fill_recording(mut s, rec, move diffs)
+    measure(mut stats, "sidebar sections, filtered (×200)") { =>
+        s.store.filter = "e"
+        for _i in 0..200u64 { let _ = s.store.sections(s.wall) }
+        s.store.filter = ""
+    }
+}
+
+priv fn fill_recording(mut s: App, rec: Recording, move diffs: Map<str, Vec<data.FileDiff>>) {
+    let account = data.Account { forge: .Gitlab, me: .Some(rec.queue.me.clone()), open: rec.queue.open.clone(),
+        done: rec.queue.done.clone(), last_refreshed: .Some(s.wall) }
+    s.store.load_fixture([move account], move diffs, rec.threads.clone())
+    s.store.forge = .Gitlab
+    s.store.set_mode(.ToReview, s.wall)
+    s.store.select(if rec.queue.open.is_empty() { .None } else { .Some(rec.ids[0].clone()) }, s.wall)
+}
+
+priv enum BenchStep {
+    Idle, Touch, Show(str, mrow.detail.Tab, bool), Scroll(str, f32), Filter(str)
+}
+
+priv struct Frame { priv name: str = "", priv step: BenchStep = .Idle }
+
+priv fn plan(s: App, rec: Recording) -> Vec<Frame> {
+    let frames: Vec<Frame> = []
+    let first = rec.ids[0]
+    let biggest = first.clone()
+    let chatty = first.clone()
+    let count: u64 = 0
+    let threads: u64 = 0
+    for i in 0..rec.ids.len() {
+        let id = rec.ids[i]
+        let n = if data.loaded(s.store.diffs, id) is .Some(files) { files.len() } else { 0u64 }
+        if i == rec.queue.open.len() && count > 0 { break }
+        if n >= count { count = n; biggest = id.clone() }
+    }
+    for id in rec.ids {
+        let n = if rec.threads.get_view(id) is .Some(ts) { ts.len() } else { 0u64 }
+        if n >= threads { threads = n; chatty = id.clone() }
+    }
+    let shown: u64 = 0
+    if data.loaded(s.store.diffs, biggest) is .Some(files) {
+        for file in files.view_of() { if file.lines.len() <= 400 { shown += file.lines.len() } }
+    }
+    for _i in 0..30u64 { frames.push(Frame {}) }
+    for i in 0..std.num.min(24u64, rec.ids.len()) {
+        frames.push(Frame { name: "switch merge request (overview), per frame", step: .Show(rec.ids[i].clone(), .Overview, false) })
+    }
+    for _i in 0..5u64 {
+        frames.push(Frame { step: .Show(biggest.clone(), .Overview, false) })
+        frames.push(Frame { name: "open changes of the biggest ($count files, $shown lines shown), first frame",
+            step: .Show(biggest.clone(), .Changes, true) })
+    }
+    frames.push(Frame {})
+    for i in 1..401u64 {
+        frames.push(Frame { name: "scroll the changes, per frame", step: .Scroll(biggest.clone(), 240.0 * i.to_f32()) })
+    }
+    for _i in 0..60u64 {
+        frames.push(Frame { name: "redraw the open changes after a state change, per frame", step: .Touch })
+    }
+    for _i in 0..5u64 {
+        frames.push(Frame { step: .Show(first.clone(), .Overview, false) })
+        frames.push(Frame { name: "open discussion of the busiest ($threads threads), first frame",
+            step: .Show(chatty.clone(), .Conversation, false) })
+    }
+    frames.push(Frame { step: .Show(first.clone(), .Overview, false) })
+    for _i in 0..3u64 {
+        for text in ["s", "sh", "shr", "shra", "shray", ""] {
+            frames.push(Frame { name: "type in the sidebar filter, per keystroke", step: .Filter(text.clone()) })
+        }
+    }
+    for _i in 0..10u64 { frames.push(Frame {}) }
+    frames
+}
+
+priv fn bench_step(mut s: App, step: BenchStep) {
+    match step {
+        .Idle | .Touch => {}
+        .Show(id, tab, cold) => {
+            if cold { mrow.code.forget_styles(mut s.code) }
+            s.detail_tabs.insert(id.clone(), tab)
+            if !s.store.is_selected(id) { s.store.select(.Some(id.clone()), s.wall) }
+        }
+        .Scroll(id, y) => mrow.detail.kit_diff.go(mut s, id, .Offset(y))
+        .Filter(text) => { s.filter = text.clone(); s.store.filter = text.clone() }
+    }
+}
+
+priv fn bench_frames(mut stats: Vec<Stat>, mut s: App, rec: Recording, fonts: Fonts, check: str)
+    needs { std.sys.Clock, ui.WindowHost, std.sys.Fs, Native } fails { Invalid } {
+    let frames = plan(s, rec)
+    let w = ui.Scene.open<Msg>(512, 1280.0, 820.0)
+    defer w.close()
+    Native.scale(2.0)
+    defer Native.scale(0.0)
+    let sh = ui.Window.open(1280.0, 820.0, "Mrow", .Dark, .Headless { scale: .Retina2x })
+    defer sh.close()
+    if !sh.is_open() || !kit.register_fonts(mut sh, fonts.dir, fonts.icons) {
+        fail Invalid { message: "Couldn’t open benchmark window." }
+    }
+    let k: u64 = 0
+    for frame in frames {
+        if frame.step is .Scroll(id, _) && mrow.detail.kit_diff.at_end(s, id) { continue }
+        let now = k * 1_000_000_000 / 60
+        k += 1
+        let start = std.sys.Clock.now()
+        let before = if frame.step is .Scroll(id, _) { mrow.detail.kit_diff.offset(s, id) ?? 0.0 } else { 0.0 }
+        bench_step(mut s, frame.step)
+        let changed = poll(mut s, now)
+        input(mut w, mut s, MAIN, .Tick(now))
+        if frame.step is .Scroll(id, _) {
+            if changed || (mrow.detail.kit_diff.offset(s, id) ?? 0.0) != before { w.invalidate() }
+        } else { w.invalidate() }
+        let kind = w.step_host_with(s, mut sh) { app, v => draw(MAIN, app, mut v) }
+        if !(kind is .Idle) && sh.present_offscreen(mut w, kind, false) == 0 {
+            fail Invalid { message: "Couldn’t present benchmark frame $k." }
+        }
+        let _ = laid(mut s, MAIN, mut w)
+        let ms = (std.sys.Clock.now() - start).to_f64() / 1.0e6
+        if frame.name.is_empty() { continue }
+        if stats.is_empty() || stats[stats.len() - 1].name != frame.name { stats.push(Stat { name: frame.name.clone() }) }
+        let i = stats.len() - 1
+        stats[i].samples.push(ms)
+    }
+    if !sh.screenshot(check) { fail Invalid { message: "Couldn’t read the final queue frame." } }
+    let status: Option<str> = try std.sys.Fs.read_text("/proc/self/status")
+    if status is .Some(text) {
+        for line in text.split("\n") {
+            if !line.starts_with("VmRSS:") { continue }
+            let parts = line.split_whitespace()
+            if parts.len() >= 2 {
+                let kb = std.num.parse_u64(parts[1]) ?? 0
+                if kb == 0 { continue }
+                stats.push(Stat { name: "memory after the run", unit: "MB", samples: [kb.to_f64() / 1024.0] })
+            }
+        }
+    }
+}
+
+priv fn bench(folder: str, label: str) -> u8
+    needs { std.sys.Clock, ui.WindowHost, std.sys.Fs, std.sys.Process, std.sys.Stdio, Native }
+    fails { Invalid, std.sys.IoError, data.Failed } {
+    if label.is_empty() || label.contains("/") { fail Invalid { message: "Invalid benchmark label." } }
+    let rec = recording(folder)?
+    let s = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    s.wall = data.Date.now()
+    s.dark = true
+    let stats: Vec<Stat> = []
+    bench_data(mut stats, rec, mut s)?
+    bench_frames(mut stats, mut s, rec, fonts_here()?, "$folder/check-$label.png")?
+    let out = "$folder/results-$label.json"
+    std.sys.write_text(out, std.json.encode(stats))?
+    for stat in stats {
+        let samples = stat.samples.clone()
+        samples.sort_by() { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+        let n = samples.len()
+        let mid = samples[n / 2]
+        let p95 = samples[(n * 95 - 1) / 100]
+        std.sys.Stdio.write_out("${stat.name}: $mid ${stat.unit} median  $p95 p95  ${samples[n - 1]} max  (n=$n)\n")?
+    }
+    std.sys.Stdio.write_out("wrote $out\n")?
+    0
+}

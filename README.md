@@ -25,8 +25,8 @@ Linux computer.
 | Starting, nothing cached | 63 ms | 153 ms | 2.4× slower |
 
 Blood builds faster, makes a smaller app, and answers key presses sooner. Rust starts twice as fast,
-and it's the version you install below: the Blood one is a test on Linux, and its source isn't
-published yet.
+and it's the version you install below: the Blood one is an experiment, and its source is in
+[`apps/blood`](apps/blood).
 
 **[Read the full comparison](docs/rust-and-blood.md)** for memory, idle use, what isn't the same and
 how it was measured.
@@ -60,6 +60,7 @@ Open Anyway.
 | Path | What |
 |---|---|
 | [`apps/desktop`](apps/desktop) | The app (Rust, drawn with Anomaly's Rune). See its [README](apps/desktop/README.md) for features, keys and internals. |
+| [`apps/blood`](apps/blood) | The same app in Blood, an experiment. Its [README](apps/blood/README.md) says how to build it. |
 | [`apps/web`](apps/web) | The project website (TanStack Start). |
 
 ```sh
@@ -105,7 +106,7 @@ the GitHub release with the archives and a signed `latest.json`, which installed
 
 The first release ships the version in `apps/desktop/Cargo.toml`. Commit messages are the
 changelog: `feat:` lands under New, `fix:` under Fixed, `perf:` under Faster; `chore`, `ci`,
-`docs`, `refactor`, `test` and anything scoped `(web)` stay out.
+`docs`, `refactor`, `test` and anything scoped `(web)` or `(blood)` stay out.
 
 Update signing: the release workflow signs `latest.json` with the Ed25519 key in the
 `UPDATE_SIGNING_KEY` secret, and the app checks it against the public key built into it

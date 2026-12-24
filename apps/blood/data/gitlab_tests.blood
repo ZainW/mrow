@@ -1,0 +1,175 @@
+namespace data.gitlab
+
+test "request notes match whole handles" {
+    assert !requested("requested review from @alex.smith", "alex")
+    assert requested("requested review from @alex.", "alex")
+    assert requested("requested review from @bo and @alex", "alex")
+    assert !requested("requested review from @bo and removed review request for @alex", "alex")
+    assert !requested("requested review from @alexÉ", "alex")
+    assert requested("requested review from @alex-2 and @ALEX", "alex")
+}
+
+priv fn by(body: str, hours: i64, username: str) -> ActivityNote {
+    ActivityNote {
+        body: body.clone(), created_at: data.samples.now().plus(-hours * data.HOUR_MS),
+        author: .Some(Author { username: username.clone(), name: username.clone(), avatar_url: .None }),
+    }
+}
+
+test "gitlab notes give my last verdict and the commits after it" {
+    let notes: Vec<ActivityNote> = [
+        by("requested changes", 50, "me"),
+        by("added 2 commits\n\n* abc - fix", 40, "ann"),
+        by("approved this merge request", 30, "bob"),
+        by("added 1 commit", 10, "ann"),
+        by("unapproved this merge request", 5, "me"),
+        by("added 1 commit", 20, "ann"),
+    ]
+    let (reviewed, pushed) = review_activity(notes, "me")
+    assert reviewed == .Some(notes[0].created_at)
+    assert pushed == .Some(notes[3].created_at)
+    assert review_activity(notes[..1], "me").1 is .None
+    let (none, since) = review_activity(notes[1..2], "me")
+    assert none is .None && since is .None
+}
+
+priv const HAS_BOTH: str = r#","diffHeadSha":"abc123","project":{"fullPath":"fieldnotes/ledger","name":"ledger","repository":{"rootRef":"main"}}"#
+priv const NO_HEAD: str = r#","project":{"fullPath":"fieldnotes/ledger","name":"ledger","repository":{"rootRef":"main"}}"#
+priv const NEITHER: str = r#","project":{"fullPath":"fieldnotes/ledger","name":"ledger"}"#
+
+priv fn node(more: str) -> str {
+    let json = r#"{"id":"gid://gitlab/MergeRequest/1","iid":"7","title":"Round totals once","webUrl":"https://gitlab.example/fieldnotes/ledger/-/merge_requests/7",
+        "createdAt":"2026-03-01T09:00:00Z","updatedAt":"2026-03-02T09:00:00Z","state":"opened","draft":false,
+        "sourceBranch":"round-once","targetBranch":"main","reviewers":{"nodes":[]},"notes":{"nodes":[]}"#
+    "$json$more}"
+}
+
+priv fn page(more: str) -> str {
+    let start = r#"{"data":{"currentUser":{"username":"robin","name":"Robin","list":{"pageInfo":{"hasNextPage":false},"nodes":["#
+    "$start${node(more)}]}}}}"
+}
+
+priv fn unknown(field: str, on: str) -> str { "glab: Field '$field' doesn't exist on type '$on'" }
+
+priv fn ask_queue(tape: Shared<Mutex<data.cli.Tape>>, host: str, replies: Vec<data.cli.Reply>) -> data.QueueResult fails { data.Failed } {
+    Shared.with_mutex(tape, { t => {
+        t.asked.clear()
+        t.tools.hostname = host.clone()
+        t.replies = replies.clone()
+    } })
+    provide { std.sys.Clock.Test, std.tasks.Tasks.Deterministic, data.Cli.Tape(tape) } { queue(30)? }
+}
+
+test "a gitlab without the head commit still loads its queue" {
+    let tape = data.cli.Tape.new([])
+    defer Shared.release_mutex(move tape)
+    let old: Vec<data.cli.Reply> = [data.cli.Reply.err("diffHeadSha", unknown("diffHeadSha", "MergeRequest")), data.cli.Reply.ok("currentUser", page(NO_HEAD))]
+    let found = ask_queue(tape, "gitlab.old.example", old)?
+    assert found.open.len() == 1
+    assert found.open[0].head_sha is .None
+    assert found.open[0].default_branch == .Some("main")
+    let calls = data.cli.heard(tape)
+    assert calls.any({ c => c.said.contains("diffHeadSha") })
+    assert calls.any({ c => c.said.contains("currentUser") && !c.said.contains("diffHeadSha") && c.said.contains("rootRef") })
+    assert ask_queue(tape, "gitlab.old.example", old)?.open.len() == 1
+    let again = data.cli.heard(tape)
+    assert again.len() == 4
+    for c in again { assert !c.said.contains("diffHeadSha") }
+    let current = ask_queue(tape, "gitlab.new.example", [data.cli.Reply.ok("currentUser", page(HAS_BOTH))])?
+    assert current.open[0].head_sha == .Some("abc123")
+    let fresh = data.cli.heard(tape)
+    assert fresh.len() == 4
+    for c in fresh { assert c.said.contains("diffHeadSha") }
+}
+
+test "a gitlab without either new field loads without both" {
+    let tape = data.cli.Tape.new([])
+    defer Shared.release_mutex(move tape)
+    let found = ask_queue(tape, "gitlab.older.example", [
+        data.cli.Reply.err("diffHeadSha", unknown("diffHeadSha", "MergeRequest")),
+        data.cli.Reply.err("rootRef", unknown("rootRef", "Repository")),
+        data.cli.Reply.ok("currentUser", page(NEITHER)),
+    ])?
+    assert found.open[0].head_sha is .None && found.open[0].default_branch is .None
+    assert data.cli.heard(tape).any({ c => c.said.contains("currentUser") && !c.said.contains("diffHeadSha") && !c.said.contains("rootRef") })
+}
+
+test "any other failure of the queue is said as it came and not asked again" {
+    let tape = data.cli.Tape.new([])
+    defer Shared.release_mutex(move tape)
+    for said in [unknown("detailedMergeStatus", "MergeRequest"), "glab: HTTP 500", "glab: diffHeadSha timed out"] {
+        let result = try ask_queue(tape, "gitlab.broken.example", [data.cli.Reply.err("currentUser", said)])
+        assert result is .Err(e) && e.message == said
+        let calls = data.cli.heard(tape)
+        assert calls.len() == 4
+        for c in calls { assert c.said.contains("diffHeadSha") }
+    }
+}
+
+@derive(std.Json)
+priv struct ExpectedQueue {
+    setting: str,
+    me: data.Person,
+    open: Vec<data.MergeRequest>,
+    done: Vec<data.MergeRequest>,
+    mine: Vec<data.MergeRequest>,
+    mine_error: Option<str>,
+}
+
+/// `queue.json` is what the Rust app made of the six replies.
+test "every field of the queue agrees with Rust including an earlier page of activity" {
+    let tape = data.cli.Tape.new([])
+    defer Shared.release_mutex(move tape)
+    provide { std.sys.SystemFs } {
+        let dir = "data/testdata/gitlab"
+        let expected = std.json.decode<ExpectedQueue>(std.sys.Fs.read_text("$dir/queue.json")?)?
+        let found = ask_queue(tape, "gitlab.example", [
+            data.cli.Reply.ok("authoredMergeRequests", std.sys.Fs.read_text("$dir/mine.json")?),
+            data.cli.Reply.ok("-f after=next -f state=opened", std.sys.Fs.read_text("$dir/next.json")?),
+            data.cli.Reply.ok("-f state=opened", std.sys.Fs.read_text("$dir/opened.json")?),
+            data.cli.Reply.ok("-f state=merged", std.sys.Fs.read_text("$dir/merged.json")?),
+            data.cli.Reply.ok("-f state=closed", std.sys.Fs.read_text("$dir/closed.json")?),
+            data.cli.Reply.ok("-f before=past -f iid=214 -f path=fieldnotes/ledger", std.sys.Fs.read_text("$dir/notes.json")?),
+        ])?
+        assert found == data.QueueResult {
+            setting: expected.setting, me: expected.me, open: expected.open, done: expected.done, mine: expected.mine, mine_error: expected.mine_error,
+        }
+        let calls = data.cli.heard(tape)
+        assert calls.len() == 6
+        for c in calls { assert c.name == "glab" && c.on == .Some("gitlab.example") && c.said.starts_with("api --hostname gitlab.example graphql -f query=") }
+    }
+}
+
+test "a failed authored list leaves the reviews alone and a missing user says to sign in" {
+    let tape = data.cli.Tape.new([])
+    defer Shared.release_mutex(move tape)
+    let found = ask_queue(tape, "", [data.cli.Reply.err("authoredMergeRequests", "offline"), data.cli.Reply.ok("currentUser", page(HAS_BOTH))])?
+    assert found.open.len() == 1 && found.done.len() == 2 && found.mine.is_empty() && found.mine_error == .Some("offline")
+    let missing = try ask_queue(tape, "", [data.cli.Reply.ok("currentUser", r#"{"data":{"currentUser":null}}"#)])
+    assert missing is .Err(e) && e.message == "glab isn’t signed in."
+}
+
+test "queue pages and older notes stop at their bounds" {
+    let tape = data.cli.Tape.new([])
+    defer Shared.release_mutex(move tape)
+    let nodes: Vec<str> = []
+    for i in 0..3 {
+        nodes.push(node(NEITHER).replace("MergeRequest/1", "MergeRequest/$i").replace(
+            r#""notes":{"nodes":[]}"#, r#""notes":{"nodes":[],"pageInfo":{"hasPreviousPage":true,"startCursor":"older"}}"#))
+    }
+    let many = page(NEITHER).replace(node(NEITHER), std.text.join(nodes, ",")).replace(
+        r#""hasNextPage":false"#, r#""hasNextPage":true,"endCursor":"on""#)
+    let older = r#"{"data":{"project":{"mergeRequest":{"notes":{"nodes":[],"pageInfo":{"hasPreviousPage":true,"startCursor":"older"}}}}}}"#
+    let found = ask_queue(tape, "", [data.cli.Reply.ok("currentUser", many), data.cli.Reply.ok("before=older", older)])?
+    assert found.open.len() == 15 && found.done.len() == 9 && found.mine.len() == 9
+    let calls = data.cli.heard(tape)
+    assert calls.len() == 5 + 2 + 1 + 3 + 12 * 5
+    assert calls.filter({ c => c.said.contains("before=older") }).len() == 60
+}
+
+test "read-only lets every query of the queue's by, on a forge that lacks fields too" {
+    let old = data.Names.of(["diffHeadSha", "rootRef"])
+    for query in [queue_query(false, data.Names.new()), queue_query(true, data.Names.new()), queue_query(false, old), queue_query(true, old), MORE_NOTES.clone()] {
+        assert data.read_only.only_queries(query)
+    }
+}

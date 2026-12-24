@@ -1,0 +1,92 @@
+# What reading a pair settled, for tools/test_pairs.py (its doc says how a line reads).
+
+# The port calls it something else.
+data::tests::viewed_marks_saved_before_still_match = digest is fnv1a and stable | the same two hashes
+data::tests::a_change_of_spacing_alone_has_nothing_to_mark = a pure insertion puts nothing back and whitespace is not struck | its last three lines
+ui::detail::copying::a_drag_copies_the_lines_it_crossed_removed_ones_too = a drag copies the lines it crossed, removed ones too, and those that have scrolled away | one drag, through a window
+ui::detail::copying::a_drag_copies_lines_that_have_scrolled_away = a drag copies the lines it crossed, removed ones too, and those that have scrolled away | the same drag
+ui::detail::copying::a_selection_that_ends_in_a_removed_line_copies_it_wherever_the_pointer_goes_next = a selection takes the lines it crosses, a removed one it ends in and the breaks at its ends | the view's own selection, which is all a pointer changes
+ui::detail::copying::a_drag_keeps_the_line_breaks_at_its_ends = a selection takes the lines it crosses, a removed one it ends in and the breaks at its ends | its third selection
+ui::detail::copying::a_middle_click_pastes_what_a_copy_takes = a drag takes the lines it crosses and a press elsewhere lets go of them | what is kept for the primary selection is what a copy takes
+ui::detail::copying::a_split_selection_takes_the_column_it_began_in = a split selection keeps to the column it began in wherever the pointer goes | both columns
+ui::detail::copying::a_split_selection_outlives_the_pointer_crossing_the_other_column = a split selection keeps to the column it began in wherever the pointer goes | the drag into the other column and back
+ui::detail::copying::a_split_drag_over_everything_is_not_select_all = a split selection keeps to the column it began in wherever the pointer goes | its last drag
+ui::detail::copying::each_column_of_split_copies_the_unchanged_lines_opened_between_hunks = lines opened between two changes are numbered and copied by the new side in every layout | and the old column, read by the new number
+ui::detail::copying::a_click_on_split_code_picks_the_column_select_all_takes = a click in the split tabs old column aims select all at it | the same click
+ui::detail::copying::a_selection_of_no_code_copies_none_of_the_drawn_text = a split selection is drawn in its own column alone | its last selection
+ui::detail::copying::part_of_a_line_is_copied_as_it_is_written_not_as_its_drawn = a place on a line is a byte of what's written, past a tab's columns and a letter of several bytes | the port sets code itself and writes no breaks into it; struck words are in the selection test
+ui::detail::line_rows::an_operator_is_one_word_through_the_breaks_the_kit_writes = an operator of two characters or more is one word | the port writes no breaks into the code
+ui::detail::line_rows::a_changed_line_has_its_sign_in_every_layout = a changed line has its sign in every layout, and a screen reader hears what became of it | one window for both
+ui::detail::line_rows::a_screen_reader_hears_what_became_of_a_line_and_not_its_sign = a changed line has its sign in every layout, and a screen reader hears what became of it | each line is found by what is heard of it
+ui::detail::line_rows::opened_lines_have_the_numbers_the_unified_layout_gives_them = opened lines are the file's own in every layout | each opened line is the file's line of that number, in all three layouts
+ui::detail::threads::a_threads_card_hangs_under_its_line_with_its_mark_in_the_margin = a thread's card starts under its line in every layout, its arrow before it | the same places in a loop over the layouts
+ui::detail::v_on_a_comparisons_last_file_folds_it_there_and_not_in_all_changes = v in a comparison goes on to the files not viewed there | its last lines
+ui::windows::a_request_in_a_window_keeps_its_diff_until_the_window_closes = at rest a request in a window keeps its diff | rest keeps the diffs of every window's request and no other
+bench::the_scroll_steps_take_the_changes_to_their_end_and_say_how_far_that_was = the scroll steps take the changes to their end | the port's bench writes no marks; how far it went is the diff's own offset
+data::analysis::call_limit_applies_in_file_order_even_when_parsed_together = call limit applies in file order | the port parses one file at a time
+data::patch::the_fixtures_lines_keep_their_kinds_numbers_and_text = a files lines keep their kinds numbers and text | the same check, on the files of list_samples
+data::patch::every_line_is_found_again_by_where_the_kit_has_it = every line is found again by where the patch has it | there is no kit's place, only the patch's
+data::tests::filter_matches_every_word = the filter matches every word | the same three searches
+data::update::a_signed_file_verifies = a signed file verifies, as openssl signs it | and more
+data::window_frame::a_moved_window_is_kept_once_it_settles_and_a_headless_run_writes_nothing = a moved window is kept once it settles | the app's half is on blood/foundation (app/placement.blood)
+ui::components::tab_walks_the_buttons_in_order_and_return_and_space_press_them = Tab skips disabled, Enter and Space send the right text, waiting explains itself | with controls_tests' board
+ui::components::a_click_presses_a_button_without_taking_the_keyboard = a press leaves the keyboard's focus ring off, and Tab shows it | in Blood a press focuses and only the ring says the keyboard is there
+ui::components::a_disabled_button_takes_no_press_though_its_caller_attached_one = a disabled button and one that waits take no press, and say why | and Tab passes it in components_tests
+ui::components::mac_key_glyphs_read_as_words_off_mac = key hints and review ages use the caller's platform and clock | the same rewriting
+ui::images::a_picture_is_fetched_once_and_poll_says_when_it_lands = a visible picture requests once, waits for its own reply and keeps the pixels while there's room | one request until the reply lands
+ui::images::a_failed_fetch_is_remembered_and_not_tried_again = a visible picture requests once, waits for its own reply and keeps the pixels while there's room | failure persists until retry
+ui::images::a_side_is_loading_until_its_bytes_arrive_and_decode_and_then_says_its_sizes = a visible picture requests once, waits for its own reply and keeps the pixels while there's room | loading through decode, then dimensions and byte count
+ui::images::trying_again_reads_a_failed_side_once_more = a visible picture requests once, waits for its own reply and keeps the pixels while there's room | retry queues one more read
+ui::images::bytes_that_are_no_picture_count_as_failed = a side that fails is too large or is no picture says which and is not read again | one kind of picture in the port
+ui::images::offline_nothing_is_fetched_and_a_preloaded_picture_still_shows = an offline row distinguishes absent, held, too large, and bad bytes | the preloaded one is the SVG test's
+ui::images::offline_a_side_is_never_read = an offline row distinguishes absent, held, too large, and bad bytes | what it asserts is in there
+ui::images::a_picture_put_in_before_the_cache_is_decoded_once_it_is_there = an SVG preloaded before the cache keeps its size and reports missing text | what it asserts is in there
+ui::markdown::links_are_made_whole_and_pictures_are_left = links are made whole in tables and details while pictures keep their upload path | the port resolves a parsed link and never edits the source
+ui::markdown::find_marks_the_same_words_around_a_link_made_whole = a link draws as its whole address wherever it is written | its last part
+ui::markdown::an_answer_arriving_has_its_links_whole_at_every_step = a link is whole at every step of an arriving answer and a click opens it | what it asserts is in there
+hostile_tests::a_paragraph_is_read_once_for_the_cards_of_all_the_requests_it_names = a paragraph is drawn in step with how many requests, links and marks are in it | the same fourfold increase with hover cards on, also for code and links
+ui::lightbox::the_viewer_has_the_pictures_the_page_draws = the viewer has the pictures the page draws, each with its address | nested pictures are also checked in `a picture that is only words on the page is not a shot`
+ui::markdown::a_link_with_no_address_is_only_its_words = a link with no address is only its words, and a press on them opens nothing | checks the words, the links and a press
+ui::markdown::an_address_written_once_is_not_copied_for_any_number_of_links = an address written once isn't copied for any number of links and pictures | the parser accounts for the bytes while reading
+ui::tabs::the_experiment_is_off_in_settings_that_never_heard_of_it = moving tabs is off in settings that never heard of it | what it asserts is in there
+ui::tips::the_arrows_among_the_headers_tabs_open_no_tip_and_the_pointer_still_does = a tab's tip is the pointer's and says how to keep a preview | on both strips, as there
+# Read and even, at these counts (Rust, port).
+ui::detail::outbox::only_the_list_gives_way_in_a_short_window | 73 25 | the same heights, asked in a loop over the window sizes
+ui::sidebar::nothing_on_a_row_runs_past_its_edge_in_a_narrow_sidebar | 46 14 | one loop over every row and width where Rust asserts per part
+ui::toasts::undo_is_pressed_over_a_panel_or_a_sheet_and_leaves_it_open | 35 11 | one loop over the same panels and sheets
+ui::detail::walk::a_comment_box_opened_from_the_keyboard_has_the_caret_on_either_tab | 28 9 | the same places, through one helper
+ui::hover::a_card_never_shares_the_window_with_a_sheet_a_panel_or_the_palette | 18 6 | one loop over the same floats
+data::tests::a_broken_or_older_file_is_ignored_and_written_over | 19 7 | the queue file here; the request file with it, and the fallback in data/store/saved_tests.blood
+ui::tips::a_screen_reader_hears_a_tips_keys_once | 22 9 | one description holds what Rust keeps as a description and a shortcut
+ui::tips::only_a_headless_run_asking_for_a_macs_keys_gets_them | 15 5 | the choice itself, where Rust looks at three things it changes
+ui::sidebar::the_keys_stand_on_what_the_store_steps_through | 14 5 | the same lists, compared whole
+ui::detail::find::find_doesnt_open_behind_what_floats_over_the_review | 20 9 | one loop over the same floats
+ui::panes::a_screen_reader_hears_two_separators_and_sets_their_widths | 29 16 | the rest is on blood/parsers-a11y, which has the separators
+data::tests::a_pending_review_started_on_another_commit_is_never_submitted_as_an_approval | 15 6 | the calls are compared whole; the store in data/store/finishing_tests.blood
+data::patch::the_fixtures_lines_keep_their_kinds_numbers_and_text | 6 1 | `reads_back` compares each line
+data::tests::asked_changes_lands_by_whether_anything_came_since | 17 8 | the rest is in data/store/news_tests.blood
+data::tests::my_own_requests_panel_stays_for_a_summary_that_failed_after_the_comments | 14 6 | the panel is in app/detail/review_window_tests.blood
+data::tests::reviews_go_to_their_own_forge | 7 2 | `astray` compares every call
+data::tests::nothing_is_approved_before_the_changes_have_loaded | 16 8 | the same states
+ui::tips::the_look_is_the_kits_timing_on_mrows_floating_surface_in_every_theme | 14 7 | a theme at a time in one loop; the wait is timed in app/tips_tests.blood
+ui::tips::a_headless_scene_asked_to_writes_keys_as_a_mac_does_and_answers_to_the_same_ones | 20 12 | the keycaps are in app/actions_tests.blood, both ways
+data::tests::what_the_host_says_after_mark_ready_decides_the_ask | 11 5 | the same answers in a loop
+data::tests::a_verdict_sent_again_never_posts_the_summary_twice | 15 8 | the calls are compared whole; the store in data/store/finishing_tests.blood
+ui::detail::every_viewed_mark_is_the_same_green | 16 9 | the same marks
+data::tests::asking_people_goes_to_the_requests_own_forge | 6 2 | `astray` compares every call
+data::tests::comments_and_threads_go_to_their_own_forge | 6 2 | `astray` compares every call
+data::tests::github_takes_the_first_line_and_its_side_beside_the_last | 6 2 | the four requests are compared whole
+data::tests::merging_and_the_state_of_a_request_go_to_its_own_forge | 6 2 | `astray` compares every call
+data::tests::stacks_follow_branches_within_a_project | 4 1 | the stacks are compared whole
+data::tests::what_a_request_shows_is_read_from_its_own_forge | 6 2 | `astray` compares every call
+data::tests::any_other_failure_of_the_queue_is_said_as_it_came_and_not_asked_again | 9 4 | the same three failures
+ui::tips::keycaps_are_the_keys_the_command_answers_to_now | 14 8 | one description holds what Rust keeps as a description and a shortcut
+ui::markdown::a_link_draws_as_its_whole_address_wherever_it_is_written | 15 9 | the same links in two loops
+data::patch::a_rename_an_added_and_a_deleted_file_say_what_they_are | 14 9 | the same files; there is no kit file to compare
+data::tests::gitlab_approves_before_it_posts_the_comments_and_the_summary | 9 5 | the calls are compared whole
+ui::components::tab_goes_through_the_window_in_reading_order | 9 5 | the same order; a name and a role at every stop is what the rest of app/stops_tests.blood asks
+data::tests::a_pending_review_on_the_commit_read_is_submitted_as_the_approval | 3 1 | the calls are compared whole
+ui::markdown::links_are_made_whole_and_pictures_are_left | 8 5 | the other kinds of address are in `a link draws as its whole address`
+ui::detail::walk::the_people_at_the_head_of_a_review_are_stops_while_their_cards_are_on | 9 6 | the same stops
+data::tests::the_choice_is_kept_beside_the_old_key_and_old_files_still_read | 6 4 | the old file is read in data/prefs_tests.blood
+ui::ask::a_drafted_comment_can_join_the_review_and_leads_when_one_is_under_way | 12 8 | the same three states, by card, and `cards` asserts there are two

@@ -1,0 +1,932 @@
+namespace mrow.settings
+
+@derive(Copy, Eq, Hash)
+pub enum Tab { Accounts, Queue, Notifications, Ask, Appearance, Shortcuts, Updates, Experimental }
+
+const TABS: [Tab; 8] = [.Accounts, .Queue, .Notifications, .Ask, .Appearance, .Shortcuts, .Updates, .Experimental]
+
+pub fn Tab.key(tab: Tab) -> str { "settings-tab-${std.text.lower(tab.name())}" }
+
+fn Tab.name(tab: Tab) -> str {
+    match tab {
+        .Accounts => "Accounts", .Queue => "Queue", .Notifications => "Notifications", .Ask => "Ask"
+        .Appearance => "Appearance", .Shortcuts => "Shortcuts", .Updates => "Updates", .Experimental => "Experimental"
+    }
+}
+
+priv fn Tab.icon(tab: Tab) -> kit.Icon {
+    match tab {
+        .Accounts => kit.icons.PERSON, .Queue => kit.icons.TRAY, .Notifications => kit.icons.BELL, .Ask => kit.icons.BRAIN
+        .Appearance => kit.icons.APPEARANCE, .Shortcuts => kit.icons.KEYBOARD, .Updates => kit.icons.ARROW_UP, .Experimental => kit.icons.FLASK
+    }
+}
+
+fn offered(p: data.Prefs) -> Vec<Tab> {
+    let out: Vec<Tab> = []
+    for t in TABS { if t != .Shortcuts || p.experimental_shortcuts { out.push(t) } }
+    out
+}
+
+fn shown_tab(s: mrow.App) -> Tab { if s.settings_tab == .Shortcuts && !s.store.prefs.experimental_shortcuts { .Accounts } else { s.settings_tab } }
+
+@derive(Copy, Eq)
+pub enum Set { Tabs, Light, Dark }
+
+@derive(Copy, Eq)
+pub enum Check {
+    Gitlab, Github, Drafts, Banners, AskEdit, AutoUpdate
+    Guided, TabReorder, SnoozeDate, LogSearch, Shortcuts, Insights, Spellcheck, Find, HoverCards, FileFilter, Windows, LineRanges, Pictures
+}
+
+@derive(Eq)
+pub enum Choice { Refresh, Sort, Reviewer(str) }
+
+pub struct Menu {
+    pub what: Choice
+    pub ids: Vec<str> = []
+    pub rows: Vec<kit.MenuItem> = []
+    pub state: kit.MenuState = kit.MenuState {}
+}
+
+pub struct State {
+    pub shown: bool = false
+    pub back: ui.Id = ui.NO_KEY
+    pub over: Option<(Set, u64)> = .None
+    pub menu: Option<Menu> = .None
+    kept: ui.Id = ui.NO_KEY
+    kept_choice: u64 = 0
+    typed: str = ""
+    typed_at: u64 = 0
+}
+
+pub enum Msg {
+    Shown
+    Close
+    Pick(Set, u64)
+    Toward(ui.Id)
+    Over(Option<(Set, u64)>)
+    Toggle(Check)
+    Typed { forge: data.Forge, host: bool, text: str }
+    Named(str)
+    DaysTyped(str)
+    DaysStep(i64)
+    DaysDone
+    Done
+    Open(Choice, ui.Rect)
+    Menu(kit.MenuAct)
+    Level(u64, u64)
+    Mode(u64)
+    Diff(u64)
+    Restart
+    CheckNow
+    Notes
+}
+
+priv const KEY: str = "settings"
+priv const WIDTH: f32 = 720.0
+priv const HEIGHT: f32 = 560.0
+priv const SIDEBAR_WIDTH: f32 = 168.0
+priv const PANE_PADDING: f32 = 28.0
+priv const ROW_GAP: f32 = 12.0
+priv const GROUP_GAP: f32 = 24.0
+priv const LABEL_WIDTH: f32 = 156.0
+const NOTES_PAD: f32 = 8.0
+priv const EDGE_FADE: f32 = 16.0
+priv const HELP_INDENT: f32 = 28.0
+priv const TAB_HEIGHT: f32 = 28.0
+priv const TAB_GAP: f32 = 2.0
+priv const SWATCH_WIDTH: f32 = 108.0
+priv const SWATCH_PAD: f32 = 4.0
+priv const CARD_W: f32 = 116.0
+priv const CARD_H: f32 = 93.0
+priv const CARD_GAP: f32 = 8.0
+priv const RING: f32 = 2.0
+
+const REFRESH: [(str, str); 5] = [("0", "Never"), ("1", "Minute"), ("5", "5 minutes"), ("15", "15 minutes"), ("30", "30 minutes")]
+priv const SORT: [(str, str); 2] = [("newest", "Newest request first"), ("oldest", "Waiting longest first")]
+priv const APPEARANCES: [data.prefs.Appearance; 3] = [.System, .Light, .Dark]
+
+priv const FEWEST_DAYS: i64 = 1
+priv const MOST_DAYS: i64 = 90
+
+/// The menu's id for no default reviewer. No username on either forge starts with a hyphen.
+const NOBODY: str = "-none"
+
+fn sheet_id() -> ui.Id { ui.key("root").child(KEY).child("mid").child("sheet") }
+fn pane_id(tab: Tab) -> ui.Id { sheet_id().child("body").child("pane").child("area").child("settings-pane-${tab.name()}") }
+fn close_id() -> ui.Id { sheet_id().child("body").child("pane").child("head").child("close-settings") }
+fn nav_id() -> ui.Id { sheet_id().child("body").child("side").child("settings-nav") }
+fn set_id(set: Set) -> ui.Id {
+    match set {
+        .Tabs => nav_id()
+        .Light => pane_id(.Appearance).child("themes-light").child("shift").child("theme-grid-light")
+        .Dark => pane_id(.Appearance).child("themes-dark").child("shift").child("theme-grid-dark")
+    }
+}
+fn diff_views_id() -> ui.Id { pane_id(.Appearance).child("looks").child("diff").child("views") }
+fn choice_id(c: Choice) -> ui.Id {
+    let pane = pane_id(.Queue)
+    match c {
+        .Refresh => pane.child("queue").child("refresh").child("refresh-every")
+        .Sort => pane.child("queue").child("sort").child("sort-order")
+        .Reviewer(scope) => pane.child("reviewers").child("row-$scope").child("default-reviewer-$scope")
+    }
+}
+
+pub fn find_tools(around: data.cli.Around) -> [str; 2] needs { std.sys.Process, std.sys.Fs } {
+    let paths: [str; 2] = ["", ""]
+    for i in 0..2 {
+        let tool = data.FORGES[i].tool()
+        paths[i] = data.cli.discover(around, tool) ?? std.path.join(around.dirs[0], tool.name())
+    }
+    paths
+}
+
+pub fn close(mut s: mrow.App) {
+    s.settings_open = false
+    s.settings_ui.shown = false
+    s.settings_ui.back = ui.NO_KEY
+    s.settings_ui.menu = .None
+    s.settings_ui.over = .None
+    s.settings.done_days = "${s.store.prefs.done_days}"
+    s.shortcuts = mrow.settings.shortcuts.State {}
+    if s.settings_dirty {
+        s.settings_dirty = false
+        if !s.offline { s.store.refresh() }
+    }
+}
+
+priv fn saved(mut s: mrow.App) {
+    s.actions.menu = mrow.actions.menu_items(s.store.prefs, std.os.macos())
+    s.store.settings_changed()
+}
+
+priv fn is_on(p: data.Prefs, c: Check) -> bool {
+    match c {
+        .Gitlab => p.gitlab_enabled, .Github => p.github_enabled, .Drafts => p.show_drafts, .Banners => p.notify
+        .AskEdit => p.ask_can_edit, .AutoUpdate => p.auto_update, .Guided => p.experimental_guided_review
+        .TabReorder => p.experimental_tab_reorder, .SnoozeDate => p.experimental_snooze_date, .LogSearch => p.experimental_log_search
+        .Shortcuts => p.experimental_shortcuts, .Insights => p.experimental_insights, .Spellcheck => p.experimental_spellcheck
+        .Find => p.experimental_find, .HoverCards => p.experimental_hover_cards, .FileFilter => p.experimental_file_filter
+        .Windows => p.experimental_windows, .LineRanges => p.experimental_line_ranges, .Pictures => p.experimental_image_diff
+    }
+}
+
+priv fn toggle(mut p: data.Prefs, c: Check) {
+    let on = !is_on(p, c)
+    match c {
+        .Gitlab => p.gitlab_enabled = on, .Github => p.github_enabled = on, .Drafts => p.show_drafts = on, .Banners => p.notify = on
+        .AskEdit => p.ask_can_edit = on, .AutoUpdate => p.auto_update = on, .Guided => p.experimental_guided_review = on
+        .TabReorder => p.experimental_tab_reorder = on, .SnoozeDate => p.experimental_snooze_date = on, .LogSearch => p.experimental_log_search = on
+        .Shortcuts => p.experimental_shortcuts = on, .Insights => p.experimental_insights = on, .Spellcheck => p.experimental_spellcheck = on
+        .Find => p.experimental_find = on, .HoverCards => p.experimental_hover_cards = on, .FileFilter => p.experimental_file_filter = on
+        .Windows => p.experimental_windows = on, .LineRanges => p.experimental_line_ranges = on, .Pictures => p.experimental_image_diff = on
+    }
+}
+
+priv fn apply_appearance(mut s: mrow.App) {
+    s.system_theme = s.store.prefs.appearance == .System
+    s.dark = if s.system_theme { s.system_dark } else { s.store.prefs.appearance == .Dark }
+}
+
+priv fn pick_theme(mut s: mrow.App, dark: bool, id: str) {
+    let forced_other = match s.store.prefs.appearance { .Light => dark, .Dark => !dark, .System => false }
+    if dark { s.store.prefs.dark_theme = id.clone() } else { s.store.prefs.light_theme = id.clone() }
+    if forced_other {
+        s.store.prefs.appearance = if dark { .Dark } else { .Light }
+        apply_appearance(mut s)
+    }
+    saved(mut s)
+}
+
+priv fn set_days(mut s: mrow.App, to: i64) {
+    let days = std.num.clamp(to, FEWEST_DAYS, MOST_DAYS)
+    s.settings.done_days = "$days"
+    if days == s.store.prefs.done_days { return }
+    s.store.prefs.done_days = days
+    s.settings_dirty = true
+    saved(mut s)
+}
+
+priv fn typed_days(s: mrow.App) -> i64 {
+    let n = kit.Number.typed(s.settings.done_days, FEWEST_DAYS, MOST_DAYS)
+    if n.has { n.value } else { s.store.prefs.done_days }
+}
+
+priv fn choices(s: mrow.App, what: Choice) -> (Vec<str>, Vec<kit.MenuItem>) {
+    let options: Vec<(str, str)> = []
+    let current = match what {
+        .Refresh => {
+            for o in REFRESH { options.push(o.clone()) }
+            "${s.store.prefs.refresh_minutes}"
+        }
+        .Sort => {
+            for o in SORT { options.push(o.clone()) }
+            if s.store.prefs.oldest_first { "oldest" } else { "newest" }
+        }
+        .Reviewer(scope) => {
+            let favourites = s.store.prefs.favourite_reviewers.lookup(scope) ?? data.reviewers.Favourites.new()
+            return default_menu(favourites)
+        }
+    }
+    menu_of(options, current)
+}
+
+priv fn menu_of(options: [(str, str)], current: str) -> (Vec<str>, Vec<kit.MenuItem>) {
+    let ids: Vec<str> = []
+    let rows: Vec<kit.MenuItem> = []
+    for o in options {
+        rows.push(kit.MenuItem.choice(ids.len().to_u32(), o.1, o.0 == current))
+        ids.push(o.0.clone())
+    }
+    (move ids, move rows)
+}
+
+fn default_menu(favourites: data.reviewers.Favourites) -> (Vec<str>, Vec<kit.MenuItem>) {
+    let options: Vec<(str, str)> = [(NOBODY.clone(), "None")]
+    for f in favourites.people { options.push((f.username.clone(), f.name.clone())) }
+    menu_of(options, if favourites.default_person() is .Some(d) { d.username.clone() } else { NOBODY.clone() })
+}
+
+fn picked_default(id: str) -> Option<str> { if id == NOBODY { .None } else { .Some(id.clone()) } }
+
+fn scope_label(scope: str) -> str {
+    let at = scope.find(":") ?? return scope.clone()
+    let host = scope[at + 1..].clone()
+    let .Some(f) = data.Forge.from_raw(scope[..at]) else { return host }
+    if host.is_empty() { "${f.name()} (CLI default)" } else if host == f.default_host() { f.name() } else { host }
+}
+
+priv fn picked(mut s: mrow.App, what: Choice, id: str) {
+    match what {
+        .Refresh => s.store.prefs.refresh_minutes = (std.num.parse_u64(id) ?? 5).to_i64()
+        .Sort => s.store.prefs.oldest_first = id == "oldest"
+        .Reviewer(scope) => data.reviewers.set_default(mut s.store.prefs, scope, picked_default(id))
+    }
+    saved(mut s)
+}
+
+pub fn on(mut s: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    if !s.settings_open { return }
+    match move m {
+        .Shown => {
+            if s.settings_ui.shown { return }
+            s.settings_ui.shown = true
+            if !s.offline { s.platform_jobs.push(.FindTools) }
+            s.settings_ui.kept = ui.NO_KEY
+            if s.settings_ui.back == ui.NO_KEY { s.settings_ui.back = s.focused }
+            fx.push(.FocusQuietly(nav_id()))
+        }
+        .Done => {
+            set_days(mut s, typed_days(s))
+            fx.push(.FocusAsBefore(s.settings_ui.back))
+            close(mut s)
+        }
+        .Close => {
+            fx.push(.FocusAsBefore(s.settings_ui.back))
+            close(mut s)
+        }
+        .Over(what) => s.settings_ui.over = what
+        .Toward(id) => fx.push(.Focus(id))
+        .Named(text) => named(mut s, text)
+        .Pick(.Tabs, i) => {
+            let tabs = offered(s.store.prefs)
+            if i < tabs.len() {
+                s.settings_tab = tabs[i]
+                s.shortcuts = mrow.settings.shortcuts.State {}
+            }
+        }
+        .Pick(set, i) => {
+            let dark = set == .Dark
+            let themes = kit.theme_options(dark)
+            if i < themes.len() { pick_theme(mut s, dark, themes[i].id) }
+        }
+        .Toggle(c) => {
+            toggle(mut s.store.prefs, c)
+            if c is .Gitlab | .Github { s.settings_dirty = true }
+            saved(mut s)
+        }
+        .Typed { forge, host, text } => {
+            match (forge, host) {
+                (.Gitlab, true) => { s.settings.hostname = text.clone(); s.store.prefs.hostname = move text }
+                (.Gitlab, false) => { s.settings.glab_path = text.clone(); s.store.prefs.glab_path = move text }
+                (.Github, true) => { s.settings.github_host = text.clone(); s.store.prefs.github_host = move text }
+                (.Github, false) => { s.settings.gh_path = text.clone(); s.store.prefs.gh_path = move text }
+            }
+            s.settings_dirty = true
+            saved(mut s)
+        }
+        .DaysTyped(text) => s.settings.done_days = kit.Number.typed(text, FEWEST_DAYS, MOST_DAYS).text
+        .DaysStep(by) => set_days(mut s, typed_days(s) + by)
+        .DaysDone => set_days(mut s, typed_days(s))
+        .Open(what, at) => {
+            let (ids, rows) = choices(s, what)
+            let menu = Menu { what: move what, ids: move ids, rows: move rows }
+            menu.state.show(at, menu.rows)
+            s.settings_ui.menu = .Some(move menu)
+        }
+        .Menu(act) => {
+            let .Some(menu) = std.mem.take(mut s.settings_ui.menu) else { return }
+            let at = menu.state.lit[0]
+            if (act is .Key { key: .Up } && at == 0) || (act is .Key { key: .Down } && at == menu.rows.len() - 1) {
+                s.settings_ui.menu = .Some(move menu)
+                return
+            }
+            match menu.state.apply(act, menu.rows) {
+                .Nothing => { s.settings_ui.menu = .Some(move menu); return }
+                .Picked(i) => picked(mut s, menu.what, menu.ids[i.to_u64()])
+                .Closed => {}
+            }
+            fx.push(.Focus(choice_id(menu.what)))
+        }
+        .Level(kind, level) => {
+            s.store.prefs.inbox_levels.set(data.inbox.KINDS[kind], data.inbox.LEVELS[level])
+            saved(mut s)
+        }
+        .Mode(i) => {
+            s.store.prefs.appearance = APPEARANCES[i]
+            apply_appearance(mut s)
+            saved(mut s)
+        }
+        .Diff(i) => {
+            s.store.prefs.diff_mode = data.DIFF_MODES[i]
+            saved(mut s)
+        }
+        .Restart => mrow.actions.on(mut s, .RestartToUpdate, mut fx)
+        .CheckNow => mrow.actions.dispatch(mut s, .CheckUpdates, mut fx)
+        .Notes => mrow.actions.on(mut s, .ReleaseNotes, mut fx)
+    }
+}
+
+pub fn view(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) {
+    let w = layout.window
+    let p = app.pal()
+    if !app.settings_ui.shown { v.tell(.Settings(w, .Shown)) }
+    let tab = shown_tab(app)
+    let wide = std.num.min<f32>(WIDTH, std.num.max<f32>(v.width() - 32.0, 1.0))
+    kit.sheet_edge(mut v, p, KEY, "Settings", WIDTH, HEIGHT, .Settings(w, .Close)) { mut v =>
+        v.row("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            let side = v.style(ui.Style { bg: .Some(p.chrome) })
+            v.col("side", ui.Box { w: .Fixed(SIDEBAR_WIDTH), h: .Fill, style: side, gap: 16.0, pad: ui.Insets { left: 12.0, right: 12.0, top: 20.0, bottom: 20.0 } }) { mut v =>
+                v.row("title", ui.Box { w: .Fill, h: .Fixed(25.0), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                    kit.line(mut v, "t", "Settings", kit.serif(20.0, kit.SEMIBOLD).lh_pt(25.0), p.text, .Fill)
+                }
+                nav(mut v, app, p, tab, w)
+            }
+            let rule = v.style(ui.Style { bg: .Some(kit.over(p.line, p.chrome)) })
+            v.rect("rule", ui.Box { w: .Fixed(1.0), h: .Fill, style: rule })
+            v.col("pane", ui.Box { w: .Fill, h: .Fill }) { mut v => pane(mut v, app, p, tab, w, wide - SIDEBAR_WIDTH - 1.0) }
+        }
+    }
+    if app.settings_ui.menu is .Some(menu) {
+        let name = match menu.what { .Refresh => "Refresh every", .Sort => "Sort", .Reviewer(_) => "Default reviewer" }
+        kit.menu(mut v, p, "settings-menu", name, menu.state, menu.rows, menu.state.anchor.w) { act => .Settings(w, .Menu(act)) }
+    }
+}
+
+priv fn nav(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, tab: Tab, w: u64) {
+    let tabs = offered(app.store.prefs)
+    let at: u64 = 0
+    v.col("settings-nav", ui.Box { w: .Fill, h: .Hug, gap: TAB_GAP }) { mut v =>
+        kit.say(mut v, "Settings sections", 0u8, "tab list")
+        for i in 0..tabs.len() {
+            let t = tabs[i]
+            let active = t == tab
+            if active { at = i }
+            let tint = if active { p.text } else { p.secondary }
+            let lit = app.settings_ui.over == .Some((Set.Tabs, i))
+            let st = v.style(ui.Style {
+                bg: if active { .Some(p.selected) } else if lit { .Some(p.hover) } else { .None }, radius: 6.0
+                focus_for: if active { nav_id() } else { ui.NO_KEY }
+            })
+            v.row(t.key(), ui.Box { w: .Fill, h: .Fixed(TAB_HEIGHT), gap: 8.0, align: .Center, style: st, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                kit.say(mut v, t.name(), if active { ui.SELECTED } else { 0u8 }, "tab")
+                v.position(i + 1, tabs.len())
+                kit.icon(mut v, "i", t.icon(), 14.0, tint)
+                kit.face(mut v, "t", t.name(), kit.sans(13.0, kit.MEDIUM), tint, tint)
+            }
+        }
+    }
+    chooses(mut v, app, .Tabs, at, tabs.len(), 1, (1.0, TAB_HEIGHT + TAB_GAP), w)
+}
+
+priv const TYPING: u64 = 1_000_000_000
+
+priv fn named(mut s: mrow.App, text: str) {
+    if s.now > s.settings_ui.typed_at + TYPING { s.settings_ui.typed = "" }
+    s.settings_ui.typed_at = s.now
+    s.settings_ui.typed = "${s.settings_ui.typed}${text.lower()}"
+    let typed = s.settings_ui.typed.clone()
+    let tabs = offered(s.store.prefs)
+    let n = tabs.len()
+    let shown = shown_tab(s)
+    let at = tabs.find_index({ t => t == shown }) ?? 0
+    let round = typed.len() > 0
+    for i in 1..typed.len() { round = round && typed.byte(i) == typed.byte(0) }
+    let start = if round { typed[0..1].clone() } else { move typed }
+    for k in 0..n {
+        let i = (at + k + (if round { 1 } else { 0 })) % n
+        if tabs[i].name().lower().starts_with(start) { s.settings_tab = tabs[i]; s.shortcuts = mrow.settings.shortcuts.State {}; return }
+    }
+}
+
+priv const PAGE: u64 = 10
+
+priv fn chooses(mut v: ui.View<mrow.Msg>, app: mrow.App, set: Set, at: u64, n: u64, cols: u64, step: (f32, f32), w: u64) {
+    let over = app.settings_ui.over
+    v.on_input { move e =>
+        let col = if cols == 1 { 0 } else { std.num.max<f32>(e.x / step.0, 0.0).to_u64() }
+        let i = std.num.max<f32>(e.y / step.1, 0.0).to_u64() * cols + col
+        let here = col < cols && i < n
+        match e.kind {
+            .Down { button, .. } => if button is .Left && here { .Send(.Settings(w, .Pick(set, i))) } else { .Pass }
+            .Move => {
+                let now: Option<(Set, u64)> = if here { .Some((set, i)) } else { .None }
+                if now == over { .Pass } else { .Send(.Settings(w, .Over(now))) }
+            }
+            .Leave => if over.is_some() { .Send(.Settings(w, .Over(.None))) } else { .Pass }
+            .Key { key, .. } => {
+                if e.mods.cmd || e.mods.ctrl || e.mods.opt { return .Pass }
+                // The grids are taller than the pane, and the toolkit's Tab goes only to what's in
+                // view: they say what comes before and after them.
+                if key is .Tab && beside(app, set, e.mods.shift) is .Some(to) { return .Send(.Settings(w, .Toward(to))) }
+                if e.mods.shift { return .Pass }
+                let grid = set != .Tabs
+                let to = match key {
+                    .Up => (at + n - 1) % n
+                    .Down => (at + 1) % n
+                    .Left if grid => (at + n - 1) % n
+                    .Right if grid => (at + 1) % n
+                    .Home => 0
+                    .End => n - 1
+                    .PageUp => if at < PAGE { 0 } else { at - PAGE }
+                    .PageDown => std.num.min<u64>(at + PAGE, n - 1)
+                    _ => n
+                }
+                if to < n { .Send(.Settings(w, .Pick(set, to))) } else { .Pass }
+            }
+            .Text { text } if set == .Tabs && !e.mods.opt && !text.trim().is_empty() => .Send(.Settings(w, .Named(text.clone())))
+            _ => .Pass
+        }
+    }
+}
+
+priv fn beside(app: mrow.App, set: Set, back: bool) -> Option<ui.Id> {
+    if set == .Tabs { return .None }
+    let first: Set = if app.dark { .Dark } else { .Light }
+    if set != first { return if back { .Some(set_id(first)) } else { .None } }
+    .Some(if back { diff_views_id() } else { set_id(if app.dark { .Light } else { .Dark }) })
+}
+
+priv fn pane(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, tab: Tab, w: u64, wide: f32) {
+    let room = wide - 2.0 * PANE_PADDING
+    v.row("head", ui.Box { w: .Fill, h: .Fixed(62.0), align: .Center, pad: ui.Insets { left: PANE_PADDING, right: PANE_PADDING, top: 18.0, bottom: 16.0 } }) { mut v =>
+        kit.line(mut v, "title", tab.name(), kit.sans(16.0, kit.SEMIBOLD), p.text, .Hug)
+        v.spacer("room", .Fill, .Fixed(1.0))
+        kit.chrome_button(mut v, p, "close-settings", kit.ChromeButton { title: "Close", icon: .Some(kit.icons.CLOSE), icon_size: 13.0 }, .Settings(w, .Done))
+        kit.tip(mut v, app.tips, "Close", []) { move act => .Frame(w, .Tip(move act)) }
+    }
+    v.stack("area", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.scroll("settings-pane-${tab.name()}", ui.Box { w: .Fill, h: .Fill, gap: GROUP_GAP, pad: ui.Insets { left: PANE_PADDING - NOTES_PAD, right: PANE_PADDING, bottom: PANE_PADDING } }) { mut v =>
+            match tab {
+                .Accounts => for f in data.FORGES { account(mut v, app, p, f, w, room) }
+                .Queue => queue(mut v, app, p, w, room)
+                .Notifications => notifications(mut v, app, p, w, room)
+                .Ask => group(mut v, p, "ask", "My own requests") { mut v =>
+                    check(mut v, app, p, "edit", "Let the agent edit and run commands",
+                        "It works in a checkout of the request’s branch, signed out of gh and glab. It commits only when you ask, and leaves pushing to you. Claude, Cursor and pi can; opencode only reads. Turning this off starts those chats afresh.",
+                        .AskEdit, w, room)
+                }
+                .Appearance => appearance(mut v, app, p, w, room)
+                .Shortcuts => mrow.settings.shortcuts.pane(mut v, app, p, w, room)
+                .Updates => updates(mut v, app, p, w, room)
+                .Experimental => experimental(mut v, app, p, w, room)
+            }
+        }
+        v.col("fade", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+            v.decorative()
+            let st = v.style(ui.Style { gradient: .Some(ui.Gradient { from: kit.alpha(p.elevated, 0.0), to: p.elevated, vertical: true }), blocks_input: false })
+            v.rect("f", ui.Box { w: .Fill, h: .Fixed(EDGE_FADE), style: st })
+        }
+    }
+}
+
+/// The room kept over and under the control the keyboard is on. The toolkit's Tab goes only to
+/// controls in view, so it has to be enough to bring the next one in: a checkbox and three lines
+/// of help.
+priv const KEPT: f32 = 120.0
+
+pub fn laid(mut s: mrow.App, mut scene: ui.Scene<mrow.Msg>) -> bool {
+    if !s.settings_open { return false }
+    let tab = shown_tab(s)
+    let at = scene.focused()
+    let chosen: u64 = 0
+    if at == set_id(.Light) || at == set_id(.Dark) {
+        let dark = at == set_id(.Dark)
+        let now = if dark { s.store.prefs.dark_theme } else { s.store.prefs.light_theme }
+        chosen = kit.theme_options(dark).find_index({ o => o.id == now }) ?? 0
+    }
+    if s.settings_ui.kept == at && s.settings_ui.kept_choice == chosen { return false }
+    s.settings_ui.kept = at
+    s.settings_ui.kept_choice = chosen
+    if scene.eph.pointer_focus { return false }
+    let pane = pane_id(tab)
+    if at == nav_id() || at == close_id() {
+        let .Some(r) = mrow.landing.place(scene, pane) else { return false }
+        return scroll(mut scene, pane, -scene.eph.scroll_at(pane, scene.now_ns).x, r.h)
+    }
+    if !within(scene, at, pane) { return false }
+    let .Some(r) = mrow.landing.place(scene, at) else { return false }
+    if at == set_id(.Light) || at == set_id(.Dark) {
+        let cols = columns(r.w)
+        r = ui.Rect.new(r.x, r.y + (chosen / cols).to_f32() * (CARD_H + CARD_GAP), r.w, CARD_H)
+    }
+    bring(mut scene, pane, r)
+}
+
+priv fn within(scene: ui.Scene<mrow.Msg>, id: ui.Id, pane: ui.Id) -> bool {
+    let d: view ui.engine.Decl = scene.slab.v.decl
+    let .Some(node) = d.find(id) else { return false }
+    let i = node.to_u64()
+    while i > 0 {
+        let up = d.parent[i].to_u64()
+        if up >= i { return false }
+        if d.id[up] == pane { return true }
+        i = up
+    }
+    false
+}
+
+priv fn bring(mut scene: ui.Scene<mrow.Msg>, pane: ui.Id, r: ui.Rect) -> bool {
+    let .Some(view) = mrow.landing.place(scene, pane) else { return false }
+    let top = r.y - KEPT - view.y
+    let foot = r.y + r.h + KEPT - view.y - view.h
+    scroll(mut scene, pane, if top < 0.0 || foot > 0.0 && r.h + 2.0 * KEPT > view.h { top } else if foot > 0.0 { foot } else { 0.0 }, view.h)
+}
+
+priv fn scroll(mut scene: ui.Scene<mrow.Msg>, pane: ui.Id, dy: f32, tall: f32) -> bool {
+    if std.f32.abs(dy) < 0.5 { return false }
+    let .Some(range) = scene.scroll_range_for(pane.bits) else { return false }
+    if !scene.eph.scroll_by(pane, dy, range.most, scene.now_ns) { return false }
+    scene.scroll_moved = true
+    true
+}
+
+priv fn columns(room: f32) -> u64 { std.num.max<u64>(((room + CARD_GAP) / (CARD_W + CARD_GAP)).to_u64(), 1) }
+
+@inline
+fn group(mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str, heading: str, rows: |mut ui.View<mrow.Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: ROW_GAP, pad: ui.Insets { left: NOTES_PAD } }) { mut v =>
+        if !heading.is_empty() { subheading(mut v, p, heading, 18.25) }
+        rows(mut v)
+    }
+}
+
+fn subheading(mut v: ui.View<mrow.Msg>, p: kit.Pal, words: str, tall: f32) {
+    v.col("heading", ui.Box { w: .Fill, h: .Fixed(tall) }) { mut v => kit.line(mut v, "t", words, kit.sans(13.0, kit.SEMIBOLD), p.text, .Fill) }
+}
+
+fn small(mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str, words: str, wide: f32) {
+    let _ = kit.para(mut v, key, words, kit.sans(12.0, kit.REGULAR), kit.mix(p.secondary, p.text, 0.08), wide)
+}
+
+@inline
+priv fn line(mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str, label: str, help: str, control: |mut ui.View<mrow.Msg>| -> ()) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: ROW_GAP, align: .Center }) { mut v =>
+        v.col("name", ui.Box { w: .Fixed(LABEL_WIDTH), h: .Hug, gap: 2.0 }) { mut v =>
+            kit.line(mut v, "label", label, kit.sans(13.0, kit.REGULAR), p.text, .Fill)
+            if !help.is_empty() { small(mut v, p, "help", help, LABEL_WIDTH) }
+        }
+        control(mut v)
+    }
+}
+
+fn on_accent(p: kit.Pal) -> ui.Color { if kit.contrast(p.paper, p.accent) >= kit.contrast(p.text, p.accent) { p.paper } else { p.text } }
+
+fn box_look(p: kit.Pal, on: bool) -> ui.Style {
+    ui.Style { bg: if on { .Some(p.accent) } else { .None }, radius: 6.0, border_w: 1.0, border: .Some(if on { p.accent } else { p.secondary }) }
+}
+
+priv fn check(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, key: str, label: str, help: str, what: Check, w: u64, room: f32) {
+    let on = is_on(app.store.prefs, what)
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+        let ring = v.style(ui.Style { radius: 6.0 })
+        v.row("check", ui.Box { w: .Fill, h: .Fixed(24.0), gap: 12.0, align: .Center, style: ring }) { mut v =>
+            kit.press_taking_focus(mut v, .Settings(w, .Toggle(what)), label, if on { ui.CHECKED } else { 0u8 }, if help.is_empty() { "checkbox" } else { "checkbox, $help" })
+            let st = v.style(box_look(p, on))
+            v.row("box", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center, style: st }) { mut v =>
+                if on { kit.icon(mut v, "mark", kit.icons.CHECK, 10.0, on_accent(p)) }
+            }
+            kit.face(mut v, "label", label, kit.sans(13.0, kit.REGULAR).lh_pt(24.0), p.text, p.text)
+        }
+        if !help.is_empty() {
+            v.row("help", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: HELP_INDENT } }) { mut v =>
+                small(mut v, p, "t", help, room - HELP_INDENT)
+                v.decorative()
+            }
+        }
+    }
+}
+
+priv fn popup_button(mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str, name: str, title: str, what: Choice, w: u64) {
+    let skin = kit.Skin { fill: p.paper, hover: p.hover, press: p.selected, ink: p.text, border: p.strong_line }
+    let st = v.style(skin.style(6.0, true))
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(28.0), gap: 6.0, align: .Center, style: st, pad: ui.Insets { left: 10.0, right: 8.0 } }) { mut v =>
+        kit.press(mut v, .Settings(w, .Open(what.clone(), ui.Rect.new(0.0, 0.0, 0.0, 0.0))), "$name: $title", 0u8, "")
+        kit.face(mut v, "t", title, kit.sans(13.0, kit.REGULAR), p.text, p.text)
+        kit.icon(mut v, "i", kit.icons.CHEVRON_UP_DOWN, 10.0, p.secondary)
+    }
+    kit.opens(mut v) { rect => .Settings(w, .Open(what.clone(), rect)) }
+}
+
+priv fn account(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, forge: data.Forge, w: u64, room: f32) {
+    let tool = forge.tool()
+    group(mut v, p, forge.raw(), forge.name()) { mut v =>
+        check(mut v, app, p, "show", "Show ${forge.name()} reviews", "", if forge == .Gitlab { .Gitlab } else { .Github }, w, room)
+        if app.store.prefs.is_enabled(forge) {
+            let said = "Not yet. Run “${tool.login_command()}” in a terminal."
+            let failed = false
+            for a in app.store.accounts {
+                if a.forge != forge { continue }
+                if a.me is .Some(me) { said = "${me.name} (@${me.username})" }
+                else if a.error is .Some(e) { said = e.clone(); failed = true }
+            }
+            line(mut v, p, "signed", "Signed in as", "") { mut v =>
+                // A CLI's error can run long and ends in what to do about it: three lines, and the
+                // whole of it in a tip when even those cut it short.
+                let wide = room - LABEL_WIDTH - ROW_GAP
+                let ty = kit.sans(13.0, kit.REGULAR)
+                let laid = kit.lay(mut v, said, [], ty, kit.Wrap { width: wide, max_lines: 3u32 })
+                let _ = kit.para_clamped(mut v, "said", said, ty, if failed { p.red } else { p.secondary }, if laid.lines > 1u32 { wide } else { std.f32.ceil(laid.width) }, 3u32)
+                if laid.cut { kit.tip(mut v, app.tips, said, []) { move act => .Frame(w, .Tip(move act)) } }
+            }
+            let (host, path) = if forge == .Gitlab { (app.settings.hostname.clone(), app.settings.glab_path.clone()) } else { (app.settings.github_host.clone(), app.settings.gh_path.clone()) }
+            let detected = app.tool_paths[if forge == .Gitlab { 0 } else { 1 }].clone()
+            if detected.is_empty() { detected = "/usr/local/bin/${tool.name()}" }
+            line(mut v, p, "host", "Host", "") { mut v => typed(mut v, p, forge, true, host, forge.default_host(), w) }
+            line(mut v, p, "path", "${tool.name()} path", "") { mut v => typed(mut v, p, forge, false, path, detected, w) }
+        }
+    }
+}
+
+priv fn typed(mut v: ui.View<mrow.Msg>, p: kit.Pal, forge: data.Forge, host: bool, value: str, placeholder: str, w: u64) {
+    let label = if host { "${forge.name()} host" } else { "${forge.tool().name()} path" }
+    kit.text_input(mut v, p, "field", kit.Field { label, placeholder: placeholder.clone(), ty: kit.mono(12.0, kit.REGULAR) }, value) { move text =>
+        .Settings(w, .Typed { forge, host, text })
+    }
+}
+
+priv fn title_of(options: [(str, str)], id: str) -> str {
+    for o in options { if o.0 == id { return o.1.clone() } }
+    id.clone()
+}
+
+priv fn queue(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, w: u64, room: f32) {
+    let prefs = app.store.prefs
+    group(mut v, p, "queue", "") { mut v =>
+        line(mut v, p, "refresh", "Refresh every", "How often to check.") { mut v =>
+            popup_button(mut v, p, "refresh-every", "Refresh every", title_of(REFRESH, "${prefs.refresh_minutes}"), .Refresh, w)
+        }
+        line(mut v, p, "done", "Done looks back", "How far back Done goes.") { mut v => done_days(mut v, app, p, w) }
+        line(mut v, p, "sort", "Sort", "") { mut v =>
+            popup_button(mut v, p, "sort-order", "Sort", title_of(SORT, if prefs.oldest_first { "oldest" } else { "newest" }), .Sort, w)
+        }
+        check(mut v, app, p, "drafts", "Show drafts in To review", "", .Drafts, w, room)
+    }
+    group(mut v, p, "reviewers", "Default reviewer") { mut v =>
+        let scopes: Vec<str> = []
+        for scope in prefs.favourite_reviewers.keys() { scopes.push(scope.clone()) }
+        scopes.sort()
+        for scope in scopes {
+            let current = (prefs.favourite_reviewers.lookup(scope) ?? data.reviewers.Favourites.new()).default_person()
+            let title = if current is .Some(c) { c.name.clone() } else { "None" }
+            let label = scope_label(scope)
+            line(mut v, p, "row-$scope", label, "") { mut v =>
+                popup_button(mut v, p, "default-reviewer-$scope", "Default reviewer on $label", title, .Reviewer(scope.clone()), w)
+            }
+        }
+        small(mut v, p, "about", if scopes.is_empty() { "Star someone in a request’s reviewer picker, then choose them here." }
+            else { "Offered on your requests with nobody asked. Mrow asks them only when you say so." }, room)
+    }
+}
+
+priv fn done_days(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, w: u64) {
+    let days = app.store.prefs.done_days
+    let ty = kit.sans(13.0, kit.REGULAR).tabular()
+    let id = v.scope_id().child("done-days").child("f")
+    let st = v.style(ui.Style { bg: .Some(p.paper), border_w: 1.0, border: .Some(p.strong_line), radius: kit.RADIUS_MD, focus_for: id, focus_ring: kit.FIELD_RING, shadow_blur: 1.5, shadow_dy: 1.0, shadow_alpha: if p.dark { 0.30 } else { 0.12 } })
+    v.row("done-days", ui.Box { w: .Fixed(128.0), h: .Fixed(30.0), gap: 6.0, align: .Center, style: st, pad: ui.Insets { left: 8.0, right: 4.0 } }) { mut v =>
+        let ink = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero(), color: .Some(p.text), caret_ink: .Some(p.text), font: ty.font() })
+        v.field("f", "", app.settings.done_days, ui.FieldSpec { w: .Fill, h: .Fixed(22.0), style: ink }) { move text => .Settings(w, .DaysTyped(move text)) }
+        kit.say(mut v, "Days Done looks back", 0u8, "number, $days ${if days == 1 { "day" } else { "days" }}, $FEWEST_DAYS to $MOST_DAYS")
+        v.on_input { move e =>
+            match e.kind {
+                .Key { key, .. } => {
+                    if e.mods.cmd || e.mods.ctrl || e.mods.opt || e.mods.shift { return .Pass }
+                    match key {
+                        .Up => .Send(.Settings(w, .DaysStep(1))), .Down => .Send(.Settings(w, .DaysStep(-1)))
+                        .PageUp => .Send(.Settings(w, .DaysStep(10))), .PageDown => .Send(.Settings(w, .DaysStep(-10)))
+                        .Enter => .Send(.Settings(w, .DaysDone))
+                        _ => .Pass
+                    }
+                }
+                .Blur => .Send(.Settings(w, .DaysDone))
+                _ => .Pass
+            }
+        }
+        kit.label(mut v, "suffix", if days == 1 { "day" } else { "days" }, kit.sans(13.0, kit.REGULAR), p.secondary)
+        v.decorative()
+        v.row("stepper", ui.Box { w: .Fixed(46.0), h: .Fixed(22.0), gap: 2.0 }) { mut v =>
+            for up in [false, true] {
+                let chip = v.style(ui.Style { bg: .Some(kit.over(p.hover, p.paper)), hover_bg: .Some(kit.over(p.selected, p.paper)), pressed_bg: .Some(kit.over(p.strong_line, p.paper)), radius: 4.0 })
+                let off = if up { days >= MOST_DAYS } else { days <= FEWEST_DAYS }
+                v.row(if up { "increment" } else { "decrement" }, ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: chip }) { mut v =>
+                    v.on_click(.Settings(w, .DaysStep(if up { 1 } else { -1 })))
+                    kit.say(mut v, if up { "Increment" } else { "Decrement" }, if off { ui.DISABLED } else { 0u8 }, "")
+                    v.past_tab()
+                    let tint = if off { p.tertiary } else { p.secondary }
+                    let bar = v.style(ui.Style { bg: .Some(tint), radius: 0.75 })
+                    v.stack("glyph", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0) }) { mut v =>
+                        v.col("a", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => v.rect("m", ui.Box { w: .Fixed(10.0), h: .Fixed(1.3), style: bar }) }
+                        if up { v.col("b", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => v.rect("m", ui.Box { w: .Fixed(1.3), h: .Fixed(10.0), style: bar }) } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn notifications(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, w: u64, room: f32) {
+    group(mut v, p, "master", "") { mut v =>
+        check(mut v, app, p, "banners", "Show banners", "When off, nothing pops up. Events still reach the inbox as set below.", .Banners, w, room)
+    }
+    let names: Vec<str> = []
+    for l in data.inbox.LEVELS { names.push(l.name()) }
+    group(mut v, p, "events", "Events") { mut v =>
+        for k in 0..data.inbox.KINDS.len() {
+            let kind = data.inbox.KINDS[k]
+            let level = app.store.prefs.inbox_levels.level(kind)
+            let at = data.inbox.LEVELS.find_index({ l => l == level }) ?? 0
+            line(mut v, p, kind.key(), kind.label(), "") { mut v =>
+                kit.segmented(mut v, p, "level", kind.label(), names, at) { i => mrow.Msg.Settings(w, .Level(k, i)) }
+            }
+        }
+    }
+}
+
+priv fn appearance(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, w: u64, room: f32) {
+    let prefs = app.store.prefs
+    group(mut v, p, "looks", "") { mut v =>
+        let modes: Vec<str> = []
+        for a in APPEARANCES { modes.push(a.name()) }
+        line(mut v, p, "mode", "Mode", "") { mut v =>
+            kit.segmented(mut v, p, "modes", "Mode", modes, APPEARANCES.find_index({ a => a == prefs.appearance }) ?? 0) { i => mrow.Msg.Settings(w, .Mode(i)) }
+        }
+        let views: Vec<str> = []
+        for m in data.DIFF_MODES { views.push(m.name()) }
+        line(mut v, p, "diff", "Diff view", "Inline marks changed words in place.") { mut v =>
+            kit.segmented(mut v, p, "views", "Diff view", views, data.DIFF_MODES.find_index({ m => m == prefs.diff_mode }) ?? 0) { i => mrow.Msg.Settings(w, .Diff(i)) }
+        }
+    }
+    themes(mut v, app, p, p.dark, true, w, room)
+    themes(mut v, app, p, !p.dark, false, w, room)
+}
+
+priv fn themes(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, dark: bool, in_use: bool, w: u64, room: f32) {
+    let chosen = if dark { app.store.prefs.dark_theme } else { app.store.prefs.light_theme }
+    let options = kit.theme_options(dark)
+    let at = options.find_index({ o => o.id == chosen }) ?? 0
+    let set: Set = if dark { .Dark } else { .Light }
+    let title = if dark { "Dark themes" } else { "Light themes" }
+    let n = options.len()
+    let cols = columns(room)
+    let lines = (n + cols - 1) / cols
+    v.col(if dark { "themes-dark" } else { "themes-light" }, ui.Box { w: .Fill, h: .Hug, gap: ROW_GAP - RING }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Fixed(16.25), gap: 8.0, align: .Center, pad: ui.Insets { left: NOTES_PAD } }) { mut v =>
+            kit.label(mut v, "title", title, kit.sans(13.0, kit.SEMIBOLD), p.text)
+            if in_use { kit.label(mut v, "used", "In use", kit.sans(12.0, kit.REGULAR), p.tertiary) }
+        }
+        v.row("shift", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: NOTES_PAD - SWATCH_PAD - RING } }) { mut v =>
+            v.col(if dark { "theme-grid-dark" } else { "theme-grid-light" }, ui.Box { w: .Fixed(room), h: .Hug, gap: CARD_GAP - 2.0 * RING }) { mut v =>
+                kit.say(mut v, title, 0u8, "choose one")
+                for l in 0..lines {
+                    v.row_ix(l, ui.Box { w: .Fill, h: .Fixed(CARD_H + 2.0 * RING), gap: CARD_GAP - 2.0 * RING }) { mut v =>
+                        for i in l * cols..std.num.min<u64>((l + 1) * cols, n) {
+                            swatch(mut v, app, p, dark, options[i], i == at, app.settings_ui.over == .Some((set, i)), set, i, n)
+                        }
+                    }
+                }
+            }
+            chooses(mut v, app, set, at, n, cols, (CARD_W + CARD_GAP, CARD_H + CARD_GAP), w)
+        }
+    }
+}
+
+priv fn swatch(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, dark: bool, o: kit.ThemeOption, selected: bool, lit: bool, set: Set, i: u64, n: u64) {
+    let t = kit.pal_for(dark, o.id)
+    let ring = v.style(ui.Style { radius: 12.0 + RING, border_w: if selected { RING } else { 0.0 }, border: if selected { .Some(p.accent) } else { .None }, focus_for: if selected { set_id(set) } else { ui.NO_KEY } })
+    let outer = v.style(ui.Style { radius: 12.0, bg: if lit && !selected { .Some(p.hover) } else { .None } })
+    v.col("ring-${o.id}", ui.Box { w: .Fixed(CARD_W + 2.0 * RING), h: .Fixed(CARD_H + 2.0 * RING), align: .Center, justify: .Center, style: ring }) { mut v =>
+    v.col("theme-${if dark { "dark" } else { "light" }}-${o.id}", ui.Box { w: .Fixed(CARD_W), h: .Fixed(CARD_H), gap: 6.0, style: outer, pad: ui.Insets.all(SWATCH_PAD) }) { mut v =>
+        kit.say(mut v, o.name, if selected { ui.SELECTED } else { 0u8 }, "radio")
+        v.position(i + 1, n)
+        let window = v.style(ui.Style { radius: 8.0, bg: .Some(t.chrome), border_w: 1.0, border: .Some(kit.over(p.line, t.chrome)) })
+        v.col("window", ui.Box { w: .Fill, h: .Fixed(64.0), style: window, pad: ui.Insets.all(8.0) }) { mut v =>
+            let paper = v.style(ui.Style { radius: 5.0, bg: .Some(t.paper), border_w: 1.0, border: .Some(kit.over(t.line, t.paper)) })
+            v.col("card", ui.Box { w: .Fill, h: .Fixed(43.0), gap: 5.0, style: paper, pad: ui.Insets.all(8.0) }) { mut v =>
+                bar(mut v, "words", 46.0, 4.0, 2.0, t.text)
+                bar(mut v, "more", 66.0, 4.0, 2.0, t.secondary)
+                v.row("marks", ui.Box { w: .Fill, h: .Fixed(9.0), gap: 4.0, pad: ui.Insets { top: 3.0 } }) { mut v =>
+                    bar(mut v, "accent", 18.0, 6.0, 3.0, t.accent)
+                    bar(mut v, "green", 6.0, 6.0, 3.0, t.green)
+                    bar(mut v, "red", 6.0, 6.0, 3.0, t.red)
+                }
+            }
+        }
+        v.row("name", ui.Box { w: .Fill, h: .Fixed(15.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+            let ink = if selected { p.text } else { p.secondary }
+            let ty = kit.sans(12.0, kit.REGULAR)
+            let most = SWATCH_WIDTH - 4.0 - (if selected { 16.0 } else { 0.0 })
+            kit.face_in(mut v, "t", o.name, ty, ink, ink, if kit.width_of(mut v, o.name, ty) <= most { .Hug } else { .Fixed(most) })
+            if selected {
+                v.spacer("room", .Fill, .Fixed(1.0))
+                kit.icon(mut v, "tick", kit.icons.SMALL_CHECK, 12.0, p.accent)
+            }
+        }
+    }
+    }
+}
+
+priv fn bar(mut v: ui.View<mrow.Msg>, key: str, w: f32, h: f32, radius: f32, fill: ui.Color) {
+    let st = v.style(ui.Style { bg: .Some(fill), radius })
+    v.rect(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: st })
+}
+
+priv fn updates(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, w: u64, room: f32) {
+    let u = app.updater
+    let (status, failed): (str, bool) = if !data.update.ENABLED { ("built from source", false) } else {
+        match u.phase {
+            .Idle => ("", false), .Checking => ("checking…", false), .Current => ("up to date", false)
+            .Downloading { version } => ("downloading $version…", false)
+            .Ready { ready } => ("${ready.version} is ready", false)
+            .Failed { error } => (error.clone(), true)
+        }
+    }
+    v.col("updates", ui.Box { w: .Fill, h: .Hug, gap: ROW_GAP }) { mut v =>
+        group(mut v, p, "rows", "") { mut v =>
+        line(mut v, p, "version", "Version", "") { mut v =>
+            v.row("said", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                kit.label(mut v, "number", data.update.running(), kit.sans(13.0, kit.REGULAR).tabular(), p.text)
+                if !status.is_empty() {
+                    let ty = kit.sans(13.0, kit.REGULAR)
+                    let need = kit.width_of(mut v, status, ty)
+                    let left = room - LABEL_WIDTH - ROW_GAP - 40.0 - (if u.ready() is .Some(_) { 160.0 } else { 104.0 })
+                    kit.line(mut v, "status", status, ty, if failed { p.red } else { p.tertiary }, if need > left { .Fixed(left) } else { .Hug })
+                    if need > left { kit.tip(mut v, app.tips, status, []) { move act => .Frame(w, .Tip(move act)) } }
+                }
+            }
+            if u.ready() is .Some(_) {
+                kit.action_button(mut v, p, "restart-update", kit.ActionButton { title: "Restart to Update", prominent: true }, .Settings(w, .Restart))
+            } else {
+                kit.action_button(mut v, p, "check-updates", kit.ActionButton { title: "Check Now", enabled: data.update.ENABLED && !u.busy() }, .Settings(w, .CheckNow))
+            }
+        }
+        if data.update.ENABLED { check(mut v, app, p, "auto", "Download updates automatically", "", .AutoUpdate, w, room) }
+        }
+        v.row("notes", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            kit.chrome_button(mut v, p, "release-notes", kit.ChromeButton { title: "Release Notes", icon: .Some(kit.icons.ARROW_UP_RIGHT), icon_size: 12.0, style: .Text, pad: NOTES_PAD }, .Settings(w, .Notes))
+        }
+    }
+}
+
+const EXPERIMENTS: [(Check, str, str); 13] = [
+    (.Guided, "Checkpoints and function analysis",
+        "Save a review checkpoint, compare two revisions and analyse changed functions, all read from your local clone. Start Reading and Continue Reading, the reading order and the author’s walkthrough are on for everyone."),
+    (.TabReorder, "Reorder tabs by dragging",
+        "Drag a tab in the header to move it, or focus it and press ⌥← or ⌥→; the order is kept. The tabs are drawn by Rune’s tab strip while this is on, so their widths differ a little."),
+    (.SnoozeDate, "Snooze until a date", "Adds Pick a Date… to the snooze menus: a calendar to pick the morning a request comes back."),
+    (.LogSearch, "Find in job logs", "Puts a Find bar on a job’s open log that marks each match and steps between them."),
+    (.Shortcuts, "Custom shortcuts", "Choose your own keys for commands in a Shortcuts tab here. Off, every command answers to its own keys again."),
+    (.Insights, "Insights",
+        "Adds an Insights command that charts how long reviews have waited, who is waiting and where your own stand, from the queue already loaded."),
+    (.Spellcheck, "Check spelling in comments",
+        "Marks misspelled words in the comments, review summaries, titles and descriptions you write, and leaves code alone. Questions to an agent aren’t checked. On Linux it needs Hunspell dictionaries installed."),
+    (.Find, "Find in a review", "With a review open, Find searches its changes, comments or description instead of filtering the list."),
+    (.HoverCards, "Previews on hover", "Rest the pointer on a request’s reference or someone’s picture in a review for a card of what Mrow already knows."),
+    (.FileFilter, "Filter changed files", "Adds a field to a review’s Changes tab that narrows its file list to the paths you type. The diffs stay whole."),
+    (.Windows, "Review windows",
+        "Adds Open in New Window (⌥⌘O) to a request’s menu: one review in a window of its own, kept up to date with the main one. The queue, Ask and Settings stay in the main window."),
+    (.LineRanges, "Comment on several lines", "Drag down the line numbers in Changes, or Shift-click one, to leave one comment on the lines between."),
+    (.Pictures, "Compare changed pictures",
+        "Shows a changed picture’s old and new versions in Changes: side by side, under a divider you drag, or one over the other. Both are fetched when the file scrolls into view."),
+]
+
+priv fn experimental(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, w: u64, room: f32) {
+    group(mut v, p, "experiments", "") { mut v =>
+        for i in 0..EXPERIMENTS.len() {
+            let (what, label, help) = EXPERIMENTS[i]
+            let said = if what is .TabReorder | .Windows { mrow.components.keys(help, app.mac_keys) } else { help.clone() }
+            check(mut v, app, p, "experiment-$i", label, said, what, w, room)
+        }
+    }
+}

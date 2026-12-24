@@ -1,0 +1,111 @@
+namespace data.styler
+
+@derive(Copy, Eq, Show)
+pub enum Syntax {
+    Keyword, String, Number, Comment, Type, Function, Property, Punctuation,
+    Inserted, Deleted, Parameter, Heading, Link, Operator, Regex, Attribute, Variable
+}
+
+@derive(Copy, Eq, Show)
+pub struct Token { pub start: u64, pub end: u64, pub kind: Syntax }
+
+pub fn lang_for_path(path: str) -> Option<str> {
+    let start: u64 = 0
+    for i in 0..path.len() {
+        if path.byte(i) is '/' | '\\' { start = i+1 }
+    }
+    let name = path[start..].clone()
+    let lower = name.ascii_lower_str()
+    if lower.starts_with(".env.") { return .None }
+    if path_name(name) is .Some(v) {
+        if v.is_empty() { return .None }
+        return .Some(v.clone())
+    }
+    let known = special(lower)
+    if !known.is_empty() { return .Some(known) }
+    let first: u64 = if lower.starts_with(".") { 1 } else { 0 }
+    let dot = lower.find_from(".",first) ?? return .None
+    if dot == first { return .None }
+    let stem = lower[first..dot].clone()
+    let rest: view str = lower[dot+1..]
+    let end: u64 = 0
+    for i in 0..rest.len() { if rest.byte(i) == '.' { end = i+1 } }
+    if end > 0 && path_name(rest) is .Some(v) && !v.is_empty() { return .Some(v.clone()) }
+    let ext: view str = rest[end..]
+    let found = path_name(ext)
+    if found is .Some(v) && !v.is_empty() { return .Some(v.clone()) }
+    if ext.ends_with("~") || noncode(ext) { return .None }
+    let digits = true
+    for i in 0..ext.len() { if !std.text.is_ascii_digit(ext.byte(i)) { digits = false } }
+    if digits { return .None }
+    if found is .None {
+        let tag = dedicated(ext)
+        if !tag.is_empty() { return .Some(tag) }
+    }
+    if stem == "license" || stem == "copying" { return .None }
+    .Some("auto")
+}
+
+priv fn paint(mut out: Vec<Token>, start: u64, end: u64, kind: Syntax) {
+    if end <= start { return }
+    let n = out.len()
+    if n > 0 && out[n-1].end == start && out[n-1].kind == kind {
+        out[n-1].end = end
+    } else if n < 32768 { out.push(Token { start,end,kind }) }
+}
+
+priv fn paint_lines(mut out: Vec<Token>, code: [u8], start: u64, end: u64, kind: Syntax) {
+    let from = start
+    for i in start..end {
+        if code[i] is '\n' | '\r' {
+            paint(mut out,from,i,kind)
+            from = i+1
+        }
+    }
+    paint(mut out,from,end,kind)
+}
+
+pub fn highlight(lang: str, source: str) -> Vec<Token> {
+    let lexer = highlights.Lexer.new()
+    highlight_with(mut lexer,lang,source)
+}
+
+pub fn highlight_with(mut lexer: highlights.Lexer, lang: str, source: str) -> Vec<Token> {
+    let name = data.trim(lang).ascii_lower_str()
+    if source.is_empty() || name.is_empty() || plain(name) { return [] }
+    let len = source.len()
+    if len > 131072 {
+        len = 131072
+        while len > 0 && source.byte(len-1) != '\n' { len -= 1 }
+        if len == 0 { return [] }
+        len -= 1
+    }
+    let code: view str = source[..len]
+    let id = language_id(name)
+    if id == 255 { return automatic(code) }
+    if !lexer.lex(id,code) { return [] }
+    let bytes: [u8] = code
+    let out: Vec<Token> = Vec.with_capacity(std.num.min(lexer.len(),32768))
+    let byte: u64 = 0
+    if bytes.is_ascii() {
+        for i in 0..lexer.len() {
+            let (stop,ty) = lexer.run(i)
+            let end = std.num.max(byte,std.num.min(stop.to_u64(),len))
+            if capture(ty) is .Some(kind) { paint_lines(mut out,bytes,byte,end,kind) }
+            byte = end
+        }
+        return out
+    }
+    let unit: u64 = 0
+    for i in 0..lexer.len() {
+        let (stop,ty) = lexer.run(i)
+        let start = byte
+        while unit < stop && byte < len {
+            let size = std.text.scalar_len(bytes[byte])
+            unit += if size == 4 { 2 } else { 1 }
+            byte += size
+        }
+        if capture(ty) is .Some(kind) { paint_lines(mut out,bytes,start,byte,kind) }
+    }
+    out
+}

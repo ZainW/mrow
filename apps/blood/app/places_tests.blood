@@ -1,0 +1,195 @@
+namespace mrow
+
+struct Places {
+    missing: Vec<str> = []
+    met: u64 = 0
+}
+
+priv fn Places.look(mut p: Places, t: Trial, name: str, id: ui.Id) {
+    p.met += 1
+    if t.w.rect_of(id).is_none() { p.missing.push(name.clone()) }
+}
+
+priv fn selected(app: App) -> str { app.store.selected_id.clone() ?? "" }
+
+priv fn first_scope(app: App) -> str {
+    for scope in app.store.prefs.favourite_reviewers.keys() { return scope.clone() }
+    ""
+}
+
+test "everything the app names by its path is drawn there" {
+    let p = Places {}
+    {
+        let t = trial("changes", 1240.0, 820.0)?
+        defer t.w.close()
+        p.look(t, "detail.card_id in changes", mrow.detail.card_id())
+        p.look(t, "detail.review_id in changes", mrow.detail.review_id())
+        p.look(t, "detail.page_id in changes", mrow.detail.page_id())
+        p.look(t, "detail.bar_id in changes", mrow.detail.bar_id())
+        p.look(t, "detail.review_button_id in changes", mrow.detail.review_button_id())
+        p.look(t, "detail.tab_id in changes", mrow.detail.tab_id(.Changes))
+        p.look(t, "sidebar.id in changes", mrow.sidebar.id())
+        p.look(t, "sidebar.list_id in changes", mrow.sidebar.list_id())
+        p.look(t, "sidebar.filter_id in changes", mrow.sidebar.filter_id())
+        p.look(t, "sidebar.sort_id in changes", mrow.sidebar.sort_id())
+        p.look(t, "sidebar.settings_id in changes", mrow.sidebar.settings_id())
+        p.look(t, "sidebar.row_id in changes", mrow.sidebar.row_id(t.app, selected(t.app)))
+        p.look(t, "snooze_date.button_id in changes", mrow.snooze_date.button_id("more"))
+    }
+    {
+        let t = trial("changes", 760.0, 820.0)?
+        defer t.w.close()
+        p.look(t, "detail.tab_id, narrow in changes", mrow.detail.tab_id(.Changes))
+    }
+    {
+        let t = trial("waiting", 1240.0, 820.0)?
+        defer t.w.close()
+        p.look(t, "sidebar.head_id in waiting", mrow.sidebar.head_id(t.app, "waiting"))
+    }
+    {
+        let t = trial("mine", 1240.0, 820.0)?
+        defer t.w.close()
+        p.look(t, "mine.filter_chip_id in mine", mrow.mine.filter_chip_id(t.app.store.mine_filter))
+        p.look(t, "manage.more_id in mine", mrow.snooze_date.button_id(mrow.manage.MORE_BUTTON))
+    }
+    {
+        let t = trial("mine-quiet", 1240.0, 820.0)?
+        defer t.w.close()
+        p.look(t, "mine.ask_id in mine-quiet", mrow.mine.ask_id(t.app, selected(t.app)))
+    }
+    {
+        let t = trial("reviewers", 1240.0, 820.0)?
+        defer t.w.close()
+        p.look(t, "manage.picker_id in reviewers", mrow.manage.picker_id())
+        p.look(t, "manage.picker_list_id in reviewers", mrow.manage.picker_list_id())
+        p.look(t, "manage.picker_field in reviewers", mrow.manage.picker_field())
+    }
+    {
+        let t = trial("edit-request", 1240.0, 820.0)?
+        defer t.w.close()
+        p.look(t, "manage.title_field in edit-request", tagged(t.w, "edit-title") ?? ui.Id.none())
+    }
+    {
+        let t = trial("inbox", 1240.0, 820.0)?
+        defer t.w.close()
+        p.look(t, "inbox.bell_id in inbox", mrow.inbox.bell_id())
+        p.look(t, "inbox.panel_id in inbox", mrow.inbox.panel_id())
+        p.look(t, "inbox.list_id in inbox", mrow.inbox.list_id())
+        p.look(t, "inbox.all_done_id in inbox", mrow.inbox.all_done_id())
+    }
+    {
+        let t = trial("insights", 1240.0, 820.0)?
+        defer t.w.close()
+        p.look(t, "insights.close_id in insights", mrow.insights.close_id())
+    }
+    {
+        let t = trial("whats-new-latest", 1240.0, 820.0)?
+        defer t.w.close()
+        p.look(t, "whats_new.continue_id in whats-new-latest", mrow.whats_new.continue_id())
+    }
+    {
+        let t = trial("palette", 1240.0, 820.0)?
+        defer t.w.close()
+        p.look(t, "palette.field_id in palette", mrow.palette.field_id())
+    }
+    {
+        let t = trial("find-changes", 1240.0, 820.0)?
+        defer t.w.close()
+        p.look(t, "find.bar_id in find-changes", mrow.detail.find.bar_id())
+        p.look(t, "find.field_id in find-changes", mrow.detail.find.field_id())
+    }
+    {
+        let t = trial("changes-file-filter", 1240.0, 820.0)?
+        defer t.w.close()
+        p.look(t, "files.field_id in changes-file-filter", mrow.detail.files.field_id(t.app, selected(t.app)))
+    }
+    {
+        let t = trial("snooze-date", 1240.0, 820.0)?
+        defer t.w.close()
+        p.look(t, "snooze_date.panel_id in snooze-date", mrow.snooze_date.panel_id())
+        p.look(t, "snooze_date.close_id in snooze-date", mrow.snooze_date.close_id())
+        p.look(t, "snooze_date.next_id in snooze-date", mrow.snooze_date.next_id())
+        p.look(t, "snooze_date.day_id in snooze-date", mrow.snooze_date.day_id(t.app, mrow.snooze_date.day(t.app)))
+    }
+    {
+        let t = trial("settings", 1240.0, 820.0)?
+        defer t.w.close()
+        p.look(t, "settings.sheet_id in settings", mrow.settings.sheet_id())
+        p.look(t, "settings.close_id in settings", mrow.settings.close_id())
+        p.look(t, "settings.nav_id in settings", mrow.settings.nav_id())
+        p.look(t, "settings.pane_id in settings", mrow.settings.pane_id(.Accounts))
+    }
+    {
+        let t = trial("settings-queue", 1240.0, 820.0)?
+        defer t.w.close()
+        p.look(t, "settings.choice_id, refresh in settings-queue", mrow.settings.choice_id(.Refresh))
+        p.look(t, "settings.choice_id, sort in settings-queue", mrow.settings.choice_id(.Sort))
+        p.look(t, "settings.choice_id, reviewer in settings-queue", mrow.settings.choice_id(.Reviewer(first_scope(t.app))))
+    }
+    {
+        let t = trial("settings-appearance", 1240.0, 820.0)?
+        defer t.w.close()
+        p.look(t, "settings.set_id, light in settings-appearance", mrow.settings.set_id(.Light))
+        p.look(t, "settings.set_id, dark in settings-appearance", mrow.settings.set_id(.Dark))
+        p.look(t, "settings.diff_views_id in settings-appearance", mrow.settings.diff_views_id())
+    }
+    {
+        let t = trial("settings-shortcuts", 1240.0, 820.0)?
+        defer t.w.close()
+        p.look(t, "settings.shortcuts.recorder_id in settings-shortcuts", mrow.settings.shortcuts.recorder_id(t.app, .Refresh))
+    }
+    {
+        let t = trial("toast-stack", 1240.0, 820.0)?
+        defer t.w.close()
+        p.look(t, "kit.toasts_id in toast-stack", kit.toasts_id())
+    }
+    {
+        let t = trial("hover-person", 1240.0, 820.0)?
+        defer t.w.close()
+        p.look(t, "kit.hover_card_id in hover-person", kit.hover_card_id(t.app.hover.card))
+    }
+    assert std.text.join(p.missing, "\n") == ""
+    assert p.met > 40
+}
+
+test "what only a press brings is where its function says too" {
+    let p = Places {}
+    {
+        let t = trial("to-review", 1240.0, 820.0)?
+        defer t.w.close()
+        let all = t.app.store.open_view()
+        t.app.store.author_filter = .Some(t.app.store.at(all[0]).author.username.clone())
+        t.w.invalidate()
+        t.settle()
+        p.look(t, "sidebar.everyone_id", mrow.sidebar.everyone_id())
+    }
+    {
+        let t = trial("settings-shortcuts", 1240.0, 820.0)?
+        defer t.w.close()
+        t.press("shortcuts-reset-all")
+        p.look(t, "settings.shortcuts.confirm_id", mrow.settings.shortcuts.confirm_id())
+    }
+    assert std.text.join(p.missing, "\n") == ""
+}
+
+test "compared pictures are drawn in the row the page gives their file" {
+    let t = trial("image-diff-swipe", 1240.0, 820.0)?
+    defer t.w.close()
+    let .Some(item) = t.app.store.selected() else { assert false; return }
+    let .Some(files) = t.app.store.review_files(item.id) else { assert false; return }
+    let .Some(all) = data.listed(files) else { assert false; return }
+    let met: u64 = 0
+    for i in 0..all.len() {
+        let column = mrow.detail.image_diff.column_id(t.app, item.id, i)
+        if t.w.rect_of(column).is_none() { continue }
+        assert t.w.rect_of(mrow.detail.image_diff.stage_id(column, mrow.detail.image_diff.view_key(item, all[i]))).is_some()
+        met += 1
+    }
+    assert met > 1
+}
+
+test "Ask shows the composer and model button" {
+    let t = trial("ask", 1500.0, 820.0)?
+    defer t.w.close()
+    assert t.shows("ask-composer-input") && t.shows("ask-model")
+}

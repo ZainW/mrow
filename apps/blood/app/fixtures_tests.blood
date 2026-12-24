@@ -1,0 +1,146 @@
+namespace mrow.fixtures
+
+priv fn array(parts: Vec<str>) -> str { "[${std.text.join(parts, ",")}]" }
+
+priv fn files_json(files: Vec<data.FileDiff>) -> str {
+    let all_files: Vec<str> = []
+    for f in files {
+        let lines: Vec<str> = []
+        for line in f.lines {
+            let kind = "${line.kind}".replace("LineKind.", "")
+            lines.push(array([std.json.encode(kind), std.json.encode(line.text), std.json.encode(line.old_number), std.json.encode(line.new_number)]))
+        }
+        all_files.push(array([std.json.encode(f), "${f.added}", "${f.removed}", "${f.digest}", array(lines)]))
+    }
+    array(all_files)
+}
+
+@derive(std.Json)
+priv struct AccountDump {
+    setting: str, me: Option<data.Person>, open: Vec<data.MergeRequest>, done: Vec<data.MergeRequest>, mine: Vec<data.MergeRequest>,
+    mine_error: Option<str>, error: Option<str>, last_refreshed: Option<data.Date>,
+}
+
+priv fn account_dump(a: data.Account) -> AccountDump {
+    AccountDump {
+        setting: a.setting.clone(), me: a.me.clone(), open: a.open.clone(), done: a.done.clone(), mine: a.mine.clone(),
+        mine_error: a.mine_error.clone(), error: a.error.clone(), last_refreshed: a.last_refreshed,
+    }
+}
+
+priv fn accounts_json(accounts: Vec<data.Account>) -> str {
+    let map = Map.new<str, AccountDump>()
+    for a in accounts { map.insert(a.forge.raw(), account_dump(a)) }
+    std.json.encode(map)
+}
+
+priv fn stack_json(read: data.StackRead) -> str {
+    let parts: Vec<str> = []
+    for p in read.parts {
+        let obj = std.json.object()
+        obj.push("iid", .Str(p.iid.clone()))
+        obj.push("title", .Str(p.title.clone()))
+        obj.push("url", .Str(p.url.clone()))
+        obj.push("state", .Str(p.state.clone()))
+        obj.push("draft", .Bool(p.draft))
+        obj.push("source", .Str(p.source.clone()))
+        obj.push("target", .Str(p.target.clone()))
+        obj.push("source_in_project", if p.source_in_project is .Some(v) { .Bool(v) } else { .Null })
+        parts.push(obj.finish().encode())
+    }
+    array([std.json.encode(read.at), array(parts)])
+}
+
+priv fn kind_json(kind: ask.EntryKind) -> str {
+    match kind {
+        .Question => "\"Question\"",
+        .Answer => "\"Answer\"",
+        .Context => "\"Context\"",
+        .Thought => "\"Thought\"",
+        .Tool { kind: name, done } => "{\"Tool\":{\"kind\":${std.json.encode(name)},\"done\":${std.json.encode(done)}}}",
+        _ => "null",
+    }
+}
+
+priv fn digest(json: str) -> str { std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(json))) }
+
+test "fictional requests and their activity match Rust" {
+    let now = data.Date.from_seconds(1772539200)
+    let q = load(now)
+    let first = q.accounts[0].open[0].clone()
+    assert digest(accounts_json(q.accounts)) == "d3751bc654069f8d42b0dbb6845a9aa6412338ccc1734219822f0d78b7f38864"
+    let diffs: Vec<str> = []
+    for id in q.diffs.keys() { diffs.push("${std.json.encode(id)}:${files_json(q.diffs.lookup(id).get()?)}") }
+    assert digest("{${std.text.join(diffs, ",")}}") == "51bed7754fcd23e5373af3b3eaee5e3e679ddcb9e8db7859ccc4652e9dad12b0"
+    assert digest(std.json.encode(q.threads)) == "5cf57d4e9c29cdf73ab879c86d9d4464b872dd86953b2b8a0e72a6de14dac568"
+    let store = data.Store.new(data.Prefs {}, time.TimeZone.utc())
+    store.load_fixture(q.accounts.clone(), Map.new<str, Vec<data.FileDiff>>(), Map.new<str, Vec<data.Discussion>>())
+    store.selected_id = .Some(first.id.clone())
+    review_stack(mut store)
+    assert digest(array([accounts_json(store.accounts), stack_json(store.review_stacks.lookup(first.key()).get()?)])) == "68d8655f2b74a8a38a63ee1640ee34cea59cca67a038800448a0ea06e9ec6b6c"
+    github_extras(now, mut q.accounts)
+    assert digest(std.json.encode(account_dump(q.accounts[1]))) == "0e9ecee7d5794eb29dc75725cb27e886ae24a3b87acf4c6ec45d36acfcbf90bd"
+    assert digest(std.json.encode(mine(now))) == "25913756de4deddabac8c57b41c8c16edcdcafdf29781bc42b78873317664694"
+    assert digest(std.json.encode(read_thread(now))) == "00c2e3054c57e0b6738acffe6400a5f2245f46478b9cc0ab296ecb8d2aeaed59"
+    assert digest(std.json.encode(people())) == "c31cf038051373b3869d1ebc48f8dc5d9d4bbb548e171dda778647098499d402"
+    assert digest(std.json.encode(events(now))) == "3e685347999436a4151d08f9f7d45d8faae26a5955a6dde36de0edea277bedc2"
+    assert digest(std.json.encode(grouped_events(now))) == "388340bcfae776fd97342409a32849422d9c5e65c2ca3b3ebc46985c73c3ae54"
+    assert digest(std.json.encode(inbox_reply(now))) == "dde7a9cfac6910b607364291f1401e085c9685679c103c4a9f1c9628e2a44866"
+    assert digest(std.json.encode(pushed_review(now))) == "5a384ba352229626c5b8d07fd8c0556b5e8b57b00c0faae0bd0d1cf235c293f6"
+    assert digest(std.json.encode(more_reviews(now))) == "6c18dd1e3eb9c16c8d223b80551538785df03ebecd542f6f565a8941a37da709"
+    let morning = tomorrow(now, time.TimeZone.utc())
+    assert digest(std.json.encode(morning)) == "2a803aed54db4a0de99482f817732a88a335b33847577623da5e77b95cd55fc3"
+    assert digest(std.json.encode(holds(now, more_reviews(now), [("97", morning), ("312", .Change), ("58", .Mute)], false))) == "706268efed1d94910dcc80abe85019c364da22ef9c5306556ae5ad925769901f"
+    let threads = q.threads.lookup(first.id).get()?
+    let (review, updated) = since_review(now, q.diffs.lookup(first.id).get()?, mut threads)
+    assert digest(array([std.json.encode(review), files_json(updated), std.json.encode(threads)])) == "7828e987b62beb87363ce7d463442c709b2a1314cd812255feac6355ba60c912"
+    let (open, done) = insights_queue(now)
+    assert digest(array([std.json.encode(open), std.json.encode(done)])) == "4903cc79afe2cc395e2fdda2ab0f995c5743d2025e09b8d00d1a244b0083dda9"
+    assert digest(std.json.encode(jobs(now, first.web_url))) == "1d3c67fd3ebb4492d9f87b8f432221256da491ad0516943639c4b7c320966b7c"
+}
+
+test "fictional changes and commits match Rust" {
+    let now = data.Date.from_seconds(1772539200)
+    assert digest(files_json(big_diff(40, 300))) == "506c438dede297837aa487f6b4b3eedd97ba7180e7df5bc74c12f412da78691e"
+    assert digest(files_json(big_diff(1000, 20))) == "78ffe836e12103ddbf172218322702b5d55b81f5da6dea0fc9fb4d5f605669e4"
+    assert digest(files_json([new_test_file()])) == "01c31830bd41d66824aaa02d4bf3f6a2f8914eaf0e76cd4d64a23ca3686423bd"
+    assert digest(files_json(filter_files(FILTER_PATHS))) == "f1d3f24ee55b9035b8727018a108f2e121793f12257592a9ea04272d017f78b7"
+    assert digest(files_json(filter_files(FILTER_ONLY_SKIMMABLE))) == "36b1acc9b833e02f99f6a4878c8bb6b5fb7335e4a1966b5430e7d942f4dd0bca"
+    assert digest(files_json(exported_changes())) == "da87023367087ec5b2b858baae7ffb61e777e43dfadfc2b8fa415464781e8f94"
+    assert digest(std.json.encode(HEAD)) == "0b3aa6a9517b9726b633c787b7b0b958b42fdc439ef758a2e10915d71793084c"
+    assert digest(std.json.encode(JOB_RS)) == "2e00cfdb490f940c140da8f21eb8777e57cffdabe1abf1502972e4131adc3a13"
+    assert digest(files_json([job_rs_wide()])) == "5b7b0da7f02901aa3dd7880f04aeefaa67586e8ef2e845bdb3dcf6b0f40952cb"
+    assert digest(std.json.encode(JOB_LOG)) == "68a9965977cab2beb2f1928ee62efa2b2b2bf4182d919d9dda49fe8cb35239bc"
+    let list: Vec<str> = []
+    for c in commits(now) {
+        list.push(array([std.json.encode(c.sha), std.json.encode(c.title), std.json.encode(c.body), std.json.encode(c.author),
+            std.json.encode(c.authored_at), "${c.added}", "${c.removed}", files_json(c.files), std.json.encode("${c.files_read}".replace("FilesRead.", ""))]))
+    }
+    assert digest(array(list)) == "76daf1ad9c4dd516e58299d99ef2ed42b6a124be68c082a1cc247e91b09e1a1c"
+}
+
+test "fictional chat and pictures match Rust" {
+    let now = data.Date.from_seconds(1772539200)
+    assert digest(std.json.encode(screenshots_thread(now))) == "b92a59f1d68746a030b32572c0187e3bb50ce904b3720e4a106c128193798790"
+    assert digest(std.json.encode(references_thread(now))) == "29f773514d8be10e58da35c7a52f7683fb26a58065cd1800b3b2c89c68622694"
+    let shots: Vec<str> = []
+    for shot in SCREENSHOTS { shots.push(array([std.json.encode(shot.0), std.json.encode(shot.1)])) }
+    assert digest(array(shots)) == "5457a997fc145430630e96c88fac70d793b2631493bdd62592238c899fa4bc86"
+    let entries: Vec<str> = []
+    for e in long_chat(60) { entries.push(array([kind_json(e.0), std.json.encode(e.1), std.json.encode(e.2)])) }
+    assert digest(array(entries)) == "971dbbf6bc645aea714d85454eba7d898a4bbf01913a454f855d5c8fc2ae8f0d"
+    assert digest(std.json.encode(PICTURES_BASE)) == "2dffb5dcc61508e553957a88a0b7210ea9025e80d6ef30dcf1492d9a100300a2"
+    assert digest(files_json(picture_files())) == "4a29826a0b28309aca137f66c97c5bc21ef1cbbb45ec5c58501e9d2529d982f9"
+    let sides: Vec<str> = []
+    let sizes: [(u32, u32); 4] = [(320, 200), (400, 240), (560, 180), (16, 16)]
+    for p in move pictures() {
+        let bytes = if sides.len() < sizes.len() {
+            let decoded = image.decode(p.2, image.Caps.default())?
+            assert (decoded.w, decoded.h) == sizes[sides.len()]
+            decoded.pixels
+        } else { p.2 }
+        sides.push(array([std.json.encode(p.0), std.json.encode(p.1), std.json.encode(bytes)]))
+    }
+    assert digest(array(sides)) == "8e5bae77f9f9935871903c709c667f671328ad07c7a95380f4796946b093f73e"
+    assert digest(std.json.encode(long_release())) == "78abc11e1636edeaf14c94f7c2c8e8c2e8de67d819671d3b0ad267555a42fc10"
+}

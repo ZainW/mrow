@@ -1,0 +1,561 @@
+namespace data
+
+@derive(Eq, Hash, Show)
+pub enum DraftKey {
+    Comment(str)
+    Reply(str, str)
+    Line(str, str, u64)
+    Edit(str, i64)
+    Summary(str)
+    Revise(str, str, i64)
+    Context(str, str, i64)
+}
+
+pub fn DraftKey.item(k: DraftKey) -> view str from { k } {
+    match k {
+        .Comment(id) => id,
+        .Reply(id, _) => id,
+        .Line(id, _, _) => id,
+        .Edit(id, _) => id,
+        .Summary(id) => id,
+        .Revise(id, _, _) => id,
+        .Context(id, _, _) => id,
+    }
+}
+
+namespace data.drafts
+
+pub const VERSION: i64 = 1
+pub const MAX_DRAFTS: u64 = 200
+pub const MAX_DRAFT_BYTES: u64 = 65_536
+pub const MAX_AGE_SECS: f64 = 2_592_000.0
+priv const SETTLE_NS: u64 = 1_000_000_000
+
+pub trait Typed {
+    fn typed(text: str) -> Self
+    fn text(x: Self) -> view str from { x }
+}
+
+impl Typed for str {
+    fn typed(text: str) -> str { text.clone() }
+    fn text(x: str) -> view str { x }
+}
+
+priv fn text_of<E: Typed>(x: E) -> view str from { x } { Typed.text(x) }
+
+@derive(Copy)
+pub struct Changes {
+    pub id: view str,
+    pub files: [data.FileDiff],
+    pub head: Option<view str>,
+}
+
+priv fn loaded(changes: [Changes], item: str) -> Option<view Changes> from { changes } {
+    for i in 0..changes.len() {
+        if changes[i].id == item { return .Some(changes[i]) }
+    }
+    .None
+}
+
+priv fn is_file(file: data.FileDiff, id: str) -> bool {
+    let old: u64 = file.old_path.len()
+    let arrow: str = "→"
+    if id.len() != old + arrow.len() + file.new_path.len() { return false }
+    id.starts_with(file.old_path) && id.ends_with(file.new_path) && id[old..].starts_with(arrow)
+}
+
+priv fn file_of(files: [data.FileDiff], id: str) -> Option<view data.FileDiff> from { files } {
+    for i in 0..files.len() {
+        if is_file(files[i], id) { return .Some(files[i]) }
+    }
+    .None
+}
+
+// MARK: The file
+
+@derive(std.Json)
+priv struct SavedFile {
+    version: i64,
+    drafts: Vec<SavedDraft>,
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct SavedDraft {
+    key: SavedKey,
+    text: str,
+    updated_at: f64,
+    @std.Json(omit_empty: true)
+    line_text: Option<str> = .None,
+    @std.Json(omit_empty: true)
+    head: Option<str> = .None,
+    unplaced: bool = false,
+}
+
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+priv enum Side {
+    Old
+    New
+}
+
+@derive(Eq, Ord, Hash, Show, std.Json)
+@std.Json(tag: "kind", rename_all: "lowercase")
+priv enum SavedKey {
+    Comment { item: str }
+    Reply { item: str, thread: str }
+    Summary { item: str }
+    Context { item: str, file: str, line: i64 }
+    Line { item: str, file: str, side: Side, line: i64 }
+}
+
+priv fn SavedDraft.shown(d: SavedDraft) -> Option<Unplaced> {
+    match d.key {
+        .Line { file, line, .. } => .Some(Unplaced { path: path_of(file), line, text: d.text.clone() }),
+        .Context { file, line, .. } => .Some(Unplaced { path: path_of(file), line, text: d.text.clone() }),
+        _ => .None,
+    }
+}
+
+priv fn SavedDraft.item(d: SavedDraft) -> view str from { d } {
+    match d.key {
+        .Comment { item } => item,
+        .Reply { item, .. } => item,
+        .Summary { item } => item,
+        .Context { item, .. } => item,
+        .Line { item, .. } => item,
+    }
+}
+
+priv fn SavedKey.direct(k: SavedKey) -> Option<data.DraftKey> {
+    match k {
+        .Comment { item } => .Some(.Comment(item.clone())),
+        .Reply { item, thread } => .Some(.Reply(item.clone(), thread.clone())),
+        .Summary { item } => .Some(.Summary(item.clone())),
+        .Context { .. } | .Line { .. } => .None,
+    }
+}
+
+priv fn SavedKey.from_direct(key: data.DraftKey) -> Option<SavedKey> {
+    match key {
+        .Comment(item) => .Some(.Comment { item: item.clone() }),
+        .Reply(item, thread) => .Some(.Reply { item: item.clone(), thread: thread.clone() }),
+        .Summary(item) => .Some(.Summary { item: item.clone() }),
+        .Context(item, file, line) => .Some(.Context { item: item.clone(), file: file.clone(), line }),
+        .Line(_, _, _) | .Edit(_, _) | .Revise(_, _, _) => .None,
+    }
+}
+
+pub fn path_in(dir: str) -> str { std.path.join(dir, "drafts.json") }
+
+pub fn read(path: str) -> Option<str> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn decode(text: str, now: f64) -> Vec<SavedDraft> {
+    let drafts: Vec<SavedDraft> = try {
+        let SavedFile { version, drafts } = std.json.decode<SavedFile>(text)?
+        if version != VERSION { return [] }
+        drafts
+    } catch { std.json.Bad { .. } => [] }
+    sanitize(mut drafts, now)
+    drafts
+}
+
+priv fn encode(move drafts: Vec<SavedDraft>, now: f64) -> str {
+    sanitize(mut drafts, now)
+    std.json.encode_pretty(SavedFile { version: VERSION, drafts })
+}
+
+priv fn by_age(a: f64, b: f64) -> Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+
+priv fn listed(a: SavedDraft, b: SavedDraft) -> Ordering { by_age(a.updated_at, b.updated_at).then(a.key.cmp(b.key)).then(a.text.cmp(b.text)) }
+
+priv fn blank(text: str) -> bool { data.is_blank(text) }
+
+@derive(Eq, Hash)
+priv struct Same {
+    key: SavedKey,
+    words: Option<str>,
+}
+
+priv fn sanitize(mut drafts: Vec<SavedDraft>, now: f64) {
+    let kept = Map.new<Same, SavedDraft>()
+    for draft in move std.mem.replace(mut drafts, []) {
+        if blank(draft.text) || now - draft.updated_at > MAX_AGE_SECS { continue }
+        if draft.text.len() > MAX_DRAFT_BYTES {
+            draft.text = draft.text[0..draft.text.floor_char_boundary(MAX_DRAFT_BYTES)].clone()
+            if blank(draft.text) { continue }
+        }
+        let same = Same { key: draft.key.clone(), words: if draft.unplaced { .Some(draft.text.clone()) } else { .None } }
+        if kept.get_view(same) is .Some(previous) && previous.updated_at >= draft.updated_at { continue }
+        kept.insert(same, draft)
+    }
+    let list: Vec<SavedDraft> = []
+    for (_, draft) in move kept.into_entries() { list.push(draft) }
+    list.sort_by { a, b => listed(a, b) }
+    let extra: u64 = if list.len() > MAX_DRAFTS { list.len() - MAX_DRAFTS } else { 0 }
+    for draft in move list {
+        if extra > 0 { extra -= 1 } else { drafts.push(draft) }
+    }
+}
+
+@derive(Eq, Show)
+priv struct Mark {
+    key: SavedKey,
+    text: Option<str>,
+    head: Option<str>,
+    digest: Option<i64>,
+}
+
+priv fn Changes.head_text(c: Changes) -> Option<str> { if c.head is .Some(head) { .Some(head.to_owned()) } else { .None } }
+
+priv fn Changes.at_head(c: Changes, head: Option<str>) -> bool { c.head is .Some(now) && head is .Some(then) && now == then }
+
+priv fn side_of(line: data.DiffLine) -> Option<(Side, i64)> {
+    if line.new_number is .Some(number) { return .Some((.New, number)) }
+    if line.old_number is .Some(number) { return .Some((.Old, number)) }
+    .None
+}
+
+priv fn number_on(line: data.DiffLine, side: Side) -> Option<i64> { if side_of(line) is .Some(at) && at.0 == side { .Some(at.1) } else { .None } }
+
+priv fn mark(key: data.DraftKey, on: Changes) -> Option<Mark> {
+    match key {
+        .Line(item, file, index) => {
+            let .Some(found) = file_of(on.files, file) else { return .None }
+            if index >= found.lines.len() { return .None }
+            let .Some(at) = side_of(found.lines[index]) else { return .None }
+            let saved: SavedKey = .Line { item: item.clone(), file: file.clone(), side: at.0, line: at.1 }
+            .Some(Mark { key: saved, text: .Some(found.lines[index].text.clone()), head: on.head_text(), digest: .Some(found.digest) })
+        },
+        .Context(item, file, line) => .Some(Mark { key: .Context { item: item.clone(), file: file.clone(), line }, text: .None, head: on.head_text(), digest: .None }),
+        _ => .None,
+    }
+}
+
+priv fn find_line(files: [data.FileDiff], file: str, side: Side, number: i64, text: Option<str>, same_head: bool) -> Option<u64> {
+    let .Some(saved) = file_of(files, file) else { return .None }
+    let at: Option<u64> = saved.lines.find_index({ line => number_on(line, side) == .Some(number) })
+    let .Some(said) = text else { return if same_head { at } else { .None } }
+    if at is .Some(index) && saved.lines[index].text == said { return .Some(index) }
+    let only: Option<u64> = .None
+    for i in 0..saved.lines.len() {
+        if saved.lines[i].text != said || number_on(saved.lines[i], side) is .None { continue }
+        if only is .Some(_) { return .None }
+        only = .Some(i)
+    }
+    only
+}
+
+@derive(Eq, Show)
+priv enum Place {
+    Wait
+    At(Option<data.DraftKey>)
+}
+
+priv fn place(draft: SavedDraft, changes: [Changes]) -> Place {
+    let .Some(on) = loaded(changes, draft.item()) else { return .Wait }
+    let same_head: bool = on.at_head(draft.head)
+    match draft.key {
+        .Line { item, file, side, line } =>
+            .At(if find_line(on.files, file, side, line, draft.line_text, same_head) is .Some(index) { .Some(.Line(item.clone(), file.clone(), index)) } else { .None }),
+        .Context { item, file, line } =>
+            if on.head is .None { .Wait } else { .At(if same_head { .Some(.Context(item.clone(), file.clone(), line)) } else { .None }) },
+        _ => .Wait,
+    }
+}
+
+priv fn arrive(mut seen: Set<data.DraftKey>, mut twice: Set<data.DraftKey>, end: data.DraftKey) {
+    if !seen.insert(end.clone()) { let _ = twice.insert(end.clone()) }
+}
+
+priv fn path_of(file: str) -> str {
+    let arrow: str = "→"
+    let at: u64 = try { file.find(arrow)? } catch { std.NotFound {} => return file.clone() }
+    if at + arrow.len() == file.len() { file[0..at].clone() } else { file[at + arrow.len()..].clone() }
+}
+
+priv struct Tracked {
+    text: str,
+    updated_at: f64,
+}
+
+@derive(Eq, Show)
+pub struct Moved {
+    pub from: data.DraftKey,
+    pub to: Option<data.DraftKey>,
+}
+
+pub struct Step {
+    pub changed: bool,
+    pub due: Option<u64>,
+    pub moved: Vec<Moved>,
+    pub save: Option<data.Job>,
+}
+
+pub fn Step.open_box(s: Step, key: Option<data.DraftKey>) -> Option<data.DraftKey> {
+    let .Some(open) = key else { return .None }
+    for m in s.moved {
+        if m.from == open { return m.to.clone() }
+    }
+    .Some(open.clone())
+}
+
+@derive(Eq, Show)
+pub struct Unplaced {
+    pub path: str,
+    pub line: i64,
+    pub text: str,
+}
+
+pub struct Saver {
+    priv path: Option<str> = .None,
+    priv tracked: Map<data.DraftKey, Tracked> = Map.new<data.DraftKey, Tracked>(),
+    priv marks: Map<data.DraftKey, Mark> = Map.new<data.DraftKey, Mark>(),
+    priv pending: Vec<SavedDraft> = [],
+    priv unplaced: Vec<SavedDraft> = [],
+    priv open: Set<data.DraftKey> = Set.new<data.DraftKey>(),
+    priv due: Option<u64> = .None,
+    priv dirty: bool = false,
+}
+
+pub fn Saver.offline() -> Saver { Saver {} }
+
+priv fn seconds(now: data.Date) -> f64 { now.ms.to_f64() / 1000.0 }
+
+pub fn Saver.open<E: Typed>(path: str, text: Option<str>, mut drafts: Map<data.DraftKey, E>, now: data.Date) -> Saver {
+    let saver = Saver { path: .Some(path.clone()) }
+    for draft in move decode(text ?? "", seconds(now)) {
+        if draft.unplaced {
+            saver.unplaced.push(draft)
+            continue
+        }
+        let .Some(key) = draft.key.direct() else {
+            saver.pending.push(draft)
+            continue
+        }
+        if !drafts.contains(key) { drafts.insert(key.clone(), Typed.typed(draft.text)) }
+        if !saver.tracked.contains(key) { saver.tracked.insert(key, Tracked { text: draft.text.clone(), updated_at: draft.updated_at }) }
+    }
+    saver
+}
+
+pub fn Saver.unplaced(s: Saver, item: str) -> Vec<Unplaced> {
+    let out: Vec<Unplaced> = []
+    for i in 0..s.unplaced.len() {
+        if s.unplaced[i].item() == item && s.unplaced[i].shown() is .Some(shown) { out.push(shown) }
+    }
+    out
+}
+
+pub fn Saver.discard_unplaced(mut s: Saver, item: str, gone: Unplaced) {
+    let .Some(at) = s.unplaced.find_index({ d => d.item() == item && (if d.shown() is .Some(shown) { shown == gone } else { false }) }) else { return }
+    let _ = s.unplaced.try_remove(at)
+    s.dirty = true
+    s.due = .Some(0)
+}
+
+pub fn Saver.set_unplaced(mut s: Saver, item: str, path: str, line: i64, text: str, now: data.Date) {
+    let key: SavedKey = .Line { item: item.clone(), file: "$path→$path", side: .New, line }
+    s.unplaced.push(SavedDraft { key, text: text.clone(), updated_at: seconds(now), unplaced: true })
+}
+
+priv fn Saver.unplace(mut s: Saver, move draft: SavedDraft) {
+    draft.unplaced = true
+    s.unplaced.push(draft)
+    s.dirty = true
+}
+
+priv fn Saver.restore<E: Typed>(mut s: Saver, move draft: SavedDraft, to: Option<data.DraftKey>, shared: bool, mut drafts: Map<data.DraftKey, E>, changes: [Changes]) {
+    let .Some(key) = to else {
+        s.unplace(draft)
+        return
+    }
+    if shared || s.tracked.contains(key) || drafts.contains(key) {
+        s.unplace(draft)
+        return
+    }
+    if loaded(changes, key.item()) is .Some(on) && mark(key, on) is .Some(m) { s.marks.insert(key.clone(), m) }
+    drafts.insert(key.clone(), Typed.typed(draft.text))
+    s.tracked.insert(key.clone(), Tracked { text: draft.text.clone(), updated_at: draft.updated_at })
+}
+
+priv struct Lifted<E> {
+    from: data.DraftKey,
+    to: Option<data.DraftKey>,
+    mark: Option<Mark>,
+    tracked: Option<Tracked>,
+    edit: E,
+}
+
+priv fn Saver.follow<E: Typed>(mut s: Saver, mut drafts: Map<data.DraftKey, E>, changes: [Changes], busy: Set<data.DraftKey>, wall: f64) -> Vec<Moved> {
+    let leaving: Vec<Moved> = []
+    for i in 0..drafts.len() {
+        let key: view data.DraftKey = drafts.keys_view()[i]
+        if !(key is .Line(_, _, _) | .Context(_, _, _)) || busy.contains(key) { continue }
+        let .Some(on) = loaded(changes, key.item()) else { continue }
+        let .Some(was) = s.marks.get_view(key) else {
+            if mark(key, on) is .Some(m) && (key is .Line(_, _, _) || on.head is .Some(_)) { s.marks.insert(key.to_owned(), m) }
+            continue
+        }
+        if key is .Line(item, file, index) && was.key is .Line { side, line, .. } {
+            if file_of(on.files, file) is .Some(f) && was.digest == .Some(f.digest) { continue }
+            let found: Option<u64> = find_line(on.files, file, side, line, was.text, on.at_head(was.head))
+            if found == .Some(index) {
+                if mark(key, on) is .Some(m) { s.marks.insert(key.to_owned(), m) }
+                continue
+            }
+            leaving.push(Moved { from: key.to_owned(), to: if found is .Some(at) { .Some(.Line(item.clone(), file.clone(), at)) } else { .None } })
+        } else {
+            if on.head is .None || on.at_head(was.head) { continue }
+            leaving.push(Moved { from: key.to_owned(), to: .None })
+        }
+    }
+    if leaving.is_empty() { return [] }
+    let going = Set.new<data.DraftKey>()
+    let ends = Set.new<data.DraftKey>()
+    let twice = Set.new<data.DraftKey>()
+    for m in leaving {
+        going.insert(m.from.clone())
+        if m.to is .Some(to) { arrive(mut ends, mut twice, to) }
+    }
+    for m in mut leaving {
+        let free: bool = if m.to is .Some(to) { !twice.contains(to) && (going.contains(to) || !drafts.contains(to)) } else { false }
+        if !free { m.to = .None }
+    }
+    let lifted: Vec<Lifted<E>> = []
+    for m in leaving {
+        let .Some(edit) = drafts.remove(m.from) else { continue }
+        lifted.push(Lifted { from: m.from.clone(), to: m.to.clone(), mark: s.marks.remove(m.from), tracked: s.tracked.remove(m.from), edit })
+    }
+    let unplaced: Vec<SavedDraft> = []
+    for l in move lifted {
+        let Lifted { to, mark: was, tracked, edit, .. } = l
+        if to is .Some(key) {
+            if loaded(changes, key.item()) is .Some(on) && mark(key, on) is .Some(m) { s.marks.insert(key.clone(), m) }
+            if tracked is .Some(t) { s.tracked.insert(key.clone(), Tracked { text: t.text.clone(), updated_at: t.updated_at }) }
+            drafts.insert(key.clone(), edit)
+        } else if was is .Some(m) && !blank(text_of<E>(edit)) {
+            let updated_at: f64 = if tracked is .Some(t) { t.updated_at } else { wall }
+            let text: str = text_of<E>(edit).to_owned()
+            unplaced.push(SavedDraft { key: m.key.clone(), text, updated_at, line_text: m.text.clone(), head: m.head.clone(), unplaced: true })
+        }
+        s.dirty = true
+    }
+    unplaced.sort_by { a, b => listed(a, b) }
+    for draft in move unplaced { s.unplace(draft) }
+    leaving
+}
+
+pub fn Saver.step<E: Typed>(
+    mut s: Saver,
+    mut drafts: Map<data.DraftKey, E>,
+    changes: [Changes],
+    move open: Set<data.DraftKey>,
+    busy: Set<data.DraftKey>,
+    clock: u64,
+    now: data.Date,
+) -> Step {
+    if s.path is .None { return Step { changed: false, due: .None, moved: [], save: .None } }
+    let wall: f64 = seconds(now)
+    let unplaced: u64 = s.unplaced.len()
+    let moved = s.follow(mut drafts, changes, busy, wall)
+    let changed: bool = !moved.is_empty()
+    if s.put_back(mut drafts, changes) { changed = true }
+    if s.unplaced.len() != unplaced { s.due = .Some(clock) }
+    match s.sync(drafts, wall) {
+        .Left => { s.due = .Some(clock) },
+        .Touched => { s.due = .Some(clock + SETTLE_NS) },
+        .Same => {},
+    }
+    let closed: bool = false
+    for i in 0..s.open.len() {
+        let key: view data.DraftKey = s.open.items_view()[i]
+        if !open.contains(key) && s.tracked.contains(key) { closed = true }
+    }
+    s.open = open
+    if closed && s.dirty { s.due = .Some(clock) }
+    if s.dirty && s.due is .Some(at) && at <= clock { return Step { changed, due: .None, moved, save: s.write(wall) } }
+    Step { changed, due: s.due, moved, save: .None }
+}
+
+priv fn Saver.put_back<E: Typed>(mut s: Saver, mut drafts: Map<data.DraftKey, E>, changes: [Changes]) -> bool {
+    if s.pending.is_empty() || changes.is_empty() { return false }
+    let places: Vec<Place> = []
+    let ends = Set.new<data.DraftKey>()
+    let twice = Set.new<data.DraftKey>()
+    for draft in s.pending {
+        let at = place(draft, changes)
+        if at is .At(.Some(key)) { arrive(mut ends, mut twice, key) }
+        places.push(at)
+    }
+    let any: bool = false
+    let i: u64 = 0
+    for draft in move std.mem.replace(mut s.pending, []) {
+        match places[i] {
+            .Wait => s.pending.push(draft),
+            .At(to) => {
+                let shared: bool = if to is .Some(key) { twice.contains(key) } else { false }
+                s.restore(draft, to, shared, mut drafts, changes)
+                any = true
+            },
+        }
+        i += 1
+    }
+    any
+}
+
+@derive(Copy, Eq)
+priv enum Seen {
+    Same
+    Touched
+    Left
+}
+
+priv fn Saver.sync<E: Typed>(mut s: Saver, drafts: Map<data.DraftKey, E>, wall: f64) -> Seen {
+    let seen: Seen = .Same
+    for i in 0..drafts.len() {
+        let key: view data.DraftKey = drafts.keys_view()[i]
+        let text: view str = text_of<E>(drafts.values_view()[i])
+        if (key is .Edit(_, _) | .Revise(_, _, _)) || blank(text) { continue }
+        if s.tracked.get_view(key) is .Some(was) && was.text == text { continue }
+        s.tracked.insert(key.to_owned(), Tracked { text: text.to_owned(), updated_at: wall })
+        seen = .Touched
+    }
+    let before: u64 = s.tracked.len()
+    s.tracked.retain { key, _ => if drafts.get_view(key) is .Some(edit) { !blank(text_of<E>(edit)) } else { false } }
+    if s.tracked.len() != before { seen = .Left }
+    s.marks.retain { key, _ => drafts.contains(key) }
+    if seen != .Same { s.dirty = true }
+    seen
+}
+
+priv fn Saver.write(mut s: Saver, wall: f64) -> Option<data.Job> {
+    let out: Vec<SavedDraft> = s.pending.clone()
+    for draft in s.unplaced { out.push(draft.clone()) }
+    for i in 0..s.tracked.len() {
+        let key: view data.DraftKey = s.tracked.keys_view()[i]
+        let tracked: view Tracked = s.tracked.values_view()[i]
+        if s.marks.get_view(key) is .Some(m) {
+            out.push(SavedDraft { key: m.key.clone(), text: tracked.text.clone(), updated_at: tracked.updated_at, line_text: m.text.clone(), head: m.head.clone() })
+        } else if SavedKey.from_direct(key) is .Some(saved) {
+            out.push(SavedDraft { key: saved, text: tracked.text.clone(), updated_at: tracked.updated_at })
+        }
+    }
+    s.dirty = false
+    s.due = .None
+    if s.path is .Some(path) { .Some(.SaveText { path: path.clone(), text: encode(out, wall) }) } else { .None }
+}
+
+pub fn Saver.save_now<E: Typed>(mut s: Saver, mut drafts: Map<data.DraftKey, E>, changes: [Changes], now: data.Date) -> Option<data.Job> {
+    if s.path is .None { return .None }
+    let wall: f64 = seconds(now)
+    let _ = s.follow(mut drafts, changes, Set.new<data.DraftKey>(), wall)
+    let _ = s.sync(drafts, wall)
+    s.open.clear()
+    s.write(wall)
+}

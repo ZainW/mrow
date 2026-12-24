@@ -1,0 +1,669 @@
+namespace mrow
+
+priv enum Action {
+    Input(ui.Input)
+    Press(ui.KeyIn, ui.Mods, u32, bool)
+    Release(ui.KeyIn, ui.Mods, u32)
+    Modifiers(ui.Mods)
+    Select(u32, u32)
+    Await(str, u64)
+    Theme(bool)
+    Scale(f64)
+    Reopen
+    Close
+    Quit
+    Motion(f32, f32)
+    Magnify(str, f32, f32, f32, ui.ScrollPhase)
+    Wheel(str, f32, f32, f32, f32, ui.ScrollPhase, ui.ScrollPhase, bool, ui.Mods)
+    Fling(str, f32, f32, f32, f32)
+    Pointer(str, str, f32, f32, f32, f32)
+    Files(ui.FilePhase, Vec<str>, str, f32, f32)
+    Window(str)
+    Active(bool)
+    Resize(f32, f32)
+    Drag(str, f32, f32, f32, str)
+    Focus(str, bool)
+    Menu(str)
+    Pick(str)
+    Folder(Option<str>)
+    Paste(str)
+    Clipboard(str)
+    Mark(str)
+    Wait
+}
+
+priv struct Event { priv at: u64, priv order: u64, priv action: Action }
+
+priv fn schedule(mut events: Vec<Event>, t: f64, move action: Action) fails { Invalid } {
+    if !(t >= 0.0 && t <= 1.0e9) { fail Invalid { message: "Invalid script time: $t" } }
+    events.push(Event { at: (t * 1.0e9).to_u64(), order: events.len(), action: move action })
+}
+
+priv fn word(e: std.json.Value, name: str) -> str {
+    if e.get_view(name) is .Some(v) { v.as_str() ?? "" } else { "" }
+}
+
+priv fn number(e: std.json.Value, name: str, fallback: f64) -> f64 {
+    if e.get_view(name) is .Some(v) { v.as_f64() ?? fallback } else { fallback }
+}
+
+priv fn flag(e: std.json.Value, name: str, fallback: bool) -> bool {
+    if e.get_view(name) is .Some(v) { v.as_bool() ?? fallback } else { fallback }
+}
+
+priv fn modifiers(e: std.json.Value) -> ui.Mods {
+    ui.Mods { cmd: flag(e, "ctrl", false) || flag(e, "cmd", false), ctrl: flag(e, "logo", false),
+        opt: flag(e, "alt", false), shift: flag(e, "shift", false) }
+}
+
+priv fn phase(name: str) -> ui.ScrollPhase fails { Invalid } {
+    match name {
+        "" | "none" => .None
+        "began" | "begin" => .Began
+        "moved" | "changed" => .Changed
+        "ended" | "end" => .Ended
+        "cancelled" | "canceled" => .Cancelled
+        "stationary" => .Stationary
+        _ => fail Invalid { message: "Unknown gesture phase $name" }
+    }
+}
+
+priv fn wait_for(mut events: Vec<Event>, e: std.json.Value, t: f64, key: str) fails { Invalid } {
+    if e.get_view("wait_s").is_none() { return }
+    let seconds = number(e, "wait_s", -1.0)
+    if !(seconds >= 0.0 && seconds <= 86400.0) { fail Invalid { message: "wait_s must be between 0 and 86400 seconds" } }
+    if seconds > 0.0 && !key.is_empty() { schedule(mut events, t, .Await(key.clone(), (seconds * 1.0e9).to_u64()))? }
+}
+
+priv fn key_name(name: str) -> str {
+    let lower = std.text.lower(name)
+    if lower.starts_with("key") && lower.len() == 4 { return lower[3..].clone() }
+    if lower.starts_with("digit") && lower.len() == 6 { return lower[5..].clone() }
+    if lower.starts_with("arrow") { return lower[5..].clone() }
+    match lower { "return" => "enter", "esc" => "escape", " " => "space", _ => lower }
+}
+
+priv fn paths(list: std.json.Value) -> Vec<str> fails { Invalid } {
+    if !list.is_array() { fail Invalid { message: "Expected an array of paths." } }
+    let out: Vec<str> = []
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(p) && p.as_str() is .Some(path) { out.push(move path) }
+        else { fail Invalid { message: "A path must be a string." } }
+    }
+    out
+}
+
+priv fn event(mut events: Vec<Event>, e: std.json.Value) fails { Invalid } {
+    if !e.is_object() { fail Invalid { message: "Expected a script event." } }
+    let t = number(e, "t", 0.0)
+    if !(t >= 0.0 && t <= 86400.0) { fail Invalid { message: "Invalid script time: $t" } }
+    let kind = word(e, "type")
+    let target = word(e, "window")
+    if kind == "window" && target.is_empty() { target = word(e, "key") }
+    if kind == "window" || e.get_view("window").is_some() {
+        if target.is_empty() { fail Invalid { message: "A script window needs a non-empty key." } }
+        schedule(mut events, t, .Window(move target))?
+        if kind == "window" || (kind.is_empty() && e.len() == (if e.get_view("t").is_some() { 2 } else { 1 })) { return }
+    }
+    if e.get_view("theme").is_some() || kind == "theme" {
+        let theme = if e.get_view("theme").is_some() { word(e, "theme") } else { word(e, "name") }
+        if theme != "light" && theme != "dark" { fail Invalid { message: "Unknown theme $theme" } }
+        schedule(mut events, t, .Theme(theme == "dark"))?
+    }
+    if e.get_view("scale").is_some() || kind == "scale" {
+        let scale = number(e, "scale", number(e, "value", 0.0))
+        if !(scale >= 0.25 && scale <= 16.0) { fail Invalid { message: "Invalid scale: $scale" } }
+        schedule(mut events, t, .Scale(scale))?
+    }
+    if kind == "theme" || kind == "scale" || (kind.is_empty() && (e.get_view("scale").is_some() || e.get_view("theme").is_some())) { return }
+    if flag(e, "reopen", false) { schedule(mut events, t, .Reopen)?; return }
+    if e.get_view("power").is_some() {
+        match word(e, "power").replace("_", "-") {
+            "sleep" | "will-sleep" | "wake" | "did-wake" | "dark-wake" | "lock" | "screen-locked" | "unlock"
+            | "screen-unlocked" | "session-active" | "session-inactive" => schedule(mut events, t, .Wait)?
+            _ => fail Invalid { message: "Unknown power event." }
+        }
+        return
+    }
+    if e.get_view("open_url") is .Some(url) && url.as_str().is_some() { schedule(mut events, t, .Wait)?; return }
+    if e.get_view("open_files") is .Some(files) {
+        let _ = paths(files)?
+        schedule(mut events, t, .Wait)?
+        return
+    }
+    if flag(e, "close_request", false) { schedule(mut events, t, .Close)?; return }
+    if flag(e, "quit_request", false) || !word(e, "quit_request").is_empty() {
+        let reason = if flag(e, "quit_request", false) { word(e, "reason") } else { word(e, "quit_request") }
+        match reason {
+            "" | "user" | "session_end" | "session-end" | "unknown" => schedule(mut events, t, .Quit)?
+            _ => fail Invalid { message: "Unknown quit reason: $reason" }
+        }
+        return
+    }
+    for name in ["drag_files", "drop_files"] {
+        let .Some(spec) = e.get_view(name) else { continue }
+        if name == "drag_files" && spec.as_str() is .Some("leave") {
+            schedule(mut events, t, .Files(.Leave, [], "", 0.0, 0.0))?
+            return
+        }
+        let .Some(list) = spec.get_view("paths") else { fail Invalid { message: "$name needs paths." } }
+        let files = paths(list)?
+        let key = word(spec, "key")
+        let x: f32 = 0.0
+        let y: f32 = 0.0
+        if spec.get_view("at") is .Some(at) {
+            if !at.is_array() || at.len() != 2 { fail Invalid { message: "$name needs at: [x, y]." } }
+            let .Some(a) = at.at_view(0) else { fail Invalid { message: "Missing x." } }
+            let .Some(b) = at.at_view(1) else { fail Invalid { message: "Missing y." } }
+            let .Some(px) = a.as_f64() else { fail Invalid { message: "Invalid x." } }
+            let .Some(py) = b.as_f64() else { fail Invalid { message: "Invalid y." } }
+            x = px.to_f32()
+            y = py.to_f32()
+            key = ""
+        } else if !key.is_empty() {
+            if e.get_view("wait_s").is_some() { wait_for(mut events, e, t, key)? }
+            else { wait_for(mut events, spec, t, key)? }
+        } else { fail Invalid { message: "$name needs at: [x, y] or key." } }
+        schedule(mut events, t, .Files(.Hover, files.clone(), key.clone(), x, y))?
+        if name == "drop_files" {
+            let hover = number(spec, "hover", 0.0)
+            if !(hover >= 0.0 && hover <= 86400.0) { fail Invalid { message: "Invalid file hover duration." } }
+            schedule(mut events, t + hover, .Files(.Drop, move files, move key, x, y))?
+        }
+        return
+    }
+    if e.get_view("focus") is .Some(v) && v.as_bool() is .Some(on) { schedule(mut events, t, .Active(on))?; return }
+    if e.get_view("menu").is_some() { schedule(mut events, t, .Menu(word(e, "menu")))?; return }
+    if e.get_view("focus_key").is_some() {
+        let key = word(e, "focus_key")
+        if key.is_empty() { fail Invalid { message: "A focus_key must be non-empty." } }
+        if e.get_view("ring") is .Some(v) && !v.is_null() && !v.is_bool() { fail Invalid { message: "ring must be a boolean." } }
+        wait_for(mut events, e, t, key)?
+        schedule(mut events, t, .Focus(move key, flag(e, "ring", true)))?
+        return
+    }
+    if e.get_view("modifier").is_some() || (e.get_view("hold") is .Some(h) && h.as_str().is_some()) {
+        if e.get_view("modifier").is_some() {
+            match word(e, "modifier") {
+                "ControlLeft" | "ControlRight" | "ShiftLeft" | "ShiftRight" | "AltLeft" | "AltRight" => {}
+                _ => fail Invalid { message: "Unknown modifier key." }
+            }
+        }
+        let mods = ui.Mods {}
+        let held = if e.get_view("modifier").is_some() { word(e, "mods") } else { word(e, "hold") }
+        for part in held.split("+") {
+            match part {
+                "" => {}
+                "shift" => mods.shift = true
+                "ctrl" | "control" | "cmd" => mods.cmd = true
+                "super" | "logo" | "win" => mods.ctrl = true
+                "alt" | "option" => mods.opt = true
+                _ => fail Invalid { message: "Unknown modifier $part" }
+            }
+        }
+        schedule(mut events, t, .Modifiers(mods))?
+        return
+    }
+    if kind == "paste" || e.get_view("paste").is_some() {
+        let text = if e.get_view("paste") is .Some(v) { v.as_str() ?? word(v, "text") } else { word(e, "text") }
+        if text.is_empty() { fail Invalid { message: "The clipboard in a capture needs plain text." } }
+        schedule(mut events, t, .Paste(move text))?
+        return
+    }
+    if e.get_view("clipboard") is .Some(v) {
+        schedule(mut events, t, .Clipboard(v.as_str() ?? word(v, "text")))?
+        return
+    }
+    let key = word(e, "key")
+    let shortcut = word(e, "shortcut")
+    if shortcut.is_empty() { shortcut = word(e, "physical") }
+    if kind == "shortcut" { shortcut = word(e, "chord") }
+    if kind == "key" || kind == "key-up" || !shortcut.is_empty() {
+        if kind == "key" || kind == "key-up" {
+            let name = word(e, "name")
+            let code = word(e, "code")
+            shortcut = key_name(if name.is_empty() { code } else { name })
+        } else {
+            let parts = shortcut.split("+")
+            let last = parts[parts.len() - 1]
+            shortcut = "${shortcut[..shortcut.len() - last.len()]}${key_name(last)}"
+        }
+        let parsed = mrow.actions.parse(shortcut.replace("cmd+", "mod+"), std.os.macos())
+        let decoded = mrow.actions.chord(parsed)
+        if (kind == "key" || kind == "key-up") && !word(e, "name").is_empty() {
+            let name = word(e, "name")
+            let first = std.text.decode_char(name, 0)
+            if first.len == name.len() && !modifiers(e).cmd && name != " " {
+                decoded = .Some((ui.KeyIn.Char(first.c), ui.Mods {}))
+            }
+        }
+        let .Some((k, mods)) = decoded else { fail Invalid { message: "unknown key $shortcut" } }
+        if kind == "key" || kind == "key-up" { mods = modifiers(e) }
+        let physical: u32 = 0
+        if e.get_view("code").is_some() {
+            let code = word(e, "code")
+            let .Some(base) = mrow.actions.key_in(key_name(code)) else { fail Invalid { message: "Unknown physical key $code" } }
+            physical = physical_code(base)
+        } else if e.get_view("physical").is_some() { physical = physical_code(k) }
+        if physical == 0 && (e.get_view("physical").is_some() || e.get_view("code").is_some()) {
+            fail Invalid { message: "Unknown physical key for $shortcut" }
+        }
+        if kind == "key-up" { schedule(mut events, t, .Release(k, mods, physical))?; return }
+        let repeat = flag(e, "repeat", false)
+        if repeat || physical != 0 { schedule(mut events, t, .Press(k, mods, physical, repeat))? }
+        else { schedule(mut events, t, .Input(.Key { key: k, mods }))? }
+        if physical != 0 {
+            schedule(mut events, t, .Release(k, mods, physical))?
+            if e.get_view("physical").is_some() && mods != (ui.Mods {}) { schedule(mut events, t, .Modifiers(ui.Mods {}))? }
+        }
+        return
+    }
+    wait_for(mut events, e, t, key)?
+    if key.is_empty() && (e.get_view("x").is_none() || e.get_view("y").is_none()) { key = "@pointer" }
+    let x = number(e, "x", 0.0).to_f32()
+    let y = number(e, "y", 0.0).to_f32()
+    let dx = number(e, "dx", 0.0).to_f32()
+    let dy = number(e, "dy", 0.0).to_f32()
+    let button = if kind.starts_with("secondary-") { "secondary" } else { word(e, "button") }
+    let prefix = match button {
+        "" | "primary" => ""
+        "secondary" | "middle" | "back" | "forward" => "$button-"
+        _ => fail Invalid { message: "Unsupported pointer button: $button" }
+    }
+    match kind {
+        "file-dialog" => {
+            if e.get_view("paths") is .Some(list) {
+                if e.get_view("path").is_some() { fail Invalid { message: "Use either path or paths." } }
+                let all = paths(list)?
+                schedule(mut events, t, .Folder(if all.is_empty() { .None } else { .Some(all[0].clone()) }))?
+            } else if e.get_view("path") is .Some(p) && p.as_str() is .Some(path) {
+                schedule(mut events, t, .Folder(.Some(move path)))?
+            } else { fail Invalid { message: "A file dialog needs a path." } }
+        }
+        "file-dialog-cancel" => schedule(mut events, t, .Folder(.None))?
+        "mark" => {
+            let name = word(e, "name")
+            if name.is_empty() { fail Invalid { message: "A mark needs a name." } }
+            schedule(mut events, t, .Mark(move name))?
+        }
+        "wait" => {
+            let seconds = number(e, "dur", number(e, "seconds", number(e, "wait_s", 0.0)))
+            if !(seconds >= 0.0 && seconds <= 86400.0) { fail Invalid { message: "Invalid wait duration" } }
+            schedule(mut events, t + seconds, .Wait)?
+        }
+        "cancel" | "pointer-cancel" => schedule(mut events, t, .Input(.Cancel))?
+        "pointer-motion" => schedule(mut events, t, .Motion(dx, dy))?
+        "magnify" => {
+            let factor = std.num.clamp<f32>(1.0 + number(e, "delta", 0.0).to_f32(), std.f32.exp(-0.3), std.f32.exp(0.3))
+            schedule(mut events, t, .Magnify(key.clone(), x, y, factor, phase(word(e, "phase"))?))?
+        }
+        "ime" => {
+            if e.get_view("select") is .Some(range) {
+                let .Some(a) = range.at_view(0) else { fail Invalid { message: "Missing IME start" } }
+                let .Some(b) = range.at_view(1) else { fail Invalid { message: "Missing IME end" } }
+                schedule(mut events, t, .Select((a.as_u64() ?? 0).to_u32(), (b.as_u64() ?? 0).to_u32()))?
+            } else if e.get_view("commit").is_some() { schedule(mut events, t, .Input(.Commit { text: word(e, "commit"), composed: true }))? }
+            else if e.get_view("preedit").is_some() {
+                let start: u32 = 0
+                let end: u32 = 0
+                if e.get_view("cursor") is .Some(c) {
+                    if c.at_view(0) is .Some(a) { start = (a.as_u64() ?? 0).to_u32() }
+                    if c.at_view(1) is .Some(b) { end = (b.as_u64() ?? 0).to_u32() }
+                }
+                let text = word(e, "preedit")
+                let clauses: Vec<ui.Clause> = []
+                if e.get_view("clauses") is .Some(parts) && parts.is_array() {
+                    let bytes = std.bytes.of_str(text)
+                    let last: u64 = 0
+                    for i in 0..parts.len() {
+                        let .Some(part) = parts.at_view(i) else { continue }
+                        let .Some(a) = part.at_view(0) else { continue }
+                        let .Some(b) = part.at_view(1) else { continue }
+                        let .Some(from) = a.as_u64() else { continue }
+                        let .Some(to) = b.as_u64() else { continue }
+                        if from < last || from >= to || to > text.len() { continue }
+                        if ui.snap_utf8_cluster(bytes, 0, text.len(), from) != from || ui.snap_utf8_cluster(bytes, 0, text.len(), to) != to { continue }
+                        let target = part.at_view(2) is .Some(c) && c.as_bool() is .Some(true)
+                        clauses.push(ui.Clause { from: from.to_u32(), to: to.to_u32(), target })
+                        last = to
+                    }
+                }
+                schedule(mut events, t, .Input(.Preedit { text: move text, cursor_start: start, cursor_end: end, clauses: move clauses }))?
+            } else { fail Invalid { message: "Expected an IME commit or preedit." } }
+        }
+        "menu-pick" => schedule(mut events, t, .Pick(word(e, "id")))?
+        "menu-cancel" => schedule(mut events, t, .Pick(""))?
+        "type" => {
+            let every = number(e, "every", 0.035)
+            if !(every >= 0.0 && every <= 86400.0) { fail Invalid { message: "Invalid typing interval." } }
+            let at = t
+            for (key, mods) in strokes(word(e, "text")) {
+                schedule(mut events, at, .Input(.Key { key, mods }))?
+                at += every
+            }
+        }
+        "" | "tap" | "click" | "secondary-click" | "double-click" | "double-tap" | "triple-click" => {
+            let n: u64 = if kind == "triple-click" { 3 } else if kind.starts_with("double") { 2 } else { 1 }
+            let hold = number(e, "hold", if n == 1 { 0.08 } else { 0.06 })
+            let gap = number(e, "gap", 0.15)
+            if !(hold >= 0.0 && hold <= 86400.0 && gap >= 0.0 && gap <= 86400.0) { fail Invalid { message: "Invalid click timing." } }
+            for i in 0..n {
+                let at = t + i.to_f64() * std.num.max(hold + 0.01, gap)
+                schedule(mut events, at, .Pointer("${prefix}down", key.clone(), x, y, 0.0, 0.0))?
+                schedule(mut events, at + hold, .Pointer("${prefix}up", "@pointer", x, y, 0.0, 0.0))?
+            }
+        }
+        "move" | "secondary-down" | "secondary-up" => schedule(mut events, t, .Pointer(kind.clone(), key.clone(), x, y, dx, dy))?
+        "down" | "up" => schedule(mut events, t, .Pointer("$prefix$kind", key.clone(), x, y, dx, dy))?
+        "wheel" => {
+            let direct = if e.get_view("phase").is_some() { phase(word(e, "phase"))? } else { ui.ScrollPhase.Changed }
+            let momentum = phase(word(e, "momentum_phase"))?
+            schedule(mut events, t, .Wheel(key.clone(), x, y, dx, dy, direct, momentum,
+                flag(e, "precise", true) && !flag(e, "notch", false), modifiers(e)))?
+        }
+        "fling" => schedule(mut events, t, .Fling(key.clone(), x, y, number(e, "vx", 0.0).to_f32(), number(e, "v", 0.0).to_f32()))?
+        "drag" | "scroll" | "resize" => {
+            let duration = number(e, "dur", if kind == "scroll" { 0.2 } else { 0.3 })
+            if !(duration >= 0.0 && duration <= 600.0) { fail Invalid { message: "$kind \"dur\" must be between 0 and 600 seconds: $duration" } }
+            duration = std.num.max(0.01, duration)
+            let steps = std.f64.ceil(duration * 120.0).to_u64()
+            let to = word(e, "to")
+            if kind == "drag" && !to.is_empty() && (e.get_view("dx").is_some() || e.get_view("dy").is_some()) {
+                fail Invalid { message: "drag takes either \"to\" or \"dx\"/\"dy\", not both" }
+            }
+            if kind == "drag" { schedule(mut events, t, .Pointer("${prefix}down", key.clone(), x, y, 0.0, 0.0))? }
+            if kind == "resize" { schedule(mut events, t, .Resize(0.0, 0.0))? }
+            if kind == "scroll" { schedule(mut events, t, .Pointer("move", key.clone(), x, y, 0.0, 0.0))? }
+            let prior = 0.0
+            for i in 1u64..steps + 1 {
+                let u = i.to_f32() / steps.to_f32()
+                let f = if kind == "scroll" { u * (2.0 - u) } else { u * u * (3.0 - 2.0 * u) }
+                let part = f - prior
+                let act: Action = match kind {
+                    "drag" => .Drag(to.clone(), dx * f, dy * f, f, "")
+                    "resize" => .Resize(number(e, "dw", 0.0).to_f32() * f, number(e, "dh", 0.0).to_f32() * f)
+                    _ => .Pointer("wheel", key.clone(), x, y, dx * part, dy * part)
+                }
+                schedule(mut events, t + duration * i.to_f64() / steps.to_f64(), move act)?
+                prior = f
+            }
+            if kind == "drag" { schedule(mut events, t + duration + 0.02, .Drag(move to, dx, dy, 1.0, "${prefix}up"))? }
+            if kind == "scroll" && flag(e, "fling", false) {
+                let v = 0.5 / duration.to_f32()
+                schedule(mut events, t + duration + 0.0001, .Fling(key.clone(), x, y, dx * v, dy * v))?
+            }
+        }
+        _ => fail Invalid { message: "Unsupported script event: $kind" }
+    }
+}
+
+priv fn script(text: str) -> Vec<Event> fails { Invalid } {
+    let .Ok(root) = try std.json.Value.parse(text) else { fail Invalid { message: "Invalid JSON script." } }
+    let list: view std.json.Value = if root.get_view("events") is .Some(a) { a } else { root }
+    if !list.is_array() { fail Invalid { message: "script must be an array of events or {\"events\": [...]}" } }
+    let events: Vec<Event> = []
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(e) { event(mut events, e)? }
+    }
+    events.sort_by { a, b => if a.at == b.at { a.order.cmp(b.order) } else { a.at.cmp(b.at) } }
+    events
+}
+
+priv fn target(w: ui.Scene<Msg>, key: str) -> ui.Id fails { Invalid } {
+    let id = ui.Id.root()
+    for part in key.split("/") { id = id.child(part) }
+    if w.rect_of(id).is_some() { return id }
+    for parent in w.slab.v.decl.id {
+        let child = parent.child(key)
+        if w.rect_of(child).is_some() { return child }
+    }
+    fail Invalid { message: "No element with key $key" }
+}
+
+priv fn input(mut w: ui.Scene<Msg>, mut app: App, id: u64, move ev: ui.Input) {
+    if app.reduced && w.motion.pref is .Full { w.prefer(.Reduced) }
+    if ev is .Key { key, mods } { hear(mut w, mut app, id, stroke(key, mods, false), ""); return }
+    let swap = id != MAIN && app.windows.turn.is_none()
+    if swap && !mrow.windows.swap(mut app, id) { return }
+    defer { if swap { let _ = mrow.windows.swap(mut app, id) } }
+    app.focused = w.focused()
+    w.input_with(mut app, ev, { s, v => draw(id, s, mut v) }) { s, move msg, move cmds =>
+        update(mut s, move msg, mut cmds)
+        move cmds
+    }
+}
+
+priv fn dispatch_event(mut w: ui.Scene<Msg>, mut app: App, id: u64, move msg: Msg) {
+    ui.dispatch_with(mut w, mut app, move msg, { s, v => draw(id, s, mut v) }) { s, move m, move cmds =>
+        update(mut s, move m, mut cmds)
+        move cmds
+    }
+}
+
+@derive(Copy)
+priv struct Replay {
+    priv held: ui.Mods = ui.Mods {}
+    priv origin: Option<(f32, f32)> = .None
+    priv width: f32 = 0.0
+    priv height: f32 = 0.0
+    priv momentum: Option<Coast> = .None
+}
+
+@derive(Copy)
+priv struct Coast { priv x: f32, priv y: f32, priv vx: f32, priv vy: f32, priv at: u64 }
+
+priv fn coast(mut w: ui.Scene<Msg>, mut app: App, id: u64, mut r: Replay, now: u64) {
+    let .Some(c) = std.mem.take(mut r.momentum) else { return }
+    if now <= c.at { r.momentum = .Some(move c); return }
+    let dt = (now - c.at).to_f64() / 1.0e9
+    let decay = std.f64.exp(-2.002 * dt).to_f32()
+    let distance = (1.0 - decay) / 2.002
+    let done = std.f32.abs(c.vx) <= 1.0 && std.f32.abs(c.vy) <= 1.0
+    input(mut w, mut app, id, .Wheel { x: c.x, y: c.y, dx: -c.vx * distance, dy: -c.vy * distance,
+        precise: true, momentum_phase: if done { .Ended } else { .Changed } })
+    if !done { r.momentum = .Some(Coast { at: now, vx: c.vx * decay, vy: c.vy * decay, ..c }) }
+}
+
+priv fn position(w: ui.Scene<Msg>, key: str, x: f32, y: f32) -> (f32, f32) fails { Invalid } {
+    if key == "@pointer" { return (w.eph.pointer_x, w.eph.pointer_y) }
+    if key.is_empty() { return (x, y) }
+    let .Some(r) = w.rect_of(target(w, key)?) else { fail Invalid { message: "Missing element: $key" } }
+    (r.x + r.w * 0.5, r.y + r.h * 0.5)
+}
+
+/// The same input driver as the host, including button, modifier and auto-repeat metadata
+/// which Scene.input_with's plain Input doesn't carry.
+priv fn deliver(mut w: ui.Scene<Msg>, mut app: App, id: u64, move ev: ui.Input, meta: ui.engine.InputMeta, extra: str) {
+    let (driver, pump) = if extra == "mods" { ui.engine.InputDriver.begin_mods(mut w, meta.mods, meta.time_ns) }
+        else if extra == "up" && ev is .Key { key, .. } { ui.engine.InputDriver.release(mut w, key, meta) }
+        else { ui.engine.InputDriver.begin_input_with_meta(mut w, ev, 0, meta) }
+    pump_input(mut w, mut app, id, move driver, move pump)
+}
+
+priv fn pump_input(mut w: ui.Scene<Msg>, mut app: App, id: u64, move driver: ui.engine.InputDriver, move pump: ui.engine.Pump<Msg>) {
+    pump_drawing(mut w, mut app, id, move driver, move pump) { _d, mut _w, _passes => false }
+}
+
+priv fn point(mut w: ui.Scene<Msg>, mut app: App, id: u64, ev: ui.engine.HostEvent, draw_again: |ui.engine.InputDriver, mut ui.Scene<Msg>, u8| -> bool) {
+    app.focused = w.focused()
+    let .Some(input) = ev.input(w.eph.pointer_x, w.eph.pointer_y) else { return }
+    let (driver, pump) = ui.engine.InputDriver.begin_input_with_meta(mut w, input, 0, ev.meta(w.now_ns))
+    pump_drawing(mut w, mut app, id, move driver, move pump, draw_again)
+}
+
+priv fn pump_drawing(mut w: ui.Scene<Msg>, mut app: App, id: u64, move driver: ui.engine.InputDriver, move pump: ui.engine.Pump<Msg>,
+    draw_again: |ui.engine.InputDriver, mut ui.Scene<Msg>, u8| -> bool) {
+    let done = false
+    defer { if !done { driver.abort(mut w) } }
+    let passes: u8 = 0
+    loop {
+        match move pump {
+            .Done => break
+            .Draw => {
+                if driver.skips_draw() { pump = driver.after_draw(mut w); continue }
+                draw(id, app, mut w.draft)
+                let more = draw_again(driver, mut w, passes)
+                passes = if more { passes + 1 } else { 0 }
+                pump = if more { .Draw } else { driver.after_draw(mut w) }
+            }
+            .On { msg } => {
+                let cmds = ui.dispatch_prepare(mut w)
+                update(mut app, move msg, mut cmds)
+                ui.dispatch_commit(mut w, move cmds)
+                pump = .Draw
+            }
+        }
+    }
+    done = true
+}
+
+priv fn play(mut w: ui.Scene<Msg>, mut app: App, id: u64, action: Action) fails { Invalid } {
+    replay(mut w, mut app, id, mut Replay {}, action) { _d, mut _w, _passes => false }?
+}
+
+priv fn replay(mut w: ui.Scene<Msg>, mut app: App, id: u64, mut r: Replay, action: Action,
+    draw_again: |ui.engine.InputDriver, mut ui.Scene<Msg>, u8| -> bool) fails { Invalid } {
+    let swap = id != MAIN && app.windows.turn.is_none()
+    if swap && !mrow.windows.swap(mut app, id) { return }
+    defer { if swap { let _ = mrow.windows.swap(mut app, id) } }
+    let now = w.now_ns
+    match action {
+        .Wait | .Mark(_) => {}
+        .Folder(path) => {
+            let .Some(pick) = app.picks.try_remove(0) else { fail Invalid { message: "No file dialog is open." } }
+            if path is .Some(folder) {
+                mrow.ask.folder_chosen(mut app, pick.request, folder)
+                w.invalidate()
+            }
+        }
+        .Paste(text) => pastes(mut w, mut app, id, text)
+        .Clipboard(text) => w.clipboard = text.clone()
+        .Await(_, _) | .Scale(_) => fail Invalid { message: "Expected a capture clock." }
+        .Theme(dark) => { app.dark = dark; w.invalidate() }
+        .Close => dispatch_event(mut w, mut app, id, .Close(id))
+        .Quit => dispatch_event(mut w, mut app, id, .Quit)
+        .Reopen => { reopen(mut app); w.invalidate() }
+        .Modifiers(mods) => {
+            r.held = mods
+            deliver(mut w, mut app, id, .Tick(now), ui.engine.InputMeta { mods, time_ns: now }, "mods")
+        }
+        .Press(k, mods, physical, repeat) => hear(mut w, mut app, id, physical_stroke(k, mods, repeat, physical), "")
+        .Release(k, mods, physical) => deliver(mut w, mut app, id, .Key { key: k, mods }, ui.engine.InputMeta { physical, mods, time_ns: now }, "up")
+        .Select(a, b) => {
+            let field = w.focused()
+            if field != ui.Id.none() { let _ = w.eph.select(field, a, b); w.invalidate() }
+        }
+        .Motion(dx, dy) => input(mut w, mut app, id, .Move { x: w.eph.pointer_x + dx, y: w.eph.pointer_y + dy })
+        .Magnify(key, x, y, factor, direct) => {
+            let (px, py) = position(w, key, x, y)?
+            r.momentum = .None
+            input(mut w, mut app, id, .Move { x: px, y: py })
+            deliver(mut w, mut app, id, .Wheel { x: px, y: py, dy: 0.0, phase: direct, precise: true },
+                ui.engine.InputMeta { pinch: factor, mods: r.held, time_ns: now }, "")
+        }
+        .Wheel(key, x, y, dx, dy, direct, momentum, precise, mods) => {
+            let (px, py) = position(w, key, x, y)?
+            r.momentum = .None
+            input(mut w, mut app, id, .Move { x: px, y: py })
+            deliver(mut w, mut app, id, .Wheel { x: px, y: py, dx: -dx, dy: -dy, phase: direct, momentum_phase: momentum, precise },
+                ui.engine.InputMeta { mods, time_ns: now }, "")
+        }
+        .Fling(key, x, y, vx, vy) => {
+            let (px, py) = position(w, key, x, y)?
+            r.momentum = .Some(Coast { x: px, y: py, vx, vy, at: now })
+        }
+        .Window(_) => fail Invalid { message: "Window switch outside capture." }
+        .Active(on) => {
+            if on { app.front = id }
+            else {
+                r.origin = .None
+                r.momentum = .None
+                r.held = ui.Mods {}
+                input(mut w, mut app, id, .Cancel)
+                app.popup = .None
+                if id == MAIN { app.settings_ui.menu = .None }
+                app.hover.clear()
+                app.tips.dismiss()
+                input(mut w, mut app, id, .Focus { id: ui.Id.none() })
+                w.invalidate()
+            }
+        }
+        .Resize(dw, dh) => {
+            if dw == 0.0 && dh == 0.0 { r.width = w.vp().w; r.height = w.vp().h }
+            let width = std.num.max(1.0, r.width + dw)
+            let height = std.num.max(1.0, r.height + dh)
+            if width > 16384.0 || height > 16384.0 || width * height > 67108864.0 { fail Invalid { message: "Script window is too large." } }
+            input(mut w, mut app, id, .Resize { width, height })
+        }
+        .Drag(to, dx, dy, f, up) => {
+            let .Some((x, y)) = r.origin else { return }
+            if to.is_empty() { x += dx; y += dy }
+            else {
+                let .Some(rect) = w.rect_of(target(w, to)?) else { fail Invalid { message: "Missing element: $to" } }
+                x += (rect.x + rect.w * 0.5 - x) * f
+                y += (rect.y + rect.h * 0.5 - y) * f
+            }
+            let kind = if up.is_empty() { "move" } else { up.clone() }
+            replay_pointer(mut w, mut app, id, mut r, kind, x, y, draw_again)
+        }
+        .Input(ev) => {
+            if ev is .Cancel { r.origin = .None; r.momentum = .None }
+            input(mut w, mut app, id, ev.clone())
+        }
+        .Focus(key, ring) => {
+            let target_id = target(w, key)?
+            input(mut w, mut app, id, .Focus { id: target_id })
+            w.eph.pointer_focus = !ring
+        }
+        .Menu(cmd) => {
+            let picked = mrow.actions.named(cmd)
+            for c in mrow.actions.COMMANDS { if picked.is_none() && c.title == cmd { picked = c.id } }
+            let .Some(c) = picked else {
+                fail Invalid { message: "Unknown menu item: $cmd" }
+            }
+            dispatch_event(mut w, mut app, id, .Actions(id, .Run(c)))
+        }
+        .Pick(name) => {
+            if id == MAIN && app.settings_ui.menu is .Some(menu) {
+                let act: kit.MenuAct = if name.is_empty() { .Close }
+                    else if menu.ids.find_index({ value => value == name }) is .Some(ix) { .Press { level: 0, ix } }
+                    else { fail Invalid { message: "Unknown menu pick: $name" } }
+                dispatch_event(mut w, mut app, id, .Settings(id, .Menu(act)))
+                return
+            }
+            let .Some(p) = app.popup else { fail Invalid { message: "No popup menu is open." } }
+            let pick: mrow.menus.Msg = if name.is_empty() { .Cancel }
+                else if p.menu.items.find_index({ item => item.id == name && item.enabled }) is .Some(i) { .Pick(i) }
+                else { fail Invalid { message: "Unknown menu pick: $name" } }
+            dispatch_event(mut w, mut app, id, .Menus(id, pick))
+        }
+        .Files(phase, paths, key, x, y) => {
+            let (px, py) = position(w, key, x, y)?
+            input(mut w, mut app, id, .Files { phase, paths: paths.clone(), x: px, y: py })
+        }
+        .Pointer(kind, key, x, y, dx, dy) => {
+            let (px, py) = position(w, key, x, y)?
+            if kind == "wheel" {
+                r.momentum = .None
+                input(mut w, mut app, id, .Wheel { x: px, y: py, dx: -dx, dy: -dy, precise: true })
+            } else { replay_pointer(mut w, mut app, id, mut r, kind, px + dx, py + dy, draw_again) }
+        }
+    }
+}
+
+priv fn replay_pointer(mut w: ui.Scene<Msg>, mut app: App, id: u64, mut r: Replay, kind: str, x: f32, y: f32,
+    draw_again: |ui.engine.InputDriver, mut ui.Scene<Msg>, u8| -> bool) {
+    let which: ui.Button = if kind.starts_with("secondary") { .Right } else if kind.starts_with("middle") { .Middle }
+        else if kind.starts_with("back") { .Back } else if kind.starts_with("forward") { .Forward } else { .Left }
+    if kind.ends_with("up") {
+        r.origin = .None
+        point(mut w, mut app, id, button(ui.engine.EV_UP, x, y, which, r.held, w.now_ns), draw_again)
+    } else {
+        point(mut w, mut app, id, button(ui.engine.EV_MOVE, x, y, which, r.held, w.now_ns), draw_again)
+        if kind.ends_with("down") {
+            r.origin = .Some((x, y))
+            r.momentum = .None
+            point(mut w, mut app, id, button(ui.engine.EV_DOWN, x, y, which, r.held, w.now_ns), draw_again)
+        }
+    }
+}

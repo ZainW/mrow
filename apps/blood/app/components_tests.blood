@@ -1,0 +1,94 @@
+namespace mrow.components
+
+test "key hints and review ages use the caller's platform and clock" {
+    assert keys("⇧⌘a, ⌥⌃0 or ⌘↩ to post", false) == "Ctrl+Shift+A, Ctrl+Alt+0 or Ctrl+Enter to post"
+    assert keys("⇧⌘a", true) == "⇧⌘a"
+    let day = data.Date.parse("2026-03-03T12:05:00Z").get()?
+    let zone = time.TimeZone.utc()
+    assert short_time(day, day, zone) == "now"
+    assert short_time(day, day.plus(60_000), zone) == "1m"
+    assert short_time(day, day.plus(14 * data.DAY_MS), zone) == "Mar 3"
+    assert long_date(day, zone) == "Mar 3, 2026 at 12:05"
+}
+
+priv fn buttons(app: mrow.App, mut v: ui.View<mrow.Msg>) {
+    let p = kit.Pal.new(app.dark)
+    v.row("buttons", ui.Box { h: .Fixed(40.0), gap: 6.0 }) { mut v =>
+        kit.action_button(mut v, p, "go", kit.ActionButton { title: "Go", prominent: true }, .Components(0, .Copy(1)))
+        kit.action_button(mut v, p, "off", kit.ActionButton { title: "Off", enabled: false }, .Quit)
+        kit.chrome_button(mut v, p, "tab", kit.ChromeButton { title: "Changes", style: .Text, on: true }, .Components(0, .Copy(2)))
+        action_button(mut v, p, "wait", kit.ActionButton { title: "Approve", why: "Loading changes" }, .Quit)
+    }
+}
+
+priv fn press(mut app: mrow.App, move msg: mrow.Msg, move cmds: ui.Cmds<mrow.Msg>) -> ui.Cmds<mrow.Msg> {
+    let fx = mrow.Fx {}
+    mrow.on(mut app, move msg, mut fx)
+    for effect in move fx.effects { app.pending.push(move effect) }
+    cmds
+}
+
+test "Tab skips disabled, Enter and Space send the right text, waiting explains itself" {
+    let app = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    app.images.controls.bind(1, "go", "first")
+    app.images.controls.bind(2, "tab", "second")
+    let w = ui.Scene.open<mrow.Msg>(128, 400.0, 60.0)
+    let sh = ui.FakeShell {}
+    kit.focus_ring(mut w, kit.Pal.new(false))
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, buttons)
+    let root = ui.Id.root().child("buttons")
+    assert w.a11y.speak(root.child("go")).contains("Go, button")
+    assert w.a11y.speak(root.child("off")).contains("dimmed")
+    assert w.a11y.speak(root.child("tab")).contains("selected")
+    assert w.a11y.speak(root.child("wait")).contains("Loading changes")
+    assert !w.focus_visible()
+    for key in [ui.KeyIn.Tab, ui.KeyIn.Enter, ui.KeyIn.Tab, ui.KeyIn.Space, ui.KeyIn.Tab, ui.KeyIn.Enter] {
+        w.input_with(mut app, .Key { key }, buttons, press)
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, buttons)
+    }
+    assert w.focus_visible()
+    assert w.focused() == root.child("wait")
+    assert app.pending.len() == 2
+    assert app.pending[0] is .Copy(0, a) && a == "first"
+    assert app.pending[1] is .Copy(0, b) && b == "second"
+    assert app.is_copied("tab")
+    w.close()
+}
+
+priv fn copy_and_progress(app: mrow.App, mut v: ui.View<mrow.Msg>) {
+    let p = kit.Pal.new(app.dark)
+    v.col("actions",ui.Box { h: .Hug }) { mut v =>
+        copy_button(mut v,app,p,0,1,"Copy path")
+        kit.progress_bar(mut v,p,"progress",0.625,120.0)
+        kit.action_button(mut v,p,"disabled",kit.ActionButton { title: "Off", enabled: false },.Components(0,.Copy(1)))
+        avatar(mut v,app,p,"person",mrow.fixtures.people()[3],22.0)
+        avatar(mut v,app,p,"beside",mrow.fixtures.people()[0],22.0,0,false)
+    }
+}
+
+test "clicks skip a disabled button and Copy reports feedback without a keyboard ring" {
+    let app = mrow.App.new(data.Prefs {},time.TimeZone.utc(),"",true)
+    app.images.controls.bind(1,"file","src/job.rs")
+    let w = ui.Scene.open<mrow.Msg>(128,300.0,140.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app,mut sh,ui.OutlineText {},copy_and_progress)
+    let root = ui.Id.root().child("actions")
+    assert w.a11y.speak(root.child("progress")).contains("63%")
+    assert w.a11y.speak(root.child("person")).contains("Devika Rao")
+    assert w.a11y.curr.find(root.child("beside")) is .None
+    for key in ["disabled","copy-file"] {
+        let r = w.rect_of(root.child(key)).get()?
+        let x = r.x+r.w/2.0
+        let y = r.y+r.h/2.0
+        w.input_with(mut app,.Down { x,y },copy_and_progress,press)
+        w.input_with(mut app,.Up { x,y },copy_and_progress,press)
+        let _ = w.step_with(app,mut sh,ui.OutlineText {},copy_and_progress)
+        if key == "disabled" { assert app.pending.is_empty() }
+    }
+    assert !w.focus_visible()
+    assert app.pending.len() == 1 && app.pending[0] is .Copy(0,path) && path == "src/job.rs"
+    assert w.a11y.speak(root.child("copy-file")).contains("Copied")
+    app.now = 1_500_000_001
+    assert !app.is_copied("file")
+    w.close()
+}

@@ -1,0 +1,304 @@
+namespace mrow.code
+
+priv const KINDS: u64 = 17
+priv const WORD_WASH: f32 = 0.30
+
+priv const ADDED_TINT: f32 = 0.11
+
+@derive(Copy)
+pub struct Theme {
+    pub p: kit.Pal
+    priv syntax: [ui.Color; 17]
+    priv marked: [ui.Color; 17]
+    pub struck: ui.Color
+    pub selection: ui.Color
+    pub added_ground: ui.Color
+    pub removed_ground: ui.Color
+    pub merged_ground: ui.Color
+}
+
+priv fn index(kind: data.styler.Syntax) -> u64 {
+    match kind {
+        .Keyword => 0
+        .String => 1
+        .Number => 2
+        .Comment => 3
+        .Type => 4
+        .Function => 5
+        .Property => 6
+        .Punctuation => 7
+        .Inserted => 8
+        .Deleted => 9
+        .Parameter => 10
+        .Heading => 11
+        .Link => 12
+        .Operator => 13
+        .Regex => 14
+        .Attribute => 15
+        .Variable => 16
+    }
+}
+
+pub fn Theme.color(t: Theme, kind: data.styler.Syntax) -> ui.Color { t.syntax[index(kind)] }
+
+@derive(Copy)
+pub struct Inks { pub fill: ui.Color, pub base: ui.Color, priv of: [ui.Color; 17] }
+
+pub fn Inks.color(i: Inks, kind: data.styler.Syntax) -> ui.Color { i.of[index(kind)] }
+
+pub fn color_bits(c: ui.Color) -> u64 {
+    (c.r.to_bits().to_u64() << 32 | c.g.to_bits().to_u64()) ^ (c.b.to_bits().to_u64() << 32 | c.a.to_bits().to_u64()).wrapping_mul(std.hash.FNV_PRIME)
+}
+
+pub fn Inks.kit(i: Inks) -> kit.code.Inks { kit.code.Inks { fill: i.fill, base: i.base, of: i.of } }
+
+pub fn Inks.stamp(i: Inks) -> u64 {
+    let h = color_bits(i.fill) ^ color_bits(i.base).wrapping_mul(std.hash.FNV_PRIME)
+    for c in i.of { h = (h ^ color_bits(c)).wrapping_mul(std.hash.FNV_PRIME) }
+    h
+}
+
+pub fn syntax_tag(kind: data.styler.Syntax) -> u32 { index(kind).to_u32() }
+
+pub fn Inks.tagged(i: Inks, tag: u32) -> ui.Color { i.of[std.num.min(tag.to_u64(), KINDS - 1)] }
+
+pub fn Theme.inks_on(t: Theme, fill: ui.Color) -> Inks {
+    let on: [ui.Color; 1] = [fill]
+    let out = Inks { fill, base: legible_on_all(t.p.text, on, 4.5), of: t.syntax }
+    for i in 0..KINDS { out.of[i] = legible_on_all(t.syntax[i], on, 4.5) }
+    out
+}
+
+pub fn Theme.word_color(t: Theme, kind: data.styler.Syntax) -> ui.Color { t.marked[index(kind)] }
+
+pub fn Theme.wash(t: Theme, added: bool, ground: ui.Color) -> ui.Color {
+    laid(if added { t.p.added_word } else { t.p.removed_word }, WORD_WASH, ground)
+}
+
+pub fn Theme.kit_wash(t: Theme, added: bool) -> ui.Color {
+    if added { laid(t.p.added_word, 0.22, t.added_ground) } else { laid(t.p.removed_word, if t.p.dark { 0.22 } else { 0.2 }, t.removed_ground) }
+}
+
+/// `c` at opacity `a` over the opaque `ground`, mixed in sRGB as Rune does.
+pub fn laid(c: ui.Color, a: f32, ground: ui.Color) -> ui.Color {
+    ui.Color { r: between(ground.r, c.r, a), g: between(ground.g, c.g, a), b: between(ground.b, c.b, a), a: 1.0 }
+}
+
+pub fn washed(c: ui.Color, a: f32, ground: ui.Color) -> ui.Color {
+    let to = laid(c, a, ground)
+    let cover = std.num.max(a, std.num.max(reach(ground.r, to.r), std.num.max(reach(ground.g, to.g), reach(ground.b, to.b))))
+    if cover <= 0.0 { return ui.Color.clear() }
+    ui.Color { r: under(ground.r, to.r, cover), g: under(ground.g, to.g, cover), b: under(ground.b, to.b, cover), a: cover }
+}
+
+priv fn under(from: f32, to: f32, cover: f32) -> f32 { ui.clamp01((to - from * (1.0 - cover)) / cover) }
+
+priv fn reach(from: f32, to: f32) -> f32 {
+    if to < from { 1.0 - to / from } else if to > from { (to - from) / (1.0 - from) } else { 0.0 }
+}
+
+priv fn between(from: f32, to: f32, t: f32) -> f32 { linear(encoded(from) * (1.0 - t) + encoded(to) * t) }
+
+priv fn encoded(v: f32) -> f32 {
+    let c = ui.clamp01(v)
+    if c <= 0.0031308 { c * 12.92 } else { 1.055 * std.f32.pow(c, 1.0 / 2.4) - 0.055 }
+}
+
+priv fn linear(v: f32) -> f32 { if v <= 0.04045 { v / 12.92 } else { std.f32.pow((v + 0.055) / 1.055, 2.4) } }
+
+pub fn Theme.of(p: kit.Pal) -> Theme {
+    let text_l = oklab(p.text)[0]
+    let l = if p.dark { std.num.clamp(text_l - 0.16, 0.62, 0.84) } else { std.num.clamp(text_l + 0.3, 0.38, 0.52) }
+    let chroma: f32 = if p.dark { 0.1 } else { 0.12 }
+    let state: f32 = if p.dark { 0.75 } else { 0.5 }
+    let syntax: [ui.Color; 17] = [
+        oklch(l, chroma, 305.0),
+        oklch(l, chroma, 145.0),
+        oklch(l, chroma, 60.0),
+        kit.mix(p.secondary, p.tertiary, 0.4),
+        oklch(l, chroma, 195.0),
+        oklch(l, chroma, 255.0),
+        oklch(l, chroma, 15.0),
+        p.secondary,
+        oklch(state, 0.15, 150.0),
+        oklch(state, 0.15, 25.0),
+        p.text,
+        oklch(l, chroma, 335.0),
+        oklch(l, chroma, 225.0),
+        kit.mix(p.secondary, p.text, 0.5),
+        oklch(l, chroma, 170.0),
+        oklch(l, chroma, 40.0),
+        kit.mix(p.text, p.paper, 0.25),
+    ]
+    let surfaces: [ui.Color; 3] = [p.paper, p.well, p.layer(1u8)]
+    for i in 0..KINDS { syntax[i] = legible_on_all(syntax[i], surfaces, 4.5) }
+    let removed: f32 = if p.dark { 0.11 } else { 0.09 }
+    let t = Theme {
+        p, syntax, marked: syntax, struck: p.red
+        selection: p.selection()
+        added_ground: laid(p.added_line, ADDED_TINT, p.paper)
+        removed_ground: laid(p.removed_line, removed, p.paper)
+        merged_ground: laid(kit.mix(p.removed_line, p.added_line, 0.5), (removed + ADDED_TINT) / 2.0 * 1.3, p.paper)
+    }
+    let fills: [ui.Color; 4] = [
+        t.wash(true, t.added_ground),
+        t.wash(false, t.removed_ground),
+        t.wash(true, t.merged_ground),
+        t.wash(false, t.merged_ground),
+    ]
+    for i in 0..KINDS { t.marked[i] = legible_on_all(syntax[i], fills, 4.5) }
+    t.struck = legible_on_all(p.red, fills, 4.5)
+    t
+}
+
+priv fn oklab(c: ui.Color) -> [f32; 3] {
+    let l = std.f32.cbrt(0.4122214708 * c.r + 0.5363325363 * c.g + 0.0514459929 * c.b)
+    let m = std.f32.cbrt(0.2119034982 * c.r + 0.6806995451 * c.g + 0.1073969566 * c.b)
+    let s = std.f32.cbrt(0.0883024619 * c.r + 0.2817188376 * c.g + 0.6299787005 * c.b)
+    [0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+     1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+     0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s]
+}
+
+priv fn from_oklab(l: f32, a: f32, b: f32) -> ui.Color {
+    let x = l + 0.3963377774 * a + 0.2158037573 * b
+    let y = l - 0.1055613458 * a - 0.0638541728 * b
+    let z = l - 0.0894841775 * a - 1.2914855480 * b
+    let p = x * x * x
+    let q = y * y * y
+    let r = z * z * z
+    ui.Color {
+        r: 4.0767416621 * p - 3.3077115913 * q + 0.2309699292 * r
+        g: -1.2684380046 * p + 2.6097574011 * q - 0.3413193965 * r
+        b: -0.0041960863 * p - 0.7034186147 * q + 1.7076147010 * r
+        a: 1.0
+    }
+}
+
+priv fn clamped(c: ui.Color) -> ui.Color { ui.Color { r: ui.clamp01(c.r), g: ui.clamp01(c.g), b: ui.clamp01(c.b), a: 1.0 } }
+
+priv fn oklch(l: f32, c: f32, hue: f32) -> ui.Color {
+    let h = hue * 0.017453292519943295
+    clamped(from_oklab(l, c * std.f32.cos(h), c * std.f32.sin(h)))
+}
+
+priv fn legible_on_all(fg: ui.Color, fills: [ui.Color], min: f32) -> ui.Color {
+    if worst(fg, fills) >= min { return fg }
+    let lum: Vec<f64> = []
+    for f in fills { lum.push(kit.luminance(f).to_f64()) }
+    lum.sort()
+    let goal = min.to_f64() * 1.01
+    let tight = open_windows(lum, goal).is_empty()
+    if !tight { return step(fg, open_windows(lum, goal), fills, false) }
+    let low: f64 = 1.0
+    let high = goal
+    for _ in 0u64..36 {
+        let mid = (low + high) * 0.5
+        if open_windows(lum, mid).is_empty() { high = mid } else { low = mid }
+    }
+    let open = open_windows(lum, low)
+    let cur = fg
+    loop {
+        if inside(open, kit.luminance(cur).to_f64()) { break }
+        let next = step(cur, open, fills, true)
+        if worst(next, fills) <= worst(cur, fills) { break }
+        cur = next
+    }
+    cur
+}
+
+priv fn worst(fg: ui.Color, fills: [ui.Color]) -> f32 {
+    let least = std.f32.INFINITY
+    for f in fills { least = std.num.min(least, kit.contrast(fg, f)) }
+    least
+}
+
+priv fn open_windows(lum: [f64], min: f64) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    let lo: f64 = 0.0
+    for y in lum {
+        let hi = std.num.min((y + 0.05) / min - 0.05, 1.0)
+        if lo <= hi { out.push((lo, hi)) }
+        lo = std.num.max(lo, (y + 0.05) * min - 0.05)
+    }
+    if lo <= 1.0 { out.push((lo, 1.0)) }
+    out
+}
+
+priv fn inside(open: [(f64, f64)], y: f64) -> bool {
+    for w in open { if y >= w.0 && y <= w.1 { return true } }
+    false
+}
+
+priv fn step(cur: ui.Color, open: [(f64, f64)], fills: [ui.Color], tight: bool) -> ui.Color {
+    let y = kit.luminance(cur).to_f64()
+    if inside(open, y) { return cur }
+    let darker: Option<f64> = .None
+    let lighter: Option<f64> = .None
+    for w in open {
+        if w.1 < y { darker = .Some(std.num.max(darker ?? w.1, w.1)) }
+        if w.0 > y { lighter = .Some(std.num.min(lighter ?? w.0, w.0)) }
+    }
+    if darker is .Some(d) {
+        let down = toward(cur, 0.0, d, fills, tight)
+        if lighter is .Some(u) {
+            let up = toward(cur, 1.0, u, fills, tight)
+            return if distance(cur, down) <= distance(cur, up) { down } else { up }
+        }
+        return down
+    }
+    if lighter is .Some(u) { return toward(cur, 1.0, u, fills, tight) }
+    cur
+}
+
+priv fn toward(from: ui.Color, end: f32, bound: f64, fills: [ui.Color], tight: bool) -> ui.Color {
+    let low: f32 = 0.0
+    let high: f32 = 1.0
+    for _ in 0u64..24 {
+        let mid = (low + high) * 0.5
+        let y = kit.luminance(fade(from, end, mid)).to_f64()
+        if if end == 0.0 { y <= bound } else { y >= bound } { high = mid } else { low = mid }
+    }
+    let a = fade(from, end, high)
+    if tight {
+        let b = fade(from, end, low)
+        if worst(b, fills) > worst(a, fills) { return b }
+    }
+    a
+}
+
+priv fn fade(c: ui.Color, end: f32, t: f32) -> ui.Color {
+    let from = oklab(c)
+    let l = ui.clamp01(from[0] + (end - from[0]) * t)
+    let a = from[1] * (1.0 - t)
+    let b = from[2] * (1.0 - t)
+    let whole = from_oklab(l, a, b)
+    if shown(whole, 0.00001) { return clamped(whole) }
+    let best = clamped(from_oklab(l, 0.0, 0.0))
+    let lo: f32 = 0.0
+    let hi: f32 = 1.0
+    for _ in 0u64..24 {
+        let mid = (lo + hi) * 0.5
+        let next = from_oklab(l, a * mid, b * mid)
+        if shown(next, 0.0) {
+            lo = mid
+            best = next
+        } else { hi = mid }
+    }
+    best
+}
+
+priv fn shown(c: ui.Color, slack: f32) -> bool {
+    let least = std.num.min(c.r, std.num.min(c.g, c.b))
+    let most = std.num.max(c.r, std.num.max(c.g, c.b))
+    least >= -slack && most <= 1.0 + slack
+}
+
+priv fn distance(a: ui.Color, b: ui.Color) -> f32 {
+    let x = oklab(a)
+    let y = oklab(b)
+    let dl = x[0] - y[0]
+    let da = x[1] - y[1]
+    let db = x[2] - y[2]
+    std.f32.sqrt(dl * dl + da * da + db * db)
+}

@@ -1,0 +1,122 @@
+namespace mrow.fixtures
+
+priv fn padded(n: u64, width: u64) -> str {
+    let s = "$n"
+    while s.len() < width { s = "0$s" }
+    s
+}
+
+pub fn big_diff(files: u64, lines: u64) -> Vec<data.FileDiff> {
+    let paths: Vec<str> = []
+    for i in 0..files {
+        if i < BIG_DIFF_PATHS.len() { paths.push(BIG_DIFF_PATHS[i].clone()) }
+        else { paths.push("src/schema/table_${padded(i / 40, 2)}/column_${padded(i, 4)}.rs") }
+    }
+    paths.sort()
+    let out: Vec<data.FileDiff> = []
+    for f in 0..files {
+        let n = lines / 2 + (f * 37) % (lines / 2 + 1)
+        let diff = "@@ -1,$n +1,$n @@ impl Ledger {\n"
+        for i in 0..n {
+            match i % 7 {
+                0 => diff.push("-    let total_$i = price * count; // old $i\n"),
+                1 => diff.push("+    let total_$i = price * quantity; // new $i\n"),
+                2 => diff.push("+    /* a comment that starts here $i\n"),
+                3 => diff.push("+       and ends here */\n"),
+                _ => diff.push("     fn entry_$i(&self) -> Result<Entry, Error> { self.rows.get($i).cloned().ok_or(Error::Missing) }\n"),
+            }
+        }
+        out.push(file(paths[f], paths[f], diff, false))
+    }
+    out
+}
+
+pub fn since_review(now: data.Date, files: Vec<data.FileDiff>, mut threads: Vec<data.Discussion>) -> (data.since.ReviewedRevision, Vec<data.FileDiff>) {
+    let previous = "a8b3741d15492c59b33704e76549ea14f3d65593"
+    let paths = data.Names.new()
+    for f in files { let _ = paths.add(f.path()) }
+    let _ = paths.add("src/export/retry.rs")
+    let updated = files.clone()
+    let first = updated[0].clone()
+    first.diff = first.diff.replace("written", "rows_written")
+    updated[0] = first.prepared()
+    updated.push(file("/dev/null", "tests/export_retry.rs", "@@ -0,0 +1,3 @@\n+#[test]\n+fn retry_resumes_at_the_cursor() {}\n+\n", true))
+    if threads[0].notes[0].position is .Some(p) {
+        let old = p.clone()
+        old.head_sha = .Some(previous.clone())
+        threads[0].notes[0].position = .Some(old)
+    }
+    threads[0].notes.push(note(now, 42, MAYA, "I’ve pushed the retry and renamed the counter. Does this read better?", 1, .None))
+    (data.since.ReviewedRevision { head: .Some(previous), paths: .Some(paths) }, updated)
+}
+
+pub fn new_test_file() -> data.FileDiff {
+    file("/dev/null", "tests/export_cursor.rs", "@@ -0,0 +1,3 @@\n+#[test]\n+fn a_cursor_survives_a_restart() {}\n+\n", true)
+}
+
+pub fn filter_files(paths: [str]) -> Vec<data.FileDiff> {
+    let out: Vec<data.FileDiff> = []
+    for i in 0..paths.len() {
+        let path = paths[i]
+        let extra = 2 + (i * 7) % 9
+        let diff = "@@ -1,4 +1,${4 + extra} @@\n // $path\n-const BATCH = 500;\n+const BATCH = 2000;\n"
+        for line in 0..extra { diff.push("+const step$line = cursor.after(rows[$line]);\n") }
+        diff.push(" export {};\n")
+        let f = file(path, path, diff, path.contains("RetryBanner"))
+        f.generated_file = path == FILTER_FORGE_GENERATED
+        out.push(f)
+    }
+    out
+}
+
+pub fn exported_changes() -> Vec<data.FileDiff> {
+    let rust = "@@ -10,3 +10,4 @@\n-pub struct ExportCursor(i64);\n+pub struct ExportCursor(RowId);\n+pub const BATCH_ROWS: usize = 2000;\n \n fn next_batch() {}\n"
+    let typescript = "@@ -1,2 +1,3 @@\n import { cursor } from './cursor';\n+export const resume = () => cursor.read();\n \n"
+    let files: Vec<data.FileDiff> = [
+        file("src/export/cursor.rs", "src/export/cursor.rs", rust, false),
+        file("web/src/exports.ts", "web/src/exports.ts", typescript, false),
+    ]
+    files.append_move(filter_files(["tests/export_paging.rs", "README.md"]))
+    files
+}
+
+priv fn lock_diff(lines: u64) -> str {
+    let diff = "@@ -1,$lines +1,$lines @@\n"
+    for i in 0..lines {
+        match i % 6 {
+            0 => diff.push(" [[package]]\n"),
+            1 => diff.push("-name = \"crate-$i\"\n"),
+            2 => diff.push("+name = \"crate-$i\"\n"),
+            3 => diff.push("-version = \"0.${i % 9}.${i % 7}\"\n"),
+            4 => diff.push("+version = \"0.${i % 9 + 1}.${i % 5}\"\n"),
+            _ => diff.push(" checksum = \"${std.text.fmt_hex_u64(i * 7919, 16)}${std.text.fmt_hex_u64(i * 104_729, 16)}\"\n"),
+        }
+    }
+    diff
+}
+
+priv fn query_files() -> Vec<data.FileDiff> {
+    let out: Vec<data.FileDiff> = []
+    for i in 0..30u64 {
+        let path = ".sqlx/query-${std.text.fmt_hex_u64(i * 2_654_435_761 % 0xffff_ffff, 8)}${std.text.fmt_hex_u64(i * 40_503 + 17, 8)}.json"
+        let diff = "@@ -0,0 +1,8 @@\n+{\n+  \"db_name\": \"PostgreSQL\",\n+  \"query\": \"select id, amount from entries where ledger_id = $$1 and id > $$${i + 2}\",\n+  \"describe\": {\n+    \"columns\": [{ \"name\": \"id\", \"ordinal\": 0 }],\n+    \"parameters\": { \"Left\": [\"Int8\"] }\n+  }\n+}\n"
+        out.push(file(path, path, diff, true))
+    }
+    out
+}
+
+priv fn commit(now: data.Date, sha: str, hours: i64, who: (str, str), message: str, move files: Vec<data.FileDiff>) -> data.Commit {
+    data.Commit.new("${sha}000000000000000000000000000000000", message, person(who), ago(now, hours), files)
+}
+
+priv fn job(now: data.Date, project: str, id: i64, name: str, stage: str, status: data.PipelineStatus, ran: Option<(f64, f64)>, allow_failure: bool) -> data.CiJob {
+    let j = data.CiJob {
+        id, name: name.clone(), stage: stage.clone(), status, web_url: "$project/-/jobs/$id", allow_failure,
+        retryable: status is .Success | .Failed | .Canceled | .Manual, has_log: !(status is .Manual | .Pending | .Skipped),
+    }
+    if ran is .Some(t) {
+        j.started_at = .Some(now.plus(-(t.0 * 60.0).to_i64() * data.SECOND_MS))
+        if t.1 > 0.0 { j.finished_at = .Some(now.plus(-((t.0 - t.1) * 60.0).to_i64() * data.SECOND_MS)) }
+    }
+    j
+}

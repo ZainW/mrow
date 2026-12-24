@@ -1,0 +1,169 @@
+/// `Style.cursor`: the pointer's shape comes from what it is over, and a drag keeps the shape it
+/// began with. `Cmds.copy_text`: text for the clipboard, asked for in `on`.
+namespace ui.style_cursor_tests
+
+@derive(Copy, Eq, Show)
+priv enum Msg { Noop, Press, Grab, Let, Copy, CopyTold, Copied, Refused, Part(Part) }
+
+@derive(Copy, Eq, Show)
+priv enum Part { Took, Lost }
+
+priv struct Shapes {
+    held: bool = false
+    heard: Vec<Msg> = []
+}
+
+priv fn shapes_draw(s: Shapes, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { w: .Fixed(300.0), h: .Fixed(300.0) }) { mut v =>
+        // A link: a pressed row that asks for the hand.
+        v.row("link", ui.Box { w: .Fixed(300.0), h: .Fixed(40.0), style: v.style(ui.Style { cursor: .Some(.Pointer) }) }) { mut v =>
+            v.on_click(.Press)
+        }
+        // A divider: it holds the pointer once pressed.
+        v.rect("edge", ui.Box { w: .Fixed(300.0), h: .Fixed(40.0), style: v.style(ui.Style { cursor: .Some(.ResizeEW) }) })
+        v.on_input { move e =>
+            match e.kind {
+                .Down { .. } => ui.Reply.Send(Msg.Grab)
+                .Up { .. } => ui.Reply.Send(Msg.Let)
+                _ => ui.Reply.Pass
+            }
+        }
+        // Text, with a button in it that names no shape and one that asks for the arrow back.
+        v.row("words", ui.Box { w: .Fixed(300.0), h: .Fixed(40.0), style: v.style(ui.Style { cursor: .Some(.Text) }) }) { mut v =>
+            v.on_click(.Noop)
+            v.rect("in", ui.Box { w: .Fixed(100.0), h: .Fixed(40.0) })
+            v.on_click(.Press)
+            v.rect("x", ui.Box { w: .Fixed(100.0), h: .Fixed(40.0), style: v.style(ui.Style { cursor: .Some(.Default) }) })
+            v.on_click(.Press)
+        }
+        // A button that names none, under nothing that does.
+        v.rect("plain", ui.Box { w: .Fixed(300.0), h: .Fixed(40.0) })
+        v.on_click(.Press)
+        v.rect("copy", ui.Box { w: .Fixed(300.0), h: .Fixed(40.0) })
+        v.on_click(.Copy)
+        v.rect("told", ui.Box { w: .Fixed(300.0), h: .Fixed(40.0) })
+        v.on_click(.CopyTold)
+    }
+}
+
+priv fn shapes_on(mut s: Shapes, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match m {
+        .Grab => { s.held = true }
+        .Let => { s.held = false }
+        .Copy => c.copy_text("the words")
+        .CopyTold => c.copy_text_then("told words", .Copied, .Refused)
+        _ => {}
+    }
+    s.heard.push(m)
+    move c
+}
+
+priv fn shapes_open() -> (ui.Scene<Msg>, Shapes) {
+    let w = ui.Scene.open<Msg>(64, 300.0, 300.0)
+    w.prefer(.Instant)
+    let s = Shapes {}
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, shapes_draw)
+    (move w, move s)
+}
+
+priv fn click(mut w: ui.Scene<Msg>, mut s: Shapes, y: f32) {
+    w.input_with(mut s, .Move { x: 20.0, y }, shapes_draw, shapes_on)
+    w.input_with(mut s, .Down { x: 20.0, y }, shapes_draw, shapes_on)
+    w.input_with(mut s, .Up { x: 20.0, y }, shapes_draw, shapes_on)
+}
+
+priv fn over(mut w: ui.Scene<Msg>, mut s: Shapes, x: f32, y: f32) -> ui.PointerCursor {
+    w.input_with(mut s, .Move { x, y }, shapes_draw, shapes_on)
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, shapes_draw)
+    w.cursor()
+}
+
+test "Style.cursor: the pointer takes the shape of what it is over, the nearest that names one" {
+    let (w, s) = shapes_open()
+    assert w.cursor() == ui.PointerCursor.Default
+    assert over(mut w, mut s, 20.0, 20.0) == ui.PointerCursor.Pointer
+    assert over(mut w, mut s, 20.0, 60.0) == ui.PointerCursor.ResizeEW
+    // Inside text: the row's own, a child that names none, and a child that asks for the arrow.
+    assert over(mut w, mut s, 250.0, 100.0) == ui.PointerCursor.Text
+    assert over(mut w, mut s, 20.0, 100.0) == ui.PointerCursor.Text
+    assert over(mut w, mut s, 150.0, 100.0) == ui.PointerCursor.Default
+    assert over(mut w, mut s, 20.0, 140.0) == ui.PointerCursor.Default
+    // Off everything.
+    assert over(mut w, mut s, 20.0, 270.0) == ui.PointerCursor.Default
+}
+
+test "Style.cursor: a drag keeps the shape it began with wherever the pointer goes" {
+    let (w, s) = shapes_open()
+    assert over(mut w, mut s, 20.0, 60.0) == ui.PointerCursor.ResizeEW
+    w.input_with(mut s, .Down { x: 20.0, y: 60.0 }, shapes_draw, shapes_on)
+    assert s.held
+    // Over the link and over the text it is still the divider's.
+    assert over(mut w, mut s, 20.0, 20.0) == ui.PointerCursor.ResizeEW
+    assert over(mut w, mut s, 250.0, 100.0) == ui.PointerCursor.ResizeEW
+    w.input_with(mut s, .Up { x: 250.0, y: 100.0 }, shapes_draw, shapes_on)
+    assert !s.held
+    assert over(mut w, mut s, 250.0, 100.0) == ui.PointerCursor.Text
+    // A press on a button with no shape of its own is the arrow while held, over text too.
+    assert over(mut w, mut s, 20.0, 140.0) == ui.PointerCursor.Default
+    w.input_with(mut s, .Down { x: 20.0, y: 140.0 }, shapes_draw, shapes_on)
+    assert over(mut w, mut s, 250.0, 100.0) == ui.PointerCursor.Default
+    w.input_with(mut s, .Up { x: 250.0, y: 100.0 }, shapes_draw, shapes_on)
+    assert over(mut w, mut s, 250.0, 100.0) == ui.PointerCursor.Text
+}
+
+test "Cmds.copy_text: what `on` asks to copy is the scene's clipboard text, the last asked for" {
+    let (w, s) = shapes_open()
+    assert w.copied() == ""
+    click(mut w, mut s, 180.0)
+    assert w.copied() == "the words"
+    click(mut w, mut s, 220.0)
+    assert w.copied() == "told words"
+    // An empty text asks for nothing.
+    let c = ui.Cmds.new<Msg>()
+    assert c.is_empty()
+    c.copy_text("x")
+    assert !c.is_empty()
+}
+
+test "Cmds.copy_text_then: a host that will not take the text sends `failed`" {
+    let done = false
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(300.0, 300.0, "copy-text", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        if sh.is_open() {
+            let w = ui.Scene.open<Msg>(64, 300.0, 300.0)
+            w.prefer(.Instant)
+            let s = Shapes {}
+            let _ = w.step_host_with(s, mut sh, shapes_draw)
+            click(mut w, mut s, 220.0)
+            // The loop hands the text over before its next frame; a window with no screen has no
+            // clipboard to take it.
+            let _ = w.step_host_with(s, mut sh, shapes_draw)
+            w.input_with(mut s, .Tick { now_ns: w.now_ns }, shapes_draw, shapes_on)
+            assert s.heard.len() == 2 && s.heard[0] == Msg.CopyTold && s.heard[1] == Msg.Refused
+            // Told once.
+            let _ = w.step_host_with(s, mut sh, shapes_draw)
+            w.input_with(mut s, .Tick { now_ns: w.now_ns }, shapes_draw, shapes_on)
+            assert s.heard.len() == 2
+            sh.close()
+        }
+        done = true
+    }
+    assert done
+}
+
+priv fn part_wrap(move p: Part) -> Msg { .Part(p) }
+
+test "Cmds.scope: a child's copy goes up with its messages wrapped" {
+    let c = ui.Cmds.new<Msg>()
+    let _: () = c.scope(part_wrap) { mut child =>
+        child.send(Part.Lost)
+        child.copy_text_then("from a part", Part.Took, Part.Lost)
+    }
+    let .Some(clip) = c.take_clip() else { assert false; return }
+    assert clip.text == "from a part"
+    assert clip.copied == Option.Some(Msg.Part(Part.Took)) && clip.failed == Option.Some(Msg.Part(Part.Lost))
+    // Its real effect came up alone.
+    let .Some(first) = c.pop() else { assert false; return }
+    assert first is .Send { msg: Msg.Part(Part.Lost) }
+    assert c.pop() is .None
+}

@@ -1,0 +1,64 @@
+namespace data.gitlab
+
+priv fn line_position(file: data.FileDiff, line: data.DiffLine, from: Option<data.CommentRange>, refs: data.DiffRefs) -> std.json.Value {
+    let position = std.json.object()
+    position.push("base_sha", .Str(refs.base_sha.clone()))
+    position.push("head_sha", .Str(refs.head_sha.clone()))
+    if from is .Some(range) {
+        let ends = std.json.object()
+        ends.push("end", range_end(file, line))
+        ends.push("start", range_end(file, range.first))
+        position.push("line_range", ends.finish())
+    }
+    if line.new_number is .Some(n) && line.kind != .Removed { position.push("new_line", std.json.Value.from_i64(n)) }
+    position.push("new_path", .Str(file.new_path.clone()))
+    if line.old_number is .Some(n) && line.kind != .Added { position.push("old_line", std.json.Value.from_i64(n)) }
+    position.push("old_path", .Str(file.old_path.clone()))
+    position.push("position_type", .Str("text"))
+    position.push("start_sha", .Str(refs.start_sha.clone()))
+    position.finish()
+}
+
+priv fn range_end(file: data.FileDiff, line: data.DiffLine) -> std.json.Value {
+    let end = std.json.object()
+    if line_numbers(file, line) is .Some(at) {
+        end.push("line_code", .Str("${data.sha1.hex(file.path())}_${at.0}_${at.1}"))
+    }
+    if line.new_number is .Some(n) && line.kind != .Removed { end.push("new_line", std.json.Value.from_i64(n)) }
+    if line.old_number is .Some(n) && line.kind != .Added { end.push("old_line", std.json.Value.from_i64(n)) }
+    if line.kind == .Added { end.push("type", .Str("new")) }
+    if line.kind == .Removed { end.push("type", .Str("old")) }
+    end.finish()
+}
+
+/// An added line has no old number of its own, nor a removed one a new. GitLab counts on from
+/// the hunk's header, so those numbers come from walking the diff as it does.
+priv fn line_numbers(file: data.FileDiff, line: data.DiffLine) -> Option<(i64, i64)> {
+    if line.old_number is .Some(old) && line.new_number is .Some(new) { return .Some((old, new)) }
+    let old: i64 = 0
+    let new: i64 = 0
+    for l in file.lines {
+        if l.kind == .Hunk {
+            let parts: Vec<str> = l.text.split(" ").filter { word => !word.is_empty() }
+            if parts.len() < 3 { return .None }
+            old = start_number(parts[1])?
+            new = start_number(parts[2])?
+        } else if l.kind != .Note {
+            old = l.old_number ?? old
+            new = l.new_number ?? new
+            if l.kind == line.kind && l.old_number == line.old_number && l.new_number == line.new_number { return .Some((old, new)) }
+            if l.kind != .Added { old = old.wrapping_add(1) }
+            if l.kind != .Removed { new = new.wrapping_add(1) }
+        }
+    }
+    .None
+}
+
+priv fn start_number(part: str) -> Option<i64> {
+    if part.len() < 2 || !part.is_char_boundary(1) { return .None }
+    let number: view str = part[1..std.bytes.find_byte(part, 1, part.len(), ',')]
+    let digits: view str = if number.starts_with("+") { number[1..] } else { number[..] }
+    if number.starts_with("+") && digits.starts_with("-") { return .None }
+    let start: Option<i64> = try std.num.parse_i64(digits)
+    start
+}

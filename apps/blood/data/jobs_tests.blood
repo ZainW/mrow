@@ -1,0 +1,163 @@
+namespace data
+
+priv struct Ran {
+    landed: Landed,
+    asked: Vec<data.cli.Asked>,
+}
+
+priv fn run(move job: Job) -> Ran needs { std.sys.Process } {
+    let tape = data.cli.Tape.new([])
+    defer std.sync.Shared.release_mutex(move tape)
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.tasks.Tasks.Deterministic, Crawl.Only(1), Cli.Tape(tape) } {
+        let landed = run_job(job)
+        Ran { landed, asked: data.cli.heard(tape) }
+    }
+}
+
+priv fn why<T>(result: Result<T, Failed>) -> str { if result is .Err(e) { e.message.clone() } else { "" } }
+
+test "a forge is never asked to approve no commit" {
+    for forge in FORGES {
+        let item = data.samples.request("214")
+        item.forge = forge
+        let out = provide { std.sys.SystemProcess } { run(.Act { item, action: .SubmitReview { verdict: .Approve, body: "Fine.", sha: .None }, message: "Approved", refresh: true, reload: .None, ticket: .Some(4) }) }
+        assert out.asked.is_empty()
+        match out.landed {
+            .Done { result, learned, message, refresh, ticket, .. } => {
+                assert why(result) == data.review.NOT_LOADED
+                assert learned is .Sent(_)
+                assert message == "Approved" && refresh && ticket == .Some(4)
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "every account's queue is asked for and each says why it has none" {
+    let out = provide { std.sys.SystemProcess } { run(.Queue { fetch: 7, forges: [.Gitlab, .Github], done_days: 14 }) }
+    match out.landed {
+        .Queue { fetch, results } => {
+            assert fetch == 7
+            assert results.len() == 2
+            assert results[0].forge == .Gitlab && results[1].forge == .Github
+            for r in results { assert r.result is .Err(_) }
+        },
+        _ => assert false,
+    }
+}
+
+test "github holds no comment on the whole pull request" {
+    let item = data.samples.request("42")
+    item.forge = .Github
+    let out = provide { std.sys.SystemProcess } { run(.Act { item, action: .DraftComment { body: "Hm." }, message: "", refresh: false, reload: .None, ticket: .None }) }
+    match out.landed {
+        .Done { result, .. } => assert why(result) == "GitHub can’t hold a comment on the whole pull request in a review. Write it in the review’s summary.",
+        _ => assert false,
+    }
+}
+
+test "comparing without a clone says where to choose one" {
+    let range = data.analysis.Range { id: "a", from: "1", to: "2" }
+    let out = provide { std.sys.SystemProcess } { run(.Compare { range: range.clone(), project: "acme/api", saved: .None }) }
+    match out.landed {
+        .Compared { range: at, result } => {
+            assert at == range
+            assert why(result) == "No local clone found. Choose the project folder in Ask and retry."
+        },
+        _ => assert false,
+    }
+}
+
+test "what's written is written in the order it was asked" {
+    assert (Job.SavePrefs(Prefs {})).lane() == .Disk
+    assert (Job.SaveText { path: "/drafts.json", text: "{}" }).lane() == .Disk
+    assert (Job.Queue { fetch: 1, forges: [], done_days: 14 }).lane() == .Any
+    let tape = data.cli.Tape.new([])
+    defer std.sync.Shared.release_mutex(move tape)
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.SystemProcess, std.sys.Clock.Test, std.tasks.Tasks.Deterministic, Crawl.Only(1), Cli.Tape(tape) } {
+        match run_job(.SaveText { path: "/kept/drafts.json", text: "{}" }) {
+            .Saved { what, result } => {
+                assert what == .Text("/kept/drafts.json")
+                assert result is .Ok(_)
+            },
+            _ => assert false,
+        }
+        assert std.sys.Fs.read_text("/kept/drafts.json")? == "{}"
+    }
+}
+
+test "jobs cross to workers and what came of them crosses back" {
+    let errands = std.sync.Channel.new<Errand>(8)
+    defer { let _ = std.sync.Channel.into_vec(move errands) }
+    let landed = std.sync.Channel.new<Landed>(8)
+    defer { let _ = std.sync.Channel.into_vec(move landed) }
+    let memory = std.sync.Shared.new_mutex(data.cli.Memory.new())
+    defer std.sync.Shared.release_mutex(move memory)
+    let wanted = std.sync.Shared.new_atomic<u64>(1)
+    defer std.sync.Shared.release_atomic(move wanted)
+    let around = data.cli.Around { env: [], dirs: [], shell: "/bin/sh", zone: time.TimeZone.utc(), read_only: false }
+    let seen = data.Names.new()
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks, Crawl.Shared(wanted) } {
+        for i in 0..6 {
+            let _ = errands.send(Errand { job: .Threads { item: data.samples.request("$i"), request: i }, tools: Tools {} })
+        }
+        errands.close()
+        scope {
+            let one = fork { work(errands, landed, around, memory) }
+            let two = fork { work(errands, landed, around, memory) }
+            let _ = one.join()
+            let _ = two.join()
+        }
+        landed.close()
+        loop {
+            match try { landed.recv()? } catch { std.sync.ChannelClosed {} => break } {
+                .Threads { id, request, result } => {
+                    assert id == "id-$request"
+                    assert result is .Err(_)
+                    assert seen.add(id)
+                },
+                _ => assert false,
+            }
+        }
+    }
+    assert seen.len() == 6
+}
+
+test "a forge refusing the head reads as new changes" {
+    assert data.review.head_moved_or(.Gitlab, "glab: 409 Conflict: SHA does not match HEAD of source branch") == data.review.HEAD_MOVED
+    assert data.review.head_moved_or(.Github, "gh: Unprocessable Entity: commit_id is not part of the pull request (HTTP 422)") == data.review.HEAD_MOVED
+    assert data.review.head_moved_or(.Github, data.github.PENDING_ELSEWHERE) == data.review.pending_elsewhere(.Github)
+    assert data.review.head_moved_or(.Gitlab, "glab: 500") == "glab: 500"
+}
+
+test "an approval whose comments then fail says so and keeps them pending" {
+    let stop = Stopped { at: .Comments, sent: Sent { verdict: true }, error: "glab: 502 Bad Gateway" }
+    assert data.review.stopped_message(.Gitlab, .Approve, stop, true) == "Approved, but your comments couldn’t be posted: glab: 502 Bad Gateway. They’re still pending, and your summary is still in the box."
+    assert data.review.stopped_message(.Gitlab, .Approve, stop, false) == "Approved, but your comments couldn’t be posted: glab: 502 Bad Gateway. They’re still pending."
+    assert data.review.stopped_message(.Gitlab, .Comment, Stopped.whole("glab: offline"), true) == "glab: offline"
+}
+
+test "github can hold replies only when it has the review threads id" {
+    let thread = Discussion { id: "rc-5", individual_note: false, notes: [] }
+    assert Forge.Github.draft_reply_limit(thread) == .Some("GitHub didn’t say which thread this is. Refresh to add a reply to your review.")
+    thread.node_id = .Some("PRRT_1")
+    assert Forge.Github.draft_reply_limit(thread) is .None
+    let talk = Discussion { id: "ic-5", individual_note: true, notes: [] }
+    assert Forge.Github.draft_reply_limit(talk) == .Some("GitHub can’t hold replies to conversation comments in a review.")
+    assert Forge.Gitlab.draft_reply_limit(talk) is .None
+}
+
+test "a file's path is escaped for the forge it's asked of" {
+    let gitlab: Vec<str> = ["projects/group%2Fproject/repository/files/src%2Fa%20b.png/raw?ref=feat%2Fx&lfs=true"]
+    assert Forge.Gitlab.file_args("group/project", "src/a b.png", "feat/x") == gitlab
+    let github: Vec<str> = ["-H", "Accept: application/vnd.github.raw", "repos/acme/web/contents/src/a%20b.png?ref=feat%2Fx"]
+    assert Forge.Github.file_args("acme/web", "src/a b.png", "feat/x") == github
+}
+
+test "a review's summary on github keeps its verdict apart from my words" {
+    let note = Note { id: 1, body: "**Approved**\n\nFine.", author: Person.new("me", "Me"), created_at: data.samples.now(), system: false }
+    let review = Discussion { id: "rv-1", individual_note: true, notes: [note.clone()] }
+    assert Forge.Github.written(review, note) == Written { verdict: "**Approved**\n\n", text: "Fine." }
+    assert Forge.Gitlab.written(review, note).text == note.body
+    assert !Forge.Github.deletes_note(review) && Forge.Gitlab.deletes_note(review)
+}

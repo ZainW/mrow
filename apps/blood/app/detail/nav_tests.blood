@@ -1,0 +1,123 @@
+namespace mrow.detail
+
+test "files step one at a time and stop at the ends" {
+    assert step_file(.None, 1, 3) == .Some(0)
+    assert step_file(.Some(0), 1, 3) == .Some(1)
+    assert step_file(.Some(2), 1, 3) == .Some(2)
+    assert step_file(.Some(1), -1, 3) == .Some(0)
+    assert step_file(.Some(0), -1, 3) == .None
+    assert step_file(.None, -1, 3) == .None
+    assert step_file(.None, 1, 0) == .None
+    assert step_file(.Some(7), -1, 3) == .Some(1)
+}
+
+test "threads step in the tabs order and stop at the ends" {
+    let order: Vec<((u64, u64), u64)> = [((0, 8), 1), ((0, 8), 3), ((1, 2), 0)]
+    assert thread_after(order, .Some(((0, 8), 1)), (0, 0), true) == .Some(3)
+    assert thread_after(order, .Some(((0, 8), 3)), (0, 0), true) == .Some(0)
+    assert thread_after(order, .Some(((1, 2), 0)), (0, 0), true) == .None
+    assert thread_after(order, .Some(((0, 8), 3)), (0, 0), false) == .Some(1)
+    assert thread_after(order, .Some(((0, 8), 1)), (0, 0), false) == .None
+    assert thread_after([], .None, (0, 0), true) == .None
+    let screen: Vec<((u64, u64), u64)> = [((0, 8), 1), ((1, 2), 0), ((2, 5), 2)]
+    assert thread_after(screen, .None, (0, 0), true) == .Some(1)
+    assert thread_after(screen, .None, (1, 2), true) == .Some(0)
+    assert thread_after(screen, .None, (1, 9), true) == .Some(2)
+    assert thread_after(screen, .None, (1, 9), false) == .Some(0)
+    assert thread_after(screen, .None, (0, 0), false) == .None
+}
+
+test "open threads step on from a thread just resolved" {
+    let open: Vec<((u64, u64), u64)> = [((0, 3), 0), ((2, 1), 2)]
+    assert thread_after(open, .Some(((1, 4), 1)), (0, 0), true) == .Some(2)
+    assert thread_after(open, .Some(((1, 4), 1)), (0, 0), false) == .Some(0)
+}
+
+test "v goes on to the next file not viewed then from the first" {
+    assert next_unviewed([true, true, false, false], 1) == .Some(2)
+    assert next_unviewed([true, false, true, true], 2) == .Some(1)
+    assert next_unviewed([false, true, true], 1) == .Some(0)
+    assert next_unviewed([true, true, true], 1) == .None
+    assert next_unviewed([true], 0) == .None
+}
+
+test "the conversation places its rows by thread and what is under the last goes back to it" {
+    let talk: Vec<Row> = [.Thread(0), .Thread(1), .Composer]
+    assert talk_place(talk, 1) == (1, 0)
+    assert talk_place(talk, 2) == (std.u64.MAX, 0)
+}
+
+test "jumps open the tab their place is on" {
+    assert Jump.File(.Some(2)).tab() == .Changes
+    assert Jump.Line("t1").tab() == .Changes
+    assert Jump.Thread("t1").tab() == .Conversation
+    assert Jump.Composer.tab() == .Conversation
+}
+
+test "the bar tightens as the card narrows" {
+    assert room(900.0) == .Wide
+    assert room(600.0) == .Narrow
+    assert room(384.0) == .Tight
+}
+
+priv fn queue() -> mrow.fixtures.Queue { mrow.fixtures.load(data.Date.from_seconds(1772539200)) }
+
+test "every thread is in the conversation and those on a line under it once" {
+    let q = queue()
+    let id = ""
+    for key in q.diffs.keys() { if q.diffs.get_view(key) is .Some(files) && files[0].new_path == "src/export/job.rs" { id = key.clone() } }
+    let .Some(files) = q.diffs.get_view(id) else { assert false; return }
+    let .Some(threads) = q.threads.get_view(id) else { assert false; return }
+    let rows = conversation_rows(.In(0), threads.len())
+    let listed: Vec<u64> = []
+    for r in rows { if r is .Thread(t) { listed.push(t) } }
+    assert listed.len() == threads.len()
+    for i in 0..listed.len() { assert listed[i] == i }
+    assert rows[rows.len() - 1] == .Composer
+    assert conversation_rows(.In(0), 0)[0] == .Empty(.Comments) && Nothing.Comments.words() == "No comments yet."
+    let placed = Placed.new(threads.view_of(), .None, files.view_of())
+    assert placed.at.count({ a => a.is_some() }) == 3
+    assert placed.by_file[0].len() == 2
+    let lines: Vec<u64> = []
+    for l in 0..files[0].lines.len() { if !placed.on(0, l).is_empty() { lines.push(l) } }
+    assert lines.len() == 2
+    assert placed.at[placed.on(0, lines[0])[0]] == .Some((0, lines[0]))
+    assert Placed.new(threads.view_of(), .Some("abc"), files.view_of()).at == placed.at
+}
+
+test "pending comments neither resolve nor reopen a thread" {
+    let q = queue()
+    let states: Map<str, (Option<bool>, bool)> = Map.new<str, (Option<bool>, bool)>()
+    for key in q.threads.keys() { let .Some(threads) = q.threads.get_view(key) else { continue }; for t in threads.view_of() { states.insert(t.id.clone(), (resolved(t), is_open(t))) } }
+    assert states.lookup("t1") is .Some(a) && a.0 == .Some(false)
+    assert states.lookup("t4") is .Some(b) && b.0 == .Some(true)
+    assert states.lookup("draft-22") is .Some(c) && c.0 == .None && !c.1
+}
+
+test "review shows where approve does and on my own with comments held or a summary written" {
+    let open = queue().accounts[0].open[0].clone()
+    assert reviews(open, false, 0, false)
+    assert !reviews(open, true, 0, false)
+    assert reviews(open, true, 2, false)
+    assert reviews(open, true, 0, true)
+    open.state = "merged"
+    assert !reviews(open, false, 2, true)
+}
+
+test "approve shows on others open requests" {
+    let q = queue()
+    let account = q.accounts[0]
+    let .Some(i) = account.open.find_index({ m => m.is_open() }) else { assert false; return }
+    let .Some(j) = account.done.find_index({ m => !m.is_open() }) else { assert false; return }
+    assert approves(account.open[i], false)
+    assert !approves(account.open[i], true)
+    assert !approves(account.done[j], false)
+}
+
+test "a pick stays until its row has shown and gone" {
+    let picked = Picked { what: "t1" }
+    assert picked.stays(false)
+    assert picked.stays(true)
+    assert picked.stays(true)
+    assert !picked.stays(false)
+}

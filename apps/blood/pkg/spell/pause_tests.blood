@@ -1,0 +1,67 @@
+namespace spell
+
+test "pause typing schedules one wake and settles at deadline" {
+    let w = Watch {}
+    assert w.observe("field","hello",(5,5),1.0).is_none()
+    assert w.tick(1.0) == Tick { wake: .None, redraw: false }
+    assert w.observe("field","hellx",(5,5),2.0) == .Some(5)
+    assert w.observe("field","hellx",(5,5),2.1) == .Some(5)
+    assert w.tick(2.1) == Tick { wake: .Some(3.0), redraw: false }
+    assert w.tick(2.5) == Tick { wake: .None, redraw: false }
+    assert w.observe("field","hellx",(5,5),2.5) == .Some(5)
+    assert w.observe("field","hellxx",(6,6),2.6) == .Some(6)
+    assert w.tick(2.6) == Tick { wake: .Some(3.6), redraw: false }
+    assert w.tick(3.0) == Tick { wake: .None, redraw: false }
+    assert w.observe("field","hellxx",(6,6),3.0) == .Some(6)
+    assert w.tick(3.6) == Tick { wake: .None, redraw: true }
+    assert w.observe("field","hellxx",(6,6),4.0).is_none()
+    assert w.tick(4.0) == Tick { wake: .None, redraw: false }
+}
+
+test "pause selection and field switch stay settled" {
+    let w = Watch {}
+    assert w.observe("a","teh",(3,3),1.0).is_none()
+    assert w.observe("a","tehh",(4,4),1.5) == .Some(4)
+    assert w.observe("b","other",(5,5),1.6).is_none()
+    assert w.tick(1.6) == Tick { wake: .None, redraw: false }
+    assert w.observe("b","other!",(1,6),2.0).is_none()
+}
+
+test "pause caret moved clears pending wake and stale attempt is ignored" {
+    let w = Watch {}
+    assert w.observe("field","teh",(3,3),1.0).is_none()
+    assert w.observe("field","tehh",(4,4),2.0) == .Some(4)
+    assert w.deadline == .Some(3.0) && w.pending
+    assert w.observe("field","tehh",(1,1),2.1).is_none()
+    assert !w.pending && w.deadline.is_none()
+    assert w.tick(2.1) == Tick { wake: .None, redraw: false } && w.tick(3.5) == Tick { wake: .None, redraw: false }
+    assert w.observe("field","tehhh",(5,5),4.0) == .Some(5)
+    assert w.tick(5.5) == Tick { wake: .None, redraw: true } && w.deadline.is_none()
+    assert w.observe("field","teh",(3,3),6.0) == .Some(3)
+    assert w.tick(6.0) == Tick { wake: .Some(7.0), redraw: false }
+    assert w.observe("field","teh",(2,2),6.1).is_none()
+    assert w.observe("field","tehh",(4,4),6.5) == .Some(4)
+    assert w.tick(6.5) == Tick { wake: .Some(7.5), redraw: false }
+    assert w.tick(7.0) == Tick { wake: .None, redraw: false } && w.waiting_for("field",(4,4)) == .Some(4)
+    assert w.tick(7.4) == Tick { wake: .None, redraw: false } && w.tick(7.5) == Tick { wake: .None, redraw: true }
+}
+
+test "pause guards non finite timestamps without dropping pending wake" {
+    let w = Watch {}
+    assert w.observe("f","teh",(3,3),1.0).is_none()
+    assert w.observe("f","tehh",(4,4),2.0) == .Some(4)
+    for bad in [std.f64.NAN,std.f64.INFINITY,std.f64.NEG_INFINITY] {
+        assert w.tick(bad) == Tick { wake: .None, redraw: false } && w.pending && w.deadline == .Some(3.0)
+        assert w.observe("f","tehh",(4,4),2.1) == .Some(4)
+    }
+    assert w.tick(2.5) == Tick { wake: .Some(3.0), redraw: false } && !w.pending
+    assert w.observe("f","tehhh",(5,5),std.f64.NAN).is_none()
+    assert w.deadline.is_none()
+    assert w.observe("f","tehhhh",(6,6),3.0) == .Some(6)
+    w.arrival()
+    assert w.tick(std.f64.NAN) == Tick { wake: .None, redraw: true }
+    assert w.tick(std.f64.NAN) == Tick { wake: .None, redraw: false }
+    w.arrival()
+    assert w.tick(std.f64.INFINITY) == Tick { wake: .None, redraw: true }
+    assert w.tick(3.0) == Tick { wake: .Some(4.0), redraw: false }
+}

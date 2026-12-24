@@ -1,0 +1,155 @@
+namespace mrow.code
+
+priv struct Lru<T: Discard> {
+    priv map: Map<str, T> = Map.new<str, T>()
+    priv order: Vec<str> = []
+}
+
+pub struct State {
+    priv styled: Lru<Vec<data.styler.LineStyle>> = Lru<Vec<data.styler.LineStyle>> {}
+    priv texts: Map<str, Vec<data.styler.LineStyle>> = Map.new<str, Vec<data.styler.LineStyle>>()
+    priv light: Option<Theme> = .None
+    priv dark: Option<Theme> = .None
+    priv wanted: Vec<Restyle> = []
+    priv styling: Set<str> = Set.new<str>()
+}
+
+pub struct Restyle { pub key: str, pub file: data.FileDiff }
+
+pub fn Restyle.run(r: Restyle) -> Vec<data.styler.LineStyle> { style_file(r.file) }
+
+pub fn State.new() -> State { State {} }
+
+priv const TEXT_LIMIT: u64 = 40
+priv const LIMIT: u64 = 400
+
+priv fn Lru.keep<T>(mut c: Lru<T>, key: str, move value: T) {
+    c.map.insert(key.clone(), move value)
+    c.order.push(key.clone())
+    let over = c.order.len().saturating_sub(LIMIT)
+    if over == 0 { return }
+    for i in 0..over { let _ = c.map.remove(c.order[i]) }
+    c.order = c.order[over..].to_vec()
+}
+
+priv fn stale(order: [str], keep: Set<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for key in order { if !keep.contains(key) { out.push(key.clone()) } }
+    out
+}
+
+priv fn without(order: [str], gone: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    for key in order {
+        if i < gone.len() && gone[i] == key { i += 1 } else { out.push(key.clone()) }
+    }
+    out
+}
+
+pub fn file_key(file: data.FileDiff) -> str { "${file.old_path}→${file.new_path}|${file.digest}" }
+
+pub fn forget_all_but(mut s: State, keep: Set<str>, heads: [str]) -> u64 {
+    let styled = stale(s.styled.order, keep)
+    for key in styled { let _ = s.styled.map.remove(key) }
+    s.styled.order = without(s.styled.order, styled)
+    let gone: Vec<str> = []
+    for key in s.texts.keys_view() {
+        let stays = false
+        for sha in heads { if key.len() > sha.len() && key.starts_with(sha) && key.byte(sha.len()) == '|' { stays = true } }
+        if !stays { gone.push(key.clone()) }
+    }
+    for key in gone { let _ = s.texts.remove(key) }
+    styled.len() + gone.len()
+}
+
+pub fn is_kept(s: State, file: data.FileDiff) -> bool { s.styled.map.contains(file_key(file)) }
+
+pub fn kept(s: State) -> (u64, u64) { (s.styled.map.len(), s.texts.len()) }
+
+pub fn styles(mut s: State, file: data.FileDiff) {
+    let key = file_key(file)
+    if !s.styled.map.contains(key) { s.styled.keep(key, style_file(file)) }
+}
+
+pub const AT_ONCE: u64 = 200
+
+pub fn ready(mut s: State, file: data.FileDiff, mut spare: u64) {
+    let key = file_key(file)
+    if s.styled.map.contains(key) || s.styling.contains(key) { return }
+    let n = file.lines.len()
+    if n <= spare {
+        spare -= n
+        s.styled.keep(key, style_file(file))
+        return
+    }
+    s.styling.insert(key.clone())
+    s.wanted.push(Restyle { key: move key, file: file.clone() })
+}
+
+pub fn take_wanted(mut s: State) -> Vec<Restyle> { std.mem.take(mut s.wanted) }
+
+pub fn keep_styles(mut s: State, key: str, move styled: Vec<data.styler.LineStyle>) {
+    let _ = s.styling.remove(key)
+    if !s.styled.map.contains(key) { s.styled.keep(key, move styled) }
+}
+
+pub fn style_file(file: data.FileDiff) -> Vec<data.styler.LineStyle> { data.styler.style_file(file) }
+
+pub fn forget_styles(mut s: State) {
+    s.styled = Lru<Vec<data.styler.LineStyle>> {}
+}
+
+pub fn theme(mut s: State, p: kit.Pal) -> Theme {
+    let t = theme_of(s, p)
+    if p.dark { s.dark = .Some(t) } else { s.light = .Some(t) }
+    t
+}
+
+pub fn theme_of(s: State, p: kit.Pal) -> Theme {
+    if (if p.dark { s.dark } else { s.light }) is .Some(t) && t.p == p { return t }
+    Theme.of(p)
+}
+
+pub fn text_styles(mut s: State, key: str, path: str, lines: [str]) {
+    if s.texts.contains(key) { return }
+    let as_diff: Vec<data.DiffLine> = []
+    for l in lines { as_diff.push(data.DiffLine { kind: .Added, text: l.clone() }) }
+    if s.texts.len() >= TEXT_LIMIT { s.texts = Map.new<str, Vec<data.styler.LineStyle>>() }
+    s.texts.insert(key.clone(), data.styler.styles(as_diff, data.styler.lang_for_path(path) ?? ""))
+}
+
+pub fn pack_lines(s: State, file: data.FileDiff, mut runs: kit.DiffRuns, key: u64, from: u64) -> bool {
+    let .Some(styled) = s.styled.map.get_view(file_key(file)) else { return false }
+    pack(styled.view_of(), mut runs, key, from)
+    true
+}
+
+pub fn pack_text(s: State, text: str, mut runs: kit.DiffRuns, key: u64, from: u64) -> bool {
+    let .Some(styled) = s.texts.get_view(text) else { return false }
+    pack(styled.view_of(), mut runs, key, from)
+    true
+}
+
+priv fn pack(styled: [data.styler.LineStyle], mut runs: kit.DiffRuns, key: u64, from: u64) {
+    let p = runs.begin(key)
+    for l in from..std.num.min(from + kit.DIFF_CHUNK, styled.len()) {
+        for k in styled[l].tokens { p.run(k.start, k.end, syntax_tag(k.kind)) }
+        p.end_line()
+    }
+    runs.keep(move p)
+}
+
+pub fn runs_of_line(s: State, file: data.FileDiff, l: u64) -> Vec<kit.DiffRun> {
+    if s.styled.map.get_view(file_key(file)) is .Some(styled) && l < styled.len() { return runs_in(styled[l].tokens) }
+    []
+}
+
+pub fn runs_of_text(s: State, key: str, i: u64) -> Vec<kit.DiffRun> {
+    if s.texts.get_view(key) is .Some(styled) && i < styled.len() { return runs_in(styled[i].tokens) }
+    []
+}
+
+priv fn runs_in(tokens: [data.styler.Token]) -> Vec<kit.DiffRun> {
+    [kit.DiffRun { from: k.start.to_u32(), to: k.end.to_u32(), tag: syntax_tag(k.kind) } for k in tokens]
+}

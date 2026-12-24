@@ -1,0 +1,180 @@
+/// Reads a source with tree-sitter and says what it declares and calls. The parser is
+/// `pkg/tree_sitter`, and the grammars' tables (`rust.blood` and the three like it) are the ones the
+/// Rust app links, which `tools/tables.sh` reads out of their C.
+namespace grammars
+
+@derive(Copy, Eq, Show)
+pub enum Language {
+    Rust
+    TypeScript
+    Tsx
+    JavaScript
+}
+
+/// Bytes `from` up to `to` of the source.
+@derive(Copy, Eq, Show)
+pub struct Span {
+    pub from: u64
+    pub to: u64
+}
+
+pub fn Span.len(s: Span) -> u64 { s.to - s.from }
+
+@derive(Copy, Eq, Show)
+pub enum What {
+    /// A function, method or generator with a body. `whole` is the declaration, `body` its body.
+    Function { whole: Span, body: Span }
+    /// A call of a plain name, a field or a property.
+    Call
+}
+
+/// A declaration or a call, in the order the tree is walked: a node before what's inside it, and
+/// the last of its children first.
+@derive(Eq, Show)
+pub struct Item {
+    pub what: What
+    pub name: Span
+    /// The line it starts on, the first being 1.
+    pub line: u64
+    /// Whether any of the tree was still to be walked after this.
+    pub more: bool
+}
+
+@derive(Eq, Show)
+pub struct Outline {
+    /// The source has a syntax error somewhere. What's inside the broken part isn't listed.
+    pub broken: bool
+    pub items: Vec<Item>
+}
+
+/// What a node is to an outline.
+@derive(Copy, Eq)
+priv enum Kind {
+    Function
+    Call
+    /// What a call can be known by.
+    Name
+    Other
+}
+
+priv const FUNCTIONS: [str; 4] = ["function_item", "function_declaration", "method_definition", "generator_function_declaration"]
+priv const NAMES: [str; 3] = ["identifier", "field_identifier", "property_identifier"]
+
+/// A grammar ready to parse with, and the numbers it has for what this looks for.
+priv struct Grammar {
+    language: Language
+    tables: tree_sitter.Language
+    /// What the nodes of each symbol are.
+    kinds: Vec<Kind>
+    name: u16
+    body: u16
+    function: u16
+    /// The fields a call's name can be in, the first of them first: `x.name()` in Rust, `x.name()`
+    /// in JavaScript, and `path.name()`.
+    called: [u16; 3]
+}
+
+/// Getting a grammar ready takes longer than most sources do to read, so a reader keeps the ones
+/// it has used. Read many sources with one.
+pub struct Reader {
+    priv grammars: Vec<Grammar>
+    /// Each grammar's parser.
+    priv parsers: Vec<tree_sitter.Parser>
+}
+
+pub fn Reader.new() -> Reader { Reader { grammars: [], parsers: [] } }
+
+priv fn load(language: Language) -> Option<Grammar> {
+    let small: [u8] = match language {
+        .Rust => rust.TABLES
+        .TypeScript => typescript.TABLES
+        .Tsx => tsx.TABLES
+        .JavaScript => javascript.TABLES
+    }
+    let len = match language {
+        .Rust => rust.LEN
+        .TypeScript => typescript.LEN
+        .Tsx => tsx.LEN
+        .JavaScript => javascript.LEN
+    }
+    let .Some(data) = (try std.compress.deflate.inflate(small, std.compress.deflate.Options { size_hint: len })).ok() else { return .None }
+    let .Some(tables) = (try tree_sitter.load_language(data)).ok() else { return .None }
+    let kinds: Vec<Kind> = []
+    for symbol in 0..tree_sitter.symbol_count(tables) {
+        let kind: Kind = .Other
+        for name in FUNCTIONS { if tree_sitter.symbol_is(tables, symbol, name) { kind = .Function } }
+        for name in NAMES { if tree_sitter.symbol_is(tables, symbol, name) { kind = .Name } }
+        if tree_sitter.symbol_is(tables, symbol, "call_expression") { kind = .Call }
+        kinds.push(kind)
+    }
+    let name = tree_sitter.language_field(tables, "name")
+    let body = tree_sitter.language_field(tables, "body")
+    let function = tree_sitter.language_field(tables, "function")
+    let called = [tree_sitter.language_field(tables, "field"), tree_sitter.language_field(tables, "property"), name]
+    .Some(Grammar { language, tables, kinds, name, body, function, called })
+}
+
+/// What `text` declares and calls. None if the grammar can't be used, or the text is longer than
+/// tree-sitter counts to.
+pub fn outline(language: Language, text: str) -> Option<Outline> {
+    let reader = Reader.new()
+    reader.outline(language, text)
+}
+
+/// `outline`, with the grammars this has ready.
+pub fn Reader.outline(mut r: Reader, language: Language, text: str) -> Option<Outline> {
+    if text.len() > std.u32.MAX.to_u64() { return .None }
+    let at: u64 = 0
+    while at < r.grammars.len() && r.grammars[at].language != language { at += 1 }
+    if at == r.grammars.len() {
+        let .Some(grammar) = load(language) else { return .None }
+        let parser = tree_sitter.parser_new()
+        if !tree_sitter.parser_set_scanner(mut parser, grammar.tables) { return .None }
+        r.grammars.push(grammar)
+        r.parsers.push(parser)
+    }
+    let tree = tree_sitter.parse_fresh(mut r.parsers[at], r.grammars[at].tables, text)
+    let .Some(root) = tree_sitter.tree_place(tree) else { return .None }
+    .Some(walk(r.grammars[at], tree, root))
+}
+
+priv fn walk(g: Grammar, tree: tree_sitter.Tree, root: tree_sitter.Place) -> Outline {
+    let out = Outline { broken: root.has_error(tree), items: [] }
+    let stack: Vec<tree_sitter.Place> = [root]
+    while (try stack.pop()).ok() is .Some(node) {
+        tree_sitter.named_children(tree, g.tables, node, mut stack)
+        if node.has_error(tree) { continue }
+        if g.item(tree, node, !stack.is_empty()) is .Some(found) { out.items.push(found) }
+    }
+    out
+}
+
+priv fn Grammar.kind(g: Grammar, tree: tree_sitter.Tree, node: tree_sitter.Place) -> Kind { g.kinds.get(node.symbol(tree).to_u64()) ?? .Other }
+
+priv fn Grammar.field(g: Grammar, tree: tree_sitter.Tree, node: tree_sitter.Place, field: u16) -> Option<tree_sitter.Place> { tree_sitter.child_by_field(tree, g.tables, node, field) }
+
+priv fn span(tree: tree_sitter.Tree, node: tree_sitter.Place) -> Span { Span { from: node.from.to_u64(), to: node.to(tree).to_u64() } }
+
+priv fn Grammar.item(g: Grammar, tree: tree_sitter.Tree, node: tree_sitter.Place, more: bool) -> Option<Item> {
+    let line = node.row.to_u64() + 1
+    match g.kind(tree, node) {
+        .Function => {
+            let .Some(name) = g.field(tree, node, g.name) else { return .None }
+            let .Some(body) = g.field(tree, node, g.body) else { return .None }
+            .Some(Item { what: .Function { whole: span(tree, node), body: span(tree, body) }, name: span(tree, name), line, more })
+        }
+        .Call => {
+            let .Some(called) = g.field(tree, node, g.function) else { return .None }
+            let target = called
+            for field in g.called {
+                if g.field(tree, called, field) is .Some(found) {
+                    target = found
+                    break
+                }
+            }
+            if g.kind(tree, target) != .Name { return .None }
+            .Some(Item { what: .Call, name: span(tree, target), line, more })
+        }
+        .Name | .Other => .None
+    }
+}

@@ -1,0 +1,275 @@
+namespace tables
+
+priv const MAX_CODEPOINT: u32 = 1_114_111
+
+@derive(Copy)
+priv enum Ask {
+    Eof
+    Equal(u32)
+    Below(u32)
+    Above(u32)
+    In { set: u32, len: u32 }
+    Not
+    And
+    Or
+}
+
+/// `if (tests) ADVANCE(to)`, or `SKIP(to)` with `tree_sitter`'s flag for it.
+@derive(Copy)
+priv struct Rule {
+    from: u32
+    to: u32
+    action: u16
+}
+
+@derive(Copy)
+priv struct Range {
+    lo: u32
+    hi: u32
+    action: u16
+}
+
+@derive(Copy)
+priv struct State {
+    accept: u16
+    eof: u16
+    other: u16
+    ranges: u32
+    ranges_len: u32
+    runs: u32
+    runs_len: u32
+}
+
+pub struct Lexer {
+    priv states: Vec<State>
+    priv runs: Vec<Range>
+    priv ranges: Vec<Range>
+}
+
+priv const NOWHERE: u16 = 65535
+priv const BY_RANGE: u16 = 65534
+priv const SKIPS: u16 = 32768
+
+priv struct Sets {
+    names: Vec<str>
+    ranges: Vec<Vec<Range>>
+}
+
+/// Reads `ts_lex` or `ts_lex_keywords`, a `switch` with a case for each state. Each case is a list
+/// of conditions tried in order, so its answer only changes at a character one of them names. The
+/// conditions are worked out once between each two of those.
+pub fn lexer(mut r: Reader, function: str) -> Lexer fails { Bad } {
+    let out = Lexer { states: [], runs: [], ranges: [] }
+    let size: u64 = 0
+    if !open(mut r, function, mut size)? { return out }
+    let sets = Sets { names: [], ranges: [] }
+    while !took(mut r, "switch")? { let _ = next(mut r)? }
+    while !took(mut r, "{")? { let _ = next(mut r)? }
+    while took(mut r, "case")? {
+        if value(mut r)?.to_u64() != out.states.len() { fail Bad { what: "a lexer state out of order", at: r.at } }
+        expect(mut r, ":")?
+        state(mut r, mut out, mut sets)?
+    }
+    expect(mut r, "default")?
+    out
+}
+
+priv fn state(mut r: Reader, mut out: Lexer, mut sets: Sets) fails { Bad } {
+    let tests: Vec<Ask> = []
+    let rules: Vec<Rule> = []
+    let accept = NOWHERE
+    while !took(mut r, "END_STATE")? {
+        if took(mut r, "ACCEPT_TOKEN")? {
+            if !rules.is_empty() { fail Bad { what: "a token accepted late", at: r.at } }
+            accept = value(mut r)?.to_u16()
+            expect(mut r, ";")?
+            continue
+        }
+        if took(mut r, "ADVANCE_MAP")? {
+            expect(mut r, "(")?
+            while !took(mut r, ")")? {
+                let from = tests.len().to_u32()
+                tests.push(.Equal(value(mut r)?))
+                expect(mut r, ",")?
+                rules.push(Rule { from, to: from + 1, action: value(mut r)?.to_u16() })
+                let _ = took(mut r, ",")?
+            }
+            expect(mut r, ";")?
+            continue
+        }
+        expect(mut r, "if")?
+        let from = tests.len().to_u32()
+        expect(mut r, "(")?
+        any(mut r, mut tests, mut sets)?
+        expect(mut r, ")")?
+        let skips = took(mut r, "SKIP")?
+        if !skips { expect(mut r, "ADVANCE")? }
+        let to = value(mut r)?.to_u16()
+        expect(mut r, ";")?
+        rules.push(Rule { from, to: tests.len().to_u32(), action: if skips { to | SKIPS } else { to } })
+    }
+    expect(mut r, "(")?
+    expect(mut r, ")")?
+    expect(mut r, ";")?
+
+    let found = transitions(tests, rules, sets)
+    let split: u64 = 0
+    while split < found.len() && found[split].hi < 128 { split += 1 }
+    let above = found[split..]
+    let other = if above.len() == 0 { NOWHERE } else if above.len() == 1 && above[0].lo == 128 && above[0].hi == MAX_CODEPOINT { above[0].action } else { BY_RANGE }
+    let (runs, runs_len) = keep(mut out.runs, found[..split])
+    let (ranges, ranges_len) = if other == BY_RANGE { keep(mut out.ranges, above) } else { (0u32, 0u32) }
+    out.states.push(State { accept, eof: action(tests, rules, sets, 0, true), other, ranges, ranges_len, runs, runs_len })
+}
+
+priv fn transitions(tests: Vec<Ask>, rules: Vec<Rule>, sets: Sets) -> Vec<Range> {
+    let edges: Vec<u32> = [0, 128]
+    for asked in tests {
+        match asked {
+            .Equal(c) => { edges.push(c); edges.push(c + 1) }
+            .Below(c) => { edges.push(c) }
+            .Above(c) => { edges.push(c + 1) }
+            .In { set, .. } => {
+                for range in sets.ranges[set.to_u64()] { edges.push(range.lo); edges.push(range.hi + 1) }
+            }
+            _ => {}
+        }
+    }
+    edges.sort()
+    let out: Vec<Range> = []
+    for i in 0..edges.len() {
+        let lo = edges[i]
+        let next = if i + 1 < edges.len() { edges[i + 1] } else { MAX_CODEPOINT + 1 }
+        if lo > MAX_CODEPOINT || next == lo { continue }
+        let to = action(tests, rules, sets, lo, false)
+        if to == NOWHERE { continue }
+        let last = out.len()
+        if last > 0 && out[last - 1].hi + 1 == lo && out[last - 1].action == to && lo != 128 { out[last - 1].hi = next - 1 } else { out.push(Range { lo, hi: next - 1, action: to }) }
+    }
+    out
+}
+
+priv fn keep(mut all: Vec<Range>, some: [Range]) -> (u32, u32) {
+    let at: u64 = 0
+    while at + some.len() <= all.len() {
+        let same: u64 = 0
+        while same < some.len() && all[at + same].lo == some[same].lo && all[at + same].hi == some[same].hi && all[at + same].action == some[same].action { same += 1 }
+        if same == some.len() { return (at.to_u32(), same.to_u32()) }
+        at += 1
+    }
+    let from = all.len().to_u32()
+    for range in some { all.push(range) }
+    (from, some.len().to_u32())
+}
+
+priv fn action(tests: Vec<Ask>, rules: Vec<Rule>, sets: Sets, c: u32, eof: bool) -> u16 {
+    for rule in rules {
+        if holds(tests.view_of()[rule.from.to_u64()..rule.to.to_u64()], sets, c, eof) { return rule.action }
+    }
+    NOWHERE
+}
+
+priv fn holds(tests: [Ask], sets: Sets, c: u32, eof: bool) -> bool {
+    let answers: Vec<bool> = []
+    for asked in tests {
+        let n = answers.len()
+        match asked {
+            .Eof => { answers.push(eof) }
+            .Equal(x) => { answers.push(c == x) }
+            .Below(x) => { answers.push(c < x) }
+            .Above(x) => { answers.push(c > x) }
+            .In { set, len } => { answers.push(contains(sets.ranges[set.to_u64()], len.to_u64(), c)) }
+            .Not => { answers[n - 1] = !answers[n - 1] }
+            .And => { answers[n - 2] = answers[n - 2] && answers[n - 1]; answers.truncate(n - 1) }
+            .Or => { answers[n - 2] = answers[n - 2] || answers[n - 1]; answers.truncate(n - 1) }
+        }
+    }
+    answers[0]
+}
+
+priv fn contains(ranges: Vec<Range>, len: u64, c: u32) -> bool {
+    let from: u64 = 0
+    let to = len
+    while from < to {
+        let mid = from + (to - from) / 2
+        if c < ranges[mid].lo { to = mid } else if c > ranges[mid].hi { from = mid + 1 } else { return true }
+    }
+    false
+}
+
+priv fn any(mut r: Reader, mut tests: Vec<Ask>, mut sets: Sets) fails { Bad } {
+    all(mut r, mut tests, mut sets)?
+    while took(mut r, "||")? {
+        all(mut r, mut tests, mut sets)?
+        tests.push(.Or)
+    }
+}
+
+priv fn all(mut r: Reader, mut tests: Vec<Ask>, mut sets: Sets) fails { Bad } {
+    one(mut r, mut tests, mut sets)?
+    while took(mut r, "&&")? {
+        one(mut r, mut tests, mut sets)?
+        tests.push(.And)
+    }
+}
+
+priv fn one(mut r: Reader, mut tests: Vec<Ask>, mut sets: Sets) fails { Bad } {
+    if took(mut r, "!")? {
+        one(mut r, mut tests, mut sets)?
+        tests.push(.Not)
+        return
+    }
+    if took(mut r, "(")? {
+        any(mut r, mut tests, mut sets)?
+        expect(mut r, ")")?
+        return
+    }
+    if took(mut r, "eof")? {
+        tests.push(.Eof)
+        return
+    }
+    if took(mut r, "set_contains")? {
+        expect(mut r, "(")?
+        let name = next(mut r)?
+        let word: str = r.text[name.from..name.to].clone()
+        let set = find_set(mut r, mut sets, word)?
+        expect(mut r, ",")?
+        let len = value(mut r)?
+        expect(mut r, ",")?
+        expect(mut r, "lookahead")?
+        expect(mut r, ")")?
+        tests.push(.In { set, len })
+        return
+    }
+    // `lookahead < 'a'` and `'a' < lookahead` both turn up.
+    let ours = took(mut r, "lookahead")?
+    let other: u32 = if ours { 0 } else { value(mut r)? }
+    let how = next(mut r)?
+    let c = if ours { value(mut r)? } else { expect(mut r, "lookahead")?; other }
+    let word = r.text[how.from..how.to]
+    let below = word.starts_with("<") == ours
+    if word == "==" { tests.push(.Equal(c)) }
+    else if word == "!=" { tests.push(.Equal(c)); tests.push(.Not) }
+    else if word == "<" || word == ">" { tests.push(if below { .Below(c) } else { .Above(c) }) }
+    else if word == "<=" || word == ">=" { tests.push(if below { .Above(c) } else { .Below(c) }); tests.push(.Not) }
+    else { fail Bad { what: "an unknown comparison", at: how.from } }
+}
+
+priv fn find_set(mut r: Reader, mut sets: Sets, name: str) -> u32 fails { Bad } {
+    for i in 0..sets.names.len() {
+        if sets.names[i] == name { return i.to_u32() }
+    }
+    let back = r.at
+    let size: u64 = 0
+    if !open(mut r, name, mut size)? { fail Bad { what: "no such set", at: back } }
+    let ranges: Vec<Range> = []
+    let place: u64 = 0
+    while element(mut r, mut place)? is .Some(_) {
+        let range = record(mut r, ["start", "end"])?
+        ranges.push(Range { lo: range[0], hi: range[1], action: 0 })
+    }
+    r.at = back
+    sets.names.push(name.clone())
+    sets.ranges.push(move ranges)
+    (sets.names.len() - 1).to_u32()
+}

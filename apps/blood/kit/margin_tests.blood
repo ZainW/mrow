@@ -1,0 +1,82 @@
+namespace kit.tests
+
+fn room_draw(_s: Board, mut v: ui.View<BoardMsg>) {
+    v.col("root", ui.Box { w: .Fixed(300.0), h: .Fixed(300.0) }) { mut v =>
+        v.row("line", ui.Box { w: .Fixed(300.0), h: .Hug, align: .Center }) { mut v =>
+            v.rect("before", ui.Box { w: .Fixed(50.0), h: .Fixed(16.0) })
+            kit.overhang(mut v, "edit", ui.Size { w: 40.0, h: 28.0 }, ui.Insets { left: -8.0, top: -6.0, bottom: -6.0, right: 4.0 }) { mut v =>
+                v.row("button", ui.Box { w: .Fill, h: .Fill }) { mut v => v.on_click(BoardMsg.Press) }
+            }
+            v.rect("after", ui.Box { w: .Fixed(50.0), h: .Fixed(16.0) })
+        }
+        v.row("pulled", ui.Box { w: .Fixed(300.0), h: .Hug }) { mut v =>
+            v.rect("before", ui.Box { w: .Fixed(50.0), h: .Fixed(40.0) })
+            kit.overhang(mut v, "both", ui.Size { w: 40.0, h: 20.0 }, ui.Insets { left: -10.0, right: -4.0, top: -2.0, bottom: -7.0 }) { mut v =>
+                v.rect("box", ui.Box { w: .Fill, h: .Fill })
+            }
+            v.rect("after", ui.Box { w: .Fixed(50.0), h: .Fixed(40.0) })
+        }
+        v.row("roomy", ui.Box { w: .Fixed(300.0), h: .Hug }) { mut v =>
+            kit.margin(mut v, "m", ui.Insets { left: 3.0, top: 5.5, right: 7.0, bottom: -4.0 }) { mut v =>
+                v.rect("box", ui.Box { w: .Fixed(40.0), h: .Fixed(20.0) })
+            }
+            v.rect("after", ui.Box { w: .Fixed(50.0), h: .Fixed(20.0) })
+        }
+    }
+}
+
+fn room_rect(w: ui.Scene<BoardMsg>, id: ui.Id) -> ui.Rect {
+    w.rect_of(id) ?? ui.Rect.zero()
+}
+
+test "a margin below nought leaves the slot smaller than what stands in it, which overhangs that edge" {
+    let w = ui.Scene.open<BoardMsg>(64, 300.0, 300.0)
+    let s = Board {}
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, room_draw)
+    let line = ui.key("root").child("line")
+    assert room_rect(w, line).h == 16.0
+    let slot = room_rect(w, line.child("edit"))
+    assert slot.x == 50.0 && slot.w == 36.0 && slot.h == 16.0
+    let button = room_rect(w, line.child("edit").child("held").child("in").child("button"))
+    assert button.x == 42.0 && button.w == 40.0 && button.y == slot.y - 6.0 && button.h == 28.0
+    assert room_rect(w, line.child("after")).x == 86.0
+    w.input_with(mut s, .Move { x: 44.0, y: button.y + 2.0 }, room_draw, board_on)
+    w.input_with(mut s, .Down { x: 44.0, y: button.y + 2.0 }, room_draw, board_on)
+    w.input_with(mut s, .Up { x: 44.0, y: button.y + 2.0 }, room_draw, board_on)
+    assert s.presses == 1
+
+    let pulled = ui.key("root").child("pulled")
+    let both = room_rect(w, pulled.child("both"))
+    assert both.x == 50.0 && both.w == 26.0 && both.h == 11.0
+    let held = room_rect(w, pulled.child("both").child("held").child("in"))
+    assert held.x == 40.0 && held.w == 40.0 && held.y == both.y - 2.0 && held.h == 20.0
+    assert room_rect(w, pulled.child("after")).x == 76.0
+}
+
+test "a margin of nought or more is room round what hugs" {
+    let w = ui.Scene.open<BoardMsg>(64, 300.0, 300.0)
+    let _ = w.step_with(Board {}, mut ui.FakeShell {}, ui.OutlineText {}, room_draw)
+    let roomy = ui.key("root").child("roomy")
+    let m = room_rect(w, roomy.child("m"))
+    let b = room_rect(w, roomy.child("m").child("box"))
+    assert m.w == 50.0 && m.h == 25.5
+    assert b.x == m.x + 3.0 && b.y == m.y + 5.5 && b.w == 40.0 && b.h == 20.0
+    assert room_rect(w, roomy.child("after")).x == 50.0
+}
+
+test "a width is shared out in proportion, to the half point, with nothing left over" {
+    let thirds: Vec<f32> = [1.0, 1.0, 1.0]
+    let s = kit.shares(100.0, 0.0, thirds)
+    assert s.len() == 3 && s[0] == 33.0 && s[1] == 33.0 && s[2] == 34.0
+    let pair: Vec<f32> = [0.3, 0.7]
+    let p = kit.shares(210.0, 10.0, pair)
+    assert p[0] == 60.0 && p[1] == 140.0
+    let odd: Vec<f32> = [2.0, 0.0, 1.0, -1.0]
+    let o = kit.shares(101.0, 0.0, odd)
+    assert o[0] == 67.0 && o[1] == 0.0 && o[2] == 34.0 && o[3] == 0.0
+    let none: Vec<f32> = []
+    assert kit.shares(100.0, 4.0, none).is_empty()
+    let narrow: Vec<f32> = [1.0, 1.0]
+    let n = kit.shares(6.0, 10.0, narrow)
+    assert n[0] == 0.0 && n[1] == 0.0
+}

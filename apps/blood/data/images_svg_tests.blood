@@ -1,0 +1,250 @@
+namespace data.images
+
+priv const GRID: u64 = 10
+
+priv const SLACK: u64 = 4
+
+priv fn fixture_dir(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let root: str = "."
+    for _ in 0..12 {
+        for at in ["$root/data/fixtures/$name", "$root/apps/blood/data/fixtures/$name"] {
+            if std.sys.Fs.exists(at)? { return at.clone() }
+        }
+        root.push("/..")
+    }
+    fail std.sys.IoError { kind: .NotFound, path: "data/fixtures/$name" }
+}
+
+priv fn cut(i: u64, n: u64) -> u64 { i * n / GRID }
+
+priv fn figures(p: Picture) -> Vec<u64> {
+    let (w, h): (u64, u64) = (p.w.to_u64(), p.h.to_u64())
+    let out: Vec<u64> = []
+    for row in 0..GRID {
+        for col in 0..GRID {
+            let sums: [u64; 4] = [0, 0, 0, 0]
+            for y in cut(row, h)..cut(row + 1, h) {
+                for x in cut(col, w)..cut(col + 1, w) {
+                    let at = (y * w + x) * 4
+                    let a = p.pixels[at + 3].to_u64()
+                    for k in 0..3 { sums[k] += (p.pixels[at + k].to_u64() * a + 127) / 255 }
+                    sums[3] += a
+                }
+            }
+            let n = (cut(row + 1, h) - cut(row, h)) * (cut(col + 1, w) - cut(col, w))
+            for k in 0..4 { out.push(if n == 0 { 0 } else { sums[k] * 16 / n }) }
+        }
+    }
+    out
+}
+
+priv struct Drawn { size: str, off: u64, figures: Vec<u64> }
+
+priv fn told_drawings() -> Map<str, Drawn> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let out: Map<str, Drawn> = Map.new()
+    let text = std.sys.Fs.read_text("${fixture_dir("svg")?}/rust.txt")?
+    for line in text.trim().split("\n") {
+        let parts = line.split(" ")
+        let list: Vec<u64> = []
+        let digits = std.bytes.of_str(parts[3])
+        let i: u64 = 0
+        while i + 3 <= digits.len() {
+            let v: u64 = 0
+            for k in 0..3 { let d = digits[i + k].to_u64(); v = v * 16 + (if d >= 97 { d - 87 } else { d - 48 }) }
+            list.push(v)
+            i += 3
+        }
+        out.insert(parts[0].clone(), Drawn { size: parts[1].clone(), off: std.num.parse_u64(parts[2])?, figures: move list })
+    }
+    out
+}
+
+priv fn too_far(ours: Picture, told: Drawn) -> Option<u64> {
+    if "${ours.w}x${ours.h}" != told.size { return .None }
+    let list = figures(ours)
+    if list.len() != told.figures.len() { return .None }
+    let most: u64 = 0
+    for i in 0..list.len() { most = std.num.max(most, if list[i] > told.figures[i] { list[i] - told.figures[i] } else { told.figures[i] - list[i] }) }
+    .Some(if most > told.off + SLACK { most - told.off - SLACK } else { 0 })
+}
+
+priv fn drawing_names() -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(fixture_dir("svg")?)? { if e.name.ends_with(".svg") { out.push(e.name[..e.name.len() - 4].clone()) } }
+    out.sort()
+    out
+}
+
+priv fn raw(p: Picture) -> Vec<u8> {
+    let file: Vec<u8> = []
+    push_u32_le(mut file, p.w.to_u64())
+    push_u32_le(mut file, p.h.to_u64())
+    file.push_bytes(p.pixels)
+    file
+}
+
+test "SVGs look as they do in the Rust app" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let asked = std.sys.Env.var("MROW_PICTURES")
+        let dir = fixture_dir("svg")?
+        let told = told_drawings()?
+        let seen: u64 = 0
+        let wrong: Vec<str> = []
+        for name in drawing_names()? {
+            let bytes = std.sys.Fs.read("$dir/$name.svg")?
+            for scale in [1u64, 2] {
+                let said: Option<Drawn> = try told.get("$name@$scale")
+                let .Some(ours) = decode(bytes, scale.to_f64()) else { wrong.push("$name isn't drawn"); continue }
+                if asked is .Some(out) { std.sys.Fs.write("$out/$name@$scale.rgba", raw(ours))? }
+                let .Some(theirs) = said else { wrong.push("$name@$scale isn't in rust.txt"); continue }
+                match too_far(ours, theirs) {
+                    .None => wrong.push("$name@$scale is ${ours.w}x${ours.h}")
+                    .Some(far) => if far > 0 { wrong.push("$name@$scale: $far too far") }
+                }
+                seen += 1
+            }
+        }
+        assert wrong == []
+        assert seen == 126 && told.len() == 126
+    }
+}
+
+priv const WITHOUT: [(str, str, str, str); 86] = [
+    ("stylesheets", "css-classes", "<style", "<x-style"),
+    ("stylesheets by id", "css-classes", "#d{", "#x{"),
+    ("stylesheets by descent", "css-classes", "g .c", "x .c"),
+    ("stylesheets by attribute", "css-cascade", "[data-k^=", "[data-x^="),
+    ("stylesheets by sibling", "css-cascade", "circle+rect", "circle+x"),
+    ("stylesheets in CDATA", "css-cdata", ".st1{", ".x{"),
+    ("important declarations", "css-cdata", "path.st1:last-child", "path.st1:x"),
+    ("hsl colours", "chart-pie", "hsl(", "hsx("),
+    ("color()", "colours", "color(srgb", "colour(srgb"),
+    ("display-p3", "colours", "color(display-p3", "colour(display-p3"),
+    ("currentColor", "colours", "<g color=\"hsl(150 70% 35%)\"", "<g"),
+    ("colours with alpha", "colours", "#0f08", "#0f0"),
+    ("a symbol's viewBox", "use-symbol", "viewBox=\"0 0 24", "x=\"0 0 24"),
+    ("a symbol's fit", "use-symbol-par", "slice", "meet"),
+    ("a symbol stretched", "use-symbol-par", "preserveAspectRatio=\"none\"", ""),
+    ("dashes", "dash", "stroke-dasharray", "x-dash"),
+    ("where dashes start", "dash", "stroke-dashoffset", "x-dash"),
+    ("dashes round curves", "dash-curves", "7,3", "70,3"),
+    ("round caps", "strokes", "stroke-linecap=\"round\"", ""),
+    ("square caps", "strokes", "stroke-linecap=\"square\"", ""),
+    ("round joins", "strokes", "stroke-linejoin=\"round\"", ""),
+    ("bevelled joins", "strokes", "stroke-linejoin=\"bevel\"", ""),
+    ("the miter limit", "strokes", "stroke-miterlimit=\"2\"", "stroke-miterlimit=\"12\""),
+    ("arcs", "strokes", "a12 8 20 1 0 24 0", "h24"),
+    ("a share for a width", "strokes", "stroke-width=\"10%\"", ""),
+    ("rounded corners", "shapes", "rx=\"4\"", ""),
+    ("ellipses", "shapes", "<ellipse", "<x"),
+    ("polylines", "shapes", "<polyline", "<x"),
+    ("even-odd holes", "clip-nested", "clip-rule=\"evenodd\"", ""),
+    ("clip paths", "clip-circle", "clip-path", "x-clip"),
+    ("clip paths in clip paths", "clip-nested", "id=\"b\" clip-path=\"url(#a)\"", "id=\"b\""),
+    ("clip paths by the box", "clip-bbox", "clipPathUnits", "x-units"),
+    ("clip paths of uses", "clip-use", "<use href=\"#p\" x=\"5\"", "<use href=\"#x\" x=\"5\""),
+    ("a clip path's transform", "clip-use", "transform=\"rotate(10 50 40)\"", ""),
+    ("clipped groups", "clip-stroke-group", "clip-path=\"url(#c)\"", ""),
+    ("gradients that inherit", "linear", "href=\"#g\"", ""),
+    ("gradients that reflect", "linear", "spreadMethod=\"reflect\"", ""),
+    ("radial gradients", "radial", "radialGradient", "linearGradient"),
+    ("a radial gradient's focus", "radial-focus", " fx=", " x-fx="),
+    ("a focal circle", "radial-focus", " fr=\".05\"", " fr=\".3\""),
+    ("radial gradients that repeat", "radial-focus", "spreadMethod=\"repeat\"", ""),
+    ("a gradient's transform", "radial-focus", "gradientTransform", "x-t"),
+    ("radial gradients that reflect", "radial-reflect", "spreadMethod=\"reflect\"", ""),
+    ("end markers", "marker-arrow", "marker-end", "x-end"),
+    ("start markers", "marker-arrow", "marker-start", "x-start"),
+    ("markers turned about", "marker-arrow", "auto-start-reverse", "auto"),
+    ("mid markers", "marker-mid", "marker-mid", "x-mid"),
+    ("markers by their own units", "marker-mid", "markerUnits", "x-units"),
+    ("pictures", "image-png", "<image", "<x-image"),
+    ("SVGs as pictures", "image-svg", "image/svg", "image/x"),
+    ("masks", "mask-luminance", " mask=", " x-mask="),
+    ("masks by alpha", "mask-alpha", "mask-type", "x-type"),
+    ("masks by the box", "mask-gradient", "maskContentUnits", "x-units"),
+    ("patterns", "pattern-dots", "<pattern", "<x-pattern"),
+    ("a pattern's transform", "pattern-transform", "patternTransform", "x-pt"),
+    ("a pattern's viewBox", "pattern-bbox", " viewBox=\"0 0 10 10\"", ""),
+    ("patterns by the box", "pattern-bbox", "patternContentUnits", "x-units"),
+    ("blurs", "blur", "filter=", "x-f="),
+    ("blurs from CSS", "blur-css", "blur(", "x("),
+    ("blurs one way more than the other", "filter-merge", "2 0.5", "2"),
+    ("drop shadows", "drop-shadow", "feDropShadow", "feX"),
+    ("offsets", "shadow-figma", "feOffset", "feX"),
+    ("hues turned", "filter-matrix", "hueRotate", "matrix"),
+    ("saturation", "filter-matrix", "values=\".2\"", "values=\"1\""),
+    ("luminance to alpha", "filter-matrix", "luminanceToAlpha", "matrix"),
+    ("filters in linear light", "filter-matrix", "<filter id=\"s\"", "<filter id=\"s\" color-interpolation-filters=\"sRGB\""),
+    ("colour matrices", "grayscale-photo", "feColorMatrix", "feX"),
+    ("merges", "filter-merge", "feMerge", "feX"),
+    ("composites", "filter-merge", "operator=\"in\"", "operator=\"over\""),
+    ("floods", "filter-merge", "flood-opacity=\".7\"", ""),
+    ("elements as filter images", "filter-image", "feImage href=\"#t\"", "feImage href=\"#x\""),
+    ("pictures as filter images", "filter-image", "data:image/png;base64,iVB", "data:image/png;base64,xVB"),
+    ("SVGs as filter images", "filter-image", "data:image/svg+xml", "data:image/x"),
+    ("blend modes", "blend-modes", "color-burn", "normal"),
+    ("blended groups", "blend-group", "multiply", "normal"),
+    ("what a nested SVG cuts off", "nested-svg", "height=\"30\" viewBox=\"0 0 10 10\"", "height=\"30\" overflow=\"visible\" viewBox=\"0 0 10 10\""),
+    ("a nested SVG that cuts nothing", "nested-svg", "overflow=\"visible\"", ""),
+    ("the order of paint", "paint-order", "paint-order", "x-p"),
+    ("strokes that don't scale", "paint-order", "vector-effect", "x-v"),
+    ("switches", "switch-visibility", "switch>", "g>"),
+    ("what's hidden", "switch-visibility", "visibility=\"hidden\"", ""),
+    ("what's not displayed", "switch-visibility", "display=\"none\"", ""),
+    ("a paint's fallback", "switch-visibility", "url(#none) #fa0", "url(#none)"),
+    ("group opacity", "opacity-groups", "<g opacity=\".5\">", "<g>"),
+    ("shares for opacities", "opacity-groups", "50%", "x%"),
+    ("viewBoxes that fill", "viewbox-slice", "slice", "meet"),
+]
+
+test "a drawing without any one feature isn't taken for the Rust app's" {
+    provide { std.sys.SystemFs } {
+        let dir = fixture_dir("svg")?
+        let told = told_drawings()?
+        let missed: Vec<str> = []
+        for (feature, name, from, to) in WITHOUT {
+            let whole = std.sys.Fs.read_text("$dir/$name.svg")?
+            assert whole.contains(from)
+            let bytes = std.bytes.of_str(whole.replace(from, to))
+            let same = true
+            for scale in [1u64, 2] {
+                let said: Option<Drawn> = try told.get("$name@$scale")
+                let .Some(theirs) = said else { continue }
+                if decode(bytes, scale.to_f64()) is .Some(ours) && too_far(ours, theirs) == .Some(0) { continue }
+                same = false
+            }
+            if same { missed.push(feature.clone()) }
+        }
+        assert missed == []
+    }
+}
+
+test "no damage to an SVG stops the renderer" (seed: u64) {
+    provide { std.sys.SystemFs } {
+        let dir = fixture_dir("svg")?
+        let whole: Vec<Vec<u8>> = []
+        for e in std.sys.Fs.list(dir)? {
+            if e.name.ends_with(".svg") { whole.push(std.sys.Fs.read("$dir/${e.name}")?) }
+        }
+        verify.property(seed: seed, trials: 25) { mut t =>
+            let damaged = whole[t.pick(whole.len())].clone()
+            for _ in 0..1 + t.pick(8) {
+                let at = t.pick(damaged.len())
+                let n = std.num.min(1 + t.pick(40), damaged.len() - at)
+                match t.pick(4) {
+                    0 => damaged[at] = t.draw<u8>()
+                    1 => for i in at..at + n { if damaged[i] >= '0' && damaged[i] <= '9' { damaged[i] = '0' + t.pick(10).to_u8() } }
+                    2 => {
+                        let from = t.pick(damaged.len() - n + 1)
+                        for i in 0..n { damaged[at + i] = damaged[from + i] }
+                    }
+                    _ => if t.pick(6) == 0 { damaged.truncate(at + 1) }
+                }
+            }
+            let drawn: Option<svg.Surface> = try svg.render(damaged, 0, 0)
+            let good = if drawn is .Some(s) { s.pixels.len() == s.width * s.height * 4 } else { true }
+            good && (if decode(damaged, 1.0) is .Some(p) { p.pixels.len() == p.w.to_u64() * p.h.to_u64() * 4 } else { true })
+        }
+    }
+}

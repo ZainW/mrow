@@ -1,0 +1,318 @@
+/// An element's presentation properties: the attributes, stylesheet rules and `style` attribute
+/// it's written with, resolved to one value each, and what each value means.
+namespace svg
+
+/// `style` attributes are read this far.
+priv const MAX_INLINE_STYLE_BYTES: u64 = 4_096
+priv const MAX_INLINE_DECLARATIONS: u64 = 128
+
+priv const P_FILL: u64 = 0
+priv const P_COLOR: u64 = 1
+priv const P_STROKE: u64 = 2
+priv const P_OPACITY: u64 = 3
+priv const P_DISPLAY: u64 = 4
+priv const P_FILL_RULE: u64 = 5
+priv const P_VISIBILITY: u64 = 6
+priv const P_FILL_OPACITY: u64 = 7
+priv const P_STROKE_WIDTH: u64 = 8
+priv const P_STROKE_OPACITY: u64 = 9
+priv const P_STROKE_LINECAP: u64 = 10
+priv const P_STROKE_LINEJOIN: u64 = 11
+priv const P_STROKE_MITERLIMIT: u64 = 12
+priv const P_FONT_SIZE: u64 = 13
+priv const P_STOP_COLOR: u64 = 14
+priv const P_STOP_OPACITY: u64 = 15
+priv const P_OVERFLOW: u64 = 16
+priv const P_DASHARRAY: u64 = 17
+priv const P_DASHOFFSET: u64 = 18
+priv const P_CLIP_PATH: u64 = 19
+priv const P_CLIP_RULE: u64 = 20
+priv const P_MARKER: u64 = 21
+priv const P_MARKER_START: u64 = 22
+priv const P_MARKER_MID: u64 = 23
+priv const P_MARKER_END: u64 = 24
+priv const P_SHAPE_RENDERING: u64 = 25
+priv const P_PAINT_ORDER: u64 = 26
+priv const P_VECTOR_EFFECT: u64 = 27
+priv const P_MASK: u64 = 28
+priv const P_MASK_TYPE: u64 = 29
+priv const P_FILTER: u64 = 30
+priv const P_BLEND: u64 = 31
+priv const P_FLOOD_COLOR: u64 = 32
+priv const P_FLOOD_OPACITY: u64 = 33
+priv const P_FILTER_COLORS: u64 = 34
+priv const NO_PROP: u64 = 255
+
+/// The value each property was last given. `set` has a bit for each one in `vals`.
+pub struct Props {
+    priv set: u64
+    priv vals: [Span; 35]
+}
+
+priv fn props_new() -> Props { Props { set: 0, vals: [span_empty(); 35] } }
+
+priv fn prop_get(p: Props, id: u64) -> Option<Span> {
+    if (p.set >> id) & 1 == 1 { .Some(p.vals[id]) } else { .None }
+}
+
+priv fn prop_set(mut p: Props, id: u64, val: Span) {
+    p.set |= 1u64 << id
+    p.vals[id] = val
+}
+
+priv fn prop_id(data: [u8], name: Span) -> u64 {
+    match name.end - name.start {
+        4 => {
+            if span_eq_ascii_lower(data, name, "fill") { P_FILL }
+            else if span_eq_ascii_lower(data, name, "mask") { P_MASK }
+            else { NO_PROP }
+        }
+        5 => if span_eq_ascii_lower(data, name, "color") { P_COLOR } else { NO_PROP }
+        6 => {
+            if span_eq_ascii_lower(data, name, "stroke") { P_STROKE }
+            else if span_eq_ascii_lower(data, name, "marker") { P_MARKER }
+            else if span_eq_ascii_lower(data, name, "filter") { P_FILTER }
+            else { NO_PROP }
+        }
+        7 => {
+            if span_eq_ascii_lower(data, name, "opacity") { P_OPACITY }
+            else if span_eq_ascii_lower(data, name, "display") { P_DISPLAY }
+            else { NO_PROP }
+        }
+        8 => if span_eq_ascii_lower(data, name, "overflow") { P_OVERFLOW } else { NO_PROP }
+        9 => {
+            if span_eq_ascii_lower(data, name, "fill-rule") { P_FILL_RULE }
+            else if span_eq_ascii_lower(data, name, "font-size") { P_FONT_SIZE }
+            else if span_eq_ascii_lower(data, name, "clip-path") { P_CLIP_PATH }
+            else if span_eq_ascii_lower(data, name, "clip-rule") { P_CLIP_RULE }
+            else if span_eq_ascii_lower(data, name, "mask-type") { P_MASK_TYPE }
+            else { NO_PROP }
+        }
+        10 => {
+            if span_eq_ascii_lower(data, name, "visibility") { P_VISIBILITY }
+            else if span_eq_ascii_lower(data, name, "stop-color") { P_STOP_COLOR }
+            else if span_eq_ascii_lower(data, name, "marker-mid") { P_MARKER_MID }
+            else if span_eq_ascii_lower(data, name, "marker-end") { P_MARKER_END }
+            else { NO_PROP }
+        }
+        11 => {
+            if span_eq_ascii_lower(data, name, "paint-order") { P_PAINT_ORDER }
+            else if span_eq_ascii_lower(data, name, "flood-color") { P_FLOOD_COLOR }
+            else { NO_PROP }
+        }
+        12 => {
+            if span_eq_ascii_lower(data, name, "fill-opacity") { P_FILL_OPACITY }
+            else if span_eq_ascii_lower(data, name, "stroke-width") { P_STROKE_WIDTH }
+            else if span_eq_ascii_lower(data, name, "stop-opacity") { P_STOP_OPACITY }
+            else if span_eq_ascii_lower(data, name, "marker-start") { P_MARKER_START }
+            else { NO_PROP }
+        }
+        13 => {
+            if span_eq_ascii_lower(data, name, "vector-effect") { P_VECTOR_EFFECT }
+            else if span_eq_ascii_lower(data, name, "flood-opacity") { P_FLOOD_OPACITY }
+            else { NO_PROP }
+        }
+        14 => {
+            if span_eq_ascii_lower(data, name, "stroke-opacity") { P_STROKE_OPACITY }
+            else if span_eq_ascii_lower(data, name, "stroke-linecap") { P_STROKE_LINECAP }
+            else if span_eq_ascii_lower(data, name, "mix-blend-mode") { P_BLEND }
+            else { NO_PROP }
+        }
+        15 => {
+            if span_eq_ascii_lower(data, name, "stroke-linejoin") { P_STROKE_LINEJOIN }
+            else if span_eq_ascii_lower(data, name, "shape-rendering") { P_SHAPE_RENDERING }
+            else { NO_PROP }
+        }
+        16 => if span_eq_ascii_lower(data, name, "stroke-dasharray") { P_DASHARRAY } else { NO_PROP }
+        17 => {
+            if span_eq_ascii_lower(data, name, "stroke-miterlimit") { P_STROKE_MITERLIMIT }
+            else if span_eq_ascii_lower(data, name, "stroke-dashoffset") { P_DASHOFFSET }
+            else { NO_PROP }
+        }
+        27 => if span_eq_ascii_lower(data, name, "color-interpolation-filters") { P_FILTER_COLORS } else { NO_PROP }
+        _ => NO_PROP
+    }
+}
+
+priv fn is_display_visible(data: [u8], v: Span) -> bool {
+    match v.end - v.start {
+        4u64 => span_eq_ascii_lower(data, v, "flex") || span_eq_ascii_lower(data, v, "grid")
+        5u64 => span_eq_ascii_lower(data, v, "block") || span_eq_ascii_lower(data, v, "table")
+        6u64 => span_eq_ascii_lower(data, v, "inline") || span_eq_ascii_lower(data, v, "run-in") || span_eq_ascii_lower(data, v, "marker")
+        7u64 => span_eq_ascii_lower(data, v, "compact")
+        8u64 => span_eq_ascii_lower(data, v, "contents")
+        9u64 => span_eq_ascii_lower(data, v, "list-item") || span_eq_ascii_lower(data, v, "table-row")
+        10u64 => span_eq_ascii_lower(data, v, "table-cell")
+        11u64 => span_eq_ascii_lower(data, v, "inline-flex") || span_eq_ascii_lower(data, v, "inline-grid")
+        12u64 => span_eq_ascii_lower(data, v, "inline-block") || span_eq_ascii_lower(data, v, "inline-table") || span_eq_ascii_lower(data, v, "table-column")
+        13u64 => span_eq_ascii_lower(data, v, "table-caption")
+        15u64 => span_eq_ascii_lower(data, v, "table-row-group")
+        18u64 => span_eq_ascii_lower(data, v, "table-header-group") || span_eq_ascii_lower(data, v, "table-footer-group") || span_eq_ascii_lower(data, v, "table-column-group")
+        _ => false
+    }
+}
+
+/// Whether a declaration can be read. One that can't is dropped, so what it would have
+/// overridden stands, as in a browser.
+priv fn decl_holds(data: [u8], id: u64, v: Span) -> bool {
+    if span_eq_ascii_lower(data, v, "inherit") || is_initial(data, v) { return true }
+    match id {
+        P_FILL | P_STROKE => parse_paint(data, v) is .Some(_)
+        P_COLOR => span_eq_ascii_lower(data, v, "currentcolor") || parse_color(data, v) is .Some(_)
+        P_OPACITY => parse_opacity(data, v, -1.0) >= 0.0
+        P_DISPLAY => span_eq_ascii_lower(data, v, "none") || is_display_visible(data, v)
+        _ => true
+    }
+}
+
+priv fn put_decls(data: [u8], decls: [Decl], important: bool, mut p: Props) {
+    for d in decls {
+        if d.important == important {
+            let id = prop_id(data, d.name)
+            if id != NO_PROP && decl_holds(data, id, d.val) { prop_set(mut p, id, d.val) }
+        }
+    }
+}
+
+/// Resolves the element opened at event `at`, lowest first: its attributes, the rules it matches
+/// by weight, its `style`, then whatever of those is `!important`.
+priv fn resolve_props(data: [u8], sheet: Sheet, at: u64, attrs: [XmlAttr], mut inline: Vec<Decl>, mut p: Props) {
+    p.set = 0
+    let style = span_empty()
+    for a in attrs {
+        let id = prop_id(data, a.name)
+        if id != NO_PROP { prop_set(mut p, id, a.val) }
+        else if span_eq(data, a.name, "style") { style = a.val }
+    }
+    inline.clear()
+    if !style.is_empty() {
+        let end = std.num.min(style.end, style.start + MAX_INLINE_STYLE_BYTES)
+        parse_declarations(data, Span { start: style.start, end }, MAX_INLINE_DECLARATIONS, mut inline)
+    }
+    let from: u64 = 0
+    let to: u64 = 0
+    if at < sheet.nodes.len() {
+        from = sheet.nodes[at].match_start
+        to = from + sheet.nodes[at].match_len
+    }
+    for important in [false, true] {
+        for m in from..to {
+            let rule = sheet.rules[sheet.matches[m]]
+            put_decls(data, sheet.decls.view_of()[rule.decl_start..rule.decl_start + rule.decl_len], important, mut p)
+        }
+        put_decls(data, inline, important, mut p)
+    }
+}
+
+/// A property's value, when it has one to apply: `inherit` keeps what's there already.
+priv fn prop_value(data: [u8], p: Props, id: u64) -> Option<Span> {
+    let v = trim_span(data, prop_get(p, id)?)
+    if v.is_empty() || span_eq_ascii_lower(data, v, "inherit") { .None } else { .Some(v) }
+}
+
+priv fn is_word(data: [u8], v: Span, lower: str) -> bool { span_eq_ascii_lower(data, v, lower) }
+
+priv fn is_initial(data: [u8], v: Span) -> bool { span_eq_ascii_lower(data, v, "initial") }
+
+/// An opacity, `0.5` or `50%`, or `fallback`.
+priv fn parse_opacity(data: [u8], raw: Span, fallback: f64) -> f64 {
+    let s = trim_span(data, raw)
+    let .Some(pair) = parse_f64_at(data, s.start, s.end) else { return fallback }
+    let rest = trim_span(data, Span { start: pair.1, end: s.end })
+    if rest.is_empty() { return clamp_f64(pair.0, 0.0, 1.0) }
+    if rest.len() == 1 && data[rest.start] == '%' { clamp_f64(pair.0 * 0.01, 0.0, 1.0) } else { fallback }
+}
+
+/// Whether a `paint-order` has the stroke before the fill.
+priv fn strokes_first(data: [u8], v: Span) -> bool {
+    let i = v.start
+    while i < v.end {
+        let from = i
+        while i < v.end && !is_xml_ws(data[i]) { i += 1 }
+        let word = Span { start: from, end: i }
+        if is_word(data, word, "stroke") { return true }
+        if is_word(data, word, "fill") { return false }
+        i = skip_ws(data, i, v.end)
+    }
+    false
+}
+
+/// Applies resolved properties to `st`, whose inherited ones are the parent's.
+priv fn apply_props(data: [u8], p: Props, mut st: RenderState) {
+    st.group_opacity = 1.0
+    st.overflow = false
+    st.clip = span_empty()
+    st.mask = span_empty()
+    st.filter = span_empty()
+    st.blend = .Normal
+    st.fixed_stroke = false
+    if p.set == 0 { return }
+    if prop_value(data, p, P_FONT_SIZE) is .Some(v) {
+        let size = if is_initial(data, v) { 12.0 } else { parse_length_em(data, v, st.font_size, st.font_size, st.font_size) }
+        if size > 0.0 { st.font_size = size }
+    }
+    if prop_value(data, p, P_COLOR) is .Some(v) {
+        if is_initial(data, v) { st.color = rgba_black() }
+        else if parse_color(data, v) is .Some(c) { st.color = c }
+    }
+    if prop_value(data, p, P_FILL) is .Some(v) {
+        if is_initial(data, v) { st.fill = .Color(rgba_black()) }
+        else if parse_paint(data, v) is .Some(paint) { st.fill = paint; st.fill_alt = paint_fallback(data, v) }
+    }
+    if prop_value(data, p, P_STROKE) is .Some(v) {
+        if is_initial(data, v) { st.stroke = .None }
+        else if parse_paint(data, v) is .Some(paint) { st.stroke = paint; st.stroke_alt = paint_fallback(data, v) }
+    }
+    if prop_value(data, p, P_OPACITY) is .Some(v) { st.group_opacity = parse_opacity(data, v, 1.0) }
+    if prop_value(data, p, P_FILL_OPACITY) is .Some(v) {
+        st.fill_opacity = if is_initial(data, v) { 1.0 } else { parse_opacity(data, v, st.fill_opacity) }
+    }
+    if prop_value(data, p, P_STROKE_OPACITY) is .Some(v) {
+        st.stroke_opacity = if is_initial(data, v) { 1.0 } else { parse_opacity(data, v, st.stroke_opacity) }
+    }
+    if (prop_value(data, p, P_DISPLAY) is .Some(v)) && is_word(data, v, "none") { st.display_none = true }
+    if prop_value(data, p, P_OVERFLOW) is .Some(v) { st.overflow = is_word(data, v, "visible") }
+    if prop_value(data, p, P_VISIBILITY) is .Some(v) {
+        if is_word(data, v, "hidden") || is_word(data, v, "collapse") { st.visible = false }
+        else if is_word(data, v, "visible") || is_initial(data, v) { st.visible = true }
+    }
+    if prop_value(data, p, P_FILL_RULE) is .Some(v) {
+        if is_word(data, v, "evenodd") { st.fill_rule = .EvenOdd }
+        else if is_word(data, v, "nonzero") || is_initial(data, v) { st.fill_rule = .NonZero }
+    }
+    if prop_value(data, p, P_CLIP_PATH) is .Some(v) { st.clip = url_id(data, v) }
+    if prop_value(data, p, P_MASK) is .Some(v) { st.mask = url_id(data, v) }
+    if prop_value(data, p, P_FILTER) is .Some(v) { st.filter = v }
+    if prop_value(data, p, P_BLEND) is .Some(v) { st.blend = parse_blend(data, v) }
+    if prop_value(data, p, P_CLIP_RULE) is .Some(v) { st.clip_rule = if is_word(data, v, "evenodd") { .EvenOdd } else { .NonZero } }
+    for id in P_MARKER..P_MARKER_END + 1 {
+        let .Some(v) = prop_value(data, p, id) else { continue }
+        let at = url_id(data, v)
+        if id == P_MARKER { st.markers = [at; 3] } else { st.markers[id - P_MARKER_START] = at }
+    }
+    if prop_value(data, p, P_SHAPE_RENDERING) is .Some(v) { st.crisp = is_word(data, v, "crispedges") || is_word(data, v, "optimizespeed") }
+    if prop_value(data, p, P_PAINT_ORDER) is .Some(v) { st.stroke_first = strokes_first(data, v) }
+    if prop_value(data, p, P_VECTOR_EFFECT) is .Some(v) { st.fixed_stroke = is_word(data, v, "non-scaling-stroke") }
+    if prop_value(data, p, P_STROKE_WIDTH) is .Some(v) {
+        let w = if is_initial(data, v) { 1.0 } else { parse_length_em(data, v, safe_diag(st.ref_w, st.ref_h), st.font_size, st.stroke_width) }
+        if w >= 0.0 { st.stroke_width = w }
+    }
+    if prop_value(data, p, P_DASHARRAY) is .Some(v) { st.dashes = if is_initial(data, v) { span_empty() } else { v } }
+    if prop_value(data, p, P_DASHOFFSET) is .Some(v) {
+        st.dash_offset = if is_initial(data, v) { 0.0 } else { parse_length_em(data, v, safe_diag(st.ref_w, st.ref_h), st.font_size, st.dash_offset) }
+    }
+    if prop_value(data, p, P_STROKE_LINECAP) is .Some(v) {
+        if is_word(data, v, "round") { st.stroke_cap = .Round }
+        else if is_word(data, v, "square") { st.stroke_cap = .Square }
+        else if is_word(data, v, "butt") || is_initial(data, v) { st.stroke_cap = .Butt }
+    }
+    if prop_value(data, p, P_STROKE_LINEJOIN) is .Some(v) {
+        if is_word(data, v, "round") { st.stroke_join = .Round }
+        else if is_word(data, v, "bevel") { st.stroke_join = .Bevel }
+        else if is_word(data, v, "miter") || is_word(data, v, "miter-clip") || is_initial(data, v) { st.stroke_join = .Miter }
+    }
+    if prop_value(data, p, P_STROKE_MITERLIMIT) is .Some(v) {
+        let m = if is_initial(data, v) { 4.0 } else { parse_f64_span(data, v, st.stroke_miter) }
+        if m >= 1.0 { st.stroke_miter = m }
+    }
+}

@@ -1,0 +1,37 @@
+namespace mrow.detail.since
+
+priv fn file(patch: Option<data.since.Patch>, reply: bool, older: bool) -> data.since.File {
+    let thread: Option<str> = .Some("t1")
+    data.since.File { patch, current: .Some(0), reply: if reply { thread.clone() } else { .None }, older_thread: if older { move thread } else { .None } }
+}
+
+priv fn update(files: [(str, data.since.File)], unchanged: u64) -> data.since.Since {
+    let by: Map<str, data.since.File> = Map.new<str, data.since.File>()
+    for (path, f) in files { by.insert(path.clone(), f.clone()) }
+    .Updated(data.since.Update { files: move by, unchanged, files_loaded: true, files_complete: true, has_marks: true, paths_recorded: true, threads_loaded: true })
+}
+
+test "the sentence counts a file that left the diff apart from those to revisit" {
+    let gone = data.since.File { patch: .Some(.Gone) }
+    assert sentence(update([], 0)) == "New changes since your review."
+    assert sentence(update([], 2)) == "New changes since your review; 2 viewed patches are unchanged."
+    assert sentence(update([("a.rs", file(.Some(.Changed), false, false))], 0)) == "1 file to revisit since your review."
+    assert sentence(update([("a.rs", file(.Some(.New), false, false))], 1)) == "1 file to revisit; 1 viewed patch is unchanged."
+    assert sentence(update([("gone.rs", gone.clone())], 0)) == "New changes since your review; 1 file is no longer in the diff."
+    let both = update([("a.rs", file(.Some(.Changed), true, false)), ("b.rs", file(.Some(.New), false, false)), ("gone.rs", gone)], 1)
+    assert sentence(both) == "2 files to revisit, 1 no longer in the diff; 1 viewed patch is unchanged."
+}
+
+test "a row writes its most pressing reasons and never leaves out the way to a thread" {
+    let all = file(.Some(.Changed), true, true)
+    assert shown(all, true) == [data.since.Reason.Reply, data.since.Reason.Changed]
+    assert shown(all, false) == [data.since.Reason.Reply]
+    let older = file(.Some(.Changed), false, true)
+    assert shown(older, true) == [data.since.Reason.Changed, data.since.Reason.OlderThread]
+    assert shown(older, false) == [data.since.Reason.OlderThread]
+    assert stops(older) && !stops(file(.Some(.Changed), false, false))
+    let unviewed = file(.Some(.Unviewed), false, false)
+    assert written(unviewed).is_empty()
+    assert spoken(unviewed) == "not marked viewed"
+    assert spoken(all) == "unseen reply, changed again, thread on older lines"
+}

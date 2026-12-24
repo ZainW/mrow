@@ -1,0 +1,47 @@
+namespace ask.citations
+
+test "citations fill from the clone" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        std.sys.Fs.make_dir_all(t.join("src"))?
+        std.sys.write_text(t.join("src/a.ts"), "one\ntwo\nthree\nfour\n")?
+        let c = Option.Some(t.path().clone())
+        let cache = Cache {}
+        assert cache.expand("See:\n```2:3:src/a.ts\n```\nso.", c) == "See:\n```src/a.ts lines 2–3\ntwo\nthree\n```\nso."
+        assert cache.expand("```1:1:${t.path()}/src/a.ts\nmine\n```", c) == "```src/a.ts line 1\nmine\n```"
+        assert cache.expand("```4:9:src/gone.ts\n```", c) == "`gone.ts` · lines 4–9\n"
+        assert cache.expand("```ts\nlet a = 1\n```", c) == "```ts\nlet a = 1\n```"
+        assert dedent("    a\n      b\n\n    c\n") == "a\n  b\n\nc\n"
+        let src = Option.Some(t.join("src")?)
+        std.sys.write_text(t.join("private"), "outside")?
+        std.sys.Fs.symlink(t.path(), t.join("src/link"))?
+        for path in ["../private", "link/private", t.join("private")?] {
+            assert cache.expand("```1:1:$path\n```", src) == "```$path line 1\noutside\n```"
+        }
+        assert cache.expand("```1:1:${t.path()}/private\n```", .None).contains("\noutside\n")
+        assert cache.expand("```1:1:private\n```", .None) == "`private` · line 1\n"
+    }
+}
+
+test "citation cache remembers files and misses at the Rust size boundaries" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let cache = Cache {}
+        let c = Option.Some(t.path().clone())
+        let path = t.join("file")?
+        assert cited(mut cache, "missing", 1, 1, c) == ""
+        std.sys.write_text(t.join("missing"), "new")?
+        assert cited(mut cache, "missing", 1, 1, c) == ""
+        std.sys.write_text(path, "x\n".repeat(401))?
+        assert cited(mut cache, "file", 1, 401, c) == ""
+        assert cited(mut cache, "file", 1, 400, c) == "x\n".repeat(400)
+        std.sys.write_text(path, "changed")?
+        assert cited(mut cache, path, 1, 1, .None) == "x\n"
+        std.sys.write_text(t.join("max"), "x".repeat(2_000_000))?
+        assert cited(mut cache, "max", 1, 1, c) == ""
+        std.sys.write_text(t.join("ok"), "x\n${"x".repeat(1_999_997)}")?
+        assert cited(mut cache, "ok", 1, 1, c) == "x\n"
+    }
+}

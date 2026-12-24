@@ -1,0 +1,593 @@
+namespace desktop
+
+priv const DAEMON_AT: str = ":1.20"
+priv const PORTAL_AT: str = ":1.30"
+
+priv struct Bench {
+    priv brain: Brain
+    priv client: dbus.Client
+    priv now: u64
+    priv sent: Vec<dbus.Message>
+    priv told: Vec<Event>
+}
+
+priv fn field(v: dbus.Value, key: str) -> dbus.Value fails { std.NotFound } {
+    let .Some(found) = v.lookup(key) else { fail std.NotFound {} }
+    found.bare().to_owned()
+}
+
+priv fn mrow() -> App { App { id: "com.example.led-ger", name: "Ledger" } }
+
+priv fn note(request: str, title: str) -> Note { Note { request: request.clone(), title: title.clone(), body: "a < b & c" } }
+
+priv fn Bench.run(mut b: Bench) {
+    loop {
+        let events = b.client.events()
+        let quiet = events.is_empty()
+        for e in move events { b.brain.hear(mut b.client, move e, b.now) }
+        b.brain.tick(mut b.client, b.now)
+        let bytes = b.client.unsent().to_vec()
+        b.client.sent(bytes.len())
+        let at: u64 = 0
+        while at < bytes.len() {
+            if bytes[at] != 'l' {
+                let end = std.bytes.find_byte(bytes, at, bytes.len(), '\n')
+                at = end + 1
+                continue
+            }
+            let size = dbus.message_size(bytes[at..at + 16]) ?? break
+            b.sent.push(dbus.Message.decode(bytes[at..at + size]) ?? break)
+            at += size
+        }
+        let news = b.brain.events()
+        for e in move news { b.told.push(move e) }
+        if quiet { return }
+    }
+}
+
+priv fn Bench.pass(mut b: Bench, time: u64) {
+    b.now += time
+    b.client.tick(b.now)
+    b.run()
+}
+
+priv fn Bench.order(mut b: Bench, move o: Order) {
+    b.brain.order(mut b.client, move o, b.now)
+    b.run()
+}
+
+priv fn Bench.deliver(mut b: Bench, move m: dbus.Message) {
+    b.client.feed(m.encode(9) ?? [])
+    b.run()
+}
+
+priv fn Bench.take(mut b: Bench, member: str) -> dbus.Message fails { std.NotFound } {
+    let i = b.sent.find_index({ m => m.member == member }) ?? fail std.NotFound {}
+    b.sent.remove(i)?
+}
+
+priv fn Bench.said(mut b: Bench) -> Vec<Event> { std.mem.take(mut b.told) }
+
+priv fn Bench.reply(mut b: Bench, member: str, sender: str, values: [dbus.Value]) fails { std.NotFound, dbus.Bad } {
+    let asked = b.take(member)?
+    let m = asked.reply().with(values)?
+    m.sender = sender.clone()
+    b.deliver(move m)
+}
+
+priv fn Bench.refuse(mut b: Bench, member: str, sender: str, name: str) fails { std.NotFound, dbus.Bad } {
+    let asked = b.take(member)?
+    let m = asked.refuse(name, "No.")?
+    m.sender = sender.clone()
+    b.deliver(move m)
+}
+
+priv fn Bench.signal(mut b: Bench, sender: str, from: dbus.Remote, member: str, values: [dbus.Value]) fails { dbus.Bad } {
+    let m = dbus.signal(from.path, from.interface, member).with(values)?
+    m.sender = sender.clone()
+    b.deliver(move m)
+}
+
+priv fn Bench.owner(mut b: Bench, name: str, old: str, new: str) fails { dbus.Bad } {
+    b.signal(dbus.BUS, dbus.bus(), "NameOwnerChanged", [dbus.text(name), dbus.text(old), dbus.text(new)])?
+}
+
+priv fn start(boxed: bool, name_reply: u32) -> Bench fails { std.NotFound, dbus.Bad } {
+    let b = Bench { brain: Brain.new(mrow(), boxed, "tok-1"), client: dbus.Client.new(1000, 0, LOGIN, LONGEST), now: 0, sent: [], told: [] }
+    b.brain.dialled(true, 0)
+    log_in(mut b, name_reply)?
+    b
+}
+
+priv fn log_in(mut b: Bench, name_reply: u32) fails { std.NotFound, dbus.Bad } {
+    b.run()
+    b.client.feed(b"OK 0\r\n")
+    b.run()
+    b.reply("Hello", dbus.BUS, [dbus.text(":1.5")])?
+    b.reply("RequestName", dbus.BUS, [.U32(name_reply)])?
+}
+
+priv fn with_daemon() -> Bench fails { std.NotFound, dbus.Bad } {
+    let b = start(false, 1)?
+    b.reply("GetNameOwner", dbus.BUS, [dbus.text(PORTAL_AT)])?
+    b.reply("GetNameOwner", dbus.BUS, [dbus.text(DAEMON_AT)])?
+    b.reply("GetCapabilities", DAEMON_AT, [dbus.strings(["body", "actions", "body-markup"])])?
+    b
+}
+
+test "a note goes out as the desktop notification spec has it" {
+    let b = with_daemon()?
+    b.order(.Post(note("r1", "Approved")))
+    let m = b.take("Notify")?
+    assert m.destination == FDO && m.signature == "susssasa{sv}i"
+    let v = m.values()?
+    assert v[0].as_str() == .Some("Ledger") && v[1].as_u32() == .Some(0) && v[2].as_str() == .Some("com.example.led-ger")
+    assert v[3].as_str() == .Some("Approved") && v[4].as_str() == .Some("a &lt; b &amp; c")
+    assert dbus.same([v[5].clone()], [dbus.strings(["default", "", "open", "Open"])])
+    assert field(v[6], "desktop-entry")?.as_str() == .Some("com.example.led-ger")
+    assert field(v[6], "suppress-sound")?.as_bool() == .Some(true)
+    assert dbus.same([v[7].clone()], [.I32(-1)])
+}
+
+test "a daemon without actions or markup gets neither" {
+    let v = notify(mrow(), note("r", "T"), 0, Caps { actions: false, markup: false })
+    assert (v[5].items() ?? []).is_empty() && v[4].as_str() == .Some("a < b & c")
+}
+
+test "a later note about the same request replaces the first, once its number is known" {
+    let b = with_daemon()?
+    b.order(.Post(note("r1", "One")))
+    let first = b.take("Notify")?
+    b.order(.Post(note("r1", "Two")))
+    b.order(.Post(note("r1", "Three")))
+    assert (try b.take("Notify")).is_err()
+    let m = first.reply().with([.U32(41)])?
+    m.sender = DAEMON_AT
+    b.deliver(move m)
+    let v = b.take("Notify")?.values()?
+    assert v[1].as_u32() == .Some(41) && v[3].as_str() == .Some("Three")
+}
+
+test "a click says the request and the token that came before it" {
+    let b = with_daemon()?
+    b.order(.Post(note("r1", "One")))
+    b.reply("Notify", DAEMON_AT, [.U32(7)])?
+    b.signal(DAEMON_AT, daemon(), "ActivationToken", [.U32(7), dbus.text("tok")])?
+    b.signal(DAEMON_AT, daemon(), "ActivationToken", [.U32(8), dbus.text("other")])?
+    b.signal(DAEMON_AT, daemon(), "ActionInvoked", [.U32(8), dbus.text("default")])?
+    b.signal(DAEMON_AT, daemon(), "ActionInvoked", [.U32(7), dbus.text("default")])?
+    assert b.said() == [Event.Clicked { request: "r1", token: "tok" }].to_vec()
+    b.signal(DAEMON_AT, daemon(), "ActionInvoked", [.U32(7), dbus.text("open")])?
+    assert b.said() == [Event.Clicked { request: "r1", token: "" }].to_vec()
+    b.signal(DAEMON_AT, daemon(), "NotificationClosed", [.U32(7), .U32(2)])?
+    b.signal(DAEMON_AT, daemon(), "ActionInvoked", [.U32(7), dbus.text("default")])?
+    assert b.said().is_empty()
+}
+
+test "extreme notification ids and malformed clicks cannot activate another request" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let ids = [1u32, std.u32.MAX, t.draw<u32>() | 1u32]
+    let id = ids[seed % ids.len()]
+    let b = with_daemon()?
+    b.order(.Post(note("r1", "One")))
+    b.reply("Notify", DAEMON_AT, [.U32(id)])?
+    let token = t.utf8(512).replace("\x00", "")
+    b.signal(":1.66", daemon(), "ActivationToken", [.U32(id), dbus.text(token)])?
+    b.signal(":1.66", daemon(), "ActionInvoked", [.U32(id), dbus.text("default")])?
+    b.signal(DAEMON_AT, daemon(), "ActionInvoked", [dbus.text(token)])?
+    b.signal(DAEMON_AT, daemon(), "ActionInvoked", [.U32(id ^ 1u32), dbus.text("default")])?
+    assert b.said().is_empty()
+    b.signal(DAEMON_AT, daemon(), "ActionInvoked", [.U32(id), dbus.text("default")])?
+    assert b.said() == [Event.Clicked { request: "r1", token: "" }].to_vec()
+}
+
+test "nobody but the daemon can say something was clicked" {
+    let b = with_daemon()?
+    b.order(.Post(note("r1", "One")))
+    b.reply("Notify", DAEMON_AT, [.U32(7)])?
+    b.signal(":1.66", daemon(), "ActionInvoked", [.U32(7), dbus.text("default")])?
+    b.signal(":1.66", portal(PORTAL_SETTINGS), "SettingChanged", [dbus.text(APPEARANCE), dbus.text("color-scheme"), dbus.variant(.U32(1))])?
+    b.signal(":1.66", dbus.bus(), "NameOwnerChanged", [dbus.text(FDO), dbus.text(DAEMON_AT), dbus.text("")])?
+    assert b.said().is_empty() && b.brain.server is .Daemon(_)
+}
+
+test "closing takes down the one that's up, and nothing else" {
+    let b = with_daemon()?
+    b.order(.Close("r1"))
+    assert b.sent.find_index({ m => m.member == "CloseNotification" }).is_none()
+    b.order(.Post(note("r1", "One")))
+    b.reply("Notify", DAEMON_AT, [.U32(7)])?
+    b.order(.Close("r1"))
+    assert dbus.same(b.take("CloseNotification")?.values()?, [.U32(7)])
+}
+
+test "a daemon that restarts is asked again, and old numbers are forgotten" {
+    let b = with_daemon()?
+    b.order(.Post(note("r1", "One")))
+    b.reply("Notify", DAEMON_AT, [.U32(7)])?
+    b.owner(FDO, DAEMON_AT, "")?
+    b.order(.Post(note("r2", "Two")))
+    b.refuse("GetCapabilities", dbus.BUS, "org.freedesktop.DBus.Error.ServiceUnknown")?
+    assert b.sent.find_index({ m => m.member == "Notify" }).is_none()
+    b.owner(FDO, "", ":1.21")?
+    b.reply("GetCapabilities", ":1.21", [dbus.strings(["body"])])?
+    let v = b.take("Notify")?.values()?
+    assert v[1].as_u32() == .Some(0) && v[3].as_str() == .Some("Two") && v[4].as_str() == .Some("a < b & c")
+}
+
+test "a note nobody can show is let go of" {
+    let b = start(false, 1)?
+    b.refuse("GetCapabilities", dbus.BUS, "org.freedesktop.DBus.Error.ServiceUnknown")?
+    b.order(.Post(note("r1", "One")))
+    b.refuse("GetCapabilities", dbus.BUS, "org.freedesktop.DBus.Error.ServiceUnknown")?
+    assert b.brain.due() == .Some(PATIENCE)
+    b.pass(PATIENCE)
+    assert b.brain.queue.is_empty()
+    b.owner(FDO, "", DAEMON_AT)?
+    b.reply("GetCapabilities", DAEMON_AT, [dbus.strings(["body"])])?
+    assert b.sent.find_index({ m => m.member == "Notify" }).is_none()
+}
+
+test "a daemon that's slow to say it's there is asked again, later each time, five times" {
+    let b = start(false, 1)?
+    let waits: Vec<u64> = []
+    let asked: u64 = 0
+    while (try b.take("GetCapabilities")) is .Ok(_) {
+        asked += 1
+        b.pass(PROBE)
+        let .Some(at) = b.brain.retry else { break }
+        waits.push((at - b.now) / SECOND)
+        b.pass(at - b.now)
+    }
+    assert asked == 6 && waits == [1u64, 2, 4, 8, 8].to_vec()
+}
+
+test "a slow daemon holds up its own notes and nothing else" {
+    let b = with_daemon()?
+    b.order(.Post(note("r1", "One")))
+    b.order(.Post(note("r2", "Two")))
+    let _ = b.take("Notify")?
+    b.order(.Badge(3))
+    assert field(b.take("Update")?.values()?[1], "count")? is .I64(3)
+    b.pass(DOING)
+    assert b.take("Notify")?.values()?[3].as_str() == .Some("Two")
+}
+
+test "in a sandbox the portal shows notes, and its clicks bring their token" {
+    let b = start(true, 1)?
+    b.reply("GetNameOwner", dbus.BUS, [dbus.text(PORTAL_AT)])?
+    b.reply("Get", PORTAL_AT, [dbus.variant(.U32(2))])?
+    b.order(.Post(note("r1", "One")))
+    let m = b.take("AddNotification")?
+    let v = m.values()?
+    assert m.destination == PORTAL && v[0].as_str() == .Some("r1") && field(v[1], "body")?.as_str() == .Some("a < b & c")
+    assert field(v[1], "sound")?.as_str() == .Some("silent")
+    let data = dbus.options([dbus.entry("activation-token", dbus.text("tok"))])
+    b.signal(PORTAL_AT, portal(PORTAL_NOTES), "ActionInvoked", [dbus.text("r1"), dbus.text("default"),
+        .Array { item: "v", items: [dbus.variant(dbus.text("x")), dbus.variant(move data)] }])?
+    assert b.said() == [Event.Clicked { request: "r1", token: "tok" }].to_vec()
+}
+
+test "the first portal isn't sent what it would refuse" {
+    assert add_notification(note("r", "T"), 1)[1].lookup("sound").is_none()
+}
+
+test "without a portal a sandbox uses the daemon, unless the portal said no" {
+    let b = start(true, 1)?
+    b.refuse("Get", dbus.BUS, "org.freedesktop.DBus.Error.ServiceUnknown")?
+    b.reply("GetCapabilities", DAEMON_AT, [dbus.strings([])])?
+    assert b.brain.server is .Daemon(_)
+    let no = start(true, 1)?
+    no.refuse("Get", PORTAL_AT, "org.freedesktop.portal.Error.NotAllowed")?
+    assert no.brain.server is .None && (try no.take("GetCapabilities")).is_err()
+}
+
+test "an old accessibility address cannot turn the reader back on" {
+    let b = start(false, 1)?
+    let status = dbus.Remote { name: READER, path: READER_PATH, interface: PROPERTIES }
+    let get = b.take("Get")?
+    assert get.flags & dbus.NO_AUTO_START != 0 && get.destination == READER
+    let enabled = get.reply().with([dbus.variant(.Bool(true))])?
+    enabled.sender = ":1.11"
+    b.deliver(move enabled)
+    b.signal(":1.11", status, "PropertiesChanged", [.Str("org.a11y.Status"), dbus.options([]), dbus.strings([])])?
+    b.reply("Get", ":1.11", [dbus.variant(.Bool(false))])?
+    b.reply("GetAddress", ":1.11", [.Str("unix:path=/gone")])?
+    assert b.said().is_empty()
+    b.owner(READER, ":1.11", ":1.12")?
+    b.reply("Get", ":1.12", [dbus.variant(.Bool(true))])?
+    b.reply("GetAddress", ":1.12", [.Str("unix:path=/new")])?
+    assert b.said() == [Event.Reader("unix:path=/new")].to_vec()
+    b.owner(READER, ":1.12", "")?
+    assert b.said() == [Event.Reader("")].to_vec()
+}
+
+test "the theme and motion are read at the start and followed" {
+    let b = start(false, 1)?
+    b.reply("GetNameOwner", dbus.BUS, [dbus.text(PORTAL_AT)])?
+    let group = dbus.Value.Dict { pair: "sa{sv}", entries: [
+        dbus.Entry { key: dbus.text(APPEARANCE), value: dbus.options([dbus.entry("color-scheme", .U32(1)), dbus.entry("contrast", .U32(1))]) },
+        dbus.Entry { key: dbus.text(GNOME), value: dbus.options([dbus.entry("enable-animations", .Bool(true))]) }
+    ] }
+    b.reply("ReadAll", PORTAL_AT, [move group])?
+    assert b.said() == [Event.Dark(true), .Reduced(false)].to_vec()
+    let from = portal(PORTAL_SETTINGS)
+    b.signal(PORTAL_AT, from, "SettingChanged", [dbus.text(APPEARANCE), dbus.text("color-scheme"), dbus.variant(.U32(2))])?
+    b.signal(PORTAL_AT, from, "SettingChanged", [dbus.text(APPEARANCE), dbus.text("color-scheme"), dbus.variant(.U32(0))])?
+    b.signal(PORTAL_AT, from, "SettingChanged", [dbus.text(GNOME), dbus.text("enable-animations"), dbus.variant(.Bool(false))])?
+    b.signal(PORTAL_AT, from, "SettingChanged", [dbus.text(APPEARANCE), dbus.text("reduced-motion"), dbus.variant(.U32(1))])?
+    b.signal(PORTAL_AT, from, "SettingChanged", [dbus.text(APPEARANCE), dbus.text("color-scheme"), dbus.variant(dbus.text("dark"))])?
+    assert b.said() == [Event.Dark(false), .Reduced(true)].to_vec()
+}
+
+test "the caret's blink is the desktop's: its time halved, none when switched off, and said only as it changes" {
+    let b = start(false, 1)?
+    b.reply("GetNameOwner", dbus.BUS, [dbus.text(PORTAL_AT)])?
+    let group = dbus.Value.Dict { pair: "sa{sv}", entries: [
+        dbus.Entry { key: dbus.text(GNOME), value: dbus.options([dbus.entry("cursor-blink", .Bool(true)), dbus.entry("cursor-blink-time", .I32(1200))]) }
+    ] }
+    b.reply("ReadAll", PORTAL_AT, [move group])?
+    assert b.said() == [Event.Caret(600)].to_vec()
+    let from = portal(PORTAL_SETTINGS)
+    b.signal(PORTAL_AT, from, "SettingChanged", [dbus.text(GNOME), dbus.text("cursor-blink-time"), dbus.variant(.I32(1200))])?
+    b.signal(PORTAL_AT, from, "SettingChanged", [dbus.text(GNOME), dbus.text("cursor-blink"), dbus.variant(.Bool(false))])?
+    b.signal(PORTAL_AT, from, "SettingChanged", [dbus.text(GNOME), dbus.text("cursor-blink-time"), dbus.variant(.I32(800))])?
+    b.signal(PORTAL_AT, from, "SettingChanged", [dbus.text(GNOME), dbus.text("cursor-blink-time"), dbus.variant(dbus.text("fast"))])?
+    b.signal(PORTAL_AT, from, "SettingChanged", [dbus.text(GNOME), dbus.text("cursor-blink"), dbus.variant(.Bool(true))])?
+    // Rune's bounds on a whole blink: a tenth of a second at least.
+    b.signal(PORTAL_AT, from, "SettingChanged", [dbus.text(GNOME), dbus.text("cursor-blink-time"), dbus.variant(.I32(10))])?
+    b.signal(PORTAL_AT, from, "SettingChanged", [dbus.text(GNOME), dbus.text("cursor-blink-time"), dbus.variant(.I32(0))])?
+    assert b.said() == [Event.Caret(0), .Caret(400), .Caret(50), .Caret(0)].to_vec()
+}
+
+test "a second launch tells the first to come forward, with its token, and says so" {
+    let b = start(false, 3)?
+    assert b.brain.is_first().is_none() && b.brain.is_handing_over()
+    let m = b.take("Activate")?
+    assert m.destination == "com.example.led-ger" && m.path == "/com/example/led_ger"
+    assert field(m.values()?[0], "activation-token")?.as_str() == .Some("tok-1")
+    b.pass(HANDOVER)
+    assert b.brain.is_first() == .Some(false)
+}
+
+test "being asked for by name brings the window forward, and anything else is refused" {
+    let b = start(false, 1)?
+    let me = dbus.Remote { name: "com.example.led-ger", path: "/com/example/led_ger", interface: "org.freedesktop.Application" }
+    let data = dbus.options([dbus.entry("desktop-startup-id", dbus.text("tok"))])
+    let ask = me.call("Activate").with([move data])?
+    ask.sender = ":1.8"
+    b.deliver(move ask)
+    assert b.said() == [Event.Activated("tok")].to_vec()
+    assert b.sent[b.sent.len() - 1].kind == .Return
+    for (path, member) in [("/com/example/led_ger", "Explode"), ("/else", "Activate")] {
+        let bad = dbus.Remote { path: path.clone(), ..me.clone() }.call(member)
+        bad.sender = ":1.8"
+        b.deliver(move bad)
+        assert b.said().is_empty() && b.sent[b.sent.len() - 1].kind == .Error
+    }
+}
+
+priv fn after_reconnect(mut b: Bench) -> str fails { std.NotFound, dbus.Bad } {
+    b.pass(REDIAL_FIRST)
+    if !b.brain.wants_dial(b.now) { fail std.NotFound {} }
+    b.brain.dialled(true, b.now)
+    b.client = dbus.Client.new(1000, b.now, LOGIN, LONGEST)
+    b.sent = []
+    log_in(mut b, 1)?
+    b.reply("GetCapabilities", DAEMON_AT, [dbus.strings(["actions"])])?
+    let args = b.take("Notify")?.values()?
+    (args[3].as_str() ?? "").to_owned()
+}
+
+test "a post ordered after the socket closes but before Closed is handled reaches the next bus" {
+    let b = with_daemon()?
+    b.client.close(.HungUp)
+    b.order(.Post(note("r1", "Late")))
+    assert after_reconnect(mut b)? == "Late"
+}
+
+test "losing an outstanding reply leaves the next notification queued for the new bus" {
+    let b = with_daemon()?
+    b.order(.Post(note("r1", "Sent")))
+    let _ = b.take("Notify")?
+    b.order(.Post(note("r2", "Waiting")))
+    b.client.close(.HungUp)
+    b.run()
+    assert after_reconnect(mut b)? == "Waiting"
+    assert !b.sent.any({ m => m.member == "Notify" })
+}
+
+test "the count is said when it changes, again after a reconnect, and cleared at the end" {
+    let b = with_daemon()?
+    b.order(.Badge(2))
+    b.order(.Badge(2))
+    let v = b.take("Update")?.values()?
+    assert v[0].as_str() == .Some("application://com.example.led-ger.desktop") && field(v[1], "count-visible")?.as_bool() == .Some(true)
+    assert b.sent.find_index({ m => m.member == "Update" }).is_none()
+    b.client.close(.HungUp)
+    b.run()
+    assert b.brain.due() == .Some(REDIAL_FIRST) && !b.brain.wants_dial(b.now)
+    b.now += REDIAL_FIRST
+    assert b.brain.wants_dial(b.now)
+    b.brain.dialled(false, b.now)
+    assert b.brain.due() == .Some(b.now + 2 * REDIAL_FIRST)
+    b.brain.dialled(true, b.now)
+    b.client = dbus.Client.new(1000, b.now, LOGIN, LONGEST)
+    b.sent = []
+    log_in(mut b, 1)?
+    assert field(b.take("Update")?.values()?[1], "count")? is .I64(2)
+    b.order(.Quit)
+    assert field(b.take("Update")?.values()?[1], "count-visible")?.as_bool() == .Some(false)
+    assert !b.brain.is_done()
+    b.reply("ReleaseName", dbus.BUS, [.U32(1)])?
+    assert b.brain.is_done()
+}
+
+test "quitting ends in time when the bus doesn't answer, and at once when there's none" {
+    let b = with_daemon()?
+    b.order(.Quit)
+    b.pass(RELEASE)
+    assert b.brain.is_done()
+    let alone = Brain.new(mrow(), false, "")
+    let gone = dbus.Client.new(0, 0, 0, 0)
+    gone.close(.Asked)
+    alone.order(mut gone, .Quit, 0)
+    assert alone.is_done()
+}
+
+test "only so many notes are kept for a daemon that never says one is gone" {
+    let s = Shown {}
+    for i in 0..KEPT + 5 { s.add("r$i", i.to_u32() + 1) }
+    assert s.up.len() == KEPT && s.number("r0") == 0 && s.number("r260") == 261
+}
+
+test "a NUL in a title doesn't lose the note" {
+    let b = with_daemon()?
+    b.order(.Post(Note { request: "r", title: "a\0b", body: "" }))
+    assert b.take("Notify")?.values()?[3].as_str() == .Some("ab")
+}
+
+test "what the last daemon could do isn't taken for what this one can" {
+    let b = start(false, 1)?
+    let old = b.take("GetCapabilities")?.reply().with([dbus.strings(["actions"])])?
+    b.owner(FDO, "", ":1.21")?
+    old.sender = DAEMON_AT
+    b.deliver(move old)
+    assert b.brain.server is .None
+    b.reply("GetCapabilities", ":1.21", [dbus.strings([])])?
+    assert b.brain.server == Server.Daemon(Caps { actions: false, markup: false })
+}
+
+priv const ROOT: str = "/org/freedesktop/portal/desktop/request/1_5"
+
+priv fn choose(request: str) -> Order {
+    .PickFolder(Pick { request: request.clone(), title: "Choose your clone", folder: "/home/a b" })
+}
+
+priv fn opened(at: str) -> Bench fails { std.NotFound, dbus.Bad } {
+    let b = with_daemon()?
+    b.sent = []
+    b.order(choose("r1"))
+    b.reply("OpenFile", PORTAL_AT, [.Path(at.clone())])?
+    b
+}
+
+priv fn respond(mut b: Bench, sender: str, path: str, status: u32, uris: [str]) fails { dbus.Bad } {
+    let from = dbus.Remote { name: PORTAL, path: path.clone(), interface: PORTAL_REQUEST }
+    b.signal(sender, from, "Response", [.U32(status), dbus.options([dbus.entry("uris", dbus.strings(uris))])])?
+}
+
+priv fn chosen(folder: str) -> Vec<Event> { [.Picked { request: "r1", choice: .Folder(folder.clone()) }] }
+priv fn ended(choice: Choice) -> Vec<Event> { [.Picked { request: "r1", choice: choice.clone() }] }
+
+test "a folder is asked for as the portal has it, after listening for the answer" {
+    let b = with_daemon()?
+    b.sent = []
+    b.order(choose("r1"))
+    assert b.sent.len() == 2
+    let rule = b.sent[0].values()?
+    assert b.sent[0].member == "AddMatch" && rule[0].as_str() == .Some(response_rule("$ROOT/folder_1"))
+    let m = b.take("OpenFile")?
+    assert m.destination == PORTAL && m.path == PORTAL_PATH && m.interface == PORTAL_FILES && m.signature == "ssa{sv}"
+    let v = m.values()?
+    assert v[0].as_str() == .Some("") && v[1].as_str() == .Some("Choose your clone")
+    assert field(v[2], "handle_token")?.as_str() == .Some("folder_1")
+    assert field(v[2], "modal")?.as_bool() == .Some(true) && field(v[2], "directory")?.as_bool() == .Some(true)
+    assert dbus.same([field(v[2], "current_folder")?], [.Bytes(std.bytes.of_str("/home/a b\0"))])
+    b.order(choose("r1"))
+    assert !b.sent.any({ s => s.member == "OpenFile" })
+    b.order(.PickFolder(Pick { request: "r2", title: "Other" }))
+    assert b.take("OpenFile")?.values()?[2].lookup("current_folder").is_none()
+}
+
+test "the folder chosen is told once, whichever way round the answers come" {
+    let b = opened("$ROOT/folder_1")?
+    respond(mut b, PORTAL_AT, "$ROOT/folder_1", 0, ["file:///home/a%20b/%C3%A9"])?
+    assert b.said() == chosen("/home/a b/é")
+    respond(mut b, PORTAL_AT, "$ROOT/folder_1", 0, ["file:///again"])?
+    assert b.said().is_empty() && b.brain.picks.is_empty()
+    let _ = b.take("RemoveMatch")?
+
+    let early = with_daemon()?
+    early.order(choose("r1"))
+    respond(mut early, PORTAL_AT, "$ROOT/folder_1", 0, ["file:///home"])?
+    early.reply("OpenFile", PORTAL_AT, [.Path("$ROOT/folder_1")])?
+    assert early.said() == chosen("/home")
+}
+
+test "a portal that names the request itself is listened to there" {
+    let b = opened("/org/freedesktop/portal/desktop/request/7")?
+    respond(mut b, PORTAL_AT, "$ROOT/folder_1", 0, ["file:///wrong"])?
+    assert b.said().is_empty()
+    respond(mut b, PORTAL_AT, "/org/freedesktop/portal/desktop/request/7", 0, ["file:///home"])?
+    assert b.said() == chosen("/home")
+}
+
+test "a dialog that's cancelled chose nothing, and an answer that can't be used is a failure" {
+    for (status, uri, choice) in [(1u32, "file:///home", Choice.Cancelled), (2, "file:///home", .Cancelled), (0, "", .Cancelled), (3, "file:///home", .Failed),
+                                  (0, "trash:///home", .Failed), (0, "file://elsewhere/home", .Failed), (0, "file://", .Failed), (0, "file:///%FF", .Failed)] {
+        let b = opened("$ROOT/folder_1")?
+        let uris: Vec<str> = if uri.is_empty() { [] } else { [uri.clone()] }
+        respond(mut b, PORTAL_AT, "$ROOT/folder_1", status, uris)?
+        assert b.said() == ended(choice)
+    }
+}
+
+test "only the portal can answer" {
+    let b = opened("$ROOT/folder_1")?
+    respond(mut b, ":1.66", "$ROOT/folder_1", 0, ["file:///home"])?
+    assert b.said().is_empty() && b.brain.picks.len() == 1
+}
+
+test "without a portal, or once it's gone, asking fails" {
+    let b = with_daemon()?
+    b.order(choose("r1"))
+    b.refuse("OpenFile", dbus.BUS, "org.freedesktop.DBus.Error.ServiceUnknown")?
+    assert b.said() == ended(.Failed)
+
+    let slow = with_daemon()?
+    slow.order(choose("r1"))
+    slow.pass(OPENING)
+    assert slow.said() == ended(.Failed) && slow.take("Close")?.path == "$ROOT/folder_1"
+
+    let gone = opened("$ROOT/folder_1")?
+    gone.owner(PORTAL, PORTAL_AT, "")?
+    assert gone.said() == ended(.Failed)
+
+    let cut = opened("$ROOT/folder_1")?
+    cut.client.close(.HungUp)
+    cut.run()
+    assert cut.said() == ended(.Failed)
+    cut.order(choose("r1"))
+    assert cut.said() == ended(.Failed)
+}
+
+test "a portal started by the asking is no loss" {
+    let b = start(false, 1)?
+    b.order(choose("r1"))
+    b.owner(PORTAL, "", PORTAL_AT)?
+    b.reply("OpenFile", PORTAL_AT, [.Path("$ROOT/folder_1")])?
+    respond(mut b, PORTAL_AT, "$ROOT/folder_1", 0, ["file:///home"])?
+    assert b.said() == chosen("/home")
+}
+
+test "a dialog nobody waits for is closed, however far it had come" {
+    let b = opened("$ROOT/folder_1")?
+    b.order(.StopPicking("r1"))
+    let m = b.take("Close")?
+    assert m.destination == PORTAL && m.path == "$ROOT/folder_1" && m.interface == PORTAL_REQUEST
+    assert b.said().is_empty() && b.brain.picks.is_empty()
+
+    let early = with_daemon()?
+    early.order(choose("r1"))
+    early.order(.StopPicking("r1"))
+    let _ = early.take("Close")?
+    early.reply("OpenFile", PORTAL_AT, [.Path("$ROOT/folder_1")])?
+    let _ = early.take("Close")?
+    assert early.said().is_empty() && early.brain.picks.is_empty()
+
+    let quit = opened("$ROOT/folder_1")?
+    quit.order(.Quit)
+    let _ = quit.take("Close")?
+    assert quit.said().is_empty()
+}

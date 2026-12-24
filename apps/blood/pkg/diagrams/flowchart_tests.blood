@@ -1,0 +1,5 @@
+namespace diagrams
+
+test "flowchart scenes agree with Rune" {
+    provide { std.sys.Host } { corpus("flowchart")? }
+}

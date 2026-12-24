@@ -1,0 +1,121 @@
+namespace ask
+
+pub struct Saved {
+    pub agent: AgentKind
+    pub session: str
+    pub folder: Option<str> = .None
+}
+
+pub fn Saved.parse(raw: str) -> Option<Saved> {
+    let fields = raw.splitn("\t", 3)
+    if fields.len() < 2 { return .Some(.{ agent: .Cursor, session: raw.clone() }) }
+    .Some(.{ agent: AgentKind.from_raw(fields[0])?, session: fields[1].clone(), folder: fields.get_cloned(2) })
+}
+
+pub struct Checkout {
+    pub path: Option<str> = .None
+    pub saved: Option<Saved> = .None
+    pub reopened: Option<ask.workspace.Workspace> = .None
+    pub exists: bool = false
+}
+
+pub enum Work {
+    Find(ask.workspace.Branch, Option<str>, Option<Saved>)
+    Check(u64, ask.workspace.Branch, Option<str>, Option<ask.workspace.Workspace>)
+    Launch(Open, str)
+    Spawn(Open, str)
+}
+
+pub struct Job { pub key: Key, pub work: Work }
+pub enum ResultOf {
+    Checkout(Checkout)
+    Workspace(u64, Result<ask.workspace.Workspace, data.Failed>)
+    Prepared(Result<ask.agents.Launch, data.Failed>)
+    Attach(Open)
+}
+pub struct Landed { pub key: Key, pub result: ResultOf }
+
+pub fn run_job(move job: Job) -> Landed needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } {
+    let d = ask.agents.Discovery.new()
+    run(mut d, move job)
+}
+
+priv fn run(mut d: ask.agents.Discovery, move job: Job) -> Landed needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } {
+    let Job { key, work } = move job
+    let result: ResultOf = match move work {
+        .Launch(o, custom) => if o.agent.shared() {
+            ask.agents.prepare_folder(mut o, data.paths.cache_dir())
+            .Attach(o)
+        } else { .Prepared(try d.launch(move o, custom, data.paths.cache_dir())) }
+        .Spawn(o, custom) => .Prepared(try d.spawn_plan(move o, custom, data.paths.cache_dir()))
+        .Find(branch, chosen, saved) => {
+            let path = data.checkouts.find(branch.project, chosen)
+            let reply = Checkout { path, saved }
+            if reply.saved is .Some(s) && s.folder is .Some(folder) {
+                reply.exists = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(folder))) is .Ok(st) && st.kind == .Dir
+                reply.reopened = ask.workspace.reopen("${data.paths.data_dir()}/worktrees", folder, reply.path, branch)
+            }
+            .Checkout(reply)
+        }
+        .Check(number, branch, repo, previous) => {
+            let root = "${data.paths.data_dir()}/worktrees"
+            if previous is .Some(w) && ask.workspace.fits(root, w.folder, repo, branch) {
+                .Workspace(number, .Ok(w.clone()))
+            } else if repo is .Some(dir) {
+                .Workspace(number, try ask.workspace.prepare(root, dir, branch))
+            } else { .Workspace(number, .Err(data.Failed.new("Couldn’t find a clone of ${branch.project} to check out ${branch.branch} in."))) }
+        }
+    }
+    Landed { key, result }
+}
+
+priv fn prepare_job(move job: Job, discovery: std.sync.Mutex<ask.agents.Discovery>) -> Landed needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } {
+    if job.work is .Find(_, _, _) | .Check(_, _, _, _) { return run_job(move job) }
+    // Work on a copy: holding the lock while a child runs would stall every other job.
+    let local = discovery.with { mut d => d.clone() }
+    let result = run(mut local, move job)
+    discovery.with { mut d => d.remember(local) }
+    result
+}
+
+pub fn work(input: std.sync.Channel<Job>, output: std.sync.Channel<Landed>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, Wake, std.tasks.Tasks } {
+    let env = std.sys.Env.snapshot()
+    let pending = std.sync.Channel.unbounded<Job>()
+    let finished = std.sync.Channel.unbounded<u64>()
+    let discovery = std.sync.Mutex.new(ask.agents.Discovery.new())
+    scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+        let ids: Vec<u64> = []
+        let next: u64 = 0
+        while !input.is_closed() {
+            let .Ok(job) = try input.recv() else { break }
+            while finished.try_recv() is .Ok(id) {
+                for i in 0..ids.len() {
+                    if ids[i] != id { continue }
+                    let _ = ids.swap_remove(i) ?? 0
+                    if (try tasks.swap_remove(i)) is .Ok(task) { task.join_ok() }
+                    break
+                }
+            }
+            next += 1
+            let id = next
+            let _ = pending.send(move job)
+            let task = fork {
+                provide { std.sys.Env.Fixed(env.clone()) } {
+                    if pending.try_recv() is .Ok(next_job) {
+                        let landed = prepare_job(move next_job, discovery)
+                        let _ = output.send(move landed)
+                        Wake.notify()
+                    }
+                    let _ = finished.send(id)
+                }
+            }
+            tasks.push_linear(move task)
+            ids.push(id)
+        }
+        for task in move tasks { task.join_ok() }
+    }
+    finished.release()
+    pending.release()
+    let _ = std.sync.Mutex.into_inner(move discovery)
+}

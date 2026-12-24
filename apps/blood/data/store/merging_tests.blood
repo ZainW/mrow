@@ -1,0 +1,209 @@
+namespace data
+
+priv fn ready_to_merge() -> (Store, MergeRequest) {
+    let store = data.store_samples.store()
+    store.offline = false
+    let item = data.store_samples.item(store, .Gitlab, "240")
+    store.diff_refs.insert(item.id.clone(), DiffRefs { base_sha: BASE, start_sha: BASE, head_sha: HEAD })
+    (store, item)
+}
+
+@derive(Copy, Eq, Show)
+priv enum Merging {
+    Itself
+    Stack
+    Auto
+}
+
+priv fn mergings() -> Vec<Merging> { [.Itself, .Stack, .Auto] }
+
+priv fn start_merging(mut store: Store, item: MergeRequest, how: Merging) {
+    let now = data.samples.now()
+    match how {
+        .Itself => store.merge(item, now),
+        .Stack => store.merge_stack(item, now),
+        .Auto => store.set_auto_merge(item, true),
+    }
+}
+
+priv fn merge_target(mut store: Store, how: Merging) -> Option<str> {
+    let .Some(.Act { action, .. }) = take_write(mut store) else { return .None }
+    match action {
+        .Merge { sha } if how != .Auto => .Some(sha.clone()),
+        .SetAutoMerge { at } if how == .Auto => at.clone(),
+        _ => .None,
+    }
+}
+
+test "a merge over commits i havent seen isnt sent" {
+    for how in mergings() {
+        let (store, item) = ready_to_merge()
+        store.set_head(item.id, "b".repeat(40))
+        store.jobs = []
+        start_merging(mut store, item, how)
+        assert store.busy is .None && !store.walking() && writes(store) == 0
+        assert store.jobs.any({ j => j is .Diffs { .. } }) && store.jobs.any({ j => j is .Threads { .. } })
+        assert last_said(mut store) == (if how == .Auto { data.review.AUTO_MERGE_MOVED } else { data.review.MERGE_MOVED })
+        store.set_head(item.id, HEAD)
+        start_merging(mut store, item, how)
+        assert store.busy is .Some(_) && writes(store) == 1
+        assert merge_target(mut store, how) == .Some(HEAD)
+    }
+}
+
+test "a merge that can name no commit isnt sent" {
+    for how in mergings() {
+        let (store, item) = ready_to_merge()
+        store.diff_refs = Map.new<str, DiffRefs>()
+        store.diffs = Map.new<str, Loadable<Vec<FileDiff>>>()
+        start_merging(mut store, item, how)
+        assert store.busy is .None && !store.walking() && writes(store) == 0
+        assert last_said(mut store) == data.review.NO_HEAD
+    }
+}
+
+test "a merge over files whose commit isnt known isnt sent" {
+    for how in mergings() {
+        let (store, item) = ready_to_merge()
+        put_files(mut store, item.id, .Loaded([]))
+        let _ = store.diff_refs.remove(item.id)
+        store.set_head(item.id, "b".repeat(40))
+        store.jobs = []
+        start_merging(mut store, item, how)
+        assert store.busy is .None && !store.walking() && writes(store) == 0
+        assert store.jobs.any({ j => j is .Diffs { .. } }) && store.jobs.any({ j => j is .Threads { .. } })
+        assert last_said(mut store) == (if how == .Auto { data.review.AUTO_MERGE_MOVED } else { data.review.MERGE_MOVED })
+        let _ = store.diffs.remove(item.id)
+        start_merging(mut store, item, how)
+        assert store.busy is .Some(_) && writes(store) == 1
+        assert merge_target(mut store, how) == .Some("b".repeat(40))
+    }
+}
+
+test "a forge refusing a merge over a newer head says so" {
+    assert Forge.Github.head_moved("gh: Head branch was modified. Review and try the merge again. (HTTP 409)")
+    assert Forge.Github.head_moved("gh: Expected head sha didn't match current head ref.")
+    assert Forge.Gitlab.head_moved("glab: SHA does not match HEAD of source branch (HTTP 409)")
+    assert !Forge.Github.head_moved("gh: Pull Request is not mergeable (HTTP 405)")
+}
+
+test "a forge refusing a merge loads the new changes when the old ones are on screen" {
+    let refusal: str = "409 Conflict: SHA does not match HEAD of source branch"
+    for shown in [true, false] {
+        for how in mergings() {
+            let (store, item) = ready_to_merge()
+            if !shown { let _ = store.diffs.remove(item.id) }
+            store.jobs = []
+            start_merging(mut store, item, how)
+            hold_refreshes(mut store)
+            let calls: Vec<data.cli.Asked> = provide { std.sys.SystemProcess } { scripted(mut store, [data.cli.Reply.err("/merge", refusal)]) }
+            assert calls[0].said.ends_with("/merge")
+            assert calls.any({ c => c.said.contains("/diffs") || c.said.contains("/versions") || c.said.contains("/changes") }) == shown
+            assert !store.walking() && store.busy is .None
+            assert heard(mut store) == [match how {
+                .Itself => data.review.MERGE_MOVED.clone(),
+                .Stack => "Stopped merging the stack: ${data.review.MERGE_MOVED}",
+                .Auto => data.review.AUTO_MERGE_MOVED.clone(),
+            }]
+        }
+    }
+}
+
+test "a stack stops at a part pushed to since i agreed" {
+    let now = data.samples.now()
+    let (store, bottom) = ready_to_merge()
+    store.set_head(bottom.id, HEAD)
+    let second = data.store_samples.item(store, .Gitlab, "241")
+    store.set_head(second.id, "c".repeat(40))
+    store.merge_stack(bottom, now)
+    assert store.walking()
+    assert answer(mut store, .None)
+    drop_mine(mut store, ["240"])
+    aim(mut store, "241", "main")
+    store.set_head(second.id, "d".repeat(40))
+    store.refreshing = false
+    advance_walks(mut store, now)
+    assert !store.walking() && store.busy is .None && writes(store) == 0
+    assert last_said(mut store) == "Stopped merging the stack at !241: ${data.review.MERGE_MOVED}"
+}
+
+test "a stack stops at a part whose commit wasnt known when i agreed" {
+    let now = data.samples.now()
+    let (store, bottom) = ready_to_merge()
+    store.set_head(bottom.id, HEAD)
+    let second = data.store_samples.item(store, .Gitlab, "241")
+    assert second.head_sha is .None
+    store.merge_stack(bottom, now)
+    assert store.walking()
+    assert answer(mut store, .None)
+    drop_mine(mut store, ["240"])
+    aim(mut store, "241", "main")
+    store.set_head(second.id, "d".repeat(40))
+    store.refreshing = false
+    advance_walks(mut store, now)
+    assert !store.walking() && store.busy is .None && writes(store) == 0
+    assert last_said(mut store) == "Stopped merging the stack at !241: ${data.review.NO_HEAD}"
+}
+
+test "a part i didnt agree to keeps its target branch" {
+    let now = data.samples.now()
+    let cases: [(Option<str>, str); 2] = [(.None, data.review.NO_HEAD.clone()), (.Some("c".repeat(40)), data.review.MERGE_MOVED.clone())]
+    for (known, why) in cases {
+        let (store, bottom) = ready_to_merge()
+        store.set_head(bottom.id, HEAD)
+        let second = data.store_samples.item(store, .Gitlab, "241")
+        if known is .Some(sha) { store.set_head(second.id, sha) }
+        store.merge_stack(bottom, now)
+        assert store.walking()
+        assert answer(mut store, .None)
+        drop_mine(mut store, ["240"])
+        store.set_head(second.id, "d".repeat(40))
+        store.refreshing = false
+        advance_walks(mut store, now)
+        assert !store.walking() && store.busy is .None && writes(store) == 0
+        assert last_said(mut store) == "Stopped merging the stack at !241: $why"
+    }
+}
+
+priv fn asked_to_merge(forge: Forge, on: bool, auto: bool) -> Vec<data.cli.Asked> needs { std.sys.Process } {
+    let store = both()
+    hold_refreshes(mut store)
+    let item = data.store_samples.item(store, forge, if forge == .Gitlab { "231" } else { "44" })
+    store.set_head(item.id, if on { "b".repeat(40) } else { "" })
+    data.store_samples.read_at_their_heads(mut store)
+    store.jobs = []
+    if auto { store.set_auto_merge(item, on) } else { store.merge(item, data.samples.now()) }
+    let calls = scripted(mut store, [])
+    calls.retain { c => c.said.ends_with("/merge") || c.said.contains("AutoMerge(") || c.said.contains("cancel_merge") }
+    calls
+}
+
+test "a merge names the commit i was shown" {
+    let head: str = "b".repeat(40)
+    provide { std.sys.SystemProcess } {
+        for forge in FORGES {
+            let merge = asked_to_merge(forge, true, false)
+            assert merge.len() == 1 && merge[0].input.contains("\"sha\":\"$head\"")
+        }
+        let gitlab = asked_to_merge(.Gitlab, true, true)
+        assert gitlab.len() == 1 && gitlab[0].input.contains("\"sha\":\"$head\"") && gitlab[0].input.contains("\"auto_merge\":true")
+        let github = asked_to_merge(.Github, true, true)
+        assert github.len() == 1 && github[0].said.contains(r"expectedHeadOid: $head") && github[0].said.contains("-f head=$head")
+        assert asked_to_merge(.Gitlab, false, true).len() == 1
+        let off = asked_to_merge(.Github, false, true)
+        assert off.len() == 1 && off[0].said.contains("disablePullRequestAutoMerge") && !off[0].said.contains("head=")
+    }
+}
+
+test "the name i type is a field of its own to the cli" {
+    let store = both()
+    hold_refreshes(mut store)
+    let item = data.store_samples.item(store, .Github, "44")
+    store.jobs = []
+    store.find_people(item, "ze")
+    let calls = provide { std.sys.SystemProcess } { scripted(mut store, []) }
+    let asked = calls[calls.find_index({ c => c.said.contains("assignableUsers") }).get()?].said.clone()
+    // `gh` refuses a second `query`.
+    assert asked.split("-f query=").len() == 2
+    assert asked.contains("-f search=ze")
+}

@@ -1,0 +1,373 @@
+namespace diagrams
+
+@derive(Copy, Eq, Show)
+priv enum BlockDirection { Right, Left, Up, Down, X, Y }
+
+@derive(Eq, Show)
+priv enum BlockKind {
+    Node
+    Space
+    Arrow(BlockDirection)
+    Group { columns: Option<u64>, children: Vec<u64> }
+}
+
+priv struct Block {
+    priv id: str
+    priv label: str
+    priv shape: NodeShape = .Rect
+    priv span: u64 = 1
+    priv kind: BlockKind
+    priv style: NodeStyle = NodeStyle {}
+}
+
+priv struct BlockDiagram {
+    priv blocks: Vec<Block>
+    priv edges: Vec<Edge> = []
+}
+
+priv struct BlockItem {
+    priv id: str
+    priv label: Option<str> = .None
+    priv shape: Option<NodeShape> = .None
+    priv arrow: Option<BlockDirection> = .None
+    priv span: u64 = 1
+}
+
+priv struct BlockParser {
+    priv d: BlockDiagram
+    priv ids: Map<str, u64>
+    priv stack: Vec<u64> = [0]
+    priv styles: StyleSheet = StyleSheet {}
+    priv kind: str
+    priv max_items: u64
+}
+
+priv fn parse_block(kind: str, _header: SourceLine, body: [SourceLine], max_items: u64) -> BlockDiagram fails { Error } {
+    let root = Block { id: "", label: "", kind: .Group { columns: .None, children: [] } }
+    let p = BlockParser { d: BlockDiagram { blocks: [root] }, ids: [], kind: kind.clone(), max_items }
+    let skipped = Skipped {}
+    for line in body {
+        for s in statements(line.text) {
+            if !block_statement(mut p, s)? { skipped.record(line.line, s) }
+        }
+    }
+    if p.d.blocks.len() <= 1 { fail skipped.no_items(kind) }
+    for b in mut p.d.blocks {
+        if p.ids.contains(b.id) { b.style = p.styles.get(b.id) }
+    }
+    p.d
+}
+
+priv fn block_budget(p: BlockParser) fails { Error } {
+    if p.d.blocks.len() + p.d.edges.len() >= p.max_items { fail item_limit(p.kind, p.max_items) }
+}
+
+priv fn block_statement(mut p: BlockParser, s: str) -> bool fails { Error } {
+    if word(s, "columns") is .Some(rest) {
+        let g = p.stack[p.stack.len() - 1]
+        let group = std.mem.replace(mut p.d.blocks[g].kind, .Node)
+        let .Group { children, .. } = group else { fail .InternalError }
+        p.d.blocks[g].kind = .Group { columns: block_span(rest), children }
+    } else if s == "end" {
+        if p.stack.len() > 1 { p.stack.truncate(p.stack.len() - 1) }
+    } else if s == "block" || s.starts_with("block:") {
+        if p.stack.len() > MAX_DEPTH { fail depth_limit(p.kind) }
+        let start: u64 = 5
+        while start < s.len() && s.byte(start) == ':' { start += 1 }
+        let colon = s.find_from(":", start) ?? s.len()
+        let id = trim_unicode(s[start..colon]).to_owned()
+        let span = if colon < s.len() {
+            let end = s.find_from(":", colon + 1) ?? s.len()
+            block_span(trim_unicode(s[colon + 1..end])) ?? 1
+        } else { 1 }
+        let i = add_block(mut p, BlockItem { id, label: .Some(""), span })?
+        p.d.blocks[i].kind = .Group { columns: .None, children: [] }
+        p.stack.push(i)
+    } else if word(s, "classDef") is .Some(rest) {
+        return p.styles.class_def(rest)
+    } else if word(s, "class") is .Some(rest) {
+        return p.styles.assign_classes(rest)
+    } else if word(s, "style") is .Some(rest) {
+        return p.styles.style(rest)
+    } else if block_edges(s) is .Some((refs, links)) {
+        let ends: Vec<u64> = []
+        for it in move refs { ends.push(add_block(mut p, move it)?) }
+        for i in 0..links.len() {
+            block_budget(p)?
+            let l = links[i]
+            p.d.edges.push(Edge {
+                from: ends[i], to: ends[i + 1], label: l.label, line: l.line, start: l.start, end: l.end
+            })
+        }
+    } else {
+        let c = Cur.new(s)
+        let items: Vec<BlockItem> = []
+        loop {
+            c.skip_ws()
+            if c.done() { break }
+            let .Some(it) = block_item(mut c) else { return false }
+            items.push(move it)
+        }
+        for it in move items { let _ = add_block(mut p, move it)? }
+    }
+    true
+}
+
+priv fn block_edges(s: str) -> Option<(Vec<BlockItem>, Vec<Link>)> {
+    let c = Cur.new(s)
+    let refs: Vec<BlockItem> = [block_item(mut c)?]
+    let links: Vec<Link> = []
+    loop {
+        c.skip_ws()
+        if c.done() { break }
+        links.push(link(mut c)?)
+        c.skip_ws()
+        refs.push(block_item(mut c)?)
+    }
+    if links.is_empty() { .None } else { .Some((refs, links)) }
+}
+
+// A repeated id can change its label and shape, but keeps its cell in the original group.
+priv fn add_block(mut p: BlockParser, move it: BlockItem) -> u64 fails { Error } {
+    if p.ids.lookup(it.id) is .Some(i) {
+        if it.label is .Some(label) { p.d.blocks[i].label = label }
+        if it.shape is .Some(form) { p.d.blocks[i].shape = form }
+        return i
+    }
+    block_budget(p)?
+    let kind: BlockKind = if it.id == "space" { .Space }
+        else if it.arrow is .Some(dir) { .Arrow(dir) } else { .Node }
+    let label = it.label ?? it.id.clone()
+    let i = p.d.blocks.len()
+    if kind != .Space && !it.id.is_empty() { p.ids.insert(it.id.clone(), i) }
+    p.d.blocks.push(Block { id: it.id, label, shape: it.shape ?? .Rect, span: it.span, kind })
+    let g = p.stack[p.stack.len() - 1]
+    let group = std.mem.replace(mut p.d.blocks[g].kind, .Node)
+    let .Group { columns, children } = group else { fail .InternalError }
+    children.push(i)
+    p.d.blocks[g].kind = .Group { columns, children }
+    i
+}
+
+priv fn block_span(s: str) -> Option<u64> {
+    let n = std.num.parse_u64(s) ?? return .None
+    .Some(std.num.clamp(n, 1, 24))
+}
+
+// `id`, `id["label"]`, `id(round)`, `id<["label"]>(right)`, each with an optional `:span`.
+priv fn block_item(mut c: Cur) -> Option<BlockItem> {
+    let it = BlockItem { id: ident(mut c)? }
+    if c.eat("<[") {
+        let end = c.rest().find("]>") ?? return .None
+        it.label = .Some(clean_quoted(c.rest()[..end]))
+        c.i += end + 2
+        if !c.eat("(") { return .None }
+        let close = c.rest().find(")") ?? return .None
+        it.arrow = .Some(match trim_unicode(c.rest()[..close]) {
+            "right" => .Right,
+            "left" => .Left,
+            "up" => .Up,
+            "down" => .Down,
+            "x" => .X,
+            "y" => .Y,
+            _ => return .None
+        })
+        c.i += close + 1
+    } else if shape(mut c) is .Some((label, form)) {
+        it.label = label
+        it.shape = .Some(form)
+    }
+    if c.peek() is .Some(':') && c.i + 1 < c.s.len() && std.text.is_ascii_digit(c.s.byte(c.i + 1)) {
+        c.bump()
+        let start = c.i
+        while !c.done() && std.text.is_ascii_digit(c.s.byte(c.i)) { c.bump() }
+        it.span = block_span(c.s[start..c.i])?
+    }
+    .Some(it)
+}
+
+priv const BLOCK_GAP: f32 = 10.0
+priv const BLOCK_PAD: f32 = 10.0
+priv const BLOCK_EDGE_GAP: f32 = 40.0
+
+priv fn block_rows(d: BlockDiagram, g: u64) -> (u64, Vec<Vec<(u64, u64)>>) {
+    let .Group { columns, children } = d.blocks[g].kind else { return (1, []) }
+    let cols = columns ?? 0
+    if columns.is_none() {
+        for k in children { cols += d.blocks[k].span }
+        cols = std.num.max(cols, 1)
+    }
+    let out: Vec<Vec<(u64, u64)>> = [[]]
+    let at: u64 = 0
+    for k in children {
+        let span = std.num.min(d.blocks[k].span, cols)
+        if at > 0 && at + span > cols {
+            out.push([])
+            at = 0
+        }
+        out[out.len() - 1].push((k, at))
+        at += span
+    }
+    (cols, out)
+}
+
+priv struct BlockLayout {
+    priv labels: Vec<Measured>
+    priv natural: Vec<Point>
+    priv rects: Vec<Rect>
+    priv row_gap: f32
+}
+
+priv fn block_pad(g: u64) -> f32 {
+    if g == 0 { 0.0 } else { BLOCK_PAD }
+}
+
+priv fn measure_block(mut l: BlockLayout, d: BlockDiagram, i: u64) -> Point {
+    let m = l.labels[i].size
+    let size = match d.blocks[i].kind {
+        .Space => pt(0.0, 0.0),
+        .Node => node_size(d.blocks[i].shape, m),
+        .Arrow(.Up | .Down | .Y) => pt(m.x + 40.0, m.y + 56.0),
+        .Arrow(_) => pt(m.x + 64.0, m.y + 36.0),
+        .Group { .. } => {
+            let (cols, rows) = block_rows(d, i)
+            let cell: f32 = 0.0
+            let height: f32 = 0.0
+            for row in rows {
+                let tall: f32 = 0.0
+                for (k, _) in row {
+                    let s = measure_block(mut l, d, k)
+                    let span = std.num.min(d.blocks[k].span, cols).to_f32()
+                    cell = cell.max((s.x - (span - 1.0) * BLOCK_GAP) / span)
+                    tall = tall.max(s.y)
+                }
+                height += tall
+            }
+            let pad = block_pad(i)
+            pt(cols.to_f32() * cell + (cols.to_f32() - 1.0) * BLOCK_GAP + 2.0 * pad,
+               height + (rows.len().to_f32() - 1.0).max(0.0) * l.row_gap + 2.0 * pad)
+        }
+    }
+    l.natural[i] = size
+    size
+}
+
+priv fn place_block(mut l: BlockLayout, d: BlockDiagram, i: u64, r: Rect) {
+    l.rects[i] = r
+    if !(d.blocks[i].kind is .Group { .. }) { return }
+    let (cols, rows) = block_rows(d, i)
+    let pad = block_pad(i)
+    let cell = (r.x1 - 2.0 * pad - (cols.to_f32() - 1.0) * BLOCK_GAP) / cols.to_f32()
+    let y = r.y0 + pad + (r.y1 - l.natural[i].y).max(0.0) / 2.0
+    for row in rows {
+        let tall: f32 = 0.0
+        for (k, _) in row { tall = tall.max(l.natural[k].y) }
+        for (k, at) in row {
+            let span = std.num.min(d.blocks[k].span, cols).to_f32()
+            let x = r.x0 + pad + at.to_f32() * (cell + BLOCK_GAP)
+            place_block(mut l, d, k, rect(x, y, span * cell + (span - 1.0) * BLOCK_GAP, tall))
+        }
+        y += tall + l.row_gap
+    }
+}
+
+priv fn block_frame(l: BlockLayout, d: BlockDiagram, i: u64) -> (Point, Point) {
+    let r = l.rects[i]
+    let n = l.natural[i]
+    let size = match d.blocks[i].kind {
+        .Group { .. } => pt(r.x1, r.y1),
+        .Arrow(_) => n,
+        _ if d.blocks[i].shape is .Circle | .DoubleCircle => n,
+        _ => pt(r.x1, n.y)
+    }
+    (pt(r.x0 + r.x1 / 2.0, r.y0 + r.y1 / 2.0), size)
+}
+
+priv fn block_outline(b: Block) -> NodeShape {
+    if b.kind is .Node { b.shape } else { .Rect }
+}
+
+priv fn draw_block(d: BlockDiagram, paint: Style, metric: Run -> Size) -> Option<Scene> {
+    let n = d.blocks.len()
+    let labels: Vec<Measured> = Vec.with_capacity(n)
+    for b in d.blocks { labels.push(measure_wrap(b.label, paint.font, 180.0, metric)) }
+    let l = BlockLayout {
+        labels,
+        natural: Vec.filled(n, pt(0.0, 0.0)),
+        rects: Vec.filled(n, rect(0.0, 0.0, 0.0, 0.0)),
+        row_gap: if d.edges.is_empty() { BLOCK_GAP } else { BLOCK_EDGE_GAP }
+    }
+    let size = measure_block(mut l, d, 0)
+    place_block(mut l, d, 0, rect(0.0, 0.0, size.x, size.y))
+    let c = Canvas {}
+    let border = group_border(paint)
+    for i in 1..n {
+        if d.blocks[i].kind is .Group { .. } {
+            let r = l.rects[i]
+            let style = d.blocks[i].style
+            let fill = if style.fill.is_some() { style.resolve(paint).0 } else { paint.palette.cluster_fill }
+            c.shape(rounded_rect(r.x0, r.y0, r.x0 + r.x1, r.y0 + r.y1, 6.0), fill, border, 1.0)
+        }
+    }
+    let edge_font = small(paint)
+    for e in d.edges {
+        let (ca, sa) = block_frame(l, d, e.from)
+        let (cb, sb) = block_frame(l, d, e.to)
+        let pa = boundary(block_outline(d.blocks[e.from]), ca, sa, cb)
+        let pb = boundary(block_outline(d.blocks[e.to]), cb, sb, ca)
+        let u = unit(pa, pb)
+        let a = pt(pa.x + u.x * inset(e.start), pa.y + u.y * inset(e.start))
+        let b = pt(pb.x - u.x * inset(e.end), pb.y - u.y * inset(e.end))
+        connector(mut c, [[a, b]], ((pa, pt(-u.x, -u.y)), (pb, u)), e, paint)
+        if e.label is .Some(text) {
+            let m = measure_wrap(text, edge_font, 160.0, metric)
+            let mid = pt((pa.x + pb.x) / 2.0, (pa.y + pb.y) / 2.0)
+            let s = label_box(m)
+            c.fill(rounded_rect(mid.x - s.x / 2.0, mid.y - s.y / 2.0,
+                                mid.x + s.x / 2.0, mid.y + s.y / 2.0, 4.0), paint.palette.surface)
+            c.label(m, mid, edge_font, paint.palette.text, .Center)
+        }
+    }
+    for i in 1..n {
+        let (ctr, extent) = block_frame(l, d, i)
+        let colors = d.blocks[i].style.resolve(paint)
+        match d.blocks[i].kind {
+            .Node => draw_shape(mut c, d.blocks[i].shape, l.labels[i], ctr, extent, colors, paint),
+            .Arrow(dir) => {
+                c.shape(block_arrow(dir, ctr, extent), colors.0, colors.1, 1.0)
+                c.label(l.labels[i], ctr, paint.font, colors.2, .Center)
+            },
+            .Space | .Group { .. } => {}
+        }
+    }
+    c.finish_fit(paint)
+}
+
+priv fn block_arrow(dir: BlockDirection, ctr: Point, size: Point) -> Vec<Point> {
+    let upright = dir is .Up | .Down | .Y
+    let (len, thick) = if upright { (size.y, size.x) } else { (size.x, size.y) }
+    let (hl, ht) = (len / 2.0, thick / 2.0)
+    let head = (thick * 0.55).min(len * 0.4)
+    let shaft = ht * 0.62
+    let both = dir is .X | .Y
+    let back = if both { -hl + head } else { -hl }
+    let pts: Vec<Point> = Vec.with_capacity(if both { 10 } else { 7 })
+    pts.push(pt(back, -shaft))
+    pts.push(pt(hl - head, -shaft))
+    pts.push(pt(hl - head, -ht))
+    pts.push(pt(hl, 0.0))
+    pts.push(pt(hl - head, ht))
+    pts.push(pt(hl - head, shaft))
+    pts.push(pt(back, shaft))
+    if both {
+        pts.push(pt(back, ht))
+        pts.push(pt(-hl, 0.0))
+        pts.push(pt(back, -ht))
+    }
+    let flip = dir is .Left | .Up
+    for p in mut pts {
+        let u = if flip { -p.x } else { p.x }
+        p = if upright { pt(ctr.x + p.y, ctr.y + u) } else { pt(ctr.x + u, ctr.y + p.y) }
+    }
+    pts
+}

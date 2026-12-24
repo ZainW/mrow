@@ -1,0 +1,254 @@
+namespace tables
+
+priv const SKIP_EXTRA: u8 = 1
+priv const SKIP_REPEAT: u8 = 2
+
+priv struct Actions {
+    entries: std.bytes.Bytes
+    count: u32
+    items: std.bytes.Bytes
+    items_count: u32
+}
+
+pub fn bstb(move text: str) -> std.bytes.Bytes fails { Bad } {
+    let r = Reader.new(move text)
+    learn(mut r)?
+    let version = named(r, "LANGUAGE_VERSION")?
+    let symbols = named(r, "SYMBOL_COUNT")?
+    let aliases = named(r, "ALIAS_COUNT")?
+    let external = named(r, "EXTERNAL_TOKEN_COUNT")?
+    let states = named(r, "STATE_COUNT")?
+    let large = named(r, "LARGE_STATE_COUNT")?
+    let fields = named(r, "FIELD_COUNT")?
+    let productions = named(r, "PRODUCTION_ID_COUNT")?
+    let longest = named(r, "MAX_ALIAS_SEQUENCE_LENGTH")?
+    let reserved = r.names.get_cloned("MAX_RESERVED_WORD_SET_SIZE") ?? 0
+    let every = (symbols + aliases).to_u64()
+
+    let actions = actions(mut r)?
+    let main = lexer(mut r, "ts_lex")?
+    let keywords = lexer(mut r, "ts_lex_keywords")?
+
+    let large_table = std.bytes.Bytes.new()
+    let large_len = zero_runs(numbers(mut r, "ts_parse_table", symbols.to_u64(), (large * symbols).to_u64())?, mut large_table)
+    let small = list(mut r, "ts_small_parse_table")?
+    let small_map = numbers(mut r, "ts_small_parse_table_map", 0, (states - large).to_u64())?
+    let field_entries = records(mut r, "ts_field_map_entries", ["field_id", "child_index", "inherited"], 0)?
+    let external_sets: u64 = 0
+    let external_states = if external > 0 { rows(mut r, "ts_external_scanner_states", external.to_u64(), mut external_sets)? } else { [] }
+    let reserved_sets: u64 = 0
+    let reserved_words = if reserved > 0 { rows(mut r, "ts_reserved_words", reserved.to_u64(), mut reserved_sets)? } else { [] }
+
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b"BSTB")
+    for n in [
+        2u32, version, symbols, aliases, named(r, "TOKEN_COUNT")?, external, external_sets.to_u32(), states, large, fields, productions, longest,
+        main.states.len().to_u32(), main.runs.len().to_u32(), main.ranges.len().to_u32(),
+        keywords.states.len().to_u32(), keywords.runs.len().to_u32(), keywords.ranges.len().to_u32(),
+        setting(mut r, "keyword_capture_token")?, reserved_sets.to_u32(), reserved,
+        actions.count, actions.items_count, (field_entries.len() / 3).to_u32(), small.len().to_u32(), large_len, 1,
+    ] { out.push_u32_le(n) }
+
+    let name = language_name(r)?
+    out.push_u16_le(name.len().to_u16())
+    out.push_str(name)
+    out.push_bytes(large_table)
+    for n in small_map { out.push_u32_le(n) }
+    for n in small { out.push_u16_le(n.to_u16()) }
+    let looks = records(mut r, "ts_symbol_metadata", ["visible", "named", "supertype"], every)?
+    for i in 0..every { out.push_byte((looks[i * 3] | (looks[i * 3 + 1] << 1)).to_u8()) }
+    words(mut r, "ts_symbol_names", every, mut out)?
+    words(mut r, "ts_field_names", fields.to_u64() + 1, mut out)?
+    for n in records(mut r, "ts_field_map_slices", ["index", "length"], productions.to_u64())? { out.push_u16_le(n.to_u16()) }
+    for i in 0..field_entries.len() / 3 {
+        out.push_u16_le(field_entries[i * 3].to_u16())
+        out.push_byte(field_entries[i * 3 + 1].to_u8())
+        out.push_byte(field_entries[i * 3 + 2].to_u8())
+    }
+    for n in numbers(mut r, "ts_alias_sequences", longest.to_u64(), (productions * longest).to_u64())? { out.push_u16_le(n.to_u16()) }
+    for n in records(mut r, "ts_lex_modes", ["lex_state", "external_lex_state", "reserved_word_set_id"], states.to_u64())? { out.push_u16_le(n.to_u16()) }
+    out.push_bytes(actions.entries)
+    out.push_bytes(actions.items)
+    push_lexer(main, mut out)
+    push_lexer(keywords, mut out)
+    if external > 0 {
+        for n in numbers(mut r, "ts_external_scanner_symbol_map", 0, external.to_u64())? { out.push_u16_le(n.to_u16()) }
+        for n in external_states { out.push_byte(n.to_u8()) }
+    }
+    for n in reserved_words { out.push_u16_le(n.to_u16()) }
+    for n in numbers(mut r, "ts_primary_state_ids", 0, states.to_u64())? { out.push_u16_le(n.to_u16()) }
+    out
+}
+
+priv fn numbers(mut r: Reader, name: str, width: u64, len: u64) -> Vec<u32> fails { Bad } {
+    let out = Vec.filled<u32>(len, 0)
+    let size: u64 = 0
+    if !open(mut r, name, mut size)? { return out }
+    let place: u64 = 0
+    while element(mut r, mut place)? is .Some(index) {
+        if width == 0 {
+            out[index] = value(mut r)?
+            continue
+        }
+        expect(mut r, "{")?
+        let column: u64 = 0
+        while element(mut r, mut column)? is .Some(i) { out[index * width + i] = value(mut r)? }
+    }
+    out
+}
+
+priv fn rows(mut r: Reader, name: str, width: u64, mut count: u64) -> Vec<u32> fails { Bad } {
+    if !open(mut r, name, mut count)? { fail Bad { what: "no $name", at: 0 } }
+    numbers(mut r, name, width, count * width)?
+}
+
+priv fn list(mut r: Reader, name: str) -> Vec<u32> fails { Bad } {
+    let out: Vec<u32> = []
+    let size: u64 = 0
+    if !open(mut r, name, mut size)? { return out }
+    let place: u64 = 0
+    while element(mut r, mut place)? is .Some(index) {
+        if index != out.len() { fail Bad { what: "a gap in $name", at: r.at } }
+        out.push(value(mut r)?)
+    }
+    out
+}
+
+priv fn records(mut r: Reader, name: str, keys: [str], len: u64) -> Vec<u32> fails { Bad } {
+    let out = Vec.filled<u32>(len * keys.len(), 0)
+    let size: u64 = 0
+    if !open(mut r, name, mut size)? { return out }
+    let place: u64 = 0
+    while element(mut r, mut place)? is .Some(index) {
+        while out.len() < (index + 1) * keys.len() { out.push(0) }
+        // The entries of the field map with more than one to a production are in one initializer.
+        let one = record(mut r, keys)?
+        for i in 0..keys.len() { out[index * keys.len() + i] = one[i] }
+    }
+    out
+}
+
+priv fn words(mut r: Reader, name: str, len: u64, mut out: std.bytes.Bytes) fails { Bad } {
+    let all = Vec.filled<str>(len, "")
+    let size: u64 = 0
+    if open(mut r, name, mut size)? {
+        let place: u64 = 0
+        while element(mut r, mut place)? is .Some(index) {
+            let word = next(mut r)?
+            if word.kind == .Text { all[index] = unquoted(r, word)? }
+        }
+    }
+    for word in all {
+        out.push_u16_le(word.len().to_u16())
+        out.push_str(word)
+    }
+}
+
+priv fn zero_runs(table: Vec<u32>, mut out: std.bytes.Bytes) -> u32 {
+    let len: u32 = 0
+    let i: u64 = 0
+    while i < table.len() {
+        if table[i] != 0 {
+            out.push_u16_le(table[i].to_u16())
+            len += 1
+            i += 1
+            continue
+        }
+        let from = i
+        while i < table.len() && table[i] == 0 && i - from < 65535 { i += 1 }
+        out.push_u16_le(0)
+        out.push_u16_le((i - from).to_u16())
+        len += 2
+    }
+    len
+}
+
+priv fn actions(mut r: Reader) -> Actions fails { Bad } {
+    let out = Actions { entries: std.bytes.Bytes.new(), count: 0, items: std.bytes.Bytes.new(), items_count: 0 }
+    let size: u64 = 0
+    if !open(mut r, "ts_parse_actions", mut size)? { fail Bad { what: "no actions", at: 0 } }
+    let places: Vec<u32> = []
+    let left: u32 = 0
+    let place: u64 = 0
+    while element(mut r, mut place)? is .Some(index) {
+        for _ in places.len()..index + 1 { places.push(std.u32.MAX) }
+        if took(mut r, "{")? {
+            if left != 0 { fail Bad { what: "an entry with too few actions", at: r.at } }
+            expect(mut r, ".")?
+            expect(mut r, "entry")?
+            expect(mut r, "=")?
+            let entry = record(mut r, ["count", "reusable"])?
+            expect(mut r, "}")?
+            places[index] = out.count
+            left = entry[0]
+            out.count += 1
+            out.entries.push_u32_le(out.items_count)
+            out.entries.push_byte(entry[0].to_u8())
+            out.entries.push_byte(entry[1].to_u8())
+            out.entries.push_u16_le(0)
+            continue
+        }
+        if left == 0 { fail Bad { what: "an action of no entry", at: r.at } }
+        left -= 1
+        action_item(mut r, mut out.items)?
+        out.items_count += 1
+    }
+    r.entries = move places
+    out
+}
+
+priv fn action_item(mut r: Reader, mut out: std.bytes.Bytes) fails { Bad } {
+    let name = next(mut r)?
+    expect(mut r, "(")?
+    let given: Vec<u32> = []
+    while !took(mut r, ")")? {
+        given.push(value(mut r)?)
+        let _ = took(mut r, ",")?
+    }
+    let word = r.text[name.from..name.to]
+    let (kind, flags): (u8, u8) = if word == "SHIFT" { (0, 0) } else if word == "SHIFT_EXTRA" { (0, SKIP_EXTRA) } else if word == "SHIFT_REPEAT" { (0, SKIP_REPEAT) } else if word == "REDUCE" { (1, given[1].to_u8()) } else if word == "ACCEPT_INPUT" { (2, 0) } else if word == "RECOVER" { (3, 0) } else { fail Bad { what: "an unknown action", at: name.from } }
+    out.push_byte(kind)
+    out.push_byte(flags)
+    out.push_u16_le(if given.is_empty() { 0 } else { given[0].to_u16() })
+    out.push_u16_le(if kind == 1 { given[3].to_u16() } else { 0 })
+    out.push_u16_le(if kind == 1 { given[2].to_u16() } else { 0 })
+}
+
+priv fn push_lexer(lexer: Lexer, mut out: std.bytes.Bytes) {
+    for state in lexer.states {
+        out.push_u16_le(state.accept)
+        out.push_u16_le(state.eof)
+        out.push_u16_le(state.other)
+        out.push_u16_le(0)
+        out.push_u32_le(state.ranges)
+        out.push_u32_le(state.ranges_len)
+        out.push_u32_le(state.runs)
+        out.push_u32_le(state.runs_len)
+    }
+    for run in lexer.runs {
+        out.push_byte(run.lo.to_u8())
+        out.push_byte(run.hi.to_u8())
+        out.push_u16_le(run.action)
+    }
+    for range in lexer.ranges {
+        out.push_u32_le(range.lo)
+        out.push_u32_le(range.hi)
+        out.push_u16_le(range.action)
+        out.push_u16_le(0)
+    }
+}
+
+/// A field of the `TSLanguage` at the end of the file. 0 if it isn't set.
+priv fn setting(mut r: Reader, name: str) -> u32 fails { Bad } {
+    let at = r.text.find(".$name = ") catch { NotFound => return 0 }
+    r.at = at + name.len() + 4
+    value(mut r)?
+}
+
+/// The grammar's name, from the function that hands it out: only later versions have it as a field.
+priv fn language_name(r: Reader) -> str fails { Bad } {
+    let start = "const TSLanguage *tree_sitter_"
+    let from = (r.text.find(start) catch { NotFound => fail Bad { what: "no language", at: 0 } }) + start.len()
+    let to = r.text.find_from("(", from) catch { NotFound => fail Bad { what: "no language", at: from } }
+    r.text[from..to]
+}

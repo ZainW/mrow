@@ -1,0 +1,66 @@
+namespace kit.gallery
+
+fn list_head(i: u64) -> bool { i % 6 == 0 }
+
+fn list_row(mut v: ui.View<Msg>, p: kit.Pal, i: u64) {
+    if list_head(i) {
+        let st = v.style(ui.Style { bg: .Some(p.layer(1u8)) })
+        v.row("h", ui.Box { w: .Fill, h: .Fixed(26.0), style: st, align: .Center, pad: ui.Insets { left: 12.0 } }) { mut v =>
+            kit.label(mut v, "t", if i == 0 { "WAITING ON ME" } else { "GROUP ${i / 6 + 1}" }, kit.sans(11.0, kit.SEMIBOLD), p.tertiary)
+        }
+    } else {
+        let on = i == 10
+        let st = v.style(ui.Style { bg: if on { .Some(p.selection()) } else { .None } })
+        v.col("r", ui.Box { w: .Fill, h: .Fixed(44.0), style: st, justify: .Center, pad: ui.Insets { left: 12.0, right: 14.0 }, gap: 2.0 }) { mut v =>
+            kit.option(mut v, "Request ${i}", on, i + 1, 60)
+            kit.line(mut v, "t", "Batch the ledger export by account", kit.sans(13.0, kit.MEDIUM), p.text, .Fill)
+            kit.line(mut v, "m", "fieldnotes/ledger!${200 + i} · Mara", kit.sans(12.0, kit.REGULAR), p.secondary, .Fill)
+        }
+    }
+}
+
+fn tab_row(mut v: ui.View<Msg>, p: kit.Pal, key: str, n: u64, open: u64, scroll: f32, w: f32) {
+    let titles: [str; 4] = ["Batch the ledger export by account", "Fix rounding in tax totals", "Drop the legacy importer", "Colour the pipeline log"]
+    let items: Vec<kit.Tab> = [kit.Tab { lead: "!${210 + i}", title: titles[i % 4].clone(), unread: i % 3 == 2, preview: i + 1 == n && n == 3 } for i in 0u64..n]
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(28.0) }) { mut v =>
+        kit.tabs(mut v, p, "strip", kit.TabStrip { scroll, room: w }, items, open, p.paper, kit.TabsLook {}) { _a => Msg.Nop }
+    }
+}
+
+fn lists_page(mut v: ui.View<Msg>, p: kit.Pal) {
+    head(mut v, p, "h-tabs", "TABS: AT THEIR WIDTH, SQUEEZED, SCROLLING WITH FADED EDGES")
+    tab_row(mut v, p, "t3", 3, 2, 0.0, INNER)
+    tab_row(mut v, p, "t5", 5, 1, 0.0, INNER)
+    tab_row(mut v, p, "t12", 12, 4, 150.0, INNER)
+    head(mut v, p, "h-list", "A LIST WITH A PINNED GROUP HEAD AND A THUMB; A TREE; A PANE'S DIVIDER, HELD")
+    v.row("lists", ui.Box { w: .Fixed(INNER), h: .Fixed(300.0), gap: 0.0 }) { mut v =>
+        let card = v.style(ui.Style { bg: .Some(p.elevated), border: .Some(p.line), border_w: 1.0, radius: 10.0, clip_children: true })
+        v.col("feed", ui.Box { w: .Fixed(250.0), h: .Fill, style: card }) { mut v =>
+            let est: Vec<f32> = [if list_head(i) { 26.0 } else { 44.0 } for i in 0u64..60]
+            let heads: Vec<bool> = [list_head(i) for i in 0u64..60]
+            let r = kit.Rows.new(est, heads)
+            r.set_view(298.0)
+            let _ = r.scroll_to(r.top(8) + 12.0)
+            kit.rows(mut v, p, "rows", r, kit.RowsLook { label: "Requests" }, { move _a => Msg.Nop }) { mut v, i, _pinned => list_row(mut v, p, i) }
+        }
+        let pane = kit.Pane { held: true, ..kit.Pane.new(250.0, 200.0, 400.0, 250.0) }
+        kit.divider(mut v, p, "edge", pane, "Sidebar width", "") { _a => Msg.Nop }
+        v.col("tree", ui.Box { w: .Fill, h: .Fill, style: card, pad: ui.Insets.all(6.0) }) { mut v =>
+            let names: [str; 7] = ["src", "data", "exports.rs", "ledger.rs", "ui", "README.md", "Cargo.toml"]
+            let rows: [kit.TreeRow; 7] = [
+                kit.TreeRow { folder: true, open: true }, kit.TreeRow { depth: 1u32, folder: true, open: true },
+                kit.TreeRow { depth: 2u32 }, kit.TreeRow { depth: 2u32 }, kit.TreeRow { depth: 1u32, folder: true },
+                kit.TreeRow {}, kit.TreeRow {},
+            ]
+            for i in 0u64..7 {
+                let on = i == 3
+                let st = v.style(ui.Style { bg: if on { .Some(p.selection()) } else { .None }, radius: 6.0 })
+                v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(26.0), style: st, align: .Center, gap: 6.0, pad: ui.Insets { left: 6.0 + rows[i].depth.to_f32() * 14.0, right: 6.0 } }) { mut v =>
+                    kit.tree_item(mut v, names[i], rows[i], on, i + 1, 7)
+                    if rows[i].folder { kit.icon(mut v, "c", if rows[i].open { kit.icons.CHEVRON_DOWN } else { kit.icons.CHEVRON_RIGHT }, 12.0, p.tertiary) } else { v.spacer("c", .Fixed(12.0), .Fixed(1.0)) }
+                    kit.line(mut v, "t", names[i], kit.mono(12.0, kit.REGULAR), if rows[i].folder { p.secondary } else { p.text }, .Fill)
+                }
+            }
+        }
+    }
+}

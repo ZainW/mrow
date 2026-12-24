@@ -1,0 +1,163 @@
+namespace mrow.atspi
+
+const ROOT: str = "/org/a11y/atspi/accessible/root"
+const CACHE: str = "/org/a11y/atspi/cache"
+const REGISTRY: str = "org.a11y.atspi.Registry"
+const ACCESS: str = "org.a11y.atspi.Accessible"
+const APP: str = "org.a11y.atspi.Application"
+const COMPONENT: str = "org.a11y.atspi.Component"
+const ACTION: str = "org.a11y.atspi.Action"
+const HYPERLINK: str = "org.a11y.atspi.Hyperlink"
+const VALUE: str = "org.a11y.atspi.Value"
+const TEXT: str = "org.a11y.atspi.Text"
+const EDIT: str = "org.a11y.atspi.EditableText"
+const SELECTION: str = "org.a11y.atspi.Selection"
+const TABLE: str = "org.a11y.atspi.Table"
+const PROPS: str = "org.freedesktop.DBus.Properties"
+const ITEM: str = "((so)(so)(so)iiassusau)"
+
+fn path(w: u64, id: u64) -> str { "/org/a11y/atspi/accessible/w${w}_$id" }
+fn reference(name: str, at: str) -> dbus.Value { .Struct([dbus.text(name), .Path(at.clone())]) }
+fn null_ref() -> dbus.Value { reference("", "/org/a11y/atspi/null") }
+
+fn role(r: ui.engine.Role) -> (u32,str) {
+    match r {
+        .Application => (75,"application")
+        .Window => (23,"frame")
+        .Alert => (2,"alert")
+        .Dialog => (16,"dialog")
+        .Status => (54,"status bar")
+        .Log => (111,"log")
+        .Region | .Search | .Complementary => (110,"landmark")
+        .Heading => (83,"heading")
+        .Image => (27,"image")
+        .Label => (29,"label")
+        .Link => (88,"link")
+        .ListBox => (98,"list box")
+        .List => (31,"list")
+        .ListItem | .Option => (32,"list item")
+        .TreeItem => (91,"tree item")
+        .Tree => (65,"tree")
+        .Tab => (37,"page tab")
+        .TabList => (38,"page tab list")
+        .TabPanel | .ScrollView => (49,"scroll pane")
+        .Button | .DefaultButton => (43,"button")
+        .Checkbox => (7,"check box")
+        .Radio => (44,"radio button")
+        .Switch | .ToggleButton => (62,"toggle button")
+        .Slider => (51,"slider")
+        .Separator => (50,"separator")
+        .SpinButton => (52,"spin button")
+        .ProgressBar => (42,"progress bar")
+        .TextField => (79,"entry")
+        .Table | .Grid => (55,"table")
+        .Row => (90,"table row")
+        .ColumnHeader => (10,"column header")
+        .RowHeader => (47,"row header")
+        .GridCell | .Cell => (56,"table cell")
+        .Group | .RadioGroup | .Figure => (39,"panel")
+        .Code | .ListMarker => (116,"static")
+        .Mark => (127,"mark")
+        .Menu => (33,"menu")
+        .MenuItem => (35,"menu item")
+        .Tooltip => (64,"tool tip")
+        .BlockQuote => (105,"block quote")
+        .Embed => (78,"embedded")
+        .Note | .Presentation => (85,"section")
+    }
+}
+
+fn bit(i: u64) -> u64 { 1u64 << i }
+
+pub fn states(n: Node) -> u64 {
+    if n.role == .Application { return 0 }
+    let mask = bit(30)
+    if n.showing { mask |= bit(25) }
+    if n.focused { mask |= bit(12) }
+    if n.focusable { mask |= bit(11) }
+    if n.aria.busy { mask |= bit(3) }
+    if n.role == .DefaultButton { mask |= bit(39) }
+    if n.aria.modal { mask |= bit(16) }
+    if n.flags & ui.DISABLED == 0 {
+        if n.flags & ui.READ_ONLY != 0 { mask |= bit(43) } else { mask |= bit(8) | bit(24) }
+        if n.flags & ui.SELECTABLE != 0 || n.role is .Option | .Tab | .TreeItem { mask |= bit(22) }
+    }
+    if n.role is .TextField | .SpinButton {
+        if n.flags & (ui.READ_ONLY | ui.DISABLED) == 0 { mask |= bit(7) }
+        mask |= bit(38) | bit(if n.aria.multiline { 17 } else { 26 })
+    }
+    if n.aria.vertical { mask |= bit(29) } else if n.role is .Slider | .TabList { mask |= bit(14) }
+    if n.role is .Radio | .Checkbox { mask |= bit(41) }
+    if n.flags & ui.REQUIRED != 0 { mask |= bit(33) }
+    if n.aria.mixed { mask |= bit(32) }
+    else if n.flags & ui.CHECKED != 0 { mask |= bit(if n.role is .Switch | .ToggleButton { 20 } else { 4 }) }
+    if n.flags & ui.SELECTED != 0 { mask |= bit(23) }
+    if n.flags & ui.EXPANDED != 0 { mask |= bit(9) | bit(10) }
+    else if n.aria.expandable { mask |= bit(9) | bit(5) }
+    if n.role == .ProgressBar && n.aria.range.is_none() { mask |= bit(32) }
+    mask
+}
+
+fn state_words(n: Node) -> dbus.Value {
+    let mask = states(n)
+    .Array { item: "u", items: [.U32((mask & 0xffffffff).to_u32()), .U32((mask >> 32).to_u32())] }
+}
+
+/// AT-SPI carries the container's count on its descendants. A flat tree item
+/// can specify its own sibling count, independent of the outer list.
+fn set_size(t: Tree, n: Node) -> u64 {
+    if n.size != 0 && (n.pos != 0 || n.role is .Option | .ListItem | .TreeItem | .Row | .Tab | .Radio) { return n.size }
+    let parent = n.parent
+    while parent != 0 && t.find(parent) is .Some(p) {
+        if p.size != 0 { return p.size }
+        parent = p.parent
+    }
+    0
+}
+
+fn attributes(t: Tree, n: Node) -> dbus.Value {
+    let entries: Vec<dbus.Entry> = []
+    for (key, value) in [("posinset", n.pos), ("setsize", set_size(t,n)), ("level", n.aria.level.to_u64()),
+        ("rowindex",n.row),("colindex",n.column),("rowcount",n.rows),("colcount",n.columns)] {
+        if value > 0 { entries.push(dbus.Entry { key: dbus.text(key), value: .Str("$value") }) }
+    }
+    if !n.shortcut.is_empty() { entries.push(dbus.Entry { key: .Str("keyshortcuts"), value: dbus.text(n.shortcut) }) }
+    if !n.placeholder.is_empty() { entries.push(dbus.Entry { key: .Str("placeholder-text"), value: dbus.text(n.placeholder) }) }
+    if !n.url.is_empty() { entries.push(dbus.Entry { key: .Str("url"), value: dbus.text(n.url) }) }
+    if n.aria.current_date { entries.push(dbus.Entry { key: .Str("current"), value: .Str("date") }) }
+    if n.aria.numbered { entries.push(dbus.Entry { key: .Str("list-style"), value: .Str("numeric") }) }
+    if n.aria.live != .Off { entries.push(dbus.Entry { key: .Str("live"), value: .Str(if n.aria.live == .Polite { "polite" } else { "assertive" }) }) }
+    .Dict { pair: "ss", entries }
+}
+
+fn interfaces(n: Node) -> Vec<str> {
+    let names: Vec<str> = [ACCESS, COMPONENT]
+    if n.role == .Application { names.push(APP.clone()) }
+    if !n.action.is_empty() { names.push(ACTION.clone()) }
+    if n.role == .Link && !n.url.is_empty() { names.push(HYPERLINK.clone()) }
+    if n.role is .ListBox | .List | .TabList | .Tree | .RadioGroup | .Grid { names.push(SELECTION.clone()) }
+    if n.role is .Grid | .Table { names.push(TABLE.clone()) }
+    if n.aria.range.is_some() { names.push(VALUE.clone()) }
+    if n.role is .TextField | .SpinButton || !n.text.is_empty() { names.push(TEXT.clone()) }
+    if n.role is .TextField | .SpinButton && n.flags & (ui.DISABLED | ui.READ_ONLY) == 0 { names.push(EDIT.clone()) }
+    names
+}
+
+fn relations(t: Tree, name: str, n: Node) -> dbus.Value {
+    let items: Vec<dbus.Value> = []
+    for (kind,id) in [(2u32,n.aria.labelled_by),(3u32,n.aria.controls),(18u32,n.aria.described_by)] {
+        if !id.is_none() && t.by_id.contains(id.bits) {
+            items.push(.Struct([.U32(kind), .Array { item: "(so)", items: [reference(name,path(t.window,id.bits))] }]))
+        }
+    }
+    .Array { item: "(ua(so))", items }
+}
+
+fn record(name: str, w: u64, n: Node) -> dbus.Value {
+    let root = n.role == .Application
+    let here = if root { ROOT } else { path(w,n.id) }
+    let parent = if root { reference(REGISTRY,ROOT) } else if n.role == .Window { reference(name,ROOT) } else { reference(name,path(w,n.parent)) }
+    .Struct([reference(name,here), reference(name,ROOT), move parent, .I32(n.index.to_i32()),
+        .I32(n.children.len().to_i32()), dbus.strings(interfaces(n)), dbus.text(n.name), .U32(role(n.role).0),
+        dbus.text(n.description), state_words(n)])
+}

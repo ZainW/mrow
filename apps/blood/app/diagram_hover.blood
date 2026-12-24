@@ -1,0 +1,69 @@
+namespace mrow.diagram_view
+
+priv fn regions(mut v: ui.View<mrow.Msg>, scene: diagrams.Scene, f: Frame) {
+    if scene.hovers.is_empty() { return }
+    let hidden = v.style(ui.Style { opacity:0.0 })
+    v.stack("diagram-hits", ui.Box.fill()) { v =>
+        v.decorative()
+        for spot in scene.hovers {
+            let origin = point(f, spot.at)
+            let left = origin.x.max(0.0)
+            let top = origin.y.max(0.0)
+            let w = (origin.x + spot.size.width * f.scale).min(f.size.w) - left
+            let h = (origin.y + spot.size.height * f.scale).min(f.size.h) - top
+            if w <= 0.0 || h <= 0.0 { continue }
+            let pad = ui.Insets { left, top }
+            v.col(spot.key, ui.Box { h:.Fill, pad }) { v =>
+                v.stack("hit", ui.Box { style:hidden, ..ui.Box.fixed(w,h) }) { v =>
+                    let local = Frame { x:f.x-left, y:f.y-top, ..f }
+                    paths(mut v, local, spot.paths)
+                    v.stack("names", ui.Box.fill()) { v =>
+                        for i in spot.labels {
+                            let l: view diagrams.Label = scene.labels[i]
+                            let at = point(local, l.at)
+                            label(mut v, l, ink(scene.lit), ink(scene.pill), at.x, at.y, f.scale)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn hit(w: ui.Scene<mrow.Msg>, viewer: Option<str>) -> ui.Id {
+    let id = w.hovered()
+    if id.is_none() { return ui.Id.none() }
+    let d = w.slab.v.decl
+    let owner = if viewer is .Some(key) {
+        let preview = mrow.lightbox.preview_id()
+        if id != preview { return ui.Id.none() }
+        mrow.lightbox.large_id(key).child("drawing")
+    } else { id }
+    let .Some(node) = d.find(owner.child("diagram-hits")) else { return ui.Id.none() }
+    let end = d.end[node.to_u64()].to_u64()
+    let hot = ui.Id.none()
+    let i = node.to_u64() + 1
+    while i + 1 < end {
+        if w.slab.shown.presented[i+1].contains(w.eph.pointer_x, w.eph.pointer_y) { hot = d.id[i+1] }
+        i = d.end[i].to_u64()
+    }
+    hot
+}
+
+pub fn follow(mut app: mrow.App, window: u64, w: ui.Scene<mrow.Msg>) -> bool {
+    let hot = hit(w,mrow.lightbox.showing(app))
+    if hot == (app.diagram_hot.lookup(window) ?? ui.Id.none()) { return false }
+    app.diagram_hot.insert(window, hot)
+    true
+}
+
+priv fn light(mut v: ui.View<mrow.Msg>, first: u64, hot: ui.Id) {
+    if hot.is_none() { return }
+    for i in first..v.node_count() {
+        if v.decl.id[i] == hot {
+            v.memo_edit(i)
+            v.decl.style[i] = v.decl.intern_style(i.to_u32(), ui.Style {})
+            return
+        }
+    }
+}

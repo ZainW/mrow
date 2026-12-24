@@ -1,0 +1,1131 @@
+namespace mrow.markdown
+
+@derive(Eq)
+pub struct Doc {
+    pub key: str
+    pub base: Option<str> = .None
+    pub forge: data.Forge = .Gitlab
+    pub size: f32 = 14.0
+    pub serif: bool = true
+    pub in_thread: bool = false
+    pub secondary: bool = false
+    pub streaming: bool = false
+}
+
+pub struct Part {
+    pub key: str
+    pub source: str
+    pub summary: bool = false
+    pub open: bool = false
+    pub inside: Vec<(str, bool)> = []
+}
+
+pub fn block_key(key: str, index: u64) -> str { "$key@$index" }
+
+pub fn parts(key: str, source: str) -> Vec<Part> {
+    let out: Vec<Part> = []
+    sections(mut out, key, source, [])
+    out
+}
+
+priv const NESTED: u64 = 32
+
+priv fn without_sections(text: str) -> str {
+    let lower = text.ascii_lower_str()
+    let out = ""
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let start = text.find_from("<", at) ?? break
+        at = start+1
+        let name = if lower[at..].starts_with("/") { at+1 } else { at }
+        if !lower[name..].starts_with("details") && !lower[name..].starts_with("summary") { continue }
+        let end = text.find_from(">", at) ?? break
+        out.push(text[from..start])
+        out.push("\n\n")
+        from = end+1
+        at = from
+    }
+    out.push(text[from..])
+    out
+}
+
+priv fn sections(mut out: Vec<Part>, key: str, source: str, inside: Vec<(str, bool)>) {
+    let index: u64 = 0
+    let deepest = inside.len() == NESTED
+    for section in move data.markup.parse(if deepest { without_sections(data.markup.clean(source)) } else { source.clone() }) {
+        match move section {
+            .Markdown(text) => {
+                let (clean, _) = data.markup.strip_sizes(text)
+                out.push(Part { key: block_key(key, index), source: clean, inside: inside.clone() })
+            }
+            .Details { summary, body, .. } if deepest => out.push(Part { key: block_key(key, index), source: "$summary\n\n$body", inside: inside.clone() }),
+            .Details { summary, open, body } => {
+                let child = "$key#$index"
+                out.push(Part { key: child.clone(), source: summary, summary: true, open, inside: inside.clone() })
+                let path = inside.clone()
+                path.push((child.clone(), open))
+                sections(mut out, child, body, path)
+            }
+        }
+        index += 1
+    }
+}
+
+priv fn visible(part: Part, details: Map<str, bool>) -> bool {
+    for parent in part.inside { if !(details.lookup(parent.0) ?? parent.1) { return false } }
+    true
+}
+
+@derive(Copy)
+priv struct Nest {
+    priv lists: u64 = 0
+    priv quotes: u64 = 0
+    priv list: u64 = 0
+    priv loose: bool = false
+}
+
+priv enum Kind {
+    Prose
+    Heading(u64)
+    Summary
+    Rule
+    Picture(str)
+    Code { tokens: Vec<data.styler.Token>, diff: bool }
+    Table { first: u64, row: u64, col: u64, align: data.markup.Align }
+}
+
+priv struct Cell {
+    priv diagram: Option<diagrams.Diagram> = .None
+    priv part: u64
+    priv nest: Nest
+    priv kind: Kind
+    priv line: data.markup.Inline = data.markup.Inline {}
+    priv marker: str = ""
+    priv widest: str = ""
+    priv pills: Vec<Pill> = []
+}
+
+@derive(Copy)
+priv struct Pill { priv at: data.Range, priv nth: u64 }
+
+priv fn Cell.pill(c: Cell, start: u64) -> Option<view Pill> from { c } {
+    let i = std.slice.partition_point(c.pills,{ pill => pill.at.start < start })
+    if i < c.pills.len() && c.pills[i].at.start == start { c.pills.get_view(i) } else { .None }
+}
+
+pub struct Document {
+    priv doc: Doc
+    priv source: str
+    priv parts: Vec<Part>
+    priv cells: Vec<Cell> = []
+    priv pictures: Vec<(u64, data.images.Source)> = []
+    priv times_named: Map<str, u64> = Map.new<str, u64>()
+}
+
+priv fn push(mut d: Document, part: u64, nest: Nest, move kind: Kind, move line: data.markup.Inline) {
+    let pills: Vec<Pill> = []
+    line.links.retain { link => !link.url.is_empty() }
+    if d.doc.base is .Some(base) && !base.is_empty() && !(kind is .Code { .. } | .Summary | .Picture(_)) {
+        for link in mut line.links { link.url = data.markup.resolve_link(link.url,base) }
+        for r in line.references() {
+            let number = line.text[r.start+1..r.end]
+            let path = if line.text.byte(r.start) == '!' {
+                if d.doc.forge != .Gitlab { continue }
+                "-/merge_requests/$number"
+            } else if d.doc.forge == .Gitlab { "-/issues/$number" } else { "issues/$number" }
+            line.links.push(data.markup.Link { start: r.start, end: r.end, url: data.markup.resolve_link(path, base) })
+            let words = line.text[r.start..r.end].clone()
+            let nth = d.times_named.lookup(words) ?? 0
+            d.times_named.insert(move words, nth+1)
+            pills.push(Pill { at: r, nth })
+        }
+    }
+    line.links.sort_by({ a,b => a.start.cmp(b.start) })
+    d.cells.push(Cell { part, nest, kind, line, pills })
+}
+
+priv fn code(mut d: Document, part: u64, nest: Nest, lang: str, move text: str) {
+    let tokens = data.styler.highlight(lang, text)
+    push(mut d, part, nest, .Code { tokens, diff: lang == "diff" }, data.markup.Inline { text })
+}
+
+pub fn captioned(source: str) -> str {
+    if !source.contains("```") { return source.clone() }
+    let lines: Vec<str> = []
+    for line in source.split("\n") {
+        if line.starts_with("```") && (try line.find(" line")) is .Ok(end) && end > 3 {
+            let path: view str = line[3..end]
+            let start = if data.models.rfind(path,"/") is .Some(i) { i+1 } else { 0 }
+            if data.models.rfind(path,".") is .Some(dot) && dot >= start {
+                lines.push("`${path[start..]}` · ${line[end+1..]}\n\n```${path[dot+1..]}")
+                continue
+            }
+        }
+        lines.push(line.clone())
+    }
+    std.text.join(lines,"\n")
+}
+
+priv fn blocks(mut d: Document, part: u64, nest: Nest, move list: Vec<data.markup.Block>) {
+    for block in move list {
+        match move block {
+            .Para(line) => push(mut d, part, nest, .Prose, move line)
+            .Heading(level, line) => push(mut d, part, nest, .Heading(level), move line)
+            .Rule => push(mut d, part, nest, .Rule, data.markup.Inline {})
+            .Code { lang, text } => code(mut d, part, nest, lang, move text)
+            .Diff(text) => code(mut d, part, nest, "diff", move text)
+            .Mermaid(text) => {
+                let parsed = try diagrams.parse(text)
+                code(mut d, part, nest, "mermaid", move text)
+                let last = d.cells.len()-1
+                if parsed is .Ok(graph) { d.cells[last].diagram = .Some(graph) }
+            }
+            .Image { src, alt, .. } => {
+                if data.images.Source.resolve(src, d.doc.base) is .Some(source) { d.pictures.push((d.cells.len(), source)) }
+                push(mut d, part, nest, .Picture(src), data.markup.Inline { text: alt })
+            }
+            .List { start, items } => {
+                let number = start ?? 0
+                let group = d.cells.len()
+                let count = items.len()
+                let loose = items.any({ it => it.blocks.len() > 1 && !(it.blocks[1] is .List { .. }) })
+                for item in move items {
+                    let first = d.cells.len()
+                    blocks(mut d, part, Nest { lists: nest.lists + 1, list: group, loose, ..nest }, item.blocks)
+                    if d.cells.len() > first {
+                        d.cells[first].marker = if item.checked is .Some(done) { if done { "[x]" } else { "[ ]" } }
+                            else if start.is_some() { "$number." } else { "•" }
+                        if first == group && start.is_some() { d.cells[first].widest = "${number+count-1}." }
+                    }
+                    number += 1
+                }
+            }
+            .Quote(inner) => {
+                blocks(mut d, part, Nest { quotes: nest.quotes + 1, ..nest }, move inner)
+            }
+            .Table(t) => {
+                let first = d.cells.len()
+                let columns = t.head.len()
+                let rows: Vec<Vec<data.markup.Inline>> = [t.head]
+                for r in move t.rows { rows.push(r) }
+                let row: u64 = 0
+                for cells in move rows {
+                    cells.reserve(columns-cells.len())
+                    while cells.len() < columns { cells.push(data.markup.Inline {}) }
+                    let col: u64 = 0
+                    for line in move cells {
+                        let align = if col < t.align.len() { t.align[col] } else { data.markup.Align.Start }
+                        push(mut d, part, nest, .Table { first, row, col, align }, move line)
+                        col += 1
+                    }
+                    row += 1
+                }
+            }
+        }
+    }
+}
+
+priv fn parse(move doc: Doc, source: str) -> Document {
+    let sections = parts(doc.key, source)
+    let d = Document { doc, source: source.clone(), parts: sections }
+    for i in 0..d.parts.len() {
+        if d.parts[i].summary {
+            let text = d.parts[i].source.clone()
+            push(mut d, i, Nest {}, .Summary, data.markup.Inline { text })
+        } else {
+            let list = data.markup.parse_markdown(d.parts[i].source)
+            blocks(mut d, i, Nest {}, move list)
+        }
+    }
+    d
+}
+
+@derive(Copy, Eq)
+pub struct Point { pub cell: u64, pub byte: u64 }
+
+@derive(Copy)
+pub struct Selection {
+    pub id: u64
+    pub anchor: Point
+    pub cursor: Point
+    pub dragging: bool
+    unit: kit.PickUnit = kit.PickUnit.Char
+    held: bool = false
+    stale: bool = false
+    took_from: u32 = 0u32
+    took_to: u32 = 0u32
+    x: f32 = 0.0
+    y: f32 = 0.0
+}
+
+priv fn point_of(at: kit.Place) -> Point { Point { cell: at.text, byte: at.byte } }
+priv fn place_of(at: Point) -> kit.Place { kit.Place { text: at.cell, byte: at.byte } }
+
+priv fn chosen(id: u64, pick: kit.Pick) -> Selection {
+    let took = pick.took()
+    Selection { id, anchor: point_of(pick.anchor), cursor: point_of(pick.focus), dragging: pick.dragging, unit: pick.unit,
+        took_from: took.from.to_u32(), took_to: took.to.to_u32() }
+}
+
+priv fn pick_of(s: Selection) -> kit.Pick {
+    kit.Pick.resumed(1, place_of(s.anchor), place_of(s.cursor), kit.Range { from: s.took_from.to_u64(), to: s.took_to.to_u64() }, s.unit, s.dragging)
+}
+
+pub struct State {
+    pub docs: Map<u64, Document> = Map.new<u64, Document>()
+    pub selection: Map<u64, Selection> = Map.new<u64, Selection>()
+    pub offsets: Map<(u64,u64,u64), f32> = Map.new<(u64,u64,u64), f32>()
+}
+
+pub fn read(mut app: mrow.App, id: u64, move doc: Doc, source: str) {
+    let fresh = if app.images.documents.docs.get_view(id) is .Some(old) {
+        if old.doc == doc && old.source == source { return }
+        old.source != source || old.doc.key != doc.key || old.doc.base != doc.base || old.doc.forge != doc.forge
+    } else { true }
+    let d = if fresh { parse(move doc, source) } else {
+        let .Some(cached) = app.images.documents.docs.remove(id) else { return }
+        cached.doc = move doc
+        move cached
+    }
+    app.images.documents.docs.insert(id, move d)
+}
+
+pub fn want_pictures(mut app: mrow.App, id: u64) {
+    let wanted: Vec<data.images.Source> = []
+    if app.images.documents.docs.get_view(id) is .Some(d) {
+        for image in d.pictures { if visible(d.parts[d.cells[image.0].part], app.details) { wanted.push(image.1.clone()) } }
+    }
+    for source in wanted { let _ = mrow.images.side(mut app, source) }
+}
+
+pub fn prepare(mut app: mrow.App, id: u64, move doc: Doc, source: str) {
+    read(mut app, id, move doc, source)
+    want_pictures(mut app, id)
+}
+
+pub fn forget(mut s: State, id: u64) {
+    let _ = s.docs.remove(id)
+    for k in s.offsets.keys() { if k.1 == id { let _ = s.offsets.remove(k) } }
+    for window in s.selection.keys() {
+        if s.selection.lookup(window) is .Some(a) && a.id == id { let _ = s.selection.remove(window) }
+    }
+}
+
+pub fn Document.find(d: Document, query: str, fold: data.find.Fold) -> Vec<data.find.Hit> {
+    let hits: Vec<data.find.Hit> = []
+    if query.is_empty() { return hits }
+    for i in 0..d.cells.len() {
+        for r in fold.find(d.cells[i].line.text, query) { hits.push(data.find.Hit { cell: i, range: r }) }
+    }
+    hits
+}
+
+priv fn range(s: Selection, i: u64, len: u64) -> kit.Range {
+    let a = s.anchor
+    let b = s.cursor
+    if a.cell > b.cell || (a.cell == b.cell && a.byte > b.byte) { a = s.cursor; b = s.anchor }
+    if i < a.cell || i > b.cell { return kit.Range {} }
+    kit.Range { from: if i == a.cell { std.num.min(len, a.byte) } else { 0 },
+                to: if i == b.cell { std.num.min(len, b.byte) } else { len } }
+}
+
+priv fn clean(s: str) -> str {
+    s.replace("\u{2066}","").replace("\u{2069}","").replace("\u{200b}","").replace("\u{202f}\u{202f}","")
+}
+
+priv fn chosen_words(app: mrow.App, win: u64, id: u64) -> str {
+    let .Some(s) = app.images.documents.selection.lookup(win) else { return "" }
+    if s.id != id { return "" }
+    let .Some(d) = app.images.documents.docs.get_view(id) else { return "" }
+    selected(d, s, app.details)
+}
+
+pub fn selected(d: Document, selection: Selection, details: Map<str, bool>) -> str {
+    let text = ""
+    for i in 0..d.cells.len() {
+        let c: view Cell = d.cells[i]
+        if !visible(d.parts[c.part], details) { continue }
+        let r = range(selection, i, c.line.text.len())
+        if r.is_empty() { continue }
+        if !text.is_empty() {
+            if c.kind is .Table { col, .. } && col > 0 { text.push("\t") } else { text.push("\n") }
+        }
+        text.push(clean(c.line.text[c.line.text.floor_char_boundary(r.from)..c.line.text.floor_char_boundary(r.to)].clone()))
+    }
+    text
+}
+
+@derive(Copy)
+pub enum Msg {
+    Toggle(u64, u64)
+    Select(u64, Point, ui.DragKind)
+    Press(u64, Point, u32, bool, (f32, f32))
+    Drag(u64, Point, (f32, f32), (f32, f32))
+    Context(u64, Point, (f32, f32))
+    SelectAll(u64)
+    Copy(u64)
+    Open(u64, u64, u64)
+    Picture(u64, u64)
+    Scroll(u64, u64, f32)
+}
+
+pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
+    let win = fx.window
+    match m {
+        .Toggle(id, part) => {
+            let .Some(d) = app.images.documents.docs.get_view(id) else { return }
+            if part >= d.parts.len() { return }
+            let p: view Part = d.parts[part]
+            let open = app.details.lookup(p.key) ?? p.open
+            app.details.insert(p.key.clone(), !open)
+        }
+        .Press(id, point, clicks, shift, pointer) => {
+            let .Some(d) = app.images.documents.docs.get_view(id) else { return }
+            if point.cell >= d.cells.len() { return }
+            let pick = kit.Pick {}
+            if app.images.documents.selection.lookup(win) is .Some(s) && s.id == id { pick = pick_of(s) }
+            let unit = if shift && clicks <= 1u32 { kit.PickUnit.Char } else { kit.pick_unit(clicks) }
+            pick.press(1, kit.reach_at(d.cells[point.cell].line.text, point.cell, point.byte, unit), clicks, shift)
+            mrow.select.drop(mut app, win)
+            let _ = mrow.detail.kit_diff.unselect(mut app)
+            mrow.select.let_go(mut app, win)
+            mrow.select.hold(mut app, win, pointer.0, pointer.1)
+            app.images.documents.selection.insert(win, chosen(id, pick))
+        }
+        .Drag(id, point, here, pointer) => {
+            on(mut app, .Select(id, point, .Move), mut fx)
+            let .Some(s) = app.images.documents.selection.lookup(win) else { return }
+            if s.id != id || !s.dragging { return }
+            app.images.documents.selection.insert(win, Selection { held: true, stale: false, x: here.0, y: here.1, ..s })
+            mrow.select.hold(mut app, win, pointer.0, pointer.1)
+        }
+        .Context(id, point, at) => {
+            let .Some(d) = app.images.documents.docs.get_view(id) else { return }
+            if point.cell >= d.cells.len() { return }
+            let menu = mrow.menus.State { kind: .Text, at: .Some(at) }
+            for link in d.cells[point.cell].line.links {
+                if point.byte < link.start || point.byte > link.end { continue }
+                if mrow.openable(link.url).is_some() {
+                    menu.add("open-link", "Open Link")
+                    menu.add("copy-link", "Copy Link")
+                    let url = link.url.clone()
+                    mrow.menus.show(mut app, url, move menu)
+                    return
+                }
+            }
+            let .Some(s) = app.images.documents.selection.lookup(win) else { return }
+            if s.id != id { return }
+            let text = selected(d, s, app.details)
+            if text.is_empty() { return }
+            menu.add("copy", "Copy")
+            mrow.menus.show(mut app, text, move menu)
+        }
+        .Select(id, point, phase) => {
+            let old = app.images.documents.selection.lookup(win)
+            if phase != .Move { mrow.select.let_go(mut app, win) }
+            if phase == .Cancel { let _ = app.images.documents.selection.remove(win); return }
+            let .Some(d) = app.images.documents.docs.get_view(id) else { return }
+            if point.cell >= d.cells.len() { return }
+            let text: view str = d.cells[point.cell].line.text
+            let pick = kit.Pick {}
+            if phase == .Start {
+                mrow.select.drop(mut app, win)
+                pick.press(1, kit.reach_at(text, point.cell, point.byte, .Char), 1u32, false)
+            } else if old is .Some(s) && s.dragging && s.id == id {
+                pick = pick_of(s)
+                pick.drag(kit.reach_at(text, point.cell, point.byte, pick.unit))
+                if phase == .End { pick.release() }
+            } else { return }
+            let held = if old is .Some(s) { s.held && pick.dragging } else { false }
+            let was = old ?? chosen(id, pick)
+            app.images.documents.selection.insert(win, Selection { held, x: was.x, y: was.y, ..chosen(id, pick) })
+            if phase == .End { fx.select(win, chosen_words(app, win, id)) }
+        }
+        .SelectAll(id) => {
+            app.images.documents.selection.insert(win, Selection { id, anchor: Point { cell: 0, byte: 0 },
+                cursor: Point { cell: std.u64.MAX, byte: 0 }, dragging: false })
+            fx.select(win, chosen_words(app, win, id))
+        }
+        .Copy(id) => {
+            let text = chosen_words(app, win, id)
+            if !text.is_empty() { fx.push(.Copy(win, move text)) }
+        }
+        .Open(id, cell, link) => {
+            let .Some(d) = app.images.documents.docs.get_view(id) else { return }
+            if cell >= d.cells.len() || link >= d.cells[cell].line.links.len() { return }
+            let url = d.cells[cell].line.links[link].url.clone()
+            if mrow.openable(url) is .Some(whole) { fx.push(.Link(move whole)) }
+        }
+        .Picture(id, cell) => {
+            let .Some(d) = app.images.documents.docs.get_view(id) else { return }
+            let entries: Vec<mrow.lightbox.Entry> = []
+            let at: u64 = 0
+            for i in 0..d.cells.len() {
+                if !d.doc.in_thread && i != cell { continue }
+                let c: view Cell = d.cells[i]
+                if i == cell { at = entries.len() }
+                if c.diagram.is_some() {
+                    entries.push(mrow.lightbox.diagram(mrow.lightbox.document(d.doc.key,d.parts[c.part]),c.line.text))
+                } else if c.kind is .Picture(src) && data.images.Source.resolve(src,d.doc.base).is_some() {
+                    entries.push(mrow.lightbox.picture(mrow.lightbox.document(d.doc.key,d.parts[c.part]),src.clone(),d.doc.base,c.line.text))
+                }
+            }
+            if !entries.is_empty() {
+                let thread = d.doc.in_thread
+                mrow.lightbox.open_set(mut app, move entries, at, mut fx, ui.Id.none(), thread)
+            }
+        }
+        .Scroll(id, first, x) => app.images.documents.offsets.insert((win, id, first), x)
+    }
+}
+
+priv fn face(doc: Doc, size: f32, weight: f32) -> kit.Type {
+    if doc.serif { kit.serif(size, weight) } else { kit.sans(size, weight) }
+}
+
+priv fn font(doc: Doc, c: Cell) -> kit.Type {
+    let s = doc.size
+    match c.kind {
+        .Heading(1) => face(doc, (s * 1.5).round(), kit.SEMIBOLD).lines(1.25)
+        .Heading(2) => face(doc, (s * 1.3).round(), kit.SEMIBOLD).lines(1.25)
+        .Heading(3) => face(doc, (s * 1.12).round(), kit.SEMIBOLD).lines(1.3)
+        .Heading(_) => face(doc, s, kit.SEMIBOLD).lines(1.3)
+        .Summary => face(doc, s, kit.MEDIUM)
+        .Code { .. } => kit.mono(std.num.max<f32>((s * 0.8).round(), 12.0), kit.REGULAR).lines(1.45)
+        .Table { row, .. } => face(doc, s, if row == 0 { kit.SEMIBOLD } else { kit.REGULAR }).lines(1.5).tabular()
+        _ => face(doc, s, kit.REGULAR).lines(1.5)
+    }
+}
+
+priv fn styles(app: mrow.App, c: Cell, p: kit.Pal, base: kit.Type, ink: ui.Color, query: str, current: Option<data.Range>) -> Vec<kit.Span> {
+    let out: Vec<kit.Span> = []
+    let line: view data.markup.Inline = c.line
+    let hits: Vec<data.Range> = if query.is_empty() { [] } else { data.find.Fold {}.find(line.text, query) }
+    let cuts: Vec<u64> = []
+    for s in line.spans { cuts.push(s.start); cuts.push(s.end) }
+    for s in line.links { cuts.push(s.start); cuts.push(s.end) }
+    for s in hits { cuts.push(s.start); cuts.push(s.end) }
+    if c.kind is .Code { tokens, .. } {
+        for t in tokens { cuts.push(t.start); cuts.push(t.end) }
+    }
+    if cuts.is_empty() { return out }
+    cuts.sort()
+    let tok: u64 = 0
+    let j: u64 = 0
+    let marks: Vec<u64> = []
+    for k in 0..line.spans.len() { marks.push(k) }
+    marks.sort_by({ x,y => line.spans[x].start.cmp(line.spans[y].start) })
+    let begun: u64 = 0
+    let over: Vec<u64> = []
+    let colours = mrow.code.theme_of(app.code, p)
+    for i in 1..cuts.len() {
+        let a = cuts[i-1]
+        let b = cuts[i]
+        if a >= b || b > line.text.len() { continue }
+        let s = kit.Span { from: a, to: b, ty: base, color: ink }
+        if c.kind is .Code { tokens, .. } {
+            while tok < tokens.len() && tokens[tok].end <= a { tok += 1 }
+            if tok < tokens.len() && tokens[tok].start <= a { s.color = colours.color(tokens[tok].kind) }
+        }
+        over.retain { k => line.spans[k].end > a }
+        let had = over.len()
+        while begun < marks.len() && line.spans[marks[begun]].start <= a {
+            if line.spans[marks[begun]].end > a { over.push(marks[begun]) }
+            begun += 1
+        }
+        if over.len() > had { over.sort() }
+        for k in over {
+            match line.spans[k].style {
+                .Code => {
+                    let size = base.size * 0.86
+                    // The host rounds 12.04 pt up to 12.125 at 2×. Both Ask and
+                    // thread comments use 12 pt Geist on the body text's baseline.
+                    if base.size == 14.0 {
+                        s.ty = kit.mono(size.round(), kit.REGULAR)
+                        s.baseline_shift = 1.0
+                    } else { s.ty = kit.mono(size, kit.REGULAR) }
+                }
+                .CodePad => {
+                    s.color = ui.Color.clear()
+                    s.ty = kit.mono(1.0,kit.REGULAR)
+                }
+                .Strong => s.ty = s.ty.weighted(kit.SEMIBOLD)
+                .Em | .Math => s.ty = s.ty.slanted()
+                .Strike => s.strike = true
+                .Link => {}
+            }
+        }
+        while j < line.links.len() && line.links[j].end <= a { j += 1 }
+        if j < line.links.len() && line.links[j].start <= a {
+            s.link = j.to_u32() + 1u32
+            if c.pill(line.links[j].start).is_some() {
+                s.color = p.text
+                s.bg = p.accent_soft
+                s.pad = 4.5
+                s.ty = kit.mono(std.num.max<f32>((base.size * 0.86).round(), 11.0), kit.SEMIBOLD)
+            } else { s.color = p.accent; s.underline = .Some(kit.alpha(p.accent, 0.35)) }
+        }
+        if current is .Some(at) && a >= at.start && a < at.end && mrow.detail.find.highlight(p, 0, 0, true).ink is .Some(match_ink) { s.color = match_ink }
+        out.push(s)
+    }
+    out
+}
+
+@derive(Copy)
+pub struct Options {
+    pub window: u64 = 0
+    pub width: f32
+    pub current: Option<data.find.Hit> = .None
+}
+
+@derive(Copy)
+priv struct TableFrame {
+    priv rect: ui.Rect
+    priv columns: u64
+    priv end: u64
+}
+
+priv struct Run {
+    priv chart: bool = false
+    priv cell: u64
+    priv x: f32
+    priv y: f32
+    priv w: f32
+    priv h: f32
+    priv ty: kit.Type
+    priv ink: ui.Color
+    priv spans: Vec<kit.Span>
+    priv laid: kit.Laid
+    priv pic: Option<ui.ImageId> = .None
+    priv left: f32 = 0.0
+    priv top: f32 = 0.0
+    priv scroll: u64 = 0
+    priv most: f32 = 0.0
+    priv offset: f32 = 0.0
+    priv found: Vec<data.Range> = []
+    priv current: Option<data.Range> = .None
+    priv indent: f32 = 0.0
+    priv frame: Option<TableFrame> = .None
+    priv quote_top: f32 = 0.0
+}
+
+priv fn fit(size: (f32,f32), room: f32) -> (f32,f32) {
+    let k = std.num.min(1.0f32, room/size.0)
+    (size.0*k,size.1*k)
+}
+
+priv fn table(mut runs: Vec<Run>, d: Document, first: u64, width: f32, offset: f32) -> f32 {
+    let widths: Vec<f32> = []
+    for i in first..runs.len() {
+        let .Table { col, .. } = d.cells[runs[i].cell].kind else { continue }
+        if widths.len() == col { widths.push(0.0) }
+        widths[col] = std.num.max(widths[col], runs[i].laid.width + 20.0)
+    }
+    let total: f32 = 1.0
+    for col in widths { total += col }
+    let most = std.num.max<f32>(0.0, total-width)
+    let x = runs[first].x - std.num.min(most, offset)
+    let y = runs[first].y
+    let h = runs[first].ty.line_height() + 12.5
+    let bottom = y
+    let start = x + 0.5
+    for i in first..runs.len() {
+        let .Table { row, col, align, first: group } = d.cells[runs[i].cell].kind else { continue }
+        if col == 0 { x = start }
+        let w = widths[col]
+        let space = w - runs[i].laid.width
+        let left = match align { .Start => 10.0, .Center => space*0.5, .End => space-10.0 }
+        runs[i].x = x
+        runs[i].y = y + row.to_f32()*h
+        runs[i].left = left
+        runs[i].top = 6.5
+        runs[i].w = w
+        runs[i].h = h+0.5
+        runs[i].scroll = group
+        runs[i].most = most
+        runs[i].offset = std.num.min(most, offset)
+        x += w
+        bottom = runs[i].y + h + 0.5
+    }
+    runs[first].frame = .Some(TableFrame { rect: ui.Rect.new(start-0.5,y,total,bottom-y), columns: widths.len(), end: runs.len() })
+    bottom
+}
+
+priv fn margins(c: Cell) -> (f32,f32) {
+    if c.nest.lists > 0 { return (8.0,12.0) }
+    match c.kind {
+        .Heading(1) => (28.0,12.0), .Heading(2) => (24.0,10.0), .Heading(_) => (20.0,8.0)
+        .Picture(_) => (24.0,24.0), .Code { .. } => (12.0,24.0)
+        .Table { .. } => (12.0,16.0), .Rule => (32.0,32.0)
+        _ => (12.0,12.0)
+    }
+}
+
+priv fn gap(prev: Cell, c: Cell, size: f32) -> f32 {
+    if prev.part != c.part { return size * if prev.kind is .Summary { 0.6 } else { 0.75 } }
+    if c.nest.lists > 0 && prev.nest.lists > 0 {
+        if c.nest.lists > prev.nest.lists { return 4.0 }
+        if c.marker.is_empty() { return 8.0 }
+        return if c.nest.loose { 12.0 } else { size*0.3 }
+    }
+    let space = std.num.max(margins(prev).1,margins(c).0)
+    if prev.nest.quotes != c.nest.quotes { std.num.max<f32>(space,16.0) } else { space }
+}
+
+priv fn layout(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, d: Document, id: u64, opt: Options, query: str) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let y: f32 = 0.0
+    let first: u64 = 0
+    let columns: Vec<f32> = []
+    for i in 0..d.cells.len() {
+        let c: view Cell = d.cells[i]
+        let part: view Part = d.parts[c.part]
+        if !visible(part, app.details) { continue }
+        let continued = c.kind is .Table { first: group, .. } && i != group
+        let quote_top = y
+        if !out.is_empty() && !continued {
+            let prev: view Cell = d.cells[out[out.len()-1].cell]
+            y += gap(prev,c,d.doc.size)
+            if prev.nest.quotes == 0 { quote_top = y }
+        }
+        let x = part.inside.len().to_f32() * 22.0 + c.nest.quotes.to_f32() * 14.0
+        let indent: f32 = 0.0
+        if c.nest.lists > 0 {
+            columns.truncate(std.num.min(columns.len(),c.nest.lists))
+            if columns.len() < c.nest.lists || i == c.nest.list {
+                let widest: view str = d.cells[c.nest.list].widest
+                let body = face(d.doc,d.doc.size,kit.REGULAR)
+                let measured = if widest.is_empty() { 0.0 } else {
+                    let space = std.num.max<f32>(0.0, kit.width_of(mut v, "x x", body) - kit.width_of(mut v, "xx", body))
+                    // Round to layout precision before taking the ceiling. With Charis at
+                    // 14 pt the two spaces and "2." measure 20.001953 pt on HarfBuzz.
+                    let span = kit.width_of(mut v, widest, body.tabular()) + 2.0 * space
+                    ui.engine.points(ui.engine.units(span)).ceil()
+                }
+                let col = std.num.max(d.doc.size*1.3,measured)
+                columns.reserve(c.nest.lists-columns.len())
+                while columns.len() < c.nest.lists { columns.push(col) }
+                columns[c.nest.lists-1] = col
+            }
+            if c.marker == "[x]" || c.marker == "[ ]" { columns[c.nest.lists-1] = 24.0 }
+            for column in columns { x += column; indent = column }
+        }
+        let width = std.num.max<f32>(1.0, opt.width-x)
+        let ty = font(d.doc, c)
+        let ink = if d.doc.secondary || c.nest.quotes > 0 { p.secondary } else { p.text }
+        if c.diagram is .Some(graph) {
+            let key = mrow.lightbox.document(d.doc.key,part)
+            let height: Option<f32> = .None
+            v.col_at("diagram", i, position(x,y)) { mut v =>
+                height = mrow.diagram_view.diagram(mut v,app,p,opt.window,key,c.line.text,width,d.doc.in_thread,d.doc.size,.Some(graph))
+            }
+            if height is .Some(h) {
+                out.push(Run { cell:i, x,y, w:width, h, ty, ink, spans:[], laid:kit.Laid {}, indent, quote_top, chart:true })
+                y += h
+                continue
+            }
+        }
+        let current: Option<data.Range> = if opt.current is .Some(hit) && hit.cell == i { .Some(hit.range) } else { .None }
+        let spans = styles(app, c, p, ty, ink, query, current)
+        // Keep the parser's directional isolates and byte indices. Rune gives a pair of
+        // narrow spaces exactly 3.5 points, independently of the body font.
+        for mark in c.line.spans {
+            if mark.style != .CodePad { continue }
+            let piece: view str = c.line.text[mark.start..mark.end]
+            let pad: f32 = if piece.contains("\u{202f}") { 3.5 } else { 0.0 }
+            let at = std.slice.partition_point(spans,{ span => span.from < mark.start })
+            if at < spans.len() && spans[at].from == mark.start { spans[at].pad = (pad-kit.width_of(mut v,piece,spans[at].ty))*0.5 }
+        }
+        let left: f32 = if c.kind is .Summary | .Picture(_) { 22.0 } else if c.kind is .Code { .. } { 12.5 } else { 0.0 }
+        let top: f32 = if c.kind is .Code { .. } { 10.5 } else { 0.0 }
+        let wide = c.kind is .Code { .. } | .Table { .. }
+        let laid = kit.lay(mut v, c.line.text, spans, ty, kit.Wrap { width: std.num.max<f32>(1.0,width-left), single: wide, anywhere: !wide })
+        // rune-kit leaves out a missing picture that has no words.
+        let missing = c.kind is .Picture(_) && c.line.text.is_empty()
+        let h = if c.kind is .Rule { 0.5 } else if missing { 0.0 } else { laid.height() + top * 2.0 }
+        let r = Run { cell: i, x, y, w: width, h, ty, ink, spans, laid, left, top, indent, quote_top, current }
+        if !query.is_empty() { r.found = data.find.Fold {}.find(c.line.text, query) }
+        if c.kind is .Picture(src) && data.images.Source.resolve(src, d.doc.base) is .Some(source) {
+            if mrow.images.peek(app, source) is .Ready { size, .. } && mrow.images.ready_source(app, source, opt.window) is .Some(image) {
+                let (w, height) = fit(size, width)
+                r.w = w
+                r.h = height
+                r.pic = .Some(image)
+                r.left = 0.0
+            }
+        }
+        if c.kind is .Table { first: group, .. } {
+            if !continued { first = out.len() }
+            out.push(move r)
+            if i+1 == d.cells.len() || !(d.cells[i+1].kind is .Table { first: next, .. } && next == group) {
+                y = table(mut out, d, first, width, app.images.documents.offsets.lookup((opt.window,id,group)) ?? 0.0)
+            }
+        } else {
+            if c.kind is .Code { .. } {
+                r.scroll = i
+                r.most = std.num.max<f32>(0.0, r.laid.width + 25.0 - width)
+                r.offset = std.num.min(r.most, app.images.documents.offsets.lookup((opt.window,id,i)) ?? 0.0)
+                r.left -= r.offset
+            }
+            y += r.h
+            out.push(move r)
+        }
+    }
+    out
+}
+
+priv fn rect(mut v: ui.View<mrow.Msg>, at: ui.Rect, color: ui.Color) {
+    let _ = v.paint_rect(ui.PaintRect { at, fill: color })
+}
+
+priv fn paint(mut v: ui.View<mrow.Msg>, p: kit.Pal, d: Document, r: Run, selection: Option<Selection>, id: u64) {
+    let c: view Cell = d.cells[r.cell]
+    let x = r.x
+    let y = r.y
+    let h = r.h
+    for depth in 0..d.parts[c.part].inside.len() {
+        rect(mut v, ui.Rect.new(7.0 + depth.to_f32()*22.0, y, 2.0, h), p.line)
+    }
+    for depth in 0..c.nest.quotes {
+        let left = d.parts[c.part].inside.len().to_f32()*22.0 + depth.to_f32()*14.0
+        let start = if depth == 0 { r.quote_top } else { y }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left,start,2.0,y+h-start), fill: p.strong_line, radius: 1.0 })
+    }
+    if c.marker == "[x]" || c.marker == "[ ]" {
+        let done = c.marker == "[x]"
+        let a = ui.Rect.new(x-r.indent, y+(r.ty.line_height()-16.0)*0.5, 16.0, 16.0)
+        let _ = v.paint_rect(ui.PaintRect { at: a, fill: if done { p.layer(1u8) } else { p.paper },
+            border_color: p.strong_line, border_w: 1.0, radius: 6.0 })
+        if done {
+            let _ = v.paint_text(kit.icons.CHECK.glyph(), ui.PaintText { at: a, color: p.secondary, font: ui.Font.aligned(12.0, kit.FACE_ICONS,.Center) })
+        }
+    }
+    if r.chart { return }
+    match c.kind {
+        .Rule => { rect(mut v, ui.Rect.new(x,y,r.w,0.5), p.line); return }
+        .Picture(_) => if r.pic.is_some() || r.h == 0.0 { return }
+        .Table { row, .. } => {
+            if r.frame is .Some(frame) {
+                let at = frame.rect
+                let fill = p.layer(1u8)
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at.x,y,at.w,h), fill, radius: 6.0 })
+                rect(mut v,ui.Rect.new(at.x,y+h-6.0,at.w,6.0),fill)
+                let _ = v.paint_rect(ui.PaintRect { at, fill: ui.Color.clear(), border_color: p.line, border_w: 0.5, radius: 6.0 })
+            }
+            if row > 0 { rect(mut v,ui.Rect.new(x,y,r.w,0.5),p.line) }
+        }
+        .Code { diff, .. } => {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x,y,r.w,h), fill: p.well, border_color: p.line, border_w: 0.5, radius: 6.0 })
+            if diff {
+                let top = y+r.top
+                for line in c.line.text.split("\n") {
+                    if line.starts_with("+") || line.starts_with("-") {
+                        rect(mut v, ui.Rect.new(x,top,r.w,r.laid.lh), if line.starts_with("+") { p.added_line } else { p.removed_line })
+                    }
+                    top += r.laid.lh
+                }
+            }
+        }
+        _ => {}
+    }
+    let codes: Vec<data.Range> = []
+    for mark in c.line.spans {
+        if mark.style != .Code { continue }
+        let i = std.slice.partition_point(c.line.links,{ link => link.end < mark.end })
+        if i < c.line.links.len() && c.line.links[i].start <= mark.start { continue }
+        codes.push(data.Range { start: mark.start, end: mark.end })
+    }
+    if !codes.is_empty() {
+        for seg in r.laid.segs {
+            let i = std.slice.partition_point(codes,{ code => code.end <= seg.from })
+            if i == codes.len() || codes[i].start >= seg.to { continue }
+            let pad: f32 = 3.5
+            let height = (r.ty.size*0.86).round()+4.0
+            let top = y + r.top + seg.line.to_f32()*r.laid.lh + (r.laid.lh-height)*0.5 + if r.ty.family == .Serif && r.ty.size == 16.0 { 1.0 } else { 0.0 }
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x+r.left+seg.x-pad,top,seg.w+pad*2.0,height), fill: p.hover, radius: 4.0 })
+        }
+    }
+    for f in r.found {
+        let look = mrow.detail.find.highlight(p, f.start, f.end, r.current is .Some(at) && at.start == f.start)
+        for at in marked(r, f) {
+            let _ = v.paint_rect(ui.PaintRect { at, fill: look.on(p.paper), radius: 4.0
+                border_w: if look.ring is .Some(_) { 1.0 } else { 0.0 }, border_color: look.ring ?? ui.Color.clear() })
+        }
+    }
+    if !(c.kind is .Table { .. } | .Summary) {
+        face_text(mut v,p,c,r,selection,id,x+r.left,y+r.top)
+    }
+}
+
+priv fn words(mut v: ui.View<mrow.Msg>, p: kit.Pal, d: Document, runs: [Run], id: u64, selection: Option<Selection>) {
+    for r in runs { paint(mut v,p,d,r,selection,id) }
+}
+
+priv const LETTER_HEIGHT: f32 = 1.21
+
+priv fn marked(r: Run, f: data.Range) -> Vec<ui.Rect> {
+    let out: Vec<ui.Rect> = []
+    for seg in r.laid.segs {
+        if seg.to <= f.start || seg.from >= f.end { continue }
+        let size = if seg.span == kit.NO_SPAN { r.ty.size } else { r.spans[seg.span.to_u64()].ty.size }
+        let h = std.f32.round(size * LETTER_HEIGHT) + 2.0
+        let y = r.y + r.top + seg.line.to_f32() * r.laid.lh + (r.laid.lh - h) * 0.5
+        let x = r.x + r.left + seg.x
+        if out.len() > 0 && out[out.len() - 1].y == y { let n = out.len() - 1; out[n].w = x + seg.w + 1.5 - out[n].x }
+        else { out.push(ui.Rect.new(x - 1.5, y, seg.w + 3.0, h)) }
+    }
+    out
+}
+
+priv fn position(x: f32, y: f32) -> ui.Box {
+    ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y } }
+}
+
+priv fn edge(mut c: ui.canvas.Ctx, x: f32, inside: f32, height: f32, ink: ui.Color) {
+    let a = ui.canvas.Pt.new(x,1.0)
+    let b = ui.canvas.Pt.new(inside,1.0)
+    let d = ui.canvas.Pt.new(x,height-1.0)
+    let e = ui.canvas.Pt.new(inside,height-1.0)
+    let clear = kit.alpha(ink,0.0)
+    c.tri(a,b,d,ink,clear,ink,0u32)
+    c.tri(b,e,d,clear,clear,ink,0u32)
+}
+
+priv fn face_text(mut v: ui.View<mrow.Msg>, p: kit.Pal, c: Cell, r: Run, sel: Option<Selection>, id: u64, left: f32, top: f32) {
+    let picked = if sel is .Some(s) && s.id == id { range(s, r.cell, c.line.text.len()) } else { kit.Range {} }
+    kit.paint_laid(mut v, c.line.text, r.spans, r.ty, r.ink, r.laid, left, top, picked, p.selection())
+}
+
+priv fn table_targets(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, d: Document, id: u64, cells: [Run], table: TableFrame, opt: Options) {
+    let selection = app.images.documents.selection.lookup(opt.window)
+    let frame = table.rect
+    let h = cells[0].h - 1.0
+    let right = frame.x + frame.w
+    v.col_at("table-at", cells[0].cell, ui.Box { w: .Fixed(right), min_w: right, align: .End, pad: ui.Insets { top: frame.y } }) { mut v =>
+        v.col("table", ui.Box { w: .Fixed(frame.w), min_w: frame.w, h: .Fixed(frame.h), gap: 0.5, pad: ui.Insets.all(0.5) }) { mut v =>
+            v.role(.Table)
+            for row in 0..cells.len()/table.columns {
+                v.row_ix(row, ui.Box { h: .Fixed(h) }) { mut v =>
+                    v.role(.Row)
+                    for col in 0..table.columns {
+                        let r: view Run = cells[row*table.columns+col]
+                        let c: view Cell = d.cells[r.cell]
+                        v.stack_ix(col, ui.Box.fixed(r.w,h)) { mut v =>
+                            v.role(if row == 0 { .ColumnHeader } else { .Cell })
+                            v.name(clean(c.line.text))
+                            face_text(mut v,p,c,r,selection,id,r.left,r.top-0.5)
+                            links(mut v,app,d,id,r,opt.window,r.w,r.top-0.5)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn marker(mut v: ui.View<mrow.Msg>, p: kit.Pal, c: Cell, r: Run) {
+    if !c.marker.is_empty() && c.marker != "[x]" && c.marker != "[ ]" {
+        v.col_at("marker", r.cell, position(r.x-r.indent, r.y)) { mut v =>
+            v.stack("mark", ui.Box.fixed(r.indent, r.h)) { mut v =>
+                v.name(c.marker)
+                if c.marker != "•" { v.role(.ListMarker) }
+                let f = r.ty.tabular().font()
+                f.align = .Center
+                let at = ui.Rect.new(0.0, 0.0, r.indent, r.ty.line_height())
+                let _ = v.paint_text(c.marker, ui.PaintText { at, color: p.secondary, font: f })
+            }
+        }
+    }
+}
+
+priv fn targets(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, d: Document, id: u64, r: Run, opt: Options) {
+    let c: view Cell = d.cells[r.cell]
+    let win = opt.window
+    let text = clean(c.line.text)
+    let w = std.num.max<f32>(0.0, std.num.min(r.x+r.w, opt.width) - std.num.max<f32>(0.0, r.x))
+    if w <= 0.0 || r.chart { return }
+    v.col_ix(r.cell, position(std.num.max<f32>(0.0,r.x),r.y)) { mut v =>
+        v.stack("box", ui.Box { w: .Fixed(w), h: .Fixed(r.h) }) { mut v =>
+            match c.kind {
+                .Summary => {
+                    let part: view Part = d.parts[c.part]
+                    let open = app.details.lookup(part.key) ?? part.open
+                    kit.press(mut v, .Markdown(win, .Toggle(id,c.part)), text, if open { ui.EXPANDED } else { 0u8 }, "Details")
+                    v.aria(ui.Aria { expandable: true })
+                    face_text(mut v,p,c,r,app.images.documents.selection.lookup(win),id,r.left,r.top)
+                    v.row("arrow", ui.Box { w: .Fixed(16.0), h: .Fixed(r.ty.line_height()), align: .Center, justify: .Center }) { mut v =>
+                        kit.icon(mut v, "i", if open { kit.icons.CHEVRON_DOWN } else { kit.icons.CHEVRON_RIGHT }, d.doc.size*0.7, p.tertiary)
+                    }
+                }
+                .Picture(src) => {
+                    if r.pic is .Some(image) {
+                        let key = mrow.lightbox.document(d.doc.key, d.parts[c.part])
+                        let entry = mrow.lightbox.picture(key, src.clone(), d.doc.base, text)
+                        mrow.lightbox.thumbnail(mut v, app, entry, ui.Size { w, h: r.h }, image, win, d.doc.in_thread)
+                    } else if r.h > 0.0 {
+                        v.name(if mrow.images.lost(app, src, d.doc.base) { "$text, image unavailable" } else { "$text, loading image" })
+                        if mrow.images.broken(app, win) is .Some(image) {
+                            v.image("broken", ui.Size { w: 16.0, h: 16.0 }, image)
+                            v.decorative()
+                        }
+                    }
+                }
+                .Rule => v.decorative()
+                _ => {
+                    let more = match c.kind {
+                        .Heading(level) => "Heading $level"
+                        _ => if c.marker == "[x]" { "Checked" } else if c.marker == "[ ]" { "Unchecked" } else { "" }
+                    }
+                    if c.kind is .Code { .. } {
+                        v.role(.Code)
+                        let right = r.left + r.laid.width
+                        v.col("content", ui.Box { w: .Fixed(right), min_w: right, align: .End, pad: ui.Insets { top: r.top } }) { mut v =>
+                            v.rect("source", ui.Box { w: .Fixed(r.laid.width), min_w: r.laid.width, h: .Fixed(r.laid.height()) })
+                            kit.say(mut v, text, ui.SELECTABLE, "")
+                        }
+                    } else { kit.say(mut v, text, ui.SELECTABLE, more) }
+                    if c.kind is .Code { .. } && r.most > 0.0 && w > 2.0 {
+                        v.canvas("edges",ui.Size { w,h: r.h }) { mut canvas, _ =>
+                            let fade = std.num.min<f32>(w*0.5,28.0)
+                            if r.offset > 0.0 { edge(mut canvas,0.5,fade,r.h,p.well) }
+                            if r.offset < r.most { edge(mut canvas,w-0.5,w-fade,r.h,p.well) }
+                        }
+                        v.decorative()
+                    }
+                    links(mut v,app,d,id,r,win,w,r.top)
+                }
+            }
+        }
+    }
+}
+
+priv fn links(mut v: ui.View<mrow.Msg>, app: mrow.App, d: Document, id: u64, r: Run, win: u64, w: f32, top: f32) {
+    let c: view Cell = d.cells[r.cell]
+    for seg in r.laid.segs {
+        if seg.span == kit.NO_SPAN { continue }
+        let span = r.spans[seg.span.to_u64()]
+        if span.link == 0u32 { continue }
+        let link = span.link.to_u64()-1
+        let left = seg.x + r.left
+        if left < 0.0 || left >= w { continue }
+        let l: view data.markup.Link = c.line.links[link]
+        let words = c.line.text[l.start..l.end]
+        let pill = c.pill(l.start)
+        let about: Option<str> = if pill.is_some() { mrow.hover.reference(app, d.doc.forge, d.doc.base, words) } else { .None }
+        let (down, h) = if about.is_some() { kit.wash_of(r.ty, r.laid.lh) } else { (0.0f32, r.laid.lh) }
+        v.col_at("link", seg.from, position(left, top+seg.line.to_f32()*r.laid.lh+down)) { mut v =>
+            v.rect("open", ui.Box { w: .Fixed(std.num.min(w-left,seg.w)), h: .Fixed(h) })
+            mrow.components.link(mut v, l.url)
+            let more = if pill.is_some() && about.is_none() { "Open in ${d.doc.forge.name()}" } else { "" }
+            kit.press(mut v, .Markdown(win,.Open(id,r.cell,link)), words, 0u8, more)
+            if about is .Some(request) && pill is .Some(named) {
+                mrow.hover.pill(mut v, app, win, mrow.hover.reference_key(d.doc.key, words, named.nth), request)
+            } else if !more.is_empty() {
+                kit.tip(mut v, app.tips, more, []) { move act => .Frame(win, .Tip(move act)) }
+            }
+        }
+    }
+}
+
+priv fn hit(runs: [Run], x: f32, y: f32) -> u64 {
+    let best: u64 = 0
+    let distance = std.f32.MAX
+    for i in 0..runs.len() {
+        let r: view Run = runs[i]
+        let dx = std.num.max<f32>(0.0, std.num.max(r.x-x, x-r.x-r.w))
+        let dy = std.num.max<f32>(0.0, std.num.max(r.y-y, y-r.y-r.h))
+        let score = dy * 10000.0 + dx
+        if score < distance { best = i; distance = score }
+    }
+    best
+}
+
+priv fn input(mut v: ui.View<mrow.Msg>, d: Document, runs: [Run], id: u64, win: u64) {
+    if runs.is_empty() || !ui.engine.mark_input_last(mut v) { return }
+    let .Some(e) = ui.engine.take_input_event(mut v) else { return }
+    v.input_reply = ui.engine.INPUT_REPLY_PASS
+    let r: view Run = runs[hit(runs, e.x, e.y)]
+    let msg: Msg = match e.kind {
+        .Key { key: .Char(ch), .. } => {
+            if !e.mods.cmd && !e.mods.ctrl { return }
+            if ch == 'a' { .SelectAll(id) } else if ch == 'c' { .Copy(id) } else { return }
+        }
+        .Wheel { dx, dy, .. } => {
+            let by: f32 = if dx != 0.0 { dx } else if e.mods.shift { dy } else { return }
+            let next = std.num.clamp<f32>(r.offset+by,0.0,r.most)
+            if next == r.offset { return }
+            .Scroll(id,r.scroll,next)
+        }
+        .Down { button: .Right, .. } | .Down { button: .Left, .. } | .Move | .Up { button: .Left } | .Cancel => {
+            let text: view str = d.cells[r.cell].line.text
+            let byte = kit.index_at(mut v, text, r.spans, r.ty, r.laid, e.x-r.x-r.left, e.y-r.y-r.top)
+            let point = Point { cell: r.cell, byte }
+            match e.kind {
+                .Down { button: .Right, .. } => .Context(id, point, (e.rect.x + e.x, e.rect.y + e.y))
+                .Down { clicks, .. } => .Press(id, point, clicks, e.mods.shift, (e.rect.x + e.x, e.rect.y + e.y))
+                .Move => .Drag(id, point, (e.x, e.y), (e.rect.x + e.x, e.rect.y + e.y))
+                .Up { .. } => .Select(id, point, .End)
+                _ => .Select(id, point, .Cancel)
+            }
+        }
+        _ => return
+    }
+    v.reply = .Some(.Markdown(win,msg))
+    v.input_reply = ui.engine.INPUT_REPLY_SEND
+}
+
+pub fn paragraph(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, key: str, text: str, ty: kit.Type, ink: ui.Color, width: f32, win: u64, quiet: bool = false) {
+    let id = v.scope_id().child(key).bits
+    let _ = mrow.select.para(mut v, app, p, win, key, "words|$id", text, [], ty, ink, kit.Wrap { width }, ui.Insets.zero(), quiet)
+}
+
+pub fn markdown(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, id: u64, opt: Options, query: str = "") -> f32 {
+    let .Some(d) = app.images.documents.docs.get_view(id) else { return 0.0 }
+    let runs: Vec<Run> = []
+    let h: f32 = 0.0
+    let clip = v.style(ui.Style { clip_children: true })
+    let selection = app.images.documents.selection.lookup(opt.window)
+    let root = v.node_count()
+    v.stack(d.doc.key, ui.Box { w: .Fixed(opt.width), h: .Hug, style: clip }) { mut v =>
+        runs = layout(mut v, app, p, d, id, opt, query)
+        if !runs.is_empty() {
+            let last = runs.len()-1
+            h = runs[last].y + runs[last].h
+        }
+        v.decl.h[root] = .Fixed(h)
+        // Nothing is painted on a node that has a child, which a diagram is by now. A point holds
+        // the words then: they reach past it, and presses on the diagram miss it.
+        if runs.any({ r => r.chart }) {
+            v.stack("words", ui.Box.fixed(1.0, 1.0)) { mut v => words(mut v,p,d,runs,id,selection) }
+        } else { words(mut v,p,d,runs,id,selection) }
+        let i: u64 = 0
+        while i < runs.len() {
+            marker(mut v,p,d.cells[runs[i].cell],runs[i])
+            if runs[i].frame is .Some(frame) {
+                table_targets(mut v,app,p,d,id,runs[i..frame.end],frame,opt)
+                i = frame.end
+            } else {
+                targets(mut v,app,p,d,id,runs[i],opt)
+                i += 1
+            }
+        }
+        for r in runs {
+            let .Some(f) = r.current else { continue }
+            let at = marked(r, f)
+            if !at.is_empty() { mrow.detail.find.here(app, mut v, opt.window, at[0].x, at[0].y, at[0].w, at[0].h) }
+        }
+    }
+    input(mut v,d,runs,id,opt.window)
+    if selection is .Some(s) && s.id == id && s.dragging && s.held && s.stale && !runs.is_empty() {
+        let r: view Run = runs[hit(runs, s.x, s.y)]
+        let now = Point { cell: r.cell, byte: kit.index_at(mut v, d.cells[r.cell].line.text, r.spans, r.ty, r.laid, s.x-r.x-r.left, s.y-r.y-r.top) }
+        v.tell(.Markdown(opt.window, .Select(id, now, .Move)))
+    }
+    h
+}
+
+pub fn carried(mut app: mrow.App, win: u64, dy: f32) {
+    let .Some(s) = app.images.documents.selection.lookup(win) else { return }
+    if s.dragging && s.held { app.images.documents.selection.insert(win, Selection { y: s.y + dy, stale: true, ..s }) }
+}

@@ -1,0 +1,81 @@
+namespace highlights
+
+// Rune turns these off: on some text they never return, so the budget stops them.
+priv fn endless(lang: u8) -> bool { lang is 9 | 80 | 105 | 143 }
+
+const PIECES: [str; 72] = [
+    "\n", "\n", "\r\n", " ", " ", "\t", "    ", "\\", "\"", "'", "`", "\"\"\"", "'''", "```", "(", ")", "[", "]",
+    "{", "}", "<", ">", "</", "/>", "{{", "}}", "{%", "%}", "$${", "#{", "<%", "%>", "/*", "*/", "//", "#",
+    "--", "(*", "*)", "{-", "-}", ";", ":", "::", "=", "=>", "->", "|", "||", "&", "&amp;", "@", "$", "%",
+    "!", "?", ".", ",", "+", "*", "<<EOF\n", "EOF\n", "<script>", "</script>", "---\n", "é", "日本", "🐈", "\u{200d}",
+    "\u{0}", "0x1F", "1.5e3"
+]
+
+const WORDS: [str; 32] = [
+    "if", "else", "end", "for", "in", "while", "do", "begin", "function", "def", "fn", "class", "struct",
+    "type", "let", "var", "const", "return", "import", "from", "true", "null", "case", "match", "string",
+    "int", "public", "x", "name", "SELECT", "style", "html"
+]
+
+priv fn noise(mut t: std.Tape, most: u64) -> str {
+    let out = ""
+    for _ in 0..t.pick(most+1) {
+        if t.pick(3) == 0 { out.push(WORDS[t.pick(WORDS.len())]) } else { out.push(PIECES[t.pick(PIECES.len())]) }
+    }
+    out
+}
+
+priv fn sound(l: Lexer, source: str) -> bool {
+    let unit: u64 = 0
+    let byte: u64 = 0
+    for i in 0..l.len() {
+        let (stop,_) = l.run(i)
+        if stop.to_u64() < unit { return false }
+        while unit < stop.to_u64() && byte < source.len() {
+            let size = std.text.scalar_len(source.byte(byte))
+            unit += if size == 4 { 2 } else { 1 }
+            byte += size
+        }
+        if unit != stop.to_u64() { return false }
+    }
+    byte == source.len()
+}
+
+test "no text stops a lexer, and its runs cover the text" (seed: u64) {
+    let lexer = Lexer.new()
+    verify.property(seed: seed, trials: 4) { mut t =>
+        let text = noise(mut t,60)
+        let ok = true
+        for lang in 0..190u8 {
+            if endless(lang) { continue }
+            ok = ok && lexer.lex(lang,text) && sound(lexer,text)
+        }
+        ok
+    }
+}
+
+test "nesting ten thousand deep neither overflows the stack nor stops a lexer" {
+    let lexer = Lexer.new()
+    for open in ["(", "[", "{", "<", "{{", "$${", "`$${", "\"#{", "\"$${", "<a>", "(*", "/*", "$(", "\"$("] {
+        let text = open.repeat(10000)
+        for lang in 0..190u8 {
+            if endless(lang) { continue }
+            assert lexer.lex(lang,text) && sound(lexer,text)
+        }
+    }
+}
+
+test "a source that needs more memory than was set aside gets it" {
+    let lexer = Lexer.new()
+    let text = "+a".repeat(60000)
+    for lang in 0..190u8 {
+        if endless(lang) { continue }
+        assert lexer.lex(lang,text) && sound(lexer,text)
+    }
+}
+
+test "a spent budget leaves no runs" {
+    let lexer = Lexer.new()
+    assert !lex_within(mut lexer,174,"let x = 1;",20) && lexer.len() == 0
+    assert lexer.lex(174,"let x = 1;") && lexer.len() > 0
+}

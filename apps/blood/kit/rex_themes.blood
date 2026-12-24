@@ -1,0 +1,169 @@
+/// Rex's built-in themes (Superlogical's terminal multiplexer), taken from the interface
+/// colours in Rex.app's `SuperDesignTokens` `themes.json`, used with permission. Generated from
+/// `apps/desktop/src/ui/rex_themes.rs`: don't edit by hand.
+namespace kit.rex
+
+@derive(Copy, Eq)
+pub struct Rgba { pub rgb: u32, pub a: f32 }
+
+@derive(Copy)
+pub struct Theme {
+    pub dark: bool
+    pub bg: Rgba
+    pub sidebar: Rgba
+    pub raised: Rgba
+    pub pane: Rgba
+    pub border: Rgba
+    pub border_strong: Rgba
+    pub hover: Rgba
+    pub selected: Rgba
+    pub text: Rgba
+    pub text_secondary: Rgba
+    pub text_tertiary: Rgba
+    pub accent: Rgba
+    pub accent_dim: Rgba
+    pub danger: Rgba
+    pub success: Rgba
+    pub warning: Rgba
+    pub info: Rgba
+}
+
+pub const COUNT: u64 = 41
+
+pub fn id(i: u64) -> str {
+    match i {
+        0 => "abyssal-trench"
+        1 => "alpine-milk"
+        2 => "basalt-shore"
+        3 => "buttercream-diner"
+        4 => "cathode-amber"
+        5 => "charcoal-atelier"
+        6 => "cinder-peak"
+        7 => "coastal-linen"
+        8 => "cobalt-foundry"
+        9 => "ember-hollow"
+        10 => "glacier-mint"
+        11 => "heliotrope-haze"
+        12 => "ink-meridian"
+        13 => "ivory-gallery"
+        14 => "juniper-smoke"
+        15 => "lavender-postcard"
+        16 => "merino-dark"
+        17 => "merino-light"
+        18 => "midnight-tundra"
+        19 => "misty-forest"
+        20 => "moss-cathedral"
+        21 => "neon-arcade"
+        22 => "newsprint-fog"
+        23 => "nocturne-rose"
+        24 => "orchard-breeze"
+        25 => "oxblood-library"
+        26 => "peach-veranda"
+        27 => "petrol-lagoon"
+        28 => "phosphor-archive"
+        29 => "polar-aurora"
+        30 => "porcelain-morning"
+        31 => "roasted-umber"
+        32 => "saffron-nightfall"
+        33 => "silver-point-dark"
+        34 => "silver-point-light"
+        35 => "sonoran-dusk"
+        36 => "static-noir"
+        37 => "sunlit-parchment"
+        38 => "terracotta-noon"
+        39 => "velvet-dusk"
+        40 => "whitby-bay"
+        _ => ""
+    }
+}
+
+pub fn name(i: u64) -> str {
+    match i {
+        0 => "Abyssal Trench"
+        1 => "Alpine Milk"
+        2 => "Basalt Shore"
+        3 => "Buttercream Diner"
+        4 => "Cathode Amber"
+        5 => "Charcoal Atelier"
+        6 => "Cinder Peak"
+        7 => "Coastal Linen"
+        8 => "Cobalt Foundry"
+        9 => "Ember Hollow"
+        10 => "Glacier Mint"
+        11 => "Heliotrope Haze"
+        12 => "Ink Meridian"
+        13 => "Ivory Gallery"
+        14 => "Juniper Smoke"
+        15 => "Lavender Postcard"
+        16 => "Merino Dark"
+        17 => "Merino Light"
+        18 => "Midnight Tundra"
+        19 => "Misty Forest"
+        20 => "Moss Cathedral"
+        21 => "Neon Arcade"
+        22 => "Newsprint Fog"
+        23 => "Nocturne Rose"
+        24 => "Orchard Breeze"
+        25 => "Oxblood Library"
+        26 => "Peach Veranda"
+        27 => "Petrol Lagoon"
+        28 => "Phosphor Archive"
+        29 => "Polar Aurora"
+        30 => "Porcelain Morning"
+        31 => "Roasted Umber"
+        32 => "Saffron Nightfall"
+        33 => "Silver Point Dark"
+        34 => "Silver Point Light"
+        35 => "Sonoran Dusk"
+        36 => "Static Noir"
+        37 => "Sunlit Parchment"
+        38 => "Terracotta Noon"
+        39 => "Velvet Dusk"
+        40 => "Whitby Bay"
+        _ => ""
+    }
+}
+
+pub const THEMES: [Theme; 41] = [
+    Theme { dark: true, bg: Rgba { rgb: 0x06101A, a: 1.0 }, sidebar: Rgba { rgb: 0x0D1720, a: 1.0 }, raised: Rgba { rgb: 0x16202A, a: 1.0 }, pane: Rgba { rgb: 0x0A141D, a: 1.0 }, border: Rgba { rgb: 0x25323D, a: 1.0 }, border_strong: Rgba { rgb: 0x384652, a: 1.0 }, hover: Rgba { rgb: 0xB8CDD9, a: 0.048 }, selected: Rgba { rgb: 0xB8CDD9, a: 0.085 }, text: Rgba { rgb: 0xB8CDD9, a: 1.0 }, text_secondary: Rgba { rgb: 0x768894, a: 1.0 }, text_tertiary: Rgba { rgb: 0x5B6B77, a: 1.0 }, accent: Rgba { rgb: 0x4FE3C1, a: 1.0 }, accent_dim: Rgba { rgb: 0x4FE3C1, a: 0.092 }, danger: Rgba { rgb: 0xE26A6A, a: 1.0 }, success: Rgba { rgb: 0x52C79A, a: 1.0 }, warning: Rgba { rgb: 0xD4B25E, a: 1.0 }, info: Rgba { rgb: 0x4A90C9, a: 1.0 } },
+    Theme { dark: false, bg: Rgba { rgb: 0xFAFAFA, a: 1.0 }, sidebar: Rgba { rgb: 0xF0F0F0, a: 1.0 }, raised: Rgba { rgb: 0xFBFCFE, a: 1.0 }, pane: Rgba { rgb: 0xFAFBFD, a: 1.0 }, border: Rgba { rgb: 0xEAEBEB, a: 1.0 }, border_strong: Rgba { rgb: 0xD3D4D6, a: 1.0 }, hover: Rgba { rgb: 0x333940, a: 0.046 }, selected: Rgba { rgb: 0x333940, a: 0.088 }, text: Rgba { rgb: 0x333940, a: 1.0 }, text_secondary: Rgba { rgb: 0x696E74, a: 1.0 }, text_tertiary: Rgba { rgb: 0x878B90, a: 1.0 }, accent: Rgba { rgb: 0x2D6FB1, a: 1.0 }, accent_dim: Rgba { rgb: 0x2D6FB1, a: 0.13 }, danger: Rgba { rgb: 0xBB453D, a: 1.0 }, success: Rgba { rgb: 0x367A42, a: 1.0 }, warning: Rgba { rgb: 0x8F6600, a: 1.0 }, info: Rgba { rgb: 0x316EB8, a: 1.0 } },
+    Theme { dark: true, bg: Rgba { rgb: 0x14181A, a: 1.0 }, sidebar: Rgba { rgb: 0x1B1F21, a: 1.0 }, raised: Rgba { rgb: 0x25282A, a: 1.0 }, pane: Rgba { rgb: 0x181C1E, a: 1.0 }, border: Rgba { rgb: 0x33383A, a: 1.0 }, border_strong: Rgba { rgb: 0x464C4E, a: 1.0 }, hover: Rgba { rgb: 0xC8D3D3, a: 0.04 }, selected: Rgba { rgb: 0xC8D3D3, a: 0.072 }, text: Rgba { rgb: 0xC8D3D3, a: 1.0 }, text_secondary: Rgba { rgb: 0x879090, a: 1.0 }, text_tertiary: Rgba { rgb: 0x6A7273, a: 1.0 }, accent: Rgba { rgb: 0x7FD8C4, a: 1.0 }, accent_dim: Rgba { rgb: 0x7FD8C4, a: 0.083 }, danger: Rgba { rgb: 0xDD7A72, a: 1.0 }, success: Rgba { rgb: 0x7CBFA0, a: 1.0 }, warning: Rgba { rgb: 0xD2B071, a: 1.0 }, info: Rgba { rgb: 0x729FC0, a: 1.0 } },
+    Theme { dark: false, bg: Rgba { rgb: 0xFBF3DD, a: 1.0 }, sidebar: Rgba { rgb: 0xF0E9D6, a: 1.0 }, raised: Rgba { rgb: 0xFDF8EB, a: 1.0 }, pane: Rgba { rgb: 0xFCF6E6, a: 1.0 }, border: Rgba { rgb: 0xECE4CE, a: 1.0 }, border_strong: Rgba { rgb: 0xD7CDB9, a: 1.0 }, hover: Rgba { rgb: 0x4D3F33, a: 0.049 }, selected: Rgba { rgb: 0x4D3F33, a: 0.094 }, text: Rgba { rgb: 0x4D3F33, a: 1.0 }, text_secondary: Rgba { rgb: 0x756759, a: 1.0 }, text_tertiary: Rgba { rgb: 0x918474, a: 1.0 }, accent: Rgba { rgb: 0xB04827, a: 1.0 }, accent_dim: Rgba { rgb: 0xB04827, a: 0.125 }, danger: Rgba { rgb: 0xBD3B28, a: 1.0 }, success: Rgba { rgb: 0x4A742A, a: 1.0 }, warning: Rgba { rgb: 0x8B6200, a: 1.0 }, info: Rgba { rgb: 0x386C9E, a: 1.0 } },
+    Theme { dark: true, bg: Rgba { rgb: 0x140F08, a: 1.0 }, sidebar: Rgba { rgb: 0x1A160F, a: 1.0 }, raised: Rgba { rgb: 0x241F18, a: 1.0 }, pane: Rgba { rgb: 0x18130D, a: 1.0 }, border: Rgba { rgb: 0x3A2F1E, a: 1.0 }, border_strong: Rgba { rgb: 0x51432C, a: 1.0 }, hover: Rgba { rgb: 0xF0C88A, a: 0.047 }, selected: Rgba { rgb: 0xF0C88A, a: 0.082 }, text: Rgba { rgb: 0xF0C88A, a: 1.0 }, text_secondary: Rgba { rgb: 0x9D8259, a: 1.0 }, text_tertiary: Rgba { rgb: 0x7C6645, a: 1.0 }, accent: Rgba { rgb: 0xFFB642, a: 1.0 }, accent_dim: Rgba { rgb: 0xFFB642, a: 0.095 }, danger: Rgba { rgb: 0xE8763F, a: 1.0 }, success: Rgba { rgb: 0xB8A83F, a: 1.0 }, warning: Rgba { rgb: 0xFFB642, a: 1.0 }, info: Rgba { rgb: 0xC98D4F, a: 1.0 } },
+    Theme { dark: true, bg: Rgba { rgb: 0x161616, a: 1.0 }, sidebar: Rgba { rgb: 0x1D1D1D, a: 1.0 }, raised: Rgba { rgb: 0x262626, a: 1.0 }, pane: Rgba { rgb: 0x1A1A1A, a: 1.0 }, border: Rgba { rgb: 0x373635, a: 1.0 }, border_strong: Rgba { rgb: 0x4B4A48, a: 1.0 }, hover: Rgba { rgb: 0xD6D2CC, a: 0.04 }, selected: Rgba { rgb: 0xD6D2CC, a: 0.072 }, text: Rgba { rgb: 0xD6D2CC, a: 1.0 }, text_secondary: Rgba { rgb: 0x8F8C88, a: 1.0 }, text_tertiary: Rgba { rgb: 0x716F6C, a: 1.0 }, accent: Rgba { rgb: 0xE66543, a: 1.0 }, accent_dim: Rgba { rgb: 0xE66543, a: 0.136 }, danger: Rgba { rgb: 0xDB6D50, a: 1.0 }, success: Rgba { rgb: 0x9AAB84, a: 1.0 }, warning: Rgba { rgb: 0xCFAE7A, a: 1.0 }, info: Rgba { rgb: 0x8AA0B4, a: 1.0 } },
+    Theme { dark: true, bg: Rgba { rgb: 0x151011, a: 1.0 }, sidebar: Rgba { rgb: 0x1C1718, a: 1.0 }, raised: Rgba { rgb: 0x252021, a: 1.0 }, pane: Rgba { rgb: 0x191415, a: 1.0 }, border: Rgba { rgb: 0x383030, a: 1.0 }, border_strong: Rgba { rgb: 0x4D4443, a: 1.0 }, hover: Rgba { rgb: 0xDDCCC6, a: 0.045 }, selected: Rgba { rgb: 0xDDCCC6, a: 0.079 }, text: Rgba { rgb: 0xDDCCC6, a: 1.0 }, text_secondary: Rgba { rgb: 0x928582, a: 1.0 }, text_tertiary: Rgba { rgb: 0x736866, a: 1.0 }, accent: Rgba { rgb: 0xFF6B4A, a: 1.0 }, accent_dim: Rgba { rgb: 0xFF6B4A, a: 0.127 }, danger: Rgba { rgb: 0xF25C4A, a: 1.0 }, success: Rgba { rgb: 0x97AD72, a: 1.0 }, warning: Rgba { rgb: 0xF0A04F, a: 1.0 }, info: Rgba { rgb: 0x9188C4, a: 1.0 } },
+    Theme { dark: false, bg: Rgba { rgb: 0xFAF6EE, a: 1.0 }, sidebar: Rgba { rgb: 0xEFECE5, a: 1.0 }, raised: Rgba { rgb: 0xFCFAF5, a: 1.0 }, pane: Rgba { rgb: 0xFBF8F2, a: 1.0 }, border: Rgba { rgb: 0xEAE7E1, a: 1.0 }, border_strong: Rgba { rgb: 0xD2D1CD, a: 1.0 }, hover: Rgba { rgb: 0x3D4652, a: 0.05 }, selected: Rgba { rgb: 0x3D4652, a: 0.095 }, text: Rgba { rgb: 0x3D4652, a: 1.0 }, text_secondary: Rgba { rgb: 0x656C74, a: 1.0 }, text_tertiary: Rgba { rgb: 0x84898E, a: 1.0 }, accent: Rgba { rgb: 0x12758A, a: 1.0 }, accent_dim: Rgba { rgb: 0x12758A, a: 0.128 }, danger: Rgba { rgb: 0xB34A3D, a: 1.0 }, success: Rgba { rgb: 0x417638, a: 1.0 }, warning: Rgba { rgb: 0x8B6400, a: 1.0 }, info: Rgba { rgb: 0x346EA5, a: 1.0 } },
+    Theme { dark: true, bg: Rgba { rgb: 0x10151C, a: 1.0 }, sidebar: Rgba { rgb: 0x171C22, a: 1.0 }, raised: Rgba { rgb: 0x20252C, a: 1.0 }, pane: Rgba { rgb: 0x141920, a: 1.0 }, border: Rgba { rgb: 0x2F363E, a: 1.0 }, border_strong: Rgba { rgb: 0x424A53, a: 1.0 }, hover: Rgba { rgb: 0xC2CEDB, a: 0.042 }, selected: Rgba { rgb: 0xC2CEDB, a: 0.076 }, text: Rgba { rgb: 0xC2CEDB, a: 1.0 }, text_secondary: Rgba { rgb: 0x828C97, a: 1.0 }, text_tertiary: Rgba { rgb: 0x666F79, a: 1.0 }, accent: Rgba { rgb: 0x4FA8FF, a: 1.0 }, accent_dim: Rgba { rgb: 0x4FA8FF, a: 0.109 }, danger: Rgba { rgb: 0xE57373, a: 1.0 }, success: Rgba { rgb: 0x81B366, a: 1.0 }, warning: Rgba { rgb: 0xD4A95F, a: 1.0 }, info: Rgba { rgb: 0x4F95E0, a: 1.0 } },
+    Theme { dark: true, bg: Rgba { rgb: 0x171210, a: 1.0 }, sidebar: Rgba { rgb: 0x1E1917, a: 1.0 }, raised: Rgba { rgb: 0x272220, a: 1.0 }, pane: Rgba { rgb: 0x1B1614, a: 1.0 }, border: Rgba { rgb: 0x39322F, a: 1.0 }, border_strong: Rgba { rgb: 0x4E4641, a: 1.0 }, hover: Rgba { rgb: 0xE0CFC4, a: 0.042 }, selected: Rgba { rgb: 0xE0CFC4, a: 0.076 }, text: Rgba { rgb: 0xE0CFC4, a: 1.0 }, text_secondary: Rgba { rgb: 0x94877F, a: 1.0 }, text_tertiary: Rgba { rgb: 0x756A64, a: 1.0 }, accent: Rgba { rgb: 0xF0955C, a: 1.0 }, accent_dim: Rgba { rgb: 0xF0955C, a: 0.106 }, danger: Rgba { rgb: 0xE06C4F, a: 1.0 }, success: Rgba { rgb: 0xA3B06A, a: 1.0 }, warning: Rgba { rgb: 0xE8A75A, a: 1.0 }, info: Rgba { rgb: 0x8E9FB3, a: 1.0 } },
+    Theme { dark: false, bg: Rgba { rgb: 0xF0F9F6, a: 1.0 }, sidebar: Rgba { rgb: 0xE7EFEC, a: 1.0 }, raised: Rgba { rgb: 0xF6FBFA, a: 1.0 }, pane: Rgba { rgb: 0xF4FBF8, a: 1.0 }, border: Rgba { rgb: 0xE0EAE7, a: 1.0 }, border_strong: Rgba { rgb: 0xC8D4D0, a: 1.0 }, hover: Rgba { rgb: 0x2F4640, a: 0.049 }, selected: Rgba { rgb: 0x2F4640, a: 0.093 }, text: Rgba { rgb: 0x2F4640, a: 1.0 }, text_secondary: Rgba { rgb: 0x5C706A, a: 1.0 }, text_tertiary: Rgba { rgb: 0x7B8D87, a: 1.0 }, accent: Rgba { rgb: 0x007961, a: 1.0 }, accent_dim: Rgba { rgb: 0x007961, a: 0.125 }, danger: Rgba { rgb: 0xB5483E, a: 1.0 }, success: Rgba { rgb: 0x28784C, a: 1.0 }, warning: Rgba { rgb: 0x866700, a: 1.0 }, info: Rgba { rgb: 0x356EAA, a: 1.0 } },
+    Theme { dark: true, bg: Rgba { rgb: 0x14101F, a: 1.0 }, sidebar: Rgba { rgb: 0x1B1725, a: 1.0 }, raised: Rgba { rgb: 0x24202F, a: 1.0 }, pane: Rgba { rgb: 0x181422, a: 1.0 }, border: Rgba { rgb: 0x353042, a: 1.0 }, border_strong: Rgba { rgb: 0x4A4458, a: 1.0 }, hover: Rgba { rgb: 0xDCD2EE, a: 0.042 }, selected: Rgba { rgb: 0xDCD2EE, a: 0.075 }, text: Rgba { rgb: 0xDCD2EE, a: 1.0 }, text_secondary: Rgba { rgb: 0x8D859D, a: 1.0 }, text_tertiary: Rgba { rgb: 0x6F687F, a: 1.0 }, accent: Rgba { rgb: 0xFF7EDB, a: 1.0 }, accent_dim: Rgba { rgb: 0xFF7EDB, a: 0.108 }, danger: Rgba { rgb: 0xF66E93, a: 1.0 }, success: Rgba { rgb: 0x72E0AA, a: 1.0 }, warning: Rgba { rgb: 0xFDCA6A, a: 1.0 }, info: Rgba { rgb: 0x7A9BF5, a: 1.0 } },
+    Theme { dark: true, bg: Rgba { rgb: 0x101623, a: 1.0 }, sidebar: Rgba { rgb: 0x171D29, a: 1.0 }, raised: Rgba { rgb: 0x202734, a: 1.0 }, pane: Rgba { rgb: 0x151A26, a: 1.0 }, border: Rgba { rgb: 0x2F3645, a: 1.0 }, border_strong: Rgba { rgb: 0x434A5A, a: 1.0 }, hover: Rgba { rgb: 0xCCD6EA, a: 0.04 }, selected: Rgba { rgb: 0xCCD6EA, a: 0.071 }, text: Rgba { rgb: 0xCCD6EA, a: 1.0 }, text_secondary: Rgba { rgb: 0x848D9F, a: 1.0 }, text_tertiary: Rgba { rgb: 0x677081, a: 1.0 }, accent: Rgba { rgb: 0x83A8F2, a: 1.0 }, accent_dim: Rgba { rgb: 0x83A8F2, a: 0.102 }, danger: Rgba { rgb: 0xDE6E7C, a: 1.0 }, success: Rgba { rgb: 0x7CBF8E, a: 1.0 }, warning: Rgba { rgb: 0xD9B06E, a: 1.0 }, info: Rgba { rgb: 0x6F96E8, a: 1.0 } },
+    Theme { dark: false, bg: Rgba { rgb: 0xFFFFFF, a: 1.0 }, sidebar: Rgba { rgb: 0xF5F5F5, a: 1.0 }, raised: Rgba { rgb: 0xFBFCFE, a: 1.0 }, pane: Rgba { rgb: 0xFAFBFD, a: 1.0 }, border: Rgba { rgb: 0xEFEFF0, a: 1.0 }, border_strong: Rgba { rgb: 0xD8D9DA, a: 1.0 }, hover: Rgba { rgb: 0x1F2328, a: 0.041 }, selected: Rgba { rgb: 0x1F2328, a: 0.078 }, text: Rgba { rgb: 0x1F2328, a: 1.0 }, text_secondary: Rgba { rgb: 0x6E7175, a: 1.0 }, text_tertiary: Rgba { rgb: 0x8C8E91, a: 1.0 }, accent: Rgba { rgb: 0x1A6FD4, a: 1.0 }, accent_dim: Rgba { rgb: 0x1A6FD4, a: 0.127 }, danger: Rgba { rgb: 0xC13A24, a: 1.0 }, success: Rgba { rgb: 0x2F7D3C, a: 1.0 }, warning: Rgba { rgb: 0x966700, a: 1.0 }, info: Rgba { rgb: 0x1A6FD4, a: 1.0 } },
+    Theme { dark: true, bg: Rgba { rgb: 0x171B18, a: 1.0 }, sidebar: Rgba { rgb: 0x1E221F, a: 1.0 }, raised: Rgba { rgb: 0x282C29, a: 1.0 }, pane: Rgba { rgb: 0x1B1F1C, a: 1.0 }, border: Rgba { rgb: 0x363B37, a: 1.0 }, border_strong: Rgba { rgb: 0x4A4F4B, a: 1.0 }, hover: Rgba { rgb: 0xCCD5CD, a: 0.038 }, selected: Rgba { rgb: 0xCCD5CD, a: 0.069 }, text: Rgba { rgb: 0xCCD5CD, a: 1.0 }, text_secondary: Rgba { rgb: 0x8B938C, a: 1.0 }, text_tertiary: Rgba { rgb: 0x6E756F, a: 1.0 }, accent: Rgba { rgb: 0xA9C7AD, a: 1.0 }, accent_dim: Rgba { rgb: 0xA9C7AD, a: 0.085 }, danger: Rgba { rgb: 0xD59090, a: 1.0 }, success: Rgba { rgb: 0x99BD9B, a: 1.0 }, warning: Rgba { rgb: 0xD3BB8B, a: 1.0 }, info: Rgba { rgb: 0x8EA8C0, a: 1.0 } },
+    Theme { dark: false, bg: Rgba { rgb: 0xF7F4FB, a: 1.0 }, sidebar: Rgba { rgb: 0xEDEAF0, a: 1.0 }, raised: Rgba { rgb: 0xFAF8FD, a: 1.0 }, pane: Rgba { rgb: 0xF9F7FC, a: 1.0 }, border: Rgba { rgb: 0xE8E5ED, a: 1.0 }, border_strong: Rgba { rgb: 0xD2CED9, a: 1.0 }, hover: Rgba { rgb: 0x40374F, a: 0.047 }, selected: Rgba { rgb: 0x40374F, a: 0.09 }, text: Rgba { rgb: 0x40374F, a: 1.0 }, text_secondary: Rgba { rgb: 0x6F677C, a: 1.0 }, text_tertiary: Rgba { rgb: 0x8B8597, a: 1.0 }, accent: Rgba { rgb: 0x7758BB, a: 1.0 }, accent_dim: Rgba { rgb: 0x7758BB, a: 0.133 }, danger: Rgba { rgb: 0xB3454D, a: 1.0 }, success: Rgba { rgb: 0x367742, a: 1.0 }, warning: Rgba { rgb: 0x886307, a: 1.0 }, info: Rgba { rgb: 0x4367B6, a: 1.0 } },
+    Theme { dark: true, bg: Rgba { rgb: 0x0C0E11, a: 1.0 }, sidebar: Rgba { rgb: 0x131519, a: 1.0 }, raised: Rgba { rgb: 0x1E2023, a: 1.0 }, pane: Rgba { rgb: 0x0F1319, a: 1.0 }, border: Rgba { rgb: 0x2E3135, a: 1.0 }, border_strong: Rgba { rgb: 0x424549, a: 1.0 }, hover: Rgba { rgb: 0xE6EDF3, a: 0.042 }, selected: Rgba { rgb: 0xE6EDF3, a: 0.073 }, text: Rgba { rgb: 0xE6EDF3, a: 1.0 }, text_secondary: Rgba { rgb: 0x82878C, a: 1.0 }, text_tertiary: Rgba { rgb: 0x666A6F, a: 1.0 }, accent: Rgba { rgb: 0x3485FA, a: 1.0 }, accent_dim: Rgba { rgb: 0x3485FA, a: 0.151 }, danger: Rgba { rgb: 0xFF7B72, a: 1.0 }, success: Rgba { rgb: 0x3FB950, a: 1.0 }, warning: Rgba { rgb: 0xD29922, a: 1.0 }, info: Rgba { rgb: 0x58A6FF, a: 1.0 } },
+    Theme { dark: false, bg: Rgba { rgb: 0xF6F7F9, a: 1.0 }, sidebar: Rgba { rgb: 0xECEEF2, a: 1.0 }, raised: Rgba { rgb: 0xFAFBFC, a: 1.0 }, pane: Rgba { rgb: 0xF8F9FB, a: 1.0 }, border: Rgba { rgb: 0xE7E9EB, a: 1.0 }, border_strong: Rgba { rgb: 0xD1D2D5, a: 1.0 }, hover: Rgba { rgb: 0x1F2328, a: 0.041 }, selected: Rgba { rgb: 0x1F2328, a: 0.079 }, text: Rgba { rgb: 0x1F2328, a: 1.0 }, text_secondary: Rgba { rgb: 0x696D71, a: 1.0 }, text_tertiary: Rgba { rgb: 0x878A8E, a: 1.0 }, accent: Rgba { rgb: 0x0667D8, a: 1.0 }, accent_dim: Rgba { rgb: 0x0667D8, a: 0.122 }, danger: Rgba { rgb: 0xCF222E, a: 1.0 }, success: Rgba { rgb: 0x116329, a: 1.0 }, warning: Rgba { rgb: 0x9D5C00, a: 1.0 }, info: Rgba { rgb: 0x0667D8, a: 1.0 } },
+    Theme { dark: true, bg: Rgba { rgb: 0x0E141B, a: 1.0 }, sidebar: Rgba { rgb: 0x151B21, a: 1.0 }, raised: Rgba { rgb: 0x1E242B, a: 1.0 }, pane: Rgba { rgb: 0x12181F, a: 1.0 }, border: Rgba { rgb: 0x2D353D, a: 1.0 }, border_strong: Rgba { rgb: 0x414951, a: 1.0 }, hover: Rgba { rgb: 0xC9D4DE, a: 0.042 }, selected: Rgba { rgb: 0xC9D4DE, a: 0.075 }, text: Rgba { rgb: 0xC9D4DE, a: 1.0 }, text_secondary: Rgba { rgb: 0x818B94, a: 1.0 }, text_tertiary: Rgba { rgb: 0x656E77, a: 1.0 }, accent: Rgba { rgb: 0x8FB8D8, a: 1.0 }, accent_dim: Rgba { rgb: 0x8FB8D8, a: 0.098 }, danger: Rgba { rgb: 0xD9707C, a: 1.0 }, success: Rgba { rgb: 0x7FB88A, a: 1.0 }, warning: Rgba { rgb: 0xD8B174, a: 1.0 }, info: Rgba { rgb: 0x6DA3CF, a: 1.0 } },
+    Theme { dark: true, bg: Rgba { rgb: 0x131A16, a: 1.0 }, sidebar: Rgba { rgb: 0x1A211D, a: 1.0 }, raised: Rgba { rgb: 0x242B27, a: 1.0 }, pane: Rgba { rgb: 0x181E1A, a: 1.0 }, border: Rgba { rgb: 0x323B35, a: 1.0 }, border_strong: Rgba { rgb: 0x454E48, a: 1.0 }, hover: Rgba { rgb: 0xC4D2C5, a: 0.039 }, selected: Rgba { rgb: 0xC4D2C5, a: 0.072 }, text: Rgba { rgb: 0xC4D2C5, a: 1.0 }, text_secondary: Rgba { rgb: 0x869288, a: 1.0 }, text_tertiary: Rgba { rgb: 0x69746C, a: 1.0 }, accent: Rgba { rgb: 0x9DC2A0, a: 1.0 }, accent_dim: Rgba { rgb: 0x9DC2A0, a: 0.09 }, danger: Rgba { rgb: 0xCF7A70, a: 1.0 }, success: Rgba { rgb: 0x8FBF8F, a: 1.0 }, warning: Rgba { rgb: 0xC9AD72, a: 1.0 }, info: Rgba { rgb: 0x77A3B5, a: 1.0 } },
+    Theme { dark: true, bg: Rgba { rgb: 0x0F1710, a: 1.0 }, sidebar: Rgba { rgb: 0x161E17, a: 1.0 }, raised: Rgba { rgb: 0x1F2720, a: 1.0 }, pane: Rgba { rgb: 0x141B14, a: 1.0 }, border: Rgba { rgb: 0x2E382E, a: 1.0 }, border_strong: Rgba { rgb: 0x424C41, a: 1.0 }, hover: Rgba { rgb: 0xC6D5C2, a: 0.041 }, selected: Rgba { rgb: 0xC6D5C2, a: 0.074 }, text: Rgba { rgb: 0xC6D5C2, a: 1.0 }, text_secondary: Rgba { rgb: 0x828F80, a: 1.0 }, text_tertiary: Rgba { rgb: 0x667164, a: 1.0 }, accent: Rgba { rgb: 0x8FD48F, a: 1.0 }, accent_dim: Rgba { rgb: 0x8FD48F, a: 0.087 }, danger: Rgba { rgb: 0xD4756B, a: 1.0 }, success: Rgba { rgb: 0x74BD74, a: 1.0 }, warning: Rgba { rgb: 0xCDB35E, a: 1.0 }, info: Rgba { rgb: 0x6D9CBA, a: 1.0 } },
+    Theme { dark: true, bg: Rgba { rgb: 0x0D0D15, a: 1.0 }, sidebar: Rgba { rgb: 0x14141B, a: 1.0 }, raised: Rgba { rgb: 0x1D1D25, a: 1.0 }, pane: Rgba { rgb: 0x111118, a: 1.0 }, border: Rgba { rgb: 0x2D2E39, a: 1.0 }, border_strong: Rgba { rgb: 0x41424E, a: 1.0 }, hover: Rgba { rgb: 0xD8DCF0, a: 0.045 }, selected: Rgba { rgb: 0xD8DCF0, a: 0.079 }, text: Rgba { rgb: 0xD8DCF0, a: 1.0 }, text_secondary: Rgba { rgb: 0x818393, a: 1.0 }, text_tertiary: Rgba { rgb: 0x656775, a: 1.0 }, accent: Rgba { rgb: 0xFF4FD8, a: 1.0 }, accent_dim: Rgba { rgb: 0xFF4FD8, a: 0.14 }, danger: Rgba { rgb: 0xFF5370, a: 1.0 }, success: Rgba { rgb: 0x3DDC97, a: 1.0 }, warning: Rgba { rgb: 0xFFD166, a: 1.0 }, info: Rgba { rgb: 0x4F9CFF, a: 1.0 } },
+    Theme { dark: false, bg: Rgba { rgb: 0xF2F2F0, a: 1.0 }, sidebar: Rgba { rgb: 0xE8E8E6, a: 1.0 }, raised: Rgba { rgb: 0xF7F7F5, a: 1.0 }, pane: Rgba { rgb: 0xF5F5F3, a: 1.0 }, border: Rgba { rgb: 0xE3E3E1, a: 1.0 }, border_strong: Rgba { rgb: 0xCDCDCB, a: 1.0 }, hover: Rgba { rgb: 0x333331, a: 0.046 }, selected: Rgba { rgb: 0x333331, a: 0.087 }, text: Rgba { rgb: 0x333331, a: 1.0 }, text_secondary: Rgba { rgb: 0x696967, a: 1.0 }, text_tertiary: Rgba { rgb: 0x858583, a: 1.0 }, accent: Rgba { rgb: 0xB3402E, a: 1.0 }, accent_dim: Rgba { rgb: 0xB3402E, a: 0.121 }, danger: Rgba { rgb: 0xB3402E, a: 1.0 }, success: Rgba { rgb: 0x507045, a: 1.0 }, warning: Rgba { rgb: 0x816407, a: 1.0 }, info: Rgba { rgb: 0x4C6A90, a: 1.0 } },
+    Theme { dark: true, bg: Rgba { rgb: 0x191216, a: 1.0 }, sidebar: Rgba { rgb: 0x20191D, a: 1.0 }, raised: Rgba { rgb: 0x292226, a: 1.0 }, pane: Rgba { rgb: 0x1D161A, a: 1.0 }, border: Rgba { rgb: 0x3B3237, a: 1.0 }, border_strong: Rgba { rgb: 0x51454B, a: 1.0 }, hover: Rgba { rgb: 0xE2CDD6, a: 0.042 }, selected: Rgba { rgb: 0xE2CDD6, a: 0.074 }, text: Rgba { rgb: 0xE2CDD6, a: 1.0 }, text_secondary: Rgba { rgb: 0x96868D, a: 1.0 }, text_tertiary: Rgba { rgb: 0x786A70, a: 1.0 }, accent: Rgba { rgb: 0xF27FA5, a: 1.0 }, accent_dim: Rgba { rgb: 0xF27FA5, a: 0.111 }, danger: Rgba { rgb: 0xEC6D8B, a: 1.0 }, success: Rgba { rgb: 0x8CBA92, a: 1.0 }, warning: Rgba { rgb: 0xDFAE79, a: 1.0 }, info: Rgba { rgb: 0x8F95D6, a: 1.0 } },
+    Theme { dark: false, bg: Rgba { rgb: 0xF4F9EF, a: 1.0 }, sidebar: Rgba { rgb: 0xEAEFE6, a: 1.0 }, raised: Rgba { rgb: 0xF8FBF5, a: 1.0 }, pane: Rgba { rgb: 0xF7FBF3, a: 1.0 }, border: Rgba { rgb: 0xE4EADF, a: 1.0 }, border_strong: Rgba { rgb: 0xCCD4C7, a: 1.0 }, hover: Rgba { rgb: 0x3A4A35, a: 0.05 }, selected: Rgba { rgb: 0x3A4A35, a: 0.095 }, text: Rgba { rgb: 0x3A4A35, a: 1.0 }, text_secondary: Rgba { rgb: 0x62705D, a: 1.0 }, text_tertiary: Rgba { rgb: 0x808D7B, a: 1.0 }, accent: Rgba { rgb: 0x3B792E, a: 1.0 }, accent_dim: Rgba { rgb: 0x3B792E, a: 0.133 }, danger: Rgba { rgb: 0xB64539, a: 1.0 }, success: Rgba { rgb: 0x397A2A, a: 1.0 }, warning: Rgba { rgb: 0x866600, a: 1.0 }, info: Rgba { rgb: 0x3B6EA4, a: 1.0 } },
+    Theme { dark: true, bg: Rgba { rgb: 0x191012, a: 1.0 }, sidebar: Rgba { rgb: 0x201719, a: 1.0 }, raised: Rgba { rgb: 0x292022, a: 1.0 }, pane: Rgba { rgb: 0x1D1416, a: 1.0 }, border: Rgba { rgb: 0x3C3031, a: 1.0 }, border_strong: Rgba { rgb: 0x514443, a: 1.0 }, hover: Rgba { rgb: 0xDFCBC2, a: 0.044 }, selected: Rgba { rgb: 0xDFCBC2, a: 0.078 }, text: Rgba { rgb: 0xDFCBC2, a: 1.0 }, text_secondary: Rgba { rgb: 0x968581, a: 1.0 }, text_tertiary: Rgba { rgb: 0x776966, a: 1.0 }, accent: Rgba { rgb: 0xDA655A, a: 1.0 }, accent_dim: Rgba { rgb: 0xDA655A, a: 0.139 }, danger: Rgba { rgb: 0xD9675E, a: 1.0 }, success: Rgba { rgb: 0x94AD72, a: 1.0 }, warning: Rgba { rgb: 0xD8A55C, a: 1.0 }, info: Rgba { rgb: 0x8F97B8, a: 1.0 } },
+    Theme { dark: false, bg: Rgba { rgb: 0xFDF3EC, a: 1.0 }, sidebar: Rgba { rgb: 0xF2E9E3, a: 1.0 }, raised: Rgba { rgb: 0xFEF8F4, a: 1.0 }, pane: Rgba { rgb: 0xFEF6F1, a: 1.0 }, border: Rgba { rgb: 0xEFE4DC, a: 1.0 }, border_strong: Rgba { rgb: 0xD9CDC6, a: 1.0 }, hover: Rgba { rgb: 0x4D3A33, a: 0.048 }, selected: Rgba { rgb: 0x4D3A33, a: 0.092 }, text: Rgba { rgb: 0x4D3A33, a: 1.0 }, text_secondary: Rgba { rgb: 0x796760, a: 1.0 }, text_tertiary: Rgba { rgb: 0x94847D, a: 1.0 }, accent: Rgba { rgb: 0xA95028, a: 1.0 }, accent_dim: Rgba { rgb: 0xA95028, a: 0.128 }, danger: Rgba { rgb: 0xB5442C, a: 1.0 }, success: Rgba { rgb: 0x457630, a: 1.0 }, warning: Rgba { rgb: 0x8B6200, a: 1.0 }, info: Rgba { rgb: 0x3F6CA4, a: 1.0 } },
+    Theme { dark: true, bg: Rgba { rgb: 0x0C1618, a: 1.0 }, sidebar: Rgba { rgb: 0x141D1F, a: 1.0 }, raised: Rgba { rgb: 0x1D2628, a: 1.0 }, pane: Rgba { rgb: 0x111A1C, a: 1.0 }, border: Rgba { rgb: 0x2B3739, a: 1.0 }, border_strong: Rgba { rgb: 0x3D4B4D, a: 1.0 }, hover: Rgba { rgb: 0xC2D8D8, a: 0.041 }, selected: Rgba { rgb: 0xC2D8D8, a: 0.074 }, text: Rgba { rgb: 0xC2D8D8, a: 1.0 }, text_secondary: Rgba { rgb: 0x7C8E8F, a: 1.0 }, text_tertiary: Rgba { rgb: 0x617172, a: 1.0 }, accent: Rgba { rgb: 0x35D0C0, a: 1.0 }, accent_dim: Rgba { rgb: 0x35D0C0, a: 0.094 }, danger: Rgba { rgb: 0xE0736E, a: 1.0 }, success: Rgba { rgb: 0x6CC48E, a: 1.0 }, warning: Rgba { rgb: 0xD1B366, a: 1.0 }, info: Rgba { rgb: 0x5B9FC4, a: 1.0 } },
+    Theme { dark: true, bg: Rgba { rgb: 0x0A120C, a: 1.0 }, sidebar: Rgba { rgb: 0x111913, a: 1.0 }, raised: Rgba { rgb: 0x1A221C, a: 1.0 }, pane: Rgba { rgb: 0x0F1610, a: 1.0 }, border: Rgba { rgb: 0x243526, a: 1.0 }, border_strong: Rgba { rgb: 0x344A36, a: 1.0 }, hover: Rgba { rgb: 0xA8E5A8, a: 0.044 }, selected: Rgba { rgb: 0xA8E5A8, a: 0.078 }, text: Rgba { rgb: 0xA8E5A8, a: 1.0 }, text_secondary: Rgba { rgb: 0x689069, a: 1.0 }, text_tertiary: Rgba { rgb: 0x527253, a: 1.0 }, accent: Rgba { rgb: 0x58F158, a: 1.0 }, accent_dim: Rgba { rgb: 0x58F158, a: 0.087 }, danger: Rgba { rgb: 0xCF9A5F, a: 1.0 }, success: Rgba { rgb: 0x4FD24F, a: 1.0 }, warning: Rgba { rgb: 0xA5DC5F, a: 1.0 }, info: Rgba { rgb: 0x55B884, a: 1.0 } },
+    Theme { dark: true, bg: Rgba { rgb: 0x0B1016, a: 1.0 }, sidebar: Rgba { rgb: 0x12171C, a: 1.0 }, raised: Rgba { rgb: 0x1B2026, a: 1.0 }, pane: Rgba { rgb: 0x0F1419, a: 1.0 }, border: Rgba { rgb: 0x2B3138, a: 1.0 }, border_strong: Rgba { rgb: 0x3E454D, a: 1.0 }, hover: Rgba { rgb: 0xCFDAE2, a: 0.044 }, selected: Rgba { rgb: 0xCFDAE2, a: 0.078 }, text: Rgba { rgb: 0xCFDAE2, a: 1.0 }, text_secondary: Rgba { rgb: 0x7E878F, a: 1.0 }, text_tertiary: Rgba { rgb: 0x626A72, a: 1.0 }, accent: Rgba { rgb: 0x6EF2B8, a: 1.0 }, accent_dim: Rgba { rgb: 0x6EF2B8, a: 0.085 }, danger: Rgba { rgb: 0xEE7189, a: 1.0 }, success: Rgba { rgb: 0x55DFA2, a: 1.0 }, warning: Rgba { rgb: 0xE5C568, a: 1.0 }, info: Rgba { rgb: 0x5FA5E8, a: 1.0 } },
+    Theme { dark: false, bg: Rgba { rgb: 0xF7F9FA, a: 1.0 }, sidebar: Rgba { rgb: 0xEDEFF0, a: 1.0 }, raised: Rgba { rgb: 0xFAFCFC, a: 1.0 }, pane: Rgba { rgb: 0xF8FBFC, a: 1.0 }, border: Rgba { rgb: 0xE7EAEB, a: 1.0 }, border_strong: Rgba { rgb: 0xCFD4D6, a: 1.0 }, hover: Rgba { rgb: 0x2E3A42, a: 0.046 }, selected: Rgba { rgb: 0x2E3A42, a: 0.088 }, text: Rgba { rgb: 0x2E3A42, a: 1.0 }, text_secondary: Rgba { rgb: 0x656E75, a: 1.0 }, text_tertiary: Rgba { rgb: 0x838B91, a: 1.0 }, accent: Rgba { rgb: 0x176DBF, a: 1.0 }, accent_dim: Rgba { rgb: 0x176DBF, a: 0.127 }, danger: Rgba { rgb: 0xBA4439, a: 1.0 }, success: Rgba { rgb: 0x2F7A41, a: 1.0 }, warning: Rgba { rgb: 0x926300, a: 1.0 }, info: Rgba { rgb: 0x2B6DBC, a: 1.0 } },
+    Theme { dark: true, bg: Rgba { rgb: 0x16110D, a: 1.0 }, sidebar: Rgba { rgb: 0x1D1814, a: 1.0 }, raised: Rgba { rgb: 0x26211D, a: 1.0 }, pane: Rgba { rgb: 0x1A1511, a: 1.0 }, border: Rgba { rgb: 0x39312B, a: 1.0 }, border_strong: Rgba { rgb: 0x4E453D, a: 1.0 }, hover: Rgba { rgb: 0xD9C8B8, a: 0.045 }, selected: Rgba { rgb: 0xD9C8B8, a: 0.08 }, text: Rgba { rgb: 0xD9C8B8, a: 1.0 }, text_secondary: Rgba { rgb: 0x93867A, a: 1.0 }, text_tertiary: Rgba { rgb: 0x756960, a: 1.0 }, accent: Rgba { rgb: 0xC98A4B, a: 1.0 }, accent_dim: Rgba { rgb: 0xC98A4B, a: 0.122 }, danger: Rgba { rgb: 0xCF6F52, a: 1.0 }, success: Rgba { rgb: 0x96A86A, a: 1.0 }, warning: Rgba { rgb: 0xD3A35F, a: 1.0 }, info: Rgba { rgb: 0x8C95A8, a: 1.0 } },
+    Theme { dark: true, bg: Rgba { rgb: 0x131320, a: 1.0 }, sidebar: Rgba { rgb: 0x1A1A26, a: 1.0 }, raised: Rgba { rgb: 0x232330, a: 1.0 }, pane: Rgba { rgb: 0x171723, a: 1.0 }, border: Rgba { rgb: 0x34343E, a: 1.0 }, border_strong: Rgba { rgb: 0x484850, a: 1.0 }, hover: Rgba { rgb: 0xD9D4C8, a: 0.041 }, selected: Rgba { rgb: 0xD9D4C8, a: 0.074 }, text: Rgba { rgb: 0xD9D4C8, a: 1.0 }, text_secondary: Rgba { rgb: 0x8D8A89, a: 1.0 }, text_tertiary: Rgba { rgb: 0x6F6D70, a: 1.0 }, accent: Rgba { rgb: 0xFFC247, a: 1.0 }, accent_dim: Rgba { rgb: 0xFFC247, a: 0.088 }, danger: Rgba { rgb: 0xE0705F, a: 1.0 }, success: Rgba { rgb: 0x9CB56B, a: 1.0 }, warning: Rgba { rgb: 0xFFC247, a: 1.0 }, info: Rgba { rgb: 0x7D8FD0, a: 1.0 } },
+    Theme { dark: true, bg: Rgba { rgb: 0x131313, a: 1.0 }, sidebar: Rgba { rgb: 0x1A1A1A, a: 1.0 }, raised: Rgba { rgb: 0x232323, a: 1.0 }, pane: Rgba { rgb: 0x171717, a: 1.0 }, border: Rgba { rgb: 0x333333, a: 1.0 }, border_strong: Rgba { rgb: 0x474747, a: 1.0 }, hover: Rgba { rgb: 0xB4B4B4, a: 0.05 }, selected: Rgba { rgb: 0xB4B4B4, a: 0.09 }, text: Rgba { rgb: 0xB4B4B4, a: 1.0 }, text_secondary: Rgba { rgb: 0x898989, a: 1.0 }, text_tertiary: Rgba { rgb: 0x6C6C6C, a: 1.0 }, accent: Rgba { rgb: 0x898989, a: 1.0 }, accent_dim: Rgba { rgb: 0x898989, a: 0.134 }, danger: Rgba { rgb: 0xB4B4B4, a: 1.0 }, success: Rgba { rgb: 0x898989, a: 1.0 }, warning: Rgba { rgb: 0xB4B4B4, a: 1.0 }, info: Rgba { rgb: 0x898989, a: 1.0 } },
+    Theme { dark: false, bg: Rgba { rgb: 0xF4F4F4, a: 1.0 }, sidebar: Rgba { rgb: 0xEAEAEA, a: 1.0 }, raised: Rgba { rgb: 0xF7F9FA, a: 1.0 }, pane: Rgba { rgb: 0xF5F7F9, a: 1.0 }, border: Rgba { rgb: 0xE5E5E5, a: 1.0 }, border_strong: Rgba { rgb: 0xCFCFCF, a: 1.0 }, hover: Rgba { rgb: 0x1A1A1A, a: 0.04 }, selected: Rgba { rgb: 0x1A1A1A, a: 0.076 }, text: Rgba { rgb: 0x1A1A1A, a: 1.0 }, text_secondary: Rgba { rgb: 0x6A6A6A, a: 1.0 }, text_tertiary: Rgba { rgb: 0x878787, a: 1.0 }, accent: Rgba { rgb: 0x696969, a: 1.0 }, accent_dim: Rgba { rgb: 0x696969, a: 0.136 }, danger: Rgba { rgb: 0x5C5C5C, a: 1.0 }, success: Rgba { rgb: 0x6A6A6A, a: 1.0 }, warning: Rgba { rgb: 0x5C5C5C, a: 1.0 }, info: Rgba { rgb: 0x6A6A6A, a: 1.0 } },
+    Theme { dark: true, bg: Rgba { rgb: 0x171412, a: 1.0 }, sidebar: Rgba { rgb: 0x1E1B19, a: 1.0 }, raised: Rgba { rgb: 0x272422, a: 1.0 }, pane: Rgba { rgb: 0x1B1816, a: 1.0 }, border: Rgba { rgb: 0x393430, a: 1.0 }, border_strong: Rgba { rgb: 0x4E4842, a: 1.0 }, hover: Rgba { rgb: 0xDDD0BF, a: 0.041 }, selected: Rgba { rgb: 0xDDD0BF, a: 0.074 }, text: Rgba { rgb: 0xDDD0BF, a: 1.0 }, text_secondary: Rgba { rgb: 0x938A7E, a: 1.0 }, text_tertiary: Rgba { rgb: 0x746D64, a: 1.0 }, accent: Rgba { rgb: 0xE8A860, a: 1.0 }, accent_dim: Rgba { rgb: 0xE8A860, a: 0.097 }, danger: Rgba { rgb: 0xD96E56, a: 1.0 }, success: Rgba { rgb: 0xA0B06A, a: 1.0 }, warning: Rgba { rgb: 0xE0A45C, a: 1.0 }, info: Rgba { rgb: 0x8598B0, a: 1.0 } },
+    Theme { dark: true, bg: Rgba { rgb: 0x0A0A0A, a: 1.0 }, sidebar: Rgba { rgb: 0x101010, a: 1.0 }, raised: Rgba { rgb: 0x191919, a: 1.0 }, pane: Rgba { rgb: 0x0E0E0E, a: 1.0 }, border: Rgba { rgb: 0x2C2C2C, a: 1.0 }, border_strong: Rgba { rgb: 0x404040, a: 1.0 }, hover: Rgba { rgb: 0xEDEDED, a: 0.047 }, selected: Rgba { rgb: 0xEDEDED, a: 0.079 }, text: Rgba { rgb: 0xEDEDED, a: 1.0 }, text_secondary: Rgba { rgb: 0x818181, a: 1.0 }, text_tertiary: Rgba { rgb: 0x656565, a: 1.0 }, accent: Rgba { rgb: 0xFF3B30, a: 1.0 }, accent_dim: Rgba { rgb: 0xFF3B30, a: 0.177 }, danger: Rgba { rgb: 0xFF4D42, a: 1.0 }, success: Rgba { rgb: 0x9FD08A, a: 1.0 }, warning: Rgba { rgb: 0xE6C15C, a: 1.0 }, info: Rgba { rgb: 0x7FB2E8, a: 1.0 } },
+    Theme { dark: false, bg: Rgba { rgb: 0xF8F2E3, a: 1.0 }, sidebar: Rgba { rgb: 0xEDE8DB, a: 1.0 }, raised: Rgba { rgb: 0xFBF7EE, a: 1.0 }, pane: Rgba { rgb: 0xFAF5EA, a: 1.0 }, border: Rgba { rgb: 0xE9E3D3, a: 1.0 }, border_strong: Rgba { rgb: 0xD4CDBD, a: 1.0 }, hover: Rgba { rgb: 0x4A3F2E, a: 0.049 }, selected: Rgba { rgb: 0x4A3F2E, a: 0.094 }, text: Rgba { rgb: 0x4A3F2E, a: 1.0 }, text_secondary: Rgba { rgb: 0x726857, a: 1.0 }, text_tertiary: Rgba { rgb: 0x8E8474, a: 1.0 }, accent: Rgba { rgb: 0x975A0F, a: 1.0 }, accent_dim: Rgba { rgb: 0x975A0F, a: 0.131 }, danger: Rgba { rgb: 0xB6432E, a: 1.0 }, success: Rgba { rgb: 0x4C722A, a: 1.0 }, warning: Rgba { rgb: 0x846200, a: 1.0 }, info: Rgba { rgb: 0x376BA1, a: 1.0 } },
+    Theme { dark: false, bg: Rgba { rgb: 0xF9EFE6, a: 1.0 }, sidebar: Rgba { rgb: 0xEEE5DE, a: 1.0 }, raised: Rgba { rgb: 0xFBF5F0, a: 1.0 }, pane: Rgba { rgb: 0xFBF3EC, a: 1.0 }, border: Rgba { rgb: 0xEBE0D6, a: 1.0 }, border_strong: Rgba { rgb: 0xD6CAC0, a: 1.0 }, hover: Rgba { rgb: 0x4A382C, a: 0.048 }, selected: Rgba { rgb: 0x4A382C, a: 0.091 }, text: Rgba { rgb: 0x4A382C, a: 1.0 }, text_secondary: Rgba { rgb: 0x766559, a: 1.0 }, text_tertiary: Rgba { rgb: 0x918276, a: 1.0 }, accent: Rgba { rgb: 0xAA4A26, a: 1.0 }, accent_dim: Rgba { rgb: 0xAA4A26, a: 0.127 }, danger: Rgba { rgb: 0xB24226, a: 1.0 }, success: Rgba { rgb: 0x497125, a: 1.0 }, warning: Rgba { rgb: 0x896000, a: 1.0 }, info: Rgba { rgb: 0x426A98, a: 1.0 } },
+    Theme { dark: true, bg: Rgba { rgb: 0x171122, a: 1.0 }, sidebar: Rgba { rgb: 0x1E1828, a: 1.0 }, raised: Rgba { rgb: 0x272232, a: 1.0 }, pane: Rgba { rgb: 0x1B1525, a: 1.0 }, border: Rgba { rgb: 0x383145, a: 1.0 }, border_strong: Rgba { rgb: 0x4C455A, a: 1.0 }, hover: Rgba { rgb: 0xD6CBE6, a: 0.043 }, selected: Rgba { rgb: 0xD6CBE6, a: 0.076 }, text: Rgba { rgb: 0xD6CBE6, a: 1.0 }, text_secondary: Rgba { rgb: 0x90869F, a: 1.0 }, text_tertiary: Rgba { rgb: 0x726A81, a: 1.0 }, accent: Rgba { rgb: 0xC9A1F0, a: 1.0 }, accent_dim: Rgba { rgb: 0xC9A1F0, a: 0.099 }, danger: Rgba { rgb: 0xE07396, a: 1.0 }, success: Rgba { rgb: 0x83BB8D, a: 1.0 }, warning: Rgba { rgb: 0xDCAE76, a: 1.0 }, info: Rgba { rgb: 0x7F95DC, a: 1.0 } },
+    Theme { dark: true, bg: Rgba { rgb: 0x272A38, a: 1.0 }, sidebar: Rgba { rgb: 0x2F323F, a: 1.0 }, raised: Rgba { rgb: 0x393C4A, a: 1.0 }, pane: Rgba { rgb: 0x2C2F3C, a: 1.0 }, border: Rgba { rgb: 0x474A56, a: 1.0 }, border_strong: Rgba { rgb: 0x5B5E67, a: 1.0 }, hover: Rgba { rgb: 0xF7F7EE, a: 0.027 }, selected: Rgba { rgb: 0xF7F7EE, a: 0.051 }, text: Rgba { rgb: 0xF7F7EE, a: 1.0 }, text_secondary: Rgba { rgb: 0xA4A6A7, a: 1.0 }, text_tertiary: Rgba { rgb: 0x84868B, a: 1.0 }, accent: Rgba { rgb: 0xB696F7, a: 1.0 }, accent_dim: Rgba { rgb: 0xB696F7, a: 0.101 }, danger: Rgba { rgb: 0xFF8177, a: 1.0 }, success: Rgba { rgb: 0x4DF08A, a: 1.0 }, warning: Rgba { rgb: 0xF5F28A, a: 1.0 }, info: Rgba { rgb: 0xB696F7, a: 1.0 } },
+]

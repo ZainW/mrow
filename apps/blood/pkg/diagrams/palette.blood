@@ -1,0 +1,32 @@
+// Rune's neutral diagram palettes in linear sRGB.
+namespace diagrams
+
+pub fn Style.light() -> Style {
+    Style { palette:Palette {
+        text:Color { r:0.010531854,g:0.011433982,b:0.013429251,a:1.0 },
+        muted:Color { r:0.11790039,g:0.12538931,b:0.14163308,a:1.0 },
+        surface:Color { r:0.8686838,g:0.8799014,b:0.903139,a:1.0 },
+        surface_border:Color { r:0.0,g:0.0,b:0.0,a:0.13 },
+        node_fill:Color { r:1.0,g:1.0,b:1.0,a:1.0 },
+        node_border:Color { r:0.010531854,g:0.011433982,b:0.013429251,a:0.18 },
+        line:Color { r:0.010531854,g:0.011433982,b:0.013429251,a:0.5 },
+        cluster_fill:Color { r:0.010531854,g:0.011433982,b:0.013429251,a:0.03 },
+        note_fill:Color { r:0.98157537,g:0.84044594,b:0.63799834,a:1.0 },
+        note_border:Color { r:0.8189862,g:0.5814533,b:0.2868681,a:1.0 },
+    } }
+}
+
+pub fn Style.dark() -> Style {
+    Style { palette:Palette {
+        text:Color { r:0.8631273,g:0.8714988,b:0.8887884,a:1.0 },
+        muted:Color { r:0.36140168,g:0.37396494,b:0.4005203,a:1.0 },
+        surface:Color { r:0.005943265,g:0.0063525154,b:0.0072443904,a:1.0 },
+        surface_border:Color { r:1.0,g:1.0,b:1.0,a:0.055 },
+        node_fill:Color { r:0.011723705,g:0.0125282565,b:0.014281333,a:1.0 },
+        node_border:Color { r:0.8631273,g:0.8714988,b:0.8887884,a:0.16 },
+        line:Color { r:0.8631273,g:0.8714988,b:0.8887884,a:0.5 },
+        cluster_fill:Color { r:0.8631273,g:0.8714988,b:0.8887884,a:0.035 },
+        note_fill:Color { r:0.040036235,g:0.024712687,b:0.0076968037,a:1.0 },
+        note_border:Color { r:0.11198735,g:0.05440492,b:0.0015626922,a:1.0 },
+    } }
+}

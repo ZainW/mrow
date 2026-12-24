@@ -1,0 +1,310 @@
+namespace data.file_tree
+
+priv fn tree(paths: [str]) -> FileTree {
+    let counts: Vec<Count> = []
+    for f in 0..paths.len() { counts.push(Count { added: f + 1, removed: 1 }) }
+    FileTree.of(paths, counts)
+}
+
+priv fn outline(t: FileTree, paths: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for node in t.rows({ _ => true }) {
+        let label: str = match node {
+            .Folder(d) => t.folders[d].path[t.folders[d].label_at..].clone(),
+            .File(f) => paths[f][t.label_at[f]..].clone(),
+        }
+        out.push("${std.text.repeat("  ", t.depth_of(node))}$label")
+    }
+    out
+}
+
+priv fn numbered(folder: str, n: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..n { out.push("${folder}f$i.rs") }
+    out
+}
+
+priv fn upto(n: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..n { out.push(i) }
+    out
+}
+
+const ALL: [str; 9] = ["a/x/1.rs", "a/x/2.rs", "a/y/3.rs", "a/y/4.rs", "b/5.rs", "b/6.rs", "b/7.rs", "c/8.rs", "c/9.rs"]
+
+test "no files no rows" {
+    let t = tree([])
+    assert t.rows({ _ => true }).is_empty()
+    assert t.folders.is_empty()
+}
+
+test "a short list stays flat" {
+    let paths: Vec<str> = ["a/x.rs", "a/y.rs", "b/z.rs", "c/d/e.rs", "f.rs", "g/h.rs", "g/i.rs", "j/k.rs"]
+    assert paths.len() == FLAT_UP_TO
+    let t = tree(paths)
+    assert t.folders.is_empty()
+    assert outline(t, paths) == paths
+}
+
+test "deep chains merge at every level" {
+    let paths: Vec<str> = [
+        "a/b/c/one.rs",
+        "a/b/c/two.rs",
+        "a/b/c/d/e/three.rs",
+        "a/b/c/d/e/four.rs",
+        "a/b/c/d/f/five.rs",
+        "a/b/c/d/f/six.rs",
+        "a/b/g/h/seven.rs",
+        "a/b/g/h/eight.rs",
+        "a/b/g/i/nine.rs",
+    ]
+    let t = tree(paths)
+    let want: Vec<str> = [
+        "a/b/",
+        "  c/",
+        "    one.rs",
+        "    two.rs",
+        "    d/",
+        "      e/",
+        "        three.rs",
+        "        four.rs",
+        "      f/",
+        "        five.rs",
+        "        six.rs",
+        "  g/",
+        "    h/",
+        "      seven.rs",
+        "      eight.rs",
+        "    i/nine.rs",
+    ]
+    assert outline(t, paths) == want
+    let folders: Vec<str> = []
+    for f in t.folders { folders.push(f.path.clone()) }
+    let whole: Vec<str> = ["a/b/", "a/b/c/", "a/b/c/d/", "a/b/c/d/e/", "a/b/c/d/f/", "a/b/g/", "a/b/g/h/"]
+    assert folders == whole
+}
+
+test "root files sit among folders in the requests order" {
+    let paths: Vec<str> = ["Cargo.toml"]
+    for p in numbered("src/", 9) { paths.push(p.clone()) }
+    paths.push("README.md")
+    let t = tree(paths)
+    let roots: Vec<Node> = [.File(0), .Folder(0), .File(10)]
+    assert t.roots == roots
+    assert t.depth[0] == 0 && t.label_at[0] == 0
+    assert t.depth[1] == 1 && t.label_at[1] == "src/".len()
+}
+
+test "folders sum what is in them" {
+    let t = tree(ALL)
+    assert t.folders[0].path == "a/"
+    assert t.folders[0].files == upto(4)
+    assert t.folders[0].added == 1 + 2 + 3 + 4 && t.folders[0].removed == 4
+    let b: u64 = t.folders.find_index({ f => f.path == "b/" }).get()?
+    assert t.folders[b].added == 5 + 6 + 7 && t.folders[b].removed == 3
+}
+
+test "renamed files go where they are now" {
+    let files: Vec<data.FileDiff> = []
+    for p in numbered("src/new/", 9) { files.push(data.FileDiff { old_path: p.clone(), new_path: p.clone() }) }
+    files[3].old_path = "lib/old/f3.rs"
+    files[3].renamed_file = true
+    let t = FileTree.new(files)
+    assert t.folders.len() == 1
+    assert t.folders[0].path == "src/new/"
+    assert t.folders[0].files.contains(3)
+}
+
+test "folders open as deep as fits" {
+    let paths: Vec<str> = []
+    for d in ["a", "b", "c", "d"] {
+        for i in 0..3 { paths.push("$d/$i.rs") }
+    }
+    let t = tree(paths)
+    assert t.open_depth == 0
+    assert !t.opens(0)
+    assert t.rows({ d => t.opens(d) }).len() == 4
+    let three = tree(paths.view_of()[0..9])
+    for d in 0..3 { assert three.opens(d) }
+    assert three.rows({ d => three.opens(d) }).len() == 12
+}
+
+test "the top opens when only deeper folders overflow" {
+    let paths: Vec<str> = []
+    for d in ["x", "y", "z"] {
+        for i in 0..5 { paths.push("src/$d/$i.rs") }
+    }
+    paths.push("top.rs")
+    let t = tree(paths)
+    assert t.open_depth == 1
+    assert t.rows({ d => t.opens(d) }).len() == 1 + 3 + 1
+    assert outline(t, paths)[0] == "src/"
+}
+
+test "a thousand files fold to their top" {
+    let paths: Vec<str> = []
+    for i in 0..1000 { paths.push("pkg/m${if i % 40 < 10 { "0" } else { "" }}${i % 40}/sub${i % 3}/f$i.rs") }
+    let t = tree(paths)
+    assert t.rows({ _ => true }).len() == 1000 + 1 + 40 + 120
+    assert t.open_depth == 0
+    let top: Vec<Node> = [.Folder(0)]
+    assert t.rows({ d => t.opens(d) }) == top
+}
+
+priv fn kept(t: FileTree, keep: Vec<u64>, open: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for node in t.rows_of({ _ => open }, { f => keep.contains(f) }) {
+        out.push(match node {
+            .Folder(d) => t.folders[d].path.clone(),
+            .File(f) => ALL[f].clone(),
+        })
+    }
+    out
+}
+
+test "narrowed rows keep the folders that lead to a kept file" {
+    let t = tree(ALL)
+    let open: Vec<str> = ["a/", "a/y/", "a/y/3.rs", "c/", "c/9.rs"]
+    assert kept(t, [2, 8], true) == open
+    let closed: Vec<str> = ["a/", "c/"]
+    assert kept(t, [2, 8], false) == closed
+    assert kept(t, [], true).is_empty()
+    assert t.rows_of({ _ => true }, { _ => true }) == t.rows({ _ => true })
+    assert t.depth_of(.Folder(0)) == 0 && t.depth_of(.File(2)) == 2
+}
+
+priv fn diff(path: str, added: u64) -> data.FileDiff { data.FileDiff { old_path: path.clone(), new_path: path.clone(), added } }
+
+test "a tree of the kept files speaks of them by their place in all" {
+    let paths: Vec<str> = []
+    for i in 0..9 {
+        if i == 2 { paths.push("src/ledger/f1.test.rs") }
+        if i == 4 { paths.push("src/ledger/f4.test.rs") }
+        paths.push("src/ledger/f$i.rs")
+    }
+    let files: Vec<data.FileDiff> = []
+    let keep: Vec<u64> = []
+    let lines: u64 = 0
+    for f in 0..paths.len() {
+        files.push(diff(paths[f], f + 1))
+        if !paths[f].ends_with(".test.rs") {
+            keep.push(f)
+            lines += f + 1
+        }
+    }
+    assert keep.len() == 9 && paths[2] == "src/ledger/f1.test.rs" && paths[5] == "src/ledger/f4.test.rs"
+    let t = FileTree.of_kept(files, keep)
+    assert t.folders.len() == 1
+    assert t.folders[0].files == keep
+    assert t.folders[0].added == lines
+    let rows = t.rows({ _ => true })
+    assert rows.len() == 1 + 9
+    assert rows.contains(.File(3)) && !rows.contains(.File(2))
+    assert t.depth[3] == 1 && paths[3][t.label_at[3]..] == "f2.rs"
+}
+
+test "what is kept decides whether the list is flat" {
+    let files: Vec<data.FileDiff> = []
+    for p in numbered("src/a/", 12) { files.push(diff(p, 1)) }
+    assert !FileTree.of_kept(files, upto(12)).folders.is_empty()
+    let few: Vec<u64> = [0, 2, 4, 6, 8, 10]
+    let t = FileTree.of_kept(files, few)
+    assert t.folders.is_empty()
+    let roots: Vec<Node> = []
+    for f in few { roots.push(.File(f)) }
+    assert t.roots == roots
+    assert FileTree.of_kept(files, []).roots.is_empty()
+}
+
+priv fn files_in(rows: [Node]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for node in rows {
+        if node is .File(f) { out.push(f) }
+    }
+    out
+}
+
+test "the file tree shows each file once in every order and filter" (seed: u64, mut t: std.Tape) {
+    let paths: Vec<str> = []
+    let known = Set.new<str>()
+    for _ in 0..t.uint_span(0, 24) {
+        let path: str = ""
+        for _ in 0..t.pick(4) { path.push("d${t.pick(3)}/") }
+        path.push("f${t.pick(9)}.rs")
+        if known.insert(path.clone()) { paths.push(path) }
+    }
+    let files: Vec<data.FileDiff> = []
+    let keep: Vec<u64> = []
+    for f in 0..paths.len() {
+        files.push(diff(paths[f], f))
+        if t.pick(3) != 0 { keep.push(f) }
+    }
+    let whole = FileTree.new(files)
+    let every = files_in(whole.rows({ _ => true }))
+    every.sort()
+    assert every == upto(paths.len())
+    let narrowed = files_in(whole.rows_of({ _ => true }, { f => keep.contains(f) }))
+    narrowed.sort()
+    assert narrowed == keep
+    let built = FileTree.of_kept(files, keep)
+    let rebuilt = files_in(built.rows({ _ => true }))
+    rebuilt.sort()
+    assert rebuilt == keep
+    for node in whole.rows({ _ => true }) {
+        match node {
+            .File(f) => assert whole.label_at[f] == 0 || paths[f].byte(whole.label_at[f] - 1) == '/',
+            .Folder(d) => {
+                assert whole.folders[d].children.len() > 1 && whole.folders[d].path.ends_with("/")
+                for f in whole.folders[d].files { assert paths[f].starts_with(whole.folders[d].path) }
+            },
+        }
+    }
+    assert whole.open_depth == 0 || whole.rows({ d => whole.opens(d) }).len() <= ROW_BUDGET
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Drawn {
+    paths: Vec<str>,
+    keep: Vec<u64>,
+    open_depth: u64,
+    all: str,
+    start: str,
+    narrowed: str,
+    kept: str,
+}
+
+priv fn written(t: FileTree, paths: [str], rows: [Node]) -> str {
+    let out: Vec<str> = []
+    for node in rows {
+        out.push(match node {
+            .Folder(d) => "${t.folders[d].depth}:${t.folders[d].path[t.folders[d].label_at..]}+${t.folders[d].added}-${t.folders[d].removed}",
+            .File(f) => "${t.depth[f]}:${paths[f][t.label_at[f]..]}",
+        })
+    }
+    std.text.join(out, " ")
+}
+
+test "the rows are the ones the rust app draws" {
+    provide { std.sys.SystemFs } {
+        let n: u64 = 0
+        for line in data.list_samples.asked_rust("file_tree")? {
+            let c: Drawn = std.json.decode(line)?
+            let files: Vec<data.FileDiff> = []
+            let counts: Vec<Count> = []
+            for f in 0..c.paths.len() {
+                counts.push(Count { added: f + 1, removed: f % 3 })
+                files.push(data.FileDiff { old_path: "", new_path: c.paths[f].clone(), added: f + 1, removed: f % 3 })
+            }
+            let t = FileTree.of(c.paths, counts)
+            assert t.open_depth == c.open_depth
+            assert written(t, c.paths, t.rows({ _ => true })) == c.all
+            assert written(t, c.paths, t.rows({ d => t.opens(d) })) == c.start
+            assert written(t, c.paths, t.rows_of({ _ => true }, { f => c.keep.contains(f) })) == c.narrowed
+            let kept = FileTree.of_kept(files, c.keep)
+            assert written(kept, c.paths, kept.rows({ _ => true })) == c.kept
+            n += 1
+        }
+        assert n > 20
+    }
+}
