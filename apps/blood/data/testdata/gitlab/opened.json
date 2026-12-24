@@ -16,7 +16,7 @@
             "draft": false,
             "sourceBranch": "render",
             "targetBranch": "main",
-            "detailedMergeStatus": "ci_must_pass",
+            "detailedMergeStatus": "CI_MUST_PASS",
             "description": "Please review.",
             "userNotesCount": 11,
             "project": {

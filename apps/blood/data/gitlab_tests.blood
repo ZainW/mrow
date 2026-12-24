@@ -173,3 +173,14 @@ test "read-only lets every query of the queue's by, on a forge that lacks fields
         assert data.read_only.only_queries(query)
     }
 }
+
+test "gitlabs capitals say where a request stands" {
+    let tape = data.cli.Tape.new([])
+    defer Shared.release_mutex(move tape)
+    for (word, standing, step) in [("MERGEABLE", data.mine.Standing.Ready, ""), ("CONFLICT", .NeedsYou, "Has conflicts"), ("NEED_REBASE", .NeedsYou, "Needs a rebase")] {
+        let more = r#","detailedMergeStatus":"@","approvedBy":{"nodes":[{"username":"maya"}]}"#
+        let found = ask_queue(tape, "", [data.cli.Reply.ok("currentUser", page("${more.replace("@", word)}$NEITHER"))])?
+        let said = data.mine.status(found.mine[0], .None, found.mine[0].updated_at)
+        assert said.standing == standing && (step == "" || said.step == step)
+    }
+}

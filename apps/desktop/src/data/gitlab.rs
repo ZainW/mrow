@@ -395,6 +395,11 @@ fn mentions(text: &str, username: &str) -> bool {
     false
 }
 
+#[cfg(test)]
+pub fn request_from_json(raw: &str) -> Result<MergeRequest, String> {
+    serde_json::from_str::<MrNode>(raw).map(|n| build(&n, "me", &[], "")).map_err(|e| e.to_string())
+}
+
 fn build(node: &MrNode, me: &str, extra: &[ActivityNote], host: &str) -> MergeRequest {
     let all: Vec<ActivityNote> = node.notes.nodes.iter().chain(extra).cloned().collect();
     let mut requests = request_notes(&all, me);
@@ -428,7 +433,8 @@ fn build(node: &MrNode, me: &str, extra: &[ActivityNote], host: &str) -> MergeRe
         draft: node.draft,
         source_branch: node.source_branch.clone(),
         target_branch: node.target_branch.clone(),
-        merge_status: node.detailed_merge_status.clone(),
+        // GraphQL answers `NEED_REBASE` where REST, and the rest of the app, says `need_rebase`.
+        merge_status: node.detailed_merge_status.as_deref().map(str::to_ascii_lowercase),
         comment_count: node.user_notes_count.unwrap_or(0),
         description: node.description.clone().unwrap_or_default(),
         approved_by: node.approved_by.as_ref().map(|c| c.nodes.iter().map(|u| u.username.clone()).collect()).unwrap_or_default(),
