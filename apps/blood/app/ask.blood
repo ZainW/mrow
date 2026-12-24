@@ -11,6 +11,20 @@ pub struct State {
     pub announcement: Option<str> = .None
     citations: ask.citations.Cache = ask.citations.Cache.new()
     beat: u64 = 0
+    moves_until: u64 = 0
+}
+
+priv fn moving_group() -> ui.Id { ui.key("ask-moves") }
+priv fn fades() -> ui.Presence {
+    ui.Presence { from: ui.Transform { opacity: 0.0 }, enter: .Spring(0.30), exit: .Spring(0.24), group: moving_group() }
+}
+
+/// What the pane's own controls change moves, as in Rust. A command, a poll or another request lands at once.
+priv fn moves(s: mrow.App) -> bool { s.now < s.chat_view.moves_until }
+
+/// Node `at`, the group that's open, takes `height` points and closes up when that changes.
+priv fn room(s: mrow.App, at: u64, height: f32, mut v: ui.View<mrow.Msg>) {
+    v.decl.h[at] = .Fixed(v.slot_height("room", height, ui.motion.Spring { duration: 0.30, bounce: 0.0 }, !moves(s)))
 }
 
 pub enum Msg {
@@ -41,6 +55,7 @@ priv fn panel_id() -> ui.Id { ui.key("root").child("panes").child("ask-slot").ch
 
 pub fn command(mut s: mrow.App, id: str, cmd: mrow.actions.Cmd, mut fx: mrow.Fx) -> bool {
     if !(cmd is .Ask | .NewChat | .ChooseModel) { return false }
+    s.chat_view.moves_until = 0
     if cmd == .NewChat { s.ask.new_chat(id) }
     s.set_ask_visible(cmd != .Ask || !s.ask_visible)
     if cmd == .ChooseModel {
@@ -63,6 +78,8 @@ pub fn send(mut s: mrow.App, id: str, question: str) {
 
 pub fn on(mut s: mrow.App, move m: Msg, mut fx: mrow.Fx) {
     let .Some(id) = s.store.selected_id.clone() else { return }
+    let moves = m is .New | .Remove | .Send | .Suggest(_) | .Type(_)
+    defer { if moves { s.chat_view.moves_until = s.now + 600_000_000 } }
     match move m {
         .New => { let _ = command(mut s, id, .NewChat, mut fx) }
         .Close => s.set_ask_visible(false)
@@ -133,6 +150,7 @@ pub fn settle(mut s: mrow.App) -> bool needs { std.sys.Fs } {
     let width = mrow.layout.frame(s, mrow.MAIN, s.seats[0].size.w).ask
     let .Some(chat) = s.ask.chat(id) else { return false }
     let switched = s.chat_view.page.id != id
+    if switched { s.chat_view.moves_until = 0 }
     if switched || (chat.is_empty() && !s.chat_view.page.rows.is_empty()) { leave_chat(mut s) }
     let changed = switched || s.chat_view.editor.text != chat.draft
     if switched { s.chat_view.editor = kit.Editor.of(chat.draft.clone()) }
@@ -217,9 +235,12 @@ priv fn header(s: mrow.App, p: kit.Pal, item: data.MergeRequest, chat: ask.Chat,
         kit.opens(mut v) { anchor => message(.Agent(anchor)) }
         help(s, mut v, why)
         if !chat.is_empty() {
-            kit.label(mut v, "ref", item.reference(), kit.mono(12.0, 400.0), p.tertiary)
-            v.describe(0u8, item.title)
-            help(s, mut v, item.title)
+            v.row("about", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                v.presence(fades())
+                kit.label(mut v, "ref", item.reference(), kit.mono(12.0, 400.0), p.tertiary)
+                v.describe(0u8, item.title)
+                help(s, mut v, item.title)
+            }
         }
         v.spacer("gap", .Fill, .Hug)
         kit.tip_target(mut v, "ask-new", !chat.entries.is_empty()) { mut v =>
@@ -245,6 +266,7 @@ priv fn greeting(s: mrow.App, p: kit.Pal, item: data.MergeRequest, chat: ask.Cha
         "$agent reads the description, the diff, the threads and your clone. It can’t edit files or run commands, and the comments it drafts post only when you post them.$only"
     }
     v.col("ask-greeting", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets { left: 28.0, right: 28.0, bottom: 18.0 } }) { mut v =>
+        v.presence(fades())
         v.row("title", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
             spark(s, p, 22.0, false, mut v)
             kit.label(mut v, "about", "Ask about ${item.reference()}", kit.serif(22.0, kit.SEMIBOLD), p.text)
@@ -277,11 +299,13 @@ priv fn suggestions(edits: bool) -> Vec<(str, kit.Icon, str)> {
     ] }
 }
 
-priv fn chips(s: mrow.App, p: kit.Pal, edits: bool, width: f32, mut v: ui.View<mrow.Msg>) {
+priv fn chips(s: mrow.App, p: kit.Pal, edits: bool, width: f32, mut v: ui.View<mrow.Msg>) -> f32 {
     let items = suggestions(edits)
     let ty = kit.sans(12.0, 400.0)
     let style = v.style(ui.Style { radius: 15.0, bg: .Some(p.paper), border_w: 1.0, border: .Some(p.strong_line), hover_bg: .Some(p.hover) })
+    let height: f32 = 6.0
     v.col("ask-chips", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets { top: 12.0 } }) { mut v =>
+        v.presence(fades())
         let first: u64 = 0
         while first < items.len() {
             let used = 0.0f32
@@ -305,8 +329,10 @@ priv fn chips(s: mrow.App, p: kit.Pal, edits: bool, width: f32, mut v: ui.View<m
                 }
             }
             first = end
+            height += 36.0
         }
     }
+    height
 }
 
 pub fn view(s: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) {
@@ -323,6 +349,7 @@ pub fn view(s: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) {
         if s.chat_view.documents.contains(sel.id) { v.key(.Char('c'), ui.Mods { cmd: true }, .Markdown(mrow.MAIN, .Copy(sel.id))) }
     }
     let style = v.style(ui.Style { radius: kit.CARD_RADIUS, bg: .Some(p.paper), border_w: 1.0, border: .Some(p.line), clip_children: true })
+    if !moves(s) { v.cut_exit(moving_group()) }
     v.col("ask", ui.Box { style, h: .Fill }) { mut v =>
             v.name("Ask ${s.ask.agent_for(item.id).name()}")
             v.describe(0u8, "complementary")
@@ -334,7 +361,11 @@ pub fn view(s: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) {
             let pad = ui.Insets { left: 12.0, right: 12.0, bottom: if chat.is_empty() { 0.0 } else { 12.0 } }
             v.col("dock", ui.Box { pad }) { mut v => composer(s, p, item, chat, width - 24.0, mut v) }
             if chat.is_empty() {
-                if chat.attachment.is_none() && chat.draft.is_empty() { chips(s, p, chat.edits(), width, mut v) }
+                let at = v.node_count()
+                v.col("suggestions", ui.Box {}) { mut v =>
+                    let height = if chat.attachment.is_none() && chat.draft.is_empty() { chips(s, p, chat.edits(), width, mut v) } else { 0.0 }
+                    room(s, at, height, mut v)
+                }
                 v.spacer("below", .Hug, .Fill)
             }
     }

@@ -59,6 +59,9 @@ was changed or left out", near the end, is the rest of that merge.
   `View.presence` samples a group's entrance or exit at paint time, carrying
   velocity through a reversal. The departing rows keep their paint payloads
   outside the live declaration, so they leave layout and input immediately.
+- `motion/presence.blood`: `Presence.fades_over` keeps the fade to a part of the
+  movement, eased as Rune's opacity window is. A layer that turns back fades
+  evenly from the opacity it had.
 - `linux/shell_linux.{c,h}`, `linux/wayland_linux.c`: keep the left press serial for
   `xdg_toplevel_move`. Blood requests the move on a press in the header's empty space.
 - `window/core.blood`: expose `HostEvent.meta` so replay and the live window decode

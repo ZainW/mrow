@@ -144,7 +144,7 @@ priv fn transcript(s: mrow.App, item: data.MergeRequest, chat: ask.Chat, p: kit.
     let name = "ask-transcript-${chat.id}"
     let thumb = page.list.held || v.hover_within(v.scope_id().child(name))
     let shift = kit.snap_shift(-ui.engine.points(page.list.index.anchor.within), s.window_scale(mrow.MAIN))
-    kit.rows(mut v, p, name, page.list, kit.RowsLook { pin: false, thumb, shift },
+    kit.rows(mut v, p, name, page.list, kit.RowsLook { pin: false, thumb, shift, presence: .Some(fades()) },
         { move act => message(Msg.Scroll(move act)) }) { mut v, i, _pinned =>
         spaced(s, item, chat, p, i, mut v)
     }

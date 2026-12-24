@@ -74,6 +74,98 @@ test "a closing pane gives up its controls and reverses in place at full content
     }
 }
 
+/// How much of the picture is on its way out: nothing that's drawn, only what was.
+priv fn leaving(d: Stage) -> u64 { d.w.slab.shown.id.len() - d.w.slab.shown.exiting_from.to_u64() }
+
+test "what goes from an open pane is gone in the next picture" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for scene in ["to-review", "ask-chat"] {
+            let app = stage_app(scene)?
+            app.sidebar_visible = true
+            let d = stage_on(move app, 1240.0, 820.0)?
+            d.w.prefer(.Full)
+            d.wait(1000)
+            if scene == "to-review" { update_now(mut d, .Actions(MAIN, .Run(.Filter))); d.typed("ledger") }
+            d.wait(1000)
+            let before = d.w.slab.v.decl.id.clone()
+            if scene == "to-review" { d.app.filter = ""; d.app.store.filter = "" }
+            else { dispatch_event(mut d.w, mut d.app, MAIN, .Actions(MAIN, .Run(.NewChat))) }
+            d.w.invalidate()
+            d.tick(17)
+            d.tick(17)
+            assert before.any({ id => d.w.slab.v.decl.find(id).is_none() })
+            assert leaving(d) == 0
+            d.tick(17)
+            assert !d.w.wants_frame_now()
+            d.close()
+        }
+    }
+}
+
+test "a press on New Chat fades the old chat out whole" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage_on(stage_app("ask-chat")?, 1240.0, 820.0)?
+        d.w.prefer(.Full)
+        d.wait(1000)
+        let rows = mrow.ask.transcript_id(d.app.store.selected_id ?? "")
+        assert d.w.rect_of(rows).is_some()
+        dispatch_event(mut d.w, mut d.app, MAIN, .Ask(MAIN, .New))
+        d.w.invalidate()
+        d.tick(17)
+        d.tick(50)
+        assert d.w.rect_of(rows).is_none() && leaving(d) > 0
+        let at = d.w.slab.shown.id.find_index({ id => id == rows }) ?? 0
+        assert at >= d.w.slab.shown.exiting_from.to_u64()
+        let faint = d.w.slab.shown.alpha[at]
+        assert faint > 0.0 && faint < 1.0
+        d.wait(1000)
+        assert leaving(d) == 0
+        d.close()
+    }
+}
+
+test "a closing pane is one piece in the room its slot has left" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = pane_window()?
+        defer d.close()
+        d.w.prefer(.Full)
+        d.wait(1000)
+        let panes = ui.key("root").child("panes")
+        for ask in [false, true] {
+            let body = if ask { panes.child("ask-slot").child("ask-column") } else { mrow.sidebar.id() }
+            command(mut d, if ask { .Ask } else { .ToggleSidebar })
+            let slot = d.w.rect_of(panes.child(if ask { "ask-slot" } else { "sidebar-slot" })) ?? ui.Rect.zero()
+            let at = d.w.slab.shown.id.find_index({ id => id == body }) ?? 0
+            assert leaving(d) > 0 && d.w.slab.shown.alpha[at] == 1.0
+            assert d.w.slab.shown.clip[at] == slot && d.w.slab.shown.presented[at].x == slot.x
+            d.wait(1000)
+            assert leaving(d) == 0
+        }
+    }
+}
+
+test "with Reduce Motion a pane closes at once and only fades in" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = pane_window()?
+        defer d.close()
+        d.w.prefer(.Reduced)
+        d.wait(1000)
+        let slot = ui.key("root").child("panes").child("sidebar-slot")
+        let open = d.w.rect_of(slot) ?? ui.Rect.zero()
+        command(mut d, .ToggleSidebar)
+        assert open.w > 0.0 && (d.w.rect_of(slot) ?? open).w == 0.0
+        for i in d.w.slab.shown.exiting_from.to_u64()..d.w.slab.shown.id.len() { assert d.w.slab.shown.clip[i].w == 0.0 }
+        d.wait(1000)
+        command(mut d, .ToggleSidebar)
+        assert d.w.rect_of(slot) == .Some(open)
+        let at = d.w.slab.shown.id.find_index({ id => id == mrow.sidebar.id() }) ?? 0
+        assert d.w.slab.shown.alpha[at] < 1.0
+        d.wait(1000)
+        let at = d.w.slab.shown.id.find_index({ id => id == mrow.sidebar.id() }) ?? 0
+        assert d.w.slab.shown.alpha[at] == 1.0
+    }
+}
+
 test "the arrows step a divider within its range" {
     provide { ui.WindowHost, std.sys.SystemFs } {
         let d = pane_window()?

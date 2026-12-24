@@ -130,11 +130,13 @@ priv fn panes(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg
             }
         }
         if layout.ask > 0.0 { mrow.panes.view(app, layout, true, mut v) }
-        v.row("ask-slot", ui.Box { w: .Fixed(layout.ask_slot), h: .Fill, justify: .End, style: clip }) { mut v =>
+        v.row("ask-slot", ui.Box { w: .Fixed(layout.ask_slot), h: .Fill, style: clip }) { mut v =>
             if layout.ask > 0.0 {
-                let st = v.style(mrow.panes.presence())
-                v.row("ask-column", ui.Box { w: .Fixed(layout.ask + kit.GUTTER), h: .Fill, style: st,
-                    pad: ui.Insets { right: kit.GUTTER, bottom: kit.GUTTER } }) { mut v => mrow.ask.view(app, layout, mut v) }
+                v.row("ask-column", ui.Box { w: .Fixed(layout.ask + kit.GUTTER), h: .Fill,
+                    pad: ui.Insets { right: kit.GUTTER, bottom: kit.GUTTER } }) { mut v =>
+                    mrow.panes.presence(mut v)
+                    mrow.ask.view(app, layout, mut v)
+                }
             } else { v.decorative() }
         }
     }

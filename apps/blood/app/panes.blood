@@ -10,8 +10,9 @@ pub fn docks(app: mrow.App, l: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) -> 
     mrow.layout.docked(app, l, left, right)
 }
 
-pub fn presence() -> ui.Style {
-    ui.Style { fade_enter: true, fade_exit: true, transition: .Curve(SPRING), opacity_window: ui.OpacityWindow.new(0.0, 0.15) }
+pub fn presence(mut v: ui.View<mrow.Msg>) {
+    v.presence(ui.Presence { from: ui.Transform { opacity: 0.0 }, enter: .Spring(SPRING.duration), exit: .Spring(SPRING.duration),
+        fades_over: ui.OpacityWindow.new(0.0, 0.15) })
 }
 
 @derive(Copy)

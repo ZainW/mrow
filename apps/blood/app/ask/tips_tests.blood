@@ -23,7 +23,7 @@ test "Ask tips give the title, the whole shared context and the current model sh
         d.app.store.prefs.experimental_shortcuts = true
         d.app.store.prefs.shortcuts.insert("choose-model", "ctrl+alt+g")
         d.settle()
-        assert ask_tip(mut d, panel.child("ask-header").child("ref")) == title
+        assert ask_tip(mut d, panel.child("ask-header").child("about").child("ref")) == title
         let context = panel.child("ask-transcript-$id").child("col").child("rows").index(0).child("space").child("q-1").child("context")
         assert ask_tip(mut d, context) == "Shared with the first question: $shared"
         let model = mrow.ask.model_id()
