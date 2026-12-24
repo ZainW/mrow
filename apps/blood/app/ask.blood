@@ -349,7 +349,7 @@ pub fn view(s: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) {
         if s.chat_view.documents.contains(sel.id) { v.key(.Char('c'), ui.Mods { cmd: true }, .Markdown(mrow.MAIN, .Copy(sel.id))) }
     }
     let style = v.style(ui.Style { radius: kit.CARD_RADIUS, bg: .Some(p.paper), border_w: 1.0, border: .Some(p.line), clip_children: true })
-    if !moves(s) { v.cut_exit(moving_group()) }
+    if !moves(s) { v.cut_exit(moving_group(), true) }
     v.col("ask", ui.Box { style, h: .Fill }) { mut v =>
             v.name("Ask ${s.ask.agent_for(item.id).name()}")
             v.describe(0u8, "complementary")

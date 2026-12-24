@@ -39,10 +39,14 @@ pub fn View.presence<Msg>(mut v: View<Msg>, spec: Presence) {
     v.decl.transforms.push(ui.engine.TransformAt { node: node.to_u64(), fx: spec.from, presence: .Some(spec) })
 }
 
-/// An explicit dismissal can bypass the timed exit of a previous layer.
-pub fn View.cut_exit<Msg>(mut v: View<Msg>, id: Id) { v.decl.cut_exits.push(id) }
+/// An explicit dismissal can bypass the timed exit of a previous layer, or of a group's. What's
+/// already leaving in the group finishes, unless `leaving` cuts that too.
+pub fn View.cut_exit<Msg>(mut v: View<Msg>, id: Id, leaving: bool = false) { v.decl.cut_exits.push(ui.engine.Cut { id, leaving }) }
 
 namespace ui.engine
+
+@derive(Copy)
+struct Cut { id: ui.Id, leaving: bool }
 
 @derive(Copy)
 struct Flight {
@@ -260,7 +264,7 @@ fn mount_layers(d: Decl, prev: Shown, mut motion: Tracks, now: u64, mut s: Shown
             if rides || prev.id.is_empty() || (prev.layers.is_empty() && prev.find(id).is_some()) { flight.end = now }
             flight
         }
-        if spec.group != ui.NO_KEY && d.cut_exits.any({ cut => cut == spec.group }) { f.end = now }
+        if spec.group != ui.NO_KEY && d.cut_exits.any({ cut => cut.id == spec.group }) { f.end = now }
         let sample = if spec.enter is .Spring(_) { ui.sat_add_u64(now, motion.presence_step_ns) } else { now }
         let layer = Layer { id, spec, flight: f, node: item.node, end: d.end[item.node].to_u64(), base: s.kept.len(), last: f.at(sample).x, outer }
         if parent != ui.NO_NODE {
@@ -314,7 +318,7 @@ fn leave_layers(d: Decl, prev: Shown, mut motion: Tracks, now: u64, mut s: Shown
     if motion.pref is .Instant { return }
     for old in prev.layers {
         if s.layers.any({ live => live.id == old.id }) { continue }
-        if d.cut_exits.any({ id => id == old.id || (!old.leaving && id == old.spec.group) }) { continue }
+        if d.cut_exits.any({ cut => cut.id == old.id || ((cut.leaving || !old.leaving) && cut.id == old.spec.group) }) { continue }
         if old.outer != ui.NO_KEY && !s.layers.any({ live => live.id == old.outer && !live.leaving }) { continue }
         if d.find(old.id).is_some() { continue }
         let seed = if old.spec.crossfade && !old.leaving { ui.motion.Pose { x: old.last, v: 0.0 } } else { old.flight.at(now) }

@@ -102,7 +102,7 @@ test "what goes from an open pane is gone in the next picture" {
     }
 }
 
-test "a press on New Chat fades the old chat out whole" {
+test "a press on New Chat fades the old chat out whole, and another request ends that" {
     provide { ui.WindowHost, std.sys.SystemFs } {
         let d = stage_on(stage_app("ask-chat")?, 1240.0, 820.0)?
         d.w.prefer(.Full)
@@ -118,8 +118,11 @@ test "a press on New Chat fades the old chat out whole" {
         assert at >= d.w.slab.shown.exiting_from.to_u64()
         let faint = d.w.slab.shown.alpha[at]
         assert faint > 0.0 && faint < 1.0
-        d.wait(1000)
-        assert leaving(d) == 0
+        let first = d.app.store.selected_id.clone()
+        d.app.store.select_offset(1, d.app.wall)
+        d.w.invalidate()
+        d.tick(17)
+        assert d.app.store.selected_id != first && leaving(d) == 0
         d.close()
     }
 }

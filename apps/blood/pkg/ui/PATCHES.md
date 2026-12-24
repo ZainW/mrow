@@ -51,7 +51,8 @@ was changed or left out", near the end, is the rest of that merge.
 - `motion/{book,presence}.blood`, `view.blood`, `step.blood`: nested
   layers ride a departing parent once. An exit inside a moving row follows
   its parent's position and clip. `View.slot_height` samples the spring for
-  its space alongside presence. A group can land instantly on a key press.
+  its space alongside presence. A group can land instantly on a key press,
+  with or without what was already leaving in it.
 - `motion/presence.blood`, `slab/memo.blood`: `View.cut_exit` lets an
   explicit dismissal skip a layer's timed exit. Headless scenes can set
   `presence_step` to sample spring poses at the end of a replay frame.
