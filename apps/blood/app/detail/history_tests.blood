@@ -73,6 +73,7 @@ test "go back after find steps to a match and keeps only sixteen places" {
 }
 
 priv const CODE: str = "impl ExportJob {"
+priv const UNFOLDED: str = "    pub fn resumable(&self) -> bool {"
 priv const UNDER_HEADER: f32 = 285.0
 
 /// What the page says in view, and how far down the window. A comment is New on one visit only.
@@ -127,6 +128,40 @@ test "coming back to a review shows the line it was left on in every layout" {
         r.s.store.prefs.diff_mode = next
         r.select(id)
         let .Some(now) = r.code(CODE) else { assert false; return }
+        assert std.f32.abs(now.y - at.y) < 0.5
+    }
+    for mode in [data.DiffMode.Unified, .Inline, .Split] {
+        let r = rig("diff-context")?
+        r.s.store.prefs.diff_mode = mode
+        r.frames(4)
+        let id = r.id()
+        let .Some(found) = r.code(UNFOLDED) else { assert false; return }
+        r.scroll_to(r.offset() + found.y - UNDER_HEADER)
+        let .Some(at) = r.code(UNFOLDED) else { assert false; return }
+        let was = r.seen()
+        r.leave(id)
+        r.select(id)
+        assert r.seen() == was
+        r.leave(id)
+        let .Some(all) = r.s.store.all_files(id) else { assert false; return }
+        let files: Vec<data.FileDiff> = [f.clone() for f in all]
+        let path = files[0].new_path.clone()
+        r.s.store.diffs.insert(id.clone(), .Loading)
+        for key in r.s.store.file_texts.keys() { r.s.store.file_texts.insert(key.clone(), .Loading) }
+        r.select(id)
+        input(mut r.w, mut r.s, MAIN, .Move { x: 149.0, y: 325.0 })
+        input(mut r.w, mut r.s, MAIN, .Down { x: 149.0, y: 325.0 })
+        r.frames(1)
+        input(mut r.w, mut r.s, MAIN, .Up { x: 149.0, y: 325.0 })
+        r.frames(1)
+        assert r.id() != id
+        r.frames(8)
+        r.s.store.put_diffs(id, move files)
+        r.select(id)
+        r.frames(8)
+        r.s.store.insert_file_text(mrow.fixtures.HEAD, path, mrow.fixtures.JOB_RS)
+        r.frames(8)
+        let .Some(now) = r.code(UNFOLDED) else { assert false; return }
         assert std.f32.abs(now.y - at.y) < 0.5
     }
 }

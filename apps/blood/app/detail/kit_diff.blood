@@ -148,16 +148,43 @@ priv fn share(mut app: mrow.App, id: str) {
     app.kit_opened.insert(id.clone(), move now)
 }
 
-priv fn take_opened(app: mrow.App, id: str, mut shown: Shown) -> bool {
+/// Asks for the text of the files that were unfolded, which the store drops when it refreshes while they are off screen.
+priv fn text_loading(mut app: mrow.App, id: str, head: Option<str>) -> bool {
+    let .Some(found) = app.store.item(id) else { return false }
+    let item = found.to_owned()
+    let missing: Vec<data.FileDiff> = []
+    let loading = false
+    if app.kit_opened.get_view(id) is .Some(o) && o.head == head {
+        for file in files_in(app, id) {
+            if !o.files.any({ x => x.0 == file.id() && x.1 == file.digest }) || o.asked.contains(file.id()) { continue }
+            if app.store.file_text(item, file) is .Some(load) { if load is .Loading { loading = true } } else { missing.push(file.clone()) }
+        }
+    }
+    for file in missing {
+        app.store.load_file_text(item, file)
+        if app.store.file_text(item, file).is_some() { loading = true }
+    }
+    loading
+}
+
+/// Whether what was unfolded in a request is still to be unfolded again.
+fn unfolds(app: mrow.App, id: str) -> bool {
+    if app.kit_opened.get_view(id) is .Some(o) && app.kit_diff.shown.get_view(id) is .Some(s) { o.version != s.opened } else { false }
+}
+
+priv fn take_opened(mut app: mrow.App, id: str, mut shown: Shown) -> bool {
+    let due = if app.kit_opened.get_view(id) is .Some(o) { o.version != shown.opened } else { false }
+    if !due || text_loading(mut app, id, shown.head) { return false }
     let .Some(o) = app.kit_opened.get_view(id) else { return false }
-    if o.version == shown.opened { return false }
     shown.opened = o.version
     if o.head != shown.head { return false }
+    let .Some(item) = app.store.item(id) else { return false }
     let files = files_in(app, id)
     let changed = false
     for (name, digest, open) in o.files {
         let .Some(f) = files.find_index({ x => x.digest == digest && x.id() == name }) else { continue }
         let .Some(e) = shown.seat(f) else { continue }
+        if !o.asked.contains(name) && !(app.store.file_text(item, files[f]) is .Some(.Loaded(_))) { continue }
         if shown.diff.open_in(e, open) { changed = true }
     }
     for name in o.asked { if files.find_index({ x => x.id() == name }) is .Some(f) { let _ = shown.asked.insert(f) } }
@@ -169,9 +196,10 @@ pub fn follow(mut app: mrow.App) -> bool {
     let shown = app.store.selected_id.clone()
     app.kit_diff.shown.retain { id, _ => shown == .Some(id.clone()) }
     app.kit_diff.aims.retain { id, _ => shown == .Some(id.clone()) }
-    if !app.kit_opened.is_empty() {
+    if !app.kit_opened.is_empty() && app.windows.turn.is_none() {
         let ids = mrow.windows.on_screen(app)
-        app.kit_opened.retain { id, _ => ids.contains(id) }
+        let left = [id.clone() for id in app.kit_opened.keys() if mrow.detail.history.waits(app, id, .Changes)]
+        app.kit_opened.retain { id, _ => ids.contains(id) || left.contains(id) }
     }
     let .Some(id) = shown else { return false }
     let changed = (app.tab(id) == .Changes || holds(app, id)) && sync(mut app, id)
@@ -195,7 +223,7 @@ priv fn sync(mut app: mrow.App, id: str) -> bool {
     if before is .Some(kept) && kept.names != shown.names && app.spies.contains(id) {
         mrow.detail.with_spy(mut app, id) { mut spy => spy.follow(kept.names, shown.names) }
     }
-    if take_opened(app, id, mut shown) { changed = true }
+    if take_opened(mut app, id, mut shown) { changed = true }
     let said: Option<str> = .None
     if catch_up(app, id, mut shown, mut said) { changed = true }
     if before is .Some(kept) { keep_place(mut shown, kept) }
@@ -603,6 +631,7 @@ fn to_spot(mut app: mrow.App, id: str, spot: Spot, under: f32) {
         }
         if row is .Some(r) { s.diff.hold(r, under) } else { s.diff.hold(first) }
     }
+    foresee(mut app, id)
 }
 
 priv fn line_at(app: mrow.App, id: str, f: u64, l: u64) -> Option<kit.DiffAt> {

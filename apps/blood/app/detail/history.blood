@@ -79,7 +79,7 @@ pub fn land(mut app: mrow.App) -> bool {
     if scrolled { let_go(mut app, id, tab); return false }
     let ready = match tab {
         .Overview => app.store.offline || (app.store.diffs.get_view(id) is .Some(.Loaded(_)) | .Some(.Failed(_)) && !mrow.detail.destination.jobs_loading(app, id))
-        .Changes => mrow.detail.kit_diff.holds(app, id)
+        .Changes => mrow.detail.kit_diff.holds(app, id) && !mrow.detail.kit_diff.unfolds(app, id)
         .Conversation => app.store.threads(id).is_some()
     }
     // The Overview has its first rows before the rest of it has loaded.
