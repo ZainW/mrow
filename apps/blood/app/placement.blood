@@ -1,24 +1,39 @@
-/// The main window's size between launches: kept as it settles, and what the next one opens at.
+/// The main window's size and place between launches: the size kept as it settles, the place with it
+/// and as the app quits, and what the next one opens at. A place that is on no screen any more leaves
+/// it in the middle.
 ///
-/// Wayland never tells a window where it is, so no place is kept: the size, and whether it filled
-/// the screen. The settings of an earlier app may hold a place, which stays as it was. Where the
-/// system says nothing of how the window stands (`WindowInfo.stands`), nothing is kept at all: a
-/// maximized window's size can't be told from its own there.
+/// Wayland never tells a window where it is, so none is kept there. The settings of an earlier app
+/// may hold a place, which stays as it was. Where the system says nothing of how the window stands
+/// (`WindowInfo.stands`), nothing is kept at all: a maximized window's size can't be told from its
+/// own there.
 namespace mrow.placement
 
 pub const LEAST: ui.app.Size = ui.app.Size { w: 760.0, h: 460.0 }
+
+/// What the file says for a window whose place nothing ever told. One that is really there, flush
+/// with the top left of the screen, is kept a pixel lower.
+priv const NOWHERE: data.window_frame.Point = data.window_frame.Point { x: 0, y: 0 }
 
 pub fn moved(mut s: mrow.App, window: u64, info: ui.WindowInfo) {
     if s.offline || window != mrow.MAIN { return }
     if info.stands is .Some(stands) && info.w > 0.0 && info.h > 0.0 {
         let saved = s.store.prefs.window_frame
         let kept: Option<data.window_frame.WindowFrame> = if s.placement.latest.is_some() { s.placement.latest } else { saved }
-        let position = if kept is .Some(f) { f.position } else { data.window_frame.Point { x: 0, y: 0 } }
         let scale = info.scale.to_f64()
+        let position = if info.place is .Some((x, y)) {
+            let at = data.window_frame.Point { x: (x.to_f64() * scale).round().to_i64(), y: (y.to_f64() * scale).round().to_i64() }
+            if at == NOWHERE { data.window_frame.Point { x: 0, y: 1 } } else { at }
+        } else if kept is .Some(f) { f.position } else { NOWHERE }
         let size = data.window_frame.Size { w: (info.w.to_f64() * scale).round().to_i64(), h: (info.h.to_f64() * scale).round().to_i64() }
         if stands.snapped && !stands.maximized && !stands.full_screen && kept is .Some(f) { size = f.size; scale = f.scale }
+        // The place is the window's own even while it fills the screen: it may have moved since the last change.
+        let own: Option<data.window_frame.Frame> = .None
+        if (stands.maximized || stands.full_screen) && info.place.is_some() && kept is .Some(f) {
+            let size = data.window_frame.Size { w: (f.size.w.to_f64() / f.scale * scale).round().to_i64(), h: (f.size.h.to_f64() / f.scale * scale).round().to_i64() }
+            own = .Some(data.window_frame.Frame { position, size })
+        }
         s.placement.moved(data.window_frame.Placement {
-            position, content_size: size, scale, maximized: stands.maximized, full_screen: stands.full_screen
+            position, content_size: size, scale, maximized: stands.maximized, full_screen: stands.full_screen, restore: own
         }, saved, clock(s))
     }
     if info.hidden { save(mut s) }
@@ -33,12 +48,18 @@ pub fn save(mut s: mrow.App) {
     if s.placement.take() is .Some(frame) { keep(mut s, frame) }
 }
 
-pub fn reopen(mut s: mrow.App) {
+/// `main_height` is the main screen's in points where windows are placed from its bottom left, as
+/// AppKit places them, and 0 where the app doesn't place its window.
+pub fn reopen(mut s: mrow.App, main_height: f32) {
     if s.offline { return }
     let .Some(frame) = s.store.prefs.window_frame else { return }
     let .Some(at) = frame.placement(LEAST.w.to_f64(), LEAST.h.to_f64()) else { return }
     let .Some(i) = s.seats.find_index({ seat => seat.id == mrow.MAIN }) else { return }
     s.seats[i].size = ui.app.Size.new((at.content_size.w.to_f64() / at.scale).to_f32(), (at.content_size.h.to_f64() / at.scale).to_f32())
+    if main_height > 0.0 && at.position != NOWHERE {
+        let (left, top) = ((at.position.x.to_f64() / at.scale).to_f32(), (at.position.y.to_f64() / at.scale).to_f32())
+        s.seats[i].origin = .Some(ui.app.Point.new(left, main_height - top - s.seats[i].size.h))
+    }
     s.seats[i].maximized = at.maximized
     s.seats[i].full_screen = at.full_screen
 }

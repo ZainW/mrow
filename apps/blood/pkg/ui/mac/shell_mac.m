@@ -114,6 +114,9 @@ typedef struct MacShell {
     double             display_at;
     // The last UI_EV_STANDS and UI_EV_SIGHT said, -1 before the first.
     int32_t            stands;
+    bool               placed;       // EV_PLACE has been said, and where
+    int32_t            place_x;
+    int32_t            place_y;
     int32_t            in_sight;
     // The left press the pointer is held down with, which a window move starts from.
     NSEvent           *left_press;
@@ -498,6 +501,15 @@ static bool inbox_push_core_locked(MacShell *s, HostEvent ev) {
             if (prev->kind == 1u && prev->mods == ev.mods && prev->a == ev.a && prev->b == ev.b) {
                 prev->t_ns = ev.t_ns;
                 s->last_tick_ns = ev.t_ns;
+                pthread_cond_signal(&s->cv);
+                return true;
+            }
+        } else if (ev.kind == UI_EV_PLACE) {
+            // A drag says every step, and only the last one counts.
+            for (uint32_t idx = s->inbox_head; idx != s->inbox_tail; idx = (idx + 1u) % INBOX_CAP) {
+                if (s->inbox[idx].kind != UI_EV_PLACE) continue;
+                s->inbox[idx].a = ev.a;
+                s->inbox[idx].b = ev.b;
                 pthread_cond_signal(&s->cv);
                 return true;
             }
@@ -1999,6 +2011,18 @@ static bool visit_pick_reopen_shell(void *ptr, void *ctx_ptr) {
 }
 @end
 
+static void say_place(MacShell *s) {
+    if (s->headless || s->is_panel || !s->window) return;
+    NSRect f = s->window.frame;
+    CGFloat main_height = NSScreen.screens.firstObject.frame.size.height;
+    int32_t x = (int32_t)lround(f.origin.x * 16.0), y = (int32_t)lround((main_height - NSMaxY(f)) * 16.0);
+    if (s->placed && x == s->place_x && y == s->place_y) return;
+    s->place_x = x;
+    s->place_y = y;
+    s->placed = inbox_push(s, (HostEvent){ .kind = UI_EV_PLACE, .a = x, .b = y, .t_ns = shell_now_ns(s) });
+    if (!tl_live_poll.in_appkit_send) post_wakeup_event();
+}
+
 // Says how the window stands on its screen and whether it can be seen, each when it has changed.
 static void say_stands(MacShell *s) {
     if (s->headless || s->is_panel || !s->window) return;
@@ -2006,6 +2030,7 @@ static void say_stands(MacShell *s) {
     int32_t stands = full ? (int32_t)UI_STANDS_FULLSCREEN : (s->window.zoomed ? (int32_t)UI_STANDS_MAXIMIZED : 0);
     if (stands == s->stands) return;
     s->stands = stands;
+    say_place(s);
     inbox_push(s, (HostEvent){ .kind = UI_EV_STANDS, .a = stands, .t_ns = shell_now_ns(s) });
     if (!tl_live_poll.in_appkit_send) post_wakeup_event();
 }
@@ -2067,9 +2092,14 @@ static void notify_fullscreen_transition_failed(uint64_t handle, NSWindow *windo
     if (s) say_sight(s);
 }
 - (void)windowDidResize:(NSNotification *)n {
-    (void)n;
+    [self windowDidMove:n];
     BORROW_SHELL(s, self.shellHandle);
     if (s && !s->in_live_resize) say_stands(s);
+}
+- (void)windowDidMove:(NSNotification *)n {
+    (void)n;
+    BORROW_SHELL(s, self.shellHandle);
+    if (s) say_place(s);
 }
 - (void)windowDidEndLiveResize:(NSNotification *)n {
     (void)n;

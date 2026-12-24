@@ -65,7 +65,7 @@ priv fn shell(app: App, mut sh: ui.app.Shell<u64, Msg>) {
         let min = if id == MAIN { mrow.placement.LEAST } else { ui.app.Size.new(560.0, 420.0) }
         sh.window_with(id, seat.title, ui.app.WindowSpec {
             kind: .Standard {
-                initial_size: seat.size, min: .Some(min), visible: id != MAIN || !app.main_hidden
+                initial_size: seat.size, initial_origin: seat.origin, min: .Some(min), visible: id != MAIN || !app.main_hidden
                 maximized: seat.maximized, full_screen: seat.full_screen
             }
             theme: if app.dark { .Dark } else { .Light }
@@ -368,6 +368,7 @@ priv fn drive(mut app: App, mut r: ui.app.Runner<u64, Msg>, jobs: std.sync.Chann
             save_drafts(mut app)
             save_ask(mut app)
             app.store.save_now(app.wall)
+            if r.window(MAIN) is .Some(info) { mrow.placement.moved(mut app, MAIN, info) }
             mrow.placement.save(mut app)
             app.store.save_settings()
             send_jobs(mut app, disk, mut pending, any, true)
@@ -497,8 +498,8 @@ priv fn run(mut app: App, opt: Options, fonts: Fonts, line: Option<desktop.Line>
            dir: str, zone: time.TimeZone) -> u8
     needs { std.os.Libc, std.sys.Poll, std.sys.Net, dbus.Dial, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, ui.WindowHost, Native, Wake,
             std.tasks.Tasks, std.sys.Random, std.sys.Clock, std.sys.ProcSys, ask.Exits, desktop.Mac } {
-    mrow.placement.reopen(mut app)
-    if opt.size is .Some(size) { app.seats[0].size = size; app.seats[0].maximized = false; app.seats[0].full_screen = false }
+    mrow.placement.reopen(mut app, if std.os.target() is .MacOs { desktop.Mac.main_height() } else { 0.0 })
+    if opt.size is .Some(size) { app.seats[0].size = size; app.seats[0].origin = .None; app.seats[0].maximized = false; app.seats[0].full_screen = false }
     Native.set_app_id(identity().id)
     Native.take_quit()
     if std.os.target() is .MacOs {
