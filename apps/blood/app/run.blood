@@ -588,6 +588,7 @@ priv fn work(mut app: App, mut r: ui.app.Runner<u64, Msg>, host: std.sync.Shared
                 let status: u8 = if !r.next(mut app, shell, scoped_draw, update) || !r.is_open(MAIN) {
                     if !app.offline { Native.window_diagnostic("window.open", "couldn't open the main window") }
                     mrow.diagnostics.stop(log_write)
+                    mrow.diagnostics.record(log_read, dir, zone)
                     2
                 } else {
                     take_layout(mut app, mut r)
