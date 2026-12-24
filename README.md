@@ -85,7 +85,7 @@ and a scan for secrets or confidential files for everything. Nothing builds on m
 pushing:
 
 ```sh
-cd apps/desktop && cargo fmt && cargo test
+cd apps/desktop && cargo fmt && scripts/test.sh
 pnpm --filter @mrow/web typecheck
 ```
 
