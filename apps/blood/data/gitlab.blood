@@ -412,7 +412,7 @@ priv fn build(n: MrNode, me: str, notes: Vec<ActivityNote>, host: str) -> data.M
         author: if n.author is .Some(a) { person(a) } else { data.Person.new("ghost", "Unknown") },
         created_at: n.created_at, updated_at: n.updated_at, merged_at: n.merged_at, closed_at: n.closed_at,
         state: n.state.clone(), draft: n.draft, source_branch: n.source_branch.clone(), target_branch: n.target_branch.clone(),
-        merge_status: n.detailed_merge_status.clone(), comment_count: n.user_notes_count ?? 0, description: n.description.clone() ?? "",
+        merge_status: if n.detailed_merge_status is .Some(s) { .Some(s.ascii_lower_str()) } else { .None }, comment_count: n.user_notes_count ?? 0, description: n.description.clone() ?? "",
         approved_by, reviewers, labels, pipeline, failed_job, unresolved_threads,
         additions: if n.diff_stats_summary is .Some(d) { d.additions } else { 0 },
         deletions: if n.diff_stats_summary is .Some(d) { d.deletions } else { 0 },
