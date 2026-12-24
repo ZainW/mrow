@@ -393,11 +393,6 @@ mod tests {
     }
 
     #[test]
-    fn jest_snapshots_stay_tests() {
-        all(&["src/__snapshots__/Export.test.tsx.snap", "web/__snapshots__/table.snap"], Some(Category::Tests));
-    }
-
-    #[test]
     fn tests_by_name_and_by_folder() {
         all(
             &[
@@ -411,6 +406,7 @@ mod tests {
                 "tests/fixtures/ledger.json",
                 "src/__tests__/Export.js",
                 "src/__snapshots__/Export.test.tsx.snap",
+                "web/__snapshots__/table.snap",
                 "scripts/test_export.py",
                 "tests/conftest.py",
                 "src/test/java/LedgerTest.java",

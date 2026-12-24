@@ -1651,7 +1651,6 @@ mod tests {
         let rt = window(crate::scene_waiting);
         let heights: Vec<(String, f32)> =
             rt.elements().into_iter().filter(|e| e.role == "option").map(|e| (e.key.clone().unwrap_or_default(), e.rect[3])).collect();
-        eprintln!("ROW HEIGHTS {heights:?}");
         for item in rt.state.store.sections().into_iter().flat_map(|s| s.items) {
             let (_, height) = heights.iter().find(|(key, _)| *key == item.id).expect("a row");
             let news = crate::data::mine::news_reason(&item).is_some();

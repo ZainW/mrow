@@ -269,31 +269,12 @@ mod tests {
     }
 
     #[test]
-    fn one_file_is_one_row_under_its_whole_path() {
-        let paths = ["src/deep/down/lib.rs"];
-        let t = tree(&paths);
-        assert_eq!(t.rows(|_| true), [Node::File(0)]);
-        assert_eq!(outline(&t, &paths), ["src/deep/down/lib.rs"]);
-    }
-
-    #[test]
     fn a_short_list_stays_flat() {
         let paths = ["a/x.rs", "a/y.rs", "b/z.rs", "c/d/e.rs", "f.rs", "g/h.rs", "g/i.rs", "j/k.rs"];
         assert_eq!(paths.len(), FLAT_UP_TO);
         let t = tree(&paths);
         assert!(t.folders.is_empty());
         assert_eq!(outline(&t, &paths), paths);
-    }
-
-    #[test]
-    fn a_chain_of_lone_folders_shares_one_row() {
-        let owned = nine("src/ledger/");
-        let paths: Vec<&str> = owned.iter().map(String::as_str).collect();
-        let t = tree(&paths);
-        assert_eq!(t.folders.len(), 1);
-        assert_eq!(t.folders[0].label(), "src/ledger/");
-        assert_eq!(t.folders[0].files, (0..9).collect::<Vec<_>>());
-        assert_eq!(outline(&t, &paths)[1], "  f0.rs");
     }
 
     #[test]

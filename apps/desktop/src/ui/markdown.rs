@@ -911,31 +911,25 @@ mod tests {
     }
 
     #[test]
-    fn a_reference_is_its_mark_and_number() {
-        assert_eq!(found("#12 and !7"), vec![(0, '#', "12"), (8, '!', "7")]);
-        assert_eq!(found("see (#3)."), vec![(5, '#', "3")]);
-        assert_eq!(found("#1"), vec![(0, '#', "1")]);
-    }
-
-    #[test]
-    fn a_reference_inside_a_word_or_path_is_left_as_written() {
-        assert!(found("abc#12").is_empty());
-        assert!(found("group/project#12").is_empty());
-        assert!(found("file.rs:12:4#3").is_empty());
-    }
-
-    #[test]
-    fn a_mark_that_isnt_a_reference_is_left_alone() {
-        assert!(found("#12a").is_empty());
-        assert!(found("# 12").is_empty());
-        assert!(found("#").is_empty());
-        assert!(found("!important").is_empty());
-    }
-
-    #[test]
-    fn a_reference_may_begin_after_punctuation() {
-        assert_eq!(found("(#12"), vec![(1, '#', "12")]);
-        assert_eq!(found("word #12"), vec![(5, '#', "12")]);
-        assert_eq!(found("\"#12\""), vec![(1, '#', "12")]);
+    fn references_are_read_only_as_marks_in_prose() {
+        let cases: [(&str, Vec<(usize, char, &str)>); 11] = [
+            ("#12 and !7", vec![(0, '#', "12"), (8, '!', "7")]),
+            ("see (#3).", vec![(5, '#', "3")]),
+            ("#1", vec![(0, '#', "1")]),
+            ("(#12", vec![(1, '#', "12")]),
+            ("word #12", vec![(5, '#', "12")]),
+            ("\"#12\"", vec![(1, '#', "12")]),
+            ("abc#12", vec![]),
+            ("group/project#12", vec![]),
+            ("file.rs:12:4#3", vec![]),
+            ("#12a", vec![]),
+            ("# 12", vec![]),
+        ];
+        for (prose, expected) in cases {
+            assert_eq!(found(prose), expected, "{prose:?}");
+        }
+        for prose in ["#", "!important"] {
+            assert!(found(prose).is_empty(), "{prose:?}");
+        }
     }
 }

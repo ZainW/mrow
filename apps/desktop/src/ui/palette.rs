@@ -447,23 +447,20 @@ mod tests {
     }
 
     #[test]
-    fn nothing_typed_keeps_the_table_order() {
+    fn matching_ranks_prefixes_and_word_starts_above_scattered_letters() {
         let titles = ["Refresh", "Approve", "Copy Link"];
         assert_eq!(order("", &titles), titles);
         assert_eq!(order("   ", &titles), titles);
-    }
-
-    #[test]
-    fn matching_ignores_case_and_drops_what_does_not_fit() {
-        assert_eq!(order("APPR", &["Refresh", "Approve"]), ["Approve"]);
+        let cases: [(&str, &[&str], &[&str]); 4] = [
+            ("APPR", &["Refresh", "Approve"], &["Approve"]),
+            ("re", &["Mark All as Read", "Finish Review…", "Refresh"], &["Refresh", "Finish Review…", "Mark All as Read"]),
+            ("view", &["Overview", "Finish Review…", "View Changes"], &["View Changes", "Overview", "Finish Review…"]),
+            ("cl", &["Uncle", "Copy Link"], &["Copy Link", "Uncle"]),
+        ];
+        for (query, titles, expected) in cases {
+            assert_eq!(order(query, titles), expected, "{query:?}");
+        }
         assert_eq!(fit("xyz", "Approve"), None);
-    }
-
-    #[test]
-    fn prefixes_and_word_starts_rank_above_scattered_letters() {
-        assert_eq!(order("re", &["Mark All as Read", "Finish Review…", "Refresh"]), ["Refresh", "Finish Review…", "Mark All as Read"]);
-        assert_eq!(order("view", &["Overview", "Finish Review…", "View Changes"]), ["View Changes", "Overview", "Finish Review…"]);
-        assert_eq!(order("cl", &["Uncle", "Copy Link"]), ["Copy Link", "Uncle"]);
         assert!(fit("tsb", "Toggle Sidebar").is_some());
         assert!(fit("nxt", "Show Next Tab") > fit("nxt", "Unexpected Text"));
     }

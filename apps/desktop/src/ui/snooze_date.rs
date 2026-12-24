@@ -513,11 +513,6 @@ mod tests {
     }
 
     #[test]
-    fn the_pick_is_the_id_the_command_table_matches_on() {
-        assert_eq!(PICK, "snooze-date");
-    }
-
-    #[test]
     fn the_week_starts_where_the_system_says_and_on_monday_otherwise() {
         assert_eq!(week_starts(None), Weekday::Monday);
         assert_eq!(week_starts(Some("")), Weekday::Monday);

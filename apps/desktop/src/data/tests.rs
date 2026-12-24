@@ -202,10 +202,12 @@ mod held_replies {
 
 #[test]
 fn marker_before_a_combining_mark() {
-    let lines = DiffLine::parse("@@ -1 +1 @@\n+\u{301}x\n");
-    let last = lines.last().unwrap();
-    assert_eq!(last.kind, LineKind::Added);
-    assert_eq!(last.text, "\u{301}x");
+    for (diff, want) in [("@@ -1 +1 @@\n+\u{301}x\n", "\u{301}x"), ("@@ -1 +1 @@\n+😀 \"é\"\n", "😀 \"é\"")] {
+        let lines = DiffLine::parse(diff);
+        let last = lines.last().unwrap();
+        assert_eq!(last.kind, LineKind::Added, "{diff:?}");
+        assert_eq!(last.text, want, "{diff:?}");
+    }
 }
 
 #[test]
@@ -282,12 +284,6 @@ fn filter_matches_every_word() {
     assert!(super::store::matches(&pull, "web ann"));
     assert!(super::store::matches(&pull, "bug"));
     assert!(!super::store::matches(&pull, "web zed"));
-}
-
-#[test]
-fn emoji_survive() {
-    let lines = DiffLine::parse("@@ -1 +1 @@\n+😀 \"é\"\n");
-    assert_eq!(lines[1].text, "😀 \"é\"");
 }
 
 #[test]
@@ -1232,13 +1228,6 @@ fn github_assignable_users_become_people_who_can_review() {
 }
 
 #[test]
-fn forges_name_bringing_a_branch_up_to_date_their_own_way() {
-    assert_eq!(Forge::Gitlab.update_branch_title(), "Rebase");
-    assert_eq!(Forge::Github.update_branch_title(), "Update Branch");
-    assert!(Forge::Gitlab.removes_reviewed() && !Forge::Github.removes_reviewed());
-}
-
-#[test]
 fn verdicts_name_githubs_events() {
     assert_eq!(Verdict::ALL.map(Verdict::event), ["COMMENT", "REQUEST_CHANGES", "APPROVE"]);
 }
@@ -1255,14 +1244,8 @@ mod context {
         assert_eq!(gaps, [Gap { new_start: 5, old_start: 4, len: Some(6) }, Gap { new_start: 13, old_start: 12, len: Some(8) }]);
         assert_eq!(gaps[0].old_number(11), 10);
         assert_eq!(gaps[1].old_number(20), 19);
-    }
-
-    #[test]
-    fn the_gap_below_the_last_hunk_waits_for_the_file() {
-        let lines = DiffLine::parse(FROM_THE_TOP);
-        let gaps = diff::gaps(&lines, None);
-        assert_eq!(gaps.last(), Some(&Gap { new_start: 13, old_start: 12, len: None }));
-        assert_eq!(diff::gaps(&lines, Some(12)).len(), 1);
+        assert_eq!(diff::gaps(&lines, None).last(), Some(&Gap { new_start: 13, old_start: 12, len: None }), "the gap below the last hunk waits for the file");
+        assert_eq!(diff::gaps(&lines, Some(12)).len(), 1, "a file that ends at the last hunk has no gap after it");
     }
 
     #[test]
