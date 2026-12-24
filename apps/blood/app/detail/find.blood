@@ -500,7 +500,7 @@ pub fn bar(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: 
     let width: f32 = if at.room == .Tight { 300.0 } else { 340.0 }
     let total = f.found.total()
     kit.find_bar(mut v, at.p, "find-bar", kit.FindBar {
-        label: "Find in review", placeholder: placeholder(at.tab), width, x: at.card - RIGHT - width, y: TOP, query: f.query.clone()
+        label: "Find in review", placeholder: placeholder(at.tab), width, right: RIGHT, y: TOP, query: f.query.clone()
         status: data.find.status(f.query, f.current, total, f.found.more()), none: total == 0
         previous_keys: mrow.sidebar.caps(app, .FindPrevious), next_keys: mrow.sidebar.caps(app, .FindNext)
         close_keys: mrow.actions.caps("escape", app.mac_keys)

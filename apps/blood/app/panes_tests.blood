@@ -22,6 +22,11 @@ priv fn drawn(d: Stage) -> (f32, f32, f32) {
     let ask = width_drawn(d, panes.child("ask-slot").child("ask-column"))
     (width_drawn(d, mrow.sidebar.id()), width_drawn(d, panes.child("card-wrap").child("card")), if ask > 0.0 { ask - kit.GUTTER } else { 0.0 })
 }
+/// How wide the slot of a pane is, which is what a slide moves: the pane in it has its own width throughout.
+priv fn slot_width(d: Stage, ask: bool) -> f32 {
+    let w = width_drawn(d, ui.key("root").child("panes").child(if ask { "ask-slot" } else { "sidebar-slot" }))
+    if ask && w > 0.0 { w - kit.GUTTER } else { w }
+}
 priv fn grab(mut d: Stage, ask: bool) -> (f32, f32) needs { ui.WindowHost } {
     let r = edge_box(d, ask) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
     let at = (r.x + r.w / 2.0, r.y + r.h / 2.0)
@@ -295,9 +300,89 @@ test "a drag follows the pointer and stops at the ends" {
     }
 }
 
+test "a slide lays the page out once, at the width it ends at" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for scene in ["discussion", "big-diff"] {
+            let app = stage_app(scene)?
+            app.sidebar_visible = true
+            let d = stage_on(move app, 1240.0, 820.0)?
+            d.w.prefer(.Full)
+            d.wait(1000)
+            let lines = mrow.detail.kit_diff.list_id()
+            for _ in 0u64..2 {
+                let card = drawn(d).1
+                let wide = width_drawn(d, lines)
+                dispatch_event(mut d.w, mut d.app, MAIN, .Actions(MAIN, .Run(.ToggleSidebar)))
+                d.tick(17)
+                assert std.f32.abs(drawn(d).1 - card) < 40.0
+                let laid = width_drawn(d, lines)
+                assert if scene == "big-diff" { std.f32.abs(laid - wide) > 200.0 } else { laid == 0.0 }
+                d.tick(17)
+                d.tick(17)
+                for _ in 0u64..12 {
+                    let was = drawn(d).1
+                    d.tick(17)
+                    assert drawn(d).1 != was && width_drawn(d, lines) == laid
+                    assert !d.w.slab.ran.any({ p => p is .Build })
+                }
+                d.wait(1000)
+                assert std.f32.abs(drawn(d).1 - card) > 200.0 && width_drawn(d, lines) == laid
+            }
+            d.close()
+        }
+    }
+}
+
+test "a button at the end of a line stays whole and inside the card while a pane slides" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let app = stage_app("since-review")?
+        app.sidebar_visible = true
+        let d = stage_on(move app, 1240.0, 820.0)?
+        defer d.close()
+        d.w.prefer(.Full)
+        d.wait(1000)
+        let .Some(rest) = d.named("button", "All Changes") else { assert false; return }
+        for _ in 0u64..2 {
+            dispatch_event(mut d.w, mut d.app, MAIN, .Actions(MAIN, .Run(.ToggleSidebar)))
+            for _ in 0u64..12 {
+                d.tick(17)
+                let card = d.w.rect_of(ui.key("root").child("panes").child("card-wrap").child("card")) ?? ui.Rect.zero()
+                let .Some(e) = d.named("button", "All Changes") else { assert false; return }
+                assert std.f32.abs(at_of(e).w - at_of(rest).w) < 0.01
+                assert at_of(e).x + at_of(e).w <= card.x + card.w && at_of(e).x + at_of(e).w > card.x + card.w - 80.0
+            }
+            d.wait(1000)
+        }
+    }
+}
+
+test "a step of a drag lands at once, even one begun while the pane still slides" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = pane_window()?
+        d.w.prefer(.Full)
+        for ask in [false, true] {
+            command(mut d, if ask { .Ask } else { .ToggleSidebar })
+            d.wait(1000)
+            dispatch_event(mut d.w, mut d.app, MAIN, .Actions(MAIN, .Run(if ask { .Ask } else { .ToggleSidebar })))
+            d.tick(17)
+            d.tick(50)
+            assert slot_width(d, ask) > 0.0 && slot_width(d, ask) < 300.0
+            let (x, y) = grab(mut d, ask)
+            for by in [20.0f32, 45.0, 30.0] {
+                let to: f32 = if ask { x - by } else { x + by }
+                pull(mut d, to, y)
+                assert slot_width(d, ask) == (if ask { d.app.ask_width } else { d.app.sidebar_width })
+            }
+            d.send(.Up { x, y })
+        }
+        d.close()
+    }
+}
+
 test "a click leaves the width and a double click goes back to the default" {
     provide { ui.WindowHost, std.sys.SystemFs } {
         let d = pane_stage(420.0, 440.0)?
+        d.w.prefer(.Full)
         assert chosen(d) == (420.0, 440.0) && drawn(d).0 == 420.0
         let (x, y) = grab(mut d, false)
         pull(mut d, x + 1.0, y)
@@ -312,7 +397,7 @@ test "a click leaves the width and a double click goes back to the default" {
             }
             assert chosen(d) == (300.0, if ask { 400.0 } else { 440.0 }) && stored(d) == (300.0, if ask { 400.0 } else { 440.0 })
             d.tick(50)
-            let mid = if ask { drawn(d).2 } else { drawn(d).0 }
+            let mid = slot_width(d, ask)
             assert mid > (if ask { 400.0 } else { 300.0 }) && mid < (if ask { 440.0 } else { 420.0 })
             assert d.app.now < d.app.panes_moving_until
             d.wait(1000)
@@ -325,6 +410,7 @@ test "a click leaves the width and a double click goes back to the default" {
 test "escape puts a drag back where it started" {
     provide { ui.WindowHost, std.sys.SystemFs } {
         let d = pane_window()?
+        d.w.prefer(.Full)
         let (x, y) = grab(mut d, true)
         pull(mut d, x - 120.0, y)
         assert d.app.ask_width == 520.0
@@ -332,7 +418,7 @@ test "escape puts a drag back where it started" {
         assert d.app.ask_width == 400.0 && stored(d).1 == 400.0 && !d.app.grips.held()
         assert d.app.ask_visible
         d.tick(50)
-        let mid = drawn(d).2
+        let mid = slot_width(d, true)
         assert mid > 400.0 && mid < 520.0 && d.app.now < d.app.panes_moving_until
         pull(mut d, x - 60.0, y)
         d.quick(.Up { x: x - 60.0, y })

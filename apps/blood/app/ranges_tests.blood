@@ -191,7 +191,7 @@ test "shift click picks through to another number and escape lets go" {
         d.drag(at, at)
         let to = d.gutter(file, lines[4], false)
         // The toolkit's scripted presses carry no Shift: this is what the page sends for one.
-        let page = d.app.kit_diff.rect
+        let page = d.w.rect_of(mrow.detail.kit_diff.list_id()).get()?
         d.tell(.DetailKitDiff(MAIN, .Down { x: to.0 - page.x, y: to.1 - page.y, shift: true, clicks: 1u32 }))
         d.tell(.DetailKitDiff(MAIN, .Up))
         let key = d.key(file, lines[4])
@@ -469,7 +469,7 @@ test "shift click reaches a line that was scrolled to" {
         for l in lines { if last.is_none() && d.line_at(file, l) is .Some(at) && at.1 > 600.0 { last = .Some(l) } }
         let l = last.get()?
         let to = d.gutter(file, l, false)
-        let page = d.app.kit_diff.rect
+        let page = d.w.rect_of(mrow.detail.kit_diff.list_id()).get()?
         d.tell(.DetailKitDiff(MAIN, .Down { x: to.0 - page.x, y: to.1 - page.y, shift: true, clicks: 1u32 }))
         d.tell(.DetailKitDiff(MAIN, .Up))
         let span = d.written(d.key(file, l)).get()?

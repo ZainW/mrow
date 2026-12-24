@@ -1,0 +1,70 @@
+namespace ui.slide_asks_tests
+
+@derive(Copy)
+priv enum Ask { Height, Size, Rect, Fits }
+
+@derive(Copy)
+priv struct Slide { open: bool = false, ask: Ask }
+
+priv const SPRING: ui.motion.Spring = ui.motion.Spring { duration: 0.28, bounce: 0.0 }
+
+priv fn draw(s: Slide, mut v: ui.View<bool>) {
+    let st = v.style(ui.Style { transition: .Curve(SPRING) })
+    v.row("root", ui.Box {}) { mut v =>
+        let card = v.scope_id().child("card")
+        let told = match s.ask {
+            .Height => v.height_of(card)
+            .Size => v.size_of(card).map({ move s => s.w })
+            .Rect => v.rect_of(card).map({ move r => r.x })
+            .Fits => v.fits(card, 230.0).map({ move yes => if yes { 2.0 } else { 1.0 } })
+        }
+        v.col("slot", ui.Box { w: .Fixed(if s.open { 100.0 } else { 0.0 }), h: .Fill, style: st }) { mut _v => }
+        v.spring_size()
+        v.col("card", ui.Box { h: .Fill }) { mut _v => }
+        v.col("far", ui.Box { w: .Fixed(if s.open { 50.0 } else { 20.0 }), h: .Fill, style: st }) { mut _v => }
+        v.spring_size()
+        // What the draw was told, for the test to read back as a height.
+        v.rect("told", ui.Box { w: .Fixed(0.0), h: .Fixed(told ?? 0.0) })
+    }
+}
+
+priv fn on(mut s: Slide, move msg: bool, move cmds: ui.Cmds<bool>) -> ui.Cmds<bool> {
+    s.open = msg
+    cmds
+}
+
+/// How many times a slide drew the view again after its first frames, and what it last heard.
+priv fn slid(ask: Ask) -> (u64, f32) {
+    let w = ui.Scene.open<bool>(16, 300.0, 160.0)
+    let sh = ui.Window.headless(.Dark)
+    let s = Slide { ask }
+    for _ in 0..4u64 { let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw) }
+    ui.dispatch_with(mut w, mut s, true, draw, on)
+    let again: u64 = 0
+    let moved: u64 = 0
+    let root = ui.key("root")
+    let last: f32 = 0.0
+    for k in 1..80u64 {
+        w.input_with(mut s, .Tick { now_ns: k * 16_000_000 }, draw, on)
+        let kind = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        if k > 2 && kind is .Rebuild { .. } { again += 1 }
+        let .Some(card) = w.rect_of(root.child("card")) else { assert false; return (0, 0.0) }
+        let .Some(at) = w.slab.shown.find(root.child("far")) else { assert false; return (0, 0.0) }
+        assert w.slab.shown.presented[at].x == card.x + card.w
+        if card.x != last { moved += 1 }
+        last = card.x
+    }
+    assert moved > 10 && last == 100.0
+    (again, (w.rect_of(root.child("told")) ?? ui.Rect.zero()).h)
+}
+
+test "a slide asks for a further draw only for what the last one was told and got wrong" {
+    assert slid(.Height) == (0, 160.0)
+    // Where a node is waits for the end.
+    assert slid(.Rect) == (1, 100.0)
+    // It is under 230 wide from somewhere in the middle on.
+    assert slid(.Fits) == (1, 1.0)
+    // Its size is another in each frame, which is more often than a draw is asked again at rest.
+    let (again, w) = slid(.Size)
+    assert again > 10 && w == 150.0
+}

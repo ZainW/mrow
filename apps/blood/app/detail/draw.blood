@@ -15,11 +15,9 @@ const LIST_CHIPS: f32 = 43.0
 const CODE_LINE: f32 = 20.0
 const UNKNOWN: f32 = 22.0
 
-fn column_width(tab: Tab, card: f32) -> f32 {
-    let inset: f32 = if tab == .Changes { CHANGES_INSET } else if room(card) == .Wide { 44.0 } else { 22.0 }
-    let most = if tab == .Changes { PAGE_WIDTH } else { kit.READING_WIDTH }
-    std.num.max(0.0, std.num.min(card - 2.0 * inset, most))
-}
+priv fn column_inset(tab: Tab, card: f32) -> f32 { if tab == .Changes { CHANGES_INSET } else if room(card) == .Wide { 44.0 } else { 22.0 } }
+priv fn column_most(tab: Tab) -> f32 { if tab == .Changes { PAGE_WIDTH } else { kit.READING_WIDTH } }
+fn column_width(tab: Tab, card: f32) -> f32 { std.num.max(0.0, std.num.min(card - 2.0 * column_inset(tab, card), column_most(tab))) }
 
 pub fn at_in(window: u64, p: kit.Pal, tab: Tab, card: f32) -> At {
     At { window, p, tab, room: room(card), card, width: column_width(tab, card), wash: kit.over(p.hover, p.well) }
@@ -64,10 +62,15 @@ pub fn row(app: mrow.App, page: Page, mut v: ui.View<mrow.Msg>, at: At) {
     let rows = page.rows[at.tab.index()].view_of()
     if page.is_apart(at.tab, at.i) { return }
     let kit_page = page.shows_diff() && at.tab == .Changes
-    let pad = if kit_page { ui.Insets {} } else { ui.Insets { left: 0.0, right: 0.0, top: if at.i == 0 { top_of(at.tab) } else { 0.0 },
-        bottom: if at.i + 1 == rows.len() { PAGE_BOTTOM } else { 0.0 } } }
     let key = rows[at.i].key(files_of(app, page), threads_of(app, page))
-    v.col(key, ui.Box { h: .Hug, pad, align: .Center }) { mut v =>
+    if kit_page {
+        v.col(key, ui.Box { h: .Hug }) { mut v => v.col("row", ui.Box { h: .Hug }) { mut v => content(app, page, mut v, at, rows[at.i]) } }
+        return
+    }
+    let side = column_inset(at.tab, at.card)
+    let pad = ui.Insets { left: side, right: side, top: if at.i == 0 { top_of(at.tab) } else { 0.0 }, bottom: if at.i + 1 == rows.len() { PAGE_BOTTOM } else { 0.0 } }
+    // The column keeps to the middle of the card as it is, and what's in it is laid out for the card it will be.
+    v.col(key, ui.Box { h: .Hug, pad, max_w: column_most(at.tab) + 2.0 * side }) { mut v =>
         v.col("row", ui.Box { w: .Fixed(at.width), h: .Hug }) { mut v => content(app, page, mut v, at, rows[at.i]) }
     }
 }

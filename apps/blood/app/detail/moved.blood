@@ -6,8 +6,8 @@ pub fn strip(mut v: ui.View<mrow.Msg>, at: mrow.detail.At, key: str, said: str, 
     let st = v.style(ui.Style { bg: .Some(at.p.paper) })
     v.col(key, ui.Box { h: .Fixed(36.0), align: .Center, style: st }) { mut v =>
         if !said.is_empty() { v.name(said); v.aria(ui.Aria { role: .Some(.Status), live: .Polite }) }
-        let width = std.num.min(at.card - 2.0 * mrow.detail.CHANGES_INSET, mrow.detail.PAGE_WIDTH)
-        v.row("line", ui.Box { w: .Fixed(width), h: .Fixed(35.0), pad: ui.Insets { top: 1.0 }, gap: 8.0, align: .Center }) { mut v => body(mut v) }
+        let side = mrow.detail.CHANGES_INSET
+        v.row("line", ui.Box { h: .Fixed(35.0), max_w: mrow.detail.PAGE_WIDTH + 2.0 * side, pad: ui.Insets { left: side, right: side, top: 1.0 }, gap: 8.0, align: .Center }) { mut v => body(mut v) }
         kit.rule(mut v, at.p, "rule")
     }
 }
@@ -16,11 +16,12 @@ pub fn words_type() -> kit.Type { kit.sans(12.0, kit.MEDIUM).tabular() }
 
 pub fn strip_words(app: mrow.App, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, says: str, action: f32) {
     let most = std.num.min(at.card - 2.0 * mrow.detail.CHANGES_INSET, mrow.detail.PAGE_WIDTH) - 16.0 - action
-    if kit.width_of(mut v, says, words_type()) <= most { kit.label(mut v, "says", says, words_type(), at.p.secondary) } else {
-        kit.line(mut v, "says", says, words_type(), at.p.secondary, .Fixed(std.num.max(most, 0.0)))
+    let whole = kit.width_of(mut v, says, words_type()) <= most
+    if whole { kit.label(mut v, "says", says, words_type(), at.p.secondary) } else {
+        kit.line(mut v, "says", says, words_type(), at.p.secondary, .Fill)
         mrow.detail.pointer_tip(mut v, app, at, says)
     }
-    v.spacer("room", .Fill, .Fixed(1.0))
+    v.spacer("room", if whole { .Fill } else { .Fixed(0.0) }, .Fixed(1.0))
 }
 
 pub fn button_width(mut v: ui.View<mrow.Msg>, title: str, glyph: bool) -> f32 { 16.0 + (if glyph { 17.0 } else { 0.0 }) + kit.width_of(mut v, title, kit.sans(12.0, kit.MEDIUM)) }

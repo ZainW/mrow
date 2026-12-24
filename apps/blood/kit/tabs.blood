@@ -373,7 +373,6 @@ pub fn tabs<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, state: kit.TabStrip,
     let nat: Vec<f32> = [tab_natural(mut v, items[i], i == selected, look.movable) for i in 0u64..n]
     let whole = apart + (if n > 0 { (n - 1).to_f32() * TAB_GAP } else { 0.0 })
     for w in nat { whole += w }
-    let across = if look.room > 0.0 { ui.Sizing.Fixed(std.num.min<f32>(whole, look.room)) } else { ui.Sizing.Fill }
     let strip = v.scope_id().child(key)
     let room = if look.room > 0.0 { look.room } else if v.size_of(strip) is .Some(sz) { sz.w } else { state.room }
     let most = std.num.max<f32>(strip_least(n, apart) - room, 0.0)
@@ -381,7 +380,7 @@ pub fn tabs<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, state: kit.TabStrip,
     let scroll = if scrolls { std.num.min<f32>(state.scroll, most) } else { 0.0 }
     let start = tab_left(stop, n, apart) - scroll
     let clipped = scrolls && (start + TAB_MIN <= 0.0 || start >= room)
-    v.stack(key, ui.Box { w: across, h: .Fixed(TAB_H) }) { mut v =>
+    v.stack(key, ui.Box { h: .Fixed(TAB_H), max_w: if look.room > 0.0 { whole } else { 0.0 } }) { mut v =>
         v.name(look.name)
         v.role(.TabList)
         if !clipped { v.past_tab() }

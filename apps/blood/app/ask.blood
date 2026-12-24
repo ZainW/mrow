@@ -147,7 +147,7 @@ pub fn settle(mut s: mrow.App) -> bool needs { std.sys.Fs } {
     }
     let .Some(id) = s.store.selected_id.clone() else { return false }
     if s.ask.chat(id).is_none() { s.ask.chat_mut(id) { mut _c => {} } }
-    let width = mrow.layout.frame(s, mrow.MAIN, s.seats[0].size.w).ask
+    let width = mrow.layout.settled(s, mrow.MAIN, s.seats[0].size.w).ask
     let .Some(chat) = s.ask.chat(id) else { return false }
     let switched = s.chat_view.page.id != id
     if switched { s.chat_view.moves_until = 0 }

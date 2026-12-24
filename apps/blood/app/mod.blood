@@ -70,7 +70,8 @@ priv fn header(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Ms
             title: "Toggle Sidebar", icon: .Some(kit.icons.SIDEBAR), icon_size: 15.0 })
         control(app, mut v, p, "refresh", .Refresh, kit.ChromeButton {
             title: "Refresh", icon: .Some(kit.icons.REFRESH), spinning: app.store.is_loading && !app.reduced, enabled: !app.store.is_loading })
-        v.spacer("gap", .Fixed(std.num.max(10.0, layout.sidebar - kit.TRAFFIC_LIGHTS_WIDTH - 60.0) - 2.0), .Hug)
+        v.rect("gap", ui.Box { w: .Fixed(std.num.max(10.0, layout.sidebar - kit.TRAFFIC_LIGHTS_WIDTH - 60.0) - 2.0), style: mrow.panes.moves(app, mut v) })
+        v.spring_size()
         mrow.read_only.badge(app, layout, p, mut v)
         v.row("strip", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => mrow.tabs.view(app, layout, mut v) }
         control(app, mut v, p, "search", .Palette, kit.ChromeButton {
@@ -115,13 +116,16 @@ priv fn placeholder(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, mut v
 priv fn panes(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>, p: kit.Pal) {
     let paper = v.style(ui.Style { bg: .Some(p.paper), border_w: 1.0, border: .Some(p.line), radius: kit.CARD_RADIUS, clip_children: true })
     v.row("panes", ui.Box { h: .Fill, pad: ui.Insets { top: kit.HEADER_HEIGHT } }) { mut v =>
-        let clip = v.style(ui.Style { clip_children: true })
-        v.row("sidebar-slot", ui.Box { w: .Fixed(layout.sidebar_slot), h: .Fill, style: clip }) { mut v =>
+        let moves = mrow.panes.moves(app, mut v)
+        v.row("sidebar-slot", ui.Box { w: .Fixed(layout.sidebar), h: .Fill, style: moves }) { mut v =>
+            v.spring_size()
             if layout.sidebar > 0.0 { mrow.sidebar.view(app, layout, mut v) }
             else { v.decorative() }
         }
         if layout.sidebar > 0.0 { mrow.panes.view(app, layout, false, mut v) }
-        let pad = ui.Insets { left: std.num.max(0.0, kit.GUTTER - layout.sidebar_slot), right: kit.GUTTER, bottom: kit.GUTTER }
+        v.rect("gutter", ui.Box { w: .Fixed(if layout.sidebar > 0.0 { 0.0 } else { kit.GUTTER }), style: moves })
+        v.spring_size()
+        let pad = ui.Insets { right: kit.GUTTER, bottom: kit.GUTTER }
         v.row("card-wrap", ui.Box { h: .Fill, pad }) { mut v =>
             v.col("card", ui.Box { h: .Fill, style: paper }) { mut v =>
                 if app.store.selected().is_some() { mrow.detail.view(app, layout, mut v) }
@@ -130,7 +134,8 @@ priv fn panes(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg
             }
         }
         if layout.ask > 0.0 { mrow.panes.view(app, layout, true, mut v) }
-        v.row("ask-slot", ui.Box { w: .Fixed(layout.ask_slot), h: .Fill, style: clip }) { mut v =>
+        v.row("ask-slot", ui.Box { w: .Fixed(if layout.ask > 0.0 { layout.ask + kit.GUTTER } else { 0.0 }), h: .Fill, style: moves }) { mut v =>
+            v.spring_size()
             if layout.ask > 0.0 {
                 v.row("ask-column", ui.Box { w: .Fixed(layout.ask + kit.GUTTER), h: .Fill,
                     pad: ui.Insets { right: kit.GUTTER, bottom: kit.GUTTER } }) { mut v =>
@@ -147,9 +152,8 @@ pub fn view(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>)
     let page = v.style(ui.Style { bg: .Some(p.chrome) })
     v.stack("root", ui.Box { h: .Fill, style: page }) { v =>
         if layout.window == mrow.MAIN {
-            let room = mrow.panes.docks(app, layout, mut v)
-            header(app, mrow.layout.Layout { sidebar: room.sidebar_slot, ..room }, mut v, p)
-            panes(app, room, mut v, p)
+            header(app, layout, mut v, p)
+            panes(app, layout, mut v, p)
         } else {
             mrow.windows.view(app, layout, mut v)
         }

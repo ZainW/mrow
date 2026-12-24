@@ -46,7 +46,7 @@ test "a log read again keeps the reader near their match" {
 priv fn draw_test(app: mrow.App, mut v: ui.View<mrow.Msg>) {
     v.col("root", ui.Box { h: .Fill, align: .Center }) { mut v =>
         if app.store.selected() is .Some(item) {
-            jobs_section(app, mrow.MAIN, kit.Pal.new(app.dark), item, mrow.layout.frame(app, mrow.MAIN, v.width()).card_width, mut v)
+            jobs_section(app, mrow.MAIN, kit.Pal.new(app.dark), item, mrow.layout.settled(app, mrow.MAIN, v.width()).card_width, mut v)
         }
     }
 }

@@ -19,6 +19,8 @@ pub struct PaintRect {
     radius: f32 = 0.0
     pin_x: Pin = .Start
     pin_y: Pin = .Start
+    /// As wide as the group layout made, whatever `at.w` says.
+    wide: bool = false
     border_w: f32 = 0.0
     border_color: Color = Color.clear()
     material: u32 = 0u32
@@ -31,7 +33,8 @@ fn Pin.offset(p: Pin, room: f32) -> f32 {
 
 @budget(max_heap_allocs: 0)
 fn PaintRect.placed(p: PaintRect, box: Rect) -> Rect {
-    p.at.offset(box.x + p.pin_x.offset(box.w - p.at.w), box.y + p.pin_y.offset(box.h - p.at.h))
+    let at = if p.wide { Rect { w: box.w, ..p.at } } else { p.at }
+    at.offset(box.x + p.pin_x.offset(box.w - at.w), box.y + p.pin_y.offset(box.h - at.h))
 }
 
 // The GPU stores radii and premultiplied channels as binary16.
@@ -131,7 +134,7 @@ pub fn View.paint_rect<Msg>(mut v: View<Msg>, mark: ui.PaintRect) -> bool {
     // A zero-size or transparent mark still edits the outer group.
     v.memo_edit(node.to_u64())
     let (border_w, border_color) = normalized_border(mark)
-    if mark.emits(border_w) && mark.at.w > 0.0 && mark.at.h > 0.0 {
+    if mark.emits(border_w) && (mark.wide || mark.at.w > 0.0) && mark.at.h > 0.0 {
         let norm = ui.PaintRect { border_w, border_color, ..mark }
         v.decl.paints.push(ui.engine.PaintAt { node, mark: norm })
     }

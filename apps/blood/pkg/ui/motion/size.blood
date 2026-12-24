@@ -5,6 +5,9 @@ namespace ui.engine
 @derive(Copy)
 struct SizedNode { id: ui.Id, row: u64 }
 
+@budget(max_heap_allocs: 0)
+fn Decl.springs_size(d: Decl, node: u64) -> bool { d.sprung.any({ n => n.to_u64() == node }) }
+
 pub struct SizeInputs {
     widths: Vec<ui.Sizing>
     heights: Vec<ui.Sizing>

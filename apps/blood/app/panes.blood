@@ -1,13 +1,11 @@
 namespace mrow.panes
 
 const SPRING: ui.motion.Spring = ui.motion.Spring { duration: 0.28, bounce: 0.0 }
-const FRAME_NS: u64 = 16_666_667
 
-pub fn docks(app: mrow.App, l: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) -> mrow.layout.Layout {
-    let token = ui.motion.Token { enter: SPRING, exit: SPRING }
-    let left = v.spring("sidebar-open", if l.sidebar > 0.0 { 1.0 } else { 0.0 }, token)
-    let right = v.spring("ask-open", if l.ask > 0.0 { 1.0 } else { 0.0 }, token)
-    mrow.layout.docked(app, l, left, right)
+/// The look of a box whose width a pane sets. After `panes_move` it springs to a new width, by
+/// `View.spring_size`; any other change, such as a step of a drag, lands at once.
+pub fn moves(app: mrow.App, mut v: ui.View<mrow.Msg>) -> ui.StyleId {
+    v.style(ui.Style { clip_children: true, transition: if app.now < app.panes_moving_until { .Curve(SPRING) } else { .Snap } })
 }
 
 pub fn presence(mut v: ui.View<mrow.Msg>) {
@@ -15,15 +13,11 @@ pub fn presence(mut v: ui.View<mrow.Msg>) {
         fades_over: ui.OpacityWindow.new(0.0, 0.15) })
 }
 
-@derive(Copy)
-struct Glide { ask: bool, by: f32, at: u64 }
-
 pub struct State {
     pub sidebar: kit.Pane = kit.Pane.new(300.0, 240.0, 520.0, 300.0)
     pub ask: kit.Pane = kit.Pane.new(400.0, 320.0, 680.0, 400.0)
     strays: u64 = 0
     pub window: f32 = 0.0
-    glide: Option<Glide> = .None
     drag_squeezed: bool = false
     sidebar_was_squeezed: bool = false
     ask_was_squeezed: bool = false
@@ -36,12 +30,6 @@ pub enum Msg {
 }
 
 pub fn State.held(s: State) -> bool { s.sidebar.held || s.ask.held }
-
-pub fn travel(app: mrow.App) -> (bool, f32) {
-    let .Some(g) = app.grips.glide else { return (false, 0.0) }
-    let t = (app.now - std.num.min(g.at, app.now)).to_f32() / 1.0e9 * ui.motion.omega(SPRING)
-    (g.ask, g.by * (1.0 + t) * std.f32.exp(-t))
-}
 
 priv fn pane(app: mrow.App, l: mrow.layout.Layout, ask: bool) -> kit.Pane {
     let room = l.width - 2.0 * kit.GUTTER - mrow.layout.CARD_FLOOR
@@ -79,18 +67,12 @@ priv fn save(mut s: mrow.App, l: mrow.layout.Layout, ask: bool) {
     s.store.settings_changed()
 }
 
-priv fn glide(mut s: mrow.App, ask: bool, by: f32) {
-    if by == 0.0 || s.reduced { return }
-    s.grips.glide = .Some(Glide { ask, by, at: s.now })
-    s.panes_move()
-}
-
 priv fn put_back(mut s: mrow.App, l: mrow.layout.Layout, ask: bool) {
     let p = pane(s, l, ask)
     let was = p.width
     let _ = p.apply(.Cancel, ask)
     put(mut s, l, ask, p, was)
-    glide(mut s, ask, was - p.width)
+    if p.width != was { s.panes_move() }
 }
 
 pub fn let_go(mut s: mrow.App) -> bool {
@@ -116,8 +98,7 @@ pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
             let settled = p.apply(act, ask)
             put(mut app, l, ask, p, was)
             if settled { save(mut app, l, ask) }
-            if act is .Grab { twice: true, .. } { glide(mut app, ask, was - p.width) }
-            else if p.width != was { app.grips.glide = .None }
+            if p.width != was { if act is .Grab { .. } { app.panes_move() } else { app.panes_moving_until = 0 } }
         }
         .Stray(drawn) => {
             app.grips.strays += 1
@@ -156,10 +137,6 @@ pub fn follow(mut s: mrow.App) -> bool {
         if ask { s.grips.ask = p } else { s.grips.sidebar = p }
         if !s.grips.drag_squeezed { if ask { s.ask_width = from } else { s.sidebar_width = from } }
         changed = true
-    }
-    if s.grips.glide is .Some(_) {
-        changed = true
-        if std.f32.abs(travel(s).1) < 0.05 { s.grips.glide = .None } else { s.wake_at(s.now + FRAME_NS) }
     }
     changed
 }

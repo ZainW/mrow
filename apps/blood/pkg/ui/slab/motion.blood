@@ -735,7 +735,8 @@ pub fn start_tracks(decl: ui.engine.Decl, laid: ui.engine.Laid, prev: ui.engine.
                     .None => was.y - l.y
                 }
                 let snapped = (p_node != ui.NO_NODE && decl.snaps_children(p_node.to_u64())) || style.transition is .Snap
-                let opted = style.animate || style.transition is .Curve(_)
+                // Layout moves a box whose size springs, in every frame, so its curve is the size's alone.
+                let opted = style.animate || (style.transition is .Curve(_) && !decl.springs_size(i))
                 if snapped {
                     if !t.is_pinned(id, ui.Prop.X) { t.drop(id, ui.Prop.X) }
                     if !t.is_pinned(id, ui.Prop.Y) { t.drop(id, ui.Prop.Y) }

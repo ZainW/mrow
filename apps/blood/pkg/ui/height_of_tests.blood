@@ -1,4 +1,4 @@
-namespace ui.size_expecting_tests
+namespace ui.height_of_tests
 
 @derive(Copy, Eq)
 priv enum Msg {
@@ -16,19 +16,19 @@ priv struct App {
 priv fn draw(s: App, mut v: ui.View<Msg>) {
     v.col("root", ui.Box { w: .Fixed(200.0), h: .Fixed(200.0) }, |mut v| {
         let me = v.scope_id()
-        let said = if s.plain { v.size_of(me.child("a")) } else { v.size_expecting(me.child("a"), s.guess) }
+        let said = if s.plain { v.size_of(me.child("a")).map({ move z => z.h }) } else { v.height_of(me.child("a"), s.guess) }
         v.rect("a", ui.Box { w: .Fixed(50.0), h: .Fixed(s.h) })
         if s.more {
-            let _ = v.size_expecting(me.child("b"), s.guess)
+            let _ = v.height_of(me.child("b"), s.guess)
             v.rect("b", ui.Box { w: .Fixed(50.0), h: .Fixed(s.h) })
         }
-        if said is .Some(sz) && std.f32.abs(sz.h - s.h) < 0.01 { v.text("known", "k", ui.StyleId.none()) }
+        if said is .Some(h) && std.f32.abs(h - s.h) < 0.01 { v.text("known", "k", ui.StyleId.none()) }
     })
 }
 
 priv fn known(w: ui.Scene<Msg>) -> bool { w.slab.shown.find(ui.key("root").child("known")) is .Some(_) }
 
-test "size_of draws again for a node it had no answer for, size_expecting only when layout made it another height" {
+test "size_of draws again for a node it had no answer for, height_of only when layout made it another height" {
     let text = ui.OutlineText {}
     let sh = ui.FakeShell {}
 

@@ -16,8 +16,8 @@ test "a capture describes the controls in the chosen window in points" {
         assert t.viewport[0] == 1040.0 && t.viewport[1] == 780.0
         assert t.elements[0].path == "root" && t.elements[0].rect[2] == 1040.0
         assert t.elements[0].rect[3] == 780.0
-        assert mrow.layout.frame(app, id, w.vp().w).sidebar == 0.0
-        assert mrow.layout.frame(app, MAIN, w.vp().w).sidebar > 0.0
+        assert mrow.layout.settled(app, id, w.vp().w).sidebar == 0.0
+        assert mrow.layout.settled(app, MAIN, w.vp().w).sidebar > 0.0
         w.invalidate()
         let _ = w.step_with(app, mut sh, text) { _, v => v.button("copy", "Copy", .Close(id)) }
         let controls = tree(w, app, Options {})
