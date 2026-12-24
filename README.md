@@ -25,8 +25,8 @@ Linux computer.
 | Starting, nothing cached | 63 ms | 153 ms | 2.4× slower |
 
 Blood builds faster, makes a smaller app, and answers key presses sooner. Rust starts twice as fast,
-and it's the version you install below: the Blood one is an experiment, and its source is in
-[`apps/blood`](apps/blood).
+and it's the version you install below: the Blood one is an experiment, with
+[builds to try](https://mrow.wania.app/download#experimental) and its source in [`apps/blood`](apps/blood).
 
 **[Read the full comparison](docs/rust-and-blood.md)** for memory, idle use, what isn't the same and
 how it was measured.
