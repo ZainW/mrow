@@ -107,30 +107,28 @@ pub(crate) fn land(s: &mut App, tx: &mut Tx) {
     let tab = s.tab(&id);
     let key = (id.clone(), tab);
     let turn = s.review_history.turn_in(&key);
-    let Some(left) = s.review_history.left.get_mut(&key) else { return };
+    let Some(mut left) = s.review_history.left.remove(&key) else { return };
     let back = left.seen.is_none();
     if *left.seen.get_or_insert(turn) != turn {
-        return let_go(s, &id, tab);
+        return;
     }
     let ready = match tab {
         Tab::Overview => {
             let read = s.store.offline || matches!(s.store.diffs.get(&id), Some(Loadable::Loaded(_) | Loadable::Failed(_)));
             read && !s.store.item(&id).is_some_and(|item| destination::jobs_loading(s, item))
         }
-        Tab::Changes => diff_view::holds(s, &id),
+        Tab::Changes => matches!(&left.row, LeftAt::Diff(spot) if diff_view::unfold(s, tx, &id, spot)),
         Tab::Conversation => s.store.discussions.get(&id).is_some_and(|threads| threads.value().is_some()),
     };
     // The Overview has its first rows before the rest of it has loaded.
-    if !ready && !(back && tab == Tab::Overview) {
-        return;
+    if ready || (back && tab == Tab::Overview) {
+        match &left.row {
+            LeftAt::Row(row) => tx.scroll_key_to(format!("{}/{}/{row}", scroll_key(&id, tab), tab.list_key()), left.top as f32),
+            LeftAt::Diff(spot) => diff_view::to_spot(s, tx, &id, spot, left.top as f32),
+        }
     }
-    let left = &s.review_history.left[&key];
-    match &left.row {
-        LeftAt::Row(row) => tx.scroll_key_to(format!("{}/{}/{row}", scroll_key(&id, tab), tab.list_key()), left.top as f32),
-        LeftAt::Diff(spot) => diff_view::to_spot(s, tx, &id, spot, left.top as f32),
-    }
-    if ready {
-        let_go(s, &id, tab);
+    if !ready {
+        s.review_history.left.insert(key, left);
     }
 }
 
@@ -391,6 +389,37 @@ mod tests {
             });
             select(&mut rt, &id);
             assert_eq!(line(&rt, CODE), at, "{mode:?} to {next:?}, the diff read again and a thread over the line folded");
+        }
+        const UNFOLDED: &str = "pub fn resumable(&self) -> bool {";
+        for mode in [DiffMode::Unified, DiffMode::Inline, DiffMode::Split] {
+            let mut rt = window(crate::scene_diff_context);
+            prefs::update(|p| p.diff_mode = mode);
+            settle(&mut rt);
+            let id = rt.state.store.selected_id.clone().unwrap();
+            let (_, y) = place(&rt);
+            let down = line(&rt, UNFOLDED) - UNDER_HEADER;
+            scroll_to(&mut rt, y + down);
+            let (was, at) = (rows(&rt), line(&rt, UNFOLDED));
+            leave(&mut rt, &id);
+            select(&mut rt, &id);
+            assert_eq!(rows(&rt), was, "{mode:?}, a line unfolded between two hunks");
+            leave(&mut rt, &id);
+            let (files, text) = {
+                let store = &mut rt.state.store;
+                let text = store.file_texts.iter_mut().next().map(|(key, text)| (key.clone(), std::mem::replace(text, Loadable::Loading)));
+                (store.diffs.insert(id.clone(), Loadable::Loading).unwrap(), text.unwrap())
+            };
+            select(&mut rt, &id);
+            rt.pointer_down(149.0, 325.0);
+            rt.pointer_up(149.0, 325.0);
+            settle(&mut rt);
+            assert_ne!(rt.state.store.selected_id, Some(id.clone()), "the press was on another request");
+            rt.state.store.diffs.insert(id.clone(), files);
+            select(&mut rt, &id);
+            settle(&mut rt);
+            rt.state.store.file_texts.insert(text.0, text.1);
+            settle(&mut rt);
+            assert_eq!(line(&rt, UNFOLDED), at, "{mode:?}, everything loaded again");
         }
     }
 

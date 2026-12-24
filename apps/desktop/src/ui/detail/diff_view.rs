@@ -196,6 +196,10 @@ impl Shown {
         down.chain((0..).take_while(|&step| open(below, step, u32::checked_sub)).map(|_| kit::Expand::Up)).collect()
     }
 
+    fn opened(&self, e: usize) -> Steps {
+        (0..=self.diff.files()[e].hunks.len()).flat_map(|gap| self.steps(e, gap).into_iter().map(move |how| (gap, how))).collect()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn lay_out(&mut self, files: &Rc<Vec<FileDiff>>, entries: &Rc<Entries>, mode: DiffMode, folded: &[bool], same_head: bool, tx: &mut Tx, id: &str) {
         let fresh = !Rc::ptr_eq(&self.files, files);
@@ -225,7 +229,7 @@ impl Shown {
             texts.push((now, text));
             // A folded file has no rows to read how far its gaps are open from.
             self.diff.set_collapsed(e, false);
-            opened.extend((0..=self.diff.files()[e].hunks.len()).flat_map(|gap| self.steps(e, gap).into_iter().map(move |how| (now, gap, how))));
+            opened.extend(self.opened(e).into_iter().map(|(gap, how)| (now, gap, how)));
         }
         let taken = self.diff.take_files();
         if fresh {
@@ -500,6 +504,9 @@ pub fn rest(s: &App) {
     }
 }
 
+/// What unfolds a file's unchanged lines: the gap, and which way.
+type Steps = Vec<(usize, kit::Expand)>;
+
 /// A row by what it shows, so another layout, or the same diff read again, has it too.
 pub(super) struct Spot {
     file: FoldKey,
@@ -508,10 +515,34 @@ pub(super) struct Spot {
     /// What the key of a row with no line on it ends in, after its file.
     rest: String,
     head: Option<String>,
+    /// How far unchanged lines were unfolded, by file and its digest.
+    opened: Vec<(String, i64, Steps)>,
 }
 
-pub(super) fn holds(s: &App, id: &str) -> bool {
-    s.diff_view.shown.contains_key(id)
+/// Unfolds what was unfolded, and says whether that is done: a file's text may have to be read again.
+pub(super) fn unfold(s: &mut App, tx: &mut Tx, id: &str, spot: &Spot) -> bool {
+    let Some(shown) = s.diff_view.shown.get(id) else { return false };
+    let now = |(file, digest, steps): &(String, i64, Steps)| {
+        let f = shown.files.iter().position(|now| now.id() == *file && now.digest == *digest)?;
+        let e = shown.entries.of(Entry::File(f)).filter(|&e| !shown.diff.collapsed(e) && shown.opened(e) != *steps)?;
+        Some((f, e, steps.clone()))
+    };
+    let folded: Vec<_> = spot.opened.iter().filter(|_| shown.head == spot.head).filter_map(now).collect();
+    for &(f, e, _) in &folded {
+        let shown = &s.diff_view.shown[id];
+        let text = s.store.item(id).and_then(|item| s.store.file_text(item, &shown.files[f]));
+        if !shown.diff.can_expand(e) && !matches!(text, Some(Loadable::Failed(_))) {
+            fetch(s, id, f);
+        }
+    }
+    let Some(shown) = ready(s, tx, id) else { return false };
+    if folded.iter().any(|(f, ..)| shown.asked.contains(f)) {
+        return false;
+    }
+    for (e, (gap, how)) in folded.into_iter().flat_map(|(_, e, steps)| steps.into_iter().map(move |step| (e, step))) {
+        shown.diff.expand(e, gap, how);
+    }
+    true
 }
 
 /// Hands `kept` the row to come back to and how far under the view's top it is.
@@ -551,7 +582,10 @@ impl Shown {
                 _ => None,
             };
             let line = line.and_then(|at| line_at(self.diff.row_meta(self.diff.row_of_line(e.parse().ok()?, at.side, at.line)?)?));
-            let spot = Spot { file: self.keys.get(f)?.clone(), named: self.files[f].id(), line, rest: rest.to_string(), head: self.head.clone() };
+            let with_text = (0..self.entries.0.len()).filter(|&e| self.diff.attached_text(e).is_some());
+            let opened = with_text.filter_map(|e| Some((&self.files[self.entries.file(e)?], self.opened(e))));
+            let opened = opened.map(|(file, steps)| (file.id(), file.digest, steps)).collect();
+            let spot = Spot { file: self.keys.get(f)?.clone(), named: self.files[f].id(), line, rest: rest.to_string(), head: self.head.clone(), opened };
             Some((spot, row.viewport_relative_start()))
         };
         if rows.first().is_some_and(|row| row.key == "df0" && row.viewport_relative_start() >= 0.0) {
