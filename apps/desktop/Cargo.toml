@@ -22,7 +22,8 @@ rune-sha = { git = "https://github.com/anomalyco/rune", rev = "2dbc911bc05c131f4
 ed25519-dalek = { version = "3", default-features = false }
 
 [features]
-profile = ["rune/frame-profile"]
+# Without Rune's tooling an optimised build ignores `--scene` and `--snap`, and a benchmark opens the live app.
+profile = ["rune/frame-profile", "rune/tooling"]
 
 # The tests lay out whole windows, and Rune unoptimised takes eleven times as long over them.
 [profile.dev.package."*"]
