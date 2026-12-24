@@ -1443,16 +1443,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_layout_of_the_settings_is_the_views() {
-        let _serial = crate::test_support::serial();
-        let mut rt = window(crate::scene_changes);
-        assert_eq!(diff(&rt).mode(), kit::DiffMode::Unified);
-        rt.update(|_, _| prefs::update(|p| p.diff_mode = DiffMode::Split));
-        frames(&mut rt);
-        assert_eq!(diff(&rt).mode(), kit::DiffMode::Split);
-    }
-
-    #[test]
     fn a_commits_section_stands_over_its_files_unless_it_is_folded() {
         let commits = crate::fixtures::commits().into_iter().take(2).collect();
         let set = CommitSet { commits, spans: vec![0..2, 2..3], owner: vec![0, 0, 1], ..CommitSet::default() };

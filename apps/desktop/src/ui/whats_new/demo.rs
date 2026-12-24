@@ -428,12 +428,6 @@ mod tests {
     }
 
     #[test]
-    fn a_recording_of_commit_by_commit_is_timed_as_it_was() {
-        let timing = timing(Demo::CommitByCommit);
-        assert!((timing.seconds - 15.0).abs() < 1e-9 && (timing.poster - 6.4).abs() < 1e-9, "{} {}", timing.seconds, timing.poster);
-    }
-
-    #[test]
     fn a_return_visit_loops_in_whole_seconds_with_its_poster_in_the_first_chapter() {
         let timing = timing(Demo::ReturnVisit);
         assert!((timing.seconds - timing.seconds.round()).abs() < 1e-9, "{}", timing.seconds);

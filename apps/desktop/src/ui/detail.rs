@@ -3725,14 +3725,7 @@ mod tests {
         assert_eq!(step_shown(&shown, Some(6), 1), Some(6), "the last shown is the end");
         assert_eq!(step_shown(&shown, Some(6), -1), Some(3));
         assert_eq!(step_shown(&shown, Some(0), -1), None, "K on the first shown goes to the top");
-        assert_eq!(step_shown(&shown, Some(5), 1), Some(6), "from a hidden file, on from the last shown before it");
-        assert_eq!(step_shown(&[], None, 1), None);
-    }
-
-    #[test]
-    fn j_and_k_from_a_file_the_filter_hides_again_go_to_its_neighbours() {
-        let shown = [0, 2, 3, 6];
-        assert_eq!(step_shown(&shown, Some(5), 1), Some(6), "J goes to the first shown after it");
+        assert_eq!(step_shown(&shown, Some(5), 1), Some(6), "from a hidden file, J goes to the first shown after it");
         assert_eq!(step_shown(&shown, Some(5), -1), Some(3), "K to the last shown before it, not the one before that");
         assert_eq!(step_shown(&shown, Some(1), -1), Some(0));
         assert_eq!(step_shown(&shown, Some(1), 1), Some(2));
@@ -3740,6 +3733,7 @@ mod tests {
         assert_eq!(step_shown(&shown, Some(9), -1), Some(6));
         assert_eq!(step_shown(&[2, 3], Some(0), -1), None, "before the first shown, K goes to the top");
         assert_eq!(step_shown(&[2, 3], Some(0), 1), Some(2));
+        assert_eq!(step_shown(&[], None, 1), None);
         assert_eq!(step_shown(&[], Some(4), -1), None);
     }
 
@@ -3822,16 +3816,12 @@ mod tests {
         assert_eq!(thread_after(&order, Some(((0, 8), 3)), Some((0, 0)), false), Some(1));
         assert_eq!(thread_after(&order, Some(((0, 8), 1)), Some((0, 0)), false), None, "P on the first thread stays there");
         assert_eq!(thread_after(&[], None, Some((0, 0)), true), None, "no threads, nowhere to go");
-    }
-
-    #[test]
-    fn with_no_thread_picked_n_and_p_start_from_the_screen() {
-        let order = [((0, 8), 1), ((1, 2), 0), ((2, 5), 2)];
-        assert_eq!(thread_after(&order, None, Some((0, 0)), true), Some(1), "from the top of the tab, the first thread");
-        assert_eq!(thread_after(&order, None, Some((1, 2)), true), Some(0), "a thread at the top of the screen is the next one");
-        assert_eq!(thread_after(&order, None, Some((1, 9)), true), Some(2), "the first under the screen's top");
-        assert_eq!(thread_after(&order, None, Some((1, 9)), false), Some(0), "the last above it");
-        assert_eq!(thread_after(&order, None, Some((0, 0)), false), None);
+        let screen = [((0, 8), 1), ((1, 2), 0), ((2, 5), 2)];
+        assert_eq!(thread_after(&screen, None, Some((0, 0)), true), Some(1), "from the top of the tab, the first thread");
+        assert_eq!(thread_after(&screen, None, Some((1, 2)), true), Some(0), "a thread at the top of the screen is the next one");
+        assert_eq!(thread_after(&screen, None, Some((1, 9)), true), Some(2), "the first under the screen's top");
+        assert_eq!(thread_after(&screen, None, Some((1, 9)), false), Some(0), "the last above it");
+        assert_eq!(thread_after(&screen, None, Some((0, 0)), false), None);
     }
 
     #[test]

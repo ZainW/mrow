@@ -236,55 +236,43 @@ mod tests {
     }
 
     #[test]
-    fn code_spans_are_left_out_and_the_words_around_them_stay() {
-        assert_eq!(skipped("Rename `fetch_rowz` to `fetch_rows`, pleese."), vec!["`fetch_rowz`", "`fetch_rows`"]);
-        assert_eq!(skipped("Two ticks: ``a `tick` inside`` and on."), vec!["``a `tick` inside``"]);
-        assert_eq!(skipped("No code here, just a speling mistake."), Vec::<&str>::new());
-    }
-
-    #[test]
-    fn a_backtick_that_never_closes_is_text() {
-        assert_eq!(skipped("It's `unclosed and so on"), Vec::<&str>::new());
-        assert_eq!(skipped("```` four then `one` after"), vec!["`one`"]);
-        assert_eq!(skipped("open `here\nand `there` closed"), vec!["`there`"]);
-    }
-
-    #[test]
-    fn fenced_blocks_are_left_out_whole() {
-        let text = "Before.\n\n```rust\nlet rowz = fetch();\n```\n\nAfter `x`.";
-        assert_eq!(skipped(text), vec!["```rust\nlet rowz = fetch();\n```", "`x`"]);
-        let tildes = "~~~\ncode with ``` inside\n~~~\ndone";
-        assert_eq!(skipped(tildes), vec!["~~~\ncode with ``` inside\n~~~"]);
-        let nested = "````md\n```\ninner\n```\n````\ntail";
-        assert_eq!(skipped(nested), vec!["````md\n```\ninner\n```\n````"]);
-    }
-
-    #[test]
-    fn a_fence_still_being_typed_runs_to_the_end() {
-        assert_eq!(skipped("Try:\n```suggestion\nlet rows = fetch();"), vec!["```suggestion\nlet rows = fetch();"]);
-        assert_eq!(skipped("```"), vec!["```"]);
-    }
-
-    #[test]
-    fn a_fence_needs_three_marks_at_the_start_of_its_line() {
-        assert_eq!(skipped("``\nnot a fence\n``"), Vec::<&str>::new());
-        assert_eq!(skipped("     ```\nindented too far to be one"), Vec::<&str>::new());
-        assert_eq!(skipped("   ```\nthree spaces is fine\n   ```"), vec!["   ```\nthree spaces is fine\n   ```"]);
+    fn only_prose_is_left_for_spelling() {
+        let cases: [(&str, &str, Vec<&str>); 14] = [
+            ("code spans", "Rename `fetch_rowz` to `fetch_rows`, pleese.", vec!["`fetch_rowz`", "`fetch_rows`"]),
+            ("double ticks", "Two ticks: ``a `tick` inside`` and on.", vec!["``a `tick` inside``"]),
+            ("plain prose", "No code here, just a speling mistake.", vec![]),
+            ("unclosed tick", "It's `unclosed and so on", vec![]),
+            ("four ticks then one", "```` four then `one` after", vec!["`one`"]),
+            ("tick across a line", "open `here\nand `there` closed", vec!["`there`"]),
+            ("fenced code", "Before.\n\n```rust\nlet rowz = fetch();\n```\n\nAfter `x`.", vec!["```rust\nlet rowz = fetch();\n```", "`x`"]),
+            ("tilde fence", "~~~\ncode with ``` inside\n~~~\ndone", vec!["~~~\ncode with ``` inside\n~~~"]),
+            ("nested fence", "````md\n```\ninner\n```\n````\ntail", vec!["````md\n```\ninner\n```\n````"]),
+            ("unclosed fence", "Try:\n```suggestion\nlet rows = fetch();", vec!["```suggestion\nlet rows = fetch();"]),
+            ("bare fence", "```", vec!["```"]),
+            ("two marks", "``\nnot a fence\n``", vec![]),
+            ("indented fence", "     ```\nindented too far to be one", vec![]),
+            ("three spaces", "   ```\nthree spaces is fine\n   ```", vec!["   ```\nthree spaces is fine\n   ```"]),
+        ];
+        for (name, text, expected) in cases {
+            assert_eq!(skipped(text), expected, "{name}");
+        }
         assert_eq!(skipped("```one``` line"), vec!["```one```"], "a code span, not a block");
-    }
-
-    #[test]
-    fn addresses_link_targets_mentions_and_tags_are_left_out() {
-        assert_eq!(
-            skipped("See https://gitlab.example.com/team/ledger/-/merge_requests/214 for more."),
-            vec!["https://gitlab.example.com/team/ledger/-/merge_requests/214"]
-        );
-        assert_eq!(skipped("As [the docs](/docs/exprots.md) say"), vec!["](/docs/exprots.md)"]);
-        assert_eq!(skipped("cc @maya.lind and @tomas-v, thanks"), vec!["@maya.lind", "@tomas-v"]);
-        assert_eq!(skipped("mail robin@example.com about it"), Vec::<&str>::new(), "an address isn't a mention");
-        assert_eq!(skipped("<details><summary>Mor</summary>\n\ntext\n\n</details>"), vec!["<details>", "<summary>", "</summary>", "</details>"]);
-        assert_eq!(skipped("a < b and b > c, 3 : 4"), Vec::<&str>::new());
-        assert_eq!(skipped("![shot](/uploads/5f2c9a/dashbord.png){width=300}"), vec!["](/uploads/5f2c9a/dashbord.png)"]);
+        let address_cases: [(&str, &str, Vec<&str>); 7] = [
+            (
+                "address",
+                "See https://gitlab.example.com/team/ledger/-/merge_requests/214 for more.",
+                vec!["https://gitlab.example.com/team/ledger/-/merge_requests/214"],
+            ),
+            ("link target", "As [the docs](/docs/exprots.md) say", vec!["](/docs/exprots.md)"]),
+            ("mentions", "cc @maya.lind and @tomas-v, thanks", vec!["@maya.lind", "@tomas-v"]),
+            ("email", "mail robin@example.com about it", vec![]),
+            ("tags", "<details><summary>Mor</summary>\n\ntext\n\n</details>", vec!["<details>", "<summary>", "</summary>", "</details>"]),
+            ("angles", "a < b and b > c, 3 : 4", vec![]),
+            ("sized picture", "![shot](/uploads/5f2c9a/dashbord.png){width=300}", vec!["](/uploads/5f2c9a/dashbord.png)"]),
+        ];
+        for (name, text, expected) in address_cases {
+            assert_eq!(skipped(text), expected, "{name}");
+        }
     }
 
     #[test]

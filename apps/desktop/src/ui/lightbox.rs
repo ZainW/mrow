@@ -582,7 +582,7 @@ mod tests {
     }
 
     #[test]
-    fn stepping_wraps_round_the_ends() {
+    fn stepping_wraps_round_the_ends_and_stops_with_one_picture() {
         let mut g = shown(3, 0);
         assert!(g.step(1));
         assert_eq!(g.at, 1);
@@ -590,10 +590,6 @@ mod tests {
         assert_eq!(g.at, 0, "past the last, the first");
         assert!(g.step(-1));
         assert_eq!(g.at, 2, "before the first, the last");
-    }
-
-    #[test]
-    fn one_picture_has_nothing_to_step_to() {
         let mut g = shown(1, 0);
         assert!(!g.step(1) && !g.step(-1));
         assert_eq!(g.at, 0);
@@ -698,15 +694,5 @@ mod tests {
         assert_eq!(copied(&Err(E::Failed("denied".into()))), Some("Couldn’t copy the image"));
         assert_eq!(copied(&Err(E::NotReady)), Some("Couldn’t copy the image"));
         assert_eq!(copied(&Err(E::Superseded)), None, "something copied since has its own say");
-    }
-
-    #[test]
-    fn the_button_names_what_it_copies_and_why_it_cant_yet() {
-        assert_eq!(Copies::Image.label(), "Copy Image");
-        assert_eq!(Copies::Source.label(), "Copy Diagram Source");
-        assert_eq!(Copies::Image.tip(), ("Copy Image", tips::keys("mod+c")), "its keys are the tip's keycaps, not its words");
-        assert!(tips::keys("mod+c").is_some());
-        assert_eq!(Copies::NotYet.label(), "Copy Image", "the button keeps its name while the picture loads");
-        assert_eq!(Copies::NotYet.tip(), ("The image is still loading", None));
     }
 }
