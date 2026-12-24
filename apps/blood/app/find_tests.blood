@@ -74,6 +74,18 @@ fn Page.type_in(mut d: Page, text: str) needs { ui.WindowHost } {
 
 fn Page.drawn(d: Page) -> Vec<Element> { tree(d.w, d.app, Options {}).elements }
 
+/// The button beside each line that comments on it: hidden from a screen
+/// reader except on the line the keys are on.
+fn Page.comment_buttons(d: Page) -> Vec<(ui.Id, ui.Rect)> {
+    let decl = d.w.slab.v.decl
+    let out: Vec<(ui.Id, ui.Rect)> = []
+    for i in 1..decl.id.len() {
+        let holder = decl.parent[i].to_u64()
+        if decl.id[i] == decl.id[holder].child("comment") && decl.id[holder] == decl.id[decl.parent[holder].to_u64()].child("plus") { out.push((decl.id[i], d.w.slab.shown.presented[i])) }
+    }
+    move out
+}
+
 /// Whether `e` is the line of a diff whose code is `code`.
 fn is_line(e: Element, code: str) -> bool {
     e.role == "listitem" && (e.label.ends_with(": $code") || e.label.contains(": $code, was: ") || e.label.ends_with(", was: $code"))

@@ -65,9 +65,7 @@ priv fn Page.plus(mut d: Page, what: str) needs { ui.WindowHost } fails { Invali
     let .Some(line) = d.kit_line(what) else { fail Invalid { message: "$what isn't on screen" } }
     d.now(.Move { x: line.x + line.w - 40.0, y: line.y + 10.0 })
     d.settle()
-    for e in d.drawn() {
-        if e.label != "Comment on this line" { continue }
-        let r = rect_of(e)
+    for (_id, r) in d.comment_buttons() {
         if r.y >= line.y && r.y < line.y + line.h && r.x >= line.x && r.x < line.x + line.w { d.click_on(r); return }
     }
     fail Invalid { message: "$what has no comment button" }
@@ -208,6 +206,24 @@ test "only the line under the pointer shows its plus" {
         assert there > 5
         assert shown.len() == 1
         assert shown[0] >= line.y && shown[0] < line.y + line.h
+    }
+}
+
+priv fn Page.spoken_plus(d: Page) -> Vec<f32> { [rect_of(e).y for e in d.drawn() if e.label == "Comment on this line"] }
+
+test "a screen reader hears of the plus on the line the keys are on alone" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = kit_scene("changes")?
+        defer d.close()
+        assert d.comment_buttons().len() > 5
+        assert d.spoken_plus().is_empty()
+        d.click_on(d.kit_line("removed line 15").get()?)
+        d.send(.Key { key: .Down, mods: ui.Mods {} })
+        let first = d.spoken_plus()
+        d.send(.Key { key: .Down, mods: ui.Mods {} })
+        let next = d.spoken_plus()
+        assert first.len() == 1 && next.len() == 1
+        assert next[0] == first[0] + d.kit_line("removed line 15").get()?.h
     }
 }
 
