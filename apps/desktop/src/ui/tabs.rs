@@ -125,6 +125,13 @@ fn movable(s: &App, p: &Pal, k: &Kit, tabs: &[Tab], cx: &Cx<App>) -> El {
     if moving { strip } else { strip.instant_changes() }
 }
 
+fn tab_width(item: &MergeRequest) -> f32 {
+    let reference = format!("{}{}", item.kind().reference_mark(), item.iid);
+    let reference = rune::text::measure(&reference, &[], mono(12.0, MEDIUM).lines(LABEL_LINE / 12.0), None).0;
+    let words = rune::text::measure(&item.title, &[], ui(13.0, 400.0).lines(LABEL_LINE / 13.0), None).0;
+    (38.0 + (reference + 7.0 + words).min(200.0)).clamp(TAB_MIN, TAB_MAX)
+}
+
 fn movable_tab<'a>(p: &Pal, tab: &Tab) -> TabItem<'a, App> {
     let &Tab { item, active, preview, unread } = tab;
     let p = *p;
@@ -137,14 +144,12 @@ fn movable_tab<'a>(p: &Pal, tab: &Tab) -> TabItem<'a, App> {
         Title::Faded,
     ));
     let close = close_button(&p, &item.id, preview).absolute(6.0, 6.0);
-    let (name, id, id2) = (name(item), item.id.clone(), item.id.clone());
+    let name = name(item);
+    let (id, id2) = (item.id.clone(), item.id.clone());
     let hint = tip(item, preview);
-    // Rune measures the tab by this title, so it's the label as drawn; what a tab is called is set below.
-    TabItem::new(item.id.clone(), format!("{}{}  {}", item.kind().reference_mark(), item.iid, item.title))
-        .avatar(glyph)
-        .closable(false)
-        .status(dot.then_some(TabItemStatus::Unread))
-        .decorate(move |tab: El, _| {
+    // The tab is named for a screen reader by what it holds; its width is Mrow's own, as drawn.
+    TabItem::new(item.id.clone(), name.clone()).width(tab_width(item)).avatar(glyph).closable(false).status(dot.then_some(TabItemStatus::Unread)).decorate(
+        move |tab: El, _| {
             // Rune gives a tab cut short its title as a tip; the tab's is Mrow's own, over it.
             let mut tab = hint
                 .said_on(tab.help("").label(name))
@@ -170,8 +175,13 @@ fn movable_tab<'a>(p: &Pal, tab: &Tab) -> TabItem<'a, App> {
                 }
                 tab = tab.child(edge);
             }
+            if let Some(at) = tab.children.iter().position(|c| c.key_ref() == Some("pill")) {
+                let pill = std::mem::replace(&mut tab.children[at], el());
+                tab.children[at] = pill.no_focus_follows().keyboard_focus_only();
+            }
             tab
-        })
+        },
+    )
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -307,7 +317,7 @@ mod tests {
         fn key(self, id: &str) -> String {
             match self {
                 Strip::Drawn => format!("tab-{id}"),
-                Strip::Movable => format!("t-{id}"),
+                Strip::Movable => format!("#!t-{}/pill", id.replace('/', "%2F")),
             }
         }
 
@@ -354,15 +364,26 @@ mod tests {
     }
 
     fn element(rt: &Runtime<App>, key: &str) -> ElementInfo {
-        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap_or_else(|| panic!("no element {key}"))
+        rt.elements()
+            .into_iter()
+            .find(|e| (e.key.as_deref() == Some(key) || e.path == key || e.path.ends_with(&format!("/{key}"))) && !e.exiting)
+            .unwrap_or_else(|| panic!("no element {key}"))
     }
 
     fn focused(rt: &Runtime<App>) -> Option<String> {
-        rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key)
+        let e = rt.elements().into_iter().find(|e| e.focused)?;
+        if e.key.as_deref() == Some("pill") {
+            let at = e.path.rfind("/#!")?;
+            return Some(e.path[at + 1..].to_string());
+        }
+        e.key
     }
 
     fn focus(rt: &mut Runtime<App>, key: String) {
-        rt.update(move |_, tx| tx.focus(key.clone(), true));
+        rt.update(move |_, tx| match key.strip_prefix("#!").and_then(|k| k.strip_suffix("/pill")) {
+            Some(scope) => tx.focus_in(scope.replace("%2F", "/"), "pill", true),
+            None => tx.focus(key.clone(), true),
+        });
         frames(rt);
     }
 

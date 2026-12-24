@@ -238,6 +238,8 @@ fn skin(fill: Color, hover: Color, press: Color, ink: Color) -> ButtonSkin {
         pressed: press.alpha(1.0 - (1.0 - hover.a) * (1.0 - press.a)),
         ink,
         icon: ink,
+        icon_hover: None,
+        icon_pressed: None,
         disabled_opacity: 1.0,
     }
 }

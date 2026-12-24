@@ -7,7 +7,7 @@ use super::*;
 use crate::data::models::DiffRefs;
 use crate::data::store::Loadable;
 use crate::fixtures;
-use crate::ui::detail::{Jump, Tab};
+use crate::ui::detail::{Jump, Tab, go};
 use crate::ui::images::Fetched;
 
 const LOGO: &str = "assets/brand/logo.png";
@@ -28,6 +28,13 @@ fn window(on: bool, mode: PictureMode, at: usize, prepare: impl FnOnce(&mut App,
     app.images.connect(Arc::new(|| {}));
     prepare(app, &item);
     rt.invalidate();
+    settle(&mut rt);
+    // What `poll` does in the window: the jump set up above lands.
+    rt.update(|s, tx| {
+        if let Some(jump) = s.pending_jump.take() {
+            go(s, tx, jump);
+        }
+    });
     settle(&mut rt);
     rt
 }

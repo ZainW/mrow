@@ -2199,6 +2199,9 @@ fn window_app() -> rune::App<App> {
         ..AppSpec::new("Mrow", size, App::default, ui::view)
     };
     let mut app = rune::App::new(spec)
+        // A review reads and copies code; dragging selected code out of the window is off, so a
+        // press on another column starts its own selection.
+        .text_drag_and_drop(false)
         // Let Rune accumulate wheel notches without rebuilding the view. Precise input
         // follows the fingers and Reduce Motion bypasses the glide.
         .wheel_curve(rune::WheelCurve::Spring(rune::Spring::new(0.2, 0.0)))

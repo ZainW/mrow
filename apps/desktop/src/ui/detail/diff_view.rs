@@ -1628,7 +1628,7 @@ pub(crate) mod tests {
         let plus = rt
             .elements()
             .into_iter()
-            .filter(|e| e.role == "button" && e.label.as_deref() == Some("Comment on this line"))
+            .filter(|e| e.key.as_deref() == Some("plus"))
             .filter(|e| (e.rect[1] - line[1]).abs() < 6.0 && e.rect[0] < line[0])
             .map(|e| e.rect)
             .reduce(|a, b| if b[0] > a[0] { b } else { a })

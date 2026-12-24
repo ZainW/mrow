@@ -251,7 +251,9 @@ pub fn layer(s: &App, k: &Kit, window: (f32, f32)) -> Option<El> {
             }
         });
     Some(match front {
-        Some(front) => region.anchored_rect([left, window.1 - foot, wide, 0.0], Side::Top, Align::Start, 0.0).anchored_margin(0.0).anchored_scope(front),
+        Some(front) => {
+            region.anchored_rect([left, window.1 - foot, wide, 0.0], Side::Top, Align::Start, 0.0).anchored_margin(0.0).anchored_scope(front).modal_exempt(true)
+        }
         None => region,
     })
 }

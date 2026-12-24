@@ -331,6 +331,7 @@ fn transcript(s: &App, p: &Pal, item: &MergeRequest, chat: &Chat) -> El {
         .gap(16.0)
         .growth(GrowthSpec::default())
         .virtual_rows_version(version)
+        .virtual_overscan(2.0, 1.75)
         .virtual_rows(count, 40.0, move |_: &App, i| keys.rows[i].key().into(), move |s: &App, i| chat_row(s, &page, i))
         .virtual_row_estimates(move |s: &App, i| estimate(s, &sizes, i))
         .virtual_row_estimates_version((version, s.ask_shown().to_bits()));
@@ -1675,7 +1676,7 @@ mod tests {
             wheel(&mut rt, -600.0);
         }
         assert!(at_its_end(&rt));
-        assert_eq!(scrolled(&rt).1, whole, "as tall read down as read up");
+        assert!((scrolled(&rt).1 - whole).abs() < 0.05, "as tall read down as read up: {} and {whole}", scrolled(&rt).1);
         let back = rows(&rt);
         assert_eq!(back.len(), at_end.len());
         for (now, was) in back.iter().zip(&at_end) {

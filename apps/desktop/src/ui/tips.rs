@@ -276,7 +276,10 @@ mod tests {
     }
 
     fn element(rt: &Runtime<App>, key: &str) -> rune::ElementInfo {
-        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap_or_else(|| panic!("no element {key}"))
+        rt.elements()
+            .into_iter()
+            .find(|e| (e.key.as_deref() == Some(key) || e.path.ends_with(&format!("/{key}"))) && !e.exiting)
+            .unwrap_or_else(|| panic!("no element {key}"))
     }
 
     fn heard(rt: &Runtime<App>, key: &str) -> (Option<String>, Option<String>) {
@@ -478,7 +481,12 @@ mod tests {
     }
 
     fn keyboard_on(rt: &Runtime<App>) -> Option<String> {
-        rt.elements().into_iter().find(|e| e.focused && e.focus_visible).and_then(|e| e.key)
+        let e = rt.elements().into_iter().find(|e| e.focused && e.focus_visible)?;
+        if e.key.as_deref() == Some("pill") {
+            let at = e.path.rfind("/#!")?;
+            return Some(e.path[at + 1..].to_string());
+        }
+        e.key
     }
 
     fn two_tabs_and_a_preview(s: &mut App) {
@@ -492,14 +500,17 @@ mod tests {
         let _serial = crate::test_support::serial();
         for reorder in [false, true] {
             let mut rt = window_with(two_tabs_and_a_preview, Prefs { experimental_tab_reorder: reorder, ..Prefs::default() });
-            let tab = |id: &str| if reorder { format!("t-{id}") } else { format!("tab-{id}") };
+            let tab = |id: &str| if reorder { format!("#!t-{}/pill", id.replace('/', "%2F")) } else { format!("tab-{id}") };
             let kept = rt.state.store.tabs.clone();
             let preview = rt.state.store.selected_id.clone().expect("a preview");
             let reference = |rt: &Runtime<App>, id: &str| rt.state.store.item(id).expect("the request").full_reference();
             assert_eq!(kept.len(), 2);
 
             let first = tab(&kept[0]);
-            rt.update(move |_, tx| tx.focus(first.clone(), true));
+            rt.update(move |_, tx| match first.strip_prefix("#!").and_then(|k| k.strip_suffix("/pill")) {
+                Some(scope) => tx.focus_in(scope.replace("%2F", "/"), "pill", true),
+                None => tx.focus(first.clone(), true),
+            });
             wait(&mut rt, 0.3);
             assert_eq!(keyboard_on(&rt), Some(tab(&kept[0])), "reorder: {reorder}");
             assert_eq!(showing(&rt), None, "the keyboard on a tab opens nothing");
@@ -515,7 +526,11 @@ mod tests {
             let at = element(&rt, &tab(&preview)).rect;
             rest_at(&mut rt, at[0] + at[2] - 24.0, at[1] + at[3] / 2.0);
             assert_eq!(showing(&rt), Some(format!("{}\nDouble-click to keep it open {}", reference(&rt, &preview), reads("", "keep").trim())));
-            assert_eq!(heard(&rt, &tab(&preview)).0, Some(format!("Double-click to keep it open {}", written(&actions::keys_for("keep").unwrap()))));
+            let item = rt.state.store.item(&preview).expect("the previewed request");
+            let wanted = format!("{}, {}", item.full_reference(), item.title);
+            let tree = rt.accessibility_tree();
+            let node = tree.nodes.iter().map(|(_, n)| n).find(|n| n.label().as_deref() == Some(wanted.as_str())).expect("the tab in the tree");
+            assert_eq!(node.description().map(str::to_string), Some(format!("Double-click to keep it open {}", written(&actions::keys_for("keep").unwrap()))));
             rest_at(&mut rt, at[0] + 14.0, at[1] + 14.0);
             assert_eq!(showing(&rt).as_deref(), Some("Close Preview"));
             let at = element(&rt, &tab(&kept[0])).rect;

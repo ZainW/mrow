@@ -159,7 +159,7 @@ impl Pal {
         k.metrics.dialog = Some(DialogMetrics { radius: SHEET_RADIUS, fill: Some(self.elevated), border_width: 1.0, ..DialogMetrics::kit(&k) });
         k.metrics.popover = Some(PopoverMetrics { border_color: Some(self.line), ..PopoverMetrics::kit(&k) });
         if self.dark {
-            k.metrics.segmented_look = Some(SegmentedLook { track_fill: self.well, indicator_fill: self.elevated, ..SegmentedLook::kit(&k) });
+            k.metrics.segmented_look = Some(SegmentedLook::recessed(&k));
         }
         k.ty.ui = ui(13.0, 400.0);
         k.ty.ui_medium = ui(13.0, 500.0);
