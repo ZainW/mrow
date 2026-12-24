@@ -1,8 +1,8 @@
 import type { ReactNode } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useLocalBuild } from '../lib/platform'
-import { BUILD_STEPS, DOWNLOADS, INSTALL, RELEASES, VERSION, downloadUrl } from '../lib/site'
-import type { Build } from '../lib/site'
+import { BLOOD_DOWNLOADS, BUILD_STEPS, DOWNLOADS, INSTALL, RELEASES, VERSION, bloodUrl, downloadUrl } from '../lib/site'
+import type { Download } from '../lib/site'
 import { CopyButton } from './CopyButton'
 
 export function GetMrow({ secondary, note = true }: { secondary?: ReactNode; note?: boolean }) {
@@ -62,16 +62,26 @@ export function DownloadList() {
   return (
     <ul className="downloads">
       {DOWNLOADS.map((d) => (
-        <DownloadRow key={d.build} {...d} local={d.build === local} />
+        <DownloadRow key={d.build} {...d} href={downloadUrl(d.file)} local={d.build === local} />
       ))}
     </ul>
   )
 }
 
-function DownloadRow({ system, arch, file, how, local }: { build: Build; system: string; arch: string; file: string; how: string; local: boolean }) {
+export function BloodDownloadList() {
+  return (
+    <ul className="downloads">
+      {BLOOD_DOWNLOADS.map((d) => (
+        <DownloadRow key={d.build} {...d} href={bloodUrl(d.file)} local={false} />
+      ))}
+    </ul>
+  )
+}
+
+function DownloadRow({ system, arch, file, how, href, local }: Download & { href: string; local: boolean }) {
   return (
     <li>
-      <a className={local ? 'download is-local' : 'download'} href={downloadUrl(file)} aria-describedby={local ? 'local-note' : undefined}>
+      <a className={local ? 'download is-local' : 'download'} href={href} aria-describedby={local ? 'local-note' : undefined}>
         <span className="download-system">
           {system} <span className="download-arch">{arch}</span>
           {local && (
