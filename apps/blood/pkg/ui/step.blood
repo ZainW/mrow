@@ -915,7 +915,7 @@ fn Scene.clear_probe_backup<Msg>(mut w: Scene<Msg>) {
     w.probe_view = .None
 }
 
-priv fn begin_probe_draw<Msg>(mut w: Scene<Msg>, target: ui.Id, include_self: bool, whole: bool = false) {
+priv fn begin_probe_draw<Msg>(mut w: Scene<Msg>, target: ui.Id, include_self: bool, whole: bool = false, alone: bool = false) {
     let was_staged = w.staged
     w.hover_only_paint = false
     w.staged = false
@@ -948,10 +948,10 @@ priv fn begin_probe_draw<Msg>(mut w: Scene<Msg>, target: ui.Id, include_self: bo
         match move backed {
             .Some(pv) => {
                 if can_prune {
-                    let stale = (w.pending is ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Open })
+                    let stale = !alone && ((w.pending is ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Open })
                         || (w.pending is ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Viewport })
                         || (pv.reads_hover && pv.hovered != w.eph.hover)
-                        || (pv.reads_viewport && (pv.vw != w.slab.v.vw || pv.vh != w.slab.v.vh))
+                        || (pv.reads_viewport && (pv.vw != w.slab.v.vw || pv.vh != w.slab.v.vh)))
                     if !stale {
                         w.draft.seed_probe(pv.decl, target, include_self, whole)
                     }
@@ -961,8 +961,8 @@ priv fn begin_probe_draw<Msg>(mut w: Scene<Msg>, target: ui.Id, include_self: bo
             .None => ()
         }
     } else if can_prune {
-        let stale = (w.pending is ui.engine.FrameKind.Rebuild { cause: _ })
-            || (w.slab.v.reads_hover && w.slab.v.hovered != w.eph.hover)
+        let stale = !alone && ((w.pending is ui.engine.FrameKind.Rebuild { cause: _ })
+            || (w.slab.v.reads_hover && w.slab.v.hovered != w.eph.hover))
         if !stale {
             w.draft.seed_probe(w.slab.v.decl, target, include_self, whole)
         }
@@ -1019,7 +1019,7 @@ fn finish_drag_draft<Msg>(mut w: Scene<Msg>) -> (Option<Msg>, bool, u64) {
 /// Starts a scratch `View.on_input` probe draw without advancing or disturbing the live memo book.
 fn begin_input_request<Msg>(mut w: Scene<Msg>, key: u64, move event: ui.InputEvent) {
     let alone = w.slab.v.decl.find(ui.Id { bits: key }) is .Some(ix) && ui.engine.node_passes(w.slab.v.decl, ix.to_u64(), ui.engine.ASKED_ALONE)
-    begin_probe_draw(mut w, ui.Id { bits: key }, !alone, !alone)
+    begin_probe_draw(mut w, ui.Id { bits: key }, !alone, !alone, alone)
     w.draft.take_memo(mut w.slab.v)
     w.draft.probe_memo = true
     w.probe_asked = match event.kind {

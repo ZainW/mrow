@@ -1050,6 +1050,7 @@ priv struct ScopeColApp {
     as_col: bool = false
     hits: u64 = 0u64
     probe_draws: u64 = 0u64
+    stale: bool = false
 }
 
 priv fn scope_col_on(mut s: ScopeColApp, move msg: HitMsg, move cmds: ui.Cmds<HitMsg>) -> ui.Cmds<HitMsg> {
@@ -1079,7 +1080,7 @@ priv fn scope_col_draw(s: ScopeColApp, mut v: ui.View<HitMsg>) {
                     .Move => .Pass
                     _ => .Pass
                 })
-                v.asked_alone()
+                if !s.stale { v.asked_alone() }
             })
         } else {
             v.scope("x", |move m: HitMsg| -> HitMsg { m }, |mut cv| {
@@ -1095,7 +1096,7 @@ priv fn scope_col_draw(s: ScopeColApp, mut v: ui.View<HitMsg>) {
                     .Move => .Pass
                     _ => .Pass
                 })
-                cv.asked_alone()
+                if !s.stale { cv.asked_alone() }
             })
         }
     })
@@ -1106,7 +1107,7 @@ test "Scene.invalidate skips pruning for an unpruned scope-to-col transition" {
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let probe_draws = std.hot.box_new<u64>(0u64)
     defer std.hot.box_drop<u64>(probe_draws)
-    let app = ScopeColApp { probe_draws }
+    let app = ScopeColApp { probe_draws, stale: true }
     let w = ui.Scene.open<HitMsg>(128u64, 300.0, 200.0)
     w.prefer(ui.MotionPref.Instant)
     let _ = w.step_with(app, mut sh, text, scope_col_draw)
@@ -1145,7 +1146,7 @@ priv fn hover_scope_col_draw(s: ScopeColApp, mut v: ui.View<HitMsg>) {
                     .Move => .Pass
                     _ => .Pass
                 })
-                v.asked_alone()
+                if !s.stale { v.asked_alone() }
             })
         } else {
             v.scope("x", |move m: HitMsg| -> HitMsg { m }, |mut cv| {
@@ -1161,7 +1162,7 @@ priv fn hover_scope_col_draw(s: ScopeColApp, mut v: ui.View<HitMsg>) {
                     .Move => .Pass
                     _ => .Pass
                 })
-                cv.asked_alone()
+                if !s.stale { cv.asked_alone() }
             })
         }
         v.button("btn", "B", HitMsg.Hit)
@@ -1173,7 +1174,7 @@ test "stale reads_hover falls back to an unpruned probe for scope-to-col" {
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let probe_draws = std.hot.box_new<u64>(0u64)
     defer std.hot.box_drop<u64>(probe_draws)
-    let app = ScopeColApp { probe_draws }
+    let app = ScopeColApp { probe_draws, stale: true }
     let w = ui.Scene.open<HitMsg>(128u64, 300.0, 200.0)
     w.prefer(ui.MotionPref.Instant)
     let _ = w.step_with(app, mut sh, text, hover_scope_col_draw)
