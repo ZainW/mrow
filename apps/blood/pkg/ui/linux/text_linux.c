@@ -506,6 +506,7 @@ bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64
         // The slot's features outlive a rebind to another file.
         UiFaceStyle kept = t->faces[face].st;
         found.st.oblique = oblique;
+        found.st.registered = true;
         found.st.nfeat = kept.nfeat;
         found.st.track_pt = kept.track_pt;
         memcpy(found.st.feats, kept.feats, sizeof(kept.feats));

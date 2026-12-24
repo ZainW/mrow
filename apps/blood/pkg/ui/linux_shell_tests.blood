@@ -4139,7 +4139,7 @@ priv fn run_gpu_probe(probe: str) -> Option<std.sys.Output>
     std.sys.write_text(src, probe)?
     let argv: Vec<str> = ["clang-23", "-std=c23", "-Wall", "-Wextra", "-Wshadow", "-Werror", "-pthread", "-I."]
     for f in cflags { argv.push(f.clone()) }
-    for a in [src, "pkg/ui/linux/text_linux.c", "-L/usr/local/lib", "-Wl,-rpath,/usr/local/lib", "-lwgpu_native"] { argv.push(a.clone()) }
+    for a in [src, "pkg/ui/linux/text_linux.c", "pkg/ui/linux/plan_linux.c", "-L/usr/local/lib", "-Wl,-rpath,/usr/local/lib", "-lwgpu_native"] { argv.push(a.clone()) }
     for f in libs { argv.push(f.clone()) }
     for a in ["-lm", "-o", bin.clone()] { argv.push(a.clone()) }
     let built = run(argv)?
@@ -6903,8 +6903,8 @@ int main(void) {
     assert(has_owner_width(0uLL));
 
     // Reusing the exact same UiText address after forget yields a fresh id and misses old widths.
-    _Alignas(8) uint8_t reused_buf = 0u;
-    UiText *same = (UiText *)&reused_buf;
+    UiText *same = ui_text_create(1.0f);
+    assert(same);
     ui_measure_note_face(same, 16u, (const uint8_t *)sans_path, sans_len, 0u, true);
     const MeasureRegFace *rs = ui_measure_find_reg_locked(same, 16u);
     assert(rs && rs->id == 5uLL);
@@ -6919,6 +6919,28 @@ int main(void) {
     assert(g_hb_shapes == 6uLL && has_owner_width(6uLL));
     ui_measure_forget_text(same);
     assert(count_reg_faces() == 0u && !has_owner_width(6uLL));
+
+    // With the registry full, a window's own face has no id: its widths are measured each time
+    // and never mistaken for another window's.
+    for (uint32_t i = 0u; i < MEASURE_REG_CAP; i++) {
+        g_measure.reg_faces[i].used = true;
+        g_measure.reg_faces[i].owner = same;
+    }
+    const uint8_t thin[7] = { 'i', 'i', 'i', 'i', 'i', 'i', 'i' };
+    UiGpu *g4 = ui_gpu_create(NULL, 32u, 16u, 1.0f);
+    UiGpu *g5 = ui_gpu_create(NULL, 32u, 16u, 1.0f);
+    assert(g4 && g5);
+    assert(ui_gpu_register_face(g4, 16u, (const uint8_t *)sans_path, sans_len, 0u));
+    assert(ui_gpu_register_face(g5, 16u, (const uint8_t *)mono_path, mono_len, 0u));
+    assert(!ui_measure_find_reg_locked(ui_gpu_text(g4), 16u) && !ui_measure_find_reg_locked(ui_gpu_text(g5), 16u));
+    float mono_alone = ui_text_measure(ui_gpu_text(g5), 1.0f, thin, 7u, 14.0f, 16u, NULL, 0u);
+    float sans_after = ui_text_measure(ui_gpu_text(g4), 1.0f, thin, 7u, 14.0f, 16u, NULL, 0u);
+    float mono_after = ui_text_measure(ui_gpu_text(g5), 1.0f, thin, 7u, 14.0f, 16u, NULL, 0u);
+    assert(mono_alone > 0.0f && mono_after == mono_alone);
+    assert(strcmp(sans_path, mono_path) == 0 || sans_after != mono_alone);
+    ui_gpu_destroy(g4);
+    ui_gpu_destroy(g5);
+    ui_text_destroy(same);
     return 0;
 }
 "##
