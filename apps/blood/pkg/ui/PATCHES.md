@@ -115,7 +115,8 @@ are the rest of those merges.
   full screen asked for while it was hidden included (`open_as`). `window_host_tests.blood` and `app/runner_internal_tests.blood`
   check the constants and the event.
   AppKit says where a window is too: the Mac's host posts `EV_PLACE` as one moves, ahead of the
-  `EV_STANDS` that comes with it. The runner keeps it for `WindowInfo.place` and draws nothing.
+  `EV_STANDS` that comes with it. The runner keeps it for `WindowInfo.place` and draws nothing,
+  and keeps the last one of the window's own while it fills the screen.
 
 - `app/runner.blood`: `Runner.next` lends the draw callback mutable state so Mrow can
   swap a review window’s selection and panels into the shared app around a read-only draw.

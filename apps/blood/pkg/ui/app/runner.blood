@@ -2103,7 +2103,9 @@ priv fn advance_route<WinId: std.Copy + std.Eq, Msg: std.Clone>(mut r: ui.app.Ru
             continue
         }
         if ev.kind == ui.engine.EV_PLACE {
-            r.live[ix].place = .Some((ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0))
+            // `take_stands` has how it ends up: the corner of the screen it fills isn't its own place.
+            let filled = if r.live[ix].stands is .Some(st) { st.maximized || st.full_screen } else { false }
+            if !filled { r.live[ix].place = .Some((ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0)) }
             continue
         }
         if ev.kind == ui.engine.EV_FOCUS {

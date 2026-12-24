@@ -842,11 +842,13 @@ priv fn told_place(mut s: App, place: Option<(f32, f32)>, stands: ui.Stands) {
 
 test "the main window reopens where it was left" {
     let s = running()?
-    told_place(mut s, .Some((-900.0, 60.5)), ui.Stands {})
-    // Filling the screen isn't a place to come back to.
-    told_place(mut s, .Some((0.0, 25.0)), ui.Stands { maximized: true })
+    told_place(mut s, .Some((300.0, 80.0)), ui.Stands {})
+    // Moved since, which is told as it fills the screen.
+    let filling = ui.WindowInfo { w: 1920.0, h: 1055.0, scale: 2.0, focused: true, stands: .Some(ui.Stands { maximized: true }), place: .Some((-900.0, 60.5)) }
+    update(mut s, .Changed(MAIN, filling), mut ui.Cmds.new<Msg>())
     mrow.placement.save(mut s)
-    assert s.store.prefs.window_frame.get()?.position == data.window_frame.Point { x: -1800, y: 121 }
+    let kept = s.store.prefs.window_frame.get()?
+    assert kept.position == data.window_frame.Point { x: -1800, y: 121 } && kept.size == data.window_frame.Size { w: 2000, h: 1400 }
 
     // From the bottom left of a main screen 1000 points tall.
     let next = App.new(s.store.prefs, time.TimeZone.utc(), "", false)

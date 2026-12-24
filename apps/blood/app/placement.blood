@@ -26,8 +26,14 @@ pub fn moved(mut s: mrow.App, window: u64, info: ui.WindowInfo) {
         } else if kept is .Some(f) { f.position } else { NOWHERE }
         let size = data.window_frame.Size { w: (info.w.to_f64() * scale).round().to_i64(), h: (info.h.to_f64() * scale).round().to_i64() }
         if stands.snapped && !stands.maximized && !stands.full_screen && kept is .Some(f) { size = f.size; scale = f.scale }
+        // The place is the window's own even while it fills the screen: it may have moved since the last change.
+        let own: Option<data.window_frame.Frame> = .None
+        if (stands.maximized || stands.full_screen) && info.place.is_some() && kept is .Some(f) {
+            let size = data.window_frame.Size { w: (f.size.w.to_f64() / f.scale * scale).round().to_i64(), h: (f.size.h.to_f64() / f.scale * scale).round().to_i64() }
+            own = .Some(data.window_frame.Frame { position, size })
+        }
         s.placement.moved(data.window_frame.Placement {
-            position, content_size: size, scale, maximized: stands.maximized, full_screen: stands.full_screen
+            position, content_size: size, scale, maximized: stands.maximized, full_screen: stands.full_screen, restore: own
         }, saved, clock(s))
     }
     if info.hidden { save(mut s) }

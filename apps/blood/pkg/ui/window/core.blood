@@ -590,8 +590,9 @@ pub struct WindowInfo {
     pub hidden: bool = false
     /// How it stands on its screen. None where the system doesn't say.
     pub stands: Option<ui.Stands> = .None
-    /// Its frame's top left in points from the main screen's, y down. None where the system doesn't
-    /// say: everywhere but macOS. Moving alone isn't told as a change; `Runner.window` has it at once.
+    /// Its frame's top left in points from the main screen's, y down, and while it fills the screen
+    /// the one it goes back to. None where the system doesn't say: everywhere but macOS. Moving alone
+    /// isn't told as a change; `Runner.window` has it at once.
     pub place: Option<(f32, f32)> = .None
 }
 

@@ -1819,6 +1819,16 @@ test "Shell on_change fires on open, resize, focus, blur, and suppresses unchang
         let moved = advance_route(mut r)
         assert !(moved is .ShellChange { .. })
         assert r.window(.Main).get()?.place == .Some((-900.0, 60.5))
+        // The corner of the screen it fills isn't its own place.
+        r.ev_i = 0u64
+        r.ev_n = 0u64
+        r.ev_win.clear()
+        push_ev_ab(mut r, seq, ui.engine.EV_PLACE, 0i32, 528i32, 1_000_000u64)
+        push_ev(mut r, seq, ui.engine.EV_STANDS, 1i32, 1_000_000u64)
+        take_stands(mut r)
+        let .ShellChange { slot: _, info: larger } = advance_route(mut r) else { assert false; return }
+        assert larger.stands == .Some(ui.Stands { maximized: true }) && larger.place == .Some((-900.0, 60.5))
+        r.live[0u64].stands = .Some(ui.Stands {})
         r.live[0u64].place = .None
         r.abort_turn()
         clear_pending_shell(mut r)
