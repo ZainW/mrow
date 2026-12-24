@@ -31,6 +31,7 @@ pub struct WindowSlot<WinId, Msg> {
     priv focused: bool = false
     priv unseen: bool = false
     priv stands: Option<ui.Stands> = .None
+    priv place: Option<(f32, f32)> = .None
     priv has_change: bool = false
     priv last_info: Option<ui.WindowInfo> = .None
     priv hidden_by_user: bool = false
@@ -747,7 +748,7 @@ priv fn slot_window_info<WinId, Msg>(r: ui.app.Runner<WinId, Msg>, ix: u64) -> u
     } else {
         fallback
     }
-    ui.WindowInfo { w, h, scale, focused: r.live[ix].focused, hidden: r.live[ix].unseen, stands: r.live[ix].stands }
+    ui.WindowInfo { w, h, scale, focused: r.live[ix].focused, hidden: r.live[ix].unseen, stands: r.live[ix].stands, place: r.live[ix].place }
 }
 
 @budget(max_heap_allocs: 0)
@@ -2098,6 +2099,11 @@ priv fn advance_route<WinId: std.Copy + std.Eq, Msg: std.Clone>(mut r: ui.app.Ru
         }
         if ev.kind == ui.engine.EV_STANDS {
             // `take_stands` has it already.
+            queue_window_change_for(mut r, ix)
+            continue
+        }
+        if ev.kind == ui.engine.EV_PLACE {
+            r.live[ix].place = .Some((ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0))
             queue_window_change_for(mut r, ix)
             continue
         }

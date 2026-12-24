@@ -183,6 +183,12 @@ void blood_mac_desk_close(const uint8_t *request, uint64_t len) {
     }
 }
 
+float blood_mac_desk_main_height(void) {
+    @autoreleasepool {
+        return (float)NSScreen.screens.firstObject.frame.size.height;
+    }
+}
+
 void blood_mac_desk_badge(uint64_t count) {
     if (!g_started) return;
     @autoreleasepool {

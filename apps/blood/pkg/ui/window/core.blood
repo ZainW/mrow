@@ -34,6 +34,9 @@ pub const EV_STANDS: u32 = 22u32
 pub const STANDS_MAXIMIZED: i32 = 1i32
 pub const STANDS_FULLSCREEN: i32 = 2i32
 pub const STANDS_SNAPPED: i32 = 4i32
+/// Where the window's frame is once it has rested, in 1/16 point from the main screen's top left
+/// (`a` right, `b` down). Only macOS says.
+pub const EV_PLACE: u32 = 23u32
 /// `EV_COMMIT` `mods` bit set when active marked/preedit text preceded the commit.
 pub const COMMIT_COMPOSED: u32 = 1u32
 /// Auto-repeat flag on `EV_KEY`, `EV_TEXT`, and uncomposed `EV_COMMIT` (`UI_MOD_REPEAT` in `ui_host_abi.h`).
@@ -585,8 +588,11 @@ pub struct WindowInfo {
     /// Nobody can see it: covered, minimized, or on a workspace that isn't showing. Only where the
     /// system says so (Wayland's `suspended` state), and false everywhere else.
     pub hidden: bool = false
-    /// How it stands on its screen. None where the system doesn't say: everywhere but Wayland.
+    /// How it stands on its screen. None where the system doesn't say.
     pub stands: Option<ui.Stands> = .None
+    /// Its frame's top left in points from the main screen's, y down. None where the system doesn't
+    /// say: everywhere but macOS.
+    pub place: Option<(f32, f32)> = .None
 }
 
 /// How a window stands on its screen: all false for one that's its own size.

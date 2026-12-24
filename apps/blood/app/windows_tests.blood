@@ -793,12 +793,12 @@ test "a scene in a window leaves the saved frame alone" {
     }
     let own = App.new(data.Prefs { window_frame: .Some(frame) }, time.TimeZone.utc(), "", false)
     own.seats[0].size = ui.app.Size.new(900.0, 600.0)
-    mrow.placement.reopen(mut own)
+    mrow.placement.reopen(mut own, 0.0)
     assert own.seats[0].size == ui.app.Size.new(1240.0, 820.0) && own.seats[0].maximized
 
     let scene = App.new(data.Prefs { window_frame: .Some(frame) }, time.TimeZone.utc(), "", true)
     scene.seats[0].size = ui.app.Size.new(900.0, 600.0)
-    mrow.placement.reopen(mut scene)
+    mrow.placement.reopen(mut scene, 0.0)
     assert scene.seats[0].size == ui.app.Size.new(900.0, 600.0) && !scene.seats[0].maximized
     stood(mut scene, MAIN, 700.0, ui.Stands {})
     mrow.placement.save(mut scene)
@@ -834,4 +834,38 @@ test "a window that fills its screen or half of it keeps the size it had" {
     update(mut s, .Changed(MAIN, ui.WindowInfo { w: 2560.0, h: 1400.0, scale: 2.0 }), mut ui.Cmds.new<Msg>())
     mrow.placement.save(mut s)
     assert s.store.prefs.window_frame == .Some(snapped)
+}
+
+priv fn told_place(mut s: App, place: Option<(f32, f32)>, stands: ui.Stands) {
+    update(mut s, .Changed(MAIN, ui.WindowInfo { w: 1000.0, h: 700.0, scale: 2.0, focused: true, stands: .Some(stands), place }), mut ui.Cmds.new<Msg>())
+}
+
+test "the main window reopens where it was left" {
+    let s = running()?
+    told_place(mut s, .Some((-900.0, 60.5)), ui.Stands {})
+    // Filling the screen isn't a place to come back to.
+    told_place(mut s, .Some((0.0, 25.0)), ui.Stands { maximized: true })
+    mrow.placement.save(mut s)
+    assert s.store.prefs.window_frame.get()?.position == data.window_frame.Point { x: -1800, y: 121 }
+
+    // From the bottom left of a main screen 1000 points tall.
+    let next = App.new(s.store.prefs, time.TimeZone.utc(), "", false)
+    mrow.placement.reopen(mut next, 1000.0)
+    assert next.seats[0].origin == .Some(ui.app.Point.new(-900.0, 239.5)) && next.seats[0].maximized
+}
+
+test "a window no system placed opens where the system puts it" {
+    let s = running()?
+    told_place(mut s, .None, ui.Stands {})
+    mrow.placement.save(mut s)
+    let next = App.new(s.store.prefs.clone(), time.TimeZone.utc(), "", false)
+    mrow.placement.reopen(mut next, 1000.0)
+    assert next.seats[0].size == ui.app.Size.new(1000.0, 700.0) && next.seats[0].origin is .None
+
+    // One left flush with the top left corner has a place all the same.
+    told_place(mut s, .Some((0.0, 0.0)), ui.Stands {})
+    mrow.placement.save(mut s)
+    let corner = App.new(s.store.prefs, time.TimeZone.utc(), "", false)
+    mrow.placement.reopen(mut corner, 1000.0)
+    assert corner.seats[0].origin is .Some(_)
 }

@@ -1999,6 +1999,14 @@ static bool visit_pick_reopen_shell(void *ptr, void *ctx_ptr) {
 }
 @end
 
+static void say_place(MacShell *s) {
+    if (s->headless || s->is_panel || !s->window) return;
+    NSRect f = s->window.frame;
+    CGFloat main_height = NSScreen.screens.firstObject.frame.size.height;
+    inbox_push(s, (HostEvent){ .kind = UI_EV_PLACE, .a = (int32_t)lround(f.origin.x * 16.0), .b = (int32_t)lround((main_height - NSMaxY(f)) * 16.0), .t_ns = shell_now_ns(s) });
+    if (!tl_live_poll.in_appkit_send) post_wakeup_event();
+}
+
 // Says how the window stands on its screen and whether it can be seen, each when it has changed.
 static void say_stands(MacShell *s) {
     if (s->headless || s->is_panel || !s->window) return;
@@ -2006,6 +2014,7 @@ static void say_stands(MacShell *s) {
     int32_t stands = full ? (int32_t)UI_STANDS_FULLSCREEN : (s->window.zoomed ? (int32_t)UI_STANDS_MAXIMIZED : 0);
     if (stands == s->stands) return;
     s->stands = stands;
+    say_place(s);
     inbox_push(s, (HostEvent){ .kind = UI_EV_STANDS, .a = stands, .t_ns = shell_now_ns(s) });
     if (!tl_live_poll.in_appkit_send) post_wakeup_event();
 }
@@ -2067,9 +2076,19 @@ static void notify_fullscreen_transition_failed(uint64_t handle, NSWindow *windo
     if (s) say_sight(s);
 }
 - (void)windowDidResize:(NSNotification *)n {
-    (void)n;
+    [self windowDidMove:n];
     BORROW_SHELL(s, self.shellHandle);
     if (s && !s->in_live_resize) say_stands(s);
+}
+// A drag reports every step of the way, and the app is told where it ended.
+- (void)windowDidMove:(NSNotification *)n {
+    (void)n;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(windowRested) object:nil];
+    [self performSelector:@selector(windowRested) withObject:nil afterDelay:0.2 inModes:@[NSRunLoopCommonModes]];
+}
+- (void)windowRested {
+    BORROW_SHELL(s, self.shellHandle);
+    if (s) say_place(s);
 }
 - (void)windowDidEndLiveResize:(NSNotification *)n {
     (void)n;

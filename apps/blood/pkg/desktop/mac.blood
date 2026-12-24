@@ -5,6 +5,8 @@ namespace desktop
 @target(os: "macos")
 pub shareable extern service Mac {
     fn start() = "blood_mac_desk_start"
+    /// The main screen's height in points: AppKit places windows from its bottom left. 0 without one.
+    fn main_height() -> f32 = "blood_mac_desk_main_height"
     /// Reads the font files the first picture needs on another thread: a newline after each, and in it
     /// the path and the weight with a NUL between them.
     fn warm(faces: [u8]) = "blood_mac_desk_warm"

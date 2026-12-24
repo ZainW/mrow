@@ -4,7 +4,7 @@
 /// frame to come back to: the window's own, not the screen it filled while maximized or full
 /// screen, so leaving either state after a relaunch returns to the size it had.
 ///
-/// Wayland doesn't tell a window where it is, only how large it is and whether it fills the
+/// macOS tells a window where it is. Wayland only tells it how large it is and whether it fills the
 /// screen, so there that is what's kept: `mrow.placement` passes the place on as it was.
 namespace data.window_frame
 
