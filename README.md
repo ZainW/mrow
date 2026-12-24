@@ -13,16 +13,16 @@ Linux computer.
 
 |  | Rust | Blood | Blood is |
 |---|--:|--:|--:|
-| Release build from scratch | 95.8 s | 33.0 s | **2.9× faster** |
-| Release build after changing one line | 18.1 s | 6.0 s | **3.0× faster** |
+| Release build from scratch | 95.3 s | 33.8 s | **2.8× faster** |
+| Release build after changing one line | 18.1 s | 5.4 s | **3.4× faster** |
 | Download | 30.8 MB | 12.6 MB | **59% smaller** |
 | App memory after starting | 138 MB | 54 MB | **61% less** |
-| Opening a big diff, fully coloured | 30.6 ms | 14.4 ms | **2.1× faster** |
-| Switching to another review | 6.4 ms | 3.1 ms | **2.1× faster** |
+| Opening a big diff, fully coloured | 30.3 ms | 14.6 ms | **2.1× faster** |
+| Switching to another review | 6.5 ms | 3.1 ms | **2.1× faster** |
 | Typing a comment | 4.3 ms | 2.5 ms | **1.7× faster** |
-| Scrolling a big diff | 8.3 ms | 8.3 ms | about the same |
-| Starting, opened recently | 37.6 ms | 42.7 ms | 1.1× slower |
-| Starting, nothing cached | 63 ms | 80 ms | 1.3× slower |
+| Scrolling a big diff | 8.4 ms | 8.0 ms | about the same |
+| Starting, opened recently | 37.8 ms | 43.0 ms | 1.1× slower |
+| Starting, nothing cached | 62 ms | 80 ms | 1.3× slower |
 
 Blood builds faster, makes a smaller app, uses less memory, and answers key presses sooner. Rust
 starts a little sooner, and it's the version you install below: the Blood one is an experiment, with
