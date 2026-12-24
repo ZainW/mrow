@@ -10,7 +10,7 @@ minutes, to see that it runs; its figures mean nothing and go into files of thei
 
 With no part named it does all five; a part measured alone takes the others from DIR's last results.
 `--runs N` is how many sittings each app gets (5), `--starts N` how many cold starts and as many warm
-(10), `--rest N` the seconds it's left alone for, focused and then hidden (30), `--minutes N` how long
+(40), `--rest N` the seconds it's left alone for, focused and then hidden (30), `--minutes N` how long
 it's left alone in the first sitting before its memory is read again (10), `--clean N` and
 `--edits N` how often each build is timed (1 and 5), `--rust PATH` and `--blood PATH` binaries to
 measure instead of the ones it builds (`--blood-package` is the archive of the latter), `--rust-perf
@@ -106,7 +106,7 @@ def main():
     ask.add_argument("parts", nargs="*", choices=[*PARTS, "use", []], default=[])
     ask.add_argument("--out", type=Path, default=Path.home() / ".cache/mrow-blood-parity/compare")
     ask.add_argument("--runs", type=int, default=5)
-    ask.add_argument("--starts", type=int, default=10)
+    ask.add_argument("--starts", type=int, default=40)
     ask.add_argument("--rest", type=float, default=30, help="seconds it's left alone for, focused and hidden")
     ask.add_argument("--minutes", type=float, default=10)
     ask.add_argument("--short", action="store_true")
@@ -189,6 +189,11 @@ def main():
             noted(part, {"apps": {"rust": build.sizes("rust", rust, package_rust(tree("rust"), rust, work, True), work) | {"released": released},
                                   "blood": build.sizes("blood", blood, archive, work) | ({"released": archive.stat().st_size} if archive else {})}}, before)
         else:
+            # The builds before it leave the machine busy for a while.
+            for _ in range(60):
+                if os.getloadavg()[0] < 1:
+                    break
+                time.sleep(5)
             apps = [live.App("rust", rust, "mrow"), live.App("blood", blood, "mrow-blood", str(HERE / "bin/lib"))]
             noted(part, live.measure(apps, work, a.runs, a.starts, a.minutes, a.rest, control, say) | {"rounds": {"sittings": a.runs, "starts": a.starts}}, before)
     page = kept.with_suffix(".md")
