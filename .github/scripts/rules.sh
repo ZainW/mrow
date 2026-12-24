@@ -62,8 +62,15 @@ flag 'Reach a forge through src/data/cli.rs, which runs gh and glab; Mrow never 
 
 for f in .github/workflows/*.yml; do
   if grep -Eq "^[\"']?on[\"']?:.*pull_request|^ +(- +)?[\"']?pull_request(_target)?[\"']?:?[[:space:]]*(#.*)?$" "$f"; then
-    flag 'CI minutes are scarce: pull request checks stay static and quick, with no builds, tests, matrix, macOS or runs on push. Builds belong in release.yml.' \
-      "$(grep -EnH "^[\"']?on[\"']?:.*push|^ +(- +)?push:?[[:space:]]*$|runs-on:.*macos|matrix:|cargo (build|test|run|nextest)|pnpm +(-[^ ]+ +([^ -][^ ]* +)?)*(run +)?(build|test)([:[:space:]]|$)|vite build|vitest|scripts/(test|install|dmg|package-linux|docker-linux|release|release-demo|whats-new-demo)\.sh" "$f" || true)"
+    found="$(grep -EnH "^[\"']?on[\"']?:.*push|^ +(- +)?push:?[[:space:]]*$|runs-on:.*macos|matrix:|cargo (build|test|run|nextest)|pnpm +(-[^ ]+ +([^ -][^ ]* +)?)*(run +)?(build|test)([:[:space:]]|$)|vite build|vitest|scripts/(test|install|dmg|package-linux|docker-linux|release|release-demo|whats-new-demo)\.sh" "$f" || true)"
+    # check-desktop is the one check that also runs on main. A cache is scoped to the branch that
+    # saved it, so main is the only place a cache the next pull request can read gets written: one
+    # 45s run per merge takes 45s off each of the pull requests after it. The rest of this rule
+    # still applies to it, which is why it is named here rather than exempted.
+    if [[ "$f" == .github/workflows/check-desktop.yml ]]; then
+      found="$(grep -Ev "^$f:[0-9]+: +(- +)?push:?[[:space:]]*$" <<<"$found" || true)"
+    fi
+    flag 'CI minutes are scarce: pull request checks stay static and quick, with no builds, tests, matrix, macOS or runs on push. Builds belong in release.yml.' "$found"
   fi
 done
 
