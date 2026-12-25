@@ -384,7 +384,7 @@ priv fn draw_app(s: App, mut v: ui.View<Msg>) {
 }
 
 priv layer TenPxMeasureHost: ui.engine.MeasureTextHost {
-    fn measure(handle: u64, text: [u8], size_pt: f32, face: u8) -> f32 {
+    fn measure(handle: u64, text: [u8], size_pt: f32, face: u32) -> f32 {
         let _ = handle
         let _ = size_pt
         let _ = face

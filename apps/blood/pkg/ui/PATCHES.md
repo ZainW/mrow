@@ -10,14 +10,16 @@ struct or the 59 host calls, and the Windows host is as vendored. The Mac's has 
 Mac's host", and sections written before it that say the Mac's is untouched mean by that patch.
 "The tests", at the end, says what the suite's verdict is.
 
-The base is Blood v0.0.22. The copy was taken at `987f515b`, five commits after v0.0.19, and
-brought to v0.0.21 and then v0.0.22 by a three-way merge of each file. What was never vendored
+The base is Blood v0.0.23. The copy was taken at `987f515b`, five commits after v0.0.19, and
+brought to v0.0.21, v0.0.22 and v0.0.23 by a three-way merge of each file. What was never vendored
 stays out (Android, the web, the terminal, the examples, `desktop`, and 0.0.21's
-`linux/a11y_linux.c`). A patch that 0.0.21 or 0.0.22 does for itself is gone from here and from
-this file: the pointer leaving a window, modifiers on presses and the wheel, cursor shapes, Compose
-and dead keys, a hidden Wayland window's swapchain, and the frame's ceiling on triangles and
-strokes. "What 0.0.21 brought that was changed or left out" and "What 0.0.22 brought" near the end
-are the rest of those merges.
+`linux/a11y_linux.c`). A patch that 0.0.21, 0.0.22 or 0.0.23 does for itself is gone from here and
+from this file: the pointer leaving a window, modifiers on presses and the wheel, cursor shapes,
+Compose and dead keys, a hidden Wayland window's swapchain, the frame's ceiling on triangles and
+strokes, the Linux glyph shape cache and scratch growth, single-bin glyphs above 128 px, rotated
+Wayland displays and X11 cursor shapes, clipboard read decoupling and deferred clipboard reads, and
+scaled text runs. "What 0.0.23 brought", "What 0.0.21 brought that was changed or left out" and
+"What 0.0.22 brought" near the end are the rest of those merges.
 
 - `view.blood`: `on_input` passes an event down the handlers of the same node in
   declaration order. A menu opener can pass pointer motion to a tip. The first
@@ -30,11 +32,12 @@ are the rest of those merges.
 - `slab/transform.blood`, `routing/projection.blood`, `gpu/`, `window/surface.blood`,
   `canvas.blood`: `View.transform` maps a group's presented bounds and clips about
   a fractional anchor. Picking uses those bounds. Text keeps its layout box; indexed
-  text clips carry zoom in lane 2. `linux/text_linux.c` keeps resting glyph quads
-  for scaled runs until the atlas or face changes, and `linux/shaders.wgsl.inc`
-  samples those quads at their drawn size. Refreshing the clip keeps each
-  glyph's colour atlas flag. `transform_tests.blood` reads back the resulting
-  headless pixels, including colour on a second scale from the same quads.
+  text clips carry zoom in lane 2. `linux/text_linux.c` draws scaled runs through the
+  upstream 0.0.23 natural-run scale path (`ui_run_scale`, `ui_natural_run_xy`) plus
+  the local per-glyph zoom and atlas-size rules; the old local resting-quad cache
+  (`RestRun`/`emit_scaled`) is gone now that upstream scales runs itself. Refreshing
+  the clip keeps each glyph's colour atlas flag. `transform_tests.blood` reads back
+  the resulting headless pixels, including colour on a second scale.
 - `linux/wayland_linux.c`, `linux/shell_linux.{c,h}`, `window/core.blood`,
   `step.blood`, `view.blood`: keep the evdev code in `EV_KEY`/`EV_KEY_UP.b`
   or `EV_TEXT.a`. `InputEvent.physical` survives layout translation and repeat.
@@ -1070,6 +1073,56 @@ nothing left out; a probe that was never drawn because its node passes is not be
 (`step.blood`, `.AfterInputProbe`), which was one more draw for every turn of the wheel.
 `passes_wheel_tests.blood`. In Blood.
 
+## What 0.0.23 brought
+
+- **Linux text** (`c9c32818`, `e200bce7`; `linux/text_linux.c`). Taken: the reusable
+  shaped-glyph scratch buffer grows past 4096 glyphs, the shape cache, the single-bin
+  rule above 128 px, glyphs up to the 2048 px atlas bound, and the zoomed-size rules in
+  `emit_glyph`. Merged with the local text plan, dynamic glyph map, 4096 wrapped lines,
+  colour emoji atlas, quarter-pixel pens and whole-pixel face rules. `shape_planned`
+  grows the upstream scratch before planning; the local `RestRun` cache is gone because
+  0.0.23's run scale path covers it. `linux_shell_tests.blood` gained upstream's 4096+
+  glyph and atlas-bound tests.
+- **Text, fields and clipboard** (`0204624d`, `6b06c0b0`, `6915b7ce`, `2082d05e`,
+  `c9bb6e7a`, `a0b239fd`, `ee8ac868`, `033f14b0`). Taken: focused text-field keys ahead
+  of `View.key` shortcuts, clipboard read limits decoupled from field undo history,
+  deferred clipboard reads, uniformly scaled text snapped at its resting origin, run
+  clip bounds in screen space, full `Font` hashing, letter-spacing sanitising, and
+  tall single-line field centring. Local `on_input` multi-handler delivery, `on_input`
+  paste delivery, key-first shortcuts, caret probes and `sync_field_words_in` stay.
+  `slab/field.blood` combines the upstream edit-key path with the local on_input paste
+  path; `step.blood`'s `begin_key_or_defer_clipboard` takes the local `time_ns`.
+- **Scale, overscroll and motion** (`e11726bf` and the `Style.scale`/anchor/rotation
+  work; `view.blood`, `slab/transform.blood`, `routing/projection.blood`,
+  `routing/overscroll.blood`, `window/core.blood`, `window/surface.blood`,
+  `gpu/encode.blood`, `gpu/paint_text.blood`, `text/soft_breaks.blood`,
+  `canvas.blood`). Taken upstream's `Style.scale`/`anchor_x`/`anchor_y`/rotation fields,
+  overscroll stretch and fling absorption, soft line breaks, and the `scaled`/
+  `tri_scaled` helpers. The local `View.transform`/`Presence`/`press_scale` layer stays;
+  `place_run` lane 2 multiplies the local zoom by the upstream scale. The local
+  duplicate `ui.canvas.scaled` is removed; upstream's `scaled(kx, ky)` (with arc radius
+  handling) is used. `paint_text_tests.blood` calls the local `words`/`ghost_base`
+  `emit_paint_texts_at` signature and fills the local `cut_left`/`cut_right` fields.
+- **Linux and Mac hosts** (`3a3eaca8`, `1e4761bb`, `96f25dd0`, `b88ff093`, `1aa3fc0a`,
+  `20aed077`). Taken: X11 display scale, grabbed focus changes and pointer leave, Wayland
+  rotated display size and X11 cursor shapes, active light/dark theme clear on opaque
+  Linux windows, pointer position before scrolling, macOS Edit menu actions and hiding
+  the empty unified toolbar in full screen. The local Wayland fractional-scale, cursor,
+  IME, primary-selection and sleep hooks stay; `mac/shell_mac.m` keeps the local
+  Native/say/place/stands/sight hooks beside upstream's toolbar helpers, and
+  `mac/metal_mac.m` uses upstream's natural-run scale path with the local font,
+  blending, smoothing and `SetLine` changes.
+- **Kit and engine** (`2a730de2`; `Ctx.dropped`, `FrameBuffers.is_live_valid`;
+  `view.blood`, `step.blood`, `slab/`, `gpu/`, `a11y.blood`, `app/runner.blood`,
+  `window/`). Taken: read-only `Ctx.dropped` and `FrameBuffers.is_live_valid`, upstream's
+  probe/focus/hover/shortcut fixes, `escape_keeps_pointer_focus`, and the upstream test
+  files added by 0.0.23 (`overscroll_tests.blood`, `overscroll_budget_tests.blood`,
+  `clipboard_read_tests.blood`, `field_key_tests.blood`, `host_text_tests.blood`,
+  `metrics_tests.blood`, `ui_tests.blood`). `AGENTS.md` keeps the local multi-handler
+  `on_input` paragraph with upstream's new key-precedence order.
+- **`pkg/svg` and `pkg/tree_sitter`** are documented in their own `PATCHES.md`; their
+  upstream 0.0.23 fixes and regression tests are taken.
+
 ## What 0.0.22 brought
 
 - **Deterministic Linux text width cache** (`9575c1ad`; `linux/wgpu_linux.c`). Taken: the width
@@ -1206,12 +1259,25 @@ fails, `theme_scope_tests` "ThemeScopeStack handles nesting…", fails the same 
 
 ## The tests
 
+0.0.23's new tests are vendored and adapted where local patches differ: `host_text_tests.blood`
+expects the local `HostText.strings` room on a live window; `field_key_tests.blood` counts the local
+`InputKind.Paste` delivery for `on_input` clipboard hooks; `linux_shell_tests.blood`'s two new
+`text_linux.c` tests also compile `plan_linux.c`, the theme probe stubs the local precreate hooks,
+the pointer-entry probe passes a real surface, the X11 wheel test expects the local horizontal
+buttons 6/7 and the Wayland probe flushes local pointer frames (including the gesture-cancel event
+on leave), and the adopt test keeps the local no-AT-SPI ordering. The local `View.transform` zoom
+and upstream `Style.scale` both feed `place_run`; `paint_rect.blood` keeps the local `wide` mark
+width while scaling, and `emit_tri_at` guards `decl.clips_children` by style length for tests with
+empty `decl.id`.
+
 `tools/test.sh pkg/ui` runs the vendored suite (plain `blood test` can't link or load it here; the
-script says why). It passes on Linux: 1,533 of 1,533 (letter spacing, the finer advances and small text
+script says why). It passes on Linux: 1,663 of 1,663 (letter spacing, the finer advances and small text
 are checked from `kit`, against Rune's own numbers), nine of them the planner's own (`text_plan_tests.blood`),
 one the blend mode's (`blend_srgb_tests.blood`), five the pointer's shape and the copy
 (`style_cursor_tests.blood`), two the measure cache's room (`measure_room_tests.blood`) and three
-a control's role (`role_tests.blood`). One in `linux_shell_tests.blood` is the picture on the
+a control's role (`role_tests.blood`). The 0.0.23 suite adds `overscroll_tests.blood`,
+`overscroll_budget_tests.blood`, `clipboard_read_tests.blood`, `field_key_tests.blood`,
+`host_text_tests.blood`, `metrics_tests.blood` and `ui_tests.blood`. One in `linux_shell_tests.blood` is the picture on the
 clipboard: a socket pair for the compositor and pipes for the readers, against the host's own C.
 Another is the primary selection, the same way: what is claimed and refused, another program's
 selection written to the socket as the wire has it and read from a thread that plays its owner, an
@@ -1238,7 +1304,7 @@ goes on ("A control inside something that becomes a control", above).
 The sizing test in `linux_shell_tests.blood` expects type to go down to 4 points, as the host now does.
 
 `pkg/ui/linux_shell_tests.blood` compiles the Linux host with `-Wall -Wextra -Wshadow -Werror` and
-links it with a fixed list of files; it passes (26 of 26), which is why new protocol code is
+links it with a fixed list of files; it passes (60 of 60), which is why new protocol code is
 included from `wayland_linux.c`.
 
 Tests the move to 0.0.21 changed: its own `probe_prune_tests.blood` says `asked_alone()` wherever

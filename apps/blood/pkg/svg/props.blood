@@ -238,9 +238,33 @@ priv fn strokes_first(data: [u8], v: Span) -> bool {
 }
 
 /// Applies resolved properties to `st`, whose inherited ones are the parent's.
-priv fn apply_props(data: [u8], p: Props, mut st: RenderState) {
-    st.group_opacity = 1.0
-    st.overflow = false
+priv fn apply_props(
+    data: [u8], p: Props, tag: Span, root_doc: bool,
+    parent_opacity: f64, parent_overflow: OverflowMode, mut st: RenderState,
+) {
+    let op: f64 = 1.0
+    if prop_get(p, P_OPACITY) is .Some(raw) {
+        let v = trim_span(data, raw)
+        if is_initial(data, v) {
+            op = 1.0
+        } else if is_word(data, v, "inherit") {
+            op = parent_opacity
+        } else {
+            op = parse_opacity(data, v, 1.0)
+        }
+    }
+    st.group_opacity = op
+    let ov: OverflowMode = if root_doc { OverflowMode.Visible } else { default_overflow(data, tag) }
+    if prop_get(p, P_OVERFLOW) is .Some(raw) {
+        let v = trim_span(data, raw)
+        if !is_initial(data, v) {
+            if parse_overflow_val(data, v, parent_overflow) is .Some(m) { st.overflow_mode = m } else { st.overflow_mode = ov }
+        } else {
+            st.overflow_mode = ov
+        }
+    } else {
+        st.overflow_mode = ov
+    }
     st.clip = span_empty()
     st.mask = span_empty()
     st.filter = span_empty()
@@ -263,7 +287,6 @@ priv fn apply_props(data: [u8], p: Props, mut st: RenderState) {
         if is_initial(data, v) { st.stroke = .None }
         else if parse_paint(data, v) is .Some(paint) { st.stroke = paint; st.stroke_alt = paint_fallback(data, v) }
     }
-    if prop_value(data, p, P_OPACITY) is .Some(v) { st.group_opacity = parse_opacity(data, v, 1.0) }
     if prop_value(data, p, P_FILL_OPACITY) is .Some(v) {
         st.fill_opacity = if is_initial(data, v) { 1.0 } else { parse_opacity(data, v, st.fill_opacity) }
     }
@@ -271,7 +294,6 @@ priv fn apply_props(data: [u8], p: Props, mut st: RenderState) {
         st.stroke_opacity = if is_initial(data, v) { 1.0 } else { parse_opacity(data, v, st.stroke_opacity) }
     }
     if (prop_value(data, p, P_DISPLAY) is .Some(v)) && is_word(data, v, "none") { st.display_none = true }
-    if prop_value(data, p, P_OVERFLOW) is .Some(v) { st.overflow = is_word(data, v, "visible") }
     if prop_value(data, p, P_VISIBILITY) is .Some(v) {
         if is_word(data, v, "hidden") || is_word(data, v, "collapse") { st.visible = false }
         else if is_word(data, v, "visible") || is_initial(data, v) { st.visible = true }

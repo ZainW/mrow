@@ -145,7 +145,11 @@ priv fn clip_layer(
     if find_attr(data, attrs, "transform") is .Some(t) { whole = tf_mul(whole, parse_transform(data, t)) }
     if units_of(data, attrs, "clipPathUnits", .UserSpaceOnUse) is .ObjectBoundingBox { whole = tf_mul(whole, bbox_tf(o.box)) }
     if !whole.is_finite() { return false }
-    apply_element(data, at, attrs, mut base, mut ctx)
+    let tag = match events[at] {
+        .Open { name, .. } => local_name(data, name)
+        .Close { name } => local_name(data, name)
+    }
+    apply_element(data, at, tag, attrs, false, mut base, mut ctx)
     base.transform = whole
     let around = find_ref(data, events, base.clip, "clipPath", ctx)
     let .Some(cover) = take_canvas(layer.width, layer.height, mut ctx) else { return false }
@@ -183,7 +187,7 @@ priv fn clip_child(
         let tag = local_name(data, name)
         let kind = element_kind(data, tag)
         if !(kind is .Use) && !(kind is .Shape) { return true }
-        apply_element(data, node, attrs, mut st, mut ctx)
+        apply_element(data, node, tag, attrs, false, mut st, mut ctx)
         if st.display_none || !st.transform.is_finite() { return true }
         if kind is .Use {
             let .Some(raw) = find_href_attr(data, attrs) else { return true }

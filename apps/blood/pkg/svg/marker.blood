@@ -110,7 +110,7 @@ priv fn draw_children(
     if ctx.sheet.nodes[at].end <= at { return }
     let path = std.mem.replace(mut ctx.path, path_buf_new(0))
     let stroke_path = std.mem.replace(mut ctx.stroke_path, path_buf_new(0))
-    render_subtree(data, events, event_attrs, at + 1, false, st, 0, mut canvas, mut ctx)
+    render_subtree(data, events, event_attrs, at + 1, false, UseSize { width: .None, height: .None }, st, 0, mut canvas, mut ctx)
     ctx.path = move path
     ctx.stroke_path = move stroke_path
 }
@@ -177,7 +177,7 @@ priv fn draw_marker(
         draw_children(data, events, event_attrs, at, inner, mut canvas, mut ctx)
         return
     }
-    let rect = ClipRect { on: true, x: 0.0, y: 0.0, w, h, tf: placed }
+    let rect = LayerClipRect { on: true, x: 0.0, y: 0.0, w, h, tf: placed }
     record_box(mut ctx, BBox { valid: true, min_x: 0.0, min_y: 0.0, max_x: w, max_y: h }, placed)
     let fx = layer_fx(inner)
     fx.rect = move rect

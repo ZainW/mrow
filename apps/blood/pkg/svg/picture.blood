@@ -161,8 +161,8 @@ priv fn sample(c: Canvas, x: f64, y: f64) -> u32 {
 }
 
 /// Where an `<image>` is, once the size of what's in it is known.
-priv fn image_rect(data: [u8], attrs: [XmlAttr], st: RenderState, w: f64, h: f64) -> Option<ClipRect> {
-    let r = ClipRect {
+priv fn image_rect(data: [u8], attrs: [XmlAttr], st: RenderState, w: f64, h: f64) -> Option<LayerClipRect> {
+    let r = LayerClipRect {
         on: true, tf: st.transform,
         x: attr_len(data, attrs, "x", st.ref_w, st.font_size, 0.0),
         y: attr_len(data, attrs, "y", st.ref_h, st.font_size, 0.0),
@@ -172,7 +172,7 @@ priv fn image_rect(data: [u8], attrs: [XmlAttr], st: RenderState, w: f64, h: f64
     if r.w > 0.0 && r.h > 0.0 && r.x.is_finite() && r.y.is_finite() && r.w.is_finite() && r.h.is_finite() { .Some(r) } else { .None }
 }
 
-priv fn rect_box(r: ClipRect) -> BBox { BBox { valid: true, min_x: r.x, min_y: r.y, max_x: r.x + r.w, max_y: r.y + r.h } }
+priv fn rect_box(r: LayerClipRect) -> BBox { BBox { valid: true, min_x: r.x, min_y: r.y, max_x: r.x + r.w, max_y: r.y + r.h } }
 
 /// Draws an `<image>`.
 priv fn draw_image(data: [u8], attrs: [XmlAttr], st: RenderState, op: f64, mut canvas: Canvas, mut ctx: Context) {

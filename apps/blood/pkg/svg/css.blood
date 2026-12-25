@@ -160,7 +160,13 @@ priv fn blank_comments(mut buf: Vec<u8>, s: Span) {
     while i < s.end {
         let c = buf[i]
         if quote != 0 {
-            if c == '\\' { i += 1 } else if c == quote { quote = 0 }
+            if c == '\\' {
+                i += 1
+            } else if c == quote {
+                quote = 0
+            } else if c == '\n' || c == '\r' {
+                quote = 0
+            }
         } else if c == '"' || c == '\'' {
             quote = c
         } else if c == '/' && i + 1 < s.end && buf[i + 1] == '*' {
@@ -186,7 +192,13 @@ priv fn find_top_level(data: [u8], at: u64, end: u64, want: u8) -> u64 {
     while i < end {
         let c = data[i]
         if quote != 0 {
-            if c == '\\' { i += 1 } else if c == quote { quote = 0 }
+            if c == '\\' {
+                i += 1
+            } else if c == quote {
+                quote = 0
+            } else if c == '\n' || c == '\r' {
+                quote = 0
+            }
         } else if c == '"' || c == '\'' {
             quote = c
         } else if c == '(' {

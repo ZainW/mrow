@@ -57,7 +57,7 @@ NONE = {
 }
 CANNOT = [
     ("a leak of what's kept for the whole run", "`asan` calls lost what LeakSanitizer can't see is held: 147,456 bytes in any program that forks on Blood's thread pool, the toolkit's one text planner, 430 KB, and its table of the characters in each font file, under 2 KB. `tools/lsan.supp` sets aside the five functions that make them and no other"),
-    ("proof of a whole program", "Blood 0.0.22 has no `verify` verb. Its prover runs inside every build and leaves a runtime check where it can't prove one (`blood profile --prove` counts them)"),
+    ("proof of a whole program", "Blood 0.0.23 has no `verify` verb. Its prover runs inside every build and leaves a runtime check where it can't prove one (`blood profile --prove` counts them)"),
     ("memory never written", "Blood has no MemorySanitizer. The VM traps on such a read (`empty_read`)"),
     ("undefined behaviour in Blood code", "UBSan sees only C. Blood traps on overflow, bounds, division and shifts in every build"),
     ("races between simulated fibers", "they run on the VM, one at a time, where TSan can't see them"),
