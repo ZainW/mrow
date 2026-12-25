@@ -167,6 +167,7 @@ typedef struct LinuxShell {
     int32_t               out_w_px[MAX_OUTPUTS];
     int32_t               out_h_px[MAX_OUTPUTS];
     int32_t               out_scale[MAX_OUTPUTS];
+    int32_t               out_transform[MAX_OUTPUTS];
     uint32_t              out_name[MAX_OUTPUTS];
     bool                  out_shows[MAX_OUTPUTS]; // the window is on this output
     uint32_t              out_n;
@@ -278,6 +279,9 @@ typedef struct LinuxShell {
     uint64_t          x11_mod_kc_bits[4];
     char             *x11_xkb_names;
     uint16_t          x11_xkb_names_len;
+    xcb_font_t        x11_cursor_font;
+    bool              x11_cursor_font_failed;
+    xcb_cursor_t      x11_cursors[UI_CURSOR_RESIZE_NS + 1u];
 
     pthread_mutex_t mu;
     bool            mu_init;
@@ -390,6 +394,7 @@ UI_LINUX_INTERNAL void     x11_set_visible(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t x11_set_window_level(LinuxShell *s, uint64_t level);
 UI_LINUX_INTERNAL uint64_t x11_toggle_fullscreen(LinuxShell *s);
 UI_LINUX_INTERNAL void     x11_set_title(LinuxShell *s);
+UI_LINUX_INTERNAL uint64_t x11_set_cursor(LinuxShell *s, uint32_t kind);
 UI_LINUX_INTERNAL uint64_t fill_x11_display(LinuxShell *s, bool at_pointer, UiDisplayMetrics *out);
 
 #endif // UI_LINUX_HAS_SHELL

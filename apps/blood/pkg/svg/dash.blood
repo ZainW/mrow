@@ -30,6 +30,16 @@ priv fn read_dashes(data: [u8], v: Span, diag: f64, em: f64, mut out: Vec<f64>) 
     }
 }
 
+/// Appends `(x, y)` unless within `eps` of the previous point.
+priv fn push_dash_pt(mut pts: Vec<Pt>, x: f64, y: f64, eps: f64) {
+    let n = pts.len()
+    if n > 0 {
+        let prev = pts[n - 1]
+        if std.f64.abs(x - prev.x) <= eps && std.f64.abs(y - prev.y) <= eps { return }
+    }
+    pts.push(Pt { x, y })
+}
+
 /// The point `d` along a polyline, in its segment `i`.
 priv fn point_along(pts: [Pt], at: [f64], i: u64, d: f64) -> Pt {
     let len = at[i + 1] - at[i]
@@ -43,14 +53,14 @@ priv fn cut_points(pts: [Pt], at: [f64], from: f64, to: f64, mut seg: u64, mut o
     let n = pts.len
     while seg + 2 < n && at[seg + 1] <= from { seg += 1 }
     let p = point_along(pts, at, seg, from)
-    push_unique_pt(mut out, p.x, p.y, eps)
+    push_dash_pt(mut out, p.x, p.y, eps)
     let i = seg
     while i + 2 < n && at[i + 1] < to {
-        push_unique_pt(mut out, pts[i + 1].x, pts[i + 1].y, eps)
+        push_dash_pt(mut out, pts[i + 1].x, pts[i + 1].y, eps)
         i += 1
     }
     let q = point_along(pts, at, i, to)
-    push_unique_pt(mut out, q.x, q.y, eps)
+    push_dash_pt(mut out, q.x, q.y, eps)
 }
 
 /// Strokes the dashes of the subpath in `sc.pts`. Clears `out` and says false past `MAX_DASHES`.
@@ -59,7 +69,7 @@ priv fn emit_dashes(
     mut dashes: u64, mut emitted: u64, mut out: PathBuf,
 ) -> bool {
     let pts = std.mem.replace(mut sc.pts, [])
-    if closed && pts.len() > 1 { let first = pts[0]; push_unique_pt(mut pts, first.x, first.y, eps) }
+    if closed && pts.len() > 1 { let first = pts[0]; push_dash_pt(mut pts, first.x, first.y, eps) }
     if pts.len() < 2 {
         sc.pts = move pts
         return true
@@ -106,6 +116,8 @@ priv fn emit_dashes(
                 cut_points(pts, at, 0.0, first_len, mut start, mut sc.pts, eps)
                 skip = true
             }
+            sc.kinds.clear()
+            for _ in 0..sc.pts.len() { sc.kinds.push(.Curve) }
             emit_subpath_stroke(mut sc, false, st, tol, eps, tf, mut emitted, mut out)
         } else if skip && d == 0.0 { skip = false }
         still = if to > d { 0 } else { still + 1 }
@@ -119,8 +131,11 @@ priv fn emit_dashes(
         sc.pts.clear()
         let start: u64 = 0
         cut_points(pts, at, 0.0, first_len, mut start, mut sc.pts, eps)
+        sc.kinds.clear()
+        for _ in 0..sc.pts.len() { sc.kinds.push(.Curve) }
         emit_subpath_stroke(mut sc, false, st, tol, eps, tf, mut emitted, mut out)
     }
     sc.pts = move pts
+    sc.kinds.clear()
     true
 }

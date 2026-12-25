@@ -775,14 +775,14 @@ UI_LINUX_INTERNAL uint64_t wayland_set_cursor(LinuxShell *s, uint32_t kind) {
 static void ptr_enter(void *d, struct wl_pointer *p, uint32_t ser, struct wl_surface *sf, wl_fixed_t x, wl_fixed_t y) {
     (void)p;
     LinuxShell *s = d;
-    if (sf != s->wl_surf || !ui_shell_core_is_visible(&s->core)) return;
+    if (!sf || sf != s->wl_surf || !ui_shell_core_is_visible(&s->core)) return;
     s->ptr_serial = ser;
     s->ptr_inside = true;
     (void)apply_cursor(s, s->cur_kind);
     double us = (double)ui_scale_of(s);
     s->ptr_x = wl_fixed_to_double(x) / us;
     s->ptr_y = wl_fixed_to_double(y) / us;
-    // A window that opens under a resting mouse gets no motion: say where it is, or a wheel goes nowhere.
+    // Report the entry point so hover and a wheel before motion hit what is under the pointer.
     push_point(s, EV_MOVE, xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
 }
 // Nothing is under a pointer that has left: the scene sees it move outside the window. As on macOS,
@@ -948,12 +948,13 @@ static void seat_name(void *d, struct wl_seat *seat, const char *name) { (void)d
 static const struct wl_seat_listener seat_l = { .capabilities = seat_caps, .name = seat_name };
 
 static void out_geometry(void *d, struct wl_output *o, int32_t x, int32_t y, int32_t pw, int32_t ph, int32_t sub, const char *make, const char *model, int32_t tr) {
-    (void)pw; (void)ph; (void)sub; (void)make; (void)model; (void)tr;
+    (void)pw; (void)ph; (void)sub; (void)make; (void)model;
     LinuxShell *s = d;
     for (uint32_t i = 0; i < s->out_n; i++) {
         if (s->wl_out[i] == o) {
             s->out_x[i] = x;
             s->out_y[i] = y;
+            s->out_transform[i] = tr;
         }
     }
 }
@@ -1399,6 +1400,7 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
         if (out) {
             if (i == s->out_n) s->out_n++;
             s->out_scale[i] = 1;
+            s->out_transform[i] = (int32_t)WL_OUTPUT_TRANSFORM_NORMAL;
             s->out_name[i] = name;
             s->wl_out[i] = out;
             wl_output_add_listener(out, &out_l, s);
@@ -1415,6 +1417,7 @@ static void drop_output(LinuxShell *s, uint32_t i) {
     s->out_w_px[i] = 0;
     s->out_h_px[i] = 0;
     s->out_scale[i] = 0;
+    s->out_transform[i] = (int32_t)WL_OUTPUT_TRANSFORM_NORMAL;
     s->out_name[i] = 0u;
     s->out_shows[i] = false;
 }
@@ -1822,6 +1825,18 @@ UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s) {
     return 1;
 }
 
+static bool wayland_transform_swaps_axes(int32_t tr) {
+    switch (tr) {
+        case WL_OUTPUT_TRANSFORM_90:
+        case WL_OUTPUT_TRANSFORM_270:
+        case WL_OUTPUT_TRANSFORM_FLIPPED_90:
+        case WL_OUTPUT_TRANSFORM_FLIPPED_270:
+            return true;
+        default:
+            return false;
+    }
+}
+
 UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMetrics *out) {
     if (s->out_n == 0) return 0u;
     uint32_t idx = (s->has_active_out && s->active_out < s->out_n) ? s->active_out : 0u;
@@ -1832,9 +1847,16 @@ UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMe
         }
         if (!found) return 0u;
     }
+    int32_t w_px = s->out_w_px[idx];
+    int32_t h_px = s->out_h_px[idx];
+    if (wayland_transform_swaps_axes(s->out_transform[idx])) {
+        int32_t tmp = w_px;
+        w_px = h_px;
+        h_px = tmp;
+    }
     float sc = s->out_scale[idx] > 0 ? (float)s->out_scale[idx] : 1.0f;
-    float w_pt = (float)s->out_w_px[idx] / sc;
-    float h_pt = (float)s->out_h_px[idx] / sc;
+    float w_pt = (float)w_px / sc;
+    float h_pt = (float)h_px / sc;
     memset(out, 0, sizeof(*out));
     blood_f32x4 fr = { (float)s->out_x[idx], (float)s->out_y[idx], w_pt, h_pt };
     out->frame = fr;

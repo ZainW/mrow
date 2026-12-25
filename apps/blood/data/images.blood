@@ -69,6 +69,7 @@ pub fn Source.resolve(address: str, base: Option<str>) -> Option<Source> {
         let at = find(rest, "/")?
         let id = rest[..at].clone()
         let path = rest[at + 1..].clone()
+        if id.is_empty() { return .None }
         return upload(id, path)
     }
     let lower = std.text.ascii_lower_str(raw)

@@ -855,6 +855,7 @@ uint64_t blood_linux_open_kind(uint64_t w, uint64_t h, const uint8_t *title, uin
     s->no_key = (kind & UI_WINDOW_NO_KEY) != 0 || s->is_overlay;
     s->ignores_mouse = (kind & UI_WINDOW_IGNORES_MOUSE) != 0;
     s->activating = (kind & UI_WINDOW_ACTIVATING) != 0 && !s->no_key;
+    s->theme_light = (kind & UI_WINDOW_LIGHT) != 0uLL;
     if ((kind & UI_WINDOW_HEADLESS_DAEMON) != 0) {
         s->headless_daemon = true;
         s->custom_headless = true;
@@ -925,6 +926,7 @@ uint64_t blood_linux_open_kind(uint64_t w, uint64_t h, const uint8_t *title, uin
     if (s->is_panel && (s->kind == UI_SURFACE_WAYLAND || s->x11_argb_colormap)) {
         ui_gpu_enable_transparency(s->gpu);
     }
+    ui_gpu_set_theme(s->gpu, s->theme_light);
     uint64_t handle = ui_host_table_alloc(&g_shells, s);
     if (handle == 0uLL) {
         destroy_shell(s, false);
@@ -2033,6 +2035,10 @@ uint64_t blood_ui_adopt(uint64_t host) {
     BORROW_SHELL(s, host);
     if (!s || atomic_load_explicit(&s->dead, memory_order_acquire) || ui_shell_core_is_closing(&s->core)) return 0uLL;
     if (linux_live_is_active(host, s)) return 0uLL;
+    if (s->kind == UI_SURFACE_XCB) {
+        if (!s->xcb || !s->xwin) return 0uLL;
+        if (xcb_connection_has_error(s->xcb)) { shell_die(s); return 0uLL; }
+    }
     pthread_mutex_lock(&s->mu);
     if (atomic_load_explicit(&s->dead, memory_order_acquire) ||
         ui_shell_core_is_closing(&s->core) ||
@@ -2096,9 +2102,12 @@ uint64_t blood_ui_adopt(uint64_t host) {
 #if UI_LINUX_HAS_TEXT_INPUT
     if (s->kind == UI_SURFACE_WAYLAND) (void)wayland_sync_ime_cursor(s, (UiImeCursor){ 0 });
 #endif
+    bool cursor_ok = true;
+    if (s->kind == UI_SURFACE_XCB) cursor_ok = x11_set_cursor(s, UI_CURSOR_DEFAULT) != 0uLL;
+    if (!cursor_ok) shell_die(s);
     reset_fd_watches(host);
     signal_wake(s);
-    return host;
+    return cursor_ok ? host : 0uLL;
 }
 uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) { return blood_linux_set_visible(host, visible); }
 
@@ -2123,6 +2132,7 @@ uint64_t blood_ui_set_theme(uint64_t host, uint64_t light) {
     BORROW_SHELL(s, host);
     if (!s || s->dead || light > 1uLL) return 0u;
     s->theme_light = light != 0uLL;
+    if (s->gpu) ui_gpu_set_theme(s->gpu, s->theme_light);
     return s->kind == UI_SURFACE_HEADLESS ? 1u : 0u;
 }
 
@@ -2179,6 +2189,7 @@ uint64_t blood_ui_set_cursor(uint64_t host, uint32_t kind) {
     BORROW_SHELL(s, host);
     if (!s || s->dead) return 0u;
     if (s->kind == UI_SURFACE_WAYLAND) return wayland_set_cursor(s, kind);
+    if (s->kind == UI_SURFACE_XCB) return x11_set_cursor(s, kind);
     return s->kind == UI_SURFACE_HEADLESS ? 1u : 0u;
 }
 

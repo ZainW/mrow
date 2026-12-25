@@ -323,7 +323,7 @@ priv fn image_plane(
         if begin_canvas(p.w, p.h, 1.0, true, move fx, mut out, mut ctx) {
             let path = std.mem.replace(mut ctx.path, path_buf_new(0))
             let stroke_path = std.mem.replace(mut ctx.stroke_path, path_buf_new(0))
-            render_subtree(data, events, event_attrs, target, true, st, 0, mut out, mut ctx)
+            render_subtree(data, events, event_attrs, target, true, UseSize { width: .None, height: .None }, st, 0, mut out, mut ctx)
             ctx.path = move path
             ctx.stroke_path = move stroke_path
             let (drawn, _, _) = end_canvas(mut out, mut ctx)

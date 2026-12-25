@@ -8,7 +8,7 @@ priv const MAX_WORK: u64 = 2_147_483_648
 priv const NO_EVENT: u64 = 18446744073709551615
 
 /// A rectangle in the space `tf` maps to the device.
-priv struct ClipRect {
+priv struct LayerClipRect {
     on: bool
     x: f64
     y: f64
@@ -17,14 +17,14 @@ priv struct ClipRect {
     tf: Transform
 }
 
-priv fn no_rect() -> ClipRect { ClipRect { on: false, x: 0.0, y: 0.0, w: 0.0, h: 0.0, tf: tf_identity() } }
+priv fn no_rect() -> LayerClipRect { LayerClipRect { on: false, x: 0.0, y: 0.0, w: 0.0, h: 0.0, tf: tf_identity() } }
 
 /// A layer's owner and its effects, with the box of what's been drawn in it: `dev` on the device,
 /// `owner.box` in the owner's own space.
 priv struct LayerFx {
     /// A canvas of its own (a tile, a mask), whose boxes don't reach the layers under it.
     apart: bool
-    rect: ClipRect
+    rect: LayerClipRect
     /// The open event of its `<clipPath>`, or `NO_EVENT`.
     clip: u64
     /// The same of its `<mask>`.
@@ -195,14 +195,14 @@ priv fn cover_of(path: PathBuf, tf: Transform, rule: FillRule, w: u64, h: u64, m
 }
 
 /// Whether a rectangle covers the whole of a canvas, so that clipping to it does nothing.
-priv fn rect_covers(r: ClipRect, w: u64, h: u64) -> bool {
+priv fn rect_covers(r: LayerClipRect, w: u64, h: u64) -> bool {
     if !((r.tf.b == 0.0 && r.tf.c == 0.0) || (r.tf.a == 0.0 && r.tf.d == 0.0)) { return false }
     let b = bbox_map(BBox { valid: true, min_x: r.x, min_y: r.y, max_x: r.x + r.w, max_y: r.y + r.h }, r.tf)
     b.valid && b.min_x <= 0.0 && b.min_y <= 0.0 && b.max_x >= w.to_f64() && b.max_y >= h.to_f64()
 }
 
 /// Clips rows `y0..y1` of `layer` to `r`. False when it can't, and the layer isn't to be drawn.
-priv fn clip_to_rect(mut layer: Canvas, r: ClipRect, y0: u64, y1: u64, mut ctx: Context) -> bool {
+priv fn clip_to_rect(mut layer: Canvas, r: LayerClipRect, y0: u64, y1: u64, mut ctx: Context) -> bool {
     let path = path_buf_new(5)
     path.move_to(r.x, r.y)
     path.line_to(r.x + r.w, r.y)

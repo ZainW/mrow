@@ -4189,6 +4189,16 @@ static bool shape_runs_to_glyphs(
         GlyphInk ink = glyph_ink(m, tr->rgba);
 
         uint32_t g_start = *out_glyph_count;
+        float zoom = ui_run_scale(tr);
+        float zoom_y = ui_run_scale_y(tr, zoom);
+        TextRun natural;
+        if (zoom != 1.0f || zoom_y != 1.0f) {
+            natural = ui_natural_run_xy(tr, zoom, zoom_y);
+            tr = &natural;
+            loose = 1.0f;
+            shift_px[0] /= zoom;
+            shift_px[1] /= zoom_y;
+        }
         if (__builtin_expect(m->trace.enabled, 0)) {
             if (want_overlay) m->trace.cur.ov_runs++; else m->trace.cur.base_runs++;
         }
@@ -4311,15 +4321,13 @@ static bool shape_runs_to_glyphs(
         uint32_t g_end = *out_glyph_count;
         if (g_end > g_start) {
             GlyphInst *g_items = (GlyphInst *)out_glyphs->items;
-            if (zoom != 1.0f) {
-                float from_x = tr->rect[0] * m->scale, from_y = tr->rect[1] * m->scale;
-                for (uint32_t gi = g_start; gi < g_end; gi++) {
-                    GlyphInst *g = &g_items[gi];
-                    g->pos[0] = from_x + shift_px[0] + (g->pos[0] - from_x) * zoom;
-                    g->pos[1] = from_y + shift_px[1] + (g->pos[1] - from_y) * zoom;
-                    // A width below zero says the glyph is scaled: its bitmap is sampled, not laid pixel on pixel.
-                    g->size[0] = (_Float16)(-(float)g->size[0] * zoom);
-                    g->size[1] = (_Float16)((float)g->size[1] * zoom);
+            if (zoom != 1.0f || zoom_y != 1.0f) {
+                tr = &runs[i];
+                for (uint32_t j = g_start; j < g_end; j++) {
+                    g_items[j].pos[0] *= zoom;
+                    g_items[j].pos[1] *= zoom_y;
+                    g_items[j].size[0] *= (_Float16)zoom;
+                    g_items[j].size[1] *= (_Float16)zoom_y;
                 }
             }
             ClipRect run_box = {

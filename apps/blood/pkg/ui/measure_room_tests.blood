@@ -9,7 +9,7 @@ priv struct RoomHostCfg {
 
 /// Every string is as wide as it is long, and every ask is counted.
 priv layer RoomMeasureHost(cfg_box: u64): ui.engine.MeasureTextHost {
-    fn measure(handle: u64, text: [u8], size_pt: f32, face: u8) -> f32 {
+    fn measure(handle: u64, text: [u8], size_pt: f32, face: u32) -> f32 {
         let cfg = std.hot.box_take<RoomHostCfg>(cfg_box)
         cfg.asked = cfg.asked + 1u64
         std.hot.box_put<RoomHostCfg>(cfg_box, cfg)

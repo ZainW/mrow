@@ -1,11 +1,27 @@
 # Local SVG changes
 
-A copy of `pkg/svg` from Blood `v0.0.22` (unchanged from `v0.0.21`), changed to draw what the Rust app's Rune draws. It was
-taken at `v0.0.19` and brought to `v0.0.21` (and then `v0.0.22`) by a three-way merge of each file; `svg.blood` is the
-one written here, with 0.0.21's changes to its own put into it by hand: the budget for
-attributes, tags and path work (`work_budget_tests.blood`), `href` ahead of `xlink:href`
-(`find_href_attr`), `viewBox` and viewport handling, and XML that is read as it is checked and
-can fail.
+A copy of `pkg/svg` from Blood `v0.0.23`, changed to draw what the Rust app's Rune draws. It was
+taken at `v0.0.19` and brought to `v0.0.21`, `v0.0.22` and `v0.0.23` by a three-way merge of each
+file; `svg.blood` is the one written here, with upstream's changes to its own put into it by hand:
+the budget for attributes, tags and path work (`work_budget_tests.blood`), `href` ahead of
+`xlink:href` (`find_href_attr`), `viewBox` and viewport handling, and XML that is read as it is
+checked and can fail.
+
+`v0.0.23` brought fixes for nested `<svg>`/`<symbol>` viewports, `userSpaceOnUse` gradient
+percentages and omitted `x2`, tight curve bounds and zero-area `objectBoundingBox` gradients,
+interior curve stroke joins, CSS comments and `!important` in inline `style`, and `currentColor`
+stops. Taken: `path.blood`, `raster.blood` (clipped fills, with the local work-cost accounting),
+`transform.blood`, upstream's stroke point kinds and joins, the new gradient geometry in
+`gradient.blood`, and the nested-viewport clip helpers and `overflow`/`opacity`/`stop-color`
+inheritance rules in `svg.blood`. The local layer clipping still clips nested viewports (so
+clip-paths, masks, filters, images and markers are clipped too); the local radial gradients, CSS
+stylesheets, `parse.blood` declaration split, gradient LUT cache and all the other local features
+stay. Inline style comments are blanked in `with_decoded` before the local CSS declaration parser
+reads them, so `parse.blood` keeps the local parser instead of upstream's `parse_style_into`.
+The default `overflow` of a `<symbol>` stays visible, as the Rust app draws it (only explicit
+`overflow`/`inherit` clips a symbol); nested `<svg>` still defaults to clip. This keeps the
+Rust-reference drawings (`data/images_svg_tests.blood`) matching while taking upstream's nested
+viewport transforms and explicit overflow handling.
 
 - `package.blood`: `color` and `xml` come from the toolchain.
 - `css.blood`, `props.blood`: `<style>` stylesheets, with the selectors and the limits Rune has. An
