@@ -18,7 +18,7 @@ pub enum Effect<Msg> {
     Focus { key: ui.Id },
     /// `Focus` with no ring round what it lands on until the next key.
     FocusQuietly { key: ui.Id },
-    Animate { key: ui.Id, prop: ui.Prop, to: f32, token: ui.motion.Token },
+    Animate { key: ui.Id, prop: ui.Prop, to: f32, token: motion.Token },
     /// Exit the runner loop cleanly.
     Quit,
     /// Take the window into full screen, or back out of it.
@@ -140,7 +140,7 @@ pub fn Cmds.focus_quietly<Msg>(mut c: ui.Cmds<Msg>, key: ui.Id) {
 }
 
 /// Send the animated property `prop` of `key` to `to` using `token`.
-pub fn Cmds.animate<Msg>(mut c: ui.Cmds<Msg>, key: ui.Id, prop: ui.Prop, to: f32, token: ui.motion.Token) {
+pub fn Cmds.animate<Msg>(mut c: ui.Cmds<Msg>, key: ui.Id, prop: ui.Prop, to: f32, token: motion.Token) {
     c.items.push(ui.Effect<Msg>.Animate { key, prop, to, token })
 }
 

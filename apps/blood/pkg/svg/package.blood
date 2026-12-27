@@ -5,8 +5,4 @@ Package {
     deps: [Dep { name: "color", source: .Blood }, Dep { name: "image", source: .Blood }, Dep { name: "xml", source: .Blood }]
     src: "."
     caps: []
-    batches: [
-        Batch { name: "svg", include: ["pkg/svg/*.blood"], exclude: ["pkg/svg/*_tests.blood"] }
-        Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/svg/*_tests.blood"] }
-    ]
 }

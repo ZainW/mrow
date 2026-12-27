@@ -53,6 +53,32 @@ pub fn process_events(h: u64) {
     } }
 }
 
+/// Lists the adapters of `backends` (`WGPUInstanceEnumerateAdapterOptions`), counting them, and when
+/// `adapters` is non-null writes one `WGPUAdapter` per adapter there.
+@export("wgpuInstanceEnumerateAdapters")
+pub fn enumerate_adapters(h: u64, options: u64, adapters: u64) -> u64 {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        let o = if options == 0 { EnumerateAdapterOptions { next: 0, backends: 0 } } else { load<EnumerateAdapterOptions>(options) }
+        let instance = with_box(h, INSTANCE, |mut b: InstanceBox| -> bgpu_core.Instance { b.it.share() })
+        let .Some(i) = move instance else { return 0u64 }
+        let list = i.enumerate_adapters(backends_of(o.backends.to_u64()), false)
+        let count = list.len()
+        if adapters != 0 {
+            let at = adapters
+            for a in move list {
+                match move std.hot.try_box_new_shared_with_key<AdapterBox>(move AdapterBox { it: move a, instance: h }, ADAPTER) {
+                    .Ok(x) => { store<u64>(at, x); at += 8u64 }
+                    .Err(b) => AdapterBox.close(move b)
+                }
+            }
+        } else {
+            for a in move list { bgpu_core.Adapter.close(move a) }
+        }
+        bgpu_core.Instance.close(move i)
+        count
+    } }
+}
+
 @export("wgpuInstanceRequestAdapter")
 pub fn request_adapter(h: u64, options: u64, move info: CallbackInfo) -> u64 {
     provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {

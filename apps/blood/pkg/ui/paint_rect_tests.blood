@@ -571,7 +571,7 @@ test "transparent PaintRect material is visible to audit_frame_panes and treated
 
 priv fn wide_draw(open: bool, mut v: ui.View<bool>) {
     v.row("root", ui.Box {}) { mut v =>
-        let st = v.style(ui.Style { transition: .Curve(ui.motion.Spring { duration: 0.28, bounce: 0.0 }) })
+        let st = v.style(ui.Style { transition: .Curve(motion.Spring { duration: 0.28, bounce: 0.0 }) })
         v.col("slot", ui.Box { w: .Fixed(if open { 100.0 } else { 0.0 }), h: .Fill, style: st }) { mut _v => }
         v.spring_size()
         v.col("card", ui.Box { h: .Fill }) { mut v =>

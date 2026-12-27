@@ -1,6 +1,6 @@
 namespace mrow.panes
 
-const SPRING: ui.motion.Spring = ui.motion.Spring { duration: 0.28, bounce: 0.0 }
+const SPRING: motion.Spring = motion.Spring { duration: 0.28, bounce: 0.0 }
 
 /// The look of a box whose width a pane sets. After `panes_move` it springs to a new width, by
 /// `View.spring_size`; any other change, such as a step of a drag, lands at once.

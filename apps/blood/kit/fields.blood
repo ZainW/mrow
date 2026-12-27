@@ -49,28 +49,29 @@ pub fn text_input_marked<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, f: kit.
     let st = v.style(shell)
     let frame = ui.Box { w: wide, h: .Fixed(f.height), style: st, gap: 6.0, align: .Center, pad: ui.Insets { left: if f.plain { 0.0 } else { 8.0 }, right: if f.plain || (f.clear && !value.is_empty()) { 0.0 } else { f.end } } }
     let empty = send("")
-    v.row(key, frame) { mut v =>
-        marks(mut v)
-        if f.icon is .Some(i) {
-            kit.icon(mut v, "i", i, 16.0, p.tertiary)
-            v.decorative()
-        }
-        if !f.lead.is_empty() { kit.label(mut v, "lead", f.lead, f.ty, p.tertiary) }
-        // The toolkit's field would paint a box and padding of its own inside ours, and shows the
-        // placeholder in the field's ink: so the ink is the placeholder's while it is empty.
-        let ink = v.style(ui.Style {
-            bg: .Some(ui.Color.clear()), pad: ui.Insets.zero(), caret_ink: .Some(p.text), font: f.ty.font()
-            color: .Some(if value.is_empty() { p.tertiary } else { p.text })
-        })
-        v.field("f", shown, value, ui.FieldSpec { w: .Fill, h: .Fixed(std.num.min<f32>(f.height, std.num.max<f32>(f.ty.line_height() + 4.0, 20.0))), style: ink }, send)
-        v.name(f.label)
-        if f.invalid || !f.says.is_empty() { v.describe(0u8, if f.invalid && f.says.is_empty() { "invalid" } else { f.says }) }
-        keys(mut v)
-        tail(mut v)
-        if f.clear && !value.is_empty() {
-            kit.clear_button(mut v, p, "x", move empty, "Clear", f.height)
-        }
+    let g = v.open_row(key, frame)
+    defer v.end(move g)
+    marks(mut v)
+    if f.icon is .Some(i) {
+        kit.icon(mut v, "i", i, 16.0, p.tertiary)
+        v.decorative()
     }
+    if !f.lead.is_empty() { kit.label(mut v, "lead", f.lead, f.ty, p.tertiary) }
+    // The toolkit's field would paint a box and padding of its own inside ours, and shows the
+    // placeholder in the field's ink: so the ink is the placeholder's while it is empty.
+    let ink = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()), pad: ui.Insets.zero(), caret_ink: .Some(p.text), font: f.ty.font()
+        color: .Some(if value.is_empty() { p.tertiary } else { p.text })
+    })
+    v.field("f", shown, value, ui.FieldSpec { w: .Fill, h: .Fixed(std.num.min<f32>(f.height, std.num.max<f32>(f.ty.line_height() + 4.0, 20.0))), style: ink }, send)
+    v.name(f.label)
+    if f.invalid || !f.says.is_empty() { v.describe(0u8, if f.invalid && f.says.is_empty() { "invalid" } else { f.says }) }
+    keys(mut v)
+    tail(mut v)
+    if f.clear && !value.is_empty() {
+        kit.clear_button(mut v, p, "x", move empty, "Clear", f.height)
+    }
+
 }
 
 pub fn clear_button<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, move press: Msg, label: str, height: f32) {

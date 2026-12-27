@@ -375,7 +375,7 @@ test "a message leaves in place, quicker than it came" {
     let older = s.toasts.show("Copied", false, 0)
     w.invalidate()
     deck_at(mut w, mut s, 100 * ms)
-    let coming = ui.motion.sample(ui.motion.Spring { duration: 0.22, bounce: 0.0 }, 0.0, 0.0, 1.0, 0.1).x
+    let coming = motion.sample(motion.Spring { duration: 0.22, bounce: 0.0 }, 0.0, 0.0, 1.0, 0.1).x
     w.invalidate()
     deck_at(mut w, mut s, 200 * ms)
     let .Some((shown, y)) = message_drawn(w, older) else { assert false; return }
@@ -395,7 +395,7 @@ test "a message leaves in place, quicker than it came" {
     deck_at(mut w, mut s, 2000 * ms)
     w.invalidate()
     deck_at(mut w, mut s, 2100 * ms)
-    let going = ui.motion.sample(ui.motion.Spring { duration: 0.15, bounce: 0.0 }, 1.0, 0.0, 0.0, 0.1).x
+    let going = motion.sample(motion.Spring { duration: 0.15, bounce: 0.0 }, 1.0, 0.0, 0.0, 0.1).x
     let .Some((faded, now)) = message_drawn(w, older) else { assert false; return }
     assert (now - top).abs() < 0.01
     assert (faded - going).abs() < 0.01

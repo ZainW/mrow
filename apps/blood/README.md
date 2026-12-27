@@ -1,20 +1,20 @@
 # Mrow in Blood
 
 `apps/blood` is Mrow, the desktop app for reviewing GitLab merge requests and GitHub pull requests,
-written again in Blood 0.0.23. The Rust app in `apps/desktop` is the reference for behaviour. There
+written again in Blood 0.0.25. The Rust app in `apps/desktop` is the reference for behaviour. There
 is no Rune for Blood: views use Blood's `ui` toolkit, vendored and patched under `pkg/ui` (patches in
 `pkg/ui/PATCHES.md`). Data modules follow the Rust source closely; views are rebuilt with the same
 tree, sizes, words and colours.
 
 ## Build and run
 
-Install Blood 0.0.23, the version `workspace.blood` pins:
+Install Blood 0.0.25, the version `workspace.blood` pins:
 
 ```sh
-blood toolchain install 0.0.23
+blood toolchain install 0.0.25
 ```
 
-Blood's source is https://github.com/anomalyco/blood, tag `v0.0.23`. On Linux it needs clang 19 or
+Blood's source is https://github.com/anomalyco/blood, tag `v0.0.25`. On Linux it needs clang 19 or
 later and the headers of the libraries the window uses. On Ubuntu 24.04:
 
 ```sh
@@ -113,7 +113,7 @@ The app keeps its own folders under `mrow-blood`: config, cache and data use `mr
 Rust app uses `mrow`. File formats are the same JSON. Never read, write or delete the Rust app's
 `~/.config/mrow`, `~/.cache/mrow` or `~/.local/share/mrow`. All forge access goes through `glab` and
 `gh`; Mrow never handles tokens. Fixtures are fictional. Vendored packages (`pkg/ui`, `pkg/abi`,
-`pkg/svg`, `pkg/tree_sitter`) change only for what Mrow cannot do without, with a line in their
+`pkg/svg`, `pkg/tree_sitter`, `pkg/motion`, `pkg/gpu`) change only for what Mrow cannot do without, with a line in their
 `PATCHES.md`.
 
 `--read-only` or `MROW_READ_ONLY=1` makes the app refuse writes to GitLab and GitHub.

@@ -151,7 +151,7 @@ priv fn draw_marker(
     let attrs = event_attrs[from..to]
     let w = attr_len(data, attrs, "markerWidth", st.ref_w, st.font_size, 3.0)
     let h = attr_len(data, attrs, "markerHeight", st.ref_h, st.font_size, 3.0)
-    let scale = if units_of(data, attrs, "markerUnits", .ObjectBoundingBox) is .UserSpaceOnUse { 1.0 } else { st.stroke_width }
+    let scale = if units_of(data, attrs, "markerUnits", .ObjectBoundingBox) is .UserSpaceOnUse { 1.0 } else { effective_stroke_width(st) }
     if !(w > 0.0) || !(h > 0.0) || !(scale > 0.0) { return }
     let inner = state_for(owner_of(st))
     inner.ref_w = w

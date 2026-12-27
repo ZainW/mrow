@@ -1,20 +1,16 @@
 /// Regression tests for tight curve bounding boxes and zero-area `objectBoundingBox` gradients.
 namespace svg
 
-priv fn gbb_approx(a: f64, b: f64, eps: f64) -> bool {
-    std.f64.abs(a - b) <= eps
-}
-
 test "svg bbox: quadratic and cubic curves use tight extrema instead of control points" {
     let pq = path_buf_new(4)
     let dq = "M10 80 Q50 -90 90 80 z"
     parse_path_d(dq, Span { start: 0, end: dq.len() }, mut pq)
     let bq = path_bbox(pq)
     assert bq.valid
-    assert gbb_approx(bq.min_x, 10.0, 1e-9)
-    assert gbb_approx(bq.max_x, 90.0, 1e-9)
-    assert gbb_approx(bq.min_y, -5.0, 1e-9)
-    assert gbb_approx(bq.max_y, 80.0, 1e-9)
+    assert approx(bq.min_x, 10.0, 1e-9)
+    assert approx(bq.max_x, 90.0, 1e-9)
+    assert approx(bq.min_y, -5.0, 1e-9)
+    assert approx(bq.max_y, 80.0, 1e-9)
 
     let pc = path_buf_new(4)
     let dc = "M0 0 C0 100 100 -100 100 0"
@@ -22,8 +18,8 @@ test "svg bbox: quadratic and cubic curves use tight extrema instead of control 
     let bc = path_bbox(pc)
     let want_y = 50.0 / std.f64.sqrt(3.0)
     assert bc.valid
-    assert gbb_approx(bc.min_y, -want_y, 1e-9)
-    assert gbb_approx(bc.max_y, want_y, 1e-9)
+    assert approx(bc.min_y, -want_y, 1e-9)
+    assert approx(bc.max_y, want_y, 1e-9)
 
     // Huge finite coordinates stay finite without overflowing intermediate differences.
     let ph = path_buf_new(2)

@@ -94,7 +94,7 @@ priv fn block_statement(mut p: BlockParser, s: str) -> bool fails { Error } {
         for it in move refs { ends.push(add_block(mut p, move it)?) }
         for i in 0..links.len() {
             block_budget(p)?
-            let l = links[i]
+            let l = links[i].clone()
             p.d.edges.push(Edge {
                 from: ends[i], to: ends[i + 1], label: l.label, line: l.line, start: l.start, end: l.end
             })

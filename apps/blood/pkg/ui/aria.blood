@@ -139,7 +139,7 @@ priv fn extra<Msg>(mut v: ui.View<Msg>, kind: ui.engine.ExtraSpeech, words: str)
     if words.is_empty() { return }
     let at = v.decl.bytes.len().to_u32()
     std.buf.push_str(mut v.decl.bytes.items, words)
-    v.decl.marks.push(ui.engine.Mark { node, extra: kind, flags: 0, value_at: at, value_len: words.len().to_u32() })
+    v.decl.marks.push(ui.engine.Mark { node, speech: kind, flags: 0, value_at: at, value_len: words.len().to_u32() })
     v.edit_gen = v.edit_gen.wrapping_add(1)
 }
 

@@ -81,7 +81,7 @@ priv fn tree(w: ui.Scene<Msg>, app: App, opt: Options, window: u64 = MAIN) -> Tr
     for _i in 0..d.id.len() { says.push((0u32, 0u32)); named.push(.None); roles.push(.None); hidden.push(false); fields.push(false) }
     for m in d.marks {
         let i = m.node.to_u64()
-        if m.extra == .None && m.value_len > 0u32 { says[i] = (m.value_at, m.value_len) }
+        if m.speech == .None && m.value_len > 0u32 { says[i] = (m.value_at, m.value_len) }
         if m.aria is .Some(a) { roles[i] = a.role }
         if m.name.is_some() { named[i] = m.name } else if m.field_label.is_some() { named[i] = m.field_label }
         if m.field_label.is_some() { fields[i] = true }

@@ -1,8 +1,8 @@
 # Local SVG changes
 
-A copy of `pkg/svg` from Blood `v0.0.23`, changed to draw what the Rust app's Rune draws. It was
-taken at `v0.0.19` and brought to `v0.0.21`, `v0.0.22` and `v0.0.23` by a three-way merge of each
-file; `svg.blood` is the one written here, with upstream's changes to its own put into it by hand:
+A copy of `pkg/svg` from Blood `v0.0.25`, changed to draw what the Rust app's Rune draws. It was
+taken at `v0.0.19` and brought to `v0.0.21`, `v0.0.22`, `v0.0.23`, `v0.0.24` and `v0.0.25` by a
+three-way merge of each file; `svg.blood` is the one written here, with upstream's changes to its own put into it by hand:
 the budget for attributes, tags and path work (`work_budget_tests.blood`), `href` ahead of
 `xlink:href` (`find_href_attr`), `viewBox` and viewport handling, and XML that is read as it is
 checked and can fail.
@@ -24,6 +24,10 @@ Rust-reference drawings (`data/images_svg_tests.blood`) matching while taking up
 viewport transforms and explicit overflow handling.
 
 - `package.blood`: `color` and `xml` come from the toolchain.
+- `svg.blood`, `props.blood`, `marker.blood`: 0.0.25's deferred percentage `stroke-width` is kept
+  as a fraction in `RenderState.stroke_width_pct` and resolved at the stroke viewport (including
+  marker scaling); definition indexing is gated by `DefIndexMode` and skips self-closed non-stop
+  elements as upstream does.
 - `css.blood`, `props.blood`: `<style>` stylesheets, with the selectors and the limits Rune has. An
   element's properties are resolved to one value each before any is applied, where Blood's applied
   each as it was read. Attributes are decoded (`&quot;`) before they're read, and lengths take `em`,

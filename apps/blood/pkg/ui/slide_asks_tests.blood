@@ -6,7 +6,7 @@ priv enum Ask { Height, Size, Rect, Fits }
 @derive(Copy)
 priv struct Slide { open: bool = false, ask: Ask }
 
-priv const SPRING: ui.motion.Spring = ui.motion.Spring { duration: 0.28, bounce: 0.0 }
+priv const SPRING: motion.Spring = motion.Spring { duration: 0.28, bounce: 0.0 }
 
 priv fn draw(s: Slide, mut v: ui.View<bool>) {
     let st = v.style(ui.Style { transition: .Curve(SPRING) })

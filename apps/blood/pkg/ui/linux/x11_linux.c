@@ -1271,6 +1271,15 @@ static uint32_t x11_pointer_mods(const LinuxShell *s, uint16_t state) {
          | ((mods & XCB_MOD_MASK_4) ? MOD_SUPER : 0u);
 }
 
+static inline bool x11_button_code(uint8_t detail, uint32_t *out) {
+    switch (detail) {
+        case 1u: *out = UI_BUTTON_LEFT; return true;
+        case 3u: *out = UI_BUTTON_RIGHT; return true;
+        case 2u: *out = UI_BUTTON_MIDDLE; return true;
+        default: return false;
+    }
+}
+
 UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
     X11ClipState *cs = x11_clip_find(s);
     xcb_generic_event_t *ev;
@@ -1350,9 +1359,8 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
             if (!s->ignores_mouse) {
                 const xcb_button_press_event_t *bp = (const xcb_button_press_event_t *)ev;
                 uint32_t mods = x11_pointer_mods(s, bp->state);
-                if (bp->detail >= 1 && bp->detail <= 3) {
-                    // Buttons 1, 2 and 3 are left, middle and right.
-                    uint32_t which = bp->detail == 1 ? 0u : (bp->detail == 3 ? 1u : 2u);
+                uint32_t which = 0u;
+                if (x11_button_code(bp->detail, &which)) {
                     push_button(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, bp->event_x / effective_scale(s), bp->event_y / effective_scale(s), which, mods);
                 } else if (type == XCB_BUTTON_PRESS && (bp->detail == 4 || bp->detail == 5)) {
                     // EV_SCROLL carries no point; emit EV_MOVE first with the same timestamp so

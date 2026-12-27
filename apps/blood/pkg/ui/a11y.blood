@@ -1029,6 +1029,8 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
     for i in 0..decl.len() {
         let k = decl.kind[i]
         let is_switch = false
+        let is_radio = false
+        let is_image = false
         let is_heading = false
         let is_dialog = false
         let aria = ui.Aria {}
@@ -1046,6 +1048,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
         let name = Option<(u32, u32)>.None
         let mark_pos: u64 = 0u64
         let mark_of: u64 = 0u64
+        let alt_label = Option<(u32, u32)>.None
         let flags: u8 = 0u8
         let vat: u32 = 0u32
         let vlen: u32 = 0u32
@@ -1081,14 +1084,20 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
                     mark_of = mk.of.to_u64()
                 }
                 flags = flags | mk.flags
-                if mk.extra != .None || (field_label.is_some() && mk.field_label.is_none() && mk.value_len > 0) {
+                if mk.extra == MARK_RADIO { is_radio = true }
+                if mk.extra == MARK_IMAGE {
+                    is_image = true
+                    if mk.value_len > 0u32 { alt_label = .Some((mk.value_at, mk.value_len)) }
+                }
+                if mk.speech != .None || mk.extra != 0u8 || (field_label.is_some() && mk.field_label.is_none() && mk.value_len > 0) {
                     let part = (mk.value_at, mk.value_len)
-                    match mk.extra {
+                    match mk.speech {
                         .Shortcut => shortcut = part
                         .Action => custom = part
                         .Placeholder => placeholder = part
                         .Url => url = part
-                        _ => description = part
+                        .Description => description = part
+                        .None => if mk.extra == 0u8 { description = part }
                     }
                 } else if mk.value_len > 0u32 {
                     vat = mk.value_at
@@ -1166,6 +1175,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
             || k is ui.engine.Kind.Button
             || field_label is .Some(_)
             || is_switch
+            || is_radio
             || is_dialog
             || (!(k is ui.engine.Kind.Scroll) && decl.has_routes && is_input_handler)
         if decl.has_routes && (k is ui.engine.Kind.Text) && decl.text_len[i] > 0u32 && !is_interactive && a.vis_text.len() < ui.NO_NODE.to_u64() {
@@ -1201,7 +1211,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
         let role: Option<ui.engine.Role> = match role_of(k, seat, clickable) {
             .Some(v) => .Some(v),
             // A bare shape or an icon is nothing to a screen reader until it says what it is.
-            .None => if aria.role.is_some() || (decl.has_routes && (k is .Spacer | .Icon) && is_input_handler) { .Some(ui.engine.Role.Group) } else { .None }
+            .None => if is_image { .Some(ui.engine.Role.Image) } else if aria.role.is_some() || (decl.has_routes && (k is .Spacer | .Icon) && is_input_handler) { .Some(ui.engine.Role.Group) } else { .None }
         }
         let pending_ix: u32 = ui.NO_NODE
         if role is .Some(value) {
@@ -1220,7 +1230,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
                 a11y_emitted_ancestor_overflow(decl, shown, a.curr.ids, p, origins)
             }
             let raw_llen = if k is ui.engine.Kind.Text || k is ui.engine.Kind.Button { decl.text_len[i] } else { 0u32 }
-            let (label_at, label_len) = name ?? (field_label ?? (decl.text_at[i], raw_llen))
+            let (label_at, label_len) = name ?? (field_label ?? (alt_label ?? (decl.text_at[i], raw_llen)))
             let (lat, llen) = if label_len == 0u32 { (0u32, 0u32) } else { put_text(mut a.curr, decl.bytes, label_at, label_len) }
             let (vstart, vcopied) = if vlen == 0u32 { (0u32, 0u32) } else { put_text(mut a.curr, decl.bytes, vat, vlen) }
             let pos: u64 = if mark_pos != 0u64 { mark_pos } else if seat is ui.engine.Seat.Row { pos, of: _ } { pos } else { 0 }
@@ -1239,7 +1249,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
             url = put_text(mut a.curr, decl.bytes, url.0, url.1)
             if id == voice { saw_voice = true }
             a.curr.ids.push(id)
-            let base = if is_switch { ui.engine.Role.Switch } else if is_dialog { ui.engine.Role.Dialog } else { value }
+            let base = if is_switch { ui.engine.Role.Switch } else if is_radio { ui.engine.Role.Radio } else if is_image { ui.engine.Role.Image } else if is_dialog { ui.engine.Role.Dialog } else { value }
             let final_role = if field_label.is_some() { ui.engine.Role.TextField } else { aria.role ?? base }
             a.curr.nodes.push(ui.engine.Sem {
                 aria, selection, action_id, shortcut, custom, description, placeholder, url, detail, focusable, offscreen, clickable: decl.msg[i].is_some()
@@ -1265,7 +1275,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
                 && vlen == 0u32
                 && field_label is .None
                 && !is_dialog
-                && final_role is ui.engine.Role.Button
+                && (final_role is ui.engine.Role.Button || final_role is ui.engine.Role.Radio)
                 && !(k is ui.engine.Kind.List { at: _ } | ui.engine.Kind.Grid { at: _, cols: _ })
                 && !ui.engine.is_modal_backdrop(decl, i)
                 && sem_ix < ui.NO_NODE.to_u64()
@@ -1408,7 +1418,7 @@ fn mark_signature(decl: Decl) -> u64 {
     let h = decl.marks.len()
     for mark in decl.marks {
         if mark.aria is .Some(spec) { h = (h ^ spec.signature() ^ mark.action_id).wrapping_mul(std.hash.FNV_PRIME) }
-        h = h ^ match mark.extra { .None => 0u64, .Shortcut => 1u64, .Action => 2u64, .Description => 3u64, .Placeholder => 4u64, .Url => 5u64 }
+        h = h ^ match mark.speech { .None => 0u64, .Shortcut => 1u64, .Action => 2u64, .Description => 3u64, .Placeholder => 4u64, .Url => 5u64 }
         let bits: u64 = (if mark.is_switch { 1u64 } else { 0u64 })
             | (if mark.is_dialog { 2u64 } else { 0u64 })
             | (if mark.multiline_field { 4u64 } else { 0u64 })
@@ -1418,7 +1428,12 @@ fn mark_signature(decl: Decl) -> u64 {
             | (if mark.input_handler { 64u64 } else { 0u64 })
             | (if mark.is_heading { 128u64 } else { 0u64 })
         h = (h ^ mark.node.to_u64()).wrapping_mul(std.hash.FNV_PRIME)
-        h = (h ^ ((mark.flags.to_u64() << 8u64) | bits)).wrapping_mul(std.hash.FNV_PRIME)
+        h = (h ^ ((mark.extra.to_u64() << 16u64) | (mark.flags.to_u64() << 8u64) | bits)).wrapping_mul(std.hash.FNV_PRIME)
+        if mark.extra != 0u8 {
+            h = (h ^ mark.aux0.to_u64()).wrapping_mul(std.hash.FNV_PRIME)
+            h = (h ^ mark.aux1.to_u64()).wrapping_mul(std.hash.FNV_PRIME)
+            h = (h ^ mark.aux2.to_u64()).wrapping_mul(std.hash.FNV_PRIME)
+        }
         if mark.field_label.is_some() || (mark.aria is .Some(spec) && spec.multiline) {
             h = (h ^ mark.selection.anchor).wrapping_mul(std.hash.FNV_PRIME)
             h = (h ^ mark.selection.caret).wrapping_mul(std.hash.FNV_PRIME)

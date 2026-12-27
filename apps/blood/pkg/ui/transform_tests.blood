@@ -245,7 +245,7 @@ test "a pressed control shrinks on Rune's springs, takes a press on its edge, an
     assert width_at(mut w, clicks, 1000) == 100.0
     w.input_with(mut clicks, .Down { x, y }, squeezed, count)
     assert width_at(mut w, clicks, 1000) == 100.0
-    let down = ui.motion.sample(ui.motion.Spring { duration: 0.1, bounce: 0.0 }, 1.0, 0.0, 0.9, 0.05)
+    let down = motion.sample(motion.Spring { duration: 0.1, bounce: 0.0 }, 1.0, 0.0, 0.9, 0.05)
     assert (width_at(mut w, clicks, 1050) - 100.0 * down.x).abs() < 0.01
     assert (width_at(mut w, clicks, 1600) - 90.0).abs() < 0.01
     let button = ui.key("root").child("button")
@@ -254,7 +254,7 @@ test "a pressed control shrinks on Rune's springs, takes a press on its edge, an
     // Off the button it lets go, and back over it, it's held again.
     w.input_with(mut clicks, .Move { x: 150.0, y }, squeezed, count)
     let _ = width_at(mut w, clicks, 1600)
-    let up = ui.motion.sample(ui.motion.Spring { duration: 0.25, bounce: 0.15 }, 0.9, 0.0, 1.0, 0.1)
+    let up = motion.sample(motion.Spring { duration: 0.25, bounce: 0.15 }, 0.9, 0.0, 1.0, 0.1)
     assert (width_at(mut w, clicks, 1700) - 100.0 * up.x).abs() < 0.01
     assert width_at(mut w, clicks, 3000) == 100.0 && !w.wants_frame_now()
     w.input_with(mut clicks, .Move { x, y }, squeezed, count)

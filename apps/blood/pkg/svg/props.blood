@@ -316,8 +316,19 @@ priv fn apply_props(
     if prop_value(data, p, P_PAINT_ORDER) is .Some(v) { st.stroke_first = strokes_first(data, v) }
     if prop_value(data, p, P_VECTOR_EFFECT) is .Some(v) { st.fixed_stroke = is_word(data, v, "non-scaling-stroke") }
     if prop_value(data, p, P_STROKE_WIDTH) is .Some(v) {
-        let w = if is_initial(data, v) { 1.0 } else { parse_length_em(data, v, safe_diag(st.ref_w, st.ref_h), st.font_size, st.stroke_width) }
-        if w >= 0.0 { st.stroke_width = w }
+        if is_initial(data, v) {
+            st.stroke_width = 1.0
+            st.stroke_width_pct = Option.None
+        } else if v.end > v.start && data[v.end - 1] == '%' {
+            let fraction = parse_length_em(data, v, 1.0, st.font_size, std.f64.NAN)
+            if fraction >= 0.0 { st.stroke_width_pct = .Some(fraction) }
+        } else {
+            let width = parse_length_em(data, v, 0.0, st.font_size, std.f64.NAN)
+            if width >= 0.0 {
+                st.stroke_width = width
+                st.stroke_width_pct = Option.None
+            }
+        }
     }
     if prop_value(data, p, P_DASHARRAY) is .Some(v) { st.dashes = if is_initial(data, v) { span_empty() } else { v } }
     if prop_value(data, p, P_DASHOFFSET) is .Some(v) {
