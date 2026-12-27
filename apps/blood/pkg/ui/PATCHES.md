@@ -42,9 +42,8 @@ brought" near the end are the rest of those merges.
 - `linux/wayland_linux.c`, `linux/shell_linux.{c,h}`, `window/core.blood`,
   `step.blood`, `view.blood`: keep the evdev code in `EV_KEY`/`EV_KEY_UP.b`
   or `EV_TEXT.a`. `InputEvent.physical` survives layout translation and repeat.
-- `linux/wayland_linux.c`, `linux/shell_linux.c`, `window/core.blood`,
-  `view.blood`: mouse Back and Forward travel in bits 16..18 of `mods`
-  through the same non-primary pointer route as Middle.
+- `linux/wayland_linux.c`, `ui_host_abi.h`, `window/core.blood`, `view.blood`: mouse Back and
+  Forward travel in bits 16..18 of `mods` through the same non-primary pointer route as Middle.
 - `step.blood`, `view.blood`, `routing/ephemera.blood`: route file hover,
   leave and drop events to `on_input` without a pointer grab. Scripted
   offers pass paths only; Mrow has no file drop action.
@@ -497,17 +496,16 @@ In Blood.
 for a press or release of another button: the host tells its own events apart, and a test had no way to.
 
 
-### Right and middle buttons (`shell_linux.c`, `shell_linux.h`, `wayland_linux.c`, `x11_linux.c`)
+### Mouse Back and Forward (`wayland_linux.c`, `ui_host_abi.h`, `window/core.blood`, `view.blood`)
 
-Both Linux backends delivered only the left button; every other press was dropped before the
-toolkit saw it, so `on_input` never heard `Down { button: .Right }`. Mrow's context menus, and
-middle-click to close a tab, need them.
-
-`push_button` packs a press as the Mac host does: modifiers in bits 0 to 3 of `HostEvent.mods`, the
-button in bits 16 to 18 (`UI_BUTTON_*`: 0 left, 1 right, 2 middle, 4 back, 5 forward). The Blood
-side decodes that (`ui.engine.button_from_mods`). Wayland: `BTN_LEFT`, `BTN_RIGHT`, `BTN_MIDDLE`,
-`BTN_SIDE`/`BTN_BACK` and `BTN_EXTRA`/`BTN_FORWARD`; X11: buttons 1, 3 and 2. Wayland keeps the set
-of held buttons (`ptr_buttons`) as upstream 0.0.25 does, including the side buttons.
+Upstream 0.0.25 carries right and middle button identity on Linux (`HostEvent.mods` bits 16..18,
+decoded by `ui.engine.button_from_mods`). Local adds the mouse's Back and Forward buttons:
+Wayland's `BTN_SIDE`/`BTN_BACK` and `BTN_EXTRA`/`BTN_FORWARD` map to `UI_BUTTON_BACK` (4) and
+`UI_BUTTON_FORWARD` (5), `UI_BUTTON_MASK` widens to three bits (`0x00070000`), and `ui.Button`
+gains `Back` and `Forward`. Both Linux backends pack presses with upstream's `push_point` as the
+Mac host does: modifiers in bits 0..3 of `HostEvent.mods`, the button shifted by `UI_BUTTON_SHIFT`.
+Wayland keeps the set of held buttons (`ptr_buttons`) as upstream 0.0.25 does, including the side
+buttons.
 
 ### The horizontal wheel
 
@@ -1010,15 +1008,6 @@ questions were a hundred walks over nearly the whole window, three times a frame
 ids asked in the order declared cost the way between them. Any order gives the same answers.
 `find_from_tests.blood`. In Blood.
 
-## A colour's sRGB byte is found before it is worked out (`linear_to_srgb_u8`; `gpu/abi.blood`)
-
-A colour is kept linear and turned to sRGB bytes wherever text and icons are encoded, a power
-for each channel. Nearly every colour drawn is one of the 256 values `color.from_srgb_u8` gives,
-and the curve takes each of those back to its own byte, so `ui.linear_to_srgb_u8` first looks the
-value up in its table (eight steps) and only one from between its entries goes through the curve
-(`linear_to_srgb_u8_worked`, now `color.to_srgb_u8(clamp01(v))`). `srgb_table_tests.blood` checks
-all 256 and a sweep of others against the curve. In Blood.
-
 ## A node whose handlers pass a pointer going over (`View.passes_hover`; `view.blood`, `step.blood`)
 
 A node with `on_input` is offered every `Move` over it and the `Leave` after, and the only way
@@ -1081,7 +1070,8 @@ nothing left out; a probe that was never drawn because its node passes is not be
   is vendored for `gpu.ResourceId` / `gpu.Fence`; `color` comes through the lockfile. The removed
   `pkg/ui/motion/{motion,spring,tokens}.blood` and `ui.motion.*` references were migrated to
   `motion.*`; `ui.render_plan.Texture`/`Fence` to `gpu.*`; `ui.srgb_u8_to_linear` to
-  `color.from_srgb_u8`. The local `linear_to_srgb_u8` table optimization stays.
+  `color.from_srgb_u8`. `ui.linear_to_srgb_u8` is upstream's `color.to_srgb_u8(clamp01(v))` (the
+  local table duplicate was dropped).
 - **Accessibility.** Upstream's `MARK_*` mark kinds and `View.describe_{radio,image,live_polite,
   click_label,range,traversal,pane_title,locale}` / `View.request_a11y_focus` are taken, beside
   the local extended `Role` enum and `View.role`/`View.name`/`View.position` patches. Upstream's
@@ -1117,6 +1107,11 @@ nothing left out; a probe that was never drawn because its node passes is not be
   `pkg/webgpu/device.blood` gains the `wgpuInstanceEnumerateAdapters` export the Linux renderer now
   calls. New vendored tests `pkg/ui/scale_xy_tests.blood` and `pkg/ui/tokens/{kitty,pt64}_tests.blood`
   are included; `pkg/motion` and `pkg/gpu` tests are 37 and 32.
+- **Patch audit.** Local patches that recent upstream releases already cover were dropped in favor
+  of upstream: `ui.linear_to_srgb_u8` now uses `color.to_srgb_u8` (0.0.24's `pkg/color` LUT),
+  `field_single_line` takes upstream's CR/LF/tab-to-space behavior (the local line-break stripping
+  is gone), and Linux pointer presses use upstream's `push_point` (0.0.25's right/middle button
+  identity) with the local Back/Forward bits only.
 
 ## What 0.0.23 brought
 
@@ -1322,7 +1317,7 @@ width while scaling, and `emit_tri_at` guards `decl.clips_children` by style len
 empty `decl.id`.
 
 `tools/test.sh pkg/ui` runs the vendored suite (plain `blood test` can't link or load it here; the
-script says why). It passes on Linux: 1,636 of 1,636 (letter spacing, the finer advances and small text
+script says why). It passes on Linux: 1,634 of 1,634 (letter spacing, the finer advances and small text
 are checked from `kit`, against Rune's own numbers), nine of them the planner's own (`text_plan_tests.blood`),
 one the blend mode's (`blend_srgb_tests.blood`), five the pointer's shape and the copy
 (`style_cursor_tests.blood`), two the measure cache's room (`measure_room_tests.blood`) and three
@@ -1331,10 +1326,11 @@ a control's role (`role_tests.blood`). The 0.0.23 suite adds `overscroll_tests.b
 `host_text_tests.blood`, `metrics_tests.blood` and `ui_tests.blood`. The 0.0.24/25 suite is vendored
 and adapted where local patches differ: the rewritten `probe_prune_tests.blood` keeps the local
 `asked_alone()` calls and marks its two stale cases `stale: true`; `linux_shell_tests.blood`'s
-pointer-button test expects the local back/forward `UI_BUTTON_*` bits and `push_button`, its
-clipboard test compiles the local async sender outside the extracted slice, and `field_offsets_tests`
-expects the local Linux `ui_text_stops` path; `text_field_tests` expects the local line-break
-stripping in `field_single_line`; the three shell tests expect `UI_BUTTON_MASK == 0x00070000u`;
+pointer-button test expects the local back/forward `UI_BUTTON_*` bits and upstream-style
+`push_point` with `which << UI_BUTTON_SHIFT`, its clipboard test compiles the local async sender
+outside the extracted slice, and `field_offsets_tests` expects the local Linux `ui_text_stops` path;
+`text_field_tests` keeps the local word-forward step off macOS; the three shell tests expect
+`UI_BUTTON_MASK == 0x00070000u`;
 `role_tests.blood`/`ui_host_abi.h` keep the local role numbering and `win/uia_win.c` uses
 `UI_A11Y_ROLE_RADIO`; `smoke_mac.m` keeps the local colour-glyph path (no colour-atlas failure
 case). `pkg/svg` passes 121 of 121, `pkg/tree_sitter` 67 of 67, `pkg/ui/tokens` 70 of 70, `pkg/abi`
