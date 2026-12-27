@@ -957,7 +957,7 @@ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t, 
         uint8_t bit = (uint8_t)(1u << which);
         if (pressed) s->ptr_buttons |= bit; else s->ptr_buttons &= (uint8_t)~bit;
         if (button == 0x110u) s->left_press_serial = pressed ? ser : 0;
-        push_button(s, pressed ? EV_DOWN : EV_UP, s->ptr_x, s->ptr_y, which, xkb_mods(s->xkb_st));
+        push_point(s, pressed ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st) | (which << UI_BUTTON_SHIFT), s->ptr_x, s->ptr_y);
     }
 }
 // A turn is said in pieces and ends at the frame; a seat too old for frames says each on its own.

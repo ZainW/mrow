@@ -169,8 +169,8 @@ test "the title menu edits the selected words and pastes one line" {
                 let .Some(target) = std.mem.replace(mut d.app.spelling.paste, .None) else { assert false; return }
                 mrow.spelling.paste(mut d.app, target, "hello\nworld")
                 d.settle()
-                // As Rune's one-line field takes it: the line break goes.
-                assert d.app.request_edit is .Some(e) && e.title == "helloworld"
+                // As Blood's one-line field takes it: the line break becomes a space.
+                assert d.app.request_edit is .Some(e) && e.title == "hello world"
             }
         }
     }

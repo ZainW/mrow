@@ -94,17 +94,19 @@ fn FieldStack.take(mut stack: FieldStack) -> Option<FieldUndo> {
     .Some(move item)
 }
 
-/// Line breaks go, and a tab becomes a space. Keep meaningful runs
+/// Newlines and tabs become spaces. CRLF is one break. Keep meaningful runs
 /// of spaces and Unicode format characters (notably ZWJ and variation selectors).
 pub fn field_single_line(text: str) -> str {
     let out: str = ""
     std.text.reserve(mut out, text.len)
     let at: u64 = 0
+    let cr = false
     while at < text.len {
         let c = std.text.decode_char(text, at)
         at += c.len
-        if c.c == 0x2028 || c.c == 0x2029 { continue }
-        if c.c == '\t' {
+        if c.c == '\n' && cr { cr = false; continue }
+        cr = c.c == '\r'
+        if cr || c.c == '\n' || c.c == '\t' || c.c == 0x2028 || c.c == 0x2029 || c.c == 0x85 {
             out.push(" ")
         } else if c.c >= 32 && (c.c < 127 || c.c >= 160) {
             out.push_char(c.c)

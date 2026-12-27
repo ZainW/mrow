@@ -8775,12 +8775,12 @@ test "Linux pointer button codes map Wayland/X11 buttons onto UI_BUTTON_* bits a
         ] { assert c.contains(row) }
         for row in [
             "static inline bool wayland_button_code(uint32_t button, uint32_t *out)",
-            "push_button(s, pressed ? EV_DOWN : EV_UP, s->ptr_x, s->ptr_y, which, xkb_mods(s->xkb_st));",
+            "push_point(s, pressed ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st) | (which << UI_BUTTON_SHIFT), s->ptr_x, s->ptr_y);",
         ] { assert wl.contains(row) }
         for row in [
             "static inline bool x11_button_code(uint8_t detail, uint32_t *out)",
             "x11_button_code(bp->detail, &which)",
-            "push_button(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, bp->event_x / effective_scale(s), bp->event_y / effective_scale(s), which, mods);",
+            "push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, mods | (which << UI_BUTTON_SHIFT),",
             "type == XCB_BUTTON_PRESS && (bp->detail == 4 || bp->detail == 5)",
         ] { assert x11.contains(row) }
 

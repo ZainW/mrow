@@ -399,14 +399,6 @@ UI_LINUX_INTERNAL void push_point(LinuxShell *s, uint32_t kind, uint32_t mods, d
     push(s, (HostEvent){ .kind = kind, .mods = mods, .a = clamp_fp16(x_pt), .b = clamp_fp16(y_pt), .t_ns = mono_ns() });
 }
 
-// Modifiers in bits 0..3, the button in bits 16..18.
-UI_LINUX_INTERNAL void push_button(LinuxShell *s, uint32_t kind, double x_pt, double y_pt, uint32_t button, uint32_t mods) {
-    push(s, (HostEvent){
-        .kind = kind, .mods = (mods & 0xFu) | ((button & 7u) << 16),
-        .a = clamp_fp16(x_pt), .b = clamp_fp16(y_pt), .t_ns = mono_ns(),
-    });
-}
-
 UI_LINUX_INTERNAL float ui_scale_of(const LinuxShell *s) {
     return (s && s->ui_scale > 0.0f) ? s->ui_scale : 1.0f;
 }
