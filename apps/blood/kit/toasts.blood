@@ -195,7 +195,7 @@ fn message<Msg>(mut v: ui.View<Msg>, p: kit.Pal, t: kit.Toasts, it: kit.Toast, n
     let h = l.height() + 10.0
     let around = v.style(ui.Style {
         radius: TOAST_RADIUS, shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: if p.dark { 0.40 } else { 0.10 }
-        enter_dy: 8.0, animate: true, transition: .Curve(ui.motion.Spring { duration: 0.22, bounce: 0.0 })
+        enter_dy: 8.0, animate: true, transition: .Curve(motion.Spring { duration: 0.22, bounce: 0.0 })
     })
     v.stack_ix(it.id, ui.Box { w: .Fixed(w), h: .Fixed(h), style: around }) { mut v =>
         v.presence(ui.Presence { from: ui.Transform { opacity: 0.0 }, enter: .Spring(0.22), exit: .Spring(0.15), stays: true })

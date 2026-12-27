@@ -1,7 +1,7 @@
 /// Regression tests for `userSpaceOnUse` default `x2` and percentage resolution in viewports.
 namespace svg
 
-priv fn gu_nested_doc(x2_attr: str) -> std.bytes.Bytes {
+priv fn nested_gradient_doc(x2_attr: str) -> std.bytes.Bytes {
     let doc = std.bytes.Bytes.with_capacity(320)
     doc.push_str("<svg width='100' height='100'><defs>")
     doc.push_str("<linearGradient id='g' gradientUnits='userSpaceOnUse'")
@@ -13,7 +13,7 @@ priv fn gu_nested_doc(x2_attr: str) -> std.bytes.Bytes {
     doc
 }
 
-priv fn gu_red(data: [u8], x: u64, y: u64) -> u8 fails { Error } {
+priv fn render_red_channel(data: [u8], x: u64, y: u64) -> u8 fails { Error } {
     let s = render(data, 0, 0)?
     s.pixels[(y * s.width + x) * 4]
 }
@@ -39,18 +39,18 @@ test "svg gradient: userSpaceOnUse defaults omitted x2 to 100 percent of viewpor
     href_doc.push_str("</linearGradient>")
     href_doc.push_str("<linearGradient id='c' href='#p' gradientUnits='userSpaceOnUse'/>")
     href_doc.push_str("</defs><rect width='100' height='10' fill='url(#c)'/></svg>")
-    let hr = gu_red(href_doc.view_of(), 50, 5)?
+    let hr = render_red_channel(href_doc.view_of(), 50, 5)?
     assert hr >= 122
     assert hr <= 130
 }
 
 test "svg gradient: userSpaceOnUse percentages resolve against painted nested viewport" {
-    let d_omit = gu_nested_doc("")
-    let d_pct = gu_nested_doc(" x2='100%'")
-    let d_num = gu_nested_doc(" x2='10'")
-    let r_omit = gu_red(d_omit.view_of(), 40, 40)?
-    let r_pct = gu_red(d_pct.view_of(), 40, 40)?
-    let r_num = gu_red(d_num.view_of(), 40, 40)?
+    let d_omit = nested_gradient_doc("")
+    let d_pct = nested_gradient_doc(" x2='100%'")
+    let d_num = nested_gradient_doc(" x2='10'")
+    let r_omit = render_red_channel(d_omit.view_of(), 40, 40)?
+    let r_pct = render_red_channel(d_pct.view_of(), 40, 40)?
+    let r_num = render_red_channel(d_num.view_of(), 40, 40)?
     assert r_omit >= 127
     assert r_omit <= 135
     assert r_pct >= 127

@@ -11,6 +11,7 @@ Workspace {
         "pkg/bgpu/bnaga",
         "pkg/dbus",
         "pkg/desktop",
+        "pkg/gpu",
         "pkg/grammars",
         "pkg/ui",
         "pkg/ui/app",
@@ -27,11 +28,12 @@ Workspace {
         "pkg/spell",
         "pkg/diagrams",
         "pkg/highlights",
+        "pkg/motion",
         "pkg/svg",
         "pkg/tree_sitter",
         "pkg/webgpu",
         "tools/tables",
     ]
     default: ["app"]
-    toolchain: "0.0.23"
+    toolchain: "0.0.25"
 }

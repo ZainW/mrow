@@ -24,7 +24,7 @@ priv fn moves(s: mrow.App) -> bool { s.now < s.chat_view.moves_until }
 
 /// Node `at`, the group that's open, takes `height` points and closes up when that changes.
 priv fn room(s: mrow.App, at: u64, height: f32, mut v: ui.View<mrow.Msg>) {
-    v.decl.h[at] = .Fixed(v.slot_height("room", height, ui.motion.Spring { duration: 0.30, bounce: 0.0 }, !moves(s)))
+    v.decl.h[at] = .Fixed(v.slot_height("room", height, motion.Spring { duration: 0.30, bounce: 0.0 }, !moves(s)))
 }
 
 pub enum Msg {

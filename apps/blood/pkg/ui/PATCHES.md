@@ -10,16 +10,17 @@ struct or the 59 host calls, and the Windows host is as vendored. The Mac's has 
 Mac's host", and sections written before it that say the Mac's is untouched mean by that patch.
 "The tests", at the end, says what the suite's verdict is.
 
-The base is Blood v0.0.23. The copy was taken at `987f515b`, five commits after v0.0.19, and
-brought to v0.0.21, v0.0.22 and v0.0.23 by a three-way merge of each file. What was never vendored
-stays out (Android, the web, the terminal, the examples, `desktop`, and 0.0.21's
-`linux/a11y_linux.c`). A patch that 0.0.21, 0.0.22 or 0.0.23 does for itself is gone from here and
-from this file: the pointer leaving a window, modifiers on presses and the wheel, cursor shapes,
-Compose and dead keys, a hidden Wayland window's swapchain, the frame's ceiling on triangles and
-strokes, the Linux glyph shape cache and scratch growth, single-bin glyphs above 128 px, rotated
-Wayland displays and X11 cursor shapes, clipboard read decoupling and deferred clipboard reads, and
-scaled text runs. "What 0.0.23 brought", "What 0.0.21 brought that was changed or left out" and
-"What 0.0.22 brought" near the end are the rest of those merges.
+The base is Blood v0.0.25. The copy was taken at `987f515b`, five commits after v0.0.19, and
+brought to v0.0.21, v0.0.22, v0.0.23, v0.0.24 and v0.0.25 by a three-way merge of each file. What
+was never vendored stays out (Android, the web, the terminal, the examples, `desktop`, and
+0.0.21's `linux/a11y_linux.c`). A patch that 0.0.21, 0.0.22, 0.0.23, 0.0.24 or 0.0.25 does for
+itself is gone from here and from this file: the pointer leaving a window, modifiers on presses
+and the wheel, cursor shapes, Compose and dead keys, a hidden Wayland window's swapchain, the
+frame's ceiling on triangles and strokes, the Linux glyph shape cache and scratch growth,
+single-bin glyphs above 128 px, rotated Wayland displays and X11 cursor shapes, clipboard read
+decoupling and deferred clipboard reads, and scaled text runs. "What 0.0.24 and 0.0.25 brought",
+"What 0.0.23 brought", "What 0.0.21 brought that was changed or left out" and "What 0.0.22
+brought" near the end are the rest of those merges.
 
 - `view.blood`: `on_input` passes an event down the handlers of the same node in
   declaration order. A menu opener can pass pointer motion to a tip. The first
@@ -503,9 +504,10 @@ toolkit saw it, so `on_input` never heard `Down { button: .Right }`. Mrow's cont
 middle-click to close a tab, need them.
 
 `push_button` packs a press as the Mac host does: modifiers in bits 0 to 3 of `HostEvent.mods`, the
-button in bits 16 and 17 (0 left, 1 right, 2 middle). The Blood side already decoded exactly that
-(`ui.engine.button_from_mods`). Wayland: `BTN_LEFT`, `BTN_RIGHT`, `BTN_MIDDLE`. X11: buttons 1, 3
-and 2. Side buttons are still ignored.
+button in bits 16 to 18 (`UI_BUTTON_*`: 0 left, 1 right, 2 middle, 4 back, 5 forward). The Blood
+side decodes that (`ui.engine.button_from_mods`). Wayland: `BTN_LEFT`, `BTN_RIGHT`, `BTN_MIDDLE`,
+`BTN_SIDE`/`BTN_BACK` and `BTN_EXTRA`/`BTN_FORWARD`; X11: buttons 1, 3 and 2. Wayland keeps the set
+of held buttons (`ptr_buttons`) as upstream 0.0.25 does, including the side buttons.
 
 ### The horizontal wheel
 
@@ -1011,11 +1013,11 @@ ids asked in the order declared cost the way between them. Any order gives the s
 ## A colour's sRGB byte is found before it is worked out (`linear_to_srgb_u8`; `gpu/abi.blood`)
 
 A colour is kept linear and turned to sRGB bytes wherever text and icons are encoded, a power
-for each channel. Nearly every colour drawn is one of the 256 values `SRGB_U8_TO_LINEAR` gives,
-and the curve takes each of those back to its own byte, so the value is first looked for in the
-table (eight steps) and only one from between its entries goes through the curve
-(`linear_to_srgb_u8_worked`). `srgb_table_tests.blood` checks all 256 and a sweep of others
-against the curve. In Blood.
+for each channel. Nearly every colour drawn is one of the 256 values `color.from_srgb_u8` gives,
+and the curve takes each of those back to its own byte, so `ui.linear_to_srgb_u8` first looks the
+value up in its table (eight steps) and only one from between its entries goes through the curve
+(`linear_to_srgb_u8_worked`, now `color.to_srgb_u8(clamp01(v))`). `srgb_table_tests.blood` checks
+all 256 and a sweep of others against the curve. In Blood.
 
 ## A node whose handlers pass a pointer going over (`View.passes_hover`; `view.blood`, `step.blood`)
 
@@ -1072,6 +1074,49 @@ back (`Mark.passes`, with the others). 0.0.21 begins an unanswered pruned probe 
 nothing left out; a probe that was never drawn because its node passes is not begun again
 (`step.blood`, `.AfterInputProbe`), which was one more draw for every turn of the wheel.
 `passes_wheel_tests.blood`. In Blood.
+
+## What 0.0.24 and 0.0.25 brought
+
+- **Packages.** `pkg/ui`'s `ui.motion` types now come from the new vendored `pkg/motion`; `pkg/gpu`
+  is vendored for `gpu.ResourceId` / `gpu.Fence`; `color` comes through the lockfile. The removed
+  `pkg/ui/motion/{motion,spring,tokens}.blood` and `ui.motion.*` references were migrated to
+  `motion.*`; `ui.render_plan.Texture`/`Fence` to `gpu.*`; `ui.srgb_u8_to_linear` to
+  `color.from_srgb_u8`. The local `linear_to_srgb_u8` table optimization stays.
+- **Accessibility.** Upstream's `MARK_*` mark kinds and `View.describe_{radio,image,live_polite,
+  click_label,range,traversal,pane_title,locale}` / `View.request_a11y_focus` are taken, beside
+  the local extended `Role` enum and `View.role`/`View.name`/`View.position` patches. Upstream's
+  `Role.RadioButton` is mapped to the local `Role.Radio` (wire role 21); the local role numbering
+  and `ui_host_abi.h` stay as they were, and Windows' UIA role table uses `UI_A11Y_ROLE_RADIO`.
+- **GPU encode.** Upstream's `MARK_LOCALE` runs, band trace hooks, stretch clip reservation and
+  `field_run_clip` are merged with the local leaving-layer paints/text/images, focus ring, zoom and
+  `place_run` transform paths. `ClipIndex.ensure` keeps the local sized capacity.
+- **Linux hosts.** `linux/wgpu_linux.c` keeps the local dynamic buffers/quick start and adopts
+  upstream's adapter check and image-instance growth past 1,024 (the duplicate 1,024 cap is gone).
+  `linux/wayland_linux.c` adopts upstream's clipboard read (`wl_clip_read_fd`,
+  `wl_clip_flush_receive`, keeping the read alive past 50 ms slices) for the clipboard and primary
+  selection; the local async writer, primary-selection protocol, fractional scale, gestures, IME
+  and sleep hooks stay. `linux/shell_linux.c` keeps the local CJK word probe and adds upstream's
+  `UI_FACE_WORDS` guard/`measure_key` masking. `linux/ui_linux.h` uses upstream's asm-free
+  `.blood.deplibs`.
+- **Mac host.** `mac/metal_mac.m` keeps the local colour-glyph path and takes upstream's glyph
+  robustness fixes and test hooks (no colour-atlas path is vendored). `mac/shell_mac.m` takes
+  upstream's left/right/middle button identity and quit Apple-event handler beside the local
+  Native/pinch/back-forward/place/stands hooks. `mac/shaders.metal.inc` takes upstream's capped
+  glass wash and frost-light removal; the local `shaders.metallib` binary and header are kept
+  (rebuild on macOS after shader edits).
+- **`pkg/svg`.** Upstream's deferred percentage `stroke-width` resolution at the stroke viewport
+  and the tighter definition indexing (`DefIndexMode`, skipping self-closed non-stop elements) are
+  ported into the local `svg.blood`; the local `props.blood` stores the percentage fraction in
+  `RenderState` and resolves it with the shape's viewport. `pkg/tree_sitter` had only a manifest
+  cleanup upstream; the local manifest stays.
+- **Checks and tests.** The 0.0.24/25 migration was applied (`blood rewrite --to 0.0.24 --from
+  0.0.23` reports no remaining changes), the workspace pins `0.0.25`, and the local `View.asked_alone`
+  patch was added to the rewritten probe tests. Where 0.0.24's ownership rules reject a closure
+  parameter passed beside a mutable view (`kit/fields.blood`, `kit/lists.blood`), the probe body
+  was written with `open_row`/`open_list` and the list's wrapped message computed before `tell`.
+  `pkg/webgpu/device.blood` gains the `wgpuInstanceEnumerateAdapters` export the Linux renderer now
+  calls. New vendored tests `pkg/ui/scale_xy_tests.blood` and `pkg/ui/tokens/{kitty,pt64}_tests.blood`
+  are included; `pkg/motion` and `pkg/gpu` tests are 37 and 32.
 
 ## What 0.0.23 brought
 
@@ -1215,13 +1260,19 @@ tried on a Mac.
 - `shell_mac.m`: the calls the app names in its own services (`Native`, `app/platform.blood`), which
   only Linux had; three ways to open a window; pinches and a mouse's back and forward buttons; the
   traffic lights where the Rust app puts them; a wait that any thread can end (`ui_shell_wake`); and
-  the hardware key code on typed text as on keys. The screen's measures are kept for a second: every
-  picture asks, and AppKit works them out each time. The first picture goes to the window server in
-  the transaction that shows the window, where it had one of its own, 15 ms.
+  the hardware key code on typed text as on keys. Upstream 0.0.25's button identity and drag-owner
+  tracking for left, right and middle presses and its Apple-event quit handler are taken, beside
+  the local back/forward, pinch and `left_press` window-move hooks. The screen's measures are kept
+  for a second: every picture asks, and AppKit works them out each time. The first picture goes to
+  the window server in the transaction that shows the window, where it had one of its own, 15 ms.
 - `metal_mac.m`: a body face the app brings (slot 0), a file's weights and optical size, `#oblique`,
   `track=`, text under 6 points, caret and word probes, and one read of a file many slots share.
   Glyphs sit on Rune's subpixel steps and carry CoreGraphics' own smoothing for how light the ink is.
-  A colour glyph has a texture of its own. `blend: srgb` draws to `BGRA8Unorm` and dithers.
+  A colour glyph has a texture of its own (upstream 0.0.25's colour atlas is left out, as before).
+  0.0.25's robustness fixes are in: `measure_key_face` masks the feature bits, a failed glyph is
+  not cached as `GLYPH_FALLBACK`, dedicated large-glyph slots are reclaimed only when stale, and
+  allocation/scratch failures retry once per frame. `blend: srgb` draws to `BGRA8Unorm` and
+  dithers.
   A line drawn again at the same x and lightness has its glyphs copied and moved down the page
   (`SetLine`), and a font's measures are read once. The CPU writes letters and pictures into the
   atlases: a frame with a blit encoder in it has Metal's driver set 40 MB aside, for a second and more
@@ -1271,13 +1322,23 @@ width while scaling, and `emit_tri_at` guards `decl.clips_children` by style len
 empty `decl.id`.
 
 `tools/test.sh pkg/ui` runs the vendored suite (plain `blood test` can't link or load it here; the
-script says why). It passes on Linux: 1,663 of 1,663 (letter spacing, the finer advances and small text
+script says why). It passes on Linux: 1,636 of 1,636 (letter spacing, the finer advances and small text
 are checked from `kit`, against Rune's own numbers), nine of them the planner's own (`text_plan_tests.blood`),
 one the blend mode's (`blend_srgb_tests.blood`), five the pointer's shape and the copy
 (`style_cursor_tests.blood`), two the measure cache's room (`measure_room_tests.blood`) and three
 a control's role (`role_tests.blood`). The 0.0.23 suite adds `overscroll_tests.blood`,
 `overscroll_budget_tests.blood`, `clipboard_read_tests.blood`, `field_key_tests.blood`,
-`host_text_tests.blood`, `metrics_tests.blood` and `ui_tests.blood`. One in `linux_shell_tests.blood` is the picture on the
+`host_text_tests.blood`, `metrics_tests.blood` and `ui_tests.blood`. The 0.0.24/25 suite is vendored
+and adapted where local patches differ: the rewritten `probe_prune_tests.blood` keeps the local
+`asked_alone()` calls and marks its two stale cases `stale: true`; `linux_shell_tests.blood`'s
+pointer-button test expects the local back/forward `UI_BUTTON_*` bits and `push_button`, its
+clipboard test compiles the local async sender outside the extracted slice, and `field_offsets_tests`
+expects the local Linux `ui_text_stops` path; `text_field_tests` expects the local line-break
+stripping in `field_single_line`; the three shell tests expect `UI_BUTTON_MASK == 0x00070000u`;
+`role_tests.blood`/`ui_host_abi.h` keep the local role numbering and `win/uia_win.c` uses
+`UI_A11Y_ROLE_RADIO`; `smoke_mac.m` keeps the local colour-glyph path (no colour-atlas failure
+case). `pkg/svg` passes 121 of 121, `pkg/tree_sitter` 67 of 67, `pkg/ui/tokens` 70 of 70, `pkg/abi`
+110 of 110 and the app 1,876 of 1,876. One in `linux_shell_tests.blood` is the picture on the
 clipboard: a socket pair for the compositor and pipes for the readers, against the host's own C.
 Another is the primary selection, the same way: what is claimed and refused, another program's
 selection written to the socket as the wire has it and read from a thread that plays its owner, an

@@ -2,7 +2,7 @@ namespace ui.srgb_table_tests
 
 test "a colour found in the table comes back as the byte the curve gives" {
     for b in 0u64..256 {
-        let v = ui.srgb_u8_to_linear(b.to_u8())
+        let v = color.from_srgb_u8(b.to_u8())
         assert ui.linear_to_srgb_u8_worked(v) == b.to_u8()
         assert ui.linear_to_srgb_u8(v) == b.to_u8()
     }

@@ -14,6 +14,7 @@ namespace webgpu
 /// Only the start of it: the rest is for other systems.
 @repr(C) @derive(Copy) struct InstanceExtras { chain: Chained, backends: u64, flags: u64 }
 @repr(C) @derive(Copy) struct AdapterOptions { next: u64, level: u32, power: u32, fallback: u32, backend: u32, surface: u64 }
+@repr(C) @derive(Copy) struct EnumerateAdapterOptions { next: u64, backends: u32 }
 @repr(C) @derive(Copy) struct AdapterFacts {
     next: u64, vendor: StringView, architecture: StringView, device: StringView, description: StringView,
     backend: u32, kind: u32, vendor_id: u32, device_id: u32, subgroup_min: u32, subgroup_max: u32,

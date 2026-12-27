@@ -113,7 +113,7 @@ priv fn viewed(mut v: ui.View<mrow.Msg>, p: kit.Pal, read: bool) {
 
 priv const ROWS: ui.Presence = ui.Presence { from: ui.Transform { opacity: 0.0 }, enter: .Spring(0.30), exit: .Spring(0.20) }
 priv const SWAP: ui.Presence = ui.Presence { from: ui.Transform { opacity: 0.0 }, enter: .Spring(0.25), exit: .Spring(0.10) }
-priv const REFLOW: ui.motion.Spring = ui.motion.Spring { duration: 0.25, bounce: 0.0 }
+priv const REFLOW: motion.Spring = motion.Spring { duration: 0.25, bounce: 0.0 }
 
 @derive(Copy)
 struct Motion { group: ui.Id, instant: bool }

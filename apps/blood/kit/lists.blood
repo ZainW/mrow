@@ -201,7 +201,10 @@ pub fn rows_input<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, r: kit.Rows, l
                     v.col_ix(st.row, ui.Box { w: .Fill, h: .Fixed(r.height(st.row)) }) { mut v => row(mut v, st.row, true) }
                 }
             }
-            v.list("rows", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
+            let rows_style = v.style(ui.Style { clip_children: true })
+            let rows_g = v.open_list("rows", ui.Box { w: .Fill, h: .Fill, style: rows_style }, at)
+            defer v.end(move rows_g)
+            if !v.is_probe || ui.engine.probe_enter(v) {
                 if !look.label.is_empty() { v.name(look.label) }
                 let list = v.scope_id()
                 let heights: Vec<f32> = []
@@ -211,7 +214,10 @@ pub fn rows_input<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, r: kit.Rows, l
                     if h >= 0.0 && ui.engine.height_units(h) != r.index.rows.height(i) { off = true }
                     heights.push(h)
                 }
-                if off { v.tell(wrap(kit.RowsAct.Laid { view, first, heights: move heights })) }
+                if off {
+                    let told = wrap(kit.RowsAct.Laid { view, first, heights: move heights })
+                    v.tell(move told)
+                }
                 for i in first..end {
                     v.col_ix(i, ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v => row(mut v, i, false) }
                 }

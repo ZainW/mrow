@@ -52,7 +52,7 @@ struct Cut { id: ui.Id, leaving: bool }
 struct Flight {
     start: u64
     end: u64
-    seed: ui.motion.Pose
+    seed: motion.Pose
     target: f32
     timing: ui.Timing
     /// How much of the layer's fade showed at `seed`.
@@ -72,22 +72,22 @@ priv fn ease(x: f32, a: f32, b: f32) -> f32 {
 }
 
 @budget(max_heap_allocs: 0)
-fn Flight.at(f: Flight, now: u64) -> ui.motion.Pose {
-    if now >= f.end { return ui.motion.Pose { x: f.target, v: 0.0 } }
+fn Flight.at(f: Flight, now: u64) -> motion.Pose {
+    if now >= f.end { return motion.Pose { x: f.target, v: 0.0 } }
     if now <= f.start { return f.seed }
     let dt = (now - f.start).to_f32() / 1.0e9
     let x = match f.timing {
-        .Spring(d) => return ui.motion.sample(ui.motion.Spring { duration: d, bounce: 0.0 }, f.seed.x, f.seed.v, f.target, dt)
+        .Spring(d) => return motion.sample(motion.Spring { duration: d, bounce: 0.0 }, f.seed.x, f.seed.v, f.target, dt)
         .EaseIn(d) => ease(dt/d, 0.42, 1.0)
         .EaseOut(d) => ease(dt/d, 0.0, 0.58)
         .EaseInOut(d) => ease(dt/d, 0.42, 0.58)
         .Instant => 1.0
     }
-    ui.motion.Pose { x: f.seed.x + (f.target - f.seed.x)*x, v: 0.0 }
+    motion.Pose { x: f.seed.x + (f.target - f.seed.x)*x, v: 0.0 }
 }
 
 @budget(max_heap_allocs: 0)
-fn fly(spec: ui.Presence, seed: ui.motion.Pose, shown: f32, entering: bool, start: u64, pref: ui.MotionPref) -> Flight {
+fn fly(spec: ui.Presence, seed: motion.Pose, shown: f32, entering: bool, start: u64, pref: ui.MotionPref) -> Flight {
     let timing = if entering { spec.enter } else { spec.exit }
     if pref is .Instant || (pref is .Reduced && !spec.fade_when_reduced) { timing = .Instant }
     else if pref is .Reduced && !(timing is .Instant) { timing = .EaseInOut(0.18) }
@@ -95,7 +95,7 @@ fn fly(spec: ui.Presence, seed: ui.motion.Pose, shown: f32, entering: bool, star
     let span = match timing {
         .Instant => 0.0
         .Spring(d) => {
-            let (_, settle) = ui.motion.bounded_spring(ui.motion.Spring { duration: d, bounce: 0.0 }, seed.x, seed.v, target, 0.0001)
+            let (_, settle) = ui.motion.bounded_spring(motion.Spring { duration: d, bounce: 0.0 }, seed.x, seed.v, target, 0.0001)
             settle
         }
         .EaseIn(d) | .EaseOut(d) | .EaseInOut(d) => d
@@ -196,40 +196,40 @@ priv fn remember(d: Decl, layer: Layer, now: u64, mut s: Shown) {
 @derive(Copy)
 struct Squeeze {
     id: ui.Id
-    spring: ui.motion.Spring
-    from: ui.motion.Pose
+    spring: motion.Spring
+    from: motion.Pose
     to: f32
     start: u64
     end: u64
 }
 
 @budget(max_heap_allocs: 0)
-fn Squeeze.at(q: Squeeze, now: u64) -> ui.motion.Pose {
-    if now >= q.end { return ui.motion.Pose { x: q.to, v: 0.0 } }
+fn Squeeze.at(q: Squeeze, now: u64) -> motion.Pose {
+    if now >= q.end { return motion.Pose { x: q.to, v: 0.0 } }
     if now <= q.start { return q.from }
-    ui.motion.sample(q.spring, q.from.x, q.from.v, q.to, (now - q.start).to_f32() / 1.0e9)
+    motion.sample(q.spring, q.from.x, q.from.v, q.to, (now - q.start).to_f32() / 1.0e9)
 }
 
 /// `View.press_scale`: down on Rune's `INSTANT` spring and back on its `POP`
 /// (rune-runtime's `apply_node_press_tracks`). Off the control, a held press lets it go.
 @budget(max_heap_allocs: 0)
-priv fn squeeze(d: Decl, item: TransformAt, to: f32, prev: Shown, mut motion: Tracks, now: u64, mut s: Shown) {
-    if !(motion.pref is .Full) { return }
+priv fn squeeze(d: Decl, item: TransformAt, to: f32, prev: Shown, mut tracks: Tracks, now: u64, mut s: Shown) {
+    if !(tracks.pref is .Full) { return }
     let id = d.id[item.node]
     let held = ui.engine.PRESS | ui.engine.HOVER
     let want = if (s.state[item.node] & held) == held { to } else { 1.0 }
-    let q = Squeeze { id, spring: ui.motion.POP.enter, from: ui.motion.Pose { x: 1.0, v: 0.0 }, to: 1.0, start: now, end: now }
+    let q = Squeeze { id, spring: motion.POP.enter, from: motion.Pose { x: 1.0, v: 0.0 }, to: 1.0, start: now, end: now }
     for old in prev.squeezes { if old.id == id { q = old; break } }
     if q.to != want {
-        let spring = if want == 1.0 { ui.motion.POP.enter } else { ui.motion.INSTANT.enter }
+        let spring = if want == 1.0 { motion.POP.enter } else { motion.INSTANT.enter }
         let from = q.at(now)
         let (_, settle) = ui.motion.bounded_spring(spring, from.x, from.v, want, 0.0001)
         q = Squeeze { id, spring, from, to: want, start: now, end: ui.sat_add_u64(now, (settle * 1.0e9).to_u64()) }
     }
     if q.to == 1.0 && now >= q.end { return }
     s.squeezes.push(q)
-    motion.presence_until = std.num.max(motion.presence_until, q.end)
-    apply_transform(d, TransformAt { fx: ui.Transform { scale: q.at(ui.sat_add_u64(now, motion.presence_step_ns)).x }, ..item }, mut s)
+    tracks.presence_until = std.num.max(tracks.presence_until, q.end)
+    apply_transform(d, TransformAt { fx: ui.Transform { scale: q.at(ui.sat_add_u64(now, tracks.presence_step_ns)).x }, ..item }, mut s)
 }
 
 @budget(max_heap_allocs: 0)
@@ -260,7 +260,7 @@ fn mount_layers(d: Decl, prev: Shown, mut motion: Tracks, now: u64, mut s: Shown
                 fly(spec, seed, old.flight.fade(spec, seed.x, motion.pref), true, now, motion.pref)
             } else { old.flight }
         } else {
-            let flight = fly(spec, ui.motion.Pose { x: 0.0, v: 0.0 }, 0.0, true, ui.sat_add_u64(now, spec.delay_ns), motion.pref)
+            let flight = fly(spec, motion.Pose { x: 0.0, v: 0.0 }, 0.0, true, ui.sat_add_u64(now, spec.delay_ns), motion.pref)
             if rides || prev.id.is_empty() || (prev.layers.is_empty() && prev.find(id).is_some()) { flight.end = now }
             flight
         }
@@ -321,7 +321,7 @@ fn leave_layers(d: Decl, prev: Shown, mut motion: Tracks, now: u64, mut s: Shown
         if d.cut_exits.any({ cut => cut.id == old.id || ((cut.leaving || !old.leaving) && cut.id == old.spec.group) }) { continue }
         if old.outer != ui.NO_KEY && !s.layers.any({ live => live.id == old.outer && !live.leaving }) { continue }
         if d.find(old.id).is_some() { continue }
-        let seed = if old.spec.crossfade && !old.leaving { ui.motion.Pose { x: old.last, v: 0.0 } } else { old.flight.at(now) }
+        let seed = if old.spec.crossfade && !old.leaving { motion.Pose { x: old.last, v: 0.0 } } else { old.flight.at(now) }
         if seed.x <= 0.0 { continue }
         let f = if old.leaving { old.flight } else { fly(old.spec, seed, old.flight.fade(old.spec, seed.x, motion.pref), false, now, motion.pref) }
         let sample = if old.spec.exit is .Spring(_) { ui.sat_add_u64(now, motion.presence_step_ns) } else { now }

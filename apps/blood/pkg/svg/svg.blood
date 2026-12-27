@@ -30,6 +30,8 @@ pub struct RenderState {
     pub fill_opacity: f64,
     pub stroke_opacity: f64,
     pub stroke_width: f64,
+    /// `stroke-width` as a percentage fraction of the viewport diagonal, resolved at the stroke.
+    priv stroke_width_pct: Option<f64>,
     pub stroke_cap: LineCap,
     pub stroke_join: LineJoin,
     pub stroke_miter: f64,
@@ -83,6 +85,7 @@ priv fn default_state() -> RenderState {
         fill_opacity: 1.0,
         stroke_opacity: 1.0,
         stroke_width: 1.0,
+        stroke_width_pct: Option.None,
         stroke_cap: .Butt,
         stroke_join: .Miter,
         stroke_miter: 4.0,
@@ -138,6 +141,12 @@ priv enum ViewportKind {
 priv enum OverflowMode {
     Clip,
     Visible,
+}
+
+@derive(Copy, Eq)
+priv enum DefIndexMode {
+    IdsOnly,
+    WithGradients,
 }
 
 @derive(Copy)
@@ -281,6 +290,14 @@ priv fn safe_diag(w: f64, h: f64) -> f64 {
     let rh = ah / m
     let d = m * std.f64.sqrt((rw * rw + rh * rh) * 0.5)
     if d.is_finite() { d } else { m }
+}
+
+/// The stroke width a shape draws with, resolving a percentage against its viewport.
+priv fn effective_stroke_width(st: RenderState) -> f64 {
+    match st.stroke_width_pct {
+        .Some(fraction) => fraction * safe_diag(st.ref_w, st.ref_h)
+        .None => st.stroke_width
+    }
 }
 
 priv fn u64_slice_contains(items: [u64], needle: u64) -> bool {
@@ -806,9 +823,10 @@ priv fn parse_grad_stop(
     GradStop { offset: off, color, opacity }
 }
 
-priv fn index_definitions(data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], vp: Viewport, mut ctx: Context) {
+priv fn index_definitions(data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], vp: Viewport, mode: DefIndexMode, mut ctx: Context) {
     ctx.gradients.clear()
     ctx.ids.clear()
+    let track_grad = mode is .WithGradients
     let frames: Vec<DefFrame> = [DefFrame {
         color: rgba_black(),
         stop_color: .Solid(rgba_black()),
@@ -834,53 +852,57 @@ priv fn index_definitions(data: [u8], events: [XmlEvent], event_attrs: [XmlAttr]
                     ref_w: parent.ref_w,
                     ref_h: parent.ref_h,
                 }
-                resolve_props(data, ctx.sheet, idx, attrs, mut ctx.inline, mut ctx.props)
-                if prop_get(ctx.props, P_COLOR) is .Some(raw) {
-                    let v = trim_span(data, raw)
-                    if span_eq_ascii_lower(data, v, "inherit") || span_eq_ascii_lower(data, v, "currentcolor") {
-                        elem.color = parent.color
-                    } else if parse_color(data, v) is .Some(c) {
-                        elem.color = c
+                if track_grad {
+                    if !self_close || (active_grad is .Some && span_eq(data, ln, "stop")) {
+                        resolve_props(data, ctx.sheet, idx, attrs, mut ctx.inline, mut ctx.props)
+                        if prop_get(ctx.props, P_COLOR) is .Some(raw) {
+                            let v = trim_span(data, raw)
+                            if span_eq_ascii_lower(data, v, "inherit") || span_eq_ascii_lower(data, v, "currentcolor") {
+                                elem.color = parent.color
+                            } else if parse_color(data, v) is .Some(c) {
+                                elem.color = c
+                            }
+                        }
+                        if prop_get(ctx.props, P_STOP_COLOR) is .Some(raw) {
+                            let v = trim_span(data, raw)
+                            if span_eq_ascii_lower(data, v, "currentcolor") {
+                                elem.stop_color = .CurrentColor
+                            } else if span_eq_ascii_lower(data, v, "inherit") {
+                                elem.stop_color = parent.stop_color
+                            } else if parse_color(data, v) is .Some(c) {
+                                elem.stop_color = .Solid(c)
+                            }
+                        }
+                        if prop_get(ctx.props, P_STOP_OPACITY) is .Some(raw) {
+                            let v = trim_span(data, raw)
+                            if span_eq_ascii_lower(data, v, "inherit") {
+                                elem.stop_opacity = parent.stop_opacity
+                            } else if is_initial(data, v) {
+                                elem.stop_opacity = 1.0
+                            } else {
+                                elem.stop_opacity = parse_opacity(data, v, 1.0)
+                            }
+                        }
                     }
-                }
-                if prop_get(ctx.props, P_STOP_COLOR) is .Some(raw) {
-                    let v = trim_span(data, raw)
-                    if span_eq_ascii_lower(data, v, "currentcolor") {
-                        elem.stop_color = .CurrentColor
-                    } else if span_eq_ascii_lower(data, v, "inherit") {
-                        elem.stop_color = parent.stop_color
-                    } else if parse_color(data, v) is .Some(c) {
-                        elem.stop_color = .Solid(c)
-                    }
-                }
-                if prop_get(ctx.props, P_STOP_OPACITY) is .Some(raw) {
-                    let v = trim_span(data, raw)
-                    if span_eq_ascii_lower(data, v, "inherit") {
-                        elem.stop_opacity = parent.stop_opacity
-                    } else if is_initial(data, v) {
-                        elem.stop_opacity = 1.0
-                    } else {
-                        elem.stop_opacity = parse_opacity(data, v, 1.0)
-                    }
-                }
-                let is_svg = span_eq(data, ln, "svg")
-                let is_sym = span_eq(data, ln, "symbol")
-                if is_svg && !seen_root_svg {
-                    seen_root_svg = true
-                } else if is_svg || is_sym {
-                    let kind: ViewportKind = if is_sym { .Symbol } else { .NestedSvg }
-                    let no_size = UseSize { width: .None, height: .None }
-                    let (bw, bh) = resolve_viewport_box_size(
-                        data, attrs, kind, no_size, parent.ref_w, parent.ref_h,
-                    )
-                    if bw.is_finite() && bh.is_finite() && bw > 0.0 && bh > 0.0 {
-                        elem.ref_w = bw
-                        elem.ref_h = bh
-                    }
-                    if parse_valid_viewbox(data, attrs) is .Some(vb) {
-                        if vb.2 > 0.0 && vb.3 > 0.0 {
-                            elem.ref_w = vb.2
-                            elem.ref_h = vb.3
+                    let is_svg = span_eq(data, ln, "svg")
+                    let is_sym = span_eq(data, ln, "symbol")
+                    if is_svg && !seen_root_svg {
+                        seen_root_svg = true
+                    } else if !self_close && (is_svg || is_sym) {
+                        let kind: ViewportKind = if is_sym { .Symbol } else { .NestedSvg }
+                        let no_size = UseSize { width: .None, height: .None }
+                        let (bw, bh) = resolve_viewport_box_size(
+                            data, attrs, kind, no_size, parent.ref_w, parent.ref_h,
+                        )
+                        if bw.is_finite() && bh.is_finite() && bw > 0.0 && bh > 0.0 {
+                            elem.ref_w = bw
+                            elem.ref_h = bh
+                        }
+                        if parse_valid_viewbox(data, attrs) is .Some(vb) {
+                            if vb.2 > 0.0 && vb.3 > 0.0 {
+                                elem.ref_w = vb.2
+                                elem.ref_h = vb.3
+                            }
                         }
                     }
                 }
@@ -889,38 +911,40 @@ priv fn index_definitions(data: [u8], events: [XmlEvent], event_attrs: [XmlAttr]
                         ctx.ids.push(IdEntry { id, start: idx })
                     }
                 }
-                let radial = span_eq(data, ln, "radialGradient")
-                if radial || span_eq(data, ln, "linearGradient") {
-                    let g = parse_grad_elem(data, attrs, elem.ref_w, elem.ref_h)
-                    g.is_radial = radial
-                    ctx.gradients.push(move g)
-                    if !self_close {
-                        active_grad = .Some(ctx.gradients.len() - 1)
-                        grad_depth = depth
-                    }
-                } else if span_eq(data, ln, "stop") {
-                    if active_grad is .Some(gi) {
-                        let stop_col = match elem.stop_color {
-                            .Solid(c) => c
-                            .CurrentColor => elem.color
+                if track_grad {
+                    let radial = span_eq(data, ln, "radialGradient")
+                    if radial || span_eq(data, ln, "linearGradient") {
+                        let g = parse_grad_elem(data, attrs, elem.ref_w, elem.ref_h)
+                        g.is_radial = radial
+                        ctx.gradients.push(move g)
+                        if !self_close {
+                            active_grad = .Some(ctx.gradients.len() - 1)
+                            grad_depth = depth
                         }
-                        let st = parse_grad_stop(data, attrs, stop_col, elem.stop_opacity)
-                        let sn = ctx.gradients[gi].stops.len()
-                        if sn > 0 && st.offset < ctx.gradients[gi].stops[sn - 1].offset {
-                            st.offset = ctx.gradients[gi].stops[sn - 1].offset
+                    } else if span_eq(data, ln, "stop") {
+                        if active_grad is .Some(gi) {
+                            let stop_col = match elem.stop_color {
+                                .Solid(c) => c
+                                .CurrentColor => elem.color
+                            }
+                            let st = parse_grad_stop(data, attrs, stop_col, elem.stop_opacity)
+                            let sn = ctx.gradients[gi].stops.len()
+                            if sn > 0 && st.offset < ctx.gradients[gi].stops[sn - 1].offset {
+                                st.offset = ctx.gradients[gi].stops[sn - 1].offset
+                            }
+                            ctx.gradients[gi].stops.push(st)
                         }
-                        ctx.gradients[gi].stops.push(st)
                     }
                 }
                 if !self_close {
                     depth += 1
-                    frames.push(elem)
+                    if track_grad { frames.push(elem) }
                 }
             }
             .Close { name: _ } => {
                 if depth > 0 {
                     depth -= 1
-                    if frames.len() > 1 { frames.truncate(frames.len() - 1) }
+                    if track_grad && frames.len() > 1 { frames.truncate(frames.len() - 1) }
                 }
                 if (active_grad is .Some(_)) && depth == grad_depth {
                     active_grad = .None
@@ -1456,11 +1480,12 @@ priv fn draw_shape(data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], mut s
     if ctx.path.is_empty() || !spend(mut ctx, ctx.path.cmds.len() * 8) { return }
     let has_fill = !(st.fill is .None)
     let draw_stroke = false
-    if !(st.stroke is .None) && st.stroke_width > 1e-9 && path_transformed_finite(ctx.path, st.transform) {
+    let stroke_width = effective_stroke_width(st)
+    if !(st.stroke is .None) && stroke_width > 1e-9 && path_transformed_finite(ctx.path, st.transform) {
         let sc_factor = st.transform.max_scale()
         let tol = std.f64.max(0.08 / sc_factor, 1e-9)
         let ss = StrokeStyle {
-            width: st.stroke_width,
+            width: stroke_width,
             cap: st.stroke_cap,
             join: st.stroke_join,
             miter_limit: st.stroke_miter,
@@ -1484,7 +1509,7 @@ priv fn draw_shape(data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], mut s
     if ctx.layer_fx.len() > 0 {
         let b = path_bbox(ctx.path)
         if draw_stroke && b.valid {
-            let pad = st.stroke_width * std.f64.max(st.stroke_miter, 1.0) * 0.5
+            let pad = stroke_width * std.f64.max(st.stroke_miter, 1.0) * 0.5
             b = BBox { valid: true, min_x: b.min_x - pad, min_y: b.min_y - pad, max_x: b.max_x + pad, max_y: b.max_y + pad }
         }
         record_box(mut ctx, b, st.transform)
@@ -1809,7 +1834,8 @@ priv fn with_decoded(data: [u8], mut attrs: Vec<XmlAttr>, mut sheet: Sheet) -> V
 priv fn render_events(data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], vp: Viewport, tokenized: bool, mut canvas: Canvas, mut ctx: Context) {
     build_nodes(data, events, event_attrs, mut ctx.sheet)
     if tokenized {
-        index_definitions(data, events, event_attrs, vp, mut ctx)
+        let mode: DefIndexMode = if has_ascii_needle(data, "Gradient") { .WithGradients } else { .IdsOnly }
+        index_definitions(data, events, event_attrs, vp, mode, mut ctx)
     } else {
         ctx.gradients.clear()
         ctx.grad_index.clear()
