@@ -338,7 +338,7 @@ fn image_sources_resolve() {
 
 mod mine {
     use crate::data::forge::Forge;
-    use crate::data::mine::{Standing, below, review_reason, stacks, status};
+    use crate::data::mine::{Standing, Status, below, review_reason, stacks, status};
     use crate::data::models::*;
     use chrono::{Duration, Utc};
 
@@ -551,6 +551,93 @@ mod mine {
         let st = status(&top, below(&top, &all));
         assert_eq!((st.standing, st.step.as_str()), (Standing::Held, "Approved by 1 · held until !1 merges"));
         assert!(st.standing.group() == Standing::Waiting && !st.standing.on_me());
+    }
+
+    #[test]
+    fn only_a_ready_request_depends_on_what_it_sits_on() {
+        let bottom = request("1", "Paging 1: columns", "paging-1", "main");
+        let mut item = request("2", "Paging 2: endpoint", "paging-2", "paging-1");
+        let merges: [Option<&str>; 10] = [
+            None,
+            Some("conflict"),
+            Some("need_rebase"),
+            Some("mergeable"),
+            Some("discussions_not_resolved"),
+            Some("checking"),
+            Some("unchecked"),
+            Some("approvals_syncing"),
+            Some("not_approved"),
+            Some("something_else"),
+        ];
+        let pipelines: [Option<PipelineStatus>; 8] = [
+            None,
+            Some(PipelineStatus::Success),
+            Some(PipelineStatus::Failed),
+            Some(PipelineStatus::Running),
+            Some(PipelineStatus::Pending),
+            Some(PipelineStatus::Canceled),
+            Some(PipelineStatus::Skipped),
+            Some(PipelineStatus::Manual),
+        ];
+        let reviewer_sets: [fn() -> Vec<Reviewer>; 5] = [
+            Vec::new,
+            || vec![reviewer("Sam Achebe", ReviewState::Unreviewed)],
+            || vec![reviewer("Maya Lind", ReviewState::Approved)],
+            || vec![reviewer("Tomás Varga", ReviewState::RequestedChanges)],
+            || vec![reviewer("Sam Achebe", ReviewState::Unreviewed), reviewer("Maya Lind", ReviewState::Approved)],
+        ];
+        let approvals: [&[&str]; 3] = [&[], &["maya"], &["maya", "sam"]];
+        let threads = [None, Some(0), Some(2)];
+        let now = Utc::now();
+        let updated = [Duration::minutes(90), Duration::seconds(30), Duration::days(5), Duration::hours(1)];
+        let mut seen: Vec<Standing> = Vec::new();
+        let mut checked = 0;
+        for draft in [false, true] {
+            item.draft = draft;
+            for (m, merge_status) in merges.iter().enumerate() {
+                item.merge_status = merge_status.map(str::to_string);
+                for (p, pipeline) in pipelines.iter().enumerate() {
+                    item.pipeline = *pipeline;
+                    for (f, failed_job) in [None, Some("lint".to_string())].into_iter().enumerate() {
+                        item.failed_job = failed_job;
+                        for (r, reviewers) in reviewer_sets.iter().enumerate() {
+                            item.reviewers = reviewers();
+                            for (a, approved_by) in approvals.iter().enumerate() {
+                                item.approved_by = approved_by.iter().map(|name| name.to_string()).collect();
+                                for (u, unresolved) in threads.into_iter().enumerate() {
+                                    item.unresolved_threads = unresolved;
+                                    for auto_merge in [false, true] {
+                                        item.auto_merge = auto_merge;
+                                        for (t, ago) in updated.into_iter().enumerate() {
+                                            item.updated_at = now - ago;
+                                            let alone = status(&item, None);
+                                            let on_top = status(&item, Some(&bottom));
+                                            let Status { standing: _, step: _ } = &alone;
+                                            if alone.standing != Standing::Ready {
+                                                assert_eq!(
+                                                    on_top, alone,
+                                                    "draft {draft}, merge {m}, pipeline {p}, failed_job {f}, reviewers {r}, approved_by {a}, threads {u}, auto_merge {auto_merge}, updated {t}"
+                                                );
+                                            } else {
+                                                assert_eq!(on_top.standing, Standing::Held);
+                                            }
+                                            if !seen.contains(&alone.standing) {
+                                                seen.push(alone.standing);
+                                            }
+                                            checked += 1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for standing in [Standing::Ready, Standing::NeedsYou, Standing::Waiting, Standing::Quiet, Standing::Draft] {
+            assert!(seen.contains(&standing), "{standing:?} never came up");
+        }
+        println!("{checked} combinations");
     }
 
     #[test]

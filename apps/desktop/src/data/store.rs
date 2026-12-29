@@ -653,6 +653,11 @@ impl Store {
     }
 
     pub fn status_of(&self, item: &MergeRequest) -> Status {
+        let status = mine::status(item, None);
+        // Only a ready request can be held by what it sits on, so look that up only then.
+        if status.standing != Standing::Ready {
+            return status;
+        }
         let all = self.open_in(item.forge);
         mine::status(item, mine::below(item, &all))
     }
