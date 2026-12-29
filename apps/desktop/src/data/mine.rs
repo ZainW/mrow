@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
@@ -251,10 +253,30 @@ pub fn below<'a>(item: &MergeRequest, all: &[&'a MergeRequest]) -> Option<&'a Me
 
 pub fn stacks(all: &[&MergeRequest]) -> Vec<Stack> {
     let open: Vec<&MergeRequest> = all.iter().copied().filter(|m| m.is_open()).collect();
+    let mut sources: HashMap<(Forge, &str, &str), Vec<&MergeRequest>> = HashMap::new();
+    for m in open.iter().copied() {
+        sources.entry((m.forge, m.project_path.as_str(), m.source_branch.as_str())).or_default().push(m);
+    }
+    let mut above: HashMap<&str, Vec<&MergeRequest>> = HashMap::new();
+    let mut bottoms: Vec<&MergeRequest> = Vec::new();
+    for m in open.iter().copied() {
+        let parent =
+            sources.get(&(m.forge, m.project_path.as_str(), m.target_branch.as_str())).and_then(|source| source.iter().copied().find(|other| other.id != m.id));
+        match parent {
+            Some(parent) => above.entry(parent.id.as_str()).or_default().push(m),
+            None => bottoms.push(m),
+        }
+    }
+    for children in above.values_mut() {
+        children.sort_by_key(|m| m.iid.parse::<i64>().unwrap_or(0));
+    }
     let mut found = Vec::new();
-    for bottom in open.iter().copied().filter(|m| below(m, &open).is_none()) {
+    for bottom in bottoms {
+        if !above.contains_key(bottom.id.as_str()) {
+            continue;
+        }
         let mut ids = vec![bottom.id.clone()];
-        climb(bottom, &open, &mut ids);
+        climb(bottom, &above, &mut ids);
         if ids.len() > 1 {
             let titles: Vec<&str> = ids.iter().filter_map(|id| open.iter().find(|m| &m.id == id)).map(|m| m.title.as_str()).collect();
             found.push(Stack { key: bottom.id.clone(), name: stack_name(&titles).unwrap_or_else(|| bottom.source_branch.clone()), ids });
@@ -263,16 +285,18 @@ pub fn stacks(all: &[&MergeRequest]) -> Vec<Stack> {
     found
 }
 
-fn climb(under: &MergeRequest, open: &[&MergeRequest], ids: &mut Vec<String>) {
-    let mut above: Vec<&MergeRequest> = open.iter().copied().filter(|m| below(m, open).is_some_and(|b| b.id == under.id)).collect();
-    above.sort_by_key(|m| m.iid.parse::<i64>().unwrap_or(0));
-    for m in above {
+fn climb(under: &MergeRequest, above: &HashMap<&str, Vec<&MergeRequest>>, ids: &mut Vec<String>) {
+    let Some(children) = above.get(under.id.as_str()) else { return };
+    for m in children.iter().copied() {
         if !ids.contains(&m.id) {
             ids.push(m.id.clone());
-            climb(m, open, ids);
+            climb(m, above, ids);
         }
     }
 }
+
+#[cfg(test)]
+mod stack_tests;
 
 fn stack_name(titles: &[&str]) -> Option<String> {
     let first: Vec<&str> = titles.first()?.split_whitespace().collect();
