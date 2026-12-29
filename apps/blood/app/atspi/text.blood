@@ -31,7 +31,7 @@ fn text_call(t: Tree, n: Node, m: dbus.Message, args: [dbus.Value], mut requests
     let sel = n.selection
     let start = i
     let end = j
-    let change = ui.FieldChange { operation: .Select, selection: ui.FieldSelection {} }
+    let change = ui.FieldChange { operation: .Select, selection: ui.doc.Selection {} }
     if m.interface == EDIT {
         change.operation = .Commit
         match m.member {
@@ -71,21 +71,21 @@ fn text_call(t: Tree, n: Node, m: dbus.Message, args: [dbus.Value], mut requests
                 }
                 return .Some([.Str(text[lo..hi].clone()),.I32(offset(text,lo)),.I32(offset(text,hi))])
             }
-            "GetNSelections" => return .Some([.I32(if sel.empty() { 0 } else { 1 })])
+            "GetNSelections" => return .Some([.I32(if sel.is_empty() { 0 } else { 1 })])
             "GetSelection" => return .Some([.I32(offset(text,sel.start())),.I32(offset(text,sel.end()))])
             "GetDefaultAttributes" | "GetDefaultAttributeSet" => return .Some([.Dict { pair: "ss", entries: [] }])
             "GetAttributes" | "GetAttributeRun" => return .Some([.Dict { pair: "ss", entries: [] },.I32(0),.I32(count)])
             "GetAttributeValue" => return .Some([.Str("")])
             "SetCaretOffset" => end = start
-            "AddSelection" if sel.empty() => {}
+            "AddSelection" if sel.is_empty() => {}
             "SetSelection" if i == 0 => { start = j; end = get_int(args,2) }
-            "RemoveSelection" if i == 0 && !sel.empty() => { start = offset(text,sel.caret); end = start }
+            "RemoveSelection" if i == 0 && !sel.is_empty() => { start = offset(text,sel.caret); end = start }
             _ => return .None
         }
     }
     if !(n.role is .TextField | .SpinButton) || start < 0 || end < start || end > count || (change.operation is .ForwardDelete && start == end) {
         return .Some([.Bool(false)])
     }
-    change.selection = ui.FieldSelection { anchor: byte_at(text,start), caret: byte_at(text,end) }
+    change.selection = ui.doc.Selection { anchor: byte_at(text,start), caret: byte_at(text,end) }
     .Some([.Bool(ask(t,n,.Edit(move change),mut requests))])
 }

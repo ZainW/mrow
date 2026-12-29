@@ -37,11 +37,46 @@ priv struct Reduction {
 
 // ---- What errors cost ----
 
-/// Weighs the nodes made since the last time, once there has been an error. Nodes come after their
-/// children, so going up is enough.
+/// Weighs the nodes made since the last time, once there has been an error. A COW edit can append a
+/// parent before its child, so go down to the children first rather than by node number alone.
 priv fn weigh(mut g: Gss, tree: Tree, lang: Language) {
     if !g.weighing { return }
-    while g.weights.len() < tree.nodes.len() { g.weights.push(weight_of(g.weights, tree, lang, g.weights.len())) }
+    let total = tree.nodes.len()
+    let first = g.weights.len()
+    if first >= total { return }
+    while g.weights.len() < total {
+        g.weights.push(Weight { errors: 0, descendants: 0, children: 0 })
+    }
+    while g.weight_marks.len() < total { g.weight_marks.push(0u8) }
+    for start in first..total {
+        if g.weight_marks[start] == 2u8 { continue }
+        g.weigh_stack.clear()
+        g.weigh_stack.push(start)
+        while g.weigh_stack.len() > 0 {
+            let id = g.weigh_stack.pop() catch { NotFound => break }
+            let mark = g.weight_marks[id]
+            if mark == 2u8 { continue }
+            let n = tree.nodes[id]
+            if n.child_count == 0 {
+                g.weights[id] = weight_of(g.weights, tree, lang, id)
+                g.weight_marks[id] = 2u8
+                continue
+            }
+            if mark == 0u8 {
+                g.weight_marks[id] = 1u8
+                g.weigh_stack.push(id)
+                let from = node_children_start(n)
+                let cc = node_child_count(tree, n).to_u64()
+                for i in from..from + cc {
+                    let cid = tree.children[i].to_u64()
+                    if g.weight_marks[cid] == 0u8 { g.weigh_stack.push(cid) }
+                }
+            } else {
+                g.weights[id] = weight_of(g.weights, tree, lang, id)
+                g.weight_marks[id] = 2u8
+            }
+        }
+    }
 }
 
 priv fn weight_of(weights: Vec<Weight>, tree: Tree, lang: Language, id: u64) -> Weight {

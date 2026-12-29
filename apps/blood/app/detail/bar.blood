@@ -91,7 +91,7 @@ priv fn tabs(app: mrow.App, page: Page, item: data.MergeRequest, mut v: ui.View<
     let pad = tab_pad(at)
     let window = at.window
     v.row("tabs", ui.Box { w, h: .Fixed(28.0), gap: 2.0, align: .Center }) { mut v =>
-        v.name("Parts of the ${item.forge.noun()}")
+        v.describe_label("Parts of the ${item.forge.noun()}")
         v.role(.TabList)
         for tab in TABS {
             let i = tab.index()

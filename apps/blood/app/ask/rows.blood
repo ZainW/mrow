@@ -235,7 +235,7 @@ priv fn chat_row(s: mrow.App, item: data.MergeRequest, chat: ask.Chat, p: kit.Pa
             let label = if chat.reopening { "Opening the earlier chat" } else if chat.preparing() { "Checking out ${item.source_branch}" }
                 else if chat.phase == .Starting { "Starting ${chat.agent.name()}" } else { verb(chat.turn_started) }
             v.row("ask-working", ui.Box { gap: 7.0, align: .Center }) { mut v =>
-                v.name("$label…")
+                v.describe_label("$label…")
                 v.describe(0u8, "status")
                 spark(s, p, 13.0, true, mut v)
                 kit.label(mut v, "what", "$label…", kit.sans(13.0, kit.MEDIUM), p.secondary)
@@ -248,7 +248,7 @@ priv fn chat_row(s: mrow.App, item: data.MergeRequest, chat: ask.Chat, p: kit.Pa
 priv fn question(s: mrow.App, p: kit.Pal, item: data.MergeRequest, key: str, text: str, shared: str, steer: bool, width: f32, mut v: ui.View<mrow.Msg>) {
     let style = v.style(ui.Style { radius: 10.0, bg: if steer { .None } else { .Some(kit.on(p.well, 0.55, p.paper)) }, border_w: 1.0, border: .Some(p.line) })
     v.col(key, ui.Box { style }) { mut v =>
-        if steer { v.name("${shared.strip_suffix("…") ?? shared} to send: $text"); v.describe(0u8, "status") }
+        if steer { v.describe_label("${shared.strip_suffix("…") ?? shared} to send: $text"); v.describe(0u8, "status") }
         if !shared.is_empty() {
             v.row("context", ui.Box { h: .Fixed(26.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
                 if steer { kit.icon(mut v, "stop", kit.icons.STOP, 10.0, p.tertiary) }

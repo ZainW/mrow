@@ -67,7 +67,7 @@ pub fn ring_within<Msg>(mut v: ui.View<Msg>, radius: f32) { v.focus_ring(.At { o
 pub fn ring_radius<Msg>(mut v: ui.View<Msg>, radius: f32) { v.focus_ring(.At { out: RING_OUT.to_i8(), radius: radius.to_u8() }) }
 
 pub fn say<Msg>(mut v: ui.View<Msg>, name: str, flags: u8, more: str) {
-    v.name(name)
+    v.describe_label(name)
     kit.tell(mut v, flags, more)
 }
 
@@ -82,7 +82,7 @@ const KINDS: [(str, ui.engine.Role); 25] = [
     ("list box", ui.engine.Role.ListBox), ("list item", ui.engine.Role.ListItem), ("option", ui.engine.Role.Option),
     ("tree item", ui.engine.Role.TreeItem), ("tree", ui.engine.Role.Tree),
     ("menu item", ui.engine.Role.MenuItem), ("menu", ui.engine.Role.Menu),
-    ("radio", ui.engine.Role.Radio), ("checkbox", ui.engine.Role.Checkbox),
+    ("radio", ui.engine.Role.RadioButton), ("checkbox", ui.engine.Role.Checkbox),
     ("image", ui.engine.Role.Image), ("link", ui.engine.Role.Link), ("heading", ui.engine.Role.Heading),
     ("status", ui.engine.Role.Status), ("message", ui.engine.Role.Status), ("alert", ui.engine.Role.Alert),
     ("note", ui.engine.Role.Note), ("tooltip", ui.engine.Role.Tooltip), ("region", ui.engine.Role.Region),
@@ -493,7 +493,7 @@ pub fn progress_bar<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, fraction: f3
     let track = v.style(ui.Style { bg: .Some(p.strong_line), radius: BAR_HEIGHT / 2.0, clip_children: true })
     v.row(key, ui.Box { w: .Fixed(width), h: .Fixed(BAR_HEIGHT), style: track }) { mut v =>
         if said {
-            v.name("Progress")
+            v.describe_label("Progress")
             v.describe(0u8, "progress bar, ${std.f32.round(f * 100.0).to_u64()}%")
         } else { v.decorative() }
         let fill = v.style(ui.Style { bg: .Some(if f >= 1.0 { p.green } else { p.accent }), radius: BAR_HEIGHT / 2.0 })

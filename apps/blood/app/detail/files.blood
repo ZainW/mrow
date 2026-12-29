@@ -415,7 +415,7 @@ priv fn field_tail(app: mrow.App, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, 
     v.row("tail", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 2.0 } }) { mut v =>
         if !said.is_empty() {
             kit.label(mut v, "found", said, kit.sans(11.5, kit.REGULAR).tabular(), p.tertiary)
-            v.name(spoken)
+            v.describe_label(spoken)
         }
         let st = v.style(ui.Style { hover_bg: .Some(p.hover), pressed_bg: .Some(p.selected), radius: kit.RADIUS_MD })
         v.row("clear", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), style: st, align: .Center, justify: .Center }) { mut v =>

@@ -86,7 +86,7 @@ fn changed(mut c: dbus.Client, name: str, w: u64, old: Node, n: Node) {
     let a = old.selection
     let b = n.selection
     if a.caret != b.caret { event(mut c,at,"TextCaretMoved","",offset(n.text,b.caret),0,.I32(0)) }
-    if (!a.empty() || !b.empty()) && (a.anchor != b.anchor || a.caret != b.caret) {
+    if (!a.is_empty() || !b.is_empty()) && (a.anchor != b.anchor || a.caret != b.caret) {
         event(mut c,at,"TextSelectionChanged","",0,0,.I32(0))
     }
     if n.aria.live != .Off && old.name != n.name {

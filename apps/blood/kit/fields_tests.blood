@@ -57,7 +57,7 @@ fn pad_hear(mut w: ui.Scene<PadMsg>, mut s: Pad, ev: ui.engine.HostEvent) {
             .On { msg } => {
                 let sink = ui.dispatch_prepare(mut w)
                 let sink2 = pad_on(mut s, move msg, move sink)
-                ui.dispatch_commit(mut w, move sink2)
+                ui.dispatch_enqueue(mut w, move sink2); ui.start_refresh_draft(mut w)
                 pump = .Draw
             }
         }

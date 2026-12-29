@@ -70,18 +70,22 @@
 // macOS applicationShouldHandleReopen:hasVisibleWindows:; mods bit 0 and a are 1 when visible
 // windows exist, 0 otherwise. Matches ui.EV_REOPEN in pkg/ui/host/abi.blood.
 #define UI_EV_REOPEN      19u
+// Host or compositor unmapped a previously visible window without closing it (for example,
+// Wayland zwlr_layer_surface_v1.closed on output removal); mods and a are 0.
+// Matches ui.EV_HIDDEN in pkg/ui/host/abi.blood.
+#define UI_EV_HIDDEN      20u
 // Current and previous absolute Wayland pinch scales, in the same fixed-point units.
-#define UI_EV_PINCH       20u
+#define UI_EV_PINCH       21u
 // The window went out of sight (a = 0) or came back (a = 1).
-#define UI_EV_SIGHT       21u
+#define UI_EV_SIGHT       22u
 // How the window stands on its screen (a = UI_STANDS_* bits), once as it opens and at each change.
-#define UI_EV_STANDS      22u
+#define UI_EV_STANDS      23u
 #define UI_STANDS_MAXIMIZED  1u
 #define UI_STANDS_FULLSCREEN 2u
 #define UI_STANDS_SNAPPED    4u
 // Where the window's frame is, in 1/16 point from the main screen's top left
 // (a right, b down).
-#define UI_EV_PLACE       23u
+#define UI_EV_PLACE       24u
 // UI_EV_COMMIT mods bit: set when active marked/preedit text preceded the commit.
 // UI_MOD_REPEAT (16u, disjoint from UI_COMMIT_COMPOSED) is set instead when an uncomposed
 // commit came from OS key auto-repeat; the two flags are never combined.
@@ -168,11 +172,6 @@
 #define UI_A11Y_FLAG_DISABLED 8u
 #define UI_A11Y_FLAG_SELECTABLE 16u
 #define UI_A11Y_FLAG_READ_ONLY 32u
-
-// Per-window UTF-8 IME preedit/commit staging buffer capacity in bytes (matches pkg/ui/ui_ime.h).
-#ifndef UI_IME_BUF_CAP
-#define UI_IME_BUF_CAP        1024u
-#endif
 
 // Modifier bits blood_ui_register_hotkey and HostEvent.mods share (bits 0..3).
 // EV_RESIZE (kind == 2) carries logical client width/height in 1/16 pt in a/b (width = a / 16.0,
@@ -265,6 +264,8 @@
 #define UI_CAP_HIDE_TO_APP       (1uLL << 12)
 #define UI_CAP_A11Y              (1uLL << 13)
 #define UI_CAP_IME               (1uLL << 14)
+// Bits 15..=17 are reserved in pkg/ui/window/caps.blood (do not advertise until promoted).
+#define UI_CAP_QUAD_FROST        (1uLL << 18)
 #endif
 
 // Prototype contracts for ui_host_abi_gen.h (59 WindowHost functions + Blood-side callback
@@ -280,6 +281,16 @@
 //   serialized.
 // - blood_ui_set_theme: sets native window chrome appearance (light: 0 = dark, 1 = light; rejects > 1
 //   or invalid host with 0; returns 1 when applied or headless, 0 when unsupported, e.g. Linux X11/Wayland).
+// - blood_ui_set_glass (UI_CAP_GLASS): sets the whole-window native backdrop (active when either
+//   glass_opacity or frost_opacity is > 0.002; turning both off restores the default backing and the
+//   window's own theme). Per-quad QUAD_FROST overlay blur is advertised separately by UI_CAP_QUAD_FROST.
+//   On Windows, blood_ui_capabilities() probes DWMWA_SYSTEMBACKDROP_TYPE once by creating and destroying
+//   a hidden 1x1 HWND (retried if CreateWindowExW fails). On Windows 11 22H2+, blood_ui_set_glass
+//   applies DWMSBT_TRANSIENTWINDOW (opaque when unfocused) on non-overlay DirectComposition windows;
+//   calling off a windowed surface's owning UI thread returns 0 and sets ERROR_ACCESS_DENIED. Returns 0
+//   on pre-22H2 and when activating glass on overlays (windowed or headless) or the opaque HWND
+//   fallback (turning glass off there is a no-op returning 1). Non-overlay headless shells record the
+//   state and return 1 when UI_CAP_GLASS is set, from any thread when externally serialized.
 // - blood_ui_present_frame: clips is FrameBuffers.clips (StrokeInst.meta[0] / TriInst.meta[0]
 //   index it; the host appends its own text and icon clips after it).
 // - blood_ui_font_metrics: out[0..4] = ascent, descent (positive), leading, cap height in points;

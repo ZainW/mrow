@@ -186,12 +186,12 @@ priv fn reviewer(app: mrow.App, item: data.MergeRequest, mut v: ui.View<mrow.Msg
     else if i <= n {
         let r = item.reviewers[i - 1]
         v.row("reviewer-${r.person.username}", ui.Box { w: .Hug, h: .Fixed(18.0), gap: 6.0, align: .Center }) { mut v =>
-            if mrow.hover.on_now(app) { v.name("${r.person.name}, ${r.state.label()}") }
+            if mrow.hover.on_now(app) { v.describe_label("${r.person.name}, ${r.state.label()}") }
             mrow.components.avatar(mut v, app, p, "face", r.person, 18.0, at.window, false)
             kit.label(mut v, "name", name, word, p.text)
             if r.state == .Unreviewed {
                 kit.icon(mut v, "state", kit.icons.DASHED_CIRCLE, 12.0, p.secondary)
-                v.name(r.state.label())
+                v.describe_label(r.state.label())
             } else { mrow.components.state_icon(mut v, p, "state", r.state, 12.0) }
         }
         if !mrow.hover.person_stop(mut v, app, at.window, "reviewer-${r.person.username}", r.person, item) { pointer_tip(mut v, app, at, r.state.label()) }
@@ -290,7 +290,7 @@ priv fn threads_loading(mut v: ui.View<mrow.Msg>, at: At) {
     let p = at.p
     let card = v.style(ui.Style { radius: kit.RADIUS_LG, border_w: 1.0, border: .Some(p.line) })
     v.col("threads-loading", ui.Box { w: .Fixed(at.width), h: .Hug, gap: 16.0 }) { mut v =>
-        v.name("Loading the conversation…")
+        v.describe_label("Loading the conversation…")
         v.aria(ui.Aria { role: .Some(.Status), live: .Polite })
         let shapes: [(f32, u64); 2] = [(132.0, 2), (96.0, 3)]
         for i in 0u64..2 {

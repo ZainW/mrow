@@ -64,7 +64,7 @@ pub fn horizontal_bars<Msg>(mut v: ui.View<Msg>, p: kit.Pal, chart: kit.Chart, w
     let column = std.num.min(measured,width*0.55)
     let room = width-column-8.0
     v.col(chart.key,ui.Box { gap: 4.0 }) { mut v =>
-        v.name(chart.label)
+        v.describe_label(chart.label)
         v.describe(0u8,kit.figures(chart.values))
         for i in 0..chart.values.len() {
             let s = chart.values[i]
@@ -131,7 +131,7 @@ pub fn plot<Msg>(mut v: ui.View<Msg>, p: kit.Pal, chart: kit.Chart, width: f32, 
         v.col("chart",ui.Box { h: .Fill }) { mut v =>
             if !line { v.spacer("count-room",.Fill,.Fixed(lead)) }
             v.col(chart.key,ui.Box { h: .Fill,pad: ui.Insets { left: axis,top: if line { lead } else { 0.0 } } }) { mut v =>
-                v.name(chart.label)
+                v.describe_label(chart.label)
                 v.describe(0u8,description)
                 v.stack("${chart.key}-plot",ui.Box { h: .Fixed(height) }) { mut v =>
                     if line {

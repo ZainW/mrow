@@ -11,7 +11,7 @@ priv fn fixture(rev: u64, focus: u64) -> Tree {
     let t = Tree { window: 7, revision: rev }
     t.push(Node { role: .Window, name: "Mrow" })
     t.push(Node { id: 1, role: .TextField, name: "Search", text: "Aé🥕z", focusable: true, focused: focus == 1,
-        selection: ui.FieldSelection { anchor: 1, caret: 7 } })
+        selection: ui.doc.Selection { anchor: 1, caret: 7 } })
     t.push(Node { id: 2, role: .Button, name: "Open", focusable: true, focused: focus == 2, action: "click" })
     t
 }
@@ -166,7 +166,7 @@ test "an explicitly announced message stays silent in the tree and toolkit rows 
     let _ = w.step_with(0u64,mut ui.FakeShell {},ui.OutlineText {}) { _,mut v =>
         v.col("root",ui.Box.fill()) { mut v =>
             v.row("message",ui.Box { h: .Fixed(24.0) }) { mut v =>
-                v.name("Saved")
+                v.describe_label("Saved")
                 v.aria(ui.Aria { role: .Some(.Status) }, 1)
             }
             v.row("folder",ui.Box { h: .Fixed(24.0) }) { mut v =>
@@ -191,7 +191,7 @@ test "a modal removes background controls; an unchanged frame keeps its revision
                 v.button("outside","Outside",1u64)
                 v.col("dialog",ui.Box { h: .Fixed(200.0) }) { mut v =>
                     v.describe_dialog()
-                    v.name("Pick")
+                    v.describe_label("Pick")
                     v.col("items",ui.Box { h: .Fixed(80.0) }) { mut v =>
                         v.role(.ListBox)
                         v.button("selected","Latest",2u64)

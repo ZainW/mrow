@@ -15,7 +15,7 @@ pub fn thumbnail(mut v: ui.View<mrow.Msg>, app: mrow.App, entry: Entry, size: ui
         kit.press(mut v, .Lightbox(window, .OpenPicture(tag(entry.id), in_thread, home)), "Open Image: $name", 0, "")
         v.image("picture", size, image)
         v.role(.Image)
-        v.name(name)
+        v.describe_label(name)
     }
 }
 
@@ -184,7 +184,7 @@ priv fn controls(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, g: Shown, 
                     v.row("lightbox-next", pill) { mut v => button(mut v, app, p, win, "next", .Next, next) }
                     let counter = "${g.at + 1} of $count"
                     kit.label(mut v, "counter", counter, kit.sans(13.0, kit.MEDIUM).tabular(), kit.glow(0.82))
-                    v.name("Image $counter")
+                    v.describe_label("Image $counter")
                     v.aria(ui.Aria { role: .Some(.Status), live: .Polite })
                 }
             }
@@ -227,11 +227,11 @@ priv fn body(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, entry: Entry, 
                     v.image_styled("${entry.id}-large", size, image, st)
                     if !app.reduced { v.shared(entry.id) }
                     v.role(.Image)
-                    v.name(entry.name())
+                    v.describe_label(entry.name())
                 } else {
                     let wait = v.style(ui.Style { bg: .Some(p.layer(1)), radius: kit.RADIUS_MD, fade_enter: true, fade_exit: true })
                     v.row("${entry.id}-loading", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: wait, align: .Center, justify: .Center }) { mut v =>
-                        v.name("Loading Image")
+                        v.describe_label("Loading Image")
                         v.role(.Image)
                         kit.spinner(mut v, "spinner", 18.0, p.text)
                     }
@@ -251,7 +251,7 @@ pub fn view(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>)
         bg: .Some(kit.shade(if p.dark { 0.86 } else { 0.82 })) })
     v.stack("lightbox", ui.Box { h: .Fill, style: layer }) { mut v =>
         v.describe_dialog()
-        v.name(entry.name())
+        v.describe_label(entry.name())
         let b = measure(v.vp(), ui.Size { w: 1.0, h: 1.0 })
         let window = v.vp()
         let area = viewport(window)

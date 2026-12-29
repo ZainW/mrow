@@ -43,7 +43,7 @@ fn role(r: ui.engine.Role) -> (u32,str) {
         .TabPanel | .ScrollView => (49,"scroll pane")
         .Button | .DefaultButton => (43,"button")
         .Checkbox => (7,"check box")
-        .Radio => (44,"radio button")
+        .RadioButton => (44,"radio button")
         .Switch | .ToggleButton => (62,"toggle button")
         .Slider => (51,"slider")
         .Separator => (50,"separator")
@@ -87,7 +87,7 @@ pub fn states(n: Node) -> u64 {
         mask |= bit(38) | bit(if n.aria.multiline { 17 } else { 26 })
     }
     if n.aria.vertical { mask |= bit(29) } else if n.role is .Slider | .TabList { mask |= bit(14) }
-    if n.role is .Radio | .Checkbox { mask |= bit(41) }
+    if n.role is .RadioButton | .Checkbox { mask |= bit(41) }
     if n.flags & ui.REQUIRED != 0 { mask |= bit(33) }
     if n.aria.mixed { mask |= bit(32) }
     else if n.flags & ui.CHECKED != 0 { mask |= bit(if n.role is .Switch | .ToggleButton { 20 } else { 4 }) }
@@ -106,7 +106,7 @@ fn state_words(n: Node) -> dbus.Value {
 /// AT-SPI carries the container's count on its descendants. A flat tree item
 /// can specify its own sibling count, independent of the outer list.
 fn set_size(t: Tree, n: Node) -> u64 {
-    if n.size != 0 && (n.pos != 0 || n.role is .Option | .ListItem | .TreeItem | .Row | .Tab | .Radio) { return n.size }
+    if n.size != 0 && (n.pos != 0 || n.role is .Option | .ListItem | .TreeItem | .Row | .Tab | .RadioButton) { return n.size }
     let parent = n.parent
     while parent != 0 && t.find(parent) is .Some(p) {
         if p.size != 0 { return p.size }

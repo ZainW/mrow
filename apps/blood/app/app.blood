@@ -6,7 +6,7 @@ pub struct Seat {
     pub id: u64 = MAIN
     pub key: str = "main"
     pub title: str = "Mrow"
-    pub size: ui.app.Size = ui.app.Size.new(1240.0, 820.0)
+    pub size: ui.Size = ui.Size.new(1240.0, 820.0)
     pub origin: Option<ui.app.Point> = .None
     pub maximized: bool = false
     pub full_screen: bool = false

@@ -50,7 +50,7 @@ fn next_sample(now: u64, fps: u64) -> u64 {
     let second = 1_000_000_000u64
     let part = now % second
     let frame = part * fps / second + 1
-    sat_add_u64(now - part, (frame * second + fps - 1) / fps)
+    std.u64.saturating_add(now - part, (frame * second + fps - 1) / fps)
 }
 
 @budget(max_heap_allocs: 0)

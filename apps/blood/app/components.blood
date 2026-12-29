@@ -96,7 +96,7 @@ pub fn avatar(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, key: str, per
     let b = ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, style: disc }
     v.stack(key, b) { mut v =>
         // Decide it here: a name outranks a `decorative` after the call, and the person would be read twice.
-        if named { v.name(person.name) } else { v.decorative() }
+        if named { v.describe_label(person.name) } else { v.decorative() }
         if pointer || !mrow.hover.on_now(app) { v.past_tab() }
         let url = avatar_url(person, app.store.prefs.hostname) ?? ""
         if !url.is_empty() && mrow.images.ready(app, url, .None, window) is .Some(i) {
@@ -151,7 +151,7 @@ pub fn pipeline_color(p: kit.Pal, status: data.PipelineStatus) -> ui.Color {
 pub fn pipeline_dot(mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str, status: data.PipelineStatus) {
     let st = v.style(ui.Style { bg: .Some(pipeline_color(p, status)), radius: 3.5 })
     v.rect(key, ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: st })
-    v.name("Pipeline: ${status.label()}")
+    v.describe_label("Pipeline: ${status.label()}")
     v.past_tab()
 }
 
@@ -178,7 +178,7 @@ pub fn state_icon(mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str, state: data.Re
         .Unknown => kit.icons.PLAIN_CIRCLE,
     }
     v.stack(key, ui.Box { w: .Fixed(size), h: .Fixed(size) }) { mut v =>
-        v.name(state.label())
+        v.describe_label(state.label())
         kit.icon(mut v, "mark", glyph, size, c)
         if state == .Approved { kit.icon(mut v, "check", kit.icons.SMALL_CHECK, size, p.paper) }
     }
@@ -193,7 +193,7 @@ pub fn comment_count(mut v: ui.View<mrow.Msg>, p: kit.Pal, key: str, n: u64, fre
     if n == 0 { return }
     let c = if fresh { p.accent } else { p.secondary }
     v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 3.0, align: .Center }) { mut v =>
-        v.name(thread_label(n, fresh))
+        v.describe_label(thread_label(n, fresh))
         v.past_tab()
         kit.icon(mut v, "bubble", if fresh { kit.icons.BUBBLE_12 } else { kit.icons.BUBBLE_LINE_12 }, 12.0, c)
         kit.face(mut v, "n", "$n", kit.mono(12.0, kit.MEDIUM).tabular(), c, c)

@@ -81,9 +81,9 @@ priv fn tree(w: ui.Scene<Msg>, app: App, opt: Options, window: u64 = MAIN) -> Tr
     for _i in 0..d.id.len() { says.push((0u32, 0u32)); named.push(.None); roles.push(.None); hidden.push(false); fields.push(false) }
     for m in d.marks {
         let i = m.node.to_u64()
-        if m.speech == .None && m.value_len > 0u32 { says[i] = (m.value_at, m.value_len) }
+        if m.speech == .None && m.extra == 0u8 && m.value_len > 0u32 { says[i] = (m.value_at, m.value_len) }
         if m.aria is .Some(a) { roles[i] = a.role }
-        if m.name.is_some() { named[i] = m.name } else if m.field_label.is_some() { named[i] = m.field_label }
+        if m.extra == ui.engine.MARK_LABEL && m.value_len > 0u32 { named[i] = .Some((m.value_at, m.value_len)) } else if m.field_label.is_some() { named[i] = m.field_label }
         if m.field_label.is_some() { fields[i] = true }
         if m.decorative { hidden[i] = true }
     }
@@ -133,7 +133,7 @@ priv fn tree(w: ui.Scene<Msg>, app: App, opt: Options, window: u64 = MAIN) -> Tr
             else if node.role != .Label || node.name != text { label = node.name.clone() }
             description = node.description.clone()
             if node.role == .TreeItem && node.aria.level != 0 { description = "level ${node.aria.level}" }
-            if node.role == .Radio && flags & ui.CHECKED != 0 { flags |= ui.SELECTED }
+            if node.role == .RadioButton && flags & ui.CHECKED != 0 { flags |= ui.SELECTED }
         } else {
             if fields[i] { role = "textbox" }
             else if roles[i] is .Some(kind) {
@@ -230,7 +230,7 @@ priv fn check_size(w: f32, h: f32, scale: f64) fails { Invalid } {
     }
 }
 
-priv fn capture(mut app: App, id: u64, size: ui.app.Size, opt: Options, fonts: Fonts) -> u8
+priv fn capture(mut app: App, id: u64, size: ui.Size, opt: Options, fonts: Fonts) -> u8
     needs { ui.WindowHost, std.sys.Fs, Native, std.tasks.Tasks } fails { Invalid, std.sys.IoError } {
     check_size(size.w, size.h, opt.scale)?
     let events: Vec<Event> = []
@@ -327,7 +327,7 @@ priv fn capture(mut app: App, id: u64, size: ui.app.Size, opt: Options, fonts: F
                     sh.close()
                     app.images.textures.clear()
                     Native.scale(scale.to_f32())
-                    surface = ui.app.Size.new(w.vp().w, w.vp().h)
+                    surface = ui.Size.new(w.vp().w, w.vp().h)
                     sh = ui.Window.open(surface.w, surface.h, "Mrow", if app.dark { .Dark } else { .Light }, mode)
                     if !sh.is_open() || !kit.register_fonts(mut sh, fonts.dir, fonts.icons) {
                         fail Invalid { message: "Couldn’t change capture scale." }
@@ -351,7 +351,7 @@ priv fn capture(mut app: App, id: u64, size: ui.app.Size, opt: Options, fonts: F
             continue
         }
         if now >= end && (surface.w != w.vp().w || surface.h != w.vp().h) {
-            surface = ui.app.Size.new(w.vp().w, w.vp().h)
+            surface = ui.Size.new(w.vp().w, w.vp().h)
             sh.close()
             app.images.textures.clear()
             sh = ui.Window.open(surface.w, surface.h, "Mrow", if app.dark { .Dark } else { .Light }, mode)

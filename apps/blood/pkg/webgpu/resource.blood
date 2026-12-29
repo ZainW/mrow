@@ -154,15 +154,21 @@ pub fn create_texture(h: u64, desc: u64) -> u64 {
             usage: t.usage.to_u32(), view_formats: move view_formats,
         })
         d.done()
-        named_texture(h, id, 0)
+        named_texture(h, id, 0, t.size.width, t.size.height)
     } }
 }
 
-fn named_texture(device: u64, id: bgpu_core.TextureId, surface: u64) -> u64 needs { std.Unsafe, C } {
+fn named_texture(device: u64, id: bgpu_core.TextureId, surface: u64, width: u32, height: u32) -> u64 needs { std.Unsafe, C } {
     let p = C.malloc(std.mem.size_of<NamedTexture>())
-    if p != 0 { store(p, NamedTexture { device, id, surface }) }
+    if p != 0 { store(p, NamedTexture { device, id, surface, width, height }) }
     p
 }
+
+@export("wgpuTextureGetWidth")
+pub fn texture_get_width(h: u64) -> u32 { provide { std.Unsafe } { if h == 0 { 0u32 } else { load<NamedTexture>(h).width } } }
+
+@export("wgpuTextureGetHeight")
+pub fn texture_get_height(h: u64) -> u32 { provide { std.Unsafe } { if h == 0 { 0u32 } else { load<NamedTexture>(h).height } } }
 
 /// A frame that was never shown goes back to its surface.
 @export("wgpuTextureRelease")

@@ -189,9 +189,17 @@ test "the row the keyboard reaches is brought into view" {
     t.key(.Up)
     assert in_view(t, end)
     let seen = t.seen()
-    assert seen.any({ e => e.focused && e.role == "textbox" && e.active_descendant != 0 &&
-        seen.any({ row => row.path.ends_with("/#${e.active_descendant}") && row.selected && row.position == found.len() && row.set_size == found.len() })
-    })
+    let found_active = false
+    for e in seen {
+        if e.focused && e.role == "textbox" && e.active_descendant != 0 {
+            for row in seen {
+                if row.path.ends_with("/#${e.active_descendant}") && row.selected && row.position == found.len() && row.set_size == found.len() {
+                    found_active = true
+                }
+            }
+        }
+    }
+    assert found_active
     t.types("x")
     assert t.shows("caption-go-to") && t.shows("caption-commands")
 }

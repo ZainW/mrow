@@ -784,7 +784,7 @@ pub fn rich_links<Msg>(mut v: ui.View<Msg>, key: str, text: str, spans: [kit.Spa
                 let hand = v.style(ui.Style { radius: 2.0, cursor: .Some(.Pointer) })
                 v.row("a", ui.Box { w: .Fixed(s.w), h: .Fixed(lh), style: hand }) { mut v =>
                     v.on_click(move msg)
-                    v.name(text[s.from..s.to])
+                    v.describe_label(text[s.from..s.to])
                     kit.tell(mut v, 0u8, "link")
                 }
             }

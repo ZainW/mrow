@@ -317,7 +317,7 @@ fn menu_level<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, label: str, s: ki
             // It stays a dialog to the toolkit, which keeps what is under one out of reach.
             v.describe_dialog()
             v.role(.Menu)
-            v.name(label)
+            v.describe_label(label)
             let place: u64 = 0
             for ix in 0u64..items.len() {
                 let it = items[ix]
@@ -335,7 +335,7 @@ fn menu_level<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, label: str, s: ki
                 let row = v.style(ui.Style { bg: if on { .Some(p.hover) } else { .None }, radius: RADIUS_SM })
                 v.row_ix(ix, ui.Box { h: .Fixed(MENU_ROW), style: row, gap: 8.0, align: .Center, pad: ui.Insets { left: 12.0, right: 6.0 } }) { mut v =>
                     if it.enabled { v.on_click(wrap(kit.MenuAct.Press { level, ix })) }
-                    v.name(it.title)
+                    v.describe_label(it.title)
                     let flags = (if it.ticked { ui.CHECKED } else { 0u8 }) | (if !it.enabled { ui.DISABLED } else { 0u8 })
                         | (if it.sub.len() > 0 && on && s.lit.len() > level + 1 { ui.EXPANDED } else { 0u8 })
                     kit.tell(mut v, flags, if it.sub.len() > 0 { "menu item, submenu" } else if it.keys.is_empty() { "menu item" } else { "menu item, ${it.keys}" })

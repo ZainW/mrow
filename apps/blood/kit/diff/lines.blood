@@ -633,8 +633,8 @@ fn diff_cell<Msg: std.Clone>(mut v: ui.View<Msg>, d: kit.DiffView, look: kit.Dif
         }
         if c.no_newline { let _ = v.paint_text("No newline at end of file", ui.PaintText { at: ui.Rect.new(x, l.set.height() - 1.25, 200.0, 18.0), color: kit.alpha(p.secondary, 0.6), font: quiet }) }
         if cursor { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, width, h), fill: ui.Color.clear(), border_w: 1.0, border_color: kit.alpha(p.accent, 0.55) }) }
-        if merge is .Some(_) && c.del is .Some(del) { v.name("changed line $number: ${d.diff.text_of(c.i ?? del)}, was: ${d.diff.text_of(del)}") }
-        else { v.name("${match c.kind { .Context => "unchanged", .Added => "added", .Removed => "removed" }} line $number: $said") }
+        if merge is .Some(_) && c.del is .Some(del) { v.describe_label("changed line $number: ${d.diff.text_of(c.i ?? del)}, was: ${d.diff.text_of(del)}") }
+        else { v.describe_label("${match c.kind { .Context => "unchanged", .Added => "added", .Removed => "removed" }} line $number: $said") }
         v.describe(0u8, "list item")
         v.past_tab()
         let sign: Option<(str, ui.Color)> = if merged { .Some(("~", p.amber)) } else { match c.kind { .Added => .Some(("+", p.green)), .Removed => .Some(("−", p.red)), .Context => .None } }

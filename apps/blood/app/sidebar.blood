@@ -511,7 +511,7 @@ fn filter_box(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, room: f32, 
             color: .Some(if app.filter.is_empty() { p.tertiary } else { p.text })
         })
         v.field("input", words, app.filter, ui.FieldSpec { w: .Fill, h: .Fixed(28.0), style: ink }) { move text => .Sidebar(window, .Typed(move text)) }
-        v.name(words)
+        v.describe_label(words)
         v.shortcut(mrow.actions.keys_label(app, .Filter))
         v.on_input { move e => match e.kind {
             .Key { key: .Escape, .. } => ui.Reply.Send(.Sidebar(window, .LeaveFilter))
@@ -562,7 +562,7 @@ fn list(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, mut v: ui.View<mr
     let title = store.mode.title()
     if first_load(store) {
         v.col("queue", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-            v.name(title)
+            v.describe_label(title)
             loading(store, layout, p, mut v)
         }
         return
@@ -570,7 +570,7 @@ fn list(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, mut v: ui.View<mr
     let all = app.sidebar.lines[..]
     if all.is_empty() {
         v.col("queue", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            v.name(title)
+            v.describe_label(title)
             v.role(.ListBox)
             empty_state(app, layout, p, mut v)
         }
@@ -584,7 +584,7 @@ fn list(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, mut v: ui.View<mr
     let window = layout.window
     if app.sidebar.held is .Some(h) && place(app, h.0) != app.sidebar.held { v.tell(message(layout, .Keep)) }
     v.col("queue", ui.Box { h: .Fill, style: v.style(ui.Style { focus_ring: .Never }) }) { mut v =>
-        v.name(title)
+        v.describe_label(title)
         v.role(.ListBox)
         rows(app, layout, p, all, mut v)
     }
@@ -601,7 +601,7 @@ fn loading(store: data.Store, layout: mrow.layout.Layout, p: kit.Pal, mut v: ui.
     let references: [f32; 3] = [74.0, 58.0, 86.0]
     let authors: [f32; 3] = [96.0, 72.0, 110.0]
     v.col("queue-loading", ui.Box { pad: ui.Insets { bottom: 8.0 } }) { mut v =>
-        v.name("Asking ${store.forge.name()}…")
+        v.describe_label("Asking ${store.forge.name()}…")
         v.describe(0u8, "status")
         v.col("title", ui.Box { h: .Fixed(if store.mode == .Mine { 35.0 } else { 33.0 }), justify: .End, pad: ui.Insets { left: 18.0, bottom: 7.0 } }) { mut v =>
             kit.skeleton(mut v, p, "bar", 64.0, 9.0, 3.0)
@@ -742,7 +742,7 @@ fn slowed_note(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, mut v: ui.
     let whole = width(mut v, "$head$tail", small()) <= room
     let line = "$head$tail"
     v.col("slowed-down", ui.Box { pad: ui.Insets { left: 16.0, right: 16.0, top: 8.0 } }) { mut v =>
-        v.name(line)
+        v.describe_label(line)
         v.describe(0u8, "status")
         let _ = kit.para(mut v, "words", if whole { line } else { "${head.trim_end()}\n$tail" }, small(), p.tertiary, room)
         v.decorative()

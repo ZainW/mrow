@@ -183,7 +183,7 @@ pub fn panel<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, s: kit.P
                     v.presence(ui.Presence { from: grow(look.side, look.align), enter: .Spring(0.20), exit: .Spring(0.15) })
                 }
                 v.describe_dialog()
-                v.name(look.label)
+                v.describe_label(look.label)
                 body(mut v)
             }
         }
@@ -212,7 +212,7 @@ fn sheet_in<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, title: st
             let st = v.style(ui.Style { clip_children: true, ..kit.surface(p, kit.Raise.Sheet) })
             v.col("sheet", ui.Box { w: .Fixed(w), h: tall, max_h: most, style: st, pad: ui.Insets.all(pad) }) { mut v =>
                 v.describe_dialog()
-                v.name(title)
+                v.describe_label(title)
                 body(mut v)
             }
         }
@@ -322,8 +322,10 @@ fn described<Msg>(mut v: ui.View<Msg>, text: str, keys: [str]) {
     let had = ""
     for m in v.decl.marks {
         if m.node != node { continue }
-        if m.name is .Some((at, len)) { name = std.text.from_utf8_lossy(v.decl.bytes[at.to_u64()..(at + len).to_u64()]) }
-        if m.value_len > 0u32 { had = std.text.from_utf8_lossy(v.decl.bytes[m.value_at.to_u64()..(m.value_at + m.value_len).to_u64()]) }
+        if m.extra == ui.engine.MARK_LABEL && m.value_len > 0u32 {
+            name = std.text.from_utf8_lossy(v.decl.bytes[m.value_at.to_u64()..(m.value_at + m.value_len).to_u64()])
+        }
+        if m.extra == 0u8 && m.value_len > 0u32 { had = std.text.from_utf8_lossy(v.decl.bytes[m.value_at.to_u64()..(m.value_at + m.value_len).to_u64()]) }
     }
     if name.is_empty() { return }
     tip_shortcut(mut v, keys)
@@ -559,7 +561,7 @@ pub fn hover_card<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, h: kit.Hover,
         let st = v.style(ui.Style { clip_children: true, ..kit.surface(p, kit.Raise.Panel) })
         v.col_ix(h.what, ui.Box { w: .Fixed(width), h: .Fixed(height), style: st, pad: ui.Insets.all(4.0) }) { mut v =>
             v.presence(ui.Presence { from: grow(.Above, .Start), enter: if h.at_once { .Instant } else { .Spring(0.30) }, exit: .Spring(0.24) })
-            v.name(label)
+            v.describe_label(label)
             kit.tell(mut v, 0u8, "note")
             body(mut v)
         }

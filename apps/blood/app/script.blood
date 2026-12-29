@@ -475,7 +475,7 @@ priv fn position(w: ui.Scene<Msg>, key: str, x: f32, y: f32) -> (f32, f32) fails
 /// which Scene.input_with's plain Input doesn't carry.
 priv fn deliver(mut w: ui.Scene<Msg>, mut app: App, id: u64, move ev: ui.Input, meta: ui.engine.InputMeta, extra: str) {
     let (driver, pump) = if extra == "mods" { ui.engine.InputDriver.begin_mods(mut w, meta.mods, meta.time_ns) }
-        else if extra == "up" && ev is .Key { key, .. } { ui.engine.InputDriver.release(mut w, key, meta) }
+        else if extra == "up" && ev is .Key { key, .. } { ui.engine.InputDriver.begin_key_up(mut w, key, meta.mods, meta.time_ns) }
         else { ui.engine.InputDriver.begin_input_with_meta(mut w, ev, 0, meta) }
     pump_input(mut w, mut app, id, move driver, move pump)
 }
@@ -509,7 +509,7 @@ priv fn pump_drawing(mut w: ui.Scene<Msg>, mut app: App, id: u64, move driver: u
             .On { msg } => {
                 let cmds = ui.dispatch_prepare(mut w)
                 update(mut app, move msg, mut cmds)
-                ui.dispatch_commit(mut w, move cmds)
+                ui.dispatch_enqueue(mut w, move cmds); ui.start_refresh_draft(mut w)
                 pump = .Draw
             }
         }

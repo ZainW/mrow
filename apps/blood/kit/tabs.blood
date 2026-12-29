@@ -272,7 +272,7 @@ fn tab_chip<Msg>(mut v: ui.View<Msg>, p: kit.Pal, items: [kit.Tab], look: kit.Ta
         v.on_click(wrap(kit.TabAct.Open { ix }))
         v.focus_by_keys()
         if ix != lane.stop { v.past_tab() }
-        v.name(if t.name.is_empty() { "${t.lead} ${t.title}" } else { t.name.clone() })
+        v.describe_label(if t.name.is_empty() { "${t.lead} ${t.title}" } else { t.name.clone() })
         let says = if dot { if t.says.is_empty() { "Unread" } else { "Unread, ${t.says}" } } else { t.says.clone() }
         v.role(.Tab)
         v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), says)
@@ -381,7 +381,7 @@ pub fn tabs<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, state: kit.TabStrip,
     let start = tab_left(stop, n, apart) - scroll
     let clipped = scrolls && (start + TAB_MIN <= 0.0 || start >= room)
     v.stack(key, ui.Box { h: .Fixed(TAB_H), max_w: if look.room > 0.0 { whole } else { 0.0 } }) { mut v =>
-        v.name(look.name)
+        v.describe_label(look.name)
         v.role(.TabList)
         if !clipped { v.past_tab() }
         v.focus_by_keys()

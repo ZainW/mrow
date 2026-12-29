@@ -31,7 +31,7 @@ priv struct Options {
     priv theme: str = ""
     priv window: str = "main"
     priv list_windows: bool = false
-    priv size: Option<ui.app.Size> = .None
+    priv size: Option<ui.Size> = .None
     priv scale: f64 = 2.0
     priv snap: str = ""
     priv tree: str = ""
@@ -78,7 +78,7 @@ priv fn parse(args: Vec<str>) -> Options fails { Invalid } {
                 let w = std.num.parse_u64(parts[0]) ?? 0
                 let h = if parts.len() == 2 { std.num.parse_u64(parts[1]) ?? 0 } else { 0 }
                 if w == 0 || h == 0 || w > 16384 || h > 16384 { fail Invalid { message: "Invalid size: $arg" } }
-                opt.size = .Some(ui.app.Size.new(w.to_f32(), h.to_f32()))
+                opt.size = .Some(ui.Size.new(w.to_f32(), h.to_f32()))
             }
             _ => fail Invalid { message: "Invalid option: $flag $arg" }
         }

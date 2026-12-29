@@ -126,7 +126,7 @@ priv fn draw(mut v: ui.View<mrow.Msg>, scene: diagrams.Scene, source: str, box: 
                 v.role(.Presentation)
                 v.rect("label", ui.Box.fixed(l.size.width * scale, l.size.height * scale))
                 v.role(.Label)
-                v.name(l.text)
+                v.describe_label(l.text)
             }
         }
     }

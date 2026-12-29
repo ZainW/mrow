@@ -274,7 +274,7 @@ priv fn greeting(s: mrow.App, p: kit.Pal, item: data.MergeRequest, chat: ask.Cha
         let ty = kit.sans(13.0, 400.0).lines(1.45)
         let laid = kit.lay(mut v, text, [], ty, kit.Wrap { width: width - 56.0 })
         v.col("description", ui.Box.fixed(laid.width, laid.height())) { mut v =>
-            v.name(text)
+            v.describe_label(text)
             let font = ui.Font.aligned(ty.size, ty.face(), .Center)
             for i in 0..laid.lines.to_u64() {
                 let start = kit.line_start(text, laid, i.to_u32())
@@ -351,7 +351,7 @@ pub fn view(s: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>) {
     let style = v.style(ui.Style { radius: kit.CARD_RADIUS, bg: .Some(p.paper), border_w: 1.0, border: .Some(p.line), clip_children: true })
     if !moves(s) { v.cut_exit(moving_group(), true) }
     v.col("ask", ui.Box { style, h: .Fill }) { mut v =>
-            v.name("Ask ${s.ask.agent_for(item.id).name()}")
+            v.describe_label("Ask ${s.ask.agent_for(item.id).name()}")
             v.describe(0u8, "complementary")
             header(s, p, item, chat, mut v)
             if chat.is_empty() {

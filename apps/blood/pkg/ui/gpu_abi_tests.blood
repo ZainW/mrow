@@ -318,17 +318,21 @@ priv fn txc_milli(pt: f32) -> u16 {
     ui.engine.text_run(ui.Rect.zero(), ui.Rect.zero(), 0u32, 0u32, pt, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8).size_milli
 }
 
-test "txc size_pt_to_milli keeps exact 1/16 pt precision with no bucketing" {
-    assert txc_milli(20.3) == 325u16
-    assert txc_milli(13.0) == 208u16
-    assert txc_milli(0.01) == 1u16
-    assert txc_milli(4095.9375) == 65535u16
+test "txc size_pt_to_milli keeps exact 1/64 pt precision with no bucketing" {
+    assert txc_milli(20.3) == 1299u16
+    assert txc_milli(20.2) == 1293u16
+    assert txc_milli(15.6) == 998u16
+    assert txc_milli(13.0) == 832u16
+    assert txc_milli(0.005) == 1u16
+    assert txc_milli(1023.984375) == 65535u16
     let zero: f32 = 0.0
     let nan: f32 = zero / zero
+    let ninf: f32 = -1.0 / zero
     assert txc_milli(nan) == 0u16
+    assert txc_milli(ninf) == 0u16
     assert txc_milli(-1.0) == 0u16
     assert txc_milli(0.0) == 0u16
-    assert ui.engine.icon_run(ui.Rect.zero(), ui.Rect.zero(), 0u32, 0u32, 20.3, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8).size_milli == 325u16
+    assert ui.engine.icon_run(ui.Rect.zero(), ui.Rect.zero(), 0u32, 0u32, 20.3, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8).size_milli == 1299u16
 }
 
 @derive(Copy)
@@ -409,9 +413,10 @@ test "an external slot is 1 through MAX_EXTERNAL, its image id sets IMAGE_EXTERN
     assert im.image == ui.IMAGE_EXTERNAL | 3u32
 }
 
-test "txc exact sizes saturate at 65535 past 4095.9375 pt and never wrap to a 0-point face" {
-    assert txc_milli(4095.9375) == 65535u16
-    assert txc_milli(4096.0) == 65535u16
+test "txc exact sizes saturate at 65535 past 1023.984375 pt and never wrap to a 0-point face" {
+    assert txc_milli(1023.984375) == 65535u16
+    assert txc_milli(1023.98) == 65535u16
+    assert txc_milli(1024.0) == 65535u16
     assert txc_milli(9999.0) == 65535u16
     let zero: f32 = 0.0
     let pinf: f32 = 1.0 / zero
@@ -432,7 +437,7 @@ test "IconRun derives one 48-byte 16-aligned layout for C and Metal, and builds 
     assert a1 == a0 && fb.icons.len() == 4u64
     assert fb.icons[0u64].kind == (ui.engine.ICON_SYMBOL | ui.engine.ICON_OVERLAY)
     assert fb.icons[0u64].weight == (2u8 | ui.engine.ICON_MULTICOLOR)
-    assert fb.icons[0u64].size_milli == 288u16
+    assert fb.icons[0u64].size_milli == 1152u16
     assert fb.icons[1u64].kind == ui.engine.ICON_FILE && fb.icons[1u64].rgba[3u64] == 200u8
     assert fb.icons[2u64].kind == ui.engine.ICON_EMOJI && fb.icons[2u64].byte_len == 4u32
     assert fb.icons[3u64].kind == ui.engine.ICON_PREWARM && fb.icons[3u64].size_milli == 0u16
@@ -1532,7 +1537,7 @@ priv struct TallFieldApp {
 priv fn tall_field_draw(s: TallFieldApp, mut v: ui.View<TallFieldMsg>) {
     let fh: f32 = if s.tall { 80.0 } else { 34.0 }
     let frac_font = ui.Font.sized(13.03, ui.FACE_REGULAR)
-    let sel = ui.FieldSelection { anchor: 0u64, caret: 0u64 }
+    let sel = ui.doc.Selection { anchor: 0u64, caret: 0u64 }
     let half_st = v.style(ui.Style { scale: 0.5, anchor_x: 0.0, anchor_y: 0.0 })
     let dbl_st = v.style(ui.Style {
         scale: 2.0
@@ -1624,7 +1629,7 @@ priv fn assert_centered_single_line_run(
 ) {
     let rc = std.simd.f32x4.to_array(r.rect)
     let sh = std.simd.f32x2.to_array(r.shift)
-    let dec_pt = r.size_milli.to_f32() / 16.0
+    let dec_pt = r.size_milli.to_f32() / 64.0
     let nat_h = rc[3u64] / scale_y
     assert (r.align & ui.engine.RUN_TRIM_CAP) == 0u8
     assert !ui.engine.text_run_is_wrapped(r.align, raw_pt, nat_h)
@@ -1712,11 +1717,11 @@ test "tall single-line field stays centered, unwrapped, and baseline-aligned" {
     // Non-field tall text and multiline fields keep the wrapped path.
     let .Some(plain) = find_run_by_text(bytes, runs, "PlainTall") else { assert false; return }
     let plain_rc = std.simd.f32x4.to_array(plain.rect)
-    let plain_pt = plain.size_milli.to_f32() / 16.0
+    let plain_pt = plain.size_milli.to_f32() / 64.0
     assert ui.engine.text_run_is_wrapped(plain.align, plain_pt, plain_rc[3u64])
     let .Some(multi) = find_run_by_text(bytes, runs, "MultiTall") else { assert false; return }
     let multi_rc = std.simd.f32x4.to_array(multi.rect)
-    let multi_pt = multi.size_milli.to_f32() / 16.0
+    let multi_pt = multi.size_milli.to_f32() / 64.0
     assert ui.engine.text_run_is_wrapped(multi.align, multi_pt, multi_rc[3u64])
 
     // Capture ghost rects before exit, then verify single-line (1x/0.5x/2x) and multiline ghosts.
@@ -1758,7 +1763,7 @@ test "tall single-line field stays centered, unwrapped, and baseline-aligned" {
 
     let .Some(gml) = find_run_by_text(gbuf, gruns, "GhostMulti") else { assert false; return }
     let gml_rc = std.simd.f32x4.to_array(gml.rect)
-    let gml_pt = gml.size_milli.to_f32() / 16.0
+    let gml_pt = gml.size_milli.to_f32() / 64.0
     assert ui.engine.text_run_is_wrapped(gml.align, gml_pt, gml_rc[3u64])
 }
 
@@ -1778,8 +1783,8 @@ test "single_line_field_text_band guards non-finite inputs, quantization, and sc
     assert !std.f32.is_finite(single_line_field_text_band(nan_h, 13.0, 1.0, 1.0).h)
     // Overflowing max_h leaves the rect untouched instead of producing NaN/Inf.
     assert single_line_field_text_band(sample, 13.0, 1.0, 1.0e38) == sample
-    // 13.03 pt rounds down to 13.0 pt in 1/16 pt size_milli; band stays <= 26.0 pt (< 13.0 * 2.2).
-    let qband = single_line_field_text_band(sample, 13.03, 1.0, 1.0)
+    // 13.007 pt rounds down to 13.0 pt in 1/64 pt size_milli; band stays <= 26.0 pt (< 13.0 * 2.2).
+    let qband = single_line_field_text_band(sample, 13.007, 1.0, 1.0)
     assert (qband.h - 26.0).abs() < 0.001 && (qband.y - 37.0).abs() < 0.001
     // Effective vertical scale matches ui_run_scale_y (zoom_y -> zoom -> 1.0).
     let half = single_line_field_text_band(sample, 13.0, 0.5, 0.0)
@@ -1807,7 +1812,7 @@ priv fn ml_scale_draw(_s: u64, mut v: ui.View<u64>) {
     let pad = ui.Insets { top: 20.0 }
     let bx = ui.Box { w: .Fixed(240.0), h: .Fixed(120.0), style: clip, pad }
     v.col("root", bx) { mut v =>
-        v.platform_field("f", "Msg", "abc", ui.FieldSelection { anchor: 0, caret: 0 }, 0u64, true,
+        v.platform_field("f", "Msg", "abc", ui.doc.Selection { anchor: 0, caret: 0 }, 0u64, true,
             ui.FieldSpec { h: .Fixed { pt: 60.0 }, style: zero, top_inset: 16.0, scroll_y: 20.0 })
     }
 }
@@ -1838,8 +1843,7 @@ test "encode_gpu orders card focus layers, scales multiline slides, and guards s
         let w = ui.Scene.open<u64>(16, 200.0, 200.0)
         let sh = ui.Window.headless(.Dark)
         let _ = w.step_with(with_tail, mut sh, ui.OutlineText {}, card_focus_draw)
-        w.slab.shown.rotation_from = 2u64
-        w.slab.shown.rotation_end = 3u64
+        assert card_push(mut w.slab.shown, ui.engine.CardSlot { from: 2u64, to: 3u64 })
         w.slab.shown.style[2u64].rotation = 0.25
         w.slab.shown.focus_state_layer = true
         w.slab.shown.focus_anchor = 1u32
@@ -1909,23 +1913,25 @@ test "encode_gpu orders card focus layers, scales multiline slides, and guards s
     let sw = ui.Scene.open<u64>(16, 200.0, 200.0)
     let ssh = ui.Window.headless(.Dark)
     let _ = sw.step_with(0u64, mut ssh, ui.OutlineText {}, stretch_clip_draw)
-    sw.slab.shown.rotation_from = 1u64
-    sw.slab.shown.rotation_end = 2u64
-    sw.slab.shown.stretch_y = 0.1
-    sw.slab.shown.stretch_rect = ui.Rect.new(10.0, 20.0, 100.0, 80.0)
     let sub = ui.Rect.new(10.0, 25.0, 100.0, 60.0)
-    sw.slab.shown.stretch_clip = sub
+    assert card_push(mut sw.slab.shown, ui.engine.CardSlot {
+        from: 1u64
+        to: 2u64
+        stretch_y: 0.1
+        stretch_rect: ui.Rect.new(10.0, 20.0, 100.0, 80.0)
+        stretch_clip: sub
+    })
     ssh.core.fb.ensure_for(sw.slab.v.decl, sw.slab.shown)
     encode_gpu(sw.slab.v.decl, sw.slab.shown, .Dark, mut ssh.core.fb)
     assert count_stretch_markers(ssh.core.fb) == (1u64, true)
     assert std.simd.f32x2.to_array(ssh.core.fb.runs[0u64].shift) == [10.0, 20.0]
     for bad in [ui.Rect.new(10.0, 20.0, 0.0, 80.0), ui.Rect.new(std.f32.NAN, 20.0, 100.0, 80.0)] {
-        sw.slab.shown.stretch_clip = bad
+        sw.slab.shown.card_slots[0u64].stretch_clip = bad
         encode_gpu(sw.slab.v.decl, sw.slab.shown, .Dark, mut ssh.core.fb)
         assert count_stretch_markers(ssh.core.fb) == (0u64, false)
         assert std.simd.f32x2.to_array(ssh.core.fb.runs[0u64].shift) == [0.0, 0.0]
     }
-    sw.slab.shown.stretch_clip = sub
+    sw.slab.shown.card_slots[0u64].stretch_clip = sub
     for k in 0u64..MAX_CLIPS {
         sw.slab.shown.clips.push(ui.Rect.new(k.to_f32(), 0.0, 1.0, 1.0))
     }

@@ -399,7 +399,7 @@ pub fn toolbar(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, 
         }
         if busy {
             kit.spinner(mut v, "busy", 12.0, p.text)
-            v.name("Comparing revisions…")
+            v.describe_label("Comparing revisions…")
             if at.room == .Wide || !newer { kit.label(mut v, "comparing", "Comparing…", small, p.secondary) }
         } else if !newer && !saved && !loaded {
             kit.chrome_button(mut v, p, "analyze-files", kit.ChromeButton { title: "Analyze Functions", style: .Text }, .DetailGuide(window, .Analyze))

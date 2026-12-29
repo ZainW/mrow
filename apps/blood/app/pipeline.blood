@@ -312,7 +312,7 @@ priv fn failure(p: kit.Pal, line: str, width: f32, mut v: ui.View<mrow.Msg>) {
     // rune-kit's callout: 12 by 10 points of room inside its line, and 10 between its mark and words.
     v.row("failure", ui.Box { style: st, pad: ui.Insets.xy(13.0, 11.0), gap: 10.0 }) { mut v =>
         v.role(.Status)
-        v.name(line)
+        v.describe_label(line)
         v.col("lead", ui.Box { w: .Fixed(16.0), h: .Fixed(20.0), justify: .Center }) { mut v => kit.failed_mark(mut v, p, "mark") }
         let _ = kit.para_with(mut v, "error", line, [], kit.sans(13.0, kit.REGULAR), p.text,
             kit.Wrap { width: std.num.max<f32>(1.0, width - 52.0), anywhere: true })
@@ -451,7 +451,7 @@ priv fn log_view(app: mrow.App, w: u64, p: kit.Pal, j: data.CiJob, label: str, k
     let pad = ui.Insets { top: 2.0, bottom: 4.0, left: 6.0, right: 6.0 }
     v.col("job-log-${j.id}", ui.Box { pad }) { mut v =>
         v.role(.Region)
-        v.name(label)
+        v.describe_label(label)
         if app.store.job_logs.get_view(key) is .Some(load) && load is .Failed(error) {
             failure(p, "Couldn’t load the log: $error", width, mut v)
         } else {
@@ -529,7 +529,7 @@ priv fn find_bar(app: mrow.App, w: u64, p: kit.Pal, key: str, f: Find, field: ui
     let pad = ui.Insets { left: 16.0, right: 8.0 }
     v.row("log-find", ui.Box { h: .Fixed(32.0), gap: 4.0, pad, align: .Center, style: st }) { mut v =>
         v.role(.Search)
-        v.name("Find in this log")
+        v.describe_label("Find in this log")
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 31.0, width, 1.0), fill: p.line })
         v.row("leading", ui.Box { w: .Fixed(16.0) }) { mut v =>
             kit.icon(mut v, "icon", kit.icons.SEARCH, 14.0, p.tertiary)
@@ -539,7 +539,7 @@ priv fn find_bar(app: mrow.App, w: u64, p: kit.Pal, key: str, f: Find, field: ui
         v.text_field("log-query", "Find in this log", f.query, ui.FieldSpec { w: .Fill, h: .Fixed(16.0), style: ink }) { move change =>
             .Pipeline(w, .Edit(key.clone(), move change, width))
         }
-        v.name("Find in this log")
+        v.describe_label("Find in this log")
         v.on_input { move e =>
             match e.kind {
                 .Focus => .Send(.Pipeline(w,.Focus(.Some((key.clone(),field,width)))))
@@ -554,7 +554,7 @@ priv fn find_bar(app: mrow.App, w: u64, p: kit.Pal, key: str, f: Find, field: ui
         if !status.is_empty() {
             v.row("status", ui.Box { w: .Hug, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
                 v.aria(ui.Aria { role: .Some(.Status), live: .Polite })
-                v.name(status)
+                v.describe_label(status)
                 kit.label(mut v, "label", status, kit.sans(11.0, kit.REGULAR).tabular().lh_pt(12.0), if n == 0 { p.red } else { p.secondary })
                 v.decorative()
             }
@@ -680,7 +680,7 @@ priv fn log_lines(app: mrow.App, w: u64, p: kit.Pal, job: data.CiJob, key: str, 
     let style = v.style(ui.Style { clip_children: true })
     v.list("log-lines", ui.Box { h: .Fixed(h), style }, at) { mut v =>
         v.aria(ui.Aria { role: .Some(.Log), live: .Polite })
-        v.name("Log of ${job.name}")
+        v.describe_label("Log of ${job.name}")
         v.on_key(.Char('a'), ui.Mods { cmd: true }, .Pipeline(w, .All(key.clone())))
         v.on_key(.Char('c'), ui.Mods { cmd: true }, .Pipeline(w, .Copy(key.clone())))
         for i in first..end {
@@ -756,7 +756,7 @@ priv fn draw_row(p: kit.Pal, line: data.ansi.Line, row: Row, find: Option<view F
     mut v: ui.View<mrow.Msg>) {
     let text: view str = line.text
     v.role(.Label)
-    v.name(text[row.start..row.end])
+    v.describe_label(text[row.start..row.end])
     let run: u64 = 0
     let hi = line.runs.len()
     while run < hi {

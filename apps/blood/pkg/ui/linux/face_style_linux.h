@@ -243,7 +243,7 @@ static inline void ui_face_apply_axes(FT_Library lib, FT_Face face, const UiFace
 // A face core the shaper already made (text_linux.c), borrowed by the measurer so widths and
 // glyphs come from one FreeType face and HarfBuzz font. Acquire for a registered slot (0 or
 // UI_FACE_USER..UI_FACE_SLOTS-1) or a book face's slot (UI_FACE_SLOTS + book) at a size in
-// sixteenths of a point; NULL for a system/fallback face or one that will not open. The measurer
+// sixty-fourths of a point; NULL for a system/fallback face or one that will not open. The measurer
 // releases it when it drops the face. The caller is on the thread that lays out and shapes.
 typedef struct UiTextFace UiTextFace;
 UiTextFace *ui_text_face_acquire(UiText *t, uint32_t slot, uint16_t size_milli);

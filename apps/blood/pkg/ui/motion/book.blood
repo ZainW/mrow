@@ -85,7 +85,7 @@ fn SpringBook.at(mut b: ui.engine.SpringBook, id: ui.Id, target: f32, token: mot
         b.items[i].before = .Some(b.items[i].track)
         b.items[i].track.aim(target, token, if instant { .Instant } else { b.pref }, now_ns)
     }
-    b.items[i].track.sample(if frame_end { ui.sat_add_u64(now_ns, b.step_ns) } else { now_ns }).x
+    b.items[i].track.sample(if frame_end { std.u64.saturating_add(now_ns, b.step_ns) } else { now_ns }).x
 }
 
 /// Keeps what the draw at `now_ns` asked for and drops the springs it left out.
