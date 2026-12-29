@@ -34,7 +34,7 @@ pub(super) const FILES: &str = "diff-files";
 pub(super) const HUNK_HEIGHT: f32 = 28.0;
 pub(super) const CARD: &str = "diff";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Entry {
     Section(usize),
     File(usize),
@@ -70,6 +70,30 @@ impl Entries {
 
     pub(super) fn of(&self, entry: Entry) -> Option<usize> {
         self.0.iter().position(|&e| e == entry)
+    }
+
+    fn matcher<'a>(&self, old: &'a Entries, old_files: &'a [FileDiff], files: &[FileDiff], fresh: bool) -> impl Fn(usize) -> Option<usize> + 'a {
+        let mut by_entry: HashMap<Entry, usize> = HashMap::new();
+        let mut by_id: HashMap<String, usize> = HashMap::new();
+        if !old.0.is_empty() {
+            for (e, entry) in self.0.iter().enumerate() {
+                by_entry.entry(*entry).or_insert(e);
+            }
+            if fresh {
+                for (f, file) in files.iter().enumerate() {
+                    by_id.entry(file.id()).or_insert(f);
+                }
+            }
+        }
+        move |e: usize| match old.at(e)? {
+            Entry::File(f) if fresh => {
+                let id = old_files[f].id();
+                let f = *by_id.get(&id)?;
+                by_entry.get(&Entry::File(f)).copied()
+            }
+            Entry::Section(_) if fresh => None,
+            entry => by_entry.get(&entry).copied(),
+        }
     }
 }
 
@@ -205,11 +229,7 @@ impl Shown {
         let fresh = !Rc::ptr_eq(&self.files, files);
         let (old_files, old) = (self.files.clone(), self.entries.clone());
         let was_folded: Vec<bool> = (0..old.0.len()).map(|e| self.diff.collapsed(e)).collect();
-        let now = |e: usize| match old.at(e)? {
-            Entry::File(f) if fresh => entries.of(Entry::File(files.iter().position(|file| file.id() == old_files[f].id())?)),
-            Entry::Section(_) if fresh => None,
-            entry => entries.of(entry),
-        };
+        let now = entries.matcher(&old, old_files.as_slice(), files.as_slice(), fresh);
         let turned = |e: usize| now(e).is_some_and(|now| folded[now] && !was_folded[e]);
         let top = self.diff.visible_rows().start;
         let under_header = top + (HEADER / LINE).ceil() as usize;
@@ -1564,6 +1584,103 @@ pub(crate) mod tests {
                 press(&mut rt, Key::Enter);
                 assert!(!prefs::read(|p| p.files_hidden) && has_key(&rt, FILES));
                 assert_eq!(card(&rt), was.1);
+            }
+        }
+    }
+
+    #[test]
+    fn indexed_matching_agrees_with_scanning_for_every_case() {
+        let file = |old: &str, new: &str| FileDiff {
+            old_path: old.into(),
+            new_path: new.into(),
+            diff: String::new(),
+            new_file: false,
+            renamed_file: false,
+            deleted_file: false,
+            too_large: false,
+            collapsed: false,
+            generated_file: false,
+            lines: vec![],
+            added: 0,
+            removed: 0,
+            digest: 0,
+        };
+        let check = |old_files: &[FileDiff], old: &Entries, new_files: &[FileDiff], new: &Entries, fresh: bool, label: &str| {
+            let was = |e: usize| match old.at(e)? {
+                Entry::File(f) if fresh => new.of(Entry::File(new_files.iter().position(|file| file.id() == old_files[f].id())?)),
+                Entry::Section(_) if fresh => None,
+                entry => new.of(entry),
+            };
+            let now = new.matcher(old, old_files, new_files, fresh);
+            for e in 0..old.0.len() + 3 {
+                assert_eq!(now(e), was(e), "{label}: fresh {fresh}, old entry {e}, old {:?}, new {:?}", old.0, new.0);
+            }
+        };
+
+        let old_files = vec![
+            file("src/a.rs", "src/a.rs"),
+            file("src/old.rs", "src/old.rs"),
+            file("x", "y→z"),
+            file("src/dup.rs", "src/dup.rs"),
+            file("src/dup.rs", "src/dup.rs"),
+            file("src/visible_dup.rs", "src/visible_dup.rs"),
+        ];
+        let new_files = vec![
+            file("src/a.rs", "src/a.rs"),
+            file("src/old.rs", "src/renamed.rs"),
+            file("x→y", "z"),
+            file("src/dup.rs", "src/dup.rs"),
+            file("src/dup.rs", "src/dup.rs"),
+            file("src/visible_dup.rs", "src/visible_dup.rs"),
+            file("src/visible_dup.rs", "src/visible_dup.rs"),
+        ];
+        let old_entries = Entries(vec![
+            Entry::Section(0),
+            Entry::File(0),
+            Entry::File(1),
+            Entry::File(2),
+            Entry::File(3),
+            Entry::File(3),
+            Entry::File(4),
+            Entry::File(5),
+            Entry::Section(1),
+        ]);
+        let new_entries =
+            Entries(vec![Entry::Section(0), Entry::File(0), Entry::File(1), Entry::File(2), Entry::File(2), Entry::File(4), Entry::File(5), Entry::Section(1)]);
+        for fresh in [false, true] {
+            check(&old_files, &old_entries, &new_files, &new_entries, fresh, "edge cases");
+            check(&old_files, &Entries(vec![]), &new_files, &new_entries, fresh, "empty old");
+            check(&old_files, &old_entries, &new_files, &Entries(vec![]), fresh, "empty new");
+        }
+        // The first new file with `src/dup.rs`'s id is hidden from new_entries, so even the visible duplicate must not be used.
+        assert_eq!(new_entries.matcher(&old_entries, &old_files, &new_files, true)(4), None);
+        assert_eq!(new_entries.matcher(&old_entries, &old_files, &new_files, true)(7), Some(6));
+        assert_eq!(new_entries.matcher(&old_entries, &old_files, &new_files, false)(7), new_entries.of(Entry::File(5)));
+
+        fn rnd(seed: &mut u64, n: usize) -> usize {
+            *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((*seed >> 33) as usize) % n
+        }
+        fn make_entries(seed: &mut u64, count: usize, files: usize) -> Entries {
+            let mut out = Vec::with_capacity(count);
+            for _ in 0..count {
+                out.push(if files == 0 || rnd(seed, 4) == 0 { Entry::Section(rnd(seed, 3)) } else { Entry::File(rnd(seed, files)) });
+            }
+            Entries(out)
+        }
+        let names = ["a", "b", "a→b", "a→b→c", "old", "new", ""];
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        for round in 0..200 {
+            let old_files: Vec<FileDiff> =
+                (0..rnd(&mut seed, 7)).map(|_| file(names[rnd(&mut seed, names.len())], names[rnd(&mut seed, names.len())])).collect();
+            let new_files: Vec<FileDiff> =
+                (0..rnd(&mut seed, 8)).map(|_| file(names[rnd(&mut seed, names.len())], names[rnd(&mut seed, names.len())])).collect();
+            let old_count = rnd(&mut seed, 9);
+            let old_entries = make_entries(&mut seed, old_count, old_files.len());
+            let new_count = rnd(&mut seed, 10);
+            let new_entries = make_entries(&mut seed, new_count, new_files.len());
+            for fresh in [false, true] {
+                check(&old_files, &old_entries, &new_files, &new_entries, fresh, &format!("round {round}"));
             }
         }
     }
