@@ -105,7 +105,7 @@ pub struct State {
 
 #[derive(Default)]
 struct Shown {
-    files: Rc<Vec<FileDiff>>,
+    files: Arc<Vec<FileDiff>>,
     entries: Rc<Entries>,
     lines: Rc<Vec<Lines>>,
     /// Each file's fold, by its place among `files`.
@@ -225,8 +225,8 @@ impl Shown {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn lay_out(&mut self, files: &Rc<Vec<FileDiff>>, entries: &Rc<Entries>, mode: DiffMode, folded: &[bool], same_head: bool, tx: &mut Tx, id: &str) {
-        let fresh = !Rc::ptr_eq(&self.files, files);
+    fn lay_out(&mut self, files: &Arc<Vec<FileDiff>>, entries: &Rc<Entries>, mode: DiffMode, folded: &[bool], same_head: bool, tx: &mut Tx, id: &str) {
+        let fresh = !Arc::ptr_eq(&self.files, files);
         let (old_files, old) = (self.files.clone(), self.entries.clone());
         let was_folded: Vec<bool> = (0..old.0.len()).map(|e| self.diff.collapsed(e)).collect();
         let now = entries.matcher(&old, old_files.as_slice(), files.as_slice(), fresh);
@@ -381,8 +381,8 @@ pub(super) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
     }
     let Some(shown) = diff_view.shown.get_mut(id) else { return false };
     let mut changed = false;
-    let moved = !Rc::ptr_eq(&shown.files, &files) || !(Rc::ptr_eq(&shown.entries, &entries) || shown.entries == entries);
-    if !Rc::ptr_eq(&shown.files, &files)
+    let moved = !Arc::ptr_eq(&shown.files, &files) || !(Rc::ptr_eq(&shown.entries, &entries) || shown.entries == entries);
+    if !Arc::ptr_eq(&shown.files, &files)
         && let Some(spy) = spies.get_mut(id)
     {
         spy.follow(&shown.files, &files);
@@ -750,8 +750,8 @@ pub(super) fn revision(s: &App, id: &str) -> u64 {
 
 /// The row line `l` of file `f` of `files` is on under its file's header, or would be while something
 /// else is shown.
-pub(super) fn row_in_file(s: &App, id: &str, files: &Rc<Vec<FileDiff>>, f: usize, l: usize) -> usize {
-    let row = s.diff_view.shown.get(id).filter(|shown| Rc::ptr_eq(&shown.files, files)).and_then(|shown| {
+pub(super) fn row_in_file(s: &App, id: &str, files: &Arc<Vec<FileDiff>>, f: usize, l: usize) -> usize {
+    let row = s.diff_view.shown.get(id).filter(|shown| Arc::ptr_eq(&shown.files, files)).and_then(|shown| {
         let e = shown.entries.of(Entry::File(f))?;
         let at = shown.line(e, l)?;
         Some(shown.diff.row_of_line(e, at.side, at.line)? - shown.first_row(e))
@@ -898,7 +898,7 @@ pub(crate) fn code_font() -> TextStyle {
 pub(super) fn page(s: &App, page: &Rc<Page>, lists: &PageRows, open: Tab) -> Option<El> {
     let id = page.item.id.clone();
     let shown = s.diff_view.shown.get(&id)?;
-    if !Rc::ptr_eq(&shown.files, &page.files) || shown.entries != page.entries {
+    if !Arc::ptr_eq(&shown.files, &page.files) || shown.entries != page.entries {
         return None;
     }
     let panel = col().key(super::scroll_key(&id, Tab::Changes)).w_full().min_h(0.0);
@@ -1058,7 +1058,7 @@ fn card(s: &App, page: &Rc<Page>, shown: &Shown) -> El {
         });
     }
     let code = shown.code();
-    let laid_out = (Rc::as_ptr(&shown.files) as u64).rotate_left(32) ^ shown.diff.keys_rev();
+    let laid_out = (Arc::as_ptr(&shown.files) as u64).rotate_left(32) ^ shown.diff.keys_rev();
     let rows = col().w_full().grow(1.0).min_h(0.0).child(view.build(s, k)).virtual_document_copy(laid_out, {
         let code = code.clone();
         move |range| code.copied(range, picked)
@@ -1474,7 +1474,7 @@ pub(crate) mod tests {
         rt.state.diff_view.of(&id(rt)).expect("the kit's view shows the request")
     }
 
-    pub fn files(rt: &Runtime<App>) -> Rc<Vec<FileDiff>> {
+    pub fn files(rt: &Runtime<App>) -> Arc<Vec<FileDiff>> {
         rt.state.store.diffs.get(&id(rt)).and_then(Loadable::value).cloned().expect("its changes")
     }
 
@@ -1513,7 +1513,7 @@ pub(crate) mod tests {
         let mut rt = window(|s| {
             crate::scene_changes(s);
             let id = s.store.selected_id.clone().unwrap();
-            s.store.diffs.insert(id, Loadable::Loaded(Rc::new(crate::fixtures::exported_changes())));
+            s.store.diffs.insert(id, Loadable::Loaded(Arc::new(crate::fixtures::exported_changes())));
         });
         assert!(has_key(&rt, CARD) && has_key(&rt, "exports-0-trigger"));
         rt.update(|_, tx| tx.focus("exports-0-trigger", true));
@@ -1990,7 +1990,7 @@ pub(crate) mod tests {
             crate::scene_comparison(s);
             let mut files = s.store.scoped_files.as_ref().and_then(Loadable::value).unwrap().as_ref().clone();
             files[1].generated_file = true;
-            s.store.scoped_files = Some(Loadable::Loaded(Rc::new(files)));
+            s.store.scoped_files = Some(Loadable::Loaded(Arc::new(files)));
         });
         let id = id(&rt);
         assert!(rt.state.store.scoped(&id));
@@ -2055,7 +2055,7 @@ pub(crate) mod tests {
             file.lines = crate::data::diff::DiffLine::parse(&file.diff);
         }
         s.store.discussions.insert(id.clone(), Loadable::Loaded(Rc::new(Vec::new())));
-        s.store.diffs.insert(id, Loadable::Loaded(Rc::new(files)));
+        s.store.diffs.insert(id, Loadable::Loaded(Arc::new(files)));
     }
 
     fn tab(rt: &mut Runtime<App>, back: bool) -> String {
@@ -2150,7 +2150,7 @@ pub(crate) mod tests {
             let lines = |from: u32| format!("@@ -{from},3 +{from},3 @@\n line\n-old {from}\n+new {from}\n line\n");
             let (diff, mut file) = ([lines(200), lines(400)].concat(), all[0].clone());
             (file.lines, file.diff, file.digest) = (crate::data::diff::DiffLine::parse(&diff), diff, digest);
-            Rc::new(vec![file])
+            Arc::new(vec![file])
         };
         let show = |rt: &mut Runtime<App>, digest: i64| {
             let (id, files) = (id.clone(), made(digest));
@@ -2257,7 +2257,7 @@ pub(crate) mod tests {
     fn opening_a_request_whose_files_are_all_viewed_lays_out_once() {
         let ms = |since: std::time::Instant| since.elapsed().as_secs_f64() * 1e3;
         for (count, lines) in [(40, 300), (1000, 20)] {
-            let files = Rc::new(crate::fixtures::big_diff(count, lines));
+            let files = Arc::new(crate::fixtures::big_diff(count, lines));
             let entries = Rc::new(Entries((0..count).map(Entry::File).collect()));
             let mut shown = Shown::default();
             let mut timed = |folded: bool| {

@@ -6,6 +6,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use rune::{El, Key, KeyEvent, Tx};
 
@@ -34,7 +35,7 @@ thread_local! {
 struct Drawn {
     rows: Rc<Vec<Row>>,
     keys: Rc<Vec<String>>,
-    files: Rc<Vec<FileDiff>>,
+    files: Arc<Vec<FileDiff>>,
     threads: Rc<Vec<Discussion>>,
     since: Option<Rc<Since>>,
 }
@@ -457,7 +458,7 @@ mod tests {
     fn long_files(s: &mut App) {
         crate::scene_changes(s);
         let id = s.store.selected_id.clone().unwrap();
-        s.store.diffs.insert(id, Loadable::Loaded(Rc::new(crate::fixtures::big_diff(2, super::super::LARGE_FILE * 2 + 50))));
+        s.store.diffs.insert(id, Loadable::Loaded(Arc::new(crate::fixtures::big_diff(2, super::super::LARGE_FILE * 2 + 50))));
     }
 
     #[test]

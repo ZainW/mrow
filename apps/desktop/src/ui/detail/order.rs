@@ -22,6 +22,8 @@ impl Order {
 
 #[cfg(test)]
 pub(super) mod tests {
+    use std::sync::Arc;
+
     use rune::{Key, KeyEvent, Runtime};
 
     use super::super::diff_view::tests::{diff, frames, id, notes, window};
@@ -72,7 +74,7 @@ pub(super) mod tests {
         });
         let threads = threads.collect();
         s.store.discussions.insert(id.clone(), Loadable::Loaded(Rc::new(threads)));
-        s.store.diffs.insert(id, Loadable::Loaded(Rc::new(files)));
+        s.store.diffs.insert(id, Loadable::Loaded(Arc::new(files)));
     }
 
     pub fn reading(s: &mut App) {
@@ -161,7 +163,7 @@ pub(super) mod tests {
                 let mut again = all[4].clone();
                 again.digest += 100;
                 s.store.set_viewed(true, &again, &item);
-                s.store.scoped_files = Some(Loadable::Loaded(Rc::new(vec![all[2].clone(), all[0].clone()])));
+                s.store.scoped_files = Some(Loadable::Loaded(Arc::new(vec![all[2].clone(), all[0].clone()])));
             });
             assert!(rt.state.store.scoped(&id(&rt)));
             key(&mut rt, if down { "n" } else { "p" });
@@ -265,7 +267,7 @@ pub(super) mod tests {
         crate::scene_comparison(s);
         fill(s);
         let all = files();
-        s.store.scoped_files = Some(Loadable::Loaded(Rc::new(of.iter().map(|&f| all[f].clone()).collect())));
+        s.store.scoped_files = Some(Loadable::Loaded(Arc::new(of.iter().map(|&f| all[f].clone()).collect())));
     }
 
     /// The path of the file at the top of the view.
@@ -316,7 +318,7 @@ pub(super) mod tests {
             for file in &mut short {
                 file.lines.truncate(5);
             }
-            s.store.scoped_files = Some(Loadable::Loaded(Rc::new(short)));
+            s.store.scoped_files = Some(Loadable::Loaded(Arc::new(short)));
         });
         rt.update(|s, tx| {
             let jump = pick(s, &s.store.selected_id.clone().unwrap(), Tab::Changes, "on-3");
@@ -343,7 +345,7 @@ pub(super) mod tests {
             let mut added = files[0].clone();
             (added.old_path, added.new_path) = ("src/a0.rs".into(), "src/a0.rs".into());
             files.insert(0, added);
-            s.store.diffs.insert(id, Loadable::Loaded(Rc::new(files)));
+            s.store.diffs.insert(id, Loadable::Loaded(Arc::new(files)));
         });
         frames(&mut rt);
         assert_eq!((at_top(&rt).as_str(), marked(&rt).as_deref()), ("src/c.rs", Some("src/c.rs")));
@@ -385,7 +387,7 @@ pub(super) mod tests {
                 for file in &mut later {
                     file.digest += 1;
                 }
-                s.store.scoped_files = Some(Loadable::Loaded(Rc::new(later)));
+                s.store.scoped_files = Some(Loadable::Loaded(Arc::new(later)));
                 go(s, tx, Jump::File(Some(1)));
             });
             frames(&mut rt);
@@ -434,7 +436,7 @@ pub(super) mod tests {
             let files = crate::fixtures::filter_files(&paths.iter().map(String::as_str).collect::<Vec<_>>());
             s.store.viewed_files.clear();
             s.store.scoped_marks = files[..4].iter().map(FileDiff::id).collect();
-            s.store.scoped_files = Some(Loadable::Loaded(Rc::new(files)));
+            s.store.scoped_files = Some(Loadable::Loaded(Arc::new(files)));
         });
         frames(&mut rt);
         let folder = rt.elements().into_iter().filter_map(|e| e.label).find(|label| label.starts_with("src/,"));

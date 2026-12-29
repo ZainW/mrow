@@ -1,4 +1,3 @@
-use std::rc::Rc;
 use std::sync::Arc;
 
 use rune::{ElementInfo, Env, Key, KeyEvent, Runtime};
@@ -19,7 +18,7 @@ fn window(on: bool, mode: PictureMode, at: usize, prepare: impl FnOnce(&mut App,
     let app = &mut rt.state;
     crate::fixture(app);
     let item = app.store.selected().cloned().expect("a review");
-    app.store.diffs.insert(item.id.clone(), Loadable::Loaded(Rc::new(fixtures::picture_files())));
+    app.store.diffs.insert(item.id.clone(), Loadable::Loaded(Arc::new(fixtures::picture_files())));
     let base = fixtures::PICTURES_BASE.to_string();
     app.store.diff_refs.insert(item.id.clone(), DiffRefs { base_sha: base.clone(), start_sha: base, head_sha: fixtures::HEAD.into() });
     app.detail_tabs.insert(item.id.clone(), Tab::Changes);

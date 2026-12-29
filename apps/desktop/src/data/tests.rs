@@ -2052,6 +2052,7 @@ mod shown_on_success {
 mod saved {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
+    use std::sync::Arc;
     use std::time::{Duration, SystemTime};
 
     use chrono::Utc;
@@ -2107,7 +2108,7 @@ mod saved {
     }
 
     fn load(store: &mut Store, id: &str, files: Vec<FileDiff>, threads: Vec<Discussion>) {
-        store.bg.send(Msg::Diffs { id: id.into(), request: 1, result: Ok((files, None)) });
+        store.bg.send(Msg::Diffs { id: id.into(), request: 1, result: Ok((Arc::new(files), None)) });
         store.bg.send(Msg::Threads { id: id.into(), request: 1, result: Ok((threads, false)) });
         store.poll(0.0);
     }
@@ -2130,7 +2131,7 @@ mod saved {
         store.bg.send(Msg::Threads { id: id.clone(), request: 2, result: Ok((threads[&id].clone(), false)) });
         store.poll(0.0);
         assert!(dir.disk().read_detail(&id, now).is_none(), "the changes on screen are from before the push");
-        store.bg.send(Msg::Diffs { id: id.clone(), request: 2, result: Ok((diffs[&id].clone(), None)) });
+        store.bg.send(Msg::Diffs { id: id.clone(), request: 2, result: Ok((Arc::new(diffs[&id].clone()), None)) });
         store.poll(0.0);
         assert!(dir.disk().read_detail(&id, now).is_some());
     }
@@ -2386,7 +2387,7 @@ mod saved {
             store.set_resolved(&item, &thread, true);
             fetch(&mut store, &accounts);
             store.bg.send(Msg::Threads { id: id.clone(), request: 2, result: Ok((vec![thread.clone()], false)) });
-            store.bg.send(Msg::Diffs { id: id.clone(), request: 2, result: Ok((diffs[&id][..1].to_vec(), None)) });
+            store.bg.send(Msg::Diffs { id: id.clone(), request: 2, result: Ok((Arc::new(diffs[&id][..1].to_vec()), None)) });
             store.poll(0.0);
             assert!(!kept(), "it shows resolved, and the forge hasn't said so");
             let took = answer.is_ok();
@@ -4198,7 +4199,7 @@ mod all_accounts {
             store.forge = if forge == Forge::Gitlab { Forge::Github } else { Forge::Gitlab };
             store.selected_id = Some(item.id.clone());
             for id in store.every_id() {
-                store.diffs.entry(id.clone()).or_insert_with(|| Loadable::Loaded(std::rc::Rc::new(vec![])));
+                store.diffs.entry(id.clone()).or_insert_with(|| Loadable::Loaded(std::sync::Arc::new(vec![])));
                 store.discussions.entry(id).or_insert_with(|| Loadable::Loaded(std::rc::Rc::new(vec![])));
             }
             let refs = crate::data::models::DiffRefs { base_sha: "0".repeat(40), start_sha: "0".repeat(40), head_sha: "a".repeat(40) };
@@ -4343,7 +4344,7 @@ mod resolving_threads {
         thread.notes.iter_mut().for_each(|n| (n.resolvable, n.resolved) = (Some(true), Some(false)));
         store.discussions.insert(item.id.clone(), Loadable::Loaded(Rc::new(vec![thread.clone()])));
         for id in store.every_id() {
-            store.diffs.entry(id.clone()).or_insert_with(|| Loadable::Loaded(Rc::new(vec![])));
+            store.diffs.entry(id.clone()).or_insert_with(|| Loadable::Loaded(std::sync::Arc::new(vec![])));
             store.discussions.entry(id).or_insert_with(|| Loadable::Loaded(Rc::new(vec![])));
         }
         *TAPE.lock().unwrap() = Some(Vec::new());
@@ -4557,6 +4558,7 @@ mod slowing_down {
 
 mod finishing_a_review {
     use std::rc::Rc;
+    use std::sync::Arc;
 
     use crate::app::{App, DraftKey, TYPED_SINCE};
     use crate::data::cli::{REPLIES, TAPE};
@@ -4579,8 +4581,8 @@ mod finishing_a_review {
         (store, item)
     }
 
-    fn load(store: &mut Store, item: &MergeRequest, head: &str, paths: &[&str]) -> Rc<Vec<FileDiff>> {
-        let files = Rc::new(crate::fixtures::filter_files(paths));
+    fn load(store: &mut Store, item: &MergeRequest, head: &str, paths: &[&str]) -> Arc<Vec<FileDiff>> {
+        let files = Arc::new(crate::fixtures::filter_files(paths));
         store.diff_refs.insert(item.id.clone(), DiffRefs { base_sha: sha("0"), start_sha: sha("0"), head_sha: head.into() });
         store.diffs.insert(item.id.clone(), Loadable::Loaded(files.clone()));
         store.discussions.entry(item.id.clone()).or_insert_with(|| Loadable::Loaded(Rc::new(vec![])));

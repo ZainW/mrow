@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::sync::Arc;
 
 use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
 
@@ -223,7 +223,7 @@ fn unshown(file: &FileDiff) -> bool {
 }
 
 fn coverage_of(s: &App, item: &MergeRequest) -> Option<String> {
-    let files: Rc<Vec<FileDiff>> = s.store.diffs.get(&item.id).and_then(Loadable::value).cloned()?;
+    let files: Arc<Vec<FileDiff>> = s.store.diffs.get(&item.id).and_then(Loadable::value).cloned()?;
     let hidden = filter::current(s, item, &files).hidden_count();
     coverage(files.len(), s.store.viewed_count(&files, item), hidden, files.iter().filter(|f| unshown(f)).count())
 }

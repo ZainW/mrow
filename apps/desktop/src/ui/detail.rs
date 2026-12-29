@@ -14,6 +14,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use rune::text::Span;
 use rune::{El, GrowthSpec, PointerButton, PointerEvent, PointerPress, PopupAnchor, PopupItem, PopupMenu, ScrollSpec, Tx, col, el, icon, rich, row, text};
@@ -288,7 +289,7 @@ impl Row {
 struct Page {
     room: Room,
     item: MergeRequest,
-    files: Rc<Vec<FileDiff>>,
+    files: Arc<Vec<FileDiff>>,
     tree: Rc<FileTree>,
     changes: bool,
     talk: bool,
@@ -369,7 +370,7 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
     let store = &s.store;
     let diffs = store.diffs.get(&item.id);
     let talk = store.discussions.get(&item.id);
-    let files: Rc<Vec<FileDiff>> = diffs.and_then(Loadable::value).cloned().unwrap_or_default();
+    let files: Arc<Vec<FileDiff>> = diffs.and_then(Loadable::value).cloned().unwrap_or_default();
     let threads: Rc<Vec<Discussion>> = talk.and_then(Loadable::value).cloned().unwrap_or_default();
     let commits = commits_of(s, item);
     let active = store.review_files(&item.id);
@@ -838,8 +839,8 @@ struct PageRows {
 struct Inputs {
     item: String,
     seen: Option<f64>,
-    diffs: Option<Loadable<Rc<Vec<FileDiff>>>>,
-    full: Option<Loadable<Rc<Vec<FileDiff>>>>,
+    diffs: Option<Loadable<Arc<Vec<FileDiff>>>>,
+    full: Option<Loadable<Arc<Vec<FileDiff>>>>,
     talk: Option<Loadable<Rc<Vec<Discussion>>>>,
     head: Option<String>,
     reviewed_head: Option<Option<String>>,
@@ -859,9 +860,9 @@ struct Inputs {
 
 impl Inputs {
     fn same(&self, other: &Inputs) -> bool {
-        fn same<T>(a: &Option<Loadable<Rc<T>>>, b: &Option<Loadable<Rc<T>>>) -> bool {
+        fn same<T>(a: &Option<Loadable<T>>, b: &Option<Loadable<T>>, eq: fn(&T, &T) -> bool) -> bool {
             match (a, b) {
-                (Some(Loadable::Loaded(a)), Some(Loadable::Loaded(b))) => Rc::ptr_eq(a, b),
+                (Some(Loadable::Loaded(a)), Some(Loadable::Loaded(b))) => eq(a, b),
                 (Some(Loadable::Failed(a)), Some(Loadable::Failed(b))) => a == b,
                 (None | Some(Loadable::Idle | Loadable::Loading), None | Some(Loadable::Idle | Loadable::Loading)) => true,
                 _ => false,
@@ -869,9 +870,9 @@ impl Inputs {
         }
         self.item == other.item
             && self.seen == other.seen
-            && same(&self.diffs, &other.diffs)
-            && same(&self.full, &other.full)
-            && same(&self.talk, &other.talk)
+            && same(&self.diffs, &other.diffs, Arc::ptr_eq)
+            && same(&self.full, &other.full, Arc::ptr_eq)
+            && same(&self.talk, &other.talk, Rc::ptr_eq)
             && self.head == other.head
             && self.reviewed_head == other.reviewed_head
             && self.review_history == other.review_history
@@ -880,7 +881,7 @@ impl Inputs {
             && self.viewer == other.viewer
             && self.folders == other.folders
             && self.commits.is_some() == other.commits.is_some()
-            && same(&self.commits, &other.commits)
+            && same(&self.commits, &other.commits, Rc::ptr_eq)
             && self.folded_commits == other.folded_commits
             && self.quick == other.quick
             && self.revealed == other.revealed
@@ -912,7 +913,7 @@ fn commits_of(s: &App, item: &MergeRequest) -> Option<Loadable<Rc<CommitSet>>> {
     commits::on().then(|| s.store.commits.get(&item.id).cloned().unwrap_or(Loadable::Loading))
 }
 
-fn changed_files<'a>(s: &'a App, id: &str) -> Option<&'a Rc<Vec<FileDiff>>> {
+fn changed_files<'a>(s: &'a App, id: &str) -> Option<&'a Arc<Vec<FileDiff>>> {
     if commits::on() { s.store.commits.get(id)?.value().map(|set| &set.files) } else { s.store.review_files(id)?.value() }
 }
 
@@ -1171,7 +1172,7 @@ fn go_untracked(s: &mut App, tx: &mut Tx, jump: Jump) {
     }
 }
 
-fn show_file(s: &mut App, tx: &mut Tx, id: &str, files: &Rc<Vec<FileDiff>>, f: Option<usize>) {
+fn show_file(s: &mut App, tx: &mut Tx, id: &str, files: &Arc<Vec<FileDiff>>, f: Option<usize>) {
     if let Some(f) = f {
         filter::reveal(s, id, files, f);
     }
@@ -1198,7 +1199,7 @@ pub fn open_source(s: &mut App, tx: &mut Tx, f: usize, line: Option<i64>) {
     open_diff_line(s, tx, &id, &files, f, l);
 }
 
-fn open_diff_line(s: &mut App, tx: &mut Tx, id: &str, files: &Rc<Vec<FileDiff>>, f: usize, l: usize) {
+fn open_diff_line(s: &mut App, tx: &mut Tx, id: &str, files: &Arc<Vec<FileDiff>>, f: usize, l: usize) {
     history::remember(s);
     tx.instant();
     if commits::on() {
@@ -1210,14 +1211,14 @@ fn open_diff_line(s: &mut App, tx: &mut Tx, id: &str, files: &Rc<Vec<FileDiff>>,
     show_line(s, tx, id, files, f, l);
 }
 
-fn show_line(s: &mut App, tx: &mut Tx, id: &str, files: &Rc<Vec<FileDiff>>, f: usize, l: usize) {
+fn show_line(s: &mut App, tx: &mut Tx, id: &str, files: &Arc<Vec<FileDiff>>, f: usize, l: usize) {
     open_file(s, id, files, f);
     s.spies.entry(id.to_owned()).or_default().file = Some(Picked::new(f));
     hunks::aim_at_line(s, id, files, f, l);
     diff_view::to_line(s, tx, id, f, l);
 }
 
-fn open_file(s: &mut App, id: &str, files: &Rc<Vec<FileDiff>>, f: usize) {
+fn open_file(s: &mut App, id: &str, files: &Arc<Vec<FileDiff>>, f: usize) {
     let set = s.store.commits.get(id).and_then(Loadable::value).filter(|_| commits::on()).cloned();
     let key = match set.zip(s.store.item(id).cloned()) {
         Some((set, item)) => {
@@ -2927,7 +2928,7 @@ mod tests {
         window((1240.0, 820.0), |app| {
             crate::fixture(app);
             let item = app.store.selected().cloned().expect("a review");
-            app.store.diffs.insert(item.id.clone(), Loadable::Loaded(Rc::new(files)));
+            app.store.diffs.insert(item.id.clone(), Loadable::Loaded(Arc::new(files)));
             app.detail_tabs.insert(item.id.clone(), Tab::Changes);
             prepare(app, &item);
         })
@@ -3038,7 +3039,7 @@ mod tests {
         let (_, mut diffs, _) = crate::fixtures::load();
         let mut rt = changes(Vec::new(), |app, item| {
             let files = diffs.remove(&item.id).expect("the review's diff");
-            app.store.diffs.insert(item.id.clone(), Loadable::Loaded(Rc::new(files)));
+            app.store.diffs.insert(item.id.clone(), Loadable::Loaded(Arc::new(files)));
             app.thread_folds.insert(format!("{}|t4", item.id), true);
         });
         let mut found = None;
@@ -3279,7 +3280,7 @@ mod tests {
     fn a_jump_to_a_hidden_file_shows_it() {
         let _serial = crate::test_support::serial();
         let files = quick_files();
-        let marked = Rc::new(files.clone());
+        let marked = Arc::new(files.clone());
         let rt = changes(files, |app, item| {
             prefs::set_ephemeral(Some(quick_prefs(&["tests"])));
             filter::reveal(app, &item.id, &marked, 0);
@@ -3507,7 +3508,7 @@ mod tests {
             app.store.set_viewed(true, &marked[0], item);
         });
         let item = rt.state.store.selected().unwrap();
-        assert!(!guide::offers(&rt.state, item, &Rc::new(marked)), "nothing to put first");
+        assert!(!guide::offers(&rt.state, item, &Arc::new(marked)), "nothing to put first");
         assert_eq!(reading(&rt), ["src/export.rs", "src/export.test.ts", "web/Button.stories.tsx", "pnpm-lock.yaml"], "a viewed file stays where it is");
         assert!(rt.find("reading-order").is_none(), "no line over the list, no order to choose");
         assert!(rt.find("reading-order-menu").is_none());
@@ -3702,7 +3703,7 @@ mod tests {
     fn start_with_goes_to_the_first_file_not_viewed_among_those_shown() {
         let _serial = crate::test_support::serial();
         let files = quick_files();
-        let marked = Rc::new(files.clone());
+        let marked = Arc::new(files.clone());
         let (mut hiding, mut all) = (None, None);
         let _rt = changes(files, |app, item| {
             app.store.set_viewed(true, &marked[0], item);
@@ -3761,10 +3762,10 @@ mod tests {
 
     #[test]
     fn a_diffs_categories_are_worked_out_once_and_the_reveals_resolved_once() {
-        let files = Rc::new(quick_files());
+        let files = Arc::new(quick_files());
         let (first, again) = (filter::categories(&files), filter::categories(&files));
         assert!(Rc::ptr_eq(&first, &again), "the same diff, the same answer");
-        let other = Rc::new(quick_files());
+        let other = Arc::new(quick_files());
         assert!(!Rc::ptr_eq(&first, &filter::categories(&other)), "a new diff is read again");
         assert_eq!(first.len(), 4);
     }

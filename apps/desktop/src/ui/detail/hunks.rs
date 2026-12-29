@@ -1,6 +1,7 @@
 use rune_kit::diff::Expand;
 
 use super::*;
+use std::sync::Arc;
 
 const SMALL_GAP: u32 = 20;
 
@@ -62,7 +63,7 @@ pub(super) fn header_mark(p: &Pal, picked: bool) -> Option<El> {
 
 struct Changes<'a> {
     item: &'a MergeRequest,
-    files: &'a Rc<Vec<FileDiff>>,
+    files: &'a Arc<Vec<FileDiff>>,
     commits: Option<&'a CommitSet>,
     spy: Option<&'a Spy>,
 }
@@ -356,7 +357,7 @@ mod tests {
         files[0].diff = diff.into();
         files[0] = files[0].clone().prepared();
         s.toggle_collapsed(&id, &files[1].id());
-        s.store.diffs.insert(id, Loadable::Loaded(Rc::new(files)));
+        s.store.diffs.insert(id, Loadable::Loaded(Arc::new(files)));
     }
 
     #[test]

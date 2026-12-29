@@ -666,7 +666,7 @@ mod tests {
 
     fn store_with(id: &str, diff: &str) -> Store {
         let mut store = Store::default();
-        store.diffs.insert(id.into(), Loadable::Loaded(std::rc::Rc::new(vec![file("src/a.rs", diff)])));
+        store.diffs.insert(id.into(), Loadable::Loaded(std::sync::Arc::new(vec![file("src/a.rs", diff)])));
         store
     }
 
@@ -1008,13 +1008,13 @@ mod tests {
         drafts.insert(key.clone(), TextEdit::new("Why c and not b?"));
         let mut saver = Saver::load(Some(disk.clone()), &mut drafts, now);
         saver.step(&mut drafts, &store, HashSet::new(), &HashSet::new(), 0.0, now);
-        store.diffs.insert("mr".into(), Loadable::Loaded(std::rc::Rc::new(vec![file("src/a.rs", "@@ -1,2 +1,3 @@\n a\n-b\n+new_line()\n+c\n")])));
+        store.diffs.insert("mr".into(), Loadable::Loaded(std::sync::Arc::new(vec![file("src/a.rs", "@@ -1,2 +1,3 @@\n a\n-b\n+new_line()\n+c\n")])));
         let step = saver.step(&mut drafts, &store, HashSet::new(), &HashSet::new(), 0.1, now + 0.1);
         let lines: Vec<usize> = drafts.keys().filter_map(|key| if let DraftKey::Line(_, _, index) = key { Some(*index) } else { None }).collect();
         assert_eq!(lines, [4], "it followed its line");
         let there = DraftKey::Line("mr".into(), "src/a.rs→src/a.rs".into(), 4);
         assert_eq!(step.moved, [(key, Some(there.clone()))], "and its box goes with it");
-        store.diffs.insert("mr".into(), Loadable::Loaded(std::rc::Rc::new(vec![file("src/a.rs", "@@ -1,2 +1,3 @@\n a\n-b\n+new_line()\n+d\n")])));
+        store.diffs.insert("mr".into(), Loadable::Loaded(std::sync::Arc::new(vec![file("src/a.rs", "@@ -1,2 +1,3 @@\n a\n-b\n+new_line()\n+d\n")])));
         let step = saver.step(&mut drafts, &store, HashSet::new(), &HashSet::new(), 0.2, now + 0.2);
         assert!(drafts.is_empty());
         assert_eq!(step.moved, [(there.clone(), None)]);
@@ -1022,16 +1022,16 @@ mod tests {
         assert_eq!(kept_texts(&disk, now + 0.2), ["Why c and not b?"], "written at once, as unplaced");
         assert!(disk.read_at(now + 0.2)[0].unplaced);
         let mut sending: HashMap<DraftKey, TextEdit> = HashMap::from([(there.clone(), TextEdit::new("Sent"))]);
-        store.diffs.insert("mr".into(), Loadable::Loaded(std::rc::Rc::new(vec![file("src/a.rs", "@@ -1,2 +1,3 @@\n a\n-b\n+new_line()\n+c\n")])));
+        store.diffs.insert("mr".into(), Loadable::Loaded(std::sync::Arc::new(vec![file("src/a.rs", "@@ -1,2 +1,3 @@\n a\n-b\n+new_line()\n+c\n")])));
         let mut saver = Saver::load(Some(temp.disk()), &mut sending, now);
         saver.step(&mut sending, &store, HashSet::new(), &HashSet::new(), 0.0, now);
-        store.diffs.insert("mr".into(), Loadable::Loaded(std::rc::Rc::new(vec![file("src/a.rs", "@@ -1,2 +1,2 @@\n a\n-b\n+zzz\n")])));
+        store.diffs.insert("mr".into(), Loadable::Loaded(std::sync::Arc::new(vec![file("src/a.rs", "@@ -1,2 +1,2 @@\n a\n-b\n+zzz\n")])));
         let step = saver.step(&mut sending, &store, HashSet::new(), &HashSet::from([there.clone()]), 0.1, now + 0.1);
         assert!(step.moved.is_empty() && sending.contains_key(&there));
     }
 
     fn reload(store: &mut Store, diff: &str) {
-        store.diffs.insert("mr".into(), Loadable::Loaded(std::rc::Rc::new(vec![file("src/a.rs", diff)])));
+        store.diffs.insert("mr".into(), Loadable::Loaded(std::sync::Arc::new(vec![file("src/a.rs", diff)])));
     }
 
     fn line(index: usize) -> DraftKey {

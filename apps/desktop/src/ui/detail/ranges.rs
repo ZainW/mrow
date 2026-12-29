@@ -119,6 +119,7 @@ pub fn thread_caption(p: &Pal, thread: &Discussion) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use std::rc::Rc;
+    use std::sync::Arc;
 
     use rune::{Env, Key, KeyEvent, Mods, PhysicalInput, Runtime};
 
@@ -216,7 +217,7 @@ mod tests {
             app.store.load_fixture(accounts, diffs, threads);
             let id = app.store.visible_items().first().map(|m| m.id.clone()).expect("a review");
             app.store.select(Some(id.clone()));
-            app.store.diffs.insert(id.clone(), Loadable::Loaded(Rc::new(shown)));
+            app.store.diffs.insert(id.clone(), Loadable::Loaded(Arc::new(shown)));
             app.store.discussions.insert(id.clone(), Loadable::Loaded(Rc::new(Vec::new())));
             app.detail_tabs.insert(id, Tab::Changes);
         });

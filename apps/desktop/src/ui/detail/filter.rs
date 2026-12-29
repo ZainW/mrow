@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use rune::{El, LiveRegion, Tx, col, el, icon, row, text};
 
@@ -20,14 +21,14 @@ thread_local! {
 }
 
 struct Read {
-    files: Rc<Vec<FileDiff>>,
+    files: Arc<Vec<FileDiff>>,
     categories: Rc<Vec<Option<Category>>>,
     paths: Option<Rc<HashMap<String, usize>>>,
 }
 
 struct Resolved {
     item: String,
-    files: Rc<Vec<FileDiff>>,
+    files: Arc<Vec<FileDiff>>,
     version: u64,
     indices: Vec<usize>,
 }
@@ -39,25 +40,25 @@ pub(super) fn hide() -> Option<Hide> {
     Some(prefs::read(|p| p.quick_hide()))
 }
 
-fn read<T>(files: &Rc<Vec<FileDiff>>, from: impl FnOnce(&mut Read) -> T) -> T {
+fn read<T>(files: &Arc<Vec<FileDiff>>, from: impl FnOnce(&mut Read) -> T) -> T {
     READ.with(|cache| {
         let mut cache = cache.borrow_mut();
-        if !cache.as_ref().is_some_and(|r| Rc::ptr_eq(&r.files, files)) {
+        if !cache.as_ref().is_some_and(|r| Arc::ptr_eq(&r.files, files)) {
             *cache = Some(Read { files: files.clone(), categories: Rc::new(file_category::categories(files)), paths: None });
         }
         from(cache.as_mut().expect("just made"))
     })
 }
 
-pub(super) fn categories(files: &Rc<Vec<FileDiff>>) -> Rc<Vec<Option<Category>>> {
+pub(super) fn categories(files: &Arc<Vec<FileDiff>>) -> Rc<Vec<Option<Category>>> {
     read(files, |r| r.categories.clone())
 }
 
-pub(super) fn filtered(files: &Rc<Vec<FileDiff>>, hide: Hide, revealed: &[usize]) -> Filtered {
+pub(super) fn filtered(files: &Arc<Vec<FileDiff>>, hide: Hide, revealed: &[usize]) -> Filtered {
     Filtered::new(&categories(files), &exports::by_file(files), hide, revealed)
 }
 
-pub(super) fn threads_on_hidden(files: &Rc<Vec<FileDiff>>, threads: &[Discussion], filter: &Filtered) -> usize {
+pub(super) fn threads_on_hidden(files: &Arc<Vec<FileDiff>>, threads: &[Discussion], filter: &Filtered) -> usize {
     if filter.hidden_count() == 0 || threads.is_empty() {
         return 0;
     }
@@ -87,12 +88,12 @@ pub(super) fn threads_on_hidden(files: &Rc<Vec<FileDiff>>, threads: &[Discussion
         .count()
 }
 
-pub(super) fn revealed(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) -> Vec<usize> {
+pub(super) fn revealed(s: &App, item: &MergeRequest, files: &Arc<Vec<FileDiff>>) -> Vec<usize> {
     let Some(ids) = s.revealed.of(&item.id) else { return Vec::new() };
     let version = s.revealed.version();
     let cached = REVEALED.with(|cache| {
         let cache = cache.borrow();
-        cache.as_ref().filter(|r| r.version == version && r.item == item.id && Rc::ptr_eq(&r.files, files)).map(|r| r.indices.clone())
+        cache.as_ref().filter(|r| r.version == version && r.item == item.id && Arc::ptr_eq(&r.files, files)).map(|r| r.indices.clone())
     });
     if let Some(indices) = cached {
         return indices;
@@ -102,20 +103,20 @@ pub(super) fn revealed(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) 
     indices
 }
 
-pub(super) fn current(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) -> Filtered {
+pub(super) fn current(s: &App, item: &MergeRequest, files: &Arc<Vec<FileDiff>>) -> Filtered {
     match hide() {
         Some(hide) if hide != Hide::default() => filtered(files, hide, &revealed(s, item, files)),
         _ => Filtered::off(files.len()),
     }
 }
 
-pub(super) fn shown(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) -> Option<Vec<usize>> {
+pub(super) fn shown(s: &App, item: &MergeRequest, files: &Arc<Vec<FileDiff>>) -> Option<Vec<usize>> {
     let hide = hide().filter(|&hide| hide != Hide::default())?;
     let filter = filtered(files, hide, &revealed(s, item, files));
     (filter.hidden_count() > 0).then(|| filter.shown())
 }
 
-pub(super) fn reveal(s: &mut App, item_id: &str, files: &Rc<Vec<FileDiff>>, f: usize) {
+pub(super) fn reveal(s: &mut App, item_id: &str, files: &Arc<Vec<FileDiff>>, f: usize) {
     let Some(hide) = hide() else { return };
     let Some(file) = files.get(f) else { return };
     let exported = hide.only_exports && !exports::by_file(files)[f].is_empty();

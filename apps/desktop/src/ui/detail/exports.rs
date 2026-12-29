@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::Arc;
 
 const HEAD_HEIGHT: f32 = 28.0;
 const ITEM_HEIGHT: f32 = 26.0;
@@ -77,7 +78,7 @@ pub(super) fn item(p: &Pal, page: &Page, f: usize, l: usize) -> El {
         .child(text(title.clone()).font(mono(12.0, 400.0)).color(p.text).single_line().truncate().shrink().min_w(0.0).help_when_truncated(title))
         .on_press(move |s: &mut App, tx: &mut Tx| {
             if s.store.selected_id.as_ref() == Some(&id)
-                && s.store.review_files(&id).and_then(Loadable::value).is_some_and(|current| Rc::ptr_eq(current, &files))
+                && s.store.review_files(&id).and_then(Loadable::value).is_some_and(|current| Arc::ptr_eq(current, &files))
             {
                 open_diff_line(s, tx, &id, &files, f, l);
             }
