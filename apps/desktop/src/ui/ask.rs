@@ -39,11 +39,16 @@ const SPARK: [&str; 10] = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶"
 const SPARK_PERIOD: f32 = 1.2;
 const SPARK_STEP: f64 = SPARK_PERIOD as f64 / SPARK.len() as f64;
 const SPARK_FPS: f32 = (1.0 / SPARK_STEP) as f32;
+static TURN: [(f32, f32); 5] = [(0.0, 1.0), (0.09999, 1.0), (0.1, 0.0), (0.99999, 0.0), (1.0, 1.0)];
 
 const ASK_ELAPSED: rune::WakeKey = rune::WakeKey::new(0x6173_6b5f_656c_6170);
 
 thread_local! {
     static REDUCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn turn(i: usize) -> rune::Cycle {
+    rune::Cycle { period: SPARK_PERIOD, phase: i as f32 / SPARK.len() as f32, stops: &TURN, still: if i == 4 { 1.0 } else { 0.0 }, fps: SPARK_FPS }
 }
 
 fn spark(p: &Pal, animating: bool, size: f32) -> El {
@@ -53,15 +58,8 @@ fn spark(p: &Pal, animating: bool, size: f32) -> El {
     }
     let mut box_el = el().size(size + 2.0, size + 2.0).a11y_hidden();
     for (i, glyph) in SPARK.iter().enumerate() {
-        box_el = box_el.child(
-            el().absolute(0.0, 0.0).size(size + 2.0, size + 2.0).center().child(text(*glyph).font(ui(size, SEMIBOLD)).color(p.accent)).cycle(rune::Cycle {
-                period: SPARK_PERIOD,
-                phase: i as f32 / 10.0 - 0.00002,
-                stops: &[(0.0, 1.0), (0.09999, 1.0), (0.1, 0.0), (1.0, 0.0)],
-                still: if i == 4 { 1.0 } else { 0.0 },
-                fps: SPARK_FPS,
-            }),
-        );
+        box_el = box_el
+            .child(el().absolute(0.0, 0.0).size(size + 2.0, size + 2.0).center().child(text(*glyph).font(ui(size, SEMIBOLD)).color(p.accent)).cycle(turn(i)));
     }
     box_el
 }
@@ -1426,6 +1424,35 @@ pub fn tick(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_spark_shows_one_mark_at_any_moment() {
+        let period = SPARK_PERIOD as f64;
+        let mut offsets: Vec<f64> = (-60..=20).map(|us| us as f64 * 1e-6).collect();
+        offsets.extend([-1e-3, -1e-9, 1e-9, 1e-3]);
+        for start_s in [0.0_f64, 3_600.0, 86_400.0, 2_592_000.0] {
+            let start = (start_s / period).floor() * period;
+            for step in 0..40 {
+                let boundary = start + step as f64 * SPARK_STEP;
+                for &off in &offsets {
+                    let t = boundary + off;
+                    if t < 0.0 {
+                        continue;
+                    }
+                    let ops: Vec<f32> = (0..SPARK.len()).map(|i| turn(i).sample(t)).collect();
+                    let sum: f32 = ops.iter().sum();
+                    assert!((sum - 1.0).abs() <= 0.02, "sum {sum} at t={t} step={step} off={off}");
+                    let above = ops.iter().filter(|&&o| o > 0.51).count();
+                    assert!(above <= 1, "{above} marks above 0.51 at t={t} step={step} off={off}: {ops:?}");
+                    if off.abs() >= 1e-3 {
+                        let showing = ops.iter().position(|&o| o > 0.51).expect("one mark showing");
+                        let expected = if off < 0.0 { (step + SPARK.len() - 1) % SPARK.len() } else { step % SPARK.len() };
+                        assert_eq!(showing, expected, "mark at t={t} step={step} off={off}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_long_model_list_makes_a_menu_rune_takes() {
