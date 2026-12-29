@@ -60,6 +60,7 @@ struct Stage {
     snooze_date: snooze_date::State,
     toasts: toasts::Toasts,
     now: f64,
+    ask_second: Option<u64>,
     copied: Option<(String, f64)>,
     panes_moving_until: f64,
     settings_open: bool,
@@ -87,6 +88,7 @@ impl Stage {
             snooze_date: Default::default(),
             toasts: Default::default(),
             now: 0.0,
+            ask_second: None,
             copied: None,
             panes_moving_until: 0.0,
             settings_open: false,
@@ -113,6 +115,7 @@ impl Stage {
         std::mem::swap(&mut self.snooze_date, &mut s.snooze_date);
         std::mem::swap(&mut self.toasts, &mut s.toasts);
         std::mem::swap(&mut self.now, &mut s.now);
+        std::mem::swap(&mut self.ask_second, &mut s.ask_second);
         std::mem::swap(&mut self.copied, &mut s.copied);
         std::mem::swap(&mut self.panes_moving_until, &mut s.panes_moving_until);
         std::mem::swap(&mut self.insights, &mut s.insights);

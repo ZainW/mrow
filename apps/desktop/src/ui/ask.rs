@@ -36,15 +36,34 @@ const EDIT_SUGGESTIONS: [(&str, &rune::Icon, &str); 3] = [
 ];
 
 const SPARK: [&str; 10] = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"];
+const SPARK_PERIOD: f32 = 1.2;
+const SPARK_STEP: f64 = SPARK_PERIOD as f64 / SPARK.len() as f64;
+const SPARK_FPS: f32 = (1.0 / SPARK_STEP) as f32;
+
+const ASK_ELAPSED: rune::WakeKey = rune::WakeKey::new(0x6173_6b5f_656c_6170);
 
 thread_local! {
     static REDUCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn spark(p: &Pal, s: &App, animating: bool, size: f32) -> El {
+fn spark(p: &Pal, animating: bool, size: f32) -> El {
     let animating = animating && !REDUCED.with(std::cell::Cell::get);
-    let glyph = if animating { SPARK[((s.now / 0.12) as usize) % SPARK.len()] } else { "✻" };
-    el().size(size + 2.0, size + 2.0).center().a11y_hidden().child(text(glyph).font(ui(size, SEMIBOLD)).color(p.accent))
+    if !animating {
+        return el().size(size + 2.0, size + 2.0).center().a11y_hidden().child(text("✻").font(ui(size, SEMIBOLD)).color(p.accent));
+    }
+    let mut box_el = el().size(size + 2.0, size + 2.0).a11y_hidden();
+    for (i, glyph) in SPARK.iter().enumerate() {
+        box_el = box_el.child(
+            el().absolute(0.0, 0.0).size(size + 2.0, size + 2.0).center().child(text(*glyph).font(ui(size, SEMIBOLD)).color(p.accent)).cycle(rune::Cycle {
+                period: SPARK_PERIOD,
+                phase: i as f32 / 10.0 - 0.00002,
+                stops: &[(0.0, 1.0), (0.09999, 1.0), (0.1, 0.0), (1.0, 0.0)],
+                still: if i == 4 { 1.0 } else { 0.0 },
+                fps: SPARK_FPS,
+            }),
+        );
+    }
+    box_el
 }
 
 pub fn panel(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, reduced: bool) -> El {
@@ -159,7 +178,7 @@ fn greeting(s: &App, p: &Pal, item: &MergeRequest) -> El {
             row()
                 .gap(8.0)
                 .center_y()
-                .child(spark(p, s, false, 22.0))
+                .child(spark(p, false, 22.0))
                 .child(text(format!("Ask about {}", item.reference())).font(serif(22.0, SEMIBOLD)).color(p.text).single_line()),
         )
         .child(
@@ -362,7 +381,7 @@ fn chat_row(s: &App, page: &Page, index: usize) -> El {
         }),
         Row::Note(n) => n.entry(chat).map(|e| note(p, e)),
         Row::Failure(f) => f.entry(chat).map(|e| failure(p, k, item, e, last && !working)),
-        Row::Working => Some(working_row(s, p, item, chat)),
+        Row::Working => Some(working_row(p, item, chat)),
         Row::Steer => chat.steer.as_deref().map(|steer| steering(p, chat, steer)),
     };
     built.unwrap_or_else(el)
@@ -385,7 +404,7 @@ fn estimate(s: &App, page: &Page, index: usize) -> Option<f32> {
     })
 }
 
-fn working_row(s: &App, p: &Pal, item: &MergeRequest, chat: &Chat) -> El {
+fn working_row(p: &Pal, item: &MergeRequest, chat: &Chat) -> El {
     let label = if chat.reopening {
         "Opening the earlier chat".to_string()
     } else if chat.preparing() {
@@ -396,7 +415,7 @@ fn working_row(s: &App, p: &Pal, item: &MergeRequest, chat: &Chat) -> El {
         verb(chat.turn_started).to_string()
     };
     let since = if chat.reopening { None } else { chat.turn_started };
-    working_line(s, p, &label, since, chat.stoppable())
+    working_line(p, &label, since, chat.stoppable())
 }
 
 fn ends_turn(rows: &[Row], index: usize, working: bool) -> bool {
@@ -504,7 +523,7 @@ fn answer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: &Chat, e: &Entry
         });
     }
     if live {
-        c = c.child(spark(p, s, true, 14.0).mt(2.0));
+        c = c.child(spark(p, true, 14.0).mt(2.0));
     } else if let Some(copy) = copy {
         let id = item.id.clone();
         let body = copy.clone();
@@ -936,7 +955,7 @@ fn activity(s: &App, p: &Pal, k: &Kit, chat: &Chat, steps: &[&Entry], live: bool
             }
         });
     if live {
-        fold = fold.leading(spark(p, s, true, 12.0));
+        fold = fold.leading(spark(p, true, 12.0));
     }
     if open {
         let mut list = col().w_full().pt(10.0);
@@ -1028,14 +1047,14 @@ fn verb(turn: Option<f64>) -> &'static str {
     turn.map_or(VERBS[0], |t| VERBS[(t as i64).rem_euclid(VERBS.len() as i64) as usize])
 }
 
-fn working_line(s: &App, p: &Pal, label: &str, since: Option<f64>, stoppable: bool) -> El {
+fn working_line(p: &Pal, label: &str, since: Option<f64>, stoppable: bool) -> El {
     let mut r = row()
         .key("ask-working")
         .role("status")
         .label(format!("{label}…"))
         .gap(7.0)
         .center_y()
-        .child(spark(p, s, true, 13.0))
+        .child(spark(p, true, 13.0))
         .child(text(format!("{label}…")).font(ui(13.0, MEDIUM)).color(p.secondary).single_line());
     if let Some(since) = since {
         r = r.child(elapsed(p, since, stoppable));
@@ -1382,6 +1401,26 @@ fn model_menu(agent: AgentKind, ask: &Roster) -> PopupMenu {
 
 pub fn animating(s: &App) -> bool {
     s.ask_visible && s.store.selected_id.as_ref().and_then(|id| s.ask.chat(id)).is_some_and(|c| c.phase != Phase::Idle)
+}
+
+pub fn tick(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
+    let since =
+        if tx.window_visible() && animating(s) { s.store.selected_id.as_ref().and_then(|id| s.ask.chat(id)).and_then(|c| c.turn_started) } else { None };
+    let Some(since) = since else {
+        if s.ask_second.take().is_some() {
+            tx.cancel_wake(ASK_ELAPSED);
+        }
+        return false;
+    };
+    let elapsed = (wall() - since).max(0.0);
+    // Wake on the first spark step at or after the next whole second so rebuilding doesn't reset the cycle mid-step.
+    let next_second = clock + 1.0 - elapsed.fract();
+    let aligned = (next_second / SPARK_STEP).ceil() * SPARK_STEP + 0.000001;
+    tx.wake_at_key(ASK_ELAPSED, aligned);
+    let second = elapsed.floor() as u64;
+    let changed = s.ask_second != Some(second);
+    s.ask_second = Some(second);
+    changed
 }
 
 #[cfg(test)]
