@@ -130,6 +130,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .children(s.sidebar_visible.then(|| panes::grip(s, p, panes::Pane::Sidebar)))
         .child(card);
     let ask = s.store.selected().filter(|_| s.ask_visible);
+    if let Some(at) = crate::ui::ask::next_second(s) {
+        cx.wake_at_wall_time(at);
+    }
     if ask.is_some() {
         card_wrap = card_wrap.child(panes::grip(s, p, panes::Pane::Ask));
     }

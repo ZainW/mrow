@@ -41,8 +41,6 @@ const SPARK_STEP: f64 = SPARK_PERIOD as f64 / SPARK.len() as f64;
 const SPARK_FPS: f32 = (1.0 / SPARK_STEP) as f32;
 static TURN: [(f32, f32); 5] = [(0.0, 1.0), (0.09999, 1.0), (0.1, 0.0), (0.99999, 0.0), (1.0, 1.0)];
 
-const ASK_ELAPSED: rune::WakeKey = rune::WakeKey::new(0x6173_6b5f_656c_6170);
-
 thread_local! {
     static REDUCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -1397,28 +1395,25 @@ fn model_menu(agent: AgentKind, ask: &Roster) -> PopupMenu {
     menu
 }
 
-pub fn animating(s: &App) -> bool {
-    s.ask_visible && s.store.selected_id.as_ref().and_then(|id| s.ask.chat(id)).is_some_and(|c| c.phase != Phase::Idle)
+/// The seconds from `clock` until the first step of the spark at or after the next whole second.
+fn until_next_second(clock: f64, elapsed: f64) -> f64 {
+    let due = clock + 1.0 - elapsed.fract();
+    // On a step of the spark: building the view restarts Rune's wait for the next one.
+    (due / SPARK_STEP).ceil() * SPARK_STEP + 0.00001 - clock
 }
 
-pub fn tick(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
-    let since =
-        if tx.window_visible() && animating(s) { s.store.selected_id.as_ref().and_then(|id| s.ask.chat(id)).and_then(|c| c.turn_started) } else { None };
-    let Some(since) = since else {
-        if s.ask_second.take().is_some() {
-            tx.cancel_wake(ASK_ELAPSED);
-        }
-        return false;
-    };
-    let elapsed = (wall() - since).max(0.0);
-    // Wake on the first spark step at or after the next whole second so rebuilding doesn't reset the cycle mid-step.
-    let next_second = clock + 1.0 - elapsed.fract();
-    let aligned = (next_second / SPARK_STEP).ceil() * SPARK_STEP + 0.000001;
-    tx.wake_at_key(ASK_ELAPSED, aligned);
-    let second = elapsed.floor() as u64;
-    let changed = s.ask_second != Some(second);
-    s.ask_second = Some(second);
-    changed
+/// When the seconds beside a working chat are next due, or `None` when none are shown.
+pub fn next_second(s: &App) -> Option<std::time::SystemTime> {
+    if !s.ask_visible {
+        return None;
+    }
+    let chat = s.ask.chat(s.store.selected_id.as_ref()?)?;
+    if chat.phase == Phase::Idle || chat.reopening {
+        return None;
+    }
+    let since = chat.turn_started?;
+    let now = wall();
+    Some(std::time::UNIX_EPOCH + std::time::Duration::try_from_secs_f64(now + until_next_second(s.now, (now - since).max(0.0))).ok()?)
 }
 
 #[cfg(test)]

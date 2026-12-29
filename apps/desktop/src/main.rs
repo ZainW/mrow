@@ -109,7 +109,6 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     }
     let (asked, ask_wake) = s.ask.poll(&mut s.store);
     changed |= asked;
-    changed |= ui::ask::tick(s, clock, tx);
     if let Some(at) = ask_wake {
         tx.wake_at(clock + (at - crate::data::ask::wall()).max(0.05));
     }
@@ -2467,7 +2466,7 @@ mod tests {
                 break;
             }
         }
-        assert!(!ui::ask::animating(&rt.state), "closing the panel stops the spark");
+        assert!(ui::ask::next_second(&rt.state).is_none(), "closing the panel stops the spark");
         assert_eq!(wakes_over(&mut rt, 1.0), 0, "a closed panel asks for no spark wakes");
     }
 }
