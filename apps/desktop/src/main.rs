@@ -2246,6 +2246,7 @@ fn reopen(s: &mut App, _visible: bool, tx: &mut Tx) -> bool {
 }
 
 fn main() {
+    platform::give_back_big_blocks();
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--version") {
         println!("mrow {}", data::update::VERSION);

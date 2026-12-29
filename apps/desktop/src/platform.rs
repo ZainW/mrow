@@ -46,6 +46,19 @@ pub fn set_badge(count: usize) {
     let _ = rune::taskbar::set_app_badge(Some(u32::try_from(count).unwrap_or(u32::MAX)));
 }
 
+/// Glibc raises its mmap threshold when a big block is freed, after which pictures' pixels stay
+/// in its arenas. Keep it at 1 MiB so they go back to the system when nothing draws them.
+pub fn give_back_big_blocks() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        const M_MMAP_THRESHOLD: i32 = -3;
+        unsafe extern "C" {
+            fn mallopt(param: i32, value: i32) -> i32;
+        }
+        let _ = unsafe { mallopt(M_MMAP_THRESHOLD, 1 << 20) };
+    }
+}
+
 /// Sets the app's appearance from the preference: System follows the OS, the others force it.
 /// On macOS that's NSApp's appearance, so native menus and the title bar match the theme.
 pub fn apply_appearance() {
