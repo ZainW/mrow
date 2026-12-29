@@ -913,7 +913,7 @@ priv fn table_targets(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, d: Do
                         let c: view Cell = d.cells[r.cell]
                         v.stack_ix(col, ui.Box.fixed(r.w,h)) { mut v =>
                             v.role(if row == 0 { .ColumnHeader } else { .Cell })
-                            v.name(clean(c.line.text))
+                            v.describe_label(clean(c.line.text))
                             face_text(mut v,p,c,r,selection,id,r.left,r.top-0.5)
                             links(mut v,app,d,id,r,opt.window,r.w,r.top-0.5)
                         }
@@ -928,7 +928,7 @@ priv fn marker(mut v: ui.View<mrow.Msg>, p: kit.Pal, c: Cell, r: Run) {
     if !c.marker.is_empty() && c.marker != "[x]" && c.marker != "[ ]" {
         v.col_at("marker", r.cell, position(r.x-r.indent, r.y)) { mut v =>
             v.stack("mark", ui.Box.fixed(r.indent, r.h)) { mut v =>
-                v.name(c.marker)
+                v.describe_label(c.marker)
                 if c.marker != "•" { v.role(.ListMarker) }
                 let f = r.ty.tabular().font()
                 f.align = .Center
@@ -964,7 +964,7 @@ priv fn targets(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, d: Document
                         let entry = mrow.lightbox.picture(key, src.clone(), d.doc.base, text)
                         mrow.lightbox.thumbnail(mut v, app, entry, ui.Size { w, h: r.h }, image, win, d.doc.in_thread)
                     } else if r.h > 0.0 {
-                        v.name(if mrow.images.lost(app, src, d.doc.base) { "$text, image unavailable" } else { "$text, loading image" })
+                        v.describe_label(if mrow.images.lost(app, src, d.doc.base) { "$text, image unavailable" } else { "$text, loading image" })
                         if mrow.images.broken(app, win) is .Some(image) {
                             v.image("broken", ui.Size { w: 16.0, h: 16.0 }, image)
                             v.decorative()
@@ -1042,8 +1042,8 @@ priv fn hit(runs: [Run], x: f32, y: f32) -> u64 {
 }
 
 priv fn input(mut v: ui.View<mrow.Msg>, d: Document, runs: [Run], id: u64, win: u64) {
-    if runs.is_empty() || !ui.engine.mark_input_last(mut v) { return }
-    let .Some(e) = ui.engine.take_input_event(mut v) else { return }
+    if runs.is_empty() || !ui.engine.mark_input_last(mut v, ui.InputMask.all()) { return }
+    let .Some(e) = ui.engine.take_input_event(mut v, ui.InputMask.all()) else { return }
     v.input_reply = ui.engine.INPUT_REPLY_PASS
     let r: view Run = runs[hit(runs, e.x, e.y)]
     let msg: Msg = match e.kind {

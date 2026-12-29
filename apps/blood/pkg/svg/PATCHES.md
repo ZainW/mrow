@@ -1,7 +1,7 @@
 # Local SVG changes
 
-A copy of `pkg/svg` from Blood `v0.0.25`, changed to draw what the Rust app's Rune draws. It was
-taken at `v0.0.19` and brought to `v0.0.21`, `v0.0.22`, `v0.0.23`, `v0.0.24` and `v0.0.25` by a
+A copy of `pkg/svg` from Blood `v0.0.26`, changed to draw what the Rust app's Rune draws. It was
+taken at `v0.0.19` and brought to `v0.0.21`, `v0.0.22`, `v0.0.23`, `v0.0.24`, `v0.0.25` and `v0.0.26` by a
 three-way merge of each file; `svg.blood` is the one written here, with upstream's changes to its own put into it by hand:
 the budget for attributes, tags and path work (`work_budget_tests.blood`), `href` ahead of
 `xlink:href` (`find_href_attr`), `viewBox` and viewport handling, and XML that is read as it is
@@ -23,7 +23,15 @@ The default `overflow` of a `<symbol>` stays visible, as the Rust app draws it (
 Rust-reference drawings (`data/images_svg_tests.blood`) matching while taking upstream's nested
 viewport transforms and explicit overflow handling.
 
-- `package.blood`: `color` and `xml` come from the toolchain.
+- `package.blood`: `color`, `image` and `xml` come from the toolchain; tests take `verify`.
+- `parse.blood`: `parse_f64_at` follows upstream 0.0.26's exact `std.num.parse_f64_bytes` path, and
+  upstream's `parse_opacity_span` is present for the 0.0.26 style tests alongside the local
+  `parse_opacity` used by `props.blood`; `svg.blood` keeps the local parser and adds upstream's
+  zero-size root viewBox, exhaustive `PaintRef` handling, and root/event XML entity decoding with
+  saved-span restoration. CSS property matching is case-insensitive while XML presentation
+  attributes stay exact.
+- `raster.blood`: the local `put_px_buf` and `raster_fill_gradient_lut` wrapper are kept beside
+  upstream's clipped gradient entry point.
 - `svg.blood`, `props.blood`, `marker.blood`: 0.0.25's deferred percentage `stroke-width` is kept
   as a fraction in `RenderState.stroke_width_pct` and resolved at the stroke viewport (including
   marker scaling); definition indexing is gated by `DefIndexMode` and skips self-closed non-stop

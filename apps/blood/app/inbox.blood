@@ -265,7 +265,7 @@ fn list(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, all: [data.inbox.
     let tall = list_height(rows.total(), v.height())
     let st = v.style(ui.Style { focus_ring: .Never })
     v.stack("inbox-rows", ui.Box { h: .Fixed(tall), style: st }) { mut v =>
-        v.name("Requests")
+        v.describe_label("Requests")
         v.role(.ListBox)
         kit.rows(mut v, p, "rows", rows, kit.RowsLook { pin: false, thumb: false }, { move act => .Inbox(window, .Rows(move act)) }) { mut v, i, _ =>
             if i < lines.len() {
@@ -306,7 +306,7 @@ fn fade(mut v: ui.View<mrow.Msg>, p: kit.Pal, top: bool) {
 fn caption(mut v: ui.View<mrow.Msg>, p: kit.Pal, title: str) {
     v.col("caption-$title", ui.Box { pad: ui.Insets { left: 6.0, right: 6.0 } }) { mut v =>
         v.col("group", ui.Box { pad: ui.Insets { left: 10.0, right: 10.0, top: 10.0, bottom: 4.0 } }) { mut v =>
-            v.name(title)
+            v.describe_label(title)
             kit.label(mut v, "title", title, kit.sans(12.0, kit.MEDIUM), p.tertiary)
             v.decorative()
         }

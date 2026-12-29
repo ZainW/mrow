@@ -5,7 +5,7 @@ pub const SAID: str = "New changes arrived. Reload to read them before you appro
 pub fn strip(mut v: ui.View<mrow.Msg>, at: mrow.detail.At, key: str, said: str, body: |mut ui.View<mrow.Msg>| -> ()) {
     let st = v.style(ui.Style { bg: .Some(at.p.paper) })
     v.col(key, ui.Box { h: .Fixed(36.0), align: .Center, style: st }) { mut v =>
-        if !said.is_empty() { v.name(said); v.aria(ui.Aria { role: .Some(.Status), live: .Polite }) }
+        if !said.is_empty() { v.describe_label(said); v.aria(ui.Aria { role: .Some(.Status), live: .Polite }) }
         let side = mrow.detail.CHANGES_INSET
         v.row("line", ui.Box { h: .Fixed(35.0), max_w: mrow.detail.PAGE_WIDTH + 2.0 * side, pad: ui.Insets { left: side, right: side, top: 1.0 }, gap: 8.0, align: .Center }) { mut v => body(mut v) }
         kit.rule(mut v, at.p, "rule")

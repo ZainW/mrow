@@ -154,7 +154,7 @@ priv fn lines(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, a
     let widths: Vec<f32> = []
     for part in all { widths.push(part_width(part)) }
     v.col("quick-filter-chips", ui.Box { w: .Hug, h: .Hug, gap: CHIP_GAP }) { mut v =>
-        v.name("Filter files")
+        v.describe_label("Filter files")
         for line in mrow.detail.lines_of(widths, CHIP_GAP, room) {
             v.row("line-${line.0}", ui.Box { w: .Hug, h: .Hug, gap: CHIP_GAP, align: .Center }) { mut v =>
                 for i in line.0..line.1 {

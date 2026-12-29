@@ -174,12 +174,12 @@ pub struct RowsLook {
 /// Write `row` as a call of a function of yours (`{ mut v, i, pinned => request_row(mut v, s, p, i) }`).
 /// Blood refuses a block (`v.row(..) { .. }`) written straight inside it with "unsupported
 /// closure": this closure is kept and called, not spliced in as `v.col`'s is.
-pub fn rows<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, r: kit.Rows, look: kit.RowsLook, wrap: |move kit.RowsAct| -> Msg,
+pub fn rows<Msg: std.Storable>(mut v: ui.View<Msg>, p: kit.Pal, key: str, r: kit.Rows, look: kit.RowsLook, wrap: |move kit.RowsAct| -> Msg,
     row: |mut ui.View<Msg>, u64, bool| -> ()) {
     rows_input(mut v, p, key, r, look, wrap, row) { move _e => ui.Reply.Pass }
 }
 
-pub fn rows_input<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, r: kit.Rows, look: kit.RowsLook, wrap: |move kit.RowsAct| -> Msg,
+pub fn rows_input<Msg: std.Storable>(mut v: ui.View<Msg>, p: kit.Pal, key: str, r: kit.Rows, look: kit.RowsLook, wrap: |move kit.RowsAct| -> Msg,
     row: |mut ui.View<Msg>, u64, bool| -> (), input: |move ui.InputEvent| -> ui.Reply<Msg>) {
     let shown = r.index.shown()
     let n = r.len()
@@ -205,7 +205,7 @@ pub fn rows_input<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, r: kit.Rows, l
             let rows_g = v.open_list("rows", ui.Box { w: .Fill, h: .Fill, style: rows_style }, at)
             defer v.end(move rows_g)
             if !v.is_probe || ui.engine.probe_enter(v) {
-                if !look.label.is_empty() { v.name(look.label) }
+                if !look.label.is_empty() { v.describe_label(look.label) }
                 let list = v.scope_id()
                 let heights: Vec<f32> = []
                 let off = std.f32.abs(view - r.view) > 0.25 && view > 0.0
@@ -286,7 +286,7 @@ priv fn list_step(key: ui.KeyIn, mods: ui.Mods, repeat: bool, at: u64, n: u64, p
 }
 
 pub fn option<Msg>(mut v: ui.View<Msg>, name: str, selected: bool, pos: u64, of: u64) {
-    v.name(name)
+    v.describe_label(name)
     kit.tell(mut v, ui.SELECTABLE | (if selected { ui.SELECTED } else { 0u8 }), "option")
     v.position(pos, of)
 }
@@ -332,7 +332,7 @@ pub fn tree_key(key: ui.KeyIn, mods: ui.Mods, repeat: bool, at: u64, rows: [kit.
 }
 
 pub fn tree_item<Msg>(mut v: ui.View<Msg>, name: str, row: kit.TreeRow, selected: bool, pos: u64, of: u64) {
-    v.name(name)
+    v.describe_label(name)
     let flags = ui.SELECTABLE | (if selected { ui.SELECTED } else { 0u8 }) | (if row.folder && row.open { ui.EXPANDED } else { 0u8 })
     kit.tell(mut v, flags, if row.folder { "tree item, folder, level ${row.depth + 1u32}" } else { "tree item, level ${row.depth + 1u32}" })
     v.position(pos, of)

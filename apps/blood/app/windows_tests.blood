@@ -792,14 +792,14 @@ test "a scene in a window leaves the saved frame alone" {
         position: data.window_frame.Point { x: 120, y: 80 }, size: data.window_frame.Size { w: 2480, h: 1640 }, scale: 2.0, maximized: true
     }
     let own = App.new(data.Prefs { window_frame: .Some(frame) }, time.TimeZone.utc(), "", false)
-    own.seats[0].size = ui.app.Size.new(900.0, 600.0)
+    own.seats[0].size = ui.Size.new(900.0, 600.0)
     mrow.placement.reopen(mut own, 0.0)
-    assert own.seats[0].size == ui.app.Size.new(1240.0, 820.0) && own.seats[0].maximized
+    assert own.seats[0].size == ui.Size.new(1240.0, 820.0) && own.seats[0].maximized
 
     let scene = App.new(data.Prefs { window_frame: .Some(frame) }, time.TimeZone.utc(), "", true)
-    scene.seats[0].size = ui.app.Size.new(900.0, 600.0)
+    scene.seats[0].size = ui.Size.new(900.0, 600.0)
     mrow.placement.reopen(mut scene, 0.0)
-    assert scene.seats[0].size == ui.app.Size.new(900.0, 600.0) && !scene.seats[0].maximized
+    assert scene.seats[0].size == ui.Size.new(900.0, 600.0) && !scene.seats[0].maximized
     stood(mut scene, MAIN, 700.0, ui.Stands {})
     mrow.placement.save(mut scene)
     assert scene.store.prefs.window_frame == .Some(frame)
@@ -862,7 +862,7 @@ test "a window no system placed opens where the system puts it" {
     mrow.placement.save(mut s)
     let next = App.new(s.store.prefs.clone(), time.TimeZone.utc(), "", false)
     mrow.placement.reopen(mut next, 1000.0)
-    assert next.seats[0].size == ui.app.Size.new(1000.0, 700.0) && next.seats[0].origin is .None
+    assert next.seats[0].size == ui.Size.new(1000.0, 700.0) && next.seats[0].origin is .None
 
     // One left flush with the top left corner has a place all the same.
     told_place(mut s, .Some((0.0, 0.0)), ui.Stands {})

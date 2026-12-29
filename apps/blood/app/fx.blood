@@ -79,7 +79,7 @@ priv fn update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                     app.pending.push(.Activate(app.seats[i].id))
                 } else {
                     let stage = mrow.windows.Stage { selected: mrow.windows.request_of(key) }
-                    app.seats.push(Seat { id: app.next_id, key: move key, title: move title, stage: move stage, size: ui.app.Size.new(1040.0, 780.0) })
+                    app.seats.push(Seat { id: app.next_id, key: move key, title: move title, stage: move stage, size: ui.Size.new(1040.0, 780.0) })
                     app.next_id += 1
                 }
             }

@@ -1719,7 +1719,12 @@ pub fn probe_svg_viewport(data: [u8], req_w: u64, req_h: u64) -> Viewport fails 
             let buf = scanner.buffer()
             if token.named(buf, "svg") {
                 collect_token_attrs(token, buf, mut attrs)?
-                return parse_viewport(buf, attrs.view_of(), req_w, req_h)?
+                let norm = {
+                    let s = attrs.slice_mut(0, attrs.len())
+                    decode_root_attrs(buf, mut s)
+                }
+                let doc: [u8] = if norm.is_empty() { buf } else { norm.view_of() }
+                return parse_viewport(doc, attrs.view_of(), req_w, req_h)?
             }
         }
     }
@@ -1777,11 +1782,53 @@ priv fn render_doc(data: [u8], vp: Viewport, mut canvas: Canvas, mut ctx: Contex
         Error.CanvasTooLarge { .. } | Error.InvalidDimension | Error.LimitExceeded => false
     }
     sheet_clear(mut ctx.sheet)
-    if has_ascii_needle(data, "<style") || attrs_have_style_comment(data, event_attrs) || attrs_have_entity(data, event_attrs) {
-        let whole = with_decoded(data, mut event_attrs, mut ctx.sheet)
-        render_events(whole, events, event_attrs, vp, tokenized, mut canvas, mut ctx)
-    } else {
+    let need_css = has_ascii_needle(data, "<style") || attrs_have_style_comment(data, event_attrs)
+    let saved: Vec<(u64, Span)> = []
+    let norm = decode_event_attrs(data, mut event_attrs, mut saved, mut ctx)
+    if norm.is_empty() && !need_css {
         render_events(data, events, event_attrs, vp, tokenized, mut canvas, mut ctx)
+    } else {
+        let buf = std.bytes.Bytes.with_capacity(data.len() + 1024)
+        if norm.is_empty() { buf.push_bytes(data) } else { buf.push_bytes(norm.view_of()) }
+        let blocks: Vec<Span> = []
+        collect_css(data, mut buf, mut blocks)
+        let whole = buf.into_vec()
+        for a in event_attrs {
+            if span_eq(whole, local_name(whole, a.name), "style") {
+                blank_comments(mut whole, a.val)
+            }
+        }
+        for b in blocks {
+            blank_comments(mut whole, b)
+            parse_css(whole, b, mut ctx.sheet)
+        }
+        render_events(whole, events, event_attrs, vp, tokenized, mut canvas, mut ctx)
+    }
+    if !saved.is_empty() {
+        for item in saved { event_attrs[item.0].val = item.1 }
+        sheet_clear(mut ctx.sheet)
+        ctx.ids.clear()
+        ctx.id_index.clear()
+        ctx.grad_index.clear()
+        let gi: u64 = 0u64
+        for ev in events {
+            if gi >= ctx.gradients.len() { break }
+            if ev is .Open { name, attr_start, attr_len: attr_count, .. } {
+                let ln = local_name(data, name)
+                if span_eq(data, ln, "linearGradient") || span_eq(data, ln, "radialGradient") {
+                    let attrs = event_attrs[attr_start..attr_start + attr_count]
+                    ctx.gradients[gi].id = find_attr(data, attrs, "id") ?? span_empty()
+                    let h = find_href_attr(data, attrs) ?? span_empty()
+                    let th = trim_span(data, h)
+                    ctx.gradients[gi].href = if !th.is_empty() && data[th.start] == '#' {
+                        Span { start: th.start + 1, end: th.end }
+                    } else {
+                        span_empty()
+                    }
+                    gi += 1u64
+                }
+            }
+        }
     }
     ctx.events = move events
     ctx.event_attrs = move event_attrs
@@ -1857,6 +1904,9 @@ priv fn render_events(data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], vp
                     apply_element(data, idx, local_name(data, name), attrs, true, mut root, mut ctx)
                     let root_op = root.group_opacity
                     if !root.display_none && root_op > 1e-6 && ctx.path_commands <= MAX_TOTAL_PATH_COMMANDS {
+                        if parse_valid_viewbox(data, attrs) is .Some(vb) {
+                            if vb.2 == 0.0 || vb.3 == 0.0 { break }
+                        }
                         if ctx.ids.len() > 0 {
                             if find_attr(data, attrs, "id") is .Some(id) {
                                 if !id.is_empty() { ancestor_push(mut ctx, idx) }

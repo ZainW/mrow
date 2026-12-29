@@ -19,7 +19,7 @@ pub fn badge(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, mut v: ui.Vi
 fn notice(app: mrow.App, window: u64, key: str, pad: ui.Insets, room: f32, p: kit.Pal, mut v: ui.View<mrow.Msg>) {
     v.col(key, ui.Box { w: if room > 0.0 { .Fill } else { .Hug }, pad }) { mut v =>
         v.col("said", ui.Box { w: if room > 0.0 { .Fill } else { .Hug } }) { mut v =>
-            v.name(WHOLE)
+            v.describe_label(WHOLE)
             v.describe(0u8, "status")
             if room > 0.0 { let _ = kit.para(mut v, "words", WHOLE, type_of(), p.secondary, room) }
             else { kit.label(mut v, "words", SHORT, type_of(), p.secondary) }

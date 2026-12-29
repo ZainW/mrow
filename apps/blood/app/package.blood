@@ -4,9 +4,9 @@ Package {
     deps: [
         Dep { name: "kit", allow_ffi: true }
         Dep { name: "diagrams" }
-        Dep { name: "grammars" }
-        Dep { name: "data", caps: [.Fs, .Env, .Process, .Clock] }
-        Dep { name: "ask", allow_ffi: true, caps: [.Fs, .Env, .Process, .Clock] }
+        Dep { name: "grammars", caps: [.Random] }
+        Dep { name: "data", caps: [.Fs, .Env, .Process, .Clock, .Random, .Scheduler] }
+        Dep { name: "ask", allow_ffi: true, caps: [.Fs, .Env, .Process, .Clock, .Random, .Scheduler] }
         Dep { name: "image", source: .Blood }
         Dep { name: "spell", caps: [.Fs, .Env] }
         Dep { name: "time", source: .Blood, caps: [.Fs] }
@@ -14,6 +14,8 @@ Package {
         Dep { name: "desktop", allow_ffi: true, caps: [.Clock, .Env, .Net, .Fs] }
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "ui.doc" }
+        Dep { name: "motion" }
     ]
     ffi: .Some { value: Ffi { symbols: ["blood_ui_*", "setenv"] } }
 }

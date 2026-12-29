@@ -136,7 +136,7 @@ fn query(s: Server, t: Tree, n: Node, m: dbus.Message, args: [dbus.Value], mut r
         if method == "Set" && iface == VALUE && key == "CurrentValue" && args.len() == 3 && args[2].bare() is .F64(v) {
             if n.aria.range is .Some(r) && r.step > 0.0 && v >= r.min.to_f64() && v <= r.max.to_f64() && n.flags & ui.READ_ONLY == 0 {
                 let op: Operation = if n.role == .SpinButton {
-                    .Edit(ui.FieldChange { operation: .Commit, text: "${v.to_i64()}", selection: ui.FieldSelection { caret: n.text.len() } })
+                    .Edit(ui.FieldChange { operation: .Commit, text: "${v.to_i64()}", selection: ui.doc.Selection { caret: n.text.len() } })
                 } else { .Adjust(v.to_f32()) }
                 if ask(t,n,move op,mut requests) { return .Some([]) }
             }

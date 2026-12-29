@@ -260,7 +260,7 @@ test "the arrows walk the list whatever another window has drawn" {
         let app = changes_app(data.Prefs { experimental_windows: true }, forty())?
         let id = app.store.selected_id.clone() ?? ""
         let other = second(mut app)
-        let seat = Seat { id: 7, key: "review:$other", title: other.clone(), stage: mrow.windows.Stage { selected: .Some(other.clone()) }, size: ui.app.Size.new(1040.0, 780.0) }
+        let seat = Seat { id: 7, key: "review:$other", title: other.clone(), stage: mrow.windows.Stage { selected: .Some(other.clone()) }, size: ui.Size.new(1040.0, 780.0) }
         app.seats.push(move seat)
         app.store.windowed.push(other.clone())
         let d = reader_of(move app, 1240.0)?

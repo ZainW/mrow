@@ -223,7 +223,7 @@ priv fn tab_page(app: mrow.App, page: Page, mut v: ui.View<mrow.Msg>, at: At) {
     let window = at.window
     let tab = at.tab
     v.col("page", ui.Box { h: .Fill }) { mut v =>
-        v.name(tab.title())
+        v.describe_label(tab.title())
         v.role(.TabPanel)
         mrow.detail.walk.bind(app, mut v, window, page.id, tab)
         if app.pages.card_of(page.id) != at.card { v.tell(.Detail(window, .Card { id: page.id.clone(), width: at.card })) }

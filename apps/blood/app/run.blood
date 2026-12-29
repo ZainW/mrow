@@ -62,7 +62,7 @@ priv fn picked_commands(mut app: App, mut r: ui.app.Runner<u64, Msg>) needs { ui
 priv fn shell(app: App, mut sh: ui.app.Shell<u64, Msg>) {
     for seat in app.seats {
         let id = seat.id
-        let min = if id == MAIN { mrow.placement.LEAST } else { ui.app.Size.new(560.0, 420.0) }
+        let min = if id == MAIN { mrow.placement.LEAST } else { ui.Size.new(560.0, 420.0) }
         sh.window_with(id, seat.title, ui.app.WindowSpec {
             kind: .Standard {
                 initial_size: seat.size, initial_origin: seat.origin, min: .Some(min), visible: id != MAIN || !app.main_hidden

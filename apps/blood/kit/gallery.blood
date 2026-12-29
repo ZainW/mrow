@@ -167,13 +167,13 @@ fn shot(path: str, fonts: str, icons: str, page: u8) -> u8 needs { ui.WindowHost
     if ok { 0 } else { 5 }
 }
 
-pub fn main() -> u8 {
-    let a = provide { std.sys.Host } { std.os.args() }
+pub fn main() -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Stdio } {
+    let a = std.os.args()
     if a.len() < 3 { return 1 }
     if a[0] == "--live" {
-        let got = provide { ui.WindowHost, std.sys.SystemStdio } { kit.probe.live(a[1], a[2]) }
+        let got = kit.probe.live(a[1], a[2])
         return if got == "no window" { 2 } else { 0 }
     }
     let page = if a.len() > 3 { page_of(a[3]) } else { 0u8 }
-    provide { ui.WindowHost } { shot(a[0], a[1], a[2], page) }
+    shot(a[0], a[1], a[2], page)
 }

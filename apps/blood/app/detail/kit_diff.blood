@@ -1113,7 +1113,7 @@ pub fn page(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at:
     let mine = mrow.detail.At { width, i: 0, ..at }
     let (from, end) = page.listed_rows()
     v.col("page", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: SIDE, right: SIDE, top: TOP, bottom: FOOT } }) { mut v =>
-        v.name(mrow.detail.Tab.Changes.title())
+        v.describe_label(mrow.detail.Tab.Changes.title())
         v.describe(0u8, "tab panel")
         keys(app, page.id, mut v, window)
         mrow.detail.walk.bind(app, mut v, window, page.id, .Changes)
@@ -1251,7 +1251,7 @@ priv fn header(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, 
     let file = files_in(app, page.id)[f]
     let renamed = if file.renamed_file && file.old_path != file.new_path { ", renamed from ${file.old_path}" } else { "" }
     v.col_at("file", f, ui.Box { w: .Fixed(at.width), h: .Fixed(HEADER), style: st }) { mut v =>
-        v.name("${file.path()}$renamed, ${file.added} added, ${file.removed} removed")
+        v.describe_label("${file.path()}$renamed, ${file.added} added, ${file.removed} removed")
         v.describe(0u8, "heading")
         if page.commits { mrow.detail.commits.file_bar(app, page, mut v, at, f) } else {
             mrow.detail.file_bar(app, page, mut v, at, f, !mrow.detail.folded(app, page, f))
@@ -1353,7 +1353,7 @@ priv fn gap_row(app: mrow.App, page: mrow.detail.Page, s: Shown, mut v: ui.View<
     let count = "$n unchanged ${if n == 1 { "line" } else { "lines" }}"
     let st = v.style(ui.Style { bg: .Some(p.well) })
     v.row("gap", ui.Box { w: .Fixed(at.width), h: .Fixed(GAP), align: .Center, style: st, pad: ui.Insets { right: 6.0 } }) { mut v =>
-        v.name(if title.is_empty() { count.clone() } else { "$count, then $title" })
+        v.describe_label(if title.is_empty() { count.clone() } else { "$count, then $title" })
         v.describe(0u8, "group")
         if !last { current(app, page.id, mut v, p, f, l) }
         v.row("expand", ui.Box { w: .Fixed(d.gutter(e)), h: .Fixed(GAP), gap: 2.0, align: .Center, justify: .Center }) { mut v =>

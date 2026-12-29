@@ -179,7 +179,7 @@ fn row(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, one: Line, place: 
 
 pub fn section_header(mut v: ui.View<mrow.Msg>, title: str, top: f32, ink: ui.Color) {
     v.col("h-$title", ui.Box { pad: ui.Insets { left: 18.0, right: 18.0, top, bottom: 4.0 } }) { mut v =>
-        v.name(title)
+        v.describe_label(title)
         kit.label(mut v, "title", title, kit.sans(12.0, kit.MEDIUM), ink)
         v.decorative()
     }

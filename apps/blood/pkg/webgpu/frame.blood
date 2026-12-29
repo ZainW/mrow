@@ -93,7 +93,7 @@ pub fn configure_surface(h: u64, config: u64) {
                 s.configure(d.it, bgpu_types.SurfaceConfiguration {
                     usage: c.usage.to_u32(), format: f, width: c.width, height: c.height, present_mode: present_mode(c.present), alpha_mode: alpha_mode(c.alpha), view_formats: move view_formats,
                 })
-                let _ = with_box(h, SURFACE, |mut b: SurfaceBox| { b.device = c.device; b.has_frame = false })
+                let _ = with_box(h, SURFACE, |mut b: SurfaceBox| { b.device = c.device; b.has_frame = false; b.width = c.width; b.height = c.height })
             } else { d.refuse(2, "a surface format that isn't carried to bgpu") }
             bgpu_core.Surface.close(move s)
         }
@@ -122,7 +122,9 @@ pub fn current_texture(h: u64, out: u64) {
                 frame.status = surface_status(got.status)
                 if got.texture is .Some(id) {
                     let device = with_box(h, SURFACE, |mut b: SurfaceBox| -> u64 { b.has_frame = true; b.device }) ?? 0
-                    frame.texture = named_texture(device, id, h)
+                    let width = with_box(h, SURFACE, |mut b: SurfaceBox| -> u32 { b.width }) ?? 0u32
+                    let height = with_box(h, SURFACE, |mut b: SurfaceBox| -> u32 { b.height }) ?? 0u32
+                    frame.texture = named_texture(device, id, h, width, height)
                 }
             }
             bgpu_core.Surface.close(move s)

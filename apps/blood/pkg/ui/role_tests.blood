@@ -17,12 +17,12 @@ priv fn roles_draw(s: Roles, mut v: ui.View<Msg>) {
     v.col("root", ui.Box { w: .Fixed(300.0), h: .Fixed(300.0) }) { mut v =>
         v.row("tabs", ui.Box { w: .Fixed(300.0), h: .Fixed(30.0) }) { mut v =>
             v.role(.TabList)
-            v.name("Review")
+            v.describe_label("Review")
             for i in 0u64..3u64 {
                 v.row("tab${i}", ui.Box { w: .Fixed(100.0), h: .Fixed(30.0) }) { mut v =>
                     v.on_click(.Press)
                     v.role(.Tab)
-                    v.name(if i == 0u64 { "Overview" } else if i == 1u64 { "Changes" } else { "Conversation" })
+                    v.describe_label(if i == 0u64 { "Overview" } else if i == 1u64 { "Changes" } else { "Conversation" })
                     v.position(i + 1u64, 3u64)
                     v.describe(if (i == 1u64) == s.second { ui.SELECTED } else { 0u8 }, "")
                 }
@@ -32,7 +32,7 @@ priv fn roles_draw(s: Roles, mut v: ui.View<Msg>) {
         v.rect("avatar", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0) })
         if s.pictured {
             v.role(.Image)
-            v.name("Maya Lindqvist")
+            v.describe_label("Maya Lindqvist")
         }
         // A gap is nothing to a screen reader, unless it is the rule between two groups.
         v.spacer("rule", .Fixed(300.0), .Fixed(1.0))
@@ -40,12 +40,12 @@ priv fn roles_draw(s: Roles, mut v: ui.View<Msg>) {
         v.rect("check", ui.Box { w: .Fixed(40.0), h: .Fixed(20.0) })
         v.on_click(.Press)
         v.role(.Checkbox)
-        v.name("Viewed")
+        v.describe_label("Viewed")
         v.describe(ui.CHECKED, "")
         // A button that says nothing of itself is a button still.
         v.rect("plain", ui.Box { w: .Fixed(40.0), h: .Fixed(20.0) })
         v.on_click(.Press)
-        v.name("Approve")
+        v.describe_label("Approve")
         v.field("search", "Search", "", ui.FieldSpec { w: .Fixed(200.0), h: .Fixed(24.0) }, |move _typed| Msg.Press)
         v.role(.Status)
     }

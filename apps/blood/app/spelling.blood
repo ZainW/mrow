@@ -11,7 +11,7 @@ pub struct State {
     pub paste: Option<Target> = .None
     pub title_offset: f32 = 0.0
     pub title_id: ui.Id = ui.NO_KEY
-    pub title_selection: ui.FieldSelection = ui.FieldSelection { anchor: 0, caret: 0 }
+    pub title_selection: ui.doc.Selection = ui.doc.Selection { anchor: 0, caret: 0 }
     pub title_composing: bool = false
     pub title_change: Option<(u64, ui.FieldChange)> = .None
 }
@@ -122,8 +122,8 @@ priv fn edit(mut s: mrow.App, mut fx: mrow.Fx, key: Field, move kind: kit.EditKi
         .Title(_) => {
             let cut = kind is .Cut
             let change = match move kind {
-                .Select { anchor, caret } => ui.FieldChange { operation: .Select, selection: ui.FieldSelection { anchor, caret } }
-                .Put { from, to, text, .. } => ui.FieldChange { operation: .Paste, selection: ui.FieldSelection { anchor: from, caret: to }, text }
+                .Select { anchor, caret } => ui.FieldChange { operation: .Select, selection: ui.doc.Selection { anchor, caret } }
+                .Put { from, to, text, .. } => ui.FieldChange { operation: .Paste, selection: ui.doc.Selection { anchor: from, caret: to }, text }
                 .Copy | .Cut => {
                     let sel = s.spelling.title_selection
                     let text = key.words(s)

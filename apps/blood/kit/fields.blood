@@ -26,21 +26,21 @@ fn field_shell(p: kit.Pal, invalid: bool, radius: f32) -> ui.Style {
     }
 }
 
-pub fn text_input<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, f: kit.Field, value: str, send: |move str| -> Msg) {
+pub fn text_input<Msg: std.Storable>(mut v: ui.View<Msg>, p: kit.Pal, key: str, f: kit.Field, value: str, send: |move str| -> Msg) {
     text_input_with(mut v, p, key, f, value, send) { mut _v => }
 }
 
-pub fn text_input_with<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, f: kit.Field, value: str, send: |move str| -> Msg,
+pub fn text_input_with<Msg: std.Storable>(mut v: ui.View<Msg>, p: kit.Pal, key: str, f: kit.Field, value: str, send: |move str| -> Msg,
     keys: |mut ui.View<Msg>| -> ()) {
     text_input_ending(mut v, p, key, f, value, send, keys) { mut _v => }
 }
 
-pub fn text_input_ending<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, f: kit.Field, value: str, send: |move str| -> Msg,
+pub fn text_input_ending<Msg: std.Storable>(mut v: ui.View<Msg>, p: kit.Pal, key: str, f: kit.Field, value: str, send: |move str| -> Msg,
     keys: |mut ui.View<Msg>| -> (), tail: |mut ui.View<Msg>| -> ()) {
     text_input_marked(mut v, p, key, f, value, send, keys, tail) { mut _v => }
 }
 
-pub fn text_input_marked<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, f: kit.Field, value: str, send: |move str| -> Msg,
+pub fn text_input_marked<Msg: std.Storable>(mut v: ui.View<Msg>, p: kit.Pal, key: str, f: kit.Field, value: str, send: |move str| -> Msg,
     keys: |mut ui.View<Msg>| -> (), tail: |mut ui.View<Msg>| -> (), marks: |mut ui.View<Msg>| -> ()) {
     let shown = if f.placeholder.is_empty() { f.label.clone() } else { f.placeholder.clone() }
     let wide: ui.Sizing = if f.width > 0.0 { .Fixed(f.width) } else { .Fill }
@@ -64,8 +64,8 @@ pub fn text_input_marked<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, f: kit.
         color: .Some(if value.is_empty() { p.tertiary } else { p.text })
     })
     v.field("f", shown, value, ui.FieldSpec { w: .Fill, h: .Fixed(std.num.min<f32>(f.height, std.num.max<f32>(f.ty.line_height() + 4.0, 20.0))), style: ink }, send)
-    v.name(f.label)
-    if f.invalid || !f.says.is_empty() { v.describe(0u8, if f.invalid && f.says.is_empty() { "invalid" } else { f.says }) }
+    v.describe_label(f.label)
+    if f.invalid || !f.says.is_empty() { v.description(if f.invalid && f.says.is_empty() { "invalid" } else { f.says }) }
     keys(mut v)
     tail(mut v)
     if f.clear && !value.is_empty() {
@@ -119,8 +119,8 @@ pub fn number_field<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, l
     v.row(key, ui.Box { w: .Fixed(width), h: .Fixed(height), style: st, gap: 2.0, align: .Center, pad: ui.Insets { left: 8.0, right: 4.0 } }) { mut v =>
         let ink = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero(), color: .Some(p.text), caret_ink: .Some(p.text), font: ty.font() })
         v.field("f", "", n.text, ui.FieldSpec { w: .Fill, h: .Fixed(22.0), style: ink }) { move t => send(kit.Number.typed(t, min, max)) }
-        v.name(label)
-        v.describe(0u8, if suffix.is_empty() { "${min} to ${max}" } else { "${suffix}, ${min} to ${max}" })
+        v.describe_label(label)
+        v.description(if suffix.is_empty() { "${min} to ${max}" } else { "${suffix}, ${min} to ${max}" })
         v.on_key(.Up, ui.Mods {}, up.clone())
         v.on_key(.Down, ui.Mods {}, down.clone())
         if !suffix.is_empty() {
@@ -613,8 +613,8 @@ pub fn editor_with<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, e: kit.Editor
             .None => ui.Reply.Pass
         }
     }
-    v.name(look.label)
-    v.accessible_editor(e.text, ui.FieldSelection { anchor, caret })
+    v.describe_label(look.label)
+    v.accessible_editor(e.text, ui.doc.Selection { anchor, caret })
     v.placeholder(look.placeholder)
 }
 

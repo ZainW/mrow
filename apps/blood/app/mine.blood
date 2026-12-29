@@ -81,7 +81,7 @@ pub fn filters(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, lines: mro
     let window = layout.window
     v.col("mine-row", ui.Box { pad: ui.Insets { left: 10.0, right: 10.0, top: 8.0 } }) { mut v =>
         v.row("mine-filters", ui.Box { w: .Hug, h: .Fixed(26.0), gap: 4.0, align: .Center }) { mut v =>
-            v.name("Show yours standing")
+            v.describe_label("Show yours standing")
             for i in 0..many {
                 let standing = standing_at(i)
                 let on = store.mine_filter == standing

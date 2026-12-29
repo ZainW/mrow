@@ -8,7 +8,7 @@
 /// own there.
 namespace mrow.placement
 
-pub const LEAST: ui.app.Size = ui.app.Size { w: 760.0, h: 460.0 }
+pub const LEAST: ui.Size = ui.Size { w: 760.0, h: 460.0 }
 
 /// What the file says for a window whose place nothing ever told. One that is really there, flush
 /// with the top left of the screen, is kept a pixel lower.
@@ -55,7 +55,7 @@ pub fn reopen(mut s: mrow.App, main_height: f32) {
     let .Some(frame) = s.store.prefs.window_frame else { return }
     let .Some(at) = frame.placement(LEAST.w.to_f64(), LEAST.h.to_f64()) else { return }
     let .Some(i) = s.seats.find_index({ seat => seat.id == mrow.MAIN }) else { return }
-    s.seats[i].size = ui.app.Size.new((at.content_size.w.to_f64() / at.scale).to_f32(), (at.content_size.h.to_f64() / at.scale).to_f32())
+    s.seats[i].size = ui.Size.new((at.content_size.w.to_f64() / at.scale).to_f32(), (at.content_size.h.to_f64() / at.scale).to_f32())
     if main_height > 0.0 && at.position != NOWHERE {
         let (left, top) = ((at.position.x.to_f64() / at.scale).to_f32(), (at.position.y.to_f64() / at.scale).to_f32())
         s.seats[i].origin = .Some(ui.app.Point.new(left, main_height - top - s.seats[i].size.h))

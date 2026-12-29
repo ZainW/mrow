@@ -556,7 +556,7 @@ priv fn people(s: mrow.App, item: data.MergeRequest, mut v: ui.View<mrow.Msg>, p
     let at = ui.ListAt { first, end, anchor: first, top, sticky: .None, count }
     v.list("picker-scroll", ui.Box { h: .Fixed(height), pad: ui.Insets.xy(4.0, 0.0) }, at) { mut v =>
         v.role(.ListBox)
-        v.name("People who can review")
+        v.describe_label("People who can review")
         v.on_input { move ev => if ev.kind is .Wheel { dy, .. } { .Send(.Manage(w, .Scroll(dy, height, most))) } else { .Pass } }
         for i in first..end {
             if i == 0 { caption(mut v, p, "Asked") }

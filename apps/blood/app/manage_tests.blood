@@ -341,7 +341,8 @@ priv fn declared(w: ui.Scene<Msg>, label: str) -> u8 {
     let d = w.slab.v.decl
     let flags: u8 = 0
     for m in d.marks {
-        let .Some(n) = m.name else { continue }
+        let named: Option<(u32, u32)> = if m.extra == ui.engine.MARK_LABEL && m.value_len > 0u32 { .Some((m.value_at, m.value_len)) } else { m.field_label }
+        let .Some(n) = named else { continue }
         if span(d.bytes.view_of(), n.0, n.1) != label { continue }
         for other in d.marks { if other.node == m.node { flags = flags | other.flags } }
     }

@@ -410,7 +410,7 @@ priv fn list(app: mrow.App, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, rows: 
             v.col("boxed", ui.Box { style, h: .Fixed(height) }) { mut v =>
                 v.scroll("review-outbox-scroll", ui.Box { h: .Fill }) { mut v =>
                     v.col("review-outbox", ui.Box {}) { mut v =>
-                        v.name("Comments in your review")
+                        v.describe_label("Comments in your review")
                         v.describe(0u8, "list")
                         for i in 0..rows.len() {
                             if i > 0 { kit.rule(mut v, p, "above-$i") }

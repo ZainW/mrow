@@ -134,7 +134,7 @@ priv fn activity(s: mrow.App, p: kit.Pal, chat: ask.Chat, first: At, end: At, li
     help(s, mut v, why)
     if !open { return }
     v.col("steps-${first.id}", ui.Box { pad: ui.Insets { top: 10.0 }, gap: 10.0 }) { mut v =>
-        v.name(label)
+        v.describe_label(label)
         v.describe(0u8, "region")
         for i in first.index..(end.index + 1) {
             let step = chat.entries[i]

@@ -242,7 +242,7 @@ pub fn view(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>)
             let st = v.style(ui.Style { clip_children: true, radius: 12.0, ..kit.surface(p, kit.Raise.Panel) })
             v.col("panel", ui.Box { w: .Fixed(wide), h: .Hug, style: st }) { mut v =>
                 v.describe_dialog()
-                v.name("Command Palette")
+                v.describe_label("Command Palette")
                 head(mut v, app, p, list, on, w, most)
                 kit.rule(mut v, p, "over")
                 body(mut v, app, p, list, on, w, wide, most)
@@ -288,7 +288,7 @@ priv fn body(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, list: [Entry],
     let label = "Commands and ${app.store.noun()}s"
     if list.is_empty() {
         v.col("palette-list", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(INSET + 10.0, INSET + 8.0) }) { mut v =>
-            v.name(label)
+            v.describe_label(label)
             v.role(.ListBox)
             let _ = kit.para(mut v, "empty", empty_line(app, data.trim(app.palette.query)), kit.sans(13.0, kit.REGULAR), p.secondary, wide - 2.0 * (INSET + 10.0))
         }
@@ -299,7 +299,7 @@ priv fn body(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, list: [Entry],
     r.held = app.palette.held
     let references = reference_width(list)
     v.stack("palette-scroll", ui.Box { w: .Fill, h: .Fixed(r.view) }) { mut v =>
-        v.name(label)
+        v.describe_label(label)
         v.role(.ListBox)
         kit.rows(mut v, p, "palette-list", r, kit.RowsLook { pin: false, thumb: app.palette.held || app.palette.scroll > 0.0 }, { move act => mrow.Msg.Palette(w, .Rows(move act, most)) }) { mut v, i, _ =>
             row(mut v, app, p, list, shown, i, on, references, w)
@@ -376,7 +376,7 @@ priv fn foot(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, on_request: bo
         for (caps, does) in footer(app.mac_keys, move returns(on_request)) {
             v.row(does, ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 v.row("caps", ui.Box { w: .Hug, h: .Hug }) { mut v =>
-                    v.name(std.text.join(caps, " "))
+                    v.describe_label(std.text.join(caps, " "))
                     kit.keycaps(mut v, p, "k", caps, false)
                 }
                 kit.label(mut v, "does", does, kit.sans(12.0, kit.REGULAR), p.tertiary)

@@ -37,7 +37,7 @@ pub fn Role.token(role: Role) -> str {
         .Tab => "tab"
         .TabPanel => "tabpanel"
         .Checkbox => "checkbox"
-        .Radio => "radio"
+        .RadioButton => "radio"
         .RadioGroup => "radiogroup"
         .ProgressBar => "progressbar"
         .Slider => "slider"
@@ -125,7 +125,7 @@ pub fn View.aria<Msg>(mut v: ui.View<Msg>, spec: ui.Aria, target: u64 = 0) {
 pub fn View.role<Msg>(mut v: ui.View<Msg>, role: ui.engine.Role) { v.aria(ui.Aria { role: .Some(role) }) }
 
 /// A painted editor handles selection and replacement through its existing on_input callback.
-pub fn View.accessible_editor<Msg>(mut v: ui.View<Msg>, text: str, selection: ui.FieldSelection) {
+pub fn View.accessible_editor<Msg>(mut v: ui.View<Msg>, text: str, selection: ui.doc.Selection) {
     let .Some(node) = last_scoped_node(v) else { return }
     let at = v.decl.bytes.len().to_u32()
     std.buf.push_str(mut v.decl.bytes.items, text)

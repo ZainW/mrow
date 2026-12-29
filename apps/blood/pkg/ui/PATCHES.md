@@ -10,16 +10,16 @@ struct or the 59 host calls, and the Windows host is as vendored. The Mac's has 
 Mac's host", and sections written before it that say the Mac's is untouched mean by that patch.
 "The tests", at the end, says what the suite's verdict is.
 
-The base is Blood v0.0.25. The copy was taken at `987f515b`, five commits after v0.0.19, and
-brought to v0.0.21, v0.0.22, v0.0.23, v0.0.24 and v0.0.25 by a three-way merge of each file. What
+The base is Blood v0.0.26. The copy was taken at `987f515b`, five commits after v0.0.19, and
+brought to v0.0.21, v0.0.22, v0.0.23, v0.0.24, v0.0.25 and v0.0.26 by a three-way merge of each file. What
 was never vendored stays out (Android, the web, the terminal, the examples, `desktop`, and
-0.0.21's `linux/a11y_linux.c`). A patch that 0.0.21, 0.0.22, 0.0.23, 0.0.24 or 0.0.25 does for
+0.0.21's `linux/a11y_linux.c`). A patch that 0.0.21, 0.0.22, 0.0.23, 0.0.24, 0.0.25 or 0.0.26 does for
 itself is gone from here and from this file: the pointer leaving a window, modifiers on presses
 and the wheel, cursor shapes, Compose and dead keys, a hidden Wayland window's swapchain, the
 frame's ceiling on triangles and strokes, the Linux glyph shape cache and scratch growth,
 single-bin glyphs above 128 px, rotated Wayland displays and X11 cursor shapes, clipboard read
-decoupling and deferred clipboard reads, and scaled text runs. "What 0.0.24 and 0.0.25 brought",
-"What 0.0.23 brought", "What 0.0.21 brought that was changed or left out" and "What 0.0.22
+decoupling and deferred clipboard reads, and scaled text runs. "What 0.0.26 brought",
+"What 0.0.24 and 0.0.25 brought", "What 0.0.23 brought", "What 0.0.21 brought that was changed or left out" and "What 0.0.22
 brought" near the end are the rest of those merges.
 
 - `view.blood`: `on_input` passes an event down the handlers of the same node in
@@ -340,7 +340,7 @@ out to lack a glyph is planned too. With no planner registered the host behaves 
 A second atlas, RGBA and 1,024 pixels square, made when the first colour glyph is drawn. A face
 of bitmap strikes (Noto Color Emoji) has `FT_Select_Size` pick the nearest strike and its glyphs
 are averaged down to the size. A glyph instance whose two polarity bits are both set is in that
-atlas (binding 9 of the frame group) and `glyph_fs` draws its own pixels at the run's opacity.
+atlas (binding 10 of the frame group) and `glyph_fs` draws its own pixels at the run's opacity.
 
 ### Lines that read right to left (`text_linux.c`)
 
@@ -772,10 +772,10 @@ composed text stays lit, as in Rune, and a selection has none.
 A node's accessible name was its own text and nothing else, so a control drawn from several
 nodes (an icon, a label, a count) had none, and only a list's rows knew their place in a set.
 
-- `View.name(text)` names the node declared last, in place of its text. The name of a field set
-  this way wins over the label it shows as its placeholder.
 - `View.position(pos, of)` says where the node stands in its set: a tab, a menu item, a tree row.
-- `View.describe_switch` takes a control made by `on_click` as well as a `button_box`.
+  The accessible name is upstream 0.0.26's `View.describe_label` (`MARK_LABEL`), which replaced the
+  local `View.name`; upstream also makes `View.describe_switch` take any control, so that local
+  widening is gone.
 
 All of them are marks like `describe`'s; the node record handed to the host is unchanged (the name
 goes where the label went, the place where a list row's went).
@@ -918,7 +918,8 @@ a pending focus change when the reader moves on.
 `linux/keys_linux.h`, `linux/shell_linux.{c,h}` and `linux/wayland_linux.c` keep the physical
 position for Ctrl chords on other layouts, and send a key's release (`UI_EV_KEY_UP`). Compose and
 dead keys are Blood's own since 0.0.21, which differs from what was here in one thing: a key that
-breaks a dead-key sequence types nothing, where it used to type itself.
+breaks a dead-key sequence types nothing, where it used to type itself. 0.0.26's `linux_chord_sym`
+now resolves Ctrl/Super chords on non-Latin layouts to the keymap's Latin layout (or US QWERTY).
 Keypad navigation works with Num Lock off. Shift turns a wheel sideways. A notch is 120
 points and a touchpad point is twelve. Each Wayland pointer frame gives one scroll event.
 Value120 wins over discrete notches, then axis distance. Finger and continuous frames
@@ -1063,6 +1064,39 @@ back (`Mark.passes`, with the others). 0.0.21 begins an unanswered pruned probe 
 nothing left out; a probe that was never drawn because its node passes is not begun again
 (`step.blood`, `.AfterInputProbe`), which was one more draw for every turn of the wheel.
 `passes_wheel_tests.blood`. In Blood.
+
+## What 0.0.26 brought
+
+- **Dropped local patches now covered upstream.** `View.describe_label` replaces `View.name`, and
+  upstream's `View.describe_switch` accepts any control instead of only a `button_box`. The new
+  `ui.InputMask`, `View.on_input_masked` and `View.on_right_click` are adopted; the local
+  multi-handler `on_input` keeps passing an event through same-node handlers on `.Pass` while sharing
+  the one input mark and its mask. Upstream's `sem.blood`, root `memo.blood` and root `reserve.blood`
+  splits are carried over, with the local probe-memo helpers and reserve optimizations preserved.
+- **Shown and routing.** Upstream's live-row `Shown` split, cards, field paints, ghost images,
+  `InputDriver` masks/right-click/momentum paths, and `View.hover_stale`/`scene_hover_stale` local
+  optimization are merged. The local leaving-layer paints/words/images/canvases/strokes, transforms,
+  focus ring look, field pointer selection/undo runs, IME clauses, physical keys, file hover/drop,
+  primary selection, fractional scale, sRGB blending, Vulkan-only/quick GPU start and host hooks stay.
+- **Accessibility.** Upstream's `VisWalk`/`NodeVis`/`FrameSpan` visibility walker is adopted, with the
+  local table/tab offscreen retention, `WAITING` flag conversion, extended `Role` enum and local
+  semantics (`aria`, selection, speech, `pos`/`of`) kept. Local `Radio` is named `RadioButton` (same
+  local wire number 21); upstream's `RadioButton`/`Image` additions use the local extended role
+  numbering.
+- **Wheel overscroll.** Upstream's `Ephemera.fit_scrolls` clamps resting scrolls after layout; a
+  local `ScrollAt.wheel_pull`/`ScrollKind.WheelPull` flag keeps an active wheel pull past the edge
+  until the wheel releases it, beside the local `list_residual` split.
+- **Field descriptions.** Upstream's `field_text_span` last-mark precedence is kept, ignoring
+  speech marks (`View.description`), so a description doesn't replace field text. Kit fields and
+  settings use `View.describe_label`/`View.description`; the Done-days field keeps the `number, `
+  description prefix its AT-SPI SpinButton mapping expects.
+- **Linux chords.** Upstream 0.0.26's `linux_chord_sym` replaces the local US-position Ctrl fallback
+  for Latin layouts; `linux_keys_tests.blood` expects the German Ctrl+; key as `k246` (ö) rather
+  than `k59`.
+- **Tests.** The 0.0.26 suite is vendored and adapted where local patches differ: local
+  `View.transform` zoom and leaving layers, multi-handler `on_input`, primary selection, IME and
+  Linux/Mac host probes; the Mac's embedded metallib still comes from local HEAD and is rebuilt by
+  `build-metallib.sh` on a Mac.
 
 ## What 0.0.24 and 0.0.25 brought
 

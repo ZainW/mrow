@@ -1,6 +1,6 @@
 namespace kit
 
-pub fn diff_rows<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, d: kit.DiffView, look: kit.RowsLook, stop: str, wrap: |move kit.DiffAct| -> Msg,
+pub fn diff_rows<Msg: std.Storable>(mut v: ui.View<Msg>, p: kit.Pal, key: str, d: kit.DiffView, look: kit.RowsLook, stop: str, wrap: |move kit.DiffAct| -> Msg,
     row: |mut ui.View<Msg>, u64, bool| -> (), input: |move ui.InputEvent| -> ui.Reply<Msg>) {
     let shown = d.shown()
     let n = d.len()
@@ -11,11 +11,11 @@ pub fn diff_rows<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, d: kit.DiffView
     let at = ui.ListAt { first, end, anchor: std.num.min<u64>(shown.anchor, if n == 0 { 0 } else { n - 1 }), top: shown.top - pulled + look.shift, sticky: .None, count: n }
     v.stack(key, ui.Box { w: look.w, h: look.h }) { mut v =>
         let me = v.scope_id()
-        if !stop.is_empty() { v.name(stop); v.describe(0u8, "group") }
+        if !stop.is_empty() { v.describe_label(stop); v.describe(0u8, "group") }
         let view = v.height_of(me) ?? -1.0
         v.col("col", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.list("rows", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
-                if !look.label.is_empty() { v.name(look.label) }
+                if !look.label.is_empty() { v.describe_label(look.label) }
                 let list = v.scope_id()
                 let off = std.f32.abs(view - d.view) > 0.25 && view > 0.0
                 if !off {

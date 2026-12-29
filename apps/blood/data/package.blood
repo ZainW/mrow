@@ -1,8 +1,9 @@
 Package {
     name: "data"
+    caps: [.Fs, .Env, .Process, .Clock, .Random, .Scheduler]
     deps: [
         Dep { name: "diagrams" }
-        Dep { name: "grammars" }
+        Dep { name: "grammars", caps: [.Random] }
         Dep { name: "highlights" }
         Dep { name: "image", source: .Blood }
         Dep { name: "md", source: .Blood }

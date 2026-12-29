@@ -21,7 +21,7 @@ pub struct Node {
     pub group_choice: bool = false
     pub flags: u8 = 0
     pub aria: ui.Aria = ui.Aria {}
-    pub selection: ui.FieldSelection = ui.FieldSelection {}
+    pub selection: ui.doc.Selection = ui.doc.Selection {}
     pub pos: u64 = 0
     pub size: u64 = 0
     pub focusable: bool = false
@@ -66,7 +66,7 @@ pub fn role_from_description(mut n: Node) {
     let kind = n.description[..end]
     n.role = match kind {
         "radio group" | "choose one" => .RadioGroup
-        "radio" => .Radio
+        "radio" => .RadioButton
         "checkbox" => .Checkbox
         "progress bar" => .ProgressBar
         "separator" => .Separator
@@ -156,7 +156,7 @@ fn node(s: ui.engine.Sem, bytes: [u8], rect: ui.Rect, focus: ui.Id) -> Node {
         n.alternate = std.mem.take(mut n.action)
         n.action = "click"
     }
-    if n.role == .Radio && n.flags & ui.SELECTED != 0 { n.flags = (n.flags ^ ui.SELECTED) | ui.CHECKED }
+    if n.role == .RadioButton && n.flags & ui.SELECTED != 0 { n.flags = (n.flags ^ ui.SELECTED) | ui.CHECKED }
     if (s.flags & ui.DISABLED) != 0 { n.action = ""; n.alternate = "" }
     n
 }
@@ -227,7 +227,7 @@ pub fn snapshot(window: u64, access: ui.engine.Access, bounds: ui.Rect, active: 
             }
         }
         if !s.clickable && n.flags & ui.DISABLED == 0 && t.nodes[p].focusable &&
-            ((n.role == .Radio && owner == .RadioGroup) || (n.role == .Tab && owner == .TabList)) {
+            ((n.role == .RadioButton && owner == .RadioGroup) || (n.role == .Tab && owner == .TabList)) {
             n.group_choice = true
             n.action = "click"
             n.focusable = true
@@ -235,7 +235,7 @@ pub fn snapshot(window: u64, access: ui.engine.Access, bounds: ui.Rect, active: 
             if n.focused { t.nodes[p].focused = false }
         }
         if (n.role == .Option && owner == .ListBox) || (n.role == .ListItem && owner == .List) || (n.role == .Tab && owner == .TabList) ||
-            (n.role == .Radio && owner == .RadioGroup) {
+            (n.role == .RadioButton && owner == .RadioGroup) {
             t.nodes[p].size = std.num.max(t.nodes[p].size,n.size)
             if n.role == .Option && n.flags & ui.SELECTED != 0 { t.nodes[p].aria.active_descendant = s.id }
         }

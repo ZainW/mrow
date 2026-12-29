@@ -155,7 +155,7 @@ pub fn apply(mut a: mrow.App, move s: Setup) {
         a.detail_tabs.insert(w.request.clone(), tab(w.tab))
         let find: Option<mrow.detail.find.State> = if w.find is .Some(f) { .Some(search(w.request, f)) } else { .None }
         let stage = mrow.windows.Stage { selected: .Some(w.request.clone()), find }
-        a.seats.push(mrow.Seat { id: a.next_id, key: w.key.clone(), title: w.title.clone(), stage: move stage, size: ui.app.Size.new(1040.0, 780.0) })
+        a.seats.push(mrow.Seat { id: a.next_id, key: w.key.clone(), title: w.title.clone(), stage: move stage, size: ui.Size.new(1040.0, 780.0) })
         a.next_id += 1
     }
     for said in move a.store.take_said() { mrow.toasts.say(mut a, mrow.MAIN, move said) }

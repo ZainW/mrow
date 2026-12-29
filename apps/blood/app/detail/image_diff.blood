@@ -447,7 +447,7 @@ priv fn message(mut v: ui.View<mrow.Msg>, r: Row, key: str, title: str, why: str
     v.row("message", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
         v.row("callout", ui.Box { w: .Fixed(width), style: st, gap: 10.0, pad: ui.Insets.xy(13.0, 11.0) }) { mut v =>
             v.aria(ui.Aria { role: .Some(if failed { .Alert } else { .Note }), live: if failed { .Assertive } else { .Off } })
-            v.name(title)
+            v.describe_label(title)
             if failed {
                 v.row("sign", ui.Box { w: .Fixed(16.0), h: .Fixed(20.0), align: .Center }) { mut v =>
                     kit.icon(mut v, "i", kit.icons.EXCLAIM_CIRCLE, 16.0, p.red)
@@ -545,7 +545,7 @@ priv fn comparison(app: mrow.App, p: kit.Pal, layout: mrow.layout.Layout, f: u64
                             let size = canvas(bounds, width)
                             v.stack("onion", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
                                 v.role(.Image)
-                                v.name("${name(file)}: the new version at ${percent(r.value.onion)} over the old")
+                                v.describe_label("${name(file)}: the new version at ${percent(r.value.onion)} over the old")
                                 checks(mut v, p, size)
                                 if mrow.images.onion(app.images, r.window, was.source, now.source, r.value.onion, app.dark, size.w / bounds.0 / CHECK) is .Some(image) {
                                     v.image("blend", size, image)
@@ -561,7 +561,7 @@ priv fn comparison(app: mrow.App, p: kit.Pal, layout: mrow.layout.Layout, f: u64
                     thumbnail(mut v, app, r, side, "${name(file)}, $when", side.size, false, 0)
                 } else {
                     v.aria(ui.Aria { role: .Some(.Status), live: .Polite })
-                    v.name("Loading the picture")
+                    v.describe_label("Loading the picture")
                     for i in 0..(if both { 2u64 } else { 1u64 }) {
                         v.row_ix(i, ui.Box { justify: .Center }) { mut v =>
                             kit.skeleton(mut v, p, "loading", if both { 220.0 } else { 300.0 }, 170.0, 4.0)

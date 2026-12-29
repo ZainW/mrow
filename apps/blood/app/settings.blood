@@ -718,7 +718,8 @@ priv fn done_days(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, w: u64) {
     v.row("done-days", ui.Box { w: .Fixed(128.0), h: .Fixed(30.0), gap: 6.0, align: .Center, style: st, pad: ui.Insets { left: 8.0, right: 4.0 } }) { mut v =>
         let ink = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero(), color: .Some(p.text), caret_ink: .Some(p.text), font: ty.font() })
         v.field("f", "", app.settings.done_days, ui.FieldSpec { w: .Fill, h: .Fixed(22.0), style: ink }) { move text => .Settings(w, .DaysTyped(move text)) }
-        kit.say(mut v, "Days Done looks back", 0u8, "number, $days ${if days == 1 { "day" } else { "days" }}, $FEWEST_DAYS to $MOST_DAYS")
+        v.describe_label("Days Done looks back")
+        v.description("number, $days ${if days == 1 { "day" } else { "days" }}, $FEWEST_DAYS to $MOST_DAYS")
         v.on_input { move e =>
             match e.kind {
                 .Key { key, .. } => {

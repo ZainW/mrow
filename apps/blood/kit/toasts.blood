@@ -178,7 +178,7 @@ pub fn toasts<Msg>(mut v: ui.View<Msg>, p: kit.Pal, t: kit.Toasts, now_ns: u64, 
         v.col("region", ui.Box { w: .Fixed(std.num.min<f32>(TOAST_MOST, vp.w)), h: .Hug, gap: 8.0, align: .Center,
             style: v.style(ui.Style { blocks_input: false }) }) { mut v =>
             if n == 0 { v.decorative(); return }
-            v.name("Messages")
+            v.describe_label("Messages")
             v.role(.Region)
             for k in n - shown..n { message(mut v, p, t, t.items[k], now_ns, wrap) }
         }
@@ -205,7 +205,7 @@ fn message<Msg>(mut v: ui.View<Msg>, p: kit.Pal, t: kit.Toasts, it: kit.Toast, n
         })
         v.stack("pill", ui.Box { w: .Fixed(w), h: .Fixed(h), style: st }) { mut v =>
             if !it.undo { v.past_tab(); v.focus_by_keys() }
-            v.name(it.text)
+            v.describe_label(it.text)
             v.aria(ui.Aria { role: .Some(.Status) }, it.id)
             v.action_name("Dismiss")
             if it.undo { countdown(mut v, p, w, t.left(it, now_ns)) }

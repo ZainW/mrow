@@ -46,7 +46,7 @@ fn capture_role(n: Node) -> str {
         .Label => "label"
         .Separator => "splitter"
         .Checkbox => "check-box"
-        .Radio => "radio-button"
+        .RadioButton => "radio-button"
         .RadioGroup => "radio-group"
         .ProgressBar => "progress-indicator"
         .TabList => "tab-list"
@@ -86,7 +86,7 @@ pub fn capture(t: Tree, index: u64) -> Capture {
     if n.flags & ui.REQUIRED != 0 { node.states.push("required") }
     if n.aria.mixed { node.states.push("mixed") }
     else if n.flags & ui.CHECKED != 0 { node.states.push("checked") }
-    else if n.role is .Checkbox | .Radio | .Switch | .ToggleButton { node.states.push("unchecked") }
+    else if n.role is .Checkbox | .RadioButton | .Switch | .ToggleButton { node.states.push("unchecked") }
     if n.flags & ui.EXPANDED != 0 { node.states.push("expanded") }
     else if n.aria.expandable { node.states.push("collapsed") }
     if !n.action.is_empty() { node.actions.push(n.action.clone()) }

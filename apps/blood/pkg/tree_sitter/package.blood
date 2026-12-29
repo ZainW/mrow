@@ -6,7 +6,7 @@ Package {
     name: "tree_sitter"
     src: "."
     deps: []
-    caps: []
+    caps: [.Random]
     batches: [
         Batch { name: "tree_sitter", include: ["pkg/tree_sitter/*.blood"], exclude: ["pkg/tree_sitter/*_tests.blood"] }
         Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/tree_sitter/*_tests.blood"] }
