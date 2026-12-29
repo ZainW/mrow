@@ -1471,13 +1471,32 @@ mod tests {
         pub(super) static LOOKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
-    fn window(scene: fn(&mut App)) -> Runtime<App> {
+    fn fresh(scene: fn(&mut App)) -> Runtime<App> {
         crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
         prefs::set_ephemeral(Some(Prefs::default()));
         let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), Env::new(true, 1.0));
         rt.update(|s, _| scene(s));
+        rt
+    }
+
+    fn window(scene: fn(&mut App)) -> Runtime<App> {
+        let mut rt = fresh(scene);
         settle(&mut rt);
         rt
+    }
+
+    fn sleep(rt: &mut Runtime<App>, seconds: f64) {
+        let end = rt.clock() + seconds;
+        while rt.clock() < end {
+            let left = end - rt.clock();
+            let dt = if rt.animating() { 1.0 / 60.0 } else { rt.wake_deadline().map_or(left, |d| (d - rt.clock()).max(1.0 / 60.0)) };
+            if dt >= left {
+                break;
+            }
+            if rt.loop_step(dt).is_err() {
+                rt.frame(dt);
+            }
+        }
     }
 
     fn settle(rt: &mut Runtime<App>) {
@@ -2052,6 +2071,117 @@ mod tests {
         assert_eq!(label("execute", "cargo test --test hooks"), "Running cargo test --test hooks");
         assert_eq!(label("execute", "cd app &&\ncargo build"), "Running cd app &&");
         assert_eq!(summary(&[&step("execute", "cargo test"), &step("other", "Read a command's output")]), "Ran 1 command and used 1 tool");
+    }
+
+    #[test]
+    fn moving_the_mouse_while_an_agent_works_leaves_no_timers_behind() {
+        let _serial = crate::test_support::serial();
+        let mut rt = fresh(crate::scene_ask_chat);
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        for i in 0..120 {
+            rt.pointer_move(700.0 + (i % 7) as f32, 400.0 + (i % 5) as f32);
+            rt.frame(1.0 / 60.0);
+        }
+        let before = rt.stats.commits;
+        sleep(&mut rt, 5.0);
+        let rose = rt.stats.commits - before;
+        assert!(rose <= 10, "{rose} rebuilds in 5 s with no timers");
+    }
+
+    #[test]
+    fn the_spark_shows_one_glyph_at_a_time_in_order() {
+        let _serial = crate::test_support::serial();
+        let mut rt = fresh(crate::scene_ask_chat);
+        let mut seen: Vec<String> = Vec::new();
+        for _ in 0..144 {
+            rt.frame(1.0 / 60.0);
+            let visible: Vec<String> = rt
+                .elements()
+                .into_iter()
+                .filter(|e| e.path.contains("ask") && e.opacity > 0.5)
+                .filter_map(|e| e.text)
+                .filter(|t| SPARK.contains(&t.as_str()))
+                .collect();
+            assert_eq!(visible.len(), 1, "one glyph at {:.3}s: {visible:?}", rt.clock());
+            if seen.last() != Some(&visible[0]) {
+                seen.push(visible[0].clone());
+            }
+        }
+        assert!(seen.len() >= SPARK.len(), "a full cycle: {seen:?}");
+        for (i, glyph) in seen.iter().enumerate() {
+            assert_eq!(glyph, SPARK[i % SPARK.len()], "glyph {i} in {seen:?}");
+        }
+    }
+
+    #[test]
+    fn the_next_second_falls_on_a_step_of_the_spark() {
+        for clock in [0.0, 0.05, 1.234, 3_600.7, 864_000.3] {
+            for elapsed in [0.0, 0.25, 0.999, 7.5, 600.01] {
+                let w = until_next_second(clock, elapsed);
+                let left = 1.0 - elapsed.fract();
+                assert!(w >= left, "w {w} < left {left} at clock {clock} elapsed {elapsed}");
+                assert!(w <= left + SPARK_STEP + 0.0001, "w {w} > left + step at clock {clock} elapsed {elapsed}");
+                let pos = ((clock + w) / SPARK_STEP).fract() * SPARK_STEP;
+                assert!(pos >= 0.0 && pos <= 0.0001, "pos {pos} at clock {clock} elapsed {elapsed}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_seconds_need_a_turn() {
+        let _serial = crate::test_support::serial();
+        let mut rt = fresh(crate::scene_ask_chat);
+        assert!(next_second(&rt.state).is_some());
+        rt.update(|s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            s.ask.chat_mut(&id).turn_started = None;
+        });
+        assert!(next_second(&rt.state).is_none(), "no turn_started");
+        rt.update(|s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            let chat = s.ask.chat_mut(&id);
+            chat.turn_started = Some(wall() - 7.0);
+            chat.reopening = true;
+        });
+        assert!(next_second(&rt.state).is_none(), "reopening");
+        rt.update(|s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            s.ask.chat_mut(&id).reopening = false;
+        });
+        assert!(next_second(&rt.state).is_some(), "working with a start time");
+    }
+
+    #[test]
+    fn a_finished_answer_asks_for_no_more_wakes() {
+        let _serial = crate::test_support::serial();
+        let mut rt = fresh(crate::scene_ask_chat);
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt.update(|s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            s.ask.chat_mut(&id).phase = Phase::Idle;
+        });
+        settle(&mut rt);
+        assert!(next_second(&rt.state).is_none());
+        let before = rt.stats.commits;
+        sleep(&mut rt, 5.0);
+        assert_eq!(rt.stats.commits, before, "no commits after the answer finished");
+
+        rt.update(|s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            let chat = s.ask.chat_mut(&id);
+            chat.phase = Phase::Working;
+            chat.turn_started = Some(wall() - 7.0);
+            s.ask_visible = false;
+        });
+        settle(&mut rt);
+        assert!(next_second(&rt.state).is_none());
+        let before = rt.stats.commits;
+        sleep(&mut rt, 5.0);
+        assert_eq!(rt.stats.commits, before, "no commits while the panel is hidden");
     }
 
     #[test]
