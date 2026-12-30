@@ -1065,11 +1065,8 @@ impl Store {
     fn mark_seen(&mut self, item: &MergeRequest) {
         let now = Utc::now().timestamp() as f64;
         self.last_seen.insert(item.id.clone(), now.max(item.updated_at.timestamp() as f64));
-        if !self.is_loading
-            && let Some(live) = self.complete_ids().filter(|ids| !ids.is_empty())
-        {
-            self.last_seen.retain(|k, _| live.contains(k));
-        }
+        let keep = self.keep_mark();
+        self.last_seen.retain(|k, _| keep(k));
         if !self.offline {
             let seen = self.last_seen.clone();
             prefs::update(|p| p.last_seen = seen);
@@ -1124,9 +1121,8 @@ impl Store {
         if files.is_empty() {
             self.viewed_files.remove(&item.id);
         }
-        if let Some(live) = self.complete_ids().filter(|ids| !ids.is_empty()) {
-            self.viewed_files.retain(|k, _| live.contains(k));
-        }
+        let keep = self.keep_mark();
+        self.viewed_files.retain(|k, _| keep(k));
         if !self.offline {
             let viewed = self.viewed_files.clone();
             prefs::update(|p| p.viewed_files = viewed);
@@ -1152,9 +1148,8 @@ impl Store {
         if marks.is_empty() {
             self.commit_marks.remove(&item.id);
         }
-        if let Some(live) = self.complete_ids().filter(|ids| !ids.is_empty()) {
-            self.commit_marks.retain(|k, _| live.contains(k));
-        }
+        let keep = self.keep_mark();
+        self.commit_marks.retain(|k, _| keep(k));
         if !self.offline {
             let marks = self.commit_marks.clone();
             prefs::update(|p| p.commit_marks = marks);
@@ -1204,12 +1199,28 @@ impl Store {
     }
 
     fn complete_ids(&self) -> Option<HashSet<String>> {
-        let complete = self.forges().into_iter().all(|f| {
-            self.accounts
-                .get(&f)
-                .is_some_and(|a| a.last_refreshed.is_some() && !self.saved.restored.contains(&f) && a.error.is_none() && a.mine_error.is_none())
-        });
+        let complete = self.forges().into_iter().all(|f| self.complete_account(f).is_some());
         complete.then(|| self.every_item().map(|m| m.id.clone()).collect())
+    }
+
+    fn complete_account(&self, forge: Forge) -> Option<&Account> {
+        self.accounts.get(&forge).filter(|a| a.last_refreshed.is_some() && !self.saved.restored.contains(&forge) && a.error.is_none() && a.mine_error.is_none())
+    }
+
+    fn keep_mark(&self) -> impl Fn(&str) -> bool + use<> {
+        let mut live = HashSet::new();
+        let mut protected = Vec::new();
+        for forge in self.forges() {
+            if !self.fetching.contains_key(&forge)
+                && let Some(a) = self.complete_account(forge)
+                && !(a.open.is_empty() && a.done.is_empty() && a.mine.is_empty())
+            {
+                live.extend(a.open.iter().chain(&a.done).chain(&a.mine).map(|m| m.id.clone()));
+            } else {
+                protected.push(format!("{}:", forge.raw()));
+            }
+        }
+        move |id: &str| live.contains(id) || protected.iter().any(|prefix| id.starts_with(prefix.as_str()))
     }
 
     fn first_lists_coming(&self, forge: Forge) -> bool {
