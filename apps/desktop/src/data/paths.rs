@@ -1,5 +1,11 @@
 use std::path::PathBuf;
 
+#[cfg(test)]
+thread_local! {
+    /// A folder whose `first` and `bin` are the only tool folders this thread sees, and whose `sh` is its login shell.
+    pub(crate) static STAND_IN: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
 fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"))
 }
@@ -34,6 +40,10 @@ pub fn data_dir() -> PathBuf {
 /// Folders a package manager installs CLIs into. An app opened from Finder or a desktop
 /// launcher gets a minimal PATH, so these are searched first and added to children's PATH.
 pub fn tool_dirs() -> Vec<PathBuf> {
+    #[cfg(test)]
+    if let Some(dir) = STAND_IN.with(|d| d.borrow().clone()) {
+        return vec![dir.join("first"), dir.join("bin")];
+    }
     let home = home();
     let mut dirs = vec![PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin"), home.join(".local/bin")];
     if cfg!(not(target_os = "macos")) {
@@ -52,6 +62,10 @@ pub fn child_path() -> String {
 }
 
 pub fn login_shell() -> String {
+    #[cfg(test)]
+    if let Some(dir) = STAND_IN.with(|d| d.borrow().clone()) {
+        return dir.join("sh").to_string_lossy().into_owned();
+    }
     std::env::var("SHELL").ok().filter(|s| s.starts_with('/')).unwrap_or_else(|| if cfg!(target_os = "macos") { "/bin/zsh".into() } else { "/bin/sh".into() })
 }
 
