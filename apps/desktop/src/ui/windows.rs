@@ -1240,6 +1240,43 @@ mod tests {
     }
 
     #[test]
+    fn files_landing_keep_the_commit_at_hand_in_a_review_window() {
+        use crate::ui::detail::{Jump, diff_view::tests::commit_at_hand_in, go};
+        let _serial = crate::test_support::serial();
+        let mut rt = app(true);
+        let (first, second, _) = requests(&rt);
+        rt.update(|s, _| {
+            crate::scene_commits_reading(s);
+            let set = s.store.commits.values().next().cloned().expect("the scene's commits");
+            for id in [&first, &second] {
+                s.store.commits.insert(id.clone(), set.clone());
+                s.detail_tabs.insert(id.clone(), Tab::Changes);
+            }
+            s.store.select(Some(second.clone()));
+        });
+        let key = open_window(&mut rt, &first);
+        rt.with_window(&key, |w| w.update(|s, tx| go(s, tx, Jump::Commit(Some(2)))));
+        frames(&mut rt);
+        rt.with_window(&key, |w| w.wheel_event(rune::WheelEvent::new(0.0, 10.0).at(600.0, 500.0).precise(true)));
+        frames(&mut rt);
+        let hands = |rt: &Runtime<App>| [&first, &second].map(|id| commit_at_hand_in(&rt.state, id));
+        let before = hands(&rt);
+        assert_eq!(before[0], Some(2));
+        rt.update(|s, _| crate::land_commits_reading_of(s, &first, 1));
+        frames(&mut rt);
+        assert_eq!(hands(&rt), before, "in the window it lands in, and in the other");
+        rt.update(|s, _| {
+            for id in [&first, &second] {
+                crate::land_commits_reading_of(s, id, 1);
+            }
+        });
+        frames(&mut rt);
+        assert_eq!(hands(&rt), before, "and when both windows' files land at once");
+        let read = |id: &str| rt.state.store.commits[id].value().unwrap().read();
+        assert_eq!((read(&first), read(&second)), (4, 3));
+    }
+
+    #[test]
     fn find_in_a_review_window_finds_in_that_windows_review() {
         let _serial = crate::test_support::serial();
         let mut rt = app(true);

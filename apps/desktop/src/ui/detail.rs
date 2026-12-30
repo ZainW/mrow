@@ -140,7 +140,6 @@ pub struct Spy {
     file: Option<Picked<usize>>,
     commit: Option<usize>,
     commit_aimed: Option<usize>,
-    commit_turn: u64,
     /// How many rows of the file at the top are over the view.
     row: usize,
     talk: usize,
@@ -1147,11 +1146,9 @@ fn go_untracked(s: &mut App, tx: &mut Tx, jump: Jump) {
         Jump::File(f) => show_file(s, tx, &id, &files, f),
         Jump::Whole(f) => show_file(s, tx, &id, &files, Some(f)),
         Jump::Commit(c) => {
-            let turn = s.review_history.user_turn(&id);
             let spy = s.spies.entry(id.clone()).or_default();
             spy.hunks.clear();
             spy.commit_aimed = c;
-            spy.commit_turn = turn;
             match c {
                 Some(c) => diff_view::to_entry(s, tx, &id, Entry::Section(c)),
                 None => diff_view::to_top(s, tx, &id),

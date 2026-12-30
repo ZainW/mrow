@@ -968,7 +968,12 @@ fn scene_commits_reading(s: &mut App) {
 #[cfg(test)]
 pub(crate) fn land_commits_reading(s: &mut App, count: usize) {
     let id = s.store.selected_id.clone().unwrap_or_default();
-    let Some(data::store::Loadable::Loaded(set)) = s.store.commits.get_mut(&id) else { return };
+    land_commits_reading_of(s, &id, count);
+}
+
+#[cfg(test)]
+pub(crate) fn land_commits_reading_of(s: &mut App, id: &str, count: usize) {
+    let Some(data::store::Loadable::Loaded(set)) = s.store.commits.get_mut(id) else { return };
     let at = set.read();
     let all = fixtures::commits();
     let end = (at + count).min(all.len());
