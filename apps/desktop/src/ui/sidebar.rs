@@ -680,7 +680,7 @@ pub fn section_header(p: &Pal, title: &str) -> El {
 }
 
 fn first_load(store: &Store) -> bool {
-    store.is_loading && store.last_refreshed().is_none()
+    store.viewed_loading() && store.last_refreshed().is_none()
 }
 
 fn loading(store: &Store, p: &Pal, k: &Kit) -> El {

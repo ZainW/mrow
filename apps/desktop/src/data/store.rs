@@ -246,7 +246,7 @@ pub struct Store {
     pub offline: bool,
     fetching: BTreeMap<Forge, u64>, // each forge being fetched, and the number of that fetch
     stale_fetches: BTreeSet<Forge>,
-    completed_fetches: BTreeMap<Forge, (u64, bool)>,
+    first_result: Option<(u64, Forge, bool)>,
     refresh_again: BTreeSet<Forge>,
     slowdowns: super::limits::Slowdowns,
     refresh_gen: u64,
@@ -330,7 +330,7 @@ impl Default for Store {
             offline: false,
             fetching: BTreeMap::new(),
             stale_fetches: BTreeSet::new(),
-            completed_fetches: BTreeMap::new(),
+            first_result: None,
             refresh_again: BTreeSet::new(),
             slowdowns: Default::default(),
             refresh_gen: 0,
@@ -1042,11 +1042,8 @@ impl Store {
     fn mark_seen(&mut self, item: &MergeRequest) {
         let now = Utc::now().timestamp() as f64;
         self.last_seen.insert(item.id.clone(), now.max(item.updated_at.timestamp() as f64));
-        if self.forges().iter().all(|f| self.accounts.get(f).is_some_and(|a| a.last_refreshed.is_some())) {
-            let live: HashSet<String> = self.every_item().map(|m| m.id.clone()).collect();
-            if !live.is_empty() {
-                self.last_seen.retain(|k, _| live.contains(k));
-            }
+        if let Some(live) = self.live_ids() {
+            self.last_seen.retain(|k, _| live.contains(k));
         }
         if !self.offline {
             let seen = self.last_seen.clone();
@@ -1102,8 +1099,7 @@ impl Store {
         if files.is_empty() {
             self.viewed_files.remove(&item.id);
         }
-        let live: HashSet<String> = self.every_item().map(|m| m.id.clone()).collect();
-        if !live.is_empty() {
+        if let Some(live) = self.live_ids() {
             self.viewed_files.retain(|k, _| live.contains(k));
         }
         if !self.offline {
@@ -1131,8 +1127,7 @@ impl Store {
         if marks.is_empty() {
             self.commit_marks.remove(&item.id);
         }
-        let live: HashSet<String> = self.every_item().map(|m| m.id.clone()).collect();
-        if !live.is_empty() {
+        if let Some(live) = self.live_ids() {
             self.commit_marks.retain(|k, _| live.contains(k));
         }
         if !self.offline {
@@ -1175,6 +1170,22 @@ impl Store {
         self.is_loading = self.fetching.keys().any(|f| enabled.contains(f));
     }
 
+    fn lists_complete(&self) -> bool {
+        self.forges().into_iter().all(|f| {
+            self.accounts
+                .get(&f)
+                .is_some_and(|a| a.last_refreshed.is_some() && !self.saved.restored.contains(&f) && a.error.is_none() && a.mine_error.is_none())
+        })
+    }
+
+    fn live_ids(&self) -> Option<HashSet<String>> {
+        if !self.lists_complete() {
+            return None;
+        }
+        let live: HashSet<String> = self.every_item().map(|m| m.id.clone()).collect();
+        (!live.is_empty()).then_some(live)
+    }
+
     fn first_lists_coming(&self, forge: Forge) -> bool {
         self.fetching.contains_key(&forge) && (self.saved.restored.contains(&forge) || self.accounts.get(&forge).is_none_or(|a| a.last_refreshed.is_none()))
     }
@@ -1183,9 +1194,19 @@ impl Store {
         !self.is_loading || (!self.fetching.is_empty() && self.forges().iter().any(|f| !self.fetching.contains_key(f)))
     }
 
+    pub fn viewed_loading(&self) -> bool {
+        if self.offline {
+            return self.is_loading;
+        }
+        let enabled = self.forges();
+        self.viewed_forges().into_iter().any(|f| enabled.contains(&f) && self.fetching.contains_key(&f))
+    }
+
     pub fn awaits_a_forge(&self) -> Option<Forge> {
         let enabled = self.forges();
-        self.viewed_forges().into_iter().find(|f| enabled.contains(f) && self.fetching.contains_key(f) && !self.accounts.contains_key(f))
+        self.viewed_forges()
+            .into_iter()
+            .find(|f| enabled.contains(f) && self.fetching.contains_key(f) && self.accounts.get(f).is_none_or(|a| a.last_refreshed.is_none()))
     }
 
     pub fn refresh(&mut self) {
@@ -1241,7 +1262,9 @@ impl Store {
         self.refresh_again.retain(|f| enabled.contains(f));
         let stale: Vec<Forge> = self.fetching.keys().filter(|f| !enabled.contains(f)).copied().collect();
         self.stale_fetches.extend(stale);
-        self.completed_fetches.retain(|f, _| enabled.contains(f));
+        if enabled.len() < 2 {
+            self.first_result = None;
+        }
         self.settle_loading();
     }
 
@@ -1253,9 +1276,13 @@ impl Store {
         let days = prefs::read(|p| p.done_days);
         self.refresh_gen += 1;
         let fetch = self.refresh_gen;
+        if let Some((_, f, false)) = self.first_result
+            && forges.contains(&f)
+        {
+            self.first_result = None;
+        }
         for forge in forges {
             self.stale_fetches.remove(&forge);
-            self.completed_fetches.remove(&forge);
             self.fetching.insert(forge, fetch);
             self.bg
                 .spawn(move || Msg::Queue(fetch, forge, std::panic::catch_unwind(|| forge.queue(days)).unwrap_or_else(|_| Err("The fetch crashed.".into()))));
@@ -1282,7 +1309,11 @@ impl Store {
             return effects;
         }
         let ok = result.is_ok();
-        self.completed_fetches.insert(forge, (fetch, ok));
+        // There are only two forges, so at most one split fetch has a result waiting for its peer.
+        let peer = self.first_result.take_if(|(at, f, _)| *at == fetch && *f != forge).map(|(_, f, ok)| (f, ok));
+        if peer.is_none() && self.fetching.iter().any(|(f, &at)| *f != forge && at == fetch && !self.stale_fetches.contains(f)) {
+            self.first_result = Some((fetch, forge, ok));
+        }
         self.overlays.retain(|o| {
             (self.accounts.contains_key(&o.key.forge) || (ok && o.key.forge == forge)) && !(o.saving.is_none() && fetch >= o.from && ok && o.key.forge == forge)
         });
@@ -1315,8 +1346,7 @@ impl Store {
             self.refresh_forges(vec![forge]);
         }
         if !ok {
-            let peer_ok = self.completed_fetches.iter().any(|(f, (at, ok))| *f != forge && *at == fetch && *ok);
-            if peer_ok {
+            if let Some((_, true)) = peer {
                 let selected = self.selected_id.clone();
                 let windowed = self.windowed.clone();
                 self.refresh_displayed(&[forge], selected.as_deref(), &windowed, false);
@@ -1324,11 +1354,10 @@ impl Store {
             return effects;
         }
         let mut reload = vec![forge];
-        reload.extend(self.completed_fetches.iter().filter(|(f, (at, ok))| **f != forge && *at == fetch && !*ok).map(|(f, _)| *f));
-        let forges = self.forges();
-        let every_loaded = forges
-            .iter()
-            .all(|f| self.accounts.get(f).is_some_and(|a| a.last_refreshed.is_some()) && !(self.fetching.contains_key(f) && self.saved.restored.contains(f)));
+        if let Some((f, false)) = peer {
+            reload.push(f);
+        }
+        let every_loaded = self.lists_complete();
         let known: HashSet<String> = self.every_item().map(|m| m.id.clone()).collect();
         if every_loaded && self.tabs.iter().any(|t| !known.contains(t)) {
             self.tabs.retain(|t| known.contains(t));
@@ -1391,9 +1420,7 @@ impl Store {
 
     fn refresh_displayed(&mut self, forges: &[Forge], selected: Option<&str>, windowed: &[String], newly_selected: bool) {
         let selected_item = self.selected().cloned();
-        if selected_item.as_ref().is_none_or(|m| forges.contains(&m.forge)) {
-            self.forget_jobs(selected);
-        }
+        self.forget_jobs(forges);
         if let Some(item) = selected_item {
             if forges.contains(&item.forge) {
                 self.reload_displayed_item(&item);
@@ -2125,8 +2152,8 @@ impl Store {
     pub fn start_refresh(&mut self) -> u64 {
         self.refresh_gen += 1;
         let fetch = self.refresh_gen;
+        self.first_result = None;
         for f in self.forges() {
-            self.completed_fetches.remove(&f);
             self.fetching.insert(f, fetch);
         }
         fetch
@@ -2523,10 +2550,9 @@ impl Store {
                 e.done = true;
             }
         }
-        let whole = every_loaded && self.accounts.values().all(|a| a.error.is_none() && a.mine_error.is_none());
         let live: HashSet<String> = self.every_item().map(|m| m.id.clone()).collect();
-        inbox::prune(&mut self.inbox, now, whole.then_some(&live));
-        if whole {
+        inbox::prune(&mut self.inbox, now, every_loaded.then_some(&live));
+        if every_loaded {
             self.merged_here.retain(|id| live.contains(id));
         }
         let events = self.inbox.clone();
@@ -2996,8 +3022,7 @@ impl Store {
             _ => return (false, None),
         };
         let due = self.jobs_poll.as_ref().filter(|(id, _)| *id == item.id).map(|(_, at)| *at);
-        let forced = due == Some(0.0);
-        if !forced && !jobs.iter().any(Job::active) {
+        if !jobs.iter().any(Job::active) {
             self.jobs_poll = None;
             return (false, None);
         }
@@ -3025,12 +3050,36 @@ impl Store {
         (true, Some(next))
     }
 
-    fn forget_jobs(&mut self, selected: Option<&str>) {
-        self.jobs.retain(|k, v| Some(k.as_str()) == selected && v.value().is_some());
-        self.job_logs.retain(|k, _| selected.is_some_and(|s| k.split_once('|').is_some_and(|(id, _)| id == s)));
-        self.open_logs.retain(|k| selected.is_some_and(|s| k.split_once('|').is_some_and(|(id, _)| id == s)));
-        if let Some(id) = selected.filter(|id| self.jobs.contains_key(*id)) {
-            self.jobs_poll = Some((id.to_string(), 0.0));
+    fn forget_jobs(&mut self, forges: &[Forge]) {
+        if self.jobs.is_empty() && self.job_logs.is_empty() && self.open_logs.is_empty() && self.polling.is_empty() && self.jobs_poll.is_none() {
+            return;
+        }
+        let keep: HashSet<&str> = self
+            .accounts
+            .iter()
+            .filter(|(f, _)| !forges.contains(f))
+            .flat_map(|(_, a)| a.open.iter().chain(&a.done).chain(&a.mine))
+            .map(|m| m.id.as_str())
+            .collect();
+        self.jobs.retain(|id, _| keep.contains(id.as_str()));
+        let kept_log = |key: &str| key.rsplit_once('|').is_some_and(|(id, _)| keep.contains(id));
+        self.job_logs.retain(|key, _| kept_log(key));
+        self.open_logs.retain(|key| kept_log(key));
+        if self.jobs_poll.as_ref().is_some_and(|(id, _)| !keep.contains(id.as_str())) {
+            self.jobs_poll = None;
+        }
+        let stale_polls: Vec<String> = self
+            .polling
+            .keys()
+            .filter(|key| {
+                let id = key.strip_prefix("jobs ").or_else(|| key.strip_prefix("log ").and_then(|rest| rest.rsplit_once('|').map(|(id, _)| id)));
+                id.is_some_and(|id| !keep.contains(id))
+            })
+            .cloned()
+            .collect();
+        for key in stale_polls {
+            self.polling.remove(&key);
+            self.start_request(key);
         }
     }
 

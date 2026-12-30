@@ -287,7 +287,7 @@ fn placeholder(s: &App, p: &Pal) -> El {
         && store.filter.is_empty()
         && store.author_filter.is_none()
         && store.error().is_none();
-    let line = if store.is_loading {
+    let line = if store.viewed_loading() {
         "Gathering your reviews…".to_string()
     } else if caught_up {
         "You’re caught up. New review requests will show up here.".to_string()
