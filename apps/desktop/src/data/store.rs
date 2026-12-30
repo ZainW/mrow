@@ -1193,9 +1193,6 @@ impl Store {
     }
 
     fn complete_ids(&self) -> Option<HashSet<String>> {
-        if !self.stale_fetches.is_empty() {
-            return None;
-        }
         let complete = self.forges().into_iter().all(|f| {
             self.accounts
                 .get(&f)

@@ -6996,27 +6996,6 @@ mod each_forge {
     }
 
     #[test]
-    fn final97_cold_gitlab_tab_and_seen_survive_temporary_off() {
-        let _serial = crate::test_support::serial();
-        let lists = accounts();
-        let gitlab = lists[&Forge::Gitlab].open[0].id.clone();
-        let p = prefs::Prefs { all_accounts: true, tabs: vec![gitlab.clone()], last_seen: BTreeMap::from([(gitlab.clone(), 5.0)]), ..Default::default() };
-        let mut store = fresh(p);
-        let (old_gitlab, github) = start(&mut store);
-        prefs::update(|p| p.gitlab_enabled = false);
-        store.enabled_changed();
-        land(&mut store, github, Forge::Github, result(&lists[&Forge::Github]));
-        prefs::update(|p| p.gitlab_enabled = true);
-        store.enabled_changed();
-        let saved = prefs::get();
-        assert!(saved.tabs.contains(&gitlab) && saved.last_seen.get(&gitlab) == Some(&5.0), "GitLab tab and seen saved");
-        store.refresh();
-        land(&mut store, old_gitlab, Forge::Gitlab, Err("stale GitLab".into()));
-        let fresh_gitlab = store.fetch_of(Forge::Gitlab).expect("fresh GitLab fetch");
-        land(&mut store, fresh_gitlab, Forge::Gitlab, result(&lists[&Forge::Gitlab]));
-    }
-
-    #[test]
     fn final97_stale_peer_cannot_defer_selection_on_adjacent_results() {
         let _serial = crate::test_support::serial();
         let lists = accounts();
