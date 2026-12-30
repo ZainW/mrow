@@ -34,7 +34,7 @@ pub(super) const FILES: &str = "diff-files";
 pub(super) const HUNK_HEIGHT: f32 = 28.0;
 pub(super) const CARD: &str = "diff";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Entry {
     Section(usize),
     File(usize),
@@ -70,6 +70,30 @@ impl Entries {
 
     pub(super) fn of(&self, entry: Entry) -> Option<usize> {
         self.0.iter().position(|&e| e == entry)
+    }
+
+    fn matcher<'a>(&self, old: &'a Entries, old_files: &'a [FileDiff], files: &[FileDiff], fresh: bool) -> impl Fn(usize) -> Option<usize> + 'a {
+        let mut by_entry: HashMap<Entry, usize> = HashMap::new();
+        let mut by_id: HashMap<String, usize> = HashMap::new();
+        if !old.0.is_empty() {
+            for (e, entry) in self.0.iter().enumerate() {
+                by_entry.entry(*entry).or_insert(e);
+            }
+            if fresh {
+                for (f, file) in files.iter().enumerate() {
+                    by_id.entry(file.id()).or_insert(f);
+                }
+            }
+        }
+        move |e: usize| match old.at(e)? {
+            Entry::File(f) if fresh => {
+                let id = old_files[f].id();
+                let f = *by_id.get(&id)?;
+                by_entry.get(&Entry::File(f)).copied()
+            }
+            Entry::Section(_) if fresh => None,
+            entry => by_entry.get(&entry).copied(),
+        }
     }
 }
 
@@ -205,11 +229,7 @@ impl Shown {
         let fresh = !Rc::ptr_eq(&self.files, files);
         let (old_files, old) = (self.files.clone(), self.entries.clone());
         let was_folded: Vec<bool> = (0..old.0.len()).map(|e| self.diff.collapsed(e)).collect();
-        let now = |e: usize| match old.at(e)? {
-            Entry::File(f) if fresh => entries.of(Entry::File(files.iter().position(|file| file.id() == old_files[f].id())?)),
-            Entry::Section(_) if fresh => None,
-            entry => entries.of(entry),
-        };
+        let now = entries.matcher(&old, old_files.as_slice(), files.as_slice(), fresh);
         let turned = |e: usize| now(e).is_some_and(|now| folded[now] && !was_folded[e]);
         let top = self.diff.visible_rows().start;
         let under_header = top + (HEADER / LINE).ceil() as usize;
@@ -1458,6 +1478,10 @@ pub(crate) mod tests {
         rt.state.store.diffs.get(&id(rt)).and_then(Loadable::value).cloned().expect("its changes")
     }
 
+    fn find_status(rt: &Runtime<App>) -> Option<String> {
+        rt.elements().into_iter().find(|e| e.role == "status" && e.path.contains("find-bar")).and_then(|e| e.label.or(e.accessible_name))
+    }
+
     /// Has the request know its head commit, which a file's whole text is read at.
     pub fn at_head(s: &mut App, id: &str) {
         let refs = crate::data::models::DiffRefs { base_sha: "a07c3e".into(), start_sha: "a07c3e".into(), head_sha: crate::fixtures::HEAD.into() };
@@ -1564,6 +1588,103 @@ pub(crate) mod tests {
                 press(&mut rt, Key::Enter);
                 assert!(!prefs::read(|p| p.files_hidden) && has_key(&rt, FILES));
                 assert_eq!(card(&rt), was.1);
+            }
+        }
+    }
+
+    #[test]
+    fn indexed_matching_agrees_with_scanning_for_every_case() {
+        let file = |old: &str, new: &str| FileDiff {
+            old_path: old.into(),
+            new_path: new.into(),
+            diff: String::new(),
+            new_file: false,
+            renamed_file: false,
+            deleted_file: false,
+            too_large: false,
+            collapsed: false,
+            generated_file: false,
+            lines: vec![],
+            added: 0,
+            removed: 0,
+            digest: 0,
+        };
+        let check = |old_files: &[FileDiff], old: &Entries, new_files: &[FileDiff], new: &Entries, fresh: bool, label: &str| {
+            let was = |e: usize| match old.at(e)? {
+                Entry::File(f) if fresh => new.of(Entry::File(new_files.iter().position(|file| file.id() == old_files[f].id())?)),
+                Entry::Section(_) if fresh => None,
+                entry => new.of(entry),
+            };
+            let now = new.matcher(old, old_files, new_files, fresh);
+            for e in 0..old.0.len() + 3 {
+                assert_eq!(now(e), was(e), "{label}: fresh {fresh}, old entry {e}, old {:?}, new {:?}", old.0, new.0);
+            }
+        };
+
+        let old_files = vec![
+            file("src/a.rs", "src/a.rs"),
+            file("src/old.rs", "src/old.rs"),
+            file("x", "y→z"),
+            file("src/dup.rs", "src/dup.rs"),
+            file("src/dup.rs", "src/dup.rs"),
+            file("src/visible_dup.rs", "src/visible_dup.rs"),
+        ];
+        let new_files = vec![
+            file("src/a.rs", "src/a.rs"),
+            file("src/old.rs", "src/renamed.rs"),
+            file("x→y", "z"),
+            file("src/dup.rs", "src/dup.rs"),
+            file("src/dup.rs", "src/dup.rs"),
+            file("src/visible_dup.rs", "src/visible_dup.rs"),
+            file("src/visible_dup.rs", "src/visible_dup.rs"),
+        ];
+        let old_entries = Entries(vec![
+            Entry::Section(0),
+            Entry::File(0),
+            Entry::File(1),
+            Entry::File(2),
+            Entry::File(3),
+            Entry::File(3),
+            Entry::File(4),
+            Entry::File(5),
+            Entry::Section(1),
+        ]);
+        let new_entries =
+            Entries(vec![Entry::Section(0), Entry::File(0), Entry::File(1), Entry::File(2), Entry::File(2), Entry::File(4), Entry::File(5), Entry::Section(1)]);
+        for fresh in [false, true] {
+            check(&old_files, &old_entries, &new_files, &new_entries, fresh, "edge cases");
+            check(&old_files, &Entries(vec![]), &new_files, &new_entries, fresh, "empty old");
+            check(&old_files, &old_entries, &new_files, &Entries(vec![]), fresh, "empty new");
+        }
+        // The first new file with `src/dup.rs`'s id is hidden from new_entries, so even the visible duplicate must not be used.
+        assert_eq!(new_entries.matcher(&old_entries, &old_files, &new_files, true)(4), None);
+        assert_eq!(new_entries.matcher(&old_entries, &old_files, &new_files, true)(7), Some(6));
+        assert_eq!(new_entries.matcher(&old_entries, &old_files, &new_files, false)(7), new_entries.of(Entry::File(5)));
+
+        fn rnd(seed: &mut u64, n: usize) -> usize {
+            *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((*seed >> 33) as usize) % n
+        }
+        fn make_entries(seed: &mut u64, count: usize, files: usize) -> Entries {
+            let mut out = Vec::with_capacity(count);
+            for _ in 0..count {
+                out.push(if files == 0 || rnd(seed, 4) == 0 { Entry::Section(rnd(seed, 3)) } else { Entry::File(rnd(seed, files)) });
+            }
+            Entries(out)
+        }
+        let names = ["a", "b", "a→b", "a→b→c", "old", "new", ""];
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        for round in 0..200 {
+            let old_files: Vec<FileDiff> =
+                (0..rnd(&mut seed, 7)).map(|_| file(names[rnd(&mut seed, names.len())], names[rnd(&mut seed, names.len())])).collect();
+            let new_files: Vec<FileDiff> =
+                (0..rnd(&mut seed, 8)).map(|_| file(names[rnd(&mut seed, names.len())], names[rnd(&mut seed, names.len())])).collect();
+            let old_count = rnd(&mut seed, 9);
+            let old_entries = make_entries(&mut seed, old_count, old_files.len());
+            let new_count = rnd(&mut seed, 10);
+            let new_entries = make_entries(&mut seed, new_count, new_files.len());
+            for fresh in [false, true] {
+                check(&old_files, &old_entries, &new_files, &new_entries, fresh, &format!("round {round}"));
             }
         }
     }
@@ -2199,5 +2320,182 @@ pub(crate) mod tests {
         press(&mut rt, Key::Enter);
         assert!(rt.state.line_comment.is_some());
         assert!(focused(&rt).is_some_and(|path| path.contains("/a.c/")), "{:?}", focused(&rt));
+    }
+
+    #[test]
+    fn a_single_changed_file_is_what_the_page_shows() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_diff_context);
+        let id = id(&rt);
+        let base = (*files(&rt)).clone();
+        let refs = rt.state.store.diff_refs.get(&id).cloned();
+        let land = |rt: &mut Runtime<App>, files: Vec<FileDiff>| {
+            let (id, refs) = (id.clone(), refs.clone());
+            rt.update(move |s, _| s.store.land_diffs(&id, Ok((files, refs))));
+            frames(rt);
+        };
+        let check = |rt: &Runtime<App>, landed: &[FileDiff], label: &str| {
+            let stored = rt.state.store.diffs.get(&id).and_then(Loadable::value).expect("the store holds the list");
+            let shown = &rt.state.diff_view.shown[&id].files;
+            assert!(Rc::ptr_eq(shown, stored), "{label}: the view holds the store's Rc");
+            assert_eq!(shown.as_slice(), landed, "{label}: the view holds what landed");
+        };
+        land(&mut rt, base.clone());
+        check(&rt, &base, "base");
+        for (label, file) in crate::data::store::diff_refresh::changes(&base[0]) {
+            let mut landed = base.clone();
+            landed[0] = file;
+            land(&mut rt, base.clone());
+            land(&mut rt, landed.clone());
+            check(&rt, &landed, label);
+        }
+        let mut removed = base.clone();
+        removed.pop();
+        land(&mut rt, base.clone());
+        land(&mut rt, removed.clone());
+        check(&rt, &removed, "removed");
+
+        let mut added = base.clone();
+        added.push(crate::fixtures::filter_files(&["packages/aaa_new.rs"]).pop().expect("a new file"));
+        land(&mut rt, base.clone());
+        land(&mut rt, added.clone());
+        check(&rt, &added, "added");
+
+        let j = (1..base.len()).find(|&j| base[j] != base[0]).expect("two different files");
+        let mut swapped = base.clone();
+        swapped.swap(0, j);
+        land(&mut rt, base.clone());
+        land(&mut rt, swapped.clone());
+        check(&rt, &swapped, "swapped");
+
+        let old_line = "+    cursor: Cursor,\n";
+        assert!(base[0].diff.contains(old_line), "the wide file has the line to edit");
+        let mut edited = base.clone();
+        edited[0].diff = edited[0].diff.replace(old_line, "+    cursor: Edited,\n");
+        edited[0] = edited[0].clone().prepared();
+        land(&mut rt, base.clone());
+        land(&mut rt, edited.clone());
+        check(&rt, &edited, "a real edit");
+        assert!(
+            rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.replace('\u{200b}', "").contains("cursor: Edited,"))),
+            "the edited text is drawn"
+        );
+    }
+
+    #[test]
+    fn a_refresh_with_the_same_files_leaves_the_reader_where_they_were() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_diff_context);
+        let id = id(&rt);
+        let all = files(&rt);
+        let refs = rt.state.store.diff_refs.get(&id).cloned();
+        let fold_f = all.len() - 1;
+        let fold_key = rt.state.fold_key(&id, &all[fold_f].id());
+        rt.update(move |s, _| {
+            s.collapsed.insert(fold_key);
+        });
+        frames(&mut rt);
+        for _ in 0..4 {
+            rt.wheel(800.0, 600.0, -120.0);
+            frames(&mut rt);
+        }
+        assert!(diff(&rt).visible_rows().start > 0);
+        let e_fold = rt.state.diff_view.shown[&id].entries.of(Entry::File(fold_f)).expect("the folded file's place");
+        assert!(diff(&rt).collapsed(e_fold));
+        assert!(diff(&rt).can_expand(0), "the first file has its text");
+        let hidden = |rt: &Runtime<App>| (0..=diff(rt).files()[0].hunks.len()).map(|g| diff(rt).hidden(0, g)).collect::<Vec<_>>();
+        let expanded = hidden(&rt);
+        assert!(expanded[1].is_some_and(|h| h < 66), "the context over the second hunk is open: {expanded:?}");
+
+        let draft_line = all[0].lines.iter().position(|l| l.kind == LineKind::Added && l.new_number.is_some()).expect("an added line");
+        let key = DraftKey::Line(id.clone(), all[0].id(), draft_line);
+        rt.update({
+            let key = key.clone();
+            move |s, _| {
+                s.line_comment = Some(key.clone());
+                s.draft_mut(&key).text = "keep me".into();
+            }
+        });
+        frames(&mut rt);
+        rt.update(|s, tx| {
+            prefs::update(|p| p.experimental_find = true);
+            find::open(s, tx);
+            s.find.as_mut().expect("find is open").query = rune::TextEdit::new("cursor");
+        });
+        frames(&mut rt);
+        let find_before = find_status(&rt);
+        assert!(find_before.as_deref().is_some_and(|s| s.contains(" of ")), "{find_before:?}");
+
+        let offset = rt.scroll_offset_f64(&scroll_key(&id)).expect("the scroll offset");
+        let rows = diff(&rt).visible_rows();
+        let folded = diff(&rt).collapsed(e_fold);
+        let composer = diff(&rt).annotations().iter().find(|a| a.id == "c").map(|a| (a.file, a.at)).expect("the draft's line has an annotation");
+
+        let threads_before = rt.state.store.discussions[&id].value().unwrap().as_ref().clone();
+        let thread_f = if all.len() > 2 { 1 } else { (0..all.len()).find(|&f| f != fold_f).expect("a file to thread") };
+        let thread_line = all[thread_f].lines.iter().rposition(|l| l.kind == LineKind::Added && l.new_number.is_some()).expect("an added line");
+        let thread_number = all[thread_f].lines[thread_line].new_number.unwrap();
+        let mut new_thread = threads_before[0].clone();
+        new_thread.id = "t-new".into();
+        for (i, note) in new_thread.notes.iter_mut().enumerate() {
+            note.id = 90_000 + i as i64;
+            if !note.system {
+                note.position = Some(crate::data::models::Position {
+                    new_path: Some(all[thread_f].new_path.clone()),
+                    old_path: Some(all[thread_f].old_path.clone()),
+                    new_line: Some(thread_number),
+                    old_line: None,
+                    head_sha: None,
+                    line_range: None,
+                });
+            }
+        }
+        let mut with_thread = threads_before.clone();
+        with_thread.push(new_thread.clone());
+        let e_thread = rt.state.diff_view.shown[&id].entries.of(Entry::File(thread_f)).expect("the thread's file");
+        let has_new_thread = |rt: &Runtime<App>| {
+            diff(rt)
+                .annotations()
+                .iter()
+                .any(|a| a.id == format!("t{}", new_thread.id) && a.file == e_thread && a.at.side == Side::New && a.at.line == thread_number as u32)
+        };
+
+        let assert_same = |rt: &Runtime<App>| {
+            assert_eq!(rt.scroll_offset_f64(&scroll_key(&id)).expect("the scroll offset"), offset, "scroll offset");
+            assert_eq!(diff(rt).visible_rows(), rows, "visible rows");
+            assert_eq!(diff(rt).collapsed(e_fold), folded, "the fold");
+            assert_eq!(hidden(rt), expanded, "the expanded context");
+            assert_eq!(rt.state.line_comment.as_ref(), Some(&key), "the draft's line");
+            assert_eq!(diff(rt).annotations().iter().find(|a| a.id == "c").map(|a| (a.file, a.at)), Some(composer), "the composer's line");
+            assert_eq!(find_status(rt), find_before, "the find count");
+            assert!(has_new_thread(rt), "the new thread is on its line");
+        };
+        let top_path = |rt: &Runtime<App>| -> String {
+            let d = diff(rt);
+            let meta = d.row_meta(d.visible_rows().start).expect("a row at the top");
+            d.files()[meta.file].path().to_string()
+        };
+        let send_landing = |rt: &mut Runtime<App>, files: Vec<FileDiff>, threads: Option<Vec<crate::data::models::Discussion>>| {
+            let (id, refs) = (id.clone(), refs.clone());
+            rt.update(move |s, _| {
+                if let Some(threads) = threads {
+                    s.store.discussions.insert(id.clone(), Loadable::Loaded(Rc::new(threads)));
+                }
+                s.store.land_diffs(&id, Ok((files, refs)));
+            });
+            frames(rt);
+        };
+
+        send_landing(&mut rt, (*all).clone(), Some(with_thread.clone()));
+        assert_same(&rt);
+        send_landing(&mut rt, (*all).clone(), None);
+        assert_same(&rt);
+
+        let top_before = top_path(&rt);
+        let mut changed = (*all).clone();
+        changed.insert(0, crate::fixtures::filter_files(&["packages/aaa_new.rs"]).pop().expect("a new file"));
+        send_landing(&mut rt, changed, None);
+        assert_eq!(diff(&rt).files().len(), all.len() + 1);
+        assert_eq!(top_path(&rt), top_before, "the file at the top stays at the top");
     }
 }
