@@ -600,10 +600,11 @@ mod tests {
     use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
     use super::*;
-    use crate::data::forge::QueueResult;
+    use crate::data::forge::{CommitsRead, QueueResult};
+    use crate::data::models::FilesRead;
     use crate::data::prefs::Prefs;
     use crate::data::snooze::Hold;
-    use crate::data::store::{Loadable, QueueMode, Store};
+    use crate::data::store::{Loadable, Msg, QueueMode, Store};
 
     fn frames(rt: &mut Runtime<App>) {
         for _ in 0..12 {
@@ -1189,6 +1190,151 @@ mod tests {
         let window = open_window(&mut rt, &third);
         assert!(rt.request_close_window(&window));
         assert!(loading(&rt, &third), "but not when the main window shows the same request");
+    }
+
+    /// The commits' window tests: the main window shows the first request, and nothing is asked of a forge.
+    fn commits_app() -> (Runtime<App>, String, String) {
+        let mut rt = app(true);
+        prefs::update(|p| p.commits_mode = true);
+        let (first, second, _) = requests(&rt);
+        rt.update(|s, _| {
+            s.store.bg.inert = true;
+            s.store.offline = false;
+            for id in [&first, &second] {
+                s.detail_tabs.insert(id.clone(), Tab::Changes);
+            }
+        });
+        frames(&mut rt);
+        (rt, first, second)
+    }
+
+    fn asked(rt: &Runtime<App>, id: &str) -> u64 {
+        rt.state.store.commits_request(id).expect("its commits were asked for")
+    }
+
+    fn told(rt: &mut Runtime<App>, id: &str, request: u64, read: CommitsRead) {
+        rt.update(|s, _| s.store.bg.send(Msg::Commits { id: id.into(), request, read }));
+        frames(rt);
+    }
+
+    fn list() -> CommitsRead {
+        let mut commits = crate::fixtures::commits();
+        for commit in &mut commits {
+            commit.set_files(Vec::new());
+            commit.files_read = FilesRead::Waiting;
+        }
+        CommitsRead::List(commits, None)
+    }
+
+    fn files_of(range: std::ops::Range<usize>) -> CommitsRead {
+        CommitsRead::Files(crate::fixtures::commits()[range].to_vec())
+    }
+
+    fn read_of(rt: &Runtime<App>, id: &str) -> Option<(usize, usize)> {
+        let set = rt.state.store.commits.get(id)?.value()?;
+        Some((set.read(), set.commits.len()))
+    }
+
+    /// What in a window says something is still loading, but for the Overview behind it, whose pipeline is never answered here.
+    fn loading_in(rt: &mut Runtime<App>, window: Option<&str>) -> Vec<(String, String)> {
+        let said = |all: Vec<rune::ElementInfo>| {
+            let changes = all.into_iter().filter(|e| !e.path.contains("/overview-rows/"));
+            let texts = changes.filter_map(|e| Some((e.path, e.text.filter(|t| t.contains("Loading"))?)));
+            texts.collect::<Vec<_>>()
+        };
+        match window {
+            Some(window) => rt.with_window(window, |w| said(w.elements())).expect("the window is open"),
+            None => said(rt.elements()),
+        }
+    }
+
+    #[test]
+    fn a_window_closed_partway_reads_the_rest_when_it_opens_again() {
+        let _serial = crate::test_support::serial();
+        let (mut rt, _, second) = commits_app();
+        let all = crate::fixtures::commits().len();
+        let window = open_window(&mut rt, &second);
+        let old = asked(&rt, &second);
+        told(&mut rt, &second, old, list());
+        told(&mut rt, &second, old, files_of(0..2));
+        assert_eq!(read_of(&rt, &second), Some((2, all)));
+        assert!(!loading_in(&mut rt, Some(&window)).is_empty());
+
+        assert!(rt.request_close_window(&window));
+        frames(&mut rt);
+        assert!(!rt.state.store.commits.contains_key(&second), "what was half read is let go");
+
+        let window = open_window(&mut rt, &second);
+        let new = asked(&rt, &second);
+        assert_ne!(new, old, "it's asked for again");
+        told(&mut rt, &second, new, list());
+        told(&mut rt, &second, old, files_of(0..3));
+        assert_eq!(read_of(&rt, &second), Some((0, all)), "late files of the first time don't land");
+        told(&mut rt, &second, new, files_of(0..1));
+        told(&mut rt, &second, new, files_of(1..all));
+        assert_eq!(read_of(&rt, &second), Some((all, all)));
+        assert_eq!(loading_in(&mut rt, Some(&window)), [], "nothing says it's still loading");
+    }
+
+    #[test]
+    fn closing_a_window_keeps_commits_the_main_window_is_still_reading() {
+        let _serial = crate::test_support::serial();
+        let (mut rt, first, _) = commits_app();
+        let all = crate::fixtures::commits().len();
+        let request = asked(&rt, &first);
+        told(&mut rt, &first, request, list());
+        told(&mut rt, &first, request, files_of(0..2));
+        let window = open_window(&mut rt, &first);
+        assert!(rt.request_close_window(&window));
+        frames(&mut rt);
+        assert_eq!(read_of(&rt, &first), Some((2, all)), "nothing is lost");
+        told(&mut rt, &first, request, files_of(2..all));
+        assert_eq!(read_of(&rt, &first), Some((all, all)), "and the rest lands");
+    }
+
+    #[test]
+    fn closing_a_window_keeps_commits_that_are_read_or_failed() {
+        let _serial = crate::test_support::serial();
+        let (mut rt, _, second) = commits_app();
+        let all = crate::fixtures::commits().len();
+        let window = open_window(&mut rt, &second);
+        let request = asked(&rt, &second);
+        told(&mut rt, &second, request, list());
+        told(&mut rt, &second, request, files_of(0..all));
+        assert!(rt.request_close_window(&window));
+        frames(&mut rt);
+        assert_eq!(read_of(&rt, &second), Some((all, all)));
+
+        rt.update(|s, _| {
+            s.store.commits.remove(&second);
+        });
+        let window = open_window(&mut rt, &second);
+        let request = asked(&rt, &second);
+        told(&mut rt, &second, request, CommitsRead::Failed("HTTP 502".into()));
+        assert!(rt.request_close_window(&window));
+        frames(&mut rt);
+        assert!(matches!(rt.state.store.commits.get(&second), Some(Loadable::Failed(_))));
+    }
+
+    #[test]
+    fn two_windows_commits_land_in_turns() {
+        let _serial = crate::test_support::serial();
+        let (mut rt, first, second) = commits_app();
+        let all = crate::fixtures::commits().len();
+        let request = asked(&rt, &first);
+        told(&mut rt, &first, request, list());
+        let window = open_window(&mut rt, &second);
+        let requests = [request, asked(&rt, &second)];
+        told(&mut rt, &second, requests[1], list());
+        assert_eq!([&first, &second].map(|id| read_of(&rt, id)), [Some((0, all)); 2], "opening a window lets nothing of the other go");
+        for c in 0..all {
+            told(&mut rt, &first, requests[0], files_of(c..c + 1));
+            assert_eq!([&first, &second].map(|id| read_of(&rt, id)), [Some((c + 1, all)), Some((c, all))]);
+            told(&mut rt, &second, requests[1], files_of(c..c + 1));
+            assert_eq!([&first, &second].map(|id| read_of(&rt, id)), [Some((c + 1, all)); 2]);
+        }
+        assert_eq!([&first, &second].map(|id| asked(&rt, id)), requests, "neither was asked for again");
+        assert_eq!([loading_in(&mut rt, None), loading_in(&mut rt, Some(&window))], [[], []]);
     }
 
     #[test]

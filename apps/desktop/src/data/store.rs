@@ -1372,6 +1372,11 @@ impl Store {
         *n
     }
 
+    #[cfg(test)]
+    pub(crate) fn commits_request(&self, id: &str) -> Option<u64> {
+        self.requests.get(&format!("commits {id}")).copied()
+    }
+
     fn is_latest(&self, kind: &str, id: &str, request: u64) -> bool {
         self.requests.get(&format!("{kind} {id}")) == Some(&request)
     }
