@@ -41,6 +41,33 @@ fn setup(s: &mut App, waker: Waker) {
     }
 }
 
+fn connection_failure(error: &str) -> bool {
+    let e = error.to_lowercase();
+    ["error connecting", "dial tcp", "connection reset", "tls handshake timeout"].iter().any(|s| e.contains(s))
+}
+
+fn wake_needed(s: &App, minutes: i64, retry: bool) -> bool {
+    if minutes <= 0 || s.store.offline || s.store.is_loading {
+        return false;
+    }
+    let now = chrono::Utc::now();
+    let eligible = s.store.auto_forges(now);
+    let stale = |f: &Forge| s.store.accounts.get(f).and_then(|a| a.last_refreshed).is_none_or(|at| (now - at).num_minutes() >= minutes);
+    eligible.iter().any(stale) && (!retry || eligible.iter().all(|f| s.store.accounts.get(f).and_then(|a| a.error.as_deref()).is_some_and(connection_failure)))
+}
+
+fn woke(s: &mut App, event: rune::PowerEvent, tx: &mut Tx) {
+    let rune::PowerEvent::DidWake { user: true } = event else { return };
+    let minutes = prefs::read(|p| p.refresh_minutes);
+    if !wake_needed(s, minutes, false) || s.wake_refresh.is_some_and(|(at, _)| at <= tx.clock() + 3.0) {
+        return;
+    }
+    // Give the network 3 seconds to reconnect after sleep; retry waits double until the ordinary refresh.
+    let due = tx.clock() + 3.0;
+    s.wake_refresh = Some((due, 0.0));
+    tx.wake_at(due);
+}
+
 fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     s.now = clock;
     let mut changed = false;
@@ -160,20 +187,47 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         tx.wake_at(at);
     }
     changed |= ui::pipeline::follow(s);
+    let wake_finished = s.wake_loading && !s.store.is_loading;
+    s.wake_loading &= s.store.is_loading;
     let minutes = prefs::read(|p| p.refresh_minutes);
     if minutes > 0 && !s.store.offline {
         let every = minutes as f64 * 60.0;
+        let due = s.wake_refresh.take_if(|(deadline, _)| clock >= *deadline && !s.store.is_loading);
+        let due = due.filter(|(_, prev)| wake_needed(s, minutes, *prev > 0.0));
         if s.next_refresh == 0.0 {
             s.next_refresh = clock + every;
-        } else if clock >= s.next_refresh {
-            s.store.refresh_auto();
+        }
+        if clock >= s.next_refresh && !s.wake_loading {
+            s.wake_refresh = None;
+            if !wake_finished || wake_needed(s, minutes, false) {
+                s.store.refresh_auto();
+            }
             s.next_refresh = clock + every;
             changed = true;
+        } else if let Some((_, prev)) = due {
+            s.store.refresh_auto();
+            changed = true;
+            if s.store.is_loading {
+                s.wake_loading = true;
+                let gap = (prev * 2.0).max(5.0);
+                if clock + gap < s.next_refresh {
+                    s.wake_refresh = Some((clock + gap, gap));
+                }
+            }
         }
         if let Some(wait) = s.store.slowdown_ends_in(chrono::Utc::now()) {
             s.next_refresh = s.next_refresh.min(clock + wait + 1.0);
         }
-        tx.wake_at(s.next_refresh);
+        if s.next_refresh > clock {
+            tx.wake_at(s.next_refresh);
+        }
+        if let Some((deadline, _)) = s.wake_refresh
+            && deadline > clock
+        {
+            tx.wake_at(deadline);
+        }
+    } else {
+        s.wake_refresh = None;
     }
     changed |= ui::hover::poll(s, clock, tx, snapped);
     changed |= ui::toasts::poll(s, clock, tx, snapped);
@@ -2248,6 +2302,7 @@ fn window_app() -> rune::App<App> {
         // Closing the window keeps the app (and its badge) around, like Mail.
         .keep_running()
         .on_reopen(reopen)
+        .on_power(woke)
         .on_placement(window_moved)
         .on_rest(ui::rest::rest)
         .on_visibility(|s: &mut App, visible, tx: &mut Tx| {
@@ -2508,5 +2563,382 @@ mod tests {
             }
         }
         assert_eq!(wakes_over(&mut rt, 1.0), 0, "a closed panel asks for no spark wakes");
+    }
+
+    fn wake_rt(minutes: i64) -> rune::Runtime<App> {
+        HEADLESS.store(true, Ordering::Relaxed);
+        prefs::set_ephemeral(Some(prefs::Prefs { refresh_minutes: minutes, ..Default::default() }));
+        let mut rt = window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+        rt.state.store.accounts = fixtures::load().0;
+        rt.state.store.bg.inert = true;
+        mark(&mut rt.state, chrono::Utc::now() - chrono::Duration::minutes(30));
+        rt
+    }
+
+    fn wake(rt: &mut rune::Runtime<App>, user: bool) {
+        rt.update(|s, tx| woke(s, rune::PowerEvent::DidWake { user }, tx));
+    }
+
+    fn mark(s: &mut App, at: chrono::DateTime<chrono::Utc>) {
+        for a in s.store.accounts.values_mut() {
+            a.last_refreshed = Some(at);
+            a.error = None;
+        }
+    }
+
+    fn fail(rt: &mut rune::Runtime<App>, fetch: u64, said: &str) {
+        let said = said.to_string();
+        rt.update(move |s, _| s.store.land_queue(fetch, vec![(Forge::Gitlab, Err(said.clone())), (Forge::Github, Err(said))]));
+    }
+
+    fn succeed(rt: &mut rune::Runtime<App>, fetch: u64) {
+        rt.update(move |s, _| {
+            let results = s
+                .store
+                .accounts
+                .iter()
+                .map(|(f, a)| {
+                    let result = crate::data::forge::QueueResult {
+                        setting: a.setting.clone(),
+                        me: a.me.clone().unwrap(),
+                        open: a.open.clone(),
+                        done: a.done.clone(),
+                        mine: a.mine.clone(),
+                        mine_error: None,
+                    };
+                    (*f, Ok(result))
+                })
+                .collect();
+            s.store.land_queue(fetch, results);
+        });
+    }
+
+    #[test]
+    fn dark_disabled_and_fresh_wakes_do_nothing() {
+        let _serial = test_support::serial();
+        let mut rt = wake_rt(5);
+        wake(&mut rt, false);
+        rt.frame(4.0);
+        assert!(!rt.state.store.is_loading, "dark wakes are ignored");
+        let mut rt = wake_rt(0);
+        wake(&mut rt, true);
+        rt.frame(4.0);
+        assert!(!rt.state.store.is_loading, "disabled refresh doesn't wake");
+        let mut rt = wake_rt(5);
+        mark(&mut rt.state, chrono::Utc::now());
+        wake(&mut rt, true);
+        rt.frame(4.0);
+        assert!(!rt.state.store.is_loading, "all fresh eligible forges skip the wake");
+    }
+
+    #[test]
+    fn a_mixed_fresh_and_stale_wake_refreshes() {
+        let _serial = test_support::serial();
+        let mut rt = wake_rt(5);
+        rt.state.store.accounts.get_mut(&Forge::Github).unwrap().last_refreshed = Some(chrono::Utc::now());
+        wake(&mut rt, true);
+        rt.frame(4.0);
+        assert!(rt.state.store.is_loading, "one stale eligible forge starts the wake");
+    }
+
+    fn overdue(minutes: i64) -> rune::Runtime<App> {
+        let mut rt = wake_rt(minutes);
+        rt.update(|s, _| s.next_refresh = 10.0);
+        wake(&mut rt, true);
+        rt.frame(3.0);
+        assert!(rt.state.store.is_loading, "the wake starts at three seconds");
+        rt.frame(7.0);
+        rt
+    }
+
+    #[test]
+    fn an_overdue_failed_wake_starts_the_ordinary_refresh_at_once() {
+        let _serial = test_support::serial();
+        let mut rt = overdue(5);
+        rt.frame(2.0);
+        fail(&mut rt, 1, "connection reset by peer");
+        rt.frame(0.1);
+        assert!(rt.state.store.is_loading, "the held ordinary refresh starts as soon as the failed wake lands");
+    }
+
+    #[test]
+    fn an_overdue_successful_wake_moves_the_timer_from_completion() {
+        let _serial = test_support::serial();
+        let mut rt = overdue(5);
+        rt.frame(2.0);
+        succeed(&mut rt, 1);
+        rt.frame(0.1);
+        assert!((rt.clock() - 12.1).abs() < 1e-9, "the poll lands at 12.1");
+        assert!(!rt.state.store.is_loading, "a successful wake needs no second refresh");
+        assert!((312.0..=312.11).contains(&rt.state.next_refresh), "the ordinary timer starts again when the wake lands");
+    }
+
+    #[test]
+    fn an_overdue_hung_wake_holds_the_ordinary_refresh_until_timeout() {
+        let _serial = test_support::serial();
+        let mut rt = overdue(5);
+        rt.frame(53.0);
+        assert!(rt.state.store.is_loading, "a hung wake holds the ordinary timer");
+        fail(&mut rt, 1, "gh didn’t answer within a minute, so Mrow stopped it.");
+        rt.frame(0.1);
+        assert!(rt.state.store.is_loading, "the ordinary refresh starts when the hung wake times out");
+    }
+
+    #[test]
+    fn duplicate_wakes_share_one_three_second_grace() {
+        let _serial = test_support::serial();
+        let mut rt = wake_rt(5);
+        wake(&mut rt, true);
+        rt.frame(2.0);
+        assert!(!rt.state.store.is_loading, "not before three seconds");
+        wake(&mut rt, true);
+        rt.frame(2.0);
+        assert!(rt.state.store.is_loading, "the second wake doesn't move the deadline");
+    }
+
+    #[test]
+    fn a_manual_success_during_grace_cancels_the_wake() {
+        let _serial = test_support::serial();
+        let mut rt = wake_rt(5);
+        wake(&mut rt, true);
+        mark(&mut rt.state, chrono::Utc::now());
+        rt.frame(4.0);
+        assert!(!rt.state.store.is_loading, "freshness is rechecked at the deadline");
+    }
+
+    #[test]
+    fn connection_failure_recognizes_tidied_cli_errors_and_rejects_others() {
+        let cases = [
+            (Forge::Github, 1, "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com\n", true),
+            (
+                Forge::Gitlab,
+                1,
+                "          \n   ERROR  \n          \n  Post \"https://gitlab.com/api/graphql\": dial tcp: lookup gitlab.com on [::1]:53: read udp [::1]:57051->[::1]:53:     \n  read: connection refused.                                                                                           \n\n",
+                true,
+            ),
+            (Forge::Github, 1, "Post \"https://api.github.com/graphql\": dial tcp 203.0.113.1:443: connect: network is unreachable\n", true),
+            (
+                Forge::Gitlab,
+                1,
+                "          \n   ERROR  \n          \n  Post \"https://gitlab.com/api/graphql\": dial tcp 203.0.113.1:443: connect: network is unreachable.                   \n\n",
+                true,
+            ),
+            (Forge::Github, 1, "Post \"https://api.github.com/graphql\": dial tcp 127.0.0.1:443: connect: connection refused\n", true),
+            (
+                Forge::Gitlab,
+                1,
+                "          \n   ERROR  \n          \n  Post \"https://gitlab.com/api/graphql\": dial tcp 127.0.0.1:443: connect: connection refused.                         \n\n",
+                true,
+            ),
+            (Forge::Github, 1, "Post \"https://api.github.com/graphql\": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused\n", true),
+            (
+                Forge::Gitlab,
+                1,
+                "          \n   ERROR  \n          \n  Post \"https://gitlab.com/api/graphql\": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused.         \n\n",
+                true,
+            ),
+            (Forge::Github, 1, "Post \"https://api.github.com/graphql\": read tcp 127.0.0.1:45214->127.0.0.1:443: read: connection reset by peer\n", true),
+            (
+                Forge::Gitlab,
+                1,
+                "          \n   ERROR  \n          \n  Post \"https://gitlab.com/api/graphql\": read tcp 127.0.0.1:45228->127.0.0.1:443: read: connection reset by peer.     \n\n",
+                true,
+            ),
+            (Forge::Github, 1, "Post \"https://api.github.com/graphql\": net/http: TLS handshake timeout\n", true),
+            (
+                Forge::Gitlab,
+                1,
+                "          \n   ERROR  \n          \n  Post \"https://gitlab.com/api/graphql\": net/http: TLS handshake timeout.                                             \n\n",
+                true,
+            ),
+            (Forge::Github, 1, "Post \"https://api.github.com/graphql\": EOF\n", false),
+            (
+                Forge::Gitlab,
+                1,
+                "          \n   ERROR  \n          \n  Post \"https://gitlab.com/api/graphql\": EOF.                                                                         \n\n",
+                false,
+            ),
+            (
+                Forge::Github,
+                4,
+                "To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.\n",
+                false,
+            ),
+            (Forge::Gitlab, 1, "glab: 401 Unauthorized (HTTP 401)\n", false),
+            (Forge::Github, 1, "gh: Bad credentials (HTTP 401)\n", false),
+            (Forge::Gitlab, 1, "glab: 401 Unauthorized (HTTP 401)\n", false),
+            (Forge::Github, 1, "gh: Not Found (HTTP 404)\n", false),
+            (Forge::Gitlab, 1, "glab: 404 Project Not Found (HTTP 404)\n", false),
+            (Forge::Github, 1, "gh: API rate limit exceeded for user ID 1. (HTTP 403)\n", false),
+            (Forge::Gitlab, 1, "glab: HTTP 429\nglab: rate limited by throttle_authenticated_api, retry after 1m0s\n", false),
+        ];
+        for (forge, rc, raw, expected) in cases {
+            let tidied = forge.cli().tidy(raw, rc);
+            assert_eq!(connection_failure(&tidied), expected, "{forge:?} {tidied}");
+        }
+        assert!(!connection_failure("gh didn’t answer within a minute, so Mrow stopped it."));
+    }
+
+    #[test]
+    fn wake_retries_double_until_ordinary_timer_refreshes() {
+        let _serial = test_support::serial();
+        let mut rt = wake_rt(5);
+        rt.frame(0.1);
+        rt.frame(150.0);
+        wake(&mut rt, true);
+        let mut starts = Vec::new();
+        for second in 1..=149 {
+            rt.frame(1.0);
+            if rt.state.store.is_loading {
+                starts.push(second);
+                fail(&mut rt, starts.len() as u64, "connection reset by peer");
+            }
+        }
+        assert!(!rt.state.store.is_loading);
+        rt.frame(1.0);
+        assert!(rt.state.store.is_loading, "ordinary timer refreshes at 150s despite dead network");
+        assert_eq!(starts, vec![3, 8, 18, 38, 78], "retries double until the ordinary timer");
+        fail(&mut rt, 6, "connection reset by peer");
+        rt.frame(1.0);
+        assert!(!rt.state.store.is_loading, "no duplicate after the ordinary timer");
+    }
+
+    #[test]
+    fn a_second_wake_accelerates_retries_but_never_delays_a_near_one() {
+        let _serial = test_support::serial();
+        let mut rt = wake_rt(5);
+        wake(&mut rt, true);
+        rt.frame(4.0);
+        assert!(rt.state.store.is_loading);
+        let retry_at = rt.clock() + 5.0;
+        fail(&mut rt, 1, "connection reset by peer");
+        rt.frame(4.5);
+        assert!(!rt.state.store.is_loading);
+        assert_eq!(rt.wake_deadline(), Some(retry_at), "the retry wakes in five seconds");
+        wake(&mut rt, true);
+        rt.frame(0.6);
+        assert!(rt.state.store.is_loading, "second wake cannot delay imminent retry");
+
+        let mut rt = wake_rt(5);
+        wake(&mut rt, true);
+        rt.frame(4.0);
+        assert!(rt.state.store.is_loading);
+        fail(&mut rt, 1, "connection reset by peer");
+        wake(&mut rt, true);
+        rt.frame(2.5);
+        assert!(!rt.state.store.is_loading, "the accelerated retry still waits three seconds");
+        rt.frame(0.7);
+        assert!(rt.state.store.is_loading, "a second wake accelerates the five second retry to three");
+    }
+
+    #[test]
+    fn disabling_refresh_drops_the_wake_series() {
+        let _serial = test_support::serial();
+        let mut rt = wake_rt(5);
+        wake(&mut rt, true);
+        rt.frame(4.0);
+        assert!(rt.state.store.is_loading);
+        fail(&mut rt, 1, "connection reset by peer");
+        prefs::set_ephemeral(Some(prefs::Prefs { refresh_minutes: 0, ..Default::default() }));
+        rt.frame(0.1);
+        prefs::set_ephemeral(Some(prefs::Prefs { refresh_minutes: 5, ..Default::default() }));
+        rt.frame(10.0);
+        assert!(!rt.state.store.is_loading, "re-enabling doesn't resume the old series");
+    }
+
+    #[test]
+    fn a_never_refreshed_account_counts_as_stale() {
+        let _serial = test_support::serial();
+        let mut rt = wake_rt(5);
+        for a in rt.state.store.accounts.values_mut() {
+            a.last_refreshed = None;
+        }
+        wake(&mut rt, true);
+        rt.frame(4.0);
+        assert!(rt.state.store.is_loading);
+        fail(&mut rt, 1, "connection reset by peer");
+        rt.frame(5.0);
+        assert!(rt.state.store.is_loading, "a retry still works without a last refresh time");
+        fail(&mut rt, 2, "connection reset by peer");
+    }
+
+    #[test]
+    fn a_due_wake_that_cannot_start_does_not_retry() {
+        let _serial = test_support::serial();
+        let mut rt = wake_rt(5);
+        wake(&mut rt, true);
+        rt.update(|s, _| {
+            let fetch = s.store.start_refresh();
+            let said = "GitHub asked Mrow to slow down. Try again in a few minutes.".to_string();
+            s.store.land_queue(fetch, vec![(Forge::Gitlab, Err(said.clone())), (Forge::Github, Err(said))]);
+        });
+        rt.frame(4.0);
+        assert!(!rt.state.store.is_loading, "rate-limited doesn't start");
+        rt.frame(20.0);
+        assert!(!rt.state.store.is_loading, "and doesn't retry");
+
+        let mut rt = wake_rt(5);
+        wake(&mut rt, true);
+        rt.update(|s, _| s.store.offline = true);
+        rt.frame(4.0);
+        assert!(!rt.state.store.is_loading, "offline doesn't start");
+        rt.update(|s, _| s.store.offline = false);
+        rt.frame(20.0);
+        assert!(!rt.state.store.is_loading, "or resume");
+
+        let mut rt = wake_rt(5);
+        wake(&mut rt, true);
+        rt.update(|s, _| s.store.is_loading = true);
+        rt.frame(4.0);
+        mark(&mut rt.state, chrono::Utc::now());
+        rt.update(|s, _| s.store.is_loading = false);
+        rt.frame(1.0);
+        assert!(!rt.state.store.is_loading, "loading completion leaves no retry when fresh");
+    }
+
+    #[test]
+    fn a_slow_error_after_the_deadline_still_gets_its_retry() {
+        let _serial = test_support::serial();
+        let mut rt = wake_rt(5);
+        wake(&mut rt, true);
+        rt.frame(4.0);
+        assert!(rt.state.store.is_loading);
+        rt.frame(6.0);
+        assert!(rt.state.store.is_loading, "the retry waits while the slow fetch is still running");
+        fail(&mut rt, 1, "connection reset by peer");
+        rt.frame(0.1);
+        assert!(rt.state.store.is_loading, "the held retry runs as soon as the slow error lands");
+        fail(&mut rt, 2, "HTTP 401 Unauthorized");
+        rt.frame(25.0);
+        assert!(!rt.state.store.is_loading, "and auth isn't retried");
+    }
+
+    #[test]
+    fn a_partial_success_is_not_retried() {
+        let _serial = test_support::serial();
+        let mut rt = wake_rt(5);
+        wake(&mut rt, true);
+        rt.frame(4.0);
+        assert!(rt.state.store.is_loading);
+        fail(&mut rt, 1, "connection reset by peer");
+        let gitlab = rt.state.store.accounts.get_mut(&Forge::Gitlab).unwrap();
+        gitlab.last_refreshed = Some(chrono::Utc::now());
+        gitlab.error = None;
+        rt.frame(8.0);
+        assert!(!rt.state.store.is_loading, "one forge arriving is not a total failure");
+    }
+
+    #[test]
+    fn auth_or_limit_failure_is_not_retried() {
+        let _serial = test_support::serial();
+        for said in ["HTTP 401 Unauthorized", "rate limit exceeded"] {
+            let mut rt = wake_rt(5);
+            wake(&mut rt, true);
+            rt.frame(4.0);
+            assert!(rt.state.store.is_loading);
+            fail(&mut rt, 1, said);
+            rt.frame(8.0);
+            assert!(!rt.state.store.is_loading, "not retried: {said}");
+        }
     }
 }
