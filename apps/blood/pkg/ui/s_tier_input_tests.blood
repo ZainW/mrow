@@ -1,6 +1,36 @@
 // S-tier input, focus, animation, document ownership, and window capacity contracts.
 namespace ui.s_tier_input_tests
 
+priv fn open_instant<Msg>(cap: u64, vw: f32, vh: f32) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(cap, vw, vh)
+    w.prefer(.Instant)
+    w
+}
+
+priv fn open_deferred<Msg>(cap: u64, vw: f32, vh: f32) -> ui.Scene<Msg> {
+    let w = open_instant<Msg>(cap, vw, vh)
+    w.auto_confirm = false
+    w
+}
+
+priv fn prepared_submission<Msg>(w: ui.Scene<Msg>, fence: u64) -> ui.authority.Submission {
+    ui.authority.Submission {
+        stamp: w.prepared_stamp() ?? ui.authority.Stamp { window: 0, rev: 0 }
+        device_gen: 1
+        fence
+    }
+}
+
+priv fn confirm_prepared<Msg>(
+    mut w: ui.Scene<Msg>,
+    fence: u64,
+    result: ui.authority.Presentation,
+) needs { std.test.Asserts } {
+    let sub = prepared_submission(w, fence)
+    assert w.submit_present(sub)
+    assert w.confirm_present(sub, result)
+}
+
 // ---- P0-6: Effect.Animate writes a real property track and schedules frames ----
 
 @derive(Eq, Show, Copy)
@@ -61,10 +91,8 @@ priv fn doc_app_draw(s: DocApp, mut v: ui.View<u64>) {
 test "P1-10: retiring the SharedDocument owner invalidates its live pane handles" {
     let w = ui.Scene.open<u64>(32, 240.0, 100.0)
     let sh = ui.Window.headless(.Dark)
-    let .Some(book) = ui.SharedDocument.new(ui.key("book"), "hello", ui.doc.HistoryLimit {}, 2) else {
-        assert false
-        return
-    }
+    let assert .Some(book) =
+        ui.SharedDocument.new(ui.key("book"), "hello", ui.doc.HistoryLimit {}, 2)
     let .Some(pane) = book.mount(ui.key("session"), 1) else { assert false; return }
     let app = DocApp { book: move book, pane }
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, doc_app_draw)
@@ -170,8 +198,7 @@ priv fn run_bytes(decl: ui.engine.Decl, run: ui.engine.TextRun, text: str) -> bo
 
 test "P0-3: styled View.field renders placeholder and routes typed input, Shift selection, caret and scroll through Window.input" {
     let app = QueryApp {}
-    let w = ui.Scene.open<QueryMsg>(64, 26.0, 60.0)
-    w.prefer(.Instant)
+    let w = open_instant<QueryMsg>(64, 26.0, 60.0)
     let sh = ui.Window.headless(.Dark)
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, query_app_draw)
     let field = ui.key("root").child("q")
@@ -284,8 +311,7 @@ test "P1-15: Window.reserve preserves springs, timers, authority rights, focus a
 test "Finding 3: View.field populates laid.line, lands pointer clicks on exact grapheme/shaped-stop boundaries, and widens scrolled runs" {
     // 1. Unshaped multi-byte + ZWJ grapheme cluster hit-testing via populated laid.line
     let app = QueryApp { query: ui.TextField { value: "Aé👩‍💻Z" } }
-    let w = ui.Scene.open<QueryMsg>(64, 240.0, 60.0)
-    w.prefer(.Instant)
+    let w = open_instant<QueryMsg>(64, 240.0, 60.0)
     let sh = ui.Window.headless(.Dark)
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, query_app_draw)
     let field = ui.key("root").child("q")
@@ -321,8 +347,7 @@ test "Finding 3: View.field populates laid.line, lands pointer clicks on exact g
             let sapp = QueryApp {}
             sapp.query.set("iiiiWWWW")
             sapp.query.layout(h, ui.FieldFont { size: 16.0, face: 0 }, 200.0)
-            let sw = ui.Scene.open<QueryMsg>(64, 240.0, 60.0)
-            sw.prefer(.Instant)
+            let sw = open_instant<QueryMsg>(64, 240.0, 60.0)
             let _ = sw.step_host_with(sapp, mut real, query_app_draw)
             let snode = (sw.slab.v.decl.find(field) ?? 0u32).to_u64()
             let str_rect = ui.engine.button_text_rect(sw.slab.shown.presented[snode], sw.slab.shown.style[snode].pad)
@@ -342,8 +367,7 @@ test "Finding 3: View.field populates laid.line, lands pointer clicks on exact g
         let napp = QueryApp {}
         napp.query.set("0123456789abcdefghij")
         napp.query.layout(0u64, ui.FieldFont { size: 13.0, face: 0 }, 36.0)
-        let nw = ui.Scene.open<QueryMsg>(64, 56.0, 60.0)
-        nw.prefer(.Instant)
+        let nw = open_instant<QueryMsg>(64, 56.0, 60.0)
         let nsh = ui.Window.headless(.Dark)
         let _ = nw.step_with(napp, mut nsh, ui.OutlineText {}, query_app_draw)
         nw.input_with(mut napp, ui.Input.Focus { id: field }, query_app_draw, query_app_on)
@@ -527,8 +551,7 @@ test "Re-review P1-2: View.field handles RTL min/max stop bounds and Center/Righ
         center_q: ui.TextField { value: "ABCD" }
         right_q: ui.TextField { value: "ABCD" }
     }
-    let w = ui.Scene.open<QueryMsg>(64, 240.0, 100.0)
-    w.prefer(.Instant)
+    let w = open_instant<QueryMsg>(64, 240.0, 100.0)
     let sh = ui.Window.headless(.Dark)
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, aligned_field_app_draw)
 
@@ -574,8 +597,7 @@ test "Re-review P1-2: View.field handles RTL min/max stop bounds and Center/Righ
                 let rapp = AlignedFieldApp {}
                 rapp.right_q.set("שלום")
                 rapp.right_q.layout(h, ui.FieldFont { size: 13.0, face: 0 }, 200.0)
-                let rw_win = ui.Scene.open<QueryMsg>(64, 240.0, 100.0)
-                rw_win.prefer(.Instant)
+                let rw_win = open_instant<QueryMsg>(64, 240.0, 100.0)
                 let _ = rw_win.step_host_with(rapp, mut real, aligned_field_app_draw)
                 let rn = (rw_win.slab.v.decl.find(rid) ?? 0u32).to_u64()
                 let rt = ui.engine.button_text_rect(rw_win.slab.shown.presented[rn], rw_win.slab.shown.style[rn].pad)
@@ -705,18 +727,10 @@ test "Final P1-1: Window.reserve on an idle window preserves confirmed button cl
     let app = IdleReserveApp {}
     app.field.set("abcd")
     provide { ui.WindowHost } { app.field.layout(0u64, ui.FieldFont { size: 13.0, face: 0 }, 200.0) }
-    let w = ui.Scene.open<IdleReserveMsg>(16, 240.0, 120.0)
-    w.prefer(.Instant)
-    w.auto_confirm = false
+    let w = open_deferred<IdleReserveMsg>(16, 240.0, 120.0)
     let sh = ui.Window.headless(.Dark)
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, idle_reserve_app_draw)
-    let s1 = ui.authority.Submission {
-        stamp: w.prepared_stamp() ?? ui.authority.Stamp { window: 0, rev: 0 }
-        device_gen: 1
-        fence: 11
-    }
-    assert w.submit_present(s1)
-    assert w.confirm_present(s1, .Displayed)
+    confirm_prepared(mut w, 11, .Displayed)
     assert w.pending is ui.engine.FrameKind.Idle
 
     let qid = ui.key("root").child("q")
@@ -741,19 +755,11 @@ test "Final P1-1: Window.reserve on an idle window preserves confirmed button cl
 
     // Prepare s2 (submitted in flight) and s3 (prepared behind s2), then reserve again before confirming.
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, idle_reserve_app_draw)
-    let s2 = ui.authority.Submission {
-        stamp: w.prepared_stamp() ?? ui.authority.Stamp { window: 0, rev: 0 }
-        device_gen: 1
-        fence: 12
-    }
+    let s2 = prepared_submission(w, 12)
     assert w.submit_present(s2)
     ui.dispatch_with(mut w, mut app, IdleReserveMsg.Next, idle_reserve_app_draw, idle_reserve_app_on)
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, idle_reserve_app_draw)
-    let s3 = ui.authority.Submission {
-        stamp: w.prepared_stamp() ?? ui.authority.Stamp { window: 0, rev: 0 }
-        device_gen: 1
-        fence: 13
-    }
+    let s3 = prepared_submission(w, 13)
     w.reserve(256u64)
     assert w.prepared_stamp() == .Some(s3.stamp)
     assert w.confirm_present(s2, .Displayed)
@@ -769,18 +775,10 @@ test "Final P1-2: resizing a right-aligned field and dropping the unconfirmed fr
     let app = AlignedFieldApp {}
     app.right_q.set("ABCD")
     provide { ui.WindowHost } { app.right_q.layout(0u64, ui.FieldFont { size: 13.0, face: 0 }, 200.0) }
-    let w = ui.Scene.open<QueryMsg>(64, 240.0, 100.0)
-    w.prefer(.Instant)
-    w.auto_confirm = false
+    let w = open_deferred<QueryMsg>(64, 240.0, 100.0)
     let sh = ui.Window.headless(.Dark)
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, aligned_field_app_draw)
-    let s1 = ui.authority.Submission {
-        stamp: w.prepared_stamp() ?? ui.authority.Stamp { window: 0, rev: 0 }
-        device_gen: 1
-        fence: 21
-    }
-    assert w.submit_present(s1)
-    assert w.confirm_present(s1, .Displayed)
+    confirm_prepared(mut w, 21, .Displayed)
 
     let rid = ui.key("root").child("right")
     let rnode = (w.slab.v.decl.find(rid) ?? 0u32).to_u64()
@@ -795,13 +793,7 @@ test "Final P1-2: resizing a right-aligned field and dropping the unconfirmed fr
     // Resize narrow (80pt), step (overwriting w.slab.shown with narrow geometry), submit, and drop s2.
     w.input_with(mut app, ui.Input.Resize { width: 80.0, height: 100.0 }, aligned_field_app_draw, aligned_field_app_on)
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, aligned_field_app_draw)
-    let s2 = ui.authority.Submission {
-        stamp: w.prepared_stamp() ?? ui.authority.Stamp { window: 0, rev: 0 }
-        device_gen: 1
-        fence: 22
-    }
-    assert w.submit_present(s2)
-    assert w.confirm_present(s2, .Dropped)
+    confirm_prepared(mut w, 22, .Dropped)
     assert w.slab.shown.presented[rnode].w == 80.0
 
     // Click the visible 240pt right-aligned text on screen: must land on bytes 1 and 3, never snap to 4.
@@ -842,17 +834,14 @@ priv fn reserve64_buttons_app_on(mut s: Reserve64ButtonsApp, move msg: u64, move
 
 test "Re-review Final P1-1: Window opened at cap 16 and grown via reserve(128) routes and clicks all 64 distinct buttons" {
     let app = Reserve64ButtonsApp { count: 1u64 }
-    let w = ui.Scene.open<u64>(16, 160.0, 700.0)
-    w.prefer(.Instant)
+    let w = open_instant<u64>(16, 160.0, 700.0)
     let sh = ui.Window.headless(.Dark)
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, reserve64_buttons_app_draw)
 
     let b0 = ui.key("root").child("btn_0")
     let .Some(b0_before) = w.authority.right(b0.bits) else { assert false; return }
-    let .Some(ticket) = w.authority.start(b0_before.target.owner, ui.authority.Slot { id: 7u32, schema_ver: 1u32 }) else {
-        assert false
-        return
-    }
+    let slot = ui.authority.Slot { id: 7u32, schema_ver: 1u32 }
+    let assert .Some(ticket) = w.authority.start(b0_before.target.owner, slot)
 
     w.reserve(128u64)
     assert w.authority.right(b0.bits) == .Some(b0_before)
@@ -887,18 +876,10 @@ test "Re-review Final P1-2: right-aligned '1111' with dropped appended '1111' su
     let app = AlignedFieldApp {}
     app.right_q.set("1111")
     provide { ui.WindowHost } { app.right_q.layout(0u64, ui.FieldFont { size: 13.0, face: 0 }, 200.0) }
-    let w = ui.Scene.open<QueryMsg>(64, 240.0, 100.0)
-    w.prefer(.Instant)
-    w.auto_confirm = false
+    let w = open_deferred<QueryMsg>(64, 240.0, 100.0)
     let sh = ui.Window.headless(.Dark)
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, aligned_field_app_draw)
-    let s1 = ui.authority.Submission {
-        stamp: w.prepared_stamp() ?? ui.authority.Stamp { window: 0, rev: 0 }
-        device_gen: 1
-        fence: 31
-    }
-    assert w.submit_present(s1)
-    assert w.confirm_present(s1, .Displayed)
+    confirm_prepared(mut w, 31, .Displayed)
 
     let rid = ui.key("root").child("right")
     let rnode = (w.slab.v.decl.find(rid) ?? 0u32).to_u64()
@@ -917,13 +898,7 @@ test "Re-review Final P1-2: right-aligned '1111' with dropped appended '1111' su
     provide { ui.WindowHost } { app.right_q.layout(0u64, ui.FieldFont { size: 13.0, face: 0 }, 200.0) }
     w.pending = ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, aligned_field_app_draw)
-    let s2 = ui.authority.Submission {
-        stamp: w.prepared_stamp() ?? ui.authority.Stamp { window: 0, rev: 0 }
-        device_gen: 1
-        fence: 32
-    }
-    assert w.submit_present(s2)
-    assert w.confirm_present(s2, .Dropped)
+    confirm_prepared(mut w, 32, .Dropped)
 
     // 1. Unfocused click after first visible digit of confirmed "1111": must NOT jump to byte 5!
     w.input_with(mut app, ui.Input.Down { x: x_after_first, y: ry1 }, aligned_field_app_draw, aligned_field_app_on)
@@ -941,13 +916,7 @@ test "Re-review Final P1-2: right-aligned '1111' with dropped appended '1111' su
     app.right_q.set("11111111")
     w.pending = ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, aligned_field_app_draw)
-    let s3 = ui.authority.Submission {
-        stamp: w.prepared_stamp() ?? ui.authority.Stamp { window: 0, rev: 0 }
-        device_gen: 1
-        fence: 33
-    }
-    assert w.submit_present(s3)
-    assert w.confirm_present(s3, .Dropped)
+    confirm_prepared(mut w, 33, .Dropped)
     // TextField.set bumps text_rev and resets selection to end (8); re-park at 2 to verify stale unshaped click rejection.
     assert (w.eph.caret ?? ui.engine.Caret { field: rid, at: 99u32 }).at == 8u32
     assert w.eph.caret_to(rid, 2u32)
@@ -959,13 +928,7 @@ test "Re-review Final P1-2: right-aligned '1111' with dropped appended '1111' su
     provide { ui.WindowHost } { app.right_q.layout(0u64, ui.FieldFont { size: 13.0, face: 0 }, 200.0) }
     w.pending = ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, aligned_field_app_draw)
-    let s4 = ui.authority.Submission {
-        stamp: w.prepared_stamp() ?? ui.authority.Stamp { window: 0, rev: 0 }
-        device_gen: 1
-        fence: 34
-    }
-    assert w.submit_present(s4)
-    assert w.confirm_present(s4, .Displayed)
+    confirm_prepared(mut w, 34, .Displayed)
     let rf4 = w.slab.v.fields[1]
     let line_w4 = ui.engine.field_stops_width(w.latch.routes().stops.view_of(), rf4.first_stop, rf4.stop_count)
     let r_left4 = rtr1.x + (rtr1.w - line_w4)
@@ -1045,8 +1008,7 @@ priv fn field_focus_app_on(mut s: FieldFocusApp, move msg: FieldFocusMsg, move c
 test "Round 21: Effect.Focus on View.field places caret and selection, paints chrome, and enables typing while clearing on button/none/disabled/unpresented" {
     let app = FieldFocusApp {}
     app.main.set("Hi")
-    let w = ui.Scene.open<FieldFocusMsg>(64, 240.0, 160.0)
-    w.prefer(.Instant)
+    let w = open_instant<FieldFocusMsg>(64, 240.0, 160.0)
     let sh = ui.Window.headless(.Dark)
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, field_focus_app_draw)
 
@@ -1123,8 +1085,7 @@ test "Round 21: Effect.Focus on View.field places caret and selection, paints ch
 test "Round 21: Shift+Space inserts space in focused single-line View.field while preserving button Shift+Space behavior" {
     let app = FieldFocusApp {}
     app.main.set("Hello")
-    let w = ui.Scene.open<FieldFocusMsg>(64, 240.0, 160.0)
-    w.prefer(.Instant)
+    let w = open_instant<FieldFocusMsg>(64, 240.0, 160.0)
     let sh = ui.Window.headless(.Dark)
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, field_focus_app_draw)
 
@@ -1328,8 +1289,7 @@ fn node_center(w: ui.Scene<FlowMsg>, id: ui.Id) -> (f32, f32) {
 
 test "PR B: reveal focus resolves pre-chrome on first eligible frame, supports fade_enter, and cancels on clear, remount, disable, or click" {
     let app = FlowApp {}
-    let w = ui.Scene.open<FlowMsg>(64, 240.0, 220.0)
-    w.prefer(.Instant)
+    let w = open_instant<FlowMsg>(64, 240.0, 220.0)
     let sh = ui.Window.headless(.Dark)
     let text = ui.OutlineText {}
     let root = ui.key("root")
@@ -1425,9 +1385,7 @@ test "PR B: reveal focus resolves pre-chrome on first eligible frame, supports f
 
 test "PR B: deferred mode gates provisional focus on matching Displayed and discards dropped or superseded proposals" {
     let app = FlowApp {}
-    let w = ui.Scene.open<FlowMsg>(64, 240.0, 220.0)
-    w.prefer(.Instant)
-    w.auto_confirm = false
+    let w = open_deferred<FlowMsg>(64, 240.0, 220.0)
     let sh = ui.Window.headless(.Dark)
     let text = ui.OutlineText {}
     let root = ui.key("root")
@@ -1435,13 +1393,12 @@ test "PR B: deferred mode gates provisional focus on matching Displayed and disc
     let other_id = root.child("other")
 
     let _ = w.step_with(app, mut sh, text, flow_app_draw)
-    let s1 = ui.authority.Submission { stamp: w.prepared_stamp() ?? ui.authority.Stamp { window: 0, rev: 0 }, device_gen: 1, fence: 1 }
-    assert w.submit_present(s1) && w.confirm_present(s1, .Displayed)
+    confirm_prepared(mut w, 1, .Displayed)
 
     // Prepared and submitted reveal must NOT activate focus before Displayed.
     ui.dispatch_with(mut w, mut app, .Cmd(.RevealFocusLate), flow_app_draw, flow_app_on)
     let _ = w.step_with(app, mut sh, text, flow_app_draw)
-    let s2 = ui.authority.Submission { stamp: w.prepared_stamp() ?? ui.authority.Stamp { window: 0, rev: 0 }, device_gen: 1, fence: 2 }
+    let s2 = prepared_submission(w, 2)
     assert w.eph.focus.is_none() && w.submit_present(s2) && w.eph.focus.is_none()
     // Dropping s2 discards its provisional focus.
     assert w.confirm_present(s2, .Dropped) && w.eph.focus.is_none() && w.routing.submitted.focus is .None
@@ -1449,7 +1406,7 @@ test "PR B: deferred mode gates provisional focus on matching Displayed and disc
     // Re-requesting focus and confirming Displayed activates it.
     ui.dispatch_with(mut w, mut app, .Cmd(.FocusLate), flow_app_draw, flow_app_on)
     let _ = w.step_with(app, mut sh, text, flow_app_draw)
-    let s3 = ui.authority.Submission { stamp: w.prepared_stamp() ?? ui.authority.Stamp { window: 0, rev: 0 }, device_gen: 1, fence: 3 }
+    let s3 = prepared_submission(w, 3)
     assert w.submit_present(s3) && w.eph.focus.is_none()
     assert w.confirm_present(s3, .Displayed)
     assert w.eph.focus == late_id && w.eph.caret == .Some(ui.engine.Caret { field: late_id, at: 0u32 })
@@ -1458,16 +1415,15 @@ test "PR B: deferred mode gates provisional focus on matching Displayed and disc
     // Coexisting preparation supersedes in-flight provisional focus.
     ui.dispatch_with(mut w, mut app, .Cmd(.HideLate), flow_app_draw, flow_app_on)
     let _ = w.step_with(app, mut sh, text, flow_app_draw)
-    let s4 = ui.authority.Submission { stamp: w.prepared_stamp() ?? ui.authority.Stamp { window: 0, rev: 0 }, device_gen: 1, fence: 4 }
-    assert w.submit_present(s4) && w.confirm_present(s4, .Displayed)
+    confirm_prepared(mut w, 4, .Displayed)
 
     ui.dispatch_with(mut w, mut app, .Cmd(.RevealFocusLate), flow_app_draw, flow_app_on)
     let _ = w.step_with(app, mut sh, text, flow_app_draw)
-    let s5 = ui.authority.Submission { stamp: w.prepared_stamp() ?? ui.authority.Stamp { window: 0, rev: 0 }, device_gen: 1, fence: 5 }
+    let s5 = prepared_submission(w, 5)
     assert w.submit_present(s5)
     ui.dispatch_with(mut w, mut app, .Cmd(.RevealFocusOther), flow_app_draw, flow_app_on)
     let _ = w.step_with(app, mut sh, text, flow_app_draw)
-    let s6 = ui.authority.Submission { stamp: w.prepared_stamp() ?? ui.authority.Stamp { window: 0, rev: 0 }, device_gen: 1, fence: 6 }
+    let s6 = prepared_submission(w, 6)
     // s5 was superseded by s6's focus request: confirming s5 does NOT focus late.
     assert w.confirm_present(s5, .Displayed) && w.eph.focus.is_none()
     assert w.submit_present(s6) && w.confirm_present(s6, .Displayed) && w.eph.focus == other_id
@@ -1475,11 +1431,10 @@ test "PR B: deferred mode gates provisional focus on matching Displayed and disc
     // Retiring target while in flight prevents activation on Displayed.
     ui.dispatch_with(mut w, mut app, .Cmd(.HideLate), flow_app_draw, flow_app_on)
     let _ = w.step_with(app, mut sh, text, flow_app_draw)
-    let s7 = ui.authority.Submission { stamp: w.prepared_stamp() ?? ui.authority.Stamp { window: 0, rev: 0 }, device_gen: 1, fence: 7 }
-    assert w.submit_present(s7) && w.confirm_present(s7, .Displayed)
+    confirm_prepared(mut w, 7, .Displayed)
     ui.dispatch_with(mut w, mut app, .Cmd(.RevealFocusLate), flow_app_draw, flow_app_on)
     let _ = w.step_with(app, mut sh, text, flow_app_draw)
-    let s8 = ui.authority.Submission { stamp: w.prepared_stamp() ?? ui.authority.Stamp { window: 0, rev: 0 }, device_gen: 1, fence: 8 }
+    let s8 = prepared_submission(w, 8)
     assert w.submit_present(s8)
     ui.dispatch_with(mut w, mut app, .Cmd(.HideLate), flow_app_draw, flow_app_on)
     assert w.confirm_present(s8, .Displayed) && w.eph.focus.is_none()
@@ -1488,8 +1443,7 @@ test "PR B: deferred mode gates provisional focus on matching Displayed and disc
 test "PR B: route_event_step steps routes across timer->key and click->Enter batch boundaries" {
     provide { ui.WindowHost } {
         let app = FlowApp {}
-        let w = ui.Scene.open<FlowMsg>(64, 240.0, 220.0)
-        w.prefer(.Instant)
+        let w = open_instant<FlowMsg>(64, 240.0, 220.0)
         let sh = ui.Window.headless(.Dark)
         let root = ui.key("root")
         let _ = w.step_host_with(app, mut sh, flow_app_draw)
@@ -1536,8 +1490,7 @@ test "PR B: submission coalesces joined kind and OR of surfaces_dirty through Id
     provide { ui.WindowHost } {
         // Pre-call failure (handle == 0) preserves coalesced kind and sync_surfaces across Idle.
         let app = FlowApp { show_surface: true }
-        let w = ui.Scene.open<FlowMsg>(64, 240.0, 220.0)
-        w.prefer(.Instant)
+        let w = open_instant<FlowMsg>(64, 240.0, 220.0)
         let closed = ui.Window.headless(.Dark)
         let k0 = w.step_host_with(app, mut closed, flow_app_draw)
         assert !(k0 is ui.engine.FrameKind.Idle) && w.surfaces_changed()
@@ -1572,8 +1525,7 @@ test "PR B: submission coalesces joined kind and OR of surfaces_dirty through Id
         let sh = ui.Window.open(240.0, 220.0, "prb-coalesce", .Dark, .Headless)
         assert sh.is_open()
         defer sh.close()
-        let w2 = ui.Scene.open<FlowMsg>(64, 240.0, 220.0)
-        w2.prefer(.Instant)
+        let w2 = open_instant<FlowMsg>(64, 240.0, 220.0)
         let _ = w2.step_host_with(app, mut sh, flow_app_draw)
         w2.pending = .Paint
         let _ = w2.step_host_with(app, mut sh, flow_app_draw)
@@ -1604,8 +1556,7 @@ test "PR B: declared selection preserves local caret and preedit on unchanged re
     let app = FlowApp { show_other: true }
     app.main.set("Hello World")
     app.other.set("XYZ")
-    let w = ui.Scene.open<FlowMsg>(64, 240.0, 220.0)
-    w.prefer(.Instant)
+    let w = open_instant<FlowMsg>(64, 240.0, 220.0)
     let sh = ui.Window.headless(.Dark)
     let text = ui.OutlineText {}
     let root = ui.key("root")
@@ -1789,8 +1740,7 @@ priv fn slide_app_on(mut s: SlideApp, move msg: SlideMsg, move cmds: ui.Cmds<Sli
 test "PR B: route_event_step does not step unpresented geometry before queued pointer clicks" {
     provide { ui.WindowHost } {
         let app = SlideApp {}
-        let w = ui.Scene.open<SlideMsg>(32, 240.0, 80.0)
-        w.prefer(.Instant)
+        let w = open_instant<SlideMsg>(32, 240.0, 80.0)
         let sh = ui.Window.headless(.Dark)
         let _ = w.step_host_with(app, mut sh, slide_app_draw)
         let outer = ui.key("slide-outer")
@@ -1819,8 +1769,7 @@ test "PR B: route_event_step does not step unpresented geometry before queued po
         // may step routes, yet queued pointer clicks must stay frozen on the presented geometry
         // AND dispatch the displayed binding block (SendA, not swapped SendB), and .Scroll works.
         let app2 = SlideApp {}
-        let w2 = ui.Scene.open<SlideMsg>(32, 240.0, 80.0)
-        w2.prefer(.Instant)
+        let w2 = open_instant<SlideMsg>(32, 240.0, 80.0)
         let sh2 = ui.Window.headless(.Dark)
         let _ = w2.step_host_with(app2, mut sh2, slide_app_draw)
         assert ui.engine.route_event_step_with(mut sh2, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0u32, a: dx, b: dy, t_ns: 2_000u64 }, mut w2, mut app2, slide_app_draw, slide_app_on)
@@ -1895,8 +1844,7 @@ priv fn focus_key_app_on(mut s: FocusKeyApp, move msg: FocusKeyMsg, move cmds: u
 }
 
 test "focus-owned View.on_key: sliders step only while focused, text fields keep editing keys, disabled bindings fall through" {
-    let w = ui.Scene.open<FocusKeyMsg>(64, 400.0, 160.0)
-    w.prefer(.Instant)
+    let w = open_instant<FocusKeyMsg>(64, 400.0, 160.0)
     let sh = ui.Window.headless(.Dark)
     let text = ui.OutlineText {}
     let app = FocusKeyApp {}
@@ -2042,8 +1990,7 @@ priv fn modal_key_app_on(mut s: ModalKeyApp, move msg: ModalKeyMsg, move cmds: u
 }
 
 test "shortcut precedence: modal barriers block base keys, topmost overlay wins, dialog Escape survives compact viewport" {
-    let w = ui.Scene.open<ModalKeyMsg>(128, 800.0, 600.0)
-    w.prefer(.Instant)
+    let w = open_instant<ModalKeyMsg>(128, 800.0, 600.0)
     let sh = ui.Window.headless(.Dark)
     let text = ui.OutlineText {}
     let app = ModalKeyApp {}
@@ -2117,8 +2064,7 @@ test "shortcut precedence: modal barriers block base keys, topmost overlay wins,
     assert app.inner_right == 2u64
 
     // Compact viewport: the panel fills the width, yet the dialog's own Escape binding still fires.
-    let wc = ui.Scene.open<ModalKeyMsg>(128, 420.0, 120.0)
-    wc.prefer(.Instant)
+    let wc = open_instant<ModalKeyMsg>(128, 420.0, 120.0)
     let shc = ui.Window.headless(.Dark)
     let appc = ModalKeyApp { dlg1: true }
     let _ = wc.step_with(appc, mut shc, text, modal_key_app_draw)
@@ -2165,13 +2111,10 @@ test "sync_keys fails closed on a duplicate KeyBind.id with a mismatched owner" 
 test "confirmed key routing ignores unstepped resize and dropped frames" {
     let sh = ui.Window.headless(.Dark)
     let text = ui.OutlineText {}
-    let w = ui.Scene.open<ModalKeyMsg>(128, 800.0, 600.0)
-    w.prefer(.Instant)
-    w.auto_confirm = false
+    let w = open_deferred<ModalKeyMsg>(128, 800.0, 600.0)
     let app = ModalKeyApp { dlg1: true }
     let _ = w.step_with(app, mut sh, text, modal_key_app_draw)
-    let s1 = ui.authority.Submission { stamp: w.prepared_stamp() ?? ui.authority.Stamp { window: 0, rev: 0 }, device_gen: 1, fence: 1 }
-    assert w.submit_present(s1) && w.confirm_present(s1, .Displayed)
+    confirm_prepared(mut w, 1, .Displayed)
     let dlg1 = ui.key("root").child("dlg1")
 
     // Confirmed modal blocks root Cmd+K and routes Escape to its own close binding.
@@ -2193,8 +2136,7 @@ test "confirmed key routing ignores unstepped resize and dropped frames" {
     w.pending = w.pending.join(ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg })
     let _ = w.step_with(app, mut sh, text, modal_key_app_draw)
     assert w.slab.v.decl.find(dlg1) is .None
-    let s2 = ui.authority.Submission { stamp: w.prepared_stamp() ?? ui.authority.Stamp { window: 0, rev: 0 }, device_gen: 1, fence: 2 }
-    assert w.submit_present(s2) && w.confirm_present(s2, .Dropped)
+    confirm_prepared(mut w, 2, .Dropped)
     w.input_with(mut app, .Key { key: .Char { ch: 107u32 }, mods: ui.Mods { cmd: true } }, modal_key_app_draw, modal_key_app_on)
     assert app.cmd_k == 0u64
     w.input_with(mut app, .Key { key: .Escape }, modal_key_app_draw, modal_key_app_on)
@@ -2205,8 +2147,7 @@ test "confirmed key routing ignores unstepped resize and dropped frames" {
     w.staged = false
     w.pending = w.pending.join(ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg })
     let _ = w.step_with(app, mut sh, text, modal_key_app_draw)
-    let s3 = ui.authority.Submission { stamp: w.prepared_stamp() ?? ui.authority.Stamp { window: 0, rev: 0 }, device_gen: 1, fence: 3 }
-    assert w.submit_present(s3) && w.confirm_present(s3, .Displayed)
+    confirm_prepared(mut w, 3, .Displayed)
     w.input_with(mut app, .Key { key: .Char { ch: 107u32 }, mods: ui.Mods { cmd: true } }, modal_key_app_draw, modal_key_app_on)
     assert app.cmd_k == 1u64
 
@@ -2215,8 +2156,7 @@ test "confirmed key routing ignores unstepped resize and dropped frames" {
     w.staged = false
     w.pending = w.pending.join(ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg })
     let _ = w.step_with(app, mut sh, text, modal_key_app_draw)
-    let s4 = ui.authority.Submission { stamp: w.prepared_stamp() ?? ui.authority.Stamp { window: 0, rev: 0 }, device_gen: 1, fence: 4 }
-    assert w.submit_present(s4) && w.confirm_present(s4, .Dropped)
+    confirm_prepared(mut w, 4, .Dropped)
     w.input_with(mut app, .Key { key: .Char { ch: 107u32 }, mods: ui.Mods { cmd: true } }, modal_key_app_draw, modal_key_app_on)
     assert app.cmd_k == 2u64
     w.input_with(mut app, .Key { key: .Escape }, modal_key_app_draw, modal_key_app_on)
@@ -2226,13 +2166,10 @@ test "confirmed key routing ignores unstepped resize and dropped frames" {
 test "aborted draw keeps displayed modal key routing and focused on_key live" {
     let sh = ui.Window.headless(.Dark)
     let text = ui.OutlineText {}
-    let w = ui.Scene.open<ModalKeyMsg>(128, 800.0, 600.0)
-    w.prefer(.Instant)
-    w.auto_confirm = false
+    let w = open_deferred<ModalKeyMsg>(128, 800.0, 600.0)
     let app = ModalKeyApp { dlg1: true }
     let _ = w.step_with(app, mut sh, text, modal_key_app_draw)
-    let s1 = ui.authority.Submission { stamp: w.prepared_stamp() ?? ui.authority.Stamp { window: 0, rev: 0 }, device_gen: 1, fence: 1 }
-    assert w.submit_present(s1) && w.confirm_present(s1, .Displayed)
+    confirm_prepared(mut w, 1, .Displayed)
     let panel1 = ui.key("root").child("dlg1").child("center").child("middle").child("panel")
     let inner = panel1.child("inner_ctl")
     w.input_with(mut app, .Focus { id: inner }, modal_key_app_draw, modal_key_app_on)
@@ -2280,8 +2217,7 @@ priv fn dup_key_app_on(mut s: DupKeyApp, move msg: DupKeyMsg, move cmds: ui.Cmds
 test "same-frame duplicate shortcut ids cannot lend enabled authority to a disabled overlay" {
     let sh = ui.Window.headless(.Dark)
     let text = ui.OutlineText {}
-    let w = ui.Scene.open<DupKeyMsg>(64, 320.0, 200.0)
-    w.prefer(.Instant)
+    let w = open_instant<DupKeyMsg>(64, 320.0, 200.0)
     let app = DupKeyApp {}
     let _ = w.step_with(app, mut sh, text, dup_key_app_draw)
     assert w.slab.v.decl.keys.len() == 2u64
@@ -2294,8 +2230,7 @@ test "same-frame duplicate shortcut ids cannot lend enabled authority to a disab
 
     // Modal disabled overlay covering the viewport blocks EnabledRoot and still cannot borrow authority.
     let msh = ui.Window.headless(.Dark)
-    let mw = ui.Scene.open<DupKeyMsg>(64, 320.0, 200.0)
-    mw.prefer(.Instant)
+    let mw = open_instant<DupKeyMsg>(64, 320.0, 200.0)
     let mapp = DupKeyApp { blocks: true }
     let _ = mw.step_with(mapp, mut msh, text, dup_key_app_draw)
     mw.input_with(mut mapp, .Key { key: .Escape }, dup_key_app_draw, dup_key_app_on)
@@ -2334,53 +2269,25 @@ test "full-viewport drawer Escape dismisses from inside the panel and blocks roo
     let sh = ui.Window.headless(.Dark)
     let panel = ui.key("root").child("drw").child("anchor").child("panel")
 
-    let wr = ui.Scene.open<FullDrawerMsg>(96, 360.0, 400.0)
-    wr.prefer(.Instant)
-    let rapp = FullDrawerApp { edge: .Right }
-    let _ = wr.step_with(rapp, mut sh, text, full_drawer_app_draw)
-    let .Some(rpanel_ix) = wr.slab.shown.find(panel) else { assert false; return }
-    assert wr.routing.displayed.top_modal == .Some(rpanel_ix.to_u32())
-    wr.input_with(mut rapp, .Key { key: .Char { ch: 107u32 }, mods: ui.Mods { cmd: true } }, full_drawer_app_draw, full_drawer_app_on)
-    assert rapp.cmd_k == 0u64
-    wr.input_with(mut rapp, .Key { key: .Escape }, full_drawer_app_draw, full_drawer_app_on)
-    let _ = wr.step_with(rapp, mut sh, text, full_drawer_app_draw)
-    assert rapp.closes == 1u64 && rapp.cmd_k == 0u64
-
-    let wl = ui.Scene.open<FullDrawerMsg>(96, 360.0, 400.0)
-    wl.prefer(.Instant)
-    let lapp = FullDrawerApp { edge: .Left }
-    let _ = wl.step_with(lapp, mut sh, text, full_drawer_app_draw)
-    let .Some(lpanel_ix) = wl.slab.shown.find(panel) else { assert false; return }
-    assert wl.routing.displayed.top_modal == .Some(lpanel_ix.to_u32())
-    wl.input_with(mut lapp, .Key { key: .Char { ch: 107u32 }, mods: ui.Mods { cmd: true } }, full_drawer_app_draw, full_drawer_app_on)
-    assert lapp.cmd_k == 0u64
-    wl.input_with(mut lapp, .Key { key: .Escape }, full_drawer_app_draw, full_drawer_app_on)
-    let _ = wl.step_with(lapp, mut sh, text, full_drawer_app_draw)
-    assert lapp.closes == 1u64 && lapp.cmd_k == 0u64
-
-    let wt = ui.Scene.open<FullDrawerMsg>(96, 400.0, 360.0)
-    wt.prefer(.Instant)
-    let tapp = FullDrawerApp { edge: .Top }
-    let _ = wt.step_with(tapp, mut sh, text, full_drawer_app_draw)
-    let .Some(tpanel_ix) = wt.slab.shown.find(panel) else { assert false; return }
-    assert wt.routing.displayed.top_modal == .Some(tpanel_ix.to_u32())
-    wt.input_with(mut tapp, .Key { key: .Char { ch: 107u32 }, mods: ui.Mods { cmd: true } }, full_drawer_app_draw, full_drawer_app_on)
-    assert tapp.cmd_k == 0u64
-    wt.input_with(mut tapp, .Key { key: .Escape }, full_drawer_app_draw, full_drawer_app_on)
-    let _ = wt.step_with(tapp, mut sh, text, full_drawer_app_draw)
-    assert tapp.closes == 1u64 && tapp.cmd_k == 0u64
-
-    let wb = ui.Scene.open<FullDrawerMsg>(96, 400.0, 360.0)
-    wb.prefer(.Instant)
-    let bapp = FullDrawerApp { edge: .Bottom }
-    let _ = wb.step_with(bapp, mut sh, text, full_drawer_app_draw)
-    let .Some(bpanel_ix) = wb.slab.shown.find(panel) else { assert false; return }
-    assert wb.routing.displayed.top_modal == .Some(bpanel_ix.to_u32())
-    wb.input_with(mut bapp, .Key { key: .Char { ch: 107u32 }, mods: ui.Mods { cmd: true } }, full_drawer_app_draw, full_drawer_app_on)
-    assert bapp.cmd_k == 0u64
-    wb.input_with(mut bapp, .Key { key: .Escape }, full_drawer_app_draw, full_drawer_app_on)
-    let _ = wb.step_with(bapp, mut sh, text, full_drawer_app_draw)
-    assert bapp.closes == 1u64 && bapp.cmd_k == 0u64
+    let cases: [(ui.kit.DrawerEdge, f32, f32)] = [
+        (.Right, 360.0, 400.0),
+        (.Left, 360.0, 400.0),
+        (.Top, 400.0, 360.0),
+        (.Bottom, 400.0, 360.0),
+    ]
+    for (edge, vw, vh) in cases {
+        let w = open_instant<FullDrawerMsg>(96, vw, vh)
+        let app = FullDrawerApp { edge }
+        let _ = w.step_with(app, mut sh, text, full_drawer_app_draw)
+        let assert .Some(panel_ix) = w.slab.shown.find(panel)
+        assert w.routing.displayed.top_modal == .Some(panel_ix.to_u32())
+        let cmd_k = ui.Input.Key { key: .Char { ch: 107u32 }, mods: ui.Mods { cmd: true } }
+        w.input_with(mut app, cmd_k, full_drawer_app_draw, full_drawer_app_on)
+        assert app.cmd_k == 0u64
+        w.input_with(mut app, .Key { key: .Escape }, full_drawer_app_draw, full_drawer_app_on)
+        let _ = w.step_with(app, mut sh, text, full_drawer_app_draw)
+        assert app.closes == 1u64 && app.cmd_k == 0u64
+    }
 }
 
 enum MemoKeyMsg { Hit }
@@ -2416,8 +2323,7 @@ priv fn memo_key_app_on(mut s: MemoKeyApp, move msg: MemoKeyMsg, move cmds: ui.C
 test "View.on_key inside begin_memo targeting a prior node invalidates memo recording when node order swaps" {
     let sh = ui.Window.headless(.Dark)
     let text = ui.OutlineText {}
-    let w = ui.Scene.open<MemoKeyMsg>(64, 320.0, 200.0)
-    w.prefer(.Instant)
+    let w = open_instant<MemoKeyMsg>(64, 320.0, 200.0)
     let app = MemoKeyApp {}
     let _ = w.step_with(app, mut sh, text, memo_key_app_draw)
     let first = ui.key("root").child("first")
@@ -2491,31 +2397,28 @@ priv fn deferred_occlude_app_on(mut s: DeferredOccludeApp, move msg: DeferredOcc
 test "deferred presentation clears focus only from the confirmed modal, not a prepared live slab" {
     let sh = ui.Window.headless(.Dark)
     let text = ui.OutlineText {}
-    let w = ui.Scene.open<DeferredOccludeMsg>(128, 800.0, 600.0)
-    w.prefer(.Instant)
-    w.auto_confirm = false
+    let w = open_deferred<DeferredOccludeMsg>(128, 800.0, 600.0)
     let app = DeferredOccludeApp {}
     let action = ui.key("root").child("s").child("action")
     let dlg = ui.key("root").child("dlg")
 
     // Frame A (no modal): confirm Displayed and focus the slider's action button.
     let _ = w.step_with(app, mut sh, text, deferred_occlude_app_draw)
-    let sA = ui.authority.Submission { stamp: w.prepared_stamp() ?? ui.authority.Stamp { window: 0, rev: 0 }, device_gen: 1, fence: 1 }
-    assert w.submit_present(sA) && w.confirm_present(sA, .Displayed)
+    confirm_prepared(mut w, 1, .Displayed)
     w.input_with(mut app, .Focus { id: action }, deferred_occlude_app_draw, deferred_occlude_app_on)
     assert w.eph.focus == action
 
     // Frame B (paint-only, still no modal): prepare and submit sB but keep it unconfirmed.
     w.pending = w.pending.join(ui.engine.FrameKind.Paint)
     let _ = w.step_with(app, mut sh, text, deferred_occlude_app_draw)
-    let sB = ui.authority.Submission { stamp: w.prepared_stamp() ?? ui.authority.Stamp { window: 0, rev: 0 }, device_gen: 1, fence: 2 }
+    let sB = prepared_submission(w, 2)
     assert w.submit_present(sB)
 
     // Frame C opens a modal over the slider and stays prepared while sB is confirmed Displayed.
     ui.dispatch_with(mut w, mut app, DeferredOccludeMsg.Open, deferred_occlude_app_draw, deferred_occlude_app_on)
     let _ = w.step_with(app, mut sh, text, deferred_occlude_app_draw)
     assert w.slab.v.decl.find(dlg) is .Some(_)
-    let sC = ui.authority.Submission { stamp: w.prepared_stamp() ?? ui.authority.Stamp { window: 0, rev: 0 }, device_gen: 1, fence: 3 }
+    let sC = prepared_submission(w, 3)
     assert w.confirm_present(sB, .Displayed)
     assert w.eph.focus == action
 
@@ -2530,7 +2433,7 @@ test "deferred presentation clears focus only from the confirmed modal, not a pr
     // Reverse: prepare D with the modal open, move focus onto the covered button, then
     // prepare E with the modal closed before confirming D.
     let _ = w.step_with(app, mut sh, text, deferred_occlude_app_draw)
-    let sD = ui.authority.Submission { stamp: w.prepared_stamp() ?? ui.authority.Stamp { window: 0, rev: 0 }, device_gen: 1, fence: 4 }
+    let sD = prepared_submission(w, 4)
     assert w.submit_present(sD)
     w.input_with(mut app, .Focus { id: ui.Id.none() }, deferred_occlude_app_draw, deferred_occlude_app_on)
     assert w.eph.focus.is_none()
@@ -2582,14 +2485,11 @@ priv fn partial_occlude_key_app_on(mut s: PartialOccludeKeyApp, move msg: Partia
 test "bound_key_slot rejects displayed-occluded View.on_key behind a partial overlay while root shortcuts still fire" {
     let sh = ui.Window.headless(.Dark)
     let text = ui.OutlineText {}
-    let w = ui.Scene.open<PartialOccludeKeyMsg>(128, 400.0, 200.0)
-    w.prefer(.Instant)
-    w.auto_confirm = false
+    let w = open_deferred<PartialOccludeKeyMsg>(128, 400.0, 200.0)
     let app = PartialOccludeKeyApp {}
     let ctrl = ui.key("root").child("s").child("action")
     let _ = w.step_with(app, mut sh, text, partial_occlude_key_app_draw)
-    let s1 = ui.authority.Submission { stamp: w.prepared_stamp() ?? ui.authority.Stamp { window: 0, rev: 0 }, device_gen: 1, fence: 1 }
-    assert w.submit_present(s1) && w.confirm_present(s1, .Displayed)
+    confirm_prepared(mut w, 1, .Displayed)
 
     w.input_with(mut app, .Focus { id: ctrl }, partial_occlude_key_app_draw, partial_occlude_key_app_on)
     assert w.eph.focus == ctrl
@@ -2815,8 +2715,7 @@ priv fn dup_on_key_app_on(mut s: DupOnKeyApp, move msg: DupOnKeyMsg, move cmds: 
 test "duplicate View.on_key on one node keeps the first-declared binding" {
     let sh = ui.Window.headless(.Dark)
     let text = ui.OutlineText {}
-    let w = ui.Scene.open<DupOnKeyMsg>(64, 320.0, 200.0)
-    w.prefer(.Instant)
+    let w = open_instant<DupOnKeyMsg>(64, 320.0, 200.0)
     let app = DupOnKeyApp {}
     let _ = w.step_with(app, mut sh, text, dup_on_key_app_draw)
     assert w.slab.v.decl.keys.len() == 2u64
@@ -2866,8 +2765,7 @@ priv fn scoped_key_app_on(mut s: ScopedKeyApp, move msg: ScopedKeyMsg, move cmds
 test "View.on_key inside a non-empty View.scope delivers the wrapped message" {
     let sh = ui.Window.headless(.Dark)
     let text = ui.OutlineText {}
-    let w = ui.Scene.open<ScopedKeyMsg>(64, 320.0, 200.0)
-    w.prefer(.Instant)
+    let w = open_instant<ScopedKeyMsg>(64, 320.0, 200.0)
     let app = ScopedKeyApp {}
     let _ = w.step_with(app, mut sh, text, scoped_key_app_draw)
     let btn = ui.key("root").child("sub").child("btn")
@@ -2926,8 +2824,7 @@ priv fn guard_key_app_on(mut s: GuardKeyApp, move msg: GuardKeyMsg, move cmds: u
 fn guard_key_case(init: GuardKeyApp) -> (u64, u64) {
     let sh = ui.Window.headless(.Dark)
     let text = ui.OutlineText {}
-    let w = ui.Scene.open<GuardKeyMsg>(64, 400.0, 300.0)
-    w.prefer(.Instant)
+    let w = open_instant<GuardKeyMsg>(64, 400.0, 300.0)
     let app = init
     let _ = w.step_with(app, mut sh, text, guard_key_app_draw)
     let btn = ui.key("root").child("wrap").child("btn")
@@ -2993,8 +2890,7 @@ priv fn sub_modal_app_on(mut s: SubModalApp, move msg: SubModalMsg, move cmds: u
 test "sub-viewport modal backdrop isolates covered sibling View.key scope while root shortcut still fires" {
     let sh = ui.Window.headless(.Dark)
     let text = ui.OutlineText {}
-    let w = ui.Scene.open<SubModalMsg>(128, 800.0, 600.0)
-    w.prefer(.Instant)
+    let w = open_instant<SubModalMsg>(128, 800.0, 600.0)
     let app = SubModalApp {}
     let _ = w.step_with(app, mut sh, text, sub_modal_app_draw)
     assert w.routing.displayed.top_modal is .None
@@ -3066,8 +2962,7 @@ test "frame keys and routing backdrop caps reserve keys and modal occlusion afte
     assert ui.engine.routing_backdrops_cap(4u64) == 8u64
     assert ui.engine.routing_backdrops_cap(64u64) == 64u64
 
-    let w = ui.Scene.open<DeferredOccludeMsg>(0u64, 800.0, 600.0)
-    w.prefer(.Instant)
+    let w = open_instant<DeferredOccludeMsg>(0u64, 800.0, 600.0)
     if std.perf.steps() == 0u64 {
         assert_routing_caps(w, 0u64, 0u64, 0u64)
     }
@@ -3075,8 +2970,7 @@ test "frame keys and routing backdrop caps reserve keys and modal occlusion afte
     if std.perf.steps() == 0u64 {
         assert_routing_caps(w, 8u64, 32u64, 4u64)
     }
-    let w4 = ui.Scene.open<DeferredOccludeMsg>(4u64, 800.0, 600.0)
-    w4.prefer(.Instant)
+    let w4 = open_instant<DeferredOccludeMsg>(4u64, 800.0, 600.0)
     if std.perf.steps() == 0u64 {
         assert_routing_caps(w4, 8u64, 32u64, 4u64)
     }

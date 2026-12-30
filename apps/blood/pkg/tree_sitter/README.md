@@ -1,6 +1,6 @@
 # tree_sitter
 
-An incremental GLR parser runtime for Tree-sitter ABI 14/15 `.bstb` v2 tables, building full concrete syntax trees for navigation, folding, structural editing, and syntax highlighting. Complements `pkg/syntax`, which is a lightweight, zero-allocation, line-oriented lexer for fast coloring without a tree.
+An incremental GLR parser runtime for Tree-sitter ABI 13/14/15 `.bstb` v2 tables, building full concrete syntax trees for navigation, folding, structural editing, and syntax highlighting. Complements `pkg/syntax`, which is a lightweight, zero-allocation, line-oriented lexer for fast coloring without a tree.
 
 **Status:** `alpha` · `deps: []` · zero `unsafe` · zero FFI · everything is pure
 
@@ -40,8 +40,8 @@ fn parse_and_edit(table_bytes: [u8], old_src: [u8], new_src: [u8]) -> std.bytes.
 |---|---|---|
 | Full GLR split and merge | Supported | Flat deterministic stack (`det_stack`) promotes lazily to an arena-indexed GSS on shift/reduce or reduce/reduce conflicts and demotes once versions merge. |
 | Dynamic precedence | Supported | Signed `i16` per-action `dynamic_precedence` with sparse parallel storage when a grammar uses it. |
-| Tree-sitter ABI 14 & 15 tables | Supported | Compact `.bstb` v2 binary loader (`load_language`) with dense expansion under `DENSE_TABLE_LIMIT` and `small_parse_table` fallback. |
-| Load-time & parse-time hardening | Supported | `MAX_LARGE_TABLE_CELLS` (16M) cap, incremental RLE decode with expansion-bound check, empty non-EOF start rejection, `O(n)` prefix-sum Unicode range and `small_parse_table` validation, and zero-width step progress guards (`MAX_ZERO_WIDTH_STEPS = 4096`). |
+| Tree-sitter ABI 13, 14 & 15 tables | Supported | Compact `.bstb` v2 binary loader (`load_language`) with dense expansion under `DENSE_TABLE_LIMIT` and `small_parse_table` fallback. |
+| Load-time & parse-time hardening | Supported | `MAX_LARGE_TABLE_CELLS` (16M) cap, incremental RLE decode with expansion-bound check, `O(n)` prefix-sum Unicode range and `small_parse_table` validation, and zero-width step progress guards (`MAX_ZERO_WIDTH_STEPS = 4096`). |
 | Keyword lexing & reserved words | Supported | `keyword_capture_token` extraction, `keyword_lex` DFA, and ABI 15 `reserved_word_set_id` filtering. |
 | `Point` (`TSPoint`) tracking | Supported | 32-byte `Node` with inline sparse `PointExtent` (zero overhead for single-line nodes), `point_add`/`point_sub`/`point_sat_sub`/`point_for_offset`, and `write_points_root`. |
 | Persistent COW edits & reuse | Supported | `parser_edit_tree` clones only the edited spine; `parse_incremental_from` preserves prior roots, while `parse_incremental` compacts live suffixes. Day-Stout-Warren balancing keeps repetition spines balanced. |

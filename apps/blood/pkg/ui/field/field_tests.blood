@@ -694,3 +694,231 @@ test "pointer_event ignores right and middle button presses and releases" {
         assert !f.pointer.down
     }
 }
+
+@derive(Copy, Eq)
+priv enum CaretBandMsg { Noop }
+
+priv struct CaretBandApp {
+    priv h: f32 = 38.0
+    priv pad_top: f32 = 2.0
+    priv pad_bottom: f32 = 2.0
+    priv default_pad: bool = false
+    priv size_pt: f32 = 13.0
+    priv scale: f32 = 1.0
+    priv field: ui.TextField = ui.TextField {}
+}
+
+priv fn caret_band_draw(s: CaretBandApp, mut v: ui.View<CaretBandMsg>) {
+    v.col("root", ui.Box {}) { mut v =>
+        let pad = if s.default_pad {
+            ui.Insets.unset()
+        } else {
+            ui.Insets { left: 8.0, top: s.pad_top, right: 8.0, bottom: s.pad_bottom }
+        }
+        let st = v.style(ui.Style { pad, scale: s.scale })
+        let spec = ui.FieldSpec {
+            w: .Fixed(200.0)
+            h: .Fixed(s.h)
+            font: .Some(ui.Font.sized(s.size_pt, ui.FACE_REGULAR))
+            style: st
+        }
+        v.text_field("f", "Input", s.field, spec) { move _c => .Noop }
+    }
+}
+
+priv fn caret_band_on(
+    mut _s: CaretBandApp, move _msg: CaretBandMsg, move cmds: ui.Cmds<CaretBandMsg>,
+) -> ui.Cmds<CaretBandMsg> {
+    cmds
+}
+
+@budget(max_heap_allocs: 0)
+priv fn field_line_band_zero_alloc(box_y: f32, box_h: f32, line_h: f32) -> (f32, f32) {
+    field_line_band(box_y, box_h, line_h)
+}
+
+test "single-line field chrome clamps and centers caret, selection, preedit, and IME cursor to line height" {
+    // Direct helper bounds and zero-allocation check.
+    assert field_line_band_zero_alloc(2.0, 34.0, 16.0) == (11.0, 16.0)
+    assert field_line_band_zero_alloc(2.0, 12.0, 16.0) == (2.0, 12.0)
+    assert field_line_band_zero_alloc(2.0, 34.0, 0.0) == (2.0, 34.0)
+    assert field_line_band_zero_alloc(2.0, 34.0, std.f32.NAN) == (2.0, 34.0)
+    assert field_line_band_zero_alloc(2.0, 34.0, std.f32.INFINITY) == (2.0, 34.0)
+
+    // Tall empty field (38 pt, asymmetric 2/10 pt pad -> tr = 2..28, h = 26; 13 pt OutlineText line_h = 16).
+    let app = CaretBandApp { h: 38.0, pad_top: 2.0, pad_bottom: 10.0 }
+    let w = ui.Scene.open<CaretBandMsg>(16, 300.0, 160.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let fid = ui.key("root").child("f")
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, caret_band_draw)
+    w.input_with(mut app, .Focus { id: fid }, caret_band_draw, caret_band_on)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, caret_band_draw)
+    assert w.slab.shown.field_paints.len() == 1u64
+    let caret = w.slab.shown.field_paints[0].mark.at
+    assert caret.y == 7.0 && caret.h == 16.0
+    assert sh.core.ime_cursor.y == 7.0 && sh.core.ime_cursor.h == 16.0
+
+    // Selection and caret share the centered 16 pt band (38 pt, 2/2 pad -> tr = 2..36 -> y = 11, h = 16).
+    app.pad_bottom = 2.0
+    app.field.set("hello")
+    app.field.select(1, 4)
+    w.invalidate()
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, caret_band_draw)
+    assert w.slab.shown.field_paints.len() == 2u64
+    let sel = w.slab.shown.field_paints[0].mark.at
+    let sel_caret = w.slab.shown.field_paints[1].mark.at
+    assert sel.y == 11.0 && sel.h == 16.0
+    assert sel_caret.y == 11.0 && sel_caret.h == 16.0
+
+    // Preedit clause highlight, underline, and IME cursor anchor to the same 16 pt line band.
+    w.input_with(mut app, .Preedit { text: "abc", cursor_start: 1u32, cursor_end: 2u32 },
+        caret_band_draw, caret_band_on)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, caret_band_draw)
+    assert w.slab.shown.field_paints.len() == 2u64
+    let clause = w.slab.shown.field_paints[0].mark.at
+    let underline = w.slab.shown.field_paints[1].mark.at
+    assert clause.y == 11.0 && clause.h == 16.0
+    assert underline.y == 25.5 && underline.h == 1.5
+    assert sh.core.ime_cursor.y == 11.0 && sh.core.ime_cursor.h == 16.0
+    w.input_with(mut app, .Preedit { text: "" }, caret_band_draw, caret_band_on)
+
+    // Compact field shorter than line_h (26 pt font -> line_h = 32, tr.h = 20) clamps to tr.h.
+    app.h = 24.0
+    app.size_pt = 26.0
+    app.field.select(0, 0)
+    w.invalidate()
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, caret_band_draw)
+    assert w.slab.shown.field_paints.len() == 1u64
+    let tight = w.slab.shown.field_paints[0].mark.at
+    assert tight.y == 2.0 && tight.h == 20.0
+
+    // Presentation scale 2.0: emit_paint_rect scales local mark once, matching presented ime_cursor.
+    let sapp = CaretBandApp { h: 34.0, pad_top: 0.0, pad_bottom: 0.0, size_pt: 13.0, scale: 2.0 }
+    let sw = ui.Scene.open<CaretBandMsg>(16, 400.0, 200.0)
+    sw.prefer(.Instant)
+    let ssh = ui.Window.headless(.Dark)
+    let _ = sw.step_with(sapp, mut ssh, ui.OutlineText {}, caret_band_draw)
+    sw.input_with(mut sapp, .Focus { id: fid }, caret_band_draw, caret_band_on)
+    let _ = sw.step_with(sapp, mut ssh, ui.OutlineText {}, caret_band_draw)
+    let .Some(fix) = sw.slab.v.decl.find(fid) else { assert false; return }
+    let sat = sw.slab.shown.presented[fix.to_u64()]
+    assert sw.slab.shown.field_paints.len() == 1u64
+    let smark = sw.slab.shown.field_paints[0].mark.at
+    assert smark.y == 9.0 && smark.h == 16.0
+    assert ssh.core.ime_cursor.y == sat.y + 18.0 && ssh.core.ime_cursor.h == 32.0
+    let found_quad = false
+    for q in ssh.core.fb.quads {
+        if (q.flags & ui.engine.QUAD_FIELD_MARK) != 0u32 {
+            assert std.simd.f32x4.lane(q.rect, 1) == sat.y + 18.0
+            assert std.simd.f32x4.lane(q.rect, 3) == 32.0
+            found_quad = true
+        }
+    }
+    assert found_quad
+
+    // Collapsed text rect (tr.h == 0) keeps the full fallback band and unscales marks once.
+    sapp.field.set("hello")
+    sapp.field.select(1, 4)
+    let collapsed: [(f32, f32, f32, bool, f32, f32, f32); 3] = [
+        // Explicit padding (scaled with the node) consuming height at sy = 2.0 and sy = 0.5.
+        (24.0, 10.0, 18.0, false, 2.0, 10.0, 24.0),
+        (24.0, 10.0, 18.0, false, 0.5, 10.0, 24.0),
+        // Default padding (4 pt top/bottom) consuming presented height during scale-down.
+        (24.0, 0.0, 0.0, true, 0.25, 16.0, 24.0),
+    ]
+    for (ch, pt, pb, def_pad, sc, want_y, want_h) in collapsed {
+        sapp.h = ch
+        sapp.pad_top = pt
+        sapp.pad_bottom = pb
+        sapp.default_pad = def_pad
+        sapp.scale = sc
+        sw.invalidate()
+        let _ = sw.step_with(sapp, mut ssh, ui.OutlineText {}, caret_band_draw)
+        let .Some(cix) = sw.slab.v.decl.find(fid) else { assert false; return }
+        let cat = sw.slab.shown.presented[cix.to_u64()]
+        let ime_y = cat.y + want_y * sc
+        let ime_h = want_h * sc
+        assert sw.slab.shown.field_paints.len() == 2u64
+        for p in sw.slab.shown.field_paints {
+            assert p.mark.at.y == want_y && p.mark.at.h == want_h
+        }
+        assert ssh.core.ime_cursor.y == ime_y && ssh.core.ime_cursor.h == ime_h
+        let quads = 0u64
+        for q in ssh.core.fb.quads {
+            if (q.flags & ui.engine.QUAD_FIELD_MARK) != 0u32 {
+                assert std.simd.f32x4.lane(q.rect, 1) == ime_y
+                assert std.simd.f32x4.lane(q.rect, 3) == ime_h
+                quads += 1u64
+            }
+        }
+        assert quads == 2u64
+    }
+}
+
+test "TextField.paint and ime_cursor center marks on line height and keep tall runs single-line" {
+    provide { ui.WindowHost } {
+        let f = ui.TextField {}
+        f.set("hello")
+        let vp = ui.Rect.new(10.0, 20.0, 120.0, 40.0)
+        f.layout(0, ui.FieldFont { size: 13.0 }, vp.w)
+        let ink = ui.Color.srgb(255, 255, 255, 1.0)
+        let style = ui.FieldInk { text: ink, placeholder: ink, selection: ink, caret: ink }
+
+        // 13 pt fallback line_h = 16 centered in y = 20..60 -> 32..48; run rect capped at 2 * 13 = 26 (27..53).
+        let fb = ui.engine.FrameBuffers.new()
+        let bytes: Vec<u8> = []
+        f.paint(mut fb, mut bytes, vp, "Hint", style, .Visible)
+        assert fb.quads.len() == 1u64 && fb.runs.len() == 1u64
+        assert std.simd.f32x4.lane(fb.quads[0].rect, 1) == 32.0
+        assert std.simd.f32x4.lane(fb.quads[0].rect, 3) == 16.0
+        assert std.simd.f32x4.lane(fb.runs[0].rect, 1) == 27.0
+        assert std.simd.f32x4.lane(fb.runs[0].rect, 3) == 26.0
+        assert std.simd.f32x4.lane(fb.runs[0].clip, 3) == 40.0
+        let cur = f.ime_cursor(vp)
+        assert cur.y == 32.0 && cur.h == 16.0
+
+        // Selection and marked-text underline also follow the centered 16 pt band.
+        f.select(1, 4)
+        let fb_sel = ui.engine.FrameBuffers.new()
+        f.paint(mut fb_sel, mut bytes, vp, "Hint", style, .Visible)
+        assert fb_sel.quads.len() == 1u64
+        assert std.simd.f32x4.lane(fb_sel.quads[0].rect, 1) == 32.0
+        assert std.simd.f32x4.lane(fb_sel.quads[0].rect, 3) == 16.0
+
+        f.preedit("xy", 0, 2)
+        f.layout(0, ui.FieldFont { size: 13.0 }, vp.w)
+        let fb_pre = ui.engine.FrameBuffers.new()
+        f.paint(mut fb_pre, mut bytes, vp, "Hint", style, .Visible)
+        assert fb_pre.quads.len() == 2u64
+        assert std.simd.f32x4.lane(fb_pre.quads[0].rect, 1) == 32.0
+        assert std.simd.f32x4.lane(fb_pre.quads[0].rect, 3) == 16.0
+        assert std.simd.f32x4.lane(fb_pre.quads[1].rect, 1) == 47.0
+        assert std.simd.f32x4.lane(fb_pre.quads[1].rect, 3) == 1.0
+
+        // Compact viewport shorter than line_h clamps to viewport.h.
+        let short_vp = ui.Rect.new(10.0, 20.0, 120.0, 10.0)
+        let short_cur = f.ime_cursor(short_vp)
+        assert short_cur.y == 20.0 && short_cur.h == 10.0
+    }
+}
+
+namespace ui.engine
+
+test "field_chrome_vspan handles collapsed text rects and non-finite scales" {
+    let at = ui.Rect.new(0.0, 10.0, 100.0, 20.0)
+    let zero = ui.Rect.new(8.0, 14.0, 84.0, 0.0)
+    let neg = ui.Rect.new(8.0, 14.0, 84.0, -2.0)
+    let nan_h = ui.Rect.new(8.0, 14.0, 84.0, std.f32.NAN)
+    assert field_chrome_vspan(at, zero, 16.0, 2.0) == (2.0, 10.0, 4.0, 20.0)
+    assert field_chrome_vspan(at, neg, 16.0, 0.5) == (8.0, 40.0, 4.0, 20.0)
+    assert field_chrome_vspan(at, nan_h, 16.0, 2.0) == (2.0, 10.0, 4.0, 20.0)
+    assert field_chrome_vspan(at, zero, 16.0, 0.0) == (4.0, 20.0, 4.0, 20.0)
+    assert field_chrome_vspan(at, zero, 16.0, std.f32.NAN) == (4.0, 20.0, 4.0, 20.0)
+    assert field_chrome_vspan(at, zero, 16.0, std.f32.INFINITY) == (4.0, 20.0, 4.0, 20.0)
+    // Subnormal positive scale overflows box_h / sy and falls back to presented values.
+    let tiny = std.f32.from_bits(1u32)
+    assert field_chrome_vspan(at, zero, 16.0, tiny) == (4.0, 20.0, 4.0, 20.0)
+    let flat = ui.Rect.new(0.0, 10.0, 100.0, 0.0)
+    assert field_chrome_vspan(flat, zero, 16.0, 2.0) == (2.0, 0.0, 4.0, 0.0)
+}

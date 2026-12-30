@@ -6,20 +6,22 @@ drawn or run without it. An update of the vendored copy has to carry these diffs
 Two sets: the app shell's hooks (window placement, capture, quit), and the kit's (fonts, text in
 other scripts, the pointer, and Wayland's scale, cursor and input method). The kit's are mostly in
 the Linux host (`linux/`); where one is in Blood its heading names the file. None changes an ABI
-struct or the 59 host calls, and the Windows host is as vendored. The Mac's has its own part, "The
+struct or the 60 host calls, and the Windows host is as vendored. The Mac's has its own part, "The
 Mac's host", and sections written before it that say the Mac's is untouched mean by that patch.
 "The tests", at the end, says what the suite's verdict is.
 
-The base is Blood v0.0.26. The copy was taken at `987f515b`, five commits after v0.0.19, and
-brought to v0.0.21, v0.0.22, v0.0.23, v0.0.24, v0.0.25 and v0.0.26 by a three-way merge of each file. What
+The base is Blood v0.0.27. The copy was taken at `987f515b`, five commits after v0.0.19, and
+brought to v0.0.21, v0.0.22, v0.0.23, v0.0.24, v0.0.25, v0.0.26 and v0.0.27 by a three-way merge of each file. What
 was never vendored stays out (Android, the web, the terminal, the examples, `desktop`, and
-0.0.21's `linux/a11y_linux.c`). A patch that 0.0.21, 0.0.22, 0.0.23, 0.0.24, 0.0.25 or 0.0.26 does for
+0.0.21's `linux/a11y_linux.c`). A patch that 0.0.21, 0.0.22, 0.0.23, 0.0.24, 0.0.25, 0.0.26 or 0.0.27 does for
 itself is gone from here and from this file: the pointer leaving a window, modifiers on presses
 and the wheel, cursor shapes, Compose and dead keys, a hidden Wayland window's swapchain, the
 frame's ceiling on triangles and strokes, the Linux glyph shape cache and scratch growth,
 single-bin glyphs above 128 px, rotated Wayland displays and X11 cursor shapes, clipboard read
-decoupling and deferred clipboard reads, and scaled text runs. "What 0.0.26 brought",
-"What 0.0.24 and 0.0.25 brought", "What 0.0.23 brought", "What 0.0.21 brought that was changed or left out" and "What 0.0.22
+decoupling and deferred clipboard reads, scaled text runs, centered single-line field chrome,
+retained field glyph stops, wheel/pan passing, image slots up to 1,024, `RUN_OVERLAY`/`size_pt`,
+Scroll/List border inset, native alert sheets, and the Mac font/overflow fixes. "What 0.0.27 brought",
+"What 0.0.26 brought", "What 0.0.24 and 0.0.25 brought", "What 0.0.23 brought", "What 0.0.21 brought that was changed or left out" and "What 0.0.22
 brought" near the end are the rest of those merges.
 
 - `view.blood`: `on_input` passes an event down the handlers of the same node in
@@ -329,7 +331,7 @@ out to lack a glyph is planned too. With no planner registered the host behaves 
 - `WindowHost` gains two `@c_symbol` accessors, `text_plan_sym` and `text_stops_sym`: the
   addresses of the planner's two `@c_fn` functions (a `@c_fn` is emitted only when something
   refers to it). They are not host calls: `host_abi_c_header` leaves their lines out, so
-  `ui_host_abi_gen.h` and the 59-call table are byte for byte what they were.
+  `ui_host_abi_gen.h` and the 60-call table are byte for byte what they were.
 - `ShellCore.open_host` and `adopt_host` hand those addresses and the planner's box to the host
   through the existing `WindowHost.font`, on slot `ui.FACE_HOOKS` (2^32, which is no face slot)
   with the name "plan", "stops" or "box". `blood_ui_font` on Linux answers those; on other hosts
@@ -592,7 +594,7 @@ on a machine without wl-clipboard, where Rune needs nothing. `blood_ui_clipboard
 type, bytes)` offers bytes on the Wayland selection under one named type (`image/png`) and answers
 1 once the offer is made. It is no host call of `ui.WindowHost`: like `blood_ui_activate`, the app
 names it in an extern service of its own (`Native.copy_bytes`, `app/platform.blood`), so the
-59-call table and the Mac's and Windows' hosts are what they were. X11 and a headless shell answer 0.
+60-call table and the Mac's and Windows' hosts are what they were. X11 and a headless shell answer 0.
 
 - It is refused, and the clipboard left as it was, when the window has had no input to name (a
   selection needs a press's or a key's serial), when the compositor gave this client no data
@@ -622,7 +624,7 @@ into Mrow.
 **The host.** `blood_ui_primary_write(host, text)` claims the primary selection with words just
 selected and answers 1; `blood_ui_primary_read(host, out)` is what a middle click pastes. Like the
 picture's call they are no host calls of `ui.WindowHost`: the app names them in its own extern
-service (`Native.primary_write`, `Native.primary_read`, `app/platform.blood`), and the 59-call
+service (`Native.primary_write`, `Native.primary_read`, `app/platform.blood`), and the 60-call
 table and the Mac's and Windows' hosts are what they were. The protocol is `wayland-scanner` 1.26
 output in `third_party/`, compiled into `wayland_linux.c` behind `UI_LINUX_HAS_PRIMARY_SELECTION`
 and used only where the compositor has `zwp_primary_selection_device_manager_v1`: without it both
@@ -726,7 +728,9 @@ set once, it stays set (it used to hold only for a scene that set it every frame
 ## A one-line field's selection and caret (`slab/field.blood`, `slab/slab.blood`, `step.blood`)
 
 What is selected in a one-line field was a blue block as tall as the field's text box with a caret
-at its end, whatever the app's colours. `Scene.set_field_selection(color)` sets how a scene's
+at its end, whatever the app's colours. Upstream 0.0.27 centers the non-look block and caret on the
+field's line height; this look keeps the local Rune line height and its own selection/caret
+geometry on top of `field_chrome_vspan`. `Scene.set_field_selection(color)` sets how a scene's
 fields show it (`kit.focus_ring` calls it with `Pal.selection`, the clay a box of several lines
 already had); a scene that never calls it draws what it always did. With it, as Rune draws them:
 
@@ -1065,6 +1069,47 @@ nothing left out; a probe that was never drawn because its node passes is not be
 (`step.blood`, `.AfterInputProbe`), which was one more draw for every turn of the wheel.
 `passes_wheel_tests.blood`. In Blood.
 
+## What 0.0.27 brought
+
+- **Field chrome and stops.** Upstream 0.0.27 centers a one-line field's selection and caret on the
+  line height (`field_chrome_vspan`, `field_line_band`), retains measured `GlyphStop`s across frames
+  (`slab/field_stops.blood`, `FieldStopHost`, `sync_field_stops`), and shares them with pointer hit
+  tests. The local Rune selection look (`Scene.set_field_selection`), field click/drag/undo runs and
+  IME clauses stay; `slab/field.blood` uses upstream `field_chrome_vspan` for the non-look geometry
+  and keeps the local look line/caret geometry on top, with the local hit path reading retained
+  stops. `field/offsets.blood` takes upstream's generic `TextSystem` bidi measurement and local
+  `sync_field_words_in`/Linux word probe stay. `field_selection_look_tests` expects the new
+  line-height non-look selection block (16 pt); local multi-click selection is accounted for in the
+  adapted `ime_roundtrip_tests` click timing.
+- **Input and window.** Upstream's stale `Input.Tick` rejection, `poll_window` active-tick
+  preservation, wheel/pan passing to enclosing `on_input` handlers, and `ProbeRole.Wheel` index/owner
+  walk are merged with the local `pick_turn_below`, `port_turn`, pinch and `wheel_at` turn logic.
+  Local field click metadata now uses the normalized input timestamp (fixing repeat-click timing
+  with defaulted `InputMeta`). Upstream's native alert API (`Window.show_alert`,
+  `blood_ui_show_alert`, `UI_EV_ALERT`/`ui.EV_ALERT`) is adopted; local `EV_PINCH`, `EV_SIGHT`,
+  `EV_STANDS` and `EV_PLACE` move to 22–25 after `UI_EV_ALERT=21` in `ui_host_abi.h` and
+  `window/core.blood`. Local extended `UI_A11Y_ROLE_*` numbering (including `RADIO=21`, `IMAGE=12`)
+  stays; the raw service now has 63 extern symbols (60 host calls, the live relayout callback and
+  the two planner addresses) while the generated header keeps the 60 host calls.
+- **GPU and text.** Upstream `RUN_OVERLAY`/`RUN_SIZE_UNITS_PER_PT`/`TextRun.size_pt`/
+  `IconRun.size_pt` replace local bit literals; `ui_clips.h`'s shared wrapped-text/vclip helpers are
+  merged into local `linux/text_linux.c`, keeping the local `line_base`/`emit_line`/fine-metrics and
+  `MAX_LINES` paths. Local dynamic Linux buffers and quick-start stay beside `UI_MAX_IMAGES=1024`.
+  Upstream Scroll/List layout border inset is adopted.
+- **Mac host.** Upstream `-kern` (`disable_kern`), font-id attribute cache, offscreen glyph-atlas
+  overflow retry/counters, bundle app-name/LSUIElement policy, alert sheets, wrapped RTL alignment
+  and test helpers are merged with the local custom host (`desk_mac.m`, own menu bar, `track=`,
+  `#oblique`, `wght`, glyph atlas, key symbols, callbacks). Local `FaceMeta` carries `disable_kern`;
+  local colour handling stays. Upstream moved `build-shaders.sh` and `build-metallib.sh` to
+  non-vendored `apps/bdev/ui`; local shader-parity tests now point at the external tool and local
+  helper builds include `desk_mac.m`/UserNotifications. The embedded local metallib and source hash
+  stay local.
+- **Tests.** `pkg/ui` passes 1,795 tests with 2 Windows-only skips on Linux. Adaptations for local
+  patches: `field_offsets_tests` skips the non-vendored Android source; `mac_smoke_tests` drops
+  deleted script checks; `rounded_clip_tests` notes external shader parity; `simple_field_tests`
+  keeps the local P1-2b field control identity and control-character preedit normalization;
+  `window_host_tests` checks 63 raw service symbols and 60 generated host symbols.
+
 ## What 0.0.26 brought
 
 - **Dropped local patches now covered upstream.** `View.describe_label` replaces `View.name`, and
@@ -1096,7 +1141,7 @@ nothing left out; a probe that was never drawn because its node passes is not be
 - **Tests.** The 0.0.26 suite is vendored and adapted where local patches differ: local
   `View.transform` zoom and leaving layers, multi-handler `on_input`, primary selection, IME and
   Linux/Mac host probes; the Mac's embedded metallib still comes from local HEAD and is rebuilt by
-  `build-metallib.sh` on a Mac.
+  `blood-dev ui build-metallib` on a Mac.
 
 ## What 0.0.24 and 0.0.25 brought
 
@@ -1309,7 +1354,7 @@ tried on a Mac.
   drawables, 21 MB each at 1,470 × 923 points, and a third once pictures follow one another
   (`hold_drawables`).
   Signs the app's font has no picture for (⌘, ⇧, ⌫) come from the system's, as Rune's do.
-- `shaders.metal.inc` follows `linux/shaders.wgsl.inc` for the same, and `build-metallib.sh` builds
+- `shaders.metal.inc` follows `linux/shaders.wgsl.inc` for the same, and `blood-dev ui build-metallib` builds
   `shaders.metallib` from it. `quad_vs` cuts a quad to its clip: a row of a diff draws its piece of a
   card 4,096 points tall, and each row used to visit every pixel of the window, 50 ms of GPU a frame.
   The inside of a plain rectangle is only its fill, and `quad_fs` stops there. The pictures are the
@@ -1375,8 +1420,8 @@ selection written to the socket as the wire has it and read from a thread that p
 owner that never writes, and a compositor without the protocol. Four more are the scene's part of
 it (`primary_selection_tests.blood`).
 Three vendored tests changed for the planner: the two that compile `text_linux.c` by itself also
-compile `plan_linux.c`, and the header test counts 62 symbols in the raw service (the 59, the live
-relayout callback and the planner's two addresses) while the generated header still holds 59. Five tests failed on Linux before the kit's patches. Each was either the host
+compile `plan_linux.c`, and the header test counts 63 symbols in the raw service (the 60, the live
+relayout callback and the planner's two addresses) while the generated header still holds 60. Five tests failed on Linux before the kit's patches. Each was either the host
 being wrong, which is fixed, or a test asking for something no Linux machine has, which is changed
 and says so where it was changed:
 

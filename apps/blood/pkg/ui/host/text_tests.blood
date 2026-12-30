@@ -167,20 +167,20 @@ priv fn new_space_cursor(input: SpaceCursorInput) -> WrapCursor {
     }
 }
 
+priv const INDEXED_BANDED: u8 = RUN_CLIP_INDEX | RUN_BANDED
+
+priv fn body_run(
+    rect: ui.Rect, clip: ui.Rect, span: (u32, u32), align: u8 = INDEXED_BANDED,
+) -> TextRun {
+    text_run(rect, clip, span.0, span.1, BODY_SIZE_PT, ui.FACE_REGULAR, align, 0, 0, 0, 255)
+}
+
+priv fn slot_clip(scale_x: f32, scale_y: f32, pitch: f32 = 0.0) -> ui.Rect {
+    ui.Rect.new(std.f32.from_bits(0), pitch, scale_x, scale_y)
+}
+
 priv fn new_sample_run(rect: ui.Rect, align: u8, clip: [f32; 4]) -> TextRun {
-    text_run(
-        rect,
-        ui.Rect.new(clip[0], clip[1], clip[2], clip[3]),
-        0,
-        1,
-        BODY_SIZE_PT,
-        ui.FACE_REGULAR,
-        align,
-        0,
-        0,
-        0,
-        255,
-    )
+    body_run(rect, ui.Rect.new(clip[0], clip[1], clip[2], clip[3]), (0, 1), align)
 }
 
 priv fn assert_decoded_scalar(actual: (u32, u64), scalar: u32, length: u64) {
@@ -311,6 +311,19 @@ priv fn assert_clip_bounds(actual: RunClipBounds, x0: f32, y0: f32, x1: f32, y1:
     assert actual.y0 == y0
     assert actual.x1 == x1
     assert actual.y1 == y1
+}
+
+priv fn assert_keeps_tail(
+    host: HostText, runs: [TextRun], clips: [ClipRect], max_run_dp: f32 = 400.0,
+) needs { HostTextProbe, std.test.Asserts } {
+    let out: Vec<TextRun> = []
+    let frame_bytes: Vec<u8> = []
+    assert expand_frame_runs_with(
+        host, runs, b"abcdef", clips, max_run_dp, 1, false, mut out, mut frame_bytes,
+    )
+    assert out.len() == 1
+    assert out[0].byte_off == 5
+    assert out[0].byte_len == 1
 }
 
 @budget(max_heap_allocs: 0)
@@ -1560,7 +1573,11 @@ test "text run scaling, clip bounds, and alignment helpers perform zero heap all
 test "expand_frame_runs_with skips screen rects at most 1.0 and clips in screen space" {
     let host = HostText { handle: PROBE_HANDLE_VALID, fallback_adv: PROBE_FALLBACK_ADVANCE }
     let indexed_banded = RUN_CLIP_INDEX | RUN_BANDED
-    let slot_zero = std.f32.from_bits(0)
+    let trim_cap = indexed_banded | RUN_TRIM_CAP
+    let unit_clip = slot_clip(1.0, 1.0)
+    let clip_x75 = slot_clip(0.75, 1.0)
+    let clip_y75 = slot_clip(1.0, 0.75)
+    let clip_y02 = slot_clip(1.0, 0.02)
     let no_clip = std.f32.from_bits(NO_CLIP)
     let out: Vec<TextRun> = []
     let frame_bytes: Vec<u8> = []
@@ -1593,10 +1610,9 @@ test "expand_frame_runs_with skips screen rects at most 1.0 and clips in screen 
         // whose sum (2.5 * 2^127) and clip edge 4 / 2^-126 (2^128) both overflow f32 to +Inf;
         // screen-space clipping keeps the overlapping run (natural height 2 / 0.0625 = 32 > 28.6,
         // emitted line height 18 * 0.0625 = 1.125 > 1.0) and still culls the disjoint one.
-        let wrapped_run = text_run(
+        let wrapped_run = body_run(
             ui.Rect.new(3.0, 0.0, 2.0, 2.0),
-            ui.Rect.new(slot_zero, 0.0, std.f32.MIN_POSITIVE, 0.0625),
-            0, 2, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded | 2, 0, 0, 0, 255,
+            slot_clip(std.f32.MIN_POSITIVE, 0.0625), (0, 2), indexed_banded | 2,
         )
         let overlap_x = [clip_rect(ui.Rect.new(4.0, 0.0, 10.0, 10.0))]
         assert expand_frame_runs_with(
@@ -1614,10 +1630,9 @@ test "expand_frame_runs_with skips screen rects at most 1.0 and clips in screen 
         assert out.is_empty()
 
         // Same boundary on Y for a single-line chunked run (RUN_TRIM_CAP stays off the wrap path).
-        let chunked_run = text_run(
+        let chunked_run = body_run(
             ui.Rect.new(0.0, 3.0, 100.0, 2.0),
-            ui.Rect.new(slot_zero, 0.0, 1.0, std.f32.MIN_POSITIVE),
-            0, 6, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded | RUN_TRIM_CAP, 0, 0, 0, 255,
+            slot_clip(1.0, std.f32.MIN_POSITIVE), (0, 6), trim_cap,
         )
         let overlap_y = [clip_rect(ui.Rect.new(0.0, 4.0, 100.0, 10.0))]
         assert expand_frame_runs_with(
@@ -1637,77 +1652,29 @@ test "expand_frame_runs_with skips screen rects at most 1.0 and clips in screen 
         // (15 / 0.3) * 0.3 rounds below 15 in f32) must cull without taking a max_runs slot from
         // the following visible run.
         let touch_clip_50 = [clip_rect(ui.Rect.new(0.0, 0.0, 50.0, 50.0))]
-        let visible_run = text_run(
-            ui.Rect.new(0.0, 0.0, 40.0, 20.0),
-            ui.Rect.new(slot_zero, 0.0, 1.0, 1.0),
-            5, 1, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
-        )
+        let visible_run = body_run(ui.Rect.new(0.0, 0.0, 40.0, 20.0), unit_clip, (5, 1))
         let touch_50_cases = [
-            text_run(
-                ui.Rect.new(50.0, 0.0, 40.0, 40.0),
-                ui.Rect.new(slot_zero, 0.0, 0.75, 1.0),
-                0, 6, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
-            ),
-            text_run(
-                ui.Rect.new(0.0, 50.0, 40.0, 40.0),
-                ui.Rect.new(slot_zero, 0.0, 1.0, 0.75),
-                0, 6, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
-            ),
-            text_run(
-                ui.Rect.new(50.0, 0.0, 100.0, 20.0),
-                ui.Rect.new(slot_zero, 0.0, 0.75, 1.0),
-                0, 6, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded | RUN_TRIM_CAP, 0, 0, 0, 255,
-            ),
-            text_run(
-                ui.Rect.new(0.0, 50.0, 100.0, 20.0),
-                ui.Rect.new(slot_zero, 0.0, 1.0, 0.75),
-                0, 6, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded | RUN_TRIM_CAP, 0, 0, 0, 255,
-            ),
+            body_run(ui.Rect.new(50.0, 0.0, 40.0, 40.0), clip_x75, (0, 6)),
+            body_run(ui.Rect.new(0.0, 50.0, 40.0, 40.0), clip_y75, (0, 6)),
+            body_run(ui.Rect.new(50.0, 0.0, 100.0, 20.0), clip_x75, (0, 6), trim_cap),
+            body_run(ui.Rect.new(0.0, 50.0, 100.0, 20.0), clip_y75, (0, 6), trim_cap),
         ]
         for offscreen in touch_50_cases {
-            assert expand_frame_runs_with(
-                host, [offscreen, visible_run], b"abcdef", touch_clip_50, 25.0, 1, false,
-                mut out, mut frame_bytes,
-            )
-            assert out.len() == 1
-            assert out[0].byte_off == 5
-            assert out[0].byte_len == 1
+            assert_keeps_tail(host, [offscreen, visible_run], touch_clip_50, 25.0)
         }
         let touch_clip_15 = [clip_rect(ui.Rect.new(0.0, 0.0, 15.0, 15.0))]
-        let visible_15 = text_run(
-            ui.Rect.new(0.0, 0.0, 10.0, 10.0),
-            ui.Rect.new(slot_zero, 0.0, 1.0, 1.0),
-            5, 1, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
-        )
+        let visible_15 = body_run(ui.Rect.new(0.0, 0.0, 10.0, 10.0), unit_clip, (5, 1))
         for offscreen in [
-            text_run(
-                ui.Rect.new(15.0, 0.0, 40.0, 40.0),
-                ui.Rect.new(slot_zero, 0.0, 0.3, 1.0),
-                0, 6, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
-            ),
-            text_run(
-                ui.Rect.new(0.0, 15.0, 40.0, 40.0),
-                ui.Rect.new(slot_zero, 0.0, 1.0, 0.3),
-                0, 6, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
-            ),
+            body_run(ui.Rect.new(15.0, 0.0, 40.0, 40.0), slot_clip(0.3, 1.0), (0, 6)),
+            body_run(ui.Rect.new(0.0, 15.0, 40.0, 40.0), slot_clip(1.0, 0.3), (0, 6)),
         ] {
-            assert expand_frame_runs_with(
-                host, [offscreen, visible_15], b"abcdef", touch_clip_15, 400.0, 1, false,
-                mut out, mut frame_bytes,
-            )
-            assert out.len() == 1
-            assert out[0].byte_off == 5
-            assert out[0].byte_len == 1
+            assert_keeps_tail(host, [offscreen, visible_15], touch_clip_15)
         }
 
         // Generated wrapped line 1 starts at 18 * 0.75 = 13.5: culled at clip.y1 = 13.5, kept at
         // 14.5 (still below natural 18, so dropping the zoom_y rescale would fail).
         let line_touch_clip = [clip_rect(ui.Rect.new(0.0, 0.0, 40.0, 13.5))]
-        let two_line = text_run(
-            ui.Rect.new(0.0, 0.0, 25.0, 40.0),
-            ui.Rect.new(slot_zero, 0.0, 1.0, 0.75),
-            0, 5, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
-        )
+        let two_line = body_run(ui.Rect.new(0.0, 0.0, 25.0, 40.0), clip_y75, (0, 5))
         assert expand_frame_runs_with(
             host, [two_line], b"ab cd", line_touch_clip, 400.0, 8, false, mut out, mut frame_bytes,
         )
@@ -1724,11 +1691,7 @@ test "expand_frame_runs_with skips screen rects at most 1.0 and clips in screen 
 
         // Generated chunk 1 starts at 20 * 0.75 = 15.0: culled at clip.x1 = 15.0, kept at 16.0
         // (still below natural 20, so dropping the zoom rescale would fail).
-        let scaled_chunk = text_run(
-            ui.Rect.new(0.0, 0.0, 100.0, 20.0),
-            ui.Rect.new(slot_zero, 0.0, 0.75, 1.0),
-            0, 6, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
-        )
+        let scaled_chunk = body_run(ui.Rect.new(0.0, 0.0, 100.0, 20.0), clip_x75, (0, 6))
         assert expand_frame_runs_with(
             host, [scaled_chunk], b"abcdef", touch_clip_15, 25.0, 8, false,
             mut out, mut frame_bytes,
@@ -1748,11 +1711,7 @@ test "expand_frame_runs_with skips screen rects at most 1.0 and clips in screen 
         // Identity-scale f32 endpoint rounding matches Linux, macOS, and Windows initial float
         // clip math at zero shift (Android's ui_clip_intersect_aabb sums in double): 0.3 + 18.0
         // equals 18.3 and 0.1 + 49.9 equals 50.0 in f32, so neither item takes the slot.
-        let round_y_run = text_run(
-            ui.Rect.new(0.0, 0.3, 25.0, 40.0),
-            ui.Rect.new(slot_zero, 0.0, 1.0, 1.0),
-            0, 5, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
-        )
+        let round_y_run = body_run(ui.Rect.new(0.0, 0.3, 25.0, 40.0), unit_clip, (0, 5))
         let round_y_clip = [clip_rect(ui.Rect.new(0.0, 18.3, 25.0, 30.0))]
         assert expand_frame_runs_with(
             host, [round_y_run], b"ab cd", round_y_clip, 400.0, 1, false,
@@ -1761,34 +1720,17 @@ test "expand_frame_runs_with skips screen rects at most 1.0 and clips in screen 
         assert out.len() == 1
         assert out[0].byte_off == 3
         assert out[0].byte_len == 2
-        let round_x_off = text_run(
-            ui.Rect.new(0.1, 0.0, 49.9, 40.0),
-            ui.Rect.new(slot_zero, 0.0, 1.0, 1.0),
-            0, 6, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
-        )
-        let round_x_vis = text_run(
-            ui.Rect.new(50.0, 0.0, 10.0, 20.0),
-            ui.Rect.new(slot_zero, 0.0, 1.0, 1.0),
-            5, 1, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
-        )
+        let round_x_off = body_run(ui.Rect.new(0.1, 0.0, 49.9, 40.0), unit_clip, (0, 6))
+        let round_x_vis = body_run(ui.Rect.new(50.0, 0.0, 10.0, 20.0), unit_clip, (5, 1))
         let round_x_clip = [clip_rect(ui.Rect.new(50.0, 0.0, 10.0, 40.0))]
-        assert expand_frame_runs_with(
-            host, [round_x_off, round_x_vis], b"abcdef", round_x_clip, 400.0, 1, false,
-            mut out, mut frame_bytes,
-        )
-        assert out.len() == 1
-        assert out[0].byte_off == 5
-        assert out[0].byte_len == 1
+        assert_keeps_tail(host, [round_x_off, round_x_vis], round_x_clip)
 
         // Contracted untrimmed wrapped lines (bit 31 set, pitch = 160 / 16 = 10.0, scripted
         // line_h = 18.0, baseline = 13.5 -> line_inset = -2.0) overhang both top and bottom of rc.
         let kept_style: u32 = 3u32 | (512u32 << 8u32)
         let untrimmed_pitch_10 = std.f32.from_bits(0x8000_0000 | (160 << 19) | kept_style)
-        let top_overhang = text_run(
-            ui.Rect.new(0.0, 50.0, 25.0, 40.0),
-            ui.Rect.new(slot_zero, untrimmed_pitch_10, 1.0, 1.0),
-            0, 5, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
-        )
+        let pitch_clip = slot_clip(1.0, 1.0, untrimmed_pitch_10)
+        let top_overhang = body_run(ui.Rect.new(0.0, 50.0, 25.0, 40.0), pitch_clip, (0, 5))
         let above_clip = [clip_rect(ui.Rect.new(0.0, 0.0, 25.0, 50.0))]
         assert expand_frame_runs_with(
             host, [top_overhang], b"ab cd", above_clip, 400.0, 8, false, mut out, mut frame_bytes,
@@ -1803,11 +1745,7 @@ test "expand_frame_runs_with skips screen rects at most 1.0 and clips in screen 
         assert top_clip[1].to_bits() == kept_style
         assert top_clip[2] == 1.0
         assert top_clip[3] == 1.0
-        let bottom_overhang = text_run(
-            ui.Rect.new(0.0, 20.0, 25.0, 30.0),
-            ui.Rect.new(slot_zero, untrimmed_pitch_10, 1.0, 1.0),
-            0, 8, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
-        )
+        let bottom_overhang = body_run(ui.Rect.new(0.0, 20.0, 25.0, 30.0), pitch_clip, (0, 8))
         let below_clip = [clip_rect(ui.Rect.new(0.0, 50.0, 25.0, 20.0))]
         assert expand_frame_runs_with(
             host, [bottom_overhang], b"ab cd ef", below_clip, 400.0, 8, false,
@@ -1822,11 +1760,7 @@ test "expand_frame_runs_with skips screen rects at most 1.0 and clips in screen 
 
         // Untrimmed single-line RUN_TRIM_CAP skips the line_inset shift when cap_height > 0
         // (hosts center on cap height), and still shifts + clears pitch bits when cap_height == 0.
-        let cap_run = text_run(
-            ui.Rect.new(0.0, 20.0, 40.0, 40.0),
-            ui.Rect.new(slot_zero, untrimmed_pitch_10, 1.0, 1.0),
-            0, 2, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded | RUN_TRIM_CAP, 0, 0, 0, 255,
-        )
+        let cap_run = body_run(ui.Rect.new(0.0, 20.0, 40.0, 40.0), pitch_clip, (0, 2), trim_cap)
         let cap_clip = [clip_rect(ui.Rect.new(0.0, 0.0, 100.0, 100.0))]
         assert !expand_frame_runs_with(
             host, [cap_run], b"ab", cap_clip, 400.0, 8, false,
@@ -1849,40 +1783,12 @@ test "expand_frame_runs_with skips screen rects at most 1.0 and clips in screen 
         // Undersized screen-space runs (<= 1.0) must not consume max_runs slots either before
         // expansion (prefix copy) or after expansion starts, while keeping the no-expansion fast
         // path when no other run expands.
-        let undersized_before = text_run(
-            ui.Rect.new(50.0, 0.0, 40.0, 1.0),
-            ui.Rect.new(slot_zero, 0.0, 1.0, 0.02),
-            0, 6, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
-        )
-        let visible_wrapped = text_run(
-            ui.Rect.new(0.0, 0.0, 40.0, 40.0),
-            ui.Rect.new(slot_zero, 0.0, 1.0, 1.0),
-            5, 1, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
-        )
-        assert expand_frame_runs_with(
-            host, [undersized_before, visible_wrapped], b"abcdef", touch_clip_50, 400.0, 1, false,
-            mut out, mut frame_bytes,
-        )
-        assert out.len() == 1
-        assert out[0].byte_off == 5
-        assert out[0].byte_len == 1
-        let culled_wrapped = text_run(
-            ui.Rect.new(50.0, 0.0, 40.0, 40.0),
-            ui.Rect.new(slot_zero, 0.0, 1.0, 1.0),
-            0, 6, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
-        )
-        let undersized_after = text_run(
-            ui.Rect.new(0.0, 0.0, 40.0, 1.0),
-            ui.Rect.new(slot_zero, 0.0, 1.0, 0.02),
-            0, 6, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
-        )
-        assert expand_frame_runs_with(
-            host, [culled_wrapped, undersized_after, visible_run], b"abcdef", touch_clip_50,
-            400.0, 1, false, mut out, mut frame_bytes,
-        )
-        assert out.len() == 1
-        assert out[0].byte_off == 5
-        assert out[0].byte_len == 1
+        let undersized_before = body_run(ui.Rect.new(50.0, 0.0, 40.0, 1.0), clip_y02, (0, 6))
+        let visible_wrapped = body_run(ui.Rect.new(0.0, 0.0, 40.0, 40.0), unit_clip, (5, 1))
+        assert_keeps_tail(host, [undersized_before, visible_wrapped], touch_clip_50)
+        let culled_wrapped = body_run(ui.Rect.new(50.0, 0.0, 40.0, 40.0), unit_clip, (0, 6))
+        let undersized_after = body_run(ui.Rect.new(0.0, 0.0, 40.0, 1.0), clip_y02, (0, 6))
+        assert_keeps_tail(host, [culled_wrapped, undersized_after, visible_run], touch_clip_50)
         assert !expand_frame_runs_with(
             host, [undersized_after, visible_run], b"abcdef", touch_clip_50, 400.0, 1, false,
             mut out, mut frame_bytes,
@@ -1893,105 +1799,42 @@ test "expand_frame_runs_with skips screen rects at most 1.0 and clips in screen 
         // 0.75 the emitted span sums to 12.3999996 == 12.4 in f32 (and < 12.4 in f64), so all four
         // hosts reject it; check the rescaled span before taking a max_runs slot.
         let rescale_clip_x = [clip_rect(ui.Rect.new(12.4, 0.0, 40.0, 40.0))]
-        let rescale_vis_x = text_run(
-            ui.Rect.new(15.0, 0.0, 20.0, 20.0),
-            ui.Rect.new(slot_zero, 0.0, 1.0, 1.0),
-            5, 1, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
-        )
-        let rescale_wrapped_x = text_run(
-            ui.Rect.new(0.1, 0.0, 12.3, 40.0),
-            ui.Rect.new(slot_zero, 0.0, 0.75, 1.0),
-            0, 1, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
-        )
-        assert expand_frame_runs_with(
-            host, [rescale_wrapped_x, rescale_vis_x], b"abcdef", rescale_clip_x, 400.0, 1, false,
-            mut out, mut frame_bytes,
-        )
-        assert out.len() == 1
-        assert out[0].byte_off == 5
-        assert out[0].byte_len == 1
-        let rescale_chunk_x = text_run(
-            ui.Rect.new(0.1, 0.0, 12.3, 20.0),
-            ui.Rect.new(slot_zero, 0.0, 0.75, 1.0),
-            0, 2, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
-        )
-        assert expand_frame_runs_with(
-            host, [rescale_chunk_x, rescale_vis_x], b"abcdef", rescale_clip_x, 12.0, 1, false,
-            mut out, mut frame_bytes,
-        )
-        assert out.len() == 1
-        assert out[0].byte_off == 5
-        assert out[0].byte_len == 1
+        let rescale_vis_x = body_run(ui.Rect.new(15.0, 0.0, 20.0, 20.0), unit_clip, (5, 1))
+        let rescale_wrapped_x = body_run(ui.Rect.new(0.1, 0.0, 12.3, 40.0), clip_x75, (0, 1))
+        assert_keeps_tail(host, [rescale_wrapped_x, rescale_vis_x], rescale_clip_x)
+        let rescale_chunk_x = body_run(ui.Rect.new(0.1, 0.0, 12.3, 20.0), clip_x75, (0, 2))
+        assert_keeps_tail(host, [rescale_chunk_x, rescale_vis_x], rescale_clip_x, 12.0)
         let rescale_clip_y = [clip_rect(ui.Rect.new(0.0, 12.4, 100.0, 40.0))]
-        let rescale_vis_y = text_run(
-            ui.Rect.new(0.0, 15.0, 20.0, 20.0),
-            ui.Rect.new(slot_zero, 0.0, 1.0, 1.0),
-            5, 1, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
+        let rescale_vis_y = body_run(ui.Rect.new(0.0, 15.0, 20.0, 20.0), unit_clip, (5, 1))
+        let rescale_chunk_y = body_run(
+            ui.Rect.new(0.0, 0.1, 100.0, 12.3), clip_y75, (0, 6), trim_cap,
         )
-        let rescale_chunk_y = text_run(
-            ui.Rect.new(0.0, 0.1, 100.0, 12.3),
-            ui.Rect.new(slot_zero, 0.0, 1.0, 0.75),
-            0, 6, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded | RUN_TRIM_CAP, 0, 0, 0, 255,
-        )
-        assert expand_frame_runs_with(
-            host, [rescale_chunk_y, rescale_vis_y], b"abcdef", rescale_clip_y, 25.0, 1, false,
-            mut out, mut frame_bytes,
-        )
-        assert out.len() == 1
-        assert out[0].byte_off == 5
-        assert out[0].byte_len == 1
+        assert_keeps_tail(host, [rescale_chunk_y, rescale_vis_y], rescale_clip_y, 25.0)
 
         // Generated runs whose rescaled screen width or height drops to <= 1.0 must also be
         // skipped before consuming max_runs slots: wrapped line height 18 * 0.03125 = 0.5625,
         // untrimmed single-line adjusted height 18 * 0.03125 = 0.5625, and trailing chunk width
         // (21.5 - 20.0) * 0.5 = 0.75 (natural 1.5 > 1.0) for both left- and right-aligned runs.
-        let thin_wrapped = text_run(
+        let thin_wrapped = body_run(
             ui.Rect.new(3.0, 0.0, 2.0, 2.0),
-            ui.Rect.new(slot_zero, 0.0, std.f32.MIN_POSITIVE, 0.03125),
-            0, 2, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded | 2, 0, 0, 0, 255,
+            slot_clip(std.f32.MIN_POSITIVE, 0.03125), (0, 2), indexed_banded | 2,
         )
-        let visible_overlap = text_run(
-            ui.Rect.new(4.0, 0.0, 10.0, 10.0),
-            ui.Rect.new(slot_zero, 0.0, 1.0, 1.0),
-            5, 1, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
-        )
-        assert expand_frame_runs_with(
-            host, [thin_wrapped, visible_overlap], b"abcdef", overlap_x, 400.0, 1, false,
-            mut out, mut frame_bytes,
-        )
-        assert out.len() == 1
-        assert out[0].byte_off == 5
-        assert out[0].byte_len == 1
+        let visible_overlap = body_run(ui.Rect.new(4.0, 0.0, 10.0, 10.0), unit_clip, (5, 1))
+        assert_keeps_tail(host, [thin_wrapped, visible_overlap], overlap_x)
         let thin_untrimmed = text_run(
             ui.Rect.new(0.0, 0.0, 40.0, 2.0),
-            ui.Rect.new(slot_zero, untrimmed_pitch_10, 1.0, 0.03125),
+            slot_clip(1.0, 0.03125, untrimmed_pitch_10),
             0, 2, 32.0, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
         )
-        assert expand_frame_runs_with(
-            host, [thin_untrimmed, visible_run], b"abcdef", touch_clip_50, 400.0, 1, false,
-            mut out, mut frame_bytes,
-        )
-        assert out.len() == 1
-        assert out[0].byte_off == 5
-        assert out[0].byte_len == 1
+        assert_keeps_tail(host, [thin_untrimmed, visible_run], touch_clip_50)
         // Untrimmed single-line height 18 * 1e38 overflows f32 to +Inf and must be skipped.
-        let overflow_untrimmed = text_run(
-            ui.Rect.new(0.0, 0.0, 40.0, 2.0e38),
-            ui.Rect.new(slot_zero, untrimmed_pitch_10, 1.0, 1.0e38),
-            0, 2, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
+        let overflow_untrimmed = body_run(
+            ui.Rect.new(0.0, 0.0, 40.0, 2.0e38), slot_clip(1.0, 1.0e38, untrimmed_pitch_10), (0, 2),
         )
-        assert expand_frame_runs_with(
-            host, [overflow_untrimmed, visible_run], b"abcdef", touch_clip_50, 400.0, 1, false,
-            mut out, mut frame_bytes,
-        )
-        assert out.len() == 1
-        assert out[0].byte_off == 5
-        assert out[0].byte_len == 1
+        assert_keeps_tail(host, [overflow_untrimmed, visible_run], touch_clip_50)
         // Chunk 0's rescaled width overflows f32 to +Inf; skip it and keep finite chunk 1.
-        let overflow_lead = text_run(
-            ui.Rect.new(-1.0e38, 0.0, std.f32.MAX, 20.0),
-            ui.Rect.new(slot_zero, 0.0, 1.0e37, 1.0),
-            0, 4, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
+        let overflow_lead = body_run(
+            ui.Rect.new(-1.0e38, 0.0, std.f32.MAX, 20.0), slot_clip(1.0e37, 1.0), (0, 4),
         )
         assert expand_frame_runs_with(
             host, [overflow_lead], b"abcd", touch_clip_50, 12.0, 8, false,
@@ -2002,15 +1845,10 @@ test "expand_frame_runs_with skips screen rects at most 1.0 and clips in screen 
         assert out[0].byte_len == 1
         assert has_drawable_screen_rect(out[0])
         // Non-finite origins (input NaN or untrimmed ry0 * zoom_y overflow) must not take a slot.
-        let nan_origin = text_run(
-            ui.Rect.new(std.f32.NAN, 0.0, 40.0, 20.0),
-            ui.Rect.new(slot_zero, 0.0, 1.0, 1.0),
-            0, 1, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
-        )
-        let overflow_y = text_run(
+        let nan_origin = body_run(ui.Rect.new(std.f32.NAN, 0.0, 40.0, 20.0), unit_clip, (0, 1))
+        let overflow_y = body_run(
             ui.Rect.new(0.0, 3.4e38, 40.0, 2.0e38),
-            ui.Rect.new(slot_zero, untrimmed_pitch_10, 1.0, 1.0e37),
-            0, 2, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
+            slot_clip(1.0, 1.0e37, untrimmed_pitch_10), (0, 2),
         )
         assert expand_frame_runs_with(
             host, [nan_origin, overflow_y, visible_run], b"abcdef", touch_clip_50, 400.0, 1, false,
@@ -2019,11 +1857,7 @@ test "expand_frame_runs_with skips screen rects at most 1.0 and clips in screen 
         assert out.len() == 1
         assert out[0].byte_off == 5
         // Ellipsized runs skip invalid or clipped-out clips before copying into frame_bytes.
-        let ell_vis = text_run(
-            ui.Rect.new(0.0, 0.0, 45.0, 20.0),
-            ui.Rect.new(slot_zero, 0.0, 1.0, 1.0),
-            0, 6, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
-        )
+        let ell_vis = body_run(ui.Rect.new(0.0, 0.0, 45.0, 20.0), unit_clip, (0, 6))
         assert expand_frame_runs_with(
             host, [ell_vis], b"abcdef", touch_clip_50, 400.0, 8, true, mut out, mut frame_bytes,
         )
@@ -2031,20 +1865,11 @@ test "expand_frame_runs_with skips screen rects at most 1.0 and clips in screen 
         assert out[0].byte_off == 6
         assert out[0].byte_len == 4
         assert frame_bytes.len() == 10
-        let slot_oob = std.f32.from_bits(1u32)
+        let oob_clip = ui.Rect.new(std.f32.from_bits(1u32), 0.0, 1.0, 1.0)
         let ell_skip = [
-            text_run(
-                ui.Rect.new(50.0, 0.0, 45.0, 20.0), ui.Rect.new(slot_zero, 0.0, 1.0, 1.0),
-                0, 6, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
-            ),
-            text_run(
-                ui.Rect.new(0.0, 50.0, 45.0, 20.0), ui.Rect.new(slot_zero, 0.0, 1.0, 1.0),
-                0, 6, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
-            ),
-            text_run(
-                ui.Rect.new(0.0, 0.0, 45.0, 20.0), ui.Rect.new(slot_oob, 0.0, 1.0, 1.0),
-                0, 6, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded, 0, 0, 0, 255,
-            ),
+            body_run(ui.Rect.new(50.0, 0.0, 45.0, 20.0), unit_clip, (0, 6)),
+            body_run(ui.Rect.new(0.0, 50.0, 45.0, 20.0), unit_clip, (0, 6)),
+            body_run(ui.Rect.new(0.0, 0.0, 45.0, 20.0), oob_clip, (0, 6)),
         ]
         for skipped in ell_skip {
             assert expand_frame_runs_with(
@@ -2055,11 +1880,7 @@ test "expand_frame_runs_with skips screen rects at most 1.0 and clips in screen 
             assert out[0].byte_off == 5
             assert frame_bytes.is_empty()
         }
-        let ell_rescale_y = text_run(
-            ui.Rect.new(0.0, 0.1, 45.0, 12.3),
-            ui.Rect.new(slot_zero, 0.0, 1.0, 0.75),
-            0, 6, BODY_SIZE_PT, ui.FACE_REGULAR, indexed_banded | RUN_TRIM_CAP, 0, 0, 0, 255,
-        )
+        let ell_rescale_y = body_run(ui.Rect.new(0.0, 0.1, 45.0, 12.3), clip_y75, (0, 6), trim_cap)
         assert expand_frame_runs_with(
             host, [ell_rescale_y, rescale_vis_y], b"abcdef", rescale_clip_y, 25.0, 1, true,
             mut out, mut frame_bytes,
@@ -2068,10 +1889,8 @@ test "expand_frame_runs_with skips screen rects at most 1.0 and clips in screen 
         assert out[0].byte_off == 5
         assert frame_bytes.is_empty()
         for align in [indexed_banded, indexed_banded | 2] {
-            let narrow_tail = text_run(
-                ui.Rect.new(0.0, 0.0, 10.75, 20.0),
-                ui.Rect.new(slot_zero, 0.0, 0.5, 1.0),
-                0, 3, BODY_SIZE_PT, ui.FACE_REGULAR, align, 0, 0, 0, 255,
+            let narrow_tail = body_run(
+                ui.Rect.new(0.0, 0.0, 10.75, 20.0), slot_clip(0.5, 1.0), (0, 3), align,
             )
             assert expand_frame_runs_with(
                 host, [narrow_tail, visible_run], b"abcdef", touch_clip_50, 25.0, 2, false,
@@ -2093,20 +1912,11 @@ test "expand_frame_runs_with preserves and retargets locale markers and fits dot
     // "abcdef" (0..6), "ab cd" (6..11), "xy" (11..13), "ja" (13..15), "fr" (15..17)
     let buf = b"abcdefab cdxyjafr"
     let m_pre = locale_marker_run(0, 6, 13, 2)
-    let r_ell = text_run(
-        ui.Rect.new(0.0, 0.0, 45.0, 20.0), no_clip,
-        0, 6, BODY_SIZE_PT, ui.FACE_REGULAR, flags, 0, 0, 0, 255,
-    )
+    let r_ell = body_run(ui.Rect.new(0.0, 0.0, 45.0, 20.0), no_clip, (0, 6))
     let m_wrap = locale_marker_run(6, 5, 13, 2)
-    let r_wrap = text_run(
-        ui.Rect.new(0.0, 0.0, 25.0, 40.0), no_clip,
-        6, 5, BODY_SIZE_PT, ui.FACE_REGULAR, flags, 0, 0, 0, 255,
-    )
+    let r_wrap = body_run(ui.Rect.new(0.0, 0.0, 25.0, 40.0), no_clip, (6, 5))
     let m_post = locale_marker_run(11, 2, 15, 2)
-    let r_post = text_run(
-        ui.Rect.new(0.0, 0.0, 80.0, 20.0), no_clip,
-        11, 2, BODY_SIZE_PT, ui.FACE_REGULAR, flags, 0, 0, 0, 255,
-    )
+    let r_post = body_run(ui.Rect.new(0.0, 0.0, 80.0, 20.0), no_clip, (11, 2))
     let out: Vec<TextRun> = []
     let frame_bytes: Vec<u8> = []
     provide { HostTextProbe.Scripted } {
@@ -2152,10 +1962,7 @@ test "expand_frame_runs_with preserves and retargets locale markers and fits dot
 
         // Dots-only ellipsis (adv 10 > room 5, dot_w 30 <= max_run_dp 35 < adv + dot_w 40)
         // stays a single unchunked run, keeping right alignment and the full 35 pt rect width.
-        let r_dots = text_run(
-            ui.Rect.new(0.0, 0.0, 35.0, 20.0), no_clip,
-            0, 4, BODY_SIZE_PT, ui.FACE_REGULAR, flags | 2u8, 0, 0, 0, 255,
-        )
+        let r_dots = body_run(ui.Rect.new(0.0, 0.0, 35.0, 20.0), no_clip, (0, 4), flags | 2u8)
         assert expand_frame_runs_with(
             host, [r_dots], b"abcd", [], 35.0, 4, true, mut out, mut frame_bytes,
         )

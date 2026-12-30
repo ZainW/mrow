@@ -70,6 +70,11 @@ _Static_assert(MAX_CLIPS == UI_CLIP_CAP, "MAX_CLIPS must match ui_clips.h UI_CLI
 // must not be mistaken for a pure overflow reset and charge the overflow cooldown.
 #define ATLAS_RESET_OTHER    1u
 #define ATLAS_RESET_OVERFLOW 2u
+// Per-frame glyph-cache overflow provenance for the one-shot offscreen retry.
+#define GLYPH_OVF_MONO       (1u << 0)
+#define GLYPH_OVF_COLOR      (1u << 1)
+#define GLYPH_OVF_LARGE      (1u << 2)
+#define GLYPH_OVF_HASH       (1u << 3)
 #define ATLAS_DROP_RETRY_BASE_NS (16uLL * 1000000uLL)
 #define ATLAS_DROP_RETRY_MAX_NS  (250uLL * 1000000uLL)
 #define GLYPH_RASTER_BUDGET_NS      (4uLL * 1000000uLL)
@@ -108,8 +113,8 @@ _Static_assert((size_t)GLYPH_MAX_PX * (size_t)GLYPH_MAX_PX * 4u <= LARGE_GLYPH_B
 #define WIDTH_CACHE_SIZE  4096
 #define WIDTH_MAX_BYTES   96
 #define CTFRAME_CACHE_SIZE 128
-// Image ids are 1..MAX_IMAGES; 0 names none.
-#define MAX_IMAGES       256
+// Image ids are 1..UI_MAX_IMAGES; 0 names none.
+#define MAX_IMAGES       UI_MAX_IMAGES
 // TextRun.face slots 0..6 are the system faces; from FACE_USER on an app registers its own.
 #define FACE_MONO         4
 #define FACE_LIGHT        5
@@ -283,7 +288,8 @@ typedef struct {
 
 typedef struct {
     CTFontRef       font;
-    CFDictionaryRef attrs; // Lazily allocated { kCTFontAttributeName: font }; render-thread only.
+    // Lazily allocated [0]=default, [1]=kCTKernAttributeName 0; render-thread only.
+    CFDictionaryRef attrs[2];
     uint32_t        id;
     uint64_t        last_use;
     bool            read;  // The rest is read from the font once.
@@ -311,6 +317,8 @@ typedef struct {
     double              wght;
     // Points of space after every cluster (`track=-0.2` in the slot's features); 0 for none.
     double              track;
+    // `kern=0` in the slot's features: CoreText needs kCTKernAttributeName 0 to honor it.
+    bool                disable_kern;
 } FaceSlot;
 
 typedef struct {
@@ -493,6 +501,7 @@ struct UiMetal {
     uint32_t                   atlas_size;
     id<MTLTexture>             large_glyph_tex[LARGE_GLYPH_CAP];
     uint64_t                   large_glyph_last_frame[LARGE_GLYPH_CAP];
+    uint8_t                    large_glyph_spill_kind[LARGE_GLYPH_CAP];
     uint64_t                   glyph_frame_seq;
     uint64_t                   dedicated_alloc_fail_frame;
     uint64_t                   atlas_grow_fail_frame;
@@ -503,7 +512,10 @@ struct UiMetal {
     uint32_t                   large_glyph_count;
     size_t                     large_glyph_bytes;
     bool                       glyph_limit_reported;
+    bool                       glyph_map_has_entries;
     bool                       atlas_overflowed;
+    uint8_t                    frame_overflow_mask;
+    uint64_t                   frame_dropped_glyphs;
     uint64_t                   last_atlas_reset_ns;
 #ifdef UI_METAL_TEST
     bool                       used_metallib;
@@ -535,6 +547,7 @@ struct UiMetal {
     uint32_t                   test_color_raster_scratch_attempts;
     uint64_t                   test_drop_retry_base_ns;
     uint64_t                   test_frame_wait_ns;
+    uint64_t                   test_now_ns;
 #endif
     id<MTLTexture>             icon_atlas_tex;
     id<MTLTexture>             icon_atlas_prev; // Pending staged growth copy source until commit.
@@ -581,6 +594,8 @@ struct UiMetal {
     // allocation. Storage failures discard the frame, never an overlay suffix.
     uint64_t                   dropped_frames;
     uint64_t                   dropped_quads;
+    uint64_t                   atlas_overflows;
+    uint64_t                   dropped_glyphs;
     // Glyphs reset only on face/scale changes; icons also reset on atlas exhaustion.
     // Atomic so concurrent replace_face / eviction cannot race or lose a reset.
     _Atomic uint32_t           atlas_reset_bits;
@@ -719,6 +734,9 @@ struct UiMetal {
 };
 
 static inline uint64_t now_ns(const UiMetal *m) {
+#ifdef UI_METAL_TEST
+    if (m->test_now_ns != 0uLL) return m->test_now_ns;
+#endif
     uint64_t t = mach_absolute_time();
     // An unreadable timebase must not divide by zero: a submit latency is still a number, so a
     // ratio of 0/0 reads as nanoseconds being Mach ticks rather than crashing the frame.
@@ -1087,12 +1105,17 @@ static CTFontRef registered_font(const FaceSlot *f, CGFloat pt) {
 
 // The attributes a run is laid out with: its font, and its slot's letter spacing. Tracking adds
 // its space after each cluster once the line is shaped and leaves out the optional ligatures.
-static CFMutableDictionaryRef copy_text_attrs(CTFontRef font, double track) {
+static CFMutableDictionaryRef copy_text_attrs(CTFontRef font, double track, bool disable_kern) {
     CFMutableDictionaryRef attrs = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
     if (!attrs) return NULL;
     CFDictionarySetValue(attrs, kCTFontAttributeName, font);
     CFNumberRef space = track != 0.0 ? CFNumberCreate(NULL, kCFNumberDoubleType, &track) : NULL;
     if (space) { CFDictionarySetValue(attrs, kCTTrackingAttributeName, space); CFRelease(space); }
+    if (disable_kern) {
+        CGFloat zero = 0.0;
+        CFNumberRef kern = CFNumberCreate(NULL, kCFNumberCGFloatType, &zero);
+        if (kern) { CFDictionarySetValue(attrs, kCTKernAttributeName, kern); CFRelease(kern); }
+    }
     return attrs;
 }
 
@@ -1261,6 +1284,7 @@ typedef struct {
     bool   styled;
     bool   registered;
     bool   lean;
+    bool   disable_kern;
     double track;
 } FaceMeta;
 
@@ -1274,9 +1298,10 @@ static CTFontRef copy_font_with_meta(UiMetal *m, uint16_t size_milli, uint8_t fa
         const FaceSlot *f = &m->faces[face];
         *meta = (FaceMeta){
             .system_mono = face == FACE_MONO && f->desc == NULL,
-            .styled = f->features != NULL || f->track != 0.0,
+            .styled = f->features != NULL || f->track != 0.0 || f->disable_kern,
             .registered = f->desc != NULL,
             .lean = f->desc != NULL && f->lean,
+            .disable_kern = f->disable_kern,
             .track = f->track,
         };
     }
@@ -1286,6 +1311,29 @@ static CTFontRef copy_font_with_meta(UiMetal *m, uint16_t size_milli, uint8_t fa
 
 static CTFontRef copy_font(UiMetal *m, uint16_t size_milli, uint8_t face) {
     return copy_font_with_meta(m, size_milli, face, NULL);
+}
+
+// Returns a +1 CoreText attribute dictionary for `font`. CoreText ignores OpenType kern=0 in
+// kCTFontFeatureSettingsAttribute, so disabling kerning requires kCTKernAttributeName = 0.
+static CFDictionaryRef create_font_attrs(CTFontRef font, CTParagraphStyleRef pstyle,
+                                         bool disable_kern) {
+    const void *keys[3] = { kCTFontAttributeName, NULL, NULL };
+    const void *vals[3] = { font, NULL, NULL };
+    CFIndex count = 1;
+    if (pstyle) { keys[count] = kCTParagraphStyleAttributeName; vals[count++] = pstyle; }
+    CFNumberRef zero_kern = NULL;
+    if (disable_kern) {
+        CGFloat zero = 0.0;
+        zero_kern = CFNumberCreate(NULL, kCFNumberCGFloatType, &zero);
+        if (!zero_kern) return NULL;
+        keys[count] = kCTKernAttributeName;
+        vals[count++] = zero_kern;
+    }
+    CFDictionaryRef attrs = CFDictionaryCreate(NULL, keys, vals, count,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    if (zero_kern) CFRelease(zero_kern);
+    return attrs;
+}
 }
 
 // Releases every cached multiline frame and drops its text copies.
@@ -1343,6 +1391,7 @@ static void replace_face(UiMetal *m, uint8_t face, CTFontDescriptorRef desc, boo
         old_features = slot->features;
         slot->features = NULL;
         slot->track = 0.0;
+        slot->disable_kern = false;
     }
     evict_cached_fonts_locked(m, face);
     // Before the first font is made nothing has been measured or drawn, and an app registers
@@ -1432,7 +1481,7 @@ void ui_metal_warm_face(const uint8_t *path, uint64_t len, uint32_t weight) {
     FaceSlot slot = { .desc = file_desc(path, len), .file = true, .wght = axis_weight(weight) };
     if (!slot.desc) return;
     CTFontRef font = registered_font(&slot, 13.0);
-    CFDictionaryRef attrs = font ? copy_text_attrs(font, 0.0) : NULL;
+    CFDictionaryRef attrs = font ? copy_text_attrs(font, 0.0, false) : NULL;
     CFAttributedStringRef str = attrs ? CFAttributedStringCreate(NULL, CFSTR("Review"), attrs) : NULL;
     CTLineRef line = str ? CTLineCreateWithAttributedString(str) : NULL;
     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
@@ -1515,6 +1564,7 @@ bool ui_metal_set_face_features(UiMetal *m, uint32_t face, const uint8_t *spec, 
     while (end > start && is_feature_ws(spec[end - 1u])) end--;
     CFMutableArrayRef arr = NULL;
     double track = 0.0;
+    bool disable_kern = false;
     if (start < end) {
         arr = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
         if (!arr) return false;
@@ -1578,6 +1628,7 @@ bool ui_metal_set_face_features(UiMetal *m, uint32_t face, const uint8_t *spec, 
             if (num) CFRelease(num);
             if (tag) CFRelease(tag);
             if (!entry) { CFRelease(arr); return false; }
+            if (memcmp(tag_ptr, "kern", 4u) == 0) disable_kern = (val == 0);
             if (comma == end) break;
             pos = comma + 1u;
         }
@@ -1588,6 +1639,7 @@ bool ui_metal_set_face_features(UiMetal *m, uint32_t face, const uint8_t *spec, 
     old_features = m->faces[face].features;
     m->faces[face].features = arr;
     m->faces[face].track = track;
+    m->faces[face].disable_kern = disable_kern;
     evict_cached_fonts_locked(m, (uint8_t)face);
     bool used = m->font_clock > 0u;
     os_unfair_lock_unlock(&m->font_mu);
@@ -1849,11 +1901,12 @@ uint64_t ui_metal_field_offsets(UiMetal *m, const uint8_t *text, uint64_t len, f
         !isfinite(size) || size <= 0 || face > UINT32_MAX) return 0;
     uint16_t sm = txb_size_milli(size);
     if (sm == 0u) return 0;
-    CTFontRef font = copy_font(m, sm, measure_key_face((uint32_t)face));
+    FaceMeta meta = { 0 };
+    CTFontRef font = copy_font_with_meta(m, sm, measure_key_face((uint32_t)face), &meta);
     if (!font) return 0;
     NSString *string = [[NSString alloc] initWithBytes:text length:len encoding:NSUTF8StringEncoding];
     if (!string) { CFRelease(font); return 0; }
-    NSDictionary *style = CFBridgingRelease(copy_text_attrs(font, face_track(m, (uint8_t)face)));
+    NSDictionary *style = CFBridgingRelease(copy_text_attrs(font, face_track(m, (uint8_t)face), meta.disable_kern));
     NSAttributedString *attr = CFBridgingRelease(copy_styled((__bridge CFStringRef)string, (__bridge CFDictionaryRef)style));
     CTLineRef line = attr ? CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)attr) : NULL;
     if (!line) { CFRelease(font); return 0; }
@@ -2105,10 +2158,11 @@ bool ui_metal_measure_probe(UiMetal *m, const uint8_t *text, uint64_t len, float
         (void)ui_metal_field_offsets(m, bytes, rest, size, face, &before, 1u, &x, 1u);
     } else {
         uint16_t sm = txb_size_milli(size);
-        CTFontRef font = sm ? copy_font(m, sm, (uint8_t)face) : NULL;
+        FaceMeta meta = { 0 };
+        CTFontRef font = sm ? copy_font_with_meta(m, sm, (uint8_t)face, &meta) : NULL;
         NSString *string = [[NSString alloc] initWithBytes:bytes length:rest encoding:NSUTF8StringEncoding];
         NSString *head = [[NSString alloc] initWithBytes:bytes length:before encoding:NSUTF8StringEncoding];
-        NSDictionary *style = font ? CFBridgingRelease(copy_text_attrs(font, face_track(m, (uint8_t)face))) : nil;
+        NSDictionary *style = font ? CFBridgingRelease(copy_text_attrs(font, face_track(m, (uint8_t)face), meta.disable_kern)) : nil;
         NSAttributedString *attr = string && style ? CFBridgingRelease(copy_styled((__bridge CFStringRef)string, (__bridge CFDictionaryRef)style)) : nil;
         CTLineRef line = attr ? CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)attr) : NULL;
         if (line && head) (void)letter_edge(line, string, (CFIndex)head.length, kind == 2u, &x);
@@ -2230,6 +2284,7 @@ float ui_metal_measure_text(
     }
 
     CTFontRef font = NULL;
+    FaceMeta meta = { 0 };
     if (custom_family) {
         CGFloat pt = (CGFloat)size_milli / 64.0;
         if (pt < FACE_SYSTEM_MIN_PT) pt = FACE_SYSTEM_MIN_PT;
@@ -2250,10 +2305,12 @@ float ui_metal_measure_text(
                 font = with_weight(font, pt, (uint8_t)(face > 3u ? 3u : face));
             }
         }
-        if (!font) font = copy_font(m, size_milli, (uint8_t)(face <= FACE_MONO ? face : 0u));
+        if (!font) font = copy_font_with_meta(m, size_milli,
+            (uint8_t)(face <= FACE_MONO ? face : 0u), &meta);
     } else {
-        font = copy_font(m, size_milli, face);
+        font = copy_font_with_meta(m, size_milli, face, &meta);
     }
+    bool disable_kern = meta.disable_kern;
     if (!font) return 0.0f;
 
     CFStringRef str = CFStringCreateWithBytesNoCopy(NULL, text, (CFIndex)text_len, kCFStringEncodingUTF8, false, kCFAllocatorNull);
@@ -2261,7 +2318,7 @@ float ui_metal_measure_text(
         CFRelease(font);
         return 0.0f;
     }
-    CFDictionaryRef attrs = copy_text_attrs(font, custom_family ? 0.0 : face_track(m, face));
+    CFDictionaryRef attrs = copy_text_attrs(font, custom_family ? 0.0 : face_track(m, face), disable_kern);
     CFAttributedStringRef astr = attrs ? copy_styled(str, attrs) : NULL;
     CTLineRef line = astr ? CTLineCreateWithAttributedString(astr) : NULL;
     double tw = line ? CTLineGetTypographicBounds(line, NULL, NULL, NULL) : 0.0;
@@ -2495,6 +2552,11 @@ bool ui_metal_clear_external(UiMetal *m, uint32_t slot) {
     return had;
 }
 
+static inline void note_atlas_overflow(UiMetal *m, uint8_t kind) {
+    m->atlas_overflowed = true;
+    m->frame_overflow_mask |= kind;
+}
+
 // A reserved coverage texture makes every capacity/allocation failure visible, even when the
 // small atlas and hash table are full. Whitespace still has an honestly empty entry.
 static const AtlasEntry *glyph_fallback(UiMetal *m) {
@@ -2503,6 +2565,7 @@ static const AtlasEntry *glyph_fallback(UiMetal *m) {
         ui_mac_diagnostic("ui.gpu", "ui metal: glyph cache or raster limit reached; drawing missing-glyph boxes");
         m->glyph_limit_reported = true;
     }
+    m->frame_dropped_glyphs++;
     return &box;
 }
 
@@ -2759,6 +2822,9 @@ void ui_metal_test_set_glyph_budget(UiMetal *m, uint32_t min_per_frame, uint64_t
 }
 bool ui_metal_test_glyph_budget_short(UiMetal *m) { return m ? m->glyph_budget_short : false; }
 uint64_t ui_metal_test_last_atlas_reset_ns(UiMetal *m) { return m ? m->last_atlas_reset_ns : 0uLL; }
+void ui_metal_test_set_now_ns(UiMetal *m, uint64_t ns) {
+    if (m) m->test_now_ns = ns;
+}
 void ui_metal_test_mark_atlas_overflow(UiMetal *m) {
     if (m) m->atlas_overflowed = true;
 }
@@ -2952,7 +3018,7 @@ static void clear_font_ids(UiMetal *m) {
         memset(m->cp_glyphs, 0, (size_t)CP_GLYPH_SETS * CP_GLYPH_WAYS * sizeof(CpGlyphEntry));
     }
     for (uint32_t i = 0; i < m->font_id_count; i++) {
-        if (m->font_ids[i].attrs) CFRelease(m->font_ids[i].attrs);
+        for (int k = 0; k < 2; k++) if (m->font_ids[i].attrs[k]) CFRelease(m->font_ids[i].attrs[k]);
         if (m->font_ids[i].font) CFRelease(m->font_ids[i].font);
         m->font_ids[i] = (FontIdEntry){ 0 };
     }
@@ -2997,11 +3063,14 @@ static uint32_t font_id_for_ctfont(UiMetal *m, CTFontRef font) {
             m->last_font = NULL;
             m->last_font_id = 0u;
         }
-        if (m->font_ids[slot].attrs) CFRelease(m->font_ids[slot].attrs);
+        for (int k = 0; k < 2; k++)
+            if (m->font_ids[slot].attrs[k]) CFRelease(m->font_ids[slot].attrs[k]);
         if (m->font_ids[slot].font) CFRelease(m->font_ids[slot].font);
     }
     CFRetain(font);
-    m->font_ids[slot] = (FontIdEntry){ .font = font, .attrs = NULL, .id = new_id, .last_use = ++m->font_id_clock };
+    m->font_ids[slot] = (FontIdEntry){
+        .font = font, .attrs = { NULL, NULL }, .id = new_id, .last_use = ++m->font_id_clock,
+    };
     m->last_font = font;
     m->last_font_id = new_id;
     return new_id;
@@ -3042,20 +3111,20 @@ static CTFontRef font_for_id(UiMetal *m, uint32_t font_id) {
     return NULL;
 }
 
-// Returns a borrowed { kCTFontAttributeName: font } dictionary owned by FontIdEntry (render-thread
-// only; valid until the next font_id_for_ctfont eviction or clear_font_ids). Caller does not release.
-static CFDictionaryRef font_attrs_for_ctfont(UiMetal *m, CTFontRef font) {
+// Returns a borrowed attribute dictionary owned by FontIdEntry (render-thread only; valid until
+// the next font_id_for_ctfont eviction or clear_font_ids). Keyed by disable_kern so faces sharing
+// a CFEqual CTFontRef do not collide. Caller does not release.
+static CFDictionaryRef font_attrs_for_ctfont(UiMetal *m, CTFontRef font, bool disable_kern) {
     uint32_t fid = font_id_for_ctfont(m, font);
     if (fid == 0u) return NULL;
+    size_t k = disable_kern ? 1u : 0u;
     for (uint32_t i = 0; i < m->font_id_count; i++) {
         if (m->font_ids[i].id == fid) {
-            if (!m->font_ids[i].attrs) {
-                const void *keys[1] = { kCTFontAttributeName };
-                const void *vals[1] = { m->font_ids[i].font };
-                m->font_ids[i].attrs = CFDictionaryCreate(NULL, keys, vals, 1,
-                    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+            if (!m->font_ids[i].attrs[k]) {
+                m->font_ids[i].attrs[k] =
+                    create_font_attrs(m->font_ids[i].font, NULL, disable_kern);
             }
-            return m->font_ids[i].attrs;
+            return m->font_ids[i].attrs[k];
         }
     }
     return NULL;
@@ -3099,6 +3168,10 @@ static inline uint32_t atlas_align_up(uint32_t v, uint16_t align) {
 
 static inline void atlas_packer_reset(AtlasPacker *p, uint16_t pad) {
     *p = (AtlasPacker){ .sx = pad, .sy = pad, .max_x = pad };
+}
+
+static inline bool atlas_packer_nonempty(const AtlasPacker *p, uint16_t pad) {
+    return p->sx > pad || p->sy > pad || p->sh > 0u || p->strip_n > 0u;
 }
 
 static bool atlas_rect_probe(uint32_t x0, uint32_t x1, uint32_t y1,
@@ -3503,8 +3576,9 @@ static const AtlasEntry *atlas_lookup_or_raster(
             return &m->glyph_map[slot];
         }
     }
-    // Never reset mid-frame on pressure; schedule a cooldown-gated reset at the start of a later frame so a working set larger than the cache cannot thrash every frame.
-    m->atlas_overflowed = true;
+    // Never reset mid-lookup on pressure: offscreen frames may reset and retry once before
+    // encoding, while onscreen frames schedule a cooldown-gated reset on a later frame.
+    note_atlas_overflow(m, GLYPH_OVF_HASH);
     return glyph_fallback(m);
 
 miss:;
@@ -3540,6 +3614,7 @@ miss:;
     int gh = py1 - py0;
     if (gw <= 0 || gh <= 0 || bb.size.width <= 0.0 || bb.size.height <= 0.0) {
         m->glyph_map[idx] = (AtlasEntry){ .key = key, .used = true };
+        m->glyph_map_has_entries = true;
         return &m->glyph_map[idx];
     }
     if (gw > GLYPH_MAX_PX || gh > GLYPH_MAX_PX) goto fallback;
@@ -3566,24 +3641,23 @@ miss:;
     if (dedicated) {
         if (m->large_glyph_count == LARGE_GLYPH_CAP ||
             bytes > LARGE_GLYPH_BYTES - m->large_glyph_bytes) {
-            bool reclaimable = !was_large;
-            if (!reclaimable) {
-                // Schedule a reset for large glyphs only when a dedicated slot is stale from an
-                // earlier frame, so repeating one overfull frame cannot thrash.
-                for (uint32_t i = 0; i < m->large_glyph_count; i++) {
-                    if (m->large_glyph_last_frame[i] != m->glyph_frame_seq) {
-                        reclaimable = true;
-                        break;
-                    }
-                }
+            // Schedule a reset when a dedicated slot is stale from an earlier frame or holds a
+            // spilled small glyph that a clean atlas can repack; repeating an overfull frame of
+            // genuinely large glyphs cannot thrash.
+            uint8_t kind = was_large ? 0u : (color ? GLYPH_OVF_COLOR : GLYPH_OVF_MONO);
+            for (uint32_t i = 0; i < m->large_glyph_count; i++) {
+                if (m->large_glyph_last_frame[i] != m->glyph_frame_seq) kind |= GLYPH_OVF_LARGE;
+                kind |= m->large_glyph_spill_kind[i];
             }
-            if (reclaimable) m->atlas_overflowed = true;
+            if (kind != 0u) note_atlas_overflow(m, kind);
             return glyph_fallback(m);
         }
         // Bound dedicated texture allocation failures to one attempt per frame so persistent OOM
         // skips re-rasterizing later occurrences; the refund on !tex prevents budget-short spins.
         if (m->dedicated_alloc_fail_frame == m->glyph_frame_seq) {
-            if (!was_large) m->atlas_overflowed = true;
+            if (!was_large) {
+                note_atlas_overflow(m, color ? GLYPH_OVF_COLOR : GLYPH_OVF_MONO);
+            }
             return glyph_fallback(m);
         }
     }
@@ -3646,6 +3720,7 @@ miss:;
     }
     if (trim_t == trim_b) {
         m->glyph_map[idx] = (AtlasEntry){ .key = key, .used = true };
+        m->glyph_map_has_entries = true;
         return &m->glyph_map[idx];
     }
     while (trim_b > trim_t) {
@@ -3701,7 +3776,9 @@ miss:;
 #endif
         if (!tex) {
             m->dedicated_alloc_fail_frame = m->glyph_frame_seq;
-            if (!was_large) m->atlas_overflowed = true;
+            if (!was_large) {
+                note_atlas_overflow(m, color ? GLYPH_OVF_COLOR : GLYPH_OVF_MONO);
+            }
             // Refund only this single bounded attempt so persistent dedicated-texture OOM cannot
             // trip glyph_budget_short and spin an immediate redraw without forward progress.
             if (m->glyph_budget_active) {
@@ -3714,6 +3791,8 @@ miss:;
                  withBytes:color ? drawn + (size_t)trim_t * drawn_stride + (size_t)trim_l * 4u : src
                bytesPerRow:color ? drawn_stride : scratch_stride];
         m->large_glyph_last_frame[m->large_glyph_count] = m->glyph_frame_seq;
+        m->large_glyph_spill_kind[m->large_glyph_count] =
+            was_large ? 0u : (color ? GLYPH_OVF_COLOR : GLYPH_OVF_MONO);
         m->large_glyph_tex[m->large_glyph_count++] = tex;
         m->large_glyph_bytes += bytes;
         texture = (uint16_t)m->large_glyph_count;
@@ -3760,6 +3839,7 @@ miss:;
         .bx = (int16_t)px0, .by = (int16_t)(-py1),
         .used = true, .texture = texture, .color = color,
     };
+    m->glyph_map_has_entries = true;
     return &m->glyph_map[idx];
 
 fallback:
@@ -3969,7 +4049,7 @@ static bool cp_glyph_lookup(
         // keep the exact shaped glyph and advance (or cache CP_GLYPH_DEFER for multi-glyph,
         // non-zero-offset, RTL, or transformed runs) without bypassing cp_glyphs on steady frames.
         CFStringRef s = CFStringCreateWithCharactersNoCopy(NULL, u16, u16_n, kCFAllocatorNull);
-        CFDictionaryRef attrs = s ? font_attrs_for_ctfont(m, base_font) : NULL;
+        CFDictionaryRef attrs = s ? font_attrs_for_ctfont(m, base_font, false) : NULL;
         CFAttributedStringRef astr = (s && attrs) ? copy_styled(s, attrs) : NULL;
         owned_line = astr ? CTLineCreateWithAttributedString(astr) : NULL;
         if (astr) CFRelease(astr);
@@ -4303,7 +4383,7 @@ static void keep_set_line(UiMetal *m, Label *l, CTLineRef line, bool cut, float 
 
 // Return an owned, full-width line and, when it is cacheable, the slot that keeps it. Layout and
 // truncation stay separate: two views with different widths share this line, never its ellipsis.
-static CTLineRef copy_label(UiMetal *m, CTFontRef font, double track, const TextRun *run,
+static CTLineRef copy_label(UiMetal *m, CTFontRef font, double track, bool disable_kern, const TextRun *run,
                             const uint8_t *text, double *width, Label **out_slot) {
     uint32_t len = run->byte_len;
     Label *slot = NULL;
@@ -4338,8 +4418,8 @@ static CTLineRef copy_label(UiMetal *m, CTFontRef font, double track, const Text
         ? CFStringCreateWithBytes(NULL, text, len, kCFStringEncodingUTF8, false)
         : CFStringCreateWithBytesNoCopy(NULL, text, len, kCFStringEncodingUTF8, false, kCFAllocatorNull);
     if (!str) return NULL;
-    CFDictionaryRef spaced = track != 0.0 ? copy_text_attrs(font, track) : NULL;
-    CFDictionaryRef attrs = spaced ? spaced : font_attrs_for_ctfont(m, font);
+    CFDictionaryRef spaced = track != 0.0 ? copy_text_attrs(font, track, disable_kern) : NULL;
+    CFDictionaryRef attrs = spaced ? spaced : font_attrs_for_ctfont(m, font, disable_kern);
     CFAttributedStringRef astr = attrs ? copy_styled(str, attrs) : NULL;
     if (spaced) CFRelease(spaced);
     CTLineRef line = astr ? CTLineCreateWithAttributedString(astr) : NULL;
@@ -4407,14 +4487,14 @@ static CTLineRef copy_cut(const uint8_t *text, uint32_t len, CFDictionaryRef att
 // `line` cut with a trailing "…" to `max_w` points: an owned line, or NULL to draw it whole. A
 // cached slot keeps the cut for its last width, so a static label never re-truncates.
 static CTLineRef copy_truncated(UiMetal *m, Label *slot, CTLineRef line, CTFontRef font, double track,
-                                const uint8_t *text, uint32_t len, float max_w, double *width) {
+                                bool disable_kern, const uint8_t *text, uint32_t len, float max_w, double *width) {
     if (slot && slot->trunc && slot->trunc_w == max_w) {
         *width = slot->trunc_width;
         return (CTLineRef)CFRetain(slot->trunc);
     }
     CFStringRef ell_s = CFStringCreateWithCString(NULL, "\xE2\x80\xA6", kCFStringEncodingUTF8);
-    CFDictionaryRef spaced = track != 0.0 ? copy_text_attrs(font, track) : NULL;
-    CFDictionaryRef ea = !ell_s ? NULL : spaced ? spaced : font_attrs_for_ctfont(m, font);
+    CFDictionaryRef spaced = track != 0.0 ? copy_text_attrs(font, track, disable_kern) : NULL;
+    CFDictionaryRef ea = !ell_s ? NULL : spaced ? spaced : font_attrs_for_ctfont(m, font, disable_kern);
     CFAttributedStringRef eas = ea ? CFAttributedStringCreate(NULL, ell_s, ea) : NULL;
     CTLineRef tok = eas ? CTLineCreateWithAttributedString(eas) : NULL;
     CTLineRef trunc = tok && !line_reads_left(line) ? copy_cut(text, len, ea, tok, max_w) : NULL;
@@ -4709,6 +4789,7 @@ static bool shape_runs_to_glyphs(
         GlyphInk ink = glyph_ink(m, tr->rgba);
 
         uint32_t g_start = *out_glyph_count;
+        uint64_t dropped_before = m->frame_dropped_glyphs;
         float zoom_y = ui_run_scale_y(tr, zoom);
         TextRun natural;
         if (zoom != 1.0f || zoom_y != 1.0f) {
@@ -4803,7 +4884,7 @@ static bool shape_runs_to_glyphs(
                     { kCTParagraphStyleSpecifierMaximumLineHeight, sizeof(CGFloat), &line_h },
                 };
                 CTParagraphStyleRef pstyle = CTParagraphStyleCreate(psettings, 4);
-                CFMutableDictionaryRef attrs = pstyle ? copy_text_attrs(font, cur_meta.track) : NULL;
+                CFMutableDictionaryRef attrs = pstyle ? copy_text_attrs(font, cur_meta.track, cur_meta.disable_kern) : NULL;
                 if (attrs) CFDictionarySetValue(attrs, kCTParagraphStyleAttributeName, pstyle);
                 CFAttributedStringRef astr = attrs ? copy_styled(str, attrs) : NULL;
                 if (attrs) CFRelease(attrs);
@@ -4908,9 +4989,11 @@ static bool shape_runs_to_glyphs(
                             by = tr->rect[1] + tr->rect[3] - (float)origins[li].y;
                         }
                         CTLineRef ln = (CTLineRef)CFArrayGetValueAtIndex(lines, idx);
+                        // Natural-aligned CTFrame already offsets RTL origins[li].x to the right
+                        // edge; CTLineGetPenOffsetForFlush is measured from the box's left edge.
                         float bx = tr->rect[0] + (float)origins[li].x;
                         if (al == 1u || al == 2u) {
-                            bx += (float)CTLineGetPenOffsetForFlush(ln, al == 1u ? 0.5 : 1.0, (double)tr->rect[2]);
+                            bx = tr->rect[0] + (float)CTLineGetPenOffsetForFlush(ln, al == 1u ? 0.5 : 1.0, (double)tr->rect[2]);
                         }
                         ok = emit_ct_line_glyphs(m, ln, tr->size_milli, tr->face, bx, by, set_shift, set_loose, &ink, clip_ix, out_glyphs, out_glyph_count);
                         if (!ok) break;
@@ -4932,13 +5015,13 @@ static bool shape_runs_to_glyphs(
                                                   out_glyphs, out_glyph_count, &ok)) {
                 double tw = 0;
                 Label *slot = NULL;
-                CTLineRef line = copy_label(m, font, cur_meta.track, sl, text_bytes + sl->byte_off, &tw, &slot);
+                CTLineRef line = copy_label(m, font, cur_meta.track, cur_meta.disable_kern, sl, text_bytes + sl->byte_off, &tw, &slot);
                 if (line) {
                     CTLineRef draw_line = line;
                     if (!self_clipped_scroll && tw > sl->rect[2] + 1.0 && sl->rect[2] > 20.0) {
                         double cut_w = tw;
-                        CTLineRef trunc = copy_truncated(m, slot, line, font, cur_meta.track, text_bytes + sl->byte_off,
-                                                         sl->byte_len, sl->rect[2], &cut_w);
+                        CTLineRef trunc = copy_truncated(m, slot, line, font, cur_meta.track, cur_meta.disable_kern,
+                                                         text_bytes + sl->byte_off, sl->byte_len, sl->rect[2], &cut_w);
                         if (trunc) { draw_line = trunc; tw = cut_w; }
                     }
                     uint8_t al = sl->align & 0x03u;
@@ -4987,6 +5070,7 @@ static bool shape_runs_to_glyphs(
             if (base_slot == MAX_CLIPS) {
                 // Fail closed when this run needs a clip slot and the clip table is full.
                 *out_glyph_count = g_start;
+                m->frame_dropped_glyphs = dropped_before;
                 if (__builtin_expect(m->trace.enabled, 0)) {
                     if (want_overlay) m->trace.cur.ov_runs--; else m->trace.cur.base_runs--;
                 }
@@ -7208,6 +7292,55 @@ static uint32_t consume_async_failures(UiMetal *m) {
     return failed;
 }
 
+// Wait until no submitted command buffer remains in flight, accounting for permits this caller
+// already holds (0 before acquiring the frame permit, 1 while holding it). Releases only the
+// extra permits taken here so the caller's held count is unchanged.
+static bool wait_gpu_idle_with_held(UiMetal *m, uint32_t already_held) {
+    dispatch_time_t idle_by = dispatch_time(DISPATCH_TIME_NOW, (int64_t)metal_frame_wait_ns(m));
+    uint32_t need = RING_COUNT - already_held;
+    uint32_t extra = 0u;
+    while (extra < need && dispatch_semaphore_wait(m->inflight, idle_by) == 0) extra++;
+    for (uint32_t i = 0u; i < extra; i++) dispatch_semaphore_signal(m->inflight);
+    return extra == need;
+}
+
+// Caller must have drained all RING_COUNT in-flight permits before wiping glyph atlases.
+static void reset_glyph_atlas_idle(UiMetal *m, uint32_t atlas_reasons, bool use_offscreen) {
+    m->atlas_overflowed = false;
+    if (!m->headless) m->immediate_wake_needed = true;
+    if (!m->headless && use_offscreen) m->frame_atlas_reset = true;
+    if (atlas_reasons == ATLAS_RESET_OVERFLOW) {
+        uint64_t rt = now_ns(m);
+        m->last_atlas_reset_ns = rt ? rt : 1uLL;
+    }
+    m->atlas_prev = nil;
+    memset(m->glyph_map, 0, sizeof(m->glyph_map));
+    m->glyph_map_has_entries = false;
+    atlas_packer_reset(&m->glyph_pack, 1u);
+    if (use_direct_atlas_upload(m)) {
+        // All RING_COUNT permits were drained by the caller; zero now before direct uploads.
+        if (m->atlas_tex) {
+            clear_atlas_rect(m, m->atlas_tex, 0u, 0u, m->atlas_size, m->atlas_size, 1u);
+            m->atlas_needs_clear = false;
+        }
+    } else {
+        if (m->atlas_tex) m->atlas_needs_clear = true;
+    }
+    clear_font_ids(m);
+    txb_frame_cache_clear(m);
+    m->glyph_blit_n = 0;
+    m->glyph_stage_used = 0;
+    for (uint32_t i = 0; i < m->large_glyph_count; i++) {
+        m->large_glyph_tex[i] = nil;
+        m->large_glyph_spill_kind[i] = 0u;
+    }
+    m->large_glyph_count = 0;
+    m->large_glyph_bytes = 0;
+    m->glyph_limit_reported = false;
+    m->last_frame.valid = false;
+    atomic_store(&m->offscreen_fresh, false);
+}
+
 // Caller must have drained all RING_COUNT in-flight permits before wiping icon_atlas_tex.
 static void reset_icon_atlas_idle(UiMetal *m) {
     if (!m->headless) m->immediate_wake_needed = true;
@@ -7297,7 +7430,9 @@ uint64_t ui_metal_render_frame(
             atomic_fetch_or_explicit(&m->atlas_reset_bits, ATLAS_RESET_OTHER, memory_order_release);
         }
         if (++m->glyph_frame_seq == 0uLL) m->glyph_frame_seq = 1uLL;
-        if (m->atlas_overflowed && atlas_reset_ready(m)) {
+        // Offscreen renders bypass the wall-clock cooldown so rapid headless frames reclaim stale
+        // glyphs immediately; live onscreen presentation keeps ATLAS_RESET_COOLDOWN_NS.
+        if (m->atlas_overflowed && (use_offscreen || atlas_reset_ready(m))) {
             m->atlas_overflowed = false;
             atomic_fetch_or_explicit(&m->atlas_reset_bits, ATLAS_RESET_OVERFLOW, memory_order_release);
         }
@@ -7307,11 +7442,7 @@ uint64_t ui_metal_render_frame(
             // submitted frame is still reading the texels this frame is about to overwrite. If the
             // GPU does not idle within FRAME_WAIT_NS, leave the atlas exhausted and drop this frame
             // rather than overwrite texels a live frame still samples.
-            dispatch_time_t idle_by = dispatch_time(DISPATCH_TIME_NOW, (int64_t)metal_frame_wait_ns(m));
-            uint32_t held = 0;
-            while (held < RING_COUNT && dispatch_semaphore_wait(m->inflight, idle_by) == 0) held++;
-            for (uint32_t i = 0; i < held; i++) dispatch_semaphore_signal(m->inflight);
-            if (held < RING_COUNT) {
+            if (!wait_gpu_idle_with_held(m, 0u)) {
                 m->dropped_frames++;
                 if (tracing) trace_finish_drop(m, use_offscreen, sync_transaction, t_tr0, t_tr0, 0uLL, TRACE_PH_PERMIT, 0u, &tf);
                 finish_onscreen_drop(m, use_offscreen);
@@ -7322,36 +7453,7 @@ uint64_t ui_metal_render_frame(
             // Clear the reasons before resetting so a concurrent replace_face / eviction cannot be lost.
             uint32_t atlas_reasons = atomic_exchange_explicit(&m->atlas_reset_bits, 0u, memory_order_acq_rel);
             if (atlas_reasons != 0u) {
-                m->atlas_overflowed = false;
-                if (!m->headless) m->immediate_wake_needed = true;
-                if (!m->headless && use_offscreen) m->frame_atlas_reset = true;
-                if (atlas_reasons == ATLAS_RESET_OVERFLOW) {
-                    uint64_t rt = now_ns(m);
-                    m->last_atlas_reset_ns = rt ? rt : 1uLL;
-                }
-                m->atlas_prev = nil;
-                memset(m->glyph_map, 0, sizeof(m->glyph_map));
-                atlas_packer_reset(&m->glyph_pack, 1u);
-                if (use_direct_atlas_upload(m)) {
-                    // All RING_COUNT permits were drained above; zero now before direct uploads.
-                    if (m->atlas_tex) {
-                        clear_atlas_rect(m, m->atlas_tex, 0u, 0u,
-                                         m->atlas_size, m->atlas_size, 1u);
-                        m->atlas_needs_clear = false;
-                    }
-                } else {
-                    if (m->atlas_tex) m->atlas_needs_clear = true;
-                }
-                clear_font_ids(m);
-                txb_frame_cache_clear(m);
-                m->glyph_blit_n = 0;
-                m->glyph_stage_used = 0;
-                for (uint32_t i = 0; i < m->large_glyph_count; i++) m->large_glyph_tex[i] = nil;
-                m->large_glyph_count = 0;
-                m->large_glyph_bytes = 0;
-                m->glyph_limit_reported = false;
-                m->last_frame.valid = false;
-                atomic_store(&m->offscreen_fresh, false);
+                reset_glyph_atlas_idle(m, atlas_reasons, use_offscreen);
             }
             if (atomic_exchange_explicit(&m->icon_atlas_full, false, memory_order_acq_rel)) {
                 reset_icon_atlas_idle(m);
@@ -7411,6 +7513,8 @@ uint64_t ui_metal_render_frame(
         m->glyph_blit_n = 0;
         m->glyph_stage_short = false;
         m->glyph_budget_short = false;
+        m->frame_overflow_mask = 0u;
+        m->frame_dropped_glyphs = 0u;
         m->glyph_raster_n = 0u;
         m->glyph_raster_ns = 0uLL;
         bool can_wake = atomic_load_explicit(&m->has_icon_ready_cb, memory_order_acquire);
@@ -7654,6 +7758,20 @@ uint64_t ui_metal_render_frame(
             t_tr_p = t;
         }
 
+        uint8_t prior_glyph_mask = 0u;
+        if (use_offscreen) {
+            if (atlas_packer_nonempty(&m->glyph_pack, 1u)) prior_glyph_mask |= GLYPH_OVF_MONO;
+            if (m->large_glyph_count > 0u) prior_glyph_mask |= GLYPH_OVF_LARGE;
+            if (m->glyph_map_has_entries) prior_glyph_mask |= GLYPH_OVF_HASH;
+        }
+        const uint32_t cn_before_glyphs = cn;
+        const bool direct_before_glyphs = m->frame_direct_upload;
+        const UiMetalTraceFrameCur trace_before_glyphs = m->trace.cur;
+        bool frame_overflowed = false;
+        bool retried_atlas = false;
+        uint32_t base_g_count = 0u, ov_g_start = 0u, ov_g_count = 0u;
+        uint64_t base_dropped_glyphs = 0u;
+    shape_glyphs:;
         if (base_max_band == 0u) {
             if (runs && run_count && !shape_runs_to_glyphs(m, runs, run_count, text_bytes, text_len, false, -1,
                                                           &slot->glyphs, &gn, cdst, &cn, fb_cn)) {
@@ -7673,8 +7791,9 @@ uint64_t ui_metal_render_frame(
                 slot->base_bands.glyphs.count[b] = gn - s;
             }
         }
-        uint32_t base_g_count = gn;
-        uint32_t ov_g_start = gn;
+        base_g_count = gn;
+        ov_g_start = gn;
+        base_dropped_glyphs = m->frame_dropped_glyphs;
         if (ov_max_band == 0u) {
             if (runs && run_count && !shape_runs_to_glyphs(m, runs, run_count, text_bytes, text_len, true, -1,
                                                           &slot->glyphs, &gn, cdst, &cn, fb_cn)) {
@@ -7694,7 +7813,40 @@ uint64_t ui_metal_render_frame(
                 slot->ov_bands.glyphs.count[b] = gn - s;
             }
         }
-        uint32_t ov_g_count = gn - ov_g_start;
+        ov_g_count = gn - ov_g_start;
+        if (m->frame_overflow_mask != 0u) frame_overflowed = true;
+        if (use_offscreen && !retried_atlas &&
+            (m->frame_overflow_mask & prior_glyph_mask) != 0u &&
+            wait_gpu_idle_with_held(m, 1u)) {
+            // One-shot offscreen retry: reclaim stale prior-frame glyphs before creating a
+            // command buffer so the overflow frame itself avoids fallback boxes.
+            uint32_t reasons = ATLAS_RESET_OVERFLOW |
+                atomic_exchange_explicit(&m->atlas_reset_bits, 0u, memory_order_acq_rel);
+            reset_glyph_atlas_idle(m, reasons, true);
+            m->dedicated_alloc_fail_frame = 0uLL;
+            m->atlas_grow_fail_frame = 0uLL;
+            for (uint32_t i = 0u; i < CLIP_DEDUP_SIZE; i++) {
+                if (m->clip_dedup[i].gen == m->clip_dedup_gen &&
+                    m->clip_dedup[i].slot >= cn_before_glyphs) {
+                    m->clip_dedup[i].gen = 0u;
+                }
+            }
+            gn = 0u;
+            cn = cn_before_glyphs;
+            m->glyph_stage_dst = m->glyph_stage[ri]
+                ? (uint8_t *)m->glyph_stage[ri].contents : NULL;
+            m->glyph_stage_short = false;
+            m->glyph_budget_short = false;
+            m->frame_direct_upload = direct_before_glyphs;
+            m->frame_overflow_mask = 0u;
+            m->frame_dropped_glyphs = 0u;
+            base_dropped_glyphs = 0u;
+            m->glyph_raster_n = 0u;
+            m->glyph_raster_ns = 0uLL;
+            if (tracing) m->trace.cur = trace_before_glyphs;
+            retried_atlas = true;
+            goto shape_glyphs;
+        }
         m->glyph_budget_active = false;
 #ifdef UI_METAL_TEST
         m->last_clip_count = cn;
@@ -7917,6 +8069,21 @@ uint64_t ui_metal_render_frame(
         m->glyph_blit_n = 0;
         m->frame_direct_upload = false;
         m->last_frame = lf;
+        if (frame_overflowed) m->atlas_overflows++;
+        // Exclude fallback glyphs from an overlay pass that encode_frame_passes skipped.
+        uint64_t committed_dropped_glyphs =
+            (skip_overlay_on_base && overlay_tex == nil)
+                ? base_dropped_glyphs
+                : m->frame_dropped_glyphs;
+        if (committed_dropped_glyphs > 0u) {
+            m->dropped_glyphs += committed_dropped_glyphs;
+            if (!m->glyph_limit_reported) {
+                fprintf(stderr,
+                        "ui metal: glyph cache or raster limit reached; "
+                        "drawing missing-glyph boxes\n");
+                m->glyph_limit_reported = true;
+            }
+        }
 
         // The permit this frame took comes back exactly when the GPU finishes the command buffer.
         // The block holds only signals and async_state, never m: a destroy racing the GPU may free
@@ -8017,6 +8184,8 @@ uint64_t ui_metal_render_frame(
 
 uint64_t ui_metal_dropped_frames(UiMetal *m) { return m ? m->dropped_frames : 0; }
 uint64_t ui_metal_dropped_quads(UiMetal *m) { return m ? m->dropped_quads : 0; }
+uint64_t ui_metal_atlas_overflows(UiMetal *m) { return m ? m->atlas_overflows : 0; }
+uint64_t ui_metal_dropped_glyphs(UiMetal *m) { return m ? m->dropped_glyphs : 0; }
 
 // Flat fills and text compress faster and smaller without PNG row prediction.
 // Let ImageIO choose its usual filters for images and shaded surfaces.

@@ -64,41 +64,65 @@ priv fn paint_fallback(data: [u8], raw: Span) -> Span {
     if close >= s.end { span_empty() } else { trim_span(data, Span { start: close + 1, end: s.end }) }
 }
 
-/// Parses an SVG `fill` / `stroke` paint value.
-pub fn parse_paint(data: [u8], raw: Span) -> Option<PaintRef> {
+/// Non-URL SVG paint used both directly and as the fallback after `url(#id)`.
+@derive(Copy)
+priv enum PaintFallback {
+    Empty,
+    Color(Rgba8),
+    CurrentColor,
+}
+
+/// Converts a `PaintFallback` into the corresponding non-URL `PaintRef`.
+@inline
+priv fn fallback_to_paint(fb: PaintFallback) -> PaintRef {
+    match fb {
+        .Empty => .None
+        .Color(c) => .Color(c)
+        .CurrentColor => .CurrentColor
+    }
+}
+
+/// Parses a non-URL SVG paint token (`none`, `currentColor`, or a color value).
+priv fn parse_solid_paint(data: [u8], s: Span) -> Option<PaintFallback> {
+    if span_eq_ascii_lower(data, s, "none") { return .Some(.Empty) }
+    if span_eq_ascii_lower(data, s, "currentcolor") { return .Some(.CurrentColor) }
+    if parse_color(data, s) is .Some(c) { return .Some(.Color(c)) }
+    .None
+}
+
+/// Parses an SVG `fill` / `stroke` paint value together with any `url(#id)` fallback paint.
+priv fn parse_paint_with_fallback(data: [u8], raw: Span) -> Option<(PaintRef, PaintFallback)> {
     let s = trim_span(data, raw)
     if s.is_empty() { return .None }
-    if span_eq_ascii_lower(data, s, "none") { return .Some(.None) }
-    if span_eq_ascii_lower(data, s, "currentcolor") { return .Some(.CurrentColor) }
     if span_starts_with_lower(data, s, "url(") {
         let close = std.bytes.find_byte(data, s.start + 4, s.end, ')')
-        if close >= s.end {
-            return .None
-        }
+        if close >= s.end { return .None }
         let tail = trim_span(data, Span { start: close + 1, end: s.end })
-        if !tail.is_empty() &&
-            !span_eq_ascii_lower(data, tail, "none") &&
-            !span_eq_ascii_lower(data, tail, "currentcolor") &&
-            parse_color(data, tail) is .None {
-            return .None
+        let fallback = if tail.is_empty() {
+            PaintFallback.Empty
+        } else {
+            let .Some(fb) = parse_solid_paint(data, tail) else { return .None }
+            fb
         }
         let inner = trim_span(data, Span { start: s.start + 4, end: close })
         if !inner.is_empty() && (data[inner.start] == '"' || data[inner.start] == 39) {
             let quote = data[inner.start]
-            if inner.len() < 3 || data[inner.end - 1] != quote {
-                return .None
-            }
+            if inner.len() < 3 || data[inner.end - 1] != quote { return .None }
             inner = Span { start: inner.start + 1, end: inner.end - 1 }
         }
         if inner.len() >= 2 && data[inner.start] == '#' {
-            return .Some(.Url(Span { start: inner.start + 1, end: inner.end }))
+            return .Some((.Url(Span { start: inner.start + 1, end: inner.end }), fallback))
         }
         return .None
     }
-    if parse_color(data, s) is .Some(c) {
-        return .Some(.Color(c))
-    }
-    .None
+    let .Some(solid) = parse_solid_paint(data, s) else { return .None }
+    .Some((fallback_to_paint(solid), .Empty))
+}
+
+/// Parses an SVG `fill` / `stroke` paint value.
+pub fn parse_paint(data: [u8], raw: Span) -> Option<PaintRef> {
+    let .Some(parsed) = parse_paint_with_fallback(data, raw) else { return .None }
+    .Some(parsed.0)
 }
 
 @inline

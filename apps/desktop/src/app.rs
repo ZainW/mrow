@@ -406,6 +406,9 @@ impl App {
     pub fn set_ask_visible(&mut self, visible: bool) {
         if self.ask_visible != visible {
             self.panes_move();
+            if visible {
+                self.ask.retry_now();
+            }
         }
         self.ask_visible = visible;
         prefs::update(|p| p.ask_visible = visible);

@@ -11,7 +11,6 @@ priv fn pixels(body: str, at: [(u64, u64)]) -> Vec<u32> fails { Error } {
 }
 
 priv const LIME: u32 = 0xFF00_FF00
-priv const BLUE: u32 = 0xFFFF_0000
 priv const NONE: u32 = 0
 priv const LIME_BOX: str = "<rect width='20' height='20' fill='lime'/>"
 

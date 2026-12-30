@@ -524,7 +524,7 @@ test "macOS native host source contracts, shared ui_host_table wiring, and zero 
             "case 117: return 0xF728;", "case 115: return 0xF729;", "case 119: return 0xF72B;",
             "case 116: return 0xF72C;", "case 121: return 0xF72D;",
             "[s->window toggleFullScreen:nil];", "action:@selector(toggleFullScreen:)",
-            "[@\"Quit \" stringByAppendingString:title]",
+            "[@\"Quit \" stringByAppendingString:app_name]",
             "if (@available(macOS 26.0, *)) {", "NSClassFromString(@\"NSGlassEffectView\")",
             "[[NSVisualEffectView alloc] initWithFrame:frame];",
             "if (s->content_bg) s->content_bg.hidden = want;",
@@ -541,7 +541,7 @@ test "macOS native host source contracts, shared ui_host_table wiring, and zero 
             "static bool            g_app_inited = false;",
             "@interface UiAppDelegate : NSObject <NSApplicationDelegate>",
             "@interface UiWinDelegate : NSObject <NSWindowDelegate>",
-            "static void ensure_app_initialized(NSString *title)",
+            "static void ensure_app_initialized(void)",
             "static MacShell *borrow_shell_for_nswindow(NSWindow *win, uint64_t *handle_out)",
             "static bool any_live_inbox_pending(void)",
             "bool has_pending = any_live_inbox_pending();",
@@ -555,7 +555,7 @@ test "macOS native host source contracts, shared ui_host_table wiring, and zero 
             "panel.animationBehavior = NSWindowAnimationBehaviorNone;",
             "win.ignoresMouseEvents = s->ignores_mouse ? YES : NO;",
             "if (s->activating) mask &= ~NSWindowStyleMaskNonactivatingPanel;",
-            "} else if (s->no_key) {", "if (visible && !s->no_key && s->metal_view)",
+            "} else if (s->no_key) {", "if (visible && !s->no_key && s->metal_view && !s->window.attachedSheet)",
             "unregister_hotkey_shell(s, s->hotkeys[i].id);",
             "static void fill_display_metrics(NSScreen *scr, UiDisplayMetrics *out)",
             "if (@available(macOS 12.0, *)) {", "scr.safeAreaInsets",
@@ -693,6 +693,46 @@ test "headless macOS host coalesces trailing EV_MOVE to latest position without 
     }
 }
 
+priv fn compile_mac_shell_probe(
+    td: std.r#test.TempDir, name: str, probe: str, extra_flags: [str], extra_sources: [str],
+) -> str needs { std.sys.Fs, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let src = td.join("${name}.m")?
+    let bin = td.join("${name}.bin")?
+    std.sys.write_text(src, probe)?
+    let cmd = std.sys.command("xcrun")
+    for arg in ["clang", "-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Werror"] {
+        std.sys.arg(mut cmd, arg)
+    }
+    for flag in extra_flags { std.sys.arg(mut cmd, flag) }
+    for arg in ["-Ipkg/ui/mac", "-Ipkg/ui"] { std.sys.arg(mut cmd, arg) }
+    std.sys.arg(mut cmd, src)
+    for host in extra_sources { std.sys.arg(mut cmd, host) }
+    for host in ["pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m", "pkg/ui/mac/desk_mac.m"] { std.sys.arg(mut cmd, host) }
+    for framework in [
+        "UserNotifications", "Cocoa", "Metal", "QuartzCore", "CoreText", "ImageIO",
+        "UniformTypeIdentifiers", "Carbon", "CoreVideo", "IOSurface",
+    ] {
+        std.sys.arg(mut cmd, "-framework")
+        std.sys.arg(mut cmd, framework)
+    }
+    std.sys.arg(mut cmd, "-o")
+    std.sys.arg(mut cmd, bin)
+    let built = std.sys.Process.run_status(cmd)?
+    assert built.status is .Code(0)
+    bin
+}
+
+priv fn run_mac_shell_probe(
+    name: str, probe: str, extra_flags: [str], marker: str,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let td = std.r#test.TempDir.with_prefix("ui_mac_${name}")?
+    defer std.r#test.TempDir.close_quiet(move td)
+    let bin = compile_mac_shell_probe(td, name, probe, extra_flags, ["pkg/ui/mac/shell_mac.m"])?
+    let out = std.sys.Process.run_status(std.sys.command(bin))?
+    assert out.stdout.contains(marker)
+    assert out.status is .Code(0)
+}
+
 test "macOS shell syncs NSWindow appearance and keeps standard windows opaque with lazy glass/frost views" {
     assert ui.WINDOW_LIGHT == 16384u64
     provide { std.sys.FsSys, std.sys.SystemFs } {
@@ -747,10 +787,6 @@ test "macOS shell syncs NSWindow appearance and keeps standard windows opaque wi
     }
     if std.os.target_os() != 1u8 { return }
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
-        let td = std.r#test.TempDir.with_prefix("ui_mac_theme")?
-        defer std.r#test.TempDir.close_quiet(move td)
-        let src: str = td.join("theme.m")?
-        let bin: str = td.join("theme.bin")?
         let probe: str = r##"#import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 #import <QuartzCore/QuartzCore.h>
@@ -1085,22 +1121,7 @@ int main(void) {
     }
 }
 "##
-        std.sys.write_text(src, probe)?
-        let cmd = std.sys.command("xcrun")
-        for a in [
-            "clang", "-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-DUI_METAL_TEST",
-            "-Ipkg/ui/mac", "-Ipkg/ui",
-            src.clone(), "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m", "pkg/ui/mac/desk_mac.m", "-framework", "UserNotifications",
-            "-framework", "Cocoa", "-framework", "Metal", "-framework", "QuartzCore", "-framework", "CoreText",
-            "-framework", "ImageIO", "-framework", "UniformTypeIdentifiers", "-framework", "Carbon",
-            "-framework", "CoreVideo", "-framework", "IOSurface", "-o", bin.clone(),
-        ] { std.sys.arg(mut cmd, a) }
-        let built = std.sys.Process.run_status(cmd)?
-        assert built.status is std.sys.Exit.Code { code: 0 }
-        let rcmd = std.sys.command(bin)
-        let out = std.sys.Process.run_status(rcmd)?
-        assert out.stdout.contains("theme_mac=1")
-        assert out.status is std.sys.Exit.Code { code: 0 }
+        run_mac_shell_probe("theme", probe, ["-DUI_METAL_TEST"], "theme_mac=1")?
     }
 }
 
@@ -1160,10 +1181,6 @@ test "macOS GCD FD/socket wake watches pipes one-shot with rearm, generation-tag
     }
     if std.os.target_os() != 1u8 { return }
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
-        let td = std.r#test.TempDir.with_prefix("ui_mac_fd_wake")?
-        defer std.r#test.TempDir.close_quiet(move td)
-        let src: str = td.join("fd_wake.m")?
-        let bin: str = td.join("fd_wake.bin")?
         let probe: str = r##"#import <Foundation/Foundation.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -1404,22 +1421,7 @@ int main(void) {
     }
 }
 "##
-        std.sys.write_text(src, probe)?
-        let cmd = std.sys.command("xcrun")
-        for a in [
-            "clang", "-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Werror",
-            "-Ipkg/ui/mac", "-Ipkg/ui",
-            src.clone(), "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m", "pkg/ui/mac/desk_mac.m", "-framework", "UserNotifications",
-            "-framework", "Cocoa", "-framework", "Metal", "-framework", "QuartzCore", "-framework", "CoreText",
-            "-framework", "ImageIO", "-framework", "UniformTypeIdentifiers", "-framework", "Carbon",
-            "-framework", "CoreVideo", "-framework", "IOSurface", "-o", bin.clone(),
-        ] { std.sys.arg(mut cmd, a) }
-        let built = std.sys.Process.run_status(cmd)?
-        assert built.status is std.sys.Exit.Code { code: 0 }
-        let rcmd = std.sys.command(bin)
-        let out = std.sys.Process.run_status(rcmd)?
-        assert out.stdout.contains("fd_wake_mac=1")
-        assert out.status is std.sys.Exit.Code { code: 0 }
+        run_mac_shell_probe("fd_wake", probe, [], "fd_wake_mac=1")?
     }
 }
 
@@ -1435,10 +1437,6 @@ test "macOS UiWinDelegate.windowShouldClose rejects close with NO after enqueuei
     }
     if std.os.target_os() != 1u8 { return }
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
-        let td = std.r#test.TempDir.with_prefix("ui_mac_should_close")?
-        defer std.r#test.TempDir.close_quiet(move td)
-        let src: str = td.join("should_close.m")?
-        let bin: str = td.join("should_close.bin")?
         let probe: str = r##"#import <Foundation/Foundation.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -1537,22 +1535,9 @@ int main(void) {
     }
 }
 "##
-        std.sys.write_text(src, probe)?
-        let cmd = std.sys.command("xcrun")
-        for a in [
-            "clang", "-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-DUI_METAL_TEST",
-            "-Ipkg/ui/mac", "-Ipkg/ui",
-            src.clone(), "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m", "pkg/ui/mac/desk_mac.m", "-framework", "UserNotifications",
-            "-framework", "Cocoa", "-framework", "Metal", "-framework", "QuartzCore", "-framework", "CoreText",
-            "-framework", "ImageIO", "-framework", "UniformTypeIdentifiers", "-framework", "Carbon",
-            "-framework", "CoreVideo", "-framework", "IOSurface", "-o", bin.clone(),
-        ] { std.sys.arg(mut cmd, a) }
-        let built = std.sys.Process.run_status(cmd)?
-        assert built.status is std.sys.Exit.Code { code: 0 }
-        let rcmd = std.sys.command(bin)
-        let out = std.sys.Process.run_status(rcmd)?
-        assert out.stdout.contains("window_should_close_mac=1")
-        assert out.status is std.sys.Exit.Code { code: 0 }
+        run_mac_shell_probe(
+            "should_close", probe, ["-DUI_METAL_TEST"], "window_should_close_mac=1",
+        )?
     }
 }
 
@@ -1569,8 +1554,6 @@ test "macOS blood_ui_now_ns is monotonic and matches HostEvent.t_ns clock domain
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
         let td = std.r#test.TempDir.with_prefix("ui_mac_now_ns")?
         defer std.r#test.TempDir.close_quiet(move td)
-        let src: str = td.join("now_ns.m")?
-        let bin: str = td.join("now_ns.bin")?
         let probe: str = r##"#import <Foundation/Foundation.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1612,18 +1595,9 @@ int main(int argc, char **argv) {
     }
 }
 "##
-        std.sys.write_text(src, probe)?
-        let cmd = std.sys.command("xcrun")
-        for a in [
-            "clang", "-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-DUI_METAL_TEST",
-            "-Ipkg/ui/mac", "-Ipkg/ui",
-            src.clone(), "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m", "pkg/ui/mac/desk_mac.m", "-framework", "UserNotifications",
-            "-framework", "Cocoa", "-framework", "Metal", "-framework", "QuartzCore", "-framework", "CoreText",
-            "-framework", "ImageIO", "-framework", "UniformTypeIdentifiers", "-framework", "Carbon",
-            "-framework", "CoreVideo", "-framework", "IOSurface", "-o", bin.clone(),
-        ] { std.sys.arg(mut cmd, a) }
-        let built = std.sys.Process.run_status(cmd)?
-        assert built.status is std.sys.Exit.Code { code: 0 }
+        let bin = compile_mac_shell_probe(
+            td, "now_ns", probe, ["-DUI_METAL_TEST"], ["pkg/ui/mac/shell_mac.m"],
+        )?
         let rcmd = std.sys.command(bin)
         let out = std.sys.Process.run_status(rcmd)?
         assert out.stdout.contains("now_ns_mac=1")
@@ -1665,10 +1639,6 @@ test "macOS saturated 256-slot inbox never drops EV_UP, UI_EV_KEY_UP, UI_EV_COMM
     }
     if std.os.target_os() != 1u8 { return }
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
-        let td = std.r#test.TempDir.with_prefix("ui_mac_inbox_never_drop")?
-        defer std.r#test.TempDir.close_quiet(move td)
-        let src: str = td.join("inbox_never_drop.m")?
-        let bin: str = td.join("inbox_never_drop.bin")?
         let probe: str = r##"#import <Foundation/Foundation.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -1859,22 +1829,9 @@ int main(void) {
     }
 }
 "##
-        std.sys.write_text(src, probe)?
-        let cmd = std.sys.command("xcrun")
-        for a in [
-            "clang", "-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Wshadow", "-Werror", "-DUI_METAL_TEST",
-            "-Ipkg/ui/mac", "-Ipkg/ui",
-            src.clone(), "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m", "pkg/ui/mac/desk_mac.m", "-framework", "UserNotifications",
-            "-framework", "Cocoa", "-framework", "Metal", "-framework", "QuartzCore", "-framework", "CoreText",
-            "-framework", "ImageIO", "-framework", "UniformTypeIdentifiers", "-framework", "Carbon",
-            "-framework", "CoreVideo", "-framework", "IOSurface", "-o", bin.clone(),
-        ] { std.sys.arg(mut cmd, a) }
-        let built = std.sys.Process.run_status(cmd)?
-        assert built.status is std.sys.Exit.Code { code: 0 }
-        let rcmd = std.sys.command(bin)
-        let out = std.sys.Process.run_status(rcmd)?
-        assert out.stdout.contains("inbox_never_drop_mac=1")
-        assert out.status is std.sys.Exit.Code { code: 0 }
+        run_mac_shell_probe(
+            "inbox_never_drop", probe, ["-Wshadow", "-DUI_METAL_TEST"], "inbox_never_drop_mac=1",
+        )?
     }
 }
 
@@ -1900,10 +1857,6 @@ test "macOS blood_ui_adopt validates live handles, resets per-generation state, 
     }
     if std.os.target_os() != 1u8 { return }
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
-        let td = std.r#test.TempDir.with_prefix("ui_mac_adopt")?
-        defer std.r#test.TempDir.close_quiet(move td)
-        let src: str = td.join("adopt.m")?
-        let bin: str = td.join("adopt.bin")?
         let probe: str = r##"#import <Foundation/Foundation.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -1955,22 +1908,7 @@ int main(void) {
     }
 }
 "##
-        std.sys.write_text(src, probe)?
-        let cmd = std.sys.command("xcrun")
-        for a in [
-            "clang", "-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Wshadow", "-Werror", "-DUI_METAL_TEST",
-            "-Ipkg/ui/mac", "-Ipkg/ui",
-            src.clone(), "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m", "pkg/ui/mac/desk_mac.m", "-framework", "UserNotifications",
-            "-framework", "Cocoa", "-framework", "Metal", "-framework", "QuartzCore", "-framework", "CoreText",
-            "-framework", "ImageIO", "-framework", "UniformTypeIdentifiers", "-framework", "Carbon",
-            "-framework", "CoreVideo", "-framework", "IOSurface", "-o", bin.clone(),
-        ] { std.sys.arg(mut cmd, a) }
-        let built = std.sys.Process.run_status(cmd)?
-        assert built.status is std.sys.Exit.Code { code: 0 }
-        let rcmd = std.sys.command(bin)
-        let out = std.sys.Process.run_status(rcmd)?
-        assert out.stdout.contains("adopt_mac=1")
-        assert out.status is std.sys.Exit.Code { code: 0 }
+        run_mac_shell_probe("adopt", probe, ["-Wshadow", "-DUI_METAL_TEST"], "adopt_mac=1")?
     }
 }
 
@@ -2088,10 +2026,6 @@ test "macOS shell guards off-main-thread windowed close, shares the fd-watch can
 test "macOS windowed close refuses an off-main thread, headless adopt and close run cross-thread, and adopt rotates the hotkey tag" {
     if std.os.target_os() != 1u8 { return }
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
-        let td = std.r#test.TempDir.with_prefix("ui_mac_close_guard")?
-        defer std.r#test.TempDir.close_quiet(move td)
-        let src: str = td.join("close_guard.m")?
-        let bin: str = td.join("close_guard.bin")?
         let probe: str = r##"#import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 #include <pthread.h>
@@ -2181,22 +2115,9 @@ int main(void) {
     }
 }
 "##
-        std.sys.write_text(src, probe)?
-        let cmd = std.sys.command("xcrun")
-        for a in [
-            "clang", "-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Wshadow", "-Werror", "-DUI_METAL_TEST",
-            "-Ipkg/ui/mac", "-Ipkg/ui",
-            src.clone(), "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m", "pkg/ui/mac/desk_mac.m", "-framework", "UserNotifications",
-            "-framework", "Cocoa", "-framework", "Metal", "-framework", "QuartzCore", "-framework", "CoreText",
-            "-framework", "ImageIO", "-framework", "UniformTypeIdentifiers", "-framework", "Carbon",
-            "-framework", "CoreVideo", "-framework", "IOSurface", "-o", bin.clone(),
-        ] { std.sys.arg(mut cmd, a) }
-        let built = std.sys.Process.run_status(cmd)?
-        assert built.status is std.sys.Exit.Code { code: 0 }
-        let rcmd = std.sys.command(bin)
-        let out = std.sys.Process.run_status(rcmd)?
-        assert out.stdout.contains("close_guard_mac=1")
-        assert out.status is std.sys.Exit.Code { code: 0 }
+        run_mac_shell_probe(
+            "close_guard", probe, ["-Wshadow", "-DUI_METAL_TEST"], "close_guard_mac=1",
+        )?
     }
 }
 
@@ -2222,13 +2143,10 @@ test "macOS app-quit UI_QUIT_APP, Dock reopen, window tabbing opt-out, and OpenT
     }
     if std.os.target_os() != 1u8 { return }
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
-        let td = std.r#test.TempDir.with_prefix("ui_mac_app_lifecycle")?
-        defer std.r#test.TempDir.close_quiet(move td)
-        let src: str = td.join("app_lifecycle.m")?
-        let bin: str = td.join("app_lifecycle.bin")?
         let probe: str = r##"#import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import <Foundation/Foundation.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -2449,6 +2367,32 @@ int main(void) {
         if (!(meas(hh, 18uLL, "111111", 24.0f) > w_sys)) return 59;
         if (meas(hh, 17uLL, "111111", 24.0f) != w_sys) return 60;
 
+        // -kern disables kerning (measure + caret offsets), last wins, failed rebind resets.
+        if (!reg_font(hh, 19uLL, "Helvetica") || !reg_font(hh, 20uLL, "Helvetica")) return 70;
+        float av_def = meas(hh, 19uLL, "AV", 24.0f), va_def = meas(hh, 19uLL, "VA", 24.0f);
+        float av_sum = meas(hh, 19uLL, "A", 24.0f) + meas(hh, 19uLL, "V", 24.0f);
+        if (!set_feats(hh, 19uLL, "-kern")) return 71;
+        float av_off = meas(hh, 19uLL, "AV", 24.0f);
+        if (!(av_off > av_def + 0.5f && fabsf(av_off - av_sum) < 0.05f)) return 72;
+        if (!(meas(hh, 19uLL, "VA", 24.0f) > va_def + 0.5f)) return 73;
+        if (meas(hh, 20uLL, "AV", 24.0f) != av_def) return 74;
+        uint64_t stops[2] = { 0uLL, 2uLL };
+        float o19[2] = { 0 }, o20[2] = { 0 };
+        const uint8_t *av = (const uint8_t *)"AV";
+        if (blood_ui_field_offsets(hh, av, 2u, 24.0f, 19u, stops, 2u, o19, 2u) != 2uLL) return 75;
+        if (blood_ui_field_offsets(hh, av, 2u, 24.0f, 20u, stops, 2u, o20, 2u) != 2uLL) return 76;
+        if (!(fabsf(o19[1] - av_off) < 0.05f && fabsf(o20[1] - av_def) < 0.05f)) return 77;
+        const struct { const char *spec; float want; } kc[5] = {
+            { "+kern", av_def }, { "kern=0", av_off }, { "kern=1", av_def },
+            { "-kern,+kern", av_def }, { "+kern,-kern", av_off },
+        };
+        for (int i = 0; i < 5; i++)
+            if (!set_feats(hh, 19uLL, kc[i].spec) || meas(hh, 19uLL, "AV", 24.0f) != kc[i].want)
+                return 78 + i;
+        if (set_feats(hh, 19uLL, "+kern,bad") || meas(hh, 19uLL, "AV", 24.0f) != av_off) return 83;
+        if (reg_font(hh, 19uLL, "__Nonexistent_Blood_Font_XYZ__")) return 84;
+        if (meas(hh, 19uLL, "AV", 24.0f) != meas(hh, 0uLL, "AV", 24.0f)) return 85;
+
         if (blood_ui_close(h) != 0uLL) return 61;
         drain_all(hh);
         // With no live windowed shell left (even while a headless shell stays open),
@@ -2464,32 +2408,15 @@ int main(void) {
     }
 }
 "##
-        std.sys.write_text(src, probe)?
-        let cmd = std.sys.command("xcrun")
-        for a in [
-            "clang", "-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Wshadow", "-Werror", "-DUI_METAL_TEST",
-            "-Ipkg/ui/mac", "-Ipkg/ui",
-            src.clone(), "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m", "pkg/ui/mac/desk_mac.m", "-framework", "UserNotifications",
-            "-framework", "Cocoa", "-framework", "Metal", "-framework", "QuartzCore", "-framework", "CoreText",
-            "-framework", "ImageIO", "-framework", "UniformTypeIdentifiers", "-framework", "Carbon",
-            "-framework", "CoreVideo", "-framework", "IOSurface", "-o", bin.clone(),
-        ] { std.sys.arg(mut cmd, a) }
-        let built = std.sys.Process.run_status(cmd)?
-        assert built.status is std.sys.Exit.Code { code: 0 }
-        let rcmd = std.sys.command(bin)
-        let out = std.sys.Process.run_status(rcmd)?
-        assert out.stdout.contains("app_lifecycle_mac=1")
-        assert out.status is std.sys.Exit.Code { code: 0 }
+        run_mac_shell_probe(
+            "app_lifecycle", probe, ["-Wshadow", "-DUI_METAL_TEST"], "app_lifecycle_mac=1",
+        )?
     }
 }
 
 test "macOS key routing dispatches Edit/Globe menu items and composing IME Ctrl chords" {
     if std.os.target_os() != 1u8 { return }
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
-        let td = std.r#test.TempDir.with_prefix("ui_mac_key_routing")?
-        defer std.r#test.TempDir.close_quiet(move td)
-        let src = td.join("key_routing.m")?
-        let bin = td.join("key_routing.bin")?
         let probe = r##"#import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import <objc/runtime.h>
@@ -2736,32 +2663,13 @@ int main(void) {
     }
 }
 "##
-        std.sys.write_text(src, probe)?
-        let cmd = std.sys.command("xcrun")
-        for a in [
-            "clang", "-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Wshadow", "-Werror",
-            "-Ipkg/ui/mac", "-Ipkg/ui", src.clone(),
-            "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m",
-            "-framework", "Cocoa", "-framework", "Metal", "-framework", "QuartzCore",
-            "-framework", "CoreText", "-framework", "ImageIO",
-            "-framework", "UniformTypeIdentifiers", "-framework", "Carbon",
-            "-framework", "CoreVideo", "-framework", "IOSurface", "-o", bin.clone(),
-        ] { std.sys.arg(mut cmd, a) }
-        let built = std.sys.Process.run_status(cmd)?
-        assert built.status is .Code { code: 0 }
-        let out = std.sys.Process.run_status(std.sys.command(bin))?
-        assert out.stdout.contains("key_routing_mac=1 total=52")
-        assert out.status is .Code { code: 0 }
+        run_mac_shell_probe("key_routing", probe, ["-Wshadow"], "key_routing_mac=1 total=52")?
     }
 }
 
 test "macOS set_panel_origin rejects off-screen origins without mutating stored origin" {
     if std.os.target_os() != 1u8 { return }
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
-        let td = std.r#test.TempDir.with_prefix("ui_mac_panel_origin")?
-        defer std.r#test.TempDir.close_quiet(move td)
-        let src: str = td.join("panel_origin.m")?
-        let bin: str = td.join("panel_origin.bin")?
         let probe: str = r##"#import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 #include <math.h>
@@ -2912,22 +2820,9 @@ int main(void) {
     }
 }
 "##
-        std.sys.write_text(src, probe)?
-        let cmd = std.sys.command("xcrun")
-        for a in [
-            "clang", "-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Wshadow", "-Werror", "-DUI_METAL_TEST",
-            "-Ipkg/ui/mac", "-Ipkg/ui",
-            src.clone(), "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m", "pkg/ui/mac/a11y_mac.m", "pkg/ui/mac/desk_mac.m",
-            "-framework", "UserNotifications", "-framework", "Cocoa", "-framework", "Metal", "-framework", "QuartzCore", "-framework", "CoreText",
-            "-framework", "ImageIO", "-framework", "UniformTypeIdentifiers", "-framework", "Carbon",
-            "-framework", "CoreVideo", "-framework", "IOSurface", "-o", bin.clone(),
-        ] { std.sys.arg(mut cmd, a) }
-        let built = std.sys.Process.run_status(cmd)?
-        assert built.status is .Code { code: 0 }
-        let rcmd = std.sys.command(bin)
-        let out = std.sys.Process.run_status(rcmd)?
-        assert out.stdout.contains("panel_origin_mac=1")
-        assert out.status is .Code { code: 0 }
+        run_mac_shell_probe(
+            "panel_origin", probe, ["-Wshadow", "-DUI_METAL_TEST"], "panel_origin_mac=1",
+        )?
     }
 }
 
@@ -2995,10 +2890,6 @@ test "macOS right and middle mouse buttons carry button identity on EV_DOWN/EV_U
 test "macOS UiMetalView handles growable IME payloads, commit bursts, and full-inbox preedit" {
     if std.os.target_os() != 1u8 { return }
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
-        let td = std.r#test.TempDir.with_prefix("ui_mac_ime_grow")?
-        defer std.r#test.TempDir.close_quiet(move td)
-        let src: str = td.join("ime_grow.m")?
-        let bin: str = td.join("ime_grow.bin")?
         let probe: str = r##"#import <Cocoa/Cocoa.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -3287,23 +3178,370 @@ int main(void) {
     }
 }
 "##
-        std.sys.write_text(src, probe)?
-        let cmd = std.sys.command("xcrun")
-        for arg in [
-            "clang", "-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Wshadow", "-Werror",
-            "-DUI_METAL_TEST", "-Ipkg/ui/mac", "-Ipkg/ui",
-            src.clone(), "pkg/ui/mac/shell_mac.m", "pkg/ui/mac/metal_mac.m",
-            "pkg/ui/mac/a11y_mac.m",
-            "-framework", "Cocoa", "-framework", "Metal", "-framework", "QuartzCore",
-            "-framework", "CoreText", "-framework", "ImageIO",
-            "-framework", "UniformTypeIdentifiers", "-framework", "Carbon",
-            "-framework", "CoreVideo", "-framework", "IOSurface", "-o", bin.clone(),
-        ] { std.sys.arg(mut cmd, arg) }
-        let built = std.sys.Process.run_status(cmd)?
-        assert built.status is .Code { code: 0 }
-        let run_cmd = std.sys.command(bin)
-        let out = std.sys.Process.run_status(run_cmd)?
-        assert out.stdout.contains("ime_grow_mac=1")
-        assert out.status is .Code { code: 0 }
+        run_mac_shell_probe("ime_grow", probe, ["-Wshadow", "-DUI_METAL_TEST"], "ime_grow_mac=1")?
+    }
+}
+
+test "macOS app menu uses bundle app name and init honors LSUIElement and LSBackgroundOnly" {
+    provide { std.sys.FsSys, std.sys.SystemFs } {
+        let shell = std.sys.Fs.read_text("pkg/ui/mac/shell_mac.m")?
+        assert shell.contains("initial_activation_policy(bundle.infoDictionary)")
+        assert shell.contains("build_native_menus(g_app_delegate, resolve_app_name(bundle));")
+        assert !shell.contains("[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];")
+    }
+    if std.os.target_os() != 1u8 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let td = std.r#test.TempDir.with_prefix("ui_mac_app_menu_policy")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let probe = r##"#import <objc/runtime.h>
+#include <stdio.h>
+#include <string.h>
+#include "pkg/ui/mac/shell_mac.m"
+
+#define CHECK(code, cond) do { \
+    if (!(cond)) { fprintf(stderr, "fail %d\n", (code)); return (code); } \
+} while (0)
+
+static NSBundle *g_main_bundle;
+static bool g_override_bundle;
+static NSDictionary *g_fake_loc;
+static NSDictionary *g_fake_info;
+static NSDictionary *(*g_orig_loc)(id, SEL);
+static NSDictionary *(*g_orig_info)(id, SEL);
+static void (*g_orig_finish)(id, SEL);
+static NSApplicationActivationPolicy g_cur_policy = NSApplicationActivationPolicyProhibited;
+static NSApplicationActivationPolicy g_last_policy = NSApplicationActivationPolicyRegular;
+static NSApplicationActivationPolicy g_pre_finish_policy = NSApplicationActivationPolicyRegular;
+static int g_policy_calls;
+static int g_finished;
+static bool g_saw_regular_pre_finish;
+static bool g_allow_policy = true;
+
+static NSDictionary *spy_loc(id self, SEL cmd) {
+    return (g_override_bundle && self == g_main_bundle) ? g_fake_loc : g_orig_loc(self, cmd);
+}
+static NSDictionary *spy_info(id self, SEL cmd) {
+    return (g_override_bundle && self == g_main_bundle) ? g_fake_info : g_orig_info(self, cmd);
+}
+static void spy_finish(id self, SEL cmd) {
+    g_finished++;
+    g_orig_finish(self, cmd);
+}
+static bool win_title_is(uint64_t h, NSString *want) {
+    BORROW_SHELL(s, h);
+    return s && s->window && [s->window.title isEqualToString:want];
+}
+
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        g_main_bundle = [NSBundle mainBundle];
+        g_orig_loc = (NSDictionary *(*)(id, SEL))method_setImplementation(
+            class_getInstanceMethod(NSBundle.class, @selector(localizedInfoDictionary)),
+            (IMP)spy_loc);
+        g_orig_info = (NSDictionary *(*)(id, SEL))method_setImplementation(
+            class_getInstanceMethod(NSBundle.class, @selector(infoDictionary)),
+            (IMP)spy_info);
+
+        NSString *proc = [[NSProcessInfo processInfo] processName];
+        CHECK(1, [resolve_app_name(nil) isEqualToString:proc]);
+        g_override_bundle = true;
+        g_fake_loc = nil; g_fake_info = @{};
+        CHECK(2, [resolve_app_name(g_main_bundle) isEqualToString:proc]);
+        g_fake_info = @{ @"CFBundleName": @"Short" };
+        CHECK(3, [resolve_app_name(g_main_bundle) isEqualToString:@"Short"]);
+        g_fake_loc = @{ @"CFBundleName": @"LocShort" };
+        CHECK(4, [resolve_app_name(g_main_bundle) isEqualToString:@"LocShort"]);
+        g_fake_info = @{ @"CFBundleDisplayName": @"Display", @"CFBundleName": @"Short" };
+        CHECK(5, [resolve_app_name(g_main_bundle) isEqualToString:@"Display"]);
+        g_fake_loc = @{ @"CFBundleDisplayName": @"LocDisplay", @"CFBundleName": @"LocShort" };
+        CHECK(6, [resolve_app_name(g_main_bundle) isEqualToString:@"LocDisplay"]);
+        g_fake_loc = @{ @"CFBundleDisplayName": @"" };
+        CHECK(7, [resolve_app_name(g_main_bundle) isEqualToString:@"Display"]);
+        g_fake_loc = @{ @"CFBundleDisplayName": @42 };
+        CHECK(8, [resolve_app_name(g_main_bundle) isEqualToString:@"Display"]);
+        g_fake_info = @{ @"CFBundleDisplayName": @[], @"CFBundleName": @"Short" };
+        CHECK(9, [resolve_app_name(g_main_bundle) isEqualToString:@"Short"]);
+        g_fake_loc = @{ @"CFBundleName": @"" };
+        g_fake_info = @{ @"CFBundleDisplayName": @"", @"CFBundleName": [NSNull null] };
+        CHECK(10, [resolve_app_name(g_main_bundle) isEqualToString:proc]);
+        g_override_bundle = false;
+
+        const NSApplicationActivationPolicy REG = NSApplicationActivationPolicyRegular;
+        const NSApplicationActivationPolicy ACC = NSApplicationActivationPolicyAccessory;
+        const NSApplicationActivationPolicy PRO = NSApplicationActivationPolicyProhibited;
+        CHECK(20, initial_activation_policy(nil) == REG);
+        CHECK(21, initial_activation_policy(@{}) == REG);
+        for (id v in @[ @YES, @1, @"1", @"YES", @"yes", @"true", @"TRUE" ]) {
+            CHECK(22, initial_activation_policy(@{ @"LSUIElement": v }) == ACC);
+            CHECK(23, initial_activation_policy(@{ @"LSBackgroundOnly": v }) == PRO);
+        }
+        for (id v in @[ @NO, @0, @"0", @"NO", @"false", @"", @"TBD", @"2", @"y", @"t",
+                        @[], @{}, [NSNull null] ]) {
+            CHECK(24, initial_activation_policy(@{ @"LSUIElement": v }) == REG);
+            CHECK(25, initial_activation_policy(@{ @"LSBackgroundOnly": v }) == REG);
+        }
+        CHECK(26, initial_activation_policy(
+            @{ @"LSBackgroundOnly": @YES, @"LSUIElement": @YES }) == PRO);
+
+        const char *mode = argc == 2 ? argv[1] : "mac";
+        if (strcmp(mode, "bg") != 0) {
+            // Keep the real process Prohibited so the probe never flashes the Dock.
+            [NSApplication sharedApplication];
+            [NSApp setActivationPolicy:PRO];
+        }
+        method_setImplementation(
+            class_getInstanceMethod(NSApplication.class, @selector(setActivationPolicy:)),
+            imp_implementationWithBlock(^BOOL(id a, NSApplicationActivationPolicy p) {
+                (void)a;
+                g_policy_calls++;
+                g_last_policy = p;
+                if (g_finished == 0) {
+                    g_pre_finish_policy = p;
+                    if (p == REG) g_saw_regular_pre_finish = true;
+                }
+                if (!g_allow_policy) return NO;
+                g_cur_policy = p;
+                return YES;
+            }));
+        method_setImplementation(
+            class_getInstanceMethod(NSApplication.class, @selector(activationPolicy)),
+            imp_implementationWithBlock(^NSApplicationActivationPolicy(id a) {
+                (void)a;
+                return g_cur_policy;
+            }));
+        g_orig_finish = (void (*)(id, SEL))method_setImplementation(
+            class_getInstanceMethod(NSApplication.class, @selector(finishLaunching)),
+            (IMP)spy_finish);
+
+        uint64_t flags = UI_WINDOW_STANDARD | UI_WINDOW_START_HIDDEN | UI_WINDOW_SCALE_1X;
+        if (strcmp(mode, "bg") == 0) {
+            g_fake_loc = nil;
+            g_fake_info = @{ @"LSBackgroundOnly": @YES };
+            g_override_bundle = true;
+            uint64_t hb = blood_ui_open(120u, 80u, (const uint8_t *)"Bg", 2u, flags);
+            g_override_bundle = false;
+            CHECK(70, hb == 0uLL);
+            CHECK(71, !g_app_inited);
+            CHECK(72, g_policy_calls == 0);
+            CHECK(73, g_finished == 0);
+            CHECK(74, NSApp == nil);
+            CHECK(75, !any_live_windowed_shell());
+            uint64_t hflags = UI_WINDOW_STANDARD | UI_WINDOW_HEADLESS_DAEMON | UI_WINDOW_SCALE_1X;
+            g_override_bundle = true;
+            uint64_t hh = blood_ui_open(120u, 80u, (const uint8_t *)"Bg", 2u, hflags);
+            g_override_bundle = false;
+            CHECK(76, hh != 0uLL);
+            CHECK(77, NSApp == nil);
+            CHECK(78, blood_ui_close(hh) == 0uLL);
+            printf("app_menu_policy_bg=1\n");
+            return 0;
+        }
+        if (strcmp(mode, "acc") == 0 || strcmp(mode, "bg_acc") == 0 ||
+            strcmp(mode, "uie_reg") == 0) {
+            g_fake_loc = nil;
+            NSApplicationActivationPolicy want = ACC;
+            if (strcmp(mode, "bg_acc") == 0) {
+                g_fake_info = @{ @"LSBackgroundOnly": @YES };
+                // Also reject while an existing NSApp stays Prohibited, before promotion.
+                g_override_bundle = true;
+                uint64_t hr = blood_ui_open(120u, 80u, (const uint8_t *)"Bg", 2u, flags);
+                g_override_bundle = false;
+                CHECK(80, hr == 0uLL);
+                CHECK(81, !g_app_inited);
+                CHECK(82, g_policy_calls == 0);
+                CHECK(83, g_finished == 0);
+                CHECK(84, !any_live_windowed_shell());
+            } else if (strcmp(mode, "uie_reg") == 0) {
+                g_fake_info = @{ @"LSUIElement": @YES };
+                want = REG;
+            } else {
+                g_fake_info = @{};
+            }
+            g_cur_policy = want;
+            g_override_bundle = true;
+            uint64_t ha = blood_ui_open(120u, 80u, (const uint8_t *)"Pre", 3u, flags);
+            g_override_bundle = false;
+            CHECK(85, ha != 0uLL);
+            CHECK(86, g_policy_calls == 0);
+            CHECK(87, g_cur_policy == want);
+            CHECK(88, g_finished == 1);
+            CHECK(89, !g_saw_regular_pre_finish);
+            CHECK(90, blood_ui_close(ha) == 0uLL);
+            printf("app_menu_policy_%s=1\n", mode);
+            return 0;
+        }
+
+        g_fake_loc = @{ @"CFBundleDisplayName": @"BundleApp" };
+        g_fake_info = @{ @"LSUIElement": @YES };
+        g_override_bundle = true;
+        uint64_t h = blood_ui_open(120u, 80u, (const uint8_t *)"First Window", 12u, flags);
+        g_override_bundle = false;
+        CHECK(30, h != 0uLL);
+        CHECK(31, g_policy_calls == 1);
+        CHECK(32, g_finished == 1);
+        CHECK(33, g_pre_finish_policy == ACC);
+        CHECK(34, !g_saw_regular_pre_finish);
+
+        NSMenu *app_menu = [NSApp.mainMenu itemAtIndex:0].submenu;
+        CHECK(40, [app_menu.title isEqualToString:@"BundleApp"]);
+        CHECK(41, [[app_menu itemAtIndex:0].title isEqualToString:@"Hide BundleApp"]);
+        CHECK(42, [app_menu.itemArray.lastObject.title isEqualToString:@"Quit BundleApp"]);
+        CHECK(43, win_title_is(h, @"First Window"));
+
+        g_allow_policy = false;
+        CHECK(50, blood_ui_set_dock_icon_visible(h, 1u) == 0uLL);
+        g_allow_policy = true;
+        CHECK(52, blood_ui_set_dock_icon_visible(h, 1u) == 1uLL);
+        CHECK(53, g_last_policy == REG);
+        int calls_before = g_policy_calls;
+        int finished_before = g_finished;
+        g_override_bundle = true;
+        uint64_t h2 = blood_ui_open(120u, 80u, (const uint8_t *)"Second", 6u, flags);
+        g_override_bundle = false;
+        CHECK(55, h2 != 0uLL);
+        CHECK(56, g_policy_calls == calls_before);
+        CHECK(57, g_finished == finished_before);
+        CHECK(59, blood_ui_close(h2) == 0uLL);
+        CHECK(60, blood_ui_set_dock_icon_visible(h, 0u) == 1uLL);
+        CHECK(61, g_last_policy == ACC);
+        CHECK(63, blood_ui_close(h) == 0uLL);
+
+        printf("app_menu_policy_mac=1\n");
+        return 0;
+    }
+}
+"##
+        let bin = compile_mac_shell_probe(
+            td, "app_menu_policy", probe, ["-Wshadow", "-Wno-nullability-completeness", "-I."], [],
+        )?
+        for mode in ["mac", "bg", "acc", "bg_acc", "uie_reg"] {
+            let run_cmd = std.sys.command(bin)
+            std.sys.arg(mut run_cmd, mode)
+            let out = std.sys.Process.run_status(run_cmd)?
+            assert out.stdout.contains("app_menu_policy_${mode}=1")
+            assert out.status is .Code { code: 0 }
+        }
+    }
+}
+
+test "macOS closing a key window promotes the next eligible window without stealing focus" {
+    if std.os.target_os() != 1u8 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let td = std.r#test.TempDir.with_prefix("ui_mac_close_key")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let probe = r##"#import <objc/runtime.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "pkg/ui/mac/shell_mac.m"
+#define CHECK(c, ok) do { if (!(ok)) { fprintf(stderr, "fail %d\n", (c)); return (c); } } while (0)
+#define SWZ(sel, fn) method_setImplementation(class_getInstanceMethod(cls, @selector(sel)), (IMP)fn)
+static BOOL g_active;
+static NSWindow *g_key;
+static NSArray<NSWindow *> *g_ordered;
+static NSWindowListOptions g_last_opts;
+static BOOL spy_active(id s, SEL c) { (void)s; (void)c; return g_active; }
+static NSWindow *spy_key(id s, SEL c) { (void)s; (void)c; return g_key; }
+static void spy_enum(id s, SEL c, NSWindowListOptions o, void (^blk)(NSWindow *, BOOL *)) {
+    (void)s; (void)c; g_last_opts = o; BOOL stop = NO;
+    for (NSWindow *w in g_ordered) { blk(w, &stop); if (stop) break; }
+}
+@interface SpyWin : NSWindow
+@property (nonatomic) BOOL key, vis, mini, canKey, keepKey;
+@property (nonatomic, strong) NSWindow *handoff;
+@property (nonatomic) int orderOuts, closes, makeKeys;
+@end
+@implementation SpyWin
+- (BOOL)isKeyWindow { return self.key; }
+- (BOOL)isVisible { return self.vis; }
+- (BOOL)isMiniaturized { return self.mini; }
+- (BOOL)canBecomeKeyWindow { return self.canKey; }
+- (void)orderOut:(id)s { (void)s; self.orderOuts++; }
+- (void)close {
+    self.closes++;
+    if (self.handoff) g_key = self.handoff;
+    else if (!self.keepKey && g_key == self) g_key = nil;
+}
+- (void)makeKeyWindow { self.makeKeys++; g_key = self; }
+@end
+@interface SpyPanel : NSPanel
+@property (nonatomic) int makeKeys;
+@end
+@implementation SpyPanel
+- (BOOL)isVisible { return YES; }
+- (BOOL)isMiniaturized { return NO; }
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (void)makeKeyWindow { self.makeKeys++; g_key = self; }
+@end
+static SpyWin *mk_win(BOOL vis, BOOL mini, BOOL can_key) {
+    SpyWin *w = [[SpyWin alloc] initWithContentRect:NSMakeRect(0, 0, 80, 60)
+        styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:YES];
+    w.releasedWhenClosed = NO; w.vis = vis; w.mini = mini; w.canKey = can_key;
+    return w;
+}
+static void run_detach(NSWindow *w, bool tabbed) {
+    MacShell *s = calloc(1, sizeof(MacShell));
+    pthread_mutex_init(&s->a11y_mu, NULL);
+    s->window = w; s->tabbed = tabbed;
+    detach_appkit(s);
+    pthread_mutex_destroy(&s->a11y_mu);
+    free(s);
+}
+int main(void) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        Class cls = [NSApplication class];
+        SWZ(isActive, spy_active); SWZ(keyWindow, spy_key);
+        SWZ(enumerateWindowsWithOptions:usingBlock:, spy_enum);
+        g_close_menu_item = [[NSMenuItem alloc] initWithTitle:@"Close" action:nil
+                                                keyEquivalent:@"w"];
+        SpyWin *hidden = mk_win(NO, NO, YES), *mini = mk_win(YES, YES, YES);
+        SpyWin *nokey = mk_win(YES, NO, NO), *nocycle = mk_win(YES, NO, YES);
+        nocycle.collectionBehavior = NSWindowCollectionBehaviorIgnoresCycle;
+        SpyPanel *panel = [[SpyPanel alloc] initWithContentRect:NSMakeRect(0, 0, 80, 60)
+            styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+              backing:NSBackingStoreBuffered defer:YES];
+        SpyWin *first = mk_win(YES, NO, YES), *second = mk_win(YES, NO, YES);
+        // 1. Active + key closes to nil: skip ineligible, promote first, resync close menu.
+        SpyWin *c1 = mk_win(YES, NO, YES); c1.key = YES;
+        g_active = YES; g_key = c1; g_close_menu_tabbed = g_close_menu_desired = true;
+        g_ordered = @[c1, hidden, mini, nokey, nocycle, panel, first, second];
+        run_detach(c1, true);
+        CHECK(1, c1.orderOuts == 0 && c1.closes == 1 && first.makeKeys == 1);
+        CHECK(2, second.makeKeys + panel.makeKeys + hidden.makeKeys + mini.makeKeys +
+                 nokey.makeKeys + nocycle.makeKeys == 0);
+        CHECK(3, g_key == first && !g_close_menu_desired && !g_close_menu_tabbed);
+        // 2. keyWindow still points at closing after close: still promotes first.
+        SpyWin *c2 = mk_win(YES, NO, YES); c2.key = YES; c2.keepKey = YES;
+        g_key = c2; g_ordered = @[c2, first, second]; run_detach(c2, false);
+        CHECK(4, first.makeKeys == 2 && g_key == first);
+        // 3. AppKit already handed key to second during close: keep second.
+        SpyWin *c3 = mk_win(YES, NO, YES); c3.key = YES; c3.handoff = second;
+        g_key = c3; g_ordered = @[c3, first, second]; run_detach(c3, false);
+        CHECK(5, first.makeKeys == 2 && second.makeKeys == 0 && g_key == second);
+        // 4. Inactive app or non-key closing window: never promote.
+        SpyWin *c4 = mk_win(YES, NO, YES); c4.key = YES;
+        g_active = NO; g_key = c4; g_ordered = @[c4, first]; run_detach(c4, false);
+        CHECK(6, first.makeKeys == 2 && g_key == nil);
+        SpyWin *c5 = mk_win(YES, NO, YES);
+        g_active = YES; g_key = nil; g_ordered = @[c5, first]; run_detach(c5, false);
+        CHECK(7, first.makeKeys == 2 && g_key == nil);
+        // 5. Activating panel is promoted when it is the first eligible survivor.
+        SpyPanel *act_panel = [[SpyPanel alloc] initWithContentRect:NSMakeRect(0, 0, 80, 60)
+            styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
+        SpyWin *c6 = mk_win(YES, NO, YES); c6.key = YES;
+        g_key = c6; g_ordered = @[c6, panel, act_panel]; run_detach(c6, false);
+        CHECK(8, g_last_opts == NSWindowListOrderedFrontToBack && act_panel.makeKeys == 1 &&
+                 panel.makeKeys == 0 && g_key == act_panel);
+        printf("close_key_mac=1\n");
+        return 0;
+    }
+}
+"##
+        let bin = compile_mac_shell_probe(
+            td, "close_key", probe, ["-Wshadow", "-Wno-nullability-completeness", "-I."], [],
+        )?
+        let out = std.sys.Process.run_status(std.sys.command(bin))?
+        assert out.stdout.contains("close_key_mac=1")
+        assert out.status is .Code(0)
     }
 }

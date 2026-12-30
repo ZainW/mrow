@@ -433,6 +433,51 @@ test "a SpaceEvenly row shifted horizontally falls back" {
 }
 
 @derive(Copy)
+priv struct ScrollBorderShift {
+    priv side: f32 = 0.0
+    priv border_w: f32 = 0.0
+}
+
+priv fn scroll_border_shift_draw(s: ScrollBorderShift, mut v: ui.View<u64>) {
+    v.row("screen", ui.Box {}, |mut v| {
+        v.spacer("side", .Fixed(s.side), .Fill)
+        if v.begin_memo("body", 0) is .Some(g) {
+            let scroll_st = v.style(ui.Style { border_w: s.border_w })
+            v.scroll("box", ui.Box { style: scroll_st, w: .Fixed(220.0), h: .Fixed(100.0) }, |mut v| {
+                for i in 0..8u64 {
+                    v.item(i, "Row", ui.Font.body())
+                }
+            })
+            v.end_memo(move g)
+        }
+    })
+}
+
+test "a scroll with fractional border width shifted horizontally falls back" {
+    let h = Harness.new()
+
+    // At x = 100.0 and w = 220.0, border_w = 1.0e-6 rounds away in child x and w,
+    // so only the border_w exact_x guard forces fallback when shifting to x = 0.0.
+    let _ = h.step(ScrollBorderShift { side: 100.0, border_w: 1.0e-6 }, scroll_border_shift_draw)
+    assert saves_of(h.scene) == 1u64
+    assert shifts_of(h.scene) == 0u64
+    assert !h.scene.slab.v.memo.entries[0].layout.exact_x
+
+    let _ = h.step(ScrollBorderShift { side: 0.0, border_w: 1.0e-6 }, scroll_border_shift_draw)
+    assert saves_of(h.scene) == 2u64
+    assert shifts_of(h.scene) == 0u64
+
+    let exact = Harness.new()
+    let _ = exact.step(ScrollBorderShift { side: 0.0, border_w: 2.0 }, scroll_border_shift_draw)
+    assert saves_of(exact.scene) == 1u64
+    assert exact.scene.slab.v.memo.entries[0].layout.exact_x
+
+    let _ = exact.step(ScrollBorderShift { side: 40.0, border_w: 2.0 }, scroll_border_shift_draw)
+    assert saves_of(exact.scene) == 1u64
+    assert shifts_of(exact.scene) == 1u64
+}
+
+@derive(Copy)
 struct ZeroColGrid { head: f32 = 0.0, side: f32 = 0.0 }
 
 priv fn zero_col_grid_draw(s: ZeroColGrid, mut v: ui.View<u64>) {
