@@ -7157,4 +7157,47 @@ mod each_forge {
             }
         }
     }
+
+    #[test]
+    fn an_absent_request_keeps_its_seen_time_until_the_other_forge_lands() {
+        let _serial = crate::test_support::serial();
+        let lists = accounts();
+        let gl_id = lists[&Forge::Gitlab].open[0].id.clone();
+        let gh_id = lists[&Forge::Github].open[0].id.clone();
+        let unseen = 42.5;
+        for adjacent in [true, false] {
+            let seen = BTreeMap::from([(gh_id.clone(), unseen)]);
+            let p = prefs::Prefs { all_accounts: true, last_seen: seen.clone(), ..Default::default() };
+            let mut store = fresh(p);
+            store.last_seen = seen;
+            let mut gl_account = lists[&Forge::Gitlab].clone();
+            gl_account.error = None;
+            gl_account.mine_error = None;
+            gl_account.last_refreshed = Some(Utc::now());
+            let mut gh_account = lists[&Forge::Github].clone();
+            gh_account.open.clear();
+            gh_account.done.clear();
+            gh_account.mine.clear();
+            gh_account.error = None;
+            gh_account.mine_error = None;
+            gh_account.last_refreshed = Some(Utc::now());
+            store.accounts = BTreeMap::from([(Forge::Gitlab, gl_account), (Forge::Github, gh_account)]);
+            store.selected_id = Some(gl_id.clone());
+
+            let (gl, gh) = start(&mut store);
+            store.bg.send(Msg::Queue(gl, Forge::Gitlab, result(&lists[&Forge::Gitlab])));
+            if adjacent {
+                store.bg.send(Msg::Queue(gh, Forge::Github, result(&lists[&Forge::Github])));
+                store.poll(0.0);
+            } else {
+                store.poll(0.0);
+                assert_eq!(store.last_seen.get(&gh_id), Some(&unseen), "separate: store keeps it after GitLab lands");
+                assert_eq!(prefs::get().last_seen.get(&gh_id), Some(&unseen), "separate: prefs keeps it after GitLab lands");
+                store.bg.send(Msg::Queue(gh, Forge::Github, result(&lists[&Forge::Github])));
+                store.poll(0.0);
+            }
+            assert_eq!(store.last_seen.get(&gh_id), Some(&unseen), "adjacent={adjacent}: store keeps it after GitHub lands");
+            assert_eq!(prefs::get().last_seen.get(&gh_id), Some(&unseen), "adjacent={adjacent}: prefs keeps it after GitHub lands");
+        }
+    }
 }
