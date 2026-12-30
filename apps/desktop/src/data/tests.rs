@@ -3603,7 +3603,7 @@ fn landing_commits_in_the_store_makes_the_same_set_and_keeps_the_crawl_until_the
         let mut store = Store::default();
         store.offline = false;
         store.bg.inert = true;
-        store.load_commits_if_needed(item);
+        store.load_commits_if_needed(item, &[]);
         store
     };
 
@@ -3630,7 +3630,7 @@ fn landing_commits_in_the_store_makes_the_same_set_and_keeps_the_crawl_until_the
     partial.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::List(waiting.clone(), cut) });
     partial.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::Files(full[..2].to_vec()) });
     partial.poll(0.0);
-    partial.load_commits_if_needed(&other);
+    partial.load_commits_if_needed(&other, &[]);
     assert!(!partial.commits.contains_key(&item.id), "the crawl is kept until the last commit");
     assert!(matches!(partial.commits.get(&other.id), Some(Loadable::Loading)));
 
@@ -3638,7 +3638,7 @@ fn landing_commits_in_the_store_makes_the_same_set_and_keeps_the_crawl_until_the
     done.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::List(waiting, cut) });
     done.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::Files(full) });
     done.poll(0.0);
-    done.load_commits_if_needed(&other);
+    done.load_commits_if_needed(&other, &[]);
     assert!(done.commits.contains_key(&item.id), "the crawl is over once every commit is read");
     assert!(matches!(done.commits.get(&other.id), Some(Loadable::Loading)));
 }
