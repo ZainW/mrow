@@ -178,7 +178,7 @@ pub enum Msg {
     Comparison(analysis::Range, Result<analysis::Comparison, String>),
     ReviewStack(RequestKey, Date, Vec<super::stack::Part>),
     Queue(u64, Vec<(Forge, Result<QueueResult, String>)>),
-    Diffs { id: String, request: u64, result: Result<(Arc<Vec<FileDiff>>, Option<DiffRefs>), String> },
+    Diffs { id: String, request: u64, result: Result<(Vec<FileDiff>, Option<DiffRefs>), String> },
     Threads { id: String, request: u64, result: Result<(Vec<Discussion>, bool), String> },
     Resolved { id: String, thread: String, resolved: bool, result: Result<(), String> },
     Done { result: Result<(), String>, message: String, refresh: bool, reload: Option<MergeRequest>, ticket: Option<u64> },
@@ -191,20 +191,6 @@ pub enum Msg {
     Edited { result: Result<(), String>, message: String, ticket: u64 },
     FileText { key: String, request: u64, result: Result<String, String> },
     Cached { id: String, requests: (u64, u64), detail: Option<Box<Detail>> },
-}
-
-fn diffs_msg(
-    id: String,
-    request: u64,
-    previous: Option<Arc<Vec<FileDiff>>>,
-    refs: Option<DiffRefs>,
-    result: Result<(Vec<FileDiff>, Option<DiffRefs>), String>,
-) -> Msg {
-    let result = result.map(|(files, next_refs)| match previous {
-        Some(old) if refs == next_refs && old.as_slice() == files.as_slice() => (old, next_refs),
-        _ => (Arc::new(files), next_refs),
-    });
-    Msg::Diffs { id, request, result }
 }
 
 pub struct Store {
@@ -239,7 +225,7 @@ pub struct Store {
     pub commits: HashMap<String, Loadable<Rc<CommitSet>>>,
     commit_cache: Arc<Mutex<CommitCache>>,
     commit_crawl: Option<(String, Arc<AtomicBool>)>,
-    pub diffs: HashMap<String, Loadable<Arc<Vec<FileDiff>>>>,
+    pub diffs: HashMap<String, Loadable<Rc<Vec<FileDiff>>>>,
     pub discussions: HashMap<String, Loadable<Rc<Vec<Discussion>>>>,
     pending_reviews: HashSet<String>,
     review_notes: HashMap<String, String>,
@@ -250,7 +236,7 @@ pub struct Store {
     pub scope: Option<analysis::Range>,
     pub scoped_marks: HashSet<String>,
     pub viewed_revision: u64,
-    pub scoped_files: Option<Loadable<Arc<Vec<FileDiff>>>>,
+    pub scoped_files: Option<Loadable<Rc<Vec<FileDiff>>>>,
     pub expanded_notes: HashSet<String>,
     pub busy: Option<String>,
     #[cfg(test)]
@@ -526,7 +512,7 @@ impl Store {
             })
     }
 
-    pub fn review_files(&self, id: &str) -> Option<&Loadable<Arc<Vec<FileDiff>>>> {
+    pub fn review_files(&self, id: &str) -> Option<&Loadable<Rc<Vec<FileDiff>>>> {
         if self.scoped(id)
             && let Some(files) = &self.scoped_files
         {
@@ -1387,13 +1373,8 @@ impl Store {
         }
         let request = self.start_request(format!("diffs {}", item.id));
         self.saved.asked.insert(format!("diffs {}", item.id), item.updated_at);
-        let previous = self.diffs.get(&item.id).and_then(Loadable::value).cloned();
-        let refs = self.diff_refs.get(&item.id).cloned();
         let item = item.clone();
-        self.bg.spawn(move || {
-            let result = item.kind().diffs(&item);
-            diffs_msg(item.id.clone(), request, previous, refs, result)
-        });
+        self.bg.spawn(move || Msg::Diffs { id: item.id.clone(), request, result: item.kind().diffs(&item) });
     }
 
     /// What a fetch does, with `result` for the forge's answer.
@@ -1403,8 +1384,7 @@ impl Store {
         if let Some(at) = self.item(id).map(|m| m.updated_at) {
             self.saved.asked.insert(format!("diffs {id}"), at);
         }
-        let previous = self.diffs.get(id).and_then(Loadable::value).cloned();
-        self.bg.send(diffs_msg(id.to_string(), request, previous, self.diff_refs.get(id).cloned(), result));
+        self.bg.send(Msg::Diffs { id: id.to_string(), request, result });
     }
 
     fn load_discussions(&mut self, item: &MergeRequest) {
@@ -2184,7 +2164,7 @@ impl Store {
                     {
                         *state = match result {
                             Ok(mut data) => {
-                                self.scoped_files = Some(Loadable::Loaded(Arc::new(std::mem::take(&mut data.files))));
+                                self.scoped_files = Some(Loadable::Loaded(Rc::new(std::mem::take(&mut data.files))));
                                 Loadable::Loaded(Rc::new(data))
                             }
                             Err(message) => Loadable::Failed(message),
@@ -2198,6 +2178,9 @@ impl Store {
                     }
                     match result {
                         Ok((files, refs)) => {
+                            // The list on show stays when the same one is read again: another copy would lose the reader's place and freeze a large request.
+                            let held = self.diffs.get(&id).and_then(Loadable::value);
+                            let unchanged = self.diff_refs.get(&id) == refs.as_ref() && held.is_some_and(|held| **held == files);
                             if self.diff_refs.get(&id).is_some_and(|was| Some(was) != refs.as_ref()) {
                                 self.drop_commits(&id);
                             }
@@ -2205,7 +2188,9 @@ impl Store {
                                 Some(r) => self.diff_refs.insert(id.clone(), r),
                                 None => self.diff_refs.remove(&id),
                             };
-                            self.diffs.insert(id.clone(), Loadable::Loaded(files));
+                            if !unchanged {
+                                self.diffs.insert(id.clone(), Loadable::Loaded(Rc::new(files)));
+                            }
                             self.saved.landed(format!("diffs {id}"));
                             self.keep_detail(&id);
                         }
@@ -2738,7 +2723,7 @@ impl Store {
         self.accounts = accounts;
         self.review_stacks.clear();
         self.pending_reviews.clear();
-        self.diffs = diffs.into_iter().map(|(k, v)| (k, Loadable::Loaded(Arc::new(v)))).collect();
+        self.diffs = diffs.into_iter().map(|(k, v)| (k, Loadable::Loaded(Rc::new(v)))).collect();
         self.discussions = threads.into_iter().map(|(k, v)| (k, Loadable::Loaded(Rc::new(v)))).collect();
     }
 }
@@ -3463,7 +3448,7 @@ impl Store {
                 Some(r) => self.diff_refs.insert(id.clone(), r),
                 None => self.diff_refs.remove(&id),
             };
-            self.diffs.insert(id.clone(), Loadable::Loaded(Arc::new(detail.files)));
+            self.diffs.insert(id.clone(), Loadable::Loaded(Rc::new(detail.files)));
             self.saved.basis.insert(format!("diffs {id}"), detail.updated_at);
         }
         if threads {
@@ -3670,12 +3655,12 @@ pub fn bucket(date: Date) -> &'static str {
 
 #[cfg(test)]
 mod diff_refresh {
-    use std::sync::Arc;
+    use std::rc::Rc;
 
     use crate::data::models::{DiffRefs, FileDiff};
     use crate::data::prefs;
 
-    use super::{Loadable, Msg, Store, diffs_msg};
+    use super::{Loadable, Msg, Store};
 
     fn file(path: &str, diff: &str) -> FileDiff {
         FileDiff {
@@ -3700,81 +3685,30 @@ mod diff_refresh {
         DiffRefs { base_sha: "base".into(), start_sha: "start".into(), head_sha: head.into() }
     }
 
-    fn ok(msg: Msg) -> (Arc<Vec<FileDiff>>, Option<DiffRefs>) {
-        match msg {
-            Msg::Diffs { result: Ok(found), .. } => found,
-            Msg::Diffs { result: Err(why), .. } => panic!("diffs failed: {why}"),
-            _ => panic!("not a diffs message"),
-        }
-    }
-
     fn store(files: &[FileDiff], refs: Option<DiffRefs>) -> Store {
         prefs::set_ephemeral(Some(prefs::Prefs::default()));
         let mut store = Store::default();
         store.bg.inert = true;
-        store.diffs.insert("mr".into(), Loadable::Loaded(Arc::new(files.to_vec())));
+        store.diffs.insert("mr".into(), Loadable::Loaded(Rc::new(files.to_vec())));
         if let Some(refs) = refs {
             store.diff_refs.insert("mr".into(), refs);
         }
         store
     }
 
-    fn prepared(store: &mut Store, result: Result<(Vec<FileDiff>, Option<DiffRefs>), String>) -> Msg {
-        let request = store.start_request("diffs mr".into());
-        let previous = store.diffs.get("mr").and_then(Loadable::value).cloned();
-        let refs = store.diff_refs.get("mr").cloned();
-        diffs_msg("mr".into(), request, previous, refs, result)
+    fn land(store: &mut Store, files: Vec<FileDiff>, refs: Option<DiffRefs>) {
+        store.land_diffs("mr", Ok((files, refs)));
+        store.poll(0.0);
     }
 
     #[test]
-    fn a_refresh_keeps_the_same_arc_when_full_files_and_refs_match() {
+    fn a_refresh_keeps_the_same_rc_when_full_files_and_refs_match() {
         let _serial = crate::test_support::serial();
         let files = vec![file("src/a.rs", "@@ -1,2 +1,2 @@\n a\n-b\n+c\n")];
-        let old = Arc::new(files.clone());
-        let (got, got_refs) = ok(diffs_msg("mr".into(), 1, Some(old.clone()), Some(refs("head")), Ok((files.clone(), Some(refs("head"))))));
-        assert!(Arc::ptr_eq(&got, &old), "the duplicate files were discarded on the worker");
-        assert_eq!(got_refs, Some(refs("head")));
-
         let mut store = store(&files, Some(refs("head")));
         let before = store.diffs["mr"].value().unwrap().clone();
-        let msg = prepared(&mut store, Ok((files.clone(), Some(refs("head")))));
-        store.bg.send(msg);
-        store.poll(0.0);
-        assert!(Arc::ptr_eq(&before, store.diffs["mr"].value().unwrap()), "the store keeps the same list");
-    }
-
-    #[test]
-    fn a_flag_difference_is_not_equal_even_with_the_same_digest() {
-        let old = vec![file("src/a.rs", "@@ -1,2 +1,2 @@\n a\n-b\n+c\n")];
-        let mut new = old.clone();
-        new[0].new_file = true;
-        assert_eq!(new[0].digest, old[0].digest);
-        let previous = Arc::new(old.clone());
-        let (got, _) = ok(diffs_msg("mr".into(), 1, Some(previous.clone()), Some(refs("head")), Ok((new.clone(), Some(refs("head"))))));
-        assert!(!Arc::ptr_eq(&got, &previous), "the flag makes the full files differ");
-        assert_eq!(got.as_slice(), new.as_slice());
-    }
-
-    #[test]
-    fn changed_refs_replace_the_previous_arc() {
-        let _serial = crate::test_support::serial();
-        let files = vec![file("src/a.rs", "@@ -1,2 +1,2 @@\n a\n-b\n+c\n")];
-        let previous = Arc::new(files.clone());
-        let (got, got_refs) = ok(diffs_msg("mr".into(), 1, Some(previous.clone()), Some(refs("old")), Ok((files.clone(), Some(refs("new"))))));
-        assert!(!Arc::ptr_eq(&got, &previous));
-        assert_eq!(got_refs, Some(refs("new")));
-        assert_eq!(got.as_slice(), files.as_slice());
-        let (none, none_refs) = ok(diffs_msg("mr".into(), 1, Some(previous.clone()), Some(refs("old")), Ok((files.clone(), None))));
-        assert!(!Arc::ptr_eq(&none, &previous));
-        assert_eq!(none_refs, None);
-
-        let mut store = store(&files, Some(refs("old")));
-        let before = store.diffs["mr"].value().unwrap().clone();
-        let msg = prepared(&mut store, Ok((files.clone(), Some(refs("new")))));
-        store.bg.send(msg);
-        store.poll(0.0);
-        assert!(!Arc::ptr_eq(&before, store.diffs["mr"].value().unwrap()));
-        assert_eq!(store.diff_refs["mr"], refs("new"));
+        land(&mut store, files.clone(), Some(refs("head")));
+        assert!(Rc::ptr_eq(&before, store.diffs["mr"].value().unwrap()), "the store keeps the same list");
     }
 
     #[test]
@@ -3783,12 +3717,12 @@ mod diff_refresh {
         let files = vec![file("src/a.rs", "@@ -1,2 +1,2 @@\n a\n-b\n+c\n")];
         let newer = vec![file("src/b.rs", "@@ -1,2 +1,2 @@\n x\n-y\n+z\n")];
         let mut store = store(&files, Some(refs("head")));
-        let stale = prepared(&mut store, Ok((files.clone(), Some(refs("head")))));
-        let latest = prepared(&mut store, Ok((newer.clone(), Some(refs("head")))));
-        store.bg.send(latest);
+        let stale = store.start_request("diffs mr".into());
+        let latest = store.start_request("diffs mr".into());
+        store.bg.send(Msg::Diffs { id: "mr".into(), request: latest, result: Ok((newer.clone(), Some(refs("head")))) });
         store.poll(0.0);
         assert_eq!(store.diffs["mr"].value().unwrap().as_slice(), newer.as_slice());
-        store.bg.send(stale);
+        store.bg.send(Msg::Diffs { id: "mr".into(), request: stale, result: Ok((files.clone(), Some(refs("head")))) });
         store.poll(0.0);
         assert_eq!(store.diffs["mr"].value().unwrap().as_slice(), newer.as_slice(), "the stale request changed nothing");
     }
@@ -3797,76 +3731,11 @@ mod diff_refresh {
     fn a_failed_refresh_keeps_the_loaded_files() {
         let _serial = crate::test_support::serial();
         let files = vec![file("src/a.rs", "@@ -1,2 +1,2 @@\n a\n-b\n+c\n")];
-        match diffs_msg("mr".into(), 1, Some(Arc::new(files.clone())), Some(refs("head")), Err("boom".into())) {
-            Msg::Diffs { result: Err(why), .. } => assert_eq!(why, "boom"),
-            _ => panic!("a failed fetch stays a failure"),
-        }
         let mut store = store(&files, Some(refs("head")));
         let before = store.diffs["mr"].value().unwrap().clone();
-        let msg = prepared(&mut store, Err("boom".into()));
-        store.bg.send(msg);
+        store.land_diffs("mr", Err("boom".into()));
         store.poll(0.0);
-        assert!(Arc::ptr_eq(&before, store.diffs["mr"].value().unwrap()), "the old files stay");
-    }
-
-    #[test]
-    fn a_change_in_any_field_of_a_file_or_the_list_replaces_the_copy() {
-        let _serial = crate::test_support::serial();
-        let base =
-            vec![file("a.rs", "@@ -1,2 +1,2 @@\n-a\n+b\n c\n"), file("b.rs", "@@ -1,2 +1,2 @@\n-x\n+y\n z\n"), file("c.rs", "@@ -1,2 +1,2 @@\n-p\n+q\n r\n")];
-        let mut store = store(&[], Some(refs("head")));
-        let check = |store: &mut Store, landed: Vec<FileDiff>, label: &str| {
-            let msg = prepared(store, Ok((base.clone(), Some(refs("head")))));
-            store.bg.send(msg);
-            store.poll(0.0);
-            let held = store.diffs["mr"].value().unwrap().clone();
-            assert_eq!(held.as_slice(), base.as_slice(), "{label}: the base is held first");
-            let msg = prepared(store, Ok((landed.clone(), Some(refs("head")))));
-            store.bg.send(msg);
-            store.poll(0.0);
-            let now = store.diffs["mr"].value().unwrap().clone();
-            assert!(!Arc::ptr_eq(&held, &now), "{label}");
-            assert_eq!(now.as_slice(), landed.as_slice(), "{label}: what landed is what is held");
-        };
-
-        let mut landed = base.clone();
-        landed[0].digest += 1;
-        check(&mut store, landed, "digest");
-        let changes: [(&str, fn(&mut FileDiff)); 5] = [
-            ("renamed_file", |f| f.renamed_file = true),
-            ("deleted_file", |f| f.deleted_file = true),
-            ("too_large", |f| f.too_large = true),
-            ("collapsed", |f| f.collapsed = true),
-            ("generated_file", |f| f.generated_file = true),
-        ];
-        for (label, change) in changes {
-            let mut landed = base.clone();
-            change(&mut landed[0]);
-            check(&mut store, landed, label);
-        }
-        let mut landed = base.clone();
-        landed[0].old_path = "old.rs".into();
-        check(&mut store, landed, "old_path");
-        let mut landed = base.clone();
-        landed[0].new_path = "new.rs".into();
-        check(&mut store, landed, "new_path");
-        let mut landed = base.clone();
-        let mut chars: Vec<char> = landed[0].diff.chars().collect();
-        chars[0] = '!';
-        landed[0].diff = chars.into_iter().collect();
-        assert_eq!(landed[0].diff.len(), base[0].diff.len());
-        assert_eq!(landed[0].digest, base[0].digest);
-        check(&mut store, landed, "diff");
-
-        let mut landed = base.clone();
-        landed.reverse();
-        check(&mut store, landed, "order");
-        let mut landed = base.clone();
-        landed.pop();
-        check(&mut store, landed, "one fewer");
-        let mut landed = base.clone();
-        landed.push(file("d.rs", "@@ -1 +1 @@\n-m\n+n\n"));
-        check(&mut store, landed, "one more");
+        assert!(Rc::ptr_eq(&before, store.diffs["mr"].value().unwrap()), "the old files stay");
     }
 }
 

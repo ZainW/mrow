@@ -376,7 +376,7 @@ pub enum CommitMark {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CommitSet {
     pub commits: Vec<Commit>,
-    pub files: std::sync::Arc<Vec<FileDiff>>,
+    pub files: std::rc::Rc<Vec<FileDiff>>,
     pub spans: Vec<std::ops::Range<usize>>,
     pub owner: Vec<usize>,
     pub cut: Option<Cut>,
@@ -392,7 +392,7 @@ impl CommitSet {
             set.owner.extend(std::iter::repeat_n(c, files.len()));
             all.extend(files);
         }
-        set.files = std::sync::Arc::new(all);
+        set.files = std::rc::Rc::new(all);
         set.commits = commits;
         set
     }

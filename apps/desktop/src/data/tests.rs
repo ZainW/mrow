@@ -2139,7 +2139,7 @@ mod shown_on_success {
 mod saved {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
-    use std::sync::Arc;
+    use std::rc::Rc;
     use std::time::{Duration, SystemTime};
 
     use chrono::Utc;
@@ -2195,7 +2195,7 @@ mod saved {
     }
 
     fn load(store: &mut Store, id: &str, files: Vec<FileDiff>, threads: Vec<Discussion>) {
-        store.bg.send(Msg::Diffs { id: id.into(), request: 1, result: Ok((Arc::new(files), None)) });
+        store.bg.send(Msg::Diffs { id: id.into(), request: 1, result: Ok((files, None)) });
         store.bg.send(Msg::Threads { id: id.into(), request: 1, result: Ok((threads, false)) });
         store.poll(0.0);
     }
@@ -2232,7 +2232,7 @@ mod saved {
         assert!(dir.disk().read_detail(&id, now).is_none(), "the changes on screen are from before the push");
         land(&mut store, &id, Ok((files, Some(r.clone()))));
         let after = store.diffs[&id].value().unwrap().clone();
-        assert!(Arc::ptr_eq(&held, &after), "same files and head keep the copy on screen");
+        assert!(Rc::ptr_eq(&held, &after), "same files and head keep the copy on screen");
         let detail = dir.disk().read_detail(&id, now).expect("kept at the new time once both halves landed");
         assert_eq!(detail.files, diffs[&id]);
         assert_eq!(detail.refs, Some(r));
@@ -2253,7 +2253,7 @@ mod saved {
         store.commits.insert(id.clone(), Loadable::Failed("old".into()));
         land(&mut store, &id, Ok((files.clone(), Some(r1.clone()))));
         let next = store.diffs[&id].value().unwrap().clone();
-        assert!(!Arc::ptr_eq(&held, &next), "another head is a new copy");
+        assert!(!Rc::ptr_eq(&held, &next), "another head is a new copy");
         assert_eq!(next.as_slice(), files.as_slice());
         assert_eq!(store.diff_refs.get(&id), Some(&r1));
         assert!(!store.commits.contains_key(&id), "the old head's commits are dropped");
@@ -2261,7 +2261,7 @@ mod saved {
         store.commits.insert(id.clone(), Loadable::Failed("old".into()));
         land(&mut store, &id, Ok((files.clone(), None)));
         let none = store.diffs[&id].value().unwrap().clone();
-        assert!(!Arc::ptr_eq(&next, &none));
+        assert!(!Rc::ptr_eq(&next, &none));
         assert_eq!(none.as_slice(), files.as_slice());
         assert!(!store.diff_refs.contains_key(&id), "no refs means the refs are gone");
         assert!(!store.commits.contains_key(&id));
@@ -2278,9 +2278,9 @@ mod saved {
         land(&mut store, &id, Ok((files.clone(), None)));
         let held = store.diffs[&id].value().unwrap().clone();
         land(&mut store, &id, Err("no".into()));
-        assert!(Arc::ptr_eq(&held, store.diffs[&id].value().unwrap()), "an error leaves what is on screen");
+        assert!(Rc::ptr_eq(&held, store.diffs[&id].value().unwrap()), "an error leaves what is on screen");
         land(&mut store, &id, Ok((files.clone(), None)));
-        assert!(Arc::ptr_eq(&held, store.diffs[&id].value().unwrap()), "and the same files landing keep it");
+        assert!(Rc::ptr_eq(&held, store.diffs[&id].value().unwrap()), "and the same files landing keep it");
         store.diffs.insert(id.clone(), Loadable::Failed("old".into()));
         land(&mut store, &id, Ok((files.clone(), None)));
         let shown = store.diffs[&id].value().expect("the files show again");
@@ -2305,7 +2305,7 @@ mod saved {
         store.bg.send(Msg::Threads { id: id.clone(), request: 2, result: Ok((threads[&id].clone(), false)) });
         store.poll(0.0);
         assert!(dir.disk().read_detail(&id, now).is_none(), "the changes on screen are from before the push");
-        store.bg.send(Msg::Diffs { id: id.clone(), request: 2, result: Ok((Arc::new(diffs[&id].clone()), None)) });
+        store.bg.send(Msg::Diffs { id: id.clone(), request: 2, result: Ok((diffs[&id].clone(), None)) });
         store.poll(0.0);
         assert!(dir.disk().read_detail(&id, now).is_some());
     }
@@ -2561,7 +2561,7 @@ mod saved {
             store.set_resolved(&item, &thread, true);
             fetch(&mut store, &accounts);
             store.bg.send(Msg::Threads { id: id.clone(), request: 2, result: Ok((vec![thread.clone()], false)) });
-            store.bg.send(Msg::Diffs { id: id.clone(), request: 2, result: Ok((Arc::new(diffs[&id][..1].to_vec()), None)) });
+            store.bg.send(Msg::Diffs { id: id.clone(), request: 2, result: Ok((diffs[&id][..1].to_vec(), None)) });
             store.poll(0.0);
             assert!(!kept(), "it shows resolved, and the forge hasn't said so");
             let took = answer.is_ok();
@@ -4373,7 +4373,7 @@ mod all_accounts {
             store.forge = if forge == Forge::Gitlab { Forge::Github } else { Forge::Gitlab };
             store.selected_id = Some(item.id.clone());
             for id in store.every_id() {
-                store.diffs.entry(id.clone()).or_insert_with(|| Loadable::Loaded(std::sync::Arc::new(vec![])));
+                store.diffs.entry(id.clone()).or_insert_with(|| Loadable::Loaded(std::rc::Rc::new(vec![])));
                 store.discussions.entry(id).or_insert_with(|| Loadable::Loaded(std::rc::Rc::new(vec![])));
             }
             let refs = crate::data::models::DiffRefs { base_sha: "0".repeat(40), start_sha: "0".repeat(40), head_sha: "a".repeat(40) };
@@ -4518,7 +4518,7 @@ mod resolving_threads {
         thread.notes.iter_mut().for_each(|n| (n.resolvable, n.resolved) = (Some(true), Some(false)));
         store.discussions.insert(item.id.clone(), Loadable::Loaded(Rc::new(vec![thread.clone()])));
         for id in store.every_id() {
-            store.diffs.entry(id.clone()).or_insert_with(|| Loadable::Loaded(std::sync::Arc::new(vec![])));
+            store.diffs.entry(id.clone()).or_insert_with(|| Loadable::Loaded(Rc::new(vec![])));
             store.discussions.entry(id).or_insert_with(|| Loadable::Loaded(Rc::new(vec![])));
         }
         *TAPE.lock().unwrap() = Some(Vec::new());
@@ -4732,7 +4732,6 @@ mod slowing_down {
 
 mod finishing_a_review {
     use std::rc::Rc;
-    use std::sync::Arc;
 
     use crate::app::{App, DraftKey, TYPED_SINCE};
     use crate::data::cli::{REPLIES, TAPE};
@@ -4755,8 +4754,8 @@ mod finishing_a_review {
         (store, item)
     }
 
-    fn load(store: &mut Store, item: &MergeRequest, head: &str, paths: &[&str]) -> Arc<Vec<FileDiff>> {
-        let files = Arc::new(crate::fixtures::filter_files(paths));
+    fn load(store: &mut Store, item: &MergeRequest, head: &str, paths: &[&str]) -> Rc<Vec<FileDiff>> {
+        let files = Rc::new(crate::fixtures::filter_files(paths));
         store.diff_refs.insert(item.id.clone(), DiffRefs { base_sha: sha("0"), start_sha: sha("0"), head_sha: head.into() });
         store.diffs.insert(item.id.clone(), Loadable::Loaded(files.clone()));
         store.discussions.entry(item.id.clone()).or_insert_with(|| Loadable::Loaded(Rc::new(vec![])));

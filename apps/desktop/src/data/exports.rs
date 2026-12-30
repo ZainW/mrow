@@ -1,6 +1,5 @@
 use std::cell::RefCell;
-use std::rc::Rc;
-use std::sync::{Arc, Weak};
+use std::rc::{Rc, Weak};
 
 use super::diff::LineKind;
 use super::models::FileDiff;
@@ -22,10 +21,10 @@ thread_local! {
     static INDEX: RefCell<Option<(Weak<Vec<FileDiff>>, Rc<ByFile>)>> = const { RefCell::new(None) };
 }
 
-pub fn by_file(files: &Arc<Vec<FileDiff>>) -> Rc<ByFile> {
+pub fn by_file(files: &Rc<Vec<FileDiff>>) -> Rc<ByFile> {
     INDEX.with(|slot| {
         let mut cached = slot.borrow_mut();
-        let key = Arc::downgrade(files);
+        let key = Rc::downgrade(files);
         if let Some((was, index)) = &*cached
             && was.ptr_eq(&key)
         {
@@ -54,7 +53,7 @@ mod tests {
             file.diff = diff.into();
             *file = file.clone().prepared();
         }
-        let index = by_file(&Arc::new(files));
+        let index = by_file(&Rc::new(files));
         assert_eq!(index[0], [1, 2]);
         assert_eq!(index[1], [1]);
         assert!(index[2].is_empty());

@@ -30,7 +30,7 @@ struct Row {
 
 /// The diff's rows as they were laid out, with what their text is read from.
 pub(super) struct Code {
-    pub files: Arc<Vec<FileDiff>>,
+    pub files: Rc<Vec<FileDiff>>,
     pub entries: Rc<Entries>,
     pub lines: Rc<Vec<Lines>>,
     pub mode: DiffMode,
@@ -83,7 +83,7 @@ pub(super) fn columns(p: &Pal, line: &mut El, picked: Side) {
 }
 
 impl Code {
-    pub fn of(diff: &DiffState, files: &Arc<Vec<FileDiff>>, entries: &Rc<Entries>, lines: &Rc<Vec<Lines>>, mode: DiffMode) -> Code {
+    pub fn of(diff: &DiffState, files: &Rc<Vec<FileDiff>>, entries: &Rc<Entries>, lines: &Rc<Vec<Lines>>, mode: DiffMode) -> Code {
         let rows = (0..diff.row_count()).filter_map(|r| diff.row_meta(r)).map(|meta| {
             let line = |n: Option<u32>| n.filter(|_| meta.kind == DiffRowKind::Line);
             Row { entry: meta.file, old: line(meta.old_line), new: line(meta.new_line) }
@@ -178,7 +178,7 @@ mod tests {
         let mut rt = window(crate::scene_changes);
         let id = id(&rt);
         rt.update(move |s, _| {
-            s.store.diffs.insert(id, Loadable::Loaded(Arc::new(files)));
+            s.store.diffs.insert(id, Loadable::Loaded(Rc::new(files)));
             prefs::update(|p| p.diff_mode = mode);
         });
         frames(&mut rt);

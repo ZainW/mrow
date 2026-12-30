@@ -2,7 +2,6 @@ use super::*;
 use crate::data::ask::review;
 use rune_kit::{Collapsible, ControlSize};
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 pub(super) fn guided(s: &App, item: &MergeRequest) -> bool {
     item.is_open() && !s.store.is_mine(item)
@@ -19,7 +18,7 @@ enum Chapter {
     Rest,
 }
 
-pub(super) fn offers(s: &App, item: &MergeRequest, files: &Arc<Vec<FileDiff>>) -> bool {
+pub(super) fn offers(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) -> bool {
     if !guided(s, item) {
         return false;
     }
@@ -27,11 +26,11 @@ pub(super) fn offers(s: &App, item: &MergeRequest, files: &Arc<Vec<FileDiff>>) -
     files.iter().any(|file| steps.contains_key(file.path()) || viewed_in(s, file, item, scoped) == Viewed::Changed)
 }
 
-pub(super) fn applies(s: &App, item: &MergeRequest, files: &Arc<Vec<FileDiff>>) -> bool {
+pub(super) fn applies(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) -> bool {
     prefs::read(|p| p.reading_order) && offers(s, item, files)
 }
 
-pub(super) fn in_order(s: &App, item: &MergeRequest, files: &Arc<Vec<FileDiff>>, filter: &Filtered) -> Vec<usize> {
+pub(super) fn in_order(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>, filter: &Filtered) -> Vec<usize> {
     if applies(s, item, files) { order(s, item, files, filter) } else { filter.shown() }
 }
 
@@ -145,7 +144,7 @@ pub(super) fn steps(item: &MergeRequest) -> Rc<Steps> {
     })
 }
 
-pub(super) fn order(s: &App, item: &MergeRequest, files: &Arc<Vec<FileDiff>>, filter: &Filtered) -> Vec<usize> {
+pub(super) fn order(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>, filter: &Filtered) -> Vec<usize> {
     let plan = plan(s, item, files, filter);
     let mut indices: Vec<_> = plan.order().collect();
     let scoped = compares(s, item, files);
@@ -172,11 +171,11 @@ fn viewed_in(s: &App, file: &FileDiff, item: &MergeRequest, scoped: bool) -> Vie
 }
 
 /// Whether `files` are the ones of the comparison that's on, which keeps marks of its own.
-fn compares(s: &App, item: &MergeRequest, files: &Arc<Vec<FileDiff>>) -> bool {
-    s.store.scoped(&item.id) && s.store.scoped_files.as_ref().and_then(Loadable::value).is_some_and(|active| Arc::ptr_eq(active, files))
+fn compares(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) -> bool {
+    s.store.scoped(&item.id) && s.store.scoped_files.as_ref().and_then(Loadable::value).is_some_and(|active| Rc::ptr_eq(active, files))
 }
 
-pub(super) fn plan(s: &App, item: &MergeRequest, files: &Arc<Vec<FileDiff>>, filter: &Filtered) -> Plan {
+pub(super) fn plan(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>, filter: &Filtered) -> Plan {
     let scoped = compares(s, item, files);
     let mut plan = Plan::default();
     let steps = steps(item);

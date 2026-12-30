@@ -185,8 +185,6 @@ pub(crate) fn back(s: &mut App, tx: &mut Tx) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
     use rune::{Env, Key, KeyEvent, Runtime};
 
@@ -384,7 +382,7 @@ mod tests {
                 let id = id.clone();
                 move |s, _| {
                     let files = s.store.diffs[&id].value().unwrap().as_ref().clone();
-                    s.store.diffs.insert(id.clone(), Loadable::Loaded(Arc::new(files)));
+                    s.store.diffs.insert(id.clone(), Loadable::Loaded(Rc::new(files)));
                     s.thread_folds.insert(format!("{id}|t1"), false);
                     prefs::update(|p| p.diff_mode = next);
                 }

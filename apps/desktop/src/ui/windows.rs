@@ -1136,7 +1136,7 @@ mod tests {
         let (first, second, _) = requests(&rt);
         rt.update(|s, _| {
             s.detail_tabs.insert(first.clone(), Tab::Changes);
-            s.store.diffs.insert(second.clone(), Loadable::Loaded(std::sync::Arc::new(crate::fixtures::big_diff(3, 40))));
+            s.store.diffs.insert(second.clone(), Loadable::Loaded(std::rc::Rc::new(crate::fixtures::big_diff(3, 40))));
             s.store.select(Some(second.clone()));
             s.pending_jump = Some(crate::ui::detail::Jump::Tab(Tab::Changes));
         });

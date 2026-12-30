@@ -256,14 +256,14 @@ fn scene_guide(s: &mut App) {
     let mut was = files[0].clone();
     was.diff.push_str("+previous\n");
     s.store.set_viewed(true, &was.prepared(), &item);
-    s.store.diffs.insert(id.clone(), data::store::Loadable::Loaded(std::sync::Arc::new(files)));
+    s.store.diffs.insert(id.clone(), data::store::Loadable::Loaded(std::rc::Rc::new(files)));
     s.store.diff_refs.insert(
         id,
         data::models::DiffRefs { base_sha: "0".repeat(40), start_sha: "0".repeat(40), head_sha: "5e1f0a9c2b7db84372a1520bd84e2ba9a29f0491".into() },
     );
     let range = s.store.comparison_range(s.store.selected_id.as_deref().unwrap()).unwrap();
     let mut result = data::analysis::sample();
-    s.store.scoped_files = Some(data::store::Loadable::Loaded(std::sync::Arc::new(std::mem::take(&mut result.files))));
+    s.store.scoped_files = Some(data::store::Loadable::Loaded(std::rc::Rc::new(std::mem::take(&mut result.files))));
     s.store.comparison = Some((range, data::store::Loadable::Loaded(std::rc::Rc::new(result))));
 }
 fn scene_comparison(s: &mut App) {
@@ -312,7 +312,7 @@ fn scene_changes_exports(s: &mut App) {
     let id = s.store.selected_id.clone().unwrap();
     let files = fixtures::exported_changes();
     s.expanded_exports.insert(s.fold_key(&id, &files[0].id()));
-    s.store.diffs.insert(id, data::store::Loadable::Loaded(std::sync::Arc::new(files)));
+    s.store.diffs.insert(id, data::store::Loadable::Loaded(std::rc::Rc::new(files)));
     let mut p = prefs::get();
     p.quick_filter_hidden = vec![data::file_category::EXPORTED_CHANGES.into()];
     prefs::set_ephemeral(Some(p));
@@ -332,7 +332,7 @@ fn scene_since_review(s: &mut App) {
     }
     let request = s.store.accounts.get_mut(&item.forge).unwrap().open.iter_mut().find(|m| m.id == item.id).unwrap();
     request.file_count = updated.len() as i64;
-    s.store.diffs.insert(item.id.clone(), data::store::Loadable::Loaded(std::sync::Arc::new(updated)));
+    s.store.diffs.insert(item.id.clone(), data::store::Loadable::Loaded(std::rc::Rc::new(updated)));
     s.store.discussions.insert(item.id.clone(), data::store::Loadable::Loaded(std::rc::Rc::new(threads)));
     s.store.diff_refs.insert(
         item.id,
@@ -370,7 +370,7 @@ fn scene_changes_stacked(s: &mut App) {
     files.push(fixtures::new_test_file());
     let request = s.store.accounts.get_mut(&item.forge).unwrap().open.iter_mut().find(|m| m.id == item.id).unwrap();
     request.file_count = files.len() as i64;
-    s.store.diffs.insert(item.id.clone(), data::store::Loadable::Loaded(std::sync::Arc::new(files)));
+    s.store.diffs.insert(item.id.clone(), data::store::Loadable::Loaded(std::rc::Rc::new(files)));
     s.store.set_head(&item.id, "c41d7e0a9b3f5d2e8a6c1b0f7e9d4a3c2b1f0e8d".into());
     let mut p = prefs::get();
     p.quick_filter_hidden = vec![data::file_category::Category::Tests.key().into()];
@@ -460,7 +460,7 @@ fn scene_approve_draft(s: &mut App) {
     fixture(s);
     let Some(draft) = s.store.visible_items().into_iter().find(|item| item.iid == "301") else { return };
     s.store.select(Some(draft.id.clone()));
-    s.store.diffs.insert(draft.id.clone(), data::store::Loadable::Loaded(std::sync::Arc::new(fixtures::filter_files(&["src/a.rs"]))));
+    s.store.diffs.insert(draft.id.clone(), data::store::Loadable::Loaded(std::rc::Rc::new(fixtures::filter_files(&["src/a.rs"]))));
     s.store.discussions.insert(draft.id, data::store::Loadable::Loaded(Default::default()));
     s.tip_held = Some("approve");
 }
@@ -603,7 +603,7 @@ fn scene_review_outbox_earlier(s: &mut App) {
     thread.notes.iter_mut().for_each(|n| n.pending = true);
     s.store.discussions.insert(item.id.clone(), data::store::Loadable::Loaded(std::rc::Rc::new(vec![thread])));
     let files = fixtures::filter_files(&["src/import/dry_run.rs", "src/import/mod.rs", "tests/dry_run.rs"]);
-    s.store.diffs.insert(item.id.clone(), data::store::Loadable::Loaded(std::sync::Arc::new(files)));
+    s.store.diffs.insert(item.id.clone(), data::store::Loadable::Loaded(std::rc::Rc::new(files)));
     s.drafts.insert(app::DraftKey::Summary(item.id.clone()), rune::TextEdit::new("Looks right to me now."));
     s.store.set_review_note(&item);
     s.store.show(&data::store::pending_elsewhere(Forge::Github));
@@ -826,7 +826,7 @@ fn scene_line_range_thread(s: &mut App) {
 fn scene_big_diff(s: &mut App) {
     scene_changes(s);
     let id = s.store.selected_id.clone().unwrap_or_default();
-    s.store.diffs.insert(id, crate::data::store::Loadable::Loaded(std::sync::Arc::new(fixtures::big_diff(40, 300))));
+    s.store.diffs.insert(id, crate::data::store::Loadable::Loaded(std::rc::Rc::new(fixtures::big_diff(40, 300))));
 }
 
 fn scene_quick_filter(s: &mut App, paths: &[&str], hide: &[data::file_category::Category]) {
@@ -851,7 +851,7 @@ fn scene_quick_filter(s: &mut App, paths: &[&str], hide: &[data::file_category::
         }
         s.store.discussions.insert(id.clone(), data::store::Loadable::Loaded(std::rc::Rc::new(threads)));
     }
-    s.store.diffs.insert(id, data::store::Loadable::Loaded(std::sync::Arc::new(fixtures::filter_files(paths))));
+    s.store.diffs.insert(id, data::store::Loadable::Loaded(std::rc::Rc::new(fixtures::filter_files(paths))));
 }
 
 fn scene_changes_filtered(s: &mut App) {
@@ -956,7 +956,7 @@ fn scene_huge_diff(s: &mut App) {
     for folder in data::file_tree::FileTree::new(&files).folders {
         s.folders.insert(format!("{id}|{}", folder.path), true);
     }
-    s.store.diffs.insert(id, crate::data::store::Loadable::Loaded(std::sync::Arc::new(files)));
+    s.store.diffs.insert(id, crate::data::store::Loadable::Loaded(std::rc::Rc::new(files)));
 }
 
 fn scene_diff_context(s: &mut App) {
@@ -966,7 +966,7 @@ fn scene_diff_context(s: &mut App) {
     let mut files = s.store.diffs.get(&item.id).and_then(|l| l.value()).map(|f| f.as_ref().clone()).unwrap_or_default();
     let wide = fixtures::job_rs_wide();
     files[0] = wide.clone();
-    s.store.diffs.insert(item.id.clone(), Loadable::Loaded(std::sync::Arc::new(files)));
+    s.store.diffs.insert(item.id.clone(), Loadable::Loaded(std::rc::Rc::new(files)));
     let head = fixtures::HEAD.to_string();
     s.store.diff_refs.insert(item.id.clone(), data::models::DiffRefs { base_sha: "a07c3e".into(), start_sha: "a07c3e".into(), head_sha: head.clone() });
     s.store.insert_file_text(&head, &wide.new_path, fixtures::JOB_RS);
@@ -1683,7 +1683,7 @@ fn scene_pictures(s: &mut App, mode: prefs::PictureMode, at: usize) -> Option<da
     p.picture_mode = mode;
     prefs::set_ephemeral(Some(p));
     let item = s.store.selected().cloned()?;
-    s.store.diffs.insert(item.id.clone(), data::store::Loadable::Loaded(std::sync::Arc::new(fixtures::picture_files())));
+    s.store.diffs.insert(item.id.clone(), data::store::Loadable::Loaded(std::rc::Rc::new(fixtures::picture_files())));
     let base = fixtures::PICTURES_BASE.to_string();
     s.store.diff_refs.insert(item.id.clone(), data::models::DiffRefs { base_sha: base.clone(), start_sha: base, head_sha: fixtures::HEAD.into() });
     s.pending_jump = Some(Jump::File(Some(at)));

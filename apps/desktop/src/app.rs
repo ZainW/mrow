@@ -780,7 +780,7 @@ mod tests {
         s.store.load_fixture(accounts, diffs, threads);
         s.store.forge = crate::data::forge::Forge::Gitlab;
         let id = s.store.visible_items()[0].id.clone();
-        s.store.diffs.insert(id.clone(), Loadable::Loaded(std::sync::Arc::new(vec![crate::fixtures::job_rs_wide()])));
+        s.store.diffs.insert(id.clone(), Loadable::Loaded(std::rc::Rc::new(vec![crate::fixtures::job_rs_wide()])));
         s.store.diff_refs.insert(id.clone(), DiffRefs { base_sha: "a".into(), start_sha: "a".into(), head_sha: crate::fixtures::HEAD.into() });
         (s, id)
     }

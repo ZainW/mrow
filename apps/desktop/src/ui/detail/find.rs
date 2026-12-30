@@ -3,7 +3,6 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use rune::{El, TextEdit, TextHighlight, Tx};
 use rune_kit::search::Fold;
@@ -71,7 +70,7 @@ struct Cell {
 
 struct Hay {
     version: (u64, u64),
-    files: Arc<Vec<FileDiff>>,
+    files: Rc<Vec<FileDiff>>,
     order: Order,
     cells: Vec<Cell>,
     texts: HashMap<(usize, Site), String>,
@@ -404,7 +403,7 @@ fn prose(pages: Rc<Pages>, query: &str) -> Prose {
 }
 
 enum Target {
-    Code { f: usize, site: Site, files: Arc<Vec<FileDiff>> },
+    Code { f: usize, site: Site, files: Rc<Vec<FileDiff>> },
     Prose { tab: Tab, row: String, inside: Rc<[(String, bool)]> },
 }
 
@@ -464,7 +463,7 @@ fn aim(s: &mut App, tx: &mut Tx, reveal: bool) {
 
 pub(super) fn on_line(s: &App, page: &Page, f: usize, site: Site) -> Vec<TextHighlight> {
     let Some(Find { found: Found::Code(code), current, item, .. }) = &s.find else { return Vec::new() };
-    if *item != page.item.id || !Arc::ptr_eq(&code.hay.files, &page.files) {
+    if *item != page.item.id || !Rc::ptr_eq(&code.hay.files, &page.files) {
         return Vec::new();
     }
     let Some(&(first, count)) = code.by_site.get(&(f, site)) else { return Vec::new() };

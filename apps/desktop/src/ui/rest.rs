@@ -33,7 +33,7 @@ pub fn follow(s: &mut App, tx: &mut Tx) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::rc::Rc;
 
     use rune::{Env, Runtime};
 
@@ -63,7 +63,7 @@ mod tests {
         rt.update({
             let next = next.clone();
             move |s, _| {
-                s.store.diffs.insert(next.clone(), Loadable::Loaded(Arc::new(crate::fixtures::big_diff(3, 40))));
+                s.store.diffs.insert(next.clone(), Loadable::Loaded(Rc::new(crate::fixtures::big_diff(3, 40))));
                 s.store.select(Some(next));
                 s.pending_jump = Some(Jump::Tab(Tab::Changes));
             }

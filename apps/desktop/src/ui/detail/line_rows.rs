@@ -274,7 +274,6 @@ fn words(p: &Pal, tint: Color, mut code: El, old: &str, new: &str, found: &[Text
 #[cfg(test)]
 mod tests {
     use std::rc::Rc;
-    use std::sync::Arc;
 
     use rune::{Key, KeyEvent, Mods, Runtime};
     use rune_kit::diff::Expand;
@@ -299,7 +298,7 @@ mod tests {
         file.diff = diff.into();
         let file = file.prepared();
         rt.update(move |s, _| {
-            s.store.diffs.insert(id, Loadable::Loaded(Arc::new(vec![file])));
+            s.store.diffs.insert(id, Loadable::Loaded(Rc::new(vec![file])));
         });
         laid_out(&mut rt, mode);
         rt

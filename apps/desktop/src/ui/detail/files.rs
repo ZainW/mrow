@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use rune::text::Span;
 use rune::{El, Key, KeyEvent, LiveRegion, Mods, TextEdit, Tx, el, rich, row, text};
@@ -192,7 +191,7 @@ pub(super) fn name(s: &App, p: &Pal, id: &str, path: &str, label_at: usize) -> E
 struct Listing {
     nodes: Vec<Node>,
     tree: Rc<FileTree>,
-    files: Arc<Vec<FileDiff>>,
+    files: Rc<Vec<FileDiff>>,
 }
 
 impl Listing {
@@ -416,7 +415,7 @@ mod tests {
         rt.update(|s, _| {
             crate::scene_changes(s);
             let id = s.store.selected_id.clone().expect("a review");
-            s.store.diffs.insert(id, Loadable::Loaded(Arc::new(files)));
+            s.store.diffs.insert(id, Loadable::Loaded(Rc::new(files)));
         });
         frames(&mut rt);
         let id = rt.state.store.selected_id.clone().expect("a review");
@@ -615,7 +614,7 @@ mod tests {
         let (mut rt, id) = window(prefs::Prefs { experimental_windows: true, ..Default::default() }, big());
         let other = rt.state.store.visible_items().iter().map(|m| m.id.clone()).find(|other| *other != id).expect("a second request");
         rt.update(|s, tx| {
-            s.store.diffs.insert(other.clone(), Loadable::Loaded(Arc::new(crate::fixtures::filter_files(&["src/a.rs", "src/b.rs"]))));
+            s.store.diffs.insert(other.clone(), Loadable::Loaded(Rc::new(crate::fixtures::filter_files(&["src/a.rs", "src/b.rs"]))));
             s.detail_tabs.insert(other.clone(), Tab::Changes);
             crate::ui::windows::open(s, tx, &other);
         });
@@ -648,7 +647,7 @@ mod tests {
         let others: Vec<String> = rt.state.store.visible_items().iter().map(|m| m.id.clone()).filter(|other| *other != id).collect();
         for other in &others {
             rt.update(|s, _| {
-                s.store.diffs.insert(other.clone(), Loadable::Loaded(Arc::new(crate::fixtures::filter_files(&["src/a.rs", "src/b.rs"]))));
+                s.store.diffs.insert(other.clone(), Loadable::Loaded(Rc::new(crate::fixtures::filter_files(&["src/a.rs", "src/b.rs"]))));
                 s.detail_tabs.insert(other.clone(), Tab::Changes);
                 s.store.select(Some(other.clone()));
             });
