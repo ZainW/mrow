@@ -256,7 +256,7 @@ fn load_commits(s: &mut App) -> bool {
     if !ui::detail::lists_commits() || s.tab(&item.id) != Tab::Changes || s.store.commits.contains_key(&item.id) {
         return false;
     }
-    s.store.load_commits_if_needed(&item);
+    ui::detail::load_commits(s, &item);
     s.store.commits.contains_key(&item.id)
 }
 

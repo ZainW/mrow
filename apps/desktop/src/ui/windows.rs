@@ -230,9 +230,16 @@ pub fn staged(s: &mut App, key: &str, f: impl FnOnce(&mut App)) {
     leave(s, Some(key));
 }
 
+fn let_go(s: &mut App, request: &str) {
+    s.store.leave_window(request);
+    if !on_screen(s).contains(&request) {
+        s.store.stop_loading_commits(request);
+    }
+}
+
 fn forget(s: &mut App, key: &str) {
     if let Some(seat) = s.windows.seats.remove(key) {
-        s.store.leave_window(&seat.request);
+        let_go(s, &seat.request);
     }
     if s.windows.front.as_deref() == Some(key) {
         s.windows.front = None;
@@ -284,7 +291,7 @@ fn on_close(s: &mut App, tx: &mut Tx) {
         Some(turn) if turn.key == key => {
             turn.closed = true;
             let request = turn.seat.request.clone();
-            s.store.leave_window(&request);
+            let_go(s, &request);
             if s.windows.front.as_deref() == Some(key.as_str()) {
                 s.windows.front = None;
             }
@@ -1148,6 +1155,40 @@ mod tests {
         assert!(rt.request_close_window(&key));
         frames(&mut rt);
         assert_eq!(drawn(&rt), [false, true]);
+    }
+
+    #[test]
+    fn windows_on_different_requests_each_load_their_own_commits() {
+        let _serial = crate::test_support::serial();
+        let mut rt = app(true);
+        prefs::update(|p| p.commits_mode = true);
+        let (first, second, third) = requests(&rt);
+        let window = open_window(&mut rt, &second);
+        rt.update(|s, _| {
+            s.store.bg.inert = true;
+            s.store.offline = false;
+            for id in [&first, &second, &third] {
+                s.detail_tabs.insert(id.clone(), Tab::Changes);
+            }
+        });
+        let loading = |rt: &Runtime<App>, id: &String| matches!(rt.state.store.commits.get(id), Some(Loadable::Loading));
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+            for key in keys_of(&rt) {
+                rt.with_window(&key, |w| w.frame(1.0 / 60.0));
+            }
+        }
+        assert_eq!([&first, &second].map(|id| loading(&rt, id)), [true, true], "neither window stops the other's");
+
+        rt.update(|s, _| s.store.selected_id = Some(third.clone()));
+        frames(&mut rt);
+        assert_eq!([&first, &second, &third].map(|id| loading(&rt, id)), [false, true, true], "only the one no window shows is let go");
+
+        assert!(rt.request_close_window(&window));
+        assert_eq!([&second, &third].map(|id| loading(&rt, id)), [false, true], "closing a window stops its own");
+        let window = open_window(&mut rt, &third);
+        assert!(rt.request_close_window(&window));
+        assert!(loading(&rt, &third), "but not when the main window shows the same request");
     }
 
     #[test]

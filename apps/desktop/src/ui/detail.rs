@@ -1244,6 +1244,10 @@ pub fn lists_commits() -> bool {
     commits::on()
 }
 
+pub fn load_commits(s: &mut App, item: &MergeRequest) {
+    commits::load(s, item, false);
+}
+
 pub fn step_commit(s: &mut App, tx: &mut Tx, by: i64) -> bool {
     commits::step(s, tx, by)
 }
@@ -1615,7 +1619,7 @@ fn load_failed(p: &Pal, k: &Kit, item: &MergeRequest, tab: Tab, what: &str, mess
         move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             match tab {
-                Tab::Changes if commits::on() => s.store.reload_commits(&it),
+                Tab::Changes if commits::on() => commits::load(s, &it, true),
                 _ => s.store.reload_details(&it),
             }
         },
