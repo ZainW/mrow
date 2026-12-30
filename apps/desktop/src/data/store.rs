@@ -76,7 +76,7 @@ pub enum MineLine {
     Header(&'static str),
     Item { item: MergeRequest, status: Status, rail: Option<Rail>, place: Option<(usize, usize)> },
     StackHead { key: String, name: String, count: usize, open: bool, merging: bool },
-    Folded { key: String, text: String, rail: Rail },
+    Folded { key: String, first: String, text: String, rail: Rail },
     Whole { key: String, name: String, text: String },
 }
 
@@ -225,7 +225,7 @@ pub struct Store {
     pub commit_marks: BTreeMap<String, BTreeMap<String, CommitMark>>,
     pub commits: HashMap<String, Loadable<Rc<CommitSet>>>,
     commit_cache: Arc<Mutex<CommitCache>>,
-    commit_crawl: Option<(String, Arc<AtomicBool>)>,
+    commit_crawls: HashMap<String, Arc<AtomicBool>>,
     pub diffs: HashMap<String, Loadable<Rc<Vec<FileDiff>>>>,
     pub discussions: HashMap<String, Loadable<Rc<Vec<Discussion>>>>,
     pending_reviews: HashSet<String>,
@@ -310,7 +310,7 @@ impl Default for Store {
             commit_marks: p.commit_marks,
             commits: HashMap::new(),
             commit_cache: Arc::default(),
-            commit_crawl: None,
+            commit_crawls: HashMap::new(),
             diffs: HashMap::new(),
             discussions: HashMap::new(),
             pending_reviews: HashSet::new(),
@@ -776,8 +776,9 @@ impl Store {
             let mut run: Vec<&(&MergeRequest, Status)> = Vec::new();
             let rail = Rail { first: false, last: false };
             let fold = |run: &mut Vec<&(&MergeRequest, Status)>, lines: &mut Vec<MineLine>| {
-                if !run.is_empty() {
-                    lines.push(MineLine::Folded { key: stack.key.clone(), text: format!("{} more · {}", run.len(), tally(run)), rail });
+                if let Some((first, _)) = run.first() {
+                    let text = format!("{} more · {}", run.len(), tally(run));
+                    lines.push(MineLine::Folded { key: stack.key.clone(), first: first.id.clone(), text, rail });
                     run.clear();
                 }
             };
@@ -1158,31 +1159,39 @@ impl Store {
         }
     }
 
-    pub fn load_commits_if_needed(&mut self, item: &MergeRequest) {
+    /// Reads a request's commits, and stops reading those of requests no window shows (`on_screen`).
+    pub fn load_commits_if_needed(&mut self, item: &MergeRequest, on_screen: &[String]) {
         if self.offline || self.commits.contains_key(&item.id) {
             return;
         }
-        if let Some(other) = self.commit_crawl.as_ref().map(|(id, _)| id.clone()) {
-            self.drop_commits(&other);
+        let left: Vec<String> = self.commit_crawls.keys().filter(|id| !on_screen.contains(id)).cloned().collect();
+        for id in left {
+            self.drop_commits(&id);
         }
         self.commits.insert(item.id.clone(), Loadable::Loading);
         let request = self.start_request(format!("commits {}", item.id));
         let stop = Arc::new(AtomicBool::new(false));
-        self.commit_crawl = Some((item.id.clone(), stop.clone()));
+        self.commit_crawls.insert(item.id.clone(), stop.clone());
         let cache = self.commit_cache.clone();
         let item = item.clone();
         self.bg.spawn(move || Msg::Commits { id: item.id.clone(), request, result: item.kind().commits(&item, &cache, &stop) });
     }
 
-    pub fn reload_commits(&mut self, item: &MergeRequest) {
+    pub fn reload_commits(&mut self, item: &MergeRequest, on_screen: &[String]) {
         self.drop_commits(&item.id);
-        self.load_commits_if_needed(item);
+        self.load_commits_if_needed(item, on_screen);
+    }
+
+    pub fn stop_loading_commits(&mut self, id: &str) {
+        if self.commit_crawls.contains_key(id) {
+            self.drop_commits(id);
+        }
     }
 
     fn drop_commits(&mut self, id: &str) {
         self.commits.remove(id);
         self.start_request(format!("commits {id}"));
-        if let Some((_, stop)) = self.commit_crawl.take_if(|(crawl, _)| crawl == id) {
+        if let Some(stop) = self.commit_crawls.remove(id) {
             stop.store(true, Ordering::Relaxed);
         }
     }
@@ -2483,7 +2492,7 @@ impl Store {
                     if self.requests.get(&format!("commits {id}")) != Some(&request) {
                         continue;
                     }
-                    self.commit_crawl.take_if(|(crawl, _)| *crawl == id);
+                    self.commit_crawls.remove(&id);
                     match result {
                         Ok((commits, cut)) => {
                             let set = CommitSet { cut, ..CommitSet::new(commits) };

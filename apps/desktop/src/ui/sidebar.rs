@@ -1597,6 +1597,37 @@ mod tests {
     }
 
     #[test]
+    fn down_goes_past_two_folds_of_a_stack_that_say_the_same() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_mine);
+        let id = |rt: &Runtime<App>, iid: &str| rt.state.store.mine().iter().find(|m| m.iid == iid).expect("in Mine").id.clone();
+        let (second, third, after) = (id(&rt, "241"), id(&rt, "242"), id(&rt, "92"));
+        rt.update(|s, _| {
+            for m in s.store.accounts.values_mut().flat_map(|a| &mut a.mine).filter(|m| m.id == second) {
+                m.draft = true;
+            }
+            s.store.select(Some(third.clone()));
+        });
+        frames(&mut rt);
+        let folds: Vec<String> = rt
+            .state
+            .store
+            .mine_lines()
+            .into_iter()
+            .filter_map(|line| match line {
+                crate::data::store::MineLine::Folded { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(folds, ["1 more · 1 draft", "1 more · 1 draft"], "one above the selection, one below");
+
+        press(&mut rt, Key::Down);
+        assert!(on_head(&rt).is_some_and(|row| row.starts_with("fold-")));
+        press(&mut rt, Key::Down);
+        assert_eq!(rt.state.store.selected_id.as_ref(), Some(&after), "on to the next request, not back to the first fold");
+    }
+
+    #[test]
     fn a_row_reads_as_an_option_with_its_place_in_the_list() {
         let _serial = crate::test_support::serial();
         let rt = window(crate::scene_waiting);

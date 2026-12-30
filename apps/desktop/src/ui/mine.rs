@@ -96,7 +96,7 @@ fn line_key(line: &MineLine) -> String {
         MineLine::Header(t) => format!("h-{t}"),
         MineLine::Item { item, .. } => item.id.clone(),
         MineLine::StackHead { key, .. } => format!("stack-{key}"),
-        MineLine::Folded { key, text, .. } => format!("fold-{key}-{text}"),
+        MineLine::Folded { first, .. } => format!("fold-{first}"),
         MineLine::Whole { key, .. } => format!("whole-{key}"),
     }
 }
@@ -151,7 +151,7 @@ pub fn rows(s: &App, p: &Pal) -> Option<El> {
                             item_row(&pal, crate::ui::sidebar::meta_line(s), item, status, *rail, *place, flags[i].0, flags[i].1, mark)
                         }
                         MineLine::StackHead { key, name, count, open, merging } => stack_head(&pal, key, name, *count, *open, *merging),
-                        MineLine::Folded { key, text, rail } => folded(&pal, key, text, *rail),
+                        MineLine::Folded { key, text, rail, .. } => folded(&pal, line_key(line), key, text, *rail),
                         MineLine::Whole { key, name, text } => whole(&pal, key, name, text),
                     },
                 },
@@ -354,7 +354,7 @@ fn stack_head(p: &Pal, key: &str, name: &str, count: usize, open: bool, merging:
     el().key(format!("stack-{key}")).w_full().px(8.0).pt(4.0).child(crate::ui::sidebar::head(button, p, open, Tip::new(label)))
 }
 
-fn folded(p: &Pal, key: &str, summary: &str, rail: Rail) -> El {
+fn folded(p: &Pal, row_key: String, key: &str, summary: &str, rail: Rail) -> El {
     const NODE: f32 = 13.0;
     let dot = el().size(5.0, 5.0).ml(0.5).radius(2.5).fill(p.tertiary);
     let card = row()
@@ -374,7 +374,7 @@ fn folded(p: &Pal, key: &str, summary: &str, rail: Rail) -> El {
         .child(
             text(summary.to_string()).font(ui(12.0, 400.0)).color(p.tertiary).group_color(p.secondary).single_line().truncate().grow(1.0).shrink().min_w(0.0),
         );
-    let mut outer = el().key(format!("fold-{key}-{summary}")).w_full().px(8.0).pb(1.0);
+    let mut outer = el().key(row_key).w_full().px(8.0).pb(1.0);
     for line in rail_lines(p, rail, NODE) {
         outer = outer.child(line);
     }

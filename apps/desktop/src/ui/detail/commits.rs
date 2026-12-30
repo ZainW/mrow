@@ -7,6 +7,15 @@ pub fn on() -> bool {
     prefs::read(|p| p.commits_mode)
 }
 
+pub(super) fn load(s: &mut App, item: &MergeRequest, again: bool) {
+    let on_screen: Vec<String> = crate::ui::windows::on_screen(s).into_iter().map(str::to_string).collect();
+    if again {
+        s.store.reload_commits(item, &on_screen);
+    } else {
+        s.store.load_commits_if_needed(item, &on_screen);
+    }
+}
+
 pub(super) fn fold_key(item: &MergeRequest, set: &CommitSet, f: usize) -> FoldKey {
     FoldKey::in_commit(&item.id, &set.commits[set.owner[f]].sha, &set.files[f].id())
 }
@@ -48,10 +57,9 @@ pub(super) fn mode_switch(k: &Kit, commits: bool) -> El {
             prefs::update(|p| p.commits_mode = commits);
             if let Some(item) = s.store.selected().cloned() {
                 s.spies.remove(&item.id);
-                if commits && matches!(s.store.commits.get(&item.id), Some(Loadable::Failed(_))) {
-                    s.store.reload_commits(&item);
-                } else if commits {
-                    s.store.load_commits_if_needed(&item);
+                if commits {
+                    let failed = matches!(s.store.commits.get(&item.id), Some(Loadable::Failed(_)));
+                    load(s, &item, failed);
                 }
                 diff_view::to_top(s, tx, &item.id);
             }
