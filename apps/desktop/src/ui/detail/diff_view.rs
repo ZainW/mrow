@@ -99,6 +99,9 @@ struct Shown {
     picked: Side,
     /// The revision right after a growth and the one to keep giving while it's still that, so Rune keeps the text selection.
     kept: Option<(u64, u64)>,
+    /// The visible rows before a landing; Rune reports the same range again after its reset, and
+    /// the reader did nothing, so `spied` must not treat that report as a scroll.
+    landed: Option<std::ops::Range<usize>>,
 }
 
 impl State {
@@ -315,6 +318,7 @@ impl Shown {
 
     /// Files after those shown are laid out under them; nothing above moves, so it neither scrolls nor touches the focus.
     fn grow(&mut self, entries: &Rc<Entries>, folded: &[bool], was: u64) {
+        let visible = self.diff.visible_rows();
         let old_len = self.entries.0.len();
         // Rune's reset clears the cursor and selection.
         let (cursor, selection) = (self.diff.cursor(), self.diff.selection());
@@ -337,6 +341,7 @@ impl Shown {
         self.entries = entries.clone();
         let now = self.raw_laid_out();
         self.kept = Some((now, was));
+        self.landed = Some(visible);
     }
 
     fn fold(&mut self, e: usize, folded: bool, tx: &mut Tx, id: &str) {
@@ -1456,6 +1461,9 @@ fn last_in_thread(s: &App, id: &str, thread: &str) -> Option<&'static str> {
 
 fn spied(s: &mut App, id: &str, rows: std::ops::Range<usize>) -> bool {
     let set = s.store.commits.get(id).and_then(Loadable::value).filter(|_| commits::on());
+    if s.diff_view.shown.get_mut(id).and_then(|shown| shown.landed.take()) == Some(rows.clone()) {
+        return false;
+    }
     let Some(shown) = s.diff_view.shown.get(id) else { return false };
     let (diff, entries) = (&shown.diff, &shown.entries);
     let spy = s.spies.entry(id.to_string()).or_default();
@@ -2751,6 +2759,49 @@ pub(crate) mod tests {
             land(&mut rt, 2);
             assert_eq!(place(&rt), before, "{mode:?}: after the rest");
         }
+    }
+
+    fn commit_at_hand(rt: &Runtime<App>) -> Option<usize> {
+        let id = id(rt);
+        let set = rt.state.store.commits.get(&id)?.value()?;
+        let spy = rt.state.spies.get(&id)?;
+        let hunk_commit = spy.hunks.aimed().and_then(|(f, _)| set.owner.get(f).copied());
+        hunk_commit.or(spy.commit_aimed).or(spy.commit)
+    }
+
+    #[test]
+    fn a_landing_keeps_the_commit_at_hand_and_what_v_marks() {
+        let _serial = crate::test_support::serial();
+        let mut rt = reading_window(DiffMode::Unified);
+        focus_card(&mut rt);
+        rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Commit(Some(1))));
+        frames(&mut rt);
+        rt.wheel(800.0, 500.0, 30.0);
+        frames(&mut rt);
+        let before = commit_at_hand(&rt).expect("a commit at hand");
+        assert_eq!(before, 1, "the jump's commit is at hand");
+        land(&mut rt, 1);
+        assert_eq!(commit_at_hand(&rt), Some(before), "a landing keeps the commit at hand");
+        letter(&mut rt, "v");
+        let id = id(&rt);
+        let item = rt.state.store.selected().cloned().unwrap();
+        let set = rt.state.store.commits[&id].value().unwrap().clone();
+        assert_eq!(rt.state.store.commit_mark(&item, &set.commits[before].sha), Some(crate::data::models::CommitMark::Viewed));
+        assert_eq!(rt.state.store.commit_mark(&item, &set.commits[0].sha), None);
+    }
+
+    #[test]
+    fn a_landing_keeps_the_hunk_mark() {
+        let _serial = crate::test_support::serial();
+        let mut rt = reading_window(DiffMode::Unified);
+        focus_card(&mut rt);
+        letter(&mut rt, "l");
+        let before = hunks::current(&rt.state).expect("a hunk is marked");
+        rt.wheel(800.0, 500.0, 600.0);
+        frames(&mut rt);
+        assert_eq!(hunks::current(&rt.state), Ok(before), "scrolling away keeps the mark until a landing");
+        land(&mut rt, 1);
+        assert_eq!(hunks::current(&rt.state), Ok(before), "a landing keeps the hunk mark");
     }
 
     #[test]
