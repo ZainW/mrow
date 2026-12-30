@@ -171,6 +171,8 @@ impl Event {
 pub struct Snapshot {
     pub review_forges: BTreeSet<Forge>,
     pub mine_forges: BTreeSet<Forge>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub pending_review_forges: BTreeSet<Forge>,
     pub reviews: BTreeMap<String, Asked>,
     pub mine: BTreeMap<String, Own>,
     pub pushed: BTreeMap<String, Pushed>,

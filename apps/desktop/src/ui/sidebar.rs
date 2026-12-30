@@ -405,7 +405,12 @@ fn list(s: &App, p: &Pal, k: &Kit) -> El {
     if first_load(store) {
         return loading(store, p, k);
     }
-    let empty = || el().key(LIST).role("group").label(store.mode.title()).grow(1.0).min_h(0.0).w_full().center().focusable(true).child(empty_state(s, p));
+    let empty = || {
+        if store.awaits_a_forge().is_some() {
+            return loading(store, p, k);
+        }
+        el().key(LIST).role("group").label(store.mode.title()).grow(1.0).min_h(0.0).w_full().center().focusable(true).child(empty_state(s, p))
+    };
     if store.mode == QueueMode::Mine {
         return match crate::ui::mine::rows(s, p) {
             Some(rows) => queue(store, rows),
@@ -679,6 +684,7 @@ fn first_load(store: &Store) -> bool {
 }
 
 fn loading(store: &Store, p: &Pal, k: &Kit) -> El {
+    let forge = store.awaits_a_forge().unwrap_or(store.forge);
     let row_height = row_height(store);
     let bar = |width: f32, height: f32| Skeleton::new().size(width, height).radius(3.0).color(p.hover).build(k);
     let fill = |height: f32| Skeleton::new().height(height).radius(3.0).color(p.hover).build(k);
@@ -705,7 +711,7 @@ fn loading(store: &Store, p: &Pal, k: &Kit) -> El {
         let card = row().w_full().h_full().gap(8.0).pl(10.0).pr(12.0).py(11.0).child(el().size(6.0, 6.0)).child(lines);
         rows = rows.child(el().key(format!("outline-{i}")).w_full().h(row_height).px(8.0).pb(1.0).child(card));
     }
-    let status = col().key("queue-loading").role("status").label(format!("Asking {}…", store.forge.name())).w_full().child(rows);
+    let status = col().key("queue-loading").role("status").label(format!("Asking {}…", forge.name())).w_full().child(rows);
     col().key(LIST).role("group").label(store.mode.title()).grow(1.0).min_h(0.0).w_full().focusable(true).no_focus_ring().clip_y().child(status)
 }
 
@@ -1717,6 +1723,98 @@ mod tests {
             assert!(rt.find_by_role("status", "Asking GitLab…").is_err());
             assert!(rt.elements().iter().any(|e| e.role == "option"));
         }
+    }
+
+    #[test]
+    fn an_empty_list_outlines_while_one_forge_is_still_coming_and_waits_for_both() {
+        use crate::data::forge::QueueResult;
+        use crate::data::store::Msg;
+
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_queue_loading);
+        let empty = || QueueResult {
+            setting: String::new(),
+            me: crate::data::models::Person::new("me", "Me"),
+            open: vec![],
+            done: vec![],
+            mine: vec![],
+            mine_error: None,
+        };
+        let mut github = 0;
+        let mut gitlab = 0;
+        rt.update(|s, _| {
+            s.store.bg.inert = true;
+            s.store.offline = false;
+            s.store.set_all_accounts(true);
+            s.store.refresh();
+            github = s.store.fetch_of(Forge::Github).unwrap();
+            gitlab = s.store.fetch_of(Forge::Gitlab).unwrap();
+        });
+        rt.update(|s, _| s.store.bg.send(Msg::Queue(github, Forge::Github, Ok(empty()))));
+        frames(&mut rt);
+        let status = rt.find_by_role("status", "Asking GitLab…").expect("it outlines the list while GitLab comes");
+        assert!(status.path.contains("/queue/"));
+        let outlined: Vec<rune::ElementInfo> = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|key| key.starts_with("outline-"))).collect();
+        assert_eq!(outlined.len(), OUTLINED);
+        assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("No reviews waiting on you.")), "no empty state while GitLab is coming");
+        let refresh = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("refresh")).expect("the refresh button");
+        assert!(!refresh.disabled, "Refresh is enabled while GitHub is not in flight");
+
+        rt.update(|s, _| s.store.bg.send(Msg::Queue(gitlab, Forge::Gitlab, Ok(empty()))));
+        frames(&mut rt);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("No reviews waiting on you.")), "the empty state shows once both are in");
+        assert!(!rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|key| key.starts_with("outline-"))), "no outline once both are in");
+    }
+
+    #[test]
+    fn review_forges_empty_gitlab_first_asks_for_github_when_gitlab_is_active() {
+        use crate::data::forge::QueueResult;
+        use crate::data::store::Msg;
+
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_queue_loading);
+        let empty = || QueueResult {
+            setting: String::new(),
+            me: crate::data::models::Person::new("me", "Me"),
+            open: vec![],
+            done: vec![],
+            mine: vec![],
+            mine_error: None,
+        };
+        let mut gitlab = 0;
+        rt.update(|s, _| {
+            s.store.bg.inert = true;
+            s.store.offline = false;
+            prefs::update(|p| p.active_forge = Forge::Gitlab);
+            s.store.forge = Forge::Gitlab;
+            s.store.set_all_accounts(true);
+            s.store.refresh();
+            gitlab = s.store.fetch_of(Forge::Gitlab).unwrap();
+            assert!(s.store.fetch_of(Forge::Github).is_some(), "GitHub is still outstanding");
+        });
+        rt.update(|s, _| {
+            s.store.bg.send(Msg::Queue(gitlab, Forge::Gitlab, Ok(empty())));
+            s.store.poll(0.0);
+        });
+        frames(&mut rt);
+        assert!(rt.state.store.fetch_of(Forge::Github).is_some(), "GitHub is still outstanding");
+        let status = rt.find_by_role("status", "Asking GitHub…").expect("it asks for the forge that is still coming");
+        assert!(status.path.contains("/queue/"));
+        assert!(rt.find_by_role("status", "Asking GitLab…").is_err(), "GitLab already landed");
+    }
+
+    #[test]
+    fn the_refresh_button_is_disabled_while_both_forges_are_in_flight() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_queue_loading);
+        rt.update(|s, _| {
+            s.store.bg.inert = true;
+            s.store.offline = false;
+            s.store.refresh();
+        });
+        frames(&mut rt);
+        let refresh = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("refresh")).expect("the refresh button");
+        assert!(refresh.disabled, "Refresh is disabled while both are in flight");
     }
 
     #[test]

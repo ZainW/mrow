@@ -2358,6 +2358,41 @@ mod saved {
     }
 
     #[test]
+    fn review_forges_reversed_per_forge_queue_writes_keep_both_accounts_and_selection() {
+        for (name, order) in [("gitlab-first", [Forge::Gitlab, Forge::Github]), ("github-first", [Forge::Github, Forge::Gitlab])] {
+            let dir = Dir::new(&format!("forges-{name}"));
+            let disk = dir.disk();
+            let (lists, ..) = crate::fixtures::load();
+            let result = |a: &Account| QueueResult {
+                setting: a.setting.clone(),
+                me: a.me.clone().unwrap(),
+                open: a.open.clone(),
+                done: a.done.clone(),
+                mine: a.mine.clone(),
+                mine_error: None,
+            };
+            let mut store = live(&dir);
+            store.set_all_accounts(true);
+            let fetch = store.start_refresh();
+            cache::last_first(|| {
+                for forge in order {
+                    store.bg.send(Msg::Queue(fetch, forge, Ok(result(&lists[&forge]))));
+                    store.poll(0.0);
+                }
+            });
+            let saved = disk.read_queue().expect("the newer per-forge save is on disk");
+            assert_eq!(saved.accounts.keys().copied().collect::<Vec<_>>(), Forge::ALL.to_vec(), "{name}: both forges are kept");
+            assert_eq!(saved.accounts[&Forge::Gitlab].open, lists[&Forge::Gitlab].open, "{name}: GitLab's list is kept");
+            assert_eq!(saved.accounts[&Forge::Github].open, lists[&Forge::Github].open, "{name}: GitHub's list is kept");
+            assert_eq!(saved.selected, store.selected_id, "{name}: the selection is kept");
+            assert!(
+                saved.selected.as_deref().and_then(|id| store.item(id)).is_some_and(|item| item.forge == order[0]),
+                "{name}: the first forge's request is selected"
+            );
+        }
+    }
+
+    #[test]
     fn only_the_most_recently_used_details_are_kept() {
         let dir = Dir::new("lru");
         let disk = dir.disk();
@@ -5637,5 +5672,704 @@ mod landing_out_of_order {
         settle(&mut store);
         let found: Vec<bool> = store.item(&item.id).unwrap().reviewers.iter().filter(|r| r.person.username == "zed").map(|r| r.approved).collect();
         assert_eq!(found, [true], "as the forge has them");
+    }
+}
+
+mod each_forge {
+    use std::collections::BTreeMap;
+
+    use chrono::{Duration, Utc};
+
+    use crate::data::forge::{Forge, QueueResult};
+    use crate::data::models::{MergeRequest, ReviewState};
+    use crate::data::prefs;
+    use crate::data::store::{Account, Effects, Loadable, Msg, QueueMode, Store};
+
+    fn accounts() -> BTreeMap<Forge, Account> {
+        let (mut accounts, _, _) = crate::fixtures::load();
+        crate::fixtures::github_extras(&mut accounts);
+        accounts
+    }
+
+    fn result(account: &Account) -> Result<QueueResult, String> {
+        Ok(QueueResult {
+            setting: account.setting.clone(),
+            me: account.me.clone().unwrap(),
+            open: account.open.clone(),
+            done: account.done.clone(),
+            mine: account.mine.clone(),
+            mine_error: account.mine_error.clone(),
+        })
+    }
+
+    fn fresh(p: prefs::Prefs) -> Store {
+        prefs::set_ephemeral(Some(p));
+        let mut store = Store::default();
+        store.bg.inert = true;
+        store
+    }
+
+    fn store() -> Store {
+        fresh(prefs::Prefs::default())
+    }
+
+    fn land(store: &mut Store, fetch: u64, forge: Forge, result: Result<QueueResult, String>) -> Effects {
+        store.bg.send(Msg::Queue(fetch, forge, result));
+        store.poll(0.0).1
+    }
+
+    fn start(store: &mut Store) -> (u64, u64) {
+        store.refresh();
+        (store.fetch_of(Forge::Gitlab).unwrap(), store.fetch_of(Forge::Github).unwrap())
+    }
+
+    fn settle_details(store: &mut Store, id: &str) {
+        let diffs = store.request_of("diffs", id);
+        let threads = store.request_of("threads", id);
+        assert!(diffs > 0 && threads > 0, "{id} has details on their way");
+        store.bg.send(Msg::Diffs { id: id.to_string(), request: diffs, result: Ok((Vec::new(), None)) });
+        store.bg.send(Msg::Threads { id: id.to_string(), request: threads, result: Ok((Vec::new(), false)) });
+        store.poll(0.0);
+    }
+
+    fn notified(effects: &Effects) -> Vec<String> {
+        effects.notify.iter().map(|notice| notice.request.clone()).collect()
+    }
+
+    #[test]
+    fn github_landing_first_shows_its_list_and_keeps_the_selection_when_gitlab_lands() {
+        let _serial = crate::test_support::serial();
+        let mut p = prefs::Prefs::default();
+        p.all_accounts = true;
+        let mut store = fresh(p);
+        let lists = accounts();
+        let (gl, gh) = start(&mut store);
+        assert!(store.is_loading);
+        land(&mut store, gh, Forge::Github, result(&lists[&Forge::Github]));
+        let github_ids: Vec<String> = lists[&Forge::Github].open.iter().map(|m| m.id.clone()).collect();
+        assert!(store.items(QueueMode::ToReview).iter().any(|m| github_ids.contains(&m.id)), "GitHub's list shows");
+        let selected = store.selected_id.clone().expect("a GitHub request is selected");
+        assert!(github_ids.contains(&selected));
+        assert!(store.is_loading, "GitLab is still on its way");
+        land(&mut store, gl, Forge::Gitlab, result(&lists[&Forge::Gitlab]));
+        assert!(store.accounts.contains_key(&Forge::Github) && store.accounts.contains_key(&Forge::Gitlab), "both are there");
+        assert_eq!(store.selected_id.as_deref(), Some(selected.as_str()), "the selection stays");
+        assert!(!store.is_loading);
+    }
+
+    #[test]
+    fn a_failing_forge_leaves_the_landed_one_and_its_selection_alone() {
+        let _serial = crate::test_support::serial();
+        for (first, second) in [(Forge::Github, Forge::Gitlab), (Forge::Gitlab, Forge::Github)] {
+            let mut p = prefs::Prefs::default();
+            p.all_accounts = true;
+            let mut store = fresh(p);
+            let lists = accounts();
+            let (gl, gh) = start(&mut store);
+            let fetch = |f| if f == Forge::Gitlab { gl } else { gh };
+            land(&mut store, fetch(first), first, result(&lists[&first]));
+            let selected = store.selected_id.clone().expect("selected");
+            let items = store.every_id();
+            land(&mut store, fetch(second), second, Err("offline".into()));
+            assert_eq!(store.selected_id.as_deref(), Some(selected.as_str()), "{first:?} selection stays");
+            assert_eq!(store.every_id(), items, "{first:?} list stays");
+            assert_eq!(store.accounts[&second].error.as_deref(), Some("offline"), "{second:?} has the error");
+            assert!(!store.is_loading);
+        }
+    }
+
+    #[test]
+    fn the_slow_forges_tabs_survive_the_other_landing_and_unknown_tabs_go() {
+        let _serial = crate::test_support::serial();
+        let mut store = store();
+        let lists = accounts();
+        let slow = &lists[&Forge::Gitlab];
+        let tabs = vec![slow.open[0].id.clone(), slow.mine[0].id.clone(), "gitlab:gone!999".to_string()];
+        store.tabs = tabs.clone();
+        let (gl, gh) = start(&mut store);
+        land(&mut store, gh, Forge::Github, result(&lists[&Forge::Github]));
+        assert_eq!(store.tabs, tabs, "the slow forge's tabs wait for it");
+        land(&mut store, gl, Forge::Gitlab, result(&lists[&Forge::Gitlab]));
+        assert!(tabs[..2].iter().all(|t| store.tabs.contains(t)), "its tabs stay: {:?}", store.tabs);
+        assert!(!store.tabs.contains(&"gitlab:gone!999".to_string()), "a tab in no list goes: {:?}", store.tabs);
+    }
+
+    #[test]
+    fn a_first_load_is_silent_and_a_new_waiting_request_notifies_once() {
+        let _serial = crate::test_support::serial();
+        let mut store = store();
+        let lists = accounts();
+        let (gl, gh) = start(&mut store);
+        let first_github = land(&mut store, gh, Forge::Github, result(&lists[&Forge::Github]));
+        assert!(first_github.notify.is_empty(), "first GitHub look is no news");
+        let first_gitlab = land(&mut store, gl, Forge::Gitlab, result(&lists[&Forge::Gitlab]));
+        assert!(first_gitlab.notify.is_empty(), "first GitLab look is no news");
+
+        let mut later = lists.clone();
+        let gitlab = later.get_mut(&Forge::Gitlab).unwrap();
+        let mut extra = gitlab.open[0].clone();
+        let now = Utc::now();
+        extra.id = "gitlab:fieldnotes/ledger!999".into();
+        extra.iid = "999".into();
+        extra.title = "A new request waiting on me".into();
+        extra.my_state = ReviewState::Unreviewed;
+        extra.requested_at = now;
+        extra.first_requested_at = now;
+        extra.requested_at_is_guess = false;
+        gitlab.open.push(extra);
+
+        let (gl, gh) = start(&mut store);
+        let github = land(&mut store, gh, Forge::Github, result(&later[&Forge::Github]));
+        let gitlab = land(&mut store, gl, Forge::Gitlab, result(&later[&Forge::Gitlab]));
+        assert_eq!(github.notify.len() + gitlab.notify.len(), 1, "one notice over both landings: {:?} {:?}", github.notify, gitlab.notify);
+        assert_eq!(gitlab.notify.len(), 1, "it came with GitLab's landing");
+
+        let (gl, gh) = start(&mut store);
+        let github = land(&mut store, gh, Forge::Github, result(&later[&Forge::Github]));
+        let gitlab = land(&mut store, gl, Forge::Gitlab, result(&later[&Forge::Gitlab]));
+        assert!(github.notify.is_empty() && gitlab.notify.is_empty(), "the same lists again is no news");
+    }
+
+    #[test]
+    fn refreshing_during_a_hang_asks_the_healthy_forge_again_and_queues_the_other() {
+        let _serial = crate::test_support::serial();
+        let mut store = store();
+        let lists = accounts();
+        let (gl, gh) = start(&mut store);
+        assert_eq!(gl, gh);
+        land(&mut store, gh, Forge::Github, result(&lists[&Forge::Github]));
+        assert_eq!(store.fetch_of(Forge::Gitlab), Some(gl));
+        store.refresh();
+        let gh2 = store.fetch_of(Forge::Github).expect("GitHub is asked again");
+        assert_ne!(gh2, gh, "a new fetch number");
+        assert_eq!(store.fetch_of(Forge::Gitlab), Some(gl), "GitLab keeps its number");
+        assert!(store.refresh_queued(), "GitLab is asked again once it lands");
+        land(&mut store, gl, Forge::Gitlab, result(&lists[&Forge::Gitlab]));
+        let gl2 = store.fetch_of(Forge::Gitlab).expect("GitLab is asked again after landing");
+        assert_ne!(gl2, gl);
+        assert!(!store.refresh_queued());
+
+        let mut store = fresh(prefs::Prefs::default());
+        let (gl, gh) = start(&mut store);
+        store.refresh_auto();
+        assert_eq!((store.fetch_of(Forge::Gitlab), store.fetch_of(Forge::Github)), (Some(gl), Some(gh)), "both in flight: auto starts nothing");
+        assert!(!store.refresh_queued());
+    }
+
+    #[test]
+    fn an_older_fetch_landing_after_a_newer_one_changes_nothing() {
+        let _serial = crate::test_support::serial();
+        let mut store = store();
+        let lists = accounts();
+        let (gl, _) = start(&mut store);
+        land(&mut store, gl, Forge::Gitlab, result(&lists[&Forge::Gitlab]));
+        store.refresh();
+        let newer = store.fetch_of(Forge::Gitlab).expect("a newer GitLab fetch");
+        assert_ne!(newer, gl);
+        let before = store.accounts[&Forge::Gitlab].open.clone();
+        let selected = store.selected_id.clone();
+        let mut changed = lists[&Forge::Gitlab].clone();
+        changed.open.clear();
+        let effects = land(&mut store, gl, Forge::Gitlab, result(&changed));
+        assert!(effects.badge.is_none() && effects.notify.is_empty(), "the older landing has no effects");
+        assert_eq!(store.accounts[&Forge::Gitlab].open, before, "an older success changes nothing");
+        assert_eq!(store.selected_id, selected);
+        assert_eq!(store.fetch_of(Forge::Gitlab), Some(newer));
+        land(&mut store, gl, Forge::Gitlab, Err("older failure".into()));
+        assert_eq!(store.accounts[&Forge::Gitlab].error, None, "an older failure changes nothing");
+        assert_eq!(store.accounts[&Forge::Gitlab].open, before);
+    }
+
+    #[test]
+    fn a_forge_switched_off_while_fetching_leaves_nothing_when_it_lands() {
+        let _serial = crate::test_support::serial();
+        let mut store = store();
+        let lists = accounts();
+        let (gl, _) = start(&mut store);
+        prefs::update(|p| p.gitlab_enabled = false);
+        store.refresh();
+        land(&mut store, gl, Forge::Gitlab, result(&lists[&Forge::Gitlab]));
+        assert!(!store.accounts.contains_key(&Forge::Gitlab), "no account for a forge switched off");
+        assert_eq!(store.fetch_of(Forge::Gitlab), None, "nothing in flight for it");
+        assert!(store.fetch_of(Forge::Github).is_some(), "GitHub is still fetching");
+    }
+
+    #[test]
+    fn last_seen_for_gitlab_survives_github_landing_first() {
+        let _serial = crate::test_support::serial();
+        let lists = accounts();
+        let gitlab_id = lists[&Forge::Gitlab].open[0].id.clone();
+        let mut p = prefs::Prefs::default();
+        p.all_accounts = true;
+        p.last_seen.insert(gitlab_id.clone(), 1.0);
+        let mut store = fresh(p);
+        let (_, gh) = start(&mut store);
+        land(&mut store, gh, Forge::Github, result(&lists[&Forge::Github]));
+        assert!(store.last_seen.contains_key(&gitlab_id), "GitHub landing first doesn't forget GitLab's seen marks");
+        assert!(store.selected_id.is_some(), "it selected a GitHub request and marked it seen");
+    }
+
+    #[test]
+    fn gitlab_landing_keeps_github_details_and_the_request_fetched_ahead() {
+        let _serial = crate::test_support::serial();
+        let mut p = prefs::Prefs::default();
+        p.active_forge = Forge::Github;
+        let mut store = fresh(p);
+        let lists = accounts();
+        let (gl, gh) = start(&mut store);
+        land(&mut store, gh, Forge::Github, result(&lists[&Forge::Github]));
+        let selected = store.selected_id.clone().expect("selected");
+        let (diffs_request, threads_request) = (store.request_of("diffs", &selected), store.request_of("threads", &selected));
+        assert!(diffs_request > 0 && threads_request > 0, "its details are on their way");
+        store.bg.send(Msg::Diffs { id: selected.clone(), request: diffs_request, result: Ok((vec![], None)) });
+        store.bg.send(Msg::Threads { id: selected.clone(), request: threads_request, result: Ok((vec![], false)) });
+        store.poll(0.0);
+        let ahead: Vec<String> = store.fetched_ahead.keys().cloned().collect();
+        assert_eq!(ahead.len(), 1, "one GitHub request is fetched ahead: {ahead:?}");
+        let kept = [selected.clone(), ahead[0].clone()];
+        let requests: Vec<(u64, u64)> = kept.iter().map(|id| (store.request_of("diffs", id), store.request_of("threads", id))).collect();
+        assert!(requests.iter().all(|(diffs, threads)| *diffs > 0 && *threads > 0));
+
+        land(&mut store, gl, Forge::Gitlab, result(&lists[&Forge::Gitlab]));
+        assert_eq!(store.fetched_ahead.keys().cloned().collect::<Vec<_>>(), ahead, "fetched ahead stays");
+        for (id, before) in kept.iter().zip(&requests) {
+            assert_eq!((store.request_of("diffs", id), store.request_of("threads", id)), *before, "no new load starts for {id}");
+            assert!(store.diffs.contains_key(id) && store.discussions.contains_key(id), "{id} is kept");
+        }
+        assert!(matches!(store.diffs.get(&selected), Some(Loadable::Loaded(_))), "the loaded details are kept");
+    }
+
+    #[test]
+    fn review_forges_github_first_fetches_a_neighbour_ahead_and_refresh_reloads_it_once() {
+        let _serial = crate::test_support::serial();
+        let mut p = prefs::Prefs::default();
+        p.all_accounts = true;
+        p.active_forge = Forge::Gitlab;
+        let mut store = fresh(p);
+        let lists = accounts();
+        let (gl, gh) = start(&mut store);
+        land(&mut store, gh, Forge::Github, result(&lists[&Forge::Github]));
+        let selected = store.selected_id.clone().expect("a GitHub request is selected");
+        assert_eq!(store.item(&selected).map(|m| m.forge), Some(Forge::Github));
+        settle_details(&mut store, &selected);
+        let ahead: Vec<String> = store.fetched_ahead.keys().cloned().collect();
+        assert_eq!(ahead.len(), 1, "one GitHub neighbour is fetched ahead: {ahead:?}");
+        let neighbour = ahead[0].clone();
+        assert_eq!(store.item(&neighbour).map(|m| m.forge), Some(Forge::Github));
+        let numbers = |store: &Store, id: &str| (store.request_of("diffs", id), store.request_of("threads", id));
+        let before = numbers(&store, &neighbour);
+        assert!(before.0 > 0 && before.1 > 0);
+        assert_eq!(store.fetch_of(Forge::Gitlab), Some(gl), "GitLab has not responded");
+        settle_details(&mut store, &neighbour);
+
+        store.refresh();
+        let gh2 = store.fetch_of(Forge::Github).expect("GitHub is asked again");
+        assert_ne!(gh2, gh, "a new GitHub fetch number");
+        assert_eq!(store.fetch_of(Forge::Gitlab), Some(gl), "GitLab keeps its blocked fetch");
+        land(&mut store, gh2, Forge::Github, result(&lists[&Forge::Github]));
+        assert_eq!(store.selected_id.as_deref(), Some(selected.as_str()));
+        settle_details(&mut store, &selected);
+        let after = numbers(&store, &neighbour);
+        assert!(after.0 > before.0 && after.1 > before.1, "the same neighbour is requested again: {before:?} -> {after:?}");
+        assert!(store.fetched_ahead.contains_key(&neighbour), "the same neighbour is fetched ahead again");
+        assert_eq!(store.fetch_of(Forge::Gitlab), Some(gl), "GitLab still has not responded");
+
+        let selected_before = numbers(&store, &selected);
+        land(&mut store, gl, Forge::Gitlab, Err("GitLab connection dropped".into()));
+        assert_eq!(numbers(&store, &neighbour), after, "a late GitLab failure does not reload GitHub's neighbour");
+        assert_eq!(numbers(&store, &selected), selected_before, "a late GitLab failure does not reload the selected GitHub request");
+    }
+
+    #[test]
+    fn review_forges_ahead_budget_holds_while_the_selection_stays_and_resets_when_it_changes() {
+        let _serial = crate::test_support::serial();
+        let mut p = prefs::Prefs::default();
+        p.all_accounts = true;
+        let mut store = fresh(p);
+        let mut lists = accounts();
+        let base = Utc::now() - Duration::hours(12);
+        let waiting = |m: &mut MergeRequest, at: chrono::DateTime<Utc>| {
+            m.my_state = ReviewState::Unreviewed;
+            m.draft = false;
+            m.pushed_since_review = None;
+            m.my_review_at = None;
+            m.requested_at = at;
+            m.first_requested_at = at;
+            m.requested_at_is_guess = false;
+        };
+
+        let gitlab = lists.get_mut(&Forge::Gitlab).unwrap();
+        gitlab.open.truncate(2);
+        let (a, b) = (gitlab.open[0].id.clone(), gitlab.open[1].id.clone());
+        waiting(&mut gitlab.open[0], base);
+        waiting(&mut gitlab.open[1], base - Duration::hours(3));
+
+        let github = lists.get_mut(&Forge::Github).unwrap();
+        github.open.truncate(3);
+        let (below, further) = (github.open[1].id.clone(), github.open[2].id.clone());
+        waiting(&mut github.open[0], base + Duration::hours(1));
+        waiting(&mut github.open[1], base - Duration::hours(1));
+        waiting(&mut github.open[2], base - Duration::hours(2));
+
+        let (gl, gh) = start(&mut store);
+        land(&mut store, gl, Forge::Gitlab, result(&lists[&Forge::Gitlab]));
+        assert_eq!(store.selected_id.as_deref(), Some(a.as_str()), "A is selected first");
+        settle_details(&mut store, &a);
+        assert_eq!(store.fetched_ahead.keys().cloned().collect::<Vec<_>>(), vec![b.clone()], "B is fetched ahead");
+        settle_details(&mut store, &b);
+
+        land(&mut store, gh, Forge::Github, result(&lists[&Forge::Github]));
+        assert_eq!(store.selected_id.as_deref(), Some(a.as_str()), "the selection stays on A");
+        let loading: Vec<String> = store
+            .fetched_ahead
+            .keys()
+            .filter(|id| matches!(store.diffs.get(*id), Some(Loadable::Loading)) || matches!(store.discussions.get(*id), Some(Loadable::Loading)))
+            .cloned()
+            .collect();
+        for id in loading {
+            settle_details(&mut store, &id);
+        }
+        let neighbours: Vec<String> =
+            store.every_id().into_iter().filter(|id| id != &a && (store.request_of("diffs", id) > 0 || store.request_of("threads", id) > 0)).collect();
+        assert!(neighbours.len() <= 2, "at most two neighbours are requested while A stays selected: {neighbours:?}");
+        assert_eq!(store.request_of("diffs", &further), 0, "the further request is not fetched ahead while A stays selected");
+
+        store.select(Some(below.clone()));
+        if !matches!(store.diffs.get(&below), Some(Loadable::Loaded(_))) {
+            settle_details(&mut store, &below);
+        }
+        assert!(store.request_of("diffs", &further) > 0, "changing selection resets the budget and fetches a new neighbour");
+        assert!(store.request_of("threads", &further) > 0, "its threads too");
+    }
+
+    #[test]
+    fn a_stack_walk_waits_for_its_own_forges_fetch_not_the_others() {
+        let _serial = crate::test_support::serial();
+        let (mut accounts, diffs, threads) = crate::fixtures::load();
+        crate::fixtures::github_extras(&mut accounts);
+        crate::test_support::with_heads(&mut accounts);
+        let bottom = |forge: Forge| -> MergeRequest {
+            let iid = if forge == Forge::Gitlab { "240" } else { "44" };
+            accounts[&forge].mine.iter().find(|m| m.iid == iid).unwrap().clone()
+        };
+        for forge in Forge::ALL {
+            let other = if forge == Forge::Gitlab { Forge::Github } else { Forge::Gitlab };
+            for own_first in [true, false] {
+                prefs::set_ephemeral(Some(prefs::Prefs::default()));
+                let mut store = Store::default();
+                store.load_fixture(accounts.clone(), diffs.clone(), threads.clone());
+                crate::test_support::read_at_their_heads(&mut store);
+                store.offline = false;
+                store.bg.inert = true;
+                store.refresh();
+                let fetch = |f: Forge| store.fetch_of(f).unwrap();
+                let (own, other_fetch) = (fetch(forge), fetch(other));
+                store.merge_stack(&bottom(forge));
+                assert!(store.walking() && store.busy.is_none(), "{forge:?}: the walk waits while its forge fetches");
+                if own_first {
+                    land(&mut store, own, forge, result(&accounts[&forge]));
+                    assert!(store.busy.is_some(), "{forge:?}: it moves on its own forge's fetch even while the other is in flight");
+                } else {
+                    land(&mut store, other_fetch, other, result(&accounts[&other]));
+                    assert!(store.walking() && store.busy.is_none(), "{forge:?}: the other forge landing doesn't wake its walk");
+                    land(&mut store, own, forge, result(&accounts[&forge]));
+                    assert!(store.busy.is_some(), "{forge:?}: its own landing wakes it");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn github_requests_keep_their_jobs_through_gitlab_landing_and_lose_them_when_github_lands() {
+        let _serial = crate::test_support::serial();
+        let mut p = prefs::Prefs::default();
+        p.all_accounts = true;
+        let mut store = fresh(p);
+        let lists = accounts();
+        let (gl, gh) = start(&mut store);
+        land(&mut store, gh, Forge::Github, result(&lists[&Forge::Github]));
+        let selected = store.selected_id.clone().expect("a GitHub request is selected");
+        assert_eq!(store.item(&selected).map(|m| m.forge), Some(Forge::Github));
+        store.jobs.insert(selected.clone(), Loadable::Loading);
+        land(&mut store, gl, Forge::Gitlab, result(&lists[&Forge::Gitlab]));
+        assert!(matches!(store.jobs.get(&selected), Some(Loadable::Loading)), "GitLab landing keeps GitHub's jobs entry");
+        let (_, gh) = start(&mut store);
+        land(&mut store, gh, Forge::Github, result(&lists[&Forge::Github]));
+        assert!(!store.jobs.contains_key(&selected), "GitHub landing drops it");
+    }
+
+    #[test]
+    fn a_github_request_vanishing_makes_github_landing_select_and_load_a_gitlab_request() {
+        let _serial = crate::test_support::serial();
+        let mut p = prefs::Prefs::default();
+        p.all_accounts = true;
+        let mut store = fresh(p);
+        let lists = accounts();
+        let (gl, gh) = start(&mut store);
+        land(&mut store, gh, Forge::Github, result(&lists[&Forge::Github]));
+        land(&mut store, gl, Forge::Gitlab, result(&lists[&Forge::Gitlab]));
+        let github_id = lists[&Forge::Github].open[0].id.clone();
+        store.select(Some(github_id));
+        assert_eq!(store.selected().map(|m| m.forge), Some(Forge::Github));
+
+        let (gl, gh) = start(&mut store);
+        land(&mut store, gl, Forge::Gitlab, result(&lists[&Forge::Gitlab]));
+        let empty = Account { me: lists[&Forge::Github].me.clone(), ..Default::default() };
+        land(&mut store, gh, Forge::Github, result(&empty));
+        let selected = store.selected().cloned().expect("a GitLab request gets selected");
+        assert_eq!(selected.forge, Forge::Gitlab);
+        assert!(store.diffs.contains_key(&selected.id), "its diffs are asked for");
+        assert!(store.discussions.contains_key(&selected.id), "its threads are asked for");
+    }
+
+    #[test]
+    fn only_github_enabled_fetches_github_alone_and_can_refresh_follows_its_fetch() {
+        let _serial = crate::test_support::serial();
+        let mut p = prefs::Prefs::default();
+        p.gitlab_enabled = false;
+        let mut store = fresh(p);
+        let lists = accounts();
+        assert!(store.can_refresh(), "it can refresh before it begins");
+        store.refresh();
+        let gh = store.fetch_of(Forge::Github).expect("GitHub is fetched");
+        assert_eq!(store.fetch_of(Forge::Gitlab), None, "GitLab is not fetched");
+        assert!(!store.can_refresh(), "it cannot refresh while GitHub is in flight");
+        land(&mut store, gh, Forge::Github, result(&lists[&Forge::Github]));
+        assert!(!store.is_loading);
+        assert!(store.can_refresh(), "it can refresh again after GitHub lands");
+    }
+
+    #[test]
+    fn review_forges_turning_gitlab_off_during_its_fetch_lets_github_finish() {
+        let _serial = crate::test_support::serial();
+        let mut store = fresh(prefs::Prefs::default());
+        let lists = accounts();
+        let (gl, gh) = start(&mut store);
+        assert_eq!(gl, gh);
+
+        prefs::update(|p| p.gitlab_enabled = false);
+        store.refresh();
+        assert_eq!(store.fetch_of(Forge::Gitlab), Some(gl), "the old GitLab fetch is still outstanding");
+        assert_eq!(store.fetch_of(Forge::Github), Some(gh), "GitHub keeps its in-flight fetch");
+        assert!(store.refresh_queued(), "GitHub is queued to refresh when it lands");
+
+        land(&mut store, gh, Forge::Github, result(&lists[&Forge::Github]));
+        let gh2 = store.fetch_of(Forge::Github).expect("the queued GitHub refresh starts once its fetch lands");
+        assert_ne!(gh2, gh);
+        assert_eq!(store.fetch_of(Forge::Gitlab), Some(gl), "GitLab is still outstanding");
+        land(&mut store, gh2, Forge::Github, result(&lists[&Forge::Github]));
+
+        assert!(!store.is_loading, "the enabled forge is done; the disabled forge no longer counts as loading");
+        assert!(store.can_refresh(), "Refresh is available once the enabled forge is done");
+        assert_eq!(store.fetch_of(Forge::Gitlab), Some(gl), "GitLab's old fetch is still outstanding");
+        assert!(!store.accounts.contains_key(&Forge::Gitlab), "the disabled forge has no account");
+        assert!(store.accounts.contains_key(&Forge::Github));
+    }
+
+    #[test]
+    fn review_forges_turning_every_forge_off_during_their_fetches_settles_loading() {
+        let _serial = crate::test_support::serial();
+        let mut store = fresh(prefs::Prefs::default());
+        let lists = accounts();
+        let (gl, gh) = start(&mut store);
+        assert_eq!(gl, gh);
+
+        prefs::update(|p| {
+            p.gitlab_enabled = false;
+            p.github_enabled = false;
+        });
+        store.refresh();
+        assert_eq!(store.fetch_of(Forge::Gitlab), Some(gl), "GitLab's old fetch is still outstanding");
+        assert_eq!(store.fetch_of(Forge::Github), Some(gh), "GitHub's old fetch is still outstanding");
+        assert!(!store.is_loading, "no enabled forge is being waited on");
+        assert!(store.can_refresh(), "with nothing enabled, old fetches do not block Refresh");
+        assert!(store.accounts.is_empty());
+
+        land(&mut store, gh, Forge::Github, result(&lists[&Forge::Github]));
+        assert!(!store.is_loading);
+        assert!(store.can_refresh());
+        assert!(store.accounts.is_empty(), "a result for a disabled forge is not kept");
+    }
+
+    #[test]
+    fn review_forges_off_then_on_before_gitlab_returns_discards_its_stale_result() {
+        let _serial = crate::test_support::serial();
+        let mut store = fresh(prefs::Prefs::default());
+        let lists = accounts();
+        let (gl, gh) = start(&mut store);
+
+        prefs::update(|p| p.gitlab_enabled = false);
+        store.refresh();
+        prefs::update(|p| p.gitlab_enabled = true);
+        store.refresh();
+        assert_eq!(store.fetch_of(Forge::Gitlab), Some(gl), "no second GitLab fetch overlaps the stale one");
+        assert_eq!(store.fetch_of(Forge::Github), Some(gh), "no second GitHub fetch overlaps the stale one");
+
+        let mut stale = lists[&Forge::Gitlab].clone();
+        stale.open[0].title = "STALE GitLab data that must be discarded".into();
+        let effects = land(&mut store, gl, Forge::Gitlab, result(&stale));
+        assert!(effects.badge.is_none(), "a stale landing has no effects");
+        assert!(effects.notify.is_empty(), "a stale landing has no notices");
+        assert!(!store.accounts.contains_key(&Forge::Gitlab), "the stale data is discarded");
+        let fresh = store.fetch_of(Forge::Gitlab).expect("one fresh GitLab fetch starts after the stale one is discarded");
+        assert_ne!(fresh, gl);
+        assert_eq!(store.fetch_of(Forge::Github), Some(gh), "GitHub keeps its old fetch");
+
+        land(&mut store, fresh, Forge::Gitlab, result(&lists[&Forge::Gitlab]));
+        assert_eq!(store.accounts[&Forge::Gitlab].open, lists[&Forge::Gitlab].open, "the fresh result lands");
+        assert_eq!(store.fetch_of(Forge::Gitlab), None, "exactly one fresh fetch was started");
+    }
+
+    #[test]
+    fn review_forges_gitlab_queue_failure_with_github_success_reloads_gitlab_details_once() {
+        use std::collections::HashMap;
+
+        let _serial = crate::test_support::serial();
+        let (mut lists, _, _) = crate::fixtures::load();
+        crate::fixtures::github_extras(&mut lists);
+        let setup = || {
+            let mut store = fresh(prefs::Prefs::default());
+            store.load_fixture(lists.clone(), HashMap::new(), HashMap::new());
+            store.offline = false;
+            let selected = lists[&Forge::Gitlab].open[0].clone();
+            let windowed = lists[&Forge::Gitlab].open[1].clone();
+            store.select(Some(selected.id.clone()));
+            settle_details(&mut store, &selected.id);
+            store.show_in_window(&windowed.id);
+            settle_details(&mut store, &windowed.id);
+            assert!(matches!(store.diffs.get(&selected.id), Some(Loadable::Loaded(_))));
+            assert!(matches!(store.discussions.get(&selected.id), Some(Loadable::Loaded(_))));
+            assert!(matches!(store.diffs.get(&windowed.id), Some(Loadable::Loaded(_))));
+            assert!(matches!(store.discussions.get(&windowed.id), Some(Loadable::Loaded(_))));
+            (store, selected, windowed)
+        };
+        let numbers = |store: &Store, id: &str| (store.request_of("diffs", id), store.request_of("threads", id));
+
+        for order in [[Forge::Gitlab, Forge::Github], [Forge::Github, Forge::Gitlab]] {
+            let (mut store, selected, windowed) = setup();
+            let (gl, gh) = start(&mut store);
+            assert_eq!(gl, gh, "both landings belong to one refresh");
+            let selected_before = numbers(&store, &selected.id);
+            let windowed_before = numbers(&store, &windowed.id);
+            for forge in order {
+                let fetch = if forge == Forge::Gitlab { gl } else { gh };
+                let outcome = if forge == Forge::Gitlab { Err("GitLab connection dropped".to_string()) } else { result(&lists[&forge]) };
+                land(&mut store, fetch, forge, outcome);
+            }
+            assert_eq!(
+                numbers(&store, &selected.id),
+                (selected_before.0 + 1, selected_before.1 + 1),
+                "the loaded selected GitLab details reload once ({order:?})"
+            );
+            assert_eq!(
+                numbers(&store, &windowed.id),
+                (windowed_before.0 + 1, windowed_before.1 + 1),
+                "the loaded windowed GitLab details reload once ({order:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn review_forges_both_queue_failures_do_not_reload_gitlab_details() {
+        use std::collections::HashMap;
+
+        let _serial = crate::test_support::serial();
+        let (mut lists, _, _) = crate::fixtures::load();
+        crate::fixtures::github_extras(&mut lists);
+        let setup = || {
+            let mut store = fresh(prefs::Prefs::default());
+            store.load_fixture(lists.clone(), HashMap::new(), HashMap::new());
+            store.offline = false;
+            let selected = lists[&Forge::Gitlab].open[0].clone();
+            let windowed = lists[&Forge::Gitlab].open[1].clone();
+            store.select(Some(selected.id.clone()));
+            settle_details(&mut store, &selected.id);
+            store.show_in_window(&windowed.id);
+            settle_details(&mut store, &windowed.id);
+            (store, selected, windowed)
+        };
+        let numbers = |store: &Store, id: &str| (store.request_of("diffs", id), store.request_of("threads", id));
+
+        for order in [[Forge::Gitlab, Forge::Github], [Forge::Github, Forge::Gitlab]] {
+            let (mut store, selected, windowed) = setup();
+            let (gl, gh) = start(&mut store);
+            let selected_before = numbers(&store, &selected.id);
+            let windowed_before = numbers(&store, &windowed.id);
+            for forge in order {
+                let fetch = if forge == Forge::Gitlab { gl } else { gh };
+                land(&mut store, fetch, forge, Err("connection dropped".into()));
+            }
+            assert_eq!(numbers(&store, &selected.id), selected_before, "no reload when both fail ({order:?})");
+            assert_eq!(numbers(&store, &windowed.id), windowed_before, "no reload when both fail ({order:?})");
+        }
+    }
+
+    #[test]
+    fn review_forges_legacy_known_requests_notify_each_forges_new_request_once() {
+        let _serial = crate::test_support::serial();
+        let mut lists = accounts();
+        for forge in Forge::ALL {
+            let account = lists.get_mut(&forge).unwrap();
+            account.open.truncate(2);
+            assert_eq_two_waiting(account);
+        }
+        let mut p = prefs::Prefs::default();
+        p.known_requests_initialized = true;
+        p.inbox_snapshot = None;
+        for forge in Forge::ALL {
+            let known = &lists[&forge].open[0];
+            p.known_requests.insert(format!("{}@{}", known.id, known.requested_at.timestamp()));
+        }
+        let new_ids: BTreeMap<Forge, String> = Forge::ALL.into_iter().map(|forge| (forge, lists[&forge].open[1].id.clone())).collect();
+
+        for order in [[Forge::Gitlab, Forge::Github], [Forge::Github, Forge::Gitlab]] {
+            for restart in [false, true] {
+                let (first, second) = (order[0], order[1]);
+                let mut store = fresh(p.clone());
+                let (gl, gh) = start(&mut store);
+                let fetch = |forge: Forge| if forge == Forge::Gitlab { gl } else { gh };
+                let first_effects = land(&mut store, fetch(first), first, result(&lists[&first]));
+                assert_eq!(
+                    notified(&first_effects),
+                    vec![new_ids[&first].clone()],
+                    "the first forge notifies only its new request ({order:?}, restart={restart})"
+                );
+
+                if restart {
+                    let saved = prefs::get();
+                    let mut store = fresh(saved);
+                    let (gl2, gh2) = start(&mut store);
+                    let fetch2 = |forge: Forge| if forge == Forge::Gitlab { gl2 } else { gh2 };
+                    let second_effects = land(&mut store, fetch2(second), second, result(&lists[&second]));
+                    assert_eq!(
+                        notified(&second_effects),
+                        vec![new_ids[&second].clone()],
+                        "the second forge notifies only its new request after a restart ({order:?})"
+                    );
+                    let first_again = land(&mut store, fetch2(first), first, result(&lists[&first]));
+                    assert!(notified(&first_again).is_empty(), "the first forge does not repeat after the restart ({order:?})");
+                    let (gl3, gh3) = start(&mut store);
+                    let fetch3 = |forge: Forge| if forge == Forge::Gitlab { gl3 } else { gh3 };
+                    for forge in order {
+                        let effects = land(&mut store, fetch3(forge), forge, result(&lists[&forge]));
+                        assert!(notified(&effects).is_empty(), "the same lists again are no news after a restart ({order:?}, {forge:?})");
+                    }
+                } else {
+                    let second_effects = land(&mut store, fetch(second), second, result(&lists[&second]));
+                    assert_eq!(notified(&second_effects), vec![new_ids[&second].clone()], "the second forge notifies only its new request ({order:?})");
+                    let (gl3, gh3) = start(&mut store);
+                    let fetch3 = |forge: Forge| if forge == Forge::Gitlab { gl3 } else { gh3 };
+                    for forge in order {
+                        let effects = land(&mut store, fetch3(forge), forge, result(&lists[&forge]));
+                        assert!(notified(&effects).is_empty(), "the same lists again are no news ({order:?}, {forge:?})");
+                    }
+                }
+            }
+        }
+    }
+
+    fn assert_eq_two_waiting(account: &Account) {
+        assert_eq!(account.open.len(), 2);
+        assert!(account.open.iter().all(|m| m.my_state.needs_review()), "both open requests are waiting on me");
     }
 }
