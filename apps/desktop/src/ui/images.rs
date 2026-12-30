@@ -89,9 +89,8 @@ struct Preview {
 struct Shared {
     /// Unset until `connect`: Rune's cache wakes the frame loop when a picture settles.
     cache: Option<ImageCache>,
-    /// Every picture asked for, by source key: fetching, decoding, decoded or failed. Rune's
-    /// cache forgets a picture nobody holds, so keeping a failed one here is what stops it
-    /// being fetched again.
+    /// The pictures asked for and still held, by source key: fetching, decoding, decoded or failed.
+    /// Rune's cache forgets a picture nobody holds, so keeping a failed one here is what stops it being fetched again.
     loaded: HashMap<String, Image>,
     pending: Vec<Image>,
     fetched: HashMap<String, FetchedSlot>,
