@@ -2276,4 +2276,86 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn pr97_single_active_forge_failure_shows_its_error_while_the_other_is_pending() {
+        use crate::data::store::Msg;
+
+        let _serial = crate::test_support::serial();
+        for active in Forge::ALL {
+            let mut rt = window(crate::scene_queue_loading);
+            let other = if active == Forge::Gitlab { Forge::Github } else { Forge::Gitlab };
+            let error = format!("{} fictional connection dropped", active.name());
+            let mut fetch = 0;
+            rt.update(|s, _| {
+                s.store.bg.inert = true;
+                s.store.offline = false;
+                prefs::update(|p| {
+                    p.active_forge = active;
+                    p.all_accounts = false;
+                });
+                s.store.forge = active;
+                s.store.all_accounts = false;
+                s.store.refresh();
+                fetch = s.store.fetch_of(active).unwrap();
+                assert!(s.store.fetch_of(other).is_some(), "{active:?}: the other forge is still pending");
+            });
+            rt.update(|s, _| {
+                s.store.bg.send(Msg::Queue(fetch, active, Err(error.clone())));
+                s.store.poll(0.0);
+            });
+            frames(&mut rt);
+            let elements = rt.elements();
+            let texts: Vec<&str> = elements.iter().filter_map(|e| e.text.as_deref()).collect();
+            assert!(texts.iter().any(|t| *t == error.as_str()), "{active:?}: shows its error: {texts:?}");
+            assert!(keyed(&rt, "try-again").is_some(), "{active:?}: offers Try Again");
+            assert!(!texts.iter().any(|t| *t == "Gathering your reviews…"), "{active:?}: placeholder isn't gathering: {texts:?}");
+            assert!(rt.find_by_role("status", &format!("Asking {}…", active.name())).is_err(), "{active:?}: does not ask for the failed forge");
+        }
+    }
+
+    #[test]
+    fn pr97_all_accounts_asks_for_the_remaining_forge_then_shows_errors_when_both_fail() {
+        use crate::data::store::Msg;
+
+        let _serial = crate::test_support::serial();
+        let errors = [(Forge::Gitlab, "GitLab fictional connection dropped"), (Forge::Github, "GitHub fictional connection dropped")];
+        for first in Forge::ALL {
+            let second = if first == Forge::Gitlab { Forge::Github } else { Forge::Gitlab };
+            let mut rt = window(crate::scene_queue_loading);
+            let mut fetch = [0, 0];
+            rt.update(|s, _| {
+                s.store.bg.inert = true;
+                s.store.offline = false;
+                s.store.set_all_accounts(true);
+                s.store.refresh();
+                fetch[0] = s.store.fetch_of(Forge::Gitlab).unwrap();
+                fetch[1] = s.store.fetch_of(Forge::Github).unwrap();
+            });
+            let error_of = |forge: Forge| errors.iter().find(|(f, _)| *f == forge).copied().unwrap().1;
+            let index = |forge: Forge| if forge == Forge::Gitlab { 0 } else { 1 };
+            rt.update(|s, _| {
+                s.store.bg.send(Msg::Queue(fetch[index(first)], first, Err(error_of(first).into())));
+                s.store.poll(0.0);
+            });
+            frames(&mut rt);
+            let status = rt.find_by_role("status", &format!("Asking {}…", second.name())).expect("it asks for the remaining forge");
+            assert!(status.path.contains("/queue/"));
+            rt.update(|s, _| {
+                s.store.bg.send(Msg::Queue(fetch[index(second)], second, Err(error_of(second).into())));
+                s.store.poll(0.0);
+            });
+            frames(&mut rt);
+            assert!(rt.find_by_role("status", "Asking GitLab…").is_err());
+            assert!(rt.find_by_role("status", "Asking GitHub…").is_err());
+            assert!(keyed(&rt, "try-again").is_some(), "{first:?} first: offers Try Again");
+            let shown = rt.state.store.error().expect("an error is shown once both fail");
+            let elements = rt.elements();
+            let texts: Vec<&str> = elements.iter().filter_map(|e| e.text.as_deref()).collect();
+            assert!(texts.iter().any(|t| *t == shown.as_str()), "{first:?} first: shows the error: {texts:?}");
+            for (forge, error) in errors {
+                assert_eq!(rt.state.store.accounts[&forge].error.as_deref(), Some(error), "{forge:?} records its own error");
+            }
+        }
+    }
 }
