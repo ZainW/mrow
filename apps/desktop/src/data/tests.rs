@@ -5867,6 +5867,7 @@ mod each_forge {
     use chrono::{Duration, Utc};
 
     use crate::data::forge::{Forge, QueueResult};
+    use crate::data::inbox::Kind;
     use crate::data::models::{Job, JobLog, LOG_LINES, MergeRequest, PipelineStatus, ReviewState};
     use crate::data::prefs;
     use crate::data::store::{Account, Effects, Loadable, Msg, QueueMode, Store};
@@ -7205,6 +7206,284 @@ mod each_forge {
         }
     }
 
+    fn parsed(forge: Forge, id: &str, at: &str) -> MergeRequest {
+        let item = match forge {
+            Forge::Gitlab => {
+                let raw = serde_json::json!({
+                    "id": id, "iid": "7", "title": "Round totals once",
+                    "webUrl": "https://gitlab.example/fieldnotes/ledger/-/merge_requests/7",
+                    "createdAt": "2026-01-01T00:00:00Z", "updatedAt": at, "state": "opened", "draft": false,
+                    "sourceBranch": "f", "targetBranch": "main",
+                    "project": {"fullPath": "fieldnotes/ledger", "name": "ledger"},
+                    "reviewers": {"nodes": [{"username": "me", "name": "Me", "mergeRequestInteraction": {"reviewState": "UNREVIEWED"}}]},
+                    "approvedBy": {"nodes": []},
+                    "notes": {"nodes": [{"body": "requested review from @me", "createdAt": at, "author": {"username": "ann", "name": "Ann"}}]},
+                });
+                crate::data::gitlab::request_from_json(&raw.to_string()).expect("a parsed GitLab request")
+            }
+            Forge::Github => {
+                let raw = super::PULL
+                    .replace("\"PR_1\"", &format!("\"{id}\""))
+                    .replace("https://github.com/acme/web/pull/7", "https://github.example/acme/web/pull/7");
+                crate::data::github::build_from_json(&raw, "me", false).expect("a parsed GitHub request")
+            }
+        };
+        assert_eq!(item.id, id, "the parser keeps the requested id");
+        item
+    }
+
+    fn parsed_list(items: Vec<MergeRequest>, err: Option<&str>) -> Result<QueueResult, String> {
+        result(&Account { me: Some(crate::data::models::Person::new("me", "Me")), open: items, mine_error: err.map(str::to_string), ..Default::default() })
+    }
+
+    fn saved_marks_for(peer: Forge, peer_item: &MergeRequest, active_item: &MergeRequest, peer_old: &str, active_old: &str) -> prefs::Prefs {
+        use crate::data::models::CommitMark;
+        let file = crate::fixtures::big_diff(1, 1).remove(0);
+        let viewed = BTreeMap::from([(file.id(), file.digest)]);
+        let marks = BTreeMap::from([("a".repeat(40), CommitMark::Viewed)]);
+        let at = Utc::now() - Duration::days(3);
+        let event = |request: &str, forge: Forge| crate::data::inbox::Event {
+            id: format!("{request}|{}", at.timestamp()),
+            request: request.into(),
+            forge,
+            kind: Kind::Ready,
+            at,
+            ..crate::fixtures::events().into_iter().next().unwrap()
+        };
+        let other = if peer == Forge::Gitlab { Forge::Github } else { Forge::Gitlab };
+        let mut prefs = prefs::Prefs { all_accounts: true, ..Default::default() };
+        prefs.tabs = vec![peer_item.id.clone(), active_item.id.clone(), active_old.into()];
+        prefs.inbox = vec![event(&peer_item.id, peer), event(active_old, other)];
+        for id in [peer_item.id.as_str(), active_item.id.as_str(), peer_old, active_old, "opaque-unknown-id"] {
+            prefs.last_seen.insert(id.into(), 5.0);
+            prefs.viewed_files.insert(id.into(), viewed.clone());
+            prefs.commit_marks.insert(id.into(), marks.clone());
+        }
+        serde_json::from_str(&serde_json::to_string(&prefs).expect("serialize prefs")).expect("prefs roundtrip")
+    }
+
+    fn check_saved(store: &Store, state: &str, tabs: &[String], inbox: usize, kept: &[(&str, bool)]) {
+        let marks = |s: &Store, key: &str| [s.last_seen.contains_key(key), s.viewed_files.contains_key(key), s.commit_marks.contains_key(key)];
+        let saved = prefs::get();
+        for (key, want) in kept {
+            assert_eq!(marks(store, key), [*want; 3], "{state}: store {key}");
+            assert_eq!(
+                [saved.last_seen.contains_key(*key), saved.viewed_files.contains_key(*key), saved.commit_marks.contains_key(*key)],
+                [*want; 3],
+                "{state}: saved {key}"
+            );
+        }
+        assert_eq!((store.tabs.as_slice(), saved.tabs.as_slice()), (tabs, tabs), "{state}: tabs");
+        assert_eq!((store.inbox.len(), saved.inbox.len()), (inbox, inbox), "{state}: inbox");
+    }
+
+    fn state_store(peer: Forge, other: Forge, base: &prefs::Prefs, peer_item: &MergeRequest, active_item: &MergeRequest, state: &str) -> Store {
+        use crate::data::models::Person;
+        let mut store = fresh(base.clone());
+        if state == "never" {
+            let acct = Account { me: Some(Person::new("me", "Me")), open: vec![active_item.clone()], last_refreshed: Some(Utc::now()), ..Default::default() };
+            store.accounts.insert(other, acct);
+            return store;
+        }
+        if state == "disabled" {
+            let mut p = base.clone();
+            p.active_forge = other;
+            p.gitlab_enabled = peer != Forge::Gitlab;
+            p.github_enabled = peer != Forge::Github;
+            store = fresh(p);
+        }
+        store.refresh();
+        let of = store.fetch_of(other).expect("the other forge refreshes");
+        let active_empty = state == "all_empty";
+        land(&mut store, of, other, parsed_list(if active_empty { vec![] } else { vec![active_item.clone()] }, None));
+        if state != "pending" && state != "disabled" {
+            let pf = store.fetch_of(peer).expect("the peer refreshes");
+            let r = match state {
+                "error" => Err("connection reset".into()),
+                "mine" => parsed_list(vec![peer_item.clone()], Some("no scope")),
+                "empty" | "all_empty" => parsed_list(vec![], None),
+                _ => parsed_list(vec![peer_item.clone()], None),
+            };
+            land(&mut store, pf, peer, r);
+        }
+        store
+    }
+
+    fn act_marks(store: &mut Store, item: &MergeRequest, file: &crate::data::models::FileDiff, sha: &str, select: bool) {
+        use crate::data::models::CommitMark;
+        if select {
+            store.select(Some(item.id.clone()));
+        }
+        store.set_viewed(true, file, item);
+        store.set_commit_mark(item, sha, Some(CommitMark::Viewed));
+    }
+
+    fn check_shape(peer: Forge, id: &str, old: &str) {
+        let _serial = crate::test_support::serial();
+        let other = if peer == Forge::Gitlab { Forge::Github } else { Forge::Gitlab };
+        let (other_id, other_old) =
+            if other == Forge::Gitlab { ("gid://gitlab/MergeRequest/1", "gid://gitlab/MergeRequest/2") } else { ("PR_kwDOAbCdEf", "PR_kwDOAbCdEg") };
+        let at = "2026-01-03T01:00:00Z";
+        let peer_item = parsed(peer, id, at);
+        let active_item = parsed(other, other_id, at);
+        let base = saved_marks_for(peer, &peer_item, &active_item, old, other_old);
+        let (file, sha) = (crate::fixtures::new_test_file(), "b".repeat(40));
+        let verify = |store: &Store, state: &str, tabs: &[String], inbox: usize| {
+            let peer_kept = state != "disabled";
+            let old_kept = !matches!(state, "disabled" | "complete");
+            let unknown_kept = matches!(state, "pending" | "error" | "mine" | "never" | "all_empty");
+            let kept = [
+                (peer_item.id.as_str(), peer_kept),
+                (active_item.id.as_str(), true),
+                (old, old_kept),
+                (other_old, state == "all_empty"),
+                ("opaque-unknown-id", unknown_kept),
+            ];
+            check_saved(store, state, tabs, inbox, &kept);
+        };
+        for state in ["pending", "error", "mine", "never", "empty", "all_empty", "disabled", "complete"] {
+            let mut store = state_store(peer, other, &base, &peer_item, &active_item, state);
+            act_marks(&mut store, &active_item, &file, &sha, state != "all_empty");
+            let (tabs, inbox) = match state {
+                "pending" | "error" | "mine" | "never" => (base.tabs.clone(), 2),
+                "complete" => (vec![peer_item.id.clone(), active_item.id.clone()], 1),
+                "all_empty" => (vec![], 0),
+                _ => (vec![active_item.id.clone()], 0),
+            };
+            verify(&store, state, &tabs, inbox);
+            if state == "complete" {
+                assert_eq!(store.inbox[0].request, peer_item.id, "the live 3-day inbox event stays");
+            }
+        }
+    }
+
+    #[test]
+    fn parsed_gitlab_gid_marks_survive_until_complete() {
+        check_shape(Forge::Gitlab, "gid://gitlab/MergeRequest/1", "gid://gitlab/MergeRequest/2");
+    }
+
+    #[test]
+    fn parsed_github_node_marks_survive_until_complete() {
+        check_shape(Forge::Github, "PR_kwDOAbCdEf", "PR_kwDOAbCdEg");
+    }
+
+    #[test]
+    fn parsed_github_legacy_base64_marks_survive_until_complete() {
+        check_shape(Forge::Github, "MDExOlB1bGxSZXF1ZXN0MTIz", "MDExOlB1bGxSZXF1ZXN0MTI0");
+    }
+
+    #[test]
+    fn parsed_ids_notify_same_request_again_while_peer_outstanding_and_prune_known_after_complete() {
+        let _serial = crate::test_support::serial();
+        let old = (Utc::now() - Duration::days(2)).to_rfc3339();
+        let new = Utc::now().to_rfc3339();
+        let gl_old = parsed(Forge::Gitlab, "gid://gitlab/MergeRequest/1", &old);
+        let gl_new = parsed(Forge::Gitlab, "gid://gitlab/MergeRequest/1", &new);
+        let gh = parsed(Forge::Github, "MDExOlB1bGxSZXF1ZXN0MTIz", &old);
+        let mut p = prefs::Prefs { all_accounts: true, known_requests_initialized: true, ..Default::default() };
+        p.known_requests.insert(format!("{}@{}", gl_old.id, gl_old.requested_at.timestamp()));
+        p.known_requests.insert(format!("{}@{}", gh.id, gh.requested_at.timestamp()));
+        p.tabs = vec![gl_old.id.clone(), gh.id.clone()];
+        let mut store = fresh(serde_json::from_str(&serde_json::to_string(&p).expect("serialize prefs")).expect("prefs roundtrip"));
+        let (gl_fetch, gh_fetch) = start(&mut store);
+        let first = land(&mut store, gl_fetch, Forge::Gitlab, parsed_list(vec![gl_new.clone()], None));
+        assert_eq!(notified(&first), vec![gl_new.id.clone()], "same parsed id newly requested notifies while peer is pending");
+        assert!(prefs::get().tabs.contains(&gl_new.id) && store.inbox.iter().any(|e| e.request == gl_new.id) && !prefs::get().known_requests.is_empty());
+        let second = land(&mut store, gh_fetch, Forge::Github, parsed_list(vec![gh.clone()], None));
+        assert!(notified(&second).is_empty() && prefs::get().known_requests.is_empty() && prefs::get().inbox.iter().any(|e| e.request == gl_new.id));
+    }
+
+    fn own_prefs() -> prefs::Prefs {
+        prefs::Prefs { active_forge: Forge::Gitlab, github_enabled: false, ..Default::default() }
+    }
+
+    fn own_item() -> MergeRequest {
+        parsed(Forge::Gitlab, "gid://gitlab/MergeRequest/1", &Utc::now().to_rfc3339())
+    }
+
+    fn loaded_own() -> (Store, MergeRequest) {
+        let item = own_item();
+        let mut store = fresh(own_prefs());
+        store.refresh();
+        let fetch = store.fetch_of(Forge::Gitlab).expect("GitLab refreshes");
+        assert!(store.fetch_of(Forge::Github).is_none(), "own GitLab only");
+        land(&mut store, fetch, Forge::Gitlab, parsed_list(vec![item.clone()], None));
+        (store, item)
+    }
+
+    fn check_own_marks(store: &mut Store, item: &MergeRequest, why: &str) {
+        use crate::data::models::CommitMark;
+        let file = crate::fixtures::new_test_file();
+        let sha = "c".repeat(40);
+        store.select(Some(item.id.clone()));
+        store.set_viewed(true, &file, item);
+        store.set_commit_mark(item, &sha, Some(CommitMark::Viewed));
+        let saved = prefs::get();
+        assert_eq!(store.viewed(&file, item), crate::data::store::Viewed::Yes, "{why}: viewed in store");
+        assert_eq!(store.commit_mark(item, &sha), Some(CommitMark::Viewed), "{why}: commit in store");
+        assert_eq!(store.last_seen.get(&item.id), saved.last_seen.get(&item.id), "{why}: seen saved");
+        assert_eq!(saved.viewed_files.get(&item.id).and_then(|f| f.get(&file.id())), Some(&file.digest), "{why}: viewed in prefs");
+        assert_eq!(saved.commit_marks.get(&item.id).and_then(|m| m.get(&sha)), Some(&CommitMark::Viewed), "{why}: commit in prefs");
+        assert!(store.last_seen.contains_key(&item.id), "{why}: seen in store");
+    }
+
+    #[test]
+    fn own_gitlab_marks_survive_during_refresh() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item) = loaded_own();
+        store.refresh();
+        assert!(store.fetch_of(Forge::Gitlab).is_some());
+        check_own_marks(&mut store, &item, "during refresh");
+    }
+
+    #[test]
+    fn own_gitlab_marks_survive_when_mine_fails() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item) = loaded_own();
+        store.refresh();
+        let fetch = store.fetch_of(Forge::Gitlab).unwrap();
+        land(&mut store, fetch, Forge::Gitlab, parsed_list(vec![item.clone()], Some("no scope")));
+        check_own_marks(&mut store, &item, "Mine error");
+    }
+
+    #[test]
+    fn own_gitlab_marks_survive_after_failure() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item) = loaded_own();
+        store.refresh();
+        let fetch = store.fetch_of(Forge::Gitlab).unwrap();
+        land(&mut store, fetch, Forge::Gitlab, Err("connection reset".into()));
+        check_own_marks(&mut store, &item, "after failure");
+    }
+
+    #[test]
+    fn own_gitlab_saved_marks_survive_cold_failure_when_github_succeeds() {
+        use crate::data::models::CommitMark;
+        let _serial = crate::test_support::serial();
+        let at = Utc::now().to_rfc3339();
+        let gl = parsed(Forge::Gitlab, "gid://gitlab/MergeRequest/1", &at);
+        let gh = parsed(Forge::Github, "PR_kwDOAbCdEf", &at);
+        let old_file = crate::fixtures::big_diff(1, 1).remove(0);
+        let old_sha = "a".repeat(40);
+        let mut p = prefs::Prefs { active_forge: Forge::Gitlab, all_accounts: true, ..Default::default() };
+        p.last_seen.insert(gl.id.clone(), 5.0);
+        p.viewed_files.insert(gl.id.clone(), BTreeMap::from([(old_file.id(), old_file.digest)]));
+        p.commit_marks.insert(gl.id.clone(), BTreeMap::from([(old_sha.clone(), CommitMark::Viewed)]));
+        let p: prefs::Prefs = serde_json::from_str(&serde_json::to_string(&p).expect("serialize prefs")).expect("prefs roundtrip");
+        let mut store = fresh(p);
+        let (gl_fetch, gh_fetch) = start(&mut store);
+        land(&mut store, gl_fetch, Forge::Gitlab, Err("connection reset".into()));
+        land(&mut store, gh_fetch, Forge::Github, parsed_list(vec![gh.clone()], None));
+        check_own_marks(&mut store, &gh, "cold launch GitHub");
+        assert_eq!(store.viewed(&old_file, &gl), crate::data::store::Viewed::Yes, "saved GitLab viewed mark stays in store");
+        assert_eq!(store.commit_mark(&gl, &old_sha), Some(CommitMark::Viewed), "saved GitLab commit mark stays in store");
+        assert_eq!(store.last_seen.get(&gl.id), Some(&5.0), "saved GitLab seen mark stays in store");
+        let saved = prefs::get();
+        assert_eq!(saved.viewed_files.get(&gl.id).and_then(|f| f.get(&old_file.id())), Some(&old_file.digest), "saved GitLab viewed mark stays in prefs");
+        assert_eq!(saved.commit_marks.get(&gl.id).and_then(|m| m.get(&old_sha)), Some(&CommitMark::Viewed), "saved GitLab commit mark stays in prefs");
+        assert_eq!(saved.last_seen.get(&gl.id), Some(&5.0), "saved GitLab seen mark stays in prefs");
+    }
+
     fn marks_shrink(gl: Result<QueueResult, String>) {
         use crate::data::models::CommitMark;
 
@@ -7256,5 +7535,59 @@ mod each_forge {
         let lists = accounts();
         let bad = Account { open: vec![lists[&Forge::Gitlab].open[0].clone()], mine_error: Some("no scope".into()), ..lists[&Forge::Gitlab].clone() };
         marks_shrink(result(&bad));
+    }
+
+    fn recovering_forge_keeps(check: impl Fn(&Store, &str, &str, bool)) {
+        let _serial = crate::test_support::serial();
+        let lists = accounts();
+        let gl = lists[&Forge::Gitlab].open[0].clone();
+        let mut event = crate::fixtures::events().into_iter().find(|e| e.request == gl.id && e.kind != Kind::Closed).expect("a GitLab fixture event");
+        event.at = Utc::now() - Duration::days(3);
+        let event_id = event.id.clone();
+        let p = prefs::Prefs { all_accounts: true, tabs: vec![gl.id.clone()], inbox: vec![event], ..Default::default() };
+        let mut store = fresh(p);
+        check(&store, &gl.id, &event_id, true);
+        let (gl1, gh1) = start(&mut store);
+        let mut omitting = lists[&Forge::Gitlab].clone();
+        omitting.open.retain(|m| m.id != gl.id);
+        let omitted = || result(&omitting);
+        land(&mut store, gh1, Forge::Github, Err("connection reset by peer".into()));
+        land(&mut store, gl1, Forge::Gitlab, omitted());
+        check(&store, &gl.id, &event_id, true);
+        let (gl2, gh2) = start(&mut store);
+        land(&mut store, gh2, Forge::Github, result(&lists[&Forge::Github]));
+        assert_eq!(store.fetch_of(Forge::Gitlab), Some(gl2));
+        check(&store, &gl.id, &event_id, true);
+        land(&mut store, gl2, Forge::Gitlab, result(&lists[&Forge::Gitlab]));
+        check(&store, &gl.id, &event_id, true);
+        let (gl3, gh3) = start(&mut store);
+        store.refresh();
+        land(&mut store, gl3, Forge::Gitlab, omitted());
+        let gl4 = store.fetch_of(Forge::Gitlab).expect("the queued GitLab fetch starts");
+        land(&mut store, gh3, Forge::Github, result(&lists[&Forge::Github]));
+        let gh4 = store.fetch_of(Forge::Github).expect("the queued GitHub fetch starts");
+        check(&store, &gl.id, &event_id, true);
+        land(&mut store, gh4, Forge::Github, result(&lists[&Forge::Github]));
+        assert_eq!(store.fetch_of(Forge::Gitlab), Some(gl4), "cleanup waits for the queued GitLab result");
+        check(&store, &gl.id, &event_id, true);
+        land(&mut store, gl4, Forge::Gitlab, omitted());
+        assert_eq!(store.fetch_of(Forge::Gitlab), None);
+        check(&store, &gl.id, &event_id, false);
+    }
+
+    #[test]
+    fn recovering_forge_keeps_saved_tab() {
+        recovering_forge_keeps(|store, gl, _, kept| {
+            assert_eq!(store.tabs.iter().any(|t| t.as_str() == gl), kept, "tab in store");
+            assert_eq!(prefs::get().tabs.iter().any(|t| t.as_str() == gl), kept, "tab in prefs");
+        });
+    }
+
+    #[test]
+    fn recovering_forge_keeps_inbox_event() {
+        recovering_forge_keeps(|store, _, event, kept| {
+            assert_eq!(store.inbox.iter().any(|e| e.id.as_str() == event), kept, "event in store");
+            assert_eq!(prefs::get().inbox.iter().any(|e| e.id.as_str() == event), kept, "event in prefs");
+        });
     }
 }

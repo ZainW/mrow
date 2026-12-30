@@ -1204,23 +1204,37 @@ impl Store {
     }
 
     fn complete_account(&self, forge: Forge) -> Option<&Account> {
+        if self.fetching.contains_key(&forge) {
+            return None;
+        }
         self.accounts.get(&forge).filter(|a| a.last_refreshed.is_some() && !self.saved.restored.contains(&forge) && a.error.is_none() && a.mine_error.is_none())
     }
 
     fn keep_mark(&self) -> impl Fn(&str) -> bool + use<> {
         let mut live = HashSet::new();
         let mut protected = Vec::new();
+        let mut all_complete = true;
         for forge in self.forges() {
-            if !self.fetching.contains_key(&forge)
-                && let Some(a) = self.complete_account(forge)
-                && !(a.open.is_empty() && a.done.is_empty() && a.mine.is_empty())
-            {
-                live.extend(a.open.iter().chain(&a.done).chain(&a.mine).map(|m| m.id.clone()));
-            } else {
-                protected.push(format!("{}:", forge.raw()));
+            match self.complete_account(forge) {
+                Some(a) if !(a.open.is_empty() && a.done.is_empty() && a.mine.is_empty()) => {
+                    live.extend(a.open.iter().chain(&a.done).chain(&a.mine).map(|m| m.id.clone()));
+                }
+                Some(_) => protected.push(forge),
+                None => {
+                    all_complete = false;
+                    protected.push(forge);
+                }
             }
         }
-        move |id: &str| live.contains(id) || protected.iter().any(|prefix| id.starts_with(prefix.as_str()))
+        move |id: &str| {
+            if live.contains(id) {
+                return true;
+            }
+            match Forge::of_request(id) {
+                Some(forge) => protected.contains(&forge),
+                None => !all_complete || live.is_empty(),
+            }
+        }
     }
 
     fn first_lists_coming(&self, forge: Forge) -> bool {
