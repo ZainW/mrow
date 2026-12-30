@@ -183,7 +183,7 @@ impl Images {
         shared.pending.retain(|image| !settled(image));
         let mut changed = shared.pending.len() != waiting;
         if changed {
-            shared.drop_failed_encoded();
+            shared.drop_empty_encoded();
             shared.cap_encoded();
         }
         let visible_changed = std::mem::take(&mut shared.visible_changed);
@@ -335,9 +335,15 @@ impl Shared {
         total
     }
 
-    fn drop_failed_encoded(&mut self) {
+    fn drop_empty_encoded(&mut self) {
         let failed: Vec<String> = self.loaded.iter().filter(|(_, image)| image.error().is_some()).map(|(key, _)| key.clone()).collect();
-        for key in failed {
+        let empty: Vec<String> = self
+            .encoded
+            .iter()
+            .filter(|(key, slot)| encoded_len(slot) == 0 && self.loaded.get(*key).is_some_and(settled))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in failed.into_iter().chain(empty) {
             self.encoded.remove(&key);
             self.encoded_order.retain(|known| known != &key);
         }
@@ -487,9 +493,14 @@ impl Shared {
         self.drop_preview(&key);
         let bytes: Arc<[u8]> = bytes.into();
         if keeps_bytes(&key) {
-            self.encoded.insert(key.clone(), Arc::new(Mutex::new(Some(bytes.clone()))));
-            self.encoded_order.retain(|known| known != &key);
-            self.encoded_order.push(key.clone());
+            if bytes.len() <= self.encoded_budget() {
+                self.encoded.insert(key.clone(), Arc::new(Mutex::new(Some(bytes.clone()))));
+                self.encoded_order.retain(|known| known != &key);
+                self.encoded_order.push(key.clone());
+            } else {
+                self.encoded.remove(&key);
+                self.encoded_order.retain(|known| known != &key);
+            }
         }
         self.set_fetched(&key, Fetched::read(&bytes));
         let image = {
@@ -535,11 +546,14 @@ impl Shared {
         if offline || self.cache.is_none() {
             return None;
         }
+        let budget = self.encoded_budget();
         let slot = if keeps_bytes(&key) { Some(self.encoded_slot(&key)) } else { None };
         let fetch = move || -> Option<Arc<[u8]>> {
             let bytes: Arc<[u8]> = fetch()?.into();
             if let Some(slot) = slot {
-                *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(bytes.clone());
+                if bytes.len() <= budget {
+                    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(bytes.clone());
+                }
             }
             Some(bytes)
         };

@@ -607,6 +607,58 @@ fn encoded_bytes_are_capped_fifo_while_loaded_and_preview_pictures_stay_useful()
     drop(bad_image);
 }
 
+#[test]
+fn a_picture_larger_than_the_offline_budget_leaves_the_other_copies_alone() {
+    let small = "web|https://example.invalid/small-copy.svg";
+    let big = "web|https://example.invalid/big-copy.svg";
+    let check = |images: &mut Images, fetches: &Arc<AtomicUsize>, big_source: Option<&ImageSource>| {
+        images.shared.borrow_mut().encoded_budget = Some(PICTURE.len());
+        let small_pic = ask(images, small, fetches, Some(PICTURE)).expect("small asked");
+        assert!(settle(images, small).is_ready());
+        drop(small_pic);
+        images.poll();
+        if let Some(source) = big_source {
+            images.preload(source, BIG_PICTURE.as_bytes().to_vec());
+        } else {
+            let big_pic = ask(images, big, fetches, Some(BIG_PICTURE)).expect("big asked");
+            drop(big_pic);
+        }
+        let big_pic = settle(images, big);
+        assert!(big_pic.is_ready() && big_pic.error().is_none() && big_pic.size().is_some(), "big shown sharp");
+        drop(big_pic);
+        images.poll();
+        {
+            let shared = images.shared.borrow();
+            assert!(shared.encoded.contains_key(small), "small copy still kept");
+            assert!(shared.encoded_order.contains(&small.to_string()));
+            assert!(!shared.encoded.contains_key(big), "big copy not kept");
+            assert!(!shared.encoded_order.contains(&big.to_string()), "big copy not ordered");
+        }
+        images.shared.borrow_mut().budget = Some(1);
+        images.visible(&[]);
+        images.poll();
+        images.offline = true;
+        let again = ask(images, small, fetches, Some(PICTURE)).expect("small back from bytes");
+        drop(again);
+        let back = settle(images, small);
+        assert!(back.is_ready() && back.error().is_none() && back.size().is_some(), "small back sharp");
+        drop(back);
+        assert!(ask(images, big, fetches, Some(BIG_PICTURE)).is_none(), "no full big offline");
+        let preview = images.shared.borrow().previews.get(big).expect("big preview").image.clone();
+        preview.wait().expect("big preview ready");
+        assert!(images.shared.borrow().preview_for_lookup(big, None).is_some(), "big shown as preview");
+    };
+    let fetches = Arc::new(AtomicUsize::new(0));
+    let mut images = connected();
+    check(&mut images, &fetches, None);
+    assert_eq!(fetches.load(Ordering::SeqCst), 2, "small and big fetched once each");
+    let fetches = Arc::new(AtomicUsize::new(0));
+    let mut images = connected();
+    let big_source = ImageSource::Web("https://example.invalid/big-copy.svg".into());
+    check(&mut images, &fetches, Some(&big_source));
+    assert_eq!(fetches.load(Ordering::SeqCst), 1, "only the small one fetched");
+}
+
 fn ask_for(images: &Images, key: &str, request: &str, fetches: &Arc<AtomicUsize>, bytes: Option<&'static str>) -> Option<Image> {
     let fetches = fetches.clone();
     images.shared.borrow_mut().ask_with(key.into(), false, Some(request), move || {
