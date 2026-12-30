@@ -659,6 +659,81 @@ fn a_picture_larger_than_the_offline_budget_leaves_the_other_copies_alone() {
     assert_eq!(fetches.load(Ordering::SeqCst), 1, "only the small one fetched");
 }
 
+fn png(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
+    let pixels = rgba.iter().copied().cycle().take((w * h * 4) as usize).collect::<Vec<_>>();
+    rune::encode_png_rgba8(w, h, &pixels).expect("png")
+}
+
+fn ask_owned(images: &Images, key: &str, fetches: &Arc<AtomicUsize>, bytes: Vec<u8>) -> Option<Image> {
+    let fetches = fetches.clone();
+    images.shared.borrow_mut().ask(key.into(), images.offline, move || {
+        fetches.fetch_add(1, Ordering::SeqCst);
+        Some(bytes)
+    })
+}
+
+#[test]
+fn a_picture_that_changed_at_its_address_gets_a_new_preview() {
+    let mut images = connected();
+    images.shared.borrow_mut().budget = Some(1);
+    images.shared.borrow_mut().encoded_budget = Some(0);
+    let fetches = Arc::new(AtomicUsize::new(0));
+    let key = "web|https://example.invalid/changed.svg";
+    let first = ask_owned(&images, key, &fetches, png(16, 12, [220, 40, 40, 255])).expect("first");
+    assert!(settle(&mut images, key).is_ready());
+    drop(first);
+    images.poll();
+    let preview_id = {
+        let shared = images.shared.borrow();
+        let preview = shared.previews.get(key).expect("first preview");
+        assert_eq!(preview.original, [16, 12]);
+        preview.image.id()
+    };
+    let second = ask_owned(&images, key, &fetches, png(320, 200, [40, 60, 220, 255])).expect("second");
+    assert!(settle(&mut images, key).is_ready());
+    drop(second);
+    images.poll();
+    {
+        let shared = images.shared.borrow();
+        let preview = shared.previews.get(key).expect("second preview");
+        assert_eq!(preview.original, [320, 200], "the latest picture's preview");
+        assert_ne!(preview.image.id(), preview_id, "a new preview image");
+        assert_eq!(shared.preview_order.iter().filter(|known| known.as_str() == key).count(), 1, "one place in the preview order");
+    }
+    assert_eq!(fetches.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_picture_read_again_from_our_own_copy_keeps_the_same_preview() {
+    let mut images = connected();
+    images.shared.borrow_mut().budget = Some(1);
+    let fetches = Arc::new(AtomicUsize::new(0));
+    let key = "web|https://example.invalid/read-again.svg";
+    let first = ask(&images, key, &fetches, Some(PICTURE)).expect("asked");
+    let first_id = first.id();
+    assert!(settle(&mut images, key).is_ready());
+    drop(first);
+    images.poll();
+    let (preview_id, original) = {
+        let shared = images.shared.borrow();
+        let preview = shared.previews.get(key).expect("preview");
+        (preview.image.id(), preview.original)
+    };
+    let again = ask(&images, key, &fetches, Some(PICTURE)).expect("from kept bytes");
+    assert_eq!(again.id(), first_id);
+    assert!(settle(&mut images, key).is_ready());
+    drop(again);
+    images.poll();
+    {
+        let shared = images.shared.borrow();
+        let preview = shared.previews.get(key).expect("same preview");
+        assert_eq!(preview.image.id(), preview_id);
+        assert_eq!(preview.original, original);
+        assert!(preview.image.is_ready(), "ready at once");
+    }
+    assert_eq!(fetches.load(Ordering::SeqCst), 1, "no fetch");
+}
+
 fn ask_for(images: &Images, key: &str, request: &str, fetches: &Arc<AtomicUsize>, bytes: Option<&'static str>) -> Option<Image> {
     let fetches = fetches.clone();
     images.shared.borrow_mut().ask_with(key.into(), false, Some(request), move || {

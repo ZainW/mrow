@@ -425,16 +425,14 @@ impl Shared {
     }
 
     fn store_preview(&mut self, key: String, preview: Preview) {
-        if self.previews.contains_key(&key) {
-            return;
-        }
-        while self.preview_order.len() >= PREVIEWS_MAX {
+        self.previews.insert(key.clone(), preview);
+        self.preview_order.retain(|known| known != &key);
+        self.preview_order.push_back(key);
+        while self.preview_order.len() > PREVIEWS_MAX {
             if let Some(oldest) = self.preview_order.pop_front() {
                 self.previews.remove(&oldest);
             }
         }
-        self.previews.insert(key.clone(), preview);
-        self.preview_order.push_back(key);
     }
 
     fn drop_preview(&mut self, key: &str) {
@@ -464,7 +462,8 @@ impl Shared {
                     && self.loaded.get(&key).is_some_and(|image| image.is_ready() && image.error().is_none() && image.size().is_some());
                 if can && let Some(image) = self.loaded.remove(&key) {
                     let freed = image.decoded_bytes();
-                    if keeps_preview(&key) && !self.previews.contains_key(&key) {
+                    if keeps_preview(&key) {
+                        // Rune names an rgba image by its bytes, so the same picture gives the same live image.
                         if let Some(preview) = self.preview_of(&image) {
                             self.store_preview(key.clone(), preview);
                         }
