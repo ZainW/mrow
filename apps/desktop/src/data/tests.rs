@@ -7051,7 +7051,7 @@ mod each_forge {
     }
 
     #[test]
-    fn final97_vanished_selected_gitlab_selects_new_github_request() {
+    fn when_the_open_request_disappears_both_ready_lists_choose_its_replacement() {
         let _serial = crate::test_support::serial();
         let mut lists = accounts();
         for forge in Forge::ALL {
@@ -7084,7 +7084,7 @@ mod each_forge {
     }
 
     #[test]
-    fn final97_stale_peer_cannot_defer_selection_on_adjacent_results() {
+    fn a_stale_peer_cannot_defer_selection_on_adjacent_results() {
         let _serial = crate::test_support::serial();
         let lists = accounts();
         let mut store = fresh(prefs::Prefs { all_accounts: true, ..Default::default() });
@@ -7102,7 +7102,7 @@ mod each_forge {
     }
 
     #[test]
-    fn final97_mine_error_blocks_saved_tab_and_seen_pruning() {
+    fn a_mine_error_blocks_saved_tab_and_seen_pruning() {
         let _serial = crate::test_support::serial();
         let lists = accounts();
         let gone = lists[&Forge::Gitlab].open[1].id.clone();
@@ -7119,7 +7119,7 @@ mod each_forge {
     }
 
     #[test]
-    fn final97_queued_refresh_retries_share_five_banners_and_keep_inbox() {
+    fn queued_refresh_retries_share_five_banners_and_keep_the_inbox() {
         let _serial = crate::test_support::serial();
         let lists = accounts();
         let now = Utc::now();
