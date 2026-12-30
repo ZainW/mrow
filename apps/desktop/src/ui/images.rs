@@ -177,6 +177,24 @@ impl Images {
         self.shared.borrow().loaded.contains_key(&source.key())
     }
 
+    #[cfg(test)]
+    pub fn test_budget(&mut self, decoded: usize, encoded: usize) {
+        let mut shared = self.shared.borrow_mut();
+        shared.budget = Some(decoded);
+        shared.encoded_budget = Some(encoded);
+    }
+
+    #[cfg(test)]
+    pub fn test_fail(&mut self, source: &ImageSource) {
+        let mut shared = self.shared.borrow_mut();
+        let image = match shared.cache.as_ref() {
+            Some(cache) => cache.load_keyed(id(&source.key()), b"not a picture".to_vec()),
+            None => return,
+        };
+        let _ = image.wait();
+        shared.insert_loaded(source.key(), image);
+    }
+
     pub fn poll(&mut self) -> bool {
         let mut shared = self.shared.borrow_mut();
         let waiting = shared.pending.len();
@@ -696,13 +714,21 @@ pub fn lookup(s: &App) -> impl Fn(&str, Option<&str>) -> Option<Image> + 'static
     }
 }
 
-pub fn preview(s: &App) -> impl Fn(&str, Option<&str>, &Image) -> Option<[f32; 2]> + 'static {
+pub struct Standin {
+    pub size: [f32; 2],
+    pub lost: bool,
+}
+
+pub fn preview(s: &App) -> impl Fn(&str, Option<&str>, &Image) -> Option<Standin> + 'static {
     let shared = s.images.shared.clone();
     move |src, base, image| {
         let source = ImageSource::resolve(src, base)?;
         let shared = shared.borrow();
         let preview = shared.previews.get(&source.key())?;
-        (preview.image.id() == image.id()).then_some([preview.original[0] as f32, preview.original[1] as f32])
+        (preview.image.id() == image.id()).then(|| Standin {
+            size: [preview.original[0] as f32, preview.original[1] as f32],
+            lost: shared.loaded.get(&source.key()).is_none_or(|full| full.error().is_some()),
+        })
     }
 }
 

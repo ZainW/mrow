@@ -155,11 +155,12 @@ fn block(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, index: usize, source: &str) -
         .on_inline_text(move |ctx, content| references(ctx, content, &pal, mark, refs.as_deref(), size, cards.as_ref()))
         .images(move |src| loaded(src, base_for_images.as_deref()))
         .image_frame(move |e, frame| {
-            let e = match preview(frame.src, base_for_preview.as_deref(), frame.image) {
+            let standin = preview(frame.src, base_for_preview.as_deref(), frame.image);
+            let e = match standin.as_ref().map(|standin| standin.size) {
                 Some([w, h]) if w > 0.0 && h > 0.0 => e.max_w(w).aspect_ratio(w / h),
                 _ => e,
             };
-            frames.picture(e, frame)
+            if standin.as_ref().is_some_and(|standin| standin.lost) { frames.unavailable(e, frame) } else { frames.picture(e, frame) }
         })
         .diagram_frame(move |card, frame| diagrams.diagram(card, frame))
         .diagram_frame_key(diagram_key)
