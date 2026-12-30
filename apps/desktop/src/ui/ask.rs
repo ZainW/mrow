@@ -1310,6 +1310,7 @@ fn model_chip(s: &App, p: &Pal, item: &MergeRequest) -> El {
 
 pub fn open_model_menu(s: &mut App, tx: &mut Tx, chat: &str) {
     let agent = s.ask.agent_for(chat);
+    s.ask.retry_now();
     s.ask.load_models(agent, false);
     s.ask.describe(agent);
     let menu = model_menu(agent, s.ask.roster(agent));
@@ -2396,6 +2397,89 @@ mod tests {
         clocks.frame(&mut rt, 1.0 / 60.0);
         let (seen, commits) = quiet(&mut rt, &clocks, 5.0);
         assert!(seen.len() >= 4 && commits >= 4, "after switching back: {seen:?}, {commits} commits");
+    }
+
+    fn setup_models_fail(rt: &mut Runtime<App>, clocks: &Clocks) {
+        clocks.update(rt, |s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            s.ask.offline = false;
+            s.ask_visible = true;
+            s.ask.insert_fixture(&id, None, vec![], Phase::Idle);
+            prefs::update(|p| p.agent_path = "/nowhere/agent".into());
+        });
+    }
+
+    fn loads(rt: &mut Runtime<App>, clocks: &Clocks, seconds: f64) -> Vec<f64> {
+        let agent = AgentKind::Cursor;
+        let end = rt.clock() + seconds;
+        let mut times = Vec::new();
+        loop {
+            if rt.state.ask.roster(agent).loading {
+                times.push(rt.clock());
+                while rt.state.ask.roster(agent).loading {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    clocks.frame(rt, 0.0);
+                }
+            }
+            if rt.clock() >= end {
+                break;
+            }
+            clocks.frame(rt, 1.0 / 60.0);
+            if rt.state.ask.roster(agent).loading {
+                continue;
+            }
+            let left = end - rt.clock();
+            if left <= 0.0 {
+                break;
+            }
+            let dt = match rt.wake_deadline() {
+                Some(d) => (d - rt.clock()).max(1.0 / 60.0).min(left),
+                None => left,
+            };
+            clocks.frame(rt, dt);
+        }
+        times
+    }
+
+    #[test]
+    fn models_that_wont_load_are_asked_for_less_and_less_often() {
+        let _serial = crate::test_support::serial();
+        let (mut rt, clocks) = timed(crate::scene_to_review);
+        setup_models_fail(&mut rt, &clocks);
+        let times = loads(&mut rt, &clocks, 200.0);
+        let gaps: Vec<i64> = times.windows(2).map(|w| (w[1] - w[0]).round() as i64).collect();
+        assert_eq!(gaps, [2, 4, 8, 16, 32, 60, 60], "{times:?}");
+        clocks.update(&mut rt, |s, _| {
+            s.ask.load_models(AgentKind::Cursor, true);
+            assert!(s.ask.roster(AgentKind::Cursor).loading, "Try Again doesn’t wait its turn");
+        });
+    }
+
+    #[test]
+    fn asking_for_the_models_tries_at_once_and_starts_the_waits_again() {
+        let _serial = crate::test_support::serial();
+        let actions: [fn(&mut App, &mut Tx); 3] = [
+            |s, tx| {
+                let id = s.store.selected_id.clone().unwrap();
+                open_model_menu(s, tx, &id);
+            },
+            |s, _| {
+                s.set_ask_visible(false);
+                s.set_ask_visible(true);
+            },
+            |s, _| s.ask.choose_agent(AgentKind::Cursor, None),
+        ];
+        for (i, action) in actions.into_iter().enumerate() {
+            let (mut rt, clocks) = timed(crate::scene_to_review);
+            setup_models_fail(&mut rt, &clocks);
+            let before = loads(&mut rt, &clocks, 40.0);
+            let at = rt.clock();
+            clocks.update(&mut rt, action);
+            let after = loads(&mut rt, &clocks, 8.0);
+            assert!(after.first().is_some_and(|t| *t <= at + 1.0 / 60.0 + 1e-6), "action {i}: {before:?} then {after:?}");
+            let gaps: Vec<i64> = after.windows(2).map(|w| (w[1] - w[0]).round() as i64).collect();
+            assert_eq!(gaps, [2, 4], "action {i}: {after:?}");
+        }
     }
 
     #[test]
