@@ -75,7 +75,7 @@ pub enum MineLine {
     Header(&'static str),
     Item { item: MergeRequest, status: Status, rail: Option<Rail>, place: Option<(usize, usize)> },
     StackHead { key: String, name: String, count: usize, open: bool, merging: bool },
-    Folded { key: String, text: String, rail: Rail },
+    Folded { key: String, first: String, text: String, rail: Rail },
     Whole { key: String, name: String, text: String },
 }
 
@@ -767,8 +767,9 @@ impl Store {
             let mut run: Vec<&(&MergeRequest, Status)> = Vec::new();
             let rail = Rail { first: false, last: false };
             let fold = |run: &mut Vec<&(&MergeRequest, Status)>, lines: &mut Vec<MineLine>| {
-                if !run.is_empty() {
-                    lines.push(MineLine::Folded { key: stack.key.clone(), text: format!("{} more · {}", run.len(), tally(run)), rail });
+                if let Some((first, _)) = run.first() {
+                    let text = format!("{} more · {}", run.len(), tally(run));
+                    lines.push(MineLine::Folded { key: stack.key.clone(), first: first.id.clone(), text, rail });
                     run.clear();
                 }
             };
@@ -1378,6 +1379,16 @@ impl Store {
         self.saved.asked.insert(format!("diffs {}", item.id), item.updated_at);
         let item = item.clone();
         self.bg.spawn(move || Msg::Diffs { id: item.id.clone(), request, result: item.kind().diffs(&item) });
+    }
+
+    /// What a fetch does, with `result` for the forge's answer.
+    #[cfg(test)]
+    pub fn land_diffs(&mut self, id: &str, result: Result<(Vec<FileDiff>, Option<DiffRefs>), String>) {
+        let request = self.start_request(format!("diffs {id}"));
+        if let Some(at) = self.item(id).map(|m| m.updated_at) {
+            self.saved.asked.insert(format!("diffs {id}"), at);
+        }
+        self.bg.send(Msg::Diffs { id: id.to_string(), request, result });
     }
 
     fn load_discussions(&mut self, item: &MergeRequest) {
@@ -2171,6 +2182,9 @@ impl Store {
                     }
                     match result {
                         Ok((files, refs)) => {
+                            // The list on show stays when the same one is read again: another copy would lose the reader's place and freeze a large request.
+                            let held = self.diffs.get(&id).and_then(Loadable::value);
+                            let unchanged = self.diff_refs.get(&id) == refs.as_ref() && held.is_some_and(|held| **held == files);
                             if self.diff_refs.get(&id).is_some_and(|was| Some(was) != refs.as_ref()) {
                                 self.drop_commits(&id);
                             }
@@ -2178,7 +2192,9 @@ impl Store {
                                 Some(r) => self.diff_refs.insert(id.clone(), r),
                                 None => self.diff_refs.remove(&id),
                             };
-                            self.diffs.insert(id.clone(), Loadable::Loaded(Rc::new(files)));
+                            if !unchanged {
+                                self.diffs.insert(id.clone(), Loadable::Loaded(Rc::new(files)));
+                            }
                             self.saved.landed(format!("diffs {id}"));
                             self.keep_detail(&id);
                         }
@@ -3650,6 +3666,298 @@ pub fn bucket(date: Date) -> &'static str {
         "This month"
     } else {
         "Older"
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod diff_refresh {
+    use std::collections::BTreeSet;
+    use std::rc::Rc;
+
+    use crate::data::diff::{DiffLine, LineKind};
+    use crate::data::models::{DiffRefs, FileDiff};
+    use crate::data::prefs;
+
+    use super::{Loadable, Msg, Store};
+
+    fn file(path: &str, diff: &str) -> FileDiff {
+        FileDiff {
+            old_path: path.into(),
+            new_path: path.into(),
+            diff: diff.into(),
+            new_file: false,
+            renamed_file: false,
+            deleted_file: false,
+            too_large: false,
+            collapsed: false,
+            generated_file: false,
+            lines: vec![],
+            added: 0,
+            removed: 0,
+            digest: 0,
+        }
+        .prepared()
+    }
+
+    fn refs(head: &str) -> DiffRefs {
+        DiffRefs { base_sha: "base".into(), start_sha: "start".into(), head_sha: head.into() }
+    }
+
+    fn store(files: &[FileDiff], refs: Option<DiffRefs>) -> Store {
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let mut store = Store::default();
+        store.bg.inert = true;
+        store.diffs.insert("mr".into(), Loadable::Loaded(Rc::new(files.to_vec())));
+        if let Some(refs) = refs {
+            store.diff_refs.insert("mr".into(), refs);
+        }
+        store
+    }
+
+    fn land(store: &mut Store, files: Vec<FileDiff>, refs: Option<DiffRefs>) {
+        store.land_diffs("mr", Ok((files, refs)));
+        store.poll(0.0);
+    }
+
+    fn rnd(seed: &mut u64, n: usize) -> usize {
+        *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((*seed >> 33) as usize) % n
+    }
+
+    fn other_kind(kind: LineKind) -> LineKind {
+        match kind {
+            LineKind::Context => LineKind::Added,
+            LineKind::Added => LineKind::Removed,
+            LineKind::Removed => LineKind::Hunk,
+            LineKind::Hunk => LineKind::Note,
+            LineKind::Note => LineKind::Context,
+        }
+    }
+
+    fn changed(file: &FileDiff, label: &'static str, change: impl FnOnce(&mut FileDiff)) -> (&'static str, FileDiff) {
+        let mut copy = file.clone();
+        change(&mut copy);
+        (label, copy)
+    }
+
+    /// One copy of `file` per field, with only that field changed.
+    pub(crate) fn changes(file: &FileDiff) -> Vec<(&'static str, FileDiff)> {
+        // Every field is named here without `..`, so a new field stops this compiling until its case is added.
+        let FileDiff {
+            old_path: _,
+            new_path: _,
+            diff: _,
+            new_file: _,
+            renamed_file: _,
+            deleted_file: _,
+            too_large: _,
+            collapsed: _,
+            generated_file: _,
+            lines: _,
+            added: _,
+            removed: _,
+            digest: _,
+        } = file;
+        let mut out = vec![
+            changed(file, "old_path", |f| f.old_path = format!("{}_old", f.old_path)),
+            changed(file, "new_path", |f| f.new_path = format!("{}_new", f.new_path)),
+            changed(file, "diff", |f| {
+                let mut chars: Vec<char> = f.diff.chars().collect();
+                if let Some(first) = chars.first_mut() {
+                    *first = if *first == '!' { '?' } else { '!' };
+                } else {
+                    chars.push('!');
+                }
+                f.diff = chars.into_iter().collect();
+            }),
+            changed(file, "new_file", |f| f.new_file = !f.new_file),
+            changed(file, "renamed_file", |f| f.renamed_file = !f.renamed_file),
+            changed(file, "deleted_file", |f| f.deleted_file = !f.deleted_file),
+            changed(file, "too_large", |f| f.too_large = !f.too_large),
+            changed(file, "collapsed", |f| f.collapsed = !f.collapsed),
+            changed(file, "generated_file", |f| f.generated_file = !f.generated_file),
+            changed(file, "added", |f| f.added += 1),
+            changed(file, "removed", |f| f.removed += 1),
+            changed(file, "digest", |f| f.digest += 1),
+        ];
+        if !file.lines.is_empty() {
+            let mut seed = 0x9e37_79b9_7f4a_7c15u64
+                ^ file.old_path.bytes().fold(0u64, |h, b| h.wrapping_mul(131).wrapping_add(b as u64))
+                ^ (file.new_path.len() as u64).rotate_left(32)
+                ^ (file.digest as u64).rotate_left(17);
+            let at = rnd(&mut seed, file.lines.len());
+            let DiffLine { kind: _, text: _, old_number: _, new_number: _ } = &file.lines[at];
+            let edit = |label: &'static str, change: &dyn Fn(&mut DiffLine)| {
+                let mut copy = file.clone();
+                change(&mut copy.lines[at]);
+                (label, copy)
+            };
+            out.push(edit("lines.kind", &|l| l.kind = other_kind(l.kind)));
+            out.push(edit("lines.text", &|l| l.text.push('!')));
+            out.push(edit("lines.old_number", &|l| l.old_number = Some(l.old_number.map_or(0, |n| n + 1))));
+            out.push(edit("lines.new_number", &|l| l.new_number = Some(l.new_number.map_or(0, |n| n + 1))));
+            let mut fewer = file.clone();
+            fewer.lines.pop();
+            out.push(("lines one fewer", fewer));
+            let mut more = file.clone();
+            more.lines.push(file.lines[at].clone());
+            out.push(("lines one more", more));
+        }
+        out
+    }
+
+    #[test]
+    fn a_refresh_keeps_the_same_rc_when_full_files_and_refs_match() {
+        let _serial = crate::test_support::serial();
+        let files = vec![file("src/a.rs", "@@ -1,2 +1,2 @@\n a\n-b\n+c\n")];
+        let mut store = store(&files, Some(refs("head")));
+        let before = store.diffs["mr"].value().unwrap().clone();
+        land(&mut store, files.clone(), Some(refs("head")));
+        assert!(Rc::ptr_eq(&before, store.diffs["mr"].value().unwrap()), "the store keeps the same list");
+    }
+
+    #[test]
+    fn a_stale_request_is_ignored() {
+        let _serial = crate::test_support::serial();
+        let files = vec![file("src/a.rs", "@@ -1,2 +1,2 @@\n a\n-b\n+c\n")];
+        let newer = vec![file("src/b.rs", "@@ -1,2 +1,2 @@\n x\n-y\n+z\n")];
+        let mut store = store(&files, Some(refs("head")));
+        let stale = store.start_request("diffs mr".into());
+        let latest = store.start_request("diffs mr".into());
+        store.bg.send(Msg::Diffs { id: "mr".into(), request: latest, result: Ok((newer.clone(), Some(refs("head")))) });
+        store.poll(0.0);
+        assert_eq!(store.diffs["mr"].value().unwrap().as_slice(), newer.as_slice());
+        store.bg.send(Msg::Diffs { id: "mr".into(), request: stale, result: Ok((files.clone(), Some(refs("head")))) });
+        store.poll(0.0);
+        assert_eq!(store.diffs["mr"].value().unwrap().as_slice(), newer.as_slice(), "the stale request changed nothing");
+    }
+
+    #[test]
+    fn a_failed_refresh_keeps_the_loaded_files() {
+        let _serial = crate::test_support::serial();
+        let files = vec![file("src/a.rs", "@@ -1,2 +1,2 @@\n a\n-b\n+c\n")];
+        let mut store = store(&files, Some(refs("head")));
+        let before = store.diffs["mr"].value().unwrap().clone();
+        store.land_diffs("mr", Err("boom".into()));
+        store.poll(0.0);
+        assert!(Rc::ptr_eq(&before, store.diffs["mr"].value().unwrap()), "the old files stay");
+    }
+
+    #[test]
+    fn any_one_change_is_shown() {
+        let _serial = crate::test_support::serial();
+        let names = ["a.rs", "b.rs", "a.rs", "", "dir/x.rs", "z"];
+        let diffs = ["@@ -1,2 +1,2 @@\n-a\n+b\n c\n", "@@ -1 +1 @@\n-x\n+y\n", "@@ -3,3 +3,3 @@\n a\n-b\n+c\n d\n"];
+        let make = |seed: &mut u64| {
+            let old = names[rnd(seed, names.len())];
+            let new = names[rnd(seed, names.len())];
+            FileDiff {
+                old_path: old.into(),
+                new_path: new.into(),
+                diff: diffs[rnd(seed, diffs.len())].into(),
+                new_file: false,
+                renamed_file: false,
+                deleted_file: false,
+                too_large: false,
+                collapsed: false,
+                generated_file: false,
+                lines: vec![],
+                added: 0,
+                removed: 0,
+                digest: 0,
+            }
+            .prepared()
+        };
+        let mut seed = 0x1234_5678_9abc_def1u64;
+        let mut store = store(&[], None);
+        let mut seen: BTreeSet<&'static str> = BTreeSet::new();
+        let base_refs = DiffRefs { base_sha: "base".into(), start_sha: "start".into(), head_sha: "head".into() };
+        for round in 0..300 {
+            let count = 1 + rnd(&mut seed, 12);
+            let base: Vec<FileDiff> = (0..count).map(|_| make(&mut seed)).collect();
+            let refs = Some(base_refs.clone());
+            land(&mut store, base.clone(), refs.clone());
+            let held = store.diffs["mr"].value().unwrap().clone();
+            assert_eq!(held.as_slice(), base.as_slice(), "round {round}: the base landed");
+            assert_eq!(store.diff_refs.get("mr").cloned(), refs);
+            land(&mut store, base.clone(), refs.clone());
+            assert!(Rc::ptr_eq(&held, store.diffs["mr"].value().unwrap()), "round {round}: the same base keeps the Rc");
+
+            let mut kind = rnd(&mut seed, 7);
+            if kind == 4 && !(0..base.len()).any(|i| (0..base.len()).any(|j| i != j && base[i] != base[j])) {
+                kind = 5;
+            }
+            let (landed, landed_refs, label): (Vec<FileDiff>, Option<DiffRefs>, &'static str) = match kind {
+                0 => {
+                    let at = rnd(&mut seed, base.len());
+                    let cases = changes(&base[at]);
+                    let unseen: Vec<usize> = cases.iter().enumerate().filter(|(_, (label, _))| !seen.contains(label)).map(|(i, _)| i).collect();
+                    let pick = if unseen.is_empty() { rnd(&mut seed, cases.len()) } else { unseen[rnd(&mut seed, unseen.len())] };
+                    let (label, file) = cases[pick].clone();
+                    let mut landed = base.clone();
+                    landed[at] = file;
+                    (landed, refs.clone(), label)
+                }
+                1 => {
+                    let at = rnd(&mut seed, base.len());
+                    let mut landed = base.clone();
+                    landed.remove(at);
+                    (landed, refs.clone(), "removed")
+                }
+                2 => {
+                    let at = rnd(&mut seed, base.len() + 1);
+                    let mut landed = base.clone();
+                    landed.insert(at, make(&mut seed));
+                    (landed, refs.clone(), "added")
+                }
+                3 => {
+                    let at = rnd(&mut seed, base.len());
+                    let copy = base[at].clone();
+                    let mut landed = base.clone();
+                    landed.insert(rnd(&mut seed, landed.len() + 1), copy);
+                    (landed, refs.clone(), "duplicated")
+                }
+                4 => {
+                    let i = rnd(&mut seed, base.len());
+                    let others: Vec<usize> = (0..base.len()).filter(|&j| j != i && base[j] != base[i]).collect();
+                    let j = others[rnd(&mut seed, others.len())];
+                    let mut landed = base.clone();
+                    landed.swap(i, j);
+                    (landed, refs.clone(), "swapped")
+                }
+                5 => {
+                    let mut r = base_refs.clone();
+                    let label = match rnd(&mut seed, 3) {
+                        0 => {
+                            r.base_sha.push('!');
+                            "base_sha"
+                        }
+                        1 => {
+                            r.start_sha.push('!');
+                            "start_sha"
+                        }
+                        _ => {
+                            r.head_sha.push('!');
+                            "head_sha"
+                        }
+                    };
+                    (base.clone(), Some(r), label)
+                }
+                _ => (base.clone(), None, "no refs"),
+            };
+            seen.insert(label);
+            land(&mut store, landed.clone(), landed_refs.clone());
+            let now = store.diffs["mr"].value().unwrap().clone();
+            assert!(!Rc::ptr_eq(&held, &now), "round {round} ({label}): a change replaces the copy");
+            assert_eq!(now.as_slice(), landed.as_slice(), "round {round} ({label}): what landed is held");
+            assert_eq!(store.diff_refs.get("mr").cloned(), landed_refs, "round {round} ({label}): the refs landed");
+        }
+        for (label, _) in changes(&file("sample.rs", "@@ -1,2 +1,2 @@\n-a\n+b\n c\n")) {
+            assert!(seen.contains(label), "no {label} change came up");
+        }
+        for label in ["removed", "added", "duplicated", "swapped", "base_sha", "start_sha", "head_sha", "no refs"] {
+            assert!(seen.contains(label), "no {label} change came up");
+        }
     }
 }
 
