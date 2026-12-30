@@ -6633,4 +6633,58 @@ mod each_forge {
             assert_eq!(numbers(&store, &windowed.id), (windowed_before.0 + 1, windowed_before.1 + 1), "{busy:?}: other peer landing adds no window reload");
         }
     }
+
+    fn pr97_tabs_setup() -> (Store, MergeRequest, MergeRequest, MergeRequest, u64, BTreeMap<Forge, Account>) {
+        let lists = accounts();
+        let a = lists[&Forge::Github].open[0].clone();
+        let b = lists[&Forge::Github].open[1].clone();
+        let waiting = lists[&Forge::Gitlab].open[0].clone();
+        let mut p = prefs::Prefs::default();
+        p.all_accounts = true;
+        p.active_forge = Forge::Github;
+        p.tabs = vec![a.id.clone(), waiting.id.clone(), b.id.clone()];
+        let mut store = fresh(p);
+        let (gl, gh) = start(&mut store);
+        land(&mut store, gh, Forge::Github, result(&lists[&Forge::Github]));
+        assert_eq!(store.tabs, vec![a.id.clone(), waiting.id.clone(), b.id.clone()], "the waiting GitLab tab is kept");
+        assert_eq!(store.selected_id.as_deref(), Some(a.id.as_str()), "GitHub A is selected");
+        (store, a, waiting, b, gl, lists)
+    }
+
+    #[test]
+    fn pr97_tabs_next_and_prev_skip_an_unknown_forge_tab() {
+        let _serial = crate::test_support::serial();
+        let (mut store, a, _waiting, b, _gl, _lists) = pr97_tabs_setup();
+        store.select_tab(1);
+        assert_eq!(store.selected_id.as_deref(), Some(b.id.as_str()), "next skips the waiting GitLab tab");
+        store.select_tab(-1);
+        assert_eq!(store.selected_id.as_deref(), Some(a.id.as_str()), "previous skips the waiting GitLab tab");
+        store.select_tab(-1);
+        assert_eq!(store.selected_id.as_deref(), Some(b.id.as_str()), "previous wraps past the waiting GitLab tab");
+    }
+
+    #[test]
+    fn pr97_tabs_closing_selected_tabs_skips_unknown_and_ends_with_none() {
+        let _serial = crate::test_support::serial();
+        let (mut store, a, waiting, b, _gl, _lists) = pr97_tabs_setup();
+        store.close_tab(&a.id);
+        assert_eq!(store.selected_id.as_deref(), Some(b.id.as_str()), "closing A selects B, not the waiting GitLab tab");
+        assert!(store.tabs.contains(&waiting.id), "the waiting GitLab tab stays");
+        store.close_tab(&b.id);
+        assert_eq!(store.selected_id, None, "no known tab is left to select");
+        assert!(store.tabs.contains(&waiting.id), "the waiting GitLab tab still stays");
+    }
+
+    #[test]
+    fn pr97_tabs_close_other_tabs_keeps_the_unknown_tab_until_it_arrives() {
+        let _serial = crate::test_support::serial();
+        let (mut store, a, waiting, b, gl, lists) = pr97_tabs_setup();
+        store.close_other_tabs(&a.id);
+        assert!(!store.tabs.contains(&b.id) && store.closed.contains(&b.id), "B closes");
+        assert!(store.tabs.contains(&waiting.id) && !store.closed.contains(&waiting.id), "the waiting GitLab tab stays");
+        assert_eq!(prefs::get().tabs, vec![a.id.clone(), waiting.id.clone()], "the waiting GitLab tab stays saved");
+        land(&mut store, gl, Forge::Gitlab, result(&lists[&Forge::Gitlab]));
+        assert!(store.tab_items().iter().any(|m| m.id == waiting.id), "the GitLab tab returns once it lands");
+        assert_eq!(prefs::get().tabs, vec![a.id.clone(), waiting.id.clone()], "and stays saved");
+    }
 }
