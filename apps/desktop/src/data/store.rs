@@ -3032,7 +3032,7 @@ impl Store {
         }
         let Some(item) = shown.and_then(|id| self.item(id)).cloned() else { return (false, None) };
         let jobs = match self.jobs.get(&item.id) {
-            None if item.pipeline.is_some() => {
+            None if item.pipeline.is_some() && !self.polling.contains_key(&format!("jobs {}", item.id)) => {
                 self.load_jobs(&item);
                 self.jobs_poll = Some((item.id.clone(), now + JOBS_EVERY));
                 return (true, None);
@@ -3041,7 +3041,8 @@ impl Store {
             _ => return (false, None),
         };
         let due = self.jobs_poll.as_ref().filter(|(id, _)| *id == item.id).map(|(_, at)| *at);
-        if !jobs.iter().any(Job::active) {
+        let forced = due == Some(0.0);
+        if !forced && !jobs.iter().any(Job::active) {
             self.jobs_poll = None;
             return (false, None);
         }
@@ -3080,11 +3081,18 @@ impl Store {
             .flat_map(|(_, a)| a.open.iter().chain(&a.done).chain(&a.mine))
             .map(|m| m.id.as_str())
             .collect();
-        self.jobs.retain(|id, _| keep.contains(id.as_str()));
+        let selected = self.selected_id.as_deref().filter(|id| !keep.contains(id));
+        self.jobs.retain(|id, v| keep.contains(id.as_str()) || (selected == Some(id.as_str()) && v.value().is_some()));
+        let mut keep = keep;
+        if let Some(id) = selected {
+            keep.insert(id);
+        }
         let kept_log = |key: &str| key.rsplit_once('|').is_some_and(|(id, _)| keep.contains(id));
         self.job_logs.retain(|key, _| kept_log(key));
         self.open_logs.retain(|key| kept_log(key));
-        if self.jobs_poll.as_ref().is_some_and(|(id, _)| !keep.contains(id.as_str())) {
+        if let Some(id) = selected.filter(|id| self.jobs.contains_key(*id)) {
+            self.jobs_poll = Some((id.to_string(), 0.0));
+        } else if self.jobs_poll.as_ref().is_some_and(|(id, _)| !keep.contains(id.as_str())) {
             self.jobs_poll = None;
         }
         let stale_polls: Vec<String> = self
