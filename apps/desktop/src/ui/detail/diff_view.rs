@@ -1459,7 +1459,8 @@ fn spied(s: &mut App, id: &str, rows: std::ops::Range<usize>) -> bool {
     let on = first.and_then(|m| Some((m, entries.at(m.file)?)));
     spy.top = on.and_then(|(m, _)| entries.file(m.file));
     let top_hunk = first.and_then(|m| Some((entries.file(m.file)?, *shown.lines(m.file)?.headers.get(ordinal(shown, m)?)?)));
-    let mut unmarked = spy.hunks.observe(top_hunk, s.review_history.user_turn(id));
+    let turn = s.review_history.user_turn(id);
+    let mut unmarked = spy.hunks.observe(top_hunk, turn);
     spy.row = on.map_or(0, |(m, _)| rows.start - shown.first_row(m.file));
     let header = |entry: Entry| {
         entries.of(entry).is_some_and(|e| rows.clone().filter_map(|r| diff.row_meta(r)).any(|m| m.file == e && m.kind == DiffRowKind::FileHeader))
@@ -1470,7 +1471,8 @@ fn spied(s: &mut App, id: &str, rows: std::ops::Range<usize>) -> bool {
             Entry::Section(c) => c,
             Entry::File(f) => set.owner[f],
         });
-        spy.commit_aimed = spy.commit_aimed.filter(|&c| bottom && header(Entry::Section(c)));
+        let aimed_turn = spy.commit_turn;
+        spy.commit_aimed = spy.commit_aimed.filter(|&c| header(Entry::Section(c)) && (bottom || aimed_turn == turn));
     }
     spy.aimed = spy.aimed.filter(|&f| bottom && header(Entry::File(f)));
     if let Some(picked) = &mut spy.file {
@@ -2483,6 +2485,20 @@ pub(crate) mod tests {
         frames(&mut rt);
         assert_eq!(rt.state.store.commit_mark(&item, &set.commits[2].sha), Some(CommitMark::Viewed));
         assert_eq!(rt.state.store.commit_mark(&item, &set.commits[1].sha), None);
+    }
+
+    #[test]
+    fn scrolling_away_after_files_land_releases_the_commit_aim() {
+        let _serial = crate::test_support::serial();
+        let mut rt = reading_window(DiffMode::Unified);
+        let id = id(&rt);
+        click(&mut rt, "commit-entry-2");
+        rt.update(|s, _| crate::land_commits_reading(s, 3));
+        frames(&mut rt);
+        assert_eq!(rt.state.spies[&id].commit_aimed, Some(2), "growth keeps the aim");
+        rt.wheel_event(rune::WheelEvent::new(0.0, -2000.0).at(800.0, 500.0).precise(true));
+        frames(&mut rt);
+        assert_eq!(rt.state.spies[&id].commit_aimed, None, "scrolling away releases the aim");
     }
 
     #[test]
