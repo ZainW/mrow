@@ -3848,6 +3848,28 @@ pub fn matches(item: &MergeRequest, query: &str) -> bool {
     query.split(' ').filter(|w| !w.is_empty()).all(|w| hay.iter().any(|h| h.contains(w)))
 }
 
+#[cfg(test)]
+mod final97_mark_seen_tests {
+    use super::*;
+
+    #[test]
+    fn final97_mark_seen_empty_union_does_not_prune() {
+        let _serial = crate::test_support::serial();
+        let (mut lists, _, _) = crate::fixtures::load();
+        let item = lists.remove(&Forge::Github).unwrap().open.remove(0);
+        let missing = "gitlab:fieldnotes/ledger!999".to_string();
+        prefs::set_ephemeral(Some(prefs::Prefs { last_seen: BTreeMap::from([(missing.clone(), 5.0)]), ..Default::default() }));
+        let mut store = Store::default();
+        store.bg.inert = true;
+        for forge in Forge::ALL {
+            store.accounts.insert(forge, Account { last_refreshed: Some(Utc::now()), ..Default::default() });
+        }
+        store.mark_seen(&item);
+        assert_eq!(store.last_seen.get(&missing), Some(&5.0));
+        assert_eq!(prefs::get().last_seen.get(&missing), Some(&5.0));
+    }
+}
+
 pub const CAME_BACK: &str = "Changes came in";
 
 pub fn bucket(date: Date) -> &'static str {
