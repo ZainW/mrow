@@ -283,7 +283,7 @@ fn account(s: &App, p: &Pal, k: &Kit, prefs: &Prefs, forge: Forge) -> El {
         let detected = if crate::HEADLESS.load(std::sync::atomic::Ordering::Relaxed) {
             format!("/usr/local/bin/{}", forge.cli().name)
         } else {
-            forge.cli().executable().unwrap_or_else(|_| crate::data::paths::tool_dirs()[0].join(forge.cli().name).to_string_lossy().into_owned())
+            forge.cli().at_hand().unwrap_or_else(|| crate::data::paths::tool_dirs()[0].join(forge.cli().name).to_string_lossy().into_owned())
         };
         rows.push(line(p, &format!("{} path", forge.cli().name), None, field(p, k, forge, false, path, detected)));
     }

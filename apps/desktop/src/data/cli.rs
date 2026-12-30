@@ -84,12 +84,7 @@ impl Cli {
             }
             return Ok(custom);
         }
-        if let Some(known) = RESOLVED.lock().unwrap().get(self.name) {
-            return Ok(known.clone());
-        }
-        // An app opened from Finder gets a minimal PATH, so the usual places come first.
-        let candidates = super::paths::tool_dirs();
-        let found = candidates.iter().map(|d| d.join(self.name).to_string_lossy().into_owned()).find(|p| is_executable(p)).or_else(|| {
+        let found = self.at_hand().or_else(|| {
             let out = Command::new(super::paths::login_shell()).args(["-lc", &format!("command -v {}", self.name)]).stderr(Stdio::null()).output().ok()?;
             let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
             (!path.is_empty() && is_executable(&path)).then_some(path)
@@ -101,6 +96,17 @@ impl Cli {
             }
             None => Err(format!("{} Install it ({}) or set its path in Settings.", self.not_found(), super::paths::install_hint(self.name))),
         }
+    }
+
+    /// Where the CLI was found before, or where it stands in the usual places. Drawing asks this,
+    /// never `executable`, which starts a login shell each time the CLI isn't there.
+    pub fn at_hand(&self) -> Option<String> {
+        let known = RESOLVED.lock().unwrap().get(self.name).cloned();
+        if known.is_some() {
+            return known;
+        }
+        // An app opened from Finder gets a minimal PATH, so the usual places come first.
+        super::paths::tool_dirs().iter().map(|d| d.join(self.name).to_string_lossy().into_owned()).find(|p| is_executable(p))
     }
 
     fn not_found(&self) -> String {
@@ -500,5 +506,109 @@ mod tests {
         let (status, out, _, over) = run_capped(&mut sh("printf abc"), None, Duration::from_secs(10), 3).unwrap();
         assert!(status.is_some_and(|s| s.success()) && !over);
         assert_eq!(out, b"abc");
+    }
+
+    #[test]
+    fn drawing_the_accounts_never_starts_a_shell_and_still_notices_an_installed_cli() {
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                crate::data::paths::STAND_IN.with(|d| *d.borrow_mut() = None);
+                crate::HEADLESS.store(true, Ordering::Relaxed);
+                let mut known = RESOLVED.lock().unwrap_or_else(|e| e.into_inner());
+                known.remove("gh");
+                known.remove("glab");
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        fn write_executable(path: &Path, body: &str) {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            let mut child = Command::new("sh").args(["-c", r#"cat > "$1" && chmod +x "$1""#, "sh"]).arg(path).stdin(Stdio::piped()).spawn().unwrap();
+            child.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
+            assert!(child.wait().unwrap().success());
+        }
+
+        let _serial = crate::test_support::serial();
+        let folder = std::env::temp_dir().join(format!("mrow-cli-at-hand-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        {
+            let mut known = RESOLVED.lock().unwrap_or_else(|e| e.into_inner());
+            known.remove("gh");
+            known.remove("glab");
+        }
+        let _cleanup = Cleanup(folder.clone());
+
+        let (starts, answer) = (folder.join("starts"), folder.join("answer"));
+        write_executable(
+            &folder.join("sh"),
+            &format!("#!/bin/sh\necho start >> '{}'\nif [ -f '{}' ]; then cat '{}'; fi\n", starts.display(), answer.display(), answer.display()),
+        );
+
+        crate::HEADLESS.store(true, Ordering::Relaxed);
+        crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+        rt.update(|s, _| crate::scene_settings(s));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        crate::HEADLESS.store(false, Ordering::Relaxed);
+        crate::data::paths::STAND_IN.with(|d| *d.borrow_mut() = Some(folder.clone()));
+
+        let lines = || std::fs::read_to_string(&starts).map(|s| s.lines().count()).unwrap_or(0);
+        let grey = |rt: &rune::Runtime<crate::app::App>, name: &str| -> String {
+            fn find<'a>(v: &'a rune::rune_json::Value, name: &str) -> Option<&'a rune::rune_json::Value> {
+                if v["role"] == "text-input" && v["name"] == name {
+                    return Some(v);
+                }
+                v["children"].as_array()?.iter().find_map(|c| find(c, name))
+            }
+            find(&rt.accessibility_json(), name).unwrap_or_else(|| panic!("no field {name}"))["placeholder"].as_str().unwrap_or_default().to_string()
+        };
+        let redraw = |rt: &mut rune::Runtime<crate::app::App>| {
+            rt.update(|_, _| {});
+            for _ in 0..3 {
+                rt.frame(1.0 / 60.0);
+            }
+        };
+
+        let before = rt.stats.commits;
+        for _ in 0..3 {
+            redraw(&mut rt);
+        }
+        let at = rt.find_by_role("textbox", "GitHub host").unwrap().rect;
+        let (x, y) = (at[0] + at[2] / 2.0, at[1] + at[3] / 2.0);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..2 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt.key(rune::KeyEvent::from(rune::Key::Text("abc".into())));
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.stats.commits > before, "the view was redrawn");
+        assert_eq!(lines(), 0, "drawing the accounts started a login shell");
+
+        let guessed = folder.join("first").join("gh").to_string_lossy().into_owned();
+        assert_eq!(grey(&rt, "gh path"), guessed);
+
+        write_executable(&folder.join("bin").join("gh"), "#!/bin/sh\nexit 0\n");
+        redraw(&mut rt);
+        let installed = folder.join("bin").join("gh").to_string_lossy().into_owned();
+        assert_eq!(grey(&rt, "gh path"), installed);
+
+        let elsewhere = folder.join("elsewhere").join("glab");
+        write_executable(&elsewhere, "#!/bin/sh\nexit 0\n");
+        let elsewhere = elsewhere.to_string_lossy().into_owned();
+        std::fs::write(&answer, &elsewhere).unwrap();
+        assert_eq!(Cli::glab().executable(), Ok(elsewhere.clone()));
+        assert_eq!(lines(), 1, "executable() asks the login shell once");
+        redraw(&mut rt);
+        assert_eq!(grey(&rt, "glab path"), elsewhere);
+        assert_eq!(lines(), 1, "drawing after that doesn't ask it again");
     }
 }
