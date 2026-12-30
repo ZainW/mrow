@@ -230,9 +230,16 @@ pub fn staged(s: &mut App, key: &str, f: impl FnOnce(&mut App)) {
     leave(s, Some(key));
 }
 
+fn let_go(s: &mut App, request: &str) {
+    s.store.leave_window(request);
+    if !on_screen(s).contains(&request) {
+        s.store.stop_loading_commits(request);
+    }
+}
+
 fn forget(s: &mut App, key: &str) {
     if let Some(seat) = s.windows.seats.remove(key) {
-        s.store.leave_window(&seat.request);
+        let_go(s, &seat.request);
     }
     if s.windows.front.as_deref() == Some(key) {
         s.windows.front = None;
@@ -284,7 +291,7 @@ fn on_close(s: &mut App, tx: &mut Tx) {
         Some(turn) if turn.key == key => {
             turn.closed = true;
             let request = turn.seat.request.clone();
-            s.store.leave_window(&request);
+            let_go(s, &request);
             if s.windows.front.as_deref() == Some(key.as_str()) {
                 s.windows.front = None;
             }
@@ -1156,7 +1163,7 @@ mod tests {
         let mut rt = app(true);
         prefs::update(|p| p.commits_mode = true);
         let (first, second, third) = requests(&rt);
-        open_window(&mut rt, &second);
+        let window = open_window(&mut rt, &second);
         rt.update(|s, _| {
             s.store.bg.inert = true;
             s.store.offline = false;
@@ -1176,6 +1183,12 @@ mod tests {
         rt.update(|s, _| s.store.selected_id = Some(third.clone()));
         frames(&mut rt);
         assert_eq!([&first, &second, &third].map(|id| loading(&rt, id)), [false, true, true], "only the one no window shows is let go");
+
+        assert!(rt.request_close_window(&window));
+        assert_eq!([&second, &third].map(|id| loading(&rt, id)), [false, true], "closing a window stops its own");
+        let window = open_window(&mut rt, &third);
+        assert!(rt.request_close_window(&window));
+        assert!(loading(&rt, &third), "but not when the main window shows the same request");
     }
 
     #[test]

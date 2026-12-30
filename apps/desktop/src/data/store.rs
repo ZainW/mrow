@@ -1154,6 +1154,12 @@ impl Store {
         self.load_commits_if_needed(item, on_screen);
     }
 
+    pub fn stop_loading_commits(&mut self, id: &str) {
+        if self.commit_crawls.contains_key(id) {
+            self.drop_commits(id);
+        }
+    }
+
     fn drop_commits(&mut self, id: &str) {
         self.commits.remove(id);
         self.start_request(format!("commits {id}"));
