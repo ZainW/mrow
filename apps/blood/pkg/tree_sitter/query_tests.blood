@@ -622,9 +622,12 @@ test "query parser handles comments, escapes, underscore fields, and reports exa
     let depth = Q_MAX_DEPTH.to_u64() + 50
     let deep = "${std.text.repeat("(_ ", depth)}_${std.text.repeat(")", depth)}"
     assert expect_query_error(deep, lang, "deep nesting")?.kind == .Structure
-    let bad_lang = load_language(build_sum_grammar(15, .Large).view_of())?
-    bad_lang.abi_version = 13
-    assert_query_error("(num)", bad_lang, .Language, .None, 0)
+    let lang13 = load_language(build_sum_grammar(13, .Large).view_of())?
+    assert query_pattern_count(compile_query(lang13, "(num)")?) == 1
+    for bad_abi in [12u32, 16] {
+        lang13.abi_version = bad_abi
+        assert_query_error("(num)", lang13, .Language, .None, 0)
+    }
 }
 
 test "query compiler enforces capture budgets and handles large deduplicated and distinct capture sets" {

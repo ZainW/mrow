@@ -145,3 +145,114 @@ test "Scene owns ui.motion.Clock synced from ticks and rebase_clock without pert
     w.prefer(.Reduced)
     assert w.motion.pref is .Reduced && w.clock().now_ns() == 36_666_667u64
 }
+
+@derive(Copy, Eq)
+priv enum TimerMsg { Ping }
+
+@derive(Copy)
+priv struct TimerState {
+    priv fired: u64 = 0u64
+}
+
+priv fn draw_timer(_state: TimerState, mut view: ui.View<TimerMsg>) {
+    view.button_box("btn", "Ping", .Fixed(80.0), .Fixed(30.0), ui.StyleId.none(), .Ping)
+}
+
+priv fn handle_timer(
+    mut state: TimerState,
+    move _msg: TimerMsg,
+    move cmds: ui.Cmds<TimerMsg>,
+) -> ui.Cmds<TimerMsg> {
+    state.fired = state.fired + 1u64
+    cmds
+}
+
+test "Input.Tick and EV_TICK ignore backward timestamps and keep equal or forward ticks" {
+    let state = TimerState {}
+    let scene = ui.Scene.open<TimerMsg>(16, 200.0, 120.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw_timer)
+
+    // Equal timestamp 0 on a fresh scene still dispatches and fires a due timer.
+    scene.later.push(ui.engine.Later<TimerMsg> { due_ns: 0u64, msg: .Ping })
+    scene.input_with(mut state, ui.Input.Tick { now_ns: 0u64 }, draw_timer, handle_timer)
+    assert scene.now_ns == 0u64
+    assert state.fired == 1u64
+    assert scene.later.len() == 0u64
+
+    // Advance scene and motion clock to a nonzero baseline.
+    let base_ns: u64 = 10_000_000u64
+    scene.input_with(mut state, ui.Input.Tick { now_ns: base_ns }, draw_timer, handle_timer)
+    assert scene.now_ns == base_ns
+    assert scene.clock().now_ns() == base_ns
+
+    // Backward Input.Tick neither rewinds now_ns/clock nor fires an already-due timer.
+    scene.later.push(ui.engine.Later<TimerMsg> { due_ns: 0u64, msg: .Ping })
+    scene.later.push(ui.engine.Later<TimerMsg> { due_ns: base_ns, msg: .Ping })
+    scene.pending = ui.engine.FrameKind.Idle
+    scene.input_with(mut state, ui.Input.Tick { now_ns: base_ns - 1_000u64 }, draw_timer, handle_timer)
+    assert scene.now_ns == base_ns
+    assert scene.clock().now_ns() == base_ns
+    assert state.fired == 1u64
+    assert scene.later.len() == 2u64
+    assert scene.pending is ui.engine.FrameKind.Idle
+
+    // Backward EV_TICK via dispatch_host_event_with is likewise ignored.
+    let stale_event = ui.engine.HostEvent {
+        kind: ui.engine.EV_TICK
+        mods: 0u32
+        a: 0
+        b: 0
+        t_ns: 0u64
+    }
+    assert ui.engine.dispatch_host_event_with(stale_event, mut scene, mut state, draw_timer, handle_timer)
+    assert scene.now_ns == base_ns
+    assert scene.clock().now_ns() == base_ns
+    assert state.fired == 1u64
+    assert scene.later.len() == 2u64
+    assert scene.pending is ui.engine.FrameKind.Idle
+
+    // Direct input_begin on a backward tick returns .Skip and restores hover_only_paint.
+    scene.input_with(mut state, ui.Input.Move { x: 10.0, y: 10.0 }, draw_timer, handle_timer)
+    assert scene.hover_only_paint
+    let skipped = ui.input_begin(mut scene, ui.Input.Tick { now_ns: base_ns - 1u64 }, 0u64)
+    assert skipped is ui.InputPlan.Skip
+    assert scene.hover_only_paint
+    assert scene.now_ns == base_ns
+
+    // Equal nonzero timestamp still dispatches and fires due timers.
+    scene.input_with(mut state, ui.Input.Tick { now_ns: base_ns }, draw_timer, handle_timer)
+    assert scene.now_ns == base_ns
+    assert scene.clock().now_ns() == base_ns
+    assert state.fired == 3u64
+    assert scene.later.len() == 0u64
+
+    // Subsequent forward tick advances now_ns and clock and fires due timers.
+    let next_ns: u64 = base_ns + 5_000_000u64
+    scene.later.push(ui.engine.Later<TimerMsg> { due_ns: next_ns, msg: .Ping })
+    scene.input_with(mut state, ui.Input.Tick { now_ns: next_ns }, draw_timer, handle_timer)
+    assert scene.now_ns == next_ns
+    assert scene.clock().now_ns() == next_ns
+    assert state.fired == 4u64
+    assert scene.later.len() == 0u64
+}
+
+test "backward Input.Tick does not anchor an unanchored Scene motion clock" {
+    let state = TimerState {}
+    let scene = ui.Scene.open<TimerMsg>(16, 200.0, 120.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw_timer)
+
+    let anchor_ns: u64 = 20_000_000u64
+    scene.now_ns = anchor_ns
+    scene.pending = ui.engine.FrameKind.Idle
+    scene.input_with(mut state, ui.Input.Tick { now_ns: anchor_ns - 5_000_000u64 }, draw_timer, handle_timer)
+    assert scene.now_ns == anchor_ns
+    assert scene.clock() == ui.motion.Clock.new(0u64)
+    assert scene.pending is ui.engine.FrameKind.Idle
+
+    // The first accepted tick anchors the clock without jumping from the ignored timestamp.
+    scene.input_with(mut state, ui.Input.Tick { now_ns: anchor_ns }, draw_timer, handle_timer)
+    assert scene.now_ns == anchor_ns
+    assert scene.clock().now_ns() == 0u64
+}

@@ -26,17 +26,19 @@ pub const EV_COMMIT: u32 = 16u32
 pub const EV_A11Y_ACTION: u32 = 17u32
 /// Key released: `mods` = modifier bits, `a` = named `HOST_KEY_*` or lowercase unshifted scalar (0 if none), `b` = raw hardware key code.
 pub const EV_KEY_UP: u32 = 18u32
-pub const EV_PINCH: u32 = 21u32
+/// Native window-attached alert sheet completion (`a` = alert token, `b` = `ALERT_CONFIRM` or `ALERT_CANCEL`).
+pub const EV_ALERT: u32 = 21u32
+pub const EV_PINCH: u32 = 22u32
 /// The window went out of sight (`a` = 0) or came back into it (`a` = 1), as far as the system says.
-pub const EV_SIGHT: u32 = 22u32
+pub const EV_SIGHT: u32 = 23u32
 /// How the window stands on its screen (`a` = `STANDS_*` bits), once as it opens and at each change.
-pub const EV_STANDS: u32 = 23u32
+pub const EV_STANDS: u32 = 24u32
 pub const STANDS_MAXIMIZED: i32 = 1i32
 pub const STANDS_FULLSCREEN: i32 = 2i32
 pub const STANDS_SNAPPED: i32 = 4i32
 /// Where the window's frame is, in 1/16 point from the main screen's top left
 /// (`a` right, `b` down). Only macOS says.
-pub const EV_PLACE: u32 = 24u32
+pub const EV_PLACE: u32 = 25u32
 /// `EV_COMMIT` `mods` bit set when active marked/preedit text preceded the commit.
 pub const COMMIT_COMPOSED: u32 = 1u32
 /// Auto-repeat flag on `EV_KEY`, `EV_TEXT`, and uncomposed `EV_COMMIT` (`UI_MOD_REPEAT` in `ui_host_abi.h`).

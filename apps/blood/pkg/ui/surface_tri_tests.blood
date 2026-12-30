@@ -67,6 +67,31 @@ priv fn surface_app_on(mut s: SurfaceApp, move msg: SurfaceMsg, move cmds: ui.Cm
 
 priv fn approx(a: f32, b: f32) -> bool { (a - b).abs() < 0.01 }
 
+priv fn approx_tri_a(t: ui.engine.TriInst, x: f32, y: f32) -> bool {
+    let p = std.simd.f32x2.to_array(t.a)
+    approx(p[0u64], x) && approx(p[1u64], y)
+}
+
+priv fn assert_tris_a(tris: [ui.engine.TriInst], want: [(f32, f32)]) needs { std.test.Asserts } {
+    std.test.assert_msg(tris.len() == want.len(), "tris len ${tris.len()} != ${want.len()}")
+    for i in 0u64..want.len() {
+        let (x, y) = want[i]
+        std.test.assert_msg(approx_tri_a(tris[i], x, y), "tri[${i}].a != (${x}, ${y})")
+    }
+}
+
+priv fn step_headless<A>(
+    app: A,
+    height: f32,
+    draw: (A, mut ui.View<SurfaceMsg>) -> (),
+) -> (ui.Scene<SurfaceMsg>, ui.Window) {
+    let w = ui.Scene.open<SurfaceMsg>(64, 300.0, height)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+    (w, sh)
+}
+
 test "View.surface resolves placement, clip, visibility, overlay, a11y Role.Embed, and surfaces_changed" {
     let app = SurfaceApp {}
     let w = ui.Scene.open<SurfaceMsg>(64, 400.0, 300.0)
@@ -227,30 +252,24 @@ priv fn tri_app_draw(s: TriApp, mut v: ui.View<SurfaceMsg>) {
 
 test "TriInst submits through View.tri, View.tris, and canvas.Ctx with clip, alpha, overlay, and zero warm allocs" {
     let app = TriApp { alpha: 0.5, overlay: true }
-    let w = ui.Scene.open<SurfaceMsg>(64, 300.0, 300.0)
-    w.prefer(.Instant)
-    let sh = ui.Window.headless(.Dark)
+    let (w, sh) = step_headless(app, 300.0, tri_app_draw)
     let text = ui.OutlineText {}
-
-    let _ = w.step_with(app, mut sh, text, tri_app_draw)
     // 1 base canvas tri + 2 overlay mesh tris (1 mesh tri culled by 100x100 clip, 1 canvas tri culled by 5x5 local clip).
     assert w.slab.shown.tris.len() == 3u64
     assert sh.core.fb.tris.len() == 3u64
 
     // Base canvas tri comes first (node at x=20, y=120 -> a=(22, 124)).
     let t0 = sh.core.fb.tris[0u64]
-    let t0_a = std.simd.f32x2.to_array(t0.a)
     let t0_m = std.simd.u32x4.to_array(t0.meta)
-    assert approx(t0_a[0u64], 22.0) && approx(t0_a[1u64], 124.0)
+    assert approx_tri_a(t0, 22.0, 124.0)
     assert t0_m[0u64] == ui.engine.NO_CLIP && (t0_m[1u64] & ui.engine.QUAD_OVERLAY) == 0u32
     assert (t0_m[1u64] & ui.engine.TRI_SHARP_AB) != 0u32
 
     // Overlay mesh tris come after base (node at x=20, y=20, clipped rounded slot, alpha scaled to 0.5).
     let t1 = sh.core.fb.tris[1u64]
-    let t1_a = std.simd.f32x2.to_array(t1.a)
     let t1_m = std.simd.u32x4.to_array(t1.meta)
     let t1_ink = std.simd.f16x4.to_array(t1.ink_a)
-    assert approx(t1_a[0u64], 20.0) && approx(t1_a[1u64], 20.0)
+    assert approx_tri_a(t1, 20.0, 20.0)
     assert t1_m[0u64] != ui.engine.NO_CLIP && t1_m[0u64].to_u64() < sh.core.fb.clips.len()
     assert (t1_m[1u64] & ui.engine.QUAD_OVERLAY) != 0u32
     assert approx(t1_ink[3u64].to_f32(), 0.5)
@@ -439,12 +458,7 @@ priv fn stroke_app_draw(s: StrokeApp, mut v: ui.View<SurfaceMsg>) {
 }
 
 test "shown.tris stays node-local and tracks post-projection presented shifts on re-encode" {
-    let app = TriApp { alpha: 0.5, overlay: true }
-    let w = ui.Scene.open<SurfaceMsg>(64, 300.0, 300.0)
-    w.prefer(.Instant)
-    let sh = ui.Window.headless(.Dark)
-    let text = ui.OutlineText {}
-    let _ = w.step_with(app, mut sh, text, tri_app_draw)
+    let (w, sh) = step_headless(TriApp { alpha: 0.5, overlay: true }, 300.0, tri_app_draw)
 
     let mesh_ix = (w.slab.v.decl.find(ui.key("root").child("mesh")) ?? 0u32).to_u64()
     let cv_ix = (w.slab.v.decl.find(ui.key("root").child("cv")) ?? 0u32).to_u64()
@@ -453,19 +467,9 @@ test "shown.tris stays node-local and tracks post-projection presented shifts on
     assert w.slab.shown.tri_nodes[1u64] == mesh_ix.to_u32() && w.slab.shown.tri_nodes[2u64] == mesh_ix.to_u32()
 
     // Stored triangles stay node-local; fb.tris carries window-space coordinates (no double shift).
-    let s0 = std.simd.f32x2.to_array(w.slab.shown.tris[0u64].a)
-    let s1 = std.simd.f32x2.to_array(w.slab.shown.tris[1u64].a)
-    let s2 = std.simd.f32x2.to_array(w.slab.shown.tris[2u64].a)
-    assert approx(s0[0u64], 2.0) && approx(s0[1u64], 4.0)
-    assert approx(s1[0u64], 0.0) && approx(s1[1u64], 0.0)
-    assert approx(s2[0u64], 5.0) && approx(s2[1u64], 5.0)
-    assert sh.core.fb.tris.len() == 3u64
-    let f0 = std.simd.f32x2.to_array(sh.core.fb.tris[0u64].a)
-    let f1 = std.simd.f32x2.to_array(sh.core.fb.tris[1u64].a)
-    let f2 = std.simd.f32x2.to_array(sh.core.fb.tris[2u64].a)
-    assert approx(f0[0u64], 22.0) && approx(f0[1u64], 124.0)
-    assert approx(f1[0u64], 20.0) && approx(f1[1u64], 20.0)
-    assert approx(f2[0u64], 25.0) && approx(f2[1u64], 25.0)
+    let local_a: [(f32, f32); 3] = [(2.0, 4.0), (0.0, 0.0), (5.0, 5.0)]
+    assert_tris_a(w.slab.shown.tris.view_of(), local_a)
+    assert_tris_a(sh.core.fb.tris.view_of(), [(22.0, 124.0), (20.0, 20.0), (25.0, 25.0)])
 
     // Shift presented after projection; laid stays put, so this checks a non-zero laid/presented delta too.
     let laid_cv = w.slab.shown.laid[cv_ix]
@@ -478,40 +482,24 @@ test "shown.tris stays node-local and tracks post-projection presented shifts on
     let cv_dy = w.slab.shown.presented[cv_ix].y - laid_cv.y
     assert !(cv_dx.abs() < 0.01 && cv_dy.abs() < 0.01)
     sh.encode(w, .Paint)
-    assert sh.core.fb.tris.len() == 3u64
-    let g0 = std.simd.f32x2.to_array(sh.core.fb.tris[0u64].a)
-    let g1 = std.simd.f32x2.to_array(sh.core.fb.tris[1u64].a)
-    let g2 = std.simd.f32x2.to_array(sh.core.fb.tris[2u64].a)
-    assert approx(g0[0u64], 57.0) && approx(g0[1u64], 110.0)
-    assert approx(g1[0u64], 35.0) && approx(g1[1u64], 30.0)
-    assert approx(g2[0u64], 40.0) && approx(g2[1u64], 35.0)
-    let l0 = std.simd.f32x2.to_array(w.slab.shown.tris[0u64].a)
-    let l1 = std.simd.f32x2.to_array(w.slab.shown.tris[1u64].a)
-    let l2 = std.simd.f32x2.to_array(w.slab.shown.tris[2u64].a)
-    assert approx(l0[0u64], 2.0) && approx(l0[1u64], 4.0)
-    assert approx(l1[0u64], 0.0) && approx(l1[1u64], 0.0)
-    assert approx(l2[0u64], 5.0) && approx(l2[1u64], 5.0)
+    assert_tris_a(sh.core.fb.tris.view_of(), [(57.0, 110.0), (35.0, 30.0), (40.0, 35.0)])
+    assert_tris_a(w.slab.shown.tris.view_of(), local_a)
 
     // A second shift only moves fb.tris; it never compounds against shown.tris.
     let mesh_at2 = w.slab.shown.presented[mesh_ix]
     w.slab.shown.presented[mesh_ix] = ui.Rect.new(mesh_at2.x, mesh_at2.y + 5.0, mesh_at2.w, mesh_at2.h)
     sh.encode(w, .Paint)
     assert sh.core.fb.tris.len() == 3u64
-    let h1 = std.simd.f32x2.to_array(sh.core.fb.tris[1u64].a)
-    let h2 = std.simd.f32x2.to_array(sh.core.fb.tris[2u64].a)
-    assert approx(h1[0u64], 35.0) && approx(h1[1u64], 35.0)
-    assert approx(h2[0u64], 40.0) && approx(h2[1u64], 40.0)
-    let l2b = std.simd.f32x2.to_array(w.slab.shown.tris[2u64].a)
-    assert approx(l2b[0u64], 5.0) && approx(l2b[1u64], 5.0)
+    assert approx_tri_a(sh.core.fb.tris[1u64], 35.0, 35.0)
+    assert approx_tri_a(sh.core.fb.tris[2u64], 40.0, 40.0)
+    assert approx_tri_a(w.slab.shown.tris[2u64], 5.0, 5.0)
     let inside_at = w.slab.shown.presented[mesh_ix]
 
     // Moving the clipped mesh far outside its interned clip culls both mesh tris; cv remains.
     let mesh_at3 = w.slab.shown.presented[mesh_ix]
     w.slab.shown.presented[mesh_ix] = ui.Rect.new(mesh_at3.x + 500.0, mesh_at3.y, mesh_at3.w, mesh_at3.h)
     sh.encode(w, .Paint)
-    assert sh.core.fb.tris.len() == 1u64
-    let c0 = std.simd.f32x2.to_array(sh.core.fb.tris[0u64].a)
-    assert approx(c0[0u64], 57.0) && approx(c0[1u64], 110.0)
+    assert_tris_a(sh.core.fb.tris.view_of(), [(57.0, 110.0)])
 
     // Non-finite presented coordinates are culled instead of emitting NaN vertices.
     let zero: f32 = 0.0
@@ -519,20 +507,14 @@ test "shown.tris stays node-local and tracks post-projection presented shifts on
     let mesh_at4 = w.slab.shown.presented[mesh_ix]
     w.slab.shown.presented[mesh_ix] = ui.Rect.new(nan, mesh_at4.y, mesh_at4.w, mesh_at4.h)
     sh.encode(w, .Paint)
-    assert sh.core.fb.tris.len() == 1u64
-    let n0 = std.simd.f32x2.to_array(sh.core.fb.tris[0u64].a)
-    assert approx(n0[0u64], 57.0) && approx(n0[1u64], 110.0)
+    assert_tris_a(sh.core.fb.tris.view_of(), [(57.0, 110.0)])
 
     // A missing tri_nodes entry (out-of-range owner) is skipped cleanly, not emitted unshifted.
     w.slab.shown.presented[mesh_ix] = inside_at
     let saved_node = w.slab.shown.tri_nodes[2u64]
     w.slab.shown.tri_nodes.truncate(2u64)
     sh.encode(w, .Paint)
-    assert sh.core.fb.tris.len() == 2u64
-    let k0 = std.simd.f32x2.to_array(sh.core.fb.tris[0u64].a)
-    let k1 = std.simd.f32x2.to_array(sh.core.fb.tris[1u64].a)
-    assert approx(k0[0u64], 57.0) && approx(k0[1u64], 110.0)
-    assert approx(k1[0u64], 35.0) && approx(k1[1u64], 35.0)
+    assert_tris_a(sh.core.fb.tris.view_of(), [(57.0, 110.0), (35.0, 35.0)])
     w.slab.shown.tri_nodes.push(saved_node)
 
     // Warm re-encode allocates no heap memory.
@@ -545,7 +527,7 @@ test "shown.tris stays node-local and tracks post-projection presented shifts on
     let sw = ui.Scene.open<SurfaceMsg>(32, 300.0, 200.0)
     sw.prefer(.Instant)
     let ssh = ui.Window.headless(.Dark)
-    let _ = sw.step_with(StrokeApp {}, mut ssh, text, stroke_app_draw)
+    let _ = sw.step_with(StrokeApp {}, mut ssh, ui.OutlineText {}, stroke_app_draw)
     let stroke_ix = (sw.slab.v.decl.find(ui.key("root").child("stroked")) ?? 0u32).to_u64()
     assert sw.slab.shown.lives.len() == 1u64 && ssh.core.fb.strokes.len() == 1u64
     let live_ctrl = std.simd.f32x4.to_array(sw.slab.shown.live[0u64].ctrl)
@@ -567,12 +549,7 @@ test "shown.tris stays node-local and tracks post-projection presented shifts on
 }
 
 test "NO_CLIP triangles cull against shown.clip[node] and resolve_band_clip keeps unclipped bounds" {
-    let app = TriApp { alpha: 0.5, overlay: true }
-    let w = ui.Scene.open<SurfaceMsg>(64, 300.0, 300.0)
-    w.prefer(.Instant)
-    let sh = ui.Window.headless(.Dark)
-    let text = ui.OutlineText {}
-    let _ = w.step_with(app, mut sh, text, tri_app_draw)
+    let (w, sh) = step_headless(TriApp { alpha: 0.5, overlay: true }, 300.0, tri_app_draw)
 
     let cv_ix = (w.slab.v.decl.find(ui.key("root").child("cv")) ?? 0u32).to_u64()
     assert w.slab.shown.tris.len() == 3u64 && w.slab.shown.tri_nodes[0u64] == cv_ix.to_u32()
@@ -614,8 +591,7 @@ test "NO_CLIP triangles cull against shown.clip[node] and resolve_band_clip keep
     w.slab.shown.clip[cv_ix] = ui.Rect.new(0.0, 0.0, 300.0, 300.0)
     sh.encode(w, .Paint)
     assert sh.core.fb.tris.len() == 3u64
-    let e0 = std.simd.f32x2.to_array(sh.core.fb.tris[0u64].a)
-    assert approx(e0[0u64], 22.0) && approx(e0[1u64], 124.0)
+    assert approx_tri_a(sh.core.fb.tris[0u64], 22.0, 124.0)
     assert w.slab.shown.tris.len() == 3u64
     assert std.simd.u32x4.to_array(w.slab.shown.tris[0u64].meta)[0u64] == ui.engine.NO_CLIP
 
@@ -646,88 +622,57 @@ test "NO_CLIP triangles cull against shown.clip[node] and resolve_band_clip keep
     assert sh.core.fb.tris.len() == 3u64
 }
 
-@derive(Copy)
-struct TriBandApp {}
+@derive(Eq, Copy)
+priv enum BandKind { Tri, Stroke, StrokeClip }
 
-priv fn tri_band_app_draw(s: TriBandApp, mut v: ui.View<SurfaceMsg>) {
-    let _ = s
-    let bg = ui.Color.srgb(20u8, 20u8, 20u8, 1.0)
-    let ink = ui.Color.srgb(30u8, 30u8, 30u8, 1.0)
-    let red = ui.Color.srgb(200u8, 50u8, 50u8, 1.0)
+priv fn draw_wide_stroke(mut v: ui.View<SurfaceMsg>) {
     let white = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
-    let root_st = v.style(ui.Style { bg: .Some(bg) })
-    let text_st = v.style(ui.Style { color: .Some(ink) })
-    let red_st = v.style(ui.Style { bg: .Some(red) })
-    let text_pad = v.style(ui.Style { pad: ui.Insets { left: 160.0, top: 40.0, right: 0.0, bottom: 0.0 } })
-    let quad_pad = v.style(ui.Style { pad: ui.Insets { left: 160.0, top: 120.0, right: 0.0, bottom: 0.0 } })
-    v.stack("root", ui.Box { w: .Fixed(300.0), h: .Fixed(200.0), style: root_st }, |mut v| {
-        let tri_host = v.open_stack("tri_host", ui.Box { w: .Fixed(300.0), h: .Fixed(200.0) })
-        v.tri(ui.engine.tri_solid(0.0, 0.0, 280.0, 0.0, 0.0, 180.0, white, 1.0, ui.engine.NO_CLIP, 0u32))
-        v.end(move tri_host)
-        let text_pos = v.open_stack("text_pos", ui.Box { w: .Fixed(300.0), h: .Fixed(200.0), style: text_pad })
-        v.text_box("low", "Hi", .Fixed(40.0), .Fixed(20.0), text_st)
-        v.end(move text_pos)
-        let quad_pos = v.open_stack("quad_pos", ui.Box { w: .Fixed(300.0), h: .Fixed(200.0), style: quad_pad })
-        v.rect("trailing", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0), style: red_st })
-        v.end(move quad_pos)
-    })
+    let stroke_host = v.open_stack("stroke_host", ui.Box { w: .Fixed(300.0), h: .Fixed(200.0) })
+    v.canvas("stroked", ui.Size { w: 300.0, h: 200.0 }) { mut c, _ =>
+        let line_st = ui.canvas.StrokeStyle { width: 160.0, ink: white }
+        c.line(ui.canvas.Pt.new(0.0, 50.0), ui.canvas.Pt.new(300.0, 50.0), line_st)
+    }
+    v.end(move stroke_host)
 }
 
-@derive(Copy)
-struct StrokeBandApp {}
-
-priv fn stroke_band_app_draw(s: StrokeBandApp, mut v: ui.View<SurfaceMsg>) {
-    let _ = s
-    let bg = ui.Color.srgb(20u8, 20u8, 20u8, 1.0)
-    let ink = ui.Color.srgb(30u8, 30u8, 30u8, 1.0)
-    let red = ui.Color.srgb(200u8, 50u8, 50u8, 1.0)
-    let white = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
-    let root_st = v.style(ui.Style { bg: .Some(bg) })
-    let text_st = v.style(ui.Style { color: .Some(ink) })
-    let red_st = v.style(ui.Style { bg: .Some(red) })
-    let text_pad = v.style(ui.Style { pad: ui.Insets { left: 160.0, top: 40.0, right: 0.0, bottom: 0.0 } })
-    let quad_pad = v.style(ui.Style { pad: ui.Insets { left: 160.0, top: 120.0, right: 0.0, bottom: 0.0 } })
-    v.stack("root", ui.Box { w: .Fixed(300.0), h: .Fixed(200.0), style: root_st }, |mut v| {
-        let stroke_host = v.open_stack("stroke_host", ui.Box { w: .Fixed(300.0), h: .Fixed(200.0) })
-        v.canvas("stroked", ui.Size { w: 300.0, h: 200.0 }, |mut c, _| {
-            let line_st = ui.canvas.StrokeStyle { width: 160.0, ink: white }
-            c.line(ui.canvas.Pt.new(0.0, 50.0), ui.canvas.Pt.new(300.0, 50.0), line_st)
-        })
-        v.end(move stroke_host)
-        let text_pos = v.open_stack("text_pos", ui.Box { w: .Fixed(300.0), h: .Fixed(200.0), style: text_pad })
+priv fn band_app_draw(kind: BandKind, mut v: ui.View<SurfaceMsg>) {
+    let root_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(20u8, 20u8, 20u8, 1.0)) })
+    let text_st = v.style(ui.Style { color: .Some(ui.Color.srgb(30u8, 30u8, 30u8, 1.0)) })
+    let text_pad = v.style(ui.Style {
+        pad: ui.Insets { left: 160.0, top: 40.0, right: 0.0, bottom: 0.0 }
+    })
+    let full = ui.Box { w: .Fixed(300.0), h: .Fixed(200.0) }
+    v.stack("root", ui.Box { style: root_st, ..full }) { mut v =>
+        if kind == .Tri {
+            let white = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+            let tri_host = v.open_stack("tri_host", full)
+            v.tri(ui.engine.tri_solid(
+                0.0, 0.0, 280.0, 0.0, 0.0, 180.0, white, 1.0, ui.engine.NO_CLIP, 0u32,
+            ))
+            v.end(move tri_host)
+        } else if kind == .Stroke {
+            draw_wide_stroke(mut v)
+        }
+        let text_pos = v.open_stack("text_pos", ui.Box { style: text_pad, ..full })
         v.text_box("low", "Hi", .Fixed(40.0), .Fixed(20.0), text_st)
         v.end(move text_pos)
-        let quad_pos = v.open_stack("quad_pos", ui.Box { w: .Fixed(300.0), h: .Fixed(200.0), style: quad_pad })
-        v.rect("trailing", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0), style: red_st })
-        v.end(move quad_pos)
-    })
+        if kind == .StrokeClip {
+            draw_wide_stroke(mut v)
+        } else {
+            let red_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(200u8, 50u8, 50u8, 1.0)) })
+            let quad_pad = v.style(ui.Style {
+                pad: ui.Insets { left: 160.0, top: 120.0, right: 0.0, bottom: 0.0 }
+            })
+            let quad_pos = v.open_stack("quad_pos", ui.Box { style: quad_pad, ..full })
+            v.rect("trailing", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0), style: red_st })
+            v.end(move quad_pos)
+        }
+    }
 }
 
-@derive(Copy)
-struct StrokeClipApp {}
-
-priv fn stroke_clip_app_draw(s: StrokeClipApp, mut v: ui.View<SurfaceMsg>) {
-    let _ = s
-    let bg = ui.Color.srgb(20u8, 20u8, 20u8, 1.0)
-    let ink = ui.Color.srgb(30u8, 30u8, 30u8, 1.0)
-    let white = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
-    let root_st = v.style(ui.Style { bg: .Some(bg) })
-    let text_st = v.style(ui.Style { color: .Some(ink) })
-    let text_pad = v.style(ui.Style { pad: ui.Insets { left: 160.0, top: 40.0, right: 0.0, bottom: 0.0 } })
-    v.stack("root", ui.Box { w: .Fixed(300.0), h: .Fixed(200.0), style: root_st }, |mut v| {
-        let text_pos = v.open_stack("text_pos", ui.Box { w: .Fixed(300.0), h: .Fixed(200.0), style: text_pad })
-        v.text_box("low", "Hi", .Fixed(40.0), .Fixed(20.0), text_st)
-        v.end(move text_pos)
-        let stroke_host = v.open_stack("stroke_host", ui.Box { w: .Fixed(300.0), h: .Fixed(200.0) })
-        v.canvas("stroked", ui.Size { w: 300.0, h: 200.0 }, |mut c, _| {
-            let line_st = ui.canvas.StrokeStyle { width: 160.0, ink: white }
-            c.line(ui.canvas.Pt.new(0.0, 50.0), ui.canvas.Pt.new(300.0, 50.0), line_st)
-        })
-        v.end(move stroke_host)
-    })
-}
-
-priv fn count_low_contrast(fs: Vec<ui.LayoutFinding>) -> u64 {
+priv fn low_contrast_count(w: ui.Scene<SurfaceMsg>) -> u64 {
+    let fs: Vec<ui.LayoutFinding> = []
+    ui.lint_contrast(w, ui.ContrastConfig { theme: .Dark }, mut fs)
     let n: u64 = 0u64
     for f in fs {
         if f.rule == ui.LayoutRule.LowContrast { n = n + 1u64 }
@@ -735,113 +680,68 @@ priv fn count_low_contrast(fs: Vec<ui.LayoutFinding>) -> u64 {
     n
 }
 
-priv fn quad_draw_band(q: ui.engine.QuadInst) -> u32 {
-    (q.flags & ui.engine.QUAD_DRAW_BAND_MASK) >> ui.engine.QUAD_DRAW_BAND_SHIFT
+priv fn assert_band_narrowing(
+    mut w: ui.Scene<SurfaceMsg>,
+    mut sh: ui.Window,
+    node: u64,
+    kind: BandKind,
+) needs { std.test.Asserts } {
+    // Unclipped and partial clips keep the NO_CLIP primitive in band 0 (trailing quad in band 1,
+    // 0 LowContrast); a disjoint clip culls it (quad drops to band 0, 1 LowContrast).
+    let cases: [(str, Option<ui.Rect>, u64, u32, u64); 3] = [
+        ("unclipped", .None, 1u64, 1u32, 0u64),
+        ("partial", .Some(ui.Rect.new(0.0, 0.0, 80.0, 80.0)), 1u64, 1u32, 0u64),
+        ("narrowed", .Some(ui.Rect.new(290.0, 190.0, 2.0, 2.0)), 0u64, 0u32, 1u64),
+    ]
+    for (label, clip, want_n, want_band, want_lc) in cases {
+        if clip is .Some(r) { w.slab.shown.clip[node] = r }
+        sh.encode(w, .Paint)
+        if kind == .Tri {
+            std.test.assert_msg(sh.core.fb.tris.len() == want_n, "${label}: tris len")
+            if want_n == 1u64 {
+                let c = std.simd.u32x4.to_array(sh.core.fb.tris[0u64].meta)[0u64]
+                std.test.assert_msg(c == ui.engine.NO_CLIP, "${label}: tri clip")
+            }
+        } else {
+            std.test.assert_msg(sh.core.fb.strokes.len() == want_n, "${label}: strokes len")
+            if want_n == 1u64 {
+                let c = ui.canvas.stroke_clip_ix(sh.core.fb.strokes[0u64])
+                std.test.assert_msg(c == ui.engine.NO_CLIP, "${label}: stroke clip")
+            }
+        }
+        std.test.assert_msg(sh.core.fb.quads.len() == 2u64, "${label}: quads len")
+        let flags = sh.core.fb.quads[1u64].flags
+        let band = (flags & ui.engine.QUAD_DRAW_BAND_MASK) >> ui.engine.QUAD_DRAW_BAND_SHIFT
+        std.test.assert_msg(band == want_band, "${label}: band ${band} != ${want_band}")
+        let lc = low_contrast_count(w)
+        std.test.assert_msg(lc == want_lc, "${label}: low_contrast ${lc} != ${want_lc}")
+    }
 }
 
 test "NO_CLIP triangles keep conservative draw bands matching lint_contrast across post-projection clip narrowing" {
-    let w = ui.Scene.open<SurfaceMsg>(64, 300.0, 200.0)
-    w.prefer(.Instant)
-    let sh = ui.Window.headless(.Dark)
-    let text = ui.OutlineText {}
-    let _ = w.step_with(TriBandApp {}, mut sh, text, tri_band_app_draw)
+    let (w, sh) = step_headless(BandKind.Tri, 200.0, band_app_draw)
 
     let tri_host = (w.slab.v.decl.find(ui.key("root").child("tri_host")) ?? 0u32).to_u64()
     assert w.slab.shown.tris.len() == 1u64
     assert w.slab.shown.tri_nodes[0u64] == tri_host.to_u32()
     assert std.simd.u32x4.to_array(w.slab.shown.tris[0u64].meta)[0u64] == ui.engine.NO_CLIP
     assert ui.engine.is_no_clip(w.slab.shown.clip[tri_host])
-
-    // 1. Unclipped: the triangle survives in band 0, so the later right-half quad advances to band 1
-    //    and lint_contrast treats the text over the opaque triangle as complex (0 LowContrast).
-    sh.encode(w, .Paint)
-    assert sh.core.fb.tris.len() == 1u64
-    assert sh.core.fb.quads.len() == 2u64
-    assert quad_draw_band(sh.core.fb.quads[1u64]) == 1u32
-    let f_unclipped: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w, ui.ContrastConfig { theme: .Dark }, mut f_unclipped)
-    assert count_low_contrast(f_unclipped) == 0u64
-
-    // 2. Partially narrowed: still intersects the triangle's left corner so the NO_CLIP triangle
-    //    survives with meta[0] == NO_CLIP, rasterizes unclipped, and keeps conservative band bounds;
-    //    the later quad stays in band 1 and lint_contrast stays suppressed (0 LowContrast).
-    w.slab.shown.clip[tri_host] = ui.Rect.new(0.0, 0.0, 80.0, 80.0)
-    sh.encode(w, .Paint)
-    assert sh.core.fb.tris.len() == 1u64
-    assert std.simd.u32x4.to_array(sh.core.fb.tris[0u64].meta)[0u64] == ui.engine.NO_CLIP
-    assert sh.core.fb.quads.len() == 2u64
-    assert quad_draw_band(sh.core.fb.quads[1u64]) == 1u32
-    let f_partial: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w, ui.ContrastConfig { theme: .Dark }, mut f_partial)
-    assert count_low_contrast(f_partial) == 0u64
-
-    // 3. Fully narrowed: excludes the entire triangle, so it is culled everywhere; the later quad
-    //    drops to band 0 and lint_contrast now reports the low-contrast dark text on the dark root.
-    w.slab.shown.clip[tri_host] = ui.Rect.new(290.0, 190.0, 2.0, 2.0)
-    sh.encode(w, .Paint)
-    assert sh.core.fb.tris.len() == 0u64
-    assert sh.core.fb.quads.len() == 2u64
-    assert quad_draw_band(sh.core.fb.quads[1u64]) == 0u32
-    let f_narrowed: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w, ui.ContrastConfig { theme: .Dark }, mut f_narrowed)
-    assert count_low_contrast(f_narrowed) == 1u64
+    assert_band_narrowing(mut w, mut sh, tri_host, .Tri)
 }
 
 test "NO_CLIP canvas strokes keep conservative draw bands matching lint_contrast across post-projection clip narrowing" {
-    let w = ui.Scene.open<SurfaceMsg>(64, 300.0, 200.0)
-    w.prefer(.Instant)
-    let sh = ui.Window.headless(.Dark)
-    let text = ui.OutlineText {}
-    let _ = w.step_with(StrokeBandApp {}, mut sh, text, stroke_band_app_draw)
+    let (w, sh) = step_headless(BandKind.Stroke, 200.0, band_app_draw)
 
     let stroke_ix = (w.slab.v.decl.find(ui.key("root").child("stroke_host").child("stroked")) ?? 0u32).to_u64()
     assert w.slab.shown.lives.len() == 1u64 && w.slab.shown.live.len() == 1u64
     assert w.slab.shown.lives[0u64].node.to_u64() == stroke_ix
     assert ui.canvas.stroke_clip_ix(w.slab.shown.live[0u64]) == ui.engine.NO_CLIP
     assert ui.engine.is_no_clip(w.slab.shown.clip[stroke_ix])
-
-    // 1. Unclipped: the stroke survives in band 0, so the later right-half quad advances to band 1
-    //    and lint_contrast treats the text over the stroke as complex (0 LowContrast).
-    sh.encode(w, .Paint)
-    assert sh.core.fb.strokes.len() == 1u64
-    assert ui.canvas.stroke_clip_ix(sh.core.fb.strokes[0u64]) == ui.engine.NO_CLIP
-    assert sh.core.fb.quads.len() == 2u64
-    assert quad_draw_band(sh.core.fb.quads[1u64]) == 1u32
-    let f_unclipped: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w, ui.ContrastConfig { theme: .Dark }, mut f_unclipped)
-    assert count_low_contrast(f_unclipped) == 0u64
-
-    // 2. Partially narrowed: still intersects the padded stroke bounds so the NO_CLIP stroke survives with
-    //    meta[0] == NO_CLIP, rasterizes unclipped, and keeps conservative band bounds; the later
-    //    quad stays in band 1 and lint_contrast stays suppressed (0 LowContrast).
-    w.slab.shown.clip[stroke_ix] = ui.Rect.new(0.0, 0.0, 80.0, 80.0)
-    sh.encode(w, .Paint)
-    assert sh.core.fb.strokes.len() == 1u64
-    assert ui.canvas.stroke_clip_ix(sh.core.fb.strokes[0u64]) == ui.engine.NO_CLIP
-    assert sh.core.fb.quads.len() == 2u64
-    assert quad_draw_band(sh.core.fb.quads[1u64]) == 1u32
-    let f_partial: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w, ui.ContrastConfig { theme: .Dark }, mut f_partial)
-    assert count_low_contrast(f_partial) == 0u64
-
-    // 3. Fully narrowed: excludes the entire stroke, so it is culled everywhere; the later quad
-    //    drops to band 0 and lint_contrast now reports the low-contrast dark text on the dark root.
-    w.slab.shown.clip[stroke_ix] = ui.Rect.new(290.0, 190.0, 2.0, 2.0)
-    sh.encode(w, .Paint)
-    assert sh.core.fb.strokes.len() == 0u64
-    assert sh.core.fb.quads.len() == 2u64
-    assert quad_draw_band(sh.core.fb.quads[1u64]) == 0u32
-    let f_narrowed: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w, ui.ContrastConfig { theme: .Dark }, mut f_narrowed)
-    assert count_low_contrast(f_narrowed) == 1u64
+    assert_band_narrowing(mut w, mut sh, stroke_ix, .Stroke)
 }
 
 test "ll_resolve_stroke_rec matches push_shifted_strokes when shown.clip is truncated" {
-    let w = ui.Scene.open<SurfaceMsg>(64, 300.0, 200.0)
-    w.prefer(.Instant)
-    let sh = ui.Window.headless(.Dark)
-    let text = ui.OutlineText {}
-    let _ = w.step_with(StrokeClipApp {}, mut sh, text, stroke_clip_app_draw)
+    let (w, sh) = step_headless(BandKind.StrokeClip, 200.0, band_app_draw)
 
     assert w.slab.shown.lives.len() == 1u64 && w.slab.shown.live.len() == 1u64
     let rec_node = w.slab.shown.lives[0u64].node.to_u64()
@@ -858,9 +758,7 @@ test "ll_resolve_stroke_rec matches push_shifted_strokes when shown.clip is trun
     assert rec_node < w.slab.shown.presented.len() && w.slab.shown.clip.len() <= rec_node
     sh.encode(w, .Paint)
     assert sh.core.fb.strokes.len() == 1u64
-    let f_explicit: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w, ui.ContrastConfig { theme: .Dark }, mut f_explicit)
-    assert count_low_contrast(f_explicit) == 0u64
+    assert low_contrast_count(w) == 0u64
 
     // Case 2: a NO_CLIP stroke with shown.clip truncated at rec_node fails closed to empty_clip(),
     // so both encode and lint_contrast skip the stroke and the text falls back to low contrast.
@@ -868,9 +766,7 @@ test "ll_resolve_stroke_rec matches push_shifted_strokes when shown.clip is trun
     assert ui.engine.resolve_clip_slot(w.slab.shown, rec_node, ui.engine.NO_CLIP) == ui.engine.empty_clip()
     sh.encode(w, .Paint)
     assert sh.core.fb.strokes.len() == 0u64
-    let f_fallback: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w, ui.ContrastConfig { theme: .Dark }, mut f_fallback)
-    assert count_low_contrast(f_fallback) == 1u64
+    assert low_contrast_count(w) == 1u64
 }
 
 namespace ui.engine

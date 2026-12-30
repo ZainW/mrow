@@ -301,7 +301,7 @@ pub fn leaf_aux(tree: Tree, n: Node) -> u32 {
 }
 
 @inline(always)
-priv fn read_pts_at(children: Vec<u32>, base: u64) -> PointExtent {
+priv fn read_pts_at(children: [u32], base: u64) -> PointExtent {
     let sc = children[base + 3]
     PointExtent {
         pad_row: children[base],
@@ -342,10 +342,10 @@ pub fn node_point_extent(tree: Tree, n: Node) -> PointExtent {
     if (n.flags & FLAG_HAS_NEWLINE) == 0 {
         PointExtent { pad_row: 0, pad_col: n.pad_bytes, size_row: 0, size_col: n.size_bytes }
     } else if n.child_count == 0 {
-        read_pts_at(tree.children, n.children_start.to_u64())
+        read_pts_at(tree.children.view_of(), n.children_start.to_u64())
     } else {
         let base = node_children_start(n) + node_child_count(tree, n).to_u64()
-        read_pts_at(tree.children, base)
+        read_pts_at(tree.children.view_of(), base)
     }
 }
 
@@ -577,8 +577,24 @@ pub fn tree_clone_leaf_symbol(mut tree: Tree, lang: Language, leaf_id: u32, new_
 }
 
 @inline(always)
-priv fn child_is_aliased(lang: Language, alias_base: u64, max_alias: u32, structural: u32, sym: u16) -> bool {
-    sym != 0 && structural < max_alias && lang.alias_sequences[alias_base + structural.to_u64()] != 0
+priv fn child_alias_at(
+    lang: Language, alias_base: u64, max_alias: u32, structural: u32, sym: u16,
+) -> u16 {
+    if sym == 0 || structural >= max_alias { return 0 }
+    lang.alias_sequences[alias_base + structural.to_u64()]
+}
+
+/// Look up the alias symbol assigned by `prod_id` to `structural` child `ch_sym`,
+/// returning `0` when `alias_sequences` is empty or shorter than the computed slot.
+@inline(always)
+priv fn lookup_child_alias(
+    lang: Language, prod_id: u16, max_alias: u32, structural: u32, ch_sym: u16,
+) -> u16 {
+    if structural < max_alias && ch_sym != 0 && prod_id.to_u32() < lang.production_id_count {
+        let idx = prod_id.to_u64() * max_alias.to_u64() + structural.to_u64()
+        if idx < lang.alias_sequences.len() { return lang.alias_sequences[idx] }
+    }
+    0
 }
 
 @inline(always)
@@ -618,17 +634,6 @@ priv fn node_suffix_base(children: [u32], n: Node) -> u64 {
         raw + n.child_count.to_u64()
     } else {
         raw + 1u64 + children[raw].to_u64()
-    }
-}
-
-@inline(always)
-priv fn read_pts_slice(children: [u32], base: u64) -> PointExtent {
-    let sc = children[base + 3u64]
-    PointExtent {
-        pad_row: children[base],
-        pad_col: children[base + 1u64],
-        size_row: children[base + 2u64],
-        size_col: sc,
     }
 }
 
@@ -676,7 +681,7 @@ priv fn count_hidden_vis_aliased(tree: Tree, lang: Language, cstart: u64, ccount
         let ch = tree.nodes[tree.children[cstart + i].to_u64()]
         let aliased = false
         if !node_is_extra(ch) {
-            aliased = child_is_aliased(lang, alias_base, max_alias, structural, ch.symbol)
+            aliased = child_alias_at(lang, alias_base, max_alias, structural, ch.symbol) != 0
             structural += 1u32
         }
         if aliased || (ch.flags & FLAG_VISIBLE) != 0u16 {
@@ -699,13 +704,10 @@ priv fn write_node_suffix(
         if new_extra > old_extra {
             for _ in 0u64..(new_extra - old_extra) { children.push(0u32) }
         }
-        if want_pts {
-            children[slot_base] = pe.pad_row
-            children[slot_base + 1u64] = pe.pad_col
-            children[slot_base + 2u64] = pe.size_row
-            children[slot_base + 3u64] = pe.size_col
-        }
-        if need_vis { children[slot_base + if want_pts { 4u64 } else { 0u64 }] = vis_cc }
+        write_suffix_inplace(
+            mut children, slot_base, want_pts,
+            pe.pad_row, pe.pad_col, pe.size_row, pe.size_col, need_vis, vis_cc,
+        )
         cur_raw
     } else {
         relocate_node_children(mut children, cstart, ccount, is_wide, want_pts, pe.pad_row, pe.pad_col, pe.size_row, pe.size_col, need_vis, vis_cc)
@@ -741,7 +743,7 @@ priv fn summarize_into(mut tree: Tree, lang: Language, mut n: Node, cstart: u64,
     } else {
         let base = node_suffix_base(ch_v, fc)
         if count_plain_vis { vis_cc = plain_vis_nl(ch_v, fc, fc.flags, base) }
-        let p0 = read_pts_slice(ch_v, base)
+        let p0 = read_pts_at(ch_v, base)
         pr = p0.pad_row; pc = p0.pad_col; sr = p0.size_row; sc = p0.size_col
         has_nl = pr > 0u32 || sr > 0u32
     }
@@ -786,7 +788,7 @@ priv fn summarize_into(mut tree: Tree, lang: Language, mut n: Node, cstart: u64,
             } else {
                 let base = node_suffix_base(ch_v, ch)
                 if count_plain_vis { vis_cc += plain_vis_nl(ch_v, ch, cf, base) }
-                let cp = read_pts_slice(ch_v, base)
+                let cp = read_pts_at(ch_v, base)
                 if cp.pad_row > 0u32 { sr += cp.pad_row; sc = cp.pad_col; has_nl = true } else { sc += cp.pad_col }
                 if cp.size_row > 0u32 { sr += cp.size_row; sc = cp.size_col; has_nl = true } else { sc += cp.size_col }
             }
@@ -983,7 +985,7 @@ priv fn edit_clone_leaf(
     let pe = if (orig.flags & FLAG_HAS_NEWLINE) == 0u16 {
         PointExtent { pad_row: 0u32, pad_col: pad, size_row: 0u32, size_col: size }
     } else {
-        read_pts_at(tree.children, orig.children_start.to_u64())
+        read_pts_at(tree.children.view_of(), orig.children_start.to_u64())
     }
     let npad = pad
     let nsize = size
@@ -1142,7 +1144,7 @@ pub fn tree_edit_cow_with(
                     if (ch.flags & FLAG_HAS_NEWLINE) == 0u16 {
                         child_right_pt = Point { row: child_left_pt.row, col: child_left_pt.col + ch_total }
                     } else {
-                        let ch_pe = read_pts_slice(ch_v, node_suffix_base(ch_v, ch))
+                        let ch_pe = read_pts_at(ch_v, node_suffix_base(ch_v, ch))
                         let after_pad = point_add(child_left_pt, Point { row: ch_pe.pad_row, col: ch_pe.pad_col })
                         child_right_pt = point_add(after_pad, Point { row: ch_pe.size_row, col: ch_pe.size_col })
                     }
@@ -1342,7 +1344,8 @@ pub fn tree_visible_child_count_with(tree: Tree, lang: Language, node_id: u32, m
             let cid = tree.children[cs + i]
             let ch = tree.nodes[cid.to_u64()]
             let ch_extra = node_is_extra(ch)
-            let aliased = !ch_extra && has_alias && child_is_aliased(lang, alias_base, max_alias, structural, ch.symbol)
+            let aliased = !ch_extra && has_alias
+                && child_alias_at(lang, alias_base, max_alias, structural, ch.symbol) != 0
             if aliased || node_is_visible(ch) {
                 count += 1
             } else if ch.child_count > 0 {
@@ -1396,10 +1399,8 @@ priv fn copy_leaf_payload(
     let old_p = n.children_start.to_u64()
     if !copy_ext && old_p < bc { return out }
     out.children_start = (bc + dst_children.len()).to_u32()
-    dst_children.push(tree.children[old_p])
-    dst_children.push(tree.children[old_p + 1])
-    dst_children.push(tree.children[old_p + 2])
-    dst_children.push(tree.children[old_p + 3])
+    let pe = read_pts_at(tree.children.view_of(), old_p)
+    push_pts(mut dst_children, pe.pad_row, pe.pad_col, pe.size_row, pe.size_col)
     if leaf_has_aux(n.flags) {
         let aux = tree.children[old_p + 4]
         if copy_ext && node_is_ext_leaf(n) {
@@ -1584,7 +1585,7 @@ pub fn tree_stats(tree: Tree, lang: Language) -> TreeStats {
                 let ch = tree.nodes[cid.to_u64()]
                 let a_sym: u16 = 0
                 if !node_is_extra(ch) {
-                    if ch.symbol != 0 && structural < max_alias { a_sym = lang.alias_sequences[alias_base + structural.to_u64()] }
+                    a_sym = child_alias_at(lang, alias_base, max_alias, structural, ch.symbol)
                     structural += 1
                 }
                 if a_sym != 0 {
@@ -1613,10 +1614,7 @@ pub fn tree_stats(tree: Tree, lang: Language) -> TreeStats {
 }
 
 pub fn point_for_offset(src: [u8], offset: u32) -> Point {
-    let lim = offset.to_u64()
-    if lim > src.len() {
-        lim = src.len()
-    }
+    let lim = std.num.min(offset.to_u64(), src.len())
     if lim >= 16u64 {
         let sl: [u8] = src[0u64..lim]
         let row: u64 = std.bytes.count_byte(sl, 10u8)

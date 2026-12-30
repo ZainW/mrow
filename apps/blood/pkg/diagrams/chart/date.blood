@@ -253,7 +253,7 @@ priv fn date_print_num(mut out: str, v: i64, width: u64, pad: u32) {
     let signed = v < 0 && pad == '0'
     if signed { out.push("-") }
     for _ in digits.len()..width { out.push(if pad == '_' { " " } else { "0" }) }
-    out.push(if signed { digits[1..digits.len()] } else { digits })
+    if signed { out.push(digits[1..digits.len()].clone()) } else { out.push(digits.clone()) }
 }
 
 // d3 time formats allow a padding flag after '%'.

@@ -75,27 +75,55 @@ priv fn live_simple_count<Msg>(w: ui.Scene<Msg>) -> u64 {
     w.slab.v.simple_fields.entries.len() + w.draft.simple_fields.entries.len()
 }
 
-priv fn make_paste_req(id: ui.Id, text_rev: u64, anchor: u64, caret: u64, text: str) -> ui.engine.FieldRequest {
-    ui.engine.FieldRequest {
-        route: ui.authority.FieldRoute {
-            target: ui.authority.Target {
-                owner: ui.authority.Owner { key: id.bits, gen: 0u64 }
-                window: 1u64
-                epoch: 0u64
-                action: 0u32
-            }
-            kind: .SingleLine
-            text_rev
-        }
-        change: ui.FieldChange {
-            operation: .Paste
-            selection: ui.doc.Selection { anchor, caret }
-            text: text.clone()
-        }
-    }
+priv fn change_at(operation: ui.FieldOperation, anchor: u64, caret: u64) -> ui.FieldChange {
+    ui.FieldChange { operation, selection: ui.doc.Selection { anchor, caret } }
 }
 
-priv fn make_select_req(id: ui.Id, text_rev: u64, anchor: u64, caret: u64) -> ui.engine.FieldRequest {
+priv fn paste_at(anchor: u64, caret: u64, text: str) -> ui.FieldChange {
+    ui.FieldChange { text: text.clone(), ..change_at(.Paste, anchor, caret) }
+}
+
+priv fn type_at(anchor: u64, caret: u64, text: str) -> ui.FieldChange {
+    ui.FieldChange { text: text.clone(), ..change_at(.Type, anchor, caret) }
+}
+
+priv fn undo_at(selection: ui.doc.Selection) -> ui.FieldChange {
+    ui.FieldChange { operation: .Undo, selection }
+}
+
+priv fn edit_simple(
+    mut w: ui.Scene<SimpleMsg>, mut app: SimpleApp, id: ui.Id, change: ui.FieldChange,
+) -> bool {
+    w.edit_field_with(mut app, id, change, simple_app_draw, simple_app_on)
+}
+
+priv fn open_headless<A, Msg: std.Storable>(
+    app: A, width: f32, height: f32, draw: (A, mut ui.View<Msg>) -> (),
+) -> (ui.Scene<Msg>, ui.Window, ui.OutlineText) {
+    let w = ui.Scene.open<Msg>(64u64, width, height)
+    let sh = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+    let _ = w.step_with(app, mut sh, text, draw)
+    (move w, move sh, text)
+}
+
+priv fn open_simple(app: SimpleApp) -> (ui.Scene<SimpleMsg>, ui.Window, ui.OutlineText) {
+    open_headless(app, 360.0, 200.0, simple_app_draw)
+}
+
+priv fn open_focused_bare(
+    mut app: SimpleApp,
+) -> (ui.Scene<SimpleMsg>, ui.Window, ui.OutlineText, ui.Id) {
+    let (w, sh, text) = open_simple(app)
+    let id = ui.key("root").child("bare")
+    w.input_with(mut app, .Focus { id }, simple_app_draw, simple_app_on)
+    let _ = w.step_with(app, mut sh, text, simple_app_draw)
+    (move w, move sh, text, id)
+}
+
+priv fn make_req(
+    id: ui.Id, text_rev: u64, move change: ui.FieldChange,
+) -> ui.engine.FieldRequest {
     ui.engine.FieldRequest {
         route: ui.authority.FieldRoute {
             target: ui.authority.Target {
@@ -107,19 +135,13 @@ priv fn make_select_req(id: ui.Id, text_rev: u64, anchor: u64, caret: u64) -> ui
             kind: .SingleLine
             text_rev
         }
-        change: ui.FieldChange {
-            operation: .Select
-            selection: ui.doc.Selection { anchor, caret }
-        }
+        change: move change
     }
 }
 
 test "View.field and View.field_on emit move str on type, paste, undo, and redo" {
-    let w = ui.Scene.open<SimpleMsg>(64u64, 360.0, 200.0)
-    let sh = ui.Window.headless(.Dark)
     let app = SimpleApp { bare: "cat" }
-    let text = ui.OutlineText {}
-    let _ = w.step_with(app, mut sh, text, simple_app_draw)
+    let (w, sh, text) = open_simple(app)
 
     let id_bare = ui.key("root").child("bare")
     let id_inline = ui.key("root").child("inline")
@@ -132,11 +154,7 @@ test "View.field and View.field_on emit move str on type, paste, undo, and redo"
     assert fb0.selection.anchor == 3u64 && fb0.selection.caret == 3u64
 
     // Unfocused edit is rejected.
-    let paste_wave = ui.FieldChange {
-        operation: .Paste
-        text: "🌊"
-        selection: ui.doc.Selection { anchor: 0u64, caret: 3u64 }
-    }
+    let paste_wave = paste_at(0, 3, "🌊")
     assert !w.edit_field_with(mut app, id_bare, paste_wave, simple_app_draw, simple_app_on)
     assert app.bare == "cat" && app.bare_edits == 0u64
 
@@ -164,41 +182,25 @@ test "View.field and View.field_on emit move str on type, paste, undo, and redo"
 
     // Typing via field_on, field_in, and capturing field_in_on.
     w.input_with(mut app, .Focus { id: id_inline }, simple_app_draw, simple_app_on)
-    assert w.edit_field_with(mut app, id_inline, ui.FieldChange {
-        operation: .Type, text: "hello", selection: ui.doc.Selection { anchor: 0u64, caret: 0u64 }
-    }, simple_app_draw, simple_app_on)
+    assert edit_simple(mut w, mut app, id_inline, type_at(0, 0, "hello"))
     let _ = w.step_with(app, mut sh, text, simple_app_draw)
     assert app.inline_s == "hello" && app.inline_edits == 1u64
 
     w.input_with(mut app, .Focus { id: id_boxed }, simple_app_draw, simple_app_on)
-    assert w.edit_field_with(mut app, id_boxed, ui.FieldChange {
-        operation: .Type, text: "box", selection: ui.doc.Selection { anchor: 0u64, caret: 0u64 }
-    }, simple_app_draw, simple_app_on)
+    assert edit_simple(mut w, mut app, id_boxed, type_at(0, 0, "box"))
     w.input_with(mut app, .Focus { id: id_cap }, simple_app_draw, simple_app_on)
-    assert w.edit_field_with(mut app, id_cap, ui.FieldChange {
-        operation: .Type, text: "tagged", selection: ui.doc.Selection { anchor: 0u64, caret: 0u64 }
-    }, simple_app_draw, simple_app_on)
+    assert edit_simple(mut w, mut app, id_cap, type_at(0, 0, "tagged"))
     let _ = w.step_with(app, mut sh, text, simple_app_draw)
     assert app.boxed == "box" && app.boxed_edits == 1u64
     assert app.cap == "tagged" && app.cap_edits == 1u64 && app.cap_tag == 42u64
 }
 
 test "View.field selection-only move updates selection without emitting Msg" {
-    let w = ui.Scene.open<SimpleMsg>(64u64, 360.0, 200.0)
-    let sh = ui.Window.headless(.Dark)
     let app = SimpleApp { bare: "hello" }
-    let text = ui.OutlineText {}
-    let _ = w.step_with(app, mut sh, text, simple_app_draw)
-
-    let id = ui.key("root").child("bare")
-    w.input_with(mut app, .Focus { id }, simple_app_draw, simple_app_on)
-    let _ = w.step_with(app, mut sh, text, simple_app_draw)
+    let (w, sh, text, id) = open_focused_bare(mut app)
 
     // Selection-only edit returns true, stages selection, and does not invoke App.on.
-    assert w.edit_field_with(mut app, id, ui.FieldChange {
-        operation: .Select
-        selection: ui.doc.Selection { anchor: 1u64, caret: 4u64 }
-    }, simple_app_draw, simple_app_on)
+    assert edit_simple(mut w, mut app, id, change_at(.Select, 1, 4))
     assert app.bare == "hello" && app.bare_edits == 0u64
     let .Some(sel_eph) = w.eph.selection else { assert false; return }
     assert sel_eph.field == id && sel_eph.anchor == 1u32 && sel_eph.head == 4u32
@@ -218,37 +220,21 @@ test "View.field selection-only move updates selection without emitting Msg" {
     // Undo on a freshly mounted empty field is accepted without invoking App.on.
     let id_inline = ui.key("root").child("inline")
     w.input_with(mut app, .Focus { id: id_inline }, simple_app_draw, simple_app_on)
-    assert w.edit_field_with(mut app, id_inline, ui.FieldChange {
-        operation: .Undo
-        selection: ui.doc.Selection { anchor: 0u64, caret: 0u64 }
-    }, simple_app_draw, simple_app_on)
+    assert edit_simple(mut w, mut app, id_inline, change_at(.Undo, 0, 0))
     assert app.inline_s == "" && app.inline_edits == 0u64
 }
 
 test "View.field preserves state on unchanged value and resyncs on external overwrite or transform" {
-    let w = ui.Scene.open<SimpleMsg>(64u64, 360.0, 200.0)
-    let sh = ui.Window.headless(.Dark)
     let app = SimpleApp { bare: "cat", force_upper_abc: true }
-    let text = ui.OutlineText {}
-    let _ = w.step_with(app, mut sh, text, simple_app_draw)
+    let (w, sh, text) = open_simple(app)
 
     let id = ui.key("root").child("bare")
     w.input_with(mut app, .Focus { id }, simple_app_draw, simple_app_on)
-    assert w.edit_field_with(mut app, id, ui.FieldChange {
-        operation: .Paste
-        text: "dog"
-        selection: ui.doc.Selection { anchor: 0u64, caret: 3u64 }
-    }, simple_app_draw, simple_app_on)
+    assert edit_simple(mut w, mut app, id, paste_at(0, 3, "dog"))
     // Before stepping, an unstamped Select with a different selection is rejected as stale.
-    assert !w.edit_field_with(mut app, id, ui.FieldChange {
-        operation: .Select
-        selection: ui.doc.Selection { anchor: 1u64, caret: 2u64 }
-    }, simple_app_draw, simple_app_on)
+    assert !edit_simple(mut w, mut app, id, change_at(.Select, 1, 2))
     let _ = w.step_with(app, mut sh, text, simple_app_draw)
-    assert w.edit_field_with(mut app, id, ui.FieldChange {
-        operation: .Select
-        selection: ui.doc.Selection { anchor: 1u64, caret: 2u64 }
-    }, simple_app_draw, simple_app_on)
+    assert edit_simple(mut w, mut app, id, change_at(.Select, 1, 2))
     let _ = w.step_with(app, mut sh, text, simple_app_draw)
     let .Some(fb1) = find_field(w.slab.v.fields, id) else { assert false; return }
     let rev1 = fb1.text_rev
@@ -271,12 +257,8 @@ test "View.field preserves state on unchanged value and resyncs on external over
     assert node.value_len == 5u32
 
     // Stale basis referencing the pre-reset rev is rejected.
-    assert !w.edit_field_with(mut app, id, ui.FieldChange {
-        operation: .Type
-        text: "!"
-        selection: ui.doc.Selection { anchor: 2u64, caret: 2u64 }
-        basis: .Some(rev1)
-    }, simple_app_draw, simple_app_on)
+    let stale = ui.FieldChange { basis: .Some(rev1), ..type_at(2, 2, "!") }
+    assert !edit_simple(mut w, mut app, id, stale)
     assert app.bare == "reset"
 
     // Undo after external reset does not leak "dog" or emit a message.
@@ -285,11 +267,7 @@ test "View.field preserves state on unchanged value and resyncs on external over
     assert app.bare == "reset" && app.bare_edits == edits_before_undo
 
     // App.on transforming emitted text ("abc" -> "FORCED") resyncs cached state cleanly.
-    assert w.edit_field_with(mut app, id, ui.FieldChange {
-        operation: .Paste
-        text: "abc"
-        selection: ui.doc.Selection { anchor: 0u64, caret: 5u64 }
-    }, simple_app_draw, simple_app_on)
+    assert edit_simple(mut w, mut app, id, paste_at(0, 5, "abc"))
     let _ = w.step_with(app, mut sh, text, simple_app_draw)
     assert app.bare == "FORCED"
     let .Some(fb4) = find_field(w.slab.v.fields, id) else { assert false; return }
@@ -297,11 +275,8 @@ test "View.field preserves state on unchanged value and resyncs on external over
 }
 
 test "View.field prunes unmounted entries on normal frames and keeps them across probe draws" {
-    let w = ui.Scene.open<SimpleMsg>(64u64, 360.0, 200.0)
-    let sh = ui.Window.headless(.Dark)
     let app = SimpleApp { bare: "alpha", inline_s: "beta" }
-    let text = ui.OutlineText {}
-    let _ = w.step_with(app, mut sh, text, simple_app_draw)
+    let (w, sh, text) = open_simple(app)
     assert live_simple_count(w) == 4u64
 
     let id_bare = ui.key("root").child("bare")
@@ -309,34 +284,25 @@ test "View.field prunes unmounted entries on normal frames and keeps them across
 
     // Give "inline" an undo entry ("beta" -> "gamma").
     w.input_with(mut app, .Focus { id: id_inline }, simple_app_draw, simple_app_on)
-    assert w.edit_field_with(mut app, id_inline, ui.FieldChange {
-        operation: .Paste, text: "gamma", selection: ui.doc.Selection { anchor: 0u64, caret: 4u64 }
-    }, simple_app_draw, simple_app_on)
+    assert edit_simple(mut w, mut app, id_inline, paste_at(0, 4, "gamma"))
     let _ = w.step_with(app, mut sh, text, simple_app_draw)
     assert app.inline_s == "gamma" && live_simple_count(w) == 4u64
 
     // Probe draws on "bare" (accepted and rejected) keep "inline" and its undo history alive.
     w.input_with(mut app, .Focus { id: id_bare }, simple_app_draw, simple_app_on)
-    assert !w.edit_field_with(mut app, id_bare, ui.FieldChange {
-        operation: .Type, text: "z", selection: ui.doc.Selection { anchor: 0u64, caret: 0u64 }, basis: .Some(999u64)
-    }, simple_app_draw, simple_app_on)
-    assert w.edit_field_with(mut app, id_bare, ui.FieldChange {
-        operation: .Select, selection: ui.doc.Selection { anchor: 0u64, caret: 2u64 }
-    }, simple_app_draw, simple_app_on)
+    let stale = ui.FieldChange { basis: .Some(999u64), ..type_at(0, 0, "z") }
+    assert !edit_simple(mut w, mut app, id_bare, stale)
+    assert edit_simple(mut w, mut app, id_bare, change_at(.Select, 0, 2))
     let _ = w.step_with(app, mut sh, text, simple_app_draw)
     assert live_simple_count(w) == 4u64
 
     // Actually undo on "inline" to verify its undo history survived the probes on "bare".
     w.input_with(mut app, .Focus { id: id_inline }, simple_app_draw, simple_app_on)
     let _ = w.step_with(app, mut sh, text, simple_app_draw)
-    assert w.edit_field_with(mut app, id_inline, ui.FieldChange {
-        operation: .Undo, selection: ui.doc.Selection { anchor: 5u64, caret: 5u64 }
-    }, simple_app_draw, simple_app_on)
+    assert edit_simple(mut w, mut app, id_inline, change_at(.Undo, 5, 5))
     let _ = w.step_with(app, mut sh, text, simple_app_draw)
     assert app.inline_s == "beta"
-    assert w.edit_field_with(mut app, id_inline, ui.FieldChange {
-        operation: .Redo, selection: ui.doc.Selection { anchor: 0u64, caret: 4u64 }
-    }, simple_app_draw, simple_app_on)
+    assert edit_simple(mut w, mut app, id_inline, change_at(.Redo, 0, 4))
     let _ = w.step_with(app, mut sh, text, simple_app_draw)
     assert app.inline_s == "gamma"
 
@@ -348,7 +314,7 @@ test "View.field prunes unmounted entries on normal frames and keeps them across
     pv.finish_build()
     assert pv.simple_fields.entries.len() == 2u64
     pv.begin()
-    pv.request = .Some(make_paste_req(ui.key("a"), 1u64, 3u64, 3u64, "!"))
+    pv.request = .Some(make_req(ui.key("a"), 1u64, paste_at(3, 3, "!")))
     pv.field("a", "A", "one", ui.FieldSpec {}, set_bare)
     pv.finish_build()
     assert pv.request is .None && pv.reply is .Some(_)
@@ -359,7 +325,7 @@ test "View.field prunes unmounted entries on normal frames and keeps them across
     assert pv.simple_fields.entries.len() == 2u64
     // Also a selection-only partial probe draw skipping "b" must not prune "b".
     pv.begin()
-    pv.request = .Some(make_select_req(ui.key("a"), 2u64, 0u64, 2u64))
+    pv.request = .Some(make_req(ui.key("a"), 2u64, change_at(.Select, 0, 2)))
     pv.field("a", "A", "one!", ui.FieldSpec {}, set_bare)
     pv.finish_build()
     assert pv.request is .None && pv.reply is .None && pv.request_consumed
@@ -380,9 +346,7 @@ test "View.field prunes unmounted entries on normal frames and keeps them across
     assert live_simple_count(w) == 4u64
     w.input_with(mut app, .Focus { id: id_inline }, simple_app_draw, simple_app_on)
     let edits_before = app.inline_edits
-    assert w.edit_field_with(mut app, id_inline, ui.FieldChange {
-        operation: .Undo, selection: ui.doc.Selection { anchor: 5u64, caret: 5u64 }
-    }, simple_app_draw, simple_app_on)
+    assert edit_simple(mut w, mut app, id_inline, change_at(.Undo, 5, 5))
     assert app.inline_s == "gamma" && app.inline_edits == edits_before
 }
 
@@ -427,17 +391,14 @@ test "View.field works inside View.scope for edits, selection-only moves, and pr
     assert live_simple_count(w) == 1u64
 
     w.input_with(mut app, .Focus { id }, scoped_app_draw, scoped_app_on)
-    assert w.edit_field_with(mut app, id, ui.FieldChange {
-        operation: .Select, selection: ui.doc.Selection { anchor: 0u64, caret: 2u64 }
-    }, scoped_app_draw, scoped_app_on)
+    assert w.edit_field_with(mut app, id, change_at(.Select, 0, 2), scoped_app_draw, scoped_app_on)
     let _ = w.step_with(app, mut sh, text, scoped_app_draw)
     assert app.query == "init" && app.edits == 0u64
     let .Some(fb) = find_field(w.slab.v.fields, id) else { assert false; return }
     assert fb.selection.anchor == 0u64 && fb.selection.caret == 2u64
 
-    assert w.edit_field_with(mut app, id, ui.FieldChange {
-        operation: .Paste, text: "ex", selection: fb.selection
-    }, scoped_app_draw, scoped_app_on)
+    let paste_ex = paste_at(fb.selection.anchor, fb.selection.caret, "ex")
+    assert w.edit_field_with(mut app, id, paste_ex, scoped_app_draw, scoped_app_on)
     let _ = w.step_with(app, mut sh, text, scoped_app_draw)
     assert app.query == "exit" && app.edits == 1u64
 
@@ -448,11 +409,8 @@ test "View.field works inside View.scope for edits, selection-only moves, and pr
 }
 
 test "View.field handles IME preedit, commit, and multiline normalization stability" {
-    let w = ui.Scene.open<SimpleMsg>(64u64, 360.0, 200.0)
-    let sh = ui.Window.headless(.Dark)
     let app = SimpleApp { bare: "", inline_s: "a\nb" }
-    let text = ui.OutlineText {}
-    let _ = w.step_with(app, mut sh, text, simple_app_draw)
+    let (w, sh, text) = open_simple(app)
 
     let id_bare = ui.key("root").child("bare")
     let id_inline = ui.key("root").child("inline")
@@ -473,9 +431,7 @@ test "View.field handles IME preedit, commit, and multiline normalization stabil
     // Multiline prop value "a\nb" normalizes once and does not bump rev on unchanged rebuilds.
     w.input_with(mut app, .Focus { id: id_inline }, simple_app_draw, simple_app_on)
     let .Some(fi0) = find_field(w.slab.v.fields, id_inline) else { assert false; return }
-    assert w.edit_field_with(mut app, id_inline, ui.FieldChange {
-        operation: .Select, selection: ui.doc.Selection { anchor: 1u64, caret: 1u64 }
-    }, simple_app_draw, simple_app_on)
+    assert edit_simple(mut w, mut app, id_inline, change_at(.Select, 1, 1))
     let _ = w.step_with(app, mut sh, text, simple_app_draw)
     app.tick += 1u64
     w.pending = .Rebuild(.Msg)
@@ -564,30 +520,31 @@ priv fn on_with_field(mut s: WithState, move msg: WithMsg, move cmds: ui.Cmds<Wi
     cmds
 }
 
-priv fn step_with_boom(mut w: ui.Scene<WithMsg>, st: WithState, mut sh: ui.FakeShell) fails { DrawBoom } {
-    let _ = w.step_with(st, mut sh, ui.OutlineText {}, |s: WithState, mut v: ui.View<WithMsg>| {
-        v.col("root", ui.Box {}, |mut v| {
-            v.field("f", "F", s.val, ui.FieldSpec {}, |move val| .Set { value: move val })
-            v.field("temp", "T", "ephemeral", ui.FieldSpec {}, |move val| .Set { value: move val })
+priv fn open_with_dog() -> (
+    ui.Scene<WithMsg>, ui.FakeShell, WithState, ui.OutlineText, ui.Id,
+) needs { std.test.Asserts } {
+    let w = ui.Scene.open<WithMsg>(64u64, 320.0, 160.0)
+    let sh = ui.FakeShell {}
+    let st = WithState {}
+    let text = ui.OutlineText {}
+    let id = ui.key("root").child("f")
+    let _ = w.step_with(st, mut sh, text, draw_with_field)
+    w.input_with(mut st, .Focus { id }, draw_with_field, on_with_field)
+    assert w.edit_field_with(mut st, id, paste_at(0, 3, "dog"), draw_with_field, on_with_field)
+    let _ = w.step_with(st, mut sh, text, draw_with_field)
+    (move w, move sh, move st, text, id)
+}
+
+priv fn step_with_boom(
+    mut w: ui.Scene<WithMsg>, st: WithState, mut sh: ui.FakeShell, val: str,
+) fails { DrawBoom } {
+    let _ = w.step_with(st, mut sh, ui.OutlineText {}, { _s: WithState, mut v: ui.View<WithMsg> =>
+        v.col("root", ui.Box {}, { mut v =>
+            v.field("f", "F", val, ui.FieldSpec {}, set_with_val)
+            v.field("temp", "T", "ephemeral", ui.FieldSpec {}, set_with_val)
         })
         fail DrawBoom {}
     })
-}
-
-priv fn edit_with_probe_boom(mut w: ui.Scene<WithMsg>, mut st: WithState, id: ui.Id, change: ui.FieldChange) -> bool fails { DrawBoom } {
-    w.edit_field_with(
-        mut st,
-        id,
-        change,
-        |s: WithState, mut v: ui.View<WithMsg>| {
-            draw_with_field(s, mut v)
-            maybe_draw_boom(true)?
-        },
-        |mut s: WithState, move cur: WithMsg, move cmds: ui.Cmds<WithMsg>| {
-            maybe_draw_boom(false)?
-            on_with_field(mut s, move cur, move cmds)
-        },
-    )
 }
 
 priv fn edit_with_on_boom(mut w: ui.Scene<WithMsg>, mut st: WithState, id: ui.Id, change: ui.FieldChange) -> bool fails { OnBoom } {
@@ -606,7 +563,10 @@ priv fn edit_with_on_boom(mut w: ui.Scene<WithMsg>, mut st: WithState, id: ui.Id
     )
 }
 
-priv fn edit_with_refresh_boom(mut w: ui.Scene<WithMsg>, mut st: WithState, id: ui.Id, change: ui.FieldChange) -> bool fails { DrawBoom } {
+priv fn edit_with_draw_boom(
+    mut w: ui.Scene<WithMsg>, mut st: WithState, id: ui.Id, change: ui.FieldChange,
+    fail_on_call: u64,
+) -> bool fails { DrawBoom } {
     let calls = std.sync.Atomic.new<u64>(0u64)
     w.edit_field_with(
         mut st,
@@ -615,7 +575,7 @@ priv fn edit_with_refresh_boom(mut w: ui.Scene<WithMsg>, mut st: WithState, id: 
         |s: WithState, mut v: ui.View<WithMsg>| {
             let n = calls.fetch_add(1u64, .Relaxed)
             draw_with_field(s, mut v)
-            maybe_draw_boom(n == 1u64)?
+            maybe_draw_boom(n == fail_on_call)?
         },
         |mut s: WithState, move cur: WithMsg, move cmds: ui.Cmds<WithMsg>| {
             maybe_draw_boom(false)?
@@ -640,65 +600,38 @@ priv fn warm_step_and_dispatch_simple_field(
 }
 
 test "P1-1: fallible *_with draws and callbacks preserve SimpleFieldBook undo history and rev" {
-    let w = ui.Scene.open<WithMsg>(64u64, 320.0, 160.0)
-    let sh = ui.FakeShell {}
-    let st = WithState {}
-    let text = ui.OutlineText {}
-    let id = ui.key("root").child("f")
-
-    let _ = w.step_with(st, mut sh, text, draw_with_field)
-    w.input_with(mut st, .Focus { id }, draw_with_field, on_with_field)
-    assert w.edit_field_with(mut st, id, ui.FieldChange {
-        operation: .Paste, text: "dog", selection: ui.doc.Selection { anchor: 0u64, caret: 3u64 }
-    }, draw_with_field, on_with_field)
-    let _ = w.step_with(st, mut sh, text, draw_with_field)
+    let (w, sh, st, text, id) = open_with_dog()
     let .Some(fb0) = find_field(w.slab.v.fields, id) else { assert false; return }
     let rev0 = fb0.text_rev
     assert st.val == "dog" && rev0 > 0u64 && live_simple_count(w) == 1u64
 
     // Failed step_with discards partial new fields and keeps "f" (rev and undo).
     w.invalidate()
-    let caught_step = try { step_with_boom(mut w, st, mut sh)?; false } catch { DrawBoom {} => true }
-    assert caught_step && live_simple_count(w) == 1u64
+    assert (try step_with_boom(mut w, st, mut sh, st.val)) is .Err(DrawBoom {})
+    assert live_simple_count(w) == 1u64
     let _ = w.step_with(st, mut sh, text, draw_with_field)
     let .Some(fb1) = find_field(w.slab.v.fields, id) else { assert false; return }
     assert fb1.text_rev == rev0 && live_simple_count(w) == 1u64
 
     // Failed edit_field_with after consuming a probe edit rolls back the mutation.
-    let caught_probe = try {
-        let _ = edit_with_probe_boom(mut w, mut st, id, ui.FieldChange {
-            operation: .Paste, text: "bad", selection: ui.doc.Selection { anchor: 0u64, caret: 3u64 }
-        })?
-        false
-    } catch { DrawBoom {} => true }
-    assert caught_probe && w.draft.request is .None && !w.draft.request_consumed
+    let probe = try edit_with_draw_boom(mut w, mut st, id, paste_at(0, 3, "bad"), 0u64)
+    assert probe is .Err(DrawBoom {})
+    assert w.draft.request is .None && !w.draft.request_consumed
     assert st.val == "dog" && live_simple_count(w) == 1u64
     w.invalidate()
     let _ = w.step_with(st, mut sh, text, draw_with_field)
-    let .Some(fb2) = find_field(w.slab.v.fields, id) else { assert false; return }
-    assert fb2.text_rev == rev0
+    assert find_field(w.slab.v.fields, id) is .Some(fb2) && fb2.text_rev == rev0
 
     // Failed on callback after an accepted probe edit rolls back the mutation.
-    let caught_on = try {
-        let _ = edit_with_on_boom(mut w, mut st, id, ui.FieldChange {
-            operation: .Paste, text: "nope", selection: ui.doc.Selection { anchor: 0u64, caret: 3u64 }
-        })?
-        false
-    } catch { OnBoom {} => true }
-    assert caught_on && st.val == "dog"
+    assert (try edit_with_on_boom(mut w, mut st, id, paste_at(0, 3, "nope"))) is .Err(OnBoom {})
+    assert st.val == "dog"
     w.invalidate()
     let _ = w.step_with(st, mut sh, text, draw_with_field)
-    let .Some(fb3) = find_field(w.slab.v.fields, id) else { assert false; return }
-    assert fb3.text_rev == rev0
+    assert find_field(w.slab.v.fields, id) is .Some(fb3) && fb3.text_rev == rev0
 
     // Failed refresh draw after a .Consumed selection-only edit preserves rev and rolls back selection.
-    let caught_ref = try {
-        let _ = edit_with_refresh_boom(mut w, mut st, id, ui.FieldChange {
-            operation: .Select, selection: ui.doc.Selection { anchor: 0u64, caret: 2u64 }
-        })?
-        false
-    } catch { DrawBoom {} => true }
-    assert caught_ref
+    let refresh = try edit_with_draw_boom(mut w, mut st, id, change_at(.Select, 0, 2), 1u64)
+    assert refresh is .Err(DrawBoom {})
     w.invalidate()
     let _ = w.step_with(st, mut sh, text, draw_with_field)
     let .Some(fb4) = find_field(w.slab.v.fields, id) else { assert false; return }
@@ -712,9 +645,7 @@ test "P1-1: fallible *_with draws and callbacks preserve SimpleFieldBook undo hi
     w.close()
 
     // Undo still restores "cat" across all four failures and across Scene.close().
-    assert w.edit_field_with(mut st, id, ui.FieldChange {
-        operation: .Undo, selection: fb4.selection
-    }, draw_with_field, on_with_field)
+    assert w.edit_field_with(mut st, id, undo_at(fb4.selection), draw_with_field, on_with_field)
     let _ = w.step_with(st, mut sh, text, draw_with_field)
     assert st.val == "cat"
     w.close()
@@ -777,53 +708,35 @@ priv fn retire_app_on(mut s: RetireApp, move msg: RetireMsg, move cmds: ui.Cmds<
 }
 
 test "P1-2: Cmds.retire wipes SimpleFieldBook entries on empty re-declare while revoke and morph preserve undo" {
-    let w = ui.Scene.open<RetireMsg>(64u64, 320.0, 160.0)
-    let sh = ui.Window.headless(.Dark)
     let app = RetireApp {}
-    let text = ui.OutlineText {}
+    let (w, sh, text) = open_headless(app, 320.0, 160.0, retire_app_draw)
     let id_a = ui.key("root").child("a")
     let id_b = ui.key("root").child("panel").child("b")
-    let _ = w.step_with(app, mut sh, text, retire_app_draw)
 
     // Give both "a" and "b" an undo entry while ending with empty value "".
-    w.input_with(mut app, .Focus { id: id_a }, retire_app_draw, retire_app_on)
-    let _ = w.step_with(app, mut sh, text, retire_app_draw)
-    assert w.edit_field_with(mut app, id_a, ui.FieldChange {
-        operation: .Paste, text: "hi", selection: ui.doc.Selection { anchor: 0u64, caret: 0u64 }
-    }, retire_app_draw, retire_app_on)
-    let _ = w.step_with(app, mut sh, text, retire_app_draw)
-    assert app.a == "hi"
-    assert w.edit_field_with(mut app, id_a, ui.FieldChange {
-        operation: .Backspace, selection: ui.doc.Selection { anchor: 0u64, caret: 2u64 }
-    }, retire_app_draw, retire_app_on)
-    let _ = w.step_with(app, mut sh, text, retire_app_draw)
-    assert app.a == ""
-    w.input_with(mut app, .Focus { id: id_b }, retire_app_draw, retire_app_on)
-    let _ = w.step_with(app, mut sh, text, retire_app_draw)
-    assert w.edit_field_with(mut app, id_b, ui.FieldChange {
-        operation: .Paste, text: "yo", selection: ui.doc.Selection { anchor: 0u64, caret: 0u64 }
-    }, retire_app_draw, retire_app_on)
-    let _ = w.step_with(app, mut sh, text, retire_app_draw)
-    assert app.b == "yo"
-    assert w.edit_field_with(mut app, id_b, ui.FieldChange {
-        operation: .Backspace, selection: ui.doc.Selection { anchor: 0u64, caret: 2u64 }
-    }, retire_app_draw, retire_app_on)
-    let _ = w.step_with(app, mut sh, text, retire_app_draw)
-    assert app.a == "" && app.b == "" && live_simple_count(w) == 2u64
+    let clear_two = change_at(.Backspace, 0, 2)
+    for (id, sample) in [(id_a, "hi"), (id_b, "yo")] {
+        w.input_with(mut app, .Focus { id }, retire_app_draw, retire_app_on)
+        let _ = w.step_with(app, mut sh, text, retire_app_draw)
+        let paste = paste_at(0, 0, sample)
+        assert w.edit_field_with(mut app, id, paste, retire_app_draw, retire_app_on)
+        let _ = w.step_with(app, mut sh, text, retire_app_draw)
+        if id == id_a { assert app.a == sample } else { assert app.b == sample }
+        assert w.edit_field_with(mut app, id, clear_two, retire_app_draw, retire_app_on)
+        let _ = w.step_with(app, mut sh, text, retire_app_draw)
+        assert app.a == "" && app.b == ""
+    }
+    assert live_simple_count(w) == 2u64
 
     // Revoke preserves undo history on "a".
     ui.dispatch_with(mut w, mut app, .RevokeA, retire_app_draw, retire_app_on)
     let _ = w.step_with(app, mut sh, text, retire_app_draw)
     w.input_with(mut app, .Focus { id: id_a }, retire_app_draw, retire_app_on)
     let _ = w.step_with(app, mut sh, text, retire_app_draw)
-    assert w.edit_field_with(mut app, id_a, ui.FieldChange {
-        operation: .Undo, selection: ui.doc.Selection { anchor: 0u64, caret: 0u64 }
-    }, retire_app_draw, retire_app_on)
+    assert w.edit_field_with(mut app, id_a, change_at(.Undo, 0, 0), retire_app_draw, retire_app_on)
     assert app.a == "hi"
     let _ = w.step_with(app, mut sh, text, retire_app_draw)
-    assert w.edit_field_with(mut app, id_a, ui.FieldChange {
-        operation: .Redo, selection: ui.doc.Selection { anchor: 0u64, caret: 2u64 }
-    }, retire_app_draw, retire_app_on)
+    assert w.edit_field_with(mut app, id_a, change_at(.Redo, 0, 2), retire_app_draw, retire_app_on)
     let _ = w.step_with(app, mut sh, text, retire_app_draw)
     assert app.a == ""
 
@@ -831,44 +744,28 @@ test "P1-2: Cmds.retire wipes SimpleFieldBook entries on empty re-declare while 
     let empty_samples: Vec<ui.handoff.MorphSnapshot> = []
     w.resume_morph(empty_samples.view_of())
     let _ = w.step_with(app, mut sh, text, retire_app_draw)
-    assert w.edit_field_with(mut app, id_a, ui.FieldChange {
-        operation: .Undo, selection: ui.doc.Selection { anchor: 0u64, caret: 0u64 }
-    }, retire_app_draw, retire_app_on)
+    assert w.edit_field_with(mut app, id_a, change_at(.Undo, 0, 0), retire_app_draw, retire_app_on)
     assert app.a == "hi"
     let _ = w.step_with(app, mut sh, text, retire_app_draw)
-    assert w.edit_field_with(mut app, id_a, ui.FieldChange {
-        operation: .Redo, selection: ui.doc.Selection { anchor: 0u64, caret: 2u64 }
-    }, retire_app_draw, retire_app_on)
+    assert w.edit_field_with(mut app, id_a, change_at(.Redo, 0, 2), retire_app_draw, retire_app_on)
     let _ = w.step_with(app, mut sh, text, retire_app_draw)
     assert app.a == ""
 
-    // Retiring "a" directly wipes its entry even when immediately re-declared with "".
-    ui.dispatch_with(mut w, mut app, .RetireA, retire_app_draw, retire_app_on)
-    assert w.authority.right(id_a.bits) is .None && live_simple_count(w) == 1u64
-    let _ = w.step_with(app, mut sh, text, retire_app_draw)
-    let .Some(fa) = find_field(w.slab.v.fields, id_a) else { assert false; return }
-    assert fa.text_rev == 0u64 && live_simple_count(w) == 2u64
-    w.input_with(mut app, .Focus { id: id_a }, retire_app_draw, retire_app_on)
-    let _ = w.step_with(app, mut sh, text, retire_app_draw)
-    let a_edits_before = app.a_edits
-    assert w.edit_field_with(mut app, id_a, ui.FieldChange {
-        operation: .Undo, selection: ui.doc.Selection { anchor: 0u64, caret: 0u64 }
-    }, retire_app_draw, retire_app_on)
-    assert app.a == "" && app.a_edits == a_edits_before
-
-    // Retiring the containing scope "panel" wipes descendant "b" on immediate empty re-declare.
-    ui.dispatch_with(mut w, mut app, .RetirePanel, retire_app_draw, retire_app_on)
-    assert w.authority.right(id_b.bits) is .None && live_simple_count(w) == 1u64
-    let _ = w.step_with(app, mut sh, text, retire_app_draw)
-    let .Some(fb) = find_field(w.slab.v.fields, id_b) else { assert false; return }
-    assert fb.text_rev == 0u64 && live_simple_count(w) == 2u64
-    w.input_with(mut app, .Focus { id: id_b }, retire_app_draw, retire_app_on)
-    let _ = w.step_with(app, mut sh, text, retire_app_draw)
-    let b_edits_before = app.b_edits
-    assert w.edit_field_with(mut app, id_b, ui.FieldChange {
-        operation: .Undo, selection: ui.doc.Selection { anchor: 0u64, caret: 0u64 }
-    }, retire_app_draw, retire_app_on)
-    assert app.b == "" && app.b_edits == b_edits_before
+    // Retiring "a" directly or scope "panel" wipes the entry on immediate empty re-declare.
+    for id in [id_a, id_b] {
+        let msg: RetireMsg = if id == id_a { .RetireA } else { .RetirePanel }
+        ui.dispatch_with(mut w, mut app, move msg, retire_app_draw, retire_app_on)
+        assert w.authority.right(id.bits) is .None && live_simple_count(w) == 1u64
+        let _ = w.step_with(app, mut sh, text, retire_app_draw)
+        assert find_field(w.slab.v.fields, id) is .Some(f) && f.text_rev == 0u64
+        assert live_simple_count(w) == 2u64
+        w.input_with(mut app, .Focus { id }, retire_app_draw, retire_app_on)
+        let _ = w.step_with(app, mut sh, text, retire_app_draw)
+        let (a_before, b_before) = (app.a_edits, app.b_edits)
+        let undo = change_at(.Undo, 0, 0)
+        assert w.edit_field_with(mut app, id, undo, retire_app_draw, retire_app_on)
+        assert app.a == "" && app.b == "" && app.a_edits == a_before && app.b_edits == b_before
+    }
 }
 
 enum SfOuterMsg {
@@ -906,13 +803,7 @@ priv fn sf_scope_app_draw(s: SfScopeApp, mut v: ui.View<SfOuterMsg>) {
         if s.show_gone {
             v.field("gone", "Gone", s.gone, ui.FieldSpec {}, |move val| .Gone { value: move val })
         }
-        let child_failed = try {
-            draw_scoped_child(mut v, s.prev, s.fail_child)?
-            false
-        } catch {
-            ChildBoom {} => true
-        }
-        if child_failed {
+        if (try draw_scoped_child(mut v, s.prev, s.fail_child)) is .Err(ChildBoom {}) {
             v.text("fallback", "err", ui.StyleId.none())
         }
     })
@@ -928,22 +819,17 @@ priv fn sf_scope_app_on(mut s: SfScopeApp, move msg: SfOuterMsg, move cmds: ui.C
 }
 
 test "P1-3: caught child-scope failure rolls back child SimpleField entries without disarming outer pruning" {
-    let w = ui.Scene.open<SfOuterMsg>(64u64, 320.0, 160.0)
-    let sh = ui.Window.headless(.Dark)
     let app = SfScopeApp {}
-    let text = ui.OutlineText {}
+    let (w, sh, text) = open_headless(app, 320.0, 160.0, sf_scope_app_draw)
     let id_keep = ui.key("root").child("keep")
     let id_prev = ui.key("root").child("child").child("prev")
     let id_fresh = ui.key("root").child("child").child("fresh")
-
-    let _ = w.step_with(app, mut sh, text, sf_scope_app_draw)
     assert live_simple_count(w) == 3u64
 
     // Give child/prev an undo entry ("p1" -> "p2").
     w.input_with(mut app, .Focus { id: id_prev }, sf_scope_app_draw, sf_scope_app_on)
-    assert w.edit_field_with(mut app, id_prev, ui.FieldChange {
-        operation: .Paste, text: "p2", selection: ui.doc.Selection { anchor: 0u64, caret: 2u64 }
-    }, sf_scope_app_draw, sf_scope_app_on)
+    let p2 = paste_at(0, 2, "p2")
+    assert w.edit_field_with(mut app, id_prev, p2, sf_scope_app_draw, sf_scope_app_on)
     let _ = w.step_with(app, mut sh, text, sf_scope_app_draw)
     assert app.prev == "p2" && live_simple_count(w) == 3u64
 
@@ -965,9 +851,8 @@ test "P1-3: caught child-scope failure rolls back child SimpleField entries with
     w.input_with(mut app, .Focus { id: id_prev }, sf_scope_app_draw, sf_scope_app_on)
     let _ = w.step_with(app, mut sh, text, sf_scope_app_draw)
     let edits_before = app.prev_edits
-    assert w.edit_field_with(mut app, id_prev, ui.FieldChange {
-        operation: .Undo, selection: ui.doc.Selection { anchor: 2u64, caret: 2u64 }
-    }, sf_scope_app_draw, sf_scope_app_on)
+    let undo_prev = change_at(.Undo, 2, 2)
+    assert w.edit_field_with(mut app, id_prev, undo_prev, sf_scope_app_draw, sf_scope_app_on)
     assert app.prev == "p2" && app.prev_edits == edits_before
 
     // Caught child-scope failure during a probe draw keeps probe disarmed and rolls back child edit.
@@ -981,14 +866,8 @@ test "P1-3: caught child-scope failure rolls back child SimpleField entries with
     assert pv.simple_fields.entries.len() == 2u64
 
     pv.begin()
-    pv.request = .Some(make_paste_req(ui.key("child").child("prev"), 1u64, 0u64, 3u64, "XYZ"))
-    let probe_failed = try {
-        draw_scoped_child(mut pv, "abc", true)?
-        false
-    } catch {
-        ChildBoom {} => true
-    }
-    assert probe_failed
+    pv.request = .Some(make_req(ui.key("child").child("prev"), 1u64, paste_at(0, 3, "XYZ")))
+    assert (try draw_scoped_child(mut pv, "abc", true)) is .Err(ChildBoom {})
     pv.finish_build()
     assert !pv.request_consumed && pv.reply is .None && !pv.simple_fields.armed
     assert pv.simple_fields.entries.len() == 2u64
@@ -1000,68 +879,44 @@ test "P1-3: caught child-scope failure rolls back child SimpleField entries with
 }
 
 test "P1-4: direct edit_field .Select mirrors into ephemera after local Left while respecting busy state and empty Undo" {
-    let w = ui.Scene.open<SimpleMsg>(64u64, 360.0, 200.0)
-    let sh = ui.Window.headless(.Dark)
     let app = SimpleApp { bare: "hello" }
-    let text = ui.OutlineText {}
-    let id = ui.key("root").child("bare")
-
-    let _ = w.step_with(app, mut sh, text, simple_app_draw)
-    w.input_with(mut app, .Focus { id }, simple_app_draw, simple_app_on)
-    let _ = w.step_with(app, mut sh, text, simple_app_draw)
+    let (w, sh, text, id) = open_focused_bare(mut app)
 
     // Move local caret left from 5 to 4.
     w.input_with(mut app, .Key { key: .Left }, simple_app_draw, simple_app_on)
-    let .Some(c1) = w.eph.caret else { assert false; return }
-    assert c1.at == 4u32
+    assert w.eph.caret is .Some(c1) && c1.at == 4u32
 
     // No-op empty Undo with declared selection (5, 5) keeps local caret at 4.
-    assert w.edit_field_with(mut app, id, ui.FieldChange {
-        operation: .Undo, selection: ui.doc.Selection { anchor: 5u64, caret: 5u64 }
-    }, simple_app_draw, simple_app_on)
+    assert edit_simple(mut w, mut app, id, change_at(.Undo, 5, 5))
     assert app.bare_edits == 0u64
-    let .Some(c2) = w.eph.caret else { assert false; return }
-    assert c2.at == 4u32
+    assert w.eph.caret is .Some(c2) && c2.at == 4u32
 
     // Direct .Select(5, 5) during active pointer capture defers until released.
     let _ = w.eph.press_to(id)
-    assert w.edit_field_with(mut app, id, ui.FieldChange {
-        operation: .Select, selection: ui.doc.Selection { anchor: 5u64, caret: 5u64 }
-    }, simple_app_draw, simple_app_on)
-    let .Some(c_busy) = w.eph.caret else { assert false; return }
-    assert c_busy.at == 4u32 && w.eph.deferred_selection is .Some(_)
+    assert edit_simple(mut w, mut app, id, change_at(.Select, 5, 5))
+    assert w.eph.caret is .Some(c_busy) && c_busy.at == 4u32 && w.eph.deferred_selection is .Some(_)
     let _ = w.eph.press_to(ui.Id.none())
     w.pending = .Rebuild(.Msg)
     let _ = w.step_with(app, mut sh, text, simple_app_draw)
-    let .Some(c_flushed) = w.eph.caret else { assert false; return }
-    assert c_flushed.at == 5u32
+    assert w.eph.caret is .Some(c_flushed) && c_flushed.at == 5u32
 
     // Direct .Select(5, 5) during active IME composition defers until preedit ends.
     w.input_with(mut app, .Key { key: .Left }, simple_app_draw, simple_app_on)
-    let .Some(c3) = w.eph.caret else { assert false; return }
-    assert c3.at == 4u32
+    assert w.eph.caret is .Some(c3) && c3.at == 4u32
     w.input_with(mut app, .Preedit { text: "k", cursor_start: 0u32, cursor_end: 1u32 }, simple_app_draw, simple_app_on)
-    assert w.edit_field_with(mut app, id, ui.FieldChange {
-        operation: .Select, selection: ui.doc.Selection { anchor: 5u64, caret: 5u64 }
-    }, simple_app_draw, simple_app_on)
-    let .Some(c_ime) = w.eph.caret else { assert false; return }
-    assert c_ime.at == 4u32 && w.eph.deferred_selection is .Some(_)
+    assert edit_simple(mut w, mut app, id, change_at(.Select, 5, 5))
+    assert w.eph.caret is .Some(c_ime) && c_ime.at == 4u32 && w.eph.deferred_selection is .Some(_)
     w.input_with(mut app, .Preedit { text: "", cursor_start: 0u32, cursor_end: 0u32 }, simple_app_draw, simple_app_on)
     w.pending = .Rebuild(.Msg)
     let _ = w.step_with(app, mut sh, text, simple_app_draw)
-    let .Some(c_ime_done) = w.eph.caret else { assert false; return }
-    assert c_ime_done.at == 5u32
+    assert w.eph.caret is .Some(c_ime_done) && c_ime_done.at == 5u32
 
     // Direct .Select(5, 5) after local Left to 4 mirrors caret to 5 so Backspace yields "hell".
     w.input_with(mut app, .Key { key: .Left }, simple_app_draw, simple_app_on)
-    let .Some(c4) = w.eph.caret else { assert false; return }
-    assert c4.at == 4u32
-    assert w.edit_field_with(mut app, id, ui.FieldChange {
-        operation: .Select, selection: ui.doc.Selection { anchor: 5u64, caret: 5u64 }
-    }, simple_app_draw, simple_app_on)
+    assert w.eph.caret is .Some(c4) && c4.at == 4u32
+    assert edit_simple(mut w, mut app, id, change_at(.Select, 5, 5))
     assert app.bare_edits == 0u64
-    let .Some(c5) = w.eph.caret else { assert false; return }
-    assert c5.at == 5u32
+    assert w.eph.caret is .Some(c5) && c5.at == 5u32
     w.input_with(mut app, .Key { key: .Backspace }, simple_app_draw, simple_app_on)
     let _ = w.step_with(app, mut sh, text, simple_app_draw)
     assert app.bare == "hell"
@@ -1103,10 +958,8 @@ test "P1-2b: ancestor role swap col->scroll keeps the field, its SimpleFieldBook
     let w = ui.Scene.open<SwapMsg>(64u64, 320.0, 160.0)
     let sh = ui.Window.headless(.Dark)
     let app = SwapApp {}
-    let text = ui.OutlineText {}
+    let (w, sh, text) = open_headless(app, 320.0, 160.0, swap_app_draw)
     let id = ui.key("root").child("panel").child("f")
-
-    let _ = w.step_with(app, mut sh, text, swap_app_draw)
     let .Some(r0) = w.authority.right(id.bits) else { assert false; return }
     let gen0 = r0.target.owner.gen
     w.input_with(mut app, .Focus { id }, swap_app_draw, swap_app_on)
@@ -1155,16 +1008,6 @@ priv fn on_pair(mut s: PairState, move msg: PairMsg, move cmds: ui.Cmds<PairMsg>
     cmds
 }
 
-priv fn step_with_reconcile_boom(mut w: ui.Scene<WithMsg>, st: WithState, mut sh: ui.FakeShell) fails { DrawBoom } {
-    let _ = w.step_with(st, mut sh, ui.OutlineText {}, |_s: WithState, mut v: ui.View<WithMsg>| {
-        v.col("root", ui.Box {}, |mut v| {
-            v.field("f", "F", "bad", ui.FieldSpec {}, set_with_val)
-            v.field("temp", "T", "ephemeral", ui.FieldSpec {}, set_with_val)
-        })
-        fail DrawBoom {}
-    })
-}
-
 priv fn step_pair_reconcile_boom(mut w: ui.Scene<PairMsg>, st: PairState, mut sh: ui.FakeShell) fails { DrawBoom } {
     let _ = w.step_with(st, mut sh, ui.OutlineText {}, |_s: PairState, mut v: ui.View<PairMsg>| {
         v.col("root", ui.Box {}, |mut v| {
@@ -1177,31 +1020,18 @@ priv fn step_pair_reconcile_boom(mut w: ui.Scene<PairMsg>, st: PairState, mut sh
 }
 
 test "P1-3b: aborted draws roll back external-value reconciliation and standalone View.begin clears journal" {
-    let w = ui.Scene.open<WithMsg>(64u64, 320.0, 160.0)
-    let sh = ui.FakeShell {}
-    let st = WithState { val: "cat" }
-    let text = ui.OutlineText {}
-    let id = ui.key("root").child("f")
-
-    let _ = w.step_with(st, mut sh, text, draw_with_field)
-    w.input_with(mut st, .Focus { id }, draw_with_field, on_with_field)
-    assert w.edit_field_with(mut st, id, ui.FieldChange {
-        operation: .Paste, text: "dog", selection: ui.doc.Selection { anchor: 0u64, caret: 3u64 }
-    }, draw_with_field, on_with_field)
-    let _ = w.step_with(st, mut sh, text, draw_with_field)
+    let (w, sh, st, text, id) = open_with_dog()
     let .Some(fb0) = find_field(w.slab.v.fields, id) else { assert false; return }
     let rev_dog = fb0.text_rev
 
     // Aborted draw reconciling "f" to "bad" (plus adding "temp") must restore "dog" and undo stack.
     w.invalidate()
-    let caught = try { step_with_reconcile_boom(mut w, st, mut sh)?; false } catch { DrawBoom {} => true }
-    assert caught && live_simple_count(w) == 1u64
+    assert (try step_with_boom(mut w, st, mut sh, "bad")) is .Err(DrawBoom {})
+    assert live_simple_count(w) == 1u64
     let _ = w.step_with(st, mut sh, text, draw_with_field)
     let .Some(fb1) = find_field(w.slab.v.fields, id) else { assert false; return }
     assert fb1.text_rev == rev_dog
-    assert w.edit_field_with(mut st, id, ui.FieldChange {
-        operation: .Undo, selection: fb1.selection
-    }, draw_with_field, on_with_field)
+    assert w.edit_field_with(mut st, id, undo_at(fb1.selection), draw_with_field, on_with_field)
     let _ = w.step_with(st, mut sh, text, draw_with_field)
     assert st.val == "cat"
 
@@ -1212,34 +1042,26 @@ test "P1-3b: aborted draws roll back external-value reconciliation and standalon
     let id2 = ui.key("root").child("f2")
     let _ = wp.step_with(ps, mut sh, text, draw_pair)
     wp.input_with(mut ps, .Focus { id: id1 }, draw_pair, on_pair)
-    assert wp.edit_field_with(mut ps, id1, ui.FieldChange {
-        operation: .Paste, text: "d1", selection: ui.doc.Selection { anchor: 0u64, caret: 2u64 }
-    }, draw_pair, on_pair)
+    assert wp.edit_field_with(mut ps, id1, paste_at(0, 2, "d1"), draw_pair, on_pair)
     let _ = wp.step_with(ps, mut sh, text, draw_pair)
     wp.input_with(mut ps, .Focus { id: id2 }, draw_pair, on_pair)
-    assert wp.edit_field_with(mut ps, id2, ui.FieldChange {
-        operation: .Paste, text: "d2", selection: ui.doc.Selection { anchor: 0u64, caret: 2u64 }
-    }, draw_pair, on_pair)
+    assert wp.edit_field_with(mut ps, id2, paste_at(0, 2, "d2"), draw_pair, on_pair)
     let _ = wp.step_with(ps, mut sh, text, draw_pair)
     let .Some(p1_0) = find_field(wp.slab.v.fields, id1) else { assert false; return }
     let .Some(p2_0) = find_field(wp.slab.v.fields, id2) else { assert false; return }
 
     wp.invalidate()
-    let caught_pair = try { step_pair_reconcile_boom(mut wp, ps, mut sh)?; false } catch { DrawBoom {} => true }
-    assert caught_pair && live_simple_count(wp) == 2u64
+    assert (try step_pair_reconcile_boom(mut wp, ps, mut sh)) is .Err(DrawBoom {})
+    assert live_simple_count(wp) == 2u64
     let _ = wp.step_with(ps, mut sh, text, draw_pair)
     let .Some(p1_1) = find_field(wp.slab.v.fields, id1) else { assert false; return }
     let .Some(p2_1) = find_field(wp.slab.v.fields, id2) else { assert false; return }
     assert p1_1.text_rev == p1_0.text_rev && p2_1.text_rev == p2_0.text_rev
     wp.input_with(mut ps, .Focus { id: id1 }, draw_pair, on_pair)
-    assert wp.edit_field_with(mut ps, id1, ui.FieldChange {
-        operation: .Undo, selection: p1_1.selection
-    }, draw_pair, on_pair)
+    assert wp.edit_field_with(mut ps, id1, undo_at(p1_1.selection), draw_pair, on_pair)
     let _ = wp.step_with(ps, mut sh, text, draw_pair)
     wp.input_with(mut ps, .Focus { id: id2 }, draw_pair, on_pair)
-    assert wp.edit_field_with(mut ps, id2, ui.FieldChange {
-        operation: .Undo, selection: p2_1.selection
-    }, draw_pair, on_pair)
+    assert wp.edit_field_with(mut ps, id2, undo_at(p2_1.selection), draw_pair, on_pair)
     let _ = wp.step_with(ps, mut sh, text, draw_pair)
     assert ps.a == "c1" && ps.b == "c2"
 
@@ -1299,7 +1121,7 @@ priv fn draw_nested_wrap_fail(
     inner_val: str,
     fail_inner: bool,
     fail_outer: bool,
-) fails { ChildBoom } {
+) needs { std.test.Asserts } fails { ChildBoom } {
     v.scope("outer", |move m: WrapOuterMsg| -> WrapOuterMsg {
         if fail_outer && m is .OuterBtn { fail ChildBoom {} }
         move m
@@ -1307,13 +1129,8 @@ priv fn draw_nested_wrap_fail(
         v.button("ob", "OB", .OuterBtn)
         v.field("of", "OF", "outer_ok", ui.FieldSpec {}, |move val| .Keep { value: move val })
         if fail_inner {
-            let caught = try {
-                draw_wrap_fail_child(mut v, inner_val, true, true, false)?
-                false
-            } catch {
-                ChildBoom {} => true
-            }
-            assert caught
+            let inner = try draw_wrap_fail_child(mut v, inner_val, true, true, false)
+            assert inner is .Err(ChildBoom {})
         } else {
             draw_wrap_fail_child(mut v, inner_val, true, false, false)?
         }
@@ -1335,11 +1152,8 @@ test "P1-4b: View.scope defers SimpleFieldScope and request_consumed commit unti
 
     v.begin()
     v.field("keep", "Keep", "k", ui.FieldSpec {}, |move val| .Keep { value: move val })
-    let caught_a = try {
-        draw_wrap_fail_child(mut v, "p_reconciled", true, true, false)?
-        false
-    } catch { ChildBoom {} => true }
-    assert caught_a && v.fields.len() == 1u64 && v.msgs.len() == 0u64
+    let res_a = try draw_wrap_fail_child(mut v, "p_reconciled", true, true, false)
+    assert res_a is .Err(ChildBoom {}) && v.fields.len() == 1u64 && v.msgs.len() == 0u64
     assert v.simple_fields.entries.len() == 3u64
     assert v.simple_fields.entries[2].state.value == "p1"
     assert v.simple_fields.armed
@@ -1358,12 +1172,9 @@ test "P1-4b: View.scope defers SimpleFieldScope and request_consumed commit unti
     ps.finish_build()
 
     ps.begin()
-    ps.request = .Some(make_select_req(id_prev, 1u64, 0u64, 2u64))
-    let caught_b = try {
-        draw_wrap_fail_child(mut ps, "abc", false, true, false)?
-        false
-    } catch { ChildBoom {} => true }
-    assert caught_b && !ps.request_consumed && ps.reply is .None && !ps.simple_fields.armed
+    ps.request = .Some(make_req(id_prev, 1u64, change_at(.Select, 0, 2)))
+    assert (try draw_wrap_fail_child(mut ps, "abc", false, true, false)) is .Err(ChildBoom {})
+    assert !ps.request_consumed && ps.reply is .None && !ps.simple_fields.armed
     assert ps.fields.len() == 0u64
     assert ps.simple_fields.entries[1].state.selection.anchor == 3u64
     assert ps.simple_fields.entries[1].state.selection.caret == 3u64
@@ -1375,12 +1186,9 @@ test "P1-4b: View.scope defers SimpleFieldScope and request_consumed commit unti
 
     // (c) Text-edit probe: wrap failure on emitted reply reverts text and request_consumed, keeps probe disarmed.
     ps.begin()
-    ps.request = .Some(make_paste_req(id_prev, 1u64, 0u64, 3u64, "XYZ"))
-    let caught_c = try {
-        draw_wrap_fail_child(mut ps, "abc", false, false, true)?
-        false
-    } catch { ChildBoom {} => true }
-    assert caught_c && !ps.request_consumed && ps.reply is .None && !ps.simple_fields.armed
+    ps.request = .Some(make_req(id_prev, 1u64, paste_at(0, 3, "XYZ")))
+    assert (try draw_wrap_fail_child(mut ps, "abc", false, false, true)) is .Err(ChildBoom {})
+    assert !ps.request_consumed && ps.reply is .None && !ps.simple_fields.armed
     assert ps.fields.len() == 0u64
     assert ps.simple_fields.entries[1].state.value == "abc"
     ps.finish_build()
@@ -1388,11 +1196,8 @@ test "P1-4b: View.scope defers SimpleFieldScope and request_consumed commit unti
     // (d1) Nested scopes: outer succeeds, inner wrap fails (outer survives, inner rolls back).
     let vn = ui.View.empty<WrapOuterMsg>(240.0, 120.0)
     vn.begin()
-    let outer_ok = try {
-        draw_nested_wrap_fail(mut vn, "in1", true, false)?
-        true
-    } catch { ChildBoom {} => false }
-    assert outer_ok && vn.fields.len() == 1u64 && vn.msgs.len() == 1u64
+    assert (try draw_nested_wrap_fail(mut vn, "in1", true, false)) is .Ok
+    assert vn.fields.len() == 1u64 && vn.msgs.len() == 1u64
     assert vn.simple_fields.entries.len() == 1u64
     assert vn.simple_fields.entries[0].id == ui.key("outer").child("of").bits
     vn.finish_build()
@@ -1410,12 +1215,9 @@ test "P1-4b: View.scope defers SimpleFieldScope and request_consumed commit unti
 
     vn.begin()
     let id_nested = ui.key("outer").child("child").child("prev")
-    vn.request = .Some(make_select_req(id_nested, 1u64, 1u64, 2u64))
-    let caught_d2 = try {
-        draw_nested_wrap_fail(mut vn, "abc", false, true)?
-        false
-    } catch { ChildBoom {} => true }
-    assert caught_d2 && !vn.request_consumed && vn.reply is .None && !vn.simple_fields.armed
+    vn.request = .Some(make_req(id_nested, 1u64, change_at(.Select, 1, 2)))
+    assert (try draw_nested_wrap_fail(mut vn, "abc", false, true)) is .Err(ChildBoom {})
+    assert !vn.request_consumed && vn.reply is .None && !vn.simple_fields.armed
     assert vn.fields.len() == 0u64 && vn.msgs.len() == 0u64
     assert vn.simple_fields.entries.len() == 2u64
     assert vn.simple_fields.entries[1].state.selection.anchor == 3u64
@@ -1438,22 +1240,9 @@ priv fn retire_dummy_hot(handle: u64) {
 }
 
 test "R4-P1: unwinding *_with draw preserves SimpleFieldBook inline without touching std.hot slots" {
-    let w = ui.Scene.open<WithMsg>(64u64, 320.0, 160.0)
+    let (w, sh, st, text, id) = open_with_dog()
     defer w.close()
-    let sh = ui.FakeShell {}
-    let st = WithState { val: "cat" }
-    let text = ui.OutlineText {}
-    let id = ui.key("root").child("f")
-
-    let _ = w.step_with(st, mut sh, text, draw_with_field)
-    w.input_with(mut st, .Focus { id }, draw_with_field, on_with_field)
-    assert w.edit_field_with(mut st, id, ui.FieldChange {
-        operation: .Paste, text: "dog", selection: ui.doc.Selection { anchor: 0u64, caret: 3u64 }
-    }, draw_with_field, on_with_field)
-    let _ = w.step_with(st, mut sh, text, draw_with_field)
-    assert w.edit_field_with(mut st, id, ui.FieldChange {
-        operation: .Select, selection: ui.doc.Selection { anchor: 1u64, caret: 2u64 }
-    }, draw_with_field, on_with_field)
+    assert w.edit_field_with(mut st, id, change_at(.Select, 1, 2), draw_with_field, on_with_field)
     let _ = w.step_with(st, mut sh, text, draw_with_field)
     let .Some(fb0) = find_field(w.slab.v.fields, id) else { assert false; return }
     let rev0 = fb0.text_rev
@@ -1480,8 +1269,8 @@ test "R4-P1: unwinding *_with draw preserves SimpleFieldBook inline without touc
 
         // Failing step_with while slots are exhausted must restore "dog", rev, selection, and undo.
         w.invalidate()
-        let caught = try { step_with_reconcile_boom(mut w, st, mut sh)?; false } catch { DrawBoom {} => true }
-        assert caught && live_simple_count(w) == 1u64
+        assert (try step_with_boom(mut w, st, mut sh, "bad")) is .Err(DrawBoom {})
+        assert live_simple_count(w) == 1u64
 
         // Succeeding step_with while still exhausted preserves state.
         w.invalidate()
@@ -1490,9 +1279,7 @@ test "R4-P1: unwinding *_with draw preserves SimpleFieldBook inline without touc
         assert st.val == "dog" && fb1.text_rev == rev0 && fb1.selection.anchor == 1u64 && fb1.selection.caret == 2u64
 
         // Undo still restores "cat" while exhausted.
-        assert w.edit_field_with(mut st, id, ui.FieldChange {
-            operation: .Undo, selection: fb1.selection
-        }, draw_with_field, on_with_field)
+        assert w.edit_field_with(mut st, id, undo_at(fb1.selection), draw_with_field, on_with_field)
         let _ = w.step_with(st, mut sh, text, draw_with_field)
         assert st.val == "cat"
     }
@@ -1518,12 +1305,9 @@ test "R4-P2: outer View.scope stays disarmed after caught inner probe wrap failu
     // request_consumed while leaving request == .None); then outer fails in wrap too.
     vn.begin()
     let id_nested = ui.key("outer").child("child").child("prev")
-    vn.request = .Some(make_select_req(id_nested, 1u64, 1u64, 2u64))
-    let caught = try {
-        draw_nested_wrap_fail(mut vn, "abc", true, true)?
-        false
-    } catch { ChildBoom {} => true }
-    assert caught && !vn.request_consumed && vn.reply is .None && !vn.simple_fields.armed
+    vn.request = .Some(make_req(id_nested, 1u64, change_at(.Select, 1, 2)))
+    assert (try draw_nested_wrap_fail(mut vn, "abc", true, true)) is .Err(ChildBoom {})
+    assert !vn.request_consumed && vn.reply is .None && !vn.simple_fields.armed
     vn.finish_build()
     vn.begin()
     assert vn.simple_fields.entries.len() == 2u64
@@ -1571,14 +1355,8 @@ test "field stop-table helpers return safe defaults on empty or out-of-range sli
 }
 
 test "refresh_field_chrome skips fields when shown.style is shorter than decl" {
-    let w = ui.Scene.open<SimpleMsg>(64u64, 360.0, 200.0)
-    let sh = ui.Window.headless(.Dark)
     let app = SimpleApp { bare: "abc" }
-    let text = ui.OutlineText {}
-    let _ = w.step_with(app, mut sh, text, simple_app_draw)
-    let id_bare = ui.key("root").child("bare")
-    w.input_with(mut app, .Focus { id: id_bare }, simple_app_draw, simple_app_on)
-    let _ = w.step_with(app, mut sh, text, simple_app_draw)
+    let (w, _sh, text, _id) = open_focused_bare(mut app)
     assert w.slab.shown.field_paints.len() == 1u64
 
     w.slab.shown.style.clear()
@@ -1595,14 +1373,8 @@ test "refresh_field_chrome skips fields when shown.style is shorter than decl" {
 }
 
 test "field_preedit remaps cursor offsets across CRLF, controls, and Unicode separators" {
-    let w = ui.Scene.open<SimpleMsg>(64u64, 360.0, 200.0)
-    let sh = ui.Window.headless(.Dark)
     let app = SimpleApp { bare: "" }
-    let text = ui.OutlineText {}
-    let _ = w.step_with(app, mut sh, text, simple_app_draw)
-    let id_bare = ui.key("root").child("bare")
-    w.input_with(mut app, .Focus { id: id_bare }, simple_app_draw, simple_app_on)
-    let _ = w.step_with(app, mut sh, text, simple_app_draw)
+    let (w, _sh, _text, _id) = open_focused_bare(mut app)
 
     // Raw: "に" (0..3) + "\r\n" (3..5) + "ほ" (5..8) + BEL (8..9) + "ん" (9..12)
     // Clean: "にほん" (0..3, 3..6, 6..9): the break goes

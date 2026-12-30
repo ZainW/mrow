@@ -74,6 +74,8 @@ priv const HDR_LEX_RANGES: u64 = 60
 priv const HDR_KW_STATES: u64 = 64
 priv const HDR_KW_ASCII: u64 = 68
 priv const HDR_KW_CAPTURE: u64 = 76
+priv const HDR_RESERVED_SETS: u64 = 80
+priv const HDR_MAX_RESERVED: u64 = 84
 priv const HDR_ACTION_ENTRIES: u64 = 88
 priv const HDR_ACTION_ITEMS: u64 = 92
 priv const HDR_FME: u64 = 96
@@ -354,6 +356,135 @@ priv fn build_gss_merge_cycle_grammar(mode: EofMode) -> Vec<u8> {
     out
 }
 
+/// Builds a grammar on "ab" where v0 jumps to pos 2 and each forked v_k runs `pre` (>= 1)
+/// zero-width reductions at pos 0, shifts "a" (pos 1 < last_position = 2), runs `post`
+/// zero-width reductions on lookahead "b" (`pre + post <= 255`; collapses stack if `post > 0`),
+/// and accepts/halts.
+priv fn build_glr_partial_advance_halt_grammar(pre: u32, post: u32) -> Vec<u8> {
+    // Symbols: 0=end, 1=ab, 2=a, 3=b, 4=x, 5=y, 6=z (token_count=4, symbol_count=7).
+    let s_a = 2 + pre
+    let s_acc = s_a + 1 + post
+    let s_done = s_acc + 1
+    let st = s_acc + 2
+    let cells: Vec<u16> = Vec.filled((st * 7).to_u64(), 0)
+    // State 1 on "ab": entry 1 = [Reduce(x, 0), Shift(s_done)], goto x -> 2, y -> 3, z -> s_acc.
+    cells[7 + 1] = 1
+    cells[7 + 4] = 2
+    cells[7 + 5] = 3
+    cells[7 + 6] = s_acc.to_u16()
+    // State 2 on "a": entry 2 = [Reduce(x, 1), Reduce(y, 1)] (keeps stack depth 1 across forks).
+    cells[14 + 2] = 2
+    for s in 3..s_acc {
+        let row = (s * 7).to_u64()
+        if s == s_a {
+            cells[row + 2] = 4
+        } else if post > 0 && s + 1 == s_acc {
+            cells[row + 3] = 6
+        } else {
+            let tok: u64 = if s < s_a { 2 } else { 3 }
+            cells[row + tok] = 3
+            cells[row + 4] = (s + 1).to_u16()
+        }
+    }
+    cells[(s_acc * 7 + 3).to_u64()] = 5
+    let meta: [u8; 7] = [
+        0, META_VIS_NAMED, META_VIS_NAMED, META_VIS_NAMED,
+        META_VIS_NAMED, META_VIS_NAMED, META_VIS_NAMED,
+    ]
+    let names: [str; 7] = ["end", "ab", "a", "b", "x", "y", "z"]
+    let out = start_grammar("glrpart", cells.view_of(), meta, names, 4, st, 6, 7, 8)
+    let lm_off = out.len() - st.to_u64() * 6
+    for s in 2..=s_acc {
+        out.put_u16_le(lm_off + s.to_u64() * 6, 3)
+    }
+    out.put_u32_le(HDR_LEX_ASCII, 4)
+    push_entries(mut out, [
+        (0, 0, 0), (0, 2, 0), (2, 2, 0), (4, 1, 0), (5, 1, 0), (6, 1, 0), (7, 1, 0),
+    ])
+    push_reduce(mut out, 4, 0, 0, 0)
+    push_shift(mut out, s_done.to_u16())
+    push_reduce(mut out, 4, 1, 0, 0)
+    push_reduce(mut out, 5, 1, 0, 0)
+    push_reduce(mut out, 4, 0, 0, 0)
+    push_shift(mut out, (s_a + 1).to_u16())
+    push_accept(mut out)
+    push_reduce(mut out, 6, (pre + post).to_u8(), 0, 0)
+    push_lex_states(mut out, [
+        (LEX_NO_ACCEPT, LEX_NO_TRANS, LEX_NO_TRANS, 0, 0, 0, 1),
+        (LEX_NO_ACCEPT, LEX_NO_TRANS, LEX_NO_TRANS, 0, 0, 1, 1),
+        (1, LEX_NO_TRANS, LEX_NO_TRANS, 0, 0, 0, 0),
+        (LEX_NO_ACCEPT, LEX_NO_TRANS, LEX_NO_TRANS, 0, 0, 2, 2),
+        (2, LEX_NO_TRANS, LEX_NO_TRANS, 0, 0, 0, 0),
+        (3, LEX_NO_TRANS, LEX_NO_TRANS, 0, 0, 0, 0),
+    ])
+    push_ascii_runs(mut out, [('a', 'a', 1), ('b', 'b', 2), ('a', 'a', 4), ('b', 'b', 5)])
+    out
+}
+
+priv fn push_single_a_lex(mut out: Vec<u8>) {
+    out.put_u32_le(HDR_LEX_ASCII, 1)
+    push_lex_states(mut out, [
+        (LEX_NO_ACCEPT, 1, LEX_NO_TRANS, 0, 0, 0, 1),
+        (SYM_EOF, LEX_NO_TRANS, LEX_NO_TRANS, 0, 0, 0, 0),
+        (1, LEX_NO_TRANS, LEX_NO_TRANS, 0, 0, 0, 0),
+    ])
+    push_ascii_runs(mut out, [('a', 'a', 2)])
+}
+
+/// Builds `doc -> l1 | l2 | l3` (`lN -> 'a' | 'a' lN`) with a 3-way reduce/reduce conflict at EOF
+/// and `dyn_prec = 1` on `doc -> l2` (0=end, 1='a', 2=l1, 3=l2, 4=l3, 5=doc).
+priv fn build_glr_deep_dyn_prec_grammar() -> Vec<u8> {
+    let cells: Vec<u16> = Vec.filled(60, 0)
+    let pairs: [(u64, u16); 17] = [
+        (7, 1), (8, 3), (9, 4), (10, 5), (11, 6),
+        (12, 2), (13, 1), (14, 7), (15, 8), (16, 9),
+        (18, 3), (24, 4), (30, 3), (36, 5),
+        (42, 6), (48, 7), (54, 8),
+    ]
+    for (idx, val) in pairs {
+        cells[idx] = val
+    }
+    let meta: [u8; 6] = [
+        0, META_VISIBLE, META_VIS_NAMED, META_VIS_NAMED, META_VIS_NAMED, META_VIS_NAMED,
+    ]
+    let names: [str; 6] = ["end", "a", "l1", "l2", "l3", "doc"]
+    let out = start_grammar("glrdeep", cells.view_of(), meta, names, 2, 10, 3, 9, 10)
+    push_entries(mut out, [
+        (0, 0, 0), (0, 1, 1), (1, 3, 0), (4, 1, 1), (5, 1, 1),
+        (6, 1, 1), (7, 1, 1), (8, 1, 1), (9, 1, 1),
+    ])
+    push_shift(mut out, 2)
+    for sym in [2u16, 3, 4] { push_reduce(mut out, sym, 1, 0, 0) }
+    push_reduce(mut out, 5, 1, 0, 0)
+    push_reduce(mut out, 5, 1, 0, 1)
+    push_accept(mut out)
+    for sym in [2u16, 3, 4] { push_reduce(mut out, sym, 2, 0, 0) }
+    push_single_a_lex(mut out)
+    out
+}
+
+@derive(Copy)
+priv enum MplOrder { LFirst, MFirst }
+
+/// Builds `l -> 'a' | 'a' l | m`, `m -> 'a' l` with `dyn_prec = 1` on `m` and a reduce/reduce
+/// conflict between `Reduce(l, 2)` and `Reduce(m, 2)` at EOF (0=end, 1='a', 2=l, 3=m).
+priv fn build_glr_merge_per_level_grammar(order: MplOrder) -> Vec<u8> {
+    let cells: [u16; 24] = [
+        0, 0, 0, 0, 0, 1, 3, 5, 2, 1, 4, 5,
+        3, 0, 0, 0, 4, 0, 0, 0, 2, 0, 0, 0,
+    ]
+    let meta: [u8; 4] = [0, META_VISIBLE, META_VIS_NAMED, META_VIS_NAMED]
+    let out = start_grammar("glrmpl", cells, meta, ["end", "a", "l", "m"], 2, 6, 3, 5, 5)
+    push_entries(mut out, [(0, 0, 0), (0, 1, 1), (1, 1, 1), (2, 1, 1), (3, 2, 0)])
+    push_shift(mut out, 2)
+    push_reduce(mut out, 2, 1, 0, 0)
+    push_accept(mut out)
+    let pair: [(u16, u16); 2] = if order is .LFirst { [(2, 0), (3, 1)] } else { [(3, 1), (2, 0)] }
+    for (sym, dp) in pair { push_reduce(mut out, sym, 2, 0, dp) }
+    push_single_a_lex(mut out)
+    out
+}
+
 /// SLR(1) grammar: `doc -> _r`, `_r -> 'a' | _r 'b' | _r '(' _r ')' | '(' _r ')'`.
 /// Symbols: 0=end, 1=a (named), 2=b (named), 3='(' (vis), 4=')' (vis), 5=_r (hidden), 6=doc (named).
 /// Action entries: 0=empty, 1=S2, 2=S3, 3=S7, 4=S8, 5=S9, 6=S11, 7=R(doc,1), 8=R(_r,1), 9=R(_r,2), 10=R(_r,4), 11=R(_r,3), 12=ACC.
@@ -397,6 +528,101 @@ priv fn build_alias_eof_lang() -> Language fails { BadTable } {
     lang.max_alias_seq_len = 2
     lang.alias_sequences = std.slice.to_vec([0u16, 0, 1, 0])
     lang
+}
+
+@derive(Copy)
+priv enum EmptyLoopKind {
+    SelfShift,
+    ExtraShift,
+    GlrShiftReduce,
+    ErrorFallback,
+}
+
+/// Builds `doc -> raw | doc raw`, `raw -> '`' content '`'`, where `content = /[^\0`]*/`
+/// accepts the empty string directly in state 2's lexer start state (mode 3).
+priv fn build_raw_string_grammar() -> Vec<u8> {
+    // Symbols: 0=end, 1='`', 2=content, 3=raw, 4=doc (token_count=3, state_count=8).
+    let cells: Vec<u16> = Vec.filled(40, 0)
+    let pairs: [(u64, u16); 14] = [
+        (6, 1), (8, 5), (9, 6),
+        (12, 2),
+        (16, 3),
+        (20, 4), (21, 4),
+        (25, 5), (26, 5),
+        (30, 6), (31, 1), (33, 7),
+        (35, 7), (36, 7),
+    ]
+    for (idx, val) in pairs {
+        cells[idx] = val
+    }
+    let meta: [u8; 5] = [0, META_VISIBLE, META_VIS_NAMED, META_VIS_NAMED, META_VIS_NAMED]
+    let names: [str; 5] = ["end", "`", "content", "raw", "doc"]
+    let out = start_grammar("rawstr", cells.view_of(), meta, names, 3, 8, 4, 8, 7)
+    let lm_off = out.len() - 8 * 6
+    out.put_u16_le(lm_off + 2 * 6, 3)
+    out.put_u32_le(HDR_LEX_ASCII, 4)
+    push_single_entries(mut out, 7, 1)
+    push_shift(mut out, 2)
+    push_shift(mut out, 3)
+    push_shift(mut out, 4)
+    push_reduce(mut out, 3, 3, 0, 0)
+    push_reduce(mut out, 4, 1, 0, 0)
+    push_accept(mut out)
+    push_reduce(mut out, 4, 2, 0, 0)
+    push_lex_states(mut out, [
+        (LEX_NO_ACCEPT, 1, LEX_NO_TRANS, 0, 0, 0, 2),
+        (SYM_EOF, LEX_NO_TRANS, LEX_NO_TRANS, 0, 0, 0, 0),
+        (1, LEX_NO_TRANS, LEX_NO_TRANS, 0, 0, 0, 0),
+        (2, LEX_NO_TRANS, 3, 0, 0, 2, 2),
+    ])
+    push_ascii_runs(mut out, [(' ', ' ', LEX_SKIP_FLAG), ('`', '`', 2), (1, 95, 3), (97, 127, 3)])
+    out
+}
+
+/// Builds a crafted 2-state grammar whose lexer start state accepts empty non-EOF token `t` (1)
+/// in a zero-progress loop (0=end, 1=t, 2=a).
+priv fn build_empty_token_loop_grammar(kind: EmptyLoopKind) -> Vec<u8> {
+    let cells: Vec<u16> = Vec.filled(6, 0)
+    cells[4] = 1
+    let (ai, ls): (u32, u32) = match kind {
+        .SelfShift => {
+            cells[1] = 1
+            (1, 1)
+        },
+        .ExtraShift => (1, 1),
+        .GlrShiftReduce => {
+            cells[5] = 1
+            (2, 1)
+        },
+        .ErrorFallback => (1, 2),
+    }
+    let meta: [u8; 3] = [0, META_VIS_NAMED, META_VIS_NAMED]
+    let out = start_grammar("eloop", cells.view_of(), meta, ["end", "t", "a"], 2, 2, ls, 2, ai)
+    if kind is .ErrorFallback {
+        let lm_off = out.len() - 2 * 6
+        out.put_u16_le(lm_off + 6, 1)
+    }
+    match kind {
+        .SelfShift | .ErrorFallback => {
+            push_single_entries(mut out, 1, 1)
+            push_shift(mut out, 1)
+        },
+        .ExtraShift => {
+            push_single_entries(mut out, 1, 1)
+            out.push_bytes([WIRE_SHIFT, WIRE_SHIFT_EXTRA])
+            push_u16s(mut out, [0, 0, 0])
+        },
+        .GlrShiftReduce => {
+            push_entries(mut out, [(0, 0, 0), (0, 2, 0)])
+            push_reduce(mut out, 2, 0, 0, 0)
+            push_shift(mut out, 1)
+        },
+    }
+    push_lex_state(mut out, 1, LEX_NO_TRANS, LEX_NO_TRANS, 0, 0, 0, 0)
+    if kind is .ErrorFallback {
+        push_lex_state(mut out, LEX_NO_ACCEPT, LEX_NO_TRANS, LEX_NO_TRANS, 0, 0, 0, 0)
+    }
+    out
 }
 
 priv fn extent(pad_row: u32, pad_col: u32, size_row: u32, size_col: u32) -> PointExtent { PointExtent { pad_row, pad_col, size_row, size_col } }
@@ -776,6 +1002,22 @@ priv fn assert_size_extent(pe: PointExtent, sr: u32, sc: u32) needs { std.r#test
     assert pe.size_col == sc
 }
 
+priv fn assert_empty_loop_stops(
+    kind: EmptyLoopKind,
+    src: str,
+) needs { std.r#test.Asserts } fails { BadTable } {
+    let lang = load_language(build_empty_token_loop_grammar(kind).view_of())?
+    let p = parser_new()
+    let tr = parse_fresh(mut p, lang, src)
+    assert tr.root != NODE_NONE
+    assert node_has_error(tr.nodes[tr.root.to_u64()])
+    if kind is .GlrShiftReduce {
+        assert p.gss.nodes.len() > 0
+        assert_gss_links_unique(p.gss)
+        assert !stack_graph_has_cycle(p.gss)
+    }
+}
+
 // Data-driven contract tables
 priv const SUM_SMALL_CELLS: [u16; 8] = [0, 0, 0, 0, 0, 1, 0, 3]
 
@@ -819,7 +1061,7 @@ priv const UTF8_EOF_ABC: [u64; 4] = [3, 4, 100, std.u64.MAX]
 
 priv const BAD_HEADER_U32_CASES: [(u64, u32, str); 7] = [
     (HDR_VERSION, 1, "unsupported BSTB format version (expected v2)"),
-    (HDR_ABI, 13, "unsupported tree-sitter ABI version"),
+    (HDR_ABI, 12, "unsupported tree-sitter ABI version"),
     (HDR_ABI, 16, "unsupported tree-sitter ABI version"),
     (HDR_SYMBOLS, 0, "invalid symbol_count or token_count"),
     (HDR_STATES, 1, "invalid state_count"),
@@ -886,8 +1128,28 @@ test "decode_utf8 decodes 1- to 4-byte scalars and returns U+FFFD on invalid byt
 }
 
 // .bstb loader validation and RLE table decoding
-test "load_language accepts minimal ABI 14 and 15 tables and rejects malformed headers" {
-    let lang14 = load_language(build_empty_grammar(14, "mini14").view_of())?
+test "load_language accepts minimal ABI 13, 14, and 15 tables and rejects malformed headers" {
+    let raw13 = build_empty_grammar(13, "mini13")
+    let lang13 = load_language(raw13.view_of())?
+    assert lang13.abi_version == 13
+    assert lang_name_eq(lang13, "mini13")
+    assert_patch_u32_bad(
+        HDR_FLAGS, FLAG_HAS_PRIMARY_STATES, "primary_state_ids require ABI 14 or newer", mut raw13,
+    )
+    let raw14 = build_empty_grammar(14, "mini14")
+    for off in [HDR_RESERVED_SETS, HDR_MAX_RESERVED] {
+        assert_patch_u32_bad(off, 1, "reserved_words require ABI 15 or newer", mut raw13)
+        assert_patch_u32_bad(off, 1, "reserved_words require ABI 15 or newer", mut raw14)
+    }
+    let lang14 = load_language(raw14.view_of())?
+    let raw14_ps = build_empty_grammar(14, "ps14")
+    raw14_ps.put_u32_le(HDR_FLAGS, FLAG_HAS_PRIMARY_STATES)
+    push_u16s(mut raw14_ps, [0u16, 1])
+    assert load_language(raw14_ps.view_of())?.abi_version == 14
+    let raw15_rw = build_empty_grammar(15, "rw15")
+    set_u32s([(HDR_RESERVED_SETS, 1u32), (HDR_MAX_RESERVED, 1)], mut raw15_rw)
+    push_u16s(mut raw15_rw, [0u16])
+    assert load_language(raw15_rw.view_of())?.abi_version == 15
     assert lang14.abi_version == 14
     assert lang_name_eq(lang14, "mini14")
     assert !lang_name_eq(lang14, "mini15")
@@ -923,12 +1185,12 @@ test "load_language rejects RLE size bombs, expansion mismatch, and malformed ze
     for (cnt, want) in BAD_EMPTY_RLE_CASES { assert_patch_u16_bad(117, cnt, want, mut base) }
 }
 
-test "load_language rejects empty non-EOF start accept, bad ASCII runs, and touching Unicode ranges" {
+test "load_language rejects out-of-bounds start accept, bad ASCII runs, and bad Unicode ranges" {
     let sum = build_sum_grammar(15, .Large)
     let total = sum.len()
     assert total >= 116
     let runs_off = total - 20
-    assert_patch_u16_bad(runs_off - 96, 1, "lex_mode start state accepts empty non-EOF token", mut sum)
+    assert_patch_u16_bad(runs_off - 96, 4, "lex_state accept_symbol out of bounds", mut sum)
     assert_patch_u8_bad(runs_off + 4, '\n', "lex_state ascii runs must be strictly increasing and non-overlapping", mut sum)
     assert_patch_u8_bad(runs_off + 17, 128, "invalid ascii run bounds", mut sum)
     let bad_uni = start_grammar("u", [0u16, 0], [0u8], ["end"], 1, 2, 1, 1, 0)
@@ -954,6 +1216,41 @@ test "load_language validates small_parse_table rows, cell bounds, lexer targets
     assert_patch_u16_bad(lex_off, 99, "lexer transition targets out-of-range state", mut large)
     let bad_ext = build_empty_grammar(15, "javascript")
     assert_patch_u32_bad(HDR_EXT_TOKENS, 1, "external_token_count > 0 without external_lex_state_count", mut bad_ext)
+    bad_ext.put_u32_le(HDR_EXT_STATES, 1)
+    assert_patch_u32_bad(HDR_EXT_TOKENS, 2, "external_token_count exceeds token_count", mut bad_ext)
+
+    // Duplicate symbols within one small_parse_table group (157) and across groups (171).
+    let dup_small = build_sum_grammar(15, .Small)
+    assert_patch_u16_bad(157, 0, "duplicate symbol in small_parse_table row", mut dup_small)
+    assert_patch_u16_bad(171, 0, "duplicate symbol in small_parse_table row", mut dup_small)
+
+    // Sentinel action_entry 0 must stay zeroed (start, count, reusable).
+    for (st0, cnt0, reus0) in [(0u32, 1u8, 0u8), (0, 0, 1), (1, 0, 0)] {
+        let bad_ae0 = start_grammar("a", [0u16, 0], [0u8], ["end"], 1, 2, 1, 1, 1)
+        push_action_entry(mut bad_ae0, st0, cnt0, reus0)
+        push_accept(mut bad_ae0)
+        push_eof_lex(mut bad_ae0)
+        assert_bad_table(bad_ae0.view_of(), "action_entry 0 must be empty")
+    }
+
+    // Unicode range upper bound may not exceed U+10FFFF.
+    let bad_hi = start_grammar("u", [0u16, 0], [0u8], ["end"], 1, 2, 1, 1, 0)
+    bad_hi.put_u32_le(HDR_LEX_RANGES, 1)
+    push_action_entry(mut bad_hi, 0, 0, 0)
+    push_lex_state(mut bad_hi, SYM_EOF, LEX_NO_TRANS, LEX_USE_RANGES, 0, 1, 0, 0)
+    push_lex_range(mut bad_hi, 0x10FFFF, 0x110000, 0)
+    assert_bad_table(bad_hi.view_of(), "lex_range exceeds Unicode maximum")
+    let hi_off = bad_hi.len() - 8
+    bad_hi.put_u32_le(hi_off, 0x10FFFF)
+    assert (try load_language(bad_hi.view_of())).is_ok()
+
+    // Sparse (expand = false) path also rejects duplicate symbols in a small_parse_table row.
+    let hp: u64 = 0
+    let sh = read_header(dup_small.view_of(), mut hp)?
+    let sp_res = try validate_and_expand_tables(
+        sh, SUM_SMALL_CELLS.to_vec(), [0u32, 0, 0, 0, 0], [1u16, 2, 2, 0, 0], false,
+    )
+    assert sp_res.is_err()
 
     // All-zero alias_sequences collapse max_alias_seq_len to 0; out-of-bounds alias is rejected.
     let za = new_header(15)
@@ -1701,6 +1998,134 @@ test "parse_fresh distinguishes exact keywords from prefixes via keyword capture
     }
 }
 
+test "load_language accepts empty-matching start tokens and parses raw strings and skips" {
+    let lang = load_language(build_raw_string_grammar().view_of())?
+    let p = parser_new()
+    let cases: [(str, str); 5] = [
+        ("``", "doc 0:0-0:2\nraw 0:0-0:2\ncontent 0:1-0:1\n"),
+        ("`hi`", "doc 0:0-0:4\nraw 0:0-0:4\ncontent 0:1-0:3\n"),
+        ("`a\nb`", "doc 0:0-1:2\nraw 0:0-1:2\ncontent 0:1-1:1\n"),
+        ("`0123456789abcdef0123`", "doc 0:0-0:22\nraw 0:0-0:22\ncontent 0:1-0:21\n"),
+        ("`é`", "doc 0:0-0:4\nraw 0:0-0:4\ncontent 0:1-0:3\n"),
+    ]
+    for (src, want_pts) in cases {
+        let tr = parse_fresh(mut p, lang, src)
+        assert_root_ok(tr)
+        assert_sexp(tr, tr.root, lang, "(doc (raw (content)))")
+        assert_points(tr, tr.root, lang, want_pts)
+    }
+    for bad in ["", "`", "`abc"] {
+        let tr = parse_fresh(mut p, lang, bad)
+        assert tr.root != NODE_NONE
+        assert node_has_error(tr.nodes[tr.root.to_u64()])
+    }
+
+    // Inserting padding before an empty raw string reuses the untouched empty content leaf.
+    let pad_tree = parse_fresh(mut p, lang, "``")
+    let pad_ed = edit_between("``", " ``", 0, 0, 1)
+    let pad_edited = parser_edit_tree(mut p, mut pad_tree, pad_tree.root, pad_ed)
+    let pad_root = parse_incremental_from(mut p, mut pad_tree, lang, " ``", pad_edited)
+    assert p.last_reused_nodes > 0
+    assert_sexp(pad_tree, pad_root, lang, "(doc (raw (content)))")
+    assert_points(pad_tree, pad_root, lang, "doc 0:1-0:3\nraw 0:1-0:3\ncontent 0:2-0:2\n")
+
+    // Empty-accepting start state with skip transitions keeps padding and clamps dead skips.
+    let skip_raw = start_grammar(
+        "eskip", [0, 0, 0, 0], [0, META_VIS_NAMED], ["end", "t"], 2, 2, 2, 1, 0,
+    )
+    skip_raw.put_u32_le(HDR_LEX_ASCII, 2)
+    push_action_entry(mut skip_raw, 0, 0, 0)
+    push_lex_states(mut skip_raw, [
+        (1, LEX_NO_TRANS, LEX_NO_TRANS, 0, 0, 0, 2),
+        (LEX_NO_ACCEPT, LEX_NO_TRANS, LEX_NO_TRANS, 0, 0, 0, 0),
+    ])
+    push_ascii_runs(mut skip_raw, [('\n', '\n', 1 | LEX_SKIP_FLAG), (' ', ' ', LEX_SKIP_FLAG)])
+    let skip_lang = load_language(skip_raw.view_of())?
+    assert_lex_case(skip_lang.main_lex, "  x", .Keep, .Hit, 1, 2, 2, .None)
+    let dead = run_lex_dfa(skip_lang.main_lex, "\nx", 0, 0, false)
+    assert dead.found
+    assert dead.symbol == 1
+    assert dead.token_start == 0
+    assert dead.token_end == 0
+    assert dead.pe.pad_row == 0
+    assert dead.pe.pad_col == 0
+    assert_size_extent(dead.pe, 0, 0)
+
+    // STATE_ERROR ignores zero-width non-EOF internal tokens when lexing and reusing.
+    let err_lang = load_language(build_empty_token_loop_grammar(.SelfShift).view_of())?
+    let et = tree_new(8, 8, false)
+    let skipped = lex_token(mut p, mut et, err_lang, "x", 0, STATE_ERROR, NODE_NONE, true)
+    assert et.nodes[skipped.to_u64()].symbol == SYM_ERROR
+    assert et.nodes[skipped.to_u64()].pad_bytes == 0
+    assert et.nodes[skipped.to_u64()].size_bytes == 1
+    let at_eof = lex_token(mut p, mut et, err_lang, "", 0, STATE_ERROR, NODE_NONE, true)
+    assert et.nodes[at_eof.to_u64()].symbol == SYM_ERROR
+    assert et.nodes[at_eof.to_u64()].size_bytes == 0
+    let empty_tok = lex_token(mut p, mut et, err_lang, "x", 0, 1, NODE_NONE, true)
+    let en = et.nodes[empty_tok.to_u64()]
+    assert en.symbol == 1
+    assert en.size_bytes == 0
+    let err_entry = lang_action_entry(err_lang, STATE_ERROR, 1)
+    assert err_entry.count == 1
+    assert !can_reuse_first_leaf(err_lang, STATE_ERROR, en, err_entry)
+}
+
+test "parsers terminate on crafted empty-token self-shift and GLR shift-reduce loops" {
+    let kinds: [EmptyLoopKind; 3] = [.SelfShift, .ExtraShift, .ErrorFallback]
+    for kind in kinds {
+        assert_empty_loop_stops(kind, "")?
+        assert_empty_loop_stops(kind, "x")?
+    }
+    assert_empty_loop_stops(.GlrShiftReduce, "x")?
+}
+
+@trials(64)
+@seed(0)
+prop "incremental edits across empty-matching raw strings match parse_fresh" {
+    let pool: [str; 6] = ["", " ", "a", "a\nb", "é", "0123456789abcdef01"]
+    let lang = load_language(build_raw_string_grammar().view_of())?
+    let count = 1 + std.Gen.below(4)
+    let edit_idx = std.Gen.below(count)
+    let old_src: Vec<u8> = []
+    let new_src: Vec<u8> = []
+    let start_b: u32 = 0
+    let old_end: u32 = 0
+    let new_end: u32 = 0
+    for i in 0..count {
+        let gap = std.Gen.below(3)
+        for _ in 0..gap {
+            old_src.push_byte(' ')
+            new_src.push_byte(' ')
+        }
+        old_src.push_byte('`')
+        new_src.push_byte('`')
+        let body = pool[std.Gen.below(pool.len())]
+        if i == edit_idx {
+            let repl = pool[std.Gen.below(pool.len())]
+            start_b = old_src.len().to_u32()
+            old_src.push_str(body)
+            new_src.push_str(repl)
+            old_end = old_src.len().to_u32()
+            new_end = new_src.len().to_u32()
+        } else {
+            old_src.push_str(body)
+            new_src.push_str(body)
+        }
+        old_src.push_byte('`')
+        new_src.push_byte('`')
+    }
+    let p = parser_new()
+    let tr = parse_fresh(mut p, lang, old_src.view_of())
+    assert_root_ok(tr)
+    let ed = edit_between(old_src.view_of(), new_src.view_of(), start_b, old_end, new_end)
+    let edited = parser_edit_tree(mut p, mut tr, tr.root, ed)
+    let inc_root = parse_incremental_from(mut p, mut tr, lang, new_src.view_of(), edited)
+    let fresh = parse_fresh(mut p, lang, new_src.view_of())
+    assert_root_ok(fresh)
+    let bufs = new_fmt_bufs(128)
+    assert_tree_format_eq(tr, inc_root, lang, fresh, fresh.root, lang, mut bufs)
+}
+
 test "det_do_reduce preserves trailing extras and reduces all-extra stacks" {
     let lang = load_language(build_sum_grammar(15, .Large).view_of())?
     let dt = tree_new(8, 8, false)
@@ -1774,7 +2199,9 @@ test "deterministic and GLR parsers stop zero-width cycles, allow chains below c
     let base = gss_alloc_node(mut p2.gss, dt, GSS_NONE, NODE_NONE, false, 1)
     let _ = push_active_head(mut p2.gss, base)
     let steps = MAX_ZERO_WIDTH_STEPS - 2
-    gss_advance(mut p2, mut dt, chain_lang, "", 0, false, NODE_NONE, false, false, false, mut steps)
+    gss_advance(
+        mut p2, mut dt, chain_lang, "", 0, false, NODE_NONE, false, false, false, false, mut steps,
+    )
     assert steps == MAX_ZERO_WIDTH_STEPS
     assert p2.gss.heads.len() >= 1
     assert p2.gss.heads[0].status == STATUS_PAUSED
@@ -1789,6 +2216,172 @@ test "deterministic and GLR parsers stop zero-width cycles, allow chains below c
     let t_acc = parse_fresh(mut p_acc, acc, "x")
     assert_root_ok(t_acc)
     assert_sexp(t_acc, t_acc.root, acc, "(x (e1) (e1))")
+}
+
+test "GLR parser stops fork-then-halt cycles within the per-round work budgets" {
+    // Fork-then-merge-halt on EOF (0=end, 1=a, 2=b, 3=c): state 1 forks [Reduce(a, 0) -> 1,
+    // Reduce(b, 0) -> 2]; state 2 reduces c(1) -> 1, merging into the forked version and halting.
+    let merge_cells: [u16; 12] = [0, 0, 0, 0, 1, 1, 2, 1, 2, 0, 0, 0]
+    let merge_meta: [u8; 4] = [0, META_VIS_NAMED, META_VIS_NAMED, META_VIS_NAMED]
+    let merge_raw = start_grammar(
+        "glrmh", merge_cells, merge_meta, ["end", "a", "b", "c"], 1, 3, 1, 3, 3,
+    )
+    push_entries(mut merge_raw, [(0, 0, 0), (0, 2, 0), (2, 1, 0)])
+    push_reduce(mut merge_raw, 1, 0, 0, 0)
+    push_reduce(mut merge_raw, 2, 0, 0, 0)
+    push_reduce(mut merge_raw, 3, 1, 0, 0)
+    push_eof_lex(mut merge_raw)
+    let pm = parser_new()
+    let tm = parse_fresh(mut pm, load_language(merge_raw.view_of())?, "")
+    assert tm.root != NODE_NONE
+    assert node_has_error(tm.nodes[tm.root.to_u64()])
+    assert pm.gss.nodes.len() > 0
+    assert pm.gss.nodes.len() < 5000
+    assert_gss_links_unique(pm.gss)
+    assert !stack_graph_has_cycle(pm.gss)
+
+    // Growing-stack fork-then-accept-halt: for k >= 2, v_k charges (k - 1) extra slice items to
+    // aux_work, so 724 * 725 / 2 = 262,450 >= MAX_ROUND_AUX_WORK stops at 726 accepts (v0..=v725).
+    let acc_raw = start_grammar(
+        "glrah", [0, 0, 1, 1], [0, META_VIS_NAMED], ["end", "a"], 1, 2, 1, 2, 2,
+    )
+    push_entries(mut acc_raw, [(0, 0, 0), (0, 2, 0)])
+    push_reduce(mut acc_raw, 1, 0, 0, 0)
+    push_accept(mut acc_raw)
+    push_eof_lex(mut acc_raw)
+    let pa = parser_new()
+    let ta = parse_fresh(mut pa, load_language(acc_raw.view_of())?, "")
+    assert ta.root != NODE_NONE
+    assert pa.accept_count == 726
+
+    // Constant-depth fork-then-accept-halt (s1 --'a'--> s2, s2: [Reduce(A, 1) -> 2, Accept]).
+    let unit_raw = start_grammar(
+        "glrahu", [0, 0, 0, 0, 1, 2, 2, 0, 0], [0, META_VISIBLE, META_VIS_NAMED],
+        ["end", "a", "A"], 2, 3, 3, 3, 3,
+    )
+    push_entries(mut unit_raw, [(0, 0, 0), (0, 1, 1), (1, 2, 0)])
+    push_shift(mut unit_raw, 2)
+    push_reduce(mut unit_raw, 2, 1, 0, 0)
+    push_accept(mut unit_raw)
+    push_single_a_lex(mut unit_raw)
+    let pu = parser_new()
+    let tu = parse_fresh(mut pu, load_language(unit_raw.view_of())?, "a")
+    assert tu.root != NODE_NONE
+    assert pu.accept_count == MAX_ROUND_ZERO_WIDTH_STEPS
+
+    // Partial advances below last_position charge max(pre, post) + 1 = 64 (not sum or post-only).
+    let runs: [(u32, u32); 3] = [(63, 0), (63, 31), (31, 63)]
+    for (pre, post) in runs {
+        let lang = load_language(build_glr_partial_advance_halt_grammar(pre, post).view_of())?
+        let p = parser_new()
+        let tr = parse_fresh(mut p, lang, "ab")
+        assert tr.root != NODE_NONE
+        assert p.accept_count == MAX_ROUND_ZERO_WIDTH_STEPS / 64
+    }
+
+    // Quadratic aux-work cycles on EOF: zero-width extras and same-position merge_work.
+    let ex_cells: [u16; 16] = [0, 0, 0, 0, 1, 2, 0, 3, 2, 0, 2, 0, 3, 0, 0, 0]
+    let ex_raw = start_grammar("glrex", ex_cells, merge_meta, ["end", "B", "E", "C"], 1, 4, 1, 4, 4)
+    let ex_lm = ex_raw.len() - 12
+    ex_raw.put_u16_le(ex_lm, LEX_NO_ACCEPT)
+    push_entries(mut ex_raw, [(0, 0, 0), (0, 1, 0), (1, 2, 0), (3, 1, 0)])
+    for (s, cc) in [(1u16, 0u8), (2, 0), (3, 1), (3, 2)] { push_reduce(mut ex_raw, s, cc, 0, 0) }
+    push_eof_lex(mut ex_raw)
+    let pe = parser_new()
+    let te = parse_fresh(mut pe, load_language(ex_raw.view_of())?, "")
+    assert te.root != NODE_NONE
+    assert node_has_error(te.nodes[te.root.to_u64()])
+    assert pe.gss.nodes.len() < 200_000
+
+    let mw_cells: [u16; 16] = [0, 0, 0, 0, 1, 1, 2, 3, 2, 0, 0, 0, 3, 0, 0, 0]
+    let mw_raw = start_grammar("glrmw", mw_cells, merge_meta, ["end", "a", "x", "z"], 1, 4, 1, 4, 4)
+    push_entries(mut mw_raw, [(0, 0, 0), (0, 1, 0), (1, 2, 0), (3, 1, 0)])
+    for (s, cc) in [(2u16, 0u8), (1, 1), (3, 2), (1, 1)] { push_reduce(mut mw_raw, s, cc, 0, 0) }
+    push_eof_lex(mut mw_raw)
+    let pw = parser_new()
+    let tw = parse_fresh(mut pw, load_language(mw_raw.view_of())?, "")
+    assert tw.root != NODE_NONE
+    assert node_has_error(tw.nodes[tw.root.to_u64()])
+    assert pw.gss.nodes.len() < 5000
+}
+
+test "GLR parser keeps deep right-recursive sibling branches with higher dynamic precedence" {
+    let lang = load_language(build_glr_deep_dyn_prec_grammar().view_of())?
+    let src = std.text.repeat("a", 2100)
+    let p = parser_new()
+    let tr = parse_fresh(mut p, lang, src)
+    assert_root_ok(tr)
+    assert p.accept_count == 3
+    let rn = tr.nodes[tr.root.to_u64()]
+    assert rn.symbol == 5
+    assert node_dyn_prec(tr, tr.root) == 1
+    let first_child = tr.children[node_children_start(rn)]
+    assert tr.nodes[first_child.to_u64()].symbol == 3
+}
+
+test "GLR parser preserves merge-per-level dynamic precedence and fragile marks after halts" {
+    let lang = load_language(build_glr_merge_per_level_grammar(.LFirst).view_of())?
+    let p = parser_new()
+    for n in [100u64, 200, 2100, 4300] {
+        let tr = parse_fresh(mut p, lang, std.text.repeat("a", n))
+        assert_root_ok(tr)
+        assert node_dyn_prec(tr, tr.root) == (n - 1).to_i32()
+    }
+    let m_lang = load_language(build_glr_merge_per_level_grammar(.MFirst).view_of())?
+    let m_tr = parse_fresh(mut p, m_lang, std.text.repeat("a", 200))
+    assert_root_ok(m_tr)
+    assert node_dyn_prec(m_tr, m_tr.root) == 199
+
+    // After v0 merges into v1 and halts (leaving v1 alone in heads), v1's next non-conflicting
+    // zero-child reduction (d) in the same round must still be marked FLAG_FRAGILE / STATE_NONE.
+    let fcells: Vec<u16> = Vec.filled(30, 0)
+    let fpairs: [(u64, u16); 9] = [
+        (5, 1), (6, 2), (7, 3), (9, 5),
+        (10, 3), (13, 4), (15, 2), (20, 4), (25, 5),
+    ]
+    for (idx, val) in fpairs {
+        fcells[idx] = val
+    }
+    let fmeta: [u8; 5] = [0, META_VIS_NAMED, META_VIS_NAMED, META_VIS_NAMED, META_VIS_NAMED]
+    let fraw = start_grammar("glrfrag", fcells.view_of(), fmeta, ["end", "a", "b", "d", "e"],
+        1, 6, 1, 6, 6)
+    push_entries(mut fraw, [(0, 0, 0), (0, 2, 0), (2, 1, 0), (3, 1, 0), (4, 1, 0), (5, 1, 0)])
+    push_reduce(mut fraw, 1, 0, 0, 0)
+    push_reduce(mut fraw, 2, 0, 0, 0)
+    push_reduce(mut fraw, 1, 1, 0, 0)
+    push_reduce(mut fraw, 3, 0, 0, 0)
+    push_reduce(mut fraw, 4, 2, 0, 0)
+    push_accept(mut fraw)
+    push_eof_lex(mut fraw)
+    let ftr = parse_fresh(mut p, load_language(fraw.view_of())?, "")
+    assert_root_ok(ftr)
+    let frn = ftr.nodes[ftr.root.to_u64()]
+    let d_id = ftr.children[node_children_start(frn) + 1]
+    let dn = ftr.nodes[d_id.to_u64()]
+    assert dn.symbol == 3
+    assert (dn.flags & FLAG_FRAGILE) != 0
+    assert dn.parse_state == STATE_NONE
+
+    // Valid epsilon-free ambiguous grammar S -> S S | S S S | a must not be truncated by aux_work.
+    let sss_cells: [u16; 18] = [0, 0, 0, 0, 1, 3, 2, 2, 0, 3, 1, 4, 4, 5, 5, 6, 7, 5]
+    let sss_raw = start_grammar(
+        "glrsss", sss_cells, [0, META_VISIBLE, META_VIS_NAMED], ["end", "a", "S"], 2, 6, 3, 8, 8,
+    )
+    push_entries(mut sss_raw, [
+        (0, 0, 0), (0, 1, 1), (1, 1, 1), (2, 1, 1), (3, 1, 1), (3, 2, 1), (5, 2, 1), (5, 3, 1),
+    ])
+    push_shift(mut sss_raw, 2)
+    push_reduce(mut sss_raw, 2, 1, 0, 0)
+    push_accept(mut sss_raw)
+    push_reduce(mut sss_raw, 2, 2, 0, 0)
+    push_shift(mut sss_raw, 2)
+    push_reduce(mut sss_raw, 2, 2, 0, 0)
+    push_reduce(mut sss_raw, 2, 3, 0, 0)
+    push_shift(mut sss_raw, 2)
+    push_single_a_lex(mut sss_raw)
+    let sss_tr = parse_fresh(mut p, load_language(sss_raw.view_of())?, std.text.repeat("a", 300))
+    assert_root_ok(sss_tr)
+    assert p.accept_count == 448
 }
 
 test "GLR reduce/reduce conflict resolves using signed dynamic precedence" {
@@ -2113,7 +2706,7 @@ test "seeded read_large_table_rle round-trips encoded tables and load_language s
     let base_small = build_sum_grammar(15, .Small)
     let base_empty = build_empty_grammar(15, "seed")
     let corrupt = Vec.with_capacity<u8>(512)
-    let hdr_vals: [u32; 6] = [0, 1, 2, 13, 16, 999]
+    let hdr_vals: [u32; 6] = [0, 1, 2, 12, 16, 999]
     let err_count: u64 = 0
     for _ in 0..96 {
         corrupt.clear()

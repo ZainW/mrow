@@ -258,8 +258,11 @@ priv fn prefixed_row_body(mut v: ui.View<u64>, deps: ui.Rev<Vec<str>>) {
     v.text(xs[0], xs[1], ui.StyleId.none())
 }
 
-priv fn assert_prefixed_rev_hit(mut _v: ui.View<u64>, _deps: ui.Rev<Vec<str>>) {
-    assert false
+priv fn rev_pair(move a: str, move b: str) -> ui.Rev<Vec<str>> {
+    let xs = Vec.new<str>()
+    xs.push(move a)
+    xs.push(move b)
+    ui.Rev.new(move xs)
 }
 
 priv fn shared_key_body(mut v: ui.View<u64>, deps: u64) {
@@ -275,119 +278,75 @@ priv fn assert_u64_hit(mut _v: ui.View<u64>, _d: u64) {
 }
 
 test "checked View.memo replays Rev<Vec<str>> with zero warm allocations and invalidates on edit" {
-    let labels = Vec.new<str>()
-    labels.push("Alpha")
-    labels.push("Beta")
-    let deps = ui.Rev.new(move labels)
+    let deps = rev_pair("Alpha", "Beta")
     let v = ui.View.new<u64>(16, 300.0, 200.0)
-    v.begin()
-    v.memo("rev_labels", deps, memo_rev_body)
-    assert v.decl.len() == 2 && v.decl.text_len[0] == 5 && v.decl.text_len[1] == 4
-    assert v.memo.entries.len() == 1
-    v.finish_build()
+    for first_len in [5u32, 7u32] {
+        if first_len == 7u32 { deps.edit({ mut xs: Vec<str> => xs[0] = "Updated" }) }
+        v.begin()
+        v.memo("rev_labels", deps, memo_rev_body)
+        assert v.decl.len() == 2 && v.decl.text_len[0] == first_len && v.decl.text_len[1] == 4
+        assert v.memo.entries.len() == 1
+        v.finish_build()
 
-    v.begin()
-    let warm = std.perf.heap_allocs()
-    v.memo("rev_labels", deps, assert_memo_rev_hit)
-    assert std.perf.heap_allocs() == warm
-    assert v.decl.len() == 2 && v.decl.text_len[0] == 5 && v.decl.text_len[1] == 4
-    assert v.memo.entries.len() == 1
-    v.finish_build()
-
-    deps.edit(|mut xs: Vec<str>| -> () { xs[0] = "Updated" })
-    v.begin()
-    v.memo("rev_labels", deps, memo_rev_body)
-    assert v.decl.text_len[0] == 7 && v.decl.text_len[1] == 4
-    assert v.memo.entries.len() == 1
-    v.finish_build()
-
-    v.begin()
-    let warm2 = std.perf.heap_allocs()
-    v.memo("rev_labels", deps, assert_memo_rev_hit)
-    assert std.perf.heap_allocs() == warm2
-    assert v.decl.text_len[0] == 7 && v.decl.text_len[1] == 4
+        v.begin()
+        let warm = std.perf.heap_allocs()
+        v.memo("rev_labels", deps, assert_memo_rev_hit)
+        assert std.perf.heap_allocs() == warm
+        assert v.decl.len() == 2 && v.decl.text_len[0] == first_len && v.decl.text_len[1] == 4
+        assert v.memo.entries.len() == 1
+        v.finish_build()
+    }
 }
 
 test "View.memo2 and View.memo3 track non-Copy borrowed deps and arguments" {
-    let labels = Vec.new<str>()
-    labels.push("A")
-    labels.push("B")
-    let deps = ui.Rev.new(move labels)
-    let dark = ui.Theme.dark()
-    let light = ui.Theme.light()
+    let deps = rev_pair("A", "B")
+    let themes = [(ui.Theme.dark(), 4u32), (ui.Theme.light(), 5u32)]
     let v = ui.View.new<u64>(16, 300.0, 200.0)
-    v.begin()
-    v.memo2("pair", dark, deps, memo2_body)
-    assert v.decl.len() == 2 && v.decl.text_len[0] == 1 && v.decl.text_len[1] == 4
-    v.finish_build()
+    for i in 0..themes.len() {
+        let theme_len = themes[i].1
+        v.begin()
+        v.memo2("pair", themes[i].0, deps, memo2_body)
+        assert v.decl.len() == 2 && v.decl.text_len[0] == 1 && v.decl.text_len[1] == theme_len
+        assert v.memo.entries.len() == 1
+        v.finish_build()
 
-    v.begin()
-    let warm = std.perf.heap_allocs()
-    v.memo2("pair", dark, deps, assert_memo2_hit)
-    assert std.perf.heap_allocs() == warm
-    assert v.decl.text_len[0] == 1 && v.decl.text_len[1] == 4
-    v.finish_build()
-
-    v.begin()
-    v.memo2("pair", light, deps, memo2_body)
-    assert v.decl.len() == 2 && v.decl.text_len[0] == 1 && v.decl.text_len[1] == 5
-    assert v.memo.entries.len() == 1
-    v.finish_build()
-
-    v.begin()
-    let warm_light = std.perf.heap_allocs()
-    v.memo2("pair", light, deps, assert_memo2_hit)
-    assert std.perf.heap_allocs() == warm_light
-    assert v.decl.text_len[0] == 1 && v.decl.text_len[1] == 5
-    v.finish_build()
+        v.begin()
+        let warm = std.perf.heap_allocs()
+        v.memo2("pair", themes[i].0, deps, assert_memo2_hit)
+        assert std.perf.heap_allocs() == warm
+        assert v.decl.text_len[0] == 1 && v.decl.text_len[1] == theme_len
+        v.finish_build()
+    }
 
     deps.edit(|mut xs: Vec<str>| -> () { xs[0] = "ABCD" })
     v.begin()
-    v.memo2("pair", light, deps, memo2_body)
+    v.memo2("pair", themes[1].0, deps, memo2_body)
     assert v.decl.text_len[0] == 4 && v.decl.text_len[1] == 5
     assert v.memo.entries.len() == 1
     v.finish_build()
 
     let v3 = ui.View.new<u64>(16, 300.0, 200.0)
-    v3.begin()
-    v3.memo3("triple", ui.tokens.Theme.Dark, deps, 1u64, memo3_body)
-    assert v3.decl.len() == 3 && v3.msgs.len() == 1 && v3.msgs[0] == 1u64
-    assert v3.decl.text_len[0] == 4 && v3.decl.text_len[1] == 4
-    v3.finish_build()
+    for n in [1u64, 2u64] {
+        v3.begin()
+        v3.memo3("triple", ui.tokens.Theme.Dark, deps, n, memo3_body)
+        assert v3.decl.len() == 3 && v3.msgs.len() == 1 && v3.msgs[0] == n
+        assert v3.decl.text_len[0] == 4 && v3.decl.text_len[1] == 4
+        assert v3.memo.entries.len() == 1
+        v3.finish_build()
 
-    v3.begin()
-    let warm3 = std.perf.heap_allocs()
-    v3.memo3("triple", ui.tokens.Theme.Dark, deps, 1u64, assert_memo3_hit)
-    assert std.perf.heap_allocs() == warm3
-    assert v3.decl.len() == 3 && v3.msgs[0] == 1u64
-    v3.finish_build()
-
-    v3.begin()
-    v3.memo3("triple", ui.tokens.Theme.Dark, deps, 2u64, memo3_body)
-    assert v3.msgs[0] == 2u64 && v3.decl.len() == 3 && v3.decl.text_len[0] == 4
-    assert v3.memo.entries.len() == 1
-    v3.finish_build()
-
-    v3.begin()
-    let warm3b = std.perf.heap_allocs()
-    v3.memo3("triple", ui.tokens.Theme.Dark, deps, 2u64, assert_memo3_hit)
-    assert std.perf.heap_allocs() == warm3b
-    assert v3.msgs[0] == 2u64 && v3.decl.text_len[1] == 4
+        v3.begin()
+        let warm3 = std.perf.heap_allocs()
+        v3.memo3("triple", ui.tokens.Theme.Dark, deps, n, assert_memo3_hit)
+        assert std.perf.heap_allocs() == warm3
+        assert v3.decl.len() == 3 && v3.msgs[0] == n && v3.decl.text_len[1] == 4
+        v3.finish_build()
+    }
 }
 
 test "View.memo_prefixed invalidates only the edited Rev row" {
-    let raw0 = Vec.new<str>()
-    raw0.push("r0")
-    raw0.push("A")
-    let row0 = ui.Rev.new(move raw0)
-    let raw1 = Vec.new<str>()
-    raw1.push("r1")
-    raw1.push("BB")
-    let row1 = ui.Rev.new(move raw1)
-    let raw2 = Vec.new<str>()
-    raw2.push("r2")
-    raw2.push("CCC")
-    let row2 = ui.Rev.new(move raw2)
+    let row0 = rev_pair("r0", "A")
+    let row1 = rev_pair("r1", "BB")
+    let row2 = rev_pair("r2", "CCC")
     let v = ui.View.new<u64>(16, 300.0, 200.0)
     v.begin()
     v.memo_prefixed("row", 0u64, row0, prefixed_row_body)
@@ -399,27 +358,27 @@ test "View.memo_prefixed invalidates only the edited Rev row" {
 
     v.begin()
     let warm = std.perf.heap_allocs()
-    v.memo_prefixed("row", 0u64, row0, assert_prefixed_rev_hit)
-    v.memo_prefixed("row", 1u64, row1, assert_prefixed_rev_hit)
-    v.memo_prefixed("row", 2u64, row2, assert_prefixed_rev_hit)
+    v.memo_prefixed("row", 0u64, row0, assert_memo_rev_hit)
+    v.memo_prefixed("row", 1u64, row1, assert_memo_rev_hit)
+    v.memo_prefixed("row", 2u64, row2, assert_memo_rev_hit)
     assert std.perf.heap_allocs() == warm
     assert v.decl.len() == 3
     v.finish_build()
 
     row1.edit(|mut xs: Vec<str>| -> () { xs[1] = "BBBBBB" })
     v.begin()
-    v.memo_prefixed("row", 0u64, row0, assert_prefixed_rev_hit)
+    v.memo_prefixed("row", 0u64, row0, assert_memo_rev_hit)
     v.memo_prefixed("row", 1u64, row1, prefixed_row_body)
-    v.memo_prefixed("row", 2u64, row2, assert_prefixed_rev_hit)
+    v.memo_prefixed("row", 2u64, row2, assert_memo_rev_hit)
     assert v.decl.len() == 3 && v.decl.text_len[0] == 1 && v.decl.text_len[1] == 6 && v.decl.text_len[2] == 3
     assert v.memo.entries.len() == 3
     v.finish_build()
 
     v.begin()
     let warm2 = std.perf.heap_allocs()
-    v.memo_prefixed("row", 0u64, row0, assert_prefixed_rev_hit)
-    v.memo_prefixed("row", 1u64, row1, assert_prefixed_rev_hit)
-    v.memo_prefixed("row", 2u64, row2, assert_prefixed_rev_hit)
+    v.memo_prefixed("row", 0u64, row0, assert_memo_rev_hit)
+    v.memo_prefixed("row", 1u64, row1, assert_memo_rev_hit)
+    v.memo_prefixed("row", 2u64, row2, assert_memo_rev_hit)
     assert std.perf.heap_allocs() == warm2
     assert v.decl.text_len[0] == 1 && v.decl.text_len[1] == 6 && v.decl.text_len[2] == 3
 }
@@ -474,6 +433,23 @@ priv fn memo2_swap_body(mut v: ui.View<u64>, a: u64, b: u64) {
 
 priv fn assert_memo2_swap_hit(mut _v: ui.View<u64>, _a: u64, _b: u64) {
     assert false
+}
+
+priv fn assert_memo2_swap_round(
+    mut v: ui.View<u64>, key: str, pair: (u64, u64), want: u64,
+) needs { std.test.Asserts } {
+    v.begin()
+    v.memo2(key, pair.0, pair.1, memo2_swap_body)
+    std.test.assert_msg(v.decl.len() == 1 && v.msgs[0] == want, "memo2 miss $key want=$want")
+    assert v.memo.entries.len() == 1
+    v.finish_build()
+
+    v.begin()
+    let warm = std.perf.heap_allocs()
+    v.memo2(key, pair.0, pair.1, assert_memo2_swap_hit)
+    assert std.perf.heap_allocs() == warm
+    std.test.assert_msg(v.msgs[0] == want, "memo2 hit $key want=$want")
+    v.finish_build()
 }
 
 priv fn memo_tuple_body(mut v: ui.View<u64>, deps: (u64, u64)) {
@@ -531,31 +507,21 @@ test "stamp_mix avoids absorbing operands and keeps memo2 invalidation on Rev ed
 
     let rev = ui.Rev.new(1u64)
     let v = ui.View.new<u64>(16, 300.0, 200.0)
-    v.begin()
-    v.memo2("k", rev, b_bad, memo2_absorbing_body)
-    assert v.decl.len() == 1 && v.msgs[0] == 1u64 + b_bad
-    assert v.memo.entries.len() == 1
-    v.finish_build()
+    for expected in [1u64, 2u64] {
+        if expected == 2u64 { rev.edit({ mut n: u64 => n = 2u64 }) }
+        v.begin()
+        v.memo2("k", rev, b_bad, memo2_absorbing_body)
+        assert v.decl.len() == 1 && v.msgs[0] == expected + b_bad
+        assert v.memo.entries.len() == 1
+        v.finish_build()
 
-    v.begin()
-    let warm = std.perf.heap_allocs()
-    v.memo2("k", rev, b_bad, assert_memo2_absorbing_hit)
-    assert std.perf.heap_allocs() == warm
-    assert v.msgs[0] == 1u64 + b_bad
-    v.finish_build()
-
-    rev.edit(|mut n: u64| -> () { n = 2u64 })
-    v.begin()
-    v.memo2("k", rev, b_bad, memo2_absorbing_body)
-    assert v.msgs[0] == 2u64 + b_bad
-    assert v.memo.entries.len() == 1
-    v.finish_build()
-
-    v.begin()
-    let warm2 = std.perf.heap_allocs()
-    v.memo2("k", rev, b_bad, assert_memo2_absorbing_hit)
-    assert std.perf.heap_allocs() == warm2
-    assert v.msgs[0] == 2u64 + b_bad
+        v.begin()
+        let warm = std.perf.heap_allocs()
+        v.memo2("k", rev, b_bad, assert_memo2_absorbing_hit)
+        assert std.perf.heap_allocs() == warm
+        assert v.msgs[0] == expected + b_bad
+        v.finish_build()
+    }
 }
 
 test "Stamp byte hashing rejects absorbing buffers and separates str from bytes" {
@@ -580,86 +546,39 @@ test "Stamp byte hashing rejects absorbing buffers and separates str from bytes"
 test "View.memo3 invalidates independently on theme, Rev, and scalar dependencies" {
     let rev = ui.Rev.new(1u64)
     let v = ui.View.new<u64>(16, 300.0, 200.0)
-    v.begin()
-    v.memo3("triple_deps", ui.tokens.Theme.Dark, rev, 10u64, memo3_triple_body)
-    assert v.decl.len() == 2 && v.decl.text_len[0] == 4 && v.msgs[0] == 11u64
-    assert v.memo.entries.len() == 1
-    v.finish_build()
+    let cases: [(ui.tokens.Theme, u64, u64, u32, u64); 4] = [
+        (.Dark, 1u64, 10u64, 4u32, 11u64),
+        (.Light, 1u64, 10u64, 5u32, 11u64),
+        (.Light, 2u64, 10u64, 5u32, 12u64),
+        (.Light, 2u64, 20u64, 5u32, 22u64),
+    ]
+    for (mode, rev_val, n, want_len, want_msg) in cases {
+        if rev.get() != rev_val { rev.edit({ mut x: u64 => x = rev_val }) }
+        v.begin()
+        v.memo3("triple_deps", mode, rev, n, memo3_triple_body)
+        std.test.assert_msg(
+            v.decl.len() == 2 && v.decl.text_len[0] == want_len && v.msgs[0] == want_msg,
+            "memo3 miss rev=$rev_val n=$n want_len=$want_len want_msg=$want_msg",
+        )
+        assert v.memo.entries.len() == 1
+        v.finish_build()
 
-    v.begin()
-    let warm0 = std.perf.heap_allocs()
-    v.memo3("triple_deps", ui.tokens.Theme.Dark, rev, 10u64, assert_memo3_triple_hit)
-    assert std.perf.heap_allocs() == warm0
-    assert v.decl.text_len[0] == 4 && v.msgs[0] == 11u64
-    v.finish_build()
-
-    v.begin()
-    v.memo3("triple_deps", ui.tokens.Theme.Light, rev, 10u64, memo3_triple_body)
-    assert v.decl.len() == 2 && v.decl.text_len[0] == 5 && v.msgs[0] == 11u64
-    assert v.memo.entries.len() == 1
-    v.finish_build()
-
-    v.begin()
-    let warm_a = std.perf.heap_allocs()
-    v.memo3("triple_deps", ui.tokens.Theme.Light, rev, 10u64, assert_memo3_triple_hit)
-    assert std.perf.heap_allocs() == warm_a
-    assert v.decl.text_len[0] == 5 && v.msgs[0] == 11u64
-    v.finish_build()
-
-    rev.edit(|mut n: u64| -> () { n = 2u64 })
-    v.begin()
-    v.memo3("triple_deps", ui.tokens.Theme.Light, rev, 10u64, memo3_triple_body)
-    assert v.decl.len() == 2 && v.decl.text_len[0] == 5 && v.msgs[0] == 12u64
-    assert v.memo.entries.len() == 1
-    v.finish_build()
-
-    v.begin()
-    let warm_b = std.perf.heap_allocs()
-    v.memo3("triple_deps", ui.tokens.Theme.Light, rev, 10u64, assert_memo3_triple_hit)
-    assert std.perf.heap_allocs() == warm_b
-    assert v.decl.text_len[0] == 5 && v.msgs[0] == 12u64
-    v.finish_build()
-
-    v.begin()
-    v.memo3("triple_deps", ui.tokens.Theme.Light, rev, 20u64, memo3_triple_body)
-    assert v.decl.len() == 2 && v.decl.text_len[0] == 5 && v.msgs[0] == 22u64
-    assert v.memo.entries.len() == 1
-    v.finish_build()
-
-    v.begin()
-    let warm_c = std.perf.heap_allocs()
-    v.memo3("triple_deps", ui.tokens.Theme.Light, rev, 20u64, assert_memo3_triple_hit)
-    assert std.perf.heap_allocs() == warm_c
-    assert v.decl.text_len[0] == 5 && v.msgs[0] == 22u64
+        v.begin()
+        let warm = std.perf.heap_allocs()
+        v.memo3("triple_deps", mode, rev, n, assert_memo3_triple_hit)
+        assert std.perf.heap_allocs() == warm
+        std.test.assert_msg(
+            v.decl.text_len[0] == want_len && v.msgs[0] == want_msg,
+            "memo3 hit rev=$rev_val n=$n want_len=$want_len want_msg=$want_msg",
+        )
+        v.finish_build()
+    }
 }
 
 test "View.memo2 is asymmetric and domain-separated from memo 2-tuples" {
     let v = ui.View.new<u64>(16, 300.0, 200.0)
-    v.begin()
-    v.memo2("swap", 1u64, 2u64, memo2_swap_body)
-    assert v.decl.len() == 1 && v.msgs[0] == 12u64
-    assert v.memo.entries.len() == 1
-    v.finish_build()
-
-    v.begin()
-    let warm = std.perf.heap_allocs()
-    v.memo2("swap", 1u64, 2u64, assert_memo2_swap_hit)
-    assert std.perf.heap_allocs() == warm
-    assert v.msgs[0] == 12u64
-    v.finish_build()
-
-    v.begin()
-    v.memo2("swap", 2u64, 1u64, memo2_swap_body)
-    assert v.msgs[0] == 21u64
-    assert v.memo.entries.len() == 1
-    v.finish_build()
-
-    v.begin()
-    let warm_swap = std.perf.heap_allocs()
-    v.memo2("swap", 2u64, 1u64, assert_memo2_swap_hit)
-    assert std.perf.heap_allocs() == warm_swap
-    assert v.msgs[0] == 21u64
-    v.finish_build()
+    assert_memo2_swap_round(mut v, "swap", (1u64, 2u64), 12u64)
+    assert_memo2_swap_round(mut v, "swap", (2u64, 1u64), 21u64)
 
     let w = ui.View.new<u64>(16, 300.0, 200.0)
     w.begin()
@@ -668,18 +587,7 @@ test "View.memo2 is asymmetric and domain-separated from memo 2-tuples" {
     assert w.memo.entries.len() == 1
     w.finish_build()
 
-    w.begin()
-    w.memo2("tuple_key", 1u64, 2u64, memo2_swap_body)
-    assert w.msgs[0] == 12u64
-    assert w.memo.entries.len() == 1
-    w.finish_build()
-
-    w.begin()
-    let warm_w = std.perf.heap_allocs()
-    w.memo2("tuple_key", 1u64, 2u64, assert_memo2_swap_hit)
-    assert std.perf.heap_allocs() == warm_w
-    assert w.msgs[0] == 12u64
-    w.finish_build()
+    assert_memo2_swap_round(mut w, "tuple_key", (1u64, 2u64), 12u64)
 
     let w2 = ui.View.new<u64>(16, 300.0, 200.0)
     w2.begin()

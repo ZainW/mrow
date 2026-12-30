@@ -51,7 +51,8 @@ test "a scene that says nothing of a field's selection draws the block and the c
     let sel = w.slab.shown.field_paints[0u64].mark
     let caret = w.slab.shown.field_paints[1u64].mark
     assert same(sel.fill, ui.Color.srgb(88u8, 132u8, 255u8, 0.32)) && sel.radius == 0.0
-    assert near(caret.at.w, 1.5) && near(caret.at.h, sel.at.h) && near(caret.at.y, sel.at.y) && sel.at.h > 16.5
+    assert near(caret.at.w, 1.5) && near(caret.at.h, sel.at.h) && near(caret.at.y, sel.at.y)
+    assert near(sel.at.h, 16.0) && sel.at.h > 15.5
 }
 
 test "with a look set the selection is the scene's colour behind the line of text, with no caret at its end" {

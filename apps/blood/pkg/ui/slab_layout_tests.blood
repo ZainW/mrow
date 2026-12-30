@@ -539,8 +539,7 @@ test "Fenwick.seek and VList.shown preserve leading, middle, trailing, and all-z
         v.item(0, "a", ui.Font.body())
         v.item(1, "extra", ui.Font.body())
     })
-    let laid = ui.engine.Laid.new(8)
-    ui.engine.place(v.decl, 100.0, 100.0, ui.OutlineText {}, mut laid)
+    let laid = place_with(v.decl, 100.0, 100.0, ui.OutlineText {})
     assert small.measured(v.decl, laid, 0u32)
     assert small.rows.height(0) == ui.engine.units(16.0)
 }
@@ -600,8 +599,7 @@ test "multiline View.text with explicit newlines sizes to widest line and full h
         let pad_st = v.style(ui.Style { pad: ui.Insets.xy(6.0, 4.0) })
         v.text_box("pad", "hi\nworld", .Fixed { pt: 50.0 }, .Hug, pad_st)
     })
-    let laid = ui.engine.Laid.new(16)
-    ui.engine.place(v.decl, 400.0, 200.0, ui.OutlineText {}, mut laid)
+    let laid = place_with(v.decl, 400.0, 200.0, ui.OutlineText {})
     // "world" is 5 scalars * 7.0 = 35.0; 2 lines * 16.0 = 32.0.
     assert laid.line[1] == 35.0 && laid.nat[1].h == 32.0 && laid.target[1].h == 32.0 && laid.probes[1] == 1u8
     assert laid.nat[2].w == 35.0 && laid.target[2].w == 35.0 && laid.target[2].h == 32.0 && laid.probes[2] == 1u8
@@ -617,8 +615,7 @@ test "empty labels and buttons in CellText use 1-row cell metrics and cell paddi
         v.text("empty_lbl", "", ui.StyleId.none())
         v.button("empty_btn", "", Msg.Go)
     })
-    let laid = ui.engine.Laid.new(8)
-    ui.engine.place(v.decl, 80.0, 24.0, CellText {}, mut laid)
+    let laid = place_with(v.decl, 80.0, 24.0, CellText {})
     assert laid.all_probes() == 0
     assert laid.nat[1].w == 0.0 && laid.nat[1].h == 1.0 && laid.base[1] == 1.0
     assert laid.nat[2].w == 2.0 && laid.nat[2].h == 1.0 && laid.base[2] == 1.0
@@ -631,8 +628,7 @@ test "grid Fr columns shrink to zero instead of snapping back to natural width w
             v.text("a", "fix", ui.StyleId.none())
             v.text("b", "very wide natural content", ui.StyleId.none())
         })
-        let laid = ui.engine.Laid.new(8)
-        ui.engine.place(v.decl, vw, 100.0, ui.OutlineText {}, mut laid)
+        let laid = place_with(v.decl, vw, 100.0, ui.OutlineText {})
         assert laid.track_w[1] == 0.0 && laid.target[2].w == 0.0
     }
 }
@@ -688,8 +684,7 @@ test "a Hug grid with Fr tracks sizes wide enough to keep cells unwrapped when r
             v.spacer("b", .Fixed(50.0), .Fixed(10.0))
         }
     }
-    let laid = ui.engine.Laid.new(v.decl.len())
-    ui.engine.place(v.decl, 1400.0, 200.0, ui.OutlineText {}, mut laid)
+    let laid = place_with(v.decl, 1400.0, 200.0, ui.OutlineText {})
     let o = ui.key("o")
     let g_a = target_rect(v.decl, laid, o.child("g").child("a"))
     let g_b = target_rect(v.decl, laid, o.child("g").child("b"))
@@ -981,6 +976,24 @@ priv fn node_ix(d: ui.engine.Decl, id: ui.Id) -> u64 {
     ix.to_u64()
 }
 
+priv fn place_with<T: ui.engine.TextSystem>(
+    decl: ui.engine.Decl, width: f32, height: f32, text: T,
+) -> ui.engine.Laid {
+    let laid = ui.engine.Laid.new(decl.len())
+    ui.engine.place(decl, width, height, text, mut laid)
+    laid
+}
+
+priv fn assert_single_line(
+    decl: ui.engine.Decl, laid: ui.engine.Laid, id: ui.Id, width: f32,
+) needs { std.test.Asserts } {
+    let ix = node_ix(decl, id)
+    let r = laid.target[ix]
+    let p = laid.probes[ix]
+    let ok = p == 1u8 && r.w == width && r.h == 16.0
+    std.test.assert_msg(ok, "probes=$p w=${r.w} (want $width) h=${r.h}")
+}
+
 test "Hug rows preserve exact f32 child widths when sums lose one ULP" {
     let v = ui.View.new<Msg>(32, 400.0, 200.0)
     v.col("root", ui.Box {}, |mut v| {
@@ -997,19 +1010,14 @@ test "Hug rows preserve exact f32 child widths when sums lose one ULP" {
             v.text_box("d", "delta", .Hug, .Hug, ui.StyleId.none())
         })
     })
-    let laid = ui.engine.Laid.new(32)
-    ui.engine.place(v.decl, 400.0, 200.0, ExactWidthText {}, mut laid)
+    let laid = place_with(v.decl, 400.0, 200.0, ExactWidthText {})
     let root = ui.Id.root().child("root")
-    let a = node_ix(v.decl, root.child("r1").child("a"))
-    let b = node_ix(v.decl, root.child("r1").child("b"))
-    assert laid.probes[a] == 1u8 && laid.probes[b] == 1u8
-    assert laid.target[a].w == ULP_ALPHA && laid.target[b].w == ULP_BETA
-    assert laid.target[a].h == 16.0 && laid.target[b].h == 16.0 && laid.target[a].y == laid.target[b].y
-    let g = node_ix(v.decl, root.child("r2").child("g"))
-    let d = node_ix(v.decl, root.child("r2").child("d"))
-    assert laid.probes[g] == 1u8 && laid.probes[d] == 1u8
-    assert laid.target[g].w == ULP_GAMMA && laid.target[d].w == ULP_DELTA
-    assert laid.target[g].h == 16.0 && laid.target[d].h == 16.0
+    let r1 = root.child("r1")
+    assert_single_line(v.decl, laid, r1.child("a"), ULP_ALPHA)
+    assert_single_line(v.decl, laid, r1.child("b"), ULP_BETA)
+    assert target_rect(v.decl, laid, r1.child("a")).y == target_rect(v.decl, laid, r1.child("b")).y
+    assert_single_line(v.decl, laid, root.child("r2").child("g"), ULP_GAMMA)
+    assert_single_line(v.decl, laid, root.child("r2").child("d"), ULP_DELTA)
     let fg = node_ix(v.decl, root.child("r_fit").child("g"))
     let fd = node_ix(v.decl, root.child("r_fit").child("d"))
     assert laid.probes[fg] == 1u8 && laid.probes[fd] == 1u8
@@ -1041,23 +1049,16 @@ test "Padded Hug text and nested padded Hug containers skip spurious ULP wraps" 
             v.text_box("d", "delta", .Hug, .Hug, ui.StyleId.none())
         })
     })
-    let laid = ui.engine.Laid.new(32)
-    ui.engine.place(v.decl, 400.0, 200.0, ExactWidthText {}, mut laid)
+    let laid = place_with(v.decl, 400.0, 200.0, ExactWidthText {})
     let root = ui.Id.root().child("root")
     let pt = node_ix(v.decl, root.child("pad_txt"))
     assert laid.target[pt].w == ULP_DELTA + 4.0 && laid.target[pt].w - 4.0 < ULP_DELTA
     assert laid.probes[pt] == 1u8 && laid.target[pt].h == 16.0
-    let na = node_ix(v.decl, root.child("nest_pair").child("row").child("a"))
-    let nb = node_ix(v.decl, root.child("nest_pair").child("row").child("b"))
-    assert laid.probes[na] == 1u8 && laid.probes[nb] == 1u8
-    assert laid.target[na].w == ULP_ALPHA && laid.target[nb].w == ULP_BETA
-    assert laid.target[na].h == 16.0 && laid.target[nb].h == 16.0
-    let ns = node_ix(v.decl, root.child("nest_single").child("row").child("d"))
-    assert laid.probes[ns] == 1u8 && laid.target[ns].w == ULP_DELTA && laid.target[ns].h == 16.0
-    let nf = node_ix(v.decl, root.child("nest_fill").child("row").child("d"))
-    assert laid.probes[nf] == 1u8 && laid.target[nf].w == ULP_DELTA && laid.target[nf].h == 16.0
-    let pr = node_ix(v.decl, root.child("pad_row").child("d"))
-    assert laid.probes[pr] == 1u8 && laid.target[pr].w == ULP_DELTA && laid.target[pr].h == 16.0
+    assert_single_line(v.decl, laid, root.child("nest_pair").child("row").child("a"), ULP_ALPHA)
+    assert_single_line(v.decl, laid, root.child("nest_pair").child("row").child("b"), ULP_BETA)
+    assert_single_line(v.decl, laid, root.child("nest_single").child("row").child("d"), ULP_DELTA)
+    assert_single_line(v.decl, laid, root.child("nest_fill").child("row").child("d"), ULP_DELTA)
+    assert_single_line(v.decl, laid, root.child("pad_row").child("d"), ULP_DELTA)
 }
 
 test "Constrained rows and Fixed text narrower than one line still wrap" {
@@ -1071,8 +1072,7 @@ test "Constrained rows and Fixed text narrower than one line still wrap" {
         v.text_box("fix", "delta", .Fixed(40.0), .Hug, ui.StyleId.none())
         v.text_box("fix_pad", "delta", .Fixed(ULP_DELTA + 4.0), .Hug, pad2_st)
     })
-    let laid = ui.engine.Laid.new(16)
-    ui.engine.place(v.decl, 400.0, 200.0, ExactWidthText {}, mut laid)
+    let laid = place_with(v.decl, 400.0, 200.0, ExactWidthText {})
     let root = ui.Id.root().child("root")
     let na = node_ix(v.decl, root.child("narrow").child("a"))
     let nb = node_ix(v.decl, root.child("narrow").child("b"))
@@ -1089,8 +1089,7 @@ test "Constrained rows and Fixed text narrower than one line still wrap" {
         v.text_box("a", "alpha", .Hug, .Hug, ui.StyleId.none())
         v.text_box("b", "beta", .Hug, .Hug, ui.StyleId.none())
     })
-    let laid2 = ui.engine.Laid.new(8)
-    ui.engine.place(v2.decl, 90.0, 100.0, ExactWidthText {}, mut laid2)
+    let laid2 = place_with(v2.decl, 90.0, 100.0, ExactWidthText {})
     let vp = ui.Id.root().child("vp")
     let va = node_ix(v2.decl, vp.child("a"))
     let vb = node_ix(v2.decl, vp.child("b"))
@@ -1118,8 +1117,7 @@ test "Saturated MAX_LAYOUT_F32 widths still wrap and split instead of taking unn
             v.text_box("t", "max", .Hug, .Hug, ui.StyleId.none())
         })
     })
-    let laid = ui.engine.Laid.new(16)
-    ui.engine.place(v.decl, m, 200.0, ExactWidthText {}, mut laid)
+    let laid = place_with(v.decl, m, 200.0, ExactWidthText {})
     let root = ui.Id.root().child("root")
     let pm = node_ix(v.decl, root.child("pad_max"))
     assert laid.probes[pm] == 2u8 && laid.target[pm].h == 32.0
@@ -1162,16 +1160,12 @@ test "Hug rows preserve common width of equal Fill texts without inflating unequ
             v.text_box("d2", "delta", .Fill, .Hug, ui.StyleId.none())
         })
     })
-    let laid = ui.engine.Laid.new(32)
-    ui.engine.place(v.decl, 400.0, 200.0, ExactWidthText {}, mut laid)
+    let laid = place_with(v.decl, 400.0, 200.0, ExactWidthText {})
     let root = ui.Id.root().child("root")
     let eq = node_ix(v.decl, root.child("eq"))
     assert (laid.target[eq].w - 6.0) / 2.0 < ULP_DELTA
-    let eq1 = node_ix(v.decl, root.child("eq").child("d1"))
-    let eq2 = node_ix(v.decl, root.child("eq").child("d2"))
-    assert laid.probes[eq1] == 1u8 && laid.probes[eq2] == 1u8
-    assert laid.target[eq1].w == ULP_DELTA && laid.target[eq2].w == ULP_DELTA
-    assert laid.target[eq1].h == 16.0 && laid.target[eq2].h == 16.0
+    assert_single_line(v.decl, laid, root.child("eq").child("d1"), ULP_DELTA)
+    assert_single_line(v.decl, laid, root.child("eq").child("d2"), ULP_DELTA)
     let m1 = node_ix(v.decl, root.child("mix").child("d1"))
     let ma = node_ix(v.decl, root.child("mix").child("a"))
     let m2 = node_ix(v.decl, root.child("mix").child("d2"))
@@ -1192,8 +1186,7 @@ test "Hug rows preserve common width of equal Fill texts without inflating unequ
         v.text_box("d1", "delta", .Fill, .Hug, ui.StyleId.none())
         v.text_box("d2", "delta", .Fill, .Hug, ui.StyleId.none())
     })
-    let laid2 = ui.engine.Laid.new(8)
-    ui.engine.place(v2.decl, 100.0, 100.0, ExactWidthText {}, mut laid2)
+    let laid2 = place_with(v2.decl, 100.0, 100.0, ExactWidthText {})
     let nr = ui.Id.root().child("narrow")
     let n1 = node_ix(v2.decl, nr.child("d1"))
     let n2 = node_ix(v2.decl, nr.child("d2"))
@@ -1202,6 +1195,13 @@ test "Hug rows preserve common width of equal Fill texts without inflating unequ
 }
 
 priv fn approx(a: f32, b: f32) -> bool { (a - b).abs() < 0.001 }
+
+priv fn overflow_row(mut v: ui.View<Msg>, key: str, mode: ui.Justify) {
+    v.row(key, ui.Box.fixed(50.0, 20.0).with_justify(mode)) { mut v =>
+        v.col("a", ui.Box.fixed(40.0, 20.0)) { mut _v => }
+        v.col("b", ui.Box.fixed(40.0, 20.0)) { mut _v => }
+    }
+}
 
 priv fn run_justify(horizontal: bool, justify: ui.Justify, count: u64, gap: f32) -> Vec<f32> {
     let v = ui.View.new<Msg>(16u64, 200.0, 200.0)
@@ -1220,8 +1220,7 @@ priv fn run_justify(horizontal: bool, justify: ui.Justify, count: u64, gap: f32)
             }
         })
     }
-    let laid = ui.engine.Laid.new(16u64)
-    ui.engine.place(v.decl, 200.0, 200.0, ui.OutlineText {}, mut laid)
+    let laid = place_with(v.decl, 200.0, 200.0, ui.OutlineText {})
     let out: Vec<f32> = []
     for k in 0u64..count {
         let r = laid.target[k + 1u64]
@@ -1276,14 +1275,8 @@ test "Justify covers all 6 modes for 0..=3 children with and without gap in Row 
     let v = ui.View.new<Msg>(32u64, 100.0, 200.0)
     v.begin()
     v.col("root", ui.Box.fixed(100.0, 200.0), |mut v| {
-        v.row("over_c", ui.Box.fixed(50.0, 20.0).with_justify(ui.Justify.Center), |mut v| {
-            v.col("a", ui.Box.fixed(40.0, 20.0), |mut _v| {})
-            v.col("b", ui.Box.fixed(40.0, 20.0), |mut _v| {})
-        })
-        v.row("over_e", ui.Box.fixed(50.0, 20.0).with_justify(ui.Justify.End), |mut v| {
-            v.col("a", ui.Box.fixed(40.0, 20.0), |mut _v| {})
-            v.col("b", ui.Box.fixed(40.0, 20.0), |mut _v| {})
-        })
+        overflow_row(mut v, "over_c", ui.Justify.Center)
+        overflow_row(mut v, "over_e", ui.Justify.End)
         v.col("over_col_e", ui.Box.fixed(50.0, 20.0).with_gap(10.0).with_justify(ui.Justify.End), |mut v| {
             v.col("a", ui.Box.fixed(50.0, 30.0), |mut _v| {})
             v.col("b", ui.Box.fixed(50.0, 30.0), |mut _v| {})
@@ -1291,40 +1284,28 @@ test "Justify covers all 6 modes for 0..=3 children with and without gap in Row 
         v.col("over_col_c", ui.Box.fixed(50.0, 20.0).with_justify(ui.Justify.Center), |mut v| {
             v.col("a", ui.Box.fixed(50.0, 50.0), |mut _v| {})
         })
-        v.row("over_sb", ui.Box.fixed(50.0, 20.0).with_justify(ui.Justify.SpaceBetween), |mut v| {
-            v.col("a", ui.Box.fixed(40.0, 20.0), |mut _v| {})
-            v.col("b", ui.Box.fixed(40.0, 20.0), |mut _v| {})
-        })
-        v.row("over_sa", ui.Box.fixed(50.0, 20.0).with_justify(ui.Justify.SpaceAround), |mut v| {
-            v.col("a", ui.Box.fixed(40.0, 20.0), |mut _v| {})
-            v.col("b", ui.Box.fixed(40.0, 20.0), |mut _v| {})
-        })
-        v.row("over_se", ui.Box.fixed(50.0, 20.0).with_justify(ui.Justify.SpaceEvenly), |mut v| {
-            v.col("a", ui.Box.fixed(40.0, 20.0), |mut _v| {})
-            v.col("b", ui.Box.fixed(40.0, 20.0), |mut _v| {})
-        })
+        overflow_row(mut v, "over_sb", ui.Justify.SpaceBetween)
+        overflow_row(mut v, "over_sa", ui.Justify.SpaceAround)
+        overflow_row(mut v, "over_se", ui.Justify.SpaceEvenly)
         v.scroll("scr", ui.Box.fixed(100.0, 60.0).with_justify(ui.Justify.End), |mut v| {
             v.col("item", ui.Box.fixed(100.0, 20.0), |mut _v| {})
         })
     })
-    let laid = ui.engine.Laid.new(32u64)
-    ui.engine.place(v.decl, 100.0, 200.0, ui.OutlineText {}, mut laid)
+    let laid = place_with(v.decl, 100.0, 200.0, ui.OutlineText {})
     let root = ui.Id.root().child("root")
-    assert laid.target[node_ix(v.decl, root.child("over_c").child("a"))].x == -15.0
-    assert laid.target[node_ix(v.decl, root.child("over_c").child("b"))].x == 25.0
-    assert laid.target[node_ix(v.decl, root.child("over_e").child("a"))].x == -30.0
-    assert laid.target[node_ix(v.decl, root.child("over_e").child("b"))].x == 10.0
+    for (key, ax, bx) in [
+        ("over_c", -15.0f32, 25.0f32), ("over_e", -30.0, 10.0),
+        ("over_sb", 0.0, 40.0), ("over_sa", 0.0, 40.0), ("over_se", 0.0, 40.0),
+    ] {
+        let row = root.child(key)
+        std.test.assert_msg(target_rect(v.decl, laid, row.child("a")).x == ax, "$key.a")
+        std.test.assert_msg(target_rect(v.decl, laid, row.child("b")).x == bx, "$key.b")
+    }
     // over_col_e spans y=[40, 60); used=70 (30+10+30), slack=-50 -> bottom-anchored at y=60.
     assert laid.target[node_ix(v.decl, root.child("over_col_e").child("a"))].y == -10.0
     assert laid.target[node_ix(v.decl, root.child("over_col_e").child("b"))].y == 30.0
     // over_col_c spans y=[60, 80); used=50, slack=-30 -> centered at y=70 (45..95).
     assert laid.target[node_ix(v.decl, root.child("over_col_c").child("a"))].y == 45.0
-    assert laid.target[node_ix(v.decl, root.child("over_sb").child("a"))].x == 0.0
-    assert laid.target[node_ix(v.decl, root.child("over_sb").child("b"))].x == 40.0
-    assert laid.target[node_ix(v.decl, root.child("over_sa").child("a"))].x == 0.0
-    assert laid.target[node_ix(v.decl, root.child("over_sa").child("b"))].x == 40.0
-    assert laid.target[node_ix(v.decl, root.child("over_se").child("a"))].x == 0.0
-    assert laid.target[node_ix(v.decl, root.child("over_se").child("b"))].x == 40.0
     assert laid.target[node_ix(v.decl, root.child("scr").child("item"))].y == 140.0
 }
 
@@ -1364,8 +1345,7 @@ test "min/max layout bounds clamp intrinsic and assigned sizes, wrap text at max
             v.col("c", ui.Box.fill().with_max(0.0, 30.0), |mut _v| {})
         })
     })
-    let laid = ui.engine.Laid.new(64u64)
-    ui.engine.place(v.decl, 400.0, 400.0, ui.OutlineText {}, mut laid)
+    let laid = place_with(v.decl, 400.0, 400.0, ui.OutlineText {})
     let root = ui.Id.root().child("root")
 
     let fl = laid.target[node_ix(v.decl, root.child("floor"))]
@@ -1430,8 +1410,7 @@ test "min/max layout bounds clamp intrinsic and assigned sizes, wrap text at max
             v.decl.min_w[v.decl.len() - 1] = 10.0
         })
     })
-    let laid2 = ui.engine.Laid.new(32u64)
-    ui.engine.place(v2.decl, 500.0, 500.0, ExactWidthText {}, mut laid2)
+    let laid2 = place_with(v2.decl, 500.0, 500.0, ExactWidthText {})
     let r2 = ui.Id.root().child("r2")
     assert laid2.target[0u64].w == 200.0 && laid2.target[0u64].h == 260.0
     assert laid2.target[node_ix(v2.decl, r2.child("min_redist").child("big"))].w == 140.0
@@ -1440,66 +1419,49 @@ test "min/max layout bounds clamp intrinsic and assigned sizes, wrap text at max
     assert laid2.target[node_ix(v2.decl, r2.child("col_redist").child("bot"))].h == 150.0
     let u_ix = node_ix(v2.decl, r2.child("ulp_ok"))
     assert laid2.probes[u_ix] == 1u8 && laid2.target[u_ix].h == 16.0
-    let ufm_row = node_ix(v2.decl, r2.child("ulp_fill_max"))
-    let ufm_d = node_ix(v2.decl, r2.child("ulp_fill_max").child("d"))
-    assert laid2.target[ufm_row].w - 4.0 < ULP_DELTA
-    assert laid2.probes[ufm_d] == 1u8 && laid2.target[ufm_d].h == 16.0 && laid2.target[ufm_d].w == ULP_DELTA
-    let ufn_d = node_ix(v2.decl, r2.child("ulp_fill_min").child("d"))
-    assert laid2.probes[ufn_d] == 1u8 && laid2.target[ufn_d].h == 16.0 && laid2.target[ufn_d].w == ULP_DELTA
-    let upm_row = node_ix(v2.decl, r2.child("ulp_pair_max"))
-    let upm_1 = node_ix(v2.decl, r2.child("ulp_pair_max").child("d1"))
-    let upm_2 = node_ix(v2.decl, r2.child("ulp_pair_max").child("d2"))
-    assert (laid2.target[upm_row].w - 6.0) / 2.0 < ULP_DELTA
-    assert laid2.probes[upm_1] == 1u8 && laid2.target[upm_1].h == 16.0 && laid2.target[upm_1].w == ULP_DELTA
-    assert laid2.probes[upm_2] == 1u8 && laid2.target[upm_2].h == 16.0 && laid2.target[upm_2].w == ULP_DELTA
-    let upn_1 = node_ix(v2.decl, r2.child("ulp_pair_min").child("d1"))
-    let upn_2 = node_ix(v2.decl, r2.child("ulp_pair_min").child("d2"))
-    assert laid2.probes[upn_1] == 1u8 && laid2.target[upn_1].h == 16.0 && laid2.target[upn_1].w == ULP_DELTA
-    assert laid2.probes[upn_2] == 1u8 && laid2.target[upn_2].h == 16.0 && laid2.target[upn_2].w == ULP_DELTA
+    assert target_rect(v2.decl, laid2, r2.child("ulp_fill_max")).w - 4.0 < ULP_DELTA
+    assert_single_line(v2.decl, laid2, r2.child("ulp_fill_max").child("d"), ULP_DELTA)
+    assert_single_line(v2.decl, laid2, r2.child("ulp_fill_min").child("d"), ULP_DELTA)
+    assert (target_rect(v2.decl, laid2, r2.child("ulp_pair_max")).w - 6.0) / 2.0 < ULP_DELTA
+    assert_single_line(v2.decl, laid2, r2.child("ulp_pair_max").child("d1"), ULP_DELTA)
+    assert_single_line(v2.decl, laid2, r2.child("ulp_pair_max").child("d2"), ULP_DELTA)
+    assert_single_line(v2.decl, laid2, r2.child("ulp_pair_min").child("d1"), ULP_DELTA)
+    assert_single_line(v2.decl, laid2, r2.child("ulp_pair_min").child("d2"), ULP_DELTA)
 }
 
 priv fn hug_item(mut v: ui.View<u64>, key: str, want: f32, min_w: f32) {
     v.row(key, ui.Box { w: .Hug, min_w }) { mut v => v.spacer("x", .Fixed(want), .Fixed(10.0)) }
 }
 
+priv fn hug_row(mut v: ui.View<u64>, key: str, width: f32, items: [(str, f32, f32)]) {
+    v.row(key, ui.Box { w: .Fixed(width), h: .Fixed(20.0) }) { mut v =>
+        for (k, want, min_w) in items { hug_item(mut v, k, want, min_w) }
+    }
+}
+
 test "row Hug siblings honor min_w floors without overflowing regardless of child order" {
     let v = ui.View.empty<u64>(400.0, 200.0)
     v.col("o", ui.Box {}) { mut v =>
-        v.row("ba", ui.Box { w: .Fixed(200.0), h: .Fixed(20.0) }) { mut v =>
-            hug_item(mut v, "b", 300.0, 0.0)
-            hug_item(mut v, "a", 300.0, 150.0)
-        }
-        v.row("ab", ui.Box { w: .Fixed(200.0), h: .Fixed(20.0) }) { mut v =>
-            hug_item(mut v, "a", 300.0, 150.0)
-            hug_item(mut v, "b", 300.0, 0.0)
-        }
-        v.row("tri", ui.Box { w: .Fixed(200.0), h: .Fixed(20.0) }) { mut v =>
-            hug_item(mut v, "w", 300.0, 0.0)
-            hug_item(mut v, "c", 20.0, 0.0)
-            hug_item(mut v, "f", 300.0, 150.0)
-        }
+        hug_row(mut v, "ba", 200.0, [("b", 300.0, 0.0), ("a", 300.0, 150.0)])
+        hug_row(mut v, "ab", 200.0, [("a", 300.0, 150.0), ("b", 300.0, 0.0)])
+        hug_row(mut v, "tri", 200.0, [("w", 300.0, 0.0), ("c", 20.0, 0.0), ("f", 300.0, 150.0)])
         v.row("gap", ui.Box { w: .Fixed(200.0), h: .Fixed(20.0), gap: 10.0 }) { mut v =>
             v.spacer("z", .Hug, .Fixed(10.0))
             hug_item(mut v, "w", 300.0, 0.0)
             hug_item(mut v, "f", 300.0, 140.0)
         }
-        v.row("over", ui.Box { w: .Fixed(200.0), h: .Fixed(20.0) }) { mut v =>
-            hug_item(mut v, "w", 300.0, 0.0)
-            hug_item(mut v, "f1", 300.0, 120.0)
-            hug_item(mut v, "f2", 300.0, 120.0)
-        }
+        hug_row(mut v, "over", 200.0, [
+            ("w", 300.0, 0.0), ("f1", 300.0, 120.0), ("f2", 300.0, 120.0),
+        ])
         v.row("minwins", ui.Box { w: .Fixed(200.0), h: .Fixed(20.0) }) { mut v =>
             hug_item(mut v, "w", 300.0, 0.0)
             v.row("f", ui.Box { w: .Hug, min_w: 150.0, max_w: 80.0 }) { mut v =>
                 v.spacer("x", .Fixed(300.0), .Fixed(10.0))
             }
         }
-        v.row("ulp", ui.Box { w: .Fixed(1.5), h: .Fixed(20.0) }) { mut v =>
-            hug_item(mut v, "a", 3.0, 0.0)
-            hug_item(mut v, "b", 3.0, 0.0)
-            hug_item(mut v, "c", 3.0, 0.0)
-            hug_item(mut v, "d", 3.0, 0.5)
-        }
+        hug_row(mut v, "ulp", 1.5, [
+            ("a", 3.0, 0.0), ("b", 3.0, 0.0), ("c", 3.0, 0.0), ("d", 3.0, 0.5),
+        ])
         v.row("stag", ui.Box { w: .Fixed(12800.0), h: .Fixed(20.0) }) { mut v =>
             let delta: f32 = 1.0 / 1024.0
             for k in 0..64 {
@@ -1514,8 +1476,7 @@ test "row Hug siblings honor min_w floors without overflowing regardless of chil
             for k in 0..60 { v.spacer("z$k", .Hug, .Fixed(10.0)) }
         }
     }
-    let laid = ui.engine.Laid.new(v.decl.len())
-    ui.engine.place(v.decl, 400.0, 200.0, ui.OutlineText {}, mut laid)
+    let laid = place_with(v.decl, 400.0, 200.0, ui.OutlineText {})
     let o = ui.key("o")
     let ba_a = target_rect(v.decl, laid, o.child("ba").child("a"))
     let ab_b = target_rect(v.decl, laid, o.child("ab").child("b"))
@@ -1549,51 +1510,31 @@ test "row Hug siblings honor min_w floors without overflowing regardless of chil
 }
 
 test "row Hug slack stays in f64 and rounds room down without overflow or starvation" {
+    let quad_cases: [(str, f32, f32, f32); 3] = [
+        ("r25", 2.5, 3.0, 1.5), ("r46", 46.5, 50.0, 13.95), ("r179", 179.0, 200.0, 50.3),
+    ]
     let v = ui.View.empty<u64>(400.0, 200.0)
     v.col("o", ui.Box {}) { mut v =>
-        v.row("r25", ui.Box { w: .Fixed(2.5), h: .Fixed(20.0) }) { mut v =>
-            hug_item(mut v, "a", 3.0, 0.0)
-            hug_item(mut v, "b", 3.0, 0.0)
-            hug_item(mut v, "c", 3.0, 0.0)
-            hug_item(mut v, "d", 3.0, 1.5)
+        for (key, width, want, d_min) in quad_cases {
+            hug_row(mut v, key, width, [
+                ("a", want, 0.0), ("b", want, 0.0), ("c", want, 0.0), ("d", want, d_min),
+            ])
         }
-        v.row("r46", ui.Box { w: .Fixed(46.5), h: .Fixed(20.0) }) { mut v =>
-            hug_item(mut v, "a", 50.0, 0.0)
-            hug_item(mut v, "b", 50.0, 0.0)
-            hug_item(mut v, "c", 50.0, 0.0)
-            hug_item(mut v, "d", 50.0, 13.95)
-        }
-        v.row("r179", ui.Box { w: .Fixed(179.0), h: .Fixed(20.0) }) { mut v =>
-            hug_item(mut v, "a", 200.0, 0.0)
-            hug_item(mut v, "b", 200.0, 0.0)
-            hug_item(mut v, "c", 200.0, 0.0)
-            hug_item(mut v, "d", 200.0, 50.3)
-        }
-        v.row("r100", ui.Box { w: .Fixed(100.0), h: .Fixed(20.0) }) { mut v =>
-            hug_item(mut v, "a", 10.1, 0.0)
-            hug_item(mut v, "b", 100.0, 0.0)
-            hug_item(mut v, "c", 100.0, 50.0)
-        }
-        v.row("big_fwd", ui.Box { w: .Fixed(16777218.0), h: .Fixed(20.0) }) { mut v =>
-            hug_item(mut v, "a", 10.0, 0.0)
-            hug_item(mut v, "b", 10.0, 0.0)
-            hug_item(mut v, "f", 16777216.0, 16777216.0)
-        }
-        v.row("big_rev", ui.Box { w: .Fixed(16777218.0), h: .Fixed(20.0) }) { mut v =>
-            hug_item(mut v, "f", 16777216.0, 16777216.0)
-            hug_item(mut v, "a", 10.0, 0.0)
-            hug_item(mut v, "b", 10.0, 0.0)
-        }
+        hug_row(mut v, "r100", 100.0, [("a", 10.1, 0.0), ("b", 100.0, 0.0), ("c", 100.0, 50.0)])
+        hug_row(mut v, "big_fwd", 16777218.0, [
+            ("a", 10.0, 0.0), ("b", 10.0, 0.0), ("f", 16777216.0, 16777216.0),
+        ])
+        hug_row(mut v, "big_rev", 16777218.0, [
+            ("f", 16777216.0, 16777216.0), ("a", 10.0, 0.0), ("b", 10.0, 0.0),
+        ])
         v.row("r1440", ui.Box { w: .Fixed(1440.0), h: .Fixed(20.0) }) { mut v =>
             for k in 0..5 { hug_item(mut v, "s$k", 10.0, 0.0) }
             hug_item(mut v, "f", 1440.0, 1439.999)
         }
-        v.row("cmp_fwd", ui.Box { w: .Fixed(67108864.0), h: .Fixed(20.0) }) { mut v =>
-            hug_item(mut v, "a", 67108864.0, 0.0)
-            hug_item(mut v, "b", 67108864.0, 0.0)
-            hug_item(mut v, "c", 1.0, 0.0)
-            hug_item(mut v, "f", 67108864.0, 33554428.0)
-        }
+        hug_row(mut v, "cmp_fwd", 67108864.0, [
+            ("a", 67108864.0, 0.0), ("b", 67108864.0, 0.0),
+            ("c", 1.0, 0.0), ("f", 67108864.0, 33554428.0),
+        ])
         v.row("r960", ui.Box { w: .Fixed(960.0), h: .Fixed(20.0) }) { mut v =>
             for k in 0..9 { hug_item(mut v, "s$k", 1920.0, 0.0) }
             hug_item(mut v, "f", 1920.0, 128.0)
@@ -1608,39 +1549,20 @@ test "row Hug slack stays in f64 and rounds room down without overflow or starva
             v.spacer("c", .Fixed(8.0), .Fixed(10.0))
         }
     }
-    let laid = ui.engine.Laid.new(v.decl.len())
-    ui.engine.place(v.decl, 400.0, 200.0, ui.OutlineText {}, mut laid)
+    let laid = place_with(v.decl, 400.0, 200.0, ui.OutlineText {})
     let o = ui.key("o")
 
-    let r25 = o.child("r25")
-    let r25_d = target_rect(v.decl, laid, r25.child("d"))
-    let r25_sum = target_rect(v.decl, laid, r25.child("a")).w.to_f64()
-        + target_rect(v.decl, laid, r25.child("b")).w.to_f64()
-        + target_rect(v.decl, laid, r25.child("c")).w.to_f64()
-        + r25_d.w.to_f64()
-    assert r25_d.w == 1.5
-    assert r25_sum <= 2.5
-    assert r25_d.x + r25_d.w <= 2.5
-
-    let r46 = o.child("r46")
-    let r46_d = target_rect(v.decl, laid, r46.child("d"))
-    let r46_sum = target_rect(v.decl, laid, r46.child("a")).w.to_f64()
-        + target_rect(v.decl, laid, r46.child("b")).w.to_f64()
-        + target_rect(v.decl, laid, r46.child("c")).w.to_f64()
-        + r46_d.w.to_f64()
-    assert r46_d.w == 13.95
-    assert r46_sum <= 46.5
-    assert r46_d.x + r46_d.w <= 46.5
-
-    let r179 = o.child("r179")
-    let r179_d = target_rect(v.decl, laid, r179.child("d"))
-    let r179_sum = target_rect(v.decl, laid, r179.child("a")).w.to_f64()
-        + target_rect(v.decl, laid, r179.child("b")).w.to_f64()
-        + target_rect(v.decl, laid, r179.child("c")).w.to_f64()
-        + r179_d.w.to_f64()
-    assert r179_d.w == 50.3
-    assert r179_sum <= 179.0
-    assert r179_d.x + r179_d.w <= 179.0
+    for (key, width, _want, d_min) in quad_cases {
+        let row = o.child(key)
+        let d = target_rect(v.decl, laid, row.child("d"))
+        let sum = target_rect(v.decl, laid, row.child("a")).w.to_f64()
+            + target_rect(v.decl, laid, row.child("b")).w.to_f64()
+            + target_rect(v.decl, laid, row.child("c")).w.to_f64()
+            + d.w.to_f64()
+        std.test.assert_msg(d.w == d_min, "$key: d.w=${d.w} want=$d_min")
+        std.test.assert_msg(sum <= width.to_f64(), "$key: sum=$sum want<=$width")
+        std.test.assert_msg(d.x + d.w <= width, "$key: end=${d.x + d.w} want<=$width")
+    }
 
     let r100 = o.child("r100")
     let r100_a = target_rect(v.decl, laid, r100.child("a")).w
@@ -1706,8 +1628,7 @@ test "Row Align.Baseline centers the baseline group vertically inside a taller F
             v.text("body", "body", ui.StyleId.none())
         })
     })
-    let laid = ui.engine.Laid.new(16u64)
-    ui.engine.place(v.decl, 300.0, 200.0, ui.OutlineText {}, mut laid)
+    let laid = place_with(v.decl, 300.0, 200.0, ui.OutlineText {})
     let root = ui.Id.root().child("root")
     let row_ix = node_ix(v.decl, root.child("tall"))
     let big_ix = node_ix(v.decl, root.child("tall").child("big"))
@@ -1785,8 +1706,7 @@ test "resolved_base for bordered Scroll and List matches grow_h inset_span" {
             v.text_box("d", "Dd", .Fill, .Fixed(16.0), ui.StyleId.none())
         })
     })
-    let laid = ui.engine.Laid.new(32u64)
-    ui.engine.place(v.decl, 300.0, 200.0, ui.OutlineText {}, mut laid)
+    let laid = place_with(v.decl, 300.0, 200.0, ui.OutlineText {})
     let root = ui.Id.root().child("root")
     let brow = root.child("brow")
     let ref_ix = node_ix(v.decl, brow.child("ref"))
@@ -1819,6 +1739,136 @@ test "resolved_base for bordered Scroll and List matches grow_h inset_span" {
     assert laid.target[lsc_d].y == laid.target[lsc_ix].y + 2.0 && laid.base[lsc_ix] == 14.0
     // Uncached collapsed height on a non-collapsed Scroll also drops sy0 to 0.
     assert ui.engine.resolved_base(v.decl, laid, sc_ix, 8.0) == 14.0
+}
+
+test "bordered Scroll and List inset child width and Hug size by border_w" {
+    let v = ui.View.new<Msg>(64u64, 400.0, 400.0)
+    v.begin()
+    let bordered = v.style(ui.Style { border_w: 8.0, pad: ui.Insets.all(2.0) })
+    let asym = v.style(ui.Style {
+        border_w: 8.0
+        pad: ui.Insets { left: 2.0, top: 3.0, right: 6.0, bottom: 5.0 }
+    })
+    let rtl_bordered = v.style(ui.Style {
+        direction: .RightToLeft
+        border_w: 8.0
+        pad: ui.Insets { left: 2.0, top: 0.0, right: 6.0, bottom: 0.0 }
+    })
+    let wrap_bordered = v.style(ui.Style { border_w: 8.0, pad: ui.Insets.zero() })
+    let at = ui.ListAt { first: 0u64, end: 1u64, anchor: 0u64, top: 0.0, sticky: .None, count: 1u64 }
+    v.col("root", ui.Box.fixed(400.0, 400.0), |mut v| {
+        v.scroll("scr", ui.Box { w: .Fixed(200.0), h: .Fixed(60.0), style: bordered }, |mut v| {
+            v.spacer("in", .Fill, .Fixed(20.0))
+        })
+        v.list("lst", ui.Box { w: .Fixed(200.0), h: .Fixed(60.0), style: asym }, at, |mut v| {
+            v.spacer("row", .Fill, .Fixed(20.0))
+        })
+        v.scroll("hug_scr", ui.Box { w: .Hug, h: .Hug, style: bordered }, |mut v| {
+            v.spacer("in", .Fixed(50.0), .Fixed(20.0))
+        })
+        v.list("hug_lst", ui.Box { w: .Hug, h: .Hug, style: bordered }, at, |mut v| {
+            v.spacer("row", .Fixed(50.0), .Fixed(20.0))
+        })
+        // Collapsed horizontal border (2 * border_w >= w): inset_span returns (start, 0.0).
+        v.scroll("col_scr", ui.Box { w: .Fixed(16.0), h: .Fixed(40.0), style: bordered }, |mut v| {
+            v.spacer("in", .Fill, .Fixed(10.0))
+        })
+        v.list("col_lst", ui.Box { w: .Fixed(12.0), h: .Fixed(40.0), style: bordered }, at, |mut v| {
+            v.spacer("row", .Fill, .Fixed(10.0))
+        })
+        v.scroll("rtl_scr", ui.Box { w: .Fixed(200.0), h: .Fixed(40.0), style: rtl_bordered }, |mut v| {
+            v.spacer("in", .Fixed(50.0), .Fixed(10.0))
+        })
+        // 12 chars * 8 pt = 96 pt fits inside 100 pt outer width, but wraps inside 84 pt inner width.
+        v.scroll("wrap_scr", ui.Box { w: .Fixed(100.0), h: .Fixed(60.0), style: wrap_bordered }, |mut v| {
+            v.text_box("txt", "hello worlds", .Fill, .Hug, ui.StyleId.none())
+        })
+    })
+    let laid = place_with(v.decl, 400.0, 400.0, ui.OutlineText { advance: 8.0 })
+    let root = ui.Id.root().child("root")
+
+    let scr = target_rect(v.decl, laid, root.child("scr"))
+    let scr_in = target_rect(v.decl, laid, root.child("scr").child("in"))
+    assert scr_in.x - scr.x == 10.0
+    assert scr_in.y - scr.y == 10.0
+    assert scr_in.w == 180.0
+
+    let lst = target_rect(v.decl, laid, root.child("lst"))
+    let lst_row = target_rect(v.decl, laid, root.child("lst").child("row"))
+    assert lst_row.x - lst.x == 10.0
+    assert lst_row.y - lst.y == 11.0
+    assert lst_row.w == 176.0
+
+    let hug_scr_ix = node_ix(v.decl, root.child("hug_scr"))
+    let hug_scr = laid.target[hug_scr_ix]
+    let hug_scr_in = target_rect(v.decl, laid, root.child("hug_scr").child("in"))
+    assert hug_scr.w == 70.0
+    assert hug_scr.h == 40.0
+    assert hug_scr_in.x - hug_scr.x == 10.0
+    assert hug_scr_in.y - hug_scr.y == 10.0
+    assert ui.engine.scroll_viewport_h(v.decl, hug_scr_ix, hug_scr) == 24.0
+    assert ui.engine.content_h_laid(v.decl, hug_scr_ix, laid.target) == 24.0
+
+    let hug_lst = target_rect(v.decl, laid, root.child("hug_lst"))
+    assert hug_lst.w == 70.0
+    assert hug_lst.h == 40.0
+
+    let col_scr = target_rect(v.decl, laid, root.child("col_scr"))
+    let col_scr_in = target_rect(v.decl, laid, root.child("col_scr").child("in"))
+    assert col_scr_in.x - col_scr.x == 2.0
+    assert col_scr_in.w == 0.0
+
+    let col_lst = target_rect(v.decl, laid, root.child("col_lst"))
+    let col_lst_row = target_rect(v.decl, laid, root.child("col_lst").child("row"))
+    assert col_lst_row.x - col_lst.x == 2.0
+    assert col_lst_row.w == 0.0
+
+    let rtl_scr = target_rect(v.decl, laid, root.child("rtl_scr"))
+    let rtl_scr_in = target_rect(v.decl, laid, root.child("rtl_scr").child("in"))
+    assert rtl_scr_in.x - rtl_scr.x == 140.0
+    assert rtl_scr_in.w == 50.0
+
+    let wrap_txt_ix = node_ix(v.decl, root.child("wrap_scr").child("txt"))
+    assert laid.target[wrap_txt_ix].w == 84.0
+    assert laid.probes[wrap_txt_ix] == 2u8
+}
+
+test "Hug Scroll and List with non-dyadic border_w keep viewport at least content height" {
+    let cases: [(f32, f32); 3] = [
+        (16.0, 0.8),
+        (16.0, 1.0 / 3.0),
+        (50.0, 1.0 / 3.0),
+    ]
+    let at = ui.ListAt { first: 0u64, end: 1u64, anchor: 0u64, top: 0.0, sticky: .None, count: 1u64 }
+    let root = ui.Id.root().child("root")
+    for (content, bw) in cases {
+        let v = ui.View.new<Msg>(16u64, 400.0, 400.0)
+        v.begin()
+        let st = v.style(ui.Style { border_w: bw, pad: ui.Insets.zero() })
+        v.col("root", ui.Box.fixed(400.0, 400.0), |mut v| {
+            v.scroll("scr", ui.Box { w: .Hug, h: .Hug, style: st }, |mut v| {
+                v.spacer("in", .Fixed(50.0), .Fixed(content))
+            })
+            v.list("lst", ui.Box { w: .Hug, h: .Hug, style: st }, at, |mut v| {
+                v.spacer("row", .Fixed(50.0), .Fixed(content))
+            })
+        })
+        let laid = place_with(v.decl, 400.0, 400.0, ui.OutlineText { advance: 8.0 })
+
+        let scr_ix = node_ix(v.decl, root.child("scr"))
+        let scr_vh = ui.engine.scroll_viewport_h(v.decl, scr_ix, laid.target[scr_ix])
+        let scr_ch = ui.engine.content_h_laid(v.decl, scr_ix, laid.target)
+        assert scr_ch == content
+        assert scr_vh >= scr_ch
+        assert ui.nonneg_f32(scr_ch - scr_vh) == 0.0
+
+        let lst_ix = node_ix(v.decl, root.child("lst"))
+        let lst_vh = ui.engine.scroll_viewport_h(v.decl, lst_ix, laid.target[lst_ix])
+        let lst_ch = ui.engine.content_h_laid(v.decl, lst_ix, laid.target)
+        assert lst_ch == content
+        assert lst_vh >= lst_ch
+        assert ui.nonneg_f32(lst_ch - lst_vh) == 0.0
+    }
 }
 
 @derive(Copy)
@@ -1966,8 +2016,7 @@ test "fixed-width fixed-height Kind.Text skips probing only with Style.skip_text
         v.text_box("skip", "hello world", .Fixed { pt: 40.0 }, .Fixed { pt: 20.0 }, skip_st)
         v.text_box("hug_w", "hello", .Hug, .Fixed { pt: 20.0 }, skip_st)
     })
-    let laid = ui.engine.Laid.new(16)
-    ui.engine.place(v.decl, 400.0, 200.0, ui.OutlineText {}, mut laid)
+    let laid = place_with(v.decl, 400.0, 200.0, ui.OutlineText {})
     // Default Fixed x Fixed still probes once and records line ink.
     assert laid.probes[1] == 1u8 && laid.line[1] > 0.0
     assert laid.target[1].w == 40.0 && laid.target[1].h == 20.0
@@ -1991,8 +2040,7 @@ test "RTL places a leading child on the right and leaves explicit LTR content al
         })
         v.text_box("last", "2", .Fixed { pt: 10.0 }, .Hug, left)
     })
-    let laid = ui.engine.Laid.new(8)
-    ui.engine.place(v.decl, 100.0, 60.0, ui.OutlineText {}, mut laid)
+    let laid = place_with(v.decl, 100.0, 60.0, ui.OutlineText {})
     assert laid.target[1].x == 73.0
     assert laid.target[2].x == 18.0 && laid.target[3].x == 18.0
     assert laid.target[4].x == 3.0
@@ -2051,8 +2099,7 @@ test "single-row grid stretches Fill cells to its inner height and matches Row b
             }
         }
     }
-    let laid = ui.engine.Laid.new(v.decl.len())
-    ui.engine.place(v.decl, 240.0, 300.0, ui.OutlineText {}, mut laid)
+    let laid = place_with(v.decl, 240.0, 300.0, ui.OutlineText {})
     let root = ui.key("root")
     let fx = root.child("fixed")
     assert target_rect(v.decl, laid, fx.child("empty")).y == target_rect(v.decl, laid, fx).y + 4.0

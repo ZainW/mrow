@@ -1,7 +1,7 @@
 # Local SVG changes
 
-A copy of `pkg/svg` from Blood `v0.0.26`, changed to draw what the Rust app's Rune draws. It was
-taken at `v0.0.19` and brought to `v0.0.21`, `v0.0.22`, `v0.0.23`, `v0.0.24`, `v0.0.25` and `v0.0.26` by a
+A copy of `pkg/svg` from Blood `v0.0.27`, changed to draw what the Rust app's Rune draws. It was
+taken at `v0.0.19` and brought to `v0.0.21`, `v0.0.22`, `v0.0.23`, `v0.0.24`, `v0.0.25`, `v0.0.26` and `v0.0.27` by a
 three-way merge of each file; `svg.blood` is the one written here, with upstream's changes to its own put into it by hand:
 the budget for attributes, tags and path work (`work_budget_tests.blood`), `href` ahead of
 `xlink:href` (`find_href_attr`), `viewBox` and viewport handling, and XML that is read as it is
@@ -24,12 +24,22 @@ Rust-reference drawings (`data/images_svg_tests.blood`) matching while taking up
 viewport transforms and explicit overflow handling.
 
 - `package.blood`: `color`, `image` and `xml` come from the toolchain; tests take `verify`.
-- `parse.blood`: `parse_f64_at` follows upstream 0.0.26's exact `std.num.parse_f64_bytes` path, and
-  upstream's `parse_opacity_span` is present for the 0.0.26 style tests alongside the local
-  `parse_opacity` used by `props.blood`; `svg.blood` keeps the local parser and adds upstream's
-  zero-size root viewBox, exhaustive `PaintRef` handling, and root/event XML entity decoding with
-  saved-span restoration. CSS property matching is case-insensitive while XML presentation
-  attributes stay exact.
+- `parse.blood`: `parse_f64_at` follows upstream 0.0.27's exact `std.num.parse_f64_bytes` path, and
+  upstream's `parse_opacity_span` is present alongside the local `parse_opacity` used by
+  `props.blood`; `svg.blood` keeps the local parser and adds upstream's zero-size root viewBox,
+  exhaustive `PaintRef` handling, scoped event-attribute decoding (`AttrDecodeScope`) with
+  saved-span restoration, and `PropKey`/`has_ascii_needle_lower` helpers. CSS property matching is
+  case-insensitive while XML presentation attributes stay exact.
+- 0.0.27 tests and source: upstream reorganized the SVG tests into `gradient_tests`,
+  `limits_tests`, `parse_tests`, `path_tests`, `stroke_tests` and `transform_tests`. The local
+  architecture keeps CSS stylesheets, radial gradients, dashes, and a visible default `<symbol>`
+  overflow, so tests were adapted where upstream assumes those absent: inline-declaration parsing
+  uses local `parse_declarations`/`blank_comments`, the CSS selector test expects the stylesheet
+  colour, miter/dash tests exercise local `Props`/dash support, symbol overflow expectations follow
+  the local default, and empty-gradient/unresolved-fallback behavior was adopted in `resolve_paint`
+  (an existing gradient with no stops paints nothing; only a missing paint server falls back). The
+  new `local` helpers `px_at`/`render_svg_test` live in `css_tests.blood` for the local CSS/draw
+  tests. `pkg/svg` passes 194 of 194.
 - `raster.blood`: the local `put_px_buf` and `raster_fill_gradient_lut` wrapper are kept beside
   upstream's clipped gradient entry point.
 - `svg.blood`, `props.blood`, `marker.blood`: 0.0.25's deferred percentage `stroke-width` is kept

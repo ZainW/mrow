@@ -16,6 +16,14 @@ priv fn make_busy_zero_scroll(end_ns: u64) -> Sprung {
     Sprung { end_ns, ..Sprung.rest(0.0) }
 }
 
+priv fn pull_edge(distance: f32, height_px: f32, last_ns: u64) -> EdgeStretch {
+    EdgeStretch { phase: .Pull, distance, height_px, last_ns }
+}
+
+priv fn recede_edge(distance: f32, velocity: f32, height_px: f32, last_ns: u64) -> EdgeStretch {
+    EdgeStretch { phase: .Recede, distance, velocity, height_px, last_ns }
+}
+
 priv fn assert_edge_state(edge: EdgeStretch, phase: StretchPhase, distance: f32) {
     assert edge.phase == phase
     assert edge.distance == distance
@@ -55,24 +63,12 @@ priv fn push_batch_scroll_entries(
 }
 
 @budget(max_heap_allocs: 0)
-priv fn exercise_overscroll_math_zero_alloc() {
+priv fn exercise_overscroll_math_zero_alloc() needs { std.test.Asserts } {
     let base_ns: u64 = 5_000_000
     let idle = EdgeStretch {}
     let idle_nonzero = EdgeStretch { phase: .Idle, distance: 0.5, height_px: 100.0, last_ns: 9 }
-    let pulled = EdgeStretch {
-        phase: .Pull,
-        distance: 0.25,
-        velocity: 12.0,
-        height_px: 200.0,
-        last_ns: base_ns,
-    }
-    let receding = EdgeStretch {
-        phase: .Recede,
-        distance: 0.5,
-        velocity: 0.0,
-        height_px: 200.0,
-        last_ns: base_ns,
-    }
+    let pulled = EdgeStretch { velocity: 12.0, ..pull_edge(0.25, 200.0, base_ns) }
+    let receding = recede_edge(0.5, 0.0, 200.0, base_ns)
 
     assert !idle.is_active()
     assert !idle_nonzero.is_active()
@@ -102,9 +98,7 @@ priv fn exercise_overscroll_math_zero_alloc() {
         let bad_pull = EdgeStretch { distance: bad_distance, ..pulled }
         assert_edge_state(bad_pull.absorb(1000.0, 200.0, base_ns), .Recede, 0.0)
         assert bad_pull.absorb(-1000.0, 200.0, base_ns) == idle
-        let (reset_pull, reset_used) = bad_pull.pull_distance(0.0, 200.0, base_ns)
-        assert reset_pull == idle
-        assert reset_used == 0.0
+        assert bad_pull.pull_distance(0.0, 200.0, base_ns) == (idle, 0.0)
         let (fresh_pull, fresh_used) = bad_pull.pull_distance(0.25, 200.0, base_ns)
         assert_edge_state(fresh_pull, .Pull, 0.25)
         assert fresh_used == 0.25
@@ -165,21 +159,10 @@ priv fn exercise_overscroll_math_zero_alloc() {
     assert receding.step(base_ns + 10_000_000_000) == idle
 
     // Linear takeover: exact binary step (15_625_000 ns = 1/64 s), boundary velocity, and settle.
-    let near_rest = EdgeStretch {
-        phase: .Recede,
-        distance: 0.0625,
-        velocity: -100.0,
-        height_px: 100.0,
-        last_ns: base_ns,
-    }
+    let near_rest = recede_edge(0.0625, -100.0, 100.0, base_ns)
     let linear_step = near_rest.step(base_ns + 15_625_000)
-    assert linear_step == EdgeStretch {
-        phase: .Recede,
-        distance: 0.03125,
-        velocity: -STRETCH_LINEAR_VEL_TAKEOVER,
-        height_px: 100.0,
-        last_ns: base_ns + 15_625_000,
-    }
+    assert linear_step
+        == recede_edge(0.03125, -STRETCH_LINEAR_VEL_TAKEOVER, 100.0, base_ns + 15_625_000)
     let linear_boundary = EdgeStretch { velocity: -STRETCH_LINEAR_VEL_TAKEOVER, ..near_rest }
     assert linear_boundary.step(base_ns + 15_625_000) == linear_step
     assert near_rest.step(base_ns + 50_000_000) == idle
@@ -201,33 +184,15 @@ priv fn exercise_overscroll_math_zero_alloc() {
     assert EdgeStretch { velocity: std.f32.NAN, ..receding }.step(base_ns + 10_000_000) == idle
     assert EdgeStretch { distance: std.f32.INFINITY, ..receding }.step(base_ns + 10_000_000)
         == idle
-    let velocity_overflow = EdgeStretch {
-        phase: .Recede,
-        distance: 1.0,
-        velocity: 0.0,
-        height_px: 1.4e37,
-        last_ns: base_ns,
-    }
+    let velocity_overflow = recede_edge(1.0, 0.0, 1.4e37, base_ns)
     assert velocity_overflow.step(base_ns + STRETCH_MIN_DT_NS) == idle
     let disp_overflow = EdgeStretch { height_px: 3.0e38, ..velocity_overflow }
     assert disp_overflow.step(base_ns + STRETCH_MIN_DT_NS) == idle
 
-    let overshoot = EdgeStretch {
-        phase: .Recede,
-        distance: 0.01,
-        velocity: -500.0,
-        height_px: 100.0,
-        last_ns: base_ns,
-    }
+    let overshoot = recede_edge(0.01, -500.0, 100.0, base_ns)
     assert overshoot.step(base_ns + 50_000_000) == idle
 
-    let tiny_rest = EdgeStretch {
-        phase: .Recede,
-        distance: 0.000005,
-        velocity: 0.0,
-        height_px: 100.0,
-        last_ns: base_ns,
-    }
+    let tiny_rest = recede_edge(0.000005, 0.0, 100.0, base_ns)
     assert tiny_rest.step(base_ns + 10_000_000) == idle
 
     let slow_seed = EdgeStretch { distance: 0.00002, ..tiny_rest }
@@ -242,20 +207,8 @@ priv fn exercise_overscroll_math_zero_alloc() {
     assert brisk_close.velocity.abs() >= STRETCH_VELOCITY_THRESHOLD
     assert brisk_close.distance * 100.0 < STRETCH_VALUE_THRESHOLD
 
-    let clamped_up = EdgeStretch {
-        phase: .Recede,
-        distance: 0.9,
-        velocity: 5000.0,
-        height_px: 100.0,
-        last_ns: base_ns,
-    }.step(base_ns + 10_000_000)
-    assert clamped_up == EdgeStretch {
-        phase: .Recede,
-        distance: 1.0,
-        velocity: 0.0,
-        height_px: 100.0,
-        last_ns: base_ns + 10_000_000,
-    }
+    let clamped_up = recede_edge(0.9, 5000.0, 100.0, base_ns).step(base_ns + 10_000_000)
+    assert clamped_up == recede_edge(1.0, 0.0, 100.0, base_ns + 10_000_000)
 
     let stepped = receding.step(base_ns + 16_000_000)
     assert stepped.phase is .Recede
@@ -267,72 +220,32 @@ priv fn exercise_overscroll_math_zero_alloc() {
 
     // EdgeStretch.pull_distance: invalid args return the stepped edge and 0.0.
     for bad_delta in [std.f32.NAN, std.f32.INFINITY, std.f32.NEG_INFINITY] {
-        let (edge, used) = receding.pull_distance(bad_delta, 200.0, base_ns + 16_000_000)
-        assert edge == stepped
-        assert used == 0.0
+        assert receding.pull_distance(bad_delta, 200.0, base_ns + 16_000_000) == (stepped, 0.0)
     }
     for bad_height in [std.f32.NAN, std.f32.INFINITY, 0.0, -50.0] {
-        let (edge, used) = receding.pull_distance(0.25, bad_height, base_ns + 16_000_000)
-        assert edge == stepped
-        assert used == 0.0
+        assert receding.pull_distance(0.25, bad_height, base_ns + 16_000_000) == (stepped, 0.0)
     }
 
     // Zero delta or negative delta at distance 0 returns cur unchanged.
-    let zero_pull = EdgeStretch { phase: .Pull, distance: 0.0, height_px: 100.0, last_ns: 99 }
-    let (same_zero, same_zero_used) = zero_pull.pull_distance(0.0, 100.0, base_ns)
-    assert same_zero == zero_pull
-    assert same_zero_used == 0.0
-    let (same_negative, same_negative_used) = idle.pull_distance(-0.25, 100.0, base_ns)
-    assert same_negative == idle
-    assert same_negative_used == 0.0
+    let zero_pull = pull_edge(0.0, 100.0, 99)
+    assert zero_pull.pull_distance(0.0, 100.0, base_ns) == (zero_pull, 0.0)
+    assert idle.pull_distance(-0.25, 100.0, base_ns) == (idle, 0.0)
 
     // Normal pull, clamp above 1.0 (delta reports unclamped final_d - cur.distance), and catch.
     let (grown, grown_used) = idle.pull_distance(0.75, 200.0, base_ns)
-    assert grown == EdgeStretch {
-        phase: .Pull,
-        distance: 0.75,
-        velocity: 0.0,
-        height_px: 200.0,
-        last_ns: base_ns,
-    }
+    assert grown == pull_edge(0.75, 200.0, base_ns)
     assert grown_used == 0.75
-    let (over_pulled, over_used) = grown.pull_distance(0.5, 200.0, base_ns + 1)
-    assert over_pulled == EdgeStretch {
-        phase: .Pull,
-        distance: 1.0,
-        velocity: 0.0,
-        height_px: 200.0,
-        last_ns: base_ns + 1,
-    }
-    assert over_used == 0.5
-    let (caught, caught_used) = receding.pull_distance(0.0, 200.0, base_ns + 16_000_000)
-    assert caught == EdgeStretch {
-        phase: .Pull,
-        distance: stepped.distance,
-        velocity: 0.0,
-        height_px: 200.0,
-        last_ns: base_ns + 16_000_000,
-    }
-    assert caught_used == 0.0
+    assert grown.pull_distance(0.5, 200.0, base_ns + 1) == (pull_edge(1.0, 200.0, base_ns + 1), 0.5)
+    assert receding.pull_distance(0.0, 200.0, base_ns + 16_000_000)
+        == (pull_edge(stepped.distance, 200.0, base_ns + 16_000_000), 0.0)
 
     // Partial relax, full relax past zero, and sub-threshold remainder snap to 0.0.
-    let (relaxed, relaxed_used) = grown.pull_distance(-0.25, 200.0, base_ns + 2)
-    assert relaxed == EdgeStretch {
-        phase: .Pull,
-        distance: 0.5,
-        velocity: 0.0,
-        height_px: 200.0,
-        last_ns: base_ns + 2,
-    }
-    assert relaxed_used == -0.25
-    let (cleared, cleared_used) = pulled.pull_distance(-0.5, 200.0, base_ns + 3)
-    assert cleared == idle
-    assert cleared_used == -0.25
+    assert grown.pull_distance(-0.25, 200.0, base_ns + 2)
+        == (pull_edge(0.5, 200.0, base_ns + 2), -0.25)
+    assert pulled.pull_distance(-0.5, 200.0, base_ns + 3) == (idle, -0.25)
     let snap_start: f32 = 0.001
-    let snap_edge = EdgeStretch { phase: .Pull, distance: snap_start, height_px: 100.0 }
-    let (snapped, snapped_used) = snap_edge.pull_distance(-0.000995, 100.0, base_ns + 4)
-    assert snapped == idle
-    assert snapped_used == -snap_start
+    let snap_edge = pull_edge(snap_start, 100.0, 0)
+    assert snap_edge.pull_distance(-0.000995, 100.0, base_ns + 4) == (idle, -snap_start)
 
     // EdgeStretch.release: non-Pull unchanged, invalid distance/height resets, valid starts Recede.
     assert idle_nonzero.release(base_ns + 10) == idle_nonzero
@@ -341,13 +254,7 @@ priv fn exercise_overscroll_math_zero_alloc() {
         assert EdgeStretch { distance: bad, ..pulled }.release(base_ns + 10) == idle
         assert EdgeStretch { height_px: bad, ..pulled }.release(base_ns + 10) == idle
     }
-    assert pulled.release(base_ns + 10) == EdgeStretch {
-        phase: .Recede,
-        distance: 0.25,
-        velocity: 0.0,
-        height_px: 200.0,
-        last_ns: base_ns + 10,
-    }
+    assert pulled.release(base_ns + 10) == recede_edge(0.25, 0.0, 200.0, base_ns + 10)
 
     // damp_stretch: non-finite/zero (including -0.0), positive, negative, and clamped ends.
     let negative_zero = std.f32.from_bits(std.f32.SIGN)
@@ -393,18 +300,12 @@ priv fn exercise_ephemera_stretch_zero_alloc(
     mut bounded: Ephemera,
     mut ephemera: Ephemera,
     ids: OverscrollIds,
-) {
+) needs { std.test.Asserts } {
     let t0: u64 = 10_000_000
     let empty_pair = StretchPair {}
-    let top_half = StretchPair {
-        top: EdgeStretch { phase: .Pull, distance: 0.5, height_px: 100.0, last_ns: t0 },
-    }
-    let bottom_half = StretchPair {
-        bottom: EdgeStretch { phase: .Pull, distance: 0.5, height_px: 100.0, last_ns: t0 },
-    }
-    let inactive_nondefault = StretchPair {
-        top: EdgeStretch { phase: .Pull, distance: 0.0, height_px: 100.0, last_ns: 7 },
-    }
+    let top_half = StretchPair { top: pull_edge(0.5, 100.0, t0) }
+    let bottom_half = StretchPair { bottom: pull_edge(0.5, 100.0, t0) }
+    let inactive_nondefault = StretchPair { top: pull_edge(0.0, 100.0, 7) }
 
     // stretch_set on zero-capacity Ephemera: miss-empty, miss-inactive, and n == 0 refusal.
     assert !stretch_set_axis(mut zero_cap, ids.first, empty_pair, false, t0)
@@ -502,13 +403,7 @@ priv fn exercise_ephemera_stretch_zero_alloc(
     assert stretch_pair_axis(ephemera, ids.first, false).top.phase is .Recede
     assert !ephemera.stretch_catch(ids.missing, 100.0, t0)
     assert ephemera.stretch_catch(ids.first, 100.0, t0)
-    assert stretch_pair_axis(ephemera, ids.first, false).top == EdgeStretch {
-        phase: .Pull,
-        distance: 0.5,
-        velocity: 0.0,
-        height_px: 200.0,
-        last_ns: t0,
-    }
+    assert stretch_pair_axis(ephemera, ids.first, false).top == pull_edge(0.5, 200.0, t0)
     assert stretch_pair_axis(ephemera, ids.first, false).bottom == EdgeStretch {}
     assert !ephemera.stretch_catch(ids.first, 100.0, t0)
 
@@ -517,8 +412,8 @@ priv fn exercise_ephemera_stretch_zero_alloc(
     assert stretch_pair_axis(ephemera, ids.second, false).top == EdgeStretch {}
 
     let both_receding = StretchPair {
-        top: EdgeStretch { phase: .Recede, distance: 0.5, height_px: 200.0, last_ns: t0 },
-        bottom: EdgeStretch { phase: .Recede, distance: 0.25, height_px: 200.0, last_ns: t0 },
+        top: recede_edge(0.5, 0.0, 200.0, t0),
+        bottom: recede_edge(0.25, 0.0, 200.0, t0),
     }
     assert stretch_set_axis(mut ephemera, ids.third, both_receding, false, t0)
     assert ephemera.stretch_catch(ids.third, 100.0, t0)
@@ -597,9 +492,7 @@ priv fn exercise_ephemera_stretch_zero_alloc(
     assert !ephemera.stretch_release_all(t0)
     assert ephemera.scroll_clock == clock_before_empty
 
-    let top_recede = StretchPair {
-        top: EdgeStretch { phase: .Recede, distance: 0.5, height_px: 200.0, last_ns: t0 },
-    }
+    let top_recede = StretchPair { top: both_receding.top }
     ephemera.scroll.push(ScrollAt { id: ids.first, y: Sprung.rest(10.0) })
     ephemera.scroll.push(ScrollAt { id: ids.second, y: Sprung.rest(0.0), stretch: top_recede })
     ephemera.scroll.push(ScrollAt { id: ids.third, y: Sprung.rest(0.0), stretch: top_half })
@@ -710,7 +603,9 @@ priv fn budget_stretch_draw(_s: u64, mut v: ui.View<u64>) {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn exercise_fling_absorb_zero_alloc(mut w: ui.Scene<u64>, mut e: Ephemera, id: ui.Id) {
+priv fn exercise_fling_absorb_zero_alloc(
+    mut w: ui.Scene<u64>, mut e: Ephemera, id: ui.Id,
+) needs { std.test.Asserts } {
     let t0 = 10_000_000u64
     let idle = EdgeStretch {}
     assert stretch_fling_distance_px(0.0, 1000.0) == 0.0
@@ -725,21 +620,15 @@ priv fn exercise_fling_absorb_zero_alloc(mut w: ui.Scene<u64>, mut e: Ephemera, 
     assert launch.pull_distance(0.0, 200.0, t0) == (idle, 0.0)
 
     // Negative zero normalizes to +0.0, and distance > 1.0 clamps in step and absorb_to_relax.
-    let neg_zero = EdgeStretch {
-        phase: .Recede, distance: -0.0, velocity: 100.0, height_px: 200.0, last_ns: t0,
-    }
+    let neg_zero = recede_edge(-0.0, 100.0, 200.0, t0)
     assert active_distance(neg_zero).to_bits() == 0u32
     assert neg_zero.absorb(100.0, 200.0, t0).distance.to_bits() == 0u32
-    let over = EdgeStretch {
-        phase: .Recede, distance: 2.0, velocity: -100.0, height_px: 2.0, last_ns: t0,
-    }
+    let over = recede_edge(2.0, -100.0, 2.0, t0)
     let over_step = over.step(t0 + STRETCH_MIN_DT_NS)
     assert over_step.phase is .Recede && (over_step.distance - 0.9).abs() < 0.001
 
     // Underflowing disp / h with inward velocity settles to .Idle instead of a dead .Recede.
-    let tiny = EdgeStretch {
-        phase: .Recede, distance: 2.0e-38, velocity: -201.0, height_px: 3.0e38, last_ns: 0u64,
-    }
+    let tiny = recede_edge(2.0e-38, -201.0, 3.0e38, 0u64)
     let (saw_recede, saw_idle) = (false, false)
     for dt in 98_617_000u64..98_617_800u64 {
         let out = tiny.step(dt)
@@ -761,7 +650,7 @@ priv fn exercise_fling_absorb_zero_alloc(mut w: ui.Scene<u64>, mut e: Ephemera, 
     e.pixel_scale = 2.0
     assert e.stretch_absorb(id, -3000.0, 100.0, t0)
     assert e.stretch_absorb_to_relax(id, 200.0, 100.0, t0 + 16_000_000u64)
-    let over_pull = EdgeStretch { phase: .Pull, distance: 2.0, height_px: 200.0, last_ns: t0 }
+    let over_pull = pull_edge(2.0, 200.0, t0)
     assert stretch_set_axis(mut e, id, StretchPair { top: over_pull }, false, t0)
     assert !e.stretch_absorb_to_relax(id, 1500.0, 100.0, t0)
     assert !w.absorb_fling(20.0, 20.0, 3500.0, false)

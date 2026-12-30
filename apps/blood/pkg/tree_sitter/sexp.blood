@@ -30,15 +30,6 @@ priv fn push_span(mut out: std.bytes.Bytes, pool: Vec<u8>, sp: StrSpan) {
     }
 }
 
-@inline
-priv fn lookup_child_alias(lang: Language, prod_id: u16, max_alias: u32, structural: u32, ch_sym: u16) -> u16 {
-    if ch_sym != 0 && max_alias > 0 && prod_id.to_u32() < lang.production_id_count && structural < max_alias {
-        lang.alias_sequences[prod_id.to_u64() * max_alias.to_u64() + structural.to_u64()]
-    } else {
-        0
-    }
-}
-
 @cold
 priv fn write_sexp_special(tree: Tree, n: Node, lang: Language, alias_sym: u16, alias_named: bool, mut out: std.bytes.Bytes) {
     if node_is_error(n) && n.child_count == 0 && n.size_bytes > 0 {

@@ -121,6 +121,9 @@ pub enum Input {
     /// The VoiceOver cursor moved to `id`.
     Voice { id: ui.Id }
     Resize { width: f32, height: f32 }
+    /// Monotonic clock tick; timestamps earlier than `Scene.now_ns` are ignored.
+    /// Must share one monotonic clock domain with host events; once `Scene.now_ns != 0`,
+    /// `Scene.rebase_clock` does not rewind a far-future tick.
     Tick { now_ns: u64 }
 }
 
@@ -304,6 +307,8 @@ pub struct Scene<Msg> {
     priv fling: FlingState = .Idle
     /// Host timestamp of the active `Input.Wheel` dispatch; valid only within that dispatch.
     priv wheel_time_ns: u64 = 0
+    /// Retained `GlyphStop`s for unshaped editable single-line fields across frames.
+    priv field_stop_cache: FieldStopCache = FieldStopCache {}
 }
 
 /// A window of `vw` by `vh` with room for `cap` live nodes (and `cap` simultaneous ghosts);
@@ -1415,7 +1420,9 @@ fn step_finish<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem>(
     text: T,
     ctx: StepCtx,
 ) -> ui.engine.FrameKind {
-    provide { ui.engine.NoHostText } { w.step_finish_ops(mut shell, text, ctx) }
+    provide { ui.engine.NoHostText, FieldStopHost.Pure } {
+        w.step_finish_ops(mut shell, text, ctx)
+    }
 }
 
 /// Internal to `pkg/ui` (bare `Vis.Public` only because `priv` is file-scoped in Blood):
@@ -1435,6 +1442,7 @@ fn step_abort_draw<Msg>(mut w: ui.Scene<Msg>, kind: ui.engine.FrameKind) {
     w.staged_measure_dropped = false
     w.hover_only_paint = false
     w.sidecars = ui.engine.SidecarCaps {}
+    reset_field_stop_boundary(mut w.field_stop_cache)
     w.pending = w.pending.join(kind)
 }
 
@@ -1480,10 +1488,41 @@ fn step_finish_host<Msg, S: ui.engine.Backend>(
     text: HostText,
     ctx: ui.StepCtx,
 ) -> FrameKind needs { ui.WindowHost } {
-    provide { LiveHostText(text) } { w.step_finish_ops(mut shell, NoText {}, ctx) }
+    provide { LiveHostText(text) } {
+        ui.step_finish_host_stops(mut w, mut shell, text, NoText {}, ctx)
+    }
 }
 
 namespace ui
+
+priv layer FieldStopHost.Pure: FieldStopHost {
+    fn source() -> FieldStopSource { .Pure }
+    fn offsets(
+        _font: ui.Font, _buf: Vec<u8>, _bytes: Vec<u64>, mut _out: Vec<f32>,
+    ) -> Option<u64> { .None }
+}
+
+priv layer FieldStopHost.Live(text: ui.engine.HostText): FieldStopHost needs { ui.WindowHost } {
+    fn source() -> FieldStopSource { host_stop_source(text) }
+    fn offsets(
+        font: ui.Font, buf: Vec<u8>, bytes: Vec<u64>, mut out: Vec<f32>,
+    ) -> Option<u64> {
+        if text.handle == 0 { return .None }
+        .Some(ui.host_field_offsets(
+            text.handle, buf, font.effective_pt(), font.measure_key().to_u64(), bytes, mut out,
+        ))
+    }
+}
+
+priv fn step_finish_host_stops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem>(
+    mut w: ui.Scene<Msg>,
+    mut shell: S,
+    host_text: ui.engine.HostText,
+    text: T,
+    ctx: StepCtx,
+) -> ui.engine.FrameKind needs { ui.WindowHost, ui.engine.HostTextOps } {
+    provide { FieldStopHost.Live(host_text) } { w.step_finish_ops(mut shell, text, ctx) }
+}
 
 /// Internal to `pkg/ui` (bare `Vis.Public` only because `priv` is file-scoped in Blood; do not call outside `pkg/ui`).
 fn Scene.step_host_text<A: ui.App<Msg>, Msg, S: ui.engine.Backend>(mut w: ui.Scene<Msg>, app: A, mut shell: S, text: ui.engine.HostText) -> ui.engine.FrameKind needs { ui.WindowHost } {
@@ -1668,7 +1707,7 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
     mut shell: S,
     text: T,
     ctx: StepCtx,
-) -> ui.engine.FrameKind needs { ui.engine.HostTextOps } {
+) -> ui.engine.FrameKind needs { ui.engine.HostTextOps, FieldStopHost } {
     let kind = ctx.kind
     let hover_only = (ctx.flags & STEP_FLAG_HOVER_ONLY) != 0u8
     let did_fullscreen = (ctx.flags & STEP_FLAG_FULLSCREEN) != 0u8
@@ -1706,7 +1745,18 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
     if paint {
         if w.eph.advance_stretches(w.now_ns) { w.scroll_moved = true }
         let projects_paint = S.projects_paint()
-        let quiescent_same_pose = hover_only
+        let stop_phase: FieldStopPhase = if build { .Rebuild }
+            else if layout { .Relayout } else { .Paint }
+        let stops_changed = sync_field_stops(
+            mut w.field_stop_cache, w.slab.v.decl, w.slab.laid, text,
+            stop_phase, mut w.slab.v.fields, mut w.slab.v.field_stops,
+        )
+        let stop_len = w.slab.v.field_stops.len()
+        if stop_len > 0 && stop_len <= FIELD_STOP_MAX_ROUTED {
+            ui.engine.grow_vec(mut w.routing.scratch.stops, stop_len)
+            w.latch.reserve(0, stop_len)
+        }
+        let quiescent_same_pose = hover_only && !stops_changed
             && can_reuse_shown_pose(w, kind, build, layout, flushed_deferred_selection, did_fullscreen)
         let fast_hover = quiescent_same_pose
             && w.prev_pose_gen == w.shown_pose_gen
@@ -1850,6 +1900,13 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
             w.last_projects_paint = projects_paint
         }
         w.sample_paints()
+        if stop_len > FIELD_STOP_MAX_ROUTED && w.routing.prepared is .Some(_) {
+            let routed_len = w.routing.staged.prepared_stops
+            if routed_len > 0 && routed_len <= FIELD_STOP_MAX_ROUTED {
+                ui.engine.grow_vec(mut w.routing.scratch.stops, routed_len)
+                w.latch.reserve(0, routed_len)
+            }
+        }
         w.slab.ran.push(ui.engine.Phase.Paint)
         // An input method takes keys only while it is told of a caret: AppKit's then has the dead
         // keys too, and Wayland's is turned on by it. A one-line field's is in `shown` already.
@@ -2259,7 +2316,7 @@ priv enum ProbeRole {
     MoveHover { target: InputTarget, x: f32, y: f32 }
     UpCaptured { target: InputTarget, button: ui.Button, started_on_top: bool, x: f32, y: f32 }
     CancelCaptured
-    Wheel { x: f32, y: f32 }
+    Wheel { x: f32, y: f32, idx: u64, owner: ui.authority.Owner }
     Key
     Composing { key: u64, empty: bool }
     CommitText { key: u64 }
@@ -3577,17 +3634,11 @@ priv fn beside_field<Msg>(w: ui.Scene<Msg>, x: f32, y: f32) -> Option<(f32, f32)
 }
 
 fn InputDriver.begin_input_with_meta<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: ui.Input, serial: u64, meta: InputMeta) -> (InputDriver, Pump<Msg>) {
+    if ev is ui.Input.Tick { now_ns } && now_ns < w.now_ns {
+        return (InputDriver { flags: DRV_SKIP }, .Done)
+    }
     if ev is ui.Input.Down { x, y } && meta.button is .Left && beside_field(w, x, y) is .Some(at) {
         return InputDriver.begin_input_with_meta(mut w, ui.Input.Down { x: at.0, y: at.1 }, serial, meta)
-    }
-    if ev is ui.Input.Key { .. } | ui.Input.Down { .. } | ui.Input.Commit { .. } { w.presses += 1u64 }
-    match ev {
-        ui.Input.Down { .. } => { w.eph.down_shift = meta.mods.shift; w.eph.down_ns = meta.time_ns; w.eph.field_drag = .None }
-        ui.Input.Move { x, .. } => if ui.engine.drag_field(mut w, x, serial) { w.pending = w.pending.join(.Paint) }
-        ui.Input.Up { .. } | ui.Input.Cancel => w.eph.field_drag = .None
-        // Presses with a key between them aren't one double press.
-        ui.Input.Key { .. } | ui.Input.Commit { .. } => w.eph.field_clicks.reset()
-        _ => ()
     }
     w.input_stashed = .None
     w.input_pending_msg.clear()
@@ -3598,6 +3649,15 @@ fn InputDriver.begin_input_with_meta<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: u
     } else {
         let time_ns = if ev is ui.Input.Tick { now_ns } { now_ns } else { w.now_ns }
         InputMeta { time_ns, ..meta }
+    }
+    if ev is ui.Input.Key { .. } | ui.Input.Down { .. } | ui.Input.Commit { .. } { w.presses += 1u64 }
+    match ev {
+        ui.Input.Down { .. } => { w.eph.down_shift = meta.mods.shift; w.eph.down_ns = meta.time_ns; w.eph.field_drag = .None }
+        ui.Input.Move { x, .. } => if ui.engine.drag_field(mut w, x, serial) { w.pending = w.pending.join(.Paint) }
+        ui.Input.Up { .. } | ui.Input.Cancel => w.eph.field_drag = .None
+        // Presses with a key between them aren't one double press.
+        ui.Input.Key { .. } | ui.Input.Commit { .. } => w.eph.field_clicks.reset()
+        _ => ()
     }
     if ev is .Files { .. } {
         let d = InputDriver { floor: w.cmd_pending.len(), input_meta: meta }
@@ -3854,33 +3914,14 @@ fn InputDriver.begin_input_with_meta<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: u
             let p = apply_input_plan(mut d, mut w, move plan)
             return (move d, move p)
         }
-        ui.Input.Wheel { x, y, dy, dx, precise, momentum_phase, .. } => {
-            let wheel = ui.InputMask.of(.Wheel)
-            if w.pick_turn_below(x, y, w.pointer_routes_len(), wheel) is .Some((p, rect, at))
-                && ui.momentum_allows_input(w, momentum_phase, p.target.owner)
-            {
-                d.wheel_at = at
-                w.input_stashed = .Some(clone_input(ev))
-                if meta.pinch == 0.0 && port_turn(mut d, mut w, p.target.owner.key, rect) is .Some(pr) {
-                    return (move d, move pr)
-                }
-                let kind: ui.InputKind = if meta.pinch > 0.0 { .Pinch(meta.pinch) } else { .Wheel { dx, dy, precise } }
-                let pr = start_probe(mut d, mut w, p.target.owner.key, .Wheel { x, y }, make_pos_ev(kind, x, y, rect, meta.mods, meta.time_ns))
+        ui.Input.Wheel { x, y, .. } | ui.Input.Pan { x, y, .. } => {
+            let before = w.pointer_routes_len()
+            w.input_stashed = .Some(clone_input(ev))
+            if next_wheel_probe(mut d, mut w, x, y, before, .None) is .Some(pr) {
                 return (move d, move pr)
             }
+            w.input_stashed = .None
             let plan = ui.input_begin(mut w, ev, serial, meta.time_ns)
-            let p = apply_input_plan(mut d, mut w, move plan)
-            return (move d, move p)
-        }
-        ui.Input.Pan { x, y, dy } => {
-            let wheel = ui.InputMask.of(.Wheel)
-            if w.pick_turn_below(x, y, w.pointer_routes_len(), wheel) is .Some((p, rect, at)) {
-                d.wheel_at = at
-                w.input_stashed = .Some(clone_input(ev))
-                let pr = start_probe(mut d, mut w, p.target.owner.key, .Wheel { x, y }, make_pos_ev(.Wheel { dx: 0.0, dy, precise: true }, x, y, rect, meta.mods, meta.time_ns))
-                return (move d, move pr)
-            }
-            let plan = ui.input_begin(mut w, ev, serial)
             let p = apply_input_plan(mut d, mut w, move plan)
             return (move d, move p)
         }
@@ -3988,6 +4029,32 @@ priv fn finish_up_captured_hover<Msg>(mut d: InputDriver, mut w: ui.Scene<Msg>, 
         }
     }
     w.input_down_passed.clear()
+}
+
+priv fn next_wheel_probe<Msg>(
+    mut d: InputDriver, mut w: ui.Scene<Msg>, x: f32, y: f32, before: u64,
+    enclosing_of: Option<ui.authority.Owner>,
+) -> Option<Pump<Msg>> {
+    let (dx, dy, precise, momentum_phase): (f32, f32, bool, ui.ScrollPhase) = match w.input_stashed {
+        .Some(ui.Input.Wheel { dx, dy, precise, momentum_phase, .. }) => (dx, dy, precise, momentum_phase)
+        .Some(ui.Input.Pan { dy, .. }) => (0.0, dy, true, ui.ScrollPhase.None)
+        _ => return .None
+    }
+    let wheel = ui.InputMask.of(.Wheel)
+    let cursor = before
+    let meta = d.input_meta
+    loop {
+        let (p, rect, idx) = w.pick_turn_below(x, y, cursor, wheel)?
+        cursor = idx
+        let owner = p.target.owner
+        if enclosing_of is .Some(passed) && !in_subtree(w.members, passed, owner) { continue }
+        if !ui.momentum_allows_input(w, momentum_phase, owner) { continue }
+        d.wheel_at = idx
+        if meta.pinch == 0.0 && port_turn(mut d, mut w, owner.key, rect) is .Some(pr) { return .Some(pr) }
+        let kind: ui.InputKind = if meta.pinch > 0.0 { .Pinch(meta.pinch) } else { .Wheel { dx, dy, precise } }
+        let ev = make_pos_ev(kind, x, y, rect, meta.mods, meta.time_ns)
+        return .Some(start_probe(mut d, mut w, owner.key, .Wheel { x, y, idx, owner }, move ev))
+    }
 }
 
 priv fn replay_stashed_input<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Msg>) -> Option<Pump<Msg>> {
@@ -4205,7 +4272,7 @@ fn InputDriver.after_draw<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Ms
                         return .On { msg: move msg }
                     }
                 }
-                .Wheel { x, y } => {
+                .Wheel { x, y, idx, owner } => {
                     if handled {
                         let st = std.mem.replace(mut w.input_stashed, .None)
                         if st is .Some(ui.Input.Wheel {
@@ -4222,23 +4289,13 @@ fn InputDriver.after_draw<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Ms
                             d.phase = .AfterDraw
                             return .On { msg: move msg }
                         }
-                    } else {
+                    } else if next_wheel_probe(mut d, mut w, x, y, idx, .Some(owner)) is .Some(p) {
+                        return p
+                    } else if w.input_stashed is .Some(_) {
+                        // Passed by every `on_input` node under the pointer: replay for the
+                        // toolkit's own scrolling, with this event's wheel timestamp.
                         let st = std.mem.replace(mut w.input_stashed, .None)
                         if st is .Some(ev) {
-                            // Passed: the next `on_input` node under the pointer is offered it (a
-                            // button in a list's row passes the wheel to the list), and the
-                            // toolkit's own scrolling only when none of them takes it.
-                            let turn: Option<(f32, f32, bool)> = match ev {
-                                ui.Input.Wheel { dx, dy, precise, .. } => .Some((dx, dy, precise))
-                                ui.Input.Pan { dy, .. } => .Some((0.0, dy, true))
-                                _ => .None
-                            }
-                            if turn is .Some((dx, dy, precise)) && w.pick_turn_below(x, y, d.wheel_at, ui.InputMask.of(.Wheel)) is .Some((p, rect, at)) {
-                                d.wheel_at = at
-                                w.input_stashed = .Some(move ev)
-                                if port_turn(mut d, mut w, p.target.owner.key, rect) is .Some(pr) { return move pr }
-                                return start_probe(mut d, mut w, p.target.owner.key, .Wheel { x, y }, make_pos_ev(.Wheel { dx, dy, precise }, x, y, rect, d.input_meta.mods, d.input_meta.time_ns))
-                            }
                             let plan = ui.input_begin(mut w, ev, d.input_serial, d.input_meta.time_ns)
                             return apply_input_plan(mut d, mut w, move plan)
                         }
@@ -5172,7 +5229,8 @@ priv fn fling_allows<Msg>(w: Scene<Msg>, key: u64, scope: FlingScope) -> bool {
 
 /// True when a wheel event with `momentum_phase` may probe `on_input` owner `hit`.
 /// Retired/dropped flings and targets outside the anchored scroll's subtree or ancestor chain
-/// fall through to `on_wheel` so terminal cleanup still runs.
+/// are skipped by the wheel probe walk so lower in-lineage handlers stay reachable and unhandled
+/// events still fall through to `on_wheel` for terminal cleanup.
 priv fn momentum_allows_input<Msg>(
     w: Scene<Msg>,
     momentum_phase: ui.ScrollPhase,
@@ -5621,6 +5679,10 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64, time_n
             (if w.slab.v.reads_viewport { ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Viewport } } else { ui.engine.FrameKind.Relayout }, .Done)
         }
         ui.Input.Tick { now_ns } => {
+            if now_ns < w.now_ns {
+                w.hover_only_paint = prev_hover_only
+                return .Skip
+            }
             w.now_ns = now_ns
             let _ = w.clock.advance(now_ns)
             let n = w.later.len()

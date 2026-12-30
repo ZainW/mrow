@@ -41,6 +41,12 @@ priv const CMP_TAKE_RIGHT: u8 = 4
 
 priv const U32_MAX: u32 = 4294967295
 priv const MAX_ZERO_WIDTH_STEPS: u32 = 4096
+priv const MAX_LIVE_VERSIONS: u32 = MAX_VERSION_COUNT + MAX_VERSION_COUNT_OVERFLOW + 1
+/// Per-round zero-width budget in `gss_run`: one `MAX_ZERO_WIDTH_STEPS` per live slot (45,056).
+priv const MAX_ROUND_ZERO_WIDTH_STEPS: u32 = MAX_LIVE_VERSIONS * MAX_ZERO_WIDTH_STEPS
+/// Per-round cap on auxiliary GLR work once `round_halts > MAX_LIVE_VERSIONS`, bounding quadratic
+/// same-offset merge/cycle scans, zero-width extra skips, and extra accept-slice items.
+priv const MAX_ROUND_AUX_WORK: u32 = 262_144
 
 pub struct Parser {
     priv stack: Vec<StackSlot>,
@@ -810,6 +816,9 @@ priv fn can_reuse_first_leaf_mode(lang: Language, state: u16, cur_m: LexMode, n:
         return false
     }
     let leaf_sym = n.first_leaf_sym
+    if state == STATE_ERROR && n.pad_bytes + n.size_bytes == 0u32 && leaf_sym != SYM_EOF && (n.flags & FLAG_HAS_EXT_TOKEN) == 0u16 {
+        return false
+    }
     if n.first_leaf_state.to_u32() >= lang.state_count {
         return false
     }
@@ -1526,6 +1535,8 @@ priv fn gss_do_accept(mut p: Parser, mut tree: Tree, lang: Language, version: u3
             p.tmp_children.push(p.gss.slice_trees[sl.start.to_u64() + k])
             k += 1
         }
+        // Charge slice items beyond one root and one EOF to bound O(k^2) accept splices.
+        p.gss.aux_work = p.gss.aux_work.saturating_add(sl.len.saturating_sub(2))
         let root = splice_accept_root(mut tree, lang, p.tmp_children)
         weigh(mut p.gss, tree, lang)
         p.accept_count += 1
@@ -1549,6 +1560,7 @@ priv fn gss_advance(
     seed_valid: bool,
     seed_reused: bool,
     seed_shared: bool,
+    had_prior: bool,
     mut zero_steps: u32,
 ) {
     let head = p.gss.heads[version.to_u64()]
@@ -1629,7 +1641,7 @@ priv fn gss_advance(
                             lookahead = breakdown_lookahead(mut p, tree, state, lookahead)
                             next_state = lang_next_state(lang, state, tree.nodes[lookahead.to_u64()].symbol)
                         }
-                        let is_shared = shared || did_reuse || p.gss.heads.len() > 1
+                        let is_shared = shared || did_reuse || had_prior || p.gss.heads.len() > 1
                         gss_do_shift(mut p, mut tree, lang, version, next_state, lookahead, extra, is_shared)
                         if did_reuse {
                             p.last_reused_nodes += 1
@@ -1640,7 +1652,7 @@ priv fn gss_advance(
                 },
                 .Reduce { symbol, child_count, production_id, dyn_prec } => {
                     let red_v = gss_do_reduce(
-                        mut p, mut tree, lang, version, symbol, child_count, dyn_prec, production_id, has_conflict,
+                        mut p, mut tree, lang, version, symbol, child_count, dyn_prec, production_id, has_conflict || had_prior,
                         lookahead == NODE_NONE,
                     )
                     did_reduce = true
@@ -1845,43 +1857,88 @@ priv fn gss_run(
     stuck: bool,
 ) -> GssOutcome {
     if start_pos > p.furthest { p.furthest = start_pos }
+    let last_position = start_pos
     let have_seed = !stuck
     if stuck { gss_pause(mut p.gss, 0, seed_la) }
     loop {
         let version: u32 = 0
+        let is_first = true
+        let round_zero_steps: u32 = 0
+        let round_halts: u32 = 0
+        p.gss.aux_work = 0
         while version < p.gss.heads.len().to_u32() {
-            let allow_reuse = use_reuse && p.gss.heads.len() == 1
+            if round_zero_steps >= MAX_ROUND_ZERO_WIDTH_STEPS
+                || (round_halts > MAX_LIVE_VERSIONS && p.gss.aux_work >= MAX_ROUND_AUX_WORK)
+            {
+                if p.gss.heads[version.to_u64()].status == STATUS_ACTIVE {
+                    gss_pause(mut p.gss, version, NODE_NONE)
+                }
+                is_first = false
+                version += 1
+                continue
+            }
+            let allow_reuse = use_reuse && is_first && p.gss.heads.len() == 1
+            let had_prior = !is_first
             let zero_steps: u32 = 0
+            let max_zero_run: u32 = 0
             while p.gss.heads[version.to_u64()].status == STATUS_ACTIVE {
                 let pos_before = p.gss.nodes[p.gss.heads[version.to_u64()].node.to_u64()].pos
-                if have_seed && version == 0 {
+                if have_seed && is_first {
                     have_seed = false
-                    gss_advance(mut p, mut tree, lang, src, version, allow_reuse, seed_la, true, seed_reused, seed_shared, mut zero_steps)
+                    gss_advance(
+                        mut p, mut tree, lang, src, version, allow_reuse,
+                        seed_la, true, seed_reused, seed_shared, had_prior, mut zero_steps,
+                    )
                 } else {
-                    gss_advance(mut p, mut tree, lang, src, version, allow_reuse, NODE_NONE, false, false, false, mut zero_steps)
+                    gss_advance(
+                        mut p, mut tree, lang, src, version, allow_reuse,
+                        NODE_NONE, false, false, false, had_prior, mut zero_steps,
+                    )
                 }
                 // A version that stopped or finished counts for the furthest position too.
                 // Matches upstream ts_parser__parse (dd909459, parser.c:2443-2449): keep version > 0
                 // running after a zero-width advance at the furthest position so reduced nodes are marked fragile.
                 let pos_after = p.gss.nodes[p.gss.heads[version.to_u64()].node.to_u64()].pos
-                if pos_after > p.furthest || (version > 0 && pos_after == p.furthest && pos_after > pos_before) {
-                    p.furthest = pos_after
-                    break
-                }
                 if p.gss.heads[version.to_u64()].status != STATUS_ACTIVE {
+                    if pos_after > last_position
+                        || (!is_first && pos_after == last_position && pos_after > pos_before)
+                    {
+                        last_position = pos_after
+                        if pos_after > p.furthest { p.furthest = pos_after }
+                    }
                     break
                 }
-                if pos_after == pos_before {
+                if pos_after > last_position
+                    || (!is_first && pos_after == last_position && pos_after > pos_before)
+                {
+                    last_position = pos_after
+                    if pos_after > p.furthest { p.furthest = pos_after }
+                    break
+                }
+                if pos_after <= pos_before {
                     zero_steps += 1
                     if zero_steps >= p.max_steps {
                         gss_pause(mut p.gss, version, NODE_NONE)
                         break
                     }
                 } else {
+                    max_zero_run = std.num.max(max_zero_run, zero_steps)
                     zero_steps = 0
                 }
             }
-            version += 1
+            is_first = false
+            // Charge the longest zero-width run (plus 1 when halted, since halt exits before the
+            // zero-width check above) and remove halted tombstones immediately so live heads stay
+            // within the normal version cap.
+            let run = std.num.max(max_zero_run, zero_steps)
+            if p.gss.heads[version.to_u64()].status == STATUS_HALTED {
+                round_zero_steps = round_zero_steps.saturating_add(run.saturating_add(1))
+                round_halts = round_halts.saturating_add(1)
+                gss_remove_version(mut p.gss, version)
+            } else {
+                round_zero_steps = round_zero_steps.saturating_add(run)
+                version += 1
+            }
         }
 
         let min_err = gss_condense_stack(mut p, mut tree, lang, use_reuse)

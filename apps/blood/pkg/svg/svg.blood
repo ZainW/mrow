@@ -967,10 +967,7 @@ priv fn index_definitions(data: [u8], events: [XmlEvent], event_attrs: [XmlAttr]
 
 @overflow(wrap)
 priv fn span_hash(data: [u8], s: Span) -> u64 {
-    let h: u64 = 14695981039346656037u64
-    for i in s.start..s.end {
-        h = (h ^ data[i].to_u64()) * 1099511628211u64
-    }
+    let h: u64 = std.hash.fnv1a(data[s.start..s.end])
     h ^= h >> 30u64
     h *= 0xbf58476d1ce4e5b9u64
     h ^ (h >> 27u64)
@@ -1029,6 +1026,11 @@ priv fn find_span_index<T>(data: [u8], items: [T], tbl: [u64], id: Span, key_of:
         if spans_eq(data, key_of(items[i]), id) { return .Some(i) }
     }
     .None
+}
+
+priv fn clear_span_indexes(mut ctx: Context) {
+    ctx.grad_index.clear()
+    ctx.id_index.clear()
 }
 
 priv fn find_grad_index(data: [u8], grads: [LinearGradient], tbl: [u64], id: Span) -> Option<u64> {
@@ -1154,7 +1156,7 @@ priv fn resolve_paint(data: [u8], events: [XmlEvent], paint: PaintRef, alt: Span
             let at = find_ref(data, events, id, "pattern", ctx)
             if at != NO_EVENT && !u64_slice_contains(ctx.refs.view_of(), at) { return .Pattern(at) }
             if find_grad_index(data, ctx.gradients.view_of(), ctx.grad_index.view_of(), id) is .Some(g) {
-                if !ctx.gradients[g].stops.is_empty() { return .Gradient(g) }
+                return .Gradient(g)
             }
             fallback_paint(data, alt, st)
         }
@@ -1720,8 +1722,10 @@ pub fn probe_svg_viewport(data: [u8], req_w: u64, req_h: u64) -> Viewport fails 
             if token.named(buf, "svg") {
                 collect_token_attrs(token, buf, mut attrs)?
                 let norm = {
+                    let saved: Vec<(u64, Span)> = []
+                    let scratch = std.bytes.Bytes.new()
                     let s = attrs.slice_mut(0, attrs.len())
-                    decode_root_attrs(buf, mut s)
+                    decode_event_attrs(buf, mut s, .RootViewport, mut saved, mut scratch)
                 }
                 let doc: [u8] = if norm.is_empty() { buf } else { norm.view_of() }
                 return parse_viewport(doc, attrs.view_of(), req_w, req_h)?
@@ -1784,7 +1788,10 @@ priv fn render_doc(data: [u8], vp: Viewport, mut canvas: Canvas, mut ctx: Contex
     sheet_clear(mut ctx.sheet)
     let need_css = has_ascii_needle(data, "<style") || attrs_have_style_comment(data, event_attrs)
     let saved: Vec<(u64, Span)> = []
-    let norm = decode_event_attrs(data, mut event_attrs, mut saved, mut ctx)
+    let norm = {
+        let s = event_attrs.slice_mut(0, event_attrs.len())
+        decode_event_attrs(data, mut s, .All, mut saved, mut ctx.entity_buf)
+    }
     if norm.is_empty() && !need_css {
         render_events(data, events, event_attrs, vp, tokenized, mut canvas, mut ctx)
     } else {
@@ -1885,9 +1892,8 @@ priv fn render_events(data: [u8], events: [XmlEvent], event_attrs: [XmlAttr], vp
         index_definitions(data, events, event_attrs, vp, mode, mut ctx)
     } else {
         ctx.gradients.clear()
-        ctx.grad_index.clear()
         ctx.ids.clear()
-        ctx.id_index.clear()
+        clear_span_indexes(mut ctx)
     }
     for idx in 0..events.len() {
         if events[idx] is .Open { name, self_close, attr_start, attr_len: attr_count } {

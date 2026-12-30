@@ -116,19 +116,8 @@ priv fn respond_staged(mode: u8, move e: ui.InputEvent) -> ui.Reply<Msg> {
     if mode == 1u8 { .Take } else { .Pass }
 }
 
-priv fn respond_hide_first(move e: ui.InputEvent) -> ui.Reply<Msg> {
-    if e.kind is .Focus { return .Send(.HideFirst) }
-    .Pass
-}
-
-priv fn respond_focus_c(move e: ui.InputEvent) -> ui.Reply<Msg> {
-    if e.kind is .Focus { return .Send(.FocusC) }
-    .Pass
-}
-
-priv fn respond_focus_seen(move e: ui.InputEvent) -> ui.Reply<Msg> {
-    if e.kind is .Focus { return .Send(.FocusSeen) }
-    .Pass
+priv fn respond_on_focus(move e: ui.InputEvent, move msg: Msg) -> ui.Reply<Msg> {
+    if e.kind is .Focus { .Send(move msg) } else { .Pass }
 }
 
 priv fn draw_app(s: App, mut v: ui.View<Msg>) {
@@ -282,7 +271,7 @@ priv fn draw_app(s: App, mut v: ui.View<Msg>) {
             v.col("A", ui.Box { w: .Fixed(120.0), h: .Fixed(40.0) }, |mut v| {
                 v.text("at", "A", ui.StyleId.none())
             })
-            v.on_input(|move e| respond_hide_first(move e))
+            v.on_input { move e => respond_on_focus(move e, .HideFirst) }
         }),
         20u8 => v.col("root", ui.Box { w: .Fixed(300.0), h: .Fixed(200.0) }, |mut v| {
             if s.show_first {
@@ -292,7 +281,7 @@ priv fn draw_app(s: App, mut v: ui.View<Msg>) {
                 })
             }
             v.button_box("A", "A", .Fixed(120.0), .Fixed(40.0), ui.StyleId.none(), .Click)
-            v.on_input(|move e| respond_hide_first(move e))
+            v.on_input { move e => respond_on_focus(move e, .HideFirst) }
         }),
         21u8 => v.col("root", ui.Box { w: .Fixed(300.0), h: .Fixed(200.0) }, |mut v| {
             v.key(.Enter, ui.Mods {}, .Key { tag: 99u8 })
@@ -301,12 +290,12 @@ priv fn draw_app(s: App, mut v: ui.View<Msg>) {
             v.col("A", ui.Box { w: .Fixed(120.0), h: .Fixed(40.0) }, |mut v| {
                 v.text("at", "A", ui.StyleId.none())
             })
-            v.on_input(|move e| respond_focus_c(move e))
+            v.on_input { move e => respond_on_focus(move e, .FocusC) }
         }),
         22u8 => v.col("root", ui.Box { w: .Fixed(300.0), h: .Fixed(200.0) }, |mut v| {
             v.button_box("C", "C", .Fixed(120.0), .Fixed(40.0), ui.StyleId.none(), .Click)
             v.on_key(.Enter, ui.Mods {}, .Key { tag: 33u8 })
-            v.on_input(|move e| respond_focus_seen(move e))
+            v.on_input { move e => respond_on_focus(move e, .FocusSeen) }
         }),
         24u8 => v.col("root", ui.Box { w: .Fixed(220.0), h: .Fixed(100.0) }, |mut v| {
             v.scroll("sc", ui.Box { w: .Fixed(200.0), h: .Fixed(80.0) }, |mut v| {
@@ -377,6 +366,33 @@ priv fn draw_app(s: App, mut v: ui.View<Msg>) {
             })
             v.on_input(|move e| respond(mode, 1, move e))
         }),
+        29u8 => {
+            let root_mode: u8 = if s.show_first { 3u8 } else { 0u8 }
+            v.stack("root", ui.Box { w: .Fixed(220.0), h: .Fixed(100.0) }) { mut v =>
+                v.rect("behind", ui.Box { w: .Fixed(220.0), h: .Fixed(100.0) })
+                v.on_input { move e => respond(0u8, 3u8, move e) }
+                let layer_st = if s.show_modal {
+                    v.style(ui.Style { overlay: true, blocks_input: true })
+                } else {
+                    ui.StyleId.none()
+                }
+                v.col("layer", ui.Box { style: layer_st, w: .Fixed(200.0), h: .Fixed(80.0) }) { mut v =>
+                    v.scroll("sc", ui.Box { w: .Fixed(200.0), h: .Fixed(80.0) }) { mut v =>
+                        v.col("outer", ui.Box { w: .Fixed(200.0), h: .Fixed(400.0) }) { mut v =>
+                            v.button_box("inner", "I", .Fixed(120.0), .Fixed(40.0), ui.StyleId.none(), .Click)
+                            v.on_input { move _e => .Pass }
+                            v.spacer("tall", .Fixed(200.0), .Fixed(360.0))
+                        }
+                        v.on_input { move e => respond(mode, 1u8, move e) }
+                    }
+                }
+                if s.slide {
+                    v.rect("front", ui.Box { w: .Fixed(200.0), h: .Fixed(80.0) })
+                    v.on_input { move e => respond(0u8, 5u8, move e) }
+                }
+            }
+            v.on_input { move e => respond(root_mode, 4u8, move e) }
+        },
         _ => v.col("root", ui.Box { w: .Fixed(320.0), h: .Fixed(200.0) }, |mut v| {
             v.text("empty", "", ui.StyleId.none())
         }),
@@ -404,11 +420,17 @@ priv fn center_of<M>(w: ui.Scene<M>, id: ui.Id) -> (f32, f32) needs { std.test.A
     (r.x + r.w * 0.5, r.y + r.h * 0.5)
 }
 
-priv fn open_app(app: App, mut sh: ui.Window, width: f32, height: f32) -> ui.Scene<Msg> {
-    let w = ui.Scene.open<Msg>(64u64, width, height)
+priv fn open_scene<A, M: std.Storable>(
+    app: A, mut sh: ui.Window, size: (f32, f32), draw: (A, mut ui.View<M>) -> (),
+) -> ui.Scene<M> {
+    let w = ui.Scene.open<M>(64u64, size.0, size.1)
     w.prefer(.Instant)
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, app_draw)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
     w
+}
+
+priv fn open_app(app: App, mut sh: ui.Window, width: f32, height: f32) -> ui.Scene<Msg> {
+    open_scene(app, mut sh, (width, height), app_draw)
 }
 
 priv fn focus_pending(
@@ -1107,6 +1129,64 @@ test "Wheel Take blocks enclosing Scroll and Pass lets it scroll" {
     assert wp.scroll_of(ui.key("root").child("sc")) > 0.0
 }
 
+test "Wheel and Pan Pass bubble to enclosing on_input, stop at blockers, and honor momentum lineage" {
+    let sh = ui.Window.headless(.Dark)
+    let sc = ui.key("root").child("layer").child("sc")
+    let app = App { layout: 29u8, mode: 0u8, show_modal: true, show_first: false }
+    let w = open_app(app, mut sh, 220.0, 100.0)
+    w.input_with(mut app, .Wheel { x: 50.0, y: 20.0, dy: 10.0 }, app_draw, app_on)
+    assert app.events.len() == 1 && app.events[0].src == 1u8
+    assert w.scroll_of(sc) == 0.0
+    w.input_with(mut app, .Pan { x: 50.0, y: 20.0, dy: 15.0 }, app_draw, app_on)
+    assert app.events.len() == 2 && app.events[1].src == 1u8
+    assert app.events[1].ev.kind is .Wheel { dx, dy, precise: true } && dx == 0.0 && dy == 15.0
+    assert w.scroll_of(sc) == 0.0
+
+    // Outer also passes: the blocking layer stops before wider `behind` and enclosing `root`.
+    app.mode = 3u8
+    app.events.clear()
+    w.input_with(mut app, .Wheel { x: 50.0, y: 20.0, dy: 10.0 }, app_draw, app_on)
+    let after_wheel = w.scroll_of(sc)
+    assert app.events.is_empty() && after_wheel > 0.0
+    w.input_with(mut app, .Pan { x: 50.0, y: 20.0, dy: 15.0 }, app_draw, app_on)
+    assert app.events.is_empty() && w.scroll_of(sc) > after_wheel
+
+    // Without a blocker, passed plain Wheel and Pan skip non-ancestor sibling `behind` and scroll `sc`.
+    let app_m = App { layout: 29u8, mode: 3u8 }
+    let wm = open_app(app_m, mut sh, 220.0, 100.0)
+    wm.input_with(mut app_m, .Wheel { x: 50.0, y: 20.0, dy: 10.0 }, app_draw, app_on)
+    let p0 = wm.scroll_of(sc)
+    assert app_m.events.is_empty() && p0 > 0.0
+    wm.input_with(mut app_m, .Pan { x: 50.0, y: 20.0, dy: 10.0 }, app_draw, app_on)
+    let p1 = wm.scroll_of(sc)
+    assert app_m.events.is_empty() && p1 > p0
+
+    // During an anchored fling, out-of-lineage siblings are skipped so in-lineage handlers still run.
+    wm.input_with(mut app_m, .Wheel { x: 50.0, y: 20.0, dy: 10.0, momentum_phase: .Began, precise: true }, app_draw, app_on)
+    let s0 = wm.scroll_of(sc)
+    assert app_m.events.is_empty() && s0 > p1
+    app_m.show_first = false
+    wm.input_with(mut app_m, .Wheel { x: 50.0, y: 20.0, dy: 10.0, momentum_phase: .Changed, precise: true }, app_draw, app_on)
+    assert app_m.events.len() == 1 && app_m.events[0].src == 4u8
+    app_m.slide = true
+    app_m.mode = 0u8
+    app_m.events.clear()
+    wm.invalidate()
+    let _ = wm.step_with(app_m, mut sh, ui.OutlineText {}, app_draw)
+    wm.input_with(mut app_m, .Wheel { x: 50.0, y: 20.0, dy: 10.0, momentum_phase: .Changed, precise: true }, app_draw, app_on)
+    assert app_m.events.len() == 1 && app_m.events[0].src == 1u8
+    app_m.mode = 3u8
+    app_m.show_first = true
+    app_m.events.clear()
+    wm.input_with(mut app_m, .Wheel { x: 50.0, y: 20.0, dy: 0.0, momentum_phase: .Ended, precise: true }, app_draw, app_on)
+    assert app_m.events.is_empty()
+    app_m.slide = false
+    wm.invalidate()
+    let _ = wm.step_with(app_m, mut sh, ui.OutlineText {}, app_draw)
+    wm.input_with(mut app_m, .Wheel { x: 50.0, y: 20.0, dy: 10.0, momentum_phase: .Changed, precise: true }, app_draw, app_on)
+    assert app_m.events.is_empty() && wm.scroll_of(sc) > s0
+}
+
 test "KeyUp, Mods, Text, Commit, Preedit route to focused on_input and Commit Pass reaches View.field" {
     let text = ui.OutlineText {}
     let sh = ui.Window.headless(.Dark)
@@ -1180,13 +1260,10 @@ priv fn canvas_app_on(mut s: CanvasApp, move msg: Msg, move cmds: ui.Cmds<Msg>) 
 }
 
 test "canvas_static skips paint during on_input Take and Pass probes but on_input still receives" {
-    let text = ui.OutlineText {}
     let sh = ui.Window.headless(.Dark)
     for mode in [8u8, 1u8, 0u8] {
         let app = CanvasApp { paints: std.sync.Atomic.new<u64>(0u64), mode: mode }
-        let w = ui.Scene.open<Msg>(64u64, 200.0, 100.0)
-        w.prefer(.Instant)
-        let _ = w.step_with(app, mut sh, text, canvas_app_draw)
+        let w = open_scene(app, mut sh, (200.0, 100.0), canvas_app_draw)
         let base = app.paints.load(.Relaxed)
         assert base >= 1u64
         w.input_with(mut app, .Down { x: 5.0, y: 5.0 }, canvas_app_draw, canvas_app_on)
@@ -1600,12 +1677,9 @@ test "uncaptured non-left Up with a stale serial preserves pointer and clears ho
 }
 
 test "canvas_static on_input exposes a Group a11y node and drag probe cleanup clears is_probe" {
-    let text = ui.OutlineText {}
     let sh = ui.Window.headless(.Dark)
     let app = CanvasApp { paints: std.sync.Atomic.new<u64>(0u64), mode: 0u8 }
-    let w = ui.Scene.open<Msg>(64u64, 200.0, 100.0)
-    w.prefer(.Instant)
-    let _ = w.step_with(app, mut sh, text, canvas_app_draw)
+    let w = open_scene(app, mut sh, (200.0, 100.0), canvas_app_draw)
     let c_id = ui.key("root").child("c")
     let found = false
     for nd in w.a11y.curr.nodes {
@@ -3248,6 +3322,22 @@ priv fn drive_meta_input_with<A, Msg: std.Clone + std.Storable>(
     done = true
 }
 
+priv fn right_down<A, M: std.Clone + std.Storable>(
+    mut w: ui.Scene<M>, mut app: A, at: (f32, f32), time_ns: u64,
+    draw: (A, mut ui.View<M>) -> (), on: (mut A, move M, move ui.Cmds<M>) -> ui.Cmds<M>,
+) {
+    let meta = ui.engine.InputMeta { button: .Right, time_ns }
+    drive_meta_input_with(mut w, mut app, .Down { x: at.0, y: at.1 }, 0u64, meta, draw, on)
+}
+
+priv fn right_up<A, M: std.Clone + std.Storable>(
+    mut w: ui.Scene<M>, mut app: A, at: (f32, f32), time_ns: u64,
+    draw: (A, mut ui.View<M>) -> (), on: (mut A, move M, move ui.Cmds<M>) -> ui.Cmds<M>,
+) {
+    let meta = ui.engine.InputMeta { button: .Right, time_ns }
+    drive_meta_input_with(mut w, mut app, .Up { x: at.0, y: at.1 }, 0u64, meta, draw, on)
+}
+
 priv enum InputMaskMsg {
     Ev { src: u8, ev: ui.InputEvent }
     Click
@@ -3445,6 +3535,16 @@ test "InputMask combinators and on_input_masked empty/duplicate registration" {
     pv.finish_build()
 }
 
+priv fn expect_mask_input(
+    mut w: ui.Scene<InputMaskMsg>, mut app: InputMaskApp, ev: ui.Input, probes: u64,
+) needs { std.test.Asserts } {
+    app.events.clear()
+    let before = counter_get(app.probe_draws)
+    w.input_with(mut app, ev, input_mask_draw, input_mask_on)
+    assert counter_get(app.probe_draws) == before + probes
+    assert app.events.len() == probes
+}
+
 test "on_input_masked skips probe draws for unselected events and nested masks" {
     let text = ui.OutlineText {}
     let sh = ui.Window.headless(.Dark)
@@ -3463,42 +3563,21 @@ test "on_input_masked skips probe draws for unselected events and nested masks" 
     let (ix, iy) = center_of(w, inner_id)
     assert check_input_routing_zero_alloc(w, wx, wy)
 
-    let before = counter_get(probe_draws)
-    w.input_with(mut app, .Move { x: px, y: py }, input_mask_draw, input_mask_on)
+    expect_mask_input(mut w, mut app, .Move { x: px, y: py }, 0u64)
     assert w.hover_only_paint
-    assert counter_get(probe_draws) == before
-    assert app.events.len() == 0u64
 
-    app.events.clear()
-    before = counter_get(probe_draws)
-    w.input_with(mut app, .Move { x: wx, y: wy }, input_mask_draw, input_mask_on)
-    assert counter_get(probe_draws) == before && app.events.len() == 0u64
-    app.events.clear()
-    before = counter_get(probe_draws)
-    w.input_with(mut app, .Down { x: wx, y: wy }, input_mask_draw, input_mask_on)
-    assert counter_get(probe_draws) == before && app.events.len() == 0u64
-    app.events.clear()
-    before = counter_get(probe_draws)
-    w.input_with(mut app, .Up { x: wx, y: wy }, input_mask_draw, input_mask_on)
-    assert counter_get(probe_draws) == before && app.events.len() == 0u64
-    app.events.clear()
-    before = counter_get(probe_draws)
-    w.input_with(mut app, .Move { x: 300.0, y: 230.0 }, input_mask_draw, input_mask_on)
-    assert counter_get(probe_draws) == before && app.events.len() == 0u64
+    expect_mask_input(mut w, mut app, .Move { x: wx, y: wy }, 0u64)
+    expect_mask_input(mut w, mut app, .Down { x: wx, y: wy }, 0u64)
+    expect_mask_input(mut w, mut app, .Up { x: wx, y: wy }, 0u64)
+    expect_mask_input(mut w, mut app, .Move { x: 300.0, y: 230.0 }, 0u64)
 
-    app.events.clear()
-    before = counter_get(probe_draws)
-    w.input_with(mut app, .Focus { id: wheel_id }, input_mask_draw, input_mask_on)
+    expect_mask_input(mut w, mut app, .Focus { id: wheel_id }, 0u64)
     assert w.eph.focus == wheel_id
-    assert counter_get(probe_draws) == before && app.events.len() == 0u64
+
+    expect_mask_input(mut w, mut app, .Key { key: .Char { ch: 97u32 }, mods: ui.Mods {} }, 0u64)
 
     app.events.clear()
-    before = counter_get(probe_draws)
-    w.input_with(mut app, .Key { key: .Char { ch: 97u32 }, mods: ui.Mods {} }, input_mask_draw, input_mask_on)
-    assert counter_get(probe_draws) == before && app.events.len() == 0u64
-
-    app.events.clear()
-    before = counter_get(probe_draws)
+    let before = counter_get(probe_draws)
     let key_up_ok = ui.engine.dispatch_host_event_with(
         ui.engine.HostEvent { kind: ui.engine.EV_KEY_UP, mods: 0u32, a: 13, b: 0, t_ns: 100u64 },
         mut w, mut app, input_mask_draw, input_mask_on
@@ -3515,59 +3594,31 @@ test "on_input_masked skips probe draws for unselected events and nested masks" 
     assert mods_ok
     assert counter_get(probe_draws) == before && app.events.len() == 0u64
 
-    app.events.clear()
-    before = counter_get(probe_draws)
-    w.input_with(mut app, .Preedit { text: "ni", cursor_start: 0u32, cursor_end: 2u32 }, input_mask_draw, input_mask_on)
-    assert counter_get(probe_draws) == before && app.events.len() == 0u64
+    let preedit = ui.Input.Preedit { text: "ni", cursor_start: 0u32, cursor_end: 2u32 }
+    expect_mask_input(mut w, mut app, preedit, 0u64)
+    expect_mask_input(mut w, mut app, .Commit { text: "é", composed: true }, 0u64)
 
-    app.events.clear()
-    before = counter_get(probe_draws)
-    w.input_with(mut app, .Commit { text: "é", composed: true }, input_mask_draw, input_mask_on)
-    assert counter_get(probe_draws) == before && app.events.len() == 0u64
-
-    app.events.clear()
-    before = counter_get(probe_draws)
-    w.input_with(mut app, .Focus { id: ui.Id.none() }, input_mask_draw, input_mask_on)
+    expect_mask_input(mut w, mut app, .Focus { id: ui.Id.none() }, 0u64)
     assert w.eph.focus.is_none()
-    assert counter_get(probe_draws) == before && app.events.len() == 0u64
-    app.events.clear()
-    before = counter_get(probe_draws)
-    w.input_with(mut app, .Key { key: .Escape, mods: ui.Mods {} }, input_mask_draw, input_mask_on)
+    expect_mask_input(mut w, mut app, .Key { key: .Escape, mods: ui.Mods {} }, 0u64)
     assert w.eph.input_focused is .None
-    assert counter_get(probe_draws) == before && app.events.len() == 0u64
 
-    app.events.clear()
-    before = counter_get(probe_draws)
-    w.input_with(mut app, .Wheel { x: wx, y: wy, dy: 10.0 }, input_mask_draw, input_mask_on)
-    assert counter_get(probe_draws) == before + 1u64
+    expect_mask_input(mut w, mut app, .Wheel { x: wx, y: wy, dy: 10.0 }, 1u64)
     assert app.events.len() == 1u64 && app.events[0u64].src == 1u8 && app.events[0u64].ev.kind is .Wheel { .. }
 
-    app.events.clear()
-    before = counter_get(probe_draws)
-    w.input_with(mut app, .Pan { x: wx, y: wy, dy: 5.0 }, input_mask_draw, input_mask_on)
-    assert counter_get(probe_draws) == before + 1u64
+    expect_mask_input(mut w, mut app, .Pan { x: wx, y: wy, dy: 5.0 }, 1u64)
     assert app.events.len() == 1u64 && app.events[0u64].src == 1u8 && app.events[0u64].ev.kind is .Wheel { .. }
 
-    app.events.clear()
-    before = counter_get(probe_draws)
-    w.input_with(mut app, .Move { x: ix, y: iy }, input_mask_draw, input_mask_on)
-    assert counter_get(probe_draws) == before + 1u64
+    expect_mask_input(mut w, mut app, .Move { x: ix, y: iy }, 1u64)
     assert app.events.len() == 1u64 && app.events[0u64].src == 2u8 && app.events[0u64].ev.kind is .Move
 
     app.events.clear()
     before = counter_get(probe_draws)
-    drive_meta_input_with(
-        mut w, mut app, .Down { x: ix, y: iy }, 0u64,
-        ui.engine.InputMeta { button: .Right, time_ns: 3u64 },
-        input_mask_draw, input_mask_on
-    )
+    right_down(mut w, mut app, (ix, iy), 3u64, input_mask_draw, input_mask_on)
     assert counter_get(probe_draws) == before + 1u64
     assert app.events.len() == 1u64 && app.events[0u64].src == 2u8 && app.events[0u64].ev.kind is .Down { button: .Right, .. }
 
-    app.events.clear()
-    before = counter_get(probe_draws)
-    w.input_with(mut app, .Wheel { x: ix, y: iy, dy: 5.0 }, input_mask_draw, input_mask_on)
-    assert counter_get(probe_draws) == before + 1u64
+    expect_mask_input(mut w, mut app, .Wheel { x: ix, y: iy, dy: 5.0 }, 1u64)
     assert app.events.len() == 1u64 && app.events[0u64].src == 3u8 && app.events[0u64].ev.kind is .Wheel { .. }
 }
 
@@ -3606,9 +3657,7 @@ test "on_input_masked Down-only capture releases on Up and Cancel with zero prob
     let probe_draws = std.hot.box_new<u64>(0u64)
     defer std.hot.box_drop<u64>(probe_draws)
     let app = MaskCaptureApp { probe_draws }
-    let w = ui.Scene.open<MaskCaptureMsg>(64u64, 300.0, 200.0)
-    w.prefer(.Instant)
-    let _ = w.step_with(app, mut sh, text, mask_capture_draw)
+    let w = open_scene(app, mut sh, (300.0, 200.0), mask_capture_draw)
     let outer_id = ui.key("root").child("outer")
     let inner_id = outer_id.child("inner")
     let (ix, iy) = center_of(w, inner_id)
@@ -3909,11 +3958,7 @@ test "View.on_right_click dispatches without probe draws across targets, memo, s
     let (tx, ty) = center_of(w, target_id)
 
     app.hits.clear()
-    drive_meta_input_with(
-        mut w, mut app, .Down { x: tx, y: ty }, 0u64,
-        ui.engine.InputMeta { button: .Right, time_ns: 1u64 },
-        right_click_draw, right_click_on
-    )
+    right_down(mut w, mut app, (tx, ty), 1u64, right_click_draw, right_click_on)
     assert counter_get(probe_draws) == 0u64
     assert app.hits == [2u8]
 
@@ -3958,24 +4003,16 @@ test "View.on_right_click dispatches without probe draws across targets, memo, s
     assert counter_get(probe_draws) == 0u64
 
     let plain_id = ui.key("root").child("content").child("parent").child("plain")
-    let .Some(plr) = w.rect_of(plain_id) else { assert false; return }
+    let plain_pt = center_of(w, plain_id)
     app.hits.clear()
-    drive_meta_input_with(
-        mut w, mut app, .Down { x: plr.x + plr.w * 0.5, y: plr.y + plr.h * 0.5 }, 0u64,
-        ui.engine.InputMeta { button: .Right, time_ns: 5u64 },
-        right_click_draw, right_click_on
-    )
+    right_down(mut w, mut app, plain_pt, 5u64, right_click_draw, right_click_on)
     assert app.hits == [6u8]
     assert counter_get(probe_draws) == 0u64
 
     let disabled_id = ui.key("root").child("content").child("disabled")
-    let .Some(dr) = w.rect_of(disabled_id) else { assert false; return }
+    let disabled_pt = center_of(w, disabled_id)
     app.hits.clear()
-    drive_meta_input_with(
-        mut w, mut app, .Down { x: dr.x + dr.w * 0.5, y: dr.y + dr.h * 0.5 }, 0u64,
-        ui.engine.InputMeta { button: .Right, time_ns: 6u64 },
-        right_click_draw, right_click_on
-    )
+    right_down(mut w, mut app, disabled_pt, 6u64, right_click_draw, right_click_on)
     assert app.hits.len() == 0u64
     assert counter_get(probe_draws) == 0u64
 
@@ -3984,11 +4021,7 @@ test "View.on_right_click dispatches without probe draws across targets, memo, s
     let _ = w.step_with(app, mut sh, text, right_click_draw)
     app.hits.clear()
     let before = counter_get(probe_draws)
-    drive_meta_input_with(
-        mut w, mut app, .Down { x: tx, y: ty }, 0u64,
-        ui.engine.InputMeta { button: .Right, time_ns: 7u64 },
-        right_click_draw, right_click_on
-    )
+    right_down(mut w, mut app, (tx, ty), 7u64, right_click_draw, right_click_on)
     assert app.hits.len() == 0u64
     assert counter_get(probe_draws) == before
 
@@ -3996,93 +4029,60 @@ test "View.on_right_click dispatches without probe draws across targets, memo, s
     w.invalidate()
     let _ = w.step_with(app, mut sh, text, right_click_draw)
     let dynamic_id = ui.key("root").child("content").child("dynamic")
-    let .Some(dyr) = w.rect_of(dynamic_id) else { assert false; return }
+    let dynamic_pt = center_of(w, dynamic_id)
     app.hits.clear()
     before = counter_get(probe_draws)
-    drive_meta_input_with(
-        mut w, mut app, .Down { x: dyr.x + dyr.w * 0.5, y: dyr.y + dyr.h * 0.5 }, 0u64,
-        ui.engine.InputMeta { button: .Right, time_ns: 8u64 },
-        right_click_draw, right_click_on
-    )
+    right_down(mut w, mut app, dynamic_pt, 8u64, right_click_draw, right_click_on)
     assert app.hits == [9u8]
     assert counter_get(probe_draws) == before
     let _ = w.step_with(app, mut sh, text, right_click_draw)
     app.hits.clear()
     before = counter_get(probe_draws)
-    drive_meta_input_with(
-        mut w, mut app, .Down { x: dyr.x + dyr.w * 0.5, y: dyr.y + dyr.h * 0.5 }, 0u64,
-        ui.engine.InputMeta { button: .Right, time_ns: 9u64 },
-        right_click_draw, right_click_on
-    )
+    right_down(mut w, mut app, dynamic_pt, 9u64, right_click_draw, right_click_on)
     assert app.hits.len() == 0u64
     assert counter_get(probe_draws) == before
 }
 
 test "View.on_right_click and on_input z-order and Pass fallthrough" {
-    let text = ui.OutlineText {}
     let sh = ui.Window.headless(.Dark)
 
     let probe_one = std.hot.box_new<u64>(0u64)
     defer std.hot.box_drop<u64>(probe_one)
     let app_one = RightClickApp { probe_draws: probe_one }
-    let w_one = ui.Scene.open<RightClickMsg>(64u64, 220.0, 140.0)
-    w_one.prefer(.Instant)
-    let _ = w_one.step_with(app_one, mut sh, text, right_click_zorder_draw)
+    let w_one = open_scene(app_one, mut sh, (220.0, 140.0), right_click_zorder_draw)
     let inner_id = ui.key("root").child("outer").child("inner")
-    let .Some(ir) = w_one.rect_of(inner_id) else { assert false; return }
+    let one_pt = center_of(w_one, inner_id)
     app_one.hits.clear()
-    drive_meta_input_with(
-        mut w_one, mut app_one, .Down { x: ir.x + ir.w * 0.5, y: ir.y + ir.h * 0.5 }, 0u64,
-        ui.engine.InputMeta { button: .Right, time_ns: 1u64 },
-        right_click_zorder_draw, right_click_on
-    )
+    right_down(mut w_one, mut app_one, one_pt, 1u64, right_click_zorder_draw, right_click_on)
     assert counter_get(probe_one) == 0u64
     assert app_one.hits == [31u8]
 
     let probe_take = std.hot.box_new<u64>(0u64)
     defer std.hot.box_drop<u64>(probe_take)
     let app_take = RightClickApp { probe_draws: probe_take }
-    let w_take = ui.Scene.open<RightClickMsg>(64u64, 160.0, 100.0)
-    w_take.prefer(.Instant)
-    let _ = w_take.step_with(app_take, mut sh, text, right_click_same_take_draw)
+    let w_take = open_scene(app_take, mut sh, (160.0, 100.0), right_click_same_take_draw)
     let same_id = ui.key("root").child("same")
-    let .Some(sr) = w_take.rect_of(same_id) else { assert false; return }
+    let take_pt = center_of(w_take, same_id)
     app_take.hits.clear()
-    drive_meta_input_with(
-        mut w_take, mut app_take, .Down { x: sr.x + sr.w * 0.5, y: sr.y + sr.h * 0.5 }, 0u64,
-        ui.engine.InputMeta { button: .Right, time_ns: 2u64 },
-        right_click_same_take_draw, right_click_on
-    )
+    right_down(mut w_take, mut app_take, take_pt, 2u64, right_click_same_take_draw, right_click_on)
     assert app_take.hits.len() == 0u64
 
     let probe_pass = std.hot.box_new<u64>(0u64)
     defer std.hot.box_drop<u64>(probe_pass)
     let app_pass = RightClickApp { probe_draws: probe_pass }
-    let w_pass = ui.Scene.open<RightClickMsg>(64u64, 160.0, 100.0)
-    w_pass.prefer(.Instant)
-    let _ = w_pass.step_with(app_pass, mut sh, text, right_click_same_pass_draw)
-    let .Some(spr) = w_pass.rect_of(same_id) else { assert false; return }
+    let w_pass = open_scene(app_pass, mut sh, (160.0, 100.0), right_click_same_pass_draw)
+    let pass_pt = center_of(w_pass, same_id)
     app_pass.hits.clear()
-    drive_meta_input_with(
-        mut w_pass, mut app_pass, .Down { x: spr.x + spr.w * 0.5, y: spr.y + spr.h * 0.5 }, 0u64,
-        ui.engine.InputMeta { button: .Right, time_ns: 3u64 },
-        right_click_same_pass_draw, right_click_on
-    )
+    right_down(mut w_pass, mut app_pass, pass_pt, 3u64, right_click_same_pass_draw, right_click_on)
     assert app_pass.hits == [33u8]
 
     let probe_masked = std.hot.box_new<u64>(0u64)
     defer std.hot.box_drop<u64>(probe_masked)
     let app_masked = RightClickApp { probe_draws: probe_masked }
-    let w_masked = ui.Scene.open<RightClickMsg>(64u64, 220.0, 140.0)
-    w_masked.prefer(.Instant)
-    let _ = w_masked.step_with(app_masked, mut sh, text, masked_right_click_draw)
-    let .Some(mir) = w_masked.rect_of(inner_id) else { assert false; return }
+    let w_masked = open_scene(app_masked, mut sh, (220.0, 140.0), masked_right_click_draw)
+    let mask_pt = center_of(w_masked, inner_id)
     app_masked.hits.clear()
-    drive_meta_input_with(
-        mut w_masked, mut app_masked, .Down { x: mir.x + mir.w * 0.5, y: mir.y + mir.h * 0.5 }, 0u64,
-        ui.engine.InputMeta { button: .Right, time_ns: 4u64 },
-        masked_right_click_draw, right_click_on
-    )
+    right_down(mut w_masked, mut app_masked, mask_pt, 4u64, masked_right_click_draw, right_click_on)
     assert counter_get(probe_masked) == 0u64
     assert app_masked.hits == [35u8]
 }
@@ -4214,9 +4214,7 @@ test "consecutive Cmds.send chains drain depth-first before draw and stop at non
     defer std.hot.box_drop<u64>(probe_box)
 
     let app = SendChainApp { draw_box, probe_box }
-    let w = ui.Scene.open<SendChainMsg>(64u64, 240.0, 160.0)
-    w.prefer(.Instant)
-    let _ = w.step_with(app, mut sh, text, send_chain_draw)
+    let w = open_scene(app, mut sh, (240.0, 160.0), send_chain_draw)
     counter_set(draw_box, 0u64)
     counter_set(probe_box, 0u64)
     app.order.clear()
@@ -4226,9 +4224,7 @@ test "consecutive Cmds.send chains drain depth-first before draw and stop at non
     assert counter_get(probe_box) == 0u64
 
     let app2 = SendChainApp { draw_box, probe_box }
-    let w2 = ui.Scene.open<SendChainMsg>(64u64, 240.0, 160.0)
-    w2.prefer(.Instant)
-    let _ = w2.step_with(app2, mut sh, text, send_chain_draw)
+    let w2 = open_scene(app2, mut sh, (240.0, 160.0), send_chain_draw)
     counter_set(draw_box, 0u64)
     counter_set(probe_box, 0u64)
     app2.order.clear()
@@ -4256,9 +4252,7 @@ test "consecutive Cmds.send chains drain depth-first before draw and stop at non
     assert counter_get(tcount) == 5u64
 
     let happ = SendChainApp { draw_box, probe_box }
-    let wh = ui.Scene.open<SendChainMsg>(64u64, 240.0, 160.0)
-    wh.prefer(.Instant)
-    let _ = wh.step_with(happ, mut sh, text, send_chain_draw)
+    let wh = open_scene(happ, mut sh, (240.0, 160.0), send_chain_draw)
     let right_id = ui.key("root").child("right")
     let (rx, ry) = center_of(wh, right_id)
     counter_set(draw_box, 0u64)
@@ -4356,14 +4350,11 @@ priv fn right_click_stack_draw(s: RightClickStackApp, mut v: ui.View<RightClickM
 }
 
 test "on_right_click-only node is excluded from Tab, focus, and primary clicks" {
-    let text = ui.OutlineText {}
     let sh = ui.Window.headless(.Dark)
     let probe_draws = std.hot.box_new<u64>(0u64)
     defer std.hot.box_drop<u64>(probe_draws)
     let app = RightClickStackApp { probe_draws }
-    let w = ui.Scene.open<RightClickMsg>(64u64, 320.0, 240.0)
-    w.prefer(.Instant)
-    let _ = w.step_with(app, mut sh, text, right_click_node_draw)
+    let w = open_scene(app, mut sh, (320.0, 240.0), right_click_node_draw)
     let parent_id = ui.key("root").child("parent")
     let child_id = parent_id.child("child")
     let btn_id = ui.key("root").child("btn")
@@ -4413,11 +4404,7 @@ test "on_right_click-only node is excluded from Tab, focus, and primary clicks" 
     assert w.eph.press == btn_id
     app.hits.clear()
     before = counter_get(probe_draws)
-    drive_meta_input_with(
-        mut w, mut app, .Down { x: cx, y: cy }, 0u64,
-        ui.engine.InputMeta { button: .Right, time_ns: 2u64 },
-        right_click_node_draw, right_click_stack_on
-    )
+    right_down(mut w, mut app, (cx, cy), 2u64, right_click_node_draw, right_click_stack_on)
     assert app.hits == [2u8]
     assert counter_get(probe_draws) == before
     assert w.eph.press == btn_id
@@ -4438,31 +4425,21 @@ test "on_right_click inside col_rev shifts message index on memo replay with pre
     let memo_runs = std.hot.box_new<u64>(0u64)
     defer std.hot.box_drop<u64>(memo_runs)
     let app = RightClickStackApp { probe_draws, memo_runs }
-    let w = ui.Scene.open<RightClickMsg>(64u64, 240.0, 160.0)
-    w.prefer(.Instant)
-    let _ = w.step_with(app, mut sh, text, right_click_memo_draw)
+    let w = open_scene(app, mut sh, (240.0, 160.0), right_click_memo_draw)
     assert counter_get(memo_runs) == 1u64
     let mhit_id = ui.key("root").child("memo").child("mhit")
-    let .Some(mr) = w.rect_of(mhit_id) else { assert false; return }
+    let mhit_pt = center_of(w, mhit_id)
     app.hits.clear()
-    drive_meta_input_with(
-        mut w, mut app, .Down { x: mr.x + mr.w * 0.5, y: mr.y + mr.h * 0.5 }, 0u64,
-        ui.engine.InputMeta { button: .Right, time_ns: 1u64 },
-        right_click_memo_draw, right_click_stack_on
-    )
+    right_down(mut w, mut app, mhit_pt, 1u64, right_click_memo_draw, right_click_stack_on)
     assert app.hits == [77u8]
 
     app.extra_prefix = true
     w.invalidate()
     let _ = w.step_with(app, mut sh, text, right_click_memo_draw)
     assert counter_get(memo_runs) == 1u64
-    let .Some(mr2) = w.rect_of(mhit_id) else { assert false; return }
+    let mhit_pt2 = center_of(w, mhit_id)
     app.hits.clear()
-    drive_meta_input_with(
-        mut w, mut app, .Down { x: mr2.x + mr2.w * 0.5, y: mr2.y + mr2.h * 0.5 }, 0u64,
-        ui.engine.InputMeta { button: .Right, time_ns: 2u64 },
-        right_click_memo_draw, right_click_stack_on
-    )
+    right_down(mut w, mut app, mhit_pt2, 2u64, right_click_memo_draw, right_click_stack_on)
     assert app.hits == [77u8]
 }
 
@@ -4485,9 +4462,7 @@ test "on_input_masked Leave-only tracks hover and nested exits with zero Move pr
     let probe_draws = std.hot.box_new<u64>(0u64)
     defer std.hot.box_drop<u64>(probe_draws)
     let app = InputMaskApp { probe_draws }
-    let w = ui.Scene.open<InputMaskMsg>(64u64, 300.0, 200.0)
-    w.prefer(.Instant)
-    let _ = w.step_with(app, mut sh, text, leave_only_draw)
+    let w = open_scene(app, mut sh, (300.0, 200.0), leave_only_draw)
     let outer_id = ui.key("root").child("outer")
     let inner_id = outer_id.child("inner")
     let (ix, iy) = center_of(w, inner_id)
@@ -4526,19 +4501,13 @@ test "on_right_click stacked on_input Pass chains to intervening Down handler fi
     let probe_draws = std.hot.box_new<u64>(0u64)
     defer std.hot.box_drop<u64>(probe_draws)
     let app = RightClickStackApp { probe_draws, mode: 1u8 }
-    let w = ui.Scene.open<RightClickMsg>(64u64, 200.0, 120.0)
-    w.prefer(.Instant)
-    let _ = w.step_with(app, mut sh, text, right_click_stack_draw)
+    let w = open_scene(app, mut sh, (200.0, 120.0), right_click_stack_draw)
     let top_id = ui.key("root").child("top")
     let (tx, ty) = center_of(w, top_id)
 
     app.hits.clear()
     counter_set(probe_draws, 0u64)
-    drive_meta_input_with(
-        mut w, mut app, .Down { x: tx, y: ty }, 0u64,
-        ui.engine.InputMeta { button: .Right, time_ns: 1u64 },
-        right_click_stack_draw, right_click_stack_on
-    )
+    right_down(mut w, mut app, (tx, ty), 1u64, right_click_stack_draw, right_click_stack_on)
     assert app.hits == [2u8]
     assert counter_get(probe_draws) == 2u64
 
@@ -4555,11 +4524,7 @@ test "on_right_click stacked on_input Pass chains to intervening Down handler fi
     let _ = w.step_with(app, mut sh, text, right_click_stack_draw)
     app.hits.clear()
     counter_set(probe_draws, 0u64)
-    drive_meta_input_with(
-        mut w, mut app, .Down { x: tx, y: ty }, 0u64,
-        ui.engine.InputMeta { button: .Right, time_ns: 3u64 },
-        right_click_stack_draw, right_click_stack_on
-    )
+    right_down(mut w, mut app, (tx, ty), 3u64, right_click_stack_draw, right_click_stack_on)
     assert app.hits == [1u8]
     assert counter_get(probe_draws) == 2u64
 
@@ -4568,11 +4533,7 @@ test "on_right_click stacked on_input Pass chains to intervening Down handler fi
     let _ = w.step_with(app, mut sh, text, right_click_stack_draw)
     app.hits.clear()
     counter_set(probe_draws, 0u64)
-    drive_meta_input_with(
-        mut w, mut app, .Down { x: tx, y: ty }, 0u64,
-        ui.engine.InputMeta { button: .Right, time_ns: 4u64 },
-        right_click_stack_draw, right_click_stack_on
-    )
+    right_down(mut w, mut app, (tx, ty), 4u64, right_click_stack_draw, right_click_stack_on)
     assert app.hits == [3u8]
     assert counter_get(probe_draws) == 1u64
 }
@@ -4622,14 +4583,11 @@ priv fn stale_mask_on(mut s: StaleMaskApp, move msg: StaleMaskMsg, move cmds: ui
 }
 
 test "stale input mask on MoveCaptured preserves active grip until matching Up" {
-    let text = ui.OutlineText {}
     let sh = ui.Window.headless(.Dark)
     let probe_draws = std.hot.box_new<u64>(0u64)
     defer std.hot.box_drop<u64>(probe_draws)
     let app = StaleMaskApp { probe_draws }
-    let w = ui.Scene.open<StaleMaskMsg>(64u64, 220.0, 140.0)
-    w.prefer(.Instant)
-    let _ = w.step_with(app, mut sh, text, stale_mask_draw)
+    let w = open_scene(app, mut sh, (220.0, 140.0), stale_mask_draw)
     let grip_id = ui.key("root").child("grip")
     let (gx, gy) = center_of(w, grip_id)
 
@@ -4696,66 +4654,37 @@ priv fn after_on_fail(
     mut app: AfterOnApp,
     ev: ui.Input,
     meta: ui.engine.InputMeta,
-) fails { AfterOnBoom } {
-    drive_meta_input_with(mut w, mut app, ev, 0u64, meta, after_on_draw, after_on_on)?
+) needs { std.test.Asserts } {
+    let caught = false
+    drive_meta_input_with(mut w, mut app, ev, 0u64, meta, after_on_draw, after_on_on) catch {
+        AfterOnBoom {} => { caught = true }
+    }
+    assert caught
 }
 
 test "InputDriver.after_on commits provisional grip, hover, and focus before chained on failure" {
-    let text = ui.OutlineText {}
     let sh = ui.Window.headless(.Dark)
     let probe_draws = std.hot.box_new<u64>(0u64)
     defer std.hot.box_drop<u64>(probe_draws)
     let app = AfterOnApp { probe_draws, trigger: .DownOrMove }
-    let w = ui.Scene.open<AfterOnMsg>(64u64, 220.0, 140.0)
-    w.prefer(.Instant)
-    let _ = w.step_with(app, mut sh, text, after_on_draw)
+    let w = open_scene(app, mut sh, (220.0, 140.0), after_on_draw)
     let hit_id = ui.key("root").child("hit")
-    let .Some(hr) = w.rect_of(hit_id) else { assert false; return }
-    let caught = false
-    try {
-        after_on_fail(
-            mut w, mut app, .Down { x: hr.x + hr.w * 0.5, y: hr.y + hr.h * 0.5 },
-            ui.engine.InputMeta { button: .Left, time_ns: 1u64 }
-        )?
-    } catch {
-        AfterOnBoom {} => { caught = true }
-    }
-    assert caught
+    let (hx, hy) = center_of(w, hit_id)
+    let down_meta = ui.engine.InputMeta { button: .Left, time_ns: 1u64 }
+    after_on_fail(mut w, mut app, .Down { x: hx, y: hy }, down_meta)
     assert w.eph.input_grip is .Some(_)
     assert w.eph.input_hover is .Some(_)
     assert w.eph.input_focused is .Some(_)
 
     let app_m = AfterOnApp { probe_draws, trigger: .DownOrMove }
-    let wm = ui.Scene.open<AfterOnMsg>(64u64, 220.0, 140.0)
-    wm.prefer(.Instant)
-    let _ = wm.step_with(app_m, mut sh, text, after_on_draw)
-    let move_caught = false
-    try {
-        after_on_fail(
-            mut wm, mut app_m, .Move { x: hr.x + hr.w * 0.5, y: hr.y + hr.h * 0.5 },
-            ui.engine.InputMeta { time_ns: 2u64 }
-        )?
-    } catch {
-        AfterOnBoom {} => { move_caught = true }
-    }
-    assert move_caught
+    let wm = open_scene(app_m, mut sh, (220.0, 140.0), after_on_draw)
+    after_on_fail(mut wm, mut app_m, .Move { x: hx, y: hy }, ui.engine.InputMeta { time_ns: 2u64 })
     assert wm.eph.input_hover is .Some(_)
     assert wm.eph.input_grip is .None
 
     let app_f = AfterOnApp { probe_draws, trigger: .Focus }
-    let wf = ui.Scene.open<AfterOnMsg>(64u64, 220.0, 140.0)
-    wf.prefer(.Instant)
-    let _ = wf.step_with(app_f, mut sh, text, after_on_draw)
-    let focus_caught = false
-    try {
-        after_on_fail(
-            mut wf, mut app_f, .Focus { id: hit_id },
-            ui.engine.InputMeta { time_ns: 2u64 }
-        )?
-    } catch {
-        AfterOnBoom {} => { focus_caught = true }
-    }
-    assert focus_caught
+    let wf = open_scene(app_f, mut sh, (220.0, 140.0), after_on_draw)
+    after_on_fail(mut wf, mut app_f, .Focus { id: hit_id }, ui.engine.InputMeta { time_ns: 2u64 })
     assert wf.eph.input_focused is .Some(_)
 }
 
@@ -4798,9 +4727,7 @@ test "revoked and stale-frozen right-click-only control stops right-button dispa
     let probe_a = std.hot.box_new<u64>(0u64)
     defer std.hot.box_drop<u64>(probe_a)
     let app_a = RightOverlapApp { probe_draws: probe_a }
-    let w = ui.Scene.open<RightOverlapMsg>(64u64, 200.0, 120.0)
-    w.prefer(.Instant)
-    let _ = w.step_with(app_a, mut sh, text, right_overlap_draw)
+    let w = open_scene(app_a, mut sh, (200.0, 120.0), right_overlap_draw)
     let under_id = ui.key("root").child("under")
     let rc_id = ui.key("root").child("rc_top")
     assert w.members.has_right_click
@@ -4814,11 +4741,7 @@ test "revoked and stale-frozen right-click-only control stops right-button dispa
     assert !w.members.has_right_click
     assert ui.authority.lookup(w.latch.routes(), rc_id.bits) is .Some(_)
     let before_a = counter_get(probe_a)
-    drive_meta_input_with(
-        mut w, mut app_rev, .Down { x: ux, y: uy }, 0u64,
-        ui.engine.InputMeta { button: .Right, time_ns: 1u64 },
-        right_overlap_draw, right_overlap_on
-    )
+    right_down(mut w, mut app_rev, (ux, uy), 1u64, right_overlap_draw, right_overlap_on)
     assert counter_get(probe_a) == before_a
     assert app_rev.under_events.len() == 0u64
     assert app_rev.rc_hits == 0u64
@@ -4826,9 +4749,7 @@ test "revoked and stale-frozen right-click-only control stops right-button dispa
     let probe_b = std.hot.box_new<u64>(0u64)
     defer std.hot.box_drop<u64>(probe_b)
     let app_b = RightOverlapApp { probe_draws: probe_b }
-    let wf = ui.Scene.open<RightOverlapMsg>(64u64, 200.0, 120.0)
-    wf.prefer(.Instant)
-    let _ = wf.step_with(app_b, mut sh, text, right_overlap_draw)
+    let wf = open_scene(app_b, mut sh, (200.0, 120.0), right_overlap_draw)
     let (uxf, uyf) = center_of(wf, under_id)
     wf.routing.freeze_pointer(wf.latch.routes())
     wf.routing.preserve_pointer = true
@@ -4840,11 +4761,7 @@ test "revoked and stale-frozen right-click-only control stops right-button dispa
     assert !wf.members.has_right_click
     assert ui.authority.lookup(wf.latch.routes(), rc_id.bits) is .None
     let before_b = counter_get(probe_b)
-    drive_meta_input_with(
-        mut wf, mut app_frozen, .Down { x: uxf, y: uyf }, 0u64,
-        ui.engine.InputMeta { button: .Right, time_ns: 2u64 },
-        right_overlap_draw, right_overlap_on
-    )
+    right_down(mut wf, mut app_frozen, (uxf, uyf), 2u64, right_overlap_draw, right_overlap_on)
     assert counter_get(probe_b) == before_b
     assert app_frozen.under_events.len() == 0u64
     assert app_frozen.rc_hits == 0u64
@@ -4922,9 +4839,7 @@ test "Leave-only child inside Move+Leave parent preserves hover and leave order"
         inner_mask: ui.InputMask.of(.Leave)
         outer_mask: ui.InputMask.of(.Move).with(.Leave)
     }
-    let w = ui.Scene.open<LeaveOrderMsg>(64u64, 320.0, 300.0)
-    w.prefer(.Instant)
-    let _ = w.step_with(app, mut sh, text, leave_order_draw)
+    let w = open_scene(app, mut sh, (320.0, 300.0), leave_order_draw)
     let outer_id = ui.key("root").child("outer")
     let inner_id = outer_id.child("inner")
     let (ix, iy) = center_of(w, inner_id)
@@ -4964,9 +4879,7 @@ test "Leave-only child inside Move+Leave parent preserves hover and leave order"
         inner_mask: ui.InputMask.of(.Leave)
         outer_mask: ui.InputMask.of(.Move).with(.Leave)
     }
-    let wf = ui.Scene.open<LeaveOrderMsg>(64u64, 320.0, 300.0)
-    wf.prefer(.Instant)
-    let _ = wf.step_with(app_f, mut sh, text, leave_order_draw)
+    let wf = open_scene(app_f, mut sh, (320.0, 300.0), leave_order_draw)
     let (ixf, iyf) = center_of(wf, inner_id)
     wf.input_with(mut app_f, .Move { x: ixf, y: iyf }, leave_order_draw, leave_order_on)
     let .Some(hf) = wf.eph.input_hover else { assert false; return }
@@ -5091,38 +5004,24 @@ test "stacked right-click Pass preserves stationary release hover and multi-clic
     for mid_mask in masks {
         counter_set(mid_down, 0u64)
         let app = StackedRightApp { mid_down, mid_mask }
-        let w = ui.Scene.open<StackedRightMsg>(64u64, 200.0, 120.0)
-        w.prefer(.Instant)
-        let _ = w.step_with(app, mut sh, text, stacked_right_draw)
+        let w = open_scene(app, mut sh, (200.0, 120.0), stacked_right_draw)
         let mid_id = ui.key("root").child("mid")
         let (mx, my) = center_of(w, mid_id)
         assert check_right_click_routing_zero_alloc(w, mx, my)
 
         w.input_with(mut app, .Move { x: mx, y: my }, stacked_right_draw, stacked_right_on)
-        drive_meta_input_with(
-            mut w, mut app, .Down { x: mx, y: my }, 0u64,
-            ui.engine.InputMeta { button: .Right, time_ns: 1_000_000u64 },
-            stacked_right_draw, stacked_right_on
-        )
+        right_down(mut w, mut app, (mx, my), 1_000_000u64, stacked_right_draw, stacked_right_on)
         assert w.eph.input_grip is .Some(_)
         assert counter_get(mid_down) == 1u64
         assert app.bot_hits == 0u64
         assert count_leaves(app.mid_events) == 0u64
 
-        drive_meta_input_with(
-            mut w, mut app, .Up { x: mx, y: my }, 0u64,
-            ui.engine.InputMeta { button: .Right, time_ns: 1_050_000u64 },
-            stacked_right_draw, stacked_right_on
-        )
+        right_up(mut w, mut app, (mx, my), 1_050_000u64, stacked_right_draw, stacked_right_on)
         assert w.eph.input_grip is .None
         assert count_leaves(app.mid_events) == 0u64
         assert app.bot_hits == 0u64
 
-        drive_meta_input_with(
-            mut w, mut app, .Down { x: mx, y: my }, 0u64,
-            ui.engine.InputMeta { button: .Right, time_ns: 1_100_000u64 },
-            stacked_right_draw, stacked_right_on
-        )
+        right_down(mut w, mut app, (mx, my), 1_100_000u64, stacked_right_draw, stacked_right_on)
         assert w.eph.input_grip is .Some(_)
         assert counter_get(mid_down) == 2u64
         assert app.bot_hits == 0u64
@@ -5132,11 +5031,7 @@ test "stacked right-click Pass preserves stationary release hover and multi-clic
         w.invalidate()
         let _ = w.step_with(app, mut sh, text, stacked_right_draw)
         w.input_with(mut app, .Move { x: mx + 1.0, y: my }, stacked_right_draw, stacked_right_on)
-        drive_meta_input_with(
-            mut w, mut app, .Up { x: mx + 1.0, y: my }, 0u64,
-            ui.engine.InputMeta { button: .Right, time_ns: 1_150_000u64 },
-            stacked_right_draw, stacked_right_on
-        )
+        right_up(mut w, mut app, (mx + 1.0, my), 1_150_000u64, stacked_right_draw, stacked_right_on)
         assert w.eph.input_grip is .None
         assert count_leaves(app.mid_events) == 1u64
         assert app.bot_hits == 0u64
@@ -5183,17 +5078,11 @@ test "non-left non-top mid-capture Down drop avoids spurious Leave" {
     let probe_draws = std.hot.box_new<u64>(0u64)
     defer std.hot.box_drop<u64>(probe_draws)
     let app = CaptureDropApp { probe_draws }
-    let w = ui.Scene.open<CaptureDropMsg>(64u64, 200.0, 120.0)
-    w.prefer(.Instant)
-    let _ = w.step_with(app, mut sh, text, capture_drop_draw)
+    let w = open_scene(app, mut sh, (200.0, 120.0), capture_drop_draw)
     let under_id = ui.key("root").child("under")
     let (ux, uy) = center_of(w, under_id)
     w.input_with(mut app, .Move { x: ux, y: uy }, capture_drop_draw, capture_drop_on)
-    drive_meta_input_with(
-        mut w, mut app, .Down { x: ux, y: uy }, 0u64,
-        ui.engine.InputMeta { button: .Right, time_ns: 1_000_000u64 },
-        capture_drop_draw, capture_drop_on
-    )
+    right_down(mut w, mut app, (ux, uy), 1_000_000u64, capture_drop_draw, capture_drop_on)
     let .Some(grip) = w.eph.input_grip else { assert false; return }
     assert !grip.started_on_top
     assert app.under_events.len() == 1u64
@@ -5204,11 +5093,7 @@ test "non-left non-top mid-capture Down drop avoids spurious Leave" {
     let _ = w.step_with(app, mut sh, text, capture_drop_draw)
     assert w.eph.input_grip is .Some(_)
     app.under_events.clear()
-    drive_meta_input_with(
-        mut w, mut app, .Up { x: ux, y: uy }, 0u64,
-        ui.engine.InputMeta { button: .Right, time_ns: 1_050_000u64 },
-        capture_drop_draw, capture_drop_on
-    )
+    right_up(mut w, mut app, (ux, uy), 1_050_000u64, capture_drop_draw, capture_drop_on)
     assert w.eph.input_grip is .None
     assert count_leaves(app.under_events) == 0u64
     assert w.input_pending_leave is .None
@@ -5224,9 +5109,7 @@ test "sync_pending_input_leave_uncaptured clears stale non-Leave hover and ances
         inner_mask: ui.InputMask.of(.Move).with(.Leave)
         outer_mask: ui.InputMask.of(.Move).with(.Leave)
     }
-    let w = ui.Scene.open<LeaveOrderMsg>(64u64, 320.0, 300.0)
-    w.prefer(.Instant)
-    let _ = w.step_with(app, mut sh, text, leave_order_draw)
+    let w = open_scene(app, mut sh, (320.0, 300.0), leave_order_draw)
     let outer_id = ui.key("root").child("outer")
     let inner_id = outer_id.child("inner")
     let (ix, iy) = center_of(w, inner_id)
@@ -5254,9 +5137,7 @@ test "sync_pending_input_leave_uncaptured clears stale non-Leave hover and ances
         inner_mask: ui.InputMask.of(.Move).with(.Leave)
         outer_mask: ui.InputMask.of(.Move).with(.Leave)
     }
-    let wf = ui.Scene.open<LeaveOrderMsg>(64u64, 320.0, 300.0)
-    wf.prefer(.Instant)
-    let _ = wf.step_with(app_f, mut sh, text, leave_order_draw)
+    let wf = open_scene(app_f, mut sh, (320.0, 300.0), leave_order_draw)
     let (ixf, iyf) = center_of(wf, inner_id)
     wf.input_with(mut app_f, .Move { x: ixf, y: iyf }, leave_order_draw, leave_order_on)
     assert wf.eph.input_hover is .Some(_)
@@ -5348,25 +5229,27 @@ priv fn right_release_on(mut s: RightReleaseApp, move msg: RightReleaseMsg, move
     cmds
 }
 
-priv fn right_click_center(
-    mut w: ui.Scene<RightReleaseMsg>,
-    mut app: RightReleaseApp,
-    mut sh: ui.Window,
-    text: ui.OutlineText,
-    t_ns: u64,
-) -> (f32, f32) needs { std.test.Asserts } {
-    let top_id = ui.key("root").child("top")
-    let _ = w.step_with(app, mut sh, text, right_release_draw)
-    let (tx, ty) = center_of(w, top_id)
+priv fn open_right_clicked(
+    mut app: RightReleaseApp, mut sh: ui.Window, t_ns: u64,
+) -> (ui.Scene<RightReleaseMsg>, (f32, f32)) needs { std.test.Asserts } {
+    let w = open_scene(app, mut sh, (200.0, 120.0), right_release_draw)
+    let (tx, ty) = center_of(w, ui.key("root").child("top"))
     w.input_with(mut app, .Move { x: tx, y: ty }, right_release_draw, right_release_on)
     assert w.eph.pointer is .Hovers
-    drive_meta_input_with(
-        mut w, mut app, .Down { x: tx, y: ty }, 0u64,
-        ui.engine.InputMeta { button: .Right, time_ns: t_ns },
-        right_release_draw, right_release_on
-    )
+    right_down(mut w, mut app, (tx, ty), t_ns, right_release_draw, right_release_on)
     assert w.eph.pointer is .Hovers
-    (tx, ty)
+    (w, (tx, ty))
+}
+
+priv fn right_release_up(
+    mut w: ui.Scene<RightReleaseMsg>, mut app: RightReleaseApp, at: (f32, f32), t_ns: u64,
+) -> u64 needs { std.test.Asserts } {
+    app.events.clear()
+    right_up(mut w, mut app, at, t_ns, right_release_draw, right_release_on)
+    assert w.eph.input_grip is .None
+    assert w.eph.pointer is .Hovers
+    assert w.input_down_passed.len() == 0u64
+    count_leaves(app.events)
 }
 
 test "right-click release emits Leave under dual-action, newly-right-clickable, and epoch-rotated siblings" {
@@ -5375,27 +5258,14 @@ test "right-click release emits Leave under dual-action, newly-right-clickable, 
 
     // Control: releasing over a still-passable top sibling emits no Leave.
     let app_ctrl = RightReleaseApp { top_mode: .Pass }
-    let w_ctrl = ui.Scene.open<RightReleaseMsg>(64u64, 200.0, 120.0)
-    w_ctrl.prefer(.Instant)
-    let (tx_ctrl, ty_ctrl) = right_click_center(mut w_ctrl, mut app_ctrl, mut sh, text, 0u64)
+    let (w_ctrl, pt_ctrl) = open_right_clicked(mut app_ctrl, mut sh, 0u64)
     let .Some(g_ctrl) = w_ctrl.eph.input_grip else { assert false; return }
     assert !g_ctrl.started_on_top
-    app_ctrl.events.clear()
-    drive_meta_input_with(
-        mut w_ctrl, mut app_ctrl, .Up { x: tx_ctrl, y: ty_ctrl }, 0u64,
-        ui.engine.InputMeta { button: .Right, time_ns: 900_000u64 },
-        right_release_draw, right_release_on
-    )
-    assert w_ctrl.eph.input_grip is .None
-    assert w_ctrl.eph.pointer is .Hovers
-    assert count_leaves(app_ctrl.events) == 0u64
-    assert w_ctrl.input_down_passed.len() == 0u64
+    assert right_release_up(mut w_ctrl, mut app_ctrl, pt_ctrl, 900_000u64) == 0u64
 
     // Case (a): releasing over a dual-action sibling (on_click + on_right_click, no .Down).
     let app_a = RightReleaseApp { top_mode: .Pass }
-    let w_a = ui.Scene.open<RightReleaseMsg>(64u64, 200.0, 120.0)
-    w_a.prefer(.Instant)
-    let (tx_a, ty_a) = right_click_center(mut w_a, mut app_a, mut sh, text, 1u64)
+    let (w_a, pt_a) = open_right_clicked(mut app_a, mut sh, 1u64)
     let .Some(g_a) = w_a.eph.input_grip else { assert false; return }
     assert !g_a.started_on_top
     assert w_a.input_down_passed.len() == 1u64
@@ -5403,22 +5273,11 @@ test "right-click release emits Leave under dual-action, newly-right-clickable, 
     w_a.invalidate()
     let _ = w_a.step_with(app_a, mut sh, text, right_release_draw)
     assert w_a.eph.input_grip is .Some(_)
-    app_a.events.clear()
-    drive_meta_input_with(
-        mut w_a, mut app_a, .Up { x: tx_a, y: ty_a }, 0u64,
-        ui.engine.InputMeta { button: .Right, time_ns: 1_100_000u64 },
-        right_release_draw, right_release_on
-    )
-    assert w_a.eph.input_grip is .None
-    assert w_a.eph.pointer is .Hovers
-    assert w_a.input_down_passed.len() == 0u64
-    assert count_leaves(app_a.events) == 1u64
+    assert right_release_up(mut w_a, mut app_a, pt_a, 1_100_000u64) == 1u64
 
     // Case (a2): a separate dual-action sibling never in input_down_passed.
     let app_a2 = RightReleaseApp { top_mode: .Plain }
-    let w_a2 = ui.Scene.open<RightReleaseMsg>(64u64, 200.0, 120.0)
-    w_a2.prefer(.Instant)
-    let (tx_a2, ty_a2) = right_click_center(mut w_a2, mut app_a2, mut sh, text, 6u64)
+    let (w_a2, pt_a2) = open_right_clicked(mut app_a2, mut sh, 6u64)
     let .Some(g_a2) = w_a2.eph.input_grip else { assert false; return }
     assert !g_a2.started_on_top
     assert w_a2.input_down_passed.len() == 0u64
@@ -5426,22 +5285,11 @@ test "right-click release emits Leave under dual-action, newly-right-clickable, 
     w_a2.invalidate()
     let _ = w_a2.step_with(app_a2, mut sh, text, right_release_draw)
     assert w_a2.eph.input_grip is .Some(_)
-    app_a2.events.clear()
-    drive_meta_input_with(
-        mut w_a2, mut app_a2, .Up { x: tx_a2, y: ty_a2 }, 0u64,
-        ui.engine.InputMeta { button: .Right, time_ns: 1_101_000u64 },
-        right_release_draw, right_release_on
-    )
-    assert w_a2.eph.input_grip is .None
-    assert w_a2.eph.pointer is .Hovers
-    assert w_a2.input_down_passed.len() == 0u64
-    assert count_leaves(app_a2.events) == 1u64
+    assert right_release_up(mut w_a2, mut app_a2, pt_a2, 1_101_000u64) == 1u64
 
     // Case (b): a passed-over on_input sibling dynamically gains on_right_click mid-capture.
     let app_b = RightReleaseApp { top_mode: .Pass }
-    let w_b = ui.Scene.open<RightReleaseMsg>(64u64, 200.0, 120.0)
-    w_b.prefer(.Instant)
-    let (tx_b, ty_b) = right_click_center(mut w_b, mut app_b, mut sh, text, 2u64)
+    let (w_b, pt_b) = open_right_clicked(mut app_b, mut sh, 2u64)
     let .Some(g_b) = w_b.eph.input_grip else { assert false; return }
     assert !g_b.started_on_top
     assert w_b.input_down_passed.len() == 1u64
@@ -5449,23 +5297,12 @@ test "right-click release emits Leave under dual-action, newly-right-clickable, 
     w_b.invalidate()
     let _ = w_b.step_with(app_b, mut sh, text, right_release_draw)
     assert w_b.eph.input_grip is .Some(_)
-    app_b.events.clear()
-    drive_meta_input_with(
-        mut w_b, mut app_b, .Up { x: tx_b, y: ty_b }, 0u64,
-        ui.engine.InputMeta { button: .Right, time_ns: 1_102_000u64 },
-        right_release_draw, right_release_on
-    )
-    assert w_b.eph.input_grip is .None
-    assert w_b.eph.pointer is .Hovers
-    assert w_b.input_down_passed.len() == 0u64
-    assert count_leaves(app_b.events) == 1u64
+    assert right_release_up(mut w_b, mut app_b, pt_b, 1_102_000u64) == 1u64
 
     // Case (c): a passed-over on_input sibling is revoked and re-enabled mid-capture.
     let top_id = ui.key("root").child("top")
     let app_c = RightReleaseApp { top_mode: .Pass }
-    let w_c = ui.Scene.open<RightReleaseMsg>(64u64, 200.0, 120.0)
-    w_c.prefer(.Instant)
-    let (tx_c, ty_c) = right_click_center(mut w_c, mut app_c, mut sh, text, 3u64)
+    let (w_c, pt_c) = open_right_clicked(mut app_c, mut sh, 3u64)
     let .Some(g_c) = w_c.eph.input_grip else { assert false; return }
     assert !g_c.started_on_top
     assert w_c.input_down_passed.len() == 1u64
@@ -5480,22 +5317,11 @@ test "right-click release emits Leave under dual-action, newly-right-clickable, 
     w_c.invalidate()
     let _ = w_c.step_with(app_c, mut sh, text, right_release_draw)
     assert w_c.eph.input_grip is .Some(_)
-    app_c.events.clear()
-    drive_meta_input_with(
-        mut w_c, mut app_c, .Up { x: tx_c, y: ty_c }, 0u64,
-        ui.engine.InputMeta { button: .Right, time_ns: 1_104_000u64 },
-        right_release_draw, right_release_on
-    )
-    assert w_c.eph.input_grip is .None
-    assert w_c.eph.pointer is .Hovers
-    assert w_c.input_down_passed.len() == 0u64
-    assert count_leaves(app_c.events) == 1u64
+    assert right_release_up(mut w_c, mut app_c, pt_c, 1_104_000u64) == 1u64
 
     // Case (d): input_down_passed survives capture and clears on resume_morph.
     let app_d = RightReleaseApp { top_mode: .Pass }
-    let w_d = ui.Scene.open<RightReleaseMsg>(64u64, 200.0, 120.0)
-    w_d.prefer(.Instant)
-    let (_tx_d, _ty_d) = right_click_center(mut w_d, mut app_d, mut sh, text, 4u64)
+    let (w_d, _pt_d) = open_right_clicked(mut app_d, mut sh, 4u64)
     let .Some(g_d) = w_d.eph.input_grip else { assert false; return }
     assert !g_d.started_on_top
     assert w_d.input_down_passed.len() == 1u64
@@ -5504,17 +5330,13 @@ test "right-click release emits Leave under dual-action, newly-right-clickable, 
 
     // Case (e): quit from an on_down callback clears input_down_passed.
     let app_e = RightReleaseApp { top_mode: .Pass, quit_mode: .Some(.OnDown) }
-    let w_e = ui.Scene.open<RightReleaseMsg>(64u64, 200.0, 120.0)
-    w_e.prefer(.Instant)
-    let (_tx_e, _ty_e) = right_click_center(mut w_e, mut app_e, mut sh, text, 5u64)
+    let (w_e, _pt_e) = open_right_clicked(mut app_e, mut sh, 5u64)
     assert w_e.quit
     assert w_e.input_down_passed.len() == 0u64
 
     // Case (f): timer quit during right-button capture clears input_down_passed.
     let app_f = RightReleaseApp { top_mode: .Pass, quit_mode: .Some(.OnTimer) }
-    let w_f = ui.Scene.open<RightReleaseMsg>(64u64, 200.0, 120.0)
-    w_f.prefer(.Instant)
-    let (_tx_f, _ty_f) = right_click_center(mut w_f, mut app_f, mut sh, text, 7u64)
+    let (w_f, _pt_f) = open_right_clicked(mut app_f, mut sh, 7u64)
     assert !w_f.quit
     assert w_f.eph.input_grip is .Some(_)
     assert w_f.input_down_passed.len() == 1u64
@@ -5568,10 +5390,8 @@ priv fn has_overlay_rect(hits: Vec<ui.engine.ClipRect>, want: ui.Rect) -> bool {
 
 test "secondary-only overlay is excluded from native overlay_hits while primary and blocking overlays stay" {
     let app = OverlayGateApp {}
-    let w = ui.Scene.open<OverlayGateMsg>(64u64, 400.0, 100.0)
-    w.prefer(.Instant)
     let sh = ui.Window.headless_with(.Dark, .Standard {}, ui.Capabilities.from_bits(ui.CAP_LAYER_OVERLAY))
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, overlay_gate_draw)
+    let w = open_scene(app, mut sh, (400.0, 100.0), overlay_gate_draw)
     assert sh.overlay_hits_blocking == 1u64
     assert sh.overlay_hits.len() == 2u64
     let .Some(rc_rect) = w.rect_of(ui.key("root").child("rc_only")) else { assert false; return }
