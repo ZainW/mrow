@@ -194,7 +194,7 @@ pub(super) fn entry(s: &App, p: &Pal, page: &Page, c: usize) -> El {
     };
     let label = if waiting { format!("{}, {}, loading", commit.short(), commit.title) } else { format!("{}, {}", commit.short(), commit.title) };
     let counts = if waiting { cell(104.0, quiet(p, "Loading…".into())) } else { cell(104.0, count_columns(p, commit.added, commit.removed).opacity(dim)) };
-    let skip = if waiting && mark.is_none() { cell(46.0, el()) } else { cell(46.0, skip_button(p, item, &commit.sha, mark)) };
+    let skip = if waiting { cell(46.0, el()) } else { cell(46.0, skip_button(p, item, &commit.sha, mark)) };
     let id = item.id.clone();
     let row = row()
         .key(format!("commit-entry-{c}"))
@@ -234,7 +234,7 @@ pub(super) fn section(s: &App, p: &Pal, page: &Page, c: usize) -> El {
     let n = set.spans[c].len();
     let mut top = row().w_full().gap(10.0).center_y().child(chip(p, None, commit.short(), p.secondary, None, true));
     top = top.child(title_of(p, commit, mark, 14.0, SEMIBOLD).wrap().selectable(true).selection_style(p.quiet_selection()).grow(1.0).shrink().min_w(0.0));
-    if !waiting || mark.is_some() {
+    if !waiting {
         top = top.child(viewed_box(p, &item.clone(), &commit.sha, mark)).child(skip_button(p, item, &commit.sha, mark));
     }
     let mut card = col().w_full().gap(10.0).px(14.0).py(12.0).fill(p.paper).selection_group(true).child(top);
@@ -370,7 +370,7 @@ pub fn toggle_viewed(s: &mut App, id: &str) {
         return;
     };
     let commit = &set.commits[c];
-    if matches!(commit.files_read, FilesRead::Waiting) && s.store.commit_mark(&item, &commit.sha).is_none() {
+    if matches!(commit.files_read, FilesRead::Waiting) {
         s.store.show(STILL_LOADING);
         return;
     }
