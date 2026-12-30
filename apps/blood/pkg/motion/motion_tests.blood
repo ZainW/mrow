@@ -1264,3 +1264,53 @@ test "ease: Bezier preserves the endpoint term for large opposite control values
     assert !bezier_is_midpoint(0.41650390625, 0.77734375, std.f32.from_bits(0x2464_0000).to_f64())
     assert !bezier_is_midpoint(0.5, 1.0e-35, 1.0)
 }
+
+test "spring: critically damped pose stays anchored at x0 for small t and huge targets" {
+    let s = Spring { duration: 1.0, bounce: 0.0 }
+    let w: f32 = omega(s)
+    // Exact repro plus t <= 0, NaN, subnormal t, and extreme span where x0 drops out of f64 diff too.
+    assert sample(s, 1.0, 0.0, 1.0e8, 0.0).x == 1.0
+    assert sample(s, 1.0, 0.0, 1.0e8, std.f32.NAN).x == 1.0
+    assert sample(s, 1.0, 0.0, 1.0e8, std.f32.from_bits(1)).x == 1.0
+    assert sample(s, 1.0, 0.0, 1.0e8, 1.0e-10).x == 1.0
+    assert sample(s, 1.0, 0.0, 1.0e30, 1.0e-20).x == 1.0
+
+    // Monotonic from rest toward both positive and negative huge targets across small and large u.
+    let pairs: [(f32, f32); 4] = [(1.0, 1.0e8), (-1.0, -1.0e8), (1.0, -1.0e8), (-1.0, 1.0e8)]
+    let times: [f32; 8] = [0.0, 1.0e-10, 1.0e-7, 1.0e-5, 1.0e-3, 1.0e-2, 0.1, 0.2]
+    for (x0, target) in pairs {
+        let seg = segment(s, x0, 0.0, target)
+        let prev: f32 = x0
+        for t in times {
+            let x: f32 = pose(seg, t).x
+            assert if target > x0 { x >= prev && x <= target } else { x <= prev && x >= target }
+            prev = x
+        }
+    }
+
+    // Non-zero initial velocity (toward and away from target) at small t.
+    let dt: f32 = 1.0e-6
+    let u_dt: f64 = w.to_f64() * dt.to_f64()
+    let step_dt: f64 = (1.0e8 - 1.0) * 0.5 * u_dt * u_dt
+    assert (sample(s, 1.0, 1000.0, 1.0e8, dt).x - (1.0 + step_dt + 1.0e-3).to_f32()).abs() < 1.0e-5
+    assert (sample(s, 1.0, -1.0e4, 1.0e8, dt).x - (1.0 + step_dt - 1.0e-2).to_f32()).abs() < 1.0e-5
+
+    // Continuity across the u = 1e-2 Taylor cutoff and the u = 1.0 small-u cutoff.
+    let seg = segment(s, 1.0, 0.0, 1.0e8)
+    let t_tay: f32 = 1.0e-2 / w
+    let x_tay_lo: f32 = pose(seg, std.f32.from_bits(t_tay.to_bits() - 1)).x
+    let x_tay_hi: f32 = pose(seg, std.f32.from_bits(t_tay.to_bits() + 1)).x
+    assert x_tay_hi >= x_tay_lo && (x_tay_hi - x_tay_lo) < 0.01
+    let t_one: f32 = 1.0 / w
+    let x_one_lo: f32 = pose(seg, std.f32.from_bits(t_one.to_bits() - 1)).x
+    let x_one_hi: f32 = pose(seg, std.f32.from_bits(t_one.to_bits() + 1)).x
+    assert (x_one_hi - x_one_lo).abs() < 32.0
+
+    // Overflowing f32 position falls back to (target, 0.0); custom/NaN hand-built segments keep x_const/x_lin.
+    let ovf = sample(Spring { duration: TAU, bounce: 0.0 }, 3.0e38, 3.0e38, 3.0e38, 0.5)
+    assert ovf.x == 3.0e38 && ovf.v == 0.0
+    let custom = Segment { target: 10.0, x0: 1.0, v0: 0.0, form: Form.Critical { decay: 1.0, x_const: -2.0, x_lin: 0.0, v_const: 0.0, v_lin: 0.0 } }
+    assert (pose(custom, 0.1).x - (10.0 - 2.0 * (-0.1f32).exp())).abs() < 1.0e-6
+    let nan_x0 = Segment { target: 10.0, x0: std.f32.NAN, v0: 0.0, form: Form.Critical { decay: 1.0, x_const: -2.0, x_lin: 0.0, v_const: 0.0, v_lin: 0.0 } }
+    assert (pose(nan_x0, 0.1).x - (10.0 - 2.0 * (-0.1f32).exp())).abs() < 1.0e-6
+}

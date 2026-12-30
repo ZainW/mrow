@@ -470,3 +470,43 @@ test "ToastQueue enforces cap eviction, expiration, sticky TTL, pause/resume, an
     let id6 = capped.push(.Info, "Six", "", 0u32, true)
     assert id6 == 6u64
 }
+
+priv fn dialog_width_draw(sub_w: f32, mut v: ui.View<u64>) {
+    let host_box = if sub_w > 0.0 {
+        ui.Box { w: .Fixed(sub_w), h: .Fill }
+    } else {
+        ui.Box.fill()
+    }
+    v.row("root", ui.Box.fill()) { mut v =>
+        v.stack("host", host_box) { mut v =>
+            ui.kit.dialog(mut v, "dlg", true, "Confirm", .Dark, 1) { mut v =>
+                v.text("body", "Short body text inside the dialog panel.", ui.StyleId.none())
+            }
+        }
+    }
+}
+
+test "dialog shrinks to fit narrow viewports and stays capped at 420 pt" {
+    let dlg = ui.key("root").child("host").child("dlg")
+    let panel = dlg.child("center").child("middle").child("panel")
+    let cases = [
+        (320.0f32, 0.0f32, 0.0f32, 320.0f32),
+        (390.0, 0.0, 0.0, 390.0),
+        (420.0, 0.0, 0.0, 420.0),
+        (600.0, 0.0, 90.0, 420.0),
+        (600.0, 280.0, 0.0, 280.0),
+    ]
+    for (vw, sub_w, want_x, want_w) in cases {
+        let w = ui.Scene.open<u64>(64, vw, 400.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(sub_w, mut sh, ui.OutlineText {}, dialog_width_draw)
+        let .Some(ix) = w.slab.shown.find(panel) else {
+            assert false
+            return
+        }
+        let pr = w.slab.shown.presented[ix]
+        assert pr.w == want_w
+        assert std.f32.abs(pr.x - want_x) < 0.01
+    }
+}

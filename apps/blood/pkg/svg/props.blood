@@ -60,80 +60,80 @@ priv fn prop_set(mut p: Props, id: u64, val: Span) {
     p.vals[id] = val
 }
 
-priv fn prop_key_eq(data: [u8], name: Span, lower: str, insensitive: bool) -> bool {
+priv fn prop_name_eq(data: [u8], name: Span, lower: str, insensitive: bool) -> bool {
     if insensitive { span_eq_ascii_lower(data, name, lower) } else { span_eq(data, name, lower) }
 }
 
 priv fn prop_id(data: [u8], name: Span, insensitive: bool = false) -> u64 {
     match name.end - name.start {
         4 => {
-            if prop_key_eq(data, name, "fill", insensitive) { P_FILL }
-            else if prop_key_eq(data, name, "mask", insensitive) { P_MASK }
+            if prop_name_eq(data, name, "fill", insensitive) { P_FILL }
+            else if prop_name_eq(data, name, "mask", insensitive) { P_MASK }
             else { NO_PROP }
         }
-        5 => if prop_key_eq(data, name, "color", insensitive) { P_COLOR } else { NO_PROP }
+        5 => if prop_name_eq(data, name, "color", insensitive) { P_COLOR } else { NO_PROP }
         6 => {
-            if prop_key_eq(data, name, "stroke", insensitive) { P_STROKE }
-            else if prop_key_eq(data, name, "marker", insensitive) { P_MARKER }
-            else if prop_key_eq(data, name, "filter", insensitive) { P_FILTER }
+            if prop_name_eq(data, name, "stroke", insensitive) { P_STROKE }
+            else if prop_name_eq(data, name, "marker", insensitive) { P_MARKER }
+            else if prop_name_eq(data, name, "filter", insensitive) { P_FILTER }
             else { NO_PROP }
         }
         7 => {
-            if prop_key_eq(data, name, "opacity", insensitive) { P_OPACITY }
-            else if prop_key_eq(data, name, "display", insensitive) { P_DISPLAY }
+            if prop_name_eq(data, name, "opacity", insensitive) { P_OPACITY }
+            else if prop_name_eq(data, name, "display", insensitive) { P_DISPLAY }
             else { NO_PROP }
         }
-        8 => if prop_key_eq(data, name, "overflow", insensitive) { P_OVERFLOW } else { NO_PROP }
+        8 => if prop_name_eq(data, name, "overflow", insensitive) { P_OVERFLOW } else { NO_PROP }
         9 => {
-            if prop_key_eq(data, name, "fill-rule", insensitive) { P_FILL_RULE }
-            else if prop_key_eq(data, name, "font-size", insensitive) { P_FONT_SIZE }
-            else if prop_key_eq(data, name, "clip-path", insensitive) { P_CLIP_PATH }
-            else if prop_key_eq(data, name, "clip-rule", insensitive) { P_CLIP_RULE }
-            else if prop_key_eq(data, name, "mask-type", insensitive) { P_MASK_TYPE }
+            if prop_name_eq(data, name, "fill-rule", insensitive) { P_FILL_RULE }
+            else if prop_name_eq(data, name, "font-size", insensitive) { P_FONT_SIZE }
+            else if prop_name_eq(data, name, "clip-path", insensitive) { P_CLIP_PATH }
+            else if prop_name_eq(data, name, "clip-rule", insensitive) { P_CLIP_RULE }
+            else if prop_name_eq(data, name, "mask-type", insensitive) { P_MASK_TYPE }
             else { NO_PROP }
         }
         10 => {
-            if prop_key_eq(data, name, "visibility", insensitive) { P_VISIBILITY }
-            else if prop_key_eq(data, name, "stop-color", insensitive) { P_STOP_COLOR }
-            else if prop_key_eq(data, name, "marker-mid", insensitive) { P_MARKER_MID }
-            else if prop_key_eq(data, name, "marker-end", insensitive) { P_MARKER_END }
+            if prop_name_eq(data, name, "visibility", insensitive) { P_VISIBILITY }
+            else if prop_name_eq(data, name, "stop-color", insensitive) { P_STOP_COLOR }
+            else if prop_name_eq(data, name, "marker-mid", insensitive) { P_MARKER_MID }
+            else if prop_name_eq(data, name, "marker-end", insensitive) { P_MARKER_END }
             else { NO_PROP }
         }
         11 => {
-            if prop_key_eq(data, name, "paint-order", insensitive) { P_PAINT_ORDER }
-            else if prop_key_eq(data, name, "flood-color", insensitive) { P_FLOOD_COLOR }
+            if prop_name_eq(data, name, "paint-order", insensitive) { P_PAINT_ORDER }
+            else if prop_name_eq(data, name, "flood-color", insensitive) { P_FLOOD_COLOR }
             else { NO_PROP }
         }
         12 => {
-            if prop_key_eq(data, name, "fill-opacity", insensitive) { P_FILL_OPACITY }
-            else if prop_key_eq(data, name, "stroke-width", insensitive) { P_STROKE_WIDTH }
-            else if prop_key_eq(data, name, "stop-opacity", insensitive) { P_STOP_OPACITY }
-            else if prop_key_eq(data, name, "marker-start", insensitive) { P_MARKER_START }
+            if prop_name_eq(data, name, "fill-opacity", insensitive) { P_FILL_OPACITY }
+            else if prop_name_eq(data, name, "stroke-width", insensitive) { P_STROKE_WIDTH }
+            else if prop_name_eq(data, name, "stop-opacity", insensitive) { P_STOP_OPACITY }
+            else if prop_name_eq(data, name, "marker-start", insensitive) { P_MARKER_START }
             else { NO_PROP }
         }
         13 => {
-            if prop_key_eq(data, name, "vector-effect", insensitive) { P_VECTOR_EFFECT }
-            else if prop_key_eq(data, name, "flood-opacity", insensitive) { P_FLOOD_OPACITY }
+            if prop_name_eq(data, name, "vector-effect", insensitive) { P_VECTOR_EFFECT }
+            else if prop_name_eq(data, name, "flood-opacity", insensitive) { P_FLOOD_OPACITY }
             else { NO_PROP }
         }
         14 => {
-            if prop_key_eq(data, name, "stroke-opacity", insensitive) { P_STROKE_OPACITY }
-            else if prop_key_eq(data, name, "stroke-linecap", insensitive) { P_STROKE_LINECAP }
-            else if prop_key_eq(data, name, "mix-blend-mode", insensitive) { P_BLEND }
+            if prop_name_eq(data, name, "stroke-opacity", insensitive) { P_STROKE_OPACITY }
+            else if prop_name_eq(data, name, "stroke-linecap", insensitive) { P_STROKE_LINECAP }
+            else if prop_name_eq(data, name, "mix-blend-mode", insensitive) { P_BLEND }
             else { NO_PROP }
         }
         15 => {
-            if prop_key_eq(data, name, "stroke-linejoin", insensitive) { P_STROKE_LINEJOIN }
-            else if prop_key_eq(data, name, "shape-rendering", insensitive) { P_SHAPE_RENDERING }
+            if prop_name_eq(data, name, "stroke-linejoin", insensitive) { P_STROKE_LINEJOIN }
+            else if prop_name_eq(data, name, "shape-rendering", insensitive) { P_SHAPE_RENDERING }
             else { NO_PROP }
         }
-        16 => if prop_key_eq(data, name, "stroke-dasharray", insensitive) { P_DASHARRAY } else { NO_PROP }
+        16 => if prop_name_eq(data, name, "stroke-dasharray", insensitive) { P_DASHARRAY } else { NO_PROP }
         17 => {
-            if prop_key_eq(data, name, "stroke-miterlimit", insensitive) { P_STROKE_MITERLIMIT }
-            else if prop_key_eq(data, name, "stroke-dashoffset", insensitive) { P_DASHOFFSET }
+            if prop_name_eq(data, name, "stroke-miterlimit", insensitive) { P_STROKE_MITERLIMIT }
+            else if prop_name_eq(data, name, "stroke-dashoffset", insensitive) { P_DASHOFFSET }
             else { NO_PROP }
         }
-        27 => if prop_key_eq(data, name, "color-interpolation-filters", insensitive) { P_FILTER_COLORS } else { NO_PROP }
+        27 => if prop_name_eq(data, name, "color-interpolation-filters", insensitive) { P_FILTER_COLORS } else { NO_PROP }
         _ => NO_PROP
     }
 }

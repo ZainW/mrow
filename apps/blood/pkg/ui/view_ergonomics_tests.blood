@@ -304,62 +304,38 @@ test "builds auto-keyed containers and leaves with stable collision-free ids" {
 
     // Check every auto-keyed id in a fresh rebuild matches identically.
     v.begin()
-    let id_vs2 = ui.Id.none()
-    let id_hs2 = ui.Id.none()
-    let id_lbl2 = ui.Id.none()
-    let id_lbl_in2 = ui.Id.none()
-    let id_sp2 = ui.Id.none()
-    let id_act2 = ui.Id.none()
-    let id_zs2 = ui.Id.none()
-    let id_auto_child2 = ui.Id.none()
-    let id_vb2 = ui.Id.none()
-    let id_hb2 = ui.Id.none()
-    let id_zb2 = ui.Id.none()
-
     v.vstack(6.0, |mut v| {
-        id_vs2 = v.last_id()
+        assert v.last_id() == id_vs
         v.hstack(4.0, |mut v| {
-            id_hs2 = v.last_id()
+            assert v.last_id() == id_hs
             v.label("Hi")
-            id_lbl2 = v.last_id()
+            assert v.last_id() == id_lbl
             let big_st2 = v.style(ui.Style { font: custom_font })
             v.label_styled("Big", big_st2)
-            id_lbl_in2 = v.last_id()
+            assert v.last_id() == id_lbl_in
             v.space()
-            id_sp2 = v.last_id()
+            assert v.last_id() == id_sp
             v.action("Tap", 99)
-            id_act2 = v.last_id()
+            assert v.last_id() == id_act
         })
         v.zstack(|mut v| {
-            id_zs2 = v.last_id()
+            assert v.last_id() == id_zs
         })
         v.col("__auto", ui.Box { h: .Hug }, |mut v| {
             v.label("inside_auto")
-            id_auto_child2 = v.last_id()
+            assert v.last_id() == id_auto_child
         })
         v.vstack_box(ui.Box { w: .Fixed(100.0), h: .Fixed(50.0), gap: 3.0 }, |mut v| {
-            id_vb2 = v.last_id()
+            assert v.last_id() == id_vb
         })
         v.hstack_box(ui.Box { w: .Fixed(80.0), h: .Hug, gap: 5.0, align: .End }, |mut v| {
-            id_hb2 = v.last_id()
+            assert v.last_id() == id_hb
         })
         v.zstack_box(ui.Box { w: .Hug, h: .Hug }, |mut v| {
-            id_zb2 = v.last_id()
+            assert v.last_id() == id_zb
         })
     })
     v.finish_build()
-
-    assert id_vs2 == id_vs
-    assert id_hs2 == id_hs
-    assert id_lbl2 == id_lbl
-    assert id_lbl_in2 == id_lbl_in
-    assert id_sp2 == id_sp
-    assert id_act2 == id_act
-    assert id_zs2 == id_zs
-    assert id_auto_child2 == id_auto_child
-    assert id_vb2 == id_vb
-    assert id_hb2 == id_hb
-    assert id_zb2 == id_zb
 
     // Zero-capacity View.new(0) survives begin() and auto-keying without trapping.
     let v0 = ui.View.new<u64>(0, 100.0, 100.0)
@@ -379,10 +355,7 @@ test "keeps auto-key ordinals aligned across nested scopes and try_end mismatch"
     let id_x = v.last_id()
 
     // Mismatched try_end must refuse and keep next_ord intact.
-    let outer_back = match v.try_end(move outer) {
-        Option.Some { value } => value
-        Option.None => { assert false; v.open_col("unreachable", ui.Box {}) }
-    }
+    let assert .Some(outer_back) = v.try_end(move outer)
     assert v.open.len() == 2
 
     v.label("y")
@@ -564,37 +537,32 @@ test "interns upfront styles with deduplication, sanitization, and no aliasing" 
     let nan = zero / zero
     let pinf = 1.0f32 / zero
     let ninf = -1.0f32 / zero
-    let clamp_lo_id = v.style(ui.Style {
-        radius: -3.0
-        border_w: -2.0
-        border: .Some(stroke)
-        opacity: -0.5
-        pad: ui.Insets { left: -1.0, top: -0.0, right: -5.0, bottom: 2.0 }
-    })
+    let clamp_cases: [(f32, f32, f32, f32, f32, f32); 3] = [
+        (-3.0, -2.0, -0.5, -1.0, -0.0, -5.0),
+        (nan, pinf, nan, nan, pinf, ninf),
+        (ninf, nan, ninf, -0.0, nan, pinf),
+    ]
+    let clamp_lo_id = ui.StyleId.none()
+    for i in 0u64..3u64 {
+        let (radius, border_w, opacity, left, top, right) = clamp_cases[i]
+        let id = v.style(ui.Style {
+            radius, border_w, border: .Some(stroke), opacity,
+            pad: ui.Insets { left, top, right, bottom: 2.0 },
+        })
+        if i == 0u64 {
+            clamp_lo_id = id
+        } else {
+            std.test.assert_msg(id == clamp_lo_id, "clamp case $i")
+        }
+    }
     v.label_styled("clamp_lo", clamp_lo_id)
-    let sl = v.decl.style_of(4)
-    assert sl.radius == 0.0 && sl.border_w == 0.0 && sl.opacity == 0.0
-    assert sl.pad == ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 2.0 }
-
-    let clamp_nan_id = v.style(ui.Style {
-        radius: nan
-        border_w: pinf
-        border: .Some(stroke)
-        opacity: nan
-        pad: ui.Insets { left: nan, top: pinf, right: ninf, bottom: 2.0 }
-    })
-    let clamp_ninf_id = v.style(ui.Style {
-        radius: ninf
-        border_w: nan
-        border: .Some(stroke)
-        opacity: ninf
-        pad: ui.Insets { left: -0.0, top: nan, right: pinf, bottom: 2.0 }
-    })
-    assert clamp_nan_id == clamp_lo_id && clamp_ninf_id == clamp_lo_id
-    v.label_styled("clamp_nan", clamp_nan_id)
-    let sn = v.decl.style_of(5)
-    assert sn.radius == 0.0 && sn.border_w == 0.0 && sn.opacity == 0.0
-    assert sn.pad == ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 2.0 }
+    v.label_styled("clamp_nan", clamp_lo_id)
+    let zero_pad = ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 2.0 }
+    for node in [4u64, 5u64] {
+        let s = v.decl.style_of(node)
+        std.test.assert_msg(s.radius == 0.0 && s.border_w == 0.0 && s.opacity == 0.0, "node $node")
+        std.test.assert_msg(s.pad == zero_pad, "pad $node")
+    }
 
     // Opacity > 1 and +Inf clamp to 1.0, collapsing back to StyleId.none() when no other field differs.
     let clamp_hi_id = v.style(ui.Style { opacity: 1.5 })
@@ -622,16 +590,14 @@ test "accepts bare functions in View.field and inline closures in View.field_on"
     let app = FieldClosureApp {}
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, field_closure_app_draw)
 
-    let id_bare = ui.key("root").child("bare")
-    let id_inline = ui.key("root").child("inline")
-    let id_cap = ui.key("root").child("cap")
-
-    w.input_with(mut app, .Focus(id_bare), field_closure_app_draw, field_closure_app_on)
-    assert w.edit_field_with(mut app, id_bare, type_change(0, "a"), field_closure_app_draw, field_closure_app_on)
-    w.input_with(mut app, .Focus(id_inline), field_closure_app_draw, field_closure_app_on)
-    assert w.edit_field_with(mut app, id_inline, type_change(0, "b"), field_closure_app_draw, field_closure_app_on)
-    w.input_with(mut app, .Focus(id_cap), field_closure_app_draw, field_closure_app_on)
-    assert w.edit_field_with(mut app, id_cap, type_change(0, "c"), field_closure_app_draw, field_closure_app_on)
+    for (name, ch) in [("bare", "a"), ("inline", "b"), ("cap", "c")] {
+        let id = ui.key("root").child(name)
+        w.input_with(mut app, .Focus(id), field_closure_app_draw, field_closure_app_on)
+        let ok = w.edit_field_with(
+            mut app, id, type_change(0, ch.clone()), field_closure_app_draw, field_closure_app_on,
+        )
+        std.test.assert_msg(ok, name)
+    }
     assert app.bare.value == "a" && app.seen_bare == 1
     assert app.inline_f.value == "b" && app.seen_inline == 1
     assert app.cap_f.value == "c" && app.seen_tag == 42
@@ -685,6 +651,13 @@ priv fn decl_text_eq(decl: ui.engine.Decl, node: u64, expected: str) -> bool {
     true
 }
 
+priv fn assert_rev_pair(mut v: ui.View<u64>, label: str) needs { std.test.Asserts } {
+    v.finish_build()
+    std.test.assert_msg(v.decl.len() == 3, "$label len")
+    std.test.assert_msg(decl_text_eq(v.decl, 1, "before"), "$label before")
+    std.test.assert_msg(decl_text_eq(v.decl, 2, "after"), "$label after")
+}
+
 priv fn nest_open_cols(mut v: ui.View<u64>, remaining: u64) {
     if remaining == 0u64 { return }
     let g = v.open_col_ix(remaining, ui.Box {})
@@ -696,15 +669,11 @@ test "direct begin_memo tracks auto-key ordinals on hit and invalidates on shift
     let v = ui.View.empty<u64>(320.0, 200.0)
 
     // Frame 0: miss populates memo with one top-level auto-keyed action.
-    let ran0 = false
-    if v.begin_memo("m", 1) is .Some(m) {
-        ran0 = true
-        v.action("A", 1)
-        v.end_memo(move m)
-    }
+    let assert .Some(m0) = v.begin_memo("m", 1)
+    v.action("A", 1)
+    v.end_memo(move m0)
     v.action("B", 2)
     v.finish_build()
-    assert ran0
     assert v.decl.len() == 2
     let id_a0 = v.decl.id[0]
     let id_b0 = v.decl.id[1]
@@ -723,15 +692,11 @@ test "direct begin_memo tracks auto-key ordinals on hit and invalidates on shift
     // Frame 2: inserting an auto-keyed sibling before the memo shifts start_ord and forces a miss.
     v.begin()
     v.label("pre")
-    let ran2 = false
-    if v.begin_memo("m", 1) is .Some(m) {
-        ran2 = true
-        v.action("A", 1)
-        v.end_memo(move m)
-    }
+    let assert .Some(m2) = v.begin_memo("m", 1)
+    v.action("A", 1)
+    v.end_memo(move m2)
     v.action("B", 2)
     v.finish_build()
-    assert ran2
     assert v.decl.len() == 3
     let id_pre2 = v.decl.id[0]
     let id_a2 = v.decl.id[1]
@@ -795,92 +760,41 @@ test "aborts col_rev and row_rev memo entries when body fails via ?" {
     // Frame 0: col_rev fails mid-body; must unwind cleanly, preserve reads_viewport, and not cache.
     let _ = vc.width()
     assert vc.reads_viewport
-    let caught_c = false
-    try {
-        draw_col_rev_fallible(mut vc, 1, true)?
-    } catch {
-        RevFailBoom {} => { caught_c = true }
-    }
-    assert caught_c
+    assert (try draw_col_rev_fallible(mut vc, 1, true)) is .Err(RevFailBoom {})
     assert vc.reads_viewport
     vc.finish_build()
 
     // Frame 1: retry with same rev = 1 must rebuild and emit both "before" and "after".
     vc.begin()
-    let failed_c1 = false
-    try {
-        draw_col_rev_fallible(mut vc, 1, false)?
-    } catch {
-        RevFailBoom {} => { failed_c1 = true }
-    }
-    assert !failed_c1
-    vc.finish_build()
-    assert vc.decl.len() == 3
-    assert decl_text_eq(vc.decl, 1, "before")
-    assert decl_text_eq(vc.decl, 2, "after")
+    assert (try draw_col_rev_fallible(mut vc, 1, false)) is .Ok
+    assert_rev_pair(mut vc, "col rev 1 retry")
 
     // Frame 2: completed entry now hits and replays the full subtree.
     vc.begin()
     vc.col_rev("cm_fail", 1, ui.Box { h: .Hug }, |mut _v| { assert false })
-    vc.finish_build()
-    assert vc.decl.len() == 3
-    assert decl_text_eq(vc.decl, 1, "before")
-    assert decl_text_eq(vc.decl, 2, "after")
+    assert_rev_pair(mut vc, "col rev 1 hit")
 
     // Frame 3: failing rebuild on rev = 2 must not poison rev = 2.
     vc.begin()
-    let caught_c3 = false
-    try {
-        draw_col_rev_fallible(mut vc, 2, true)?
-    } catch {
-        RevFailBoom {} => { caught_c3 = true }
-    }
-    assert caught_c3
+    assert (try draw_col_rev_fallible(mut vc, 2, true)) is .Err(RevFailBoom {})
     vc.finish_build()
     vc.begin()
-    let failed_c4 = false
-    try {
-        draw_col_rev_fallible(mut vc, 2, false)?
-    } catch {
-        RevFailBoom {} => { failed_c4 = true }
-    }
-    assert !failed_c4
-    vc.finish_build()
-    assert vc.decl.len() == 3
-    assert decl_text_eq(vc.decl, 1, "before")
-    assert decl_text_eq(vc.decl, 2, "after")
+    assert (try draw_col_rev_fallible(mut vc, 2, false)) is .Ok
+    assert_rev_pair(mut vc, "col rev 2 retry")
 
     // Same contract for row_rev.
     let vr = ui.View.empty<u64>(300.0, 200.0)
-    let caught_r = false
-    try {
-        draw_row_rev_fallible(mut vr, 1, true)?
-    } catch {
-        RevFailBoom {} => { caught_r = true }
-    }
-    assert caught_r
+    assert (try draw_row_rev_fallible(mut vr, 1, true)) is .Err(RevFailBoom {})
     assert !vr.reads_viewport
     vr.finish_build()
 
     vr.begin()
-    let failed_r1 = false
-    try {
-        draw_row_rev_fallible(mut vr, 1, false)?
-    } catch {
-        RevFailBoom {} => { failed_r1 = true }
-    }
-    assert !failed_r1
-    vr.finish_build()
-    assert vr.decl.len() == 3
-    assert decl_text_eq(vr.decl, 1, "before")
-    assert decl_text_eq(vr.decl, 2, "after")
+    assert (try draw_row_rev_fallible(mut vr, 1, false)) is .Ok
+    assert_rev_pair(mut vr, "row rev 1 retry")
 
     vr.begin()
     vr.row_rev("rm_fail", 1, ui.Box { h: .Hug }, |mut _v| { assert false })
-    vr.finish_build()
-    assert vr.decl.len() == 3
-    assert decl_text_eq(vr.decl, 1, "before")
-    assert decl_text_eq(vr.decl, 2, "after")
+    assert_rev_pair(mut vr, "row rev 1 hit")
 }
 
 test "reserves next_ord in Scene.reserve for zero-alloc first draw and deep nesting" {
@@ -1110,13 +1024,7 @@ test "View.canvas closure captures state, passes ui.Time, preserves drift/overla
     assert !v.decl.canvases[1u64].overlay
 
     // Early exit via ? inside paint leaves View untouched (no orphan Spacer or Rec).
-    let caught = false
-    try {
-        draw_canvas_fallible(mut v, true)?
-    } catch {
-        RevFailBoom {} => { caught = true }
-    }
-    assert caught
+    assert (try draw_canvas_fallible(mut v, true)) is .Err(RevFailBoom {})
     assert v.decl.len() == 2u64 && v.decl.canvases.len() == 2u64 && v.decl.strokes.len() == 0u64
     v.finish_build()
 
@@ -1253,85 +1161,52 @@ test "all remaining *_styled leaf helpers attach resolved StyleId and font while
     let tag: u64 = 9u64
 
     v.field("f_plain", "P", "a", ui.FieldSpec {}, styled_leaf_str)
-    let i_f_plain = v.decl.len() - 1
     v.field("f_st", "S", "a", ui.FieldSpec { style: st }, styled_leaf_str)
-    let i_f_st = v.decl.len() - 1
 
     v.field("fi_plain", "P", "a", ui.FieldSpec { w: .Fixed(120.0), h: .Fixed(30.0), font: .Some(ui.Font.body()) }, styled_leaf_str)
-    let i_fi_plain = v.decl.len() - 1
     v.field("fi_st", "S", "a", ui.FieldSpec { w: .Fixed(120.0), h: .Fixed(30.0), style: st }, styled_leaf_str)
-    let i_fi_st = v.decl.len() - 1
 
     v.field("fo_plain", "P", "a", ui.FieldSpec {}, |move _s| tag)
-    let i_fo_plain = v.decl.len() - 1
     v.field("fo_st", "S", "a", ui.FieldSpec { style: st }, |move _s| tag)
-    let i_fo_st = v.decl.len() - 1
 
     v.field("fio_plain", "P", "a", ui.FieldSpec { w: .Fixed(120.0), h: .Fixed(30.0), font: .Some(ui.Font.body()) }, |move _s| tag)
-    let i_fio_plain = v.decl.len() - 1
     v.field("fio_st", "S", "a", ui.FieldSpec { w: .Fixed(120.0), h: .Fixed(30.0), style: st }, |move _s| tag)
-    let i_fio_st = v.decl.len() - 1
 
     v.text_field("tfio_plain", "P", tf, ui.FieldSpec { w: .Fixed(120.0), h: .Fixed(30.0), font: .Some(ui.Font.body()) }, |move _c| tag)
-    let i_tfio_plain = v.decl.len() - 1
     v.text_field("tfio_st", "S", tf, ui.FieldSpec { w: .Fixed(120.0), h: .Fixed(30.0), style: st }, |move _c| tag)
-    let i_tfio_st = v.decl.len() - 1
 
     v.editor("ed_plain", "P", doc, pane)
-    let i_ed_plain = v.decl.len() - 1
     v.editor_styled("ed_st", "S", doc, pane, st)
-    let i_ed_st = v.decl.len() - 1
 
     v.editor_in("edi_plain", "P", .Fill, .Fixed(80.0), ui.Font.body(), doc, pane)
-    let i_edi_plain = v.decl.len() - 1
     v.editor_in_styled("edi_st", "S", .Fill, .Fixed(80.0), st, doc, pane)
-    let i_edi_st = v.decl.len() - 1
 
     v.image("img_plain", ui.Size { w: 24.0, h: 24.0 }, ui.ImageId.none())
-    let i_img_plain = v.decl.len() - 1
     v.image_styled("img_st", ui.Size { w: 24.0, h: 24.0 }, ui.ImageId.none(), st)
-    let i_img_st = v.decl.len() - 1
 
     v.toggle("tg_plain", "P", false, styled_leaf_toggle)
-    let i_tg_plain = v.decl.len() - 1
     v.toggle_styled("tg_st", "S", true, st, styled_leaf_toggle)
-    let i_tg_st = v.decl.len() - 1
 
     v.toggle_on("tgo_plain", "P", false, |on| if on { tag } else { 0u64 })
-    let i_tgo_plain = v.decl.len() - 1
     v.toggle_on_styled("tgo_st", "S", true, st, |on| if on { tag } else { 0u64 })
-    let i_tgo_st = v.decl.len() - 1
 
     v.item(0u64, "P", ui.Font.body())
-    let i_item_plain = v.decl.len() - 1
     v.item_styled(1u64, "S", st)
-    let i_item_st = v.decl.len() - 1
 
     v.action("P", 1u64)
-    let i_act_plain = v.decl.len() - 1
     v.action_styled("S", st, 2u64)
-    let i_act_st = v.decl.len() - 1
     v.finish_build()
 
-    let plain_nodes: [u64; 12] = [
-        i_f_plain, i_fi_plain, i_fo_plain, i_fio_plain, i_tfio_plain,
-        i_ed_plain, i_edi_plain, i_img_plain, i_tg_plain, i_tgo_plain,
-        i_item_plain, i_act_plain,
-    ]
-    let styled_nodes: [u64; 12] = [
-        i_f_st, i_fi_st, i_fo_st, i_fio_st, i_tfio_st,
-        i_ed_st, i_edi_st, i_img_st, i_tg_st, i_tgo_st,
-        i_item_st, i_act_st,
-    ]
-    let expected_slot = v.decl.style[i_f_st]
+    assert v.decl.len() == 24u64
+    let expected_slot = v.decl.style[1u64]
     assert expected_slot != 0u32
-    for ix in plain_nodes {
-        assert v.decl.style[ix] == 0u32
-    }
-    for ix in styled_nodes {
-        assert v.decl.style[ix] == expected_slot
-        assert v.decl.style_of(ix) == expected
-        assert v.decl.font[ix] == custom_font
+    for k in 0u64..12u64 {
+        let plain = k * 2u64
+        let styled = plain + 1u64
+        std.test.assert_msg(v.decl.style[plain] == 0u32, "plain pair $k")
+        std.test.assert_msg(v.decl.style[styled] == expected_slot, "styled slot $k")
+        std.test.assert_msg(v.decl.style_of(styled) == expected, "styled value $k")
+        std.test.assert_msg(v.decl.font[styled] == custom_font, "styled font $k")
     }
     assert v.decl.styles.len() == 2u64
 }
@@ -1365,10 +1240,7 @@ test "View.try_end rejects foreign-view, stale-frame, and outer-scope Group hand
 
     let g1 = v1.open_col("a", ui.Box {})
     let g2 = v2.open_col("b", ui.Box {})
-    let g2_back = match v1.try_end(move g2) {
-        Option.Some { value } => value
-        Option.None => { assert false; v2.open_col("unreachable", ui.Box {}) }
-    }
+    let assert .Some(g2_back) = v1.try_end(move g2)
     assert v1.open.len() == 1u64
     v2.end(move g2_back)
     v2.finish_build()
@@ -1382,10 +1254,7 @@ test "View.try_end rejects foreign-view, stale-frame, and outer-scope Group hand
         v3.group_gen = gen1
         v3.label("pad")
         let fg = v3.open_row("inner", ui.Box {})
-        let fg_back = match child.try_end(move fg) {
-            Option.Some { value } => value
-            Option.None => { assert false; v3.open_row("unreachable", ui.Box {}) }
-        }
+        let assert .Some(fg_back) = child.try_end(move fg)
         assert child.open.len() == 2u64
         v3.end(move fg_back)
         v3.finish_build()
@@ -1403,10 +1272,7 @@ test "View.try_end rejects foreign-view, stale-frame, and outer-scope Group hand
     v1.begin()
     assert v1.group_gen != stale_gen && v1.group_gen != 0u64
     let g_fresh = v1.open_col("fresh", ui.Box {})
-    let g_old_back = match v1.try_end(move g_old) {
-        Option.Some { value } => value
-        Option.None => { assert false; v1.open_col("unreachable", ui.Box {}) }
-    }
+    let assert .Some(g_old_back) = v1.try_end(move g_old)
     assert v1.open.len() == 1u64
     v1.end(move g_fresh)
     v1.finish_build()

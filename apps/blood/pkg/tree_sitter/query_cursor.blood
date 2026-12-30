@@ -307,23 +307,6 @@ priv fn qc_range_within(a: QcRange, b: QcRange) -> bool {
         && qc_point_lte(a.end_point, b.end_point)
 }
 
-/// Look up the alias symbol assigned by `prod_id` to `structural` child `ch_sym`, guarding
-/// empty `alias_sequences` when a grammar has no aliases.
-@inline(always)
-priv fn qc_lookup_alias(lang: Language, prod_id: u16, structural: u32, ch_sym: u16, is_extra: bool) -> u16 {
-    let max_a = lang.max_alias_seq_len
-    if is_extra || ch_sym == 0 || max_a == 0 || lang.alias_sequences.len() == 0 {
-        return 0
-    }
-    if prod_id.to_u32() < lang.production_id_count && structural < max_a {
-        let idx = prod_id.to_u64() * max_a.to_u64() + structural.to_u64()
-        if idx < lang.alias_sequences.len() {
-            return lang.alias_sequences[idx]
-        }
-    }
-    0
-}
-
 @inline(always)
 priv fn qc_hidden_has_visible(tree: Tree, n: Node) -> bool {
     n.child_count > 0 && (n.flags & FLAG_HAS_VIS_COUNT) != 0 && hidden_vis_child_count(tree, n) > 0
@@ -442,7 +425,11 @@ priv fn qc_node_has_field(tree: Tree, lang: Language, node_id: u32, field_id: u1
             let cid = tree.children[cs + i]
             let ch = tree.nodes[cid.to_u64()]
             let is_extra = (ch.flags & FLAG_EXTRA) != 0
-            let a_sym = qc_lookup_alias(lang, cur.production_id, structural, ch.symbol, is_extra)
+            let a_sym = if is_extra { 0 } else {
+                lookup_child_alias(
+                    lang, cur.production_id, lang.max_alias_seq_len, structural, ch.symbol,
+                )
+            }
             let ch_vis = a_sym != 0 || (ch.flags & FLAG_VISIBLE) != 0
             let ef: u16 = 0
             if !is_extra {
@@ -487,7 +474,11 @@ priv fn qc_hidden_has_named(tree: Tree, lang: Language, node_id: u32, mut work: 
             let cid = tree.children[cs + i]
             let ch = tree.nodes[cid.to_u64()]
             let is_extra = (ch.flags & FLAG_EXTRA) != 0
-            let a_sym = qc_lookup_alias(lang, cur.production_id, structural, ch.symbol, is_extra)
+            let a_sym = if is_extra { 0 } else {
+                lookup_child_alias(
+                    lang, cur.production_id, lang.max_alias_seq_len, structural, ch.symbol,
+                )
+            }
             if !is_extra {
                 structural += 1
             }
@@ -528,7 +519,11 @@ priv fn qc_advance_sibling_entry(tree: Tree, lang: Language, e: QcCursorEntry) -
     }
     let next_struct = e.structural_child_index + if e.is_extra { 0 } else { 1 }
     let next_extra = (next_n.flags & FLAG_EXTRA) != 0
-    let a_sym = qc_lookup_alias(lang, e.parent_prod_id, next_struct, next_n.symbol, next_extra)
+    let a_sym = if next_extra { 0 } else {
+        lookup_child_alias(
+            lang, e.parent_prod_id, lang.max_alias_seq_len, next_struct, next_n.symbol,
+        )
+    }
     let is_vis = a_sym != 0 || (next_n.flags & FLAG_VISIBLE) != 0
     QcCursorEntry {
         node_id: next_id,
@@ -557,7 +552,9 @@ priv fn qc_goto_first_child_internal(mut stack: Vec<QcCursorEntry>, tree: Tree, 
     let cid = tree.children[cs]
     let ch = tree.nodes[cid.to_u64()]
     let is_extra = (ch.flags & FLAG_EXTRA) != 0
-    let a_sym = qc_lookup_alias(lang, pn.production_id, 0, ch.symbol, is_extra)
+    let a_sym = if is_extra { 0 } else {
+        lookup_child_alias(lang, pn.production_id, lang.max_alias_seq_len, 0, ch.symbol)
+    }
     let is_vis = a_sym != 0 || (ch.flags & FLAG_VISIBLE) != 0
     let entry = QcCursorEntry {
         node_id: cid,
@@ -675,12 +672,15 @@ priv fn qc_current_status(stack: Vec<QcCursorEntry>, tree: Tree, lang: Language,
 
         if !has_later_named_siblings || find_later_no_field {
             let s_idx = entry.child_index + 1
+            let max_alias = lang.max_alias_seq_len
             let s_struct = entry.structural_child_index + if entry.is_extra { 0 } else { 1 }
             while s_idx < entry.sibling_count {
                 let sid = tree.children[entry.parent_children_start + s_idx.to_u64()]
                 let sn = tree.nodes[sid.to_u64()]
                 let s_extra = (sn.flags & FLAG_EXTRA) != 0
-                let s_alias = qc_lookup_alias(lang, pid, s_struct, sn.symbol, s_extra)
+                let s_alias = if s_extra || max_alias == 0 { 0 } else {
+                    lookup_child_alias(lang, pid, max_alias, s_struct, sn.symbol)
+                }
                 let s_vis = s_alias != 0 || (sn.flags & FLAG_VISIBLE) != 0
                 let s_named = if s_alias != 0 {
                     (q_sym_meta(lang, s_alias) & META_NAMED) != 0

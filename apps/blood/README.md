@@ -1,20 +1,20 @@
 # Mrow in Blood
 
 `apps/blood` is Mrow, the desktop app for reviewing GitLab merge requests and GitHub pull requests,
-written again in Blood 0.0.26. The Rust app in `apps/desktop` is the reference for behaviour. There
+written again in Blood 0.0.27. The Rust app in `apps/desktop` is the reference for behaviour. There
 is no Rune for Blood: views use Blood's `ui` toolkit, vendored and patched under `pkg/ui` (patches in
 `pkg/ui/PATCHES.md`). Data modules follow the Rust source closely; views are rebuilt with the same
 tree, sizes, words and colours.
 
 ## Build and run
 
-Install Blood 0.0.26, the version `workspace.blood` pins:
+Install Blood 0.0.27, the version `workspace.blood` pins:
 
 ```sh
-blood toolchain install 0.0.26
+blood toolchain install 0.0.27
 ```
 
-Blood's source is https://github.com/anomalyco/blood, tag `v0.0.26`. On Linux it needs clang 19 or
+Blood's source is https://github.com/anomalyco/blood, tag `v0.0.27`. On Linux it needs clang 19 or
 later and the headers of the libraries the window uses. On Ubuntu 24.04:
 
 ```sh
@@ -135,7 +135,7 @@ brings it back.
 - Check spelling reads Hunspell dictionaries in `~/Library/Spelling`, `/Library/Spelling` and
   Homebrew's folder. The Rust app asks `NSSpellChecker`, so with no dictionary installed it marks
   nothing.
-- `pkg/ui/mac/build-metallib.sh` builds the shader library with Xcode's Metal compiler; run it after
+- `blood-dev ui build-metallib` builds the shader library with Xcode's Metal compiler; run it after
   changing `pkg/ui/mac/shaders.metal.inc` and commit both files it writes.
 
 `tools/package-mac.sh` makes `Mrow (Blood).app` (`com.zain.mrow-blood`), its archive and, with

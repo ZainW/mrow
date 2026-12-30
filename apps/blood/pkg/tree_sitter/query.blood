@@ -194,7 +194,7 @@ pub fn tree_root(tree: Tree) -> Option<u32> {
     }
 }
 
-/// Return the Tree-sitter ABI version of `lang` (14 or 15).
+/// Return the Tree-sitter ABI version of `lang` (13, 14, or 15).
 @inline(always)
 pub fn lang_abi_version(lang: Language) -> u32 {
     lang.abi_version
@@ -2152,7 +2152,7 @@ priv fn q_recompute_step_flags(mut steps: Vec<QueryStep>) {
 /// for temporary intern and symbol-canonicalization tables (deterministic; requires no
 /// capabilities).
 pub fn query_new_bytes_with_key(lang: Language, src: [u8], key: std.crypto.SipKey) -> Query fails { BadQuery } {
-    if lang.abi_version < 14 || lang.abi_version > 15 {
+    if lang.abi_version < MIN_ABI_VERSION || lang.abi_version > MAX_ABI_VERSION {
         fail BadQuery { offset: 0, kind: .Language }
     }
     if src.len() > std.u32.MAX.to_u64() {

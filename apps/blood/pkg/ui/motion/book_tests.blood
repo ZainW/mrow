@@ -42,9 +42,35 @@ fn opened() -> ui.Scene<Say> { ui.Scene.open<Say>(16, 500.0, 40.0) }
 fn say(mut w: ui.Scene<Say>, mut s: Panel, msg: Say) { ui.dispatch_with(mut w, mut s, msg, draw_panel, update_panel) }
 
 fn frame(mut w: ui.Scene<Say>, mut s: Panel, at_ms: u64) -> ui.engine.FrameKind {
-    let sh = ui.FakeShell {}
     w.input_with(mut s, .Tick { now_ns: at_ms * MS }, draw_panel, update_panel)
-    w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+    step_book_scene(mut w, s, draw_panel)
+}
+
+priv fn step_book_scene<A, Msg: std.Storable>(
+    mut w: ui.Scene<Msg>, s: A, draw: (A, mut ui.View<Msg>) -> (),
+) -> ui.engine.FrameKind {
+    let sh = ui.FakeShell {}
+    w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn open_book_scene<A, Msg: std.Storable>(
+    move s: A, draw: (A, mut ui.View<Msg>) -> (), h: f32 = 40.0,
+) -> (ui.Scene<Msg>, A) {
+    let w = ui.Scene.open<Msg>(16, 500.0, h)
+    let _ = step_book_scene(mut w, s, draw)
+    (move w, move s)
+}
+
+priv fn say_panel_at(mut w: ui.Scene<Say>, mut s: Panel, msg: Say, at_ms: u64) {
+    say(mut w, mut s, msg)
+    let _ = frame(mut w, mut s, at_ms)
+}
+
+priv fn start_panel_slide(init: Panel, at_ms: u64) -> (ui.Scene<Say>, Panel) {
+    let (w, s) = (opened(), init)
+    let _ = frame(mut w, mut s, 1)
+    say_panel_at(mut w, mut s, .Toggle, at_ms)
+    (move w, s)
 }
 
 fn side(w: ui.Scene<Say>) -> f32 { w.slab.laid.target[1].w }
@@ -58,10 +84,7 @@ test "a spring starts at its target and asks for no frames until the target chan
 }
 
 test "one number moves everything drawn from it, lands exactly, then rests" {
-    let (w, s) = (opened(), Panel {})
-    let _ = frame(mut w, mut s, 1)
-    say(mut w, mut s, .Toggle)
-    let _ = frame(mut w, mut s, 1)
+    let (w, s) = start_panel_slide(Panel {}, 1)
     assert side(w) == WIDE && w.wants_frame_now()
     let last = side(w)
     for t in 1..12u64 {
@@ -75,15 +98,11 @@ test "one number moves everything drawn from it, lands exactly, then rests" {
 }
 
 test "turning back midway keeps the place and the speed" {
-    let (w, s) = (opened(), Panel {})
-    let _ = frame(mut w, mut s, 1)
-    say(mut w, mut s, .Toggle)
-    let _ = frame(mut w, mut s, 1)
+    let (w, s) = start_panel_slide(Panel {}, 1)
     let _ = frame(mut w, mut s, 81)
     let midway = side(w)
     assert midway > 0.0 && midway < WIDE
-    say(mut w, mut s, .Toggle)
-    let _ = frame(mut w, mut s, 81)
+    say_panel_at(mut w, mut s, .Toggle, 81)
     assert side(w) == midway
     // Still carried the old way for a moment before it comes back.
     let _ = frame(mut w, mut s, 85)
@@ -111,27 +130,19 @@ test "hover is right when draw drops the spring that had moved a button" {
     let (w, s) = (opened(), Panel { open: false })
     let _ = frame(mut w, mut s, 1)
     w.input_with(mut s, .Move { x: 100.0, y: 10.0 }, draw_panel, update_panel)
-    say(mut w, mut s, .Toggle)
-    let _ = frame(mut w, mut s, 1)
+    say_panel_at(mut w, mut s, .Toggle, 1)
     let main = w.slab.shown.id[2]
     let _ = frame(mut w, mut s, 9)
     assert w.eph.hover == main
-    say(mut w, mut s, .Hide)
-    let _ = frame(mut w, mut s, 17)
+    say_panel_at(mut w, mut s, .Hide, 17)
     assert side(w) == WIDE && w.eph.hover != main
 }
 
 test "a message about something else does not restart it" {
-    let (w, s, plain, sp) = (opened(), Panel {}, opened(), Panel {})
-    let _ = frame(mut w, mut s, 1)
-    let _ = frame(mut plain, mut sp, 1)
-    say(mut w, mut s, .Toggle)
-    say(mut plain, mut sp, .Toggle)
-    let _ = frame(mut w, mut s, 1)
-    let _ = frame(mut plain, mut sp, 1)
+    let (w, s) = start_panel_slide(Panel {}, 1)
+    let (plain, sp) = start_panel_slide(Panel {}, 1)
     let _ = frame(mut w, mut s, 50)
-    say(mut w, mut s, .Bump)
-    let _ = frame(mut w, mut s, 90)
+    say_panel_at(mut w, mut s, .Bump, 90)
     let _ = frame(mut plain, mut sp, 90)
     assert side(w) == side(plain) && side(w) > 0.0 && side(w) < WIDE
 }
@@ -141,12 +152,10 @@ test "reduced motion goes straight there, also when it is turned on midway" {
         let (w, s) = (opened(), Panel {})
         w.prefer(pref)
         let _ = frame(mut w, mut s, 1)
-        say(mut w, mut s, .Toggle)
-        let _ = frame(mut w, mut s, 1)
+        say_panel_at(mut w, mut s, .Toggle, 1)
         assert side(w) == 0.0 && !w.wants_frame_now()
         w.prefer(.Full)
-        say(mut w, mut s, .Toggle)
-        let _ = frame(mut w, mut s, 1)
+        say_panel_at(mut w, mut s, .Toggle, 1)
         let _ = frame(mut w, mut s, 60)
         assert side(w) > 0.0 && side(w) < WIDE
         w.prefer(pref)
@@ -156,35 +165,25 @@ test "reduced motion goes straight there, also when it is turned on midway" {
 }
 
 test "a spring draw stops asking for is forgotten, and starts at its target when asked for again" {
-    let (w, s) = (opened(), Panel {})
-    let _ = frame(mut w, mut s, 1)
-    say(mut w, mut s, .Toggle)
-    let _ = frame(mut w, mut s, 40)
-    say(mut w, mut s, .Hide)
-    let _ = frame(mut w, mut s, 50)
+    let (w, s) = start_panel_slide(Panel {}, 40)
+    say_panel_at(mut w, mut s, .Hide, 50)
     assert !w.wants_frame_now()
     say(mut w, mut s, .Toggle)
-    say(mut w, mut s, .Hide)
-    let _ = frame(mut w, mut s, 60)
+    say_panel_at(mut w, mut s, .Hide, 60)
     assert side(w) == WIDE && !w.wants_frame_now()
 }
 
 test "asking twice under one name reads the same number and still settles" {
-    let (w, s) = (opened(), Panel { twice: true })
-    let _ = frame(mut w, mut s, 1)
-    say(mut w, mut s, .Toggle)
-    let _ = frame(mut w, mut s, 1)
+    let (w, s) = start_panel_slide(Panel { twice: true }, 1)
     let _ = frame(mut w, mut s, 60)
     let _ = frame(mut w, mut s, 5_000)
     assert side(w) == 0.0 && !w.wants_frame_now()
 }
 
 test "a spring started before the host's clock is known runs its full length on it" {
-    let (w, s) = (opened(), Panel {})
-    let sh = ui.FakeShell {}
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+    let (w, s) = open_book_scene(Panel {}, draw_panel)
     say(mut w, mut s, .Toggle)
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+    let _ = step_book_scene(mut w, s, draw_panel)
     w.rebase_clock(90_000 * MS)
     let _ = frame(mut w, mut s, 90_060)
     assert side(w) > 0.0 && side(w) < WIDE && w.wants_frame_now()
@@ -193,12 +192,10 @@ test "a spring started before the host's clock is known runs its full length on 
 test "a slide allocates nothing once it is running" {
     let (w, s) = (opened(), Panel {})
     for t in 1..4u64 {
-        say(mut w, mut s, .Toggle)
-        let _ = frame(mut w, mut s, t * 1_000)
+        say_panel_at(mut w, mut s, .Toggle, t * 1_000)
         let _ = frame(mut w, mut s, t * 1_000 + 40)
     }
-    say(mut w, mut s, .Toggle)
-    let _ = frame(mut w, mut s, 9_000)
+    say_panel_at(mut w, mut s, .Toggle, 9_000)
     let allocs = std.perf.heap_allocs()
     for t in 1..8u64 { let _ = frame(mut w, mut s, 9_000 + t * 16) }
     assert std.perf.heap_allocs() == allocs
@@ -234,7 +231,6 @@ fn assert_same_motion(a: ui.engine.Shown, b: ui.engine.Shown) {
 test "a fade and a slide already running look the same whether or not a spring runs beside them" {
     let (w, s) = (opened(), Leaving {})
     let (ws, ss) = (opened(), Leaving { spring: true })
-    let sh = ui.FakeShell {}
     let fading: u64 = 0
     let sliding: u64 = 0
     for t in 0..30u64 {
@@ -245,8 +241,8 @@ test "a fade and a slide already running look the same whether or not a spring r
             ui.dispatch_with(mut w, mut s, .Toggle, draw_leaving, update_leaving)
             ui.dispatch_with(mut ws, mut ss, .Toggle, draw_leaving, update_leaving)
         }
-        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_leaving)
-        let kind = ws.step_with(ss, mut sh, ui.OutlineText {}, draw_leaving)
+        let _ = step_book_scene(mut w, s, draw_leaving)
+        let kind = step_book_scene(mut ws, ss, draw_leaving)
         if t > 1 && ws.slab.laid.target[2].w < 100.0 { assert kind == ui.engine.FrameKind.Rebuild { cause: .Motion } }
         assert_same_motion(w.slab.shown, ws.slab.shown)
         if t > 1 && w.slab.shown.id.len() > 3 { fading += 1 }
@@ -282,23 +278,20 @@ fn update_rows(mut s: Rows, move msg: Outer, move cmds: ui.Cmds<Outer>) -> ui.Cm
 }
 
 test "names belong to their scope, and a memo never holds a moving number still" {
-    let w = ui.Scene.open<Outer>(16, 500.0, 100.0)
-    let s = Rows {}
-    let sh = ui.FakeShell {}
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_rows)
+    let (w, s) = open_book_scene(Rows {}, draw_rows, 100.0)
     ui.dispatch_with(mut w, mut s, .Flip, draw_rows, update_rows)
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_rows)
+    let _ = step_book_scene(mut w, s, draw_rows)
     let last: f32 = 10.0
     for t in 1..6u64 {
         w.input_with(mut s, .Tick { now_ns: t * 16 * MS }, draw_rows, update_rows)
-        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_rows)
+        let _ = step_book_scene(mut w, s, draw_rows)
         let at = w.slab.laid.target
         assert at[1].w > last && at[1].w < 100.0
         assert (at[2].w - at[1].w * 2.0).abs() < 0.01 && (at[3].w - at[1].w * 3.0).abs() < 0.01
         last = at[1].w
     }
     w.input_with(mut s, .Tick { now_ns: 5_000 * MS }, draw_rows, update_rows)
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_rows)
+    let _ = step_book_scene(mut w, s, draw_rows)
     assert w.slab.laid.target[1].w == 100.0 && w.slab.laid.target[3].w == 300.0 && !w.wants_frame_now()
 }
 
@@ -370,15 +363,11 @@ test "changing the preference right after a message does not show the frame draw
 }
 
 test "a frame shown without drawing does not strand a spring" {
-    let (w, s) = (opened(), Panel {})
-    let sh = ui.FakeShell {}
-    let _ = frame(mut w, mut s, 1)
-    say(mut w, mut s, .Toggle)
-    let _ = frame(mut w, mut s, 50)
+    let (w, s) = start_panel_slide(Panel {}, 50)
     // The host's clock runs past the landing before anything but a repaint is asked for.
     w.now_ns = 5_000 * MS
     w.input_with(mut s, .Move { x: 450.0, y: 10.0 }, draw_panel, update_panel)
-    assert w.step_with(s, mut sh, ui.OutlineText {}, draw_panel) is .Paint
+    assert step_book_scene(mut w, s, draw_panel) is .Paint
     assert side(w) > 0.0 && w.wants_frame_now()
     let _ = frame(mut w, mut s, 5_016)
     assert side(w) == 0.0 && !w.wants_frame_now()
@@ -390,11 +379,9 @@ test "hover is right when a message lands on a spring's last frame" {
     w.input_with(mut s, .Move { x: 100.0, y: 10.0 }, draw_panel, update_panel)
     let _ = frame(mut w, mut s, 2)
     let main = w.slab.shown.id[2]
-    say(mut w, mut s, .Toggle)
-    let _ = frame(mut w, mut s, 2)
+    say_panel_at(mut w, mut s, .Toggle, 2)
     assert w.eph.hover == main
-    say(mut w, mut s, .Edit)
-    let _ = frame(mut w, mut s, 5_000)
+    say_panel_at(mut w, mut s, .Edit, 5_000)
     assert side(w) == WIDE && w.eph.hover != main
 }
 
@@ -405,8 +392,7 @@ test "hover follows a button that reduced motion moves in one step" {
     w.input_with(mut s, .Move { x: 100.0, y: 10.0 }, draw_panel, update_panel)
     let _ = frame(mut w, mut s, 2)
     assert w.eph.hover == w.slab.shown.id[2]
-    say(mut w, mut s, .Toggle)
-    let _ = frame(mut w, mut s, 3)
+    say_panel_at(mut w, mut s, .Toggle, 3)
     assert side(w) == WIDE && w.eph.hover.is_none()
 }
 
@@ -419,8 +405,7 @@ test "nothing is hovered by sliding under a pointer that left, or where a finger
         let (w, s) = (opened(), Panel {})
         let _ = frame(mut w, mut s, 1)
         for ev in inputs { w.input_with(mut s, ev, draw_panel, update_panel) }
-        say(mut w, mut s, .Toggle)
-        let _ = frame(mut w, mut s, 1)
+        say_panel_at(mut w, mut s, .Toggle, 1)
         let _ = frame(mut w, mut s, 5_000)
         assert main_x(w) == 0.0 && w.eph.hover.is_none()
         w.input_with(mut s, .Move { x: 100.0, y: 10.0 }, draw_panel, update_panel)
@@ -502,18 +487,17 @@ test "hover that a slide changes does not hold a button back from what it slides
 }
 
 fn slide_past_pointer(from: Hot) {
-    let (w, s, leaves) = (opened(), from, from.leaves)
-    let sh = ui.FakeShell {}
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_hot)
+    let (w, s) = open_book_scene(from, draw_hot)
+    let leaves = s.leaves
     w.input_with(mut s, .Move { x: if leaves { 350.0 } else { 150.0 }, y: 10.0 }, draw_hot, update_hot)
     assert w.eph.hover.is_none() != leaves
     ui.dispatch_with(mut w, mut s, .Toggle, draw_hot, update_hot)
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_hot)
+    let _ = step_book_scene(mut w, s, draw_hot)
     let hot: u64 = 0
     for t in 1..90u64 {
         w.input_with(mut s, .Tick { now_ns: t * 8 * MS }, draw_hot, update_hot)
         if s.asks { w.input_with(mut s, .Move { x: 150.0, y: 10.0 }, draw_hot, update_hot) }
-        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_hot)
+        let _ = step_book_scene(mut w, s, draw_hot)
         assert w.slab.shown.presented[2].x == w.slab.laid.target[2].x
         if w.slab.shown.style[2].opacity == 0.5 { hot += 1 }
     }
@@ -525,9 +509,7 @@ test "a finger leaves nothing hovered, whatever number the host gave it" {
     for from in [Tapped {}, Tapped { asks: true }, Tapped { asks: true, takes: true }] {
         for serial in [0u64, 7u64] {
             for x in [100.0f32, 450.0f32] {
-                let (w, s) = (opened(), from)
-                let sh = ui.FakeShell {}
-                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_tapped)
+                let (w, s) = open_book_scene(from, draw_tapped)
                 w.input_serial_with(mut s, .Down { x, y: 10.0 }, serial, draw_tapped, update_tapped)
                 w.input_serial_with(mut s, .Move { x: x + 1.0, y: 10.0 }, serial, draw_tapped, update_tapped)
                 w.input_serial_with(mut s, .Up { x: x + 1.0, y: 10.0 }, serial, draw_tapped, update_tapped)
@@ -540,9 +522,7 @@ test "a finger leaves nothing hovered, whatever number the host gave it" {
 
 test "a mouse still hovers what it has just clicked" {
     for from in [Tapped {}, Tapped { asks: true }, Tapped { asks: true, takes: true }] {
-        let (w, s) = (opened(), from)
-        let sh = ui.FakeShell {}
-        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_tapped)
+        let (w, s) = open_book_scene(from, draw_tapped)
         for ev in [ui.Input.Move { x: 90.0, y: 10.0 }, .Down { x: 100.0, y: 10.0 }, .Up { x: 100.0, y: 10.0 }] { w.input_with(mut s, ev, draw_tapped, update_tapped) }
         assert !w.eph.hover.is_none() && w.eph.pointer is .Hovers
     }
@@ -588,8 +568,7 @@ fn update_canvas(mut s: Canvas, move msg: Say, move cmds: ui.Cmds<Say>) -> ui.Cm
 }
 
 fn step_canvas(mut w: ui.Scene<Say>, s: Canvas) {
-    let sh = ui.FakeShell {}
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_canvas)
+    let _ = step_book_scene(mut w, s, draw_canvas)
 }
 
 /// Asks the canvas what it makes of the pointer.
@@ -600,9 +579,8 @@ fn ask_canvas(mut w: ui.Scene<Say>, mut s: Canvas) {
 
 /// The panel's width in every frame of opening, turning back midway and closing.
 fn canvas_widths(from: Canvas, asks: bool) -> Vec<f32> {
-    let (w, s) = (opened(), from)
+    let (w, s) = open_book_scene(from, draw_canvas)
     let widths: Vec<f32> = []
-    step_canvas(mut w, s)
     for t in 1..80u64 {
         w.input_with(mut s, .Tick { now_ns: t * 8 * MS }, draw_canvas, update_canvas)
         if asks { ask_canvas(mut w, mut s) }
@@ -625,8 +603,7 @@ test "asking a handler about the pointer changes nothing about a slide" {
 }
 
 test "a frame made ready before the preference changed is not shown after a handler was asked" {
-    let (w, s) = (opened(), Canvas {})
-    step_canvas(mut w, s)
+    let (w, s) = open_book_scene(Canvas {}, draw_canvas)
     ui.dispatch_with(mut w, mut s, .Toggle, draw_canvas, update_canvas)
     w.prefer(.Reduced)
     ask_canvas(mut w, mut s)
@@ -646,8 +623,7 @@ fn ask_and_fail(mut w: ui.Scene<Say>, mut s: Canvas) fails { Boom } {
 }
 
 test "a slide that has landed is over, also when a handler was asked right after it" {
-    let (w, s) = (opened(), Canvas {})
-    step_canvas(mut w, s)
+    let (w, s) = open_book_scene(Canvas {}, draw_canvas)
     ui.dispatch_with(mut w, mut s, .Toggle, draw_canvas, update_canvas)
     step_canvas(mut w, s)
     w.input_with(mut s, .Tick { now_ns: 5_000 * MS }, draw_canvas, update_canvas)
@@ -661,8 +637,7 @@ test "a slide that has landed is over, also when a handler was asked right after
 }
 
 test "letting go over a button is the pointer's doing, even if what it held is gone mid-slide" {
-    let (w, s) = (opened(), Canvas { takes: true, next: true })
-    step_canvas(mut w, s)
+    let (w, s) = open_book_scene(Canvas { takes: true, next: true }, draw_canvas)
     ask_canvas(mut w, mut s)
     ui.dispatch_with(mut w, mut s, .Toggle, draw_canvas, update_canvas)
     step_canvas(mut w, s)
@@ -685,11 +660,9 @@ fn toggle_and_fail(mut w: ui.Scene<Say>, mut s: Canvas) fails { Boom } {
 
 test "messages that fail before anything is drawn do not lose where a spring was" {
     for failures in 1..9u64 {
-        let (w, s) = (opened(), Canvas {})
-        step_canvas(mut w, s)
+        let (w, s) = open_book_scene(Canvas {}, draw_canvas)
         for _ in 0..failures {
-            let failed = try { toggle_and_fail(mut w, mut s)?; false } catch { Boom {} => true }
-            assert failed && !s.open
+            assert (try toggle_and_fail(mut w, mut s)) is .Err(Boom {}) && !s.open
         }
         ui.dispatch_with(mut w, mut s, .Toggle, draw_canvas, update_canvas)
         step_canvas(mut w, s)
@@ -699,8 +672,7 @@ test "messages that fail before anything is drawn do not lose where a spring was
 
 test "a handler that fails, or new code loaded, midway does not lose a slide" {
     for reload in [false, true] {
-        let (w, s) = (opened(), Canvas {})
-        step_canvas(mut w, s)
+        let (w, s) = open_book_scene(Canvas {}, draw_canvas)
         w.input_with(mut s, .Tick { now_ns: MS }, draw_canvas, update_canvas)
         ui.dispatch_with(mut w, mut s, .Toggle, draw_canvas, update_canvas)
         if reload {
@@ -710,8 +682,7 @@ test "a handler that fails, or new code loaded, midway does not lose a slide" {
             // Again and again, with no frame in between.
             for _ in 0..20u64 { w.resume_morph([]) }
         } else {
-            let failed = try { ask_and_fail(mut w, mut s)?; false } catch { Boom {} => true }
-            assert failed && !w.staged
+            assert (try ask_and_fail(mut w, mut s)) is .Err(Boom {}) && !w.staged
         }
         w.input_with(mut s, .Tick { now_ns: 60 * MS }, draw_canvas, update_canvas)
         step_canvas(mut w, s)
@@ -720,19 +691,17 @@ test "a handler that fails, or new code loaded, midway does not lose a slide" {
 }
 
 test "typing goes on when the preference changes mid-slide" {
-    let w = ui.Scene.open<Edit>(16, 500.0, 100.0)
-    let s = Note {}
-    let _ = step_edit(mut w, s)
+    let (w, s) = open_book_scene(Note {}, draw_edit, 100.0)
     w.input_with(mut s, .Down { x: 5.0, y: 5.0 }, draw_edit, update_edit)
     w.input_with(mut s, .Up { x: 5.0, y: 5.0 }, draw_edit, update_edit)
-    let _ = step_edit(mut w, s)
+    let _ = step_book_scene(mut w, s, draw_edit)
     ui.dispatch_with(mut w, mut s, .Slide, draw_edit, update_edit)
-    let _ = step_edit(mut w, s)
+    let _ = step_book_scene(mut w, s, draw_edit)
     w.input_with(mut s, .Commit { text: "a" }, draw_edit, update_edit)
     w.prefer(.Reduced)
     w.input_with(mut s, .Commit { text: "b" }, draw_edit, update_edit)
     assert s.text.value == "ab"
-    let _ = step_edit(mut w, s)
+    let _ = step_book_scene(mut w, s, draw_edit)
     assert w.slab.laid.target[2].w == 100.0 && !w.wants_frame_now()
 }
 
@@ -755,10 +724,6 @@ fn update_edit(mut s: Note, move msg: Edit, move cmds: ui.Cmds<Edit>) -> ui.Cmds
     move cmds
 }
 
-fn step_edit(mut w: ui.Scene<Edit>, s: Note) -> ui.engine.FrameKind {
-    let sh = ui.FakeShell {}
-    w.step_with(s, mut sh, ui.OutlineText {}, draw_edit)
-}
 
 fn draw_glow(s: Knob, mut v: ui.View<Turn>) {
     v.col("root", ui.Box {}) { mut v =>
@@ -774,16 +739,13 @@ fn draw_glow(s: Knob, mut v: ui.View<Turn>) {
 }
 
 test "looking for who answers a drag neither moves a spring nor makes one" {
-    let w = ui.Scene.open<Turn>(16, 500.0, 100.0)
-    let s = Knob {}
-    let sh = ui.FakeShell {}
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_glow)
+    let (w, s) = open_book_scene(Knob {}, draw_glow, 100.0)
     let steps: [(u64, ui.Input)] = [(5, .Move { x: 5.0, y: 35.0 }), (10, .Down { x: 5.0, y: 35.0 }), (20, .Move { x: 5.0, y: 5.0 }), (36, .Move { x: 5.0, y: 35.0 })]
     for (t, ev) in steps {
         w.input_with(mut s, .Tick { now_ns: t * MS }, draw_glow, update_knob)
         w.input_with(mut s, ev, draw_glow, update_knob)
     }
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_glow)
+    let _ = step_book_scene(mut w, s, draw_glow)
     assert w.slab.laid.target[2].w == 0.0 && !w.wants_frame_now()
     // A probe asks for the tip, and then a real draw does: it must start at the later target.
     let last: [(u64, ui.Input)] = [(50, .Move { x: 5.0, y: 5.0 }), (60, .Move { x: 6.0, y: 5.0 })]
@@ -792,7 +754,7 @@ test "looking for who answers a drag neither moves a spring nor makes one" {
         w.input_with(mut s, ev, draw_glow, update_knob)
     }
     w.input_with(mut s, .Tick { now_ns: 70 * MS }, draw_glow, update_knob)
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_glow)
+    let _ = step_book_scene(mut w, s, draw_glow)
     let springs = w.slab.v.springs.items.view_of()
     assert springs.len() == 2 && springs[0].track.is_active(70 * MS) && !springs[1].track.is_active(70 * MS)
 }
@@ -805,16 +767,13 @@ fn draw_note(s: Knob, mut v: ui.View<Turn>) {
 }
 
 test "arrow keys move the caret while something slides" {
-    let w = ui.Scene.open<Turn>(16, 500.0, 100.0)
-    let s = Knob {}
-    let sh = ui.FakeShell {}
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note)
+    let (w, s) = open_book_scene(Knob {}, draw_note, 100.0)
     w.input_with(mut s, .Down { x: 5.0, y: 5.0 }, draw_note, update_knob)
     w.input_with(mut s, .Up { x: 5.0, y: 5.0 }, draw_note, update_knob)
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note)
+    let _ = step_book_scene(mut w, s, draw_note)
     w.input_with(mut s, .Key { key: .End }, draw_note, update_knob)
     ui.dispatch_with(mut w, mut s, .Flip, draw_note, update_knob)
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note)
+    let _ = step_book_scene(mut w, s, draw_note)
     w.input_with(mut s, .Tick { now_ns: 16 * MS }, draw_note, update_knob)
     assert w.pending == ui.engine.FrameKind.Rebuild { cause: .Motion }
     w.input_with(mut s, .Key { key: .Left }, draw_note, update_knob)
@@ -823,27 +782,21 @@ test "arrow keys move the caret while something slides" {
 }
 
 test "resume_morph resets touch pointer to Away so a later Move hovers" {
-    let (w, s) = (opened(), Hot {})
-    let sh = ui.FakeShell {}
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_hot)
+    let (w, s) = open_book_scene(Hot {}, draw_hot)
     w.input_serial_with(mut s, .Down { x: 10.0, y: 10.0 }, 5u64, draw_hot, update_hot)
     assert w.eph.pointer is .Touches { .. }
     w.resume_morph([])
     assert w.eph.pointer is .Away
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_hot)
+    let _ = step_book_scene(mut w, s, draw_hot)
     w.input_with(mut s, .Move { x: 10.0, y: 10.0 }, draw_hot, update_hot)
     assert w.eph.pointer is .Hovers && !w.eph.hover.is_none()
 }
 
 test "touch Move does not set control hover in input_begin" {
-    let (w, s) = (opened(), Hot {})
-    let sh = ui.FakeShell {}
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_hot)
+    let (w, s) = open_book_scene(Hot {}, draw_hot)
     w.input_with(mut s, .Move { x: 10.0, y: 10.0 }, draw_hot, update_hot)
     assert w.eph.pointer is .Hovers && !w.eph.hover.is_none()
-    let (wt, st) = (opened(), Hot {})
-    let sht = ui.FakeShell {}
-    let _ = wt.step_with(st, mut sht, ui.OutlineText {}, draw_hot)
+    let (wt, st) = open_book_scene(Hot {}, draw_hot)
     wt.input_with(mut st, .Down { x: 10.0, y: 10.0 }, draw_hot, update_hot)
     wt.input_with(mut st, .Move { x: 10.0, y: 10.0 }, draw_hot, update_hot)
     assert wt.eph.pointer is .Touches { .. } && wt.eph.hover.is_none()
@@ -851,19 +804,16 @@ test "touch Move does not set control hover in input_begin" {
 
 /// How far the bar has come after five frames, dragging the knob on each of them or not.
 fn bar_after_five(drag: bool) -> f32 {
-    let w = ui.Scene.open<Turn>(16, 500.0, 100.0)
-    let s = Knob {}
-    let sh = ui.FakeShell {}
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_knob)
+    let (w, s) = open_book_scene(Knob {}, draw_knob, 100.0)
     ui.dispatch_with(mut w, mut s, .Flip, draw_knob, update_knob)
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_knob)
+    let _ = step_book_scene(mut w, s, draw_knob)
     for t in 1..6u64 {
         w.input_with(mut s, .Tick { now_ns: t * 16 * MS }, draw_knob, update_knob)
         if drag {
             let ev: ui.Input = if t == 1 { .Down { x: 5.0, y: 15.0 } } else { .Move { x: 5.0 + t.to_f32(), y: 15.0 } }
             w.input_with(mut s, ev, draw_knob, update_knob)
         }
-        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_knob)
+        let _ = step_book_scene(mut w, s, draw_knob)
     }
     assert !drag || s.dragged == 10.0
     w.slab.laid.target[1].w
@@ -877,16 +827,28 @@ test "dragging something else mid-slide neither loses the spring nor nudges it" 
 
 namespace ui.engine
 
+priv fn push_spring_book_rollback(mut b: SpringBook, x: f32) {
+    let track = ui.motion.Track.rest(x)
+    b.rollback.push(SpringRollback { idx: 0, track, before: .None, seen: 0 })
+}
+
+priv fn enter_spring_scope_eq(
+    mut b: SpringBook, len: u64, next: u64, rb_len: u64,
+) -> SpringScope needs { std.test.Asserts } {
+    let snap = b.enter_scope()
+    assert snap.len == len
+    assert snap.next == next
+    assert snap.rb_len == rb_len
+    snap
+}
+
 @budget(max_heap_allocs: 0)
-priv fn exercise_spring_book_zero_alloc(mut book: SpringBook, mut fresh_book: SpringBook) {
+priv fn exercise_spring_book_zero_alloc(
+    mut book: SpringBook, mut fresh_book: SpringBook,
+) needs { std.test.Asserts } {
     // Dirty every field cleared by undo (at draw 0) and begin before asserting defaults.
     fresh_book.scope_depth = 2
-    fresh_book.rollback.push(SpringRollback {
-        idx: 0
-        track: ui.motion.Track.rest(1.0)
-        before: .None
-        seen: 0
-    })
+    push_spring_book_rollback(mut fresh_book, 1.0)
     fresh_book.undo()
     assert fresh_book.draw == 0
     assert fresh_book.scope_depth == 0
@@ -895,24 +857,14 @@ priv fn exercise_spring_book_zero_alloc(mut book: SpringBook, mut fresh_book: Sp
     fresh_book.draw = std.u64.MAX
     fresh_book.next = 3
     fresh_book.scope_depth = 2
-    fresh_book.rollback.push(SpringRollback {
-        idx: 0
-        track: ui.motion.Track.rest(2.0)
-        before: .None
-        seen: 0
-    })
+    push_spring_book_rollback(mut fresh_book, 2.0)
     fresh_book.begin()
     assert fresh_book.draw == 0
     assert fresh_book.next == 0
     assert fresh_book.scope_depth == 0
     assert fresh_book.rollback.is_empty()
 
-    fresh_book.rollback.push(SpringRollback {
-        idx: 0
-        track: ui.motion.Track.rest(3.0)
-        before: .None
-        seen: 0
-    })
+    push_spring_book_rollback(mut fresh_book, 3.0)
     fresh_book.leave_scope()
     assert fresh_book.scope_depth == 0
     assert fresh_book.rollback.is_empty()
@@ -962,19 +914,13 @@ priv fn exercise_spring_book_zero_alloc(mut book: SpringBook, mut fresh_book: Sp
     // Nested scopes: rollback_scope restores only the inner scope, then leave_scope retains
     // rollback entries until the outer scope unwinds or closes.
     let mid_ns = base_ns + 50_000_000
-    let outer = book.enter_scope()
-    assert outer.len == 2
-    assert outer.next == 0
-    assert outer.rb_len == 0
+    let outer = enter_spring_scope_eq(mut book, 2, 0, 0)
     let mid_first = book.at(first, 50.0, token, mid_ns)
     assert mid_first > 0.0
     assert mid_first < 100.0
     assert book.rollback.len() == 1
 
-    let inner = book.enter_scope()
-    assert inner.len == 2
-    assert inner.next == 1
-    assert inner.rb_len == 1
+    let inner = enter_spring_scope_eq(mut book, 2, 1, 1)
     assert book.at(third, 80.0, token, mid_ns) == 20.0
     assert book.at(second, 40.0, token, mid_ns) == 40.0
     assert book.items.len() == 3
@@ -988,10 +934,7 @@ priv fn exercise_spring_book_zero_alloc(mut book: SpringBook, mut fresh_book: Sp
     assert book.items[1].track.target() == 20.0
     assert book.items[1].seen == 2
 
-    let kept_inner = book.enter_scope()
-    assert kept_inner.len == 2
-    assert kept_inner.next == 1
-    assert kept_inner.rb_len == 1
+    let _ = enter_spring_scope_eq(mut book, 2, 1, 1)
     assert book.at(third, 60.0, token, mid_ns) == 20.0
     book.leave_scope()
     assert book.scope_depth == 1
@@ -1005,20 +948,14 @@ priv fn exercise_spring_book_zero_alloc(mut book: SpringBook, mut fresh_book: Sp
     assert book.items[0].track.target() == 100.0
     assert book.items[1].track.target() == 20.0
 
-    let closing = book.enter_scope()
-    assert closing.len == 2
-    assert closing.next == 0
-    assert closing.rb_len == 0
+    let _ = enter_spring_scope_eq(mut book, 2, 0, 0)
     assert book.at(first, 75.0, token, mid_ns) == mid_first
     assert book.rollback.len() == 1
     book.leave_scope()
     assert book.scope_depth == 0
     assert book.rollback.is_empty()
 
-    let undone_scope = book.enter_scope()
-    assert undone_scope.len == 2
-    assert undone_scope.next == 1
-    assert undone_scope.rb_len == 0
+    let _ = enter_spring_scope_eq(mut book, 2, 1, 0)
     assert book.at(third, 90.0, token, mid_ns) == 20.0
     assert book.at(second, 33.0, token, mid_ns) == 33.0
     assert book.scope_depth == 1

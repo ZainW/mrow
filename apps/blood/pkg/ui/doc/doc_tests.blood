@@ -374,6 +374,8 @@ test "offsets near the top of u64 saturate instead of wrapping" {
 priv fn make_change(rev: u64, deleted_len: u64, inserted_len: u64) -> Change {
     Change {
         delta: EditDelta { at: 0, deleted_len, inserted_len, rev },
+        before_caret: 0,
+        after_caret: 0,
         removed: "",
         inserted: "",
     }
@@ -1104,4 +1106,47 @@ test "short non-append edits and their undo and redo stay inline with zero alloc
     assert document.len() == 22u64
     assert std.perf.heap_allocs() == allocs_before
     assert std.perf.heap_bytes() == bytes_before
+}
+
+test "undo and redo restore pre-edit and post-edit carets across trimming" {
+    let cases: [(str, u64, u64, str, u64, u64); 8] = [
+        ("abcd", 2, 2, "XY", 2, 4), ("abcd", 1, 2, "", 2, 1),
+        ("abcd", 2, 1, "", 1, 1), ("one two", 4, 0, "", 0, 0),
+        ("abcdef", 1, 4, "X", 4, 2), ("abcdef", 4, 1, "X", 1, 2),
+        ("Ae\u{0301}Z", 3, 2, "", 1, 1), ("\u{1F1FA}x\u{1F1F8}", 5, 4, "", 4, 8),
+    ]
+    for (seed, a, c, repl, before_c, after_c) in cases {
+        let doc = Document.new(seed.clone(), HistoryLimit {})
+        let sel = Selection { anchor: a, caret: c }
+        assert doc.last_caret() is .None
+        assert doc.apply(0, .Replace { selection: sel, text: repl.clone() }) is .Some
+        let edited = doc.to_str()
+        assert doc.last_caret() == .Some(after_c)
+        assert doc.apply(0, .Undo) is .None
+        assert doc.last_caret() == .Some(after_c)
+        assert doc.apply(1, .Undo) is .Some
+        assert doc.text() == seed
+        assert doc.last_caret() == .Some(before_c)
+        assert doc.apply(2, .Redo) is .Some
+        assert doc.text() == edited
+        assert doc.last_caret() == .Some(after_c)
+    }
+    let d = Document.new("abcdef", HistoryLimit { edits: 10, bytes: 3 })
+    let trims: [(u64, u64, u64); 3] = [(0, 0, 2), (1, 2, 0), (2, 1, 2)]
+    for (rev, a, c) in trims {
+        let sel = Selection { anchor: a, caret: c }
+        assert d.apply(rev, .Replace { selection: sel, text: "" }) is .Some
+    }
+    assert d.apply(3, .Undo) is .Some
+    assert d.last_caret() == .Some(2)
+    assert d.apply(4, .Undo) is .Some
+    assert d.text() == "cdef"
+    assert d.last_caret() == .Some(0)
+    assert d.apply(5, .Undo) is .None
+    assert d.last_caret() == .Some(0)
+    let clear: Edit = .Replace { selection: Selection { anchor: 4, caret: 0 }, text: "" }
+    assert d.apply(5, clear) is .Some
+    assert d.undo_len() == 0
+    assert d.redo_len() == 0
+    assert d.last_caret() == .Some(0)
 }
