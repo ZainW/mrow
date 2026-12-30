@@ -3913,7 +3913,7 @@ fn marking_a_request_seen_keeps_other_marks_when_both_lists_are_empty() {
     let _serial = crate::test_support::serial();
     let (mut lists, _, _) = crate::fixtures::load();
     let item = lists.remove(&Forge::Github).unwrap().open.remove(0);
-    let missing = "gitlab:fieldnotes/ledger!999".to_string();
+    let missing = crate::fixtures::request_id(Forge::Gitlab, "fieldnotes/ledger", "999");
     prefs::set_ephemeral(Some(prefs::Prefs { last_seen: BTreeMap::from([(missing.clone(), 5.0)]), ..Default::default() }));
     let mut store = Store::default();
     store.bg.inert = true;

@@ -1364,7 +1364,7 @@ fn scene_inbox_grouped(s: &mut App) {
 
     scene_inbox(s);
     s.store.inbox = fixtures::grouped_events();
-    s.store.discussions.insert("github:fieldnotes/cli!42".into(), Loadable::Loaded(Rc::new(vec![fixtures::inbox_reply()])));
+    s.store.discussions.insert(fixtures::request_id(Forge::Github, "fieldnotes/cli", "42"), Loadable::Loaded(Rc::new(vec![fixtures::inbox_reply()])));
     let failed = s.store.inbox.iter().find(|e| e.kind == data::inbox::Kind::PipelineFailed).unwrap();
     let jobs = fixtures::jobs(&failed.url);
     if let Some(job) = jobs.iter().find(|j| j.failed_hard()) {
@@ -1419,7 +1419,7 @@ fn scene_all_accounts_mine(s: &mut App) {
 
 fn scene_queue_crowded(s: &mut App) {
     scene_all_accounts(s);
-    let id = "gitlab:fieldnotes/ledger!214".to_string();
+    let id = fixtures::request_id(Forge::Gitlab, "fieldnotes/ledger", "214");
     s.store.select(Some(id.clone()));
     fixtures::review_stack(&mut s.store);
     if let Some(item) = s.store.accounts.get_mut(&Forge::Gitlab).and_then(|a| a.open.iter_mut().find(|m| m.id == id)) {

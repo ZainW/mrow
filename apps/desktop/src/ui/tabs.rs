@@ -317,7 +317,8 @@ mod tests {
         fn key(self, id: &str) -> String {
             match self {
                 Strip::Drawn => format!("tab-{id}"),
-                Strip::Movable => format!("#!t-{}/pill", id.replace('/', "%2F")),
+                Strip::Movable if id.contains('/') => format!("#!t-{}/pill", id.replace('/', "%2F")),
+                Strip::Movable => format!("t-{id}/pill"),
             }
         }
 
@@ -373,15 +374,18 @@ mod tests {
     fn focused(rt: &Runtime<App>) -> Option<String> {
         let e = rt.elements().into_iter().find(|e| e.focused)?;
         if e.key.as_deref() == Some("pill") {
-            let at = e.path.rfind("/#!")?;
+            let at = e.path.rfind("/#!").or_else(|| e.path.rfind("/t-"))?;
             return Some(e.path[at + 1..].to_string());
         }
         e.key
     }
 
     fn focus(rt: &mut Runtime<App>, key: String) {
-        rt.update(move |_, tx| match key.strip_prefix("#!").and_then(|k| k.strip_suffix("/pill")) {
-            Some(scope) => tx.focus_in(scope.replace("%2F", "/"), "pill", true),
+        rt.update(move |_, tx| match key.strip_suffix("/pill") {
+            Some(scope) => {
+                let scope = scope.strip_prefix("#!").unwrap_or(scope).replace("%2F", "/");
+                tx.focus_in(scope, "pill", true);
+            }
             None => tx.focus(key.clone(), true),
         });
         frames(rt);

@@ -1222,9 +1222,10 @@ mod inbox_store {
         let new = store.news_count();
         assert!(new > 0);
         let pipeline = store.inbox.iter().find(|e| e.reference == "hooks!92").unwrap().id.clone();
-        assert!(store.has_news("gitlab:fieldnotes/hooks!92"));
+        let hooks = crate::fixtures::request_id(Forge::Gitlab, "fieldnotes/hooks", "92");
+        assert!(store.has_news(&hooks));
         assert!(store.open_event(&pipeline).is_none());
-        assert_eq!((store.mode, store.selected_id.as_deref()), (QueueMode::Mine, Some("gitlab:fieldnotes/hooks!92")));
+        assert_eq!((store.mode, store.selected_id.as_deref()), (QueueMode::Mine, Some(hooks.as_str())));
         assert_eq!(store.news_count(), new - 1);
 
         let review = store.inbox.iter().find(|e| e.reference == "cli#42").unwrap().id.clone();
@@ -2615,7 +2616,7 @@ mod saved {
         let mut first = live(&dir);
         fetch(&mut first, &lists);
         let github = lists[&Forge::Github].open[0].clone();
-        let missing = "gitlab:fieldnotes/ledger!999".to_string();
+        let missing = crate::fixtures::request_id(Forge::Gitlab, "fieldnotes/ledger", "999");
         let file = crate::fixtures::big_diff(1, 1).remove(0);
         let gl_sha = "a".repeat(40);
         let gh_sha = "b".repeat(40);
@@ -2720,7 +2721,8 @@ mod saved {
         let mut later = accounts.clone();
         let gitlab = later.get_mut(&Forge::Gitlab).unwrap();
         let mut asked = gitlab.open[0].clone();
-        asked.id = "gitlab:fieldnotes/ledger!999".into();
+        let added = crate::fixtures::request_id(Forge::Gitlab, "fieldnotes/ledger", "999");
+        asked.id = added.clone();
         asked.iid = "999".into();
         asked.my_state = ReviewState::Unreviewed;
         asked.requested_at = Utc::now();
@@ -2729,7 +2731,7 @@ mod saved {
         gitlab.open.push(asked);
         let mut third = live(dir);
         prefs::update(|p| p.inbox_snapshot = Some(snapshot));
-        assert!(third.item("gitlab:fieldnotes/ledger!999").is_none(), "not in what was kept");
+        assert!(third.item(&added).is_none(), "not in what was kept");
         fetch(&mut third, &later);
         third.inbox.iter().map(|e| (e.request.clone(), e.kind)).collect()
     }
@@ -2737,7 +2739,7 @@ mod saved {
     #[test]
     fn opening_filled_brings_no_news_and_hides_none() {
         let dir = Dir::new("inbox");
-        assert_eq!(three_launches(&dir), [("gitlab:fieldnotes/ledger!999".to_string(), Kind::ReviewAsked)], "news, once");
+        assert_eq!(three_launches(&dir), [(crate::fixtures::request_id(Forge::Gitlab, "fieldnotes/ledger", "999"), Kind::ReviewAsked)], "news, once");
     }
 }
 
@@ -5989,14 +5991,15 @@ mod each_forge {
         let mut store = store();
         let lists = accounts();
         let slow = &lists[&Forge::Gitlab];
-        let tabs = vec![slow.open[0].id.clone(), slow.mine[0].id.clone(), "gitlab:gone!999".to_string()];
+        let gone = crate::fixtures::request_id(Forge::Gitlab, "fieldnotes/ledger", "999");
+        let tabs = vec![slow.open[0].id.clone(), slow.mine[0].id.clone(), gone.clone()];
         store.tabs = tabs.clone();
         let (gl, gh) = start(&mut store);
         land(&mut store, gh, Forge::Github, result(&lists[&Forge::Github]));
         assert_eq!(store.tabs, tabs, "the slow forge's tabs wait for it");
         land(&mut store, gl, Forge::Gitlab, result(&lists[&Forge::Gitlab]));
         assert!(tabs[..2].iter().all(|t| store.tabs.contains(t)), "its tabs stay: {:?}", store.tabs);
-        assert!(!store.tabs.contains(&"gitlab:gone!999".to_string()), "a tab in no list goes: {:?}", store.tabs);
+        assert!(!store.tabs.contains(&gone), "a tab in no list goes: {:?}", store.tabs);
     }
 
     #[test]
@@ -6014,7 +6017,7 @@ mod each_forge {
         let gitlab = later.get_mut(&Forge::Gitlab).unwrap();
         let mut extra = gitlab.open[0].clone();
         let now = Utc::now();
-        extra.id = "gitlab:fieldnotes/ledger!999".into();
+        extra.id = crate::fixtures::request_id(Forge::Gitlab, "fieldnotes/ledger", "999");
         extra.iid = "999".into();
         extra.title = "A new request waiting on me".into();
         extra.my_state = ReviewState::Unreviewed;
@@ -7020,8 +7023,9 @@ mod each_forge {
 
     fn burst_queue(lists: &BTreeMap<Forge, Account>, forge: Forge, now: chrono::DateTime<Utc>) -> Result<QueueResult, String> {
         let source = MergeRequest { requested_at: now, first_requested_at: now, updated_at: now, ..lists[&forge].open[0].clone() };
-        let open =
-            (0..4).map(|i| MergeRequest { iid: format!("9{i}"), id: format!("{}:{}!9{i}", forge.raw(), source.project_path), ..source.clone() }).collect();
+        let open = (0..4)
+            .map(|i| MergeRequest { iid: format!("9{i}"), id: crate::fixtures::request_id(forge, &source.project_path, &format!("9{i}")), ..source.clone() })
+            .collect();
         result(&Account { open, done: vec![], mine: vec![], ..lists[&forge].clone() })
     }
 
@@ -7070,7 +7074,7 @@ mod each_forge {
             next.get_mut(&Forge::Gitlab).unwrap().open.clear();
             let mut new = next[&Forge::Github].open[0].clone();
             new.iid = "777".into();
-            new.id = format!("github:{}!777", new.project_path);
+            new.id = crate::fixtures::request_id(Forge::Github, &new.project_path, "777");
             next.get_mut(&Forge::Github).unwrap().open.insert(0, new.clone());
             let (at, _) = start(&mut store);
             for forge in order {

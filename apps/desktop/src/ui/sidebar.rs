@@ -1968,7 +1968,8 @@ mod tests {
             }
         }
         let rt = window_at(1240.0, 240.0, crate::scene_queue_crowded);
-        let id = "gitlab:fieldnotes/ledger!214";
+        let id = crate::fixtures::request_id(Forge::Gitlab, "fieldnotes/ledger", "214");
+        let id = id.as_str();
         let row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(id)).expect("its row");
         let texts: Vec<String> = rt.elements().into_iter().filter(|e| e.path.starts_with(&row.path)).filter_map(|e| e.text).collect();
         assert!(texts.iter().any(|t| t == "2/4") && texts.iter().any(|t| t == "Draft"), "{texts:?}");
