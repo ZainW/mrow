@@ -7484,6 +7484,74 @@ mod each_forge {
         assert_eq!(saved.last_seen.get(&gl.id), Some(&5.0), "saved GitLab seen mark stays in prefs");
     }
 
+    fn gitlab_marks(store: &Store, gl: &MergeRequest, kept: bool) {
+        use crate::data::models::CommitMark;
+        let file = crate::fixtures::big_diff(1, 1).remove(0);
+        let sha = "a".repeat(40);
+        let saved = prefs::get();
+        let store_has = [
+            store.last_seen.contains_key(&gl.id),
+            store.viewed(&file, gl) == crate::data::store::Viewed::Yes,
+            store.commit_mark(gl, &sha) == Some(CommitMark::Viewed),
+        ];
+        let saved_has = [
+            saved.last_seen.contains_key(&gl.id),
+            saved.viewed_files.get(&gl.id).and_then(|f| f.get(&file.id())) == Some(&file.digest),
+            saved.commit_marks.get(&gl.id).and_then(|m| m.get(&sha)) == Some(&CommitMark::Viewed),
+        ];
+        assert_eq!(store_has, [kept; 3], "store GitLab marks");
+        assert_eq!(saved_has, [kept; 3], "prefs GitLab marks");
+        if kept {
+            assert_eq!((store.last_seen.get(&gl.id), saved.last_seen.get(&gl.id)), (Some(&5.0), Some(&5.0)), "seen timestamp stays");
+        }
+    }
+
+    fn disabled_gitlab_after_github() -> (Store, MergeRequest, MergeRequest, u64) {
+        let at = Utc::now().to_rfc3339();
+        let gl = parsed(Forge::Gitlab, "gid://gitlab/MergeRequest/1", &at);
+        let gh = parsed(Forge::Github, "PR_kwDOAbCdEf", &at);
+        let base = saved_marks_for(Forge::Gitlab, &gl, &gh, "gid://gitlab/MergeRequest/2", "PR_kwDOAbCdEg");
+        let mut store = fresh(base);
+        let mut accounts = accounts();
+        for (forge, item) in [(Forge::Gitlab, &gl), (Forge::Github, &gh)] {
+            let account = accounts.get_mut(&forge).unwrap();
+            account.open = vec![item.clone()];
+            account.last_refreshed = Some(Utc::now());
+        }
+        store.accounts = accounts;
+        store.select(Some(gh.id.clone()));
+        gitlab_marks(&store, &gl, true);
+        let (gl_fetch, gh_fetch) = start(&mut store);
+        prefs::update(|p| p.gitlab_enabled = false);
+        store.enabled_changed();
+        land(&mut store, gh_fetch, Forge::Github, parsed_list(vec![gh.clone()], None));
+        let (file, sha) = (crate::fixtures::new_test_file(), "b".repeat(40));
+        act_marks(&mut store, &gh, &file, &sha, true);
+        (store, gl, gh, gl_fetch)
+    }
+
+    #[test]
+    fn gitlab_marks_survive_when_enabled_before_old_reply() {
+        let _serial = crate::test_support::serial();
+        let (mut store, gl, _gh, gl_fetch) = disabled_gitlab_after_github();
+        prefs::update(|p| p.gitlab_enabled = true);
+        store.enabled_changed();
+        land(&mut store, gl_fetch, Forge::Gitlab, parsed_list(vec![gl.clone()], None));
+        gitlab_marks(&store, &gl, true);
+    }
+
+    #[test]
+    fn gitlab_marks_drop_when_disabled_for_next_refresh() {
+        let _serial = crate::test_support::serial();
+        let (mut store, gl, gh, _gl_fetch) = disabled_gitlab_after_github();
+        store.refresh();
+        let gh_fetch = store.fetch_of(Forge::Github).expect("GitHub refreshes again");
+        land(&mut store, gh_fetch, Forge::Github, parsed_list(vec![gh.clone()], None));
+        let (file, sha) = (crate::fixtures::new_test_file(), "b".repeat(40));
+        act_marks(&mut store, &gh, &file, &sha, true);
+        gitlab_marks(&store, &gl, false);
+    }
+
     fn marks_shrink(gl: Result<QueueResult, String>) {
         use crate::data::models::CommitMark;
 

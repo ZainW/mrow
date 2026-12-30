@@ -30,7 +30,7 @@ Preconditions: the `to-review` scene, with To review selected.
   `h-Waiting on reviewers` and `h-Drafts`, where the before run had `h-Today`, `h-Yesterday` and `h-This week`.
   In the PNG, "Mine 4" is highlighted and !231 is open with **Merge**.
 - **Go to a request.** Type `301` and press Enter. The open tab becomes
-  `tab-gitlab:fieldnotes/billing!301`.
+  `tab-gid://gitlab/MergeRequest/300000301`.
 - **Close.** Press Escape after opening. No `palette` lines remain, and the list is unchanged.
 
 ## Gotchas

@@ -1214,7 +1214,8 @@ impl Store {
         let mut live = HashSet::new();
         let mut protected = Vec::new();
         let mut all_complete = true;
-        for forge in self.forges() {
+        let on = self.forges();
+        for &forge in &on {
             match self.complete_account(forge) {
                 Some(a) if !(a.open.is_empty() && a.done.is_empty() && a.mine.is_empty()) => {
                     live.extend(a.open.iter().chain(&a.done).chain(&a.mine).map(|m| m.id.clone()));
@@ -1226,6 +1227,7 @@ impl Store {
                 }
             }
         }
+        protected.extend(self.accounts.keys().filter(|f| !on.contains(f)).copied());
         move |id: &str| {
             if live.contains(id) {
                 return true;
