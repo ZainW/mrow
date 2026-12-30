@@ -3306,15 +3306,43 @@ fn commit_file(path: &str) -> FileDiff {
     .prepared()
 }
 
+fn read_all(
+    commits: Vec<Commit>,
+    cache: &std::sync::Mutex<super::forge::CommitCache>,
+    stop: &std::sync::atomic::AtomicBool,
+    read: impl Fn(&str) -> Result<(Vec<FileDiff>, bool), String> + Sync,
+) -> Vec<Commit> {
+    use super::forge::{CommitsRead, read_commits};
+    let told = std::sync::Mutex::new(Vec::new());
+    read_commits(commits, None, cache, stop, read, &|msg: CommitsRead| told.lock().unwrap().push(msg));
+    let mut list = Vec::new();
+    let mut files = Vec::new();
+    for msg in told.into_inner().unwrap() {
+        match msg {
+            CommitsRead::List(commits, _) => list = commits,
+            CommitsRead::Files(run) => files.extend(run),
+            CommitsRead::Failed(e) => panic!("a read failed: {e}"),
+        }
+    }
+    let mut landed = files.into_iter();
+    for slot in &mut list {
+        if matches!(slot.files_read, FilesRead::Waiting) {
+            *slot = landed.next().expect("every waiting commit's files were told");
+        }
+    }
+    assert!(landed.next().is_none(), "no commit's files were told twice");
+    list
+}
+
 #[test]
 fn a_commit_whose_files_fail_keeps_its_place() {
-    use super::forge::{CommitCache, with_files};
+    use super::forge::CommitCache;
     use std::sync::Mutex;
     use std::sync::atomic::AtomicBool;
     let commits = super::github::commit_list(GITHUB_COMMITS.as_bytes()).unwrap();
     let cache = Mutex::new(CommitCache::default());
     let read = |sha: &str| if sha.starts_with('2') { Err("HTTP 502".to_string()) } else { Ok((vec![commit_file("a.rs")], false)) };
-    let commits = with_files(commits, &cache, &AtomicBool::new(false), read);
+    let commits = read_all(commits, &cache, &AtomicBool::new(false), read);
     assert_eq!(commits.len(), 2);
     assert_eq!(commits[0].files_read, FilesRead::Whole);
     assert_eq!(commits[0].files.len(), 1);
@@ -3326,7 +3354,7 @@ fn a_commit_whose_files_fail_keeps_its_place() {
 
 #[test]
 fn a_push_reads_only_the_new_commits_files() {
-    use super::forge::{CommitCache, with_files};
+    use super::forge::CommitCache;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     let cache = Mutex::new(CommitCache::default());
@@ -3336,17 +3364,195 @@ fn a_push_reads_only_the_new_commits_files() {
         Ok((vec![commit_file(&format!("{sha}.rs"))], sha.starts_with('1')))
     };
     let first = super::github::commit_list(GITHUB_COMMITS.as_bytes()).unwrap();
-    let once = with_files(first[..1].to_vec(), &cache, &AtomicBool::new(false), read);
+    let once = read_all(first[..1].to_vec(), &cache, &AtomicBool::new(false), read);
     assert_eq!(reads.load(Ordering::Relaxed), 1);
     assert_eq!(once[0].files_read, FilesRead::Capped, "a commit cut short says so");
-    let again = with_files(first.clone(), &cache, &AtomicBool::new(false), read);
+    let again = read_all(first.clone(), &cache, &AtomicBool::new(false), read);
     assert_eq!(reads.load(Ordering::Relaxed), 2, "the first commit's files came from the cache");
     assert_eq!(again[0], once[0], "and are what was read before, cap and all");
     assert_eq!(again[1].files[0].new_path, format!("{}.rs", first[1].sha));
     let fresh = Mutex::new(CommitCache::default());
-    let stopped = with_files(first, &fresh, &AtomicBool::new(true), read);
+    let stopped = read_all(first, &fresh, &AtomicBool::new(true), read);
     assert_eq!(reads.load(Ordering::Relaxed), 2);
     assert!(stopped.iter().all(|c| matches!(c.files_read, FilesRead::Failed(_))));
+}
+
+#[test]
+fn commits_are_told_as_a_list_first_and_files_finishing_out_of_order_are_told_in_order_once() {
+    use super::forge::{CommitCache, CommitsRead, read_commits};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let commits = super::github::commit_list(GITHUB_COMMITS.as_bytes()).unwrap();
+    let expected: Vec<String> = commits.iter().map(|c| c.sha.clone()).collect();
+    let cache = Mutex::new(CommitCache::default());
+    let told = Mutex::new(Vec::new());
+    let finished = AtomicUsize::new(0);
+    let read = |sha: &str| {
+        assert!(matches!(told.lock().unwrap().first(), Some(CommitsRead::List(..))), "the list is told before any read");
+        if sha.starts_with('1') {
+            while finished.load(Ordering::Relaxed) == 0 {
+                std::thread::yield_now();
+            }
+        } else {
+            finished.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok((vec![commit_file(&format!("{sha}.rs"))], false))
+    };
+    read_commits(commits, None, &cache, &AtomicBool::new(false), read, &|msg| told.lock().unwrap().push(msg));
+    let told = told.into_inner().unwrap();
+    assert!(matches!(told[0], CommitsRead::List(..)));
+    let mut seen = Vec::new();
+    for msg in told.into_iter().skip(1) {
+        match msg {
+            CommitsRead::Files(run) => seen.extend(run.into_iter().map(|c| c.sha)),
+            CommitsRead::List(..) => panic!("the list was told twice"),
+            CommitsRead::Failed(e) => panic!("a read failed: {e}"),
+        }
+    }
+    assert_eq!(seen, expected, "files are told in commit order, each once");
+}
+
+#[test]
+fn commits_in_the_middle_are_told_in_runs_several_times_what_is_shown() {
+    use super::forge::{CommitCache, CommitsRead, read_commits};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let commits: Vec<Commit> = (0..250).map(|i| Commit::new(format!("{i:040}"), "m", Person::new("a", "A"), Utc::now(), Vec::new())).collect();
+    let expected: Vec<String> = commits.iter().map(|c| c.sha.clone()).collect();
+    let first_sha = commits[0].sha.clone();
+    let cache = Mutex::new(CommitCache::default());
+    let told = Mutex::new(Vec::new());
+    let first = AtomicBool::new(false);
+    let read = |sha: &str| {
+        if sha != first_sha {
+            while !first.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+        }
+        Ok((Vec::new(), false))
+    };
+    let tell = |msg: CommitsRead| {
+        if matches!(msg, CommitsRead::Files(_)) {
+            first.store(true, Ordering::SeqCst);
+        }
+        told.lock().unwrap().push(msg);
+    };
+    read_commits(commits, None, &cache, &AtomicBool::new(false), &read, &tell);
+    let told = told.into_inner().unwrap();
+    assert!(matches!(told[0], CommitsRead::List(..)));
+    let mut runs: Vec<Vec<String>> = Vec::new();
+    for msg in told.into_iter().skip(1) {
+        match msg {
+            CommitsRead::Files(run) => runs.push(run.into_iter().map(|c| c.sha).collect()),
+            CommitsRead::List(..) => panic!("the list was told twice"),
+            CommitsRead::Failed(e) => panic!("a read failed: {e}"),
+        }
+    }
+    assert!(!runs.is_empty() && runs.iter().all(|run| !run.is_empty()));
+    assert!(runs[0].len() < expected.len(), "the first run is told before all are read");
+    assert_eq!(runs.iter().flatten().cloned().collect::<Vec<_>>(), expected, "the runs concatenate to every commit in order, each once");
+    assert!(runs.len() <= 6, "{} runs after the list", runs.len());
+}
+
+#[test]
+fn after_a_push_commits_read_before_come_with_the_list_and_only_the_new_ones_are_read() {
+    use super::forge::{CommitCache, CommitsRead, read_commits};
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+    let first = super::github::commit_list(GITHUB_COMMITS.as_bytes()).unwrap();
+    let cache = Mutex::new(CommitCache::default());
+    let seen = Mutex::new(Vec::new());
+    let read = |sha: &str| {
+        seen.lock().unwrap().push(sha.to_string());
+        Ok((vec![commit_file(&format!("{sha}.rs"))], sha.starts_with('1')))
+    };
+    let told = Mutex::new(Vec::new());
+    read_commits(first[..1].to_vec(), None, &cache, &AtomicBool::new(false), &read, &|msg| told.lock().unwrap().push(msg));
+    assert_eq!(seen.lock().unwrap().as_slice(), [first[0].sha.as_str()]);
+    seen.lock().unwrap().clear();
+    told.lock().unwrap().clear();
+
+    read_commits(first.clone(), None, &cache, &AtomicBool::new(false), &read, &|msg| told.lock().unwrap().push(msg));
+    assert_eq!(seen.lock().unwrap().as_slice(), [first[1].sha.as_str()], "only the new commit's files were read");
+    let told = told.into_inner().unwrap();
+    let list = match &told[0] {
+        CommitsRead::List(commits, _) => commits,
+        _ => panic!("the list comes first"),
+    };
+    assert_eq!(list[0].files_read, FilesRead::Capped, "the first commit came with its files, cap and all");
+    assert_eq!(list[0].files[0].new_path, format!("{}.rs", first[0].sha));
+    assert_eq!(list[1].files_read, FilesRead::Waiting);
+    assert!(list[1].files.is_empty());
+    let files: Vec<Commit> = told
+        .into_iter()
+        .skip(1)
+        .flat_map(|msg| match msg {
+            CommitsRead::Files(run) => run,
+            _ => panic!("only files follow the list"),
+        })
+        .collect();
+    assert_eq!(files.iter().map(|c| c.sha.as_str()).collect::<Vec<_>>(), [first[1].sha.as_str()]);
+}
+
+#[test]
+fn landing_commits_in_the_store_makes_the_same_set_and_keeps_the_crawl_until_the_last() {
+    use super::forge::CommitsRead;
+    use super::prefs;
+    use super::store::{Loadable, Msg, Store};
+    let _serial = crate::test_support::serial();
+    prefs::set_ephemeral(Some(prefs::Prefs::default()));
+    let (accounts, ..) = crate::fixtures::load();
+    let item = accounts[&Forge::Gitlab].open[0].clone();
+    let other = accounts[&Forge::Gitlab].open[1].clone();
+    let full = crate::fixtures::commits();
+    let mut waiting = full.clone();
+    for commit in &mut waiting {
+        commit.set_files(Vec::new());
+        commit.files_read = FilesRead::Waiting;
+    }
+    let cut = Some(Cut::Oldest);
+    let store = |item: &MergeRequest| {
+        let mut store = Store::default();
+        store.offline = false;
+        store.bg.inert = true;
+        store.load_commits_if_needed(item);
+        store
+    };
+
+    let mut s = store(&item);
+    s.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::List(waiting.clone(), cut) });
+    s.poll(0.0);
+    s.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::Files(full[..2].to_vec()) });
+    s.poll(0.0);
+    s.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::Files(full[2..].to_vec()) });
+    s.poll(0.0);
+    let expected = CommitSet { cut, ..CommitSet::new(full.clone()) };
+    assert_eq!(s.commits[&item.id].value().unwrap().as_ref(), &expected);
+    let before = s.commits[&item.id].value().unwrap().clone();
+    s.bg.send(Msg::Commits { id: item.id.clone(), request: 9, read: CommitsRead::Files(full[..1].to_vec()) });
+    s.poll(0.0);
+    assert_eq!(s.commits[&item.id].value().unwrap(), &before, "files of a stale request change nothing");
+
+    let mut failed = store(&item);
+    failed.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::Failed("HTTP 502".into()) });
+    failed.poll(0.0);
+    assert!(matches!(&failed.commits[&item.id], Loadable::Failed(e) if e == "HTTP 502"));
+
+    let mut partial = store(&item);
+    partial.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::List(waiting.clone(), cut) });
+    partial.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::Files(full[..2].to_vec()) });
+    partial.poll(0.0);
+    partial.load_commits_if_needed(&other);
+    assert!(!partial.commits.contains_key(&item.id), "the crawl is kept until the last commit");
+    assert!(matches!(partial.commits.get(&other.id), Some(Loadable::Loading)));
+
+    let mut done = store(&item);
+    done.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::List(waiting, cut) });
+    done.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::Files(full) });
+    done.poll(0.0);
+    done.load_commits_if_needed(&other);
+    assert!(done.commits.contains_key(&item.id), "the crawl is over once every commit is read");
+    assert!(matches!(done.commits.get(&other.id), Some(Loadable::Loading)));
 }
 
 #[test]

@@ -119,16 +119,23 @@ impl Forge {
         }
     }
 
-    pub fn commits(self, item: &MergeRequest, cache: &Mutex<CommitCache>, stop: &AtomicBool) -> Result<(Vec<Commit>, Option<Cut>), String> {
-        let (commits, cut) = match self {
-            Forge::Gitlab => gitlab::list_commits(item)?,
-            Forge::Github => github::list_commits(item)?,
+    pub fn commits(self, item: &MergeRequest, cache: &Mutex<CommitCache>, stop: &AtomicBool, tell: &(dyn Fn(CommitsRead) + Sync)) {
+        let listed = match self {
+            Forge::Gitlab => gitlab::list_commits(item),
+            Forge::Github => github::list_commits(item),
+        };
+        let (commits, cut) = match listed {
+            Ok(listed) => listed,
+            Err(e) => {
+                tell(CommitsRead::Failed(e));
+                return;
+            }
         };
         let read = |sha: &str| match self {
             Forge::Gitlab => gitlab::files_of_commit(item, sha),
             Forge::Github => github::files_of_commit(item, sha),
         };
-        Ok((with_files(commits, cache, stop, read), cut))
+        read_commits(commits, cut, cache, stop, read, tell);
     }
 
     pub fn discussions(self, item: &MergeRequest) -> Result<(Vec<Discussion>, bool), String> {
@@ -511,6 +518,12 @@ const COMMITS_AT_ONCE: usize = 6;
 
 const CACHED_FILES: usize = 5000;
 
+pub enum CommitsRead {
+    List(Vec<Commit>, Option<Cut>),
+    Files(Vec<Commit>),
+    Failed(String),
+}
+
 #[derive(Default)]
 pub struct CommitCache {
     files: HashMap<String, (Vec<FileDiff>, bool)>,
@@ -539,34 +552,91 @@ impl CommitCache {
     }
 }
 
-pub fn with_files(
+pub fn read_commits(
     mut commits: Vec<Commit>,
+    cut: Option<Cut>,
     cache: &Mutex<CommitCache>,
     stop: &AtomicBool,
     read: impl Fn(&str) -> Result<(Vec<FileDiff>, bool), String> + Sync,
-) -> Vec<Commit> {
-    let mut missing = Vec::new();
-    for (i, commit) in commits.iter_mut().enumerate() {
-        match cache.lock().unwrap().get(&commit.sha) {
-            Some((files, capped)) => give(commit, Ok((files, capped))),
-            None => missing.push(i),
+    tell: &(dyn Fn(CommitsRead) + Sync),
+) {
+    let mut with_files = 0usize;
+    let mut hole = false;
+    let mut cached_later: Vec<Option<(Vec<FileDiff>, bool)>> = Vec::with_capacity(commits.len());
+    for commit in &mut commits {
+        let hit = cache.lock().unwrap().get(&commit.sha);
+        if !hole && let Some((files, capped)) = hit {
+            give(commit, Ok((files, capped)));
+            with_files += 1;
+            cached_later.push(None);
+        } else {
+            hole = true;
+            commit.set_files(Vec::new());
+            commit.files_read = FilesRead::Waiting;
+            cached_later.push(hit);
         }
     }
-    let shas: Vec<String> = missing.iter().map(|&i| commits[i].sha.clone()).collect();
-    let read = parallel_map(&shas, COMMITS_AT_ONCE, |sha| {
-        if stop.load(Ordering::Relaxed) {
-            return Err("Stopped.".to_string());
+    let unread = commits[with_files..].to_vec();
+    let cached_later = cached_later.split_off(with_files);
+    tell(CommitsRead::List(commits, cut));
+    if unread.is_empty() {
+        return;
+    }
+    let total = unread.len();
+    let uncached: Vec<usize> = cached_later.iter().enumerate().filter_map(|(i, hit)| hit.is_none().then_some(i)).collect();
+    let state = Mutex::new(Progress { slots: (0..total).map(|_| None).collect(), next: 0, told: with_files });
+    {
+        let mut progress = state.lock().unwrap();
+        for (i, hit) in cached_later.into_iter().enumerate() {
+            if let Some((files, capped)) = hit {
+                let mut commit = unread[i].clone();
+                give(&mut commit, Ok((files, capped)));
+                progress.slots[i] = Some(commit);
+            }
         }
-        let got = read(sha);
-        if let Ok((files, capped)) = &got {
-            cache.lock().unwrap().put(sha, files, *capped);
-        }
-        got
+        tell_ready(&mut progress, total, tell);
+    }
+    parallel_map(&uncached, COMMITS_AT_ONCE, |&i| {
+        let sha = &unread[i].sha;
+        let got = if stop.load(Ordering::Relaxed) {
+            Err("Stopped.".to_string())
+        } else {
+            let got = read(sha);
+            if let Ok((files, capped)) = &got {
+                cache.lock().unwrap().put(sha, files, *capped);
+            }
+            got
+        };
+        let mut commit = unread[i].clone();
+        give(&mut commit, got);
+        let mut progress = state.lock().unwrap();
+        progress.slots[i] = Some(commit);
+        tell_ready(&mut progress, total, tell);
     });
-    for (i, got) in missing.into_iter().zip(read) {
-        give(&mut commits[i], got);
+}
+
+struct Progress {
+    slots: Vec<Option<Commit>>,
+    next: usize,
+    told: usize,
+}
+
+/// Each telling lays the whole diff out again, so a run in the middle waits until it is several times what is shown already.
+fn tell_ready(progress: &mut Progress, total: usize, tell: &(dyn Fn(CommitsRead) + Sync)) {
+    let mut run = 0;
+    while progress.next + run < total && progress.slots[progress.next + run].is_some() {
+        run += 1;
     }
-    commits
+    if run == 0 {
+        return;
+    }
+    if progress.told != 0 && progress.next + run != total && run < COMMITS_AT_ONCE.max(3 * progress.told) {
+        return;
+    }
+    let run: Vec<Commit> = progress.slots[progress.next..progress.next + run].iter_mut().map(|slot| slot.take().expect("filled")).collect();
+    progress.next += run.len();
+    progress.told += run.len();
+    tell(CommitsRead::Files(run));
 }
 
 fn give(commit: &mut Commit, got: Result<(Vec<FileDiff>, bool), String>) {

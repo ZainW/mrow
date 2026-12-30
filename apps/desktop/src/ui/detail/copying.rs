@@ -495,6 +495,61 @@ mod tests {
         assert_eq!(copied, "> Result<()> {", "the second row begins fourteen points in");
     }
 
+    fn reading(mode: DiffMode) -> Runtime<App> {
+        let mut rt = window(crate::scene_commits_reading);
+        rt.update(move |_, _| prefs::update(|p| p.diff_mode = mode));
+        frames(&mut rt);
+        rt
+    }
+
+    fn land(rt: &mut Runtime<App>, n: usize) {
+        rt.update(|s, _| crate::land_commits_reading(s, n));
+        frames(rt);
+    }
+
+    const OLD_TOKIO: &str = "tokio = { version = \"1.37\", features = [\"rt-multi-thread\", \"macros\"] }";
+    const OLD_SQLX: &str = "sqlx = { version = \"0.7\", features = [\"postgres\", \"runtime-tokio\"] }";
+
+    fn selection_survives_landing(mode: DiffMode) {
+        let mut rt = reading(mode);
+        let (first, last) = (cells(&rt, OLD_TOKIO)[0], cells(&rt, OLD_SQLX)[0]);
+        let copied = drag(&mut rt, start(first), end(last));
+        assert!(copied.contains("tokio = { version = \"1.37\"") && copied.contains("sqlx = { version = \"0.7\""), "{copied:?}");
+        let selected = rt.selected_text();
+        assert!(selected.as_deref().is_some_and(|t| !t.is_empty()), "{selected:?}");
+        land(&mut rt, 1);
+        assert_eq!(rt.selected_text(), selected, "{mode:?}: the selection survives the first landing");
+        assert_eq!(copy_over(&mut rt), copied, "{mode:?}: and copies the same text");
+        land(&mut rt, 2);
+        assert_eq!(rt.selected_text(), selected, "{mode:?}: the selection survives the second landing");
+        assert_eq!(copy_over(&mut rt), copied, "{mode:?}: and copies the same text");
+    }
+
+    #[test]
+    fn a_text_selection_in_a_commit_survives_files_landing_in_two_steps() {
+        let _serial = crate::test_support::serial();
+        selection_survives_landing(DiffMode::Unified);
+    }
+
+    #[test]
+    fn a_split_text_selection_in_a_commit_survives_files_landing_in_two_steps() {
+        let _serial = crate::test_support::serial();
+        selection_survives_landing(DiffMode::Split);
+    }
+
+    #[test]
+    fn a_selection_after_files_land_reaches_the_new_commit_files() {
+        let _serial = crate::test_support::serial();
+        let mut rt = reading(DiffMode::Unified);
+        land(&mut rt, 3);
+        let line = cells(&rt, "axum = \"0.7\"")[0];
+        click(&mut rt, start(line), PointerButton::Primary);
+        command(&mut rt, 'a');
+        let copied = copy_over(&mut rt);
+        assert!(copied.contains("axum = \"0.7\""), "{copied}");
+        assert!(copied.contains("Rows read from the replica a batch at a time."), "the new commit's file is copied: {copied}");
+    }
+
     #[test]
     fn part_of_a_line_is_copied_as_it_is_written_not_as_its_drawn() {
         assert_eq!(line_rows::offset("\tlet x = a.b(c);", None, 0), 0);

@@ -3,6 +3,8 @@ use crate::data::models::{Commit, CommitMark, CommitSet, Cut, FilesRead};
 use crate::data::prefs;
 use rune_kit::Link;
 
+pub const STILL_LOADING: &str = "This commit’s files are still loading.";
+
 pub fn on() -> bool {
     prefs::read(|p| p.commits_mode)
 }
@@ -121,6 +123,7 @@ fn files_note(commit: &Commit, n: usize) -> Option<String> {
         FilesRead::Whole => None,
         FilesRead::Capped => Some(format!("Showing the first {n} files of this commit")),
         FilesRead::Failed(_) => Some("Couldn’t load this commit’s files".into()),
+        FilesRead::Waiting => Some("Loading this commit’s files…".into()),
     }
 }
 
@@ -182,16 +185,21 @@ pub(super) fn entry(s: &App, p: &Pal, page: &Page, c: usize) -> El {
     let item = &page.item;
     let commit = &set.commits[c];
     let mark = s.store.commit_mark(item, &commit.sha);
+    let waiting = matches!(commit.files_read, FilesRead::Waiting);
     let dim = if mark.is_some() { 0.6 } else { 1.0 };
     let files = match commit.files_read {
         FilesRead::Whole => files_said(set.spans[c].len()),
         FilesRead::Capped => format!("{}+ files", set.spans[c].len()),
-        FilesRead::Failed(_) => String::new(),
+        FilesRead::Failed(_) | FilesRead::Waiting => String::new(),
     };
+    let label = if waiting { format!("{}, {}, loading", commit.short(), commit.title) } else { format!("{}, {}", commit.short(), commit.title) };
+    let counts = if waiting { cell(104.0, quiet(p, "Loading…".into())) } else { cell(104.0, count_columns(p, commit.added, commit.removed).opacity(dim)) };
+    let skip = if waiting && mark.is_none() { cell(46.0, el()) } else { cell(46.0, skip_button(p, item, &commit.sha, mark)) };
+    let id = item.id.clone();
     let row = row()
         .key(format!("commit-entry-{c}"))
         .role("button")
-        .label(format!("{}, {}", commit.short(), commit.title))
+        .label(label)
         .h(ENTRY_HEIGHT)
         .px(12.0)
         .gap(8.0)
@@ -203,9 +211,16 @@ pub(super) fn entry(s: &App, p: &Pal, page: &Page, c: usize) -> El {
         .children((page.room == Room::Wide).then(|| avatar(s, p, &commit.author, 16.0).opacity(dim)))
         .children((page.room == Room::Wide).then(|| text(relative(commit.authored_at)).font(ui(12.0, 400.0)).color(p.tertiary).single_line().w(88.0)))
         .children((page.room == Room::Wide).then(|| cell(54.0, text(files).font(ui(12.0, 400.0).features("'tnum' 1")).color(p.tertiary).single_line())))
-        .child(cell(104.0, count_columns(p, commit.added, commit.removed).opacity(dim)))
-        .child(cell(46.0, skip_button(p, item, &commit.sha, mark)))
-        .on_press(move |s: &mut App, tx: &mut Tx| go(s, tx, Jump::Commit(Some(c))));
+        .child(counts)
+        .child(skip)
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            let still = s.store.commits.get(&id).and_then(Loadable::value).is_some_and(|set| c >= set.stands());
+            if still {
+                s.store.show(STILL_LOADING);
+                return;
+            }
+            go(s, tx, Jump::Commit(Some(c)));
+        });
     list_edge(p, false).child(row)
 }
 
@@ -215,10 +230,13 @@ pub(super) fn section(s: &App, p: &Pal, page: &Page, c: usize) -> El {
     let commit = &set.commits[c];
     let mark = s.store.commit_mark(item, &commit.sha);
     let fold = folded(s, item, set, c);
+    let waiting = matches!(commit.files_read, FilesRead::Waiting);
     let n = set.spans[c].len();
     let mut top = row().w_full().gap(10.0).center_y().child(chip(p, None, commit.short(), p.secondary, None, true));
     top = top.child(title_of(p, commit, mark, 14.0, SEMIBOLD).wrap().selectable(true).selection_style(p.quiet_selection()).grow(1.0).shrink().min_w(0.0));
-    top = top.child(viewed_box(p, &item.clone(), &commit.sha, mark)).child(skip_button(p, item, &commit.sha, mark));
+    if !waiting || mark.is_some() {
+        top = top.child(viewed_box(p, &item.clone(), &commit.sha, mark)).child(skip_button(p, item, &commit.sha, mark));
+    }
     let mut card = col().w_full().gap(10.0).px(14.0).py(12.0).fill(p.paper).selection_group(true).child(top);
     if !commit.body.is_empty() {
         card = card.child(
@@ -238,7 +256,7 @@ pub(super) fn section(s: &App, p: &Pal, page: &Page, c: usize) -> El {
         .child(text(commit.author.name.clone()).font(ui(12.0, 400.0)).color(p.secondary).single_line().truncate().shrink().min_w(0.0))
         .child(text("·").font(ui(12.0, 400.0)).color(p.tertiary))
         .child(text(relative(commit.authored_at)).font(ui(12.0, 400.0)).color(p.secondary).single_line());
-    if !matches!(commit.files_read, FilesRead::Failed(_)) {
+    if matches!(commit.files_read, FilesRead::Whole | FilesRead::Capped) {
         by = by.child(text("·").font(ui(12.0, 400.0)).color(p.tertiary)).child(text(files_said(n)).font(ui(12.0, 400.0)).color(p.secondary).single_line());
     }
     if commit.added + commit.removed > 0 {
@@ -339,7 +357,7 @@ pub fn step(s: &mut App, tx: &mut Tx, by: i64) -> bool {
         return true;
     }
     let Some(Loadable::Loaded(set)) = s.store.commits.get(&id) else { return true };
-    let to = step_file(here(s, &id), by, set.commits.len());
+    let to = step_file(here(s, &id), by, set.stands());
     go(s, tx, Jump::Commit(to));
     true
 }
@@ -351,5 +369,10 @@ pub fn toggle_viewed(s: &mut App, id: &str) {
         s.store.show("Press ] to go to a commit first.");
         return;
     };
-    toggle_mark(s, &item, &set.commits[c].sha, CommitMark::Viewed);
+    let commit = &set.commits[c];
+    if matches!(commit.files_read, FilesRead::Waiting) && s.store.commit_mark(&item, &commit.sha).is_none() {
+        s.store.show(STILL_LOADING);
+        return;
+    }
+    toggle_mark(s, &item, &commit.sha, CommitMark::Viewed);
 }

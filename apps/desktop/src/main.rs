@@ -949,6 +949,36 @@ fn scene_commits_partial(s: &mut App) {
     s.store.commits.insert(id, data::store::Loadable::Loaded(std::rc::Rc::new(set)));
 }
 
+fn scene_commits_reading(s: &mut App) {
+    use data::models::FilesRead;
+    scene_changes(s);
+    let mut p = prefs::get();
+    p.commits_mode = true;
+    prefs::set_ephemeral(Some(p));
+    let id = s.store.selected_id.clone().unwrap_or_default();
+    let mut commits = fixtures::commits();
+    for commit in &mut commits[2..] {
+        commit.set_files(Vec::new());
+        commit.files_read = FilesRead::Waiting;
+    }
+    let set = data::models::CommitSet::new(commits);
+    s.store.commits.insert(id, data::store::Loadable::Loaded(std::rc::Rc::new(set)));
+}
+
+#[cfg(test)]
+pub(crate) fn land_commits_reading(s: &mut App, count: usize) {
+    let id = s.store.selected_id.clone().unwrap_or_default();
+    let Some(data::store::Loadable::Loaded(set)) = s.store.commits.get_mut(&id) else { return };
+    let at = set.read();
+    let all = fixtures::commits();
+    let end = (at + count).min(all.len());
+    if at >= end {
+        return;
+    }
+    let landed = all[at..end].to_vec();
+    std::rc::Rc::make_mut(set).land(landed);
+}
+
 fn scene_huge_diff(s: &mut App) {
     scene_changes(s);
     let id = s.store.selected_id.clone().unwrap_or_default();
@@ -1954,6 +1984,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("commits", scene_commits),
     ("commits-fresh", scene_commits_fresh),
     ("commits-partial", scene_commits_partial),
+    ("commits-reading", scene_commits_reading),
     ("diff-context", scene_diff_context),
     ("ask", scene_ask),
     ("ask-chat", scene_ask_chat),
