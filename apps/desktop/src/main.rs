@@ -52,12 +52,8 @@ fn wake_needed(s: &App, minutes: i64, retry: bool) -> bool {
     }
     let now = chrono::Utc::now();
     let eligible = s.store.auto_forges(now);
-    !eligible.is_empty()
-        && eligible.iter().all(|f| {
-            let account = s.store.accounts.get(f);
-            account.and_then(|a| a.last_refreshed).is_none_or(|at| (now - at).num_minutes() >= minutes)
-                && (!retry || account.and_then(|a| a.error.as_deref()).is_some_and(connection_failure))
-        })
+    let stale = |f: &Forge| s.store.accounts.get(f).and_then(|a| a.last_refreshed).is_none_or(|at| (now - at).num_minutes() >= minutes);
+    eligible.iter().any(stale) && (!retry || eligible.iter().all(|f| s.store.accounts.get(f).and_then(|a| a.error.as_deref()).is_some_and(connection_failure)))
 }
 
 fn woke(s: &mut App, event: rune::PowerEvent, tx: &mut Tx) {
@@ -191,6 +187,8 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         tx.wake_at(at);
     }
     changed |= ui::pipeline::follow(s);
+    let wake_finished = s.wake_loading && !s.store.is_loading;
+    s.wake_loading &= s.store.is_loading;
     let minutes = prefs::read(|p| p.refresh_minutes);
     if minutes > 0 && !s.store.offline {
         let every = minutes as f64 * 60.0;
@@ -199,15 +197,18 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         if s.next_refresh == 0.0 {
             s.next_refresh = clock + every;
         }
-        if clock >= s.next_refresh {
+        if clock >= s.next_refresh && !s.wake_loading {
             s.wake_refresh = None;
-            s.store.refresh_auto();
+            if !wake_finished || wake_needed(s, minutes, false) {
+                s.store.refresh_auto();
+            }
             s.next_refresh = clock + every;
             changed = true;
         } else if let Some((_, prev)) = due {
             s.store.refresh_auto();
             changed = true;
             if s.store.is_loading {
+                s.wake_loading = true;
                 let gap = (prev * 2.0).max(5.0);
                 if clock + gap < s.next_refresh {
                     s.wake_refresh = Some((clock + gap, gap));
@@ -217,7 +218,9 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         if let Some(wait) = s.store.slowdown_ends_in(chrono::Utc::now()) {
             s.next_refresh = s.next_refresh.min(clock + wait + 1.0);
         }
-        tx.wake_at(s.next_refresh);
+        if s.next_refresh > clock {
+            tx.wake_at(s.next_refresh);
+        }
         if let Some((deadline, _)) = s.wake_refresh
             && deadline > clock
         {
@@ -2552,6 +2555,28 @@ mod tests {
         rt.update(move |s, _| s.store.land_queue(fetch, vec![(Forge::Gitlab, Err(said.clone())), (Forge::Github, Err(said))]));
     }
 
+    fn succeed(rt: &mut rune::Runtime<App>, fetch: u64) {
+        rt.update(move |s, _| {
+            let results = s
+                .store
+                .accounts
+                .iter()
+                .map(|(f, a)| {
+                    let result = crate::data::forge::QueueResult {
+                        setting: a.setting.clone(),
+                        me: a.me.clone().unwrap(),
+                        open: a.open.clone(),
+                        done: a.done.clone(),
+                        mine: a.mine.clone(),
+                        mine_error: None,
+                    };
+                    (*f, Ok(result))
+                })
+                .collect();
+            s.store.land_queue(fetch, results);
+        });
+    }
+
     #[test]
     fn dark_disabled_and_fresh_wakes_do_nothing() {
         let _serial = test_support::serial();
@@ -2564,10 +2589,63 @@ mod tests {
         rt.frame(4.0);
         assert!(!rt.state.store.is_loading, "disabled refresh doesn't wake");
         let mut rt = wake_rt(5);
+        mark(&mut rt.state, chrono::Utc::now());
+        wake(&mut rt, true);
+        rt.frame(4.0);
+        assert!(!rt.state.store.is_loading, "all fresh eligible forges skip the wake");
+    }
+
+    #[test]
+    fn a_mixed_fresh_and_stale_wake_refreshes() {
+        let _serial = test_support::serial();
+        let mut rt = wake_rt(5);
         rt.state.store.accounts.get_mut(&Forge::Github).unwrap().last_refreshed = Some(chrono::Utc::now());
         wake(&mut rt, true);
         rt.frame(4.0);
-        assert!(!rt.state.store.is_loading, "one fresh eligible forge skips the wake");
+        assert!(rt.state.store.is_loading, "one stale eligible forge starts the wake");
+    }
+
+    fn overdue(minutes: i64) -> rune::Runtime<App> {
+        let mut rt = wake_rt(minutes);
+        rt.update(|s, _| s.next_refresh = 10.0);
+        wake(&mut rt, true);
+        rt.frame(3.0);
+        assert!(rt.state.store.is_loading, "the wake starts at three seconds");
+        rt.frame(7.0);
+        rt
+    }
+
+    #[test]
+    fn an_overdue_failed_wake_starts_the_ordinary_refresh_at_once() {
+        let _serial = test_support::serial();
+        let mut rt = overdue(5);
+        rt.frame(2.0);
+        fail(&mut rt, 1, "connection reset by peer");
+        rt.frame(0.1);
+        assert!(rt.state.store.is_loading, "the held ordinary refresh starts as soon as the failed wake lands");
+    }
+
+    #[test]
+    fn an_overdue_successful_wake_moves_the_timer_from_completion() {
+        let _serial = test_support::serial();
+        let mut rt = overdue(5);
+        rt.frame(2.0);
+        succeed(&mut rt, 1);
+        rt.frame(0.1);
+        assert!((rt.clock() - 12.1).abs() < 1e-9, "the poll lands at 12.1");
+        assert!(!rt.state.store.is_loading, "a successful wake needs no second refresh");
+        assert!((312.0..=312.11).contains(&rt.state.next_refresh), "the ordinary timer starts again when the wake lands");
+    }
+
+    #[test]
+    fn an_overdue_hung_wake_holds_the_ordinary_refresh_until_timeout() {
+        let _serial = test_support::serial();
+        let mut rt = overdue(5);
+        rt.frame(53.0);
+        assert!(rt.state.store.is_loading, "a hung wake holds the ordinary timer");
+        fail(&mut rt, 1, "gh didn’t answer within a minute, so Mrow stopped it.");
+        rt.frame(0.1);
+        assert!(rt.state.store.is_loading, "the ordinary refresh starts when the hung wake times out");
     }
 
     #[test]
