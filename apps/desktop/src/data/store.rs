@@ -996,7 +996,7 @@ impl Store {
     }
 
     pub fn close_other_tabs(&mut self, id: &str) {
-        let mut closing: Vec<String> = self.tabs.iter().filter(|t| t.as_str() != id && self.item(t.as_str()).is_some()).cloned().collect();
+        let mut closing: Vec<String> = self.loaded_tabs().filter(|m| m.id != id).map(|m| m.id.clone()).collect();
         if let Some(selected) = &self.selected_id
             && selected.as_str() != id
             && !self.tabs.contains(selected)
@@ -1061,7 +1061,7 @@ impl Store {
     fn mark_seen(&mut self, item: &MergeRequest) {
         let now = Utc::now().timestamp() as f64;
         self.last_seen.insert(item.id.clone(), now.max(item.updated_at.timestamp() as f64));
-        if let Some(live) = self.live_ids() {
+        if let Some(live) = self.complete_ids().filter(|ids| !ids.is_empty()) {
             self.last_seen.retain(|k, _| live.contains(k));
         }
         if !self.offline {
@@ -1118,7 +1118,7 @@ impl Store {
         if files.is_empty() {
             self.viewed_files.remove(&item.id);
         }
-        if let Some(live) = self.live_ids() {
+        if let Some(live) = self.complete_ids().filter(|ids| !ids.is_empty()) {
             self.viewed_files.retain(|k, _| live.contains(k));
         }
         if !self.offline {
@@ -1146,7 +1146,7 @@ impl Store {
         if marks.is_empty() {
             self.commit_marks.remove(&item.id);
         }
-        if let Some(live) = self.live_ids() {
+        if let Some(live) = self.complete_ids().filter(|ids| !ids.is_empty()) {
             self.commit_marks.retain(|k, _| live.contains(k));
         }
         if !self.offline {
@@ -1189,20 +1189,13 @@ impl Store {
         self.is_loading = self.fetching.keys().any(|f| enabled.contains(f));
     }
 
-    fn lists_complete(&self) -> bool {
-        self.forges().into_iter().all(|f| {
+    fn complete_ids(&self) -> Option<HashSet<String>> {
+        let complete = self.forges().into_iter().all(|f| {
             self.accounts
                 .get(&f)
                 .is_some_and(|a| a.last_refreshed.is_some() && !self.saved.restored.contains(&f) && a.error.is_none() && a.mine_error.is_none())
-        })
-    }
-
-    fn live_ids(&self) -> Option<HashSet<String>> {
-        if !self.lists_complete() {
-            return None;
-        }
-        let live: HashSet<String> = self.every_item().map(|m| m.id.clone()).collect();
-        (!live.is_empty()).then_some(live)
+        });
+        complete.then(|| self.every_item().map(|m| m.id.clone()).collect())
     }
 
     fn first_lists_coming(&self, forge: Forge) -> bool {
@@ -1278,17 +1271,17 @@ impl Store {
         {
             self.set_forge(*first);
         }
+        self.enabled_changed();
+    }
+
+    pub(crate) fn enabled_changed(&mut self) {
+        let enabled = self.forges();
         self.refresh_again.retain(|f| enabled.contains(f));
-        let stale: Vec<Forge> = self.fetching.keys().filter(|f| !enabled.contains(f)).copied().collect();
-        self.stale_fetches.extend(stale);
+        self.stale_fetches.extend(self.fetching.keys().filter(|f| !enabled.contains(f)).copied());
         if enabled.len() < 2 {
             self.first_result = None;
         }
         self.settle_loading();
-    }
-
-    pub(crate) fn enabled_changed(&mut self) {
-        self.keep_enabled();
     }
 
     fn refresh_forges(&mut self, forges: Vec<Forge>) {
@@ -1309,7 +1302,7 @@ impl Store {
         self.settle_loading();
     }
 
-    fn landed_queue(&mut self, fetch: u64, forge: Forge, result: Result<QueueResult, String>) -> Effects {
+    fn landed_queue(&mut self, fetch: u64, forge: Forge, result: Result<QueueResult, String>, defer_selection: bool) -> Effects {
         let mut effects = Effects::default();
         if self.fetching.get(&forge) != Some(&fetch) {
             return effects;
@@ -1319,7 +1312,6 @@ impl Store {
         self.settle_loading();
         let enabled = self.forges().contains(&forge);
         if stale || !enabled {
-            self.accounts.remove(&forge);
             if !self.offline && enabled && self.refresh_again.remove(&forge) {
                 self.refresh_forges(vec![forge]);
             } else if !enabled {
@@ -1376,14 +1368,15 @@ impl Store {
         if let Some((f, false)) = peer {
             reload.push(f);
         }
-        let every_loaded = self.lists_complete();
-        let known: HashSet<String> = self.every_item().map(|m| m.id.clone()).collect();
-        if every_loaded && self.tabs.iter().any(|t| !known.contains(t)) {
-            self.tabs.retain(|t| known.contains(t));
+        let complete = self.complete_ids();
+        if let Some(ids) = &complete
+            && self.tabs.iter().any(|t| !ids.contains(t))
+        {
+            self.tabs.retain(|t| ids.contains(t));
             self.save_tabs();
         }
         let mut newly_selected = false;
-        if self.selected().is_none() {
+        if !defer_selection && self.selected().is_none() {
             let forge = self.forge;
             let next = self.tab_items().into_iter().find(|m| m.kind() == forge).map(|m| m.id).or_else(|| self.visible_items().first().map(|m| m.id.clone()));
             if let Some(id) = &next {
@@ -1418,7 +1411,7 @@ impl Store {
         let loaded = [forge];
         let fresh = [(forge, ended)];
         self.wake_holds();
-        effects.notify = self.note_changes(&fresh, every_loaded);
+        effects.notify = self.note_changes(&fresh, complete.as_ref());
         self.prune_holds(&loaded, &fresh);
         self.prune_moved_back(&loaded);
         let mut overlays = std::mem::take(&mut self.overlays);
@@ -2180,7 +2173,7 @@ impl Store {
 
     pub fn land_queue(&mut self, fetch: u64, results: Vec<(Forge, Result<QueueResult, String>)>) {
         for (forge, result) in results {
-            self.landed_queue(fetch, forge, result);
+            self.landed_queue(fetch, forge, result, false);
         }
         self.fetching.retain(|_, at| *at != fetch);
         self.settle_loading();
@@ -2300,7 +2293,8 @@ impl Store {
         let mut changed = false;
         let mut effects = Effects::default();
         let mut personal = Vec::new();
-        for msg in self.bg.drain() {
+        let mut msgs = self.bg.drain().into_iter();
+        while let Some(msg) = msgs.next() {
             changed = true;
             match msg {
                 Msg::ReviewStack(key, at, parts) => {
@@ -2323,7 +2317,16 @@ impl Store {
                         };
                     }
                 }
-                Msg::Queue(fetch, forge, result) => effects.merge(self.landed_queue(fetch, forge, result)),
+                Msg::Queue(fetch, forge, result) => {
+                    let defer_selection = self.selected_id.is_none()
+                        && self.combined()
+                        && matches!(
+                            msgs.as_slice().first(),
+                            Some(Msg::Queue(at, other, Ok(_)))
+                                if *at == fetch && *other != forge && self.fetching.get(other) == Some(at) && !self.stale_fetches.contains(other)
+                        );
+                    effects.merge(self.landed_queue(fetch, forge, result, defer_selection));
+                }
                 Msg::Diffs { id, request, result } => {
                     if !self.is_latest("diffs", &id, request) {
                         continue;
@@ -2515,7 +2518,7 @@ impl Store {
         (changed, effects)
     }
 
-    fn note_changes(&mut self, fresh: &[(Forge, Vec<MergeRequest>)], every_loaded: bool) -> Vec<Notice> {
+    fn note_changes(&mut self, fresh: &[(Forge, Vec<MergeRequest>)], live: Option<&HashSet<String>>) -> Vec<Notice> {
         if self.offline {
             return vec![];
         }
@@ -2569,9 +2572,8 @@ impl Store {
                 e.done = true;
             }
         }
-        let live: HashSet<String> = self.every_item().map(|m| m.id.clone()).collect();
-        inbox::prune(&mut self.inbox, now, every_loaded.then_some(&live));
-        if every_loaded {
+        inbox::prune(&mut self.inbox, now, live);
+        if let Some(live) = live {
             self.merged_here.retain(|id| live.contains(id));
         }
         let events = self.inbox.clone();
