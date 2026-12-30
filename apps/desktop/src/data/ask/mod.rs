@@ -286,6 +286,11 @@ pub struct Roster {
     pub loading: bool,
     #[serde(skip)]
     pub error: Option<String>,
+    /// How long the last failure holds the next attempt back, and when it may try again.
+    #[serde(skip)]
+    wait: f64,
+    #[serde(skip)]
+    retry_at: f64,
     #[serde(skip)]
     catalog: Option<String>,
     #[serde(skip)]
@@ -449,6 +454,7 @@ impl AskStore {
                 self.restart(id, kind);
             }
         }
+        self.retry_now();
         self.load_models(kind, false);
     }
 
@@ -756,7 +762,13 @@ impl AskStore {
             changed = true;
             self.received(&update.session, &update.update);
         }
-        let wake = self.send_pending(store);
+        let mut wake = self.send_pending(store);
+        let now = wall();
+        for r in self.rosters.values() {
+            if r.retry_at > now {
+                wake = Some(wake.map_or(r.retry_at, |w: f64| w.min(r.retry_at)));
+            }
+        }
         (changed, wake)
     }
 
@@ -935,6 +947,8 @@ impl AskStore {
                 let r = self.roster_mut(agent);
                 r.loading = false;
                 r.error = result.err();
+                r.wait = if r.error.is_some() { (r.wait * 2.0).clamp(2.0, 60.0) } else { 0.0 };
+                r.retry_at = wall() + r.wait;
             }
             Msg::Absorb(agent, options) => self.absorb(agent, &options),
             Msg::Catalog(agent, session) => {
@@ -1103,11 +1117,20 @@ impl AskStore {
         });
     }
 
+    /// Someone asked for the models, or opened Ask: the next attempt doesn't wait for an earlier failure's turn.
+    pub fn retry_now(&mut self) {
+        for r in self.rosters.values_mut() {
+            r.wait = 0.0;
+            r.retry_at = 0.0;
+        }
+    }
+
     pub fn load_models(&mut self, agent: AgentKind, force: bool) {
         let offline = self.offline;
         let r = self.roster_mut(agent);
-        let stale = wall() - r.fetched > 86_400.0;
-        if offline || r.loading || !(force || r.models.is_empty() || stale) {
+        let now = wall();
+        let stale = now - r.fetched > 86_400.0;
+        if offline || r.loading || (!force && now < r.retry_at) || !(force || r.models.is_empty() || stale) {
             return;
         }
         r.loading = true;

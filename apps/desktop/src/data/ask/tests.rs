@@ -319,6 +319,23 @@ fn comments_are_taken_out_of_what_a_chat_is_told_and_one_that_never_closes_stays
 }
 
 #[test]
+fn models_that_load_forget_the_earlier_failures() {
+    let _serial = crate::test_support::serial();
+    use super::{AskStore, Msg, agents::AgentKind};
+    crate::data::prefs::set_ephemeral(None);
+    let mut store = AskStore { remembers_sessions: false, offline: true, ..AskStore::default() };
+    super::set_wall(Some(1000.0));
+    for _ in 0..3 {
+        store.land(Msg::ModelsLoaded(AgentKind::Cursor, Err("no".into())));
+    }
+    assert_eq!(store.roster(AgentKind::Cursor).retry_at, 1008.0);
+    store.land(Msg::ModelsLoaded(AgentKind::Cursor, Ok(())));
+    store.land(Msg::ModelsLoaded(AgentKind::Cursor, Err("no".into())));
+    assert_eq!(store.roster(AgentKind::Cursor).retry_at, 1002.0);
+    super::set_wall(None);
+}
+
+#[test]
 fn my_pending_comments_stay_out_of_what_a_chat_is_told() {
     let (accounts, _, _) = crate::fixtures::load();
     let item = accounts[&crate::data::forge::Forge::Gitlab].open[0].clone();
