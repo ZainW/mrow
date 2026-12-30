@@ -6687,4 +6687,119 @@ mod each_forge {
         assert!(store.tab_items().iter().any(|m| m.id == waiting.id), "the GitLab tab returns once it lands");
         assert_eq!(prefs::get().tabs, vec![a.id.clone(), waiting.id.clone()], "and stays saved");
     }
+
+    #[test]
+    fn pr97_selected_jobs_and_open_log_survive_own_forge_landing() {
+        use std::rc::Rc;
+
+        use crate::data::models::{Job, JobLog, LOG_LINES, PipelineStatus};
+
+        let _serial = crate::test_support::serial();
+        let lists = accounts();
+        let mut store = fresh(prefs::Prefs::default());
+        let (gl, _) = start(&mut store);
+        land(&mut store, gl, Forge::Gitlab, result(&lists[&Forge::Gitlab]));
+        let selected = store.selected().cloned().expect("a GitLab request is selected");
+        let job = Job {
+            id: 1,
+            name: "finished".into(),
+            stage: "test".into(),
+            status: PipelineStatus::Success,
+            web_url: "https://example.test/job/1".into(),
+            started_at: None,
+            finished_at: None,
+            allow_failure: false,
+            retryable: false,
+            has_log: true,
+            project: None,
+        };
+        let old_jobs = Rc::new(vec![job.clone()]);
+        store.jobs.insert(selected.id.clone(), Loadable::Loaded(old_jobs.clone()));
+        let key = Store::log_key(&selected.id, job.id);
+        let old_log = Rc::new(JobLog::tail(b"fictional log\nstill here\n", LOG_LINES));
+        store.job_logs.insert(key.clone(), Loadable::Loaded(old_log.clone()));
+        store.open_logs.insert(key.clone());
+        let before = store.request_of("jobs", &selected.id);
+
+        let (gl, _) = start(&mut store);
+        land(&mut store, gl, Forge::Gitlab, result(&lists[&Forge::Gitlab]));
+        assert!(matches!(store.jobs.get(&selected.id), Some(Loadable::Loaded(jobs)) if Rc::ptr_eq(jobs, &old_jobs)), "old loaded jobs stay");
+        assert!(matches!(store.job_logs.get(&key), Some(Loadable::Loaded(log)) if Rc::ptr_eq(log, &old_log)), "open log text stays");
+        assert!(store.open_logs.contains(&key), "open log stays open");
+
+        let (asked, _) = store.tick_jobs(0.0, Some(selected.id.as_str()));
+        assert!(asked, "tick_jobs forces one pipeline refresh");
+        assert_eq!(store.request_of("jobs", &selected.id), before + 1, "exactly one pipeline request starts");
+        assert!(matches!(store.jobs.get(&selected.id), Some(Loadable::Loaded(jobs)) if Rc::ptr_eq(jobs, &old_jobs)), "old jobs show while it runs");
+        assert!(matches!(store.job_logs.get(&key), Some(Loadable::Loaded(log)) if Rc::ptr_eq(log, &old_log)));
+        assert!(store.open_logs.contains(&key));
+
+        let newer = vec![Job { name: "newer".into(), ..job }];
+        store.bg.send(Msg::Jobs { id: selected.id.clone(), request: before + 1, result: Ok(newer) });
+        store.poll(0.0);
+        assert!(matches!(store.jobs.get(&selected.id), Some(Loadable::Loaded(jobs)) if jobs[0].name == "newer"), "the new reply lands");
+        assert!(matches!(store.job_logs.get(&key), Some(Loadable::Loaded(log)) if Rc::ptr_eq(log, &old_log)), "the log stays with it");
+        assert!(store.open_logs.contains(&key));
+    }
+
+    #[test]
+    fn pr97_selected_inflight_jobs_and_log_polls_stay_valid() {
+        use std::rc::Rc;
+
+        use crate::data::models::{Job, JobLog, LOG_LINES, PipelineStatus};
+
+        let _serial = crate::test_support::serial();
+        let lists = accounts();
+        let mut store = fresh(prefs::Prefs::default());
+        let (gl, _) = start(&mut store);
+        land(&mut store, gl, Forge::Gitlab, result(&lists[&Forge::Gitlab]));
+        let selected = store.selected().cloned().expect("a GitLab request is selected");
+        let job = Job {
+            id: 1,
+            name: "finished".into(),
+            stage: "test".into(),
+            status: PipelineStatus::Success,
+            web_url: "https://example.test/job/1".into(),
+            started_at: None,
+            finished_at: None,
+            allow_failure: false,
+            retryable: false,
+            has_log: true,
+            project: None,
+        };
+        let old_jobs = Rc::new(vec![job.clone()]);
+        store.jobs.insert(selected.id.clone(), Loadable::Loaded(old_jobs.clone()));
+        store.load_jobs(&selected);
+        let jobs_request = store.request_of("jobs", &selected.id);
+        assert!(jobs_request > 0, "a jobs poll is in flight");
+        store.toggle_log(&selected, &job);
+        let key = Store::log_key(&selected.id, job.id);
+        let log_request = store.request_of("log", &key);
+        assert!(log_request > 0, "a log poll is in flight");
+        assert!(matches!(store.job_logs.get(&key), Some(Loadable::Loading)));
+        assert!(store.open_logs.contains(&key));
+
+        let (gl, _) = start(&mut store);
+        land(&mut store, gl, Forge::Gitlab, result(&lists[&Forge::Gitlab]));
+        assert!(matches!(store.jobs.get(&selected.id), Some(Loadable::Loaded(jobs)) if Rc::ptr_eq(jobs, &old_jobs)), "old loaded jobs stay");
+        assert_eq!(store.request_of("jobs", &selected.id), jobs_request, "the jobs poll stays valid");
+        assert_eq!(store.request_of("log", &key), log_request, "the log poll stays valid");
+        assert!(matches!(store.job_logs.get(&key), Some(Loadable::Loading)));
+        assert!(store.open_logs.contains(&key));
+
+        store.tick_jobs(0.0, Some(selected.id.as_str()));
+        assert_eq!(store.request_of("jobs", &selected.id), jobs_request, "no duplicate jobs request on forced tick");
+        assert_eq!(store.request_of("log", &key), log_request, "no duplicate log request on forced tick");
+
+        let newer = vec![Job { name: "newer".into(), ..job }];
+        let newer_log = JobLog::tail(b"newer log\n", LOG_LINES);
+        store.bg.send(Msg::Jobs { id: selected.id.clone(), request: jobs_request, result: Ok(newer) });
+        store.bg.send(Msg::JobLog { key: key.clone(), request: log_request, result: Ok(newer_log) });
+        store.poll(0.0);
+        assert!(matches!(store.jobs.get(&selected.id), Some(Loadable::Loaded(jobs)) if jobs[0].name == "newer"), "the old jobs reply lands");
+        assert!(
+            matches!(store.job_logs.get(&key), Some(Loadable::Loaded(log)) if log.lines.line(0).is_some_and(|line| line.text().contains("newer log"))),
+            "the old log reply lands"
+        );
+    }
 }
