@@ -2422,6 +2422,70 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn saved_marks_on_waiting_commits_stay_frozen_until_files_arrive() {
+        use crate::data::models::CommitMark;
+        let _serial = crate::test_support::serial();
+        let mut rt = reading_window(DiffMode::Unified);
+        let id = id(&rt);
+        let item = rt.state.store.selected().cloned().unwrap();
+        let set = rt.state.store.commits[&id].value().unwrap().clone();
+        let (skipped, viewed) = (set.commits[2].sha.clone(), set.commits[3].sha.clone());
+        rt.update({
+            let (item, skipped, viewed) = (item.clone(), skipped.clone(), viewed.clone());
+            move |s, _| {
+                s.store.set_commit_mark(&item, &skipped, Some(CommitMark::Skipped));
+                s.store.set_commit_mark(&item, &viewed, Some(CommitMark::Viewed));
+            }
+        });
+        frames(&mut rt);
+        assert_eq!(rt.state.store.commit_mark(&item, &skipped), Some(CommitMark::Skipped));
+        assert_eq!(rt.state.store.commit_mark(&item, &viewed), Some(CommitMark::Viewed));
+        assert!(text_at(&rt, "2 of 5 commits reviewed · 1 skipped").is_some());
+        rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Commit(Some(2))));
+        frames(&mut rt);
+        rt.update(|s, tx| assert!(super::super::toggle_viewed(s, tx)));
+        frames(&mut rt);
+        assert_eq!(rt.state.store.commit_mark(&item, &skipped), Some(CommitMark::Skipped), "a waiting commit cannot turn Skipped into Viewed");
+        assert_eq!(rt.state.store.toast.as_deref(), Some(commits::STILL_LOADING));
+        assert!(text_at(&rt, "2 of 5 commits reviewed · 1 skipped").is_some());
+        assert!(rt.elements().iter().any(|e| e.path.contains("commit-2") && e.text.as_deref() == Some("Skipped")), "the saved label stays");
+        let hidden = |prefix: &str| !rt.elements().iter().any(|e| e.path.contains(prefix) && matches!(e.key.as_deref(), Some("viewed" | "skip")));
+        for c in 2..5 {
+            assert!(hidden(&format!("commit-{c}")), "no controls on waiting section {c}");
+            assert!(hidden(&format!("commit-entry-{c}")), "no controls on waiting entry {c}");
+        }
+        rt.update(|s, _| crate::land_commits_reading(s, 3));
+        frames(&mut rt);
+        assert_eq!(rt.state.store.commit_mark(&item, &skipped), Some(CommitMark::Skipped));
+        assert_eq!(rt.state.store.commit_mark(&item, &viewed), Some(CommitMark::Viewed));
+        assert!(rt.elements().iter().any(|e| e.path.contains("commit-2") && e.key.as_deref() == Some("viewed")));
+        assert!(rt.elements().iter().any(|e| e.path.contains("commit-entry-2") && e.key.as_deref() == Some("skip")));
+        rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Commit(Some(2))));
+        frames(&mut rt);
+        rt.update(|s, tx| assert!(super::super::toggle_viewed(s, tx)));
+        frames(&mut rt);
+        assert_eq!(rt.state.store.commit_mark(&item, &skipped), Some(CommitMark::Viewed), "after arrival the mark is editable");
+    }
+
+    #[test]
+    fn waiting_jump_toggles_commit_2_after_files_land_without_rejumping() {
+        use crate::data::models::CommitMark;
+        let _serial = crate::test_support::serial();
+        let mut rt = reading_window(DiffMode::Unified);
+        let id = id(&rt);
+        let item = rt.state.store.selected().cloned().unwrap();
+        let set = rt.state.store.commits[&id].value().unwrap().clone();
+        click(&mut rt, "commit-entry-2");
+        assert_eq!(rt.state.spies[&id].commit_aimed.or(rt.state.spies[&id].commit), Some(2));
+        rt.update(|s, _| crate::land_commits_reading(s, 3));
+        frames(&mut rt);
+        rt.update(|s, tx| assert!(super::super::toggle_viewed(s, tx)));
+        frames(&mut rt);
+        assert_eq!(rt.state.store.commit_mark(&item, &set.commits[2].sha), Some(CommitMark::Viewed));
+        assert_eq!(rt.state.store.commit_mark(&item, &set.commits[1].sha), None);
+    }
+
+    #[test]
     fn while_every_commit_is_waiting_the_list_and_the_first_section_are_drawn() {
         let _serial = crate::test_support::serial();
         let rt = window(|s| {
