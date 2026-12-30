@@ -2148,7 +2148,7 @@ mod saved {
     use crate::data::cli::TAPE;
     use crate::data::forge::{Forge, QueueResult};
     use crate::data::inbox::Kind;
-    use crate::data::models::{Discussion, FileDiff, MergeRequest, ReviewState};
+    use crate::data::models::{DiffRefs, Discussion, FileDiff, MergeRequest, ReviewState};
     use crate::data::prefs;
     use crate::data::store::{Account, Loadable, Msg, Store, Written};
 
@@ -2198,6 +2198,93 @@ mod saved {
         store.bg.send(Msg::Diffs { id: id.into(), request: 1, result: Ok((Arc::new(files), None)) });
         store.bg.send(Msg::Threads { id: id.into(), request: 1, result: Ok((threads, false)) });
         store.poll(0.0);
+    }
+
+    fn refs(n: &str) -> DiffRefs {
+        DiffRefs { base_sha: format!("b{n}"), start_sha: format!("s{n}"), head_sha: format!("h{n}") }
+    }
+
+    fn land(store: &mut Store, id: &str, result: Result<(Vec<FileDiff>, Option<DiffRefs>), String>) {
+        store.land_diffs(id, result);
+        store.poll(0.0);
+    }
+
+    #[test]
+    fn the_same_files_at_the_same_head_keep_the_loaded_copy_and_are_kept_for_the_new_time() {
+        let dir = Dir::new("same");
+        let (accounts, diffs, threads) = crate::fixtures::load();
+        let mut store = live(&dir);
+        fetch(&mut store, &accounts);
+        let id = store.selected_id.clone().unwrap();
+        let files = diffs[&id].clone();
+        let threads = threads[&id].clone();
+        let r = refs("a");
+        store.bg.send(Msg::Threads { id: id.clone(), request: 1, result: Ok((threads.clone(), false)) });
+        land(&mut store, &id, Ok((files.clone(), Some(r.clone()))));
+        let held = store.diffs[&id].value().unwrap().clone();
+        let before = store.item(&id).unwrap().updated_at;
+        let now = before + chrono::Duration::minutes(5);
+        let mut later = accounts.clone();
+        later.values_mut().flat_map(|a| a.open.iter_mut().chain(&mut a.done).chain(&mut a.mine)).filter(|m| m.id == id).for_each(|m| m.updated_at = now);
+        fetch(&mut store, &later);
+        store.bg.send(Msg::Threads { id: id.clone(), request: 2, result: Ok((threads, false)) });
+        store.poll(0.0);
+        assert!(dir.disk().read_detail(&id, now).is_none(), "the changes on screen are from before the push");
+        land(&mut store, &id, Ok((files, Some(r.clone()))));
+        let after = store.diffs[&id].value().unwrap().clone();
+        assert!(Arc::ptr_eq(&held, &after), "same files and head keep the copy on screen");
+        let detail = dir.disk().read_detail(&id, now).expect("kept at the new time once both halves landed");
+        assert_eq!(detail.files, diffs[&id]);
+        assert_eq!(detail.refs, Some(r));
+    }
+
+    #[test]
+    fn changed_refs_replace_the_loaded_copy_and_drop_its_commits() {
+        let dir = Dir::new("refs");
+        let (accounts, diffs, threads) = crate::fixtures::load();
+        let mut store = live(&dir);
+        fetch(&mut store, &accounts);
+        let id = store.selected_id.clone().unwrap();
+        let files = diffs[&id].clone();
+        let (r0, r1) = (refs("0"), refs("1"));
+        store.bg.send(Msg::Threads { id: id.clone(), request: 1, result: Ok((threads[&id].clone(), false)) });
+        land(&mut store, &id, Ok((files.clone(), Some(r0))));
+        let held = store.diffs[&id].value().unwrap().clone();
+        store.commits.insert(id.clone(), Loadable::Failed("old".into()));
+        land(&mut store, &id, Ok((files.clone(), Some(r1.clone()))));
+        let next = store.diffs[&id].value().unwrap().clone();
+        assert!(!Arc::ptr_eq(&held, &next), "another head is a new copy");
+        assert_eq!(next.as_slice(), files.as_slice());
+        assert_eq!(store.diff_refs.get(&id), Some(&r1));
+        assert!(!store.commits.contains_key(&id), "the old head's commits are dropped");
+
+        store.commits.insert(id.clone(), Loadable::Failed("old".into()));
+        land(&mut store, &id, Ok((files.clone(), None)));
+        let none = store.diffs[&id].value().unwrap().clone();
+        assert!(!Arc::ptr_eq(&next, &none));
+        assert_eq!(none.as_slice(), files.as_slice());
+        assert!(!store.diff_refs.contains_key(&id), "no refs means the refs are gone");
+        assert!(!store.commits.contains_key(&id));
+    }
+
+    #[test]
+    fn an_error_keeps_the_loaded_copy_and_a_failed_list_shows_the_same_files_again() {
+        let dir = Dir::new("failed");
+        let (accounts, diffs, _) = crate::fixtures::load();
+        let mut store = live(&dir);
+        fetch(&mut store, &accounts);
+        let id = store.selected_id.clone().unwrap();
+        let files = diffs[&id].clone();
+        land(&mut store, &id, Ok((files.clone(), None)));
+        let held = store.diffs[&id].value().unwrap().clone();
+        land(&mut store, &id, Err("no".into()));
+        assert!(Arc::ptr_eq(&held, store.diffs[&id].value().unwrap()), "an error leaves what is on screen");
+        land(&mut store, &id, Ok((files.clone(), None)));
+        assert!(Arc::ptr_eq(&held, store.diffs[&id].value().unwrap()), "and the same files landing keep it");
+        store.diffs.insert(id.clone(), Loadable::Failed("old".into()));
+        land(&mut store, &id, Ok((files.clone(), None)));
+        let shown = store.diffs[&id].value().expect("the files show again");
+        assert_eq!(shown.as_slice(), files.as_slice());
     }
 
     #[test]

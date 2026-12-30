@@ -1478,6 +1478,10 @@ pub(crate) mod tests {
         rt.state.store.diffs.get(&id(rt)).and_then(Loadable::value).cloned().expect("its changes")
     }
 
+    fn find_status(rt: &Runtime<App>) -> Option<String> {
+        rt.elements().into_iter().find(|e| e.role == "status" && e.path.contains("find-bar")).and_then(|e| e.label.or(e.accessible_name))
+    }
+
     /// Has the request know its head commit, which a file's whole text is read at.
     pub fn at_head(s: &mut App, id: &str) {
         let refs = crate::data::models::DiffRefs { base_sha: "a07c3e".into(), start_sha: "a07c3e".into(), head_sha: crate::fixtures::HEAD.into() };
@@ -2316,5 +2320,122 @@ pub(crate) mod tests {
         press(&mut rt, Key::Enter);
         assert!(rt.state.line_comment.is_some());
         assert!(focused(&rt).is_some_and(|path| path.contains("/a.c/")), "{:?}", focused(&rt));
+    }
+
+    #[test]
+    fn a_refresh_with_the_same_files_leaves_the_reader_where_they_were() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_diff_context);
+        let id = id(&rt);
+        let all = files(&rt);
+        let refs = rt.state.store.diff_refs.get(&id).cloned();
+        let fold_f = all.len() - 1;
+        let fold_key = rt.state.fold_key(&id, &all[fold_f].id());
+        rt.update(move |s, _| {
+            s.collapsed.insert(fold_key);
+        });
+        frames(&mut rt);
+        for _ in 0..4 {
+            rt.wheel(800.0, 600.0, -120.0);
+            frames(&mut rt);
+        }
+        assert!(diff(&rt).visible_rows().start > 0);
+        let e_fold = rt.state.diff_view.shown[&id].entries.of(Entry::File(fold_f)).expect("the folded file's place");
+        assert!(diff(&rt).collapsed(e_fold));
+        assert!(diff(&rt).can_expand(0), "the first file has its text");
+        let hidden = |rt: &Runtime<App>| (0..=diff(rt).files()[0].hunks.len()).map(|g| diff(rt).hidden(0, g)).collect::<Vec<_>>();
+        let expanded = hidden(&rt);
+        assert!(expanded[1].is_some_and(|h| h < 66), "the context over the second hunk is open: {expanded:?}");
+
+        let draft_line = all[0].lines.iter().position(|l| l.kind == LineKind::Added && l.new_number.is_some()).expect("an added line");
+        let key = DraftKey::Line(id.clone(), all[0].id(), draft_line);
+        rt.update({
+            let key = key.clone();
+            move |s, _| {
+                s.line_comment = Some(key.clone());
+                s.draft_mut(&key).text = "keep me".into();
+            }
+        });
+        frames(&mut rt);
+        rt.update(|s, tx| {
+            prefs::update(|p| p.experimental_find = true);
+            find::open(s, tx);
+            s.find.as_mut().expect("find is open").query = rune::TextEdit::new("cursor");
+        });
+        frames(&mut rt);
+        let find_before = find_status(&rt);
+        assert!(find_before.as_deref().is_some_and(|s| s.contains(" of ")), "{find_before:?}");
+
+        let offset = rt.scroll_offset_f64(&scroll_key(&id)).expect("the scroll offset");
+        let rows = diff(&rt).visible_rows();
+        let folded = diff(&rt).collapsed(e_fold);
+        let composer = diff(&rt).annotations().iter().find(|a| a.id == "c").map(|a| (a.file, a.at)).expect("the draft's line has an annotation");
+
+        let threads_before = rt.state.store.discussions[&id].value().unwrap().as_ref().clone();
+        let thread_f = if all.len() > 2 { 1 } else { (0..all.len()).find(|&f| f != fold_f).expect("a file to thread") };
+        let thread_line = all[thread_f].lines.iter().rposition(|l| l.kind == LineKind::Added && l.new_number.is_some()).expect("an added line");
+        let thread_number = all[thread_f].lines[thread_line].new_number.unwrap();
+        let mut new_thread = threads_before[0].clone();
+        new_thread.id = "t-new".into();
+        for (i, note) in new_thread.notes.iter_mut().enumerate() {
+            note.id = 90_000 + i as i64;
+            if !note.system {
+                note.position = Some(crate::data::models::Position {
+                    new_path: Some(all[thread_f].new_path.clone()),
+                    old_path: Some(all[thread_f].old_path.clone()),
+                    new_line: Some(thread_number),
+                    old_line: None,
+                    head_sha: None,
+                    line_range: None,
+                });
+            }
+        }
+        let mut with_thread = threads_before.clone();
+        with_thread.push(new_thread.clone());
+        let e_thread = rt.state.diff_view.shown[&id].entries.of(Entry::File(thread_f)).expect("the thread's file");
+        let has_new_thread = |rt: &Runtime<App>| {
+            diff(rt)
+                .annotations()
+                .iter()
+                .any(|a| a.id == format!("t{}", new_thread.id) && a.file == e_thread && a.at.side == Side::New && a.at.line == thread_number as u32)
+        };
+
+        let assert_same = |rt: &Runtime<App>| {
+            assert_eq!(rt.scroll_offset_f64(&scroll_key(&id)).expect("the scroll offset"), offset, "scroll offset");
+            assert_eq!(diff(rt).visible_rows(), rows, "visible rows");
+            assert_eq!(diff(rt).collapsed(e_fold), folded, "the fold");
+            assert_eq!(hidden(rt), expanded, "the expanded context");
+            assert_eq!(rt.state.line_comment.as_ref(), Some(&key), "the draft's line");
+            assert_eq!(diff(rt).annotations().iter().find(|a| a.id == "c").map(|a| (a.file, a.at)), Some(composer), "the composer's line");
+            assert_eq!(find_status(rt), find_before, "the find count");
+            assert!(has_new_thread(rt), "the new thread is on its line");
+        };
+        let top_path = |rt: &Runtime<App>| -> String {
+            let d = diff(rt);
+            let meta = d.row_meta(d.visible_rows().start).expect("a row at the top");
+            d.files()[meta.file].path().to_string()
+        };
+        let send_landing = |rt: &mut Runtime<App>, files: Vec<FileDiff>, threads: Option<Vec<crate::data::models::Discussion>>| {
+            let (id, refs) = (id.clone(), refs.clone());
+            rt.update(move |s, _| {
+                if let Some(threads) = threads {
+                    s.store.discussions.insert(id.clone(), Loadable::Loaded(Rc::new(threads)));
+                }
+                s.store.land_diffs(&id, Ok((files, refs)));
+            });
+            frames(rt);
+        };
+
+        send_landing(&mut rt, (*all).clone(), Some(with_thread.clone()));
+        assert_same(&rt);
+        send_landing(&mut rt, (*all).clone(), None);
+        assert_same(&rt);
+
+        let top_before = top_path(&rt);
+        let mut changed = (*all).clone();
+        changed.insert(0, crate::fixtures::filter_files(&["packages/aaa_new.rs"]).pop().expect("a new file"));
+        send_landing(&mut rt, changed, None);
+        assert_eq!(diff(&rt).files().len(), all.len() + 1);
+        assert_eq!(top_path(&rt), top_before, "the file at the top stays at the top");
     }
 }

@@ -1213,6 +1213,35 @@ mod tests {
     }
 
     #[test]
+    fn a_request_open_in_two_windows_shows_the_list_a_refresh_lands() {
+        let _serial = crate::test_support::serial();
+        let mut rt = app(true);
+        let (first, _, _) = requests(&rt);
+        let id = first.clone();
+        rt.update(|s, _| {
+            s.store.select(Some(id.clone()));
+            s.detail_tabs.insert(id.clone(), Tab::Changes);
+        });
+        let key = open_window(&mut rt, &id);
+        frames(&mut rt);
+        let all = rt.state.store.diffs.get(&id).and_then(Loadable::value).cloned().expect("the fixture's changes");
+        let refs = rt.state.store.diff_refs.get(&id).cloned();
+        let old = all[0].path().to_string();
+        assert!(main_says(&rt, &old) && says(&mut rt, &key, &old), "both show the store's list");
+        let same = (*all).clone();
+        let (id2, refs2) = (id.clone(), refs.clone());
+        rt.update(move |s, _| s.store.land_diffs(&id2, Ok((same.clone(), refs2.clone()))));
+        frames(&mut rt);
+        assert!(main_says(&rt, &old) && says(&mut rt, &key, &old), "both still show the same list");
+        let mut changed = (*all).clone();
+        changed.insert(0, crate::fixtures::filter_files(&["packages/aaa_new.rs"]).pop().expect("a new file"));
+        let (id3, refs3) = (id.clone(), refs);
+        rt.update(move |s, _| s.store.land_diffs(&id3, Ok((changed.clone(), refs3.clone()))));
+        frames(&mut rt);
+        assert!(main_says(&rt, "aaa_new.rs") && says(&mut rt, &key, "aaa_new.rs"), "both show the changed list");
+    }
+
+    #[test]
     fn a_refresh_keeps_the_changes_of_a_request_in_a_window() {
         let _serial = crate::test_support::serial();
         prefs::set_ephemeral(Some(Prefs::default()));

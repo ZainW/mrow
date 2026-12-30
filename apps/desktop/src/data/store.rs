@@ -1396,6 +1396,17 @@ impl Store {
         });
     }
 
+    /// What a fetch does, with `result` for the forge's answer.
+    #[cfg(test)]
+    pub fn land_diffs(&mut self, id: &str, result: Result<(Vec<FileDiff>, Option<DiffRefs>), String>) {
+        let request = self.start_request(format!("diffs {id}"));
+        if let Some(at) = self.item(id).map(|m| m.updated_at) {
+            self.saved.asked.insert(format!("diffs {id}"), at);
+        }
+        let previous = self.diffs.get(id).and_then(Loadable::value).cloned();
+        self.bg.send(diffs_msg(id.to_string(), request, previous, self.diff_refs.get(id).cloned(), result));
+    }
+
     fn load_discussions(&mut self, item: &MergeRequest) {
         if self.offline {
             return;
@@ -3796,6 +3807,66 @@ mod diff_refresh {
         store.bg.send(msg);
         store.poll(0.0);
         assert!(Arc::ptr_eq(&before, store.diffs["mr"].value().unwrap()), "the old files stay");
+    }
+
+    #[test]
+    fn a_change_in_any_field_of_a_file_or_the_list_replaces_the_copy() {
+        let _serial = crate::test_support::serial();
+        let base =
+            vec![file("a.rs", "@@ -1,2 +1,2 @@\n-a\n+b\n c\n"), file("b.rs", "@@ -1,2 +1,2 @@\n-x\n+y\n z\n"), file("c.rs", "@@ -1,2 +1,2 @@\n-p\n+q\n r\n")];
+        let mut store = store(&[], Some(refs("head")));
+        let check = |store: &mut Store, landed: Vec<FileDiff>, label: &str| {
+            let msg = prepared(store, Ok((base.clone(), Some(refs("head")))));
+            store.bg.send(msg);
+            store.poll(0.0);
+            let held = store.diffs["mr"].value().unwrap().clone();
+            assert_eq!(held.as_slice(), base.as_slice(), "{label}: the base is held first");
+            let msg = prepared(store, Ok((landed.clone(), Some(refs("head")))));
+            store.bg.send(msg);
+            store.poll(0.0);
+            let now = store.diffs["mr"].value().unwrap().clone();
+            assert!(!Arc::ptr_eq(&held, &now), "{label}");
+            assert_eq!(now.as_slice(), landed.as_slice(), "{label}: what landed is what is held");
+        };
+
+        let mut landed = base.clone();
+        landed[0].digest += 1;
+        check(&mut store, landed, "digest");
+        let changes: [(&str, fn(&mut FileDiff)); 5] = [
+            ("renamed_file", |f| f.renamed_file = true),
+            ("deleted_file", |f| f.deleted_file = true),
+            ("too_large", |f| f.too_large = true),
+            ("collapsed", |f| f.collapsed = true),
+            ("generated_file", |f| f.generated_file = true),
+        ];
+        for (label, change) in changes {
+            let mut landed = base.clone();
+            change(&mut landed[0]);
+            check(&mut store, landed, label);
+        }
+        let mut landed = base.clone();
+        landed[0].old_path = "old.rs".into();
+        check(&mut store, landed, "old_path");
+        let mut landed = base.clone();
+        landed[0].new_path = "new.rs".into();
+        check(&mut store, landed, "new_path");
+        let mut landed = base.clone();
+        let mut chars: Vec<char> = landed[0].diff.chars().collect();
+        chars[0] = '!';
+        landed[0].diff = chars.into_iter().collect();
+        assert_eq!(landed[0].diff.len(), base[0].diff.len());
+        assert_eq!(landed[0].digest, base[0].digest);
+        check(&mut store, landed, "diff");
+
+        let mut landed = base.clone();
+        landed.reverse();
+        check(&mut store, landed, "order");
+        let mut landed = base.clone();
+        landed.pop();
+        check(&mut store, landed, "one fewer");
+        let mut landed = base.clone();
+        landed.push(file("d.rs", "@@ -1 +1 @@\n-m\n+n\n"));
+        check(&mut store, landed, "one more");
     }
 }
 
