@@ -2323,6 +2323,66 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_single_changed_file_is_what_the_page_shows() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_diff_context);
+        let id = id(&rt);
+        let base = (*files(&rt)).clone();
+        let refs = rt.state.store.diff_refs.get(&id).cloned();
+        let land = |rt: &mut Runtime<App>, files: Vec<FileDiff>| {
+            let (id, refs) = (id.clone(), refs.clone());
+            rt.update(move |s, _| s.store.land_diffs(&id, Ok((files, refs))));
+            frames(rt);
+        };
+        let check = |rt: &Runtime<App>, landed: &[FileDiff], label: &str| {
+            let stored = rt.state.store.diffs.get(&id).and_then(Loadable::value).expect("the store holds the list");
+            let shown = &rt.state.diff_view.shown[&id].files;
+            assert!(Rc::ptr_eq(shown, stored), "{label}: the view holds the store's Rc");
+            assert_eq!(shown.as_slice(), landed, "{label}: the view holds what landed");
+        };
+        land(&mut rt, base.clone());
+        check(&rt, &base, "base");
+        for (label, file) in crate::data::store::diff_refresh::changes(&base[0]) {
+            let mut landed = base.clone();
+            landed[0] = file;
+            land(&mut rt, base.clone());
+            land(&mut rt, landed.clone());
+            check(&rt, &landed, label);
+        }
+        let mut removed = base.clone();
+        removed.pop();
+        land(&mut rt, base.clone());
+        land(&mut rt, removed.clone());
+        check(&rt, &removed, "removed");
+
+        let mut added = base.clone();
+        added.push(crate::fixtures::filter_files(&["packages/aaa_new.rs"]).pop().expect("a new file"));
+        land(&mut rt, base.clone());
+        land(&mut rt, added.clone());
+        check(&rt, &added, "added");
+
+        let j = (1..base.len()).find(|&j| base[j] != base[0]).expect("two different files");
+        let mut swapped = base.clone();
+        swapped.swap(0, j);
+        land(&mut rt, base.clone());
+        land(&mut rt, swapped.clone());
+        check(&rt, &swapped, "swapped");
+
+        let old_line = "+    cursor: Cursor,\n";
+        assert!(base[0].diff.contains(old_line), "the wide file has the line to edit");
+        let mut edited = base.clone();
+        edited[0].diff = edited[0].diff.replace(old_line, "+    cursor: Edited,\n");
+        edited[0] = edited[0].clone().prepared();
+        land(&mut rt, base.clone());
+        land(&mut rt, edited.clone());
+        check(&rt, &edited, "a real edit");
+        assert!(
+            rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.replace('\u{200b}', "").contains("cursor: Edited,"))),
+            "the edited text is drawn"
+        );
+    }
+
+    #[test]
     fn a_refresh_with_the_same_files_leaves_the_reader_where_they_were() {
         let _serial = crate::test_support::serial();
         let mut rt = window(crate::scene_diff_context);
