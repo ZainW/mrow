@@ -316,6 +316,8 @@ impl Shown {
     /// Files after those shown are laid out under them; nothing above moves, so it neither scrolls nor touches the focus.
     fn grow(&mut self, entries: &Rc<Entries>, folded: &[bool], was: u64) {
         let old_len = self.entries.0.len();
+        // Rune's reset clears the cursor and selection.
+        let (cursor, selection) = (self.diff.cursor(), self.diff.selection());
         let mut next = self.diff.take_files();
         for entry in &entries.0[old_len..] {
             next.push(match entry {
@@ -330,6 +332,8 @@ impl Shown {
             self.diff.set_collapsed(e, true);
         }
         self.diff.show_only(None);
+        self.diff.set_selection(selection);
+        self.diff.set_cursor(cursor);
         self.entries = entries.clone();
         let now = self.raw_laid_out();
         self.kept = Some((now, was));
@@ -1499,6 +1503,7 @@ pub(crate) mod tests {
 
     use rune::{Env, Mods, Runtime};
 
+    use super::super::copying::tests::copy_over;
     use super::*;
 
     pub fn window_at(width: f32, scene: fn(&mut App)) -> Runtime<App> {
@@ -2521,6 +2526,231 @@ pub(crate) mod tests {
         assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Loading this commit’s files…")));
         assert!(text_at(&rt, "0 of 5 commits reviewed").is_some());
         assert!(!rt.elements().iter().any(|e| e.path.contains("commit-0") && e.key.as_deref() == Some("viewed")));
+    }
+
+    fn focus_card(rt: &mut Runtime<App>) {
+        rt.update(|_, tx| tx.focus(CARD, true));
+        frames(rt);
+    }
+
+    fn key_down(rt: &mut Runtime<App>, shift: bool) {
+        rt.key(KeyEvent { key: Key::Down, mods: Mods { shift, ..Mods::default() } });
+        frames(rt);
+    }
+
+    fn land(rt: &mut Runtime<App>, n: usize) {
+        rt.update(|s, _| crate::land_commits_reading(s, n));
+        frames(rt);
+    }
+
+    fn commits_reading(mode: DiffMode, first_folded: bool) -> Runtime<App> {
+        let mut rt = reading_window(mode);
+        focus_card(&mut rt);
+        if first_folded {
+            press(&mut rt, Key::Text("v".into()));
+            let id = id(&rt);
+            let item = rt.state.store.selected().cloned().unwrap();
+            let sha = rt.state.store.commits[&id].value().unwrap().commits[0].sha.clone();
+            assert_eq!(rt.state.store.commit_mark(&item, &sha), Some(crate::data::models::CommitMark::Viewed));
+        }
+        rt
+    }
+
+    fn down_three_lines(rt: &mut Runtime<App>) {
+        key_down(rt, false);
+        for _ in 0..3 {
+            key_down(rt, true);
+        }
+    }
+
+    fn landings_keep_cursor_selection_and_copy(mode: DiffMode, first_folded: bool) {
+        let mut rt = commits_reading(mode, first_folded);
+        let id = id(&rt);
+        key_down(&mut rt, false);
+        let cursor = diff(&rt).cursor().expect("a line has the cursor");
+        let shown = &rt.state.diff_view.shown[&id];
+        let f = shown.entries.file(cursor.file).expect("the cursor is on a file's line");
+        let set = rt.state.store.commits[&id].value().unwrap();
+        assert!(set.owner[f] < set.read(), "{mode:?}: the cursor is in a loaded commit");
+        if first_folded {
+            assert_eq!(set.owner[f], 1, "{mode:?}: the cursor is in commit 1");
+        }
+        for _ in 0..3 {
+            key_down(&mut rt, true);
+        }
+        let cursor = diff(&rt).cursor().expect("a line has the cursor");
+        let selection = diff(&rt).selection().expect("four lines are picked");
+        let text = diff(&rt).selected_text().expect("the picked lines have text");
+        let copied = copy_over(&mut rt);
+        assert_eq!(copied, text, "{mode:?}: Cmd+C copies the picked lines");
+        land(&mut rt, 1);
+        assert_eq!(diff(&rt).cursor(), Some(cursor), "{mode:?}: the cursor survives the first landing");
+        assert_eq!(diff(&rt).selection(), Some(selection), "{mode:?}: the selection survives the first landing");
+        assert_eq!(diff(&rt).selected_text(), Some(text.clone()), "{mode:?}: the selected text survives the first landing");
+        assert_eq!(copy_over(&mut rt), copied, "{mode:?}: Cmd+C copies the same after the first landing");
+        land(&mut rt, 2);
+        assert_eq!(diff(&rt).cursor(), Some(cursor), "{mode:?}: the cursor survives the rest");
+        assert_eq!(diff(&rt).selection(), Some(selection), "{mode:?}: the selection survives the rest");
+        assert_eq!(diff(&rt).selected_text(), Some(text.clone()), "{mode:?}: the selected text survives the rest");
+        assert_eq!(copy_over(&mut rt), copied, "{mode:?}: Cmd+C copies the same after the rest");
+
+        let mut control = commits_reading(mode, first_folded);
+        down_three_lines(&mut control);
+        key_down(&mut control, false);
+        key_down(&mut rt, false);
+        assert_eq!(diff(&rt).cursor(), diff(&control).cursor(), "{mode:?}: Down reaches the next line it would without a landing");
+
+        let mut extended = commits_reading(mode, first_folded);
+        down_three_lines(&mut extended);
+        let start = diff(&extended).selection().unwrap().start;
+        land(&mut extended, 3);
+        key_down(&mut extended, true);
+        let selection = diff(&extended).selection().expect("Shift+Down extends the restored selection");
+        assert_eq!(selection.start, start, "{mode:?}: Shift+Down extends from the same start");
+        let mut control = commits_reading(mode, first_folded);
+        down_three_lines(&mut control);
+        key_down(&mut control, true);
+        assert_eq!(Some(selection), diff(&control).selection(), "{mode:?}: Shift+Down extends as without a landing");
+    }
+
+    #[test]
+    fn a_cursor_and_line_selection_in_a_loaded_commit_survive_files_landing_in_every_layout() {
+        let _serial = crate::test_support::serial();
+        for mode in [DiffMode::Unified, DiffMode::Split, DiffMode::Inline] {
+            landings_keep_cursor_selection_and_copy(mode, false);
+        }
+    }
+
+    #[test]
+    fn a_cursor_and_line_selection_in_commit_1_survive_files_landing_with_commit_0_viewed() {
+        let _serial = crate::test_support::serial();
+        for mode in [DiffMode::Unified, DiffMode::Split, DiffMode::Inline] {
+            landings_keep_cursor_selection_and_copy(mode, true);
+        }
+    }
+
+    fn line_rect(rt: &Runtime<App>, wanted: &str) -> [f32; 4] {
+        let says = |text: &str| text.replace('\u{200b}', "") == wanted;
+        let room = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(CARD)).expect("the diff").rect;
+        let inside = |rect: &[f32; 4]| rect[1] > room[1] + 40.0 && rect[1] + rect[3] < room[1] + room[3];
+        let mut at: Vec<[f32; 4]> = rt.elements().into_iter().filter(|e| e.text.as_deref().is_some_and(says) && inside(&e.rect)).map(|e| e.rect).collect();
+        at.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        *at.last().expect("the line is on screen")
+    }
+
+    fn number(rt: &Runtime<App>, wanted: &str) -> (f32, f32) {
+        let rect = line_rect(rt, wanted);
+        (rect[0] - 24.0, rect[1] + rect[3] / 2.0)
+    }
+
+    fn drag(rt: &mut Runtime<App>, from: (f32, f32), to: (f32, f32)) {
+        rt.pointer_move(from.0, from.1);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_down(from.0, from.1);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_move(to.0, to.1);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(to.0, to.1);
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    const SERDE: &str = "serde = { version = \"1\", features = [\"derive\"] }";
+    const TRACING: &str = "tracing = \"0.1\"";
+
+    #[test]
+    fn a_line_number_drag_survives_files_landing_in_every_layout() {
+        let _serial = crate::test_support::serial();
+        for mode in [DiffMode::Unified, DiffMode::Split, DiffMode::Inline] {
+            let mut rt = reading_window(mode);
+            let (from, to) = (number(&rt, SERDE), number(&rt, TRACING));
+            drag(&mut rt, from, to);
+            let selection = diff(&rt).selection().expect("the drag picked a range");
+            assert_ne!(selection.start, selection.end, "{mode:?}: a range of lines");
+            assert!(rt.state.line_comment.is_none(), "{mode:?}: Commits mode opens no comment box");
+            assert!(rt.state.line_range.written.is_none(), "{mode:?}: no range comment is written");
+            let text = diff(&rt).selected_text().expect("the range has text");
+            let copied = copy_over(&mut rt);
+            assert_eq!(copied, text, "{mode:?}: Cmd+C copies the range");
+            land(&mut rt, 1);
+            assert_eq!(diff(&rt).selection(), Some(selection), "{mode:?}: the range survives the first landing");
+            assert_eq!(diff(&rt).selected_text(), Some(text.clone()), "{mode:?}: the range text survives the first landing");
+            assert_eq!(copy_over(&mut rt), copied, "{mode:?}: Cmd+C copies the range after the first landing");
+            land(&mut rt, 2);
+            assert_eq!(diff(&rt).selection(), Some(selection), "{mode:?}: the range survives the rest");
+            assert_eq!(diff(&rt).selected_text(), Some(text), "{mode:?}: the range text survives the rest");
+            assert_eq!(copy_over(&mut rt), copied, "{mode:?}: Cmd+C copies the range after the rest");
+        }
+    }
+
+    #[test]
+    fn a_line_number_drag_held_while_files_land_keeps_the_range_so_far() {
+        let _serial = crate::test_support::serial();
+        for mode in [DiffMode::Unified, DiffMode::Split, DiffMode::Inline] {
+            let mut rt = reading_window(mode);
+            let (from, to) = (number(&rt, SERDE), number(&rt, TRACING));
+            rt.pointer_move(from.0, from.1);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_down(from.0, from.1);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_move(to.0, to.1);
+            rt.frame(1.0 / 60.0);
+            let held = diff(&rt).selection().expect("dragging picked a range");
+            assert_ne!(held.start, held.end, "{mode:?}: a range before landing");
+            let text = diff(&rt).selected_text().expect("the range has text");
+            rt.update(|s, _| crate::land_commits_reading(s, 1));
+            rt.frame(1.0 / 60.0);
+            let first = diff(&rt).selection();
+            frames(&mut rt);
+            let landed = diff(&rt).selection();
+            let beyond = number(&rt, "axum = \"0.7\"");
+            rt.pointer_move(beyond.0, beyond.1);
+            frames(&mut rt);
+            let moved = diff(&rt).selection();
+            rt.pointer_up(beyond.0, beyond.1);
+            frames(&mut rt);
+            let released = diff(&rt).selection();
+            assert_eq!((first, landed), (Some(held), Some(held)), "{mode:?}: the range so far stays through the landing");
+            assert_eq!(moved, Some(held), "{mode:?}: further moves do not extend it");
+            assert_eq!(released, Some(held), "{mode:?}: releasing keeps it");
+            assert!(rt.state.line_comment.is_none(), "{mode:?}: no comment box opens");
+            assert!(rt.state.line_range.written.is_none(), "{mode:?}: no range comment is written");
+            assert_eq!(copy_over(&mut rt), text, "{mode:?}: it still copies the same text");
+        }
+    }
+
+    fn pinned_headers(rt: &Runtime<App>) -> Vec<[f32; 4]> {
+        let mut at: Vec<_> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.path.contains("/rows/") && e.key.as_deref().is_some_and(|k| k.starts_with("file-") || k.starts_with("commit-file-")))
+            .map(|e| e.rect)
+            .collect();
+        at.sort_by(|a, b| a[1].total_cmp(&b[1]));
+        at
+    }
+
+    #[test]
+    fn visible_rows_and_the_pinned_header_survive_files_landing_in_every_layout() {
+        let _serial = crate::test_support::serial();
+        for mode in [DiffMode::Unified, DiffMode::Split, DiffMode::Inline] {
+            let mut rt = reading_scrolled(mode);
+            let place = |rt: &Runtime<App>| {
+                let d = diff(rt);
+                (d.visible_rows(), d.visible_file(), d.sticky_file(), pinned_headers(rt))
+            };
+            let before = place(&rt);
+            assert!(!before.0.is_empty(), "{mode:?}: visible rows are reported");
+            assert!(before.2.is_some() && !before.3.is_empty(), "{mode:?}: a file header is pinned");
+            rt.update(|s, _| crate::land_commits_reading(s, 1));
+            rt.frame(1.0 / 60.0);
+            assert_eq!(place(&rt), before, "{mode:?}: the first frame after the first landing");
+            frames(&mut rt);
+            assert_eq!(place(&rt), before, "{mode:?}: after the first landing");
+            land(&mut rt, 2);
+            assert_eq!(place(&rt), before, "{mode:?}: after the rest");
+        }
     }
 
     #[test]

@@ -153,7 +153,7 @@ impl Code {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::RefCell;
 
     use rune::{Key, KeyEvent, Mods, PhysicalInput, PointerButton, Runtime};
@@ -212,7 +212,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
     }
 
-    fn copy_over(rt: &mut Runtime<App>) -> String {
+    pub(crate) fn copy_over(rt: &mut Runtime<App>) -> String {
         let clipboard = rune::clipboard::memory();
         clipboard.set_text("before");
         rt.use_clipboard(&clipboard);
