@@ -683,4 +683,59 @@ mod tests {
         settle(&mut rt);
         assert!(rt.state.log_finds.is_empty() && rt.find(QUERY).is_none() && rt.find(SEARCH).is_none(), "off, it is as it was");
     }
+
+    #[test]
+    fn pr97_selected_overview_find_and_jobs_survive_own_queue_landing() {
+        use crate::data::forge::QueueResult;
+        use crate::data::store::Msg;
+
+        let _serial = crate::test_support::serial();
+        let mut rt = pipeline(true);
+        let key = rt.state.store.open_logs.iter().next().cloned().expect("the open log");
+        let item = rt.state.store.selected().cloned().expect("the selected request");
+        let old_jobs = rt.state.store.jobs.get(&item.id).and_then(Loadable::value).cloned().expect("the jobs");
+        press(&mut rt, SEARCH);
+        type_in(&mut rt, "failed");
+        rt.key(KeyEvent::from(Key::Enter));
+        settle(&mut rt);
+        let find = &rt.state.log_finds[&key];
+        assert_eq!((find.query.text.as_str(), find.matches.len(), find.at), ("failed", 6, Some(1)));
+        assert!(shown(&rt, "2 of 6"));
+        let in_view = |rt: &Runtime<App>, prefix: &str| {
+            let elements = rt.elements();
+            let Some(lines) = elements.iter().find(|e| e.key.as_deref() == Some(LINES)).map(|e| e.rect) else { return false };
+            elements
+                .iter()
+                .find(|e| e.text.as_deref().is_some_and(|t| t.starts_with(prefix)))
+                .is_some_and(|e| e.rect[1] >= lines[1] && e.rect[1] + e.rect[3] <= lines[1] + lines[3])
+        };
+        assert!(in_view(&rt, "assertion `left == right` failed"), "the active log line is in view");
+        assert!(shown(&rt, "test:integration"), "the jobs are drawn");
+
+        let account = rt.state.store.accounts[&item.forge].clone();
+        let outcome = Ok(QueueResult {
+            setting: account.setting.clone(),
+            me: account.me.clone().expect("the account's user"),
+            open: account.open.clone(),
+            done: account.done.clone(),
+            mine: account.mine.clone(),
+            mine_error: account.mine_error.clone(),
+        });
+        rt.update(|s, _| {
+            s.store.bg.inert = true;
+            s.store.offline = false;
+            s.store.refresh();
+        });
+        let fetch = rt.state.store.fetch_of(item.forge).expect("the own forge fetch");
+        rt.update(|s, _| s.store.bg.send(Msg::Queue(fetch, item.forge, outcome)));
+        settle(&mut rt);
+
+        let find = &rt.state.log_finds[&key];
+        assert_eq!((find.query.text.as_str(), find.matches.len(), find.at), ("failed", 6, Some(1)), "the query and match stay");
+        assert!(shown(&rt, "2 of 6"), "the match count stays drawn");
+        assert!(rt.find(QUERY).is_some(), "the query bar stays");
+        assert!(in_view(&rt, "assertion `left == right` failed"), "the active log line stays in view");
+        assert!(shown(&rt, "test:integration"), "the jobs stay drawn");
+        assert!(matches!(rt.state.store.jobs.get(&item.id), Some(Loadable::Loaded(jobs)) if Rc::ptr_eq(jobs, &old_jobs)), "the old jobs stay drawn");
+    }
 }

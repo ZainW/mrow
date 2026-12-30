@@ -218,7 +218,7 @@ fn header(s: &App, p: &Pal, tab_kit: &Kit, cx: &Cx<App>) -> El {
                 .icon(&I::REFRESH, 14.0)
                 .keys(actions::keys_for("refresh"))
                 .spinning(store.is_loading)
-                .enabled(!store.is_loading)
+                .enabled(store.can_refresh())
                 .build(p)
                 .help_open(held("refresh"))
                 .on_press(actions::refresh),
@@ -287,7 +287,7 @@ fn placeholder(s: &App, p: &Pal) -> El {
         && store.filter.is_empty()
         && store.author_filter.is_none()
         && store.error().is_none();
-    let line = if store.is_loading {
+    let line = if store.viewed_loading() {
         "Gathering your reviews…".to_string()
     } else if caught_up {
         "You’re caught up. New review requests will show up here.".to_string()

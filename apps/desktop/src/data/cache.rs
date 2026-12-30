@@ -275,11 +275,11 @@ impl Saved {
         }
     }
 
-    pub fn forget(&mut self, selected: Option<&str>) {
-        let keep = |key: &String| key.split_once(' ').is_some_and(|(_, id)| Some(id) == selected);
-        self.asked.retain(|k, _| keep(k));
-        self.basis.retain(|k, _| keep(k));
-        self.kept.retain(|id, _| Some(id.as_str()) == selected);
+    pub fn forget(&mut self, keep: impl Fn(&str) -> bool) {
+        let keep_key = |key: &String| key.split_once(' ').is_some_and(|(_, id)| keep(id));
+        self.asked.retain(|k, _| keep_key(k));
+        self.basis.retain(|k, _| keep_key(k));
+        self.kept.retain(|id, _| keep(id));
     }
 }
 

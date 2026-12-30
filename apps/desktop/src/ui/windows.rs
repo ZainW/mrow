@@ -565,7 +565,7 @@ fn header(s: &App, p: &Pal, item: Option<&MergeRequest>) -> El {
                 .icon(&I::REFRESH, 14.0)
                 .keys(actions::keys_for("refresh"))
                 .spinning(s.store.is_loading)
-                .enabled(!s.store.is_loading)
+                .enabled(s.store.can_refresh())
                 .build(p)
                 .on_press(actions::refresh),
         )

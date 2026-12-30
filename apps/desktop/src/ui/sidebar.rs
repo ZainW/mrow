@@ -405,7 +405,12 @@ fn list(s: &App, p: &Pal, k: &Kit) -> El {
     if first_load(store) {
         return loading(store, p, k);
     }
-    let empty = || el().key(LIST).role("group").label(store.mode.title()).grow(1.0).min_h(0.0).w_full().center().focusable(true).child(empty_state(s, p));
+    let empty = || {
+        if store.awaits_a_forge().is_some() {
+            return loading(store, p, k);
+        }
+        el().key(LIST).role("group").label(store.mode.title()).grow(1.0).min_h(0.0).w_full().center().focusable(true).child(empty_state(s, p))
+    };
     if store.mode == QueueMode::Mine {
         return match crate::ui::mine::rows(s, p) {
             Some(rows) => queue(store, rows),
@@ -675,10 +680,11 @@ pub fn section_header(p: &Pal, title: &str) -> El {
 }
 
 fn first_load(store: &Store) -> bool {
-    store.is_loading && store.last_refreshed().is_none()
+    store.viewed_loading() && store.last_refreshed().is_none()
 }
 
 fn loading(store: &Store, p: &Pal, k: &Kit) -> El {
+    let forge = store.awaits_a_forge().unwrap_or(store.forge);
     let row_height = row_height(store);
     let bar = |width: f32, height: f32| Skeleton::new().size(width, height).radius(3.0).color(p.hover).build(k);
     let fill = |height: f32| Skeleton::new().height(height).radius(3.0).color(p.hover).build(k);
@@ -705,7 +711,7 @@ fn loading(store: &Store, p: &Pal, k: &Kit) -> El {
         let card = row().w_full().h_full().gap(8.0).pl(10.0).pr(12.0).py(11.0).child(el().size(6.0, 6.0)).child(lines);
         rows = rows.child(el().key(format!("outline-{i}")).w_full().h(row_height).px(8.0).pb(1.0).child(card));
     }
-    let status = col().key("queue-loading").role("status").label(format!("Asking {}…", store.forge.name())).w_full().child(rows);
+    let status = col().key("queue-loading").role("status").label(format!("Asking {}…", forge.name())).w_full().child(rows);
     col().key(LIST).role("group").label(store.mode.title()).grow(1.0).min_h(0.0).w_full().focusable(true).no_focus_ring().clip_y().child(status)
 }
 
@@ -1322,6 +1328,10 @@ mod tests {
 
     use super::*;
 
+    use crate::data::forge::QueueResult;
+    use crate::data::models::Person;
+    use crate::data::store::Msg;
+
     fn frames(rt: &mut Runtime<App>) {
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
@@ -1750,6 +1760,71 @@ mod tests {
         }
     }
 
+    fn empty() -> QueueResult {
+        QueueResult { setting: String::new(), me: Person::new("me", "Me"), open: vec![], done: vec![], mine: vec![], mine_error: None }
+    }
+
+    fn loading(active: Forge, all: bool) -> Runtime<App> {
+        let mut rt = window(crate::scene_queue_loading);
+        rt.update(|s, _| {
+            s.store.bg.inert = true;
+            s.store.offline = false;
+            prefs::update(|p| p.active_forge = active);
+            s.store.forge = active;
+            s.store.set_all_accounts(all);
+            s.store.refresh();
+        });
+        rt
+    }
+
+    fn answer(rt: &mut Runtime<App>, forge: Forge, result: Result<QueueResult, String>) {
+        let fetch = rt.state.store.fetch_of(forge).expect("a pending fetch");
+        rt.update(|s, _| {
+            s.store.bg.send(Msg::Queue(fetch, forge, result));
+            s.store.poll(0.0);
+        });
+        frames(rt);
+    }
+
+    #[test]
+    fn an_empty_list_outlines_while_one_forge_is_still_coming_and_waits_for_both() {
+        let _serial = crate::test_support::serial();
+        for first in Forge::ALL {
+            let second = if first == Forge::Gitlab { Forge::Github } else { Forge::Gitlab };
+            let mut rt = loading(Forge::Gitlab, true);
+            answer(&mut rt, first, Ok(empty()));
+            let status = rt.find_by_role("status", &format!("Asking {}…", second.name())).expect("it outlines the list while the other comes");
+            assert!(status.path.contains("/queue/"));
+            let outlined = |rt: &Runtime<App>| rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|key| key.starts_with("outline-"))).count();
+            assert_eq!(outlined(&rt), OUTLINED);
+            assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("No reviews waiting on you.")), "no empty state for {}", second.name());
+            assert!(!keyed(&rt, "refresh").expect("the refresh button").disabled, "Refresh is enabled while only one is in flight");
+            answer(&mut rt, second, Ok(empty()));
+            assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("No reviews waiting on you.")), "the empty state shows once both are in");
+            assert_eq!(outlined(&rt), 0, "{first:?} first: no outline once both are in");
+        }
+    }
+
+    #[test]
+    fn review_forges_empty_gitlab_first_asks_for_github_when_gitlab_is_active() {
+        let _serial = crate::test_support::serial();
+        let mut rt = loading(Forge::Gitlab, true);
+        assert!(rt.state.store.fetch_of(Forge::Github).is_some(), "GitHub is still outstanding");
+        answer(&mut rt, Forge::Gitlab, Ok(empty()));
+        assert!(rt.state.store.fetch_of(Forge::Github).is_some(), "GitHub is still outstanding");
+        let status = rt.find_by_role("status", "Asking GitHub…").expect("it asks for the forge that is still coming");
+        assert!(status.path.contains("/queue/"));
+        assert!(rt.find_by_role("status", "Asking GitLab…").is_err(), "GitLab already landed");
+    }
+
+    #[test]
+    fn the_refresh_button_is_disabled_while_both_forges_are_in_flight() {
+        let _serial = crate::test_support::serial();
+        let mut rt = loading(Forge::Gitlab, false);
+        frames(&mut rt);
+        assert!(keyed(&rt, "refresh").expect("the refresh button").disabled, "Refresh is disabled while both are in flight");
+    }
+
     #[test]
     fn the_filter_clears_and_hands_the_keyboard_to_the_list() {
         let _serial = crate::test_support::serial();
@@ -1893,7 +1968,8 @@ mod tests {
             }
         }
         let rt = window_at(1240.0, 240.0, crate::scene_queue_crowded);
-        let id = "gitlab:fieldnotes/ledger!214";
+        let id = crate::fixtures::request_id(Forge::Gitlab, "fieldnotes/ledger", "214");
+        let id = id.as_str();
         let row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(id)).expect("its row");
         let texts: Vec<String> = rt.elements().into_iter().filter(|e| e.path.starts_with(&row.path)).filter_map(|e| e.text).collect();
         assert!(texts.iter().any(|t| t == "2/4") && texts.iter().any(|t| t == "Draft"), "{texts:?}");
@@ -2206,6 +2282,45 @@ mod tests {
                     .map(|mode| rt.elements().into_iter().filter(|e| e.path.starts_with(&mode.path)).find_map(|e| e.text).unwrap_or_default())
                     .collect();
                 assert_eq!(shown, drawn, "width {width}");
+            }
+        }
+    }
+
+    #[test]
+    fn pr97_single_active_forge_failure_shows_its_error_while_the_other_is_pending() {
+        let _serial = crate::test_support::serial();
+        for active in Forge::ALL {
+            let other = if active == Forge::Gitlab { Forge::Github } else { Forge::Gitlab };
+            let error = format!("{} fictional connection dropped", active.name());
+            let mut rt = loading(active, false);
+            assert!(rt.state.store.fetch_of(other).is_some(), "{active:?}: the other forge is still pending");
+            answer(&mut rt, active, Err(error.clone()));
+            assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(error.as_str())), "{active:?}: shows its error");
+            assert!(keyed(&rt, "try-again").is_some(), "{active:?}: offers Try Again");
+            assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("Gathering your reviews…")), "{active:?}: placeholder isn't gathering");
+            assert!(rt.find_by_role("status", &format!("Asking {}…", active.name())).is_err(), "{active:?}: does not ask for the failed forge");
+        }
+    }
+
+    #[test]
+    fn pr97_all_accounts_asks_for_the_remaining_forge_then_shows_errors_when_both_fail() {
+        let _serial = crate::test_support::serial();
+        let errors = [(Forge::Gitlab, "GitLab fictional connection dropped"), (Forge::Github, "GitHub fictional connection dropped")];
+        let error_of = |forge: Forge| errors.iter().find(|(f, _)| *f == forge).copied().unwrap().1;
+        for first in Forge::ALL {
+            let second = if first == Forge::Gitlab { Forge::Github } else { Forge::Gitlab };
+            let mut rt = loading(Forge::Gitlab, true);
+            answer(&mut rt, first, Err(error_of(first).into()));
+            let status = rt.find_by_role("status", &format!("Asking {}…", second.name())).expect("it asks for the remaining forge");
+            assert!(status.path.contains("/queue/"));
+            answer(&mut rt, second, Err(error_of(second).into()));
+            assert!(rt.find_by_role("status", "Asking GitLab…").is_err());
+            assert!(rt.find_by_role("status", "Asking GitHub…").is_err());
+            assert!(keyed(&rt, "try-again").is_some(), "{first:?} first: offers Try Again");
+            let shown = rt.state.store.error().expect("an error is shown once both fail");
+            assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(shown.as_str())), "{first:?} first: shows the error: {shown}");
+            for (forge, error) in errors {
+                assert_eq!(rt.state.store.accounts[&forge].error.as_deref(), Some(error), "{forge:?} records its own error");
             }
         }
     }

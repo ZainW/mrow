@@ -647,7 +647,7 @@ mod tests {
                 focus(&mut rt, "thread-t1", button);
                 enter(&mut rt);
                 let field = at(&rt);
-                let boxes = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with(&format!("{starts}gitlab:")))).count();
+                let boxes = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with(&format!("{starts}gid://gitlab/")))).count();
                 assert_eq!((field.role, boxes), ("textbox", 1), "{button}");
                 assert!(field.path.contains("thread-t1") && field.path.contains(starts), "{button}: {}", field.path);
             }
