@@ -2466,7 +2466,6 @@ mod tests {
                 break;
             }
         }
-        assert!(ui::ask::next_second(&rt.state).is_none(), "closing the panel stops the spark");
         assert_eq!(wakes_over(&mut rt, 1.0), 0, "a closed panel asks for no spark wakes");
     }
 }

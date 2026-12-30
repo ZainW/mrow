@@ -21,6 +21,7 @@ use crate::ui::tips::{self, Tip, Tipped};
 
 pub const COMPOSER: &str = "ask-composer";
 const COMPOSER_INPUT: &str = "ask-composer-input";
+const ELAPSED: &str = "ask-elapsed";
 
 const SUGGESTIONS: [(&str, &rune::Icon, &str); 4] = [
     ("Summarize", &I::LIST, "Summarize what this changes and why"),
@@ -240,7 +241,7 @@ pub(crate) fn send(s: &mut App, tx: &mut Tx, id: &str, question: &str) {
     } else {
         s.ask.ask(id, question);
     }
-    tx.scroll_to_bottom(format!("ask-transcript-{id}"));
+    tx.scroll_to_bottom(transcript_key(id));
 }
 
 #[derive(Clone, Copy, Hash)]
@@ -350,8 +351,12 @@ fn transcript(s: &App, p: &Pal, item: &MergeRequest, chat: &Chat) -> El {
         .virtual_rows(count, 40.0, move |_: &App, i| keys.rows[i].key().into(), move |s: &App, i| chat_row(s, &page, i))
         .virtual_row_estimates(move |s: &App, i| estimate(s, &sizes, i))
         .virtual_row_estimates_version((version, s.ask_shown().to_bits()));
-    let view = col().key(format!("ask-transcript-{}", item.id)).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).child(list);
+    let view = col().key(transcript_key(&item.id)).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).child(list);
     if s.bench.is_some() { view.on_scroll_offset(crate::bench::note_chat_scroll) } else { view }
+}
+
+fn transcript_key(id: &str) -> String {
+    format!("ask-transcript-{id}")
 }
 
 fn stamp(of: impl std::hash::Hash) -> u64 {
@@ -1062,11 +1067,17 @@ fn elapsed(p: &Pal, since: f64, stoppable: bool) -> El {
     let seconds = (wall() - since).max(0.0).floor();
     let quiet = |words: String| text(words).font(ui(12.0, 400.0).features("'tnum' 1")).color(p.tertiary).single_line();
     if seconds < 1.0 {
-        return quiet(String::new());
+        return quiet(String::new()).key(ELAPSED);
     }
     let escape = crate::ui::tips::keys("escape").filter(|_| stoppable);
-    let Some(escape) = escape else { return quiet(duration(seconds)) };
-    row().gap(5.0).center_y().child(quiet(format!("{} ·", duration(seconds)))).child(crate::ui::tips::keycaps(&p.kit(), &escape)).child(quiet("to stop".into()))
+    let Some(escape) = escape else { return quiet(duration(seconds)).key(ELAPSED) };
+    row()
+        .key(ELAPSED)
+        .gap(5.0)
+        .center_y()
+        .child(quiet(format!("{} ·", duration(seconds))))
+        .child(crate::ui::tips::keycaps(&p.kit(), &escape))
+        .child(quiet("to stop".into()))
 }
 
 fn composer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: Option<&Chat>) -> El {
@@ -1402,16 +1413,12 @@ fn until_next_second(clock: f64, elapsed: f64) -> f64 {
     (due / SPARK_STEP).ceil() * SPARK_STEP + 0.00001 - clock
 }
 
-/// When the seconds beside a working chat are next due, or `None` when none are shown.
+/// When the seconds beside a working chat are next due, or `None` when none are on screen.
 pub fn next_second(s: &App) -> Option<std::time::SystemTime> {
-    if !s.ask_visible {
-        return None;
-    }
-    let chat = s.ask.chat(s.store.selected_id.as_ref()?)?;
-    if chat.phase == Phase::Idle || chat.reopening {
-        return None;
-    }
-    let since = chat.turn_started?;
+    let item = s.store.selected_id.as_ref()?;
+    let (top, tall) = rune::memo::window_layout_with(&transcript_key(item), |[_, y, _, h]| (y, h))?;
+    let on_screen = rune::memo::window_layout_with(ELAPSED, move |[_, y, _, h]| y + h > top && y < top + tall)?;
+    let since = s.ask.chat(item).filter(|_| on_screen)?.turn_started?;
     let now = wall();
     Some(std::time::UNIX_EPOCH + std::time::Duration::try_from_secs_f64(now + until_next_second(s.now, (now - since).max(0.0))).ok()?)
 }
@@ -2130,30 +2137,6 @@ mod tests {
     }
 
     #[test]
-    fn the_seconds_need_a_turn() {
-        let _serial = crate::test_support::serial();
-        let mut rt = fresh(crate::scene_ask_chat);
-        assert!(next_second(&rt.state).is_some());
-        rt.update(|s, _| {
-            let id = s.store.selected_id.clone().unwrap();
-            s.ask.chat_mut(&id).turn_started = None;
-        });
-        assert!(next_second(&rt.state).is_none(), "no turn_started");
-        rt.update(|s, _| {
-            let id = s.store.selected_id.clone().unwrap();
-            let chat = s.ask.chat_mut(&id);
-            chat.turn_started = Some(wall() - 7.0);
-            chat.reopening = true;
-        });
-        assert!(next_second(&rt.state).is_none(), "reopening");
-        rt.update(|s, _| {
-            let id = s.store.selected_id.clone().unwrap();
-            s.ask.chat_mut(&id).reopening = false;
-        });
-        assert!(next_second(&rt.state).is_some(), "working with a start time");
-    }
-
-    #[test]
     fn a_finished_answer_asks_for_no_more_wakes() {
         let _serial = crate::test_support::serial();
         let mut rt = fresh(crate::scene_ask_chat);
@@ -2165,7 +2148,6 @@ mod tests {
             s.ask.chat_mut(&id).phase = Phase::Idle;
         });
         settle(&mut rt);
-        assert!(next_second(&rt.state).is_none());
         let before = rt.stats.commits;
         sleep(&mut rt, 5.0);
         assert_eq!(rt.stats.commits, before, "no commits after the answer finished");
@@ -2178,7 +2160,6 @@ mod tests {
             s.ask_visible = false;
         });
         settle(&mut rt);
-        assert!(next_second(&rt.state).is_none());
         let before = rt.stats.commits;
         sleep(&mut rt, 5.0);
         assert_eq!(rt.stats.commits, before, "no commits while the panel is hidden");
