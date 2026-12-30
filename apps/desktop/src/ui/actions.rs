@@ -694,7 +694,10 @@ fn not_now(s: &App, id: &str) -> Option<String> {
         "undo" => return crate::ui::toasts::undo_title(s).is_none().then(|| crate::ui::toasts::NOTHING_TO_UNDO.into()),
         "next-tab" | "previous-tab" => {
             let previewing = store.selected().is_some_and(|m| !store.tabs.contains(&m.id));
-            let room = store.tabs.len() > 1 || (previewing && !store.tabs.is_empty());
+            let mut loaded = store.loaded_tabs();
+            let first = loaded.next().is_some();
+            let another = loaded.next().is_some();
+            let room = another || (previewing && first);
             return (!room).then(|| "There’s no other tab to show.".into());
         }
         "keep"
@@ -752,7 +755,7 @@ fn not_now(s: &App, id: &str) -> Option<String> {
     match id {
         "keep" if store.tabs.contains(&item.id) => Some("It’s open in a tab already.".into()),
         "open-window" => crate::ui::windows::not_now(s),
-        "close-others" if !store.tabs.iter().any(|t| *t != item.id) => Some("No other tabs are open.".into()),
+        "close-others" if !store.loaded_tabs().any(|m| m.id != item.id) => Some("No other tabs are open.".into()),
         "approve" if store.pending_count(item) > 0 => None,
         "approve" | "review" if !item.is_open() => Some(closed()),
         "approve" if mine => Some(format!("You can’t approve your own {noun}.")),

@@ -949,8 +949,12 @@ impl Store {
         self.select(Some(items[next].id.clone()));
     }
 
+    pub(crate) fn loaded_tabs(&self) -> impl Iterator<Item = &MergeRequest> {
+        self.tabs.iter().filter_map(|id| self.item(id))
+    }
+
     pub fn tab_items(&self) -> Vec<MergeRequest> {
-        self.tabs.iter().filter_map(|id| self.item(id).cloned()).collect()
+        self.loaded_tabs().cloned().collect()
     }
 
     fn save_tabs(&self) {
@@ -980,18 +984,29 @@ impl Store {
         if self.selected_id.as_deref() != Some(id) {
             return;
         }
-        if self.tabs.is_empty() {
-            self.ahead_for_selection.clear();
-            self.selected_id = None;
-        } else {
-            let i = index.unwrap_or(self.tabs.len()).min(self.tabs.len() - 1);
-            self.select(Some(self.tabs[i].clone()));
-        }
+        let next = match index {
+            Some(i) => self.tabs[i..]
+                .iter()
+                .find(|id| self.item(id.as_str()).is_some())
+                .or_else(|| self.tabs[..i].iter().rev().find(|id| self.item(id.as_str()).is_some()))
+                .cloned(),
+            None => self.tabs.iter().rev().find(|id| self.item(id.as_str()).is_some()).cloned(),
+        };
+        self.select(next);
     }
 
     pub fn close_other_tabs(&mut self, id: &str) {
-        self.closed.extend(self.tabs.iter().chain(&self.selected_id).filter(|t| *t != id).cloned());
-        self.tabs = if self.tabs.iter().any(|t| t == id) { vec![id.to_string()] } else { vec![] };
+        let mut closing: Vec<String> = self.tabs.iter().filter(|t| t.as_str() != id && self.item(t.as_str()).is_some()).cloned().collect();
+        if let Some(selected) = &self.selected_id
+            && selected.as_str() != id
+            && !self.tabs.contains(selected)
+            && self.item(selected).is_some()
+        {
+            closing.push(selected.clone());
+        }
+        self.closed.extend(closing);
+        let tabs: Vec<String> = self.tabs.iter().filter(|t| t.as_str() == id || self.item(t.as_str()).is_none()).cloned().collect();
+        self.tabs = tabs;
         self.save_tabs();
         self.select(Some(id.to_string()));
     }
@@ -1013,21 +1028,25 @@ impl Store {
     }
 
     pub fn select_tab(&mut self, offset: i64) {
-        if self.tabs.is_empty() {
-            return;
-        }
-        let index = self.selected_id.as_ref().and_then(|id| self.tabs.iter().position(|t| t == id));
-        let next = match index {
-            None => {
-                if offset > 0 {
-                    0
-                } else {
-                    self.tabs.len() - 1
-                }
+        let next = {
+            let loaded: Vec<&MergeRequest> = self.loaded_tabs().collect();
+            if loaded.is_empty() {
+                return;
             }
-            Some(i) => (i as i64 + offset).rem_euclid(self.tabs.len() as i64) as usize,
+            let index = self.selected_id.as_deref().and_then(|id| loaded.iter().position(|m| m.id == id));
+            let next = match index {
+                None => {
+                    if offset > 0 {
+                        0
+                    } else {
+                        loaded.len() - 1
+                    }
+                }
+                Some(i) => (i as i64 + offset).rem_euclid(loaded.len() as i64) as usize,
+            };
+            loaded[next].id.clone()
         };
-        self.select(Some(self.tabs[next].clone()));
+        self.select(Some(next));
     }
 
     pub fn set_mode(&mut self, mode: QueueMode) {
