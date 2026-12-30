@@ -193,6 +193,13 @@ pub enum Msg {
     Cached { id: String, requests: (u64, u64), detail: Option<Box<Detail>> },
 }
 
+struct FirstResult {
+    fetch: u64,
+    forge: Forge,
+    ok: bool,
+    notices: usize,
+}
+
 pub struct Store {
     pub accounts: BTreeMap<Forge, Account>,
     pub forge: Forge,
@@ -246,7 +253,7 @@ pub struct Store {
     pub offline: bool,
     fetching: BTreeMap<Forge, u64>, // each forge being fetched, and the number of that fetch
     stale_fetches: BTreeSet<Forge>,
-    first_result: Option<(u64, Forge, bool)>,
+    first_result: Option<FirstResult>,
     refresh_again: BTreeSet<Forge>,
     slowdowns: super::limits::Slowdowns,
     refresh_gen: u64,
@@ -1288,8 +1295,9 @@ impl Store {
         let days = prefs::read(|p| p.done_days);
         self.refresh_gen += 1;
         let fetch = self.refresh_gen;
-        if let Some((_, f, false)) = self.first_result
-            && forges.contains(&f)
+        if let Some(first) = &self.first_result
+            && !first.ok
+            && forges.contains(&first.forge)
         {
             self.first_result = None;
         }
@@ -1321,9 +1329,9 @@ impl Store {
         }
         let ok = result.is_ok();
         // There are only two forges, so at most one split fetch has a result waiting for its peer.
-        let peer = self.first_result.take_if(|(at, f, _)| *at == fetch && *f != forge).map(|(_, f, ok)| (f, ok));
+        let peer = self.first_result.take_if(|first| first.fetch == fetch && first.forge != forge);
         if peer.is_none() && self.fetching.iter().any(|(f, &at)| *f != forge && at == fetch && !self.stale_fetches.contains(f)) {
-            self.first_result = Some((fetch, forge, ok));
+            self.first_result = Some(FirstResult { fetch, forge, ok, notices: 0 });
         }
         self.overlays.retain(|o| {
             (self.accounts.contains_key(&o.key.forge) || (ok && o.key.forge == forge)) && !(o.saving.is_none() && fetch >= o.from && ok && o.key.forge == forge)
@@ -1357,7 +1365,9 @@ impl Store {
             self.refresh_forges(vec![forge]);
         }
         if !ok {
-            if let Some((_, true)) = peer {
+            if let Some(peer) = &peer
+                && peer.ok
+            {
                 let selected = self.selected_id.clone();
                 let windowed = self.windowed.clone();
                 self.refresh_displayed(&[forge], selected.as_deref(), &windowed, false);
@@ -1365,8 +1375,10 @@ impl Store {
             return effects;
         }
         let mut reload = vec![forge];
-        if let Some((f, false)) = peer {
-            reload.push(f);
+        if let Some(peer) = &peer
+            && !peer.ok
+        {
+            reload.push(peer.forge);
         }
         let complete = self.complete_ids();
         if let Some(ids) = &complete
@@ -1412,6 +1424,11 @@ impl Store {
         let fresh = [(forge, ended)];
         self.wake_holds();
         effects.notify = self.note_changes(&fresh, complete.as_ref());
+        if let Some(peer) = peer {
+            effects.notify.truncate(inbox::MAX_NOTICES.saturating_sub(peer.notices));
+        } else if let Some(first) = self.first_result.as_mut().filter(|first| first.fetch == fetch && first.forge == forge) {
+            first.notices = effects.notify.len();
+        }
         self.prune_holds(&loaded, &fresh);
         self.prune_moved_back(&loaded);
         let mut overlays = std::mem::take(&mut self.overlays);

@@ -11,7 +11,7 @@ use super::turn::Turn;
 pub const CAP: usize = 100;
 pub const KEEP_DAYS: i64 = 14;
 const GONE_DAYS: i64 = 2;
-const MAX_NOTICES: usize = 5;
+pub(super) const MAX_NOTICES: usize = 5;
 const SAME_ASK_SECONDS: i64 = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
