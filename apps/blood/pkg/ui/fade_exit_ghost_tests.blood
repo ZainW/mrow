@@ -5,6 +5,7 @@
 namespace ui.fade_exit_ghost_tests
 
 const FRAME_NS: u64 = 16_666_667u64
+priv const SETTLE_NS: u64 = 2_000_000_000u64
 
 @derive(Eq, Show, Copy)
 enum CardMsg { Toggle, Ping }
@@ -61,12 +62,56 @@ priv fn card_app_on(mut s: CardApp, move msg: CardMsg, move cmds: ui.Cmds<CardMs
     cmds
 }
 
-priv fn step_card(mut w: ui.Scene<CardMsg>, mut app: CardApp, mut sh: ui.Window, t_ns: u64) -> ui.engine.FrameKind {
-    w.input_with(mut app, .Tick { now_ns: t_ns }, card_app_draw, card_app_on)
-    w.step_with(app, mut sh, ui.OutlineText {}, card_app_draw)
+priv fn step_card_with(
+    mut w: ui.Scene<CardMsg>, mut app: CardApp, mut sh: ui.Window,
+    draw: (CardApp, mut ui.View<CardMsg>) -> (), t_ns: u64,
+) -> ui.engine.FrameKind {
+    w.input_with(mut app, .Tick { now_ns: t_ns }, draw, card_app_on)
+    w.step_with(app, mut sh, ui.OutlineText {}, draw)
 }
 
-priv fn frame_text_buf(w: ui.Scene<CardMsg>, sh: ui.Window) -> [u8] {
+priv fn step_card(
+    mut w: ui.Scene<CardMsg>, mut app: CardApp, mut sh: ui.Window, t_ns: u64,
+) -> ui.engine.FrameKind {
+    step_card_with(mut w, mut app, mut sh, card_app_draw, t_ns)
+}
+
+priv fn send_card(
+    mut w: ui.Scene<CardMsg>, mut app: CardApp, mut sh: ui.Window, msg: CardMsg, t_ns: u64,
+) {
+    ui.dispatch_with(mut w, mut app, msg, card_app_draw, card_app_on)
+    let _ = step_card(mut w, mut app, mut sh, t_ns)
+}
+
+priv fn toggle_card_with(
+    mut w: ui.Scene<CardMsg>, mut app: CardApp, mut sh: ui.Window,
+    draw: (CardApp, mut ui.View<CardMsg>) -> (), t_ns: u64,
+) {
+    ui.dispatch_with(mut w, mut app, .Toggle, draw, card_app_on)
+    let _ = step_card_with(mut w, mut app, mut sh, draw, t_ns)
+}
+
+priv fn open_card(
+    app0: CardApp, cap: u64, theme: ui.tokens.Theme,
+) -> (ui.Scene<CardMsg>, CardApp, ui.Window) {
+    let app = app0
+    let w = ui.Scene.open<CardMsg>(cap, 400.0, 300.0)
+    let sh = ui.Window.headless(theme)
+    let _ = step_card(mut w, mut app, mut sh, FRAME_NS)
+    (w, app, sh)
+}
+
+priv fn open_card_with(
+    draw: (CardApp, mut ui.View<CardMsg>) -> (), vw: f32, vh: f32,
+) -> (ui.Scene<CardMsg>, CardApp, ui.Window) {
+    let app = CardApp {}
+    let w = ui.Scene.open<CardMsg>(16, vw, vh)
+    let sh = ui.Window.headless(.Dark)
+    let _ = step_card_with(mut w, mut app, mut sh, draw, FRAME_NS)
+    (w, app, sh)
+}
+
+priv fn frame_text_buf<Msg>(w: ui.Scene<Msg>, sh: ui.Window) -> [u8] {
     if sh.core.fb.text.len() > 0u64 { sh.core.fb.text.view_of() } else { w.slab.v.decl.bytes.view_of() }
 }
 
@@ -111,18 +156,13 @@ priv fn count_id(ids: [ui.Id], target: ui.Id) -> u64 {
 }
 
 test "fade_exit container keeps text, button label, and icon ghosts with fading alpha and exact bytes until eviction" {
-    let app = CardApp {}
-    let w = ui.Scene.open<CardMsg>(32u64, 400.0, 300.0)
-    let sh = ui.Window.headless(.Dark)
-    let _ = step_card(mut w, mut app, mut sh, FRAME_NS)
-    let t_settle: u64 = 2_000_000_000u64
-    let _ = step_card(mut w, mut app, mut sh, t_settle)
+    let (w, app, sh) = open_card(CardApp {}, 32, .Dark)
+    let _ = step_card(mut w, mut app, mut sh, SETTLE_NS)
     assert sh.core.fb.text.len() == 0u64
     assert w.surface(7u32) is .Some(_)
 
-    ui.dispatch_with(mut w, mut app, .Toggle, card_app_draw, card_app_on)
-    let _ = step_card(mut w, mut app, mut sh, t_settle + FRAME_NS)
-    let _ = step_card(mut w, mut app, mut sh, t_settle + FRAME_NS * 3u64)
+    send_card(mut w, mut app, mut sh, .Toggle, SETTLE_NS + FRAME_NS)
+    let _ = step_card(mut w, mut app, mut sh, SETTLE_NS + FRAME_NS * 3u64)
 
     let card = ui.key("root").child("card")
     let title = card.child("title")
@@ -171,14 +211,14 @@ test "fade_exit container keeps text, button label, and icon ghosts with fading 
 
     // Later frame shows strictly lower ghost alpha.
     let prev_title_a = r_title.rgba[3u64]
-    let _ = step_card(mut w, mut app, mut sh, t_settle + FRAME_NS * 6u64)
+    let _ = step_card(mut w, mut app, mut sh, SETTLE_NS + FRAME_NS * 6u64)
     let buf2 = frame_text_buf(w, sh)
     let (n_title2, r_title2) = count_runs(buf2, sh.core.fb.runs.view_of(), b"Leave?")
     assert n_title2 == 1u64 && r_title2.rgba[3u64] < prev_title_a
 
     // Once alpha hits 0, ghosts and spliced buffers clear completely.
     for k in 7u64..180u64 {
-        let _ = step_card(mut w, mut app, mut sh, t_settle + FRAME_NS * k)
+        let _ = step_card(mut w, mut app, mut sh, SETTLE_NS + FRAME_NS * k)
     }
     assert !w.wants_frame()
     assert w.slab.shown.exiting_from.to_u64() == w.slab.shown.id.len()
@@ -189,15 +229,11 @@ test "fade_exit container keeps text, button label, and icon ghosts with fading 
 }
 
 test "text and icon without fade_exit do not ghost while standalone fade_exit text does" {
-    let app = CardApp { open: true, fade: false, solo_text: false }
-    let w = ui.Scene.open<CardMsg>(32u64, 400.0, 300.0)
-    let sh = ui.Window.headless(.Dark)
-    let _ = step_card(mut w, mut app, mut sh, FRAME_NS)
+    let (w, app, sh) = open_card(CardApp { fade: false }, 32, .Dark)
     assert w.slab.shown.fade_texts_cap == 0u64 && w.slab.shown.fade_icons_cap == 0u64
     assert w.slab.shown.fade_bytes_cap == 0u64 && w.slab.shown.ghost_payload_cap == 0u64
 
-    ui.dispatch_with(mut w, mut app, .Toggle, card_app_draw, card_app_on)
-    let _ = step_card(mut w, mut app, mut sh, FRAME_NS * 2u64)
+    send_card(mut w, mut app, mut sh, .Toggle, FRAME_NS * 2u64)
     assert w.slab.shown.exiting_from.to_u64() == w.slab.shown.id.len()
     assert sh.core.fb.text.len() == 0u64
     assert sh.core.fb.runs.len() == 1u64 && sh.core.fb.icons.len() == 0u64
@@ -205,12 +241,9 @@ test "text and icon without fade_exit do not ghost while standalone fade_exit te
     assert w.slab.prev.fade_texts_cap == 0u64 && w.slab.prev.fade_icons_cap == 0u64
 
     // Standalone text with explicit fade_exit: true DOES ghost when removed.
-    let sapp = CardApp { open: false, fade: false, solo_text: true }
-    let sw = ui.Scene.open<CardMsg>(16u64, 400.0, 300.0)
-    let ssh = ui.Window.headless(.Dark)
-    let _ = step_card(mut sw, mut sapp, mut ssh, FRAME_NS)
-    ui.dispatch_with(mut sw, mut sapp, .Toggle, card_app_draw, card_app_on)
-    let _ = step_card(mut sw, mut sapp, mut ssh, FRAME_NS * 2u64)
+    let solo_app = CardApp { open: false, fade: false, solo_text: true }
+    let (sw, sapp, ssh) = open_card(solo_app, 16, .Dark)
+    send_card(mut sw, mut sapp, mut ssh, .Toggle, FRAME_NS * 2u64)
     let solo = ui.key("root").child("solo")
     assert (sw.slab.shown.find(solo) ?? 0u64) >= sw.slab.shown.exiting_from.to_u64()
     let (n_solo, _) = count_runs(frame_text_buf(sw, ssh), ssh.core.fb.runs.view_of(), b"Solo")
@@ -218,12 +251,8 @@ test "text and icon without fade_exit do not ghost while standalone fade_exit te
 }
 
 test "re-entering a fading fade_exit container drops its ghost and its ghosted text and icon children" {
-    let app = CardApp { open: true, fade: true, use_window_w: true }
-    let w = ui.Scene.open<CardMsg>(32u64, 400.0, 300.0)
-    let sh = ui.Window.headless(.Dark)
-    let _ = step_card(mut w, mut app, mut sh, FRAME_NS)
-    let t0: u64 = 2_000_000_000u64
-    let _ = step_card(mut w, mut app, mut sh, t0)
+    let (w, app, sh) = open_card(CardApp { use_window_w: true }, 32, .Dark)
+    let _ = step_card(mut w, mut app, mut sh, SETTLE_NS)
 
     let card = ui.key("root").child("card")
     let title = card.child("title")
@@ -231,18 +260,13 @@ test "re-entering a fading fade_exit container drops its ghost and its ghosted t
     let badge = card.child("badge")
 
     // Hide, enter mid-fade, then re-enter via Rebuild(.Msg).
-    ui.dispatch_with(mut w, mut app, .Toggle, card_app_draw, card_app_on)
-    let _ = step_card(mut w, mut app, mut sh, t0 + FRAME_NS)
-    let _ = step_card(mut w, mut app, mut sh, t0 + FRAME_NS * 3u64)
+    send_card(mut w, mut app, mut sh, .Toggle, SETTLE_NS + FRAME_NS)
+    let _ = step_card(mut w, mut app, mut sh, SETTLE_NS + FRAME_NS * 3u64)
     assert w.slab.shown.id.len() > w.slab.shown.exiting_from.to_u64()
 
-    ui.dispatch_with(mut w, mut app, .Toggle, card_app_draw, card_app_on)
-    let _ = step_card(mut w, mut app, mut sh, t0 + FRAME_NS * 4u64)
+    send_card(mut w, mut app, mut sh, .Toggle, SETTLE_NS + FRAME_NS * 4u64)
     assert w.slab.shown.exiting_from.to_u64() == w.slab.shown.id.len()
-    assert count_id(w.slab.shown.id.view_of(), card) == 1u64
-    assert count_id(w.slab.shown.id.view_of(), title) == 1u64
-    assert count_id(w.slab.shown.id.view_of(), confirm) == 1u64
-    assert count_id(w.slab.shown.id.view_of(), badge) == 1u64
+    for id in [card, title, confirm, badge] { assert count_id(w.slab.shown.id.view_of(), id) == 1 }
     assert sh.core.fb.text.len() == 0u64
     let buf = frame_text_buf(w, sh)
     let (n_title, _) = count_runs(buf, sh.core.fb.runs.view_of(), b"Leave?")
@@ -251,10 +275,9 @@ test "re-entering a fading fade_exit container drops its ghost and its ghosted t
     assert n_title == 1u64 && n_confirm == 1u64 && n_badge == 1u64
 
     // Hide again, then re-enter via non-animating Viewport rebuild: drops ghosts and snaps to opaque.
-    let t1 = t0 + 2_000_000_000u64
+    let t1 = SETTLE_NS * 2u64
     let _ = step_card(mut w, mut app, mut sh, t1)
-    ui.dispatch_with(mut w, mut app, .Toggle, card_app_draw, card_app_on)
-    let _ = step_card(mut w, mut app, mut sh, t1 + FRAME_NS)
+    send_card(mut w, mut app, mut sh, .Toggle, t1 + FRAME_NS)
     let _ = step_card(mut w, mut app, mut sh, t1 + FRAME_NS * 3u64)
     assert w.slab.shown.id.len() > w.slab.shown.exiting_from.to_u64()
 
@@ -273,24 +296,7 @@ enum WaveMsg { Next }
 @derive(Copy)
 struct WaveApp { wave: u64 = 0u64 }
 
-priv fn wave_text_key(wave: u64, slot: u64) -> str {
-    if wave == 0u64 {
-        if slot == 0u64 { "w0t0" } else if slot == 1u64 { "w0t1" } else if slot == 2u64 { "w0t2" }
-        else if slot == 3u64 { "w0t3" } else { "w0t4" }
-    } else if wave == 1u64 {
-        if slot == 0u64 { "w1t0" } else if slot == 1u64 { "w1t1" } else if slot == 2u64 { "w1t2" }
-        else if slot == 3u64 { "w1t3" } else { "w1t4" }
-    } else {
-        if slot == 0u64 { "w2t0" } else if slot == 1u64 { "w2t1" } else if slot == 2u64 { "w2t2" }
-        else if slot == 3u64 { "w2t3" } else { "w2t4" }
-    }
-}
-
-priv fn wave_icon_key(wave: u64, slot: u64) -> str {
-    if wave == 0u64 { if slot == 0u64 { "w0i0" } else { "w0i1" } }
-    else if wave == 1u64 { if slot == 0u64 { "w1i0" } else { "w1i1" } }
-    else { if slot == 0u64 { "w2i0" } else { "w2i1" } }
-}
+priv fn wave_text_key(wave: u64, slot: u64) -> str { "w${wave}t${slot}" }
 
 priv fn wave_app_draw(s: WaveApp, mut v: ui.View<WaveMsg>) {
     v.col("root", ui.Box { gap: 2.0 }, |mut v| {
@@ -300,7 +306,7 @@ priv fn wave_app_draw(s: WaveApp, mut v: ui.View<WaveMsg>) {
             v.text(k, k, opt)
         }
         for i in 0u64..2u64 {
-            let k = wave_icon_key(s.wave, i)
+            let k = "w${s.wave}i${i}"
             v.system_symbol_styled(k, k, 12.0, 12.0, 0u8, ui.IconTint.StyleInk, opt)
         }
     })
@@ -328,7 +334,7 @@ test "ghost_cap bounds text and icon ghosts across multi-wave churn and invalida
         let _ = w.step_with(app, mut sh, ui.OutlineText {}, wave_app_draw)
         let ghosts = w.slab.shown.id.len() - w.slab.shown.exiting_from.to_u64()
         assert ghosts <= w.slab.shown.ghost_cap
-        let buf = if sh.core.fb.text.len() > 0u64 { sh.core.fb.text.view_of() } else { w.slab.v.decl.bytes.view_of() }
+        let buf = frame_text_buf(w, sh)
         for r in sh.core.fb.runs {
             assert r.byte_off.to_u64() <= buf.len && r.byte_len.to_u64() <= buf.len - r.byte_off.to_u64()
         }
@@ -354,34 +360,21 @@ test "ghost_cap bounds text and icon ghosts across multi-wave churn and invalida
 
 @budget(max_heap_allocs: 0)
 priv fn warm_steady_steps(mut w: ui.Scene<CardMsg>, mut app: CardApp, mut sh: ui.Window, base_ns: u64) {
-    for k in 1u64..4u64 {
-        w.input_with(mut app, .Tick { now_ns: base_ns + FRAME_NS * k }, card_app_draw, card_app_on)
-        let _ = w.step_with(app, mut sh, ui.OutlineText {}, card_app_draw)
-    }
-    ui.dispatch_with(mut w, mut app, .Ping, card_app_draw, card_app_on)
-    w.input_with(mut app, .Tick { now_ns: base_ns + FRAME_NS * 4u64 }, card_app_draw, card_app_on)
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, card_app_draw)
+    for k in 1u64..4u64 { let _ = step_card(mut w, mut app, mut sh, base_ns + FRAME_NS * k) }
+    send_card(mut w, mut app, mut sh, .Ping, base_ns + FRAME_NS * 4u64)
 }
 
 test "warm steady-state frame with no exits stays zero heap allocs and Scene.trim reclaims fade buffers" {
     // Plain scene without fade_exit.
-    let papp = CardApp { open: true, fade: false }
-    let pw = ui.Scene.open<CardMsg>(32u64, 400.0, 300.0)
-    let psh = ui.Window.headless(.Dark)
-    let _ = step_card(mut pw, mut papp, mut psh, FRAME_NS)
-    ui.dispatch_with(mut pw, mut papp, .Ping, card_app_draw, card_app_on)
-    let _ = step_card(mut pw, mut papp, mut psh, FRAME_NS * 2u64)
+    let (pw, papp, psh) = open_card(CardApp { fade: false }, 32, .Dark)
+    send_card(mut pw, mut papp, mut psh, .Ping, FRAME_NS * 2u64)
     let pa0 = std.perf.heap_allocs()
     warm_steady_steps(mut pw, mut papp, mut psh, FRAME_NS * 2u64)
     assert std.perf.heap_allocs() == pa0
 
     // Scene with an open fade_exit card (no exits happening).
-    let fapp = CardApp { open: true, fade: true }
-    let fw = ui.Scene.open<CardMsg>(32u64, 400.0, 300.0)
-    let fsh = ui.Window.headless(.Dark)
-    let _ = step_card(mut fw, mut fapp, mut fsh, FRAME_NS)
-    ui.dispatch_with(mut fw, mut fapp, .Ping, card_app_draw, card_app_on)
-    let _ = step_card(mut fw, mut fapp, mut fsh, FRAME_NS * 2u64)
+    let (fw, fapp, fsh) = open_card(CardApp {}, 32, .Dark)
+    send_card(mut fw, mut fapp, mut fsh, .Ping, FRAME_NS * 2u64)
     assert fsh.core.fb.text.len() == 0u64
     let fa0 = std.perf.heap_allocs()
     warm_steady_steps(mut fw, mut fapp, mut fsh, FRAME_NS * 2u64)
@@ -413,26 +406,20 @@ test "Instant mode never treats live fade_exit snapshots as ghost runs or icons"
     let (n_badge, _) = count_icons(buf, sh.core.fb.icons.view_of(), b"trash.fill")
     assert n_title == 1u64 && n_badge == 1u64
 
-    ui.dispatch_with(mut w, mut app, .Toggle, card_app_draw, card_app_on)
-    let _ = step_card(mut w, mut app, mut sh, FRAME_NS * 2u64)
+    send_card(mut w, mut app, mut sh, .Toggle, FRAME_NS * 2u64)
     assert w.slab.shown.exiting_from.to_u64() == w.slab.shown.id.len()
     assert sh.core.fb.runs.len() == 1u64 && sh.core.fb.icons.len() == 0u64
 }
 
 test "fading text on a dark card in Light theme preserves RUN_ON_DARK polarity and combined opacity" {
-    let app = CardApp { open: true, fade: true, card_opacity: 0.5, text_opacity: 0.8 }
-    let w = ui.Scene.open<CardMsg>(32u64, 400.0, 300.0)
-    let sh = ui.Window.headless(.Light)
-    let _ = step_card(mut w, mut app, mut sh, FRAME_NS)
-    let t0: u64 = 2_000_000_000u64
-    let _ = step_card(mut w, mut app, mut sh, t0)
+    let (w, app, sh) = open_card(CardApp { card_opacity: 0.5, text_opacity: 0.8 }, 32, .Light)
+    let _ = step_card(mut w, mut app, mut sh, SETTLE_NS)
     let title = ui.key("root").child("card").child("title")
     let live_a = w.slab.shown.alpha[w.slab.shown.find(title) ?? 0u64]
     assert (live_a - 0.4).abs() < 0.001
 
     // Even when the card opacity is 0.5, `1.0 * 0.5 >= 0.5` keeps dark backdrop polarity.
-    ui.dispatch_with(mut w, mut app, .Toggle, card_app_draw, card_app_on)
-    let _ = step_card(mut w, mut app, mut sh, t0 + FRAME_NS)
+    send_card(mut w, mut app, mut sh, .Toggle, SETTLE_NS + FRAME_NS)
     let g_a = w.slab.shown.alpha[w.slab.shown.find(title) ?? 0u64]
     assert g_a > 0.0 && g_a <= live_a + 0.001
     let buf = frame_text_buf(w, sh)
@@ -634,18 +621,9 @@ test "re-entering a fading child under a translucent parent preserves presented 
     assert (w.slab.shown.alpha[w.slab.shown.find(child) ?? 0u64] - 0.8).abs() < 0.001
 }
 
-@derive(Eq, Show, Copy)
-enum FieldGhostMsg { Toggle, Nop }
-
-@derive(Copy)
-struct FieldGhostApp {
-    open: bool = true
-    empty_decl: bool = false
-}
-
-priv fn draw_field_stub(mut v: ui.View<FieldGhostMsg>, key: str, value: str, font: ui.Font) {
+priv fn draw_field_stub(mut v: ui.View<CardMsg>, key: str, value: str, font: ui.Font) {
     let st = v.style(ui.Style { font })
-    v.button_box(key, value, .Fixed(80.0), .Fixed(28.0), st, .Nop)
+    v.button_box(key, value, .Fixed(80.0), .Fixed(28.0), st, .Ping)
     let ix = v.decl.len() - 1u64
     v.decl.msg[ix] = .None
     v.decl.has_routes = true
@@ -658,32 +636,23 @@ priv fn draw_field_stub(mut v: ui.View<FieldGhostMsg>, key: str, value: str, fon
     })
 }
 
-priv fn field_ghost_app_draw(s: FieldGhostApp, mut v: ui.View<FieldGhostMsg>) {
-    v.col("root", ui.Box {}, |mut v| {
+priv fn draw_field_card(s: CardApp, mut v: ui.View<CardMsg>, val: str) {
+    v.col("root", ui.Box {}, { mut v =>
         if s.open {
             let card_st = v.style(ui.Style { fade_exit: true })
-            v.col("card", ui.Box { style: card_st, w: .Fixed(200.0), h: .Fixed(60.0) }, |mut v| {
-                let val = if s.empty_decl { "" } else { "abc" }
+            v.col("card", ui.Box { style: card_st, w: .Fixed(200.0), h: .Fixed(60.0) }, { mut v =>
                 draw_field_stub(mut v, "fld", val, ui.Font.sized(15.0, ui.FACE_MEDIUM))
             })
         }
     })
 }
 
-priv fn field_ghost_app_on(mut s: FieldGhostApp, move msg: FieldGhostMsg, move cmds: ui.Cmds<FieldGhostMsg>) -> ui.Cmds<FieldGhostMsg> {
-    if msg is .Toggle { s.open = !s.open }
-    cmds
-}
+priv fn field_ghost_draw(s: CardApp, mut v: ui.View<CardMsg>) { draw_field_card(s, mut v, "abc") }
+priv fn empty_field_draw(s: CardApp, mut v: ui.View<CardMsg>) { draw_field_card(s, mut v, "") }
 
 test "exiting field ghost preserves shown.field_text preedit and field_slides scroll offset and min_w" {
-    let app = FieldGhostApp { open: true, empty_decl: false }
-    let w = ui.Scene.open<FieldGhostMsg>(16u64, 300.0, 120.0)
-    let sh = ui.Window.headless(.Dark)
-    let t0: u64 = 2_000_000_000u64
-    w.input_with(mut app, .Tick { now_ns: FRAME_NS }, field_ghost_app_draw, field_ghost_app_on)
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, field_ghost_app_draw)
-    w.input_with(mut app, .Tick { now_ns: t0 }, field_ghost_app_draw, field_ghost_app_on)
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, field_ghost_app_draw)
+    let (w, app, sh) = open_card_with(field_ghost_draw, 300.0, 120.0)
+    let _ = step_card_with(mut w, mut app, mut sh, field_ghost_draw, SETTLE_NS)
 
     let fld = ui.key("root").child("card").child("fld")
     let fi = (w.slab.shown.find(fld) ?? 0u64).to_u32()
@@ -694,11 +663,8 @@ test "exiting field ghost preserves shown.field_text preedit and field_slides sc
     w.slab.shown.field_slides.push(ui.engine.TextSlide { node: fi, dx: -42.5, dy: 0.0, fade_y: 4.0, min_w: 220.0 })
 
     // Unmount and verify ghost TextRun keeps preedit bytes (not "abc"), font, slide, min_w, and left align.
-    ui.dispatch_with(mut w, mut app, .Toggle, field_ghost_app_draw, field_ghost_app_on)
-    w.input_with(mut app, .Tick { now_ns: t0 + FRAME_NS }, field_ghost_app_draw, field_ghost_app_on)
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, field_ghost_app_draw)
-    w.input_with(mut app, .Tick { now_ns: t0 + FRAME_NS * 2u64 }, field_ghost_app_draw, field_ghost_app_on)
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, field_ghost_app_draw)
+    toggle_card_with(mut w, mut app, mut sh, field_ghost_draw, SETTLE_NS + FRAME_NS)
+    let _ = step_card_with(mut w, mut app, mut sh, field_ghost_draw, SETTLE_NS + FRAME_NS * 2u64)
     let buf = sh.core.fb.text.view_of()
     let (n_pre, r_pre) = count_runs(buf, sh.core.fb.runs.view_of(), b"a\xe3\x81\xab\xe3\x81\xbb\xe3\x82\x93bc")
     let (n_raw, _) = count_runs(buf, sh.core.fb.runs.view_of(), b"abc")
@@ -711,11 +677,7 @@ test "exiting field ghost preserves shown.field_text preedit and field_slides sc
     assert r_pre.rgba[3u64] > 0u8 && r_pre.rgba[3u64] < 255u8
 
     // Empty-decl field exiting with a long (>1024 B) IME preedit reserves enough fade_bytes without trapping.
-    let eapp = FieldGhostApp { open: true, empty_decl: true }
-    let ew = ui.Scene.open<FieldGhostMsg>(16u64, 300.0, 120.0)
-    let esh = ui.Window.headless(.Dark)
-    ew.input_with(mut eapp, .Tick { now_ns: FRAME_NS }, field_ghost_app_draw, field_ghost_app_on)
-    let _ = ew.step_with(eapp, mut esh, ui.OutlineText {}, field_ghost_app_draw)
+    let (ew, eapp, esh) = open_card_with(empty_field_draw, 300.0, 120.0)
     let efi = (ew.slab.shown.find(fld) ?? 0u64).to_u32()
     ew.slab.shown.field_preedit_node = efi
     ew.slab.shown.field_text.clear()
@@ -723,9 +685,7 @@ test "exiting field ghost preserves shown.field_text preedit and field_slides sc
     ew.slab.shown.field_slides.clear()
     ew.slab.shown.field_slides.push(ui.engine.TextSlide { node: efi, dx: -100.0, dy: 0.0, fade_y: 0.0, min_w: 500.0 })
 
-    ui.dispatch_with(mut ew, mut eapp, .Toggle, field_ghost_app_draw, field_ghost_app_on)
-    ew.input_with(mut eapp, .Tick { now_ns: FRAME_NS * 2u64 }, field_ghost_app_draw, field_ghost_app_on)
-    let _ = ew.step_with(eapp, mut esh, ui.OutlineText {}, field_ghost_app_draw)
+    toggle_card_with(mut ew, mut eapp, mut esh, empty_field_draw, FRAME_NS * 2u64)
     assert esh.core.fb.runs.len() == 1u64
     let er = esh.core.fb.runs[0u64]
     assert er.byte_len == 1200u32
@@ -736,18 +696,9 @@ test "exiting field ghost preserves shown.field_text preedit and field_slides sc
     assert ebuf[eoff] == 48u8 && ebuf[eoff + 1199u64] == 57u8
 }
 
-@derive(Eq, Show, Copy)
-enum NonFadePreeditMsg { HideBox, Ping }
-
-@derive(Copy)
-struct NonFadePreeditApp {
-    show_box: bool = true
-    ping: u64 = 0u64
-}
-
-priv fn non_fade_preedit_app_draw(s: NonFadePreeditApp, mut v: ui.View<NonFadePreeditMsg>) {
+priv fn non_fade_preedit_draw(s: CardApp, mut v: ui.View<CardMsg>) {
     v.col("root", ui.Box { gap: 2.0 }, |mut v| {
-        if s.show_box {
+        if s.open {
             let box_st = v.style(ui.Style { fade_exit: true, bg: .Some(ui.Theme.dark().surface) })
             v.col("box", ui.Box { style: box_st, w: .Fixed(40.0), h: .Fixed(20.0) }, |mut _v| {})
         }
@@ -756,38 +707,24 @@ priv fn non_fade_preedit_app_draw(s: NonFadePreeditApp, mut v: ui.View<NonFadePr
     let _ = s.ping
 }
 
-priv fn non_fade_preedit_app_on(mut s: NonFadePreeditApp, move msg: NonFadePreeditMsg, move cmds: ui.Cmds<NonFadePreeditMsg>) -> ui.Cmds<NonFadePreeditMsg> {
-    match move msg {
-        .HideBox => { s.show_box = false }
-        .Ping => { s.ping += 1u64 }
-    }
-    cmds
-}
-
 @budget(max_heap_allocs: 0)
-priv fn non_fade_preedit_rebuild(mut w: ui.Scene<NonFadePreeditMsg>, mut app: NonFadePreeditApp, mut sh: ui.Window, t_ns: u64) -> ui.engine.FrameKind {
-    ui.dispatch_with(mut w, mut app, .Ping, non_fade_preedit_app_draw, non_fade_preedit_app_on)
-    w.input_with(mut app, .Tick { now_ns: t_ns }, non_fade_preedit_app_draw, non_fade_preedit_app_on)
-    w.step_with(app, mut sh, ui.OutlineText {}, non_fade_preedit_app_draw)
+priv fn non_fade_preedit_rebuild(
+    mut w: ui.Scene<CardMsg>, mut app: CardApp, mut sh: ui.Window, t_ns: u64,
+) -> ui.engine.FrameKind {
+    ui.dispatch_with(mut w, mut app, .Ping, non_fade_preedit_draw, card_app_on)
+    step_card_with(mut w, mut app, mut sh, non_fade_preedit_draw, t_ns)
 }
 
 test "active IME preedit on a non-fading field does not allocate ghost_payload on message rebuild" {
-    let app = NonFadePreeditApp {}
-    let w = ui.Scene.open<NonFadePreeditMsg>(16u64, 240.0, 120.0)
-    let sh = ui.Window.headless(.Dark)
+    let (w, app, sh) = open_card_with(non_fade_preedit_draw, 240.0, 120.0)
     let t: u64 = FRAME_NS
-    w.input_with(mut app, .Tick { now_ns: t }, non_fade_preedit_app_draw, non_fade_preedit_app_on)
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, non_fade_preedit_app_draw)
 
     // Hide the payload-less fading box, then step one Paint so both rotating Shown buffers hold
     // fade_exit_count == 0 and ghost_payload_cap == 0 while the box ghost is still alive.
     t += FRAME_NS
-    ui.dispatch_with(mut w, mut app, .HideBox, non_fade_preedit_app_draw, non_fade_preedit_app_on)
-    w.input_with(mut app, .Tick { now_ns: t }, non_fade_preedit_app_draw, non_fade_preedit_app_on)
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, non_fade_preedit_app_draw)
+    toggle_card_with(mut w, mut app, mut sh, non_fade_preedit_draw, t)
     t += FRAME_NS
-    w.input_with(mut app, .Tick { now_ns: t }, non_fade_preedit_app_draw, non_fade_preedit_app_on)
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, non_fade_preedit_app_draw)
+    let _ = step_card_with(mut w, mut app, mut sh, non_fade_preedit_draw, t)
     assert w.slab.shown.fade_exit_count == 0u64 && w.slab.prev.fade_exit_count == 0u64
     assert w.slab.shown.ghost_payload_cap == 0u64 && w.slab.prev.ghost_payload_cap == 0u64
     assert w.slab.shown.id.len() > w.slab.shown.exiting_from.to_u64()
@@ -851,16 +788,14 @@ test "exiting multiline field ghost keeps scaled top_inset and scroll_y height a
         let sh = ui.Window.headless(.Dark)
         let _ = w.eph.set_scale_xy(ui.key("root"), 1.0, zy, 0.0, 0.0)
         let t = FRAME_NS
-        w.input_with(mut app, .Tick { now_ns: t }, ml_ghost_draw, card_app_on)
-        let _ = w.step_with(app, mut sh, ui.OutlineText {}, ml_ghost_draw)
+        let _ = step_card_with(mut w, mut app, mut sh, ml_ghost_draw, t)
         assert_ml_ghost_run(sh.core.fb, zy)
 
         // Unmount (live -> ghost), then rebuild again (ghost -> ghost) while still fading out.
         for msg in [CardMsg.Toggle, CardMsg.Ping] {
             t += FRAME_NS
             ui.dispatch_with(mut w, mut app, msg, ml_ghost_draw, card_app_on)
-            w.input_with(mut app, .Tick { now_ns: t }, ml_ghost_draw, card_app_on)
-            let fk = w.step_with(app, mut sh, ui.OutlineText {}, ml_ghost_draw)
+            let fk = step_card_with(mut w, mut app, mut sh, ml_ghost_draw, t)
             assert fk is .Rebuild
             assert w.slab.shown.id.len() > w.slab.shown.exiting_from.to_u64()
             assert_ml_ghost_run(sh.core.fb, zy)
@@ -868,44 +803,36 @@ test "exiting multiline field ghost keeps scaled top_inset and scroll_y height a
     }
 }
 
-priv fn image_card_draw(s: CardApp, mut v: ui.View<CardMsg>) {
+priv fn draw_small_card(
+    s: CardApp, mut v: ui.View<CardMsg>, style: ui.Style, body: (mut ui.View<CardMsg>) -> (),
+) {
     v.col("root", ui.Box {}, { mut root =>
         if s.open {
-            let st = root.style(ui.Style {
-                fade_exit: s.fade
-                bg: .Some(ui.Color.srgb(20, 22, 26, 1.0))
-            })
-            root.col("card", ui.Box { style: st, w: .Fixed(120.0), h: .Fixed(120.0) }, { mut card =>
-                card.image("photo", ui.Size { w: 64.0, h: 64.0 }, ui.ImageId { raw: 42 })
-                card.image("empty_img", ui.Size { w: 16.0, h: 16.0 }, ui.ImageId.none())
-                card.spacer("gap", .Fixed(8.0), .Fixed(8.0))
-            })
+            let st = root.style(style)
+            root.col("card", ui.Box { style: st, w: .Fixed(120.0), h: .Fixed(120.0) }, body)
         }
+    })
+}
+
+priv fn image_card_draw(s: CardApp, mut v: ui.View<CardMsg>) {
+    let style = ui.Style { fade_exit: s.fade, bg: .Some(ui.Color.srgb(20, 22, 26, 1.0)) }
+    draw_small_card(s, mut v, style, { mut card =>
+        card.image("photo", ui.Size { w: 64.0, h: 64.0 }, ui.ImageId { raw: 42 })
+        card.image("empty_img", ui.Size { w: 16.0, h: 16.0 }, ui.ImageId.none())
+        card.spacer("gap", .Fixed(8.0), .Fixed(8.0))
     })
     let _ = s.ping
 }
 
-priv fn step_image_card(
-    mut w: ui.Scene<CardMsg>, mut app: CardApp, mut sh: ui.Window, t_ns: u64,
-) {
-    w.input_with(mut app, .Tick { now_ns: t_ns }, image_card_draw, card_app_on)
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, image_card_draw)
-}
-
 test "fade_exit container fades an image without text bytes, skips empty spacers, and trims" {
-    let app = CardApp {}
-    let w = ui.Scene.open<CardMsg>(16, 200.0, 200.0)
-    let sh = ui.Window.headless(.Dark)
-    let t0: u64 = 2_000_000_000
-    step_image_card(mut w, mut app, mut sh, FRAME_NS)
-    step_image_card(mut w, mut app, mut sh, t0)
+    let (w, app, sh) = open_card_with(image_card_draw, 200.0, 200.0)
+    let _ = step_card_with(mut w, mut app, mut sh, image_card_draw, SETTLE_NS)
     assert sh.core.fb.images.len() == 1
     assert sh.core.fb.images[0].image == 42
 
     // Close the image-only card: no fade_bytes are spliced, yet the image fades with the card.
-    ui.dispatch_with(mut w, mut app, .Toggle, image_card_draw, card_app_on)
-    step_image_card(mut w, mut app, mut sh, t0 + FRAME_NS)
-    step_image_card(mut w, mut app, mut sh, t0 + FRAME_NS * 3)
+    toggle_card_with(mut w, mut app, mut sh, image_card_draw, SETTLE_NS + FRAME_NS)
+    let _ = step_card_with(mut w, mut app, mut sh, image_card_draw, SETTLE_NS + FRAME_NS * 3)
     let card = ui.key("root").child("card")
     assert w.slab.shown.find(card.child("empty_img")) is .None
     assert w.slab.shown.find(card.child("gap")) is .None
@@ -930,20 +857,20 @@ test "fade_exit container fades an image without text bytes, skips empty spacers
     w.trim()
     assert w.slab.shown.ghost_payload_cap > 0
     let allocs = std.perf.heap_allocs()
-    step_image_card(mut w, mut app, mut sh, t0 + FRAME_NS * 4)
+    let _ = step_card_with(mut w, mut app, mut sh, image_card_draw, SETTLE_NS + FRAME_NS * 4)
     assert std.perf.heap_allocs() == allocs
     assert sh.core.fb.images.len() == 1
 
     // A rebuild while fading carries the image ghost forward with strictly lower alpha.
     ui.dispatch_with(mut w, mut app, .Ping, image_card_draw, card_app_on)
-    step_image_card(mut w, mut app, mut sh, t0 + FRAME_NS * 6)
+    let _ = step_card_with(mut w, mut app, mut sh, image_card_draw, SETTLE_NS + FRAME_NS * 6)
     assert sh.core.fb.images.len() == 1
     let a2 = std.simd.f16x4.to_array(sh.core.fb.images[0].tint)[3].to_f32()
     assert a2 < a1
 
     // Once the fade finishes, the ghost image disappears and trim reclaims ghost_payload.
     for k in 7u64..180u64 {
-        step_image_card(mut w, mut app, mut sh, t0 + FRAME_NS * k)
+        let _ = step_card_with(mut w, mut app, mut sh, image_card_draw, SETTLE_NS + FRAME_NS * k)
     }
     assert sh.core.fb.images.is_empty()
     assert w.slab.shown.ghost_payload.is_empty()
@@ -957,75 +884,50 @@ test "fade_exit container fades an image without text bytes, skips empty spacers
     let wi = ui.Scene.open<CardMsg>(16, 200.0, 200.0)
     wi.prefer(.Instant)
     let shi = ui.Window.headless(.Dark)
-    step_image_card(mut wi, mut app_i, mut shi, FRAME_NS)
+    let _ = step_card_with(mut wi, mut app_i, mut shi, image_card_draw, FRAME_NS)
     assert shi.core.fb.images.len() == 1
-    ui.dispatch_with(mut wi, mut app_i, .Toggle, image_card_draw, card_app_on)
-    step_image_card(mut wi, mut app_i, mut shi, FRAME_NS * 2)
+    toggle_card_with(mut wi, mut app_i, mut shi, image_card_draw, FRAME_NS * 2)
     assert shi.core.fb.images.is_empty()
 }
 
 priv fn image_icon_card_draw(s: CardApp, mut v: ui.View<CardMsg>) {
-    v.col("root", ui.Box {}, { mut root =>
-        if s.open {
-            let st = root.style(ui.Style { fade_exit: true })
-            root.col("card", ui.Box { style: st, w: .Fixed(120.0), h: .Fixed(120.0) }, { mut card =>
-                card.image("photo", ui.Size { w: 48.0, h: 48.0 }, ui.ImageId { raw: 7 })
-                card.system_symbol("badge", "trash.fill", 16.0, 14.0, 1, .StyleInk)
-            })
-        }
+    draw_small_card(s, mut v, ui.Style { fade_exit: true }, { mut card =>
+        card.image("photo", ui.Size { w: 48.0, h: 48.0 }, ui.ImageId { raw: 7 })
+        card.system_symbol("badge", "trash.fill", 16.0, 14.0, 1, .StyleInk)
     })
 }
 
 test "fade_exit card with image and icon emits both ghosts and drops them on re-entry" {
-    let app = CardApp {}
-    let w = ui.Scene.open<CardMsg>(16, 200.0, 200.0)
-    let sh = ui.Window.headless(.Dark)
-    w.input_with(mut app, .Tick { now_ns: FRAME_NS }, image_icon_card_draw, card_app_on)
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, image_icon_card_draw)
+    let (w, app, sh) = open_card_with(image_icon_card_draw, 200.0, 200.0)
 
-    ui.dispatch_with(mut w, mut app, .Toggle, image_icon_card_draw, card_app_on)
-    w.input_with(mut app, .Tick { now_ns: FRAME_NS * 2 }, image_icon_card_draw, card_app_on)
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, image_icon_card_draw)
+    toggle_card_with(mut w, mut app, mut sh, image_icon_card_draw, FRAME_NS * 2)
     assert sh.core.fb.images.len() == 1
     assert sh.core.fb.images[0].image == 7
     assert sh.core.fb.icons.len() == 1
 
     // Re-entering drops the exiting image and icon ghosts without duplicating either.
-    ui.dispatch_with(mut w, mut app, .Toggle, image_icon_card_draw, card_app_on)
-    w.input_with(mut app, .Tick { now_ns: FRAME_NS * 3 }, image_icon_card_draw, card_app_on)
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, image_icon_card_draw)
+    toggle_card_with(mut w, mut app, mut sh, image_icon_card_draw, FRAME_NS * 3)
     assert w.slab.shown.exiting_from.to_u64() == w.slab.shown.id.len()
     assert sh.core.fb.images.len() == 1
     assert sh.core.fb.icons.len() == 1
 }
 priv fn external_image_card_draw(s: CardApp, mut v: ui.View<CardMsg>) {
-    v.col("root", ui.Box {}, { mut root =>
-        if s.open {
-            let st = root.style(ui.Style { fade_exit: true })
-            root.col("card", ui.Box { style: st, w: .Fixed(120.0), h: .Fixed(120.0) }, { mut card =>
-                let ext = ui.ImageId.external(ui.ExternalSlot { raw: 2 })
-                card.image("ext", ui.Size { w: 48.0, h: 48.0 }, ext)
-                card.image("empty_img", ui.Size { w: 16.0, h: 16.0 }, ui.ImageId.none())
-            })
-        }
+    draw_small_card(s, mut v, ui.Style { fade_exit: true }, { mut card =>
+        let ext = ui.ImageId.external(ui.ExternalSlot { raw: 2 })
+        card.image("ext", ui.Size { w: 48.0, h: 48.0 }, ext)
+        card.image("empty_img", ui.Size { w: 16.0, h: 16.0 }, ui.ImageId.none())
     })
 }
 
 test "fade_exit skips external-slot images in snapshots and ghost emission" {
-    let app = CardApp {}
-    let w = ui.Scene.open<CardMsg>(16, 200.0, 200.0)
-    let sh = ui.Window.headless(.Dark)
+    let (w, app, sh) = open_card_with(external_image_card_draw, 200.0, 200.0)
     let ext = ui.ImageId.external(ui.ExternalSlot { raw: 2 })
-    w.input_with(mut app, .Tick { now_ns: FRAME_NS }, external_image_card_draw, card_app_on)
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, external_image_card_draw)
     assert sh.core.fb.images.len() == 1
     assert sh.core.fb.images[0].image == ext.raw
     assert w.slab.shown.fade_images.is_empty()
     assert w.slab.shown.fade_images_cap == 0
 
-    ui.dispatch_with(mut w, mut app, .Toggle, external_image_card_draw, card_app_on)
-    w.input_with(mut app, .Tick { now_ns: FRAME_NS * 2 }, external_image_card_draw, card_app_on)
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, external_image_card_draw)
+    toggle_card_with(mut w, mut app, mut sh, external_image_card_draw, FRAME_NS * 2)
     assert w.slab.shown.find(ui.key("root").child("card").child("ext")) is .None
     assert w.slab.shown.fade_images.is_empty()
     assert sh.core.fb.images.is_empty()

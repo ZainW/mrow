@@ -132,6 +132,14 @@ priv fn frame(mut w: ui.Scene<Msg>, mut app: Rows, mut shell: ui.FakeShell, t_ns
     w.step_with(app, mut shell, ui.OutlineText {}, rows_draw)
 }
 
+priv fn open_rows() -> (ui.Scene<Msg>, Rows, ui.FakeShell) {
+    let app = Rows {}
+    let w = ui.Scene.open<Msg>(64, 400.0, 600.0)
+    let shell = ui.FakeShell {}
+    let _ = frame(mut w, mut app, mut shell, FRAME_NS)
+    (w, app, shell)
+}
+
 priv fn y_of(w: ui.Scene<Msg>, id: ui.Id) -> f32 {
     match w.slab.shown.find(id) {
         Option.Some { value } => w.slab.shown.presented[value].y
@@ -203,10 +211,7 @@ test "assert_clean counts a jump the speed does not explain as a pop, and a step
 }
 
 test "the frame a message moves a row shows it where it was, and a tick then paints it on its way" {
-    let app = Rows {}
-    let w = ui.Scene.open<Msg>(64, 400.0, 600.0)
-    let shell = ui.FakeShell {}
-    let _ = frame(mut w, mut app, mut shell, FRAME_NS)
+    let (w, app, shell) = open_rows()
     let a = side("a")
     assert y_of(w, a) == 0.0 && !w.wants_frame()
     ui.dispatch_with(mut w, mut app, Msg.Down, rows_draw, rows_on)
@@ -219,10 +224,7 @@ test "the frame a message moves a row shows it where it was, and a tick then pai
 }
 
 test "a row that leaves fades as a ghost out of hit testing while the rows below slide up, then is gone" {
-    let app = Rows {}
-    let w = ui.Scene.open<Msg>(64, 400.0, 600.0)
-    let shell = ui.FakeShell {}
-    let _ = frame(mut w, mut app, mut shell, FRAME_NS)
+    let (w, app, shell) = open_rows()
     let b = side("b")
     let c = side("c")
     let n = w.slab.v.decl.len()
@@ -263,10 +265,7 @@ test "a row that leaves fades as a ghost out of hit testing while the rows below
 }
 
 test "a new row fades in from nothing" {
-    let app = Rows {}
-    let w = ui.Scene.open<Msg>(64, 400.0, 600.0)
-    let shell = ui.FakeShell {}
-    let _ = frame(mut w, mut app, mut shell, FRAME_NS)
+    let (w, app, shell) = open_rows()
     ui.dispatch_with(mut w, mut app, Msg.Add, rows_draw, rows_on)
     let e = side("e")
     let fade = ui.engine.MotionTrace.new(64)
@@ -281,10 +280,7 @@ test "a new row fades in from nothing" {
 }
 
 test "a shared chip grows out of the rect it left, leaves no ghost, and lands on its new target" {
-    let app = Rows {}
-    let w = ui.Scene.open<Msg>(64, 400.0, 600.0)
-    let shell = ui.FakeShell {}
-    let _ = frame(mut w, mut app, mut shell, FRAME_NS)
+    let (w, app, shell) = open_rows()
     let old = w.slab.shown.presented[w.slab.shown.find(side("chip")) ?? 0]
     ui.dispatch_with(mut w, mut app, Msg.Open, rows_draw, rows_on)
     let _ = frame(mut w, mut app, mut shell, FRAME_NS * 2)
@@ -404,10 +400,7 @@ priv fn warm_motion(mut w: ui.Scene<Msg>, mut app: Rows, mut shell: ui.FakeShell
 }
 
 test "moving, fading and settling frames on a warm slab stay inside a zero-allocation budget" {
-    let app = Rows {}
-    let w = ui.Scene.open<Msg>(64, 400.0, 600.0)
-    let shell = ui.FakeShell {}
-    let _ = frame(mut w, mut app, mut shell, FRAME_NS)
+    let (w, app, shell) = open_rows()
     ui.dispatch_with(mut w, mut app, Msg.Toggle, rows_draw, rows_on)
     for k: u64 in 2..40 { let _ = frame(mut w, mut app, mut shell, FRAME_NS * k) }
     ui.dispatch_with(mut w, mut app, Msg.Toggle, rows_draw, rows_on)
@@ -514,16 +507,13 @@ pub enum ChurnMsg { Swap }
 pub struct ExactCapApp { wave: u64 = 0u64 }
 
 priv fn wave_key(wave: u64, slot: u64) -> str {
-    let w = wave % 4u64
-    if w == 0u64 {
-        if slot == 0 { "a0" } else if slot == 1 { "a1" } else if slot == 2 { "a2" } else if slot == 3 { "a3" } else if slot == 4 { "a4" } else if slot == 5 { "a5" } else { "a6" }
-    } else if w == 1u64 {
-        if slot == 0 { "b0" } else if slot == 1 { "b1" } else if slot == 2 { "b2" } else if slot == 3 { "b3" } else if slot == 4 { "b4" } else if slot == 5 { "b5" } else { "b6" }
-    } else if w == 2u64 {
-        if slot == 0 { "c0" } else if slot == 1 { "c1" } else if slot == 2 { "c2" } else if slot == 3 { "c3" } else if slot == 4 { "c4" } else if slot == 5 { "c5" } else { "c6" }
-    } else {
-        if slot == 0 { "d0" } else if slot == 1 { "d1" } else if slot == 2 { "d2" } else if slot == 3 { "d3" } else if slot == 4 { "d4" } else if slot == 5 { "d5" } else { "d6" }
-    }
+    let keys = [
+        ["a0", "a1", "a2", "a3", "a4", "a5", "a6"],
+        ["b0", "b1", "b2", "b3", "b4", "b5", "b6"],
+        ["c0", "c1", "c2", "c3", "c4", "c5", "c6"],
+        ["d0", "d1", "d2", "d3", "d4", "d5", "d6"],
+    ]
+    keys[wave % 4u64][if slot < 6u64 { slot } else { 6u64 }].clone()
 }
 
 priv fn exact_cap_app_draw(s: ExactCapApp, mut v: ui.View<ChurnMsg>) {
@@ -685,18 +675,14 @@ pub struct ShareBoxApp { moved: bool = false }
 
 priv fn share_box_app_draw(s: ShareBoxApp, mut v: ui.View<ShareBoxMsg>) {
     v.row("root", ui.Box {}, |mut v| {
-        if !s.moved {
-            v.col("box_a", ui.Box { w: ui.Sizing.Fixed { pt: 80.0 }, h: ui.Sizing.Fixed { pt: 40.0 } }, |mut v| {
-                v.shared("card")
-                v.text("lbl", "hi", ui.StyleId.none())
-            })
-        } else {
+        if s.moved {
             v.spacer("sp", ui.Sizing.Fixed { pt: 150.0 }, ui.Sizing.Fixed { pt: 40.0 })
-            v.col("box_b", ui.Box { w: ui.Sizing.Fixed { pt: 80.0 }, h: ui.Sizing.Fixed { pt: 40.0 } }, |mut v| {
-                v.shared("card")
-                v.text("lbl", "hi", ui.StyleId.none())
-            })
         }
+        let key = if s.moved { "box_b" } else { "box_a" }
+        v.col(key, ui.Box { w: .Fixed { pt: 80.0 }, h: .Fixed { pt: 40.0 } }, { mut v =>
+            v.shared("card")
+            v.text("lbl", "hi", ui.StyleId.none())
+        })
     })
 }
 
@@ -836,6 +822,35 @@ test "TRACKS_PER_NODE matches the exhaustive ui.Prop count and holds all tracks 
     assert tr.items.len() == ui.engine.TRACKS_PER_NODE
 }
 
+priv fn bg_at(
+    tr: ui.engine.Tracks, id: ui.Id, base: ui.Style, now_ns: u64,
+) -> ui.Color needs { std.test.Asserts } {
+    let st = base
+    tr.surface_at(id, mut st, now_ns)
+    let assert .Some(c) = st.bg
+    c
+}
+
+priv fn start_surface(id: ui.Id, from_rgba: [f32; 4], to: ui.Style) -> ui.engine.Tracks {
+    let tr = ui.engine.Tracks.new(8u64)
+    let from = ui.handoff.StyleTarget { fill_rgba: from_rgba, alpha: 1.0 }
+    tr.surface_to(id, from, ui.handoff.StyleTarget { alpha: 0.0 }, to, 0u64)
+    tr
+}
+
+priv fn find_track(
+    tr: ui.engine.Tracks, id: ui.Id, prop: ui.Prop,
+) -> ui.engine.Moving needs { std.test.Asserts } {
+    let found: Option<ui.engine.Moving> = .None
+    for it in tr.items {
+        if it.id != id || it.prop != prop { continue }
+        assert found is .None
+        found = .Some(it)
+    }
+    let assert .Some(m) = found
+    m
+}
+
 test "Tracks.surface_to interpolates fill color in premultiplied RGBA without dark fringes or NaN" {
     let tr = ui.engine.Tracks.new(8u64)
     let id = ui.key("premul-fade")
@@ -869,46 +884,33 @@ test "Tracks.surface_to interpolates fill color in premultiplied RGBA without da
         }
     }
     assert best_ns > 0u64 && best_err < 0.02
-    let mid = target_style
-    tr.surface_at(id, mut mid, best_ns)
-    let .Some(mc) = mid.bg else { assert false; return }
+    let mc = bg_at(tr, id, target_style, best_ns)
     assert (mc.r - 1.0).abs() < 1.0e-5 && mc.g == 0.0 && mc.b == 0.0 && (mc.a - 0.5).abs() < 0.02
 
     // At settlement (a == 0), readback returns (0, 0, 0, 0) with no NaN.
-    let done = target_style
-    tr.surface_at(id, mut done, 5_000_000_000u64)
-    assert done.bg == .Some(ui.Color.clear())
+    assert bg_at(tr, id, target_style, 5_000_000_000u64) == ui.Color.clear()
 
     // Reverse fade: transparent black -> red preserves RGB (1, 0, 0) mid-flight.
-    let tr2 = ui.engine.Tracks.new(8u64)
     let red_style = ui.Style {
         bg: .Some(ui.Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 })
         transition: .Curve(spring)
     }
-    tr2.surface_to(id, ui.handoff.StyleTarget { fill_rgba: [0.0, 0.0, 0.0, 0.0], alpha: 1.0 }, still, red_style, 0u64)
-    let rev = red_style
-    tr2.surface_at(id, mut rev, best_ns)
-    let .Some(rc) = rev.bg else { assert false; return }
+    let tr2 = start_surface(id, [0.0, 0.0, 0.0, 0.0], red_style)
+    let rc = bg_at(tr2, id, red_style, best_ns)
     assert (rc.r - 1.0).abs() < 1.0e-5 && rc.g == 0.0 && rc.b == 0.0 && (rc.a - 0.5).abs() < 0.02
 
     // Equal premultiplied red (0.5 * 1.0 == 1.0 * 0.5) keeps premultiplied red constant while alpha moves.
-    let tr3 = ui.engine.Tracks.new(8u64)
     let half_style = ui.Style {
         bg: .Some(ui.Color { r: 1.0, g: 0.0, b: 0.0, a: 0.5 })
         transition: .Curve(spring)
     }
-    tr3.surface_to(id, ui.handoff.StyleTarget { fill_rgba: [0.5, 0.0, 0.0, 1.0], alpha: 1.0 }, still, half_style, 0u64)
-    let eq_mid = half_style
-    tr3.surface_at(id, mut eq_mid, best_ns)
-    let .Some(ec) = eq_mid.bg else { assert false; return }
+    let tr3 = start_surface(id, [0.5, 0.0, 0.0, 1.0], half_style)
+    let ec = bg_at(tr3, id, half_style, best_ns)
     assert ec.a > 0.6 && ec.a < 0.9 && (ec.r * ec.a - 0.5).abs() < 1.0e-4
 
     // Non-finite RGB with alpha == 0 never yields NaN (both targeting clear and targeting red, plus retarget).
-    let tr4 = ui.engine.Tracks.new(8u64)
-    tr4.surface_to(id, ui.handoff.StyleTarget { fill_rgba: [std.f32.INFINITY, std.f32.NAN, 0.0, 0.0], alpha: 1.0 }, still, target_style, 0u64)
-    let nf = target_style
-    tr4.surface_at(id, mut nf, best_ns)
-    assert nf.bg == .Some(ui.Color.clear())
+    let tr4 = start_surface(id, [std.f32.INFINITY, std.f32.NAN, 0.0, 0.0], target_style)
+    assert bg_at(tr4, id, target_style, best_ns) == ui.Color.clear()
     let tr4_red = ui.engine.Tracks.new(8u64)
     let .Some(nf_rt) = check_tracks_surface_nonfinite_zero_alloc(mut tr4_red, id, still, red_style, spring, best_ns) else { return }
     let .Some(nfrtc) = nf_rt.bg else { assert false; return }
@@ -921,17 +923,13 @@ test "Tracks.surface_to interpolates fill color in premultiplied RGBA without da
     let tr_res = ui.engine.Tracks.new(8u64)
     tr_res.surface_to(id, ui.handoff.StyleTarget { fill_rgba: [mc.r, mc.g, mc.b, mc.a], alpha: 1.0 },
         ui.handoff.StyleTarget { fill_rgba: v_mid, alpha: 0.0 }, target_style, best_ns)
-    let after_res = target_style
-    tr_res.surface_at(id, mut after_res, best_ns + 20_000_000u64)
-    let .Some(arc) = after_res.bg else { assert false; return }
+    let arc = bg_at(tr_res, id, target_style, best_ns + 20_000_000u64)
     assert arc.a > 0.0 && (arc.r - 1.0).abs() < 1.0e-4 && arc.g == 0.0 && arc.b == 0.0
 
     // Pinned single-channel Effect.Animate on FillAlpha keeps straight RGB instead of dividing by alpha.
     let tr_pin = ui.engine.Tracks.new(8u64)
     tr_pin.animate(id, .FillAlpha, motion.Pose { x: 1.0, v: 0.0 }, 0.0, 0u64, .Curve(spring))
-    let pin_st = red_style
-    tr_pin.surface_at(id, mut pin_st, best_ns)
-    let .Some(pc) = pin_st.bg else { assert false; return }
+    let pc = bg_at(tr_pin, id, red_style, best_ns)
     assert (pc.r - 1.0).abs() < 1.0e-5 && pc.g == 0.0 && pc.b == 0.0 && (pc.a - 0.5).abs() < 0.02
 }
 
@@ -949,9 +947,7 @@ test "Tracks.surface_to stays straight when FillAlpha is pinned in either order 
     let ta = ui.engine.Tracks.new(8u64)
     ta.animate(id, .FillAlpha, motion.Pose { x: 0.5, v: 0.0 }, 0.5, 0u64, .Curve(spring))
     ta.surface_to(id, ui.handoff.StyleTarget { fill_rgba: [1.0, 0.0, 0.0, 1.0], alpha: 1.0 }, still, green_style, 0u64)
-    let st_a = green_style
-    ta.surface_at(id, mut st_a, mid_ns)
-    let .Some(ca) = st_a.bg else { assert false; return }
+    let ca = bg_at(ta, id, green_style, mid_ns)
     assert ca.r >= 0.0 && ca.r <= 1.0 && ca.g >= 0.0 && ca.g <= 1.0 && ca.b == 0.0
     assert (ca.r + ca.g - 1.0).abs() < 1.0e-5 && (ca.a - 0.5).abs() < 1.0e-5
     let va = ta.fill_velocity_at(id, ca, mid_ns)
@@ -960,50 +956,37 @@ test "Tracks.surface_to stays straight when FillAlpha is pinned in either order 
     let ta_mov = ui.engine.Tracks.new(8u64)
     ta_mov.animate(id, .FillAlpha, motion.Pose { x: 1.0, v: 0.0 }, 0.5, 0u64, .Curve(spring))
     ta_mov.surface_to(id, ui.handoff.StyleTarget { fill_rgba: [1.0, 0.0, 0.0, 1.0], alpha: 1.0 }, still, green_style, 0u64)
-    let st_am = green_style
-    ta_mov.surface_at(id, mut st_am, mid_ns)
-    let .Some(cam) = st_am.bg else { assert false; return }
+    let cam = bg_at(ta_mov, id, green_style, mid_ns)
     assert (cam.r + cam.g - 1.0).abs() < 1.0e-5 && (cam.a - ta_mov.at(id, .FillAlpha, mid_ns).x).abs() < 1.0e-5
     let vam = ta_mov.fill_velocity_at(id, cam, mid_ns)
     assert (vam[0u64] - va[0u64]).abs() < 1.0e-4 && (vam[1u64] - va[1u64]).abs() < 1.0e-4 && vam[3u64] < 0.0
 
     // (b1) surface_to (1,0,0,1) -> (0,0,1,1) started BEFORE pinning FillAlpha -> 0.1.
-    let tb1 = ui.engine.Tracks.new(8u64)
-    tb1.surface_to(id, ui.handoff.StyleTarget { fill_rgba: [1.0, 0.0, 0.0, 1.0], alpha: 1.0 }, still, blue_style, 0u64)
+    let tb1 = start_surface(id, [1.0, 0.0, 0.0, 1.0], blue_style)
     tb1.animate(id, .FillAlpha, motion.Pose { x: 0.1, v: 0.0 }, 0.1, mid_ns, .Curve(spring))
-    let st_b1 = blue_style
-    tb1.surface_at(id, mut st_b1, mid_ns)
-    let .Some(cb1) = st_b1.bg else { assert false; return }
+    let cb1 = bg_at(tb1, id, blue_style, mid_ns)
     assert cb1.r >= 0.0 && cb1.r <= 1.0 && cb1.b >= 0.0 && cb1.b <= 1.0
     assert (cb1.r + cb1.b - 1.0).abs() < 1.0e-5 && (cb1.a - 0.1).abs() < 1.0e-5
     let vb1 = tb1.fill_velocity_at(id, cb1, mid_ns)
     assert (vb1[0u64] + vb1[2u64]).abs() < 1.0e-4
 
     // (b2) surface_to with changing alpha (1,0,0,1) -> (0,0,1,0) interrupted mid-fade by pinning FillAlpha -> 0.1.
-    let tb2 = ui.engine.Tracks.new(8u64)
-    tb2.surface_to(id, ui.handoff.StyleTarget { fill_rgba: [1.0, 0.0, 0.0, 1.0], alpha: 1.0 }, still, blue_clear, 0u64)
+    let tb2 = start_surface(id, [1.0, 0.0, 0.0, 1.0], blue_clear)
     // Tracks.at on .Red mid-fade also returns straight pose (1.0, 0.0), not premultiplied alpha.
     let raw_red = tb2.at(id, .Red, mid_ns)
     assert (raw_red.x - 1.0).abs() < 1.0e-4 && raw_red.v.abs() < 1.0e-4
     tb2.animate(id, .FillAlpha, motion.Pose { x: 0.1, v: 0.0 }, 0.1, mid_ns, .Curve(spring))
-    let st_b2 = blue_clear
-    tb2.surface_at(id, mut st_b2, mid_ns)
-    let .Some(cb2) = st_b2.bg else { assert false; return }
+    let cb2 = bg_at(tb2, id, blue_clear, mid_ns)
     assert (cb2.r - 1.0).abs() < 1.0e-4 && cb2.g == 0.0 && cb2.b == 0.0 && (cb2.a - 0.1).abs() < 1.0e-5
     let vb2 = tb2.fill_velocity_at(id, cb2, mid_ns)
     assert vb2[0u64].abs() < 1.0e-3 && vb2[1u64] == 0.0 && vb2[2u64] == 0.0
 
     // (b3) surface_to (1,0,0,1) -> (0,0,1,0.5) interrupted mid-fade by pinning FillAlpha -> 0.1 preserves straight hue & velocity.
-    let tb3 = ui.engine.Tracks.new(8u64)
-    tb3.surface_to(id, ui.handoff.StyleTarget { fill_rgba: [1.0, 0.0, 0.0, 1.0], alpha: 1.0 }, still, blue_half, 0u64)
-    let st_pre = blue_half
-    tb3.surface_at(id, mut st_pre, mid_ns)
-    let .Some(cpre) = st_pre.bg else { assert false; return }
+    let tb3 = start_surface(id, [1.0, 0.0, 0.0, 1.0], blue_half)
+    let cpre = bg_at(tb3, id, blue_half, mid_ns)
     let vpre = tb3.fill_velocity_at(id, cpre, mid_ns)
     tb3.animate(id, .FillAlpha, motion.Pose { x: 0.1, v: 0.0 }, 0.1, mid_ns, .Curve(spring))
-    let st_post = blue_half
-    tb3.surface_at(id, mut st_post, mid_ns)
-    let .Some(cpost) = st_post.bg else { assert false; return }
+    let cpost = bg_at(tb3, id, blue_half, mid_ns)
     assert (cpost.r - cpre.r).abs() < 1.0e-4 && (cpost.b - cpre.b).abs() < 1.0e-4 && (cpost.a - 0.1).abs() < 1.0e-5
     let vpost = tb3.fill_velocity_at(id, cpost, mid_ns)
     assert (vpost[0u64] - vpre[0u64]).abs() < 1.0e-3 && (vpost[2u64] - vpre[2u64]).abs() < 1.0e-3
@@ -1013,61 +996,46 @@ test "Tracks.surface_to stays straight when FillAlpha is pinned in either order 
     let grey_style = ui.Style { bg: .Some(ui.Color { r: 0.5, g: 0.5, b: 0.6, a: 1.0 }), transition: .Curve(spring) }
     tc.animate(id, .FillAlpha, motion.Pose { x: 0.1, v: 0.0 }, 0.1, 0u64, .Curve(spring))
     tc.surface_to(id, ui.handoff.StyleTarget { fill_rgba: [0.5, 0.5, 0.5, 1.0], alpha: 1.0 }, still, grey_style, 0u64)
-    let st_c = grey_style
-    tc.surface_at(id, mut st_c, 220_000_000u64)
-    let .Some(cc) = st_c.bg else { assert false; return }
+    let cc = bg_at(tc, id, grey_style, 220_000_000u64)
     assert cc.r == 0.5 && cc.g == 0.5 && cc.b > 0.57 && cc.b < 0.605 && (cc.a - 0.1).abs() < 1.0e-5
 
     // Absent FillAlpha returns untouched RGB channels bit-exact without (ch * ca) / ca rounding.
-    let td = ui.engine.Tracks.new(8u64)
     let g0: f32 = 0.49
     let b0: f32 = 0.11
     let a0: f32 = 0.3
     assert (g0 * a0) / a0 != g0 && (b0 * a0) / a0 != b0
     let exact_style = ui.Style { bg: .Some(ui.Color { r: 0.4, g: g0, b: b0, a: a0 }), transition: .Curve(spring) }
-    td.surface_to(id, ui.handoff.StyleTarget { fill_rgba: [0.3, g0, b0, a0], alpha: 1.0 }, still, exact_style, 0u64)
+    let td = start_surface(id, [0.3, g0, b0, a0], exact_style)
     assert td.has_track(id, .Red) && !td.has_track(id, .FillAlpha)
-    let st_d = exact_style
-    td.surface_at(id, mut st_d, mid_ns)
-    let .Some(cd) = st_d.bg else { assert false; return }
+    let cd = bg_at(td, id, exact_style, mid_ns)
     assert cd.r > 0.3 && cd.r < 0.4 && cd.g == g0 && cd.b == b0 && cd.a == a0
 
     // Sweep retains resting unpinned FillAlpha while a sibling .AutoPremul RGB lane is still busy, then drops both.
-    let ts = ui.engine.Tracks.new(8u64)
     let tiny_a = ui.Style { bg: .Some(ui.Color { r: 0.0, g: 0.0, b: 1.0, a: 0.498 }), transition: .Curve(spring) }
-    ts.surface_to(id, ui.handoff.StyleTarget { fill_rgba: [1.0, 0.0, 0.0, 0.5], alpha: 1.0 }, still, tiny_a, 0u64)
+    let ts = start_surface(id, [1.0, 0.0, 0.0, 0.5], tiny_a)
     ts.sweep(150_000_000u64)
     assert ts.has_track(id, .Red) && ts.has_track(id, .FillAlpha)
     ts.animate(id, .FillAlpha, motion.Pose { x: 0.2, v: 0.0 }, 0.2, 150_000_000u64, .Curve(spring))
-    let st_s = tiny_a
-    ts.surface_at(id, mut st_s, 150_000_000u64)
-    let .Some(cs) = st_s.bg else { assert false; return }
+    let cs = bg_at(ts, id, tiny_a, 150_000_000u64)
     assert cs.r >= 0.0 && cs.r <= 1.0 && cs.b >= 0.0 && cs.b <= 1.0 && (cs.a - 0.2).abs() < 1.0e-5
-    let ts2 = ui.engine.Tracks.new(8u64)
-    ts2.surface_to(id, ui.handoff.StyleTarget { fill_rgba: [1.0, 0.0, 0.0, 0.5], alpha: 1.0 }, still, tiny_a, 0u64)
+    let ts2 = start_surface(id, [1.0, 0.0, 0.0, 0.5], tiny_a)
     ts2.sweep(5_000_000_000u64)
     assert ts2.items.len() == 0u64
 
     // Tiny subnormal alpha in fill_velocity_at never overflows to Inf or NaN.
-    let tv_f = ui.engine.Tracks.new(8u64)
-    tv_f.surface_to(id, ui.handoff.StyleTarget { fill_rgba: [1.0, 0.0, 0.0, 1.0], alpha: 1.0 }, still, blue_half, 0u64)
+    let tv_f = start_surface(id, [1.0, 0.0, 0.0, 1.0], blue_half)
     let vt = tv_f.fill_velocity_at(id, ui.Color { r: 0.5, g: 0.0, b: 0.5, a: 1.0e-40 }, mid_ns)
     assert std.f32.is_finite(vt[0u64]) && std.f32.is_finite(vt[1u64]) && std.f32.is_finite(vt[2u64]) && std.f32.is_finite(vt[3u64])
 
     // (d2) Tracks.at + Tracks.animate on .Red mid-fade during (1,0,0,1) -> (0,0,1,0.5) converts both pose & velocity to straight RGBA.
-    let tr_r = ui.engine.Tracks.new(8u64)
-    tr_r.surface_to(id, ui.handoff.StyleTarget { fill_rgba: [1.0, 0.0, 0.0, 1.0], alpha: 1.0 }, still, blue_half, 0u64)
-    let st_rp = blue_half
-    tr_r.surface_at(id, mut st_rp, mid_ns)
-    let .Some(crp) = st_rp.bg else { assert false; return }
+    let tr_r = start_surface(id, [1.0, 0.0, 0.0, 1.0], blue_half)
+    let crp = bg_at(tr_r, id, blue_half, mid_ns)
     let vrp = tr_r.fill_velocity_at(id, crp, mid_ns)
     assert crp.a > 0.55 && crp.a < 0.95 && vrp[0u64] < -0.5 && (crp.r - crp.r * crp.a) > 0.02
     let seed_r = tr_r.at(id, .Red, mid_ns)
     assert (seed_r.x - crp.r).abs() < 1.0e-4 && (seed_r.v - vrp[0u64]).abs() < 1.0e-3
     tr_r.animate(id, .Red, seed_r, 0.8, mid_ns, .Curve(spring))
-    let st_ra = blue_half
-    tr_r.surface_at(id, mut st_ra, mid_ns)
-    let .Some(cra) = st_ra.bg else { assert false; return }
+    let cra = bg_at(tr_r, id, blue_half, mid_ns)
     let vra = tr_r.fill_velocity_at(id, cra, mid_ns)
     assert (cra.r - crp.r).abs() < 1.0e-4 && (cra.b - crp.b).abs() < 1.0e-4 && (cra.a - crp.a).abs() < 1.0e-5
     assert (vra[0u64] - vrp[0u64]).abs() < 1.0e-3 && (vra[2u64] - vrp[2u64]).abs() < 1.0e-3
@@ -1115,9 +1083,7 @@ test "Effect.Animate on Red mid-fade seeds straight position and velocity withou
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, pin_red_app_draw)
 
     let blue_half = ui.Style { bg: .Some(ui.Color { r: 0.0, g: 0.0, b: 1.0, a: 0.5 }) }
-    let st_pre = blue_half
-    w.motion.surface_at(card, mut st_pre, t1)
-    let .Some(cpre) = st_pre.bg else { assert false; return }
+    let cpre = bg_at(w.motion, card, blue_half, t1)
     let vpre = w.motion.fill_velocity_at(card, cpre, t1)
     assert cpre.a > 0.55 && cpre.a < 0.95 && vpre[0u64] < -0.5 && (cpre.r - cpre.r * cpre.a) > 0.02
 
@@ -1125,9 +1091,7 @@ test "Effect.Animate on Red mid-fade seeds straight position and velocity withou
     assert w.motion.is_pinned(card, .Red)
     let pr = w.motion.at(card, .Red, t1)
     assert (pr.x - cpre.r).abs() < 1.0e-4 && (pr.v - vpre[0u64]).abs() < 1.0e-3
-    let st_post = blue_half
-    w.motion.surface_at(card, mut st_post, t1)
-    let .Some(cpost) = st_post.bg else { assert false; return }
+    let cpost = bg_at(w.motion, card, blue_half, t1)
     assert (cpost.r - cpre.r).abs() < 1.0e-4 && (cpost.b - cpre.b).abs() < 1.0e-4 && (cpost.a - cpre.a).abs() < 1.0e-5
     let vpost = w.motion.fill_velocity_at(card, cpost, t1)
     assert (vpost[0u64] - vpre[0u64]).abs() < 1.0e-3 && (vpost[2u64] - vpre[2u64]).abs() < 1.0e-3
@@ -1171,34 +1135,21 @@ test "Tracks.surface_to preserves constant premul RGB, symmetric sweep, and tran
     assert (c1_post.r - c1_pre.r).abs() < 1.0e-4 && (v1_post[0u64] - v1_pre[0u64]).abs() < 1.0e-3
 
     // 2. Constant-zero premul with nonzero to_straight (0, 0, 0, 1.0) -> (1, 0, 0, 0.0) stays 0 on FillAlpha pin.
-    let t2 = ui.engine.Tracks.new(8u64)
-    t2.surface_to(id, ui.handoff.StyleTarget { fill_rgba: [0.0, 0.0, 0.0, 1.0], alpha: 1.0 }, still, red_clear, 0u64)
+    let t2 = start_surface(id, [0.0, 0.0, 0.0, 1.0], red_clear)
     assert t2.has_track(id, .Red)
-    let st2_pre = red_clear
-    t2.surface_at(id, mut st2_pre, mid_ns)
-    let .Some(c2_pre) = st2_pre.bg else { assert false; return }
+    let c2_pre = bg_at(t2, id, red_clear, mid_ns)
     assert c2_pre.r == 0.0
     t2.animate(id, .FillAlpha, motion.Pose { x: c2_pre.a, v: 0.0 }, 1.0, mid_ns, .Curve(spring))
     t2.sweep(mid_ns)
     assert t2.has_track(id, .Red)
     t2.surface_to(id, ui.handoff.StyleTarget { fill_rgba: [1.0, 0.0, 0.0, 0.0], alpha: 1.0 }, still, red_clear, mid_ns)
-    let st2_post = red_clear
-    t2.surface_at(id, mut st2_post, mid_ns + 50_000_000u64)
-    let .Some(c2_post) = st2_post.bg else { assert false; return }
+    let c2_post = bg_at(t2, id, red_clear, mid_ns + 50_000_000u64)
     assert c2_post.r == 0.0
     t2.sweep(5_000_000_000u64)
-    let t2_red_settled = false
-    for it in t2.items {
-        if it.id == id && it.prop is .Red {
-            assert it.pin is ui.engine.TrackPin.AutoHold { settled: true }
-            t2_red_settled = true
-        }
-    }
-    assert t2_red_settled
+    assert find_track(t2, id, .Red).pin is ui.engine.TrackPin.AutoHold { settled: true }
 
     // 3. Settled .AutoPremul before FillAlpha ((0.55, 0, 0, 1.0) -> (1.0, 0, 0, 0.5)) stays retained until FillAlpha settles.
-    let t3 = ui.engine.Tracks.new(8u64)
-    t3.surface_to(id, ui.handoff.StyleTarget { fill_rgba: [0.55, 0.0, 0.0, 1.0], alpha: 1.0 }, still, red_half, 0u64)
+    let t3 = start_surface(id, [0.55, 0.0, 0.0, 1.0], red_half)
     let settle_ns: u64 = 0u64
     for step in 1..1500u64 {
         let now_ns = step * 1_000_000u64
@@ -1216,18 +1167,13 @@ test "Tracks.surface_to preserves constant premul RGB, symmetric sweep, and tran
     assert settle_ns > 0u64
     t3.sweep(settle_ns)
     assert t3.has_track(id, .Red) && t3.has_track(id, .FillAlpha)
-    let st3_pre = red_half
-    t3.surface_at(id, mut st3_pre, settle_ns)
-    let .Some(c3_pre) = st3_pre.bg else { assert false; return }
+    let c3_pre = bg_at(t3, id, red_half, settle_ns)
     assert c3_pre.r < 0.999
     t3.animate(id, .FillAlpha, motion.Pose { x: c3_pre.a, v: 0.0 }, c3_pre.a, settle_ns, .Curve(spring))
-    let st3_post = red_half
-    t3.surface_at(id, mut st3_post, settle_ns)
-    let .Some(c3_post) = st3_post.bg else { assert false; return }
+    let c3_post = bg_at(t3, id, red_half, settle_ns)
     assert (c3_post.r - c3_pre.r).abs() < 1.0e-5
     // Once both settle, sweep drops both (no mutual retention).
-    let t3b = ui.engine.Tracks.new(8u64)
-    t3b.surface_to(id, ui.handoff.StyleTarget { fill_rgba: [0.55, 0.0, 0.0, 1.0], alpha: 1.0 }, still, red_half, 0u64)
+    let t3b = start_surface(id, [0.55, 0.0, 0.0, 1.0], red_half)
     t3b.sweep(settle_ns)
     assert t3b.has_track(id, .Red) && t3b.has_track(id, .FillAlpha)
     t3b.sweep(5_000_000_000u64)
@@ -1235,36 +1181,28 @@ test "Tracks.surface_to preserves constant premul RGB, symmetric sweep, and tran
 
     // 4. Fade opaque red -> Color.clear() keeps red hue in .AutoHold while FillAlpha is pinned,
     //    transitions smoothly to opaque green when target alpha > 0, and cleans up once settled/dropped.
-    let t4 = ui.engine.Tracks.new(8u64)
-    t4.surface_to(id, ui.handoff.StyleTarget { fill_rgba: [1.0, 0.0, 0.0, 1.0], alpha: 1.0 }, still, clear_style, 0u64)
+    let t4 = start_surface(id, [1.0, 0.0, 0.0, 1.0], clear_style)
     let a_mid = t4.at(id, .FillAlpha, mid_ns).x
     t4.animate(id, .FillAlpha, motion.Pose { x: a_mid, v: 0.0 }, 1.0, mid_ns, .Curve(spring))
     t4.sweep(mid_ns + 10_000_000u64)
     assert t4.has_track(id, .Red)
     t4.surface_to(id, ui.handoff.StyleTarget { fill_rgba: [0.0, 0.0, 0.0, 0.0], alpha: 1.0 }, still, clear_style, mid_ns + 10_000_000u64)
-    let st4_run = clear_style
-    t4.surface_at(id, mut st4_run, mid_ns + 50_000_000u64)
-    let .Some(c4_run) = st4_run.bg else { assert false; return }
+    let c4_run = bg_at(t4, id, clear_style, mid_ns + 50_000_000u64)
     assert (c4_run.r - 1.0).abs() < 1.0e-4 && c4_run.g == 0.0 && c4_run.b == 0.0 && c4_run.a > a_mid
     // Settled pinned FillAlpha is retained by Tracks.sweep, so AutoHold remains red until FillAlpha is unpinned or target changes.
     let done_ns: u64 = 5_000_000_000u64
     t4.sweep(done_ns)
     t4.surface_to(id, ui.handoff.StyleTarget { fill_rgba: [0.0, 0.0, 0.0, 0.0], alpha: 1.0 }, still, clear_style, done_ns)
-    let st4_hold = clear_style
-    t4.surface_at(id, mut st4_hold, done_ns)
-    let .Some(c4_hold) = st4_hold.bg else { assert false; return }
+    let c4_hold = bg_at(t4, id, clear_style, done_ns)
     assert (c4_hold.r - 1.0).abs() < 1.0e-4 && c4_hold.g == 0.0 && c4_hold.b == 0.0 && (c4_hold.a - 1.0).abs() < 1.0e-4
     // Changing target to opaque green promotes AutoHold -> Auto and animates smoothly; sweep drops RGB once settled.
     t4.surface_to(id, ui.handoff.StyleTarget { fill_rgba: [0.0, 0.0, 0.0, 0.0], alpha: 1.0 }, still, green_style, done_ns)
-    let st4_g = green_style
-    t4.surface_at(id, mut st4_g, done_ns + 100_000_000u64)
-    let .Some(c4_g) = st4_g.bg else { assert false; return }
+    let c4_g = bg_at(t4, id, green_style, done_ns + 100_000_000u64)
     assert c4_g.r > 0.1 && c4_g.r < 0.9 && c4_g.g > 0.1 && c4_g.g < 0.9 && (c4_g.r + c4_g.g - 1.0).abs() < 1.0e-4 && (c4_g.a - 1.0).abs() < 1.0e-4
     t4.sweep(10_000_000_000u64)
     assert !t4.has_track(id, .Red) && !t4.has_track(id, .Green) && t4.is_pinned(id, .FillAlpha)
     // Dropping the pinned FillAlpha drops the sibling AutoHold on sweep (no leak).
-    let t4b = ui.engine.Tracks.new(8u64)
-    t4b.surface_to(id, ui.handoff.StyleTarget { fill_rgba: [1.0, 0.0, 0.0, 1.0], alpha: 1.0 }, still, clear_style, 0u64)
+    let t4b = start_surface(id, [1.0, 0.0, 0.0, 1.0], clear_style)
     t4b.animate(id, .FillAlpha, motion.Pose { x: a_mid, v: 0.0 }, 1.0, mid_ns, .Curve(spring))
     t4b.sweep(done_ns)
     assert t4b.has_track(id, .Red) && t4b.is_pinned(id, .FillAlpha)
@@ -1278,27 +1216,15 @@ test "Tracks.surface_to preserves constant premul RGB, symmetric sweep, and tran
     w.motion.surface_to(id, ui.handoff.StyleTarget { fill_rgba: [1.0, 0.0, 0.0, 1.0], alpha: 1.0 },
         ui.handoff.StyleTarget { fill_rgba: [1.0, 0.0, 0.0, 0.0], alpha: 0.0 }, clear_style, 0u64)
     w.motion.animate(id, .FillAlpha, motion.Pose { x: 1.0, v: 0.0 }, 1.0, 0u64, .Curve(spring))
-    let orig_end: u64 = 0u64
-    for it in w.motion.items {
-        if it.id == id && it.prop is .Red {
-            assert it.pin is ui.engine.TrackPin.AutoHold { settled: false }
-            assert it.s.start_ns == 0u64 && it.s.end_ns > 0u64
-            orig_end = it.s.end_ns
-        }
-    }
-    assert orig_end > 0u64
+    let red0 = find_track(w.motion, id, .Red)
+    assert red0.pin is ui.engine.TrackPin.AutoHold { settled: false }
+    assert red0.s.start_ns == 0u64 && red0.s.end_ns > 0u64
     w.motion.sweep(done_ns)
     let rebase_ns: u64 = 99_000_000_000u64
     w.rebase_clock(rebase_ns)
-    let saw_red = false
-    for it in w.motion.items {
-        if it.id == id && it.prop is .Red {
-            assert it.pin is ui.engine.TrackPin.AutoHold { settled: true }
-            assert it.s.start_ns == 0u64 && it.s.end_ns == orig_end
-            saw_red = true
-        }
-    }
-    assert saw_red && !w.motion.busy(rebase_ns)
+    let red1 = find_track(w.motion, id, .Red)
+    assert red1.pin is ui.engine.TrackPin.AutoHold { settled: true }
+    assert red1.s.start_ns == 0u64 && red1.s.end_ns == red0.s.end_ns && !w.motion.busy(rebase_ns)
 }
 
 test "Sprung.from shares bounded_spring and Tracks aligns Reduced and Instant with Curve.resolve" {
@@ -1500,14 +1426,10 @@ test "subtree scale preserves layout and moves picking around the declared ancho
     assert at.x == 100.0 && at.y == 20.0
     assert at.w == w.slab.shown.laid[i].w * 0.5
     // Accessibility bounds are relative to the emitted parent.
-    assert match w.a11y.node(group) {
-        .Some(node) => node.bounds.x == 100.0 && node.bounds.w == 100.0
-        .None => false
-    }
-    assert match w.a11y.node(id) {
-        .Some(node) => node.parent == group && node.bounds == ui.Rect.new(0.0, 20.0, at.w, at.h)
-        .None => false
-    }
+    let assert .Some(gnode) = w.a11y.node(group)
+    assert gnode.bounds.x == 100.0 && gnode.bounds.w == 100.0
+    let assert .Some(node) = w.a11y.node(id)
+    assert node.parent == group && node.bounds == ui.Rect.new(0.0, 20.0, at.w, at.h)
     assert w.pick(.Control, 102.0, 22.0) == w.control(id)
     assert w.pick(.Control, 2.0, 42.0) is .None
     ui.dispatch_with(mut w, mut app, Msg.Open, scaled_draw, rows_on)
@@ -1898,6 +1820,13 @@ priv fn inherit_exit_on(mut s: InheritExitApp, move msg: InheritExitMsg, move cm
     cmds
 }
 
+priv fn inherit_exit_frame(
+    mut w: ui.Scene<InheritExitMsg>, mut app: InheritExitApp, mut sh: ui.FakeShell, t_ns: u64,
+) {
+    w.input_with(mut app, ui.Input.Tick { now_ns: t_ns }, inherit_exit_draw, inherit_exit_on)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, inherit_exit_draw)
+}
+
 test "fade_exit descendants inherit parent exit transition without changing prev.style.transition" {
     assert std.mem.size_of<ui.Style>() == 456u64
     let ms: u64 = 1_000_000u64
@@ -1913,8 +1842,7 @@ test "fade_exit descendants inherit parent exit transition without changing prev
     let slow_tr = ui.Transition.Curve(motion.Spring { duration: 0.50, bounce: 0.0 })
     let app = InheritExitApp { parent_tr: slow_tr }
     let w = ui.Scene.open<InheritExitMsg>(16u64, 200.0, 160.0)
-    w.input_with(mut app, ui.Input.Tick { now_ns: FRAME_NS }, inherit_exit_draw, inherit_exit_on)
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, inherit_exit_draw)
+    inherit_exit_frame(mut w, mut app, mut sh, FRAME_NS)
     let leaf_live = w.slab.shown.find(leaf) ?? 0
     assert w.slab.shown.style[leaf_live].transition is .Inherit
     assert w.slab.shown.exit_transition_at(leaf_live) == slow_tr
@@ -1923,8 +1851,7 @@ test "fade_exit descendants inherit parent exit transition without changing prev
     // rebuilding on a later Msg, must keep both in-flight Alpha and Y tracks (prev_opted stays false).
     let t_enter = FRAME_NS * 2u64
     ui.dispatch_with(mut w, mut app, InheritExitMsg.ShowEnter, inherit_exit_draw, inherit_exit_on)
-    w.input_with(mut app, ui.Input.Tick { now_ns: t_enter }, inherit_exit_draw, inherit_exit_on)
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, inherit_exit_draw)
+    inherit_exit_frame(mut w, mut app, mut sh, t_enter)
     let ent_i = w.slab.shown.find(entering) ?? 0
     assert w.slab.shown.style[ent_i].transition is .Inherit
     assert w.slab.shown.exit_transition_at(ent_i) == slow_tr
@@ -1932,8 +1859,7 @@ test "fade_exit descendants inherit parent exit transition without changing prev
 
     let t_bump = t_enter + 32u64 * ms
     ui.dispatch_with(mut w, mut app, InheritExitMsg.Bump, inherit_exit_draw, inherit_exit_on)
-    w.input_with(mut app, ui.Input.Tick { now_ns: t_bump }, inherit_exit_draw, inherit_exit_on)
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, inherit_exit_draw)
+    inherit_exit_frame(mut w, mut app, mut sh, t_bump)
     assert w.motion.has_track(entering, ui.Prop.Alpha) && w.motion.has_track(entering, ui.Prop.Y)
     let ent_a = w.motion.at(entering, ui.Prop.Alpha, t_bump).x
     let ent_y = w.motion.at(entering, ui.Prop.Y, t_bump).x
@@ -1941,21 +1867,17 @@ test "fade_exit descendants inherit parent exit transition without changing prev
 
     // Let enter settle, then unmount the panel.
     let t_exit = t_bump + 1_000u64 * ms
-    w.input_with(mut app, ui.Input.Tick { now_ns: t_exit }, inherit_exit_draw, inherit_exit_on)
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, inherit_exit_draw)
+    inherit_exit_frame(mut w, mut app, mut sh, t_exit)
     ui.dispatch_with(mut w, mut app, InheritExitMsg.Hide, inherit_exit_draw, inherit_exit_on)
-    w.input_with(mut app, ui.Input.Tick { now_ns: t_exit }, inherit_exit_draw, inherit_exit_on)
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, inherit_exit_draw)
+    inherit_exit_frame(mut w, mut app, mut sh, t_exit)
 
     // At +140 ms, the 0.08 s child has finished and vanished; 0.50 s parent and .Inherit leaves remain.
-    w.input_with(mut app, ui.Input.Tick { now_ns: t_exit + 140u64 * ms }, inherit_exit_draw, inherit_exit_on)
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, inherit_exit_draw)
+    inherit_exit_frame(mut w, mut app, mut sh, t_exit + 140u64 * ms)
     assert w.slab.shown.find(fast) is .None
     assert w.slab.shown.find(panel) is .Some(_) && w.slab.shown.find(leaf) is .Some(_) && w.slab.shown.find(deep) is .Some(_)
 
     // At +300 ms (past default 0.20 s SWIFT.enter), .Inherit leaf and grandchild still match parent alpha.
-    w.input_with(mut app, ui.Input.Tick { now_ns: t_exit + 300u64 * ms }, inherit_exit_draw, inherit_exit_on)
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, inherit_exit_draw)
+    inherit_exit_frame(mut w, mut app, mut sh, t_exit + 300u64 * ms)
     let .Some(pi) = w.slab.shown.find(panel) else { assert false; return }
     let .Some(li) = w.slab.shown.find(leaf) else { assert false; return }
     let .Some(di) = w.slab.shown.find(deep) else { assert false; return }
@@ -1964,31 +1886,25 @@ test "fade_exit descendants inherit parent exit transition without changing prev
     assert (w.slab.shown.alpha[li] - pa).abs() < 0.0001
     assert (w.slab.shown.alpha[di] - pa).abs() < 0.0001
 
-    w.input_with(mut app, ui.Input.Tick { now_ns: t_exit + 1_000u64 * ms }, inherit_exit_draw, inherit_exit_on)
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, inherit_exit_draw)
+    inherit_exit_frame(mut w, mut app, mut sh, t_exit + 1_000u64 * ms)
     assert w.slab.shown.find(panel) is .None && w.slab.shown.find(leaf) is .None && w.slab.shown.find(deep) is .None
 
     // Fast 0.08 s parent curve also finishes its .Inherit child before default 0.20 s SWIFT.enter.
     let fast_app = InheritExitApp { parent_tr: .Curve(motion.Spring { duration: 0.08, bounce: 0.0 }) }
     let fw = ui.Scene.open<InheritExitMsg>(16u64, 200.0, 160.0)
-    fw.input_with(mut fast_app, ui.Input.Tick { now_ns: FRAME_NS }, inherit_exit_draw, inherit_exit_on)
-    let _ = fw.step_with(fast_app, mut sh, ui.OutlineText {}, inherit_exit_draw)
+    inherit_exit_frame(mut fw, mut fast_app, mut sh, FRAME_NS)
     let tf = FRAME_NS * 2u64
     ui.dispatch_with(mut fw, mut fast_app, InheritExitMsg.Hide, inherit_exit_draw, inherit_exit_on)
-    fw.input_with(mut fast_app, ui.Input.Tick { now_ns: tf }, inherit_exit_draw, inherit_exit_on)
-    let _ = fw.step_with(fast_app, mut sh, ui.OutlineText {}, inherit_exit_draw)
-    fw.input_with(mut fast_app, ui.Input.Tick { now_ns: tf + 140u64 * ms }, inherit_exit_draw, inherit_exit_on)
-    let _ = fw.step_with(fast_app, mut sh, ui.OutlineText {}, inherit_exit_draw)
+    inherit_exit_frame(mut fw, mut fast_app, mut sh, tf)
+    inherit_exit_frame(mut fw, mut fast_app, mut sh, tf + 140u64 * ms)
     assert fw.slab.shown.find(panel) is .None && fw.slab.shown.find(leaf) is .None && fw.slab.shown.find(deep) is .None
 
     // A fade_exit: true, .Inherit child under a fade_exit: true, .Snap parent snaps immediately.
     let snap_app = InheritExitApp { parent_tr: .Snap, child_fade: true }
     let sw = ui.Scene.open<InheritExitMsg>(16u64, 200.0, 160.0)
-    sw.input_with(mut snap_app, ui.Input.Tick { now_ns: FRAME_NS }, inherit_exit_draw, inherit_exit_on)
-    let _ = sw.step_with(snap_app, mut sh, ui.OutlineText {}, inherit_exit_draw)
+    inherit_exit_frame(mut sw, mut snap_app, mut sh, FRAME_NS)
     ui.dispatch_with(mut sw, mut snap_app, InheritExitMsg.Hide, inherit_exit_draw, inherit_exit_on)
-    sw.input_with(mut snap_app, ui.Input.Tick { now_ns: FRAME_NS * 2u64 }, inherit_exit_draw, inherit_exit_on)
-    let _ = sw.step_with(snap_app, mut sh, ui.OutlineText {}, inherit_exit_draw)
+    inherit_exit_frame(mut sw, mut snap_app, mut sh, FRAME_NS * 2u64)
     assert sw.slab.shown.find(panel) is .None && sw.slab.shown.find(leaf) is .None
     assert sw.motion.items.len() == 0u64 && !sw.wants_frame()
 }

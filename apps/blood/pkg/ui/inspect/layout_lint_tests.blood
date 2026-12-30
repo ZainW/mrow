@@ -120,11 +120,7 @@ impl ui.engine.TextSystem for CellText {
 }
 
 fn step_probe(which: Probe) -> ui.Scene<u64> {
-    let sh = ui.FakeShell {}
-    let w = ui.Scene.open<u64>(16, 320.0, 180.0)
-    w.prefer(.Instant)
-    let _ = w.step_with(LintApp { which }, mut sh, ui.OutlineText {}, lint_app_draw)
-    w
+    step_probe_with(which, 320.0, 180.0, ui.OutlineText {})
 }
 
 fn find_rule(fs: Vec<ui.LayoutFinding>, want: ui.LayoutRule) -> Option<ui.LayoutFinding> {
@@ -171,10 +167,7 @@ test "ViewportRead fires on View.width and View.height when enabled and stays si
 
     let w_width = step_probe(.ReadsWidth)
     assert find_rule(ui.lint_layout(w_width, def), .ViewportRead) is .None
-    let .Some(fw) = find_rule(ui.lint_layout(w_width, strict), .ViewportRead) else {
-        assert false
-        return
-    }
+    let assert .Some(fw) = find_rule(ui.lint_layout(w_width, strict), .ViewportRead)
     assert fw.detail == "View.width()/height()/list() disables synchronous live resize"
     assert fw.rule.slug() == "viewport_read"
 
@@ -188,25 +181,16 @@ test "TextBelow6pt flags sub-6pt visible text and buttons and honors boundaries 
 
     let w_tiny = step_probe(.TinyText)
     assert find_rule(ui.lint_layout(w_tiny, def), .TextBelow6pt) is .None
-    let .Some(ft) = find_rule(ui.lint_layout(w_tiny, strict), .TextBelow6pt) else {
-        assert false
-        return
-    }
+    let assert .Some(ft) = find_rule(ui.lint_layout(w_tiny, strict), .TextBelow6pt)
     assert ft.measured == 4.0 && ft.limit == 6.0
     assert ft.detail.contains("4pt")
 
     let w_btn = step_probe(.TinyButton)
-    let .Some(fb) = find_rule(ui.lint_layout(w_btn, strict), .TextBelow6pt) else {
-        assert false
-        return
-    }
+    let assert .Some(fb) = find_rule(ui.lint_layout(w_btn, strict), .TextBelow6pt)
     assert fb.measured == 4.0 && fb.limit == 6.0
 
     let w_sub = step_probe(.SubPt)
-    let .Some(fsub) = find_rule(ui.lint_layout(w_sub, strict), .TextBelow6pt) else {
-        assert false
-        return
-    }
+    let assert .Some(fsub) = find_rule(ui.lint_layout(w_sub, strict), .TextBelow6pt)
     assert fsub.measured == 2.5 && fsub.detail.contains("2.5pt")
 
     let w_six = step_probe(.Exact6pt)
@@ -324,10 +308,7 @@ test "TextBelow6pt checks raw cell-medium metrics across padding, fixed height, 
     let w_sq = step_probe(.SquishedOutline)
     let si = (w_sq.slab.v.decl.find(root.child("t")) ?? 0u32).to_u64()
     assert w_sq.slab.laid.nat[si].h == 0.9 && !w_sq.slab.laid.is_cell_medium()
-    let .Some(fsq) = find_rule(ui.lint_layout(w_sq, strict), .TextBelow6pt) else {
-        assert false
-        return
-    }
+    let assert .Some(fsq) = find_rule(ui.lint_layout(w_sq, strict), .TextBelow6pt)
     assert fsq.measured == 5.9 && fsq.limit == 6.0
 
     // Tiny OutlineText fully outside a clip_children container emits zero TextBelow6pt findings.
@@ -470,6 +451,7 @@ priv enum AuditCase {
     ConcentricBad
     ConcentricGood
     ConcentricPill
+    ConcentricCase { pad: f32, w: f32, h: f32, radius: f32 }
     OverdrawTwo
     OverdrawOne
     OverdrawAlpha
@@ -528,6 +510,17 @@ priv fn audit_app_draw(s: AuditApp, mut v: ui.View<u64>) {
                 let inner = v.style(inner_style)
                 v.col("o", ui.Box { w: .Fixed(80.0), h: .Fixed(40.0), style: outer }, |mut v| {
                     v.rect("i", ui.Box { w: .Fixed(40.0), h: .Fixed(20.0), style: inner })
+                })
+            }
+            .ConcentricCase { pad, w, h, radius } => {
+                let outer = v.style(ui.Style {
+                    bg: .Some(th.surface),
+                    corners: .Rounded, radius: 12.0,
+                    pad: ui.Insets.xy(pad, pad),
+                })
+                let inner = v.style(ui.Style { bg: .Some(th.bg), corners: .Rounded, radius })
+                v.col("o", ui.Box { w: .Fixed(80.0), h: .Fixed(48.0), style: outer }, |mut v| {
+                    v.rect("i", ui.Box { w: .Fixed(w), h: .Fixed(h), style: inner })
                 })
             }
             .OverdrawTwo => {
@@ -635,6 +628,23 @@ test "SquircleClip, ConcentricRadius, RedundantOverdraw, and FocusInHiddenFade r
     assert find_rule(ui.lint_layout(step_audit(.ConcentricBad), cc), .ConcentricRadius) is .Some(_)
     assert find_rule(ui.lint_layout(step_audit(.ConcentricGood), cc), .ConcentricRadius) is .None
     assert find_rule(ui.lint_layout(step_audit(.ConcentricPill), cc), .ConcentricRadius) is .None
+    // Skip inset == outer_r (at the corner's center of curvature); still flag inset < outer_r.
+    let at_center = step_audit(.ConcentricCase { pad: 12.0, w: 40.0, h: 20.0, radius: 4.0 })
+    assert find_rule(ui.lint_layout(at_center, cc), .ConcentricRadius) is .None
+    let inside_corner = step_audit(.ConcentricCase { pad: 11.0, w: 40.0, h: 20.0, radius: 4.0 })
+    assert find_rule(ui.lint_layout(inside_corner, cc), .ConcentricRadius) is .Some(_)
+    // Clamp expected radius to min(w, h) * 0.5 on thin bars; still flag under-rounded thin bars.
+    let vertical_bar = step_audit(.ConcentricCase { pad: 4.0, w: 2.0, h: 32.0, radius: 1.0 })
+    assert find_rule(ui.lint_layout(vertical_bar, cc), .ConcentricRadius) is .None
+    let horizontal_bar = step_audit(.ConcentricCase { pad: 4.0, w: 32.0, h: 2.0, radius: 1.0 })
+    assert find_rule(ui.lint_layout(horizontal_bar, cc), .ConcentricRadius) is .None
+    let under_rounded = step_audit(.ConcentricCase { pad: 4.0, w: 6.0, h: 32.0, radius: 1.0 })
+    let .Some(bar_finding) = find_rule(ui.lint_layout(under_rounded, cc), .ConcentricRadius) else {
+        assert false
+        return
+    }
+    assert bar_finding.measured == 1.0
+    assert bar_finding.limit == 3.0
 
     // RedundantOverdraw is off by default, on in strict, ignores partial and translucent quads.
     assert find_rule(ui.lint_layout(step_audit(.OverdrawTwo), def), .RedundantOverdraw) is .None
@@ -993,14 +1003,9 @@ test "lint_contrast and lint_layout_invariance edge cases (same-layer quad, NaN,
 
 }
 
-priv fn must_node(w: ui.Scene<u64>, id: ui.Id) -> u32 {
-    match w.slab.v.decl.find(id) {
-        .Some(u) => u,
-        .None => {
-            assert false
-            0u32
-        }
-    }
+priv fn must_node(w: ui.Scene<u64>, id: ui.Id) -> u32 needs { std.test.Asserts } {
+    let assert .Some(u) = w.slab.v.decl.find(id)
+    u
 }
 
 priv fn step_band(mode: u8, cap: u64) -> ui.Scene<u64> {
@@ -1009,6 +1014,19 @@ priv fn step_band(mode: u8, cap: u64) -> ui.Scene<u64> {
     w.prefer(.Instant)
     let _ = w.step_with(BandLintApp { mode }, mut sh, ui.OutlineText {}, band_lint_app_draw)
     w
+}
+
+priv fn assert_band_contrast(mode: u8, want: Option<ui.Id>) needs { std.test.Asserts } {
+    let w = step_band(mode, 16u64)
+    let out: Vec<ui.LayoutFinding> = []
+    ui.lint_contrast(w, ui.ContrastConfig {}, mut out)
+    match want {
+        .None => { assert count_rule(out, .LowContrast) == 0u64 }
+        .Some(id) => {
+            assert count_rule(out, .LowContrast) == 1u64
+            assert out[0u64].node == must_node(w, id)
+        }
+    }
 }
 
 test "lint_contrast honors ascending draw bands and MAX_DRAW_BAND saturation" {
@@ -1321,13 +1339,13 @@ priv fn band_lint_app_draw(s: BandLintApp, mut v: ui.View<u64>) {
             v.end(move r)
             v.end(move root)
         }
-        10u8 => {
-            let root_st = v.style(ui.Style { bg: .Some(black) })
+        10u8 | 58u8 => {
+            let root = open_band_root(mut v, black)
             let black_card = v.style(ui.Style { bg: .Some(black) })
             let white_card = v.style(ui.Style { bg: .Some(white) })
             let white_txt = v.style(ui.Style { color: .Some(white) })
-            let root = v.open_stack("root", ui.Box { w: .Fixed(200.0), h: .Fixed(80.0), style: root_st })
-            for p in 0u64..255u64 {
+            let pairs: u64 = if s.mode == 10u8 { 255u64 } else { 254u64 }
+            for p in 0u64..pairs {
                 let row = v.open_row_ix(p, ui.Box { w: .Fixed(200.0), h: .Fixed(80.0) })
                 let pair = v.open_stack("pair", ui.Box { w: .Fixed(200.0), h: .Fixed(80.0) })
                 v.text_box("t", "Pair", .Fixed(160.0), .Fixed(24.0), white_txt)
@@ -1335,8 +1353,21 @@ priv fn band_lint_app_draw(s: BandLintApp, mut v: ui.View<u64>) {
                 v.end(move pair)
                 v.end(move row)
             }
-            v.text_box("t_sat", "Sat", .Fixed(160.0), .Fixed(24.0), white_txt)
-            v.rect("c_sat", ui.Box { style: white_card, w: .Fixed(200.0), h: .Fixed(80.0) })
+            if s.mode == 58u8 {
+                let pt = v.open_stack("pt", ui.Box { w: .Fixed(200.0), h: .Fixed(80.0) })
+                let _ = v.paint_text("Label", ui.PaintText {
+                    at: ui.Rect.new(10.0, 10.0, 80.0, 16.0),
+                    color: white,
+                    font: ui.Font.sized(13.0, ui.FACE_MONO),
+                })
+                v.end(move pt)
+                v.rect("c1", ui.Box { style: black_card, w: .Fixed(200.0), h: .Fixed(80.0) })
+                v.text_box("t_pt_sat", "Sat", .Fixed(160.0), .Fixed(24.0), white_txt)
+                v.rect("c2", ui.Box { style: white_card, w: .Fixed(200.0), h: .Fixed(80.0) })
+            } else {
+                v.text_box("t_sat", "Sat", .Fixed(160.0), .Fixed(24.0), white_txt)
+                v.rect("c_sat", ui.Box { style: white_card, w: .Fixed(200.0), h: .Fixed(80.0) })
+            }
             v.end(move root)
         }
         11u8 | 12u8 => {
@@ -1617,32 +1648,6 @@ priv fn band_lint_app_draw(s: BandLintApp, mut v: ui.View<u64>) {
             v.end(move root)
         }
         57u8 => draw_dim_hline(mut v, "dim_tail_half", ui.Rect.new(20.0, 35.0, 20.0, 10.0), feather)
-        58u8 => {
-            let root_st = v.style(ui.Style { bg: .Some(black) })
-            let black_card = v.style(ui.Style { bg: .Some(black) })
-            let white_card = v.style(ui.Style { bg: .Some(white) })
-            let white_txt = v.style(ui.Style { color: .Some(white) })
-            let root = v.open_stack("root", ui.Box { w: .Fixed(200.0), h: .Fixed(80.0), style: root_st })
-            for p in 0u64..254u64 {
-                let row = v.open_row_ix(p, ui.Box { w: .Fixed(200.0), h: .Fixed(80.0) })
-                let pair = v.open_stack("pair", ui.Box { w: .Fixed(200.0), h: .Fixed(80.0) })
-                v.text_box("t", "Pair", .Fixed(160.0), .Fixed(24.0), white_txt)
-                v.rect("c", ui.Box { style: black_card, w: .Fixed(200.0), h: .Fixed(80.0) })
-                v.end(move pair)
-                v.end(move row)
-            }
-            let pt = v.open_stack("pt", ui.Box { w: .Fixed(200.0), h: .Fixed(80.0) })
-            let _ = v.paint_text("Label", ui.PaintText {
-                at: ui.Rect.new(10.0, 10.0, 80.0, 16.0),
-                color: white,
-                font: ui.Font.sized(13.0, ui.FACE_MONO),
-            })
-            v.end(move pt)
-            v.rect("c1", ui.Box { style: black_card, w: .Fixed(200.0), h: .Fixed(80.0) })
-            v.text_box("t_pt_sat", "Sat", .Fixed(160.0), .Fixed(24.0), white_txt)
-            v.rect("c2", ui.Box { style: white_card, w: .Fixed(200.0), h: .Fixed(80.0) })
-            v.end(move root)
-        }
         59u8 => draw_band_button(mut v, ui.Style {
             bg: .Some(black), color: .Some(white),
             hover_bg: .Some(white), hover_color: .Some(black),
@@ -1678,34 +1683,23 @@ priv fn band_lint_app_draw(s: BandLintApp, mut v: ui.View<u64>) {
             v.rect("cover", ui.Box { style: white_st, w: .Fixed(4.0), h: .Fixed(4.0) })
             v.end(move root)
         }
-        64u8 => {
-            let root_st = v.style(ui.Style { bg: .Some(black) })
+        64u8 | 66u8 => {
+            let root = open_band_root(mut v, black)
             let white_st = v.style(ui.Style { bg: .Some(white) })
-            let btn_st = v.style(ui.Style {
-                bg: .Some(black), color: .Some(white),
-                pad: ui.Insets { left: 0.1, top: 0.1, right: 0.1, bottom: 0.1 },
-            })
-            let root = v.open_stack("root", ui.Box { style: root_st, w: .Fixed(200.0), h: .Fixed(80.0) })
-            v.button_box("b", "Go", .Fixed(10.0), .Fixed(10.0), btn_st, 1u64)
-            v.rect("cover", ui.Box { style: white_st, w: .Fixed(10.0), h: .Fixed(10.0) })
+            let (pad, bw, bh, cw): (ui.Insets, f32, f32, f32) = if s.mode == 64u8 {
+                (ui.Insets { left: 0.1, top: 0.1, right: 0.1, bottom: 0.1 }, 10.0, 10.0, 10.0)
+            } else {
+                (ui.Insets.unset(), 24.0, 16.0, 8.0)
+            }
+            let btn_st = v.style(ui.Style { bg: .Some(black), color: .Some(white), pad })
+            v.button_box("b", "Go", .Fixed(bw), .Fixed(bh), btn_st, 1u64)
+            v.rect("cover", ui.Box { style: white_st, w: .Fixed(cw), h: .Fixed(bh) })
             v.end(move root)
         }
         65u8 => draw_band_button(mut v, ui.Style {
             bg: .Some(white), color: .Some(black),
             pressed_bg: .Some(black), pressed_color: .Some(white),
         })
-        66u8 => {
-            let root_st = v.style(ui.Style { bg: .Some(black) })
-            let white_st = v.style(ui.Style { bg: .Some(white) })
-            let btn_st = v.style(ui.Style {
-                bg: .Some(black), color: .Some(white),
-                pad: ui.Insets.unset(),
-            })
-            let root = v.open_stack("root", ui.Box { style: root_st, w: .Fixed(200.0), h: .Fixed(80.0) })
-            v.button_box("b", "Go", .Fixed(24.0), .Fixed(16.0), btn_st, 1u64)
-            v.rect("cover", ui.Box { style: white_st, w: .Fixed(8.0), h: .Fixed(16.0) })
-            v.end(move root)
-        }
         67u8 => draw_band_button(mut v, ui.Style {
             bg: .Some(white), color: .Some(black),
             pressed_bg: .Some(white), pressed_color: .Some(white),
@@ -1817,11 +1811,7 @@ test "lint_contrast matches encoder geometry for cell buttons, slides, resolved 
 
     // 3. Out-of-order parent v.tri + localized corner triangle: parent corner triangle does not
     // cover the center; a parent background triangle replays before child text (band 0).
-    let w_corner = step_band(14u8, 16u64)
-    let out_corner: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w_corner, cfg, mut out_corner)
-    assert count_rule(out_corner, .LowContrast) == 1u64
-    assert out_corner[0u64].node == must_node(w_corner, ui.key("root").child("pos").child("dim"))
+    assert_band_contrast(14u8, .Some(ui.key("root").child("pos").child("dim")))
 
     let w_cover = step_band(15u8, 16u64)
     let out_cover: Vec<ui.LayoutFinding> = []
@@ -1837,112 +1827,36 @@ test "lint_contrast matches encoder geometry for cell buttons, slides, resolved 
 
     // 3b. Direct triangle coverage rejects the AABB corner outside the hypotenuse, honors ink alpha,
     // and interpolates vertex alpha.
-    let w_tri_in = step_band(20u8, 16u64)
-    let out_tri_in: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w_tri_in, cfg, mut out_tri_in)
-    assert count_rule(out_tri_in, .LowContrast) == 0u64
-
-    let w_tri_out = step_band(21u8, 16u64)
-    let out_tri_out: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w_tri_out, cfg, mut out_tri_out)
-    assert count_rule(out_tri_out, .LowContrast) == 1u64
-    assert out_tri_out[0u64].node == must_node(w_tri_out, ui.key("root").child("pos").child("dim_out"))
-
-    let w_tri_faint = step_band(22u8, 16u64)
-    let out_tri_faint: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w_tri_faint, cfg, mut out_tri_faint)
-    assert count_rule(out_tri_faint, .LowContrast) == 1u64
-    assert out_tri_faint[0u64].node == must_node(w_tri_faint, ui.key("root").child("pos").child("dim_faint"))
-
-    let w_tri_va = step_band(23u8, 16u64)
-    let out_tri_va: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w_tri_va, cfg, mut out_tri_va)
-    assert count_rule(out_tri_va, .LowContrast) == 1u64
-    assert out_tri_va[0u64].node == must_node(w_tri_va, ui.key("root").child("low").child("dim_low"))
+    assert_band_contrast(20u8, .None)
+    assert_band_contrast(21u8, .Some(ui.key("root").child("pos").child("dim_out")))
+    assert_band_contrast(22u8, .Some(ui.key("root").child("pos").child("dim_faint")))
+    assert_band_contrast(23u8, .Some(ui.key("root").child("low").child("dim_low")))
 
     // 3c. Ring stroke coverage: hollow center not occluded, on-ring occluded, half-ring outside
     // sweep not occluded, faint stroke ignored, opaque line occludes.
-    let w_ring_c = step_band(24u8, 16u64)
-    let out_ring_c: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w_ring_c, cfg, mut out_ring_c)
-    assert count_rule(out_ring_c, .LowContrast) == 1u64
-    assert out_ring_c[0u64].node == must_node(w_ring_c, ui.key("root").child("pos").child("dim_center"))
-
-    let w_ring_e = step_band(25u8, 16u64)
-    let out_ring_e: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w_ring_e, cfg, mut out_ring_e)
-    assert count_rule(out_ring_e, .LowContrast) == 0u64
-
-    let w_ring_half = step_band(26u8, 16u64)
-    let out_ring_half: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w_ring_half, cfg, mut out_ring_half)
-    assert count_rule(out_ring_half, .LowContrast) == 1u64
-    assert out_ring_half[0u64].node == must_node(w_ring_half, ui.key("root").child("pos").child("dim_off"))
-
-    let w_line_faint = step_band(27u8, 16u64)
-    let out_line_faint: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w_line_faint, cfg, mut out_line_faint)
-    assert count_rule(out_line_faint, .LowContrast) == 1u64
-    assert out_line_faint[0u64].node == must_node(w_line_faint, ui.key("root").child("pos").child("dim_line"))
-
-    let w_line_opaque = step_band(28u8, 16u64)
-    let out_line_opaque: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w_line_opaque, cfg, mut out_line_opaque)
-    assert count_rule(out_line_opaque, .LowContrast) == 0u64
+    assert_band_contrast(24u8, .Some(ui.key("root").child("pos").child("dim_center")))
+    assert_band_contrast(25u8, .None)
+    assert_band_contrast(26u8, .Some(ui.key("root").child("pos").child("dim_off")))
+    assert_band_contrast(27u8, .Some(ui.key("root").child("pos").child("dim_line")))
+    assert_band_contrast(28u8, .None)
 
     // 3c-bis. Butt-capped curved STROKE_BEZIER occludes on the curve, not off it; past-cap points
     // are rejected only by the endpoint tangent check, so CAP_ROUND accepts them.
-    let w_hook_on = step_band(30u8, 16u64)
-    let out_hook_on: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w_hook_on, cfg, mut out_hook_on)
-    assert count_rule(out_hook_on, .LowContrast) == 0u64
-
-    let w_hook_off = step_band(31u8, 16u64)
-    let out_hook_off: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w_hook_off, cfg, mut out_hook_off)
-    assert count_rule(out_hook_off, .LowContrast) == 1u64
-    assert out_hook_off[0u64].node == must_node(w_hook_off, ui.key("root").child("pos").child("dim_off"))
-
-    let w_cap_butt = step_band(32u8, 16u64)
-    let out_cap_butt: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w_cap_butt, cfg, mut out_cap_butt)
-    assert count_rule(out_cap_butt, .LowContrast) == 1u64
-    assert out_cap_butt[0u64].node == must_node(w_cap_butt, ui.key("root").child("pos").child("dim_past_cap"))
-
-    let w_cap_round = step_band(33u8, 16u64)
-    let out_cap_round: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w_cap_round, cfg, mut out_cap_round)
-    assert count_rule(out_cap_round, .LowContrast) == 0u64
+    assert_band_contrast(30u8, .None)
+    assert_band_contrast(31u8, .Some(ui.key("root").child("pos").child("dim_off")))
+    assert_band_contrast(32u8, .Some(ui.key("root").child("pos").child("dim_past_cap")))
+    assert_band_contrast(33u8, .None)
 
     // 3c-ter. Exact end tangent on a 90-degree bend is accepted by the butt-cap check.
-    let w_tangent = step_band(34u8, 16u64)
-    let out_tangent: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w_tangent, cfg, mut out_tangent)
-    assert count_rule(out_tangent, .LowContrast) == 0u64
+    assert_band_contrast(34u8, .None)
 
     // 3c-quater. Dashed stroke paints the first half of each period and leaves the gap transparent.
-    let w_dash_on = step_band(35u8, 16u64)
-    let out_dash_on: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w_dash_on, cfg, mut out_dash_on)
-    assert count_rule(out_dash_on, .LowContrast) == 0u64
-
-    let w_dash_gap = step_band(36u8, 16u64)
-    let out_dash_gap: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w_dash_gap, cfg, mut out_dash_gap)
-    assert count_rule(out_dash_gap, .LowContrast) == 1u64
-    assert out_dash_gap[0u64].node == must_node(w_dash_gap, ui.key("root").child("pos").child("dim_dash_gap"))
+    assert_band_contrast(35u8, .None)
+    assert_band_contrast(36u8, .Some(ui.key("root").child("pos").child("dim_dash_gap")))
 
     // 3c-quinquies. Tail feather fades near s0 and stays opaque at the head.
-    let w_tail = step_band(37u8, 16u64)
-    let out_tail: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w_tail, cfg, mut out_tail)
-    assert count_rule(out_tail, .LowContrast) == 1u64
-    assert out_tail[0u64].node == must_node(w_tail, ui.key("root").child("pos").child("dim_tail"))
-
-    let w_head = step_band(38u8, 16u64)
-    let out_head: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w_head, cfg, mut out_head)
-    assert count_rule(out_head, .LowContrast) == 0u64
+    assert_band_contrast(37u8, .Some(ui.key("root").child("pos").child("dim_tail")))
+    assert_band_contrast(38u8, .None)
 
     // 3c-sexties. Preedit-only text (d.text_len == 0) joins contrast once field_text is non-empty.
     let w_pre = step_band(39u8, 16u64)
@@ -1964,29 +1878,15 @@ test "lint_contrast matches encoder geometry for cell buttons, slides, resolved 
 
     // 3c-hairpin. Shader bezier_t lands at t_raw ~ 0.0287 so the cusp's leading tangent reject
     // does not fire and the near-origin point on the hairpin is covered.
-    let w_hairpin = step_band(40u8, 16u64)
-    let out_hairpin: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w_hairpin, cfg, mut out_hairpin)
-    assert count_rule(out_hairpin, .LowContrast) == 0u64
+    assert_band_contrast(40u8, .None)
 
     // 3c-zero-len. A zero-length butt stroke has t_raw = 0.5 and covers a point beside it.
-    let w_zero_len = step_band(41u8, 16u64)
-    let out_zero_len: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w_zero_len, cfg, mut out_zero_len)
-    assert count_rule(out_zero_len, .LowContrast) == 0u64
+    assert_band_contrast(41u8, .None)
 
     // 3c-zero-duty. duty_q8 == 0 keeps phase 0 at the leading round cap (t = 0) and discards
     // the interior where ph = 60/64 > 0.
-    let w_dash_zero_cap = step_band(42u8, 16u64)
-    let out_dash_zero_cap: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w_dash_zero_cap, cfg, mut out_dash_zero_cap)
-    assert count_rule(out_dash_zero_cap, .LowContrast) == 0u64
-
-    let w_dash_zero_mid = step_band(43u8, 16u64)
-    let out_dash_zero_mid: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w_dash_zero_mid, cfg, mut out_dash_zero_mid)
-    assert count_rule(out_dash_zero_mid, .LowContrast) == 1u64
-    assert out_dash_zero_mid[0u64].node == must_node(w_dash_zero_mid, ui.key("root").child("pos").child("dim_dash_zero_mid"))
+    assert_band_contrast(42u8, .None)
+    assert_band_contrast(43u8, .Some(ui.key("root").child("pos").child("dim_dash_zero_mid")))
 
     // 3d. Pre-slide culled text that a slide would move back inside clip stays culled: encoder emits
     // no run and lint_contrast reports no phantom contrast failure.
@@ -2002,29 +1902,12 @@ test "lint_contrast matches encoder geometry for cell buttons, slides, resolved 
     assert fb_culled.runs.len() == 0u64
 
     // 4. Full-size canvas with a small corner stroke neither bumps nor occludes the center label.
-    let w_stroke = step_band(16u8, 16u64)
-    let out_stroke: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w_stroke, cfg, mut out_stroke)
-    assert count_rule(out_stroke, .LowContrast) == 1u64
-    assert out_stroke[0u64].node == must_node(w_stroke, ui.key("root").child("pos").child("dim"))
+    assert_band_contrast(16u8, .Some(ui.key("root").child("pos").child("dim")))
 
     // 5. Paint marks honor effective fill/border alpha and interior geometry.
-    let w_p001 = step_band(17u8, 16u64)
-    let out_p001: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w_p001, cfg, mut out_p001)
-    assert count_rule(out_p001, .LowContrast) == 1u64
-    assert out_p001[0u64].node == must_node(w_p001, ui.key("root").child("t"))
-
-    let w_pborder = step_band(18u8, 16u64)
-    let out_pborder: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w_pborder, cfg, mut out_pborder)
-    assert count_rule(out_pborder, .LowContrast) == 1u64
-    assert out_pborder[0u64].node == must_node(w_pborder, ui.key("root").child("t"))
-
-    let w_popaque = step_band(19u8, 16u64)
-    let out_popa: Vec<ui.LayoutFinding> = []
-    ui.lint_contrast(w_popaque, cfg, mut out_popa)
-    assert count_rule(out_popa, .LowContrast) == 0u64
+    assert_band_contrast(17u8, .Some(ui.key("root").child("t")))
+    assert_band_contrast(18u8, .Some(ui.key("root").child("t")))
+    assert_band_contrast(19u8, .None)
 
     // 6. Cross-check overlapping base card band layout against encode_gpu.
     let w_card = step_band(0u8, 16u64)
@@ -2044,7 +1927,7 @@ priv fn image_band_of(im: ui.engine.ImageInst) -> u32 {
     (im.flags & ui.engine.IMAGE_DRAW_BAND_MASK) >> ui.engine.IMAGE_DRAW_BAND_SHIFT
 }
 
-priv fn step_band_pair(mode: u8) -> ui.Scene<u64> {
+priv fn step_band_pair(mode: u8) -> ui.Scene<u64> needs { std.test.Asserts } {
     let sh = ui.FakeShell {}
     let w = ui.Scene.open<u64>(4096u64, 240.0, 200.0)
     w.prefer(.Instant)
@@ -3067,41 +2950,17 @@ test "layout lint scene and style helpers perform zero heap allocations" {
     )
 
     let root = ui.key("root")
-    let .Some(wide_button) = clean_scene.slab.v.decl.find(root.child("wide_button")) else {
-        assert false
-        return
-    }
-    let .Some(wide_row) = clean_scene.slab.v.decl.find(root.child("wide_row")) else {
-        assert false
-        return
-    }
+    let assert .Some(wide_button) = clean_scene.slab.v.decl.find(root.child("wide_button"))
+    let assert .Some(wide_row) = clean_scene.slab.v.decl.find(root.child("wide_row"))
     let quote_key = root.child("quote_row")
-    let .Some(quote_row) = clean_scene.slab.v.decl.find(quote_key) else { assert false; return }
-    let .Some(rail) = clean_scene.slab.v.decl.find(quote_key.child("rail")) else {
-        assert false
-        return
-    }
-    let .Some(quote_text) = clean_scene.slab.v.decl.find(quote_key.child("quote_text")) else {
-        assert false
-        return
-    }
-    let .Some(clipped) = clean_scene.slab.v.decl.find(root.child("clipped")) else {
-        assert false
-        return
-    }
+    let assert .Some(quote_row) = clean_scene.slab.v.decl.find(quote_key)
+    let assert .Some(rail) = clean_scene.slab.v.decl.find(quote_key.child("rail"))
+    let assert .Some(quote_text) = clean_scene.slab.v.decl.find(quote_key.child("quote_text"))
+    let assert .Some(clipped) = clean_scene.slab.v.decl.find(root.child("clipped"))
     let scrolled_key = root.child("scroller").child("scrolled_text")
-    let .Some(scrolled_text) = clean_scene.slab.v.decl.find(scrolled_key) else {
-        assert false
-        return
-    }
-    let .Some(photo) = clean_scene.slab.v.decl.find(root.child("photo")) else {
-        assert false
-        return
-    }
-    let .Some(sketch) = clean_scene.slab.v.decl.find(root.child("sketch")) else {
-        assert false
-        return
-    }
+    let assert .Some(scrolled_text) = clean_scene.slab.v.decl.find(scrolled_key)
+    let assert .Some(photo) = clean_scene.slab.v.decl.find(root.child("photo"))
+    let assert .Some(sketch) = clean_scene.slab.v.decl.find(root.child("sketch"))
 
     clean_scene.slab.shown.state[wide_button.to_u64()] = ui.engine.HOVER
     let nodes = LayoutLintNodes {
@@ -3131,7 +2990,7 @@ priv fn exercise_layout_lint_geometry_zero_alloc(
     dashed_line: ui.engine.StrokeInst,
     forward_arc: ui.engine.StrokeInst,
     reverse_arc: ui.engine.StrokeInst,
-) {
+) needs { std.test.Asserts } {
     let clamped = ll_clamp_radii(
         [-2.0, 4.0, 20.0, std.f32.NAN], ui.Rect.new(0.0, 0.0, 40.0, 16.0)
     )
@@ -3224,24 +3083,15 @@ priv fn exercise_layout_lint_geometry_zero_alloc(
     let backdrop = ui.Color { r: 0.25, g: 0.5, b: 0.75, a: 1.0 }
     let bgra_grid = ui.PixelGrid { width: 2, height: 2, px_per_pt: 1.0, bgra: true }
     let rgba_grid = ui.PixelGrid { bgra: false, ..bgra_grid }
-    let .Some(red_sample) = ll_sample_px(pixels, bgra_grid, 0, 0, backdrop) else {
-        assert false
-        return
-    }
+    let assert .Some(red_sample) = ll_sample_px(pixels, bgra_grid, 0, 0, backdrop)
     assert red_sample.0 == 1.0
     assert red_sample.1 == 0.0
     assert red_sample.2 == 0.0
-    let .Some(blue_sample) = ll_sample_px(pixels, rgba_grid, 0, 0, backdrop) else {
-        assert false
-        return
-    }
+    let assert .Some(blue_sample) = ll_sample_px(pixels, rgba_grid, 0, 0, backdrop)
     assert blue_sample.0 == 0.0
     assert blue_sample.1 == 0.0
     assert blue_sample.2 == 1.0
-    let .Some(blended) = ll_sample_px(pixels, bgra_grid, 1, 1, backdrop) else {
-        assert false
-        return
-    }
+    let assert .Some(blended) = ll_sample_px(pixels, bgra_grid, 1, 1, backdrop)
     assert blended.0 == 0.25
     assert blended.1 == 0.5
     assert blended.2 == 0.75
@@ -3250,12 +3100,9 @@ priv fn exercise_layout_lint_geometry_zero_alloc(
     assert ll_sample_px(pixels, ui.PixelGrid { stride: 16, ..bgra_grid }, 0, 1, backdrop) is .None
     assert ll_sample_px(pixels[0..3], bgra_grid, 0, 0, backdrop) is .None
 
-    let .Some(corners) = ll_sample_bg_corners(
+    let assert .Some(corners) = ll_sample_bg_corners(
         pixels, bgra_grid, ui.Rect.new(0.0, 0.0, 2.0, 2.0), backdrop
-    ) else {
-        assert false
-        return
-    }
+    )
     assert corners.0 == 0.3125
     assert corners.1 == 0.375
     assert corners.2 == 0.4375

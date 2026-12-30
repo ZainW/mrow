@@ -9,8 +9,20 @@ priv fn styled(css: str, body: str) -> u32 fails { Error } {
 }
 
 priv const GREEN: u32 = 0xFF00_FF00
-priv const RED: u32 = 0xFF00_00FF
-priv const BLACK: u32 = 0xFF00_0000
+
+/// Reads one straight RGBA8 word at a zero-based pixel coordinate.
+priv fn px_at(c: Canvas, x: u64, y: u64) -> u32 {
+    std.bytes.load_u32_le(c.pixels, (y * c.width + x) << 2)
+}
+
+/// Renders `data` at its requested size into a fresh canvas, optionally over a premultiplied background.
+priv fn render_svg_test(data: [u8], req_w: u64, req_h: u64, bg_premul: u32) -> Canvas fails { Error } {
+    let ctx = svg_context_new()
+    let vp = probe_svg_viewport(data, req_w, req_h)?
+    let canvas = canvas_try_new(vp.width, vp.height)?
+    render_svg_into(data, vp, bg_premul, bg_premul != 0, mut canvas, mut ctx)
+    canvas
+}
 
 test "css selectors match what usvg matches" {
     let box = "<g id=\"outer\" class=\"a b\"><rect id=\"r\" class=\"one two\" data-k=\"en-GB\" width=\"4\" height=\"4\"/></g>"

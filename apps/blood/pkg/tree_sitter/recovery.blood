@@ -101,7 +101,7 @@ priv fn weight_of(weights: Vec<Weight>, tree: Tree, lang: Language, id: u64) -> 
             out.errors += ERROR_COST_PER_SKIPPED_TREE * if node_is_visible(child) { 1 } else { w.children }
         }
         out.descendants += w.descendants
-        if node_is_visible(child) || (aliased && !node_is_extra(child) && child_is_aliased(lang, alias_base, lang.max_alias_seq_len, structural, child.symbol)) {
+        if node_is_visible(child) || (aliased && !node_is_extra(child) && child_alias_at(lang, alias_base, lang.max_alias_seq_len, structural, child.symbol) != 0) {
             out.descendants += 1
             out.children += 1
         } else { out.children += w.children }
@@ -265,6 +265,7 @@ priv fn recover_to_state(mut p: Parser, mut tree: Tree, lang: Language, version:
 /// Handles a token in the error state, in two ways at once: go back to a state that has an action
 /// for it, and skip it. Which was better shows later.
 priv fn recover(mut p: Parser, mut tree: Tree, lang: Language, version: u32, token: u32) {
+    start_weighing(mut p, tree, lang)
     let v = version.to_u64()
     let count = p.gss.heads.len()
     let head = p.gss.heads[v]

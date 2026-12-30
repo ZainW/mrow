@@ -425,6 +425,492 @@ test "Round 21: shaped preedit measures proportional glyph advances so WWWW ime_
     }
 }
 
+@derive(Copy)
+priv struct CountingPropText { priv calls_box: u64 }
+
+priv fn take_prop_calls(box_id: u64) -> u64 {
+    let n = std.hot.box_take<u64>(box_id)
+    std.hot.box_put<u64>(box_id, 0)
+    n
+}
+
+impl ui.engine.TextSystem for CountingPropText {
+    fn line(
+        t: CountingPropText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32,
+    ) -> ui.engine.GlyphMetrics {
+        let n = std.hot.box_take<u64>(t.calls_box)
+        std.hot.box_put<u64>(t.calls_box, n + 1)
+        ui.engine.TextSystem.line(PropPreeditText {}, font, bytes, at, len)
+    }
+    fn wrap(
+        _t: CountingPropText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, width: f32,
+    ) -> ui.engine.GlyphMetrics {
+        ui.engine.TextSystem.wrap(PropPreeditText {}, font, bytes, at, len, width)
+    }
+    fn empty(_t: CountingPropText, font: ui.Font) -> ui.engine.GlyphMetrics {
+        ui.engine.TextSystem.empty(PropPreeditText {}, font)
+    }
+}
+
+priv struct PropFieldApp {
+    priv value: ui.TextField = ui.TextField {}
+    priv extra: ui.TextField = ui.TextField {}
+    priv font: ui.Font = ui.Font.body()
+    priv show_lead: bool = false
+    priv eight: bool = false
+    priv dup_keys: bool = false
+    priv width: f32 = 116.0
+}
+
+priv fn prop_field_draw(s: PropFieldApp, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { gap: 4.0 }) { mut v =>
+        if s.show_lead { v.text("lead", "prefix-bytes", ui.StyleId.none()) }
+        let st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 4.0) })
+        let spec = ui.FieldSpec {
+            w: .Fixed(s.width), h: .Fixed(34.0), font: .Some(s.font), style: st,
+        }
+        if s.dup_keys {
+            v.text_field("f", "Name", s.value, spec, changed)
+            for _ in 0..7 { v.text_field("f", "Name", s.extra, spec, changed) }
+        } else if s.eight {
+            for key in ["f0", "f1", "f2", "f3", "f4", "f5", "f6", "f7"] {
+                v.text_field(key, "Name", s.value, spec, changed)
+            }
+        } else {
+            v.text_field("f", "Name", s.value, spec, changed)
+        }
+    }
+}
+
+priv fn prop_field_on(
+    mut s: PropFieldApp, move msg: Msg, move cmds: ui.Cmds<Msg>,
+) -> ui.Cmds<Msg> {
+    if msg is .Changed { change } { let _ = s.value.apply_change(change) }
+    move cmds
+}
+
+priv fn open_prop_scene(cap: u64, vw: f32, vh: f32) -> (ui.Scene<Msg>, ui.Window) {
+    let w = ui.Scene.open<Msg>(cap, vw, vh)
+    w.prefer(.Instant)
+    (move w, ui.Window.headless(.Dark))
+}
+
+priv fn prop_field_rect(w: ui.Scene<Msg>, node: u64) -> ui.Rect {
+    ui.engine.button_text_rect(w.slab.shown.presented[node], w.slab.shown.style[node].pad)
+}
+
+priv fn prop_click<T: ui.engine.TextSystem>(
+    mut w: ui.Scene<Msg>, mut app: PropFieldApp, mut sh: ui.Window, text: T, x: f32, y: f32,
+) {
+    w.input_with(mut app, .Down { x, y }, prop_field_draw, prop_field_on)
+    let _ = w.step_with(app, mut sh, text, prop_field_draw)
+    w.input_with(mut app, .Up { x, y }, prop_field_draw, prop_field_on)
+    let _ = w.step_with(app, mut sh, text, prop_field_draw)
+}
+
+priv fn step_prop_no_alloc<T: ui.engine.TextSystem>(
+    mut w: ui.Scene<Msg>, app: PropFieldApp, mut sh: ui.Window, text: T, kind: ui.engine.FrameKind,
+) needs { std.test.Asserts } {
+    w.pending = w.pending.join(kind)
+    let a0 = std.perf.heap_allocs()
+    let _ = w.step_with(app, mut sh, text, prop_field_draw)
+    assert std.perf.heap_allocs() == a0
+}
+
+priv fn caret_byte(w: ui.Scene<Msg>) -> u32 {
+    match w.eph.caret { .Some(c) => c.at, .None => std.u32.MAX }
+}
+
+@derive(Copy)
+priv struct BadPrefixText { priv mid: f32 }
+
+impl ui.engine.TextSystem for BadPrefixText {
+    fn line(
+        t: BadPrefixText, _font: ui.Font, _bytes: Vec<u8>, _at: u32, len: u32,
+    ) -> ui.engine.GlyphMetrics {
+        let w = if len == 2 { t.mid } else { len.to_f32() * 10.0 }
+        ui.engine.GlyphMetrics { w, h: 16.0, base: 12.0 }
+    }
+    fn wrap(
+        t: BadPrefixText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, _width: f32,
+    ) -> ui.engine.GlyphMetrics { ui.engine.TextSystem.line(t, font, bytes, at, len) }
+    fn empty(_t: BadPrefixText, _font: ui.Font) -> ui.engine.GlyphMetrics {
+        ui.engine.GlyphMetrics { w: 0.0, h: 16.0, base: 12.0 }
+    }
+}
+
+test "unshaped proportional field shares retained glyph stops for clicks, paint, and scroll" {
+    let pt = PropPreeditText {}
+    let fid = field_id()
+    // 1. Scrolled repeat-click stability (16 'i' + 12 'W' = 212 pt in 100 pt box, text_at > 0).
+    let sapp = PropFieldApp { show_lead: true, width: 116.0 }
+    sapp.value.set("iiiiiiiiiiiiiiiiWWWWWWWWWWWW")
+    sapp.value.select(28, 28)
+    let (sw, ssh) = open_prop_scene(64, 160.0, 120.0)
+    let _ = sw.step_with(sapp, mut ssh, pt, prop_field_draw)
+    sw.input_with(mut sapp, .Focus { id: fid }, prop_field_draw, prop_field_on)
+    let _ = sw.step_with(sapp, mut ssh, pt, prop_field_draw)
+    let snode = sw.slab.v.fields[0].node.to_u64()
+    assert sw.slab.v.decl.text_at[snode] > 0
+    assert sw.slab.laid.line[snode] == 212.0
+    let str_rect = prop_field_rect(sw, snode)
+    assert str_rect.w == 100.0
+    let scrolled_dx = sw.slab.shown.field_slides[0].dx
+    assert scrolled_dx == -113.5
+    let click_x = str_rect.x + 10.0
+    let click_y = str_rect.y + str_rect.h * 0.5
+    for _ in 0..2 {
+        sw.now_ns += 500_000_000u64
+        prop_click(mut sw, mut sapp, mut ssh, pt, click_x, click_y)
+        assert caret_byte(sw) == 21
+        assert sw.slab.shown.field_slides[0].dx == scrolled_dx
+        assert sw.slab.shown.field_paints[0].mark.at.x == str_rect.x + 7.5
+    }
+    // 2. Unfocused first click at rendered "iiii|WWWW" edge (14.0 pt, not uniform 33.0 pt).
+    let calls = std.hot.box_new<u64>(0)
+    defer std.hot.box_drop<u64>(calls)
+    let cpt = CountingPropText { calls_box: calls }
+    let app = PropFieldApp { show_lead: true, width: 200.0 }
+    app.value.set("iiiiWWWW")
+    app.value.select(0, 0)
+    let (w, sh) = open_prop_scene(64, 220.0, 120.0)
+    let _ = w.step_with(app, mut sh, cpt, prop_field_draw)
+    assert take_prop_calls(calls) > w.slab.laid.all_probes()
+    let node = w.slab.v.fields[0].node.to_u64()
+    assert w.slab.v.decl.text_at[node] > 0
+    let tr = prop_field_rect(w, node)
+    let mid_y = tr.y + tr.h * 0.5
+    assert w.eph.focus.is_none()
+    prop_click(mut w, mut app, mut sh, cpt, tr.x + 14.0, mid_y)
+    assert caret_byte(w) == 4
+    assert w.slab.shown.field_paints.len() == 1
+    assert w.slab.shown.field_paints[0].mark.at.x == tr.x + 14.0
+    assert sh.core.ime_cursor.x == tr.x + 14.0
+    assert take_prop_calls(calls) == 0
+    prop_click(mut w, mut app, mut sh, cpt, tr.x + 33.0, mid_y)
+    assert caret_byte(w) == 5
+    assert w.slab.shown.field_paints[0].mark.at.x == tr.x + 27.0
+    assert take_prop_calls(calls) == 0
+    // 3. Warm Paint is 0-probe/0-alloc; Scene.trim preserves warm Paint; .Pure Rebuild is 0-alloc.
+    let _ = w.eph.select(fid, 2, 6)
+    step_prop_no_alloc(mut w, app, mut sh, cpt, .Paint)
+    assert take_prop_calls(calls) == 0
+    assert w.slab.shown.field_paints.len() == 2
+    assert w.slab.shown.field_paints[0].mark.at.x == tr.x + 7.0
+    assert w.slab.shown.field_paints[0].mark.at.w == 33.0
+    assert w.slab.shown.field_paints[1].mark.at.x == tr.x + 40.0
+    let _ = w.eph.select(fid, 6, 2)
+    step_prop_no_alloc(mut w, app, mut sh, cpt, .Paint)
+    assert take_prop_calls(calls) == 0
+    assert w.slab.shown.field_paints[0].mark.at.x == tr.x + 7.0
+    assert w.slab.shown.field_paints[0].mark.at.w == 33.0
+    assert w.slab.shown.field_paints[1].mark.at.x == tr.x + 7.0
+    w.trim()
+    step_prop_no_alloc(mut w, app, mut sh, cpt, .Paint)
+    assert take_prop_calls(calls) == 0
+    w.invalidate()
+    let a1 = std.perf.heap_allocs()
+    let _ = w.step_with(app, mut sh, cpt, prop_field_draw)
+    assert std.perf.heap_allocs() == a1
+    let _ = take_prop_calls(calls)
+    // Same-width TextSystem swap refreshes on Relayout; intern_style keeps auto stops unpromoted.
+    let _ = w.intern_style(ui.Style {})
+    w.pending = w.pending.join(.Relayout)
+    let eq_ot = ui.OutlineText { advance: 8.25 }
+    let _ = w.step_with(app, mut sh, eq_ot, prop_field_draw)
+    assert w.slab.laid.line[node] == 66.0
+    w.now_ns += 500_000_000u64
+    prop_click(mut w, mut app, mut sh, eq_ot, tr.x + 33.0, mid_y)
+    assert caret_byte(w) == 4
+    assert w.slab.shown.field_paints[0].mark.at.x == tr.x + 33.0
+    w.pending = w.pending.join(.Relayout)
+    let _ = w.step_with(app, mut sh, cpt, prop_field_draw)
+    let _ = take_prop_calls(calls)
+    // 4. Font and text changes invalidate retained stops and re-probe beyond layout.
+    app.font = ui.Font.sized(26.0, 0)
+    w.invalidate()
+    let _ = w.step_with(app, mut sh, cpt, prop_field_draw)
+    assert take_prop_calls(calls) > w.slab.laid.all_probes()
+    let _ = w.eph.caret_to(fid, 4)
+    w.pending = w.pending.join(.Paint)
+    let _ = w.step_with(app, mut sh, cpt, prop_field_draw)
+    assert w.slab.shown.field_paints[0].mark.at.x == tr.x + 28.0
+    app.font = ui.Font.body()
+    app.value.set("WWii")
+    w.invalidate()
+    let _ = w.step_with(app, mut sh, cpt, prop_field_draw)
+    assert take_prop_calls(calls) > w.slab.laid.all_probes()
+    let _ = w.eph.caret_to(fid, 2)
+    w.pending = w.pending.join(.Paint)
+    let _ = w.step_with(app, mut sh, cpt, prop_field_draw)
+    assert w.slab.shown.field_paints[0].mark.at.x == tr.x + 26.0
+    // 5. Unmeasured (0.0) and synthetic +Inf widths drop auto stops and share uniform fallback.
+    let n2 = w.slab.v.fields[0].node.to_u64()
+    w.slab.laid.line[n2] = 0.0
+    w.pending = w.pending.join(.Paint)
+    let _ = w.step_with(app, mut sh, cpt, prop_field_draw)
+    assert take_prop_calls(calls) == 0
+    assert w.slab.v.fields[0].stop_count == 0
+    let fallback_w = ui.engine.field_line_width(
+        w.slab.v.decl, w.slab.laid, w.slab.v.fields[0], w.slab.v.field_stops.view_of(),
+    )
+    assert fallback_w * 0.5 != 26.0
+    assert w.slab.shown.field_paints[0].mark.at.x == tr.x + fallback_w * 0.5
+    w.slab.laid.line[n2] = std.f32.from_bits(0x7f80_0000)
+    w.pending = w.pending.join(.Paint)
+    let _ = w.step_with(app, mut sh, cpt, prop_field_draw)
+    assert w.slab.v.fields[0].stop_count == 0
+    let inf_w = ui.engine.field_line_width(
+        w.slab.v.decl, w.slab.laid, w.slab.v.fields[0], w.slab.v.field_stops.view_of(),
+    )
+    assert inf_w == fallback_w
+    // 6. Explicit caller-supplied GlyphStops take precedence over auto-populated stops.
+    app.value.set("iiiiWWWW")
+    provide { ui.WindowHost } { app.value.layout(0, ui.FieldFont { size: 13.0, face: 0 }, 200.0) }
+    w.invalidate()
+    let _ = w.step_with(app, mut sh, pt, prop_field_draw)
+    assert w.slab.v.fields[0].stop_count == 9
+    assert std.f32.abs((w.slab.v.field_stops[4].x - w.slab.v.field_stops[0].x) - 28.6) < 0.01
+    // 7. RTL visual order and 0-alloc warm .Pure RTL Relayout/Rebuild.
+    app.value.set("\u{05D0}\u{05D1}")
+    w.invalidate()
+    let _ = w.step_with(app, mut sh, pt, prop_field_draw)
+    let rtr = prop_field_rect(w, w.slab.v.fields[0].node.to_u64())
+    let ry = rtr.y + rtr.h * 0.5
+    prop_click(mut w, mut app, mut sh, pt, rtr.x + 0.5, ry)
+    assert caret_byte(w) == 4
+    assert w.slab.shown.field_paints[0].mark.at.x == rtr.x
+    prop_click(mut w, mut app, mut sh, pt, rtr.x + 14.5, ry)
+    assert caret_byte(w) == 0
+    assert w.slab.shown.field_paints[0].mark.at.x == rtr.x + 15.0
+    step_prop_no_alloc(mut w, app, mut sh, pt, .Relayout)
+    w.invalidate()
+    let ar1 = std.perf.heap_allocs()
+    let _ = w.step_with(app, mut sh, pt, prop_field_draw)
+    assert std.perf.heap_allocs() == ar1
+    // 8. OutlineText with effective_pt() == 0 and letter_spacing > 0 aligns multi-scalar clusters.
+    let oapp = PropFieldApp {
+        font: ui.Font { scale: 0.0, size_pt: 0.0, letter_spacing: 5.0 }, width: 116.0,
+    }
+    oapp.value.set("e\u{0301}W")
+    let (ow, osh) = open_prop_scene(64, 160.0, 80.0)
+    let ot = ui.OutlineText {}
+    let _ = ow.step_with(oapp, mut osh, ot, prop_field_draw)
+    let otr = prop_field_rect(ow, ow.slab.v.fields[0].node.to_u64())
+    prop_click(mut ow, mut oapp, mut osh, ot, otr.x + 10.0, otr.y + otr.h * 0.5)
+    assert caret_byte(ow) == 3
+    assert ow.slab.shown.field_paints[0].mark.at.x == otr.x + 10.0
+    let _ = ow.eph.caret_to(fid, 1)
+    ow.pending = ow.pending.join(.Paint)
+    let _ = ow.step_with(oapp, mut osh, ot, prop_field_draw)
+    assert ow.slab.shown.field_paints[0].mark.at.x == otr.x
+    // 9. Narrow viewport scroll uses measured stops (12 * 3.5 = 42 pt fits without scrolling).
+    let napp = PropFieldApp { width: 100.0 }
+    napp.value.set("iiiiiiiiiiiiWWWWWWWW")
+    napp.value.select(12, 12)
+    let (nw, nsh) = open_prop_scene(64, 100.0, 80.0)
+    let _ = nw.step_with(napp, mut nsh, pt, prop_field_draw)
+    nw.input_with(mut napp, .Focus { id: fid }, prop_field_draw, prop_field_on)
+    let _ = nw.step_with(napp, mut nsh, pt, prop_field_draw)
+    assert nw.slab.shown.field_slides[0].dx == 0.0
+    // 10. End-to-end bad interior prefix widths fail closed to uniform (0 stops).
+    let bapp = PropFieldApp { width: 116.0 }
+    let (bw, bsh) = open_prop_scene(64, 160.0, 80.0)
+    for bad in [std.f32.INFINITY, std.f32.NAN, -5.0] {
+        for sample in ["abc", "\u{05D0}\u{05D1}"] {
+            bapp.value.set(sample)
+            bw.invalidate()
+            let _ = bw.step_with(bapp, mut bsh, BadPrefixText { mid: bad }, prop_field_draw)
+            let bnode = bw.slab.v.fields[0].node.to_u64()
+            assert bw.slab.laid.line[bnode] == sample.len().to_f32() * 10.0
+            assert bw.slab.v.fields[0].stop_count == 0
+        }
+    }
+    // 11. Live host returning 0 stops is not masked by LiveHostText fallback advances, and a
+    // headless Window retains proportional stops (native caret map or bidi_offsets fallback).
+    provide { ui.WindowHost } {
+        let happ = PropFieldApp { width: 116.0 }
+        happ.value.set("abc")
+        let (hw, hsh) = open_prop_scene(64, 160.0, 80.0)
+        let dead_ht = ui.engine.HostText { handle: std.u64.MAX - 1 }
+        let _ = hw.step_host_text_with(happ, mut hsh, dead_ht, prop_field_draw)
+        assert hw.slab.laid.line[hw.slab.v.fields[0].node.to_u64()] > 0.0
+        assert hw.slab.v.fields[0].stop_count == 0
+        if !ui.host_capabilities().is_empty() {
+            let live_sh = ui.Window.open(
+                240.0, 120.0, "field-stops-live", .Dark, .Headless { scale: .Scale1x },
+            )
+            defer live_sh.close()
+            assert live_sh.is_open()
+            let live_app = PropFieldApp { width: 200.0 }
+            live_app.value.set("iiiiWWWW")
+            let live_w = ui.Scene.open<Msg>(64, 240.0, 120.0)
+            live_w.prefer(.Instant)
+            let _ = live_w.step_host_with(live_app, mut live_sh, prop_field_draw)
+            let lf = live_w.slab.v.fields[0]
+            assert lf.stop_count == 9
+            let lfirst = lf.first_stop.to_u64()
+            let lx0 = live_w.slab.v.field_stops[lfirst].x
+            let lx4 = live_w.slab.v.field_stops[lfirst + 4].x - lx0
+            let line_w = ui.engine.field_line_width(
+                live_w.slab.v.decl, live_w.slab.laid, lf, live_w.slab.v.field_stops.view_of(),
+            )
+            assert lx4 > 0.0
+            assert lx4 < line_w * 0.5
+            let ltr = prop_field_rect(live_w, lf.node.to_u64())
+            let lcx = ltr.x + lx4
+            let lcy = ltr.y + ltr.h * 0.5
+            live_w.input_with(
+                mut live_app, .Down { x: lcx, y: lcy }, prop_field_draw, prop_field_on,
+            )
+            let _ = live_w.step_host_with(live_app, mut live_sh, prop_field_draw)
+            live_w.input_with(
+                mut live_app, .Up { x: lcx, y: lcy }, prop_field_draw, prop_field_on,
+            )
+            let _ = live_w.step_host_with(live_app, mut live_sh, prop_field_draw)
+            assert caret_byte(live_w) == 4
+            let caret_x = live_w.slab.shown.field_paints[0].mark.at.x - ltr.x
+            assert std.f32.abs(caret_x - lx4) < 0.01
+            assert caret_x < line_w * 0.5
+        }
+    }
+    // 12. Scene.trim preserves >256 .Pure scratch headroom, and 1x1024 -> 8x128 -> trim stays warm.
+    let long_s = ""
+    for _ in 0..150 { long_s.push("a\u{05D0}") }
+    let lapp = PropFieldApp { width: 200.0 }
+    lapp.value.set(long_s)
+    let (lw, lsh) = open_prop_scene(64, 220.0, 80.0)
+    let _ = lw.step_with(lapp, mut lsh, pt, prop_field_draw)
+    assert lw.slab.v.fields[0].stop_count == 301
+    lw.trim()
+    step_prop_no_alloc(mut lw, lapp, mut lsh, pt, .Relayout)
+    let s128 = ""
+    for _ in 0..16 { s128.push("aaaaaaaa") }
+    let s1024 = ""
+    for _ in 0..8 { s1024.push(s128) }
+    let tapp = PropFieldApp { width: 200.0 }
+    tapp.value.set(s1024)
+    let (tw, tsh) = open_prop_scene(64, 220.0, 400.0)
+    let _ = tw.step_with(tapp, mut tsh, pt, prop_field_draw)
+    assert tw.slab.v.fields[0].stop_count == 1025
+    tapp.eight = true
+    tapp.value.set(s128)
+    tw.invalidate()
+    let _ = tw.step_with(tapp, mut tsh, pt, prop_field_draw)
+    assert tw.slab.v.fields.len() == 8
+    for fi in 0..8 { assert tw.slab.v.fields[fi].stop_count == 129 }
+    tw.trim()
+    step_prop_no_alloc(mut tw, tapp, mut tsh, pt, .Paint)
+    step_prop_no_alloc(mut tw, tapp, mut tsh, pt, .Relayout)
+    step_prop_no_alloc(mut tw, tapp, mut tsh, pt, .Paint)
+    step_prop_no_alloc(mut tw, tapp, mut tsh, pt, .Paint)
+    // 13. Duplicate-key sibling fields share one routed stop span (no expansion past slab stops).
+    let s384 = ""
+    for _ in 0..3 { s384.push(s128) }
+    let dapp = PropFieldApp { dup_keys: true, width: 200.0 }
+    dapp.value.set(s384)
+    dapp.extra.set("a")
+    let (dw, dsh) = open_prop_scene(64, 220.0, 400.0)
+    let _ = dw.step_with(dapp, mut dsh, pt, prop_field_draw)
+    assert dw.slab.v.field_stops.len() == 399
+    assert dw.latch.routes().stops.len() == 385
+    assert dw.latch.routes().fields.len() == 8
+    let d_first = dw.latch.routes().fields[0].first_stop
+    for rf in dw.latch.routes().fields {
+        assert rf.first_stop == d_first
+        assert rf.stop_count == 385
+    }
+    for _ in 0..4 { step_prop_no_alloc(mut dw, dapp, mut dsh, pt, .Paint) }
+    step_prop_no_alloc(mut dw, dapp, mut dsh, pt, .Relayout)
+    // Duplicate-key auto stops stay retained without 8x expansion (8 * 131201 > 1048577).
+    let s131072 = ""
+    for _ in 0..128 { s131072.push(s1024) }
+    let s131k = s131072.clone()
+    s131k.push(s128)
+    dapp.value.set(s131k)
+    provide { ui.WindowHost } { dapp.extra.layout(0, ui.FieldFont { size: 13.0, face: 0 }, 200.0) }
+    let fast_t = BadPrefixText { mid: 20.0 }
+    dw.invalidate()
+    let _ = dw.step_with(dapp, mut dsh, fast_t, prop_field_draw)
+    assert dw.slab.v.fields[0].stop_count == 131201
+    assert dw.slab.v.fields[1].stop_count == 2
+    assert dw.slab.v.field_stops.len() == 131215
+    assert dw.latch.routes().stops.len() == 131201
+    let a_first = dw.latch.routes().fields[0].first_stop
+    for rf in dw.latch.routes().fields { assert rf.first_stop == a_first }
+    step_prop_no_alloc(mut dw, dapp, mut dsh, fast_t, .Paint)
+    // Reversed duplicate-key caller stops also share one routed span without 8x expansion.
+    provide { ui.WindowHost } { dapp.value.layout(0, ui.FieldFont { size: 13.0, face: 0 }, 200.0) }
+    dw.invalidate()
+    let _ = dw.step_with(dapp, mut dsh, fast_t, prop_field_draw)
+    assert dw.slab.v.fields[0].stop_count == 131201
+    assert dw.slab.v.fields[1].stop_count == 2
+    assert dw.latch.routes().stops.len() == 131201
+    let c_first = dw.latch.routes().fields[0].first_stop
+    for rf in dw.latch.routes().fields { assert rf.first_stop == c_first }
+    assert dw.routing.scratch.stops.cap() < 1049608
+    // Mixed duplicate-key slab past FIELD_STOP_MAX_ROUTED (1 auto + 7 caller-stopped 131072 B =
+    // 1048584 slab stops, 131073 routed) warms rotating slots to the routed span, not the slab.
+    let mapp = PropFieldApp { dup_keys: true, width: 200.0 }
+    mapp.value.set(s131072)
+    mapp.extra.set(s131072)
+    provide { ui.WindowHost } { mapp.extra.layout(0, ui.FieldFont { size: 13.0, face: 0 }, 200.0) }
+    let (mw, msh) = open_prop_scene(64, 220.0, 400.0)
+    let _ = mw.step_with(mapp, mut msh, fast_t, prop_field_draw)
+    assert mw.slab.v.field_stops.len() == 1048584
+    assert mw.latch.routes().stops.len() == 131073
+    assert mw.routing.scratch.stops.cap() >= 131073
+    assert mw.routing.scratch.stops.cap() < 1048584
+    for _ in 0..4 { step_prop_no_alloc(mut mw, mapp, mut msh, fast_t, .Paint) }
+    // Per-field FIELD_STOP_MAX_ROUTED budget: 8 * 131072 B == BIDI_MAX_TEXT, 8 * 131073 = 1048584
+    // stops > 1048577, so the first 7 fields keep stops and only the 8th falls back to uniform.
+    let kapp = PropFieldApp { eight: true, width: 200.0 }
+    kapp.value.set(s131072)
+    let (kw, ksh) = open_prop_scene(64, 220.0, 400.0)
+    let _ = kw.step_with(kapp, mut ksh, fast_t, prop_field_draw)
+    for fi in 0..7 { assert kw.slab.v.fields[fi].stop_count == 131073 }
+    assert kw.slab.v.fields[7].stop_count == 0
+    assert kw.field_stop_cache.entries.len() == 7
+    assert kw.slab.v.field_stops.len() == 917511
+    assert kw.latch.routes().stops.len() == 917511
+    step_prop_no_alloc(mut kw, kapp, mut ksh, fast_t, .Paint)
+    kapp.value.set(s128)
+    kw.invalidate()
+    let _ = kw.step_with(kapp, mut ksh, fast_t, prop_field_draw)
+    for fi in 0..8 { assert kw.slab.v.fields[fi].stop_count == 129 }
+    assert kw.field_stop_cache.entries.len() == 8
+    // 14. Switching stop source on a hover-only Paint skips fast_hover and refreshes field_slides.
+    provide { ui.WindowHost } {
+        let qapp = PropFieldApp { width: 116.0 }
+        qapp.value.set("WWWWWWWWWWWW")
+        let (qw, qsh) = open_prop_scene(64, 160.0, 120.0)
+        let _ = qw.step_with(qapp, mut qsh, pt, prop_field_draw)
+        assert qw.slab.shown.field_slides[0].min_w == 160.0
+        let qr = prop_field_rect(qw, qw.slab.v.fields[0].node.to_u64())
+        let qx = qr.x + 10.0
+        let qy = qr.y + 5.0
+        qw.input_with(mut qapp, .Move { x: qx, y: qy }, prop_field_draw, prop_field_on)
+        assert qw.step_with(qapp, mut qsh, pt, prop_field_draw) is .Paint
+        assert qw.hover_fast_hits == 0
+        qw.input_with(mut qapp, .Move { x: 150.0, y: 110.0 }, prop_field_draw, prop_field_on)
+        assert qw.step_with(qapp, mut qsh, pt, prop_field_draw) is .Paint
+        assert qw.hover_fast_hits == 1
+        let qht = qsh.host_text()
+        qw.input_with(mut qapp, .Move { x: qx, y: qy }, prop_field_draw, prop_field_on)
+        assert qw.step_host_text_with(qapp, mut qsh, qht, prop_field_draw) is .Paint
+        assert qw.hover_fast_hits == 1
+        let new_min_w = qw.slab.shown.field_slides[0].min_w
+        assert new_min_w != 160.0
+        qw.input_with(mut qapp, .Move { x: 150.0, y: 110.0 }, prop_field_draw, prop_field_on)
+        assert qw.step_host_text_with(qapp, mut qsh, qht, prop_field_draw) is .Paint
+        assert qw.hover_fast_hits == 1
+        assert qw.slab.shown.field_slides[0].min_w == new_min_w
+        qw.input_with(mut qapp, .Move { x: qx, y: qy }, prop_field_draw, prop_field_on)
+        assert qw.step_host_text_with(qapp, mut qsh, qht, prop_field_draw) is .Paint
+        assert qw.hover_fast_hits == 2
+    }
+}
+
 test "Round 21: single-grapheme IME commit breaks undo coalescing while ordinary EV_COMMIT typing coalesces" {
     let app = FieldApp {}
     let w = ui.Scene.open<Msg>(64, 220.0, 120.0)

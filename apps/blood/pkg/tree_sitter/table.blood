@@ -23,6 +23,8 @@ priv const MAX_SYMBOLS: u64 = 65534
 priv const MAX_STATES: u32 = 65534
 priv const MAX_LEX_STATES: u32 = 32766
 priv const MAX_U32: u64 = 4294967295
+priv const MIN_ABI_VERSION: u32 = 13
+priv const MAX_ABI_VERSION: u32 = 15
 priv const FLAG_HAS_PRIMARY_STATES: u32 = 1
 
 priv const WIRE_SHIFT: u8 = 0
@@ -381,7 +383,7 @@ priv fn read_header(data: [u8], mut pos: u64) -> Header fails { BadTable } {
 }
 
 priv fn validate_header(h: Header, file_len: u64) fails { BadTable } {
-    if h.abi_version != 14 && h.abi_version != 15 {
+    if h.abi_version < MIN_ABI_VERSION || h.abi_version > MAX_ABI_VERSION {
         fail BadTable { msg: "unsupported tree-sitter ABI version" }
     }
     if h.symbol_count == 0 || h.token_count == 0 || h.token_count > h.symbol_count {
@@ -415,6 +417,9 @@ priv fn validate_header(h: Header, file_len: u64) fails { BadTable } {
     if h.external_token_count > 0 && h.external_lex_state_count == 0 {
         fail BadTable { msg: "external_token_count > 0 without external_lex_state_count" }
     }
+    if h.external_token_count > h.token_count {
+        fail BadTable { msg: "external_token_count exceeds token_count" }
+    }
     if h.external_token_count > 4096 || h.external_lex_state_count > 65535 {
         fail BadTable { msg: "external scanner dimensions exceed limit" }
     }
@@ -426,6 +431,12 @@ priv fn validate_header(h: Header, file_len: u64) fails { BadTable } {
     }
     if (h.flags & (4294967295 ^ FLAG_HAS_PRIMARY_STATES)) != 0 {
         fail BadTable { msg: "unknown BSTB header flags" }
+    }
+    if h.abi_version < 14 && (h.flags & FLAG_HAS_PRIMARY_STATES) != 0 {
+        fail BadTable { msg: "primary_state_ids require ABI 14 or newer" }
+    }
+    if h.abi_version < 15 && (h.reserved_word_set_count != 0 || h.max_reserved_word_set_size != 0) {
+        fail BadTable { msg: "reserved_words require ABI 15 or newer" }
     }
 
     let rem = file_len - BSTB_HEADER_BYTES
@@ -523,6 +534,9 @@ priv fn read_action_entries(data: [u8], mut pos: u64, h: Header) -> Vec<ActionEn
             fail BadTable { msg: "action_entry slice exceeds action_items" }
         }
         out.push(ActionEntry { start: start, count: cnt, reusable: reusable })
+    }
+    if out[0].start != 0 || out[0].count != 0 || out[0].reusable != 0 {
+        fail BadTable { msg: "action_entry 0 must be empty" }
     }
     pos = p
     out
@@ -706,6 +720,9 @@ priv fn read_dfa(
         if lo > hi {
             fail BadTable { msg: "lex_range has lo > hi" }
         }
+        if hi > 0x10FFFF {
+            fail BadTable { msg: "lex_range exceeds Unicode maximum" }
+        }
         check_lex_action(act, state_count, false)?
         ranges.push(LexRange { lo: lo, hi: hi, action: act })
     }
@@ -798,6 +815,7 @@ priv fn validate_and_expand_tables(
     let spt_unseen: u32 = 4294967295
     let spt_interior: u32 = 4294967294
     let row_state = Vec.filled<u32>(spt_len, spt_unseen)
+    let sym_seen = if small_count > 0 { Vec.filled<u32>(sc, spt_unseen) } else { Vec.new<u32>() }
     for s in 0..small_count {
         let row_off = (lsc + s) * sc
         let start_idx = small_map[s].to_u64()
@@ -815,7 +833,8 @@ priv fn validate_and_expand_tables(
             }
             continue
         }
-        row_state[start_idx] = s.to_u32()
+        let stamp = s.to_u32()
+        row_state[start_idx] = stamp
         let groups = small_table[start_idx].to_u64()
         let idx = start_idx + 1
         let row_syms: u64 = 0
@@ -843,23 +862,41 @@ priv fn validate_and_expand_tables(
             let end_idx = idx + nsyms
             if expand && !tok_bad && !goto_bad {
                 for j in idx..end_idx {
-                    if row_state[j] != spt_unseen { fail BadTable { msg: "overlapping small_parse_table rows" } }
+                    if row_state[j] != spt_unseen {
+                        fail BadTable { msg: "overlapping small_parse_table rows" }
+                    }
                     row_state[j] = spt_interior
                     let sym = st_v[j].to_u64()
-                    if sym >= sc { fail BadTable { msg: "small_parse_table symbol out of bounds" } }
+                    if sym >= sc {
+                        fail BadTable { msg: "small_parse_table symbol out of bounds" }
+                    }
+                    if sym_seen[sym] == stamp {
+                        fail BadTable { msg: "duplicate symbol in small_parse_table row" }
+                    }
+                    sym_seen[sym] = stamp
                     dense[row_off + sym] = sec_val
                 }
             } else {
                 for j in idx..end_idx {
-                    if row_state[j] != spt_unseen { fail BadTable { msg: "overlapping small_parse_table rows" } }
+                    if row_state[j] != spt_unseen {
+                        fail BadTable { msg: "overlapping small_parse_table rows" }
+                    }
                     row_state[j] = spt_interior
                     let sym = st_v[j].to_u64()
-                    if sym >= sc { fail BadTable { msg: "small_parse_table symbol out of bounds" } }
+                    if sym >= sc {
+                        fail BadTable { msg: "small_parse_table symbol out of bounds" }
+                    }
                     if sym < tok_c {
-                        if tok_bad { fail BadTable { msg: "parse table action entry id out of bounds" } }
+                        if tok_bad {
+                            fail BadTable { msg: "parse table action entry id out of bounds" }
+                        }
                     } else if goto_bad {
                         fail BadTable { msg: "parse table goto state out of bounds" }
                     }
+                    if sym_seen[sym] == stamp {
+                        fail BadTable { msg: "duplicate symbol in small_parse_table row" }
+                    }
+                    sym_seen[sym] = stamp
                     if expand { dense[row_off + sym] = sec_val }
                 }
             }
@@ -952,15 +989,6 @@ pub fn load_language(data: [u8]) -> Language fails { BadTable } {
     let main_lex = read_dfa(
         data, mut pos, h.lex_state_count, h.lex_ascii_run_count, h.lex_range_count, h.symbol_count,
     )?
-    // A state may take an empty token: the text of a Rust `//` comment is one when the line ends
-    // there. While recovering from an error it would be taken again and again.
-    let lm = lex_modes[STATE_ERROR.to_u64()].lex_state
-    if lm != LEX_NO_ACCEPT {
-        let acc = main_lex.states[lm.to_u64()].accept_symbol
-        if acc != LEX_NO_ACCEPT && acc != SYM_EOF {
-            fail BadTable { msg: "lex_mode start state accepts empty non-EOF token" }
-        }
-    }
     let kw_lex = read_dfa(
         data, mut pos, h.kw_lex_state_count, h.kw_lex_ascii_run_count, h.kw_lex_range_count, h.symbol_count,
     )?

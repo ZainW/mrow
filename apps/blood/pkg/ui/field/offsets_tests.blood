@@ -322,6 +322,11 @@ test "field_offsets: the C header is gone, Linux defers to Blood, and Windows ca
         let .Some(win_fn) = c_fn_body(win_src, sig) else { assert false; return }
         assert win_fn.contains("return ui_text_field_offsets(")
         assert !win_fn.contains("\n    return 0uLL;\n}")
+        let ios_src: str = std.sys.Fs.read_text("pkg/ui/ios/BloodViewController.m")?
+        assert !ios_src.contains("field_offsets.h")
+        let .Some(ios_fn) = c_fn_body(ios_src, sig) else { assert false; return }
+        assert ios_fn.contains("\n    return 0;\n}")
+        assert !ios_fn.contains("ui_text_field_offsets(")
     }
 }
 
@@ -975,4 +980,47 @@ test "field_offsets: macOS WindowHost wiring handles empty text, duplicates, and
             assert long_xs[probe] == one_xs[0u64]
         }
     }
+}
+
+priv layer OverflowSpanWidth: ui.SpanWidth {
+    fn width(_text: Vec<u8>, lo: u64, hi: u64) -> f32 {
+        if (lo == 1 && hi == 3) || (lo == 3 && hi == 4) { 2.0e38 } else { 1.0 }
+    }
+}
+
+priv layer BadSpanWidth(mid: f32): ui.SpanWidth {
+    fn width(_text: Vec<u8>, lo: u64, hi: u64) -> f32 {
+        if hi - lo == 2 { mid } else { (hi - lo).to_f32() * 10.0 }
+    }
+}
+
+test "field_offsets: bidi_offsets rejects non-finite, negative, and overflowing span widths" {
+    let out: Vec<f32> = []
+    let ov_got = provide { OverflowSpanWidth } {
+        ui.bidi_offsets(std.bytes.of_str("a\u{05D0}bc"), [0, 1, 3, 4, 5], mut out)
+    }
+    assert ov_got == 0
+    for bad in [std.f32.INFINITY, std.f32.NEG_INFINITY, std.f32.NAN, -5.0] {
+        let ltr = provide { BadSpanWidth(bad) } {
+            ui.bidi_offsets(std.bytes.of_str("abc"), [0, 1, 2, 3], mut out)
+        }
+        assert ltr == 0
+        let rtl = provide { BadSpanWidth(bad) } {
+            ui.bidi_offsets(std.bytes.of_str("\u{05D0}\u{05D1}"), [0, 2, 4], mut out)
+        }
+        assert rtl == 0
+        let single_rtl = provide { BadSpanWidth(bad) } {
+            ui.bidi_offsets(std.bytes.of_str("a\u{05D0}b"), [0, 1, 3, 4], mut out)
+        }
+        assert single_rtl == 0
+        let one = provide { BadSpanWidth(bad) } {
+            ui.bidi_offsets(std.bytes.of_str("ab"), [0], mut out)
+        }
+        assert one == 0
+    }
+    let neg_zero = provide { BadSpanWidth(-0.0) } {
+        ui.bidi_offsets(std.bytes.of_str("abc"), [0, 1, 2, 3], mut out)
+    }
+    assert neg_zero == 4
+    assert out[2].to_bits() == 0
 }

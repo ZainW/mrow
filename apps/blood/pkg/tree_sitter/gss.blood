@@ -100,6 +100,7 @@ pub struct Gss {
     priv weight_marks: Vec<u8>,
     priv weigh_stack: Vec<u64>,
     priv weighing: bool,
+    priv aux_work: u32,
 }
 
 pub fn gss_new() -> Gss {
@@ -121,6 +122,7 @@ pub fn gss_new() -> Gss {
         weight_marks: [],
         weigh_stack: [],
         weighing: false,
+        aux_work: 0,
     }
 }
 
@@ -139,6 +141,7 @@ pub fn gss_clear(mut g: Gss) {
     g.pasts.clear()
     g.sweep_at = SWEEP_AT
     g.weigh_stack.clear()
+    g.aux_work = 0
 }
 
 /// Lets go of the nodes no version of the stack has any more. A long file that's one error after
@@ -295,6 +298,7 @@ priv fn gss_can_reach(mut g: Gss, start: u32, goal: u32, min_pos: u32) -> bool {
     g.visit_stack.push(start)
     while g.visit_stack.len() > 0 {
         let cur = g.visit_stack.pop() catch { NotFound => break }
+        g.aux_work = g.aux_work.saturating_add(1)
         let cn = g.nodes[cur.to_u64()]
         let cbase = cur.to_u64() * MAX_LINK_COUNT
         let k: u64 = 0
@@ -365,6 +369,9 @@ priv fn stack_node_add_link_with(
         let ln_node = g.nodes[link.node.to_u64()]
         if ln_node.pos > tn.pos {
             continue
+        }
+        if ln_node.pos == tn.pos {
+            g.aux_work = g.aux_work.saturating_add(1)
         }
         let handled = false
         let i: u64 = 0
@@ -646,11 +653,14 @@ priv fn gss_iter_pop_slow(mut g: Gss, tree: Tree, version: u32, head_node: u32, 
                     let nt = g.trails.len().to_u32()
                     g.trails.push(IterTrail { prev: nit.trail, subtree: lk.subtree })
                     nit.trail = nt
-                    if !node_is_extra(tree.nodes[lk.subtree.to_u64()]) {
+                    let sn = tree.nodes[lk.subtree.to_u64()]
+                    if !node_is_extra(sn) {
                         nit.subtree_count += 1
                         if !lk.is_pending {
                             nit.is_pending = false
                         }
+                    } else if node_total_bytes(sn) == 0 {
+                        g.aux_work = g.aux_work.saturating_add(1)
                     }
                 } else {
                     nit.subtree_count += 1
@@ -684,8 +694,11 @@ priv fn gss_iter_pop(mut g: Gss, tree: Tree, version: u32, kind: u8, goal_count:
             cur = lk.node
             if lk.subtree != NODE_NONE {
                 g.slice_trees.push(lk.subtree)
-                if !node_is_extra(tree.nodes[lk.subtree.to_u64()]) {
+                let sn = tree.nodes[lk.subtree.to_u64()]
+                if !node_is_extra(sn) {
                     cnt += 1
+                } else if node_total_bytes(sn) == 0 {
+                    g.aux_work = g.aux_work.saturating_add(1)
                 }
             } else {
                 cnt += 1

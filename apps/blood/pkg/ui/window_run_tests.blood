@@ -289,3 +289,240 @@ test "Window.font_metrics returns None for closed, invalid-size, and declining h
         }
     }
 }
+
+@derive(Eq, Copy)
+priv enum ActiveTickMsg {
+    Fade
+    ScheduleLater
+    Fired
+}
+
+@derive(Copy)
+priv struct ActiveTickState {
+    priv fired: u64 = 0u64
+}
+
+priv fn active_scene_draw(_state: ActiveTickState, mut v: ui.View<ActiveTickMsg>) {
+    v.col("root", ui.Box {}, |mut v| {
+        let style = v.style(ui.Style { bg: .Some(ui.Theme.dark().surface), opacity: 1.0 })
+        v.col("panel", ui.Box { w: .Fixed { pt: 64.0 }, h: .Fixed { pt: 24.0 }, style }, |mut _v| {})
+    })
+}
+
+priv fn active_scene_on(mut state: ActiveTickState, move msg: ActiveTickMsg, move cmds: ui.Cmds<ActiveTickMsg>) -> ui.Cmds<ActiveTickMsg> {
+    match msg {
+        .Fade => {
+            let panel = ui.key("root").child("panel")
+            cmds.animate(panel, ui.Prop.Alpha, 0.0, motion.SNAP)
+        }
+        .ScheduleLater => cmds.after(std.time.millis(500), .Fired)
+        .Fired => { state.fired = state.fired + 1u64 }
+    }
+    cmds
+}
+
+priv fn dispatch_modal_event(
+    mut pool: ui.LiveRelayoutPool,
+    mut sh: ui.Window,
+    mut w: ui.Scene<ActiveTickMsg>,
+    wake_timers: bool,
+    event: ui.engine.HostEvent,
+) -> u64 needs { ui.WindowHost, std.test.Asserts } {
+    let handle = sh.host_handle()
+    assert pool.park(mut sh, mut w, wake_timers, 2u64)
+    let handled = ui.live_relayout_dispatch(handle, event, pool.box_id())
+    pool.unpark_last(mut sh, mut w)
+    handled
+}
+
+priv fn modal_resize_event(width: i32, height: i32, t_ns: u64) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ui.engine.EV_RESIZE, mods: 0u32, a: width * 16, b: height * 16, t_ns }
+}
+
+priv fn modal_tick_event(t_ns: u64) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ui.engine.EV_TICK, mods: 0u32, a: 0, b: 0, t_ns }
+}
+
+test "live relayout preserves app-requested active ticks across EV_RESIZE and EV_TICK" {
+    provide { ui.WindowHost } {
+        let state = ActiveTickState {}
+        let sh = ui.engine.synthetic_window(401u64)
+        let w = ui.Scene.open<ActiveTickMsg>(32u64, 320.0, 200.0)
+        let pool = ui.LiveRelayoutPool.empty()
+        defer pool.close()
+
+        let init_kind = w.step_with(state, mut sh, ui.OutlineText {}, active_scene_draw)
+        assert !(init_kind is ui.engine.FrameKind.Idle)
+        assert !w.wants_frame()
+        let _ = sh.present(mut w, init_kind, true)
+        assert (sh.core.last_present_flags & 1u64) == 1u64
+        assert sh.needs_active_disarm(false)
+
+        // Offscreen inactive submits must not clear app-requested ticks.
+        let _ = sh.present_offscreen(mut w, .Paint, false)
+        assert sh.needs_active_disarm(false)
+
+        // Modal EV_RESIZE on a static scene keeps bit 0 armed.
+        let frames_before = w.frames
+        let resize_handled = dispatch_modal_event(mut pool, mut sh, mut w, true, modal_resize_event(360, 240, 1_000u64))
+        assert resize_handled == 1u64
+        assert w.frames == frames_before + 1u64
+        assert (sh.core.last_present_flags & 1u64) == 1u64
+        assert sh.needs_active_disarm(false)
+        assert w.pending is ui.engine.FrameKind.Paint
+        let _ = w.step_with(state, mut sh, ui.OutlineText {}, active_scene_draw)
+        let _ = sh.present(mut w, .Paint, true)
+
+        // Modal idle EV_TICK yields to the caller without disarming for either wake_timers mode.
+        let tick_wake = dispatch_modal_event(mut pool, mut sh, mut w, true, modal_tick_event(2_000u64))
+        assert tick_wake == 0u64
+        assert w.pending is ui.engine.FrameKind.Idle
+        assert sh.needs_active_disarm(false)
+        let tick_nowake = dispatch_modal_event(mut pool, mut sh, mut w, false, modal_tick_event(3_000u64))
+        assert tick_nowake == 0u64
+        assert sh.needs_active_disarm(false)
+
+        // Pending Cmds.after with wake_timers = false also yields without disarming app ticks.
+        ui.dispatch_with(mut w, mut state, .ScheduleLater, active_scene_draw, active_scene_on)
+        let timer_kind = w.step_with(state, mut sh, ui.OutlineText {}, active_scene_draw)
+        assert w.later.len() == 1u64
+        if !(timer_kind is ui.engine.FrameKind.Idle) {
+            let _ = sh.present(mut w, timer_kind, true)
+        }
+        let tick_timer = dispatch_modal_event(mut pool, mut sh, mut w, false, modal_tick_event(4_000u64))
+        assert tick_timer == 0u64
+        assert sh.needs_active_disarm(false)
+
+        // Drain the timer and verify explicit active: false disarms and stays inactive on resize.
+        w.input_with(mut state, ui.Input.Tick { now_ns: 600_000_000u64 }, active_scene_draw, active_scene_on)
+        let _ = w.step_with(state, mut sh, ui.OutlineText {}, active_scene_draw)
+        assert state.fired == 1u64
+        assert !w.wants_frame()
+        let _ = sh.present(mut w, .Paint, false)
+        assert (sh.core.last_present_flags & 1u64) == 0u64
+        assert !sh.needs_active_disarm(false)
+
+        // Offscreen active submits must not arm app-requested ticks.
+        let _ = sh.present_offscreen(mut w, .Paint, true)
+        assert !sh.needs_active_disarm(false)
+        let idle_resize = dispatch_modal_event(mut pool, mut sh, mut w, true, modal_resize_event(400, 260, 601_000_000u64))
+        assert idle_resize == 1u64
+        assert w.pending is ui.engine.FrameKind.Idle
+        assert (sh.core.last_present_flags & 1u64) == 0u64
+        assert !sh.needs_active_disarm(false)
+
+        // flush and flush_sync are also caller-driven onscreen presents.
+        let _ = sh.flush_sync(w.slab.v.decl.bytes.view_of(), .Paint, true)
+        let sync_resize = dispatch_modal_event(mut pool, mut sh, mut w, true, modal_resize_event(420, 260, 602_000_000u64))
+        assert sync_resize == 1u64
+        assert (sh.core.last_present_flags & 1u64) == 1u64
+        assert sh.needs_active_disarm(false)
+
+        let _ = sh.flush(w.slab.v.decl.bytes.view_of(), .Paint, false)
+        assert !sh.needs_active_disarm(false)
+        let _ = sh.flush(w.slab.v.decl.bytes.view_of(), .Paint, true)
+        let flush_resize = dispatch_modal_event(mut pool, mut sh, mut w, true, modal_resize_event(440, 260, 603_000_000u64))
+        assert flush_resize == 1u64
+        assert (sh.core.last_present_flags & 1u64) == 1u64
+        assert sh.needs_active_disarm(false)
+
+        // Real headless Window.poll_window roundtrip when a native host is available.
+        if !ui.host_capabilities().is_empty() {
+            let live_sh = ui.Window.open(320.0, 200.0, "active-ticks", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+            defer live_sh.close()
+            if live_sh.is_open() {
+                let live_w = ui.Scene.open<ActiveTickMsg>(32u64, 320.0, 200.0)
+                let live_init = live_w.step_with(state, mut live_sh, ui.OutlineText {}, active_scene_draw)
+                let _ = live_sh.present(mut live_w, live_init, true)
+                assert live_sh.needs_active_disarm(false)
+                let live_frames = live_w.frames
+                assert live_sh.post_event(ui.engine.EV_RESIZE, 0u32, 380 * 16, 220 * 16)
+                let events: [ui.engine.HostEvent; 8] = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 8]
+                let polled = live_sh.poll_window(0u64, mut events, mut live_w, ui.OutlineText {})
+                assert polled == 0u64
+                assert live_w.frames == live_frames + 1u64
+                assert (live_sh.core.last_present_flags & 1u64) == 1u64
+                assert live_sh.needs_active_disarm(false)
+                let live_next = live_w.step_with(state, mut live_sh, ui.OutlineText {}, active_scene_draw)
+                assert !(live_next is ui.engine.FrameKind.Idle)
+                let _ = live_sh.present(mut live_w, live_next, live_w.wants_frame())
+                assert !live_sh.needs_active_disarm(false)
+                let _ = live_sh.present(mut live_w, .Paint, true)
+                assert live_sh.poll_window(0u64, mut events, mut live_w, ui.OutlineText {}) == 0u64
+                assert live_w.pending is ui.engine.FrameKind.Idle
+                live_sh.close()
+                assert !live_sh.needs_active_disarm(false)
+            }
+        }
+    }
+}
+
+test "live relayout disarms finished scene-driven animation ticks while keeping app ticks" {
+    provide { ui.WindowHost } {
+        let pool = ui.LiveRelayoutPool.empty()
+        defer pool.close()
+
+        // Managed scene-driven present (ui.run / ui.app.Runner via flush_with_anim) disarms
+        // as soon as the scene animation finishes inside live relayout.
+        let managed_state = ActiveTickState {}
+        let managed_sh = ui.engine.synthetic_window(402u64)
+        let managed_w = ui.Scene.open<ActiveTickMsg>(32u64, 320.0, 200.0)
+        let _ = managed_w.step_with(managed_state, mut managed_sh, ui.OutlineText {}, active_scene_draw)
+        ui.dispatch_with(mut managed_w, mut managed_state, .Fade, active_scene_draw, active_scene_on)
+        let anim_kind = managed_w.step_with(managed_state, mut managed_sh, ui.OutlineText {}, active_scene_draw)
+        assert managed_w.wants_frame_now()
+        let _ = managed_sh.flush_with_anim(managed_w.slab.v.decl.bytes.view_of(), anim_kind, true, true, 0u64)
+        assert managed_sh.needs_active_disarm(false)
+
+        let mid = dispatch_modal_event(mut pool, mut managed_sh, mut managed_w, true, modal_resize_event(340, 210, 1_000u64))
+        assert mid == 1u64
+        assert managed_w.wants_frame_now()
+        assert (managed_sh.core.last_present_flags & 1u64) == 1u64
+
+        let settled = dispatch_modal_event(mut pool, mut managed_sh, mut managed_w, true, modal_resize_event(360, 220, 10_000_000_000u64))
+        assert settled == 1u64
+        assert !managed_w.wants_frame_now()
+        assert managed_w.pending is ui.engine.FrameKind.Idle
+        assert (managed_sh.core.last_present_flags & 1u64) == 0u64
+        assert !managed_sh.needs_active_disarm(false)
+
+        // A managed window still marked active when already idle disarms on modal EV_TICK.
+        let _ = managed_sh.flush_with_anim(managed_w.slab.v.decl.bytes.view_of(), .Paint, true, false, 0u64)
+        assert managed_sh.needs_active_disarm(false)
+        let idle_tick = dispatch_modal_event(mut pool, mut managed_sh, mut managed_w, true, modal_tick_event(10_001_000_000u64))
+        assert idle_tick == 1u64
+        assert (managed_sh.core.last_present_flags & 1u64) == 0u64
+        assert !managed_sh.needs_active_disarm(false)
+
+        // App-driven Window.present(..., true) stays armed even when a concurrent scene animation
+        // finishes on the modal resize frame, until superseded by a managed or inactive present.
+        let app_state = ActiveTickState {}
+        let app_sh = ui.engine.synthetic_window(403u64)
+        let app_w = ui.Scene.open<ActiveTickMsg>(32u64, 320.0, 200.0)
+        let _ = app_w.step_with(app_state, mut app_sh, ui.OutlineText {}, active_scene_draw)
+        ui.dispatch_with(mut app_w, mut app_state, .Fade, active_scene_draw, active_scene_on)
+        let app_anim_kind = app_w.step_with(app_state, mut app_sh, ui.OutlineText {}, active_scene_draw)
+        assert app_w.wants_frame_now()
+        let _ = app_sh.present(mut app_w, app_anim_kind, true)
+        assert app_sh.needs_active_disarm(false)
+
+        let app_settled = dispatch_modal_event(mut pool, mut app_sh, mut app_w, true, modal_resize_event(360, 220, 10_000_000_000u64))
+        assert app_settled == 1u64
+        assert !app_w.motion.busy(app_w.shown_ns)
+        assert (app_sh.core.last_present_flags & 1u64) == 1u64
+        assert app_sh.needs_active_disarm(false)
+
+        let next_kind = app_w.step_with(app_state, mut app_sh, ui.OutlineText {}, active_scene_draw)
+        assert !(next_kind is ui.engine.FrameKind.Idle)
+        assert !app_w.wants_frame()
+        let _ = app_sh.present(mut app_w, next_kind, app_w.wants_frame())
+        assert !app_sh.needs_active_disarm(false)
+
+        let _ = app_sh.present(mut app_w, .Paint, true)
+        let _ = app_sh.flush_with_anim(app_w.slab.v.decl.bytes.view_of(), .Paint, true, false, 0u64)
+        let superseded = dispatch_modal_event(mut pool, mut app_sh, mut app_w, true, modal_resize_event(380, 220, 10_002_000_000u64))
+        assert superseded == 1u64
+        assert (app_sh.core.last_present_flags & 1u64) == 0u64
+        assert !app_sh.needs_active_disarm(false)
+    }
+}
