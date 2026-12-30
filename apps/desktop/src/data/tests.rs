@@ -7200,4 +7200,57 @@ mod each_forge {
             assert_eq!(prefs::get().last_seen.get(&gh_id), Some(&unseen), "adjacent={adjacent}: prefs keeps it after GitHub lands");
         }
     }
+
+    fn marks_shrink(gl: Result<QueueResult, String>) {
+        use crate::data::models::CommitMark;
+
+        let lists = accounts();
+        let (gh0, gh1) = (lists[&Forge::Github].open[0].clone(), lists[&Forge::Github].open[1].clone());
+        let (gl_open, gl_missing) = (lists[&Forge::Gitlab].open[0].clone(), lists[&Forge::Gitlab].open[1].clone());
+        let (file, sha) = (crate::fixtures::big_diff(1, 1).remove(0), "a".repeat(40));
+        let mut p = prefs::Prefs { active_forge: Forge::Github, ..Default::default() };
+        for id in [&gl_open.id, &gl_missing.id] {
+            p.last_seen.insert(id.clone(), 5.0);
+            p.viewed_files.insert(id.clone(), BTreeMap::from([(file.id(), file.digest)]));
+            p.commit_marks.insert(id.clone(), BTreeMap::from([(sha.clone(), CommitMark::Viewed)]));
+        }
+        let mut store = fresh(p);
+        for (turn, gh) in [&gh0, &gh1].into_iter().enumerate() {
+            let (gl_fetch, gh_fetch) = start(&mut store);
+            land(&mut store, gl_fetch, Forge::Gitlab, gl.clone());
+            land(&mut store, gh_fetch, Forge::Github, result(&Account { open: vec![gh.clone()], done: vec![], mine: vec![], ..lists[&Forge::Github].clone() }));
+            store.select(Some(gh.id.clone()));
+            store.set_viewed(true, &file, gh);
+            store.set_commit_mark(gh, &sha, Some(CommitMark::Viewed));
+            let saved = prefs::get();
+            for id in [&gh.id, &gl_open.id, &gl_missing.id] {
+                assert!(saved.last_seen.contains_key(id) && saved.viewed_files.contains_key(id) && saved.commit_marks.contains_key(id), "saved {id}");
+            }
+            if turn == 1 {
+                let id = &gh0.id;
+                let kept = [saved.last_seen.contains_key(id), saved.viewed_files.contains_key(id), saved.commit_marks.contains_key(id)];
+                assert_eq!(kept, [false; 3], "old GitHub marks shrunk");
+            }
+        }
+    }
+
+    #[test]
+    fn marks_shrink_with_a_connection_error() {
+        let _serial = crate::test_support::serial();
+        marks_shrink(Err("connection reset by peer".into()));
+    }
+
+    #[test]
+    fn marks_shrink_when_glab_is_missing() {
+        let _serial = crate::test_support::serial();
+        marks_shrink(Err("Couldn’t find glab. Install it".into()));
+    }
+
+    #[test]
+    fn marks_shrink_when_mine_fails_with_an_open_list() {
+        let _serial = crate::test_support::serial();
+        let lists = accounts();
+        let bad = Account { open: vec![lists[&Forge::Gitlab].open[0].clone()], mine_error: Some("no scope".into()), ..lists[&Forge::Gitlab].clone() };
+        marks_shrink(result(&bad));
+    }
 }
