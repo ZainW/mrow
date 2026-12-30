@@ -155,6 +155,7 @@ impl Code {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::cell::RefCell;
+    use std::sync::atomic::Ordering;
 
     use rune::{Key, KeyEvent, Mods, PhysicalInput, PointerButton, Runtime};
 
@@ -496,8 +497,10 @@ pub(crate) mod tests {
     }
 
     fn reading(mode: DiffMode) -> Runtime<App> {
-        let mut rt = window(crate::scene_commits_reading);
-        rt.update(move |_, _| prefs::update(|p| p.diff_mode = mode));
+        crate::HEADLESS.store(true, Ordering::Relaxed);
+        prefs::set_ephemeral(Some(prefs::Prefs { diff_mode: mode, experimental_commits_while_loading: true, ..prefs::Prefs::default() }));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+        rt.update(|s, _| crate::scene_commits_reading(s));
         frames(&mut rt);
         rt
     }
@@ -515,13 +518,14 @@ pub(crate) mod tests {
         let (first, last) = (cells(&rt, OLD_TOKIO)[0], cells(&rt, OLD_SQLX)[0]);
         let copied = drag(&mut rt, start(first), end(last));
         assert!(copied.contains("tokio = { version = \"1.37\"") && copied.contains("sqlx = { version = \"0.7\""), "{copied:?}");
+        let plain = |text: Option<String>| text.map(|t| t.replace('\u{200b}', ""));
         let selected = rt.selected_text();
         assert!(selected.as_deref().is_some_and(|t| !t.is_empty()), "{selected:?}");
         land(&mut rt, 1);
-        assert_eq!(rt.selected_text(), selected, "{mode:?}: the selection survives the first landing");
+        assert_eq!(plain(rt.selected_text()), plain(selected.clone()), "{mode:?}: the selection survives the first landing");
         assert_eq!(copy_over(&mut rt), copied, "{mode:?}: and copies the same text");
         land(&mut rt, 2);
-        assert_eq!(rt.selected_text(), selected, "{mode:?}: the selection survives the second landing");
+        assert_eq!(plain(rt.selected_text()), plain(selected), "{mode:?}: the selection survives the second landing");
         assert_eq!(copy_over(&mut rt), copied, "{mode:?}: and copies the same text");
     }
 

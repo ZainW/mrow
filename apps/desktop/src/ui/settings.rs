@@ -727,6 +727,17 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
             check(
                 p,
                 k,
+                "Show commits while they load",
+                Some(
+                    "Shows a request\u{2019}s commits as soon as they are listed and lets you start on the first ones while the rest load. Marks wait until everything has loaded.",
+                ),
+                prefs.experimental_commits_while_loading,
+                |p| p.experimental_commits_while_loading = !p.experimental_commits_while_loading,
+                false,
+            ),
+            check(
+                p,
+                k,
                 "Previews on hover",
                 Some("Rest the pointer on a request’s reference or someone’s picture in a review for a card of what Mrow already knows."),
                 prefs.experimental_hover_cards,

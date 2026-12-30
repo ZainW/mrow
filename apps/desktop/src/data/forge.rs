@@ -138,6 +138,18 @@ impl Forge {
         read_commits(commits, cut, cache, stop, read, tell);
     }
 
+    pub fn commits_once(self, item: &MergeRequest, cache: &Mutex<CommitCache>, stop: &AtomicBool) -> Result<(Vec<Commit>, Option<Cut>), String> {
+        let (commits, cut) = match self {
+            Forge::Gitlab => gitlab::list_commits(item)?,
+            Forge::Github => github::list_commits(item)?,
+        };
+        let read = |sha: &str| match self {
+            Forge::Gitlab => gitlab::files_of_commit(item, sha),
+            Forge::Github => github::files_of_commit(item, sha),
+        };
+        Ok((with_files(commits, cache, stop, read), cut))
+    }
+
     pub fn discussions(self, item: &MergeRequest) -> Result<(Vec<Discussion>, bool), String> {
         match self {
             Forge::Gitlab => gitlab::discussions(item).map(|threads| (threads, false)),
@@ -550,6 +562,36 @@ impl CommitCache {
             }
         }
     }
+}
+
+pub fn with_files(
+    mut commits: Vec<Commit>,
+    cache: &Mutex<CommitCache>,
+    stop: &AtomicBool,
+    read: impl Fn(&str) -> Result<(Vec<FileDiff>, bool), String> + Sync,
+) -> Vec<Commit> {
+    let mut missing = Vec::new();
+    for (i, commit) in commits.iter_mut().enumerate() {
+        match cache.lock().unwrap().get(&commit.sha) {
+            Some((files, capped)) => give(commit, Ok((files, capped))),
+            None => missing.push(i),
+        }
+    }
+    let shas: Vec<String> = missing.iter().map(|&i| commits[i].sha.clone()).collect();
+    let read = parallel_map(&shas, COMMITS_AT_ONCE, |sha| {
+        if stop.load(Ordering::Relaxed) {
+            return Err("Stopped.".to_string());
+        }
+        let got = read(sha);
+        if let Ok((files, capped)) = &got {
+            cache.lock().unwrap().put(sha, files, *capped);
+        }
+        got
+    });
+    for (i, got) in missing.into_iter().zip(read) {
+        give(&mut commits[i], got);
+    }
+    commits
 }
 
 pub fn read_commits(

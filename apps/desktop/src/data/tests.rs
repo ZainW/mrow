@@ -3588,7 +3588,7 @@ fn landing_commits_in_the_store_makes_the_same_set_and_keeps_the_crawl_until_the
     use super::prefs;
     use super::store::{Loadable, Msg, Store};
     let _serial = crate::test_support::serial();
-    prefs::set_ephemeral(Some(prefs::Prefs::default()));
+    prefs::set_ephemeral(Some(prefs::Prefs { experimental_commits_while_loading: true, ..prefs::Prefs::default() }));
     let (accounts, ..) = crate::fixtures::load();
     let item = accounts[&Forge::Gitlab].open[0].clone();
     let other = accounts[&Forge::Gitlab].open[1].clone();
@@ -3641,6 +3641,145 @@ fn landing_commits_in_the_store_makes_the_same_set_and_keeps_the_crawl_until_the
     done.load_commits_if_needed(&other, &[]);
     assert!(done.commits.contains_key(&item.id), "the crawl is over once every commit is read");
     assert!(matches!(done.commits.get(&other.id), Some(Loadable::Loading)));
+}
+
+#[test]
+fn commits_while_loading_off_holds_everything_until_the_last_batch() {
+    use super::forge::CommitsRead;
+    use super::prefs;
+    use super::store::{Loadable, Msg, Store};
+    let _serial = crate::test_support::serial();
+    prefs::set_ephemeral(Some(prefs::Prefs::default()));
+    let (accounts, ..) = crate::fixtures::load();
+    let item = accounts[&Forge::Gitlab].open[0].clone();
+    let other = accounts[&Forge::Gitlab].open[1].clone();
+    let full = crate::fixtures::commits();
+    let mut waiting = full.clone();
+    for commit in &mut waiting {
+        commit.set_files(Vec::new());
+        commit.files_read = FilesRead::Waiting;
+    }
+    let cut = Some(Cut::Oldest);
+    let store = |item: &MergeRequest| {
+        let mut store = Store::default();
+        store.offline = false;
+        store.bg.inert = true;
+        store.load_commits_if_needed(item, &[]);
+        store
+    };
+    let mut s = store(&item);
+    assert!(matches!(s.commits[&item.id], Loadable::Loading));
+    s.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::List(waiting.clone(), cut) });
+    s.poll(0.0);
+    assert!(matches!(s.commits[&item.id], Loadable::Loading), "the list alone stays hidden");
+    s.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::Files(full[..2].to_vec()) });
+    s.poll(0.0);
+    assert!(matches!(s.commits[&item.id], Loadable::Loading), "an early batch stays hidden");
+    s.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::Files(full[2..].to_vec()) });
+    s.poll(0.0);
+    let expected = CommitSet { cut, ..CommitSet::new(full.clone()) };
+    assert_eq!(s.commits[&item.id].value().unwrap().as_ref(), &expected, "everything appears at once at the end");
+
+    let mut failed = store(&item);
+    failed.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::Failed("HTTP 502".into()) });
+    failed.poll(0.0);
+    assert!(matches!(&failed.commits[&item.id], Loadable::Failed(e) if e == "HTTP 502"));
+
+    let mut stopped = store(&item);
+    stopped.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::List(waiting.clone(), cut) });
+    stopped.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::Files(full[..2].to_vec()) });
+    stopped.poll(0.0);
+    stopped.stop_loading_commits(&item.id);
+    assert!(!stopped.commits.contains_key(&item.id), "stopping drops the held back set");
+    stopped.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::Files(full[2..].to_vec()) });
+    stopped.poll(0.0);
+    assert!(!stopped.commits.contains_key(&item.id), "a late message from a stopped load is ignored");
+
+    let mut two = store(&item);
+    two.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::List(waiting.clone(), cut) });
+    two.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::Files(full[..2].to_vec()) });
+    two.poll(0.0);
+    two.load_commits_if_needed(&other, &[item.id.clone()]);
+    let other_req = two.commits_request(&other.id).expect("the other request");
+    two.bg.send(Msg::Commits { id: other.id.clone(), request: other_req, read: CommitsRead::List(waiting.clone(), cut) });
+    two.bg.send(Msg::Commits { id: other.id.clone(), request: other_req, read: CommitsRead::Files(full[..3].to_vec()) });
+    two.poll(0.0);
+    assert!(matches!(two.commits[&item.id], Loadable::Loading) && matches!(two.commits[&other.id], Loadable::Loading));
+    two.bg.send(Msg::Commits { id: other.id.clone(), request: other_req, read: CommitsRead::Files(full[3..].to_vec()) });
+    two.poll(0.0);
+    assert!(two.commits[&other.id].value().is_some(), "one request finishes on its own");
+    assert!(matches!(two.commits[&item.id], Loadable::Loading), "the other still waits for its last batch");
+    two.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::Files(full[2..].to_vec()) });
+    two.poll(0.0);
+    assert!(two.commits[&item.id].value().is_some());
+}
+
+#[test]
+fn commits_while_loading_on_refuses_marks_until_the_last_landing_and_keeps_a_loads_choice() {
+    use super::forge::CommitsRead;
+    use super::prefs;
+    use super::store::{Loadable, Msg, Store};
+    let _serial = crate::test_support::serial();
+    let (accounts, ..) = crate::fixtures::load();
+    let item = accounts[&Forge::Gitlab].open[0].clone();
+    let other = accounts[&Forge::Gitlab].open[1].clone();
+    let full = crate::fixtures::commits();
+    let mut waiting = full.clone();
+    for commit in &mut waiting {
+        commit.set_files(Vec::new());
+        commit.files_read = FilesRead::Waiting;
+    }
+    let cut = Some(Cut::Oldest);
+    let store = |item: &MergeRequest| {
+        let mut store = Store::default();
+        store.offline = false;
+        store.bg.inert = true;
+        store.load_commits_if_needed(item, &[]);
+        store
+    };
+
+    prefs::set_ephemeral(Some(prefs::Prefs { experimental_commits_while_loading: true, ..prefs::Prefs::default() }));
+    let mut s = store(&item);
+    s.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::List(waiting.clone(), cut) });
+    s.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::Files(full[..2].to_vec()) });
+    s.poll(0.0);
+    for c in [0usize, 2] {
+        let sha = full[c].sha.clone();
+        assert!(!s.set_commit_mark(&item, &sha, Some(CommitMark::Viewed)), "commit {c} is refused while the request is partial");
+        assert_eq!(s.commit_mark(&item, &sha), None);
+    }
+    prefs::update(|p| p.experimental_commits_while_loading = false);
+    assert!(!s.set_commit_mark(&item, &full[0].sha, Some(CommitMark::Viewed)), "the guard reads the partial set, not the switch");
+    s.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::Files(full[2..].to_vec()) });
+    s.poll(0.0);
+    assert!(s.set_commit_mark(&item, &full[0].sha, Some(CommitMark::Viewed)));
+    assert_eq!(s.commit_mark(&item, &full[0].sha), Some(CommitMark::Viewed));
+
+    // Off at the start stays off when flipped on halfway: the set stays Loading until the last batch.
+    prefs::set_ephemeral(Some(prefs::Prefs::default()));
+    let mut off = store(&item);
+    off.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::List(waiting.clone(), cut) });
+    off.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::Files(full[..2].to_vec()) });
+    off.poll(0.0);
+    prefs::update(|p| p.experimental_commits_while_loading = true);
+    assert!(matches!(off.commits[&item.id], Loadable::Loading));
+    off.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::Files(full[2..].to_vec()) });
+    off.poll(0.0);
+    assert!(off.commits[&item.id].value().is_some(), "the off load finishes whole");
+
+    // On at the start stays on when flipped off halfway: it lands batches and the guard still holds.
+    prefs::set_ephemeral(Some(prefs::Prefs { experimental_commits_while_loading: true, ..prefs::Prefs::default() }));
+    let mut on = store(&other);
+    on.bg.send(Msg::Commits { id: other.id.clone(), request: 1, read: CommitsRead::List(waiting, cut) });
+    on.bg.send(Msg::Commits { id: other.id.clone(), request: 1, read: CommitsRead::Files(full[..2].to_vec()) });
+    on.poll(0.0);
+    assert_eq!(on.commits[&other.id].value().map(|s| s.read()), Some(2));
+    prefs::update(|p| p.experimental_commits_while_loading = false);
+    assert!(!on.set_commit_mark(&other, &full[0].sha, Some(CommitMark::Viewed)));
+    on.bg.send(Msg::Commits { id: other.id.clone(), request: 1, read: CommitsRead::Files(full[2..].to_vec()) });
+    on.poll(0.0);
+    assert_eq!(on.commits[&other.id].value().map(|s| s.read()), Some(full.len()));
+    assert!(on.set_commit_mark(&other, &full[0].sha, Some(CommitMark::Viewed)));
 }
 
 #[test]

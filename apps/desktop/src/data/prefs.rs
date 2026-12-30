@@ -90,6 +90,7 @@ pub struct Prefs {
     pub experimental_shortcuts: bool,
     pub shortcuts: BTreeMap<String, String>,
     pub experimental_find: bool,
+    pub experimental_commits_while_loading: bool,
     pub experimental_file_filter: bool,
     pub commit_marks: BTreeMap<String, BTreeMap<String, CommitMark>>,
     pub known_requests: BTreeSet<String>,
@@ -195,6 +196,7 @@ impl Default for Prefs {
             experimental_snooze_date: false,
             experimental_log_search: false,
             experimental_find: false,
+            experimental_commits_while_loading: false,
             commit_marks: BTreeMap::new(),
             known_requests: BTreeSet::new(),
             known_requests_initialized: false,
@@ -497,6 +499,17 @@ mod tests {
     fn find_in_a_review_is_off_in_settings_that_never_heard_of_it() {
         let p: Prefs = serde_json::from_str(r#"{"hostname":"gitlab.example.com"}"#).unwrap();
         assert!(!p.experimental_find);
+    }
+
+    #[test]
+    fn showing_commits_while_they_load_is_off_in_settings_that_never_heard_of_it() {
+        let p: Prefs = serde_json::from_str(r#"{"hostname":"gitlab.example.com"}"#).unwrap();
+        assert!(!p.experimental_commits_while_loading);
+        assert!(!Prefs::default().experimental_commits_while_loading);
+        let on = Prefs { experimental_commits_while_loading: true, ..Prefs::default() };
+        let json = serde_json::to_string(&on).unwrap();
+        assert!(json.contains("\"experimentalCommitsWhileLoading\":true"), "named as the other experiments are");
+        assert!(serde_json::from_str::<Prefs>(&json).unwrap().experimental_commits_while_loading);
     }
 
     #[test]

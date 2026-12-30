@@ -117,7 +117,7 @@ impl<'a> Changes<'a> {
                 .and_then(|spy| spy.hunks.aimed().and_then(|(f, _)| set.owner.get(f).copied()).or(spy.commit_aimed).or(spy.commit))
                 .or_else(|| (!set.commits.is_empty()).then_some(0))
                 .ok_or("There are no commits to review.")?;
-            if set.commits.get(commit).is_some_and(|c| matches!(c.files_read, crate::data::models::FilesRead::Waiting)) {
+            if commits::live() && set.commits.get(commit).is_some_and(|c| matches!(c.files_read, crate::data::models::FilesRead::Waiting)) {
                 return Err(commits::STILL_LOADING);
             }
             return Ok(set.spans.get(commit).cloned().unwrap_or_default().collect());

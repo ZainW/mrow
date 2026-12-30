@@ -144,9 +144,23 @@ pub struct Spy {
     row: usize,
     talk: usize,
     thread: [Option<Picked<String>>; 2],
+    /// Set when a landing forgets the spy; the next report refills it without rebuilding the view.
+    forgot: bool,
 }
 
 impl Spy {
+    /// A landing forgets where the reader was in Changes; Rune's next report fills it from the rows on screen.
+    pub(super) fn forget_changes(&mut self) {
+        self.commit = None;
+        self.commit_aimed = None;
+        self.aimed = None;
+        self.top = None;
+        self.row = 0;
+        self.file = None;
+        self.hunks.clear();
+        self.forgot = true;
+    }
+
     /// Moves its marks from their files' places among `was` to those files' places among `now`.
     fn follow(&mut self, was: &[FileDiff], now: &[FileDiff]) {
         let to = |f: usize| {
@@ -441,6 +455,11 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
     let mut review = col().key("review").w_full().h_full().min_h(0.0).child(bar(s, &page, open, room));
     if let Some(notice) = moved::notice(s, &page.look.p, &page) {
         review = review.child(notice);
+    }
+    if open == Tab::Changes
+        && let Some(wait) = commits::waiting_strip(s, &page.look.p, &item.id)
+    {
+        review = review.child(wait);
     }
     review = review.children(unplaced::notices(s, &page.look.p, &page.item));
     if let Some(status) = filter_status {
