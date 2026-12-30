@@ -6802,4 +6802,103 @@ mod each_forge {
             "the old log reply lands"
         );
     }
+
+    fn pr97_first_jobs(forge: Forge) {
+        use crate::data::models::{Job, PipelineStatus};
+
+        let _serial = crate::test_support::serial();
+        let lists = accounts();
+        let selected = lists[&forge].open[0].clone();
+        let old_pipeline = selected.pipeline.expect("the selected request has a pipeline");
+        let updated_pipeline = if old_pipeline == PipelineStatus::Success { PipelineStatus::Failed } else { PipelineStatus::Success };
+        let mut refreshed = lists.clone();
+        refreshed.get_mut(&forge).unwrap().open.iter_mut().find(|m| m.id == selected.id).unwrap().pipeline = Some(updated_pipeline);
+        let finished = |name: &str| Job {
+            id: 1,
+            name: name.into(),
+            stage: "test".into(),
+            status: PipelineStatus::Success,
+            web_url: "https://example.test/job/1".into(),
+            started_at: None,
+            finished_at: None,
+            allow_failure: false,
+            retryable: false,
+            has_log: true,
+            project: None,
+        };
+        let previous = vec![finished("previous")];
+        let fresh_jobs = vec![finished("fresh")];
+        let fresh_shown = |store: &Store| {
+            matches!(store.jobs.get(&selected.id), Some(Loadable::Loaded(jobs))
+                if jobs.len() == 1 && jobs[0].name == "fresh" && jobs[0].status == PipelineStatus::Success)
+        };
+        let setup = || {
+            let mut p = prefs::Prefs::default();
+            p.active_forge = forge;
+            let mut store = fresh(p);
+            let (gl, gh) = start(&mut store);
+            let own = if forge == Forge::Gitlab { gl } else { gh };
+            land(&mut store, own, forge, result(&lists[&forge]));
+            store.select(Some(selected.id.clone()));
+            assert_eq!(store.selected_id.as_deref(), Some(selected.id.as_str()), "{forge:?}: the original request is selected");
+            let (asked, _) = store.tick_jobs(0.0, Some(&selected.id));
+            assert!(asked, "{forge:?}: the first tick starts the pipeline request");
+            assert!(matches!(store.jobs.get(&selected.id), Some(Loadable::Loading)), "{forge:?}: the first pipeline request is Loading");
+            let first = store.request_of("jobs", &selected.id);
+            assert!(first > 0, "{forge:?}: the first pipeline request has a number");
+            let (gl, gh) = start(&mut store);
+            let own = if forge == Forge::Gitlab { gl } else { gh };
+            land(&mut store, own, forge, result(&refreshed[&forge]));
+            assert_eq!(store.selected_id.as_deref(), Some(selected.id.as_str()), "{forge:?}: selection survives the own landing");
+            assert_eq!(store.item(&selected.id).and_then(|m| m.pipeline), Some(updated_pipeline), "{forge:?}: the updated pipeline lands");
+            (store, first)
+        };
+
+        for previous_first in [true, false] {
+            let (mut store, first) = setup();
+            let (asked, _) = store.tick_jobs(0.0, Some(&selected.id));
+            assert!(asked, "{forge:?}: a tick starts the replacement pipeline request ({previous_first})");
+            let replacement = store.request_of("jobs", &selected.id);
+            assert!(replacement > first, "{forge:?}: a distinct replacement request: {first} -> {replacement}");
+            assert!(matches!(store.jobs.get(&selected.id), Some(Loadable::Loading)), "{forge:?}: no stale jobs show while replacing");
+            if previous_first {
+                store.bg.send(Msg::Jobs { id: selected.id.clone(), request: first, result: Ok(previous.clone()) });
+                store.poll(0.0);
+                assert!(store.jobs.get(&selected.id).and_then(Loadable::value).is_none(), "{forge:?}: previous finished jobs do not show");
+            }
+            store.bg.send(Msg::Jobs { id: selected.id.clone(), request: replacement, result: Ok(fresh_jobs.clone()) });
+            store.poll(0.0);
+            assert!(fresh_shown(&store), "{forge:?}: fresh finished jobs show ({previous_first})");
+            if !previous_first {
+                store.bg.send(Msg::Jobs { id: selected.id.clone(), request: first, result: Ok(previous.clone()) });
+                store.poll(0.0);
+                assert!(fresh_shown(&store), "{forge:?}: fresh finished jobs remain after the stale reply");
+            }
+            assert_eq!(store.selected_id.as_deref(), Some(selected.id.as_str()), "{forge:?}: the original request stays selected");
+        }
+
+        let (mut store, first) = setup();
+        store.bg.send(Msg::Jobs { id: selected.id.clone(), request: first, result: Ok(previous.clone()) });
+        store.poll(0.0);
+        assert!(store.jobs.get(&selected.id).and_then(Loadable::value).is_none(), "{forge:?}: a stale reply between landing and tick is ignored");
+        let (asked, _) = store.tick_jobs(0.0, Some(&selected.id));
+        assert!(asked, "{forge:?}: the tick after the stale reply starts the replacement");
+        let replacement = store.request_of("jobs", &selected.id);
+        assert!(replacement > first, "{forge:?}: a distinct replacement request after the stale reply: {first} -> {replacement}");
+        assert!(matches!(store.jobs.get(&selected.id), Some(Loadable::Loading)), "{forge:?}: the replacement is Loading");
+        store.bg.send(Msg::Jobs { id: selected.id.clone(), request: replacement, result: Ok(fresh_jobs.clone()) });
+        store.poll(0.0);
+        assert!(fresh_shown(&store), "{forge:?}: fresh finished jobs show after the stale reply");
+        assert_eq!(store.selected_id.as_deref(), Some(selected.id.as_str()), "{forge:?}: the original request stays selected");
+    }
+
+    #[test]
+    fn pr97_first_jobs_gitlab() {
+        pr97_first_jobs(Forge::Gitlab);
+    }
+
+    #[test]
+    fn pr97_first_jobs_github() {
+        pr97_first_jobs(Forge::Github);
+    }
 }
