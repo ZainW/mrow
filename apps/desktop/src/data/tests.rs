@@ -6925,4 +6925,39 @@ mod each_forge {
             kept(&store, "at the end");
         }
     }
+
+    #[test]
+    fn risk_banner_limit_caps_two_forge_burst_at_five_and_keeps_all_eight_in_inbox() {
+        let _serial = crate::test_support::serial();
+        let lists = accounts();
+        let now = Utc::now();
+        let queue = |forge: Forge, open: Vec<MergeRequest>| result(&Account { open, done: vec![], mine: vec![], ..lists[&forge].clone() });
+        let mut burst: BTreeMap<Forge, Vec<MergeRequest>> = BTreeMap::new();
+        for forge in Forge::ALL {
+            let source = MergeRequest { requested_at: now, first_requested_at: now, updated_at: now, ..lists[&forge].open[0].clone() };
+            let mut items = Vec::new();
+            for i in 0..4 {
+                items.push(MergeRequest { iid: format!("9{i}"), id: format!("{}:{}!9{i}", forge.raw(), source.project_path), ..source.clone() });
+            }
+            burst.insert(forge, items);
+        }
+        for order in [[Forge::Gitlab, Forge::Github], [Forge::Github, Forge::Gitlab]] {
+            let mut store = fresh(prefs::Prefs { all_accounts: true, ..Default::default() });
+            let (gl, gh) = start(&mut store);
+            land(&mut store, gl, Forge::Gitlab, queue(Forge::Gitlab, Vec::new()));
+            land(&mut store, gh, Forge::Github, queue(Forge::Github, Vec::new()));
+            let (gl, gh) = start(&mut store);
+            let fetch = |f: Forge| if f == Forge::Gitlab { gl } else { gh };
+            let (first, second) = (order[0], order[1]);
+            let first_effects = land(&mut store, fetch(first), first, queue(first, burst[&first].clone()));
+            assert_eq!(first_effects.notify.len(), 4, "{order:?}: first arrival shows four notices");
+            store.refresh();
+            let again = store.fetch_of(first).expect("first forge refreshes independently");
+            let again_effects = land(&mut store, again, first, queue(first, burst[&first].clone()));
+            assert!(again_effects.notify.is_empty(), "{order:?}: unchanged refresh has no notices");
+            let second_effects = land(&mut store, fetch(second), second, queue(second, burst[&second].clone()));
+            assert_eq!(first_effects.notify.len() + again_effects.notify.len() + second_effects.notify.len(), 5, "{order:?}: banners stop at five");
+            assert_eq!((store.inbox.len(), prefs::get().inbox.len()), (8, 8), "{order:?}: all eight events saved in the inbox");
+        }
+    }
 }
