@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -55,17 +55,60 @@ fn side_of(image: Option<&Image>, fetched: Option<&Fetched>) -> Side {
     }
 }
 
+const BUDGET: usize = 40 * 1024 * 1024;
+const ENCODED_BUDGET: usize = 28 * 1024 * 1024;
+
+type BytesSlot = Arc<Mutex<Option<Arc<[u8]>>>>;
+type FetchedSlot = Arc<Mutex<Option<Fetched>>>;
+
+fn encoded_len(slot: &BytesSlot) -> usize {
+    slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |bytes| bytes.len())
+}
+
+fn keeps_bytes(key: &str) -> bool {
+    key.starts_with("web|") || key.starts_with("file|")
+}
+
+fn is_avatar(key: &str) -> bool {
+    key.starts_with("avatar|")
+}
+
+fn keeps_preview(key: &str) -> bool {
+    key.starts_with("web|") || key.starts_with("upload|")
+}
+
+const PREVIEW_EDGE: u32 = 64;
+const PREVIEWS_MAX: usize = 1024;
+
+struct Preview {
+    image: Image,
+    original: [u32; 2],
+}
+
 #[derive(Default)]
 struct Shared {
     /// Unset until `connect`: Rune's cache wakes the frame loop when a picture settles.
     cache: Option<ImageCache>,
-    /// Every picture asked for, by source key: fetching, decoding, decoded or failed. Rune's
-    /// cache forgets a picture nobody holds, so keeping a failed one here is what stops it
-    /// being fetched again.
+    /// The pictures asked for and still held, by source key: fetching, decoding, decoded or failed.
+    /// Rune's cache forgets a picture nobody holds, so keeping a failed one here is what stops it being fetched again.
     loaded: HashMap<String, Image>,
     pending: Vec<Image>,
-    fetched: Arc<Mutex<HashMap<String, Fetched>>>,
+    fetched: HashMap<String, FetchedSlot>,
     checks: [Option<Image>; 2],
+    order: Vec<String>,
+    encoded: HashMap<String, BytesSlot>,
+    encoded_order: Vec<String>,
+    previews: HashMap<String, Preview>,
+    preview_order: VecDeque<String>,
+    pins: HashMap<String, HashSet<String>>,
+    visible: HashSet<String>,
+    visible_known: bool,
+    visible_changed: bool,
+    fresh: HashSet<String>,
+    #[cfg(test)]
+    budget: Option<usize>,
+    #[cfg(test)]
+    encoded_budget: Option<usize>,
 }
 
 #[derive(Default)]
@@ -86,6 +129,11 @@ impl Images {
         for (source, came_to) in std::mem::take(&mut self.settled) {
             self.settle(&source, came_to);
         }
+    }
+
+    /// The requests on screen right now: their pins are the pictures eviction must not drop.
+    pub fn visible(&self, ids: &[&str]) {
+        self.shared.borrow_mut().set_visible(ids);
     }
 
     pub fn preload(&mut self, source: &ImageSource, bytes: Vec<u8>) {
@@ -117,10 +165,10 @@ impl Images {
         });
         let Some(image) = image else { return };
         if let Some(came_to) = came_to {
-            shared.fetched.lock().unwrap_or_else(|e| e.into_inner()).insert(source.key(), came_to);
+            shared.set_fetched(&source.key(), came_to);
         }
         shared.pending.push(image.clone());
-        shared.loaded.insert(source.key(), image);
+        shared.insert_loaded(source.key(), image);
     }
 
     #[cfg(test)]
@@ -128,11 +176,41 @@ impl Images {
         self.shared.borrow().loaded.contains_key(&source.key())
     }
 
+    #[cfg(test)]
+    pub fn test_budget(&mut self, decoded: usize, encoded: usize) {
+        let mut shared = self.shared.borrow_mut();
+        shared.budget = Some(decoded);
+        shared.encoded_budget = Some(encoded);
+    }
+
+    #[cfg(test)]
+    pub fn test_fail(&mut self, source: &ImageSource) {
+        let mut shared = self.shared.borrow_mut();
+        let image = match shared.cache.as_ref() {
+            Some(cache) => cache.load_keyed(id(&source.key()), b"not a picture".to_vec()),
+            None => return,
+        };
+        let _ = image.wait();
+        shared.insert_loaded(source.key(), image);
+    }
+
     pub fn poll(&mut self) -> bool {
         let mut shared = self.shared.borrow_mut();
         let waiting = shared.pending.len();
         shared.pending.retain(|image| !settled(image));
-        shared.pending.len() != waiting
+        let mut changed = shared.pending.len() != waiting;
+        if changed {
+            shared.drop_empty_encoded();
+            shared.cap_encoded();
+        }
+        let visible_changed = std::mem::take(&mut shared.visible_changed);
+        if visible_changed {
+            changed |= shared.forget_failed_previews();
+        }
+        if visible_changed || changed {
+            changed |= shared.evict();
+        }
+        changed
     }
 }
 
@@ -145,52 +223,423 @@ fn id(key: &str) -> ImageId {
     rune_sha::sha256(key.as_bytes())
 }
 
+fn move_to_back(order: &mut Vec<String>, keys: &HashSet<String>) {
+    let mut moved = Vec::new();
+    order.retain(|key| {
+        if keys.contains(key) {
+            moved.push(key.clone());
+            false
+        } else {
+            true
+        }
+    });
+    order.extend(moved);
+}
+
+fn preview_dims(width: u32, height: u32) -> (u32, u32) {
+    let longest = width.max(height);
+    let side = |value: u32| (((value as u64 * PREVIEW_EDGE as u64 + longest as u64 / 2) / longest as u64).clamp(1, PREVIEW_EDGE as u64)) as u32;
+    (side(width), side(height))
+}
+
+/// Rune's mip bytes are sRGB-encoded, linear-premultiplied RGB plus linear alpha. `cache.rgba`
+/// wants straight-alpha sRGB, so undo the premultiplication without copying a full-size frame.
+fn straight_rgba(pixel: &[u8]) -> [u8; 4] {
+    let a = pixel[3];
+    if a == 0 {
+        return [0, 0, 0, 0];
+    }
+    if a == 255 {
+        return [pixel[0], pixel[1], pixel[2], 255];
+    }
+    let alpha = a as f32 / 255.0;
+    let channel = |value: u8| {
+        let c = value as f32 / 255.0;
+        let linear = if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+        let straight = (linear / alpha).clamp(0.0, 1.0);
+        let srgb = if straight <= 0.0031308 { 12.92 * straight } else { 1.055 * straight.powf(1.0 / 2.4) - 0.055 };
+        (srgb.clamp(0.0, 1.0) * 255.0).round() as u8
+    };
+    [channel(pixel[0]), channel(pixel[1]), channel(pixel[2]), a]
+}
+
 impl Shared {
-    fn land(&mut self, key: String, bytes: Vec<u8>) {
-        let Some(cache) = &self.cache else { return };
-        self.fetched.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), Fetched::read(&bytes));
-        let image = cache.load_keyed(id(&key), bytes);
-        self.pending.push(image.clone());
+    fn budget(&self) -> usize {
+        #[cfg(test)]
+        if let Some(budget) = self.budget {
+            return budget;
+        }
+        BUDGET
+    }
+
+    fn encoded_budget(&self) -> usize {
+        #[cfg(test)]
+        if let Some(budget) = self.encoded_budget {
+            return budget;
+        }
+        ENCODED_BUDGET
+    }
+
+    fn encoded_slot(&mut self, key: &str) -> BytesSlot {
+        if let Some(slot) = self.encoded.get(key) {
+            return slot.clone();
+        }
+        let slot: BytesSlot = Arc::new(Mutex::new(None));
+        self.encoded.insert(key.to_string(), slot.clone());
+        self.encoded_order.retain(|known| known != key);
+        self.encoded_order.push(key.to_string());
+        slot
+    }
+
+    fn saved_bytes(&self, key: &str) -> Option<Arc<[u8]>> {
+        self.encoded.get(key).and_then(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()).clone())
+    }
+
+    fn set_fetched(&mut self, key: &str, fetched: Fetched) {
+        self.fetched.insert(key.to_string(), Arc::new(Mutex::new(Some(fetched))));
+    }
+
+    fn fetched_of(&self, key: &str) -> Option<Fetched> {
+        self.fetched.get(key).and_then(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()).clone())
+    }
+
+    fn insert_loaded(&mut self, key: String, image: Image) {
+        self.order.retain(|known| known != &key);
+        self.order.push(key.clone());
         self.loaded.insert(key, image);
+    }
+
+    fn touch(&mut self, key: &str, request: Option<&str>) {
+        if !self.loaded.contains_key(key) {
+            return;
+        }
+        self.fresh.remove(key);
+        if let Some(request) = request {
+            self.pins.entry(request.to_string()).or_default().insert(key.to_string());
+        }
+    }
+
+    fn set_visible(&mut self, ids: &[&str]) {
+        let same = self.visible_known && ids.iter().all(|id| self.visible.contains(*id)) && self.visible.iter().all(|id| ids.contains(&id.as_str()));
+        if same {
+            return;
+        }
+        let next: HashSet<String> = ids.iter().map(|id| id.to_string()).collect();
+        let moved: HashSet<String> =
+            self.visible.iter().filter(|id| !next.contains(*id)).flat_map(|request| self.pins.get(request).into_iter().flatten().cloned()).collect();
+        if !moved.is_empty() {
+            move_to_back(&mut self.order, &moved);
+            move_to_back(&mut self.encoded_order, &moved);
+        }
+        self.pins.retain(|request, _| next.contains(request));
+        self.visible = next;
+        self.visible_known = true;
+        self.visible_changed = true;
+    }
+
+    fn pinned(&self, key: &str) -> bool {
+        self.pins.iter().any(|(request, keys)| (!self.visible_known || self.visible.contains(request)) && keys.contains(key))
+    }
+
+    fn decoded_total(&self) -> usize {
+        let mut seen = HashSet::new();
+        let mut total = 0;
+        for (key, image) in &self.loaded {
+            if !is_avatar(key) && seen.insert(image.id()) {
+                total += image.decoded_bytes();
+            }
+        }
+        total
+    }
+
+    fn drop_empty_encoded(&mut self) {
+        let failed: Vec<String> = self.loaded.iter().filter(|(_, image)| image.error().is_some()).map(|(key, _)| key.clone()).collect();
+        let empty: Vec<String> = self
+            .encoded
+            .iter()
+            .filter(|(key, slot)| encoded_len(slot) == 0 && self.loaded.get(*key).is_some_and(settled))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in failed.into_iter().chain(empty) {
+            self.encoded.remove(&key);
+            self.encoded_order.retain(|known| known != &key);
+        }
+    }
+
+    fn forget_failed_previews(&mut self) -> bool {
+        let failed: Vec<String> = self
+            .loaded
+            .iter()
+            .filter_map(|(key, image)| (image.error().is_some() && self.previews.contains_key(key) && !self.pinned(key)).then(|| key.clone()))
+            .collect();
+        let mut forgot = false;
+        for key in failed {
+            if let Some(image) = self.loaded.remove(&key) {
+                self.order.retain(|known| known != &key);
+                self.fetched.remove(&key);
+                self.pending.retain(|waiting| waiting.id() != image.id());
+                if let Some(cache) = &self.cache {
+                    cache.evict(image.id());
+                }
+                forgot = true;
+            }
+        }
+        forgot
+    }
+
+    fn cap_encoded(&mut self) {
+        let budget = self.encoded_budget();
+        let mut total: usize = self.encoded.values().map(encoded_len).sum();
+        if total <= budget {
+            return;
+        }
+        for pinned in [false, true] {
+            let mut at = 0;
+            while total > budget && at < self.encoded_order.len() {
+                let key = self.encoded_order[at].clone();
+                if self.pinned(&key) != pinned {
+                    at += 1;
+                    continue;
+                }
+                let len = self.encoded.get(&key).map(encoded_len);
+                match len {
+                    Some(len) if len > 0 => {
+                        self.encoded.remove(&key);
+                        self.encoded_order.remove(at);
+                        total = total.saturating_sub(len);
+                    }
+                    Some(_) => at += 1,
+                    None => {
+                        self.encoded_order.remove(at);
+                    }
+                }
+            }
+        }
+    }
+
+    fn preview_of(&self, image: &Image) -> Option<Preview> {
+        let cache = self.cache.as_ref()?;
+        let Some(Some((pw, ph, bytes, original))) = image.with_mip(0, |width, height, bytes| {
+            if width == 0 || height == 0 || bytes.len() < width as usize * height as usize * 4 {
+                return None;
+            }
+            let (pw, ph) = preview_dims(width, height);
+            let mut out = Vec::with_capacity(pw as usize * ph as usize * 4);
+            for y in 0..ph {
+                let sy = (((y as u64 * 2 + 1) * height as u64) / (2 * ph as u64)).min(height as u64 - 1) as usize;
+                for x in 0..pw {
+                    let sx = (((x as u64 * 2 + 1) * width as u64) / (2 * pw as u64)).min(width as u64 - 1) as usize;
+                    let at = (sy * width as usize + sx) * 4;
+                    out.extend_from_slice(&straight_rgba(&bytes[at..at + 4]));
+                }
+            }
+            Some((pw, ph, out, [width, height]))
+        }) else {
+            return None;
+        };
+        let image = cache.rgba(pw, ph, bytes);
+        Some(Preview { image, original })
+    }
+
+    fn store_preview(&mut self, key: String, preview: Preview) {
+        self.previews.insert(key.clone(), preview);
+        self.preview_order.retain(|known| known != &key);
+        self.preview_order.push_back(key);
+        while self.preview_order.len() > PREVIEWS_MAX {
+            if let Some(oldest) = self.preview_order.pop_front() {
+                self.previews.remove(&oldest);
+            }
+        }
+    }
+
+    fn drop_preview(&mut self, key: &str) {
+        if self.previews.remove(key).is_some() {
+            self.preview_order.retain(|known| known != key);
+        }
+    }
+
+    fn preview_for_lookup(&self, key: &str, image: Option<&Image>) -> Option<Image> {
+        if image.is_some_and(|image| image.is_ready() && image.error().is_none()) {
+            return None;
+        }
+        let preview = self.previews.get(key)?;
+        (preview.image.is_ready() && preview.image.error().is_none()).then(|| preview.image.clone())
+    }
+
+    fn evict(&mut self) -> bool {
+        let mut evicted = false;
+        let budget = self.budget();
+        let mut total = self.decoded_total();
+        if total > budget {
+            let mut at = 0;
+            while total > budget && at < self.order.len() {
+                let key = self.order[at].clone();
+                let can = !self.pinned(&key)
+                    && !self.fresh.contains(&key)
+                    && self.loaded.get(&key).is_some_and(|image| image.is_ready() && image.error().is_none() && image.size().is_some());
+                if can && let Some(image) = self.loaded.remove(&key) {
+                    let freed = image.decoded_bytes();
+                    if keeps_preview(&key) {
+                        // Rune names an rgba image by its bytes, so the same picture gives the same live image.
+                        if let Some(preview) = self.preview_of(&image) {
+                            self.store_preview(key.clone(), preview);
+                        }
+                    }
+                    self.pending.retain(|waiting| waiting.id() != image.id());
+                    self.fetched.remove(&key);
+                    total = total.saturating_sub(freed);
+                    self.order.remove(at);
+                    evicted = true;
+                    continue;
+                }
+                at += 1;
+            }
+        }
+        // A preload that just settled got its chance to be seen by this frame's view; a later
+        // eviction may consider it if nobody looked.
+        let loaded = &self.loaded;
+        self.fresh.retain(|key| !loaded.get(key).is_some_and(settled));
+        evicted
+    }
+
+    fn land(&mut self, key: String, bytes: Vec<u8>) {
+        if self.cache.is_none() {
+            return;
+        }
+        self.drop_preview(&key);
+        let bytes: Arc<[u8]> = bytes.into();
+        if keeps_bytes(&key) {
+            if bytes.len() <= self.encoded_budget() {
+                self.encoded.insert(key.clone(), Arc::new(Mutex::new(Some(bytes.clone()))));
+                self.encoded_order.retain(|known| known != &key);
+                self.encoded_order.push(key.clone());
+            } else {
+                self.encoded.remove(&key);
+                self.encoded_order.retain(|known| known != &key);
+            }
+        }
+        self.set_fetched(&key, Fetched::read(&bytes));
+        let image = {
+            let cache = self.cache.as_ref().expect("cache checked above");
+            cache.load_keyed(id(&key), bytes)
+        };
+        self.pending.push(image.clone());
+        self.insert_loaded(key.clone(), image);
+        self.fresh.insert(key);
+    }
+
+    fn load_bytes(&mut self, key: String, bytes: Arc<[u8]>, request: Option<&str>) -> Option<Image> {
+        let image = {
+            let cache = self.cache.as_ref()?;
+            cache.load_keyed(id(&key), bytes.clone())
+        };
+        self.set_fetched(&key, Fetched::read(&bytes));
+        self.pending.push(image.clone());
+        self.insert_loaded(key.clone(), image.clone());
+        self.touch(&key, request);
+        Some(image)
     }
 
     /// The picture under `key`, asking Rune to `fetch` it the first time. It fetches at most four
     /// at once on threads of their own, the ones on screen first. Offline (or before the cache is
     /// there) nothing is asked for, so nothing is remembered either.
+    #[cfg(test)]
     fn ask(&mut self, key: String, offline: bool, fetch: impl FnOnce() -> Option<Vec<u8>> + Send + 'static) -> Option<Image> {
-        if let Some(image) = self.loaded.get(&key) {
-            return Some(image.clone());
+        self.ask_with(key, offline, None, fetch)
+    }
+
+    fn ask_with(&mut self, key: String, offline: bool, request: Option<&str>, fetch: impl FnOnce() -> Option<Vec<u8>> + Send + 'static) -> Option<Image> {
+        if let Some(image) = self.loaded.get(&key).cloned() {
+            self.touch(&key, request);
+            return Some(image);
         }
-        if offline {
+        if let Some(bytes) = self.saved_bytes(&key) {
+            if self.cache.is_none() {
+                return None;
+            }
+            return self.load_bytes(key, bytes, request);
+        }
+        if offline || self.cache.is_none() {
             return None;
         }
-        let image =
-            self.cache.as_ref()?.fetch_keyed(id(&key), move |_| fetch().map(Arc::from).ok_or_else(|| ImageError("the picture couldn’t be fetched".into())));
+        let budget = self.encoded_budget();
+        let slot = if keeps_bytes(&key) { Some(self.encoded_slot(&key)) } else { None };
+        let fetch = move || -> Option<Arc<[u8]>> {
+            let bytes: Arc<[u8]> = fetch()?.into();
+            if let Some(slot) = slot {
+                if bytes.len() <= budget {
+                    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(bytes.clone());
+                }
+            }
+            Some(bytes)
+        };
+        let image = {
+            let cache = self.cache.as_ref()?;
+            cache.fetch_keyed(id(&key), move |_| fetch().ok_or_else(|| ImageError("the picture couldn’t be fetched".into())))
+        };
+        self.pending.push(image.clone());
+        self.insert_loaded(key.clone(), image.clone());
+        self.touch(&key, request);
+        Some(image)
+    }
+
+    fn ask_source(&mut self, source: ImageSource, offline: bool, request: Option<&str>) -> Option<Image> {
+        let key = source.key();
+        self.ask_with(key, offline, request, move || source.fetch())
+    }
+
+    fn avatar(&mut self, source: ImageSource, offline: bool, fetch: impl FnOnce() -> Option<Vec<u8>> + Send + 'static) -> Option<Image> {
+        let key = format!("avatar|{}", source.key());
+        if let Some(image) = self.loaded.get(&key).cloned() {
+            return Some(image);
+        }
+        if offline || self.cache.is_none() {
+            return None;
+        }
+        let image = {
+            let cache = self.cache.as_ref()?;
+            cache.fetch_keyed_scaled(id(&key), 36.0, 2.0, move |_| fetch().map(Arc::from).ok_or_else(|| ImageError("the picture couldn’t be fetched".into())))
+        };
         self.pending.push(image.clone());
         self.loaded.insert(key, image.clone());
         Some(image)
     }
 
-    fn ask_source(&mut self, source: ImageSource, offline: bool) -> Option<Image> {
-        self.ask(source.key(), offline, move || source.fetch())
+    #[cfg(test)]
+    fn ask_side(&mut self, key: String, offline: bool, read: impl FnOnce() -> Read + Send + 'static) -> Side {
+        self.ask_side_for(key, offline, None, read)
     }
 
-    fn ask_side(&mut self, key: String, offline: bool, read: impl FnOnce() -> Read + Send + 'static) -> Side {
-        let (fetched, said) = (self.fetched.clone(), key.clone());
-        let image = self.ask(key.clone(), offline, move || {
+    fn ask_side_for(&mut self, key: String, offline: bool, request: Option<&str>, read: impl FnOnce() -> Read + Send + 'static) -> Side {
+        let slot: FetchedSlot = Arc::new(Mutex::new(None));
+        let needs_fetch = !self.loaded.contains_key(&key) && self.saved_bytes(&key).is_none() && !offline && self.cache.is_some();
+        if needs_fetch {
+            self.fetched.insert(key.clone(), slot.clone());
+        }
+        let fetch = move || {
             let (outcome, bytes) = match read() {
                 Read::Bytes(bytes) => (Fetched::read(&bytes), Some(bytes)),
                 Read::TooLarge => (Fetched::TooLarge, None),
                 Read::Failed(why) => (Fetched::Failed(why), None),
             };
-            fetched.lock().unwrap_or_else(|e| e.into_inner()).insert(said, outcome);
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(outcome);
             bytes
-        });
-        side_of(image.as_ref(), self.fetched.lock().unwrap_or_else(|e| e.into_inner()).get(&key))
+        };
+        let image = self.ask_with(key.clone(), offline, request, fetch);
+        let fetched = self.fetched_of(&key);
+        side_of(image.as_ref(), fetched.as_ref())
     }
 
     fn forget(&mut self, key: &str) {
-        self.fetched.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+        self.fetched.remove(key);
+        self.encoded.remove(key);
+        self.encoded_order.retain(|known| known != key);
+        self.drop_preview(key);
+        self.fresh.remove(key);
+        self.order.retain(|known| known != key);
+        for keys in self.pins.values_mut() {
+            keys.remove(key);
+        }
         let Some(image) = self.loaded.remove(key) else { return };
         self.pending.retain(|waiting| waiting.id() != image.id());
         if let Some(cache) = &self.cache {
@@ -201,14 +650,17 @@ impl Shared {
 
 pub fn side(s: &App, source: &ImageSource) -> Side {
     let read = source.clone();
-    s.images.shared.borrow_mut().ask_side(source.key(), s.images.offline, move || read.read())
+    let request = s.store.selected_id.as_deref();
+    s.images.shared.borrow_mut().ask_side_for(source.key(), s.images.offline, request, move || read.read())
 }
 
 pub fn peek(s: &App, source: &ImageSource) -> Side {
-    let shared = s.images.shared.borrow();
+    let mut shared = s.images.shared.borrow_mut();
     let key = source.key();
+    shared.touch(&key, s.store.selected_id.as_deref());
+    let fetched = shared.fetched_of(&key);
     match shared.loaded.get(&key) {
-        Some(image) => side_of(Some(image), shared.fetched.lock().unwrap_or_else(|e| e.into_inner()).get(&key)),
+        Some(image) => side_of(Some(image), fetched.as_ref()),
         None if s.images.offline => Side::Offline,
         None => Side::Loading,
     }
@@ -219,11 +671,17 @@ pub fn retry(s: &mut App, source: &ImageSource) {
 }
 
 pub fn ready_source(s: &App, source: &ImageSource) -> Option<Image> {
-    s.images.shared.borrow().loaded.get(&source.key()).filter(|image| image.is_ready() && image.error().is_none() && image.size().is_some()).cloned()
+    let mut shared = s.images.shared.borrow_mut();
+    let key = source.key();
+    shared.touch(&key, s.store.selected_id.as_deref());
+    shared.loaded.get(&key).filter(|image| image.is_ready() && image.error().is_none() && image.size().is_some()).cloned()
 }
 
 pub fn lost_source(s: &App, source: &ImageSource) -> bool {
-    match s.images.shared.borrow().loaded.get(&source.key()) {
+    let mut shared = s.images.shared.borrow_mut();
+    let key = source.key();
+    shared.touch(&key, s.store.selected_id.as_deref());
+    match shared.loaded.get(&key) {
         Some(image) => image.error().is_some(),
         None => s.images.offline,
     }
@@ -242,215 +700,57 @@ pub fn checks(s: &App, dark: bool) -> Option<Pixels> {
 pub fn lookup(s: &App) -> impl Fn(&str, Option<&str>) -> Option<Image> + 'static {
     let shared = s.images.shared.clone();
     let offline = s.images.offline;
-    move |src, base| shared.borrow_mut().ask_source(ImageSource::resolve(src, base)?, offline)
+    let request = s.store.selected_id.clone();
+    move |src, base| {
+        let source = ImageSource::resolve(src, base)?;
+        let key = source.key();
+        let mut state = shared.borrow_mut();
+        let image = state.ask_source(source, offline, request.as_deref());
+        if let Some(preview) = state.preview_for_lookup(&key, image.as_ref()) {
+            return Some(preview);
+        }
+        image
+    }
+}
+
+pub struct Standin {
+    pub size: [f32; 2],
+    pub lost: bool,
+}
+
+pub fn preview(s: &App) -> impl Fn(&str, Option<&str>, &Image) -> Option<Standin> + 'static {
+    let shared = s.images.shared.clone();
+    move |src, base, image| {
+        let source = ImageSource::resolve(src, base)?;
+        let shared = shared.borrow();
+        let preview = shared.previews.get(&source.key())?;
+        (preview.image.id() == image.id()).then(|| Standin {
+            size: [preview.original[0] as f32, preview.original[1] as f32],
+            lost: shared.loaded.get(&source.key()).is_none_or(|full| full.error().is_some()),
+        })
+    }
 }
 
 pub fn want(s: &App, src: &str, base: Option<&str>) {
     let Some(source) = ImageSource::resolve(src, base) else { return };
-    s.images.shared.borrow_mut().ask_source(source, s.images.offline);
+    let request = s.store.selected_id.as_deref();
+    s.images.shared.borrow_mut().ask_source(source, s.images.offline, request);
+}
+
+pub fn avatar(s: &App, url: &str) -> Option<Image> {
+    let source = ImageSource::resolve(url, None)?;
+    let fetch = source.clone();
+    s.images.shared.borrow_mut().avatar(source, s.images.offline, move || fetch.fetch())
 }
 
 pub fn ready(s: &App, src: &str, base: Option<&str>) -> Option<Image> {
-    let key = ImageSource::resolve(src, base)?.key();
-    s.images.shared.borrow().loaded.get(&key).filter(|image| image.is_ready() && image.error().is_none() && image.size().is_some()).cloned()
+    ready_source(s, &ImageSource::resolve(src, base)?)
 }
 
 pub fn lost(s: &App, src: &str, base: Option<&str>) -> bool {
     let Some(source) = ImageSource::resolve(src, base) else { return true };
-    match s.images.shared.borrow().loaded.get(&source.key()) {
-        Some(image) => image.error().is_some(),
-        None => s.images.offline,
-    }
+    lost_source(s, &source)
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
-
-    use super::*;
-
-    const PICTURE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="6"><rect width="8" height="6" fill="#2a7"/></svg>"##;
-
-    fn connected() -> Images {
-        let mut images = Images::default();
-        images.connect(Arc::new(|| {}));
-        images
-    }
-
-    fn settle(images: &mut Images, key: &str) -> Image {
-        let image = images.shared.borrow().loaded.get(key).cloned().expect("asked for");
-        let started = Instant::now();
-        while !settled(&image) {
-            assert!(started.elapsed() < Duration::from_secs(20), "the picture never settled");
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        image
-    }
-
-    fn ask(images: &Images, key: &str, fetches: &Arc<AtomicUsize>, bytes: Option<&'static str>) -> Option<Image> {
-        let fetches = fetches.clone();
-        images.shared.borrow_mut().ask(key.into(), images.offline, move || {
-            fetches.fetch_add(1, Ordering::SeqCst);
-            bytes.map(|b| b.as_bytes().to_vec())
-        })
-    }
-
-    #[test]
-    fn a_picture_is_fetched_once_and_poll_says_when_it_lands() {
-        let mut images = connected();
-        let fetches = Arc::new(AtomicUsize::new(0));
-        assert!(!images.poll(), "nothing asked for, nothing arrived");
-        let first = ask(&images, "web|a", &fetches, Some(PICTURE)).expect("a picture on its way");
-        let image = settle(&mut images, "web|a");
-        assert!(image.error().is_none() && image.size().is_some(), "decoded");
-        assert!(images.poll(), "the view hears that it arrived");
-        assert!(!images.poll(), "once");
-        let again = ask(&images, "web|a", &fetches, Some(PICTURE)).unwrap();
-        assert_eq!(again.id(), first.id());
-        assert_eq!(fetches.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn a_failed_fetch_is_remembered_and_not_tried_again() {
-        let mut images = connected();
-        let fetches = Arc::new(AtomicUsize::new(0));
-        ask(&images, "web|gone", &fetches, None);
-        let image = settle(&mut images, "web|gone");
-        assert!(image.error().is_some());
-        assert!(images.poll(), "the view hears that it won't come");
-        for _ in 0..3 {
-            let again = ask(&images, "web|gone", &fetches, Some(PICTURE)).unwrap();
-            assert!(again.error().is_some());
-        }
-        std::thread::sleep(Duration::from_millis(50));
-        assert_eq!(fetches.load(Ordering::SeqCst), 1);
-        assert!(!images.poll());
-    }
-
-    #[test]
-    fn bytes_that_are_no_picture_count_as_failed() {
-        let mut images = connected();
-        let fetches = Arc::new(AtomicUsize::new(0));
-        ask(&images, "web|junk", &fetches, Some("<html>not found</html>"));
-        assert!(settle(&mut images, "web|junk").error().is_some());
-        ask(&images, "web|junk", &fetches, Some(PICTURE));
-        assert_eq!(fetches.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn offline_nothing_is_fetched_and_a_preloaded_picture_still_shows() {
-        let mut images = connected();
-        images.offline = true;
-        let fetches = Arc::new(AtomicUsize::new(0));
-        assert!(ask(&images, "web|a", &fetches, Some(PICTURE)).is_none());
-        std::thread::sleep(Duration::from_millis(50));
-        assert_eq!(fetches.load(Ordering::SeqCst), 0);
-        assert!(images.shared.borrow().loaded.is_empty(), "so it can be fetched once online");
-
-        let source = ImageSource::Web("https://example.invalid/shot.svg".into());
-        images.preload(&source, PICTURE.as_bytes().to_vec());
-        let image = settle(&mut images, &source.key());
-        assert!(image.error().is_none() && image.size().is_some(), "decoded");
-        assert!(images.poll());
-        assert_eq!(ask(&images, &source.key(), &fetches, None).map(|i| i.id()), Some(image.id()));
-        assert_eq!(fetches.load(Ordering::SeqCst), 0);
-    }
-
-    const KEY: &str = "file|gitlab||fieldnotes/ledger|5e1f0a|assets/logo.svg";
-
-    fn ask_side(images: &Images, reads: &Arc<AtomicUsize>, read: Read) -> Side {
-        let reads = reads.clone();
-        images.shared.borrow_mut().ask_side(KEY.into(), images.offline, move || {
-            reads.fetch_add(1, Ordering::SeqCst);
-            read
-        })
-    }
-
-    fn settled_side(images: &mut Images, reads: &Arc<AtomicUsize>) -> Side {
-        settle(images, KEY);
-        ask_side(images, reads, Read::Failed("asked twice".into()))
-    }
-
-    #[test]
-    fn a_side_is_loading_until_its_bytes_arrive_and_decode_and_then_says_its_sizes() {
-        let mut images = connected();
-        let reads = Arc::new(AtomicUsize::new(0));
-        assert!(matches!(ask_side(&images, &reads, Read::Bytes(PICTURE.as_bytes().to_vec())), Side::Loading | Side::Ready { .. }));
-        match settled_side(&mut images, &reads) {
-            Side::Ready { size, bytes, text_lost, .. } => {
-                assert_eq!(size, [8.0, 6.0], "an SVG's size as it's written, not as it's drawn");
-                assert_eq!(bytes, Some(PICTURE.len()));
-                assert!(!text_lost);
-            }
-            _ => panic!("the picture arrived"),
-        }
-        assert_eq!(reads.load(Ordering::SeqCst), 1, "read once, however often it's drawn");
-        assert!(images.poll(), "the row hears that it arrived");
-    }
-
-    #[test]
-    fn a_side_that_fails_is_too_large_or_is_no_picture_says_which_and_is_not_read_again() {
-        let cases: [(Read, fn(&Side) -> bool); 3] = [
-            (Read::Failed("404 Not Found".into()), |side| matches!(side, Side::Failed(why) if why == "404 Not Found")),
-            (Read::TooLarge, |side| matches!(side, Side::TooLarge)),
-            (Read::Bytes(b"placeholder\n".to_vec()), |side| matches!(side, Side::NotPicture)),
-        ];
-        for (read, is) in cases {
-            let mut images = connected();
-            let reads = Arc::new(AtomicUsize::new(0));
-            ask_side(&images, &reads, read);
-            assert!(is(&settled_side(&mut images, &reads)));
-            for _ in 0..3 {
-                assert!(is(&ask_side(&images, &reads, Read::Bytes(PICTURE.as_bytes().to_vec()))));
-            }
-            std::thread::sleep(Duration::from_millis(30));
-            assert_eq!(reads.load(Ordering::SeqCst), 1, "what failed is remembered");
-        }
-    }
-
-    #[test]
-    fn trying_again_reads_a_failed_side_once_more() {
-        let mut images = connected();
-        let reads = Arc::new(AtomicUsize::new(0));
-        ask_side(&images, &reads, Read::Failed("timed out".into()));
-        assert!(matches!(settled_side(&mut images, &reads), Side::Failed(_)));
-        images.shared.borrow_mut().forget(KEY);
-        assert!(matches!(ask_side(&images, &reads, Read::Bytes(PICTURE.as_bytes().to_vec())), Side::Loading | Side::Ready { .. }));
-        assert!(matches!(settled_side(&mut images, &reads), Side::Ready { .. }));
-        assert_eq!(reads.load(Ordering::SeqCst), 2);
-    }
-
-    #[test]
-    fn offline_a_side_is_never_read() {
-        let mut images = connected();
-        images.offline = true;
-        let reads = Arc::new(AtomicUsize::new(0));
-        assert!(matches!(ask_side(&images, &reads, Read::Bytes(PICTURE.as_bytes().to_vec())), Side::Offline));
-        std::thread::sleep(Duration::from_millis(30));
-        assert_eq!(reads.load(Ordering::SeqCst), 0);
-        assert!(images.shared.borrow().loaded.is_empty(), "so it can be read once online");
-    }
-
-    #[test]
-    fn an_svg_with_text_in_it_says_the_text_is_lost() {
-        let plain = Fetched::read(PICTURE.as_bytes());
-        assert_eq!(plain, Fetched::Bytes { len: PICTURE.len(), text_lost: false });
-        let worded = r##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="6"><text x="1" y="5">hi</text></svg>"##;
-        assert_eq!(Fetched::read(worded.as_bytes()), Fetched::Bytes { len: worded.len(), text_lost: true });
-        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-        png.extend_from_slice(&[0; 5000]);
-        png.extend_from_slice(b"<text");
-        assert_eq!(Fetched::read(&png), Fetched::Bytes { len: png.len(), text_lost: false });
-    }
-
-    #[test]
-    fn a_picture_put_in_before_the_cache_is_decoded_once_it_is_there() {
-        let mut images = Images::default();
-        let source = ImageSource::Web("https://example.invalid/early.svg".into());
-        images.preload(&source, PICTURE.as_bytes().to_vec());
-        assert!(images.shared.borrow().loaded.is_empty());
-        images.connect(Arc::new(|| {}));
-        assert!(settle(&mut images, &source.key()).size().is_some(), "decoded");
-    }
-}
+mod tests;

@@ -130,7 +130,9 @@ fn block(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, index: usize, source: &str) -
     let found = crate::ui::detail::find::in_block(s, doc.key, index);
     let base = doc.base.clone();
     let base_for_images = doc.base.clone();
+    let base_for_preview = base_for_images.clone();
     let loaded = images::lookup(s);
+    let preview = images::preview(s);
     let (pal, mark, refs, size) = (*p, doc.forge, doc.base.clone(), doc.size);
     let cards = crate::ui::hover::references(s, doc.forge, doc.base.as_deref(), doc.key, &source);
     let frames = Rc::new(lightbox::Frames::new(s, doc.key, doc.base.clone(), doc.in_thread));
@@ -152,7 +154,14 @@ fn block(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, index: usize, source: &str) -
         .on_inline_text_key((pal.dark, doc.base.clone(), doc.forge, &cards))
         .on_inline_text(move |ctx, content| references(ctx, content, &pal, mark, refs.as_deref(), size, cards.as_ref()))
         .images(move |src| loaded(src, base_for_images.as_deref()))
-        .image_frame(move |e, frame| frames.picture(e, frame))
+        .image_frame(move |e, frame| {
+            let standin = preview(frame.src, base_for_preview.as_deref(), frame.image);
+            let e = match standin.as_ref().map(|standin| standin.size) {
+                Some([w, h]) if w > 0.0 && h > 0.0 => e.max_w(w).aspect_ratio(w / h),
+                _ => e,
+            };
+            if standin.as_ref().is_some_and(|standin| standin.lost) { frames.unavailable(e, frame) } else { frames.picture(e, frame) }
+        })
         .diagram_frame(move |card, frame| diagrams.diagram(card, frame))
         .diagram_frame_key(diagram_key)
         // One with no address, as `[a]()` or a definition there was no room for, is only its words.

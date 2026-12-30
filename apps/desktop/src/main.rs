@@ -78,6 +78,10 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     if !snapped && review_was_open && s.review_panel.is_none() {
         tx.animated();
     }
+    {
+        let visible = ui::windows::on_screen(s);
+        s.images.visible(&visible);
+    }
     changed |= s.images.poll();
     changed |= fold_viewed(s);
     changed |= load_commits(s);
@@ -2238,6 +2242,7 @@ fn reopen(s: &mut App, _visible: bool, tx: &mut Tx) -> bool {
 }
 
 fn main() {
+    platform::give_back_big_blocks();
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--version") {
         println!("mrow {}", data::update::VERSION);

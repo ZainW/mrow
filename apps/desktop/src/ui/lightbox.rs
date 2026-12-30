@@ -326,6 +326,20 @@ impl Frames {
         col().w_full().child(self.thumbnail(e, entry))
     }
 
+    pub fn unavailable(&self, e: El, frame: &ImageFrame<'_>) -> El {
+        let entry = Entry::picture(&self.key, frame.src, self.base.clone(), frame.alt);
+        let e = e
+            .key(entry.id.clone())
+            .matched(entry.id.clone())
+            .role("button")
+            .label(format!("Open Image: {}", entry.name()))
+            .aria_disabled(true)
+            .cursor(Cursor::Default)
+            .focusable(true)
+            .help("Couldn’t load the full image. Coming back to this request tries again.");
+        col().w_full().child(e)
+    }
+
     pub fn diagram(&self, card: El, frame: &DiagramFrame<'_>) -> El {
         if frame.open {
             return card;
@@ -670,6 +684,108 @@ mod tests {
         rt.key(KeyEvent::from(Key::Text("c".into())));
         frames(&mut rt);
         assert!(rt.take_copy_request().is_none());
+    }
+
+    #[test]
+    fn a_preview_whose_picture_failed_says_so_and_opens_nothing() {
+        let _serial = crate::test_support::serial();
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::data::prefs::set_ephemeral(Some(Default::default()));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), Env::new(true, 1.0));
+        rt.update(|s, _| crate::scene_lightbox_thread(s));
+        let base = rt.state.store.selected().and_then(|m| m.project_url()).expect("selected request");
+        let failed_src = ImageSource::resolve("/uploads/5f2c9a/dashboard.png", Some(&base)).expect("dashboard source");
+        let ready_src = ImageSource::resolve("/uploads/8b41d0/progress.png", Some(&base)).expect("progress source");
+        let failed_alt = "The ledger dashboard while an export runs";
+        let ready_alt = "Export progress, batch by batch";
+        let picture_button = |rt: &Runtime<App>, alt: &str| {
+            let label = format!("Open Image: {alt}");
+            rt.elements().into_iter().find(|e| e.role == "button" && e.label.as_deref() == Some(label.as_str())).unwrap_or_else(|| panic!("no button {label}"))
+        };
+        let mut before = None;
+        for _ in 0..400 {
+            rt.frame(1.0 / 60.0);
+            if images::ready_source(&rt.state, &failed_src).is_some() && images::ready_source(&rt.state, &ready_src).is_some() {
+                if let Some(button) =
+                    rt.elements().into_iter().find(|e| e.role == "button" && e.label.as_deref() == Some(format!("Open Image: {failed_alt}").as_str()))
+                {
+                    before = Some(button);
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let before = before.expect("the pictures are on screen");
+        assert!(!before.disabled, "before it fails, it is a working button");
+        let key = before.key.clone().expect("key");
+        let rect = before.rect;
+        let progress_bytes =
+            crate::fixtures::SCREENSHOTS.iter().find(|(src, _)| *src == "/uploads/8b41d0/progress.png").expect("progress").1.as_bytes().to_vec();
+        let failed_for_update = failed_src.clone();
+        let ready_for_update = ready_src.clone();
+        rt.update(|s, _| {
+            s.images.test_budget(1, 0);
+            s.images.visible(&[]);
+            s.images.poll();
+            s.images.test_budget(usize::MAX, 0);
+        });
+        rt.frame(1.0 / 60.0);
+        rt.update(move |s, _| {
+            s.images.preload(&ready_for_update, progress_bytes);
+            s.images.test_fail(&failed_for_update);
+        });
+        for _ in 0..400 {
+            rt.frame(1.0 / 60.0);
+            if images::ready_source(&rt.state, &ready_src).is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        let after = picture_button(&rt, failed_alt);
+        assert_eq!(after.key.as_deref(), Some(key.as_str()), "same key, so focus is kept");
+        assert_eq!(after.rect, rect, "the preview is still drawn in the same rect");
+        assert!(after.disabled, "the unavailable button is disabled");
+        assert!(after.focusable, "and still focusable");
+        assert_eq!(after.help.as_deref(), Some("Couldn’t load the full image. Coming back to this request tries again."));
+        let tree = rt.accessibility_tree();
+        let node = tree.nodes.iter().map(|(_, node)| node).find(|node| node.author_id() == Some(key.as_str())).expect("button in the accessibility tree");
+        assert!(node.is_disabled(), "disabled in the accessibility tree");
+        let (x, y) = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+        assert!(rt.state.lightbox.shown.is_none());
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+            assert!(rt.state.lightbox.shown.is_none(), "the click never opens the viewer");
+        }
+        rt.update(|_, tx| tx.focus(key.clone(), true));
+        rt.frame(1.0 / 60.0);
+        for event in [KeyEvent::from(Key::Enter), KeyEvent::from(Key::Text(" ".into()))] {
+            rt.key(event);
+            for _ in 0..10 {
+                rt.frame(1.0 / 60.0);
+                assert!(rt.state.lightbox.shown.is_none(), "Return and Space open nothing");
+            }
+        }
+        let ready_button = picture_button(&rt, ready_alt);
+        assert!(!ready_button.disabled);
+        let (rx, ry) = (ready_button.rect[0] + ready_button.rect[2] / 2.0, ready_button.rect[1] + ready_button.rect[3] / 2.0);
+        rt.pointer_move(rx, ry);
+        rt.pointer_down(rx, ry);
+        rt.pointer_up(rx, ry);
+        let mut opened = false;
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+            if rt.state.lightbox.shown.is_some() {
+                opened = true;
+                break;
+            }
+        }
+        assert!(opened, "the ready picture beside it still opens");
     }
 
     #[test]
