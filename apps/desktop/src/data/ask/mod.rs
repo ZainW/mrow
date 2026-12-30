@@ -370,7 +370,21 @@ impl Default for AskStore {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_WALL: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_wall(at: Option<f64>) {
+    TEST_WALL.with(|wall| wall.set(at));
+}
+
 pub fn wall() -> f64 {
+    #[cfg(test)]
+    if let Some(at) = TEST_WALL.with(std::cell::Cell::get) {
+        return at;
+    }
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 

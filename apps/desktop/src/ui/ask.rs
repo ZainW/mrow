@@ -1492,6 +1492,89 @@ mod tests {
         rt
     }
 
+    const BASE: f64 = 1_800_000_000.25;
+
+    struct Clocks {
+        origin: f64,
+    }
+
+    impl Clocks {
+        fn new(rt: &mut Runtime<App>) -> Clocks {
+            rt.set_wall_time(std::time::UNIX_EPOCH + std::time::Duration::from_secs_f64(BASE));
+            let origin = BASE - rt.clock();
+            crate::data::ask::set_wall(Some(origin + rt.clock()));
+            Clocks { origin }
+        }
+
+        fn tick(&self, rt: &Runtime<App>, dt: f64) {
+            crate::data::ask::set_wall(Some(self.origin + rt.clock() + dt));
+        }
+
+        fn update(&self, rt: &mut Runtime<App>, f: impl FnOnce(&mut App, &mut Tx)) {
+            self.tick(rt, 0.0);
+            rt.update(f);
+        }
+
+        fn frame(&self, rt: &mut Runtime<App>, dt: f64) -> bool {
+            self.tick(rt, dt);
+            rt.frame(dt)
+        }
+
+        fn step(&self, rt: &mut Runtime<App>, dt: f64) {
+            self.tick(rt, dt);
+            if rt.loop_step(dt).is_err() {
+                rt.frame(dt);
+            }
+        }
+    }
+
+    impl Drop for Clocks {
+        fn drop(&mut self) {
+            crate::data::ask::set_wall(None);
+        }
+    }
+
+    fn timed(scene: fn(&mut App)) -> (Runtime<App>, Clocks) {
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        prefs::set_ephemeral(Some(Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), Env::new(true, 1.0));
+        let clocks = Clocks::new(&mut rt);
+        clocks.update(&mut rt, |s, _| scene(s));
+        (rt, clocks)
+    }
+
+    fn elapsed_text(rt: &Runtime<App>) -> Option<String> {
+        let els = rt.elements();
+        let at = els.iter().position(|e| e.key.as_deref() == Some(ELAPSED))?;
+        let row = &els[at];
+        if let Some(t) = &row.text {
+            return Some(t.clone());
+        }
+        let prefix = format!("{}/", row.path);
+        els[at + 1..].iter().filter(|e| e.path.starts_with(&prefix)).find_map(|e| e.text.clone())
+    }
+
+    fn quiet(rt: &mut Runtime<App>, clocks: &Clocks, seconds: f64) -> (Vec<String>, u64) {
+        let before = rt.stats.commits;
+        let end = rt.clock() + seconds;
+        let mut seen: Vec<String> = Vec::new();
+        while rt.clock() < end {
+            let left = end - rt.clock();
+            let dt = if rt.animating() { 1.0 / 60.0 } else { rt.wake_deadline().map_or(1.0 / 60.0, |d| (d - rt.clock()).max(1.0 / 60.0)) };
+            let dt = dt.min(left);
+            if dt <= 0.0 {
+                break;
+            }
+            clocks.step(rt, dt);
+            if let Some(text) = elapsed_text(rt) {
+                if seen.last() != Some(&text) {
+                    seen.push(text);
+                }
+            }
+        }
+        (seen, rt.stats.commits - before)
+    }
+
     fn sleep(rt: &mut Runtime<App>, seconds: f64) {
         let end = rt.clock() + seconds;
         while rt.clock() < end {
@@ -2163,6 +2246,156 @@ mod tests {
         let before = rt.stats.commits;
         sleep(&mut rt, 5.0);
         assert_eq!(rt.stats.commits, before, "no commits while the panel is hidden");
+    }
+
+    fn working_row_scene(s: &mut App) {
+        crate::scene_ask(s);
+        let id = s.store.selected_id.clone().unwrap();
+        s.ask.insert_fixture(&id, None, vec![], Phase::Working);
+    }
+
+    fn seconds_move_on(scene: fn(&mut App), reduced: bool) -> Result<(), String> {
+        let (mut rt, clocks) = timed(scene);
+        if reduced {
+            rt.set_system_reduced_motion(true);
+        }
+        let (seen, commits) = quiet(&mut rt, &clocks, 5.0);
+        if seen.len() != 5 {
+            return Err(format!("expected five seconds, got {seen:?}"));
+        }
+        let secs: Vec<u64> =
+            seen.iter().map(|s| s.strip_suffix("s ·").and_then(|n| n.parse().ok()).ok_or_else(|| format!("bad label {s:?}"))).collect::<Result<_, _>>()?;
+        if !secs.windows(2).all(|w| w[1] == w[0] + 1) {
+            return Err(format!("not consecutive: {seen:?}"));
+        }
+        if !(5..=6).contains(&commits) {
+            return Err(format!("{commits} commits, wanted 5 or 6"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_seconds_move_on_by_themselves() {
+        let _serial = crate::test_support::serial();
+        let normal = seconds_move_on(working_row_scene, false);
+        let reduced = seconds_move_on(working_row_scene, true);
+        assert!(normal.is_ok() && reduced.is_ok(), "normal: {:?}, reduced: {:?}", normal.err(), reduced.err());
+    }
+
+    #[test]
+    fn the_seconds_beside_a_running_step_move_on() {
+        let _serial = crate::test_support::serial();
+        let normal = seconds_move_on(crate::scene_ask_chat, false);
+        let reduced = seconds_move_on(crate::scene_ask_chat, true);
+        assert!(normal.is_ok() && reduced.is_ok(), "normal: {:?}, reduced: {:?}", normal.err(), reduced.err());
+    }
+
+    #[test]
+    fn a_streaming_answer_asks_for_no_wake() {
+        let _serial = crate::test_support::serial();
+        let (mut rt, clocks) = timed(crate::scene_ask);
+        clocks.update(&mut rt, |s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            s.ask.insert_fixture(
+                &id,
+                None,
+                vec![(EntryKind::Question, "What could break?", 60.0), (EntryKind::Answer, "Two places deserve a look first.", 20.0)],
+                Phase::Working,
+            );
+        });
+        clocks.frame(&mut rt, 1.0 / 60.0);
+        let (seen, commits) = quiet(&mut rt, &clocks, 5.0);
+        assert!(seen.is_empty(), "{seen:?}");
+        assert_eq!(commits, 0, "{commits} commits");
+        let els = rt.elements();
+        assert!(!els.iter().any(|e| e.key.as_deref() == Some(ELAPSED)));
+        assert!(els.iter().any(|e| e.path.contains("ask") && e.opacity > 0.5 && e.text.as_deref().is_some_and(|t| SPARK.contains(&t))));
+    }
+
+    #[test]
+    fn seconds_scrolled_out_of_view_ask_for_no_wake() {
+        let _serial = crate::test_support::serial();
+        let (mut rt, clocks) = timed(crate::scene_ask_long);
+        clocks.update(&mut rt, |s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            s.ask.insert_fixture(&id, Some(CLONE.into()), vec![(EntryKind::Question, "Is the cursor safe?", 6.0)], Phase::Working);
+        });
+        let (seen, commits) = quiet(&mut rt, &clocks, 5.0);
+        assert!(seen.len() >= 5 && (4..=8).contains(&commits), "{seen:?}, {commits} commits");
+        let wheel_timed = |rt: &mut Runtime<App>, clocks: &Clocks, by: f32| {
+            rt.wheel(1030.0, 400.0, by);
+            for _ in 0..60 {
+                if !clocks.frame(rt, 1.0 / 60.0) {
+                    break;
+                }
+            }
+        };
+        wheel_timed(&mut rt, &clocks, 900.0);
+        let (seen, commits) = quiet(&mut rt, &clocks, 5.0);
+        assert_eq!(commits, 0, "{commits} commits while scrolled up: {seen:?}");
+        wheel_timed(&mut rt, &clocks, -100_000.0);
+        let id = rt.state.store.selected_id.clone().unwrap();
+        let since = rt.state.ask.chat(&id).unwrap().turn_started.unwrap();
+        let current = format!("{}s ·", (crate::data::ask::wall() - since).max(0.0).floor() as u64);
+        let now = elapsed_text(&rt).expect("the seconds are back");
+        assert_eq!(now, current, "shows the current second straight away");
+        let (seen, commits) = quiet(&mut rt, &clocks, 1.5);
+        assert!(!seen.is_empty() && commits >= 1, "{seen:?}, {commits} commits after scrolling back");
+    }
+
+    #[test]
+    fn seconds_start_with_the_turn_and_stop_with_it() {
+        let _serial = crate::test_support::serial();
+        let (mut rt, clocks) = timed(working_row_scene);
+        clocks.update(&mut rt, |s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            s.ask.chat_mut(&id).turn_started = None;
+        });
+        clocks.frame(&mut rt, 1.0 / 60.0);
+        let (seen, commits) = quiet(&mut rt, &clocks, 5.0);
+        assert!(seen.is_empty() && commits == 0, "no turn_started: {seen:?}, {commits} commits");
+
+        clocks.update(&mut rt, |s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            let chat = s.ask.chat_mut(&id);
+            chat.turn_started = Some(wall() - 7.0);
+            chat.reopening = true;
+        });
+        clocks.frame(&mut rt, 1.0 / 60.0);
+        let (seen, commits) = quiet(&mut rt, &clocks, 5.0);
+        assert!(seen.is_empty() && commits == 0, "reopening: {seen:?}, {commits} commits");
+
+        clocks.update(&mut rt, |s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            let chat = s.ask.chat_mut(&id);
+            chat.reopening = false;
+            chat.turn_started = Some(wall() - 7.0);
+        });
+        clocks.frame(&mut rt, 1.0 / 60.0);
+        let (seen, commits) = quiet(&mut rt, &clocks, 5.0);
+        assert!(seen.len() >= 4 && commits >= 4, "turn_started: {seen:?}, {commits} commits");
+
+        clocks.update(&mut rt, |s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            s.ask.chat_mut(&id).phase = Phase::Idle;
+        });
+        clocks.frame(&mut rt, 1.0 / 60.0);
+        let (seen, commits) = quiet(&mut rt, &clocks, 5.0);
+        assert!(seen.is_empty() && commits == 0, "phase Idle: {seen:?}, {commits} commits");
+
+        clocks.update(&mut rt, |s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            s.ask.chat_mut(&id).phase = Phase::Working;
+        });
+        clocks.frame(&mut rt, 1.0 / 60.0);
+        let back = rt.state.store.selected_id.clone().unwrap();
+        let other = rt.state.store.open().iter().find(|m| m.id != back).unwrap().id.clone();
+        clocks.update(&mut rt, move |s, _| s.store.select(Some(other)));
+        clocks.frame(&mut rt, 1.0 / 60.0);
+        clocks.update(&mut rt, move |s, _| s.store.select(Some(back)));
+        clocks.frame(&mut rt, 1.0 / 60.0);
+        let (seen, commits) = quiet(&mut rt, &clocks, 5.0);
+        assert!(seen.len() >= 4 && commits >= 4, "after switching back: {seen:?}, {commits} commits");
     }
 
     #[test]
