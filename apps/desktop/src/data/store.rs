@@ -3032,7 +3032,7 @@ impl Store {
         }
         let Some(item) = shown.and_then(|id| self.item(id)).cloned() else { return (false, None) };
         let jobs = match self.jobs.get(&item.id) {
-            None if item.pipeline.is_some() && !self.polling.contains_key(&format!("jobs {}", item.id)) => {
+            None if item.pipeline.is_some() => {
                 self.load_jobs(&item);
                 self.jobs_poll = Some((item.id.clone(), now + JOBS_EVERY));
                 return (true, None);
@@ -3099,8 +3099,10 @@ impl Store {
             .polling
             .keys()
             .filter(|key| {
-                let id = key.strip_prefix("jobs ").or_else(|| key.strip_prefix("log ").and_then(|rest| rest.rsplit_once('|').map(|(id, _)| id)));
-                id.is_some_and(|id| !keep.contains(id))
+                if let Some(id) = key.strip_prefix("jobs ") {
+                    return !keep.contains(id) || (selected == Some(id) && !self.jobs.contains_key(id));
+                }
+                key.strip_prefix("log ").is_some_and(|rest| !kept_log(rest))
             })
             .cloned()
             .collect();
