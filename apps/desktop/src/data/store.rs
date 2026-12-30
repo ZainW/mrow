@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -193,13 +194,6 @@ pub enum Msg {
     Cached { id: String, requests: (u64, u64), detail: Option<Box<Detail>> },
 }
 
-struct FirstResult {
-    fetch: u64,
-    forge: Forge,
-    ok: bool,
-    notices: usize,
-}
-
 pub struct Store {
     pub accounts: BTreeMap<Forge, Account>,
     pub forge: Forge,
@@ -253,8 +247,9 @@ pub struct Store {
     pub offline: bool,
     fetching: BTreeMap<Forge, u64>, // each forge being fetched, and the number of that fetch
     stale_fetches: BTreeSet<Forge>,
-    first_result: Option<FirstResult>,
-    refresh_again: BTreeSet<Forge>,
+    first_result: Option<(u64, Forge, bool)>,
+    refresh_again: BTreeMap<Forge, Rc<Cell<usize>>>,
+    notice_budget: BTreeMap<Forge, Rc<Cell<usize>>>,
     slowdowns: super::limits::Slowdowns,
     refresh_gen: u64,
     overlays: Vec<Overlay>,
@@ -338,7 +333,8 @@ impl Default for Store {
             fetching: BTreeMap::new(),
             stale_fetches: BTreeSet::new(),
             first_result: None,
-            refresh_again: BTreeSet::new(),
+            refresh_again: BTreeMap::new(),
+            notice_budget: BTreeMap::new(),
             slowdowns: Default::default(),
             refresh_gen: 0,
             overlays: Vec::new(),
@@ -1197,6 +1193,9 @@ impl Store {
     }
 
     fn complete_ids(&self) -> Option<HashSet<String>> {
+        if !self.stale_fetches.is_empty() {
+            return None;
+        }
         let complete = self.forges().into_iter().all(|f| {
             self.accounts
                 .get(&f)
@@ -1233,16 +1232,17 @@ impl Store {
             return;
         }
         self.keep_enabled();
+        let budget = Rc::new(Cell::new(inbox::MAX_NOTICES));
         let mut forges = Vec::new();
         for forge in self.forges() {
             if self.fetching.contains_key(&forge) {
-                self.refresh_again.insert(forge);
+                self.refresh_again.entry(forge).or_insert_with(|| budget.clone());
             } else {
                 forges.push(forge);
             }
         }
         if !forges.is_empty() {
-            self.refresh_forges(forges);
+            self.refresh_forges(forges, budget);
         }
     }
 
@@ -1253,7 +1253,7 @@ impl Store {
         self.keep_enabled();
         let forges: Vec<Forge> = self.auto_forges(Utc::now()).into_iter().filter(|f| !self.fetching.contains_key(f)).collect();
         if !forges.is_empty() {
-            self.refresh_forges(forges);
+            self.refresh_forges(forges, Rc::new(Cell::new(inbox::MAX_NOTICES)));
         }
     }
 
@@ -1283,7 +1283,7 @@ impl Store {
 
     pub(crate) fn enabled_changed(&mut self) {
         let enabled = self.forges();
-        self.refresh_again.retain(|f| enabled.contains(f));
+        self.refresh_again.retain(|f, _| enabled.contains(f));
         self.stale_fetches.extend(self.fetching.keys().filter(|f| !enabled.contains(f)).copied());
         if enabled.len() < 2 {
             self.first_result = None;
@@ -1291,18 +1291,18 @@ impl Store {
         self.settle_loading();
     }
 
-    fn refresh_forges(&mut self, forges: Vec<Forge>) {
+    fn refresh_forges(&mut self, forges: Vec<Forge>, budget: Rc<Cell<usize>>) {
         let days = prefs::read(|p| p.done_days);
         self.refresh_gen += 1;
         let fetch = self.refresh_gen;
-        if let Some(first) = &self.first_result
-            && !first.ok
-            && forges.contains(&first.forge)
+        if let Some((_, f, false)) = self.first_result
+            && forges.contains(&f)
         {
             self.first_result = None;
         }
         for forge in forges {
             self.stale_fetches.remove(&forge);
+            self.notice_budget.insert(forge, budget.clone());
             self.fetching.insert(forge, fetch);
             self.bg
                 .spawn(move || Msg::Queue(fetch, forge, std::panic::catch_unwind(|| forge.queue(days)).unwrap_or_else(|_| Err("The fetch crashed.".into()))));
@@ -1317,11 +1317,15 @@ impl Store {
         }
         self.fetching.remove(&forge);
         let stale = self.stale_fetches.remove(&forge);
+        let budget = self.notice_budget.remove(&forge);
         self.settle_loading();
         let enabled = self.forges().contains(&forge);
         if stale || !enabled {
-            if !self.offline && enabled && self.refresh_again.remove(&forge) {
-                self.refresh_forges(vec![forge]);
+            if !self.offline
+                && enabled
+                && let Some(budget) = self.refresh_again.remove(&forge)
+            {
+                self.refresh_forges(vec![forge], budget);
             } else if !enabled {
                 self.refresh_again.remove(&forge);
             }
@@ -1329,9 +1333,9 @@ impl Store {
         }
         let ok = result.is_ok();
         // There are only two forges, so at most one split fetch has a result waiting for its peer.
-        let peer = self.first_result.take_if(|first| first.fetch == fetch && first.forge != forge);
+        let peer = self.first_result.take_if(|(at, f, _)| *at == fetch && *f != forge).map(|(_, f, ok)| (f, ok));
         if peer.is_none() && self.fetching.iter().any(|(f, &at)| *f != forge && at == fetch && !self.stale_fetches.contains(f)) {
-            self.first_result = Some(FirstResult { fetch, forge, ok, notices: 0 });
+            self.first_result = Some((fetch, forge, ok));
         }
         self.overlays.retain(|o| {
             (self.accounts.contains_key(&o.key.forge) || (ok && o.key.forge == forge)) && !(o.saving.is_none() && fetch >= o.from && ok && o.key.forge == forge)
@@ -1361,13 +1365,13 @@ impl Store {
                 account.error = Some(e);
             }
         }
-        if !self.offline && self.refresh_again.remove(&forge) {
-            self.refresh_forges(vec![forge]);
+        if !self.offline
+            && let Some(budget) = self.refresh_again.remove(&forge)
+        {
+            self.refresh_forges(vec![forge], budget);
         }
         if !ok {
-            if let Some(peer) = &peer
-                && peer.ok
-            {
+            if let Some((_, true)) = peer {
                 let selected = self.selected_id.clone();
                 let windowed = self.windowed.clone();
                 self.refresh_displayed(&[forge], selected.as_deref(), &windowed, false);
@@ -1375,10 +1379,8 @@ impl Store {
             return effects;
         }
         let mut reload = vec![forge];
-        if let Some(peer) = &peer
-            && !peer.ok
-        {
-            reload.push(peer.forge);
+        if let Some((f, false)) = peer {
+            reload.push(f);
         }
         let complete = self.complete_ids();
         if let Some(ids) = &complete
@@ -1424,10 +1426,9 @@ impl Store {
         let fresh = [(forge, ended)];
         self.wake_holds();
         effects.notify = self.note_changes(&fresh, complete.as_ref());
-        if let Some(peer) = peer {
-            effects.notify.truncate(inbox::MAX_NOTICES.saturating_sub(peer.notices));
-        } else if let Some(first) = self.first_result.as_mut().filter(|first| first.fetch == fetch && first.forge == forge) {
-            first.notices = effects.notify.len();
+        if let Some(budget) = budget {
+            effects.notify.truncate(budget.get());
+            budget.set(budget.get().saturating_sub(effects.notify.len()));
         }
         self.prune_holds(&loaded, &fresh);
         self.prune_moved_back(&loaded);
@@ -2182,8 +2183,10 @@ impl Store {
         self.refresh_gen += 1;
         let fetch = self.refresh_gen;
         self.first_result = None;
+        let budget = Rc::new(Cell::new(inbox::MAX_NOTICES));
         for f in self.forges() {
             self.fetching.insert(f, fetch);
+            self.notice_budget.insert(f, budget.clone());
         }
         fetch
     }
@@ -2228,8 +2231,10 @@ impl Store {
     #[cfg(test)]
     pub fn hold_refreshes(&mut self) {
         self.offline = false;
+        let budget = Rc::new(Cell::new(inbox::MAX_NOTICES));
         for forge in Forge::ALL {
             self.fetching.insert(forge, 0);
+            self.notice_budget.insert(forge, budget.clone());
         }
         self.settle_loading();
     }
@@ -2335,8 +2340,7 @@ impl Store {
                     }
                 }
                 Msg::Queue(fetch, forge, result) => {
-                    let defer_selection = self.selected_id.is_none()
-                        && self.combined()
+                    let defer_selection = self.combined()
                         && matches!(
                             msgs.as_slice().first(),
                             Some(Msg::Queue(at, other, Ok(_)))
