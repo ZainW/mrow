@@ -2453,6 +2453,7 @@ mod tests {
             s.ask.load_models(AgentKind::Cursor, true);
             assert!(s.ask.roster(AgentKind::Cursor).loading, "Try Again doesn’t wait its turn");
         });
+        assert_eq!(loads(&mut rt, &clocks, 0.0).len(), 1, "it lands while this test still holds the settings");
     }
 
     #[test]
