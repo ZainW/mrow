@@ -75,7 +75,7 @@ pub enum MineLine {
     Header(&'static str),
     Item { item: MergeRequest, status: Status, rail: Option<Rail>, place: Option<(usize, usize)> },
     StackHead { key: String, name: String, count: usize, open: bool, merging: bool },
-    Folded { key: String, text: String, rail: Rail },
+    Folded { key: String, first: String, text: String, rail: Rail },
     Whole { key: String, name: String, text: String },
 }
 
@@ -767,8 +767,9 @@ impl Store {
             let mut run: Vec<&(&MergeRequest, Status)> = Vec::new();
             let rail = Rail { first: false, last: false };
             let fold = |run: &mut Vec<&(&MergeRequest, Status)>, lines: &mut Vec<MineLine>| {
-                if !run.is_empty() {
-                    lines.push(MineLine::Folded { key: stack.key.clone(), text: format!("{} more · {}", run.len(), tally(run)), rail });
+                if let Some((first, _)) = run.first() {
+                    let text = format!("{} more · {}", run.len(), tally(run));
+                    lines.push(MineLine::Folded { key: stack.key.clone(), first: first.id.clone(), text, rail });
                     run.clear();
                 }
             };
