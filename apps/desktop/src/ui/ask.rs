@@ -21,6 +21,7 @@ use crate::ui::tips::{self, Tip, Tipped};
 
 pub const COMPOSER: &str = "ask-composer";
 const COMPOSER_INPUT: &str = "ask-composer-input";
+const ELAPSED: &str = "ask-elapsed";
 
 const SUGGESTIONS: [(&str, &rune::Icon, &str); 4] = [
     ("Summarize", &I::LIST, "Summarize what this changes and why"),
@@ -36,15 +37,30 @@ const EDIT_SUGGESTIONS: [(&str, &rune::Icon, &str); 3] = [
 ];
 
 const SPARK: [&str; 10] = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"];
+const SPARK_PERIOD: f32 = 1.2;
+const SPARK_STEP: f64 = SPARK_PERIOD as f64 / SPARK.len() as f64;
+const SPARK_FPS: f32 = (1.0 / SPARK_STEP) as f32;
+static TURN: [(f32, f32); 5] = [(0.0, 1.0), (0.09999, 1.0), (0.1, 0.0), (0.99999, 0.0), (1.0, 1.0)];
 
 thread_local! {
     static REDUCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn spark(p: &Pal, s: &App, animating: bool, size: f32) -> El {
+fn turn(i: usize) -> rune::Cycle {
+    rune::Cycle { period: SPARK_PERIOD, phase: i as f32 / SPARK.len() as f32, stops: &TURN, still: if i == 4 { 1.0 } else { 0.0 }, fps: SPARK_FPS }
+}
+
+fn spark(p: &Pal, animating: bool, size: f32) -> El {
     let animating = animating && !REDUCED.with(std::cell::Cell::get);
-    let glyph = if animating { SPARK[((s.now / 0.12) as usize) % SPARK.len()] } else { "✻" };
-    el().size(size + 2.0, size + 2.0).center().a11y_hidden().child(text(glyph).font(ui(size, SEMIBOLD)).color(p.accent))
+    if !animating {
+        return el().size(size + 2.0, size + 2.0).center().a11y_hidden().child(text("✻").font(ui(size, SEMIBOLD)).color(p.accent));
+    }
+    let mut box_el = el().size(size + 2.0, size + 2.0).a11y_hidden();
+    for (i, glyph) in SPARK.iter().enumerate() {
+        box_el = box_el
+            .child(el().absolute(0.0, 0.0).size(size + 2.0, size + 2.0).center().child(text(*glyph).font(ui(size, SEMIBOLD)).color(p.accent)).cycle(turn(i)));
+    }
+    box_el
 }
 
 pub fn panel(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, reduced: bool) -> El {
@@ -159,7 +175,7 @@ fn greeting(s: &App, p: &Pal, item: &MergeRequest) -> El {
             row()
                 .gap(8.0)
                 .center_y()
-                .child(spark(p, s, false, 22.0))
+                .child(spark(p, false, 22.0))
                 .child(text(format!("Ask about {}", item.reference())).font(serif(22.0, SEMIBOLD)).color(p.text).single_line()),
         )
         .child(
@@ -225,7 +241,7 @@ pub(crate) fn send(s: &mut App, tx: &mut Tx, id: &str, question: &str) {
     } else {
         s.ask.ask(id, question);
     }
-    tx.scroll_to_bottom(format!("ask-transcript-{id}"));
+    tx.scroll_to_bottom(transcript_key(id));
 }
 
 #[derive(Clone, Copy, Hash)]
@@ -335,8 +351,12 @@ fn transcript(s: &App, p: &Pal, item: &MergeRequest, chat: &Chat) -> El {
         .virtual_rows(count, 40.0, move |_: &App, i| keys.rows[i].key().into(), move |s: &App, i| chat_row(s, &page, i))
         .virtual_row_estimates(move |s: &App, i| estimate(s, &sizes, i))
         .virtual_row_estimates_version((version, s.ask_shown().to_bits()));
-    let view = col().key(format!("ask-transcript-{}", item.id)).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).child(list);
+    let view = col().key(transcript_key(&item.id)).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).child(list);
     if s.bench.is_some() { view.on_scroll_offset(crate::bench::note_chat_scroll) } else { view }
+}
+
+fn transcript_key(id: &str) -> String {
+    format!("ask-transcript-{id}")
 }
 
 fn stamp(of: impl std::hash::Hash) -> u64 {
@@ -362,7 +382,7 @@ fn chat_row(s: &App, page: &Page, index: usize) -> El {
         }),
         Row::Note(n) => n.entry(chat).map(|e| note(p, e)),
         Row::Failure(f) => f.entry(chat).map(|e| failure(p, k, item, e, last && !working)),
-        Row::Working => Some(working_row(s, p, item, chat)),
+        Row::Working => Some(working_row(p, item, chat)),
         Row::Steer => chat.steer.as_deref().map(|steer| steering(p, chat, steer)),
     };
     built.unwrap_or_else(el)
@@ -385,7 +405,7 @@ fn estimate(s: &App, page: &Page, index: usize) -> Option<f32> {
     })
 }
 
-fn working_row(s: &App, p: &Pal, item: &MergeRequest, chat: &Chat) -> El {
+fn working_row(p: &Pal, item: &MergeRequest, chat: &Chat) -> El {
     let label = if chat.reopening {
         "Opening the earlier chat".to_string()
     } else if chat.preparing() {
@@ -396,7 +416,7 @@ fn working_row(s: &App, p: &Pal, item: &MergeRequest, chat: &Chat) -> El {
         verb(chat.turn_started).to_string()
     };
     let since = if chat.reopening { None } else { chat.turn_started };
-    working_line(s, p, &label, since, chat.stoppable())
+    working_line(p, &label, since, chat.stoppable())
 }
 
 fn ends_turn(rows: &[Row], index: usize, working: bool) -> bool {
@@ -504,7 +524,7 @@ fn answer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: &Chat, e: &Entry
         });
     }
     if live {
-        c = c.child(spark(p, s, true, 14.0).mt(2.0));
+        c = c.child(spark(p, true, 14.0).mt(2.0));
     } else if let Some(copy) = copy {
         let id = item.id.clone();
         let body = copy.clone();
@@ -936,7 +956,7 @@ fn activity(s: &App, p: &Pal, k: &Kit, chat: &Chat, steps: &[&Entry], live: bool
             }
         });
     if live {
-        fold = fold.leading(spark(p, s, true, 12.0));
+        fold = fold.leading(spark(p, true, 12.0));
     }
     if open {
         let mut list = col().w_full().pt(10.0);
@@ -1028,14 +1048,14 @@ fn verb(turn: Option<f64>) -> &'static str {
     turn.map_or(VERBS[0], |t| VERBS[(t as i64).rem_euclid(VERBS.len() as i64) as usize])
 }
 
-fn working_line(s: &App, p: &Pal, label: &str, since: Option<f64>, stoppable: bool) -> El {
+fn working_line(p: &Pal, label: &str, since: Option<f64>, stoppable: bool) -> El {
     let mut r = row()
         .key("ask-working")
         .role("status")
         .label(format!("{label}…"))
         .gap(7.0)
         .center_y()
-        .child(spark(p, s, true, 13.0))
+        .child(spark(p, true, 13.0))
         .child(text(format!("{label}…")).font(ui(13.0, MEDIUM)).color(p.secondary).single_line());
     if let Some(since) = since {
         r = r.child(elapsed(p, since, stoppable));
@@ -1047,11 +1067,17 @@ fn elapsed(p: &Pal, since: f64, stoppable: bool) -> El {
     let seconds = (wall() - since).max(0.0).floor();
     let quiet = |words: String| text(words).font(ui(12.0, 400.0).features("'tnum' 1")).color(p.tertiary).single_line();
     if seconds < 1.0 {
-        return quiet(String::new());
+        return quiet(String::new()).key(ELAPSED);
     }
     let escape = crate::ui::tips::keys("escape").filter(|_| stoppable);
-    let Some(escape) = escape else { return quiet(duration(seconds)) };
-    row().gap(5.0).center_y().child(quiet(format!("{} ·", duration(seconds)))).child(crate::ui::tips::keycaps(&p.kit(), &escape)).child(quiet("to stop".into()))
+    let Some(escape) = escape else { return quiet(duration(seconds)).key(ELAPSED) };
+    row()
+        .key(ELAPSED)
+        .gap(5.0)
+        .center_y()
+        .child(quiet(format!("{} ·", duration(seconds))))
+        .child(crate::ui::tips::keycaps(&p.kit(), &escape))
+        .child(quiet("to stop".into()))
 }
 
 fn composer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: Option<&Chat>) -> El {
@@ -1380,13 +1406,55 @@ fn model_menu(agent: AgentKind, ask: &Roster) -> PopupMenu {
     menu
 }
 
-pub fn animating(s: &App) -> bool {
-    s.ask_visible && s.store.selected_id.as_ref().and_then(|id| s.ask.chat(id)).is_some_and(|c| c.phase != Phase::Idle)
+/// The seconds from `clock` until the first step of the spark at or after the next whole second.
+fn until_next_second(clock: f64, elapsed: f64) -> f64 {
+    let due = clock + 1.0 - elapsed.fract();
+    // On a step of the spark: building the view restarts Rune's wait for the next one.
+    (due / SPARK_STEP).ceil() * SPARK_STEP + 0.00001 - clock
+}
+
+/// When the seconds beside a working chat are next due, or `None` when none are on screen.
+pub fn next_second(s: &App) -> Option<std::time::SystemTime> {
+    let item = s.store.selected_id.as_ref()?;
+    let (top, tall) = rune::memo::window_layout_with(&transcript_key(item), |[_, y, _, h]| (y, h))?;
+    let on_screen = rune::memo::window_layout_with(ELAPSED, move |[_, y, _, h]| y + h > top && y < top + tall)?;
+    let since = s.ask.chat(item).filter(|_| on_screen)?.turn_started?;
+    let now = wall();
+    Some(std::time::UNIX_EPOCH + std::time::Duration::try_from_secs_f64(now + until_next_second(s.now, (now - since).max(0.0))).ok()?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_spark_shows_one_mark_at_any_moment() {
+        let period = SPARK_PERIOD as f64;
+        let mut offsets: Vec<f64> = (-60..=20).map(|us| us as f64 * 1e-6).collect();
+        offsets.extend([-1e-3, -1e-9, 1e-9, 1e-3]);
+        for start_s in [0.0_f64, 3_600.0, 86_400.0, 2_592_000.0] {
+            let start = (start_s / period).floor() * period;
+            for step in 0..40 {
+                let boundary = start + step as f64 * SPARK_STEP;
+                for &off in &offsets {
+                    let t = boundary + off;
+                    if t < 0.0 {
+                        continue;
+                    }
+                    let ops: Vec<f32> = (0..SPARK.len()).map(|i| turn(i).sample(t)).collect();
+                    let sum: f32 = ops.iter().sum();
+                    assert!((sum - 1.0).abs() <= 0.02, "sum {sum} at t={t} step={step} off={off}");
+                    let above = ops.iter().filter(|&&o| o > 0.51).count();
+                    assert!(above <= 1, "{above} marks above 0.51 at t={t} step={step} off={off}: {ops:?}");
+                    if off.abs() >= 1e-3 {
+                        let showing = ops.iter().position(|&o| o > 0.51).expect("one mark showing");
+                        let expected = if off < 0.0 { (step + SPARK.len() - 1) % SPARK.len() } else { step % SPARK.len() };
+                        assert_eq!(showing, expected, "mark at t={t} step={step} off={off}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_long_model_list_makes_a_menu_rune_takes() {
@@ -1410,13 +1478,115 @@ mod tests {
         pub(super) static LOOKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
-    fn window(scene: fn(&mut App)) -> Runtime<App> {
+    fn fresh(scene: fn(&mut App)) -> Runtime<App> {
         crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
         prefs::set_ephemeral(Some(Prefs::default()));
         let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), Env::new(true, 1.0));
         rt.update(|s, _| scene(s));
+        rt
+    }
+
+    fn window(scene: fn(&mut App)) -> Runtime<App> {
+        let mut rt = fresh(scene);
         settle(&mut rt);
         rt
+    }
+
+    const BASE: f64 = 1_800_000_000.25;
+
+    struct Clocks {
+        origin: f64,
+    }
+
+    impl Clocks {
+        fn new(rt: &mut Runtime<App>) -> Clocks {
+            rt.set_wall_time(std::time::UNIX_EPOCH + std::time::Duration::from_secs_f64(BASE));
+            let origin = BASE - rt.clock();
+            crate::data::ask::set_wall(Some(origin + rt.clock()));
+            Clocks { origin }
+        }
+
+        fn tick(&self, rt: &Runtime<App>, dt: f64) {
+            crate::data::ask::set_wall(Some(self.origin + rt.clock() + dt));
+        }
+
+        fn update(&self, rt: &mut Runtime<App>, f: impl FnOnce(&mut App, &mut Tx)) {
+            self.tick(rt, 0.0);
+            rt.update(f);
+        }
+
+        fn frame(&self, rt: &mut Runtime<App>, dt: f64) -> bool {
+            self.tick(rt, dt);
+            rt.frame(dt)
+        }
+
+        fn step(&self, rt: &mut Runtime<App>, dt: f64) {
+            self.tick(rt, dt);
+            if rt.loop_step(dt).is_err() {
+                rt.frame(dt);
+            }
+        }
+    }
+
+    impl Drop for Clocks {
+        fn drop(&mut self) {
+            crate::data::ask::set_wall(None);
+        }
+    }
+
+    fn timed(scene: fn(&mut App)) -> (Runtime<App>, Clocks) {
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        prefs::set_ephemeral(Some(Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), Env::new(true, 1.0));
+        let clocks = Clocks::new(&mut rt);
+        clocks.update(&mut rt, |s, _| scene(s));
+        (rt, clocks)
+    }
+
+    fn elapsed_text(rt: &Runtime<App>) -> Option<String> {
+        let els = rt.elements();
+        let at = els.iter().position(|e| e.key.as_deref() == Some(ELAPSED))?;
+        let row = &els[at];
+        if let Some(t) = &row.text {
+            return Some(t.clone());
+        }
+        let prefix = format!("{}/", row.path);
+        els[at + 1..].iter().filter(|e| e.path.starts_with(&prefix)).find_map(|e| e.text.clone())
+    }
+
+    fn quiet(rt: &mut Runtime<App>, clocks: &Clocks, seconds: f64) -> (Vec<String>, u64) {
+        let before = rt.stats.commits;
+        let end = rt.clock() + seconds;
+        let mut seen: Vec<String> = Vec::new();
+        while rt.clock() < end {
+            let left = end - rt.clock();
+            let dt = if rt.animating() { 1.0 / 60.0 } else { rt.wake_deadline().map_or(1.0 / 60.0, |d| (d - rt.clock()).max(1.0 / 60.0)) };
+            let dt = dt.min(left);
+            if dt <= 0.0 {
+                break;
+            }
+            clocks.step(rt, dt);
+            if let Some(text) = elapsed_text(rt) {
+                if seen.last() != Some(&text) {
+                    seen.push(text);
+                }
+            }
+        }
+        (seen, rt.stats.commits - before)
+    }
+
+    fn sleep(rt: &mut Runtime<App>, seconds: f64) {
+        let end = rt.clock() + seconds;
+        while rt.clock() < end {
+            let left = end - rt.clock();
+            let dt = if rt.animating() { 1.0 / 60.0 } else { rt.wake_deadline().map_or(left, |d| (d - rt.clock()).max(1.0 / 60.0)) };
+            if dt >= left {
+                break;
+            }
+            if rt.loop_step(dt).is_err() {
+                rt.frame(dt);
+            }
+        }
     }
 
     fn settle(rt: &mut Runtime<App>) {
@@ -1991,6 +2161,241 @@ mod tests {
         assert_eq!(label("execute", "cargo test --test hooks"), "Running cargo test --test hooks");
         assert_eq!(label("execute", "cd app &&\ncargo build"), "Running cd app &&");
         assert_eq!(summary(&[&step("execute", "cargo test"), &step("other", "Read a command's output")]), "Ran 1 command and used 1 tool");
+    }
+
+    #[test]
+    fn moving_the_mouse_while_an_agent_works_leaves_no_timers_behind() {
+        let _serial = crate::test_support::serial();
+        let mut rt = fresh(crate::scene_ask_chat);
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        for i in 0..120 {
+            rt.pointer_move(700.0 + (i % 7) as f32, 400.0 + (i % 5) as f32);
+            rt.frame(1.0 / 60.0);
+        }
+        let before = rt.stats.commits;
+        sleep(&mut rt, 5.0);
+        let rose = rt.stats.commits - before;
+        assert!(rose <= 10, "{rose} rebuilds in 5 s with no timers");
+    }
+
+    #[test]
+    fn the_spark_shows_one_glyph_at_a_time_in_order() {
+        let _serial = crate::test_support::serial();
+        let mut rt = fresh(crate::scene_ask_chat);
+        let mut seen: Vec<String> = Vec::new();
+        for _ in 0..144 {
+            rt.frame(1.0 / 60.0);
+            let visible: Vec<String> = rt
+                .elements()
+                .into_iter()
+                .filter(|e| e.path.contains("ask") && e.opacity > 0.5)
+                .filter_map(|e| e.text)
+                .filter(|t| SPARK.contains(&t.as_str()))
+                .collect();
+            assert_eq!(visible.len(), 1, "one glyph at {:.3}s: {visible:?}", rt.clock());
+            if seen.last() != Some(&visible[0]) {
+                seen.push(visible[0].clone());
+            }
+        }
+        assert!(seen.len() >= SPARK.len(), "a full cycle: {seen:?}");
+        for (i, glyph) in seen.iter().enumerate() {
+            assert_eq!(glyph, SPARK[i % SPARK.len()], "glyph {i} in {seen:?}");
+        }
+    }
+
+    #[test]
+    fn the_next_second_falls_on_a_step_of_the_spark() {
+        for clock in [0.0, 0.05, 1.234, 3_600.7, 864_000.3] {
+            for elapsed in [0.0, 0.25, 0.999, 7.5, 600.01] {
+                let w = until_next_second(clock, elapsed);
+                let left = 1.0 - elapsed.fract();
+                assert!(w >= left, "w {w} < left {left} at clock {clock} elapsed {elapsed}");
+                assert!(w <= left + SPARK_STEP + 0.0001, "w {w} > left + step at clock {clock} elapsed {elapsed}");
+                let pos = ((clock + w) / SPARK_STEP).fract() * SPARK_STEP;
+                assert!(pos >= 0.0 && pos <= 0.0001, "pos {pos} at clock {clock} elapsed {elapsed}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_finished_answer_asks_for_no_more_wakes() {
+        let _serial = crate::test_support::serial();
+        let mut rt = fresh(crate::scene_ask_chat);
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt.update(|s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            s.ask.chat_mut(&id).phase = Phase::Idle;
+        });
+        settle(&mut rt);
+        let before = rt.stats.commits;
+        sleep(&mut rt, 5.0);
+        assert_eq!(rt.stats.commits, before, "no commits after the answer finished");
+
+        rt.update(|s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            let chat = s.ask.chat_mut(&id);
+            chat.phase = Phase::Working;
+            chat.turn_started = Some(wall() - 7.0);
+            s.ask_visible = false;
+        });
+        settle(&mut rt);
+        let before = rt.stats.commits;
+        sleep(&mut rt, 5.0);
+        assert_eq!(rt.stats.commits, before, "no commits while the panel is hidden");
+    }
+
+    fn working_row_scene(s: &mut App) {
+        crate::scene_ask(s);
+        let id = s.store.selected_id.clone().unwrap();
+        s.ask.insert_fixture(&id, None, vec![], Phase::Working);
+    }
+
+    fn seconds_move_on(scene: fn(&mut App), reduced: bool) -> Result<(), String> {
+        let (mut rt, clocks) = timed(scene);
+        if reduced {
+            rt.set_system_reduced_motion(true);
+        }
+        let (seen, commits) = quiet(&mut rt, &clocks, 5.0);
+        if seen.len() != 5 {
+            return Err(format!("expected five seconds, got {seen:?}"));
+        }
+        let secs: Vec<u64> =
+            seen.iter().map(|s| s.strip_suffix("s ·").and_then(|n| n.parse().ok()).ok_or_else(|| format!("bad label {s:?}"))).collect::<Result<_, _>>()?;
+        if !secs.windows(2).all(|w| w[1] == w[0] + 1) {
+            return Err(format!("not consecutive: {seen:?}"));
+        }
+        if !(5..=6).contains(&commits) {
+            return Err(format!("{commits} commits, wanted 5 or 6"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_seconds_move_on_by_themselves() {
+        let _serial = crate::test_support::serial();
+        let normal = seconds_move_on(working_row_scene, false);
+        let reduced = seconds_move_on(working_row_scene, true);
+        assert!(normal.is_ok() && reduced.is_ok(), "normal: {:?}, reduced: {:?}", normal.err(), reduced.err());
+    }
+
+    #[test]
+    fn the_seconds_beside_a_running_step_move_on() {
+        let _serial = crate::test_support::serial();
+        let normal = seconds_move_on(crate::scene_ask_chat, false);
+        let reduced = seconds_move_on(crate::scene_ask_chat, true);
+        assert!(normal.is_ok() && reduced.is_ok(), "normal: {:?}, reduced: {:?}", normal.err(), reduced.err());
+    }
+
+    #[test]
+    fn a_streaming_answer_asks_for_no_wake() {
+        let _serial = crate::test_support::serial();
+        let (mut rt, clocks) = timed(crate::scene_ask);
+        clocks.update(&mut rt, |s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            s.ask.insert_fixture(
+                &id,
+                None,
+                vec![(EntryKind::Question, "What could break?", 60.0), (EntryKind::Answer, "Two places deserve a look first.", 20.0)],
+                Phase::Working,
+            );
+        });
+        clocks.frame(&mut rt, 1.0 / 60.0);
+        let (seen, commits) = quiet(&mut rt, &clocks, 5.0);
+        assert!(seen.is_empty(), "{seen:?}");
+        assert_eq!(commits, 0, "{commits} commits");
+        let els = rt.elements();
+        assert!(!els.iter().any(|e| e.key.as_deref() == Some(ELAPSED)));
+        assert!(els.iter().any(|e| e.path.contains("ask") && e.opacity > 0.5 && e.text.as_deref().is_some_and(|t| SPARK.contains(&t))));
+    }
+
+    #[test]
+    fn seconds_scrolled_out_of_view_ask_for_no_wake() {
+        let _serial = crate::test_support::serial();
+        let (mut rt, clocks) = timed(crate::scene_ask_long);
+        clocks.update(&mut rt, |s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            s.ask.insert_fixture(&id, Some(CLONE.into()), vec![(EntryKind::Question, "Is the cursor safe?", 6.0)], Phase::Working);
+        });
+        let (seen, commits) = quiet(&mut rt, &clocks, 5.0);
+        assert!(seen.len() >= 5 && (4..=8).contains(&commits), "{seen:?}, {commits} commits");
+        let wheel_timed = |rt: &mut Runtime<App>, clocks: &Clocks, by: f32| {
+            rt.wheel(1030.0, 400.0, by);
+            for _ in 0..60 {
+                if !clocks.frame(rt, 1.0 / 60.0) {
+                    break;
+                }
+            }
+        };
+        wheel_timed(&mut rt, &clocks, 900.0);
+        let (seen, commits) = quiet(&mut rt, &clocks, 5.0);
+        assert_eq!(commits, 0, "{commits} commits while scrolled up: {seen:?}");
+        wheel_timed(&mut rt, &clocks, -100_000.0);
+        let id = rt.state.store.selected_id.clone().unwrap();
+        let since = rt.state.ask.chat(&id).unwrap().turn_started.unwrap();
+        let current = format!("{}s ·", (crate::data::ask::wall() - since).max(0.0).floor() as u64);
+        let now = elapsed_text(&rt).expect("the seconds are back");
+        assert_eq!(now, current, "shows the current second straight away");
+        let (seen, commits) = quiet(&mut rt, &clocks, 1.5);
+        assert!(!seen.is_empty() && commits >= 1, "{seen:?}, {commits} commits after scrolling back");
+    }
+
+    #[test]
+    fn seconds_start_with_the_turn_and_stop_with_it() {
+        let _serial = crate::test_support::serial();
+        let (mut rt, clocks) = timed(working_row_scene);
+        clocks.update(&mut rt, |s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            s.ask.chat_mut(&id).turn_started = None;
+        });
+        clocks.frame(&mut rt, 1.0 / 60.0);
+        let (seen, commits) = quiet(&mut rt, &clocks, 5.0);
+        assert!(seen.is_empty() && commits == 0, "no turn_started: {seen:?}, {commits} commits");
+
+        clocks.update(&mut rt, |s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            let chat = s.ask.chat_mut(&id);
+            chat.turn_started = Some(wall() - 7.0);
+            chat.reopening = true;
+        });
+        clocks.frame(&mut rt, 1.0 / 60.0);
+        let (seen, commits) = quiet(&mut rt, &clocks, 5.0);
+        assert!(seen.is_empty() && commits == 0, "reopening: {seen:?}, {commits} commits");
+
+        clocks.update(&mut rt, |s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            let chat = s.ask.chat_mut(&id);
+            chat.reopening = false;
+            chat.turn_started = Some(wall() - 7.0);
+        });
+        clocks.frame(&mut rt, 1.0 / 60.0);
+        let (seen, commits) = quiet(&mut rt, &clocks, 5.0);
+        assert!(seen.len() >= 4 && commits >= 4, "turn_started: {seen:?}, {commits} commits");
+
+        clocks.update(&mut rt, |s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            s.ask.chat_mut(&id).phase = Phase::Idle;
+        });
+        clocks.frame(&mut rt, 1.0 / 60.0);
+        let (seen, commits) = quiet(&mut rt, &clocks, 5.0);
+        assert!(seen.is_empty() && commits == 0, "phase Idle: {seen:?}, {commits} commits");
+
+        clocks.update(&mut rt, |s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            s.ask.chat_mut(&id).phase = Phase::Working;
+        });
+        clocks.frame(&mut rt, 1.0 / 60.0);
+        let back = rt.state.store.selected_id.clone().unwrap();
+        let other = rt.state.store.open().iter().find(|m| m.id != back).unwrap().id.clone();
+        clocks.update(&mut rt, move |s, _| s.store.select(Some(other)));
+        clocks.frame(&mut rt, 1.0 / 60.0);
+        clocks.update(&mut rt, move |s, _| s.store.select(Some(back)));
+        clocks.frame(&mut rt, 1.0 / 60.0);
+        let (seen, commits) = quiet(&mut rt, &clocks, 5.0);
+        assert!(seen.len() >= 4 && commits >= 4, "after switching back: {seen:?}, {commits} commits");
     }
 
     #[test]

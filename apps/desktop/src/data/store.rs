@@ -562,23 +562,26 @@ impl Store {
         });
     }
 
+    fn listed(&self, mode: QueueMode) -> Vec<&MergeRequest> {
+        let drafts = prefs::read(|p| p.show_drafts);
+        match mode {
+            QueueMode::ToReview => self.open_view().into_iter().filter(|m| self.turn_of(m).to_review() && (drafts || !m.draft) && !self.is_held(m)).collect(),
+            QueueMode::Reviewed => self.open_view().into_iter().filter(|m| self.turn_of(m) == Turn::Done).collect(),
+            QueueMode::Mine => self.mine_listed().collect(),
+            QueueMode::Done => self.done_view(),
+        }
+    }
+
     pub fn items(&self, mode: QueueMode) -> Vec<MergeRequest> {
-        let (drafts, oldest) = prefs::read(|p| (p.show_drafts, p.oldest_first));
-        let mut items: Vec<MergeRequest> = match mode {
-            QueueMode::ToReview => {
-                self.open_view().into_iter().filter(|m| self.turn_of(m).to_review() && (drafts || !m.draft) && !self.is_held(m)).cloned().collect()
-            }
-            QueueMode::Reviewed => self.open_view().into_iter().filter(|m| self.turn_of(m) == Turn::Done).cloned().collect(),
-            QueueMode::Mine => self.mine_listed().cloned().collect(),
-            QueueMode::Done => self.done_view().into_iter().cloned().collect(),
-        };
+        let oldest = prefs::read(|p| p.oldest_first);
+        let mut items: Vec<&MergeRequest> = self.listed(mode);
         let key = |m: &MergeRequest| match mode {
             QueueMode::Done => m.finished_at(),
             QueueMode::ToReview => self.came_back_at(m).map_or(m.requested_at, |(at, _)| at),
             _ => m.requested_at,
         };
         items.sort_by(|a, b| if oldest { key(a).cmp(&key(b)) } else { key(b).cmp(&key(a)) });
-        items
+        items.into_iter().cloned().collect()
     }
 
     pub fn sections(&self) -> Vec<QueueSection> {
@@ -640,7 +643,7 @@ impl Store {
         if mode == QueueMode::Mine {
             return self.mine_listed().filter(|m| self.status_of(m).standing.on_me()).count();
         }
-        self.items(mode).len()
+        self.listed(mode).len()
     }
 
     pub fn mine(&self) -> &[MergeRequest] {
@@ -664,6 +667,11 @@ impl Store {
     }
 
     pub fn status_of(&self, item: &MergeRequest) -> Status {
+        let status = mine::status(item, None);
+        // Only a ready request can be held by what it sits on, so look that up only then.
+        if status.standing != Standing::Ready {
+            return status;
+        }
         let all = self.open_in(item.forge);
         mine::status(item, mine::below(item, &all))
     }

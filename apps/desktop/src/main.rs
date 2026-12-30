@@ -78,6 +78,10 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     if !snapped && review_was_open && s.review_panel.is_none() {
         tx.animated();
     }
+    {
+        let visible = ui::windows::on_screen(s);
+        s.images.visible(&visible);
+    }
     changed |= s.images.poll();
     changed |= fold_viewed(s);
     changed |= load_commits(s);
@@ -109,10 +113,6 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     }
     let (asked, ask_wake) = s.ask.poll(&mut s.store);
     changed |= asked;
-    if ui::ask::animating(s) {
-        tx.wake_after(std::time::Duration::from_millis(120));
-        changed = true;
-    }
     if let Some(at) = ask_wake {
         tx.wake_at(clock + (at - crate::data::ask::wall()).max(0.05));
     }
@@ -2242,6 +2242,7 @@ fn reopen(s: &mut App, _visible: bool, tx: &mut Tx) -> bool {
 }
 
 fn main() {
+    platform::give_back_big_blocks();
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--version") {
         println!("mrow {}", data::update::VERSION);
@@ -2420,5 +2421,56 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.store.mode, QueueMode::Mine);
         assert_eq!(rt.state.store.selected_id.as_deref(), Some(mine.as_str()), "shown in the app, in the list it's in");
+    }
+
+    #[test]
+    fn a_working_ask_wakes_for_the_spark_not_every_move() {
+        let _serial = test_support::serial();
+        HEADLESS.store(true, Ordering::Relaxed);
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let mut rt = window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+        rt.update(|s, _| {
+            scene_ask(s);
+            let id = s.store.selected_id.clone().unwrap_or_default();
+            s.ask.insert_fixture(
+                &id,
+                Some("/Users/robin/code/ledger".into()),
+                vec![(ask::EntryKind::Question, "Is there a test for the empty case?", 6.0)],
+                ask::Phase::Working,
+            );
+        });
+        for _ in 0..60 {
+            if !rt.frame(1.0 / 60.0) {
+                break;
+            }
+        }
+        for i in 0..120 {
+            rt.pointer_move(700.0 + (i % 7) as f32, 400.0 + (i % 5) as f32);
+            rt.frame(1.0 / 120.0);
+        }
+        let wakes_over = |rt: &mut rune::Runtime<App>, seconds: f64| {
+            let end = rt.clock() + seconds;
+            let mut wakes = 0;
+            while rt.clock() < end {
+                let left = end - rt.clock();
+                let dt = rt.wake_deadline().map_or(left, |d| (d - rt.clock()).max(1.0 / 120.0));
+                if dt >= left {
+                    break;
+                }
+                rt.frame(dt);
+                wakes += 1;
+            }
+            wakes
+        };
+        let wakes = wakes_over(&mut rt, 1.0);
+        assert!((7..=11).contains(&wakes), "the working spark and elapsed label wake about 8 times a second, not every frame: {wakes}");
+
+        rt.update(|s, _| s.ask_visible = false);
+        for _ in 0..120 {
+            if !rt.frame(1.0 / 60.0) {
+                break;
+            }
+        }
+        assert_eq!(wakes_over(&mut rt, 1.0), 0, "a closed panel asks for no spark wakes");
     }
 }

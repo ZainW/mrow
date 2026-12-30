@@ -387,7 +387,7 @@ pub fn avatar(s: &App, p: &Pal, person: &Person, size: f32) -> El {
         .center()
         .help(person.name.clone())
         .child(text(person.initials()).font(ui((size * 0.42).round(), SEMIBOLD)).color(p.accent).single_line());
-    let picture = avatar_url(person).and_then(|url| crate::ui::images::lookup(s)(&url, None)).filter(|i| i.error().is_none());
+    let picture = avatar_url(person).and_then(|url| crate::ui::images::avatar(s, &url)).filter(|i| i.error().is_none());
     let base = match picture {
         Some(image) => base.child(el().absolute(0.0, 0.0).size(size, size).radius(size / 2.0).pixels(image.pixels()).a11y_hidden()),
         None => base,
