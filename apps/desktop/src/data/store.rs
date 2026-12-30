@@ -1065,7 +1065,9 @@ impl Store {
     fn mark_seen(&mut self, item: &MergeRequest) {
         let now = Utc::now().timestamp() as f64;
         self.last_seen.insert(item.id.clone(), now.max(item.updated_at.timestamp() as f64));
-        if let Some(live) = self.complete_ids().filter(|ids| !ids.is_empty()) {
+        if !self.is_loading
+            && let Some(live) = self.complete_ids().filter(|ids| !ids.is_empty())
+        {
             self.last_seen.retain(|k, _| live.contains(k));
         }
         if !self.offline {
