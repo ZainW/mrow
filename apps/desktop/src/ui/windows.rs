@@ -1151,6 +1151,34 @@ mod tests {
     }
 
     #[test]
+    fn windows_on_different_requests_each_load_their_own_commits() {
+        let _serial = crate::test_support::serial();
+        let mut rt = app(true);
+        prefs::update(|p| p.commits_mode = true);
+        let (first, second, third) = requests(&rt);
+        open_window(&mut rt, &second);
+        rt.update(|s, _| {
+            s.store.bg.inert = true;
+            s.store.offline = false;
+            for id in [&first, &second, &third] {
+                s.detail_tabs.insert(id.clone(), Tab::Changes);
+            }
+        });
+        let loading = |rt: &Runtime<App>, id: &String| matches!(rt.state.store.commits.get(id), Some(Loadable::Loading));
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+            for key in keys_of(&rt) {
+                rt.with_window(&key, |w| w.frame(1.0 / 60.0));
+            }
+        }
+        assert_eq!([&first, &second].map(|id| loading(&rt, id)), [true, true], "neither window stops the other's");
+
+        rt.update(|s, _| s.store.selected_id = Some(third.clone()));
+        frames(&mut rt);
+        assert_eq!([&first, &second, &third].map(|id| loading(&rt, id)), [false, true, true], "only the one no window shows is let go");
+    }
+
+    #[test]
     fn a_review_window_never_moves_the_frame_the_main_window_reopens_at() {
         let _serial = crate::test_support::serial();
         let mut rt = app(true);
