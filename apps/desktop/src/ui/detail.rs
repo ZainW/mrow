@@ -138,12 +138,10 @@ pub struct Spy {
     top: Option<usize>,
     aimed: Option<usize>,
     file: Option<Picked<usize>>,
-    commit: Option<usize>,
+    pub(super) range: Option<Range<usize>>,
     commit_aimed: Option<usize>,
-    /// The commit at the top of the main window and of the request's own, once each has drawn these files.
-    pub(super) tops: [Option<usize>; 2],
-    /// The reader's turn at a landing. Until the next, each window goes by its own of `tops`, not the shared `commit`.
-    landed: Option<u64>,
+    /// Set by a landing or Back until this reader draws; poll→key→draw, so v waits silently.
+    pending_draw: bool,
     /// How many rows of the file at the top are over the view.
     row: usize,
     talk: usize,
@@ -151,16 +149,37 @@ pub struct Spy {
 }
 
 impl Spy {
-    /// A landing forgets where the reader was in Changes; Rune's next report fills it from the rows on screen.
-    pub(super) fn forget_changes(&mut self, turn: u64) {
-        self.landed = Some(turn);
-        self.commit = None;
+    pub(super) fn reset_aims(&mut self) {
+        self.pending_draw = true;
         self.commit_aimed = None;
         self.aimed = None;
         self.top = None;
         self.row = 0;
         self.file = None;
         self.hunks.clear();
+    }
+
+    pub(super) fn leave(&mut self) {
+        self.range = None;
+        self.commit_aimed = None;
+    }
+
+    pub(super) fn target(&self, s: &App, id: &str, marking: bool) -> Option<usize> {
+        let set = s.store.commits.get(id).and_then(Loadable::value).filter(|_| commits::on())?;
+        let reported = self.range.as_ref().and_then(|rows| diff_view::commit_in(s, id, rows));
+        if marking {
+            reported?;
+        }
+        let aimed = self
+            .hunks
+            .aimed()
+            .and_then(|(f, _)| set.owner.get(f).copied())
+            .filter(|&c| set.commits.get(c).is_some())
+            .or_else(|| self.commit_aimed.filter(|&c| set.commits.get(c).is_some()));
+        if marking && let Some(rows) = &self.range {
+            return aimed.filter(|&c| diff_view::visible_owner(s, id, rows, c)).or(reported);
+        }
+        aimed.or(reported)
     }
 
     /// Moves its marks from their files' places among `was` to those files' places among `now`.

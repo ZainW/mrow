@@ -67,12 +67,16 @@ struct Stage {
     whats_new: Option<whats_new::Tour>,
     insights: Option<insights::Sheet>,
     ask_visible: bool,
+    spies: HashMap<String, detail::Spy>,
+    review_history: detail::history::State,
 }
 
 impl Stage {
     fn on(id: &str) -> Stage {
         Stage {
             selected: Some(id.to_string()),
+            spies: HashMap::new(),
+            review_history: Default::default(),
             popup: None,
             review_panel: None,
             reviewer_picker: None,
@@ -120,6 +124,8 @@ impl Stage {
         std::mem::swap(&mut self.inbox_open, &mut s.inbox_open);
         std::mem::swap(&mut self.whats_new, &mut s.whats_new);
         std::mem::swap(&mut self.ask_visible, &mut s.ask_visible);
+        std::mem::swap(&mut self.spies, &mut s.spies);
+        std::mem::swap(&mut self.review_history, &mut s.review_history);
     }
 }
 
@@ -175,6 +181,19 @@ impl Windows {
         self.front.as_deref().filter(|key| self.seats.contains_key(*key) || self.turn.as_ref().is_some_and(|t| t.key == *key))
     }
 
+    pub fn each_spy(&mut self, id: &str, active: &mut HashMap<String, detail::Spy>, mut f: impl FnMut(&mut detail::Spy)) {
+        let closed = self.turn.as_ref().is_some_and(|turn| turn.closed);
+        let parked = self.turn.as_mut().and_then(|turn| turn.seat.stage.spies.get_mut(id));
+        let seat = self
+            .seats
+            .get_mut(&key_of(id))
+            .filter(|seat| !seat.handle.as_ref().is_some_and(WindowHandle::is_closed))
+            .and_then(|seat| seat.stage.spies.get_mut(id));
+        for spy in active.get_mut(id).filter(|_| !closed).into_iter().chain(parked).chain(seat) {
+            f(spy);
+        }
+    }
+
     pub fn review_landed(&mut self, id: &str) {
         for seat in self.seats.values_mut().filter(|seat| seat.stage.review_panel.as_deref() == Some(id)) {
             seat.stage.review_panel = None;
@@ -215,9 +234,6 @@ pub fn open_selected(s: &mut App, tx: &mut Tx) {
 
 fn seat(s: &mut App, item: &MergeRequest, handle: Option<WindowHandle>) {
     s.store.show_in_window(&item.id);
-    if let Some(spy) = s.spies.get_mut(&item.id) {
-        spy.tops[1] = None;
-    }
     s.windows.seats.insert(key_of(&item.id), Seat { request: item.id.clone(), stage: Stage::on(&item.id), runs: Vec::new(), title: title(item), handle });
 }
 
@@ -485,6 +501,9 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     changed |= super::overlay::follow(s);
     changed |= crate::data::drafts::poll(s, clock, tx);
     let Some(item) = s.store.selected().cloned() else { return changed };
+    if s.tab(&item.id) == Tab::Changes && s.diff_view.of(&item.id).is_none() {
+        changed |= detail::diff_view::sync(s, tx, &item.id);
+    }
     if s.tab(&item.id) == Tab::Overview && item.pipeline.is_some() && !s.store.jobs.contains_key(&item.id) {
         changed |= s.store.tick_jobs(clock, Some(&item.id)).0;
     }
@@ -2283,5 +2302,48 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn two_windows_main_v_marks_0_while_review_at_last(streaming: bool) {
+        use crate::ui::detail::diff_view::tests::commit_for_row_key;
+        use crate::ui::detail::{Jump, go};
+        let _serial = crate::test_support::serial();
+        let (mut rt, first, _) = commits_app();
+        prefs::update(|p| p.experimental_commits_while_loading = streaming);
+        let key = open_window(&mut rt, &first);
+        let request = asked(&rt, &first);
+        if streaming {
+            told(&mut rt, &first, request, list());
+            told(&mut rt, &first, request, files_of(0..2));
+            told(&mut rt, &first, request, files_of(2..5));
+        } else {
+            told(&mut rt, &first, request, CommitsRead::List(crate::fixtures::commits(), None));
+        }
+        let set = rt.state.store.commits.get(&first).and_then(Loadable::value).expect("the commits");
+        assert_eq!(set.early, streaming, "OFF loads the full set; ON streams an early set");
+        assert!(!set.loading(), "all commits are in before either window moves");
+        rt.with_window(&key, |w| w.update(|s, tx| go(s, tx, Jump::Commit(Some(4))))).expect("the review window");
+        frames(&mut rt);
+        let main = row_place_rt(&mut rt, &first);
+        assert_eq!(commit_for_row_key(&rt.state, &first, &main.top), Some(0), "main stays at commit 0 at the top: {main:?}");
+        assert_eq!(main.top_y, 0.0, "main's top row is at the top: {main:?}");
+        let review = rt.with_window(&key, |w| row_place_rt(w, &first)).expect("the review window");
+        let last = review.visible.last().and_then(|row| commit_for_row_key(&rt.state, &first, row));
+        assert_eq!(last, Some(4), "the review is at the bottom showing the last commit: {review:?}");
+        assert!(review.top_y < 0.0, "the review is scrolled to the bottom: {review:?}");
+        assert_ne!(review.top, main.top, "the two windows are at different rows: main {main:?}, review {review:?}");
+        rt.key(v_key());
+        frames(&mut rt);
+        assert_eq!(window_marks(&rt, &first), vec![0], "main's v marks main's screen commit 0, not the review's last commit");
+    }
+
+    #[test]
+    fn two_windows_main_v_marks_0_while_review_jumps_last_off() {
+        two_windows_main_v_marks_0_while_review_at_last(false);
+    }
+
+    #[test]
+    fn two_windows_main_v_marks_0_while_review_jumps_last_on() {
+        two_windows_main_v_marks_0_while_review_at_last(true);
     }
 }

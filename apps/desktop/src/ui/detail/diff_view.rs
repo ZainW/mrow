@@ -137,10 +137,22 @@ impl State {
         }
     }
 
-    #[cfg(test)]
     pub fn of(&self, id: &str) -> Option<&DiffState> {
         self.shown.get(id).map(|shown| &shown.diff)
     }
+}
+
+pub(super) fn commit_in(s: &App, id: &str, rows: &std::ops::Range<usize>) -> Option<usize> {
+    let set = s.store.commits.get(id).and_then(Loadable::value).filter(|_| commits::on())?;
+    let shown = s.diff_view.shown.get(id)?;
+    let c = shown.owner(set, rows.start)?;
+    set.commits.get(c).map(|_| c)
+}
+
+pub(super) fn visible_owner(s: &App, id: &str, rows: &std::ops::Range<usize>, commit: usize) -> bool {
+    let Some(set) = s.store.commits.get(id).and_then(Loadable::value).filter(|_| commits::on()) else { return false };
+    let Some(shown) = s.diff_view.shown.get(id) else { return false };
+    rows.clone().any(|row| shown.owner(set, row) == Some(commit))
 }
 
 /// Sets the column of Split a selection takes, and says whether it was the other.
@@ -201,6 +213,13 @@ impl Shown {
             *code = Some((rev, Rc::new(Code::of(&self.diff, &self.files, &self.entries, &self.lines, self.mode))));
         }
         code.as_ref().expect("just read").1.clone()
+    }
+
+    fn owner(&self, set: &CommitSet, row: usize) -> Option<usize> {
+        match self.entries.at(self.diff.row_meta(row)?.file)? {
+            Entry::Section(c) => Some(c),
+            Entry::File(f) => set.owner.get(f).copied(),
+        }
     }
 
     fn last_row(&self, e: usize) -> usize {
@@ -386,10 +405,6 @@ fn rewrites(was: DiffMode, now: DiffMode) -> bool {
 pub fn follow(s: &mut App, tx: &mut Tx) -> bool {
     let ids: Vec<String> = crate::ui::windows::on_screen(s).into_iter().map(str::to_string).collect();
     s.diff_view.shown.retain(|id, _| ids.contains(id));
-    for (id, spy) in &mut s.spies {
-        let on = [s.store.selected_id.as_ref() == Some(id), s.store.windowed.contains(id)];
-        spy.tops = [0, 1].map(|w| spy.tops[w].filter(|_| on[w]));
-    }
     let mut changed = false;
     for id in &ids {
         if s.tab(id) == Tab::Changes || s.diff_view.shown.contains_key(id) {
@@ -407,7 +422,7 @@ fn outside(s: &App, item: &MergeRequest) -> bool {
     commentable(s, item) && item.kind().comments_outside_diff()
 }
 
-pub(super) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
+pub(crate) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
     let shows = s.store.item(id).and_then(|item| {
         let files = changed_files(s, id)?.clone();
         let entries = page_rows(s, item).entries;
@@ -420,8 +435,7 @@ pub(super) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
     let threaded = !commits::on() && !s.store.scoped(id);
     let mode = prefs::read(|p| p.diff_mode);
     let mut said = None;
-    let turn = s.review_history.user_turn(id);
-    let App { store, diff_view, collapsed, expanded_large, line_comment, line_range, spies, .. } = s;
+    let App { store, diff_view, collapsed, expanded_large, line_comment, line_range, spies, windows, .. } = s;
     let head = store.diff_refs.get(id).map(|refs| refs.head_sha.as_str());
     if !diff_view.shown.contains_key(id) {
         diff_view.shown.insert(id.to_string(), Shown::default());
@@ -433,9 +447,6 @@ pub(super) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
     let was_laid_out = shown.laid_out();
     let set = store.commits.get(id).and_then(Loadable::value).filter(|_| commits::on());
     let landed = files_new && set.is_some_and(|set| set.early);
-    if files_new && let Some(spy) = spies.get_mut(id) {
-        spy.tops = [None; 2];
-    }
     let grows = {
         let keys: Option<Vec<FoldKey>> = moved.then(|| {
             let key = |f: usize| set.map_or_else(|| FoldKey::shown(store, id, &files[f].id()), |set| commits::fold_key(&item, set, f));
@@ -454,8 +465,15 @@ pub(super) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
                 lines.push(Lines::of(file));
             }
         } else {
-            if files_new && let Some(spy) = spies.get_mut(id) {
-                spy.follow(&shown.files, &files);
+            if files_new && !landed {
+                let (was, now) = (shown.files.clone(), files.clone());
+                let same = keys.as_ref().is_none_or(|keys| keys == &shown.keys);
+                windows.each_spy(id, spies, |spy| {
+                    spy.follow(&was, &now);
+                    if !same {
+                        spy.commit_aimed = None;
+                    }
+                });
             }
             if let Some(keys) = keys {
                 shown.keys = keys;
@@ -481,8 +499,8 @@ pub(super) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
             shown.lay_out(&files, &entries, mode, &folded, shown.head.as_deref() == head, tx, id);
         }
         // Even when it's laid out afresh, as after a change of layout in the same frame.
-        if landed && let Some(spy) = spies.get_mut(id) {
-            spy.forget_changes(turn);
+        if landed {
+            windows.each_spy(id, spies, |spy| spy.reset_aims());
         }
         shown.threads = None;
         shown.composing = None;
@@ -521,10 +539,17 @@ pub(super) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
         shown.composing = composing.cloned();
         changed = true;
     }
+    let mut picked = None;
+    windows.each_spy(id, spies, |spy| {
+        let pick = spy.thread[slot(Tab::Changes)].as_ref();
+        if picked.is_none() && (spy.range.is_some() || pick.is_some_and(|p| !p.shown)) {
+            picked = pick.map(|p| p.what.clone());
+        }
+    });
     let span = match composing {
         Some(key) => line_range.written(key).map(|written| (COMPOSER.to_string(), written.span)),
-        None => spies.get(id).and_then(|spy| spy.thread[slot(Tab::Changes)].as_ref()).and_then(|here| {
-            let thread = threads?.iter().find(|thread| thread.id == here.what)?;
+        None => picked.and_then(|here| {
+            let thread = threads?.iter().find(|thread| thread.id == here)?;
             Some((note_id(thread), ranges::span(thread)?))
         }),
     };
@@ -1019,7 +1044,18 @@ pub(super) fn page(s: &App, page: &Rc<Page>, lists: &PageRows, open: Tab) -> Opt
     if open != Tab::Changes {
         return Some(panel.hidden(true).child(body));
     }
-    Some(panel.grow(1.0).role("tabpanel").label(Tab::Changes.title()).child(body))
+    let panel = panel.child(body);
+    let panel = if s.spies.get(&id).is_some_and(|spy| spy.pending_draw) {
+        // on_mount runs after queued keys even when unchanged rows suppress a visible-row report.
+        panel.child(el().key("pending-draw").absolute(0.0, 0.0).size(0.0, 0.0).inert().on_mount(move |s: &mut App, _: &mut Tx| {
+            if let Some(spy) = s.spies.get_mut(&id) {
+                spy.pending_draw = false;
+            }
+        }))
+    } else {
+        panel
+    };
+    Some(panel.grow(1.0).role("tabpanel").label(Tab::Changes.title()))
 }
 
 pub(super) fn list_rows(rows: &[Row]) -> Option<std::ops::Range<usize>> {
@@ -1147,7 +1183,13 @@ fn card(s: &App, page: &Rc<Page>, shown: &Shown) -> El {
     }
     let code = shown.code();
     let laid_out = shown.laid_out();
-    let rows = col().w_full().grow(1.0).min_h(0.0).child(view.build(s, k)).virtual_document_copy(laid_out, {
+    let reset = id.clone();
+    let widget = view.build(s, k).on_unmount(move |s: &mut App, _: &mut Tx| {
+        if let Some(spy) = s.spies.get_mut(&reset) {
+            spy.leave();
+        }
+    });
+    let rows = col().w_full().grow(1.0).min_h(0.0).child(widget).virtual_document_copy(laid_out, {
         let code = code.clone();
         move |range| code.copied(range, picked)
     });
@@ -1491,6 +1533,7 @@ fn spied(s: &mut App, id: &str, rows: std::ops::Range<usize>) -> bool {
     let Some(shown) = s.diff_view.shown.get(id) else { return false };
     let (diff, entries) = (&shown.diff, &shown.entries);
     let spy = s.spies.entry(id.to_string()).or_default();
+    spy.range = (!rows.is_empty()).then(|| rows.clone());
     let first = diff.row_meta(rows.start);
     let on = first.and_then(|m| Some((m, entries.at(m.file)?)));
     spy.top = on.and_then(|(m, _)| entries.file(m.file));
@@ -1502,13 +1545,7 @@ fn spied(s: &mut App, id: &str, rows: std::ops::Range<usize>) -> bool {
         entries.of(entry).is_some_and(|e| rows.clone().filter_map(|r| diff.row_meta(r)).any(|m| m.file == e && m.kind == DiffRowKind::FileHeader))
     };
     let bottom = rows.end >= diff.row_count();
-    if let Some(set) = set {
-        spy.commit = on.map(|(_, entry)| match entry {
-            Entry::Section(c) => c,
-            Entry::File(f) => set.owner[f],
-        });
-        spy.landed = spy.landed.filter(|&landed| landed == turn);
-        spy.tops[usize::from(s.windows.here().is_some())] = spy.commit;
+    if set.is_some() {
         spy.commit_aimed = spy.commit_aimed.filter(|&c| bottom && header(Entry::Section(c)));
     }
     spy.aimed = spy.aimed.filter(|&f| bottom && header(Entry::File(f)));
@@ -2481,7 +2518,11 @@ pub(crate) mod tests {
             .collect();
         pinned.sort_by(|a, b| a.2[1].total_cmp(&b.2[1]).then(a.2[0].total_cmp(&b.2[0])));
         let d = diff(rt);
-        let spy = &rt.state.spies[&id];
+        let mut spy = rt.state.spies[&id].clone();
+        if let Some(range) = &mut spy.range {
+            range.end = range.start;
+        }
+        let reported = spy.range.as_ref().and_then(|rows| commit_in(&rt.state, &id, rows));
         ViewPlace {
             rows,
             pinned,
@@ -2490,7 +2531,7 @@ pub(crate) mod tests {
             file: Some(d.visible_file()),
             sticky: d.sticky_file(),
             focus: focused(rt),
-            spy: format!("{:?}", spy),
+            spy: format!("{:?} {reported:?}", spy),
         }
     }
 
@@ -2517,7 +2558,7 @@ pub(crate) mod tests {
         let set = rt.state.store.commits[&id].value().unwrap().clone();
         let first = set.commits[0].sha.clone();
         let before_line = top_line(&rt);
-        let before_spy = (rt.state.spies[&id].commit, rt.state.spies[&id].top);
+        let before_spy = (commits::here(&rt.state, &id), rt.state.spies[&id].top);
         rt.update(move |s, _| {
             crate::land_commits_reading(s, 3);
             s.store.set_commit_mark(&item, &first, Some(crate::data::models::CommitMark::Viewed));
@@ -2526,7 +2567,7 @@ pub(crate) mod tests {
         let set = rt.state.store.commits[&id].value().unwrap().clone();
         assert!(set.commits.iter().all(|c| !matches!(c.files_read, crate::data::models::FilesRead::Waiting)));
         assert_eq!(top_line(&rt), before_line, "the same line stays at the top");
-        assert_eq!((rt.state.spies[&id].commit, rt.state.spies[&id].top), before_spy, "and the reader is still on the same file");
+        assert_eq!((commits::here(&rt.state, &id), rt.state.spies[&id].top), before_spy, "and the reader is still on the same file");
     }
 
     fn reading_place(rt: &Runtime<App>) -> (Vec<(String, Option<String>, [f32; 4])>, f64, Option<String>, (Option<usize>, Option<usize>, Option<usize>)) {
@@ -2544,7 +2585,7 @@ pub(crate) mod tests {
         let offset = rt.scroll_offset_f64(&scroll_key(&id)).unwrap_or_default().1;
         let focus = focused(rt);
         let spy = &rt.state.spies[&id];
-        (rows, offset, focus, (spy.commit, spy.top, spy.file.as_ref().map(|p| p.what)))
+        (rows, offset, focus, (commits::here(&rt.state, &id), spy.top, spy.file.as_ref().map(|p| p.what)))
     }
 
     #[test]
@@ -2558,7 +2599,7 @@ pub(crate) mod tests {
             let before = reading_place(&rt);
             assert!(before.1 > 0.0, "{mode:?}: scrolled into the second commit");
             let spy = &rt.state.spies[&id];
-            assert_eq!(spy.commit, Some(1), "{mode:?}: reading the second commit");
+            assert_eq!(commits::here(&rt.state, &id), Some(1), "{mode:?}: reading the second commit");
             assert!(spy.top.is_some_and(|f| rt.state.store.commits[&id].value().unwrap().owner[f] == 1), "{mode:?}: its files are at the top");
             rt.update(|s, _| crate::land_commits_reading(s, 1));
             frames(&mut rt);
@@ -2657,12 +2698,12 @@ pub(crate) mod tests {
             assert!(super::super::step(s, tx, 1));
         });
         frames(&mut rt);
-        assert_eq!(rt.state.spies[&id].commit_aimed.or(rt.state.spies[&id].commit), Some(2), "] stops at the waiting commit");
+        assert_eq!(commits::here(&rt.state, &id), Some(2), "] stops at the waiting commit");
         rt.update(|s, tx| {
             assert!(super::super::step(s, tx, 1));
         });
         frames(&mut rt);
-        assert_eq!(rt.state.spies[&id].commit_aimed.or(rt.state.spies[&id].commit), Some(2), "] stays there");
+        assert_eq!(commits::here(&rt.state, &id), Some(2), "] stays there");
 
         rt.update(|s, tx| {
             assert!(super::super::toggle_viewed(s, tx));
@@ -2673,10 +2714,10 @@ pub(crate) mod tests {
         assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("0 of 5 commits reviewed")), "the count does not include it");
 
         let offset = rt.scroll_offset_f64(&scroll_key(&id)).unwrap_or_default().1;
-        let aim = rt.state.spies[&id].commit_aimed.or(rt.state.spies[&id].commit);
+        let aim = commits::here(&rt.state, &id);
         click(&mut rt, "commit-entry-3");
         assert_eq!(rt.state.store.toast.as_deref(), Some(commits::STILL_LOADING));
-        assert_eq!(rt.state.spies[&id].commit_aimed.or(rt.state.spies[&id].commit), aim, "pressing a later entry does not jump");
+        assert_eq!(commits::here(&rt.state, &id), aim, "pressing a later entry does not jump");
         assert_eq!(rt.scroll_offset_f64(&scroll_key(&id)).unwrap_or_default().1, offset);
         assert_eq!(rt.state.store.commit_mark(&item, &set.commits[3].sha), None);
     }
@@ -3895,43 +3936,97 @@ pub(crate) mod tests {
         assert!(!rt.elements().iter().any(|e| e.path.contains("commit-3") && matches!(e.key.as_deref(), Some("viewed" | "skip"))));
         assert!(!rt.elements().iter().any(|e| e.path.contains("commit-entry-3") && e.key.as_deref() == Some("skip")));
     }
-    #[test]
-    fn commits_while_loading_off_reopening_behaves_like_main_including_the_wrong_same_frame_mark() {
+    fn back_to_changes_refuses_same_frame_v(streaming: bool) {
         let _serial = crate::test_support::serial();
-        let run = |after_one_frame: bool| -> (Option<usize>, Vec<usize>, bool) {
-            let (mut rt, id) = stream_reading(DiffMode::Unified);
+        let (mut rt, id) = stream_reading(DiffMode::Unified);
+        prefs::update(|p| p.experimental_commits_while_loading = streaming);
+        if streaming {
+            stream_send(&mut rt, &id, stream_list());
+            stream_send(&mut rt, &id, stream_files(0..2));
+        } else {
             stream_send(&mut rt, &id, stream_full());
-            let early = rt.state.store.commits[&id].value().expect("the full set").early;
-            assert!(!early, "a whole list with the switch off is not early");
-            focus_card(&mut rt);
-            for _ in 0..2 {
-                nudge(&mut rt, -300.0);
-                frames(&mut rt);
-            }
-            rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Commit(Some(2))));
+        }
+        focus_card(&mut rt);
+        for _ in 0..2 {
+            nudge(&mut rt, -300.0);
             frames(&mut rt);
-            let close = id.clone();
-            rt.update(move |s, _| s.store.close_tab(close.as_str()));
+        }
+        rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Commit(Some(2))));
+        frames(&mut rt);
+        rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Commit(Some(0))));
+        frames(&mut rt);
+        rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Tab(Tab::Overview)));
+        frames(&mut rt);
+        if streaming {
+            stream_send(&mut rt, &id, stream_files(2..5));
             frames(&mut rt);
-            let reopen = id.clone();
-            rt.update(move |s, _| s.store.open_tab(reopen.as_str(), true));
-            if after_one_frame {
-                rt.frame(1.0 / 60.0);
-            }
-            rt.key(v_event());
+        }
+        rt.key(KeyEvent { key: Key::Command('['), mods: Mods { cmd: true, ..Default::default() } });
+        rt.key(v_event());
+        frames(&mut rt);
+        assert!(v_marks(&rt).is_empty(), "same-frame v after Go Back to Changes refuses");
+        let place = place_of(&rt, &id);
+        let top = commit_for_row_key(&rt.state, &id, &place.top).expect("a commit on screen after Back");
+        rt.key(v_event());
+        frames(&mut rt);
+        assert_eq!(v_marks(&rt), vec![top], "v after frames marks the screen commit");
+    }
+
+    #[test]
+    fn back_to_changes_refuses_same_frame_v_off() {
+        back_to_changes_refuses_same_frame_v(false);
+    }
+
+    #[test]
+    fn back_to_changes_refuses_same_frame_v_on() {
+        back_to_changes_refuses_same_frame_v(true);
+    }
+
+    fn reopen_same_frame_marks_screen(streaming: bool) {
+        let _serial = crate::test_support::serial();
+        let (mut rt, id) = stream_reading(DiffMode::Unified);
+        if streaming {
+            prefs::update(|p| p.experimental_commits_while_loading = true);
+            stream_send(&mut rt, &id, stream_list());
+            stream_send(&mut rt, &id, stream_files(0..5));
+            let set = rt.state.store.commits[&id].value().expect("the streamed set");
+            assert!(set.early && !set.loading(), "actual streaming with the switch on ends early and loaded");
+        } else {
+            stream_send(&mut rt, &id, stream_full());
+            assert!(!rt.state.store.commits[&id].value().expect("the full set").early, "a whole list with the switch off is not early");
+        }
+        focus_card(&mut rt);
+        for _ in 0..2 {
+            nudge(&mut rt, -300.0);
             frames(&mut rt);
-            let place = place_of(&rt, &id);
-            let top_commit = commit_for_row_key(&rt.state, &id, &place.top);
-            (top_commit, v_marks(&rt), early)
-        };
-        let (top, marks, early) = run(false);
-        assert_eq!(early, false);
-        assert_eq!(top, Some(0), "the reopened screen shows commit 0");
-        assert_eq!(marks, vec![2], "OFF keeps main's same-frame wrong mark of commit 2");
-        let (top, marks, early) = run(true);
-        assert_eq!(early, false);
-        assert_eq!(top, Some(0));
-        assert_eq!(marks, vec![0], "after a frame OFF marks the screen commit like main");
+        }
+        rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Commit(Some(2))));
+        frames(&mut rt);
+        let close = id.clone();
+        rt.update(move |s, _| s.store.close_tab(close.as_str()));
+        frames(&mut rt);
+        let reopen = id.clone();
+        rt.update(move |s, _| s.store.open_tab(reopen.as_str(), true));
+        rt.key(v_event());
+        frames(&mut rt);
+        assert!(v_marks(&rt).is_empty(), "same-frame v on the reopened screen refuses instead of marking the old commit 2");
+        let place = place_of(&rt, &id);
+        assert_eq!(commit_for_row_key(&rt.state, &id, &place.top), Some(0), "the reopened screen shows commit 0");
+        let focus = focused(&rt);
+        rt.key(v_event());
+        frames(&mut rt);
+        assert_eq!(v_marks(&rt), vec![0], "the next press after frames marks the screen commit without focus or movement");
+        assert_eq!(focused(&rt), focus, "and without taking focus");
+    }
+
+    #[test]
+    fn two_windows_reopen_same_frame_off_refuses_then_marks_screen() {
+        reopen_same_frame_marks_screen(false);
+    }
+
+    #[test]
+    fn two_windows_reopen_same_frame_on_refuses_then_marks_screen() {
+        reopen_same_frame_marks_screen(true);
     }
     #[test]
     fn commits_while_loading_reopening_marks_the_screen_commit_or_none_in_every_single_window_route() {

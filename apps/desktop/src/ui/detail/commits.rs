@@ -358,14 +358,7 @@ pub(super) fn file_header(p: &Pal, page: &Page, f: usize) -> El {
 }
 
 pub(super) fn here(s: &App, id: &str) -> Option<usize> {
-    let spy = s.spies.get(id)?;
-    let own = spy.tops[usize::from(s.windows.here().is_some())];
-    let early = s.store.commits.get(id).and_then(Loadable::value).is_some_and(|set| set.early);
-    if own.is_none() && (early || prefs::read(|p| p.experimental_commits_while_loading)) {
-        return None;
-    }
-    let hunk_commit = spy.hunks.aimed().and_then(|(f, _)| s.store.commits.get(id)?.value()?.owner.get(f).copied());
-    hunk_commit.or(spy.commit_aimed).or(if spy.landed.is_some() { own } else { spy.commit })
+    s.spies.get(id)?.target(s, id, false)
 }
 
 pub fn step(s: &mut App, tx: &mut Tx, by: i64) -> bool {
@@ -388,7 +381,11 @@ pub fn step(s: &mut App, tx: &mut Tx, by: i64) -> bool {
 pub fn toggle_viewed(s: &mut App, id: &str) {
     let Some(item) = s.store.item(id).cloned() else { return };
     let Some(Loadable::Loaded(set)) = s.store.commits.get(id).cloned() else { return };
-    let Some(c) = here(s, id).map(|c| c.min(set.commits.len().saturating_sub(1))).filter(|_| !set.commits.is_empty()) else {
+    if s.spies.get(id).is_some_and(|spy| spy.pending_draw) {
+        return;
+    }
+    let c = s.spies.get(id).and_then(|spy| spy.target(s, id, true)).filter(|&c| set.commits.get(c).is_some());
+    let Some(c) = c else {
         s.store.show("Press ] to go to a commit first.");
         return;
     };

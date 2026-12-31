@@ -179,7 +179,11 @@ pub(crate) fn back(s: &mut App, tx: &mut Tx) {
     let_go(s, &id, place.tab);
     let key = if place.tab == Tab::Changes { diff_view::scroll_key(&id) } else { scroll_key(&id, place.tab) };
     let user_turn = s.review_history.user_turn(&id);
-    s.spies.entry(id).or_default().hunks.restore(place.hunk, user_turn);
+    let spy = s.spies.entry(id).or_default();
+    spy.hunks.restore(place.hunk, user_turn);
+    if place.tab == Tab::Changes {
+        spy.pending_draw = true;
+    }
     tx.scroll_to_instant(key, place.offset[0], place.offset[1]);
 }
 

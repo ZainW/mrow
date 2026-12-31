@@ -114,7 +114,7 @@ impl<'a> Changes<'a> {
         if let Some(set) = self.commits {
             let commit = self
                 .spy
-                .and_then(|spy| spy.hunks.aimed().and_then(|(f, _)| set.owner.get(f).copied()).or(spy.commit_aimed).or(spy.commit))
+                .and_then(|spy| spy.target(s, &self.item.id, false))
                 .or_else(|| (!set.commits.is_empty()).then_some(0))
                 .ok_or("There are no commits to review.")?;
             if set.commits.get(commit).is_some_and(|c| matches!(c.files_read, crate::data::models::FilesRead::Waiting)) {
