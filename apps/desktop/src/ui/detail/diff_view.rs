@@ -1193,7 +1193,7 @@ fn under_header(s: &App, page: &Page, f: usize) -> Vec<El> {
                 under.extend(lines.iter().map(|&l| exports::item(p, page, f, l)));
             }
         }
-        if image_diff::enabled() && image_diff::compares(file) && !file.lines.is_empty() && !file.missing {
+        if image_diff::enabled() && image_diff::compares(file) && !file.lines.is_empty() {
             under.extend(image_diff::compare(s, p, &page.look.k, page, f));
         }
     }
@@ -1316,15 +1316,19 @@ pub(crate) fn headed(p: &Pal, bar: El) -> El {
 fn note(s: &App, page: &Page, f: usize) -> El {
     let p = &page.look.p;
     let file = &page.files[f];
+    let said = unshown(&page.item, file);
     if page.commits.is_none()
         && image_diff::enabled()
         && image_diff::compares(file)
-        && !file.missing
         && let Some(pictures) = image_diff::compare(s, p, &page.look.k, page, f)
     {
-        return el().w_full().child(pictures);
+        let missing = file.missing.then_some(said).flatten();
+        return col().w_full().children(missing.map(|said| note_row(p, said))).child(pictures);
     }
-    let said = unshown(&page.item, file).unwrap_or_else(|| "No changes to show.".into());
+    note_row(p, said.unwrap_or_else(|| "No changes to show.".into()))
+}
+
+fn note_row(p: &Pal, said: String) -> El {
     row().w_full().py(14.0).center().fill(p.paper).role("note").label(said.clone()).child(text(said).font(ui(12.0, 400.0)).color(p.secondary))
 }
 

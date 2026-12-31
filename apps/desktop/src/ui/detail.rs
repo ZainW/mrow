@@ -2209,6 +2209,7 @@ fn entry_row(s: &App, p: &Pal, page: &Page, f: usize, seat: files::Seat) -> El {
         Some(said) => format!("{spoken}, {said}"),
         None => spoken,
     };
+    let spoken = if file.missing { format!("{spoken}, {}", missing_diff(&page.item)) } else { spoken };
     let revisit = since.and_then(|file| since::marks(p, page, path, file));
     let row = row()
         .key(format!("file-entry-{f}"))
@@ -2255,7 +2256,7 @@ fn file_path(p: &Pal, path: &str) -> El {
 }
 
 fn missing_label(p: &Pal, page: &Page) -> El {
-    text(if page.room == Room::Wide { "Missing diff" } else { "Missing" }).font(ui(12.0, 400.0)).color(p.secondary).single_line().help(missing_diff(&page.item))
+    text("Missing diff").font(ui(12.0, 400.0)).color(p.secondary).single_line().help(missing_diff(&page.item))
 }
 
 fn counts(p: &Pal, added: usize, removed: usize) -> El {

@@ -114,8 +114,9 @@ pub fn build(item: &MergeRequest, files: &[FileDiff], threads: &[Discussion], ch
     }
     let added: i64 = files.iter().map(|f| f.added as i64).sum();
     let removed: i64 = files.iter().map(|f| f.removed as i64).sum();
+    let at_least = if missing.is_empty() { "" } else { "at least " };
     text += &format!(
-        "\n## Diff ({} files, +{added} −{removed})\n\nEach line starts with its number in the old file, then in the new one; an added line has no old number, a removed line no new one.\n\n```\n{diff}```\n",
+        "\n## Diff ({} files, {at_least}+{added} −{removed})\n\nEach line starts with its number in the old file, then in the new one; an added line has no old number, a removed line no new one.\n\n```\n{diff}```\n",
         files.len()
     );
     if !missing.is_empty() {
@@ -212,5 +213,19 @@ mod tests {
         assert_eq!(summary.files_left_out, 0);
         assert!(!summary.text.contains("diff --git a/a.rs"), "no fake lines for the missing file");
         assert!(summary.text.contains("diff --git a/b.rs b/b.rs"), "{}", summary.text);
+    }
+
+    #[test]
+    fn totals_say_at_least_when_a_file_is_missing() {
+        let (accounts, _, _) = crate::fixtures::load();
+        let item = &accounts[&crate::data::forge::Forge::Github].open[0];
+        let mut files = crate::fixtures::filter_files(&["a.rs", "b.rs"]);
+        let added: usize = files.iter().map(|f| f.added).sum();
+        let removed: usize = files.iter().map(|f| f.removed).sum();
+        let full = build(item, &files, &[], None, None);
+        assert!(full.text.contains(&format!("## Diff (2 files, +{added} −{removed})")), "{}", full.text);
+        files[0].missing = true;
+        let summary = build(item, &files, &[], None, None);
+        assert!(summary.text.contains(&format!("## Diff (2 files, at least +{added} −{removed})")), "{}", summary.text);
     }
 }

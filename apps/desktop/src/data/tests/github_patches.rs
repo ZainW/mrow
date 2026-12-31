@@ -150,22 +150,61 @@ fn chunk_marker(page: usize) -> &'static str {
     }
 }
 
+fn five_marker(page: usize) -> &'static str {
+    match page {
+        1 => "per_page=5&page=1",
+        2 => "per_page=5&page=2",
+        3 => "per_page=5&page=3",
+        4 => "per_page=5&page=4",
+        5 => "per_page=5&page=5",
+        6 => "per_page=5&page=6",
+        7 => "per_page=5&page=7",
+        8 => "per_page=5&page=8",
+        9 => "per_page=5&page=9",
+        10 => "per_page=5&page=10",
+        11 => "per_page=5&page=11",
+        12 => "per_page=5&page=12",
+        13 => "per_page=5&page=13",
+        14 => "per_page=5&page=14",
+        15 => "per_page=5&page=15",
+        16 => "per_page=5&page=16",
+        17 => "per_page=5&page=17",
+        18 => "per_page=5&page=18",
+        19 => "per_page=5&page=19",
+        20 => "per_page=5&page=20",
+        25 => "per_page=5&page=25",
+        26 => "per_page=5&page=26",
+        _ => panic!("no static marker for 5-file page {page}"),
+    }
+}
+
 fn ok_chunks(chunks: &[(usize, String)]) -> Vec<(usize, Result<String, String>)> {
     chunks.iter().map(|(page, body)| (*page, Ok(body.clone()))).collect()
+}
+
+fn sorted_replies(mut replies: Vec<Reply>) -> Vec<Reply> {
+    replies.sort_by_key(|(marker, _)| std::cmp::Reverse(marker.len()));
+    replies
 }
 
 fn files_replies(hundred: &[String], chunks: &[(usize, Result<String, String>)]) -> Vec<Reply> {
     let mut replies: Vec<Reply> = hundred.iter().map(|body| ("per_page=100&", Ok(body.clone()))).collect();
     replies.extend(chunks.iter().map(|(page, result)| (chunk_marker(*page), result.clone())));
-    replies
+    sorted_replies(replies)
 }
 
-fn pull_replies(hundred: &[String], chunks: &[(usize, Result<String, String>)]) -> Vec<Reply> {
+fn pull_replies_with(hundred: &[String], chunks: &[(usize, Result<String, String>)], fives: &[(usize, Result<String, String>)]) -> Vec<Reply> {
     let mut replies = files_replies(hundred, chunks);
+    replies.extend(fives.iter().map(|(page, result)| (five_marker(*page), result.clone())));
+    let mut replies = sorted_replies(replies);
     let refs = format!(r#"{{"base":{{"sha":"{}"}},"head":{{"sha":"{}"}}}}"#, "a".repeat(40), "c".repeat(40));
     replies.push(("repos/acme/web/pulls/7", Ok(refs.clone())));
     replies.push(("repos/acme/web/pulls/7", Ok(refs)));
     replies
+}
+
+fn pull_replies(hundred: &[String], chunks: &[(usize, Result<String, String>)]) -> Vec<Reply> {
+    pull_replies_with(hundred, chunks, &[])
 }
 
 fn pull(item: &MergeRequest, replies: Vec<Reply>) -> (Vec<FileDiff>, Option<DiffRefs>, Vec<String>) {
@@ -175,6 +214,16 @@ fn pull(item: &MergeRequest, replies: Vec<Reply>) -> (Vec<FileDiff>, Option<Diff
 
 fn diff(item: &MergeRequest, hundred: &[String], chunks: &[(usize, Result<String, String>)]) -> (Vec<FileDiff>, Vec<String>) {
     let (files, _, calls) = pull(item, pull_replies(hundred, chunks));
+    (files, calls)
+}
+
+fn diff5(
+    item: &MergeRequest,
+    hundred: &[String],
+    chunks: &[(usize, Result<String, String>)],
+    fives: &[(usize, Result<String, String>)],
+) -> (Vec<FileDiff>, Vec<String>) {
+    let (files, _, calls) = pull(item, pull_replies_with(hundred, chunks, fives));
     (files, calls)
 }
 
@@ -200,23 +249,28 @@ fn page_of(path: &str) -> usize {
     path.rsplit("page=").next().and_then(|page| page.parse().ok()).unwrap_or(0)
 }
 
+fn retry_key(path: &str) -> (usize, usize, usize) {
+    let page = page_of(path);
+    if path.contains("per_page=25&") { (page, 0, page) } else { ((page - 1) / 5 + 1, 1, page) }
+}
+
 fn paths(calls: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     let mut chunks = Vec::new();
     for call in calls {
         let path = call.strip_prefix("api repos/acme/web/").unwrap_or(call).to_string();
-        if path.contains("per_page=25&") {
+        if path.contains("per_page=25&") || path.contains("per_page=5&") {
             chunks.push(path);
         } else {
             if !chunks.is_empty() {
-                chunks.sort_by_key(|path| page_of(path));
+                chunks.sort_by_key(|path| retry_key(path));
                 out.append(&mut chunks);
             }
             out.push(path);
         }
     }
     if !chunks.is_empty() {
-        chunks.sort_by_key(|path| page_of(path));
+        chunks.sort_by_key(|path| retry_key(path));
         out.append(&mut chunks);
     }
     out
@@ -235,6 +289,29 @@ fn call_paths(base: &str, pages: &[(usize, &[usize])], probe: bool) -> Vec<Strin
 fn pull_calls(pages: &[(usize, &[usize])]) -> Vec<String> {
     let mut out = vec!["pulls/7".to_string()];
     out.extend(call_paths("pulls/7/files", pages, false));
+    out.push("pulls/7".into());
+    out
+}
+
+fn call_paths_5(base: &str, pages: &[(usize, &[usize], &[usize])], probe: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    for &(page, chunks, fives) in pages {
+        out.push(format!("{base}?per_page=100&page={page}"));
+        let mut retries: Vec<String> = chunks
+            .iter()
+            .map(|page| format!("{base}?per_page=25&page={page}"))
+            .chain(fives.iter().map(|page| format!("{base}?per_page=5&page={page}")))
+            .collect();
+        retries.sort_by_key(|path| retry_key(path));
+        out.extend(retries);
+    }
+    out.extend(probe.then(|| format!("{base}?per_page=1&page=501")));
+    out
+}
+
+fn pull_calls_5(pages: &[(usize, &[usize], &[usize])]) -> Vec<String> {
+    let mut out = vec!["pulls/7".to_string()];
+    out.extend(call_paths_5("pulls/7/files", pages, false));
     out.push("pulls/7".into());
     out
 }
@@ -373,8 +450,9 @@ fn oversized_quarter_marks_only_its_candidates_missing_and_neighbor_recovers() {
     p[7] = large("p/007.rs", 410_000);
     let q = quarters(&p, |q| q[1][15]["changes"] = json!(5));
     let chunks = ok_chunks(&[(1, q[0].clone()), (2, q[1].clone())]);
-    let (got, calls) = diff(&item(100), &hundred(&p), &chunks);
-    assert_eq!(paths(&calls), pull_calls(&[(1, &[1, 2]), (2, &[])]));
+    let fives: [(usize, Result<String, String>); 1] = [(2, Ok(page(&p[5..10])))];
+    let (got, calls) = diff5(&item(100), &hundred(&p), &chunks, &fives);
+    assert_eq!(paths(&calls), pull_calls_5(&[(1, &[1, 2], &[2]), (2, &[], &[])]));
     let missing = &got[5];
     assert!(missing.missing && missing.diff.is_empty() && missing.digest != fnv1a("") && missing.digest != 0);
     assert!(!got[6].missing && got[6].digest == fnv1a(""));
@@ -397,6 +475,179 @@ fn late_short_page_requests_only_the_candidate_chunk() {
     assert_eq!(got.len(), 30);
     assert_eq!((got[29].new_path.as_str(), got[29].diff.as_str(), got[29].missing), ("late/029.rs", RECOVERED, false));
     assert_eq!(got[0].diff, patch_bytes(225_000));
+}
+
+#[test]
+fn dense_quarter_confirms_rename_binary_and_mode_with_five_file_retries() {
+    let _dir = Dir::new("github-patches-dense");
+    let patch = patch_bytes(19_000);
+    let files: Vec<Value> = (0..25)
+        .map(|i| match i {
+            2 => renamed("d/old.rs", "d/new.rs"),
+            12 => file("d/logo.png", "modified", 0, None, &sha_of("d/logo.png")),
+            22 => file("d/run.sh", "modified", 0, None, &sha_of("d/run.sh")),
+            _ => file(&format!("d/{i}.rs"), "modified", 300, Some(&patch), &sha_of(&format!("d/{i}"))),
+        })
+        .collect();
+    let mut first_group = files[..5].to_vec();
+    first_group[0]["patch"] = json!("@@ -1 +1 @@\n+different\n");
+    let chunks: [(usize, Result<String, String>); 1] = [(1, Ok(page(&files)))];
+    let fives: [(usize, Result<String, String>); 3] = [(1, Ok(page(&first_group))), (3, Ok(page(&files[10..15]))), (5, Ok(page(&files[20..25])))];
+    let (got, _, calls) = pull(&item(25), pull_replies_with(&[page(&files)], &chunks, &fives));
+    assert_eq!(paths(&calls), pull_calls_5(&[(1, &[1], &[1, 3, 5])]));
+    for i in [2, 12, 22] {
+        assert!(!got[i].missing && !got[i].too_large && got[i].diff.is_empty() && got[i].digest == fnv1a(""));
+    }
+    assert_eq!((got[2].old_path.as_str(), got[2].new_path.as_str(), got[2].renamed_file), ("d/old.rs", "d/new.rs", true));
+    for i in (0..25).filter(|i| ![2, 12, 22].contains(i)) {
+        assert_eq!(got[i].diff, patch, "{i}");
+    }
+}
+
+#[test]
+fn emptied_files_with_empty_sha_recover_but_added_empty_is_exempt() {
+    let _dir = Dir::new("github-patches-emptied");
+    let deletion = |f: &mut Value| {
+        f["changes"] = json!(80);
+        f["patch"] = json!("@@ -1,80 +0,0 @@\n-x\n");
+    };
+    let mut files = big_page("e/", &[]);
+    files[7] = file("e/emptied.rs", "modified", 0, None, EMPTY_SHA);
+    files[32] = file("e/emptied2.rs", "changed", 0, None, EMPTY_SHA);
+    let mut ren = renamed("e/old.rs", "e/renamed.rs");
+    ren["sha"] = json!(EMPTY_SHA);
+    files[57] = ren;
+    files[82] = empty_blob("e/added.rs");
+    let mut c0 = files[..25].to_vec();
+    deletion(&mut c0[7]);
+    let mut c1 = files[25..50].to_vec();
+    deletion(&mut c1[7]);
+    let mut c2 = files[50..75].to_vec();
+    deletion(&mut c2[7]);
+    let chunks: [(usize, Result<String, String>); 3] = [(1, Ok(page(&c0))), (2, Ok(page(&c1))), (3, Ok(page(&c2)))];
+    let (got, calls) = diff5(&item(100), &hundred(&files), &chunks, &[]);
+    assert_eq!(paths(&calls), pull_calls(&[(1, &[1, 2, 3]), (2, &[])]));
+    for i in [7, 32, 57] {
+        assert_eq!((got[i].diff.as_str(), got[i].missing, got[i].too_large), ("@@ -1,80 +0,0 @@\n-x\n", false, false));
+    }
+    assert_eq!((got[57].old_path.as_str(), got[57].new_path.as_str(), got[57].renamed_file), ("e/old.rs", "e/renamed.rs", true));
+    assert!(got[82].new_file && !got[82].missing && !got[82].too_large && got[82].diff.is_empty() && got[82].digest == fnv1a(""));
+    assert_eq!(got[20].diff, patch_bytes(110_000));
+}
+
+#[test]
+fn dense_page_stops_after_all_five_groups_still_suspicious() {
+    let _dir = Dir::new("github-patches-worst");
+    let big = patch_bytes(400_001);
+    let files: Vec<Value> = (0..100)
+        .map(|i| {
+            let path = format!("w/{i:03}.rs");
+            match i % 5 {
+                0 => suspicious(&path),
+                1 => file(&path, "modified", 1, Some(&big), &sha_of(&path)),
+                _ => small(&path),
+            }
+        })
+        .collect();
+    let chunks: Vec<(usize, Result<String, String>)> = (1..=4).map(|p| (p, Ok(page(&files[(p - 1) * 25..p * 25])))).collect();
+    let fives: Vec<(usize, Result<String, String>)> = (1..=20).map(|p| (p, Ok(page(&files[(p - 1) * 5..p * 5])))).collect();
+    let (got, calls) = diff5(&item(100), &hundred(&files), &chunks, &fives);
+    let groups: Vec<usize> = (1..=20).collect();
+    assert_eq!(paths(&calls), pull_calls_5(&[(1, &[1, 2, 3, 4], &groups), (2, &[], &[])]));
+    assert_eq!(calls.iter().filter(|call| call.contains("per_page=25&")).count(), 4);
+    assert_eq!(calls.iter().filter(|call| call.contains("per_page=5&")).count(), 20);
+    assert_eq!(got.len(), 100);
+    for (i, file) in got.iter().enumerate() {
+        match i % 5 {
+            0 => assert!(file.missing && file.diff.is_empty() && file.digest != fnv1a("") && file.digest != 0, "{i}"),
+            1 => assert!(!file.missing && !file.too_large && file.diff == big, "{i}"),
+            _ => assert!(!file.missing && !file.too_large && file.diff == SMALL, "{i}"),
+        }
+    }
+}
+
+#[test]
+fn five_file_retry_failures_and_mismatches_isolate_their_group() {
+    let _dir = Dir::new("github-patches-five-failures");
+    let big = patch_bytes(400_001);
+    let other_big = patch_bytes(400_002);
+    let files: Vec<Value> = (0..25)
+        .map(|i| {
+            let path = format!("m/{i:03}.rs");
+            match i {
+                0 => file(&path, "modified", 1, Some(&big), &sha_of(&path)),
+                1 | 7 | 12 => suspicious(&path),
+                _ => small(&path),
+            }
+        })
+        .collect();
+    let mut chunk = files.clone();
+    chunk[0]["patch"] = json!(other_big);
+    let cases: [(&str, Option<(&str, Value)>); 4] = [
+        ("failed", None),
+        ("name", Some(("filename", json!("m/moved.rs")))),
+        ("sha", Some(("sha", json!("f".repeat(40))))),
+        ("dropped", Some(("", Value::Null))),
+    ];
+    for (name, change) in cases {
+        let mut group0 = files[..5].to_vec();
+        let bad = match change {
+            None => Err("HTTP 502".into()),
+            Some(("", _)) => {
+                group0.remove(1);
+                Ok(page(&group0))
+            }
+            Some((field, value)) => {
+                group0[1][field] = value;
+                recover(&mut group0[1]);
+                Ok(page(&group0))
+            }
+        };
+        let mut group1 = files[5..10].to_vec();
+        recover(&mut group1[2]);
+        group1[0]["patch"] = json!("@@ -1 +1 @@\n+retry\n");
+        let mut group2 = files[10..15].to_vec();
+        recover(&mut group2[2]);
+        let chunks: [(usize, Result<String, String>); 1] = [(1, Ok(page(&chunk)))];
+        let fives: [(usize, Result<String, String>); 3] = [(1, bad), (2, Ok(page(&group1))), (3, Ok(page(&group2)))];
+        let (got, _, calls) = pull(&item(25), pull_replies_with(&[page(&files)], &chunks, &fives));
+        assert_eq!(paths(&calls), pull_calls_5(&[(1, &[1], &[1, 2, 3])]), "{name}");
+        let missing = &got[1];
+        assert!(missing.missing && missing.diff.is_empty() && missing.old_path == "m/001.rs", "{name}");
+        assert_ne!(missing.digest, fnv1a(""), "{name}");
+        assert_ne!(missing.digest, 0, "{name}");
+        assert_eq!(got[0].diff, big, "{name}");
+        assert_eq!(got[5].diff, SMALL, "{name}");
+        assert_eq!((got[7].diff.as_str(), got[7].missing), (RECOVERED, false), "{name}");
+        assert_eq!((got[12].diff.as_str(), got[12].missing), (RECOVERED, false), "{name}");
+        assert!(!got[2].missing && !got[13].missing, "{name}");
+    }
+}
+
+#[test]
+fn short_last_page_uses_short_five_file_groups_and_page_offsets() {
+    let _dir = Dir::new("github-patches-short-five");
+    let big = patch_bytes(400_001);
+    let p1 = small_files("a/", 0);
+    let mut p2: Vec<Value> = (0..27).map(|i| small(&format!("s/{i:03}.rs"))).collect();
+    p2[0] = large("s/000.rs", 400_001);
+    p2[24] = suspicious("s/024.rs");
+    p2[25] = large("s/025.rs", 400_001);
+    p2[26] = suspicious("s/026.rs");
+    let mut recovered = p2[25..27].to_vec();
+    recover(&mut recovered[1]);
+    let chunks: [(usize, Result<String, String>); 2] = [(5, Ok(page(&p2[..25]))), (6, Ok(page(&p2[25..])))];
+    let fives: [(usize, Result<String, String>); 2] = [(25, Ok(page(&p2[20..25]))), (26, Ok(page(&recovered)))];
+    let (got, calls) = diff5(&item(127), &[page(&p1), page(&p2)], &chunks, &fives);
+    assert_eq!(paths(&calls), pull_calls_5(&[(1, &[], &[]), (2, &[5, 6], &[25, 26])]));
+    assert_eq!(got.len(), 127);
+    assert_eq!(got[100].diff, big);
+    assert_eq!(got[125].diff, big);
+    assert!((101..124).all(|i| got[i].diff == SMALL && !got[i].missing));
+    assert_eq!((got[124].new_path.as_str(), got[124].missing, got[124].too_large, got[124].diff.as_str()), ("s/024.rs", false, false, ""));
+    assert_eq!(got[124].digest, fnv1a(""));
+    assert_eq!((got[126].new_path.as_str(), got[126].diff.as_str(), got[126].missing), ("s/026.rs", RECOVERED, false));
+    assert_eq!(got[126].digest, fnv1a(RECOVERED));
 }
 
 #[test]

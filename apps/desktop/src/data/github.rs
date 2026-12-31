@@ -559,20 +559,50 @@ const PATCH_LIMIT: usize = 400_000;
 const EMPTY_BLOB: &str = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
 
 fn candidate(f: &GhFile) -> bool {
-    f.patch.is_none() && f.changes == 0 && f.sha.as_deref() != Some(EMPTY_BLOB)
+    f.patch.is_none() && f.changes == 0 && !(f.sha.as_deref() == Some(EMPTY_BLOB) && matches!(f.status.as_str(), "added" | "removed"))
 }
 
 fn patch_bytes(files: &[GhFile]) -> usize {
     files.iter().filter_map(|f| f.patch.as_deref()).map(str::len).sum()
 }
 
-fn smaller_page(raw: &[GhFile], page: usize, k: usize, fetch: impl Fn(usize, usize) -> Result<Vec<GhFile>, String>) -> Option<Vec<GhFile>> {
-    let chunk = &raw[k * 25..(k * 25 + 25).min(raw.len())];
-    let part = fetch(25, (page - 1) * 4 + 1 + k).ok()?;
-    fn identity(f: &GhFile) -> (&str, &Option<String>, &str, &Option<String>) {
-        (&f.filename, &f.previous_filename, &f.status, &f.sha)
-    }
+fn identity(f: &GhFile) -> (&str, &Option<String>, &str, &Option<String>) {
+    (&f.filename, &f.previous_filename, &f.status, &f.sha)
+}
+
+fn part_of(chunk: &[GhFile], per: usize, page: usize, fetch: &impl Fn(usize, usize) -> Result<Vec<GhFile>, String>) -> Option<Vec<GhFile>> {
+    let part = fetch(per, page).ok()?;
     (part.len() == chunk.len() && part.iter().map(identity).eq(chunk.iter().map(identity))).then_some(part)
+}
+
+fn flag(raw: &[GhFile], missing: &mut [bool]) {
+    for (i, f) in raw.iter().enumerate() {
+        missing[i] |= candidate(f);
+    }
+}
+
+fn retry_chunk(chunk: &[GhFile], page: usize, k: usize, fetch: &impl Fn(usize, usize) -> Result<Vec<GhFile>, String>) -> Option<Vec<(GhFile, bool)>> {
+    let mut part = part_of(chunk, 25, (page - 1) * 4 + 1 + k, fetch)?;
+    let big = patch_bytes(&part) > PATCH_LIMIT;
+    let mut missing: Vec<bool> = chunk.iter().zip(&part).map(|(o, p)| big && candidate(o) && candidate(p)).collect();
+    if big {
+        for (g, (group, flags)) in part.chunks_mut(5).zip(missing.chunks_mut(5)).enumerate() {
+            if !flags.iter().any(|&m| m) {
+                continue;
+            }
+            let Some(part5) = part_of(group, 5, (page - 1) * 20 + k * 5 + g + 1, fetch) else {
+                continue;
+            };
+            let big5 = patch_bytes(&part5) > PATCH_LIMIT;
+            for ((slot, flag), new) in group.iter_mut().zip(flags.iter_mut()).zip(part5) {
+                if *flag {
+                    *slot = new;
+                    *flag = big5 && candidate(slot);
+                }
+            }
+        }
+    }
+    Some(part.into_iter().zip(missing).collect())
 }
 
 fn gh_page(mut raw: Vec<GhFile>, page: usize, fetch: impl Fn(usize, usize) -> Result<Vec<GhFile>, String> + Sync, parallel: bool) -> Vec<FileDiff> {
@@ -580,33 +610,22 @@ fn gh_page(mut raw: Vec<GhFile>, page: usize, fetch: impl Fn(usize, usize) -> Re
         return raw.into_iter().map(|f| gh_file(f, false)).collect();
     }
     let suspects: Vec<usize> = raw.chunks(25).enumerate().filter(|(_, c)| c.iter().any(candidate)).map(|(k, _)| k).collect();
-    let parts = if parallel && suspects.len() > 1 {
-        parallel_map(&suspects, 4, |&k| smaller_page(&raw, page, k, &fetch))
-    } else {
-        suspects.iter().map(|&k| smaller_page(&raw, page, k, &fetch)).collect()
-    };
+    let work = |k: &usize| retry_chunk(&raw[k * 25..(k * 25 + 25).min(raw.len())], page, *k, &fetch);
+    let parts = if parallel && suspects.len() > 1 { parallel_map(&suspects, 4, work) } else { suspects.iter().map(work).collect() };
     let mut missing = vec![false; raw.len()];
-    for (&k, part) in suspects.iter().zip(parts) {
+    for (k, part) in suspects.into_iter().zip(parts) {
         let start = k * 25;
         let end = (start + 25).min(raw.len());
         match part {
             Some(part) => {
-                let big = patch_bytes(&part) > PATCH_LIMIT;
-                for (i, new) in part.into_iter().enumerate() {
-                    let orig = &mut raw[start + i];
-                    if candidate(orig) {
-                        missing[start + i] = big && candidate(&new);
-                        *orig = new;
+                for ((slot, flag), (new, m)) in raw[start..end].iter_mut().zip(&mut missing[start..end]).zip(part) {
+                    if candidate(slot) {
+                        *slot = new;
+                        *flag = m;
                     }
                 }
             }
-            None => {
-                for i in start..end {
-                    if candidate(&raw[i]) {
-                        missing[i] = true;
-                    }
-                }
-            }
+            None => flag(&raw[start..end], &mut missing[start..end]),
         }
     }
     raw.into_iter().zip(missing).map(|(f, m)| gh_file(f, m)).collect()
