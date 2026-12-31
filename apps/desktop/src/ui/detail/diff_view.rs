@@ -4449,6 +4449,15 @@ pub(crate) mod tests {
         rt.pointer_up(x, y);
     }
 
+    struct FrameCleanup;
+
+    impl Drop for FrameCleanup {
+        fn drop(&mut self) {
+            *crate::data::cli::TAPE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            crate::data::cli::REPLIES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
+    }
+
     fn frame_record(case: FrameCase, mode: DiffMode, scroll_to: f64) {
         let scene: fn(&mut App) = match case {
             FrameCase::GitlabPosted => frame_scene_gl_posted,
@@ -4500,7 +4509,25 @@ pub(crate) mod tests {
             let listed = rt.state.store.discussions.get(&id).and_then(Loadable::value).is_some_and(|threads| threads.iter().any(|t| t.id == sentinel));
             let prev = &states.last().unwrap().0;
             assert!(!(st.boxed && st.comment), "{} {mode:?} scroll {scroll_to}: both box and comment", case.name());
-            if !st.boxed && !st.comment && case != FrameCase::GithubHeld {
+            if matches!(case, FrameCase::GitlabPosted | FrameCase::GithubPosted) {
+                let note = if case == FrameCase::GitlabPosted { 9_001 } else { 123_456_789 };
+                let has = |key: &str| rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some(key));
+                if st.comment && !st.boxed && !listed {
+                    assert!(
+                        !has(&format!("edit-{note}")) && !has(&format!("delete-{note}")),
+                        "{} {mode:?} scroll {scroll_to}: Edit/Delete before list",
+                        case.name()
+                    );
+                }
+                if listed {
+                    assert!(
+                        has(&format!("edit-{note}")) && has(&format!("delete-{note}")),
+                        "{} {mode:?} scroll {scroll_to}: Edit/Delete with list",
+                        case.name()
+                    );
+                }
+            }
+            if !st.boxed && !st.comment && !matches!(case, FrameCase::GitlabHeld | FrameCase::GithubHeld) {
                 panic!("{} {mode:?} scroll {scroll_to}: neither box nor comment after box closed", case.name());
             }
             for (name, y) in &st.rows {
@@ -4510,7 +4537,7 @@ pub(crate) mod tests {
                     continue;
                 }
                 assert!(!protected.contains(name), "{} {mode:?} scroll {scroll_to}: row {name} at/above the commented line moved {dy}", case.name());
-                if case == FrameCase::GithubHeld {
+                if matches!(case, FrameCase::GitlabHeld | FrameCase::GithubHeld) {
                     continue;
                 }
                 assert!(scroll_to < 420.0, "{} {mode:?} scroll 420: visible row {name} moved {dy}", case.name());
@@ -4527,7 +4554,7 @@ pub(crate) mod tests {
         let list_frame = list_frame.unwrap_or_else(|| panic!("{} {mode:?} scroll {scroll_to}: list never landed", case.name()));
         let comment_frame =
             states.iter().position(|(st, _)| st.comment && !st.boxed).unwrap_or_else(|| panic!("{} {mode:?} scroll {scroll_to}: no comment", case.name()));
-        if case != FrameCase::GithubHeld {
+        if !matches!(case, FrameCase::GitlabHeld | FrameCase::GithubHeld) {
             assert!(comment_frame < list_frame, "{} {mode:?} scroll {scroll_to}: answer and list landed in one frame", case.name());
             let first = &states[comment_frame].0;
             for (st, _) in &states[comment_frame + 1..=list_frame] {
@@ -4549,6 +4576,7 @@ pub(crate) mod tests {
     #[test]
     fn frame_answer_and_list_landing_keep_rows_and_scroll() {
         let _serial = crate::test_support::serial();
+        let _clean = FrameCleanup;
         for case in [FrameCase::GitlabPosted, FrameCase::GithubPosted, FrameCase::GitlabHeld, FrameCase::GithubHeld] {
             for mode in [DiffMode::Unified, DiffMode::Split, DiffMode::Inline] {
                 for scroll in [0.0, 190.0, 420.0] {

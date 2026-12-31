@@ -914,21 +914,8 @@ pub(super) fn draft_reply_request(item: &MergeRequest, thread: &Discussion, body
     (format!("{}/draft_notes", base(item)), json!({ "note": body, "in_reply_to_discussion_id": thread.id }))
 }
 
-pub fn draft_on_line(
-    item: &MergeRequest,
-    file: &FileDiff,
-    line: &DiffLine,
-    from: Option<&CommentRange>,
-    refs: &DiffRefs,
-    body: &str,
-    me: Option<&Person>,
-) -> LineCommentAnswer {
-    let sent = json!({ "note": body, "position": line_position(file, line, from, refs) });
-    let raw = item.cli().send(&format!("{}/draft_notes", base(item)), "POST", &sent)?;
-    let Ok(answer) = serde_json::from_slice::<Value>(&raw) else { return Ok(None) };
-    let Some(me) = me else { return Ok(None) };
-    let ok = answer["note"].as_str() == Some(body) && placeable(&answer["position"], &sent["position"]);
-    Ok(ok.then(|| serde_json::from_value(answer).ok().and_then(|d| with_drafts(vec![], vec![d], me, chrono::Utc::now()).into_iter().next())).flatten())
+pub fn draft_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, from: Option<&CommentRange>, refs: &DiffRefs, body: &str) -> Result<(), String> {
+    item.cli().send(&format!("{}/draft_notes", base(item)), "POST", &json!({ "note": body, "position": line_position(file, line, from, refs) })).map(drop)
 }
 
 pub fn edit_draft(item: &MergeRequest, note: &Note, body: &str) -> Result<(), String> {

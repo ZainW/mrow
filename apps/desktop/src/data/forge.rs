@@ -302,10 +302,9 @@ impl Forge {
         from: Option<&CommentRange>,
         refs: &DiffRefs,
         body: &str,
-        me: Option<&Person>,
-    ) -> LineCommentAnswer {
+    ) -> Result<(), String> {
         match self {
-            Forge::Gitlab => gitlab::draft_on_line(item, file, line, from, refs, body, me),
+            Forge::Gitlab => gitlab::draft_on_line(item, file, line, from, refs, body),
             Forge::Github => github::draft_on_line(item, file, line, from, refs, body),
         }
     }

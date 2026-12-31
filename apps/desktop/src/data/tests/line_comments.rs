@@ -108,6 +108,15 @@ fn calls() -> Vec<String> {
     TAPE.lock().unwrap().take().unwrap_or_default().into_iter().map(|(_, said)| said).collect()
 }
 
+struct Cleanup;
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        *TAPE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        REPLIES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
 fn with_cli<T>(list: Vec<(&'static str, Result<String, String>)>, f: impl FnOnce() -> T) -> (T, Vec<String>) {
     replies(list);
     let out = f();
@@ -154,6 +163,7 @@ fn gh_posted_thread(answer: &Value) -> Discussion {
 #[test]
 fn a_gitlab_posted_answer_goes_through_the_list_parser_and_only_placeable_answers_show() {
     let _serial = crate::test_support::serial();
+    let _clean = Cleanup;
     let item = gitlab_item();
     let files = gitlab_files_alias();
     let file = &files[0];
@@ -238,80 +248,9 @@ fn gitlab_files_alias() -> Vec<FileDiff> {
 }
 
 #[test]
-fn a_gitlab_held_answer_goes_through_with_drafts_and_needs_me() {
-    let _serial = crate::test_support::serial();
-    let item = gitlab_item();
-    let files = gitlab_files();
-    let file = &files[0];
-    let line = added(&files, 12);
-    let body = "Held line comment.";
-    let pos = gl_position(file, &line, None, &refs());
-    let answer = gl_draft(7_777, body, pos.clone());
-    let (got, tape) = with_cli(vec![("-X POST", ok(answer.clone()))], || item.kind().draft_on_line(&item, file, &line, None, &refs(), body, Some(&me())));
-    let thread = got.expect("the POST succeeds").expect("the draft answer is placeable");
-    let listed = gitlab::discussions_with_drafts_from_json("[]", &format!("[{answer}]"), &me(), Utc::now()).unwrap().remove(0);
-    assert_eq!(thread.id, listed.id, "same id as the list parser");
-    assert_eq!(thread.id, "draft-7777");
-    assert_eq!((thread.notes[0].id, thread.notes[0].body.as_str(), thread.notes[0].pending), (7_777, body, true));
-    assert_eq!(thread.notes[0].author, me());
-    assert!(tape.iter().any(|c| c.contains(body) && c.contains("draft_notes") && c.contains("POST")), "{tape:#?}");
-
-    let (got, _) = with_cli(vec![("-X POST", ok(answer.clone()))], || item.kind().draft_on_line(&item, file, &line, None, &refs(), body, None));
-    assert_eq!(got, Ok(None), "without me the held answer cannot name its author");
-
-    for mut p in [pos.clone(), pos.clone()] {
-        if let Some(o) = p.as_object_mut() {
-            o.remove("old_line");
-        }
-        let answer = gl_draft(7_778, body, p);
-        let (got, _) = with_cli(vec![("-X POST", ok(answer))], || item.kind().draft_on_line(&item, file, &line, None, &refs(), body, Some(&me())));
-        assert!(matches!(got, Ok(Some(_))), "missing old_line matches null: {got:?}");
-    }
-    let first = context(&files, 10);
-    let range = CommentRange { first, old_side: false };
-    let ranged_pos = gl_position(file, &line, Some(&range), &refs());
-    let ranged = gl_draft(7_779, body, ranged_pos.clone());
-    let (got, _) = with_cli(vec![("-X POST", ok(ranged))], || item.kind().draft_on_line(&item, file, &line, Some(&range), &refs(), body, Some(&me())));
-    assert!(matches!(got, Ok(Some(_))), "matching range shows: {got:?}");
-    let mut extra_range = pos.clone();
-    extra_range["line_range"] = ranged_pos["line_range"].clone();
-    let answer = gl_draft(7_780, body, extra_range);
-    let (got, _) = with_cli(vec![("-X POST", ok(answer))], || item.kind().draft_on_line(&item, file, &line, None, &refs(), body, Some(&me())));
-    assert!(matches!(got, Ok(Some(_))), "line_range ignored when not sent: {got:?}");
-
-    let odd = vec![
-        "not json".to_string(),
-        json!({"id": 7_781, "note": body}).to_string(),
-        gl_draft(7_782, "a different note", pos.clone()),
-        gl_draft(7_783, "", pos.clone()),
-    ];
-    for reply in odd {
-        let (got, _) = with_cli(vec![("-X POST", ok(reply))], || item.kind().draft_on_line(&item, file, &line, None, &refs(), body, Some(&me())));
-        assert_eq!(got, Ok(None), "odd held answer is taken, not placed");
-    }
-    for key in ["old_path", "new_path", "old_line", "new_line", "head_sha"] {
-        let mut p = pos.clone();
-        p[key] = if key.ends_with("_line") { json!(99) } else { json!("wrong") };
-        let answer = gl_draft(7_790, body, p);
-        let (got, _) = with_cli(vec![("-X POST", ok(answer))], || item.kind().draft_on_line(&item, file, &line, None, &refs(), body, Some(&me())));
-        assert_eq!(got, Ok(None), "differing {key} is not placeable");
-    }
-    for end in ["start", "end"] {
-        for key in ["old_line", "new_line", "type"] {
-            let mut p = ranged_pos.clone();
-            p["line_range"][end][key] = json!("wrong");
-            let answer = gl_draft(7_791, body, p);
-            let (got, _) = with_cli(vec![("-X POST", ok(answer))], || item.kind().draft_on_line(&item, file, &line, Some(&range), &refs(), body, Some(&me())));
-            assert_eq!(got, Ok(None), "differing line_range {end}.{key} is not placeable");
-        }
-    }
-    let (got, _) = with_cli(vec![("-X POST", fail("glab: HTTP 500"))], || item.kind().draft_on_line(&item, file, &line, None, &refs(), body, Some(&me())));
-    assert_eq!(got, Err("glab: HTTP 500".into()), "a failed POST stays an error");
-}
-
-#[test]
 fn a_github_posted_answer_goes_through_threads_of_and_only_placeable_answers_show() {
     let _serial = crate::test_support::serial();
+    let _clean = Cleanup;
     let item = github_item(GH_ID);
     let files = github_files();
     let file = &files[0];
@@ -373,8 +312,26 @@ fn a_github_posted_answer_goes_through_threads_of_and_only_placeable_answers_sho
 }
 
 #[test]
-fn github_held_line_comments_keep_main_tape_and_return_none() {
+fn gitlab_held_line_comments_keep_main_tape() {
     let _serial = crate::test_support::serial();
+    let _clean = Cleanup;
+    let item = gitlab_item();
+    let files = gitlab_files();
+    let file = &files[0];
+    let line = added(&files, 12);
+    let body = "Held on GitLab.";
+    let answer = gl_draft(777, body, gl_position(file, &line, None, &refs()));
+    let (got, tape) = with_cli(vec![("-X POST", ok(answer))], || item.kind().draft_on_line(&item, file, &line, None, &refs(), body));
+    assert_eq!(got, Ok(()), "GitLab's held answer is left as main");
+    assert_eq!(tape.len(), 1, "{tape:#?}");
+    assert!(tape[0].contains("-X POST") && tape[0].contains("draft_notes") && tape[0].contains(body), "{tape:#?}");
+    assert!(tape[0].contains("position") && tape[0].contains("head_sha"), "{tape:#?}");
+}
+
+#[test]
+fn github_held_line_comments_keep_main_tape() {
+    let _serial = crate::test_support::serial();
+    let _clean = Cleanup;
     let item = github_item(GH_ID);
     let files = github_files();
     let file = &files[0];
@@ -385,9 +342,9 @@ fn github_held_line_comments_keep_main_tape_and_return_none() {
             ("reviews(states: PENDING", ok(json!({"data":{"node":{"reviews":{"nodes":[]}}}}).to_string())),
             ("addPullRequestReview", ok(json!({"data":{"addPullRequestReview":{"clientMutationId":null}}}).to_string())),
         ],
-        || item.kind().draft_on_line(&item, file, &line, None, &refs(), body, Some(&me())),
+        || item.kind().draft_on_line(&item, file, &line, None, &refs(), body),
     );
-    assert_eq!(got, Ok(None), "GitHub's held answer is left as main");
+    assert_eq!(got, Ok(()), "GitHub's held answer is left as main");
     assert_eq!(tape.len(), 2, "{tape:#?}");
     assert!(tape[0].contains("reviews(states: PENDING"), "{tape:#?}");
     assert!(tape[1].contains("addPullRequestReview(input:"), "{tape:#?}");
@@ -490,12 +447,16 @@ fn post_answer(item: &MergeRequest, files: &[FileDiff], line: &DiffLine, body: &
 fn action_started(store: &mut Store, item: &MergeRequest, files: &[FileDiff], line: &DiffLine, answer: &str, body: &str) -> u64 {
     set_replies(vec![("-X POST", ok(answer))]);
     store.offline = false;
-    store.comment_on_line(item, &files[0], line, None, Some(refs()), body.into())
+    store.bg.inert = false;
+    let ticket = store.comment_on_line(item, &files[0], line, None, Some(refs()), body.into());
+    store.bg.inert = true;
+    ticket
 }
 
 #[test]
 fn a_list_without_the_new_comment_removes_it_and_leaves_no_wrong_state() {
     let _serial = crate::test_support::serial();
+    let _clean = Cleanup;
     let item = gitlab_item();
     let files = gitlab_files();
     let line = added(&files, 12);
@@ -505,10 +466,6 @@ fn a_list_without_the_new_comment_removes_it_and_leaves_no_wrong_state() {
     app.store = store_for(item.clone(), files.clone(), vec![]);
     let ticket = action_started(&mut app.store, &item, &files, &line, &answer, body);
     pump(&mut app.store, |s| s.finished.get(&ticket) == Some(&true) && has_thread(s, &item.id, &target));
-    for _ in 0..20 {
-        app.store.poll(0.0);
-        std::thread::sleep(Duration::from_millis(1));
-    }
     assert!(has_thread(&app.store, &item.id, &target));
 
     let thread = target.clone();
@@ -534,7 +491,6 @@ fn a_list_without_the_new_comment_removes_it_and_leaves_no_wrong_state() {
     assert_eq!(app.draft_text(&edit_key), "Edited words");
     assert_eq!(app.confirm_delete.as_ref(), Some(&(item.id.clone(), thread.clone(), note)));
 
-    app.store.bg.settle();
     set_replies(vec![]);
     app.post(reply_key.clone());
     assert!(app.store.busy.is_none());
@@ -545,34 +501,6 @@ fn a_list_without_the_new_comment_removes_it_and_leaves_no_wrong_state() {
     app.delete_posted(&item.id, &thread, note);
     assert!(app.store.busy.is_none());
     assert!(calls().is_empty(), "nothing is sent for a vanished thread");
-}
-
-#[test]
-fn gitlab_draft_notes_failure_after_a_held_comment_leaves_no_held_thread() {
-    let _serial = crate::test_support::serial();
-    let item = gitlab_item();
-    let files = gitlab_files();
-    let file = &files[0];
-    let line = added(&files, 12);
-    let body = "Held from the answer.";
-    let pos = gl_position(file, &line, None, &refs());
-    let answer = gl_draft(777, body, pos);
-    let mut store = store_for(item.clone(), files.clone(), vec![]);
-    store.offline = false;
-    set_replies(vec![("-X POST", ok(answer))]);
-    let ticket = store.hold_on_line(&item, file, &line, None, Some(refs()), body.into());
-    pump(&mut store, |s| s.finished.get(&ticket) == Some(&true) && has_thread(s, &item.id, "draft-777"));
-    for _ in 0..20 {
-        store.poll(0.0);
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    assert_eq!(store.pending_count(&item), 1);
-    let partial = parse_gl_list(&item, "[]", Err("glab: HTTP 500")).unwrap();
-    let current = store.request_of("threads", &item.id);
-    store.bg.send(Msg::Threads { id: item.id.clone(), request: current, result: Ok(partial) });
-    store.poll(0.0);
-    assert!(!has_thread(&store, &item.id, "draft-777"), "a partial list still wins");
-    assert_eq!(store.pending_count(&item), 0);
 }
 
 struct Dir(PathBuf);
@@ -597,6 +525,7 @@ impl Drop for Dir {
 #[test]
 fn disk_saves_only_the_forge_list_even_when_diffs_land_between_answer_and_list() {
     let _serial = crate::test_support::serial();
+    let _clean = Cleanup;
     let dir = Dir::new("disk-list");
     let item = gitlab_item();
     let files = gitlab_files();
@@ -631,10 +560,6 @@ fn disk_saves_only_the_forge_list_even_when_diffs_land_between_answer_and_list()
     let answer = gl_answer("5f2c9a1b7d3e4f60a8b1c2d3e4f5a6b7c8d9e0f1", 9_001, body, pos.clone());
     let ticket = action_started(&mut store, &item, &files, &line, &answer, body);
     pump(&mut store, |s| s.finished.get(&ticket) == Some(&true) && has_thread(s, &item.id, "5f2c9a1b7d3e4f60a8b1c2d3e4f5a6b7c8d9e0f1"));
-    for _ in 0..20 {
-        store.poll(0.0);
-        std::thread::sleep(Duration::from_millis(1));
-    }
     let raw = json!([{
         "old_path": "src/export/job.rs", "new_path": "src/export/job.rs",
         "diff": "@@ -10,3 +10,6 @@ fn next() {\n let a = 1;\n-let b = 2;\n+let b = 3;\n+let c = 4;\n+let e = 6;\n let d = 5;\n",
@@ -661,6 +586,7 @@ fn disk_saves_only_the_forge_list_even_when_diffs_land_between_answer_and_list()
 #[test]
 fn an_old_list_landing_during_the_post_queued_after_done_or_after_reload_keeps_the_answer() {
     let _serial = crate::test_support::serial();
+    let _clean = Cleanup;
     for forge in [Forge::Gitlab, Forge::Github] {
         let item = if forge == Forge::Gitlab { gitlab_item() } else { github_item(GH_ID) };
         let files = if forge == Forge::Gitlab { gitlab_files() } else { github_files() };
@@ -682,33 +608,35 @@ fn an_old_list_landing_during_the_post_queued_after_done_or_after_reload_keeps_t
                 *TAPE.lock().unwrap() = Some(Vec::new());
                 let mut guard = REPLIES.lock().unwrap();
                 *guard = vec![("-X POST", Ok(answer.clone()))];
+                store.bg.inert = false;
                 let ticket = store.comment_on_line(&item, &files[0], &line, None, Some(refs()), body.into());
+                store.bg.inert = true;
                 store.bg.send(Msg::Threads { id: item.id.clone(), request: old_req, result: Ok(old_list.clone()) });
                 drop(guard);
                 pump(&mut store, |s| s.finished.get(&ticket) == Some(&true) && has_thread(s, &item.id, &target));
             } else if scenario == 1 {
                 set_replies(vec![("-X POST", Ok(answer.clone()))]);
+                store.bg.inert = false;
                 let ticket = store.comment_on_line(&item, &files[0], &line, None, Some(refs()), body.into());
+                store.bg.inert = true;
                 let until = std::time::Instant::now() + Duration::from_secs(10);
                 while !store.finished.contains_key(&ticket) && std::time::Instant::now() < until {
-                    std::thread::sleep(Duration::from_millis(1));
                     // Behind Done in the queue, in the poll that handles Done.
                     store.bg.send(Msg::Threads { id: item.id.clone(), request: old_req, result: Ok(old_list.clone()) });
                     store.poll(0.0);
+                    std::thread::yield_now();
                 }
                 assert_eq!(store.finished.get(&ticket), Some(&true));
                 assert!(has_thread(&store, &item.id, &target), "{forge:?} scenario {scenario}: the comment stays when the old list is queued right after Done");
             } else {
                 set_replies(vec![("-X POST", Ok(answer.clone()))]);
+                store.bg.inert = false;
                 let ticket = store.comment_on_line(&item, &files[0], &line, None, Some(refs()), body.into());
+                store.bg.inert = true;
                 pump(&mut store, |s| s.finished.get(&ticket) == Some(&true) && has_thread(s, &item.id, &target));
                 assert!(store.request_of("threads", &item.id) > old_req);
                 store.bg.send(Msg::Threads { id: item.id.clone(), request: old_req, result: Ok(old_list.clone()) });
                 store.poll(0.0);
-            }
-            for _ in 0..20 {
-                store.poll(0.0);
-                std::thread::sleep(Duration::from_millis(1));
             }
             assert!(has_thread(&store, &item.id, &target), "{forge:?} scenario {scenario}: the comment is still there");
             assert_eq!(count_thread(&store, &item.id, &target), 1);
@@ -719,6 +647,7 @@ fn an_old_list_landing_during_the_post_queued_after_done_or_after_reload_keeps_t
 #[test]
 fn same_field_rules_for_github_missing_side_and_gitlab_removed_lines() {
     let _serial = crate::test_support::serial();
+    let _clean = Cleanup;
     let gh = github_item(GH_ID);
     let gh_files = github_files();
     for (line, sent_side) in [(added(&gh_files, 12), "RIGHT"), (gh_files[0].lines.iter().find(|l| l.kind == LineKind::Removed).unwrap().clone(), "LEFT")] {
@@ -750,59 +679,36 @@ fn same_field_rules_for_github_missing_side_and_gitlab_removed_lines() {
     let removed = gl_files[0].lines.iter().find(|l| l.kind == LineKind::Removed).unwrap().clone();
     let pos = gl_position(&gl_files[0], &removed, None, &refs());
     let body = "On the old side.";
-    for held in [false, true] {
-        let answer_for = |p: Value| if held { gl_draft(777, body, p) } else { gl_answer("5f2c9a1b7d3e4f60a8b1c2d3e4f5a6b7c8d9e0f1", 9_001, body, p) };
-        for p in [pos.clone(), pos.clone()] {
-            let mut p = p;
-            if p.get("new_line").is_none() {
-                // missing is already the sent shape; also try explicit null below
-            } else {
-                p.as_object_mut().unwrap().remove("new_line");
-            }
-            let answer = answer_for(p);
-            let (got, _) = with_cli(vec![("-X POST", ok(answer))], || {
-                if held {
-                    gl.kind().draft_on_line(&gl, &gl_files[0], &removed, None, &refs(), body, Some(&me()))
-                } else {
-                    gl.kind().comment_on_line(&gl, &gl_files[0], &removed, None, &refs(), body)
-                }
-            });
-            let thread = got.expect("POST succeeds").expect("missing new_line matches null");
-            assert_eq!(thread.notes[0].position.as_ref().unwrap().old_line, Some(11));
-            assert_eq!(thread.notes[0].position.as_ref().unwrap().new_line, None);
+    let answer_for = |p: Value| gl_answer("5f2c9a1b7d3e4f60a8b1c2d3e4f5a6b7c8d9e0f1", 9_001, body, p);
+    for p in [pos.clone(), pos.clone()] {
+        let mut p = p;
+        if p.get("new_line").is_some() {
+            p.as_object_mut().unwrap().remove("new_line");
         }
-        let mut null_new = pos.clone();
-        null_new["new_line"] = Value::Null;
-        let (got, _) = with_cli(vec![("-X POST", ok(answer_for(null_new)))], || {
-            if held {
-                gl.kind().draft_on_line(&gl, &gl_files[0], &removed, None, &refs(), body, Some(&me()))
-            } else {
-                gl.kind().comment_on_line(&gl, &gl_files[0], &removed, None, &refs(), body)
-            }
-        });
-        assert!(matches!(got, Ok(Some(_))), "null new_line matches absent");
-        for kind in ["missing", "null"] {
-            let mut p = pos.clone();
-            if kind == "missing" {
-                p.as_object_mut().unwrap().remove("old_line");
-            } else {
-                p["old_line"] = Value::Null;
-            }
-            let (got, _) = with_cli(vec![("-X POST", ok(answer_for(p)))], || {
-                if held {
-                    gl.kind().draft_on_line(&gl, &gl_files[0], &removed, None, &refs(), body, Some(&me()))
-                } else {
-                    gl.kind().comment_on_line(&gl, &gl_files[0], &removed, None, &refs(), body)
-                }
-            });
-            assert_eq!(got, Ok(None), "removed line answer with {kind} old_line is not placeable");
+        let answer = answer_for(p);
+        let (got, _) = with_cli(vec![("-X POST", ok(answer))], || gl.kind().comment_on_line(&gl, &gl_files[0], &removed, None, &refs(), body));
+        let thread = got.expect("POST succeeds").expect("missing new_line matches null");
+        assert_eq!(thread.notes[0].position.as_ref().unwrap().old_line, Some(11));
+        assert_eq!(thread.notes[0].position.as_ref().unwrap().new_line, None);
+    }
+    let mut null_new = pos.clone();
+    null_new["new_line"] = Value::Null;
+    let (got, _) = with_cli(vec![("-X POST", ok(answer_for(null_new)))], || gl.kind().comment_on_line(&gl, &gl_files[0], &removed, None, &refs(), body));
+    assert!(matches!(got, Ok(Some(_))), "null new_line matches absent");
+    for kind in ["missing", "null"] {
+        let mut p = pos.clone();
+        if kind == "missing" {
+            p.as_object_mut().unwrap().remove("old_line");
+        } else {
+            p["old_line"] = Value::Null;
         }
+        let (got, _) = with_cli(vec![("-X POST", ok(answer_for(p)))], || gl.kind().comment_on_line(&gl, &gl_files[0], &removed, None, &refs(), body));
+        assert_eq!(got, Ok(None), "removed line answer with {kind} old_line is not placeable");
     }
 }
 
 fn drain_store(store: &mut Store) {
     store.poll(0.0);
-    store.bg.settle();
     store.poll(0.0);
 }
 
@@ -826,16 +732,13 @@ fn wait_app(app: &mut crate::app::App) {
 fn show_answer_in_app(app: &mut crate::app::App, item: &MergeRequest, files: &[FileDiff], line: &DiffLine, answer: &str, body: &str, target: &str) {
     let ticket = action_started(&mut app.store, item, files, line, answer, body);
     pump(&mut app.store, |s| s.finished.get(&ticket) == Some(&true) && has_thread(s, &item.id, target));
-    for _ in 0..20 {
-        app.store.poll(0.0);
-        std::thread::sleep(Duration::from_millis(1));
-    }
     app.store.finished.clear();
 }
 
 #[test]
 fn two_quick_comments_are_both_shown_once_with_lists_in_both_orders() {
     let _serial = crate::test_support::serial();
+    let _clean = Cleanup;
     let item = gitlab_item();
     let files = gitlab_files();
     let file = &files[0];
@@ -851,19 +754,19 @@ fn two_quick_comments_are_both_shown_once_with_lists_in_both_orders() {
     let mut store = store_for(item.clone(), files.clone(), vec![]);
     set_replies(vec![("-X POST", ok(a1.clone())), ("-X POST", ok(a2.clone()))]);
     store.offline = false;
+    store.bg.inert = false;
     let ticket1 = store.comment_on_line(&item, file, &line, None, Some(r.clone()), b1.into());
+    store.bg.inert = true;
     pump(&mut store, |s| s.finished.get(&ticket1) == Some(&true) && has_thread(s, &item.id, t1));
     let r1 = store.request_of("threads", &item.id);
     assert!(r1 >= 1);
-    for _ in 0..20 {
-        store.poll(0.0);
-        std::thread::sleep(Duration::from_millis(1));
-    }
 
     // First reload lands during the second POST.
     *TAPE.lock().unwrap() = Some(Vec::new());
     let guard = REPLIES.lock().unwrap();
+    store.bg.inert = false;
     let ticket2 = store.comment_on_line(&item, file, &line, None, Some(r.clone()), b2.into());
+    store.bg.inert = true;
     store.bg.send(Msg::Threads { id: item.id.clone(), request: r1, result: Ok(list1.clone()) });
     drop(guard);
     pump(&mut store, |s| s.finished.get(&ticket2) == Some(&true) && has_thread(s, &item.id, t2));
@@ -878,10 +781,14 @@ fn two_quick_comments_are_both_shown_once_with_lists_in_both_orders() {
         let mut store = store_for(item.clone(), files.clone(), vec![]);
         set_replies(vec![("-X POST", ok(a1.clone())), ("-X POST", ok(a2.clone()))]);
         store.offline = false;
+        store.bg.inert = false;
         let ticket1 = store.comment_on_line(&item, file, &line, None, Some(r.clone()), b1.into());
+        store.bg.inert = true;
         pump(&mut store, |s| s.finished.get(&ticket1) == Some(&true) && has_thread(s, &item.id, t1));
         let r1 = store.request_of("threads", &item.id);
+        store.bg.inert = false;
         let ticket2 = store.comment_on_line(&item, file, &line, None, Some(r.clone()), b2.into());
+        store.bg.inert = true;
         pump(&mut store, |s| s.finished.get(&ticket2) == Some(&true) && has_thread(s, &item.id, t2));
         let r2 = store.request_of("threads", &item.id);
         assert!(r2 > r1);
@@ -904,6 +811,7 @@ fn two_quick_comments_are_both_shown_once_with_lists_in_both_orders() {
 #[test]
 fn head_moved_between_box_and_answer_and_between_answer_and_list_both_forges() {
     let _serial = crate::test_support::serial();
+    let _clean = Cleanup;
     let refs_b = DiffRefs { base_sha: refs().base_sha, start_sha: refs().start_sha, head_sha: "b".repeat(40) };
 
     let gl = gitlab_item();
@@ -918,10 +826,6 @@ fn head_moved_between_box_and_answer_and_between_answer_and_list_both_forges() {
     store.offline = false;
     let ticket = action_started(&mut store, &gl, &gl_files, &gl_line, &gl_answer_b, body);
     pump(&mut store, |s| s.finished.get(&ticket) == Some(&true));
-    for _ in 0..20 {
-        store.poll(0.0);
-        std::thread::sleep(Duration::from_millis(1));
-    }
     assert!(threads_of(&store, &gl.id).is_empty(), "GitLab moved head answer is not shown");
 
     let pos_a = gl_position(&gl_files[0], &gl_line, None, &refs());
@@ -929,11 +833,9 @@ fn head_moved_between_box_and_answer_and_between_answer_and_list_both_forges() {
     let mut store = store_for(gl.clone(), gl_files.clone(), vec![]);
     let ticket = action_started(&mut store, &gl, &gl_files, &gl_line, &gl_answer_a, body);
     pump(&mut store, |s| s.finished.get(&ticket) == Some(&true) && has_thread(s, &gl.id, "5f2c9a1b7d3e4f60a8b1c2d3e4f5a6b7c8d9e0f1"));
-    for _ in 0..20 {
-        store.poll(0.0);
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    store.diff_refs.insert(gl.id.clone(), refs_b.clone());
+    store.land_diffs(&gl.id, Ok((gl_files.clone(), Some(refs_b.clone()))));
+    store.poll(0.0);
+    assert!(threads_of(&store, &gl.id).is_empty(), "a moved head drops the unlisted answer");
     let list_b = parse_gl_list(&gl, &format!("[{gl_answer_b}]"), Ok("[]")).unwrap();
     let current = store.request_of("threads", &gl.id);
     store.bg.send(Msg::Threads { id: gl.id.clone(), request: current, result: Ok(list_b) });
@@ -957,21 +859,15 @@ fn head_moved_between_box_and_answer_and_between_answer_and_list_both_forges() {
     store.offline = false;
     let ticket = action_started(&mut store, &gh, &gh_files, &gh_line, &moved_answer.to_string(), body);
     pump(&mut store, |s| s.finished.get(&ticket) == Some(&true));
-    for _ in 0..20 {
-        store.poll(0.0);
-        std::thread::sleep(Duration::from_millis(1));
-    }
     assert!(threads_of(&store, &gh.id).is_empty(), "GitHub moved head answer is not shown");
 
     let gh_answer_a = gh_answer(&sent, 123_456_789, body);
     let mut store = store_for(gh.clone(), gh_files.clone(), vec![]);
     let ticket = action_started(&mut store, &gh, &gh_files, &gh_line, &gh_answer_a.to_string(), body);
     pump(&mut store, |s| s.finished.get(&ticket) == Some(&true) && has_thread(s, &gh.id, "rc-123456789"));
-    for _ in 0..20 {
-        store.poll(0.0);
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    store.diff_refs.insert(gh.id.clone(), refs_b.clone());
+    store.land_diffs(&gh.id, Ok((gh_files.clone(), Some(refs_b.clone()))));
+    store.poll(0.0);
+    assert!(threads_of(&store, &gh.id).is_empty(), "a moved head drops the unlisted answer");
     let mut list_comment = gh_answer_a.clone();
     list_comment.as_object_mut().unwrap().remove("line");
     list_comment["original_line"] = json!(12);
@@ -988,6 +884,7 @@ fn head_moved_between_box_and_answer_and_between_answer_and_list_both_forges() {
 #[test]
 fn several_line_comments_old_new_and_mixed_are_placeable_for_both_forges() {
     let _serial = crate::test_support::serial();
+    let _clean = Cleanup;
     let patch = "@@ -10,4 +10,5 @@ fn next() {\n let a = 1;\n-let b = 2;\n-let b2 = 2;\n+let b = 3;\n+let c = 4;\n let d = 5;\n";
     for (item, files, is_gl) in [(gitlab_item(), gitlab_files_for(patch), true), (github_item(GH_ID), github_files_for(patch), false)] {
         let file = &files[0];
@@ -1051,6 +948,7 @@ fn github_files_for(patch: &str) -> Vec<FileDiff> {
 #[test]
 fn notifications_ignore_my_comments_and_report_another_persons_mention() {
     let _serial = crate::test_support::serial();
+    let _clean = Cleanup;
     let item = gitlab_item();
     let files = gitlab_files();
     let file = &files[0];
@@ -1077,10 +975,6 @@ fn notifications_ignore_my_comments_and_report_another_persons_mention() {
     store.seen_before.insert(item.id.clone(), 0.0);
     let ticket = action_started(&mut store, &item, &files, &line, &answer, body);
     pump(&mut store, |s| s.finished.get(&ticket) == Some(&true) && has_thread(s, &item.id, &target));
-    for _ in 0..20 {
-        store.poll(0.0);
-        std::thread::sleep(Duration::from_millis(1));
-    }
     assert_eq!(store.new_events().count(), 0, "my answer is not news");
     let current = store.request_of("threads", &item.id);
     store.bg.send(Msg::Threads { id: item.id.clone(), request: current, result: Ok(mine_list) });
@@ -1099,6 +993,7 @@ fn notifications_ignore_my_comments_and_report_another_persons_mention() {
 #[test]
 fn all_accounts_posts_one_comment_on_each_forge_in_the_same_run() {
     let _serial = crate::test_support::serial();
+    let _clean = Cleanup;
     let gl = gitlab_item();
     let gl_files = gitlab_files();
     let gh = github_item(GH_ID);
@@ -1129,7 +1024,9 @@ fn all_accounts_posts_one_comment_on_each_forge_in_the_same_run() {
     app.draft_mut(&gl_key).text = gl_body.into();
     app.draft_mut(&gh_key).text = gh_body.into();
     set_replies(vec![("-X POST", ok(gl_answer)), ("-X POST", ok(gh_answer))]);
+    app.store.bg.inert = false;
     app.post(gl_key.clone());
+    app.store.bg.inert = true;
     assert!(app.store.busy.is_some());
     app.post(gh_key.clone());
     assert_eq!(app.posting.len(), 1, "the second comment waits for busy");
@@ -1138,7 +1035,9 @@ fn all_accounts_posts_one_comment_on_each_forge_in_the_same_run() {
     app.settle_posts();
     assert!(app.store.request_of("threads", &gl.id) >= 1, "the first reload has started");
     assert!(!has_thread(&app.store, &gh.id, "rc-123456789"), "the second comment is not posted yet");
+    app.store.bg.inert = false;
     app.post(gh_key.clone());
+    app.store.bg.inert = true;
     assert!(app.store.busy.is_some(), "the second comment posts right after the first");
     pump(&mut app.store, |s| s.busy.is_none() && has_thread(s, &gh.id, "rc-123456789"));
     app.settle_posts();
@@ -1158,6 +1057,7 @@ fn all_accounts_posts_one_comment_on_each_forge_in_the_same_run() {
 #[test]
 fn edit_delete_and_reply_use_the_real_id_when_the_list_lands_before_pressing() {
     let _serial = crate::test_support::serial();
+    let _clean = Cleanup;
     for forge in [Forge::Gitlab, Forge::Github] {
         let item = if forge == Forge::Gitlab { gitlab_item() } else { github_item(GH_ID) };
         let files = if forge == Forge::Gitlab { gitlab_files() } else { github_files() };
@@ -1197,13 +1097,17 @@ fn edit_delete_and_reply_use_the_real_id_when_the_list_lands_before_pressing() {
             let calls = match action {
                 "edit" => {
                     set_replies(vec![(if forge == Forge::Gitlab { "-X PUT" } else { "-X PATCH" }, ok("{}"))]);
+                    app.store.bg.inert = false;
                     app.post(draft_key.clone().unwrap());
+                    app.store.bg.inert = true;
                     wait_app(&mut app);
                     calls()
                 }
                 "delete" => {
                     set_replies(vec![("-X DELETE", ok("{}"))]);
+                    app.store.bg.inert = false;
                     app.delete_posted(&item.id, &target, note_id);
+                    app.store.bg.inert = true;
                     let before: Vec<u64> = app.store.finished.keys().copied().collect();
                     for _ in 0..200 {
                         app.store.poll(0.0);
@@ -1216,7 +1120,9 @@ fn edit_delete_and_reply_use_the_real_id_when_the_list_lands_before_pressing() {
                 }
                 _ => {
                     set_replies(vec![("-X POST", ok("{}"))]);
+                    app.store.bg.inert = false;
                     app.post(draft_key.clone().unwrap());
+                    app.store.bg.inert = true;
                     wait_app(&mut app);
                     calls()
                 }
@@ -1249,6 +1155,7 @@ fn edit_delete_and_reply_use_the_real_id_when_the_list_lands_before_pressing() {
 #[test]
 fn a_thread_already_on_show_is_not_pushed_twice() {
     let _serial = crate::test_support::serial();
+    let _clean = Cleanup;
     let item = gitlab_item();
     let files = gitlab_files();
     let file = &files[0];
@@ -1260,16 +1167,13 @@ fn a_thread_already_on_show_is_not_pushed_twice() {
     let mut store = store_for(item.clone(), files.clone(), vec![existing]);
     let ticket = action_started(&mut store, &item, &files, &line, &answer, body);
     pump(&mut store, |s| s.finished.get(&ticket) == Some(&true));
-    for _ in 0..20 {
-        store.poll(0.0);
-        std::thread::sleep(Duration::from_millis(1));
-    }
     assert_eq!(count_thread(&store, &item.id, "5f2c9a1b7d3e4f60a8b1c2d3e4f5a6b7c8d9e0f1"), 1);
 }
 
 #[test]
-fn answer_threads_keep_the_lists_order_posted_before_pending_and_held_at_the_end() {
+fn answer_threads_keep_the_lists_order_posted_before_pending() {
     let _serial = crate::test_support::serial();
+    let _clean = Cleanup;
     let item = gitlab_item();
     let files = gitlab_files();
     let file = &files[0];
@@ -1288,18 +1192,4 @@ fn answer_threads_keep_the_lists_order_posted_before_pending_and_held_at_the_end
     let pending_at = threads.iter().position(|t| t.id == "draft-555").unwrap();
     assert!(posted < pending_at, "posted before pending: {:?}", threads.iter().map(|t| &t.id).collect::<Vec<_>>());
     drain_store(&mut store);
-
-    let held = gl_draft(777, "Held from the answer", gl_position(file, &line, None, &refs()));
-    let mut store = store_for(item.clone(), files.clone(), vec![pending]);
-    store.offline = false;
-    set_replies(vec![("-X POST", ok(held))]);
-    let ticket = store.hold_on_line(&item, file, &line, None, Some(refs()), "Held from the answer".into());
-    pump(&mut store, |s| s.finished.get(&ticket) == Some(&true) && has_thread(s, &item.id, "draft-777"));
-    let threads = threads_of(&store, &item.id);
-    assert_eq!(
-        threads.iter().position(|t| t.id == "draft-777"),
-        Some(threads.len() - 1),
-        "held at the end: {:?}",
-        threads.iter().map(|t| &t.id).collect::<Vec<_>>()
-    );
 }
