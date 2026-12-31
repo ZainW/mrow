@@ -149,12 +149,6 @@ pub(super) fn commit_in(s: &App, id: &str, rows: &std::ops::Range<usize>) -> Opt
     set.commits.get(c).map(|_| c)
 }
 
-pub(super) fn visible_owner(s: &App, id: &str, rows: &std::ops::Range<usize>, commit: usize) -> bool {
-    let Some(set) = s.store.commits.get(id).and_then(Loadable::value).filter(|_| commits::on()) else { return false };
-    let Some(shown) = s.diff_view.shown.get(id) else { return false };
-    rows.clone().any(|row| shown.owner(set, row) == Some(commit))
-}
-
 /// Sets the column of Split a selection takes, and says whether it was the other.
 pub(super) fn pick(s: &mut App, side: Side) -> bool {
     let shown = s.store.selected_id.as_ref().and_then(|id| s.diff_view.shown.get_mut(id));
@@ -493,6 +487,15 @@ pub(crate) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
     let grow =
         grows && entries.0.starts_with(&shown.entries.0) && shown.mode == mode && (0..shown.entries.0.len()).all(|e| shown.diff.collapsed(e) == folded[e]);
     if moved || turned.len() > 1 || rewrites(shown.mode, mode) {
+        if moved && !files_new && set.is_some() {
+            // A shared commit fold/unfold moves old files' rows, but a jump into a newly shown file keeps its aim.
+            let old = &shown.entries;
+            windows.each_spy(id, spies, |spy| {
+                if spy.hunks.aimed().is_some_and(|(f, _)| old.of(Entry::File(f)).is_some()) {
+                    spy.hunks.clear();
+                }
+            });
+        }
         if grow {
             shown.grow(&entries, &folded, was_laid_out);
         } else {
@@ -541,9 +544,10 @@ pub(crate) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
     }
     let mut picked = None;
     windows.each_spy(id, spies, |spy| {
-        let pick = spy.thread[slot(Tab::Changes)].as_ref();
-        if picked.is_none() && (spy.range.is_some() || pick.is_some_and(|p| !p.shown)) {
-            picked = pick.map(|p| p.what.clone());
+        if let Some(pick) = spy.thread[slot(Tab::Changes)].as_ref().filter(|p| spy.range.is_some() || !p.shown)
+            && (picked.is_none() || spy.latest_pick)
+        {
+            picked = Some(pick.what.clone());
         }
     });
     let span = match composing {
@@ -4267,5 +4271,86 @@ pub(crate) mod tests {
         letter(&mut rt, "v");
         frames(&mut rt);
         assert_eq!(v_marks(&rt), vec![top], "v marks the commit on screen");
+    }
+
+    #[test]
+    fn queued_commit_steps_then_v_marks_the_second_commit_in_both_streaming_settings() {
+        let _serial = crate::test_support::serial();
+        for streaming in [false, true] {
+            let (mut rt, id) = stream_reading(DiffMode::Unified);
+            prefs::update(|p| p.experimental_commits_while_loading = streaming);
+            if streaming {
+                stream_send(&mut rt, &id, stream_list());
+                stream_send(&mut rt, &id, stream_files(0..5));
+            } else {
+                stream_send(&mut rt, &id, stream_full());
+            }
+            focus_card(&mut rt);
+            rt.key(KeyEvent::from(Key::Text("]".into())));
+            rt.key(KeyEvent::from(Key::Text("]".into())));
+            rt.key(v_event());
+            frames(&mut rt);
+            assert_eq!(v_marks(&rt), vec![2], "streaming={streaming}: queued ] ] v marks commit 2");
+        }
+    }
+
+    #[test]
+    fn latest_thread_pick_between_windows_lights_its_shared_span() {
+        fn scene(s: &mut App) {
+            crate::scene_changes(s);
+            prefs::update(|p| {
+                p.experimental_line_ranges = true;
+                p.experimental_windows = true;
+            });
+            let id = s.store.selected_id.clone().expect("a request is open");
+            let Some(Loadable::Loaded(threads)) = s.store.discussions.get(&id).cloned() else { return };
+            let end = |line: i64| crate::data::models::RangeEnd { line_code: None, kind: Some("new".into()), old_line: None, new_line: Some(line) };
+            let mut threads = threads.as_ref().clone();
+            for thread in &mut threads {
+                let span = match thread.id.as_str() {
+                    "t1" => Some((24, 28)),
+                    "draft-22" => Some((31, 33)),
+                    _ => None,
+                };
+                if let Some((from, to)) = span {
+                    for note in &mut thread.notes {
+                        if let Some(position) = &mut note.position {
+                            position.line_range = Some(crate::data::models::LineRange { start: end(from), end: end(to) });
+                        }
+                    }
+                }
+            }
+            s.store.discussions.insert(id, Loadable::Loaded(Rc::new(threads)));
+        }
+        fn pick(rt: &mut Runtime<App>, win: Option<&str>, thread: &'static str) {
+            let run = |s: &mut App, tx: &mut Tx| {
+                let jump = super::super::pick_thread(s, Tab::Changes, thread).expect("the thread is on a line");
+                super::super::go(s, tx, jump);
+            };
+            match win {
+                None => rt.update(|s, tx| run(s, tx)),
+                Some(key) => {
+                    rt.with_window(key, move |w| w.update(move |s, tx| run(s, tx))).expect("the review window is open");
+                }
+            }
+            frames(rt);
+        }
+        let _serial = crate::test_support::serial();
+        let want = LineRange { file: 0, start: LineRef::new(Side::New, 31), end: LineRef::new(Side::New, 33) };
+        for main_first in [true, false] {
+            let mut rt = window(scene);
+            let id = id(&rt);
+            let open = id.clone();
+            rt.update(move |s, tx| crate::ui::windows::open(s, tx, &open));
+            frames(&mut rt);
+            let key = crate::ui::windows::key_of(&id);
+            let (first, second) = if main_first { (None, Some(key.as_str())) } else { (Some(key.as_str()), None) };
+            pick(&mut rt, first, "t1");
+            pick(&mut rt, second, "draft-22");
+            let main_lit = rt.state.diff_view.shown.get(&id).and_then(|shown| shown.lit);
+            let review_lit = rt.with_window(&key, |w| w.state.diff_view.shown.get(&id).and_then(|shown| shown.lit)).expect("the review window is open");
+            assert_eq!(main_lit, Some(want.clone()), "main_first={main_first}: latest pick lights draft-22's span");
+            assert_eq!(review_lit, Some(want), "main_first={main_first}: both windows share the latest span");
+        }
     }
 }

@@ -142,6 +142,7 @@ pub struct Spy {
     commit_aimed: Option<usize>,
     /// Set by a landing or Back until this reader draws; poll→key→draw, so v waits silently.
     pending_draw: bool,
+    latest_pick: bool,
     /// How many rows of the file at the top are over the view.
     row: usize,
     talk: usize,
@@ -176,9 +177,6 @@ impl Spy {
             .and_then(|(f, _)| set.owner.get(f).copied())
             .filter(|&c| set.commits.get(c).is_some())
             .or_else(|| self.commit_aimed.filter(|&c| set.commits.get(c).is_some()));
-        if marking && let Some(rows) = &self.range {
-            return aimed.filter(|&c| diff_view::visible_owner(s, id, rows, c)).or(reported);
-        }
         aimed.or(reported)
     }
 
@@ -1385,7 +1383,14 @@ fn line_places(s: &App, id: &str, threads: &[Discussion]) -> (Vec<(LinePlace, us
 }
 
 fn pick(s: &mut App, id: &str, tab: Tab, thread: &str) -> Jump {
-    s.spies.entry(id.to_string()).or_default().thread[slot(tab)] = Some(Picked::new(thread.to_string()));
+    if tab == Tab::Changes {
+        s.windows.each_spy(id, &mut s.spies, |spy| spy.latest_pick = false);
+    }
+    let spy = s.spies.entry(id.to_string()).or_default();
+    spy.thread[slot(tab)] = Some(Picked::new(thread.to_string()));
+    if tab == Tab::Changes {
+        spy.latest_pick = true;
+    }
     if tab == Tab::Changes { Jump::Line(thread.to_string()) } else { Jump::Thread(thread.to_string()) }
 }
 
