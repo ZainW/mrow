@@ -3862,12 +3862,14 @@ fn commits_while_loading_chooses_early_from_the_switch_at_load_start() {
     std::fs::create_dir_all(&folder).unwrap();
     let _cleanup = Cleanup(folder.clone());
     let started = folder.join("started");
+    let release = folder.join("release");
     let script = folder.join("glab");
     let sha = "a1f3c09a1f3c09a1f3c09a1f3c09a1f3c09a1f3c09";
     let body = format!(
-        "#!/bin/sh\ncase \"$*\" in\n  *\"/repository/commits/\"*\"/diff\"*) touch '{}'; sleep 0.6; printf '[]' ;;\n  *\"/commits?\"*) printf '[{{\"id\":\"{}\",\"message\":\"m\",\"author_name\":\"A\",\"authored_date\":\"2024-01-01T00:00:00Z\"}}]' ;;\n  *) printf '[]' ;;\nesac\n",
-        started.display(),
-        sha
+        "#!/bin/sh\ncase \"$*\" in\n  *\"/repository/commits/\"*\"/diff\"*) touch '{started}'; i=0; while [ ! -f '{release}' ] && [ -e '{started}' ] && [ \"$i\" -lt 3000 ]; do sleep 0.01; i=$((i+1)); done; printf '[]' ;;\n  *\"/commits?\"*) printf '[{{\"id\":\"{sha}\",\"message\":\"m\",\"author_name\":\"A\",\"authored_date\":\"2024-01-01T00:00:00Z\"}}]' ;;\n  *) printf '[]' ;;\nesac\n",
+        started = started.display(),
+        release = release.display(),
+        sha = sha
     );
     let mut child = Command::new("sh").args(["-c", r#"cat > "$1" && chmod +x "$1""#, "sh"]).arg(&script).stdin(std::process::Stdio::piped()).spawn().unwrap();
     child.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
@@ -3881,10 +3883,11 @@ fn commits_while_loading_chooses_early_from_the_switch_at_load_start() {
             ..prefs::Prefs::default()
         }));
         let _ = std::fs::remove_file(&started);
+        let _ = std::fs::remove_file(&release);
         let mut store = Store::default();
         store.offline = false;
         store.load_commits_if_needed(&item, &[]);
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while !started.exists() && std::time::Instant::now() < until {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -3892,7 +3895,7 @@ fn commits_while_loading_chooses_early_from_the_switch_at_load_start() {
         store
     };
     let wait_full = |store: &mut Store| {
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
             store.poll(0.0);
             if store.commits.get(&item.id).and_then(Loadable::value).is_some_and(|set| !set.loading()) {
@@ -3906,6 +3909,7 @@ fn commits_while_loading_chooses_early_from_the_switch_at_load_start() {
     let mut off = start(false);
     off.poll(0.0);
     assert!(matches!(off.commits[&item.id], Loadable::Loading), "off waits for with_files to finish before telling anything");
+    std::fs::write(&release, b"").unwrap();
     wait_full(&mut off);
     let off_set = off.commits[&item.id].value().unwrap();
     assert_eq!(off_set.commits.len(), 1);
@@ -3916,6 +3920,7 @@ fn commits_while_loading_chooses_early_from_the_switch_at_load_start() {
     let partial = on.commits[&item.id].value().expect("on tells the list before the files are read");
     assert_eq!((partial.commits.len(), partial.read()), (1, 0), "the list lands first");
     assert!(matches!(partial.commits[0].files_read, FilesRead::Waiting));
+    std::fs::write(&release, b"").unwrap();
     wait_full(&mut on);
     let on_set = on.commits[&item.id].value().unwrap();
     assert_eq!(on_set.commits.len(), 1);
