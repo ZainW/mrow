@@ -358,13 +358,14 @@ pub(super) fn file_header(p: &Pal, page: &Page, f: usize) -> El {
 }
 
 pub(super) fn here(s: &App, id: &str) -> Option<usize> {
-    let spy = s.spies.get(id).filter(|_| s.store.commits.get(id).and_then(|l| l.value()).is_none_or(|set| !set.early || s.diff_view.shows(id, &set.files)))?;
+    let spy = s.spies.get(id)?;
+    let own = spy.tops[usize::from(s.windows.here().is_some())];
+    let early = s.store.commits.get(id).and_then(Loadable::value).is_some_and(|set| set.early);
+    if own.is_none() && (early || prefs::read(|p| p.experimental_commits_while_loading)) {
+        return None;
+    }
     let hunk_commit = spy.hunks.aimed().and_then(|(f, _)| s.store.commits.get(id)?.value()?.owner.get(f).copied());
-    let top = match &spy.landed {
-        Some(landed) => landed.tops.get(&s.windows.here().map(str::to_owned)).copied(),
-        None => spy.commit,
-    };
-    hunk_commit.or(spy.commit_aimed).or(top)
+    hunk_commit.or(spy.commit_aimed).or(if spy.landed.is_some() { own } else { spy.commit })
 }
 
 pub fn step(s: &mut App, tx: &mut Tx, by: i64) -> bool {

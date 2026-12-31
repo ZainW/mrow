@@ -141,9 +141,6 @@ impl State {
     pub fn of(&self, id: &str) -> Option<&DiffState> {
         self.shown.get(id).map(|shown| &shown.diff)
     }
-    pub(super) fn shows(&self, id: &str, files: &Rc<Vec<FileDiff>>) -> bool {
-        self.shown.get(id).is_some_and(|shown| Rc::ptr_eq(&shown.files, files))
-    }
 }
 
 /// Sets the column of Split a selection takes, and says whether it was the other.
@@ -389,10 +386,12 @@ fn rewrites(was: DiffMode, now: DiffMode) -> bool {
 pub fn follow(s: &mut App, tx: &mut Tx) -> bool {
     let ids: Vec<String> = crate::ui::windows::on_screen(s).into_iter().map(str::to_string).collect();
     s.diff_view.shown.retain(|id, _| ids.contains(id));
+    for (id, spy) in &mut s.spies {
+        let on = [s.store.selected_id.as_ref() == Some(id), s.store.windowed.contains(id)];
+        spy.tops = [0, 1].map(|w| spy.tops[w].filter(|_| on[w]));
+    }
     let mut changed = false;
     for id in &ids {
-        let (main, review) = (s.store.selected_id.as_deref() == Some(id.as_str()), s.store.windowed.contains(id));
-        let _ = s.spies.get_mut(id).and_then(|spy| spy.landed.as_mut()).map(|l| l.tops.retain(|k, _| if k.is_none() { main } else { review }));
         if s.tab(id) == Tab::Changes || s.diff_view.shown.contains_key(id) {
             changed |= sync(s, tx, id);
         }
@@ -434,6 +433,9 @@ pub(super) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
     let was_laid_out = shown.laid_out();
     let set = store.commits.get(id).and_then(Loadable::value).filter(|_| commits::on());
     let landed = files_new && set.is_some_and(|set| set.early);
+    if files_new && let Some(spy) = spies.get_mut(id) {
+        spy.tops = [None; 2];
+    }
     let grows = {
         let keys: Option<Vec<FoldKey>> = moved.then(|| {
             let key = |f: usize| set.map_or_else(|| FoldKey::shown(store, id, &files[f].id()), |set| commits::fold_key(&item, set, f));
@@ -1505,10 +1507,8 @@ fn spied(s: &mut App, id: &str, rows: std::ops::Range<usize>) -> bool {
             Entry::Section(c) => c,
             Entry::File(f) => set.owner[f],
         });
-        spy.landed = spy.landed.take().filter(|landed| landed.turn == turn);
-        if let (Some(landed), Some(c)) = (&mut spy.landed, spy.commit) {
-            landed.tops.insert(s.windows.here().map(str::to_owned), c);
-        }
+        spy.landed = spy.landed.filter(|&landed| landed == turn);
+        spy.tops[usize::from(s.windows.here().is_some())] = spy.commit;
         spy.commit_aimed = spy.commit_aimed.filter(|&c| bottom && header(Entry::Section(c)));
     }
     spy.aimed = spy.aimed.filter(|&f| bottom && header(Entry::File(f)));
@@ -4165,7 +4165,7 @@ pub(crate) mod tests {
         let id = id(&rt);
         assert!(rt.state.store.scope.is_some(), "the comparison is open");
         let set = rt.state.store.commits[&id].value().expect("the commit set").clone();
-        assert!(rt.state.diff_view.shows(&id, &set.files), "Shown.files is the commit set's files with a comparison open");
+        assert!(Rc::ptr_eq(&rt.state.diff_view.shown[&id].files, &set.files), "Shown.files is the commit set's files with a comparison open");
         focus_card(&mut rt);
         let place = place_of(&rt, &id);
         let top = commit_for_row_key(&rt.state, &id, &place.top).expect("a commit at the top");

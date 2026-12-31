@@ -215,6 +215,9 @@ pub fn open_selected(s: &mut App, tx: &mut Tx) {
 
 fn seat(s: &mut App, item: &MergeRequest, handle: Option<WindowHandle>) {
     s.store.show_in_window(&item.id);
+    if let Some(spy) = s.spies.get_mut(&item.id) {
+        spy.tops[1] = None;
+    }
     s.windows.seats.insert(key_of(&item.id), Seat { request: item.id.clone(), stage: Stage::on(&item.id), runs: Vec::new(), title: title(item), handle });
 }
 
@@ -1584,7 +1587,9 @@ mod tests {
         match case.extra {
             Extra::None | Extra::FourPxAfterJump | Extra::ScrollAfterLanding => {
                 assert!(main_place.top.starts_with("df0"), "{case:?}: main starts at top");
-                assert_eq!(commit_at_hand_in(&rt.state, &first), Some(2), "{case:?}: review is at waiting commit 2");
+                let mut at = None;
+                rt.update(|s, _| staged(s, &window, |s| at = commit_at_hand_in(s, &first)));
+                assert_eq!(at, Some(2), "{case:?}: review is at waiting commit 2");
             }
             Extra::MainCommit1 => {
                 assert_eq!(
@@ -1971,23 +1976,113 @@ mod tests {
     }
 
     #[test]
-    fn commits_while_loading_reopening_a_review_window_marks_the_screen_commit_or_none() {
+    fn commits_while_loading_reopening_marks_the_screen_commit_or_none_in_every_two_window_route() {
+        use crate::ui::detail::{Jump, go};
+
         let _serial = crate::test_support::serial();
-        let run = |timing: &str, press_v: bool| -> (Option<usize>, Vec<usize>) {
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Closed {
+            Main,
+            Review,
+        }
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Moved {
+            None,
+            JumpLast,
+            WheelBoth,
+        }
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum SurvivorMove {
+            None,
+            Wheel,
+            JumpLast,
+        }
+
+        fn wheel(rt: &mut Runtime<App>, window: Option<&str>) {
+            let at = if window.is_some() { 600.0 } else { 800.0 };
+            let ev = || rune::WheelEvent::new(0.0, -300.0).at(at, 500.0).precise(true);
+            match window {
+                Some(key) => {
+                    rt.with_window(key, |w| w.wheel_event(ev())).expect("the review window");
+                }
+                None => rt.wheel_event(ev()),
+            }
+            frames(rt);
+        }
+
+        fn jump_last(rt: &mut Runtime<App>, window: Option<&str>) {
+            match window {
+                Some(key) => {
+                    rt.with_window(key, |w| w.update(|s, tx| go(s, tx, Jump::Commit(Some(4))))).expect("the review window");
+                }
+                None => rt.update(|s, tx| go(s, tx, Jump::Commit(Some(4)))),
+            }
+            frames(rt);
+        }
+
+        let run = |closed: Closed, before: Moved, after: SurvivorMove, timing: &str, press_v: bool| -> (Option<usize>, Vec<usize>) {
             let (mut rt, first, _) = commits_app();
-            let window = open_window(&mut rt, &first);
+            prefs::update(|p| p.experimental_commits_while_loading = true);
+            let key = open_window(&mut rt, &first);
             let request = asked(&rt, &first);
             told(&mut rt, &first, request, list());
             told(&mut rt, &first, request, files_of(0..2));
-            rt.with_window(&window, |w| w.update(|s, tx| crate::ui::detail::go(s, tx, crate::ui::detail::Jump::Commit(Some(2)))));
+            rt.with_window(&key, |w| w.update(|s, tx| go(s, tx, Jump::Commit(Some(2))))).expect("the review window");
             frames(&mut rt);
             let msg = Msg::Commits { id: first.clone(), request, read: files_of(2..5) };
             rt.update(|s, _| s.store.bg.send(msg));
             frames(&mut rt);
-            assert!(rt.request_close_window(&window));
-            frames(&mut rt);
-            rt.update(|s, tx| open(s, tx, &first));
-            let key = key_of(&first);
+            assert!(
+                rt.state.store.commits.get(&first).and_then(Loadable::value).is_some_and(|set| set.early && !set.loading()),
+                "{closed:?} {before:?} {after:?} {timing}: the load finished before the close"
+            );
+            match before {
+                Moved::None => {}
+                Moved::JumpLast => jump_last(&mut rt, None),
+                Moved::WheelBoth => {
+                    for _ in 0..2 {
+                        wheel(&mut rt, None);
+                        wheel(&mut rt, Some(&key));
+                    }
+                }
+            }
+            match closed {
+                Closed::Main => {
+                    let close = first.clone();
+                    rt.update(move |s, _| s.store.close_tab(close.as_str()));
+                    frames(&mut rt);
+                    assert_ne!(rt.state.store.selected_id.as_deref(), Some(first.as_str()), "the main tab closed");
+                    assert!(rt.state.store.windowed.contains(&first), "the review window still shows the request");
+                }
+                Closed::Review => {
+                    assert!(rt.request_close_window(&key), "the review window closed");
+                    frames(&mut rt);
+                    assert!(!rt.state.store.windowed.contains(&first), "the main window still shows the request");
+                    assert_eq!(rt.state.store.selected_id.as_deref(), Some(first.as_str()));
+                }
+            }
+            let survivor: Option<&str> = if closed == Closed::Main { Some(key.as_str()) } else { None };
+            match after {
+                SurvivorMove::None => {}
+                SurvivorMove::Wheel => {
+                    wheel(&mut rt, survivor);
+                    wheel(&mut rt, survivor);
+                }
+                SurvivorMove::JumpLast => jump_last(&mut rt, survivor),
+            }
+            match closed {
+                Closed::Main => {
+                    let (x, y) = rt.find(&format!("rows/{first}")).expect("the request's queue row");
+                    rt.pointer_move(x, y);
+                    rt.pointer_down(x, y);
+                    rt.pointer_up(x, y);
+                }
+                Closed::Review => {
+                    let reopen = first.clone();
+                    rt.update(move |s, tx| open(s, tx, &reopen));
+                }
+            }
             match timing {
                 "frame" => {}
                 "next" => {
@@ -1997,52 +2092,74 @@ mod tests {
                 _ => unreachable!(),
             }
             if press_v {
-                rt.with_window(&key, |w| w.key(v_key())).expect("the reopened review window");
+                match closed {
+                    Closed::Main => rt.key(v_key()),
+                    Closed::Review => {
+                        rt.with_window(&key, |w| w.key(v_key())).expect("the reopened review window");
+                    }
+                }
             }
             frames(&mut rt);
-            let place = rt.with_window(&key, |w| row_place_rt(w, &first)).expect("the reopened review window");
-            let top = crate::ui::detail::diff_view::tests::commit_for_row_key(&rt.state, &first, &place.top);
+            let reopened = match closed {
+                Closed::Main => row_place_rt(&mut rt, &first),
+                Closed::Review => rt.with_window(&key, |w| row_place_rt(w, &first)).expect("the reopened review window"),
+            };
+            let screen = crate::ui::detail::diff_view::tests::commit_for_row_key(&rt.state, &first, &reopened.top);
             let marks = if press_v { window_marks(&rt, &first) } else { Vec::new() };
-            (top, marks)
+            (screen, marks)
         };
-        for timing in ["frame", "next", "later"] {
-            let (top, none) = run(timing, false);
-            assert!(none.is_empty(), "review window {timing}: paired no-v run marks nothing");
-            let (with_v_top, marks) = run(timing, true);
-            assert!(
-                marks.is_empty() || top.is_some_and(|c| marks == vec![c]),
-                "review window {timing}: v marked {marks:?}, not empty or the screen commit {top:?} (with-v top {with_v_top:?})"
-            );
+
+        for closed in [Closed::Main, Closed::Review] {
+            for before in [Moved::None, Moved::JumpLast, Moved::WheelBoth] {
+                for after in [SurvivorMove::None, SurvivorMove::Wheel, SurvivorMove::JumpLast] {
+                    for timing in ["frame", "next", "later"] {
+                        let (screen, none) = run(closed, before, after, timing, false);
+                        assert!(none.is_empty(), "{closed:?} {before:?} {after:?} {timing}: paired no-v run marks nothing");
+                        let (_, marks) = run(closed, before, after, timing, true);
+                        assert!(
+                            marks.is_empty() || screen.is_some_and(|c| marks == vec![c]),
+                            "{closed:?} {before:?} {after:?} {timing}: v marked {marks:?}, not empty or the screen commit {screen:?}"
+                        );
+                        if timing == "later" {
+                            assert_eq!(
+                                marks,
+                                screen.into_iter().collect::<Vec<_>>(),
+                                "{closed:?} {before:?} {after:?} {timing}: settled v marks the screen commit"
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 
     #[test]
-    fn commits_while_loading_reopening_main_while_a_review_window_shows_it_marks_the_screen_commit_or_none() {
+    fn commits_while_loading_off_then_on_while_closed_reopening_marks_the_screen_commit_or_none() {
+        use crate::ui::detail::{Jump, go};
+
         let _serial = crate::test_support::serial();
         let run = |timing: &str, press_v: bool| -> (Option<usize>, Vec<usize>) {
             let (mut rt, first, _) = commits_app();
-            let _window = open_window(&mut rt, &first);
+            prefs::update(|p| p.experimental_commits_while_loading = false);
+            let open = first.clone();
+            rt.update(move |s, _| s.store.open_tab(open.as_str(), false));
             let request = asked(&rt, &first);
-            told(&mut rt, &first, request, list());
-            told(&mut rt, &first, request, files_of(0..2));
-            rt.update(|s, tx| crate::ui::detail::go(s, tx, crate::ui::detail::Jump::Commit(Some(2))));
+            told(&mut rt, &first, request, CommitsRead::List(crate::fixtures::commits(), None));
+            assert!(
+                rt.state.store.commits.get(&first).and_then(Loadable::value).is_some_and(|set| !set.early),
+                "{timing}: a whole list loaded with the switch off is not early"
+            );
             frames(&mut rt);
-            let msg = Msg::Commits { id: first.clone(), request, read: files_of(2..5) };
-            rt.update(|s, _| s.store.bg.send(msg));
+            rt.update(|s, tx| go(s, tx, Jump::Commit(Some(2))));
             frames(&mut rt);
             let close = first.clone();
             rt.update(move |s, _| s.store.close_tab(close.as_str()));
             frames(&mut rt);
-            assert!(rt.state.store.windowed.contains(&first), "the review window still shows the request");
-            let (x, y) = rt.find(&format!("rows/{first}")).expect("the request's queue row");
-            rt.pointer_move(x, y);
-            rt.pointer_down(x, y);
-            rt.pointer_up(x, y);
+            prefs::update(|p| p.experimental_commits_while_loading = true);
+            let reopen = first.clone();
+            rt.update(move |s, _| s.store.open_tab(reopen.as_str(), true));
             match timing {
                 "frame" => {}
-                "next" => {
-                    rt.frame(1.0 / 60.0);
-                }
                 "later" => frames(&mut rt),
                 _ => unreachable!(),
             }
@@ -2055,14 +2172,116 @@ mod tests {
             let marks = if press_v { window_marks(&rt, &first) } else { Vec::new() };
             (top, marks)
         };
-        for timing in ["frame", "next", "later"] {
+        for timing in ["frame", "later"] {
             let (top, none) = run(timing, false);
-            assert!(none.is_empty(), "main with review {timing}: paired no-v run marks nothing");
-            let (with_v_top, marks) = run(timing, true);
-            assert!(
-                marks.is_empty() || top.is_some_and(|c| marks == vec![c]),
-                "main with review {timing}: v marked {marks:?}, not empty or the screen commit {top:?} (with-v top {with_v_top:?})"
-            );
+            assert!(none.is_empty(), "{timing}: paired no-v run marks nothing");
+            let (_, marks) = run(timing, true);
+            assert!(marks.is_empty() || top.is_some_and(|c| marks == vec![c]), "{timing}: v marked {marks:?}, not empty or the screen commit {top:?}");
+            if timing == "later" {
+                assert_eq!(marks, top.into_iter().collect::<Vec<_>>(), "{timing}: settled v marks the screen commit");
+            }
+        }
+    }
+
+    #[test]
+    fn commits_while_loading_v_is_not_left_dead_when_a_window_leaves_and_comes_back_between_polls() {
+        use crate::ui::detail::{Jump, Tab, go};
+
+        let _serial = crate::test_support::serial();
+        let run = |early: bool, route: &str, scrolled: bool, timing: &str, press_v: bool| -> (Option<usize>, Vec<usize>) {
+            let (mut rt, first, second) = commits_app();
+            prefs::update(|p| p.experimental_commits_while_loading = early);
+            let main_id = first.clone();
+            let key = match route {
+                "review_sends_main_here" => Some(open_window(&mut rt, &second)),
+                "review_close_open" => Some(open_window(&mut rt, &first)),
+                _ => None,
+            };
+            let request = asked(&rt, &first);
+            told(&mut rt, &first, request, CommitsRead::List(crate::fixtures::commits(), None));
+            prefs::update(|p| p.experimental_commits_while_loading = true);
+            if scrolled {
+                if route == "review_close_open" {
+                    rt.with_window(key.as_ref().expect("the review window"), |w| w.update(|s, tx| go(s, tx, Jump::Commit(Some(2)))))
+                        .expect("the review window");
+                } else {
+                    rt.update(|s, tx| go(s, tx, Jump::Commit(Some(2))));
+                }
+                frames(&mut rt);
+            }
+            let (a, b) = (first.clone(), second.clone());
+            match route {
+                "select_back" => rt.update(move |s, _| {
+                    s.store.select(Some(b));
+                    s.store.select(Some(a));
+                }),
+                "close_open" => rt.update(move |s, _| {
+                    s.store.close_tab(&a);
+                    s.store.open_tab(&a, true);
+                }),
+                "review_sends_main_here" => {
+                    let k = key.clone().expect("the review window");
+                    rt.update(move |s, _| staged(s, &k, |s| s.store.select(Some(a))));
+                }
+                "review_close_open" => {
+                    let k = key.clone().expect("the review window");
+                    assert!(rt.request_close_window(&k));
+                    rt.update(move |s, tx| open(s, tx, &a));
+                }
+                "tab_away_back" => rt.update(move |s, _| {
+                    s.detail_tabs.insert(a.clone(), Tab::Overview);
+                    s.detail_tabs.insert(a.clone(), Tab::Changes);
+                }),
+                _ => unreachable!(),
+            }
+            assert_eq!(rt.state.store.selected_id.as_deref(), Some(main_id.as_str()), "the main window shows the request again");
+            match timing {
+                "frame" => {}
+                "next" => {
+                    rt.frame(1.0 / 60.0);
+                }
+                "later" => frames(&mut rt),
+                _ => unreachable!(),
+            }
+            let review = route == "review_close_open";
+            if press_v {
+                if review {
+                    rt.with_window(key.as_ref().expect("the review window"), |w| w.key(v_key())).expect("the reopened review window");
+                } else {
+                    rt.key(v_key());
+                }
+            }
+            frames(&mut rt);
+            let place = if review {
+                rt.with_window(key.as_ref().expect("the review window"), |w| row_place_rt(w, &first)).expect("the reopened review window")
+            } else {
+                row_place_rt(&mut rt, &first)
+            };
+            let top = crate::ui::detail::diff_view::tests::commit_for_row_key(&rt.state, &first, &place.top);
+            let marks = if press_v { window_marks(&rt, &first) } else { Vec::new() };
+            (top, marks)
+        };
+        for early in [true, false] {
+            for route in ["select_back", "close_open", "review_sends_main_here", "review_close_open", "tab_away_back"] {
+                for scrolled in [false, true] {
+                    for timing in ["frame", "next", "later"] {
+                        let (top, none) = run(early, route, scrolled, timing, false);
+                        assert!(none.is_empty(), "early={early} {route} scrolled={scrolled} {timing}: paired no-v run marks nothing");
+                        let (_, marks) = run(early, route, scrolled, timing, true);
+                        assert!(
+                            marks.is_empty() || top.is_some_and(|c| marks == vec![c]),
+                            "early={early} {route} scrolled={scrolled} {timing}: v marked {marks:?}, not empty or the screen commit {top:?}"
+                        );
+                        if timing == "later" {
+                            assert_eq!(
+                                marks,
+                                top.into_iter().collect::<Vec<_>>(),
+                                "early={early} {route} scrolled={scrolled} {timing}: settled v marks the screen commit"
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 }

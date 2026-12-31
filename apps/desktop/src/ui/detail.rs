@@ -140,25 +140,20 @@ pub struct Spy {
     file: Option<Picked<usize>>,
     commit: Option<usize>,
     commit_aimed: Option<usize>,
-    /// Two windows on one request share this, so after a landing `commit` is whichever reported last.
-    landed: Option<Landed>,
+    /// The commit at the top of the main window and of the request's own, once each has drawn these files.
+    pub(super) tops: [Option<usize>; 2],
+    /// The reader's turn at a landing. Until the next, each window goes by its own of `tops`, not the shared `commit`.
+    landed: Option<u64>,
     /// How many rows of the file at the top are over the view.
     row: usize,
     talk: usize,
     thread: [Option<Picked<String>>; 2],
 }
 
-/// The commit at the top of each window since a landing, until the reader moves.
-#[derive(Clone, Debug)]
-struct Landed {
-    turn: u64,
-    tops: HashMap<Option<String>, usize>,
-}
-
 impl Spy {
     /// A landing forgets where the reader was in Changes; Rune's next report fills it from the rows on screen.
     pub(super) fn forget_changes(&mut self, turn: u64) {
-        self.landed = Some(Landed { turn, tops: HashMap::new() });
+        self.landed = Some(turn);
         self.commit = None;
         self.commit_aimed = None;
         self.aimed = None;
