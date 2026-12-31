@@ -65,7 +65,7 @@ test "a drag takes the lines it crosses and a press elsewhere lets go of them" {
 }
 
 priv fn Rig.turn(mut r: Rig, dy: f32, precise: bool, frames: u64) {
-    input(mut r.w, mut r.s, MAIN, .Wheel { x: 800.0, y: 500.0, dy, precise })
+    input(mut r.w, mut r.s, MAIN, .Wheel { x: 800.0, y: 500.0, dy, precise, notch: !precise })
     r.frames(frames)
 }
 

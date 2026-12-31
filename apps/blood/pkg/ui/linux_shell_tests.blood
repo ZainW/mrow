@@ -4688,7 +4688,7 @@ int main(void) {
     expect(&s, EV_MOVE, UI_MOD_OPT);
     expect(&s, EV_UP, UI_MOD_CTRL);
     expect(&s, EV_MOVE, UI_MOD_CMD);
-    expect(&s, EV_SCROLL, UI_MOD_CMD);
+    expect(&s, EV_SCROLL, UI_MOD_CMD | UI_WHEEL_NOTCH);
     expect(&s, EV_DOWN, 0);
     expect(&s, EV_UP, 0);
 
@@ -4728,8 +4728,8 @@ int main(void) {
     expect(&s, EV_MOVE, UI_MOD_SHIFT | UI_MOD_CMD);
     expect(&s, EV_MODS, UI_MOD_OPT | UI_MOD_CTRL);
     expect(&s, EV_UP, UI_MOD_OPT | UI_MOD_CTRL);
-    // An axis that came with no wheel step is a finger's.
-    expect(&s, EV_SCROLL, UI_MOD_OPT | UI_MOD_CTRL | UI_WHEEL_PRECISE);
+    // An axis that came with no wheel step is a wheel's notch.
+    expect(&s, EV_SCROLL, UI_MOD_OPT | UI_MOD_CTRL | UI_WHEEL_NOTCH);
     kbd_leave(&s, NULL, 0, NULL);
     ptr_button(&s, NULL, 0, 0, 0x110, WL_POINTER_BUTTON_STATE_PRESSED);
     ptr_button(&s, NULL, 0, 0, 0x110, WL_POINTER_BUTTON_STATE_RELEASED);
@@ -4802,7 +4802,7 @@ static void check_x11(void) {
     HostEvent sc = pop_ev(&s);
     assert(s.head == s.tail);
     assert(mv.kind == EV_MOVE && mv.mods == UI_MOD_CMD && mv.a == 50 * 16 && mv.b == 100 * 16);
-    assert(sc.kind == EV_SCROLL && sc.mods == UI_MOD_CMD && sc.a == 0 && sc.b == 24 * 16);
+    assert(sc.kind == EV_SCROLL && sc.mods == (UI_MOD_CMD | UI_WHEEL_NOTCH) && sc.a == 0 && sc.b == 120 * 16);
     assert(mv.t_ns == sc.t_ns);
 
     // Wheel down (button 5) after leaving (-1, -1) routes to the new pane with no motion between.
@@ -4814,7 +4814,7 @@ static void check_x11(void) {
     sc = pop_ev(&s);
     assert(s.head == s.tail);
     assert(mv.kind == EV_MOVE && mv.mods == UI_MOD_SHIFT && mv.a == 200 * 16 && mv.b == 30 * 16);
-    assert(sc.kind == EV_SCROLL && sc.mods == UI_MOD_SHIFT && sc.a == 0 && sc.b == -24 * 16);
+    assert(sc.kind == EV_SCROLL && sc.mods == (UI_MOD_SHIFT | UI_WHEEL_NOTCH) && sc.a == 0 && sc.b == -120 * 16);
     assert(mv.t_ns == sc.t_ns);
 
     // Same coordinates after a leave still emit EV_MOVE before EV_SCROLL.
@@ -4825,7 +4825,7 @@ static void check_x11(void) {
     sc = pop_ev(&s);
     assert(s.head == s.tail);
     assert(mv.kind == EV_MOVE && mv.a == 200 * 16 && mv.b == 30 * 16);
-    assert(sc.kind == EV_SCROLL && sc.b == 24 * 16);
+    assert(sc.kind == EV_SCROLL && sc.mods == UI_WHEEL_NOTCH && sc.b == 120 * 16);
     assert(mv.t_ns == sc.t_ns);
 
     // Preceding motion with matching mods coalesces with the wheel's EV_MOVE.
@@ -4835,7 +4835,7 @@ static void check_x11(void) {
     sc = pop_ev(&s);
     assert(s.head == s.tail);
     assert(mv.kind == EV_MOVE && mv.mods == UI_MOD_OPT && mv.a == 100 * 16 && mv.b == 50 * 16);
-    assert(sc.kind == EV_SCROLL && sc.mods == UI_MOD_OPT && sc.b == 24 * 16);
+    assert(sc.kind == EV_SCROLL && sc.mods == (UI_MOD_OPT | UI_WHEEL_NOTCH) && sc.b == 120 * 16);
     assert(mv.t_ns == sc.t_ns);
 
     // Wheel release and ignores_mouse emit nothing; horizontal buttons 6 and 7 emit the point and scroll.
@@ -4848,7 +4848,7 @@ static void check_x11(void) {
         sc = pop_ev(&s);
         assert(s.head == s.tail);
         assert(mv.kind == EV_MOVE && mv.a == 40 * 16 && mv.b == 40 * 16);
-        assert(sc.kind == EV_SCROLL && sc.a == (detail == 6u ? 24 : -24) * 16);
+        assert(sc.kind == EV_SCROLL && sc.mods == UI_WHEEL_NOTCH && sc.a == (detail == 6u ? 120 : -120) * 16);
     }
     s.ignores_mouse = true;
     send_x11(&s, XCB_BUTTON_PRESS, 4, 0, 100, 100);
@@ -4875,7 +4875,7 @@ static void check_x11(void) {
     mv = pop_ev(&s);
     sc = pop_ev(&s);
     assert(mv.kind == EV_MOVE && mv.mods == UI_MOD_SHIFT && mv.a == -10 * 16 && mv.b == -20 * 16);
-    assert(sc.kind == EV_SCROLL && sc.mods == UI_MOD_SHIFT && sc.b == 24 * 16);
+    assert(sc.kind == EV_SCROLL && sc.mods == (UI_MOD_SHIFT | UI_WHEEL_NOTCH) && sc.b == 120 * 16);
     assert(mv.t_ns == sc.t_ns);
     assert(s.head == s.tail);
 
@@ -4948,7 +4948,7 @@ static void check_wayland(void) {
     HostEvent sc = pop_ev(&s);
     assert(s.ptr_inside && s.head == s.tail);
     assert(mv.kind == EV_MOVE && mv.mods == UI_MOD_SHIFT && mv.a == 80 * 16 && mv.b == 40 * 16);
-    assert(sc.kind == EV_SCROLL && (sc.mods & UI_MOD_SHIFT) != 0u && sc.a == 0 && sc.b == -10 * 16);
+    assert(sc.kind == EV_SCROLL && (sc.mods & (UI_MOD_SHIFT | UI_WHEEL_NOTCH)) == (UI_MOD_SHIFT | UI_WHEEL_NOTCH) && sc.a == 0 && sc.b == -10 * 16);
 
     // Leave moves outside (cancelling the active gesture); re-enter at a second pane updates position before the next scroll.
     ptr_l.leave(&s, s.wl_ptr, 5, s.wl_surf);
@@ -4963,7 +4963,21 @@ static void check_wayland(void) {
     sc = pop_ev(&s);
     assert(s.ptr_inside && s.head == s.tail);
     assert(mv.kind == EV_MOVE && mv.mods == UI_MOD_SHIFT && mv.a == 200 * 16 && mv.b == 120 * 16);
-    assert(sc.kind == EV_SCROLL && (sc.mods & UI_MOD_SHIFT) != 0u && sc.a == 0 && sc.b == 10 * 16);
+    assert(sc.kind == EV_SCROLL && (sc.mods & (UI_MOD_SHIFT | UI_WHEEL_NOTCH)) == (UI_MOD_SHIFT | UI_WHEEL_NOTCH) && sc.a == 0 && sc.b == 10 * 16);
+
+    // Wayland axis_discrete overrides compositor axis magnitude (1 notch -> 120 pt);
+    // finger/continuous axis_source marks UI_WHEEL_PRECISE and applies the touchpad gain.
+    ptr_l.axis_source(&s, s.wl_ptr, WL_POINTER_AXIS_SOURCE_WHEEL);
+    ptr_l.axis_discrete(&s, s.wl_ptr, WL_POINTER_AXIS_VERTICAL_SCROLL, 1);
+    ptr_l.axis(&s, s.wl_ptr, 0, WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_int(15));
+    ptr_l.frame(&s, s.wl_ptr);
+    sc = pop_ev(&s);
+    assert(sc.kind == EV_SCROLL && (sc.mods & (UI_MOD_SHIFT | UI_WHEEL_NOTCH)) == (UI_MOD_SHIFT | UI_WHEEL_NOTCH) && sc.a == -120 * 16 && sc.b == 0);
+    ptr_l.axis_source(&s, s.wl_ptr, WL_POINTER_AXIS_SOURCE_FINGER);
+    ptr_l.axis(&s, s.wl_ptr, 0, WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_int(7));
+    ptr_l.frame(&s, s.wl_ptr);
+    sc = pop_ev(&s);
+    assert(sc.kind == EV_SCROLL && (sc.mods & (UI_MOD_SHIFT | UI_WHEEL_PRECISE)) == (UI_MOD_SHIFT | UI_WHEEL_PRECISE) && sc.b == -84 * 16);
 
     teardown_wayland(&s);
     xkb_context_unref(s.xkb_ctx);

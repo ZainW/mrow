@@ -172,6 +172,37 @@ priv fn border_mark_app_draw(s: BorderMarkApp, mut v: ui.View<u64>) {
     assert ok
 }
 
+priv fn step_fake<A>(
+    cap: u64, size: (f32, f32), app: A, draw: (A, mut ui.View<u64>) -> (),
+) -> ui.Scene<u64> {
+    let w = ui.Scene.open<u64>(cap, size.0, size.1)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+    w
+}
+
+priv fn encode_scene(w: ui.Scene<u64>, theme: ui.tokens.Theme) -> ui.engine.FrameBuffers {
+    let fb = ui.engine.FrameBuffers.empty()
+    fb.ensure_for(w.slab.v.decl, w.slab.shown)
+    ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, theme, mut fb)
+    fb
+}
+
+priv fn assert_warm_encode(
+    w: ui.Scene<u64>, want_len: u64, last_kind: Option<u32>,
+) needs { std.test.Asserts } {
+    let fb = ui.engine.FrameBuffers.empty()
+    fb.ensure_for(w.slab.v.decl, w.slab.shown)
+    let before = std.perf.heap_allocs()
+    for _i in 0u64..4u64 {
+        ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, .Dark, mut fb)
+        assert fb.quads.len() == want_len
+        if last_kind is .Some(kind) { assert fb.quads[want_len - 1u64].kind == kind }
+    }
+    assert std.perf.heap_allocs() == before
+}
+
 priv fn render_mark(app: BorderMarkApp) -> ui.engine.FrameBuffers {
     let w = ui.Scene.open<u64>(8, 80.0, 40.0)
     w.prefer(.Instant)
@@ -180,142 +211,96 @@ priv fn render_mark(app: BorderMarkApp) -> ui.engine.FrameBuffers {
     sh.core.fb
 }
 
+priv fn render_one_mark(app: BorderMarkApp) -> ui.engine.QuadInst needs { std.test.Asserts } {
+    let fb = render_mark(app)
+    std.test.assert_msg(fb.quads.len() == 1u64, "expected 1 quad, got ${fb.quads.len()}")
+    fb.quads[0u64]
+}
+
+priv fn assert_border(
+    q: ui.engine.QuadInst, width: f32, color: ui.Color, alpha: f32,
+) needs { std.test.Asserts } {
+    let got_w = std.simd.f16x4.to_array(q.border)[0u64].to_f32()
+    let eps = if color.a == 0.0 { 0.0 } else { 0.002 }
+    std.test.assert_msg(got_w == width, "border_w: got ${got_w}, want ${width}")
+    std.test.assert_msg(premul_matches(q.second_ink, color, alpha, eps), "border color mismatch")
+}
+
 test "PaintRect border defaults to zero and packs width and premultiplied color with opacity" {
     let box = ui.Rect.new(0.0, 0.0, 24.0, 12.0)
+    let clear = ui.Color.clear()
     let red = ui.Color.srgb(255u8, 0u8, 0u8, 1.0)
     let semi = ui.Color { r: 0.8, g: 0.2, b: 0.4, a: 0.5 }
 
     // Default PaintRect keeps border_w == 0 and clear second_ink.
-    let fb_def = render_mark(BorderMarkApp { mark: ui.PaintRect { at: box, fill: ink() } })
-    assert fb_def.quads.len() == 1u64
-    let qd = fb_def.quads[0u64]
+    let qd = render_one_mark(BorderMarkApp { mark: ui.PaintRect { at: box, fill: ink() } })
     assert qd.kind == ui.engine.QUAD_RECT
-    assert std.simd.f16x4.to_array(qd.border)[0u64].to_f32() == 0.0
-    assert premul_matches(qd.second_ink, ui.Color.clear(), 1.0, 0.0)
+    assert_border(qd, 0.0, clear, 1.0)
 
     // Opaque red border at full opacity and parent opacity 0.5 matches a flat Style quad.
     let full_mark = ui.PaintRect { at: box, fill: ink(), radius: 2.0, border_w: 2.0, border_color: red }
-    let fb_full = render_mark(BorderMarkApp { mark: full_mark })
-    let fb_full_w = render_mark(BorderMarkApp { mark: full_mark, as_widget: true })
-    assert fb_full.quads.len() == 1u64 && fb_full_w.quads.len() == 1u64
-    let qf = fb_full.quads[0u64]
-    assert std.simd.f16x4.to_array(qf.border)[0u64].to_f32() == 2.0
-    assert premul_matches(qf.second_ink, red, 1.0, 0.002)
-    assert ui.engine.same_instance(qf, fb_full_w.quads[0u64])
-
-    let fb_half = render_mark(BorderMarkApp { mark: full_mark, opacity: 0.5 })
-    let fb_half_w = render_mark(BorderMarkApp { mark: full_mark, opacity: 0.5, as_widget: true })
-    assert fb_half.quads.len() == 1u64
-    let qh = fb_half.quads[0u64]
-    assert std.simd.f16x4.to_array(qh.border)[0u64].to_f32() == 2.0
-    assert premul_matches(qh.second_ink, red, 0.5, 0.002)
-    assert premul_matches(qh.fill, ink(), 0.5, 0.002)
-    assert ui.engine.same_instance(qh, fb_half_w.quads[0u64])
+    for opacity in [1.0f32, 0.5] {
+        let q = render_one_mark(BorderMarkApp { mark: full_mark, opacity })
+        let qw = render_one_mark(BorderMarkApp { mark: full_mark, opacity, as_widget: true })
+        assert_border(q, 2.0, red, opacity)
+        std.test.assert_msg(premul_matches(q.fill, ink(), opacity, 0.002), "fill at ${opacity}")
+        std.test.assert_msg(ui.engine.same_instance(q, qw), "widget parity at ${opacity}")
+    }
 
     // Translucent border color premultiplies with both its own alpha and inherited opacity.
-    let fb_semi = render_mark(BorderMarkApp {
-        mark: ui.PaintRect { at: box, fill: ui.Color.clear(), border_w: 1.5, border_color: semi }
-        opacity: 0.5
-    })
-    assert fb_semi.quads.len() == 1u64
-    let qs = fb_semi.quads[0u64]
-    assert std.simd.f16x4.to_array(qs.border)[0u64].to_f32() == 1.5
-    assert premul_matches(qs.fill, ui.Color.clear(), 1.0, 0.0)
-    assert premul_matches(qs.second_ink, semi, 0.5, 0.002)
+    let semi_mark = ui.PaintRect { at: box, fill: clear, border_w: 1.5, border_color: semi }
+    let qs = render_one_mark(BorderMarkApp { mark: semi_mark, opacity: 0.5 })
+    assert premul_matches(qs.fill, clear, 1.0, 0.0)
+    assert_border(qs, 1.5, semi, 0.5)
 
     // Huge finite border_w saturates to PAINT_HALF_MAX in binary16, matching Style.border_w.
-    let fb_big = render_mark(BorderMarkApp {
-        mark: ui.PaintRect { at: box, fill: ui.Color.clear(), border_w: 1.0e35, border_color: red }
-    })
-    assert fb_big.quads.len() == 1u64
-    let big_bw = std.simd.f16x4.to_array(fb_big.quads[0u64].border)[0u64].to_f32()
+    let big_mark = ui.PaintRect { at: box, fill: clear, border_w: 1.0e35, border_color: red }
+    let qb = render_one_mark(BorderMarkApp { mark: big_mark })
+    let big_bw = std.simd.f16x4.to_array(qb.border)[0u64].to_f32()
     assert std.f32.is_finite(big_bw) && big_bw == ui.PAINT_HALF_MAX
 }
 
 test "PaintRect border visibility skips invisible marks, normalizes bad widths, and rejects invalid border colors" {
     let box = ui.Rect.new(2.0, 2.0, 20.0, 10.0)
+    let clear = ui.Color.clear()
     let red = ui.Color.srgb(255u8, 0u8, 0u8, 1.0)
     let nan = std.f32.from_bits(0x7fc00000u32)
     let pinf = std.f32.from_bits(0x7f800000u32)
     let ninf = std.f32.from_bits(0xff800000u32)
 
     // Clear fill with visible border is emitted.
-    let fb_ring = render_mark(BorderMarkApp {
-        mark: ui.PaintRect { at: box, fill: ui.Color.clear(), border_w: 2.0, border_color: red }
-    })
-    assert fb_ring.quads.len() == 1u64
-    assert std.simd.f16x4.to_array(fb_ring.quads[0u64].border)[0u64].to_f32() == 2.0
-    assert premul_matches(fb_ring.quads[0u64].second_ink, red, 1.0, 0.002)
+    let ring = ui.PaintRect { at: box, fill: clear, border_w: 2.0, border_color: red }
+    assert_border(render_one_mark(BorderMarkApp { mark: ring }), 2.0, red, 1.0)
 
-    // Clear fill with transparent border or non-positive/non-finite border_w is skipped.
-    assert render_mark(BorderMarkApp {
-        mark: ui.PaintRect { at: box, fill: ui.Color.clear(), border_w: 2.0, border_color: ui.Color.clear() }
-    }).quads.len() == 0u64
-
-    // Opaque fill with transparent border keeps the fill and clears border_w.
-    let fb_clear_b = render_mark(BorderMarkApp {
-        mark: ui.PaintRect { at: box, fill: ink(), border_w: 2.0, border_color: ui.Color.clear() }
-    })
-    assert fb_clear_b.quads.len() == 1u64
-    assert std.simd.f16x4.to_array(fb_clear_b.quads[0u64].border)[0u64].to_f32() == 0.0
-    assert premul_matches(fb_clear_b.quads[0u64].second_ink, ui.Color.clear(), 1.0, 0.0)
-    for bad in [0.0f32, -0.0, -1.0, nan, pinf, ninf] {
-        let fb_skip = render_mark(BorderMarkApp {
-            mark: ui.PaintRect { at: box, fill: ui.Color.clear(), border_w: bad, border_color: red }
-        })
-        assert fb_skip.quads.len() == 0u64
-
-        // Opaque fill with non-positive/non-finite border_w normalizes border_w to 0.0 and clears second_ink.
-        let fb_fill = render_mark(BorderMarkApp {
-            mark: ui.PaintRect { at: box, fill: ink(), border_w: bad, border_color: red }
-        })
-        assert fb_fill.quads.len() == 1u64
-        assert std.simd.f16x4.to_array(fb_fill.quads[0u64].border)[0u64].to_f32() == 0.0
-        assert premul_matches(fb_fill.quads[0u64].second_ink, ui.Color.clear(), 1.0, 0.0)
+    // Invisible borders skip clear-fill marks and normalize opaque-fill borders to 0.0 and clear.
+    let invisible = [
+        (2.0f32, clear), (0.0, red), (-0.0, red), (-1.0, red), (nan, red), (pinf, red), (ninf, red),
+    ]
+    for (border_w, border_color) in invisible {
+        let skip = ui.PaintRect { at: box, fill: clear, border_w, border_color }
+        let skipped = render_mark(BorderMarkApp { mark: skip }).quads.len()
+        std.test.assert_msg(skipped == 0u64, "expected skip for border_w=${border_w}")
+        let kept = ui.PaintRect { at: box, fill: ink(), border_w, border_color }
+        assert_border(render_one_mark(BorderMarkApp { mark: kept }), 0.0, clear, 1.0)
     }
 
     // Invalid border_color is refused by View.paint_rect (matching fill validation).
-    let _ = render_mark(BorderMarkApp {
-        mark: ui.PaintRect { at: box, fill: ink(), border_w: 1.0, border_color: ui.Color { r: 1.0, g: 0.0, b: 0.0, a: 1.5 } }
-        expect_ok: false
-    })
-    let _ = render_mark(BorderMarkApp {
-        mark: ui.PaintRect { at: box, fill: ink(), border_w: 1.0, border_color: ui.Color { r: 1.0, g: 0.0, b: 0.0, a: nan } }
-        expect_ok: false
-    })
-    let _ = render_mark(BorderMarkApp {
-        mark: ui.PaintRect { at: box, fill: ink(), border_w: 1.0, border_color: ui.Color { r: 70000.0, g: 0.0, b: 0.0, a: 1.0 } }
-        expect_ok: false
-    })
+    for (r, a) in [(1.0f32, 1.5f32), (1.0, nan), (70000.0, 1.0)] {
+        let border_color = ui.Color { r, g: 0.0, b: 0.0, a }
+        let mark = ui.PaintRect { at: box, fill: ink(), border_w: 1.0, border_color }
+        let _ = render_mark(BorderMarkApp { mark, expect_ok: false })
+    }
 
     // Direct field_paints also skip invisible marks and emit normalized bordered marks.
-    let w = ui.Scene.open<u64>(8, 80.0, 40.0)
-    w.prefer(.Instant)
-    let sh = ui.FakeShell {}
-    let empty_mark = ui.PaintRect { at: box, fill: ui.Color.clear() }
-    let _ = w.step_with(BorderMarkApp { mark: empty_mark }, mut sh, ui.OutlineText {}, border_mark_app_draw)
-    w.slab.shown.field_paints.push(ui.engine.PaintAt {
-        node: 0u32
-        mark: ui.PaintRect { at: box, fill: ui.Color.clear(), border_w: nan, border_color: red }
-    })
-    w.slab.shown.field_paints.push(ui.engine.PaintAt {
-        node: 0u32
-        mark: ui.PaintRect { at: box, fill: ui.Color.clear(), border_w: -2.0, border_color: red }
-    })
-    w.slab.shown.field_paints.push(ui.engine.PaintAt {
-        node: 0u32
-        mark: ui.PaintRect { at: box, fill: ui.Color.clear(), border_w: 2.0, border_color: ui.Color.clear() }
-    })
-    w.slab.shown.field_paints.push(ui.engine.PaintAt {
-        node: 0u32
-        mark: ui.PaintRect { at: box, fill: ui.Color.clear(), border_w: 2.0, border_color: red }
-    })
-    let fb = ui.engine.FrameBuffers.empty()
-    fb.ensure_for(w.slab.v.decl, w.slab.shown)
-    ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, .Dark, mut fb)
+    let empty = BorderMarkApp { mark: ui.PaintRect { at: box, fill: clear } }
+    let w = step_fake(8, (80.0, 40.0), empty, border_mark_app_draw)
+    for (border_w, border_color) in [(nan, red), (-2.0, red), (2.0, clear), (2.0, red)] {
+        let mark = ui.PaintRect { at: box, fill: clear, border_w, border_color }
+        w.slab.shown.field_paints.push(ui.engine.PaintAt { node: 0u32, mark })
+    }
+    let fb = encode_scene(w, .Dark)
     assert fb.quads.len() == 1u64
-    assert std.simd.f16x4.to_array(fb.quads[0u64].border)[0u64].to_f32() == 2.0
-    assert premul_matches(fb.quads[0u64].second_ink, red, 1.0, 0.002)
+    assert_border(fb.quads[0u64], 2.0, red, 1.0)
 }
 
 @derive(Copy)
@@ -356,14 +341,7 @@ priv fn grad_border_app_draw(s: GradBorderApp, mut v: ui.View<u64>) {
 }
 
 priv fn render_grad_border(app: GradBorderApp, theme: ui.tokens.Theme) -> ui.engine.FrameBuffers {
-    let w = ui.Scene.open<u64>(16, 200.0, 240.0)
-    w.prefer(.Instant)
-    let sh = ui.FakeShell {}
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, grad_border_app_draw)
-    let fb = ui.engine.FrameBuffers.empty()
-    fb.ensure_for(w.slab.v.decl, w.slab.shown)
-    ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, theme, mut fb)
-    fb
+    encode_scene(step_fake(16, (200.0, 240.0), app, grad_border_app_draw), theme)
 }
 
 test "gradient honors explicit Style.border and clear fallback with zero warm allocs" {
@@ -382,9 +360,8 @@ test "gradient honors explicit Style.border and clear fallback with zero warm al
     assert std.simd.f16x4.to_array(gq_d.border)[0u64].to_f32() == 0.0
     assert std.simd.f16x4.to_array(gq_d.shadow)[1u64].to_f32() == 0.0
     assert bq_d.kind == ui.engine.QUAD_RECT
-    assert std.simd.f16x4.to_array(bq_d.border)[0u64].to_f32() == 1.5
     assert premul_matches(bq_d.fill, ui.Color.clear(), 1.0, 0.0)
-    assert premul_matches(bq_d.second_ink, dark_border, 1.0, 0.002)
+    assert_border(bq_d, 1.5, dark_border, 1.0)
 
     let fb_light = render_grad_border(GradBorderApp { border_w: 1.5, border: .Some(light_border), opacity: 0.5 }, .Light)
     assert fb_light.quads.len() == 3u64
@@ -415,18 +392,9 @@ test "gradient honors explicit Style.border and clear fallback with zero warm al
     }
 
     // ensure_for reserves all bordered gradient quads and bordered PaintRects: 0 allocs warm.
-    let w = ui.Scene.open<u64>(4, 200.0, 400.0)
-    w.prefer(.Instant)
-    let sh = ui.FakeShell {}
-    let _ = w.step_with(GradBorderApp { border_w: 1.5, border: .Some(dark_border), count: 8u64 }, mut sh, ui.OutlineText {}, grad_border_app_draw)
-    let fb = ui.engine.FrameBuffers.empty()
-    fb.ensure_for(w.slab.v.decl, w.slab.shown)
-    let before = std.perf.heap_allocs()
-    for _i in 0u64..4u64 {
-        ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, .Dark, mut fb)
-        assert fb.quads.len() == 24u64
-    }
-    assert std.perf.heap_allocs() == before
+    let warm = GradBorderApp { border_w: 1.5, border: .Some(dark_border), count: 8u64 }
+    let w = step_fake(4, (200.0, 400.0), warm, grad_border_app_draw)
+    assert_warm_encode(w, 24u64, .None)
 }
 
 @derive(Copy)
@@ -441,13 +409,7 @@ priv fn material_case_draw(c: MaterialCase, mut v: ui.View<u64>) {
 }
 
 priv fn run_material_case(c: MaterialCase) -> (u64, u64) {
-    let w = ui.Scene.open<u64>(4, 64.0, 64.0)
-    w.prefer(.Instant)
-    let sh = ui.FakeShell {}
-    let _ = w.step_with(c, mut sh, ui.OutlineText {}, material_case_draw)
-    let fb = ui.engine.FrameBuffers.empty()
-    fb.ensure_for(w.slab.v.decl, w.slab.shown)
-    ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, .Dark, mut fb)
+    let fb = encode_scene(step_fake(4, (64.0, 64.0), c, material_case_draw), .Dark)
     let n = fb.quads.len()
     let last_kind = if n == 0u64 { 0u64 } else { fb.quads[n - 1u64].kind.to_u64() }
     (n, last_kind)
@@ -467,40 +429,22 @@ test "PaintRect material slot encodes QUAD_MATERIAL_BASE + slot and rejects out-
     assert nm == base_n && km == (ui.engine.QUAD_MATERIAL_BASE + ui.engine.MAX_MATERIALS).to_u64()
 
     // Zero-size rect with material slot is accepted (memo edit) without emitting a quad.
-    let wz = ui.Scene.open<u64>(4, 64.0, 64.0)
-    wz.prefer(.Instant)
-    let shz = ui.FakeShell {}
-    let _ = wz.step_with(MaterialCase { slot: 1u32, w: 0.0 }, mut shz, ui.OutlineText {}, material_case_draw)
+    let wz = step_fake(4, (64.0, 64.0), MaterialCase { slot: 1u32, w: 0.0 }, material_case_draw)
     assert wz.slab.v.decl.paints.is_empty()
 
     // Out-of-range slot is rejected by View.paint_rect and skipped if injected directly.
-    let wb = ui.Scene.open<u64>(4, 64.0, 64.0)
-    wb.prefer(.Instant)
-    let shb = ui.FakeShell {}
-    let _ = wb.step_with(MaterialCase { slot: ui.engine.MAX_MATERIALS + 1u32, ok: false }, mut shb, ui.OutlineText {}, material_case_draw)
+    let bad = MaterialCase { slot: ui.engine.MAX_MATERIALS + 1u32, ok: false }
+    let wb = step_fake(4, (64.0, 64.0), bad, material_case_draw)
     assert wb.slab.v.decl.paints.is_empty()
     wb.slab.v.decl.paints.push(ui.engine.PaintAt {
         node: 0u32,
         mark: ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 8.0, 8.0), fill: ui.Color.clear(), material: ui.engine.MAX_MATERIALS + 1u32 },
     })
-    let fbb = ui.engine.FrameBuffers.empty()
-    fbb.ensure_for(wb.slab.v.decl, wb.slab.shown)
-    ui.engine.encode_gpu(wb.slab.v.decl, wb.slab.shown, .Dark, mut fbb)
-    assert fbb.quads.len() == base_n - 1u64
+    assert encode_scene(wb, .Dark).quads.len() == base_n - 1u64
 
     // Warm encode_gpu with a material PaintRect performs zero heap allocations.
-    let wm = ui.Scene.open<u64>(4, 64.0, 64.0)
-    wm.prefer(.Instant)
-    let shm = ui.FakeShell {}
-    let _ = wm.step_with(MaterialCase { slot: 2u32 }, mut shm, ui.OutlineText {}, material_case_draw)
-    let fbm = ui.engine.FrameBuffers.empty()
-    fbm.ensure_for(wm.slab.v.decl, wm.slab.shown)
-    let before = std.perf.heap_allocs()
-    for _i in 0u64..4u64 {
-        ui.engine.encode_gpu(wm.slab.v.decl, wm.slab.shown, .Dark, mut fbm)
-        assert fbm.quads.len() == base_n && fbm.quads[base_n - 1u64].kind == ui.engine.QUAD_MATERIAL_BASE + 2u32
-    }
-    assert std.perf.heap_allocs() == before
+    let wm = step_fake(4, (64.0, 64.0), MaterialCase { slot: 2u32 }, material_case_draw)
+    assert_warm_encode(wm, base_n, .Some(ui.engine.QUAD_MATERIAL_BASE + 2u32))
 }
 
 priv fn material_contrast_draw(mode: u8, mut v: ui.View<u64>) {
@@ -521,10 +465,7 @@ priv fn material_contrast_draw(mode: u8, mut v: ui.View<u64>) {
 }
 
 priv fn count_low_contrast(mode: u8) -> u64 {
-    let w = ui.Scene.open<u64>(8, 80.0, 32.0)
-    w.prefer(.Instant)
-    let sh = ui.FakeShell {}
-    let _ = w.step_with(mode, mut sh, ui.OutlineText {}, material_contrast_draw)
+    let w = step_fake(8, (80.0, 32.0), mode, material_contrast_draw)
     let out: Vec<ui.LayoutFinding> = []
     ui.lint_contrast(w, ui.ContrastConfig {}, mut out)
     let n: u64 = 0u64

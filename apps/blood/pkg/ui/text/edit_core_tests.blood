@@ -67,6 +67,79 @@ test "edit_snap, edit_run and edit_utf16 agree with the cluster and UTF-16 bound
     assert ui.edit_step(b, 99, 4, 0, true, .Grapheme) == 0u64
 }
 
+test "edit_run and edit_step separate Unicode punctuation and symbols from words" {
+    let runs: Vec<(str, u64, u64, u64)> = [
+        ("«bonjour»", 4u64, 2u64, 9u64),
+        ("¡hola!", 2u64, 2u64, 6u64),
+        ("€100", 3u64, 3u64, 6u64),
+        ("£50", 2u64, 2u64, 4u64),
+        ("1920×1080", 1u64, 0u64, 4u64),
+        ("1920×1080", 4u64, 4u64, 6u64),
+        ("foo·bar", 6u64, 5u64, 8u64),
+        ("你好，世界", 0u64, 0u64, 6u64),
+        ("你好，世界", 9u64, 9u64, 15u64),
+        ("（ok）！", 3u64, 3u64, 5u64),
+        ("（ok）！", 5u64, 5u64, 11u64),
+        ("«l’été»", 4u64, 2u64, 11u64),
+        ("«'hi'»", 3u64, 3u64, 5u64),
+        ("時々", 0u64, 0u64, 6u64),
+        ("مرحبا،عالم", 0u64, 0u64, 10u64),
+        ("a\u{FFFD}b", 0u64, 0u64, 1u64),
+        ("a\u{00A0}b", 1u64, 1u64, 3u64),
+        ("e\u{0301}x", 0u64, 0u64, 4u64),
+        ("٠١٢", 2u64, 0u64, 6u64),
+        // UAX #29 GB9b Prepend clusters classify by their joined base scalar (not as whitespace).
+        ("\u{0600}١٢٣", 4u64, 0u64, 8u64),
+        ("\u{0600}١٢٣", 0u64, 0u64, 8u64),
+        ("\u{0600}\u{0601}١٢", 6u64, 0u64, 8u64),
+        ("\u{0600}123", 3u64, 0u64, 5u64),
+        ("\u{110BD}12", 5u64, 0u64, 6u64),
+        ("\u{0600}!ab", 3u64, 3u64, 5u64),
+        ("\u{0600}\nab", 0u64, 0u64, 2u64),
+        (" \u{0600} a", 1u64, 1u64, 4u64),
+        ("\u{0600}", 0u64, 0u64, 2u64),
+        // Keycap, emoji ZWJ, and symbol-plus-alphabetic-mark clusters keep their base class.
+        ("1\u{FE0F}\u{20E3}a", 0u64, 0u64, 8u64),
+        ("#\u{FE0F}\u{20E3}a", 0u64, 0u64, 7u64),
+        ("€\u{093E}a", 0u64, 0u64, 6u64),
+        ("👩🏽‍💻a", 0u64, 0u64, 15u64),
+    ]
+    for (s, at, lo, hi) in runs {
+        let bytes: [u8] = s
+        assert ui.edit_run(bytes, 0u64, s.len, at) == (lo, hi)
+    }
+    let prep = "\u{0600}١٢٣"
+    let pb: [u8] = prep
+    assert ui.edit_step(pb, 0u64, prep.len, 0u64, true, .Word) == 8u64
+    assert ui.edit_step(pb, 0u64, prep.len, 8u64, false, .Word) == 0u64
+    // Malformed UTF-8 bytes decode as U+FFFD and must not glue adjacent words or join Prepend.
+    let bad: [u8; 3] = [0x61u8, 0xFFu8, 0x62u8]
+    assert ui.edit_run(bad, 0u64, 3u64, 0u64) == (0u64, 1u64)
+    assert ui.edit_step(bad, 0u64, 3u64, 3u64, false, .Word) == 2u64
+    let bad_prep: [u8; 4] = [0xD8u8, 0x80u8, 0xFFu8, 0x61u8]
+    assert ui.edit_run(bad_prep, 0u64, 4u64, 3u64) == (3u64, 4u64)
+    // Word steps inside a larger buffer treat a non-ASCII symbol as its own stop.
+    let framed = "XX 1920×1080 YY"
+    let fb: [u8] = framed
+    assert ui.edit_step(fb, 3u64, 10u64, 0u64, true, .Word) == 4u64
+    assert ui.edit_step(fb, 3u64, 10u64, 4u64, true, .Word) == 6u64
+    assert ui.edit_step(fb, 3u64, 10u64, 10u64, false, .Word) == 6u64
+    // TextField word-delete (Option+Backspace) and double-click honor the same boundary.
+    let f = ui.TextField {}
+    let opt_bs = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 4u32, a: 127, b: 0, t_ns: 1 }
+    let deletes: Vec<(str, str)> = [("1920×1080", "1920×"), ("€100", "€"), ("你好，世界", "你好，")]
+    for (before, after) in deletes {
+        f.set(before)
+        assert f.key(opt_bs) is .Changed
+        assert f.value == after
+    }
+    f.set("«bonjour»")
+    f.press(4u64, 10.0, false, 10u64)
+    f.release()
+    f.press(4u64, 10.0, false, 20u64)
+    assert f.selected() == "bonjour"
+}
+
 test "prev_utf8_cluster inverts next_utf8_cluster on flags, Hangul, conjuncts, ZWJ and CRLF" {
     let samples: Vec<str> = [
         "🇯🇵🇺🇸a", "e\u{0301}x", "한국어", "\u{1100}\u{1161}\u{11A8}", "क्षि", "a\r\nb",
@@ -373,14 +446,14 @@ fn word_on(text: str, at: u64) -> str {
     text[from..to].clone()
 }
 
-test "a double click takes a number whole and one mark of punctuation" {
+test "a double click takes a number whole and a run of punctuation" {
     let text = "is 1,000.50; see foo.bar:x -- ok"
     assert word_on(text, 5) == "1,000.50"
     assert word_on(text, 11) == ";"
     assert word_on(text, 18) == "foo"
     assert word_on(text, 20) == "."
     assert word_on(text, 22) == "bar"
-    assert word_on(text, 27) == "-"
+    assert word_on(text, 27) == "--"
     let b: [u8] = text
     let at: u64 = 3
     at = ui.edit_step_on(b, 0, text.len, at, true, .Word, true)

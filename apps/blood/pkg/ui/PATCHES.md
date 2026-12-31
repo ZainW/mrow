@@ -10,18 +10,20 @@ struct or the 60 host calls, and the Windows host is as vendored. The Mac's has 
 Mac's host", and sections written before it that say the Mac's is untouched mean by that patch.
 "The tests", at the end, says what the suite's verdict is.
 
-The base is Blood v0.0.27. The copy was taken at `987f515b`, five commits after v0.0.19, and
-brought to v0.0.21, v0.0.22, v0.0.23, v0.0.24, v0.0.25, v0.0.26 and v0.0.27 by a three-way merge of each file. What
+The base is Blood v0.0.28. The copy was taken at `987f515b`, five commits after v0.0.19, and
+brought to v0.0.21, v0.0.22, v0.0.23, v0.0.24, v0.0.25, v0.0.26, v0.0.27 and v0.0.28 by a three-way merge of each file. What
 was never vendored stays out (Android, the web, the terminal, the examples, `desktop`, and
-0.0.21's `linux/a11y_linux.c`). A patch that 0.0.21, 0.0.22, 0.0.23, 0.0.24, 0.0.25, 0.0.26 or 0.0.27 does for
+0.0.21's `linux/a11y_linux.c`). A patch that 0.0.21, 0.0.22, 0.0.23, 0.0.24, 0.0.25, 0.0.26, 0.0.27 or 0.0.28 does for
 itself is gone from here and from this file: the pointer leaving a window, modifiers on presses
 and the wheel, cursor shapes, Compose and dead keys, a hidden Wayland window's swapchain, the
 frame's ceiling on triangles and strokes, the Linux glyph shape cache and scratch growth,
 single-bin glyphs above 128 px, rotated Wayland displays and X11 cursor shapes, clipboard read
 decoupling and deferred clipboard reads, scaled text runs, centered single-line field chrome,
 retained field glyph stops, wheel/pan passing, image slots up to 1,024, `RUN_OVERLAY`/`size_pt`,
-Scroll/List border inset, native alert sheets, and the Mac font/overflow fixes. "What 0.0.27 brought",
-"What 0.0.26 brought", "What 0.0.24 and 0.0.25 brought", "What 0.0.23 brought", "What 0.0.21 brought that was changed or left out" and "What 0.0.22
+Scroll/List border inset, native alert sheets, the Mac font/overflow fixes, smooth discrete wheel
+scrolling with the notched/precise latch, page-granularity wheel scaling, iOS scroll momentum and
+resize touch, Unicode punctuation/Prepend word boundaries, and the Windows 100/3 pt wheel lines.
+"What 0.0.28 brought", "What 0.0.27 brought", "What 0.0.26 brought", "What 0.0.24 and 0.0.25 brought", "What 0.0.23 brought", "What 0.0.21 brought that was changed or left out" and "What 0.0.22
 brought" near the end are the rest of those merges.
 
 - `view.blood`: `on_input` passes an event down the handlers of the same node in
@@ -172,7 +174,10 @@ either, since nothing says its name.
   and for two presses. ICU is opened with `dlopen` the first time such a run is met, so it isn't a
   dependency; without it a run is one word. The editing core stays pure: it's handed the ends
   (`edit_cuts`, `edit_step_cut`, `edit_run_cut`). The host answers through `blood_ui_measure_text`,
-  with a face that isn't one (`UI_FACE_WORDS`), so the ABI is as it was.
+  with a face that isn't one (`UI_FACE_WORDS`), so the ABI is as it was. 0.0.28's `edit_unit`
+  (`std.text.is_alphanumeric` and UAX #29 `Prepend` clusters) is adopted; the local Chromium-style
+  punctuation stops and dictionary cuts stay, while the local one-symbol double-click special case
+  was dropped for upstream's whole-run symbol selection.
 - `linux/shell_linux.c`: Shift+Insert arrives as Ctrl+V and Ctrl+Insert as Ctrl+C.
 - `view.blood`: `View.describe_closed` describes the control that has just been closed.
 
@@ -928,19 +933,25 @@ Keypad navigation works with Num Lock off. Shift turns a wheel sideways. A notch
 points and a touchpad point is twelve. Each Wayland pointer frame gives one scroll event.
 Value120 wins over discrete notches, then axis distance. Finger and continuous frames
 carry the start, changes and final `axis_stop`,
-including a lift with zero distance. `linux_keys_tests.blood` checks the wire values.
+including a lift with zero distance. 0.0.28's `UI_WHEEL_NOTCH`/`UI_WHEEL_PAGE` bits are carried:
+`axis_flush` marks non-precise wheel frames `UI_WHEEL_NOTCH` while keeping the local value120,
+discrete and phased-finger rules, and X11 buttons 4–7 send 120 points per notch with
+`UI_WHEEL_NOTCH`. `linux_keys_tests.blood` and `linux_shell_tests.blood` check the wire values.
 Axis timestamps keep their Wayland intervals when a frame delivers several samples
 together. A lift follows the active gesture off its view. Interrupting it restores the
 clamped offset, and host momentum takes over from any local coast.
 
-`motion/wheel.blood` and `step.blood` share a window's vertical wheel spring and finger
-gesture between toolkit scroll views and virtual lists. Mrow opts in on its root view.
-The 0.2-second spring limits velocity on retargeting as Rune's `retarget_v` does.
-`View.wheel_port` supplies the list's bounds and returns the elastic displacement to draw.
-The list receives per-frame distances through its ordinary wheel handler. `app/wheel_tests.blood`
-exercises both sorts of view, including keyboard interruption and Reduce Motion.
-`InputDriver.page` delivers keyboard scrolling to the same registered views, including
-editors and pipeline logs, without moving the pointer or starting a gesture.
+`motion/wheel.blood` and `step.blood` share a window's vertical wheel gesture between toolkit
+scroll views and virtual lists. Mrow opts in on its root view. 0.0.28's `motion.WheelEase`,
+`WheelCurve`, `WheelDeltaKind` and `on_grid_or_end` now supply the notched easing and 0.5 s
+notch/precise latch for both `View.scroll` (upstream `Ephemera.scroll_wheel_notch`) and virtual-list
+ports (local `Wheel.turn_notch`); the old local 0.2 s notch spring is gone. Local `ui.engine.Wheel`
+keeps the precise trackpad travel/coast and elastic pull, `View.wheel_port` supplies the list's
+bounds and returns the elastic displacement to draw, and the list receives per-frame distances
+through its ordinary wheel handler. `app/wheel_tests.blood` exercises both sorts of view, including
+keyboard interruption and Reduce Motion. `InputDriver.page` delivers keyboard scrolling to the same
+registered views, including editors and pipeline logs, without moving the pointer or starting a
+gesture.
 
 ## A probe that replays what it isn't looking for (`slab/memo.blood`, `step.blood`, `view.blood`)
 
@@ -1068,6 +1079,33 @@ back (`Mark.passes`, with the others). 0.0.21 begins an unanswered pruned probe 
 nothing left out; a probe that was never drawn because its node passes is not begun again
 (`step.blood`, `.AfterInputProbe`), which was one more draw for every turn of the wheel.
 `passes_wheel_tests.blood`. In Blood.
+
+## What 0.0.28 brought
+
+- **Smooth discrete wheel scrolling.** Upstream 0.0.28 adds `pkg/motion/wheel.blood` (`WheelEase`,
+  `WheelCurve`, `WheelDeltaKind`, `wheel_duration`, `on_grid_or_end`, `device_pixel`),
+  `ui.Input.Wheel.notch`/`page`, `Ephemera.ScrollAt.wheel`/`wheel_last_ns`/`wheel_most`,
+  `Ephemera.wheel_kind`, `scroll_wheel_notch`, `cancel_wheel_ease`, `advance_wheel_eases` and
+  `finish_wheel_eases`, `Scene.prefer`/`step_finish_ops` hooks, and `UI_WHEEL_NOTCH`/`UI_WHEEL_PAGE`
+  bits. The local 0.2 s notch spring in `pkg/ui/motion/wheel.blood` is dropped: toolkit scroll views
+  use upstream `Ephemera` easing, while local `Wheel` keeps precise touchpad travel/coast/elastic
+  pull and uses upstream `motion.WheelEase` for virtual-list ports. The local `wheel_pull` guard in
+  `Ephemera.fit_scrolls` stays beside upstream's active-ease retargeting. Hosts carry the new bits:
+  Mac `pack_wheel_mods`, Windows `shell_win.c` (also upstream's 100/3 pt lines and page flag),
+  Linux `keys_linux.h`/`x11_linux.c` with the local value120/discrete/phased rules and 120 pt X11
+  notches, and iOS's upstream scroll-momentum/resize-touch changes. `app/script.blood` carries
+  `notch` through its wheel events; `app/wheel_tests.blood` and `app/detail/page_tests.blood` adapt
+  to the fresh-frame anchor and upstream `scroll_of` target semantics.
+- **Word boundaries.** Upstream 0.0.28's `edit_unit` (`std.text.is_alphanumeric`, UAX #29 `Prepend`
+  clusters) is adopted with the local dictionary cuts and Chromium-style punctuation stops. The
+  local one-symbol double-click special case is dropped so upstream's whole symbol-run selection is
+  taken; the upstream new test is adapted for local punctuation stops and the local punctuation test
+  expects `--`.
+- **Tests.** `pkg/motion` and `pkg/ui` pass 1,866 tests with 2 Windows-only skips on Linux; the
+  app suite passes 1,876. Adaptations: Linux wheel tests expect `UI_WHEEL_NOTCH` and local
+  touchpad gain/Shift-sideways behavior; `edit_core_tests` covers upstream's Unicode/Prepend cases
+  alongside local word stops; `gpu/paint_rect_tests` keeps the local wide-mark slide test beside
+  upstream's helper refactor. `pkg/svg` and `pkg/tree_sitter` have no upstream changes in 0.0.28.
 
 ## What 0.0.27 brought
 
