@@ -114,6 +114,7 @@ struct Outcome {
     reviewed_revision: Option<(String, super::since::ReviewedRevision)>,
     item: Option<(RequestKey, Rc<dyn Fn(&mut MergeRequest)>)>,
     threads: Option<(String, Box<dyn Fn(&mut Vec<Discussion>)>)>,
+    line: Option<(String, DiffRefs, Arc<OnceLock<Option<Discussion>>>)>,
     reload_on_failure: bool,
     review_submitted: bool,
     sent: Option<Arc<OnceLock<Sent>>>,
@@ -228,6 +229,8 @@ pub struct Store {
     commit_crawls: HashMap<String, Arc<AtomicBool>>,
     pub diffs: HashMap<String, Loadable<Rc<Vec<FileDiff>>>>,
     pub discussions: HashMap<String, Loadable<Rc<Vec<Discussion>>>>,
+    /// Threads shown from the answer to their post, by request and first note, until a list has them.
+    unlisted: HashSet<(String, i64)>,
     pending_reviews: HashSet<String>,
     review_notes: HashMap<String, String>,
     verdicts_owed: HashSet<String>,
@@ -313,6 +316,7 @@ impl Default for Store {
             commit_crawls: HashMap::new(),
             diffs: HashMap::new(),
             discussions: HashMap::new(),
+            unlisted: HashSet::new(),
             pending_reviews: HashSet::new(),
             review_notes: HashMap::new(),
             verdicts_owed: HashSet::new(),
@@ -1937,8 +1941,11 @@ impl Store {
             return t;
         };
         let (it, file, line) = (item.clone(), file.clone(), line.clone());
-        self.perform("Posting comment…", "Comment posted".into(), false, Some(item.clone()), Outcome::default(), move || {
-            it.kind().comment_on_line(&it, &file, &line, from.as_ref(), &refs, &body)
+        let answer = Arc::new(OnceLock::new());
+        let shown = Outcome { line: Some((item.id.clone(), refs.clone(), answer.clone())), ..Outcome::default() };
+        self.perform("Posting comment…", "Comment posted".into(), false, Some(item.clone()), shown, move || {
+            let _ = answer.set(it.kind().comment_on_line(&it, &file, &line, from.as_ref(), &refs, &body)?);
+            Ok(())
         })
     }
 
@@ -2021,6 +2028,9 @@ impl Store {
     }
 
     fn show_threads(&mut self, id: &str, mut threads: Vec<Discussion>, fresh: bool) {
+        if fresh {
+            self.unlisted.retain(|(of, _)| of != id);
+        }
         for ((_, thread), took) in self.settled.iter().filter(|((of, _), _)| of == id) {
             mark_resolved(&mut threads, thread, *took);
         }
@@ -2176,7 +2186,11 @@ impl Store {
 
     pub fn wrote(&self, item: &MergeRequest, note: &Note) -> bool {
         let me = self.accounts.get(&item.forge).and_then(|a| a.me.as_ref());
-        !note.system && !note.pending && note.id > 0 && me.is_some_and(|me| me.username == note.author.username)
+        !note.system
+            && !note.pending
+            && note.id > 0
+            && !self.unlisted.contains(&(item.id.clone(), note.id))
+            && me.is_some_and(|me| me.username == note.author.username)
     }
 
     pub fn edit_note(&mut self, item: &MergeRequest, thread: &str, note: i64, body: String) -> u64 {
@@ -2348,6 +2362,21 @@ impl Store {
             change(&mut threads);
             self.discussions.insert(id, Loadable::Loaded(Rc::new(threads)));
         }
+        if let Some((id, refs, answer)) = outcome.line
+            && let Some(Some(thread)) = answer.get()
+            && let Some(Loadable::Loaded(threads)) = self.discussions.get(&id)
+            && self.diff_refs.get(&id) == Some(&refs)
+            && !threads.iter().any(|t| t.id == thread.id)
+        {
+            let mut next = threads.as_ref().clone();
+            let at = next.iter().position(|t| t.notes.first().is_some_and(|n| n.pending)).unwrap_or(next.len());
+            next.insert(at, thread.clone());
+            if let Some(note) = thread.notes.first() {
+                self.unlisted.insert((id.clone(), note.id));
+            }
+            self.saved.basis.remove(&format!("threads {id}"));
+            self.discussions.insert(id, Loadable::Loaded(Rc::new(next)));
+        }
     }
 
     fn show_sent(&mut self, mut outcome: Outcome, sent: Sent, ticket: Option<u64>) {
@@ -2465,6 +2494,14 @@ impl Store {
                             let unchanged = same_refs && held.is_some_and(|held| **held == files);
                             if self.diff_refs.get(&id).is_some_and(|was| Some(was) != refs.as_ref()) {
                                 self.drop_commits(&id);
+                                let unlisted = |t: &Discussion| t.notes.first().is_some_and(|n| self.unlisted.contains(&(id.clone(), n.id)));
+                                if let Some(Loadable::Loaded(threads)) = self.discussions.get(&id)
+                                    && threads.iter().any(unlisted)
+                                {
+                                    let kept = threads.iter().filter(|t| !unlisted(t)).cloned().collect();
+                                    self.discussions.insert(id.clone(), Loadable::Loaded(Rc::new(kept)));
+                                }
+                                self.unlisted.retain(|(of, _)| of != &id);
                             }
                             match refs {
                                 Some(r) => self.diff_refs.insert(id.clone(), r),

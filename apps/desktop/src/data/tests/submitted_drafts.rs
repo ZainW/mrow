@@ -400,3 +400,81 @@ fn a_review_whose_answer_never_came_keeps_using_the_drafts_own_address() {
         assert!(!sent.iter().any(|c| c.contains(&format!("/notes/{note}"))), "{sent:#?}");
     }
 }
+
+/// Neither has a number to use until the list lands, and here the posted comment's real number is
+/// the one the draft had.
+#[test]
+fn a_comment_shown_from_its_answer_and_a_submitted_one_do_not_free_each_other() {
+    const POSTED: &str = "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d";
+    let _serial = crate::test_support::serial();
+    let _clean = Cleanup;
+    for post_first in [true, false] {
+        let (item, mut rt) = gitlab_review();
+        let post = |rt: &mut Runtime<App>| {
+            let file = rt.state.store.diffs[&item.id].value().unwrap()[0].clone();
+            let at = file.lines.iter().position(|l| l.new_number == Some(12)).unwrap();
+            let place = gitlab::line_position(&file, &file.lines[at], None, &rt.state.store.diff_refs[&item.id]);
+            let mut said = note(777, "robin", "Posted at once", 12);
+            said["position"] = place;
+            let answer = json!({"id": POSTED, "individual_note": false, "notes": [said]}).to_string();
+            answers(vec![("merge_requests/7/discussions", &answer)]);
+            let key = DraftKey::Line(item.id.clone(), file.id(), at);
+            act(rt, move |s| {
+                s.draft_mut(&key).text = "Posted at once".into();
+                s.post(key);
+            });
+            frames(rt);
+        };
+        let publish = |rt: &mut Runtime<App>| {
+            answers(vec![("draft_notes/bulk_publish", ""), ("draft_notes?", HELD)]);
+            submit(rt, &item.id);
+        };
+        if post_first {
+            post(&mut rt);
+            publish(&mut rt);
+        } else {
+            publish(&mut rt);
+            post(&mut rt);
+        }
+        let check = |rt: &mut Runtime<App>, when: &str| {
+            let when = format!("{when}, post first: {post_first}");
+            let shown: Vec<_> = threads(rt, &item.id).into_iter().map(|t| t.id).collect();
+            assert!([POSTED, "draft-777", THREAD].iter().all(|t| shown.iter().any(|s| s == t)), "{when}: {shown:?}");
+            assert_eq!(drawn(rt, "draft-777"), Vec::<String>::new(), "{when}");
+            assert_eq!(drawn(rt, POSTED), ["reply", "resolve"], "{when}");
+            assert_eq!(drawn(rt, THREAD), ["reply", "resolve"], "{when}");
+            for thread in ["draft-777", POSTED, THREAD] {
+                let sent = try_everything(rt, &item.id, thread);
+                let own = format!("discussions/{thread}/notes");
+                // The window offers no Edit or Delete here. Forced, the posted comment's reach its own
+                // number, and no other thread's do.
+                let its = |c: &&String| match thread {
+                    "draft-777" => false,
+                    POSTED => c.contains("/notes/777"),
+                    _ => c.contains("/notes/100"),
+                };
+                let reply = |c: &&String| thread != "draft-777" && (c.contains(&own) || c.contains("in_reply_to_discussion_id"));
+                let strays: Vec<_> = sent.iter().filter(|c| !its(c) && !reply(c)).collect();
+                assert!(strays.is_empty(), "{when}, {thread}: {strays:#?}");
+                assert_eq!(sent.iter().any(|c| c.contains(&own)), thread != "draft-777", "{when}, {thread}: {sent:#?}");
+            }
+            rt.update(|s, _| {
+                s.replying.clear();
+                s.editing = None;
+            });
+            frames(rt);
+        };
+        check(&mut rt, "before the list");
+        land(&mut rt, &item.id, Err("HTTP 502".into()));
+        check(&mut rt, "the reload failed");
+
+        let listed = json!([
+            {"id": THREAD, "individual_note": false, "notes": [note(100, "maya.lind", "Why three?", 11), note(9_002, "robin", "Held as a reply", 11)]},
+            {"id": POSTED, "individual_note": false, "notes": [note(777, "robin", "Posted at once", 12)]},
+            {"id": PUBLISHED, "individual_note": false, "notes": [note(9_001, "robin", "Held on a line", 12)]}
+        ]);
+        land(&mut rt, &item.id, Ok((gitlab::discussions_from_json(listed.to_string().as_bytes()).unwrap(), false)));
+        assert_eq!(drawn(&rt, POSTED), ["edit-777", "delete-777", "reply", "resolve"]);
+        assert_eq!(drawn(&rt, PUBLISHED), ["edit-9001", "delete-9001", "reply", "resolve"]);
+    }
+}

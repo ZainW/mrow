@@ -4233,6 +4233,418 @@ pub(crate) mod tests {
         frames(&mut rt);
         assert_eq!(v_marks(&rt), vec![top], "v marks the commit on screen");
     }
+    const FRAME_SHA: &str = "5e1f0a9c2b7db84372a1520bd84e2ba9a29f0491";
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum FrameCase {
+        GitlabPosted,
+        GithubPosted,
+        GitlabHeld,
+        GithubHeld,
+    }
+
+    impl FrameCase {
+        fn name(self) -> &'static str {
+            match self {
+                FrameCase::GitlabPosted => "gitlab-posted",
+                FrameCase::GithubPosted => "github-posted",
+                FrameCase::GitlabHeld => "gitlab-held",
+                FrameCase::GithubHeld => "github-held",
+            }
+        }
+        fn target(self) -> &'static str {
+            match self {
+                FrameCase::GitlabPosted => "5f2c9a1b7d3e4f60a8b1c2d3e4f5a6b7c8d9e0f1",
+                FrameCase::GithubPosted => "rc-123456789",
+                FrameCase::GitlabHeld => "draft-777",
+                FrameCase::GithubHeld => "pc-333333333",
+            }
+        }
+        fn sentinel(self) -> &'static str {
+            match self {
+                FrameCase::GithubPosted | FrameCase::GithubHeld => "rc-222222222",
+                _ => "6a7b9c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b",
+            }
+        }
+        fn button(self) -> &'static str {
+            match self {
+                FrameCase::GitlabPosted | FrameCase::GithubPosted => "post",
+                FrameCase::GitlabHeld | FrameCase::GithubHeld => "hold",
+            }
+        }
+    }
+
+    fn frame_position() -> serde_json::Value {
+        serde_json::json!({"old_path": "src/export/job.rs", "new_path": "src/export/job.rs", "old_line": 14, "new_line": 14, "head_sha": FRAME_SHA})
+    }
+
+    fn frame_gl_discussion(id: &str, note_id: i64, body: &str, position: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "id": id, "individual_note": false,
+            "notes": [{
+                "id": note_id, "body": body,
+                "author": {"username": "robin", "name": "Robin Okafor"},
+                "created_at": "2026-03-02T10:00:00Z", "system": false,
+                "resolvable": true, "resolved": false, "position": position
+            }]
+        })
+    }
+
+    fn frame_gl_draft(id: i64, body: &str, position: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({"id": id, "note": body, "discussion_id": null, "position": position})
+    }
+
+    fn frame_scene(s: &mut App, case: FrameCase) {
+        crate::scene_changes(s);
+        s.store.offline = false;
+        let gl = s.store.selected().expect("the fixture's GitLab request").clone();
+        let files = s.store.diffs.get(&gl.id).and_then(Loadable::value).expect("its changes").as_ref().clone();
+        let refs = crate::data::models::DiffRefs { base_sha: "0".repeat(40), start_sha: "0".repeat(40), head_sha: FRAME_SHA.into() };
+        s.store.diff_refs.insert(gl.id.clone(), refs.clone());
+        s.store.last_seen.insert(gl.id.clone(), (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as f64);
+        match case {
+            FrameCase::GitlabPosted => {
+                s.store.discussions.insert(gl.id.clone(), Loadable::Loaded(Rc::new(vec![])));
+            }
+            FrameCase::GitlabHeld => {
+                let pending = frame_gl_draft(
+                    555,
+                    "Already pending",
+                    serde_json::json!({"new_path": "src/export/job.rs", "old_path": "src/export/job.rs", "new_line": 31, "old_line": null, "head_sha": null}),
+                );
+                let threads = crate::data::gitlab::discussions_with_drafts_from_json(
+                    "[]",
+                    &format!("[{pending}]"),
+                    &crate::data::models::Person::new("robin", "Robin Okafor"),
+                    chrono::Utc::now(),
+                )
+                .expect("a pending draft");
+                s.store.discussions.insert(gl.id.clone(), Loadable::Loaded(Rc::new(threads)));
+            }
+            FrameCase::GithubPosted | FrameCase::GithubHeld => {
+                let gh = s.store.item_by_iid(crate::data::forge::Forge::Github, "42").expect("the fixture's GitHub pull").clone();
+                s.store.diffs.insert(gh.id.clone(), Loadable::Loaded(Rc::new(files)));
+                let threads = if case == FrameCase::GithubHeld {
+                    let pending = Discussion {
+                        id: "pc-555".into(),
+                        individual_note: false,
+                        node_id: None,
+                        notes: vec![crate::data::models::Note {
+                            id: 555,
+                            body: "Already pending".into(),
+                            author: crate::data::models::Person::new("robin", "Robin Okafor"),
+                            created_at: chrono::Utc::now(),
+                            system: false,
+                            resolvable: None,
+                            resolved: None,
+                            position: Some(crate::data::models::Position {
+                                new_path: Some("src/export/job.rs".into()),
+                                old_path: Some("src/export/job.rs".into()),
+                                new_line: Some(31),
+                                old_line: None,
+                                head_sha: None,
+                                line_range: None,
+                            }),
+                            pending: true,
+                            node_id: Some("PRRC_kwDOAbCdEf555".into()),
+                        }],
+                    };
+                    vec![pending]
+                } else {
+                    vec![]
+                };
+                s.store.discussions.insert(gh.id.clone(), Loadable::Loaded(Rc::new(threads)));
+                s.store.diff_refs.insert(gh.id.clone(), refs);
+                s.store.last_seen.insert(gh.id.clone(), (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as f64);
+                s.store.forge = crate::data::forge::Forge::Github;
+                s.store.select(Some(gh.id.clone()));
+                s.detail_tabs.insert(gh.id.clone(), Tab::Changes);
+                s.pending_jump = Some(crate::ui::detail::Jump::Tab(Tab::Changes));
+            }
+        }
+    }
+
+    fn frame_scene_gl_posted(s: &mut App) {
+        frame_scene(s, FrameCase::GitlabPosted);
+    }
+    fn frame_scene_gh_posted(s: &mut App) {
+        frame_scene(s, FrameCase::GithubPosted);
+    }
+    fn frame_scene_gl_held(s: &mut App) {
+        frame_scene(s, FrameCase::GitlabHeld);
+    }
+    fn frame_scene_gh_held(s: &mut App) {
+        frame_scene(s, FrameCase::GithubHeld);
+    }
+
+    fn frame_replies(case: FrameCase, body: &str) {
+        let pos = frame_position();
+        let sentinel_pos =
+            serde_json::json!({"new_path": "web/src/exports.ts", "old_path": "web/src/exports.ts", "new_line": 7, "old_line": null, "head_sha": null});
+        let list = match case {
+            FrameCase::GitlabPosted => {
+                let answer = frame_gl_discussion("5f2c9a1b7d3e4f60a8b1c2d3e4f5a6b7c8d9e0f1", 9_001, body, pos);
+                let sentinel = frame_gl_discussion("6a7b9c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b", 9_500, "List sentinel", sentinel_pos);
+                vec![
+                    ("-X POST", Ok(answer.to_string())),
+                    ("draft_notes", Ok("[]".into())),
+                    ("merge_requests/214/discussions", Ok(format!("[{answer},{sentinel}]"))),
+                ]
+            }
+            FrameCase::GitlabHeld => {
+                let pending = frame_gl_draft(
+                    555,
+                    "Already pending",
+                    serde_json::json!({"new_path": "src/export/job.rs", "old_path": "src/export/job.rs", "new_line": 31, "old_line": null, "head_sha": null}),
+                );
+                let answer = frame_gl_draft(777, body, pos);
+                let sentinel = frame_gl_discussion("6a7b9c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b", 9_500, "List sentinel", sentinel_pos);
+                vec![
+                    ("-X POST", Ok(answer.to_string())),
+                    ("draft_notes", Ok(format!("[{pending},{answer}]"))),
+                    (" user", Ok(serde_json::json!({"username": "robin", "name": "Robin Okafor"}).to_string())),
+                    ("merge_requests/214/discussions", Ok(format!("[{sentinel}]"))),
+                ]
+            }
+            FrameCase::GithubPosted => {
+                let answer = serde_json::json!({
+                    "id": 123_456_789, "node_id": "PRRC_kwDOAbCdEf123", "body": body, "user": {"login": "robin"},
+                    "created_at": "2026-03-02T10:00:00Z", "path": "src/export/job.rs", "line": 14, "side": "RIGHT"
+                });
+                let sentinel = serde_json::json!({
+                    "id": 222_222_222, "node_id": "PRRC_kwDOAbCdEf222", "body": "List sentinel", "user": {"login": "maya.lind"},
+                    "created_at": "2026-03-02T10:00:00Z", "path": "web/src/exports.ts", "line": 7, "side": "RIGHT"
+                });
+                let resolved = serde_json::json!({"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{
+                    "id": "PRRT_kwDOAbCdEf", "isResolved": false,
+                    "comments": {"nodes": [{"fullDatabaseId": "123456789"}]}
+                }]}}}}});
+                vec![
+                    ("-X POST", Ok(answer.to_string())),
+                    ("issues/42/comments?", Ok("[]".into())),
+                    ("pulls/42/comments?", Ok(format!("[{answer},{sentinel}]"))),
+                    ("pulls/42/reviews?", Ok("[]".into())),
+                    ("reviewThreads", Ok(resolved.to_string())),
+                ]
+            }
+            FrameCase::GithubHeld => {
+                let pending = serde_json::json!({
+                    "id": 333_333_333, "node_id": "PRRC_kwDOAbCdEf333", "body": body, "user": {"login": "robin"},
+                    "created_at": "2026-03-02T10:00:00Z", "path": "src/export/job.rs", "line": 14, "side": "RIGHT", "pull_request_review_id": 999
+                });
+                let sentinel = serde_json::json!({
+                    "id": 222_222_222, "node_id": "PRRC_kwDOAbCdEf222", "body": "List sentinel", "user": {"login": "maya.lind"},
+                    "created_at": "2026-03-02T10:00:00Z", "path": "web/src/exports.ts", "line": 7, "side": "RIGHT"
+                });
+                let review = serde_json::json!({"id": 999, "body": null, "user": {"login": "robin"}, "state": "PENDING", "submitted_at": null});
+                let resolved = serde_json::json!({"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}});
+                vec![
+                    ("reviews(states: PENDING", Ok(serde_json::json!({"data":{"node":{"reviews":{"nodes":[]}}}}).to_string())),
+                    ("addPullRequestReview(input:", Ok(serde_json::json!({"data":{"addPullRequestReview":{"clientMutationId":null}}}).to_string())),
+                    ("issues/42/comments?", Ok("[]".into())),
+                    ("pulls/42/comments?", Ok(format!("[{sentinel}]"))),
+                    ("pulls/42/reviews?", Ok(format!("[{review}]"))),
+                    ("reviews/999/comments", Ok(format!("[{pending}]"))),
+                    ("reviewThreads", Ok(resolved.to_string())),
+                ]
+            }
+        };
+        *crate::data::cli::REPLIES.lock().unwrap() = list.into_iter().map(|(marker, reply)| (marker, reply.map_err(|e: &str| e.to_string()))).collect();
+        *crate::data::cli::TAPE.lock().unwrap() = Some(Vec::new());
+    }
+
+    #[derive(Clone, Debug)]
+    struct FrameState {
+        rows: std::collections::BTreeMap<String, f32>,
+        scroll: f64,
+        box_h: f32,
+        block_h: f32,
+        boxed: bool,
+        comment: bool,
+    }
+
+    fn frame_state(rt: &Runtime<App>, id: &str, target: &str) -> FrameState {
+        let rows = direct_rows(rt, id).into_iter().map(|(name, r)| (name, r[1])).collect();
+        let scroll = rt.scroll_offset_f64(&scroll_key(id)).unwrap_or_default().1;
+        let box_rect = rt
+            .elements()
+            .into_iter()
+            .find(|e| {
+                !e.exiting
+                    && e.path.contains("changes-rows-")
+                    && e.path.contains("/notes/")
+                    && e.key.as_deref().is_some_and(|k| k.starts_with("line-"))
+                    && e.rect[2] > 0.0
+            })
+            .map(|e| e.rect);
+        let block_rect = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.path.contains("changes-rows-") && e.key.as_deref() == Some(&format!("thread-{target}")) && e.rect[2] > 0.0)
+            .map(|e| e.rect);
+        FrameState {
+            rows,
+            scroll,
+            box_h: box_rect.map_or(0.0, |r| r[3]),
+            block_h: block_rect.map_or(0.0, |r| r[3]),
+            boxed: box_rect.is_some(),
+            comment: block_rect.is_some(),
+        }
+    }
+
+    fn press_line_action(rt: &mut Runtime<App>, key: &str, scrolled: bool) {
+        if scrolled {
+            rt.key(KeyEvent { key: Key::Enter, mods: Mods { cmd: true, ..Default::default() } });
+            return;
+        }
+        let at = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key) && e.path.contains("changes-rows-") && e.path.contains("/notes/") && e.rect[2] > 0.0)
+            .unwrap_or_else(|| panic!("{key} on screen"))
+            .rect;
+        let (x, y) = (at[0] + at[2] / 2.0, at[1] + at[3] / 2.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+    }
+
+    struct FrameCleanup;
+
+    impl Drop for FrameCleanup {
+        fn drop(&mut self) {
+            *crate::data::cli::TAPE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            crate::data::cli::REPLIES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
+    }
+
+    fn frame_record(case: FrameCase, mode: DiffMode, scroll_to: f64) {
+        let scene: fn(&mut App) = match case {
+            FrameCase::GitlabPosted => frame_scene_gl_posted,
+            FrameCase::GithubPosted => frame_scene_gh_posted,
+            FrameCase::GitlabHeld => frame_scene_gl_held,
+            FrameCase::GithubHeld => frame_scene_gh_held,
+        };
+        let mut rt = window(scene);
+        prefs::update(|p| p.diff_mode = mode);
+        frames(&mut rt);
+        let id = id(&rt);
+        let body = if matches!(case, FrameCase::GitlabHeld | FrameCase::GithubHeld) { "Held from the window" } else { "Posted from the window" };
+        press_plus(&mut rt, "    ledger: LedgerId,", true);
+        assert!(rt.state.line_comment.is_some(), "{}: the box opens", case.name());
+        rt.key(KeyEvent::from(Key::Text(body.into())));
+        rt.frame(1.0 / 60.0);
+        let row_key = rt
+            .elements()
+            .into_iter()
+            .find(|e| {
+                !e.exiting
+                    && e.path.contains("changes-rows-")
+                    && e.path.contains("/notes/")
+                    && e.key.as_deref().is_some_and(|k| k.starts_with("line-"))
+                    && e.rect[2] > 0.0
+            })
+            .and_then(|e| e.path.split("/rows/").nth(1).and_then(|rest| rest.split('/').next()).map(str::to_string))
+            .expect("the row under the box");
+        frame_replies(case, body);
+        if scroll_to > 0.0 {
+            rt.update(|_, tx| tx.scroll_to_instant_f64(scroll_key(&id), 0.0, scroll_to));
+            frames(&mut rt);
+        }
+        let box_state = frame_state(&rt, &id, case.target());
+        assert!(box_state.boxed && !box_state.comment && box_state.box_h > 0.0, "{} {mode:?} scroll {scroll_to}: box phase", case.name());
+        let commented_y = box_state.rows.get(&row_key).copied();
+        let protected: std::collections::HashSet<String> =
+            box_state.rows.iter().filter(|(name, y)| *name == &row_key || commented_y.is_some_and(|cy| **y < cy)).map(|(name, _)| name.clone()).collect();
+        let sentinel = case.sentinel().to_string();
+        press_line_action(&mut rt, case.button(), scroll_to > 0.0);
+        let mut states = vec![(box_state, false)];
+        let mut moved_below = std::collections::HashSet::new();
+        let mut list_frame = None;
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            rt.frame(1.0 / 60.0);
+            let st = frame_state(&rt, &id, case.target());
+            let listed = rt.state.store.discussions.get(&id).and_then(Loadable::value).is_some_and(|threads| threads.iter().any(|t| t.id == sentinel));
+            let prev = &states.last().unwrap().0;
+            assert!(!(st.boxed && st.comment), "{} {mode:?} scroll {scroll_to}: both box and comment", case.name());
+            if matches!(case, FrameCase::GitlabPosted | FrameCase::GithubPosted) {
+                let note = if case == FrameCase::GitlabPosted { 9_001 } else { 123_456_789 };
+                let has = |key: &str| rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some(key));
+                if st.comment && !st.boxed && !listed {
+                    assert!(
+                        !has(&format!("edit-{note}")) && !has(&format!("delete-{note}")),
+                        "{} {mode:?} scroll {scroll_to}: Edit/Delete before list",
+                        case.name()
+                    );
+                }
+                if listed {
+                    assert!(
+                        has(&format!("edit-{note}")) && has(&format!("delete-{note}")),
+                        "{} {mode:?} scroll {scroll_to}: Edit/Delete with list",
+                        case.name()
+                    );
+                }
+            }
+            if !st.boxed && !st.comment && !matches!(case, FrameCase::GitlabHeld | FrameCase::GithubHeld) {
+                panic!("{} {mode:?} scroll {scroll_to}: neither box nor comment after box closed", case.name());
+            }
+            for (name, y) in &st.rows {
+                let Some(was) = prev.rows.get(name).copied() else { continue };
+                let dy = y - was;
+                if dy.abs() < 0.01 {
+                    continue;
+                }
+                assert!(!protected.contains(name), "{} {mode:?} scroll {scroll_to}: row {name} at/above the commented line moved {dy}", case.name());
+                if matches!(case, FrameCase::GitlabHeld | FrameCase::GithubHeld) {
+                    continue;
+                }
+                assert!(scroll_to < 420.0, "{} {mode:?} scroll 420: visible row {name} moved {dy}", case.name());
+                assert!(dy < 0.0, "{} {mode:?} scroll {scroll_to}: row below moved down {dy}", case.name());
+                assert!(prev.boxed && !st.boxed && st.comment, "{} {mode:?} scroll {scroll_to}: row below moved outside box->comment", case.name());
+                assert!(moved_below.insert(name.clone()), "{} {mode:?} scroll {scroll_to}: row below moved more than once", case.name());
+            }
+            states.push((st, listed));
+            if listed && list_frame.is_none() {
+                list_frame = Some(states.len() - 1);
+                break;
+            }
+        }
+        let list_frame = list_frame.unwrap_or_else(|| panic!("{} {mode:?} scroll {scroll_to}: list never landed", case.name()));
+        let comment_frame =
+            states.iter().position(|(st, _)| st.comment && !st.boxed).unwrap_or_else(|| panic!("{} {mode:?} scroll {scroll_to}: no comment", case.name()));
+        if !matches!(case, FrameCase::GitlabHeld | FrameCase::GithubHeld) {
+            assert!(comment_frame < list_frame, "{} {mode:?} scroll {scroll_to}: answer and list landed in one frame", case.name());
+            let first = &states[comment_frame].0;
+            for (st, _) in &states[comment_frame + 1..=list_frame] {
+                assert!((st.scroll - first.scroll).abs() < 0.01, "{} {mode:?} scroll {scroll_to}: scroll moved before list", case.name());
+                assert!((st.block_h - first.block_h).abs() < 0.01, "{} {mode:?} scroll {scroll_to}: block height moved before list", case.name());
+                for (name, y) in &first.rows {
+                    if let Some(now) = st.rows.get(name) {
+                        assert!((now - y).abs() < 0.01, "{} {mode:?} scroll {scroll_to}: row {name} moved from comment to list", case.name());
+                    }
+                }
+            }
+        }
+        let last = &states[list_frame].0;
+        if scroll_to >= 420.0 {
+            assert!(last.rows.len() >= 2, "{} {mode:?} scroll 420: rows are on screen", case.name());
+        }
+    }
+
+    #[test]
+    fn frame_answer_and_list_landing_keep_rows_and_scroll() {
+        let _serial = crate::test_support::serial();
+        let _clean = FrameCleanup;
+        for case in [FrameCase::GitlabPosted, FrameCase::GithubPosted, FrameCase::GitlabHeld, FrameCase::GithubHeld] {
+            for mode in [DiffMode::Unified, DiffMode::Split, DiffMode::Inline] {
+                for scroll in [0.0, 190.0, 420.0] {
+                    frame_record(case, mode, scroll);
+                }
+            }
+        }
+    }
 
     #[test]
     fn incomplete_commits_stay_in_one_window() {
