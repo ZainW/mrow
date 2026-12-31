@@ -1227,13 +1227,12 @@ impl Store {
                 }
             }
         }
-        protected.extend(self.accounts.keys().filter(|f| !on.contains(f)).copied());
         move |id: &str| {
             if live.contains(id) {
                 return true;
             }
             match Forge::of_request(id) {
-                Some(forge) => protected.contains(&forge),
+                Some(forge) => !on.contains(&forge) || protected.contains(&forge),
                 None => !all_complete || live.is_empty(),
             }
         }
@@ -1251,15 +1250,12 @@ impl Store {
         if self.offline {
             return self.is_loading;
         }
-        let enabled = self.forges();
-        self.viewed_forges().into_iter().any(|f| enabled.contains(&f) && self.fetching.contains_key(&f))
+        self.awaits_a_forge().is_some()
     }
 
     pub fn awaits_a_forge(&self) -> Option<Forge> {
         let enabled = self.forges();
-        self.viewed_forges()
-            .into_iter()
-            .find(|f| enabled.contains(f) && self.fetching.contains_key(f) && self.accounts.get(f).is_none_or(|a| a.last_refreshed.is_none()))
+        self.viewed_forges().into_iter().find(|f| enabled.contains(f) && self.first_lists_coming(*f))
     }
 
     pub fn refresh(&mut self) {
@@ -1330,11 +1326,6 @@ impl Store {
         let days = prefs::read(|p| p.done_days);
         self.refresh_gen += 1;
         let fetch = self.refresh_gen;
-        if let Some((_, f, false)) = self.first_result
-            && forges.contains(&f)
-        {
-            self.first_result = None;
-        }
         for forge in forges {
             self.stale_fetches.remove(&forge);
             self.notice_budget.insert(forge, budget.clone());
@@ -1367,6 +1358,9 @@ impl Store {
             return effects;
         }
         let ok = result.is_ok();
+        if ok {
+            self.first_result.take_if(|(_, f, success)| *f == forge && !*success);
+        }
         // There are only two forges, so at most one split fetch has a result waiting for its peer.
         let peer = self.first_result.take_if(|(at, f, _)| *at == fetch && *f != forge).map(|(_, f, ok)| (f, ok));
         if peer.is_none() && self.fetching.iter().any(|(f, &at)| *f != forge && at == fetch && !self.stale_fetches.contains(f)) {
