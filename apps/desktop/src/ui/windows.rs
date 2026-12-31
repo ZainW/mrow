@@ -1969,4 +1969,100 @@ mod tests {
         assert_eq!(request_of(&key_of(&selected)), Some(selected.as_str()));
         assert_eq!(request_of(MAIN), None);
     }
+
+    #[test]
+    fn commits_while_loading_reopening_a_review_window_marks_the_screen_commit_or_none() {
+        let _serial = crate::test_support::serial();
+        let run = |timing: &str, press_v: bool| -> (Option<usize>, Vec<usize>) {
+            let (mut rt, first, _) = commits_app();
+            let window = open_window(&mut rt, &first);
+            let request = asked(&rt, &first);
+            told(&mut rt, &first, request, list());
+            told(&mut rt, &first, request, files_of(0..2));
+            rt.with_window(&window, |w| w.update(|s, tx| crate::ui::detail::go(s, tx, crate::ui::detail::Jump::Commit(Some(2)))));
+            frames(&mut rt);
+            let msg = Msg::Commits { id: first.clone(), request, read: files_of(2..5) };
+            rt.update(|s, _| s.store.bg.send(msg));
+            frames(&mut rt);
+            assert!(rt.request_close_window(&window));
+            frames(&mut rt);
+            rt.update(|s, tx| open(s, tx, &first));
+            let key = key_of(&first);
+            match timing {
+                "frame" => {}
+                "next" => {
+                    rt.frame(1.0 / 60.0);
+                }
+                "later" => frames(&mut rt),
+                _ => unreachable!(),
+            }
+            if press_v {
+                rt.with_window(&key, |w| w.key(v_key())).expect("the reopened review window");
+            }
+            frames(&mut rt);
+            let place = rt.with_window(&key, |w| row_place_rt(w, &first)).expect("the reopened review window");
+            let top = crate::ui::detail::diff_view::tests::commit_for_row_key(&rt.state, &first, &place.top);
+            let marks = if press_v { window_marks(&rt, &first) } else { Vec::new() };
+            (top, marks)
+        };
+        for timing in ["frame", "next", "later"] {
+            let (top, none) = run(timing, false);
+            assert!(none.is_empty(), "review window {timing}: paired no-v run marks nothing");
+            let (with_v_top, marks) = run(timing, true);
+            assert!(
+                marks.is_empty() || top.is_some_and(|c| marks == vec![c]),
+                "review window {timing}: v marked {marks:?}, not empty or the screen commit {top:?} (with-v top {with_v_top:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn commits_while_loading_reopening_main_while_a_review_window_shows_it_marks_the_screen_commit_or_none() {
+        let _serial = crate::test_support::serial();
+        let run = |timing: &str, press_v: bool| -> (Option<usize>, Vec<usize>) {
+            let (mut rt, first, _) = commits_app();
+            let _window = open_window(&mut rt, &first);
+            let request = asked(&rt, &first);
+            told(&mut rt, &first, request, list());
+            told(&mut rt, &first, request, files_of(0..2));
+            rt.update(|s, tx| crate::ui::detail::go(s, tx, crate::ui::detail::Jump::Commit(Some(2))));
+            frames(&mut rt);
+            let msg = Msg::Commits { id: first.clone(), request, read: files_of(2..5) };
+            rt.update(|s, _| s.store.bg.send(msg));
+            frames(&mut rt);
+            let close = first.clone();
+            rt.update(move |s, _| s.store.close_tab(close.as_str()));
+            frames(&mut rt);
+            assert!(rt.state.store.windowed.contains(&first), "the review window still shows the request");
+            let (x, y) = rt.find(&format!("rows/{first}")).expect("the request's queue row");
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            match timing {
+                "frame" => {}
+                "next" => {
+                    rt.frame(1.0 / 60.0);
+                }
+                "later" => frames(&mut rt),
+                _ => unreachable!(),
+            }
+            if press_v {
+                rt.key(v_key());
+            }
+            frames(&mut rt);
+            let place = row_place_rt(&mut rt, &first);
+            let top = crate::ui::detail::diff_view::tests::commit_for_row_key(&rt.state, &first, &place.top);
+            let marks = if press_v { window_marks(&rt, &first) } else { Vec::new() };
+            (top, marks)
+        };
+        for timing in ["frame", "next", "later"] {
+            let (top, none) = run(timing, false);
+            assert!(none.is_empty(), "main with review {timing}: paired no-v run marks nothing");
+            let (with_v_top, marks) = run(timing, true);
+            assert!(
+                marks.is_empty() || top.is_some_and(|c| marks == vec![c]),
+                "main with review {timing}: v marked {marks:?}, not empty or the screen commit {top:?} (with-v top {with_v_top:?})"
+            );
+        }
+    }
 }

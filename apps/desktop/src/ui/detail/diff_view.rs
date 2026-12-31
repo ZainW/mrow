@@ -3797,4 +3797,380 @@ pub(crate) mod tests {
         assert_eq!(diff(&rt).files().len(), all.len() + 1);
         assert_eq!(top_path(&rt), top_before, "the file at the top stays at the top");
     }
+
+    #[test]
+    fn commits_while_loading_refuses_setting_changing_and_clearing_marks_for_arrived_and_waiting_commits() {
+        use crate::data::models::CommitMark;
+        let _serial = crate::test_support::serial();
+        let (mut rt, id) = stream_reading(DiffMode::Unified);
+        stream_send(&mut rt, &id, stream_list());
+        stream_send(&mut rt, &id, stream_files(0..3));
+        focus_card(&mut rt);
+        let item = rt.state.store.selected().cloned().expect("a selected request");
+        let set = rt.state.store.commits[&id].value().expect("the partial set").clone();
+        assert_eq!((set.read(), set.commits.len()), (3, 5), "three arrived, two waiting");
+        let shas: Vec<String> = set.commits.iter().map(|c| c.sha.clone()).collect();
+        let seed = |rt: &mut Runtime<App>| {
+            let (id, item, shas) = (id.clone(), item.clone(), shas.clone());
+            rt.update(move |s, _| {
+                let held = s.store.commits.remove(&id).expect("the partial set");
+                for (c, mark) in [(1, CommitMark::Viewed), (2, CommitMark::Skipped), (3, CommitMark::Skipped), (4, CommitMark::Viewed)] {
+                    assert!(s.store.set_commit_mark(&item, &shas[c], Some(mark)));
+                }
+                s.store.commits.insert(id, held);
+            });
+        };
+        seed(&mut rt);
+        frames(&mut rt);
+        let expected = rt.state.store.commit_marks.clone();
+        let expected_saved = serde_json::to_string(&prefs::read(|p| p.commit_marks.clone())).expect("serialize saved marks");
+        let check = |rt: &Runtime<App>, stage: &str| {
+            assert_eq!(rt.state.store.commit_marks, expected, "{stage}: store marks stay the same");
+            assert_eq!(serde_json::to_string(&prefs::read(|p| p.commit_marks.clone())).unwrap(), expected_saved, "{stage}: prefs marks stay the same");
+            let json = prefs::read(|p| serde_json::to_string(p).expect("serialize prefs"));
+            let back: prefs::Prefs = serde_json::from_str(&json).expect("read prefs back");
+            assert_eq!(back.commit_marks, expected, "{stage}: prefs written and read back");
+        };
+        check(&rt, "seed");
+
+        let direct = |rt: &mut Runtime<App>, c: usize, mark: Option<CommitMark>, stage: &str| {
+            let (item, sha) = (item.clone(), shas[c].clone());
+            rt.update(move |s, _| assert!(!s.store.set_commit_mark(&item, &sha, mark), "{stage}: set_commit_mark is refused while loading"));
+            check(rt, stage);
+        };
+        for (c, mark, stage) in [
+            (0, Some(CommitMark::Viewed), "set Viewed on arrived unmarked commit"),
+            (0, Some(CommitMark::Skipped), "set Skipped on arrived unmarked commit"),
+            (1, Some(CommitMark::Skipped), "change arrived Viewed to Skipped"),
+            (1, None, "clear arrived Viewed"),
+            (2, Some(CommitMark::Viewed), "change arrived Skipped to Viewed"),
+            (2, None, "clear arrived Skipped"),
+            (3, Some(CommitMark::Viewed), "change waiting Skipped to Viewed"),
+            (3, None, "clear waiting Skipped"),
+            (4, Some(CommitMark::Skipped), "change waiting Viewed to Skipped"),
+            (4, None, "clear waiting Viewed"),
+        ] {
+            direct(&mut rt, c, mark, stage);
+        }
+
+        // v at the screen top: setting from none, clearing Viewed, changing Skipped, and a waiting commit.
+        letter(&mut rt, "v");
+        frames(&mut rt);
+        assert_eq!(rt.state.store.toast.as_deref(), Some(commits::MARKS_WAIT));
+        check(&rt, "v setting Viewed on arrived commit 0");
+        for (c, stage) in [(1, "v clearing Viewed on arrived commit 1"), (2, "v changing Skipped to Viewed on arrived commit 2")] {
+            rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Commit(Some(c))));
+            frames(&mut rt);
+            letter(&mut rt, "v");
+            frames(&mut rt);
+            assert_eq!(rt.state.store.toast.as_deref(), Some(commits::MARKS_WAIT), "{stage}: toast");
+            check(&rt, stage);
+        }
+        rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Commit(Some(3))));
+        frames(&mut rt);
+        letter(&mut rt, "v");
+        frames(&mut rt);
+        assert_eq!(rt.state.store.toast.as_deref(), Some(commits::STILL_LOADING), "v on a waiting commit");
+        check(&rt, "v on waiting commit 3");
+
+        // The Viewed box and Skip button on arrived commits: setting, changing and clearing.
+        rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Commit(Some(0))));
+        frames(&mut rt);
+        click_key(&mut rt, "viewed", "commit-0/");
+        check(&rt, "Viewed box setting Viewed on arrived commit 0");
+        click_key(&mut rt, "skip", "commit-entry-0");
+        check(&rt, "Skip button setting Skipped on arrived commit 0");
+        rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Commit(Some(1))));
+        frames(&mut rt);
+        click_key(&mut rt, "viewed", "commit-1/");
+        check(&rt, "Viewed box clearing Viewed on arrived commit 1");
+        click_key(&mut rt, "skip", "commit-entry-1");
+        check(&rt, "Skip button changing Viewed to Skipped on arrived commit 1");
+        rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Commit(Some(2))));
+        frames(&mut rt);
+        click_key(&mut rt, "viewed", "commit-2/");
+        check(&rt, "Viewed box changing Skipped to Viewed on arrived commit 2");
+        click_key(&mut rt, "skip", "commit-entry-2");
+        check(&rt, "Skip button clearing Skipped on arrived commit 2");
+        assert!(!rt.elements().iter().any(|e| e.path.contains("commit-3") && matches!(e.key.as_deref(), Some("viewed" | "skip"))));
+        assert!(!rt.elements().iter().any(|e| e.path.contains("commit-entry-3") && e.key.as_deref() == Some("skip")));
+    }
+    #[test]
+    fn commits_while_loading_off_reopening_behaves_like_main_including_the_wrong_same_frame_mark() {
+        let _serial = crate::test_support::serial();
+        let run = |after_one_frame: bool| -> (Option<usize>, Vec<usize>, bool) {
+            let (mut rt, id) = stream_reading(DiffMode::Unified);
+            stream_send(&mut rt, &id, stream_full());
+            let early = rt.state.store.commits[&id].value().expect("the full set").early;
+            assert!(!early, "a whole list with the switch off is not early");
+            focus_card(&mut rt);
+            for _ in 0..2 {
+                nudge(&mut rt, -300.0);
+                frames(&mut rt);
+            }
+            rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Commit(Some(2))));
+            frames(&mut rt);
+            let close = id.clone();
+            rt.update(move |s, _| s.store.close_tab(close.as_str()));
+            frames(&mut rt);
+            let reopen = id.clone();
+            rt.update(move |s, _| s.store.open_tab(reopen.as_str(), true));
+            if after_one_frame {
+                rt.frame(1.0 / 60.0);
+            }
+            rt.key(v_event());
+            frames(&mut rt);
+            let place = place_of(&rt, &id);
+            let top_commit = commit_for_row_key(&rt.state, &id, &place.top);
+            (top_commit, v_marks(&rt), early)
+        };
+        let (top, marks, early) = run(false);
+        assert_eq!(early, false);
+        assert_eq!(top, Some(0), "the reopened screen shows commit 0");
+        assert_eq!(marks, vec![2], "OFF keeps main's same-frame wrong mark of commit 2");
+        let (top, marks, early) = run(true);
+        assert_eq!(early, false);
+        assert_eq!(top, Some(0));
+        assert_eq!(marks, vec![0], "after a frame OFF marks the screen commit like main");
+    }
+    #[test]
+    fn commits_while_loading_reopening_marks_the_screen_commit_or_none_in_every_single_window_route() {
+        let _serial = crate::test_support::serial();
+        let run = |route: &str, timing: &str, press_v: bool| -> (Option<usize>, Vec<usize>) {
+            let (mut rt, id) = stream_reading(DiffMode::Unified);
+            let click = |rt: &mut Runtime<App>, key: &str| {
+                let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{route} {timing}: {key} is on screen"));
+                rt.pointer_move(x, y);
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+            };
+            let jump2 = |rt: &mut Runtime<App>| {
+                rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Commit(Some(2))));
+                frames(rt);
+            };
+            let send_final = |rt: &mut Runtime<App>| {
+                let msg = stream_msg(rt, &id, stream_files(2..5));
+                rt.update(|s, _| s.store.bg.send(msg));
+            };
+            let switch_commits = |rt: &mut Runtime<App>, on: bool| {
+                rt.update(move |s, tx| {
+                    tx.instant();
+                    if commits::on() == on {
+                        return;
+                    }
+                    prefs::update(|p| p.commits_mode = on);
+                    if let Some(item) = s.store.selected().cloned() {
+                        s.spies.remove(&item.id);
+                        if on {
+                            let failed = matches!(s.store.commits.get(&item.id), Some(Loadable::Failed(_)));
+                            commits::load(s, &item, failed);
+                        }
+                        super::to_top(s, tx, &item.id);
+                    }
+                });
+            };
+            match route {
+                "queue-row-closed-loading" | "queue-row-loaded" => {
+                    let open = id.clone();
+                    rt.update(move |s, _| s.store.open_tab(open.as_str(), false));
+                    stream_send(&mut rt, &id, stream_list());
+                    if route == "queue-row-loaded" {
+                        stream_send(&mut rt, &id, stream_files(0..5));
+                    } else {
+                        stream_send(&mut rt, &id, stream_files(0..2));
+                    }
+                    focus_card(&mut rt);
+                    for _ in 0..2 {
+                        nudge(&mut rt, -300.0);
+                        frames(&mut rt);
+                    }
+                    jump2(&mut rt);
+                    let close = id.clone();
+                    rt.update(move |s, _| s.store.close_tab(close.as_str()));
+                    frames(&mut rt);
+                    if route == "queue-row-closed-loading" {
+                        send_final(&mut rt);
+                        frames(&mut rt);
+                    }
+                    click(&mut rt, &format!("rows/{id}"));
+                }
+                "tab" => {
+                    let (open, other) = (id.clone(), {
+                        let other = rt.state.store.visible_items().iter().map(|m| m.id.clone()).find(|o| o != &id).expect("another request");
+                        other
+                    });
+                    let (open_id, other_id) = (open.clone(), other.clone());
+                    rt.update(move |s, _| {
+                        s.store.open_tab(open_id.as_str(), false);
+                        s.store.open_tab(other_id.as_str(), false);
+                    });
+                    stream_send(&mut rt, &id, stream_list());
+                    stream_send(&mut rt, &id, stream_files(0..2));
+                    focus_card(&mut rt);
+                    for _ in 0..2 {
+                        nudge(&mut rt, -300.0);
+                        frames(&mut rt);
+                    }
+                    jump2(&mut rt);
+                    click(&mut rt, &format!("tab-{other}"));
+                    frames(&mut rt);
+                    send_final(&mut rt);
+                    frames(&mut rt);
+                    click(&mut rt, &format!("tab-{id}"));
+                }
+                "back" => {
+                    stream_send(&mut rt, &id, stream_list());
+                    stream_send(&mut rt, &id, stream_files(0..2));
+                    focus_card(&mut rt);
+                    for _ in 0..2 {
+                        nudge(&mut rt, -300.0);
+                        frames(&mut rt);
+                    }
+                    jump2(&mut rt);
+                    rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Commit(Some(0))));
+                    frames(&mut rt);
+                    rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Tab(Tab::Overview)));
+                    frames(&mut rt);
+                    send_final(&mut rt);
+                    frames(&mut rt);
+                    rt.update(|s, tx| super::super::history::back(s, tx));
+                }
+                "stopped-cache" => {
+                    prefs::update(|p| p.experimental_commits_while_loading = true);
+                    stream_send(&mut rt, &id, stream_list());
+                    stream_send(&mut rt, &id, stream_files(0..2));
+                    focus_card(&mut rt);
+                    for _ in 0..2 {
+                        nudge(&mut rt, -300.0);
+                        frames(&mut rt);
+                    }
+                    jump2(&mut rt);
+                    rt.update(|s, _| s.store.stop_loading_commits(&id));
+                    frames(&mut rt);
+                    rt.update(|s, _| {
+                        let item = s.store.item(&id).expect("the request").clone();
+                        s.store.load_commits_if_needed(&item, &[]);
+                    });
+                    let msg = stream_msg(&rt, &id, stream_full());
+                    rt.update(|s, _| s.store.bg.send(msg));
+                }
+                "commits-mode-off-on" => {
+                    stream_send(&mut rt, &id, stream_list());
+                    stream_send(&mut rt, &id, stream_files(0..2));
+                    focus_card(&mut rt);
+                    for _ in 0..2 {
+                        nudge(&mut rt, -300.0);
+                        frames(&mut rt);
+                    }
+                    jump2(&mut rt);
+                    switch_commits(&mut rt, false);
+                    frames(&mut rt);
+                    let msg = stream_msg(&rt, &id, stream_files(2..5));
+                    rt.update(move |s, _| {
+                        prefs::update(|p| p.commits_mode = true);
+                        s.store.bg.send(msg);
+                    });
+                }
+                "commits-mode-off-landing-on" => {
+                    stream_send(&mut rt, &id, stream_list());
+                    stream_send(&mut rt, &id, stream_files(0..2));
+                    focus_card(&mut rt);
+                    for _ in 0..2 {
+                        nudge(&mut rt, -300.0);
+                        frames(&mut rt);
+                    }
+                    jump2(&mut rt);
+                    switch_commits(&mut rt, false);
+                    frames(&mut rt);
+                    send_final(&mut rt);
+                    frames(&mut rt);
+                    switch_commits(&mut rt, true);
+                }
+                "switch-off-mid-load" => {
+                    prefs::update(|p| p.experimental_commits_while_loading = true);
+                    let open = id.clone();
+                    rt.update(move |s, _| s.store.open_tab(open.as_str(), false));
+                    stream_send(&mut rt, &id, stream_list());
+                    stream_send(&mut rt, &id, stream_files(0..2));
+                    focus_card(&mut rt);
+                    for _ in 0..2 {
+                        nudge(&mut rt, -300.0);
+                        frames(&mut rt);
+                    }
+                    jump2(&mut rt);
+                    prefs::update(|p| p.experimental_commits_while_loading = false);
+                    frames(&mut rt);
+                    let close = id.clone();
+                    rt.update(move |s, _| s.store.close_tab(close.as_str()));
+                    frames(&mut rt);
+                    send_final(&mut rt);
+                    frames(&mut rt);
+                    let reopen = id.clone();
+                    rt.update(move |s, _| s.store.open_tab(reopen.as_str(), true));
+                }
+                _ => unreachable!(),
+            }
+            match timing {
+                "frame" => {}
+                "next" => {
+                    rt.frame(1.0 / 60.0);
+                }
+                "later" => frames(&mut rt),
+                _ => unreachable!(),
+            }
+            if press_v {
+                rt.key(v_event());
+            }
+            frames(&mut rt);
+            if route == "stopped-cache" {
+                assert!(rt.state.store.commits[&id].value().expect("the whole list from the cache").early, "a whole list with the switch on is early");
+            }
+            let place = place_of(&rt, &id);
+            let top = commit_for_row_key(&rt.state, &id, &place.top);
+            let marks = if press_v { v_marks(&rt) } else { Vec::new() };
+            (top, marks)
+        };
+        for route in [
+            "queue-row-closed-loading",
+            "queue-row-loaded",
+            "tab",
+            "back",
+            "stopped-cache",
+            "commits-mode-off-on",
+            "commits-mode-off-landing-on",
+            "switch-off-mid-load",
+        ] {
+            for timing in ["frame", "next", "later"] {
+                let (top, none) = run(route, timing, false);
+                assert!(none.is_empty(), "{route} {timing}: paired no-v run marks nothing");
+                let (with_v_top, marks) = run(route, timing, true);
+                assert!(
+                    marks.is_empty() || top.is_some_and(|c| marks == vec![c]),
+                    "{route} {timing}: v marked {marks:?}, not empty or the screen commit {top:?} (with-v top {with_v_top:?})"
+                );
+            }
+        }
+    }
+    #[test]
+    fn commits_with_a_comparison_open_keep_shown_files_and_v_marks_the_screen_commit() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(|s| {
+            crate::scene_comparison(s);
+            let item = s.store.selected().cloned().expect("a selected request");
+            prefs::update(|p| p.commits_mode = true);
+            let set = CommitSet { early: true, ..CommitSet::new(crate::fixtures::commits()) };
+            s.store.commits.insert(item.id.clone(), Loadable::Loaded(Rc::new(set)));
+        });
+        frames(&mut rt);
+        let id = id(&rt);
+        assert!(rt.state.store.scope.is_some(), "the comparison is open");
+        let set = rt.state.store.commits[&id].value().expect("the commit set").clone();
+        assert!(rt.state.diff_view.shows(&id, &set.files), "Shown.files is the commit set's files with a comparison open");
+        focus_card(&mut rt);
+        let place = place_of(&rt, &id);
+        let top = commit_for_row_key(&rt.state, &id, &place.top).expect("a commit at the top");
+        letter(&mut rt, "v");
+        frames(&mut rt);
+        assert_eq!(v_marks(&rt), vec![top], "v marks the commit on screen");
+    }
 }
