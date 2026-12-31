@@ -2166,6 +2166,10 @@ mod saved {
         pub(super) fn disk(&self) -> Disk {
             Disk::at(&self.0)
         }
+
+        pub(super) fn path(&self) -> &std::path::Path {
+            &self.0
+        }
     }
 
     impl Drop for Dir {

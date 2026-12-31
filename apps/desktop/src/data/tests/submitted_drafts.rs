@@ -304,3 +304,99 @@ fn a_reply_to_a_just_submitted_github_comment_waits_for_its_thread() {
     assert_eq!(sent, Vec::<String>::new(), "no reply as a loose comment, and no edit or delete");
     assert!(!offered.contains(&"reply".to_string()), "no Reply until its thread is known: {offered:?}");
 }
+
+/// Older versions could save a submitted comment under its draft's number.
+#[test]
+fn a_draft_saved_as_submitted_by_an_older_version_is_not_read_back() {
+    let dir = super::saved::Dir::new("submitted-drafts");
+    let _clean = Cleanup;
+    let (item, rt) = gitlab_review();
+    let mut submitted = threads(&rt, &item.id);
+    submitted.iter_mut().flat_map(|t| &mut t.notes).for_each(|n| n.pending = false);
+    let numbers: Vec<(String, i64)> = submitted.iter().flat_map(|t| t.notes.iter().map(|n| (t.id.clone(), n.id))).collect();
+    assert!(numbers.contains(&("draft-777".into(), 777)) && numbers.contains(&(THREAD.into(), 778)), "{numbers:?}");
+    let files = rt.state.store.diffs[&item.id].value().unwrap().clone();
+    let refs = rt.state.store.diff_refs[&item.id].clone();
+    drop(rt);
+    dir.disk().write_detail(&item.id, item.updated_at, &files, Some(&refs), &submitted);
+    let details = std::fs::read_dir(dir.path().join("details")).unwrap();
+    let saved: Vec<_> = details.map(|f| f.unwrap().path()).collect();
+    assert_eq!(saved.len(), 1);
+    let mut old: Value = serde_json::from_slice(&std::fs::read(&saved[0]).unwrap()).unwrap();
+    old["version"] = json!(2);
+    std::fs::write(&saved[0], old.to_string()).unwrap();
+
+    // The list of requests loads; the request's own threads can't be read.
+    let mut rt = window(&item, files.to_vec(), Vec::new());
+    let (disk, opened) = (dir.disk(), item.clone());
+    rt.update(move |s, _| {
+        s.store.diffs.clear();
+        s.store.discussions.clear();
+        s.store.restore(disk.clone());
+        s.store.load_details_if_needed(&opened);
+        let number = |kind: &str| s.store.request_of(kind, &opened.id);
+        let requests = (number("diffs"), number("threads"));
+        let detail = disk.read_detail(&opened.id, opened.updated_at).map(Box::new);
+        s.store.bg.send(Msg::Cached { id: opened.id.clone(), requests, detail });
+        s.store.poll(0.0);
+    });
+    land(&mut rt, &item.id, Err("HTTP 502".into()));
+    *TAPE.lock().unwrap() = Some(Vec::new());
+    for (thread, note) in numbers.into_iter().filter(|(_, note)| [777, 778].contains(note)) {
+        let id = item.id.clone();
+        rt.update(move |s, _| {
+            s.store.bg.inert = false;
+            s.store.edit_note(&item_of(s, &id), &thread, note, "Other words".into());
+            s.store.delete_note(&item_of(s, &id), &thread, note);
+            s.store.bg.inert = true;
+        });
+    }
+    let until = Instant::now() + Duration::from_secs(10);
+    while rt.state.store.finished.len() < 4 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(1));
+        rt.state.store.poll(0.0);
+    }
+    assert_eq!(rt.state.store.finished.len(), 4, "each was answered, or refused here");
+    let sent: Vec<String> = TAPE.lock().unwrap().clone().unwrap().into_iter().map(|(_, said)| said).collect();
+    let strays: Vec<_> = sent.iter().filter(|c| c.contains("/notes/777") || c.contains("/notes/778")).collect();
+    assert!(strays.is_empty(), "{strays:#?}");
+}
+
+fn item_of(s: &App, id: &str) -> MergeRequest {
+    s.store.item(id).cloned().expect("the request is listed")
+}
+
+/// Without an answer the comments still count as held, and a held one has the draft's own address.
+#[test]
+fn a_review_whose_answer_never_came_keeps_using_the_drafts_own_address() {
+    let _serial = crate::test_support::serial();
+    let _clean = Cleanup;
+    let (item, mut rt) = gitlab_review();
+    answers(vec![("draft_notes?", HELD)]);
+    REPLIES.lock().unwrap().insert(0, ("draft_notes/bulk_publish", Err("timed out".into())));
+    submit(&mut rt, &item.id);
+    assert_eq!(rt.state.store.pending_count(&item), 2, "they still show as pending");
+    *TAPE.lock().unwrap() = Some(Vec::new());
+    for note in [777, 778] {
+        let id = item.id.clone();
+        act(&mut rt, move |s| {
+            let held = s.pending_note(&id, note).expect("still held");
+            s.edit_pending(&id, &held);
+            let key = DraftKey::Edit(id, note);
+            s.draft_mut(&key).text = "Other words".into();
+            s.post(key);
+        });
+        let id = item.id.clone();
+        act(&mut rt, move |s| {
+            let held = s.pending_note(&id, note).expect("still held");
+            s.store.delete_draft(&item_of(s, &id), &held);
+        });
+    }
+    let sent: Vec<String> = TAPE.lock().unwrap().clone().unwrap().into_iter().map(|(_, said)| said).collect();
+    for note in [777, 778] {
+        for verb in ["-X PUT", "-X DELETE"] {
+            assert!(sent.iter().any(|c| c.contains(verb) && c.contains(&format!("/draft_notes/{note}"))), "{verb} {note}: {sent:#?}");
+        }
+        assert!(!sent.iter().any(|c| c.contains(&format!("/notes/{note}"))), "{sent:#?}");
+    }
+}

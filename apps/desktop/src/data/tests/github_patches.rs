@@ -679,7 +679,7 @@ fn cache_guards() {
     assert!(cache.get("missing").is_none());
     cache.put("normal", &files[..1], false);
     assert!(cache.get("normal").is_some());
-    assert_eq!(cache::VERSION, 2);
+    assert_eq!(cache::VERSION, 3);
     let refs = refs.expect("refs");
     let disk = dir.disk();
     disk.write_detail(&item.id, item.updated_at, &files, Some(&refs), &[]);
