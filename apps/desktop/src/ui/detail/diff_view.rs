@@ -50,8 +50,7 @@ impl Entries {
 
     pub(super) fn commits(set: &CommitSet, folded: &[bool]) -> Entries {
         let under = |c: usize| if folded[c] { 0..0 } else { set.spans[c].clone() };
-        let n = if commits::live() { set.stands() } else { set.commits.len() };
-        Entries((0..n).flat_map(|c| std::iter::once(Entry::Section(c)).chain(under(c).map(Entry::File))).collect())
+        Entries((0..set.stands()).flat_map(|c| std::iter::once(Entry::Section(c)).chain(under(c).map(Entry::File))).collect())
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -124,6 +123,8 @@ struct Shown {
     picked: Side,
     /// The revision right after a growth and the one to keep giving while it's still that, so Rune keeps the text selection.
     kept: Option<(u64, u64)>,
+    /// Its commits' files were still arriving: only then can the next files be a landing.
+    loading: bool,
 }
 
 impl State {
@@ -188,9 +189,6 @@ impl Shown {
     /// The revision Rune sees for the copy handler: the raw layout revision, or the one kept across a growth.
     fn laid_out(&self) -> u64 {
         let now = self.raw_laid_out();
-        if !commits::live() {
-            return now;
-        }
         match self.kept {
             Some((then, kept)) if then == now => kept,
             _ => now,
@@ -419,8 +417,8 @@ pub(super) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
     let outside = outside(s, &item);
     let threaded = !commits::on() && !s.store.scoped(id);
     let mode = prefs::read(|p| p.diff_mode);
-    let progressive = commits::live();
     let mut said = None;
+    let turn = s.review_history.user_turn(id);
     let App { store, diff_view, collapsed, expanded_large, line_comment, line_range, spies, .. } = s;
     let head = store.diff_refs.get(id).map(|refs| refs.head_sha.as_str());
     if !diff_view.shown.contains_key(id) {
@@ -431,15 +429,14 @@ pub(super) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
     let files_new = !Rc::ptr_eq(&shown.files, &files);
     let moved = files_new || !(Rc::ptr_eq(&shown.entries, &entries) || shown.entries == entries);
     let was_laid_out = shown.laid_out();
+    let set = store.commits.get(id).and_then(Loadable::value).filter(|_| commits::on());
+    let landed = std::mem::replace(&mut shown.loading, set.is_some_and(|set| set.loading())) && files_new && set.is_some();
     let grows = {
-        let set = store.commits.get(id).and_then(Loadable::value).filter(|_| commits::on());
         let keys: Option<Vec<FoldKey>> = moved.then(|| {
             let key = |f: usize| set.map_or_else(|| FoldKey::shown(store, id, &files[f].id()), |set| commits::fold_key(&item, set, f));
             (0..files.len()).map(key).collect()
         });
-        let grows = progressive
-            && files_new
-            && set.is_some()
+        let grows = landed
             && !shown.entries.is_empty()
             && keys.as_ref().is_some_and(|keys| keys.starts_with(&shown.keys))
             && shown.files.iter().enumerate().all(|(f, old)| files.get(f).is_some_and(|new| new.digest == old.digest));
@@ -475,11 +472,12 @@ pub(super) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
     if moved || turned.len() > 1 || rewrites(shown.mode, mode) {
         if grow {
             shown.grow(&entries, &folded, was_laid_out);
-            if let Some(spy) = spies.get_mut(id) {
-                spy.forget_changes();
-            }
         } else {
             shown.lay_out(&files, &entries, mode, &folded, shown.head.as_deref() == head, tx, id);
+        }
+        // Even when it's laid out afresh, as after a change of layout in the same frame.
+        if landed && let Some(spy) = spies.get_mut(id) {
+            spy.forget_changes(turn);
         }
         shown.threads = None;
         shown.composing = None;
@@ -621,9 +619,8 @@ pub(super) struct Spot {
 pub(super) fn unfold(s: &mut App, tx: &mut Tx, id: &str, spot: &Spot) -> bool {
     let Some(shown) = s.diff_view.shown.get(id) else { return false };
     if commits::on()
-        && commits::live()
         && let Some(set) = s.store.commits.get(id).and_then(Loadable::value)
-        && set.read() < set.commits.len()
+        && set.loading()
         && !shown.keys.contains(&spot.file)
     {
         return false;
@@ -1493,11 +1490,9 @@ fn spied(s: &mut App, id: &str, rows: std::ops::Range<usize>) -> bool {
     let on = first.and_then(|m| Some((m, entries.at(m.file)?)));
     spy.top = on.and_then(|(m, _)| entries.file(m.file));
     let top_hunk = first.and_then(|m| Some((entries.file(m.file)?, *shown.lines(m.file)?.headers.get(ordinal(shown, m)?)?)));
-    let mut unmarked = spy.hunks.observe(top_hunk, s.review_history.user_turn(id));
+    let turn = s.review_history.user_turn(id);
+    let mut unmarked = spy.hunks.observe(top_hunk, turn);
     spy.row = on.map_or(0, |(m, _)| rows.start - shown.first_row(m.file));
-    if std::mem::take(&mut spy.forgot) {
-        unmarked = false;
-    }
     let header = |entry: Entry| {
         entries.of(entry).is_some_and(|e| rows.clone().filter_map(|r| diff.row_meta(r)).any(|m| m.file == e && m.kind == DiffRowKind::FileHeader))
     };
@@ -1507,6 +1502,10 @@ fn spied(s: &mut App, id: &str, rows: std::ops::Range<usize>) -> bool {
             Entry::Section(c) => c,
             Entry::File(f) => set.owner[f],
         });
+        spy.landed = spy.landed.take().filter(|landed| landed.turn == turn);
+        if let (Some(landed), Some(c)) = (&mut spy.landed, spy.commit) {
+            landed.tops.insert(s.windows.here().map(str::to_owned), c);
+        }
         spy.commit_aimed = spy.commit_aimed.filter(|&c| bottom && header(Entry::Section(c)));
     }
     spy.aimed = spy.aimed.filter(|&f| bottom && header(Entry::File(f)));
@@ -2406,7 +2405,7 @@ pub(crate) mod tests {
 
     fn reading_window(mode: DiffMode) -> Runtime<App> {
         crate::HEADLESS.store(true, Ordering::Relaxed);
-        prefs::set_ephemeral(Some(prefs::Prefs { diff_mode: mode, experimental_commits_while_loading: true, ..prefs::Prefs::default() }));
+        prefs::set_ephemeral(Some(prefs::Prefs { diff_mode: mode, ..prefs::Prefs::default() }));
         let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), Env::new(true, 1.0));
         rt.update(|s, _| crate::scene_commits_reading(s));
         frames(&mut rt);
@@ -2431,6 +2430,75 @@ pub(crate) mod tests {
         (shown.files[f].id(), meta.old_line, meta.new_line)
     }
 
+    fn viewport_rect(rt: &Runtime<App>, id: &str) -> [f32; 4] {
+        let key = scroll_key(id);
+        rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("scroll") && e.path.contains(&key)).expect("the list's scroll viewport").rect
+    }
+
+    fn strip_height(rt: &Runtime<App>) -> f32 {
+        rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("marks-wait")).map_or(0.0, |e| e.rect[3])
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct ViewPlace {
+        rows: Vec<(String, Option<String>, Option<String>, [f32; 4])>,
+        pinned: Vec<(Option<String>, Option<String>, [f32; 4])>,
+        start: usize,
+        end: usize,
+        file: Option<usize>,
+        sticky: Option<usize>,
+        focus: Option<String>,
+        spy: String,
+    }
+
+    fn reading_view(rt: &Runtime<App>) -> ViewPlace {
+        let id = id(rt);
+        let vp = viewport_rect(rt, &id);
+        let top = vp[1];
+        let bottom = vp[1] + vp[3];
+        let visible = |r: &[f32; 4]| r[1] + r[3] > top + 0.5 && r[1] < bottom - 0.5;
+        let mut rows: Vec<(String, Option<String>, Option<String>, [f32; 4])> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.path.contains(&scroll_key(&id)) && e.path.contains("/rows/") && visible(&e.rect))
+            .map(|e| (e.path, e.key, e.text, [e.rect[0], e.rect[1] - top, e.rect[2], e.rect[3]]))
+            .collect();
+        rows.sort_by(|a, b| a.3[1].total_cmp(&b.3[1]).then(a.3[0].total_cmp(&b.3[0])).then(a.0.cmp(&b.0)));
+        let mut pinned: Vec<(Option<String>, Option<String>, [f32; 4])> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting && !e.path.contains("/rows/") && e.key.as_deref().is_some_and(|k| k.starts_with("file-") || k.starts_with("commit-file-")))
+            .map(|e| (e.key, e.text, [e.rect[0], e.rect[1] - top, e.rect[2], e.rect[3]]))
+            .collect();
+        pinned.sort_by(|a, b| a.2[1].total_cmp(&b.2[1]).then(a.2[0].total_cmp(&b.2[0])));
+        let d = diff(rt);
+        let spy = &rt.state.spies[&id];
+        ViewPlace {
+            rows,
+            pinned,
+            start: d.visible_rows().start,
+            end: d.visible_rows().end,
+            file: Some(d.visible_file()),
+            sticky: d.sticky_file(),
+            focus: focused(rt),
+            spy: format!("{:?}", spy),
+        }
+    }
+
+    fn assert_last_landing_kept_the_view(before: &ViewPlace, after: &ViewPlace, top_before: f32, top_after: f32, strip: f32, mode: &str) {
+        assert!(strip > 0.0, "{mode}: the strip was measured before the last landing");
+        assert_eq!(top_before - top_after, strip, "{mode}: the viewport top moved by the strip's height alone");
+        assert_eq!(after.start, before.start, "{mode}: visible_rows().start");
+        assert!(after.end >= before.end, "{mode}: visible_rows().end may only grow");
+        assert_eq!(after.file, before.file, "{mode}: visible file");
+        assert_eq!(after.sticky, before.sticky, "{mode}: sticky file");
+        assert_eq!(after.pinned, before.pinned, "{mode}: pinned header");
+        assert_eq!(after.focus, before.focus, "{mode}: focus");
+        assert_eq!(after.spy, before.spy, "{mode}: spy");
+        assert!(after.rows.len() >= before.rows.len(), "{mode}: visible rows may only gain rows below");
+        assert_eq!(&after.rows[..before.rows.len()], &before.rows[..], "{mode}: same visible rows, keys, text and y from the viewport top");
+    }
+
     #[test]
     fn marking_a_commit_viewed_as_files_land_keeps_the_reader_place() {
         let _serial = crate::test_support::serial();
@@ -2450,6 +2518,112 @@ pub(crate) mod tests {
         assert!(set.commits.iter().all(|c| !matches!(c.files_read, crate::data::models::FilesRead::Waiting)));
         assert_eq!(top_line(&rt), before_line, "the same line stays at the top");
         assert_eq!((rt.state.spies[&id].commit, rt.state.spies[&id].top), before_spy, "and the reader is still on the same file");
+    }
+
+    fn reading_place(rt: &Runtime<App>) -> (Vec<(String, Option<String>, [f32; 4])>, f64, Option<String>, (Option<usize>, Option<usize>, Option<usize>)) {
+        let id = id(rt);
+        let mut rows: Vec<_> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| {
+                let Some((_, row)) = e.path.split_once("/rows/") else { return false };
+                !row.contains('/') && e.key.as_deref().is_some_and(|k| k.starts_with("df"))
+            })
+            .map(|e| (e.path, e.key, e.rect))
+            .collect();
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        let offset = rt.scroll_offset_f64(&scroll_key(&id)).unwrap_or_default().1;
+        let focus = focused(rt);
+        let spy = &rt.state.spies[&id];
+        (rows, offset, focus, (spy.commit, spy.top, spy.file.as_ref().map(|p| p.what)))
+    }
+
+    #[test]
+    fn commits_landing_below_what_is_read_leave_every_visible_row_the_same() {
+        let _serial = crate::test_support::serial();
+        for mode in [DiffMode::Unified, DiffMode::Split, DiffMode::Inline] {
+            let mut rt = reading_scrolled(mode);
+            rt.update(|_, tx| tx.focus(CARD, true));
+            frames(&mut rt);
+            let id = id(&rt);
+            let before = reading_place(&rt);
+            assert!(before.1 > 0.0, "{mode:?}: scrolled into the second commit");
+            let spy = &rt.state.spies[&id];
+            assert_eq!(spy.commit, Some(1), "{mode:?}: reading the second commit");
+            assert!(spy.top.is_some_and(|f| rt.state.store.commits[&id].value().unwrap().owner[f] == 1), "{mode:?}: its files are at the top");
+            rt.update(|s, _| crate::land_commits_reading(s, 1));
+            frames(&mut rt);
+            assert_eq!(reading_place(&rt), before, "{mode:?}: nothing moved when the first landing did not finish the list");
+            let before_last = reading_view(&rt);
+            let strip = strip_height(&rt);
+            let top = viewport_rect(&rt, &id)[1];
+            rt.update(|s, _| crate::land_commits_reading(s, 2));
+            frames(&mut rt);
+            let after_last = reading_view(&rt);
+            assert_eq!(strip_height(&rt), 0.0, "{mode:?}: the last landing took the strip away");
+            assert_last_landing_kept_the_view(&before_last, &after_last, top, viewport_rect(&rt, &id)[1], strip, &format!("{mode:?}"));
+        }
+    }
+
+    #[test]
+    fn landing_files_below_commits_that_share_a_path_keeps_the_marks_on_the_right_commit() {
+        let _serial = crate::test_support::serial();
+        let mut rt = reading_window(DiffMode::Unified);
+        rt.update(|s, _| crate::land_commits_reading(s, 2));
+        frames(&mut rt);
+        let id = id(&rt);
+        let set = rt.state.store.commits[&id].value().unwrap().clone();
+        let f = set.spans[3].start;
+        assert_eq!(set.owner[f], 3);
+        assert_eq!(set.files[f].id(), "src/export/job.rs→src/export/job.rs");
+        rt.update(move |s, tx| super::super::go(s, tx, super::super::Jump::Hunk(f, 0)));
+        frames(&mut rt);
+        let spy = &rt.state.spies[&id];
+        assert_eq!(spy.hunks.aimed(), Some((f, 0)), "the hunk mark is on commit 3's copy");
+        rt.update(|s, _| crate::land_commits_reading(s, 1));
+        frames(&mut rt);
+        let set = rt.state.store.commits[&id].value().unwrap().clone();
+        assert_eq!(set.owner[f], 3, "the shared path stays on commit 3's copy");
+        assert_eq!(set.files[f].id(), "src/export/job.rs→src/export/job.rs");
+    }
+
+    fn pinned_headers(rt: &Runtime<App>) -> Vec<[f32; 4]> {
+        let mut at: Vec<_> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.path.contains("/rows/") && e.key.as_deref().is_some_and(|k| k.starts_with("file-") || k.starts_with("commit-file-")))
+            .map(|e| e.rect)
+            .collect();
+        at.sort_by(|a, b| a[1].total_cmp(&b[1]));
+        at
+    }
+
+    #[test]
+    fn visible_rows_and_the_pinned_header_survive_files_landing_in_every_layout() {
+        let _serial = crate::test_support::serial();
+        for mode in [DiffMode::Unified, DiffMode::Split, DiffMode::Inline] {
+            let mut rt = reading_scrolled(mode);
+            let place = |rt: &Runtime<App>| {
+                let d = diff(rt);
+                (d.visible_rows(), d.visible_file(), d.sticky_file(), pinned_headers(rt))
+            };
+            let before = place(&rt);
+            assert!(!before.0.is_empty(), "{mode:?}: visible rows are reported");
+            assert!(before.2.is_some() && !before.3.is_empty(), "{mode:?}: a file header is pinned");
+            rt.update(|s, _| crate::land_commits_reading(s, 1));
+            rt.frame(1.0 / 60.0);
+            assert_eq!(place(&rt), before, "{mode:?}: the first frame after the first landing");
+            frames(&mut rt);
+            assert_eq!(place(&rt), before, "{mode:?}: after the first landing");
+            let id = id(&rt);
+            let before_last = reading_view(&rt);
+            let strip = strip_height(&rt);
+            let top = viewport_rect(&rt, &id)[1];
+            land(&mut rt, 2);
+            let after_last = reading_view(&rt);
+            assert_eq!(strip_height(&rt), 0.0, "{mode:?}: the last landing took the strip away");
+            assert_last_landing_kept_the_view(&before_last, &after_last, top, viewport_rect(&rt, &id)[1], strip, &format!("{mode:?}"));
+        }
     }
 
     #[test]
@@ -2767,13 +2941,141 @@ pub(crate) mod tests {
         }
     }
 
+    #[derive(Clone, Debug, PartialEq)]
+    struct Place {
+        top: String,
+        top_y: f32,
+        visible: Vec<String>,
+    }
+
+    fn direct_rows(rt: &Runtime<App>, id: &str) -> Vec<(String, [f32; 4])> {
+        let vp = viewport_rect(rt, id);
+        let (top, bottom) = (vp[1], vp[1] + vp[3]);
+        let mut rows: Vec<(String, [f32; 4])> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| {
+                if e.exiting || !e.path.contains("/rows/") {
+                    return false;
+                }
+                let Some((_, row)) = e.path.split_once("/rows/") else { return false };
+                !row.contains('/') && e.key.as_deref().is_some_and(|k| k.starts_with("df")) && e.rect[1] + e.rect[3] > top + 0.5 && e.rect[1] < bottom - 0.5
+            })
+            .map(|e| (e.key.unwrap_or_default(), [e.rect[0], e.rect[1], e.rect[2], e.rect[3]]))
+            .collect();
+        rows.sort_by(|a, b| a.1[1].total_cmp(&b.1[1]).then(a.1[0].total_cmp(&b.1[0])).then(a.0.cmp(&b.0)));
+        rows
+    }
+
+    fn place_of(rt: &Runtime<App>, id: &str) -> Place {
+        let top = viewport_rect(rt, id)[1];
+        let rows = direct_rows(rt, id);
+        let (first, _) = rows.first().expect("a row at the top");
+        Place { top: first.clone(), top_y: rows[0].1[1] - top, visible: rows.into_iter().map(|(k, _)| k).collect() }
+    }
+
+    fn place_control(rt: &mut Runtime<App>, id: &str, place: &Place) {
+        for _ in 0..8 {
+            let current = place_of(rt, id);
+            if current == *place {
+                return;
+            }
+            if current.top == place.top {
+                let offset = rt.scroll_offset_f64(&scroll_key(id)).unwrap_or_default().1;
+                let delta = f64::from(current.top_y - place.top_y);
+                rt.update(|_, tx| tx.scroll_to_instant_f64(scroll_key(id), 0.0, offset + delta));
+            } else {
+                rt.update(|_, tx| tx.scroll_key_to(format!("{}/rows/{}", scroll_key(id), place.top), place.top_y));
+            }
+            frames(rt);
+        }
+        panic!("control cannot reach place {place:?}; it sits at {:?}", place_of(rt, id));
+    }
+
+    fn control_marks(mode: DiffMode, place: &Place) -> Vec<usize> {
+        let (mut rt, id) = stream_reading(mode);
+        stream_send(&mut rt, &id, stream_full());
+        focus_card(&mut rt);
+        place_control(&mut rt, &id, place);
+        rt.key(v_event());
+        frames(&mut rt);
+        v_marks(&rt)
+    }
+
+    fn last_landing_run(
+        mode: DiffMode,
+        setup: &dyn Fn(&mut Runtime<App>),
+        timing: &str,
+        key: Option<Key>,
+        change_view: Option<DiffMode>,
+        press_v: bool,
+    ) -> (Vec<usize>, Place) {
+        let (mut rt, id) = stream_reading(mode);
+        stream_send(&mut rt, &id, stream_list());
+        stream_send(&mut rt, &id, stream_files(0..2));
+        focus_card(&mut rt);
+        setup(&mut rt);
+        frames(&mut rt);
+        let msg = stream_msg(&rt, &id, stream_files(2..5));
+        let send = |rt: &mut Runtime<App>| {
+            rt.update(|s, _| {
+                if let Some(to) = change_view {
+                    prefs::update(|p| p.diff_mode = to);
+                }
+                s.store.bg.send(msg);
+            });
+        };
+        match timing {
+            "landing" => {
+                send(&mut rt);
+                if let Some(k) = key.clone() {
+                    rt.key(KeyEvent::from(k));
+                }
+                if press_v {
+                    rt.key(v_event());
+                }
+                frames(&mut rt);
+            }
+            "next" => {
+                send(&mut rt);
+                rt.frame(1.0 / 60.0);
+                if let Some(k) = key.clone() {
+                    rt.key(KeyEvent::from(k));
+                }
+                if press_v {
+                    rt.key(v_event());
+                }
+                frames(&mut rt);
+            }
+            _ => {
+                send(&mut rt);
+                frames(&mut rt);
+                if let Some(k) = key.clone() {
+                    rt.key(KeyEvent::from(k));
+                }
+                if press_v {
+                    rt.key(v_event());
+                }
+                frames(&mut rt);
+            }
+        }
+        let place = place_of(&rt, &id);
+        (v_marks(&rt), place)
+    }
+
+    fn last_landing_v(mode: DiffMode, setup: &dyn Fn(&mut Runtime<App>), timing: &str, key: Option<Key>) -> (Vec<usize>, Place) {
+        let (_, place) = last_landing_run(mode, setup, timing, key.clone(), None, false);
+        let (marks, _) = last_landing_run(mode, setup, timing, key, None, true);
+        (marks, place)
+    }
+
     #[test]
     fn the_last_landing_marks_the_commit_main_would_in_one_window() {
         let _serial = crate::test_support::serial();
         for mode in VIEWS {
             for timing in ["landing", "next", "later"] {
-                let (marks, offset) = last_landing_v(mode, |_| {}, timing, None);
-                let expected = control_marks(mode, offset);
+                let (marks, place) = last_landing_v(mode, &|_| {}, timing, None);
+                let expected = control_marks(mode, &place);
                 assert!(!expected.is_empty(), "{mode:?} {timing}: the control has a commit to mark");
                 if timing == "landing" {
                     assert!(marks.is_empty() || marks == expected, "{mode:?} {timing}: refused or the control's mark, not {marks:?} (control {expected:?})");
@@ -2800,8 +3102,8 @@ pub(crate) mod tests {
                 ),
             ] {
                 for timing in ["landing", "next", "later"] {
-                    let (marks, offset) = last_landing_v(mode, &*setup, timing, None);
-                    let expected = control_marks(mode, offset);
+                    let (marks, place) = last_landing_v(mode, &*setup, timing, None);
+                    let expected = control_marks(mode, &place);
                     if timing == "landing" {
                         assert!(marks.is_empty() || marks == expected, "{mode:?} {name} {timing}: refused or control, not {marks:?} (control {expected:?})");
                     } else {
@@ -2818,7 +3120,7 @@ pub(crate) mod tests {
         for mode in VIEWS {
             for key in [Key::Down, Key::PageDown] {
                 // Middle landing: the request is still partial, so v is refused.
-                let (mut rt, id) = stream_reading(mode, true);
+                let (mut rt, id) = stream_reading(mode);
                 stream_send(&mut rt, &id, stream_list());
                 stream_send(&mut rt, &id, stream_files(0..2));
                 focus_card(&mut rt);
@@ -2834,12 +3136,80 @@ pub(crate) mod tests {
                     frames(rt);
                     nudge(rt, 10.0);
                 };
-                let (marks, offset) = last_landing_v(mode, setup, "landing", Some(key.clone()));
-                let expected = control_marks(mode, offset);
+                let (marks, place) = last_landing_v(mode, &setup, "landing", Some(key.clone()));
+                let expected = control_marks(mode, &place);
                 assert!(marks.is_empty() || marks == expected, "{mode:?} {key:?}: refused or the control's mark, not {marks:?} (control {expected:?})");
-                let (marks, offset) = last_landing_v(mode, setup, "later", Some(key));
-                let expected = control_marks(mode, offset);
+                let (marks, place) = last_landing_v(mode, &setup, "next", Some(key.clone()));
+                let expected = control_marks(mode, &place);
+                assert_eq!(marks, expected, "{mode:?} {key:?}: next matches the control");
+                let (marks, place) = last_landing_v(mode, &setup, "later", Some(key));
+                let expected = control_marks(mode, &place);
                 assert_eq!(marks, expected, "{mode:?}: later matches the control");
+            }
+        }
+    }
+
+    #[test]
+    fn a_landing_in_the_same_frame_as_a_change_of_view_then_v_matches_the_control() {
+        let _serial = crate::test_support::serial();
+        for (from, to) in [(DiffMode::Unified, DiffMode::Split), (DiffMode::Split, DiffMode::Inline), (DiffMode::Inline, DiffMode::Unified)] {
+            let setup = |rt: &mut Runtime<App>| {
+                rt.update(|s, tx| {
+                    let id = s.store.selected_id.clone().expect("a request");
+                    let set = s.store.commits.get(&id).and_then(Loadable::value).cloned().expect("the partial set");
+                    let f = set.spans[0].start;
+                    super::super::go(s, tx, super::super::Jump::Commit(Some(1)));
+                    let turn = s.review_history.user_turn(&id);
+                    s.spies.entry(id.clone()).or_default().hunks.restore(Some((f, 0)), turn);
+                });
+                frames(rt);
+                let id = id(rt);
+                let p = place_of(rt, &id);
+                let top_commit = commit_for_row_key(&rt.state, &id, &p.top);
+                let aim = rt.state.spies.get(&id).and_then(|s| s.hunks.aimed()).and_then(|(f, _)| {
+                    let set = rt.state.store.commits.get(&id)?.value()?;
+                    set.owner.get(f).copied()
+                });
+                assert_ne!(top_commit, aim, "setup puts the top on another commit than the hunk mark");
+            };
+            for timing in ["next", "later"] {
+                let (_, place) = last_landing_run(from, &setup, timing, None, Some(to), false);
+                let (marks, _) = last_landing_run(from, &setup, timing, None, Some(to), true);
+                let expected = control_marks(to, &place);
+                assert!(!expected.is_empty(), "{from:?}->{to:?} {timing}: the control has a commit to mark");
+                assert_eq!(marks, expected, "{from:?}->{to:?} {timing}: marks match the full-set control");
+            }
+        }
+    }
+
+    #[test]
+    fn commits_while_loading_switch_flipped_halfway_keeps_the_strip_guard_and_last_landing() {
+        let _serial = crate::test_support::serial();
+        for (start, flip) in [(false, true), (true, false)] {
+            // Before the last landing: the strip stays and marks are refused after the switch flips.
+            let (mut rt, id) = stream_reading(DiffMode::Unified);
+            prefs::update(|p| p.experimental_commits_while_loading = start);
+            stream_send(&mut rt, &id, stream_list());
+            stream_send(&mut rt, &id, stream_files(0..2));
+            focus_card(&mut rt);
+            prefs::update(|p| p.experimental_commits_while_loading = flip);
+            frames(&mut rt);
+            assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("marks-wait")), "{start}->{flip}: the strip stays until the last landing");
+            letter(&mut rt, "v");
+            frames(&mut rt);
+            assert!(v_marks(&rt).is_empty(), "{start}->{flip}: marks are refused until the last landing");
+            assert_eq!(rt.state.store.toast.as_deref(), Some(commits::MARKS_WAIT));
+            for timing in ["landing", "next", "later"] {
+                let setup = move |_rt: &mut Runtime<App>| {
+                    prefs::update(|p| p.experimental_commits_while_loading = flip);
+                };
+                let (marks, place) = last_landing_v(DiffMode::Unified, &setup, timing, None);
+                let expected = control_marks(DiffMode::Unified, &place);
+                if timing == "landing" {
+                    assert!(marks.is_empty() || marks == expected, "{start}->{flip} {timing}: refused or control, not {marks:?} (control {expected:?})");
+                } else {
+                    assert_eq!(marks, expected, "{start}->{flip} {timing}: matches control");
+                }
             }
         }
     }
@@ -2871,27 +3241,37 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn commits_while_loading_off_shows_nothing_until_the_last_batch_like_a_full_set() {
+    fn commits_while_loading_off_shows_nothing_until_the_full_list_like_main() {
         let _serial = crate::test_support::serial();
         for mode in VIEWS {
-            let (mut rt, id) = stream_reading(mode, false);
-            assert!(matches!(rt.state.store.commits[&id], Loadable::Loading));
-            stream_send(&mut rt, &id, stream_list());
-            assert!(matches!(rt.state.store.commits[&id], Loadable::Loading), "{mode:?}: the list stays Loading");
-            assert!(!rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("commit-entry-"))), "{mode:?}: nothing drawn after the list");
-            stream_send(&mut rt, &id, stream_files(0..2));
-            assert!(matches!(rt.state.store.commits[&id], Loadable::Loading), "{mode:?}: an early batch stays Loading");
+            let (mut rt, id) = stream_reading(mode);
+            assert!(matches!(rt.state.store.commits[&id], Loadable::Loading), "{mode:?}: Loading before the full list");
             assert!(
                 !rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("commit-entry-"))),
-                "{mode:?}: nothing drawn after an early batch"
+                "{mode:?}: nothing is drawn while Loading"
             );
-            stream_send(&mut rt, &id, stream_files(2..5));
-            assert!(rt.state.store.commits[&id].value().is_some(), "{mode:?}: the last batch inserts the whole set");
+            stream_send(&mut rt, &id, stream_full());
+            assert!(rt.state.store.commits[&id].value().is_some(), "{mode:?}: the full list inserts the whole set");
             let entries = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("commit-entry-"))).count();
             assert_eq!(entries, 5, "{mode:?}: everything appears at once");
 
-            let (mut control, cid) = stream_reading(mode, false);
-            stream_send(&mut control, &cid, stream_full());
+            let (mut control, cid) = stream_reading(mode);
+            rt.update(|s, _| {
+                let set = crate::data::models::CommitSet {
+                    cut: Some(crate::data::models::Cut::Oldest),
+                    ..crate::data::models::CommitSet::new(crate::fixtures::commits())
+                };
+                s.store.commits.insert(id.clone(), Loadable::Loaded(std::rc::Rc::new(set)));
+            });
+            control.update(|s, _| {
+                let set = crate::data::models::CommitSet {
+                    cut: Some(crate::data::models::Cut::Oldest),
+                    ..crate::data::models::CommitSet::new(crate::fixtures::commits())
+                };
+                s.store.commits.insert(cid.clone(), Loadable::Loaded(std::rc::Rc::new(set)));
+            });
+            frames(&mut rt);
+            frames(&mut control);
             for r in [&mut rt, &mut control] {
                 focus_card(r);
                 r.update(|s, tx| super::super::go(s, tx, super::super::Jump::Commit(Some(2))));
@@ -2901,20 +3281,16 @@ pub(crate) mod tests {
                 letter(r, "v");
                 frames(r);
             }
-            assert_eq!(v_marks(&rt), v_marks(&control), "{mode:?}: same marks as a full set");
-            assert_eq!(
-                rt.scroll_offset_f64(&scroll_key(&id)).unwrap_or_default().1,
-                control.scroll_offset_f64(&scroll_key(&cid)).unwrap_or_default().1,
-                "{mode:?}: same offset as a full set"
-            );
-            assert_eq!(row_keys(&rt), row_keys(&control), "{mode:?}: same rows as a full set");
+            assert_eq!(v_marks(&rt), v_marks(&control), "{mode:?}: same marks as main's one insert");
+            assert_eq!(place_of(&rt, &id), place_of(&control, &cid), "{mode:?}: same offset and top row as main's one insert");
+            assert_eq!(row_keys(&rt), row_keys(&control), "{mode:?}: same rows as main's one insert");
         }
     }
 
     #[test]
     fn commits_while_loading_on_refuses_every_way_until_the_last_landing_and_shows_the_strip() {
         let _serial = crate::test_support::serial();
-        let (mut rt, id) = stream_reading(DiffMode::Unified, true);
+        let (mut rt, id) = stream_reading(DiffMode::Unified);
         stream_send(&mut rt, &id, stream_list());
         stream_send(&mut rt, &id, stream_files(0..2));
         focus_card(&mut rt);
@@ -2927,9 +3303,10 @@ pub(crate) mod tests {
         letter(&mut rt, "v");
         frames(&mut rt);
         assert!(v_marks(&rt).is_empty(), "v is refused before the last landing");
-        assert_eq!(rt.state.store.toast.as_deref(), Some(commits::STILL_LOADING));
+        assert_eq!(rt.state.store.toast.as_deref(), Some(commits::MARKS_WAIT));
         click_key(&mut rt, "viewed", "commit-0/");
         assert!(v_marks(&rt).is_empty(), "the Viewed box is refused");
+        assert_eq!(rt.state.store.toast.as_deref(), Some(commits::MARKS_WAIT));
         click_key(&mut rt, "skip", "commit-entry-0");
         assert!(v_marks(&rt).is_empty(), "the Skip button is refused");
         rt.update(|s, tx| assert!(super::super::toggle_viewed(s, tx)));
@@ -2962,10 +3339,17 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn commit_at_hand_in(s: &App, id: &str) -> Option<usize> {
+        commits::here(s, id)
+    }
+
+    pub(crate) fn commit_for_row_key(s: &App, id: &str, key: &str) -> Option<usize> {
+        let e: usize = key.strip_prefix("df")?.split(['.', '#']).next()?.parse().ok()?;
+        let shown = s.diff_view.shown.get(id)?;
         let set = s.store.commits.get(id)?.value()?;
-        let spy = s.spies.get(id)?;
-        let hunk_commit = spy.hunks.aimed().and_then(|(f, _)| set.owner.get(f).copied());
-        hunk_commit.or(spy.commit_aimed).or(spy.commit)
+        match shown.entries.at(e)? {
+            Entry::Section(c) => Some(c),
+            Entry::File(f) => set.owner.get(f).copied(),
+        }
     }
 
     fn commit_at_hand(rt: &Runtime<App>) -> Option<usize> {
@@ -2974,13 +3358,30 @@ pub(crate) mod tests {
 
     const VIEWS: [DiffMode; 3] = [DiffMode::Unified, DiffMode::Split, DiffMode::Inline];
 
+    fn at_the_end(mode: DiffMode, dy: f32) -> Runtime<App> {
+        let mut rt = reading_window(mode);
+        focus_card(&mut rt);
+        rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Commit(Some(2))));
+        frames(&mut rt);
+        nudge(&mut rt, dy);
+        frames(&mut rt);
+        rt
+    }
+
+    fn marked_by_v(rt: &mut Runtime<App>) -> Vec<usize> {
+        letter(rt, "v");
+        let item = rt.state.store.selected().cloned().unwrap();
+        let set = rt.state.store.commits[&item.id].value().unwrap().clone();
+        (0..set.commits.len()).filter(|&c| rt.state.store.commit_mark(&item, &set.commits[c].sha).is_some()).collect()
+    }
+
     fn nudge(rt: &mut Runtime<App>, dy: f32) {
         rt.wheel_event(rune::WheelEvent::new(0.0, dy).at(800.0, 500.0).precise(true));
     }
 
-    fn stream_reading(mode: DiffMode, trial: bool) -> (Runtime<App>, String) {
+    fn stream_reading(mode: DiffMode) -> (Runtime<App>, String) {
         crate::HEADLESS.store(true, Ordering::Relaxed);
-        prefs::set_ephemeral(Some(prefs::Prefs { diff_mode: mode, commits_mode: true, experimental_commits_while_loading: trial, ..prefs::Prefs::default() }));
+        prefs::set_ephemeral(Some(prefs::Prefs { diff_mode: mode, commits_mode: true, ..prefs::Prefs::default() }));
         let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), Env::new(true, 1.0));
         rt.update(|s, _| {
             crate::scene_changes(s);
@@ -3036,57 +3437,6 @@ pub(crate) mod tests {
         (0..set.commits.len()).filter(|&c| rt.state.store.commit_mark(&item, &set.commits[c].sha).is_some()).collect()
     }
 
-    fn control_marks(mode: DiffMode, offset: f64) -> Vec<usize> {
-        let (mut rt, id) = stream_reading(mode, true);
-        stream_send(&mut rt, &id, stream_full());
-        focus_card(&mut rt);
-        rt.update(|_, tx| tx.scroll_to_instant_f64(scroll_key(&id), 0.0, offset));
-        frames(&mut rt);
-        rt.key(v_event());
-        frames(&mut rt);
-        v_marks(&rt)
-    }
-
-    fn last_landing_v(mode: DiffMode, setup: impl Fn(&mut Runtime<App>), timing: &str, key: Option<Key>) -> (Vec<usize>, f64) {
-        let (mut rt, id) = stream_reading(mode, true);
-        stream_send(&mut rt, &id, stream_list());
-        stream_send(&mut rt, &id, stream_files(0..2));
-        focus_card(&mut rt);
-        setup(&mut rt);
-        frames(&mut rt);
-        let msg = stream_msg(&rt, &id, stream_files(2..5));
-        match timing {
-            "landing" => {
-                rt.update(|s, _| s.store.bg.send(msg));
-                if let Some(k) = key.clone() {
-                    rt.key(KeyEvent::from(k));
-                }
-                rt.key(v_event());
-                frames(&mut rt);
-            }
-            "next" => {
-                rt.update(|s, _| s.store.bg.send(msg));
-                rt.frame(1.0 / 60.0);
-                if let Some(k) = key.clone() {
-                    rt.key(KeyEvent::from(k));
-                }
-                rt.key(v_event());
-                frames(&mut rt);
-            }
-            _ => {
-                rt.update(|s, _| s.store.bg.send(msg));
-                frames(&mut rt);
-                if let Some(k) = key.clone() {
-                    rt.key(KeyEvent::from(k));
-                }
-                rt.key(v_event());
-                frames(&mut rt);
-            }
-        }
-        let offset = rt.scroll_offset_f64(&scroll_key(&id)).unwrap_or_default().1;
-        (v_marks(&rt), offset)
-    }
-
     #[test]
     fn with_nothing_landing_the_commit_at_hand_is_the_one_at_the_top() {
         let _serial = crate::test_support::serial();
@@ -3102,6 +3452,63 @@ pub(crate) mod tests {
             rt.set_viewport((1240.0, 880.0), 1.0);
             frames(&mut rt);
             assert_eq!(commit_at_hand(&rt), Some(0), "{mode:?}: and a resize changes nothing");
+        }
+    }
+
+    #[test]
+    fn files_landing_while_another_tab_shows_change_nothing_on_the_way_back() {
+        let _serial = crate::test_support::serial();
+        for mode in VIEWS {
+            for hidden in [Tab::Overview, Tab::Conversation] {
+                let run = |landing: bool| {
+                    let mut rt = at_the_end(mode, 10.0);
+                    rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Tab(hidden)));
+                    frames(&mut rt);
+                    if landing {
+                        land(&mut rt, 1);
+                    }
+                    rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Tab(Tab::Changes)));
+                    frames(&mut rt);
+                    let back = diff(&rt).visible_rows().start;
+                    nudge(&mut rt, 300.0);
+                    frames(&mut rt);
+                    (back, diff(&rt).visible_rows().start)
+                };
+                assert_eq!(run(true), run(false), "{mode:?} {hidden:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn files_landing_during_a_jump_leave_it_where_it_was_going() {
+        let _serial = crate::test_support::serial();
+        type Go = fn() -> super::super::Jump;
+        let jumps: [Go; 3] = [|| super::super::Jump::Commit(Some(1)), || super::super::Jump::Commit(None), || super::super::Jump::Hunk(1, 0)];
+        for mode in VIEWS {
+            for (j, jump) in jumps.iter().enumerate() {
+                let run = |landing: Option<usize>| {
+                    let mut rt = reading_window(mode);
+                    focus_card(&mut rt);
+                    nudge(&mut rt, -300.0);
+                    frames(&mut rt);
+                    if landing == Some(0) {
+                        rt.update(|s, _| crate::land_commits_reading(s, 1));
+                    }
+                    rt.update(|s, tx| super::super::go(s, tx, jump()));
+                    for frame in 1..30 {
+                        if landing == Some(frame) {
+                            rt.update(|s, _| crate::land_commits_reading(s, 1));
+                        }
+                        rt.frame(1.0 / 60.0);
+                    }
+                    frames(&mut rt);
+                    (diff(&rt).visible_rows().start, marked_by_v(&mut rt))
+                };
+                let still = run(None);
+                for frame in [0, 1, 2, 4, 8] {
+                    assert_eq!(run(Some(frame)), still, "{mode:?} jump {j}, landing at frame {frame}");
+                }
+            }
         }
     }
 

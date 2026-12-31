@@ -193,12 +193,6 @@ pub enum Msg {
     Cached { id: String, requests: (u64, u64), detail: Option<Box<Detail>> },
 }
 
-#[derive(Default)]
-struct CommitLoad {
-    progressive: bool,
-    held: Option<CommitSet>,
-}
-
 pub struct Store {
     pub accounts: BTreeMap<Forge, Account>,
     pub forge: Forge,
@@ -231,7 +225,6 @@ pub struct Store {
     pub commits: HashMap<String, Loadable<Rc<CommitSet>>>,
     commit_cache: Arc<Mutex<CommitCache>>,
     commit_crawls: HashMap<String, Arc<AtomicBool>>,
-    commit_loads: HashMap<String, CommitLoad>,
     pub diffs: HashMap<String, Loadable<Rc<Vec<FileDiff>>>>,
     pub discussions: HashMap<String, Loadable<Rc<Vec<Discussion>>>>,
     pending_reviews: HashSet<String>,
@@ -313,7 +306,6 @@ impl Default for Store {
             commits: HashMap::new(),
             commit_cache: Arc::default(),
             commit_crawls: HashMap::new(),
-            commit_loads: HashMap::new(),
             diffs: HashMap::new(),
             discussions: HashMap::new(),
             pending_reviews: HashSet::new(),
@@ -1122,9 +1114,7 @@ impl Store {
     }
 
     pub fn set_commit_mark(&mut self, item: &MergeRequest, sha: &str, mark: Option<CommitMark>) -> bool {
-        if let Some(set) = self.commits.get(&item.id).and_then(Loadable::value)
-            && set.read() < set.commits.len()
-        {
+        if self.commits.get(&item.id).and_then(Loadable::value).is_some_and(|set| set.loading()) {
             return false;
         }
         let marks = self.commit_marks.entry(item.id.clone()).or_default();
@@ -1155,28 +1145,17 @@ impl Store {
         for id in left {
             self.drop_commits(&id);
         }
-        let progressive = prefs::read(|p| p.experimental_commits_while_loading);
         self.commits.insert(item.id.clone(), Loadable::Loading);
-        self.commit_loads.insert(item.id.clone(), CommitLoad { progressive, held: None });
         let request = self.start_request(format!("commits {}", item.id));
         let stop = Arc::new(AtomicBool::new(false));
         self.commit_crawls.insert(item.id.clone(), stop.clone());
         let cache = self.commit_cache.clone();
         let item = item.clone();
-        if progressive {
-            self.bg.stream(move |tell| {
-                let id = item.id.clone();
-                item.kind().commits(&item, &cache, &stop, &|read| tell(Msg::Commits { id: id.clone(), request, read }));
-            });
-        } else {
-            self.bg.spawn(move || {
-                let read = match item.kind().commits_once(&item, &cache, &stop) {
-                    Ok((commits, cut)) => CommitsRead::List(commits, cut),
-                    Err(e) => CommitsRead::Failed(e),
-                };
-                Msg::Commits { id: item.id.clone(), request, read }
-            });
-        }
+        let early = prefs::read(|p| p.experimental_commits_while_loading);
+        self.bg.stream(move |tell| {
+            let id = item.id.clone();
+            item.kind().commits(&item, &cache, &stop, early, &|read| tell(Msg::Commits { id: id.clone(), request, read }));
+        });
     }
 
     pub fn reload_commits(&mut self, item: &MergeRequest, on_screen: &[String]) {
@@ -1192,7 +1171,6 @@ impl Store {
 
     fn drop_commits(&mut self, id: &str) {
         self.commits.remove(id);
-        self.commit_loads.remove(id);
         self.start_request(format!("commits {id}"));
         if let Some(stop) = self.commit_crawls.remove(id) {
             stop.store(true, Ordering::Relaxed);
@@ -2344,53 +2322,26 @@ impl Store {
                     if self.requests.get(&format!("commits {id}")) != Some(&request) {
                         continue;
                     }
-                    let Some(progressive) = self.commit_loads.get(&id).map(|load| load.progressive) else {
-                        continue;
-                    };
-                    let mut done = false;
                     match read {
                         CommitsRead::List(commits, cut) => {
                             let set = CommitSet { cut, ..CommitSet::new(commits) };
-                            let complete = set.read() == set.commits.len();
-                            if progressive || complete {
-                                self.commits.insert(id.clone(), Loadable::Loaded(Rc::new(set)));
-                                done = complete;
-                            } else if let Some(load) = self.commit_loads.get_mut(&id) {
-                                load.held = Some(set);
-                            }
+                            self.commits.insert(id.clone(), Loadable::Loaded(Rc::new(set)));
                         }
                         CommitsRead::Files(read) => {
-                            if progressive {
-                                if let Some(Loadable::Loaded(set)) = self.commits.get_mut(&id) {
-                                    Rc::make_mut(set).land(read);
-                                    done = set.read() == set.commits.len();
-                                }
-                            } else {
-                                let mut full = None;
-                                if let Some(load) = self.commit_loads.get_mut(&id)
-                                    && let Some(set) = load.held.as_mut()
-                                {
-                                    set.land(read);
-                                    if set.read() == set.commits.len() {
-                                        full = load.held.take();
-                                    }
-                                }
-                                if let Some(set) = full {
-                                    self.commits.insert(id.clone(), Loadable::Loaded(Rc::new(set)));
-                                    done = true;
-                                }
+                            if let Some(Loadable::Loaded(set)) = self.commits.get_mut(&id) {
+                                Rc::make_mut(set).land(read);
                             }
                         }
                         CommitsRead::Failed(e) => {
                             self.commits.insert(id.clone(), Loadable::Failed(e));
-                            if let Some(load) = self.commit_loads.get_mut(&id) {
-                                load.held = None;
-                            }
-                            done = true;
                         }
                     }
+                    let done = match self.commits.get(&id) {
+                        Some(Loadable::Failed(_)) => true,
+                        Some(Loadable::Loaded(set)) => set.read() == set.commits.len(),
+                        _ => false,
+                    };
                     if done {
-                        self.commit_loads.remove(&id);
                         self.commit_crawls.remove(&id);
                     }
                 }

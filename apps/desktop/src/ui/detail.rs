@@ -140,17 +140,25 @@ pub struct Spy {
     file: Option<Picked<usize>>,
     commit: Option<usize>,
     commit_aimed: Option<usize>,
+    /// Two windows on one request share this, so after a landing `commit` is whichever reported last.
+    landed: Option<Landed>,
     /// How many rows of the file at the top are over the view.
     row: usize,
     talk: usize,
     thread: [Option<Picked<String>>; 2],
-    /// Set when a landing forgets the spy; the next report refills it without rebuilding the view.
-    forgot: bool,
+}
+
+/// The commit at the top of each window since a landing, until the reader moves.
+#[derive(Clone, Debug)]
+struct Landed {
+    turn: u64,
+    tops: HashMap<Option<String>, usize>,
 }
 
 impl Spy {
     /// A landing forgets where the reader was in Changes; Rune's next report fills it from the rows on screen.
-    pub(super) fn forget_changes(&mut self) {
+    pub(super) fn forget_changes(&mut self, turn: u64) {
+        self.landed = Some(Landed { turn, tops: HashMap::new() });
         self.commit = None;
         self.commit_aimed = None;
         self.aimed = None;
@@ -158,7 +166,6 @@ impl Spy {
         self.row = 0;
         self.file = None;
         self.hunks.clear();
-        self.forgot = true;
     }
 
     /// Moves its marks from their files' places among `was` to those files' places among `now`.

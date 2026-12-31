@@ -404,6 +404,11 @@ impl CommitSet {
         self.commits.iter().position(|c| matches!(c.files_read, FilesRead::Waiting)).unwrap_or(self.commits.len())
     }
 
+    /// Whether some commits' files are still to come. Nothing may mark a commit until then.
+    pub fn loading(&self) -> bool {
+        self.read() < self.commits.len()
+    }
+
     /// How many commits have a section in the diff.
     pub fn stands(&self) -> usize {
         (self.read() + 1).min(self.commits.len())

@@ -28,21 +28,6 @@ impl<M: Send + 'static> Bg<M> {
         self.waker = Some(waker);
     }
 
-    pub fn spawn(&self, job: impl FnOnce() -> M + Send + 'static) {
-        #[cfg(test)]
-        if self.inert {
-            return;
-        }
-        let tx = self.tx.clone();
-        let waker = self.waker.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(job());
-            if let Some(w) = waker {
-                w();
-            }
-        });
-    }
-
     /// A job with more than one thing to tell; each is taken in as it's told.
     pub fn stream(&self, job: impl FnOnce(&(dyn Fn(M) + Sync)) + Send + 'static) {
         #[cfg(test)]
@@ -60,6 +45,10 @@ impl<M: Send + 'static> Bg<M> {
             };
             job(&tell);
         });
+    }
+
+    pub fn spawn(&self, job: impl FnOnce() -> M + Send + 'static) {
+        self.stream(move |tell| tell(job()));
     }
 
     #[cfg(test)]

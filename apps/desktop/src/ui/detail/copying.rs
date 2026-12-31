@@ -155,7 +155,6 @@ impl Code {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::cell::RefCell;
-    use std::sync::atomic::Ordering;
 
     use rune::{Key, KeyEvent, Mods, PhysicalInput, PointerButton, Runtime};
 
@@ -497,10 +496,8 @@ pub(crate) mod tests {
     }
 
     fn reading(mode: DiffMode) -> Runtime<App> {
-        crate::HEADLESS.store(true, Ordering::Relaxed);
-        prefs::set_ephemeral(Some(prefs::Prefs { diff_mode: mode, experimental_commits_while_loading: true, ..prefs::Prefs::default() }));
-        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
-        rt.update(|s, _| crate::scene_commits_reading(s));
+        let mut rt = window(crate::scene_commits_reading);
+        rt.update(move |_, _| prefs::update(|p| p.diff_mode = mode));
         frames(&mut rt);
         rt
     }
@@ -518,6 +515,7 @@ pub(crate) mod tests {
         let (first, last) = (cells(&rt, OLD_TOKIO)[0], cells(&rt, OLD_SQLX)[0]);
         let copied = drag(&mut rt, start(first), end(last));
         assert!(copied.contains("tokio = { version = \"1.37\"") && copied.contains("sqlx = { version = \"0.7\""), "{copied:?}");
+        // Rune joins drawn text with \u{200b} when every selected row is drawn and plain text when some aren't.
         let plain = |text: Option<String>| text.map(|t| t.replace('\u{200b}', ""));
         let selected = rt.selected_text();
         assert!(selected.as_deref().is_some_and(|t| !t.is_empty()), "{selected:?}");

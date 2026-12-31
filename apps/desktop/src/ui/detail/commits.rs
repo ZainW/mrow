@@ -9,21 +9,10 @@ pub fn on() -> bool {
     prefs::read(|p| p.commits_mode)
 }
 
-/// Whether commits show while their files are still loading (the experimental trial).
-pub fn live() -> bool {
-    prefs::read(|p| p.experimental_commits_while_loading)
-}
-
-const MARKS_WAIT: &str = "Marks wait until all commits have loaded.";
+pub const MARKS_WAIT: &str = "Marks wait until all commits have loaded.";
 
 pub(super) fn waiting_strip(s: &App, p: &Pal, id: &str) -> Option<El> {
-    if !on() || !live() {
-        return None;
-    }
-    let set = s.store.commits.get(id)?.value()?;
-    if set.read() >= set.commits.len() {
-        return None;
-    }
+    s.store.commits.get(id)?.value().filter(|set| on() && set.loading())?;
     Some(super::moved::strip(p, "marks-wait", super::moved::strip_words(p, MARKS_WAIT).a11y_hidden(), el()).role("status").label(MARKS_WAIT))
 }
 
@@ -182,14 +171,13 @@ fn title_of(p: &Pal, commit: &Commit, mark: Option<CommitMark>, size: f32, weigh
     if mark == Some(CommitMark::Skipped) { t.strike(0, commit.title.len(), None) } else { t }
 }
 
-fn toggle_mark(s: &mut App, item: &MergeRequest, sha: &str, want: CommitMark) -> bool {
+fn toggle_mark(s: &mut App, item: &MergeRequest, sha: &str, want: CommitMark) {
     let now = (s.store.commit_mark(item, sha) != Some(want)).then_some(want);
     if !s.store.set_commit_mark(item, sha, now) {
-        s.store.show(STILL_LOADING);
-        return false;
+        s.store.show(MARKS_WAIT);
+        return;
     }
     s.commits_open.remove(&format!("{}|{sha}", item.id));
-    true
 }
 
 fn skip_button(p: &Pal, item: &MergeRequest, sha: &str, mark: Option<CommitMark>) -> El {
@@ -206,9 +194,7 @@ fn skip_button(p: &Pal, item: &MergeRequest, sha: &str, mark: Option<CommitMark>
         .hover(p.hover)
         .help(if mark == Some(CommitMark::Skipped) { "Count it as not skipped" } else { "Set it aside: it folds, and counts as reviewed" })
         .child(text(label).font(ui(12.0, MEDIUM)).color(p.secondary).single_line())
-        .on_press(move |s: &mut App| {
-            toggle_mark(s, &item, &sha, CommitMark::Skipped);
-        });
+        .on_press(move |s: &mut App| toggle_mark(s, &item, &sha, CommitMark::Skipped));
     reach(p, b)
 }
 
@@ -347,9 +333,7 @@ fn viewed_box(p: &Pal, item: &MergeRequest, sha: &str, mark: Option<CommitMark>)
         .radius(6.0)
         .child(box_)
         .child(text("Viewed").font(ui(12.0, MEDIUM)).color(p.secondary).single_line())
-        .on_press(move |s: &mut App| {
-            toggle_mark(s, &item, &sha, CommitMark::Viewed);
-        });
+        .on_press(move |s: &mut App| toggle_mark(s, &item, &sha, CommitMark::Viewed));
     let tip = Tip::new(if on { "Mark as not viewed" } else { "Mark as viewed and fold the commit" }).command("toggle-viewed");
     reach(p, down_the_page(tip, super::viewed_ground(p, b, on)))
 }
@@ -373,10 +357,14 @@ pub(super) fn file_header(p: &Pal, page: &Page, f: usize) -> El {
     row().key(format!("commit-file-{f}")).w_full().center_y().fill(p.paper).label(file.path().to_string()).child(name)
 }
 
-fn here(s: &App, id: &str) -> Option<usize> {
+pub(super) fn here(s: &App, id: &str) -> Option<usize> {
     let spy = s.spies.get(id)?;
     let hunk_commit = spy.hunks.aimed().and_then(|(f, _)| s.store.commits.get(id)?.value()?.owner.get(f).copied());
-    hunk_commit.or(spy.commit_aimed).or(spy.commit)
+    let top = match &spy.landed {
+        Some(landed) => landed.tops.get(&s.windows.here().map(str::to_owned)).copied(),
+        None => spy.commit,
+    };
+    hunk_commit.or(spy.commit_aimed).or(top)
 }
 
 pub fn step(s: &mut App, tx: &mut Tx, by: i64) -> bool {
@@ -391,8 +379,7 @@ pub fn step(s: &mut App, tx: &mut Tx, by: i64) -> bool {
         return true;
     }
     let Some(Loadable::Loaded(set)) = s.store.commits.get(&id) else { return true };
-    let stands = if live() { set.stands() } else { set.commits.len() };
-    let to = step_file(here(s, &id), by, stands);
+    let to = step_file(here(s, &id), by, set.stands());
     go(s, tx, Jump::Commit(to));
     true
 }

@@ -119,7 +119,7 @@ impl Forge {
         }
     }
 
-    pub fn commits(self, item: &MergeRequest, cache: &Mutex<CommitCache>, stop: &AtomicBool, tell: &(dyn Fn(CommitsRead) + Sync)) {
+    pub fn commits(self, item: &MergeRequest, cache: &Mutex<CommitCache>, stop: &AtomicBool, early: bool, tell: &(dyn Fn(CommitsRead) + Sync)) {
         let listed = match self {
             Forge::Gitlab => gitlab::list_commits(item),
             Forge::Github => github::list_commits(item),
@@ -135,19 +135,11 @@ impl Forge {
             Forge::Gitlab => gitlab::files_of_commit(item, sha),
             Forge::Github => github::files_of_commit(item, sha),
         };
-        read_commits(commits, cut, cache, stop, read, tell);
-    }
-
-    pub fn commits_once(self, item: &MergeRequest, cache: &Mutex<CommitCache>, stop: &AtomicBool) -> Result<(Vec<Commit>, Option<Cut>), String> {
-        let (commits, cut) = match self {
-            Forge::Gitlab => gitlab::list_commits(item)?,
-            Forge::Github => github::list_commits(item)?,
-        };
-        let read = |sha: &str| match self {
-            Forge::Gitlab => gitlab::files_of_commit(item, sha),
-            Forge::Github => github::files_of_commit(item, sha),
-        };
-        Ok((with_files(commits, cache, stop, read), cut))
+        if early {
+            read_commits(commits, cut, cache, stop, read, tell);
+        } else {
+            tell(CommitsRead::List(with_files(commits, cache, stop, read), cut));
+        }
     }
 
     pub fn discussions(self, item: &MergeRequest) -> Result<(Vec<Discussion>, bool), String> {

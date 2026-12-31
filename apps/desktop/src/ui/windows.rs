@@ -619,7 +619,7 @@ mod tests {
 
     fn app(on: bool) -> Runtime<App> {
         crate::HEADLESS.store(true, Ordering::Relaxed);
-        prefs::set_ephemeral(Some(Prefs { experimental_windows: on, experimental_commits_while_loading: true, ..Prefs::default() }));
+        prefs::set_ephemeral(Some(Prefs { experimental_windows: on, ..Prefs::default() }));
         let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), Env::new(true, 1.0));
         rt.update(|s, _| crate::scene_to_review(s));
         frames(&mut rt);
@@ -1344,141 +1344,336 @@ mod tests {
         set.commits.iter().enumerate().filter(|(_, c)| rt.state.store.commit_mark(item, &c.sha).is_some()).map(|(i, _)| i).collect()
     }
 
-    #[test]
-    fn the_last_landing_in_a_review_window_on_its_own_request_matches_the_control() {
-        use crate::ui::detail::diff_view::scroll_key;
+    #[derive(Clone, Debug, PartialEq)]
+    struct RowPlace {
+        top: String,
+        top_y: f32,
+        visible: Vec<String>,
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct WindowPlace {
+        main: RowPlace,
+        review: RowPlace,
+    }
+
+    fn row_place_rt(rt: &mut Runtime<App>, id: &str) -> RowPlace {
+        let sk = crate::ui::detail::diff_view::scroll_key(id);
+        let els = rt.elements();
+        let vp = els.iter().find(|e| !e.exiting && e.key.as_deref() == Some("scroll") && e.path.contains(&sk)).expect("the list's scroll viewport").rect;
+        let (top, bottom) = (vp[1], vp[1] + vp[3]);
+        let mut rows: Vec<(String, [f32; 4])> = els
+            .into_iter()
+            .filter(|e| {
+                if e.exiting || !e.path.contains("/rows/") {
+                    return false;
+                }
+                let Some((_, row)) = e.path.split_once("/rows/") else { return false };
+                !row.contains('/') && e.key.as_deref().is_some_and(|k| k.starts_with("df")) && e.rect[1] + e.rect[3] > top + 0.5 && e.rect[1] < bottom - 0.5
+            })
+            .map(|e| (e.key.unwrap_or_default(), [e.rect[0], e.rect[1], e.rect[2], e.rect[3]]))
+            .collect();
+        rows.sort_by(|a, b| a.1[1].total_cmp(&b.1[1]).then(a.1[0].total_cmp(&b.1[0])).then(a.0.cmp(&b.0)));
+        let (first, _) = rows.first().expect("a row at the top");
+        RowPlace { top: first.clone(), top_y: rows[0].1[1] - top, visible: rows.into_iter().map(|(k, _)| k).collect() }
+    }
+
+    fn place_control_rt(rt: &mut Runtime<App>, id: &str, place: &RowPlace) {
+        for _ in 0..8 {
+            let current = row_place_rt(rt, id);
+            if current == *place {
+                return;
+            }
+            if current.top == place.top {
+                let sk = crate::ui::detail::diff_view::scroll_key(id);
+                let offset = rt.scroll_offset_f64(&sk).unwrap_or_default().1;
+                let delta = f64::from(current.top_y - place.top_y);
+                rt.update(|_, tx| tx.scroll_to_instant_f64(sk, 0.0, offset + delta));
+            } else {
+                let sk = crate::ui::detail::diff_view::scroll_key(id);
+                rt.update(|_, tx| tx.scroll_key_to(format!("{}/rows/{}", sk, place.top), place.top_y));
+            }
+            frames(rt);
+        }
+        panic!("control cannot reach place {place:?}; it sits at {:?}", row_place_rt(rt, id));
+    }
+
+    fn window_place(rt: &mut Runtime<App>, key: &str, main_id: &str, review_id: &str) -> WindowPlace {
+        let main = row_place_rt(rt, main_id);
+        let review = rt.with_window(key, |w| row_place_rt(w, review_id)).expect("the window is open");
+        WindowPlace { main, review }
+    }
+
+    fn place_window_control(rt: &mut Runtime<App>, key: &str, main_id: &str, review_id: &str, place: &WindowPlace) {
+        place_control_rt(rt, main_id, &place.main);
+        rt.with_window(key, |w| place_control_rt(w, review_id, &place.review)).expect("the window is open");
+    }
+
+    fn v_key() -> KeyEvent {
+        KeyEvent { key: Key::Text("v".into()), mods: Mods::default() }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Press {
+        Review,
+        Main,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Extra {
+        None,
+        MainCommit1,
+        BottomBoth,
+        FourPxAfterJump,
+        ScrollAfterLanding,
+    }
+
+    #[derive(Clone, Debug)]
+    struct Case {
+        same_request: bool,
+        mode: DiffMode,
+        timing: &'static str,
+        key: Option<Key>,
+        press: Press,
+        review_first: bool,
+        extra: Extra,
+    }
+
+    fn frames_order(rt: &mut Runtime<App>, review_first: bool) {
+        for _ in 0..12 {
+            let keys: Vec<String> = rt.shared_window_keys().into_iter().map(str::to_owned).collect();
+            if review_first {
+                for key in &keys {
+                    rt.with_window(key, |w| w.frame(1.0 / 60.0));
+                }
+                rt.frame(1.0 / 60.0);
+            } else {
+                rt.frame(1.0 / 60.0);
+                for key in &keys {
+                    rt.with_window(key, |w| w.frame(1.0 / 60.0));
+                }
+            }
+        }
+    }
+
+    fn press_in(rt: &mut Runtime<App>, window: &str, press: Press, key: &Option<Key>, v: bool) {
+        let press_one = |rt: &mut Runtime<App>, ev: KeyEvent| match press {
+            Press::Review => {
+                rt.with_window(window, |w| w.key(ev));
+            }
+            Press::Main => {
+                rt.key(ev);
+            }
+        };
+        if let Some(k) = key.clone() {
+            press_one(rt, KeyEvent::from(k));
+        }
+        if v {
+            press_one(rt, v_key());
+        }
+    }
+
+    fn two_window_run(case: Case, press_v: bool) -> (Vec<usize>, WindowPlace) {
+        use crate::ui::detail::diff_view::tests::commit_at_hand_in;
         use crate::ui::detail::{Jump, go};
-        let _serial = crate::test_support::serial();
-        let v = KeyEvent { key: Key::Text("v".into()), mods: Mods::default() };
         let (mut rt, first, second) = commits_app();
-        rt.update(|s, _| s.store.select(Some(second.clone())));
-        frames(&mut rt);
-        let key = open_window(&mut rt, &first);
+        prefs::update(|p| p.diff_mode = case.mode);
+        if !case.same_request {
+            rt.update(|s, _| s.store.select(Some(second.clone())));
+            frames(&mut rt);
+        }
+        let main_id = if case.same_request { first.clone() } else { second.clone() };
+        let window = open_window(&mut rt, &first);
         frames(&mut rt);
         let first_req = asked(&rt, &first);
-        let second_req = asked(&rt, &second);
+        let second_req = if case.same_request { None } else { Some(asked(&rt, &second)) };
         told(&mut rt, &first, first_req, list());
         told(&mut rt, &first, first_req, files_of(0..2));
-        told(&mut rt, &second, second_req, CommitsRead::List(crate::fixtures::commits(), None));
+        if let Some(req) = second_req {
+            told(&mut rt, &second, req, CommitsRead::List(crate::fixtures::commits(), None));
+        }
         frames(&mut rt);
-        rt.with_window(&key, |w| w.update(|s, tx| go(s, tx, Jump::Commit(Some(2)))));
+        rt.with_window(&window, |w| w.update(|s, tx| go(s, tx, Jump::Commit(Some(2)))));
         frames(&mut rt);
-        rt.with_window(&key, |w| w.window_focus(true));
+        match case.extra {
+            Extra::MainCommit1 => {
+                rt.update(|s, tx| go(s, tx, Jump::Commit(Some(1))));
+                frames(&mut rt);
+            }
+            Extra::BottomBoth => {
+                rt.wheel_event(rune::WheelEvent::new(0.0, -100000.0).at(800.0, 500.0).precise(true));
+                frames(&mut rt);
+                rt.with_window(&window, |w| w.wheel_event(rune::WheelEvent::new(0.0, -100000.0).at(800.0, 500.0).precise(true)));
+                frames(&mut rt);
+                rt.wheel_event(rune::WheelEvent::new(0.0, 10.0).at(800.0, 500.0).precise(true));
+                rt.with_window(&window, |w| w.wheel_event(rune::WheelEvent::new(0.0, 10.0).at(800.0, 500.0).precise(true)));
+                frames(&mut rt);
+            }
+            Extra::FourPxAfterJump => {
+                rt.with_window(&window, |w| w.wheel_event(rune::WheelEvent::new(0.0, 4.0).at(600.0, 500.0).precise(true)));
+                frames(&mut rt);
+            }
+            _ => {}
+        }
+        rt.with_window(&window, |w| w.window_focus(true));
         frames(&mut rt);
-        rt.update(|s, _| s.store.bg.send(Msg::Commits { id: first.clone(), request: first_req, read: files_of(2..5) }));
-        rt.with_window(&key, |w| w.key(v.clone()));
-        frames(&mut rt);
-        let trial = window_marks(&rt, &first);
-        let sk = scroll_key(&first);
-        let main_offset = rt.scroll_offset_f64(&sk).unwrap_or_default().1;
-        let review_offset = rt.with_window(&key, |w| w.scroll_offset_f64(&sk)).flatten().unwrap_or_default().1;
+        let main_place = row_place_rt(&mut rt, &main_id);
+        match case.extra {
+            Extra::None | Extra::FourPxAfterJump | Extra::ScrollAfterLanding => {
+                assert!(main_place.top.starts_with("df0"), "{case:?}: main starts at top");
+                assert_eq!(commit_at_hand_in(&rt.state, &first), Some(2), "{case:?}: review is at waiting commit 2");
+            }
+            Extra::MainCommit1 => {
+                assert_eq!(
+                    crate::ui::detail::diff_view::tests::commit_for_row_key(&rt.state, &main_id, &main_place.top),
+                    Some(1),
+                    "{case:?}: main moved to commit 1"
+                );
+            }
+            Extra::BottomBoth => {}
+        }
+        assert!(
+            rt.with_window(&window, |w| w.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("commit-2"))).unwrap(),
+            "{case:?}: review shows the waiting commit"
+        );
+        let send = |rt: &mut Runtime<App>| {
+            let msg = Msg::Commits { id: first.clone(), request: first_req, read: files_of(2..5) };
+            rt.update(|s, tx| {
+                s.store.bg.send(msg);
+                let _ = s.store.poll(0.0);
+                let _ = crate::ui::detail::diff_view::follow(s, tx);
+            });
+        };
+        match case.timing {
+            "landing" => {
+                send(&mut rt);
+                press_in(&mut rt, &window, case.press, &case.key, press_v);
+                frames_order(&mut rt, case.review_first);
+            }
+            "next" => {
+                send(&mut rt);
+                if case.review_first {
+                    rt.with_window(&window, |w| w.frame(1.0 / 60.0));
+                    rt.frame(1.0 / 60.0);
+                } else {
+                    rt.frame(1.0 / 60.0);
+                    rt.with_window(&window, |w| w.frame(1.0 / 60.0));
+                }
+                press_in(&mut rt, &window, case.press, &case.key, press_v);
+                frames_order(&mut rt, case.review_first);
+            }
+            _ => {
+                send(&mut rt);
+                frames_order(&mut rt, case.review_first);
+                if case.extra == Extra::ScrollAfterLanding {
+                    rt.with_window(&window, |w| w.wheel_event(rune::WheelEvent::new(0.0, -300.0).at(600.0, 500.0).precise(true)));
+                    frames_order(&mut rt, case.review_first);
+                    rt.with_window(&window, |w| w.wheel_event(rune::WheelEvent::new(0.0, -300.0).at(600.0, 500.0).precise(true)));
+                    frames_order(&mut rt, case.review_first);
+                }
+                press_in(&mut rt, &window, case.press, &case.key, press_v);
+                frames_order(&mut rt, case.review_first);
+            }
+        }
+        let marks = if press_v { window_marks(&rt, &first) } else { Vec::new() };
+        (marks, window_place(&mut rt, &window, &main_id, &first))
+    }
 
-        let (mut ctrl, cfirst, csecond) = commits_app();
-        ctrl.update(|s, _| s.store.select(Some(csecond.clone())));
+    fn two_window_control(case: Case, place: &WindowPlace) -> (Vec<usize>, Option<usize>, Option<usize>) {
+        use crate::ui::detail::diff_view::tests::{commit_at_hand_in, commit_for_row_key};
+        let (mut ctrl, first, second) = commits_app();
+        prefs::update(|p| p.diff_mode = case.mode);
+        if !case.same_request {
+            ctrl.update(|s, _| s.store.select(Some(second.clone())));
+            frames(&mut ctrl);
+        }
+        let main_id = if case.same_request { first.clone() } else { second.clone() };
+        let window = open_window(&mut ctrl, &first);
         frames(&mut ctrl);
-        let ckey = open_window(&mut ctrl, &cfirst);
+        let first_req = asked(&ctrl, &first);
+        let second_req = if case.same_request { None } else { Some(asked(&ctrl, &second)) };
+        told(&mut ctrl, &first, first_req, CommitsRead::List(crate::fixtures::commits(), None));
+        if let Some(req) = second_req {
+            told(&mut ctrl, &second, req, CommitsRead::List(crate::fixtures::commits(), None));
+        }
         frames(&mut ctrl);
-        let cfirst_req = asked(&ctrl, &cfirst);
-        let csecond_req = asked(&ctrl, &csecond);
-        told(&mut ctrl, &cfirst, cfirst_req, CommitsRead::List(crate::fixtures::commits(), None));
-        told(&mut ctrl, &csecond, csecond_req, CommitsRead::List(crate::fixtures::commits(), None));
-        frames(&mut ctrl);
-        ctrl.update(|_, tx| tx.scroll_to_instant_f64(sk.clone(), 0.0, main_offset));
-        ctrl.with_window(&ckey, |w| {
-            w.update(|_, tx| tx.scroll_to_instant_f64(scroll_key(&cfirst), 0.0, review_offset));
-        });
-        ctrl.with_window(&ckey, |w| w.window_focus(true));
-        frames(&mut ctrl);
-        ctrl.with_window(&ckey, |w| w.key(v));
-        frames(&mut ctrl);
-        let control = window_marks(&ctrl, &cfirst);
-        eprintln!("separate-window control main_offset={main_offset:.2} review_offset={review_offset:.2} control_marks={control:?} trial_marks={trial:?}");
-        assert!(trial.is_empty() || trial == control, "refused or control, not {trial:?} (control {control:?})");
+        place_window_control(&mut ctrl, &window, &main_id, &first, place);
+        ctrl.with_window(&window, |w| w.window_focus(true));
+        frames_order(&mut ctrl, case.review_first);
+        assert_eq!(window_place(&mut ctrl, &window, &main_id, &first), *place, "{case:?}: control sits at both measured row places");
+        let main_screen = commit_for_row_key(&ctrl.state, &main_id, &place.main.top);
+        let review_screen = commit_for_row_key(&ctrl.state, &first, &place.review.top);
+        press_in(&mut ctrl, &window, case.press, &None, true);
+        frames_order(&mut ctrl, case.review_first);
+        let screen = match case.press {
+            Press::Review => review_screen,
+            Press::Main => main_screen,
+        };
+        let _ = commit_at_hand_in(&ctrl.state, &first);
+        (window_marks(&ctrl, &first), screen, if case.press == Press::Review { main_screen } else { review_screen })
+    }
+
+    fn check_two_window_case(case: Case) {
+        let (_, place) = two_window_run(case.clone(), false);
+        let (marks, _) = two_window_run(case.clone(), true);
+        let (control, screen, other_screen) = two_window_control(case.clone(), &place);
+        let expected = screen.map(|c| vec![c]).unwrap_or_default();
+        if control != expected {
+            eprintln!(
+                "MAIN MARKS ANOTHER COMMIT: {case:?} pressed={:?} screen={screen:?} other_screen={other_screen:?} control={control:?} trial={marks:?}",
+                case.press
+            );
+        }
+        eprintln!("two-window {case:?} screen={screen:?} other={other_screen:?} control={control:?} trial={marks:?}");
+        if case.extra == Extra::ScrollAfterLanding {
+            assert_eq!(marks, control, "{case:?}: after a hand scroll, v in the other window equals main");
+        } else if case.timing == "landing" {
+            assert!(
+                marks.is_empty() || marks == expected,
+                "{case:?}: landing frame refused or marked the screen commit, not {marks:?} (screen {expected:?}, control {control:?})"
+            );
+        } else {
+            assert_eq!(marks, expected, "{case:?}: v marks the commit on the pressed window's screen");
+            if control == expected {
+                assert_eq!(marks, control, "{case:?}: and equals the control");
+            }
+        }
+    }
+
+    #[test]
+    fn the_last_landing_in_a_review_window_on_its_own_request_matches_the_control() {
+        let _serial = crate::test_support::serial();
+        for mode in [DiffMode::Unified, DiffMode::Split, DiffMode::Inline] {
+            let base = |timing, key| Case { same_request: false, mode, timing, key, press: Press::Review, review_first: false, extra: Extra::None };
+            for timing in ["landing", "next", "later"] {
+                check_two_window_case(base(timing, None));
+            }
+            for key in [Key::Down, Key::PageDown] {
+                check_two_window_case(base("landing", Some(key)));
+            }
+        }
     }
 
     #[test]
     fn the_last_landing_in_two_windows_matches_the_full_set_control() {
-        use crate::ui::detail::diff_view::{scroll_key, tests::commit_at_hand_in};
-        use crate::ui::detail::{Jump, go};
         let _serial = crate::test_support::serial();
         for mode in [DiffMode::Unified, DiffMode::Split, DiffMode::Inline] {
+            let base = |timing, key, press, review_first, extra| Case { same_request: true, mode, timing, key, press, review_first, extra };
             for timing in ["landing", "next", "later"] {
-                // Trial: partial list and first batch, jump to the waiting commit in the review window, then last landing and v.
-                let (mut rt, first, _) = commits_app();
-                prefs::update(|p| p.diff_mode = mode);
-                frames(&mut rt);
-                let request = asked(&rt, &first);
-                let key = open_window(&mut rt, &first);
-                told(&mut rt, &first, request, list());
-                told(&mut rt, &first, request, files_of(0..2));
-                frames(&mut rt);
-                rt.with_window(&key, |w| w.update(|s, tx| go(s, tx, Jump::Commit(Some(2)))));
-                frames(&mut rt);
-                rt.with_window(&key, |w| w.window_focus(true));
-                frames(&mut rt);
-                let v = KeyEvent { key: Key::Text("v".into()), mods: Mods::default() };
-                rt.with_window(&key, |w| w.key(v.clone()));
-                frames(&mut rt);
-                assert!(window_marks(&rt, &first).is_empty(), "v is refused before the last landing");
-                rt.update(|s, _| {
-                    let item = s.store.item(&first).unwrap().clone();
-                    for c in crate::fixtures::commits().iter().take(2) {
-                        s.store.set_commit_mark(&item, &c.sha, None);
-                    }
-                });
-                frames(&mut rt);
-                let msg = Msg::Commits { id: first.clone(), request, read: files_of(2..5) };
-                match timing {
-                    "landing" => {
-                        rt.update(|s, _| s.store.bg.send(msg));
-                        rt.with_window(&key, |w| w.key(v.clone()));
-                        frames(&mut rt);
-                    }
-                    "next" => {
-                        rt.update(|s, _| s.store.bg.send(msg));
-                        rt.frame(1.0 / 60.0);
-                        rt.with_window(&key, |w| w.key(v.clone()));
-                        frames(&mut rt);
-                    }
-                    _ => {
-                        rt.update(|s, _| s.store.bg.send(msg));
-                        frames(&mut rt);
-                        rt.with_window(&key, |w| w.key(v.clone()));
-                        frames(&mut rt);
-                    }
-                }
-                let trial = window_marks(&rt, &first);
-                let sk = scroll_key(&first);
-                let main_offset = rt.scroll_offset_f64(&sk).unwrap_or_default().1;
-                let review_offset = rt.with_window(&key, |w| w.scroll_offset_f64(&sk)).flatten().unwrap_or_default().1;
-                let target = commit_at_hand_in(&rt.state, &first);
-
-                // Control: the full set in one go, same offsets, focus and window order.
-                let (mut ctrl, cfirst, _) = commits_app();
-                prefs::update(|p| p.diff_mode = mode);
-                frames(&mut ctrl);
-                let creq = asked(&ctrl, &cfirst);
-                let ckey = open_window(&mut ctrl, &cfirst);
-                told(&mut ctrl, &cfirst, creq, CommitsRead::List(crate::fixtures::commits(), None));
-                frames(&mut ctrl);
-                ctrl.update(|_, tx| tx.scroll_to_instant_f64(sk.clone(), 0.0, main_offset));
-                ctrl.with_window(&ckey, |w| {
-                    w.update(|_, tx| tx.scroll_to_instant_f64(scroll_key(&cfirst), 0.0, review_offset));
-                });
-                ctrl.with_window(&ckey, |w| w.window_focus(true));
-                frames(&mut ctrl);
-                ctrl.with_window(&ckey, |w| w.key(v));
-                frames(&mut ctrl);
-                let control = window_marks(&ctrl, &cfirst);
-                let control_target = commit_at_hand_in(&ctrl.state, &cfirst);
-                eprintln!(
-                    "two-window control mode={mode:?} timing={timing} target={target:?} main_offset={main_offset:.2} review_offset={review_offset:.2} control_target={control_target:?} control_marks={control:?} trial_marks={trial:?}"
-                );
-                if timing == "landing" {
-                    assert!(trial.is_empty() || trial == control, "timing {timing}: refused or control, not {trial:?} (control {control:?})");
-                } else {
-                    assert_eq!(trial, control, "timing {timing}: trial marks match the full-set control");
-                }
+                check_two_window_case(base(timing, None, Press::Review, false, Extra::None));
+            }
+            for timing in ["next", "later"] {
+                check_two_window_case(base(timing, None, Press::Review, true, Extra::None));
+            }
+            check_two_window_case(base("later", None, Press::Main, false, Extra::None));
+            check_two_window_case(base("later", None, Press::Main, true, Extra::None));
+            check_two_window_case(base("later", None, Press::Review, false, Extra::MainCommit1));
+            check_two_window_case(base("later", None, Press::Main, false, Extra::MainCommit1));
+            check_two_window_case(base("later", None, Press::Review, false, Extra::BottomBoth));
+            check_two_window_case(base("later", None, Press::Review, false, Extra::FourPxAfterJump));
+            check_two_window_case(base("later", None, Press::Main, false, Extra::ScrollAfterLanding));
+            for key in [Key::Down, Key::PageDown] {
+                check_two_window_case(base("landing", Some(key), Press::Review, false, Extra::None));
             }
         }
     }
@@ -1705,7 +1900,8 @@ mod tests {
         prefs::update(|p| p.experimental_find = true);
         assert_eq!(place(s, "find"), Place::Here);
         assert_eq!(place(s, "filter"), Place::Main { show_request: false });
-        assert_eq!(request_of(&key_of("gitlab:fieldnotes/ledger!214")), Some("gitlab:fieldnotes/ledger!214"));
+        let selected = s.store.selected_id.clone().expect("a selected request");
+        assert_eq!(request_of(&key_of(&selected)), Some(selected.as_str()));
         assert_eq!(request_of(MAIN), None);
     }
 }

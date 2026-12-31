@@ -1008,7 +1008,6 @@ fn scene_commits_reading(s: &mut App) {
     scene_changes(s);
     let mut p = prefs::get();
     p.commits_mode = true;
-    p.experimental_commits_while_loading = true;
     prefs::set_ephemeral(Some(p));
     let id = s.store.selected_id.clone().unwrap_or_default();
     let mut commits = fixtures::commits();
