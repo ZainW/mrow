@@ -486,6 +486,12 @@ impl Discussion {
     pub fn position(&self) -> Option<&Position> {
         self.notes.first().and_then(|n| n.position.as_ref())
     }
+
+    /// A thread that began as a comment held for a review keeps a name made up here until a list
+    /// has it under the forge's own, so nothing can be sent to it.
+    pub fn unnamed(&self) -> bool {
+        self.id.starts_with("draft-") || self.id.starts_with("pc-")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

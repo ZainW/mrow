@@ -8675,3 +8675,4 @@ fn complete_commits_reuse_cache() {
 mod github_patches;
 mod saved_diff;
 mod saved_diff_routes;
+mod submitted_drafts;

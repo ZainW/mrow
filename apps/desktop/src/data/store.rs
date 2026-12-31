@@ -2150,8 +2150,16 @@ impl Store {
             Verdict::Comment if item.my_state == ReviewState::Approved => ReviewState::Approved,
             Verdict::Comment => ReviewState::Reviewed,
         };
-        let mut shown = Outcome::item(item, reviewed(self.me_on(item.forge), state)).and_threads(item, |threads| {
-            threads.iter_mut().flat_map(|t| &mut t.notes).for_each(|n| n.pending = false);
+        let renumbered = item.kind() == Forge::Gitlab;
+        let mut shown = Outcome::item(item, reviewed(self.me_on(item.forge), state)).and_threads(item, move |threads| {
+            for note in threads.iter_mut().flat_map(|t| &mut t.notes).filter(|n| n.pending) {
+                note.pending = false;
+                // GitLab gives the comment another number, and the draft's can be somebody else's
+                // comment. As with `posted`, a negative one can't be edited or deleted.
+                if renumbered {
+                    note.id = -note.id;
+                }
+            }
         });
         shown.review_submitted = true;
         self.review_notes.remove(&item.id);
@@ -2212,7 +2220,7 @@ impl Store {
         let Some(Loadable::Loaded(threads)) = self.discussions.get(&item.id) else { return None };
         let at = threads.iter().position(|t| t.id == thread)?;
         let was = threads[at].clone();
-        let index = was.notes.iter().position(|n| n.id == note && !n.pending)?;
+        let index = was.notes.iter().position(|n| n.id == note && n.id > 0 && !n.pending)?;
         let before = was.notes[index].clone();
         let mut threads = threads.as_ref().clone();
         match body {
