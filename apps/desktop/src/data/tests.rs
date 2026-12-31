@@ -8431,16 +8431,31 @@ mod each_forge {
         ]);
 
         let run = |trial: bool, state: &str, target: Forge| -> Vec<String> {
+            let target_item = if target == Forge::Gitlab { &gl } else { &gh };
+            let other = if target == Forge::Gitlab { Forge::Github } else { Forge::Gitlab };
             let mut p = prefs::Prefs { all_accounts: true, experimental_commits_while_loading: trial, ..Default::default() };
+            if state == "other-disabled" {
+                match other {
+                    Forge::Gitlab => p.gitlab_enabled = false,
+                    Forge::Github => p.github_enabled = false,
+                }
+            }
             p.commit_marks = base_marks.clone();
             let saved = serde_json::to_string(&p).expect("serialize prefs");
             let p: prefs::Prefs = serde_json::from_str(&saved).expect("read prefs back");
             assert_eq!(p.commit_marks, base_marks, "{state} {target:?}: saved marks round trip");
             let mut store = fresh(p);
-            let (gl_fetch, gh_fetch) = start(&mut store);
-            let fetch = |f| if f == Forge::Gitlab { gl_fetch } else { gh_fetch };
-            let target_item = if target == Forge::Gitlab { &gl } else { &gh };
-            let other = if target == Forge::Gitlab { Forge::Github } else { Forge::Gitlab };
+            let (gl_fetch, gh_fetch) = if state == "other-disabled" {
+                store.refresh();
+                (store.fetch_of(Forge::Gitlab), store.fetch_of(Forge::Github))
+            } else {
+                let (gl_fetch, gh_fetch) = start(&mut store);
+                (Some(gl_fetch), Some(gh_fetch))
+            };
+            let fetch = |f| match f {
+                Forge::Gitlab => gl_fetch.expect("GitLab fetch"),
+                Forge::Github => gh_fetch.expect("GitHub fetch"),
+            };
             let (_, target_set) = sets.iter().find(|(f, _)| *f == target).expect("target set");
             let full = target_set.full_commits();
             let cut = target_set.cut;
@@ -8532,6 +8547,14 @@ mod each_forge {
                     store.bg.send(Msg::Commits { id: target_item.id.clone(), request: old, read: CommitsRead::Files(full) });
                     store.poll(0.0);
                 }
+                "other-disabled" => {
+                    land_forge(&mut store, target);
+                    check(&store, &base_marks, "target landed, other switched off", &mut trace);
+                    load(&mut store);
+                    send(&mut store, CommitsRead::List(waiting, cut));
+                    check(&store, &base_marks, "commit list landed, other switched off", &mut trace);
+                    send(&mut store, CommitsRead::Files(full));
+                }
                 _ => unreachable!(),
             }
             check(&store, &base_marks, "after the last commit message", &mut trace);
@@ -8550,7 +8573,7 @@ mod each_forge {
             trace
         };
 
-        for state in ["other-fetching", "other-failed", "own-fetching", "own-failed", "queue-between", "stopped"] {
+        for state in ["other-fetching", "other-failed", "own-fetching", "own-failed", "queue-between", "stopped", "other-disabled"] {
             for target in [Forge::Gitlab, Forge::Github] {
                 let on = run(true, state, target);
                 let off = run(false, state, target);
