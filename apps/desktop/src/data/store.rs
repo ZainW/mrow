@@ -1508,7 +1508,7 @@ impl Store {
     fn reload_displayed_item(&mut self, item: &MergeRequest) {
         self.mark_seen(item);
         if !self.changes_moved(item) {
-            self.load_diffs(item);
+            self.load_diffs(item, None);
         }
         self.load_discussions(item);
     }
@@ -1523,7 +1523,8 @@ impl Store {
         }
         let (diffs, threads) = (!self.diffs.contains_key(&item.id), !self.discussions.contains_key(&item.id));
         if diffs {
-            self.load_diffs(item);
+            let disk = self.saved.disk.clone();
+            self.load_diffs(item, disk);
         }
         if threads {
             self.load_discussions(item);
@@ -1535,7 +1536,7 @@ impl Store {
 
     pub fn reload_details(&mut self, item: &MergeRequest) {
         if matches!(self.diffs.get(&item.id), Some(Loadable::Failed(_))) {
-            self.load_diffs(item);
+            self.load_diffs(item, None);
         }
         if matches!(self.discussions.get(&item.id), Some(Loadable::Failed(_))) {
             self.load_discussions(item);
@@ -1557,7 +1558,7 @@ impl Store {
         self.requests.get(&format!("{kind} {id}")) == Some(&request)
     }
 
-    fn load_diffs(&mut self, item: &MergeRequest) {
+    fn load_diffs(&mut self, item: &MergeRequest, disk: Option<Disk>) {
         if self.offline {
             return;
         }
@@ -1567,7 +1568,7 @@ impl Store {
         let request = self.start_request(format!("diffs {}", item.id));
         self.saved.asked.insert(format!("diffs {}", item.id), item.updated_at);
         let item = item.clone();
-        self.bg.spawn(move || Msg::Diffs { id: item.id.clone(), request, result: item.kind().diffs(&item) });
+        self.bg.spawn(move || Msg::Diffs { id: item.id.clone(), request, result: item.kind().diffs(&item, disk.as_ref()) });
     }
 
     /// What a fetch does, with `result` for the forge's answer.
@@ -1627,7 +1628,7 @@ impl Store {
 
     pub fn reload_changes(&mut self, item: &MergeRequest) {
         let item = self.item(&item.id).cloned().unwrap_or_else(|| item.clone());
-        self.load_diffs(&item);
+        self.load_diffs(&item, None);
         self.load_discussions(&item);
     }
 
@@ -1662,7 +1663,7 @@ impl Store {
         let head = self.read_head(item);
         if head.is_none() {
             self.show(NO_COMMIT);
-            self.load_diffs(item);
+            self.load_diffs(item, None);
         }
         head
     }
@@ -3666,7 +3667,7 @@ impl Store {
         match kept {
             Some(detail) => self.land_cached(item.id.clone(), detail),
             None => {
-                self.load_diffs(&item);
+                self.load_diffs(&item, None);
                 self.load_discussions(&item);
             }
         }
@@ -3810,11 +3811,12 @@ impl Store {
         if self.offline {
             return;
         }
+        let disk = self.saved.disk.clone();
         for item in self.ahead() {
             if self.first_lists_coming(item.kind()) {
                 continue;
             }
-            self.load_diffs(&item);
+            self.load_diffs(&item, disk.clone());
             self.load_discussions(&item);
             self.fetched_ahead.insert(item.id.clone(), Utc::now());
             self.ahead_for_selection.insert(item.id.clone());

@@ -2142,7 +2142,7 @@ fn dump_queue(name: &str) -> i32 {
         );
     }
     if let Some(item) = queue.open.first().or(queue.done.first()) {
-        match forge.diffs(item) {
+        match forge.diffs(item, None) {
             Ok((files, refs)) => println!(
                 "diffs of {}: {} files, {} lines, head={}",
                 item.full_reference(),

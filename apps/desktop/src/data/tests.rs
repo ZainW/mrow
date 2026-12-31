@@ -2153,17 +2153,17 @@ mod saved {
     use crate::data::prefs;
     use crate::data::store::{Account, Loadable, Msg, Store, Written};
 
-    struct Dir(PathBuf, #[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+    pub(super) struct Dir(PathBuf, #[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
 
     impl Dir {
-        fn new(name: &str) -> Dir {
+        pub(super) fn new(name: &str) -> Dir {
             let turn = crate::test_support::serial();
             let path = std::env::temp_dir().join(format!("mrow-saved-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&path);
             Dir(path, turn)
         }
 
-        fn disk(&self) -> Disk {
+        pub(super) fn disk(&self) -> Disk {
             Disk::at(&self.0)
         }
     }
@@ -7890,7 +7890,7 @@ mod each_forge {
         }
     }
 
-    fn parsed(forge: Forge, id: &str, at: &str) -> MergeRequest {
+    pub(super) fn parsed(forge: Forge, id: &str, at: &str) -> MergeRequest {
         let item = match forge {
             Forge::Gitlab => {
                 let raw = serde_json::json!({
@@ -7916,7 +7916,7 @@ mod each_forge {
         item
     }
 
-    fn parsed_list(items: Vec<MergeRequest>, err: Option<&str>) -> Result<QueueResult, String> {
+    pub(super) fn parsed_list(items: Vec<MergeRequest>, err: Option<&str>) -> Result<QueueResult, String> {
         result(&Account { me: Some(crate::data::models::Person::new("me", "Me")), open: items, mine_error: err.map(str::to_string), ..Default::default() })
     }
 
@@ -8582,3 +8582,6 @@ mod each_forge {
         }
     }
 }
+
+mod saved_diff;
+mod saved_diff_routes;

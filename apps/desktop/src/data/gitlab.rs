@@ -1,6 +1,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::cache::Disk;
 use super::cli::{Cli, paged_rest, pages, parallel};
 use super::diff::{DiffLine, LineKind};
 use super::forge::{Forge, QueueResult};
@@ -526,9 +527,17 @@ struct RestDiff {
     generated_file: Option<bool>,
 }
 
-pub fn diffs(item: &MergeRequest) -> Result<(Vec<FileDiff>, Option<DiffRefs>), String> {
-    for _ in 0..2 {
+const DIFF_PAGES: usize = 10;
+
+pub fn diffs(item: &MergeRequest, disk: Option<&Disk>) -> Result<(Vec<FileDiff>, Option<DiffRefs>), String> {
+    for attempt in 0..2 {
         let before = diff_refs(item).ok().flatten();
+        if attempt == 0
+            && let (Some(disk), Some(refs)) = (disk, before.as_ref())
+            && let Some(files) = disk.read_files(item, refs, DIFF_PAGES * 100)
+        {
+            return Ok((files, Some(refs.clone())));
+        }
         let files = file_diffs(item)?;
         let after = diff_refs(item).ok().flatten();
         if before == after {
@@ -539,7 +548,7 @@ pub fn diffs(item: &MergeRequest) -> Result<(Vec<FileDiff>, Option<DiffRefs>), S
 }
 
 fn file_diffs(item: &MergeRequest) -> Result<Vec<FileDiff>, String> {
-    let files: Vec<RestDiff> = paged_rest(&item.cli(), &format!("{}/diffs", base(item)), 10)?;
+    let files: Vec<RestDiff> = paged_rest(&item.cli(), &format!("{}/diffs", base(item)), DIFF_PAGES)?;
     Ok(files.into_iter().map(file_diff).collect())
 }
 

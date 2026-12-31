@@ -124,10 +124,10 @@ impl Forge {
         }
     }
 
-    pub fn diffs(self, item: &MergeRequest) -> Result<(Vec<FileDiff>, Option<DiffRefs>), String> {
+    pub fn diffs(self, item: &MergeRequest, disk: Option<&super::cache::Disk>) -> Result<(Vec<FileDiff>, Option<DiffRefs>), String> {
         match self {
-            Forge::Gitlab => gitlab::diffs(item),
-            Forge::Github => github::diffs(item),
+            Forge::Gitlab => gitlab::diffs(item, disk),
+            Forge::Github => github::diffs(item, disk),
         }
     }
 
