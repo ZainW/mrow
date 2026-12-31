@@ -153,7 +153,7 @@ impl Code {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::RefCell;
 
     use rune::{Key, KeyEvent, Mods, PhysicalInput, PointerButton, Runtime};
@@ -212,7 +212,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
     }
 
-    fn copy_over(rt: &mut Runtime<App>) -> String {
+    pub(crate) fn copy_over(rt: &mut Runtime<App>) -> String {
         let clipboard = rune::clipboard::memory();
         clipboard.set_text("before");
         rt.use_clipboard(&clipboard);
@@ -493,6 +493,69 @@ mod tests {
         assert_eq!(drag(&mut rt, (x + 14.5, y + 30.0), (x + w - 1.0, y + 30.0)), "-> Result<()> {");
         let copied = drag(&mut rt, (x + 14.5 + 7.2, y + 30.0), (x + w - 1.0, y + 30.0));
         assert_eq!(copied, "> Result<()> {", "the second row begins fourteen points in");
+    }
+
+    fn reading(mode: DiffMode) -> Runtime<App> {
+        let mut rt = window(crate::scene_commits_reading);
+        rt.update(move |s, _| {
+            prefs::update(|p| p.diff_mode = mode);
+            let id = s.store.selected_id.clone().unwrap();
+            if let Some(Loadable::Loaded(set)) = s.store.commits.get_mut(&id) {
+                Rc::make_mut(set).early = true;
+            }
+        });
+        frames(&mut rt);
+        rt
+    }
+
+    fn land(rt: &mut Runtime<App>, n: usize) {
+        rt.update(|s, _| crate::land_commits_reading(s, n));
+        frames(rt);
+    }
+
+    const OLD_TOKIO: &str = "tokio = { version = \"1.37\", features = [\"rt-multi-thread\", \"macros\"] }";
+    const OLD_SQLX: &str = "sqlx = { version = \"0.7\", features = [\"postgres\", \"runtime-tokio\"] }";
+
+    fn selection_survives_landing(mode: DiffMode) {
+        let mut rt = reading(mode);
+        let (first, last) = (cells(&rt, OLD_TOKIO)[0], cells(&rt, OLD_SQLX)[0]);
+        let copied = drag(&mut rt, start(first), end(last));
+        assert!(copied.contains("tokio = { version = \"1.37\"") && copied.contains("sqlx = { version = \"0.7\""), "{copied:?}");
+        // Rune joins drawn text with \u{200b} when every selected row is drawn and plain text when some aren't.
+        let plain = |text: Option<String>| text.map(|t| t.replace('\u{200b}', ""));
+        let selected = rt.selected_text();
+        assert!(selected.as_deref().is_some_and(|t| !t.is_empty()), "{selected:?}");
+        land(&mut rt, 1);
+        assert_eq!(plain(rt.selected_text()), plain(selected.clone()), "{mode:?}: the selection survives the first landing");
+        assert_eq!(copy_over(&mut rt), copied, "{mode:?}: and copies the same text");
+        land(&mut rt, 2);
+        assert_eq!(plain(rt.selected_text()), plain(selected), "{mode:?}: the selection survives the second landing");
+        assert_eq!(copy_over(&mut rt), copied, "{mode:?}: and copies the same text");
+    }
+
+    #[test]
+    fn a_text_selection_in_a_commit_survives_files_landing_in_two_steps() {
+        let _serial = crate::test_support::serial();
+        selection_survives_landing(DiffMode::Unified);
+    }
+
+    #[test]
+    fn a_split_text_selection_in_a_commit_survives_files_landing_in_two_steps() {
+        let _serial = crate::test_support::serial();
+        selection_survives_landing(DiffMode::Split);
+    }
+
+    #[test]
+    fn a_selection_after_files_land_reaches_the_new_commit_files() {
+        let _serial = crate::test_support::serial();
+        let mut rt = reading(DiffMode::Unified);
+        land(&mut rt, 3);
+        let line = cells(&rt, "axum = \"0.7\"")[0];
+        click(&mut rt, start(line), PointerButton::Primary);
+        command(&mut rt, 'a');
+        let copied = copy_over(&mut rt);
+        assert!(copied.contains("axum = \"0.7\""), "{copied}");
+        assert!(copied.contains("Rows read from the replica a batch at a time."), "the new commit's file is copied: {copied}");
     }
 
     #[test]

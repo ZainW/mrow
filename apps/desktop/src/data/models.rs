@@ -337,6 +337,8 @@ pub enum FilesRead {
     Whole,
     Capped,
     Failed(String),
+    /// Its files haven't been read yet, which isn't the same as having none.
+    Waiting,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -380,6 +382,7 @@ pub struct CommitSet {
     pub spans: Vec<std::ops::Range<usize>>,
     pub owner: Vec<usize>,
     pub cut: Option<Cut>,
+    pub early: bool,
 }
 
 impl CommitSet {
@@ -395,6 +398,51 @@ impl CommitSet {
         set.files = std::rc::Rc::new(all);
         set.commits = commits;
         set
+    }
+
+    /// How many commits from the first on have been read.
+    pub fn read(&self) -> usize {
+        self.commits.iter().position(|c| matches!(c.files_read, FilesRead::Waiting)).unwrap_or(self.commits.len())
+    }
+
+    /// Whether some commits' files are still to come. Nothing may mark a commit until then.
+    pub fn loading(&self) -> bool {
+        self.read() < self.commits.len()
+    }
+
+    /// How many commits have a section in the diff.
+    pub fn stands(&self) -> usize {
+        (self.read() + 1).min(self.commits.len())
+    }
+
+    /// Puts these at `read()..`, appending their files.
+    pub fn land(&mut self, mut read: Vec<Commit>) {
+        let at = self.read();
+        read.truncate(self.commits.len().saturating_sub(at));
+        if read.is_empty() {
+            return;
+        }
+        let count = read.len();
+        let files = std::rc::Rc::make_mut(&mut self.files);
+        for (i, mut commit) in read.into_iter().enumerate() {
+            let c = at + i;
+            let own = std::mem::take(&mut commit.files);
+            let start = files.len();
+            files.extend(own);
+            let len = files.len() - start;
+            let span = start..start + len;
+            if c < self.spans.len() {
+                self.spans[c] = span;
+            } else {
+                self.spans.push(span);
+            }
+            self.owner.extend(std::iter::repeat_n(c, len));
+            self.commits[c] = commit;
+        }
+        let end = files.len();
+        for span in self.spans.iter_mut().skip(at + count) {
+            *span = end..end;
+        }
     }
 }
 

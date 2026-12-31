@@ -150,7 +150,7 @@ pub fn at(line: &DiffLine) -> Option<LineRef> {
 }
 
 /// Where a file's lines are: its hunk headers, and each numbered line by side.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Lines {
     pub headers: Vec<usize>,
     old: Vec<(u32, usize)>,

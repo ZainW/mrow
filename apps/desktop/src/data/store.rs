@@ -10,7 +10,7 @@ use super::analysis;
 use super::bg::Bg;
 use super::cache::{self, Detail, Disk, SavedAccount, SavedQueue};
 use super::diff::{self, DiffLine};
-use super::forge::{CommitCache, Forge, QueueResult};
+use super::forge::{CommitCache, CommitsRead, Forge, QueueResult};
 use super::github;
 use super::inbox::{self, Event, Notice};
 use super::mine::{self, Stack, Standing, Status, WalkStep};
@@ -183,7 +183,7 @@ pub enum Msg {
     Threads { id: String, request: u64, result: Result<(Vec<Discussion>, bool), String> },
     Resolved { id: String, thread: String, resolved: bool, result: Result<(), String> },
     Done { result: Result<(), String>, message: String, refresh: bool, reload: Option<MergeRequest>, ticket: Option<u64> },
-    Commits { id: String, request: u64, result: Result<(Vec<Commit>, Option<Cut>), String> },
+    Commits { id: String, request: u64, read: CommitsRead },
     Jobs { id: String, request: u64, result: Result<Vec<Job>, String> },
     Retried { id: String, job: i64, name: String, was: PipelineStatus, result: Result<(), String> },
     JobLog { key: String, request: u64, result: Result<JobLog, String> },
@@ -1139,7 +1139,10 @@ impl Store {
         (count(CommitMark::Viewed), count(CommitMark::Skipped))
     }
 
-    pub fn set_commit_mark(&mut self, item: &MergeRequest, sha: &str, mark: Option<CommitMark>) {
+    pub fn set_commit_mark(&mut self, item: &MergeRequest, sha: &str, mark: Option<CommitMark>) -> bool {
+        if self.commits.get(&item.id).and_then(Loadable::value).is_some_and(|set| set.loading()) {
+            return false;
+        }
         let marks = self.commit_marks.entry(item.id.clone()).or_default();
         match mark {
             Some(mark) => marks.insert(sha.to_string(), mark),
@@ -1154,6 +1157,7 @@ impl Store {
             let marks = self.commit_marks.clone();
             prefs::update(|p| p.commit_marks = marks);
         }
+        true
     }
 
     /// Reads a request's commits, and stops reading those of requests no window shows (`on_screen`).
@@ -1171,7 +1175,11 @@ impl Store {
         self.commit_crawls.insert(item.id.clone(), stop.clone());
         let cache = self.commit_cache.clone();
         let item = item.clone();
-        self.bg.spawn(move || Msg::Commits { id: item.id.clone(), request, result: item.kind().commits(&item, &cache, &stop) });
+        let early = prefs::read(|p| p.experimental_commits_while_loading);
+        self.bg.stream(move |tell| {
+            let id = item.id.clone();
+            item.kind().commits(&item, &cache, &stop, early, &|read| tell(Msg::Commits { id: id.clone(), request, read }));
+        });
     }
 
     pub fn reload_commits(&mut self, item: &MergeRequest, on_screen: &[String]) {
@@ -1538,6 +1546,11 @@ impl Store {
         let n = self.requests.entry(key).or_insert(0);
         *n += 1;
         *n
+    }
+
+    #[cfg(test)]
+    pub(crate) fn commits_request(&self, id: &str) -> Option<u64> {
+        self.requests.get(&format!("commits {id}")).copied()
     }
 
     fn is_latest(&self, kind: &str, id: &str, request: u64) -> bool {
@@ -2511,19 +2524,32 @@ impl Store {
                         self.finished.insert(t, ok);
                     }
                 }
-                Msg::Commits { id, request, result } => {
+                Msg::Commits { id, request, read } => {
                     if self.requests.get(&format!("commits {id}")) != Some(&request) {
                         continue;
                     }
-                    self.commit_crawls.remove(&id);
-                    match result {
-                        Ok((commits, cut)) => {
-                            let set = CommitSet { cut, ..CommitSet::new(commits) };
-                            self.commits.insert(id, Loadable::Loaded(Rc::new(set)));
+                    match read {
+                        CommitsRead::List(commits, cut) => {
+                            let mut set = CommitSet { cut, ..CommitSet::new(commits) };
+                            set.early = set.loading() || prefs::read(|p| p.experimental_commits_while_loading);
+                            self.commits.insert(id.clone(), Loadable::Loaded(Rc::new(set)));
                         }
-                        Err(e) => {
-                            self.commits.insert(id, Loadable::Failed(e));
+                        CommitsRead::Files(read) => {
+                            if let Some(Loadable::Loaded(set)) = self.commits.get_mut(&id) {
+                                Rc::make_mut(set).land(read);
+                            }
                         }
+                        CommitsRead::Failed(e) => {
+                            self.commits.insert(id.clone(), Loadable::Failed(e));
+                        }
+                    }
+                    let done = match self.commits.get(&id) {
+                        Some(Loadable::Failed(_)) => true,
+                        Some(Loadable::Loaded(set)) => set.read() == set.commits.len(),
+                        _ => false,
+                    };
+                    if done {
+                        self.commit_crawls.remove(&id);
                     }
                 }
                 Msg::Jobs { id, request, result } => self.landed_jobs(id, request, result),

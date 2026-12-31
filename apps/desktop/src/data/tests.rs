@@ -3565,6 +3565,695 @@ fn a_push_reads_only_the_new_commits_files() {
 }
 
 #[test]
+fn commits_are_told_as_a_list_first_and_files_finishing_out_of_order_are_told_in_order_once() {
+    use super::forge::{CommitCache, CommitsRead, read_commits};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let commits = super::github::commit_list(GITHUB_COMMITS.as_bytes()).unwrap();
+    let expected: Vec<String> = commits.iter().map(|c| c.sha.clone()).collect();
+    let cache = Mutex::new(CommitCache::default());
+    let told = Mutex::new(Vec::new());
+    let finished = AtomicUsize::new(0);
+    let read = |sha: &str| {
+        assert!(matches!(told.lock().unwrap().first(), Some(CommitsRead::List(..))), "the list is told before any read");
+        if sha.starts_with('1') {
+            while finished.load(Ordering::Relaxed) == 0 {
+                std::thread::yield_now();
+            }
+        } else {
+            finished.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok((vec![commit_file(&format!("{sha}.rs"))], false))
+    };
+    read_commits(commits, None, &cache, &AtomicBool::new(false), read, &|msg| told.lock().unwrap().push(msg));
+    let told = told.into_inner().unwrap();
+    assert!(matches!(told[0], CommitsRead::List(..)));
+    let mut seen = Vec::new();
+    for msg in told.into_iter().skip(1) {
+        match msg {
+            CommitsRead::Files(run) => seen.extend(run.into_iter().map(|c| c.sha)),
+            CommitsRead::List(..) => panic!("the list was told twice"),
+            CommitsRead::Failed(e) => panic!("a read failed: {e}"),
+        }
+    }
+    assert_eq!(seen, expected, "files are told in commit order, each once");
+}
+
+#[test]
+fn commits_in_the_middle_are_told_in_runs_several_times_what_is_shown() {
+    use super::forge::{CommitCache, CommitsRead, read_commits};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let commits: Vec<Commit> = (0..250).map(|i| Commit::new(format!("{i:040}"), "m", Person::new("a", "A"), Utc::now(), Vec::new())).collect();
+    let expected: Vec<String> = commits.iter().map(|c| c.sha.clone()).collect();
+    let first_sha = commits[0].sha.clone();
+    let cache = Mutex::new(CommitCache::default());
+    let told = Mutex::new(Vec::new());
+    let first = AtomicBool::new(false);
+    let read = |sha: &str| {
+        if sha != first_sha {
+            while !first.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+        }
+        Ok((Vec::new(), false))
+    };
+    let tell = |msg: CommitsRead| {
+        if matches!(msg, CommitsRead::Files(_)) {
+            first.store(true, Ordering::SeqCst);
+        }
+        told.lock().unwrap().push(msg);
+    };
+    read_commits(commits, None, &cache, &AtomicBool::new(false), &read, &tell);
+    let told = told.into_inner().unwrap();
+    assert!(matches!(told[0], CommitsRead::List(..)));
+    let mut runs: Vec<Vec<String>> = Vec::new();
+    for msg in told.into_iter().skip(1) {
+        match msg {
+            CommitsRead::Files(run) => runs.push(run.into_iter().map(|c| c.sha).collect()),
+            CommitsRead::List(..) => panic!("the list was told twice"),
+            CommitsRead::Failed(e) => panic!("a read failed: {e}"),
+        }
+    }
+    assert!(!runs.is_empty() && runs.iter().all(|run| !run.is_empty()));
+    assert!(runs[0].len() < expected.len(), "the first run is told before all are read");
+    assert_eq!(runs.iter().flatten().cloned().collect::<Vec<_>>(), expected, "the runs concatenate to every commit in order, each once");
+    assert!(runs.len() <= 6, "{} runs after the list", runs.len());
+}
+
+#[test]
+fn after_a_push_commits_read_before_come_with_the_list_and_only_the_new_ones_are_read() {
+    use super::forge::{CommitCache, CommitsRead, read_commits};
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+    let first = super::github::commit_list(GITHUB_COMMITS.as_bytes()).unwrap();
+    let cache = Mutex::new(CommitCache::default());
+    let seen = Mutex::new(Vec::new());
+    let read = |sha: &str| {
+        seen.lock().unwrap().push(sha.to_string());
+        Ok((vec![commit_file(&format!("{sha}.rs"))], sha.starts_with('1')))
+    };
+    let told = Mutex::new(Vec::new());
+    read_commits(first[..1].to_vec(), None, &cache, &AtomicBool::new(false), &read, &|msg| told.lock().unwrap().push(msg));
+    assert_eq!(seen.lock().unwrap().as_slice(), [first[0].sha.as_str()]);
+    seen.lock().unwrap().clear();
+    told.lock().unwrap().clear();
+
+    read_commits(first.clone(), None, &cache, &AtomicBool::new(false), &read, &|msg| told.lock().unwrap().push(msg));
+    assert_eq!(seen.lock().unwrap().as_slice(), [first[1].sha.as_str()], "only the new commit's files were read");
+    let told = told.into_inner().unwrap();
+    let list = match &told[0] {
+        CommitsRead::List(commits, _) => commits,
+        _ => panic!("the list comes first"),
+    };
+    assert_eq!(list[0].files_read, FilesRead::Capped, "the first commit came with its files, cap and all");
+    assert_eq!(list[0].files[0].new_path, format!("{}.rs", first[0].sha));
+    assert_eq!(list[1].files_read, FilesRead::Waiting);
+    assert!(list[1].files.is_empty());
+    let files: Vec<Commit> = told
+        .into_iter()
+        .skip(1)
+        .flat_map(|msg| match msg {
+            CommitsRead::Files(run) => run,
+            _ => panic!("only files follow the list"),
+        })
+        .collect();
+    assert_eq!(files.iter().map(|c| c.sha.as_str()).collect::<Vec<_>>(), [first[1].sha.as_str()]);
+}
+
+#[test]
+fn landing_commits_in_the_store_makes_the_same_set_and_keeps_the_crawl_until_the_last() {
+    use super::forge::CommitsRead;
+    use super::prefs;
+    use super::store::{Loadable, Msg, Store};
+    let _serial = crate::test_support::serial();
+    prefs::set_ephemeral(Some(prefs::Prefs::default()));
+    let (accounts, ..) = crate::fixtures::load();
+    let item = accounts[&Forge::Gitlab].open[0].clone();
+    let other = accounts[&Forge::Gitlab].open[1].clone();
+    let full = crate::fixtures::commits();
+    let mut waiting = full.clone();
+    for commit in &mut waiting {
+        commit.set_files(Vec::new());
+        commit.files_read = FilesRead::Waiting;
+    }
+    let cut = Some(Cut::Oldest);
+    let store = |item: &MergeRequest| {
+        let mut store = Store::default();
+        store.offline = false;
+        store.bg.inert = true;
+        store.load_commits_if_needed(item, &[]);
+        store
+    };
+
+    let mut s = store(&item);
+    s.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::List(waiting.clone(), cut) });
+    s.poll(0.0);
+    s.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::Files(full[..2].to_vec()) });
+    s.poll(0.0);
+    s.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::Files(full[2..].to_vec()) });
+    s.poll(0.0);
+    let expected = CommitSet { cut, early: true, ..CommitSet::new(full.clone()) };
+    assert_eq!(s.commits[&item.id].value().unwrap().as_ref(), &expected);
+    let before = s.commits[&item.id].value().unwrap().clone();
+    s.bg.send(Msg::Commits { id: item.id.clone(), request: 9, read: CommitsRead::Files(full[..1].to_vec()) });
+    s.poll(0.0);
+    assert_eq!(s.commits[&item.id].value().unwrap(), &before, "files of a stale request change nothing");
+
+    let mut failed = store(&item);
+    failed.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::Failed("HTTP 502".into()) });
+    failed.poll(0.0);
+    assert!(matches!(&failed.commits[&item.id], Loadable::Failed(e) if e == "HTTP 502"));
+
+    let mut partial = store(&item);
+    partial.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::List(waiting.clone(), cut) });
+    partial.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::Files(full[..2].to_vec()) });
+    partial.poll(0.0);
+    partial.load_commits_if_needed(&other, &[]);
+    assert!(!partial.commits.contains_key(&item.id), "the crawl is kept until the last commit");
+    assert!(matches!(partial.commits.get(&other.id), Some(Loadable::Loading)));
+
+    let mut done = store(&item);
+    done.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::List(waiting, cut) });
+    done.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::Files(full) });
+    done.poll(0.0);
+    done.load_commits_if_needed(&other, &[]);
+    assert!(done.commits.contains_key(&item.id), "the crawl is over once every commit is read");
+    assert!(matches!(done.commits.get(&other.id), Some(Loadable::Loading)));
+}
+
+#[test]
+fn commits_while_loading_off_takes_one_full_list_and_shows_nothing_before() {
+    use super::forge::CommitsRead;
+    use super::prefs;
+    use super::store::{Loadable, Msg, Store};
+    let _serial = crate::test_support::serial();
+    prefs::set_ephemeral(Some(prefs::Prefs::default()));
+    let (accounts, ..) = crate::fixtures::load();
+    let item = accounts[&Forge::Gitlab].open[0].clone();
+    let other = accounts[&Forge::Gitlab].open[1].clone();
+    let full = crate::fixtures::commits();
+    let cut = Some(Cut::Oldest);
+    let store = |item: &MergeRequest| {
+        let mut store = Store::default();
+        store.offline = false;
+        store.bg.inert = true;
+        store.load_commits_if_needed(item, &[]);
+        store
+    };
+    let mut s = store(&item);
+    assert!(matches!(s.commits[&item.id], Loadable::Loading), "nothing is loaded before the list");
+    s.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::List(full.clone(), cut) });
+    s.poll(0.0);
+    let expected = CommitSet { cut, ..CommitSet::new(full.clone()) };
+    assert_eq!(s.commits[&item.id].value().unwrap().as_ref(), &expected, "the one full list is the whole set");
+
+    let mut failed = store(&item);
+    failed.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::Failed("HTTP 502".into()) });
+    failed.poll(0.0);
+    assert!(matches!(&failed.commits[&item.id], Loadable::Failed(e) if e == "HTTP 502"));
+
+    let mut stopped = store(&item);
+    assert!(matches!(stopped.commits[&item.id], Loadable::Loading));
+    stopped.stop_loading_commits(&item.id);
+    assert!(!stopped.commits.contains_key(&item.id), "stopping before the list drops the loading request");
+    stopped.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::List(full.clone(), cut) });
+    stopped.poll(0.0);
+    assert!(!stopped.commits.contains_key(&item.id), "a late full list from a stopped load is ignored");
+
+    let mut two = store(&item);
+    two.load_commits_if_needed(&other, &[item.id.clone()]);
+    let other_req = two.commits_request(&other.id).expect("the other request");
+    assert!(matches!(two.commits[&item.id], Loadable::Loading) && matches!(two.commits[&other.id], Loadable::Loading));
+    two.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::List(full.clone(), cut) });
+    two.poll(0.0);
+    assert!(two.commits[&item.id].value().is_some(), "one request finishes on its own");
+    assert!(matches!(two.commits[&other.id], Loadable::Loading), "the other still waits for its list");
+    two.bg.send(Msg::Commits { id: other.id.clone(), request: other_req, read: CommitsRead::List(full.clone(), cut) });
+    two.poll(0.0);
+    assert_eq!(two.commits[&other.id].value().unwrap().as_ref(), &expected);
+}
+
+#[test]
+fn commits_while_loading_guard_refuses_every_commit_until_the_last_landing_and_reads_the_set() {
+    use super::forge::CommitsRead;
+    use super::prefs;
+    use super::store::{Msg, Store};
+    let _serial = crate::test_support::serial();
+    prefs::set_ephemeral(Some(prefs::Prefs::default()));
+    let (accounts, ..) = crate::fixtures::load();
+    let item = accounts[&Forge::Gitlab].open[0].clone();
+    let other = accounts[&Forge::Gitlab].open[1].clone();
+    let full = crate::fixtures::commits();
+    let mut waiting = full.clone();
+    for commit in &mut waiting {
+        commit.set_files(Vec::new());
+        commit.files_read = FilesRead::Waiting;
+    }
+    let cut = Some(Cut::Oldest);
+    let store = |item: &MergeRequest| {
+        let mut store = Store::default();
+        store.offline = false;
+        store.bg.inert = true;
+        store.load_commits_if_needed(item, &[]);
+        store
+    };
+    let mut s = store(&item);
+    s.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::List(waiting.clone(), cut) });
+    s.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::Files(full[..2].to_vec()) });
+    s.poll(0.0);
+    assert_eq!(s.commits[&item.id].value().map(|set| (set.read(), set.commits.len())), Some((2, full.len())));
+    for c in [0usize, 1, 2] {
+        let sha = full[c].sha.clone();
+        assert!(!s.set_commit_mark(&item, &sha, Some(CommitMark::Viewed)), "commit {c} is refused while the request is partial");
+        assert_eq!(s.commit_mark(&item, &sha), None);
+    }
+    prefs::update(|p| p.experimental_commits_while_loading = true);
+    assert!(!s.set_commit_mark(&item, &full[0].sha, Some(CommitMark::Viewed)), "the guard reads the partial set, not the switch");
+    prefs::update(|p| p.experimental_commits_while_loading = false);
+    assert!(!s.set_commit_mark(&item, &full[0].sha, Some(CommitMark::Viewed)), "nor when the switch is off again");
+    s.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::Files(full[2..].to_vec()) });
+    s.poll(0.0);
+    assert!(s.set_commit_mark(&item, &full[0].sha, Some(CommitMark::Viewed)));
+    assert_eq!(s.commit_mark(&item, &full[0].sha), Some(CommitMark::Viewed));
+
+    let mut off = store(&other);
+    off.bg.send(Msg::Commits { id: other.id.clone(), request: 1, read: CommitsRead::List(full.clone(), cut) });
+    off.poll(0.0);
+    assert!(off.set_commit_mark(&other, &full[0].sha, Some(CommitMark::Viewed)), "a full list opens the guard at once");
+}
+
+#[test]
+fn commits_while_loading_chooses_early_from_the_switch_at_load_start() {
+    use super::prefs;
+    use super::store::{Loadable, Store};
+    use std::io::Write;
+    use std::process::Command;
+    let _serial = crate::test_support::serial();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            prefs::set_ephemeral(Some(prefs::Prefs::default()));
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let folder = std::env::temp_dir().join(format!("mrow-commits-early-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let _cleanup = Cleanup(folder.clone());
+    let started = folder.join("started");
+    let script = folder.join("glab");
+    let sha = "a1f3c09a1f3c09a1f3c09a1f3c09a1f3c09a1f3c09";
+    let body = format!(
+        "#!/bin/sh\ncase \"$*\" in\n  *\"/repository/commits/\"*\"/diff\"*) touch '{}'; sleep 0.6; printf '[]' ;;\n  *\"/commits?\"*) printf '[{{\"id\":\"{}\",\"message\":\"m\",\"author_name\":\"A\",\"authored_date\":\"2024-01-01T00:00:00Z\"}}]' ;;\n  *) printf '[]' ;;\nesac\n",
+        started.display(),
+        sha
+    );
+    let mut child = Command::new("sh").args(["-c", r#"cat > "$1" && chmod +x "$1""#, "sh"]).arg(&script).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
+    assert!(child.wait().unwrap().success());
+    let (accounts, ..) = crate::fixtures::load();
+    let item = accounts[&Forge::Gitlab].open[0].clone();
+    let start = |pref: bool| {
+        prefs::set_ephemeral(Some(prefs::Prefs {
+            glab_path: script.to_string_lossy().into_owned(),
+            experimental_commits_while_loading: pref,
+            ..prefs::Prefs::default()
+        }));
+        let _ = std::fs::remove_file(&started);
+        let mut store = Store::default();
+        store.offline = false;
+        store.load_commits_if_needed(&item, &[]);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !started.exists() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(started.exists(), "the file read started");
+        store
+    };
+    let wait_full = |store: &mut Store| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        loop {
+            store.poll(0.0);
+            if store.commits.get(&item.id).and_then(Loadable::value).is_some_and(|set| !set.loading()) {
+                break;
+            }
+            assert!(std::time::Instant::now() < until, "the load finished");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+
+    let mut off = start(false);
+    off.poll(0.0);
+    assert!(matches!(off.commits[&item.id], Loadable::Loading), "off waits for with_files to finish before telling anything");
+    wait_full(&mut off);
+    let off_set = off.commits[&item.id].value().unwrap();
+    assert_eq!(off_set.commits.len(), 1);
+    assert_eq!(off_set.commits[0].files_read, FilesRead::Whole);
+
+    let mut on = start(true);
+    on.poll(0.0);
+    let partial = on.commits[&item.id].value().expect("on tells the list before the files are read");
+    assert_eq!((partial.commits.len(), partial.read()), (1, 0), "the list lands first");
+    assert!(matches!(partial.commits[0].files_read, FilesRead::Waiting));
+    wait_full(&mut on);
+    let on_set = on.commits[&item.id].value().unwrap();
+    assert_eq!(on_set.commits.len(), 1);
+    assert_eq!(on_set.commits[0].files_read, FilesRead::Whole);
+}
+
+#[test]
+fn realistic_forge_answers_parse_through_the_real_pages_and_parsers() {
+    use super::cli::{REPLIES, TAPE};
+    use super::forge::{CommitsRead, Forge};
+    use crate::test_support::commits as real;
+    struct Cleanup;
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            *TAPE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            REPLIES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
+    }
+    let _serial = crate::test_support::serial();
+    let _cleanup = Cleanup;
+    for r in real::all() {
+        let empty_files = if r.item.kind() == Forge::Gitlab { "[]" } else { "{}" };
+        let list_replies = |pages: &[Vec<u8>]| {
+            let mut out = Vec::new();
+            for i in 0..3 {
+                let raw = pages.get(i).map(|p| String::from_utf8(p.clone()).unwrap()).unwrap_or_else(|| "[]".to_string());
+                let marker: &'static str = match i {
+                    0 => "commits?per_page=100&page=1",
+                    1 => "commits?per_page=100&page=2",
+                    _ => "commits?per_page=100&page=3",
+                };
+                out.push((marker, Ok(raw)));
+            }
+            out
+        };
+        {
+            *TAPE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Vec::new());
+            let mut replies = REPLIES.lock().unwrap_or_else(|e| e.into_inner());
+            replies.clear();
+            replies.extend(list_replies(&r.commit_pages));
+            drop(replies);
+            let listed = match r.item.kind() {
+                Forge::Gitlab => super::gitlab::list_commits(&r.item),
+                Forge::Github => super::github::list_commits(&r.item),
+            }
+            .unwrap();
+            assert_eq!(listed.0, r.commits, "{}: list_commits matches commit_list page by page", r.label);
+            assert_eq!(listed.1, r.cut, "{}: cut", r.label);
+        }
+        {
+            *TAPE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Vec::new());
+            let mut replies = REPLIES.lock().unwrap_or_else(|e| e.into_inner());
+            replies.clear();
+            for i in 0..3 {
+                let raw = r.fail_file_pages.get(i).map(|p| String::from_utf8(p.clone()).unwrap()).unwrap_or_else(|| empty_files.to_string());
+                let marker: &'static str = match i {
+                    0 => "per_page=100&page=1",
+                    1 => "per_page=100&page=2",
+                    _ => "per_page=100&page=3",
+                };
+                replies.push((marker, Ok(raw)));
+            }
+            drop(replies);
+            let read = match r.item.kind() {
+                Forge::Gitlab => super::gitlab::files_of_commit(&r.item, &r.fail_sha),
+                Forge::Github => super::github::files_of_commit(&r.item, &r.fail_sha),
+            }
+            .unwrap();
+            let parsed = match r.item.kind() {
+                Forge::Gitlab => real::parse_gitlab_files(&r.fail_file_pages),
+                Forge::Github => real::parse_github_files(&r.fail_file_pages),
+            }
+            .unwrap();
+            assert_eq!(read, parsed, "{}: files_of_commit matches the same parser pages", r.label);
+            assert_eq!(read.0.len(), 200, "{}: several pages of files, the last full", r.label);
+        }
+        assert_eq!(r.commits.len(), 200, "{}: several pages of commits", r.label);
+        assert_eq!(r.fail_file_count, 200, "{}: the failing commit's two full file pages were parsed", r.label);
+        let off = r.with_files_set();
+        let on = r.read_commits_set();
+        assert_eq!(off, on, "{}: with_files and read_commits end in the same set", r.label);
+        assert_eq!(off, r.full_files_set(), "{}: no waiting commit left", r.label);
+        let dup = real::sha(9999);
+        assert_eq!(off.commits.iter().filter(|c| c.sha == dup).count(), 2, "{}: the same commit twice across a page boundary", r.label);
+        let fail = off.commits.iter().find(|c| c.sha == r.fail_sha).expect("the failing commit");
+        assert!(matches!(&fail.files_read, FilesRead::Failed(e) if e == "HTTP 502"));
+        let last = &off.commits[199];
+        assert_eq!(last.files_read, FilesRead::Whole);
+        assert!(last.files.is_empty(), "{}: the last commit is the merge/empty one with no files", r.label);
+        assert!(off.spans[199].is_empty());
+        let first_span = &off.spans[0];
+        assert_eq!(first_span.len(), 2, "{}: same file name twice in one commit", r.label);
+        assert_eq!(off.files[first_span.start].id(), off.files[first_span.start + 1].id());
+        assert!(off.files.iter().any(|f| f.old_path == "src/old_name.rs" && f.new_path == "src/new_name.rs" && f.renamed_file));
+        assert!(off.files.iter().any(|f| f.new_path == "src/export/table.rs" && f.new_file));
+        assert!(off.files.iter().any(|f| f.new_path == "src/legacy.rs" && f.deleted_file));
+        assert!(off.files.iter().any(|f| f.new_path == "assets/logo.png" && f.diff.is_empty() && !f.too_large));
+        assert!(off.files.iter().any(|f| f.new_path == "src/a|b→c=d.rs"), "{}: | → = in a path", r.label);
+        assert!(off.files.iter().any(|f| f.too_large || f.collapsed), "{}: a truncated or missing diff", r.label);
+        let shared: Vec<usize> = (0..off.files.len()).filter(|&f| off.files[f].new_path == "src/export/job.rs").map(|f| off.owner[f]).collect();
+        assert!(shared.contains(&1) && shared.contains(&2), "{}: one file touched by several commits: {shared:?}", r.label);
+        let mut seen = std::collections::HashSet::new();
+        for msg in r.messages() {
+            let kind = match &msg {
+                CommitsRead::List(commits, _) => {
+                    assert!(commits.iter().all(|c| matches!(c.files_read, FilesRead::Waiting)));
+                    "list"
+                }
+                CommitsRead::Files(run) => {
+                    assert!(!run.is_empty());
+                    "files"
+                }
+                CommitsRead::Failed(e) => panic!("unexpected failure: {e}"),
+            };
+            seen.insert(kind);
+        }
+        assert!(seen.contains("list") && seen.contains("files"));
+    }
+}
+
+#[test]
+fn realistic_commits_land_the_same_off_on_held_marks_and_empty_last_landing() {
+    use super::forge::CommitsRead;
+    use super::prefs;
+    use super::store::{Loadable, Msg, Store};
+    use crate::test_support::commits as real;
+    let _serial = crate::test_support::serial();
+    prefs::set_ephemeral(Some(prefs::Prefs::default()));
+    let all = real::all();
+    for r in &all {
+        let off_set = r.with_files_set();
+        let on_set = r.read_commits_set();
+        assert_eq!(off_set, on_set, "{}: on and off end in the same set", r.label);
+        let full = r.full_commits();
+        let waiting = {
+            let mut waiting = r.commits.clone();
+            for c in &mut waiting {
+                c.set_files(Vec::new());
+                c.files_read = FilesRead::Waiting;
+            }
+            waiting
+        };
+        let store_with = |item: &MergeRequest| {
+            let mut s = Store::default();
+            s.offline = false;
+            s.bg.inert = true;
+            s.accounts.entry(item.forge).or_default().open.push(item.clone());
+            s.selected_id = Some(item.id.clone());
+            s.load_commits_if_needed(item, &[]);
+            s
+        };
+        let mut off = store_with(&r.item);
+        off.bg.send(Msg::Commits { id: r.item.id.clone(), request: 1, read: CommitsRead::List(full.clone(), r.cut) });
+        off.poll(0.0);
+        assert_eq!(off.commits[&r.item.id].value().unwrap().as_ref(), &off_set, "{}: off store set", r.label);
+
+        let on_expected = CommitSet { early: true, ..off_set.clone() };
+        let mut on = store_with(&r.item);
+        for msg in r.messages() {
+            on.bg.send(Msg::Commits { id: r.item.id.clone(), request: 1, read: msg });
+        }
+        on.poll(0.0);
+        assert_eq!(on.commits[&r.item.id].value().unwrap().as_ref(), &on_expected, "{}: on store set", r.label);
+
+        let mut held = store_with(&r.item);
+        held.bg.send(Msg::Commits { id: r.item.id.clone(), request: 1, read: CommitsRead::List(waiting, r.cut) });
+        held.bg.send(Msg::Commits { id: r.item.id.clone(), request: 1, read: CommitsRead::Files(full[..199].to_vec()) });
+        held.poll(0.0);
+        let partial = held.commits[&r.item.id].value().unwrap();
+        assert_eq!((partial.read(), partial.commits.len()), (199, 200), "{}: all but the empty last commit", r.label);
+        assert!(partial.loading());
+        for sha in [&full[0].sha, &full[199].sha] {
+            assert!(!held.set_commit_mark(&r.item, sha, Some(CommitMark::Viewed)), "{}: marks wait", r.label);
+            assert_eq!(held.commit_mark(&r.item, sha), None);
+        }
+        assert!(full[199].files.is_empty(), "{}: the last landing brings no files", r.label);
+        held.bg.send(Msg::Commits { id: r.item.id.clone(), request: 1, read: CommitsRead::Files(vec![full[199].clone()]) });
+        held.poll(0.0);
+        let landed = held.commits[&r.item.id].value().unwrap();
+        assert!(!landed.loading(), "{}: an empty last landing still finishes the load", r.label);
+        assert_eq!(landed.as_ref(), &on_expected, "{}: the empty last landing ends in the same set", r.label);
+        assert!(held.set_commit_mark(&r.item, &full[199].sha, Some(CommitMark::Viewed)), "{}: the guard opens after an empty last landing", r.label);
+        assert_eq!(held.commit_mark(&r.item, &full[199].sha), Some(CommitMark::Viewed));
+    }
+
+    // Two requests in turns, with the real ids.
+    let mut two = Store::default();
+    two.offline = false;
+    two.bg.inert = true;
+    let a = &all[0];
+    let b = &all[1];
+    for r in [a, b] {
+        two.accounts.entry(r.item.forge).or_default().open.push(r.item.clone());
+    }
+    two.selected_id = Some(a.item.id.clone());
+    two.load_commits_if_needed(&a.item, &[]);
+    let b_req = {
+        two.load_commits_if_needed(&b.item, &[a.item.id.clone()]);
+        two.commits_request(&b.item.id).expect("the other request")
+    };
+    two.bg.send(Msg::Commits { id: a.item.id.clone(), request: 1, read: CommitsRead::List(a.full_commits(), a.cut) });
+    two.poll(0.0);
+    assert_eq!(two.commits[&a.item.id].value().unwrap().as_ref(), &a.with_files_set());
+    assert!(matches!(two.commits.get(&b.item.id), Some(Loadable::Loading)));
+    two.bg.send(Msg::Commits { id: b.item.id.clone(), request: b_req, read: CommitsRead::List(b.full_commits(), b.cut) });
+    two.poll(0.0);
+    assert_eq!(two.commits[&b.item.id].value().unwrap().as_ref(), &b.with_files_set());
+}
+
+#[test]
+fn saved_marks_survive_every_realistic_load_and_only_unlisted_marks_drop_like_main() {
+    use super::forge::CommitsRead;
+    use super::prefs;
+    use super::store::{Loadable, Msg, Store};
+    use crate::test_support::commits as real;
+    use std::collections::BTreeMap;
+    let _serial = crate::test_support::serial();
+    let gl = real::gitlab();
+    let gh = real::github_new();
+    let old = real::github_old();
+    let unopened = crate::fixtures::request_id(Forge::Gitlab, "fieldnotes/ledger", "999");
+    let gl_last = gl.commits[199].sha.clone();
+    let gh_last = gh.commits[199].sha.clone();
+    let old_last = old.commits[199].sha.clone();
+    let mut marks: BTreeMap<String, BTreeMap<String, CommitMark>> = BTreeMap::new();
+    marks.insert(
+        gl.item.id.clone(),
+        BTreeMap::from([(real::sha(1), CommitMark::Viewed), (gl_last.clone(), CommitMark::Skipped), (gl.fail_sha.clone(), CommitMark::Viewed)]),
+    );
+    marks.insert(gh.item.id.clone(), BTreeMap::from([(real::sha(2), CommitMark::Viewed), (gh_last.clone(), CommitMark::Skipped)]));
+    marks.insert(old.item.id.clone(), BTreeMap::from([(real::sha(3), CommitMark::Skipped), (old_last.clone(), CommitMark::Viewed)]));
+    marks.insert(unopened.clone(), BTreeMap::from([(real::sha(1), CommitMark::Viewed)]));
+    let prefs_json = serde_json::to_string(&prefs::Prefs { commit_marks: marks.clone(), ..prefs::Prefs::default() }).unwrap();
+    let loaded: prefs::Prefs = serde_json::from_str(&prefs_json).unwrap();
+    assert_eq!(loaded.commit_marks, marks);
+    let expected_bytes = serde_json::to_vec(&marks).unwrap();
+    let make_store = || {
+        let mut s = Store::default();
+        s.offline = false;
+        s.bg.inert = true;
+        let gitlab = s.accounts.entry(Forge::Gitlab).or_default();
+        gitlab.open.push(gl.item.clone());
+        gitlab.last_refreshed = Some(Utc::now());
+        let github = s.accounts.entry(Forge::Github).or_default();
+        github.open.push(gh.item.clone());
+        github.mine.push(old.item.clone());
+        github.last_refreshed = Some(Utc::now());
+        s
+    };
+    let saved = || {
+        let json = prefs::read(|p| serde_json::to_vec(&p).unwrap());
+        let parsed: prefs::Prefs = serde_json::from_slice(&json).unwrap();
+        serde_json::to_vec(&parsed.commit_marks).unwrap()
+    };
+    let check = |what: &str| assert_eq!(saved(), expected_bytes, "{what}: every mark stays, byte for byte");
+    let gl_full = gl.full_commits();
+    let gl_waiting = {
+        let mut c = gl.commits.clone();
+        for x in &mut c {
+            x.set_files(Vec::new());
+            x.files_read = FilesRead::Waiting;
+        }
+        c
+    };
+
+    for scenario in ["on", "off", "switched-on", "switched-off", "stopped", "failed"] {
+        prefs::set_ephemeral(Some(loaded.clone()));
+        let mut s = make_store();
+        s.load_commits_if_needed(&gl.item, &[]);
+        match scenario {
+            "on" => {
+                prefs::update(|p| p.experimental_commits_while_loading = true);
+                for msg in gl.messages() {
+                    s.bg.send(Msg::Commits { id: gl.item.id.clone(), request: 1, read: msg });
+                }
+                s.poll(0.0);
+                assert!(s.commits[&gl.item.id].value().is_some());
+            }
+            "off" => {
+                prefs::update(|p| p.experimental_commits_while_loading = false);
+                s.bg.send(Msg::Commits { id: gl.item.id.clone(), request: 1, read: CommitsRead::List(gl_full.clone(), gl.cut) });
+                s.poll(0.0);
+                assert!(s.commits[&gl.item.id].value().is_some());
+            }
+            "switched-on" => {
+                prefs::update(|p| p.experimental_commits_while_loading = false);
+                s.bg.send(Msg::Commits { id: gl.item.id.clone(), request: 1, read: CommitsRead::List(gl_waiting.clone(), gl.cut) });
+                s.bg.send(Msg::Commits { id: gl.item.id.clone(), request: 1, read: CommitsRead::Files(gl_full[..100].to_vec()) });
+                s.poll(0.0);
+                prefs::update(|p| p.experimental_commits_while_loading = true);
+                s.bg.send(Msg::Commits { id: gl.item.id.clone(), request: 1, read: CommitsRead::Files(gl_full[100..].to_vec()) });
+                s.poll(0.0);
+                assert!(s.commits[&gl.item.id].value().is_some());
+            }
+            "switched-off" => {
+                prefs::update(|p| p.experimental_commits_while_loading = true);
+                s.bg.send(Msg::Commits { id: gl.item.id.clone(), request: 1, read: CommitsRead::List(gl_waiting.clone(), gl.cut) });
+                s.bg.send(Msg::Commits { id: gl.item.id.clone(), request: 1, read: CommitsRead::Files(gl_full[..100].to_vec()) });
+                s.poll(0.0);
+                prefs::update(|p| p.experimental_commits_while_loading = false);
+                s.bg.send(Msg::Commits { id: gl.item.id.clone(), request: 1, read: CommitsRead::Files(gl_full[100..].to_vec()) });
+                s.poll(0.0);
+                assert!(s.commits[&gl.item.id].value().is_some());
+            }
+            "stopped" => {
+                prefs::update(|p| p.experimental_commits_while_loading = true);
+                s.bg.send(Msg::Commits { id: gl.item.id.clone(), request: 1, read: CommitsRead::List(gl_waiting.clone(), gl.cut) });
+                s.bg.send(Msg::Commits { id: gl.item.id.clone(), request: 1, read: CommitsRead::Files(gl_full[..100].to_vec()) });
+                s.poll(0.0);
+                s.stop_loading_commits(&gl.item.id);
+                s.bg.send(Msg::Commits { id: gl.item.id.clone(), request: 1, read: CommitsRead::Files(gl_full[100..].to_vec()) });
+                s.poll(0.0);
+                assert!(!s.commits.contains_key(&gl.item.id));
+            }
+            "failed" => {
+                s.bg.send(Msg::Commits { id: gl.item.id.clone(), request: 1, read: CommitsRead::Failed("HTTP 502".into()) });
+                s.poll(0.0);
+                assert!(matches!(s.commits.get(&gl.item.id), Some(Loadable::Failed(_))));
+            }
+            _ => unreachable!(),
+        }
+        check(scenario);
+        if scenario == "off" {
+            let new_sha = real::sha(77);
+            assert!(s.set_commit_mark(&gl.item, &new_sha, Some(CommitMark::Viewed)));
+            let mut expected = marks.clone();
+            expected.remove(&unopened);
+            expected.get_mut(&gl.item.id).unwrap().insert(new_sha, CommitMark::Viewed);
+            assert_eq!(
+                serde_json::to_vec(&prefs::read(|p| p.commit_marks.clone())).unwrap(),
+                serde_json::to_vec(&expected).unwrap(),
+                "adding one mark keeps the others and drops only the unlisted request's marks, as main does"
+            );
+        }
+    }
+}
+
+#[test]
 fn the_cache_lets_the_oldest_commits_go() {
     use super::forge::CommitCache;
     let mut cache = CommitCache::default();
@@ -7718,5 +8407,178 @@ mod each_forge {
             assert_eq!(store.inbox.iter().any(|e| e.id.as_str() == event), kept, "event in store");
             assert_eq!(prefs::get().inbox.iter().any(|e| e.id.as_str() == event), kept, "event in prefs");
         });
+    }
+
+    #[test]
+    fn commit_marks_on_both_forges_survive_commit_loads_across_queue_landings_and_stop() {
+        use crate::data::forge::CommitsRead;
+        use crate::data::models::{CommitMark, FilesRead};
+        use crate::test_support::commits as real;
+
+        let _serial = crate::test_support::serial();
+        let lists = accounts();
+        let gl = lists[&Forge::Gitlab].open[0].clone();
+        let gh = lists[&Forge::Github].open.iter().find(|m| m.iid == "47").expect("GitHub request 47").clone();
+        let sets = [(Forge::Gitlab, real::gitlab()), (Forge::Github, real::github_new())];
+        assert_eq!(sets[0].1.item.id, gl.id, "the realistic GitLab id is the fixture's");
+        assert_eq!(sets[1].1.item.id, gh.id, "the realistic GitHub id is the fixture's");
+        let (gl_view, gl_skip) = (real::sha(101), real::sha(102));
+        let (gh_view, gh_skip) = (real::sha(201), real::sha(202));
+        let new_sha = real::sha(303);
+        let base_marks: BTreeMap<String, BTreeMap<String, CommitMark>> = BTreeMap::from([
+            (gl.id.clone(), BTreeMap::from([(gl_view, CommitMark::Viewed), (gl_skip, CommitMark::Skipped)])),
+            (gh.id.clone(), BTreeMap::from([(gh_view, CommitMark::Viewed), (gh_skip, CommitMark::Skipped)])),
+        ]);
+
+        let run = |trial: bool, state: &str, target: Forge| -> Vec<String> {
+            let target_item = if target == Forge::Gitlab { &gl } else { &gh };
+            let other = if target == Forge::Gitlab { Forge::Github } else { Forge::Gitlab };
+            let mut p = prefs::Prefs { all_accounts: true, experimental_commits_while_loading: trial, ..Default::default() };
+            if state == "other-disabled" {
+                match other {
+                    Forge::Gitlab => p.gitlab_enabled = false,
+                    Forge::Github => p.github_enabled = false,
+                }
+            }
+            p.commit_marks = base_marks.clone();
+            let saved = serde_json::to_string(&p).expect("serialize prefs");
+            let p: prefs::Prefs = serde_json::from_str(&saved).expect("read prefs back");
+            assert_eq!(p.commit_marks, base_marks, "{state} {target:?}: saved marks round trip");
+            let mut store = fresh(p);
+            let (gl_fetch, gh_fetch) = if state == "other-disabled" {
+                store.refresh();
+                (store.fetch_of(Forge::Gitlab), store.fetch_of(Forge::Github))
+            } else {
+                let (gl_fetch, gh_fetch) = start(&mut store);
+                (Some(gl_fetch), Some(gh_fetch))
+            };
+            let fetch = |f| match f {
+                Forge::Gitlab => gl_fetch.expect("GitLab fetch"),
+                Forge::Github => gh_fetch.expect("GitHub fetch"),
+            };
+            let (_, target_set) = sets.iter().find(|(f, _)| *f == target).expect("target set");
+            let full = target_set.full_commits();
+            let cut = target_set.cut;
+            let waiting = {
+                let mut c = target_set.commits.clone();
+                for x in &mut c {
+                    x.set_files(Vec::new());
+                    x.files_read = FilesRead::Waiting;
+                }
+                c
+            };
+            let mut trace = Vec::new();
+            let check = |store: &Store, expected: &BTreeMap<String, BTreeMap<String, CommitMark>>, stage: &str, trace: &mut Vec<String>| {
+                assert_eq!(&store.commit_marks, expected, "{state} {target:?} trial={trial} {stage}: store marks");
+                let ephemeral = prefs::get();
+                assert_eq!(&ephemeral.commit_marks, expected, "{state} {target:?} trial={trial} {stage}: ephemeral prefs marks");
+                let json = prefs::read(|p| serde_json::to_string(p).expect("serialize prefs"));
+                let back: prefs::Prefs = serde_json::from_str(&json).expect("read prefs back");
+                assert_eq!(&back.commit_marks, expected, "{state} {target:?} trial={trial} {stage}: prefs written and read back");
+                trace.push(format!("{stage}: {:?}", back.commit_marks));
+            };
+            let send = |store: &mut Store, read: CommitsRead| {
+                let request = store.commits_request(&target_item.id).expect("the commits request");
+                store.bg.send(Msg::Commits { id: target_item.id.clone(), request, read });
+                store.poll(0.0);
+            };
+            let load = |store: &mut Store| store.load_commits_if_needed(target_item, &[]);
+            let land_forge = |store: &mut Store, forge: Forge| {
+                land(store, fetch(forge), forge, result(&lists[&forge]));
+            };
+            let new_mark = if target == Forge::Gitlab { CommitMark::Viewed } else { CommitMark::Skipped };
+            let mut expected = base_marks.clone();
+            match state {
+                "other-fetching" => {
+                    land_forge(&mut store, target);
+                    check(&store, &base_marks, "target landed, other fetching", &mut trace);
+                    load(&mut store);
+                    send(&mut store, CommitsRead::List(waiting, cut));
+                    check(&store, &base_marks, "commit list landed, other fetching", &mut trace);
+                    send(&mut store, CommitsRead::Files(full));
+                }
+                "other-failed" => {
+                    land_forge(&mut store, target);
+                    land(&mut store, fetch(other), other, Err("other forge offline".into()));
+                    check(&store, &base_marks, "target landed, other failed", &mut trace);
+                    load(&mut store);
+                    send(&mut store, CommitsRead::List(waiting, cut));
+                    check(&store, &base_marks, "commit list landed, other failed", &mut trace);
+                    send(&mut store, CommitsRead::Files(full));
+                }
+                "own-fetching" => {
+                    land_forge(&mut store, other);
+                    check(&store, &base_marks, "other landed, own fetching", &mut trace);
+                    load(&mut store);
+                    send(&mut store, CommitsRead::List(waiting, cut));
+                    check(&store, &base_marks, "commit list landed, own fetching", &mut trace);
+                    send(&mut store, CommitsRead::Files(full));
+                }
+                "own-failed" => {
+                    land_forge(&mut store, other);
+                    land(&mut store, fetch(target), target, Err("own forge offline".into()));
+                    check(&store, &base_marks, "other landed, own failed", &mut trace);
+                    load(&mut store);
+                    send(&mut store, CommitsRead::List(waiting, cut));
+                    check(&store, &base_marks, "commit list landed, own failed", &mut trace);
+                    send(&mut store, CommitsRead::Files(full));
+                }
+                "queue-between" => {
+                    load(&mut store);
+                    send(&mut store, CommitsRead::List(waiting, cut));
+                    check(&store, &base_marks, "commit list landed, both fetching", &mut trace);
+                    land_forge(&mut store, other);
+                    check(&store, &base_marks, "other queue landed between commit messages", &mut trace);
+                    send(&mut store, CommitsRead::Files(full[..100].to_vec()));
+                    check(&store, &base_marks, "first files landed, target fetching", &mut trace);
+                    land_forge(&mut store, target);
+                    check(&store, &base_marks, "target queue landed between commit messages", &mut trace);
+                    send(&mut store, CommitsRead::Files(full[100..].to_vec()));
+                }
+                "stopped" => {
+                    land_forge(&mut store, other);
+                    load(&mut store);
+                    send(&mut store, CommitsRead::List(waiting, cut));
+                    check(&store, &base_marks, "commit list landed, own fetching", &mut trace);
+                    let old = store.commits_request(&target_item.id).expect("the commits request before stop");
+                    store.stop_loading_commits(&target_item.id);
+                    store.poll(0.0);
+                    check(&store, &base_marks, "commit load stopped, own fetching", &mut trace);
+                    store.bg.send(Msg::Commits { id: target_item.id.clone(), request: old, read: CommitsRead::Files(full) });
+                    store.poll(0.0);
+                }
+                "other-disabled" => {
+                    land_forge(&mut store, target);
+                    check(&store, &base_marks, "target landed, other switched off", &mut trace);
+                    load(&mut store);
+                    send(&mut store, CommitsRead::List(waiting, cut));
+                    check(&store, &base_marks, "commit list landed, other switched off", &mut trace);
+                    send(&mut store, CommitsRead::Files(full));
+                }
+                _ => unreachable!(),
+            }
+            check(&store, &base_marks, "after the last commit message", &mut trace);
+            if state == "stopped" {
+                assert!(store.commits.get(&target_item.id).is_none(), "{state} {target:?}: stopped load is gone");
+            } else {
+                let set = store.commits.get(&target_item.id).and_then(Loadable::value).expect("commit set");
+                assert_eq!((set.read(), set.commits.len()), (set.commits.len(), set.commits.len()), "{state} {target:?}: commits finished");
+            }
+            assert!(
+                store.set_commit_mark(target_item, &new_sha, Some(new_mark)),
+                "{state} {target:?} trial={trial}: the new mark is accepted after the last landing"
+            );
+            expected.entry(target_item.id.clone()).or_default().insert(new_sha.clone(), new_mark);
+            check(&store, &expected, "after one new mark", &mut trace);
+            trace
+        };
+
+        for state in ["other-fetching", "other-failed", "own-fetching", "own-failed", "queue-between", "stopped", "other-disabled"] {
+            for target in [Forge::Gitlab, Forge::Github] {
+                let on = run(true, state, target);
+                let off = run(false, state, target);
+                assert_eq!(on, off, "{state} {target:?}: trial on and off must not differ");
+            }
+        }
     }
 }

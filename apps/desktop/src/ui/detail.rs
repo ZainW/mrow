@@ -140,6 +140,10 @@ pub struct Spy {
     file: Option<Picked<usize>>,
     commit: Option<usize>,
     commit_aimed: Option<usize>,
+    /// The commit at the top of the main window and of the request's own, once each has drawn these files.
+    pub(super) tops: [Option<usize>; 2],
+    /// The reader's turn at a landing. Until the next, each window goes by its own of `tops`, not the shared `commit`.
+    landed: Option<u64>,
     /// How many rows of the file at the top are over the view.
     row: usize,
     talk: usize,
@@ -147,6 +151,18 @@ pub struct Spy {
 }
 
 impl Spy {
+    /// A landing forgets where the reader was in Changes; Rune's next report fills it from the rows on screen.
+    pub(super) fn forget_changes(&mut self, turn: u64) {
+        self.landed = Some(turn);
+        self.commit = None;
+        self.commit_aimed = None;
+        self.aimed = None;
+        self.top = None;
+        self.row = 0;
+        self.file = None;
+        self.hunks.clear();
+    }
+
     /// Moves its marks from their files' places among `was` to those files' places among `now`.
     fn follow(&mut self, was: &[FileDiff], now: &[FileDiff]) {
         let to = |f: usize| {
@@ -441,6 +457,11 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
     let mut review = col().key("review").w_full().h_full().min_h(0.0).child(bar(s, &page, open, room));
     if let Some(notice) = moved::notice(s, &page.look.p, &page) {
         review = review.child(notice);
+    }
+    if open == Tab::Changes
+        && let Some(wait) = commits::waiting_strip(s, &page.look.p, &item.id)
+    {
+        review = review.child(wait);
     }
     review = review.children(unplaced::notices(s, &page.look.p, &page.item));
     if let Some(status) = filter_status {
