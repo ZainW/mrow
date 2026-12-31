@@ -2324,4 +2324,77 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn a_restored_empty_forge_keeps_asking_and_gathering_until_it_lands() {
+        use crate::data::cache::{Disk, SavedAccount, SavedQueue};
+        let _serial = crate::test_support::serial();
+        struct Dir(std::path::PathBuf);
+        impl Drop for Dir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Dir(std::env::temp_dir().join(format!("mrow-sidebar-restored-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        let disk = Disk::at(&dir.0);
+        let at = chrono::Utc::now() - chrono::Duration::hours(1);
+        let raw = r#"{"id":"PR_kwDOAbCdEf","number":7,"title":"t","url":"https://github.com/acme/web/pull/7",
+            "createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-03T00:00:00Z","mergedAt":null,"closedAt":null,
+            "state":"OPEN","isDraft":false,"headRefName":"f","baseRefName":"main","mergeStateStatus":"BEHIND",
+            "totalCommentsCount":2,"body":"b","additions":1,"deletions":2,"changedFiles":1,
+            "repository":{"nameWithOwner":"acme/web","name":"web"},"author":{"login":"ann","name":"Ann"},
+            "reviewRequests":{"nodes":[{"requestedReviewer":{"login":"me","name":"Me"}}]},
+            "latestReviews":{"nodes":[]},"labels":{"nodes":[]},"commits":{"nodes":[]},"timelineItems":{"nodes":[]}}"#;
+        let pull = crate::data::github::build_from_json(raw, "me", false).expect("a parsed GitHub request");
+        assert_eq!(pull.id, "PR_kwDOAbCdEf");
+        let me = Person::new("me", "Me");
+        let account = |forge: Forge, open: Vec<MergeRequest>| SavedAccount {
+            host: forge.cli().host(),
+            me: me.clone(),
+            open,
+            done: vec![],
+            mine: vec![],
+            mine_error: None,
+            refreshed_at: at,
+        };
+        disk.write_queue_now(&SavedQueue {
+            version: crate::data::cache::VERSION,
+            saved_at: at,
+            selected: None,
+            accounts: std::collections::BTreeMap::from([(Forge::Gitlab, account(Forge::Gitlab, vec![])), (Forge::Github, account(Forge::Github, vec![pull]))]),
+        });
+        let mut rt = window(crate::scene_queue_loading);
+        rt.update(|s, _| {
+            s.store.bg.inert = true;
+            s.store.offline = false;
+            prefs::update(|p| p.active_forge = Forge::Gitlab);
+            s.store.forge = Forge::Gitlab;
+            s.store.set_all_accounts(true);
+            s.store.restore(disk.clone());
+            s.store.refresh();
+        });
+        frames(&mut rt);
+        assert!(rt.state.store.from_cache(), "the queue came from the cache");
+        assert_eq!(rt.state.store.selected_id.as_deref(), Some("PR_kwDOAbCdEf"), "the restored GitHub request is selected");
+
+        answer(&mut rt, Forge::Github, Ok(empty()));
+        assert!(rt.state.store.fetch_of(Forge::Gitlab).is_some(), "GitLab is still fetching");
+        assert!(rt.state.store.selected_id.is_none(), "the restored GitHub request is gone");
+        let status = rt.find_by_role("status", "Asking GitLab…").expect("the sidebar asks for GitLab while it is still coming");
+        assert!(status.path.contains("/queue/"));
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Gathering your reviews…")), "the detail gathers while GitLab is out");
+        assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("No reviews waiting on you.")), "not empty while GitLab is still coming");
+
+        answer(&mut rt, Forge::Gitlab, Ok(empty()));
+        assert!(rt.state.store.fetch_of(Forge::Gitlab).is_none());
+        assert!(rt.find_by_role("status", "Asking GitLab…").is_err());
+        assert!(rt.find_by_role("status", "Asking GitHub…").is_err());
+        assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("Gathering your reviews…")), "the detail stops gathering");
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("No reviews waiting on you.")), "both lists are in and empty");
+        assert!(
+            rt.elements().iter().any(|e| e.text.as_deref() == Some("You’re caught up. New review requests will show up here.")),
+            "the detail is caught up too"
+        );
+    }
 }
