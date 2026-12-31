@@ -347,6 +347,7 @@ mod tests {
             renamed_file: old != new && !old.is_empty() && !new.is_empty(),
             deleted_file: new.is_empty(),
             too_large: false,
+            missing: false,
             collapsed: false,
             generated_file: false,
             lines: vec![],

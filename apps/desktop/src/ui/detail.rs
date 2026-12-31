@@ -1098,8 +1098,15 @@ fn page_rows(s: &App, item: &MergeRequest) -> PageRows {
     made
 }
 
+fn missing_diff(item: &MergeRequest) -> String {
+    let forge = item.kind().name();
+    format!("{forge} didn’t send the changes for this file. Open it on {forge}.")
+}
+
 fn unshown(item: &MergeRequest, file: &FileDiff) -> Option<String> {
-    if file.too_large || (file.diff.is_empty() && file.collapsed) {
+    if file.missing {
+        Some(missing_diff(item))
+    } else if file.too_large || (file.diff.is_empty() && file.collapsed) {
         Some(format!("This diff is too large to show here. Open it in {}.", item.kind().name()))
     } else if file.lines.is_empty() {
         Some(if file.renamed_file { "Renamed without changes." } else { "No changes to show (binary or mode change)." }.into())
@@ -2223,14 +2230,13 @@ fn entry_row(s: &App, p: &Pal, page: &Page, f: usize, seat: files::Seat) -> El {
         }
         notes = notes.child(note);
     }
-    let row = row
-        .child(notes)
-        .child(count_columns(p, file.added, file.removed).opacity(if state == Viewed::Yes { 0.6 } else { 1.0 }))
-        .child(viewed_mark(p, state, p.well))
-        .on_press(move |s: &mut App, tx: &mut Tx| {
+    let numbers = if file.missing { missing_label(p, page) } else { count_columns(p, file.added, file.removed) };
+    let row = row.child(notes).child(numbers.opacity(if state == Viewed::Yes { 0.6 } else { 1.0 })).child(viewed_mark(p, state, p.well)).on_press(
+        move |s: &mut App, tx: &mut Tx| {
             files::pressed(s, &id, &at);
             go(s, tx, Jump::File(Some(f)));
-        });
+        },
+    );
     list_edge(p, false).child(files::item(row, p, seat, depth, None))
 }
 
@@ -2246,6 +2252,10 @@ fn file_path(p: &Pal, path: &str) -> El {
     let basename = path.rfind('/').map_or(0, |slash| slash + 1);
     let name = Span::new(basename, path.len()).color(p.text).weight(MEDIUM);
     path_tip(rich(path.to_string(), vec![name]).font(mono(12.0, 400.0)).color(p.secondary).single_line().truncate_head().shrink().min_w(0.0), path, true)
+}
+
+fn missing_label(p: &Pal, page: &Page) -> El {
+    text(if page.room == Room::Wide { "Missing diff" } else { "Missing" }).font(ui(12.0, 400.0)).color(p.secondary).single_line().help(missing_diff(&page.item))
 }
 
 fn counts(p: &Pal, added: usize, removed: usize) -> El {
@@ -2309,7 +2319,7 @@ fn file_bar(s: &App, p: &Pal, page: &Page, f: usize, open: bool, fold: impl Fn(&
     if let Some(count) = comment_count(p, threads.len(), fresh) {
         name = name.child(count);
     }
-    name = name.child(counts(p, file.added, file.removed));
+    name = name.child(if file.missing { missing_label(p, page) } else { counts(p, file.added, file.removed) });
     let name = reach_within(p, name).on_press(move |s: &mut App, tx: &mut Tx| {
         tx.instant();
         fold(s);

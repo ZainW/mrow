@@ -1193,7 +1193,7 @@ fn under_header(s: &App, page: &Page, f: usize) -> Vec<El> {
                 under.extend(lines.iter().map(|&l| exports::item(p, page, f, l)));
             }
         }
-        if image_diff::enabled() && image_diff::compares(file) && !file.lines.is_empty() {
+        if image_diff::enabled() && image_diff::compares(file) && !file.lines.is_empty() && !file.missing {
             under.extend(image_diff::compare(s, p, &page.look.k, page, f));
         }
     }
@@ -1319,6 +1319,7 @@ fn note(s: &App, page: &Page, f: usize) -> El {
     if page.commits.is_none()
         && image_diff::enabled()
         && image_diff::compares(file)
+        && !file.missing
         && let Some(pictures) = image_diff::compare(s, p, &page.look.k, page, f)
     {
         return el().w_full().child(pictures);
@@ -1694,6 +1695,7 @@ pub(crate) mod tests {
             renamed_file: false,
             deleted_file: false,
             too_large: false,
+            missing: false,
             collapsed: false,
             generated_file: false,
             lines: vec![],

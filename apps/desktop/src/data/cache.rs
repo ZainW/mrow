@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::forge::Forge;
 use super::models::{Date, DiffRefs, Discussion, FileDiff, MergeRequest, Person, fnv1a};
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 pub const MAX_DETAILS: usize = 20;
 pub const MAX_DETAIL_BYTES: u64 = 64 << 20;
 pub const MAX_DETAIL_FILE: usize = 8 << 20;
@@ -159,7 +159,7 @@ impl Disk {
         }
         let saved: DetailIn = serde_json::from_slice(&bytes).ok()?;
         let known = item.forge == Forge::Github || item.file_count > 0;
-        if saved.files.is_empty() || (known && saved.files.len() as i64 != item.file_count.min(cap as i64)) {
+        if saved.files.is_empty() || saved.files.iter().any(|f| f.missing) || (known && saved.files.len() as i64 != item.file_count.min(cap as i64)) {
             return None;
         }
         touch(&path);

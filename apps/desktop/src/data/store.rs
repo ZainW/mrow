@@ -3832,7 +3832,7 @@ fn text_key(sha: &str, path: &str) -> String {
 
 impl Store {
     pub fn expandable(&self, item: &MergeRequest, file: &FileDiff) -> bool {
-        !file.deleted_file && !file.new_file && !file.too_large && !file.lines.is_empty() && self.diff_refs.contains_key(&item.id)
+        !file.deleted_file && !file.new_file && !file.too_large && !file.missing && !file.lines.is_empty() && self.diff_refs.contains_key(&item.id)
     }
 
     pub fn file_text(&self, item: &MergeRequest, file: &FileDiff) -> Option<&Loadable<Rc<Vec<String>>>> {
@@ -3983,6 +3983,7 @@ pub(crate) mod diff_refresh {
             renamed_file: false,
             deleted_file: false,
             too_large: false,
+            missing: false,
             collapsed: false,
             generated_file: false,
             lines: vec![],
@@ -4045,6 +4046,7 @@ pub(crate) mod diff_refresh {
             renamed_file: _,
             deleted_file: _,
             too_large: _,
+            missing: _,
             collapsed: _,
             generated_file: _,
             lines: _,
@@ -4068,6 +4070,7 @@ pub(crate) mod diff_refresh {
             changed(file, "renamed_file", |f| f.renamed_file = !f.renamed_file),
             changed(file, "deleted_file", |f| f.deleted_file = !f.deleted_file),
             changed(file, "too_large", |f| f.too_large = !f.too_large),
+            changed(file, "missing", |f| f.missing = !f.missing),
             changed(file, "collapsed", |f| f.collapsed = !f.collapsed),
             changed(file, "generated_file", |f| f.generated_file = !f.generated_file),
             changed(file, "added", |f| f.added += 1),
@@ -4098,6 +4101,19 @@ pub(crate) mod diff_refresh {
             out.push(("lines one more", more));
         }
         out
+    }
+
+    #[test]
+    fn a_missing_file_cannot_be_expanded() {
+        let _serial = crate::test_support::serial();
+        let (accounts, _, _) = crate::fixtures::load();
+        let item = accounts[&crate::data::forge::Forge::Gitlab].open[0].clone();
+        let mut store = store(&[], Some(refs("head")));
+        store.diff_refs.insert(item.id.clone(), refs("head"));
+        let mut f = file("a.rs", "@@ -1 +1 @@\n-a\n+b\n");
+        assert!(store.expandable(&item, &f));
+        f.missing = true;
+        assert!(!store.expandable(&item, &f));
     }
 
     #[test]
@@ -4153,6 +4169,7 @@ pub(crate) mod diff_refresh {
                 renamed_file: false,
                 deleted_file: false,
                 too_large: false,
+                missing: false,
                 collapsed: false,
                 generated_file: false,
                 lines: vec![],

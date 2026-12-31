@@ -353,7 +353,7 @@ pub(super) fn file_header(p: &Pal, page: &Page, f: usize) -> El {
     if file.deleted_file {
         name = name.child(chip(p, None, "Deleted", p.removed, None, false));
     }
-    name = name.child(el().grow(1.0)).child(counts(p, file.added, file.removed));
+    name = name.child(el().grow(1.0)).child(if file.missing { super::missing_label(p, page) } else { counts(p, file.added, file.removed) });
     row().key(format!("commit-file-{f}")).w_full().center_y().fill(p.paper).label(file.path().to_string()).child(name)
 }
 

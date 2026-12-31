@@ -204,7 +204,7 @@ fn link(from: &[char]) -> Option<(String, usize)> {
     Some((from[1..close].iter().collect(), end + 1))
 }
 
-pub fn coverage(total: usize, viewed: usize, hidden: usize, unshown: usize) -> Option<String> {
+pub fn coverage(total: usize, viewed: usize, hidden: usize, unshown: usize, missing: usize) -> Option<String> {
     if total == 0 {
         return None;
     }
@@ -215,17 +215,21 @@ pub fn coverage(total: usize, viewed: usize, hidden: usize, unshown: usize) -> O
     if unshown > 0 {
         parts.push(if unshown == 1 { "1 diff too large to show".to_string() } else { format!("{unshown} diffs too large to show") });
     }
+    if missing > 0 {
+        parts.push(if missing == 1 { "Changes missing for 1 file".to_string() } else { format!("Changes missing for {missing} files") });
+    }
     Some(parts.join(" · "))
 }
 
 fn unshown(file: &FileDiff) -> bool {
-    file.too_large || (file.diff.is_empty() && file.collapsed)
+    !file.missing && (file.too_large || (file.diff.is_empty() && file.collapsed))
 }
 
 fn coverage_of(s: &App, item: &MergeRequest) -> Option<String> {
     let files: Rc<Vec<FileDiff>> = s.store.diffs.get(&item.id).and_then(Loadable::value).cloned()?;
     let hidden = filter::current(s, item, &files).hidden_count();
-    coverage(files.len(), s.store.viewed_count(&files, item), hidden, files.iter().filter(|f| unshown(f)).count())
+    let missing = files.iter().filter(|f| f.missing).count();
+    coverage(files.len(), s.store.viewed_count(&files, item), hidden, files.iter().filter(|f| unshown(f)).count(), missing)
 }
 
 const PLACE_HEIGHT: f32 = 18.0;
@@ -372,6 +376,7 @@ mod tests {
             renamed_file: false,
             deleted_file: false,
             too_large: false,
+            missing: false,
             collapsed: false,
             generated_file: false,
             lines: vec![],
@@ -482,11 +487,13 @@ mod tests {
 
     #[test]
     fn coverage_says_what_was_viewed_hidden_and_unshown() {
-        assert_eq!(coverage(16, 12, 3, 0).as_deref(), Some("12 of 16 files viewed · 3 hidden"));
-        assert_eq!(coverage(1, 0, 0, 0).as_deref(), Some("0 of 1 file viewed"));
-        assert_eq!(coverage(16, 16, 0, 1).as_deref(), Some("16 of 16 files viewed · 1 diff too large to show"));
-        assert_eq!(coverage(9, 2, 1, 2).as_deref(), Some("2 of 9 files viewed · 1 hidden · 2 diffs too large to show"));
-        assert_eq!(coverage(0, 0, 0, 0), None);
+        assert_eq!(coverage(16, 12, 3, 0, 0).as_deref(), Some("12 of 16 files viewed · 3 hidden"));
+        assert_eq!(coverage(1, 0, 0, 0, 0).as_deref(), Some("0 of 1 file viewed"));
+        assert_eq!(coverage(16, 16, 0, 1, 0).as_deref(), Some("16 of 16 files viewed · 1 diff too large to show"));
+        assert_eq!(coverage(9, 2, 1, 2, 0).as_deref(), Some("2 of 9 files viewed · 1 hidden · 2 diffs too large to show"));
+        assert_eq!(coverage(9, 2, 1, 2, 3).as_deref(), Some("2 of 9 files viewed · 1 hidden · 2 diffs too large to show · Changes missing for 3 files"));
+        assert_eq!(coverage(1, 0, 0, 0, 1).as_deref(), Some("0 of 1 file viewed · Changes missing for 1 file"));
+        assert_eq!(coverage(0, 0, 0, 0, 0), None);
     }
 
     #[test]

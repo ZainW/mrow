@@ -716,6 +716,9 @@ impl AskStore {
                     if summary.files_left_out > 0 {
                         shared += &format!(" ({} left out for size)", summary.files_left_out);
                     }
+                    if summary.files_missing > 0 {
+                        shared += &format!(" ({} missing)", summary.files_missing);
+                    }
                     shared += &format!(", {}", plural(summary.threads, "thread"));
                     if let Some(c) = chat.turn_context {
                         chat.set_text(c, shared);
