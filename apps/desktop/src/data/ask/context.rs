@@ -114,7 +114,7 @@ pub fn build(item: &MergeRequest, files: &[FileDiff], threads: &[Discussion], ch
     }
     let added: i64 = files.iter().map(|f| f.added as i64).sum();
     let removed: i64 = files.iter().map(|f| f.removed as i64).sum();
-    let at_least = if missing.is_empty() { "" } else { "at least " };
+    let at_least = if missing.is_empty() && !files.iter().any(|f| f.too_large && f.diff.is_empty()) { "" } else { "at least " };
     text += &format!(
         "\n## Diff ({} files, {at_least}+{added} −{removed})\n\nEach line starts with its number in the old file, then in the new one; an added line has no old number, a removed line no new one.\n\n```\n{diff}```\n",
         files.len()
@@ -227,5 +227,20 @@ mod tests {
         files[0].missing = true;
         let summary = build(item, &files, &[], None, None);
         assert!(summary.text.contains(&format!("## Diff (2 files, at least +{added} −{removed})")), "{}", summary.text);
+    }
+
+    #[test]
+    fn a_too_large_patchless_file_qualifies_totals_as_at_least_without_missing() {
+        let (accounts, _, _) = crate::fixtures::load();
+        let item = &accounts[&crate::data::forge::Forge::Github].open[0];
+        let mut files = crate::fixtures::filter_files(&["a.rs", "b.rs"]);
+        files[0].too_large = true;
+        files[0].diff.clear();
+        files[0] = files[0].clone().prepared();
+        let added: usize = files.iter().map(|f| f.added).sum();
+        let removed: usize = files.iter().map(|f| f.removed).sum();
+        let summary = build(item, &files, &[], None, None);
+        assert_eq!(summary.files_missing, 0);
+        assert!(summary.text.contains(&format!("## Diff (2 files, at least +{added} −{removed})")));
     }
 }
