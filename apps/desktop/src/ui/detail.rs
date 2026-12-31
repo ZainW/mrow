@@ -1445,9 +1445,11 @@ pub fn toggle_viewed(s: &mut App, tx: &mut Tx) -> bool {
     };
     let f = shown[at];
     let now = guide::viewed(s, &files[f], &item) != Viewed::Yes;
-    if now && guide::applies(s, &item, &files) {
-        let next_before_marking = guide::plan(s, &item, &files, &filter).after(f);
-        set_viewed(s, &item, &files[f], true);
+    let guided = (now && guide::applies(s, &item, &files)).then(|| guide::plan(s, &item, &files, &filter).after(f));
+    if !set_viewed(s, &item, &files[f], now) {
+        return true;
+    }
+    if let Some(next_before_marking) = guided {
         if let Some(next) = next_before_marking {
             go(s, tx, Jump::File(Some(next)));
         } else {
@@ -1456,7 +1458,6 @@ pub fn toggle_viewed(s: &mut App, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    set_viewed(s, &item, &files[f], now);
     let viewed: Vec<bool> = shown.iter().map(|&o| guide::viewed(s, &files[o], &item) == Viewed::Yes).collect();
     let next = if now { next_unviewed(&viewed, at).map(|i| shown[i]) } else { Some(f) };
     go(s, tx, Jump::File(Some(next.unwrap_or(f))));
@@ -1467,7 +1468,7 @@ pub fn toggle_viewed(s: &mut App, tx: &mut Tx) -> bool {
     true
 }
 
-fn set_viewed(s: &mut App, item: &MergeRequest, file: &FileDiff, now: bool) {
+fn set_viewed(s: &mut App, item: &MergeRequest, file: &FileDiff, now: bool) -> bool {
     let key = s.fold_key(&item.id, &file.id());
     if s.store.scoped(&item.id) {
         s.store.viewed_revision += 1;
@@ -1482,14 +1483,15 @@ fn set_viewed(s: &mut App, item: &MergeRequest, file: &FileDiff, now: bool) {
         {
             s.store.set_viewed(now, current, item);
         }
-    } else {
-        s.store.set_viewed(now, file, item);
+    } else if !s.store.set_viewed(now, file, item) {
+        return false;
     }
-    if now && (!file.missing || guide::viewed(s, file, item) == Viewed::Yes) {
+    if now {
         s.collapsed.insert(key);
-    } else if !now {
+    } else {
         s.collapsed.remove(&key);
     }
+    true
 }
 
 pub fn reply_to_picked(s: &mut App, tx: &mut Tx) -> bool {
@@ -3732,6 +3734,63 @@ mod tests {
         assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("3 hidden by the quick filter"))));
         press(&mut rt, "overview-show-all");
         assert!(prefs::read(|p| p.quick_filter_hidden.is_empty()));
+    }
+
+    fn check_refused_viewed(guided: bool) {
+        let toast = "GitHub didn’t send this file’s changes, so it can’t be marked as viewed.";
+        for another in [false, true] {
+            let mut files = crate::fixtures::filter_files(&["src/export.rs", "src/last.rs"]);
+            let target = 1;
+            files[target].missing = true;
+            files[target].diff.clear();
+            files[target] = files[target].clone().prepared();
+            let marked = files.clone();
+            let mut rt = changes(files, move |app, item| {
+                if !another {
+                    app.store.set_viewed(true, &marked[0], item);
+                }
+                if guided {
+                    walkthrough(app, item, &["src/last.rs", "src/export.rs"]);
+                }
+            });
+            rt.update(|s, tx| go(s, tx, Jump::File(Some(target))));
+            for _ in 0..6 {
+                rt.frame(1.0 / 60.0);
+            }
+            let s = &rt.state;
+            let item = s.store.selected().unwrap();
+            let files = s.store.review_files(&item.id).unwrap().value().unwrap().clone();
+            assert_eq!(guide::applies(s, item, &files), guided, "guided={guided}, another={another}");
+            rt.update(|s, tx| assert!(toggle_viewed(s, tx)));
+            for _ in 0..10 {
+                rt.frame(1.0 / 60.0);
+            }
+            let s = &rt.state;
+            let item = s.store.selected().unwrap();
+            let files = s.store.review_files(&item.id).unwrap().value().unwrap().clone();
+            let case = format!("guided={guided}, another={another}");
+            assert_eq!(s.store.toast.as_deref(), Some(toast), "{case}");
+            assert_eq!(guide::viewed(s, &files[target], item), Viewed::No, "{case}");
+            assert_eq!(s.store.viewed_count(&files, item), if another { 0 } else { 1 }, "{case}");
+            assert_eq!(s.tab(&item.id), Tab::Changes, "{case}");
+            assert_eq!(s.spies[&item.id].file.as_ref().map(|p| p.what), Some(target), "{case}: no advance");
+            assert!(!s.is_collapsed(item, &files[target].id()), "{case}: no fold");
+            if another {
+                assert_eq!(guide::viewed(s, &files[0], item), Viewed::No, "{case}: the other unviewed file is left");
+            }
+        }
+    }
+
+    #[test]
+    fn refused_viewed_shortcut() {
+        let _serial = crate::test_support::serial();
+        check_refused_viewed(false);
+    }
+
+    #[test]
+    fn refused_viewed_guided() {
+        let _serial = crate::test_support::serial();
+        check_refused_viewed(true);
     }
 
     #[test]

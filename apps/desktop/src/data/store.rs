@@ -1119,8 +1119,12 @@ impl Store {
         }
     }
 
-    pub fn set_viewed(&mut self, on: bool, file: &FileDiff, item: &MergeRequest) {
+    pub fn set_viewed(&mut self, on: bool, file: &FileDiff, item: &MergeRequest) -> bool {
         let digest = self.viewed_digest(file, item);
+        if on && digest.is_none() {
+            self.show("GitHub didn’t send this file’s changes, so it can’t be marked as viewed.");
+            return false;
+        }
         self.viewed_revision += 1;
         let files = self.viewed_files.entry(item.id.clone()).or_default();
         if on {
@@ -1139,6 +1143,7 @@ impl Store {
             let viewed = self.viewed_files.clone();
             prefs::update(|p| p.viewed_files = viewed);
         }
+        true
     }
 
     pub fn commit_mark(&self, item: &MergeRequest, sha: &str) -> Option<CommitMark> {

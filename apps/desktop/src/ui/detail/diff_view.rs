@@ -3456,7 +3456,9 @@ pub(crate) mod tests {
         frames(&mut rt);
         assert!(v_marks(&rt).is_empty(), "the toggle-viewed command (menu and palette) is refused");
         let file = rt.state.store.commits[&id].value().unwrap().files[0].clone();
-        rt.update(|s, _| s.store.set_viewed(true, &file, &item));
+        rt.update(|s, _| {
+            s.store.set_viewed(true, &file, &item);
+        });
         frames(&mut rt);
         assert!(v_marks(&rt).is_empty(), "viewing a file in Commits mode never writes a commit mark");
 
