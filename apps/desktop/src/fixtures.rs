@@ -20,6 +20,25 @@ fn person(username: &str, name: &str) -> Person {
     p
 }
 
+/// Fictional but real-shaped forge node ids, stable per request and distinct across projects.
+pub(crate) fn request_id(forge: Forge, project: &str, iid: &str) -> String {
+    let project_id: u64 = match project {
+        "fieldnotes/ledger" => 1,
+        "fieldnotes/hooks" => 2,
+        "fieldnotes/billing" => 3,
+        "fieldnotes/desktop" => 4,
+        "fieldnotes/cli" => 5,
+        _ => unreachable!("unknown fixture project: {project}"),
+    };
+    let number = project_id * 100_000_000 + iid.parse::<u64>().unwrap();
+    match forge {
+        Forge::Gitlab => format!("gid://gitlab/MergeRequest/{number}"),
+        // base64 of "011:PullRequest500000042".
+        Forge::Github if project == "fieldnotes/cli" && iid == "42" => "MDExOlB1bGxSZXF1ZXN0NTAwMDAwMDQy".into(),
+        Forge::Github => format!("PR_kwDO{number}"),
+    }
+}
+
 struct Spec {
     forge: Forge,
     iid: &'static str,
@@ -49,7 +68,7 @@ fn mr(s: Spec, description: &str) -> MergeRequest {
     let path = if s.forge == Forge::Gitlab { "-/merge_requests" } else { "pull" };
     let name = s.project.rsplit('/').next().unwrap_or(s.project);
     MergeRequest {
-        id: format!("{}:{}!{}", s.forge.raw(), s.project, s.iid),
+        id: request_id(s.forge, s.project, s.iid),
         iid: s.iid.into(),
         title: s.title.into(),
         web_url: format!("https://{host}/{}/{path}/{}", s.project, s.iid),
@@ -145,7 +164,7 @@ pub fn review_stack(store: &mut crate::data::store::Store) {
     let make = |iid: &str, title: &str, source: &str, target: &str| {
         let mut part = current.clone();
         part.iid = iid.into();
-        part.id = format!("gitlab:fieldnotes/ledger!{iid}");
+        part.id = request_id(Forge::Gitlab, "fieldnotes/ledger", iid);
         part.web_url = format!("https://gitlab.example.com/fieldnotes/ledger/-/merge_requests/{iid}");
         part.title = title.into();
         part.source_branch = source.into();
@@ -915,7 +934,7 @@ pub fn people() -> Vec<Person> {
 
 pub fn events() -> Vec<Event> {
     let event = |forge: Forge, project: &str, iid: &str, kind: Kind, title: &str, subject: &str, minutes: i64, done: bool| {
-        let request = format!("{}:{project}!{iid}", forge.raw());
+        let request = request_id(forge, project, iid);
         let at = Utc::now() - Duration::minutes(minutes);
         let name = project.rsplit('/').next().unwrap_or(project);
         let host = if forge == Forge::Gitlab { "https://gitlab.example.com" } else { "https://github.com" };

@@ -31,6 +31,25 @@ impl Forge {
         }
     }
 
+    pub fn of_request(id: &str) -> Option<Forge> {
+        if let Some(number) = id.strip_prefix("gid://gitlab/MergeRequest/")
+            && !number.is_empty()
+            && number.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Some(Forge::Gitlab);
+        }
+        if let Some(rest) = id.strip_prefix("PR_")
+            && !rest.is_empty()
+            && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Some(Forge::Github);
+        }
+        // 011:PullRequest is 15 bytes: 20 base64 chars, so this header ends on a block boundary and
+        // the type length stays 011 for every database id.
+        let rest = id.strip_prefix("MDExOlB1bGxSZXF1ZXN0")?;
+        (!rest.is_empty()).then_some(Forge::Github)
+    }
+
     pub fn raw(self) -> &'static str {
         match self {
             Forge::Gitlab => "gitlab",

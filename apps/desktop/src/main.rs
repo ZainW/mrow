@@ -1399,7 +1399,7 @@ fn scene_inbox_grouped(s: &mut App) {
 
     scene_inbox(s);
     s.store.inbox = fixtures::grouped_events();
-    s.store.discussions.insert("github:fieldnotes/cli!42".into(), Loadable::Loaded(Rc::new(vec![fixtures::inbox_reply()])));
+    s.store.discussions.insert(fixtures::request_id(Forge::Github, "fieldnotes/cli", "42"), Loadable::Loaded(Rc::new(vec![fixtures::inbox_reply()])));
     let failed = s.store.inbox.iter().find(|e| e.kind == data::inbox::Kind::PipelineFailed).unwrap();
     let jobs = fixtures::jobs(&failed.url);
     if let Some(job) = jobs.iter().find(|j| j.failed_hard()) {
@@ -1454,7 +1454,7 @@ fn scene_all_accounts_mine(s: &mut App) {
 
 fn scene_queue_crowded(s: &mut App) {
     scene_all_accounts(s);
-    let id = "gitlab:fieldnotes/ledger!214".to_string();
+    let id = fixtures::request_id(Forge::Gitlab, "fieldnotes/ledger", "214");
     s.store.select(Some(id.clone()));
     fixtures::review_stack(&mut s.store);
     if let Some(item) = s.store.accounts.get_mut(&Forge::Gitlab).and_then(|a| a.open.iter_mut().find(|m| m.id == id)) {
@@ -2429,6 +2429,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data::forge::QueueResult;
 
     #[test]
     fn the_merging_scene_merges_its_stack() {
@@ -2611,6 +2612,35 @@ mod tests {
                 .collect();
             s.store.land_queue(fetch, results);
         });
+    }
+
+    const DIAL: &str = "dial tcp";
+    const CHANGED: &str = "Changed on wake";
+
+    fn fetches(rt: &rune::Runtime<App>) -> [Option<u64>; 2] {
+        Forge::ALL.map(|f| rt.state.store.fetch_of(f))
+    }
+
+    fn reply(rt: &mut rune::Runtime<App>, forge: Forge, ok: bool) {
+        let fetch = rt.state.store.fetch_of(forge).expect("a fetch in flight for this forge");
+        rt.update(move |s, _| {
+            let a = &s.store.accounts[&forge];
+            let mut q = QueueResult { setting: String::new(), me: a.me.clone().unwrap(), open: a.open.clone(), done: vec![], mine: vec![], mine_error: None };
+            if ok && forge == Forge::Gitlab {
+                q.open[0].title = CHANGED.into();
+            }
+            let result = if ok { Ok(q) } else { Err(DIAL.to_string()) };
+            s.store.bg.send(crate::data::store::Msg::Queue(fetch, forge, result));
+        });
+        rt.frame(0.1);
+    }
+
+    fn wake_started() -> rune::Runtime<App> {
+        let mut rt = wake_rt(5);
+        rt.update(|s, _| s.next_refresh = 10.0);
+        wake(&mut rt, true);
+        rt.frame(3.0);
+        rt
     }
 
     #[test]
@@ -2939,6 +2969,113 @@ mod tests {
             fail(&mut rt, 1, said);
             rt.frame(8.0);
             assert!(!rt.state.store.is_loading, "not retried: {said}");
+        }
+    }
+
+    #[test]
+    fn a_hung_forge_holds_the_ordinary_refresh_until_timeout() {
+        let _serial = test_support::serial();
+        let mut rt = wake_started();
+        reply(&mut rt, Forge::Gitlab, true);
+        assert_eq!(rt.state.store.accounts[&Forge::Gitlab].open[0].title, CHANGED);
+        assert!(rt.state.wake_loading && rt.state.next_refresh == 10.0, "the due time is held");
+        rt.frame(63.1 - rt.clock());
+        assert_eq!(fetches(&rt), [None, Some(1)], "GitHub is still pending");
+        let fetch = rt.state.store.fetch_of(Forge::Github).expect("GitHub is still fetching");
+        rt.update(move |s, _| {
+            s.store.bg.send(crate::data::store::Msg::Queue(fetch, Forge::Github, Err("gh didn’t answer within a minute, so Mrow stopped it.".into())));
+        });
+        rt.frame(0.1);
+        assert_eq!(fetches(&rt), [Some(2), Some(2)], "the ordinary refresh runs once at the timeout");
+        assert!(!rt.state.wake_loading);
+        assert!(rt.state.wake_refresh.is_none());
+        assert!((363.09..=363.21).contains(&rt.state.next_refresh), "ordinary deadline {}", rt.state.next_refresh);
+    }
+
+    #[test]
+    fn one_dial_failure_with_one_success_does_not_quick_retry() {
+        let _serial = test_support::serial();
+        for after_due in [false, true] {
+            for failed in Forge::ALL {
+                let ok = if failed == Forge::Gitlab { Forge::Github } else { Forge::Gitlab };
+                for fail_first in [false, true] {
+                    let mut rt = if after_due { overdue(5) } else { wake_started() };
+                    let order = if fail_first { [failed, ok] } else { [ok, failed] };
+                    for forge in order {
+                        reply(&mut rt, forge, forge != failed);
+                    }
+                    if !after_due {
+                        rt.frame(5.0);
+                        assert!(rt.state.wake_refresh.is_none() && fetches(&rt) == [None, None], "no quick retry");
+                        rt.frame(2.0);
+                    }
+                    assert!(rt.state.next_refresh > rt.clock() + 299.0);
+                    assert!(!rt.state.wake_loading && rt.state.wake_refresh.is_none() && fetches(&rt) == [Some(2), Some(2)], "the ordinary refresh runs once");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn both_dial_errors_retry_once_as_a_pair_at_five_ten_and_twenty_seconds() {
+        let _serial = test_support::serial();
+        let mut rt = wake_rt(5);
+        rt.state.store.accounts.values_mut().for_each(|a| a.error = Some(DIAL.into()));
+        wake(&mut rt, true);
+        rt.frame(3.0);
+        let mut fetch = fetches(&rt)[0].expect("the wake fetch is running");
+        for gap in [5.0, 10.0, 20.0] {
+            reply(&mut rt, Forge::Gitlab, false);
+            assert!(!wake_needed(&rt.state, 5, true) && fetches(&rt) == [None, Some(fetch)], "no retry between replies");
+            reply(&mut rt, Forge::Github, false);
+            let (deadline, scheduled) = rt.state.wake_refresh.expect("a paired retry is scheduled");
+            assert_eq!((scheduled, fetches(&rt)), (gap, [None, None]));
+            rt.frame((deadline - rt.clock()) + 0.01);
+            fetch += 1;
+            assert_eq!(fetches(&rt), [Some(fetch), Some(fetch)], "both forges retry together");
+        }
+    }
+
+    #[test]
+    fn refreshing_during_a_wake_retry_queues_once_per_busy_forge_and_keeps_the_ordinary_timer() {
+        let _serial = test_support::serial();
+        for one_loading in [false, true] {
+            let mut rt = wake_rt(5);
+            wake(&mut rt, true);
+            rt.frame(3.0);
+            reply(&mut rt, Forge::Gitlab, false);
+            reply(&mut rt, Forge::Github, false);
+            let deadline = rt.state.wake_refresh.expect("a retry is scheduled").0;
+            rt.frame((deadline - rt.clock()) + 0.01);
+            let retry = fetches(&rt)[0].expect("the retry is loading");
+            let due = rt.state.next_refresh;
+            if one_loading {
+                reply(&mut rt, Forge::Gitlab, true);
+            } else {
+                rt.update(|s, _| s.store.refresh());
+            }
+            rt.update(|s, _| s.store.refresh());
+            rt.frame(0.1);
+            let [gl, gh] = fetches(&rt).map(|f| f.expect("both forges load after refresh"));
+            assert_eq!(gh, retry, "the busy GitHub fetch was not replaced");
+            assert_eq!(gl == retry, !one_loading, "busy forges stay and free forges start");
+            reply(&mut rt, Forge::Github, true);
+            let gh_queued = fetches(&rt)[1].expect("GitHub's queued refresh starts");
+            let gl_new = if one_loading {
+                gl
+            } else {
+                reply(&mut rt, Forge::Gitlab, true);
+                fetches(&rt)[0].unwrap()
+            };
+            reply(&mut rt, Forge::Gitlab, true);
+            assert_eq!(fetches(&rt), [None, Some(gh_queued)], "one queued refresh each");
+            reply(&mut rt, Forge::Github, true);
+            assert!(!rt.state.store.is_loading && !rt.state.wake_loading && rt.state.next_refresh == due);
+            rt.frame(due - rt.clock() - 0.1);
+            assert_eq!(fetches(&rt), [None, None], "the ordinary refresh waits");
+            rt.frame(0.2);
+            let ordinary = fetches(&rt)[0].expect("the ordinary refresh runs on time");
+            assert!(fetches(&rt) == [Some(ordinary); 2] && ordinary > gh_queued.max(gl_new));
         }
     }
 }

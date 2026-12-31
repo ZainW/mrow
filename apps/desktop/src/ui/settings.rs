@@ -251,7 +251,7 @@ pub fn on_accent(p: &Pal) -> rune::Color {
 
 fn account(s: &App, p: &Pal, k: &Kit, prefs: &Prefs, forge: Forge) -> El {
     let enabled = prefs.is_enabled(forge);
-    let mut rows = vec![check(
+    let mut rows = vec![check_then(
         p,
         k,
         &format!("Show {} reviews", forge.name()),
@@ -261,7 +261,10 @@ fn account(s: &App, p: &Pal, k: &Kit, prefs: &Prefs, forge: Forge) -> El {
             Forge::Gitlab => p.gitlab_enabled = !p.gitlab_enabled,
             Forge::Github => p.github_enabled = !p.github_enabled,
         },
-        true,
+        |s: &mut App| {
+            s.settings_dirty = true;
+            s.store.enabled_changed();
+        },
     )];
     if enabled {
         let account = s.store.accounts.get(&forge);
@@ -1109,6 +1112,39 @@ mod tests {
             tick(&mut rt, label);
             assert!(!in_menu(id), "and off takes it out");
         }
+    }
+
+    #[test]
+    fn review_forges_toggling_gitlab_off_and_on_during_a_refresh_discards_the_old_result() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_settings);
+        let mut old = 0;
+        rt.update(|s, _| {
+            s.store.bg.inert = true;
+            s.store.offline = false;
+            s.store.refresh();
+            old = s.store.fetch_of(Forge::Gitlab).expect("GitLab is fetching");
+        });
+        frames(&mut rt);
+        assert!(prefs::get().gitlab_enabled);
+        tick(&mut rt, "Show GitLab reviews");
+        assert!(!prefs::get().gitlab_enabled, "the checkbox switches GitLab off");
+        tick(&mut rt, "Show GitLab reviews");
+        assert!(prefs::get().gitlab_enabled, "and back on before the sheet closes");
+        assert!(rt.state.settings_dirty);
+        assert_eq!(rt.state.store.fetch_of(Forge::Gitlab), Some(old), "no second fetch starts while the old one is still in flight");
+
+        click(&mut rt, "close-settings");
+        assert!(!rt.state.settings_open);
+        let unique = "GitLab connection dropped before the off-and-on switch";
+        rt.update(|s, _| {
+            s.store.bg.send(crate::data::store::Msg::Queue(old, Forge::Gitlab, Err(unique.to_string())));
+            s.store.poll(0.0);
+        });
+        frames(&mut rt);
+        assert_ne!(rt.state.store.accounts.get(&Forge::Gitlab).and_then(|a| a.error.as_deref()), Some(unique), "the old result is never applied");
+        assert_eq!(rt.state.store.accounts.get(&Forge::Gitlab).and_then(|a| a.error.as_deref()), None, "the old result is never applied");
+        assert_eq!(rt.state.store.fetch_of(Forge::Gitlab), Some(old + 1), "one new GitLab fetch is started");
     }
 
     #[test]

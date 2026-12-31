@@ -27,7 +27,7 @@ Preconditions: the `to-review` scene, where the bell reads "Inbox, 4 new".
 - **Mark all done.** After opening, tap `mark-all-done`. The `count` text under `inbox-bell` is gone
   (`$V texts … | grep inbox-bell`), and the bell's label no longer says "N new".
 - **Open an event.** Tap a row at its `rect` centre. The inbox closes and the open tab names that
-  request (`tab-gitlab:fieldnotes/ledger!231`).
+  request (`tab-gid://gitlab/MergeRequest/100000231`).
 
 ## Gotchas
 

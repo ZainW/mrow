@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -177,7 +178,7 @@ pub enum Viewed {
 pub enum Msg {
     Comparison(analysis::Range, Result<analysis::Comparison, String>),
     ReviewStack(RequestKey, Date, Vec<super::stack::Part>),
-    Queue(u64, Vec<(Forge, Result<QueueResult, String>)>),
+    Queue(u64, Forge, Result<QueueResult, String>),
     Diffs { id: String, request: u64, result: Result<(Vec<FileDiff>, Option<DiffRefs>), String> },
     Threads { id: String, request: u64, result: Result<(Vec<Discussion>, bool), String> },
     Resolved { id: String, thread: String, resolved: bool, result: Result<(), String> },
@@ -244,8 +245,11 @@ pub struct Store {
     #[cfg(test)]
     pub asked_resolved: Vec<(String, bool)>,
     pub offline: bool,
-    refreshing: bool,
-    refresh_again: bool,
+    fetching: BTreeMap<Forge, u64>, // each forge being fetched, and the number of that fetch
+    stale_fetches: BTreeSet<Forge>,
+    first_result: Option<(u64, Forge, bool)>,
+    refresh_again: BTreeMap<Forge, Rc<Cell<usize>>>,
+    notice_budget: BTreeMap<Forge, Rc<Cell<usize>>>,
     slowdowns: super::limits::Slowdowns,
     refresh_gen: u64,
     overlays: Vec<Overlay>,
@@ -268,6 +272,7 @@ pub struct Store {
     pub people: HashMap<(String, String), Loadable<Rc<Vec<Person>>>>,
     pub file_texts: HashMap<String, Loadable<Rc<Vec<String>>>>,
     pub fetched_ahead: HashMap<String, Date>,
+    ahead_for_selection: HashSet<String>,
     saved: cache::Saved,
 }
 
@@ -325,8 +330,11 @@ impl Default for Store {
             #[cfg(test)]
             asked_resolved: Vec::new(),
             offline: false,
-            refreshing: false,
-            refresh_again: false,
+            fetching: BTreeMap::new(),
+            stale_fetches: BTreeSet::new(),
+            first_result: None,
+            refresh_again: BTreeMap::new(),
+            notice_budget: BTreeMap::new(),
             slowdowns: Default::default(),
             refresh_gen: 0,
             overlays: Vec::new(),
@@ -349,6 +357,7 @@ impl Default for Store {
             people: HashMap::new(),
             file_texts: HashMap::new(),
             fetched_ahead: HashMap::new(),
+            ahead_for_selection: HashSet::new(),
             saved: cache::Saved::default(),
         }
     }
@@ -820,6 +829,7 @@ impl Store {
 
     pub fn select(&mut self, id: Option<String>) {
         if id != self.selected_id {
+            self.ahead_for_selection.clear();
             if let Some(id) = &id {
                 self.start_visit(id);
                 self.forget_failed_people(id);
@@ -943,8 +953,12 @@ impl Store {
         self.select(Some(items[next].id.clone()));
     }
 
+    pub(crate) fn loaded_tabs(&self) -> impl Iterator<Item = &MergeRequest> {
+        self.tabs.iter().filter_map(|id| self.item(id))
+    }
+
     pub fn tab_items(&self) -> Vec<MergeRequest> {
-        self.tabs.iter().filter_map(|id| self.item(id).cloned()).collect()
+        self.loaded_tabs().cloned().collect()
     }
 
     fn save_tabs(&self) {
@@ -974,17 +988,29 @@ impl Store {
         if self.selected_id.as_deref() != Some(id) {
             return;
         }
-        if self.tabs.is_empty() {
-            self.selected_id = None;
-        } else {
-            let i = index.unwrap_or(self.tabs.len()).min(self.tabs.len() - 1);
-            self.select(Some(self.tabs[i].clone()));
-        }
+        let next = match index {
+            Some(i) => self.tabs[i..]
+                .iter()
+                .find(|id| self.item(id.as_str()).is_some())
+                .or_else(|| self.tabs[..i].iter().rev().find(|id| self.item(id.as_str()).is_some()))
+                .cloned(),
+            None => self.tabs.iter().rev().find(|id| self.item(id.as_str()).is_some()).cloned(),
+        };
+        self.select(next);
     }
 
     pub fn close_other_tabs(&mut self, id: &str) {
-        self.closed.extend(self.tabs.iter().chain(&self.selected_id).filter(|t| *t != id).cloned());
-        self.tabs = if self.tabs.iter().any(|t| t == id) { vec![id.to_string()] } else { vec![] };
+        let mut closing: Vec<String> = self.loaded_tabs().filter(|m| m.id != id).map(|m| m.id.clone()).collect();
+        if let Some(selected) = &self.selected_id
+            && selected.as_str() != id
+            && !self.tabs.contains(selected)
+            && self.item(selected).is_some()
+        {
+            closing.push(selected.clone());
+        }
+        self.closed.extend(closing);
+        let tabs: Vec<String> = self.tabs.iter().filter(|t| t.as_str() == id || self.item(t.as_str()).is_none()).cloned().collect();
+        self.tabs = tabs;
         self.save_tabs();
         self.select(Some(id.to_string()));
     }
@@ -1006,21 +1032,25 @@ impl Store {
     }
 
     pub fn select_tab(&mut self, offset: i64) {
-        if self.tabs.is_empty() {
-            return;
-        }
-        let index = self.selected_id.as_ref().and_then(|id| self.tabs.iter().position(|t| t == id));
-        let next = match index {
-            None => {
-                if offset > 0 {
-                    0
-                } else {
-                    self.tabs.len() - 1
-                }
+        let next = {
+            let loaded: Vec<&MergeRequest> = self.loaded_tabs().collect();
+            if loaded.is_empty() {
+                return;
             }
-            Some(i) => (i as i64 + offset).rem_euclid(self.tabs.len() as i64) as usize,
+            let index = self.selected_id.as_deref().and_then(|id| loaded.iter().position(|m| m.id == id));
+            let next = match index {
+                None => {
+                    if offset > 0 {
+                        0
+                    } else {
+                        loaded.len() - 1
+                    }
+                }
+                Some(i) => (i as i64 + offset).rem_euclid(loaded.len() as i64) as usize,
+            };
+            loaded[next].id.clone()
         };
-        self.select(Some(self.tabs[next].clone()));
+        self.select(Some(next));
     }
 
     pub fn set_mode(&mut self, mode: QueueMode) {
@@ -1035,10 +1065,8 @@ impl Store {
     fn mark_seen(&mut self, item: &MergeRequest) {
         let now = Utc::now().timestamp() as f64;
         self.last_seen.insert(item.id.clone(), now.max(item.updated_at.timestamp() as f64));
-        let live: HashSet<String> = self.every_item().map(|m| m.id.clone()).collect();
-        if !live.is_empty() {
-            self.last_seen.retain(|k, _| live.contains(k));
-        }
+        let keep = self.keep_mark();
+        self.last_seen.retain(|k, _| keep(k));
         if !self.offline {
             let seen = self.last_seen.clone();
             prefs::update(|p| p.last_seen = seen);
@@ -1093,10 +1121,8 @@ impl Store {
         if files.is_empty() {
             self.viewed_files.remove(&item.id);
         }
-        let live: HashSet<String> = self.every_item().map(|m| m.id.clone()).collect();
-        if !live.is_empty() {
-            self.viewed_files.retain(|k, _| live.contains(k));
-        }
+        let keep = self.keep_mark();
+        self.viewed_files.retain(|k, _| keep(k));
         if !self.offline {
             let viewed = self.viewed_files.clone();
             prefs::update(|p| p.viewed_files = viewed);
@@ -1125,10 +1151,8 @@ impl Store {
         if marks.is_empty() {
             self.commit_marks.remove(&item.id);
         }
-        let live: HashSet<String> = self.every_item().map(|m| m.id.clone()).collect();
-        if !live.is_empty() {
-            self.commit_marks.retain(|k, _| live.contains(k));
-        }
+        let keep = self.keep_mark();
+        self.commit_marks.retain(|k, _| keep(k));
         if !self.offline {
             let marks = self.commit_marks.clone();
             prefs::update(|p| p.commit_marks = marks);
@@ -1177,24 +1201,102 @@ impl Store {
         }
     }
 
+    fn settle_loading(&mut self) {
+        let enabled = self.forges();
+        self.is_loading = self.fetching.keys().any(|f| enabled.contains(f));
+    }
+
+    fn complete_ids(&self) -> Option<HashSet<String>> {
+        let complete = self.forges().into_iter().all(|f| self.complete_account(f).is_some());
+        complete.then(|| self.every_item().map(|m| m.id.clone()).collect())
+    }
+
+    fn complete_account(&self, forge: Forge) -> Option<&Account> {
+        if self.fetching.contains_key(&forge) {
+            return None;
+        }
+        self.accounts.get(&forge).filter(|a| a.last_refreshed.is_some() && !self.saved.restored.contains(&forge) && a.error.is_none() && a.mine_error.is_none())
+    }
+
+    fn keep_mark(&self) -> impl Fn(&str) -> bool + use<> {
+        let mut live = HashSet::new();
+        let mut protected = Vec::new();
+        let mut all_complete = true;
+        let on = self.forges();
+        for &forge in &on {
+            match self.complete_account(forge) {
+                Some(a) if !(a.open.is_empty() && a.done.is_empty() && a.mine.is_empty()) => {
+                    live.extend(a.open.iter().chain(&a.done).chain(&a.mine).map(|m| m.id.clone()));
+                }
+                Some(_) => protected.push(forge),
+                None => {
+                    all_complete = false;
+                    protected.push(forge);
+                }
+            }
+        }
+        protected.extend(self.accounts.keys().filter(|f| !on.contains(f)).copied());
+        move |id: &str| {
+            if live.contains(id) {
+                return true;
+            }
+            match Forge::of_request(id) {
+                Some(forge) => protected.contains(&forge),
+                None => !all_complete || live.is_empty(),
+            }
+        }
+    }
+
+    fn first_lists_coming(&self, forge: Forge) -> bool {
+        self.fetching.contains_key(&forge) && (self.saved.restored.contains(&forge) || self.accounts.get(&forge).is_none_or(|a| a.last_refreshed.is_none()))
+    }
+
+    pub fn can_refresh(&self) -> bool {
+        !self.is_loading || (!self.fetching.is_empty() && self.forges().iter().any(|f| !self.fetching.contains_key(f)))
+    }
+
+    pub fn viewed_loading(&self) -> bool {
+        if self.offline {
+            return self.is_loading;
+        }
+        let enabled = self.forges();
+        self.viewed_forges().into_iter().any(|f| enabled.contains(&f) && self.fetching.contains_key(&f))
+    }
+
+    pub fn awaits_a_forge(&self) -> Option<Forge> {
+        let enabled = self.forges();
+        self.viewed_forges()
+            .into_iter()
+            .find(|f| enabled.contains(f) && self.fetching.contains_key(f) && self.accounts.get(f).is_none_or(|a| a.last_refreshed.is_none()))
+    }
+
     pub fn refresh(&mut self) {
         if self.offline {
             return;
         }
-        if self.refreshing {
-            self.refresh_again = true;
-            return;
+        self.keep_enabled();
+        let budget = Rc::new(Cell::new(inbox::MAX_NOTICES));
+        let mut forges = Vec::new();
+        for forge in self.forges() {
+            if self.fetching.contains_key(&forge) {
+                self.refresh_again.entry(forge).or_insert_with(|| budget.clone());
+            } else {
+                forges.push(forge);
+            }
         }
-        self.refresh_forges(self.forges());
+        if !forges.is_empty() {
+            self.refresh_forges(forges, budget);
+        }
     }
 
     pub fn refresh_auto(&mut self) {
-        if self.offline || self.refreshing {
+        if self.offline {
             return;
         }
-        let forges = self.auto_forges(Utc::now());
+        self.keep_enabled();
+        let forges: Vec<Forge> = self.auto_forges(Utc::now()).into_iter().filter(|f| !self.fetching.contains_key(f)).collect();
         if !forges.is_empty() {
-            self.refresh_forges(forges);
+            self.refresh_forges(forges, Rc::new(Cell::new(inbox::MAX_NOTICES)));
         }
     }
 
@@ -1211,9 +1313,7 @@ impl Store {
         self.slowdowns.next_end(now).map(|at| (at - now).num_milliseconds().max(0) as f64 / 1000.0)
     }
 
-    fn refresh_forges(&mut self, forges: Vec<Forge>) {
-        self.refreshing = true;
-        self.is_loading = true;
+    fn keep_enabled(&mut self) {
         let enabled = self.forges();
         self.accounts.retain(|f, _| enabled.contains(f));
         if !enabled.contains(&self.forge)
@@ -1221,65 +1321,119 @@ impl Store {
         {
             self.set_forge(*first);
         }
+        self.enabled_changed();
+    }
+
+    pub(crate) fn enabled_changed(&mut self) {
+        let enabled = self.forges();
+        self.refresh_again.retain(|f, _| enabled.contains(f));
+        self.stale_fetches.extend(self.fetching.keys().filter(|f| !enabled.contains(f)).copied());
+        if enabled.len() < 2 {
+            self.first_result = None;
+        }
+        self.settle_loading();
+    }
+
+    fn refresh_forges(&mut self, forges: Vec<Forge>, budget: Rc<Cell<usize>>) {
         let days = prefs::read(|p| p.done_days);
         self.refresh_gen += 1;
         let fetch = self.refresh_gen;
-        self.bg.spawn(move || {
-            let handles: Vec<_> = forges.into_iter().map(|f| (f, std::thread::spawn(move || f.queue(days)))).collect();
-            Msg::Queue(fetch, handles.into_iter().map(|(f, h)| (f, h.join().unwrap_or_else(|_| Err("The fetch crashed.".into())))).collect())
-        });
+        if let Some((_, f, false)) = self.first_result
+            && forges.contains(&f)
+        {
+            self.first_result = None;
+        }
+        for forge in forges {
+            self.stale_fetches.remove(&forge);
+            self.notice_budget.insert(forge, budget.clone());
+            self.fetching.insert(forge, fetch);
+            self.bg
+                .spawn(move || Msg::Queue(fetch, forge, std::panic::catch_unwind(|| forge.queue(days)).unwrap_or_else(|_| Err("The fetch crashed.".into()))));
+        }
+        self.settle_loading();
     }
 
-    fn landed_queue(&mut self, fetch: u64, results: Vec<(Forge, Result<QueueResult, String>)>) -> Effects {
+    fn landed_queue(&mut self, fetch: u64, forge: Forge, result: Result<QueueResult, String>, defer_selection: bool) -> Effects {
         let mut effects = Effects::default();
-        self.refreshing = false;
-        self.is_loading = false;
-        let any_ok = results.iter().any(|(_, r)| r.is_ok());
-        let mut fresh: Vec<(Forge, Vec<MergeRequest>)> = Vec::new();
-        let loaded: Vec<Forge> = results.iter().filter(|(_, r)| r.is_ok()).map(|(f, _)| *f).collect();
-        let accounts: Vec<Forge> = self.accounts.keys().copied().chain(loaded.iter().copied()).collect();
-        self.overlays.retain(|o| accounts.contains(&o.key.forge) && !(o.saving.is_none() && fetch >= o.from && loaded.contains(&o.key.forge)));
-        for (forge, result) in results {
-            let account = self.accounts.entry(forge).or_default();
-            match result {
-                Ok(q) => {
-                    account.setting = q.setting;
-                    account.me = Some(q.me);
-                    account.open = q.open;
-                    account.done = q.done;
-                    // A search can lag a merge by a few seconds and still list it.
-                    let (open, ended): (Vec<MergeRequest>, Vec<MergeRequest>) = q.mine.into_iter().partition(MergeRequest::is_open);
-                    account.mine = open;
-                    fresh.push((forge, ended));
-                    account.mine_error = q.mine_error;
-                    account.error = None;
-                    account.last_refreshed = Some(Utc::now());
-                    self.saved.restored.remove(&forge);
-                    self.slowdowns.succeeded(forge);
-                }
-                Err(e) => {
-                    if super::limits::is_slow_down(&e) {
-                        self.slowdowns.hit(forge, super::limits::resume_at(&e, Local::now()), Utc::now());
-                    }
-                    account.error = Some(e);
-                }
-            }
-        }
-        if self.refresh_again {
-            self.refresh_again = false;
-            self.refresh();
-        }
-        if !any_ok {
+        if self.fetching.get(&forge) != Some(&fetch) {
             return effects;
         }
-        let forges = self.forges();
-        let every_loaded = forges.iter().all(|f| self.accounts.get(f).is_some_and(|a| a.last_refreshed.is_some()));
-        let known: HashSet<String> = self.every_item().map(|m| m.id.clone()).collect();
-        if every_loaded && self.tabs.iter().any(|t| !known.contains(t)) {
-            self.tabs.retain(|t| known.contains(t));
+        self.fetching.remove(&forge);
+        let stale = self.stale_fetches.remove(&forge);
+        let budget = self.notice_budget.remove(&forge);
+        self.settle_loading();
+        let enabled = self.forges().contains(&forge);
+        if stale || !enabled {
+            if !self.offline
+                && enabled
+                && let Some(budget) = self.refresh_again.remove(&forge)
+            {
+                self.refresh_forges(vec![forge], budget);
+            } else if !enabled {
+                self.refresh_again.remove(&forge);
+            }
+            return effects;
+        }
+        let ok = result.is_ok();
+        // There are only two forges, so at most one split fetch has a result waiting for its peer.
+        let peer = self.first_result.take_if(|(at, f, _)| *at == fetch && *f != forge).map(|(_, f, ok)| (f, ok));
+        if peer.is_none() && self.fetching.iter().any(|(f, &at)| *f != forge && at == fetch && !self.stale_fetches.contains(f)) {
+            self.first_result = Some((fetch, forge, ok));
+        }
+        self.overlays.retain(|o| {
+            (self.accounts.contains_key(&o.key.forge) || (ok && o.key.forge == forge)) && !(o.saving.is_none() && fetch >= o.from && ok && o.key.forge == forge)
+        });
+        let mut ended: Vec<MergeRequest> = Vec::new();
+        let account = self.accounts.entry(forge).or_default();
+        match result {
+            Ok(q) => {
+                account.setting = q.setting;
+                account.me = Some(q.me);
+                account.open = q.open;
+                account.done = q.done;
+                // A search can lag a merge by a few seconds and still list it.
+                let (open, lagged): (Vec<MergeRequest>, Vec<MergeRequest>) = q.mine.into_iter().partition(MergeRequest::is_open);
+                account.mine = open;
+                ended = lagged;
+                account.mine_error = q.mine_error;
+                account.error = None;
+                account.last_refreshed = Some(Utc::now());
+                self.saved.restored.remove(&forge);
+                self.slowdowns.succeeded(forge);
+            }
+            Err(e) => {
+                if super::limits::is_slow_down(&e) {
+                    self.slowdowns.hit(forge, super::limits::resume_at(&e, Local::now()), Utc::now());
+                }
+                account.error = Some(e);
+            }
+        }
+        if !self.offline
+            && let Some(budget) = self.refresh_again.remove(&forge)
+        {
+            self.refresh_forges(vec![forge], budget);
+        }
+        if !ok {
+            if let Some((_, true)) = peer {
+                let selected = self.selected_id.clone();
+                let windowed = self.windowed.clone();
+                self.refresh_displayed(&[forge], selected.as_deref(), &windowed, false);
+            }
+            return effects;
+        }
+        let mut reload = vec![forge];
+        if let Some((f, false)) = peer {
+            reload.push(f);
+        }
+        let complete = self.complete_ids();
+        if let Some(ids) = &complete
+            && self.tabs.iter().any(|t| !ids.contains(t))
+        {
+            self.tabs.retain(|t| ids.contains(t));
             self.save_tabs();
         }
-        if self.selected().is_none() {
+        let mut newly_selected = false;
+        if !defer_selection && self.selected().is_none() {
             let forge = self.forge;
             let next = self.tab_items().into_iter().find(|m| m.kind() == forge).map(|m| m.id).or_else(|| self.visible_items().first().map(|m| m.id.clone()));
             if let Some(id) = &next {
@@ -1287,43 +1441,38 @@ impl Store {
             }
             self.selected_id = next;
             if let Some(item) = self.selected().cloned() {
+                self.ahead_for_selection.clear();
                 self.load_review_stack(&item);
+                newly_selected = true;
             }
         }
         let selected = self.selected_id.clone();
         let windowed = self.windowed.clone();
-        let on_screen = |id: &String| Some(id) == selected.as_ref() || windowed.contains(id);
-        self.fetched_ahead.clear();
-        let gone: HashSet<String> = self.diffs.keys().chain(self.discussions.keys()).filter(|id| !on_screen(id)).cloned().collect();
+        let others: HashSet<String> =
+            self.accounts.iter().filter(|(f, _)| **f != forge).flat_map(|(_, a)| a.open.iter().chain(&a.done).chain(&a.mine)).map(|m| m.id.clone()).collect();
+        let stays = |id: &String| Some(id) == selected.as_ref() || windowed.contains(id) || others.contains(id);
+        self.fetched_ahead.retain(|id, _| others.contains(id));
+        self.ahead_for_selection.retain(|id| others.contains(id));
+        let gone: HashSet<String> = self.diffs.keys().chain(self.discussions.keys()).filter(|id| !stays(id)).cloned().collect();
         for id in gone {
             self.start_request(format!("diffs {id}"));
             self.start_request(format!("threads {id}"));
         }
-        self.diffs.retain(|k, _| on_screen(k));
-        self.discussions.retain(|k, _| on_screen(k));
+        self.diffs.retain(|k, _| stays(k));
+        self.discussions.retain(|k, _| stays(k));
         self.pending_reviews.retain(|k| self.discussions.contains_key(k));
         self.settled.retain(|(id, _), _| self.discussions.contains_key(id));
-        self.saved.forget(selected.as_deref());
-        self.forget_jobs(selected.as_deref());
+        self.saved.forget(|id| selected.as_deref() == Some(id) || others.contains(id));
         self.forget_file_texts(selected.as_deref());
-        if let Some(item) = self.selected().cloned() {
-            self.mark_seen(&item);
-            if !self.changes_moved(&item) {
-                self.load_diffs(&item);
-            }
-            self.load_discussions(&item);
-        }
-        for id in windowed.iter().filter(|id| Some(*id) != selected.as_ref()) {
-            if let Some(item) = self.item(id).cloned() {
-                self.mark_seen(&item);
-                if !self.changes_moved(&item) {
-                    self.load_diffs(&item);
-                }
-                self.load_discussions(&item);
-            }
-        }
+        self.refresh_displayed(&reload, selected.as_deref(), &windowed, newly_selected);
+        let loaded = [forge];
+        let fresh = [(forge, ended)];
         self.wake_holds();
-        effects.notify = self.note_changes(&fresh, every_loaded);
+        effects.notify = self.note_changes(&fresh, complete.as_ref());
+        if let Some(budget) = budget {
+            effects.notify.truncate(budget.get());
+            budget.set(budget.get().saturating_sub(effects.notify.len()));
+        }
         self.prune_holds(&loaded, &fresh);
         self.prune_moved_back(&loaded);
         let mut overlays = std::mem::take(&mut self.overlays);
@@ -1340,6 +1489,34 @@ impl Store {
         }
         effects.badge = Some(self.badge());
         effects
+    }
+
+    fn refresh_displayed(&mut self, forges: &[Forge], selected: Option<&str>, windowed: &[String], newly_selected: bool) {
+        let selected_item = self.selected().cloned();
+        self.forget_jobs(forges);
+        if let Some(item) = selected_item {
+            if forges.contains(&item.forge) {
+                self.reload_displayed_item(&item);
+            } else if newly_selected {
+                self.mark_seen(&item);
+                self.load_details_if_needed(&item);
+            }
+        }
+        for id in windowed.iter().filter(|id| Some((*id).as_str()) != selected) {
+            if let Some(item) = self.item(id).cloned()
+                && forges.contains(&item.forge)
+            {
+                self.reload_displayed_item(&item);
+            }
+        }
+    }
+
+    fn reload_displayed_item(&mut self, item: &MergeRequest) {
+        self.mark_seen(item);
+        if !self.changes_moved(item) {
+            self.load_diffs(item);
+        }
+        self.load_discussions(item);
     }
 
     fn badge(&self) -> usize {
@@ -1571,13 +1748,14 @@ impl Store {
     }
 
     pub(super) fn advance_walks(&mut self) {
-        if self.refreshing {
-            return;
-        }
         let mut at = 0;
         while at < self.walks.len() {
             if self.busy.is_some() {
                 return;
+            }
+            if self.fetching.contains_key(&self.walks[at].forge) {
+                at += 1;
+                continue;
             }
             let walk = self.walks[at].clone();
             let Some(account) = self.accounts.get(&walk.forge).filter(|a| a.error.is_none() && a.mine_error.is_none()) else {
@@ -2060,13 +2238,23 @@ impl Store {
     }
 
     pub fn start_refresh(&mut self) -> u64 {
-        self.refreshing = true;
         self.refresh_gen += 1;
-        self.refresh_gen
+        let fetch = self.refresh_gen;
+        self.first_result = None;
+        let budget = Rc::new(Cell::new(inbox::MAX_NOTICES));
+        for f in self.forges() {
+            self.fetching.insert(f, fetch);
+            self.notice_budget.insert(f, budget.clone());
+        }
+        fetch
     }
 
     pub fn land_queue(&mut self, fetch: u64, results: Vec<(Forge, Result<QueueResult, String>)>) {
-        self.landed_queue(fetch, results);
+        for (forge, result) in results {
+            self.landed_queue(fetch, forge, result, false);
+        }
+        self.fetching.retain(|_, at| *at != fetch);
+        self.settle_loading();
     }
 
     fn ticket(&mut self) -> u64 {
@@ -2101,12 +2289,27 @@ impl Store {
     #[cfg(test)]
     pub fn hold_refreshes(&mut self) {
         self.offline = false;
-        self.refreshing = true;
+        let budget = Rc::new(Cell::new(inbox::MAX_NOTICES));
+        for forge in Forge::ALL {
+            self.fetching.insert(forge, 0);
+            self.notice_budget.insert(forge, budget.clone());
+        }
+        self.settle_loading();
     }
 
     #[cfg(test)]
     pub fn refresh_queued(&self) -> bool {
-        self.refresh_again
+        !self.refresh_again.is_empty()
+    }
+
+    #[cfg(test)]
+    pub fn fetch_of(&self, forge: Forge) -> Option<u64> {
+        self.fetching.get(&forge).copied()
+    }
+
+    #[cfg(test)]
+    pub fn request_of(&self, kind: &str, id: &str) -> u64 {
+        self.requests.get(&format!("{kind} {id}")).copied().unwrap_or_default()
     }
 
     fn show_outcome(&mut self, outcome: Outcome) {
@@ -2170,7 +2373,8 @@ impl Store {
         let mut changed = false;
         let mut effects = Effects::default();
         let mut personal = Vec::new();
-        for msg in self.bg.drain() {
+        let mut msgs = self.bg.drain().into_iter();
+        while let Some(msg) = msgs.next() {
             changed = true;
             match msg {
                 Msg::ReviewStack(key, at, parts) => {
@@ -2193,7 +2397,15 @@ impl Store {
                         };
                     }
                 }
-                Msg::Queue(fetch, results) => effects.merge(self.landed_queue(fetch, results)),
+                Msg::Queue(fetch, forge, result) => {
+                    let defer_selection = self.combined()
+                        && matches!(
+                            msgs.as_slice().first(),
+                            Some(Msg::Queue(at, other, Ok(_)))
+                                if *at == fetch && *other != forge && self.fetching.get(other) == Some(at) && !self.stale_fetches.contains(other)
+                        );
+                    effects.merge(self.landed_queue(fetch, forge, result, defer_selection));
+                }
                 Msg::Diffs { id, request, result } => {
                     if !self.is_latest("diffs", &id, request) {
                         continue;
@@ -2402,17 +2614,28 @@ impl Store {
         (changed, effects)
     }
 
-    fn note_changes(&mut self, fresh: &[(Forge, Vec<MergeRequest>)], every_loaded: bool) -> Vec<Notice> {
+    fn note_changes(&mut self, fresh: &[(Forge, Vec<MergeRequest>)], live: Option<&HashSet<String>>) -> Vec<Notice> {
         if self.offline {
             return vec![];
         }
         let (prev, known, initialized, levels, banners) =
             prefs::read(|p| (p.inbox_snapshot.clone(), p.known_requests.clone(), p.known_requests_initialized, p.inbox_levels.clone(), p.notify));
         let forges: Vec<Forge> = fresh.iter().map(|(f, _)| *f).collect();
-        let prev = prev.unwrap_or_else(|| {
-            let waiting: Vec<&MergeRequest> = self.accounts.values().flat_map(|a| &a.open).filter(|m| m.my_state.needs_review()).collect();
-            if initialized { inbox::Snapshot::from_known(&known, &waiting, &forges) } else { inbox::Snapshot::default() }
-        });
+        let mut prev = match prev {
+            Some(prev) => prev,
+            None if initialized => inbox::Snapshot { pending_review_forges: self.forges().into_iter().collect(), ..inbox::Snapshot::default() },
+            None => inbox::Snapshot::default(),
+        };
+        for forge in &forges {
+            if !prev.pending_review_forges.remove(forge) {
+                continue;
+            }
+            let waiting: Vec<&MergeRequest> =
+                self.accounts.get(forge).map(|a| a.open.iter().filter(|m| m.my_state.needs_review()).collect()).unwrap_or_default();
+            let seeded = inbox::Snapshot::from_known(&known, &waiting, &[*forge]);
+            prev.reviews.extend(seeded.reviews);
+            prev.review_forges.extend(seeded.review_forges);
+        }
         let mut merged_here = self.merged_here.clone();
         merged_here.extend(self.walks.iter().flat_map(|w| w.merged.iter().cloned()));
         let ended: Vec<Vec<MergeRequest>> =
@@ -2445,17 +2668,18 @@ impl Store {
                 e.done = true;
             }
         }
-        let whole = every_loaded && self.accounts.values().all(|a| a.error.is_none() && a.mine_error.is_none());
-        let live: HashSet<String> = self.every_item().map(|m| m.id.clone()).collect();
-        inbox::prune(&mut self.inbox, now, whole.then_some(&live));
-        if whole {
+        inbox::prune(&mut self.inbox, now, live);
+        if let Some(live) = live {
             self.merged_here.retain(|id| live.contains(id));
         }
         let events = self.inbox.clone();
+        let clear_known = next.pending_review_forges.is_empty();
         prefs::update(|p| {
             p.inbox_snapshot = Some(next);
             p.inbox = events;
-            p.known_requests.clear();
+            if clear_known {
+                p.known_requests.clear();
+            }
         });
         notices
     }
@@ -2944,12 +3168,45 @@ impl Store {
         (true, Some(next))
     }
 
-    fn forget_jobs(&mut self, selected: Option<&str>) {
-        self.jobs.retain(|k, v| Some(k.as_str()) == selected && v.value().is_some());
-        self.job_logs.retain(|k, _| selected.is_some_and(|s| k.split_once('|').is_some_and(|(id, _)| id == s)));
-        self.open_logs.retain(|k| selected.is_some_and(|s| k.split_once('|').is_some_and(|(id, _)| id == s)));
+    fn forget_jobs(&mut self, forges: &[Forge]) {
+        if self.jobs.is_empty() && self.job_logs.is_empty() && self.open_logs.is_empty() && self.polling.is_empty() && self.jobs_poll.is_none() {
+            return;
+        }
+        let keep: HashSet<&str> = self
+            .accounts
+            .iter()
+            .filter(|(f, _)| !forges.contains(f))
+            .flat_map(|(_, a)| a.open.iter().chain(&a.done).chain(&a.mine))
+            .map(|m| m.id.as_str())
+            .collect();
+        let selected = self.selected_id.as_deref().filter(|id| !keep.contains(id));
+        self.jobs.retain(|id, v| keep.contains(id.as_str()) || (selected == Some(id.as_str()) && v.value().is_some()));
+        let mut keep = keep;
+        if let Some(id) = selected {
+            keep.insert(id);
+        }
+        let kept_log = |key: &str| key.rsplit_once('|').is_some_and(|(id, _)| keep.contains(id));
+        self.job_logs.retain(|key, _| kept_log(key));
+        self.open_logs.retain(|key| kept_log(key));
         if let Some(id) = selected.filter(|id| self.jobs.contains_key(*id)) {
             self.jobs_poll = Some((id.to_string(), 0.0));
+        } else if self.jobs_poll.as_ref().is_some_and(|(id, _)| !keep.contains(id.as_str())) {
+            self.jobs_poll = None;
+        }
+        let stale_polls: Vec<String> = self
+            .polling
+            .keys()
+            .filter(|key| {
+                if let Some(id) = key.strip_prefix("jobs ") {
+                    return !keep.contains(id) || (selected == Some(id) && !self.jobs.contains_key(id));
+                }
+                key.strip_prefix("log ").is_some_and(|rest| !kept_log(rest))
+            })
+            .cloned()
+            .collect();
+        for key in stale_polls {
+            self.polling.remove(&key);
+            self.start_request(key);
         }
     }
 
@@ -3545,7 +3802,7 @@ impl Store {
             }
         };
         let loading = |id: &String| matches!(self.diffs.get(id), Some(Loadable::Loading)) || matches!(self.discussions.get(id), Some(Loadable::Loading));
-        let room = AHEAD.saturating_sub(self.fetched_ahead.keys().filter(|id| loading(id)).count());
+        let room = AHEAD.saturating_sub(self.fetched_ahead.keys().filter(|id| loading(id) || self.ahead_for_selection.contains(*id)).count());
         near.into_iter()
             .filter_map(|i| items.get(i))
             .filter(|m| !self.diffs.contains_key(&m.id) && !self.discussions.contains_key(&m.id))
@@ -3555,13 +3812,17 @@ impl Store {
     }
 
     fn fetch_ahead(&mut self) {
-        if self.offline || self.refreshing && !self.saved.restored.is_empty() {
+        if self.offline {
             return;
         }
         for item in self.ahead() {
+            if self.first_lists_coming(item.kind()) {
+                continue;
+            }
             self.load_diffs(&item);
             self.load_discussions(&item);
             self.fetched_ahead.insert(item.id.clone(), Utc::now());
+            self.ahead_for_selection.insert(item.id.clone());
         }
     }
 }
@@ -3685,6 +3946,24 @@ pub fn bucket(date: Date) -> &'static str {
     } else {
         "Older"
     }
+}
+
+#[cfg(test)]
+#[test]
+fn marking_a_request_seen_keeps_other_marks_when_both_lists_are_empty() {
+    let _serial = crate::test_support::serial();
+    let (mut lists, _, _) = crate::fixtures::load();
+    let item = lists.remove(&Forge::Github).unwrap().open.remove(0);
+    let missing = crate::fixtures::request_id(Forge::Gitlab, "fieldnotes/ledger", "999");
+    prefs::set_ephemeral(Some(prefs::Prefs { last_seen: BTreeMap::from([(missing.clone(), 5.0)]), ..Default::default() }));
+    let mut store = Store::default();
+    store.bg.inert = true;
+    for forge in Forge::ALL {
+        store.accounts.insert(forge, Account { last_refreshed: Some(Utc::now()), ..Default::default() });
+    }
+    store.mark_seen(&item);
+    assert_eq!(store.last_seen.get(&missing), Some(&5.0));
+    assert_eq!(prefs::get().last_seen.get(&missing), Some(&5.0));
 }
 
 #[cfg(test)]
