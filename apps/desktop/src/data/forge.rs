@@ -560,7 +560,7 @@ impl CommitCache {
     }
 
     pub fn put(&mut self, sha: &str, files: &[FileDiff], capped: bool) {
-        if self.files.contains_key(sha) {
+        if files.iter().any(|f| f.missing) || self.files.contains_key(sha) {
             return;
         }
         self.held += files.len();

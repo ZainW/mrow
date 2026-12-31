@@ -112,10 +112,12 @@ pub fn compare(
     let current: BTreeMap<_, _> = files.iter().enumerate().map(|(i, f)| (f.path(), i)).collect();
     for (i, file) in files.iter().enumerate() {
         let was = viewed.and_then(|marks| marks.get(&file.id()));
-        let available = !file.diff.is_empty() && !file.too_large && !file.collapsed && was != Some(&fnv1a(""));
+        let available = !file.missing && !file.diff.is_empty() && !file.too_large && !file.collapsed && was != Some(&fnv1a(""));
         let patch = if available && was == Some(&file.digest) {
             update.unchanged += 1;
             None
+        } else if file.missing {
+            Some(Patch::Unavailable)
         } else if review.paths.as_ref().is_some_and(|paths| !paths.contains(file.path())) {
             Some(Patch::New)
         } else if !available {
@@ -223,6 +225,36 @@ mod tests {
         let update = updated(compare(Some(&review(&[])), changes("now", &files), Some(&marks), None, None, |_| false));
         assert!(update.files.is_empty());
         assert_eq!(update.unchanged, 1);
+    }
+
+    #[test]
+    fn a_missing_patch_is_unavailable_even_when_new_and_has_its_own_digest() {
+        let mut empty = fixtures::filter_files(&["a.rs"]).remove(0);
+        empty.diff.clear();
+        let empty = empty.prepared();
+        assert!(empty.diff.is_empty());
+        assert_eq!(empty.digest, fnv1a(""));
+        let mut missing = empty.clone();
+        missing.missing = true;
+        let missing = missing.prepared();
+        assert!(missing.diff.is_empty());
+        assert_ne!(missing.digest, fnv1a(""));
+        assert_ne!(missing.digest, empty.digest);
+        let patch = fixtures::filter_files(&["b.rs"]).remove(0);
+        assert_eq!(patch.digest, fnv1a(&patch.diff));
+        let mut large = patch.clone();
+        large.too_large = true;
+        let large = large.prepared();
+        assert_eq!(large.digest, fnv1a(&large.diff), "too_large keeps the patch digest");
+        let update = updated(compare(Some(&review(&[])), changes("now", &[missing]), None, None, None, |_| false));
+        assert_eq!(update.files["a.rs"].patch, Some(Patch::Unavailable));
+        assert_eq!(update.unchanged, 0);
+        let marks = BTreeMap::from([(empty.id(), fnv1a(""))]);
+        let update = updated(compare(Some(&review(&["a.rs"])), changes("now", &[empty]), Some(&marks), None, None, |_| false));
+        assert_eq!(update.files["a.rs"].patch, Some(Patch::Unavailable), "an empty digest mark never counts as viewed");
+        let marks = BTreeMap::from([(patch.id(), fnv1a(""))]);
+        let update = updated(compare(Some(&review(&["b.rs"])), changes("now", &[patch]), Some(&marks), None, None, |_| false));
+        assert_eq!(update.files["b.rs"].patch, Some(Patch::Unavailable), "an empty digest mark never counts a patch as viewed");
     }
 
     #[test]

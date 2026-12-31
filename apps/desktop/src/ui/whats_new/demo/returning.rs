@@ -441,7 +441,7 @@ fn panel(p: &Pal) -> El {
         );
     }
     let mut listed = col().w_full().gap(6.0).child(list);
-    if let Some(viewed) = outbox::coverage(FILES.len(), FILES.len(), 0, 0) {
+    if let Some(viewed) = outbox::coverage(FILES.len(), FILES.len(), 0, 0, 0) {
         listed = listed.child(text(viewed).font(ui(12.0, 400.0)).color(p.secondary).single_line());
     }
     let body = col()
