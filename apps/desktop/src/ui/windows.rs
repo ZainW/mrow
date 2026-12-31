@@ -1250,6 +1250,68 @@ mod tests {
     }
 
     #[test]
+    fn realistic_ids_in_two_windows_close_partway_and_reopen_with_the_same_set() {
+        let _serial = crate::test_support::serial();
+        let all = crate::test_support::commits::all();
+        for i in 0..all.len() {
+            let window_r = &all[i];
+            let main_r = &all[(i + 1) % all.len()];
+            let mut rt = app(true);
+            prefs::update(|p| p.commits_mode = true);
+            let main_item = main_r.item.clone();
+            let window_item = window_r.item.clone();
+            let (add_main, add_window) = (main_item.clone(), window_item.clone());
+            rt.update(move |s, _| {
+                s.store.bg.inert = true;
+                s.store.offline = false;
+                for item in [&add_main, &add_window] {
+                    s.store.accounts.entry(item.forge).or_default().open.push(item.clone());
+                    s.detail_tabs.insert(item.id.clone(), Tab::Changes);
+                }
+                s.store.selected_id = Some(add_main.id.clone());
+            });
+            frames(&mut rt);
+            let key = open_window(&mut rt, &window_item.id);
+            assert_eq!(key, key_of(&window_item.id));
+            assert_eq!(request_of(&key), Some(window_item.id.as_str()));
+            frames(&mut rt);
+            let old = asked(&rt, &window_item.id);
+            let full = window_r.full_commits();
+            let waiting = {
+                let mut c = window_r.commits.clone();
+                for x in &mut c {
+                    x.set_files(Vec::new());
+                    x.files_read = FilesRead::Waiting;
+                }
+                c
+            };
+            told(&mut rt, &window_item.id, old, CommitsRead::List(waiting.clone(), window_r.cut));
+            told(&mut rt, &window_item.id, old, files_of_range(&full, 0..100));
+            assert_eq!(read_of(&rt, &window_item.id), Some((100, 200)), "{}: partway in its window", window_r.label);
+            assert!(rt.request_close_window(&key));
+            frames(&mut rt);
+            assert!(!rt.state.store.commits.contains_key(&window_item.id), "{}: closing lets the half-read request go", window_r.label);
+            let key = open_window(&mut rt, &window_item.id);
+            frames(&mut rt);
+            let new = asked(&rt, &window_item.id);
+            assert_ne!(new, old);
+            told(&mut rt, &window_item.id, new, CommitsRead::List(waiting, window_r.cut));
+            told(&mut rt, &window_item.id, old, files_of_range(&full, 100..200));
+            assert_eq!(read_of(&rt, &window_item.id), Some((0, 200)), "{}: late files of the first time don't land", window_r.label);
+            told(&mut rt, &window_item.id, new, files_of_range(&full, 0..200));
+            assert_eq!(read_of(&rt, &window_item.id), Some((200, 200)));
+            let set = rt.state.store.commits[&window_item.id].value().expect("loaded").clone();
+            assert_eq!(set.as_ref(), &window_r.with_files_set(), "{}: reopened window ends in the same set", window_r.label);
+            assert!(drawn(&mut rt, &key, "review"));
+            assert_eq!(loading_in(&mut rt, Some(&key)), [], "{}: nothing says it is still loading", window_r.label);
+        }
+    }
+
+    fn files_of_range(full: &[crate::data::models::Commit], range: std::ops::Range<usize>) -> CommitsRead {
+        CommitsRead::Files(full[range].to_vec())
+    }
+
+    #[test]
     fn a_window_closed_partway_reads_the_rest_when_it_opens_again() {
         let _serial = crate::test_support::serial();
         let (mut rt, _, second) = commits_app();

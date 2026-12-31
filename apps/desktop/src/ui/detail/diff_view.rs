@@ -3214,6 +3214,89 @@ pub(crate) mod tests {
         }
     }
 
+    fn realistic_reading(mode: DiffMode, r: &crate::test_support::commits::Realistic) -> (Runtime<App>, String) {
+        crate::HEADLESS.store(true, Ordering::Relaxed);
+        prefs::set_ephemeral(Some(prefs::Prefs { diff_mode: mode, commits_mode: true, ..prefs::Prefs::default() }));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), Env::new(true, 1.0));
+        let item = r.item.clone();
+        rt.update(move |s, _| {
+            crate::scene_changes(s);
+            s.store.bg.inert = true;
+            s.store.offline = false;
+            s.store.accounts.entry(item.forge).or_default().open.push(item.clone());
+            s.store.selected_id = Some(item.id.clone());
+            s.detail_tabs.insert(item.id.clone(), Tab::Changes);
+            s.store.load_commits_if_needed(&item, &[]);
+        });
+        frames(&mut rt);
+        (rt, r.item.id.clone())
+    }
+
+    fn realistic_last_run(r: &crate::test_support::commits::Realistic, press_v: bool) -> (Vec<usize>, Place) {
+        let (mut rt, id) = realistic_reading(DiffMode::Unified, r);
+        let full = r.full_commits();
+        let waiting = {
+            let mut c = r.commits.clone();
+            for x in &mut c {
+                x.set_files(Vec::new());
+                x.files_read = crate::data::models::FilesRead::Waiting;
+            }
+            c
+        };
+        stream_send(&mut rt, &id, crate::data::forge::CommitsRead::List(waiting, r.cut));
+        stream_send(&mut rt, &id, crate::data::forge::CommitsRead::Files(full[..199].to_vec()));
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("marks-wait")), "{}: strip while loading", r.label);
+        focus_card(&mut rt);
+        letter(&mut rt, "v");
+        frames(&mut rt);
+        assert!(v_marks(&rt).is_empty(), "{}: marks wait while loading", r.label);
+        assert_eq!(rt.state.store.toast.as_deref(), Some(commits::MARKS_WAIT));
+        rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Commit(Some(199))));
+        frames(&mut rt);
+        nudge(&mut rt, 10.0);
+        frames(&mut rt);
+        let last = full[199].clone();
+        assert!(last.files.is_empty(), "{}: the last commit has no files", r.label);
+        let msg = stream_msg(&rt, &id, crate::data::forge::CommitsRead::Files(vec![last]));
+        rt.update(|s, _| s.store.bg.send(msg));
+        frames(&mut rt);
+        assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("marks-wait")), "{}: strip goes after the empty last landing", r.label);
+        let set = rt.state.store.commits[&id].value().expect("loaded");
+        assert!(!set.loading(), "{}: the empty last landing opens the guard", r.label);
+        let place = place_of(&rt, &id);
+        if !press_v {
+            let item = rt.state.store.selected().unwrap().clone();
+            let sha = full[199].sha.clone();
+            rt.update(move |s, _| assert!(s.store.set_commit_mark(&item, &sha, Some(crate::data::models::CommitMark::Viewed))));
+            return (Vec::new(), place);
+        }
+        letter(&mut rt, "v");
+        frames(&mut rt);
+        (v_marks(&rt), place)
+    }
+
+    fn realistic_control(r: &crate::test_support::commits::Realistic, place: &Place) -> Vec<usize> {
+        let (mut rt, id) = realistic_reading(DiffMode::Unified, r);
+        stream_send(&mut rt, &id, crate::data::forge::CommitsRead::List(r.full_commits(), r.cut));
+        focus_card(&mut rt);
+        place_control(&mut rt, &id, place);
+        letter(&mut rt, "v");
+        frames(&mut rt);
+        v_marks(&rt)
+    }
+
+    #[test]
+    fn realistic_commits_hold_marks_release_after_an_empty_last_landing_and_v_matches_control() {
+        let _serial = crate::test_support::serial();
+        for r in crate::test_support::commits::all() {
+            let (_, place) = realistic_last_run(&r, false);
+            let (marks, _) = realistic_last_run(&r, true);
+            let expected = realistic_control(&r, &place);
+            assert!(!expected.is_empty(), "{}: the control has a commit to mark", r.label);
+            assert_eq!(marks, expected, "{}: v after the empty last landing marks what the control marks", r.label);
+        }
+    }
+
     fn click_key(rt: &mut Runtime<App>, key: &str, within: &str) {
         let el = rt
             .elements()
