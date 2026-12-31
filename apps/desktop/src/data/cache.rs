@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::forge::Forge;
 use super::models::{Date, DiffRefs, Discussion, FileDiff, MergeRequest, Person, fnv1a};
 
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 pub const MAX_DETAILS: usize = 20;
 pub const MAX_DETAIL_BYTES: u64 = 64 << 20;
 pub const MAX_DETAIL_FILE: usize = 8 << 20;

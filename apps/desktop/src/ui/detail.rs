@@ -2577,7 +2577,7 @@ fn is_here(s: &App, item: &MergeRequest, tab: Tab, thread: &Discussion) -> bool 
 
 fn takes_replies(thread: &Discussion) -> bool {
     let notes: Vec<&Note> = thread.notes.iter().filter(|n| !n.system).collect();
-    notes.iter().any(|n| !n.pending) && (!thread.individual_note || notes.first().and_then(|n| n.position.as_ref()).is_some())
+    !thread.unnamed() && notes.iter().any(|n| !n.pending) && (!thread.individual_note || notes.first().and_then(|n| n.position.as_ref()).is_some())
 }
 
 fn resolve_button(p: &Pal, item: &MergeRequest, thread: &Discussion, resolved: bool, here: bool) -> El {
