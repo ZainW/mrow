@@ -1041,6 +1041,20 @@ fn card(s: &App, page: &Rc<Page>, shown: &Shown) -> El {
         .code_font(code_font())
         .header_height(HEADER)
         .scroll_bar(true)
+        .labels({
+            let files = Rc::downgrade(&shown.diff.shared_files());
+            let page = page.clone();
+            move |label| {
+                let kit::DiffLabel::FileSummary { path, renamed_from, additions: 0, deletions: 0 } = label else { return None };
+                // `path` borrows from the kit's file; identity finds that commit's entry even when paths repeat.
+                let e = files.upgrade()?.iter().position(|file| std::ptr::eq(file.path(), path))?;
+                let f = page.entries.file(e)?;
+                page.files.get(f)?.missing.then(|| match renamed_from {
+                    Some(old) => format!("{path}, renamed from {old}, changes missing"),
+                    None => format!("{path}, changes missing"),
+                })
+            }
+        })
         .on_scroll_offset({
             let (watch, benched) = (s.review_history.watch(&id, Tab::Changes), s.bench.is_some());
             move |at| {
@@ -1624,6 +1638,37 @@ pub(crate) mod tests {
         press(&mut rt, Key::Enter);
         assert_eq!(rt.state.spies[&id(&rt)].file.as_ref().unwrap().what, 0);
         assert_eq!(hunks::current(&rt.state), Ok((0, 0)));
+    }
+
+    #[test]
+    fn folded_missing_file_heading_says_changes_missing() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(|s| {
+            crate::scene_changes(s);
+            let id = s.store.selected_id.clone().expect("a request");
+            let mut files = crate::fixtures::filter_files(&["src/parser.rs", "src/next.rs"]);
+            files[0].missing = true;
+            files[0].diff.clear();
+            files[0] = files[0].clone().prepared();
+            s.store.diffs.insert(id, Loadable::Loaded(Rc::new(files)));
+        });
+        let all = files(&rt);
+        let index = all.iter().position(|f| f.missing).expect("the missing file");
+        let (file, path) = (all[index].id(), all[index].path().to_string());
+        let request = id(&rt);
+        rt.update(move |s, _| s.toggle_collapsed(&request, &file));
+        frames(&mut rt);
+        let open = id(&rt);
+        let e = rt.state.diff_view.shown[&open].entries.of(Entry::File(index)).expect("the missing file's place");
+        assert!(diff(&rt).collapsed(e), "the missing file is folded");
+        let heading = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.role == "heading" && e.label.as_deref().is_some_and(|label| label.starts_with(&path)))
+            .expect("the missing file's heading");
+        let label = heading.label.as_deref().unwrap_or_default();
+        assert!(!label.contains("0 added, 0 removed"), "a folded missing file must not announce zero counts: {label:?}");
+        assert!(label.contains("changes missing"), "a folded missing file's heading says its changes are missing: {label:?}");
     }
 
     #[test]
@@ -3651,8 +3696,15 @@ pub(crate) mod tests {
             let mut landed = base.clone();
             landed[0] = file;
             land(&mut rt, base.clone());
+            let held = rt.state.store.diffs.get(&id).and_then(Loadable::value).expect("the store holds the list").clone();
             land(&mut rt, landed.clone());
-            check(&rt, &landed, label);
+            if label == "missing" {
+                let stored = rt.state.store.diffs.get(&id).and_then(Loadable::value).expect("the store holds the list");
+                assert!(Rc::ptr_eq(&held, stored), "{label}: the held Rc stays");
+                check(&rt, &base, label);
+            } else {
+                check(&rt, &landed, label);
+            }
         }
         let mut removed = base.clone();
         removed.pop();
