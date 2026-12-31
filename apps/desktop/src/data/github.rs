@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use super::cache::Disk;
 use super::cli::{Cli, paged_rest, pages, parallel};
 use super::diff::{DiffLine, LineKind};
-use super::forge::{Forge, QueueResult};
+use super::forge::{Forge, LineCommentAnswer, QueueResult, same_field};
 use super::models::*;
 use super::stack::{Direction, Part};
 
@@ -999,8 +999,17 @@ pub fn comment(item: &MergeRequest, body: &str) -> Result<(), String> {
     item.cli().send(&format!("repos/{}/issues/{}/comments", item.project_path, item.iid), "POST", &json!({ "body": body })).map(drop)
 }
 
-pub fn comment_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, from: Option<&CommentRange>, refs: &DiffRefs, body: &str) -> Result<(), String> {
-    item.cli().send(&format!("{}/comments", base(item)), "POST", &review_comment(file, line, from, refs, body)?).map(drop)
+pub fn comment_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, from: Option<&CommentRange>, refs: &DiffRefs, body: &str) -> LineCommentAnswer {
+    let sent = review_comment(file, line, from, refs, body)?;
+    let raw = item.cli().send(&format!("{}/comments", base(item)), "POST", &sent)?;
+    let Ok(answer) = serde_json::from_slice::<Value>(&raw) else { return Ok(None) };
+    let same = ["path", "line", "side", "start_line", "start_side"].iter().all(|k| same_field(&answer, &sent, &[k]));
+    if !same || answer["body"].as_str().is_none_or(str::is_empty) {
+        return Ok(None);
+    }
+    let Ok(comment) = serde_json::from_value::<GhComment>(answer) else { return Ok(None) };
+    let mut threads = threads_of(vec![], vec![comment], vec![], None, None);
+    Ok((threads.len() == 1).then(|| threads.remove(0)))
 }
 
 pub(super) fn review_comment(file: &FileDiff, line: &DiffLine, from: Option<&CommentRange>, refs: &DiffRefs, body: &str) -> Result<Value, String> {
@@ -1081,7 +1090,7 @@ fn pending_review(item: &MergeRequest) -> Result<Option<Pending>, String> {
 
 pub(super) const PENDING_ELSEWHERE: &str = "The pending review is on another commit.";
 
-pub fn draft_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, from: Option<&CommentRange>, refs: &DiffRefs, body: &str) -> Result<(), String> {
+pub fn draft_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, from: Option<&CommentRange>, refs: &DiffRefs, body: &str) -> LineCommentAnswer {
     let (number, side) = side_in(line, from)?;
     let mut vars = vec![("path", Some(file.new_path.clone())), ("side", Some(side.to_string())), ("body", Some(body.to_string()))];
     let mut numbers = vec![("line", number)];
@@ -1098,7 +1107,7 @@ pub fn draft_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, from
             vars.push(("commit", Some(refs.head_sha.clone())));
         }
     }
-    item.cli().graphql::<Value>(&draft_thread(review.is_some(), from.is_some()), &vars, &numbers).map(drop)
+    item.cli().graphql::<Value>(&draft_thread(review.is_some(), from.is_some()), &vars, &numbers).map(|_| None)
 }
 
 pub(super) const START_PENDING_REVIEW: &str = "mutation($pull: ID!) {

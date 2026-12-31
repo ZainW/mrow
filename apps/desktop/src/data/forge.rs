@@ -3,6 +3,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::cli::{Cli, parallel_map};
 use super::models::{
@@ -252,7 +253,7 @@ impl Forge {
         from: Option<&CommentRange>,
         refs: &DiffRefs,
         body: &str,
-    ) -> Result<(), String> {
+    ) -> LineCommentAnswer {
         match self {
             Forge::Gitlab => gitlab::comment_on_line(item, file, line, from, refs, body),
             Forge::Github => github::comment_on_line(item, file, line, from, refs, body),
@@ -301,9 +302,10 @@ impl Forge {
         from: Option<&CommentRange>,
         refs: &DiffRefs,
         body: &str,
-    ) -> Result<(), String> {
+        me: Option<&Person>,
+    ) -> LineCommentAnswer {
         match self {
-            Forge::Gitlab => gitlab::draft_on_line(item, file, line, from, refs, body),
+            Forge::Gitlab => gitlab::draft_on_line(item, file, line, from, refs, body, me),
             Forge::Github => github::draft_on_line(item, file, line, from, refs, body),
         }
     }
@@ -515,6 +517,12 @@ impl Forge {
     pub fn comments_outside_diff(self) -> bool {
         self == Forge::Gitlab
     }
+}
+
+pub(super) type LineCommentAnswer = Result<Option<Discussion>, String>;
+
+pub(super) fn same_field(a: &Value, b: &Value, path: &[&str]) -> bool {
+    path.split_first().map_or(a == b, |(k, rest)| same_field(a.get(*k).unwrap_or(&Value::Null), b.get(*k).unwrap_or(&Value::Null), rest))
 }
 
 pub fn encode_path(path: &str, slashes: bool) -> String {

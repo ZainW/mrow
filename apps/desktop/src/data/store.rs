@@ -114,6 +114,7 @@ struct Outcome {
     reviewed_revision: Option<(String, super::since::ReviewedRevision)>,
     item: Option<(RequestKey, Rc<dyn Fn(&mut MergeRequest)>)>,
     threads: Option<(String, Box<dyn Fn(&mut Vec<Discussion>)>)>,
+    line: Option<(String, Arc<OnceLock<Option<Discussion>>>)>,
     reload_on_failure: bool,
     review_submitted: bool,
     sent: Option<Arc<OnceLock<Sent>>>,
@@ -1920,8 +1921,11 @@ impl Store {
             return t;
         };
         let (it, file, line) = (item.clone(), file.clone(), line.clone());
-        self.perform("Posting comment…", "Comment posted".into(), false, Some(item.clone()), Outcome::default(), move || {
-            it.kind().comment_on_line(&it, &file, &line, from.as_ref(), &refs, &body)
+        let answer = Arc::new(OnceLock::new());
+        let shown = Outcome { line: Some((item.id.clone(), answer.clone())), ..Outcome::default() };
+        self.perform("Posting comment…", "Comment posted".into(), false, Some(item.clone()), shown, move || {
+            let _ = answer.set(it.kind().comment_on_line(&it, &file, &line, from.as_ref(), &refs, &body)?);
+            Ok(())
         })
     }
 
@@ -2082,8 +2086,12 @@ impl Store {
             return t;
         };
         let (it, file, line) = (item.clone(), file.clone(), line.clone());
-        self.perform("Adding to your review…", "Added to your review".into(), false, Some(item.clone()), Outcome::default(), move || {
-            it.kind().draft_on_line(&it, &file, &line, from.as_ref(), &refs, &body)
+        let answer = Arc::new(OnceLock::new());
+        let shown = Outcome { line: Some((item.id.clone(), answer.clone())), ..Outcome::default() };
+        let me = self.me_on(item.forge);
+        self.perform("Adding to your review…", "Added to your review".into(), false, Some(item.clone()), shown, move || {
+            let _ = answer.set(it.kind().draft_on_line(&it, &file, &line, from.as_ref(), &refs, &body, me.as_ref())?);
+            Ok(())
         })
     }
 
@@ -2322,6 +2330,18 @@ impl Store {
             let mut threads = threads.as_ref().clone();
             change(&mut threads);
             self.discussions.insert(id, Loadable::Loaded(Rc::new(threads)));
+        }
+        if let Some((id, answer)) = outcome.line
+            && let Some(Some(thread)) = answer.get()
+            && let Some(Loadable::Loaded(threads)) = self.discussions.get(&id)
+            && !threads.iter().any(|t| t.id == thread.id)
+        {
+            let mut next = threads.as_ref().clone();
+            let pending = |t: &Discussion| t.notes.first().is_some_and(|n| n.pending);
+            let at = if pending(thread) { next.len() } else { next.iter().position(pending).unwrap_or(next.len()) };
+            next.insert(at, thread.clone());
+            self.saved.basis.remove(&format!("threads {id}"));
+            self.discussions.insert(id, Loadable::Loaded(Rc::new(next)));
         }
     }
 
