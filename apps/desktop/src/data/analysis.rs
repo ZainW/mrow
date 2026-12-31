@@ -284,6 +284,7 @@ impl Report {
                 renamed_file: false,
                 collapsed: false,
                 too_large: false,
+                missing: false,
                 generated_file: false,
                 lines: vec![],
                 added: 0,

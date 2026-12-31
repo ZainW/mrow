@@ -654,6 +654,7 @@ mod tests {
             renamed_file: false,
             deleted_file: false,
             too_large: false,
+            missing: false,
             collapsed: false,
             generated_file: false,
             lines: Vec::new(),

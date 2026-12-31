@@ -1098,8 +1098,15 @@ fn page_rows(s: &App, item: &MergeRequest) -> PageRows {
     made
 }
 
+fn missing_diff(item: &MergeRequest) -> String {
+    let forge = item.kind().name();
+    format!("{forge} didn’t send the changes for this file. Open it on {forge}.")
+}
+
 fn unshown(item: &MergeRequest, file: &FileDiff) -> Option<String> {
-    if file.too_large || (file.diff.is_empty() && file.collapsed) {
+    if file.missing {
+        Some(missing_diff(item))
+    } else if file.too_large || (file.diff.is_empty() && file.collapsed) {
         Some(format!("This diff is too large to show here. Open it in {}.", item.kind().name()))
     } else if file.lines.is_empty() {
         Some(if file.renamed_file { "Renamed without changes." } else { "No changes to show (binary or mode change)." }.into())
@@ -1438,9 +1445,11 @@ pub fn toggle_viewed(s: &mut App, tx: &mut Tx) -> bool {
     };
     let f = shown[at];
     let now = guide::viewed(s, &files[f], &item) != Viewed::Yes;
-    if now && guide::applies(s, &item, &files) {
-        let next_before_marking = guide::plan(s, &item, &files, &filter).after(f);
-        set_viewed(s, &item, &files[f], true);
+    let guided = (now && guide::applies(s, &item, &files)).then(|| guide::plan(s, &item, &files, &filter).after(f));
+    if !set_viewed(s, &item, &files[f], now) {
+        return true;
+    }
+    if let Some(next_before_marking) = guided {
         if let Some(next) = next_before_marking {
             go(s, tx, Jump::File(Some(next)));
         } else {
@@ -1449,7 +1458,6 @@ pub fn toggle_viewed(s: &mut App, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    set_viewed(s, &item, &files[f], now);
     let viewed: Vec<bool> = shown.iter().map(|&o| guide::viewed(s, &files[o], &item) == Viewed::Yes).collect();
     let next = if now { next_unviewed(&viewed, at).map(|i| shown[i]) } else { Some(f) };
     go(s, tx, Jump::File(Some(next.unwrap_or(f))));
@@ -1460,7 +1468,7 @@ pub fn toggle_viewed(s: &mut App, tx: &mut Tx) -> bool {
     true
 }
 
-fn set_viewed(s: &mut App, item: &MergeRequest, file: &FileDiff, now: bool) {
+fn set_viewed(s: &mut App, item: &MergeRequest, file: &FileDiff, now: bool) -> bool {
     let key = s.fold_key(&item.id, &file.id());
     if s.store.scoped(&item.id) {
         s.store.viewed_revision += 1;
@@ -1475,14 +1483,15 @@ fn set_viewed(s: &mut App, item: &MergeRequest, file: &FileDiff, now: bool) {
         {
             s.store.set_viewed(now, current, item);
         }
-    } else {
-        s.store.set_viewed(now, file, item);
+    } else if !s.store.set_viewed(now, file, item) {
+        return false;
     }
     if now {
         s.collapsed.insert(key);
     } else {
         s.collapsed.remove(&key);
     }
+    true
 }
 
 pub fn reply_to_picked(s: &mut App, tx: &mut Tx) -> bool {
@@ -2202,6 +2211,7 @@ fn entry_row(s: &App, p: &Pal, page: &Page, f: usize, seat: files::Seat) -> El {
         Some(said) => format!("{spoken}, {said}"),
         None => spoken,
     };
+    let spoken = if file.missing { format!("{spoken}, {}", missing_diff(&page.item)) } else { spoken };
     let revisit = since.and_then(|file| since::marks(p, page, path, file));
     let row = row()
         .key(format!("file-entry-{f}"))
@@ -2223,14 +2233,13 @@ fn entry_row(s: &App, p: &Pal, page: &Page, f: usize, seat: files::Seat) -> El {
         }
         notes = notes.child(note);
     }
-    let row = row
-        .child(notes)
-        .child(count_columns(p, file.added, file.removed).opacity(if state == Viewed::Yes { 0.6 } else { 1.0 }))
-        .child(viewed_mark(p, state, p.well))
-        .on_press(move |s: &mut App, tx: &mut Tx| {
+    let numbers = if file.missing { missing_label(p, page) } else { count_columns(p, file.added, file.removed) };
+    let row = row.child(notes).child(numbers.opacity(if state == Viewed::Yes { 0.6 } else { 1.0 })).child(viewed_mark(p, state, p.well)).on_press(
+        move |s: &mut App, tx: &mut Tx| {
             files::pressed(s, &id, &at);
             go(s, tx, Jump::File(Some(f)));
-        });
+        },
+    );
     list_edge(p, false).child(files::item(row, p, seat, depth, None))
 }
 
@@ -2246,6 +2255,10 @@ fn file_path(p: &Pal, path: &str) -> El {
     let basename = path.rfind('/').map_or(0, |slash| slash + 1);
     let name = Span::new(basename, path.len()).color(p.text).weight(MEDIUM);
     path_tip(rich(path.to_string(), vec![name]).font(mono(12.0, 400.0)).color(p.secondary).single_line().truncate_head().shrink().min_w(0.0), path, true)
+}
+
+fn missing_label(p: &Pal, page: &Page) -> El {
+    text("Missing diff").font(ui(12.0, 400.0)).color(p.secondary).single_line().help(missing_diff(&page.item))
 }
 
 fn counts(p: &Pal, added: usize, removed: usize) -> El {
@@ -2309,7 +2322,7 @@ fn file_bar(s: &App, p: &Pal, page: &Page, f: usize, open: bool, fold: impl Fn(&
     if let Some(count) = comment_count(p, threads.len(), fresh) {
         name = name.child(count);
     }
-    name = name.child(counts(p, file.added, file.removed));
+    name = name.child(if file.missing { missing_label(p, page) } else { counts(p, file.added, file.removed) });
     let name = reach_within(p, name).on_press(move |s: &mut App, tx: &mut Tx| {
         tx.instant();
         fold(s);
@@ -3723,6 +3736,85 @@ mod tests {
         assert!(prefs::read(|p| p.quick_filter_hidden.is_empty()));
     }
 
+    fn check_refused_viewed(guided: bool) {
+        let toast = "GitHub didn’t send this file’s changes, so it can’t be marked as viewed.";
+        for another in [false, true] {
+            let mut files = crate::fixtures::filter_files(&["src/export.rs", "src/last.rs"]);
+            let target = 1;
+            files[target].missing = true;
+            files[target].diff.clear();
+            files[target] = files[target].clone().prepared();
+            let marked = files.clone();
+            let mut rt = changes(files, move |app, item| {
+                if !another {
+                    app.store.set_viewed(true, &marked[0], item);
+                }
+                if guided {
+                    walkthrough(app, item, &["src/last.rs", "src/export.rs"]);
+                }
+            });
+            rt.update(|s, tx| go(s, tx, Jump::File(Some(target))));
+            for _ in 0..6 {
+                rt.frame(1.0 / 60.0);
+            }
+            let s = &rt.state;
+            let item = s.store.selected().unwrap();
+            let files = s.store.review_files(&item.id).unwrap().value().unwrap().clone();
+            assert_eq!(guide::applies(s, item, &files), guided, "guided={guided}, another={another}");
+            rt.update(|s, tx| assert!(toggle_viewed(s, tx)));
+            for _ in 0..10 {
+                rt.frame(1.0 / 60.0);
+            }
+            let s = &rt.state;
+            let item = s.store.selected().unwrap();
+            let files = s.store.review_files(&item.id).unwrap().value().unwrap().clone();
+            let case = format!("guided={guided}, another={another}");
+            assert_eq!(s.store.toast.as_deref(), Some(toast), "{case}");
+            assert_eq!(guide::viewed(s, &files[target], item), Viewed::No, "{case}");
+            assert_eq!(s.store.viewed_count(&files, item), if another { 0 } else { 1 }, "{case}");
+            assert_eq!(s.tab(&item.id), Tab::Changes, "{case}");
+            assert_eq!(s.spies[&item.id].file.as_ref().map(|p| p.what), Some(target), "{case}: no advance");
+            assert!(!s.is_collapsed(item, &files[target].id()), "{case}: no fold");
+            if another {
+                assert_eq!(guide::viewed(s, &files[0], item), Viewed::No, "{case}: the other unviewed file is left");
+            }
+        }
+    }
+
+    #[test]
+    fn refused_viewed_shortcut() {
+        let _serial = crate::test_support::serial();
+        check_refused_viewed(false);
+    }
+
+    #[test]
+    fn refused_viewed_guided() {
+        let _serial = crate::test_support::serial();
+        check_refused_viewed(true);
+    }
+
+    #[test]
+    fn a_missing_file_without_a_blob_sha_is_not_folded_when_marked() {
+        let _serial = crate::test_support::serial();
+        let mut files = quick_files();
+        files[0].missing = true;
+        files[0].diff.clear();
+        files[0] = files[0].clone().prepared();
+        let marked = files.clone();
+        let mut rt = changes(files, |app, item| {
+            app.store.diff_refs.insert(
+                item.id.clone(),
+                crate::data::models::DiffRefs { base_sha: "a07c3e".into(), start_sha: "a07c3e".into(), head_sha: "5e1f0a9c2b7d".into() },
+            );
+        });
+        rt.update(|s, _| {
+            let item = s.store.selected().unwrap().clone();
+            set_viewed(s, &item, &marked[0], true);
+            assert_eq!(guide::viewed(s, &marked[0], &item), Viewed::No);
+            assert!(!s.is_collapsed(&item, &marked[0].id()));
+        });
+    }
+
     #[test]
     fn start_with_goes_to_the_first_file_not_viewed_among_those_shown() {
         let _serial = crate::test_support::serial();
@@ -4197,5 +4289,35 @@ mod tests {
         });
         assert!(rt.state.posting.is_empty(), "a second comment waits for busy");
         assert_eq!(rt.state.draft_text(&key), "A second comment");
+    }
+
+    #[test]
+    fn reentering_commits_retries_missing_once() {
+        let _serial = crate::test_support::serial();
+        let mut rt = changes(crate::fixtures::filter_files(&["a.rs"]), |app, item| {
+            app.store.bg.inert = true;
+            app.store.offline = false;
+            prefs::set_ephemeral(Some(prefs::Prefs { commits_mode: false, ..prefs::Prefs::default() }));
+            let mut commits = crate::fixtures::commits();
+            commits[0].files[0].missing = true;
+            app.store.commits.insert(item.id.clone(), Loadable::Loaded(Rc::new(CommitSet::new(commits))));
+        });
+        let id = rt.state.store.selected_id.clone().unwrap();
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some("segment1") && e.label.as_deref() == Some("Commits")).expect("the Commits segment");
+        press(&mut rt, "segment1");
+        assert!(prefs::read(|p| p.commits_mode), "clicking Commits turns commits mode on");
+        let request = rt.state.store.commits_request(&id).expect("entering Commits retries the missing set");
+        rt.update(|s, _| {
+            s.store.bg.send(crate::data::store::Msg::Commits { id: id.clone(), request, read: crate::data::forge::CommitsRead::Failed("HTTP 502".into()) })
+        });
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        let again = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("load-again")).expect("Try Again is visible");
+        assert_eq!(again.accessible_name.as_deref(), Some("Try loading the commits again"));
+        assert!(says(&rt, "Try Again"));
+        press(&mut rt, "load-again");
+        let retried = rt.state.store.commits_request(&id).expect("Try Again asks again");
+        assert!(retried > request, "Try Again starts a new request");
     }
 }

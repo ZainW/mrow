@@ -2739,6 +2739,63 @@ mod saved {
         let dir = Dir::new("inbox");
         assert_eq!(three_launches(&dir), [(crate::fixtures::request_id(Forge::Gitlab, "fieldnotes/ledger", "999"), Kind::ReviewAsked)], "news, once");
     }
+
+    #[test]
+    fn github_patches_upgrade_drops_v1_cache_and_keeps_prefs() {
+        use crate::data::models::CommitMark;
+
+        let dir = Dir::new("upgrade");
+        let (accounts, ..) = crate::fixtures::load();
+        let mut first = live(&dir);
+        fetch(&mut first, &accounts);
+        let tab = accounts[&Forge::Gitlab].open[1].clone();
+        first.select(Some(tab.id.clone()));
+        let files = crate::data::github::commit_files(super::GITHUB_COMMIT.as_bytes()).expect("files decode");
+        let viewed = BTreeMap::from([(files[0].id(), files[0].digest)]);
+        let marks = BTreeMap::from([("a".repeat(40), CommitMark::Viewed)]);
+        load(&mut first, &tab.id, files, vec![]);
+        first.save_now();
+        let version = format!("\"version\":{VERSION}");
+        let stale = |path: &std::path::Path| {
+            let json = std::fs::read_to_string(path).unwrap();
+            assert!(json.contains(&version), "written at the current version");
+            std::fs::write(path, json.replacen(&version, "\"version\":1", 1)).unwrap();
+        };
+        stale(&cache::queue_path(&dir.disk()));
+        let detail = std::fs::read_dir(dir.0.join("details")).unwrap().flatten().next().unwrap().path();
+        stale(&detail);
+        let mut p = prefs::get();
+        p.tabs = vec![tab.id.clone()];
+        p.viewed_files.insert(tab.id.clone(), viewed.clone());
+        p.commit_marks.insert(tab.id.clone(), marks.clone());
+        p.show_drafts = false;
+        let p: prefs::Prefs = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        prefs::set_ephemeral(Some(p));
+        let mut store = Store::default();
+        store.bg.inert = true;
+        store.restore(dir.disk());
+        assert!(store.accounts.is_empty() && !store.from_cache() && store.selected_id.is_none(), "v1 queue is a cold miss");
+        assert!(store.diffs.is_empty() && store.discussions.is_empty(), "v1 detail is a cold miss");
+        assert!(dir.disk().read_queue().is_none() && dir.disk().read_detail(&tab.id, tab.updated_at).is_none(), "v1 files rejected");
+        assert_eq!(store.tabs, vec![tab.id.clone()]);
+        assert_eq!((store.viewed_files.get(&tab.id), store.commit_marks.get(&tab.id)), (Some(&viewed), Some(&marks)));
+        store.refresh();
+        let mut notices = 0;
+        for f in Forge::ALL {
+            let a = accounts[&f].clone();
+            let q = Ok::<_, String>(QueueResult { setting: a.setting, me: a.me.unwrap(), open: a.open, done: a.done, mine: a.mine, mine_error: None });
+            store.bg.send(Msg::Queue(store.fetch_of(f).unwrap(), f, q));
+            notices += store.poll(0.0).1.notify.len();
+        }
+        assert_eq!(notices, 0, "no old notices");
+        assert!(store.inbox.is_empty() && prefs::get().inbox.is_empty());
+        assert_eq!(store.selected_id.as_deref(), Some(tab.id.as_str()), "first refresh selects the saved tab");
+        assert!(store.diffs.get(&tab.id).and_then(Loadable::value).is_none(), "no old detail shown");
+        let saved = prefs::get();
+        assert_eq!(saved.tabs, vec![tab.id.clone()]);
+        assert!(!saved.show_drafts && saved.viewed_files.get(&tab.id) == Some(&viewed) && saved.commit_marks.get(&tab.id) == Some(&marks));
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+    }
 }
 
 mod snooze {
@@ -3422,6 +3479,7 @@ fn a_commit_set_lays_the_files_end_to_end() {
             renamed_file: false,
             deleted_file: false,
             too_large: false,
+            missing: false,
             collapsed: false,
             generated_file: false,
             lines: vec![],
@@ -3514,6 +3572,7 @@ fn commit_file(path: &str) -> FileDiff {
         renamed_file: false,
         deleted_file: false,
         too_large: false,
+        missing: false,
         collapsed: false,
         generated_file: false,
         lines: vec![],
@@ -8591,5 +8650,31 @@ mod each_forge {
     }
 }
 
+#[test]
+fn complete_commits_reuse_cache() {
+    use super::forge::{CommitCache, with_files};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let commits = crate::fixtures::commits();
+    let reads = AtomicUsize::new(0);
+    let cache = Mutex::new(CommitCache::default());
+    let read = |sha: &str| {
+        reads.fetch_add(1, Ordering::Relaxed);
+        let mut files = commits[0].files.clone();
+        files[0].missing = sha == commits[1].sha;
+        Ok((files, false))
+    };
+    let first = with_files(commits[..2].to_vec(), &cache, &AtomicBool::new(false), read);
+    assert_eq!(reads.load(Ordering::Relaxed), 2);
+    assert!(first[1].files.iter().any(|f| f.missing));
+    let second = with_files(commits[..2].to_vec(), &cache, &AtomicBool::new(false), |_| {
+        reads.fetch_add(1, Ordering::Relaxed);
+        Ok((commits[0].files.clone(), false))
+    });
+    assert_eq!(reads.load(Ordering::Relaxed), 3, "only the incomplete commit is read again");
+    assert_eq!(second[0].files, first[0].files, "the complete commit comes from the cache");
+}
+
+mod github_patches;
 mod saved_diff;
 mod saved_diff_routes;

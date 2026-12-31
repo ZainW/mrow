@@ -1099,26 +1099,42 @@ impl Store {
         thread.notes.iter().any(|n| self.is_fresh(item, n))
     }
 
+    fn viewed_digest(&self, file: &FileDiff, item: &MergeRequest) -> Option<i64> {
+        if !file.missing {
+            return Some(file.digest);
+        }
+        let base = &self.diff_refs.get(&item.id)?.base_sha;
+        (file.digest != fnv1a("\0missing") && !base.is_empty()).then(|| fnv1a(&format!("{}\0{base}", file.digest)))
+    }
+
     pub fn viewed(&self, file: &FileDiff, item: &MergeRequest) -> Viewed {
+        let digest = self.viewed_digest(file, item);
         match self.viewed_files.get(&item.id).and_then(|f| f.get(&file.id())) {
             None => Viewed::No,
-            Some(d) if *d == file.digest => Viewed::Yes,
+            Some(d) if Some(*d) == digest => Viewed::Yes,
             Some(_) => Viewed::Changed,
         }
     }
 
     pub fn viewed_count(&self, files: &[FileDiff], item: &MergeRequest) -> usize {
         match self.viewed_files.get(&item.id) {
-            Some(marked) if !marked.is_empty() => files.iter().filter(|f| marked.get(&f.id()) == Some(&f.digest)).count(),
+            Some(marked) if !marked.is_empty() => files.iter().filter(|f| self.viewed_digest(f, item).is_some_and(|d| marked.get(&f.id()) == Some(&d))).count(),
             _ => 0,
         }
     }
 
-    pub fn set_viewed(&mut self, on: bool, file: &FileDiff, item: &MergeRequest) {
+    pub fn set_viewed(&mut self, on: bool, file: &FileDiff, item: &MergeRequest) -> bool {
+        let digest = self.viewed_digest(file, item);
+        if on && digest.is_none() {
+            self.show("GitHub didn’t send this file’s changes, so it can’t be marked as viewed.");
+            return false;
+        }
         self.viewed_revision += 1;
         let files = self.viewed_files.entry(item.id.clone()).or_default();
         if on {
-            files.insert(file.id(), file.digest);
+            if let Some(digest) = digest {
+                files.insert(file.id(), digest);
+            }
         } else {
             files.remove(&file.id());
         }
@@ -1131,6 +1147,7 @@ impl Store {
             let viewed = self.viewed_files.clone();
             prefs::update(|p| p.viewed_files = viewed);
         }
+        true
     }
 
     pub fn commit_mark(&self, item: &MergeRequest, sha: &str) -> Option<CommitMark> {
@@ -2435,10 +2452,38 @@ impl Store {
                         continue;
                     }
                     match result {
-                        Ok((files, refs)) => {
+                        Ok((mut files, refs)) => {
                             // The list on show stays when the same one is read again: another copy would lose the reader's place and freeze a large request.
                             let held = self.diffs.get(&id).and_then(Loadable::value);
-                            let unchanged = self.diff_refs.get(&id) == refs.as_ref() && held.is_some_and(|held| **held == files);
+                            let same_refs = self.diff_refs.get(&id) == refs.as_ref();
+                            let refs_ok = same_refs && refs.as_ref().is_some_and(|r| !r.base_sha.is_empty() && !r.head_sha.is_empty());
+                            if let (true, Some(held)) = (refs_ok && files.iter().any(|f| f.missing), held) {
+                                fn unique(files: &[FileDiff]) -> HashMap<(&str, &str, bool, bool, bool), Option<usize>> {
+                                    let mut seen = HashMap::new();
+                                    for (i, file) in files.iter().enumerate() {
+                                        seen.entry((file.old_path.as_str(), file.new_path.as_str(), file.new_file, file.deleted_file, file.renamed_file))
+                                            .and_modify(|at| *at = None)
+                                            .or_insert(Some(i));
+                                    }
+                                    seen
+                                }
+                                let old = unique(held);
+                                let mut replacements = Vec::new();
+                                for (key, index) in unique(&files) {
+                                    if let Some(i) = index
+                                        && files[i].missing
+                                        && let Some(&Some(j)) = old.get(&key)
+                                        && !held[j].missing
+                                        && (!held[j].diff.is_empty() || held[j].too_large)
+                                    {
+                                        replacements.push((i, j));
+                                    }
+                                }
+                                for (i, j) in replacements {
+                                    files[i] = held[j].clone();
+                                }
+                            }
+                            let unchanged = same_refs && held.is_some_and(|held| **held == files);
                             if self.diff_refs.get(&id).is_some_and(|was| Some(was) != refs.as_ref()) {
                                 self.drop_commits(&id);
                                 let unlisted = |t: &Discussion| t.notes.first().is_some_and(|n| self.unlisted.contains(&(id.clone(), n.id)));
@@ -3869,7 +3914,7 @@ fn text_key(sha: &str, path: &str) -> String {
 
 impl Store {
     pub fn expandable(&self, item: &MergeRequest, file: &FileDiff) -> bool {
-        !file.deleted_file && !file.new_file && !file.too_large && !file.lines.is_empty() && self.diff_refs.contains_key(&item.id)
+        !file.deleted_file && !file.new_file && !file.too_large && !file.missing && !file.lines.is_empty() && self.diff_refs.contains_key(&item.id)
     }
 
     pub fn file_text(&self, item: &MergeRequest, file: &FileDiff) -> Option<&Loadable<Rc<Vec<String>>>> {
@@ -4020,6 +4065,7 @@ pub(crate) mod diff_refresh {
             renamed_file: false,
             deleted_file: false,
             too_large: false,
+            missing: false,
             collapsed: false,
             generated_file: false,
             lines: vec![],
@@ -4082,6 +4128,7 @@ pub(crate) mod diff_refresh {
             renamed_file: _,
             deleted_file: _,
             too_large: _,
+            missing: _,
             collapsed: _,
             generated_file: _,
             lines: _,
@@ -4105,6 +4152,7 @@ pub(crate) mod diff_refresh {
             changed(file, "renamed_file", |f| f.renamed_file = !f.renamed_file),
             changed(file, "deleted_file", |f| f.deleted_file = !f.deleted_file),
             changed(file, "too_large", |f| f.too_large = !f.too_large),
+            changed(file, "missing", |f| f.missing = !f.missing),
             changed(file, "collapsed", |f| f.collapsed = !f.collapsed),
             changed(file, "generated_file", |f| f.generated_file = !f.generated_file),
             changed(file, "added", |f| f.added += 1),
@@ -4135,6 +4183,19 @@ pub(crate) mod diff_refresh {
             out.push(("lines one more", more));
         }
         out
+    }
+
+    #[test]
+    fn a_missing_file_cannot_be_expanded() {
+        let _serial = crate::test_support::serial();
+        let (accounts, _, _) = crate::fixtures::load();
+        let item = accounts[&crate::data::forge::Forge::Gitlab].open[0].clone();
+        let mut store = store(&[], Some(refs("head")));
+        store.diff_refs.insert(item.id.clone(), refs("head"));
+        let mut f = file("a.rs", "@@ -1 +1 @@\n-a\n+b\n");
+        assert!(store.expandable(&item, &f));
+        f.missing = true;
+        assert!(!store.expandable(&item, &f));
     }
 
     #[test]
@@ -4190,6 +4251,7 @@ pub(crate) mod diff_refresh {
                 renamed_file: false,
                 deleted_file: false,
                 too_large: false,
+                missing: false,
                 collapsed: false,
                 generated_file: false,
                 lines: vec![],
@@ -4199,6 +4261,9 @@ pub(crate) mod diff_refresh {
             }
             .prepared()
         };
+        fn key(f: &FileDiff) -> (&str, &str, bool, bool, bool) {
+            (&f.old_path, &f.new_path, f.new_file, f.deleted_file, f.renamed_file)
+        }
         let mut seed = 0x1234_5678_9abc_def1u64;
         let mut store = store(&[], None);
         let mut seen: BTreeSet<&'static str> = BTreeSet::new();
@@ -4279,8 +4344,17 @@ pub(crate) mod diff_refresh {
             seen.insert(label);
             land(&mut store, landed.clone(), landed_refs.clone());
             let now = store.diffs["mr"].value().unwrap().clone();
-            assert!(!Rc::ptr_eq(&held, &now), "round {round} ({label}): a change replaces the copy");
-            assert_eq!(now.as_slice(), landed.as_slice(), "round {round} ({label}): what landed is held");
+            let unique = label == "missing" && {
+                let miss = landed.iter().find(|f| f.missing).expect("one missing file");
+                base.iter().filter(|f| key(f) == key(miss)).count() == 1 && landed.iter().filter(|f| key(f) == key(miss)).count() == 1
+            };
+            if unique && landed_refs == refs {
+                assert!(Rc::ptr_eq(&held, &now), "round {round} ({label}): the held Rc stays");
+                assert_eq!(now.as_slice(), base.as_slice(), "round {round} ({label}): the base stays");
+            } else {
+                assert!(!Rc::ptr_eq(&held, &now), "round {round} ({label}): a change replaces the copy");
+                assert_eq!(now.as_slice(), landed.as_slice(), "round {round} ({label}): what landed is held");
+            }
             assert_eq!(store.diff_refs.get("mr").cloned(), landed_refs, "round {round} ({label}): the refs landed");
         }
         for (label, _) in changes(&file("sample.rs", "@@ -1,2 +1,2 @@\n-a\n+b\n c\n")) {

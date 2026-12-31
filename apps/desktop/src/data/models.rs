@@ -288,6 +288,8 @@ pub struct FileDiff {
     pub renamed_file: bool,
     pub deleted_file: bool,
     pub too_large: bool,
+    #[serde(default)]
+    pub missing: bool,
     pub collapsed: bool,
     pub generated_file: bool,
     #[serde(skip)]
@@ -311,7 +313,7 @@ impl FileDiff {
 
     pub fn prepared(mut self) -> Self {
         self.lines = DiffLine::parse(&self.diff);
-        self.digest = fnv1a(&self.diff);
+        self.digest = if self.missing { fnv1a("\0missing") } else { fnv1a(&self.diff) };
         self.added = self.lines.iter().filter(|l| l.kind == super::diff::LineKind::Added).count();
         self.removed = self.lines.iter().filter(|l| l.kind == super::diff::LineKind::Removed).count();
         self
@@ -408,6 +410,11 @@ impl CommitSet {
     /// Whether some commits' files are still to come. Nothing may mark a commit until then.
     pub fn loading(&self) -> bool {
         self.read() < self.commits.len()
+    }
+
+    /// Whether a loaded set has a file with no patch to fetch again.
+    pub fn incomplete(&self) -> bool {
+        !self.loading() && self.files.iter().any(|f| f.missing)
     }
 
     /// How many commits have a section in the diff.

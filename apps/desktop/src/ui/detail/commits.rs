@@ -67,8 +67,9 @@ pub(super) fn mode_switch(k: &Kit, commits: bool) -> El {
             if let Some(item) = s.store.selected().cloned() {
                 s.spies.remove(&item.id);
                 if commits {
-                    let failed = matches!(s.store.commits.get(&item.id), Some(Loadable::Failed(_)));
-                    load(s, &item, failed);
+                    let again = matches!(s.store.commits.get(&item.id), Some(Loadable::Failed(_)))
+                        || s.store.commits.get(&item.id).and_then(Loadable::value).is_some_and(|set| set.incomplete());
+                    load(s, &item, again);
                 }
                 diff_view::to_top(s, tx, &item.id);
             }
@@ -353,7 +354,7 @@ pub(super) fn file_header(p: &Pal, page: &Page, f: usize) -> El {
     if file.deleted_file {
         name = name.child(chip(p, None, "Deleted", p.removed, None, false));
     }
-    name = name.child(el().grow(1.0)).child(counts(p, file.added, file.removed));
+    name = name.child(el().grow(1.0)).child(if file.missing { super::missing_label(p, page) } else { counts(p, file.added, file.removed) });
     row().key(format!("commit-file-{f}")).w_full().center_y().fill(p.paper).label(file.path().to_string()).child(name)
 }
 

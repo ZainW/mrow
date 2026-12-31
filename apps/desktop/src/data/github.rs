@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::cache::Disk;
-use super::cli::{Cli, paged_rest, pages, parallel};
+use super::cli::{Cli, paged_rest, pages, parallel, parallel_map};
 use super::diff::{DiffLine, LineKind};
 use super::forge::{Forge, LineCommentAnswer, QueueResult, same_field};
 use super::models::*;
@@ -551,9 +551,85 @@ struct GhFile {
     status: String,
     changes: i64,
     patch: Option<String>,
+    sha: Option<String>,
 }
 
 const DIFF_PAGES: usize = 30;
+const PATCH_LIMIT: usize = 400_000;
+const EMPTY_BLOB: &str = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+
+fn candidate(f: &GhFile) -> bool {
+    f.patch.is_none() && f.changes == 0 && !(f.sha.as_deref() == Some(EMPTY_BLOB) && matches!(f.status.as_str(), "added" | "removed"))
+}
+
+fn patch_bytes(files: &[GhFile]) -> usize {
+    files.iter().filter_map(|f| f.patch.as_deref()).map(str::len).sum()
+}
+
+fn identity(f: &GhFile) -> (&str, &Option<String>, &str, &Option<String>) {
+    (&f.filename, &f.previous_filename, &f.status, &f.sha)
+}
+
+fn part_of(chunk: &[GhFile], per: usize, page: usize, fetch: &impl Fn(usize, usize) -> Result<Vec<GhFile>, String>) -> Option<Vec<GhFile>> {
+    let part = fetch(per, page).ok()?;
+    (part.len() == chunk.len() && part.iter().map(identity).eq(chunk.iter().map(identity))).then_some(part)
+}
+
+fn flag(raw: &[GhFile], missing: &mut [bool]) {
+    for (i, f) in raw.iter().enumerate() {
+        missing[i] |= candidate(f);
+    }
+}
+
+fn retry_chunk(chunk: &[GhFile], page: usize, k: usize, fetch: &impl Fn(usize, usize) -> Result<Vec<GhFile>, String>) -> Option<Vec<(GhFile, bool)>> {
+    let mut part = part_of(chunk, 25, (page - 1) * 4 + 1 + k, fetch)?;
+    let big = patch_bytes(&part) > PATCH_LIMIT;
+    let mut missing: Vec<bool> = chunk.iter().zip(&part).map(|(o, p)| big && candidate(o) && candidate(p)).collect();
+    if big {
+        for (g, (group, flags)) in part.chunks_mut(5).zip(missing.chunks_mut(5)).enumerate() {
+            if !flags.iter().any(|&m| m) {
+                continue;
+            }
+            let Some(part5) = part_of(group, 5, (page - 1) * 20 + k * 5 + g + 1, fetch) else {
+                continue;
+            };
+            let big5 = patch_bytes(&part5) > PATCH_LIMIT;
+            for ((slot, flag), new) in group.iter_mut().zip(flags.iter_mut()).zip(part5) {
+                if *flag {
+                    *slot = new;
+                    *flag = big5 && candidate(slot);
+                }
+            }
+        }
+    }
+    Some(part.into_iter().zip(missing).collect())
+}
+
+fn gh_page(mut raw: Vec<GhFile>, page: usize, fetch: impl Fn(usize, usize) -> Result<Vec<GhFile>, String> + Sync, parallel: bool) -> Vec<FileDiff> {
+    if patch_bytes(&raw) <= PATCH_LIMIT || !raw.iter().any(candidate) {
+        return raw.into_iter().map(|f| gh_file(f, false)).collect();
+    }
+    let suspects: Vec<usize> = raw.chunks(25).enumerate().filter(|(_, c)| c.iter().any(candidate)).map(|(k, _)| k).collect();
+    let work = |k: &usize| retry_chunk(&raw[k * 25..(k * 25 + 25).min(raw.len())], page, *k, &fetch);
+    let parts = if parallel && suspects.len() > 1 { parallel_map(&suspects, 4, work) } else { suspects.iter().map(work).collect() };
+    let mut missing = vec![false; raw.len()];
+    for (k, part) in suspects.into_iter().zip(parts) {
+        let start = k * 25;
+        let end = (start + 25).min(raw.len());
+        match part {
+            Some(part) => {
+                for ((slot, flag), (new, m)) in raw[start..end].iter_mut().zip(&mut missing[start..end]).zip(part) {
+                    if candidate(slot) {
+                        *slot = new;
+                        *flag = m;
+                    }
+                }
+            }
+            None => flag(&raw[start..end], &mut missing[start..end]),
+        }
+    }
+    raw.into_iter().zip(missing).map(|(f, m)| gh_file(f, m)).collect()
+}
 
 pub fn diffs(item: &MergeRequest, disk: Option<&Disk>) -> Result<(Vec<FileDiff>, Option<DiffRefs>), String> {
     for attempt in 0..2 {
@@ -574,12 +650,24 @@ pub fn diffs(item: &MergeRequest, disk: Option<&Disk>) -> Result<(Vec<FileDiff>,
 }
 
 fn files(item: &MergeRequest) -> Result<Vec<FileDiff>, String> {
-    let files: Vec<GhFile> = paged_rest(&item.cli(), &format!("{}/files", base(item)), DIFF_PAGES)?;
-    Ok(files.into_iter().map(gh_file).collect())
+    let cli = item.cli();
+    let path = format!("{}/files", base(item));
+    let fetch = |per: usize, page: usize| -> Result<Vec<GhFile>, String> { cli.api_json(&format!("{path}?per_page={per}&page={page}")) };
+    let mut all = Vec::new();
+    for page in 1..=DIFF_PAGES {
+        let raw = fetch(100, page)?;
+        let n = raw.len();
+        all.extend(gh_page(raw, page, &fetch, true));
+        if n < 100 {
+            break;
+        }
+    }
+    Ok(all)
 }
 
-fn gh_file(f: GhFile) -> FileDiff {
-    FileDiff {
+fn gh_file(f: GhFile, missing: bool) -> FileDiff {
+    let digest = f.sha.as_deref().filter(|s| missing && !s.is_empty()).map(|sha| fnv1a(&format!("\0missing\0{sha}\0{}", f.status)));
+    let file = FileDiff {
         old_path: f.previous_filename.unwrap_or(f.filename.clone()),
         new_path: f.filename,
         too_large: f.patch.is_none() && f.changes > 0,
@@ -587,6 +675,7 @@ fn gh_file(f: GhFile) -> FileDiff {
         new_file: f.status == "added",
         renamed_file: f.status == "renamed",
         deleted_file: f.status == "removed",
+        missing,
         collapsed: false,
         generated_file: false,
         lines: Vec::new(),
@@ -594,7 +683,8 @@ fn gh_file(f: GhFile) -> FileDiff {
         removed: 0,
         digest: 0,
     }
-    .prepared()
+    .prepared();
+    FileDiff { digest: digest.unwrap_or(file.digest), ..file }
 }
 
 #[derive(Deserialize)]
@@ -642,7 +732,15 @@ pub fn list_commits(item: &MergeRequest) -> Result<(Vec<Commit>, Option<Cut>), S
 
 pub fn files_of_commit(item: &MergeRequest, sha: &str) -> Result<(Vec<FileDiff>, bool), String> {
     let cli = item.cli();
-    pages(5, |per, page| commit_files(&cli.api(&[format!("repos/{}/commits/{sha}?per_page={per}&page={page}", item.project_path)], None)?))
+    let path = format!("repos/{}/commits/{sha}", item.project_path);
+    let fetch = |per: usize, page: usize| {
+        let raw = cli.api(&[format!("{path}?per_page={per}&page={page}")], None)?;
+        commit_payload(&raw)
+    };
+    pages(5, |per, page| {
+        let raw = fetch(per, page)?;
+        Ok(if per == 100 { gh_page(raw, page, &fetch, false) } else { raw.into_iter().map(|f| gh_file(f, false)).collect() })
+    })
 }
 
 fn commit(c: GhCommit) -> Commit {
@@ -659,14 +757,19 @@ pub fn commit_list(raw: &[u8]) -> Result<Vec<Commit>, String> {
     Ok(list.into_iter().map(commit).collect())
 }
 
-pub fn commit_files(raw: &[u8]) -> Result<Vec<FileDiff>, String> {
+fn commit_payload(raw: &[u8]) -> Result<Vec<GhFile>, String> {
     #[derive(Deserialize)]
     struct Payload {
         #[serde(default)]
         files: Vec<GhFile>,
     }
     let payload: Payload = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
-    Ok(payload.files.into_iter().map(gh_file).collect())
+    Ok(payload.files)
+}
+
+#[cfg(test)]
+pub fn commit_files(raw: &[u8]) -> Result<Vec<FileDiff>, String> {
+    Ok(commit_payload(raw)?.into_iter().map(|f| gh_file(f, false)).collect())
 }
 
 fn refs(item: &MergeRequest) -> Result<DiffRefs, String> {

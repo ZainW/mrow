@@ -25,7 +25,7 @@ use super::styler;
 const HEADER: &str = "diff --git a/f b/f\n";
 
 pub fn has_lines(file: &FileDiff) -> bool {
-    !(file.too_large || (file.diff.is_empty() && file.collapsed) || file.lines.is_empty())
+    !(file.missing || file.too_large || (file.diff.is_empty() && file.collapsed) || file.lines.is_empty())
 }
 
 fn hunks(file: &FileDiff) -> String {
@@ -197,6 +197,7 @@ mod tests {
             renamed_file: false,
             deleted_file: false,
             too_large: false,
+            missing: false,
             collapsed: false,
             generated_file: false,
             lines: Vec::new(),
@@ -316,6 +317,10 @@ mod tests {
         let mut large = made("big.rs", "big.rs", "@@ -1 +1 @@\n-a\n+b\n");
         large.too_large = true;
         assert!(super::file(&large).hunks.is_empty());
+        let mut missing = made("gone.rs", "gone.rs", "@@ -1 +1 @@\n-a\n+b\n");
+        missing.missing = true;
+        assert!(!has_lines(&missing));
+        assert!(super::file(&missing).hunks.is_empty(), "a missing patch draws no lines");
     }
 
     #[test]
