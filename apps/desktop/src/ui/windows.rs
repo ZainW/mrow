@@ -67,16 +67,12 @@ struct Stage {
     whats_new: Option<whats_new::Tour>,
     insights: Option<insights::Sheet>,
     ask_visible: bool,
-    spies: HashMap<String, detail::Spy>,
-    review_history: detail::history::State,
 }
 
 impl Stage {
     fn on(id: &str) -> Stage {
         Stage {
             selected: Some(id.to_string()),
-            spies: HashMap::new(),
-            review_history: Default::default(),
             popup: None,
             review_panel: None,
             reviewer_picker: None,
@@ -124,8 +120,6 @@ impl Stage {
         std::mem::swap(&mut self.inbox_open, &mut s.inbox_open);
         std::mem::swap(&mut self.whats_new, &mut s.whats_new);
         std::mem::swap(&mut self.ask_visible, &mut s.ask_visible);
-        std::mem::swap(&mut self.spies, &mut s.spies);
-        std::mem::swap(&mut self.review_history, &mut s.review_history);
     }
 }
 
@@ -164,6 +158,14 @@ impl Windows {
         self.seats.contains_key(&key) || self.turn.as_ref().is_some_and(|t| t.key == key && !t.closed)
     }
 
+    pub fn both(&self, id: &str, main: Option<&str>) -> bool {
+        let main = match &self.turn {
+            Some(turn) => turn.seat.stage.selected.as_deref(),
+            None => main,
+        };
+        main == Some(id) && self.shows(id)
+    }
+
     #[cfg(test)]
     pub fn count(&self) -> usize {
         self.seats.len() + self.turn.as_ref().is_some_and(|t| !t.closed) as usize
@@ -179,26 +181,6 @@ impl Windows {
 
     fn front(&self) -> Option<&str> {
         self.front.as_deref().filter(|key| self.seats.contains_key(*key) || self.turn.as_ref().is_some_and(|t| t.key == *key))
-    }
-
-    pub fn each_spy(&mut self, id: &str, active: &mut HashMap<String, detail::Spy>, mut f: impl FnMut(&mut detail::Spy)) {
-        let closed = self.turn.as_ref().is_some_and(|turn| turn.closed);
-        if let Some(spy) = active.get_mut(id).filter(|_| !closed) {
-            f(spy);
-        }
-        self.each_peer_spy(id, f);
-    }
-
-    pub fn each_peer_spy(&mut self, id: &str, mut f: impl FnMut(&mut detail::Spy)) {
-        let parked = self.turn.as_mut().and_then(|turn| turn.seat.stage.spies.get_mut(id));
-        let seat = self
-            .seats
-            .get_mut(&key_of(id))
-            .filter(|seat| !seat.handle.as_ref().is_some_and(WindowHandle::is_closed))
-            .and_then(|seat| seat.stage.spies.get_mut(id));
-        for spy in parked.into_iter().chain(seat) {
-            f(spy);
-        }
     }
 
     pub fn review_landed(&mut self, id: &str) {
@@ -241,6 +223,10 @@ pub fn open_selected(s: &mut App, tx: &mut Tx) {
 
 fn seat(s: &mut App, item: &MergeRequest, handle: Option<WindowHandle>) {
     s.store.show_in_window(&item.id);
+    detail::diff_view::reopen_review(s, &item.id);
+    if let Some(spy) = s.spies.get_mut(&item.id) {
+        spy.tops[1] = None;
+    }
     s.windows.seats.insert(key_of(&item.id), Seat { request: item.id.clone(), stage: Stage::on(&item.id), runs: Vec::new(), title: title(item), handle });
 }
 
@@ -508,7 +494,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     changed |= super::overlay::follow(s);
     changed |= crate::data::drafts::poll(s, clock, tx);
     let Some(item) = s.store.selected().cloned() else { return changed };
-    if s.tab(&item.id) == Tab::Changes && s.diff_view.of(&item.id).is_none() {
+    if prefs::read(|p| p.commits_mode) && s.tab(&item.id) == Tab::Changes && detail::diff_view::strict(s, &item.id) {
         changed |= detail::diff_view::sync(s, tx, &item.id);
     }
     if s.tab(&item.id) == Tab::Overview && item.pipeline.is_some() && !s.store.jobs.contains_key(&item.id) {
@@ -2311,49 +2297,6 @@ mod tests {
         }
     }
 
-    fn two_windows_main_v_marks_0_while_review_at_last(streaming: bool) {
-        use crate::ui::detail::diff_view::tests::commit_for_row_key;
-        use crate::ui::detail::{Jump, go};
-        let _serial = crate::test_support::serial();
-        let (mut rt, first, _) = commits_app();
-        prefs::update(|p| p.experimental_commits_while_loading = streaming);
-        let key = open_window(&mut rt, &first);
-        let request = asked(&rt, &first);
-        if streaming {
-            told(&mut rt, &first, request, list());
-            told(&mut rt, &first, request, files_of(0..2));
-            told(&mut rt, &first, request, files_of(2..5));
-        } else {
-            told(&mut rt, &first, request, CommitsRead::List(crate::fixtures::commits(), None));
-        }
-        let set = rt.state.store.commits.get(&first).and_then(Loadable::value).expect("the commits");
-        assert_eq!(set.early, streaming, "OFF loads the full set; ON streams an early set");
-        assert!(!set.loading(), "all commits are in before either window moves");
-        rt.with_window(&key, |w| w.update(|s, tx| go(s, tx, Jump::Commit(Some(4))))).expect("the review window");
-        frames(&mut rt);
-        let main = row_place_rt(&mut rt, &first);
-        assert_eq!(commit_for_row_key(&rt.state, &first, &main.top), Some(0), "main stays at commit 0 at the top: {main:?}");
-        assert_eq!(main.top_y, 0.0, "main's top row is at the top: {main:?}");
-        let review = rt.with_window(&key, |w| row_place_rt(w, &first)).expect("the review window");
-        let last = review.visible.last().and_then(|row| commit_for_row_key(&rt.state, &first, row));
-        assert_eq!(last, Some(4), "the review is at the bottom showing the last commit: {review:?}");
-        assert!(review.top_y < 0.0, "the review is scrolled to the bottom: {review:?}");
-        assert_ne!(review.top, main.top, "the two windows are at different rows: main {main:?}, review {review:?}");
-        rt.key(v_key());
-        frames(&mut rt);
-        assert_eq!(window_marks(&rt, &first), vec![0], "main's v marks main's screen commit 0, not the review's last commit");
-    }
-
-    #[test]
-    fn two_windows_main_v_marks_0_while_review_jumps_last_off() {
-        two_windows_main_v_marks_0_while_review_at_last(false);
-    }
-
-    #[test]
-    fn two_windows_main_v_marks_0_while_review_jumps_last_on() {
-        two_windows_main_v_marks_0_while_review_at_last(true);
-    }
-
     #[test]
     fn incomplete_commits_stay_in_two_windows() {
         use crate::ui::detail::{Jump, go};
@@ -2415,6 +2358,489 @@ mod tests {
                 );
                 assert_eq!([window_marks(&rt, &first), window_marks(&rt, &second)], [vec![0], vec![0]], "early={early} {how}: marks stay");
             }
+        }
+    }
+
+    fn place_in(rt: &mut Runtime<App>, window: Option<&str>, id: &str) -> RowPlace {
+        match window {
+            None => row_place_rt(rt, id),
+            Some(key) => rt.with_window(key, |w| row_place_rt(w, id)).expect("the review window is open"),
+        }
+    }
+
+    fn clipped(rt: &mut Runtime<App>, window: Option<&str>, id: &str) -> Option<usize> {
+        let place = place_in(rt, window, id);
+        crate::ui::detail::diff_view::tests::commit_for_row_key(&rt.state, id, &place.top)
+    }
+
+    fn one_frame(rt: &mut Runtime<App>, window: Option<&str>) {
+        match window {
+            None => {
+                rt.frame(1.0 / 60.0);
+            }
+            Some(key) => {
+                rt.with_window(key, |w| w.frame(1.0 / 60.0)).expect("the review window is open");
+            }
+        }
+    }
+
+    fn send_key(rt: &mut Runtime<App>, window: Option<&str>, ev: KeyEvent) {
+        match window {
+            None => rt.key(ev),
+            Some(key) => {
+                rt.with_window(key, |w| w.key(ev)).expect("the review window is open");
+            }
+        }
+    }
+
+    fn key_in(rt: &mut Runtime<App>, window: Option<&str>, key: &str) {
+        send_key(rt, window, KeyEvent::from(Key::Text(key.into())));
+    }
+
+    fn jump_in(rt: &mut Runtime<App>, window: Option<&str>, jump: crate::ui::detail::Jump) {
+        match window {
+            None => rt.update(|s, tx| crate::ui::detail::go(s, tx, jump)),
+            Some(key) => {
+                rt.with_window(key, move |w| w.update(move |s, tx| crate::ui::detail::go(s, tx, jump))).expect("the review window is open");
+            }
+        }
+    }
+
+    fn scroll_in(rt: &mut Runtime<App>, window: Option<&str>, id: &str) -> f64 {
+        let sk = crate::ui::detail::diff_view::scroll_key(id);
+        let read = |w: &Runtime<App>| w.scroll_offset_f64(&sk).unwrap_or_default().1;
+        match window {
+            None => read(rt),
+            Some(key) => rt.with_window(key, |w| read(w)).expect("the review window is open"),
+        }
+    }
+
+    fn clear_toast(rt: &mut Runtime<App>) {
+        rt.update(|s, _| {
+            s.store.toast = None;
+            let _ = s.store.take_said();
+        });
+    }
+
+    fn two_commit_windows(streaming: bool) -> (Runtime<App>, String, String) {
+        let (mut rt, id, _) = commits_app();
+        prefs::update(|p| p.experimental_commits_while_loading = streaming);
+        let key = open_window(&mut rt, &id);
+        let request = asked(&rt, &id);
+        if streaming {
+            told(&mut rt, &id, request, list());
+            told(&mut rt, &id, request, files_of(0..2));
+            told(&mut rt, &id, request, files_of(2..5));
+        } else {
+            told(&mut rt, &id, request, CommitsRead::List(crate::fixtures::commits(), None));
+        }
+        frames(&mut rt);
+        (rt, id, key)
+    }
+
+    fn toggled(mut marks: Vec<usize>, owner: usize) -> Vec<usize> {
+        if let Some(at) = marks.iter().position(|&m| m == owner) {
+            marks.remove(at);
+        } else {
+            let at = marks.partition_point(|&m| m < owner);
+            marks.insert(at, owner);
+        }
+        marks
+    }
+
+    fn retry_v_marks_clipped(rt: &mut Runtime<App>, window: Option<&str>, id: &str, before: Vec<usize>, label: &str) -> usize {
+        let owner = clipped(rt, window, id).expect("a visible clipped commit after one local draw");
+        send_key(rt, window, v_key());
+        one_frame(rt, window);
+        assert!(rt.state.store.toast.is_none(), "{label}: no message");
+        assert_eq!(window_marks(rt, id), toggled(before, owner), "{label}: first retry after one local draw toggles the clipped visible commit {owner}");
+        owner
+    }
+
+    fn queued_v_refuses_then_retry(rt: &mut Runtime<App>, window: Option<&str>, id: &str, label: &str) -> usize {
+        let before = window_marks(rt, id);
+        clear_toast(rt);
+        send_key(rt, window, v_key());
+        one_frame(rt, window);
+        assert_eq!(window_marks(rt, id), before, "{label}: v refuses while the target has not drawn");
+        assert!(rt.state.store.toast.is_none(), "{label}: refusal shows no message");
+        retry_v_marks_clipped(rt, window, id, before, label)
+    }
+
+    fn press_v_marks_clipped(rt: &mut Runtime<App>, window: Option<&str>, id: &str, label: &str) -> usize {
+        let before = window_marks(rt, id);
+        let owner = clipped(rt, window, id).expect("a visible clipped commit at input");
+        clear_toast(rt);
+        send_key(rt, window, v_key());
+        one_frame(rt, window);
+        assert!(rt.state.store.toast.is_none(), "{label}: no message");
+        assert_eq!(window_marks(rt, id), toggled(before, owner), "{label}: v toggles the clipped visible commit {owner} at input");
+        owner
+    }
+
+    fn landing_commits() -> Vec<crate::data::models::Commit> {
+        let mut all = crate::fixtures::commits();
+        let mut first = all.remove(0);
+        first.set_files(crate::fixtures::filter_files(&["src/landing.rs"]));
+        let mut second = all.remove(0);
+        second.set_files(Vec::new());
+        second.files_read = FilesRead::Whole;
+        vec![first, second]
+    }
+
+    fn focus_in(rt: &mut Runtime<App>, window: Option<&str>) -> Option<String> {
+        let read = |w: &Runtime<App>| w.elements().into_iter().find(|e| e.focused && !e.exiting).map(|e| e.path);
+        match window {
+            None => read(rt),
+            Some(key) => rt.with_window(key, |w| read(w)).expect("the review window is open"),
+        }
+    }
+
+    fn has_clipped_rows(rt: &mut Runtime<App>, window: Option<&str>, id: &str) -> bool {
+        let sk = crate::ui::detail::diff_view::scroll_key(id);
+        let read = |w: &Runtime<App>| {
+            let els = w.elements();
+            let Some(vp) = els.iter().find(|e| !e.exiting && e.key.as_deref() == Some("scroll") && e.path.contains(&sk)).map(|e| e.rect) else {
+                return false;
+            };
+            let (top, bottom) = (vp[1], vp[1] + vp[3]);
+            els.iter().any(|e| {
+                if e.exiting || !e.path.contains("/rows/") {
+                    return false;
+                }
+                let Some((_, row)) = e.path.split_once("/rows/") else { return false };
+                !row.contains('/') && e.key.as_deref().is_some_and(|k| k.starts_with("df")) && e.rect[1] + e.rect[3] > top + 0.5 && e.rect[1] < bottom - 0.5
+            })
+        };
+        match window {
+            None => read(rt),
+            Some(key) => rt.with_window(key, |w| read(w)).expect("the review window is open"),
+        }
+    }
+
+    #[test]
+    fn two_windows_commits_v_after_open_or_reopen_with_peer_open_refuses_same_frame_then_marks_screen() {
+        use crate::ui::detail::Jump;
+        let _serial = crate::test_support::serial();
+        for streaming in [false, true] {
+            for how in ["open-review", "reopen-main", "reopen-review"] {
+                let (mut rt, id, key) = if how == "open-review" {
+                    let (mut rt, id, _) = commits_app();
+                    prefs::update(|p| p.experimental_commits_while_loading = streaming);
+                    let request = asked(&rt, &id);
+                    if streaming {
+                        told(&mut rt, &id, request, list());
+                        told(&mut rt, &id, request, files_of(0..2));
+                        told(&mut rt, &id, request, files_of(2..5));
+                    } else {
+                        told(&mut rt, &id, request, CommitsRead::List(crate::fixtures::commits(), None));
+                    }
+                    frames(&mut rt);
+                    let key = key_of(&id);
+                    (rt, id, key)
+                } else {
+                    two_commit_windows(streaming)
+                };
+                if how == "open-review" {
+                    jump_in(&mut rt, None, Jump::Commit(Some(2)));
+                    frames(&mut rt);
+                    let open_id = id.clone();
+                    rt.update(move |s, tx| open(s, tx, &open_id));
+                } else {
+                    jump_in(&mut rt, None, Jump::Commit(Some(2)));
+                    jump_in(&mut rt, Some(&key), Jump::Commit(Some(2)));
+                    frames(&mut rt);
+                    if how == "reopen-main" {
+                        let close_id = id.clone();
+                        rt.update(move |s, _| s.store.close_tab(&close_id));
+                        frames(&mut rt);
+                        let open_id = id.clone();
+                        rt.update(move |s, _| s.store.open_tab(&open_id, true));
+                    } else {
+                        assert!(rt.request_close_window(&key));
+                        frames(&mut rt);
+                        let open_id = id.clone();
+                        rt.update(move |s, tx| open(s, tx, &open_id));
+                    }
+                }
+                let target = if how == "reopen-main" { None } else { Some(key.as_str()) };
+                let at = format!("{how} streaming={streaming}");
+                let owner = queued_v_refuses_then_retry(&mut rt, target, &id, &at);
+                assert_eq!(owner, 0, "{at}: the reopened screen is at the top commit");
+            }
+        }
+    }
+
+    #[test]
+    fn two_windows_commits_v_after_peer_fold_or_unfold_marks_only_the_clipped_owner() {
+        use crate::ui::detail::Jump;
+        let _serial = crate::test_support::serial();
+        for streaming in [false, true] {
+            for actor_review in [false, true] {
+                for unfold in [false, true] {
+                    let (mut rt, id, key) = two_commit_windows(streaming);
+                    let (actor, reader) = if actor_review { (Some(key.as_str()), None) } else { (None, Some(key.as_str())) };
+                    let at = format!("streaming={streaming} actor_review={actor_review} unfold={unfold}");
+                    jump_in(&mut rt, reader, Jump::Commit(Some(3)));
+                    frames(&mut rt);
+                    jump_in(&mut rt, actor, Jump::Commit(Some(0)));
+                    frames(&mut rt);
+                    send_key(&mut rt, actor, v_key());
+                    one_frame(&mut rt, actor);
+                    assert_eq!(window_marks(&rt, &id), vec![0], "{at}: the peer marks commit 0");
+                    if unfold {
+                        jump_in(&mut rt, actor, Jump::Commit(Some(0)));
+                        key_in(&mut rt, actor, "l");
+                        one_frame(&mut rt, actor);
+                    }
+                    queued_v_refuses_then_retry(&mut rt, reader, &id, &at);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn two_windows_commits_v_after_rows_change_on_consecutive_frames_retries_after_one_draw() {
+        use crate::ui::detail::Jump;
+        let _serial = crate::test_support::serial();
+        for streaming in [false, true] {
+            for actor_review in [false, true] {
+                let (mut rt, id, key) = two_commit_windows(streaming);
+                let (actor, reader) = if actor_review { (Some(key.as_str()), None) } else { (None, Some(key.as_str())) };
+                let at = format!("streaming={streaming} actor_review={actor_review}");
+                jump_in(&mut rt, reader, Jump::Commit(Some(3)));
+                frames(&mut rt);
+                jump_in(&mut rt, actor, Jump::Commit(Some(0)));
+                frames(&mut rt);
+                send_key(&mut rt, actor, v_key());
+                one_frame(&mut rt, actor);
+                one_frame(&mut rt, reader);
+                jump_in(&mut rt, actor, Jump::Commit(Some(0)));
+                key_in(&mut rt, actor, "l");
+                one_frame(&mut rt, actor);
+                queued_v_refuses_then_retry(&mut rt, reader, &id, &at);
+            }
+        }
+    }
+
+    #[test]
+    fn two_windows_commits_v_after_peer_mode_change_marks_the_clipped_commit() {
+        use crate::ui::detail::Jump;
+        let _serial = crate::test_support::serial();
+        for streaming in [false, true] {
+            for actor_review in [false, true] {
+                let (mut rt, id, key) = two_commit_windows(streaming);
+                let (actor, reader) = if actor_review { (Some(key.as_str()), None) } else { (None, Some(key.as_str())) };
+                let at = format!("streaming={streaming} actor_review={actor_review}");
+                jump_in(&mut rt, actor, Jump::Commit(Some(1)));
+                frames(&mut rt);
+                jump_in(&mut rt, actor, Jump::File(Some(1)));
+                frames(&mut rt);
+                assert!(!prefs::read(|p| p.commits_mode), "{at}: the peer switched to Files");
+                key_in(&mut rt, reader, "l");
+                frames(&mut rt);
+                clear_toast(&mut rt);
+                match actor {
+                    None => rt.update(|_, _| prefs::update(|p| p.commits_mode = true)),
+                    Some(key) => {
+                        rt.with_window(key, |w| w.update(|_, _| prefs::update(|p| p.commits_mode = true))).expect("the review window is open");
+                    }
+                }
+                assert!(prefs::read(|p| p.commits_mode), "{at}: the peer switched to Commits");
+                queued_v_refuses_then_retry(&mut rt, reader, &id, &at);
+            }
+        }
+    }
+
+    #[test]
+    fn two_windows_commits_v_after_landing_with_the_same_rows_marks_the_clipped_owner() {
+        let _serial = crate::test_support::serial();
+        let commits = landing_commits();
+        let mut waiting = commits.clone();
+        for commit in &mut waiting {
+            commit.set_files(Vec::new());
+            commit.files_read = FilesRead::Waiting;
+        }
+        for streaming in [false, true] {
+            for review in [false, true] {
+                let (mut rt, id, _) = commits_app();
+                prefs::update(|p| p.experimental_commits_while_loading = streaming);
+                let key = open_window(&mut rt, &id);
+                let request = asked(&rt, &id);
+                if streaming {
+                    told(&mut rt, &id, request, CommitsRead::List(waiting.clone(), None));
+                    told(&mut rt, &id, request, CommitsRead::Files(commits[..1].to_vec()));
+                }
+                frames(&mut rt);
+                let target = if review { Some(key.as_str()) } else { None };
+                let before = streaming.then(|| place_in(&mut rt, target, &id));
+                let read = if streaming { CommitsRead::Files(commits[1..].to_vec()) } else { CommitsRead::List(commits.clone(), None) };
+                let msg = Msg::Commits { id: id.clone(), request, read };
+                rt.update(|s, _| s.store.bg.send(msg));
+                one_frame(&mut rt, None);
+                if review {
+                    one_frame(&mut rt, Some(&key));
+                }
+                if let Some(before) = before {
+                    assert_eq!(place_in(&mut rt, target, &id), before, "streaming={streaming} review={review}: landing below the reader keeps the same rows");
+                }
+                let at = format!("streaming={streaming} review={review}");
+                press_v_marks_clipped(&mut rt, target, &id, &at);
+            }
+        }
+    }
+
+    #[test]
+    fn two_windows_commits_v_after_closing_the_peer_marks_the_remaining_screen() {
+        use crate::ui::detail::Jump;
+        let _serial = crate::test_support::serial();
+        for streaming in [false, true] {
+            let (mut rt, id, key) = two_commit_windows(streaming);
+            jump_in(&mut rt, None, Jump::Commit(Some(2)));
+            frames(&mut rt);
+            jump_in(&mut rt, Some(&key), Jump::Commit(Some(4)));
+            frames(&mut rt);
+            let owner = clipped(&mut rt, None, &id).expect("main shows a clipped commit before closing the peer");
+            let offset = scroll_in(&mut rt, None, &id);
+            assert!(rt.request_close_window(&key));
+            assert_eq!(clipped(&mut rt, None, &id), Some(owner), "streaming={streaming}: closing the peer keeps main's screen");
+            assert_eq!(scroll_in(&mut rt, None, &id), offset, "streaming={streaming}: closing the peer keeps main's scroll");
+            let at = format!("streaming={streaming}");
+            let marked = press_v_marks_clipped(&mut rt, None, &id, &at);
+            assert_eq!(marked, owner, "{at}: v marks main's screen commit, not the closed peer's");
+        }
+    }
+
+    #[test]
+    fn two_windows_commits_queued_step_and_v_mark_the_clipped_owner() {
+        use crate::ui::detail::Jump;
+        let _serial = crate::test_support::serial();
+        for streaming in [false, true] {
+            for scenario in ["reopen", "active"] {
+                for review in [false, true] {
+                    for step in ["]", "l"] {
+                        let (mut rt, id, key) = two_commit_windows(streaming);
+                        let target = if review { Some(key.as_str()) } else { None };
+                        let at = format!("{scenario} streaming={streaming} review={review} step={step}");
+                        if scenario == "reopen" {
+                            jump_in(&mut rt, target, Jump::Commit(Some(2)));
+                            frames(&mut rt);
+                            if review {
+                                assert!(rt.request_close_window(&key));
+                                frames(&mut rt);
+                                let open_id = id.clone();
+                                rt.update(move |s, tx| open(s, tx, &open_id));
+                            } else {
+                                let close_id = id.clone();
+                                rt.update(move |s, _| s.store.close_tab(&close_id));
+                                frames(&mut rt);
+                                let open_id = id.clone();
+                                rt.update(move |s, _| s.store.open_tab(&open_id, true));
+                            }
+                        }
+                        key_in(&mut rt, target, step);
+                        queued_v_refuses_then_retry(&mut rt, target, &id, &at);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn two_windows_commits_same_row_back_refuses_queued_v_then_marks_clipped_commit() {
+        use crate::ui::detail::Jump;
+        let _serial = crate::test_support::serial();
+        for streaming in [false, true] {
+            for review in [false, true] {
+                let (mut rt, id, key) = two_commit_windows(streaming);
+                let target = if review { Some(key.as_str()) } else { None };
+                let at = format!("streaming={streaming} review={review}");
+                jump_in(&mut rt, target, Jump::Commit(Some(0)));
+                frames(&mut rt);
+                let rows = place_in(&mut rt, target, &id).visible;
+                assert!(!rows.is_empty(), "{at}: rows are visible before Back");
+                jump_in(&mut rt, target, Jump::Commit(Some(0)));
+                frames(&mut rt);
+                assert_eq!(place_in(&mut rt, target, &id).visible, rows, "{at}: the repeated destination keeps the same rows");
+                let before = window_marks(&rt, &id);
+                clear_toast(&mut rt);
+                send_key(&mut rt, target, KeyEvent { key: Key::Command('['), mods: Mods { cmd: true, ..Default::default() } });
+                send_key(&mut rt, target, v_key());
+                one_frame(&mut rt, target);
+                assert_eq!(window_marks(&rt, &id), before, "{at}: queued v after Back refuses");
+                assert!(rt.state.store.toast.is_none(), "{at}: refusal shows no message");
+                assert_eq!(place_in(&mut rt, target, &id).visible, rows, "{at}: Back keeps the same visible row keys");
+                retry_v_marks_clipped(&mut rt, target, &id, before, &at);
+            }
+        }
+    }
+
+    #[test]
+    fn two_windows_commits_consecutive_review_v_marks_and_retries_without_main_frame() {
+        let _serial = crate::test_support::serial();
+        for streaming in [false, true] {
+            let (mut rt, id, key) = two_commit_windows(streaming);
+            let review = Some(key.as_str());
+            let at = format!("streaming={streaming}");
+            let first = clipped(&mut rt, review, &id).expect("review starts on a clipped commit");
+            let before = window_marks(&rt, &id);
+            clear_toast(&mut rt);
+            send_key(&mut rt, review, v_key());
+            one_frame(&mut rt, review);
+            assert!(rt.state.store.toast.is_none(), "{at}: first review v shows no message");
+            assert_eq!(window_marks(&rt, &id), toggled(before, first), "{at}: first review v marks clipped commit {first}");
+            let before_second = window_marks(&rt, &id);
+            let missing = !has_clipped_rows(&mut rt, review, &id) || clipped(&mut rt, review, &id).is_none();
+            if missing {
+                let offset = scroll_in(&mut rt, review, &id);
+                let focus = focus_in(&mut rt, review);
+                clear_toast(&mut rt);
+                send_key(&mut rt, review, v_key());
+                one_frame(&mut rt, review);
+                assert_eq!(window_marks(&rt, &id), before_second, "{at}: second review v refuses while clipped diff is missing or undrawn");
+                assert!(rt.state.store.toast.is_none(), "{at}: refusal shows no message");
+                assert_eq!(scroll_in(&mut rt, review, &id), offset, "{at}: refusal keeps scroll");
+                assert_eq!(focus_in(&mut rt, review), focus, "{at}: refusal keeps focus");
+                retry_v_marks_clipped(&mut rt, review, &id, before_second, &at);
+            } else {
+                let second = clipped(&mut rt, review, &id).expect("a visible clipped commit before the second review v");
+                clear_toast(&mut rt);
+                send_key(&mut rt, review, v_key());
+                one_frame(&mut rt, review);
+                assert!(rt.state.store.toast.is_none(), "{at}: second review v shows no message");
+                assert_eq!(window_marks(&rt, &id), toggled(before_second, second), "{at}: second review v toggles clipped commit {second}");
+            }
+        }
+    }
+
+    #[test]
+    fn two_windows_commits_both_closed_pointer_reopen_review_v_refuses_then_retries() {
+        use crate::ui::detail::Jump;
+        let _serial = crate::test_support::serial();
+        for streaming in [false, true] {
+            let (mut rt, id, key) = two_commit_windows(streaming);
+            let review = Some(key.as_str());
+            jump_in(&mut rt, review, Jump::Commit(Some(2)));
+            frames(&mut rt);
+            let close_id = id.clone();
+            rt.update(move |s, _| s.store.close_tab(&close_id));
+            assert!(rt.request_close_window(&key));
+            frames(&mut rt);
+            let row = format!("rows/{id}");
+            let (x, y) = rt.find(&row).expect("the main queue row is on screen");
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            let open_id = id.clone();
+            rt.update(move |s, tx| open(s, tx, &open_id));
+            let at = format!("both-closed streaming={streaming}");
+            let before = window_marks(&rt, &id);
+            clear_toast(&mut rt);
+            send_key(&mut rt, review, v_key());
+            one_frame(&mut rt, review);
+            assert_eq!(window_marks(&rt, &id), before, "{at}: immediate review v refuses");
+            assert!(rt.state.store.toast.is_none(), "{at}: refusal shows no message");
+            retry_v_marks_clipped(&mut rt, review, &id, before, &at);
         }
     }
 }

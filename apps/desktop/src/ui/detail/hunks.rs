@@ -114,7 +114,7 @@ impl<'a> Changes<'a> {
         if let Some(set) = self.commits {
             let commit = self
                 .spy
-                .and_then(|spy| spy.target(s, &self.item.id, false))
+                .and_then(|spy| spy.hunks.aimed().and_then(|(f, _)| set.owner.get(f).copied()).or(spy.commit_aimed).or(spy.commit))
                 .or_else(|| (!set.commits.is_empty()).then_some(0))
                 .ok_or("There are no commits to review.")?;
             if set.commits.get(commit).is_some_and(|c| matches!(c.files_read, crate::data::models::FilesRead::Waiting)) {
@@ -473,5 +473,78 @@ mod tests {
         assert_eq!(Command::Comment.unavailable(&rt.state).as_deref(), Some("Move to a hunk first."));
         run(&mut rt, Command::Fold(false));
         assert_eq!(Command::Fold(false).unavailable(&rt.state).as_deref(), Some("This file is already unfolded."));
+    }
+
+    #[test]
+    fn copy_path_after_quick_filter_targets_visible_file_in_each_window() {
+        let _serial = crate::test_support::serial();
+        for peer_review in [false, true] {
+            let mut rt = window(|s| {
+                prefs::update(|p| p.experimental_windows = true);
+                let id = s.store.selected_id.clone().expect("a request");
+                let mut files = crate::fixtures::filter_files(&["src/export.rs"]);
+                files.push(crate::fixtures::new_test_file());
+                s.store.diffs.insert(id, Loadable::Loaded(Rc::new(files)));
+            });
+            let id = rt.state.store.selected_id.clone().expect("a request");
+            let open = id.clone();
+            rt.update(move |s, tx| crate::ui::windows::open(s, tx, &open));
+            let key = crate::ui::windows::key_of(&id);
+            let settle_both = |rt: &mut Runtime<App>| {
+                for _ in 0..12 {
+                    rt.frame(1.0 / 60.0);
+                    rt.with_window(&key, |w| w.frame(1.0 / 60.0)).expect("review window");
+                }
+            };
+            settle_both(&mut rt);
+            let (peer, other) = if peer_review { (Some(key.as_str()), None) } else { (None, Some(key.as_str())) };
+            let jump = |rt: &mut Runtime<App>, win: Option<&str>| match win {
+                None => rt.update(|s, tx| go(s, tx, Jump::Hunk(1, 0))),
+                Some(k) => rt.with_window(k, |w| w.update(|s, tx| go(s, tx, Jump::Hunk(1, 0)))).expect("review window"),
+            };
+            jump(&mut rt, peer);
+            settle_both(&mut rt);
+            let copy = |rt: &mut Runtime<App>, win: Option<&str>| {
+                let board = rune::clipboard::memory();
+                match win {
+                    None => {
+                        rt.use_clipboard(&board);
+                        rt.update(|s, tx| Command::CopyPath.run(s, tx));
+                        settle(rt);
+                    }
+                    Some(k) => rt
+                        .with_window(k, |w| {
+                            w.use_clipboard(&board);
+                            w.update(|s, tx| Command::CopyPath.run(s, tx));
+                            settle(w);
+                        })
+                        .expect("review window"),
+                }
+                board.text().map(|text| text.to_string())
+            };
+            assert_eq!(copy(&mut rt, peer).as_deref(), Some("tests/export_cursor.rs"));
+            let (x, y) = match other {
+                None => rt.find("quick-filter-tests").expect("Tests chip in main"),
+                Some(k) => rt.with_window(k, |w| w.find("quick-filter-tests")).flatten().expect("Tests chip in review"),
+            };
+            match other {
+                None => {
+                    rt.pointer_move(x, y);
+                    rt.pointer_down(x, y);
+                    rt.pointer_up(x, y);
+                }
+                Some(k) => rt
+                    .with_window(k, |w| {
+                        w.pointer_move(x, y);
+                        w.pointer_down(x, y);
+                        w.pointer_up(x, y);
+                    })
+                    .expect("review window"),
+            }
+            settle_both(&mut rt);
+            for win in [peer, other] {
+                assert_eq!(copy(&mut rt, win).as_deref(), Some("src/export.rs"), "Copy File Path targets the visible file in both windows");
+            }
+        }
     }
 }

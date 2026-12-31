@@ -37,7 +37,7 @@ pub(super) fn key_for_file(item: &MergeRequest, set: &CommitSet, f: usize) -> St
     open_key(item, &set.commits[set.owner[f]])
 }
 
-pub(super) fn folded(s: &App, item: &MergeRequest, set: &CommitSet, c: usize) -> bool {
+fn folded(s: &App, item: &MergeRequest, set: &CommitSet, c: usize) -> bool {
     let commit = &set.commits[c];
     s.store.commit_mark(item, &commit.sha).is_some() && !s.commits_open.contains(&open_key(item, commit))
 }
@@ -64,12 +64,9 @@ pub(super) fn mode_switch(k: &Kit, commits: bool) -> El {
                 return;
             }
             prefs::update(|p| p.commits_mode = commits);
-            let ids: Vec<String> = crate::ui::windows::on_screen(s).into_iter().map(str::to_owned).collect();
-            for id in ids {
-                s.windows.each_peer_spy(&id, |spy| spy.reset_aims());
-            }
             if let Some(item) = s.store.selected().cloned() {
                 s.spies.remove(&item.id);
+                diff_view::invalidate_all(s, &item.id);
                 if commits {
                     let again = matches!(s.store.commits.get(&item.id), Some(Loadable::Failed(_)))
                         || s.store.commits.get(&item.id).and_then(Loadable::value).is_some_and(|set| set.incomplete());
@@ -183,7 +180,6 @@ fn toggle_mark(s: &mut App, item: &MergeRequest, sha: &str, want: CommitMark) {
         return;
     }
     s.commits_open.remove(&format!("{}|{sha}", item.id));
-    s.windows.each_peer_spy(&item.id, |spy| spy.hunks.clear());
 }
 
 fn skip_button(p: &Pal, item: &MergeRequest, sha: &str, mark: Option<CommitMark>) -> El {
@@ -308,13 +304,11 @@ pub(super) fn section(s: &App, p: &Pal, page: &Page, c: usize) -> El {
             line = line.child(text(said.join(" · ")).font(ui(12.0, 400.0)).color(p.secondary).single_line());
         }
         if n > 0 {
-            let item_id = item.id.clone();
             let files = Link::new(if fold { "Show Files" } else { "Hide Files" }).font(ui(12.0, MEDIUM)).on_press(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 if !s.commits_open.remove(&open_key) {
                     s.commits_open.insert(open_key.clone());
                 }
-                s.windows.each_peer_spy(&item_id, |spy| spy.hunks.clear());
             });
             line = line.child(files.build(&page.look.k).key("fold").role("button").expanded(!fold));
         }
@@ -366,7 +360,14 @@ pub(super) fn file_header(p: &Pal, page: &Page, f: usize) -> El {
 }
 
 pub(super) fn here(s: &App, id: &str) -> Option<usize> {
-    s.spies.get(id)?.target(s, id, false)
+    let spy = s.spies.get(id)?;
+    let own = spy.tops[usize::from(s.windows.here().is_some())];
+    let early = s.store.commits.get(id).and_then(Loadable::value).is_some_and(|set| set.early);
+    if own.is_none() && (early || prefs::read(|p| p.experimental_commits_while_loading)) {
+        return None;
+    }
+    let hunk_commit = spy.hunks.aimed().and_then(|(f, _)| s.store.commits.get(id)?.value()?.owner.get(f).copied());
+    hunk_commit.or(spy.commit_aimed).or(if spy.landed.is_some() { own } else { spy.commit })
 }
 
 pub fn step(s: &mut App, tx: &mut Tx, by: i64) -> bool {
@@ -389,8 +390,13 @@ pub fn step(s: &mut App, tx: &mut Tx, by: i64) -> bool {
 pub fn toggle_viewed(s: &mut App, id: &str) {
     let Some(item) = s.store.item(id).cloned() else { return };
     let Some(Loadable::Loaded(set)) = s.store.commits.get(id).cloned() else { return };
-    let c = s.spies.get(id).and_then(|spy| spy.target(s, id, true)).filter(|&c| set.commits.get(c).is_some());
-    let Some(c) = c else {
+    let strict = diff_view::strict(s, id);
+    let c = if strict {
+        let Some(c) = diff_view::current_commit(s, id) else { return };
+        c
+    } else if let Some(c) = here(s, id).map(|c| c.min(set.commits.len().saturating_sub(1))).filter(|_| !set.commits.is_empty()) {
+        c
+    } else {
         s.store.show("Press ] to go to a commit first.");
         return;
     };
@@ -400,4 +406,7 @@ pub fn toggle_viewed(s: &mut App, id: &str) {
         return;
     }
     toggle_mark(s, &item, &commit.sha, CommitMark::Viewed);
+    if strict {
+        diff_view::invalidate(s, id);
+    }
 }

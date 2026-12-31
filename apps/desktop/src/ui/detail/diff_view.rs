@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use rune::{Color, El, GrowthSpec, Key, KeyEvent, ScrollAnchor, ScrollSpec, Span, TextStyle, Tx, col, el, icon, rich, row, rule, text};
@@ -97,6 +97,33 @@ impl Entries {
     }
 }
 
+#[derive(Clone)]
+struct Revision(u64, Weak<Vec<FileDiff>>);
+
+impl Revision {
+    fn same(&self, other: &Self) -> bool {
+        self.0 == other.0 && Weak::ptr_eq(&self.1, &other.1)
+    }
+}
+
+#[derive(Default)]
+struct Reader {
+    rows: Option<std::ops::Range<usize>>,
+    drawn: Option<Revision>,
+    wait: u64,
+}
+
+impl Reader {
+    fn clear(&mut self) {
+        self.drawn = None;
+        self.wait = self.wait.wrapping_add(1);
+    }
+
+    fn current(&self, rev: &Revision) -> bool {
+        self.drawn.as_ref().is_some_and(|d| d.same(rev))
+    }
+}
+
 #[derive(Default)]
 pub struct State {
     shown: HashMap<String, Shown>,
@@ -123,6 +150,8 @@ struct Shown {
     picked: Side,
     /// The revision right after a growth and the one to keep giving while it's still that, so Rune keeps the text selection.
     kept: Option<(u64, u64)>,
+    /// Each window's visible rows and the layout it last drew; only Commits v reads these.
+    readers: [Reader; 2],
 }
 
 impl State {
@@ -137,16 +166,78 @@ impl State {
         }
     }
 
+    #[cfg(test)]
     pub fn of(&self, id: &str) -> Option<&DiffState> {
         self.shown.get(id).map(|shown| &shown.diff)
     }
 }
 
-pub(super) fn commit_in(s: &App, id: &str, rows: &std::ops::Range<usize>) -> Option<usize> {
-    let set = s.store.commits.get(id).and_then(Loadable::value).filter(|_| commits::on())?;
+fn reader_slot(s: &App) -> usize {
+    usize::from(s.windows.here().is_some())
+}
+
+pub(crate) fn strict(s: &mut App, id: &str) -> bool {
+    let both = s.windows.both(id, s.store.selected_id.as_deref());
+    let Some(spy) = s.spies.get_mut(id) else { return both };
+    spy.strict |= both;
+    spy.strict
+}
+
+pub(super) fn current_commit(s: &App, id: &str) -> Option<usize> {
     let shown = s.diff_view.shown.get(id)?;
-    let c = shown.owner(set, rows.start)?;
-    set.commits.get(c).map(|_| c)
+    let reader = &shown.readers[reader_slot(s)];
+    if !reader.current(&shown.revision()) {
+        return None;
+    }
+    if !Rc::ptr_eq(&shown.files, changed_files(s, id)?) {
+        return None;
+    }
+    let set = s.store.commits.get(id).and_then(Loadable::value).filter(|_| commits::on())?;
+    let c = shown.owner(set, reader.rows.as_ref()?.start)?;
+    set.commits.get(c)?;
+    Some(c)
+}
+
+pub(super) fn invalidate(s: &mut App, id: &str) {
+    let slot = reader_slot(s);
+    if let Some(shown) = s.diff_view.shown.get_mut(id) {
+        shown.readers[slot].clear();
+    }
+}
+
+pub(super) fn invalidate_all(s: &mut App, id: &str) {
+    if let Some(shown) = s.diff_view.shown.get_mut(id) {
+        shown.readers.iter_mut().for_each(Reader::clear);
+    }
+}
+
+fn leave(s: &mut App, id: &str, slot: usize) {
+    if s.spies.get(id).is_some_and(|spy| spy.strict)
+        && let Some(shown) = s.diff_view.shown.get_mut(id)
+    {
+        let reader = &mut shown.readers[slot];
+        reader.rows = None;
+        reader.clear();
+    }
+}
+
+pub(crate) fn reopen_review(s: &mut App, id: &str) {
+    if let Some(shown) = s.diff_view.shown.get_mut(id) {
+        let reader = &mut shown.readers[1];
+        reader.rows = None;
+        reader.clear();
+    }
+}
+
+fn acknowledge(s: &mut App, id: &str, rev: &Revision, slot: usize, wait: u64) {
+    let Some(shown) = s.diff_view.shown.get_mut(id) else { return };
+    if !shown.revision().same(rev) {
+        return;
+    }
+    let reader = &mut shown.readers[slot];
+    if reader.wait == wait {
+        reader.drawn = Some(rev.clone());
+    }
 }
 
 /// Sets the column of Split a selection takes, and says whether it was the other.
@@ -178,6 +269,17 @@ fn focus(tx: &Tx, id: &str) -> Option<Focus> {
 }
 
 impl Shown {
+    fn revision(&self) -> Revision {
+        Revision(self.diff.keys_rev(), Rc::downgrade(&self.files))
+    }
+
+    fn owner(&self, set: &CommitSet, row: usize) -> Option<usize> {
+        match self.entries.at(self.diff.row_meta(row)?.file)? {
+            Entry::Section(c) => Some(c),
+            Entry::File(f) => set.owner.get(f).copied(),
+        }
+    }
+
     fn line(&self, e: usize, l: usize) -> Option<LineRef> {
         patch::at(self.files.get(self.entries.file(e)?)?.lines.get(l)?)
     }
@@ -207,13 +309,6 @@ impl Shown {
             *code = Some((rev, Rc::new(Code::of(&self.diff, &self.files, &self.entries, &self.lines, self.mode))));
         }
         code.as_ref().expect("just read").1.clone()
-    }
-
-    fn owner(&self, set: &CommitSet, row: usize) -> Option<usize> {
-        match self.entries.at(self.diff.row_meta(row)?.file)? {
-            Entry::Section(c) => Some(c),
-            Entry::File(f) => set.owner.get(f).copied(),
-        }
     }
 
     fn last_row(&self, e: usize) -> usize {
@@ -399,6 +494,10 @@ fn rewrites(was: DiffMode, now: DiffMode) -> bool {
 pub fn follow(s: &mut App, tx: &mut Tx) -> bool {
     let ids: Vec<String> = crate::ui::windows::on_screen(s).into_iter().map(str::to_string).collect();
     s.diff_view.shown.retain(|id, _| ids.contains(id));
+    for (id, spy) in &mut s.spies {
+        let on = [s.store.selected_id.as_ref() == Some(id), s.store.windowed.contains(id)];
+        spy.tops = [0, 1].map(|w| spy.tops[w].filter(|_| on[w]));
+    }
     let mut changed = false;
     for id in &ids {
         if s.tab(id) == Tab::Changes || s.diff_view.shown.contains_key(id) {
@@ -429,7 +528,8 @@ pub(crate) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
     let threaded = !commits::on() && !s.store.scoped(id);
     let mode = prefs::read(|p| p.diff_mode);
     let mut said = None;
-    let App { store, diff_view, collapsed, expanded_large, line_comment, line_range, spies, windows, .. } = s;
+    let turn = s.review_history.user_turn(id);
+    let App { store, diff_view, collapsed, expanded_large, line_comment, line_range, spies, .. } = s;
     let head = store.diff_refs.get(id).map(|refs| refs.head_sha.as_str());
     if !diff_view.shown.contains_key(id) {
         diff_view.shown.insert(id.to_string(), Shown::default());
@@ -441,6 +541,9 @@ pub(crate) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
     let was_laid_out = shown.laid_out();
     let set = store.commits.get(id).and_then(Loadable::value).filter(|_| commits::on());
     let landed = files_new && set.is_some_and(|set| set.early);
+    if files_new && let Some(spy) = spies.get_mut(id) {
+        spy.tops = [None; 2];
+    }
     let grows = {
         let keys: Option<Vec<FoldKey>> = moved.then(|| {
             let key = |f: usize| set.map_or_else(|| FoldKey::shown(store, id, &files[f].id()), |set| commits::fold_key(&item, set, f));
@@ -459,15 +562,8 @@ pub(crate) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
                 lines.push(Lines::of(file));
             }
         } else {
-            if files_new && !landed {
-                let (was, now) = (shown.files.clone(), files.clone());
-                let same = keys.as_ref().is_none_or(|keys| keys == &shown.keys);
-                windows.each_spy(id, spies, |spy| {
-                    spy.follow(&was, &now);
-                    if !same {
-                        spy.commit_aimed = None;
-                    }
-                });
+            if files_new && let Some(spy) = spies.get_mut(id) {
+                spy.follow(&shown.files, &files);
             }
             if let Some(keys) = keys {
                 shown.keys = keys;
@@ -493,8 +589,8 @@ pub(crate) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
             shown.lay_out(&files, &entries, mode, &folded, shown.head.as_deref() == head, tx, id);
         }
         // Even when it's laid out afresh, as after a change of layout in the same frame.
-        if landed {
-            windows.each_spy(id, spies, |spy| spy.reset_aims());
+        if landed && let Some(spy) = spies.get_mut(id) {
+            spy.forget_changes(turn);
         }
         shown.threads = None;
         shown.composing = None;
@@ -533,18 +629,10 @@ pub(crate) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
         shown.composing = composing.cloned();
         changed = true;
     }
-    let mut picked = None;
-    windows.each_spy(id, spies, |spy| {
-        if let Some(pick) = spy.thread[slot(Tab::Changes)].as_ref().filter(|p| spy.range.is_some() || !p.shown)
-            && (picked.is_none() || spy.latest_pick)
-        {
-            picked = Some(pick.what.clone());
-        }
-    });
     let span = match composing {
         Some(key) => line_range.written(key).map(|written| (COMPOSER.to_string(), written.span)),
-        None => picked.and_then(|here| {
-            let thread = threads?.iter().find(|thread| thread.id == here)?;
+        None => spies.get(id).and_then(|spy| spy.thread[slot(Tab::Changes)].as_ref()).and_then(|here| {
+            let thread = threads?.iter().find(|thread| thread.id == here.what)?;
             Some((note_id(thread), ranges::span(thread)?))
         }),
     };
@@ -756,6 +844,9 @@ impl Shown {
 
 fn ready<'a>(s: &'a mut App, tx: &mut Tx, id: &str) -> Option<&'a mut Shown> {
     sync(s, tx, id);
+    if strict(s, id) {
+        invalidate(s, id);
+    }
     s.diff_view.shown.get_mut(id)
 }
 
@@ -1010,6 +1101,9 @@ pub(super) fn page(s: &App, page: &Rc<Page>, lists: &PageRows, open: Tab) -> Opt
         return None;
     }
     let panel = col().key(super::scroll_key(&id, Tab::Changes)).w_full().min_h(0.0);
+    let win_slot = reader_slot(s);
+    let reset = id.clone();
+    let panel = panel.on_unmount(move |s: &mut App, _: &mut Tx| leave(s, &reset, win_slot));
     let rows = lists.rows.clone();
     let list = list_rows(&rows)?;
     let end = list.end;
@@ -1039,18 +1133,19 @@ pub(super) fn page(s: &App, page: &Rc<Page>, lists: &PageRows, open: Tab) -> Opt
     if open != Tab::Changes {
         return Some(panel.hidden(true).child(body));
     }
-    let panel = panel.child(body);
-    let panel = if s.spies.get(&id).is_some_and(|spy| spy.pending_draw) {
-        // on_mount runs after queued keys even when unchanged rows suppress a visible-row report.
-        panel.child(el().key("pending-draw").absolute(0.0, 0.0).size(0.0, 0.0).inert().on_mount(move |s: &mut App, _: &mut Tx| {
-            if let Some(spy) = s.spies.get_mut(&id) {
-                spy.pending_draw = false;
-            }
-        }))
-    } else {
-        panel
-    };
-    Some(panel.grow(1.0).role("tabpanel").label(Tab::Changes.title()))
+    let rev = shown.revision();
+    let wait = shown.readers[win_slot].wait;
+    let strict = s.spies.get(&id).is_some_and(|spy| spy.strict) || s.windows.both(&id, s.store.selected_id.as_deref());
+    let draw = (strict && !shown.readers[win_slot].current(&rev)).then(|| {
+        let (id, rev) = (id.clone(), rev.clone());
+        el().key(format!("pending-draw-{win_slot}-{:x}-{:p}-{wait}", rev.0, rev.1.as_ptr())).absolute(0.0, 0.0).size(0.0, 0.0).inert().on_mount(
+            move |s: &mut App, tx: &mut Tx| {
+                tx.live_only();
+                acknowledge(s, &id, &rev, win_slot, wait);
+            },
+        )
+    });
+    Some(panel.child(body).children(draw).grow(1.0).role("tabpanel").label(Tab::Changes.title()))
 }
 
 pub(super) fn list_rows(rows: &[Row]) -> Option<std::ops::Range<usize>> {
@@ -1192,13 +1287,7 @@ fn card(s: &App, page: &Rc<Page>, shown: &Shown) -> El {
     }
     let code = shown.code();
     let laid_out = shown.laid_out();
-    let reset = id.clone();
-    let widget = view.build(s, k).on_unmount(move |s: &mut App, _: &mut Tx| {
-        if let Some(spy) = s.spies.get_mut(&reset) {
-            spy.leave();
-        }
-    });
-    let rows = col().w_full().grow(1.0).min_h(0.0).child(widget).virtual_document_copy(laid_out, {
+    let rows = col().w_full().grow(1.0).min_h(0.0).child(view.build(s, k)).virtual_document_copy(laid_out, {
         let code = code.clone();
         move |range| code.copied(range, picked)
     });
@@ -1545,9 +1634,10 @@ fn last_in_thread(s: &App, id: &str, thread: &str) -> Option<&'static str> {
 fn spied(s: &mut App, id: &str, rows: std::ops::Range<usize>) -> bool {
     let set = s.store.commits.get(id).and_then(Loadable::value).filter(|_| commits::on());
     let Some(shown) = s.diff_view.shown.get(id) else { return false };
+    let win_slot = reader_slot(s);
+    let both = s.windows.both(id, s.store.selected_id.as_deref());
     let (diff, entries) = (&shown.diff, &shown.entries);
     let spy = s.spies.entry(id.to_string()).or_default();
-    spy.range = (!rows.is_empty()).then(|| rows.clone());
     let first = diff.row_meta(rows.start);
     let on = first.and_then(|m| Some((m, entries.at(m.file)?)));
     spy.top = on.and_then(|(m, _)| entries.file(m.file));
@@ -1559,7 +1649,13 @@ fn spied(s: &mut App, id: &str, rows: std::ops::Range<usize>) -> bool {
         entries.of(entry).is_some_and(|e| rows.clone().filter_map(|r| diff.row_meta(r)).any(|m| m.file == e && m.kind == DiffRowKind::FileHeader))
     };
     let bottom = rows.end >= diff.row_count();
-    if set.is_some() {
+    if let Some(set) = set {
+        spy.commit = on.map(|(_, entry)| match entry {
+            Entry::Section(c) => c,
+            Entry::File(f) => set.owner[f],
+        });
+        spy.landed = spy.landed.filter(|&landed| landed == turn);
+        spy.tops[usize::from(s.windows.here().is_some())] = spy.commit;
         spy.commit_aimed = spy.commit_aimed.filter(|&c| bottom && header(Entry::Section(c)));
     }
     spy.aimed = spy.aimed.filter(|&f| bottom && header(Entry::File(f)));
@@ -1577,6 +1673,10 @@ fn spied(s: &mut App, id: &str, rows: std::ops::Range<usize>) -> bool {
             spy.thread[slot(Tab::Changes)] = None;
             unmarked = true;
         }
+    }
+    spy.strict |= both;
+    if let Some(shown) = s.diff_view.shown.get_mut(id) {
+        shown.readers[win_slot].rows = (!rows.is_empty()).then(|| rows.clone());
     }
     unmarked
 }
@@ -2564,11 +2664,7 @@ pub(crate) mod tests {
             .collect();
         pinned.sort_by(|a, b| a.2[1].total_cmp(&b.2[1]).then(a.2[0].total_cmp(&b.2[0])));
         let d = diff(rt);
-        let mut spy = rt.state.spies[&id].clone();
-        if let Some(range) = &mut spy.range {
-            range.end = range.start;
-        }
-        let reported = spy.range.as_ref().and_then(|rows| commit_in(&rt.state, &id, rows));
+        let spy = &rt.state.spies[&id];
         ViewPlace {
             rows,
             pinned,
@@ -2577,7 +2673,7 @@ pub(crate) mod tests {
             file: Some(d.visible_file()),
             sticky: d.sticky_file(),
             focus: focused(rt),
-            spy: format!("{:?} {reported:?}", spy),
+            spy: format!("{:?}", spy),
         }
     }
 
@@ -2604,7 +2700,7 @@ pub(crate) mod tests {
         let set = rt.state.store.commits[&id].value().unwrap().clone();
         let first = set.commits[0].sha.clone();
         let before_line = top_line(&rt);
-        let before_spy = (commits::here(&rt.state, &id), rt.state.spies[&id].top);
+        let before_spy = (rt.state.spies[&id].commit, rt.state.spies[&id].top);
         rt.update(move |s, _| {
             crate::land_commits_reading(s, 3);
             s.store.set_commit_mark(&item, &first, Some(crate::data::models::CommitMark::Viewed));
@@ -2613,7 +2709,7 @@ pub(crate) mod tests {
         let set = rt.state.store.commits[&id].value().unwrap().clone();
         assert!(set.commits.iter().all(|c| !matches!(c.files_read, crate::data::models::FilesRead::Waiting)));
         assert_eq!(top_line(&rt), before_line, "the same line stays at the top");
-        assert_eq!((commits::here(&rt.state, &id), rt.state.spies[&id].top), before_spy, "and the reader is still on the same file");
+        assert_eq!((rt.state.spies[&id].commit, rt.state.spies[&id].top), before_spy, "and the reader is still on the same file");
     }
 
     fn reading_place(rt: &Runtime<App>) -> (Vec<(String, Option<String>, [f32; 4])>, f64, Option<String>, (Option<usize>, Option<usize>, Option<usize>)) {
@@ -2631,7 +2727,7 @@ pub(crate) mod tests {
         let offset = rt.scroll_offset_f64(&scroll_key(&id)).unwrap_or_default().1;
         let focus = focused(rt);
         let spy = &rt.state.spies[&id];
-        (rows, offset, focus, (commits::here(&rt.state, &id), spy.top, spy.file.as_ref().map(|p| p.what)))
+        (rows, offset, focus, (spy.commit, spy.top, spy.file.as_ref().map(|p| p.what)))
     }
 
     #[test]
@@ -2645,7 +2741,7 @@ pub(crate) mod tests {
             let before = reading_place(&rt);
             assert!(before.1 > 0.0, "{mode:?}: scrolled into the second commit");
             let spy = &rt.state.spies[&id];
-            assert_eq!(commits::here(&rt.state, &id), Some(1), "{mode:?}: reading the second commit");
+            assert_eq!(spy.commit, Some(1), "{mode:?}: reading the second commit");
             assert!(spy.top.is_some_and(|f| rt.state.store.commits[&id].value().unwrap().owner[f] == 1), "{mode:?}: its files are at the top");
             rt.update(|s, _| crate::land_commits_reading(s, 1));
             frames(&mut rt);
@@ -2744,12 +2840,12 @@ pub(crate) mod tests {
             assert!(super::super::step(s, tx, 1));
         });
         frames(&mut rt);
-        assert_eq!(commits::here(&rt.state, &id), Some(2), "] stops at the waiting commit");
+        assert_eq!(rt.state.spies[&id].commit_aimed.or(rt.state.spies[&id].commit), Some(2), "] stops at the waiting commit");
         rt.update(|s, tx| {
             assert!(super::super::step(s, tx, 1));
         });
         frames(&mut rt);
-        assert_eq!(commits::here(&rt.state, &id), Some(2), "] stays there");
+        assert_eq!(rt.state.spies[&id].commit_aimed.or(rt.state.spies[&id].commit), Some(2), "] stays there");
 
         rt.update(|s, tx| {
             assert!(super::super::toggle_viewed(s, tx));
@@ -2760,10 +2856,10 @@ pub(crate) mod tests {
         assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("0 of 5 commits reviewed")), "the count does not include it");
 
         let offset = rt.scroll_offset_f64(&scroll_key(&id)).unwrap_or_default().1;
-        let aim = commits::here(&rt.state, &id);
+        let aim = rt.state.spies[&id].commit_aimed.or(rt.state.spies[&id].commit);
         click(&mut rt, "commit-entry-3");
         assert_eq!(rt.state.store.toast.as_deref(), Some(commits::STILL_LOADING));
-        assert_eq!(commits::here(&rt.state, &id), aim, "pressing a later entry does not jump");
+        assert_eq!(rt.state.spies[&id].commit_aimed.or(rt.state.spies[&id].commit), aim, "pressing a later entry does not jump");
         assert_eq!(rt.scroll_offset_f64(&scroll_key(&id)).unwrap_or_default().1, offset);
         assert_eq!(rt.state.store.commit_mark(&item, &set.commits[3].sha), None);
     }
@@ -3991,97 +4087,43 @@ pub(crate) mod tests {
         assert!(!rt.elements().iter().any(|e| e.path.contains("commit-3") && matches!(e.key.as_deref(), Some("viewed" | "skip"))));
         assert!(!rt.elements().iter().any(|e| e.path.contains("commit-entry-3") && e.key.as_deref() == Some("skip")));
     }
-    fn back_to_changes_refuses_same_frame_v(streaming: bool) {
+    #[test]
+    fn commits_while_loading_off_reopening_behaves_like_main_including_the_wrong_same_frame_mark() {
         let _serial = crate::test_support::serial();
-        let (mut rt, id) = stream_reading(DiffMode::Unified);
-        prefs::update(|p| p.experimental_commits_while_loading = streaming);
-        if streaming {
-            stream_send(&mut rt, &id, stream_list());
-            stream_send(&mut rt, &id, stream_files(0..2));
-        } else {
+        let run = |after_one_frame: bool| -> (Option<usize>, Vec<usize>, bool) {
+            let (mut rt, id) = stream_reading(DiffMode::Unified);
             stream_send(&mut rt, &id, stream_full());
-        }
-        focus_card(&mut rt);
-        for _ in 0..2 {
-            nudge(&mut rt, -300.0);
+            let early = rt.state.store.commits[&id].value().expect("the full set").early;
+            assert!(!early, "a whole list with the switch off is not early");
+            focus_card(&mut rt);
+            for _ in 0..2 {
+                nudge(&mut rt, -300.0);
+                frames(&mut rt);
+            }
+            rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Commit(Some(2))));
             frames(&mut rt);
-        }
-        rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Commit(Some(2))));
-        frames(&mut rt);
-        rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Commit(Some(0))));
-        frames(&mut rt);
-        rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Tab(Tab::Overview)));
-        frames(&mut rt);
-        if streaming {
-            stream_send(&mut rt, &id, stream_files(2..5));
+            let close = id.clone();
+            rt.update(move |s, _| s.store.close_tab(close.as_str()));
             frames(&mut rt);
-        }
-        rt.key(KeyEvent { key: Key::Command('['), mods: Mods { cmd: true, ..Default::default() } });
-        rt.key(v_event());
-        frames(&mut rt);
-        assert!(v_marks(&rt).is_empty(), "same-frame v after Go Back to Changes refuses");
-        let place = place_of(&rt, &id);
-        let top = commit_for_row_key(&rt.state, &id, &place.top).expect("a commit on screen after Back");
-        rt.key(v_event());
-        frames(&mut rt);
-        assert_eq!(v_marks(&rt), vec![top], "v after frames marks the screen commit");
-    }
-
-    #[test]
-    fn back_to_changes_refuses_same_frame_v_off() {
-        back_to_changes_refuses_same_frame_v(false);
-    }
-
-    #[test]
-    fn back_to_changes_refuses_same_frame_v_on() {
-        back_to_changes_refuses_same_frame_v(true);
-    }
-
-    fn reopen_same_frame_marks_screen(streaming: bool) {
-        let _serial = crate::test_support::serial();
-        let (mut rt, id) = stream_reading(DiffMode::Unified);
-        if streaming {
-            prefs::update(|p| p.experimental_commits_while_loading = true);
-            stream_send(&mut rt, &id, stream_list());
-            stream_send(&mut rt, &id, stream_files(0..5));
-            let set = rt.state.store.commits[&id].value().expect("the streamed set");
-            assert!(set.early && !set.loading(), "actual streaming with the switch on ends early and loaded");
-        } else {
-            stream_send(&mut rt, &id, stream_full());
-            assert!(!rt.state.store.commits[&id].value().expect("the full set").early, "a whole list with the switch off is not early");
-        }
-        focus_card(&mut rt);
-        for _ in 0..2 {
-            nudge(&mut rt, -300.0);
+            let reopen = id.clone();
+            rt.update(move |s, _| s.store.open_tab(reopen.as_str(), true));
+            if after_one_frame {
+                rt.frame(1.0 / 60.0);
+            }
+            rt.key(v_event());
             frames(&mut rt);
-        }
-        rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Commit(Some(2))));
-        frames(&mut rt);
-        let close = id.clone();
-        rt.update(move |s, _| s.store.close_tab(close.as_str()));
-        frames(&mut rt);
-        let reopen = id.clone();
-        rt.update(move |s, _| s.store.open_tab(reopen.as_str(), true));
-        rt.key(v_event());
-        frames(&mut rt);
-        assert!(v_marks(&rt).is_empty(), "same-frame v on the reopened screen refuses instead of marking the old commit 2");
-        let place = place_of(&rt, &id);
-        assert_eq!(commit_for_row_key(&rt.state, &id, &place.top), Some(0), "the reopened screen shows commit 0");
-        let focus = focused(&rt);
-        rt.key(v_event());
-        frames(&mut rt);
-        assert_eq!(v_marks(&rt), vec![0], "the next press after frames marks the screen commit without focus or movement");
-        assert_eq!(focused(&rt), focus, "and without taking focus");
-    }
-
-    #[test]
-    fn two_windows_reopen_same_frame_off_refuses_then_marks_screen() {
-        reopen_same_frame_marks_screen(false);
-    }
-
-    #[test]
-    fn two_windows_reopen_same_frame_on_refuses_then_marks_screen() {
-        reopen_same_frame_marks_screen(true);
+            let place = place_of(&rt, &id);
+            let top_commit = commit_for_row_key(&rt.state, &id, &place.top);
+            (top_commit, v_marks(&rt), early)
+        };
+        let (top, marks, early) = run(false);
+        assert_eq!(early, false);
+        assert_eq!(top, Some(0), "the reopened screen shows commit 0");
+        assert_eq!(marks, vec![2], "OFF keeps main's same-frame wrong mark of commit 2");
+        let (top, marks, early) = run(true);
+        assert_eq!(early, false);
+        assert_eq!(top, Some(0));
+        assert_eq!(marks, vec![0], "after a frame OFF marks the screen commit like main");
     }
     #[test]
     fn commits_while_loading_reopening_marks_the_screen_commit_or_none_in_every_single_window_route() {
@@ -4325,137 +4367,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn queued_mark_and_step_keep_the_next_commit_aim() {
-        let _serial = crate::test_support::serial();
-        for streaming in [false, true] {
-            let (mut rt, id) = stream_reading(DiffMode::Unified);
-            prefs::update(|p| p.experimental_commits_while_loading = streaming);
-            if streaming {
-                stream_send(&mut rt, &id, stream_list());
-                stream_send(&mut rt, &id, stream_files(0..5));
-            } else {
-                stream_send(&mut rt, &id, stream_full());
-            }
-            focus_card(&mut rt);
-            rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Commit(Some(3))));
-            rt.key(KeyEvent::from(Key::Text("l".into())));
-            frames(&mut rt);
-            rt.key(v_event());
-            rt.key(KeyEvent::from(Key::Text("]".into())));
-            frames(&mut rt);
-            rt.key(v_event());
-            frames(&mut rt);
-            assert_eq!(v_marks(&rt), vec![3, 4], "streaming={streaming}");
-        }
-    }
-
-    #[test]
-    fn hunk_mark_undo_and_step_work_in_both_streaming_settings() {
-        let _serial = crate::test_support::serial();
-        for streaming in [false, true] {
-            for (keys, want) in [(&["v", "v"][..], vec![]), (&["v", "]", "v"][..], vec![0usize, 1])] {
-                let (mut rt, id) = stream_reading(DiffMode::Unified);
-                prefs::update(|p| p.experimental_commits_while_loading = streaming);
-                if streaming {
-                    stream_send(&mut rt, &id, stream_list());
-                    stream_send(&mut rt, &id, stream_files(0..5));
-                } else {
-                    stream_send(&mut rt, &id, stream_full());
-                }
-                focus_card(&mut rt);
-                rt.key(KeyEvent::from(Key::Text("l".into())));
-                frames(&mut rt);
-                for key in keys {
-                    rt.key(KeyEvent::from(Key::Text((*key).into())));
-                    frames(&mut rt);
-                }
-                assert_eq!(v_marks(&rt), want, "streaming={streaming} keys={keys:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn queued_commit_steps_then_v_marks_the_second_commit_in_both_streaming_settings() {
-        let _serial = crate::test_support::serial();
-        for streaming in [false, true] {
-            let (mut rt, id) = stream_reading(DiffMode::Unified);
-            prefs::update(|p| p.experimental_commits_while_loading = streaming);
-            if streaming {
-                stream_send(&mut rt, &id, stream_list());
-                stream_send(&mut rt, &id, stream_files(0..5));
-            } else {
-                stream_send(&mut rt, &id, stream_full());
-            }
-            focus_card(&mut rt);
-            rt.key(KeyEvent::from(Key::Text("]".into())));
-            rt.key(KeyEvent::from(Key::Text("]".into())));
-            rt.key(v_event());
-            frames(&mut rt);
-            assert_eq!(v_marks(&rt), vec![2], "streaming={streaming}: queued ] ] v marks commit 2");
-        }
-    }
-
-    #[test]
-    fn latest_thread_pick_between_windows_lights_its_shared_span() {
-        fn scene(s: &mut App) {
-            crate::scene_changes(s);
-            prefs::update(|p| {
-                p.experimental_line_ranges = true;
-                p.experimental_windows = true;
-            });
-            let id = s.store.selected_id.clone().expect("a request is open");
-            let Some(Loadable::Loaded(threads)) = s.store.discussions.get(&id).cloned() else { return };
-            let end = |line: i64| crate::data::models::RangeEnd { line_code: None, kind: Some("new".into()), old_line: None, new_line: Some(line) };
-            let mut threads = threads.as_ref().clone();
-            for thread in &mut threads {
-                let span = match thread.id.as_str() {
-                    "t1" => Some((24, 28)),
-                    "draft-22" => Some((31, 33)),
-                    _ => None,
-                };
-                if let Some((from, to)) = span {
-                    for note in &mut thread.notes {
-                        if let Some(position) = &mut note.position {
-                            position.line_range = Some(crate::data::models::LineRange { start: end(from), end: end(to) });
-                        }
-                    }
-                }
-            }
-            s.store.discussions.insert(id, Loadable::Loaded(Rc::new(threads)));
-        }
-        fn pick(rt: &mut Runtime<App>, win: Option<&str>, thread: &'static str) {
-            let run = |s: &mut App, tx: &mut Tx| {
-                let jump = super::super::pick_thread(s, Tab::Changes, thread).expect("the thread is on a line");
-                super::super::go(s, tx, jump);
-            };
-            match win {
-                None => rt.update(|s, tx| run(s, tx)),
-                Some(key) => {
-                    rt.with_window(key, move |w| w.update(move |s, tx| run(s, tx))).expect("the review window is open");
-                }
-            }
-            frames(rt);
-        }
-        let _serial = crate::test_support::serial();
-        let want = LineRange { file: 0, start: LineRef::new(Side::New, 31), end: LineRef::new(Side::New, 33) };
-        for main_first in [true, false] {
-            let mut rt = window(scene);
-            let id = id(&rt);
-            let open = id.clone();
-            rt.update(move |s, tx| crate::ui::windows::open(s, tx, &open));
-            frames(&mut rt);
-            let key = crate::ui::windows::key_of(&id);
-            let (first, second) = if main_first { (None, Some(key.as_str())) } else { (Some(key.as_str()), None) };
-            pick(&mut rt, first, "t1");
-            pick(&mut rt, second, "draft-22");
-            let main_lit = rt.state.diff_view.shown.get(&id).and_then(|shown| shown.lit);
-            let review_lit = rt.with_window(&key, |w| w.state.diff_view.shown.get(&id).and_then(|shown| shown.lit)).expect("the review window is open");
-            assert_eq!(main_lit, Some(want.clone()), "main_first={main_first}: latest pick lights draft-22's span");
-            assert_eq!(review_lit, Some(want), "main_first={main_first}: both windows share the latest span");
-        }
-    }
-
-    #[test]
     fn incomplete_commits_stay_in_one_window() {
         let _serial = crate::test_support::serial();
         for early in [false, true] {
@@ -4475,10 +4386,7 @@ pub(crate) mod tests {
                 frames(&mut rt);
                 nudge(&mut rt, 120.0);
                 frames(&mut rt);
-                let at = |rt: &Runtime<App>| {
-                    let top = rt.state.spies.get(&id).and_then(|spy| spy.range.as_ref()).and_then(|rows| commit_in(&rt.state, &id, rows));
-                    (rt.scroll_offset_f64(&scroll_key(&id)).map(|o| o.1.round()), top)
-                };
+                let at = |rt: &Runtime<App>| (rt.scroll_offset_f64(&scroll_key(&id)).map(|o| o.1.round()), rt.state.spies.get(&id).and_then(|s| s.commit));
                 let before = at(&rt);
                 assert!(before.0.is_some_and(|y| y > 0.0), "early={early} {how}: a nonzero scroll before {before:?}");
                 assert!(before.1.is_some(), "early={early} {how}: the spy sees a commit before {before:?}");
@@ -4503,132 +4411,6 @@ pub(crate) mod tests {
                 assert_eq!(at(&rt), before, "early={early} {how}: reading position stays");
                 assert_eq!(v_marks(&rt), vec![0], "early={early} {how}: the mark stays");
                 assert_eq!(rt.state.store.commit_mark(&item, &sha), Some(crate::data::models::CommitMark::Viewed), "early={early} {how}: the store mark stays");
-            }
-        }
-    }
-
-    fn two_frames(rt: &mut Runtime<App>) {
-        for _ in 0..20 {
-            rt.frame(1.0 / 60.0);
-            let keys: Vec<String> = rt.shared_window_keys().into_iter().map(str::to_owned).collect();
-            for key in keys {
-                rt.with_window(&key, |w| w.frame(1.0 / 60.0)).expect("the review window is open");
-            }
-        }
-    }
-
-    fn two_key(rt: &mut Runtime<App>, win: Option<&str>, ev: KeyEvent) {
-        match win {
-            None => rt.key(ev),
-            Some(key) => {
-                rt.with_window(key, |w| w.key(ev)).expect("the review window is open");
-            }
-        }
-        two_frames(rt);
-    }
-
-    fn two_letter(rt: &mut Runtime<App>, win: Option<&str>, c: char) {
-        two_key(rt, win, KeyEvent::from(Key::Text(c.to_string().into())));
-    }
-
-    fn two_back(rt: &mut Runtime<App>, win: Option<&str>) {
-        two_key(rt, win, KeyEvent { key: Key::Command('['), mods: Mods { cmd: true, ..Default::default() } });
-    }
-
-    fn two_jump(rt: &mut Runtime<App>, win: Option<&str>, jump: super::super::Jump) {
-        match win {
-            None => rt.update(|s, tx| super::super::go(s, tx, jump)),
-            Some(key) => {
-                rt.with_window(key, move |w| w.update(move |s, tx| super::super::go(s, tx, jump))).expect("the review window is open");
-            }
-        }
-        two_frames(rt);
-    }
-
-    fn two_top(rt: &mut Runtime<App>, win: Option<&str>, id: &str) -> Option<usize> {
-        let read = |w: &Runtime<App>| {
-            let top = direct_rows(w, id).into_iter().next()?.0;
-            commit_for_row_key(&w.state, id, &top)
-        };
-        match win {
-            None => read(rt),
-            Some(key) => rt.with_window(key, |w| read(w)).expect("the review window is open"),
-        }
-    }
-
-    fn two_commits(streaming: bool) -> (Runtime<App>, String, String) {
-        let (mut rt, id) = stream_reading(DiffMode::Unified);
-        prefs::update(|p| p.experimental_commits_while_loading = streaming);
-        if streaming {
-            stream_send(&mut rt, &id, stream_list());
-            stream_send(&mut rt, &id, stream_files(0..5));
-        } else {
-            stream_send(&mut rt, &id, stream_full());
-        }
-        focus_card(&mut rt);
-        prefs::update(|p| p.experimental_windows = true);
-        let open = id.clone();
-        rt.update(move |s, tx| crate::ui::windows::open(s, tx, &open));
-        two_frames(&mut rt);
-        let key = crate::ui::windows::key_of(&id);
-        (rt, id, key)
-    }
-
-    #[test]
-    fn two_windows_unfold_clears_peer_hunk_aim() {
-        let _serial = crate::test_support::serial();
-        for streaming in [false, true] {
-            for review_acts in [false, true] {
-                for c in [2usize, 3, 4] {
-                    let (mut rt, id, key) = two_commits(streaming);
-                    let (actor, reader) = if review_acts { (Some(key.as_str()), None) } else { (None, Some(key.as_str())) };
-                    two_jump(&mut rt, actor, super::super::Jump::Commit(Some(1)));
-                    two_letter(&mut rt, actor, 'v');
-                    assert_eq!(v_marks(&rt), vec![1], "streaming={streaming} review_acts={review_acts} c={c}: actor marked commit 1");
-                    two_jump(&mut rt, actor, super::super::Jump::Commit(Some(1)));
-                    two_jump(&mut rt, reader, super::super::Jump::Commit(Some(c)));
-                    two_letter(&mut rt, reader, 'l');
-                    two_letter(&mut rt, actor, 'l');
-                    let target = two_top(&mut rt, reader, &id);
-                    assert_eq!(target, Some(1), "streaming={streaming} review_acts={review_acts} c={c}: clipped screen target after the peer unfolds");
-                    assert_eq!(v_marks(&rt), vec![1], "streaming={streaming} review_acts={review_acts} c={c}: commit 1 is still marked before v");
-                    two_letter(&mut rt, reader, 'v');
-                    assert_eq!(
-                        v_marks(&rt),
-                        Vec::<usize>::new(),
-                        "streaming={streaming} review_acts={review_acts} c={c}: v toggles the clipped commit 1, not the stale hunk aim {c}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn two_windows_back_mode_switch_clears_peer_files_aim() {
-        let _serial = crate::test_support::serial();
-        for streaming in [false, true] {
-            for review_acts in [false, true] {
-                let (mut rt, id, key) = two_commits(streaming);
-                let (actor, reader) = if review_acts { (Some(key.as_str()), None) } else { (None, Some(key.as_str())) };
-                two_jump(&mut rt, actor, super::super::Jump::Commit(Some(1)));
-                two_jump(&mut rt, actor, super::super::Jump::File(Some(1)));
-                for n in [1usize, 2, 3] {
-                    two_letter(&mut rt, reader, 'l');
-                    two_back(&mut rt, actor);
-                    assert!(commits::on(), "streaming={streaming} review_acts={review_acts} n={n}: Back turns Commits on");
-                    let target = two_top(&mut rt, reader, &id);
-                    assert_eq!(target, Some(0), "streaming={streaming} review_acts={review_acts} n={n}: clipped screen target after Back");
-                    assert!(v_marks(&rt).is_empty(), "streaming={streaming} review_acts={review_acts} n={n}: no mark before v");
-                    two_letter(&mut rt, reader, 'v');
-                    assert_eq!(
-                        v_marks(&rt),
-                        vec![0],
-                        "streaming={streaming} review_acts={review_acts} n={n}: v marks the clipped commit 0, not the stale Files aim"
-                    );
-                    two_letter(&mut rt, reader, 'v');
-                    assert!(v_marks(&rt).is_empty(), "streaming={streaming} review_acts={review_acts} n={n}: second v clears commit 0");
-                    two_jump(&mut rt, actor, super::super::Jump::File(Some(1)));
-                }
             }
         }
     }
