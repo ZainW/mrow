@@ -1,5 +1,8 @@
 use std::path::PathBuf;
 use std::sync::Barrier;
+use std::time::UNIX_EPOCH;
+
+use serde_json::Value;
 
 use super::saved::Dir;
 use crate::data::cache::{self, MAX_DETAIL_FILE};
@@ -155,8 +158,10 @@ fn hits_in_one_call_for_every_id_shape_and_keeps_flags() {
         if forge == Forge::Gitlab {
             assert!(files[0].collapsed && files[0].generated_file && files[1].deleted_file, "{i} {id}: GitLab flags");
         }
+        cache::set_used(&dir.disk(), id, std::time::UNIX_EPOCH);
         let got = hit(&dir, &changed(base), &refs);
         assert_eq!(got, files, "{i} {id}: one refs call returns the saved files");
+        assert_ne!(std::fs::metadata(details_dir("saved-diff-hit").join(format!("{:016x}.json", fnv1a(id) as u64))).unwrap().modified().unwrap(), UNIX_EPOCH);
     }
 }
 
@@ -221,6 +226,25 @@ fn refs_absent_empty_and_counts_miss_like_main_for_every_id() {
             let got = miss(&dir, &zero, mixed(forge), ok(refs_json(forge, &refs)), 3);
             assert_eq!((got.0, got.1.as_ref()), (files.clone(), Some(&refs)), "{i} {id}: GitHub zero count is known");
         }
+    }
+}
+
+#[test]
+fn wrong_version_detail_misses_and_fetches_normally_for_every_id() {
+    let name = "saved-diff-version";
+    let dir = Dir::new(name);
+    let _clean = Cleanup;
+    for (i, (id, forge)) in IDS.into_iter().enumerate() {
+        let base = item(forge, id, 2);
+        let refs = live(forge);
+        let (files, saved) = seed(&dir, &base, mixed(forge), refs_json(forge, &refs));
+        assert_eq!(saved.as_ref(), Some(&refs), "{i} {id}: seeded refs");
+        let path = details_dir(name).join(format!("{:016x}.json", fnv1a(id) as u64));
+        let mut value: Value = serde_json::from_slice(&std::fs::read(&path).expect("detail bytes")).expect("detail json");
+        value["version"] = Value::from(cache::VERSION + 1);
+        std::fs::write(&path, serde_json::to_vec(&value).expect("encode detail")).expect("write wrong version");
+        let got = miss(&dir, &changed(base), mixed(forge), ok(refs_json(forge, &refs)), 3);
+        assert_eq!((got.0, got.1.as_ref()), (files, Some(&refs)), "{i} {id}: wrong version misses and fetches normally");
     }
 }
 
@@ -379,6 +403,61 @@ fn cap_hits_match_fresh_paging_and_near_misses_fall_back_for_every_id() {
         over.file_count = cap as i64 + 1;
         let got = run(&dir, &over, page_replies(), vec![refs_reply()], fresh_calls.len());
         assert_eq!(got.0, fresh.0, "{i} {id}: one file short of cap misses and pages fresh");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn fifo_detail_path_reads_a_then_atomic_rewrite_reads_b() {
+    use std::io::Write;
+    use std::os::unix::fs::FileTypeExt;
+
+    let name = "saved-diff-fifo";
+    let dir = Dir::new(name);
+    let _clean = Cleanup;
+    let disk = dir.disk();
+    for (i, (id, forge)) in IDS.into_iter().enumerate() {
+        let base_a = item(forge, id, 2);
+        let refs_a = live(forge);
+        let (files_a, saved_a) = seed(&dir, &base_a, mixed(forge), refs_json(forge, &refs_a));
+        assert_eq!(saved_a.as_ref(), Some(&refs_a), "{i} {id}: seeded A refs");
+        let path = details_dir(name).join(format!("{:016x}.json", fnv1a(id) as u64));
+        let a_bytes = std::fs::read(&path).expect("read seeded A bytes");
+
+        let refs_b = moved(forge, &refs_a, Some('d'), None, None);
+        let (result_b, calls_b) =
+            script(forge, vec![ok(json_files(forge, 2, "b"))], vec![ok(refs_json(forge, &refs_b))], || base_a.kind().diffs(&base_a, None));
+        assert_eq!(calls_b.len(), 3, "{i} {id}: real B fetch");
+        let (files_b, saved_b) = result_b.expect("B fetch");
+        assert_eq!(saved_b.as_ref(), Some(&refs_b), "{i} {id}: B refs differ");
+        assert_ne!(files_b, files_a, "{i} {id}: B files differ");
+
+        std::fs::remove_file(&path).expect("remove A detail");
+        let status = std::process::Command::new("mkfifo").arg(&path).status().expect("run mkfifo");
+        assert!(status.success(), "{i} {id}: mkfifo succeeded");
+        assert!(std::fs::metadata(&path).expect("fifo metadata").file_type().is_fifo(), "{i} {id}: detail path is a FIFO");
+
+        let item = changed(base_a.clone());
+        let (opened_tx, opened_rx) = std::sync::mpsc::channel();
+        let open_path = path.clone();
+        let _ = std::thread::spawn(move || {
+            let _ = opened_tx.send(std::fs::OpenOptions::new().write(true).open(open_path));
+        });
+        let got_a = std::thread::scope(|scope| {
+            let reader = scope.spawn(|| disk.read_files(&item, &refs_a, 10 * 100));
+            let opened = opened_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap_or_else(|_| panic!("{i} {id}: read_files did not open the FIFO detail path within 5s"));
+            let mut writer = opened.unwrap_or_else(|e| panic!("{i} {id}: open FIFO writer: {e}"));
+            disk.write_detail(&item.id, base_a.updated_at, &files_b, Some(&refs_b), &[]);
+            assert!(std::fs::metadata(&path).expect("B metadata").is_file(), "{i} {id}: write_detail replaced FIFO with B");
+            writer.write_all(&a_bytes).expect("write A bytes through FIFO");
+            drop(writer);
+            reader.join().expect("reader thread")
+        });
+        assert_eq!(got_a, Some(files_a.clone()), "{i} {id}: first read gets A from the open FIFO");
+        let got_b = disk.read_files(&item, &refs_b, 10 * 100);
+        assert_eq!(got_b, Some(files_b.clone()), "{i} {id}: separate read gets B from the replaced path");
     }
 }
 
