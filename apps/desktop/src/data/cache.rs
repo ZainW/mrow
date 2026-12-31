@@ -139,6 +139,33 @@ impl Disk {
         })
     }
 
+    pub fn read_files(&self, item: &MergeRequest, refs: &DiffRefs, cap: usize) -> Option<Vec<FileDiff>> {
+        #[derive(Deserialize)]
+        struct Comparison {
+            version: u32,
+            id: String,
+            refs: Option<DiffRefs>,
+        }
+        let path = self.detail_file(&item.id);
+        let bytes = std::fs::read(&path).ok()?;
+        let saved: Comparison = serde_json::from_slice(&bytes).ok()?;
+        if saved.version != VERSION {
+            return None;
+        }
+        let kept = saved.refs.as_ref()?;
+        let nonempty = |sha: &str| !sha.is_empty();
+        if saved.id != item.id || kept != refs || !nonempty(&kept.base_sha) || !nonempty(&kept.start_sha) || !nonempty(&kept.head_sha) {
+            return None;
+        }
+        let saved: DetailIn = serde_json::from_slice(&bytes).ok()?;
+        let known = item.forge == Forge::Github || item.file_count > 0;
+        if saved.files.is_empty() || (known && saved.files.len() as i64 != item.file_count.min(cap as i64)) {
+            return None;
+        }
+        touch(&path);
+        Some(saved.files.into_iter().map(FileDiff::prepared).collect())
+    }
+
     pub fn write_detail(&self, id: &str, updated_at: Date, files: &[FileDiff], refs: Option<&DiffRefs>, threads: &[Discussion]) {
         let out = DetailOut { version: VERSION, id, updated_at, files, refs, threads };
         let Ok(bytes) = serde_json::to_vec(&out) else { return };

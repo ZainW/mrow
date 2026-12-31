@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::cache::Disk;
 use super::cli::{Cli, paged_rest, pages, parallel};
 use super::diff::{DiffLine, LineKind};
 use super::forge::{Forge, QueueResult};
@@ -552,9 +553,17 @@ struct GhFile {
     patch: Option<String>,
 }
 
-pub fn diffs(item: &MergeRequest) -> Result<(Vec<FileDiff>, Option<DiffRefs>), String> {
-    for _ in 0..2 {
+const DIFF_PAGES: usize = 30;
+
+pub fn diffs(item: &MergeRequest, disk: Option<&Disk>) -> Result<(Vec<FileDiff>, Option<DiffRefs>), String> {
+    for attempt in 0..2 {
         let before = refs(item).ok();
+        if attempt == 0
+            && let (Some(disk), Some(fresh)) = (disk, before.as_ref())
+            && let Some(files) = disk.read_files(item, fresh, DIFF_PAGES * 100)
+        {
+            return Ok((files, Some(fresh.clone())));
+        }
         let files = files(item)?;
         let after = refs(item).ok();
         if before == after {
@@ -565,7 +574,7 @@ pub fn diffs(item: &MergeRequest) -> Result<(Vec<FileDiff>, Option<DiffRefs>), S
 }
 
 fn files(item: &MergeRequest) -> Result<Vec<FileDiff>, String> {
-    let files: Vec<GhFile> = paged_rest(&item.cli(), &format!("{}/files", base(item)), 30)?;
+    let files: Vec<GhFile> = paged_rest(&item.cli(), &format!("{}/files", base(item)), DIFF_PAGES)?;
     Ok(files.into_iter().map(gh_file).collect())
 }
 
