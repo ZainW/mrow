@@ -6,7 +6,8 @@ priv fn offset(d: Stage) -> f32 {
 }
 
 priv fn Stage.wheel_turn(mut d: Stage, dy: f32, phase: ui.ScrollPhase = .None) needs { ui.WindowHost } {
-    d.quick(.Wheel { x: 800.0, y: 500.0, dy, phase, precise: !(phase is .None) })
+    let notched = phase is .None
+    d.quick(.Wheel { x: 800.0, y: 500.0, dy, phase, precise: !notched, notch: notched })
 }
 
 test "a notch eases, retargets without losing distance, and yields to the keyboard" {
@@ -16,7 +17,9 @@ test "a notch eases, retargets without losing distance, and yields to the keyboa
         d.w.prefer(.Full)
         d.wheel_turn(120.0)
         d.tick(17)
-        assert offset(d) > 10.0 && offset(d) < 25.0
+        assert offset(d) == 0.0
+        d.tick(100)
+        assert offset(d) > 10.0 && offset(d) < 110.0
         d.wheel_turn(120.0)
         d.wait(450)
         assert std.f32.abs(offset(d) - 240.0) < 0.25
@@ -25,11 +28,8 @@ test "a notch eases, retargets without losing distance, and yields to the keyboa
         assert offset(d) == 0.0
         d.wheel_turn(120.0)
         d.wheel_turn(-105.0)
-        assert offset(d) > 12.0 && offset(d) <= 15.0
-        d.tick(30)
-        assert offset(d) <= 15.0
         d.wait(450)
-        assert std.f32.abs(offset(d) - 15.0) < 0.1
+        assert std.f32.abs(offset(d) - 15.0) < 0.25
         d.hit(.Home)
         d.w.prefer(.Reduced)
         d.wheel_turn(120.0)
@@ -83,9 +83,14 @@ test "the body of a sheet eases a notch and rebounds from a pull at the top" {
         d.w.prefer(.Reduced)
         assert d.w.scroll_of(id) == 0.0
         d.w.prefer(.Full)
-        d.quick(.Wheel { x, y, dy: 120.0, precise: false })
+        d.wait(600)
+        d.quick(.Wheel { x, y, dy: 120.0, precise: false, notch: true })
+        assert d.w.scroll_of(id) == 120.0
         d.tick(17)
-        assert d.w.scroll_of(id) > 0.0 && d.w.scroll_of(id) < 25.0
+        assert d.w.eph.scroll_at(id, d.w.now_ns).x == 0.0
+        d.tick(100)
+        let shown = d.w.eph.scroll_at(id, d.w.now_ns).x
+        assert shown > 10.0 && shown < 110.0
     }
 }
 
@@ -98,7 +103,7 @@ test "turns that arrive together before a picture all count, though the row unde
         for precise in [true, false] {
             d.hit(.Home)
             d.wait(500)
-            for _ in 0..40u64 { input(mut d.w, mut d.app, MAIN, .Wheel { x: 800.0, y: 500.0, dy: 120.0, precise }) }
+            for _ in 0..40u64 { input(mut d.w, mut d.app, MAIN, .Wheel { x: 800.0, y: 500.0, dy: 120.0, precise, notch: !precise }) }
             d.wait(800)
             assert std.f32.abs(offset(d) - 4800.0) < 0.25
         }

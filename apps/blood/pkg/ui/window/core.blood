@@ -50,7 +50,7 @@ pub const MOD_REPEAT: u32 = 16u32
 /// any thread once externally serialized.
 pub const CLOSE_WRONG_THREAD: u64 = 1u64
 
-/// `EV_SCROLL` `mods` packing (bits 16..22; bits 0..3 remain modifier keys; `0` leaves discrete
+/// `EV_SCROLL` `mods` packing (bits 16..24; bits 0..3 remain modifier keys; `0` leaves discrete
 /// unphased wheel events identical). Matches `UI_WHEEL_*` in `pkg/ui/ui_host_abi.h`.
 pub const WHEEL_PHASE_NONE: u32 = 0u32
 pub const WHEEL_PHASE_MAY_BEGIN: u32 = 1u32
@@ -64,6 +64,8 @@ pub const WHEEL_MOMENTUM_SHIFT: u32 = 19u32
 pub const WHEEL_PHASE_MASK: u32 = 0x00070000u32
 pub const WHEEL_MOMENTUM_MASK: u32 = 0x00380000u32
 pub const WHEEL_PRECISE: u32 = 0x00400000u32
+pub const WHEEL_NOTCH: u32 = 0x00800000u32
+pub const WHEEL_PAGE: u32 = 0x01000000u32
 
 /// `EV_DOWN` / `EV_UP` `mods` packing (bits 16..18; 3 remains reserved).
 pub const BUTTON_SHIFT: u32 = 16u32
@@ -673,6 +675,8 @@ pub fn HostEvent.input(ev: ui.engine.HostEvent, pointer_x: f32, pointer_y: f32) 
                 phase: ui.engine.wheel_phase(ev.mods)
                 momentum_phase: ui.engine.wheel_momentum_phase(ev.mods)
                 precise: ui.engine.wheel_precise(ev.mods)
+                notch: ui.engine.wheel_notch(ev.mods)
+                page: ui.engine.wheel_page(ev.mods)
             }
         }
     } else if ev.kind == ui.engine.EV_KEY && ev.a > 0 {
@@ -1496,7 +1500,7 @@ pub fn mac_key(code: i32) -> ui.KeyIn {
 }
 
 /// `HostEvent.mods`: bit 0 Cmd, 1 Shift, 2 Option, 3 Ctrl (upper bits such as `EV_SCROLL`'s
-/// `WHEEL_*` bits 16..22 are ignored). Linux and Windows map Ctrl to Cmd and Super/Win to Ctrl,
+/// `WHEEL_*` bits 16..24 are ignored). Linux and Windows map Ctrl to Cmd and Super/Win to Ctrl,
 /// so one binding table serves all three hosts.
 pub fn mac_mods(bits: u32) -> ui.Mods {
     ui.Mods { cmd: (bits & 1u32) != 0u32, shift: (bits & 2u32) != 0u32, opt: (bits & 4u32) != 0u32, ctrl: (bits & 8u32) != 0u32 }
@@ -1551,6 +1555,18 @@ pub fn wheel_momentum_phase(mods: u32) -> ui.ScrollPhase {
 @budget(max_heap_allocs: 0)
 pub fn wheel_precise(mods: u32) -> bool {
     (mods & ui.engine.WHEEL_PRECISE) != 0u32
+}
+
+/// Whether `EV_SCROLL`'s `HostEvent.mods` reports a discrete physical mouse-wheel notch.
+@budget(max_heap_allocs: 0)
+pub fn wheel_notch(mods: u32) -> bool {
+    (mods & ui.engine.WHEEL_NOTCH) != 0u32
+}
+
+/// Whether `EV_SCROLL`'s `HostEvent.mods` reports page-granularity scrolling (`WHEEL_PAGESCROLL`).
+@budget(max_heap_allocs: 0)
+pub fn wheel_page(mods: u32) -> bool {
+    (mods & ui.engine.WHEEL_PAGE) != 0u32
 }
 
 /// Packs modifier keys, direct-touch phase, momentum phase, and precision into `EV_SCROLL`'s `HostEvent.mods`.

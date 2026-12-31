@@ -14,7 +14,7 @@ priv enum Action {
     Quit
     Motion(f32, f32)
     Magnify(str, f32, f32, f32, ui.ScrollPhase)
-    Wheel(str, f32, f32, f32, f32, ui.ScrollPhase, ui.ScrollPhase, bool, ui.Mods)
+    Wheel(str, f32, f32, f32, f32, ui.ScrollPhase, ui.ScrollPhase, bool, bool, ui.Mods)
     Fling(str, f32, f32, f32, f32)
     Pointer(str, str, f32, f32, f32, f32)
     Files(ui.FilePhase, Vec<str>, str, f32, f32)
@@ -359,7 +359,7 @@ priv fn event(mut events: Vec<Event>, e: std.json.Value) fails { Invalid } {
             let direct = if e.get_view("phase").is_some() { phase(word(e, "phase"))? } else { ui.ScrollPhase.Changed }
             let momentum = phase(word(e, "momentum_phase"))?
             schedule(mut events, t, .Wheel(key.clone(), x, y, dx, dy, direct, momentum,
-                flag(e, "precise", true) && !flag(e, "notch", false), modifiers(e)))?
+                flag(e, "precise", true) && !flag(e, "notch", false), flag(e, "notch", false), modifiers(e)))?
         }
         "fling" => schedule(mut events, t, .Fling(key.clone(), x, y, number(e, "vx", 0.0).to_f32(), number(e, "v", 0.0).to_f32()))?
         "drag" | "scroll" | "resize" => {
@@ -561,11 +561,11 @@ priv fn replay(mut w: ui.Scene<Msg>, mut app: App, id: u64, mut r: Replay, actio
             deliver(mut w, mut app, id, .Wheel { x: px, y: py, dy: 0.0, phase: direct, precise: true },
                 ui.engine.InputMeta { pinch: factor, mods: r.held, time_ns: now }, "")
         }
-        .Wheel(key, x, y, dx, dy, direct, momentum, precise, mods) => {
+        .Wheel(key, x, y, dx, dy, direct, momentum, precise, notch, mods) => {
             let (px, py) = position(w, key, x, y)?
             r.momentum = .None
             input(mut w, mut app, id, .Move { x: px, y: py })
-            deliver(mut w, mut app, id, .Wheel { x: px, y: py, dx: -dx, dy: -dy, phase: direct, momentum_phase: momentum, precise },
+            deliver(mut w, mut app, id, .Wheel { x: px, y: py, dx: -dx, dy: -dy, phase: direct, momentum_phase: momentum, precise, notch },
                 ui.engine.InputMeta { mods, time_ns: now }, "")
         }
         .Fling(key, x, y, vx, vy) => {

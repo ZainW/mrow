@@ -20,11 +20,12 @@ static void axis_flush(LinuxShell *s) {
     else if (whole) { dx = h.notches * WHEEL_NOTCH_PT; dy = v.notches * WHEEL_NOTCH_PT; }
     else { double k = s->axis_fine ? TOUCHPAD_GAIN : 1.0; dx = h.points * k; dy = v.points * k; }
     bool phased = s->wl_seat_ver >= 5u && !parts && !whole && !s->axis_wheel;
+    bool fine = s->axis_fine;
     s->axis_fine = s->axis_wheel = false;
     bool stop = (v.stop || h.stop) && (v.stop || dy == 0.0) && (h.stop || dx == 0.0);
     if (dx == 0.0 && dy == 0.0 && !(stop && s->axis_active)) return;
     // The modifier keys held, and whether this is a touchpad's points or a wheel's notches.
-    uint32_t mods = (s->xkb_st ? xkb_mods(s->xkb_st) : 0u) | (parts || whole ? 0u : UI_WHEEL_PRECISE);
+    uint32_t mods = (s->xkb_st ? xkb_mods(s->xkb_st) : 0u) | ((fine || (stop && s->axis_active)) ? UI_WHEEL_PRECISE : UI_WHEEL_NOTCH);
     uint64_t now = mono_ns();
     if (phased) {
         uint32_t phase = stop ? UI_WHEEL_PHASE_ENDED : s->axis_active ? UI_WHEEL_PHASE_CHANGED : UI_WHEEL_PHASE_BEGAN;

@@ -68,7 +68,9 @@ fn Travel.speed(h: Travel, now: u64) -> f32 {
 @derive(Copy)
 enum Rolling { Rest, Notches, Fingers, Coast }
 
-priv const NOTCH_OMEGA: f32 = 31.415926
+fn wheel_scale(scale: f32) -> f64 {
+    if std.f32.is_finite(scale) && scale > 0.0 { scale.to_f64() } else { 1.0 }
+}
 
 /// One window's current vertical gesture. The list owns the clamped offset;
 /// only the pull past either edge belongs to the presentation.
@@ -77,9 +79,10 @@ struct Wheel {
     mode: Rolling = .Rest
     samples: Travel = Travel {}
     last: u64 = 0
-    left: f32 = 0.0
     velocity: f32 = 0.0
     pull: f32 = 0.0
+    ease: Option<motion.WheelEase> = .None
+    ease_last: u64 = 0
 }
 
 fn Wheel.moving(g: Wheel) -> bool { g.mode is .Notches | .Coast }
@@ -88,7 +91,8 @@ fn Wheel.stop(mut g: Wheel) {
     g.mode = .Rest
     g.pull = 0.0
     g.velocity = 0.0
-    g.left = 0.0
+    g.ease = .None
+    g.ease_last = 0
 }
 
 fn Wheel.lift(mut g: Wheel, phase: ui.ScrollPhase, now: u64) {
@@ -97,21 +101,50 @@ fn Wheel.lift(mut g: Wheel, phase: ui.ScrollPhase, now: u64) {
     g.mode = if g.velocity == 0.0 && g.pull == 0.0 { .Rest } else { .Coast }
 }
 
+fn Wheel.turn_notch(mut g: Wheel, p: Viewport, dy: f32, now: u64, scale: f32) -> f32 {
+    if g.id != p.id { g.stop(); g.id = p.id }
+    let top = if p.most > 0.0 && std.f32.is_finite(p.most) { p.most } else { 0.0 }
+    let top64 = top.to_f64()
+    let sc = wheel_scale(scale)
+    let cur = clamp(p.offset, top)
+    let cur64 = cur.to_f64()
+    let easing = g.mode is .Notches
+    let curve = match g.ease {
+        .Some(c) => c
+        .None => motion.WheelEase.still(cur64, .Chromium)
+    }
+    if !easing { curve = motion.WheelEase.still(cur64, .Chromium) }
+    curve.follow(cur64)
+    let raw_to = curve.target() + dy.to_f64()
+    let to = if raw_to < 0.0 { 0.0 } else if raw_to > top64 { top64 } else { raw_to }
+    let moving = curve.retarget_with(to, sc, .Chromium)
+    curve.aimed_at_end(to >= top64)
+    if moving {
+        if !easing { g.ease_last = now }
+        g.ease = .Some(curve)
+        g.mode = .Notches
+        g.id = p.id
+        g.pull = 0.0
+        g.velocity = 0.0
+        return 0.0
+    }
+    if easing {
+        let landed = motion.on_grid_or_end(to, top64, sc).to_f32()
+        let by = landed - cur
+        g.stop()
+        return by
+    }
+    0.0
+}
+
 fn Wheel.turn(mut g: Wheel, p: Viewport, dy: f32, phase: ui.ScrollPhase, precise: bool, now: u64) -> f32 {
     if g.id != p.id { g.stop(); g.id = p.id }
-    g.last = now
     if !precise {
-        if !(g.mode is .Notches) { g.stop() }
-        g.mode = .Notches
-        g.left = clamp(p.offset + g.left + dy, p.most) - p.offset
-        if g.left == 0.0 { g.stop() }
-        // Rune's retarget_v limits speed toward a closer target so the
-        // critically damped spring cannot carry the view past it.
-        if g.velocity * g.left > 0.0 && std.f32.abs(g.velocity) > NOTCH_OMEGA * std.f32.abs(g.left) {
-            g.velocity = NOTCH_OMEGA * g.left
-        }
-        return g.advance(p, now + 16_666_667)
+        g.stop()
+        return dy
     }
+    if g.mode is .Notches { g.stop() }
+    g.last = now
     if phase is .None { g.stop(); return dy }
     if !(g.mode is .Fingers) || phase is .Began {
         g.samples.count = 0
@@ -132,8 +165,8 @@ fn Wheel.turn(mut g: Wheel, p: Viewport, dy: f32, phase: ui.ScrollPhase, precise
     by
 }
 
-/// Critical damping with Mrow's 0.2 s spring for notches, Rune's 14 rad/s
-/// return at a trackpad edge. Keep velocity when another notch arrives.
+/// Critical damping with Rune's 14 rad/s return at a trackpad edge. Keep velocity when another
+/// finger frame arrives.
 fn Wheel.spring(mut g: Wheel, x: f32, omega: f32, dt: f32) -> f32 {
     let decay = std.f32.exp(-omega * dt)
     let b = g.velocity + omega * x
@@ -141,16 +174,32 @@ fn Wheel.spring(mut g: Wheel, x: f32, omega: f32, dt: f32) -> f32 {
     (x + b * dt) * decay
 }
 
-fn Wheel.advance(mut g: Wheel, p: Viewport, now: u64) -> f32 {
+fn Wheel.advance(mut g: Wheel, p: Viewport, now: u64, scale: f32) -> f32 {
+    if g.mode is .Notches {
+        let .Some(curve) = g.ease else {
+            g.stop()
+            return 0.0
+        }
+        let top = if p.most > 0.0 && std.f32.is_finite(p.most) { p.most } else { 0.0 }
+        let max64 = top.to_f64()
+        let sc = wheel_scale(scale)
+        let dt = if now > g.ease_last { (now - g.ease_last).to_f64() / 1_000_000_000.0 } else { 0.0 }
+        if now > g.ease_last { g.ease_last = now }
+        let c = curve
+        let before = clamp(p.offset, top)
+        c.follow(before.to_f64())
+        if c.target() > max64 { let _ = c.retarget(max64, sc) }
+        c.advance(dt, false)
+        let next = motion.on_grid_or_end(c.value(), max64, sc).to_f32()
+        c.applied(next.to_f64())
+        let done = c.done()
+        let by = next - before
+        if done { g.stop() } else { g.ease = .Some(c) }
+        return by
+    }
     if now <= g.last { return 0.0 }
     let dt = (now - g.last).to_f32() * 1.0e-9
     g.last = now
-    if g.mode is .Notches {
-        let before = clamp(p.offset + g.left, p.most) - p.offset
-        g.left = -g.spring(-before, NOTCH_OMEGA, dt)
-        if std.f32.abs(g.left) < 0.1 && std.f32.abs(g.velocity) < 4.0 { g.stop() }
-        return before - g.left
-    }
     if !(g.mode is .Coast) { return 0.0 }
     if g.pull != 0.0 {
         g.pull = g.spring(g.pull, 14.0, dt)

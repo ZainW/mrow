@@ -66,6 +66,16 @@ test "EV_SCROLL zero bits and legacy Wheel literals default phase, momentum_phas
     assert ui.engine.wheel_phase(0u32) == ui.ScrollPhase.None
     assert ui.engine.wheel_momentum_phase(0u32) == ui.ScrollPhase.None
     assert !ui.engine.wheel_precise(0u32)
+    assert !ui.engine.wheel_notch(0u32)
+    assert !ui.engine.wheel_page(0u32)
+    let np_mods = ui.engine.WHEEL_NOTCH | ui.engine.WHEEL_PAGE
+    assert (np_mods & (ui.engine.WHEEL_PHASE_MASK | ui.engine.WHEEL_MOMENTUM_MASK | ui.engine.WHEEL_PRECISE | 15u32)) == 0u32
+    assert ui.engine.wheel_notch(np_mods) && ui.engine.wheel_page(np_mods) && !ui.engine.wheel_precise(np_mods)
+    let np_ev = ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: np_mods, a: 0, b: -1600, t_ns: 10u64 }
+    assert match np_ev.input(1.0, 2.0) {
+        .Some(ui.Input.Wheel { dy, precise, notch, page, .. }) => dy == 100.0 && !precise && notch && page
+        _ => false
+    }
 
     let legacy = ui.Input.Wheel { x: 5.0, y: 6.0, dy: 9.0 }
     let ok = match legacy {
