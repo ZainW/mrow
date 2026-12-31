@@ -8347,4 +8347,153 @@ mod each_forge {
         });
     }
 
+    #[test]
+    fn commit_marks_on_both_forges_survive_commit_loads_across_queue_landings_and_stop() {
+        use crate::data::forge::CommitsRead;
+        use crate::data::models::{CommitMark, FilesRead};
+        use crate::test_support::commits as real;
+
+        let _serial = crate::test_support::serial();
+        let lists = accounts();
+        let gl = lists[&Forge::Gitlab].open[0].clone();
+        let gh = lists[&Forge::Github].open.iter().find(|m| m.iid == "47").expect("GitHub request 47").clone();
+        let sets = [(Forge::Gitlab, real::gitlab()), (Forge::Github, real::github_new())];
+        assert_eq!(sets[0].1.item.id, gl.id, "the realistic GitLab id is the fixture's");
+        assert_eq!(sets[1].1.item.id, gh.id, "the realistic GitHub id is the fixture's");
+        let (gl_view, gl_skip) = (real::sha(101), real::sha(102));
+        let (gh_view, gh_skip) = (real::sha(201), real::sha(202));
+        let new_sha = real::sha(303);
+        let base_marks: BTreeMap<String, BTreeMap<String, CommitMark>> = BTreeMap::from([
+            (gl.id.clone(), BTreeMap::from([(gl_view, CommitMark::Viewed), (gl_skip, CommitMark::Skipped)])),
+            (gh.id.clone(), BTreeMap::from([(gh_view, CommitMark::Viewed), (gh_skip, CommitMark::Skipped)])),
+        ]);
+
+        let run = |trial: bool, state: &str, target: Forge| -> Vec<String> {
+            let mut p = prefs::Prefs { all_accounts: true, experimental_commits_while_loading: trial, ..Default::default() };
+            p.commit_marks = base_marks.clone();
+            let saved = serde_json::to_string(&p).expect("serialize prefs");
+            let p: prefs::Prefs = serde_json::from_str(&saved).expect("read prefs back");
+            assert_eq!(p.commit_marks, base_marks, "{state} {target:?}: saved marks round trip");
+            let mut store = fresh(p);
+            let (gl_fetch, gh_fetch) = start(&mut store);
+            let fetch = |f| if f == Forge::Gitlab { gl_fetch } else { gh_fetch };
+            let target_item = if target == Forge::Gitlab { &gl } else { &gh };
+            let other = if target == Forge::Gitlab { Forge::Github } else { Forge::Gitlab };
+            let (_, target_set) = sets.iter().find(|(f, _)| *f == target).expect("target set");
+            let full = target_set.full_commits();
+            let cut = target_set.cut;
+            let waiting = {
+                let mut c = target_set.commits.clone();
+                for x in &mut c {
+                    x.set_files(Vec::new());
+                    x.files_read = FilesRead::Waiting;
+                }
+                c
+            };
+            let mut trace = Vec::new();
+            let check = |store: &Store, expected: &BTreeMap<String, BTreeMap<String, CommitMark>>, stage: &str, trace: &mut Vec<String>| {
+                assert_eq!(&store.commit_marks, expected, "{state} {target:?} trial={trial} {stage}: store marks");
+                let ephemeral = prefs::get();
+                assert_eq!(&ephemeral.commit_marks, expected, "{state} {target:?} trial={trial} {stage}: ephemeral prefs marks");
+                let json = prefs::read(|p| serde_json::to_string(p).expect("serialize prefs"));
+                let back: prefs::Prefs = serde_json::from_str(&json).expect("read prefs back");
+                assert_eq!(&back.commit_marks, expected, "{state} {target:?} trial={trial} {stage}: prefs written and read back");
+                trace.push(format!("{stage}: {:?}", back.commit_marks));
+            };
+            let send = |store: &mut Store, read: CommitsRead| {
+                let request = store.commits_request(&target_item.id).expect("the commits request");
+                store.bg.send(Msg::Commits { id: target_item.id.clone(), request, read });
+                store.poll(0.0);
+            };
+            let load = |store: &mut Store| store.load_commits_if_needed(target_item, &[]);
+            let land_forge = |store: &mut Store, forge: Forge| {
+                land(store, fetch(forge), forge, result(&lists[&forge]));
+            };
+            let new_mark = if target == Forge::Gitlab { CommitMark::Viewed } else { CommitMark::Skipped };
+            let mut expected = base_marks.clone();
+            match state {
+                "other-fetching" => {
+                    land_forge(&mut store, target);
+                    check(&store, &base_marks, "target landed, other fetching", &mut trace);
+                    load(&mut store);
+                    send(&mut store, CommitsRead::List(waiting, cut));
+                    check(&store, &base_marks, "commit list landed, other fetching", &mut trace);
+                    send(&mut store, CommitsRead::Files(full));
+                }
+                "other-failed" => {
+                    land_forge(&mut store, target);
+                    land(&mut store, fetch(other), other, Err("other forge offline".into()));
+                    check(&store, &base_marks, "target landed, other failed", &mut trace);
+                    load(&mut store);
+                    send(&mut store, CommitsRead::List(waiting, cut));
+                    check(&store, &base_marks, "commit list landed, other failed", &mut trace);
+                    send(&mut store, CommitsRead::Files(full));
+                }
+                "own-fetching" => {
+                    land_forge(&mut store, other);
+                    check(&store, &base_marks, "other landed, own fetching", &mut trace);
+                    load(&mut store);
+                    send(&mut store, CommitsRead::List(waiting, cut));
+                    check(&store, &base_marks, "commit list landed, own fetching", &mut trace);
+                    send(&mut store, CommitsRead::Files(full));
+                }
+                "own-failed" => {
+                    land_forge(&mut store, other);
+                    land(&mut store, fetch(target), target, Err("own forge offline".into()));
+                    check(&store, &base_marks, "other landed, own failed", &mut trace);
+                    load(&mut store);
+                    send(&mut store, CommitsRead::List(waiting, cut));
+                    check(&store, &base_marks, "commit list landed, own failed", &mut trace);
+                    send(&mut store, CommitsRead::Files(full));
+                }
+                "queue-between" => {
+                    load(&mut store);
+                    send(&mut store, CommitsRead::List(waiting, cut));
+                    check(&store, &base_marks, "commit list landed, both fetching", &mut trace);
+                    land_forge(&mut store, other);
+                    check(&store, &base_marks, "other queue landed between commit messages", &mut trace);
+                    send(&mut store, CommitsRead::Files(full[..100].to_vec()));
+                    check(&store, &base_marks, "first files landed, target fetching", &mut trace);
+                    land_forge(&mut store, target);
+                    check(&store, &base_marks, "target queue landed between commit messages", &mut trace);
+                    send(&mut store, CommitsRead::Files(full[100..].to_vec()));
+                }
+                "stopped" => {
+                    land_forge(&mut store, other);
+                    load(&mut store);
+                    send(&mut store, CommitsRead::List(waiting, cut));
+                    check(&store, &base_marks, "commit list landed, own fetching", &mut trace);
+                    let old = store.commits_request(&target_item.id).expect("the commits request before stop");
+                    store.stop_loading_commits(&target_item.id);
+                    store.poll(0.0);
+                    check(&store, &base_marks, "commit load stopped, own fetching", &mut trace);
+                    store.bg.send(Msg::Commits { id: target_item.id.clone(), request: old, read: CommitsRead::Files(full) });
+                    store.poll(0.0);
+                }
+                _ => unreachable!(),
+            }
+            check(&store, &base_marks, "after the last commit message", &mut trace);
+            if state == "stopped" {
+                assert!(store.commits.get(&target_item.id).is_none(), "{state} {target:?}: stopped load is gone");
+            } else {
+                let set = store.commits.get(&target_item.id).and_then(Loadable::value).expect("commit set");
+                assert_eq!((set.read(), set.commits.len()), (set.commits.len(), set.commits.len()), "{state} {target:?}: commits finished");
+            }
+            assert!(
+                store.set_commit_mark(target_item, &new_sha, Some(new_mark)),
+                "{state} {target:?} trial={trial}: the new mark is accepted after the last landing"
+            );
+            expected.entry(target_item.id.clone()).or_default().insert(new_sha.clone(), new_mark);
+            check(&store, &expected, "after one new mark", &mut trace);
+            trace
+        };
+
+        for state in ["other-fetching", "other-failed", "own-fetching", "own-failed", "queue-between", "stopped"] {
+            for target in [Forge::Gitlab, Forge::Github] {
+                let on = run(true, state, target);
+                let off = run(false, state, target);
+                assert_eq!(on, off, "{state} {target:?}: trial on and off must not differ");
+            }
+        }
+    }
 }
