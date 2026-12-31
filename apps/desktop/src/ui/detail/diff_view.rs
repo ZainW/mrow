@@ -123,8 +123,6 @@ struct Shown {
     picked: Side,
     /// The revision right after a growth and the one to keep giving while it's still that, so Rune keeps the text selection.
     kept: Option<(u64, u64)>,
-    /// Its commits' files were still arriving: only then can the next files be a landing.
-    loading: bool,
 }
 
 impl State {
@@ -142,6 +140,9 @@ impl State {
     #[cfg(test)]
     pub fn of(&self, id: &str) -> Option<&DiffState> {
         self.shown.get(id).map(|shown| &shown.diff)
+    }
+    pub(super) fn shows(&self, id: &str, files: &Rc<Vec<FileDiff>>) -> bool {
+        self.shown.get(id).is_some_and(|shown| Rc::ptr_eq(&shown.files, files))
     }
 }
 
@@ -390,6 +391,8 @@ pub fn follow(s: &mut App, tx: &mut Tx) -> bool {
     s.diff_view.shown.retain(|id, _| ids.contains(id));
     let mut changed = false;
     for id in &ids {
+        let (main, review) = (s.store.selected_id.as_deref() == Some(id.as_str()), s.store.windowed.contains(id));
+        let _ = s.spies.get_mut(id).and_then(|spy| spy.landed.as_mut()).map(|l| l.tops.retain(|k, _| if k.is_none() { main } else { review }));
         if s.tab(id) == Tab::Changes || s.diff_view.shown.contains_key(id) {
             changed |= sync(s, tx, id);
         }
@@ -430,7 +433,7 @@ pub(super) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
     let moved = files_new || !(Rc::ptr_eq(&shown.entries, &entries) || shown.entries == entries);
     let was_laid_out = shown.laid_out();
     let set = store.commits.get(id).and_then(Loadable::value).filter(|_| commits::on());
-    let landed = std::mem::replace(&mut shown.loading, set.is_some_and(|set| set.loading())) && files_new && set.is_some();
+    let landed = files_new && set.is_some_and(|set| set.early);
     let grows = {
         let keys: Option<Vec<FoldKey>> = moved.then(|| {
             let key = |f: usize| set.map_or_else(|| FoldKey::shown(store, id, &files[f].id()), |set| commits::fold_key(&item, set, f));
@@ -2407,7 +2410,13 @@ pub(crate) mod tests {
         crate::HEADLESS.store(true, Ordering::Relaxed);
         prefs::set_ephemeral(Some(prefs::Prefs { diff_mode: mode, ..prefs::Prefs::default() }));
         let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), Env::new(true, 1.0));
-        rt.update(|s, _| crate::scene_commits_reading(s));
+        rt.update(|s, _| {
+            crate::scene_commits_reading(s);
+            let id = s.store.selected_id.clone().unwrap();
+            if let Some(Loadable::Loaded(set)) = s.store.commits.get_mut(&id) {
+                Rc::make_mut(set).early = true;
+            }
+        });
         frames(&mut rt);
         rt
     }

@@ -497,7 +497,13 @@ pub(crate) mod tests {
 
     fn reading(mode: DiffMode) -> Runtime<App> {
         let mut rt = window(crate::scene_commits_reading);
-        rt.update(move |_, _| prefs::update(|p| p.diff_mode = mode));
+        rt.update(move |s, _| {
+            prefs::update(|p| p.diff_mode = mode);
+            let id = s.store.selected_id.clone().unwrap();
+            if let Some(Loadable::Loaded(set)) = s.store.commits.get_mut(&id) {
+                Rc::make_mut(set).early = true;
+            }
+        });
         frames(&mut rt);
         rt
     }

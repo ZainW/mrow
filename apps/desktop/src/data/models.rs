@@ -382,6 +382,7 @@ pub struct CommitSet {
     pub spans: Vec<std::ops::Range<usize>>,
     pub owner: Vec<usize>,
     pub cut: Option<Cut>,
+    pub early: bool,
 }
 
 impl CommitSet {

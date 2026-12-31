@@ -3718,7 +3718,7 @@ fn landing_commits_in_the_store_makes_the_same_set_and_keeps_the_crawl_until_the
     s.poll(0.0);
     s.bg.send(Msg::Commits { id: item.id.clone(), request: 1, read: CommitsRead::Files(full[2..].to_vec()) });
     s.poll(0.0);
-    let expected = CommitSet { cut, ..CommitSet::new(full.clone()) };
+    let expected = CommitSet { cut, early: true, ..CommitSet::new(full.clone()) };
     assert_eq!(s.commits[&item.id].value().unwrap().as_ref(), &expected);
     let before = s.commits[&item.id].value().unwrap().clone();
     s.bg.send(Msg::Commits { id: item.id.clone(), request: 9, read: CommitsRead::Files(full[..1].to_vec()) });
@@ -4077,12 +4077,13 @@ fn realistic_commits_land_the_same_off_on_held_marks_and_empty_last_landing() {
         off.poll(0.0);
         assert_eq!(off.commits[&r.item.id].value().unwrap().as_ref(), &off_set, "{}: off store set", r.label);
 
+        let on_expected = CommitSet { early: true, ..off_set.clone() };
         let mut on = store_with(&r.item);
         for msg in r.messages() {
             on.bg.send(Msg::Commits { id: r.item.id.clone(), request: 1, read: msg });
         }
         on.poll(0.0);
-        assert_eq!(on.commits[&r.item.id].value().unwrap().as_ref(), &off_set, "{}: on store set", r.label);
+        assert_eq!(on.commits[&r.item.id].value().unwrap().as_ref(), &on_expected, "{}: on store set", r.label);
 
         let mut held = store_with(&r.item);
         held.bg.send(Msg::Commits { id: r.item.id.clone(), request: 1, read: CommitsRead::List(waiting, r.cut) });
@@ -4100,7 +4101,7 @@ fn realistic_commits_land_the_same_off_on_held_marks_and_empty_last_landing() {
         held.poll(0.0);
         let landed = held.commits[&r.item.id].value().unwrap();
         assert!(!landed.loading(), "{}: an empty last landing still finishes the load", r.label);
-        assert_eq!(landed.as_ref(), &off_set, "{}: the empty last landing ends in the same set", r.label);
+        assert_eq!(landed.as_ref(), &on_expected, "{}: the empty last landing ends in the same set", r.label);
         assert!(held.set_commit_mark(&r.item, &full[199].sha, Some(CommitMark::Viewed)), "{}: the guard opens after an empty last landing", r.label);
         assert_eq!(held.commit_mark(&r.item, &full[199].sha), Some(CommitMark::Viewed));
     }

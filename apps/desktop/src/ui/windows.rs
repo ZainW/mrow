@@ -1301,7 +1301,8 @@ mod tests {
             told(&mut rt, &window_item.id, new, files_of_range(&full, 0..200));
             assert_eq!(read_of(&rt, &window_item.id), Some((200, 200)));
             let set = rt.state.store.commits[&window_item.id].value().expect("loaded").clone();
-            assert_eq!(set.as_ref(), &window_r.with_files_set(), "{}: reopened window ends in the same set", window_r.label);
+            let expected = crate::data::models::CommitSet { early: true, ..window_r.with_files_set() };
+            assert_eq!(set.as_ref(), &expected, "{}: reopened window ends in the same set", window_r.label);
             assert!(drawn(&mut rt, &key, "review"));
             assert_eq!(loading_in(&mut rt, Some(&key)), [], "{}: nothing says it is still loading", window_r.label);
         }

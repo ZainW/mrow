@@ -358,7 +358,7 @@ pub(super) fn file_header(p: &Pal, page: &Page, f: usize) -> El {
 }
 
 pub(super) fn here(s: &App, id: &str) -> Option<usize> {
-    let spy = s.spies.get(id)?;
+    let spy = s.spies.get(id).filter(|_| s.store.commits.get(id).and_then(|l| l.value()).is_none_or(|set| !set.early || s.diff_view.shows(id, &set.files)))?;
     let hunk_commit = spy.hunks.aimed().and_then(|(f, _)| s.store.commits.get(id)?.value()?.owner.get(f).copied());
     let top = match &spy.landed {
         Some(landed) => landed.tops.get(&s.windows.here().map(str::to_owned)).copied(),

@@ -2536,7 +2536,8 @@ impl Store {
                     }
                     match read {
                         CommitsRead::List(commits, cut) => {
-                            let set = CommitSet { cut, ..CommitSet::new(commits) };
+                            let mut set = CommitSet { cut, ..CommitSet::new(commits) };
+                            set.early = set.loading() || prefs::read(|p| p.experimental_commits_while_loading);
                             self.commits.insert(id.clone(), Loadable::Loaded(Rc::new(set)));
                         }
                         CommitsRead::Files(read) => {
