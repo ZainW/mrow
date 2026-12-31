@@ -412,6 +412,11 @@ impl CommitSet {
         self.read() < self.commits.len()
     }
 
+    /// Whether a loaded set has a file with no patch to fetch again.
+    pub fn incomplete(&self) -> bool {
+        !self.loading() && self.files.iter().any(|f| f.missing)
+    }
+
     /// How many commits have a section in the diff.
     pub fn stands(&self) -> usize {
         (self.read() + 1).min(self.commits.len())

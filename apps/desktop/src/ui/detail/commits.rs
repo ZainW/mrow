@@ -67,8 +67,9 @@ pub(super) fn mode_switch(k: &Kit, commits: bool) -> El {
             if let Some(item) = s.store.selected().cloned() {
                 s.spies.remove(&item.id);
                 if commits {
-                    let failed = matches!(s.store.commits.get(&item.id), Some(Loadable::Failed(_)));
-                    load(s, &item, failed);
+                    let again = matches!(s.store.commits.get(&item.id), Some(Loadable::Failed(_)))
+                        || s.store.commits.get(&item.id).and_then(Loadable::value).is_some_and(|set| set.incomplete());
+                    load(s, &item, again);
                 }
                 diff_view::to_top(s, tx, &item.id);
             }

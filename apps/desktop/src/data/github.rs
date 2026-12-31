@@ -666,7 +666,8 @@ fn files(item: &MergeRequest) -> Result<Vec<FileDiff>, String> {
 }
 
 fn gh_file(f: GhFile, missing: bool) -> FileDiff {
-    FileDiff {
+    let digest = f.sha.as_deref().filter(|s| missing && !s.is_empty()).map(|sha| fnv1a(&format!("\0missing\0{sha}\0{}", f.status)));
+    let file = FileDiff {
         old_path: f.previous_filename.unwrap_or(f.filename.clone()),
         new_path: f.filename,
         too_large: f.patch.is_none() && f.changes > 0,
@@ -682,7 +683,8 @@ fn gh_file(f: GhFile, missing: bool) -> FileDiff {
         removed: 0,
         digest: 0,
     }
-    .prepared()
+    .prepared();
+    FileDiff { digest: digest.unwrap_or(file.digest), ..file }
 }
 
 #[derive(Deserialize)]

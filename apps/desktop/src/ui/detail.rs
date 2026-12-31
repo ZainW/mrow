@@ -4153,4 +4153,22 @@ mod tests {
         assert!(!approves(open, true), "nobody approves their own");
         assert!(!approves(merged, false));
     }
+
+    #[test]
+    fn reentering_commits_retries_missing_once() {
+        let _serial = crate::test_support::serial();
+        let mut rt = changes(crate::fixtures::filter_files(&["a.rs"]), |app, item| {
+            app.store.bg.inert = true;
+            app.store.offline = false;
+            prefs::set_ephemeral(Some(prefs::Prefs { commits_mode: false, ..prefs::Prefs::default() }));
+            let mut commits = crate::fixtures::commits();
+            commits[0].files[0].missing = true;
+            app.store.commits.insert(item.id.clone(), Loadable::Loaded(Rc::new(CommitSet::new(commits))));
+        });
+        let id = rt.state.store.selected_id.clone().unwrap();
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some("segment1") && e.label.as_deref() == Some("Commits")).expect("the Commits segment");
+        press(&mut rt, "segment1");
+        assert!(prefs::read(|p| p.commits_mode), "clicking Commits turns commits mode on");
+        rt.state.store.commits_request(&id).expect("entering Commits retries the missing set");
+    }
 }

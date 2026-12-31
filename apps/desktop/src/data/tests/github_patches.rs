@@ -245,6 +245,24 @@ fn failed_pull(item: &MergeRequest, prefix: &str) -> (Vec<FileDiff>, Option<Diff
     pull(item, pull_replies(&hundred(&big_page(prefix, &[5])), &chunks))
 }
 
+fn missing_version(item: &MergeRequest, base: &str, head: &str, edit: impl FnOnce(&mut Value)) -> (FileDiff, DiffRefs) {
+    let mut files = big_page("p/", &[5]);
+    edit(&mut files[5]);
+    let chunks: [(usize, Result<String, String>); 1] = [(1, Err("HTTP 502".into()))];
+    let mut replies = files_replies(&hundred(&files), &chunks);
+    let refs = format!(r#"{{"base":{{"sha":"{base}"}},"head":{{"sha":"{head}"}}}}"#);
+    replies.extend([("repos/acme/web/pulls/7", Ok(refs.clone())), ("repos/acme/web/pulls/7", Ok(refs))]);
+    let ((got, refs), _) = script(replies, || item.kind().diffs(item, None).expect("GitHub diffs"));
+    assert!(got[5].missing && got[5].diff.is_empty(), "a failed retry marks only the candidate missing");
+    (got[5].clone(), refs.expect("refs"))
+}
+
+fn rename_edit(f: &mut Value) {
+    f["filename"] = json!("p/new.rs");
+    f["previous_filename"] = json!("p/old.rs");
+    f["status"] = json!("renamed");
+}
+
 fn page_of(path: &str) -> usize {
     path.rsplit("page=").next().and_then(|page| page.parse().ok()).unwrap_or(0)
 }
@@ -753,4 +771,83 @@ fn pull_files_stop_at_3000_and_recover_within_cap() {
     }
     expected.push("pulls/7".into());
     assert_eq!(paths(&calls), expected);
+}
+
+#[test]
+fn landing_missing_files_keeps_real_file_and_guards() {
+    let _dir = Dir::new("github-patches-land");
+    prefs::set_ephemeral(Some(prefs::Prefs::default()));
+    let item = item(100);
+    let base = "a".repeat(40);
+    let head = "c".repeat(40);
+    let refs = DiffRefs { base_sha: base.clone(), start_sha: base.clone(), head_sha: head.clone() };
+    let (good, _, _) = pull(&item, pull_replies(&hundred(&[small("p/005.rs")]), &[]));
+    let good = good.into_iter().next().expect("one good file");
+    let (same, _) = missing_version(&item, &base, &head, |_| {});
+    let (status, _) = missing_version(&item, &base, &head, |f| f["status"] = json!("added"));
+    let (rename, _) = missing_version(&item, &base, &head, rename_edit);
+    let empty = DiffRefs { base_sha: String::new(), start_sha: String::new(), head_sha: String::new() };
+    let cases: [(&str, FileDiff, Option<DiffRefs>, bool); 7] = [
+        ("keep", same.clone(), Some(refs.clone()), true),
+        ("status", status, Some(refs.clone()), false),
+        ("rename", rename, Some(refs.clone()), false),
+        ("head", same.clone(), Some(DiffRefs { base_sha: base.clone(), start_sha: base.clone(), head_sha: "d".repeat(40) }), false),
+        ("base", same.clone(), Some(DiffRefs { base_sha: "b".repeat(40), start_sha: "b".repeat(40), head_sha: head.clone() }), false),
+        ("unknown", same.clone(), None, false),
+        ("empty", same, Some(empty), false),
+    ];
+    for (name, missing, next, keep) in cases {
+        let mut store = Store::default();
+        store.bg.inert = true;
+        store.land_diffs(&item.id, Ok((vec![good.clone()], Some(refs.clone()))));
+        store.poll(0.0);
+        store.set_viewed(true, &good, &item);
+        store.land_diffs(&item.id, Ok((vec![missing], next)));
+        store.poll(0.0);
+        let shown = store.diffs.get(&item.id).and_then(|d| d.value()).expect("shown files");
+        if keep {
+            assert_eq!(shown[0], good, "{name}: real file, id and status stay");
+            assert_eq!(store.viewed(&shown[0], &item), Viewed::Yes, "{name}: Viewed stays");
+            assert_eq!(store.viewed_count(shown, &item), 1, "{name}: count stays");
+        } else {
+            assert!(shown[0].missing, "{name}: missing lands");
+            assert_ne!(store.viewed(&shown[0], &item), Viewed::Yes, "{name}: Viewed does not stay");
+            assert_eq!(store.viewed_count(shown, &item), 0, "{name}: count does not stay");
+        }
+    }
+}
+
+#[test]
+fn missing_versions_keep_viewed_identity() {
+    let _dir = Dir::new("github-patches-missing");
+    prefs::set_ephemeral(Some(prefs::Prefs::default()));
+    let item = item(100);
+    let (base, base2, head) = ("a".repeat(40), "b".repeat(40), "c".repeat(40));
+    let (first, refs) = missing_version(&item, &base, &head, |_| {});
+    let mut store = Store::default();
+    store.bg.inert = true;
+    store.diff_refs.insert(item.id.clone(), refs);
+    store.set_viewed(true, &first, &item);
+    assert_eq!(store.viewed(&first, &item), Viewed::Yes);
+    assert_eq!(store.viewed_count(&[first.clone()], &item), 1);
+    let cases: [(&str, fn(&mut Value), &str, &str, bool, bool); 7] = [
+        ("same", |_| {}, base.as_str(), head.as_str(), true, false),
+        ("base", |_| {}, base2.as_str(), head.as_str(), false, false),
+        ("blob", |f| f["sha"] = json!("1".repeat(40)), base.as_str(), head.as_str(), false, false),
+        ("no sha", |f| f["sha"] = Value::Null, base.as_str(), head.as_str(), false, true),
+        ("empty sha", |f| f["sha"] = json!(""), base.as_str(), head.as_str(), false, true),
+        ("status", |f| f["status"] = json!("added"), base.as_str(), head.as_str(), false, false),
+        ("rename", rename_edit, base.as_str(), head.as_str(), false, false),
+    ];
+    for (name, edit, b, h, same, remark) in cases {
+        let (file, refs) = missing_version(&item, b, h, edit);
+        store.diff_refs.insert(item.id.clone(), refs);
+        assert_eq!(store.viewed(&file, &item) == Viewed::Yes, same, "{name}");
+        assert_eq!(store.viewed_count(&[file.clone()], &item), usize::from(same), "{name}");
+        if remark {
+            store.set_viewed(true, &file, &item);
+            assert_ne!(store.viewed(&file, &item), Viewed::Yes, "{name}: marked");
+            assert_eq!(store.viewed_count(&[file.clone()], &item), 0, "{name}: marked count");
+        }
+    }
 }

@@ -8647,6 +8647,71 @@ mod each_forge {
     }
 }
 
+#[test]
+fn refresh_retries_incomplete_commits_once() {
+    use super::forge::{CommitsRead, Forge};
+    use super::prefs;
+    use super::store::{Loadable, Msg, Store};
+    let _serial = crate::test_support::serial();
+    for incomplete in [false, true] {
+        prefs::set_ephemeral(Some(prefs::Prefs { github_enabled: true, gitlab_enabled: false, active_forge: Forge::Github, ..prefs::Prefs::default() }));
+        let (accounts, ..) = crate::fixtures::load();
+        let item = accounts[&Forge::Github].open[0].clone();
+        let mut store = Store::default();
+        store.bg.inert = true;
+        store.accounts.entry(Forge::Github).or_default().open.push(item.clone());
+        store.selected_id = Some(item.id.clone());
+        let mut commits = crate::fixtures::commits();
+        if incomplete {
+            commits[0].files[0].missing = true;
+        }
+        let set = CommitSet::new(commits.clone());
+        store.commits.insert(item.id.clone(), Loadable::Loaded(std::rc::Rc::new(set)));
+        store.refresh();
+        store.load_commits_if_needed(&item, &[]);
+        if !incomplete {
+            assert_eq!(store.commits_request(&item.id), None, "a complete set is not reloaded");
+            assert!(matches!(store.commits.get(&item.id), Some(Loadable::Loaded(_))));
+            continue;
+        }
+        let request = store.commits_request(&item.id).expect("refresh retries an incomplete set");
+        assert!(matches!(store.commits.get(&item.id), Some(Loadable::Loading)));
+        store.bg.send(Msg::Commits { id: item.id.clone(), request, read: CommitsRead::List(commits, None) });
+        store.poll(0.0);
+        assert!(matches!(store.commits.get(&item.id), Some(Loadable::Loaded(set)) if set.files[0].missing));
+        for _ in 0..5 {
+            store.load_commits_if_needed(&item, &[]);
+            store.poll(0.0);
+        }
+        assert_eq!(store.commits_request(&item.id), Some(request), "render and poll do not load it again");
+    }
+}
+
+#[test]
+fn complete_commits_reuse_cache() {
+    use super::forge::{CommitCache, with_files};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let commits = crate::fixtures::commits();
+    let reads = AtomicUsize::new(0);
+    let cache = Mutex::new(CommitCache::default());
+    let read = |sha: &str| {
+        reads.fetch_add(1, Ordering::Relaxed);
+        let mut files = commits[0].files.clone();
+        files[0].missing = sha == commits[1].sha;
+        Ok((files, false))
+    };
+    let first = with_files(commits[..2].to_vec(), &cache, &AtomicBool::new(false), read);
+    assert_eq!(reads.load(Ordering::Relaxed), 2);
+    assert!(first[1].files.iter().any(|f| f.missing));
+    let second = with_files(commits[..2].to_vec(), &cache, &AtomicBool::new(false), |_| {
+        reads.fetch_add(1, Ordering::Relaxed);
+        Ok((commits[0].files.clone(), false))
+    });
+    assert_eq!(reads.load(Ordering::Relaxed), 3, "only the incomplete commit is read again");
+    assert_eq!(second[0].files, first[0].files, "the complete commit comes from the cache");
+}
+
 mod github_patches;
 mod saved_diff;
 mod saved_diff_routes;
