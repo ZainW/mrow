@@ -4238,6 +4238,62 @@ mod tests {
     }
 
     #[test]
+    fn a_line_comment_box_clears_only_on_success_keeps_failure_text_and_keeps_what_was_typed_since() {
+        let _serial = crate::test_support::serial();
+        let mut rt = changes(crate::fixtures::exported_changes(), |_, _| {});
+        let id = rt.state.store.selected_id.clone().unwrap();
+        let files = rt.state.store.diffs[&id].value().unwrap().clone();
+        let line = files[0].lines.iter().position(|l| l.kind == LineKind::Added).unwrap();
+        let key = DraftKey::Line(id.clone(), files[0].id(), line);
+        rt.update(|s, _| {
+            s.store
+                .diff_refs
+                .insert(id.clone(), crate::data::models::DiffRefs { base_sha: "0".repeat(40), start_sha: "0".repeat(40), head_sha: "a".repeat(40) });
+        });
+        let wait = |rt: &mut rune::Runtime<App>| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while rt.state.store.busy.is_some() && std::time::Instant::now() < until {
+                rt.state.store.poll(0.0);
+                std::thread::yield_now();
+            }
+            assert!(rt.state.settle_posts());
+        };
+        rt.update(|s, _| {
+            s.line_comment = Some(key.clone());
+            s.draft_mut(&key).text = "Keep this on failure".into();
+            s.store.answer = Some(Err("no".into()));
+            s.post(key.clone());
+        });
+        wait(&mut rt);
+        assert_eq!(rt.state.draft_text(&key), "Keep this on failure");
+        assert_eq!(rt.state.line_comment.as_ref(), Some(&key));
+        rt.update(|s, _| {
+            s.store.answer = Some(Ok(()));
+            s.post(key.clone());
+        });
+        wait(&mut rt);
+        assert_eq!(rt.state.draft_text(&key), "");
+        assert_eq!(rt.state.line_comment, None);
+        rt.update(|s, _| {
+            s.line_comment = Some(key.clone());
+            s.draft_mut(&key).text = "Sent words".into();
+            s.store.answer = Some(Ok(()));
+            s.post(key.clone());
+            s.draft_mut(&key).text = "Sent words\nnew words".into();
+        });
+        wait(&mut rt);
+        assert_eq!(rt.state.draft_text(&key), "new words", "what was typed after sending stays");
+        assert_eq!(rt.state.store.toast.as_deref(), Some(crate::app::TYPED_SINCE));
+        rt.update(|s, _| {
+            s.store.busy = Some("Posting comment…".into());
+            s.draft_mut(&key).text = "A second comment".into();
+            s.post(key.clone());
+        });
+        assert!(rt.state.posting.is_empty(), "a second comment waits for busy");
+        assert_eq!(rt.state.draft_text(&key), "A second comment");
+    }
+
+    #[test]
     fn reentering_commits_retries_missing_once() {
         let _serial = crate::test_support::serial();
         let mut rt = changes(crate::fixtures::filter_files(&["a.rs"]), |app, item| {
