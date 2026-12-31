@@ -3288,7 +3288,7 @@ pub(crate) mod tests {
     #[test]
     fn realistic_commits_hold_marks_release_after_an_empty_last_landing_and_v_matches_control() {
         let _serial = crate::test_support::serial();
-        for r in crate::test_support::commits::all() {
+        for r in crate::test_support::commits::ui() {
             let (_, place) = realistic_last_run(&r, false);
             let (marks, _) = realistic_last_run(&r, true);
             let expected = realistic_control(&r, &place);

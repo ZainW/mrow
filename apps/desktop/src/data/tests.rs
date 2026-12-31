@@ -4140,7 +4140,7 @@ fn saved_marks_survive_every_realistic_load_and_only_unlisted_marks_drop_like_ma
     let gl = real::gitlab();
     let gh = real::github_new();
     let old = real::github_old();
-    let unopened = "gid://gitlab/MergeRequest/999";
+    let unopened = crate::fixtures::request_id(Forge::Gitlab, "fieldnotes/ledger", "999");
     let gl_last = gl.commits[199].sha.clone();
     let gh_last = gh.commits[199].sha.clone();
     let old_last = old.commits[199].sha.clone();
@@ -4151,7 +4151,7 @@ fn saved_marks_survive_every_realistic_load_and_only_unlisted_marks_drop_like_ma
     );
     marks.insert(gh.item.id.clone(), BTreeMap::from([(real::sha(2), CommitMark::Viewed), (gh_last.clone(), CommitMark::Skipped)]));
     marks.insert(old.item.id.clone(), BTreeMap::from([(real::sha(3), CommitMark::Skipped), (old_last.clone(), CommitMark::Viewed)]));
-    marks.insert(unopened.into(), BTreeMap::from([(real::sha(1), CommitMark::Viewed)]));
+    marks.insert(unopened.clone(), BTreeMap::from([(real::sha(1), CommitMark::Viewed)]));
     let prefs_json = serde_json::to_string(&prefs::Prefs { commit_marks: marks.clone(), ..prefs::Prefs::default() }).unwrap();
     let loaded: prefs::Prefs = serde_json::from_str(&prefs_json).unwrap();
     assert_eq!(loaded.commit_marks, marks);
@@ -4162,9 +4162,11 @@ fn saved_marks_survive_every_realistic_load_and_only_unlisted_marks_drop_like_ma
         s.bg.inert = true;
         let gitlab = s.accounts.entry(Forge::Gitlab).or_default();
         gitlab.open.push(gl.item.clone());
+        gitlab.last_refreshed = Some(Utc::now());
         let github = s.accounts.entry(Forge::Github).or_default();
         github.open.push(gh.item.clone());
         github.mine.push(old.item.clone());
+        github.last_refreshed = Some(Utc::now());
         s
     };
     let saved = || {
@@ -4244,7 +4246,7 @@ fn saved_marks_survive_every_realistic_load_and_only_unlisted_marks_drop_like_ma
             let new_sha = real::sha(77);
             assert!(s.set_commit_mark(&gl.item, &new_sha, Some(CommitMark::Viewed)));
             let mut expected = marks.clone();
-            expected.remove(unopened);
+            expected.remove(&unopened);
             expected.get_mut(&gl.item.id).unwrap().insert(new_sha, CommitMark::Viewed);
             assert_eq!(
                 serde_json::to_vec(&prefs::read(|p| p.commit_marks.clone())).unwrap(),
@@ -8344,4 +8346,5 @@ mod each_forge {
             assert_eq!(prefs::get().inbox.iter().any(|e| e.id.as_str() == event), kept, "event in prefs");
         });
     }
+
 }

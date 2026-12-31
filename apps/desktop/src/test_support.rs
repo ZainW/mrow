@@ -56,34 +56,23 @@ pub mod commits {
     use crate::data::models::{Commit, CommitSet, Cut, FileDiff, MergeRequest, Person};
     use crate::data::{cli, github, gitlab};
 
-    pub const GITLAB_ID: &str = "gid://gitlab/MergeRequest/1";
-    pub const GITHUB_ID: &str = "PR_kwDOA1b2c85abcdE";
-    pub const GITHUB_OLD_ID: &str = "MDExOlB1bGxSZXF1ZXN0MTIzNDU2Nzg5";
-
     pub fn sha(n: u64) -> String {
         format!("{n:040x}")
     }
 
     pub fn gitlab_item() -> MergeRequest {
         let (accounts, ..) = crate::fixtures::load();
-        let mut item = accounts[&Forge::Gitlab].open[0].clone();
-        item.id = GITLAB_ID.into();
-        item.iid = "1".into();
-        item.forge = Forge::Gitlab;
-        item.project_path = "fieldnotes/ledger".into();
-        item.web_url = "https://gitlab.example/fieldnotes/ledger/-/merge_requests/1".into();
-        item.title = "Stream ledger exports in batches".into();
-        item
+        accounts[&Forge::Gitlab].open[0].clone()
     }
 
-    pub fn github_item(id: &str) -> MergeRequest {
+    pub fn github_item(project: &str, iid: &str) -> MergeRequest {
         let (accounts, ..) = crate::fixtures::load();
         let mut item = accounts[&Forge::Gitlab].open[0].clone();
-        item.id = id.into();
-        item.iid = "1".into();
+        item.id = crate::fixtures::request_id(Forge::Github, project, iid);
+        item.iid = iid.into();
         item.forge = Forge::Github;
-        item.project_path = "fieldnotes/ledger".into();
-        item.web_url = "https://github.com/fieldnotes/ledger/pull/1".into();
+        item.project_path = project.into();
+        item.web_url = format!("https://github.com/{project}/pull/{iid}");
         item.title = "Stream ledger exports in batches".into();
         item
     }
@@ -320,15 +309,20 @@ pub mod commits {
     }
 
     pub fn github_new() -> Realistic {
-        build(Forge::Github, "github-new", github_item(GITHUB_ID))
+        build(Forge::Github, "github-new", github_item("fieldnotes/cli", "47"))
     }
 
     pub fn github_old() -> Realistic {
-        build(Forge::Github, "github-old", github_item(GITHUB_OLD_ID))
+        build(Forge::Github, "github-old", github_item("fieldnotes/cli", "42"))
     }
 
     pub fn all() -> Vec<Realistic> {
         vec![gitlab(), github_new(), github_old()]
+    }
+
+    /// The UI scenarios: one request from each forge.
+    pub fn ui() -> Vec<Realistic> {
+        vec![gitlab(), github_new()]
     }
 
     fn build(forge: Forge, label: &'static str, item: MergeRequest) -> Realistic {

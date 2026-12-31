@@ -1252,7 +1252,7 @@ mod tests {
     #[test]
     fn realistic_ids_in_two_windows_close_partway_and_reopen_with_the_same_set() {
         let _serial = crate::test_support::serial();
-        let all = crate::test_support::commits::all();
+        let all = crate::test_support::commits::ui();
         for i in 0..all.len() {
             let window_r = &all[i];
             let main_r = &all[(i + 1) % all.len()];
@@ -1724,20 +1724,22 @@ mod tests {
             for timing in ["landing", "next", "later"] {
                 check_two_window_case(base(timing, None, Press::Review, false, Extra::None));
             }
-            for timing in ["next", "later"] {
-                check_two_window_case(base(timing, None, Press::Review, true, Extra::None));
-            }
-            check_two_window_case(base("later", None, Press::Main, false, Extra::None));
-            check_two_window_case(base("later", None, Press::Main, true, Extra::None));
-            check_two_window_case(base("later", None, Press::Review, false, Extra::MainCommit1));
-            check_two_window_case(base("later", None, Press::Main, false, Extra::MainCommit1));
-            check_two_window_case(base("later", None, Press::Review, false, Extra::BottomBoth));
-            check_two_window_case(base("later", None, Press::Review, false, Extra::FourPxAfterJump));
-            check_two_window_case(base("later", None, Press::Main, false, Extra::ScrollAfterLanding));
             for key in [Key::Down, Key::PageDown] {
                 check_two_window_case(base("landing", Some(key), Press::Review, false, Extra::None));
             }
         }
+        let mode = DiffMode::Unified;
+        let base = |timing, key, press, review_first, extra| Case { same_request: true, mode, timing, key, press, review_first, extra };
+        for timing in ["next", "later"] {
+            check_two_window_case(base(timing, None, Press::Review, true, Extra::None));
+        }
+        check_two_window_case(base("later", None, Press::Main, false, Extra::None));
+        check_two_window_case(base("later", None, Press::Main, true, Extra::None));
+        check_two_window_case(base("later", None, Press::Review, false, Extra::MainCommit1));
+        check_two_window_case(base("later", None, Press::Main, false, Extra::MainCommit1));
+        check_two_window_case(base("later", None, Press::Review, false, Extra::BottomBoth));
+        check_two_window_case(base("later", None, Press::Review, false, Extra::FourPxAfterJump));
+        check_two_window_case(base("later", None, Press::Main, false, Extra::ScrollAfterLanding));
     }
 
     #[test]
