@@ -2284,4 +2284,68 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn incomplete_commits_stay_in_two_windows() {
+        use crate::ui::detail::{Jump, go};
+        let _serial = crate::test_support::serial();
+        for early in [false, true] {
+            for how in ["refresh", "edit", "auto"] {
+                let (mut rt, first, second) = commits_app();
+                let window = open_window(&mut rt, &second);
+                prefs::update(|p| p.experimental_commits_while_loading = early);
+                let incomplete = || {
+                    let mut commits = crate::fixtures::commits();
+                    commits[0].files[0].missing = true;
+                    CommitsRead::List(commits, None)
+                };
+                for id in [&first, &second] {
+                    let request = asked(&rt, id);
+                    told(&mut rt, id, request, incomplete());
+                }
+                let requests = [&first, &second].map(|id| asked(&rt, id));
+                let held = [&first, &second].map(|id| rt.state.store.commits.get(id).and_then(Loadable::value).expect("the incomplete set").clone());
+                for (id, set) in [&first, &second].into_iter().zip(&held) {
+                    assert!(set.incomplete() && set.early == early, "early={early} {how}: the fixture is incomplete");
+                    let item = rt.state.store.item(id).expect("the request").clone();
+                    let sha = set.commits[0].sha.clone();
+                    rt.update(|s, _| assert!(s.store.set_commit_mark(&item, &sha, Some(crate::data::models::CommitMark::Viewed))));
+                }
+                rt.update(|s, tx| go(s, tx, Jump::Commit(Some(2))));
+                rt.with_window(&window, |w| w.update(|s, tx| go(s, tx, Jump::Commit(Some(2)))));
+                frames(&mut rt);
+                rt.wheel_event(rune::WheelEvent::new(0.0, 120.0).at(800.0, 500.0).precise(true));
+                rt.with_window(&window, |w| w.wheel_event(rune::WheelEvent::new(0.0, 120.0).at(800.0, 500.0).precise(true)));
+                frames(&mut rt);
+                let at = |rt: &Runtime<App>, id: &str| rt.scroll_offset_f64(&crate::ui::detail::diff_view::scroll_key(id)).map(|o| o.1.round());
+                let main_at = at(&rt, &first);
+                let window_at = rt.with_window(&window, |w| at(w, &second)).expect("the window is open");
+                assert!(main_at.is_some_and(|y| y > 0.0), "early={early} {how}: a nonzero main scroll before {main_at:?}");
+                assert!(window_at.is_some_and(|y| y > 0.0), "early={early} {how}: a nonzero window scroll before {window_at:?}");
+                assert_eq!([window_marks(&rt, &first), window_marks(&rt, &second)], [vec![0], vec![0]], "early={early} {how}: marks before");
+                match how {
+                    "refresh" => rt.update(|s, _| s.store.refresh()),
+                    "auto" => rt.update(|s, _| s.store.refresh_auto()),
+                    _ => rt.update(|s, _| {
+                        s.store.bg.send(Msg::Edited { result: Ok(()), message: "Saved".into(), ticket: 1 });
+                    }),
+                }
+                frames(&mut rt);
+                assert_eq!([&first, &second].map(|id| asked(&rt, id)), requests, "early={early} {how}: no new commit requests");
+                for (id, was) in [&first, &second].into_iter().zip(&held) {
+                    let after = rt.state.store.commits.get(id).and_then(Loadable::value).expect("the set stays loaded");
+                    assert!(std::rc::Rc::ptr_eq(was, after), "early={early} {how}: the same incomplete set stays");
+                    assert!(after.incomplete() && after.early == early, "early={early} {how}: still incomplete and early={early}");
+                }
+                assert_eq!([loading_in(&mut rt, None), loading_in(&mut rt, Some(&window))], [[], []], "early={early} {how}: nothing loads");
+                assert_eq!(at(&rt, &first), main_at, "early={early} {how}: main reading position stays");
+                assert_eq!(
+                    rt.with_window(&window, |w| at(w, &second)).expect("the window is open"),
+                    window_at,
+                    "early={early} {how}: window reading position stays"
+                );
+                assert_eq!([window_marks(&rt, &first), window_marks(&rt, &second)], [vec![0], vec![0]], "early={early} {how}: marks stay");
+            }
+        }
+    }
 }

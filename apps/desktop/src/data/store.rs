@@ -1282,7 +1282,6 @@ impl Store {
         if self.offline {
             return;
         }
-        self.commits.retain(|_, set| !set.value().is_some_and(|set| set.incomplete()));
         self.keep_enabled();
         let budget = Rc::new(Cell::new(inbox::MAX_NOTICES));
         let mut forges = Vec::new();
@@ -2425,14 +2424,29 @@ impl Store {
                             let same_refs = self.diff_refs.get(&id) == refs.as_ref();
                             let refs_ok = same_refs && refs.as_ref().is_some_and(|r| !r.base_sha.is_empty() && !r.head_sha.is_empty());
                             if let (true, Some(held)) = (refs_ok && files.iter().any(|f| f.missing), held) {
-                                fn key(f: &FileDiff) -> (&str, &str, bool, bool, bool) {
-                                    (&f.old_path, &f.new_path, f.new_file, f.deleted_file, f.renamed_file)
-                                }
-                                let real: HashMap<_, _> = held.iter().filter(|f| !f.missing).map(|f| (key(f), f)).collect();
-                                for file in files.iter_mut().filter(|f| f.missing) {
-                                    if let Some(good) = real.get(&key(file)) {
-                                        *file = (**good).clone();
+                                fn unique(files: &[FileDiff]) -> HashMap<(&str, &str, bool, bool, bool), Option<usize>> {
+                                    let mut seen = HashMap::new();
+                                    for (i, file) in files.iter().enumerate() {
+                                        seen.entry((file.old_path.as_str(), file.new_path.as_str(), file.new_file, file.deleted_file, file.renamed_file))
+                                            .and_modify(|at| *at = None)
+                                            .or_insert(Some(i));
                                     }
+                                    seen
+                                }
+                                let old = unique(held);
+                                let mut replacements = Vec::new();
+                                for (key, index) in unique(&files) {
+                                    if let Some(i) = index
+                                        && files[i].missing
+                                        && let Some(&Some(j)) = old.get(&key)
+                                        && !held[j].missing
+                                        && (!held[j].diff.is_empty() || held[j].too_large)
+                                    {
+                                        replacements.push((i, j));
+                                    }
+                                }
+                                for (i, j) in replacements {
+                                    files[i] = held[j].clone();
                                 }
                             }
                             let unchanged = same_refs && held.is_some_and(|held| **held == files);
@@ -4205,6 +4219,9 @@ pub(crate) mod diff_refresh {
             }
             .prepared()
         };
+        fn key(f: &FileDiff) -> (&str, &str, bool, bool, bool) {
+            (&f.old_path, &f.new_path, f.new_file, f.deleted_file, f.renamed_file)
+        }
         let mut seed = 0x1234_5678_9abc_def1u64;
         let mut store = store(&[], None);
         let mut seen: BTreeSet<&'static str> = BTreeSet::new();
@@ -4233,13 +4250,7 @@ pub(crate) mod diff_refresh {
                     let (label, file) = cases[pick].clone();
                     let mut landed = base.clone();
                     landed[at] = file;
-                    let duplicate = base.iter().enumerate().any(|(j, f)| j != at && f.old_path == base[at].old_path && f.new_path == base[at].new_path);
-                    let next = if label == "missing" && duplicate {
-                        Some(DiffRefs { head_sha: format!("{}!", base_refs.head_sha), ..base_refs.clone() })
-                    } else {
-                        refs.clone()
-                    };
-                    (landed, next, label)
+                    (landed, refs.clone(), label)
                 }
                 1 => {
                     let at = rnd(&mut seed, base.len());
@@ -4291,7 +4302,11 @@ pub(crate) mod diff_refresh {
             seen.insert(label);
             land(&mut store, landed.clone(), landed_refs.clone());
             let now = store.diffs["mr"].value().unwrap().clone();
-            if label == "missing" && landed_refs == refs {
+            let unique = label == "missing" && {
+                let miss = landed.iter().find(|f| f.missing).expect("one missing file");
+                base.iter().filter(|f| key(f) == key(miss)).count() == 1 && landed.iter().filter(|f| key(f) == key(miss)).count() == 1
+            };
+            if unique && landed_refs == refs {
                 assert!(Rc::ptr_eq(&held, &now), "round {round} ({label}): the held Rc stays");
                 assert_eq!(now.as_slice(), base.as_slice(), "round {round} ({label}): the base stays");
             } else {

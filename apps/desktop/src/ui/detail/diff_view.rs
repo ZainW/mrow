@@ -4231,4 +4231,53 @@ pub(crate) mod tests {
         frames(&mut rt);
         assert_eq!(v_marks(&rt), vec![top], "v marks the commit on screen");
     }
+
+    #[test]
+    fn incomplete_commits_stay_in_one_window() {
+        let _serial = crate::test_support::serial();
+        for early in [false, true] {
+            for how in ["refresh", "edit", "auto"] {
+                let (mut rt, id) = stream_reading(DiffMode::Unified);
+                prefs::update(|p| p.experimental_commits_while_loading = early);
+                let mut commits = crate::fixtures::commits();
+                commits[0].files[0].missing = true;
+                stream_send(&mut rt, &id, crate::data::forge::CommitsRead::List(commits, Some(crate::data::models::Cut::Oldest)));
+                let held = rt.state.store.commits[&id].value().expect("the incomplete set").clone();
+                assert!(held.incomplete() && held.early == early, "early={early} {how}: the fixture is incomplete");
+                let item = rt.state.store.selected().expect("a selected request").clone();
+                let sha = held.commits[0].sha.clone();
+                rt.update(|s, _| assert!(s.store.set_commit_mark(&item, &sha, Some(crate::data::models::CommitMark::Viewed))));
+                focus_card(&mut rt);
+                rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Commit(Some(2))));
+                frames(&mut rt);
+                nudge(&mut rt, 120.0);
+                frames(&mut rt);
+                let at = |rt: &Runtime<App>| (rt.scroll_offset_f64(&scroll_key(&id)).map(|o| o.1.round()), rt.state.spies.get(&id).and_then(|s| s.commit));
+                let before = at(&rt);
+                assert!(before.0.is_some_and(|y| y > 0.0), "early={early} {how}: a nonzero scroll before {before:?}");
+                assert!(before.1.is_some(), "early={early} {how}: the spy sees a commit before {before:?}");
+                assert_eq!(v_marks(&rt), vec![0], "early={early} {how}: the mark is on commit 0");
+                let request = rt.state.store.commits_request(&id).expect("its commits request");
+                match how {
+                    "refresh" => rt.update(|s, _| s.store.refresh()),
+                    "auto" => rt.update(|s, _| s.store.refresh_auto()),
+                    _ => rt.update(|s, _| {
+                        s.store.bg.send(crate::data::store::Msg::Edited { result: Ok(()), message: "Saved".into(), ticket: 1 });
+                    }),
+                }
+                frames(&mut rt);
+                assert_eq!(rt.state.store.commits_request(&id), Some(request), "early={early} {how}: no new commit request");
+                let after = rt.state.store.commits.get(&id).and_then(Loadable::value).expect("the set stays loaded");
+                assert!(Rc::ptr_eq(&held, after), "early={early} {how}: the same incomplete set stays");
+                assert!(after.incomplete() && after.early == early, "early={early} {how}: still incomplete and early={early}");
+                assert!(
+                    !rt.elements().iter().any(|e| { e.key.as_deref() == Some("marks-wait") || e.text.as_deref() == Some("Loading this commit’s files…") }),
+                    "early={early} {how}: nothing loads"
+                );
+                assert_eq!(at(&rt), before, "early={early} {how}: reading position stays");
+                assert_eq!(v_marks(&rt), vec![0], "early={early} {how}: the mark stays");
+                assert_eq!(rt.state.store.commit_mark(&item, &sha), Some(crate::data::models::CommitMark::Viewed), "early={early} {how}: the store mark stays");
+            }
+        }
+    }
 }

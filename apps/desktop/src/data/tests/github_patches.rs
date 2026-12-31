@@ -851,3 +851,42 @@ fn missing_versions_keep_viewed_identity() {
         }
     }
 }
+
+#[test]
+fn refresh_keeps_only_unambiguous_changes() {
+    let _dir = Dir::new("github-patches-unambiguous");
+    prefs::set_ephemeral(Some(prefs::Prefs::default()));
+    let item = item(100);
+    let (base, head) = ("a".repeat(40), "c".repeat(40));
+    let refs = DiffRefs { base_sha: base.clone(), start_sha: base.clone(), head_sha: head.clone() };
+    let (miss, _) = missing_version(&item, &base, &head, |_| {});
+    let (good, _, _) = pull(&item, pull_replies(&hundred(&[small("p/005.rs")]), &[]));
+    let good = good[0].clone();
+    let blank = FileDiff { diff: String::new(), ..good.clone() }.prepared();
+    let other = FileDiff { diff: RECOVERED.into(), ..good.clone() }.prepared();
+    let too_large = FileDiff { diff: String::new(), too_large: true, ..good.clone() }.prepared();
+    let renamed = FileDiff { renamed_file: true, ..good.clone() }.prepared();
+    let miss_renamed = FileDiff { renamed_file: true, ..miss.clone() }.prepared();
+    let land = |held: Vec<FileDiff>, got: Vec<FileDiff>| {
+        let mut store = Store::default();
+        store.bg.inert = true;
+        store.land_diffs(&item.id, Ok((held, Some(refs.clone()))));
+        store.poll(0.0);
+        store.land_diffs(&item.id, Ok((got, Some(refs.clone()))));
+        store.poll(0.0);
+        store.diffs.get(&item.id).and_then(|d| d.value()).expect("shown files").to_vec()
+    };
+    assert_eq!(land(vec![blank], vec![miss.clone()]), vec![miss.clone()], "blank held does not replace missing");
+    assert_eq!(land(vec![too_large.clone()], vec![miss.clone()]), vec![too_large], "too_large held replaces missing");
+    assert_eq!(land(vec![good.clone(), other], vec![miss.clone()]), vec![miss.clone()], "duplicate held is ambiguous");
+    assert_eq!(land(vec![good.clone(), miss.clone()], vec![miss.clone()]), vec![miss.clone()], "held nonmissing and missing duplicate is ambiguous");
+    assert_eq!(
+        land(vec![good.clone()], vec![miss.clone(), good.clone()]),
+        vec![miss.clone(), good.clone()],
+        "incoming nonmissing and missing duplicate is ambiguous"
+    );
+    assert_eq!(land(vec![good.clone()], vec![miss.clone(), miss.clone()]), vec![miss.clone(), miss.clone()], "incoming duplicate is ambiguous");
+    assert_eq!(land(vec![renamed.clone()], vec![miss.clone()]), vec![miss.clone()], "different status does not match");
+    assert_eq!(land(vec![good.clone(), renamed], vec![miss.clone()]), vec![good.clone()], "different status does not make a duplicate");
+    assert_eq!(land(vec![good.clone()], vec![miss.clone(), miss_renamed.clone()]), vec![good, miss_renamed], "different status does not interfere");
+}

@@ -1485,9 +1485,9 @@ fn set_viewed(s: &mut App, item: &MergeRequest, file: &FileDiff, now: bool) {
     } else {
         s.store.set_viewed(now, file, item);
     }
-    if now {
+    if now && (!file.missing || guide::viewed(s, file, item) == Viewed::Yes) {
         s.collapsed.insert(key);
-    } else {
+    } else if !now {
         s.collapsed.remove(&key);
     }
 }
@@ -3735,6 +3735,28 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_file_without_a_blob_sha_is_not_folded_when_marked() {
+        let _serial = crate::test_support::serial();
+        let mut files = quick_files();
+        files[0].missing = true;
+        files[0].diff.clear();
+        files[0] = files[0].clone().prepared();
+        let marked = files.clone();
+        let mut rt = changes(files, |app, item| {
+            app.store.diff_refs.insert(
+                item.id.clone(),
+                crate::data::models::DiffRefs { base_sha: "a07c3e".into(), start_sha: "a07c3e".into(), head_sha: "5e1f0a9c2b7d".into() },
+            );
+        });
+        rt.update(|s, _| {
+            let item = s.store.selected().unwrap().clone();
+            set_viewed(s, &item, &marked[0], true);
+            assert_eq!(guide::viewed(s, &marked[0], &item), Viewed::No);
+            assert!(!s.is_collapsed(&item, &marked[0].id()));
+        });
+    }
+
+    #[test]
     fn start_with_goes_to_the_first_file_not_viewed_among_those_shown() {
         let _serial = crate::test_support::serial();
         let files = quick_files();
@@ -4169,6 +4191,18 @@ mod tests {
         rt.elements().into_iter().find(|e| e.key.as_deref() == Some("segment1") && e.label.as_deref() == Some("Commits")).expect("the Commits segment");
         press(&mut rt, "segment1");
         assert!(prefs::read(|p| p.commits_mode), "clicking Commits turns commits mode on");
-        rt.state.store.commits_request(&id).expect("entering Commits retries the missing set");
+        let request = rt.state.store.commits_request(&id).expect("entering Commits retries the missing set");
+        rt.update(|s, _| {
+            s.store.bg.send(crate::data::store::Msg::Commits { id: id.clone(), request, read: crate::data::forge::CommitsRead::Failed("HTTP 502".into()) })
+        });
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        let again = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("load-again")).expect("Try Again is visible");
+        assert_eq!(again.accessible_name.as_deref(), Some("Try loading the commits again"));
+        assert!(says(&rt, "Try Again"));
+        press(&mut rt, "load-again");
+        let retried = rt.state.store.commits_request(&id).expect("Try Again asks again");
+        assert!(retried > request, "Try Again starts a new request");
     }
 }
