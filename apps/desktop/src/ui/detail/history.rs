@@ -171,13 +171,21 @@ pub(crate) fn back(s: &mut App, tx: &mut Tx) {
     }
     let id = s.store.selected_id.clone().unwrap();
     let place = s.review_history.past.get_mut(&id).and_then(VecDeque::pop_back).unwrap();
-    if place.tab == Tab::Changes && commits::on() != place.commits {
+    let was_commits = commits::on();
+    if place.tab == Tab::Changes && was_commits != place.commits {
         prefs::update(|p| p.commits_mode = place.commits);
     }
     s.store.scope = place.scope;
     go_untracked(s, tx, Jump::Tab(place.tab));
     let_go(s, &id, place.tab);
     let key = if place.tab == Tab::Changes { diff_view::scroll_key(&id) } else { scroll_key(&id, place.tab) };
+    if place.tab == Tab::Changes {
+        if was_commits != place.commits {
+            diff_view::invalidate_all(s, &id);
+        } else {
+            diff_view::invalidate(s, &id);
+        }
+    }
     let user_turn = s.review_history.user_turn(&id);
     s.spies.entry(id).or_default().hunks.restore(place.hunk, user_turn);
     tx.scroll_to_instant(key, place.offset[0], place.offset[1]);

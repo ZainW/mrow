@@ -66,6 +66,7 @@ pub(super) fn mode_switch(k: &Kit, commits: bool) -> El {
             prefs::update(|p| p.commits_mode = commits);
             if let Some(item) = s.store.selected().cloned() {
                 s.spies.remove(&item.id);
+                diff_view::invalidate_all(s, &item.id);
                 if commits {
                     let again = matches!(s.store.commits.get(&item.id), Some(Loadable::Failed(_)))
                         || s.store.commits.get(&item.id).and_then(Loadable::value).is_some_and(|set| set.incomplete());
@@ -389,7 +390,13 @@ pub fn step(s: &mut App, tx: &mut Tx, by: i64) -> bool {
 pub fn toggle_viewed(s: &mut App, id: &str) {
     let Some(item) = s.store.item(id).cloned() else { return };
     let Some(Loadable::Loaded(set)) = s.store.commits.get(id).cloned() else { return };
-    let Some(c) = here(s, id).map(|c| c.min(set.commits.len().saturating_sub(1))).filter(|_| !set.commits.is_empty()) else {
+    let strict = diff_view::strict(s, id);
+    let c = if strict {
+        let Some(c) = diff_view::current_commit(s, id) else { return };
+        c
+    } else if let Some(c) = here(s, id).map(|c| c.min(set.commits.len().saturating_sub(1))).filter(|_| !set.commits.is_empty()) {
+        c
+    } else {
         s.store.show("Press ] to go to a commit first.");
         return;
     };
@@ -399,4 +406,7 @@ pub fn toggle_viewed(s: &mut App, id: &str) {
         return;
     }
     toggle_mark(s, &item, &commit.sha, CommitMark::Viewed);
+    if strict {
+        diff_view::invalidate(s, id);
+    }
 }

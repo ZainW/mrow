@@ -144,6 +144,8 @@ pub struct Spy {
     pub(super) tops: [Option<usize>; 2],
     /// The reader's turn at a landing. Until the next, each window goes by its own of `tops`, not the shared `commit`.
     landed: Option<u64>,
+    /// Once two windows show this request, keep deciding Commits v from the local screen until the spy resets.
+    strict: bool,
     /// How many rows of the file at the top are over the view.
     row: usize,
     talk: usize,

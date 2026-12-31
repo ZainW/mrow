@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use rune::{Color, El, GrowthSpec, Key, KeyEvent, ScrollAnchor, ScrollSpec, Span, TextStyle, Tx, col, el, icon, rich, row, rule, text};
@@ -97,6 +97,33 @@ impl Entries {
     }
 }
 
+#[derive(Clone)]
+struct Revision(u64, Weak<Vec<FileDiff>>);
+
+impl Revision {
+    fn same(&self, other: &Self) -> bool {
+        self.0 == other.0 && Weak::ptr_eq(&self.1, &other.1)
+    }
+}
+
+#[derive(Default)]
+struct Reader {
+    rows: Option<std::ops::Range<usize>>,
+    drawn: Option<Revision>,
+    wait: u64,
+}
+
+impl Reader {
+    fn clear(&mut self) {
+        self.drawn = None;
+        self.wait = self.wait.wrapping_add(1);
+    }
+
+    fn current(&self, rev: &Revision) -> bool {
+        self.drawn.as_ref().is_some_and(|d| d.same(rev))
+    }
+}
+
 #[derive(Default)]
 pub struct State {
     shown: HashMap<String, Shown>,
@@ -123,6 +150,8 @@ struct Shown {
     picked: Side,
     /// The revision right after a growth and the one to keep giving while it's still that, so Rune keeps the text selection.
     kept: Option<(u64, u64)>,
+    /// Each window's visible rows and the layout it last drew; only Commits v reads these.
+    readers: [Reader; 2],
 }
 
 impl State {
@@ -140,6 +169,74 @@ impl State {
     #[cfg(test)]
     pub fn of(&self, id: &str) -> Option<&DiffState> {
         self.shown.get(id).map(|shown| &shown.diff)
+    }
+}
+
+fn reader_slot(s: &App) -> usize {
+    usize::from(s.windows.here().is_some())
+}
+
+pub(crate) fn strict(s: &mut App, id: &str) -> bool {
+    let both = s.windows.both(id, s.store.selected_id.as_deref());
+    let Some(spy) = s.spies.get_mut(id) else { return both };
+    spy.strict |= both;
+    spy.strict
+}
+
+pub(super) fn current_commit(s: &App, id: &str) -> Option<usize> {
+    let shown = s.diff_view.shown.get(id)?;
+    let reader = &shown.readers[reader_slot(s)];
+    if !reader.current(&shown.revision()) {
+        return None;
+    }
+    if !Rc::ptr_eq(&shown.files, changed_files(s, id)?) {
+        return None;
+    }
+    let set = s.store.commits.get(id).and_then(Loadable::value).filter(|_| commits::on())?;
+    let c = shown.owner(set, reader.rows.as_ref()?.start)?;
+    set.commits.get(c)?;
+    Some(c)
+}
+
+pub(super) fn invalidate(s: &mut App, id: &str) {
+    let slot = reader_slot(s);
+    if let Some(shown) = s.diff_view.shown.get_mut(id) {
+        shown.readers[slot].clear();
+    }
+}
+
+pub(super) fn invalidate_all(s: &mut App, id: &str) {
+    if let Some(shown) = s.diff_view.shown.get_mut(id) {
+        shown.readers.iter_mut().for_each(Reader::clear);
+    }
+}
+
+fn leave(s: &mut App, id: &str, slot: usize) {
+    if s.spies.get(id).is_some_and(|spy| spy.strict)
+        && let Some(shown) = s.diff_view.shown.get_mut(id)
+    {
+        let reader = &mut shown.readers[slot];
+        reader.rows = None;
+        reader.clear();
+    }
+}
+
+pub(crate) fn reopen_review(s: &mut App, id: &str) {
+    if let Some(shown) = s.diff_view.shown.get_mut(id) {
+        let reader = &mut shown.readers[1];
+        reader.rows = None;
+        reader.clear();
+    }
+}
+
+fn acknowledge(s: &mut App, id: &str, rev: &Revision, slot: usize, wait: u64) {
+    let Some(shown) = s.diff_view.shown.get_mut(id) else { return };
+    if !shown.revision().same(rev) {
+        return;
+    }
+    let reader = &mut shown.readers[slot];
+    if reader.wait == wait {
+        reader.drawn = Some(rev.clone());
     }
 }
 
@@ -172,6 +269,17 @@ fn focus(tx: &Tx, id: &str) -> Option<Focus> {
 }
 
 impl Shown {
+    fn revision(&self) -> Revision {
+        Revision(self.diff.keys_rev(), Rc::downgrade(&self.files))
+    }
+
+    fn owner(&self, set: &CommitSet, row: usize) -> Option<usize> {
+        match self.entries.at(self.diff.row_meta(row)?.file)? {
+            Entry::Section(c) => Some(c),
+            Entry::File(f) => set.owner.get(f).copied(),
+        }
+    }
+
     fn line(&self, e: usize, l: usize) -> Option<LineRef> {
         patch::at(self.files.get(self.entries.file(e)?)?.lines.get(l)?)
     }
@@ -407,7 +515,7 @@ fn outside(s: &App, item: &MergeRequest) -> bool {
     commentable(s, item) && item.kind().comments_outside_diff()
 }
 
-pub(super) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
+pub(crate) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
     let shows = s.store.item(id).and_then(|item| {
         let files = changed_files(s, id)?.clone();
         let entries = page_rows(s, item).entries;
@@ -736,6 +844,9 @@ impl Shown {
 
 fn ready<'a>(s: &'a mut App, tx: &mut Tx, id: &str) -> Option<&'a mut Shown> {
     sync(s, tx, id);
+    if strict(s, id) {
+        invalidate(s, id);
+    }
     s.diff_view.shown.get_mut(id)
 }
 
@@ -990,6 +1101,9 @@ pub(super) fn page(s: &App, page: &Rc<Page>, lists: &PageRows, open: Tab) -> Opt
         return None;
     }
     let panel = col().key(super::scroll_key(&id, Tab::Changes)).w_full().min_h(0.0);
+    let win_slot = reader_slot(s);
+    let reset = id.clone();
+    let panel = panel.on_unmount(move |s: &mut App, _: &mut Tx| leave(s, &reset, win_slot));
     let rows = lists.rows.clone();
     let list = list_rows(&rows)?;
     let end = list.end;
@@ -1019,7 +1133,19 @@ pub(super) fn page(s: &App, page: &Rc<Page>, lists: &PageRows, open: Tab) -> Opt
     if open != Tab::Changes {
         return Some(panel.hidden(true).child(body));
     }
-    Some(panel.grow(1.0).role("tabpanel").label(Tab::Changes.title()).child(body))
+    let rev = shown.revision();
+    let wait = shown.readers[win_slot].wait;
+    let strict = s.spies.get(&id).is_some_and(|spy| spy.strict) || s.windows.both(&id, s.store.selected_id.as_deref());
+    let draw = (strict && !shown.readers[win_slot].current(&rev)).then(|| {
+        let (id, rev) = (id.clone(), rev.clone());
+        el().key(format!("pending-draw-{win_slot}-{:x}-{:p}-{wait}", rev.0, rev.1.as_ptr())).absolute(0.0, 0.0).size(0.0, 0.0).inert().on_mount(
+            move |s: &mut App, tx: &mut Tx| {
+                tx.live_only();
+                acknowledge(s, &id, &rev, win_slot, wait);
+            },
+        )
+    });
+    Some(panel.child(body).children(draw).grow(1.0).role("tabpanel").label(Tab::Changes.title()))
 }
 
 pub(super) fn list_rows(rows: &[Row]) -> Option<std::ops::Range<usize>> {
@@ -1508,6 +1634,8 @@ fn last_in_thread(s: &App, id: &str, thread: &str) -> Option<&'static str> {
 fn spied(s: &mut App, id: &str, rows: std::ops::Range<usize>) -> bool {
     let set = s.store.commits.get(id).and_then(Loadable::value).filter(|_| commits::on());
     let Some(shown) = s.diff_view.shown.get(id) else { return false };
+    let win_slot = reader_slot(s);
+    let both = s.windows.both(id, s.store.selected_id.as_deref());
     let (diff, entries) = (&shown.diff, &shown.entries);
     let spy = s.spies.entry(id.to_string()).or_default();
     let first = diff.row_meta(rows.start);
@@ -1545,6 +1673,10 @@ fn spied(s: &mut App, id: &str, rows: std::ops::Range<usize>) -> bool {
             spy.thread[slot(Tab::Changes)] = None;
             unmarked = true;
         }
+    }
+    spy.strict |= both;
+    if let Some(shown) = s.diff_view.shown.get_mut(id) {
+        shown.readers[win_slot].rows = (!rows.is_empty()).then(|| rows.clone());
     }
     unmarked
 }
