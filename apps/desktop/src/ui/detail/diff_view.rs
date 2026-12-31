@@ -4506,4 +4506,130 @@ pub(crate) mod tests {
             }
         }
     }
+
+    fn two_frames(rt: &mut Runtime<App>) {
+        for _ in 0..20 {
+            rt.frame(1.0 / 60.0);
+            let keys: Vec<String> = rt.shared_window_keys().into_iter().map(str::to_owned).collect();
+            for key in keys {
+                rt.with_window(&key, |w| w.frame(1.0 / 60.0)).expect("the review window is open");
+            }
+        }
+    }
+
+    fn two_key(rt: &mut Runtime<App>, win: Option<&str>, ev: KeyEvent) {
+        match win {
+            None => rt.key(ev),
+            Some(key) => {
+                rt.with_window(key, |w| w.key(ev)).expect("the review window is open");
+            }
+        }
+        two_frames(rt);
+    }
+
+    fn two_letter(rt: &mut Runtime<App>, win: Option<&str>, c: char) {
+        two_key(rt, win, KeyEvent::from(Key::Text(c.to_string().into())));
+    }
+
+    fn two_back(rt: &mut Runtime<App>, win: Option<&str>) {
+        two_key(rt, win, KeyEvent { key: Key::Command('['), mods: Mods { cmd: true, ..Default::default() } });
+    }
+
+    fn two_jump(rt: &mut Runtime<App>, win: Option<&str>, jump: super::super::Jump) {
+        match win {
+            None => rt.update(|s, tx| super::super::go(s, tx, jump)),
+            Some(key) => {
+                rt.with_window(key, move |w| w.update(move |s, tx| super::super::go(s, tx, jump))).expect("the review window is open");
+            }
+        }
+        two_frames(rt);
+    }
+
+    fn two_top(rt: &mut Runtime<App>, win: Option<&str>, id: &str) -> Option<usize> {
+        let read = |w: &Runtime<App>| {
+            let top = direct_rows(w, id).into_iter().next()?.0;
+            commit_for_row_key(&w.state, id, &top)
+        };
+        match win {
+            None => read(rt),
+            Some(key) => rt.with_window(key, |w| read(w)).expect("the review window is open"),
+        }
+    }
+
+    fn two_commits(streaming: bool) -> (Runtime<App>, String, String) {
+        let (mut rt, id) = stream_reading(DiffMode::Unified);
+        prefs::update(|p| p.experimental_commits_while_loading = streaming);
+        if streaming {
+            stream_send(&mut rt, &id, stream_list());
+            stream_send(&mut rt, &id, stream_files(0..5));
+        } else {
+            stream_send(&mut rt, &id, stream_full());
+        }
+        focus_card(&mut rt);
+        prefs::update(|p| p.experimental_windows = true);
+        let open = id.clone();
+        rt.update(move |s, tx| crate::ui::windows::open(s, tx, &open));
+        two_frames(&mut rt);
+        let key = crate::ui::windows::key_of(&id);
+        (rt, id, key)
+    }
+
+    #[test]
+    fn two_windows_unfold_clears_peer_hunk_aim() {
+        let _serial = crate::test_support::serial();
+        for streaming in [false, true] {
+            for review_acts in [false, true] {
+                for c in [2usize, 3, 4] {
+                    let (mut rt, id, key) = two_commits(streaming);
+                    let (actor, reader) = if review_acts { (Some(key.as_str()), None) } else { (None, Some(key.as_str())) };
+                    two_jump(&mut rt, actor, super::super::Jump::Commit(Some(1)));
+                    two_letter(&mut rt, actor, 'v');
+                    assert_eq!(v_marks(&rt), vec![1], "streaming={streaming} review_acts={review_acts} c={c}: actor marked commit 1");
+                    two_jump(&mut rt, actor, super::super::Jump::Commit(Some(1)));
+                    two_jump(&mut rt, reader, super::super::Jump::Commit(Some(c)));
+                    two_letter(&mut rt, reader, 'l');
+                    two_letter(&mut rt, actor, 'l');
+                    let target = two_top(&mut rt, reader, &id);
+                    assert_eq!(target, Some(1), "streaming={streaming} review_acts={review_acts} c={c}: clipped screen target after the peer unfolds");
+                    assert_eq!(v_marks(&rt), vec![1], "streaming={streaming} review_acts={review_acts} c={c}: commit 1 is still marked before v");
+                    two_letter(&mut rt, reader, 'v');
+                    assert_eq!(
+                        v_marks(&rt),
+                        Vec::<usize>::new(),
+                        "streaming={streaming} review_acts={review_acts} c={c}: v toggles the clipped commit 1, not the stale hunk aim {c}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn two_windows_back_mode_switch_clears_peer_files_aim() {
+        let _serial = crate::test_support::serial();
+        for streaming in [false, true] {
+            for review_acts in [false, true] {
+                let (mut rt, id, key) = two_commits(streaming);
+                let (actor, reader) = if review_acts { (Some(key.as_str()), None) } else { (None, Some(key.as_str())) };
+                two_jump(&mut rt, actor, super::super::Jump::Commit(Some(1)));
+                two_jump(&mut rt, actor, super::super::Jump::File(Some(1)));
+                for n in [1usize, 2, 3] {
+                    two_letter(&mut rt, reader, 'l');
+                    two_back(&mut rt, actor);
+                    assert!(commits::on(), "streaming={streaming} review_acts={review_acts} n={n}: Back turns Commits on");
+                    let target = two_top(&mut rt, reader, &id);
+                    assert_eq!(target, Some(0), "streaming={streaming} review_acts={review_acts} n={n}: clipped screen target after Back");
+                    assert!(v_marks(&rt).is_empty(), "streaming={streaming} review_acts={review_acts} n={n}: no mark before v");
+                    two_letter(&mut rt, reader, 'v');
+                    assert_eq!(
+                        v_marks(&rt),
+                        vec![0],
+                        "streaming={streaming} review_acts={review_acts} n={n}: v marks the clipped commit 0, not the stale Files aim"
+                    );
+                    two_letter(&mut rt, reader, 'v');
+                    assert!(v_marks(&rt).is_empty(), "streaming={streaming} review_acts={review_acts} n={n}: second v clears commit 0");
+                    two_jump(&mut rt, actor, super::super::Jump::File(Some(1)));
+                }
+            }
+        }
+    }
 }

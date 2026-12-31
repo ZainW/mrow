@@ -37,7 +37,7 @@ pub(super) fn key_for_file(item: &MergeRequest, set: &CommitSet, f: usize) -> St
     open_key(item, &set.commits[set.owner[f]])
 }
 
-fn folded(s: &App, item: &MergeRequest, set: &CommitSet, c: usize) -> bool {
+pub(super) fn folded(s: &App, item: &MergeRequest, set: &CommitSet, c: usize) -> bool {
     let commit = &set.commits[c];
     s.store.commit_mark(item, &commit.sha).is_some() && !s.commits_open.contains(&open_key(item, commit))
 }

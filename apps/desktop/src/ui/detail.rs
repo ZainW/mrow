@@ -1265,6 +1265,9 @@ fn open_file(s: &mut App, id: &str, files: &Rc<Vec<FileDiff>>, f: usize) {
     let set = s.store.commits.get(id).and_then(Loadable::value).filter(|_| commits::on()).cloned();
     let key = match set.zip(s.store.item(id).cloned()) {
         Some((set, item)) => {
+            if commits::folded(s, &item, &set, set.owner[f]) {
+                s.windows.each_peer_spy(id, |spy| spy.hunks.clear());
+            }
             s.commits_open.insert(commits::key_for_file(&item, &set, f));
             commits::fold_key(&item, &set, f)
         }

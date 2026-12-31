@@ -173,6 +173,10 @@ pub(crate) fn back(s: &mut App, tx: &mut Tx) {
     let place = s.review_history.past.get_mut(&id).and_then(VecDeque::pop_back).unwrap();
     if place.tab == Tab::Changes && commits::on() != place.commits {
         prefs::update(|p| p.commits_mode = place.commits);
+        let ids: Vec<String> = crate::ui::windows::on_screen(s).into_iter().map(str::to_owned).collect();
+        for id in ids {
+            s.windows.each_peer_spy(&id, |spy| spy.reset_aims());
+        }
     }
     s.store.scope = place.scope;
     go_untracked(s, tx, Jump::Tab(place.tab));
