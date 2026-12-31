@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use super::cache::Disk;
 use super::cli::{Cli, paged_rest, pages, parallel, parallel_map};
 use super::diff::{DiffLine, LineKind};
-use super::forge::{Forge, QueueResult};
+use super::forge::{Forge, LineCommentAnswer, QueueResult, same_field};
 use super::models::*;
 use super::stack::{Direction, Part};
 
@@ -1102,8 +1102,20 @@ pub fn comment(item: &MergeRequest, body: &str) -> Result<(), String> {
     item.cli().send(&format!("repos/{}/issues/{}/comments", item.project_path, item.iid), "POST", &json!({ "body": body })).map(drop)
 }
 
-pub fn comment_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, from: Option<&CommentRange>, refs: &DiffRefs, body: &str) -> Result<(), String> {
-    item.cli().send(&format!("{}/comments", base(item)), "POST", &review_comment(file, line, from, refs, body)?).map(drop)
+pub fn comment_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, from: Option<&CommentRange>, refs: &DiffRefs, body: &str) -> LineCommentAnswer {
+    let sent = review_comment(file, line, from, refs, body)?;
+    let raw = item.cli().send(&format!("{}/comments", base(item)), "POST", &sent)?;
+    let Ok(answer) = serde_json::from_slice::<Value>(&raw) else { return Ok(None) };
+    if answer.get("commit_id").is_some_and(|c| c != &sent["commit_id"]) {
+        return Ok(None);
+    }
+    let same = ["path", "line", "side", "start_line", "start_side"].iter().all(|k| same_field(&answer, &sent, &[k]));
+    if !same || answer["body"].as_str().is_none_or(str::is_empty) {
+        return Ok(None);
+    }
+    let Ok(comment) = serde_json::from_value::<GhComment>(answer) else { return Ok(None) };
+    let mut threads = threads_of(vec![], vec![comment], vec![], None, None);
+    Ok((threads.len() == 1).then(|| threads.remove(0)))
 }
 
 pub(super) fn review_comment(file: &FileDiff, line: &DiffLine, from: Option<&CommentRange>, refs: &DiffRefs, body: &str) -> Result<Value, String> {

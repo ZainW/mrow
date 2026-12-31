@@ -5,6 +5,9 @@ use super::forge::Forge;
 use super::gitlab::{ActivityNote, request_notes};
 use super::models::*;
 
+mod line_comments;
+mod line_unlisted;
+
 mod review_stacks {
     use super::super::stack::Direction;
     use super::*;

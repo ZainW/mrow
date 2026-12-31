@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use super::cache::Disk;
 use super::cli::{Cli, paged_rest, pages, parallel};
 use super::diff::{DiffLine, LineKind};
-use super::forge::{Forge, QueueResult};
+use super::forge::{Forge, LineCommentAnswer, QueueResult, same_field};
 use super::models::*;
 use super::stack::{Direction, Part};
 
@@ -795,8 +795,20 @@ pub fn comment(item: &MergeRequest, body: &str) -> Result<(), String> {
     item.cli().send(&format!("{}/notes", base(item)), "POST", &json!({ "body": body })).map(drop)
 }
 
-pub fn comment_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, from: Option<&CommentRange>, refs: &DiffRefs, body: &str) -> Result<(), String> {
-    item.cli().send(&format!("{}/discussions", base(item)), "POST", &json!({ "body": body, "position": line_position(file, line, from, refs) })).map(drop)
+fn placeable(answer: &Value, sent: &Value) -> bool {
+    let same = |path: &[&str]| same_field(answer, sent, path);
+    ["old_path", "new_path", "old_line", "new_line", "head_sha"].iter().all(|k| same(&[k]))
+        && (sent.get("line_range").is_none()
+            || ["start", "end"].iter().all(|end| ["old_line", "new_line", "type"].iter().all(|k| same(&["line_range", end, k]))))
+}
+
+pub fn comment_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, from: Option<&CommentRange>, refs: &DiffRefs, body: &str) -> LineCommentAnswer {
+    let sent = json!({ "body": body, "position": line_position(file, line, from, refs) });
+    let raw = item.cli().send(&format!("{}/discussions", base(item)), "POST", &sent)?;
+    let Ok(answer) = serde_json::from_slice::<Value>(&raw) else { return Ok(None) };
+    let note = &answer["notes"][0];
+    let ok = note["body"].as_str().is_some_and(|t| !t.is_empty()) && placeable(&note["position"], &sent["position"]);
+    Ok(ok.then(|| serde_json::from_value(answer).ok().map(discussion)).flatten())
 }
 
 /// Where a comment on `line` goes; `from` is the first line of one on several, which GitLab
