@@ -2391,10 +2391,19 @@ mod tests {
         assert!(rt.find_by_role("status", "Asking GitLab…").is_err());
         assert!(rt.find_by_role("status", "Asking GitHub…").is_err());
         assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("Gathering your reviews…")), "the detail stops gathering");
-        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("No reviews waiting on you.")), "both lists are in and empty");
-        assert!(
-            rt.elements().iter().any(|e| e.text.as_deref() == Some("You’re caught up. New review requests will show up here.")),
-            "the detail is caught up too"
-        );
+        let shows_empty = |rt: &Runtime<App>, stage: &str| {
+            let has = |text: &str| rt.elements().iter().any(|e| e.text.as_deref() == Some(text));
+            assert!(has("No reviews waiting on you."), "sidebar shows the empty list {stage}");
+            assert!(has("You’re caught up. New review requests will show up here."), "detail is caught up {stage}");
+        };
+        shows_empty(&rt, "initially");
+        rt.update(|s, _| s.store.refresh());
+        frames(&mut rt);
+        assert!(rt.state.store.fetch_of(Forge::Github).is_some(), "GitHub is pending during the background refresh");
+        assert!(rt.state.store.fetch_of(Forge::Gitlab).is_some(), "GitLab is pending during the background refresh");
+        shows_empty(&rt, "during background refresh");
+        answer(&mut rt, Forge::Github, Ok(empty()));
+        answer(&mut rt, Forge::Gitlab, Ok(empty()));
+        shows_empty(&rt, "after background refresh");
     }
 }
