@@ -566,6 +566,7 @@ fn file_diff(f: RestDiff) -> FileDiff {
         renamed_file: f.renamed_file,
         deleted_file: f.deleted_file,
         too_large: f.too_large.unwrap_or(false),
+        missing: false,
         collapsed: f.collapsed.unwrap_or(false),
         generated_file: f.generated_file.unwrap_or(false),
         lines: Vec::new(),

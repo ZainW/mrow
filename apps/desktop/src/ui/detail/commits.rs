@@ -64,11 +64,16 @@ pub(super) fn mode_switch(k: &Kit, commits: bool) -> El {
                 return;
             }
             prefs::update(|p| p.commits_mode = commits);
+            let ids: Vec<String> = crate::ui::windows::on_screen(s).into_iter().map(str::to_owned).collect();
+            for id in ids {
+                s.windows.each_peer_spy(&id, |spy| spy.reset_aims());
+            }
             if let Some(item) = s.store.selected().cloned() {
                 s.spies.remove(&item.id);
                 if commits {
-                    let failed = matches!(s.store.commits.get(&item.id), Some(Loadable::Failed(_)));
-                    load(s, &item, failed);
+                    let again = matches!(s.store.commits.get(&item.id), Some(Loadable::Failed(_)))
+                        || s.store.commits.get(&item.id).and_then(Loadable::value).is_some_and(|set| set.incomplete());
+                    load(s, &item, again);
                 }
                 diff_view::to_top(s, tx, &item.id);
             }
@@ -178,6 +183,7 @@ fn toggle_mark(s: &mut App, item: &MergeRequest, sha: &str, want: CommitMark) {
         return;
     }
     s.commits_open.remove(&format!("{}|{sha}", item.id));
+    s.windows.each_peer_spy(&item.id, |spy| spy.hunks.clear());
 }
 
 fn skip_button(p: &Pal, item: &MergeRequest, sha: &str, mark: Option<CommitMark>) -> El {
@@ -302,11 +308,13 @@ pub(super) fn section(s: &App, p: &Pal, page: &Page, c: usize) -> El {
             line = line.child(text(said.join(" · ")).font(ui(12.0, 400.0)).color(p.secondary).single_line());
         }
         if n > 0 {
+            let item_id = item.id.clone();
             let files = Link::new(if fold { "Show Files" } else { "Hide Files" }).font(ui(12.0, MEDIUM)).on_press(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 if !s.commits_open.remove(&open_key) {
                     s.commits_open.insert(open_key.clone());
                 }
+                s.windows.each_peer_spy(&item_id, |spy| spy.hunks.clear());
             });
             line = line.child(files.build(&page.look.k).key("fold").role("button").expanded(!fold));
         }
@@ -353,7 +361,7 @@ pub(super) fn file_header(p: &Pal, page: &Page, f: usize) -> El {
     if file.deleted_file {
         name = name.child(chip(p, None, "Deleted", p.removed, None, false));
     }
-    name = name.child(el().grow(1.0)).child(counts(p, file.added, file.removed));
+    name = name.child(el().grow(1.0)).child(if file.missing { super::missing_label(p, page) } else { counts(p, file.added, file.removed) });
     row().key(format!("commit-file-{f}")).w_full().center_y().fill(p.paper).label(file.path().to_string()).child(name)
 }
 
@@ -381,9 +389,6 @@ pub fn step(s: &mut App, tx: &mut Tx, by: i64) -> bool {
 pub fn toggle_viewed(s: &mut App, id: &str) {
     let Some(item) = s.store.item(id).cloned() else { return };
     let Some(Loadable::Loaded(set)) = s.store.commits.get(id).cloned() else { return };
-    if s.spies.get(id).is_some_and(|spy| spy.pending_draw) {
-        return;
-    }
     let c = s.spies.get(id).and_then(|spy| spy.target(s, id, true)).filter(|&c| set.commits.get(c).is_some());
     let Some(c) = c else {
         s.store.show("Press ] to go to a commit first.");

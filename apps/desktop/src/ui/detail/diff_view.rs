@@ -487,15 +487,6 @@ pub(crate) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
     let grow =
         grows && entries.0.starts_with(&shown.entries.0) && shown.mode == mode && (0..shown.entries.0.len()).all(|e| shown.diff.collapsed(e) == folded[e]);
     if moved || turned.len() > 1 || rewrites(shown.mode, mode) {
-        if moved && !files_new && set.is_some() {
-            // A shared commit fold/unfold moves old files' rows, but a jump into a newly shown file keeps its aim.
-            let old = &shown.entries;
-            windows.each_spy(id, spies, |spy| {
-                if spy.hunks.aimed().is_some_and(|(f, _)| old.of(Entry::File(f)).is_some()) {
-                    spy.hunks.clear();
-                }
-            });
-        }
         if grow {
             shown.grow(&entries, &folded, was_laid_out);
         } else {
@@ -1081,6 +1072,20 @@ fn card(s: &App, page: &Rc<Page>, shown: &Shown) -> El {
         .code_font(code_font())
         .header_height(HEADER)
         .scroll_bar(true)
+        .labels({
+            let files = Rc::downgrade(&shown.diff.shared_files());
+            let page = page.clone();
+            move |label| {
+                let kit::DiffLabel::FileSummary { path, renamed_from, additions: 0, deletions: 0 } = label else { return None };
+                // `path` borrows from the kit's file; identity finds that commit's entry even when paths repeat.
+                let e = files.upgrade()?.iter().position(|file| std::ptr::eq(file.path(), path))?;
+                let f = page.entries.file(e)?;
+                page.files.get(f)?.missing.then(|| match renamed_from {
+                    Some(old) => format!("{path}, renamed from {old}, changes missing"),
+                    None => format!("{path}, changes missing"),
+                })
+            }
+        })
         .on_scroll_offset({
             let (watch, benched) = (s.review_history.watch(&id, Tab::Changes), s.bench.is_some());
             move |at| {
@@ -1362,14 +1367,19 @@ pub(crate) fn headed(p: &Pal, bar: El) -> El {
 fn note(s: &App, page: &Page, f: usize) -> El {
     let p = &page.look.p;
     let file = &page.files[f];
+    let said = unshown(&page.item, file);
     if page.commits.is_none()
         && image_diff::enabled()
         && image_diff::compares(file)
         && let Some(pictures) = image_diff::compare(s, p, &page.look.k, page, f)
     {
-        return el().w_full().child(pictures);
+        let missing = file.missing.then_some(said).flatten();
+        return col().w_full().children(missing.map(|said| note_row(p, said))).child(pictures);
     }
-    let said = unshown(&page.item, file).unwrap_or_else(|| "No changes to show.".into());
+    note_row(p, said.unwrap_or_else(|| "No changes to show.".into()))
+}
+
+fn note_row(p: &Pal, said: String) -> El {
     row().w_full().py(14.0).center().fill(p.paper).role("note").label(said.clone()).child(text(said).font(ui(12.0, 400.0)).color(p.secondary))
 }
 
@@ -1663,6 +1673,37 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn folded_missing_file_heading_says_changes_missing() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(|s| {
+            crate::scene_changes(s);
+            let id = s.store.selected_id.clone().expect("a request");
+            let mut files = crate::fixtures::filter_files(&["src/parser.rs", "src/next.rs"]);
+            files[0].missing = true;
+            files[0].diff.clear();
+            files[0] = files[0].clone().prepared();
+            s.store.diffs.insert(id, Loadable::Loaded(Rc::new(files)));
+        });
+        let all = files(&rt);
+        let index = all.iter().position(|f| f.missing).expect("the missing file");
+        let (file, path) = (all[index].id(), all[index].path().to_string());
+        let request = id(&rt);
+        rt.update(move |s, _| s.toggle_collapsed(&request, &file));
+        frames(&mut rt);
+        let open = id(&rt);
+        let e = rt.state.diff_view.shown[&open].entries.of(Entry::File(index)).expect("the missing file's place");
+        assert!(diff(&rt).collapsed(e), "the missing file is folded");
+        let heading = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.role == "heading" && e.label.as_deref().is_some_and(|label| label.starts_with(&path)))
+            .expect("the missing file's heading");
+        let label = heading.label.as_deref().unwrap_or_default();
+        assert!(!label.contains("0 added, 0 removed"), "a folded missing file must not announce zero counts: {label:?}");
+        assert!(label.contains("changes missing"), "a folded missing file's heading says its changes are missing: {label:?}");
+    }
+
+    #[test]
     fn one_view_draws_every_file_under_the_file_list() {
         let _serial = crate::test_support::serial();
         let rt = window(crate::scene_changes);
@@ -1735,6 +1776,7 @@ pub(crate) mod tests {
             renamed_file: false,
             deleted_file: false,
             too_large: false,
+            missing: false,
             collapsed: false,
             generated_file: false,
             lines: vec![],
@@ -3450,7 +3492,9 @@ pub(crate) mod tests {
         frames(&mut rt);
         assert!(v_marks(&rt).is_empty(), "the toggle-viewed command (menu and palette) is refused");
         let file = rt.state.store.commits[&id].value().unwrap().files[0].clone();
-        rt.update(|s, _| s.store.set_viewed(true, &file, &item));
+        rt.update(|s, _| {
+            s.store.set_viewed(true, &file, &item);
+        });
         frames(&mut rt);
         assert!(v_marks(&rt).is_empty(), "viewing a file in Commits mode never writes a commit mark");
 
@@ -3690,8 +3734,15 @@ pub(crate) mod tests {
             let mut landed = base.clone();
             landed[0] = file;
             land(&mut rt, base.clone());
+            let held = rt.state.store.diffs.get(&id).and_then(Loadable::value).expect("the store holds the list").clone();
             land(&mut rt, landed.clone());
-            check(&rt, &landed, label);
+            if label == "missing" {
+                let stored = rt.state.store.diffs.get(&id).and_then(Loadable::value).expect("the store holds the list");
+                assert!(Rc::ptr_eq(&held, stored), "{label}: the held Rc stays");
+                check(&rt, &base, label);
+            } else {
+                check(&rt, &landed, label);
+            }
         }
         let mut removed = base.clone();
         removed.pop();
@@ -4274,6 +4325,56 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn queued_mark_and_step_keep_the_next_commit_aim() {
+        let _serial = crate::test_support::serial();
+        for streaming in [false, true] {
+            let (mut rt, id) = stream_reading(DiffMode::Unified);
+            prefs::update(|p| p.experimental_commits_while_loading = streaming);
+            if streaming {
+                stream_send(&mut rt, &id, stream_list());
+                stream_send(&mut rt, &id, stream_files(0..5));
+            } else {
+                stream_send(&mut rt, &id, stream_full());
+            }
+            focus_card(&mut rt);
+            rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Commit(Some(3))));
+            rt.key(KeyEvent::from(Key::Text("l".into())));
+            frames(&mut rt);
+            rt.key(v_event());
+            rt.key(KeyEvent::from(Key::Text("]".into())));
+            frames(&mut rt);
+            rt.key(v_event());
+            frames(&mut rt);
+            assert_eq!(v_marks(&rt), vec![3, 4], "streaming={streaming}");
+        }
+    }
+
+    #[test]
+    fn hunk_mark_undo_and_step_work_in_both_streaming_settings() {
+        let _serial = crate::test_support::serial();
+        for streaming in [false, true] {
+            for (keys, want) in [(&["v", "v"][..], vec![]), (&["v", "]", "v"][..], vec![0usize, 1])] {
+                let (mut rt, id) = stream_reading(DiffMode::Unified);
+                prefs::update(|p| p.experimental_commits_while_loading = streaming);
+                if streaming {
+                    stream_send(&mut rt, &id, stream_list());
+                    stream_send(&mut rt, &id, stream_files(0..5));
+                } else {
+                    stream_send(&mut rt, &id, stream_full());
+                }
+                focus_card(&mut rt);
+                rt.key(KeyEvent::from(Key::Text("l".into())));
+                frames(&mut rt);
+                for key in keys {
+                    rt.key(KeyEvent::from(Key::Text((*key).into())));
+                    frames(&mut rt);
+                }
+                assert_eq!(v_marks(&rt), want, "streaming={streaming} keys={keys:?}");
+            }
+        }
+    }
+
+    #[test]
     fn queued_commit_steps_then_v_marks_the_second_commit_in_both_streaming_settings() {
         let _serial = crate::test_support::serial();
         for streaming in [false, true] {
@@ -4351,6 +4452,58 @@ pub(crate) mod tests {
             let review_lit = rt.with_window(&key, |w| w.state.diff_view.shown.get(&id).and_then(|shown| shown.lit)).expect("the review window is open");
             assert_eq!(main_lit, Some(want.clone()), "main_first={main_first}: latest pick lights draft-22's span");
             assert_eq!(review_lit, Some(want), "main_first={main_first}: both windows share the latest span");
+        }
+    }
+
+    #[test]
+    fn incomplete_commits_stay_in_one_window() {
+        let _serial = crate::test_support::serial();
+        for early in [false, true] {
+            for how in ["refresh", "edit", "auto"] {
+                let (mut rt, id) = stream_reading(DiffMode::Unified);
+                prefs::update(|p| p.experimental_commits_while_loading = early);
+                let mut commits = crate::fixtures::commits();
+                commits[0].files[0].missing = true;
+                stream_send(&mut rt, &id, crate::data::forge::CommitsRead::List(commits, Some(crate::data::models::Cut::Oldest)));
+                let held = rt.state.store.commits[&id].value().expect("the incomplete set").clone();
+                assert!(held.incomplete() && held.early == early, "early={early} {how}: the fixture is incomplete");
+                let item = rt.state.store.selected().expect("a selected request").clone();
+                let sha = held.commits[0].sha.clone();
+                rt.update(|s, _| assert!(s.store.set_commit_mark(&item, &sha, Some(crate::data::models::CommitMark::Viewed))));
+                focus_card(&mut rt);
+                rt.update(|s, tx| super::super::go(s, tx, super::super::Jump::Commit(Some(2))));
+                frames(&mut rt);
+                nudge(&mut rt, 120.0);
+                frames(&mut rt);
+                let at = |rt: &Runtime<App>| {
+                    let top = rt.state.spies.get(&id).and_then(|spy| spy.range.as_ref()).and_then(|rows| commit_in(&rt.state, &id, rows));
+                    (rt.scroll_offset_f64(&scroll_key(&id)).map(|o| o.1.round()), top)
+                };
+                let before = at(&rt);
+                assert!(before.0.is_some_and(|y| y > 0.0), "early={early} {how}: a nonzero scroll before {before:?}");
+                assert!(before.1.is_some(), "early={early} {how}: the spy sees a commit before {before:?}");
+                assert_eq!(v_marks(&rt), vec![0], "early={early} {how}: the mark is on commit 0");
+                let request = rt.state.store.commits_request(&id).expect("its commits request");
+                match how {
+                    "refresh" => rt.update(|s, _| s.store.refresh()),
+                    "auto" => rt.update(|s, _| s.store.refresh_auto()),
+                    _ => rt.update(|s, _| {
+                        s.store.bg.send(crate::data::store::Msg::Edited { result: Ok(()), message: "Saved".into(), ticket: 1 });
+                    }),
+                }
+                frames(&mut rt);
+                assert_eq!(rt.state.store.commits_request(&id), Some(request), "early={early} {how}: no new commit request");
+                let after = rt.state.store.commits.get(&id).and_then(Loadable::value).expect("the set stays loaded");
+                assert!(Rc::ptr_eq(&held, after), "early={early} {how}: the same incomplete set stays");
+                assert!(after.incomplete() && after.early == early, "early={early} {how}: still incomplete and early={early}");
+                assert!(
+                    !rt.elements().iter().any(|e| { e.key.as_deref() == Some("marks-wait") || e.text.as_deref() == Some("Loading this commit’s files…") }),
+                    "early={early} {how}: nothing loads"
+                );
+                assert_eq!(at(&rt), before, "early={early} {how}: reading position stays");
+                assert_eq!(v_marks(&rt), vec![0], "early={early} {how}: the mark stays");
+                assert_eq!(rt.state.store.commit_mark(&item, &sha), Some(crate::data::models::CommitMark::Viewed), "early={early} {how}: the store mark stays");
+            }
         }
     }
 }
