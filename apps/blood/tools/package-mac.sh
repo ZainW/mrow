@@ -30,9 +30,6 @@ done
 if [ -n "${APPLE_ID:-}" ]; then
   : "${APPLE_APP_SPECIFIC_PASSWORD:?needed to notarize}" "${APPLE_TEAM_ID:?needed to notarize}" "${MROW_SIGN_IDENTITY:?needed to notarize}"
 fi
-# The shaders are compiled ahead of time: a stale library would be compiled again at every start.
-sh pkg/ui/mac/build-metallib.sh --check
-
 app="dist/Mrow (Blood).app"
 inside=$app/Contents
 work=$(mktemp -d)
