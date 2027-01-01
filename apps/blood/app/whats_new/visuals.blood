@@ -92,6 +92,32 @@ priv fn example_row(mut v: ui.View<mrow.Msg>, p: kit.Pal, kind: data.releases.Vi
     let code = kit.mono(11.0,kit.REGULAR)
     let labels = kit.sans(12.0,kit.REGULAR)
     match kind {
+        .DiffLayouts => {
+            if i == 0 {
+                tab(mut v,p,"Unified",true)
+                tab(mut v,p,"Inline")
+                tab(mut v,p,"Split")
+            } else {
+                let style = v.style(ui.Style { bg: .Some(if i == 1 { p.removed_line } else { p.added_line }),radius: 3.0 })
+                v.row("line",ui.Box { style,h: .Fill,gap: 5.0,align: .Center,pad: ui.Insets.xy(4.0,0.0) }) { mut v =>
+                    kit.label(mut v,"n","28",code,p.secondary)
+                    kit.label(mut v,"sign",if i == 1 { "−" } else { "+" },code,if i == 1 { p.removed } else { p.green })
+                    kit.label(mut v,"code",if i == 1 { "flush(row)" } else { "flush(rows)" },code,p.text)
+                }
+            }
+        }
+        .HideFiles => {
+            if i == 0 {
+                kit.line(mut v,"count","1 of 2 viewed",small,p.secondary,.Fill)
+                tab(mut v,p,"Hide Files")
+            } else {
+                if i == 1 { mrow.components.filled_mark(mut v,"viewed",kit.icons.DISC,kit.icons.SMALL_CHECK,p.green,p.well,11.0) }
+                else { v.spacer("indent",.Fixed(11.0),.Hug) }
+                kit.line(mut v,"name",if i == 1 { "export.rs" } else { "job.rs" },code,p.text,.Fill)
+                kit.label(mut v,"plus",if i == 1 { "+8" } else { "+1" },code,p.green)
+                kit.label(mut v,"minus",if i == 1 { "−2" } else { "−1" },code,p.removed)
+            }
+        }
         .AgentEdits => {
             if i<2 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(7.5,18.0,1.0,2.0),fill: p.line }) }
             v.row("gutter",ui.Box { w: .Fixed(16.0),justify: .Center,pad: ui.Insets { top: if i<2 { 4.0 } else { 0.0 } } }) { mut v =>

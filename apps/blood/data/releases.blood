@@ -66,6 +66,8 @@ pub enum Visual {
     Inbox
     KeptComment
     Search
+    DiffLayouts
+    HideFiles
 }
 
 pub fn all() -> Vec<Release> fails { std.json.Bad } { std.json.decode<Vec<Release>>(data.embedded.RELEASES)? }

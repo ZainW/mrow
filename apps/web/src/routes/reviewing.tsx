@@ -104,7 +104,7 @@ function Reviewing() {
           <Keys keys={['E']} /> resolves it or reopens it, and <Keys keys={['C']} /> starts a comment. After any jump,{' '}
           <Keys keys={['⌘[']} /> takes you back to where you were. Past eight files, the list groups them by folder,
           each with how many you’ve viewed and how many lines it changes, folded so the first diff still starts on the
-          first screen.
+          first screen. <strong>Hide Files</strong> folds the list away, leaving the count in the toolbar.
         </p>
         <p>
           When the request is one of a stack, Overview shows where it sits: every part in order, the ones you weren’t
@@ -349,7 +349,7 @@ function Reviewing() {
         <p>
           The rest are <strong>Reorder tabs by dragging</strong>, <strong>Custom shortcuts</strong>,{' '}
           <strong>Check spelling in comments</strong>, <strong>Find in job logs</strong>, <strong>Insights</strong>{' '}
-          and <strong>Rune’s diff view</strong>.
+          and <strong>Show commits while they load</strong>.
         </p>
       </Chapter>
     </Page>

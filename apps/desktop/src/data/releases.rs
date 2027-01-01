@@ -75,6 +75,8 @@ pub enum Visual {
     Inbox,
     KeptComment,
     Search,
+    DiffLayouts,
+    HideFiles,
 }
 
 pub static RELEASES: LazyLock<Vec<Release>> = LazyLock::new(|| serde_json::from_str(include_str!("releases.json")).expect("releases.json parses"));

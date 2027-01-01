@@ -3989,6 +3989,30 @@ button.thread-where {
 .rel-rows li.rel-code .rel-row-mono.quiet {
   color: var(--text-2);
 }
+.rel-layouts li.rel-code.removed {
+  background: var(--removed-line);
+}
+.rel-layouts li:first-child {
+  justify-content: center;
+}
+.rel-files li:first-child {
+  justify-content: space-between;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+}
+.rel-viewed {
+  width: 13px;
+  height: 13px;
+  border: 1px solid var(--text-3);
+  border-radius: 50%;
+  text-align: center;
+  font: 700 10px/11px var(--sans);
+}
+.rel-viewed.on {
+  background: var(--green);
+  border-color: var(--green);
+  color: var(--paper);
+}
 .rel-event {
   width: 12px;
   font-size: 10px;
@@ -4278,6 +4302,20 @@ button.thread-where {
   }
   .led-thumb .rel-rows.rel-found li {
     padding-inline: 4px;
+  }
+  .led-thumb .rel-layouts li {
+    gap: 2px;
+    padding-inline: 0;
+  }
+  .rel-layouts .rel-verdict {
+    padding-inline: 2px;
+  }
+  .rel-files li:first-child {
+    flex-direction: column;
+  }
+  .rel-files .rel-shape-add,
+  .rel-files .rel-shape-del {
+    display: none;
   }
 }
 
