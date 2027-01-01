@@ -1756,3 +1756,29 @@ test "wrap_break_with breaks at ZWSP and between CJK glyphs while honoring UAX #
     let quoted = "测试\u{201C}文\u{201D}"
     assert ui.tokens.text_tests.za_wrap_break_with(quoted, 0, quoted.len(), 4, .Unicode).cols == 4
 }
+
+test "bidi_class classifies all 12 UAX #9 ES scalars including small and fullwidth signs" {
+    let es_scalars: [u32] = [
+        0x002B, 0x002D, 0x207A, 0x207B, 0x208A, 0x208B,
+        0x2212, 0xFB29, 0xFE62, 0xFE63, 0xFF0B, 0xFF0D,
+    ]
+    for cp in es_scalars {
+        assert bidi_class(cp) == BIDI_ES
+    }
+    // Immediate neighbors stay non-ES (checked with != so future CS/ET refinements stay valid).
+    for cp in [0xFE61u32, 0xFE64u32, 0xFF0Au32, 0xFF0Cu32, 0xFF0Eu32] {
+        assert bidi_class(cp) != BIDI_ES
+    }
+    // W4 binds EN around each newly classified ES sign under an RTL base paragraph.
+    for cp in [0xFE62u32, 0xFE63u32, 0xFF0Bu32, 0xFF0Du32] {
+        let levels: Vec<u8> = [
+            bidi_pack_class(BIDI_EN, false),
+            bidi_pack_class(bidi_class(cp), false),
+            bidi_pack_class(BIDI_EN, false),
+        ]
+        bidi_resolve_implicit_in_place(mut levels, true)
+        assert levels[0] == 2
+        assert levels[1] == 2
+        assert levels[2] == 2
+    }
+}

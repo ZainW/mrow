@@ -299,8 +299,10 @@ priv fn recover(mut p: Parser, mut tree: Tree, lang: Language, version: u32, tok
         if p.gss.heads[i].status == STATUS_ACTIVE { i += 1 } else { gss_remove_version(mut p.gss, i.to_u32()) }
     }
 
-    // At the end there's nothing to go on to: everything is in an error.
-    if n.symbol == SYM_EOF {
+    // At the end there's nothing to go on to: everything is in an error. A zero-width
+    // SYM_ERROR at EOF (an empty error fallback) is the end too; skipping it would repeat
+    // forever at the same position.
+    if n.symbol == SYM_EOF || (n.symbol == SYM_ERROR && node_total_bytes(n) == 0) {
         p.tmp_children.clear()
         let all = node_over(mut p, mut tree, lang, SYM_ERROR, 0)
         p.gss.weights[all.to_u64()].errors = ERROR_COST_PER_RECOVERY

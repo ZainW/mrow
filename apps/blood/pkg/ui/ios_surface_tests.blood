@@ -358,29 +358,123 @@ test "BloodViewController.m links against iphonesimulator SDK and passes BloodSu
 
         let inc: str = td.join(".")?
         let hdr: str = td.join("BloodApp.h")?
-        std.sys.write_text(hdr,
-            "#include <stdbool.h>\n#include <stdint.h>\nuint64_t blood_ios_open(const void *p, uint64_t n);\nbool blood_ios_close(uint64_t h);\nuint32_t blood_ios_event(uint64_t h, uint32_t k, uint32_t m, int32_t a, int32_t b, uint64_t now, bool r, const void *t, uint64_t tn);\nuint64_t blood_ios_snapshot(uint64_t h, void *out, uint64_t cap);\nuint64_t blood_last_trap_code(void);\nconst char *blood_last_trap_msg(void);\n"
-        )?
+        let hdr_src: str = r#"#include <stdbool.h>
+#include <stdint.h>
+uint64_t blood_ios_open(const void *p, uint64_t n);
+bool blood_ios_close(uint64_t h);
+uint32_t blood_ios_event(uint64_t h, uint32_t k, uint32_t m, int32_t a, int32_t b,
+                         uint64_t now, bool r, const void *t, uint64_t tn);
+uint64_t blood_ios_snapshot(uint64_t h, void *out, uint64_t cap);
+int32_t blood_last_trap_code(void);
+const char *blood_last_trap_msg(void);
+"#
+        std.sys.write_text(hdr, hdr_src)?
 
         // 1. Outside-judge compile & link against real iphonesimulator UIKit + Metal SDK when installed.
         let sdk = run_proc(["xcrun", "--sdk", "iphonesimulator", "--show-sdk-path"])?
         if sdk.status is std.sys.Exit.Code { code: 0 } {
             let sim_drv: str = td.join("ios_sim_link.m")?
             let sim_bin: str = td.join("ios_sim_link.bin")?
-            std.sys.write_text(sim_drv,
-                "#import <UIKit/UIKit.h>\n#include \"BloodApp.h\"\n#include \"ui_host_abi.h\"\nuint64_t blood_ios_open(const void *p, uint64_t n) { (void)p; (void)n; return 1; }\nbool blood_ios_close(uint64_t h) { (void)h; return true; }\nuint32_t blood_ios_event(uint64_t h, uint32_t k, uint32_t m, int32_t a, int32_t b, uint64_t now, bool r, const void *t, uint64_t tn) { (void)h; (void)k; (void)m; (void)a; (void)b; (void)now; (void)r; (void)t; (void)tn; return 0; }\nuint64_t blood_ios_snapshot(uint64_t h, void *out, uint64_t cap) { (void)h; (void)out; (void)cap; return 0; }\nuint64_t blood_last_trap_code(void) { return 0; }\nconst char *blood_last_trap_msg(void) { return \"\"; }\nint main(void) {\n    UiImeCursor cur = { 0 };\n    return blood_ui_set_ime_cursor(0, &cur, 1) == 0 ? 0 : 1;\n}\n"
-            )?
+            let sim_drv_src: str = r#"#import <UIKit/UIKit.h>
+#include "BloodApp.h"
+#include "ui_host_abi.h"
+uint64_t blood_ios_open(const void *p, uint64_t n) {
+    (void)p;
+    (void)n;
+    return 1;
+}
+bool blood_ios_close(uint64_t h) {
+    (void)h;
+    return true;
+}
+uint32_t blood_ios_event(uint64_t h, uint32_t k, uint32_t m, int32_t a, int32_t b,
+                         uint64_t now, bool r, const void *t, uint64_t tn) {
+    (void)h;
+    (void)k;
+    (void)m;
+    (void)a;
+    (void)b;
+    (void)now;
+    (void)r;
+    (void)t;
+    (void)tn;
+    return 0;
+}
+uint64_t blood_ios_snapshot(uint64_t h, void *out, uint64_t cap) {
+    (void)h;
+    (void)out;
+    (void)cap;
+    return 0;
+}
+int32_t blood_last_trap_code(void) {
+    return 0;
+}
+const char *blood_last_trap_msg(void) {
+    return "";
+}
+int main(void) {
+    UiImeCursor cur = { 0 };
+    uint64_t img = blood_ui_image(0, 0, NULL, 0, 0, 0);
+    uint64_t rel = blood_ui_image_release(0, 1);
+    return (blood_ui_set_ime_cursor(0, &cur, 1) == 0 && img == 0 && rel == 0) ? 0 : 1;
+}
+"#
+            std.sys.write_text(sim_drv, sim_drv_src)?
+
+            // Check before linking: compiler-rt can resolve the version helper and pull in dlsym.
+            let metal_obj: str = td.join("metal_mac.o")?
+            let metal_built = run_proc([
+                "xcrun", "--sdk", "iphonesimulator", "clang", "-std=c23", "-fobjc-arc",
+                "-Wall", "-Wextra", "-Werror", "-target", "arm64-apple-ios17.4-simulator",
+                "-I", "pkg/ui", "-I", "pkg/ui/ios", "-I", "pkg/ui/mac",
+                "-c", "pkg/ui/mac/metal_mac.m", "-o", metal_obj.clone(),
+            ])?
+            assert metal_built.status is std.sys.Exit.Code { code: 0 }
+            let nm = run_proc(["xcrun", "nm", "-u", metal_obj.clone()])?
+            assert nm.status is std.sys.Exit.Code { code: 0 }
+            assert nm.stdout.len() > 0
+            assert !nm.stdout.contains("isPlatformVersionAtLeast")
+            assert !nm.stdout.contains("dlsym")
+
             let sim_built = run_proc([
                 "xcrun", "--sdk", "iphonesimulator", "clang", "-std=c23", "-fobjc-arc",
                 "-Wall", "-Wextra", "-Werror", "-target", "arm64-apple-ios17.4-simulator",
                 "-I", inc.clone(), "-I", "pkg/ui", "-I", "pkg/ui/ios", "-I", "pkg/ui/mac",
-                sim_drv, "pkg/ui/ios/BloodViewController.m", "pkg/ui/mac/metal_mac.m",
+                sim_drv, "pkg/ui/ios/BloodViewController.m", metal_obj.clone(),
                 "-framework", "UIKit", "-framework", "Metal", "-framework", "QuartzCore",
                 "-framework", "CoreText", "-framework", "CoreGraphics", "-framework", "ImageIO",
                 "-framework", "UniformTypeIdentifiers", "-framework", "CoreVideo", "-framework", "IOSurface",
                 "-o", sim_bin,
             ])?
             assert sim_built.status is std.sys.Exit.Code { code: 0 }
+
+            // Also build and link without BloodApp.h (BLOOD_IOS_HAS_DEFAULT_APP == 0).
+            let no_hdr_dir: str = td.join("no_blood_app")?
+            std.sys.Fs.create_dir_mode(no_hdr_dir, 448u32)?
+            let no_hdr_drv: str = td.join("no_blood_app/ios_sim_no_hdr.m")?
+            let no_hdr_bin: str = td.join("no_blood_app/ios_sim_no_hdr.bin")?
+            let no_hdr_src: str = r#"#import "BloodViewController.h"
+#if __has_include("BloodApp.h")
+#error "BloodApp.h must not be on the include path"
+#endif
+int main(void) {
+    BloodIosCallbacks cb = { 0 };
+    BloodViewController *vc = [[BloodViewController alloc] initWithCallbacks:&cb];
+    return vc ? 0 : 1;
+}
+"#
+            std.sys.write_text(no_hdr_drv, no_hdr_src)?
+            let no_hdr_built = run_proc([
+                "xcrun", "--sdk", "iphonesimulator", "clang", "-std=c23", "-fobjc-arc",
+                "-Wall", "-Wextra", "-Werror", "-target", "arm64-apple-ios17.4-simulator",
+                "-I", "pkg/ui", "-I", "pkg/ui/ios", "-I", "pkg/ui/mac",
+                no_hdr_drv, "pkg/ui/ios/BloodViewController.m", metal_obj,
+                "-framework", "UIKit", "-framework", "Metal", "-framework", "QuartzCore",
+                "-framework", "CoreText", "-framework", "CoreGraphics", "-framework", "ImageIO",
+                "-framework", "UniformTypeIdentifiers", "-framework", "CoreVideo",
+                "-framework", "IOSurface", "-o", no_hdr_bin,
+            ])?
+            assert no_hdr_built.status is std.sys.Exit.Code { code: 0 }
         }
 
         // 2. Deterministic headless ObjC execution of BloodSurface touch-drag, deferred keyboard, and field-mirroring logic.
@@ -435,6 +529,7 @@ static inline void UIAccessibilityPostNotification(UIAccessibilityNotifications 
 @end
 @interface UIScreen : NSObject
 @property(nonatomic) CGFloat scale;
+@property(nonatomic) NSInteger maximumFramesPerSecond;
 @end
 @interface UIWindow : NSObject
 @property(nonatomic, strong) UIScreen *screen;
@@ -481,6 +576,7 @@ static inline void UIAccessibilityPostNotification(UIAccessibilityNotifications 
 @interface UIView : UIResponder
 + (Class)layerClass;
 @property(nonatomic) CGRect frame, bounds;
+@property(nonatomic, readonly) NSArray<UIView *> *subviews;
 @property(nonatomic, readonly) CALayer *layer;
 @property(nonatomic, weak) UIView *superview;
 @property(nonatomic, strong) UIWindow *window;
@@ -538,6 +634,7 @@ static inline void UIAccessibilityPostNotification(UIAccessibilityNotifications 
 @interface StubCADisplayLink : NSObject
 @property(nonatomic, getter=isPaused) BOOL paused;
 @property(nonatomic) CFTimeInterval timestamp, targetTimestamp;
+@property(nonatomic) CAFrameRateRange preferredFrameRateRange;
 + (StubCADisplayLink *)displayLinkWithTarget:(id)target selector:(SEL)sel;
 - (void)addToRunLoop:(NSRunLoop *)runloop forMode:(NSRunLoopMode)mode;
 - (void)invalidate;
@@ -610,6 +707,9 @@ static inline void UIAccessibilityPostNotification(UIAccessibilityNotifications 
     return self;
 }
 - (CALayer *)layer { return _layer; }
+- (NSArray<UIView *> *)subviews {
+    return [_subs copy];
+}
 - (void)addSubview:(UIView *)v { v.superview = self; [_subs addObject:v]; }
 - (void)addGestureRecognizer:(UIGestureRecognizer *)g { (void)g; }
 - (void)didMoveToWindow {}
@@ -711,13 +811,32 @@ float ui_metal_measure_text(UiMetal *m, const uint8_t *p, uint64_t n, float pt, 
 bool ui_metal_font_metrics(UiMetal *m, float pt, uint32_t face, float out[4]) {
     (void)m; (void)pt; (void)face; memset(out, 0, 16); return true;
 }
+static size_t g_img_uploads = 0, g_img_releases = 0, g_render_calls = 0;
+static uint32_t g_img_last_id = 0, g_img_last_w = 0, g_img_last_h = 0, g_img_last_rel = 0, g_render_last_nim = 0;
+static uint64_t g_img_last_len = 0;
+static const uint8_t *g_img_last_ptr = NULL;
+static bool g_test_images = false;
+static bool g_test_images_ran = false;
+uint32_t ui_metal_upload_image(UiMetal *m, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h) {
+    (void)m;
+    g_img_uploads++;
+    g_img_last_id = image; g_img_last_ptr = rgba; g_img_last_len = len; g_img_last_w = w; g_img_last_h = h;
+    return 7u;
+}
+void ui_metal_release_image(UiMetal *m, uint32_t image) {
+    (void)m;
+    g_img_releases++;
+    g_img_last_rel = image;
+}
 uint64_t ui_metal_dropped_frames(UiMetal *m) { (void)m; return 0; }
 uint64_t ui_metal_render_frame(UiMetal *m, const QuadInst *q, uint32_t nq, const TriInst *t, uint32_t nt,
     const IconRun *ic, uint32_t nic, const TextRun *r, uint32_t nr, const uint8_t *b, uint64_t nb,
     const StrokeInst *s, uint32_t ns, const ImageInst *im, uint32_t nim, const ClipRect *c, uint32_t nc,
     float sb, uint32_t fl) {
     (void)m; (void)q; (void)nq; (void)t; (void)nt; (void)ic; (void)nic; (void)r; (void)nr;
-    (void)b; (void)nb; (void)s; (void)ns; (void)im; (void)nim; (void)c; (void)nc; (void)sb; (void)fl; return 1;
+    (void)b; (void)nb; (void)s; (void)ns; (void)im; (void)c; (void)nc; (void)sb; (void)fl;
+    g_render_calls++; g_render_last_nim = nim;
+    return 1;
 }
 void ui_metal_trace_sync_tx(UiMetal *m, uint32_t k, bool f, uint64_t t) { (void)m; (void)k; (void)f; (void)t; }
 
@@ -758,8 +877,8 @@ static size_t g_custom_a11y_text_len = 0;
 uint64_t blood_ios_open(const void *p, uint64_t n) { (void)p; (void)n; return 77; }
 bool blood_ios_close(uint64_t h) { (void)h; return true; }
 uint64_t blood_ios_snapshot(uint64_t h, void *out, uint64_t cap) { (void)h; (void)out; (void)cap; return 0; }
-static uint64_t g_trap_code = 0;
-uint64_t blood_last_trap_code(void) { return g_trap_code; }
+static int32_t g_trap_code = 0;
+int32_t blood_last_trap_code(void) { return g_trap_code; }
 const char *blood_last_trap_msg(void) { return ""; }
 
 uint32_t blood_ios_event(uint64_t h, uint32_t k, uint32_t m, int32_t a, int32_t b, uint64_t now, bool r, const void *t, uint64_t tn) {
@@ -811,6 +930,35 @@ uint32_t blood_ios_event(uint64_t h, uint32_t k, uint32_t m, int32_t a, int32_t 
             .role = UI_A11Y_ROLE_TEXT_FIELD,
         };
         blood_ui_a11y_update(h, &ed, 1, NULL, 0, (const uint8_t *)g_push_text, len, g_push_field_id, 0);
+    }
+    if (g_test_images) {
+        g_test_images = false;
+        g_test_images_ran = true;
+        const uint8_t px[4] = { 255, 0, 128, 255 };
+        const uint64_t over = (uint64_t)UINT32_MAX + 1uLL;
+        assert(blood_ui_image(h, 0, px, sizeof px, 1, 1) == 7uLL);
+        assert(g_img_uploads == 1 && g_img_last_id == 0 && g_img_last_ptr == px &&
+               g_img_last_len == 4 && g_img_last_w == 1 && g_img_last_h == 1);
+        assert(blood_ui_image(h, over, px, sizeof px, 1, 1) == 0);
+        assert(blood_ui_image(h, 0, px, sizeof px, over, 1) == 0);
+        assert(blood_ui_image(h, 0, px, sizeof px, 1, over) == 0);
+        assert(g_img_uploads == 1);
+        assert(blood_ui_image_release(h, 0) == 0);
+        assert(blood_ui_image_release(h, over) == 0);
+        assert(g_img_releases == 0);
+        assert(blood_ui_image_release(h, 7) == 1uLL);
+        assert(g_img_releases == 1 && g_img_last_rel == 7u);
+        ImageInst im = { 0 };
+        im.image = 7u;
+        size_t before = g_render_calls;
+        assert(blood_ui_present_frame(h, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0,
+                                      NULL, 0, &im, over, NULL, 0, 0, 0) == 0);
+        assert(blood_ui_present_frame(h, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0,
+                                      NULL, 0, NULL, 1, NULL, 0, 0, 0) == 0);
+        assert(g_render_calls == before);
+        assert(blood_ui_present_frame(h, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0,
+                                      NULL, 0, &im, 1, NULL, 0, 0, 0) == 1uLL);
+        assert(g_render_calls == before + 1 && g_render_last_nim == 1u);
     }
     if (g_present_quad.width > 0) {
         QuadInst q = { 0 };
@@ -877,6 +1025,177 @@ static void sim_user_edit(BloodSurface *s, NSRange range, NSString *rep) {
     UITextPosition *pos = [s.input positionFromPosition:s.input.beginningOfDocument offset:caret];
     s.input.selectedTextRange = [s.input textRangeFromPosition:pos toPosition:pos];
     [NSNotificationCenter.defaultCenter postNotificationName:UITextFieldTextDidChangeNotification object:s.input];
+}
+
+static RecEv g_cb_evs[320];
+static size_t g_cb_ev_count = 0;
+static size_t g_cb_opens = 0;
+static size_t g_cb_closes = 0;
+static size_t g_cb_snaps = 0;
+static uint64_t g_cb_next_handle = 501;
+static uint64_t g_cb_last_closed = 0;
+static uint32_t g_cb_next_req = 0;
+static int32_t g_cb_trap = 0;
+
+static uint64_t cb_open(const uint8_t *snap, size_t snap_len) {
+    (void)snap;
+    (void)snap_len;
+    g_cb_opens++;
+    return g_cb_next_handle;
+}
+static bool cb_close(uint64_t h) {
+    g_cb_closes++;
+    g_cb_last_closed = h;
+    return true;
+}
+static uint64_t cb_snapshot(uint64_t h, uint8_t *out, size_t cap) {
+    (void)h;
+    g_cb_snaps++;
+    if (out && cap >= 4) memcpy(out, "SNAP", 4);
+    return 4;
+}
+static int32_t cb_trap_code(void) {
+    return g_cb_trap;
+}
+static const char *cb_trap_msg(void) {
+    return "cb-trap";
+}
+static uint32_t cb_event(uint64_t h, uint32_t k, uint32_t m, int32_t a, int32_t b,
+                         uint64_t now, bool rm, const uint8_t *p, size_t plen) {
+    (void)h;
+    (void)rm;
+    if (g_cb_ev_count < 320) {
+        RecEv *e = &g_cb_evs[g_cb_ev_count++];
+        e->kind = k;
+        e->mods = m;
+        e->a = a;
+        e->b = b;
+        e->now = now;
+        e->text_len = plen < 127 ? plen : 127;
+        if (p && e->text_len) memcpy(e->text, p, e->text_len);
+        e->text[e->text_len] = '\0';
+    }
+    return g_cb_next_req;
+}
+
+static void run_env_insets_wakeup_checks(UIWindow *win) {
+    // 2. BloodIosCallbacks copy-by-value, snapshot URL guard, trap, and close.
+    __weak BloodSurface *weak_cs = nil;
+    @autoreleasepool {
+        BloodIosCallbacks cb = {
+            .open = cb_open,
+            .close = cb_close,
+            .event = cb_event,
+            .snapshot = cb_snapshot,
+            .last_trap_code = cb_trap_code,
+            .last_trap_msg = cb_trap_msg,
+        };
+        g_cb_ev_count = 0;
+        g_cb_opens = 0;
+        g_cb_closes = 0;
+        g_cb_next_handle = 501;
+        BloodViewController *vc = [[BloodViewController alloc] initWithCallbacks:&cb];
+        // Clear caller struct to verify BloodViewController copied callbacks by value.
+        memset(&cb, 0, sizeof cb);
+        [vc viewDidLoad];
+        BloodSurface *cs = (BloodSurface *)vc.view.subviews[0];
+        weak_cs = cs;
+        assert(vc.view.subviews.count == 1);
+
+        cs.bounds = CGRectMake(0, 0, 390, 844);
+        cs.window = win;
+        [cs didMoveToWindow];
+        [cs layoutSubviews];
+        assert(g_cb_opens == 1 && cs.handle == 501);
+        assert(g_cb_ev_count == 1);
+        assert(g_cb_evs[0].kind == Resize);
+
+        // Verify nil snapshotURL does not throw, and non-nil routes through cb.snapshot.
+        g_cb_snaps = 0;
+        g_cb_next_req = Snapshot;
+        assert([cs send:Tick mods:0 a:0 b:0 text:nil]);
+        assert(g_cb_snaps == 0);
+        NSString *snapPath = [NSTemporaryDirectory()
+            stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        NSURL *snapURL = [NSURL fileURLWithPath:snapPath];
+        cs.snapshotURL = snapURL;
+        assert([cs send:Tick mods:0 a:0 b:0 text:nil]);
+        assert(g_cb_snaps == 1);
+        NSData *saved = [NSData dataWithContentsOfURL:snapURL];
+        assert(saved.length == 4 && memcmp(saved.bytes, "SNAP", 4) == 0);
+        [NSFileManager.defaultManager removeItemAtURL:snapURL error:nil];
+        g_cb_next_req = 0;
+        g_cb_trap = 9;
+        assert(![cs send:Tick mods:0 a:0 b:0 text:nil]);
+        g_cb_trap = 0;
+    }
+    assert(weak_cs == nil);
+    assert(g_cb_closes == 1 && g_cb_last_closed == 501);
+
+    // Partial table: open != NULL, event == NULL must not open, leak, or spin CADisplayLink.
+    __weak BloodSurface *weak_ps = nil;
+    @autoreleasepool {
+        BloodIosCallbacks partial = { .open = cb_open, .close = cb_close };
+        g_cb_opens = 0;
+        g_cb_closes = 0;
+        g_cb_ev_count = 0;
+        BloodViewController *vc = [[BloodViewController alloc] initWithCallbacks:&partial];
+        [vc viewDidLoad];
+        BloodSurface *ps = (BloodSurface *)vc.view.subviews[0];
+        weak_ps = ps;
+        ps.bounds = CGRectMake(0, 0, 390, 844);
+        ps.window = win;
+        [ps didMoveToWindow];
+        [ps layoutSubviews];
+        assert(g_cb_opens == 0 && ps.handle == 0 && !ps.retry);
+        assert(ps.link != nil && ps.link.paused == YES);
+        ps.bounds = CGRectMake(0, 0, 414, 896);
+        [ps layoutSubviews];
+        [ps tick:ps.link];
+        ps.retry = YES;
+        [ps tick:ps.link];
+        assert(g_cb_opens == 0 && ps.handle == 0 && !ps.retry && ps.link.paused == YES);
+    }
+    assert(weak_ps == nil && g_cb_closes == 0);
+
+    // Partial table: open == NULL, event != NULL stays closed and paused.
+    @autoreleasepool {
+        BloodIosCallbacks no_open = { .event = cb_event };
+        g_cb_opens = 0;
+        g_cb_ev_count = 0;
+        BloodViewController *vc = [[BloodViewController alloc] initWithCallbacks:&no_open];
+        [vc viewDidLoad];
+        BloodSurface *ps = (BloodSurface *)vc.view.subviews[0];
+        ps.bounds = CGRectMake(0, 0, 390, 844);
+        ps.window = win;
+        [ps didMoveToWindow];
+        [ps layoutSubviews];
+        [ps tick:ps.link];
+        ps.bounds = CGRectMake(0, 0, 320, 568);
+        [ps layoutSubviews];
+        assert(g_cb_opens == 0 && g_cb_ev_count == 0 && ps.handle == 0);
+        assert(!ps.retry && ps.link != nil && ps.link.paused == YES);
+    }
+
+    // Optional close == NULL opens and deallocates without calling close.
+    __weak BloodSurface *weak_nc = nil;
+    @autoreleasepool {
+        BloodIosCallbacks no_close = { .open = cb_open, .event = cb_event };
+        g_cb_opens = 0;
+        g_cb_closes = 0;
+        g_cb_ev_count = 0;
+        g_cb_next_handle = 502;
+        BloodViewController *vc = [[BloodViewController alloc] initWithCallbacks:&no_close];
+        [vc viewDidLoad];
+        BloodSurface *nc = (BloodSurface *)vc.view.subviews[0];
+        weak_nc = nc;
+        nc.bounds = CGRectMake(0, 0, 390, 844);
+        nc.window = win;
+        [nc didMoveToWindow];
+        [nc layoutSubviews];
+        assert(g_cb_opens == 1 && nc.handle == 502 && g_cb_ev_count == 1);
+    }
+    assert(weak_nc == nil && g_cb_closes == 0);
 }
 
 int main(void) {
@@ -1679,6 +1998,16 @@ int main(void) {
         // A second suspend while already suspended must not drop the pending cancellation.
         [s3 suspend:nil];
         assert_scroll_mods(s3.pendingScrollEndMods, UI_WHEEL_PHASE_CANCELLED, UI_WHEEL_PHASE_NONE);
+        // A direct flush or touch while suspended keeps the pending cancellation and ignores touch.
+        assert(![s3 flushPendingScrollEnd]);
+        assert_scroll_mods(s3.pendingScrollEndMods, UI_WHEEL_PHASE_CANCELLED, UI_WHEEL_PHASE_NONE);
+        assert(g_ev_count == 0);
+        ft.pt = CGPointMake(120, 220);
+        ft.timestamp = 35.032;
+        [s3 touchesBegan:fts withEvent:nil];
+        assert(s3.finger == nil);
+        assert_scroll_mods(s3.pendingScrollEndMods, UI_WHEEL_PHASE_CANCELLED, UI_WHEEL_PHASE_NONE);
+        assert(g_ev_count == 0);
         host3.backgroundColor = nil;
         g_present_quad = CGSizeMake(40, 40);
         [s3 resume:nil];
@@ -1842,6 +2171,67 @@ int main(void) {
         assert(g_ev_count == 1);
         assert(g_evs[0].kind == Resize && g_evs[0].mods == 0);
 
+        // Image upload/release reject calls outside an active in-flight borrow and with handle 0,
+        // and forward valid calls plus nm-guarded presents during an in-flight event.
+        const uint8_t px_idle[4] = { 1, 2, 3, 4 };
+        g_img_uploads = 0; g_img_releases = 0;
+        assert(blood_ui_image(0, 0, px_idle, sizeof px_idle, 1, 1) == 0);
+        assert(blood_ui_image(s3.handle, 0, px_idle, sizeof px_idle, 1, 1) == 0);
+        assert(blood_ui_image_release(0, 1) == 0);
+        assert(blood_ui_image_release(s3.handle, 1) == 0);
+        assert(g_img_uploads == 0 && g_img_releases == 0);
+        g_test_images = true;
+        g_test_images_ran = false;
+        assert([s3 send:Tick mods:0 a:0 b:0 text:nil]);
+        assert(g_test_images_ran);
+
+        // ProMotion: preferredFrameRateRange tracks window.screen.maximumFramesPerSecond.
+        UIWindow *win60 = [UIWindow new];
+        win60.screen = [UIScreen new];
+        win60.screen.scale = 2.0;
+        win60.screen.maximumFramesPerSecond = 60;
+        s3.window = win60;
+        [s3 didMoveToWindow];
+        assert(CAFrameRateRangeIsEqualToRange(
+            s3.link.preferredFrameRateRange, CAFrameRateRangeDefault));
+
+        UIWindow *winHi = [UIWindow new];
+        winHi.screen = [UIScreen new];
+        winHi.screen.scale = 2.0;
+        winHi.screen.maximumFramesPerSecond = 120;
+        s3.window = winHi;
+        [s3 didMoveToWindow];
+        assert(CAFrameRateRangeIsEqualToRange(
+            s3.link.preferredFrameRateRange, CAFrameRateRangeMake(80.0f, 120.0f, 120.0f)));
+
+        winHi.screen.maximumFramesPerSecond = 90;
+        [s3 resume:nil];
+        assert(CAFrameRateRangeIsEqualToRange(
+            s3.link.preferredFrameRateRange, CAFrameRateRangeMake(80.0f, 90.0f, 90.0f)));
+
+        winHi.screen.maximumFramesPerSecond = 75;
+        [s3 resume:nil];
+        assert(CAFrameRateRangeIsEqualToRange(
+            s3.link.preferredFrameRateRange, CAFrameRateRangeMake(75.0f, 75.0f, 75.0f)));
+
+        winHi.screen.maximumFramesPerSecond = 60;
+        [s3 resume:nil];
+        assert(CAFrameRateRangeIsEqualToRange(
+            s3.link.preferredFrameRateRange, CAFrameRateRangeDefault));
+
+        winHi.screen.maximumFramesPerSecond = 120;
+        [s3 resume:nil];
+        s3.window = win60;
+        [s3 didMoveToWindow];
+        assert(CAFrameRateRangeIsEqualToRange(
+            s3.link.preferredFrameRateRange, CAFrameRateRangeDefault));
+
+        s3.window = nil;
+        [s3 didMoveToWindow];
+        assert(s3.link == nil);
+
+        run_env_insets_wakeup_checks(win);
+
         printf("bvc_runtime_test: ok\n");
         return 0;
     }
@@ -1859,5 +2249,6 @@ int main(void) {
         let ran = run_proc([host_bin])?
         assert ran.status is std.sys.Exit.Code { code: 0 }
         assert ran.stdout.contains("bvc_runtime_test: ok")
+        assert !ran.stderr.contains("image uploads unavailable")
     }
 }

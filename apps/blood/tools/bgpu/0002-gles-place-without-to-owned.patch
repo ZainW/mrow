@@ -1,0 +1,11 @@
+--- a/bgpu-hal/gles/shader.blood
++++ b/bgpu-hal/gles/shader.blood
+@@ -69,7 +69,7 @@
+ /// The place of a program and its words, counted once more.
+ priv fn ProgramCache.find(mut p: ProgramCache, key: Vec<u8>) -> Option<(u32, Vec<u32>)> {
+     let .Some(at) = p.places.get_view(key) else { return .None }
+-    let place: u32 = at.to_owned()
++    let place: u32 = at
+     let .Some(old) = p.programs.remove(place) else { return .None }
+     let Program { words, key: own, refs } = old
+     let copy = words.clone()

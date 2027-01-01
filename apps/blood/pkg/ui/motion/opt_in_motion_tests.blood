@@ -4,10 +4,10 @@ namespace ui.opt_in_motion_tests
 pub const FRAME_NS: u64 = 16_666_667
 
 @derive(Eq, Show, Copy)
-enum OptMsg { Shift, ToggleItem, Restyle, Bump, ToggleAnim, ToggleSnap }
+priv enum OptMsg { Shift, ToggleItem, Restyle, Bump, ToggleAnim, ToggleSnap }
 
 @derive(Copy)
-struct OptApp {
+priv struct OptApp {
     shifted: bool = false
     show_item: bool = false
     restyled: bool = false
@@ -68,7 +68,7 @@ priv fn opt_app_on(mut s: OptApp, move msg: OptMsg, move cmds: ui.Cmds<OptMsg>) 
     cmds
 }
 
-fn step_at(mut w: ui.Scene<OptMsg>, mut app: OptApp, mut sh: ui.FakeShell, t: u64) {
+priv fn step_at(mut w: ui.Scene<OptMsg>, mut app: OptApp, mut sh: ui.FakeShell, t: u64) {
     w.input_with(mut app, .Tick { now_ns: t }, opt_app_draw, opt_app_on)
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, opt_app_draw)
 }
@@ -183,10 +183,10 @@ test "opt-in animate, transition, fade_enter, enter_dy, fade_exit, snap_children
 }
 
 @derive(Eq, Show, Copy)
-enum OvMsg { Bg, Tip, SetMode { mode: u64 } }
+priv enum OvMsg { Bg, Tip, SetMode { mode: u64 } }
 
 @derive(Copy)
-struct OvApp { mode: u64 = 0, bg_clicks: u64 = 0, tip_clicks: u64 = 0 }
+priv struct OvApp { mode: u64 = 0, bg_clicks: u64 = 0, tip_clicks: u64 = 0 }
 
 priv fn ov_app_draw(s: OvApp, mut v: ui.View<OvMsg>) {
     v.stack("root", ui.Box {}, |mut v| {
@@ -250,10 +250,10 @@ test "overlay blocks_input: false paints on top without blocking hits, focus, fo
 }
 
 @derive(Copy)
-enum OvHitMsg { Click, Set { mode: i32 } }
+priv enum OvHitMsg { Click, Set { mode: i32 } }
 
 @derive(Copy)
-struct OvHitApp { mode: i32 = 0 }
+priv struct OvHitApp { mode: i32 = 0 }
 
 priv fn ov_hit_app_on(mut a: OvHitApp, move msg: OvHitMsg, move cmds: ui.Cmds<OvHitMsg>) -> ui.Cmds<OvHitMsg> {
     match move msg {

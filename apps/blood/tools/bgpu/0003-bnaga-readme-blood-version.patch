@@ -1,0 +1,11 @@
+--- a/bnaga/README.md
++++ b/bnaga/README.md
+@@ -14,7 +14,7 @@
+ blood pkg add github:Joseluk/bgpu@bnaga-v0.1.1 --name=bnaga --path=pkg/bnaga
+ ```
+ 
+-It works with Blood 0.0.19 to 0.0.21.
++It works with Blood 0.0.19 to 0.0.29.
+ 
+ ## Use
+ 

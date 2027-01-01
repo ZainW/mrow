@@ -1,6 +1,6 @@
 namespace ui.engine_scale_tests
 
-fn strokes(count: u64, mut c: ui.canvas.Ctx) {
+priv fn strokes(count: u64, mut c: ui.canvas.Ctx) {
     let ink = ui.canvas.StrokeStyle.plain(ui.Color.srgb(80, 150, 210, 1.0))
     for i in 0..count {
         let y = 10.0 + (i % 4).to_f32()
@@ -9,7 +9,7 @@ fn strokes(count: u64, mut c: ui.canvas.Ctx) {
 }
 
 @derive(Copy)
-struct Feed { selected: u64 = 0 }
+priv struct Feed { selected: u64 = 0 }
 
 priv fn feed_draw(s: Feed, mut v: ui.View<u64>) {
     v.scroll("feed", ui.Box { gap: 8.0 }, |mut v| {
@@ -34,7 +34,7 @@ priv fn feed_on(mut s: Feed, move msg: u64, move cmds: ui.Cmds<u64>) -> ui.Cmds<
 
 /// `runs` exceeds 6 when the next row's labels start within the 16 pt glyph
 /// reach of the viewport edge: descenders and accents may overhang a text box.
-fn three_rows(fb: ui.engine.FrameBuffers, first: u32, runs: u64) {
+priv fn three_rows(fb: ui.engine.FrameBuffers, first: u32, runs: u64) {
     assert fb.quads.len() == 6 && fb.runs.len() == runs
     assert fb.images.len() == 3 && fb.icons.len() == 3 && fb.strokes.len() == 3
     assert fb.images[0].image == first && fb.images[2].image == first + 2
@@ -77,14 +77,14 @@ test "scrolling changes only the emitted rows, retains offscreen semantics and p
     three_rows(sh.core.fb, 98, 6)
 }
 
-fn overhang(y: f32, mut c: ui.canvas.Ctx) {
+priv fn overhang(y: f32, mut c: ui.canvas.Ctx) {
     let ink = ui.canvas.StrokeStyle.plain(ui.Color.srgb(80, 150, 210, 1.0))
     c.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(12.0, y), ink)
     c.line(ui.canvas.Pt.new(0.0, 10.0), ui.canvas.Pt.new(12.0, 10.0), ink)
 }
 
 @derive(Copy)
-struct Edge { clip: bool }
+priv struct Edge { clip: bool }
 
 priv fn edge_draw(s: Edge, mut v: ui.View<u64>) {
     let root_st = if s.clip { v.style(ui.Style { clip_children: true }) } else { ui.StyleId.none() }
@@ -135,7 +135,7 @@ test "quad padding includes shadow dy, Metal feather and border; runs, images, i
 }
 
 @derive(Copy)
-struct Compact {}
+priv struct Compact {}
 
 priv fn compact_draw(s: Compact, mut v: ui.View<u64>) {
     v.col("root", ui.Box {}, |mut v| {
@@ -168,7 +168,7 @@ test "a compact button with no label height and descenders just past a finite cl
 }
 
 @derive(Copy)
-struct Dense {}
+priv struct Dense {}
 
 priv fn dense_draw(s: Dense, mut v: ui.View<u64>) {
     v.stack("root", ui.Box {}, |mut v| {
@@ -194,7 +194,7 @@ priv fn dense_draw(s: Dense, mut v: ui.View<u64>) {
 priv fn dense_on(mut _s: Dense, move _msg: u64, move cmds: ui.Cmds<u64>) -> ui.Cmds<u64> { cmds }
 
 @budget(max_heap_allocs: 0)
-fn warm_dense(mut w: ui.Scene<u64>, mut sh: ui.Window, mut app: Dense) {
+priv fn warm_dense(mut w: ui.Scene<u64>, mut sh: ui.Window, mut app: Dense) {
     let text = ui.OutlineText {}
     w.input_with(mut app, .Focus(ui.key("root").index(0).child("item")), dense_draw, dense_on)
     assert w.step_with(app, mut sh, text, dense_draw) == .Paint
@@ -206,13 +206,13 @@ fn warm_dense(mut w: ui.Scene<u64>, mut sh: ui.Window, mut app: Dense) {
 }
 
 @derive(Copy)
-struct Caps { quads: u64, runs: u64, icons: u64, images: u64, strokes: u64 }
+priv struct Caps { quads: u64, runs: u64, icons: u64, images: u64, strokes: u64 }
 
-const CAP_PROBE: u64 = 100_000
+priv const CAP_PROBE: u64 = 100_000
 
 /// Vec exposes no capacity, so count the pushes a default `FrameBuffers` takes
 /// in each buffer before its first allocation.
-fn default_caps() -> Caps {
+priv fn default_caps() -> Caps {
     let fb = ui.engine.FrameBuffers.new()
     let none = ui.Rect.zero()
     let clear = ui.Color.clear()
@@ -345,11 +345,11 @@ test "Metal grows each slot through 20000 to 65536 visible quads and reuses it o
 }
 
 @budget(max_heap_allocs: 0)
-fn tile(i: u64) -> ui.Color {
+pub fn tile(i: u64) -> ui.Color {
     ui.Color { r: i.to_f32() / 8192.0, g: (i % 127).to_f32() / 128.0, b: (i % 89).to_f32() / 90.0, a: 1.0 }
 }
 
-fn fill_tiles(mut v: ui.View<u64>, n: u64, reverse: bool) {
+priv fn fill_tiles(mut v: ui.View<u64>, n: u64, reverse: bool) {
     v.begin()
     for i in 0..n {
         let k = if reverse { n - 1 - i } else { i }
@@ -360,7 +360,7 @@ fn fill_tiles(mut v: ui.View<u64>, n: u64, reverse: bool) {
 }
 
 @budget(max_heap_allocs: 0)
-fn warm_colors(mut v: ui.View<u64>, n: u64) {
+priv fn warm_colors(mut v: ui.View<u64>, n: u64) {
     for reverse in [true, false] {
         fill_tiles(mut v, n, reverse)
         assert v.decl.styles.len() == n + 1
@@ -372,7 +372,7 @@ fn warm_colors(mut v: ui.View<u64>, n: u64) {
 }
 
 /// Optional release timings reuse the same declaration and exact colors.
-fn time_colors(n: u64) {
+priv fn time_colors(n: u64) {
     let v = ui.View.new<u64>(n, 800.0, 600.0)
     let samples = Vec.with_capacity<u64>(51)
     fill_tiles(mut v, n, false)
@@ -456,7 +456,7 @@ test "restyling either node cannot reclaim a shared tail style" {
 }
 
 @derive(Copy)
-struct Actions { count: u64 }
+priv struct Actions { count: u64 }
 
 priv fn actions_draw(s: Actions, mut v: ui.View<u64>) {
     v.col("actions", ui.Box {}, |mut v| {
@@ -533,7 +533,7 @@ test "the old window cannot reclaim a transferred shortcut or cancel its job" {
 }
 
 @derive(Copy)
-struct Table { n: u64 }
+priv struct Table { n: u64 }
 priv fn table_draw(s: Table, mut v: ui.View<u64>) {
     v.scroll("table", ui.Box {}, |mut v| {
         for i in 0..s.n {
@@ -548,7 +548,7 @@ priv fn table_draw(s: Table, mut v: ui.View<u64>) {
 
 /// Time empty → full → empty with the window already open. A second
 /// insertion into the same window exercises every recycled owner slot.
-fn repopulate_allocs(n: u64, samples: u64) -> u64 {
+priv fn repopulate_allocs(n: u64, samples: u64) -> u64 {
     let allocs: u64 = 0
     let create = Vec.with_capacity<u64>(samples)
     let clear = Vec.with_capacity<u64>(samples)

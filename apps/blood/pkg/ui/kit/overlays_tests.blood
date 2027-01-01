@@ -1,7 +1,7 @@
 namespace ui.kit.overlays_tests
 
 @derive(Eq, Show, Copy)
-enum Msg {
+priv enum Msg {
     BgClick
     ClosePopover
     CloseMenu
@@ -9,7 +9,7 @@ enum Msg {
     DismissToast { id: u64 }
 }
 
-struct OverlayApp {
+priv struct OverlayApp {
     theme: ui.tokens.Theme = .Dark
     popover_open: bool = false
     popover_cfg: ui.kit.PopoverConfig = ui.kit.PopoverConfig {}
@@ -75,6 +75,11 @@ priv fn sample_entries() -> Vec<ui.kit.MenuEntry> {
     ]
 }
 
+priv fn redraw_overlay(mut w: ui.Scene<Msg>, app: OverlayApp, mut sh: ui.Window) {
+    w.invalidate()
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, overlay_app_draw)
+}
+
 test "copy overlay types fit within 64 bytes" {
     assert std.mem.size_of<ui.kit.PopoverAlign>() <= 64u64
     assert std.mem.size_of<ui.kit.PopoverSide>() <= 64u64
@@ -107,10 +112,8 @@ test "popover state helpers open, close, toggle" {
 }
 
 test "closed overlays emit zero nodes across themes and open overlays emit themed nodes" {
-    let themes = [ui.tokens.Theme.Dark, .Light]
     let root = ui.key("root")
-    for ti in 0..2u64 {
-        let th = themes[ti]
+    for th in [ui.tokens.Theme.Dark, .Light] {
         let w = ui.Scene.open<Msg>(256, 640.0, 480.0)
         w.prefer(.Instant)
         let sh = ui.Window.headless(th)
@@ -120,23 +123,20 @@ test "closed overlays emit zero nodes across themes and open overlays emit theme
         // Baseline: root, main, bg only (3 nodes).
         let base_nodes = w.slab.v.decl.len()
         assert base_nodes == 3u64
-        assert w.slab.v.decl.find(root.child("pop")) is .None
-        assert w.slab.v.decl.find(root.child("tip")) is .None
-        assert w.slab.v.decl.find(root.child("menu")) is .None
-        assert w.slab.v.decl.find(root.child("toasts")) is .None
+        for name in ["pop", "tip", "menu", "toasts"] {
+            std.test.assert_msg(w.slab.v.decl.find(root.child(name)) is .None, name)
+        }
 
         // Open tooltip only with empty text -> still 0 extra nodes.
         app.tip_visible = true
         app.tip_text = ""
-        w.invalidate()
-        let _ = w.step_with(app, mut sh, text, overlay_app_draw)
+        redraw_overlay(mut w, app, mut sh)
         assert w.slab.v.decl.len() == base_nodes
 
         // Open tooltip with text -> non-blocking high-contrast overlay + a11y description.
         let tip_msg = "Save the current workspace changes now"
         app.tip_text = tip_msg
-        w.invalidate()
-        let _ = w.step_with(app, mut sh, text, overlay_app_draw)
+        redraw_overlay(mut w, app, mut sh)
         let tip_id = root.child("tip")
         let .Some(tip_ix) = w.slab.shown.find(tip_id) else { assert false; return }
         let pal = ui.kit.kit_theme(th)
@@ -153,8 +153,7 @@ test "closed overlays emit zero nodes across themes and open overlays emit theme
         app.tip_visible = false
         app.popover_open = true
         app.popover_cfg = ui.kit.PopoverConfig { side: .Bottom, align: .End, width: 240.0, radius: 10.0, pad: 12.0 }
-        w.invalidate()
-        let _ = w.step_with(app, mut sh, text, overlay_app_draw)
+        redraw_overlay(mut w, app, mut sh)
         let pop_id = root.child("pop")
         let panel_id = pop_id.child("frame").child("middle").child("panel")
         let .Some(panel_ix) = w.slab.shown.find(panel_id) else { assert false; return }
@@ -175,8 +174,7 @@ test "closed overlays emit zero nodes across themes and open overlays emit theme
         // Popover with dismiss_on_outside = false leaves scrim unblocked and omits backdrop.
         app.popover_open = true
         app.popover_cfg = ui.kit.PopoverConfig { side: .Bottom, align: .End, width: 200.0, dismiss_on_outside: false, dismiss_on_escape: false }
-        w.invalidate()
-        let _ = w.step_with(app, mut sh, text, overlay_app_draw)
+        redraw_overlay(mut w, app, mut sh)
         assert w.slab.v.decl.find(pop_id.child("backdrop")) is .None
         let .Some(pop_ix) = w.slab.shown.find(pop_id) else { assert false; return }
         assert w.slab.shown.style[pop_ix].overlay && !w.slab.shown.style[pop_ix].blocks_input
@@ -187,8 +185,7 @@ test "closed overlays emit zero nodes across themes and open overlays emit theme
 
         // Non-finite cfg values sanitize without panicking.
         app.popover_cfg = ui.kit.PopoverConfig { width: -5.0, max_height: 0.0 / 0.0, radius: -2.0, pad: -1.0 }
-        w.invalidate()
-        let _ = w.step_with(app, mut sh, text, overlay_app_draw)
+        redraw_overlay(mut w, app, mut sh)
         let .Some(panel_ix2) = w.slab.shown.find(panel_id) else { assert false; return }
         assert w.slab.shown.style[panel_ix2].radius == 0.0
         app.popover_open = false
@@ -197,8 +194,7 @@ test "closed overlays emit zero nodes across themes and open overlays emit theme
         app.menu.set_open(true)
         let _ = app.menu.move_first(app.menu_entries.view_of())
         app.menu_cfg = ui.kit.MenuConfig { dismiss_on_outside: true, dismiss_on_escape: true }
-        w.invalidate()
-        let _ = w.step_with(app, mut sh, text, overlay_app_draw)
+        redraw_overlay(mut w, app, mut sh)
         let mpanel = root.child("menu").child("frame").child("middle").child("panel")
         assert w.slab.v.decl.find(mpanel.index(0).child("heading")) is .Some(_)
         let item1 = mpanel.index(1).child("box").child("item")
@@ -218,15 +214,13 @@ test "closed overlays emit zero nodes across themes and open overlays emit theme
 
         // Open menu with Escape closes cleanly; open menu with empty entries emits 0 nodes.
         app.menu.set_open(true)
-        w.invalidate()
-        let _ = w.step_with(app, mut sh, text, overlay_app_draw)
+        redraw_overlay(mut w, app, mut sh)
         w.input_with(mut app, .Key { key: .Escape }, overlay_app_draw, overlay_app_on)
         let _ = w.step_with(app, mut sh, text, overlay_app_draw)
         assert !app.menu.open && app.menu_closes == 1u64
         app.menu_entries = []
         app.menu.set_open(true)
-        w.invalidate()
-        let _ = w.step_with(app, mut sh, text, overlay_app_draw)
+        redraw_overlay(mut w, app, mut sh)
         assert w.slab.v.decl.len() == base_nodes
         app.menu.close()
 
@@ -235,8 +229,7 @@ test "closed overlays emit zero nodes across themes and open overlays emit theme
         let t2 = app.toasts.push(.Success, "Saved", "", 4000u32, false)
         let _t3 = app.toasts.push(.Warning, "Slow network", "Retrying in 5s", 0u32, true)
         let _t4 = app.toasts.push(.Error, "Build failed", "See diagnostics", 0u32, true)
-        w.invalidate()
-        let _ = w.step_with(app, mut sh, text, overlay_app_draw)
+        redraw_overlay(mut w, app, mut sh)
         let tstack = root.child("toasts")
         assert w.slab.v.decl.find(tstack.index(t1).child("dismiss")) is .Some(_)
         assert w.slab.v.decl.find(tstack.index(t2).child("dismiss")) is .None
@@ -247,8 +240,7 @@ test "closed overlays emit zero nodes across themes and open overlays emit theme
         assert app.last_dismissed_toast == .Some(t1)
         assert app.toasts.len() == 3u64
         app.toasts.dismiss_all()
-        w.invalidate()
-        let _ = w.step_with(app, mut sh, text, overlay_app_draw)
+        redraw_overlay(mut w, app, mut sh)
         assert w.slab.v.decl.len() == base_nodes
     }
 }
@@ -366,14 +358,10 @@ test "MenuState navigates skipping non-selectable rows, wraps, typeaheads, and n
     assert m.move_first(slice) && m.highlighted == .Some(1u32)
 
     // Confirming a disabled/separator/header/out-of-bounds index returns .None.
-    m.highlighted = .Some(2u32)
-    assert m.select_highlighted(slice) is .None
-    m.highlighted = .Some(3u32)
-    assert m.select_highlighted(slice) is .None
-    m.highlighted = .Some(0u32)
-    assert m.select_highlighted(slice) is .None
-    m.highlighted = .Some(99u32)
-    assert m.select_highlighted(slice) is .None
+    for ix in [2u32, 3u32, 0u32, 99u32] {
+        m.highlighted = .Some(ix)
+        std.test.assert_msg(m.select_highlighted(slice) is .None, "ix=$ix")
+    }
     m.clamp(slice)
     assert m.highlighted is .None
 
@@ -501,10 +489,7 @@ test "dialog shrinks to fit narrow viewports and stays capped at 420 pt" {
         w.prefer(.Instant)
         let sh = ui.Window.headless(.Dark)
         let _ = w.step_with(sub_w, mut sh, ui.OutlineText {}, dialog_width_draw)
-        let .Some(ix) = w.slab.shown.find(panel) else {
-            assert false
-            return
-        }
+        let assert .Some(ix) = w.slab.shown.find(panel)
         let pr = w.slab.shown.presented[ix]
         assert pr.w == want_w
         assert std.f32.abs(pr.x - want_x) < 0.01

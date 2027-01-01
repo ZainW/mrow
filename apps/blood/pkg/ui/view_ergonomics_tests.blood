@@ -11,19 +11,19 @@ priv fn check_ui_time_zero_alloc() needs { std.r#test.Asserts } {
     assert total > 0.0
 }
 
-enum ErgMsg {
+priv enum ErgMsg {
     Ping { id: u64 }
     Rename { change: ui.FieldChange }
     Tagged { tag: u64, change: ui.FieldChange }
 }
 
-struct PanelCtx {
+priv struct PanelCtx {
     title: str
     items: Vec<str>
     accent: u64
 }
 
-struct ErgApp {
+priv struct ErgApp {
     clicks: u64 = 0
     last_id: u64 = 0
     last_tag: u64 = 0
@@ -32,7 +32,7 @@ struct ErgApp {
     show_alt: bool = false
 }
 
-fn bare_rename(move change: ui.FieldChange) -> ErgMsg {
+priv fn bare_rename(move change: ui.FieldChange) -> ErgMsg {
     .Rename(move change)
 }
 
@@ -94,7 +94,7 @@ priv fn erg_app_on(mut s: ErgApp, move msg: ErgMsg, move cmds: ui.Cmds<ErgMsg>) 
     cmds
 }
 
-struct FieldClosureApp {
+priv struct FieldClosureApp {
     tag: u64 = 42
     seen_tag: u64 = 0
     seen_bare: u64 = 0
@@ -104,13 +104,13 @@ struct FieldClosureApp {
     cap_f: ui.TextField = ui.TextField {}
 }
 
-enum FieldMsg {
+priv enum FieldMsg {
     Bare { change: ui.FieldChange }
     Inline { change: ui.FieldChange }
     Captured { tag: u64, change: ui.FieldChange }
 }
 
-fn wrap_bare(move change: ui.FieldChange) -> FieldMsg {
+priv fn wrap_bare(move change: ui.FieldChange) -> FieldMsg {
     .Bare(move change)
 }
 
@@ -141,12 +141,12 @@ priv fn field_closure_app_on(mut s: FieldClosureApp, move msg: FieldMsg, move cm
     cmds
 }
 
-fn type_change(at: u64, move text: str) -> ui.FieldChange {
+priv fn type_change(at: u64, move text: str) -> ui.FieldChange {
     ui.FieldChange { operation: .Type, selection: ui.doc.Selection { anchor: at, caret: at }, text: move text }
 }
 
 @derive(Copy)
-struct VpApp {}
+priv struct VpApp {}
 
 priv fn vp_app_draw(_s: VpApp, mut v: ui.View<u64>) {
     let sz = v.vp()
@@ -162,7 +162,7 @@ priv fn vp_app_on(mut _s: VpApp, move _msg: u64, move cmds: ui.Cmds<u64>) -> ui.
 }
 
 @budget(max_heap_allocs: 0)
-fn run_warm_erg_frames(mut w: ui.Scene<ErgMsg>, mut app: ErgApp, mut shell: ui.FakeShell) {
+priv fn run_warm_erg_frames(mut w: ui.Scene<ErgMsg>, mut app: ErgApp, mut shell: ui.FakeShell) {
     for i in 0..10 {
         let bump = i.to_f32()
         w.input_with(mut app, ui.Input.Resize { width: 480.0 + bump, height: 320.0 }, erg_app_draw, erg_app_on)
@@ -1142,6 +1142,7 @@ test "View.toggle and toggle_on expose Role.Switch, checked state, and flip on c
 }
 
 priv fn styled_leaf_str(move _s: str) -> u64 { 1u64 }
+priv fn styled_leaf_editor(move _c: ui.EditorChange) -> u64 { 4u64 }
 priv fn styled_leaf_toggle(on: bool) -> u64 { if on { 2u64 } else { 3u64 } }
 
 test "all remaining *_styled leaf helpers attach resolved StyleId and font while unstyled siblings stay on slot 0" {
@@ -1175,11 +1176,11 @@ test "all remaining *_styled leaf helpers attach resolved StyleId and font while
     v.text_field("tfio_plain", "P", tf, ui.FieldSpec { w: .Fixed(120.0), h: .Fixed(30.0), font: .Some(ui.Font.body()) }, |move _c| tag)
     v.text_field("tfio_st", "S", tf, ui.FieldSpec { w: .Fixed(120.0), h: .Fixed(30.0), style: st }, |move _c| tag)
 
-    v.editor("ed_plain", "P", doc, pane)
-    v.editor_styled("ed_st", "S", doc, pane, st)
+    v.editor("ed_plain", "P", doc, pane, ui.EditorSpec {}, styled_leaf_editor)
+    v.editor("ed_st", "S", doc, pane, ui.EditorSpec { style: st }, styled_leaf_editor)
 
-    v.editor_in("edi_plain", "P", .Fill, .Fixed(80.0), ui.Font.body(), doc, pane)
-    v.editor_in_styled("edi_st", "S", .Fill, .Fixed(80.0), st, doc, pane)
+    v.editor("edi_plain", "P", doc, pane, ui.EditorSpec { w: .Fill, h: .Fixed(80.0), font: .Some(ui.Font.body()) }, |move _c| tag)
+    v.editor("edi_st", "S", doc, pane, ui.EditorSpec { w: .Fill, h: .Fixed(80.0), style: st }, |move _c| tag)
 
     v.image("img_plain", ui.Size { w: 24.0, h: 24.0 }, ui.ImageId.none())
     v.image_styled("img_st", ui.Size { w: 24.0, h: 24.0 }, ui.ImageId.none(), st)

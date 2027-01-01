@@ -4,7 +4,7 @@ namespace ui.round21_tests
 pub enum DupMsg { Reorder, RemoveBoth, Solo }
 
 @derive(Copy)
-pub struct DupApp { mode: u64 = 0 }
+pub struct DupApp { pub mode: u64 = 0 }
 
 priv fn dup_app_draw(s: DupApp, mut v: ui.View<DupMsg>) {
     v.col("dup_root", ui.Box { gap: 4.0 }, |mut v| {

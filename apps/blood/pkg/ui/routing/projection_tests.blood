@@ -910,3 +910,510 @@ test "Shown.group_alpha_at keeps multi-card fast_hover and direct commit exit gh
     let .Some(p_l1) = w.slab.prev.find(root.child("c1").child("l1")) else { assert false; return }
     assert std.f32.abs(w.slab.prev.alpha[p_l1] - 0.5) < 1e-4
 }
+
+priv fn hit_rect(w: ui.Scene<u64>, id: ui.Id) -> Option<ui.Rect> {
+    for h in w.slab.out.hits {
+        if h.id == id { return .Some(h.at) }
+    }
+    .None
+}
+
+priv fn draw_scroll_kit_overlays(_s: EdgeState, mut v: ui.View<u64>) {
+    let options = ["Alpha", "Beta", "Gamma"]
+    let actions = ["Rename", "Archive"]
+    v.col("root", ui.Box.fill()) { mut v =>
+        let scroll_st = v.style(ui.Style { radius: 10.0 })
+        v.scroll("pane", ui.Box { w: .Fixed(200.0), h: .Fixed(60.0), style: scroll_st }) { mut v =>
+            ui.kit.select(
+                mut v, "sel", "Pick", options, .None, true, .Dark, 100u64, |i| 10u64 + i,
+            )
+            ui.kit.menu(mut v, "actions", actions, .Dark, |i| 20u64 + i)
+            ui.kit.tooltip(mut v, "tip", "Helpful hint", .Dark)
+            v.button_box("plain", "Plain", .Fixed(100.0), .Fixed(24.0), ui.StyleId.none(), 99u64)
+        }
+    }
+}
+
+test "open select, menu and tooltip escape scroll clip and track scroll offset" {
+    let s = EdgeState {}
+    let sh = ui.FakeShell {}
+    let w = open_stepped(s, draw_scroll_kit_overlays, 128, [300.0, 320.0])
+    let pane = ui.key("root").child("pane")
+    let sel_menu = pane.child("sel").child("menu")
+    let sel_last = sel_menu.index(2u64).child("item")
+    let actions = pane.child("actions")
+    let action_first = actions.index(0u64).child("item")
+    let tip = pane.child("tip")
+    let plain = pane.child("plain")
+
+    for id in [sel_menu, sel_last, actions, action_first, tip, tip.child("label")] {
+        let ix = decl_ix(w, id)
+        assert ui.engine.is_no_clip(w.slab.shown.clip[ix])
+        assert !ui.has_clip_radii(w.slab.shown.clip_radii_at(ix))
+    }
+
+    // Non-overlay sibling after the overlays keeps the scroll clip (ParentCache stays intact).
+    let plain_ix = decl_ix(w, plain)
+    assert w.slab.shown.clip[plain_ix] == ui.Rect.new(0.0, 0.0, 200.0, 60.0)
+    assert ui.has_clip_radii(w.slab.shown.clip_radii_at(plain_ix))
+    assert !has_hit(w, plain)
+
+    // Protruding select and menu items keep their full hit rect and receive clicks past y = 60.
+    let assert .Some(last_rect) = w.rect_of(sel_last)
+    assert last_rect.y > 60.0
+    let assert .Some(last_hit) = hit_rect(w, sel_last)
+    assert last_hit == last_rect
+    let assert .Some(act_rect) = w.rect_of(action_first)
+    assert act_rect.y > 60.0
+    let assert .Some(act_hit) = hit_rect(w, action_first)
+    assert act_hit == act_rect
+
+    let cx = last_rect.x + last_rect.w * 0.5
+    let cy = last_rect.y + last_rect.h * 0.5
+    w.input_with(mut s, .Down { x: cx, y: cy }, draw_scroll_kit_overlays, on_edge)
+    w.input_with(mut s, .Up { x: cx, y: cy }, draw_scroll_kit_overlays, on_edge)
+    assert s.hit == 12u64
+
+    // Scrolling the pane still shifts the overlay with its trigger while keeping it unclipped.
+    w.input_with(mut s, .Wheel { x: 20.0, y: 10.0, dy: 20.0 }, draw_scroll_kit_overlays, on_edge)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scroll_kit_overlays)
+    let assert .Some(moved_rect) = w.rect_of(sel_last)
+    assert std.f32.abs((last_rect.y - moved_rect.y) - 20.0) < 1e-3
+    assert ui.engine.is_no_clip(w.slab.shown.clip[decl_ix(w, sel_last)])
+}
+
+priv fn draw_list_overlay(_s: EdgeState, mut v: ui.View<u64>) {
+    let at = ui.ListAt {
+        first: 0u64, end: 2u64, anchor: 0u64, top: 0.0, sticky: .None, count: 2u64,
+    }
+    v.col("root", ui.Box.fill()) { mut v =>
+        let list_st = v.style(ui.Style { radius: 8.0 })
+        v.list("rows", ui.Box { w: .Fixed(200.0), h: .Fixed(40.0), style: list_st }, at) { mut v =>
+            v.col_ix(0u64, ui.Box { w: .Fill, h: .Fixed(20.0) }) { mut v =>
+                let pop_st = v.style(ui.Style { overlay: true, blocks_input: false })
+                v.col("pop", ui.Box { w: .Fixed(120.0), h: .Fixed(80.0), style: pop_st }) { mut v =>
+                    v.spacer("gap", .Fill, .Fixed(50.0))
+                    v.button_box("item", "Pick", .Fixed(100.0), .Fixed(20.0), ui.StyleId.none(), 7u64)
+                }
+            }
+            v.col_ix(1u64, ui.Box { w: .Fill, h: .Fixed(60.0) }) { mut v =>
+                v.spacer("gap", .Fill, .Fixed(30.0))
+                v.button_box("cut", "Cut", .Fixed(100.0), .Fixed(20.0), ui.StyleId.none(), 8u64)
+            }
+        }
+    }
+}
+
+test "declared overlay escapes List clip while non-overlay rows stay clipped" {
+    let s = EdgeState {}
+    let w = open_stepped(s, draw_list_overlay, 64, [240.0, 160.0])
+    let rows = ui.key("root").child("rows")
+    let pop = rows.index(0u64).child("pop")
+    let item = pop.child("item")
+    let cut = rows.index(1u64).child("cut")
+
+    assert ui.engine.is_no_clip(w.slab.shown.clip[decl_ix(w, pop)])
+    assert ui.engine.is_no_clip(w.slab.shown.clip[decl_ix(w, item)])
+    assert !ui.has_clip_radii(w.slab.shown.clip_radii_at(decl_ix(w, item)))
+    assert w.slab.shown.clip[decl_ix(w, cut)] == ui.Rect.new(0.0, 0.0, 200.0, 40.0)
+    assert !has_hit(w, cut)
+
+    let assert .Some(rect) = w.rect_of(item)
+    assert rect.y >= 50.0
+    let assert .Some(hit) = hit_rect(w, item)
+    assert hit == rect
+    w.input_with(mut s, .Down { x: rect.x + 10.0, y: rect.y + 5.0 }, draw_list_overlay, on_edge)
+    w.input_with(mut s, .Up { x: rect.x + 10.0, y: rect.y + 5.0 }, draw_list_overlay, on_edge)
+    assert s.hit == 7u64
+}
+
+priv fn draw_nested_and_explicit_clips(_s: u64, mut v: ui.View<u64>) {
+    v.stack("root", ui.Box.fill()) { mut v =>
+        // Explicit clip_children (with border + radius) enclosing a Scroll enclosing an overlay,
+        // plus an inner clip_children to verify top-down clip_rounded_to order.
+        let outer_st = v.style(ui.Style { clip_children: true, border_w: 2.0, radius: 12.0 })
+        v.col("outer", ui.Box { w: .Fixed(200.0), h: .Fixed(140.0), style: outer_st }) { mut v =>
+            let sc_st = v.style(ui.Style { radius: 6.0 })
+            v.scroll("sc", ui.Box { w: .Fixed(160.0), h: .Fixed(50.0), style: sc_st }) { mut v =>
+                let ov_st = v.style(ui.Style { overlay: true, blocks_input: false })
+                v.stack("pair", ui.Box { w: .Fill, h: .Fixed(160.0) }) { mut v =>
+                    v.col("ov", ui.Box { w: .Fixed(120.0), h: .Fixed(160.0), style: ov_st }) { mut v =>
+                        v.spacer("gap", .Fill, .Fixed(80.0))
+                        v.button_box("in_outer", "In", .Fixed(80.0), .Fixed(20.0), ui.StyleId.none(), 1u64)
+                        v.spacer("gap2", .Fill, .Fixed(50.0))
+                        v.button_box("past_outer", "Out", .Fixed(80.0), .Fixed(20.0), ui.StyleId.none(), 2u64)
+                    }
+                    let inner_st = v.style(ui.Style { clip_children: true, radius: 4.0 })
+                    v.col("inner", ui.Box { w: .Fixed(120.0), h: .Fixed(90.0), style: inner_st }) { mut v =>
+                        v.col("ov_in", ui.Box { w: .Fixed(100.0), h: .Fixed(120.0), style: ov_st }) { mut _v => }
+                    }
+                }
+            }
+        }
+        // Overlay with clip_children and a nested Scroll containing an inherited child and a
+        // second declared overlay.
+        v.scroll("host", ui.Box { w: .Fixed(200.0), h: .Fixed(40.0) }) { mut v =>
+            let panel_st = v.style(ui.Style {
+                overlay: true, blocks_input: false, clip_children: true,
+            })
+            v.col("panel", ui.Box { w: .Fixed(180.0), h: .Fixed(100.0), style: panel_st }) { mut v =>
+                v.scroll("menu_sc", ui.Box { w: .Fixed(160.0), h: .Fixed(50.0) }) { mut v =>
+                    v.spacer("sp", .Fill, .Fixed(60.0))
+                    v.button_box("row", "Row", .Fixed(80.0), .Fixed(20.0), ui.StyleId.none(), 3u64)
+                    let sub_st = v.style(ui.Style { overlay: true, blocks_input: false })
+                    v.col("sub", ui.Box { w: .Fixed(80.0), h: .Fixed(20.0), style: sub_st }) { mut _v => }
+                }
+                v.spacer("psp", .Fill, .Fixed(60.0))
+                v.button_box("panel_cut", "Cut", .Fixed(80.0), .Fixed(20.0), ui.StyleId.none(), 4u64)
+            }
+        }
+    }
+}
+
+test "overlay preserves explicit clip_children and nested scroll clips inside overlays" {
+    let w = open_stepped(0u64, draw_nested_and_explicit_clips, 128, [300.0, 240.0])
+    let root = ui.key("root")
+    let outer = root.child("outer")
+    let sc = outer.child("sc")
+    let pair = sc.child("pair")
+    let ov = pair.child("ov")
+    let inner = pair.child("inner")
+    let ov_in = inner.child("ov_in")
+
+    let outer_ix = decl_ix(w, outer)
+    let (want_outer, want_outer_r) = ui.engine.inner_clip_box(
+        w.slab.shown.style[outer_ix], w.slab.shown.presented[outer_ix],
+    )
+    let ov_ix = decl_ix(w, ov)
+    assert w.slab.shown.clip[ov_ix] == want_outer
+    assert w.slab.shown.clip_radii_at(ov_ix) == want_outer_r
+    assert has_hit(w, ov.child("in_outer"))
+    assert !has_hit(w, ov.child("past_outer"))
+
+    let inner_ix = decl_ix(w, inner)
+    let (in_box, in_r) = ui.engine.inner_clip_box(
+        w.slab.shown.style[inner_ix], w.slab.shown.presented[inner_ix],
+    )
+    let (want_both, want_both_r) = ui.engine.clip_rounded_to(
+        want_outer, want_outer_r, in_box, in_r,
+    )
+    assert want_both.h > 50.0
+    assert ui.has_clip_radii(want_both_r)
+    let ov_in_ix = decl_ix(w, ov_in)
+    assert w.slab.shown.clip[ov_in_ix] == want_both
+    assert w.slab.shown.clip_radii_at(ov_in_ix) == want_both_r
+
+    // Overlay panel escapes `host`, clips its own children, and its nested scroll clips `row`
+    // while a second declared overlay `sub` escapes `menu_sc` back to `panel`'s explicit clip.
+    let panel = root.child("host").child("panel")
+    let menu_sc = panel.child("menu_sc")
+    let row = menu_sc.child("row")
+    let sub = menu_sc.child("sub")
+    let panel_cut = panel.child("panel_cut")
+    let panel_rect = ui.Rect.new(0.0, 0.0, 180.0, 100.0)
+    assert ui.engine.is_no_clip(w.slab.shown.clip[decl_ix(w, panel)])
+    assert w.slab.shown.clip[decl_ix(w, panel_cut)] == panel_rect
+    assert !has_hit(w, panel_cut)
+    assert w.slab.shown.clip[decl_ix(w, row)] == ui.Rect.new(0.0, 0.0, 160.0, 50.0)
+    assert !has_hit(w, row)
+    assert w.slab.shown.clip[decl_ix(w, sub)] == panel_rect
+}
+
+@derive(Copy, Eq)
+priv enum EscapeModal { SubViewport, FullViewport }
+
+priv fn draw_backdrop_escape(mode: EscapeModal, mut v: ui.View<u64>) {
+    v.stack("root", ui.Box.fill()) { mut v =>
+        v.col("page", ui.Box.fill()) { mut v =>
+            v.spacer("hdr", .Fill, .Fixed(36.0))
+            v.scroll("outer", ui.Box { w: .Fill, h: .Fixed(260.0) }) { mut v =>
+                v.spacer("gap", .Fill, .Fixed(184.0))
+                // Off-viewport inner scroll (y = 220..260) inside visible outer scroll (y = 36..200).
+                v.scroll("inner", ui.Box { w: .Fill, h: .Fixed(40.0) }) { mut v =>
+                    v.row("wrap", ui.Box { w: .Fill, h: .Fixed(40.0) }) { mut v =>
+                        v.button_box("row", "Row", .Fixed(80.0), .Fixed(30.0), ui.StyleId.none(), 1u64)
+                        let pop_st = v.style(ui.Style { overlay: true, blocks_input: false })
+                        v.col("pop", ui.Box { w: .Fixed(80.0), h: .Fixed(30.0), style: pop_st }) { mut v =>
+                            v.button_box("btn", "Pop", .Fixed(80.0), .Fixed(30.0), ui.StyleId.none(), 2u64)
+                        }
+                    }
+                }
+                // Off-viewport explicit clip_children inside outer scroll enclosing an overlay.
+                let clip_st = v.style(ui.Style { clip_children: true })
+                v.col("mid", ui.Box { w: .Fixed(100.0), h: .Fixed(40.0), style: clip_st }) { mut v =>
+                    let pop_st = v.style(ui.Style { overlay: true, blocks_input: false })
+                    v.col("pop2", ui.Box { w: .Fixed(80.0), h: .Fixed(30.0), style: pop_st }) { mut v =>
+                        v.button_box("btn2", "Pop2", .Fixed(80.0), .Fixed(30.0), ui.StyleId.none(), 3u64)
+                    }
+                }
+            }
+        }
+        match mode {
+            .SubViewport => {
+                v.col("ov_wrap", ui.Box.fill()) { mut v =>
+                    v.spacer("ov_hdr", .Fill, .Fixed(36.0))
+                    draw_scrim(mut v, "dlg", .Fill, .Fixed(164.0))
+                }
+            }
+            .FullViewport => draw_scrim(mut v, "dlg", .Fill, .Fill)
+        }
+    }
+}
+
+priv fn draw_blocking_scroll_overlay(_s: u64, mut v: ui.View<u64>) {
+    v.stack("root", ui.Box.fill()) { mut v =>
+        v.col("below", ui.Box.fill()) { mut v =>
+            v.spacer("sp", .Fill, .Fixed(80.0))
+            v.button_box("under", "Under", .Fixed(100.0), .Fixed(30.0), ui.StyleId.none(), 1u64)
+        }
+        v.scroll("sc", ui.Box { w: .Fixed(200.0), h: .Fixed(50.0) }) { mut v =>
+            draw_scrim(mut v, "modal", .Fixed(200.0), .Fixed(140.0))
+        }
+    }
+}
+
+test "backdrop coverage and backdrop_frame honor overlays escaping scroll clips" {
+    let outer = ui.key("root").child("page").child("outer")
+    let wrap = outer.child("inner").child("wrap")
+    let row = wrap.child("row")
+    let pop_btn = wrap.child("pop").child("btn")
+    let pop2_btn = outer.child("mid").child("pop2").child("btn2")
+
+    // Sub-viewport modal covers outer scroll (y = 36..200) and thus non-overlay `row`, but must
+    // not reuse `wrap`'s cached FrameSpan or `outer`'s escaped clip for `pop_btn` / `pop2_btn`.
+    let ws = open_stepped(EscapeModal.SubViewport, draw_backdrop_escape, 128, [300.0, 200.0])
+    assert !has_hit(ws, row)
+    assert has_hit(ws, pop_btn)
+    assert has_hit(ws, pop2_btn)
+    assert !ui.engine.focus_occluded(ws.slab.v.decl, ws.slab.shown, pop_btn)
+    assert !ui.engine.focus_occluded(ws.slab.v.decl, ws.slab.shown, pop2_btn)
+
+    let wf = open_stepped(EscapeModal.FullViewport, draw_backdrop_escape, 128, [300.0, 200.0])
+    assert !has_hit(wf, row)
+    assert !has_hit(wf, pop_btn)
+    assert !has_hit(wf, pop2_btn)
+
+    // Blocking overlay inside a scroll covers base controls past the scroll's bottom edge.
+    let wb = open_stepped(0u64, draw_blocking_scroll_overlay, 64, [300.0, 200.0])
+    let modal_ix = decl_ix(wb, ui.key("root").child("sc").child("modal"))
+    let assert .Some(cover) = ui.engine.modal_backdrop_cover(wb.slab.v.decl, wb.slab.shown, modal_ix)
+    assert cover == ui.Rect.new(0.0, 0.0, 200.0, 140.0)
+    assert !has_hit(wb, ui.key("root").child("below").child("under"))
+}
+
+priv fn draw_overlay_button(mut v: ui.View<u64>, gap_h: f32, msg: u64) {
+    let pop_st = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("pop", ui.Box { w: .Fixed(120.0), h: .Fixed(gap_h + 20.0), style: pop_st }) { mut v =>
+        if gap_h > 0.0 { v.spacer("gap", .Fill, .Fixed(gap_h)) }
+        v.button_box("btn", "Pick", .Fixed(80.0), .Fixed(20.0), ui.StyleId.none(), msg)
+    }
+}
+
+priv fn draw_explicit_scroll_clips(_s: u64, mut v: ui.View<u64>) {
+    let at = ui.ListAt { first: 0u64, end: 1u64, anchor: 0u64, top: 0.0, sticky: .None, count: 1u64 }
+    let clip_st = v.style(ui.Style { clip_children: true })
+    let round_st = v.style(ui.Style { radius: 8.0, clip_children: true })
+    v.stack("root", ui.Box.fill()) { mut v =>
+        v.scroll("sc", ui.Box { w: .Fixed(200.0), h: .Fixed(40.0), style: round_st }) { mut v =>
+            draw_overlay_button(mut v, 50.0, 1u64)
+        }
+        v.list("ls", ui.Box { w: .Fixed(200.0), h: .Fixed(40.0), style: clip_st }, at) { mut v =>
+            draw_overlay_button(mut v, 50.0, 2u64)
+        }
+        v.scroll("outer", ui.Box { w: .Fixed(200.0), h: .Fixed(40.0) }) { mut v =>
+            v.scroll("inner", ui.Box { w: .Fixed(200.0), h: .Fixed(80.0), style: clip_st }) { mut v =>
+                draw_overlay_button(mut v, 50.0, 3u64)
+            }
+        }
+    }
+}
+
+test "explicit clip_children on Scroll and List still clips declared overlays" {
+    let w = open_stepped(0u64, draw_explicit_scroll_clips, 64, [240.0, 160.0])
+    let root = ui.key("root")
+    let sc_pop = root.child("sc").child("pop")
+    let ls_pop = root.child("ls").child("pop")
+    let in_pop = root.child("outer").child("inner").child("pop")
+    let sc_ix = decl_ix(w, sc_pop)
+    assert w.slab.shown.clip[sc_ix] == ui.Rect.new(0.0, 0.0, 200.0, 40.0)
+    assert ui.has_clip_radii(w.slab.shown.clip_radii_at(sc_ix))
+    assert !has_hit(w, sc_pop.child("btn"))
+    assert w.slab.shown.clip[decl_ix(w, ls_pop)] == ui.Rect.new(0.0, 0.0, 200.0, 40.0)
+    assert !has_hit(w, ls_pop.child("btn"))
+    assert w.slab.shown.clip[decl_ix(w, in_pop)] == ui.Rect.new(0.0, 0.0, 200.0, 80.0)
+    assert has_hit(w, in_pop.child("btn"))
+}
+
+priv fn draw_closed_scroll_overlays(_s: u64, mut v: ui.View<u64>) {
+    let at = ui.ListAt { first: 0u64, end: 1u64, anchor: 0u64, top: 0.0, sticky: .None, count: 1u64 }
+    let closed_st = v.style(ui.Style { border_w: 10.0 })
+    let cut_st = v.style(ui.Style { clip_children: true })
+    let b_st = v.style(ui.Style { border_w: 12.0 })
+    v.stack("root", ui.Box.fill()) { mut v =>
+        v.scroll("zero_sc", ui.Box { w: .Fixed(160.0), h: .Fixed(0.0) }) { mut v => draw_overlay_button(mut v, 0.0, 1u64) }
+        v.list("zero_ls", ui.Box { w: .Fixed(160.0), h: .Fixed(0.0) }, at) { mut v => draw_overlay_button(mut v, 0.0, 2u64) }
+        v.scroll("closed_sc", ui.Box { w: .Fixed(160.0), h: .Fixed(20.0), style: closed_st }) { mut v => draw_overlay_button(mut v, 0.0, 3u64) }
+        v.col("cut_outer", ui.Box { w: .Fixed(160.0), h: .Fixed(20.0), style: cut_st }) { mut v =>
+            v.spacer("sp", .Fill, .Fixed(10.0))
+            // Presented y = 10..70 overlaps 0..20, but inner_clip_box y = 22..58 is disjoint.
+            v.scroll("cut_sc", ui.Box { w: .Fixed(160.0), h: .Fixed(60.0), style: b_st }) { mut v => draw_overlay_button(mut v, 0.0, 4u64) }
+        }
+        v.scroll("nest_outer", ui.Box { w: .Fixed(160.0), h: .Fixed(40.0) }) { mut v =>
+            v.spacer("sp", .Fill, .Fixed(60.0))
+            v.scroll("nest_inner", ui.Box { w: .Fixed(160.0), h: .Fixed(40.0) }) { mut v => draw_overlay_button(mut v, 0.0, 5u64) }
+        }
+    }
+}
+
+test "overlays in zero-area, closed, or clipped-out Scroll and List stay hidden" {
+    let w = open_stepped(0u64, draw_closed_scroll_overlays, 128, [240.0, 160.0])
+    let root = ui.key("root")
+    for pop in [
+        root.child("zero_sc").child("pop"),
+        root.child("zero_ls").child("pop"),
+        root.child("closed_sc").child("pop"),
+        root.child("cut_outer").child("cut_sc").child("pop"),
+    ] {
+        assert w.slab.shown.clip[decl_ix(w, pop)] == ui.engine.empty_clip()
+        assert !has_hit(w, pop.child("btn"))
+        assert w.a11y.node(pop.child("btn")) is .None
+    }
+    let nest_pop = root.child("nest_outer").child("nest_inner").child("pop")
+    assert w.slab.shown.clip[decl_ix(w, nest_pop)] == ui.engine.empty_clip()
+    assert !has_hit(w, nest_pop.child("btn"))
+}
+
+@derive(Copy, Eq)
+priv enum StretchCardCase {
+    ImplicitScroll, ImplicitList, ExplicitScroll, ExplicitInImplicit, ColInImplicit, InheritedOnly, BaseScroll,
+}
+
+priv fn draw_stretch_card_case(mode: StretchCardCase, mut v: ui.View<u64>) {
+    let at = ui.ListAt { first: 0u64, end: 1u64, anchor: 0u64, top: 0.0, sticky: .None, count: 1u64 }
+    let panel_st = v.style(ui.Style { overlay: !(mode is .BaseScroll), blocks_input: false })
+    let explicit = mode is .ExplicitScroll | .ExplicitInImplicit | .ColInImplicit
+    let sc_st = v.style(ui.Style { overscroll: .Stretch, scroll_fade_top: 16u8, clip_children: explicit })
+    let sc_box = ui.Box { w: .Fixed(160.0), h: .Fixed(60.0), style: sc_st }
+    let outer_box = ui.Box { w: .Fixed(160.0), h: .Fixed(40.0) }
+    v.col("panel", ui.Box { w: .Fill, h: .Fill, style: panel_st }) { mut v =>
+        if mode is .ImplicitList {
+            v.list("sc", sc_box, at) { mut v => draw_overlay_button(mut v, 50.0, 1u64) }
+        } else if mode is .ExplicitInImplicit {
+            v.scroll("outer", outer_box) { mut v =>
+                v.scroll("sc", sc_box) { mut v => draw_overlay_button(mut v, 50.0, 1u64) }
+            }
+        } else if mode is .ColInImplicit {
+            v.list("outer", outer_box, at) { mut v =>
+                v.col("sc", sc_box) { mut v => draw_overlay_button(mut v, 50.0, 1u64) }
+            }
+        } else {
+            v.scroll("sc", sc_box) { mut v =>
+                if mode is .InheritedOnly {
+                    v.button_box("btn", "Row", .Fixed(80.0), .Fixed(80.0), ui.StyleId.none(), 1u64)
+                } else {
+                    draw_overlay_button(mut v, 50.0, 1u64)
+                }
+            }
+        }
+    }
+}
+
+test "overlay-layer stretch CardSlot skips implicit Scroll or List with declared overlay" {
+    let panel = ui.key("panel")
+    for (mode, want_cards) in [
+        (StretchCardCase.ImplicitScroll, 0u64),
+        (StretchCardCase.ImplicitList, 0u64),
+        (StretchCardCase.ExplicitScroll, 1u64),
+        (StretchCardCase.ExplicitInImplicit, 0u64),
+        (StretchCardCase.ColInImplicit, 0u64),
+        (StretchCardCase.InheritedOnly, 1u64),
+        (StretchCardCase.BaseScroll, 1u64),
+    ] {
+        let nested = mode is .ExplicitInImplicit | .ColInImplicit
+        let sc = if nested { panel.child("outer").child("sc") } else { panel.child("sc") }
+        let sh = ui.FakeShell {}
+        let w = ui.Scene.open<u64>(64, 240.0, 160.0)
+        w.prefer(.Instant)
+        w.slab.shown.rotation_supported = true
+        w.slab.prev.rotation_supported = true
+        if mode is .ColInImplicit {
+            assert w.eph.stretch_x_pull(sc, -40.0, 160.0, 0u64)
+        } else {
+            assert w.eph.stretch_pull(sc, -40.0, 60.0, 0u64)
+        }
+        let _ = w.step_with(mode, mut sh, ui.OutlineText {}, draw_stretch_card_case)
+        assert w.slab.shown.cards().len() == want_cards
+        if want_cards == 0u64 {
+            let pop_ix = decl_ix(w, sc.child("pop"))
+            if nested {
+                assert w.slab.shown.clip[pop_ix] == ui.Rect.new(0.0, 0.0, 160.0, 60.0)
+            } else {
+                assert ui.engine.is_no_clip(w.slab.shown.clip[pop_ix])
+            }
+            if mode is .ColInImplicit {
+                assert w.slab.shown.scale_at(pop_ix) > 1.0
+            } else {
+                assert w.slab.shown.scale_y_at(pop_ix) > 1.0
+            }
+        }
+    }
+}
+
+priv fn draw_backdrop_frame_cases(modal_top: f32, mut v: ui.View<u64>) {
+    let clip_st = v.style(ui.Style { clip_children: true })
+    let ov_st = v.style(ui.Style { overlay: true, blocks_input: false })
+    let mid_box = ui.Box { w: .Fixed(100.0), h: .Fixed(40.0), style: clip_st }
+    v.stack("root", ui.Box.fill()) { mut v =>
+        v.col("exp_col", ui.Box.fill()) { mut v =>
+            v.spacer("s0", .Fill, .Fixed(20.0))
+            v.col("outer", ui.Box { w: .Fill, h: .Fixed(270.0), style: clip_st }) { mut v =>
+                v.spacer("s1", .Fill, .Fixed(20.0))
+                v.scroll("sc", ui.Box { w: .Fill, h: .Fixed(240.0), style: clip_st }) { mut v =>
+                    v.spacer("s2", .Fill, .Fixed(180.0))
+                    v.col("mid", mid_box) { mut v => draw_overlay_button(mut v, 0.0, 1u64) }
+                }
+            }
+        }
+        v.col("nest_col", ui.Box.fill()) { mut v =>
+            v.spacer("s0", .Fill, .Fixed(20.0))
+            v.col("outer", ui.Box { w: .Fill, h: .Fixed(270.0), style: clip_st }) { mut v =>
+                v.spacer("s1", .Fill, .Fixed(20.0))
+                v.scroll("sc1", ui.Box { w: .Fill, h: .Fixed(240.0) }) { mut v =>
+                    v.col("ov1", ui.Box { w: .Fill, h: .Fixed(240.0), style: ov_st }) { mut v =>
+                        v.spacer("s2", .Fill, .Fixed(20.0))
+                        v.scroll("sc2", ui.Box { w: .Fill, h: .Fixed(220.0) }) { mut v =>
+                            v.spacer("s3", .Fill, .Fixed(160.0))
+                            v.col("mid", mid_box) { mut v => draw_overlay_button(mut v, 0.0, 2u64) }
+                        }
+                    }
+                }
+            }
+        }
+        v.col("zero_col", ui.Box.fill()) { mut v =>
+            v.spacer("s0", .Fill, .Fixed(40.0))
+            v.scroll("outer_sc", ui.Box { w: .Fill, h: .Fixed(160.0) }) { mut v =>
+                v.scroll("zero_sc", ui.Box { w: .Fill, h: .Fixed(0.0) }) { mut v =>
+                    v.spacer("s1", .Fill, .Fixed(180.0))
+                    draw_overlay_button(mut v, 0.0, 3u64)
+                }
+            }
+        }
+        v.col("ov_wrap", ui.Box.fill()) { mut v =>
+            v.spacer("hdr", .Fill, .Fixed(modal_top))
+            draw_scrim(mut v, "dlg", .Fill, .Fixed(200.0 - modal_top))
+        }
+    }
+}
+
+test "backdrop_frame handles explicit, nested, and clipped-out overlay ancestors" {
+    let root = ui.key("root")
+    let exp_btn = root.child("exp_col").child("outer").child("sc").child("mid").child("pop").child("btn")
+    let nest_btn = root.child("nest_col").child("outer").child("sc1").child("ov1").child("sc2").child("mid").child("pop").child("btn")
+    let zero_btn = root.child("zero_col").child("outer_sc").child("zero_sc").child("pop").child("btn")
+    for (top, want_exp, want_nest, want_zero) in [(60.0f32, false, false, false), (40.0f32, true, false, true), (20.0f32, true, true, true)] {
+        let w = open_stepped(top, draw_backdrop_frame_cases, 128, [300.0, 200.0])
+        assert ui.engine.focus_occluded(w.slab.v.decl, w.slab.shown, exp_btn) == want_exp
+        assert ui.engine.focus_occluded(w.slab.v.decl, w.slab.shown, nest_btn) == want_nest
+        assert ui.engine.focus_occluded(w.slab.v.decl, w.slab.shown, zero_btn) == want_zero
+    }
+}

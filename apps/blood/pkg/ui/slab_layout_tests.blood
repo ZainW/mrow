@@ -238,7 +238,7 @@ test "the sticky header is its group's, and the next header pushes it up as it a
 pub enum FeedMsg { Prepend }
 
 /// A thousand rows estimated at 20 pt, a group header every hundred.
-pub struct Feed { list: ui.VList }
+pub struct Feed { pub list: ui.VList }
 
 priv fn feed() -> Feed {
     let hs: Vec<i64> = []

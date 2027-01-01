@@ -7,34 +7,35 @@ priv fn tracks_sweep_zero_alloc(mut t: ui.engine.Tracks, now_ns: u64) {
     t.sweep(now_ns)
 }
 
-fn find_node(d: ui.engine.Decl, id: ui.Id) -> u64 {
-    for i in 0..d.len() {
-        if d.id[i] == id { return i }
-    }
-    d.len()
+priv const TEST_CAP: u64 = 256u64
+
+priv fn require_node(d: ui.engine.Decl, id: ui.Id) -> u64 needs { std.test.Asserts } {
+    let assert .Some(ix) = d.find(id)
+    ix.to_u64()
 }
 
-fn same_rect_bits(a: ui.Rect, b: ui.Rect) -> bool {
-    a.x.to_bits() == b.x.to_bits()
-        && a.y.to_bits() == b.y.to_bits()
-        && a.w.to_bits() == b.w.to_bits()
-        && a.h.to_bits() == b.h.to_bits()
+priv fn commit_instant(
+    decl: ui.engine.Decl,
+    width: f32,
+    eph: ui.engine.Ephemera,
+) -> (ui.engine.Laid, ui.engine.Shown, ui.engine.Shown, ui.engine.Tracks) {
+    let laid = ui.engine.Laid.new(TEST_CAP)
+    ui.engine.place(decl, width, 400.0, ui.OutlineText {}, mut laid)
+    let prev = ui.engine.Shown.new(TEST_CAP)
+    let shown = ui.engine.Shown.new(TEST_CAP)
+    let tracks = ui.engine.Tracks.new(16u64)
+    tracks.pref = .Instant
+    let kind = ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
+    ui.engine.commit(decl, laid, eph, prev, mut tracks, kind, 0u64, mut shown)
+    (laid, prev, shown, tracks)
 }
 
-fn same_radii_bits(a: [f32; 4], b: [f32; 4]) -> bool {
-    a[0u64].to_bits() == b[0u64].to_bits()
-        && a[1u64].to_bits() == b[1u64].to_bits()
-        && a[2u64].to_bits() == b[2u64].to_bits()
-        && a[3u64].to_bits() == b[3u64].to_bits()
-}
-
-fn ref_parent_state(
+priv fn ref_parent_state(
     decl: ui.engine.Decl,
     laid: ui.engine.Laid,
     eph: ui.engine.Ephemera,
     shown: ui.engine.Shown,
     p_node: u32,
-    t_ns: u64,
 ) -> (f32, f32, f32, ui.Rect, [f32; 4]) {
     if p_node == ui.NO_NODE {
         return (0.0, 0.0, 1.0, ui.Rect.zero(), [0.0, 0.0, 0.0, 0.0])
@@ -44,12 +45,11 @@ fn ref_parent_state(
     let dx = p_pres.x - laid.target[p_ix].x
     let dy = p_pres.y - laid.target[p_ix].y
     if decl.kind[p_ix] is ui.engine.Kind.Scroll {
-        dy = dy - eph.scroll_at(decl.id[p_ix], t_ns).x
+        dy = dy - eph.scroll_at(decl.id[p_ix], 0u64).x
     }
     let alpha = shown.alpha[p_ix]
     let clips = decl.clips_children(p_ix)
-        || decl.kind[p_ix] is ui.engine.Kind.Scroll
-        || decl.kind[p_ix] is ui.engine.Kind.List { at: _ }
+        || decl.kind[p_ix] is ui.engine.Kind.Scroll | ui.engine.Kind.List { at: _ }
     if clips {
         let (inner, own_r) = ui.engine.inner_clip_box(shown.style[p_ix], p_pres)
         let (nc, nr) = ui.engine.clip_rounded_to(shown.clip[p_ix], shown.clip_radii_at(p_ix), inner, own_r)
@@ -60,34 +60,23 @@ fn ref_parent_state(
 }
 
 /// Reference ancestor walk matching `a11y_local_area`'s exact `f64` edge intersection inside scrolls.
-fn ref_a11y_local_area(decl: ui.engine.Decl, shown: ui.engine.Shown, i: u64, in_scroll: bool) -> ui.Rect {
+priv fn ref_a11y_local_area(decl: ui.engine.Decl, shown: ui.engine.Shown, i: u64) -> ui.Rect {
     if i >= shown.presented.len() { return ui.engine.empty_clip() }
     let area = shown.presented[i]
     if !ui.engine.finite_rect(area) || !(area.w > 0.0 && area.h > 0.0) {
         return ui.engine.empty_clip()
     }
-    if !in_scroll {
-        let clip = shown.clip[i]
-        return if ui.engine.is_no_clip(clip) { area } else { ui.engine.clip_to(clip, area) }
-    }
     let clipped = false
-    let x0: f64 = 0.0
-    let y0: f64 = 0.0
-    let x1: f64 = 0.0
-    let y1: f64 = 0.0
+    let x0 = area.x.to_f64()
+    let y0 = area.y.to_f64()
+    let x1 = x0 + area.w.to_f64()
+    let y1 = y0 + area.h.to_f64()
     let p = decl.parent[i]
     while p != ui.NO_NODE {
         let px = p.to_u64()
         if decl.kind[px] is ui.engine.Kind.Scroll | ui.engine.Kind.List { at: _ } { break }
         if decl.clips_children(px) {
-            if !clipped {
-                if !ui.engine.finite_rect(area) { return ui.engine.empty_clip() }
-                x0 = area.x.to_f64()
-                y0 = area.y.to_f64()
-                x1 = x0 + area.w.to_f64()
-                y1 = y0 + area.h.to_f64()
-                clipped = true
-            }
+            clipped = true
             let (inner, _) = ui.engine.inner_clip_box(shown.style[px], shown.presented[px])
             if !ui.engine.finite_rect(inner) || !(inner.w > 0.0 && inner.h > 0.0) {
                 return ui.engine.empty_clip()
@@ -114,18 +103,37 @@ fn ref_a11y_local_area(decl: ui.engine.Decl, shown: ui.engine.Shown, i: u64, in_
     }
 }
 
-fn build_wide_clip_wrap(mut v: ui.View<u64>, rem: u64, leaf: fn(mut ui.View<u64>)) {
+priv fn build_fractional_clip_cases(mut v: ui.View<u64>, b_label: str, o_label: str, base: u64) {
+    let clip = v.style(ui.Style { clip_children: true })
+    let none = ui.StyleId.none()
+    // outer [0, 100], inner [0.1, 120], nested scroll [100, 10] + child.
+    v.col("b_outer", ui.Box { w: .Fixed(100.0), h: .Fixed(40.0), style: clip }) { mut v =>
+        v.col("b_inner", ui.Box { w: .Fixed(120.0), h: .Fixed(40.0), style: clip }) { mut v =>
+            v.scroll("b_sub", ui.Box { w: .Fixed(10.0), h: .Fixed(40.0) }) { mut v =>
+                v.button_box("b_leaf", b_label, .Fixed(10.0), .Fixed(20.0), none, base)
+            }
+        }
+    }
+    // Fractional area clipped by inner [0.5, 5000] and outer [999, 10].
+    v.col("o_outer", ui.Box { w: .Fixed(10.0), h: .Fixed(40.0), style: clip }) { mut v =>
+        v.col("o_inner", ui.Box { w: .Fixed(5000.0), h: .Fixed(40.0), style: clip }) { mut v =>
+            v.button_box("o_leaf", o_label, .Fixed(1000.0), .Fixed(40.0), none, base + 1u64)
+        }
+    }
+}
+
+priv fn build_wide_clip_wrap(mut v: ui.View<u64>, rem: u64) {
     if rem == 0u64 {
-        leaf(mut v)
+        build_fractional_clip_cases(mut v, "DBL", "DOL", 3u64)
         return
     }
     let st = v.style(ui.Style { clip_children: true })
     let g = v.open_col("wrap", ui.Box { w: .Fixed(6000.0), h: .Fixed(100.0), style: st })
-    build_wide_clip_wrap(mut v, rem - 1u64, leaf)
+    build_wide_clip_wrap(mut v, rem - 1u64)
     v.end(move g)
 }
 
-fn build_deep_clip_chain(mut v: ui.View<u64>, rem: u64, size: f32) {
+priv fn build_deep_clip_chain(mut v: ui.View<u64>, rem: u64, size: f32) {
     if rem == 0u64 {
         v.button_box("leaf_a", "A", .Fixed(40.0), .Fixed(20.0), ui.StyleId.none(), 1u64)
         v.button_box("leaf_b", "B", .Fixed(40.0), .Fixed(20.0), ui.StyleId.none(), 2u64)
@@ -144,7 +152,7 @@ fn build_deep_clip_chain(mut v: ui.View<u64>, rem: u64, size: f32) {
     v.end(move g)
 }
 
-fn build_deep_a11y_chain(mut v: ui.View<u64>, rem: u64, w: f32, h: f32) {
+priv fn build_deep_a11y_chain(mut v: ui.View<u64>, rem: u64, w: f32, h: f32) {
     if rem == 0u64 {
         v.button_box("deep_vis", "DV", .Fixed(40.0), .Fixed(12.0), ui.StyleId.none(), 1u64)
         v.button_box("deep_sib", "DS", .Fixed(40.0), .Fixed(12.0), ui.StyleId.none(), 2u64)
@@ -162,8 +170,7 @@ fn build_deep_a11y_chain(mut v: ui.View<u64>, rem: u64, w: f32, h: f32) {
 }
 
 test "commit parent clip cache matches direct parent computation across deep trees with zero warm allocs" {
-    let cap: u64 = 256u64
-    let v = ui.View.new<u64>(cap, 400.0, 400.0)
+    let v = ui.View.new<u64>(TEST_CAP, 400.0, 400.0)
     v.begin()
     let root_st = v.style(ui.Style { opacity: 0.8, clip_children: true, radius: 12.0, border_w: 2.0, pad: ui.Insets.all(6.0) })
     v.col("root", ui.Box { w: .Fixed(400.0), h: .Fixed(400.0), gap: 4.0, style: root_st }, |mut v| {
@@ -200,52 +207,46 @@ test "commit parent clip cache matches direct parent computation across deep tre
         v.button_box("post_deep_1", "P1", .Fixed(80.0), .Fixed(20.0), ui.StyleId.none(), 31u64)
     })
 
-    let laid = ui.engine.Laid.new(cap)
-    ui.engine.place(v.decl, 400.0, 400.0, ui.OutlineText {}, mut laid)
     let eph = ui.engine.Ephemera.with_capacity(16u64)
     let sc_id = ui.key("root").child("sc")
     let _ = eph.scroll_by(sc_id, 17.5, 200.0, 0u64)
-
-    let prev = ui.engine.Shown.new(cap)
-    let shown = ui.engine.Shown.new(cap)
-    let motion = ui.engine.Tracks.new(16u64)
-    motion.pref = .Instant
-    let kind = ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
-    ui.engine.commit(v.decl, laid, eph, prev, mut motion, kind, 0u64, mut shown)
+    let (laid, prev, shown, motion) = commit_instant(v.decl, 400.0, eph)
 
     let n = v.decl.len()
     assert n >= 90u64
     let deep_leaf = ui.key("root")
     for _d in 0..36u64 { deep_leaf = deep_leaf.child("lvl") }
-    assert find_node(v.decl, deep_leaf.child("leaf_a")) < n
-    assert find_node(v.decl, deep_leaf.child("leaf_b")) < n
+    assert v.decl.find(deep_leaf.child("leaf_a")) is .Some(_)
+    assert v.decl.find(deep_leaf.child("leaf_b")) is .Some(_)
     for i in 0..n {
-        let (dx, dy, p_alpha, p_clip, p_radii) = ref_parent_state(v.decl, laid, eph, shown, v.decl.parent[i], 0u64)
+        let (dx, dy, p_alpha, p_clip, p_radii) =
+            ref_parent_state(v.decl, laid, eph, shown, v.decl.parent[i])
         let l = laid.target[i]
         let exp_pres = ui.Rect { x: l.x + dx, y: l.y + dy, w: l.w, h: l.h }
         let exp_alpha = p_alpha * ui.clamp01(shown.style[i].opacity)
-        assert same_rect_bits(shown.presented[i], exp_pres)
-        assert same_rect_bits(shown.clip[i], p_clip)
-        assert same_radii_bits(shown.clip_radii_at(i), p_radii)
+        assert ui.engine.same_rect_bits(shown.presented[i], exp_pres)
+        assert ui.engine.same_rect_bits(shown.clip[i], p_clip)
+        let got_radii = shown.clip_radii_at(i)
+        for c in 0..4u64 { assert got_radii[c].to_bits() == p_radii[c].to_bits() }
         assert shown.alpha[i].to_bits() == exp_alpha.to_bits()
     }
 
     // Confirm scrolled children were actually shifted by 17.5 pt.
-    let card_ix = find_node(v.decl, sc_id.child("card"))
-    let after_ix = find_node(v.decl, sc_id.child("after_card_2"))
-    assert card_ix < n && after_ix < n
-    assert (shown.presented[card_ix].y - (laid.target[card_ix].y - 17.5)).abs() < 1.0e-5
-    assert (shown.presented[after_ix].y - (laid.target[after_ix].y - 17.5)).abs() < 1.0e-5
+    for name in ["card", "after_card_2"] {
+        let ix = require_node(v.decl, sc_id.child(name))
+        let shift_err = (shown.presented[ix].y - (laid.target[ix].y - 17.5)).abs()
+        std.test.assert_msg(shift_err < 1.0e-5, name)
+    }
 
     // Warm commit performs zero heap allocations.
+    let kind = ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
     let a0 = std.perf.heap_allocs()
     ui.engine.commit(v.decl, laid, eph, prev, mut motion, kind, 0u64, mut shown)
     assert std.perf.heap_allocs() == a0
 }
 
 test "a11y inner-clip stack matches ancestor walk across nested scrolls, deep chains, and resize with zero warm allocs" {
-    let cap: u64 = 256u64
-    let v = ui.View.new<u64>(cap, 400.0, 400.0)
+    let v = ui.View.new<u64>(TEST_CAP, 400.0, 400.0)
     v.begin()
     let outer_st = v.style(ui.Style { clip_children: true, border_w: 2.0 })
     v.col("outer", ui.Box { w: .Fixed(400.0), h: .Fixed(180.0), style: outer_st }, |mut v| {
@@ -277,48 +278,35 @@ test "a11y inner-clip stack matches ancestor walk across nested scrolls, deep ch
         v.button_box("outside_hid", "Out", .Fixed(80.0), .Fixed(20.0), ui.StyleId.none(), 9u64)
     })
 
-    let laid = ui.engine.Laid.new(cap)
-    ui.engine.place(v.decl, 400.0, 400.0, ui.OutlineText {}, mut laid)
     let eph = ui.engine.Ephemera.with_capacity(16u64)
-    let prev = ui.engine.Shown.new(cap)
-    let shown = ui.engine.Shown.new(cap)
-    let motion = ui.engine.Tracks.new(16u64)
-    motion.pref = .Instant
-    ui.engine.commit(v.decl, laid, eph, prev, mut motion, ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }, 0u64, mut shown)
+    let (_, _, shown, _) = commit_instant(v.decl, 400.0, eph)
 
     // Move s2 inside ic1's visible top region so s2 itself is open, and place s2's children explicitly.
     let s1 = ui.key("outer").child("s1")
     let ic1 = s1.child("ic1")
     let s2 = ic1.child("s2")
     let ic2 = s2.child("ic2")
-    let n = v.decl.len()
-    let ic1_ix = find_node(v.decl, ic1)
-    let s2_ix = find_node(v.decl, s2)
-    let ic2_ix = find_node(v.decl, ic2)
-    let s2_vis_ix = find_node(v.decl, ic2.child("s2_vis"))
-    let s2_hid_ix = find_node(v.decl, ic2.child("s2_hid"))
-    let s2_off_ix = find_node(v.decl, s2.child("s2_off"))
-    let ash_ix = find_node(v.decl, ic1.child("after_s2_hid"))
-    assert ic1_ix < n && s2_ix < n && ic2_ix < n && s2_vis_ix < n && s2_hid_ix < n && s2_off_ix < n && ash_ix < n
-    let ic1_y = shown.presented[ic1_ix].y
-    let ic1_x = shown.presented[ic1_ix].x
-    shown.presented[s2_ix] = ui.Rect { x: ic1_x + 90.0, y: ic1_y + 4.0, w: 200.0, h: 30.0 }
-    shown.presented[ic2_ix] = ui.Rect { x: ic1_x + 90.0, y: ic1_y + 4.0, w: 180.0, h: 20.0 }
-    shown.presented[s2_vis_ix] = ui.Rect { x: ic1_x + 94.0, y: ic1_y + 6.0, w: 60.0, h: 14.0 }
-    shown.presented[s2_hid_ix] = ui.Rect { x: ic1_x + 94.0, y: ic1_y + 30.0, w: 60.0, h: 20.0 }
-    // s2_off is far below both s2 and ic1, yet s2 resets ic1's inner-clip chain so it remains visible.
-    shown.presented[s2_off_ix] = ui.Rect { x: ic1_x + 94.0, y: ic1_y + 120.0, w: 60.0, h: 20.0 }
-    shown.presented[ash_ix] = ui.Rect { x: ic1_x + 94.0, y: ic1_y + 120.0, w: 60.0, h: 20.0 }
-    let out_ix = find_node(v.decl, ui.key("outer").child("outside_hid"))
-    assert out_ix < n
-    shown.presented[out_ix] = ui.Rect { x: 10.0, y: 420.0, w: 80.0, h: 20.0 }
+    let ic1_ix = require_node(v.decl, ic1)
+    let ic1_r = shown.presented[ic1_ix]
+    for (id, rect) in [
+        (s2, ui.Rect.new(ic1_r.x + 90.0, ic1_r.y + 4.0, 200.0, 30.0)),
+        (ic2, ui.Rect.new(ic1_r.x + 90.0, ic1_r.y + 4.0, 180.0, 20.0)),
+        (ic2.child("s2_vis"), ui.Rect.new(ic1_r.x + 94.0, ic1_r.y + 6.0, 60.0, 14.0)),
+        (ic2.child("s2_hid"), ui.Rect.new(ic1_r.x + 94.0, ic1_r.y + 30.0, 60.0, 20.0)),
+        // s2_off is far below both s2 and ic1, yet s2 resets ic1's inner-clip chain.
+        (s2.child("s2_off"), ui.Rect.new(ic1_r.x + 94.0, ic1_r.y + 120.0, 60.0, 20.0)),
+        (ic1.child("after_s2_hid"), ui.Rect.new(ic1_r.x + 94.0, ic1_r.y + 120.0, 60.0, 20.0)),
+        (ui.key("outer").child("outside_hid"), ui.Rect.new(10.0, 420.0, 80.0, 20.0)),
+    ] {
+        shown.presented[require_node(v.decl, id)] = rect
+    }
 
-    let a = ui.engine.Access.new(cap)
+    let a = ui.engine.Access.new(TEST_CAP)
     a.begin()
     a.sync(v.decl, shown, eph, true)
 
     assert a.node(ic1.child("vis")) is .Some(_)
-    let .Some(part_sem) = a.node(ic1.child("part")) else { assert false; return }
+    let assert .Some(part_sem) = a.node(ic1.child("part"))
     assert a.node(ic1.child("hid")) is .None
     assert a.node(s2) is .Some(_)
     assert a.node(ic2.child("s2_vis")) is .Some(_)
@@ -329,28 +317,21 @@ test "a11y inner-clip stack matches ancestor walk across nested scrolls, deep ch
     assert a.node(ui.key("outer").child("outside_hid")) is .None
 
     // Verify exact clipped bounds of every emitted button inside s1 against the direct ancestor walk.
-    let part_ix = find_node(v.decl, ic1.child("part"))
-    let exp_part = ref_a11y_local_area(v.decl, shown, part_ix, true)
-    assert same_rect_bits(
-        part_sem.bounds,
-        ui.Rect { x: exp_part.x - ic1_x, y: exp_part.y - ic1_y, w: exp_part.w, h: exp_part.h },
-    )
+    let exp_part = ref_a11y_local_area(v.decl, shown, require_node(v.decl, ic1.child("part")))
+    let part_rel = ui.Rect.new(exp_part.x - ic1_r.x, exp_part.y - ic1_r.y, exp_part.w, exp_part.h)
+    assert ui.engine.same_rect_bits(part_sem.bounds, part_rel)
 
     let deep_id = s1
     for _d in 0..36u64 { deep_id = deep_id.child("nest") }
-    assert a.node(deep_id.child("deep_vis")) is .Some(_)
-    assert a.node(deep_id.child("deep_sib")) is .Some(_)
     assert a.node(deep_id.child("deep_out")) is .None
-    let dv_ix = find_node(v.decl, deep_id.child("deep_vis"))
-    let ds_ix = find_node(v.decl, deep_id.child("deep_sib"))
-    let dp_ix = find_node(v.decl, deep_id)
-    let .Some(dv_sem) = a.node(deep_id.child("deep_vis")) else { assert false; return }
-    let .Some(ds_sem) = a.node(deep_id.child("deep_sib")) else { assert false; return }
-    let exp_dv = ref_a11y_local_area(v.decl, shown, dv_ix, true)
-    let exp_ds = ref_a11y_local_area(v.decl, shown, ds_ix, true)
-    let dp_r = ref_a11y_local_area(v.decl, shown, dp_ix, true)
-    assert same_rect_bits(dv_sem.bounds, ui.Rect { x: exp_dv.x - dp_r.x, y: exp_dv.y - dp_r.y, w: exp_dv.w, h: exp_dv.h })
-    assert same_rect_bits(ds_sem.bounds, ui.Rect { x: exp_ds.x - dp_r.x, y: exp_ds.y - dp_r.y, w: exp_ds.w, h: exp_ds.h })
+    let dp_r = ref_a11y_local_area(v.decl, shown, require_node(v.decl, deep_id))
+    for name in ["deep_vis", "deep_sib"] {
+        let id = deep_id.child(name)
+        let assert .Some(sem) = a.node(id)
+        let exp = ref_a11y_local_area(v.decl, shown, require_node(v.decl, id))
+        let rel = ui.Rect.new(exp.x - dp_r.x, exp.y - dp_r.y, exp.w, exp.h)
+        std.test.assert_msg(ui.engine.same_rect_bits(sem.bounds, rel), name)
+    }
 
     // Warm both ping-pong SemTrees, then verify zero heap allocs on both signature-only and full sync.
     a.begin()
@@ -383,92 +364,45 @@ test "a11y inner-clip stack avoids f32 width rounding drift and matches depth ov
     let f_nested = ui.Rect { x: 100.0, y: 0.0, w: 10.0, h: 40.0 }
     assert ui.engine.clip_to(ui.engine.clip_to(f_outer, f_inner), f_nested).w > 0.0
 
-    let cap: u64 = 256u64
-    let v = ui.View.new<u64>(cap, 6000.0, 400.0)
+    let v = ui.View.new<u64>(TEST_CAP, 6000.0, 400.0)
     v.begin()
-    v.scroll("sc", ui.Box { w: .Fixed(6000.0), h: .Fixed(400.0) }, |mut v| {
-        // Shallow stack path: outer [0, 100], inner [0.1, 120], nested scroll [100, 10] + child.
-        let b_outer_st = v.style(ui.Style { clip_children: true })
-        v.col("b_outer", ui.Box { w: .Fixed(100.0), h: .Fixed(40.0), style: b_outer_st }, |mut v| {
-            let b_inner_st = v.style(ui.Style { clip_children: true })
-            v.col("b_inner", ui.Box { w: .Fixed(120.0), h: .Fixed(40.0), style: b_inner_st }, |mut v| {
-                v.scroll("b_sub", ui.Box { w: .Fixed(10.0), h: .Fixed(40.0) }, |mut v| {
-                    v.button_box("b_leaf", "BL", .Fixed(10.0), .Fixed(20.0), ui.StyleId.none(), 1u64)
-                })
-            })
-        })
-        // Shallow stack path: fractional area clipped by inner [0.5, 5000] and outer [999, 10].
-        let o_outer_st = v.style(ui.Style { clip_children: true })
-        v.col("o_outer", ui.Box { w: .Fixed(10.0), h: .Fixed(40.0), style: o_outer_st }, |mut v| {
-            let o_inner_st = v.style(ui.Style { clip_children: true })
-            v.col("o_inner", ui.Box { w: .Fixed(5000.0), h: .Fixed(40.0), style: o_inner_st }, |mut v| {
-                v.button_box("o_leaf", "OL", .Fixed(1000.0), .Fixed(40.0), ui.StyleId.none(), 2u64)
-            })
-        })
-        // Depth >= 32 fallback path mirroring both fractional cases above.
-        build_wide_clip_wrap(mut v, 34u64, |mut v| {
-            let db_outer_st = v.style(ui.Style { clip_children: true })
-            v.col("b_outer", ui.Box { w: .Fixed(100.0), h: .Fixed(40.0), style: db_outer_st }, |mut v| {
-                let db_inner_st = v.style(ui.Style { clip_children: true })
-                v.col("b_inner", ui.Box { w: .Fixed(120.0), h: .Fixed(40.0), style: db_inner_st }, |mut v| {
-                    v.scroll("b_sub", ui.Box { w: .Fixed(10.0), h: .Fixed(40.0) }, |mut v| {
-                        v.button_box("b_leaf", "DBL", .Fixed(10.0), .Fixed(20.0), ui.StyleId.none(), 3u64)
-                    })
-                })
-            })
-            let do_outer_st = v.style(ui.Style { clip_children: true })
-            v.col("o_outer", ui.Box { w: .Fixed(10.0), h: .Fixed(40.0), style: do_outer_st }, |mut v| {
-                let do_inner_st = v.style(ui.Style { clip_children: true })
-                v.col("o_inner", ui.Box { w: .Fixed(5000.0), h: .Fixed(40.0), style: do_inner_st }, |mut v| {
-                    v.button_box("o_leaf", "DOL", .Fixed(1000.0), .Fixed(40.0), ui.StyleId.none(), 4u64)
-                })
-            })
-        })
-    })
+    v.scroll("sc", ui.Box { w: .Fixed(6000.0), h: .Fixed(400.0) }) { mut v =>
+        // Shallow stack path and depth >= 32 fallback path mirroring both fractional cases.
+        build_fractional_clip_cases(mut v, "BL", "OL", 1u64)
+        build_wide_clip_wrap(mut v, 34u64)
+    }
 
-    let laid = ui.engine.Laid.new(cap)
-    ui.engine.place(v.decl, 6000.0, 400.0, ui.OutlineText {}, mut laid)
     let eph = ui.engine.Ephemera.with_capacity(16u64)
-    let prev = ui.engine.Shown.new(cap)
-    let shown = ui.engine.Shown.new(cap)
-    let motion = ui.engine.Tracks.new(16u64)
-    motion.pref = .Instant
-    ui.engine.commit(v.decl, laid, eph, prev, mut motion, ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }, 0u64, mut shown)
+    let (_, _, shown, _) = commit_instant(v.decl, 6000.0, eph)
 
     let sc = ui.key("sc")
-    let n = v.decl.len()
     let wide = ui.Rect { x: 0.0, y: 0.0, w: 6000.0, h: 100.0 }
     let deep = sc
     for _d in 0..34u64 {
         deep = deep.child("wrap")
-        let wix = find_node(v.decl, deep)
-        assert wix < n
-        shown.presented[wix] = wide
+        shown.presented[require_node(v.decl, deep)] = wide
     }
 
-    let bases = [sc, deep]
-    let f_leaf = ui.Rect { x: 100.0, y: 0.0, w: 10.0, h: 20.0 }
-    let o_outer_r = ui.Rect { x: 999.0, y: 0.0, w: 10.0, h: 40.0 }
-    let o_inner_r = ui.Rect { x: 0.5, y: 0.0, w: 5000.0, h: 40.0 }
-    let o_leaf_r = ui.Rect { x: 0.1, y: 0.0, w: 1000.0, h: 40.0 }
-    for base in bases {
+    for base in [sc, deep] {
         let bo = base.child("b_outer")
         let bi = bo.child("b_inner")
         let bs = bi.child("b_sub")
-        let bl = bs.child("b_leaf")
         let oo = base.child("o_outer")
         let oi = oo.child("o_inner")
-        let ol = oi.child("o_leaf")
-        shown.presented[find_node(v.decl, bo)] = f_outer
-        shown.presented[find_node(v.decl, bi)] = f_inner
-        shown.presented[find_node(v.decl, bs)] = f_nested
-        shown.presented[find_node(v.decl, bl)] = f_leaf
-        shown.presented[find_node(v.decl, oo)] = o_outer_r
-        shown.presented[find_node(v.decl, oi)] = o_inner_r
-        shown.presented[find_node(v.decl, ol)] = o_leaf_r
+        for (id, rect) in [
+            (bo, f_outer),
+            (bi, f_inner),
+            (bs, f_nested),
+            (bs.child("b_leaf"), ui.Rect.new(100.0, 0.0, 10.0, 20.0)),
+            (oo, ui.Rect.new(999.0, 0.0, 10.0, 40.0)),
+            (oi, ui.Rect.new(0.5, 0.0, 5000.0, 40.0)),
+            (oi.child("o_leaf"), ui.Rect.new(0.1, 0.0, 1000.0, 40.0)),
+        ] {
+            shown.presented[require_node(v.decl, id)] = rect
+        }
     }
 
-    let a = ui.engine.Access.new(cap)
+    let a = ui.engine.Access.new(TEST_CAP)
     a.begin()
     a.sync(v.decl, shown, eph, true)
 
@@ -482,15 +416,16 @@ test "a11y inner-clip stack avoids f32 width rounding drift and matches depth ov
     let do_inner = deep.child("o_outer").child("o_inner")
     let so_leaf = sc.child("o_outer").child("o_inner").child("o_leaf")
     let do_leaf = do_inner.child("o_leaf")
-    let .Some(so_sem) = a.node(so_leaf) else { assert false; return }
-    let .Some(do_sem) = a.node(do_leaf) else { assert false; return }
-    assert same_rect_bits(so_sem.bounds, do_sem.bounds)
+    let assert .Some(so_sem) = a.node(so_leaf)
+    let assert .Some(do_sem) = a.node(do_leaf)
+    assert ui.engine.same_rect_bits(so_sem.bounds, do_sem.bounds)
     let exp_w = ((0.1f32.to_f64() + 1000.0f32.to_f64()) - 999.0).to_f32()
     let exp_bounds = ui.Rect { x: 0.0, y: 0.0, w: exp_w, h: 40.0 }
-    assert same_rect_bits(so_sem.bounds, exp_bounds)
-    let ref_parent = ref_a11y_local_area(v.decl, shown, find_node(v.decl, do_inner), true)
-    let ref_area = ref_a11y_local_area(v.decl, shown, find_node(v.decl, do_leaf), true)
-    assert same_rect_bits(so_sem.bounds, ui.Rect { x: ref_area.x - ref_parent.x, y: ref_area.y - ref_parent.y, w: ref_area.w, h: ref_area.h })
+    assert ui.engine.same_rect_bits(so_sem.bounds, exp_bounds)
+    let rp = ref_a11y_local_area(v.decl, shown, require_node(v.decl, do_inner))
+    let ra = ref_a11y_local_area(v.decl, shown, require_node(v.decl, do_leaf))
+    let ref_rel = ui.Rect.new(ra.x - rp.x, ra.y - rp.y, ra.w, ra.h)
+    assert ui.engine.same_rect_bits(so_sem.bounds, ref_rel)
 
     // visibility_signature matches build on unchanged frame, and picks up unmasking the nested scroll.
     let diffs0 = a.diffs
@@ -498,8 +433,8 @@ test "a11y inner-clip stack avoids f32 width rounding drift and matches depth ov
     a.sync(v.decl, shown, eph, false)
     assert a.diffs == diffs0
 
-    shown.presented[find_node(v.decl, sb_sub)] = ui.Rect { x: 99.0, y: 0.0, w: 10.0, h: 40.0 }
-    shown.presented[find_node(v.decl, db_sub)] = ui.Rect { x: 99.0, y: 0.0, w: 10.0, h: 40.0 }
+    shown.presented[require_node(v.decl, sb_sub)] = ui.Rect.new(99.0, 0.0, 10.0, 40.0)
+    shown.presented[require_node(v.decl, db_sub)] = ui.Rect.new(99.0, 0.0, 10.0, 40.0)
     a.begin()
     a.sync(v.decl, shown, eph, false)
     assert a.diffs == diffs0 + 1u64
@@ -509,7 +444,7 @@ test "a11y inner-clip stack avoids f32 width rounding drift and matches depth ov
     assert a.node(db_sub.child("b_leaf")) is .Some(_)
 }
 
-fn verify_tracks_index(t: ui.engine.Tracks) {
+priv fn verify_tracks_index(t: ui.engine.Tracks) {
     let n = t.items.len()
     let seen = Vec.with_capacity<bool>(n)
     for _i in 0..n { seen.push(false) }
@@ -533,12 +468,11 @@ fn verify_tracks_index(t: ui.engine.Tracks) {
 
 test "Tracks.sweep keeps exact linked-retention semantics and keyed index integrity across 240 ids with zero allocs" {
     // Empty tracks sweep cleanly on both zero-cap and reserved instances.
-    let te0 = ui.engine.Tracks.new(0u64)
-    te0.sweep(1_000_000u64)
-    assert te0.items.len() == 0u64 && !te0.styling
-    let te1 = ui.engine.Tracks.new(8u64)
-    te1.sweep(1_000_000u64)
-    assert te1.items.len() == 0u64 && !te1.styling
+    for cap in [0u64, 8u64] {
+        let empty = ui.engine.Tracks.new(cap)
+        empty.sweep(1_000_000u64)
+        std.test.assert_msg(empty.items.len() == 0u64 && !empty.styling, "empty cap=${cap}")
+    }
 
     // Non-styling fast path retains busy and pinned tracks (marking pinned settled) and drops settled autos.
     let t_plain = ui.engine.Tracks.new(64u64)

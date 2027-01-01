@@ -1,72 +1,437 @@
-/// Regression tests for `bezier_eval` small-derivative slope handling.
+/// Easing values, analytic slopes and timing windows.
 namespace motion
 
-test "bezier_eval preserves small nonzero derivative slopes instead of snapping to 1.0" {
-    // At u = 1e-20, both rate_x and rate_y are tiny (< 1e-9) but nonzero.
-    let (_, s_flat) = bezier_eval(1.0e-20, 0.0, 0.0, 1.0, 0.0)
-    assert s_flat.abs() < 1.0e-4
-
-    let (_, s_out) = bezier_eval(1.0e-20, 0.0, 0.0, 0.58, 1.0)
-    assert (s_out - (1.0 / 0.58)).abs() < 0.05
-
-    let (_, s_steep) = bezier_eval(1.0e-30, 0.0, 0.0, 0.0, 1.0)
-    assert s_steep == EASE_SLOPE_MAX
+priv fn cubic(x1: f32, y1: f32, x2: f32, y2: f32) -> Ease {
+    Ease.Bezier { x1, y1, x2, y2 }
 }
 
-test "bezier endpoint slopes preserve short, subnormal, and fallback handles" {
-    let sub1 = std.f32.from_bits(1u32)
-    let sub2 = std.f32.from_bits(2u32)
-    let neg0 = std.f32.from_bits(0x8000_0000u32)
-    let start_cases: [(f32, f32, f32, f32, f32); 8] = [
-        (1.0e-10, 2.0e-10, 0.5, 0.5, 2.0),
-        (sub1, sub2, 0.5, 0.5, 2.0),
-        (0.0, 1.0e-10, 0.5, 0.5, EASE_SLOPE_MAX),
-        (0.0, -1.0e-10, 0.5, 0.5, 0.0 - EASE_SLOPE_MAX),
-        (0.0, 0.0, 1.0e-10, 3.0e-10, 3.0),
-        (neg0, neg0, 0.5, 0.25, 0.5),
-        (0.0, 0.0, 0.0, 0.0, 1.0),
-        (0.0, std.f32.NAN, 0.5, 0.25, 0.5),
-    ]
-    for (x1, y1, x2, y2, want) in start_cases {
-        assert ease_eval(Ease.Bezier { x1, y1, x2, y2 }, 0.0).1 == want
+priv fn slope(e: Ease, u: f32) -> f32 { ease_eval(e, u).1 }
+
+test "tiny nonzero Bezier rates preserve their ratio" {
+    let flat_end = cubic(0.0, 0.0, 1.0, 0.0)
+    assert slope(flat_end, 1e-20).abs() < 1e-4
+    let rise = cubic(0.0, 0.0, 0.58, 1.0)
+    assert (slope(rise, 1e-20) - 1.0 / 0.58).abs() < 0.05
+    let t = bezier_solve(1e-20, 0.0, 0.58)
+    for rate in [bezier_rate(t, 0.0, 0.58), bezier_rate(t, 0.0, 1.0)] {
+        assert rate > 0.0
+        assert rate < 1e-9
     }
-    let near_end = Ease.Bezier {
-        x1: 0.5, y1: 0.5,
-        x2: std.f32.from_bits(0x3f7f_ffffu32), y2: std.f32.from_bits(0x3f7f_fffeu32),
-    }
-    assert ease_eval(near_end, 1.0).1 == 2.0
-    assert bezier_end_slope(1.0e-300, 1.0, 0.5, 0.5) == EASE_SLOPE_MAX
-    assert bezier_end_slope(1.0e-300, 1.0e-300, 0.5, 0.5) == 1.0
-    assert bezier_end_slope(std.f64.from_bits(1u64), std.f64.from_bits(2u64), 0.5, 0.5) == 2.0
 }
 
-test "bezier_solve preserves small, subnormal, near-one, and boundary inputs" {
-    let sub1 = std.f32.from_bits(1u32)
-    let prev1 = std.f32.from_bits(0x3f7f_ffffu32)
-    let diag_cases: [(f32, f32, f32); 7] = [
-        (0.0, 1.0, 1.0e-36),
-        (1.0e-6, 1.0, 1.0e-16),
-        (0.0, 1.0, sub1),
-        (0.0, 0.0, sub1),
-        (1.0e-10, 1.0, 1.0e-20),
-        (0.0, 1.0, prev1),
-        (1.0, 1.0, prev1),
-    ]
-    for (p1, p2, u) in diag_cases {
-        assert ease_at(Ease.Bezier { x1: p1, y1: p1, x2: p2, y2: p2 }, u) == u
+test "vertical and oversteep tangents saturate with the numerator sign" {
+    assert EASE_SLOPE_MAX == 64.0
+    assert ease_ratio(1e-10, 0.0) == 64.0
+    assert ease_ratio(-1e-10, 0.0) == -64.0
+    assert ease_ratio(65.0, 1.0) == 64.0
+    assert ease_ratio(-65.0, 1.0) == -64.0
+    assert ease_ratio(-63.5, 1.0) == -63.5
+    assert slope(cubic(0.0, 0.0, 0.0, 1.0), 1e-30) == 64.0
+    assert slope(cubic(0.0, -1e-10, 0.0, -1.0), 1e-30) == -64.0
+}
+
+test "start tangent uses the first nonzero handle even at subnormal scale" {
+    let tiny = std.f32.from_bits(1)
+    assert slope(cubic(1e-10, 2e-10, 0.5, 0.25), 0.0) == 2.0
+    assert slope(cubic(tiny, std.f32.from_bits(2), 0.5, 0.25), 0.0) == 2.0
+    assert slope(cubic(1e-10, 0.0, 0.5, 0.25), 0.0) == 0.0
+    assert slope(cubic(0.0, 1e-10, 0.5, 0.25), 0.0) == 64.0
+    assert slope(cubic(0.0, -1e-10, 0.5, 0.25), 0.0) == -64.0
+    assert slope(cubic(0.0, 0.0, 1e-10, 3e-10), 0.0) == 3.0
+    assert slope(cubic(-0.0, -0.0, 0.5, 0.25), 0.0) == 0.5
+    assert slope(cubic(0.0, std.f32.NAN, 0.5, 0.25), 0.0) == 0.5
+    assert slope(cubic(0.0, 0.0, 0.0, 0.0), 0.0) == 1.0
+    assert slope(cubic(0.0, 0.0, 0.0, -1e-10), 0.0) == -64.0
+    assert slope(cubic(0.0, 0.0, 1e-10, 0.0), 0.0) == 0.0
+}
+
+test "end tangent measures reversed handles from one" {
+    let x = std.f32.from_bits(0x3f7f_ffff)
+    let y = std.f32.from_bits(0x3f7f_fffe)
+    assert slope(cubic(0.5, 0.5, x, y), 1.0) == 2.0
+    assert slope(cubic(0.5, 0.25, 1.0, 1.0), 1.0) == 1.5
+    let dx = std.f64.from_bits(1)
+    let dy = std.f64.from_bits(2)
+    assert bezier_end_slope(dx, dy, 1.0, 0.0) == 2.0
+    assert bezier_end_slope(1e-300, 1.0, 1.0, 0.0) == 64.0
+    assert bezier_end_slope(1e-300, 1e-300, 1.0, 0.0) == 1.0
+}
+
+test "diagonal Beziers reproduce tiny and near-one inputs exactly" {
+    let tiny = std.f32.from_bits(1)
+    let high = std.f32.from_bits(0x3f7f_ffff)
+    let handles: [(f32, f32); 5] = [(0.0, 1.0), (1e-6, 1.0), (0.0, 0.0), (1e-10, 1.0), (1.0, 1.0)]
+    for (a, b) in handles {
+        for u in [0.0f32, tiny, 1e-36, 1e-20, 1e-16, high, 1.0] {
+            assert ease_at(cubic(a, a, b, b), u) == u
+        }
     }
-    // Non-diagonal curve: x(t) = 3t^2 - 2t^3, y(t) = t^3, so dy/dx = t / (2 * (1 - t))
-    // separates the true root (~5.77e-19, below 2^-53) from 2^-53 (~5.55e-17) and 0 (1.0).
-    let small_u = 1.0e-36f32
-    let small_t = (small_u.to_f64() / 3.0).sqrt()
-    let want_slope = (small_t / (2.0 * (1.0 - small_t))).to_f32()
-    let got_slope = ease_eval(Ease.Bezier { x1: 0.0, y1: 0.0, x2: 1.0, y2: 0.0 }, small_u).1
-    assert (got_slope - want_slope).abs() <= want_slope * 1.0e-6
-    let want_bits = 1.0e-100f64.to_bits()
-    let got_bits = bezier_solve(1.0e-300, 0.0, 0.0).to_bits()
-    let ulps = if got_bits > want_bits { got_bits - want_bits } else { want_bits - got_bits }
-    assert ulps <= 4
-    assert bezier_solve(0.0, 0.0, 1.0) == 0.0
+}
+
+test "inverse finds a quadratic start below the spacing at one" {
+    let t = (1e-36f64 / 3.0).sqrt()
+    let expected = t / (2.0 * (1.0 - t))
+    let got = slope(cubic(0.0, 0.0, 1.0, 0.0), 1e-36)
+    assert (got.to_f64() / expected - 1.0).abs() <= 1e-6
+}
+
+test "inverse of t cubed stays within four ulps at 1e-300" {
+    let bits = bezier_solve(1e-300, 0.0, 0.0).to_bits()
+    let expected = 1e-100f64.to_bits()
+    assert bits >= expected - 4
+    assert bits <= expected + 4
+}
+
+test "Bezier inverse clamps endpoints and NaN" {
+    for u in [std.f64.NAN, -0.1, 0.0] {
+        assert bezier_solve(u, 0.0, 1.0) == 0.0
+    }
     assert bezier_solve(1.0, 0.0, 1.0) == 1.0
-    assert bezier_solve(std.f64.NAN, 0.0, 1.0) == 0.0
+    assert bezier_solve(1.1, 0.0, 1.0) == 1.0
+}
+
+test "Bezier inversion handles flat starts and stationary midpoints" {
+    let e = cubic(0.0, 1.0, 0.0, 1.0)
+    assert (ease_at(e, 8e-9) - 0.005988).abs() < 1e-4
+    assert (ease_at(e, 1e-12) - 0.0003).abs() < 1e-5
+    assert bezier_solve(0.5, 1.0, 0.0).to_bits() == 0.5f64.to_bits()
+    assert bezier_rate(0.5, 1.0, 0.0).to_bits() == 0
+    assert slope(cubic(1.0, 1.0, 0.0, 0.0), 0.5) == 1.0
+    assert slope(cubic(1.0, 0.0, 0.0, 1.0), 0.5) == EASE_SLOPE_MAX
+}
+
+test "opposite large controls cancel before adding the cubic endpoint" {
+    let points: [(f32, f32, f32); 7] = [
+        (0.0, 0.0, 0.125), (1.0, 1.0, 0.875), (0.0, 1.0, 0.5),
+        (1.0, 0.0, 0.5), (0.25, 0.5, 0.40625), (0.875, 0.5, 0.640625),
+        (0.77734375, 0.0, 0.41650390625)
+    ]
+    for (x1, x2, u) in points {
+        for y in [1e16f32, 1e20, std.f32.MAX, -std.f32.MAX] {
+            assert ease_at(cubic(x1, y, x2, -y), u) == 0.125
+        }
+    }
+    let a = std.f32.from_bits(0x5900_0000)
+    assert bezier_solve(0.41650390625, 0.77734375, 0.0) == 0.5
+    assert ease_at(cubic(0.77734375, a, 0.0, -a), 0.41650390625) == 0.125
+    assert bezier_coord(0.5, 1e25, -1e25) == 0.125
+    assert ease_at(cubic(1e-35, 1e25, 1.0, -1e25), 0.5) == 0.125
+    let b = std.f32.from_bits(0x5d80_0000)
+    assert ease_at(cubic(0.0, b, 1.0, -3.0 * b), 0.15625) == 0.015625
+    assert ease_at(cubic(0.0, -3.0 * b, 1.0, b), 0.84375) == 0.421875
+}
+
+test "a rounded handle sum cannot certify an exact midpoint" {
+    let small = std.f32.from_bits(0x2464_0000).to_f64()
+    assert bezier_is_midpoint(0.41650390625, 0.77734375, 0.0)
+    assert !bezier_is_midpoint(0.41650390625, 0.77734375, small)
+    assert !bezier_is_midpoint(0.5, 1e-35, 1.0)
+}
+
+priv fn curves() -> [Ease; 24] {
+    [
+        Ease.Linear, .Smoothstep, .CubicIn, .QuadOut, .CubicOut, .QuartOut, .QuintOut,
+        .QuadInOut, .CubicInOut, .QuartInOut, .QuintInOut, .ExpoIn, .ExpoOut, .ExpoInOut,
+        .CircOut, .CircInOut, .BackOut, Ease.snap(), Ease.glide(), Ease.crisp(),
+        Ease.whip(), Ease.exit(), cubic(0.25, 0.1, 0.25, 1.0), cubic(0.3, -0.2, 0.7, 1.4)
+    ]
+}
+
+priv fn overshoots(e: Ease) -> bool {
+    e == Ease.BackOut || e == cubic(0.3, -0.2, 0.7, 1.4)
+}
+
+test "curves pin endpoints and bound slopes inside and outside the window" {
+    for e in curves() {
+        let (start, ds) = ease_eval(e, 0.0)
+        let (end, de) = ease_eval(e, 1.0)
+        assert start == 0.0
+        assert end == 1.0
+        assert ds.abs() <= EASE_SLOPE_MAX
+        assert de.abs() <= EASE_SLOPE_MAX
+        let (y0, d0) = ease_eval(e, std.f32.NAN)
+        assert y0 == start
+        assert d0 == ds
+        assert ease_at(e, -3.0) == start
+        assert slope(e, -3.0) == ds
+        assert ease_at(e, 7.5) == end
+        assert slope(e, 7.5) == de
+        assert ease_at(e, 1e-5).abs() < 0.01
+        assert (ease_at(e, 1.0 - 1e-5) - 1.0).abs() < 0.01
+        for k in 1..400 {
+            let u = k.to_f32() / 400.0
+            let (y, d) = ease_eval(e, u)
+            assert ease_at(e, u) == y
+            assert y.is_finite()
+            assert d.abs() <= EASE_SLOPE_MAX
+            if !overshoots(e) {
+                assert y >= 0.0
+                assert y <= 1.0
+            }
+        }
+    }
+}
+
+priv fn powers() -> [(Ease, Ease, f32); 4] {
+    [
+        (Ease.QuadOut, Ease.QuadInOut, 2.0), (.CubicOut, .CubicInOut, 3.0),
+        (.QuartOut, .QuartInOut, 4.0), (.QuintOut, .QuintInOut, 5.0)
+    ]
+}
+
+test "analytic endpoint slopes distinguish launches and landings" {
+    for (out, both, n) in powers() {
+        assert slope(out, 0.0) == n
+        assert slope(out, 1.0) == 0.0
+        assert slope(both, 0.0) == 0.0
+        assert slope(both, 1.0) == 0.0
+    }
+    for e in [Ease.Smoothstep, Ease.CircInOut, Ease.whip()] {
+        assert slope(e, 0.0) == 0.0
+        assert slope(e, 1.0) == 0.0
+    }
+    assert slope(.Linear, 0.0) == 1.0
+    assert slope(.Linear, 1.0) == 1.0
+    assert slope(.CubicIn, 0.0) == 0.0
+    assert slope(.CubicIn, 1.0) == 3.0
+    assert slope(.BackOut, 1.0) == 0.0
+    assert (slope(.ExpoOut, 1.0) - 0.0067756).abs() < 1e-5
+    assert (slope(.ExpoInOut, 0.0) - 0.0067756).abs() < 1e-5
+    assert slope(.CircOut, 0.0) == 64.0
+    assert slope(.CircOut, 1.0) == 0.0
+    assert (slope(.BackOut, 0.0) - 4.25).abs() < 1e-4
+    assert (slope(.ExpoOut, 0.0) - 6.938247).abs() < 1e-4
+    assert (slope(.ExpoIn, 1.0) - 6.938247).abs() < 1e-4
+    assert (slope(.ExpoIn, 0.0) - 0.0067756).abs() < 1e-5
+    assert (slope(.ExpoInOut, 1.0) - 0.0067756).abs() < 1e-5
+    assert slope(Ease.snap(), 0.0) == 6.25
+    assert slope(Ease.snap(), 1.0) == 0.0
+    assert slope(Ease.exit(), 0.0) == 0.0
+    assert (slope(Ease.exit(), 1.0) - 6.25).abs() < 1e-5
+    assert slope(cubic(0.0, 0.0, 1.0, 1.0), 0.0) == 1.0
+    assert slope(cubic(0.0, 0.0, 1.0, 1.0), 1.0) == 1.0
+    assert slope(cubic(0.0, 0.5, 0.5, 1.0), 0.0) == 64.0
+    assert slope(cubic(0.0, 0.0, 0.5, 1.0), 0.0) == 2.0
+}
+
+test "ordinary curves rise monotonically and BackOut peaks near 1.057" {
+    assert BACK_OVERSHOOT == 1.25
+    let peak: f32 = 0.0
+    for e in curves() {
+        let prev: f32 = 0.0
+        for k in 1..1001 {
+            let (y, d) = ease_eval(e, k.to_f32() / 1000.0)
+            if !overshoots(e) {
+                assert y >= prev - 1e-6
+                assert d >= -1e-4
+            }
+            if e == Ease.BackOut && y > peak { peak = y }
+            prev = y
+        }
+    }
+    assert peak > 1.055
+    assert peak < 1.059
+    assert ease_at(.QuadOut, 0.5) == 0.75
+    assert ease_at(.QuadInOut, 0.25) == 0.125
+    assert ease_at(.QuadInOut, 0.75) == 0.875
+    for k in 1..90 {
+        let u = k.to_f32() / 100.0
+        assert ease_at(.QuadOut, u) < ease_at(.CubicOut, u)
+        assert ease_at(.CubicOut, u) < ease_at(.QuartOut, u)
+        assert ease_at(.QuartOut, u) < ease_at(.QuintOut, u)
+    }
+    for (_, both, n) in powers() { assert slope(both, 0.5) == n }
+}
+
+test "power launches preserve tiny progress and approach one monotonically" {
+    let u = std.f32.from_bits(0x3300_0000)
+    let near = std.f32.from_bits(0x3f7f_f000)
+    let next = std.f32.from_bits(0x3f7f_f001)
+    for (e, _, n) in powers() {
+        assert ease_at(e, std.f32.from_bits(1)).to_bits() == n.to_u32()
+        assert (ease_at(e, u) - n * u).abs() < 2e-14
+        assert ease_at(e, 1e-10) == n * 1e-10
+        let prev: f32 = 0.0
+        for t in [0.9f32, 0.99, near, next, std.f32.from_bits(0x3f7f_ffff)] {
+            let y = ease_at(e, t)
+            assert y >= prev
+            assert y <= 1.0
+            prev = y
+        }
+        assert prev == 1.0
+    }
+    assert (ease_at(.QuadOut, 1e-5) - 1.99999e-5).abs() < 1e-10
+}
+
+test "preset launch order changes as snap overtakes crisp" {
+    for (_, e, _) in powers() { assert ease_at(e, 0.5) == 0.5 }
+    for e in [Ease.ExpoInOut, Ease.CircInOut, Ease.whip()] {
+        assert (ease_at(e, 0.5) - 0.5).abs() <= 1e-6
+    }
+    let snap = Ease.snap()
+    assert ease_at(snap, 0.5) > 0.95
+    assert ease_at(Ease.exit(), 0.5) < 0.08
+    assert ease_at(Ease.crisp(), 0.02) > ease_at(snap, 0.02)
+    assert ease_at(snap, 0.02) > ease_at(Ease.glide(), 0.02)
+    assert ease_at(snap, 0.1) > ease_at(Ease.crisp(), 0.1)
+    assert ease_at(Ease.crisp(), 0.1) > ease_at(Ease.glide(), 0.1)
+    for k in 0..101 {
+        let u = k.to_f32() / 100.0
+        assert (ease_at(snap, u) - ease_at(.ExpoOut, u)).abs() < 0.015
+    }
+}
+
+test "slopes match central differences away from vertical tangents" {
+    let h: f32 = 0.0005
+    for e in curves() {
+        for k in 1..100 {
+            let u = k.to_f32() / 100.0
+            let d = slope(e, u)
+            if d.abs() > 12.0 { continue }
+            let fd = (ease_at(e, u + h) - ease_at(e, u - h)) / (2.0 * h)
+            let tol = 0.01 + 0.01 * d.abs()
+            assert tol.is_finite()
+            assert (fd - d).abs() < tol
+        }
+    }
+    let (y, d) = ease_eval(Ease.snap(), 0.002)
+    assert d > 6.0
+    assert d < 6.4
+    assert (y / 0.002 - d).abs() < 0.2
+    assert (slope(.CircOut, 0.02) - 0.98 / std.f32.sqrt(0.02 * 1.98)).abs() < 0.001
+    assert slope(.CircOut, 1e-5) == EASE_SLOPE_MAX
+    assert slope(.CircInOut, 0.5) == EASE_SLOPE_MAX
+}
+
+priv fn bernstein(t: f64, a: f32, b: f32) -> f32 {
+    let s = 1.0 - t
+    (3.0 * s * s * t * a.to_f64() + 3.0 * s * t * t * b.to_f64() + t * t * t).to_f32()
+}
+
+test "Bezier inversion tracks parametric points, CSS references and presets" {
+    let handles: [(f32, f32, f32, f32); 7] = [
+        (0.25, 0.1, 0.25, 1.0), (0.42, 0.0, 0.58, 1.0),
+        (0.16, 1.0, 0.3, 1.0), (0.83, 0.0, 0.17, 1.0),
+        (0.3, -0.2, 0.7, 1.4), (0.0, 0.0, 1.0, 1.0), (1.0, 0.0, 0.0, 1.0)
+    ]
+    for (a, b, c, d) in handles {
+        let tol: f32 = if a == 1.0 { 2e-3 } else { 1e-5 }
+        assert tol.is_finite()
+        for k in 0..201 {
+            let t = k.to_f64() / 200.0
+            let x = bernstein(t, a, c)
+            assert (ease_at(cubic(a, b, c, d), x) - bernstein(t, b, d)).abs() < tol
+        }
+    }
+    let css = cubic(0.25, 0.1, 0.25, 1.0)
+    let both = cubic(0.42, 0.0, 0.58, 1.0)
+    assert (ease_at(css, 0.5) - 0.8024034).abs() < 1e-5
+    assert (ease_at(both, 0.5) - 0.5).abs() < 1e-5
+    assert (ease_at(both, 0.25) - 0.1291625).abs() < 1e-5
+    for k in 0..101 {
+        let u = k.to_f32() / 100.0
+        let (y, d) = ease_eval(cubic(0.0, 0.0, 1.0, 1.0), u)
+        assert (y - u).abs() < 1e-6
+        assert (d - 1.0).abs() < 1e-4
+        for (wild, clamped) in [
+            (cubic(-2.0, 0.4, 3.0, 0.8), cubic(0.0, 0.4, 1.0, 0.8)),
+            (cubic(3.0, 0.4, -2.0, 0.8), cubic(1.0, 0.4, 0.0, 0.8))
+        ] {
+            let (value, rate) = ease_eval(wild, u)
+            let (expected, tangent) = ease_eval(clamped, u)
+            assert value == expected
+            assert rate == tangent
+        }
+    }
+    assert Ease.snap() == cubic(0.16, 1.0, 0.3, 1.0)
+    assert Ease.whip() == cubic(0.83, 0.0, 0.17, 1.0)
+    assert Ease.exit() == cubic(0.7, 0.0, 0.84, 0.0)
+    assert Ease.glide() == Ease.QuintOut
+    assert Ease.crisp() == Ease.CircOut
+    assert Ease.snap() != Ease.whip()
+}
+
+priv fn check_window(t: u64, start: u64, dur: u64, u: f32) needs { std.test.Asserts } {
+    assert curve_window(t, start, dur, .Linear) == u
+    for e in [Ease.Linear, Ease.CubicOut, Ease.snap(), Ease.whip()] {
+        assert curve_window(t, start, dur, e) == ease_at(e, u)
+    }
+    assert snap_window(t, start, dur) == ease_at(Ease.snap(), u)
+    assert whip_window(t, start, dur) == ease_at(Ease.whip(), u)
+}
+
+test "windows clamp outside the interval and step after a zero duration" {
+    check_window(50, 100, 400, 0.0)
+    check_window(100, 100, 400, 0.0)
+    check_window(200, 100, 400, 0.25)
+    check_window(300, 100, 400, 0.5)
+    check_window(500, 100, 400, 1.0)
+    check_window(900, 100, 400, 1.0)
+    check_window(100, 100, 0, 0.0)
+    check_window(101, 100, 0, 1.0)
+}
+
+test "windows compute progress past the last representable timestamp" {
+    let top = std.u64.MAX
+    let start = top - 5
+    check_window(top, start, 10, 0.5)
+    check_window(start, start, 10, 0.0)
+    check_window(top - 10, start, 10, 0.0)
+    check_window(top - 100, start, 10, 0.0)
+    check_window(top, top, top, 0.0)
+    check_window(top, top, 0, 0.0)
+    check_window(top, start, 0, 1.0)
+    check_window(top, start, 5, 1.0)
+    check_window(top, top - 10, 10, 1.0)
+    check_window(top, top - 100, 10, 1.0)
+    assert ramp(top, top - 100, 10) == 1.0
+    let small = ramp(top, start, top)
+    assert small > 0.0
+    assert small < 1e-6
+    check_window(top, start, top, small)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn check_easing() needs { std.test.Asserts } {
+    assert clamp01(std.f32.NAN) == 0.0
+    assert clamp01(0.5) == 0.5
+    assert clamp01(2.0) == 1.0
+    assert ease_ratio(3.0, 2.0) == 1.5
+    assert ease_ratio(100.0, 1.0) == EASE_SLOPE_MAX
+    assert bezier_coord(0.5, 0.0, 1.0) == 0.5
+    assert bezier_rate(0.5, 0.0, 1.0) == 1.5
+    for t in [bezier_solve(0.25, 0.0, 1.0), bezier_solve(0.49, 1.0, 0.0)] {
+        assert t > 0.0
+        assert t < 1.0
+    }
+    assert bezier_end_slope(0.5, 1.0, 0.0, 0.0) == 2.0
+    assert bezier_end_slope(0.0, 0.0, 0.5, 1.0) == 2.0
+    assert bezier_end_slope(0.0, 0.0, 0.0, 0.0) == 1.0
+    assert ease_slope_start(Ease.snap()) == 6.25
+    assert (ease_slope_end(Ease.exit()) - 6.25).abs() < 1e-5
+    assert Ease.glide() == Ease.QuintOut
+    assert Ease.crisp() == Ease.CircOut
+    assert Ease.exit() == cubic(0.7, 0.0, 0.84, 0.0)
+    let (start, tangent) = ease_eval(Ease.whip(), std.f32.NAN)
+    assert start == 0.0
+    assert tangent == 0.0
+    for (y, d) in [
+        expo_in(0.25), expo_out(0.25), circ_arc(0.25), ease_eval(.BackOut, 0.25),
+        ease_eval(.ExpoInOut, 0.25), ease_eval(.ExpoInOut, 0.75), ease_eval(.CircInOut, 0.25)
+    ] {
+        assert y > 0.0
+        assert y < 1.0
+        assert d.is_finite()
+        assert d > 0.0
+    }
+    assert ramp(150, 100, 100) == 0.5
+    assert ramp(std.u64.MAX, std.u64.MAX - 5, 10) == 0.5
+    assert curve_window(150, 100, 100, .CubicOut) == ease_at(.CubicOut, 0.5)
+    assert snap_window(150, 100, 100) == ease_at(Ease.snap(), 0.5)
+    assert whip_window(150, 100, 100) == ease_at(Ease.whip(), 0.5)
+    assert (whip_window(150, 100, 100) - 0.5).abs() < 1e-5
+}
+
+test "curve evaluation and windows need no allocation" {
+    check_easing()
 }

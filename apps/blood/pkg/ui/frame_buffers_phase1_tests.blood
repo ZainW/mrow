@@ -1,7 +1,7 @@
 namespace ui.frame_buffers_phase1_tests
 
 @derive(Copy)
-struct TxcApp {}
+priv struct TxcApp {}
 
 priv fn txc_app_draw(s: TxcApp, mut v: ui.View<u64>) {
     let root_st = v.style(ui.Style { bg: .Some(ui.Theme.dark().surface), pad: ui.Insets.all(4.0), radius: 6.0, clip_children: true })
@@ -13,19 +13,19 @@ priv fn txc_app_draw(s: TxcApp, mut v: ui.View<u64>) {
 
 /// Compare every field of two packed, no-padding GPU records. Widening finite binary16 values
 /// to binary32 preserves all their bits, including -0.
-fn txc_same32(a: simd<f32, 4>, b: simd<f32, 4>) {
+priv fn txc_same32(a: simd<f32, 4>, b: simd<f32, 4>) {
     let x = std.simd.f32x4.to_array(a)
     let y = std.simd.f32x4.to_array(b)
     for i in 0..4u64 { assert x[i].to_bits() == y[i].to_bits() }
 }
 
-fn txc_same16(a: simd<f16, 4>, b: simd<f16, 4>) {
+priv fn txc_same16(a: simd<f16, 4>, b: simd<f16, 4>) {
     let x = std.simd.f16x4.to_array(a)
     let y = std.simd.f16x4.to_array(b)
     for i in 0..4u64 { assert x[i].to_f32().to_bits() == y[i].to_f32().to_bits() }
 }
 
-fn txc_same_frame(a: ui.engine.FrameBuffers, b: ui.engine.FrameBuffers) {
+priv fn txc_same_frame(a: ui.engine.FrameBuffers, b: ui.engine.FrameBuffers) {
     assert a.quads.len() > 0u64 && a.quads.len() == b.quads.len()
     assert a.runs.len() > 0u64 && a.runs.len() == b.runs.len()
     assert a.tris.len() == b.tris.len() && a.icons.len() == b.icons.len()

@@ -1,0 +1,515 @@
+/// Mouse text selection tests for `View.field` and `View.text_field` inside `ui.Scene`.
+namespace ui.field_selection_tests
+
+priv const SHIFT: u32 = 2u32
+priv const OPT: u32 = 4u32
+priv const MS: u64 = 1_000_000u64
+
+@derive(Copy, Eq)
+priv enum Kind { Plain, Rich, Platform }
+
+@derive(Copy, Eq)
+priv enum Mode { Off, Pass, TakeDown, TakeMove }
+
+priv enum Msg {
+    Changed(str), Edit(ui.FieldChange), Select(u64, u64), Replace(str),
+    Visible(bool), ReadOnly(bool), Drag, Copy,
+}
+
+priv struct State {
+    priv kind: Kind = .Plain
+    priv value: str = ""
+    priv field: ui.TextField = ui.TextField {}
+    priv width: f32 = 200.0
+    priv pad: ui.Insets = ui.Insets.zero()
+    priv align: ui.TextAlign = .Left
+    priv visible: bool = true
+    priv outer_drag: bool = false
+    priv bind_copy: bool = false
+    priv outer_in: Mode = .Off
+    priv field_in: Mode = .Off
+    priv sib_in: Mode = .Off
+    priv drags: u32 = 0u32
+    priv copies: u32 = 0u32
+}
+
+/// Deterministic metrics: `'i'` = 4 pt, `'W'` = 16 pt, other bytes = 10 pt.
+/// `drop_stops` returns `NaN` for length 1 so `sync_field_stops` leaves `stop_count == 0`.
+@derive(Copy)
+priv struct PropText { priv drop_stops: bool = false }
+
+impl ui.engine.TextSystem for PropText {
+    fn line(t: PropText, _f: ui.Font, b: Vec<u8>, at: u32, len: u32) -> ui.engine.GlyphMetrics {
+        if t.drop_stops && len == 1u32 {
+            return ui.engine.GlyphMetrics { w: std.f32.NAN, h: 16.0, base: 12.0 }
+        }
+        let base = at.to_u64()
+        let end = std.num.min<u64>(b.len(), base + len.to_u64())
+        let w: f32 = 0.0
+        for i in base..end {
+            w += if b[i] == 'i' { 4.0 } else if b[i] == 'W' { 16.0 } else { 10.0 }
+        }
+        ui.engine.GlyphMetrics { w, h: 16.0, base: 12.0 }
+    }
+    fn wrap(
+        t: PropText, f: ui.Font, b: Vec<u8>, at: u32, len: u32, _w: f32,
+    ) -> ui.engine.GlyphMetrics { ui.engine.TextSystem.line(t, f, b, at, len) }
+    fn empty(_t: PropText, _f: ui.Font) -> ui.engine.GlyphMetrics {
+        ui.engine.GlyphMetrics { w: 0.0, h: 16.0, base: 12.0 }
+    }
+}
+
+priv fn reply(m: Mode, move ev: ui.InputEvent) -> ui.Reply<Msg> {
+    match m {
+        .Off | .Pass => .Pass
+        .TakeDown => if ev.kind is .Down { .Take } else { .Pass }
+        .TakeMove => if ev.kind is .Move { .Take } else { .Pass }
+    }
+}
+
+priv fn draw(s: State, mut v: ui.View<Msg>) {
+    let om = s.outer_in
+    v.col("root", ui.Box.fill()) { mut v =>
+        if s.bind_copy { v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .Copy) }
+        if s.outer_drag { v.on_drag { _ev => .Some(.Drag) } }
+        if s.visible {
+            let st = v.style(ui.Style { pad: s.pad, text_align: .Some(s.align) })
+            let spec = ui.FieldSpec { w: .Fixed(s.width), h: .Fixed(36.0), style: st }
+            match s.kind {
+                .Plain => v.field("f", "Field", s.value, spec) { move t => .Changed(move t) }
+                .Rich => v.text_field("f", "Field", s.field, spec) { move c => .Edit(move c) }
+                .Platform => v.platform_field(
+                    "f", "Field", s.value, ui.doc.Selection {}, 1u64, false, spec,
+                )
+            }
+            let fm = s.field_in
+            if !(fm is .Off) { v.on_input { move ev => reply(fm, move ev) } }
+        }
+        let sm = s.sib_in
+        if !(sm is .Off) {
+            v.rect("sib", ui.Box { w: .Fixed(200.0), h: .Fixed(40.0) })
+            v.on_input { move ev => reply(sm, move ev) }
+        }
+    }
+    if !(om is .Off) { v.on_input { move ev => reply(om, move ev) } }
+}
+
+priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Changed(t) => { s.value = move t }
+        .Edit(c) => { let _ = s.field.apply_change(c) }
+        .Select(a, c) => { s.field.select(a, c) }
+        .Replace(t) => { if s.kind is .Plain { s.value = move t } else { s.field.set(t) } }
+        .Visible(vis) => { s.visible = vis }
+        .ReadOnly(ro) => { s.field.read_only = ro }
+        .Drag => { s.drags += 1u32 }
+        .Copy => { s.copies += 1u32 }
+    }
+    move cmds
+}
+
+priv fn fid() -> ui.Id { ui.key("root").child("f") }
+
+priv struct Rig {
+    priv w: ui.Scene<Msg>
+    priv sh: ui.Window
+    priv s: State
+    priv text: PropText
+    priv tr: ui.Rect
+    priv cy: f32
+}
+
+priv fn open_rig(move s: State, text: PropText) -> Rig {
+    let w = ui.Scene.open<Msg>(64, 300.0, 120.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, text, draw)
+    let node = (w.slab.v.decl.find(fid()) ?? 0u32).to_u64()
+    let tr = ui.engine.button_text_rect(w.slab.shown.presented[node], w.slab.shown.style[node].pad)
+    Rig { w: move w, sh: move sh, s: move s, text, tr, cy: tr.y + tr.h * 0.5 }
+}
+
+priv fn make_state(kind: Kind, val: str) -> State {
+    let s = State { kind }
+    if kind is .Rich { s.field.set(val) } else { s.value = val.clone() }
+    move s
+}
+
+priv fn ev_pt(kind: u32, mods: u32, x: f32, y: f32, t_ms: u64) -> ui.engine.HostEvent {
+    ui.engine.HostEvent {
+        kind, mods, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: t_ms * MS,
+    }
+}
+
+priv fn Rig.paint(mut r: Rig) { let _ = r.w.step_with(r.s, mut r.sh, r.text, draw) }
+priv fn Rig.raw(mut r: Rig, ev: ui.Input) { r.w.input_with(mut r.s, ev, draw, on) }
+priv fn Rig.send(mut r: Rig, ev: ui.Input) {
+    r.raw(ev)
+    r.paint()
+}
+priv fn Rig.msg(mut r: Rig, move m: Msg) { ui.dispatch_with(mut r.w, mut r.s, move m, draw, on) }
+priv fn Rig.dx(r: Rig) -> f32 { r.w.slab.shown.field_slides[0].dx }
+
+priv fn Rig.drag(mut r: Rig, x0: f32, x1: f32, y: f32) {
+    r.send(.Down { x: x0, y })
+    r.send(.Move { x: x1, y })
+    r.send(.Up { x: x1, y })
+}
+
+priv fn Rig.host_raw(mut r: Rig, kind: u32, mods: u32, x: f32, y: f32, t_ms: u64) {
+    let ev = ev_pt(kind, mods, x, y, t_ms)
+    let _ = ui.engine.dispatch_host_event_with(ev, mut r.w, mut r.s, draw, on)
+}
+
+priv fn Rig.host(mut r: Rig, kind: u32, mods: u32, x: f32, y: f32, t_ms: u64) {
+    r.host_raw(kind, mods, x, y, t_ms)
+    r.paint()
+}
+
+priv fn Rig.click(mut r: Rig, mods: u32, x: f32, y: f32, t_ms: u64) {
+    r.host(ui.engine.EV_DOWN, mods, x, y, t_ms)
+    r.host(ui.engine.EV_UP, mods, x, y, t_ms + 10)
+}
+
+priv fn Rig.ios(mut r: Rig, kind: u32, mods: u32, x: f32, y: f32, t_ms: u64) {
+    ui.ios.route_with(mut r.w, mut r.s, ev_pt(kind, mods, x, y, t_ms), draw, on)
+}
+
+priv fn Rig.ios_tap(mut r: Rig, mods: u32, x: f32, t_ms: u64) {
+    r.ios(ui.engine.EV_DOWN, mods, x, r.cy, t_ms)
+    r.ios(ui.engine.EV_UP, mods, x, r.cy, t_ms + 10)
+}
+
+priv fn Rig.sel(r: Rig) -> Option<(u32, u32)> {
+    if r.w.eph.selection is .Some(s) && s.field == fid() { .Some((s.anchor, s.head)) } else { .None }
+}
+
+priv fn Rig.caret(r: Rig) -> Option<u32> {
+    if r.w.eph.caret is .Some(c) && c.field == fid() { .Some(c.at) } else { .None }
+}
+
+test "drag selects both ways, paints a mark, and supports same-batch copy and replace" {
+    for kind in [Kind.Plain, Kind.Rich] {
+        let r = open_rig(make_state(kind, "red apple"), PropText {})
+        let a0 = std.perf.heap_allocs()
+        r.raw(.Down { x: r.tr.x, y: r.cy })
+        r.raw(.Move { x: r.tr.x + r.tr.w + 60.0, y: r.tr.y + 80.0 })
+        assert std.perf.heap_allocs() == a0
+        assert !r.w.is_dragging()
+        r.paint()
+        assert r.sel() == .Some((0u32, 9u32))
+        let painted = for p in r.w.slab.shown.field_paints {
+            if !p.caret_ink && p.mark.at.w == 90.0 { break true }
+        } else { false }
+        assert painted
+        let px = r.w.eph.pointer_x
+        r.send(.Move { x: std.f32.NAN, y: r.cy })
+        assert r.w.eph.pointer_x == px
+        r.send(.Up { x: r.tr.x + r.tr.w + 60.0, y: r.tr.y + 80.0 })
+        r.send(.Move { x: r.tr.x + 20.0, y: r.cy })
+        assert r.sel() == .Some((0u32, 9u32))
+        r.send(.Key { key: .Char { ch: 'X' } })
+        assert (if kind is .Rich { r.s.field.value.clone() } else { r.s.value.clone() }) == "X"
+    }
+
+    let s = make_state(.Plain, "red apple")
+    s.bind_copy = true
+    let r = open_rig(move s, PropText {})
+    r.send(.Down { x: r.tr.x + 120.0, y: r.cy })
+    r.send(.Move { x: -30.0, y: -10.0 })
+    assert r.sel() == .Some((9u32, 0u32))
+    r.send(.Move { x: r.tr.x + 40.0, y: r.cy })
+    assert r.sel() == .Some((9u32, 4u32))
+    r.send(.Up { x: r.tr.x + 40.0, y: r.cy })
+    for _ in 0..2 {
+        r.send(.Down { x: r.tr.x + 20.0, y: r.cy })
+        r.send(.Up { x: r.tr.x + 20.0, y: r.cy })
+    }
+    assert r.sel() is .None
+    assert r.caret() == .Some(2u32)
+
+    // Same-batch Down -> Move -> Up -> Cmd+C (beats v.key) -> 'X' with no intervening step.
+    r.raw(.Down { x: r.tr.x + 40.0, y: r.cy })
+    r.raw(.Move { x: r.tr.x + 120.0, y: r.cy })
+    r.raw(.Up { x: r.tr.x + 120.0, y: r.cy })
+    r.raw(.Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } })
+    r.raw(.Key { key: .Char { ch: 'X' } })
+    assert r.s.copies == 0u32
+    assert r.w.clipboard == "apple"
+    assert r.s.value == "red X"
+}
+
+test "drag respects padding, alignment, and horizontal scrolling without jumping" {
+    let cases: [(ui.TextAlign, f32); 3] = [(.Left, 0.0), (.Center, 50.0), (.Right, 100.0)]
+    for (align, offset) in cases {
+        let s = make_state(.Plain, "abcdef")
+        s.pad = ui.Insets { top: 6.0, right: 16.0, bottom: 6.0, left: 24.0 }
+        s.align = align
+        let r = open_rig(move s, PropText {})
+        r.drag(r.tr.x + offset + 10.0, r.tr.x + offset + 40.0, r.cy)
+        assert r.sel() == .Some((1u32, 4u32))
+        r.drag(r.tr.x - 12.0, r.tr.x + r.tr.w + 10.0, r.cy)
+        assert r.sel() == .Some((0u32, 6u32))
+    }
+
+    let s = make_state(.Plain, "0123456789abcdefghkj0123456789")
+    s.width = 100.0
+    let r = open_rig(move s, PropText {})
+    r.send(.Focus { id: fid() })
+    r.send(.Key { key: .End })
+    let dx0 = r.dx()
+    assert dx0 < -100.0
+    r.send(.Down { x: r.tr.x + 25.0, y: r.cy })
+    let a = r.caret() ?? 0u32
+    r.send(.Move { x: r.tr.x + 70.0, y: r.cy })
+    assert r.dx() == dx0
+    assert (r.caret() ?? 0u32) > a
+    r.send(.Move { x: r.tr.x + 40.0, y: r.cy })
+    assert r.dx() == dx0
+    r.send(.Move { x: r.tr.x - 20.0, y: r.cy })
+    let dx_l1 = r.dx()
+    assert dx_l1 > dx0
+    r.send(.Move { x: r.tr.x - 20.0, y: r.cy })
+    assert r.dx() > dx_l1
+    r.send(.Up { x: r.tr.x - 20.0, y: r.cy })
+
+    r.send(.Key { key: .Home })
+    r.send(.Down { x: r.tr.x + 20.0, y: r.cy })
+    r.send(.Move { x: r.tr.x + r.tr.w + 20.0, y: r.cy })
+    let dx_r1 = r.dx()
+    assert dx_r1 < 0.0
+    r.send(.Move { x: r.tr.x + r.tr.w + 20.0, y: r.cy })
+    let dx_r2 = r.dx()
+    assert dx_r2 < dx_r1
+    r.send(.Move { x: r.tr.x + 50.0, y: r.cy })
+    assert r.dx() == dx_r2
+}
+
+test "shift-click requires prior focus and extends from live or deferred anchor" {
+    let r = open_rig(make_state(.Plain, "red apple"), PropText {})
+    r.click(SHIFT, r.tr.x + 20.0, r.cy, 10)
+    assert r.sel() is .None
+    assert r.caret() == .Some(2u32)
+    r.click(0u32, r.tr.x + 10.0, r.cy, 50)
+    r.send(.Focus { id: ui.Id.none() })
+    r.click(SHIFT, r.tr.x + 40.0, r.cy, 100)
+    assert r.sel() is .None
+    assert r.caret() == .Some(4u32)
+    r.click(SHIFT, r.tr.x + 90.0, r.cy, 150)
+    assert r.sel() == .Some((4u32, 9u32))
+    r.host(ui.engine.EV_DOWN, SHIFT, r.tr.x + 10.0, r.cy, 200)
+    assert r.sel() == .Some((4u32, 1u32))
+    r.host(ui.engine.EV_MOVE, SHIFT, r.tr.x + 70.0, r.cy, 210)
+    assert r.sel() == .Some((4u32, 7u32))
+
+    // Same-batch Shift-click after canceled IME preedit uses the deferred anchor ('W' = 16 pt).
+    let d = open_rig(make_state(.Rich, "Hello World"), PropText {})
+    d.send(.Focus { id: fid() })
+    d.send(.Preedit { text: "k", cursor_start: 1u32, cursor_end: 1u32 })
+    d.msg(.Select(2u64, 5u64))
+    d.raw(.Preedit { text: "", cursor_start: 0u32, cursor_end: 0u32 })
+    d.host_raw(ui.engine.EV_DOWN, SHIFT, d.tr.x + 86.0, d.cy, 50)
+    assert d.sel() == .Some((2u32, 8u32))
+    assert d.w.eph.deferred_selection is .None
+}
+
+test "double and triple click select word and line, drag cleanly, and respect reset rules" {
+    let r = open_rig(make_state(.Plain, "we don't, go"), PropText {})
+    let wx = r.tr.x + 50.0
+    r.click(0u32, wx, r.cy, 100)
+    r.host(ui.engine.EV_DOWN, 0u32, wx, r.cy, 200)
+    assert r.sel() == .Some((3u32, 8u32))
+    let drags: [(f32, u32, u32); 3] = [(0.0, 8u32, 0u32), (120.0, 3u32, 12u32), (50.0, 3u32, 8u32)]
+    for (ox, a, h) in drags {
+        r.host(ui.engine.EV_MOVE, 0u32, r.tr.x + ox, r.cy, 210)
+        assert r.sel() == .Some((a, h))
+    }
+    r.host(ui.engine.EV_UP, 0u32, wx, r.cy, 240)
+    r.host(ui.engine.EV_DOWN, 0u32, wx, r.cy, 300)
+    r.host(ui.engine.EV_MOVE, 0u32, r.tr.x + 10.0, r.cy, 310)
+    assert r.sel() == .Some((0u32, 12u32))
+    r.host(ui.engine.EV_UP, 0u32, r.tr.x + 10.0, r.cy, 320)
+    // 4th-click cycle, then > 450 ms, > 4 pt x, > 4 pt y.
+    let singles: [(f32, f32, u64); 4] = [
+        (0.0, 0.0, 400), (0.0, 0.0, 900), (6.0, 0.0, 950), (6.0, 6.0, 1000),
+    ]
+    for (dx, dy, t_ms) in singles {
+        r.click(0u32, wx + dx, r.cy + dy, t_ms)
+        assert r.sel() is .None
+    }
+    // Right-click breaks chaining both when idle and mid-left-drag without aborting the drag.
+    let rbtn = 1u32 << ui.engine.BUTTON_SHIFT
+    let (rx, ry) = (wx + 6.0, r.cy + 6.0)
+    r.click(rbtn, rx, ry, 1050)
+    r.host(ui.engine.EV_DOWN, 0u32, rx, ry, 1100)
+    assert r.sel() is .None
+    r.click(rbtn, rx, ry, 1120)
+    r.host(ui.engine.EV_MOVE, 0u32, r.tr.x + 80.0, ry, 1140)
+    assert r.sel() == .Some((6u32, 8u32))
+    r.host(ui.engine.EV_UP, 0u32, rx, ry, 1150)
+    r.click(0u32, rx, ry, 1200)
+    assert r.sel() is .None
+
+    // Right-half double-click on shaped "iW two" and unshaped multi-byte "aé bc".
+    let halves: [(str, bool, f32, u32); 2] = [
+        ("iW two", false, 17.0, 2u32), ("aé bc", true, 21.0, 3u32),
+    ]
+    for (val, drop_stops, ox, end) in halves {
+        let h = open_rig(make_state(.Plain, val), PropText { drop_stops })
+        assert (h.w.slab.v.fields[0].stop_count == 0u32) == drop_stops
+        h.click(0u32, h.tr.x + ox, h.cy, 10)
+        assert h.caret() == .Some(end)
+        h.click(0u32, h.tr.x + ox, h.cy, 100)
+        assert h.sel() == .Some((0u32, end))
+    }
+}
+
+test "drag ends on cancel, blur, keys, same-text edit, removal, revoke, read_only, and text_rev" {
+    let r = open_rig(make_state(.Plain, "red apple"), PropText {})
+    r.host(ui.engine.EV_DOWN, 0u32, r.tr.x + 10.0, r.cy, 10)
+    r.host(ui.engine.EV_MOVE, 0u32, r.tr.x + 40.0, r.cy, 20)
+    r.send(.Cancel)
+    r.send(.Move { x: r.tr.x + 80.0, y: r.cy })
+    assert r.sel() == .Some((1u32, 4u32))
+    r.host(ui.engine.EV_DOWN, 0u32, r.tr.x + 10.0, r.cy, 50)
+    assert r.sel() is .None
+    // Escape, same-text replacement ('e' over 'e'), Left, and blur all end the drag.
+    let stops: [(f32, ui.Input); 4] = [
+        (40.0, .Key { key: .Escape }),
+        (20.0, .Key { key: .Char { ch: 'e' } }),
+        (10.0, .Key { key: .Left }),
+        (10.0, .Focus { id: ui.Id.none() }),
+    ]
+    for (mx, ev) in stops {
+        r.send(.Down { x: r.tr.x + 10.0, y: r.cy })
+        r.send(.Move { x: r.tr.x + mx, y: r.cy })
+        r.send(ev)
+        r.send(.Move { x: r.tr.x + 80.0, y: r.cy })
+        assert r.sel() is .None
+    }
+    // Removal + remount and direct authority revocation.
+    r.send(.Down { x: r.tr.x + 10.0, y: r.cy })
+    r.msg(.Visible(false))
+    r.paint()
+    r.msg(.Visible(true))
+    r.paint()
+    r.send(.Move { x: r.tr.x + 80.0, y: r.cy })
+    assert r.sel() is .None
+    r.send(.Down { x: r.tr.x + 10.0, y: r.cy })
+    r.send(.Move { x: r.tr.x + 30.0, y: r.cy })
+    let owner = match r.w.authority.right(fid().bits) {
+        .Some(rt) => rt.target.owner
+        .None => ui.authority.Owner { key: 0u64, gen: 0u64 }
+    }
+    assert r.w.authority.revoke(owner)
+    r.raw(.Move { x: r.tr.x + 80.0, y: r.cy })
+    assert r.sel() == .Some((1u32, 3u32))
+
+    for kind in [Kind.Plain, Kind.Rich] {
+        let k = open_rig(make_state(kind, "red apple"), PropText {})
+        k.send(.Down { x: k.tr.x + 10.0, y: k.cy })
+        k.msg(.Replace("green pear"))
+        k.paint()
+        k.send(.Move { x: k.tr.x + 20.0, y: k.cy })
+        assert k.sel() is .None
+        if kind is .Rich {
+            k.send(.Down { x: k.tr.x + 10.0, y: k.cy })
+            k.msg(.ReadOnly(true))
+            k.msg(.ReadOnly(false))
+            k.send(.Move { x: k.tr.x + 80.0, y: k.cy })
+            assert k.sel() is .None
+        }
+    }
+    let p = open_rig(make_state(.Platform, "red apple"), PropText {})
+    p.drag(p.tr.x + 10.0, p.tr.x + 80.0, p.cy)
+    assert p.sel() is .None
+    assert p.caret() == .Some(1u32)
+}
+
+test "drag coexists with deferred_selection, IME preedit, on_drag, and on_input" {
+    let s = make_state(.Rich, "red apple")
+    s.outer_drag = true
+    let r = open_rig(move s, PropText {})
+    r.send(.Down { x: r.tr.x + 10.0, y: r.cy })
+    r.msg(.Select(0u64, 3u64))
+    r.send(.Move { x: r.tr.x + 70.0, y: 90.0 })
+    assert r.sel() == .Some((1u32, 7u32))
+    assert r.s.drags == 0u32
+    r.send(.Up { x: r.tr.x + 70.0, y: 90.0 })
+    assert r.sel() == .Some((0u32, 3u32))
+
+    r.send(.Down { x: r.tr.x + 10.0, y: r.cy })
+    r.send(.Move { x: r.tr.x + 30.0, y: r.cy })
+    r.send(.Preedit { text: "k", cursor_start: 1u32, cursor_end: 1u32 })
+    r.send(.Move { x: r.tr.x + 80.0, y: r.cy })
+    assert r.sel() == .Some((1u32, 3u32))
+    assert r.w.eph.preedit is .Some(_)
+    r.send(.Down { x: r.tr.x + 20.0, y: r.cy })
+    assert r.w.eph.preedit is .None
+    r.send(.Move { x: r.tr.x + 60.0, y: r.cy })
+    assert r.sel() == .Some((2u32, 6u32))
+    r.send(.Up { x: r.tr.x + 60.0, y: r.cy })
+
+    r.send(.Down { x: 10.0, y: 90.0 })
+    r.send(.Move { x: r.tr.x + 50.0, y: r.cy })
+    r.send(.Up { x: r.tr.x + 50.0, y: r.cy })
+    assert r.s.drags == 3u32
+    assert r.sel() is .None
+
+    let cases: [(Mode, Mode, Mode, f32, Option<(u32, u32)>); 4] = [
+        (.TakeDown, .Off, .Off, 0.0, .None),
+        (.Pass, .Off, .Off, 0.0, .Some((1u32, 6u32))),
+        (.TakeMove, .Off, .Off, 0.0, .None),
+        (.Off, .TakeMove, .TakeMove, 35.0, .Some((1u32, 6u32))),
+    ]
+    for (fm, sm, om, dy, want) in cases {
+        let si = make_state(.Plain, "red apple")
+        si.field_in = fm
+        si.sib_in = sm
+        si.outer_in = om
+        let ri = open_rig(move si, PropText {})
+        ri.send(.Down { x: ri.tr.x + 10.0, y: ri.cy })
+        ri.send(.Move { x: ri.tr.x + 60.0, y: ri.cy + dy })
+        assert ri.sel() == want
+    }
+}
+
+test "ui.ios suppresses drag and multi-tap chaining across hover, modifiers, and cancel" {
+    let s = make_state(.Plain, "red apple")
+    s.outer_in = .Pass
+    let r = open_rig(move s, PropText {})
+    r.ios(ui.engine.EV_DOWN, 0u32, r.tr.x + 10.0, r.cy, 10)
+    r.ios(ui.engine.EV_MOVE, 0u32, r.tr.x + 60.0, r.cy, 20)
+    r.ios(ui.engine.EV_SCROLL, 0u32, 0.0, -20.0, 30)
+    r.ios(ui.engine.EV_UP, 0u32, r.tr.x + 60.0, r.cy, 40)
+    assert r.w.eph.focus.is_none()
+    // tap_up -> hover on enclosing on_input (bypasses hold_touch_focus) -> tap stays collapsed.
+    r.ios_tap(0u32, r.tr.x + 10.0, 100)
+    r.paint()
+    r.ios(ui.engine.EV_MOVE, 0u32, r.tr.x + 10.0, 90.0, 120)
+    assert r.w.eph.input_hover is .Some(_)
+    r.ios_tap(0u32, r.tr.x + 10.0, 150)
+    assert r.sel() is .None
+    assert r.caret() == .Some(1u32)
+
+    let s2 = make_state(.Plain, "red apple")
+    s2.field_in = .Pass
+    let p = open_rig(move s2, PropText {})
+    p.ios(ui.engine.EV_DOWN, 0u32, p.tr.x + 10.0, p.cy, 10)
+    p.ios(ui.engine.EV_MOVE, 0u32, p.tr.x + 40.0, p.cy, 20)
+    p.ios(ui.engine.EV_UP, 0u32, p.tr.x + 40.0, p.cy, 30)
+    assert p.sel() is .None
+    p.ios(ui.engine.EV_DOWN, SHIFT, p.tr.x + 50.0, p.cy, 100)
+    p.ios(ui.engine.EV_MOVE, SHIFT, p.tr.x + 80.0, p.cy, 110)
+    assert p.sel() == .Some((1u32, 5u32))
+    p.ios(ui.engine.EV_UP, SHIFT, p.tr.x + 50.0, p.cy, 120)
+    p.ios_tap(0u32, p.tr.x + 50.0, 150)
+    assert p.sel() is .None
+    p.ios(ui.engine.EV_DOWN, OPT, p.tr.x + 10.0, p.cy, 200)
+    p.ios(ui.engine.EV_MOVE, OPT, p.tr.x + 60.0, p.cy, 210)
+    assert p.sel() is .None
+    p.click(0u32, p.tr.x + 10.0, p.cy, 500)
+    ui.ios.cancel(mut p.w)
+    p.click(0u32, p.tr.x + 10.0, p.cy, 550)
+    assert p.sel() is .None
+}

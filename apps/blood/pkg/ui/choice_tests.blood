@@ -1,25 +1,25 @@
 namespace ui.choice_tests
 
 @derive(Copy, std.Eq, ui.Choice)
-enum Only {
+priv enum Only {
     Single,
 }
 
 @derive(Copy, std.Eq, ui.Choice)
-enum Profile {
+priv enum Profile {
     Debug,
     Release,
     Check,
 }
 
 @derive(Copy, std.Eq, ui.Choice)
-enum LongLabel {
+priv enum LongLabel {
     Short,
     LongerThanTwentyThreeInlineBytes,
 }
 
 @derive(Copy, std.Eq, ui.Choice)
-enum Phantom<T> {
+priv enum Phantom<T> {
     First,
     Second,
 }

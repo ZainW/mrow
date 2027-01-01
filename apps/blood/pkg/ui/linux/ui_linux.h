@@ -175,11 +175,8 @@ float blood_linux_words(const uint8_t *text, uint64_t n, uint32_t part);
 #define UI_RUN_OVERLAY  0x80u
 // QuadInst.flags, ImageInst.flags and StrokeInst.meta[2]: this bit puts the instance on the overlay layer.
 #define UI_FLAG_OVERLAY 4u
-#define UI_ATLAS_DIM    2048u
-// Colour glyphs (emoji) have an atlas of their own, in RGBA. A glyph instance whose two polarity
-// bits (clip_ix 30..31) are both set is in it, and is drawn as it is.
+#define UI_ATLAS_DIM       2048u
 #define UI_COLOR_ATLAS_DIM 1024u
-#define UI_GLYPH_COLOR     0xC0000000u
 // The most pixels a side the Linux host asks a GPU for, in an image or a window.
 #define UI_MAX_IMAGE_DIM 16384u
 #define UI_NO_CLIP      0xFFFFFFFFu
@@ -220,6 +217,8 @@ uint32_t       ui_text_shape_band(
 // The atlas rows written since the last call, [*y0, *y1); false when there are none.
 bool           ui_text_take_dirty(UiText *t, uint32_t *y0, uint32_t *y1);
 const uint8_t *ui_text_atlas(const UiText *t);
+// Lazily allocated sRGB-premultiplied BGRA8 UI_COLOR_ATLAS_DIM^2 atlas for color emoji glyphs
+// (NULL until the first color glyph is rasterized). Color GlyphInsts encode opacity as -color.a.
 bool           ui_text_take_color_dirty(UiText *t, uint32_t *y0, uint32_t *y1);
 const uint8_t *ui_text_color_atlas(const UiText *t);
 float          ui_text_measure(UiText *t, float scale, const uint8_t *text, uint64_t text_len, float size_pt, uint32_t weight, const uint8_t *family, uint64_t family_len);
@@ -263,6 +262,12 @@ void     ui_gpu_enable_transparency(UiGpu *g);
 // Sets the opaque background clear theme (false = dark, true = light), matching macOS content_bg.
 void     ui_gpu_set_theme(UiGpu *g, bool light);
 void     ui_gpu_resize(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale);
+// Like ui_gpu_resize, but pins the target pixel extent when px_w/px_h are non-zero (0 derives
+// roundf(pt * scale)) and sizes the shader viewport to actual_px / scale so rendering and pointer
+// coordinates share `scale` even when the surface extent is not an integer multiple of `scale`.
+void     ui_gpu_resize_px(
+    UiGpu *g, uint32_t width_pt, uint32_t height_pt, uint32_t px_w, uint32_t px_h, float scale
+);
 // The next frame builds a new swapchain, even at the same size.
 void     ui_gpu_retire_swapchain(UiGpu *g);
 // Every slice is copied inside the call; answers the encode and submit time in microseconds.

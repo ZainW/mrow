@@ -1,0 +1,355 @@
+/// End-to-end Scene.input routing tests for multiline View.editor: typing, Enter/Shift+Enter,
+/// v.on_key override, Tab traversal, logical-line and document-edge motion/delete, clipboard,
+/// undo/redo/select-all, modal layering, click-to-focus, offscreen focus, and multi-pane IME.
+namespace ui.editor_input_tests
+
+priv enum Msg {
+    Edit(ui.EditorChange)
+    Submit
+    ScopeEnter
+    ScopeA
+    ScopeUp
+    ScopeCmdEnter
+    Button
+}
+
+priv struct EditorApp {
+    priv doc: ui.SharedDocument
+    priv left: ui.authority.Owner
+    priv right: ui.authority.Owner
+    priv override_enter: bool = false
+    priv in_modal: bool = false
+    priv push_offscreen: bool = false
+    priv submits: u64 = 0u64
+    priv scope_enter: u64 = 0u64
+    priv scope_a: u64 = 0u64
+    priv scope_up: u64 = 0u64
+    priv scope_cmd_enter: u64 = 0u64
+}
+
+priv fn draw_app(s: EditorApp, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut col =>
+        col.key(.Enter, ui.Mods {}, .ScopeEnter)
+        col.key(.Enter, ui.Mods { cmd: true }, .ScopeCmdEnter)
+        col.key(.Char { ch: 'a' }, ui.Mods {}, .ScopeA)
+        col.key(.Up, ui.Mods {}, .ScopeUp)
+        if s.push_offscreen {
+            col.scroll("sc", ui.Box { w: .Fill, h: .Fixed(60.0) }) { mut sv =>
+                sv.editor("left", "Left", s.doc, s.left, ui.EditorSpec { h: .Fixed(40.0) }) { move c => .Edit(move c) }
+                sv.spacer("pad", .Fill, .Fixed(200.0))
+            }
+        } else {
+            col.editor("left", "Left", s.doc, s.left, ui.EditorSpec { h: .Fixed(60.0) }) { move c => .Edit(move c) }
+            if s.override_enter {
+                col.on_key(.Enter, ui.Mods {}, .Submit)
+            }
+        }
+        col.editor("right", "Right", s.doc, s.right, ui.EditorSpec { h: .Fixed(60.0) }) { move c => .Edit(move c) }
+        col.button("btn", "OK", .Button)
+    }
+}
+
+priv fn draw_modal_app(s: EditorApp, mut v: ui.View<Msg>) {
+    v.stack("stage", ui.Box { w: .Fill, h: .Fill }) { mut st =>
+        st.col("base", ui.Box { w: .Fill, h: .Fill }) { mut col =>
+            col.editor("left", "Left", s.doc, s.left, ui.EditorSpec { h: .Fixed(60.0) }) { move c => .Edit(move c) }
+        }
+        if s.in_modal {
+            let modal_st = st.style(ui.Style { overlay: true, blocks_input: true })
+            st.col("modal", ui.Box { w: .Fill, h: .Fill, style: modal_st }) { mut m =>
+                m.key(.Char { ch: 'a' }, ui.Mods {}, .ScopeA)
+                m.editor("med", "Modal", s.doc, s.right, ui.EditorSpec { h: .Fixed(60.0) }) { move c => .Edit(move c) }
+            }
+        }
+    }
+}
+
+priv fn on_app(mut s: EditorApp, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Edit(c) => { let _ = s.doc.apply_change(c) }
+        .Submit => { s.submits += 1u64 }
+        .ScopeEnter => { s.scope_enter += 1u64 }
+        .ScopeA => { s.scope_a += 1u64 }
+        .ScopeUp => { s.scope_up += 1u64 }
+        .ScopeCmdEnter => { s.scope_cmd_enter += 1u64 }
+        .Button => ()
+    }
+    cmds
+}
+
+priv fn make_app(move text: str) -> Option<EditorApp> {
+    let doc = ui.SharedDocument.new(ui.key("ei-doc"), move text, ui.doc.HistoryLimit {}, 2u64)?
+    let left = doc.mount(ui.key("left"), 1u64)?
+    let right = doc.mount(ui.key("right"), 1u64)?
+    .Some(EditorApp { doc: move doc, left, right })
+}
+
+priv fn send_key(mut w: ui.Scene<Msg>, mut app: EditorApp, key: ui.KeyIn, mods: ui.Mods) {
+    w.input_with(mut app, .Key { key, mods }, draw_app, on_app)
+}
+
+priv fn open_input_scene(app: EditorApp) -> (ui.Scene<Msg>, ui.Window) {
+    let w = ui.Scene.open_in<Msg>(1u64, 32u64, 320.0, 240.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_app)
+    (move w, move sh)
+}
+
+priv fn open_focused_left(
+    move text: str, anchor: u64, caret: u64,
+) -> (EditorApp, ui.Scene<Msg>, ui.Window) needs { std.test.Asserts } {
+    let assert .Some(app) = make_app(move text)
+    if anchor != 0u64 || caret != 0u64 {
+        let sel = ui.doc.Selection { anchor, caret }
+        std.test.assert_msg(app.doc.position(app.left, 0u64, sel, 0.0), "pos=$anchor..$caret")
+    }
+    let (w, sh) = open_input_scene(app)
+    w.input_with(mut app, .Focus(ui.key("root").child("left")), draw_app, on_app)
+    (move app, move w, move sh)
+}
+
+priv fn insert_right(
+    mut w: ui.Scene<Msg>, mut app: EditorApp, mut sh: ui.Window,
+    rev: u64, at: u64, move text: str,
+) needs { std.test.Asserts } {
+    let right_id = ui.key("root").child("right")
+    let selection = ui.doc.Selection { anchor: at, caret: at }
+    let edit = ui.doc.Edit.Replace { selection, text: move text }
+    std.test.assert_msg(w.edit_document(mut app.doc, right_id, rev, edit) is .Some(_), "rev=$rev")
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_app)
+}
+
+test "View.editor routes typing, Enter/Shift+Enter, overrides, Tab, and click-to-focus" {
+    let .Some(app) = make_app("") else { assert false; return }
+    let (w, sh) = open_input_scene(app)
+    let left_id = ui.key("root").child("left")
+    let right_id = ui.key("root").child("right")
+
+    // Click inside "left" focuses it and arms its caret immediately (empty doc -> caret 0, not label).
+    w.input_with(mut app, .Down { x: 20.0, y: 20.0 }, draw_app, on_app)
+    w.input_with(mut app, .Up { x: 20.0, y: 20.0 }, draw_app, on_app)
+    assert w.eph.focus == left_id
+    assert w.eph.caret == .Some(ui.engine.Caret { field: left_id, at: 0u32 })
+
+    // Back-to-back keys without stepping: 'a' and Enter beat View.key; Shift+Enter also inserts "\n".
+    let plain = ui.Mods {}
+    send_key(mut w, mut app, .Char { ch: 'a' }, plain)
+    send_key(mut w, mut app, .Space, plain)
+    send_key(mut w, mut app, .Enter, plain)
+    send_key(mut w, mut app, .Char { ch: 'b' }, plain)
+    send_key(mut w, mut app, .Enter, ui.Mods { shift: true })
+    send_key(mut w, mut app, .Char { ch: 'c' }, plain)
+    assert app.doc.text() == "a \nb\nc" && app.doc.rev() == 6u64
+    assert app.scope_a == 0u64 && app.scope_enter == 0u64
+
+    // Cmd+Enter is unclaimed so View.key receives it; plain Up is claimed by View.editor
+    // (and fails closed here because the displayed snapshot is still at rev 0).
+    send_key(mut w, mut app, .Enter, ui.Mods { cmd: true })
+    send_key(mut w, mut app, .Up, plain)
+    assert app.scope_cmd_enter == 1u64 && app.scope_up == 0u64
+
+    // Clicking inside the top-left padding moves the caret to line 0, col 0 via 2D hit-testing.
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_app)
+    send_key(mut w, mut app, .Left, plain)
+    assert w.eph.caret == .Some(ui.engine.Caret { field: left_id, at: 5u32 })
+    w.input_with(mut app, .Down { x: 10.0, y: 10.0 }, draw_app, on_app)
+    w.input_with(mut app, .Up { x: 10.0, y: 10.0 }, draw_app, on_app)
+    assert w.eph.caret == .Some(ui.engine.Caret { field: left_id, at: 0u32 })
+
+    // v.on_key(.Enter) overrides newline insertion; Shift+Enter still inserts "\n".
+    app.override_enter = true
+    w.invalidate()
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_app)
+    send_key(mut w, mut app, .Enter, plain)
+    assert app.submits == 1u64 && app.doc.text() == "a \nb\nc"
+    send_key(mut w, mut app, .Enter, ui.Mods { shift: true })
+    assert app.doc.text() == "\na \nb\nc"
+
+    // Tab moves focus to the next control instead of inserting a tab.
+    send_key(mut w, mut app, .Tab, plain)
+    assert w.eph.focus == right_id
+    assert w.eph.caret is .Some(c) && c.field == right_id
+}
+
+test "View.editor routes logical-line motion, doc-edge chords, word delete Undo, and clipboard" {
+    let (app, w, _sh) = open_focused_left("one two\nthree four\nfive", 14u64, 14u64)
+    let left_id = ui.key("root").child("left")
+    let plain = ui.Mods {}
+    let cmd = ui.Mods { cmd: true }
+
+    // Home/End stay on line 2 ("three four", bytes 8..18).
+    send_key(mut w, mut app, .Home, plain)
+    assert w.eph.caret == .Some(ui.engine.Caret { field: left_id, at: 8u32 })
+    send_key(mut w, mut app, .End, ui.Mods { shift: true })
+    assert w.eph.selection == .Some(ui.engine.Selection { field: left_id, anchor: 8u32, head: 18u32 })
+
+    // Copy, Escape, and document-edge jump (Cmd+Down on macOS, Ctrl+End elsewhere).
+    send_key(mut w, mut app, .Char { ch: 'c' }, cmd)
+    assert w.clipboard == "three four"
+    send_key(mut w, mut app, .Escape, plain)
+    assert w.eph.selection is .None
+    let edge_start: ui.KeyIn = if std.os.macos() { .Up } else { .Home }
+    let edge_end: ui.KeyIn = if std.os.macos() { .Down } else { .End }
+    send_key(mut w, mut app, edge_start, cmd)
+    assert w.eph.caret == .Some(ui.engine.Caret { field: left_id, at: 0u32 })
+    send_key(mut w, mut app, edge_end, cmd)
+    assert w.eph.caret == .Some(ui.engine.Caret { field: left_id, at: 23u32 })
+
+    // Word-delete (Opt+Backspace on macOS, Ctrl+Backspace elsewhere) restores pre-delete caret on Undo.
+    let word_mod = if std.os.macos() { ui.Mods { opt: true } } else { cmd }
+    send_key(mut w, mut app, .Backspace, word_mod)
+    assert app.doc.text() == "one two\nthree four\n"
+    assert w.eph.caret == .Some(ui.engine.Caret { field: left_id, at: 19u32 })
+    send_key(mut w, mut app, .Char { ch: 'z' }, cmd)
+    assert app.doc.text() == "one two\nthree four\nfive"
+    assert w.eph.caret == .Some(ui.engine.Caret { field: left_id, at: 23u32 })
+    send_key(mut w, mut app, .Char { ch: 'z' }, ui.Mods { cmd: true, shift: true })
+    assert app.doc.text() == "one two\nthree four\n"
+
+    // Select-all, Cut, and multiline-normalized Paste (CRLF -> LF, tab preserved).
+    send_key(mut w, mut app, .Char { ch: 'a' }, cmd)
+    send_key(mut w, mut app, .Char { ch: 'x' }, cmd)
+    assert app.doc.text() == "" && w.clipboard == "one two\nthree four\n"
+    w.clipboard = "p\r\n\tq\u{0000}"
+    send_key(mut w, mut app, .Char { ch: 'v' }, cmd)
+    assert app.doc.text() == "p\n\tq"
+}
+
+test "View.editor preserves reconciled IME preedit across sibling edits and commits marked span" {
+    let (app, w, sh) = open_focused_left("abcd", 1u64, 3u64)
+    let left_id = ui.key("root").child("left")
+
+    // Preedit normalizes CRLF -> LF while remapping cursor offsets and stamping preedit_document.
+    w.input_with(mut app, .Preedit { text: "k\r\n\t", cursor_start: 1u32, cursor_end: 4u32 }, draw_app, on_app)
+    assert w.eph.preedit_document == .Some(app.doc.owner)
+    let .Some(p0) = w.eph.preedit else { assert false; return }
+    assert p0.field == left_id && p0.doc_rev == 0u64 && p0.start == 1u64 && p0.end == 3u64
+    assert p0.len == 3u32 && p0.cursor_start == 1u32 && p0.cursor_end == 3u32
+
+    // Sibling pane inserts "X" at byte 3 (reconciled to rev 1); left's pane selection grows to 1..4,
+    // while stepping preserves the reconciled 1..3 preedit span.
+    insert_right(mut w, mut app, mut sh, 0u64, 3u64, "X")
+    let .Some(p1) = w.eph.preedit else { assert false; return }
+    assert p1.doc_rev == 1u64 && p1.start == 1u64 && p1.end == 3u64
+
+    // Even after Shift+Right moves the pane/live selection to 1..4 (clearing deferred_selection)
+    // and a continuing preedit arrives, the empty-preedit + composed-commit pair restores the
+    // active 1..3 mark and parks 1..4, replacing only "bc" and keeping "X".
+    send_key(mut w, mut app, .Right, ui.Mods { shift: true })
+    assert w.eph.selection == .Some(ui.engine.Selection { field: left_id, anchor: 1u32, head: 4u32 })
+    assert w.eph.deferred_selection is .None
+    w.input_with(mut app, .Preedit { text: "ka", cursor_start: 0u32, cursor_end: 2u32 }, draw_app, on_app)
+    assert w.eph.preedit is .Some(pm) && pm.start == 1u64 && pm.end == 3u64
+    w.input_with(mut app, .Preedit { text: "", cursor_start: 0u32, cursor_end: 0u32 }, draw_app, on_app)
+    assert w.eph.preedit is .None && w.eph.deferred_selection is .Some(_)
+    w.input_with(mut app, .Commit { text: "\u{4EEE}\r\n\t", composed: true }, draw_app, on_app)
+    assert app.doc.text() == "a\u{4EEE}\n\tXd" && app.doc.rev() == 2u64
+    assert w.eph.preedit is .None && w.eph.preedit_document is .None && w.eph.deferred_selection is .None
+
+    // Unreconciled external revision bump cancels active preedit fail-closed on step.
+    w.input_with(mut app, .Preedit { text: "z", cursor_start: 0u32, cursor_end: 1u32 }, draw_app, on_app)
+    assert w.eph.preedit is .Some(_)
+    let .Some(rr) = app.doc.lifetimes.right(app.right.key) else { assert false; return }
+    assert app.doc.apply_change(ui.EditorChange {
+        document: app.doc.owner, target: rr.target,
+        change: ui.FieldChange {
+            operation: .Type, selection: ui.doc.Selection { anchor: 0u64, caret: 0u64 },
+            text: "!", basis: .Some(2u64),
+        },
+    }) is .Some(_)
+    w.invalidate()
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_app)
+    assert w.eph.preedit is .None && w.eph.preedit_document is .None
+
+    // Canceling preedit with an empty Preedit and no commit flushes the deferred pane selection
+    // on the next non-composed key (Right collapses 1..4 to 4, not the old 1..3 mark to 3).
+    let (capp, cw, csh) = open_focused_left("abcd", 1u64, 3u64)
+    cw.input_with(mut capp, .Preedit { text: "k", cursor_start: 0u32, cursor_end: 1u32 }, draw_app, on_app)
+    insert_right(mut cw, mut capp, mut csh, 0u64, 3u64, "X")
+    cw.input_with(mut capp, .Preedit { text: "", cursor_start: 0u32, cursor_end: 0u32 }, draw_app, on_app)
+    assert cw.eph.selection == .Some(ui.engine.Selection { field: left_id, anchor: 1u32, head: 3u32 })
+    assert cw.eph.deferred_selection is .Some(_)
+    send_key(mut cw, mut capp, .Right, ui.Mods {})
+    assert cw.eph.caret == .Some(ui.engine.Caret { field: left_id, at: 4u32 }) && cw.eph.deferred_selection is .None
+}
+
+test "View.editor keeps pane selection owned across motion, sibling edits, and identical replace" {
+    let left_id = ui.key("root").child("left")
+    let plain = ui.Mods {}
+    let cmd = ui.Mods { cmd: true }
+
+    // End moves the SharedDocument pane selection; sibling insert at 0 remaps 4 -> 5.
+    let (app, w, sh) = open_focused_left("abcd", 0u64, 0u64)
+    send_key(mut w, mut app, .Left, plain)
+    assert !w.key_handled
+    send_key(mut w, mut app, .End, plain)
+    insert_right(mut w, mut app, mut sh, 0u64, 0u64, "X")
+    send_key(mut w, mut app, .Char { ch: 'y' }, plain)
+    assert app.doc.text() == "Xabcdy"
+
+    // Select-all then Right (and Select-all then Escape) collapse the pane selection before a sibling edit.
+    let (app2, w2, sh2) = open_focused_left("abcd", 0u64, 0u64)
+    send_key(mut w2, mut app2, .Char { ch: 'a' }, cmd)
+    send_key(mut w2, mut app2, .Right, plain)
+    insert_right(mut w2, mut app2, mut sh2, 0u64, 2u64, "X")
+    send_key(mut w2, mut app2, .Char { ch: '!' }, plain)
+    assert app2.doc.text() == "abXcd!"
+    send_key(mut w2, mut app2, .Char { ch: 'a' }, cmd)
+    send_key(mut w2, mut app2, .Escape, plain)
+    insert_right(mut w2, mut app2, mut sh2, 2u64, 0u64, "Z")
+    send_key(mut w2, mut app2, .Char { ch: '?' }, plain)
+    assert app2.doc.text() == "ZabXcd!?"
+
+    // Byte-identical replacement collapses selection both after Shift+Left and when prev_decl == next.
+    let (app3, w3, _sh3) = open_focused_left("ab", 2u64, 2u64)
+    send_key(mut w3, mut app3, .Left, ui.Mods { shift: true })
+    send_key(mut w3, mut app3, .Char { ch: 'b' }, plain)
+    send_key(mut w3, mut app3, .Char { ch: 'c' }, plain)
+    assert app3.doc.text() == "abc"
+    let _ = w3.eph.select(left_id, 3u32, 2u32)
+    send_key(mut w3, mut app3, .Char { ch: 'c' }, plain)
+    send_key(mut w3, mut app3, .Char { ch: 'd' }, plain)
+    assert app3.doc.text() == "abcd"
+}
+
+test "View.editor claims keys inside a modal overlay and routes when focused offscreen" {
+    let .Some(app) = make_app("hi") else { assert false; return }
+    let w = ui.Scene.open_in<Msg>(1u64, 32u64, 320.0, 240.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_modal_app)
+    let base_id = ui.key("stage").child("base").child("left")
+    let med_id = ui.key("stage").child("modal").child("med")
+    w.input_with(mut app, .Focus(base_id), draw_modal_app, on_app)
+    assert w.eph.focus == base_id
+
+    // Opening a full-viewport modal stops the editor behind it from claiming 'a'.
+    app.in_modal = true
+    w.invalidate()
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_modal_app)
+    assert w.routing.displayed.top_modal is .Some(_)
+    w.input_with(mut app, .Key { key: .Char { ch: 'a' }, mods: ui.Mods {} }, draw_modal_app, on_app)
+    assert app.doc.text() == "hi" && app.scope_a == 1u64
+
+    // Focusing the editor inside the modal claims 'a' ahead of the modal's View.key.
+    w.input_with(mut app, .Focus(med_id), draw_modal_app, on_app)
+    assert w.eph.focus == med_id
+    w.input_with(mut app, .Key { key: .Char { ch: 'a' }, mods: ui.Mods {} }, draw_modal_app, on_app)
+    assert app.doc.text() == "ahi" && app.scope_a == 1u64
+
+    // Focused editor scrolled outside its scroll viewport still claims and receives typed input.
+    let .Some(off_app) = make_app("ok") else { assert false; return }
+    off_app.push_offscreen = true
+    let (w2, sh2) = open_input_scene(off_app)
+    let off_id = ui.key("root").child("sc").child("left")
+    w2.input_with(mut off_app, .Focus(off_id), draw_app, on_app)
+    assert w2.eph.focus == off_id
+    let _ = w2.step_with(off_app, mut sh2, ui.OutlineText {}, draw_app)
+    w2.input_with(mut off_app, .Wheel { x: 20.0, y: 20.0, dy: 120.0 }, draw_app, on_app)
+    let _ = w2.step_with(off_app, mut sh2, ui.OutlineText {}, draw_app)
+    assert w2.control(off_id) is .None
+    assert w2.routing.displayed.focused_field is .Some(_) && w2.field_route(off_id) is .Some(_)
+    send_key(mut w2, mut off_app, .Char { ch: 'a' }, ui.Mods {})
+    assert off_app.doc.text() == "aok" && off_app.scope_a == 0u64
+}

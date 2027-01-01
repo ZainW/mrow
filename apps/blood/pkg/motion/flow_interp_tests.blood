@@ -1,15 +1,234 @@
-/// Regression tests for exact-endpoint interpolation in `Reach.at` and `Reach.fraction`.
+/// Measured paths, forked reaches and pulse timing.
 namespace motion
 
-test "Reach.at preserves positive radius/drag near endpoint and Reach.fraction(1.0) returns last" {
-    let a = Mark { site: Knot { x: 0.0, y: 0.0, radius: 1.0, drag: 1.0 }, distance: -1.0 }
-    let b = Mark { site: Knot { x: 2.0, y: 0.0, radius: 1.0e-20, drag: 1.0e-10 }, distance: 1.0e-10 }
-    let r = Reach { path: [a, b] }
-    let mid = r.at(0.0)
-    assert mid.site.radius >= 1.0e-20 && mid.site.drag >= 1.0e-10
+priv fn point(x: f32, y: f32) -> Knot { Knot { x, y, radius: 1.0 } }
 
-    let c = Mark { site: Knot { x: 2.0, y: 0.0, radius: 0.5, drag: 0.5 }, distance: 1.0e-17 }
-    let r2 = Reach { path: [a, c] }
-    assert r2.fraction(1.0).distance == 1.0e-17
-    assert r2.fraction(0.0).distance == -1.0
+priv fn station(distance: f32) -> Mark { Mark { site: point(0.0, 0.0), distance } }
+
+test "interpolation retains the small contribution from the far endpoint" {
+    let a = station(-1.0)
+    let b = Mark {
+        site: Knot { x: 2.0, y: 5.0, radius: 1e-20, drag: 1e-10 }
+        distance: 1e-10
+    }
+    let r = Reach { path: [a, b] }
+    let m = r.at(0.0)
+    assert m.distance == 0.0
+    assert (m.site.radius - 1e-10).abs() < 1e-15
+    assert (m.site.drag - 2e-10).abs() < 1e-15
+}
+
+test "fraction returns the authored endpoint even after cancellation" {
+    let r = Reach { path: [station(-1.0), station(1e-17)] }
+    let cases: [(f32, f32); 5] = [
+        (std.f32.NAN, -1.0), (-0.5, -1.0), (0.0, -1.0), (1.0, 1e-17), (1.5, 1e-17)
+    ]
+    for (t, distance) in cases {
+        assert r.fraction(t).distance == distance
+    }
+}
+
+test "splitting a dragged line preserves both pulse clocks" {
+    let a = Knot { x: 0.0, y: 0.0, radius: 4.0, drag: 2.0 }.start()
+    let r = a.through([Knot { x: 3.0, y: 4.0, radius: 2.0, drag: 2.0 }])?
+    assert r.count() == 2
+    assert r.last().distance == 10.0
+    for d in [-1.0f32, std.f32.NAN] {
+        assert r.at(d).distance == 0.0
+        assert r.at(d).site.x == a.site.x
+    }
+    assert r.at(15.0).distance == 10.0
+    assert r.at(15.0).site.x == r.last().site.x
+    let mid = r.fraction(0.5)
+    assert mid.distance == 5.0
+    assert mid.site.x == 1.5
+    assert mid.site.y == 2.0
+    assert mid.site.radius == 3.0
+    let p = Pulse.cross(a, 1.0, 5.0)?
+    let rev = Pulse.between(r.last(), 1.0, a, 2.0)?
+    assert p.when(mid) == 2.0
+    assert r.at(p.at(2.0)).site.x == 1.5
+    assert rev.speed() == -10.0
+    assert rev.when(mid) == 1.5
+    assert rev.when(a) == 2.0
+
+    let end = Knot { x: -2.5, y: 2.0, radius: 0.5, drag: 2.0 }
+    let branch = mid.fork(1.0).through([end])?
+    assert branch.first().site.x == 1.5
+    assert branch.first().site.y == 2.0
+    assert branch.first().site.drag == 2.0
+    assert branch.first().site.radius == 1.0
+    assert p.when(branch.first()) == 2.0
+    assert rev.when(branch.first()) == 1.5
+    assert branch.last().site.x == -2.5
+    assert branch.last().distance == 13.0
+    assert branch.at(rev.at(rev.when(branch.last()))).site.x == -2.5
+}
+
+test "curved reach visits every mark in pulse order" {
+    let a = Knot { x: 1.0, y: 2.0, radius: 2.0 }.start()
+    let r = a.through([point(5.0, 2.0), Knot { x: 5.0, y: 7.0, radius: 0.25 }])?
+    assert r.last().distance > 9.0
+    assert r.last().distance < 10.0
+    assert r.mark(12).site.y > 4.0
+    assert r.mark(12).site.y < 4.5
+    assert r.count() == 17
+    let p = Pulse.cross(a, 0.0, 3.0)?
+    for i in 1..r.count() {
+        let m = r.mark(i)
+        let t = p.when(m)
+        assert t > p.when(r.mark(i - 1))
+        assert (p.at(t) - m.distance).abs() < 1e-5
+        let site = r.at(p.at(t)).site
+        assert (site.x - m.site.x).abs() < 1e-5
+        assert (site.y - m.site.y).abs() < 1e-5
+        assert (site.radius - m.site.radius).abs() < 1e-5
+    }
+}
+
+test "degenerate guides and stopped pulses fail with Timeline" {
+    let a = point(1.0, 2.0).start()
+    let r = a.through([point(3.0, 1.0)])?
+    assert try {
+        let _ = a.through([])?
+        false
+    } catch { FlowError.Timeline => true }
+    let b = r.last().site
+    for bad in [
+        Knot { x: std.f32.NAN, ..b }, Knot { y: std.f32.INFINITY, ..b },
+        Knot { radius: 0.0, ..b }, Knot { drag: 0.0, ..b }
+    ] {
+        assert !valid(bad)
+        assert try {
+            let _ = a.through([bad])?
+            false
+        } catch { FlowError.Timeline => true }
+    }
+    assert try {
+        let _ = point(-2e38, 0.0).start().through([point(2e38, 0.0)])?
+        false
+    } catch { FlowError.Timeline => true }
+    assert try {
+        let _ = a.through([a.site])?
+        false
+    } catch { FlowError.Timeline => true }
+    assert try {
+        let _ = Pulse.cross(a, 1.0, 0.0)?
+        false
+    } catch { FlowError.Timeline => true }
+    for depart in [1.0f64, 2.0] {
+        assert try {
+            let _ = Pulse.between(a, depart, r.last(), 1.0)?
+            false
+        } catch { FlowError.Timeline => true }
+    }
+}
+
+test "distances survive overflow and underflow of squared chords" {
+    let a = point(0.0, 0.0).start()
+    assert a.through([point(2e19, 0.0)])?.last().distance == 2e19
+    assert a.through([point(0.0, 1e-25)])?.last().distance == 1e-25
+    let scales: [(f32, f32); 2] = [(1e20, 1e14), (1e-25, 1e-31)]
+    for (d, tol) in scales {
+        let diagonal = a.through([point(d, d)])?.last().distance
+        assert diagonal.is_finite()
+        assert diagonal > 0.0
+        assert tol.is_finite()
+        assert (diagonal - 1.41421356 * d).abs() < tol
+        let arc = a.through([point(d, 0.0), point(d, d)])?
+        assert arc.last().distance.is_finite()
+        assert arc.last().distance > 2.0 * d
+    }
+}
+
+test "span uses both coordinates and infinity dominates NaN" {
+    let a = point(0.0, 0.0)
+    assert span_f64(a, a) == 0.0
+    assert span_f64(a, point(3.0, 4.0)) == 5.0
+    assert (span_f64(a, point(1e20, 1e20)) - 1.41421356e20).abs() < 1e14
+    assert (span_f64(a, point(1e-25, 1e-25)) - 1.41421356e-25).abs() < 1e-31
+    let inf = std.f32.INFINITY
+    assert span_f64(a, point(inf, std.f32.NAN)) == std.f64.INFINITY
+    assert span_f64(a, point(std.f32.NAN, inf)) == std.f64.INFINITY
+}
+
+test "pulse multiplies before narrowing extreme times and offsets" {
+    let slow = Pulse.cross(station(0.0), 0.0, 1e-20)?
+    assert (slow.at(1e39) - 1e19).abs() < 1e13
+    let t = slow.when(station(1e19))
+    assert (t - 1e39).abs() < 1e33
+    assert slow.at(t) == 1e19
+    let back = Pulse.cross(station(3e38), 0.0, -4e18)?
+    assert (back.at(1e20) + 1e38).abs() < 1e32
+    let fast = Pulse.cross(station(0.0), 0.0, 1e38)?
+    assert (fast.at(1e-46) - 1e-8).abs() < 1e-14
+}
+
+test "pulse fits opposite distances wider than f32" {
+    let b = station(-2e38)
+    let p = Pulse.between(station(2e38), 0.0, b, 2.0)?
+    assert p.speed() == -2e38
+    assert p.at(2.0) == -2e38
+    assert p.when(b) == 2.0
+}
+
+test "drag averaging and fraction widen before adding or subtracting" {
+    let start = Knot { drag: 2e38, ..point(0.0, 0.0) }
+    let tiny = start.start().through([Knot { x: 1e-10, ..start }])?
+    assert (tiny.last().distance - 2e28).abs() < 1e22
+    let site = Knot { drag: 3e38, ..start }
+    let a = Mark { site, distance: -3e38 }
+    let wide = a.through([Knot { x: 2.0, ..site }])?
+    assert wide.last().distance == 3e38
+    let cases: [(f32, f32, f32); 6] = [
+        (-0.5, -3e38, 0.0), (0.0, -3e38, 0.0), (0.5, 0.0, 1.0),
+        (0.75, 1.5e38, 1.5), (1.0, 3e38, 2.0), (1.5, 3e38, 2.0)
+    ]
+    for (t, distance, x) in cases {
+        let m = wide.fraction(t)
+        assert m.distance == distance
+        assert (m.site.x - x).abs() < 1e-6
+    }
+}
+
+test "light drag keeps a chord wider than f32 measurable" {
+    let a = Knot { drag: 0.1, ..point(-2e38, 0.0) }
+    let r = a.start().through([Knot { x: 2e38, ..a }])?
+    assert (r.last().distance - 4e37).abs() < 1e32
+}
+
+test "wide guide deltas preserve the outward curve at the right edge" {
+    for left in [0.0f32, -2e38] {
+        let a = Knot { drag: 0.1, ..point(left, 0.0) }
+        let b = Knot { x: 2e38, ..a }
+        let c = Knot { y: 2e38, ..b }
+        let d = Knot { y: 2e38, ..a }
+        let looped = a.start().through([b, c, d, a])?
+        assert looped.last().distance.is_finite()
+        let x = looped.mark(12).site.x
+        assert x.is_finite()
+        assert x > 2.2e38
+        assert (looped.mark(12).site.y - 1e38).abs() < 1e32
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn check_crossing(r: Reach, p: Pulse) needs { std.test.Asserts } {
+    assert r.at(-1.0).distance == 0.0
+    assert r.at(5.0).distance == 4.0
+    assert p.at(1.0) == 0.0
+    assert r.at(-1.0).site.x == 0.0
+    assert r.at(5.0).site.x == 4.0
+    let m = r.at(p.at(2.25))
+    assert m.site.x == 2.5
+    assert p.when(m) == 2.25
+}
+
+test "sampling an existing reach and pulse needs no allocation" {
+    let a = point(0.0, 0.0).start()
+    let r = a.through([point(4.0, 0.0)])?
+    let p = Pulse.cross(a, 1.0, 2.0)?
+    let before = std.perf.heap_allocs()
+    check_crossing(r, p)
+    assert std.perf.heap_allocs() == before
 }

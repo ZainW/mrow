@@ -483,7 +483,7 @@ priv fn lex_token(
             la_end = lr.lookahead_end
         }
         let ok = lr.found
-        if ok && parse_state == STATE_ERROR && lr.token_end <= cur_pos && lr.symbol != SYM_EOF {
+        if ok && error_mode && lr.token_end <= cur_pos && lr.symbol != SYM_EOF {
             ok = false
         }
         if ok {
@@ -619,8 +619,8 @@ priv fn reuse_advance_past_leaf(mut p: Parser, tree: Tree) {
     reuse_advance(mut p, tree)
 }
 
-priv fn can_reuse_first_leaf(lang: Language, state: u16, n: Node, entry: ActionEntry) -> bool {
-    can_reuse_first_leaf_mode(lang, state, lang.lex_modes[state.to_u64()], n, entry)
+priv fn can_reuse_first_leaf(tree: Tree, lang: Language, state: u16, node_id: u32, n: Node, entry: ActionEntry) -> bool {
+    can_reuse_first_leaf_mode(tree, lang, state, lang.lex_modes[state.to_u64()], node_id, n, entry)
 }
 
 priv fn breakdown_lookahead(mut p: Parser, tree: Tree, state: u16, lookahead: u32) -> u32 {
@@ -697,7 +697,7 @@ priv fn get_cached_token(p: Parser, tree: Tree, lang: Language, state: u16, pos:
     }
     let cn = tree.nodes[p.cache_token.to_u64()]
     let entry = lang_action_entry(lang, state, cn.symbol)
-    if can_reuse_first_leaf(lang, state, cn, entry) {
+    if can_reuse_first_leaf(tree, lang, state, p.cache_token, cn, entry) {
         p.cache_token
     } else {
         NODE_NONE
@@ -811,13 +811,16 @@ priv fn normalize_leaf_extra(mut tree: Tree, node_id: u32, extra: bool, must_clo
 }
 
 @inline
-priv fn can_reuse_first_leaf_mode(lang: Language, state: u16, cur_m: LexMode, n: Node, entry: ActionEntry) -> bool {
+priv fn can_reuse_first_leaf_mode(tree: Tree, lang: Language, state: u16, cur_m: LexMode, node_id: u32, n: Node, entry: ActionEntry) -> bool {
     if cur_m.lex_state == LEX_NO_ACCEPT {
         return false
     }
     let leaf_sym = n.first_leaf_sym
-    if state == STATE_ERROR && n.pad_bytes + n.size_bytes == 0u32 && leaf_sym != SYM_EOF && (n.flags & FLAG_HAS_EXT_TOKEN) == 0u16 {
-        return false
+    if state == STATE_ERROR && n.pad_bytes == 0u32 && leaf_sym != SYM_EOF {
+        let leaf = if n.child_count > 0 { tree.nodes[first_leaf_of(tree, node_id).to_u64()] } else { n }
+        if leaf.pad_bytes == 0u32 && leaf.size_bytes == 0u32 && (leaf.flags & FLAG_IS_EXT_LEAF) == 0u16 {
+            return false
+        }
     }
     if n.first_leaf_state.to_u32() >= lang.state_count {
         return false
@@ -834,12 +837,19 @@ priv fn can_reuse_first_leaf_mode(lang: Language, state: u16, cur_m: LexMode, n:
     {
         return true
     }
-    if n.size_bytes == 0u32 && leaf_sym != SYM_EOF {
+    if cur_m.ext_lex_state != 0u16
+        || entry.reusable == 0u8
+        || (kw_cap != 0u16 && leaf_sym == kw_cap && leaf_m.reserved_word_set_id != cur_m.reserved_word_set_id)
+    {
         return false
     }
-    cur_m.ext_lex_state == 0u16
-        && entry.reusable != 0u8
-        && (kw_cap == 0u16 || leaf_sym != kw_cap || leaf_m.reserved_word_set_id == cur_m.reserved_word_set_id)
+    if leaf_sym != SYM_EOF {
+        let leaf = if n.child_count > 0 { tree.nodes[first_leaf_of(tree, node_id).to_u64()] } else { n }
+        if leaf.size_bytes == 0u32 {
+            return false
+        }
+    }
+    true
 }
 
 @inline(always)
@@ -920,7 +930,7 @@ priv fn try_reuse_with_entry(
         }
 
         let entry = lang_action_entry(lang, state, leaf_sym)
-        if !can_reuse_first_leaf_mode(lang, state, cur_m, n, entry) {
+        if !can_reuse_first_leaf_mode(tree, lang, state, cur_m, cid, n, entry) {
             if (n.flags & FLAG_EXTRA) != 0u16 {
                 state = reuse_breakdown_state(mut p, tree, lang, in_gss, version)
             }

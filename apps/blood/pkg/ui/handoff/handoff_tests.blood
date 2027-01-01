@@ -1,6 +1,6 @@
 namespace ui.handoff
 
-fn packet(data: [u8]) -> Buf {
+priv fn packet(data: [u8]) -> Buf {
     let bytes = std.bytes.Bytes.with_capacity(data.len())
     bytes.push_bytes(data)
     Buf { bytes: move bytes }
@@ -74,7 +74,7 @@ test "a live style handoff keeps signed geometry and material velocity but rejec
     assert resume([row, row], key) is .None
 }
 
-fn snapshot(key: StyleKey, bounds: [f32; 4], velocity: [f32; 4]) -> MorphSnapshot {
+priv fn snapshot(key: StyleKey, bounds: [f32; 4], velocity: [f32; 4]) -> MorphSnapshot {
     MorphSnapshot {
         key
         sampled_ns: 7

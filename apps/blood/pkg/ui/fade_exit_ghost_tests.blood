@@ -4,14 +4,14 @@
 /// `ghost_cap` eviction, and staying allocation-free on warm steady frames.
 namespace ui.fade_exit_ghost_tests
 
-const FRAME_NS: u64 = 16_666_667u64
+pub const FRAME_NS: u64 = 16_666_667u64
 priv const SETTLE_NS: u64 = 2_000_000_000u64
 
 @derive(Eq, Show, Copy)
-enum CardMsg { Toggle, Ping }
+priv enum CardMsg { Toggle, Ping }
 
 @derive(Copy)
-struct CardApp {
+priv struct CardApp {
     open: bool = true
     fade: bool = true
     solo_text: bool = false
@@ -291,10 +291,10 @@ test "re-entering a fading fade_exit container drops its ghost and its ghosted t
 }
 
 @derive(Eq, Show, Copy)
-enum WaveMsg { Next }
+priv enum WaveMsg { Next }
 
 @derive(Copy)
-struct WaveApp { wave: u64 = 0u64 }
+priv struct WaveApp { wave: u64 = 0u64 }
 
 priv fn wave_text_key(wave: u64, slot: u64) -> str { "w${wave}t${slot}" }
 
@@ -434,10 +434,10 @@ test "fading text on a dark card in Light theme preserves RUN_ON_DARK polarity a
 }
 
 @derive(Eq, Show, Copy)
-enum TrimMixMsg { SwapToText, ClearAll, HideWave }
+priv enum TrimMixMsg { SwapToText, ClearAll, HideWave }
 
 @derive(Copy)
-struct TrimMixApp {
+priv struct TrimMixApp {
     phase: u64 = 0u64
     show_wave: bool = false
 }
@@ -530,10 +530,10 @@ test "trim while payload-less ghost coexists with new fade_exit text keeps next 
 }
 
 @derive(Eq, Show, Copy)
-enum AlphaMsg { SetChild { on: bool }, SetParent { on: bool, op: f32 } }
+priv enum AlphaMsg { SetChild { on: bool }, SetParent { on: bool, op: f32 } }
 
 @derive(Copy)
-struct AlphaApp {
+priv struct AlphaApp {
     show_parent: bool = true
     show_child: bool = true
     parent_op: f32 = 0.5

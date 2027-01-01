@@ -3,7 +3,7 @@ namespace ui.engine_v2_review_tests
 // Regression tests for the retained UI engine: one per defect.
 
 @budget(max_heap_allocs: 0)
-fn churn(mut book: ui.SharedDocument, key: ui.Id, n: u64) -> bool {
+priv fn churn(mut book: ui.SharedDocument, key: ui.Id, n: u64) -> bool {
     for _i in 0..n {
         let .Some(pane) = book.mount(key, 1) else { return false }
         if !book.lifetimes.retire(pane) { return false }
@@ -12,10 +12,8 @@ fn churn(mut book: ui.SharedDocument, key: ui.Id, n: u64) -> bool {
 }
 
 test "closing and remounting a pane reuses its retired slot, and a dead pane has no session" {
-    let .Some(book) = ui.SharedDocument.new(ui.key("book"), "abcd", ui.doc.HistoryLimit {}, 2) else {
-        assert false
-        return
-    }
+    let assert .Some(book) =
+        ui.SharedDocument.new(ui.key("book"), "abcd", ui.doc.HistoryLimit {}, 2)
     let key = ui.key("session-A")
     let .Some(first) = book.mount(key, 1) else { assert false; return }
     assert book.lifetimes.retire(first)
@@ -31,7 +29,7 @@ test "closing and remounting a pane reuses its retired slot, and a dead pane has
 }
 
 @derive(Copy)
-struct Hatch { last: u64 = 0 }
+priv struct Hatch { last: u64 = 0 }
 
 priv fn hatch_draw(s: Hatch, mut v: ui.View<u64>) {
     v.col("root", ui.Box {}, |mut v| {
@@ -60,10 +58,10 @@ test "a disabled key binding does not shadow a later enabled binding for the sam
 }
 
 @derive(Copy)
-struct Mover { inside: bool = false }
+priv struct Mover { inside: bool = false }
 
 /// One stable identity declared under either group, so only its parent changes.
-fn go_button(mut v: ui.View<u64>) {
+priv fn go_button(mut v: ui.View<u64>) {
     v.button_box("go", "Go", .Fixed(55.0), .Fixed(20.0), ui.StyleId.none(), 1)
     let n = v.decl.len()
     v.decl.id[n - 1] = ui.key("go")
@@ -109,15 +107,15 @@ test "reparenting a live control rebinds its authority parent and revokes its ol
     assert w.control(go) is .Some(_)
 }
 
-enum SheetMsg { Edit { change: ui.FieldChange }, Remove, Cover }
+priv enum SheetMsg { Edit { change: ui.FieldChange }, Remove, Cover }
 
-struct Sheet {
+priv struct Sheet {
     field: ui.TextField = ui.TextField {}
     removed: bool = false
     covered: bool = false
 }
 
-fn edited(move change: ui.FieldChange) -> SheetMsg { .Edit(move change) }
+priv fn edited(move change: ui.FieldChange) -> SheetMsg { .Edit(move change) }
 
 priv fn sheet_draw(s: Sheet, mut v: ui.View<SheetMsg>) {
     v.stack("root", ui.Box {}, |mut v| {
@@ -141,13 +139,18 @@ priv fn sheet_on(mut s: Sheet, move msg: SheetMsg, move cmds: ui.Cmds<SheetMsg>)
     cmds
 }
 
-test "retiring a focused field scrolled offscreen clears focus, caret and selection without preedit" {
+priv fn open_sheet(pref: ui.MotionPref) -> (ui.Scene<SheetMsg>, ui.Window, Sheet, ui.Id) {
     let w = ui.Scene.open<SheetMsg>(16, 200.0, 80.0)
+    w.prefer(pref)
     let sh = ui.Window.headless(.Dark)
     let app = Sheet {}
-    let id = ui.key("root").child("list").child("name")
     app.field.set("ab")
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, sheet_draw)
+    (w, sh, app, ui.key("root").child("list").child("name"))
+}
+
+test "retiring a focused field scrolled offscreen clears focus, caret and selection without preedit" {
+    let (w, sh, app, id) = open_sheet(.Full)
     w.input_with(mut app, .Focus(id), sheet_draw, sheet_on)
     let _ = w.eph.select(id, 0, 1)
     w.input_with(mut app, .Wheel { x: 4.0, y: 60.0, dy: 200.0 }, sheet_draw, sheet_on)
@@ -158,13 +161,7 @@ test "retiring a focused field scrolled offscreen clears focus, caret and select
 }
 
 test "an overlay backdrop covering the focused field blocks caret keys" {
-    let w = ui.Scene.open<SheetMsg>(16, 200.0, 80.0)
-    w.prefer(.Instant)
-    let sh = ui.Window.headless(.Dark)
-    let app = Sheet {}
-    let id = ui.key("root").child("list").child("name")
-    app.field.set("ab")
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, sheet_draw)
+    let (w, sh, app, id) = open_sheet(.Instant)
     w.input_with(mut app, .Focus(id), sheet_draw, sheet_on)
     let _ = w.eph.caret_to(id, 0)
     w.input_with(mut app, .Key { key: .Right }, sheet_draw, sheet_on)
@@ -183,13 +180,7 @@ test "an overlay backdrop covering the focused field blocks caret keys" {
 }
 
 test "covering a focused field with active IME preedit cancels IME and clears chrome on the presented frame" {
-    let w = ui.Scene.open<SheetMsg>(16, 200.0, 80.0)
-    w.prefer(.Instant)
-    let sh = ui.Window.headless(.Dark)
-    let app = Sheet {}
-    let id = ui.key("root").child("list").child("name")
-    app.field.set("ab")
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, sheet_draw)
+    let (w, sh, app, id) = open_sheet(.Instant)
     w.input_with(mut app, .Focus(id), sheet_draw, sheet_on)
     let _ = w.eph.caret_to(id, 1)
     w.input_with(mut app, .Preedit { text: "仮", cursor_start: 3u32, cursor_end: 3u32 }, sheet_draw, sheet_on)
@@ -203,13 +194,7 @@ test "covering a focused field with active IME preedit cancels IME and clears ch
 }
 
 test "duplicate Down on focused field with unchanged caret cancels preedit and schedules Paint" {
-    let w = ui.Scene.open<SheetMsg>(16, 200.0, 80.0)
-    w.prefer(.Instant)
-    let sh = ui.Window.headless(.Dark)
-    let app = Sheet {}
-    let id = ui.key("root").child("list").child("name")
-    app.field.set("ab")
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, sheet_draw)
+    let (w, sh, app, id) = open_sheet(.Instant)
     let .Some(fix) = w.slab.shown.find(id) else { assert false; return }
     let at = w.slab.shown.presented[fix]
     let px = at.x + 2.0
@@ -242,7 +227,7 @@ test "a sprung scroll settling reaches Access while another track is still busy"
     assert w.slab.shown.moving && !w.slab.shown.scrolling && w.a11y.diffs == diffs + 1
 }
 
-struct Desk {
+priv struct Desk {
     book: ui.SharedDocument
     left: ui.authority.Owner
     right: ui.authority.Owner
@@ -250,8 +235,8 @@ struct Desk {
 
 priv fn desk_draw(s: Desk, mut v: ui.View<u64>) {
     v.scroll("panes", ui.Box {}, |mut v| {
-        v.editor("left", "Left", s.book, s.left)
-        v.editor("right", "Right", s.book, s.right)
+        v.editor("left", "Left", s.book, s.left) { move _c => 0u64 }
+        v.editor("right", "Right", s.book, s.right) { move _c => 0u64 }
     })
 }
 
@@ -259,20 +244,23 @@ priv fn desk_on(mut _s: Desk, move _msg: u64, move cmds: ui.Cmds<u64>) -> ui.Cmd
     cmds
 }
 
-test "a continuing composition keeps its range when another pane inserts at its end" {
+priv fn open_desk(caret: u64, scroll_y: f32) -> (ui.Scene<u64>, Desk) needs { std.test.Asserts } {
     let w = ui.Scene.open_in<u64>(1, 16, 360.0, 96.0)
     let sh = ui.Window.headless(.Dark)
-    let .Some(book) = ui.SharedDocument.new(ui.key("book"), "abcd", ui.doc.HistoryLimit {}, 2) else {
-        assert false
-        return
-    }
-    let .Some(left) = book.mount(ui.key("session-A"), 1) else { assert false; return }
-    let .Some(right) = book.mount(ui.key("session-B"), 1) else { assert false; return }
-    assert book.position(left, 0, ui.doc.Selection { anchor: 1, caret: 3 }, 0.0)
+    let assert .Some(book) =
+        ui.SharedDocument.new(ui.key("book"), "abcd", ui.doc.HistoryLimit {}, 2)
+    let assert .Some(left) = book.mount(ui.key("session-A"), 1)
+    let assert .Some(right) = book.mount(ui.key("session-B"), 1)
+    assert book.position(left, 0, ui.doc.Selection { anchor: 1, caret }, scroll_y)
     let app = Desk { book: move book, left, right }
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, desk_draw)
+    (w, app)
+}
+
+test "a continuing composition keeps its range when another pane inserts at its end" {
+    let (w, app) = open_desk(3, 0.0)
     let a = ui.key("panes").child("left")
     let b = ui.key("panes").child("right")
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, desk_draw)
     w.input_with(mut app, .Focus(a), desk_draw, desk_on)
     let first = std.bytes.of_str("仮")
     assert w.mark_document(app.book, a, first.view_of(), 0, 3)
@@ -287,18 +275,8 @@ test "a continuing composition keeps its range when another pane inserts at its 
 }
 
 test "positioning a pane with offsets from a stale revision is rejected" {
-    let w = ui.Scene.open_in<u64>(1, 16, 360.0, 96.0)
-    let sh = ui.Window.headless(.Dark)
-    let .Some(book) = ui.SharedDocument.new(ui.key("book"), "abcd", ui.doc.HistoryLimit {}, 2) else {
-        assert false
-        return
-    }
-    let .Some(left) = book.mount(ui.key("session-A"), 1) else { assert false; return }
-    let .Some(right) = book.mount(ui.key("session-B"), 1) else { assert false; return }
-    assert book.position(left, 0, ui.doc.Selection { anchor: 1, caret: 1 }, 5.0)
-    let app = Desk { book: move book, left, right }
+    let (w, app) = open_desk(1, 5.0)
     let b = ui.key("panes").child("right")
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, desk_draw)
     let prefix = ui.doc.Selection {}
     assert w.edit_document(mut app.book, b, 0, .Replace { selection: prefix, text: "!" }) is .Some(_)
     let stale = ui.doc.Selection { anchor: 4, caret: 4 }
@@ -308,7 +286,7 @@ test "positioning a pane with offsets from a stale revision is rejected" {
     assert app.book.position(app.left, 1, stale, 9.0)
 }
 @derive(Copy)
-struct ChainApp { modal: bool = false, inner_tall: bool = true }
+priv struct ChainApp { modal: bool = false, inner_tall: bool = true }
 
 priv fn chain_app_draw(s: ChainApp, mut v: ui.View<u64>) {
     v.stack("root", ui.Box {}, |mut v| {
@@ -333,8 +311,7 @@ priv fn chain_app_draw(s: ChainApp, mut v: ui.View<u64>) {
     })
 }
 
-priv fn chain_app_on(mut s: ChainApp, move msg: u64, move cmds: ui.Cmds<u64>) -> ui.Cmds<u64> {
-    let _ = msg
+priv fn chain_app_on(mut _s: ChainApp, move _msg: u64, move cmds: ui.Cmds<u64>) -> ui.Cmds<u64> {
     cmds
 }
 

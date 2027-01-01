@@ -6,7 +6,7 @@
 /// and `hover_trail` survival across retry passes.
 namespace ui.engine
 
-fn make_synthetic_measure_window(handle: u64) -> ui.Window {
+pub fn make_synthetic_measure_window(handle: u64) -> ui.Window {
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     sh.core.handle = handle
     sh.core.gpu.plan.device_gen = handle

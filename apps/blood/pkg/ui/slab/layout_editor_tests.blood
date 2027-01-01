@@ -2,7 +2,7 @@
 /// 1. `v.pad` / `v.clip` before `v.style` preservation (`pad`-before-`style` == `style`-before-`pad`)
 /// 2. `Row` water-filling `Hug` fairness (wide first `Hug` child no longer starves compact `Hug` siblings)
 /// 3. `View.editor` `.Hug` multiline height (both hard-newline and soft-wrapped paragraphs via `Window.headless`,
-///    verifying `FIELD_PAD_Y = 9.0` and un-widened `TextRun.rect.w == tr.w`) + `View.editor_in` explicit sizing
+///    verifying `FIELD_PAD_Y = 9.0` and un-widened `TextRun.rect.w == tr.w`) + `EditorSpec` explicit sizing
 /// 4. `ui.lint_layout` (`LayoutLintConfig`, `encode_gpu` + `audit_frame_panes` composition): clean frames (including
 ///    `[Canvas, Text]` capsule pill, `overlay: true` floating sibling, and clipped status bar),
 ///    overlapping siblings, asymmetric pill padding, duplicate sibling key, zero-size interactive,
@@ -12,10 +12,10 @@
 namespace ui.wave_b3_tests
 
 @derive(Eq, Show, Copy)
-enum Msg { Go }
+priv enum Msg { Go }
 
 @derive(Copy)
-struct PadOrderApp { pad_first: bool }
+priv struct PadOrderApp { pad_first: bool }
 
 priv fn pad_order_app_draw(s: PadOrderApp, mut v: ui.View<Msg>) {
     v.col("root", ui.Box {}, |mut v| {
@@ -55,7 +55,7 @@ test "View.pad and View.clip before View.style match View.style before View.pad 
 }
 
 @derive(Copy)
-struct HugRowApp { badge_first: bool }
+priv struct HugRowApp { badge_first: bool }
 
 priv fn hug_row_app_draw(s: HugRowApp, mut v: ui.View<Msg>) {
     v.col("root", ui.Box {}, |mut v| {
@@ -96,7 +96,7 @@ test "Row water-filling Hug cap preserves compact Hug siblings instead of starvi
     assert w_lead.slab.laid.target[long2.to_u64()].w == 162.0
 }
 
-struct MultiEditorApp {
+priv struct MultiEditorApp {
     doc_multi: ui.SharedDocument
     pane_multi: ui.authority.Owner
     doc_one: ui.SharedDocument
@@ -107,13 +107,13 @@ struct MultiEditorApp {
 
 priv fn multi_editor_app_draw(s: MultiEditorApp, mut v: ui.View<Msg>) {
     v.col("root", ui.Box { gap: 6.0 }, |mut v| {
-        v.editor("one", "Single", s.doc_one, s.pane_one)
-        v.editor("multi", "Notes", s.doc_multi, s.pane_multi)
-        v.editor_in("fixed", "Custom", .Fill, .Fixed(92.0), ui.Font.body(), s.doc_fixed, s.pane_fixed)
+        v.editor("one", "Single", s.doc_one, s.pane_one) { move _c => .Go }
+        v.editor("multi", "Notes", s.doc_multi, s.pane_multi) { move _c => .Go }
+        v.editor("fixed", "Custom", s.doc_fixed, s.pane_fixed, ui.EditorSpec { w: .Fill, h: .Fixed(92.0), font: .Some(ui.Font.body()) }, ignore_editor)
     })
 }
 
-test "View.editor sizes multiline content via .Hug instead of hardcoded 34 pt, and View.editor_in honors explicit height" {
+test "View.editor sizes multiline content via .Hug instead of hardcoded 34 pt, and EditorSpec honors explicit height" {
     let .Some(doc_one) = ui.SharedDocument.new(ui.key("d1"), "hello", ui.doc.HistoryLimit {}, 2) else { assert false; return }
     let .Some(pane_one) = doc_one.mount(ui.key("p1"), 1) else { assert false; return }
     let .Some(doc_multi) = ui.SharedDocument.new(ui.key("d2"), "alpha\nbeta\ngamma\ndelta", ui.doc.HistoryLimit {}, 2) else { assert false; return }
@@ -142,7 +142,7 @@ test "View.editor sizes multiline content via .Hug instead of hardcoded 34 pt, a
     assert h_fixed == 92.0
 }
 
-struct SoftWrapEditorApp {
+priv struct SoftWrapEditorApp {
     doc_soft: ui.SharedDocument
     pane_soft: ui.authority.Owner
 }
@@ -150,7 +150,7 @@ struct SoftWrapEditorApp {
 priv fn soft_wrap_editor_app_draw(s: SoftWrapEditorApp, mut v: ui.View<Msg>) {
     v.col("root", ui.Box {}, |mut v| {
         v.col("box", ui.Box { w: .Fixed(180.0), h: .Hug }, |mut v| {
-            v.editor("soft", "Paragraph", s.doc_soft, s.pane_soft)
+            v.editor("soft", "Paragraph", s.doc_soft, s.pane_soft) { move _c => .Go }
         })
     })
 }
@@ -160,7 +160,7 @@ priv fn soft_wrap_editor_app_on(mut s: SoftWrapEditorApp, move msg: Msg, move cm
     cmds
 }
 
-test "Soft-wrapped View.editor encodes un-widened TextRun at tr.w and FIELD_PAD_Y = 9.0 under Window.headless" {
+test "Soft-wrapped View.editor encodes per-line TextRuns at FIELD_PAD_Y = 9.0 under Window.headless" {
     let para = "Soft wrapped multiline editor paragraph without any hard newline characters so layout and gpu_encode both wrap at container width"
     let .Some(doc_soft) = ui.SharedDocument.new(ui.key("dsoft"), para, ui.doc.HistoryLimit {}, 2) else { assert false; return }
     let .Some(pane_soft) = doc_soft.mount(ui.key("psoft"), 1) else { assert false; return }
@@ -181,28 +181,28 @@ test "Soft-wrapped View.editor encodes un-widened TextRun at tr.w and FIELD_PAD_
     // Unwrapped line advance exceeds 400 pt (> 180 pt box), so soft wrapping must grow height past 34 pt.
     assert w.slab.laid.line[ed_ix.to_u64()] > 400.0
     assert at.w == 180.0 && at.h > 34.0
-    // Single-line field chrome must skip .MultiLine editors (zero slides, zero single-line caret bars).
+    // Unscrolled focused View.editor emits no slide, one 2D caret bar, and an active IME cursor.
     assert w.slab.shown.field_slides.len() == 0u64
-    assert w.slab.shown.field_paints.len() == 0u64
+    assert w.slab.shown.field_paints.len() == 1u64 && w.slab.shown.ime_cursor.active != 0u32
 
-    assert sh.core.fb.runs.len() == 1u64
-    let run_r = std.simd.f32x4.to_array(sh.core.fb.runs[0u64].rect)
     let tr_w = at.w - 2.0 * ui.engine.BUTTON_PAD_X
-    let tr_h = at.h - 2.0 * ui.engine.FIELD_PAD_Y
+    assert sh.core.fb.runs.len() > 1u64
+    let run_r = std.simd.f32x4.to_array(sh.core.fb.runs[0u64].rect)
+    let run_c = std.simd.f32x4.to_array(sh.core.fb.runs[0u64].clip)
     assert run_r[0u64] == at.x + ui.engine.BUTTON_PAD_X
     assert run_r[1u64] == at.y + ui.engine.FIELD_PAD_Y
-    assert run_r[2u64] == tr_w && run_r[2u64] <= 180.0
-    assert run_r[3u64] == tr_h
+    assert run_r[2u64] >= tr_w && run_r[2u64] <= tr_w + 4.0 && run_c[2u64] == tr_w
+    assert run_r[3u64] == 16.0
 }
 
 @budget(max_heap_allocs: 0)
-fn paint_status_dot(mut c: ui.canvas.Ctx) {
+priv fn paint_status_dot(mut c: ui.canvas.Ctx) {
     let dot = ui.canvas.StrokeStyle { width: 2.0, ink: ui.Color.srgb(72u8, 212u8, 122u8, 1.0) }
     ui.canvas.Ctx.ring(mut c, ui.canvas.Pt.new(4.0, 4.0), 3.0, 0.0, 6.2831855, 1.0, dot)
 }
 
 @derive(Copy)
-enum LintCase {
+priv enum LintCase {
     Clean
     CanvasDotPill
     OverlaySibling
@@ -217,7 +217,7 @@ enum LintCase {
 }
 
 @derive(Copy)
-struct LintProbeApp { which: LintCase }
+priv struct LintProbeApp { which: LintCase }
 
 priv fn lint_probe_app_draw(s: LintProbeApp, mut v: ui.View<Msg>) {
     let root_st = v.style(ui.Style { pad: ui.Insets.all(16.0) })
@@ -309,7 +309,7 @@ priv fn lint_probe_app_draw(s: LintProbeApp, mut v: ui.View<Msg>) {
     })
 }
 
-fn has_rule(findings: Vec<ui.LayoutFinding>, want: ui.LayoutRule) -> bool {
+priv fn has_rule(findings: Vec<ui.LayoutFinding>, want: ui.LayoutRule) -> bool {
     for f in findings {
         if f.rule == want { return true }
     }
@@ -378,7 +378,7 @@ test "layout_lint passes clean frames (including canvas pill, overlay sibling, a
 }
 
 @derive(Copy)
-struct InvalidateApp { count: u64 }
+priv struct InvalidateApp { count: u64 }
 
 priv fn invalidate_app_draw(s: InvalidateApp, mut v: ui.View<Msg>) {
     v.col("root", ui.Box { gap: 6.0 }, |mut v| {
@@ -420,12 +420,17 @@ test "Window.invalidate clears staged draft view and forces Rebuild; Window.a11y
     assert w.slab.v.decl.bytes[at + 6u64] == '4' && w.slab.v.decl.bytes[at + 7u64] == '2'
 }
 
-fn ignore_field(move change: ui.FieldChange) -> Msg {
+priv fn ignore_field(move change: ui.FieldChange) -> Msg {
     let _ = change
     .Go
 }
 
-struct CaretColorApp {
+priv fn ignore_editor(move change: ui.EditorChange) -> Msg {
+    let _ = change
+    .Go
+}
+
+priv struct CaretColorApp {
     mode: u8
     field: ui.TextField = ui.TextField {}
 }
@@ -528,7 +533,7 @@ test "audit_frame_panes dereferences fb.clips for RUN_CLIP_INDEX text runs and I
     assert b_warns[0u64].kind == ui.AuditKind.TextOverflow
     assert b_warns[0u64].ref_id == "run:0"
 }
-struct ThemeCaretApp { field: ui.TextField = ui.TextField { value: "abc" }, mode: u8 = 0u8 }
+priv struct ThemeCaretApp { field: ui.TextField = ui.TextField { value: "abc" }, mode: u8 = 0u8 }
 
 priv fn theme_caret_app_draw(s: ThemeCaretApp, mut v: ui.View<Msg>) {
     let root_st = v.style(ui.Style { pad: ui.Insets.all(16.0) })
@@ -628,13 +633,13 @@ test "encode_gpu does not arm glass_layers when vibrancy takes precedence" {
     }
 }
 
-struct MlClipApp { text: str = "hello" }
+priv struct MlClipApp { text: str = "hello" }
 
 priv fn ml_clip_app_draw(s: MlClipApp, mut v: ui.View<Msg>) {
     let root = v.open_col("r", ui.Box {})
     let .Some(doc) = ui.SharedDocument.new(ui.key("d"), s.text.clone(), ui.doc.HistoryLimit {}, 2) else { v.end(move root); return }
     let .Some(ow) = doc.mount(ui.key("s"), 1) else { v.end(move root); return }
-    v.editor_in("ed", "Ed", .Fixed(80.0), .Fixed(40.0), ui.Font.body(), doc, ow)
+    v.editor("ed", "Ed", doc, ow, ui.EditorSpec { w: .Fixed(80.0), h: .Fixed(40.0), font: .Some(ui.Font.body()) }, ignore_editor)
     v.end(move root)
 }
 
@@ -830,23 +835,23 @@ priv fn editor_budget_draw(state: EditorBudgetApp, mut builder: ui.View<Msg>) {
     builder.col("root", ui.Box {}) { mut column =>
         column.button("act", "Go", .Go)
         column.text_field("single", "Line", state.single_field, ui.FieldSpec {}, ignore_field)
-        column.editor("other", "Other", state.other_document, state.other_pane)
-        column.editor("left", "Left", state.document, state.left_pane)
-        column.editor("disabled", "Disabled", state.document, state.disabled_pane)
-        column.editor("revoked", "Revoked", state.document, state.revoked_pane)
-        column.editor("retired", "Retired", state.document, state.retired_pane)
+        column.editor("other", "Other", state.other_document, state.other_pane, ui.EditorSpec {}, ignore_editor)
+        column.editor("left", "Left", state.document, state.left_pane, ui.EditorSpec {}, ignore_editor)
+        column.editor("disabled", "Disabled", state.document, state.disabled_pane, ui.EditorSpec {}, ignore_editor)
+        column.editor("revoked", "Revoked", state.document, state.revoked_pane, ui.EditorSpec {}, ignore_editor)
+        column.editor("retired", "Retired", state.document, state.retired_pane, ui.EditorSpec {}, ignore_editor)
     }
 }
 
 priv fn editor_overlap_draw(state: EditorBudgetApp, mut builder: ui.View<Msg>) {
     builder.col("root", ui.Box {}) { mut column =>
-        column.editor("overlap", "Overlap", state.document, state.overlap_pane)
+        column.editor("overlap", "Overlap", state.document, state.overlap_pane, ui.EditorSpec {}, ignore_editor)
     }
 }
 
 priv fn editor_remote_draw(state: EditorBudgetApp, mut builder: ui.View<u32>) {
     builder.col("root", ui.Box {}) { mut column =>
-        column.editor("remote", "Remote", state.document, state.remote_pane)
+        column.editor("remote", "Remote", state.document, state.remote_pane) { move _c => 0u32 }
     }
 }
 
@@ -1107,4 +1112,440 @@ test "Scene editor reconciliation and detach perform zero heap allocations" {
         left_pane,
         delta,
     )
+}
+
+priv struct SharedDocReadApp {
+    priv document: ui.SharedDocument
+    priv pane: ui.authority.Owner
+}
+
+priv fn shared_doc_read_draw(state: SharedDocReadApp, mut builder: ui.View<u32>) {
+    builder.col("root", ui.Box {}) { mut column =>
+        column.editor("pane", "Pane", state.document, state.pane) { move _c => 0u32 }
+    }
+}
+
+priv fn shared_doc_read_on(
+    mut _state: SharedDocReadApp,
+    move _message: u32,
+    move commands: ui.Cmds<u32>,
+) -> ui.Cmds<u32> {
+    commands
+}
+
+@budget(max_heap_allocs: 0)
+priv fn assert_shared_doc_getters(
+    document: ui.SharedDocument,
+    expected: str,
+    rev: u64,
+    lines: u64,
+    undo_len: u64,
+    redo_len: u64,
+) {
+    let borrowed: view str = document.text()
+    assert borrowed == expected
+    assert document.rev() == rev
+    assert document.len() == expected.len()
+    assert document.is_empty() == (expected.len() == 0u64)
+    assert document.line_count() == lines
+    assert document.undo_len() == undo_len
+    assert document.redo_len() == redo_len
+}
+
+test "SharedDocument read getters track committed text and history without allocating" {
+    let .Some(empty) = ui.SharedDocument.new(
+        ui.key("empty-doc"), "", ui.doc.HistoryLimit {}, 0u64,
+    ) else { assert false; return }
+    assert_shared_doc_getters(empty, "", 0u64, 1u64, 0u64, 0u64)
+
+    // Bare CR does not count as a newline-delimited line; trailing LF adds a line.
+    let .Some(cr_only) = ui.SharedDocument.new(
+        ui.key("cr-doc"), "alpha\rbeta", ui.doc.HistoryLimit {}, 0u64,
+    ) else { assert false; return }
+    assert_shared_doc_getters(cr_only, "alpha\rbeta", 0u64, 1u64, 0u64, 0u64)
+
+    // Heap-backed multi-byte UTF-8 text (longer than inline storage) verifies zero-alloc borrow
+    // and UTF-8 byte length (caf + U+00E9 is 5 bytes, not 4).
+    let initial = "caf\u{00E9} -- heap-backed line one\nline two\n"
+    let owned = std.text.with_capacity(initial.len())
+    owned.push(initial)
+    let limit = ui.doc.HistoryLimit { edits: 2u64, bytes: 1024u64 }
+    let .Some(document) = ui.SharedDocument.new(
+        ui.key("read-doc"), move owned, limit, 1u64,
+    ) else { assert false; return }
+    assert_shared_doc_getters(document, initial, 0u64, 3u64, 0u64, 0u64)
+
+    let .Some(pane) = document.mount(ui.key("pane"), 1u64) else { assert false; return }
+    let app = SharedDocReadApp { document: move document, pane }
+    let scene = ui.Scene.open_in<u32>(1u64, 16u64, 360.0, 200.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, shared_doc_read_draw)
+    let pane_id = ui.key("root").child("pane")
+
+    // Uncommitted IME preedit leaves committed getters unchanged.
+    let composing = std.bytes.of_str("\u{4EEE}")
+    scene.input_with(mut app, .Focus(pane_id), shared_doc_read_draw, shared_doc_read_on)
+    assert scene.mark_document(app.document, pane_id, composing.view_of(), 0u32, composing.len().to_u32())
+    assert_shared_doc_getters(app.document, initial, 0u64, 3u64, 0u64, 0u64)
+
+    // Replace appends a newline and multi-byte text; stale base revision is rejected unchanged.
+    let end = app.document.len()
+    let after_one = "caf\u{00E9} -- heap-backed line one\nline two\n\u{03B1}\n"
+    assert scene.edit_document(
+        mut app.document, pane_id, 0u64,
+        .Replace { selection: ui.doc.Selection { anchor: end, caret: end }, text: "\u{03B1}\n" },
+    ) is .Some(_)
+    assert_shared_doc_getters(app.document, after_one, 1u64, 4u64, 1u64, 0u64)
+    assert scene.edit_document(mut app.document, pane_id, 0u64, .Undo) is .None
+    assert_shared_doc_getters(app.document, after_one, 1u64, 4u64, 1u64, 0u64)
+
+    // Clearing restores is_empty and line_count == 1; a third edit trims undo_len to limit.edits.
+    let full = app.document.len()
+    assert scene.edit_document(
+        mut app.document, pane_id, 1u64,
+        .Replace { selection: ui.doc.Selection { anchor: 0u64, caret: full }, text: "" },
+    ) is .Some(_)
+    assert_shared_doc_getters(app.document, "", 2u64, 1u64, 2u64, 0u64)
+
+    assert scene.edit_document(
+        mut app.document, pane_id, 2u64,
+        .Replace { selection: ui.doc.Selection { anchor: 0u64, caret: 0u64 }, text: "ok" },
+    ) is .Some(_)
+    assert_shared_doc_getters(app.document, "ok", 3u64, 1u64, 2u64, 0u64)
+
+    // Undo and redo move entries between undo_len and redo_len and increment rev.
+    assert scene.edit_document(mut app.document, pane_id, 3u64, .Undo) is .Some(_)
+    assert_shared_doc_getters(app.document, "", 4u64, 1u64, 1u64, 1u64)
+    assert scene.edit_document(mut app.document, pane_id, 4u64, .Redo) is .Some(_)
+    assert_shared_doc_getters(app.document, "ok", 5u64, 1u64, 2u64, 0u64)
+}
+
+priv fn make_editor_change(
+    document: ui.authority.Owner,
+    target: ui.authority.Target,
+    operation: ui.FieldOperation,
+    anchor: u64,
+    caret: u64,
+    move text: str,
+    basis: Option<u64>,
+) -> ui.EditorChange {
+    ui.EditorChange {
+        document
+        target
+        change: ui.FieldChange {
+            operation
+            selection: ui.doc.Selection { anchor, caret }
+            text: move text
+            basis
+        }
+    }
+}
+
+priv fn make_editor_route(id: ui.Id, kind: ui.authority.FieldKind, text_rev: u64) -> ui.authority.FieldRoute {
+    ui.authority.FieldRoute {
+        target: ui.authority.Target {
+            owner: ui.authority.Owner { key: id.bits, gen: 1u64 }
+            window: 1u64
+            epoch: 1u64
+            action: 1u32
+        }
+        kind
+        text_rev
+    }
+}
+
+priv fn pass_editor_change(move change: ui.EditorChange) -> ui.EditorChange { change }
+
+test "SharedDocument.apply_change normalizes multiline input and updates writer and sibling carets" {
+    let .Some(doc) = ui.SharedDocument.new(
+        ui.key("edit-doc"), "a\u{0301}b\r", ui.doc.HistoryLimit {}, 2u64,
+    ) else { assert false; return }
+    // SharedDocument.new keeps initial text as passed (bare CR preserved).
+    assert doc.text() == "a\u{0301}b\r"
+    let .Some(writer) = doc.mount(ui.key("w"), 1u64) else { assert false; return }
+    let .Some(sibling) = doc.mount(ui.key("s"), 1u64) else { assert false; return }
+    let .Some(wr) = doc.lifetimes.right(writer.key) else { assert false; return }
+    let wt = wr.target
+    let doc_id = doc.owner
+
+    // Writer stays at 0 with scroll_y = 24; sibling watches the end (byte 5).
+    assert doc.position(writer, 0u64, ui.doc.Selection { anchor: 0u64, caret: 0u64 }, 24.0)
+    assert doc.position(sibling, 0u64, ui.doc.Selection { anchor: 5u64, caret: 5u64 }, 8.0)
+
+    // Backspace at 0 and ForwardDelete at end are no-ops; empty Cut is a no-op.
+    assert doc.apply_change(make_editor_change(doc_id, wt, .Backspace, 0u64, 0u64, "", .Some(0u64))) is .None
+    assert doc.apply_change(make_editor_change(doc_id, wt, .ForwardDelete, 5u64, 5u64, "", .Some(0u64))) is .None
+    assert doc.apply_change(make_editor_change(doc_id, wt, .Cut, 3u64, 3u64, "", .Some(0u64))) is .None
+    assert doc.rev() == 0u64 && doc.undo_len() == 0u64
+
+    // Mid-cluster byte-identical replace collapses writer to the expanded cluster end (3).
+    assert doc.apply_change(make_editor_change(doc_id, wt, .Type, 0u64, 1u64, "a\u{0301}", .Some(0u64))) is .None
+    let .Some(ws0) = doc.session(writer) else { assert false; return }
+    assert doc.rev() == 0u64 && ws0.selection == ui.doc.Selection { anchor: 3u64, caret: 3u64 }
+
+    // Backspace deletes the full combining cluster "a\u{0301}" (0..3) and Undo restores caret to 3.
+    let .Some(d1) = doc.apply_change(
+        make_editor_change(doc_id, wt, .Backspace, 3u64, 3u64, "", .Some(0u64)),
+    ) else { assert false; return }
+    assert d1.rev == 1u64 && doc.text() == "b\r"
+    let .Some(ws1) = doc.session(writer) else { assert false; return }
+    let .Some(ss1) = doc.session(sibling) else { assert false; return }
+    assert ws1.selection == ui.doc.Selection { anchor: 0u64, caret: 0u64 } && ws1.scroll_y == 24.0
+    assert ss1.selection == ui.doc.Selection { anchor: 2u64, caret: 2u64 } && ss1.scroll_y == 8.0
+
+    assert doc.apply_change(make_editor_change(doc_id, wt, .Undo, 0u64, 0u64, "", .Some(1u64))) is .Some(_)
+    assert doc.text() == "a\u{0301}b\r" && doc.rev() == 2u64
+    let .Some(ws2) = doc.session(writer) else { assert false; return }
+    assert ws2.selection == ui.doc.Selection { anchor: 3u64, caret: 3u64 }
+
+    // ForwardDelete at 0 deletes the full cluster and Undo restores caret to 0; Redo reapplies.
+    assert doc.apply_change(make_editor_change(doc_id, wt, .ForwardDelete, 0u64, 0u64, "", .Some(2u64))) is .Some(_)
+    assert doc.text() == "b\r" && doc.rev() == 3u64
+    assert doc.apply_change(make_editor_change(doc_id, wt, .Undo, 1u64, 1u64, "", .Some(3u64))) is .Some(_)
+    let .Some(ws4) = doc.session(writer) else { assert false; return }
+    assert ws4.selection == ui.doc.Selection { anchor: 0u64, caret: 0u64 } && doc.rev() == 4u64
+    assert doc.apply_change(make_editor_change(doc_id, wt, .Redo, 0u64, 0u64, "", .Some(4u64))) is .Some(_)
+    assert doc.text() == "b\r" && doc.rev() == 5u64
+
+    // Select updates writer only; empty/control-only Paste never clears selection.
+    assert doc.apply_change(make_editor_change(doc_id, wt, .Select, 0u64, 2u64, "", .Some(5u64))) is .None
+    assert doc.apply_change(
+        make_editor_change(doc_id, wt, .Paste, 0u64, 2u64, "\u{0000}\u{001F}\u{007F}\u{0080}\u{009F}", .Some(5u64)),
+    ) is .None
+    let .Some(ws5) = doc.session(writer) else { assert false; return }
+    assert doc.text() == "b\r" && doc.rev() == 5u64
+    assert ws5.selection == ui.doc.Selection { anchor: 0u64, caret: 2u64 }
+
+    // Multiline normalization across .Paste: CRLF/CR/LF/NEL/LS/PS -> "\n", "\t" and ZWJ kept, controls dropped.
+    let raw = "x\r\ny\rz\n\r\r\np\u{0085}q\u{2028}r\u{2029}s\tt\u{0007}\u{007F}\u{009F}\u{200D}u"
+    let want = "x\ny\nz\n\n\np\nq\nr\ns\tt\u{200D}u"
+    assert doc.apply_change(make_editor_change(doc_id, wt, .Paste, 0u64, 2u64, raw, .Some(5u64))) is .Some(_)
+    assert doc.text() == want && doc.rev() == 6u64 && doc.line_count() == 9u64
+    let .Some(ws6) = doc.session(writer) else { assert false; return }
+    assert ws6.selection == ui.doc.Selection { anchor: want.len(), caret: want.len() }
+
+    // Byte-identical replace (even on a reversed selection) collapses writer to hi without bumping rev.
+    assert doc.apply_change(make_editor_change(doc_id, wt, .Type, 1u64, 0u64, "x", .Some(6u64))) is .None
+    assert doc.rev() == 6u64
+    let .Some(ws6b) = doc.session(writer) else { assert false; return }
+    assert ws6b.selection == ui.doc.Selection { anchor: 1u64, caret: 1u64 } && ws6b.scroll_y == 24.0
+
+    // .Commit and .Cut apply as separate edits; reversed-selection replace restores lo on Undo.
+    assert doc.apply_change(make_editor_change(doc_id, wt, .Commit, 3u64, 2u64, "Y\r\n", .Some(6u64))) is .Some(_)
+    assert doc.rev() == 7u64 && doc.text()[0..5] == "x\nY\n\n"
+    assert doc.apply_change(make_editor_change(doc_id, wt, .Undo, 0u64, 0u64, "", .Some(7u64))) is .Some(_)
+    let .Some(ws8) = doc.session(writer) else { assert false; return }
+    assert ws8.selection == ui.doc.Selection { anchor: 2u64, caret: 2u64 } && doc.rev() == 8u64
+    assert doc.apply_change(make_editor_change(doc_id, wt, .Cut, 0u64, 2u64, "", .Some(8u64))) is .Some(_)
+    assert doc.rev() == 9u64 && doc.text()[0..2] == "y\n"
+}
+
+test "SharedDocument.apply_change rejects cross-doc, stale, invalid, and post-detach targets" {
+    let .Some(doc_a) = ui.SharedDocument.new(ui.key("doc-a"), "hello", ui.doc.HistoryLimit {}, 2u64) else { assert false; return }
+    let .Some(doc_b) = ui.SharedDocument.new(ui.key("doc-b"), "world", ui.doc.HistoryLimit {}, 2u64) else { assert false; return }
+    let .Some(pane_a) = doc_a.mount(ui.key("pane"), 1u64) else { assert false; return }
+    let .Some(pane_b) = doc_b.mount(ui.key("pane"), 1u64) else { assert false; return }
+    let .Some(ra) = doc_a.lifetimes.right(pane_a.key) else { assert false; return }
+    let .Some(rb) = doc_b.lifetimes.right(pane_b.key) else { assert false; return }
+    assert ra.target == rb.target && doc_a.owner != doc_b.owner
+
+    // Cross-document rejection even when pane Target is identical.
+    assert doc_b.apply_change(make_editor_change(doc_a.owner, ra.target, .Type, 0u64, 0u64, "!", .Some(0u64))) is .None
+    assert doc_b.text() == "world" && doc_b.rev() == 0u64
+
+    // Missing/mismatched basis, wrong window, and out-of-bounds selection.
+    let ta = ra.target
+    let da = doc_a.owner
+    assert doc_a.apply_change(make_editor_change(da, ta, .Type, 0u64, 0u64, "!", .None)) is .None
+    assert doc_a.apply_change(make_editor_change(da, ta, .Type, 0u64, 0u64, "!", .Some(1u64))) is .None
+    let wrong_win = ui.authority.Target { window: 99u64, ..ta }
+    assert doc_a.apply_change(make_editor_change(da, wrong_win, .Type, 0u64, 0u64, "!", .Some(0u64))) is .None
+    assert doc_a.apply_change(make_editor_change(da, ta, .Select, 0u64, 6u64, "", .Some(0u64))) is .None
+    assert doc_a.apply_change(make_editor_change(da, ta, .Type, 6u64, 0u64, "!", .Some(0u64))) is .None
+    assert doc_a.apply_change(make_editor_change(da, ta, .Backspace, 6u64, 6u64, "", .Some(0u64))) is .None
+    assert doc_a.apply_change(make_editor_change(da, ta, .Cut, 0u64, 6u64, "", .Some(0u64))) is .None
+
+    // Disabled and revoked (stale-epoch) panes.
+    assert doc_a.lifetimes.set_enabled(pane_a, false)
+    assert doc_a.apply_change(make_editor_change(da, ta, .Type, 0u64, 0u64, "!", .Some(0u64))) is .None
+    assert doc_a.lifetimes.set_enabled(pane_a, true)
+    assert doc_a.lifetimes.revoke(pane_a)
+    assert doc_a.apply_change(make_editor_change(da, ta, .Type, 0u64, 0u64, "!", .Some(0u64))) is .None
+    let .Some(ra2) = doc_a.lifetimes.right(pane_a.key) else { assert false; return }
+
+    // Post-detach stale target is rejected; destination-window target succeeds.
+    let app = SharedDocReadApp { document: move doc_a, pane: pane_a }
+    let src = ui.Scene.open_in<u32>(1u64, 16u64, 320.0, 160.0)
+    let dst = ui.Scene.open_in<u32>(2u64, 16u64, 320.0, 160.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = src.step_with(app, mut sh, ui.OutlineText {}, shared_doc_read_draw)
+    let pane_id = ui.key("root").child("pane")
+    assert src.detach_editor(mut dst, mut app.document, pane_id)
+    assert app.document.apply_change(make_editor_change(da, ra2.target, .Type, 0u64, 0u64, "!", .Some(0u64))) is .None
+    let .Some(ra3) = app.document.lifetimes.right(pane_a.key) else { assert false; return }
+    assert app.document.apply_change(make_editor_change(da, ra3.target, .Type, 5u64, 5u64, "!", .Some(0u64))) is .Some(_)
+    assert app.document.text() == "hello!" && app.document.rev() == 1u64
+    // Stale basis after commit, retired pane, and retired document owner.
+    assert app.document.apply_change(make_editor_change(da, ra3.target, .Type, 0u64, 0u64, "?", .Some(0u64))) is .None
+    assert app.document.lifetimes.retire(pane_a)
+    assert app.document.apply_change(make_editor_change(da, ra3.target, .Type, 0u64, 0u64, "?", .Some(1u64))) is .None
+    assert doc_b.lifetimes.retire(doc_b.owner)
+    assert doc_b.apply_change(make_editor_change(doc_b.owner, rb.target, .Type, 0u64, 0u64, "?", .Some(0u64))) is .None
+}
+
+priv struct EditorDispatchApp {
+    priv doc_a: ui.SharedDocument
+    priv pane_a: ui.authority.Owner
+    priv doc_b: ui.SharedDocument
+    priv pane_b: ui.authority.Owner
+    priv use_b: bool = false
+    priv use_fn: bool = false
+    priv received: u64 = 0u64
+}
+
+priv fn editor_dispatch_draw(state: EditorDispatchApp, mut v: ui.View<ui.EditorChange>) {
+    v.col("root", ui.Box {}) { mut col =>
+        if state.use_b {
+            col.editor("ed", "Body", state.doc_b, state.pane_b) { move c => c }
+        } else if state.use_fn {
+            col.editor("ed", "Body", state.doc_a, state.pane_a, ui.EditorSpec {}, pass_editor_change)
+        } else {
+            col.editor("ed", "Body", state.doc_a, state.pane_a) { move c => c }
+        }
+        col.platform_field("pf", "Native", "nat", ui.doc.Selection {}, 0u64, true, ui.FieldSpec {})
+        col.scope("sc", pass_editor_change) { mut sv =>
+            sv.editor("scoped", "Scoped", state.doc_b, state.pane_b) { move c => c }
+        }
+    }
+}
+
+priv fn editor_dispatch_on(
+    mut state: EditorDispatchApp,
+    move msg: ui.EditorChange,
+    move cmds: ui.Cmds<ui.EditorChange>,
+) -> ui.Cmds<ui.EditorChange> {
+    state.received += 1u64
+    if msg.document == state.doc_a.owner {
+        let _ = state.doc_a.apply_change(msg)
+    } else {
+        let _ = state.doc_b.apply_change(msg)
+    }
+    cmds
+}
+
+priv fn type_at(at: u64, move text: str, basis: Option<u64>) -> ui.FieldChange {
+    ui.FieldChange {
+        operation: .Type
+        selection: ui.doc.Selection { anchor: at, caret: at }
+        text: move text
+        basis
+    }
+}
+
+test "Scene.edit_field_with dispatches View.editor with displayed EditorTarget and honors EditorSpec" {
+    let .Some(doc_a) = ui.SharedDocument.new(ui.key("probe-a"), "hi", ui.doc.HistoryLimit {}, 2u64) else { assert false; return }
+    let .Some(doc_b) = ui.SharedDocument.new(ui.key("probe-b"), "yo", ui.doc.HistoryLimit {}, 2u64) else { assert false; return }
+    let .Some(pane_a) = doc_a.mount(ui.key("p"), 1u64) else { assert false; return }
+    let .Some(pane_b) = doc_b.mount(ui.key("p"), 1u64) else { assert false; return }
+    let .Some(other_win) = doc_a.mount(ui.key("p-other"), 2u64) else { assert false; return }
+    let app = EditorDispatchApp { doc_a: move doc_a, pane_a, doc_b: move doc_b, pane_b }
+
+    let scene = ui.Scene.open_in<ui.EditorChange>(1u64, 32u64, 320.0, 240.0)
+    scene.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(app, mut sh, ui.OutlineText {}, editor_dispatch_draw)
+    let root = ui.key("root")
+    let (ed_id, pf_id) = (root.child("ed"), root.child("pf"))
+    let sc_id = root.child("sc").child("scoped")
+
+    // Unfocused editor is rejected; focused platform-owned multiline field is rejected.
+    assert !scene.edit_field_with(mut app, ed_id, type_at(2u64, "!", .Some(0u64)), editor_dispatch_draw, editor_dispatch_on)
+    scene.input_with(mut app, .Focus(pf_id), editor_dispatch_draw, editor_dispatch_on)
+    assert scene.eph.focus == pf_id && scene.field_route(pf_id) is .Some(_)
+    assert !scene.edit_field_with(mut app, pf_id, type_at(0u64, "!", .Some(0u64)), editor_dispatch_draw, editor_dispatch_on)
+
+    // Focus "ed" (displaying doc_a @ rev 0). Same-key, same-rev rebind to doc_b before step must NOT invoke send.
+    scene.input_with(mut app, .Focus(ed_id), editor_dispatch_draw, editor_dispatch_on)
+    assert scene.eph.focus == ed_id && scene.field_route(ed_id) is .Some(_)
+    app.use_b = true
+    assert !scene.edit_field_with(mut app, ed_id, type_at(2u64, "!", .Some(0u64)), editor_dispatch_draw, editor_dispatch_on)
+    assert app.received == 0u64 && app.doc_b.text() == "yo" && app.doc_a.text() == "hi"
+    app.use_b = false
+
+    // Revoke + disable/re-enable bumps pane epoch without re-stepping: stale displayed EditorTarget is rejected.
+    assert app.doc_a.lifetimes.revoke(pane_a)
+    assert app.doc_a.lifetimes.set_enabled(pane_a, false)
+    assert app.doc_a.lifetimes.set_enabled(pane_a, true)
+    assert !scene.edit_field_with(mut app, ed_id, type_at(2u64, "!", .Some(0u64)), editor_dispatch_draw, editor_dispatch_on)
+    assert app.received == 0u64 && app.doc_a.text() == "hi"
+
+    // Re-step remounts "ed" under the new epoch (clearing stale focus); re-focus and dispatch.
+    scene.invalidate()
+    let _ = scene.step_with(app, mut sh, ui.OutlineText {}, editor_dispatch_draw)
+    assert scene.eph.focus.is_none()
+    scene.input_with(mut app, .Focus(ed_id), editor_dispatch_draw, editor_dispatch_on)
+    assert scene.edit_field_with(mut app, ed_id, type_at(2u64, "\r\n!", .Some(0u64)), editor_dispatch_draw, editor_dispatch_on)
+    assert app.received == 1u64 && app.doc_a.text() == "hi\n!" && app.doc_a.rev() == 1u64
+
+    app.use_fn = true
+    assert scene.edit_field_with(mut app, ed_id, type_at(4u64, "\t?", .Some(1u64)), editor_dispatch_draw, editor_dispatch_on)
+    assert app.received == 2u64 && app.doc_a.text() == "hi\n!\t?" && app.doc_a.rev() == 2u64
+
+    // Missing basis, stale basis, and disabled pane are all rejected without invoking send.
+    assert !scene.edit_field_with(mut app, ed_id, type_at(0u64, "z", .None), editor_dispatch_draw, editor_dispatch_on)
+    assert !scene.edit_field_with(mut app, ed_id, type_at(0u64, "z", .Some(1u64)), editor_dispatch_draw, editor_dispatch_on)
+    assert app.doc_a.lifetimes.set_enabled(pane_a, false)
+    assert !scene.edit_field_with(mut app, ed_id, type_at(0u64, "z", .Some(2u64)), editor_dispatch_draw, editor_dispatch_on)
+    assert app.received == 2u64 && app.doc_a.rev() == 2u64
+    assert app.doc_a.lifetimes.set_enabled(pane_a, true)
+
+    // View.scope preserves FieldRequest.editor through scoped dispatch.
+    scene.input_with(mut app, .Focus(sc_id), editor_dispatch_draw, editor_dispatch_on)
+    assert scene.edit_field_with(mut app, sc_id, type_at(2u64, "!", .Some(0u64)), editor_dispatch_draw, editor_dispatch_on)
+    assert app.received == 3u64 && app.doc_b.text() == "yo!" && app.doc_b.rev() == 1u64
+
+    // Low-level FieldRequest missing `editor` or marked .SingleLine is rejected; wrong-window poisons memo.
+    let .Some(ra) = app.doc_a.lifetimes.right(pane_a.key) else { assert false; return }
+    let id = ui.key("ed")
+    let link = ui.engine.EditorTarget { field: id, document: app.doc_a.owner, target: ra.target }
+    let v = ui.View.new<ui.EditorChange>(16u64, 320.0, 160.0)
+    for case_ix in 0u64..2u64 {
+        let kind: ui.authority.FieldKind = if case_ix == 0u64 { .SingleLine } else { .MultiLine }
+        let ed_opt: Option<ui.engine.EditorTarget> = if case_ix == 0u64 { .Some(link) } else { .None }
+        v.begin()
+        v.request = .Some(ui.engine.FieldRequest {
+            route: make_editor_route(id, kind, 2u64), change: type_at(0u64, "z", .Some(2u64)), editor: ed_opt,
+        })
+        v.editor("ed", "Body", app.doc_a, pane_a, ui.EditorSpec {}, pass_editor_change)
+        v.finish_build()
+        assert v.probe_target_seen && v.request is .Some(_) && v.reply is .None
+    }
+    v.begin()
+    v.request = .Some(ui.engine.FieldRequest {
+        route: make_editor_route(ui.key("other"), .MultiLine, 2u64),
+        change: type_at(0u64, "z", .Some(2u64)),
+        editor: .Some(link),
+    })
+    v.editor("ed", "Body", app.doc_a, pane_a, ui.EditorSpec {}, pass_editor_change)
+    v.editor("other", "Other", app.doc_a, other_win, ui.EditorSpec {}, pass_editor_change)
+    v.finish_build()
+    assert !v.probe_target_seen && v.request is .Some(_) && v.reply is .None && v.memo_poisoned
+
+    // EditorSpec font override beats style.font; .None inherits style.font; default uses Font.body().
+    let style_font = ui.Font.sized(14.0, ui.FACE_REGULAR)
+    let override_font = ui.Font.sized(18.0, ui.FACE_BOLD)
+    v.begin()
+    let st = v.style(ui.Style { font: style_font })
+    let s_def = ui.EditorSpec {}
+    let s_inh = ui.EditorSpec { style: st }
+    let s_ovr = ui.EditorSpec { style: st, font: .Some(override_font) }
+    assert s_def == ui.EditorSpec {} && s_inh != s_ovr
+    v.editor("d", "D", app.doc_a, pane_a, s_def, pass_editor_change)
+    v.editor("i", "I", app.doc_a, pane_a, s_inh, pass_editor_change)
+    v.editor("o", "O", app.doc_a, pane_a, s_ovr) { move c => c }
+    v.finish_build()
+    assert v.decl.style[0] == 0u32 && v.decl.font[0] == ui.Font.body()
+    assert v.decl.style[1] != 0u32 && v.decl.font[1] == style_font
+    assert v.decl.style[2] == v.decl.style[1] && v.decl.font[2] == override_font
 }

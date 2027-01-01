@@ -1,6 +1,6 @@
 namespace ui.render_plan
 
-fn pass_id(index: u32) -> PassId { PassId { index } }
+priv fn pass_id(index: u32) -> PassId { PassId { index } }
 
 priv fn plan_of(move passes: Vec<Pass>) -> RenderPlan { RenderPlan { device_gen: 1, passes } }
 

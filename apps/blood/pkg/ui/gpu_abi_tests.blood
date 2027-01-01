@@ -156,7 +156,7 @@ test "C23 embeds the shader sources byte-for-byte with one trailing NUL" {
 pub enum SheetMsg { Toggle, Create }
 
 @derive(Copy)
-pub struct ModalApp { open: bool = false }
+pub struct ModalApp { pub open: bool = false }
 
 priv fn modal_app_draw(s: ModalApp, mut v: ui.View<SheetMsg>) {
     let root_st = v.style(ui.Style { bg: .Some(ui.Theme.dark().bg) })
@@ -362,7 +362,7 @@ test "txc size_pt_to_milli keeps exact 1/64 pt precision with no bucketing" {
 }
 
 @derive(Copy)
-pub struct FrostApp { glass: ui.Glass = ui.Glass.Flat, frost: f32 = 0.0, overlay: bool = true }
+pub struct FrostApp { pub glass: ui.Glass = ui.Glass.Flat, pub frost: f32 = 0.0, pub overlay: bool = true }
 
 priv fn frost_app_draw(s: FrostApp, mut v: ui.View<SheetMsg>) {
     v.stack("root", ui.Box {}, |mut v| {
@@ -741,11 +741,11 @@ test "RUN_TRIM_CAP and RUN_BANDED stay disjoint from other TextRun.align bits" {
 }
 
 @derive(Eq, Show, Copy)
-enum TrimMsg { Noop, Edit }
+priv enum TrimMsg { Noop, Edit }
 
-fn trim_edit(move _c: ui.FieldChange) -> TrimMsg { TrimMsg.Edit }
+priv fn trim_edit(move _c: ui.FieldChange) -> TrimMsg { TrimMsg.Edit }
 
-struct TrimApp {
+priv struct TrimApp {
     f: ui.TextField
 }
 
@@ -759,7 +759,7 @@ priv fn trim_app_draw(s: TrimApp, mut v: ui.View<TrimMsg>) {
         v.text_field("single", "S", s.f, ui.FieldSpec { w: .Fixed(120.0), h: .Fixed(28.0), style: cap_st }, trim_edit)
         v.button_box("multi", "hello multiline", .Fixed(120.0), .Fixed(60.0), cap_st, TrimMsg.Noop)
         let mi = v.decl.len() - 1
-        // Multiline editors leave `decl.msg` unset (matching `View.editor_in` / `is_multiline_field`).
+        // Multiline editors leave `decl.msg` unset (matching `View.editor` / `is_multiline_field`).
         v.decl.msg[mi] = Option<u32>.None
         v.decl.marks.push(ui.engine.Mark { node: mi.to_u32(), multiline_field: true, flags: 0u8, value_at: 0u32, value_len: 0u32 })
         v.row("brow", ui.Box { h: .Hug, gap: 4.0, align: ui.Align.Baseline }, |mut v| {
@@ -1161,6 +1161,67 @@ int main(void) {
     if (ui_vclip_make_clip(&p, &wc)) return 35;
     p.defer = false;
     if (!ui_vclip_finish(&p, false, 0u, &wc)) return 36;
+    // 5. ui_vclip_cover_snap: expands only crossed edges up to snap offset, respects parent & fade.
+    p = mk_plan(10.5f, 13.0f, false, 0.0f, 0.0f);
+    p.defer = false;
+    (void)ui_vclip_make_clip(&p, &wc);
+    // Glyph strictly inside [10.5, 23.5] leaves clip unchanged even with +0.5 px snap.
+    ui_vclip_cover_snap(&p, 0.0f, 0.5f, 14.0f, 21.0f, &wc);
+    if (wc.rect[1] != 10.5f || wc.rect[3] != 13.0f) return 37;
+    // Glyph [23, 24) (center 23.5) crosses 23.5 after +0.5 px snap -> widens to [10.5, 24.0).
+    ui_vclip_cover_snap(&p, 0.0f, 0.5f, 23.0f, 24.0f, &wc);
+    if (wc.rect[1] != 10.5f || fabsf((wc.rect[1] + wc.rect[3]) - 24.0f) > 1e-6f) return 38;
+    // Overhang past the snap offset is clamped to box + snap (not full glyph quad).
+    p = mk_plan(10.5f, 18.0f, false, 0.0f, 0.0f);
+    p.defer = false;
+    (void)ui_vclip_make_clip(&p, &wc);
+    ui_vclip_cover_snap(&p, -0.4f, 0.5f, 9.0f, 30.0f, &wc);
+    if (fabsf(wc.rect[1] - 10.1f) > 1e-5f || fabsf((wc.rect[1] + wc.rect[3]) - 29.0f) > 1e-5f)
+        return 39;
+    // Fractional scale (1.25x): 10.0..22.0 pt = 12.5..27.5 px, +0.5 px -> 22.4 pt (28.0 px).
+    p = mk_plan(10.0f, 12.0f, false, 0.0f, 0.0f);
+    p.defer = false; p.sc = 1.25f;
+    (void)ui_vclip_make_clip(&p, &wc);
+    ui_vclip_cover_snap(&p, 0.0f, 0.5f, 27.0f, 28.0f, &wc);
+    if (wc.rect[1] != 10.0f || fabsf((wc.rect[1] + wc.rect[3]) - 22.4f) > 1e-5f) return 40;
+    // Tight parent clip (including rounded ref_clip) is never exceeded; fade_y stays stationary.
+    p = mk_plan(10.5f, 13.0f, true, 10.0f, 13.7f);
+    p.defer = false; p.has_ref = true;
+    p.ref_clip = (ClipRect){ .rect = (blood_f32x4){ 0.0f, 10.0f, 200.0f, 13.7f },
+                             .radii = (blood_f32x4){ 0.0f, 0.0f, 8.0f, 8.0f } };
+    (void)ui_vclip_make_clip(&p, &wc);
+    ui_vclip_cover_snap(&p, 0.0f, 0.5f, 23.0f, 24.0f, &wc);
+    if (!(wc.rect[1] == 10.5f && wc.rect[1] + wc.rect[3] <= 10.0f + 13.7f &&
+          fabsf((wc.rect[1] + wc.rect[3]) - 23.7f) <= 1e-5f && wc.radii[2] > 7.9f)) return 41;
+    p = mk_plan(10.5f, 13.0f, true, 5.0f, 40.0f);
+    p.defer = false; p.has_fade_y = true;
+    (void)ui_vclip_make_clip(&p, &wc);
+    ui_vclip_cover_snap(&p, -0.5f, 0.5f, 9.0f, 25.0f, &wc);
+    if (wc.rect[1] != 5.0f || wc.rect[3] != 40.0f) return 42;
+    // Invalid scale / non-finite bounds / empty glyph span / oversized result are no-ops.
+    p = mk_plan(10.5f, 13.0f, false, 0.0f, 0.0f);
+    p.defer = false;
+    (void)ui_vclip_make_clip(&p, &wc);
+    p.sc = 0.0f;
+    ui_vclip_cover_snap(&p, 0.0f, 0.5f, 23.0f, 24.0f, &wc);
+    p.sc = 1.0f;
+    ui_vclip_cover_snap(&p, 0.0f, NAN, 23.0f, 24.0f, &wc);
+    ui_vclip_cover_snap(&p, 0.0f, 0.5f, INFINITY, -INFINITY, &wc);
+    ui_vclip_cover_snap(&p, 0.0f, 0.5f, 24.0f, 24.0f, &wc);
+    if (wc.rect[1] != 10.5f || wc.rect[3] != 13.0f) return 43;
+    p = mk_plan(0.0f, 999999936.0f, false, 0.0f, 0.0f);
+    p.defer = false;
+    (void)ui_vclip_make_clip(&p, &wc);
+    ui_vclip_cover_snap(&p, 0.0f, 128.0f, 0.0f, 1000000128.0f, &wc);
+    if (wc.rect[3] != 999999936.0f) return 44;
+    // single_pass with drawn == 1 commits the drawn=1 span [7.5, 50.0] before snap expansion.
+    p = mk_plan(10.0f, 40.0f, true, 0.0f, 200.0f);
+    if (ui_vclip_plan(&p, &wr, true, false, 10.0f, 14.0f, 4.0f, 20.0f, 0.0f) != UI_VCLIP_READY ||
+        !p.single_pass || !ui_vclip_make_clip(&p, &wc) || !ui_vclip_finish(&p, true, 1u, &wc))
+        return 45;
+    ui_vclip_cover_snap(&p, -0.5f, 0.0f, 7.0f, 20.0f, &wc);
+    if (fabsf(wc.rect[1] - 7.0f) > 1e-4f || fabsf((wc.rect[1] + wc.rect[3]) - 50.0f) > 1e-4f)
+        return 46;
     return 0;
 }
 "##
@@ -1226,7 +1287,7 @@ priv fn band_of(flags: u32) -> u32 {
     (flags & ui.engine.QUAD_OVERLAY_BAND_MASK) >> ui.engine.QUAD_OVERLAY_BAND_SHIFT
 }
 
-struct OvBandApp {
+priv struct OvBandApp {
     mode: u64 = 0u64
 }
 
@@ -2238,7 +2299,7 @@ test "encode shadow visibility, reach, and gradient parity match quad f16 normal
     assert band_place_rect(mut bands, false, RANK_GLYPH, glyph_rc, clip) == 0u32
     assert quad_band_flags(mut bands, false, r_nan, clip, true) == quad_flags_for_band(1u32, false)
     let st_nan_g = ui.Style { gradient: .Some(grad), ..st_nan }
-    assert has_gradient_shadow(st_nan_g)
+    assert needs_companion_shadow(st_nan_g, 1.0)
 
     // Finite f16-overflowing blur/dy and large finite alpha match their clamped quad() lanes.
     let st_big = ui.Style { shadow_blur: 70_000.0, shadow_dy: -70_000.0, shadow_alpha: 0.5 }
@@ -2247,7 +2308,7 @@ test "encode shadow visibility, reach, and gradient parity match quad f16 normal
         == surface_reach(st_cap, at, 1.0, .Off, .Present)
     assert surface_reach(st_zero, at, 1.0e5, .Off, .Present) == r_nan
     assert std.f32.is_finite(quad_reach(st_big, false))
-    assert has_gradient_shadow(ui.Style { gradient: .Some(grad), ..st_big })
+    assert needs_companion_shadow(ui.Style { gradient: .Some(grad), ..st_big }, 1.0)
 
     // Non-finite blur, shadow_alpha, or alpha yield no shadow, matching quad().
     assert !has_visible_shadow(ui.Style { shadow_blur: inf, ..st_zero }, 1.0)
@@ -2265,5 +2326,159 @@ test "encode shadow visibility, reach, and gradient parity match quad f16 normal
     assert fb.quads[0u64].kind == QUAD_RECT
     assert f16x4_f32(fb.quads[0u64].shadow) == [10.0f32, 0.0, 0.0, 0.5]
     assert fb.quads[1u64].kind == QUAD_GRADIENT
+}
+
+test "glass surfaces emit a companion clear-fill shadow quad and match flat shadow reach" {
+    let at = ui.Rect.new(10.0, 20.0, 80.0, 40.0)
+    let clip = ui.Rect.new(0.0, 0.0, 200.0, 200.0)
+    let clip_r = [6.0f32, 6.0, 6.0, 6.0]
+    let rim = ui.GlassRim { width: 1.0, sheen: 0.5, corner: 0.25, wash: 0.125 }
+    let flat_st = ui.Style { shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.5 }
+    let surf_st = ui.Style {
+        glass: .Surface
+        glass_rim: .Some(rim)
+        bg: .Some(ui.Color { r: 0.25, g: 0.5, b: 0.75, a: 0.5 })
+        corners: .Squircle
+        radii: .Some(ui.CornerRadii.new(8.0, 12.0, 16.0, 20.0))
+        overlay: true
+        frost: 0.75
+        ..flat_st
+    }
+    let pill_st = ui.Style { glass: .Pill, radius: 16.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 2.0 }
+    let rim_only_st = ui.Style { glass_rim: .Some(rim), ..flat_st }
+    let grad = ui.Gradient { from: ui.Color.clear(), to: ui.Color.clear() }
+    let grad_glass_st = ui.Style { glass: .Surface, gradient: .Some(grad), ..flat_st }
+    let vib_glass_st = ui.Style { glass: .Surface, vibrancy: true, ..flat_st }
+    let no_blur_st = ui.Style { glass: .Surface, shadow_blur: 0.0, shadow_alpha: 0.5 }
+    let tiny_blur_st = ui.Style { glass: .Surface, shadow_blur: 0.005, shadow_alpha: 0.5 }
+    let tiny_alpha_st = ui.Style { glass: .Surface, shadow_blur: 10.0, shadow_alpha: 0.01 }
+
+    // Predicate and surface_reach parity with flat rects.
+    let flat_r = surface_reach(flat_st, at, 0.5, .Off, .Present)
+    assert flat_r != at
+    assert needs_companion_shadow(surf_st, 1.0)
+    assert needs_companion_shadow(pill_st, 1.0)
+    assert needs_companion_shadow(rim_only_st, 1.0)
+    assert needs_companion_shadow(grad_glass_st, 1.0)
+    assert !needs_companion_shadow(flat_st, 1.0)
+    assert !needs_companion_shadow(vib_glass_st, 1.0)
+    assert !needs_companion_shadow(no_blur_st, 1.0)
+    assert !needs_companion_shadow(tiny_blur_st, 1.0)
+    assert needs_companion_shadow(tiny_alpha_st, 1.0)
+    assert !needs_companion_shadow(tiny_alpha_st, 0.05)
+    assert surface_reach(surf_st, at, 0.5, .Off, .Present) == flat_r
+    assert surface_reach(rim_only_st, at, 0.5, .Off, .Present) == flat_r
+    assert surface_reach(vib_glass_st, at, 1.0, .Off, .Present) == at
+    assert surface_reach(tiny_alpha_st, at, 0.05, .Off, .Present) == at
+
+    // Frosted overlay .Surface with squircle, asymmetric radii, rounded clip, and shadow-only band bump.
+    let shown = Shown.new(8u64)
+    shown.style.push(surf_st)
+    shown.style.push(pill_st)
+    shown.style.push(rim_only_st)
+    shown.style.push(grad_glass_st)
+    shown.style.push(vib_glass_st)
+    shown.style.push(no_blur_st)
+    shown.style.push(tiny_blur_st)
+    shown.style.push(tiny_alpha_st)
+
+    let fb = FrameBuffers.new()
+    let bands = DrawBands {}
+    let glyph_rc = ui.Rect.new(20.0, 70.0, 40.0, 12.0)
+    assert band_place_rect(mut bands, true, RANK_GLYPH, glyph_rc, clip) == 0u32
+    assert emit_surface(shown, .Dark, 0u64, false, false, at, clip, clip_r, 0.5, mut bands, mut fb)
+    assert fb.quads.len() == 2u64
+    let sq = fb.quads[0u64]
+    let gq = fb.quads[1u64]
+    assert sq.kind == QUAD_RECT
+    assert gq.kind == QUAD_GLASS
+    assert f16x4_f32(sq.fill) == [0.0f32, 0.0, 0.0, 0.0]
+    assert f16x4_f32(sq.second_ink) == [0.0f32, 0.0, 0.0, 0.0]
+    assert f16x4_f32(sq.border)[0u64] == 0.0
+    assert f16x4_f32(sq.shadow) == [14.0f32, 4.0, 0.0, 0.25]
+    assert f16x4_f32(gq.shadow) == [0.5f32, 0.25, 0.0625, 0.0]
+    assert f16x4_f32(sq.radii) == [8.0f32, 12.0, 16.0, 20.0]
+    assert f16x4_f32(gq.radii) == [8.0f32, 12.0, 16.0, 20.0]
+    assert (sq.flags & QUAD_FROST) == 0u32
+    assert (gq.flags & QUAD_FROST) == QUAD_FROST
+    assert (sq.flags | QUAD_FROST) == gq.flags
+    assert (sq.flags & QUAD_SQUIRCLE) == QUAD_SQUIRCLE
+    assert (sq.flags & QUAD_OVERLAY) == QUAD_OVERLAY
+    assert (sq.flags & QUAD_CLIP_INDEX) == QUAD_CLIP_INDEX
+    assert ((sq.flags & QUAD_OVERLAY_BAND_MASK) >> QUAD_OVERLAY_BAND_SHIFT) == 1u32
+    assert fb.clips.len() == 1u64
+
+    // .Pill clamps shadow_alpha > 1.0 before scaling by alpha and emits [QUAD_RECT, QUAD_GLASS_PILL].
+    fb.quads.clear()
+    let b_pill = DrawBands {}
+    assert emit_surface(shown, .Dark, 1u64, false, false, at, clip, [0.0; 4], 0.5, mut b_pill, mut fb)
+    assert fb.quads.len() == 2u64
+    assert fb.quads[0u64].kind == QUAD_RECT
+    assert f16x4_f32(fb.quads[0u64].shadow) == [12.0f32, 4.0, 0.0, 0.5]
+    assert fb.quads[1u64].kind == QUAD_GLASS_PILL
+
+    // Flat glass with glass_rim: .Some(_) also emits a companion shadow, even when body is just off-clip.
+    fb.quads.clear()
+    let b_rim = DrawBands {}
+    let off = ui.Rect.new(0.0, -10.0, 80.0, 8.0)
+    assert emit_surface(shown, .Dark, 2u64, false, false, off, clip, [0.0; 4], 1.0, mut b_rim, mut fb)
+    assert fb.quads.len() == 2u64
+    assert fb.quads[0u64].kind == QUAD_RECT
+    assert f16x4_f32(fb.quads[0u64].shadow) == [14.0f32, 4.0, 0.0, 0.5]
+    assert fb.quads[1u64].kind == QUAD_GLASS
+    assert f16x4_f32(fb.quads[1u64].shadow) == [0.5f32, 0.25, 0.125, 0.0]
+
+    // Gradient + glass emits a single companion shadow quad, not two.
+    fb.quads.clear()
+    let b_gg = DrawBands {}
+    assert emit_surface(shown, .Dark, 3u64, false, false, at, clip, [0.0; 4], 1.0, mut b_gg, mut fb)
+    assert fb.quads.len() == 2u64
+    assert fb.quads[0u64].kind == QUAD_RECT && fb.quads[1u64].kind == QUAD_GRADIENT
+
+    // Vibrancy takes precedence and emits no companion shadow.
+    fb.quads.clear()
+    let b_vib = DrawBands {}
+    assert emit_surface(shown, .Dark, 4u64, false, false, at, clip, [0.0; 4], 1.0, mut b_vib, mut fb)
+    assert fb.quads.len() == 1u64 && fb.quads[0u64].kind == QUAD_VIBRANCY
+
+    // Zero, sub-threshold, and faded-out shadows emit only the glass quad.
+    for (ix, a) in [(5u64, 1.0f32), (6u64, 1.0f32), (7u64, 0.05f32), (0u64, 0.0f32)] {
+        fb.quads.clear()
+        let b_sub = DrawBands {}
+        assert emit_surface(shown, .Dark, ix, false, false, at, clip, [0.0; 4], a, mut b_sub, mut fb)
+        assert fb.quads.len() == 1u64 && fb.quads[0u64].kind == QUAD_GLASS
+    }
+}
+
+@derive(Copy)
+priv struct GlassShadowBatchApp {}
+
+priv fn glass_shadow_batch_draw(_s: GlassShadowBatchApp, mut v: ui.View<u64>) {
+    let root_st = v.style(ui.Style { clip_children: true, radius: 10.0 })
+    let surf_st = v.style(ui.Style { glass: .Surface, radius: 6.0, shadow_blur: 10.0, shadow_dy: 3.0, shadow_alpha: 0.5 })
+    let pill_st = v.style(ui.Style { glass: .Pill, radius: 8.0, shadow_blur: 10.0, shadow_dy: 3.0, shadow_alpha: 0.5 })
+    let rim_st = v.style(ui.Style { glass_rim: .Some(ui.GlassRim {}), radius: 6.0, shadow_blur: 10.0, shadow_dy: 3.0, shadow_alpha: 0.5 })
+    v.col("root", ui.Box { style: root_st, w: .Fixed { pt: 180.0 }, h: .Fixed { pt: 500.0 }, gap: 2.0 }, |mut v| {
+        for i in 0u64..24u64 {
+            let st = if i % 3u64 == 0u64 { surf_st } else if i % 3u64 == 1u64 { pill_st } else { rim_st }
+            v.col_ix(i, ui.Box { style: st, w: .Fixed { pt: 80.0 }, h: .Fixed { pt: 16.0 } }, |mut _v| {})
+        }
+    })
+}
+
+test "FrameBuffers.ensure_for reserves glass companion shadow quads so encode_gpu stays allocation-free" {
+    let w = ui.Scene.open<u64>(32, 200.0, 600.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(GlassShadowBatchApp {}, mut sh, ui.OutlineText {}, glass_shadow_batch_draw)
+    let fb = FrameBuffers.empty()
+    fb.ensure_for(w.slab.v.decl, w.slab.shown)
+    let before = std.perf.heap_allocs()
+    for _i in 0..4 {
+        encode_gpu(w.slab.v.decl, w.slab.shown, .Dark, mut fb)
+        assert fb.quads.len() == 48u64
+        assert fb.clips.len() == 1u64
+    }
+    assert std.perf.heap_allocs() == before
 }
 

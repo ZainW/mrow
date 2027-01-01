@@ -14,10 +14,10 @@ priv fn check_canvas_paint_120_zero_alloc(s: ui.canvas_tests.MonitorState) needs
 /// What the monitor shows: the level, the last 64 PCM envelope samples, the last speech trigger and
 /// the DSP nodes the signal runs through.
 pub struct MonitorState {
-    rms: f32
-    waveform: [f32; 64]
-    fired_ns: u64
-    nodes: [str; 3]
+    pub rms: f32
+    pub waveform: [f32; 64]
+    pub fired_ns: u64
+    pub nodes: [str; 3]
 }
 
 pub fn MonitorState.live() -> ui.canvas_tests.MonitorState {
@@ -61,7 +61,7 @@ pub fn paint(s: ui.canvas_tests.MonitorState, mut c: ui.canvas.Ctx) {
 @derive(Eq, Show, Copy)
 pub enum MeterMsg { Tick }
 
-pub struct MeterApp { state: ui.canvas_tests.MonitorState }
+pub struct MeterApp { pub state: ui.canvas_tests.MonitorState }
 
 priv fn meter_draw(s: MeterApp, mut v: ui.View<MeterMsg>) {
     v.stack("root", ui.Box {}, |mut v| {
@@ -147,7 +147,7 @@ pub fn status_paint(s: u64, mut c: ui.canvas.Ctx) {
 }
 
 @derive(Copy)
-pub struct StatusApp { seen: u64 = 0 }
+pub struct StatusApp { pub seen: u64 = 0 }
 
 priv fn status_draw(s: StatusApp, mut v: ui.View<ui.canvas_tests.MeterMsg>) {
     v.stack("root", ui.Box {}, |mut v| {
@@ -325,10 +325,10 @@ pub enum ClipCanvasMsg { ToggleFade, DropOverlay }
 
 @derive(Copy)
 pub struct ClipCanvasApp {
-    show_fade: bool = false
-    direct_overlay: bool = true
-    own_clip: bool = false
-    zero_clip: bool = false
+    pub show_fade: bool = false
+    pub direct_overlay: bool = true
+    pub own_clip: bool = false
+    pub zero_clip: bool = false
 }
 
 priv fn clip_canvas_draw(s: ClipCanvasApp, mut v: ui.View<ClipCanvasMsg>) {
@@ -651,7 +651,7 @@ test "P2-2: Ctx.set_clip(Rect.new(0, 0, 0, 0)) maps to empty_clip instead of unc
 pub enum ClipRebuildMsg { Step }
 
 @derive(Copy)
-pub struct ClipRebuildApp { step: u64 = 0u64 }
+pub struct ClipRebuildApp { pub step: u64 = 0u64 }
 
 @budget(max_heap_allocs: 0)
 priv fn rebuild_clip_paint(step: u64, mut c: ui.canvas.Ctx) {

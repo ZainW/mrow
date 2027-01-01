@@ -13,10 +13,10 @@
 namespace ui.wave_b2_tests
 
 @derive(Eq, Copy)
-enum SurfaceMsg { Noop }
+priv enum SurfaceMsg { Noop }
 
 @derive(Copy)
-struct SurfaceApp {
+priv struct SurfaceApp {
     show: bool = true
     pad_left: f32 = 16.0
     pad_top: f32 = 12.0
@@ -214,9 +214,9 @@ test "Window.present automatically sets PRESENT_SYNC_TX only when surfaces chang
 }
 
 @derive(Copy)
-struct TriState { color: ui.Color, clipped_out: bool }
+priv struct TriState { color: ui.Color, clipped_out: bool }
 
-fn paint_canvas_tri(st: TriState, mut c: ui.canvas.Ctx) {
+priv fn paint_canvas_tri(st: TriState, mut c: ui.canvas.Ctx) {
     if st.clipped_out {
         c.set_clip(ui.Rect.new(0.0, 0.0, 5.0, 5.0))
         c.tri_solid(ui.canvas.Pt.new(80.0, 80.0), ui.canvas.Pt.new(90.0, 80.0), ui.canvas.Pt.new(85.0, 90.0), st.color, 0u32)
@@ -226,7 +226,7 @@ fn paint_canvas_tri(st: TriState, mut c: ui.canvas.Ctx) {
 }
 
 @derive(Copy)
-struct TriApp { alpha: f32 = 0.5, overlay: bool = false }
+priv struct TriApp { alpha: f32 = 0.5, overlay: bool = false }
 
 priv fn tri_app_draw(s: TriApp, mut v: ui.View<SurfaceMsg>) {
     let red = ui.Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }
@@ -284,10 +284,10 @@ test "TriInst submits through View.tri, View.tris, and canvas.Ctx with clip, alp
 }
 
 @derive(Eq, Copy)
-enum ModalMsg { Open, Partial, Close, Hit }
+priv enum ModalMsg { Open, Partial, Close, Hit }
 
 @derive(Copy)
-struct ModalApp {
+priv struct ModalApp {
     modal: u8 = 0u8
     hits: u64 = 0u64
 }
@@ -403,7 +403,7 @@ test "surfaces_changed resets on FrameKind.Idle and poll_window bypasses live_re
     }
 }
 
-fn draw_memo_b2(mut v: ui.View<u64>, stamp: u64) -> bool {
+priv fn draw_memo_b2(mut v: ui.View<u64>, stamp: u64) -> bool {
     if v.begin_memo("b2_cached", stamp) is .Some(m) {
         let dlg = v.open_col("dlg", ui.Box {})
         v.describe_dialog()
@@ -442,9 +442,9 @@ test "memo replay preserves surfaces, tris, and is_dialog on a cached subtree hi
 }
 
 @derive(Copy)
-struct StrokeApp {}
+priv struct StrokeApp {}
 
-fn paint_canvas_line(mut c: ui.canvas.Ctx) {
+priv fn paint_canvas_line(mut c: ui.canvas.Ctx) {
     let white = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
     c.line(ui.canvas.Pt.new(5.0, 10.0), ui.canvas.Pt.new(45.0, 10.0), ui.canvas.StrokeStyle.plain(white))
 }

@@ -240,11 +240,11 @@ test "TextField word and line navigation reads the shared table" {
     assert f.selected() == "hello world"
 }
 
-enum EdMsg { Changed { change: ui.FieldChange } }
+priv enum EdMsg { Changed { change: ui.FieldChange } }
 
-fn ed_changed(move change: ui.FieldChange) -> EdMsg { .Changed { change: move change } }
+priv fn ed_changed(move change: ui.FieldChange) -> EdMsg { .Changed { change: move change } }
 
-struct EdApp { text: ui.TextField = ui.TextField {} }
+priv struct EdApp { text: ui.TextField = ui.TextField {} }
 
 priv fn ed_app_draw(s: EdApp, mut v: ui.View<EdMsg>) {
     v.col("root", ui.Box {}, |mut v| {
@@ -458,4 +458,51 @@ test "a double click takes a number whole and a run of punctuation" {
     let at: u64 = 3
     at = ui.edit_step_on(b, 0, text.len, at, true, .Word, true)
     assert at == 11
+}
+
+namespace ui.engine
+
+test "edit_line_edge stops at logical line breaks while ui.edit_step .Line stays span-edge" {
+    let raw = std.bytes.of_str("xx\nab\n\nc\r\nd\u{0301}\nyy")
+    let b = raw.view_of()
+    // Sub-span "ab\n\nc\r\nd\u{0301}" starts at 3, length 10 (a=0 b=1 \n=2 \n=3 c=4 \r=5 \n=6 d=7..9).
+    let base = 3u64
+    let len = 10u64
+    assert ui.edit_step(b, base, len, 4u64, false, .Line) == 0u64
+    assert ui.edit_step(b, base, len, 4u64, true, .Line) == 10u64
+    assert edit_line_edge(b, base, len, 0u64, false) == 0u64
+    assert edit_line_edge(b, base, len, 0u64, true) == 2u64
+    assert edit_line_edge(b, base, len, 2u64, false) == 0u64
+    assert edit_line_edge(b, base, len, 2u64, true) == 2u64
+    // Empty middle line stays put in both directions.
+    assert edit_line_edge(b, base, len, 3u64, false) == 3u64
+    assert edit_line_edge(b, base, len, 3u64, true) == 3u64
+    // CRLF stops before '\r' (including when `from` lands mid-CRLF at offset 6).
+    assert edit_line_edge(b, base, len, 4u64, false) == 4u64
+    assert edit_line_edge(b, base, len, 4u64, true) == 5u64
+    assert edit_line_edge(b, base, len, 5u64, true) == 5u64
+    assert edit_line_edge(b, base, len, 6u64, true) == 5u64
+    assert edit_line_edge(b, base, len, 6u64, false) == 4u64
+    // Combining cluster on the final line (mid-cluster offset 8 snaps to 7).
+    assert edit_line_edge(b, base, len, 8u64, false) == 7u64
+    assert edit_line_edge(b, base, len, 8u64, true) == 10u64
+    // Trailing bare CR (not followed by LF) is kept inside the line.
+    let cr = std.bytes.of_str("a\r")
+    assert edit_line_edge(cr.view_of(), 0u64, 2u64, 0u64, true) == 2u64
+}
+
+namespace ui
+
+test "edit_doc_edge_on matches OS document-edge chords" {
+    let cmd = ui.Mods { cmd: true }
+    let cmd_shift = ui.Mods { cmd: true, shift: true }
+    assert edit_doc_edge_on(.Up, cmd, true) == .Some((false, false))
+    assert edit_doc_edge_on(.Down, cmd_shift, true) == .Some((true, true))
+    assert edit_doc_edge_on(.Home, cmd, true) is .None
+    assert edit_doc_edge_on(.Home, cmd, false) == .Some((false, false))
+    assert edit_doc_edge_on(.End, cmd_shift, false) == .Some((true, true))
+    assert edit_doc_edge_on(.Up, cmd, false) is .None
+    assert edit_doc_edge_on(.Up, ui.Mods {}, true) is .None
+    assert edit_doc_edge_on(.Home, ui.Mods { cmd: true, opt: true }, false) is .None
+    assert edit_doc_edge_on(.Home, ui.Mods { cmd: true, ctrl: true }, false) is .None
 }

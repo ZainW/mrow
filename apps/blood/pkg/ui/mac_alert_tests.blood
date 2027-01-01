@@ -425,7 +425,7 @@ test "alert_flags and show_alert_with validate inputs, pack ABI bits, and bound 
         for (action, abits) in [(ui.Alert.Action.Default, 0u64), (.Destructive, 4u64)] {
             for (replace, rbits) in [(false, 0u64), (true, 8u64)] {
                 let a = ui.Alert { title: "T", style, action, replace }
-                assert alert_flags(a) == (sbits | abits | rbits)
+                assert a.bits() == (sbits | abits | rbits)
             }
         }
     }

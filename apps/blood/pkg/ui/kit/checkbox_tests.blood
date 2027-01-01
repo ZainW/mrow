@@ -1,10 +1,10 @@
 namespace ui.kit.checkbox_tests
 
 @derive(Eq, Show, Copy)
-enum CheckMsg { Toggle, Cycle }
+priv enum CheckMsg { Toggle, Cycle }
 
 @derive(Copy)
-struct CheckApp {
+priv struct CheckApp {
     checked: bool = false
     state: ui.kit.CheckState = .Unchecked
     toggles: u64 = 0
@@ -97,10 +97,10 @@ test "checkbox dispatches on activation and exposes all three a11y states" {
 }
 
 @derive(Eq, Show, Copy)
-enum RadioMsg { Pick { ix: u64 } }
+priv enum RadioMsg { Pick { ix: u64 } }
 
 @derive(Copy)
-struct RadioApp {
+priv struct RadioApp {
     selected: u64 = 0
     empty: bool = false
     picks: u64 = 0
@@ -124,7 +124,7 @@ priv fn radio_app_on(mut s: RadioApp, move msg: RadioMsg, move cmds: ui.Cmds<Rad
     cmds
 }
 
-fn radio_action_id(ix: u64) -> ui.Id {
+priv fn radio_action_id(ix: u64) -> ui.Id {
     ui.key("root").child("grp").index(ix).child("option").child("action")
 }
 
@@ -179,10 +179,10 @@ test "radio_group uses indexed keys, dispatches inline closure, and handles empt
 }
 
 @derive(Eq, Show, Copy)
-enum NoMsg { None }
+priv enum NoMsg { None }
 
 @derive(Copy)
-struct ProgressApp {
+priv struct ProgressApp {
     value: f32 = 0.0
     meter_value: f32 = 0.2
     spin_size: f32 = 24.0
@@ -201,7 +201,7 @@ priv fn progress_app_draw(s: ProgressApp, mut v: ui.View<NoMsg>) {
 
 priv fn progress_app_on(mut _s: ProgressApp, move _msg: NoMsg, move cmds: ui.Cmds<NoMsg>) -> ui.Cmds<NoMsg> { cmds }
 
-fn node_width(w: ui.Scene<NoMsg>, id: ui.Id) -> f32 {
+priv fn node_width(w: ui.Scene<NoMsg>, id: ui.Id) -> f32 {
     let .Some(ix) = w.slab.shown.find(id) else { return -1.0 }
     w.slab.shown.presented[ix].w
 }
@@ -246,33 +246,24 @@ test "meter picks Ok, Warn, and Danger theme inks across thresholds" {
     let text = ui.OutlineText {}
     let fill_id = ui.key("root").child("meter").child("fill")
 
-    let ok_col = ui.kit.kit_status_color(.Dark, .Ok)
-    let warn_col = ui.kit.kit_status_color(.Dark, .Warn)
-    let danger_col = ui.kit.kit_status_color(.Dark, .Danger)
-
-    let checks: [(f32, ui.Color); 5] = [
-        (0.0 / 0.0, ok_col),
-        (0.3, ok_col),
-        (0.6, warn_col),
-        (0.9, danger_col),
-        (1.5, danger_col),
+    let checks: [(ui.tokens.Theme, f32, ui.kit.FeedbackTone); 6] = [
+        (.Dark, 0.0 / 0.0, .Ok),
+        (.Dark, 0.3, .Ok),
+        (.Dark, 0.6, .Warn),
+        (.Dark, 0.9, .Danger),
+        (.Dark, 1.5, .Danger),
+        // Light theme resolves against the light ink table.
+        (.Light, 0.7, .Warn),
     ]
-    for c in checks {
-        app.meter_value = c.0
+    for (theme, value, tone) in checks {
+        app.theme = theme
+        app.meter_value = value
         w.invalidate()
         let _ = w.step_with(app, mut sh, text, progress_app_draw)
-        let .Some(ix) = w.slab.shown.find(fill_id) else { assert false; return }
-        assert w.slab.shown.style[ix].bg == .Some(c.1)
+        let assert .Some(ix) = w.slab.shown.find(fill_id)
+        let want = ui.kit.kit_status_color(theme, tone)
+        std.test.assert_msg(w.slab.shown.style[ix].bg == .Some(want), "meter ${value}")
     }
-
-    // Light theme resolves against the light ink table.
-    let light_warn = ui.kit.kit_status_color(.Light, .Warn)
-    app.theme = .Light
-    app.meter_value = 0.7
-    w.invalidate()
-    let _ = w.step_with(app, mut sh, text, progress_app_draw)
-    let .Some(lix) = w.slab.shown.find(fill_id) else { assert false; return }
-    assert w.slab.shown.style[lix].bg == .Some(light_warn)
 }
 
 test "spinner lays out at size_pt, guards non-positive sizes, and drifts on Paint frames" {
@@ -297,27 +288,19 @@ test "spinner lays out at size_pt, guards non-positive sizes, and drifts on Pain
     assert kind is .Paint
 
     // Non-positive and NaN sizes fall back to 16x16.
-    app.spin_size = 0.0
-    w.invalidate()
-    let _ = w.step_with(app, mut sh, text, progress_app_draw)
-    let .Some(ix0) = w.slab.shown.find(spin_id) else { assert false; return }
-    assert w.slab.shown.presented[ix0].w == 16.0 && w.slab.shown.presented[ix0].h == 16.0
-
-    app.spin_size = -12.0
-    w.invalidate()
-    let _ = w.step_with(app, mut sh, text, progress_app_draw)
-    let .Some(ix1) = w.slab.shown.find(spin_id) else { assert false; return }
-    assert w.slab.shown.presented[ix1].w == 16.0 && w.slab.shown.presented[ix1].h == 16.0
-
-    app.spin_size = 0.0 / 0.0
-    w.invalidate()
-    let _ = w.step_with(app, mut sh, text, progress_app_draw)
-    let .Some(ix2) = w.slab.shown.find(spin_id) else { assert false; return }
-    assert w.slab.shown.presented[ix2].w == 16.0 && w.slab.shown.presented[ix2].h == 16.0
+    let bad_sizes: [f32; 3] = [0.0, -12.0, 0.0 / 0.0]
+    for size in bad_sizes {
+        app.spin_size = size
+        w.invalidate()
+        let _ = w.step_with(app, mut sh, text, progress_app_draw)
+        let assert .Some(bix) = w.slab.shown.find(spin_id)
+        let br = w.slab.shown.presented[bix]
+        std.test.assert_msg(br.w == 16.0 && br.h == 16.0, "spinner ${size}")
+    }
 }
 
 @derive(Copy)
-struct AllWidgetsApp {
+priv struct AllWidgetsApp {
     checked: bool = true
     state: ui.kit.CheckState = .Indeterminate
     selected: u64 = 1
@@ -367,9 +350,7 @@ priv fn themed_choice_draw(theme: ui.tokens.Theme, mut v: ui.View<CheckMsg>) {
 
 test "checkbox and radio_row set theme label color and leave descender room" {
     let cases: [(ui.tokens.Theme, ui.tokens.Theme); 2] = [(.Light, .Dark), (.Dark, .Light)]
-    let cb_id = ui.key("root").child("cb").child("action")
-    let rr_id = ui.key("root").child("rr").child("action")
-    let body_pt = ui.Font.body().effective_pt()
+    let max_h = ui.Font.body().effective_pt() * ui.engine.RUN_WRAP_HEIGHT_RATIO
     let fallback_h = ui.FontMetrics.fallback(1.0).line_h()
     for (widget_theme, host_theme) in cases {
         let w = ui.Scene.open<CheckMsg>(32, 320.0, 120.0)
@@ -383,45 +364,26 @@ test "checkbox and radio_row set theme label color and leave descender room" {
             255,
         ]
 
-        let .Some(cb_ix) = w.slab.shown.find(cb_id) else {
-            assert false
-            return
-        }
-        let .Some(rr_ix) = w.slab.shown.find(rr_id) else {
-            assert false
-            return
-        }
-        let cb_st = w.slab.shown.style[cb_ix]
-        let rr_st = w.slab.shown.style[rr_ix]
-        assert cb_st.color == .Some(pal.text)
-        assert rr_st.color == .Some(pal.text)
-        assert cb_st.pad.top == 4.0
-        assert cb_st.pad.bottom == 4.0
-        assert rr_st.pad.top == 4.0
-        assert rr_st.pad.bottom == 4.0
-
-        let cb_row = w.slab.shown.presented[cb_ix]
-        let rr_row = w.slab.shown.presented[rr_ix]
-        assert cb_row.h == 28.0
-        assert rr_row.h == 28.0
         assert sh.core.fb.runs.len() == 2
-        let cb_run = sh.core.fb.runs[0]
-        let rr_run = sh.core.fb.runs[1]
-        assert cb_run.byte_len == 5
-        assert rr_run.byte_len == 6
-        assert cb_run.rgba == want_rgba
-        assert rr_run.rgba == want_rgba
-
-        let run_r = std.simd.f32x4.to_array(cb_run.rect)
-        assert run_r[3] == 20.0
-        assert run_r[3] > fallback_h
-        assert run_r[3] <= body_pt * ui.engine.RUN_WRAP_HEIGHT_RATIO
-        assert run_r[1] + run_r[3] * 0.5 == cb_row.y + cb_row.h * 0.5
-
-        let rr_r = std.simd.f32x4.to_array(rr_run.rect)
-        assert rr_r[3] == 20.0
-        assert rr_r[3] > fallback_h
-        assert rr_r[3] <= body_pt * ui.engine.RUN_WRAP_HEIGHT_RATIO
-        assert rr_r[1] + rr_r[3] * 0.5 == rr_row.y + rr_row.h * 0.5
+        let rows: [(str, u64, u32); 2] = [("cb", 0, 5), ("rr", 1, 6)]
+        for (name, run_ix, want_len) in rows {
+            let id = ui.key("root").child(name).child("action")
+            let assert .Some(ix) = w.slab.shown.find(id)
+            let st = w.slab.shown.style[ix]
+            std.test.assert_msg(st.color == .Some(pal.text), "${name}: color")
+            std.test.assert_msg(st.pad.top == 4.0, "${name}: pad.top")
+            std.test.assert_msg(st.pad.bottom == 4.0, "${name}: pad.bottom")
+            let row = w.slab.shown.presented[ix]
+            std.test.assert_msg(row.h == 28.0, "${name}: row.h")
+            let run = sh.core.fb.runs[run_ix]
+            std.test.assert_msg(run.byte_len == want_len, "${name}: byte_len")
+            std.test.assert_msg(run.rgba == want_rgba, "${name}: rgba")
+            let run_r = std.simd.f32x4.to_array(run.rect)
+            std.test.assert_msg(run_r[3] == 20.0, "${name}: run.h")
+            std.test.assert_msg(run_r[3] > fallback_h, "${name}: descender")
+            std.test.assert_msg(run_r[3] <= max_h, "${name}: wrap")
+            let centered = run_r[1] + run_r[3] * 0.5 == row.y + row.h * 0.5
+            std.test.assert_msg(centered, "${name}: centered")
+        }
     }
 }

@@ -10,7 +10,7 @@ pub const FRAME_NS: u64 = 16666667u64
 pub enum GhostMsg { Hide }
 
 @derive(Copy)
-pub struct GhostApp { show: bool = true }
+pub struct GhostApp { pub show: bool = true }
 
 priv fn ghost_app_draw(s: GhostApp, mut v: ui.View<GhostMsg>) {
     let _ = v.width()
@@ -152,7 +152,7 @@ test "P0-5: A11y excludes faded, clipped-out and modal-occluded controls, clips 
 }
 
 @derive(Copy)
-pub struct FullWindowModalApp { second_modal: bool = false }
+pub struct FullWindowModalApp { pub second_modal: bool = false }
 
 priv fn full_window_modal_app_draw(s: FullWindowModalApp, mut v: ui.View<A11yMsg>) {
     v.stack("root", ui.Box {}, |mut v| {
@@ -215,9 +215,9 @@ test "Finding 4: a full-window modal culls background controls behind it without
 // ---- Full-window modal culls offscreen Scroll/List descendants with zero orphan A11y roots ----
 
 pub struct ModalScrollListApp {
-    list: ui.VList
-    full_modal: bool = false
-    corner_popover: bool = false
+    pub list: ui.VList
+    pub full_modal: bool = false
+    pub corner_popover: bool = false
 }
 
 priv fn make_modal_scroll_app() -> ModalScrollListApp {
@@ -392,7 +392,7 @@ test "P1-12b: live-resize relayout uses HostText metrics identical to Window.ste
 pub enum TimerMsg { Start, Tick }
 
 @derive(Copy)
-pub struct TimedApp { fired: u64 = 0 }
+pub struct TimedApp { pub fired: u64 = 0 }
 
 priv fn timed_app_draw(s: TimedApp, mut v: ui.View<TimerMsg>) {
     let _ = s

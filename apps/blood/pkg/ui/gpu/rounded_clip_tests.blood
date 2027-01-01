@@ -4,7 +4,7 @@
 namespace ui.rounded_clip_tests
 
 @derive(Copy, Eq)
-struct ClipApp {
+priv struct ClipApp {
     radius: f32 = 20.0
     use_asym: bool = false
 }
@@ -233,7 +233,7 @@ test "rounded_clip_abi_nested_hit_and_metal" {
         std.sys.Stdio.eprintln("rounded_clip px: u_out=(${u_out.0},${u_out.1},${u_out.2},${u_out.3}) u_arc=(${u_arc.0},${u_arc.1},${u_arc.2},${u_arc.3}) u_in=(${u_in.0},${u_in.1},${u_in.2},${u_in.3}) a_tl=(${a_tl.0},${a_tl.1},${a_tl.2},${a_tl.3}) a_tr=(${a_tr.0},${a_tr.1},${a_tr.2},${a_tr.3}) a_br=(${a_br.0},${a_br.1},${a_br.2},${a_br.3}) a_bl=(${a_bl.0},${a_bl.1},${a_bl.2},${a_bl.3}) bad=(${bad_mid.0},${bad_mid.1},${bad_mid.2},${bad_mid.3}) nest=(${nest_8_8.0},${nest_8_8.1},${nest_8_8.2},${nest_8_8.3}) line=(${line_3_8.3}/${line_12_8.3}) mid=(${mid_1_14.3},${mid_1_16.3},${mid_2_14.3},${mid_2_16.3},${mid_in.3}) nf=${nf_10_10.3}")    }
 }
 @derive(Copy, Eq)
-struct LiveClipApp {}
+priv struct LiveClipApp {}
 
 priv fn live_clip_app_draw(_s: LiveClipApp, mut v: ui.View<u64>) {
     let card_st = v.style(ui.Style {
@@ -405,7 +405,7 @@ test "round2_audit_frame_panes_indexed_clips_picking_and_live_box" {
 }
 
 @derive(Copy, Eq)
-struct BorderClipApp {
+priv struct BorderClipApp {
     border_w: f32 = 2.0
     radius: f32 = 10.0
     clear_border: bool = false
@@ -417,7 +417,7 @@ struct BorderClipApp {
 }
 
 @derive(Copy)
-struct BorderClipSnap {
+priv struct BorderClipSnap {
     pres: ui.Rect
     clip: ui.Rect
     radii: [f32; 4]
@@ -432,7 +432,7 @@ struct BorderClipSnap {
     tri_cix: u32
 }
 
-fn paint_border_canvas(s: u64, mut c: ui.canvas.Ctx) {
+priv fn paint_border_canvas(s: u64, mut c: ui.canvas.Ctx) {
     let ink = ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
     c.line(ui.canvas.Pt.new(10.0, 20.0), ui.canvas.Pt.new(30.0, 20.0), ui.canvas.StrokeStyle.plain(ink))
     c.tri_solid(ui.canvas.Pt.new(12.0, 12.0), ui.canvas.Pt.new(28.0, 12.0), ui.canvas.Pt.new(20.0, 28.0), ink, 0u32)
@@ -472,7 +472,7 @@ priv fn border_clip_app_draw(s: BorderClipApp, mut v: ui.View<u64>) {
     })
 }
 
-fn step_border_clip(app: BorderClipApp) -> BorderClipSnap {
+priv fn step_border_clip(app: BorderClipApp) -> BorderClipSnap {
     let w = ui.Scene.open<u64>(64, 120.0, 120.0)
     w.prefer(.Instant)
     let sh = ui.Window.headless(.Dark)
@@ -506,7 +506,7 @@ fn step_border_clip(app: BorderClipApp) -> BorderClipSnap {
 }
 
 @derive(Copy, Eq)
-struct BorderA11yScrollApp { border_w: f32 }
+priv struct BorderA11yScrollApp { border_w: f32 }
 
 priv fn border_a11y_scroll_app_draw(s: BorderA11yScrollApp, mut v: ui.View<u64>) {
     v.scroll("sc", ui.Box { w: .Fixed(200.0), h: .Fixed(100.0) }, |mut v| {
@@ -520,7 +520,7 @@ priv fn border_a11y_scroll_app_draw(s: BorderA11yScrollApp, mut v: ui.View<u64>)
 }
 
 @derive(Copy)
-struct BorderPaintRectApp {
+priv struct BorderPaintRectApp {
     border_w: f32 = 2.0
     clip: bool = true
     with_mark: bool = true
@@ -545,7 +545,7 @@ priv fn border_paint_rect_app_draw(s: BorderPaintRectApp, mut v: ui.View<u64>) {
 }
 
 @derive(Copy)
-struct BorderScrollApp {
+priv struct BorderScrollApp {
     border_w: f32 = 4.0
     pad_y: f32 = 0.0
     fill_child: bool = false
@@ -573,7 +573,7 @@ priv fn border_scroll_app_on(mut s: BorderScrollApp, move msg: u64, move cmds: u
 }
 
 @derive(Copy)
-struct BorderStickyListApp {
+priv struct BorderStickyListApp {
     border_w: f32 = 4.0
     pad_y: f32 = 0.0
     sticky_y: f32 = 0.0
@@ -601,7 +601,7 @@ priv fn border_sticky_list_app_draw(s: BorderStickyListApp, mut v: ui.View<u64>)
 }
 
 @derive(Copy)
-struct BorderA11yCollapseApp {
+priv struct BorderA11yCollapseApp {
     border_w: f32 = 4.0
     outer_h: f32 = 100.0
     use_list: bool = false
@@ -630,7 +630,7 @@ priv fn border_a11y_collapse_app_draw(s: BorderA11yCollapseApp, mut v: ui.View<u
 }
 
 @derive(Copy)
-struct BorderEncodeApp {
+priv struct BorderEncodeApp {
     border_w: f32
     with_fill: bool = false
     with_grad: bool = false

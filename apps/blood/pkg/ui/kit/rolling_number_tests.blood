@@ -1,6 +1,6 @@
 namespace ui.kit.odometer_tests
 
-struct Meter { number: motion.Odometer }
+priv struct Meter { number: motion.Odometer }
 
 priv fn meter_draw(s: Meter, mut v: ui.View<u64>) {
     ui.kit.rolling_number(mut v, "value", s.number, ui.kit.NumberType {

@@ -24,13 +24,13 @@ priv fn field_move(mut f: TextField, right: bool, extend: bool, unit: ui.CaretUn
     .Handled
 }
 
-priv fn field_delete(mut f: TextField, right: bool, unit: ui.CaretUnit) -> FieldAction {
+priv fn field_delete(mut f: TextField, right: bool, unit: ui.CaretUnit, ns: u64) -> FieldAction {
     let range = f.selection
-    if !range.is_empty() { return field_edit(mut f, range.start(), range.end(), "", .Erase) }
+    if !range.is_empty() { return f.cut() }
     let to = field_step(f.value, range.caret, right, unit)
-    let kind = if unit is .Grapheme { FieldEdit.Erase } else { FieldEdit.EraseRun }
+    let kind = if !(unit is .Grapheme) { FieldEdit.Separate } else if right { FieldEdit.Delete } else { FieldEdit.Backspace }
     let span = ui.doc.Selection { anchor: range.caret, caret: to }
-    field_edit(mut f, span.start(), span.end(), "", kind)
+    field_edit(mut f, span.start(), span.end(), "", kind, ns)
 }
 
 /// HostEvent's primary bit is Command on macOS and Control on Linux/Windows.
@@ -53,7 +53,7 @@ pub fn TextField.key(mut f: TextField, ev: ui.engine.HostEvent) -> FieldAction {
         ui.EditKey.Undo => field_history(mut f, false)
         ui.EditKey.Redo => field_history(mut f, true)
         ui.EditKey.Move { unit, right, extend } => field_move(mut f, right, extend, unit)
-        ui.EditKey.Delete { unit, right } => field_delete(mut f, right, unit)
+        ui.EditKey.Delete { unit, right } => field_delete(mut f, right, unit, ev.t_ns)
     }
 }
 
@@ -73,9 +73,7 @@ fn FieldPointer.repeated(p: FieldPointer, x: f32, ns: u64) -> bool {
 /// `at` is a byte offset returned by `hit`. Double-click then drag extends
 /// by whole words in either direction. Triple-click selects the entire line.
 pub fn TextField.press(mut f: TextField, at: u64, x: f32, extend: bool, ns: u64) {
-    let p = f.pointer
-    let again = !extend && p.repeated(x, ns)
-    let clicks = if again { p.clicks % 3 + 1 } else { 1u32 }
+    let clicks = field_next_clicks(f.pointer, x, extend, ns)
     let caret = field_boundary(f.value, at, false)
     let span = if clicks == 3 { ui.doc.Selection { anchor: 0, caret: f.value.len } }
         else if clicks == 2 { field_run(f.value, caret) }
@@ -85,20 +83,8 @@ pub fn TextField.press(mut f: TextField, at: u64, x: f32, extend: bool, ns: u64)
 }
 
 pub fn TextField.drag(mut f: TextField, at: u64) {
-    let p = f.pointer
-    if !p.down || p.clicks == 3 { return }
-    let caret = field_boundary(f.value, at, false)
-    let origin = p.origin
-    if p.clicks != 2 {
-        field_place(mut f, origin.anchor, caret)
-    } else if caret < origin.start() {
-        let word = field_run(f.value, caret)
-        field_place(mut f, origin.end(), word.start())
-    } else if caret > origin.end() {
-        let word = field_run(f.value, f.value.prev_grapheme(caret))
-        field_place(mut f, origin.start(), word.end())
-    } else {
-        field_place(mut f, origin.anchor, origin.caret)
+    if field_pointer_drag(f.pointer, f.value, (0, f.value.len()), at, []) is .Some(sel) {
+        field_place(mut f, sel.anchor, sel.caret)
     }
 }
 
@@ -131,7 +117,7 @@ pub fn TextField.apply_change(mut f: TextField, change: FieldChange) -> FieldAct
     if change.basis is .Some(rev) && rev != f.rev { return .Pass }
     let s = change.selection
     if change.run && f.selection.is_empty() && f.selection.caret == s.anchor {
-        return field_edit(mut f, s.start(), s.end(), "", .EraseRun)
+        return field_edit(mut f, s.start(), s.end(), "", .Separate, change.time_ns)
     }
     if s.anchor != f.selection.anchor || s.caret != f.selection.caret {
         f.select(s.anchor, s.caret)
@@ -141,8 +127,8 @@ pub fn TextField.apply_change(mut f: TextField, change: FieldChange) -> FieldAct
         FieldOperation.Type => f.commit(change.text, change.time_ns)
         FieldOperation.Commit => f.commit_ime(change.text, change.time_ns)
         FieldOperation.Paste => f.paste(change.text)
-        FieldOperation.Backspace => field_delete(mut f, false, .Grapheme)
-        FieldOperation.ForwardDelete => field_delete(mut f, true, .Grapheme)
+        FieldOperation.Backspace => field_delete(mut f, false, .Grapheme, change.time_ns)
+        FieldOperation.ForwardDelete => field_delete(mut f, true, .Grapheme, change.time_ns)
         FieldOperation.Cut => f.cut()
         FieldOperation.Undo => field_history(mut f, false)
         FieldOperation.Redo => field_history(mut f, true)

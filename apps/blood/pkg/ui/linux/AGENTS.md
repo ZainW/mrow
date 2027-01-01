@@ -35,6 +35,6 @@ Run `blood test pkg/ui/window/wayland_tests.blood` with `DISPLAY` unset and `WAY
 
 ## Traps
 - `shaders_wgsl.h` embeds `shaders.wgsl.inc` directly with C23 `#embed`. Keep the `.inc` suffix: the native object cache tracks it as a header dependency.
-- `third_party/` is `wayland-scanner` output (1.22 for xdg-shell and xdg-decoration-unstable-v1; 1.23.1 for cursor-shape-v1; 1.26 for text-input-v3, fractional-scale-v1, viewporter and primary-selection-unstable-v1); regenerate, never hand-edit. The 1.26 ones are optional and `#include`d by `wayland_linux.c`, not `protocols_linux.c`: tests link the shell with a fixed list of files. Mrow serves AT-SPI from `app/atspi` over `pkg/dbus`.
+- `third_party/` is `wayland-scanner` output (1.22 for xdg-shell, xdg-decoration-unstable-v1, viewporter, and fractional-scale-v1; 1.23.1 for cursor-shape-v1; 1.26 for text-input-v3 and primary-selection-unstable-v1); regenerate, never hand-edit. The optional text-input-v3 and primary-selection bindings are `#include`d by `wayland_linux.c`, not `protocols_linux.c`: tests link the shell with a fixed list of files. Mrow serves AT-SPI from `app/atspi` over `pkg/dbus`.
 - WGSL storage carries no f16: each `f16x4` is `vec2<u32>` read by `unpack2x16float`; `meta` is `info` (reserved word).
 - App-specific desktop host pieces (icons, SVG, dictionary, media, notifications, tabs, file watching, daemon socket) stay in each app's own host layer.
