@@ -416,14 +416,14 @@ mod tests {
         assert!(rt.state.ask.chat(id).unwrap().attachment.as_ref().unwrap().excerpt.contains("+second"));
     }
 
-    /// Three files, the last two long enough that the third's first hunk can scroll off the bottom.
+    /// Four files: two long enough to scroll a hunk off the screen, and one too short for its hunk to reach the top.
     fn long(s: &mut App) {
         prefs::update(|p| {
             p.reading_order = false;
             p.quick_filter_hidden.clear();
         });
-        let mut files = crate::fixtures::filter_files(&["a.rs", "b.rs", "d.rs"]);
-        for file in &mut files[1..] {
+        let mut files = crate::fixtures::filter_files(&["a.rs", "b.rs", "d.rs", "e.rs"]);
+        for file in &mut files[1..3] {
             file.diff.push_str("@@ -50,1 +50,80 @@\n");
             (0..80).for_each(|i| file.diff.push_str(&format!("+extra line {i}\n")));
             *file = file.clone().prepared();
@@ -432,37 +432,88 @@ mod tests {
         s.store.diffs.insert(id, Loadable::Loaded(Rc::new(files)));
     }
 
-    /// Jumps to the first hunk of `d.rs`, scrolls back up by hand, and says which files `v` then marks.
-    fn viewed_after_scrolling_up(by: f32, precise: bool, drawn: bool) -> Vec<String> {
+    /// Jumps to the first hunk of file `to`, leaves it by `away`, and says which files `v` then marks.
+    fn viewed_after(to: usize, away: impl FnOnce(&mut Runtime<App>), drawn: bool) -> Vec<String> {
         let mut rt = window(long);
-        rt.update(|s, tx| go(s, tx, Jump::Hunk(2, 0)));
+        rt.update(move |s, tx| go(s, tx, Jump::Hunk(to, 0)));
         settle(&mut rt);
-        assert_eq!(current(&rt.state), Ok((2, 0)));
-        rt.wheel_event(rune::WheelEvent::new(0.0, by).at(800.0, 500.0).precise(precise).notch(!precise));
+        assert_eq!(current(&rt.state), Ok((to, 0)));
+        away(&mut rt);
         (0..60).for_each(|_| _ = rt.frame(1.0 / 60.0));
         let id = rt.state.store.selected_id.clone().unwrap();
-        assert_eq!(rt.state.spies[&id].top, Some(1), "b.rs is at the top");
+        assert_ne!(rt.state.spies[&id].top, Some(to), "another file is at the top");
         // Rows just outside the view are drawn too.
         let [_, top, _, height] = diff_view::tests::viewport_rect(&rt, &id);
         let mark = rt.find("current-hunk").filter(|&(_, y)| (top..top + height).contains(&y));
-        assert_eq!(mark.is_some(), drawn, "the mark on d.rs's hunk");
+        assert_eq!(mark.is_some() && is_current(&rt.state, &id, to, 0), drawn, "the mark on the hunk jumped to");
         press(&mut rt, "v");
         let item = rt.state.store.selected().unwrap();
         let files = rt.state.store.review_files(&id).unwrap().value().unwrap();
         files.iter().filter(|file| guide::viewed(&rt.state, file, item) == Viewed::Yes).map(|file| file.path().to_owned()).collect()
     }
 
+    fn scroll_up(by: f32, precise: bool) -> impl FnOnce(&mut Runtime<App>) {
+        move |rt| rt.wheel_event(rune::WheelEvent::new(0.0, by).at(800.0, 500.0).precise(precise).notch(!precise))
+    }
+
+    fn keys<const N: usize>(keys: [Key; N]) -> impl FnOnce(&mut Runtime<App>) {
+        move |rt| {
+            for key in keys {
+                rt.key(KeyEvent::from(key));
+                settle(rt);
+            }
+        }
+    }
+
     #[test]
     fn v_marks_the_file_on_screen_once_the_hunk_jumped_to_is_scrolled_away() {
         let _serial = crate::test_support::serial();
-        assert_eq!(viewed_after_scrolling_up(600.0, true, false), ["b.rs"], "a trackpad");
-        assert_eq!(viewed_after_scrolling_up(600.0, false, false), ["b.rs"], "a wheel");
+        assert_eq!(viewed_after(2, scroll_up(600.0, true), false), ["b.rs"], "a trackpad");
+        assert_eq!(viewed_after(2, scroll_up(600.0, false), false), ["b.rs"], "a wheel");
+        assert_eq!(viewed_after(2, keys([Key::Home]), false), ["a.rs"], "Home");
+        assert_eq!(viewed_after(2, keys([Key::PageUp, Key::PageUp, Key::PageUp]), false), ["b.rs"], "Page Up");
+        assert_eq!(viewed_after(2, keys([Key::Up, Key::Up, Key::Up, Key::Up]), false), ["b.rs"], "the arrows, into b.rs");
+        assert_eq!(viewed_after(0, keys([Key::End]), false), ["d.rs"], "End");
+        assert_eq!(viewed_after(0, keys([Key::PageDown, Key::PageDown, Key::PageDown]), false), ["b.rs"], "Page Down");
     }
 
     #[test]
     fn v_marks_the_file_of_the_hunk_jumped_to_while_its_mark_is_on_screen() {
         let _serial = crate::test_support::serial();
-        assert_eq!(viewed_after_scrolling_up(120.0, true, true), ["d.rs"]);
+        assert_eq!(viewed_after(2, scroll_up(120.0, true), true), ["d.rs"], "a trackpad");
+        assert_eq!(viewed_after(3, keys([Key::Down, Key::Down]), true), ["e.rs"], "the arrows, with nothing to scroll");
+    }
+
+    /// Opens a comment box on the cursor's line and closes it, which lays the rows out again.
+    fn comment_and_cancel(rt: &mut Runtime<App>) {
+        for key in [Key::Enter, Key::Escape] {
+            rt.key(KeyEvent::from(key));
+            settle(rt);
+        }
+        assert!(rt.state.line_comment.is_none());
+    }
+
+    #[test]
+    fn a_key_that_scrolls_nothing_keeps_the_hunk_jumped_to_when_the_rows_are_laid_out_again() {
+        let _serial = crate::test_support::serial();
+        let short = viewed_after(
+            3,
+            |rt| {
+                keys([Key::Down])(rt);
+                comment_and_cancel(rt);
+            },
+            true,
+        );
+        assert_eq!(short, ["e.rs"], "v");
+        let mut rt = window(long);
+        rt.update(|s, tx| go(s, tx, Jump::Hunk(1, 0)));
+        settle(&mut rt);
+        press(&mut rt, "l");
+        let second = current(&rt.state).unwrap();
+        assert!(second.0 == 1 && second.1 > 0, "the second hunk of b.rs");
+        keys([Key::Down, Key::Down])(&mut rt);
+        comment_and_cancel(&mut rt);
+        assert_eq!(current(&rt.state), Ok(second), "what Ask, Comment and l go by");
     }
 
     #[test]

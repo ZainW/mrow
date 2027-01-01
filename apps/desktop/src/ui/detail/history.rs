@@ -30,6 +30,8 @@ enum LeftAt {
 struct Scroll {
     offset: [f32; 2],
     user_turn: u64,
+    /// Where a key that may scroll found it, until the frame that shows whether it did.
+    keyed: Option<[f32; 2]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -52,6 +54,23 @@ impl State {
             scroll.offset = pos.offset;
             offset.set(scroll);
         }
+    }
+
+    /// Counts a key that moves the diff's cursor as the reader's turn if the view scrolls after it, which Rune
+    /// reports as the app's scroll.
+    pub(super) fn keyed(&self, id: &str, tx: &mut Tx) {
+        let at = self.scrolls.borrow_mut().entry((id.to_owned(), Tab::Changes)).or_default().clone();
+        let scroll = at.get();
+        at.set(Scroll { keyed: scroll.keyed.or(Some(scroll.offset)), ..scroll });
+        // Asks for no highlights: it's the read that comes after the frame has scrolled.
+        tx.read_highlights_after_layout(diff_view::scroll_key(id), [""; 0], move |_: &mut App, _, tx| {
+            tx.live_only();
+            let mut scroll = at.get();
+            if scroll.keyed.take().is_some_and(|from| from != scroll.offset) {
+                scroll.user_turn += 1;
+            }
+            at.set(scroll);
+        });
     }
 
     pub(super) fn user_turn(&self, id: &str) -> u64 {
@@ -133,6 +152,10 @@ pub(crate) fn land(s: &mut App, tx: &mut Tx) {
 }
 
 pub(crate) fn let_go(s: &mut App, id: &str, tab: Tab) {
+    // The next scroll is the jump's.
+    if let Some(at) = s.review_history.scrolls.borrow().get(&(id.to_owned(), tab)) {
+        at.set(Scroll { keyed: None, ..at.get() });
+    }
     if s.windows.here().is_none() {
         s.review_history.left.remove(&(id.to_owned(), tab));
     }
