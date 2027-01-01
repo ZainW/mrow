@@ -339,6 +339,8 @@ fn visual(p: &Pal, v: Visual) -> El {
         Visual::Inbox => inbox_rows(p),
         Visual::KeptComment => kept_comment(p),
         Visual::Search => search(p),
+        Visual::DiffLayouts => diff_layouts(p),
+        Visual::HideFiles => hide_files(p),
     }
 }
 
@@ -485,7 +487,8 @@ fn tab(p: &Pal, says: &str, filled: bool) -> El {
         .child(text(says.to_string()).font(ui(10.0, MEDIUM)).color(ink).single_line())
 }
 
-fn code_line(p: &Pal, number: &str, code: &str) -> El {
+fn code_line(p: &Pal, number: &str, sign: &str, code: &str) -> El {
+    let (fill, ink) = if sign == "+" { (p.added_line, p.green) } else { (p.removed_line, p.removed) };
     row()
         .w_full()
         .h(15.0)
@@ -493,10 +496,40 @@ fn code_line(p: &Pal, number: &str, code: &str) -> El {
         .gap(5.0)
         .center_y()
         .radius(3.0)
-        .fill(p.added_line)
+        .fill(fill)
         .child(text(number.to_string()).font(mono(10.0, 400.0)).color(p.secondary).single_line())
-        .child(text("+").font(mono(10.0, 400.0)).color(p.green).single_line())
+        .child(text(sign.to_string()).font(mono(10.0, 400.0)).color(ink).single_line())
         .child(text(code.to_string()).font(mono(11.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0))
+}
+
+fn diff_layouts(p: &Pal) -> El {
+    let modes = row().gap(4.0).child(tab(p, "Unified", true)).child(tab(p, "Inline", false)).child(tab(p, "Split", false));
+    col().w_full().h_full().px(14.0).justify_center().gap(4.0).child(modes).child(code_line(p, "28", "−", "flush(row)")).child(code_line(
+        p,
+        "28",
+        "+",
+        "flush(rows)",
+    ))
+}
+
+fn hide_files(p: &Pal) -> El {
+    let head = row().w_full().center_y().child(text("1 of 2 viewed").font(ui(11.0, MEDIUM)).color(p.secondary).grow(1.0)).child(tab(p, "Hide Files", false));
+    let file = |name: &'static str, viewed, added: &'static str, removed: &'static str| {
+        row()
+            .w_full()
+            .h(15.0)
+            .gap(6.0)
+            .center_y()
+            .child(if viewed {
+                filled_mark(&I::DISC, &I::SMALL_CHECK, p.green, p.well, 11.0)
+            } else {
+                el().size(11.0, 11.0).radius(5.5).border(1.0, p.tertiary)
+            })
+            .child(text(name).font(mono(11.0, 400.0)).color(p.text).grow(1.0).single_line())
+            .child(text(added).font(mono(11.0, MEDIUM)).color(p.green))
+            .child(text(removed).font(mono(11.0, MEDIUM)).color(p.removed))
+    };
+    col().w_full().h_full().px(14.0).justify_center().gap(4.0).child(head).child(file("export.rs", true, "+8", "−2")).child(file("job.rs", false, "+1", "−1"))
 }
 
 fn hunk_keys(p: &Pal) -> El {
@@ -558,7 +591,7 @@ fn hunk_ask(p: &Pal) -> El {
         .justify_center()
         .gap(5.0)
         .child(head)
-        .child(code_line(p, "28", "while let Some(rows) = self.next_batch()"))
+        .child(code_line(p, "28", "+", "while let Some(rows) = self.next_batch()"))
         .child(check)
 }
 
@@ -612,7 +645,7 @@ fn kept_comment(p: &Pal) -> El {
         .py(7.0)
         .justify_center()
         .gap(4.0)
-        .child(code_line(p, "28", "while let Some(rows) = self.next_batch()"))
+        .child(code_line(p, "28", "+", "while let Some(rows) = self.next_batch()"))
         .child(words)
         .child(buttons)
 }

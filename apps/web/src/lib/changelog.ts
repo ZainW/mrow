@@ -1,7 +1,7 @@
 export type ChangeItem = { text: string; pr?: number; breaking?: boolean }
 export type Release = { version: string; date: string; anchor: string; sections: { title: string; items: ChangeItem[] }[] }
 
-export type Visual = 'agent-edits' | 'themes' | 'reviewers' | 'shape' | 'panes' | 'hunk-keys' | 'hunk-ask' | 'inbox' | 'kept-comment' | 'search'
+export type Visual = 'agent-edits' | 'themes' | 'reviewers' | 'shape' | 'panes' | 'hunk-keys' | 'hunk-ask' | 'inbox' | 'kept-comment' | 'search' | 'diff-layouts' | 'hide-files'
 export type WhatsNew = {
   version: string
   headline: string

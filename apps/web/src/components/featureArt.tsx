@@ -243,6 +243,48 @@ const FOUND = [
 ]
 
 export function ReleaseArt({ visual }: { visual: Visual }) {
+  if (visual === 'diff-layouts') {
+    return (
+      <Art label="Unified selected beside Inline and Split. On line 28, flush(row) is removed and flush(rows) is added below it.">
+        <ul className="rel-rows rel-layouts">
+          <li>
+            <span className="rel-verdict on">Unified</span>
+            <span className="rel-verdict">Inline</span>
+            <span className="rel-verdict">Split</span>
+          </li>
+          <li className="rel-code rel-row-mono removed">
+            <span className="rel-row-note">28</span>− flush(row)
+          </li>
+          <li className="rel-code rel-row-mono">
+            <span className="rel-row-note">28</span>+ flush(rows)
+          </li>
+        </ul>
+      </Art>
+    )
+  }
+  if (visual === 'hide-files') {
+    return (
+      <Art label="Hide Files beside the count, 1 of 2 viewed. Under it, export.rs is checked and job.rs is still to read.">
+        <ul className="rel-rows rel-files">
+          <li>
+            <span className="rel-row-note">1 of 2 viewed</span>
+            <span className="rel-verdict">Hide Files</span>
+          </li>
+          {[
+            { name: 'export.rs', viewed: true, added: 8, removed: 2 },
+            { name: 'job.rs', viewed: false, added: 1, removed: 1 },
+          ].map((file) => (
+            <li key={file.name}>
+              <span className={file.viewed ? 'rel-viewed on' : 'rel-viewed'}>{file.viewed && '✓'}</span>
+              <span className="rel-row-mono">{file.name}</span>
+              <span className="rel-shape-add">+{file.added}</span>
+              <span className="rel-shape-del">−{file.removed}</span>
+            </li>
+          ))}
+        </ul>
+      </Art>
+    )
+  }
   if (visual === 'search') {
     return (
       <Art label="The header's Search field, with the command palette's keys on it. Under it, two requests the palette found: !214 on GitLab, Stream ledger exports, in To review, which is picked, and #39 on GitHub, Export the config, in Done.">

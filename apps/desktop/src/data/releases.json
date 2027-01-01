@@ -1,5 +1,29 @@
 [
   {
+    "version": "0.7.2",
+    "headline": "More room for the code",
+    "hero": null,
+    "features": [
+      {
+        "title": "Rune’s diff view in every review",
+        "body": "Rune’s diff view is no longer an experiment. In Changes, read removed lines above added ones in Unified, see changed words in place in Inline, or put the two versions side by side in Split.",
+        "visual": "diff-layouts"
+      },
+      {
+        "title": "Hide Files",
+        "body": "Press Hide Files in Changes to fold the list away. The code moves up to the toolbar, where you can still see how many files you’ve viewed. Show Files brings the list back.",
+        "visual": "hide-files"
+      }
+    ],
+    "also": [
+      "Mine and the counts beside your lists stay quick with hundreds of requests.",
+      "Mrow uses far less of the processor while an agent works in Ask.",
+      "The Linux download is about 31 MB, down from 111 MB.",
+      "On Linux, Mrow gives memory back when you move on from big pictures.",
+      "A comment you post on a line shows up right away on GitHub and GitLab."
+    ]
+  },
+  {
     "version": "0.7.1",
     "headline": "Search from the header",
     "hero": null,
