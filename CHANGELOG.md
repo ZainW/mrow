@@ -1,6 +1,79 @@
 # Changelog
 
 What changed in each release of the Mrow app.
+## 0.7.2 (2027-01-01)
+
+### New
+
+- Rune's diff view draws every diff in the Changes tab
+- Hide Files folds the Changes tab's file list to its toolbar
+
+### Fixed
+
+- A merge names the commit it's for, GitHub's reviewer search finds people, a thread refused twice shows as it is, and Ask isn't told pending comments as if they were sent
+- Selected text shows on a light theme
+- Return starts a new line in comments, review summaries and descriptions
+- A merge isn't sent over changes that loaded without their commit, or over a stack part whose commit wasn't known
+- A stack that stops leaves the next part's target branch alone, and Merge When Ready says what a later push does
+- Hunk headers, notes and other quiet text stay readable while they're selected
+- A viewed commit's title stays readable while it's selected
+- Saving a title or description no longer overwrites a description someone else changed while you were editing
+- A title, a closed request or a reviewer you just changed no longer flips back when an older refresh arrives
+- A request you left while it was loading shows its latest changes and comments when you come back after a refresh
+- A change the forge refuses goes back to what the last refresh brought, not to what was there before it
+- A description someone else saves in the same moment is no longer overwritten on GitLab 19.7 and later
+- A request opened just before a refresh no longer stays on the changes and comments kept from earlier
+- A change the forge refuses is no longer there again at the next launch
+- A thread you resolved no longer opens again when older comments arrive, and one the forge refuses shows as the forge has it, at the next launch too
+- A thread resolved and opened again at once is kept as it ended up, for the next launch
+- A description or comment of hundreds of sections folded inside one another no longer closes the app
+- A long comment of unfinished links, tags or picture sizes no longer freezes the review
+- A long comment whose links all share one long address no longer takes gigabytes of memory
+- The picture viewer has the pictures and diagrams the page shows, and no others
+- A long comment whose links share one long address no longer takes gigabytes of memory, however its labels are written
+- A link with no address is plain text, and no longer opens the project's page
+- Ask no longer stalls on a description of thousands of hidden comments
+- With previews on hover on, a long comment that names many requests draws in a fraction of the time
+- A relative link that starts with an escape, as `\_notes.md`, opens the right page
+- An equation stays one beside a long run of code in the same comment
+- In a comparison between checkpoints, V on the last file folds it there and not in All Changes
+- The next open thread is the one after the thread just resolved, never one above it
+- A search in the changes starts from where you are when they're in reading order
+- A comment in the review panel opens its own file from a comparison between checkpoints
+- The file you went to stays marked when a push adds files before it
+- During a comparison between checkpoints, Overview passes over the files the quick filter hides in All Changes
+- In a comparison between checkpoints, V no longer goes back to a file viewed there
+- Coming back to a review shows it where you left it
+- Coming back to lines you had unfolded in a review shows them still unfolded
+- A smooth-scrolling mouse scrolls at the screen's full rate on a Mac
+- A GitLab request that's ready to merge says so, and one with conflicts or behind its branch asks for you
+- Ask no longer keeps your computer busy when its agent isn’t installed or won’t start
+- Down no longer gets stuck in Mine between two folds of a stack that read the same
+- Windows that show the commits of different requests no longer stop each other from loading
+- The lists refresh a few seconds after your computer wakes, not up to 5 minutes later
+- Files in very large GitHub pull requests no longer look empty when GitHub leaves out their changes (#110)
+- Editing or deleting a GitLab comment you just submitted with a review can't change someone else's (#113)
+- With a request open in two windows, v marks the commit you're looking at in that window (#111)
+- V marks the file on screen after you jump to a change and scroll away from it (#115)
+- V marks the file on screen after you leave a change with Home, End, Page Up, Page Down or the arrows (#117)
+
+### Faster
+
+- The Linux download is about 31 MB instead of 111, with the debug info left out
+- Mrow no longer holds on to every picture you've looked at
+- Mrow gives memory back to Linux once you've moved on from big pictures
+- Mine stays quick when you have hundreds of requests
+- The counts beside your lists are quicker with hundreds of requests
+- Mine works out where your requests stand quicker with hundreds of them
+- Mrow uses far less of the processor while an agent works in Ask
+- GitHub or GitLab being slow no longer holds up the other one's requests
+- Typing in Settings → Accounts no longer stutters when gh or glab isn’t installed
+- A large request no longer freezes when it refreshes with Changes open
+- Changes stays where you left it when a refresh finds nothing new
+- Read a request's first commits while the rest load, with Show commits while they load in Settings → Experimental (#99)
+- A request you’ve read before shows its changes sooner after someone comments because Mrow skips downloading an unchanged diff
+- A comment you post on a line shows right away, on GitLab and GitHub (#112)
+
 ## 0.7.1 (2026-12-20)
 
 ### New

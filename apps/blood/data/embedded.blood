@@ -2,7 +2,7 @@
 namespace data.embedded
 
 /// `version` in apps/desktop/Cargo.toml.
-pub const VERSION: str = "0.7.1"
+pub const VERSION: str = "0.7.2"
 
 /// Which build of that version this is, counted up at each publish: `MROW_BUILD`, or 0.
 pub const BUILD: u64 = 0
