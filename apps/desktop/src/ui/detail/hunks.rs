@@ -13,12 +13,8 @@ pub(super) struct Cursor {
 }
 
 impl Cursor {
-    fn current(&self) -> Option<Place> {
-        self.aimed().or(self.top)
-    }
-
-    pub(super) fn aimed(&self) -> Option<Place> {
-        self.aim.map(|(place, _)| place)
+    fn marked(&self) -> Option<Place> {
+        self.aim.map(|(place, _)| place).or(self.top)
     }
 
     pub(super) fn clear(&mut self) {
@@ -36,12 +32,12 @@ impl Cursor {
     }
 
     pub(super) fn observe(&mut self, top: Option<Place>, user_turn: u64) -> bool {
-        let before = self.current();
+        let before = self.marked();
         self.top = top;
         if self.aim.is_some_and(|(place, aimed_at)| top == Some(place) || aimed_at != user_turn) {
             self.aim = None;
         }
-        before != self.current()
+        before != self.marked()
     }
 }
 
@@ -52,8 +48,19 @@ pub(super) fn aim_at_line(s: &mut App, id: &str, files: &[FileDiff], f: usize, l
     cursor.restore(place, user_turn);
 }
 
+/// The hunk jumped to, until the reader scrolls it off screen. Rune reports the rows on screen before the
+/// scroll that moved them, so `observe` can miss a scroll that ends there.
+pub(super) fn aimed(s: &App, id: &str) -> Option<Place> {
+    let (place, aimed_at) = s.spies.get(id)?.hunks.aim?;
+    (aimed_at == s.review_history.user_turn(id) || diff_view::hunk_on_screen(s, id, place)).then_some(place)
+}
+
+fn at(s: &App, id: &str) -> Option<Place> {
+    aimed(s, id).or_else(|| s.spies.get(id)?.hunks.top)
+}
+
 pub(super) fn is_current(s: &App, id: &str, f: usize, l: usize) -> bool {
-    s.spies.get(id).and_then(|spy| spy.hunks.current()) == Some((f, l))
+    at(s, id) == Some((f, l))
 }
 
 pub(super) fn header_mark(p: &Pal, picked: bool) -> Option<El> {
@@ -65,6 +72,8 @@ struct Changes<'a> {
     files: &'a Rc<Vec<FileDiff>>,
     commits: Option<&'a CommitSet>,
     spy: Option<&'a Spy>,
+    aimed: Option<Place>,
+    at: Option<Place>,
 }
 
 impl<'a> Changes<'a> {
@@ -82,13 +91,12 @@ impl<'a> Changes<'a> {
             Some(set) => &set.files,
             None => s.store.review_files(&item.id).and_then(Loadable::value).ok_or("The changes haven’t loaded yet.")?,
         };
-        Ok(Self { item, files, commits, spy: s.spies.get(&item.id) })
+        Ok(Self { item, files, commits, spy: s.spies.get(&item.id), aimed: aimed(s, &item.id), at: at(s, &item.id) })
     }
 
     fn file_index(&self) -> Option<usize> {
         let spy = self.spy?;
-        spy.hunks
-            .current()
+        self.at
             .map(|(f, _)| f)
             .or_else(|| if self.commits.is_some() { spy.top } else { spy.file.as_ref().map(|p| p.what).or(spy.aimed).or(spy.top) })
             .filter(|&f| f < self.files.len())
@@ -100,8 +108,7 @@ impl<'a> Changes<'a> {
     }
 
     fn hunk(&self) -> Result<Place, &'static str> {
-        self.spy
-            .and_then(|s| s.hunks.current())
+        self.at
             .filter(|&(f, l)| self.files.get(f).and_then(|file| file.lines.get(l)).is_some_and(|line| line.kind == LineKind::Hunk))
             .ok_or("Move to a hunk first.")
     }
@@ -114,7 +121,7 @@ impl<'a> Changes<'a> {
         if let Some(set) = self.commits {
             let commit = self
                 .spy
-                .and_then(|spy| spy.hunks.aimed().and_then(|(f, _)| set.owner.get(f).copied()).or(spy.commit_aimed).or(spy.commit))
+                .and_then(|spy| self.aimed.and_then(|(f, _)| set.owner.get(f).copied()).or(spy.commit_aimed).or(spy.commit))
                 .or_else(|| (!set.commits.is_empty()).then_some(0))
                 .ok_or("There are no commits to review.")?;
             if set.commits.get(commit).is_some_and(|c| matches!(c.files_read, crate::data::models::FilesRead::Waiting)) {
@@ -407,6 +414,55 @@ mod tests {
         rt.update(|s, tx| guide::ask_hunk(s, tx, false));
         let id = rt.state.store.selected_id.as_deref().unwrap();
         assert!(rt.state.ask.chat(id).unwrap().attachment.as_ref().unwrap().excerpt.contains("+second"));
+    }
+
+    /// Three files, the last two long enough that the third's first hunk can scroll off the bottom.
+    fn long(s: &mut App) {
+        prefs::update(|p| {
+            p.reading_order = false;
+            p.quick_filter_hidden.clear();
+        });
+        let mut files = crate::fixtures::filter_files(&["a.rs", "b.rs", "d.rs"]);
+        for file in &mut files[1..] {
+            file.diff.push_str("@@ -50,1 +50,80 @@\n");
+            (0..80).for_each(|i| file.diff.push_str(&format!("+extra line {i}\n")));
+            *file = file.clone().prepared();
+        }
+        let id = s.store.selected_id.clone().unwrap();
+        s.store.diffs.insert(id, Loadable::Loaded(Rc::new(files)));
+    }
+
+    /// Jumps to the first hunk of `d.rs`, scrolls back up by hand, and says which files `v` then marks.
+    fn viewed_after_scrolling_up(by: f32, precise: bool, drawn: bool) -> Vec<String> {
+        let mut rt = window(long);
+        rt.update(|s, tx| go(s, tx, Jump::Hunk(2, 0)));
+        settle(&mut rt);
+        assert_eq!(current(&rt.state), Ok((2, 0)));
+        rt.wheel_event(rune::WheelEvent::new(0.0, by).at(800.0, 500.0).precise(precise).notch(!precise));
+        (0..60).for_each(|_| _ = rt.frame(1.0 / 60.0));
+        let id = rt.state.store.selected_id.clone().unwrap();
+        assert_eq!(rt.state.spies[&id].top, Some(1), "b.rs is at the top");
+        // Rows just outside the view are drawn too.
+        let [_, top, _, height] = diff_view::tests::viewport_rect(&rt, &id);
+        let mark = rt.find("current-hunk").filter(|&(_, y)| (top..top + height).contains(&y));
+        assert_eq!(mark.is_some(), drawn, "the mark on d.rs's hunk");
+        press(&mut rt, "v");
+        let item = rt.state.store.selected().unwrap();
+        let files = rt.state.store.review_files(&id).unwrap().value().unwrap();
+        files.iter().filter(|file| guide::viewed(&rt.state, file, item) == Viewed::Yes).map(|file| file.path().to_owned()).collect()
+    }
+
+    #[test]
+    fn v_marks_the_file_on_screen_once_the_hunk_jumped_to_is_scrolled_away() {
+        let _serial = crate::test_support::serial();
+        assert_eq!(viewed_after_scrolling_up(600.0, true, false), ["b.rs"], "a trackpad");
+        assert_eq!(viewed_after_scrolling_up(600.0, false, false), ["b.rs"], "a wheel");
+    }
+
+    #[test]
+    fn v_marks_the_file_of_the_hunk_jumped_to_while_its_mark_is_on_screen() {
+        let _serial = crate::test_support::serial();
+        assert_eq!(viewed_after_scrolling_up(120.0, true, true), ["d.rs"]);
     }
 
     #[test]

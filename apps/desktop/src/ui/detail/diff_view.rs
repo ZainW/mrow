@@ -150,7 +150,7 @@ struct Shown {
     picked: Side,
     /// The revision right after a growth and the one to keep giving while it's still that, so Rune keeps the text selection.
     kept: Option<(u64, u64)>,
-    /// Each window's visible rows and the layout it last drew; only Commits v reads these.
+    /// Each window's visible rows and the layout it last drew; Commits v reads these, and whether a hunk is still on screen.
     readers: [Reader; 2],
 }
 
@@ -1413,6 +1413,12 @@ fn header_on(shown: &Shown, meta: DiffRowMeta) -> Option<usize> {
     shown.lines(meta.file)?.headers.get(h).copied().filter(|_| stands)
 }
 
+pub(super) fn hunk_on_screen(s: &App, id: &str, (f, l): hunks::Place) -> bool {
+    let Some(shown) = s.diff_view.shown.get(id) else { return false };
+    let Some(rows) = shown.readers[reader_slot(s)].rows.clone() else { return false };
+    rows.filter_map(|r| shown.diff.row_meta(r)).any(|m| shown.entries.file(m.file) == Some(f) && header_on(shown, m) == Some(l))
+}
+
 fn hunk_header(s: &App, page: &Page, f: usize, meta: DiffRowMeta, body: El) -> El {
     let id = &page.item.id;
     let Some(l) = s.diff_view.shown.get(id).and_then(|shown| header_on(shown, meta)) else { return body };
@@ -2622,7 +2628,7 @@ pub(crate) mod tests {
         (shown.files[f].id(), meta.old_line, meta.new_line)
     }
 
-    fn viewport_rect(rt: &Runtime<App>, id: &str) -> [f32; 4] {
+    pub fn viewport_rect(rt: &Runtime<App>, id: &str) -> [f32; 4] {
         let key = scroll_key(id);
         rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("scroll") && e.path.contains(&key)).expect("the list's scroll viewport").rect
     }
@@ -2770,8 +2776,7 @@ pub(crate) mod tests {
         assert_eq!(set.files[f].id(), "src/export/job.rs→src/export/job.rs");
         rt.update(move |s, tx| super::super::go(s, tx, super::super::Jump::Hunk(f, 0)));
         frames(&mut rt);
-        let spy = &rt.state.spies[&id];
-        assert_eq!(spy.hunks.aimed(), Some((f, 0)), "the hunk mark is on commit 3's copy");
+        assert_eq!(hunks::aimed(&rt.state, &id), Some((f, 0)), "the hunk mark is on commit 3's copy");
         rt.update(|s, _| crate::land_commits_reading(s, 1));
         frames(&mut rt);
         let set = rt.state.store.commits[&id].value().unwrap().clone();
@@ -3358,7 +3363,7 @@ pub(crate) mod tests {
                 let id = id(rt);
                 let p = place_of(rt, &id);
                 let top_commit = commit_for_row_key(&rt.state, &id, &p.top);
-                let aim = rt.state.spies.get(&id).and_then(|s| s.hunks.aimed()).and_then(|(f, _)| {
+                let aim = hunks::aimed(&rt.state, &id).and_then(|(f, _)| {
                     let set = rt.state.store.commits.get(&id)?.value()?;
                     set.owner.get(f).copied()
                 });
