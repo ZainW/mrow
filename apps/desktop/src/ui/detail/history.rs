@@ -54,6 +54,12 @@ impl State {
         }
     }
 
+    /// A key that moves the diff's cursor is the reader's turn too: Rune has the scroll that follows it as the app's.
+    pub(super) fn moved_by_key(&self, id: &str) {
+        let scroll = self.scrolls.borrow_mut().entry((id.to_owned(), Tab::Changes)).or_default().clone();
+        scroll.set(Scroll { user_turn: scroll.get().user_turn + 1, ..scroll.get() });
+    }
+
     pub(super) fn user_turn(&self, id: &str) -> u64 {
         self.turn_in(&(id.to_owned(), Tab::Changes))
     }

@@ -1040,6 +1040,9 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         DiffAction::Comment(range) => comment(s, tx, &id, range),
         _ => tx.instant(),
     }
+    if matches!(ev.key, Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Home | Key::End) {
+        s.review_history.moved_by_key(&id);
+    }
     true
 }
 
