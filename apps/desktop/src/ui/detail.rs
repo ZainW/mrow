@@ -1295,7 +1295,7 @@ pub fn step(s: &mut App, tx: &mut Tx, by: i64) -> bool {
         return true;
     }
     let files = s.store.review_files(&id).and_then(Loadable::value).cloned();
-    let from = s.spies.get(&id).and_then(|spy| spy.hunks.aimed().map(|(f, _)| f).or(spy.aimed).or(spy.top));
+    let from = s.spies.get(&id).and_then(|spy| hunks::aimed(s, &id).map(|(f, _)| f).or(spy.aimed).or(spy.top));
     if let (Some(files), Some(item)) = (&files, s.store.item(&id))
         && guide::applies(s, item, files)
     {
@@ -1429,9 +1429,7 @@ pub fn toggle_viewed(s: &mut App, tx: &mut Tx) -> bool {
         0 => "You’ve viewed every file.".to_string(),
         n => format!("You’ve viewed every file shown. {n} {} hidden by the quick filter.", if n == 1 { "file is" } else { "files are" }),
     };
-    let on = spy
-        .hunks
-        .aimed()
+    let on = hunks::aimed(s, &item.id)
         .map(|(f, _)| f)
         .or(spy.file.map(|p| p.what))
         .or(spy.aimed)

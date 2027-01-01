@@ -366,7 +366,7 @@ pub(super) fn here(s: &App, id: &str) -> Option<usize> {
     if own.is_none() && (early || prefs::read(|p| p.experimental_commits_while_loading)) {
         return None;
     }
-    let hunk_commit = spy.hunks.aimed().and_then(|(f, _)| s.store.commits.get(id)?.value()?.owner.get(f).copied());
+    let hunk_commit = hunks::aimed(s, id).and_then(|(f, _)| s.store.commits.get(id)?.value()?.owner.get(f).copied());
     hunk_commit.or(spy.commit_aimed).or(if spy.landed.is_some() { own } else { spy.commit })
 }
 
