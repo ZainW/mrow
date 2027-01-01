@@ -1334,7 +1334,6 @@ static CFDictionaryRef create_font_attrs(CTFontRef font, CTParagraphStyleRef pst
     if (zero_kern) CFRelease(zero_kern);
     return attrs;
 }
-}
 
 // Releases every cached multiline frame and drops its text copies.
 static void txb_frame_cache_clear(UiMetal *m) {
