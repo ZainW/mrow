@@ -1,7 +1,7 @@
 namespace ui.live_box_tests
 
 @derive(Copy)
-struct Model { meter: bool = true, invalid: bool = false }
+pub struct Model { pub meter: bool = true, pub invalid: bool = false }
 
 priv fn model_draw(s: Model, mut v: ui.View<u64>) {
     let meter_ok = true
@@ -39,11 +39,11 @@ priv fn model_on(mut s: Model, move msg: u64, move cmds: ui.Cmds<u64>) -> ui.Cmd
     cmds
 }
 
-fn channel(fb: ui.engine.FrameBuffers, i: u64, c: u64) -> f32 { std.simd.f16x4.to_array(fb.quads[i].fill)[c].to_f32() }
-fn width(fb: ui.engine.FrameBuffers, i: u64) -> f32 { std.simd.f32x4.to_array(fb.quads[i].rect)[2] }
+pub fn channel(fb: ui.engine.FrameBuffers, i: u64, c: u64) -> f32 { std.simd.f16x4.to_array(fb.quads[i].fill)[c].to_f32() }
+pub fn width(fb: ui.engine.FrameBuffers, i: u64) -> f32 { std.simd.f32x4.to_array(fb.quads[i].rect)[2] }
 
 @budget(max_heap_allocs: 0)
-fn refresh(mut fb: ui.engine.FrameBuffers, boxes: Vec<ui.LiveBox>) {
+priv fn refresh(mut fb: ui.engine.FrameBuffers, boxes: Vec<ui.LiveBox>) {
     for _ in 0..32 { assert fb.apply_live(boxes.view_of()) }
 }
 
@@ -89,7 +89,7 @@ test "live fills patch even transparent boxes without changing interaction or ac
     assert sh.core.fb.apply_live([]) && sh.core.fb.quads.len() == 1
 }
 
-fn sample(width: f32) -> ui.LiveBox {
+pub fn sample(width: f32) -> ui.LiveBox {
     ui.LiveBox { fill: ui.Color { r: 0.25, g: 0.5, b: 1.0, a: 1.0 }, rect: .Some(ui.Rect.new(0.0, 0.0, width, 12.0)) }
 }
 
@@ -217,9 +217,9 @@ test "invalid presented geometry and a capsule radius too large for the GPU fail
 }
 
 @derive(Copy)
-struct MeterStrip { extra: bool = false }
+priv struct MeterStrip { extra: bool = false }
 
-fn label(mut v: ui.View<u64>, key: str, offset: f32) {
+priv fn label(mut v: ui.View<u64>, key: str, offset: f32) {
     v.text_box(key, key, .Fixed(20.0), .Fill, ui.StyleId.none())
     assert v.slide_text(0.0, offset, offset + 1.0)
 }
@@ -305,7 +305,7 @@ test "a memo that binds an earlier node must rerun its producer" {
 }
 
 @derive(Copy)
-struct Levels {}
+priv struct Levels {}
 
 priv fn levels_draw(s: Levels, mut v: ui.View<u64>) {
     v.scroll("levels", ui.Box { gap: 4.0 }, |mut v| {

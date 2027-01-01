@@ -4,24 +4,24 @@
 /// `QuadInst.radii` (`[TL, TR, BR, BL]`) with smooth glass/shadow midlines, and `PRESENT_SYNC_TX`.
 namespace ui.quick_wins_tests
 
-fn srgb_u8_to_lin(u: u8) -> f32 {
+priv fn srgb_u8_to_lin(u: u8) -> f32 {
     let c = u.to_f32() / 255.0
     if c <= 0.04045 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) }
 }
 
-fn lin_to_srgb(l: f32) -> f32 {
+priv fn lin_to_srgb(l: f32) -> f32 {
     if l <= 0.0031308 { l * 12.92 } else { 1.055 * std.f32.pow(l, 1.0 / 2.4) - 0.055 }
 }
 
-fn srgb_lightness(r: u8, g: u8, b: u8) -> f32 {
+priv fn srgb_lightness(r: u8, g: u8, b: u8) -> f32 {
     lin_to_srgb(0.2126 * srgb_u8_to_lin(r) + 0.7152 * srgb_u8_to_lin(g) + 0.0722 * srgb_u8_to_lin(b))
 }
 
-fn abs_diff_u8(a: u8, b: u8) -> f32 {
+priv fn abs_diff_u8(a: u8, b: u8) -> f32 {
     if a >= b { (a - b).to_f32() } else { (b - a).to_f32() }
 }
 
-fn perceptual_ink_weight(bgra: buf<u8>, npx: u64, bg_r: u8, bg_g: u8, bg_b: u8, fg_r: u8, fg_g: u8, fg_b: u8) -> f32 {
+priv fn perceptual_ink_weight(bgra: buf<u8>, npx: u64, bg_r: u8, bg_g: u8, bg_b: u8, fg_r: u8, fg_g: u8, fg_b: u8) -> f32 {
     let bg_y = srgb_lightness(bg_r, bg_g, bg_b)
     let fg_y = srgb_lightness(fg_r, fg_g, fg_b)
     let denom = (fg_y - bg_y).abs()
@@ -40,7 +40,7 @@ fn perceptual_ink_weight(bgra: buf<u8>, npx: u64, bg_r: u8, bg_g: u8, bg_b: u8, 
     sum
 }
 
-fn render_polarity_weight(mut sh: ui.Window, mut px: buf<u8>, sample: str, pol: u8, bg_r: u8, bg_g: u8, bg_b: u8, fg_r: u8, fg_g: u8, fg_b: u8) -> f32 needs { ui.WindowHost } {
+priv fn render_polarity_weight(mut sh: ui.Window, mut px: buf<u8>, sample: str, pol: u8, bg_r: u8, bg_g: u8, bg_b: u8, fg_r: u8, fg_g: u8, fg_b: u8) -> f32 needs { ui.WindowHost } {
     sh.core.fb.clear()
     let bg = ui.Color.srgb(bg_r, bg_g, bg_b, 1.0)
     sh.core.fb.quads.push(ui.engine.quad(ui.Rect.new(0.0, 0.0, 360.0, 48.0), ui.Rect.zero(), ui.engine.QUAD_RECT, 0u32, 0.0, 0.0, bg, ui.Color.clear(), 0.0, 0.0, 0.0, 1.0))
@@ -56,11 +56,7 @@ fn render_polarity_weight(mut sh: ui.Window, mut px: buf<u8>, sample: str, pol: 
     perceptual_ink_weight(px, 720u64 * 96u64, bg_r, bg_g, bg_b, fg_r, fg_g, fg_b)
 }
 
-@derive(Copy)
-struct PolarityProbeApp {}
-
-priv fn polarity_probe_app_draw(s: PolarityProbeApp, mut v: ui.View<u64>) {
-    let _ = s
+priv fn polarity_probe_app_draw(_s: (), mut v: ui.View<u64>) {
     v.col("root", ui.Box { gap: 4.0 }, |mut v| {
         // Run 0: theme Faint ink (#73787F in both Dark and Light themes) over theme Base.
         let faint_st = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x73787fu32, 1.0)) })
@@ -81,24 +77,19 @@ priv fn polarity_probe_app_draw(s: PolarityProbeApp, mut v: ui.View<u64>) {
 }
 
 test "encode_gpu_stamps_run_polarity_from_backdrop_and_theme" {
-    let app = PolarityProbeApp {}
-    let text = ui.OutlineText {}
-
-    let w_dark = ui.Scene.open<u64>(16, 320.0, 120.0)
-    let sh_dark = ui.Window.headless(.Dark)
-    let _ = w_dark.step_with(app, mut sh_dark, text, polarity_probe_app_draw)
-    assert sh_dark.core.fb.runs.len() == 3u64
-    assert (sh_dark.core.fb.runs[0u64].align & 48u8) == ui.engine.RUN_ON_DARK
-    assert (sh_dark.core.fb.runs[1u64].align & 48u8) == ui.engine.RUN_ON_DARK
-    assert (sh_dark.core.fb.runs[2u64].align & 48u8) == ui.engine.RUN_ON_LIGHT
-
-    let w_light = ui.Scene.open<u64>(16, 320.0, 120.0)
-    let sh_light = ui.Window.headless(.Light)
-    let _ = w_light.step_with(app, mut sh_light, text, polarity_probe_app_draw)
-    assert sh_light.core.fb.runs.len() == 3u64
-    assert (sh_light.core.fb.runs[0u64].align & 48u8) == ui.engine.RUN_ON_LIGHT
-    assert (sh_light.core.fb.runs[1u64].align & 48u8) == ui.engine.RUN_ON_DARK
-    assert (sh_light.core.fb.runs[2u64].align & 48u8) == ui.engine.RUN_ON_LIGHT
+    for (th, want_faint, label) in [
+        (ui.tokens.Theme.Dark, ui.engine.RUN_ON_DARK, "dark"),
+        (ui.tokens.Theme.Light, ui.engine.RUN_ON_LIGHT, "light"),
+    ] {
+        let w = ui.Scene.open<u64>(16, 320.0, 120.0)
+        let sh = ui.Window.headless(th)
+        let _ = w.step_with((), mut sh, ui.OutlineText {}, polarity_probe_app_draw)
+        std.test.assert_msg(sh.core.fb.runs.len() == 3u64, "$label len")
+        let want = [want_faint, ui.engine.RUN_ON_DARK, ui.engine.RUN_ON_LIGHT]
+        for i in 0..3u64 {
+            std.test.assert_msg((sh.core.fb.runs[i].align & 48u8) == want[i], "$label run $i")
+        }
+    }
 }
 
 test "quick_wins_2polarity_radii_and_sync_tx" {
@@ -228,11 +219,15 @@ priv fn assert_icon_bits(a: ui.engine.IconRun, b: ui.engine.IconRun) {
     for i in 0..4u64 { assert a.rgba[i] == b.rgba[i] }
 }
 
-priv fn assert_color_bits(a: ui.Color, b: ui.Color) {
-    assert a.r.to_bits() == b.r.to_bits()
-    assert a.g.to_bits() == b.g.to_bits()
-    assert a.b.to_bits() == b.b.to_bits()
-    assert a.a.to_bits() == b.a.to_bits()
+priv fn encode_frame(decl: Decl, shown: Shown, theme: ui.tokens.Theme) -> FrameBuffers {
+    let fb = FrameBuffers.new()
+    fb.ensure_for(decl, shown)
+    encode_gpu(decl, shown, theme, mut fb)
+    fb
+}
+
+priv fn white_run(rect: ui.Rect, off: u32, len: u32, align: u8) -> TextRun {
+    text_run(rect, ui.Rect.zero(), off, len, 14.0, ui.FACE_REGULAR, align, 255, 255, 255, 255)
 }
 
 test "checks ui.Theme defaults, ink bytes, and button hover/press fill resolution" {
@@ -303,11 +298,7 @@ test "checks ui.Theme defaults, ink bytes, and button hover/press fill resolutio
     assert dark_pal.bg != light_pal.bg && dark_pal.text != light_pal.text
 }
 
-@derive(Copy)
-priv struct TransparentFocusApp {}
-
-priv fn transparent_focus_app_draw(s: TransparentFocusApp, mut v: ui.View<u64>) {
-    let _ = s
+priv fn transparent_focus_app_draw(_s: (), mut v: ui.View<u64>) {
     let nan = std.f32.from_bits(0x7fc0_0000u32)
     v.col("root", ui.Box { gap: 4.0 }, |mut v| {
         let clear_st = v.style(ui.Style {
@@ -329,14 +320,12 @@ priv fn transparent_focus_app_draw(s: TransparentFocusApp, mut v: ui.View<u64>) 
 }
 
 test "keeps focus ring on transparent box and skips invisible surfaces" {
-    let app = TransparentFocusApp {}
-    let text = ui.OutlineText {}
     let target_id = ui.key("root").child("clear_focus")
     for th in [ui.tokens.Theme.Dark, ui.tokens.Theme.Light] {
         let w = ui.Scene.open<u64>(16, 200.0, 120.0)
         w.prefer(.Instant)
         let sh = ui.Window.headless(th)
-        let _ = w.step_with(app, mut sh, text, transparent_focus_app_draw)
+        let _ = w.step_with((), mut sh, ui.OutlineText {}, transparent_focus_app_draw)
         assert sh.core.fb.quads.len() == 0u64
         assert sh.core.fb.glass_layers == 0u8
 
@@ -365,10 +354,7 @@ test "keeps focus ring on transparent box and skips invisible surfaces" {
     }
 }
 
-@derive(Copy)
-priv struct ZeroSquircleApp {}
-
-priv fn zero_squircle_app_draw(_s: ZeroSquircleApp, mut v: ui.View<u64>) {
+priv fn zero_squircle_app_draw(_s: (), mut v: ui.View<u64>) {
     v.col("root", ui.Box.fill(), |mut v| {
         let st = v.style(ui.Style { bg: .Some(ui.Theme.dark().accent), radius: 8.0, squircle: true, overlay: true, frost: 0.5 })
         v.col("bar", ui.Box { style: st, w: .Fixed(120.0), h: .Fixed(0.0) }, |mut _v| {})
@@ -379,7 +365,7 @@ test "emit_surface skips zero-area and NaN bounds so squircles emit no hairline 
     let w = ui.Scene.open<u64>(8, 200.0, 120.0)
     w.prefer(.Instant)
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let _ = w.step_with(ZeroSquircleApp {}, mut sh, ui.OutlineText {}, zero_squircle_app_draw)
+    let _ = w.step_with((), mut sh, ui.OutlineText {}, zero_squircle_app_draw)
     assert sh.core.fb.quads.len() == 0u64
     assert sh.core.fb.glass_layers == 0u8
     let .Some(bi) = w.slab.shown.find(ui.key("root").child("bar")) else { assert false; return }
@@ -393,11 +379,7 @@ test "emit_surface skips zero-area and NaN bounds so squircles emit no hairline 
     assert fb.quads.len() == 0u64 && fb.glass_layers == 0u8 && bands.ov.band == 0u32 && bands.ov.count == 1u32
 }
 
-@derive(Copy)
-priv struct PolarityTieApp {}
-
-priv fn polarity_tie_app_draw(s: PolarityTieApp, mut v: ui.View<u64>) {
-    let _ = s
+priv fn polarity_tie_app_draw(_s: (), mut v: ui.View<u64>) {
     let bg = ui.Color { r: 0.25, g: 0.25, b: 0.25, a: 1.0 }
     let darker = ui.Color { r: 0.25, g: std.f32.from_bits(bg.g.to_bits() - 1u32), b: 0.25, a: 1.0 }
     let lighter = ui.Color { r: 0.25, g: std.f32.from_bits(bg.g.to_bits() + 1u32), b: 0.25, a: 1.0 }
@@ -416,11 +398,9 @@ priv fn polarity_tie_app_draw(s: PolarityTieApp, mut v: ui.View<u64>) {
 }
 
 test "preserves strict less-than run polarity tie semantics" {
-    let app = PolarityTieApp {}
-    let text = ui.OutlineText {}
     let w = ui.Scene.open<u64>(16, 240.0, 120.0)
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let _ = w.step_with(app, mut sh, text, polarity_tie_app_draw)
+    let _ = w.step_with((), mut sh, ui.OutlineText {}, polarity_tie_app_draw)
     assert sh.core.fb.runs.len() == 4u64
     assert (sh.core.fb.runs[0u64].align & 48u8) == RUN_ON_DARK
     assert (sh.core.fb.runs[1u64].align & 48u8) == RUN_ON_LIGHT
@@ -428,11 +408,7 @@ test "preserves strict less-than run polarity tie semantics" {
     assert (sh.core.fb.runs[3u64].align & 48u8) == RUN_ON_DARK
 }
 
-@derive(Copy)
-priv struct PaletteFrameApp {}
-
-priv fn palette_frame_app_draw(s: PaletteFrameApp, mut v: ui.View<u64>) {
-    let _ = s
+priv fn palette_frame_app_draw(_s: (), mut v: ui.View<u64>) {
     let card_bg = ui.Color.from_rgb(0x18181bu32, 1.0)
     let btn_bg = ui.Color.from_rgb(0x27272au32, 1.0)
     let kw_col = ui.Color.from_rgb(0x93baedu32, 1.0)
@@ -457,8 +433,6 @@ priv fn palette_frame_app_draw(s: PaletteFrameApp, mut v: ui.View<u64>) {
 }
 
 test "matches FrameBuffers records bit-for-bit across colors, border defaults, clear border, and icons" {
-    let app = PaletteFrameApp {}
-    let text = ui.OutlineText {}
     let card_id = ui.key("root").child("card")
     let btn_id = card_id.child("btn")
     let lbl_id = card_id.child("lbl")
@@ -471,7 +445,7 @@ test "matches FrameBuffers records bit-for-bit across colors, border defaults, c
         let w = ui.Scene.open<u64>(32, 260.0, 100.0)
         w.prefer(.Instant)
         let sh = ui.Window.headless(th)
-        let _ = w.step_with(app, mut sh, text, palette_frame_app_draw)
+        let _ = w.step_with((), mut sh, ui.OutlineText {}, palette_frame_app_draw)
         let grown = FrameBuffers.empty()
         grown.ensure_for(w.slab.v.decl, w.slab.shown)
         let fresh = FrameBuffers.new()
@@ -521,10 +495,7 @@ priv enum FieldTintMsg { Noop, Press, Edit }
 
 priv fn field_tint_edit(move _c: ui.FieldChange) -> FieldTintMsg { .Edit }
 
-@derive(Copy)
-priv struct FieldTintApp {}
-
-priv fn field_tint_app_draw(_s: FieldTintApp, mut v: ui.View<FieldTintMsg>) {
+priv fn field_tint_app_draw(_s: (), mut v: ui.View<FieldTintMsg>) {
     v.col("root", ui.Box { w: .Fixed(220.0), h: .Fixed(140.0), gap: 6.0 }) { mut v =>
         let bg = ui.Color.from_rgb(0x16181cu32, 1.0)
         let tf_st = v.style(ui.Style { bg: .Some(bg) })
@@ -536,68 +507,53 @@ priv fn field_tint_app_draw(_s: FieldTintApp, mut v: ui.View<FieldTintMsg>) {
 }
 
 test "focused and hovered explicit Style.bg stays exact on both TextField and button" {
-    let app = FieldTintApp {}
     let w = ui.Scene.open<FieldTintMsg>(32, 220.0, 140.0)
     let sh = ui.FakeShell {}
     w.prefer(.Instant)
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, field_tint_app_draw)
+    let _ = w.step_with((), mut sh, ui.OutlineText {}, field_tint_app_draw)
 
     let root = ui.Id.root().child("root")
     let .Some(tf_ix) = w.slab.v.decl.find(root.child("tf_bg")) else { assert false; return }
     let .Some(tf_none_ix) = w.slab.v.decl.find(root.child("tf_none")) else { assert false; return }
     let .Some(btn_ix) = w.slab.v.decl.find(root.child("btn_bg")) else { assert false; return }
 
-    let fb_rest = ui.engine.FrameBuffers.new()
-    fb_rest.ensure_for(w.slab.v.decl, w.slab.shown)
     w.slab.shown.focus_visible = true
     w.slab.shown.state[tf_ix.to_u64()] = 0u8
     w.slab.shown.state[btn_ix.to_u64()] = 0u8
-    ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, ui.tokens.Theme.Dark, mut fb_rest)
+    let fb_rest = encode_frame(w.slab.v.decl, w.slab.shown, .Dark)
     assert fb_rest.quads.len() == 3u64
-    let rest_tf_fill = std.simd.f16x4.to_array(fb_rest.quads[0u64].fill)
-    let rest_none_fill = std.simd.f16x4.to_array(fb_rest.quads[1u64].fill)
-    let rest_btn_fill = std.simd.f16x4.to_array(fb_rest.quads[2u64].fill)
     // Unstyled TextField (.None) still receives the theme default resting fill (non-clear).
-    assert rest_none_fill[3u64].to_f32() > 0.0
+    assert std.simd.f16x4.to_array(fb_rest.quads[1u64].fill)[3u64].to_f32() > 0.0
 
     // Focusing + hovering explicit-bg controls without hover_bg/pressed_bg keeps both fills bit-identical.
-    let fb_hot = ui.engine.FrameBuffers.new()
-    fb_hot.ensure_for(w.slab.v.decl, w.slab.shown)
     w.slab.shown.state[tf_ix.to_u64()] = ui.engine.FOCUS | ui.engine.HOVER
     w.slab.shown.state[tf_none_ix.to_u64()] = 0u8
     w.slab.shown.state[btn_ix.to_u64()] = ui.engine.FOCUS | ui.engine.HOVER
-    ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, ui.tokens.Theme.Dark, mut fb_hot)
+    let fb_hot = encode_frame(w.slab.v.decl, w.slab.shown, .Dark)
     assert fb_hot.quads.len() == 3u64
-    let hot_tf_fill = std.simd.f16x4.to_array(fb_hot.quads[0u64].fill)
-    let hot_btn_fill = std.simd.f16x4.to_array(fb_hot.quads[2u64].fill)
-    for k in 0..4u64 {
-        assert hot_tf_fill[k].to_f32().to_bits() == rest_tf_fill[k].to_f32().to_bits()
-        assert hot_btn_fill[k].to_f32().to_bits() == rest_btn_fill[k].to_f32().to_bits()
-    }
+    assert_f16x4_bits(fb_hot.quads[0u64].fill, fb_rest.quads[0u64].fill)
+    assert_f16x4_bits(fb_hot.quads[2u64].fill, fb_rest.quads[2u64].fill)
 }
 
 test "ShellCore.sync_moving_run_loose loosens only moved shift-zero runs while active and restores on rest" {
     let core = ui.engine.ShellCore.new(0u64, ui.tokens.Theme.Dark)
-    let clip = ui.Rect.zero()
-    let mk = 14.0
+    let row_run: fn(f32, u32) -> TextRun = { y, off =>
+        white_run(ui.Rect.new(10.0, y, 60.0, 18.0), off, 5, 0)
+    }
     // Frame 1 (active=true): baseline — nothing auto-loosened.
-    let still0 = ui.engine.text_run(ui.Rect.new(10.0, 20.0, 60.0, 18.0), clip, 0u32, 5u32, mk, ui.FACE_REGULAR, 0u8, 255u8, 255u8, 255u8, 255u8)
-    let move0 = ui.engine.text_run(ui.Rect.new(10.0, 100.0, 60.0, 18.0), clip, 5u32, 5u32, mk, ui.FACE_REGULAR, 0u8, 255u8, 255u8, 255u8, 255u8)
-    let shifted0 = ui.engine.text_run(ui.Rect.new(10.0, 140.0, 60.0, 18.0), clip, 10u32, 5u32, mk, ui.FACE_REGULAR, 0u8, 255u8, 255u8, 255u8, 255u8).shifted(0.0, 0.5, 0.0)
-    let custom0 = ui.engine.text_run(ui.Rect.new(10.0, 180.0, 60.0, 18.0), clip, 15u32, 5u32, mk, ui.FACE_REGULAR, 0u8, 255u8, 255u8, 255u8, 255u8).shifted(0.0, 0.0, 0.4)
-    core.fb.runs.push(still0)
-    core.fb.runs.push(move0)
-    core.fb.runs.push(shifted0)
-    core.fb.runs.push(custom0)
+    core.fb.runs.push(row_run(20.0, 0))
+    core.fb.runs.push(row_run(100.0, 5))
+    core.fb.runs.push(row_run(140.0, 10).shifted(0.0, 0.5, 0.0))
+    core.fb.runs.push(row_run(180.0, 15).shifted(0.0, 0.0, 0.4))
     core.sync_moving_run_loose(true)
     assert core.fb.runs[0u64].loose == 0.0 && core.fb.runs[1u64].loose == 0.0
     assert core.fb.runs[2u64].loose == 0.0 && core.fb.runs[3u64].loose == 0.4
 
     // Frame 2 (active=true): warm, move runs 1/2/3 by 0.35 pt vertically; only run 1 (shift==0, loose==0) becomes 1.0.
     let a0 = std.perf.heap_allocs()
-    core.fb.runs[1u64] = ui.engine.text_run(ui.Rect.new(10.0, 100.35, 60.0, 18.0), clip, 5u32, 5u32, mk, ui.FACE_REGULAR, 0u8, 255u8, 255u8, 255u8, 255u8)
-    core.fb.runs[2u64] = ui.engine.text_run(ui.Rect.new(10.0, 140.35, 60.0, 18.0), clip, 10u32, 5u32, mk, ui.FACE_REGULAR, 0u8, 255u8, 255u8, 255u8, 255u8).shifted(0.0, 0.5, 0.0)
-    core.fb.runs[3u64] = ui.engine.text_run(ui.Rect.new(10.0, 180.35, 60.0, 18.0), clip, 15u32, 5u32, mk, ui.FACE_REGULAR, 0u8, 255u8, 255u8, 255u8, 255u8).shifted(0.0, 0.0, 0.4)
+    core.fb.runs[1u64] = row_run(100.35, 5)
+    core.fb.runs[2u64] = row_run(140.35, 10).shifted(0.0, 0.5, 0.0)
+    core.fb.runs[3u64] = row_run(180.35, 15).shifted(0.0, 0.0, 0.4)
     core.sync_moving_run_loose(true)
     assert std.perf.heap_allocs() == a0
     assert core.fb.runs[0u64].loose == 0.0
@@ -615,8 +571,8 @@ test "ShellCore.sync_moving_run_loose loosens only moved shift-zero runs while a
     assert std.perf.heap_allocs() == a0
 
     // Frame 5 (active=true after run count changes): does not confuse shifted indices on the insert frame.
-    core.fb.runs.push(ui.engine.text_run(ui.Rect.new(10.0, 220.0, 60.0, 18.0), clip, 20u32, 5u32, mk, ui.FACE_REGULAR, 0u8, 255u8, 255u8, 255u8, 255u8))
-    core.fb.runs[1u64] = ui.engine.text_run(ui.Rect.new(10.0, 105.0, 60.0, 18.0), clip, 5u32, 5u32, mk, ui.FACE_REGULAR, 0u8, 255u8, 255u8, 255u8, 255u8)
+    core.fb.runs.push(row_run(220.0, 20))
+    core.fb.runs[1u64] = row_run(105.0, 5)
     core.sync_moving_run_loose(true)
     assert core.fb.runs[1u64].loose == 0.0 && core.fb.runs[4u64].loose == 0.0
     core.restore_auto_loose()
@@ -626,7 +582,7 @@ test "ShellCore.sync_moving_run_loose loosens only moved shift-zero runs while a
     // untouched), while a subsequent active re-present without encode re-applies 1.0.
     core.fb.runs.truncate(4u64)
     core.sync_moving_run_loose(true) // baseline at count 4
-    core.fb.runs[1u64] = ui.engine.text_run(ui.Rect.new(10.0, 106.0, 60.0, 18.0), clip, 5u32, 5u32, mk, ui.FACE_REGULAR, 0u8, 255u8, 255u8, 255u8, 255u8)
+    core.fb.runs[1u64] = row_run(106.0, 5)
     let a1 = std.perf.heap_allocs()
     core.sync_moving_run_loose(true)
     assert core.fb.runs[1u64].loose == 1.0
@@ -646,39 +602,31 @@ test "ShellCore.sync_moving_run_loose loosens only moved shift-zero runs while a
     // Empty reset clears tracked history cleanly.
     core.fb.runs.clear()
     core.sync_moving_run_loose(true)
-    core.fb.runs.push(ui.engine.text_run(ui.Rect.new(10.0, 20.0, 60.0, 18.0), clip, 0u32, 5u32, mk, ui.FACE_REGULAR, 0u8, 255u8, 255u8, 255u8, 255u8))
+    core.fb.runs.push(row_run(20.0, 0))
     core.sync_moving_run_loose(true)
     assert core.fb.runs[0u64].loose == 0.0
 
     // Single-line height-only and centered/right-aligned width-only animations loosen; multiline
     // height-only expansion (top-anchored) and byte_len/size/face mismatches or NaN/Inf stay 0.0.
     core.fb.runs.clear()
-    let sl_h = ui.engine.text_run(ui.Rect.new(0.0, 10.0, 80.0, 20.0), clip, 0u32, 4u32, mk, ui.FACE_REGULAR, 0u8, 255u8, 255u8, 255u8, 255u8)
-    let ml_h = ui.engine.text_run(ui.Rect.new(0.0, 10.0, 80.0, 40.0), clip, 0u32, 4u32, mk, ui.FACE_REGULAR, 0u8, 255u8, 255u8, 255u8, 255u8)
-    let ctr_w = ui.engine.text_run(ui.Rect.new(0.0, 60.0, 80.0, 20.0), clip, 0u32, 4u32, mk, ui.FACE_REGULAR, 1u8, 255u8, 255u8, 255u8, 255u8)
-    let rt_w = ui.engine.text_run(ui.Rect.new(0.0, 90.0, 80.0, 20.0), clip, 0u32, 4u32, mk, ui.FACE_REGULAR, 2u8, 255u8, 255u8, 255u8, 255u8)
-    let mism = ui.engine.text_run(ui.Rect.new(0.0, 120.0, 80.0, 20.0), clip, 0u32, 4u32, mk, ui.FACE_REGULAR, 0u8, 255u8, 255u8, 255u8, 255u8)
-    let nan_r = ui.engine.text_run(ui.Rect.new(0.0, 150.0, 80.0, 20.0), clip, 0u32, 4u32, mk, ui.FACE_REGULAR, 0u8, 255u8, 255u8, 255u8, 255u8)
-    core.fb.runs.push(sl_h)
-    core.fb.runs.push(ml_h)
-    core.fb.runs.push(ctr_w)
-    core.fb.runs.push(rt_w)
-    core.fb.runs.push(mism)
-    core.fb.runs.push(nan_r)
+    core.fb.runs.push(white_run(ui.Rect.new(0.0, 10.0, 80.0, 20.0), 0, 4, 0))
+    core.fb.runs.push(white_run(ui.Rect.new(0.0, 10.0, 80.0, 40.0), 0, 4, 0))
+    core.fb.runs.push(white_run(ui.Rect.new(0.0, 60.0, 80.0, 20.0), 0, 4, 1))
+    core.fb.runs.push(white_run(ui.Rect.new(0.0, 90.0, 80.0, 20.0), 0, 4, 2))
+    core.fb.runs.push(white_run(ui.Rect.new(0.0, 120.0, 80.0, 20.0), 0, 4, 0))
+    core.fb.runs.push(white_run(ui.Rect.new(0.0, 150.0, 80.0, 20.0), 0, 4, 0))
     core.sync_moving_run_loose(true)
-    core.fb.runs[0u64] = ui.engine.text_run(ui.Rect.new(0.0, 10.0, 80.0, 20.6), clip, 0u32, 4u32, mk, ui.FACE_REGULAR, 0u8, 255u8, 255u8, 255u8, 255u8)
-    core.fb.runs[1u64] = ui.engine.text_run(ui.Rect.new(0.0, 10.0, 80.0, 60.0), clip, 0u32, 4u32, mk, ui.FACE_REGULAR, 0u8, 255u8, 255u8, 255u8, 255u8)
-    core.fb.runs[2u64] = ui.engine.text_run(ui.Rect.new(0.0, 60.0, 80.6, 20.0), clip, 0u32, 4u32, mk, ui.FACE_REGULAR, 1u8, 255u8, 255u8, 255u8, 255u8)
-    core.fb.runs[3u64] = ui.engine.text_run(ui.Rect.new(0.0, 90.0, 80.6, 20.0), clip, 0u32, 4u32, mk, ui.FACE_REGULAR, 2u8, 255u8, 255u8, 255u8, 255u8)
-    core.fb.runs[4u64] = ui.engine.text_run(ui.Rect.new(5.0, 125.0, 80.0, 20.0), clip, 0u32, 5u32, mk, ui.FACE_REGULAR, 0u8, 255u8, 255u8, 255u8, 255u8)
-    core.fb.runs[5u64] = ui.engine.text_run(ui.Rect.new(0.0 / 0.0, 150.0, 80.0, 20.0), clip, 0u32, 4u32, mk, ui.FACE_REGULAR, 0u8, 255u8, 255u8, 255u8, 255u8)
+    core.fb.runs[0u64] = white_run(ui.Rect.new(0.0, 10.0, 80.0, 20.6), 0, 4, 0)
+    core.fb.runs[1u64] = white_run(ui.Rect.new(0.0, 10.0, 80.0, 60.0), 0, 4, 0)
+    core.fb.runs[2u64] = white_run(ui.Rect.new(0.0, 60.0, 80.6, 20.0), 0, 4, 1)
+    core.fb.runs[3u64] = white_run(ui.Rect.new(0.0, 90.0, 80.6, 20.0), 0, 4, 2)
+    core.fb.runs[4u64] = white_run(ui.Rect.new(5.0, 125.0, 80.0, 20.0), 0, 5, 0)
+    core.fb.runs[5u64] = white_run(ui.Rect.new(0.0 / 0.0, 150.0, 80.0, 20.0), 0, 4, 0)
     core.sync_moving_run_loose(true)
-    assert core.fb.runs[0u64].loose == 1.0
-    assert core.fb.runs[1u64].loose == 0.0
-    assert core.fb.runs[2u64].loose == 1.0
-    assert core.fb.runs[3u64].loose == 1.0
-    assert core.fb.runs[4u64].loose == 0.0
-    assert core.fb.runs[5u64].loose == 0.0
+    let want_loose: [f32; 6] = [1.0, 0.0, 1.0, 1.0, 0.0, 0.0]
+    for i in 0..6u64 {
+        std.test.assert_msg(core.fb.runs[i].loose == want_loose[i], "run $i")
+    }
     core.restore_auto_loose()
 }
 
@@ -835,9 +783,7 @@ test "empty editable View.field paints placeholder with Theme.muted unless ink i
         let want_muted = color_to_rgba(pal.muted, 1.0)
         let want_text = color_to_rgba(pal.text, 1.0)
         assert want_muted != want_text
-        let fb = FrameBuffers.new()
-        fb.ensure_for(w.slab.v.decl, w.slab.shown)
-        encode_gpu(w.slab.v.decl, w.slab.shown, th, mut fb)
+        let fb = encode_frame(w.slab.v.decl, w.slab.shown, th)
         assert fb.runs.len() == 3
         assert fb.runs[0].rgba == want_muted
         assert fb.runs[1].rgba == want_text
@@ -854,18 +800,14 @@ test "empty editable View.field paints placeholder with Theme.muted unless ink i
     let dark_muted = color_to_rgba(theme_palette(.Dark).muted, 1.0)
     w.slab.shown.field_preedit_node = empty_ix
     w.slab.shown.field_text.push('a')
-    let fb_pre = FrameBuffers.new()
-    fb_pre.ensure_for(w.slab.v.decl, w.slab.shown)
-    encode_gpu(w.slab.v.decl, w.slab.shown, .Dark, mut fb_pre)
+    let fb_pre = encode_frame(w.slab.v.decl, w.slab.shown, .Dark)
     assert fb_pre.runs[0].rgba == dark_text
     // Exiting with active IME preedit clears FADE_TEXT_PLACEHOLDER so the ghost keeps Theme.text.
     w.prefer(.Full)
     w.invalidate()
     let _ = w.step_with((custom, false), mut sh, ui.OutlineText {}, hint_ink_draw)
     assert w.slab.shown.id.len() > w.slab.shown.exiting_from.to_u64()
-    let fb_ghost = FrameBuffers.new()
-    fb_ghost.ensure_for(w.slab.v.decl, w.slab.shown)
-    encode_gpu(w.slab.v.decl, w.slab.shown, .Dark, mut fb_ghost)
+    let fb_ghost = encode_frame(w.slab.v.decl, w.slab.shown, .Dark)
     assert fb_ghost.runs.len() == 3
     assert fb_ghost.runs[2].rgba[3] > 0
     for k in 0..3 { assert fb_ghost.runs[2].rgba[k] == dark_text[k] }

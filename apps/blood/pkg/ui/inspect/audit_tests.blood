@@ -5,11 +5,21 @@
 /// and parent-child controls do not trigger `SiblingOverlap`.
 namespace ui.audit_tests
 
-priv fn has_kind(ws: Vec<ui.AuditWarning>, want: ui.AuditKind) -> bool {
-    for w in ws {
-        if w.kind == want { return true }
-    }
-    false
+priv fn has_kind(ws: [ui.AuditWarning], want: ui.AuditKind) -> bool {
+    ws.any({ w => w.kind == want })
+}
+
+priv fn audit_quad_panes(
+    fb: ui.engine.FrameBuffers,
+    viewport: ui.Rect,
+    panes: [ui.AuditPane],
+    quad_pane: [i32],
+) -> Vec<ui.AuditWarning> {
+    let out: Vec<ui.AuditWarning> = []
+    ui.audit_frame_panes(
+        fb, [], [], [], panes, quad_pane, [], [], [], [], [], ui.AuditConfig { viewport }, mut out,
+    )
+    out
 }
 
 test "clean frame with lifted top scroll clip and nested child button emits zero warnings" {
@@ -20,8 +30,6 @@ test "clean frame with lifted top scroll clip and nested child button emits zero
     fb.quads.push(ui.engine.quad(ui.Rect.new(12.0, 56.0, 726.0, 36.0), lifted_clip, ui.engine.QUAD_RECT, 0u32, 10.0, 0.0, fill, ui.Color.clear(), 0.0, 0.0, 0.0, 1.0))
     fb.icons.push(ui.engine.icon_prewarm(0u32, 3u32))
     fb.runs.push(ui.engine.text_run(ui.Rect.new(51.0, 64.0, 120.0, 20.0), lifted_clip, 0u32, 6u32, 14.0, ui.FACE_REGULAR, 0u8, 240u8, 240u8, 245u8, 255u8))
-    let advs: Vec<f32> = [46.0]
-
     let items: Vec<ui.AuditItem> = [
         ui.AuditItem { ref_id: "widget:0", rect: ui.Rect.new(12.0, 56.0, 360.0, 42.0), selected: true },
         ui.AuditItem { ref_id: "widget:0:join", parent_ref: "widget:0", rect: ui.Rect.new(300.0, 65.0, 52.0, 24.0) },
@@ -30,12 +38,11 @@ test "clean frame with lifted top scroll clip and nested child button emits zero
     let panes: Vec<ui.AuditPane> = [
         ui.AuditPane { id: 1u64, clip: lifted_clip, crisp: ui.Rect.new(0.0, 56.0, 750.0, 346.0), top_fade_h: 22.0 },
     ]
-    let q_pane: Vec<i32> = [0i32]
-    let r_pane: Vec<i32> = [0i32]
-    let cfg = ui.AuditConfig { viewport: vp }
-    let extra: Vec<ui.engine.IconRun> = []
     let out: Vec<ui.AuditWarning> = []
-    ui.audit_frame_panes(fb, extra.view_of(), advs.view_of(), items.view_of(), panes.view_of(), q_pane.view_of(), [], [], [], r_pane.view_of(), [], cfg, mut out)
+    ui.audit_frame_panes(
+        fb, [], [46.0], items.view_of(), panes.view_of(), [0i32], [], [], [], [0i32], [],
+        ui.AuditConfig { viewport: vp }, mut out,
+    )
     assert out.len() == 0u64
 }
 
@@ -48,14 +55,12 @@ test "audit_frame_panes detects ClipViolation, UnscrolledTopFade, ZeroSizeDraw a
     fb.quads.push(ui.engine.quad(ui.Rect.new(12.0, 58.0, 726.0, 36.0), bad_scroll_clip, ui.engine.QUAD_RECT, 0u32, 10.0, 0.0, fill, ui.Color.clear(), 0.0, 0.0, 0.0, 1.0))
     fb.quads.push(ui.engine.quad(ui.Rect.new(24.0, 120.0, 0.0, 20.0), vp, ui.engine.QUAD_RECT, 0u32, 4.0, 0.0, fill, ui.Color.clear(), 0.0, 0.0, 0.0, 1.0))
     fb.runs.push(ui.engine.text_run(ui.Rect.new(40.0, 160.0, 48.0, 20.0), vp, 0u32, 24u32, 13.0, ui.FACE_MEDIUM, 1u8, 255u8, 255u8, 255u8, 255u8))
-    let advs: Vec<f32> = [142.0]
-
-    let extra: Vec<ui.engine.IconRun> = []
-    let items: Vec<ui.AuditItem> = []
+    let panes = [ui.AuditPane { id: 1u64, clip: bad_scroll_clip, top_fade_h: 22.0 }]
     let out: Vec<ui.AuditWarning> = []
-    let panes: Vec<ui.AuditPane> = [ui.AuditPane { id: 1u64, clip: bad_scroll_clip, top_fade_h: 22.0 }]
-    let q_pane: Vec<i32> = [ui.NO_AUDIT_PANE, 0i32, ui.NO_AUDIT_PANE]
-    ui.audit_frame_panes(fb, extra.view_of(), advs.view_of(), items.view_of(), panes.view_of(), q_pane.view_of(), [], [], [], [], [], ui.AuditConfig { viewport: vp }, mut out)
+    ui.audit_frame_panes(
+        fb, [], [142.0], [], panes, [ui.NO_AUDIT_PANE, 0i32, ui.NO_AUDIT_PANE], [], [], [], [], [],
+        ui.AuditConfig { viewport: vp }, mut out,
+    )
     assert has_kind(out, ui.AuditKind.ClipViolation)
     assert has_kind(out, ui.AuditKind.UnscrolledTopFade)
     assert has_kind(out, ui.AuditKind.ZeroSizeDraw)
@@ -67,8 +72,6 @@ test "audit_frame_panes detects ClipViolation, UnscrolledTopFade, ZeroSizeDraw a
 test "audit_frame_panes detects OffscreenSelection and SiblingOverlap" {
     let fb = ui.engine.FrameBuffers.new()
     let vp = ui.Rect.new(0.0, 0.0, 750.0, 460.0)
-    let advs: Vec<f32> = []
-    let extra: Vec<ui.engine.IconRun> = []
     let items: Vec<ui.AuditItem> = [
         ui.AuditItem { ref_id: "pill:a", rect: ui.Rect.new(600.0, 16.0, 90.0, 24.0) },
         ui.AuditItem { ref_id: "pill:b", rect: ui.Rect.new(660.0, 16.0, 78.0, 24.0) },
@@ -81,9 +84,11 @@ test "audit_frame_panes detects OffscreenSelection and SiblingOverlap" {
             crisp: ui.Rect.new(0.0, 56.0, 750.0, 346.0)
         },
     ]
-    let item_pane: Vec<i32> = [ui.NO_AUDIT_PANE, ui.NO_AUDIT_PANE, 0i32]
     let out: Vec<ui.AuditWarning> = []
-    ui.audit_frame_panes(fb, extra.view_of(), advs.view_of(), items.view_of(), panes.view_of(), [], [], [], [], [], item_pane.view_of(), ui.AuditConfig { viewport: vp }, mut out)
+    ui.audit_frame_panes(
+        fb, [], [], items.view_of(), panes.view_of(), [], [], [], [], [],
+        [ui.NO_AUDIT_PANE, ui.NO_AUDIT_PANE, 0i32], ui.AuditConfig { viewport: vp }, mut out,
+    )
     assert has_kind(out, ui.AuditKind.OffscreenSelection)
     assert has_kind(out, ui.AuditKind.SiblingOverlap)
 }
@@ -123,12 +128,7 @@ test "audit_frame_panes validates declarative ui encode_gpu output with icons an
     assert sh.core.fb.icons[0u64].kind == ui.engine.ICON_SYMBOL
     assert sh.core.fb.icons[1u64].kind == ui.engine.ICON_FILE
     assert sh.core.fb.icons[2u64].kind == ui.engine.ICON_EMOJI
-    let extra: Vec<ui.engine.IconRun> = []
-    let advs: Vec<f32> = []
-    let items: Vec<ui.AuditItem> = []
-    let out: Vec<ui.AuditWarning> = []
-    ui.audit_frame_panes(sh.core.fb, extra.view_of(), advs.view_of(), items.view_of(), [], [], [], [], [], [], [], ui.AuditConfig { viewport: ui.Rect.new(0.0, 0.0, 320.0, 220.0) }, mut out)
-    assert out.len() == 0u64
+    assert audit_quad_panes(sh.core.fb, ui.Rect.new(0.0, 0.0, 320.0, 220.0), [], []).len() == 0u64
 }
 @budget(max_heap_allocs: 0)
 priv fn run_clean_audit(
@@ -151,23 +151,19 @@ test "audit_frame_panes makes zero heap allocations on a clean frame with quads,
     fb.runs.push(ui.engine.text_run(ui.Rect.new(44.0, 16.0, 100.0, 20.0), vp, 0u32, 5u32, 13.0, ui.FACE_REGULAR, 0u8, 255u8, 255u8, 255u8, 255u8))
     fb.images.push(ui.engine.image_inst(ui.Rect.new(10.0, 100.0, 64.0, 64.0), vp, ui.ImageId { raw: 1u32 }, 0u32, 1.0))
     fb.strokes.push(ui.engine.stroke_inst(10.0, 200.0, 50.0, 200.0, 90.0, 200.0, 1.5, 80.0, 0.0, 1.0, 0.0, 0.0, 255u32, ui.engine.STROKE_LINE, ui.CAP_ROUND, fill, 1.0, ui.engine.NO_CLIP))
-    let advs: Vec<f32> = [40.0]
-    let extra: Vec<ui.engine.IconRun> = []
     // Interactive grandchild nested inside interactive grandparent (via non-interactive middle row) must NOT warn.
     let items: Vec<ui.AuditItem> = [
         ui.AuditItem { ref_id: "card", rect: ui.Rect.new(10.0, 10.0, 200.0, 80.0), interactive: true },
         ui.AuditItem { ref_id: "card:body", parent_ref: "card", rect: ui.Rect.new(16.0, 16.0, 180.0, 60.0), interactive: false },
         ui.AuditItem { ref_id: "card:btn", parent_ref: "card:body", rect: ui.Rect.new(20.0, 20.0, 60.0, 24.0), interactive: true },
     ]
-    let cfg = ui.AuditConfig { viewport: vp }
     let out: Vec<ui.AuditWarning> = Vec.with_capacity<ui.AuditWarning>(4u64)
-    run_clean_audit(fb, extra.view_of(), advs.view_of(), items.view_of(), cfg, mut out)
+    run_clean_audit(fb, [], [40.0], items.view_of(), ui.AuditConfig { viewport: vp }, mut out)
     assert out.len() == 0u64
 }
 
 test "audit_frame_panes catches NonFiniteDraw, zero-width visible stroke, shifted TextRun clip spill, and DuplicateRef" {
-    let zero: f32 = 0.0
-    let nan: f32 = zero / zero
+    let nan = std.f32.NAN
     let fb = ui.engine.FrameBuffers.new()
     let vp = ui.Rect.new(0.0, 0.0, 300.0, 200.0)
     let ink = ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
@@ -179,10 +175,11 @@ test "audit_frame_panes catches NonFiniteDraw, zero-width visible stroke, shifte
         ui.AuditItem { ref_id: "dup:row", rect: ui.Rect.new(0.0, 0.0, 40.0, 20.0) },
         ui.AuditItem { ref_id: "dup:row", rect: ui.Rect.new(60.0, 0.0, 40.0, 20.0) },
     ]
-    let extra: Vec<ui.engine.IconRun> = []
-    let advs: Vec<f32> = []
     let out: Vec<ui.AuditWarning> = []
-    ui.audit_frame_panes(fb, extra.view_of(), advs.view_of(), items.view_of(), [], [], [], [], [], [], [], ui.AuditConfig { viewport: vp }, mut out)
+    ui.audit_frame_panes(
+        fb, [], [], items.view_of(), [], [], [], [], [], [], [],
+        ui.AuditConfig { viewport: vp }, mut out,
+    )
     assert has_kind(out, ui.AuditKind.NonFiniteDraw)
     assert has_kind(out, ui.AuditKind.ZeroSizeDraw)
     assert has_kind(out, ui.AuditKind.ClipViolation)
@@ -191,11 +188,8 @@ test "audit_frame_panes catches NonFiniteDraw, zero-width visible stroke, shifte
     assert ui.AuditKind.DuplicateRef.slug() == "duplicate_ref"
 }
 
-priv fn has_ref(ws: Vec<ui.AuditWarning>, want_kind: ui.AuditKind, want_ref: str) -> bool {
-    for w in ws {
-        if w.kind == want_kind && w.ref_id == want_ref { return true }
-    }
-    false
+priv fn has_ref(ws: [ui.AuditWarning], want_kind: ui.AuditKind, want_ref: str) -> bool {
+    ws.any({ w => w.kind == want_kind && w.ref_id == want_ref })
 }
 
 test "non-scroll clipped card matching old feather heuristic emits zero UnscrolledTopFade" {
@@ -206,25 +200,14 @@ test "non-scroll clipped card matching old feather heuristic emits zero Unscroll
     let card_clip = ui.Rect.new(20.0, 340.0, 420.0, 80.0)
     fb.quads.push(ui.engine.quad(ui.Rect.new(24.0, 342.0, 200.0, 24.0), card_clip, ui.engine.QUAD_RECT, 0u32, 6.0, 0.0, fill, ui.Color.clear(), 0.0, 0.0, 0.0, 1.0))
 
-    let out_default: Vec<ui.AuditWarning> = []
-    ui.audit_frame_panes(fb, [], [], [], [], [], [], [], [], [], [], ui.AuditConfig { viewport: vp }, mut out_default)
-    assert out_default.len() == 0u64
-
-    let panes: Vec<ui.AuditPane> = [ui.AuditPane { id: 1u64, clip: card_clip, top_fade_h: 22.0 }]
-    let unowned: Vec<i32> = [ui.NO_AUDIT_PANE]
-    let out_unowned: Vec<ui.AuditWarning> = []
-    ui.audit_frame_panes(fb, [], [], [], panes.view_of(), unowned.view_of(), [], [], [], [], [], ui.AuditConfig { viewport: vp }, mut out_unowned)
-    assert out_unowned.len() == 0u64
-
-    let disjoint: Vec<ui.AuditPane> = [ui.AuditPane { id: 1u64, clip: ui.Rect.new(0.0, 56.0, 750.0, 240.0), top_fade_h: 22.0 }]
-    let owned: Vec<i32> = [0i32]
-    let out_disjoint: Vec<ui.AuditWarning> = []
-    ui.audit_frame_panes(fb, [], [], [], disjoint.view_of(), owned.view_of(), [], [], [], [], [], ui.AuditConfig { viewport: vp }, mut out_disjoint)
-    assert out_disjoint.len() == 0u64
-
-    let out_explicit: Vec<ui.AuditWarning> = []
-    ui.audit_frame_panes(fb, [], [], [], panes.view_of(), owned.view_of(), [], [], [], [], [], ui.AuditConfig { viewport: vp }, mut out_explicit)
-    assert has_kind(out_explicit, ui.AuditKind.UnscrolledTopFade)
+    assert audit_quad_panes(fb, vp, [], []).len() == 0u64
+    let panes = [ui.AuditPane { id: 1u64, clip: card_clip, top_fade_h: 22.0 }]
+    assert audit_quad_panes(fb, vp, panes, [ui.NO_AUDIT_PANE]).len() == 0u64
+    let disjoint = [ui.AuditPane {
+        id: 1u64, clip: ui.Rect.new(0.0, 56.0, 750.0, 240.0), top_fade_h: 22.0,
+    }]
+    assert audit_quad_panes(fb, vp, disjoint, [0i32]).len() == 0u64
+    assert has_kind(audit_quad_panes(fb, vp, panes, [0i32]), ui.AuditKind.UnscrolledTopFade)
 }
 
 test "audit_frame_panes audits two scrolled panes, preserves run_advances[ri], and handles zero-range, overscroll, equal clips, layers, and wide spans" {
@@ -245,9 +228,7 @@ test "audit_frame_panes audits two scrolled panes, preserves run_advances[ri], a
     fb.runs.push(ui.engine.text_run(ui.Rect.new(10.0, 120.0, 12.0, 18.0), left_clip, 4294967294u32, 5u32, 13.0, ui.FACE_REGULAR, 1u8, 255u8, 255u8, 255u8, 255u8))
     fb.runs.push(ui.engine.text_run(ui.Rect.new(10.0, 150.0, 100.0, 18.0), left_clip, 0u32, 5u32, 13.0, ui.FACE_REGULAR, 1u8, 255u8, 255u8, 255u8, 255u8))
     fb.runs.push(ui.engine.text_run(ui.Rect.new(330.0, 150.0, 40.0, 18.0), right_clip, 6u32, 5u32, 13.0, ui.FACE_REGULAR, 1u8, 255u8, 255u8, 255u8, 255u8))
-    let advs: Vec<f32> = [999.0, 30.0, 120.0]
-    let q_pane: Vec<i32> = [0i32, 0i32, 1i32, 1i32, ui.NO_AUDIT_PANE]
-    let r_pane: Vec<i32> = [0i32, 0i32, 1i32]
+    let q_pane = [0i32, 0i32, 1i32, 1i32, ui.NO_AUDIT_PANE]
 
     // Left mid-scroll (clean); right at top with unknown max_scroll_y (only top fade, no bottom fade).
     let panes_top: Vec<ui.AuditPane> = [
@@ -255,7 +236,10 @@ test "audit_frame_panes audits two scrolled panes, preserves run_advances[ri], a
         ui.AuditPane { id: 2u64, clip: right_clip, scroll_y: 0.0, top_fade_h: 22.0, bottom_fade_h: 22.0 },
     ]
     let out_top: Vec<ui.AuditWarning> = []
-    ui.audit_frame_panes(fb, [], advs.view_of(), [], panes_top.view_of(), q_pane.view_of(), [], [], [], r_pane.view_of(), [], ui.AuditConfig { viewport: vp }, mut out_top)
+    ui.audit_frame_panes(
+        fb, [], [999.0, 30.0, 120.0], [], panes_top.view_of(), q_pane, [], [], [],
+        [0i32, 0i32, 1i32], [], ui.AuditConfig { viewport: vp }, mut out_top,
+    )
     assert has_ref(out_top, ui.AuditKind.UnscrolledTopFade, "quad:2")
     assert !has_ref(out_top, ui.AuditKind.UnscrolledTopFade, "quad:0")
     assert !has_ref(out_top, ui.AuditKind.UnscrolledTopFade, "quad:4")
@@ -268,8 +252,7 @@ test "audit_frame_panes audits two scrolled panes, preserves run_advances[ri], a
         ui.AuditPane { id: 1u64, clip: left_clip, scroll_y: 120.0, max_scroll_y: .Some(200.0), top_fade_h: 22.0, bottom_fade_h: 22.0 },
         ui.AuditPane { id: 2u64, clip: right_clip, scroll_y: 215.0, max_scroll_y: .Some(200.0), top_fade_h: 22.0, bottom_fade_h: 22.0 },
     ]
-    let out_bot: Vec<ui.AuditWarning> = []
-    ui.audit_frame_panes(fb, [], [], [], panes_bot.view_of(), q_pane.view_of(), [], [], [], [], [], ui.AuditConfig { viewport: vp }, mut out_bot)
+    let out_bot = audit_quad_panes(fb, vp, panes_bot.view_of(), q_pane)
     assert out_bot.len() == 1u64
     assert has_ref(out_bot, ui.AuditKind.UnscrolledBottomFade, "quad:3")
     assert ui.AuditKind.UnscrolledBottomFade.slug() == "unscrolled_bottom_fade"
@@ -279,8 +262,7 @@ test "audit_frame_panes audits two scrolled panes, preserves run_advances[ri], a
         ui.AuditPane { id: 1u64, clip: left_clip, scroll_y: -8.0, max_scroll_y: .Some(200.0), top_fade_h: 22.0, bottom_fade_h: 22.0 },
         ui.AuditPane { id: 2u64, clip: right_clip, scroll_y: 0.0, max_scroll_y: .Some(0.0), top_fade_h: 22.0, bottom_fade_h: 22.0 },
     ]
-    let out_zero: Vec<ui.AuditWarning> = []
-    ui.audit_frame_panes(fb, [], [], [], panes_zero.view_of(), q_pane.view_of(), [], [], [], [], [], ui.AuditConfig { viewport: vp }, mut out_zero)
+    let out_zero = audit_quad_panes(fb, vp, panes_zero.view_of(), q_pane)
     assert has_ref(out_zero, ui.AuditKind.UnscrolledTopFade, "quad:0")
     assert !has_ref(out_zero, ui.AuditKind.UnscrolledBottomFade, "quad:1")
     assert has_ref(out_zero, ui.AuditKind.UnscrolledTopFade, "quad:2")
@@ -299,9 +281,7 @@ test "audit_frame_panes audits two scrolled panes, preserves run_advances[ri], a
         ui.AuditPane { id: 12u64, layer: 1u8, clip: nested_clip, scroll_y: 0.0, top_fade_h: 22.0 },
     ]
     // quad:3 is base-layer assigned to overlay pane 2 -> skipped due to layer mismatch.
-    let eq_owners: Vec<i32> = [0i32, 1i32, 2i32, 2i32]
-    let out_eq: Vec<ui.AuditWarning> = []
-    ui.audit_frame_panes(fb_eq, [], [], [], panes_eq.view_of(), eq_owners.view_of(), [], [], [], [], [], ui.AuditConfig { viewport: vp }, mut out_eq)
+    let out_eq = audit_quad_panes(fb_eq, vp, panes_eq.view_of(), [0i32, 1i32, 2i32, 2i32])
     assert out_eq.len() == 2u64
     assert !has_ref(out_eq, ui.AuditKind.UnscrolledTopFade, "quad:0")
     assert has_ref(out_eq, ui.AuditKind.UnscrolledTopFade, "quad:1")
@@ -315,10 +295,7 @@ test "audit_frame_panes audits two scrolled panes, preserves run_advances[ri], a
         flags: ui.engine.QUAD_CLIP_INDEX | (99u32 << 16u32)
         ..ui.engine.quad(ui.Rect.new(12.0, 42.0, 900.0, 20.0), ui.Rect.zero(), ui.engine.QUAD_RECT, 0u32, 0.0, 0.0, fill, ui.Color.clear(), 0.0, 0.0, 0.0, 1.0)
     })
-    let slot_owners: Vec<i32> = [0i32, 1i32]
-    let out_slot: Vec<ui.AuditWarning> = []
-    ui.audit_frame_panes(fb_slot, [], [], [], panes_eq.view_of(), slot_owners.view_of(), [], [], [], [], [], ui.AuditConfig { viewport: vp }, mut out_slot)
-    assert out_slot.len() == 0u64
+    assert audit_quad_panes(fb_slot, vp, panes_eq.view_of(), [0i32, 1i32]).len() == 0u64
 }
 
 test "audit_quad_visible requires both shadow blur and shadow alpha on shadow-only QUAD_RECT" {
@@ -330,14 +307,11 @@ test "audit_quad_visible requires both shadow blur and shadow alpha on shadow-on
     fb_hidden.quads.push(ui.engine.quad(spill, vp, ui.engine.QUAD_RECT, 0u32, 0.0, 0.0, clear, clear, 0.0, 0.0, 0.6, 1.0))
     fb_hidden.quads.push(ui.engine.quad(spill, vp, ui.engine.QUAD_RECT, 0u32, 0.0, 0.0, clear, clear, 10.0, 0.0, 0.0, 1.0))
     fb_hidden.quads.push(ui.engine.quad(spill, vp, ui.engine.QUAD_GLASS, 0u32, 0.0, 0.0, clear, clear, 10.0, 0.0, 0.6, 1.0))
-    let out_hidden: Vec<ui.AuditWarning> = []
-    ui.audit_frame_panes(fb_hidden, [], [], [], [], [], [], [], [], [], [], ui.AuditConfig { viewport: vp }, mut out_hidden)
-    assert out_hidden.len() == 0u64
+    assert audit_quad_panes(fb_hidden, vp, [], []).len() == 0u64
 
     let fb_vis = ui.engine.FrameBuffers.new()
     fb_vis.quads.push(ui.engine.quad(spill, vp, ui.engine.QUAD_RECT, 0u32, 0.0, 0.0, clear, clear, 10.0, 2.0, 0.6, 1.0))
-    let out_vis: Vec<ui.AuditWarning> = []
-    ui.audit_frame_panes(fb_vis, [], [], [], [], [], [], [], [], [], [], ui.AuditConfig { viewport: vp }, mut out_vis)
+    let out_vis = audit_quad_panes(fb_vis, vp, [], [])
     assert out_vis.len() == 1u64
     assert has_ref(out_vis, ui.AuditKind.ClipViolation, "quad:0")
 }
@@ -388,31 +362,14 @@ priv fn audit_mark_draw(_s: AuditMarkApp, mut v: ui.View<u64>) {
     })
 }
 
-priv fn has_layout_rule(fs: Vec<ui.LayoutFinding>, want: ui.LayoutRule) -> bool {
-    for f in fs {
-        if f.rule == want { return true }
-    }
-    false
-}
-
-priv fn has_layout_rule_at(fs: Vec<ui.LayoutFinding>, want: ui.LayoutRule, node: u32) -> bool {
-    for f in fs {
-        if f.rule == want && f.node == node { return true }
-    }
-    false
-}
-
 test "finite_rect rejects non-finite coordinates and rect_intersect clamps disjoint rects" {
-    let zero: f32 = 0.0
-    let nan: f32 = zero / zero
-    let inf: f32 = 1.0 / zero
-    let ninf: f32 = -1.0 / zero
+    let nan = std.f32.NAN
     assert ui.engine.finite_rect(ui.Rect.new(0.0, 0.0, 0.0, 0.0))
     assert ui.engine.finite_rect(ui.Rect.new(-12.5, 4.0, 100.0, 50.0))
     assert !ui.engine.finite_rect(ui.Rect.new(nan, 0.0, 10.0, 10.0))
     assert !ui.engine.finite_rect(ui.Rect.new(0.0, nan, 10.0, 10.0))
-    assert !ui.engine.finite_rect(ui.Rect.new(0.0, 0.0, inf, 10.0))
-    assert !ui.engine.finite_rect(ui.Rect.new(0.0, 0.0, 10.0, ninf))
+    assert !ui.engine.finite_rect(ui.Rect.new(0.0, 0.0, std.f32.INFINITY, 10.0))
+    assert !ui.engine.finite_rect(ui.Rect.new(0.0, 0.0, 10.0, std.f32.NEG_INFINITY))
     let a = ui.Rect.new(10.0, 20.0, 40.0, 30.0)
     let b = ui.Rect.new(25.0, 10.0, 50.0, 25.0)
     assert rect_intersect(a, b) == ui.Rect.new(25.0, 20.0, 25.0, 15.0)
@@ -447,64 +404,40 @@ test "ll_inherited_marks propagates disabled and decorative bits down subtrees f
     let empty_w = ui.Scene.open<u64>(4, 100.0, 100.0)
     assert ll_inherited_marks(empty_w.slab.v.decl, 0u64).len() == 0u64
     let findings = ui.lint_layout(w, ui.LayoutLintConfig {})
-    assert !has_layout_rule_at(findings, .ZeroSizeInteractive, dis_btn)
-    assert !has_layout_rule(findings, .PillPadAsymmetry)
-    assert has_layout_rule_at(findings, .ZeroSizeInteractive, live_btn)
-}
-
-priv fn has_sibling_overlap(ws: Vec<ui.AuditWarning>) -> bool {
-    for w in ws {
-        if w.kind == ui.AuditKind.SiblingOverlap { return true }
-    }
-    false
+    assert !findings.any({ f => f.rule == .ZeroSizeInteractive && f.node == dis_btn })
+    assert !findings.any({ f => f.rule == .PillPadAsymmetry })
+    assert findings.any({ f => f.rule == .ZeroSizeInteractive && f.node == live_btn })
 }
 
 test "audit_item_visible treats empty nonzero pane clip as hidden while keeping Rect.zero unclipped" {
     let fb = ui.engine.FrameBuffers.new()
-    let vp = ui.Rect.new(0.0, 0.0, 400.0, 300.0)
-    let cfg = ui.AuditConfig { viewport: vp }
+    let cfg = ui.AuditConfig { viewport: ui.Rect.new(0.0, 0.0, 400.0, 300.0) }
     let a_rect = ui.Rect.new(10.0, 10.0, 80.0, 30.0)
     let items: Vec<ui.AuditItem> = [
         ui.AuditItem { ref_id: "a", rect: a_rect },
         ui.AuditItem { ref_id: "b", rect: ui.Rect.new(20.0, 10.0, 80.0, 30.0) },
     ]
-    let item_pane: Vec<i32> = [0i32, ui.NO_AUDIT_PANE]
-
-    // Same-layer empty_clip() hides item a, suppressing false SiblingOverlap.
-    let p_empty: Vec<ui.AuditPane> = [ui.AuditPane { id: 1u64, clip: ui.engine.empty_clip() }]
-    assert audit_item_visible(items[0u64], 0u64, p_empty.view_of(), item_pane.view_of()) == ui.Rect.zero()
-    let out_empty: Vec<ui.AuditWarning> = []
-    ui.audit_frame_panes(fb, [], [], items.view_of(), p_empty.view_of(), [], [], [], [], [], item_pane.view_of(), cfg, mut out_empty)
-    assert !has_sibling_overlap(out_empty)
-
-    // Same-layer negative-width and NaN clips also hide item a.
-    let p_neg: Vec<ui.AuditPane> = [ui.AuditPane { id: 1u64, clip: ui.Rect.new(0.0, 0.0, -5.0, 20.0) }]
-    assert audit_item_visible(items[0u64], 0u64, p_neg.view_of(), item_pane.view_of()) == ui.Rect.zero()
-    let p_nan: Vec<ui.AuditPane> = [ui.AuditPane { id: 1u64, clip: ui.Rect.new(0.0, 0.0, std.f32.NAN, 20.0) }]
-    assert audit_item_visible(items[0u64], 0u64, p_nan.view_of(), item_pane.view_of()) == ui.Rect.zero()
-    let out_neg: Vec<ui.AuditWarning> = []
-    ui.audit_frame_panes(fb, [], [], items.view_of(), p_neg.view_of(), [], [], [], [], [], item_pane.view_of(), cfg, mut out_neg)
-    assert !has_sibling_overlap(out_neg)
-
-    // Same-layer Rect.zero() means no clip, so SiblingOverlap still fires.
-    let p_none: Vec<ui.AuditPane> = [ui.AuditPane { id: 1u64, clip: ui.Rect.zero() }]
-    assert audit_item_visible(items[0u64], 0u64, p_none.view_of(), item_pane.view_of()) == a_rect
-    let out_none: Vec<ui.AuditWarning> = []
-    ui.audit_frame_panes(fb, [], [], items.view_of(), p_none.view_of(), [], [], [], [], [], item_pane.view_of(), cfg, mut out_none)
-    assert has_sibling_overlap(out_none)
-
-    // Different-layer empty_clip() does not hide base-layer item a.
-    let p_other: Vec<ui.AuditPane> = [ui.AuditPane { id: 1u64, layer: 1u8, clip: ui.engine.empty_clip() }]
-    assert audit_item_visible(items[0u64], 0u64, p_other.view_of(), item_pane.view_of()) == a_rect
-    let out_other: Vec<ui.AuditWarning> = []
-    ui.audit_frame_panes(fb, [], [], items.view_of(), p_other.view_of(), [], [], [], [], [], item_pane.view_of(), cfg, mut out_other)
-    assert has_sibling_overlap(out_other)
-
-    // Positive clip excluding the overlapping region still suppresses SiblingOverlap.
-    let p_left: Vec<ui.AuditPane> = [ui.AuditPane { id: 1u64, clip: ui.Rect.new(0.0, 0.0, 15.0, 100.0) }]
-    let out_left: Vec<ui.AuditWarning> = []
-    ui.audit_frame_panes(fb, [], [], items.view_of(), p_left.view_of(), [], [], [], [], [], item_pane.view_of(), cfg, mut out_left)
-    assert !has_sibling_overlap(out_left)
+    let item_pane = [0i32, ui.NO_AUDIT_PANE]
+    let left_vis = ui.Rect.new(10.0, 10.0, 5.0, 30.0)
+    let cases: [(str, u8, ui.Rect, ui.Rect, bool); 6] = [
+        ("empty_clip", 0u8, ui.engine.empty_clip(), ui.Rect.zero(), false),
+        ("negative width", 0u8, ui.Rect.new(0.0, 0.0, -5.0, 20.0), ui.Rect.zero(), false),
+        ("nan width", 0u8, ui.Rect.new(0.0, 0.0, std.f32.NAN, 20.0), ui.Rect.zero(), false),
+        ("zero clip", 0u8, ui.Rect.zero(), a_rect, true),
+        ("other layer", 1u8, ui.engine.empty_clip(), a_rect, true),
+        ("left clip", 0u8, ui.Rect.new(0.0, 0.0, 15.0, 100.0), left_vis, false),
+    ]
+    for (label, layer, clip, want_vis, want_overlap) in cases {
+        let panes = [ui.AuditPane { id: 1u64, layer, clip }]
+        let vis = audit_item_visible(items[0u64], 0u64, panes, item_pane)
+        std.test.assert_msg(vis == want_vis, "${label}: visible rect")
+        let out: Vec<ui.AuditWarning> = []
+        ui.audit_frame_panes(
+            fb, [], [], items.view_of(), panes, [], [], [], [], [], item_pane, cfg, mut out,
+        )
+        let overlapped = out.any({ w => w.kind == ui.AuditKind.SiblingOverlap })
+        std.test.assert_msg(overlapped == want_overlap, "${label}: sibling overlap")
+    }
 }
 
 @budget(max_heap_allocs: 0)

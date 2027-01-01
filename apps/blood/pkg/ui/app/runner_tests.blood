@@ -34,10 +34,6 @@ priv fn multi_draw(_w: Win, mut c: Counter, mut v: ui.View<Msg>) {
     counter_draw(c, mut v)
 }
 
-priv fn multi_on(mut c: Counter, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
-    counter_on(mut c, move msg, mut cmds)
-}
-
 test "Shell sink deduplicates windows, timers, and FDs and retains capacity across clear" {
     let sh = ui.app.Shell.new<Win, Msg>()
     sh.window(.Main, "First Title", 400.0, 300.0)
@@ -152,9 +148,9 @@ test "Runner.next accepts inline closures and bare named functions and respects 
         let c = Counter {}
         r.request_quit()
         // Bare named functions (zero impl ui.App / MultiApp).
-        assert !r.next(mut c, multi_shell, multi_draw, multi_on)
+        assert !r.next(mut c, multi_shell, multi_draw, counter_on)
         assert r.now_ns() == 0u64
-        assert !r.send(mut c, .Main, .Inc, multi_on)
+        assert !r.send(mut c, .Main, .Inc, counter_on)
         assert r.window(.Main) is .None
 
         // Inline closures with mut ui.Cmds<Msg>.
@@ -173,7 +169,7 @@ test "Runner.next accepts inline closures and bare named functions and respects 
             if r2.is_open(.Main) {
                 assert ui.WindowHost.now_ns() == 0u64 || r2.now_ns() > 0u64
                 let t_before = r2.now_ns()
-                assert r2.send(mut c, .Main, .Chain, multi_on)
+                assert r2.send(mut c, .Main, .Chain, counter_on)
                 assert c.n == 5i64
                 assert r2.now_ns() >= t_before
                 let seen_main = false
@@ -186,7 +182,7 @@ test "Runner.next accepts inline closures and bare named functions and respects 
             } else {
                 // Headless host unavailable in this environment: open_error recorded without crashing.
                 assert r2.has_open_error(.Main)
-                assert !r2.send(mut c, .Main, .Inc, multi_on)
+                assert !r2.send(mut c, .Main, .Inc, counter_on)
                 let ok_main = r2.with_window(.Main, |mut _sh| {})
                 assert !ok_main
                 assert r2.window(.Main) is .None
@@ -271,10 +267,8 @@ test "Runner.next and ui.app.run accept non-Copy state and message types" {
         assert !cont
         assert st.items.len() >= 1u64
         let at_seen = false
-        let ii: u64 = 0u64
-        while ii < st.items.len() {
+        for ii in 0u64..st.items.len() {
             if st.items[ii] == "at" { at_seen = true }
-            ii += 1u64
         }
         assert at_seen
     }
@@ -306,13 +300,31 @@ priv fn make_heap_owned_message(text: str) -> OwnedMsg {
 }
 
 @budget(max_heap_allocs: 0)
+priv fn assert_shell_cleared<M>(sh: ui.app.Shell<Win, M>, want: u64) needs { std.test.Asserts } {
+    assert sh.len() == 0
+    assert sh.fd_len() == 0
+    assert sh.title_bytes.is_empty()
+    assert sh.name_bytes.is_empty()
+    assert sh.msgs.is_empty()
+    assert sh.quit_msg is .None
+    assert sh.everies.is_empty()
+    assert sh.ats.is_empty()
+    assert sh.wakeup() is .Idle
+    assert sh.last_win is .None
+    assert sh.probe is .None
+    assert sh.probe_win is .None
+    assert sh.probe_reply is .None
+    assert sh.title_cap() == want
+}
+
+@budget(max_heap_allocs: 0)
 priv fn exercise_shell_sink_zero_alloc(
     mut empty_shell: ui.app.Shell<Win, Msg>,
     mut probing_shell: ui.app.Shell<Win, Msg>,
     mut owned_shell: ui.app.Shell<Win, OwnedMsg>,
     expected_probing_title_capacity: u64,
     expected_owned_title_capacity: u64,
-) {
+) needs { std.test.Asserts } {
     assert empty_shell.len() == 0
     assert empty_shell.fd_len() == 0
     assert empty_shell.title_cap() == 0
@@ -352,20 +364,7 @@ priv fn exercise_shell_sink_zero_alloc(
     assert probing_shell.wakeup() is .Idle
 
     probing_shell.clear()
-    assert probing_shell.len() == 0
-    assert probing_shell.title_bytes.is_empty()
-    assert probing_shell.name_bytes.is_empty()
-    assert probing_shell.msgs.is_empty()
-    assert probing_shell.quit_msg is .None
-    assert probing_shell.everies.is_empty()
-    assert probing_shell.ats.is_empty()
-    assert probing_shell.fd_len() == 0
-    assert probing_shell.wakeup() is .Idle
-    assert probing_shell.last_win is .None
-    assert probing_shell.probe is .None
-    assert probing_shell.probe_win is .None
-    assert probing_shell.probe_reply is .None
-    assert probing_shell.title_cap() == expected_probing_title_capacity
+    assert_shell_cleared(probing_shell, expected_probing_title_capacity)
     assert probing_shell.items.cap() == items_capacity
     assert probing_shell.name_bytes.cap() == name_capacity
     assert probing_shell.msgs.cap() == messages_capacity
@@ -386,20 +385,7 @@ priv fn exercise_shell_sink_zero_alloc(
     assert owned_shell.probe_reply is .Some
 
     owned_shell.clear()
-    assert owned_shell.len() == 0
-    assert owned_shell.fd_len() == 0
-    assert owned_shell.title_bytes.is_empty()
-    assert owned_shell.name_bytes.is_empty()
-    assert owned_shell.msgs.is_empty()
-    assert owned_shell.quit_msg is .None
-    assert owned_shell.everies.is_empty()
-    assert owned_shell.ats.is_empty()
-    assert owned_shell.wakeup() is .Idle
-    assert owned_shell.last_win is .None
-    assert owned_shell.probe is .None
-    assert owned_shell.probe_win is .None
-    assert owned_shell.probe_reply is .None
-    assert owned_shell.title_cap() == expected_owned_title_capacity
+    assert_shell_cleared(owned_shell, expected_owned_title_capacity)
 }
 
 test "Shell sink queries, frame, and clear perform zero heap allocations" {
@@ -508,6 +494,94 @@ test "EV_HIDDEN marks a slot hidden without closing or setting hidden_by_user, a
             } else {
                 sh.close()
             }
+        }
+    }
+}
+
+test "Shell.traffic_light_inset attaches, resets, and Runner diffs without spinning" {
+    let sh = ui.app.Shell.new<TWin, TMsg>()
+    let a = ui.TrafficLightInset { start: 16.0, top: 12.0 }
+    let b = ui.TrafficLightInset { start: 20.0, top: 14.0 }
+
+    // No-op before any window is declared.
+    sh.traffic_light_inset(a)
+    assert sh.len() == 0u64
+
+    // Attaches to most recent Standard window, preserved across app-wide decls; last call wins.
+    sh.window(.Main, "Main", 400.0, 300.0)
+    sh.traffic_light_inset(a)
+    sh.on_quit(.Fd { fd: 1i32 })
+    sh.every("tick", std.time.millis(100), .Fd { fd: 2i32 })
+    sh.at("due", 1_000u64, .Fd { fd: 3i32 })
+    sh.fd(4i32, .Fd { fd: 4i32 })
+    sh.frame()
+    sh.traffic_light_inset(b)
+    assert sh.items[0u64].traffic_light_inset == .Some(b)
+
+    // Ignored during change probes.
+    let info = ui.WindowInfo { w: 400.0, h: 300.0, scale: 2.0, focused: true }
+    sh.begin_change_probe(.Main, info)
+    sh.window(.Main, "Main", 400.0, 300.0)
+    sh.traffic_light_inset(a)
+    let _ = sh.finish_probe()
+    assert sh.items[0u64].traffic_light_inset == .Some(b)
+
+    // Ignored on FloatingPanel and OverlayHud.
+    sh.window_with(.Aux, "Panel", ui.app.WindowSpec {
+        kind: .FloatingPanel { size: ui.Size.new(200.0, 120.0) }
+    })
+    sh.traffic_light_inset(a)
+    assert sh.items[1u64].traffic_light_inset is .None
+    sh.window_with(.Third, "HUD", ui.app.WindowSpec {
+        kind: .OverlayHud { size: ui.Size.new(120.0, 40.0) }
+    })
+    sh.traffic_light_inset(a)
+    assert sh.items[2u64].traffic_light_inset is .None
+
+    // Duplicate WinId overwrite resets traffic_light_inset to .None.
+    sh.window(.Main, "Main 2", 400.0, 300.0)
+    assert sh.items[0u64].traffic_light_inset is .None
+
+    // clear() resets last_win and stored entries.
+    sh.traffic_light_inset(a)
+    assert sh.items[0u64].traffic_light_inset == .Some(a)
+    sh.clear()
+    sh.traffic_light_inset(b)
+    assert sh.len() == 0u64
+    sh.window(.Main, "Fresh", 400.0, 300.0)
+    assert sh.items[0u64].traffic_light_inset is .None
+
+    // IEEE f32 equality treats -0.0 and +0.0 as equal, so switching sign does not re-send.
+    let neg_zero = ui.TrafficLightInset { start: -0.0, top: -0.0 }
+    let pos_zero = ui.TrafficLightInset { start: 0.0, top: 0.0 }
+    assert neg_zero == pos_zero
+
+    // Runner tracks last_traffic_light on Standard windows only and handles invalid + restore.
+    provide { ui.WindowHost } {
+        let r = ui.app.Runner.open_headless<TWin, TMsg>()
+        defer r.close()
+        let spec = ui.app.WindowSpec.standard(240.0, 160.0)
+        let panel_spec = ui.app.WindowSpec {
+            kind: .FloatingPanel { size: ui.Size.new(200.0, 120.0) }
+        }
+        let _ = add_headless(mut r, .Main, "Main", spec, false)
+        let _ = add_headless(mut r, .Aux, "Panel", panel_spec, false)
+        let tb = std.bytes.of_str("Main")
+        let pb = std.bytes.of_str("Panel")
+
+        apply_initial_props(mut r.live[0u64], r.fonts, .None)
+        assert r.live[0u64].last_traffic_light is .None
+        apply_initial_props(mut r.live[1u64], r.fonts, .Some(a))
+        assert r.live[1u64].last_traffic_light is .None
+        diff_window_props(mut r.live[1u64], pb.view_of(), panel_spec, false, true, .Some(a))
+        assert r.live[1u64].last_traffic_light is .None
+
+        apply_initial_props(mut r.live[0u64], r.fonts, .Some(a))
+        assert r.live[0u64].last_traffic_light == .Some(a)
+        let bad = ui.TrafficLightInset { start: -1.0, top: 8.0 }
+        for (label, want) in [("bad", Option.Some(bad)), ("b", .Some(b)), ("none", .None)] {
+            diff_window_props(mut r.live[0u64], tb.view_of(), spec, false, true, want)
+            std.test.assert_msg(r.live[0u64].last_traffic_light == want, label)
         }
     }
 }

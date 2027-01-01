@@ -22,13 +22,17 @@ priv fn relist(mut w: ui.Scene<u64>, app: ListApp, mut sh: ui.FakeShell) {
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, list_draw)
 }
 
+priv fn open_list_scene(app: ListApp, pref: ui.MotionPref) -> (ui.Scene<u64>, ui.FakeShell, ui.Id) {
+    let w = ui.Scene.open<u64>(64, 200.0, 400.0)
+    w.prefer(pref)
+    let sh = ui.FakeShell {}
+    relist(mut w, app, mut sh)
+    (w, sh, list_id())
+}
+
 test "a scroll past the end of shorter content or a taller viewport moves back to the end in the same frame" {
     let app = ListApp {}
-    let w = ui.Scene.open<u64>(64, 200.0, 400.0)
-    w.prefer(.Instant)
-    let sh = ui.FakeShell {}
-    let list = list_id()
-    relist(mut w, app, mut sh)
+    let (w, sh, list) = open_list_scene(app, .Instant)
     w.input_with(mut app, .Move { x: 10.0, y: 10.0 }, list_draw, list_on)
     w.input_with(mut app, .Wheel { x: 10.0, y: 10.0, dy: 1000.0 }, list_draw, list_on)
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, list_draw)
@@ -56,37 +60,26 @@ test "a scroll past the end of shorter content or a taller viewport moves back t
 }
 
 test "a collapsed viewport keeps its scroll offset until it has a height again" {
-    let app = ListApp {}
-    let w = ui.Scene.open<u64>(64, 200.0, 400.0)
-    w.prefer(.Instant)
-    let sh = ui.FakeShell {}
-    let list = list_id()
-    relist(mut w, app, mut sh)
+    let (w, sh, list) = open_list_scene(ListApp {}, .Instant)
     assert w.eph.scroll_by(list, 500.0, 500.0, 0u64)
-    app.view = 0.0
-    relist(mut w, app, mut sh)
-    assert w.scroll_of(list) == 500.0
-    app.view = 100.0
-    relist(mut w, app, mut sh)
-    assert w.scroll_of(list) == 500.0
     // Shorter content while collapsed is caught when the viewport opens.
-    app.view = 0.0
-    app.rows = 5
-    relist(mut w, app, mut sh)
-    assert w.scroll_of(list) == 500.0
-    app.view = 100.0
-    relist(mut w, app, mut sh)
-    assert w.scroll_of(list) == 50.0
+    let cases = [
+        (20u64, 0.0f32, 500.0f32),
+        (20u64, 100.0f32, 500.0f32),
+        (5u64, 0.0f32, 500.0f32),
+        (5u64, 100.0f32, 50.0f32),
+    ]
+    for (rows, view, end) in cases {
+        relist(mut w, ListApp { rows, view }, mut sh)
+        std.test.assert_msg(w.scroll_of(list) == end, "rows=$rows view=$view")
+    }
 }
 
 test "content that shrinks under a rubber band ends the bounce at the new end; growth lets it settle" {
     let fns: u64 = 16_666_667u64
     for shrink in [true, false] {
         let app = ListApp {}
-        let w = ui.Scene.open<u64>(64, 200.0, 400.0)
-        let sh = ui.FakeShell {}
-        let list = list_id()
-        relist(mut w, app, mut sh)
+        let (w, sh, list) = open_list_scene(app, .Full)
         w.input_with(mut app, .Move { x: 10.0, y: 10.0 }, list_draw, list_on)
         w.input_with(mut app, .Pan { x: 10.0, y: 10.0, dy: 540.0 }, list_draw, list_on)
         w.input_with(mut app, .Tick { now_ns: fns }, list_draw, list_on)
@@ -101,10 +94,7 @@ test "content that shrinks under a rubber band ends the bounce at the new end; g
 }
 
 test "fit_scrolls reports a clamped target even when the spring is passing the new end" {
-    let w = ui.Scene.open<u64>(64, 200.0, 400.0)
-    let sh = ui.FakeShell {}
-    relist(mut w, ListApp { rows: 5 }, mut sh)
-    let list = list_id()
+    let (w, sh, list) = open_list_scene(ListApp { rows: 5 }, .Full)
     for (rows, end) in [(5u64, 50.0f32), (2u64, 0.0f32)] {
         relist(mut w, ListApp { rows }, mut sh)
         // Shown exactly at the new end now, on the way to a target past it.
@@ -194,10 +184,7 @@ test "ios Surface fits a scroll in the frame that laid it out and keeps it while
 }
 
 test "fit_scrolls clamps negative and NaN targets to zero and clears list residuals" {
-    let w = ui.Scene.open<u64>(64, 200.0, 400.0)
-    let sh = ui.FakeShell {}
-    let list = list_id()
-    relist(mut w, ListApp { rows: 5 }, mut sh)
+    let (w, sh, list) = open_list_scene(ListApp { rows: 5 }, .Full)
     for bad in [-30.0f32, std.f32.NAN] {
         let y = ui.engine.Sprung.rest(bad)
         // Sprung.rest sanitizes NaN to 0.0; seed seg directly to test fit_scrolls' guard.
@@ -219,6 +206,75 @@ test "fit_scrolls clamps negative and NaN targets to zero and clears list residu
     w.eph.scroll.push(ui.engine.ScrollAt { id: list, y: ui.engine.Sprung.rest(-15.0) })
     assert w.eph.fit_scrolls(w.slab.v.decl, w.slab.laid, 0u64)
     assert w.eph.scroll_of(list) == 0.0 && w.eph.scroll.len() == 0u64
+}
+
+test "set_host_scroll preserves finite overscroll while Active and clamps on Settled" {
+    let (w, _sh, list) = open_list_scene(ListApp { rows: 10 }, .Full)
+    let .Some(range) = w.scroll_range_of(list) else { assert false; return }
+    let most = range.most
+    assert most > 0.0
+    assert !w.has_pointer_capture()
+
+    // Rejects Id.none(), non-finite values, and non-zero writes on a zero-capacity table.
+    assert !w.set_host_scroll(ui.Id.none(), 10.0, .Active, 0u64)
+    assert !w.set_host_scroll(list, std.f32.NAN, .Active, 0u64)
+    assert !w.set_host_scroll(list, std.f32.INFINITY, .Active, 0u64)
+    assert !w.set_host_scroll(list, -std.f32.INFINITY, .Settled, 0u64)
+    let zero_eph = ui.engine.Ephemera.with_capacity(0u64)
+    assert !zero_eph.set_host_scroll(list, 12.0, .Active, 0u64)
+    assert zero_eph.set_host_scroll(list, -0.0, .Active, 0u64)
+    assert std.f32.to_bits(zero_eph.scroll_of(list)) == 0u32
+
+    // Active negative and past-end overscroll survive fit_scrolls and schedule Paint.
+    w.pending = .Idle
+    w.scroll_moved = false
+    assert w.set_host_scroll(list, -28.0, .Active, 10u64)
+    assert w.scroll_of(list) == -28.0
+    assert w.scroll_moved && w.pending is .Paint
+    assert !w.eph.fit_scrolls(w.slab.v.decl, w.slab.laid, 10u64)
+    assert w.scroll_of(list) == -28.0
+
+    let past = most + 42.0
+    assert w.set_host_scroll(list, past, .Active, 20u64)
+    assert !w.eph.fit_scrolls(w.slab.v.decl, w.slab.laid, 20u64)
+    assert w.scroll_of(list) == past
+
+    // Settled at the same past-end offset clamps immediately when no rebuild/relayout is pending.
+    w.pending = .Idle
+    w.scroll_moved = false
+    assert w.set_host_scroll(list, past, .Settled, 30u64)
+    assert w.scroll_of(list) == most
+    assert w.scroll_moved && w.pending is .Paint
+
+    // Settled at a negative offset clamps back to 0.0; Ephemera-level Settled waits for fit_scrolls.
+    assert w.eph.set_host_scroll(list, -15.0, .Active, 40u64)
+    assert !w.eph.fit_scrolls(w.slab.v.decl, w.slab.laid, 40u64)
+    assert w.eph.set_host_scroll(list, -15.0, .Settled, 50u64)
+    assert w.eph.scroll_of(list) == -15.0
+    assert w.eph.fit_scrolls(w.slab.v.decl, w.slab.laid, 50u64)
+    assert w.eph.scroll_of(list) == 0.0
+
+    // A pending Rebuild defers Scene.set_host_scroll's Settled clamp until the rebuild's layout fit.
+    w.pending = .Rebuild { cause: .Msg }
+    assert w.set_host_scroll(list, past, .Settled, 60u64)
+    assert w.scroll_of(list) == past
+    assert w.eph.fit_scrolls(w.slab.v.decl, w.slab.laid, 60u64)
+    assert w.scroll_of(list) == most
+
+    // A subsequent scroll_by clears host_driven, and -0.0 normalizes to +0.0.
+    assert w.eph.set_host_scroll(list, -10.0, .Active, 70u64)
+    assert w.eph.scroll_by(list, 0.0, most, 70u64)
+    assert w.eph.scroll_of(list) == 0.0
+    assert w.set_host_scroll(list, -0.0, .Settled, 80u64)
+    assert std.f32.to_bits(w.scroll_of(list)) == 0u32
+
+    // A directly seeded NaN target is still reset even when host_driven is true.
+    let bad = ui.engine.Sprung.rest(0.0)
+    bad.seg.target = std.f32.NAN
+    bad.seg.x0 = std.f32.NAN
+    w.eph.scroll.push(ui.engine.ScrollAt { id: list, y: bad, host_driven: true })
+    assert w.eph.fit_scrolls(w.slab.v.decl, w.slab.laid, 90u64)
+    assert w.eph.scroll_of(list) == 0.0
 }
 
 @derive(Copy, Eq)
@@ -280,52 +336,48 @@ priv fn swap_draw(s: SwapApp, mut v: ui.View<SwapMsg>) {
     v.end(move root)
 }
 
+priv fn reswap(mut w: ui.Scene<SwapMsg>, mode: SwapMode, mut sh: ui.FakeShell) {
+    w.invalidate()
+    let _ = w.step_with(SwapApp { mode }, mut sh, ui.OutlineText {}, swap_draw)
+}
+
+priv fn row_y<M>(w: ui.Scene<M>, id: ui.Id) -> f32 needs { std.test.Asserts } {
+    let assert .Some(r) = w.rect_of(id)
+    r.y
+}
+
 test "shift_list residual and busy scroll spring do not leak across same-Id List and Scroll rebuilds" {
-    let app = SwapApp {}
     let w = ui.Scene.open<SwapMsg>(128, 200.0, 400.0)
     w.prefer(.Instant)
     let sh = ui.FakeShell {}
     let list = list_id()
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, swap_draw)
+    let _ = w.step_with(SwapApp {}, mut sh, ui.OutlineText {}, swap_draw)
 
     // Negative residual: List -> Scroll directly.
     assert w.shift_list(list, -30.0)
-    assert w.step_with(app, mut sh, ui.OutlineText {}, swap_draw) is .Paint
-    app.mode = .Scroll
-    w.invalidate()
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, swap_draw)
+    assert w.step_with(SwapApp {}, mut sh, ui.OutlineText {}, swap_draw) is .Paint
+    reswap(mut w, .Scroll, mut sh)
     assert w.scroll_of(list) == 0.0
-    let .Some(r0_neg) = w.rect_of(list.child("r0")) else { assert false; return }
-    assert r0_neg.y == 0.0
+    assert row_y(w, list.child("r0")) == 0.0
 
     // Positive residual (<= most): List -> Hidden -> Scroll.
-    app.mode = .List
-    w.invalidate()
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, swap_draw)
+    reswap(mut w, .List, mut sh)
     assert w.shift_list(list, 40.0)
-    app.mode = .Hidden
-    w.invalidate()
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, swap_draw)
+    reswap(mut w, .Hidden, mut sh)
     assert w.scroll_of(list) == 0.0
-    app.mode = .Scroll
-    w.invalidate()
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, swap_draw)
+    reswap(mut w, .Scroll, mut sh)
     assert w.scroll_of(list) == 0.0
-    let .Some(r0_pos) = w.rect_of(list.child("r0")) else { assert false; return }
-    assert r0_pos.y == 0.0
+    assert row_y(w, list.child("r0")) == 0.0
 
     // Busy rubber-band spring targeting 0.0: Scroll -> List.
     let spring = motion.Spring { duration: 0.3, bounce: 0.0 }
     assert w.eph.pan(list, -60.0, 600.0, 200.0, w.now_ns, .Some(spring))
     assert w.scroll_of(list) == 0.0
     assert w.eph.scroll_at(list, w.now_ns).x < 0.0 && w.eph.scroll_busy(w.now_ns)
-    app.mode = .List
-    w.invalidate()
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, swap_draw)
+    reswap(mut w, .List, mut sh)
     assert w.scroll_of(list) == 0.0
     assert w.eph.scroll_at(list, w.now_ns).x == 0.0 && !w.eph.scroll_busy(w.now_ns)
-    let .Some(r5) = w.rect_of(list.child("r5")) else { assert false; return }
-    assert r5.y == 0.0
+    assert row_y(w, list.child("r5")) == 0.0
 }
 
 test "shift_list followed by a Cause.Msg rebuild does not jump animated or pinned Kind.List rows" {
@@ -346,26 +398,18 @@ test "shift_list followed by a Cause.Msg rebuild does not jump animated or pinne
     // Paint a +40.0 residual, then bake it into ListAt on a Cause.Msg rebuild.
     assert w.shift_list(list, 40.0)
     assert w.step_with(app, mut sh, ui.OutlineText {}, swap_draw) is .Paint
-    let .Some(p5) = w.rect_of(r5) else { assert false; return }
-    let .Some(p6) = w.rect_of(r6) else { assert false; return }
-    let .Some(p6_in) = w.rect_of(r6_in) else { assert false; return }
-    let .Some(p7) = w.rect_of(r7) else { assert false; return }
+    let rows = [r5, r6, r6_in, r7]
+    let before = [row_y(w, r5), row_y(w, r6), row_y(w, r6_in), row_y(w, r7)]
 
     ui.dispatch_with(mut w, mut app, .Scroll(240.0), swap_draw, swap_on)
     let k = w.step_with(app, mut sh, ui.OutlineText {}, swap_draw)
     assert k is .Rebuild { cause: .Msg }
     assert w.scroll_of(list) == 0.0
-    let .Some(a5) = w.rect_of(r5) else { assert false; return }
-    let .Some(a6) = w.rect_of(r6) else { assert false; return }
-    let .Some(a6_in) = w.rect_of(r6_in) else { assert false; return }
-    let .Some(a7) = w.rect_of(r7) else { assert false; return }
-    assert std.f32.abs(a5.y - p5.y) < 0.01
-    assert std.f32.abs(a6.y - p6.y) < 0.01
-    assert std.f32.abs(a6_in.y - p6_in.y) < 0.01
-    assert std.f32.abs(a7.y - p7.y) < 0.01
-    assert !w.motion.has_track(r5, .Y)
-    assert !w.motion.has_track(r6, .Y)
-    assert !w.motion.has_track(r6_in, .Y)
+    for i in 0u64..4u64 {
+        std.test.assert_msg(std.f32.abs(row_y(w, rows[i]) - before[i]) < 0.01, "row $i")
+        if i < 3u64 { std.test.assert_msg(!w.motion.has_track(rows[i], .Y), "track $i") }
+    }
+    let a6_y = row_y(w, r6)
     assert w.motion.is_pinned(r7, .Y)
     assert std.f32.abs(w.motion.at(r7, .Y, w.now_ns).x - 12.0) < 0.01
 
@@ -374,8 +418,7 @@ test "shift_list followed by a Cause.Msg rebuild does not jump animated or pinne
     ui.dispatch_with(mut w, mut app, .Scroll(260.0), swap_draw, swap_on)
     let k2 = w.step_with(app, mut sh, ui.OutlineText {}, swap_draw)
     assert k2 is .Rebuild { cause: .Msg }
-    let .Some(u6) = w.rect_of(r6) else { assert false; return }
-    assert std.f32.abs(u6.y - a6.y) < 0.01
+    assert std.f32.abs(row_y(w, r6) - a6_y) < 0.01
 }
 
 namespace ui.engine

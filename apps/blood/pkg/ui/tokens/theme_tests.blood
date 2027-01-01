@@ -42,7 +42,7 @@ priv fn xterm(i: u8) -> u32 {
 }
 
 @derive(Copy)
-pub struct Lin { r: f64, g: f64, b: f64 }
+pub struct Lin { pub r: f64, pub g: f64, pub b: f64 }
 
 /// OKLCH to linear sRGB (Björn Ottosson's OKLab matrices).
 priv fn oklch_linear(l: f32, c: f32, h: f32) -> Lin {

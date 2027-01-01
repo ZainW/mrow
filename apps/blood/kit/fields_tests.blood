@@ -251,7 +251,7 @@ test "Undo takes back a run of typing, line breaks and all, and a run of deletio
     assert s.ed.text == "one two\nthreea"
 }
 
-test "a one-line field undoes as the comment box does, however long the pauses" {
+test "a one-line field groups undo by edit kind and closes a run after a pause" {
     let (w, s) = pad_open()
     w.input_with(mut s, .Focus { id: ui.key("root").child("name").child("f") }, pad_draw, pad_on)
     pad_type(mut w, mut s, "Mara")
@@ -262,12 +262,16 @@ test "a one-line field undoes as the comment box does, however long the pauses" 
     pad_type(mut w, mut s, "x")
     assert s.name == "Mara Vox"
     pad_undo(mut w, mut s)
+    assert s.name == "Mara Vo"
+    pad_undo(mut w, mut s)
     assert s.name == "Mara Voss"
     // A word back: Ctrl here, Option on a Mac, where Command takes the line.
     pad_key(mut w, mut s, .Backspace, if std.os.macos() { ui.Mods { opt: true } } else { ui.Mods { cmd: true } })
     assert s.name == "Mara "
     pad_undo(mut w, mut s)
     assert s.name == "Mara Voss"
+    pad_undo(mut w, mut s)
+    assert s.name == "Mara"
     pad_undo(mut w, mut s)
     assert s.name == ""
 }

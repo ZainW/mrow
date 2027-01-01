@@ -1,22 +1,22 @@
 namespace ui.kit.segments_choice_tests
 
 @derive(Copy, std.Eq, ui.Choice)
-enum Profile {
+priv enum Profile {
     Debug,
     Release,
     Check,
 }
 
 @derive(Copy)
-enum Msg {
+priv enum Msg {
     Select { profile: Profile },
     Tagged { tag: u64, profile: Profile },
 }
 
-fn select_profile(profile: Profile) -> Msg { .Select { profile } }
+priv fn select_profile(profile: Profile) -> Msg { .Select { profile } }
 
 @derive(Copy)
-struct App {
+priv struct App {
     profile: Profile = Profile.Debug
     bare: Profile = Profile.Debug
     tag: u64 = 7
@@ -79,7 +79,7 @@ test "segments_of renders derived labels and delivers typed enum values" {
 }
 
 @derive(Copy)
-enum EmptyChoice { Dummy }
+priv enum EmptyChoice { Dummy }
 
 impl ui.Choice for EmptyChoice {
     fn count() -> u64 { 0 }
@@ -89,7 +89,7 @@ impl ui.Choice for EmptyChoice {
 }
 
 @derive(Copy)
-struct ParityApp {
+priv struct ParityApp {
     use_typed: bool
     profile: Profile = Profile.Release
 }
@@ -124,7 +124,7 @@ test "segments_of matches segments output for identical options and selection" {
 }
 
 @derive(Copy)
-struct GuardApp {}
+priv struct GuardApp {}
 
 priv fn guard_app_draw(_s: GuardApp, mut v: ui.View<Msg>) {
     v.col("guards", ui.Box {}, |mut v| {

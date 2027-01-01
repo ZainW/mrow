@@ -140,10 +140,10 @@ test "phase0: capability registry covers bits 0..18 without collisions and match
 // --- 3. reads_viewport helper & resize / idle wakeup contract ---
 
 @derive(Copy)
-enum VpMode { Clean, UsesVp, UsesWidth, UsesHeight, UsesList, MemoWidth }
+priv enum VpMode { Clean, UsesVp, UsesWidth, UsesHeight, UsesList, MemoWidth }
 
 @derive(Copy)
-struct VpContractApp { mode: VpMode }
+priv struct VpContractApp { mode: VpMode }
 
 priv fn vp_contract_app_draw(s: VpContractApp, mut v: ui.View<u64>) {
     match s.mode {
@@ -269,7 +269,7 @@ test "phase0: bulk View.describe, describe_bytes, and describe_u64 copy exact by
 // --- 5. Do-NOT-Break contracts (section 2.2 gaps) ---
 
 @derive(Copy)
-struct CustomText { adv: f32 }
+priv struct CustomText { adv: f32 }
 
 impl ui.engine.TextSystem for CustomText {
     fn line(t: CustomText, font: ui.Font, _bytes: Vec<u8>, _at: u32, len: u32) -> ui.engine.GlyphMetrics {
@@ -286,7 +286,7 @@ impl ui.engine.TextSystem for CustomText {
 }
 
 @derive(Copy)
-struct ContractSurfaceApp {
+priv struct ContractSurfaceApp {
     show_surface: bool = true
     surface_x: f32 = 0.0
 }
@@ -416,7 +416,7 @@ test "phase0: icons, paint_rect, shared, spring_size, slide_text, tri, canvas, f
 }
 
 @derive(Copy)
-struct AnimApp { shifted: bool = false }
+priv struct AnimApp { shifted: bool = false }
 
 priv fn anim_app_draw(s: AnimApp, mut v: ui.View<u64>) {
     v.row("root", ui.Box {}, |mut v| {
@@ -480,7 +480,7 @@ test "phase0: TextField pure commit, preedit, selection, cut, and paste hold" {
 // --- 6. Warm paint-only 0-alloc ---
 
 @derive(Copy)
-struct WarmApp { n: u64 = 0u64 }
+priv struct WarmApp { n: u64 = 0u64 }
 
 priv fn warm_app_draw(_s: WarmApp, mut v: ui.View<u64>) {
     v.col("root", ui.Box { gap: 4.0 }, |mut v| {
@@ -531,7 +531,7 @@ test "phase0: warm paint and rebuild stay 0-alloc under @budget" {
 // --- 7. 1,000-step deterministic pure replay ---
 
 @derive(Copy, Eq)
-struct DstApp {
+priv struct DstApp {
     a: u64 = 0u64
     b: u64 = 0u64
     flag: bool = false

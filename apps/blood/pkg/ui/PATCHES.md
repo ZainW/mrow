@@ -6,14 +6,14 @@ drawn or run without it. An update of the vendored copy has to carry these diffs
 Two sets: the app shell's hooks (window placement, capture, quit), and the kit's (fonts, text in
 other scripts, the pointer, and Wayland's scale, cursor and input method). The kit's are mostly in
 the Linux host (`linux/`); where one is in Blood its heading names the file. None changes an ABI
-struct or the 60 host calls, and the Windows host is as vendored. The Mac's has its own part, "The
+struct or the 62 host calls, and the Windows host is as vendored. The Mac's has its own part, "The
 Mac's host", and sections written before it that say the Mac's is untouched mean by that patch.
 "The tests", at the end, says what the suite's verdict is.
 
-The base is Blood v0.0.28. The copy was taken at `987f515b`, five commits after v0.0.19, and
-brought to v0.0.21, v0.0.22, v0.0.23, v0.0.24, v0.0.25, v0.0.26, v0.0.27 and v0.0.28 by a three-way merge of each file. What
+The base is Blood v0.0.29. The copy was taken at `987f515b`, five commits after v0.0.19, and
+brought to v0.0.21, v0.0.22, v0.0.23, v0.0.24, v0.0.25, v0.0.26, v0.0.27, v0.0.28 and v0.0.29 by a three-way merge of each file. What
 was never vendored stays out (Android, the web, the terminal, the examples, `desktop`, and
-0.0.21's `linux/a11y_linux.c`). A patch that 0.0.21, 0.0.22, 0.0.23, 0.0.24, 0.0.25, 0.0.26, 0.0.27 or 0.0.28 does for
+0.0.21's `linux/a11y_linux.c`). A patch that 0.0.21, 0.0.22, 0.0.23, 0.0.24, 0.0.25, 0.0.26, 0.0.27, 0.0.28 or 0.0.29 does for
 itself is gone from here and from this file: the pointer leaving a window, modifiers on presses
 and the wheel, cursor shapes, Compose and dead keys, a hidden Wayland window's swapchain, the
 frame's ceiling on triangles and strokes, the Linux glyph shape cache and scratch growth,
@@ -22,8 +22,10 @@ decoupling and deferred clipboard reads, scaled text runs, centered single-line 
 retained field glyph stops, wheel/pan passing, image slots up to 1,024, `RUN_OVERLAY`/`size_pt`,
 Scroll/List border inset, native alert sheets, the Mac font/overflow fixes, smooth discrete wheel
 scrolling with the notched/precise latch, page-granularity wheel scaling, iOS scroll momentum and
-resize touch, Unicode punctuation/Prepend word boundaries, and the Windows 100/3 pt wheel lines.
-"What 0.0.28 brought", "What 0.0.27 brought", "What 0.0.26 brought", "What 0.0.24 and 0.0.25 brought", "What 0.0.23 brought", "What 0.0.21 brought that was changed or left out" and "What 0.0.22
+resize touch, Unicode punctuation/Prepend word boundaries, the Windows 100/3 pt wheel lines,
+Wayland fractional scale and v6 preferred scale, colour emoji BGRA8 fallback, field undo grouping
+by edit kind and pause, and cursor marks from `View.cursor`/`Scene.cursor`.
+"What 0.0.29 brought", "What 0.0.28 brought", "What 0.0.27 brought", "What 0.0.26 brought", "What 0.0.24 and 0.0.25 brought", "What 0.0.23 brought", "What 0.0.21 brought that was changed or left out" and "What 0.0.22
 brought" near the end are the rest of those merges.
 
 - `view.blood`: `on_input` passes an event down the handlers of the same node in
@@ -159,11 +161,10 @@ either, since nothing says its name.
 
 ## Editing text, as Rune does it
 
-- `field/field.blood`, `field/input.blood`: a one-line field's undo takes back a run, whatever the
-  pauses in it: letters typed one after another, or deletions one after another (what's typed next
-  joins those). A word or a line deleted at once, a paste and a word from an input method each start
-  one. Vendored, a run ended after 750 ms. `FieldEdit` tells `Erase` and `EraseRun` from a change that
-  puts text in.
+- `field/field.blood`, `field/input.blood`: upstream 0.0.29's undo grouping is adopted: a run is
+  the same kind of edit within 750 ms (`FieldEdit.Typing`/`Backspace`/`Delete`), while a paste, a
+  word or line deletion, a word from an input method and any move start their own step. The local
+  `FieldChange.run` stays as the input-side marker for a word/line delete and maps to `.Separate`.
 - `slab/field.blood`, `routing/ephemera.blood`, `step.blood`: the pointer selects in a one-line field,
   which it didn't at all. A press sets the caret, a drag selects, two presses take the word and three
   the line, a drag after them goes on by as much at a time, and Shift with a press selects from the
@@ -344,10 +345,10 @@ out to lack a glyph is planned too. With no planner registered the host behaves 
 
 ### Colour emoji (`text_linux.c`, `wgpu_linux.c`, `shaders.wgsl.inc`, `ui_linux.h`)
 
-A second atlas, RGBA and 1,024 pixels square, made when the first colour glyph is drawn. A face
-of bitmap strikes (Noto Color Emoji) has `FT_Select_Size` pick the nearest strike and its glyphs
-are averaged down to the size. A glyph instance whose two polarity bits are both set is in that
-atlas (binding 10 of the frame group) and `glyph_fs` draws its own pixels at the run's opacity.
+Upstream 0.0.29 now draws colour emoji through its own lazy BGRA8 atlas and colour-glyph pipeline
+(`color_atlas`, `color_glyph_pso`, `draw_glyphs`), so the local second RGBA atlas and its binding
+10 path are dropped. The local planner's emoji spans, whole-pen/quarter-pixel rules and sRGB
+blending remain around the upstream colour pipeline.
 
 ### Lines that read right to left (`text_linux.c`)
 
@@ -532,13 +533,10 @@ Each is used only when its headers are there and the compositor offers it.
 
 ### Fractional scale (`wayland_linux.c`, `shell_linux.c`, `shell_linux.h`, `ui_linux.h`)
 
-The host knew only `wl_output`'s whole-number scale, so on a screen set to 1.25 or 1.5 it drew at
-2x and the compositor scaled the picture down: soft text, and four pixels drawn for every 1.5
-shown. With `wp_fractional_scale_v1` and `wp_viewporter` the window now draws a buffer of exactly
-round(points x scale) pixels at buffer scale 1 and a viewport says how large it is. A change of
-scale (the window moved to another screen, the setting changed) resizes the buffer and sends the
-app a resize, so text is drawn again at the new scale. Without both globals the old whole-number
-path runs.
+Upstream 0.0.29 brings fractional scaling with `wp_fractional_scale_v1` and `wp_viewporter`,
+v6 preferred scale, bounded swapchain sizing and live X11 DPI refresh; the local fractional-scale
+patch is dropped in favour of it. The local evdev/modifier, pointer-frame and touchpad gesture
+hooks stay on top.
 
 ### Typing through an input method (`wayland_linux.c`, `shell_linux.c`, `third_party/`)
 
@@ -565,15 +563,12 @@ text shows underlined in the field and the committed word lands in it.
 
 ## The pointer's shape from `draw` (`slab/slab.blood`, `step.blood`, `window/run.blood`, `app/runner.blood`)
 
-Only the loop could name the pointer's shape (`Window.set_cursor`), and only it knew nothing of what
-the pointer was over: an app had to keep "is the pointer on a divider" in its state and set the
-shape after every turn, and text had no I-beam at all. `Style.cursor: Option<PointerCursor>` says
-it where the node is declared. `Scene.cursor()` walks up from what holds a press (an `on_input`
-grip, else a pressed control), else from what the pointer is over, to the nearest node that names
-a shape; a press on something that names none is the arrow until it is let go, so a drag never
-picks up the shape of what it crosses. Both loops (`Window.run_with`'s and the app runner's) and
-`Window.present` hand the answer to `Window.set_cursor` every turn, which is no host call when the
-shape hasn't changed. All Blood; the host is as it was.
+Upstream 0.0.29 adds `View.cursor` marks and `Scene.cursor` resolution over the picked control or
+active capture, including automatic `.Text` for editable fields. The local `Style.cursor` field
+stays as a compatible way to name a shape on a node or ancestor, checked after an explicit
+`View.cursor` mark and before the field default; `Scene.cursor` returns `.Default` for touch. Both
+loops (`Window.run_with`'s and the app runner's) and `Window.present` hand the answer to
+`Window.set_cursor` every turn, which is no host call when the shape hasn't changed.
 
 The shape follows controls (what is pressed or hears input), because that is what the toolkit
 already knows the pointer to be over. A node with a cursor and no control in or around it shows
@@ -1079,6 +1074,34 @@ back (`Mark.passes`, with the others). 0.0.21 begins an unanswered pruned probe 
 nothing left out; a probe that was never drawn because its node passes is not begun again
 (`step.blood`, `.AfterInputProbe`), which was one more draw for every turn of the wheel.
 `passes_wheel_tests.blood`. In Blood.
+
+## What 0.0.29 brought
+
+- **Wayland scale and colour emoji.** Upstream 0.0.29's fractional-scale/viewporter support,
+  v6 preferred scale, bounded swapchain sizing, live X11 DPI refresh and BGRA8 colour-emoji
+  fallback replace the local fractional-scale and colour-emoji patches. The local Linux text
+  planner, fine metrics, line breaking, sRGB blending, Vulkan-only start, font/slot rules and
+  pointer/keyboard/IME/primary-selection hooks are carried onto the upstream implementations.
+- **Cursors and editing.** Upstream's `View.cursor`/`Scene.cursor` resolution and
+  `Style.cursor` compatibility are merged, with the local field pointer selection, dictionary
+  word cuts, IME clauses and selection look kept. Upstream's time-and-kind field undo grouping
+  replaces the local pause-independent runs; `FieldChange.run` maps to `.Separate`. Upstream's
+  multiline `View.editor`/`EditorSpec`/`FieldSelect`/`HostScroll` and editor chrome are adopted
+  with the local field look, wheel pull, focus rings and cuts.
+- **Vendored packages.** `pkg/tree_sitter` takes upstream's split `query_cursor` modules,
+  predicates, folded query byte/root variants and zero-width error/reuse guards, keeping the local
+  recovery engine (now stopping on a zero-width `SYM_ERROR` at EOF). `pkg/svg` takes upstream's
+  deterministic sorted span index. `pkg/bgpu` is pinned to the same commit with patches under
+  `tools/bgpu/`: the existing GLES u32 and bnaga README notes, plus
+  `0001-lookup-store-missing-function-name-as-owned-str.patch` for Blood 0.0.29's scope-bound
+  `std.ffi.CStr` in `Lookup.missing`.
+- **Host calls and tests.** Upstream adds `set_traffic_light_inset` and `titlebar_insets`, so the
+  raw service now has 65 extern symbols (62 host calls, the live relayout callback and the text
+  planner's two addresses) while the generated header has 62 host calls. `pkg/ui` passes 1,924
+  tests (2 Windows-only skips) and the app suite passes 1,876 on Linux. Adaptations: Linux text
+  tests compile `plan_linux.c`, custom shell probes provide `ui_gpu_resize_px`, the kit field undo
+  test follows upstream grouping, and the kit drag test sends a move before its press so the
+  pointer is a mouse, not a touch.
 
 ## What 0.0.28 brought
 

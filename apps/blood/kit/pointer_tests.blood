@@ -244,6 +244,7 @@ fn long_open(n: u64) -> (ui.Scene<LongMsg>, Long) {
 test "a drag held past a list's foot scrolls it and carries the drag on, until it is let go" {
     let (w, s) = long_open(400)
     assert s.rows.view == 300.0 && s.rows.offset() == 0.0
+    w.input_with(mut s, .Move { x: 40.0, y: 50.0 + 70.0 }, long_draw, long_on)
     w.input_with(mut s, .Down { x: 40.0, y: 50.0 + 70.0 }, long_draw, long_on)
     long_step(mut w, s)
     assert s.held && s.reached == 3

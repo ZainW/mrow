@@ -1248,7 +1248,7 @@ test "overscroll: set_stretch_outset evicts least-recently-set idle entry at cap
 }
 
 @derive(Copy)
-struct ListStretchApp {
+priv struct ListStretchApp {
     mode: ui.Overscroll = .Stretch
 }
 
@@ -1340,7 +1340,7 @@ test "overscroll: catch and pull guard span_px, saturate ratio overflow, and scr
 }
 
 @derive(Copy)
-struct ManyListsApp {
+priv struct ManyListsApp {
     count: u64 = 128u64
     keep_even: bool = true
     keep_odd: bool = true

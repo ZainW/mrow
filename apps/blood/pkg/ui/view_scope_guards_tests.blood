@@ -1,21 +1,21 @@
 namespace ui.view_scope_guards_tests
 
 @derive(Copy)
-enum GuardParent {
+priv enum GuardParent {
     Outer
     Inner(GuardChild)
 }
 
 @derive(Copy)
-enum GuardChild {
+priv enum GuardChild {
     Tap
 }
 
 @derive(Copy)
-struct GuardBoom {}
+priv struct GuardBoom {}
 
 // Intentionally NOT @derive(Clone): field/text_field must not require Msg: std.Clone.
-enum NoCloneMsg {
+priv enum NoCloneMsg {
     Changed(ui.FieldChange)
     Text(str)
 }

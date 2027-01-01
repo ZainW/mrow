@@ -688,80 +688,75 @@ priv fn exercise_bounded_probe_and_fit_zero_alloc(
     let unit_ctx = new_measure_context(PROBE_HANDLE_UNIT, BODY_SIZE_PT, 1.0)
     let headless_ctx = new_measure_context(0, BODY_SIZE_PT, 1.0)
 
-    provide { HostTextProbe.Scripted } {
+    provide { HostTextProbe.Scripted, NoHostText } {
+        let nb: Vec<u8> = []
+        let nt = NoText {}
         let ascii_cache = span_cache_new()
-        assert measure_cluster_bounded(unit_ctx, long_ascii, 4, 4, mut ascii_cache) == 0.0
-        assert measure_cluster_bounded(unit_ctx, long_ascii, 4, 2, mut ascii_cache) == 0.0
+        assert measure_cluster_bounded(unit_ctx, nt, nb, long_ascii, 4, 4, mut ascii_cache) == 0.0
+        assert measure_cluster_bounded(unit_ctx, nt, nb, long_ascii, 4, 2, mut ascii_cache) == 0.0
         for bad_scale in NAN_OR_NON_POSITIVE {
             let scaled_ctx = MeasureCtx { sc: bad_scale, ..unit_ctx }
-            assert measure_cluster_bounded(scaled_ctx, long_ascii, 0, 4, mut ascii_cache) == 0.0
+            assert measure_cluster_bounded(scaled_ctx, nt, nb, long_ascii, 0, 4, mut ascii_cache) == 0.0
         }
-        assert measure_cluster_bounded(unit_ctx, long_ascii, 0, 4, mut ascii_cache) == 4.0
-        assert measure_cluster_bounded(
-            unit_ctx, long_ascii, 0, MAX_TEXT_PROBE_BYTES, mut ascii_cache,
-        ) == cap_width
+        assert measure_cluster_bounded(unit_ctx, nt, nb, long_ascii, 0, 4, mut ascii_cache) == 4.0
+        assert measure_cluster_bounded(unit_ctx, nt, nb, long_ascii, 0, MAX_TEXT_PROBE_BYTES, mut ascii_cache)
+            == cap_width
 
         let huge_cache = span_cache_new()
-        assert measure_cluster_bounded(headless_ctx, huge_cluster, 0, huge_end, mut huge_cache)
+        assert measure_cluster_bounded(headless_ctx, nt, nb, huge_cluster, 0, huge_end, mut huge_cache)
             == PROBE_FALLBACK_ADVANCE
         for bad_pt in NAN_OR_NON_POSITIVE {
             let pt_ctx = MeasureCtx { size_pt: bad_pt, ..unit_ctx }
-            assert measure_cluster_bounded(pt_ctx, huge_cluster, 0, huge_end, mut huge_cache)
+            assert measure_cluster_bounded(pt_ctx, nt, nb, huge_cluster, 0, huge_end, mut huge_cache)
                 == PROBE_FALLBACK_ADVANCE
         }
-        assert measure_cluster_bounded(unit_ctx, huge_cluster, 0, huge_end, mut huge_cache)
+        assert measure_cluster_bounded(unit_ctx, nt, nb, huge_cluster, 0, huge_end, mut huge_cache)
             == huge_prefix_width
         for failing_handle in FAILING_PROBE_HANDLES {
             let fail_ctx = new_measure_context(failing_handle, BODY_SIZE_PT, 1.0)
-            assert measure_cluster_bounded(fail_ctx, huge_cluster, 0, huge_end, mut huge_cache)
+            assert measure_cluster_bounded(fail_ctx, nt, nb, huge_cluster, 0, huge_end, mut huge_cache)
                 == PROBE_FALLBACK_ADVANCE
         }
 
         // All-continuation input snaps `prefix_end` back to `pos`, skipping the host probe.
         let cont_cache = span_cache_new()
-        assert measure_cluster_bounded(
-            unit_ctx, all_continuations, 0, all_continuations.len(), mut cont_cache,
-        ) == PROBE_FALLBACK_ADVANCE
+        assert measure_cluster_bounded(unit_ctx, nt, nb, all_continuations, 0, all_continuations.len(), mut cont_cache)
+            == PROBE_FALLBACK_ADVANCE
 
-        assert host_measure_long(unit_ctx, long_ascii, 3, 3, mut ascii_cache) == 0.0
-        assert host_measure_long(unit_ctx, long_ascii, 5, 3, mut ascii_cache) == 0.0
-        assert host_measure_long(unit_ctx, long_ascii, 0, 12, mut ascii_cache) == 12.0
-        assert host_measure_long(unit_ctx, long_ascii, 0, long_len, mut ascii_cache) == long_width
-        assert host_measure_long(unit_ctx, huge_cluster, 0, huge_len, mut huge_cache)
+        assert host_measure_long(unit_ctx, nt, nb, long_ascii, 3, 3, mut ascii_cache) == 0.0
+        assert host_measure_long(unit_ctx, nt, nb, long_ascii, 5, 3, mut ascii_cache) == 0.0
+        assert host_measure_long(unit_ctx, nt, nb, long_ascii, 0, 12, mut ascii_cache) == 12.0
+        assert host_measure_long(unit_ctx, nt, nb, long_ascii, 0, long_len, mut ascii_cache) == long_width
+        assert host_measure_long(unit_ctx, nt, nb, huge_cluster, 0, huge_len, mut huge_cache)
             == huge_prefix_width + 1.0
         // Starting at `bytes.len()` with a span above the probe cap drives `end <= pos` directly.
         let short_cache = span_cache_new()
-        assert host_measure_long(unit_ctx, b"a", 1, MAX_TEXT_PROBE_BYTES + 2, mut short_cache)
-            == 0.0
+        assert host_measure_long(unit_ctx, nt, nb, b"a", 1, MAX_TEXT_PROBE_BYTES + 2, mut short_cache) == 0.0
         let headless_long_cache = span_cache_new()
-        assert host_measure_long(headless_ctx, long_ascii, 0, long_len, mut headless_long_cache)
+        assert host_measure_long(headless_ctx, nt, nb, long_ascii, 0, long_len, mut headless_long_cache)
             == long_width * PROBE_FALLBACK_ADVANCE
 
-        assert measure_word_for_wrap(unit_ctx, long_ascii, 2, 2, 10.0, mut ascii_cache) == 0.0
-        assert measure_word_for_wrap(unit_ctx, long_ascii, 3, 2, 10.0, mut ascii_cache) == 0.0
-        assert measure_word_for_wrap(unit_ctx, long_ascii, 0, 12, 10.0, mut ascii_cache) == 12.0
-        assert measure_word_for_wrap(
-            unit_ctx, long_ascii, 0, MAX_TEXT_PROBE_BYTES, 10.0, mut ascii_cache,
-        ) == cap_width
-        // When the first capped probe already exceeds `lim`, the trailing bytes are skipped.
-        assert measure_word_for_wrap(unit_ctx, long_ascii, 0, long_len, 1000.0, mut ascii_cache)
+        assert measure_word_for_wrap(unit_ctx, nt, nb, long_ascii, 2, 2, 10.0, mut ascii_cache) == 0.0
+        assert measure_word_for_wrap(unit_ctx, nt, nb, long_ascii, 3, 2, 10.0, mut ascii_cache) == 0.0
+        assert measure_word_for_wrap(unit_ctx, nt, nb, long_ascii, 0, 12, 10.0, mut ascii_cache) == 12.0
+        assert measure_word_for_wrap(unit_ctx, nt, nb, long_ascii, 0, MAX_TEXT_PROBE_BYTES, 10.0, mut ascii_cache)
             == cap_width
-        assert measure_word_for_wrap(unit_ctx, long_ascii, 0, long_len, cap_width, mut ascii_cache)
+        // When the first capped probe already exceeds `lim`, the trailing bytes are skipped.
+        assert measure_word_for_wrap(unit_ctx, nt, nb, long_ascii, 0, long_len, 1000.0, mut ascii_cache)
+            == cap_width
+        assert measure_word_for_wrap(unit_ctx, nt, nb, long_ascii, 0, long_len, cap_width, mut ascii_cache)
             == long_width
-        assert measure_word_for_wrap(unit_ctx, long_ascii, 0, long_len, 5000.0, mut ascii_cache)
+        assert measure_word_for_wrap(unit_ctx, nt, nb, long_ascii, 0, long_len, 5000.0, mut ascii_cache)
             == long_width
         for unbounded in NAN_OR_NON_POSITIVE {
-            assert measure_word_for_wrap(
-                unit_ctx, long_ascii, 0, long_len, unbounded, mut ascii_cache,
-            ) == long_width
+            assert measure_word_for_wrap(unit_ctx, nt, nb, long_ascii, 0, long_len, unbounded, mut ascii_cache)
+                == long_width
         }
         let headless_word_cache = span_cache_new()
-        assert measure_word_for_wrap(
-            headless_ctx, long_ascii, 0, 12, 100.0, mut headless_word_cache,
-        ) == 96.0
-        assert measure_word_for_wrap(
-            headless_ctx, long_ascii, 0, long_len, 1000.0, mut headless_word_cache,
-        ) == cap_width * PROBE_FALLBACK_ADVANCE
+        assert measure_word_for_wrap(headless_ctx, nt, nb, long_ascii, 0, 12, 100.0, mut headless_word_cache)
+            == 96.0
+        assert measure_word_for_wrap(headless_ctx, nt, nb, long_ascii, 0, long_len, 1000.0, mut headless_word_cache)
+            == cap_width * PROBE_FALLBACK_ADVANCE
 
         assert_fit_prefix(
             fit_cluster_prefix_bounded(unit_ctx, b"a", 1, 1, 10.0, mut short_cache), 1, 0.0,

@@ -1,7 +1,7 @@
 # Local SVG changes
 
-A copy of `pkg/svg` from Blood `v0.0.28`, changed to draw what the Rust app's Rune draws. It was
-taken at `v0.0.19` and brought to `v0.0.21`, `v0.0.22`, `v0.0.23`, `v0.0.24`, `v0.0.25`, `v0.0.26`, `v0.0.27` and `v0.0.28` by a
+A copy of `pkg/svg` from Blood `v0.0.29`, changed to draw what the Rust app's Rune draws. It was
+taken at `v0.0.19` and brought to `v0.0.21`, `v0.0.22`, `v0.0.23`, `v0.0.24`, `v0.0.25`, `v0.0.26`, `v0.0.27`, `v0.0.28` and `v0.0.29` by a
 three-way merge of each file; `svg.blood` is the one written here, with upstream's changes to its own put into it by hand:
 the budget for attributes, tags and path work (`work_budget_tests.blood`), `href` ahead of
 `xlink:href` (`find_href_attr`), `viewBox` and viewport handling, and XML that is read as it is
@@ -30,7 +30,7 @@ viewport transforms and explicit overflow handling.
   exhaustive `PaintRef` handling, scoped event-attribute decoding (`AttrDecodeScope`) with
   saved-span restoration, and `PropKey`/`has_ascii_needle_lower` helpers. CSS property matching is
   case-insensitive while XML presentation attributes stay exact.
-- 0.0.28 changed nothing in `pkg/svg`; the 0.0.27 tests and source remain: upstream reorganized the SVG tests into `gradient_tests`,
+- 0.0.29 adopts upstream's deterministic sorted, deduplicated span index (`build_span_index`/`find_span_index` over `std.bytes.cmp`), replacing the local hash index. 0.0.28 changed nothing in `pkg/svg`; the 0.0.27 tests and source remain: upstream reorganized the SVG tests into `gradient_tests`,
   `limits_tests`, `parse_tests`, `path_tests`, `stroke_tests` and `transform_tests`. The local
   architecture keeps CSS stylesheets, radial gradients, dashes, and a visible default `<symbol>`
   overflow, so tests were adapted where upstream assumes those absent: inline-declaration parsing

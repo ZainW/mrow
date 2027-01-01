@@ -1,8 +1,8 @@
 namespace ui.render_queue_tests
 
-fn pass(index: u32) -> ui.render_plan.PassId { ui.render_plan.PassId { index } }
+pub fn pass(index: u32) -> ui.render_plan.PassId { ui.render_plan.PassId { index } }
 
-fn external_image(slot: ui.ExternalSlot) -> ui.engine.ImageInst {
+pub fn external_image(slot: ui.ExternalSlot) -> ui.engine.ImageInst {
     ui.engine.image_inst(ui.Rect.zero(), ui.Rect.zero(), ui.ImageId.external(slot), 0u32, 1.0)
 }
 

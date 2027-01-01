@@ -1,7 +1,7 @@
 namespace ui.engine_layout_tests
 
 @derive(Copy)
-struct Custom { advance: f32 }
+pub struct Custom { pub advance: f32 }
 
 impl ui.engine.TextSystem for Custom {
     fn line(t: Custom, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> ui.engine.GlyphMetrics {
@@ -36,7 +36,7 @@ test "empty text and buttons keep scaled metrics and padding without a TextSyste
     assert laid.nat[3].w == 4.0 && laid.nat[3].h == 34.0 && laid.base[3] == 25.0
 }
 
-fn label(mut v: ui.View<u64>, text: str, font: ui.Font) {
+priv fn label(mut v: ui.View<u64>, text: str, font: ui.Font) {
     v.begin()
     let st = v.style(ui.Style { font })
     v.col("root", ui.Box {}, |mut v| {
@@ -151,7 +151,7 @@ test "a host change invalidates cached measurements and mutable font slots alway
 
 /// Six lengths whose FNV start slot is 0 of 4096 at 14 pt FACE_MONO
 /// (width_lookup in mac/metal_mac.m), so they overflow its four probes.
-fn same_bucket(i: u64) -> str {
+priv fn same_bucket(i: u64) -> str {
     match i {
         0 => "yrb"
         1 => "gefa"
@@ -182,11 +182,11 @@ test "six labels sharing one native width-cache bucket evict cleanly and never a
     }
 }
 
-enum Msg { Edit { change: ui.FieldChange } }
+priv enum Msg { Edit { change: ui.FieldChange } }
 
-fn edit(move change: ui.FieldChange) -> Msg { .Edit(move change) }
+priv fn edit(move change: ui.FieldChange) -> Msg { .Edit(move change) }
 
-struct Form { name: ui.TextField = ui.TextField {} }
+priv struct Form { name: ui.TextField = ui.TextField {} }
 
 priv fn form_draw(s: Form, mut v: ui.View<Msg>) {
     v.col_ix(7, ui.Box { gap: 3.0 }, |mut v| {

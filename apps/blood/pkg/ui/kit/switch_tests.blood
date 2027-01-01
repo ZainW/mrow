@@ -16,11 +16,11 @@ pub enum Msg { Change, Reorder, Other }
 
 @derive(Copy)
 pub struct Prefs {
-    checked: bool = false
-    overlay: bool = false
-    first: bool = true
-    changes: u64 = 0
-    other: u64 = 0
+    pub checked: bool = false
+    pub overlay: bool = false
+    pub first: bool = true
+    pub changes: u64 = 0
+    pub other: u64 = 0
 }
 
 priv fn prefs_draw(s: Prefs, mut v: ui.View<Msg>) {
@@ -41,12 +41,17 @@ priv fn prefs_on(mut s: Prefs, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmd
     cmds
 }
 
-test "keyboard focus belongs to the switch track, never the full row or a pointer click" {
-    let app = Prefs {}
+priv fn open_prefs(app: Prefs) -> (ui.Scene<Msg>, ui.Window) {
     let w = ui.Scene.open<Msg>(32, 416.0, 140.0)
     let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, prefs_draw)
+    (w, sh)
+}
+
+test "keyboard focus belongs to the switch track, never the full row or a pointer click" {
+    let app = Prefs {}
+    let (w, sh) = open_prefs(app)
     let text = ui.OutlineText {}
-    let _ = w.step_with(app, mut sh, text, prefs_draw)
     let base = sh.core.fb.quads.len()
     let id = ui.key("settings").child("speech").child("action")
     w.input_with(mut app, .Down { x: 12.0, y: 16.0 }, prefs_draw, prefs_on)
@@ -72,10 +77,8 @@ test "keyboard focus belongs to the switch track, never the full row or a pointe
 
 test "a switch keeps identity across a reorder; cancellation and direct activation use that identity" {
     let app = Prefs {}
-    let w = ui.Scene.open<Msg>(32, 416.0, 140.0)
-    let shell = ui.Window.headless(.Dark)
+    let (w, shell) = open_prefs(app)
     let text = ui.OutlineText {}
-    let _ = w.step_with(app, mut shell, text, prefs_draw)
     let id = ui.key("settings").child("speech").child("action")
     let Option.Some(off) = w.a11y.node(id) else { assert false; return }
     assert off.role is .Switch && (off.flags & ui.CHECKED) == 0u8
@@ -117,10 +120,8 @@ test "a switch keeps identity across a reorder; cancellation and direct activati
 
 test "warm switch motion and mid-flight reversals settle with no allocations or idle frames" {
     let app = Prefs {}
-    let w = ui.Scene.open<Msg>(32, 416.0, 140.0)
-    let shell = ui.Window.headless(.Dark)
+    let (w, shell) = open_prefs(app)
     let text = ui.OutlineText {}
-    let _ = w.step_with(app, mut shell, text, prefs_draw)
     w.input_with(mut app, .Key { key: .Tab }, prefs_draw, prefs_on)
     w.input_with(mut app, .Key { key: .Space }, prefs_draw, prefs_on)
     let _ = w.step_with(app, mut shell, text, prefs_draw)
@@ -138,9 +139,7 @@ test "warm switch motion and mid-flight reversals settle with no allocations or 
 
 test "the switch is one accessible action and paints inside its modal" {
     let app = Prefs { overlay: true }
-    let w = ui.Scene.open<Msg>(32, 416.0, 140.0)
-    let shell = ui.Window.headless(.Dark)
-    let _ = w.step_with(app, mut shell, ui.OutlineText {}, prefs_draw)
+    let (w, shell) = open_prefs(app)
     let parent = ui.key("settings").child("speech")
     let id = parent.child("action")
     let decoration = parent.child("overlay")
@@ -163,9 +162,7 @@ test "the switch is one accessible action and paints inside its modal" {
 
 test "keyboard activation releases capture, and editing a field owns Space" {
     let app = Prefs {}
-    let w = ui.Scene.open<Msg>(32, 416.0, 140.0)
-    let shell = ui.Window.headless(.Dark)
-    let _ = w.step_with(app, mut shell, ui.OutlineText {}, prefs_draw)
+    let (w, _) = open_prefs(app)
     w.input_with(mut app, .Down { x: 380.0, y: 21.0 }, prefs_draw, prefs_on)
     w.input_with(mut app, .Key { key: .Space }, prefs_draw, prefs_on)
     assert w.eph.press.is_none() && app.changes == 1
@@ -178,10 +175,8 @@ test "keyboard activation releases capture, and editing a field owns Space" {
 
 test "switch tint and thumb reverse together; idle opacity survives track cleanup" {
     let app = Prefs {}
-    let w = ui.Scene.open<Msg>(32, 416.0, 140.0)
-    let shell = ui.Window.headless(.Dark)
+    let (w, shell) = open_prefs(app)
     let text = ui.OutlineText {}
-    let _ = w.step_with(app, mut shell, text, prefs_draw)
     let track = ui.key("settings").child("speech").child("overlay").child("track")
     let Option.Some(thumb) = w.slab.shown.find(track.child("rail").child("thumb")) else { assert false; return }
     let Option.Some(accent) = w.slab.shown.find(track.child("accent")) else { assert false; return }
@@ -233,10 +228,10 @@ test "a switch returning to a filtered list snaps to its own state" {
 }
 
 @derive(Eq, Show, Copy)
-enum CompactMsg { ToggleCompact, ToggleRegular }
+priv enum CompactMsg { ToggleCompact, ToggleRegular }
 
 @derive(Copy)
-struct CompactPrefs {
+priv struct CompactPrefs {
     compact: bool = false
     regular: bool = false
 }
@@ -285,9 +280,9 @@ test "switch_compact uses COMPACT_SWITCH geometry and preserves switch accessibi
     assert (dense_on.flags & ui.CHECKED) != 0u8
 }
 
-enum OwnedMsg { Toggle { note: str } }
+priv enum OwnedMsg { Toggle { note: str } }
 
-struct OwnedPrefs {
+priv struct OwnedPrefs {
     checked: bool = false
     last: str = ""
 }
@@ -341,20 +336,11 @@ test "switch and switch_compact apply theme label color and light thumb in Light
         ]
         for key in keys {
             let row = ui.key("list").child(key)
-            let .Some(act_ix) = w.slab.shown.find(row.child("action")) else {
-                assert false
-                return
-            }
+            let assert .Some(act_ix) = w.slab.shown.find(row.child("action"))
             let thumb_id = row.child("overlay").child("track").child("rail").child("thumb")
-            let .Some(thumb_ix) = w.slab.shown.find(thumb_id) else {
-                assert false
-                return
-            }
+            let assert .Some(thumb_ix) = w.slab.shown.find(thumb_id)
             assert w.slab.shown.style[act_ix].color == .Some(pal.text)
-            let .Some(thumb_bg) = w.slab.shown.style[thumb_ix].bg else {
-                assert false
-                return
-            }
+            let assert .Some(thumb_bg) = w.slab.shown.style[thumb_ix].bg
             assert thumb_bg == want_thumb
             let thumb_rgb = color.Rgb.new(thumb_bg.r, thumb_bg.g, thumb_bg.b)
             let accent_rgb = color.Rgb.new(pal.accent.r, pal.accent.g, pal.accent.b)

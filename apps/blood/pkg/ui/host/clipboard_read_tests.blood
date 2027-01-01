@@ -21,9 +21,7 @@ priv struct FakeClipboardState {
 
 priv service ClipboardReadHost.TestControl {
     fn set_steps(move steps: Vec<FakeStep>)
-    fn calls() -> u64
-    fn last_host() -> u64
-    fn last_capacity() -> u64
+    fn stats() -> (u64, u64, u64)
 }
 
 priv layer ClipboardReadHost.Test: ClipboardReadHost, ClipboardReadHost.TestControl {
@@ -44,17 +42,9 @@ priv layer ClipboardReadHost.Test: ClipboardReadHost, ClipboardReadHost.TestCont
         }
     }
 
-    fn calls() -> u64 {
-        std.sync.Shared.with_mutex<FakeClipboardState, u64>(state) { mut data => data.calls }
-    }
-
-    fn last_host() -> u64 {
-        std.sync.Shared.with_mutex<FakeClipboardState, u64>(state) { mut data => data.last_host }
-    }
-
-    fn last_capacity() -> u64 {
-        std.sync.Shared.with_mutex<FakeClipboardState, u64>(state) { mut data =>
-            data.last_capacity
+    fn stats() -> (u64, u64, u64) {
+        std.sync.Shared.with_mutex<FakeClipboardState, (u64, u64, u64)>(state) { mut data =>
+            (data.calls, data.last_host, data.last_capacity)
         }
     }
 
@@ -75,11 +65,7 @@ priv layer ClipboardReadHost.Test: ClipboardReadHost, ClipboardReadHost.TestCont
             .Pattern { len, fill } => {
                 if capacity == 0u64 { return len }
                 if len > capacity { return 0u64 }
-                let index: u64 = 0u64
-                while index < len {
-                    out[index] = fill
-                    index += 1u64
-                }
+                for index in 0u64..len { out[index] = fill }
                 if len >= 2u64 {
                     out[0u64] = 60u8
                     out[len - 1u64] = 62u8
@@ -116,13 +102,8 @@ test "clipboard read accepts payloads across and above the 1 MiB field undo limi
             let step = FakeStep.Pattern { len: size, fill: 97u8 }
             ClipboardReadHost.TestControl.set_steps([step, step])
             let got = read_clipboard_text(7u64)
-            assert ClipboardReadHost.TestControl.calls() == 2u64
-            assert ClipboardReadHost.TestControl.last_host() == 7u64
-            assert ClipboardReadHost.TestControl.last_capacity() == size
-            let .Some(text) = got else {
-                assert false
-                return
-            }
+            assert ClipboardReadHost.TestControl.stats() == (2u64, 7u64, size)
+            let assert .Some(text) = got
             assert text.len() == size
             assert text == expected_pattern(size, "a")
         }
@@ -146,24 +127,15 @@ test "clipboard read accepts payloads across and above the 1 MiB field undo limi
 test "clipboard read rejects zero host, empty clipboard, and lengths past the 64 MiB guard" {
     provide { ClipboardReadHost.Test } {
         assert read_clipboard_text(0u64) is .None
-        assert ClipboardReadHost.TestControl.calls() == 0u64
-
-        ClipboardReadHost.TestControl.set_steps([.ReportOnly { reported: 0u64 }])
-        assert read_clipboard_text(7u64) is .None
-        assert ClipboardReadHost.TestControl.calls() == 1u64
+        assert ClipboardReadHost.TestControl.stats().0 == 0u64
 
         assert MAX_CLIPBOARD_TEXT_BYTES == 67_108_864u64
-        let over = MAX_CLIPBOARD_TEXT_BYTES + 1u64
-        ClipboardReadHost.TestControl.set_steps([.ReportOnly { reported: over }])
-        assert read_clipboard_text(7u64) is .None
-        assert ClipboardReadHost.TestControl.calls() == 1u64
-        assert ClipboardReadHost.TestControl.last_capacity() == 0u64
-
-        ClipboardReadHost.TestControl.set_steps([
-            .ReportOnly { reported: 0xffff_ffff_ffff_ffffu64 },
-        ])
-        assert read_clipboard_text(7u64) is .None
-        assert ClipboardReadHost.TestControl.calls() == 1u64
+        for reported in [0u64, MAX_CLIPBOARD_TEXT_BYTES + 1u64, 0xffff_ffff_ffff_ffffu64] {
+            ClipboardReadHost.TestControl.set_steps([.ReportOnly { reported }])
+            std.test.assert_msg(read_clipboard_text(7u64) is .None, "reported=${reported}")
+            let stats = ClipboardReadHost.TestControl.stats()
+            std.test.assert_msg(stats == (1u64, 7u64, 0u64), "stats reported=${reported}")
+        }
     }
 }
 
@@ -177,7 +149,7 @@ test "clipboard read retries when the length changes between probe and copy" {
             .Pattern { len: 11u64, fill: 98u8 },
         ])
         assert read_clipboard_text(7u64) == .Some(expected_pattern(11u64, "b"))
-        assert ClipboardReadHost.TestControl.calls() == 4u64
+        assert ClipboardReadHost.TestControl.stats().0 == 4u64
 
         // Shrank between probe and copy: returns the new shorter payload on the next attempt.
         ClipboardReadHost.TestControl.set_steps([
@@ -187,7 +159,7 @@ test "clipboard read retries when the length changes between probe and copy" {
             .Pattern { len: 3u64, fill: 99u8 },
         ])
         assert read_clipboard_text(7u64) == .Some("<c>")
-        assert ClipboardReadHost.TestControl.calls() == 4u64
+        assert ClipboardReadHost.TestControl.stats().0 == 4u64
 
         // Cleared between probe and copy: stops right after the empty re-probe.
         ClipboardReadHost.TestControl.set_steps([
@@ -196,7 +168,7 @@ test "clipboard read retries when the length changes between probe and copy" {
             .ReportOnly { reported: 0u64 },
         ])
         assert read_clipboard_text(7u64) is .None
-        assert ClipboardReadHost.TestControl.calls() == 3u64
+        assert ClipboardReadHost.TestControl.stats().0 == 3u64
 
         // Host reports more bytes than requested: treated as mismatch and bounded to 3 attempts.
         ClipboardReadHost.TestControl.set_steps([
@@ -210,12 +182,12 @@ test "clipboard read retries when the length changes between probe and copy" {
             .Pattern { len: 4u64, fill: 100u8 },
         ])
         assert read_clipboard_text(7u64) is .None
-        assert ClipboardReadHost.TestControl.calls() == 6u64
+        assert ClipboardReadHost.TestControl.stats().0 == 6u64
 
         // Invalid UTF-8 is decoded lossily without failing the read.
         ClipboardReadHost.TestControl.set_steps([.InvalidUtf8, .InvalidUtf8])
         assert read_clipboard_text(7u64) == .Some("ok\u{FFFD}!")
-        assert ClipboardReadHost.TestControl.calls() == 2u64
+        assert ClipboardReadHost.TestControl.stats().0 == 2u64
     }
 }
 

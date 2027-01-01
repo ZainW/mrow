@@ -4,7 +4,7 @@ namespace ui.a11y_tests
 pub enum Msg { Down, Up, Toggle }
 
 /// A flag toggle over a list 100 pt tall of `rows` messages estimated at 20 pt each.
-pub struct Inbox { list: ui.VList, flagged: bool = false, hidden: bool = false }
+pub struct Inbox { pub list: ui.VList, pub flagged: bool = false, pub hidden: bool = false }
 
 priv fn inbox(rows: u64) -> Inbox {
     let hs: Vec<i64> = []
@@ -265,7 +265,7 @@ test "EV_PREEDIT, EV_COMMIT, and EV_A11Y_ACTION wire codes roundtrip 64-bit node
 }
 
 @derive(Copy)
-struct Layers { step: u64 = 0 }
+priv struct Layers { step: u64 = 0 }
 
 priv fn layers_draw(s: Layers, mut v: ui.View<u64>) {
     v.stack("root", ui.Box {}, |mut v| {
@@ -305,7 +305,7 @@ test "accessibility preserves reading order for middle insertions and swaps at t
 }
 
 @derive(Copy)
-pub struct TogglePair { show_a: bool, show_b: bool }
+pub struct TogglePair { pub show_a: bool, pub show_b: bool }
 
 @derive(Eq, Show, Copy)
 pub enum PairMsg { Set { a: bool, b: bool } }
@@ -443,7 +443,7 @@ namespace ui.a11y_tests
 pub enum ParityMsg { ToggleDis, Ping }
 
 @derive(Copy)
-pub struct ParityApp { group_disabled: bool = true }
+pub struct ParityApp { pub group_disabled: bool = true }
 
 priv fn parity_app_draw(s: ParityApp, mut v: ui.View<ParityMsg>) {
     v.col("proot", ui.Box { gap: 4.0 }, |mut v| {
@@ -524,7 +524,7 @@ test "a11y tree maintains parity with disabled subtrees, preserves multi-describ
 }
 
 @derive(Copy)
-struct Departing { present: bool = true }
+priv struct Departing { present: bool = true }
 
 priv fn departing_draw(s: Departing, mut v: ui.View<u64>) {
     v.col("root", ui.Box {}, |mut v| {
@@ -564,7 +564,7 @@ test "the VoiceOver cursor never resurrects removed controls or rows of a delete
 }
 
 @derive(Copy)
-struct BackdropCaseApp { mode: u64 = 0 }
+priv struct BackdropCaseApp { mode: u64 = 0 }
 
 priv fn backdrop_case_app_draw(s: BackdropCaseApp, mut v: ui.View<u64>) {
     v.stack("broot", ui.Box {}, |mut v| {
@@ -706,7 +706,7 @@ test "modal backdrop occlusion preserves ancestors, own subtrees, stacked/partia
 }
 
 @derive(Copy)
-struct SiblingModalApp { count: u64, show_modal: bool = true }
+priv struct SiblingModalApp { count: u64, show_modal: bool = true }
 
 priv fn sibling_modal_app_draw(s: SiblingModalApp, mut v: ui.View<u64>) {
     v.stack("sroot", ui.Box {}, |mut v| {
@@ -2168,4 +2168,51 @@ test "a11y clears overridden CHECKED, isolates adjustable ranges, and uses resol
     assert ok_rect.w > 0.0 && ok_rect.h > 0.0
     w.slab.shown.exiting_from = 0u32
     assert a11y_inner_clip_rect(w.slab.shown, rn.to_u64()) == ui.engine.empty_clip()
+}
+
+test "Access.speak preserves valid UTF-8 and replaces invalid bytes with U+FFFD" {
+    let a = ui.engine.Access.new(8)
+    let ok_label = "Café 日本語 🎉"
+    let ok_label_at = a.curr.bytes.len().to_u32()
+    for i in 0..ok_label.len {
+        a.curr.bytes.push(ok_label.byte(i))
+    }
+    let ok_value = "value: é 日本語 🎉!"
+    let ok_value_at = a.curr.bytes.len().to_u32()
+    for i in 0..ok_value.len {
+        a.curr.bytes.push(ok_value.byte(i))
+    }
+    let valid = ui.engine.Sem {
+        id: ui.key("utf8_ok"), parent: ui.Id.none(), role: ui.engine.Role.Button,
+        label_at: ok_label_at, label_len: ok_label.len.to_u32(), label: 1u64,
+        value_at: ok_value_at, value_len: ok_value.len.to_u32(), value: 2u64,
+        flags: 0u8, pos_in_set: 0u64, set_size: 0u64, bounds: ui.Rect.zero(),
+    }
+
+    // Lone 0xFF and truncated 2-, 3-, and 4-byte sequences are replaced with U+FFFD.
+    let bad_label: [u8; 5] = [0x61u8, 0xFFu8, 0x62u8, 0xE2u8, 0x82u8]
+    let bad_label_at = a.curr.bytes.len().to_u32()
+    for b in bad_label {
+        a.curr.bytes.push(b)
+    }
+    let bad_value: [u8; 5] = [0xC3u8, 0x41u8, 0xF0u8, 0x9Fu8, 0x8Eu8]
+    let bad_value_at = a.curr.bytes.len().to_u32()
+    for b in bad_value {
+        a.curr.bytes.push(b)
+    }
+    let invalid = ui.engine.Sem {
+        id: ui.key("utf8_bad"), parent: ui.Id.none(), role: ui.engine.Role.Label,
+        label_at: bad_label_at, label_len: 5u32, label: 3u64,
+        value_at: bad_value_at, value_len: 5u32, value: 4u64,
+        flags: 0u8, pos_in_set: 0u64, set_size: 0u64, bounds: ui.Rect.zero(),
+    }
+
+    a.curr.ids.push(valid.id)
+    a.curr.nodes.push(valid)
+    a.curr.ids.push(invalid.id)
+    a.curr.nodes.push(invalid)
+    a.curr.index.fill(a.curr.ids)
+
+    assert a.speak(valid.id) == "Café 日本語 🎉, button, value: é 日本語 🎉!"
+    assert a.speak(invalid.id) == "a\u{FFFD}b\u{FFFD}, text, \u{FFFD}A\u{FFFD}"
 }

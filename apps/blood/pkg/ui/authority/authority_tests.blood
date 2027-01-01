@@ -34,11 +34,11 @@ priv fn check_fill_reserved_zero_alloc(mut a: ControlRegistry, below: Mount, s1:
     true
 }
 
-fn control(key: u64) -> Target {
+priv fn control(key: u64) -> Target {
     Target { owner: Owner { key, gen: 2 }, window: 7, epoch: 3, action: 12 }
 }
 
-fn projection(rev: u64, width: f32, target: Target) -> RouteTable {
+priv fn projection(rev: u64, width: f32, target: Target) -> RouteTable {
     let frame = RouteTable { stamp: Stamp { window: 7, rev } }
     frame.rows.push(Region { x: 0.0, y: 0.0, w: width, h: 10.0, target: .Some(target) })
     frame.fields.push(FieldRoute { target, kind: .SingleLine, text_rev: rev + 40, stop_count: 1 })
@@ -500,7 +500,7 @@ test "lookup matches only control rows and ignores scroll rows carrying the key"
 /// Keep every row independent: removing one may not inspect the other
 /// 19,998 members. Run the full lifecycle twice to reuse every freed slot.
 @budget(max_heap_allocs: 0)
-fn exercise_rows(mut a: ControlRegistry, mut rows: Vec<Owner>) {
+priv fn exercise_rows(mut a: ControlRegistry, mut rows: Vec<Owner>) {
     rows.clear()
     for i in 0..10_000u64 {
         let .Some(row) = a.attach(i, Mount { window: 1 }, 0) else { assert false; return }

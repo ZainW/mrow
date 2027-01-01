@@ -4,12 +4,12 @@
 namespace ui.contract_tests
 
 @derive(Copy, Eq)
-enum RowMsg {
+priv enum RowMsg {
     Pick { ix: u64 }
 }
 
 @derive(Copy)
-struct TwentyRowApp {
+priv struct TwentyRowApp {
     selected: u64 = 0u64
 }
 
@@ -50,7 +50,7 @@ test "contract: 0-alloc warm rebuild and paint on 20-row interactive scene" {
 }
 
 @derive(Copy)
-struct MiniApp {}
+priv struct MiniApp {}
 
 priv fn mini_app_draw(s: MiniApp, mut v: ui.View<u64>) {
     let _ = s
@@ -90,7 +90,7 @@ test "contract: headless Window and Retina2x SurfaceMode.Headless open and step 
     }
 }
 
-fn assert_monotonic_settle(sp: motion.Spring) {
+priv fn assert_monotonic_settle(sp: motion.Spring) {
     assert sp.duration > 0.0 && sp.bounce == 0.0
     let val = motion.rest(0.0)
     motion.retarget(mut val, 100.0)
@@ -109,7 +109,7 @@ fn assert_monotonic_settle(sp: motion.Spring) {
 }
 
 @derive(Copy)
-struct MoveApp { shifted: bool = false }
+priv struct MoveApp { shifted: bool = false }
 
 priv fn move_app_draw(s: MoveApp, mut v: ui.View<u64>) {
     v.row("root", ui.Box {}, |mut v| {
@@ -173,7 +173,7 @@ test "contract: FACE_* font slots and TextTrim variants are distinct" {
 }
 
 @derive(Copy)
-struct MemoApp { stamp: u64 = 1u64 }
+priv struct MemoApp { stamp: u64 = 1u64 }
 
 priv fn memo_app_draw(s: MemoApp, mut v: ui.View<u64>) {
     v.col("root", ui.Box { gap: 4.0 }, |mut v| {
@@ -187,7 +187,7 @@ priv fn memo_app_draw(s: MemoApp, mut v: ui.View<u64>) {
     })
 }
 
-fn record_memo_probe(mut v: ui.View<u64>, stamp: u64) -> bool {
+priv fn record_memo_probe(mut v: ui.View<u64>, stamp: u64) -> bool {
     if v.begin_memo("panel", stamp) is .Some(m) {
         v.text("t", "Cached", ui.StyleId.none())
         v.end_memo(move m)
@@ -264,7 +264,7 @@ test "contract: VList.from and shown return bounded visible windows without over
 }
 
 @derive(Copy)
-struct OverlayApp {
+priv struct OverlayApp {
     pass_through: bool
     clicks: u64 = 0u64
 }
@@ -322,14 +322,14 @@ test "contract: overlay blocks_input and SurfaceMode defaults hold" {
 }
 
 @derive(Copy, Eq)
-enum RouteMsg {
+priv enum RouteMsg {
     ClickA
     ToggleB
     KeyX
 }
 
 @derive(Copy, Eq)
-struct RouteApp {
+priv struct RouteApp {
     a_clicks: u64 = 0u64
     b_on: bool = false
     x_keys: u64 = 0u64
@@ -354,7 +354,7 @@ priv fn route_app_on(mut s: RouteApp, move msg: RouteMsg, move cmds: ui.Cmds<Rou
     cmds
 }
 
-fn replay_host_events(evs: [ui.engine.HostEvent]) -> (RouteApp, ui.Id, Vec<u8>) needs { ui.WindowHost } {
+priv fn replay_host_events(evs: [ui.engine.HostEvent]) -> (RouteApp, ui.Id, Vec<u8>) needs { ui.WindowHost } {
     let sh = ui.Window.headless(.Dark)
     let w = ui.Scene.open<RouteMsg>(32, 240.0, 160.0)
     w.prefer(.Instant)

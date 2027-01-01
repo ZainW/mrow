@@ -1,6 +1,6 @@
 namespace ui.simple_field_tests
 
-enum SimpleMsg {
+priv enum SimpleMsg {
     SetBare { value: str }
     SetInline { value: str }
     SetBoxed { value: str }
@@ -10,7 +10,7 @@ enum SimpleMsg {
 priv fn set_bare(move value: str) -> SimpleMsg { .SetBare { value: move value } }
 priv fn set_boxed(move value: str) -> SimpleMsg { .SetBoxed { value: move value } }
 
-struct SimpleApp {
+priv struct SimpleApp {
     bare: str = ""
     inline_s: str = ""
     boxed: str = ""
@@ -224,6 +224,78 @@ test "View.field selection-only move updates selection without emitting Msg" {
     assert app.inline_s == "" && app.inline_edits == 0u64
 }
 
+test "View.field collapses selection on identical type, paste, and direct edit" {
+    let shift = ui.Mods { shift: true }
+    let cmd = ui.Mods { cmd: true }
+    let app = SimpleApp { bare: "hello" }
+    let (w, sh, text, id) = open_focused_bare(mut app)
+    w.input_with(mut app, .Key { key: .Left, mods: shift }, simple_app_draw, simple_app_on)
+    w.input_with(mut app, .Key { key: .Char { ch: 'o' } }, simple_app_draw, simple_app_on)
+    assert app.bare == "hello"
+    assert app.bare_edits == 0u64
+    assert w.eph.selection is .None
+    assert w.eph.caret == .Some(ui.engine.Caret { field: id, at: 5u32 })
+    w.input_with(mut app, .Key { key: .Char { ch: '!' } }, simple_app_draw, simple_app_on)
+    assert app.bare == "hello!"
+    assert app.bare_edits == 1u64
+    let _ = w.step_with(app, mut sh, text, simple_app_draw)
+
+    w.input_with(mut app, .Key { key: .Home, mods: shift }, simple_app_draw, simple_app_on)
+    w.input_with(mut app, .Key { key: .Char { ch: 'c' }, mods: cmd }, simple_app_draw, simple_app_on)
+    w.input_with(mut app, .Key { key: .Char { ch: 'v' }, mods: cmd }, simple_app_draw, simple_app_on)
+    assert w.eph.selection is .None
+    assert w.eph.caret == .Some(ui.engine.Caret { field: id, at: 6u32 })
+    w.input_with(mut app, .Key { key: .Char { ch: '?' } }, simple_app_draw, simple_app_on)
+    assert app.bare == "hello!?"
+
+    let sp = SimpleApp { bare: "a " }
+    let (ws, _shs, _ts, ids) = open_focused_bare(mut sp)
+    ws.input_with(mut sp, .Key { key: .Left }, simple_app_draw, simple_app_on)
+    ws.input_with(mut sp, .Key { key: .Right, mods: shift }, simple_app_draw, simple_app_on)
+    assert edit_simple(mut ws, mut sp, ids, paste_at(2, 2, ""))
+    assert ws.eph.selection == .Some(ui.engine.Selection { field: ids, anchor: 1u32, head: 2u32 })
+    assert edit_simple(mut ws, mut sp, ids, paste_at(2, 2, h3_make_str([7u32])))
+    assert ws.eph.selection == .Some(ui.engine.Selection { field: ids, anchor: 1u32, head: 2u32 })
+    assert edit_simple(mut ws, mut sp, ids, paste_at(1, 2, "\t"))
+    assert ws.eph.selection is .None
+    assert ws.eph.caret == .Some(ui.engine.Caret { field: ids, at: 2u32 })
+
+    ws.input_with(mut sp, .Key { key: .Left, mods: shift }, simple_app_draw, simple_app_on)
+    let _ = ws.eph.press_to(ids)
+    assert edit_simple(mut ws, mut sp, ids, type_at(1, 2, " "))
+    assert ws.eph.selection is .Some(_)
+    assert ws.eph.deferred_selection is .Some(_)
+    sp.bare = "xyz"
+    assert edit_simple(mut ws, mut sp, ids, change_at(.Select, 3, 3))
+    assert ws.eph.deferred_selection is .None
+    assert ws.eph.caret == .Some(ui.engine.Caret { field: ids, at: 3u32 })
+}
+
+test "View.field collapses selection and paint on identical ZWJ IME commit" {
+    for with_preedit in [false, true] {
+        let app = SimpleApp { bare: "name: 👩‍🚀" }
+        let (w, sh, text, id) = open_focused_bare(mut app)
+        w.input_with(mut app, .Key { key: .Left, mods: ui.Mods { shift: true } }, simple_app_draw, simple_app_on)
+        let _ = w.step_with(app, mut sh, text, simple_app_draw)
+        assert w.eph.selection is .Some(_)
+        assert w.slab.shown.field_paints.len() == 2u64
+        if with_preedit {
+            w.input_with(mut app, .Preedit { text: "👩‍🚀", cursor_start: 11u32, cursor_end: 11u32 }, simple_app_draw, simple_app_on)
+            let _ = w.step_with(app, mut sh, text, simple_app_draw)
+        }
+        w.input_with(mut app, .Commit { text: "👩‍🚀", composed: true }, simple_app_draw, simple_app_on)
+        let _ = w.step_with(app, mut sh, text, simple_app_draw)
+        assert w.eph.preedit is .None
+        assert w.eph.selection is .None
+        assert w.slab.shown.field_paints.len() == 1u64
+        assert w.slab.shown.field_paints[0].caret_ink
+        w.input_with(mut app, .Key { key: .Char { ch: '!' } }, simple_app_draw, simple_app_on)
+        assert app.bare == "name: 👩‍🚀!"
+        assert app.bare_edits == 1u64
+        assert w.eph.caret == .Some(ui.engine.Caret { field: id, at: 18u32 })
+    }
+}
+
 test "View.field preserves state on unchanged value and resyncs on external overwrite or transform" {
     let app = SimpleApp { bare: "cat", force_upper_abc: true }
     let (w, sh, text) = open_simple(app)
@@ -352,10 +424,10 @@ test "View.field prunes unmounted entries on normal frames and keeps them across
 
 priv fn set_inline_fn(move value: str) -> SimpleMsg { .SetInline { value: move value } }
 
-enum ChildMsg { Edited { value: str } }
-enum ParentMsg { Child { msg: ChildMsg } }
+priv enum ChildMsg { Edited { value: str } }
+priv enum ParentMsg { Child { msg: ChildMsg } }
 
-struct ScopedApp {
+priv struct ScopedApp {
     query: str = "init"
     edits: u64 = 0u64
     show: bool = true
@@ -474,10 +546,10 @@ test "View.field warm unchanged frame allocates zero heap bytes for >23-byte str
 }
 
 @derive(Copy)
-struct DrawBoom {}
+priv struct DrawBoom {}
 
 @derive(Copy)
-struct OnBoom {}
+priv struct OnBoom {}
 
 priv fn maybe_draw_boom(boom: bool) fails { DrawBoom } {
     if boom { fail DrawBoom {} }
@@ -488,16 +560,16 @@ priv fn maybe_on_boom(boom: bool) fails { OnBoom } {
 }
 
 @derive(Copy)
-struct ChildBoom {}
+priv struct ChildBoom {}
 
-enum WithMsg {
+priv enum WithMsg {
     Set { value: str }
     Noop
 }
 
 priv fn set_with_val(move value: str) -> WithMsg { .Set { value: move value } }
 
-struct WithState {
+priv struct WithState {
     val: str = "cat"
     edits: u64 = 0u64
     noops: u64 = 0u64
@@ -672,7 +744,7 @@ test "P1-1b: warmed Scene.step_with and dispatch_with with a mounted View.field 
     w.close()
 }
 
-enum RetireMsg {
+priv enum RetireMsg {
     SetA { value: str }
     SetB { value: str }
     RevokeA
@@ -680,7 +752,7 @@ enum RetireMsg {
     RetirePanel
 }
 
-struct RetireApp {
+priv struct RetireApp {
     a: str = ""
     b: str = ""
     a_edits: u64 = 0u64
@@ -768,13 +840,13 @@ test "P1-2: Cmds.retire wipes SimpleFieldBook entries on empty re-declare while 
     }
 }
 
-enum SfOuterMsg {
+priv enum SfOuterMsg {
     Keep { value: str }
     Gone { value: str }
     Child { msg: ChildMsg }
 }
 
-struct SfScopeApp {
+priv struct SfScopeApp {
     keep: str = "k"
     gone: str = "g"
     prev: str = "p1"
@@ -922,12 +994,12 @@ test "P1-4: direct edit_field .Select mirrors into ephemera after local Left whi
     assert app.bare == "hell"
 }
 
-enum SwapMsg {
+priv enum SwapMsg {
     Set { value: str }
     Swap
 }
 
-struct SwapApp {
+priv struct SwapApp {
     val: str = ""
     use_scroll: bool = false
 }
@@ -955,8 +1027,6 @@ priv fn swap_app_on(mut s: SwapApp, move msg: SwapMsg, move cmds: ui.Cmds<SwapMs
 }
 
 test "P1-2b: ancestor role swap col->scroll keeps the field, its SimpleFieldBook and the keyboard" {
-    let w = ui.Scene.open<SwapMsg>(64u64, 320.0, 160.0)
-    let sh = ui.Window.headless(.Dark)
     let app = SwapApp {}
     let (w, sh, text) = open_headless(app, 320.0, 160.0, swap_app_draw)
     let id = ui.key("root").child("panel").child("f")
@@ -983,12 +1053,12 @@ test "P1-2b: ancestor role swap col->scroll keeps the field, its SimpleFieldBook
     assert app.val == "abc"
 }
 
-enum PairMsg {
+priv enum PairMsg {
     Set1 { value: str }
     Set2 { value: str }
 }
 
-struct PairState {
+priv struct PairState {
     a: str = "c1"
     b: str = "c2"
 }
@@ -1081,13 +1151,13 @@ test "P1-3b: aborted draws roll back external-value reconciliation and standalon
     wp.close()
 }
 
-enum WrapChildMsg {
+priv enum WrapChildMsg {
     Edited { value: str }
     BoomBtn
     OkBtn
 }
 
-enum WrapOuterMsg {
+priv enum WrapOuterMsg {
     Keep { value: str }
     OuterBtn
     Child { msg: WrapChildMsg }
@@ -1377,50 +1447,36 @@ test "field_preedit remaps cursor offsets across CRLF, controls, and Unicode sep
     let (w, _sh, _text, _id) = open_focused_bare(mut app)
 
     // Raw: "に" (0..3) + "\r\n" (3..5) + "ほ" (5..8) + BEL (8..9) + "ん" (9..12)
-    // Clean: "にほん" (0..3, 3..6, 6..9): the break goes
+    // Clean: "に ほん" (0..3, 3..4, 4..7, 7..10)
     let raw_cjk = std.text.with_capacity(16u64)
     raw_cjk.push("に\r\nほ")
     raw_cjk.push_char(std.text.Char(7u32))
     raw_cjk.push("ん")
     assert raw_cjk.len == 12u64
 
-    w.input_with(mut app, .Preedit { text: raw_cjk.clone(), cursor_start: 5u32, cursor_end: 8u32 }, simple_app_draw, simple_app_on)
-    assert h3_preedit_bytes_eq(w.eph.preedit_text(), "にほん")
-    let .Some(p1) = w.eph.preedit else { assert false; return }
-    assert p1.cursor_start == 3u32 && p1.cursor_end == 6u32
+    let cases: [(u32, u32, u32, u32)] = [
+        (5u32, 8u32, 4u32, 7u32)
+        (9u32, 12u32, 7u32, 10u32)
+        (12u32, 5u32, 4u32, 10u32) // reversed clause across stripped BEL
+        (4u32, 5u32, 4u32, 4u32) // mid-CRLF collapses right after emitted space
+        (6u32, 7u32, 4u32, 4u32) // mid-scalar inside "ほ" snaps down to scalar start
+        (0u32, 999u32, 0u32, 10u32) // past-end clamps to cleaned length
+    ]
+    for (start, end, want_start, want_end) in cases {
+        let ev = ui.Input.Preedit { text: raw_cjk.clone(), cursor_start: start, cursor_end: end }
+        w.input_with(mut app, ev, simple_app_draw, simple_app_on)
+        assert h3_preedit_bytes_eq(w.eph.preedit_text(), "に ほん")
+        assert w.eph.preedit is .Some(p) && p.cursor_start == want_start && p.cursor_end == want_end
+    }
 
-    w.input_with(mut app, .Preedit { text: raw_cjk.clone(), cursor_start: 9u32, cursor_end: 12u32 }, simple_app_draw, simple_app_on)
-    let .Some(p2) = w.eph.preedit else { assert false; return }
-    assert p2.cursor_start == 6u32 && p2.cursor_end == 9u32
-
-    // Reversed clause across stripped BEL normalizes to 3..9.
-    w.input_with(mut app, .Preedit { text: raw_cjk.clone(), cursor_start: 12u32, cursor_end: 5u32 }, simple_app_draw, simple_app_on)
-    let .Some(p3) = w.eph.preedit else { assert false; return }
-    assert p3.cursor_start == 3u32 && p3.cursor_end == 9u32
-
-    // Mid-CRLF (between \r and \n) collapses where the break was.
-    w.input_with(mut app, .Preedit { text: raw_cjk.clone(), cursor_start: 4u32, cursor_end: 5u32 }, simple_app_draw, simple_app_on)
-    let .Some(p4) = w.eph.preedit else { assert false; return }
-    assert p4.cursor_start == 3u32 && p4.cursor_end == 3u32
-
-    // Mid-scalar offset inside "ほ" (6..7) snaps down to scalar start (3).
-    w.input_with(mut app, .Preedit { text: raw_cjk.clone(), cursor_start: 6u32, cursor_end: 7u32 }, simple_app_draw, simple_app_on)
-    let .Some(p5) = w.eph.preedit else { assert false; return }
-    assert p5.cursor_start == 3u32 && p5.cursor_end == 3u32
-
-    // Past-end offset clamps to cleaned length.
-    w.input_with(mut app, .Preedit { text: raw_cjk.clone(), cursor_start: 0u32, cursor_end: 999u32 }, simple_app_draw, simple_app_on)
-    let .Some(p6) = w.eph.preedit else { assert false; return }
-    assert p6.cursor_start == 0u32 && p6.cursor_end == 9u32
-
-    // The separators U+2028 (3B) and U+0085 (2B) go, as the C1 U+0090 (2B) does.
-    // Raw: 'a' (0..1), U+2028 (1..4), U+0085 (4..6), U+0090 (6..8), 'b' (8..9) -> "ab" (2B).
+    // Multi-byte separators U+2028 (3B -> 1B) and U+0085 (2B -> 1B), plus stripped C1 U+0090 (2B -> 0B).
+    // Raw: 'a' (0..1), U+2028 (1..4), U+0085 (4..6), U+0090 (6..8), 'b' (8..9) -> "a  b" (4B).
     let raw_sep = h3_make_str([0x61u32, 0x2028u32, 0x85u32, 0x90u32, 0x62u32])
     assert raw_sep.len == 9u64
     w.input_with(mut app, .Preedit { text: raw_sep, cursor_start: 8u32, cursor_end: 9u32 }, simple_app_draw, simple_app_on)
-    assert h3_preedit_bytes_eq(w.eph.preedit_text(), "ab")
+    assert h3_preedit_bytes_eq(w.eph.preedit_text(), "a  b")
     let .Some(p7) = w.eph.preedit else { assert false; return }
-    assert p7.cursor_start == 1u32 && p7.cursor_end == 2u32
+    assert p7.cursor_start == 3u32 && p7.cursor_end == 4u32
 
     // All-stripped control text clears the active preedit.
     let only_ctrl = h3_make_str([1u32, 7u32, 0x90u32])

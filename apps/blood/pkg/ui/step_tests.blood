@@ -7,7 +7,7 @@ pub enum Msg { Go }
 /// the box's floor: the far one is laid out and painted outside the clip, so a click where its
 /// unclipped rect would have been belongs to nothing.
 @derive(Copy)
-pub struct Clipped { clicks: u64 }
+pub struct Clipped { pub clicks: u64 }
 
 priv fn clipped_draw(s: Clipped, mut v: ui.View<Msg>) {
     v.col("root", ui.Box {}, |mut v| {
@@ -52,7 +52,7 @@ test "a click on a clipped-out button sends nothing, while the visible one still
 
 /// A clipping box with no height: its button's clip is empty, so it takes no click, and a clipping box inside keeps it empty.
 @derive(Copy)
-pub struct Squeezed { clicks: u64 }
+pub struct Squeezed { pub clicks: u64 }
 
 priv fn squeezed_draw(s: Squeezed, mut v: ui.View<Msg>) {
     v.col("root", ui.Box {}, |mut v| {
@@ -90,7 +90,7 @@ pub enum Beat { Kick, First, Second }
 
 /// `Kick` asks for `First` 1000 ns on, and `First` asks for `Second` 500 ns after it fires.
 @derive(Copy)
-pub struct Chain { firsts: u64 = 0, seconds: u64 = 0 }
+pub struct Chain { pub firsts: u64 = 0, pub seconds: u64 = 0 }
 
 priv fn chain_draw(s: Chain, mut v: ui.View<Beat>) {
     v.text("t", "chain", ui.StyleId.none())
@@ -107,7 +107,7 @@ priv fn chain_on(mut s: Chain, move msg: Beat, move cmds: ui.Cmds<Beat>) -> ui.C
 
 /// A shell that paints from `shown` itself, as `MacShell` and `LinuxShell` do.
 @derive(Copy)
-pub struct GpuShaped { hits: u64, quads: u64, runs: u64 }
+pub struct GpuShaped { pub hits: u64, pub quads: u64, pub runs: u64 }
 
 impl ui.engine.Backend for GpuShaped {
     fn present(mut sh: GpuShaped, decl: ui.engine.Decl, shown: ui.engine.Shown, out: ui.engine.Projected, kind: ui.engine.FrameKind) {
@@ -158,9 +158,9 @@ pub enum OvMsg { BaseBefore, ModalBtn, BaseAfter, Other }
 /// the same region, plus a second base button outside the modal and a base scroll view under it.
 @derive(Copy)
 pub struct OverlayApp {
-    last: u64 = 0u64
-    clicks: u64 = 0u64
-    show_fade: bool = false
+    pub last: u64 = 0u64
+    pub clicks: u64 = 0u64
+    pub show_fade: bool = false
 }
 
 priv fn overlay_app_draw(s: OverlayApp, mut v: ui.View<OvMsg>) {
@@ -247,9 +247,9 @@ pub enum FocusMsg { A, Dis, GroupDis, Fade, ClippedBtn, C, Reveal }
 
 @derive(Copy)
 pub struct FocusApp {
-    fired: u64 = 0u64
-    last: u64 = 0u64
-    show_fade: bool = false
+    pub fired: u64 = 0u64
+    pub last: u64 = 0u64
+    pub show_fade: bool = false
 }
 
 priv fn focus_app_draw(s: FocusApp, mut v: ui.View<FocusMsg>) {
@@ -442,8 +442,8 @@ pub enum RichMsg {
 }
 
 pub struct RichTimerApp {
-    fired: Vec<str>
-    follow_fired: u64
+    pub fired: Vec<str>
+    pub follow_fired: u64
 }
 
 priv fn rich_timer_app_draw(s: RichTimerApp, mut v: ui.View<RichMsg>) {
@@ -533,7 +533,7 @@ test "O(1) Frame.swap_shown keeps w.slab.shown as the just-presented frame and p
 pub enum NestedMsg { OuterBtn, InnerTop, InnerBot }
 
 @derive(Copy)
-pub struct NestedScrollApp { last: u64 = 0u64, clicks: u64 = 0u64 }
+pub struct NestedScrollApp { pub last: u64 = 0u64, pub clicks: u64 = 0u64 }
 
 priv fn nested_scroll_app_draw(s: NestedScrollApp, mut v: ui.View<NestedMsg>) {
     v.col("root", ui.Box {}, |mut v| {
@@ -673,9 +673,9 @@ pub enum WrapFocusMsg { ToggleMid, DisableAll, Press { id: u64 } }
 
 @derive(Copy)
 pub struct WrapFocusApp {
-    mid_disabled: bool = false
-    all_disabled: bool = false
-    pressed: u64 = 0u64
+    pub mid_disabled: bool = false
+    pub all_disabled: bool = false
+    pub pressed: u64 = 0u64
 }
 
 priv fn wrap_focus_app_draw(s: WrapFocusApp, mut v: ui.View<WrapFocusMsg>) {
@@ -791,7 +791,7 @@ priv fn warm_utf8_caret_select_backspace(
 pub enum BoundBsMsg { CustomBackspace }
 
 @derive(Copy)
-pub struct BoundBsApp { custom_bs: u64 = 0u64 }
+pub struct BoundBsApp { pub custom_bs: u64 = 0u64 }
 
 priv fn bound_bs_app_draw(s: BoundBsApp, mut v: ui.View<BoundBsMsg>) {
     v.col("root", ui.Box {}, |mut v| {
@@ -969,10 +969,10 @@ test "A11Y focus and press reach a visible enabled non-first button by its 64-bi
     assert app.fired == 1u64 && app.last == 6u64 && w.eph.focus == id_c
 }
 @derive(Eq, Show, Copy)
-enum TimerMsg { Arm, Early, Late }
+priv enum TimerMsg { Arm, Early, Late }
 
 @derive(Copy)
-struct TimerApp { early: u64, late: u64 }
+priv struct TimerApp { early: u64, late: u64 }
 
 priv fn timer_app_draw(s: TimerApp, mut v: ui.View<TimerMsg>) {
     v.col("root", ui.Box {}, |mut v| {
@@ -1023,10 +1023,10 @@ test "next_deadline_ns picks the earliest Cmds.after while wants_frame_now stays
 }
 
 @derive(Copy, Eq)
-enum GrowMsg { Expand, Ping }
+priv enum GrowMsg { Expand, Ping }
 
 @derive(Copy)
-struct GrowApp { count: u64, pings: u64 }
+priv struct GrowApp { count: u64, pings: u64 }
 
 priv fn grow_app_draw(s: GrowApp, mut v: ui.View<GrowMsg>) {
     v.col("root", ui.Box {}, |mut v| {
@@ -2507,11 +2507,11 @@ pub enum SinkMsg {
 }
 
 pub struct SinkApp {
-    log: Vec<u64>
-    inner_saw_empty: bool = false
-    inner_saw_len_zero: bool = false
-    outer_saw_len_two: bool = false
-    outer2_saw_empty: bool = false
+    pub log: Vec<u64>
+    pub inner_saw_empty: bool = false
+    pub inner_saw_len_zero: bool = false
+    pub outer_saw_len_two: bool = false
+    pub outer2_saw_empty: bool = false
 }
 
 priv fn sink_app_draw(s: SinkApp, mut v: ui.View<SinkMsg>) {
@@ -2643,7 +2643,7 @@ pub enum HeapSinkMsg {
 }
 
 pub struct HeapSinkApp {
-    seen: Vec<str>
+    pub seen: Vec<str>
 }
 
 priv fn heap_sink_app_draw(s: HeapSinkApp, mut v: ui.View<HeapSinkMsg>) {
@@ -2695,9 +2695,9 @@ pub enum IsolateMsg {
 }
 
 pub struct IsolateApp {
-    log: Vec<u64>
-    inner_saw_empty: bool = false
-    inner_saw_items_empty: bool = false
+    pub log: Vec<u64>
+    pub inner_saw_empty: bool = false
+    pub inner_saw_items_empty: bool = false
 }
 
 priv fn isolate_app_draw(s: IsolateApp, mut v: ui.View<IsolateMsg>) {
@@ -2854,12 +2854,12 @@ test "VList.measured records a pinned-only sticky header height and updates stic
     assert !list.measured(v3.decl, laid3, 0u32)
 }
 
-enum DrainMsg {
+priv enum DrainMsg {
     Item(u64)
 }
 
 @derive(Copy)
-struct DrainBoom {}
+priv struct DrainBoom {}
 
 priv fn drain_until_two(mut c: ui.Cmds<DrainMsg>, mut out: Vec<u64>) fails { DrainBoom } {
     c.drain() { move eff =>

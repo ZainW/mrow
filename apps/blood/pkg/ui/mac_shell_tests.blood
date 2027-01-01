@@ -66,10 +66,10 @@ pub const FRAME_NS: u64 = 8333333u64
 
 /// One audio meter window: a ring track and its lit arc.
 @derive(Copy)
-pub struct MeterState { rms: f32 }
+pub struct MeterState { pub rms: f32 }
 
 @derive(Copy)
-pub struct MeterApp { state: ui.mac_shell_tests.MeterState }
+pub struct MeterApp { pub state: ui.mac_shell_tests.MeterState }
 
 @budget(max_heap_allocs: 0)
 pub fn meter_paint(s: ui.mac_shell_tests.MeterState, mut c: ui.canvas.Ctx) {
@@ -165,7 +165,7 @@ test "every key shell_mac.m sends decodes to its KeyIn, with Cmd, Shift, Option 
 pub enum KeyMsg { Play, Next, Find, Full, Quit }
 
 @derive(Copy)
-pub struct Keys { played: u64 = 0, nexts: u64 = 0, finds: u64 = 0, quits: u64 = 0 }
+pub struct Keys { pub played: u64 = 0, pub nexts: u64 = 0, pub finds: u64 = 0, pub quits: u64 = 0 }
 
 impl ui.App<KeyMsg> for Keys {
     fn draw(s: Keys, mut v: ui.View<KeyMsg>) {
@@ -237,7 +237,7 @@ test "a MacShell holds a full-screen toggle until its next flush, and a closed h
 }
 
 @derive(Copy)
-pub struct Gallery { image: ui.ImageId, fade: bool = false }
+pub struct Gallery { pub image: ui.ImageId, pub fade: bool = false }
 
 impl ui.App<KeyMsg> for Gallery {
     fn draw(s: Gallery, mut v: ui.View<KeyMsg>) {
@@ -291,7 +291,7 @@ test "an image box encodes one 64-byte ImageInst at its presented rect, clip and
 pub enum PanelMsg { Summon }
 
 @derive(Copy)
-pub struct Panel { summons: u64 = 0 }
+pub struct Panel { pub summons: u64 = 0 }
 
 impl ui.App<PanelMsg> for Panel {
     fn draw(s: Panel, mut v: ui.View<PanelMsg>) {
@@ -453,7 +453,7 @@ test "DisplayMetrics derives an exact 64-byte align-16 zero-padding C ABI matchi
 }
 
 test "all 10 macOS host hooks, ShaderReloadStatus packing, atomic CATransaction resize, and async PSO reload stay handle-safe without Cap.Unsafe leaks" {
-    assert ui.UI_SCALE_MIN_MILLI == 750u64 && ui.UI_SCALE_MAX_MILLI == 1600u64
+    assert ui.UI_SCALE_MIN_MILLI == 750u64 && ui.UI_SCALE_PANEL_MAX_MILLI == 1600u64 && ui.UI_SCALE_MAX_MILLI == 2000u64
     assert ui.SHADER_RELOAD_IDLE == 0u32 && ui.SHADER_RELOAD_BUSY == 1u32
     assert ui.SHADER_RELOAD_OK == 2u32 && ui.SHADER_RELOAD_ERROR == 3u32
 
@@ -536,6 +536,10 @@ test "macOS native host source contracts, shared ui_host_table wiring, and zero 
             "[s->window orderFrontRegardless];", "s->is_panel) return 0;",
             "RemoveEventHandler(s->hotkey_handler);",
             "windowDidResignKey:", "windowDidBecomeKey:", "applicationShouldTerminate:",
+            "windowDidResize:", "windowDidDeminiaturize:", "standardWindowButton:",
+            "uint64_t blood_ui_set_traffic_light_inset(",
+            "uint64_t blood_ui_titlebar_insets(",
+            "shell_apply_traffic_lights(", "shell_restore_traffic_lights(",
             "NSTrackingMouseEnteredAndExited", ".a = -16, .b = -16",
             "if (!start_hidden) blood_ui_set_visible(",
             "static bool            g_app_inited = false;",
@@ -567,8 +571,7 @@ test "macOS native host source contracts, shared ui_host_table wiring, and zero 
             "g_launch_prev_pid = (int32_t)front.processIdentifier;",
             "ui_metal_set_shader_ready_cb(s->metal, on_shader_ready, s);",
             "ui_metal_set_shader_ready_cb(s->metal, NULL, NULL);",
-            "if (scale_milli < 750uLL) scale_milli = 750uLL;",
-            "if (scale_milli > 1600uLL) scale_milli = 1600uLL;",
+            "scale_milli = ui_clamp_scale_milli(scale_milli, s->is_panel);",
             "if (!s || !isfinite(x) || !isfinite(y)) return 0u;",
             "@interface UiMetalView : NSView <NSTextInputClient>",
             "interpretKeyEvents:@[e]", "firstRectForCharacterRange:",
@@ -1565,6 +1568,17 @@ test "macOS blood_ui_now_ns is monotonic and matches HostEvent.t_ns clock domain
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc >= 4 && strcmp(argv[1], "--headless-render") == 0) {
+            unsetenv("BLOOD_UI_HEADLESS_SCRIPT");
+            if (blood_ui_now_ns() == 0uLL) return 20;
+            uint64_t hb = blood_ui_open(64, 64, (const uint8_t *)"bounded", 7, UI_WINDOW_SCALE_1X);
+            if (!hb) return 21;
+            if (blood_ui_now_ns() != 0uLL) return 22;
+            HostEvent bev[2] = { 0 };
+            if (blood_ui_poll(hb, 0uLL, bev, 2uLL) != 0uLL) return 23;
+            if (blood_ui_post_event(hb, 7uLL, 0uLL, 'a', 0LL) != 1uLL) return 24;
+            if (blood_ui_now_ns() == 0uLL) return 25;
+            blood_ui_close(hb);
+            if (blood_ui_now_ns() == 0uLL) return 26;
             setenv("BLOOD_UI_HEADLESS_SCRIPT", "1", 1);
             if (blood_ui_now_ns() == 0uLL) return 10;
             uint64_t h = blood_ui_open(64, 64, (const uint8_t *)"script", 6, UI_WINDOW_SCALE_1X);
@@ -3543,5 +3557,215 @@ int main(void) {
         let out = std.sys.Process.run_status(std.sys.command(bin))?
         assert out.stdout.contains("close_key_mac=1")
         assert out.status is .Code(0)
+    }
+}
+
+test "macOS traffic_light_inset and titlebar_insets handle LTR, RTL, resize, clamping, and scale" {
+    if std.os.target_os() != 1u8 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let td = std.r#test.TempDir.with_prefix("ui_mac_traffic_light")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let probe: str = r##"#import <AppKit/AppKit.h>
+#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include "ui_abi.h"
+#include "../ui_host_abi.h"
+
+#define CHECK(c, ok) do { if (!(ok)) { fprintf(stderr, "fail %d\n", (c)); return (c); } } while (0)
+
+static const NSWindowButton kBtns[3] = {
+    NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton,
+};
+
+static bool near_d(double a, double b, double tol) { return fabs(a - b) <= tol; }
+
+static bool read_btns(NSWindow *win, NSRect out[3]) {
+    for (int i = 0; i < 3; i++) {
+        NSButton *b = [win standardWindowButton:kBtns[i]];
+        if (!b || b.isHidden || !b.superview) return false;
+        out[i] = [b.superview convertRect:b.frame toView:nil];
+    }
+    return true;
+}
+
+static bool same_rect(NSRect a, NSRect b, double tol) {
+    return near_d(a.origin.x, b.origin.x, tol) && near_d(a.origin.y, b.origin.y, tol) &&
+           near_d(a.size.width, b.size.width, tol) && near_d(a.size.height, b.size.height, tol);
+}
+
+static double hgap(NSRect a, NSRect b) {
+    return NSMinX(b) >= NSMinX(a) ? (NSMinX(b) - NSMaxX(a)) : (NSMinX(a) - NSMaxX(b));
+}
+
+static uint64_t open_hidden(uint64_t w, uint64_t h, uint64_t kind) {
+    return blood_ui_open(w, h, (const uint8_t *)"tl-test", 7u,
+                         kind | UI_WINDOW_START_HIDDEN | UI_WINDOW_SCALE_1X);
+}
+
+int main(void) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+        bool expect_rtl = [[NSUserDefaults standardUserDefaults] boolForKey:@"AppleTextDirection"];
+
+        // 1. Invalid, headless, and FloatingPanel handles fail closed.
+        float ti[3] = { 9.0f, 9.0f, 9.0f };
+        CHECK(1, blood_ui_set_traffic_light_inset(0uLL, 0uLL, 0.0f, 0.0f) == 0uLL);
+        CHECK(2, blood_ui_set_traffic_light_inset(42uLL, 1uLL, 10.0f, 10.0f) == 0uLL);
+        CHECK(3, blood_ui_titlebar_insets(0uLL, ti, 3uLL) == 0uLL);
+        uint64_t hh = blood_ui_open(200u, 120u, (const uint8_t *)"hl", 2u,
+                                    UI_WINDOW_HEADLESS_DAEMON | UI_WINDOW_SCALE_1X);
+        CHECK(4, hh != 0uLL);
+        CHECK(5, blood_ui_set_traffic_light_inset(hh, 1uLL, 12.0f, 12.0f) == 0uLL);
+        CHECK(6, blood_ui_titlebar_insets(hh, ti, 3uLL) == 0uLL);
+        CHECK(7, blood_ui_close(hh) == 0uLL);
+
+        NSArray<NSScreen *> *screens = [NSScreen screens];
+        if (screens.count == 0u) {
+            printf("traffic_light_mac=1 screens=0 rtl=%d\n", expect_rtl ? 1 : 0);
+            return 0;
+        }
+
+        uint64_t panel = open_hidden(300u, 200u, UI_WINDOW_FLOATING_PANEL);
+        CHECK(8, panel != 0uLL);
+        CHECK(9, blood_ui_set_traffic_light_inset(panel, 1uLL, 12.0f, 12.0f) == 0uLL);
+        CHECK(10, blood_ui_titlebar_insets(panel, ti, 3uLL) == 0uLL);
+        CHECK(11, blood_ui_close(panel) == 0uLL);
+
+        // 2. Standard 600x400 hidden window: invalid args do not mutate, custom inset applies.
+        uint64_t h = open_hidden(600u, 400u, UI_WINDOW_STANDARD);
+        CHECK(12, h != 0uLL);
+        NSWindow *win = (__bridge NSWindow *)blood_mac_nswindow(h);
+        CHECK(13, win != nil && !win.isVisible);
+        bool is_rtl = win.windowTitlebarLayoutDirection ==
+                      NSUserInterfaceLayoutDirectionRightToLeft;
+        CHECK(14, is_rtl == expect_rtl);
+
+        NSRect def0[3], cur[3], after_bad[3];
+        CHECK(15, read_btns(win, def0));
+        double g0 = hgap(def0[0], def0[1]);
+        double g1 = hgap(def0[1], def0[2]);
+        CHECK(16, blood_ui_set_traffic_light_inset(h, 2uLL, 10.0f, 10.0f) == 0uLL);
+        CHECK(17, blood_ui_set_traffic_light_inset(h, 1uLL, NAN, 10.0f) == 0uLL);
+        CHECK(18, blood_ui_set_traffic_light_inset(h, 1uLL, 10.0f, INFINITY) == 0uLL);
+        CHECK(19, blood_ui_set_traffic_light_inset(h, 1uLL, -1.0f, 10.0f) == 0uLL);
+        CHECK(20, blood_ui_set_traffic_light_inset(h, 1uLL, 10.0f, 513.0f) == 0uLL);
+        CHECK(21, blood_ui_titlebar_insets(h, NULL, 3uLL) == 0uLL);
+        CHECK(22, blood_ui_titlebar_insets(h, ti, 2uLL) == 0uLL);
+        CHECK(23, read_btns(win, after_bad) && same_rect(def0[0], after_bad[0], 0.01));
+
+        CHECK(24, blood_ui_set_traffic_light_inset(h, 1uLL, 24.0f, 20.0f) == 1uLL);
+        CHECK(25, read_btns(win, cur));
+        double ww = NSWidth(win.frame), wh = NSHeight(win.frame);
+        double lead = is_rtl ? (ww - NSMaxX(cur[0])) : NSMinX(cur[0]);
+        CHECK(26, near_d(lead, 24.0, 1.0) && near_d(wh - NSMaxY(cur[0]), 20.0, 1.0));
+        CHECK(27, near_d(hgap(cur[0], cur[1]), g0, 1.0) && near_d(hgap(cur[1], cur[2]), g1, 1.0));
+        CHECK(28, is_rtl ? (NSMinX(cur[2]) < NSMinX(cur[1]) && NSMinX(cur[1]) < NSMinX(cur[0]))
+                         : (NSMinX(cur[0]) < NSMinX(cur[1]) && NSMinX(cur[1]) < NSMinX(cur[2])));
+        CHECK(29, blood_ui_titlebar_insets(h, ti, 3uLL) == 1uLL);
+        double want_top = fmax(wh - NSMaxY(win.contentLayoutRect), wh - NSMinY(cur[0]));
+        CHECK(30, near_d(ti[0], want_top, 1.0));
+        if (is_rtl) {
+            CHECK(31, ti[1] == 0.0f && near_d(ti[2], ww - NSMinX(cur[2]), 1.0));
+        } else {
+            CHECK(32, ti[2] == 0.0f && near_d(ti[1], NSMaxX(cur[2]), 1.0));
+        }
+        // Invalid call after valid custom inset preserves the active custom inset.
+        CHECK(33, blood_ui_set_traffic_light_inset(h, 1uLL, 513.0f, 20.0f) == 0uLL);
+        CHECK(34, read_btns(win, after_bad) && same_rect(cur[0], after_bad[0], 0.01));
+
+        // 3. Resize 600x400 -> 900x400: custom inset stays at (24, 20) from leading/top edge.
+        NSRect rf = win.frame;
+        rf.size = NSMakeSize(900.0, 400.0);
+        [win setFrame:rf display:NO];
+        CHECK(35, read_btns(win, cur));
+        ww = NSWidth(win.frame); wh = NSHeight(win.frame);
+        lead = is_rtl ? (ww - NSMaxX(cur[0])) : NSMinX(cur[0]);
+        CHECK(36, near_d(lead, 24.0, 1.0) && near_d(wh - NSMaxY(cur[0]), 20.0, 1.0));
+
+        // 4. Restore default at 900x400 and match a fresh 900x400 window's default frames.
+        CHECK(37, blood_ui_set_traffic_light_inset(h, 0uLL, 0.0f, 0.0f) == 1uLL);
+        uint64_t hf = open_hidden(900u, 400u, UI_WINDOW_STANDARD);
+        CHECK(38, hf != 0uLL);
+        NSWindow *fwin = (__bridge NSWindow *)blood_mac_nswindow(hf);
+        NSRect fresh[3];
+        CHECK(39, read_btns(win, cur) && read_btns(fwin, fresh));
+        for (int i = 0; i < 3; i++) {
+            CHECK(40 + i, same_rect(cur[i], fresh[i], 1.0));
+        }
+        CHECK(43, blood_ui_close(hf) == 0uLL);
+
+        // 5. Short-window clamp (400x200, top=512) then grow to 400x700 (stored target kept).
+        rf.size = NSMakeSize(400.0, 200.0);
+        [win setFrame:rf display:NO];
+        CHECK(44, blood_ui_set_traffic_light_inset(h, 1uLL, 20.0f, 512.0f) == 1uLL);
+        CHECK(45, read_btns(win, cur));
+        wh = NSHeight(win.frame);
+        for (int i = 0; i < 3; i++) {
+            CHECK(46 + i, NSMinY(cur[i]) >= -0.5 && NSMaxY(cur[i]) <= wh + 0.5);
+        }
+        CHECK(49, blood_ui_titlebar_insets(h, ti, 3uLL) == 1uLL && ti[0] <= wh + 0.5);
+        rf.size = NSMakeSize(400.0, 700.0);
+        [win setFrame:rf display:NO];
+        CHECK(50, read_btns(win, cur));
+        CHECK(51, near_d(NSHeight(win.frame) - NSMaxY(cur[0]), 512.0, 1.0));
+
+        // 6. Narrow-window clamp (300x300, start=512).
+        rf.size = NSMakeSize(300.0, 300.0);
+        [win setFrame:rf display:NO];
+        CHECK(52, blood_ui_set_traffic_light_inset(h, 1uLL, 512.0f, 16.0f) == 1uLL);
+        CHECK(53, read_btns(win, cur));
+        ww = NSWidth(win.frame);
+        for (int i = 0; i < 3; i++) {
+            CHECK(54 + i, NSMinX(cur[i]) >= -0.5 && NSMaxX(cur[i]) <= ww + 0.5);
+        }
+
+        // 7. ui_scale = 1.5 scales button offset and divides titlebar_insets by 1.5.
+        rf.size = NSMakeSize(600.0, 400.0);
+        [win setFrame:rf display:NO];
+        CHECK(57, blood_ui_set_traffic_light_inset(h, 1uLL, 20.0f, 16.0f) == 1uLL);
+        CHECK(58, blood_ui_set_ui_scale(h, 1500uLL) == 1uLL);
+        CHECK(59, read_btns(win, cur));
+        ww = NSWidth(win.frame); wh = NSHeight(win.frame);
+        lead = is_rtl ? (ww - NSMaxX(cur[0])) : NSMinX(cur[0]);
+        CHECK(60, near_d(lead, 30.0, 1.0) && near_d(wh - NSMaxY(cur[0]), 24.0, 1.0));
+        CHECK(61, blood_ui_titlebar_insets(h, ti, 3uLL) == 1uLL);
+        double side_phys = is_rtl ? (ww - NSMinX(cur[2])) : NSMaxX(cur[2]);
+        CHECK(62, near_d(is_rtl ? ti[2] : ti[1], side_phys / 1.5, 1.0));
+        CHECK(63, blood_ui_set_ui_scale(h, 1000uLL) == 1uLL);
+
+        // 8. Report hitTest beside buttons when top=60 grows the titlebar container.
+        CHECK(64, blood_ui_set_traffic_light_inset(h, 1uLL, 20.0f, 60.0f) == 1uLL);
+        NSView *root = win.contentView.superview;
+        NSPoint pt = NSMakePoint(NSWidth(win.frame) * 0.5, NSHeight(win.frame) - 40.0);
+        NSView *hit = root ? [root hitTest:pt] : nil;
+        bool in_content = hit && [hit isDescendantOf:win.contentView];
+        const char *hit_cls = hit ? NSStringFromClass([hit class]).UTF8String : "nil";
+        CHECK(65, blood_ui_close(h) == 0uLL);
+
+        printf("traffic_light_mac=1 screens=%lu rtl=%d hit=%s in_content=%d\n",
+               (unsigned long)screens.count, is_rtl ? 1 : 0, hit_cls, in_content ? 1 : 0);
+        return 0;
+    }
+}
+"##
+        let bin = compile_mac_shell_probe(
+            td, "traffic_light", probe, ["-Wshadow"], ["pkg/ui/mac/shell_mac.m"],
+        )?
+        let ltr = std.sys.Process.run_status(std.sys.command(bin))?
+        assert ltr.stdout.contains("traffic_light_mac=1") && ltr.stdout.contains("rtl=0")
+        assert ltr.status is .Code(0)
+
+        let rtl_cmd = std.sys.command(bin)
+        for arg in [
+            "-AppleTextDirection", "YES", "-NSForceRightToLeftWritingDirection", "YES",
+        ] {
+            std.sys.arg(mut rtl_cmd, arg)
+        }
+        let rtl = std.sys.Process.run_status(rtl_cmd)?
+        assert rtl.stdout.contains("traffic_light_mac=1") && rtl.stdout.contains("rtl=1")
+        assert rtl.status is .Code(0)
     }
 }

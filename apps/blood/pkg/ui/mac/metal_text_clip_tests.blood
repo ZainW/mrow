@@ -2,7 +2,7 @@
 namespace ui.round21_metal_tests
 
 @derive(Copy)
-struct R21App { bad: bool = false }
+priv struct R21App { bad: bool = false }
 
 impl ui.App<u64> for R21App {
     fn draw(s: R21App, mut v: ui.View<u64>) {

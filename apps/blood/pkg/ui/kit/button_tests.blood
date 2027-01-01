@@ -1,14 +1,14 @@
 namespace ui.kit.button_tests
 
 @derive(Eq, Show, Copy)
-enum Msg {
+priv enum Msg {
     Press { id: u64 }
     Disabled
     Icon { id: u64 }
 }
 
 @derive(Copy)
-struct Gallery {
+priv struct Gallery {
     theme: ui.tokens.Theme = .Dark
     presses: u64 = 0
     last: u64 = 0
@@ -17,7 +17,7 @@ struct Gallery {
     last_icon: u64 = 0
 }
 
-fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
+priv fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
     match shown.find(id) {
         .Some(ix) => .Some(shown.presented[ix])
         .None => .None
@@ -77,11 +77,11 @@ priv fn gallery_on(mut s: Gallery, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui
 }
 
 @derive(Copy)
-struct AllButtons {
+priv struct AllButtons {
     theme: ui.tokens.Theme = .Dark
 }
 
-fn button_kind_name(k: ui.kit.ButtonKind) -> str {
+priv fn button_kind_name(k: ui.kit.ButtonKind) -> str {
     match k {
         .Primary => "p"
         .Secondary => "s"
@@ -90,7 +90,7 @@ fn button_kind_name(k: ui.kit.ButtonKind) -> str {
     }
 }
 
-fn draw_size_row(mut v: ui.View<Msg>, key: str, size: ui.kit.ButtonSize, th: ui.tokens.Theme) {
+priv fn draw_size_row(mut v: ui.View<Msg>, key: str, size: ui.kit.ButtonSize, th: ui.tokens.Theme) {
     v.row(key, ui.Box { h: .Hug, gap: 4.0 }, |mut v| {
         let kinds = [ui.kit.ButtonKind.Primary, .Secondary, .Ghost, .Danger]
         for k in kinds {

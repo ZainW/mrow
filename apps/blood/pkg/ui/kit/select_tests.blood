@@ -1,7 +1,7 @@
 namespace ui.kit.select_tests
 
 @derive(Eq, Show, Copy)
-enum Msg {
+priv enum Msg {
     ToggleSelect
     PickSelect { index: u64 }
     PickMenu { index: u64 }
@@ -9,7 +9,7 @@ enum Msg {
     Nop
 }
 
-struct Demo {
+priv struct Demo {
     select_open: bool = false
     selected: Option<u64> = .None
     toggles: u64 = 0
@@ -27,9 +27,9 @@ struct Demo {
     theme: ui.tokens.Theme = .Dark
 }
 
-const OPTIONS: [str; 3] = ["Alpha", "Beta option with a long label", "Gamma"]
-const ACTIONS: [str; 2] = ["Rename", "Archive"]
-const EMPTY: [str; 0] = []
+priv const OPTIONS: [str; 3] = ["Alpha", "Beta option with a long label", "Gamma"]
+priv const ACTIONS: [str; 2] = ["Rename", "Archive"]
+priv const EMPTY: [str; 0] = []
 
 priv fn demo_draw(s: Demo, mut v: ui.View<Msg>) {
     let base_offset: u64 = 10
@@ -90,7 +90,7 @@ priv fn demo_on(mut s: Demo, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<
     cmds
 }
 
-fn node_text_eq(v: ui.View<Msg>, id: ui.Id, expected: str) -> bool {
+priv fn node_text_eq(v: ui.View<Msg>, id: ui.Id, expected: str) -> bool {
     let .Some(ix) = v.decl.find(id) else { return false }
     let at = v.decl.text_at[ix.to_u64()].to_u64()
     let len = v.decl.text_len[ix.to_u64()].to_u64()

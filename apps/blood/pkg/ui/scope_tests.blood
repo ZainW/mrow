@@ -1167,7 +1167,7 @@ test "same-frame duplicate shortcut ids keep first binding authority and retire 
     assert lreg.right(lid.bits) is .Some(lr) && !lr.enabled && lmem.shortcuts.len() == 66
 }
 
-test "poisons outer memo on scoped editor_in and truncates closed sibling memo run" {
+test "poisons outer memo on scoped editor and truncates closed sibling memo run" {
     let v = ui.View.new<CopyParent>(16, 300.0, 200.0)
     let assert .Some(book) =
         ui.SharedDocument.new(ui.key("doc"), "Notes", ui.doc.HistoryLimit {}, 2)
@@ -1178,7 +1178,7 @@ test "poisons outer memo on scoped editor_in and truncates closed sibling memo r
         v.col_rev("outer", 1, ui.Box {}, |mut v| {
             v.scope("s", wrap_copy_a, |mut v| {
                 runs += 1
-                v.editor_in("body", "Body", .Fill, .Fill, ui.Font.body(), book, owner)
+                v.editor("body", "Body", book, owner, ui.EditorSpec { w: .Fill, h: .Fill, font: .Some(ui.Font.body()) }) { move _c => .Go { n: 0u64 } }
             })
         })
         v.finish_build()

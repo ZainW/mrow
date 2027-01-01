@@ -1,22 +1,22 @@
 /// `View.spring`: a moving number `draw` can read.
 namespace ui.spring_book_tests
 
-const MS: u64 = 1_000_000
+priv const MS: u64 = 1_000_000
 
 @derive(Eq, Show, Copy)
-enum Say { Toggle, Bump, Hide, Edit }
+priv enum Say { Toggle, Bump, Hide, Edit }
 
 @derive(Copy)
-struct Panel {
+priv struct Panel {
     open: bool = true
     asks: bool = true
     twice: bool = false
     rev: u64 = 0
 }
 
-const WIDE: f32 = 200.0
+priv const WIDE: f32 = 200.0
 
-fn draw_panel(s: Panel, mut v: ui.View<Say>) {
+priv fn draw_panel(s: Panel, mut v: ui.View<Say>) {
     let target: f32 = if s.open { 1.0 } else { 0.0 }
     let open: f32 = if s.asks { v.spring("panel", target, motion.SETTLE) } else { target }
     if s.twice { assert v.spring("panel", 1.0 - target, motion.SETTLE) == open }
@@ -27,7 +27,7 @@ fn draw_panel(s: Panel, mut v: ui.View<Say>) {
     }
 }
 
-fn update_panel(mut s: Panel, move msg: Say, move cmds: ui.Cmds<Say>) -> ui.Cmds<Say> {
+priv fn update_panel(mut s: Panel, move msg: Say, move cmds: ui.Cmds<Say>) -> ui.Cmds<Say> {
     match msg {
         .Toggle => s.open = !s.open
         .Bump => s.rev += 1
@@ -37,11 +37,11 @@ fn update_panel(mut s: Panel, move msg: Say, move cmds: ui.Cmds<Say>) -> ui.Cmds
     move cmds
 }
 
-fn opened() -> ui.Scene<Say> { ui.Scene.open<Say>(16, 500.0, 40.0) }
+priv fn opened() -> ui.Scene<Say> { ui.Scene.open<Say>(16, 500.0, 40.0) }
 
-fn say(mut w: ui.Scene<Say>, mut s: Panel, msg: Say) { ui.dispatch_with(mut w, mut s, msg, draw_panel, update_panel) }
+priv fn say(mut w: ui.Scene<Say>, mut s: Panel, msg: Say) { ui.dispatch_with(mut w, mut s, msg, draw_panel, update_panel) }
 
-fn frame(mut w: ui.Scene<Say>, mut s: Panel, at_ms: u64) -> ui.engine.FrameKind {
+priv fn frame(mut w: ui.Scene<Say>, mut s: Panel, at_ms: u64) -> ui.engine.FrameKind {
     w.input_with(mut s, .Tick { now_ns: at_ms * MS }, draw_panel, update_panel)
     step_book_scene(mut w, s, draw_panel)
 }
@@ -73,8 +73,8 @@ priv fn start_panel_slide(init: Panel, at_ms: u64) -> (ui.Scene<Say>, Panel) {
     (move w, s)
 }
 
-fn side(w: ui.Scene<Say>) -> f32 { w.slab.laid.target[1].w }
-fn main_x(w: ui.Scene<Say>) -> f32 { w.slab.shown.presented[2].x }
+priv fn side(w: ui.Scene<Say>) -> f32 { w.slab.laid.target[1].w }
+priv fn main_x(w: ui.Scene<Say>) -> f32 { w.slab.shown.presented[2].x }
 
 test "a spring starts at its target and asks for no frames until the target changes" {
     let (w, s) = (opened(), Panel {})
@@ -202,10 +202,10 @@ test "a slide allocates nothing once it is running" {
 }
 
 @derive(Copy)
-struct Leaving { gone: bool = false, spring: bool = false }
+priv struct Leaving { gone: bool = false, spring: bool = false }
 
 /// One box that fades out, one that slides up into its place, and maybe a spring beside them.
-fn draw_leaving(s: Leaving, mut v: ui.View<Say>) {
+priv fn draw_leaving(s: Leaving, mut v: ui.View<Say>) {
     let fade = v.style(ui.Style { fade_exit: true })
     let slide = v.style(ui.Style { animate: true })
     v.col("root", ui.Box {}) { mut v =>
@@ -216,12 +216,12 @@ fn draw_leaving(s: Leaving, mut v: ui.View<Say>) {
     }
 }
 
-fn update_leaving(mut s: Leaving, move msg: Say, move cmds: ui.Cmds<Say>) -> ui.Cmds<Say> {
+priv fn update_leaving(mut s: Leaving, move msg: Say, move cmds: ui.Cmds<Say>) -> ui.Cmds<Say> {
     if msg is .Toggle { s.gone = !s.gone }
     move cmds
 }
 
-fn assert_same_motion(a: ui.engine.Shown, b: ui.engine.Shown) {
+priv fn assert_same_motion(a: ui.engine.Shown, b: ui.engine.Shown) {
     assert a.id.len() == b.id.len() && a.exiting_from == b.exiting_from
     for i in 0..a.id.len() {
         assert a.id[i] == b.id[i] && a.alpha[i] == b.alpha[i] && a.presented[i].y == b.presented[i].y
@@ -252,12 +252,12 @@ test "a fade and a slide already running look the same whether or not a spring r
 }
 
 @derive(Copy)
-struct Rows { on: bool = false }
+priv struct Rows { on: bool = false }
 
 @derive(Eq, Show, Copy)
-enum Outer { Flip, In { n: u64 } }
+priv enum Outer { Flip, In { n: u64 } }
 
-fn draw_rows(s: Rows, mut v: ui.View<Outer>) {
+priv fn draw_rows(s: Rows, mut v: ui.View<Outer>) {
     let target: f32 = if s.on { 100.0 } else { 10.0 }
     v.col("root", ui.Box {}) { mut v =>
         // Nothing the stamp knows about changes while the number moves.
@@ -272,7 +272,7 @@ fn draw_rows(s: Rows, mut v: ui.View<Outer>) {
     }
 }
 
-fn update_rows(mut s: Rows, move msg: Outer, move cmds: ui.Cmds<Outer>) -> ui.Cmds<Outer> {
+priv fn update_rows(mut s: Rows, move msg: Outer, move cmds: ui.Cmds<Outer>) -> ui.Cmds<Outer> {
     if msg is .Flip { s.on = !s.on }
     move cmds
 }
@@ -296,12 +296,12 @@ test "names belong to their scope, and a memo never holds a moving number still"
 }
 
 @derive(Copy)
-struct Knob { on: bool = false, dragged: f32 = 0.0 }
+priv struct Knob { on: bool = false, dragged: f32 = 0.0 }
 
 @derive(Eq, Show, Copy)
-enum Turn { Flip, To { x: f32 } }
+priv enum Turn { Flip, To { x: f32 } }
 
-fn draw_knob(s: Knob, mut v: ui.View<Turn>) {
+priv fn draw_knob(s: Knob, mut v: ui.View<Turn>) {
     v.col("root", ui.Box {}) { mut v =>
         v.spacer("bar", .Fixed(v.spring("bar", if s.on { 100.0 } else { 0.0 }, motion.SETTLE)), .Fixed(10.0))
         v.spacer("knob", .Fixed(100.0), .Fixed(20.0))
@@ -309,27 +309,27 @@ fn draw_knob(s: Knob, mut v: ui.View<Turn>) {
     }
 }
 
-fn update_knob(mut s: Knob, move msg: Turn, move cmds: ui.Cmds<Turn>) -> ui.Cmds<Turn> {
+priv fn update_knob(mut s: Knob, move msg: Turn, move cmds: ui.Cmds<Turn>) -> ui.Cmds<Turn> {
     match msg { .Flip => s.on = !s.on, .To { x } => s.dragged = x }
     move cmds
 }
 
 @derive(Copy)
-struct Boom {}
+priv struct Boom {}
 
-fn fail_if(fails: bool) fails { Boom } { if fails { fail Boom {} } }
+priv fn fail_if(fails: bool) fails { Boom } { if fails { fail Boom {} } }
 
-fn draw_and_fail(mut v: ui.View<Say>) fails { Boom } {
+priv fn draw_and_fail(mut v: ui.View<Say>) fails { Boom } {
     draw_panel(Panel { open: false }, mut v)
     fail_if(true)?
 }
 
-fn step_and_fail(mut w: ui.Scene<Say>, s: Panel) fails { Boom } {
+priv fn step_and_fail(mut w: ui.Scene<Say>, s: Panel) fails { Boom } {
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}) { _s: Panel, mut v: ui.View<Say> => draw_and_fail(mut v)? }
 }
 
-fn say_and_fail(mut w: ui.Scene<Say>, mut s: Panel) fails { Boom } {
+priv fn say_and_fail(mut w: ui.Scene<Say>, mut s: Panel) fails { Boom } {
     ui.dispatch_with(mut w, mut s, .Edit, { _s: Panel, mut v: ui.View<Say> => draw_and_fail(mut v)? },
         // Either both closures can fail or neither can.
         { mut s: Panel, move msg: Say, move cmds: ui.Cmds<Say> => fail_if(false)?; update_panel(mut s, msg, move cmds) })
@@ -458,10 +458,10 @@ test "a probe reads a new name the way a real draw would, then forgets it" {
 }
 
 @derive(Copy)
-struct Hot { open: bool = false, leaves: bool = false, asks: bool = false }
+priv struct Hot { open: bool = false, leaves: bool = false, asks: bool = false }
 
 /// The button notices the pointer in `draw`, and has layout slides of its own switched on.
-fn draw_hot(s: Hot, mut v: ui.View<Say>) {
+priv fn draw_hot(s: Hot, mut v: ui.View<Say>) {
     let open = v.spring("panel", if s.open { 1.0 } else { 0.0 }, motion.SETTLE)
     let hot = v.is_hovered(ui.key("root").child("main"))
     let st = v.style(ui.Style { animate: true, opacity: if hot { 0.5 } else { 1.0 } })
@@ -473,7 +473,7 @@ fn draw_hot(s: Hot, mut v: ui.View<Say>) {
     }
 }
 
-fn update_hot(mut s: Hot, move msg: Say, move cmds: ui.Cmds<Say>) -> ui.Cmds<Say> {
+priv fn update_hot(mut s: Hot, move msg: Say, move cmds: ui.Cmds<Say>) -> ui.Cmds<Say> {
     if msg is .Toggle { s.open = !s.open }
     move cmds
 }
@@ -486,7 +486,7 @@ test "hover that a slide changes does not hold a button back from what it slides
     slide_past_pointer(Hot { asks: true })
 }
 
-fn slide_past_pointer(from: Hot) {
+priv fn slide_past_pointer(from: Hot) {
     let (w, s) = open_book_scene(from, draw_hot)
     let leaves = s.leaves
     w.input_with(mut s, .Move { x: if leaves { 350.0 } else { 150.0 }, y: 10.0 }, draw_hot, update_hot)
@@ -529,7 +529,7 @@ test "a mouse still hovers what it has just clicked" {
 }
 
 @derive(Copy)
-struct Tapped { taps: u64 = 0, asks: bool = false, takes: bool = false }
+priv struct Tapped { taps: u64 = 0, asks: bool = false, takes: bool = false }
 
 priv fn draw_tapped(s: Tapped, mut v: ui.View<Say>) {
     v.row("root", ui.Box { h: .Fixed(40.0) }) { mut v =>
@@ -544,10 +544,10 @@ priv fn update_tapped(mut s: Tapped, move msg: Say, move cmds: ui.Cmds<Say>) -> 
 }
 
 @derive(Copy)
-struct Canvas { open: bool = false, takes: bool = false, landed: bool = false, next: bool = false }
+priv struct Canvas { open: bool = false, takes: bool = false, landed: bool = false, next: bool = false }
 
 /// The canvas answers input itself and slides with the panel beside it.
-fn draw_canvas(s: Canvas, mut v: ui.View<Say>) {
+priv fn draw_canvas(s: Canvas, mut v: ui.View<Say>) {
     let open = v.spring("panel", if s.open { 1.0 } else { 0.0 }, motion.SETTLE)
     // Asked midway, it reads where the panel is, not where it is going.
     if v.is_probe && !s.landed { assert open < 1.0 }
@@ -562,23 +562,23 @@ fn draw_canvas(s: Canvas, mut v: ui.View<Say>) {
     }
 }
 
-fn update_canvas(mut s: Canvas, move msg: Say, move cmds: ui.Cmds<Say>) -> ui.Cmds<Say> {
+priv fn update_canvas(mut s: Canvas, move msg: Say, move cmds: ui.Cmds<Say>) -> ui.Cmds<Say> {
     if msg is .Toggle { s.open = !s.open }
     move cmds
 }
 
-fn step_canvas(mut w: ui.Scene<Say>, s: Canvas) {
+priv fn step_canvas(mut w: ui.Scene<Say>, s: Canvas) {
     let _ = step_book_scene(mut w, s, draw_canvas)
 }
 
 /// Asks the canvas what it makes of the pointer.
-fn ask_canvas(mut w: ui.Scene<Say>, mut s: Canvas) {
+priv fn ask_canvas(mut w: ui.Scene<Say>, mut s: Canvas) {
     w.input_with(mut s, .Move { x: main_x(w) + 50.0, y: 10.0 }, draw_canvas, update_canvas)
     assert w.eph.input_hover is .Some(_)
 }
 
 /// The panel's width in every frame of opening, turning back midway and closing.
-fn canvas_widths(from: Canvas, asks: bool) -> Vec<f32> {
+priv fn canvas_widths(from: Canvas, asks: bool) -> Vec<f32> {
     let (w, s) = open_book_scene(from, draw_canvas)
     let widths: Vec<f32> = []
     for t in 1..80u64 {
@@ -616,7 +616,7 @@ test "a frame made ready before the preference changed is not shown after a hand
     assert w.eph.input_hover is .None && !w.wants_frame_now()
 }
 
-fn ask_and_fail(mut w: ui.Scene<Say>, mut s: Canvas) fails { Boom } {
+priv fn ask_and_fail(mut w: ui.Scene<Say>, mut s: Canvas) fails { Boom } {
     w.input_with(mut s, .Move { x: main_x(w) + 50.0, y: 10.0 },
         { s: Canvas, mut v: ui.View<Say> => draw_canvas(s, mut v); fail_if(true)? },
         { mut s: Canvas, move msg: Say, move cmds: ui.Cmds<Say> => fail_if(false)?; update_canvas(mut s, msg, move cmds) })
@@ -652,7 +652,7 @@ test "letting go over a button is the pointer's doing, even if what it held is g
     assert w.pending == ui.engine.FrameKind.Rebuild { cause: .Msg }
 }
 
-fn toggle_and_fail(mut w: ui.Scene<Say>, mut s: Canvas) fails { Boom } {
+priv fn toggle_and_fail(mut w: ui.Scene<Say>, mut s: Canvas) fails { Boom } {
     ui.dispatch_with(mut w, mut s, .Toggle,
         { s: Canvas, mut v: ui.View<Say> => draw_canvas(s, mut v); fail_if(false)? },
         { mut s: Canvas, move msg: Say, move cmds: ui.Cmds<Say> => fail_if(true)?; update_canvas(mut s, msg, move cmds) })
@@ -705,18 +705,18 @@ test "typing goes on when the preference changes mid-slide" {
     assert w.slab.laid.target[2].w == 100.0 && !w.wants_frame_now()
 }
 
-enum Edit { Slide, Typed { change: ui.FieldChange } }
+priv enum Edit { Slide, Typed { change: ui.FieldChange } }
 
-struct Note { on: bool = false, text: ui.TextField = ui.TextField {} }
+priv struct Note { on: bool = false, text: ui.TextField = ui.TextField {} }
 
-fn draw_edit(s: Note, mut v: ui.View<Edit>) {
+priv fn draw_edit(s: Note, mut v: ui.View<Edit>) {
     v.col("root", ui.Box {}) { mut v =>
         v.text_field("note", "Note", s.text, ui.FieldSpec {}, { move change: ui.FieldChange => Edit.Typed { change: move change } })
         v.spacer("bar", .Fixed(v.spring("bar", if s.on { 100.0 } else { 0.0 }, motion.SETTLE)), .Fixed(10.0))
     }
 }
 
-fn update_edit(mut s: Note, move msg: Edit, move cmds: ui.Cmds<Edit>) -> ui.Cmds<Edit> {
+priv fn update_edit(mut s: Note, move msg: Edit, move cmds: ui.Cmds<Edit>) -> ui.Cmds<Edit> {
     match move msg {
         .Slide => s.on = !s.on
         .Typed { change } => { let _ = s.text.apply_change(change) }
@@ -725,7 +725,7 @@ fn update_edit(mut s: Note, move msg: Edit, move cmds: ui.Cmds<Edit>) -> ui.Cmds
 }
 
 
-fn draw_glow(s: Knob, mut v: ui.View<Turn>) {
+priv fn draw_glow(s: Knob, mut v: ui.View<Turn>) {
     v.col("root", ui.Box {}) { mut v =>
         let btn = v.scope_id().child("btn")
         v.button_box("btn", "Button", .Fixed(100.0), .Fixed(20.0), ui.StyleId.none(), .Flip)
@@ -759,7 +759,7 @@ test "looking for who answers a drag neither moves a spring nor makes one" {
     assert springs.len() == 2 && springs[0].track.is_active(70 * MS) && !springs[1].track.is_active(70 * MS)
 }
 
-fn draw_note(s: Knob, mut v: ui.View<Turn>) {
+priv fn draw_note(s: Knob, mut v: ui.View<Turn>) {
     v.col("root", ui.Box {}) { mut v =>
         v.text_field("note", "Note", ui.TextField { value: "hello" }, ui.FieldSpec {}, { move _c: ui.FieldChange => Turn.To { x: 0.0 } })
         v.spacer("bar", .Fixed(v.spring("bar", if s.on { 100.0 } else { 0.0 }, motion.SETTLE)), .Fixed(10.0))
@@ -803,7 +803,7 @@ test "touch Move does not set control hover in input_begin" {
 }
 
 /// How far the bar has come after five frames, dragging the knob on each of them or not.
-fn bar_after_five(drag: bool) -> f32 {
+priv fn bar_after_five(drag: bool) -> f32 {
     let (w, s) = open_book_scene(Knob {}, draw_knob, 100.0)
     ui.dispatch_with(mut w, mut s, .Flip, draw_knob, update_knob)
     let _ = step_book_scene(mut w, s, draw_knob)

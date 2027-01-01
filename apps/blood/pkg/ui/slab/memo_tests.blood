@@ -1,6 +1,6 @@
 namespace ui.engine_memo_tests
 
-fn piece(mut v: ui.View<u64>, stamp: u64) -> bool {
+priv fn piece(mut v: ui.View<u64>, stamp: u64) -> bool {
     if v.begin_memo("channels", stamp) is .Some(m) {
         v.col("rows", ui.Box { gap: 1.0 }, |mut v| {
             v.text("title", if stamp == 0 { "Before" } else { "After" }, ui.StyleId.none())
@@ -37,9 +37,9 @@ test "a stable region replays until its stamp changes or a declaration omits it"
 /// draft draw, membership, layout, paint, accessibility and GPU encoding
 /// are all inside the measured interval.
 @derive(Copy)
-struct Channels { memo: bool, checked: bool = false, received: u64 = 0 }
+priv struct Channels { memo: bool, checked: bool = false, received: u64 = 0 }
 
-fn controls(mut v: ui.View<u64>, i: u64, checked: bool) {
+priv fn controls(mut v: ui.View<u64>, i: u64, checked: bool) {
     v.text_box("title", "Channel", .Fill, .Fill, ui.StyleId.none())
     let detail_st = v.style(ui.Style { font: ui.Font.sized(12.0, 0) })
     v.text_box("detail", "Notifications", .Fixed(128.0), .Fill, detail_st)
@@ -48,7 +48,7 @@ fn controls(mut v: ui.View<u64>, i: u64, checked: bool) {
     v.describe_switch(checked)
 }
 
-fn channel_rows(mut v: ui.View<u64>, s: Channels, lo: u64, hi: u64) {
+priv fn channel_rows(mut v: ui.View<u64>, s: Channels, lo: u64, hi: u64) {
     for i in lo..hi {
         v.row_ix(i, ui.Box { h: .Fixed(36.0), gap: 8.0 }, |mut v| {
             controls(mut v, i, i == 5 && s.checked)
@@ -79,14 +79,14 @@ priv fn channels_on(mut s: Channels, move msg: u64, move cmds: ui.Cmds<u64>) -> 
 }
 
 @budget(max_heap_allocs: 0)
-fn toggle(mut w: ui.Scene<u64>, mut app: Channels, mut sh: ui.Window) needs { ui.WindowHost } {
+priv fn toggle(mut w: ui.Scene<u64>, mut app: Channels, mut sh: ui.Window) needs { ui.WindowHost } {
     let old = app.checked
     w.input_with(mut app, .Activate(ui.key("channels").index(5).child("toggle")), channels_draw, channels_on)
     assert old != app.checked
     assert w.step_host_with(app, mut sh, channels_draw) == .Rebuild(.Msg)
 }
 
-fn sparse(model: Channels, measure: bool) -> u64 needs { ui.WindowHost } {
+priv fn sparse(model: Channels, measure: bool) -> u64 needs { ui.WindowHost } {
     let app = model
     let w = ui.Scene.open<u64>(272, 640.0, 608.0)
     let sh = if measure {
@@ -127,19 +127,19 @@ test "a sparse toggle among 64 channel rows replays controls with no warm alloca
 
 /// Compare every field of the two packed, no-padding GPU records. Widening
 /// finite binary16 values to binary32 preserves all their bits, including -0.
-fn same32(a: simd<f32, 4>, b: simd<f32, 4>) {
+priv fn same32(a: simd<f32, 4>, b: simd<f32, 4>) {
     let x = std.simd.f32x4.to_array(a)
     let y = std.simd.f32x4.to_array(b)
     for i in 0..4u64 { assert x[i].to_bits() == y[i].to_bits() }
 }
 
-fn same16(a: simd<f16, 4>, b: simd<f16, 4>) {
+priv fn same16(a: simd<f16, 4>, b: simd<f16, 4>) {
     let x = std.simd.f16x4.to_array(a)
     let y = std.simd.f16x4.to_array(b)
     for i in 0..4u64 { assert x[i].to_f32().to_bits() == y[i].to_f32().to_bits() }
 }
 
-fn same_gpu(a: ui.engine.FrameBuffers, b: ui.engine.FrameBuffers) {
+priv fn same_gpu(a: ui.engine.FrameBuffers, b: ui.engine.FrameBuffers) {
     assert a.quads.len() > 0 && a.quads.len() == b.quads.len()
     assert a.runs.len() > 0 && a.runs.len() == b.runs.len()
     for i in 0..a.quads.len() {
@@ -169,7 +169,7 @@ fn same_gpu(a: ui.engine.FrameBuffers, b: ui.engine.FrameBuffers) {
     }
 }
 
-fn same_shown(a: ui.engine.Shown, b: ui.engine.Shown) {
+priv fn same_shown(a: ui.engine.Shown, b: ui.engine.Shown) {
     assert a.id == b.id && a.kind == b.kind && a.laid == b.laid && a.presented == b.presented
     assert a.clip == b.clip && a.alpha == b.alpha && a.state == b.state && a.style == b.style
     assert a.tags == b.tags && a.clips == b.clips && a.focus_anchor == b.focus_anchor && a.focus_visible == b.focus_visible
@@ -178,7 +178,7 @@ fn same_shown(a: ui.engine.Shown, b: ui.engine.Shown) {
     assert a.scrolling == b.scrolling && a.bounds_settled == b.bounds_settled
 }
 
-fn same_access(a: ui.engine.Access, b: ui.engine.Access) {
+priv fn same_access(a: ui.engine.Access, b: ui.engine.Access) {
     let x = Vec.with_capacity<ui.engine.A11yNode>(32)
     let y = Vec.with_capacity<ui.engine.A11yNode>(32)
     let u = Vec.with_capacity<u64>(32)
@@ -194,7 +194,7 @@ fn same_access(a: ui.engine.Access, b: ui.engine.Access) {
 }
 
 @derive(Copy)
-struct Panel {
+priv struct Panel {
     memo: bool = true
     prefix: bool = false
     expect_hit: bool = false
@@ -203,14 +203,14 @@ struct Panel {
     last: u64 = 0
 }
 
-fn list(mut v: ui.View<u64>, label: str) {
+priv fn list(mut v: ui.View<u64>, label: str) {
     let at = ui.ListAt { end: 1, count: 1, ..ui.ListAt.none() }
     v.list("list", ui.Box { h: .Fixed(22.0) }, at, |mut v| {
         v.item(0, label, ui.Font.body())
     })
 }
 
-fn contents(s: Panel, mut v: ui.View<u64>) {
+priv fn contents(s: Panel, mut v: ui.View<u64>) {
     let card_st = v.style(ui.Style {
         bg: .Some(ui.Theme.dark().surface)
         radius: 6.0
@@ -235,7 +235,7 @@ fn contents(s: Panel, mut v: ui.View<u64>) {
     v.text("after", "Second root", ui.StyleId.none())
 }
 
-fn draw_contents(s: Panel, mut v: ui.View<u64>) {
+priv fn draw_contents(s: Panel, mut v: ui.View<u64>) {
     if !s.memo { contents(s, mut v) }
     else if v.begin_memo("channels", s.stamp) is .Some(g) {
         assert !s.expect_hit
@@ -267,7 +267,7 @@ priv fn panel_on(mut s: Panel, move msg: u64, move cmds: ui.Cmds<u64>) -> ui.Cmd
     cmds
 }
 
-fn send_id() -> ui.Id { ui.key("root").child("panel").child("card").child("send") }
+priv fn send_id() -> ui.Id { ui.key("root").child("panel").child("card").child("send") }
 
 test "replay rebases both roots, slots, tracks, labels and accessibility bytes exactly like a cold declaration" {
     let w = ui.Scene.open<u64>(48, 400.0, 350.0)
@@ -351,7 +351,7 @@ test "memo actions use the acknowledged message block, live enablement and the c
     assert app.last == 91
 }
 
-fn at_size(mut v: ui.View<u64>, parent: str) -> bool {
+priv fn at_size(mut v: ui.View<u64>, parent: str) -> bool {
     let p = v.open_col(parent, ui.Box {})
     let built = false
     if v.begin_memo("measure", 17) is .Some(m) {
@@ -384,7 +384,7 @@ test "scope, window and both viewport dimensions invalidate; a hit still request
     assert at_size(mut v, "b")
 }
 
-fn many_regions(mut v: ui.View<u64>, names: Vec<str>, reverse: bool) -> u64 {
+priv fn many_regions(mut v: ui.View<u64>, names: Vec<str>, reverse: bool) -> u64 {
     v.begin()
     let root = v.open_col("root", ui.Box {})
     let count: u64 = 0
@@ -416,7 +416,7 @@ test "distinct byte keys survive table growth and reordering without borrowing a
     }
 }
 
-fn static_label(mut v: ui.View<u64>) {
+priv fn static_label(mut v: ui.View<u64>) {
     v.begin()
     v.text("note", "There are no channels.", ui.StyleId.none())
     v.finish_build()
@@ -457,7 +457,7 @@ test "nested memos cannot hide a changed inner stamp or edits to a node outside 
     }
 }
 
-fn paint(count: u64, mut c: ui.canvas.Ctx) {
+priv fn paint(count: u64, mut c: ui.canvas.Ctx) {
     for i in 0..count {
         let y = i.to_f32()
         c.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(8.0, y), ui.canvas.StrokeStyle.plain(ui.Color.srgb(255u8, 255u8, 255u8, 1.0)))
@@ -473,7 +473,7 @@ test "a time-dependent canvas and an editor that moves between windows always ru
         v.begin()
         if i == 1 { assert book.lifetimes.move_owner(owner, ui.authority.Mount { window: 1 }) }
         let assert .Some(editor_g) = v.begin_memo("editor", 0)
-        v.editor("body", "Body", book, owner)
+        v.editor("body", "Body", book, owner) { move _c => 0u64 }
         v.end_memo(move editor_g)
         assert v.fields.len() == if i == 0 { 0u64 } else { 1u64 }
         let assert .Some(paint_g) = v.begin_memo("paint", 0)
@@ -484,11 +484,11 @@ test "a time-dependent canvas and an editor that moves between windows always ru
     }
 }
 
-enum Edit { Type { change: ui.FieldChange }, Save { name: str } }
+priv enum Edit { Type { change: ui.FieldChange }, Save { name: str } }
 
-fn changed(move change: ui.FieldChange) -> Edit { .Type(move change) }
+priv fn changed(move change: ui.FieldChange) -> Edit { .Type(move change) }
 
-struct Editor { field: ui.TextField = ui.TextField {}, saved: bool = false }
+priv struct Editor { field: ui.TextField = ui.TextField {}, saved: bool = false }
 
 priv fn editor_draw(s: Editor, mut v: ui.View<Edit>) {
     v.col("form", ui.Box {}, |mut v| {
@@ -531,9 +531,9 @@ test "field requests run current app code and an adjacent memo owns its cloned a
 }
 
 @derive(Copy)
-struct MemoCounts { regular: u64 = 0, request: u64 = 0 }
+priv struct MemoCounts { regular: u64 = 0, request: u64 = 0 }
 
-struct WarmEditor {
+priv struct WarmEditor {
     field: ui.TextField = ui.TextField {}
     show_memo: bool = true
     counts_box: u64 = 0
@@ -570,7 +570,7 @@ priv fn warm_editor_on(mut s: WarmEditor, move msg: Edit, move cmds: ui.Cmds<Edi
     cmds
 }
 
-fn read_memo_counts(box_id: u64) -> MemoCounts {
+priv fn read_memo_counts(box_id: u64) -> MemoCounts {
     let c = std.hot.box_take<MemoCounts>(box_id)
     std.hot.box_put<MemoCounts>(box_id, c)
     c
@@ -657,7 +657,7 @@ test "edit_field request draws preserve warmed adjacent memos across accepted an
 /// More labels than the host's 1,024 exact probe slots. Zero probes here
 /// requires reusing the placed subtree, not just hitting the text cache.
 @derive(Copy)
-struct Paragraphs {
+priv struct Paragraphs {
     width: f32 = 320.0
     lead: bool = false
     pad: f32 = 0.0
@@ -687,7 +687,7 @@ priv fn paragraphs_draw(s: Paragraphs, mut v: ui.View<u64>) {
     })
 }
 
-fn check_layout(mut w: ui.Scene<u64>, app: Paragraphs, mut sh: ui.Window,
+priv fn check_layout(mut w: ui.Scene<u64>, app: Paragraphs, mut sh: ui.Window,
     mut reference: ui.engine.Laid) needs { ui.WindowHost } {
     w.pending = .Rebuild(.Msg)
     let _ = w.step_host_with(app, mut sh, paragraphs_draw)
@@ -761,9 +761,9 @@ test "a style appended after a memo replaces only the last private slot on every
 }
 
 @derive(Copy)
-struct Section { changed: bool, width: f32, height: f32, memo: bool }
+priv struct Section { changed: bool, width: f32, height: f32, memo: bool }
 
-fn section_rows(mut v: ui.View<u64>) {
+priv fn section_rows(mut v: ui.View<u64>) {
     v.col("rows", ui.Box { gap: 1.0 }, |mut v| {
         v.button_box("ok", "OK", .Fill, .Fixed(22.0), ui.StyleId.none(), 10)
         for i in 0..8u64 { v.item(i, "Wrap this line of text", ui.Font.body()) }
@@ -836,9 +836,9 @@ test "changing a header and reflowing its memoized neighbor counts each fresh ho
 }
 
 @derive(Copy)
-struct Shelves { first: u64 }
+priv struct Shelves { first: u64 }
 
-fn shelf_body(s: Shelves, i: u64, mut v: ui.View<u64>) {
+priv fn shelf_body(s: Shelves, i: u64, mut v: ui.View<u64>) {
     if v.begin_memo("body", 0) is .Some(g) {
         assert s.first == 0
         section_rows(mut v)
@@ -1426,8 +1426,8 @@ test "cold memo capture reserves node, extra, and message buffers in one shot" {
 }
 
 
-const LONG_MEMO_KEY: str = "settings.channels.region"
-const PREFIX_MEMO_KEY: str = "settings.channel.list.row.prefix.0123456789"
+priv const LONG_MEMO_KEY: str = "settings.channels.region"
+priv const PREFIX_MEMO_KEY: str = "settings.channel.list.row.prefix.0123456789"
 
 priv fn assert_memo_hit(mut _v: ui.View<u64>, _d: u64) { assert false }
 
@@ -1439,7 +1439,7 @@ priv fn memo_scoped_body(mut v: ui.View<u64>, stamp: u64) {
     })
 }
 
-fn scoped_piece(mut v: ui.View<u64>, stamp: u64) {
+priv fn scoped_piece(mut v: ui.View<u64>, stamp: u64) {
     v.memo("channels", stamp, memo_scoped_body)
 }
 
@@ -1476,7 +1476,7 @@ priv fn memo_long_body(mut v: ui.View<u64>, stamp: u64) {
     })
 }
 
-fn long_memo_piece(mut v: ui.View<u64>, stamp: u64) {
+priv fn long_memo_piece(mut v: ui.View<u64>, stamp: u64) {
     v.memo(LONG_MEMO_KEY, stamp, memo_long_body)
 }
 
@@ -1548,7 +1548,7 @@ priv fn memo_prefixed_go_2_body(mut v: ui.View<u64>, _d: u64) {
     v.button("r1", "Go", 2)
 }
 
-fn prefixed_piece(mut v: ui.View<u64>, prefix: str, ix: u64, key: str, msg: u64) {
+priv fn prefixed_piece(mut v: ui.View<u64>, prefix: str, ix: u64, key: str, msg: u64) {
     if v.begin_memo_prefixed(prefix, ix, 0) is .Some(g) {
         v.button(key, "Go", msg)
         v.end_memo(move g)
@@ -1672,7 +1672,7 @@ test "View.memo_prefixed replays with zero warm allocations and stays disjoint f
     assert inv.msgs[0] == 2 && inv.memo.entries.len() == 1
 }
 
-fn static_canvas_piece(mut v: ui.View<u64>, stamp: u64) -> bool {
+priv fn static_canvas_piece(mut v: ui.View<u64>, stamp: u64) -> bool {
     let ran = false
     let st = v.style(ui.Style { radius: 2.0 })
     if v.begin_memo("static_canvas", stamp) is .Some(g) {
@@ -1755,7 +1755,7 @@ test "static canvases paint at t_ns zero and capture and replay inside memos wit
     v.finish_build()
 }
 
-fn mixed_overlay_piece(mut v: ui.View<u64>, stamp: u64) -> bool {
+priv fn mixed_overlay_piece(mut v: ui.View<u64>, stamp: u64) -> bool {
     let ran = false
     if v.begin_memo("mixed_overlay", stamp) is .Some(g) {
         ran = true
@@ -1856,7 +1856,7 @@ test "a memo mixing a static canvas with a time-dependent canvas or drifting str
     }
 }
 
-fn overlay_parent_piece(mut v: ui.View<u64>, overlay: bool, stamp: u64) -> bool {
+priv fn overlay_parent_piece(mut v: ui.View<u64>, overlay: bool, stamp: u64) -> bool {
     let ran = false
     let st = v.style(ui.Style { overlay })
     v.col("box", ui.Box { style: st, w: ui.Sizing.Fixed { pt: 50.0 }, h: ui.Sizing.Fixed { pt: 50.0 } }, |mut v| {

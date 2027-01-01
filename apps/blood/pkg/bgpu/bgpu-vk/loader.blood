@@ -130,8 +130,7 @@ pub fn Entry.instance_version(entry: Entry) -> u32 needs { Vk } fails { Error } 
 }
 
 /// Asks a `vkGet*ProcAddr` for functions, and remembers the first one it did not have.
-@derive(Copy)
-pub struct Lookup { priv get_proc: u64, priv instance: Option<InstanceHandle>, priv device: DeviceHandle = DeviceHandle {}, priv missing: Option<std.ffi.CStr> = .None }
+pub struct Lookup { priv get_proc: u64, priv instance: Option<InstanceHandle>, priv device: DeviceHandle = DeviceHandle {}, priv missing: Option<str> = .None }
 
 pub fn Lookup.instance(get_proc: u64, instance: InstanceHandle) -> Lookup {
     Lookup { get_proc, instance: .Some(instance) }
@@ -153,12 +152,12 @@ pub fn Lookup.find(l: Lookup, name: std.ffi.CStr) -> u64 needs { Vk } {
 /// The function's address; `finish` fails if there was none.
 pub fn Lookup.get(mut l: Lookup, name: std.ffi.CStr) -> u64 needs { Vk } {
     let address = l.find(name)
-    if address == 0 && l.missing is .None { l.missing = .Some(name) }
+    if address == 0 && l.missing is .None { l.missing = .Some(name.to_str() ?? "?") }
     address
 }
 
 pub fn Lookup.finish(l: Lookup) fails { LoadError } {
-    if l.missing is .Some(name) { fail LoadError.MissingFunction { name: name.to_str() ?? "?" } }
+    if l.missing is .Some(name) { fail LoadError.MissingFunction { name: name.clone() } }
 }
 
 /// Writes to the standard error, for a callback that Vulkan calls: no service of Blood's reaches it there.

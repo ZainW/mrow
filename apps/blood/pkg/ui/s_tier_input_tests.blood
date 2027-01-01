@@ -34,10 +34,10 @@ priv fn confirm_prepared<Msg>(
 // ---- P0-6: Effect.Animate writes a real property track and schedules frames ----
 
 @derive(Eq, Show, Copy)
-enum AnimMsg { Go }
+priv enum AnimMsg { Go }
 
 @derive(Copy)
-struct AnimApp { go: bool = false }
+priv struct AnimApp { go: bool = false }
 
 priv fn anim_app_draw(_s: AnimApp, mut v: ui.View<AnimMsg>) {
     v.col("root", ui.Box {}, |mut v| {
@@ -77,14 +77,14 @@ test "P0-6: Cmds.animate moves the addressed property track and keeps the window
 
 // ---- P1-10: retiring a SharedDocument owner revokes existing mounted panes ----
 
-struct DocApp {
+priv struct DocApp {
     book: ui.SharedDocument
     pane: ui.authority.Owner
 }
 
 priv fn doc_app_draw(s: DocApp, mut v: ui.View<u64>) {
     v.col("root", ui.Box {}, |mut v| {
-        v.editor("field", "Doc", s.book, s.pane)
+        v.editor("field", "Doc", s.book, s.pane) { move _c => 0u64 }
     })
 }
 
@@ -112,13 +112,13 @@ test "P1-10: retiring the SharedDocument owner invalidates its live pane handles
 // ---- P1-11: Effect.Focus admits live controls and clears stale editing state ----
 
 @derive(Eq, Show, Copy)
-enum FocusEffectMsg { FocusOk, FocusDead }
+priv enum FocusEffectMsg { FocusOk, FocusDead }
 
-enum FocusFieldMsg { Ok, Focus(FocusEffectMsg), Changed { change: ui.FieldChange } }
+priv enum FocusFieldMsg { Ok, Focus(FocusEffectMsg), Changed { change: ui.FieldChange } }
 
-fn field_changed(move change: ui.FieldChange) -> FocusFieldMsg { .Changed { change: move change } }
+priv fn field_changed(move change: ui.FieldChange) -> FocusFieldMsg { .Changed { change: move change } }
 
-struct FocusEffectApp { field: ui.TextField = ui.TextField { value: "text" }, fired: u64 = 0 }
+priv struct FocusEffectApp { field: ui.TextField = ui.TextField { value: "text" }, fired: u64 = 0 }
 
 priv fn focus_effect_app_draw(s: FocusEffectApp, mut v: ui.View<FocusFieldMsg>) {
     v.col("root", ui.Box {}, |mut v| {
@@ -165,11 +165,11 @@ test "P1-11: Effect.Focus clears field editing, admits only live buttons, and re
 
 // ---- P0-3: declarative field accepts typed input and paints placeholder, selection, caret, scroll ----
 
-enum QueryMsg { Changed { change: ui.FieldChange } }
+priv enum QueryMsg { Changed { change: ui.FieldChange } }
 
-fn query_changed(move change: ui.FieldChange) -> QueryMsg { .Changed { change: move change } }
+priv fn query_changed(move change: ui.FieldChange) -> QueryMsg { .Changed { change: move change } }
 
-struct QueryApp { query: ui.TextField = ui.TextField {} }
+priv struct QueryApp { query: ui.TextField = ui.TextField {} }
 
 priv fn query_app_draw(s: QueryApp, mut v: ui.View<QueryMsg>) {
     v.col("root", ui.Box {}, |mut v| {
@@ -246,10 +246,10 @@ test "P0-3: styled View.field renders placeholder and routes typed input, Shift 
 // ---- P1-15: Window.reserve grows capacity while preserving live window state ----
 
 @derive(Eq, Show, Copy)
-enum ReserveMsg { Grow, ArmTimer, Timer }
+priv enum ReserveMsg { Grow, ArmTimer, Timer }
 
 @derive(Copy)
-struct ReserveApp { nodes: u64 = 0, fired: u64 = 0 }
+priv struct ReserveApp { nodes: u64 = 0, fired: u64 = 0 }
 
 priv fn reserve_app_draw(s: ReserveApp, mut v: ui.View<ReserveMsg>) {
     v.col("root", ui.Box {}, |mut v| {
@@ -397,10 +397,10 @@ test "Finding 3: View.field populates laid.line, lands pointer clicks on exact g
 // ---- Finding 5: Effect.Animate persists across mid-flight and post-settlement rebuild + paint ----
 
 @derive(Eq, Show, Copy)
-enum PersistAnimMsg { Start, Bump }
+priv enum PersistAnimMsg { Start, Bump }
 
 @derive(Copy)
-struct PersistAnimApp { ticks: u64 = 0 }
+priv struct PersistAnimApp { ticks: u64 = 0 }
 
 priv fn persist_anim_app_draw(s: PersistAnimApp, mut v: ui.View<PersistAnimMsg>) {
     v.col("root", ui.Box {}, |mut v| {
@@ -491,7 +491,7 @@ test "Finding 5: Effect.Animate reaches target and persists across mid-flight an
 
 // ---- Re-review P1-2: RTL shaped stops & center/right aligned field hit-testing + chrome ----
 
-struct AlignedFieldApp {
+priv struct AlignedFieldApp {
     center_q: ui.TextField = ui.TextField {}
     right_q: ui.TextField = ui.TextField {}
 }
@@ -622,10 +622,10 @@ test "Re-review P1-2: View.field handles RTL min/max stop bounds and Center/Righ
 // ---- Re-review P1-4: Effect.Animate on newly inserted child is never overwritten by insertion tracks ----
 
 @derive(Eq, Show, Copy)
-enum InsertAnimMsg { Spawn, Bump }
+priv enum InsertAnimMsg { Spawn, Bump }
 
 @derive(Copy)
-struct InsertAnimApp { spawned: bool = false, rev: u64 = 0 }
+priv struct InsertAnimApp { spawned: bool = false, rev: u64 = 0 }
 
 priv fn insert_anim_app_draw(s: InsertAnimApp, mut v: ui.View<InsertAnimMsg>) {
     v.col("root", ui.Box { gap: 4.0 }, |mut v| {
@@ -696,11 +696,11 @@ test "Re-review P1-4: explicit Effect.Animate on a newly inserted child preserve
 
 // ---- Final P1-1: Window.reserve preserves confirmed latch routes & deferred receipts on an idle window ----
 
-enum IdleReserveMsg { Click, Next, Edited { change: ui.FieldChange } }
+priv enum IdleReserveMsg { Click, Next, Edited { change: ui.FieldChange } }
 
-fn idle_reserve_edited(move change: ui.FieldChange) -> IdleReserveMsg { .Edited { change: move change } }
+priv fn idle_reserve_edited(move change: ui.FieldChange) -> IdleReserveMsg { .Edited { change: move change } }
 
-struct IdleReserveApp {
+priv struct IdleReserveApp {
     field: ui.TextField = ui.TextField {}
     clicks: u64 = 0
     rev: u64 = 0
@@ -808,7 +808,7 @@ test "Final P1-2: resizing a right-aligned field and dropping the unconfirmed fr
 // ---- Re-review Final P1-1: Window.reserve grows w.authority so 64 distinct buttons route and click ----
 
 @derive(Copy)
-struct Reserve64ButtonsApp {
+priv struct Reserve64ButtonsApp {
     count: u64 = 1
     clicked_mask: u64 = 0
     clicks: u64 = 0
@@ -940,7 +940,7 @@ test "Re-review Final P1-2: right-aligned '1111' with dropped appended '1111' su
 // ---- Round 21: Effect.Focus on View.field places caret/selection and Shift+Space inserts space ----
 
 @derive(Eq, Show, Copy)
-enum FieldFocusCmd {
+priv enum FieldFocusCmd {
     FocusField
     SelectAndFocusField
     FocusDisabled
@@ -951,17 +951,17 @@ enum FieldFocusCmd {
     FocusLate
 }
 
-enum FieldFocusMsg {
+priv enum FieldFocusMsg {
     Ok
     Cmd(FieldFocusCmd)
     EditMain { change: ui.FieldChange }
     EditLate { change: ui.FieldChange }
 }
 
-fn edit_main_field(move change: ui.FieldChange) -> FieldFocusMsg { .EditMain { change: move change } }
-fn edit_late_field(move change: ui.FieldChange) -> FieldFocusMsg { .EditLate { change: move change } }
+priv fn edit_main_field(move change: ui.FieldChange) -> FieldFocusMsg { .EditMain { change: move change } }
+priv fn edit_late_field(move change: ui.FieldChange) -> FieldFocusMsg { .EditLate { change: move change } }
 
-struct FieldFocusApp {
+priv struct FieldFocusApp {
     main: ui.TextField = ui.TextField {}
     disabled: ui.TextField = ui.TextField {}
     readonly: ui.TextField = ui.TextField { value: "ro", read_only: true }
@@ -1113,7 +1113,7 @@ test "Round 21: Shift+Space inserts space in focused single-line View.field whil
 // ---- PR B: Focus ordering, batch boundary, submission coalescing, and selection intent ----
 
 @derive(Eq, Show, Copy)
-enum FlowCmd {
+priv enum FlowCmd {
     RevealFocusLate
     RevealFocusLateFade
     RevealFocusOther
@@ -1142,18 +1142,18 @@ enum FlowCmd {
     NoopSurface
 }
 
-enum FlowMsg {
+priv enum FlowMsg {
     Cmd(FlowCmd)
     EditMain { change: ui.FieldChange }
     EditLate { change: ui.FieldChange }
     EditOther { change: ui.FieldChange }
 }
 
-fn flow_edit_main(move change: ui.FieldChange) -> FlowMsg { .EditMain { change: move change } }
-fn flow_edit_late(move change: ui.FieldChange) -> FlowMsg { .EditLate { change: move change } }
-fn flow_edit_other(move change: ui.FieldChange) -> FlowMsg { .EditOther { change: move change } }
+priv fn flow_edit_main(move change: ui.FieldChange) -> FlowMsg { .EditMain { change: move change } }
+priv fn flow_edit_late(move change: ui.FieldChange) -> FlowMsg { .EditLate { change: move change } }
+priv fn flow_edit_other(move change: ui.FieldChange) -> FlowMsg { .EditOther { change: move change } }
 
-struct FlowApp {
+priv struct FlowApp {
     main: ui.TextField = ui.TextField {}
     late: ui.TextField = ui.TextField {}
     other: ui.TextField = ui.TextField {}
@@ -1281,7 +1281,7 @@ priv fn flow_app_on(mut s: FlowApp, move msg: FlowMsg, move cmds: ui.Cmds<FlowMs
     cmds
 }
 
-fn node_center(w: ui.Scene<FlowMsg>, id: ui.Id) -> (f32, f32) {
+priv fn node_center(w: ui.Scene<FlowMsg>, id: ui.Id) -> (f32, f32) {
     let i = (w.slab.v.decl.find(id) ?? 0u32).to_u64()
     let r = w.slab.shown.presented[i]
     (r.x + r.w * 0.5, r.y + r.h * 0.5)
@@ -1698,9 +1698,9 @@ test "PR B: declared selection preserves local caret and preedit on unchanged re
 }
 
 @derive(Eq, Show, Copy)
-enum SlideMsg { Delete, Keep, SendA, SendB }
+priv enum SlideMsg { Delete, Keep, SendA, SendB }
 
-struct SlideApp {
+priv struct SlideApp {
     deleted: bool = false
     deletes: u64 = 0
     keeps: u64 = 0
@@ -1802,7 +1802,7 @@ test "PR B: route_event_step does not step unpresented geometry before queued po
 
 // ---- Focus-owned View.on_key, slider keyboard focus, and modal key barriers ----
 
-enum FocusKeyMsg {
+priv enum FocusKeyMsg {
     Slide1 { value: f32 }
     Slide2 { value: f32 }
     GlobalEnd
@@ -1810,9 +1810,9 @@ enum FocusKeyMsg {
     Changed { change: ui.FieldChange }
 }
 
-fn focus_changed(move change: ui.FieldChange) -> FocusKeyMsg { .Changed { change: move change } }
+priv fn focus_changed(move change: ui.FieldChange) -> FocusKeyMsg { .Changed { change: move change } }
 
-struct FocusKeyApp {
+priv struct FocusKeyApp {
     field: ui.TextField = ui.TextField { value: "abc" }
     v1: f32 = 20.0
     v2: f32 = 50.0
@@ -1910,7 +1910,7 @@ test "focus-owned View.on_key: sliders step only while focused, text fields keep
     })
 }
 
-enum ModalKeyMsg {
+priv enum ModalKeyMsg {
     RootEsc
     RootCmdK
     Close1
@@ -1925,7 +1925,7 @@ enum ModalKeyMsg {
     CloseDlg2
 }
 
-struct ModalKeyApp {
+priv struct ModalKeyApp {
     pop1: bool = false
     pop2: bool = false
     dlg1: bool = false
@@ -2187,9 +2187,9 @@ test "aborted draw keeps displayed modal key routing and focused on_key live" {
     assert app.inner_right == 1u64
 }
 
-enum DupKeyMsg { EnabledRoot, DisabledOverlay }
+priv enum DupKeyMsg { EnabledRoot, DisabledOverlay }
 
-struct DupKeyApp {
+priv struct DupKeyApp {
     blocks: bool = false
     enabled: u64 = 0
     disabled: u64 = 0
@@ -2238,9 +2238,9 @@ test "same-frame duplicate shortcut ids cannot lend enabled authority to a disab
     assert mapp.enabled == 0u64 && mapp.disabled == 0u64
 }
 
-enum FullDrawerMsg { RootCmdK, CloseDrawer }
+priv enum FullDrawerMsg { RootCmdK, CloseDrawer }
 
-struct FullDrawerApp {
+priv struct FullDrawerApp {
     edge: ui.kit.DrawerEdge = .Right
     closes: u64 = 0
     cmd_k: u64 = 0
@@ -2290,9 +2290,9 @@ test "full-viewport drawer Escape dismisses from inside the panel and blocks roo
     }
 }
 
-enum MemoKeyMsg { Hit }
+priv enum MemoKeyMsg { Hit }
 
-struct MemoKeyApp {
+priv struct MemoKeyApp {
     swap: bool = false
     hits: u64 = 0
 }
@@ -2361,14 +2361,14 @@ test "View.on_key inside begin_memo targeting a prior node invalidates memo reco
     assert app.hits == 2u64
 }
 
-enum DeferredOccludeMsg {
+priv enum DeferredOccludeMsg {
     Slide { value: f32 }
     GlobalEnd
     Close
     Open
 }
 
-struct DeferredOccludeApp {
+priv struct DeferredOccludeApp {
     dlg: bool = false
     value: f32 = 20.0
     global_end: u64 = 0
@@ -2449,14 +2449,14 @@ test "deferred presentation clears focus only from the confirmed modal, not a pr
 // ---- Occluded View.on_key and live relayout release ----
 
 @derive(Copy)
-enum PartialOccludeKeyMsg {
+priv enum PartialOccludeKeyMsg {
     RootEnd
     Slide { value: f32 }
     OpenCover
 }
 
 @derive(Copy)
-struct PartialOccludeKeyApp {
+priv struct PartialOccludeKeyApp {
     cover: bool = false
     value: f32 = 20.0
     root_ends: u64 = 0
@@ -2512,15 +2512,15 @@ test "bound_key_slot rejects displayed-occluded View.on_key behind a partial ove
 }
 
 @derive(Copy)
-enum LiveOccludeMsg {
+pub enum LiveOccludeMsg {
     RootEnd
     Slide { value: f32 }
 }
 
 @derive(Copy)
-struct LiveOccludeApp {
-    value: f32 = 20.0
-    root_ends: u64 = 0
+pub struct LiveOccludeApp {
+    pub value: f32 = 20.0
+    pub root_ends: u64 = 0
 }
 
 priv fn live_occlude_app_draw(s: LiveOccludeApp, mut v: ui.View<LiveOccludeMsg>) {
@@ -2686,10 +2686,10 @@ test "Window.poll_window live relayout clears focus occluded by a partial blocki
 namespace ui.s_tier_input_tests
 
 @derive(Copy)
-enum DupOnKeyMsg { Click, First, Second }
+priv enum DupOnKeyMsg { Click, First, Second }
 
 @derive(Copy)
-struct DupOnKeyApp {
+priv struct DupOnKeyApp {
     clicks: u64 = 0
     first: u64 = 0
     second: u64 = 0
@@ -2731,13 +2731,13 @@ test "duplicate View.on_key on one node keeps the first-declared binding" {
 }
 
 @derive(Copy)
-enum ScopedKeyChild { Click, Hit }
+priv enum ScopedKeyChild { Click, Hit }
 
 @derive(Copy)
-enum ScopedKeyMsg { Inner(ScopedKeyChild), Outer }
+priv enum ScopedKeyMsg { Inner(ScopedKeyChild), Outer }
 
 @derive(Copy)
-struct ScopedKeyApp {
+priv struct ScopedKeyApp {
     clicks: u64 = 0
     hits: u64 = 0
     outer: u64 = 0
@@ -2781,10 +2781,10 @@ test "View.on_key inside a non-empty View.scope delivers the wrapped message" {
 }
 
 @derive(Copy)
-enum GuardKeyMsg { Hide, RootRight, ControlRight, Click }
+priv enum GuardKeyMsg { Hide, RootRight, ControlRight, Click }
 
 @derive(Copy)
-struct GuardKeyApp {
+priv struct GuardKeyApp {
     hidden: bool = false
     hide_container_opacity: bool = false
     hide_node_opacity: bool = false
@@ -2821,7 +2821,7 @@ priv fn guard_key_app_on(mut s: GuardKeyApp, move msg: GuardKeyMsg, move cmds: u
     cmds
 }
 
-fn guard_key_case(init: GuardKeyApp) -> (u64, u64) {
+priv fn guard_key_case(init: GuardKeyApp) -> (u64, u64) {
     let sh = ui.Window.headless(.Dark)
     let text = ui.OutlineText {}
     let w = open_instant<GuardKeyMsg>(64, 400.0, 300.0)
@@ -2853,10 +2853,10 @@ test "View.on_key skips focused controls hidden by opacity or zero size and lets
 }
 
 @derive(Copy)
-enum SubModalMsg { CloseDlg, WorkspaceDel, RootRefresh }
+priv enum SubModalMsg { CloseDlg, WorkspaceDel, RootRefresh }
 
 @derive(Copy)
-struct SubModalApp {
+priv struct SubModalApp {
     dlg: bool = true
     root_refresh: u64 = 0
     workspace_del: u64 = 0

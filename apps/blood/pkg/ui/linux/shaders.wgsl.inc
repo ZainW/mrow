@@ -78,7 +78,6 @@ struct ClipRect {
 @group(0) @binding(6) var atlas: texture_2d<f32>;
 @group(0) @binding(7) var atlas_samp: sampler;
 @group(0) @binding(9) var<uniform> target_px: vec2<f32>;
-@group(0) @binding(10) var color_atlas: texture_2d<f32>;
 @group(1) @binding(0) var image_tex: texture_2d<f32>;
 @group(1) @binding(1) var image_samp: sampler;
 
@@ -579,38 +578,7 @@ fn glyph_fs(in: GlyphVOut) -> @location(0) vec4<f32> {
             coverage_scale = coverage_scale * clamp(edge * (64.0 / f32(feather)), 0.0, 1.0);
         }
     }
-    if (pol == 3u) {
-        // A colour glyph (an emoji): its own premultiplied sRGB pixels, at the run's opacity.
-        let px = textureSampleLevel(color_atlas, atlas_samp, in.uv, 0.0);
-        if (px.a <= 0.002) { discard; }
-        // They are blended as they stand where the window blends in sRGB.
-        if (blends_srgb()) { return px * (in.color.a * coverage_scale); }
-        let own = px.rgb / px.a;
-        let own_lin = vec3<f32>(txb_srgb_decode(own.r), txb_srgb_decode(own.g), txb_srgb_decode(own.b));
-        return vec4<f32>(own_lin * px.a, px.a) * (in.color.a * coverage_scale);
-    }
-    var cov = textureSampleLevel(atlas, atlas_samp, in.uv, 0.0).r;
-    if (in.frac.x < 0.0) {
-        // The atlas has one empty texel between glyphs. Interpolate inside that gutter.
-        let p = in.uv * vec2<f32>(textureDimensions(atlas)) - 0.5;
-        let a = vec2<i32>(floor(p));
-        let f = fract(p);
-        cov = mix(mix(textureLoad(atlas, a, 0).r, textureLoad(atlas, a + vec2<i32>(1,0), 0).r, f.x),
-                  mix(textureLoad(atlas, a + vec2<i32>(0,1), 0).r, textureLoad(atlas, a + vec2<i32>(1,1), 0).r, f.x), f.y);
-    } else if (in.frac.x > 0.0 || in.frac.y > 0.0) {
-        // The glyph is frac of a pixel right of and below this pixel grid, so each pixel takes its
-        // own texel and the ones to the left and above, weighted by frac: the bitmap moved by a
-        // fraction of a pixel. A texel outside the glyph's own bitmap counts as empty, whatever
-        // the atlas holds there.
-        let texel = 1.0 / vec2<f32>(textureDimensions(atlas));
-        let here = step(in.cell, in.size);
-        let back = step(vec2<f32>(1.0), in.cell);
-        let c00 = cov * here.x * here.y;
-        let c10 = textureSampleLevel(atlas, atlas_samp, in.uv - vec2<f32>(texel.x, 0.0), 0.0).r * back.x * here.y;
-        let c01 = textureSampleLevel(atlas, atlas_samp, in.uv - vec2<f32>(0.0, texel.y), 0.0).r * here.x * back.y;
-        let c11 = textureSampleLevel(atlas, atlas_samp, in.uv - texel, 0.0).r * back.x * back.y;
-        cov = mix(mix(c00, c10, in.frac.x), mix(c01, c11, in.frac.x), in.frac.y);
-    }
+    let cov = sample_glyph_tex(atlas, atlas_samp, in).r;
     if (cov <= 0.002) { discard; }
     if (blends_srgb()) {
         // Coverage is blended as it is but for the gamma Chromium on Linux draws grayscale text
@@ -629,6 +597,71 @@ fn glyph_fs(in: GlyphVOut) -> @location(0) vec4<f32> {
     let boosted = txb_text_coverage(cov, luminance, pol) * coverage_scale;
     if (boosted <= 0.002) { discard; }
     return lin * boosted;
+}
+
+fn sample_glyph_tex(tex: texture_2d<f32>, samp: sampler, in: GlyphVOut) -> vec4<f32> {
+    var c = textureSampleLevel(tex, samp, in.uv, 0.0);
+    if (in.frac.x < 0.0) {
+        // The atlas has one empty texel between glyphs. Interpolate inside that gutter.
+        let p = in.uv * vec2<f32>(textureDimensions(tex)) - 0.5;
+        let a = vec2<i32>(floor(p));
+        let f = fract(p);
+        let c00 = textureLoad(tex, a, 0);
+        let c10 = textureLoad(tex, a + vec2<i32>(1, 0), 0);
+        let c01 = textureLoad(tex, a + vec2<i32>(0, 1), 0);
+        let c11 = textureLoad(tex, a + vec2<i32>(1, 1), 0);
+        return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+    } else if (in.frac.x > 0.0 || in.frac.y > 0.0) {
+        // The glyph is frac of a pixel right of and below this pixel grid, so each pixel takes its
+        // own texel and the ones to the left and above, weighted by frac: the bitmap moved by a
+        // fraction of a pixel. A texel outside the glyph's own bitmap counts as empty, whatever
+        // the atlas holds there.
+        let texel = 1.0 / vec2<f32>(textureDimensions(tex));
+        let here = step(in.cell, in.size);
+        let back = step(vec2<f32>(1.0), in.cell);
+        let c00 = c * here.x * here.y;
+        let c10 = textureSampleLevel(tex, samp, in.uv - vec2<f32>(texel.x, 0.0), 0.0) * back.x * here.y;
+        let c01 = textureSampleLevel(tex, samp, in.uv - vec2<f32>(0.0, texel.y), 0.0) * here.x * back.y;
+        let c11 = textureSampleLevel(tex, samp, in.uv - texel, 0.0) * back.x * back.y;
+        c = mix(mix(c00, c10, in.frac.x), mix(c01, c11, in.frac.x), in.frac.y);
+    }
+    return c;
+}
+
+// One color-glyph instance (e.g. Noto Color Emoji) from the sRGB-premultiplied BGRA8 color-glyph
+// atlas bound at group 1 (image_tex / image_samp with nearest filtering), sharing glyph_vs,
+// clip/feather handling, and fractional-pixel motion with glyph_fs while keeping @group(0)
+// unchanged. text_linux.c encodes the run's opacity as -in.color.a.
+@fragment
+fn color_glyph_fs(in: GlyphVOut) -> @location(0) vec4<f32> {
+    var clip_cov = 1.0;
+    let slot = in.clip_ix & 0xFFFFu;
+    if (slot < arrayLength(&clips)) {
+        let pt = frag_pt(in.pos.xy);
+        let cr = clips[slot];
+        let cc = clip_coverage(cr, pt, 0.5 / max(u.scale, 1.0));
+        if (cc <= 0.0005) { discard; }
+        clip_cov = cc;
+        let box = cr.rect;
+        let feather = (in.clip_ix >> 16u) & 0x3FFFu;
+        if (feather != 0u) {
+            let edge = min(pt.y - box.y, box.y + box.w - pt.y);
+            clip_cov = clip_cov * clamp(edge * (64.0 / f32(feather)), 0.0, 1.0);
+            if (clip_cov <= 0.0005) { discard; }
+        }
+    }
+    let tex = sample_glyph_tex(image_tex, image_samp, in);
+    if (tex.a <= 0.002) { discard; }
+    let alpha = clamp(-in.color.a, 0.0, 1.0);
+    let scale = alpha * clip_cov;
+    if (tex.a * scale <= 0.002) { discard; }
+    if (blends_srgb()) {
+        let px = clamp(tex, vec4<f32>(0.0), vec4<f32>(tex.a));
+        return px * scale;
+    }
+    let sr = clamp(tex.rgb / tex.a, vec3<f32>(0.0), vec3<f32>(1.0));
+    let tex_lin = vec3<f32>(txb_srgb_decode(sr.r), txb_srgb_decode(sr.g), txb_srgb_decode(sr.b)) * tex.a;
+    return vec4<f32>(tex_lin, tex.a) * scale;
 }
 
 struct StrokeVOut {

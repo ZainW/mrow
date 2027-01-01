@@ -150,12 +150,51 @@ test "ios/BloodViewController.m compiles and links all UIKit WindowHost ABI symb
         let hdr: str = td.join("BloodApp.h")?
         let drv: str = td.join("ios_abi_check.m")?
         let bin: str = td.join("ios_abi_check.bin")?
-        std.sys.write_text(hdr,
-            "#include <stdbool.h>\n#include <stdint.h>\nuint64_t blood_ios_open(const void *p, uint64_t n);\nbool blood_ios_close(uint64_t h);\nuint32_t blood_ios_event(uint64_t h, uint32_t k, uint32_t m, int32_t a, int32_t b, uint64_t now, bool r, const void *t, uint64_t tn);\nuint64_t blood_ios_snapshot(uint64_t h, void *out, uint64_t cap);\nuint64_t blood_last_trap_code(void);\nconst char *blood_last_trap_msg(void);\n"
-        )?
-        std.sys.write_text(drv,
-            "#import <UIKit/UIKit.h>\n#include \"BloodApp.h\"\n#include \"ui_host_abi.h\"\nuint64_t blood_ios_open(const void *p, uint64_t n) { (void)p; (void)n; return 1; }\nbool blood_ios_close(uint64_t h) { (void)h; return true; }\nuint32_t blood_ios_event(uint64_t h, uint32_t k, uint32_t m, int32_t a, int32_t b, uint64_t now, bool r, const void *t, uint64_t tn) { (void)h; (void)k; (void)m; (void)a; (void)b; (void)now; (void)r; (void)t; (void)tn; return 0; }\nuint64_t blood_ios_snapshot(uint64_t h, void *out, uint64_t cap) { (void)h; (void)out; (void)cap; return 0; }\nuint64_t blood_last_trap_code(void) { return 0; }\nconst char *blood_last_trap_msg(void) { return \"\"; }\nint main(void) {\n    float fm[4] = { 0 };\n    uint64_t n = blood_ui_font_metrics(0, 13.0f, 0, fm, 4);\n    float w = blood_ui_measure_text(0, (const uint8_t *)\"Hi\", 2, 13.0f, 0, NULL, 0);\n    uint64_t fs = blood_ui_toggle_fullscreen(0);\n    uint64_t pf = blood_ui_present_frame(0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, 0, 0);\n    uint64_t a11y = blood_ui_a11y_update(0, NULL, 0, NULL, 0, NULL, 0, 0, 0);\n    uint64_t ann = blood_ui_a11y_announce(0, NULL, 0, 1);\n    return (n == 0 && w == 0.0f && fs == 0 && pf == 0 && a11y == 0 && ann == 0) ? 0 : 1;\n}\n"
-        )?
+        std.sys.write_text(hdr, std.text.join([
+            "#include <stdbool.h>",
+            "#include <stdint.h>",
+            "uint64_t blood_ios_open(const void *p, uint64_t n);",
+            "bool blood_ios_close(uint64_t h);",
+            "uint32_t blood_ios_event(uint64_t h, uint32_t k, uint32_t m, int32_t a, int32_t b,",
+            "                         uint64_t now, bool r, const void *t, uint64_t tn);",
+            "uint64_t blood_ios_snapshot(uint64_t h, void *out, uint64_t cap);",
+            "int32_t blood_last_trap_code(void);",
+            "const char *blood_last_trap_msg(void);",
+            "",
+        ], "\n"))?
+        std.sys.write_text(drv, std.text.join([
+            "#import <UIKit/UIKit.h>",
+            "#include \"BloodApp.h\"",
+            "#include \"ui_host_abi.h\"",
+            "uint64_t blood_ios_open(const void *p, uint64_t n) { (void)p; (void)n; return 1; }",
+            "bool blood_ios_close(uint64_t h) { (void)h; return true; }",
+            "uint32_t blood_ios_event(uint64_t h, uint32_t k, uint32_t m, int32_t a, int32_t b,",
+            "                         uint64_t now, bool r, const void *t, uint64_t tn) {",
+            "    (void)h; (void)k; (void)m; (void)a; (void)b;",
+            "    (void)now; (void)r; (void)t; (void)tn; return 0;",
+            "}",
+            "uint64_t blood_ios_snapshot(uint64_t h, void *out, uint64_t cap) {",
+            "    (void)h; (void)out; (void)cap; return 0;",
+            "}",
+            "int32_t blood_last_trap_code(void) { return 0; }",
+            "const char *blood_last_trap_msg(void) { return \"\"; }",
+            "int main(void) {",
+            "    float fm[4] = { 0 };",
+            "    uint64_t n = blood_ui_font_metrics(0, 13.0f, 0, fm, 4);",
+            "    float w = blood_ui_measure_text(",
+            "        0, (const uint8_t *)\"Hi\", 2, 13.0f, 0, NULL, 0);",
+            "    uint64_t fs = blood_ui_toggle_fullscreen(0);",
+            "    uint64_t pf = blood_ui_present_frame(0, NULL, 0, NULL, 0, NULL, 0, NULL, 0,",
+            "        NULL, 0, NULL, 0, NULL, 0, NULL, 0, 0, 0);",
+            "    uint64_t a11y = blood_ui_a11y_update(0, NULL, 0, NULL, 0, NULL, 0, 0, 0);",
+            "    uint64_t ann = blood_ui_a11y_announce(0, NULL, 0, 1);",
+            "    uint64_t img = blood_ui_image(0, 0, NULL, 0, 0, 0);",
+            "    uint64_t rel = blood_ui_image_release(0, 1);",
+            "    return (n == 0 && w == 0.0f && fs == 0 && pf == 0 && a11y == 0 &&",
+            "            ann == 0 && img == 0 && rel == 0) ? 0 : 1;",
+            "}",
+            "",
+        ], "\n"))?
         let built = run([
             "xcrun", "--sdk", "iphonesimulator", "clang", "-std=c23", "-fobjc-arc",
             "-Wall", "-Wextra", "-Werror", "-target", "arm64-apple-ios17.4-simulator",

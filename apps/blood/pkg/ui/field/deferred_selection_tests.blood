@@ -1,0 +1,115 @@
+/// Regression tests for flushing deferred field selections on caret keys and Escape.
+namespace ui.field_deferred_selection_tests
+
+priv enum Msg { Edit(ui.FieldChange), Select(u64, u64) }
+priv struct State { priv field: ui.TextField = ui.TextField {}, priv show: bool = true }
+
+priv fn draw(s: State, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box.fill()) { mut v =>
+        if s.show {
+            v.text_field("f", "F", s.field, ui.FieldSpec {}) { move c => .Edit(move c) }
+        }
+    }
+}
+
+priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Edit(c) => { let _ = s.field.apply_change(c) }
+        .Select(a, b) => { s.field.select(a, b) }
+    }
+    move cmds
+}
+
+priv fn open_deferred(anchor: u64, caret: u64, cancel_ime: bool) -> (ui.Scene<Msg>, State, ui.Window, ui.Id) {
+    let s = State {}
+    s.field.set("Hello World")
+    let w = ui.Scene.open<Msg>(64, 240.0, 80.0)
+    let sh = ui.Window.headless(.Dark)
+    let id = ui.key("root").child("f")
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Focus { id }, draw, on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Preedit { text: "k", cursor_start: 1u32, cursor_end: 1u32 }, draw, on)
+    ui.dispatch_with(mut w, mut s, .Select(anchor, caret), draw, on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    if cancel_ime {
+        w.input_with(mut s, .Preedit { text: "", cursor_start: 0u32, cursor_end: 0u32 }, draw, on)
+    }
+    (move w, move s, move sh, id)
+}
+
+test "caret keys flush deferred selection after canceled IME preedit" {
+    let (w1, s1, _sh1, id1) = open_deferred(0u64, 4u64, true)
+    w1.input_with(mut s1, .Key { key: .Left }, draw, on)
+    assert w1.key_handled
+    assert w1.eph.deferred_selection is .None
+    assert w1.eph.selection is .None
+    assert w1.eph.caret == .Some(ui.engine.Caret { field: id1, at: 0u32 })
+    w1.input_with(mut s1, .Key { key: .Char { ch: 'X' } }, draw, on)
+    assert s1.field.value == "XHello World"
+
+    let (w2, s2, sh2, id2) = open_deferred(0u64, 4u64, true)
+    w2.input_with(mut s2, .Key { key: .Right, mods: ui.Mods { shift: true } }, draw, on)
+    assert w2.eph.deferred_selection is .None
+    assert w2.eph.selection == .Some(ui.engine.Selection { field: id2, anchor: 0u32, head: 5u32 })
+    let _ = w2.step_with(s2, mut sh2, ui.OutlineText {}, draw)
+    assert w2.eph.selection == .Some(ui.engine.Selection { field: id2, anchor: 0u32, head: 5u32 })
+}
+
+test "Escape and no-op caret keys flush deferred selection only once IME ends" {
+    let (w3, s3, sh3, id3) = open_deferred(0u64, 4u64, true)
+    w3.input_with(mut s3, .Key { key: .Escape }, draw, on)
+    assert w3.key_handled
+    assert w3.eph.deferred_selection is .None
+    assert w3.eph.selection is .None
+    assert w3.eph.caret == .Some(ui.engine.Caret { field: id3, at: 4u32 })
+    let _ = w3.step_with(s3, mut sh3, ui.OutlineText {}, draw)
+    assert w3.eph.caret == .Some(ui.engine.Caret { field: id3, at: 4u32 })
+    for key in [ui.KeyIn.Escape, ui.KeyIn.Left] {
+        let (w4, s4, _sh4, id4) = open_deferred(0u64, 0u64, true)
+        w4.pending = .Idle
+        w4.input_with(mut s4, .Key { key }, draw, on)
+        assert !w4.key_handled
+        assert w4.eph.deferred_selection is .None
+        assert w4.eph.caret == .Some(ui.engine.Caret { field: id4, at: 0u32 })
+        assert w4.pending is .Paint
+    }
+    let (w5, s5, _sh5, _id5) = open_deferred(0u64, 4u64, false)
+    w5.input_with(mut s5, .Key { key: .Escape }, draw, on)
+    assert w5.eph.deferred_selection is .Some(_)
+    w5.input_with(mut s5, .Key { key: .Left }, draw, on)
+    assert w5.eph.deferred_selection is .Some(_)
+}
+
+test "Escape skips flushing deferred selection while stale but keeps collapsing live selection" {
+    let (w1, s1, sh1, id1) = open_deferred(0u64, 4u64, true)
+    s1.show = false
+    w1.invalidate()
+    w1.input_with(mut s1, .Key { key: .Escape }, draw, on)
+    assert !w1.key_handled
+    assert w1.eph.deferred_selection is .Some(_)
+    assert w1.eph.caret == .Some(ui.engine.Caret { field: id1, at: 11u32 })
+    let _ = w1.step_with(s1, mut sh1, ui.OutlineText {}, draw)
+    assert w1.eph.deferred_selection is .None
+    assert w1.eph.caret is .None
+
+    let (w2, s2, _sh2, id2) = open_deferred(0u64, 4u64, true)
+    w2.routing.revision += 1u64
+    w2.input_with(mut s2, .Key { key: .Escape }, draw, on)
+    assert !w2.key_handled
+    assert w2.eph.deferred_selection is .Some(_)
+    let _ = w2.eph.select(id2, 2u32, 5u32)
+    w2.input_with(mut s2, .Key { key: .Escape }, draw, on)
+    assert w2.key_handled
+    assert w2.eph.deferred_selection is .Some(_)
+    assert w2.eph.selection is .None
+    assert w2.eph.caret == .Some(ui.engine.Caret { field: id2, at: 5u32 })
+
+    let (w3, s3, _sh3, id3) = open_deferred(0u64, 4u64, false)
+    ui.dispatch_with(mut w3, mut s3, .Select(1u64, 3u64), draw, on)
+    w3.input_with(mut s3, .Preedit { text: "", cursor_start: 0u32, cursor_end: 0u32 }, draw, on)
+    w3.input_with(mut s3, .Key { key: .Escape }, draw, on)
+    assert w3.key_handled
+    assert w3.eph.deferred_selection is .None
+    assert w3.eph.caret == .Some(ui.engine.Caret { field: id3, at: 3u32 })
+}

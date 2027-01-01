@@ -1,7 +1,7 @@
 namespace ui.engine_render_tests
 
 @derive(Copy)
-struct Surface { slot: ui.ExternalSlot }
+priv struct Surface { slot: ui.ExternalSlot }
 
 priv fn surface_draw(s: Surface, mut v: ui.View<u64>) {
     v.stack("root", ui.Box {}, |mut v| {
@@ -16,7 +16,7 @@ priv fn surface_draw(s: Surface, mut v: ui.View<u64>) {
     })
 }
 
-fn pass(index: u32) -> ui.render_plan.PassId { ui.render_plan.PassId { index } }
+priv fn pass(index: u32) -> ui.render_plan.PassId { ui.render_plan.PassId { index } }
 
 test "encoding chains external color and glyphs into the glass backdrop and refuses misordered or unresolved GPU reads" {
     let w = ui.Scene.open<u64>(16, 300.0, 160.0)
@@ -49,7 +49,7 @@ test "encoding chains external color and glyphs into the glass backdrop and refu
 }
 
 @budget(max_heap_allocs: 0)
-fn resize_scene(
+priv fn resize_scene(
     mut w: ui.Scene<u64>,
     mut sh: ui.Window,
     app: Surface,
@@ -98,7 +98,7 @@ test "resized external scenes hold both exact fences in either completion order,
     assert std.perf.heap_allocs() == before
 }
 
-fn external_image(slot: ui.ExternalSlot) -> ui.engine.ImageInst {
+priv fn external_image(slot: ui.ExternalSlot) -> ui.engine.ImageInst {
     ui.engine.image_inst(ui.Rect.zero(), ui.Rect.zero(), ui.ImageId.external(slot), 0, 1.0)
 }
 

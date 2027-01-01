@@ -2,7 +2,7 @@
 namespace ui.layout_lint_tests
 
 @derive(Copy)
-enum Probe {
+priv enum Probe {
     Clean
     ReadsWidth
     ReadsHeight
@@ -24,7 +24,7 @@ enum Probe {
 }
 
 @derive(Copy)
-struct LintApp { which: Probe }
+priv struct LintApp { which: Probe }
 
 priv fn lint_app_draw(s: LintApp, mut v: ui.View<u64>) {
     let root_st = v.style(ui.Style { pad: ui.Insets.all(12.0) })
@@ -105,7 +105,7 @@ priv fn lint_app_draw(s: LintApp, mut v: ui.View<u64>) {
 }
 
 @derive(Copy)
-struct CellText {}
+priv struct CellText {}
 
 impl ui.engine.TextSystem for CellText {
     fn line(t: CellText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> ui.engine.GlyphMetrics {
@@ -119,11 +119,11 @@ impl ui.engine.TextSystem for CellText {
     }
 }
 
-fn step_probe(which: Probe) -> ui.Scene<u64> {
+priv fn step_probe(which: Probe) -> ui.Scene<u64> {
     step_probe_with(which, 320.0, 180.0, ui.OutlineText {})
 }
 
-fn find_rule(fs: Vec<ui.LayoutFinding>, want: ui.LayoutRule) -> Option<ui.LayoutFinding> {
+pub fn find_rule(fs: Vec<ui.LayoutFinding>, want: ui.LayoutRule) -> Option<ui.LayoutFinding> {
     for f in fs {
         if f.rule == want {
             return .Some(ui.LayoutFinding {
@@ -141,7 +141,7 @@ fn find_rule(fs: Vec<ui.LayoutFinding>, want: ui.LayoutRule) -> Option<ui.Layout
     .None
 }
 
-fn count_rule(fs: Vec<ui.LayoutFinding>, want: ui.LayoutRule) -> u64 {
+pub fn count_rule(fs: Vec<ui.LayoutFinding>, want: ui.LayoutRule) -> u64 {
     let n: u64 = 0u64
     for f in fs {
         if f.rule == want { n = n + 1u64 }
@@ -217,7 +217,7 @@ test "TextBelow6pt flags sub-6pt visible text and buttons and honors boundaries 
 }
 
 @derive(Copy)
-struct CapCellText {}
+priv struct CapCellText {}
 
 impl ui.engine.TextSystem for CapCellText {
     fn line(t: CapCellText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> ui.engine.GlyphMetrics {
@@ -232,7 +232,7 @@ impl ui.engine.TextSystem for CapCellText {
 }
 
 @derive(Copy)
-struct MultiCellText {}
+priv struct MultiCellText {}
 
 impl ui.engine.TextSystem for MultiCellText {
     fn line(t: MultiCellText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> ui.engine.GlyphMetrics {
@@ -247,7 +247,7 @@ impl ui.engine.TextSystem for MultiCellText {
 }
 
 @derive(Copy)
-struct MemoCellApp {}
+priv struct MemoCellApp {}
 
 priv fn memo_cell_app_draw(s: MemoCellApp, mut v: ui.View<u64>) {
     let _ = s
@@ -263,7 +263,7 @@ priv fn memo_cell_app_draw(s: MemoCellApp, mut v: ui.View<u64>) {
     })
 }
 
-fn step_probe_with<T: ui.engine.TextSystem>(which: Probe, vw: f32, vh: f32, text: T) -> ui.Scene<u64> {
+priv fn step_probe_with<T: ui.engine.TextSystem>(which: Probe, vw: f32, vh: f32, text: T) -> ui.Scene<u64> {
     let sh = ui.FakeShell {}
     let w = ui.Scene.open<u64>(16, vw, vh)
     w.prefer(.Instant)
@@ -338,7 +338,7 @@ test "TextBelow6pt checks raw cell-medium metrics across padding, fixed height, 
 }
 
 @derive(Copy)
-struct MemoOnePtApp { show_one_pt: bool }
+priv struct MemoOnePtApp { show_one_pt: bool }
 
 priv fn memo_one_pt_app_draw(s: MemoOnePtApp, mut v: ui.View<u64>) {
     v.col("root", ui.Box {}, |mut v| {
@@ -375,7 +375,7 @@ test "TextBelow6pt stays active when a 1pt label shares a frame with memoized Ou
 }
 
 @derive(Copy)
-struct WrapApp { box_w: f32 }
+priv struct WrapApp { box_w: f32 }
 
 priv fn wrap_app_draw(s: WrapApp, mut v: ui.View<u64>) {
     v.col("root", ui.Box {}, |mut v| {
@@ -384,7 +384,7 @@ priv fn wrap_app_draw(s: WrapApp, mut v: ui.View<u64>) {
     })
 }
 
-fn to_bytes(s: str) -> Vec<u8> {
+priv fn to_bytes(s: str) -> Vec<u8> {
     let out = Vec.with_capacity<u8>(s.len())
     for i in 0..s.len() { out.push(s.byte(i)) }
     out

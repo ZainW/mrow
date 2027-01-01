@@ -4,6 +4,7 @@ namespace ui.kit.widgets_tests
 @derive(Eq, Show, Copy)
 priv enum Msg {
     Slide { value: f32 }
+    SlideRange { low: f32, high: f32 }
     ToggleSection { index: u64 }
     CloseDrawer
     BgHit
@@ -12,6 +13,25 @@ priv enum Msg {
 
 priv fn near_f32(a: f32, b: f32, eps: f32) -> bool {
     std.f32.is_finite(a) && std.f32.is_finite(b) && std.f32.abs(a - b) <= eps
+}
+
+priv fn open_instant<A>(
+    dims: (u64, f32, f32), app: A, mut sh: ui.Window, draw: (A, mut ui.View<Msg>) -> (),
+) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(dims.0, dims.1, dims.2)
+    w.prefer(.Instant)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+    w
+}
+
+priv fn shown_rect(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect needs { std.test.Asserts } {
+    let assert .Some(ix) = w.slab.shown.find(id)
+    w.slab.shown.presented[ix]
+}
+
+priv fn shown_style(w: ui.Scene<Msg>, id: ui.Id) -> ui.Style needs { std.test.Asserts } {
+    let assert .Some(ix) = w.slab.shown.find(id)
+    w.slab.shown.style[ix]
 }
 
 @budget(max_heap_allocs: 0)
@@ -37,6 +57,8 @@ priv fn check_accordion_zero_alloc() {
 
 test "Copy widget specs stay within 64 bytes" {
     assert std.mem.size_of<ui.kit.SliderSpec>() <= 64u64
+    assert std.mem.size_of<ui.kit.RangeSliderSpec>() == 24u64
+    assert std.mem.size_of<ui.kit.RangeThumb>() <= 64u64
     assert std.mem.size_of<ui.kit.AccordionState>() <= 64u64
     assert std.mem.size_of<ui.kit.DrawerSpec>() <= 64u64
     assert std.mem.size_of<ui.kit.AccordionMode>() <= 64u64
@@ -93,6 +115,46 @@ test "slider clamp, snap, ratio, from_ratio, and step_by handle bounds and non-f
     let tenths = ui.kit.SliderSpec { min: -1.0, max: 1.0, step: 0.1 }
     assert near_f32(ui.kit.slider_snap(0.29, tenths), 0.3, 0.0001)
     assert ui.kit.slider_snap(10.0, ui.kit.SliderSpec { min: 0.0, max: 10.0, step: 3.0 }) == 9.0
+    let step6 = ui.kit.SliderSpec { min: 0.0, max: 10.0, step: 6.0 }
+    assert ui.kit.slider_snap(10.0, step6) == 6.0
+    assert ui.kit.slider_snap(9.0, step6) == 6.0
+    assert ui.kit.slider_snap(std.f32.INFINITY, step6) == 6.0
+    assert ui.kit.slider_from_ratio(1.0, step6) == 6.0
+    assert ui.kit.slider_step_by(6.0, 1, step6) == 6.0
+    assert ui.kit.slider_snap(10.0, ui.kit.SliderSpec { min: 0.0, max: 10.0, step: 15.0 }) == 0.0
+    assert ui.kit.slider_snap(-1.0, ui.kit.SliderSpec { min: -10.0, max: -1.0, step: 6.0 }) == -4.0
+    assert ui.kit.slider_snap(1.0, ui.kit.SliderSpec { min: 0.0, max: 1.0, step: 0.1 }) == 1.0
+    let nine_tenths = ui.kit.SliderSpec { min: 0.0, max: 0.9, step: 0.1 }
+    assert ui.kit.slider_snap(0.9, nine_tenths) == 0.9
+    assert ui.kit.slider_snap(0.86, nine_tenths) == 0.9
+    assert ui.kit.slider_from_ratio(1.0, nine_tenths) == 0.9
+    assert ui.kit.slider_step_by(0.8, 1, nine_tenths) == 0.9
+    assert ui.kit.slider_step_by(0.0, 9, nine_tenths) == 0.9
+    assert ui.kit.slider_snap(0.3, ui.kit.SliderSpec { min: 0.0, max: 0.3, step: 0.1 }) == 0.3
+    assert ui.kit.slider_snap(100.0, ui.kit.SliderSpec { min: 0.0, max: 100.0, step: 0.1 }) == 100.0
+    assert ui.kit.slider_snap(0.9, ui.kit.SliderSpec { min: -1.0, max: 0.9, step: 0.1 }) == 0.9
+    let neg_to_zero = ui.kit.slider_snap(0.0, ui.kit.SliderSpec { min: -0.9, max: -0.0, step: 0.1 })
+    assert neg_to_zero == 0.0
+    assert neg_to_zero.to_bits() == 0u32
+    let off_95 = ui.kit.slider_snap(0.95, ui.kit.SliderSpec { min: 0.0, max: 0.95, step: 0.1 })
+    assert near_f32(off_95, 0.9, 0.0001)
+    assert off_95 < 0.95
+    assert ui.kit.slider_snap(1.0, ui.kit.SliderSpec { min: 0.0, max: 1.0, step: 0.6 }) == 0.6
+    let huge_step = ui.kit.SliderSpec { min: 0.0, max: 3.4e38, step: 2.0e38 }
+    assert ui.kit.slider_snap(3.4e38, huge_step) == 2.0e38
+    assert ui.kit.slider_snap(1.0, ui.kit.SliderSpec { min: 0.0, max: 1.0, step: 1.0e-30 }) == 1.0
+    let tiny_neg = ui.kit.SliderSpec { min: -1.5, max: -1.0e-16, step: 1.11e-16 }
+    let tiny_res = ui.kit.slider_snap(tiny_neg.max, tiny_neg)
+    assert tiny_res <= tiny_neg.max
+    assert tiny_res >= tiny_neg.min
+    let two_back = ui.kit.SliderSpec {
+        min: std.f32.from_bits(0xbf80_0001u32)
+        max: std.f32.from_bits(0xa4ff_ffffu32)
+        step: std.f32.from_bits(0x2500_0002u32)
+    }
+    let two_res = ui.kit.slider_snap(two_back.max, two_back)
+    assert two_res < two_back.max
+    assert two_res >= -2.5e-16
 
     // Ratio & huge f32 span without overflow.
     assert near_f32(ui.kit.slider_ratio(2.5, unit), 0.25, 0.0001)
@@ -165,22 +227,19 @@ test "RTL slider increases toward the left by key and pointer" {
 }
 
 test "slider renders themed track, fill, and thumb, handles keys, and honors disabled" {
-    let w = ui.Scene.open<Msg>(64, 400.0, 100.0)
-    w.prefer(.Instant)
     let sh = ui.Window.headless(.Dark)
     let text = ui.OutlineText {}
     let app = SliderApp {}
-    let _ = w.step_with(app, mut sh, text, slider_app_draw)
+    let w = open_instant((64, 400.0, 100.0), app, mut sh, slider_app_draw)
 
     let root = ui.key("root").child("vol")
     let fill = root.child("visual").child("track_row").child("track").child("fill")
     let thumb = root.child("visual").child("thumb_row").child("thumb")
     let action = root.child("action")
 
-    let .Some(ri) = w.slab.shown.find(root) else { assert false; return }
     let .Some(fi) = w.slab.shown.find(fill) else { assert false; return }
     let .Some(ti) = w.slab.shown.find(thumb) else { assert false; return }
-    assert w.slab.shown.presented[ri].w == 200.0
+    assert shown_rect(w, root).w == 200.0
     assert w.slab.shown.style[fi].bg == .Some(ui.kit.kit_theme(.Dark).accent)
     assert w.slab.shown.style[ti].bg == .Some(ui.kit.kit_theme(.Dark).text)
     assert w.slab.shown.style[fi].opacity == 1.0
@@ -196,60 +255,43 @@ test "slider renders themed track, fill, and thumb, handles keys, and honors dis
     w.input_with(mut app, .Key { key: .Right }, slider_app_draw, slider_app_on)
     let _ = w.step_with(app, mut sh, text, slider_app_draw)
     assert app.value == 30.0 && app.changes == 1
-    let .Some(ti30) = w.slab.shown.find(thumb) else { assert false; return }
-    assert w.slab.shown.presented[ti30].x > thumb_x_20
+    assert shown_rect(w, thumb).x > thumb_x_20
 
-    w.input_with(mut app, .Key { key: .Left }, slider_app_draw, slider_app_on)
-    let _ = w.step_with(app, mut sh, text, slider_app_draw)
-    assert app.value == 20.0
-
-    w.input_with(mut app, .Key { key: .End }, slider_app_draw, slider_app_on)
-    let _ = w.step_with(app, mut sh, text, slider_app_draw)
-    assert app.value == 100.0
-
-    w.input_with(mut app, .Key { key: .Home }, slider_app_draw, slider_app_on)
-    let _ = w.step_with(app, mut sh, text, slider_app_draw)
-    assert app.value == 0.0
-    let .Some(fi0) = w.slab.shown.find(fill) else { assert false; return }
-    assert w.slab.shown.style[fi0].opacity == 0.0
+    for (key, want) in [(ui.KeyIn.Left, 20.0f32), (.End, 100.0), (.Home, 0.0)] {
+        w.input_with(mut app, .Key { key }, slider_app_draw, slider_app_on)
+        let _ = w.step_with(app, mut sh, text, slider_app_draw)
+        std.test.assert_msg(app.value == want, "slider key want=${want} got=${app.value}")
+    }
+    assert shown_style(w, fill).opacity == 0.0
 
     w.input_with(mut app, .Activate { id: action }, slider_app_draw, slider_app_on)
     let _ = w.step_with(app, mut sh, text, slider_app_draw)
     assert app.value == 10.0
 
     // Light theme thumb uses t.bg; invalid width falls back to default 180.0; tiny width clamps to 16.0.
-    let wl = ui.Scene.open<Msg>(64, 400.0, 100.0)
-    wl.prefer(.Instant)
     let light_app = SliderApp {
         value: 50.0
         spec: ui.kit.SliderSpec { min: 0.0, max: 100.0, step: 10.0, width: std.f32.NAN }
         theme: .Light
     }
     let sh_l = ui.Window.headless(.Light)
-    let _ = wl.step_with(light_app, mut sh_l, text, slider_app_draw)
-    let .Some(ril) = wl.slab.shown.find(root) else { assert false; return }
-    let .Some(til) = wl.slab.shown.find(thumb) else { assert false; return }
-    assert wl.slab.shown.presented[ril].w == 180.0
-    assert wl.slab.shown.style[til].bg == .Some(ui.kit.kit_theme(.Light).bg)
+    let wl = open_instant((64, 400.0, 100.0), light_app, mut sh_l, slider_app_draw)
+    assert shown_rect(wl, root).w == 180.0
+    assert shown_style(wl, thumb).bg == .Some(ui.kit.kit_theme(.Light).bg)
 
-    let wt = ui.Scene.open<Msg>(64, 400.0, 100.0)
-    wt.prefer(.Instant)
     let tiny_app = SliderApp {
         value: 50.0
         spec: ui.kit.SliderSpec { min: 0.0, max: 100.0, width: 4.0 }
     }
-    let _ = wt.step_with(tiny_app, mut sh, text, slider_app_draw)
-    let .Some(rit) = wt.slab.shown.find(root) else { assert false; return }
-    assert wt.slab.shown.presented[rit].w == 16.0
+    let wt = open_instant((64, 400.0, 100.0), tiny_app, mut sh, slider_app_draw)
+    assert shown_rect(wt, root).w == 16.0
 
     // Disabled slider emits no hits/key routes, carries DISABLED, and lowers opacity.
     let dis_app = SliderApp {
         value: 40.0
         spec: ui.kit.SliderSpec { min: 0.0, max: 100.0, step: 10.0, width: 200.0, disabled: true }
     }
-    let wd = ui.Scene.open<Msg>(64, 400.0, 100.0)
-    wd.prefer(.Instant)
-    let _ = wd.step_with(dis_app, mut sh, text, slider_app_draw)
+    let wd = open_instant((64, 400.0, 100.0), dis_app, mut sh, slider_app_draw)
     assert wd.slab.out.hits.len() == 0u64
     let .Some(rid) = wd.slab.shown.find(root) else { assert false; return }
     assert near_f32(wd.slab.shown.alpha[rid], 0.45, 0.001)
@@ -265,12 +307,9 @@ test "slider renders themed track, fill, and thumb, handles keys, and honors dis
 }
 
 test "slider supports pointer press jump, continuous drag clamping, no duplicate release step, and post-drag keyboard focus" {
-    let w = ui.Scene.open<Msg>(64, 400.0, 100.0)
-    w.prefer(.Instant)
     let sh = ui.Window.headless(.Dark)
-    let text = ui.OutlineText {}
     let app = SliderApp {} // value=20, min=0, max=100, step=10, width=200 (thumb=16, travel=184, mid x=100)
-    let _ = w.step_with(app, mut sh, text, slider_app_draw)
+    let w = open_instant((64, 400.0, 100.0), app, mut sh, slider_app_draw)
 
     // Press at exact midpoint (x=100 -> r=0.5 -> 50).
     w.input_with(mut app, .Down { x: 100.0, y: 12.0 }, slider_app_draw, slider_app_on)
@@ -291,9 +330,344 @@ test "slider supports pointer press jump, continuous drag clamping, no duplicate
     assert !w.is_dragging() && app.value == 50.0 && app.changes == 4
 
     // Slider keeps focus from the press so Right steps to 60 immediately.
-    let _ = w.step_with(app, mut sh, text, slider_app_draw)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, slider_app_draw)
     w.input_with(mut app, .Key { key: .Right }, slider_app_draw, slider_app_on)
     assert app.value == 60.0 && app.changes == 5
+}
+
+@budget(max_heap_allocs: 0)
+priv fn check_range_slider_math_zero_alloc() {
+    let spec = ui.kit.RangeSliderSpec { min: 0.0, max: 100.0, step: 10.0, min_gap: 20.0 }
+    assert ui.kit.range_slider_normalize(80.0, 20.0, spec) == (20.0, 80.0)
+    assert ui.kit.range_slider_set_low(55.0, 60.0, spec) == (40.0, 60.0)
+    assert ui.kit.range_slider_set_high(40.0, 45.0, spec) == (40.0, 60.0)
+    assert ui.kit.range_slider_step_by(30.0, 60.0, .Low, 2, spec) == (40.0, 60.0)
+    assert ui.kit.range_slider_step_by(40.0, 70.0, .High, -2, spec) == (40.0, 60.0)
+}
+
+test "range_slider defaults and pure helpers enforce bounds, ordering, gap, and snapping" {
+    let def = ui.kit.RangeSliderSpec {}
+    assert def.min == 0.0 && def.max == 1.0 && def.step == 0.0 && def.min_gap == 0.0
+    assert def.width == 180.0 && !def.disabled
+    check_range_slider_math_zero_alloc()
+
+    // Normalize: clamp, swap inverted pair, expand high then low for min_gap, strip -0.0.
+    let gap20 = ui.kit.RangeSliderSpec { min: 0.0, max: 100.0, min_gap: 20.0 }
+    assert ui.kit.range_slider_normalize(70.0, 30.0, gap20) == (30.0, 70.0)
+    assert ui.kit.range_slider_normalize(40.0, 45.0, gap20) == (40.0, 60.0)
+    assert ui.kit.range_slider_normalize(90.0, 95.0, gap20) == (80.0, 100.0)
+    assert ui.kit.range_slider_normalize(-10.0, 200.0, gap20) == (0.0, 100.0)
+    assert ui.kit.range_slider_normalize(std.f32.NAN, std.f32.INFINITY, gap20) == (0.0, 100.0)
+    assert ui.kit.range_slider_normalize(std.f32.NEG_INFINITY, std.f32.NAN, gap20) == (0.0, 20.0)
+    let sym = ui.kit.RangeSliderSpec { min: -1.0, max: 1.0 }
+    let nz = ui.kit.range_slider_normalize(-0.0, -0.0, sym)
+    assert nz.0.to_bits() == 0u32 && nz.1.to_bits() == 0u32
+
+    // min_gap edge cases: 0, >= span, NaN, -Inf, +Inf.
+    let g_zero = ui.kit.RangeSliderSpec { min: 0.0, max: 10.0, min_gap: 0.0 }
+    let g_big = ui.kit.RangeSliderSpec { min: 0.0, max: 10.0, min_gap: 50.0 }
+    let g_nan = ui.kit.RangeSliderSpec { min: 0.0, max: 10.0, min_gap: std.f32.NAN }
+    let g_ninf = ui.kit.RangeSliderSpec { min: 0.0, max: 10.0, min_gap: std.f32.NEG_INFINITY }
+    let g_pinf = ui.kit.RangeSliderSpec { min: 0.0, max: 10.0, min_gap: std.f32.INFINITY }
+    assert ui.kit.range_slider_normalize(4.0, 4.0, g_zero) == (4.0, 4.0)
+    assert ui.kit.range_slider_normalize(4.0, 6.0, g_big) == (0.0, 10.0)
+    assert ui.kit.range_slider_normalize(4.0, 4.0, g_nan) == (4.0, 4.0)
+    assert ui.kit.range_slider_normalize(4.0, 4.0, g_ninf) == (4.0, 4.0)
+    assert ui.kit.range_slider_normalize(4.0, 6.0, g_pinf) == (0.0, 10.0)
+
+    // Degenerate and inverted bounds collapse to min; non-finite bounds match slider_clamp.
+    let eq = ui.kit.RangeSliderSpec { min: 5.0, max: 5.0, min_gap: 2.0 }
+    let inv = ui.kit.RangeSliderSpec { min: 10.0, max: 2.0, min_gap: 3.0 }
+    let bad = ui.kit.RangeSliderSpec { min: std.f32.NAN, max: std.f32.INFINITY }
+    assert ui.kit.range_slider_normalize(1.0, 9.0, eq) == (5.0, 5.0)
+    assert ui.kit.range_slider_set_low(1.0, 9.0, inv) == (10.0, 10.0)
+    assert ui.kit.range_slider_set_high(1.0, 9.0, inv) == (10.0, 10.0)
+    assert ui.kit.range_slider_step_by(1.0, 9.0, .High, 1, bad) == (0.0, 0.0)
+
+    // Step snapping never violates min_gap and never pushes the opposite thumb.
+    let step3 = ui.kit.RangeSliderSpec { min: 0.0, max: 10.0, step: 3.0, min_gap: 2.0 }
+    assert ui.kit.range_slider_set_low(6.0, 7.0, step3) == (3.0, 7.0)
+    assert ui.kit.range_slider_set_low(9.0, 8.0, step3) == (6.0, 8.0)
+    assert ui.kit.range_slider_set_high(6.0, 6.0, step3) == (6.0, 9.0)
+    assert ui.kit.range_slider_set_high(7.5, 6.0, step3) == (7.5, 9.5)
+    assert ui.kit.range_slider_set_low(5.0, 1.0, step3) == (0.0, 2.0)
+    assert ui.kit.range_slider_set_high(9.0, 5.0, step3) == (8.0, 10.0)
+
+    // Fractional-step boundary ticks match slider_snap's f32 rounding (0.5/0.1 and 0.3/0.1).
+    let tenths = ui.kit.RangeSliderSpec { min: 0.0, max: 1.0, step: 0.1, min_gap: 0.0 }
+    assert ui.kit.range_slider_set_low(0.6, 0.5, tenths) == (0.5, 0.5)
+    assert ui.kit.range_slider_step_by(0.5, 0.5, .Low, 1, tenths) == (0.5, 0.5)
+    assert ui.kit.range_slider_set_high(0.3, 0.2, tenths) == (0.3, 0.3)
+    assert ui.kit.range_slider_step_by(0.3, 0.3, .High, -1, tenths) == (0.3, 0.3)
+
+    // f32 rounding and sub-f64-ULP positive gaps never drop out_high - out_low below min_gap.
+    let g: f32 = 0.2
+    let frac = ui.kit.RangeSliderSpec { min: 0.0, max: 1.0, min_gap: g }
+    let (fl, fh) = ui.kit.range_slider_set_low(0.9, 0.5, frac)
+    assert fh.to_f64() - fl.to_f64() >= g.to_f64()
+    let (gl, gh) = ui.kit.range_slider_set_high(0.3, 0.1, frac)
+    assert gh.to_f64() - gl.to_f64() >= g.to_f64()
+    let tiny = ui.kit.RangeSliderSpec { min: 0.0, max: 1.0, min_gap: 1.0e-20 }
+    let (tnl, tnh) = ui.kit.range_slider_normalize(0.5, 0.5, tiny)
+    assert tnl == 0.5 && tnh.to_f64() - tnl.to_f64() >= tiny.min_gap.to_f64()
+    let (tel, teh) = ui.kit.range_slider_normalize(1.0, 1.0, tiny)
+    assert teh == 1.0 && teh.to_f64() - tel.to_f64() >= tiny.min_gap.to_f64()
+    let (tsl, tsh) = ui.kit.range_slider_set_low(0.5, 0.5, tiny)
+    assert tsh == 0.5 && tsh.to_f64() - tsl.to_f64() >= tiny.min_gap.to_f64()
+    let (thl, thh) = ui.kit.range_slider_set_high(0.5, 0.5, tiny)
+    assert thl == 0.5 && thh.to_f64() - thl.to_f64() >= tiny.min_gap.to_f64()
+    let full = ui.kit.RangeSliderSpec { min: 0.0, max: 1.0, min_gap: 1.0 }
+    assert ui.kit.range_slider_normalize(1.0e-30, 1.0, full) == (0.0, 1.0)
+    let over_hi = ui.kit.RangeSliderSpec { min: -1.0, max: 1.0e-20, min_gap: 1.0 }
+    assert ui.kit.range_slider_normalize(-1.0, 0.0, over_hi) == (-1.0, 0.0)
+    assert ui.kit.range_slider_set_low(-1.0, 0.0, over_hi) == (-1.0, 0.0)
+    assert ui.kit.range_slider_set_high(-1.0, 0.0, over_hi) == (-1.0, 0.0)
+    assert ui.kit.range_slider_set_high(-1.0, 1.0e-20, over_hi) == (-1.0, 1.0e-20)
+    let over_lo = ui.kit.RangeSliderSpec { min: -1.0e-20, max: 1.0, min_gap: 1.0 }
+    assert ui.kit.range_slider_normalize(0.0, 1.0, over_lo) == (0.0, 1.0)
+    assert ui.kit.range_slider_set_high(0.0, 1.0, over_lo) == (0.0, 1.0)
+    assert ui.kit.range_slider_set_low(0.0, 1.0, over_lo) == (0.0, 1.0)
+    let short_lo = ui.kit.RangeSliderSpec { min: 1.0e-20, max: 1.0, min_gap: 1.0 }
+    let short_hi = ui.kit.RangeSliderSpec { min: -1.0, max: -1.0e-20, min_gap: 1.0 }
+    assert ui.kit.range_slider_normalize(0.5, 0.5, short_lo) == (1.0e-20, 1.0)
+    assert ui.kit.range_slider_normalize(-0.5, -0.5, short_hi) == (-1.0, -1.0e-20)
+
+    // step_by honors Low/High, zero delta, continuous 1% stepping, and never reverses off-grid.
+    let cont = ui.kit.RangeSliderSpec { min: 0.0, max: 10.0, min_gap: 1.0 }
+    let (cl, ch) = ui.kit.range_slider_step_by(2.0, 8.0, .Low, 10, cont)
+    assert near_f32(cl, 3.0, 0.0001) && ch == 8.0
+    assert ui.kit.range_slider_step_by(2.0, 8.0, .High, 0, cont) == (2.0, 8.0)
+    assert ui.kit.range_slider_step_by(2.0, 8.0, .Low, std.i64.MAX, cont) == (7.0, 8.0)
+    assert ui.kit.range_slider_step_by(2.0, 8.0, .High, std.i64.MIN, cont) == (2.0, 3.0)
+    let off = ui.kit.RangeSliderSpec { min: 0.0, max: 100.0, step: 10.0, min_gap: 20.0 }
+    assert ui.kit.range_slider_step_by(35.0, 55.0, .Low, 1, off) == (35.0, 55.0)
+    assert ui.kit.range_slider_step_by(35.0, 55.0, .High, -1, off) == (35.0, 55.0)
+    let off25 = ui.kit.RangeSliderSpec { min: 0.0, max: 100.0, step: 10.0, min_gap: 25.0 }
+    assert ui.kit.range_slider_step_by(0.0, 20.0, .High, -1, off25) == (0.0, 25.0)
+}
+
+@derive(Copy)
+priv struct RangeApp {
+    direction: ui.Direction = .Inherit
+    scale: f32 = 1.0
+    low: f32 = 20.0
+    high: f32 = 80.0
+    spec: ui.kit.RangeSliderSpec = ui.kit.RangeSliderSpec {
+        min: 0.0, max: 100.0, step: 10.0, min_gap: 10.0, width: 200.0
+    }
+    changes: u64 = 0
+}
+
+priv fn range_app_draw(s: RangeApp, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { direction: s.direction, scale: s.scale })
+    v.col("root", ui.Box { style: st }) { mut v =>
+        ui.kit.range_slider(mut v, "price", "Price", s.low, s.high, s.spec, .Dark) { lo, hi =>
+            .SlideRange { low: lo, high: hi }
+        }
+    }
+}
+
+priv fn range_app_on(mut s: RangeApp, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .SlideRange { low, high } => {
+            s.low = low
+            s.high = high
+            s.changes += 1
+        }
+        _ => ()
+    }
+    cmds
+}
+
+priv fn find_range_mark(d: ui.engine.Decl, id: ui.Id) -> Option<ui.engine.Mark> {
+    let .Some(node) = d.find(id) else { return .None }
+    for i in 0u64..d.marks.len() {
+        let mk = d.marks[i]
+        if mk.node == node
+            && (mk.extra == ui.engine.MARK_RANGE
+                || mk.extra == ui.engine.MARK_RANGE_ADJ
+                || mk.extra == ui.engine.MARK_SLIDER) {
+            return .Some(mk)
+        }
+    }
+    .None
+}
+
+test "range_slider splits hit zones, tabs, handles keys and drag in LTR and RTL, and exposes a11y" {
+    let text = ui.OutlineText {}
+    let sh = ui.Window.headless(.Dark)
+    let root = ui.key("root").child("price")
+    let low_id = root.child("actions").child("low")
+    let high_id = root.child("actions").child("high")
+    let low_thumb = root.child("visual").child("low_thumb_row").child("low_thumb")
+    let high_thumb = root.child("visual").child("high_thumb_row").child("high_thumb")
+
+    let app = RangeApp {}
+    let w = open_instant((64, 400.0, 100.0), app, mut sh, range_app_draw)
+
+    // Two non-overlapping hit zones summing to width=200 (midpoint x=100) and two focus_for rings.
+    assert w.slab.out.hits.len() == 2u64
+    let lr = shown_rect(w, low_id)
+    let hr = shown_rect(w, high_id)
+    assert lr.x == 0.0 && near_f32(lr.w, 100.0, 0.01) && near_f32(hr.x, 100.0, 0.01)
+    assert near_f32(lr.w + hr.w, 200.0, 0.01)
+    assert shown_style(w, low_thumb).focus_for == low_id
+    assert shown_style(w, high_thumb).focus_for == high_id
+
+    // Enabled a11y: derived labels, pct values, and MARK_SLIDER range bounds.
+    assert w.a11y.speak(low_id) == "Price minimum, button, 20"
+    assert w.a11y.speak(high_id) == "Price maximum, button, 80"
+    let .Some(lm) = find_range_mark(w.slab.v.decl, low_id) else { assert false; return }
+    let .Some(hm) = find_range_mark(w.slab.v.decl, high_id) else { assert false; return }
+    assert lm.extra == ui.engine.MARK_SLIDER && hm.extra == ui.engine.MARK_SLIDER
+    assert std.f32.from_bits(lm.aux0) == 20.0 && std.f32.from_bits(lm.aux1) == 0.0
+    assert std.f32.from_bits(lm.aux2) == 70.0
+    assert std.f32.from_bits(hm.aux0) == 80.0 && std.f32.from_bits(hm.aux1) == 30.0
+    assert std.f32.from_bits(hm.aux2) == 100.0
+    let we = ui.Scene.open<Msg>(64, 400.0, 100.0)
+    let eapp = RangeApp {
+        low: -1.0, high: 0.0,
+        spec: ui.kit.RangeSliderSpec { min: -1.0, max: 1.0e-20, min_gap: 1.0 },
+    }
+    let _ = we.step_with(eapp, mut sh, text, range_app_draw)
+    let .Some(elm) = find_range_mark(we.slab.v.decl, low_id) else { assert false; return }
+    let .Some(ehm) = find_range_mark(we.slab.v.decl, high_id) else { assert false; return }
+    assert std.f32.from_bits(elm.aux1) == -1.0 && std.f32.from_bits(elm.aux2) == -1.0
+    assert std.f32.from_bits(ehm.aux1) == 0.0 && std.f32.from_bits(ehm.aux2) == 1.0e-20
+
+    // Two natural Tab stops: low then high, plus arrows/Page/Home/End without crossing.
+    w.input_with(mut app, .Key { key: .Tab }, range_app_draw, range_app_on)
+    assert w.focused() == low_id
+    for (key, want) in [(ui.KeyIn.Right, 30.0f32), (.PageUp, 70.0), (.Home, 0.0), (.Up, 10.0)] {
+        w.input_with(mut app, .Key { key }, range_app_draw, range_app_on)
+        std.test.assert_msg(app.low == want && app.high == 80.0, "low key want=${want}")
+        let _ = w.step_with(app, mut sh, text, range_app_draw)
+    }
+    w.input_with(mut app, .Key { key: .Tab }, range_app_draw, range_app_on)
+    assert w.focused() == high_id
+    for (key, want) in [(ui.KeyIn.Left, 70.0f32), (.PageDown, 20.0), (.End, 100.0), (.Down, 90.0)] {
+        w.input_with(mut app, .Key { key }, range_app_draw, range_app_on)
+        std.test.assert_msg(app.low == 10.0 && app.high == want, "high key want=${want}")
+        let _ = w.step_with(app, mut sh, text, range_app_draw)
+    }
+
+    // Off-grid End on Low and Home on High never move the focused thumb backward.
+    let oapp = RangeApp {
+        low: 35.0, high: 55.0,
+        spec: ui.kit.RangeSliderSpec { min: 0.0, max: 100.0, step: 10.0, min_gap: 20.0 },
+    }
+    let wo = open_instant((64, 400.0, 100.0), oapp, mut sh, range_app_draw)
+    wo.input_with(mut oapp, .Focus { id: low_id }, range_app_draw, range_app_on)
+    wo.input_with(mut oapp, .Key { key: .End }, range_app_draw, range_app_on)
+    assert oapp.low == 35.0 && oapp.high == 55.0
+    wo.input_with(mut oapp, .Focus { id: high_id }, range_app_draw, range_app_on)
+    wo.input_with(mut oapp, .Key { key: .Home }, range_app_draw, range_app_on)
+    assert oapp.low == 35.0 && oapp.high == 55.0
+
+    // LTR drag on low (including mid-drag split_x shift and clamping at high - gap) and high.
+    w.input_with(mut app, .Down { x: 45.0, y: 12.0 }, range_app_draw, range_app_on)
+    assert app.low == 20.0 && app.high == 90.0
+    w.input_with(mut app, .Move { x: 100.0, y: 12.0 }, range_app_draw, range_app_on)
+    assert app.low == 50.0 && app.high == 90.0
+    let prev_changes = app.changes
+    w.input_with(mut app, .Move { x: 102.0, y: 12.0 }, range_app_draw, range_app_on)
+    assert app.changes == prev_changes
+    w.input_with(mut app, .Move { x: 300.0, y: 12.0 }, range_app_draw, range_app_on)
+    assert app.low == 80.0 && app.high == 90.0
+    w.input_with(mut app, .Up { x: 45.0, y: 12.0 }, range_app_draw, range_app_on)
+    assert app.low == 20.0 && app.high == 90.0
+    let _ = w.step_with(app, mut sh, text, range_app_draw)
+    w.input_with(mut app, .Down { x: 192.0, y: 12.0 }, range_app_draw, range_app_on)
+    assert app.low == 20.0 && app.high == 100.0
+    w.input_with(mut app, .Move { x: 100.0, y: 12.0 }, range_app_draw, range_app_on)
+    assert app.low == 20.0 && app.high == 50.0
+    w.input_with(mut app, .Up { x: -50.0, y: 12.0 }, range_app_draw, range_app_on)
+    assert app.low == 20.0 && app.high == 30.0
+
+    // RTL: low sits on the right, high on the left; Left increases and Right decreases.
+    let rapp = RangeApp { direction: .RightToLeft }
+    let wr = open_instant((64, 200.0, 100.0), rapp, mut sh, range_app_draw)
+    wr.input_with(mut rapp, .Focus { id: low_id }, range_app_draw, range_app_on)
+    wr.input_with(mut rapp, .Key { key: .Left }, range_app_draw, range_app_on)
+    assert rapp.low == 30.0 && rapp.high == 80.0
+    let _ = wr.step_with(rapp, mut sh, text, range_app_draw)
+    wr.input_with(mut rapp, .Down { x: 155.0, y: 12.0 }, range_app_draw, range_app_on)
+    assert rapp.low == 20.0 && rapp.high == 80.0
+    wr.input_with(mut rapp, .Up { x: 100.0, y: 12.0 }, range_app_draw, range_app_on)
+    assert rapp.low == 50.0 && rapp.high == 80.0
+    let _ = wr.step_with(rapp, mut sh, text, range_app_draw)
+    wr.input_with(mut rapp, .Down { x: 8.0, y: 12.0 }, range_app_draw, range_app_on)
+    assert rapp.low == 50.0 && rapp.high == 100.0
+    wr.input_with(mut rapp, .Up { x: 192.0, y: 12.0 }, range_app_draw, range_app_on)
+    assert rapp.low == 50.0 && rapp.high == 60.0
+}
+
+test "range_slider breaks overlap ties, clamps split_x, and honors disabled state" {
+    let sh = ui.Window.headless(.Dark)
+    let root = ui.key("root").child("price")
+    let low_id = root.child("actions").child("low")
+    let high_id = root.child("actions").child("high")
+    let zero_gap = ui.kit.RangeSliderSpec {
+        min: 0.0, max: 100.0, step: 10.0, min_gap: 0.0, width: 200.0
+    }
+
+    // Overlap at min/max clamps split_x to 1 pt so pressing thumb center grabs the free thumb.
+    for (at, narrow_id, down_x, want) in [
+        (0.0f32, low_id, 8.0f32, (0.0f32, 50.0f32)),
+        (100.0, high_id, 192.0, (50.0, 100.0)),
+    ] {
+        let app = RangeApp { low: at, high: at, spec: zero_gap }
+        let w = open_instant((64, 400.0, 100.0), app, mut sh, range_app_draw)
+        let split_ok = shown_rect(w, narrow_id).w == 1.0 && w.slab.out.hits.len() == 2u64
+        std.test.assert_msg(split_ok, "overlap at=${at} split_x")
+        w.input_with(mut app, .Down { x: down_x, y: 12.0 }, range_app_draw, range_app_on)
+        w.input_with(mut app, .Up { x: 100.0, y: 12.0 }, range_app_draw, range_app_on)
+        std.test.assert_msg((app.low, app.high) == want, "overlap at=${at} drag")
+    }
+
+    // Interior overlap at 50 (cx=100): left grabs low, right grabs high.
+    let am = RangeApp { low: 50.0, high: 50.0, spec: zero_gap }
+    let wm = open_instant((64, 400.0, 100.0), am, mut sh, range_app_draw)
+    wm.input_with(mut am, .Down { x: 95.0, y: 12.0 }, range_app_draw, range_app_on)
+    wm.input_with(mut am, .Up { x: 45.0, y: 12.0 }, range_app_draw, range_app_on)
+    assert am.low == 20.0 && am.high == 50.0
+    am.low = 50.0
+    let _ = wm.step_with(am, mut sh, ui.OutlineText {}, range_app_draw)
+    wm.input_with(mut am, .Down { x: 105.0, y: 12.0 }, range_app_draw, range_app_on)
+    wm.input_with(mut am, .Up { x: 155.0, y: 12.0 }, range_app_draw, range_app_on)
+    assert am.low == 50.0 && am.high == 80.0
+
+    // Scaled parent (scale=0.5): drag maps across the scaled track width using fixed zone height.
+    let sa = RangeApp { scale: 0.5 }
+    let ws = open_instant((64, 400.0, 100.0), sa, mut sh, range_app_draw)
+    let sr = shown_rect(ws, root)
+    let sy = sr.y + sr.h * 0.5
+    ws.input_with(mut sa, .Down { x: sr.x + sr.w * 0.2, y: sy }, range_app_draw, range_app_on)
+    ws.input_with(mut sa, .Up { x: sr.x + sr.w * 0.5, y: sy }, range_app_draw, range_app_on)
+    assert sa.low == 50.0 && sa.high == 80.0
+
+    // Disabled: no hits/events, opacity 0.45, DISABLED flag, both derived labels, read-only range.
+    let ad = RangeApp {
+        spec: ui.kit.RangeSliderSpec {
+            min: 0.0, max: 100.0, step: 10.0, min_gap: 10.0, width: 200.0, disabled: true
+        }
+    }
+    let wd = open_instant((64, 400.0, 100.0), ad, mut sh, range_app_draw)
+    assert wd.slab.out.hits.len() == 0u64
+    let .Some(ri) = wd.slab.shown.find(root) else { assert false; return }
+    assert near_f32(wd.slab.shown.alpha[ri], 0.45, 0.001)
+    let .Some(ls) = wd.a11y.node(low_id) else { assert false; return }
+    let .Some(hs) = wd.a11y.node(high_id) else { assert false; return }
+    assert (ls.flags & ui.DISABLED) != 0u8 && (hs.flags & ui.DISABLED) != 0u8
+    assert wd.a11y.speak(low_id) == "Price minimum, group, 20, dimmed"
+    assert wd.a11y.speak(high_id) == "Price maximum, group, 80, dimmed"
+    let .Some(dlm) = find_range_mark(wd.slab.v.decl, low_id) else { assert false; return }
+    assert dlm.extra == ui.engine.MARK_RANGE
+    wd.input_with(mut ad, .Down { x: 45.0, y: 12.0 }, range_app_draw, range_app_on)
+    wd.input_with(mut ad, .Move { x: 100.0, y: 12.0 }, range_app_draw, range_app_on)
+    wd.input_with(mut ad, .Up { x: 100.0, y: 12.0 }, range_app_draw, range_app_on)
+    wd.input_with(mut ad, .Key { key: .Right }, range_app_draw, range_app_on)
+    assert !wd.is_dragging() && ad.changes == 0 && ad.low == 20.0 && ad.high == 80.0
 }
 
 test "AccordionState enforces Single, Multiple, collapsible, collapse_all, and OOB fail-closed" {
@@ -374,12 +748,10 @@ priv fn accordion_app_on(mut s: AccordionApp, move msg: Msg, move cmds: ui.Cmds<
 }
 
 test "accordion_section tracks AccordionState and renders OOB collapsed" {
-    let w = ui.Scene.open<Msg>(128, 360.0, 400.0)
-    w.prefer(.Instant)
     let sh = ui.Window.headless(.Dark)
     let text = ui.OutlineText {}
     let app = AccordionApp {}
-    let _ = w.step_with(app, mut sh, text, accordion_app_draw)
+    let w = open_instant((128, 360.0, 400.0), app, mut sh, accordion_app_draw)
 
     let root = ui.key("root")
     let s0 = root.child("s0")
@@ -436,45 +808,35 @@ priv fn drawer_app_on(mut s: DrawerApp, move msg: Msg, move cmds: ui.Cmds<Msg>) 
 }
 
 test "drawer emits 0 nodes when closed and anchors cleanly on all 4 edges across Light and Dark" {
-    let text = ui.OutlineText {}
     let drw = ui.key("root").child("drw")
     let panel = drw.child("anchor").child("panel")
     let sh_d = ui.Window.headless(.Dark)
 
     // Closed: only root stack and background button.
-    let wc = ui.Scene.open<Msg>(128, 600.0, 400.0)
-    wc.prefer(.Instant)
-    let closed_app = DrawerApp { open: false }
-    let _ = wc.step_with(closed_app, mut sh_d, text, drawer_app_draw)
+    let wc = open_instant((128, 600.0, 400.0), DrawerApp {}, mut sh_d, drawer_app_draw)
     assert wc.slab.v.decl.len() == 2u64
     assert wc.slab.v.decl.find(drw) is .None
 
-    let edges = [ui.kit.DrawerEdge.Left, .Right, .Top, .Bottom]
-    let expected = [
-        ui.Rect.new(0.0, 0.0, 240.0, 400.0),
-        ui.Rect.new(360.0, 0.0, 240.0, 400.0),
-        ui.Rect.new(0.0, 0.0, 600.0, 240.0),
-        ui.Rect.new(0.0, 160.0, 600.0, 240.0),
+    let edge_cases = [
+        (ui.kit.DrawerEdge.Left, ui.Rect.new(0.0, 0.0, 240.0, 400.0)),
+        (.Right, ui.Rect.new(360.0, 0.0, 240.0, 400.0)),
+        (.Top, ui.Rect.new(0.0, 0.0, 600.0, 240.0)),
+        (.Bottom, ui.Rect.new(0.0, 160.0, 600.0, 240.0)),
     ]
-    let themes = [ui.tokens.Theme.Dark, .Light]
-    for ti in 0..2u64 {
-        let th = themes[ti]
+    for th in [ui.tokens.Theme.Dark, .Light] {
         let sh = ui.Window.headless(th)
-        for ei in 0..4u64 {
-            let w = ui.Scene.open<Msg>(128, 600.0, 400.0)
-            w.prefer(.Instant)
+        for (edge, er) in edge_cases {
             let app = DrawerApp {
                 open: true
-                spec: ui.kit.DrawerSpec { edge: edges[ei], size: 240.0 }
+                spec: ui.kit.DrawerSpec { edge, size: 240.0 }
                 theme: th
             }
-            let _ = w.step_with(app, mut sh, text, drawer_app_draw)
+            let w = open_instant((128, 600.0, 400.0), app, mut sh, drawer_app_draw)
             let .Some(di) = w.slab.shown.find(drw) else { assert false; return }
             let .Some(pi) = w.slab.shown.find(panel) else { assert false; return }
             assert w.slab.shown.style[di].overlay && w.slab.shown.style[di].blocks_input
             assert w.slab.shown.style[pi].bg == .Some(ui.kit.kit_theme(th).surface)
             let pr = w.slab.shown.presented[pi]
-            let er = expected[ei]
             assert near_f32(pr.x, er.x, 0.01) && near_f32(pr.y, er.y, 0.01)
             assert near_f32(pr.w, er.w, 0.01) && near_f32(pr.h, er.h, 0.01)
             let .Some(sem) = w.a11y.node(panel) else { assert false; return }
@@ -484,61 +846,46 @@ test "drawer emits 0 nodes when closed and anchors cleanly on all 4 edges across
     }
 
     // Non-positive size falls back to default 360.0; empty title omits title node.
-    let wdef = ui.Scene.open<Msg>(128, 600.0, 400.0)
-    wdef.prefer(.Instant)
     let def_app = DrawerApp {
         open: true
         show_title: false
         spec: ui.kit.DrawerSpec { edge: .Left, size: 0.0 }
     }
-    let _ = wdef.step_with(def_app, mut sh_d, text, drawer_app_draw)
-    let .Some(pid) = wdef.slab.shown.find(panel) else { assert false; return }
-    assert near_f32(wdef.slab.shown.presented[pid].w, 360.0, 0.01)
+    let wdef = open_instant((128, 600.0, 400.0), def_app, mut sh_d, drawer_app_draw)
+    assert near_f32(shown_rect(wdef, panel).w, 360.0, 0.01)
     assert wdef.slab.v.decl.find(panel.child("title")) is .None
 
     // Dismiss on Escape when enabled; clicking inside panel does not dismiss.
-    let wesc = ui.Scene.open<Msg>(128, 600.0, 400.0)
-    wesc.prefer(.Instant)
-    let esc_app = DrawerApp { open: true, spec: ui.kit.DrawerSpec { edge: .Right, size: 240.0 } }
-    let _ = wesc.step_with(esc_app, mut sh_d, text, drawer_app_draw)
+    let esc_app = DrawerApp { open: true }
+    let wesc = open_instant((128, 600.0, 400.0), esc_app, mut sh_d, drawer_app_draw)
     wesc.input_with(mut esc_app, .Down { x: 580.0, y: 10.0 }, drawer_app_draw, drawer_app_on)
     wesc.input_with(mut esc_app, .Up { x: 580.0, y: 10.0 }, drawer_app_draw, drawer_app_on)
     assert esc_app.open && esc_app.closed == 0 && esc_app.bg_hits == 0
     wesc.input_with(mut esc_app, .Key { key: .Escape }, drawer_app_draw, drawer_app_on)
-    let _ = wesc.step_with(esc_app, mut sh_d, text, drawer_app_draw)
+    let _ = wesc.step_with(esc_app, mut sh_d, ui.OutlineText {}, drawer_app_draw)
     assert !esc_app.open && esc_app.closed == 1
     assert wesc.slab.v.decl.len() == 2u64
 
     // Dismiss on scrim click when enabled without hitting background.
-    let wsc = ui.Scene.open<Msg>(128, 600.0, 400.0)
-    wsc.prefer(.Instant)
-    let scrim_app = DrawerApp { open: true, spec: ui.kit.DrawerSpec { edge: .Right, size: 240.0 } }
-    let _ = wsc.step_with(scrim_app, mut sh_d, text, drawer_app_draw)
+    let scrim_app = DrawerApp { open: true }
+    let wsc = open_instant((128, 600.0, 400.0), scrim_app, mut sh_d, drawer_app_draw)
     wsc.input_with(mut scrim_app, .Down { x: 10.0, y: 10.0 }, drawer_app_draw, drawer_app_on)
     wsc.input_with(mut scrim_app, .Up { x: 10.0, y: 10.0 }, drawer_app_draw, drawer_app_on)
     assert !scrim_app.open && scrim_app.closed == 1 && scrim_app.bg_hits == 0
 
     // When both dismiss flags are false, neither Escape nor scrim click closes or leaks to bg.
-    let wlk = ui.Scene.open<Msg>(128, 600.0, 400.0)
-    wlk.prefer(.Instant)
     let locked = DrawerApp {
         open: true
         spec: ui.kit.DrawerSpec { edge: .Right, size: 240.0, dismiss_on_scrim: false, dismiss_on_escape: false }
     }
-    let _ = wlk.step_with(locked, mut sh_d, text, drawer_app_draw)
+    let wlk = open_instant((128, 600.0, 400.0), locked, mut sh_d, drawer_app_draw)
     wlk.input_with(mut locked, .Key { key: .Escape }, drawer_app_draw, drawer_app_on)
     wlk.input_with(mut locked, .Down { x: 10.0, y: 10.0 }, drawer_app_draw, drawer_app_on)
     wlk.input_with(mut locked, .Up { x: 10.0, y: 10.0 }, drawer_app_draw, drawer_app_on)
     assert locked.open && locked.closed == 0 && locked.bg_hits == 0
 }
 
-@derive(Copy)
-priv struct SurfaceApp {
-    theme: ui.tokens.Theme = .Dark
-}
-
-priv fn surface_app_draw(s: SurfaceApp, mut v: ui.View<Msg>) {
-    let th = s.theme
+priv fn surface_app_draw(th: ui.tokens.Theme, mut v: ui.View<Msg>) {
     v.col("root", ui.Box { gap: 8.0 }, |mut v| {
         ui.kit.divider_oriented(mut v, "dh", .Horizontal, th)
         v.row("vrow", ui.Box { h: .Fixed { pt: 40.0 } }, |mut v| {
@@ -566,15 +913,10 @@ priv fn surface_app_draw(s: SurfaceApp, mut v: ui.View<Msg>) {
 }
 
 test "divider_oriented renders 1 pt hairlines and card_toned covers all 4 tones cleanly" {
-    let themes = [ui.tokens.Theme.Dark, .Light]
-    let text = ui.OutlineText {}
-    for ti in 0..2u64 {
-        let th = themes[ti]
+    for th in [ui.tokens.Theme.Dark, .Light] {
         let pal = ui.kit.kit_theme(th)
-        let w = ui.Scene.open<Msg>(128, 400.0, 600.0)
-        w.prefer(.Instant)
         let sh = ui.Window.headless(th)
-        let _ = w.step_with(SurfaceApp { theme: th }, mut sh, text, surface_app_draw)
+        let w = open_instant((128, 400.0, 600.0), th, mut sh, surface_app_draw)
 
         let root = ui.key("root")
         let .Some(dhi) = w.slab.shown.find(root.child("dh")) else { assert false; return }
@@ -585,14 +927,10 @@ test "divider_oriented renders 1 pt hairlines and card_toned covers all 4 tones 
         assert w.slab.shown.style[dhi].bg == .Some(expected_line)
         assert w.slab.shown.style[dvi].bg == .Some(expected_line)
 
-        let .Some(cd) = w.slab.shown.find(root.child("c_def")) else { assert false; return }
-        let .Some(ce) = w.slab.shown.find(root.child("c_elev")) else { assert false; return }
-        let .Some(co) = w.slab.shown.find(root.child("c_out")) else { assert false; return }
-        let .Some(cs) = w.slab.shown.find(root.child("c_sub")) else { assert false; return }
-        let st_d = w.slab.shown.style[cd]
-        let st_e = w.slab.shown.style[ce]
-        let st_o = w.slab.shown.style[co]
-        let st_s = w.slab.shown.style[cs]
+        let st_d = shown_style(w, root.child("c_def"))
+        let st_e = shown_style(w, root.child("c_elev"))
+        let st_o = shown_style(w, root.child("c_out"))
+        let st_s = shown_style(w, root.child("c_sub"))
         assert st_d.bg == .Some(pal.surface) && st_d.border_w == 1.0 && st_d.shadow_alpha == 0.0
         assert st_e.shadow_alpha > 0.0 && st_e.border_w == 1.0 && st_e.bg != st_d.bg
         assert st_o.bg == .Some(ui.Color.clear()) && st_o.border == .Some(pal.border) && st_o.border_w == 1.0

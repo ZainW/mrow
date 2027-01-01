@@ -1,7 +1,7 @@
 namespace ui.engine_motion_tests
 
 @derive(Copy)
-struct Split { expanded: bool = false }
+priv struct Split { expanded: bool = false }
 
 priv fn split_draw(s: Split, mut v: ui.View<bool>) {
     v.col("root", ui.Box {}, |mut v| {
@@ -21,7 +21,7 @@ priv fn split_on(mut s: Split, move msg: bool, move cmds: ui.Cmds<bool>) -> ui.C
 }
 
 @budget(max_heap_allocs: 0)
-fn place_at(mut w: ui.Scene<bool>, mut sh: ui.Window, mut s: Split, now: u64) {
+priv fn place_at(mut w: ui.Scene<bool>, mut sh: ui.Window, mut s: Split, now: u64) {
     w.input_with(mut s, .Tick { now_ns: now }, split_draw, split_on)
     assert w.step_with(s, mut sh, ui.OutlineText {}, split_draw) is .Relayout
     assert w.slab.ran.len() == 3 && w.slab.ran[0] is .Layout && w.slab.ran[1] is .Paint && w.slab.ran[2] is .Present
@@ -82,7 +82,7 @@ test "reduced and instant resolve dimensions in one step and changing preference
 }
 
 @derive(Copy)
-struct Button { flipped: bool = false }
+pub struct Button { pub flipped: bool = false }
 
 priv fn button_draw(s: Button, mut v: ui.View<bool>) {
     v.row("bar", ui.Box {}, |mut v| {
@@ -105,15 +105,15 @@ priv fn button_on(mut s: Button, move msg: bool, move cmds: ui.Cmds<bool>) -> ui
     cmds
 }
 
-fn plus() -> ui.Id { ui.key("bar").child("plus") }
+priv fn plus() -> ui.Id { ui.key("bar").child("plus") }
 
-fn sample(w: ui.Scene<bool>, mut samples: Vec<ui.handoff.MorphSnapshot>) -> ui.handoff.MorphSnapshot {
+priv fn sample(w: ui.Scene<bool>, mut samples: Vec<ui.handoff.MorphSnapshot>) -> ui.handoff.MorphSnapshot {
     w.capture_morph(mut samples)
     assert samples.len() == 2 && samples[1].key.id == plus().bits
     samples[1]
 }
 
-fn same(a: ui.handoff.MorphSnapshot, b: ui.handoff.MorphSnapshot) {
+priv fn same(a: ui.handoff.MorphSnapshot, b: ui.handoff.MorphSnapshot) {
     assert a.key == b.key && a.sampled_ns == b.sampled_ns
     for i in 0..4u64 {
         assert (a.bounds[i] - b.bounds[i]).abs() < 0.0001
@@ -225,10 +225,10 @@ test "reduced keeps color and fade, snaps geometry; instant lands even when the 
     assert w.slab.shown.style[2].opacity == 0.6 && !w.wants_frame()
 }
 @derive(Eq, Show, Copy)
-enum ClockMsg { Arm, Fired, Toggle }
+priv enum ClockMsg { Arm, Fired, Toggle }
 
 @derive(Copy)
-struct ClockApp { fired: u64 = 0, show: bool = true, snap: bool = false }
+priv struct ClockApp { fired: u64 = 0, show: bool = true, snap: bool = false }
 
 priv fn clock_app_draw(s: ClockApp, mut v: ui.View<ClockMsg>) {
     v.col("root", ui.Box {}, |mut v| {
@@ -320,7 +320,7 @@ test "container fade_exit keeps child button and text ghosts, skips spacer, and 
 }
 
 @derive(Copy)
-struct HandApp { tab: u64 = 0, slow: bool = false }
+priv struct HandApp { tab: u64 = 0, slow: bool = false }
 
 priv fn hand_app_draw(s: HandApp, mut v: ui.View<u64>) {
     v.row("root", ui.Box { h: .Fixed(40.0) }, |mut v| {

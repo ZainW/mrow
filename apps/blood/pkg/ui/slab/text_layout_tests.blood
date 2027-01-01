@@ -260,7 +260,7 @@ test "P1-4 ScrollRange.most uses laid child heights for Len.Fill children with z
 }
 
 @derive(Copy)
-pub struct EmptyApp { with_s: bool }
+pub struct EmptyApp { pub with_s: bool }
 
 priv fn empty_app_draw(s: EmptyApp, mut v: ui.View<u64>) {
     v.col("root", ui.Box {}, |mut v| {

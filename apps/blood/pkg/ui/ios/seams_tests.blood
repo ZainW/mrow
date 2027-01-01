@@ -1,0 +1,1093 @@
+/// Unit, wire-layout, event-ID uniqueness, and `BloodIosAbi.h` drift tests for
+/// `pkg/ui/ios/seams.blood`.
+namespace ui.ios
+
+priv fn mk_id(bits: u64) -> ui.Id {
+    ui.Id { bits }
+}
+
+priv fn push_f32(mut v: Vec<u8>, x: f32) {
+    v.push_u32_le(std.f32.to_bits(x))
+}
+
+priv fn encode_err(frame: SeamFrame, mut out: Vec<u8>) -> Option<SeamError> {
+    try {
+        SeamFrame.encode(frame, mut out)?
+        .None
+    } catch {
+        e => .Some(e)
+    }
+}
+
+priv fn host_clang() -> std.sys.Command {
+    // Matches pkg/ui/gpu_abi_tests.blood compiler selection.
+    let os = std.os.target_os()
+    let cmd = std.sys.command(if os == 0 { "clang-23" } else if os == 1 { "xcrun" } else { "clang" })
+    if os == 1 { std.sys.arg(mut cmd, "clang") }
+    cmd
+}
+
+test "ui.ios event IDs are unique and stay inside reserved ranges" {
+    let ios_only: Vec<u32> = [
+        EV_EDITOR_CHANGE,
+        EV_EDITOR_SUBMIT,
+        EV_EDITOR_HEIGHT,
+        EV_EDITOR_ACTION,
+        EV_SCROLL_SYNC,
+        EV_INSETS,
+        EV_NAV_BACK,
+        EV_SHEET_DISMISS,
+        EV_SHEET_DETENT,
+        EV_MENU_ACTION,
+        EV_ENV,
+        EV_WAKE,
+        EV_FOREGROUND,
+    ]
+    for i in 0u64..ios_only.len() {
+        let id = ios_only[i]
+        assert id >= 320u32 && id <= 383u32
+        for j in (i + 1u64)..ios_only.len() {
+            assert id != ios_only[j]
+        }
+    }
+    assert EV_SELECT == 256u32
+    assert EV_EDITOR_READY == 269u32
+    assert EV_EDITOR_DISMISS == 270u32
+    assert REQ_CAPTURE == 64u32
+    // Low-byte request bits never overlap editor_bytes (bits 8..31) or each other.
+    let reqs = REQ_WANTS_FRAME | REQ_WANTS_KEYBOARD | REQ_SNAPSHOT | REQ_DRAGGING | REQ_CAPTURE
+    assert reqs == 87u32
+    assert (reqs & 0xFFFF_FF00u32) == 0u32
+}
+
+test "BloodIosAbi.h constants match ui.ios via C23 _Static_assert" {
+    let rows: Vec<(str, u64)> = [
+        ("BLOOD_IOS_REQ_WANTS_FRAME", REQ_WANTS_FRAME.to_u64()),
+        ("BLOOD_IOS_REQ_WANTS_KEYBOARD", REQ_WANTS_KEYBOARD.to_u64()),
+        ("BLOOD_IOS_REQ_SNAPSHOT", REQ_SNAPSHOT.to_u64()),
+        ("BLOOD_IOS_REQ_DRAGGING", REQ_DRAGGING.to_u64()),
+        ("BLOOD_IOS_REQ_CAPTURE", REQ_CAPTURE.to_u64()),
+
+        ("BLOOD_IOS_EV_SELECT", EV_SELECT.to_u64()),
+        ("BLOOD_IOS_EV_EDITOR_READY", EV_EDITOR_READY.to_u64()),
+        ("BLOOD_IOS_EV_EDITOR_DISMISS", EV_EDITOR_DISMISS.to_u64()),
+        ("BLOOD_IOS_EV_EDITOR_CHANGE", EV_EDITOR_CHANGE.to_u64()),
+        ("BLOOD_IOS_EV_EDITOR_SUBMIT", EV_EDITOR_SUBMIT.to_u64()),
+        ("BLOOD_IOS_EV_EDITOR_HEIGHT", EV_EDITOR_HEIGHT.to_u64()),
+        ("BLOOD_IOS_EV_EDITOR_ACTION", EV_EDITOR_ACTION.to_u64()),
+        ("BLOOD_IOS_EV_SCROLL_SYNC", EV_SCROLL_SYNC.to_u64()),
+        ("BLOOD_IOS_EV_INSETS", EV_INSETS.to_u64()),
+        ("BLOOD_IOS_EV_NAV_BACK", EV_NAV_BACK.to_u64()),
+        ("BLOOD_IOS_EV_SHEET_DISMISS", EV_SHEET_DISMISS.to_u64()),
+        ("BLOOD_IOS_EV_SHEET_DETENT", EV_SHEET_DETENT.to_u64()),
+        ("BLOOD_IOS_EV_MENU_ACTION", EV_MENU_ACTION.to_u64()),
+        ("BLOOD_IOS_EV_ENV", EV_ENV.to_u64()),
+        ("BLOOD_IOS_EV_WAKE", EV_WAKE.to_u64()),
+        ("BLOOD_IOS_EV_FOREGROUND", EV_FOREGROUND.to_u64()),
+
+        ("BLOOD_IOS_SEAM_MAGIC", SEAM_MAGIC.to_u64()),
+        ("BLOOD_IOS_SEAM_VERSION", SEAM_VERSION.to_u64()),
+        ("BLOOD_IOS_SEAM_HEADER_BYTES", SEAM_HEADER_BYTES),
+        ("BLOOD_IOS_SCROLL_SLOT_BYTES", SCROLL_SLOT_BYTES),
+        ("BLOOD_IOS_GLASS_SLOT_BYTES", GLASS_SLOT_BYTES),
+        ("BLOOD_IOS_MENU_ANCHOR_HEADER_BYTES", MENU_ANCHOR_HEADER_BYTES),
+        ("BLOOD_IOS_EDITOR_SYNC_HEADER_BYTES", EDITOR_SYNC_HEADER_BYTES),
+        ("BLOOD_IOS_SHEET_SPEC_BYTES", SHEET_SPEC_BYTES),
+        ("BLOOD_IOS_ALERT_SLOT_HEADER_BYTES", ALERT_SLOT_HEADER_BYTES),
+        ("BLOOD_IOS_MAX_MENU_WIRE_BYTES", ui.MAX_MENU_WIRE_BYTES),
+        ("BLOOD_IOS_MENU_WIRE_VERSION", ui.MENU_WIRE_VERSION.to_u64()),
+        ("BLOOD_IOS_MENU_TAG_ITEM", ui.MENU_TAG_ITEM.to_u64()),
+        ("BLOOD_IOS_MENU_TAG_LINE", ui.MENU_TAG_LINE.to_u64()),
+        ("BLOOD_IOS_MENU_TAG_SUBMENU_START", ui.MENU_TAG_SUBMENU_START.to_u64()),
+        ("BLOOD_IOS_MENU_TAG_SUBMENU_END", ui.MENU_TAG_SUBMENU_END.to_u64()),
+        ("BLOOD_IOS_MENU_ITEM_ENABLED", ui.MENU_FLAG_ENABLED.to_u64()),
+        ("BLOOD_IOS_MENU_ITEM_CHECKED", ui.MENU_FLAG_CHECKED.to_u64()),
+        ("BLOOD_IOS_MENU_ITEM_HAS_KEY", ui.MENU_FLAG_HAS_KEY.to_u64()),
+        ("BLOOD_IOS_MAX_MENU_DEPTH", ui.MAX_MENU_DEPTH.to_u64()),
+        ("BLOOD_IOS_MAX_MENU_NODES", ui.MAX_MENU_NODES),
+        ("BLOOD_IOS_MAX_MENU_LABEL_BYTES", ui.MAX_MENU_LABEL_BYTES),
+        ("BLOOD_IOS_EDITOR_EDIT_HEADER_BYTES", EDITOR_EDIT_HEADER_BYTES),
+        ("BLOOD_IOS_SCROLL_SYNC_BYTES", SCROLL_SYNC_BYTES),
+        ("BLOOD_IOS_VIEWPORT_INSETS_BYTES", VIEWPORT_INSETS_BYTES),
+        ("BLOOD_IOS_MENU_ACTION_BYTES", MENU_ACTION_BYTES),
+
+        ("BLOOD_IOS_SEAM_FLAG_SYNC_TRANSACTION", std.Flags16.of(SeamFrame.Flag.SyncTransaction).bits().to_u64()),
+        ("BLOOD_IOS_SEAM_FLAG_WAKE_PARENT", std.Flags16.of(SeamFrame.Flag.WakeParent).bits().to_u64()),
+        ("BLOOD_IOS_SEAM_FLAG_WAKE_SHEET", std.Flags16.of(SeamFrame.Flag.WakeSheet).bits().to_u64()),
+        ("BLOOD_IOS_SEAM_FLAG_IS_SHEET", std.Flags16.of(SeamFrame.Flag.IsSheet).bits().to_u64()),
+        ("BLOOD_IOS_SEAM_FLAG_HAS_EFFECTS", std.Flags16.of(SeamFrame.Flag.HasEffects).bits().to_u64()),
+        ("BLOOD_IOS_SEAM_FLAG_HAS_EDITOR", SEAM_WIRE_HAS_EDITOR.to_u64()),
+        ("BLOOD_IOS_SEAM_FLAG_HAS_SHEET", SEAM_WIRE_HAS_SHEET.to_u64()),
+        ("BLOOD_IOS_SEAM_FLAG_HAS_ALERT", SEAM_WIRE_HAS_ALERT.to_u64()),
+
+        ("BLOOD_IOS_SCROLL_FLAG_ALWAYS_BOUNCE_VERTICAL", std.Flags8.of(ScrollSlot.Flag.AlwaysBounceVertical).bits().to_u64()),
+        ("BLOOD_IOS_SCROLL_FLAG_SCROLLS_TO_TOP", std.Flags8.of(ScrollSlot.Flag.ScrollsToTop).bits().to_u64()),
+        ("BLOOD_IOS_SCROLL_FLAG_SHOW_INDICATOR", std.Flags8.of(ScrollSlot.Flag.ShowIndicator).bits().to_u64()),
+        ("BLOOD_IOS_SCROLL_FLAG_OVERLAY", std.Flags8.of(ScrollSlot.Flag.Overlay).bits().to_u64()),
+        ("BLOOD_IOS_KB_DISMISS_KEEP", keyboard_dismiss_tag(.Keep).to_u64()),
+        ("BLOOD_IOS_KB_DISMISS_ON_DRAG", keyboard_dismiss_tag(.OnDrag).to_u64()),
+        ("BLOOD_IOS_KB_DISMISS_INTERACTIVE", keyboard_dismiss_tag(.Interactive).to_u64()),
+
+        ("BLOOD_IOS_GLASS_STYLE_REGULAR", glass_style_tag(.Regular).to_u64()),
+        ("BLOOD_IOS_GLASS_STYLE_CLEAR", glass_style_tag(.Clear).to_u64()),
+        ("BLOOD_IOS_GLASS_APPEARANCE_DARK", glass_appearance_tag(.Dark).to_u64()),
+        ("BLOOD_IOS_GLASS_APPEARANCE_LIGHT", glass_appearance_tag(.Light).to_u64()),
+        ("BLOOD_IOS_GLASS_FLAG_INTERACTIVE", std.Flags8.of(GlassSlot.Flag.Interactive).bits().to_u64()),
+        ("BLOOD_IOS_GLASS_FLAG_CAPSULE", std.Flags8.of(GlassSlot.Flag.Capsule).bits().to_u64()),
+        ("BLOOD_IOS_GLASS_FLAG_BLOCKS_SCROLL", std.Flags8.of(GlassSlot.Flag.BlocksScroll).bits().to_u64()),
+        ("BLOOD_IOS_GLASS_FLAG_PROMINENT", std.Flags8.of(GlassSlot.Flag.Prominent).bits().to_u64()),
+        ("BLOOD_IOS_GLASS_FLAG_HAS_GROUP", GLASS_WIRE_HAS_GROUP.to_u64()),
+        ("BLOOD_IOS_GLASS_FLAG_HAS_CLIP", GLASS_WIRE_HAS_CLIP.to_u64()),
+        ("BLOOD_IOS_GLASS_FLAG_HAS_TINT", GLASS_WIRE_HAS_TINT.to_u64()),
+
+        ("BLOOD_IOS_MENU_FLAG_PRIMARY_TAP", std.Flags8.of(MenuAnchor.Flag.PrimaryTap).bits().to_u64()),
+        ("BLOOD_IOS_MENU_FLAG_CONTEXT_LONG_PRESS", std.Flags8.of(MenuAnchor.Flag.ContextLongPress).bits().to_u64()),
+        ("BLOOD_IOS_MENU_FLAG_OVERLAY", std.Flags8.of(MenuAnchor.Flag.Overlay).bits().to_u64()),
+        ("BLOOD_IOS_MENU_FLAG_HAS_CLIP", MENU_WIRE_HAS_CLIP.to_u64()),
+
+        ("BLOOD_IOS_EDITOR_FLAG_SECRET", std.Flags16.of(EditorSync.Flag.Secret).bits().to_u64()),
+        ("BLOOD_IOS_EDITOR_FLAG_MULTILINE", std.Flags16.of(EditorSync.Flag.Multiline).bits().to_u64()),
+        ("BLOOD_IOS_EDITOR_FLAG_AUTOCORRECT", std.Flags16.of(EditorSync.Flag.Autocorrect).bits().to_u64()),
+        ("BLOOD_IOS_EDITOR_FLAG_DARK", std.Flags16.of(EditorSync.Flag.Dark).bits().to_u64()),
+        ("BLOOD_IOS_EDITOR_FLAG_OVERLAY", std.Flags16.of(EditorSync.Flag.Overlay).bits().to_u64()),
+        ("BLOOD_IOS_EDITOR_FLAG_SELECT_ALL", std.Flags16.of(EditorSync.Flag.SelectAll).bits().to_u64()),
+        ("BLOOD_IOS_EDITOR_FLAG_ACCESSORY_BAR", std.Flags16.of(EditorSync.Flag.AccessoryBar).bits().to_u64()),
+        ("BLOOD_IOS_EDITOR_FLAG_ACCESSORY_STEP", std.Flags16.of(EditorSync.Flag.AccessoryStep).bits().to_u64()),
+        ("BLOOD_IOS_EDITOR_FLAG_ACCESSORY_SIGN", std.Flags16.of(EditorSync.Flag.AccessorySign).bits().to_u64()),
+        ("BLOOD_IOS_EDITOR_FLAG_ACCESSORY_NEGATIVE", std.Flags16.of(EditorSync.Flag.AccessoryNegative).bits().to_u64()),
+        ("BLOOD_IOS_EDITOR_FLAG_CLEAR_BUTTON", std.Flags16.of(EditorSync.Flag.ClearButton).bits().to_u64()),
+        ("BLOOD_IOS_EDITOR_FLAG_HAS_CONTENT_TYPE", EDITOR_WIRE_HAS_CONTENT_TYPE.to_u64()),
+        ("BLOOD_IOS_EDITOR_FLAG_HAS_CLIP", EDITOR_WIRE_HAS_CLIP.to_u64()),
+
+        ("BLOOD_IOS_KEYBOARD_TEXT", keyboard_tag(.Text).to_u64()),
+        ("BLOOD_IOS_KEYBOARD_MESSAGE", keyboard_tag(.Message).to_u64()),
+        ("BLOOD_IOS_KEYBOARD_PASSWORD", keyboard_tag(.Password).to_u64()),
+        ("BLOOD_IOS_KEYBOARD_LINK", keyboard_tag(.Link).to_u64()),
+        ("BLOOD_IOS_KEYBOARD_EMAIL", keyboard_tag(.Email).to_u64()),
+        ("BLOOD_IOS_KEYBOARD_SEARCH", keyboard_tag(.Search).to_u64()),
+        ("BLOOD_IOS_KEYBOARD_NUMBER", keyboard_tag(.Number).to_u64()),
+        ("BLOOD_IOS_KEYBOARD_DECIMAL", keyboard_tag(.Decimal).to_u64()),
+        ("BLOOD_IOS_KEYBOARD_PHONE", keyboard_tag(.Phone).to_u64()),
+        ("BLOOD_IOS_KEYBOARD_PLAIN", keyboard_tag(.Plain).to_u64()),
+
+        ("BLOOD_IOS_RETURN_KEY_DONE", return_key_tag(.Done).to_u64()),
+        ("BLOOD_IOS_RETURN_KEY_NEXT", return_key_tag(.Next).to_u64()),
+        ("BLOOD_IOS_RETURN_KEY_SEND", return_key_tag(.Send).to_u64()),
+        ("BLOOD_IOS_RETURN_KEY_NEWLINE", return_key_tag(.Newline).to_u64()),
+        ("BLOOD_IOS_RETURN_KEY_SEARCH", return_key_tag(.Search).to_u64()),
+        ("BLOOD_IOS_RETURN_KEY_GO", return_key_tag(.Go).to_u64()),
+
+        ("BLOOD_IOS_EDITOR_EDIT_HAS_MARKED", EDITOR_EDIT_HAS_MARKED.to_u64()),
+
+        ("BLOOD_IOS_DETENT_FLAG_MEDIUM", std.Flags8.of(SheetSpec.Detent.Medium).bits().to_u64()),
+        ("BLOOD_IOS_DETENT_FLAG_LARGE", std.Flags8.of(SheetSpec.Detent.Large).bits().to_u64()),
+        ("BLOOD_IOS_DETENT_FLAG_CUSTOM", std.Flags8.of(SheetSpec.Detent.Custom).bits().to_u64()),
+        ("BLOOD_IOS_DETENT_AUTO", selected_detent_tag(.None).to_u64()),
+        ("BLOOD_IOS_DETENT_MEDIUM", selected_detent_tag(.Some(.Medium)).to_u64()),
+        ("BLOOD_IOS_DETENT_LARGE", selected_detent_tag(.Some(.Large)).to_u64()),
+        ("BLOOD_IOS_DETENT_CUSTOM", selected_detent_tag(.Some(.Custom)).to_u64()),
+
+        ("BLOOD_IOS_SHEET_FLAG_GRABBER", std.Flags8.of(SheetSpec.Flag.Grabber).bits().to_u64()),
+        ("BLOOD_IOS_SHEET_FLAG_UNDIMMED_MEDIUM", std.Flags8.of(SheetSpec.Flag.UndimmedMedium).bits().to_u64()),
+        ("BLOOD_IOS_SHEET_FLAG_SCROLL_EXPANDS", std.Flags8.of(SheetSpec.Flag.ScrollExpands).bits().to_u64()),
+        ("BLOOD_IOS_SHEET_FLAG_GLASS_BACKGROUND", std.Flags8.of(SheetSpec.Flag.GlassBackground).bits().to_u64()),
+        ("BLOOD_IOS_SHEET_FLAG_HAS_CUSTOM_HEIGHT", SHEET_WIRE_HAS_CUSTOM_HEIGHT.to_u64()),
+
+        ("BLOOD_IOS_SCROLL_PHASE_IDLE", scroll_phase_tag(.Idle).to_u64()),
+        ("BLOOD_IOS_SCROLL_PHASE_DRAGGING", scroll_phase_tag(.Dragging).to_u64()),
+        ("BLOOD_IOS_SCROLL_PHASE_DECELERATING", scroll_phase_tag(.Decelerating).to_u64()),
+        ("BLOOD_IOS_SCROLL_PHASE_PROGRAMMATIC", scroll_phase_tag(.Programmatic).to_u64()),
+
+        ("BLOOD_IOS_NAV_PHASE_BEGAN", NavPhase.Began.raw().to_u64()),
+        ("BLOOD_IOS_NAV_PHASE_CHANGED", NavPhase.Changed.raw().to_u64()),
+        ("BLOOD_IOS_NAV_PHASE_COMMITTED", NavPhase.Committed.raw().to_u64()),
+        ("BLOOD_IOS_NAV_PHASE_CANCELLED", NavPhase.Cancelled.raw().to_u64()),
+
+        ("BLOOD_IOS_EDITOR_ACTION_DONE", EditorAction.Done.raw().to_u64()),
+        ("BLOOD_IOS_EDITOR_ACTION_CANCEL", EditorAction.Cancel.raw().to_u64()),
+        ("BLOOD_IOS_EDITOR_ACTION_STEP_MINUS", EditorAction.StepMinus.raw().to_u64()),
+        ("BLOOD_IOS_EDITOR_ACTION_STEP_PLUS", EditorAction.StepPlus.raw().to_u64()),
+        ("BLOOD_IOS_EDITOR_ACTION_TOGGLE_SIGN", EditorAction.ToggleSign.raw().to_u64()),
+
+        ("BLOOD_IOS_ENV_FLAG_REDUCE_MOTION", std.Flags8.of(EnvFlag.ReduceMotion).bits().to_u64()),
+        ("BLOOD_IOS_ENV_FLAG_REDUCE_TRANSPARENCY", std.Flags8.of(EnvFlag.ReduceTransparency).bits().to_u64()),
+        ("BLOOD_IOS_ENV_FLAG_INCREASE_CONTRAST", std.Flags8.of(EnvFlag.IncreaseContrast).bits().to_u64()),
+        ("BLOOD_IOS_ENV_FLAG_DARK", std.Flags8.of(EnvFlag.Dark).bits().to_u64()),
+    ]
+
+    // Wire-only presence bits never overlap public BitFlags variants.
+    assert (std.Flags16.all<SeamFrame.Flag>().bits() & (SEAM_WIRE_HAS_EDITOR | SEAM_WIRE_HAS_SHEET | SEAM_WIRE_HAS_ALERT)) == 0u16
+    assert (std.Flags8.all<GlassSlot.Flag>().bits() & (GLASS_WIRE_HAS_GROUP | GLASS_WIRE_HAS_CLIP | GLASS_WIRE_HAS_TINT)) == 0u8
+    assert (std.Flags8.all<MenuAnchor.Flag>().bits() & MENU_WIRE_HAS_CLIP) == 0u8
+    assert (std.Flags16.all<EditorSync.Flag>().bits() & (EDITOR_WIRE_HAS_CONTENT_TYPE | EDITOR_WIRE_HAS_CLIP)) == 0u16
+    assert (std.Flags8.all<SheetSpec.Flag>().bits() & SHEET_WIRE_HAS_CUSTOM_HEIGHT) == 0u8
+
+    // No duplicate row names.
+    for i in 0u64..rows.len() {
+        let (ni, _) = rows[i]
+        for j in (i + 1u64)..rows.len() {
+            let (nj, _) = rows[j]
+            assert ni != nj
+        }
+    }
+
+    // Include BloodIosAbi.h first so standalone self-containment is verified.
+    let source: str = "#include \"pkg/ui/ios/BloodIosAbi.h\"\n#include \"pkg/ui/ui_host_abi.h\"\n"
+    for (name, want) in rows {
+        source.push("_Static_assert(($name) == ${want}u, \"$name\");\n")
+    }
+    source.push("_Static_assert(UI_ALERT_MAX_TEXT_BYTES == ${ui.ALERT_MAX_TEXT_BYTES}uLL, \"UI_ALERT_MAX_TEXT_BYTES\");\n")
+    source.push("_Static_assert(UI_ALERT_MAX_BUTTON_BYTES == ${ui.ALERT_MAX_BUTTON_BYTES}uLL, \"UI_ALERT_MAX_BUTTON_BYTES\");\n")
+
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        // Compare Clang's AST declaration list against rows so implicit or
+        // same-line BLOOD_IOS_* enumerators cannot slip past without a row.
+        let list_cmd = host_clang()
+        for a in ["-std=c23", "-Xclang", "-ast-list", "-fsyntax-only", "-x", "c-header", "pkg/ui/ios/BloodIosAbi.h"] {
+            std.sys.arg(mut list_cmd, a)
+        }
+        let listed = std.sys.Process.run_status(list_cmd)?
+        std.test.assert_msg(listed.status is .Code(0), listed.stderr)
+        let declared = 0u64
+        for raw_line in listed.stdout.lines() {
+            let line = raw_line.trim()
+            if line.starts_with("BLOOD_IOS_") {
+                declared = declared + 1u64
+                let found = false
+                for (name, _) in rows {
+                    if name == line { found = true; break }
+                }
+                std.test.assert_msg(found, line)
+            }
+        }
+        assert declared == rows.len()
+
+        let td = std.test.TempDir.with_prefix("ui_ios_abi_numbers")?
+        defer std.test.TempDir.close_quiet(move td)
+        let path: str = td.join("ui_ios_abi_numbers.c")?
+        std.sys.write_text(path, source)?
+        let cmd = host_clang()
+        for a in ["-std=c23", "-Wall", "-Wextra", "-Wshadow", "-Werror", "-Wstrict-prototypes", "-fsyntax-only", "-I.", "-Ipkg/ui", path] {
+            std.sys.arg(mut cmd, a)
+        }
+        let out = std.sys.Process.run_status(cmd)?
+        std.test.assert_msg(out.status is .Code(0), out.stderr)
+    }
+}
+test "SeamFrame.encode writes exact little-endian layout and reuses ui.Menu and ui.Alert" {
+    let menu = ui.Menu.new<u32>()
+    menu.item("Rename", 1u32)
+    let menu_wire = menu.encode_bytes().into_vec()
+    let menu_len = menu_wire.len()
+
+    let .Some(sheet_id) = std.NonZeroU64.new(99u64) else { assert false; return }
+    let .Some(alert_id) = ui.AlertId.from_raw(42i32) else { assert false; return }
+
+    let frame = SeamFrame {
+        seq: 7u32,
+        flags: std.Flags16.of(SeamFrame.Flag.SyncTransaction).with(.HasEffects),
+        nav_depth: 2u16,
+        scrolls: [ScrollSlot {
+            id: mk_id(11u64),
+            rect: ui.Rect.new(0.0, 44.0, 390.0, 700.0),
+            content_height: 1400.0,
+            offset_y: -12.5,
+            offset_revision: 3u32,
+            flags: std.Flags8.of(ScrollSlot.Flag.AlwaysBounceVertical).with(.ScrollsToTop),
+            keyboard_dismiss: .Interactive,
+            top_inset: 8.0,
+            bottom_inset: 34.0,
+        }],
+        glass: [GlassSlot {
+            id: mk_id(22u64),
+            group: .Some(5u32),
+            rect: ui.Rect.new(16.0, 60.0, 120.0, 44.0),
+            clip: .Some(ui.Rect.new(0.0, 0.0, 390.0, 844.0)),
+            corner_radius: 22.0,
+            tint: .Some(ui.Color.srgb(128u8, 64u8, 255u8, 0.5)),
+            style: .Clear,
+            appearance: .Light,
+            flags: std.Flags8.of(GlassSlot.Flag.Interactive).with(.Capsule),
+        }],
+        menus: [MenuAnchor {
+            id: mk_id(33u64),
+            scroll_slot: .Some(mk_id(11u64)),
+            rect: ui.Rect.new(300.0, 60.0, 44.0, 44.0),
+            clip: .None,
+            flags: std.Flags8.of(MenuAnchor.Flag.PrimaryTap),
+            menu_wire: move menu_wire,
+        }],
+        editor: .Some(EditorSync {
+            id: mk_id(44u64),
+            revision: 9u64,
+            rect: ui.Rect.new(16.0, 700.0, 358.0, 40.0),
+            clip: .None,
+            selection_utf16: (1u32, 3u32),
+            max_bytes: 64u32,
+            font_pt: 16.0,
+            text_color: ui.Color.srgb(255u8, 255u8, 255u8, 1.0),
+            tint_color: ui.Color.srgb(0u8, 122u8, 255u8, 1.0),
+            keyboard: .Email,
+            return_key: .Send,
+            flags: std.Flags16.of(EditorSync.Flag.Dark).with(.ClearButton),
+            text: "hey",
+            placeholder: "Email",
+            content_type: .Some("emailAddress"),
+            accessory_label: "Done",
+        }),
+        sheet: .Some(SheetSpec {
+            id: sheet_id,
+            detents: std.Flags8.of(SheetSpec.Detent.Medium).with(.Custom),
+            selected: .Some(.Custom),
+            custom_height: .Some(320.0),
+            flags: std.Flags8.of(SheetSpec.Flag.Grabber).with(.GlassBackground),
+        }),
+        alert: .Some(AlertSlot {
+            id: alert_id,
+            alert: ui.Alert {
+                title: "Delete?",
+                message: "Cannot undo.",
+                confirm: "Delete",
+                cancel: .Some("Keep"),
+                style: .Critical,
+                action: .Destructive,
+                replace: true,
+            },
+        }),
+    }
+
+    let out: Vec<u8> = [0xAAu8, 0xBBu8] // cleared by encode
+    SeamFrame.encode(frame, mut out)?
+
+    let ed_str_len = 3u64 + 5u64 + 12u64 + 4u64
+    let al_str_len = 7u64 + 12u64 + 6u64 + 4u64
+    let want_len = 24u64 + 48u64 + 56u64 + (56u64 + menu_len) + (92u64 + ed_str_len) + 16u64 + (20u64 + al_str_len)
+    assert out.len() == want_len
+
+    // Header.
+    assert std.bytes.load_u32_le(out, 0u64) == SEAM_MAGIC
+    assert std.bytes.load_u16_le(out, 4u64) == SEAM_VERSION
+    let want_hdr_flags = 1u16 | 16u16 | 256u16 | 512u16 | 1024u16
+    assert std.bytes.load_u16_le(out, 6u64) == want_hdr_flags
+    assert std.bytes.load_u32_le(out, 8u64) == 7u32
+    assert std.bytes.load_u16_le(out, 12u64) == 2u16
+    assert std.bytes.load_u16_le(out, 14u64) == 1u16
+    assert std.bytes.load_u16_le(out, 16u64) == 1u16
+    assert std.bytes.load_u16_le(out, 18u64) == 1u16
+    assert std.bytes.load_u32_le(out, 20u64) == 0u32
+
+    // ScrollSlot @ 24.
+    let sc_off = 24u64
+    assert std.bytes.load_u64_le(out, sc_off) == 11u64
+    assert std.f32.from_bits(std.bytes.load_u32_le(out, sc_off + 28u64)) == -12.5
+    assert std.bytes.load_u32_le(out, sc_off + 32u64) == 3u32
+    assert out[sc_off + 44u64] == 3u8
+    assert out[sc_off + 45u64] == 2u8
+
+    // GlassSlot @ 72 (sRGB conversion + presence bits).
+    let gl_off = sc_off + 48u64
+    assert std.bytes.load_u64_le(out, gl_off) == 22u64
+    assert std.bytes.load_u32_le(out, gl_off + 8u64) == 5u32
+    assert out[gl_off + 48u64] == 128u8
+    assert out[gl_off + 49u64] == 64u8
+    assert out[gl_off + 50u64] == 255u8
+    assert out[gl_off + 51u64] == 128u8
+    assert out[gl_off + 52u64] == 1u8 // Clear
+    assert out[gl_off + 53u64] == 1u8 // Light
+    assert out[gl_off + 54u64] == (1u8 | 2u8 | 32u8 | 64u8 | 128u8)
+
+    // MenuAnchor @ 128.
+    let mn_off = gl_off + 56u64
+    assert std.bytes.load_u64_le(out, mn_off) == 33u64
+    assert std.bytes.load_u64_le(out, mn_off + 8u64) == 11u64
+    assert std.bytes.load_u32_le(out, mn_off + 48u64).to_u64() == menu_len
+    assert out[mn_off + 52u64] == 1u8
+
+    // EditorSync.
+    let ed_off = mn_off + 56u64 + menu_len
+    assert std.bytes.load_u64_le(out, ed_off) == 44u64
+    assert std.bytes.load_u64_le(out, ed_off + 8u64) == 9u64
+    assert std.bytes.load_u32_le(out, ed_off + 48u64) == 1u32
+    assert std.bytes.load_u32_le(out, ed_off + 52u64) == 3u32
+    assert std.bytes.load_u16_le(out, ed_off + 72u64) == (8u16 | 1024u16 | 16384u16)
+    assert out[ed_off + 74u64] == 4u8 // Email
+    assert out[ed_off + 75u64] == 2u8 // Send
+    assert std.bytes.load_u32_le(out, ed_off + 76u64) == 3u32
+    assert std.bytes.load_u32_le(out, ed_off + 80u64) == 5u32
+    assert std.bytes.load_u32_le(out, ed_off + 84u64) == 12u32
+    assert std.bytes.load_u32_le(out, ed_off + 88u64) == 4u32
+
+    // SheetSpec.
+    let sh_off = ed_off + 92u64 + ed_str_len
+    assert std.bytes.load_u64_le(out, sh_off) == 99u64
+    assert std.f32.from_bits(std.bytes.load_u32_le(out, sh_off + 8u64)) == 320.0
+    assert out[sh_off + 12u64] == (1u8 | 4u8)
+    assert out[sh_off + 13u64] == 3u8
+    assert out[sh_off + 14u64] == (1u8 | 8u8 | 128u8)
+
+    // AlertSlot.
+    let al_off = sh_off + 16u64
+    assert std.bytes.load_u32_le(out, al_off) == 42u32
+    assert std.bytes.load_u32_le(out, al_off + 4u64) == (2u32 | 4u32 | 8u32)
+    assert std.bytes.load_u32_le(out, al_off + 8u64) == 7u32
+    assert std.bytes.load_u32_le(out, al_off + 12u64) == 12u32
+    assert std.bytes.load_u16_le(out, al_off + 16u64) == 6u16
+    assert std.bytes.load_u16_le(out, al_off + 18u64) == 4u16
+}
+
+test "SeamFrame.encode rejects invalid inputs and clears output" {
+    let out: Vec<u8> = [1u8, 2u8, 3u8]
+    let nan = std.f32.from_bits(0x7FC0_0000u32)
+
+    // Zero id.
+    let bad_id = SeamFrame {
+        seq: 1u32,
+        scrolls: [ScrollSlot { id: ui.Id.none(), rect: ui.Rect.new(0.0, 0.0, 10.0, 10.0), content_height: 10.0, offset_y: 0.0 }],
+    }
+    assert encode_err(bad_id, mut out) == .Some(.InvalidId)
+    assert out.is_empty()
+
+    // Non-finite geometry.
+    let bad_geo = SeamFrame {
+        seq: 1u32,
+        scrolls: [ScrollSlot { id: mk_id(1u64), rect: ui.Rect.new(0.0, 0.0, 10.0, 10.0), content_height: nan, offset_y: 0.0 }],
+    }
+    assert encode_err(bad_geo, mut out) == .Some(.InvalidGeometry)
+
+    // MenuAnchor with zero scroll_slot and oversized wire.
+    let bad_menu_slot = SeamFrame {
+        seq: 1u32,
+        menus: [MenuAnchor { id: mk_id(1u64), scroll_slot: .Some(ui.Id.none()), rect: ui.Rect.new(0.0, 0.0, 10.0, 10.0), menu_wire: [] }],
+    }
+    assert encode_err(bad_menu_slot, mut out) == .Some(.InvalidId)
+
+    let big_wire = std.Vec.filled(ui.MAX_MENU_WIRE_BYTES + 1u64, 0u8)
+    let bad_menu_len = SeamFrame {
+        seq: 1u32,
+        menus: [MenuAnchor { id: mk_id(1u64), rect: ui.Rect.new(0.0, 0.0, 10.0, 10.0), menu_wire: move big_wire }],
+    }
+    assert encode_err(bad_menu_len, mut out) == .Some(.MenuTooLarge)
+
+    // Editor text > max_bytes (secret) and inverted selection.
+    let bad_ed_len = SeamFrame {
+        seq: 1u32,
+        editor: .Some(EditorSync {
+            id: mk_id(2u64), revision: 1u64, rect: ui.Rect.new(0.0, 0.0, 50.0, 30.0),
+            selection_utf16: (0u32, 0u32), max_bytes: 2u32,
+            text_color: ui.Color.clear(), tint_color: ui.Color.clear(),
+            flags: std.Flags16.of(EditorSync.Flag.Secret),
+            text: "abc",
+        }),
+    }
+    out.push(9u8)
+    assert encode_err(bad_ed_len, mut out) == .Some(.EditorTooLarge)
+    assert out.is_empty()
+
+    let bad_sel = SeamFrame {
+        seq: 1u32,
+        editor: .Some(EditorSync {
+            id: mk_id(2u64), revision: 1u64, rect: ui.Rect.new(0.0, 0.0, 50.0, 30.0),
+            selection_utf16: (4u32, 2u32),
+            text_color: ui.Color.clear(), tint_color: ui.Color.clear(),
+            text: "abcd",
+        }),
+    }
+    assert encode_err(bad_sel, mut out) == .Some(.InvalidSelection)
+
+    // Sheet missing custom_height and unselected detent.
+    let .Some(sid) = std.NonZeroU64.new(1u64) else { assert false; return }
+    let bad_sheet1 = SeamFrame {
+        seq: 1u32,
+        sheet: .Some(SheetSpec { id: sid, detents: std.Flags8.of(SheetSpec.Detent.Custom) }),
+    }
+    assert encode_err(bad_sheet1, mut out) == .Some(.InvalidSheet)
+
+    let bad_sheet2 = SeamFrame {
+        seq: 1u32,
+        sheet: .Some(SheetSpec { id: sid, detents: std.Flags8.of(SheetSpec.Detent.Medium), selected: .Some(.Large) }),
+    }
+    assert encode_err(bad_sheet2, mut out) == .Some(.InvalidSheet)
+
+    // Alert empty title, empty Some(cancel), and embedded NUL.
+    let .Some(aid) = ui.AlertId.from_raw(1i32) else { assert false; return }
+    let bad_al1 = SeamFrame { seq: 1u32, alert: .Some(AlertSlot { id: aid, alert: ui.Alert { title: "" } }) }
+    assert encode_err(bad_al1, mut out) == .Some(.InvalidAlert)
+    let bad_al2 = SeamFrame { seq: 1u32, alert: .Some(AlertSlot { id: aid, alert: ui.Alert { title: "Hi", cancel: .Some("") } }) }
+    assert encode_err(bad_al2, mut out) == .Some(.InvalidAlert)
+    let bad_al3 = SeamFrame { seq: 1u32, alert: .Some(AlertSlot { id: aid, alert: ui.Alert { title: "Hi\0!" } }) }
+    assert encode_err(bad_al3, mut out) == .Some(.InvalidAlert)
+}
+
+test "SeamState copy_encoded never truncates and tracks editor revisions safely" {
+    let st = SeamState.new()
+    let n = st.encode(SeamFrame { seq: 3u32 })?
+    assert n == 24u64
+    assert st.as_bytes().len() == 24u64
+
+    let small = std.Vec.filled(8u64, 0xEEu8)
+    assert st.copy_encoded(mut small) == 24u64
+    for i in 0u64..small.len() { assert small[i] == 0xEEu8 }
+
+    let exact = std.Vec.filled(24u64, 0u8)
+    assert st.copy_encoded(mut exact) == 24u64
+    assert std.bytes.load_u32_le(exact, 0u64) == SEAM_MAGIC
+    assert std.bytes.load_u32_le(exact, 8u64) == 3u32
+
+    // Failed encode clears prior secret frame.
+    let _ = st.encode(SeamFrame {
+        seq: 4u32,
+        editor: .Some(EditorSync {
+            id: mk_id(5u64), revision: 1u64, rect: ui.Rect.new(0.0, 0.0, 40.0, 20.0),
+            selection_utf16: (0u32, 0u32),
+            text_color: ui.Color.clear(), tint_color: ui.Color.clear(),
+            flags: std.Flags16.of(EditorSync.Flag.Secret),
+            text: "topsecret",
+        }),
+    })?
+    assert st.encoded_has_secret
+    let bad = SeamFrame {
+        seq: 5u32,
+        scrolls: [ScrollSlot { id: ui.Id.none(), rect: ui.Rect.zero(), content_height: 0.0, offset_y: 0.0 }],
+    }
+    let bad_err: Option<SeamError> = try { let _ = st.encode(bad)?; .None } catch { e => .Some(e) }
+    assert bad_err == .Some(.InvalidId)
+    assert st.as_bytes().is_empty()
+    assert !st.encoded_has_secret
+
+    // Editor revision tracking.
+    let r1 = st.sync_editor_revision(mk_id(10u64), "a", .Plain)
+    assert r1 == 1u64
+    assert st.sync_editor_revision(mk_id(10u64), "a", .Plain) == 1u64
+    // Upgrading privacy on identical text keeps revision and marks secret.
+    assert st.sync_editor_revision(mk_id(10u64), "a", .Secret) == 1u64
+    assert st.last_editor_privacy is .Secret
+    // Late commit for a different field is ignored.
+    st.note_editor_commit(mk_id(99u64), "stale", .Plain)
+    assert st.sync_editor_revision(mk_id(10u64), "a", .Secret) == 1u64
+    // Host commit for the active field does not bump revision.
+    st.note_editor_commit(mk_id(10u64), "ab", .Secret)
+    assert st.sync_editor_revision(mk_id(10u64), "ab", .Secret) == 1u64
+    // App edit bumps revision.
+    assert st.sync_editor_revision(mk_id(10u64), "abc", .Secret) == 2u64
+    // Field change bumps revision.
+    assert st.sync_editor_revision(mk_id(11u64), "abc", .Plain) == 3u64
+    // Id.none() clears tracking.
+    assert st.sync_editor_revision(ui.Id.none(), "x", .Plain) == 0u64
+    assert st.editor_id.is_none()
+    // Commit after clear_editor is ignored (no active field).
+    st.note_editor_commit(mk_id(11u64), "late", .Plain)
+    assert st.last_editor_text.is_empty()
+    st.zeroize()
+    assert st.as_bytes().is_empty()
+
+    // Secret frame reserves its exact full length once before writing any byte,
+    // so trailing placeholder/alert payloads never trigger a post-secret resize.
+    let .Some(aid) = ui.AlertId.from_raw(7i32) else { assert false; return }
+    let big_ph = std.text.from_utf8_slice(std.Vec.filled(1024u64, 112u8))?
+    let big_msg = std.text.from_utf8_slice(std.Vec.filled(ui.ALERT_MAX_TEXT_BYTES, 109u8))?
+    let secret_frame = SeamFrame {
+        seq: 6u32,
+        editor: .Some(EditorSync {
+            id: mk_id(6u64), revision: 1u64, rect: ui.Rect.new(0.0, 0.0, 40.0, 20.0),
+            selection_utf16: (0u32, 0u32),
+            text_color: ui.Color.clear(), tint_color: ui.Color.clear(),
+            flags: std.Flags16.of(EditorSync.Flag.Secret),
+            text: "secret-value",
+            placeholder: move big_ph,
+        }),
+        alert: .Some(AlertSlot {
+            id: aid,
+            alert: ui.Alert { title: "Notice", message: move big_msg },
+        }),
+    }
+    let total = encoded_len(secret_frame)
+    let probe: Vec<u8> = []
+    probe.reserve(total)
+    let want_cap = probe.cap()
+    let fresh: Vec<u8> = []
+    SeamFrame.encode(secret_frame, mut fresh)?
+    assert fresh.len() == total
+    assert fresh.cap() == want_cap
+    fresh.zeroize()
+}
+
+test "Inbound decoders validate lengths, ids, ranges, finiteness, and UTF-8" {
+    let nan = std.f32.from_bits(0x7FC0_0000u32)
+
+    // EditorEdit with marked range.
+    let eb: Vec<u8> = []
+    eb.push_u64_le(77u64)
+    eb.push_u64_le(12u64)
+    eb.push_u32_le(1u32)
+    eb.push_u32_le(2u32)
+    eb.push_u32_le(0u32)
+    eb.push_u32_le(2u32)
+    eb.push_u32_le(1u32) // HAS_MARKED
+    eb.push_u32_le(2u32)
+    eb.push_str("ok")
+    let .Some(ed) = EditorEdit.decode(eb) else { assert false; return }
+    assert ed.field == mk_id(77u64) && ed.revision == 12u64
+    assert ed.selection_utf16 == (1u32, 2u32)
+    assert ed.marked_utf16 == .Some((0u32, 2u32))
+    assert ed.text == "ok"
+
+    // Reserved flag bit rejected.
+    eb.put_u32_le(32u64, 3u32)
+    assert EditorEdit.decode(eb) is .None
+    // Non-zero marked offsets when HAS_MARKED is clear rejected.
+    eb.put_u32_le(32u64, 0u32)
+    assert EditorEdit.decode(eb) is .None
+    // Clear marked offsets -> .None marked_utf16.
+    eb.put_u32_le(28u64, 0u32)
+    let .Some(ed2) = EditorEdit.decode(eb) else { assert false; return }
+    assert ed2.marked_utf16 is .None
+    // Invalid UTF-8 rejected.
+    eb[40u64] = 0xFFu8
+    assert EditorEdit.decode(eb) is .None
+    // Trailing byte rejected.
+    eb[40u64] = 111u8
+    eb.push(0u8)
+    assert EditorEdit.decode(eb) is .None
+
+    // ScrollSync.
+    let sb: Vec<u8> = []
+    sb.push_u64_le(9u64)
+    push_f32(mut sb, -24.0)
+    sb.push_u32_le(2u32)
+    sb.push_u32_le(5u32)
+    let .Some(ss) = ScrollSync.decode(sb) else { assert false; return }
+    assert ss.id == mk_id(9u64) && ss.offset_y == -24.0 && ss.phase is .Decelerating && ss.offset_revision == 5u32
+    sb.put_u32_le(12u64, 4u32)
+    assert ScrollSync.decode(sb) is .None
+    sb.put_u32_le(12u64, 0u32)
+    sb.put_u32_le(8u64, std.f32.to_bits(nan))
+    assert ScrollSync.decode(sb) is .None
+
+    // ViewportInsets (left, top, right, bottom, keyboard_height).
+    let ib: Vec<u8> = []
+    push_f32(mut ib, 1.0)
+    push_f32(mut ib, 59.0)
+    push_f32(mut ib, 2.0)
+    push_f32(mut ib, 34.0)
+    push_f32(mut ib, 300.0)
+    let .Some(vi) = ViewportInsets.decode(ib) else { assert false; return }
+    assert vi.left == 1.0 && vi.top == 59.0 && vi.right == 2.0 && vi.bottom == 34.0 && vi.keyboard_height == 300.0
+    ib.put_u32_le(16u64, std.f32.to_bits(-1.0))
+    assert ViewportInsets.decode(ib) is .None
+    ib.put_u32_le(16u64, std.f32.to_bits(nan))
+    assert ViewportInsets.decode(ib) is .None
+
+    // MenuAction.
+    let mb: Vec<u8> = []
+    mb.push_u64_le(55u64)
+    mb.push_u32_le(7u32)
+    let .Some(ma) = MenuAction.decode(mb) else { assert false; return }
+    assert ma.anchor == mk_id(55u64) && ma.item_id == 7u32
+    mb.put_u64_le(0u64, 0u64)
+    assert MenuAction.decode(mb) is .None
+    assert MenuAction.decode(mb[0u64..11u64]) is .None
+
+    // Inbound enum raw-tag round-trips and unknown-tag rejection.
+    for p in [ScrollSync.Phase.Idle, .Dragging, .Decelerating, .Programmatic] {
+        assert scroll_phase_from_raw(scroll_phase_tag(p)) == .Some(p)
+    }
+    assert scroll_phase_from_raw(4u32) is .None
+    for p in [NavPhase.Began, .Changed, .Committed, .Cancelled] {
+        assert NavPhase.from_raw(p.raw()) == .Some(p)
+    }
+    assert NavPhase.from_raw(4u32) is .None
+    for a in [EditorAction.Done, .Cancel, .StepMinus, .StepPlus, .ToggleSign] {
+        assert EditorAction.from_raw(a.raw()) == .Some(a)
+    }
+    assert EditorAction.from_raw(5u32) is .None
+}
+
+test "BloodSeamFrame decodes SeamFrame.encode bytes and BloodScrollProxy links and runs" {
+    if std.os.target_os() != 1u8 { return }
+
+    // Build a full SeamFrame with odd-length variable payloads so every trailing
+    // record (EditorSync, SheetSpec, AlertSlot) lands on an unaligned offset.
+    let .Some(sheet_id) = std.NonZeroU64.new(99u64) else { assert false; return }
+    let .Some(alert_id) = ui.AlertId.from_raw(42i32) else { assert false; return }
+    let frame = SeamFrame {
+        seq: 77u32,
+        flags: std.Flags16.of(SeamFrame.Flag.SyncTransaction).with(.HasEffects),
+        nav_depth: 3u16,
+        scrolls: [
+            ScrollSlot {
+                id: mk_id(11u64),
+                rect: ui.Rect.new(0.0, 44.0, 390.0, 700.0),
+                content_height: 1800.0,
+                offset_y: 120.5,
+                offset_revision: 5u32,
+                flags: std.Flags8.of(ScrollSlot.Flag.AlwaysBounceVertical)
+                    .with(.ScrollsToTop)
+                    .with(.ShowIndicator),
+                keyboard_dismiss: .Interactive,
+                top_inset: 8.0,
+                bottom_inset: 16.0,
+            },
+        ],
+        glass: [
+            GlassSlot {
+                id: mk_id(22u64),
+                group: .Some(7u32),
+                rect: ui.Rect.new(12.0, 60.0, 100.0, 44.0),
+                clip: .Some(ui.Rect.new(0.0, 0.0, 390.0, 844.0)),
+                corner_radius: 22.0,
+                tint: .Some(ui.Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }),
+                style: .Clear,
+                appearance: .Light,
+                flags: std.Flags8.of(GlassSlot.Flag.Interactive).with(.BlocksScroll),
+            },
+        ],
+        menus: [
+            MenuAnchor {
+                id: mk_id(33u64),
+                scroll_slot: .Some(mk_id(11u64)),
+                rect: ui.Rect.new(20.0, 80.0, 60.0, 32.0),
+                flags: std.Flags8.of(MenuAnchor.Flag.PrimaryTap),
+                menu_wire: [1u8, 2u8, 3u8], // 3 bytes -> forces unaligned EditorSync
+            },
+        ],
+        editor: .Some(EditorSync {
+            id: mk_id(44u64),
+            revision: 9u64,
+            rect: ui.Rect.new(16.0, 200.0, 358.0, 40.0),
+            selection_utf16: (1u32, 4u32),
+            max_bytes: 128u32,
+            font_pt: 16.0,
+            text_color: ui.Color { r: 0.0, g: 1.0, b: 0.0, a: 1.0 },
+            tint_color: ui.Color { r: 0.0, g: 0.0, b: 1.0, a: 1.0 },
+            keyboard: .Email,
+            return_key: .Send,
+            flags: std.Flags16.of(EditorSync.Flag.Secret).with(.ClearButton),
+            text: "s3cr3", // 5 bytes -> forces unaligned SheetSpec/AlertSlot
+            placeholder: "Email",
+            content_type: .Some("email"),
+            accessory_label: "OK",
+        }),
+        sheet: .Some(SheetSpec {
+            id: sheet_id,
+            detents: std.Flags8.of(SheetSpec.Detent.Medium).with(.Custom),
+            selected: .Some(.Custom),
+            custom_height: .Some(320.0),
+            flags: std.Flags8.of(SheetSpec.Flag.Grabber),
+        }),
+        alert: .Some(AlertSlot {
+            id: alert_id,
+            alert: ui.Alert {
+                title: "Delete?",
+                message: "Cannot undo.",
+                confirm: "Delete",
+                cancel: .Some("Keep"),
+                style: .Critical,
+                action: .Destructive,
+                replace: true,
+            },
+        }),
+    }
+    let wire: Vec<u8> = []
+    SeamFrame.encode(frame, mut wire)?
+
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let td = std.test.TempDir.with_prefix("ui_ios_seam_scroll")?
+        defer std.test.TempDir.close_quiet(move td)
+
+        let wire_path: str = td.join("frame.bin")?
+        std.sys.Fs.write(wire_path, wire)?
+        wire.zeroize()
+
+        // 1. Real iphonesimulator SDK compile & link of BloodSeamFrame.m + BloodScrollProxy.m.
+        let sdk_cmd = std.sys.command("xcrun")
+        for a in ["--sdk", "iphonesimulator", "--show-sdk-path"] { std.sys.arg(mut sdk_cmd, a) }
+        let sdk = std.sys.Process.run_status(sdk_cmd)?
+        if sdk.status is .Code(0) {
+            let sim_m: str = td.join("sim_link.m")?
+            let sim_bin: str = td.join("sim_link.bin")?
+            std.sys.write_text(sim_m,
+                "#import \"BloodScrollProxy.h\"\nint main(void) {\n    BloodSeamFrame *f = [BloodSeamFrame decodeBytes:NULL length:0];\n    BloodScrollProxy *p = [[BloodScrollProxy alloc] initWithSlotId:1];\n    return (f == nil && p.slotId == 1) ? 0 : 1;\n}\n"
+            )?
+            let sim_cmd = std.sys.command("xcrun")
+            for a in [
+                "--sdk", "iphonesimulator", "clang", "-std=c23", "-fobjc-arc",
+                "-Wall", "-Wextra", "-Wshadow", "-Werror",
+                "-target", "arm64-apple-ios17.4-simulator",
+                "-Ipkg/ui", "-Ipkg/ui/ios",
+                sim_m, "pkg/ui/ios/BloodSeamFrame.m", "pkg/ui/ios/BloodScrollProxy.m",
+                "-framework", "UIKit", "-framework", "QuartzCore",
+                "-framework", "CoreGraphics", "-framework", "Foundation",
+                "-o", sim_bin,
+            ] { std.sys.arg(mut sim_cmd, a) }
+            let sim_out = std.sys.Process.run_status(sim_cmd)?
+            std.test.assert_msg(sim_out.status is .Code(0), sim_out.stderr)
+        }
+
+        // 2. Host macOS execution: cross-language SeamFrame round-trip + malformed rejections
+        //    + headless BloodScrollProxy state-machine check (using a minimal UIKit stub).
+        let uikit_dir: str = td.join("UIKit")?
+        std.sys.Fs.create_dir_mode(uikit_dir, 448u32)?
+        let uikit_h: str = td.join("UIKit/UIKit.h")?
+        let stub_h: str = r#"#pragma once
+#import <Foundation/Foundation.h>
+#import <CoreGraphics/CoreGraphics.h>
+NS_ASSUME_NONNULL_BEGIN
+typedef struct { CGFloat top, left, bottom, right; } UIEdgeInsets;
+static inline UIEdgeInsets UIEdgeInsetsMake(CGFloat t, CGFloat l, CGFloat b, CGFloat r) { return (UIEdgeInsets){t, l, b, r}; }
+static inline BOOL UIEdgeInsetsEqualToEdgeInsets(UIEdgeInsets a, UIEdgeInsets b) { return a.top==b.top && a.left==b.left && a.bottom==b.bottom && a.right==b.right; }
+typedef NS_ENUM(NSInteger, UIScrollViewContentInsetAdjustmentBehavior) { UIScrollViewContentInsetAdjustmentNever = 2 };
+typedef NS_ENUM(NSInteger, UIScrollViewIndicatorStyle) { UIScrollViewIndicatorStyleDefault = 0 };
+typedef NS_ENUM(NSInteger, UIScrollViewKeyboardDismissMode) { UIScrollViewKeyboardDismissModeNone = 0, UIScrollViewKeyboardDismissModeOnDrag = 1, UIScrollViewKeyboardDismissModeInteractive = 2 };
+@interface NSValue (StubRect)
++ (NSValue *)valueWithCGRect:(CGRect)r;
+@property(nonatomic, readonly) CGRect CGRectValue;
+@end
+@interface UIColor : NSObject
+@property(class, nonatomic, readonly) UIColor *clearColor;
+@end
+@interface UIEvent : NSObject @end
+@interface UIView : NSObject
+@property(nonatomic) CGRect frame;
+@property(nonatomic, strong, nullable) UIColor *backgroundColor;
+@property(nonatomic) BOOL opaque;
+@property(nonatomic) BOOL multipleTouchEnabled;
+@property(nonatomic, weak, nullable) UIView *superview;
+- (instancetype)initWithFrame:(CGRect)frame;
+- (nullable UIView *)hitTest:(CGPoint)point withEvent:(nullable UIEvent *)event;
+- (BOOL)pointInside:(CGPoint)point withEvent:(nullable UIEvent *)event;
+- (CGPoint)convertPoint:(CGPoint)point toView:(nullable UIView *)view;
+- (void)touchesBegan:(NSSet *)touches withEvent:(nullable UIEvent *)event;
+- (void)touchesMoved:(NSSet *)touches withEvent:(nullable UIEvent *)event;
+- (void)touchesEnded:(NSSet *)touches withEvent:(nullable UIEvent *)event;
+- (void)touchesCancelled:(NSSet *)touches withEvent:(nullable UIEvent *)event;
+@end
+@interface UITouch : NSObject
+@property(nonatomic) CGPoint pt;
+- (CGPoint)locationInView:(nullable UIView *)view;
+@end
+@interface UIPanGestureRecognizer : NSObject
+@property(nonatomic) BOOL enabled;
+@end
+@class UIScrollView;
+@protocol UIScrollViewDelegate <NSObject>
+@optional
+- (void)scrollViewWillBeginDragging:(UIScrollView *)sv;
+- (void)scrollViewDidScroll:(UIScrollView *)sv;
+- (void)scrollViewDidEndDragging:(UIScrollView *)sv willDecelerate:(BOOL)decel;
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)sv;
+- (void)scrollViewDidEndScrollingAnimation:(UIScrollView *)sv;
+- (void)scrollViewDidScrollToTop:(UIScrollView *)sv;
+@end
+@interface UIScrollView : UIView
+@property(nonatomic, weak, nullable) id<UIScrollViewDelegate> delegate;
+@property(nonatomic) CGSize contentSize;
+@property(nonatomic) CGPoint contentOffset;
+@property(nonatomic) UIEdgeInsets contentInset;
+@property(nonatomic) UIEdgeInsets verticalScrollIndicatorInsets;
+@property(nonatomic) UIScrollViewContentInsetAdjustmentBehavior contentInsetAdjustmentBehavior;
+@property(nonatomic) UIScrollViewIndicatorStyle indicatorStyle;
+@property(nonatomic) UIScrollViewKeyboardDismissMode keyboardDismissMode;
+@property(nonatomic) BOOL delaysContentTouches, canCancelContentTouches, alwaysBounceVertical;
+@property(nonatomic) BOOL showsHorizontalScrollIndicator, showsVerticalScrollIndicator, scrollsToTop;
+@property(nonatomic, getter=isDragging) BOOL dragging;
+@property(nonatomic, getter=isDecelerating) BOOL decelerating;
+@property(nonatomic, strong, readonly) UIPanGestureRecognizer *panGestureRecognizer;
+- (void)setContentOffset:(CGPoint)off animated:(BOOL)animated;
+- (BOOL)touchesShouldCancelInContentView:(UIView *)view;
+@end
+NS_ASSUME_NONNULL_END
+"#
+        std.sys.write_text(uikit_h, stub_h)?
+
+        let drv_m: str = td.join("seam_scroll_test.m")?
+        let drv_bin: str = td.join("seam_scroll_test.bin")?
+        let drv_src: str = r#"#import <assert.h>
+#import "BloodScrollProxy.h"
+#include "ui_host_abi.h"
+
+@implementation NSValue (StubRect)
++ (NSValue *)valueWithCGRect:(CGRect)r { return [NSValue valueWithBytes:&r objCType:@encode(CGRect)]; }
+- (CGRect)CGRectValue { CGRect r = CGRectZero; [self getValue:&r]; return r; }
+@end
+@implementation UIColor
++ (UIColor *)clearColor { static UIColor *c; if (!c) c = [UIColor new]; return c; }
+@end
+@implementation UIEvent @end
+@implementation UITouch
+- (CGPoint)locationInView:(UIView *)view { (void)view; return _pt; }
+@end
+@implementation UIPanGestureRecognizer
+- (instancetype)init { if ((self = [super init])) _enabled = YES; return self; }
+@end
+@implementation UIView
+- (instancetype)initWithFrame:(CGRect)frame { if ((self = [super init])) _frame = frame; return self; }
+- (BOOL)pointInside:(CGPoint)p withEvent:(UIEvent *)e { (void)e; return p.x >= 0 && p.y >= 0 && p.x < _frame.size.width && p.y < _frame.size.height; }
+- (UIView *)hitTest:(CGPoint)p withEvent:(UIEvent *)e { return [self pointInside:p withEvent:e] ? self : nil; }
+- (CGPoint)convertPoint:(CGPoint)p toView:(UIView *)v { (void)v; return CGPointMake(p.x + _frame.origin.x, p.y + _frame.origin.y); }
+- (void)touchesBegan:(NSSet *)t withEvent:(UIEvent *)e { (void)t; (void)e; }
+- (void)touchesMoved:(NSSet *)t withEvent:(UIEvent *)e { (void)t; (void)e; }
+- (void)touchesEnded:(NSSet *)t withEvent:(UIEvent *)e { (void)t; (void)e; }
+- (void)touchesCancelled:(NSSet *)t withEvent:(UIEvent *)e { (void)t; (void)e; }
+@end
+@implementation UIScrollView
+- (instancetype)initWithFrame:(CGRect)frame { if ((self = [super initWithFrame:frame])) _panGestureRecognizer = [UIPanGestureRecognizer new]; return self; }
+- (void)setContentOffset:(CGPoint)off animated:(BOOL)animated { (void)animated; _contentOffset = off; [_delegate scrollViewDidScroll:self]; }
+- (BOOL)touchesShouldCancelInContentView:(UIView *)view { (void)view; return YES; }
+@end
+
+@interface SpyDelegate : NSObject <BloodScrollProxyDelegate>
+@property(nonatomic) int syncs, began, moved, ended, cancelled, willDrag;
+@property(nonatomic) BOOL captureNext;
+@property(nonatomic) CGFloat lastY;
+@property(nonatomic) uint32_t lastPhase, lastRev;
+@end
+@implementation SpyDelegate
+- (void)scrollProxy:(BloodScrollProxy *)p didSyncOffsetY:(CGFloat)y phase:(uint32_t)ph offsetRevision:(uint32_t)rev { (void)p; _syncs++; _lastY = y; _lastPhase = ph; _lastRev = rev; }
+- (void)scrollProxyWillBeginDragging:(BloodScrollProxy *)p { (void)p; _willDrag++; }
+- (BOOL)scrollProxy:(BloodScrollProxy *)p touchBegan:(UITouch *)t atStagePoint:(CGPoint)pt { (void)p; (void)t; (void)pt; _began++; return _captureNext; }
+- (void)scrollProxy:(BloodScrollProxy *)p touchMoved:(UITouch *)t atStagePoint:(CGPoint)pt { (void)p; (void)t; (void)pt; _moved++; }
+- (void)scrollProxy:(BloodScrollProxy *)p touchEnded:(UITouch *)t atStagePoint:(CGPoint)pt { (void)p; (void)t; (void)pt; _ended++; }
+- (void)scrollProxy:(BloodScrollProxy *)p touchCancelled:(UITouch *)t atStagePoint:(CGPoint)pt { (void)p; (void)t; (void)pt; _cancelled++; }
+@end
+
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        assert(argc == 2);
+        NSData *raw = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:argv[1]]];
+        assert(raw && raw.length > BLOOD_IOS_SEAM_HEADER_BYTES);
+        BloodSeamFrame *f = [BloodSeamFrame decodeBytes:raw.bytes length:raw.length];
+        assert(f != nil);
+        assert(f.seq == 77u && f.navDepth == 3u);
+        assert(f.flags == (BLOOD_IOS_SEAM_FLAG_SYNC_TRANSACTION | BLOOD_IOS_SEAM_FLAG_HAS_EFFECTS));
+        assert(f.scrolls.count == 1 && f.glass.count == 1 && f.menus.count == 1);
+
+        BloodScrollSlot *sc = f.scrolls[0];
+        assert(sc.slotId == 11u && sc.contentHeight == 1800.0f && sc.offsetY == 120.5f && sc.offsetRevision == 5u);
+        assert(sc.topInset == 8.0f && sc.bottomInset == 16.0f && sc.keyboardDismiss == BLOOD_IOS_KB_DISMISS_INTERACTIVE);
+
+        BloodGlassSlot *gl = f.glass[0];
+        assert(gl.slotId == 22u && gl.hasGroup && gl.groupId == 7u && gl.hasClip && gl.hasTint);
+        assert(gl.tint.r == 255 && gl.tint.g == 0 && gl.tint.b == 0 && gl.tint.a == 255);
+        assert(gl.style == BLOOD_IOS_GLASS_STYLE_CLEAR && gl.appearance == BLOOD_IOS_GLASS_APPEARANCE_LIGHT);
+        assert(gl.flags == (BLOOD_IOS_GLASS_FLAG_INTERACTIVE | BLOOD_IOS_GLASS_FLAG_BLOCKS_SCROLL));
+
+        BloodMenuAnchor *mn = f.menus[0];
+        assert(mn.anchorId == 33u && mn.scrollSlotId == 11u && !mn.hasClip && mn.menuWire.length == 3u);
+
+        BloodEditorSync *ed = f.editor;
+        assert(ed && ed.editorId == 44u && ed.revision == 9u && !ed.hasClip);
+        assert(ed.selectionFromUtf16 == 1u && ed.selectionToUtf16 == 4u && ed.maxBytes == 128u && ed.fontPt == 16.0f);
+        assert(ed.textColor.g == 255 && ed.tintColor.b == 255);
+        assert(ed.keyboard == BLOOD_IOS_KEYBOARD_EMAIL && ed.returnKey == BLOOD_IOS_RETURN_KEY_SEND);
+        assert(ed.flags == (BLOOD_IOS_EDITOR_FLAG_SECRET | BLOOD_IOS_EDITOR_FLAG_CLEAR_BUTTON));
+        assert([ed.text isEqualToString:@"s3cr3"] && [ed.placeholder isEqualToString:@"Email"]);
+        assert([ed.contentType isEqualToString:@"email"] && [ed.accessoryLabel isEqualToString:@"OK"]);
+        assert(![ed.description containsString:@"s3cr3"]);
+
+        BloodSheetSpec *sh = f.sheet;
+        assert(sh && sh.sheetId == 99u && sh.hasCustomHeight && sh.customHeight == 320.0f);
+        assert(sh.selectedDetent == BLOOD_IOS_DETENT_CUSTOM && sh.flags == BLOOD_IOS_SHEET_FLAG_GRABBER);
+        assert([sh matchesPresentationOf:sh] && ![sh matchesPresentationOf:nil]);
+
+        BloodAlertSlot *al = f.alert;
+        assert(al && al.alertId == 42 && [al.title isEqualToString:@"Delete?"]);
+        assert([al.message isEqualToString:@"Cannot undo."] && [al.confirm isEqualToString:@"Delete"] && [al.cancel isEqualToString:@"Keep"]);
+        assert(al.flags == (uint32_t)(UI_ALERT_STYLE_CRITICAL | UI_ALERT_DESTRUCTIVE | UI_ALERT_REPLACE));
+
+        // Malformed inputs rejected.
+        assert([BloodSeamFrame decodeBytes:NULL length:0] == nil);
+        assert([BloodSeamFrame decodeBytes:raw.bytes length:raw.length - 1] == nil);
+        NSMutableData *mut = [raw mutableCopy];
+        uint8_t extra = 0; [mut appendBytes:&extra length:1];
+        assert([BloodSeamFrame decodeBytes:mut.bytes length:mut.length] == nil); // trailing byte
+        mut = [raw mutableCopy]; ((uint8_t *)mut.mutableBytes)[0] ^= 1;
+        assert([BloodSeamFrame decodeBytes:mut.bytes length:mut.length] == nil); // bad magic
+        mut = [raw mutableCopy]; ((uint8_t *)mut.mutableBytes)[4] = 2;
+        assert([BloodSeamFrame decodeBytes:mut.bytes length:mut.length] == nil); // bad version
+        mut = [raw mutableCopy]; ((uint8_t *)mut.mutableBytes)[7] |= 0x80;
+        assert([BloodSeamFrame decodeBytes:mut.bytes length:mut.length] == nil); // unknown hdr flag
+        mut = [raw mutableCopy]; ((uint8_t *)mut.mutableBytes)[20] = 1;
+        assert([BloodSeamFrame decodeBytes:mut.bytes length:mut.length] == nil); // non-zero reserved
+        mut = [raw mutableCopy]; ((uint8_t *)mut.mutableBytes)[mut.length - 1] = 0xFF;
+        assert([BloodSeamFrame decodeBytes:mut.bytes length:mut.length] == nil); // invalid UTF-8
+        mut = [raw mutableCopy]; ((uint8_t *)mut.mutableBytes)[mut.length - 1] = 0x00;
+        assert([BloodSeamFrame decodeBytes:mut.bytes length:mut.length] == nil); // embedded NUL in alert
+        // Huge scroll_count in a tiny 24 B header rejected without over-allocating.
+        uint8_t tiny[24] = {0}; memcpy(tiny, raw.bytes, 24); tiny[14] = 0xFF; tiny[15] = 0xFF;
+        assert([BloodSeamFrame decodeBytes:tiny length:24] == nil);
+
+        // BloodScrollProxy state machine.
+        UIView *stage = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 390, 844)];
+        SpyDelegate *spy = [SpyDelegate new];
+        BloodScrollProxy *p = [[BloodScrollProxy alloc] initWithSlotId:sc.slotId];
+        p.stageView = stage;
+        p.proxyDelegate = spy;
+        [p applySlot:sc viewportHeight:844 safeBottom:34 keyboardBottom:300];
+        assert(spy.syncs == 0); // suppressed while applying
+        assert(p.contentOffset.y == 120.5 && p.lastOffsetRevision == 5u);
+        assert(p.contentSize.height == 1800.0 && p.contentInset.top == 8.0 && p.contentInset.bottom == 16.0);
+        assert(p.keyboardDismissMode == UIScrollViewKeyboardDismissModeInteractive);
+        assert(p.scrollsToTop && p.alwaysBounceVertical && p.showsVerticalScrollIndicator);
+        // maxY = 44 + 700 = 744; 844 - 300 = 544 -> bottomInset = 200.
+        assert(p.verticalScrollIndicatorInsets.bottom == 200.0);
+
+        p.modalPresented = YES; assert(!p.scrollsToTop);
+        p.modalPresented = NO;  assert(p.scrollsToTop);
+
+        // Blocking rect in stage space (12, 60, 100, 44) -> local (20, 20) is stage (20, 64).
+        p.blockingRects = @[[NSValue valueWithCGRect:gl.rect]];
+        assert(![p pointInside:CGPointMake(20, 20) withEvent:nil]);
+        assert([p pointInside:CGPointMake(200, 200) withEvent:nil]);
+
+        // Same revision does not overwrite live offset; active drag ignores new revision.
+        p.dragging = YES;
+        [p setContentOffset:CGPointMake(0, 250) animated:NO];
+        assert(spy.syncs == 1 && spy.lastY == 250 && spy.lastPhase == BLOOD_IOS_SCROLL_PHASE_DRAGGING && spy.lastRev == 5u);
+        sc.offsetY = 500; sc.offsetRevision = 6u;
+        [p applySlot:sc viewportHeight:844 safeBottom:34 keyboardBottom:0];
+        assert(p.contentOffset.y == 250 && p.lastOffsetRevision == 5u);
+        p.dragging = NO;
+        [p.delegate scrollViewDidEndDragging:p willDecelerate:NO];
+        assert(spy.lastPhase == BLOOD_IOS_SCROLL_PHASE_IDLE);
+        [p applySlot:sc viewportHeight:844 safeBottom:34 keyboardBottom:0];
+        assert(p.contentOffset.y == 500 && p.lastOffsetRevision == 6u);
+
+        // Pointer capture disables panGestureRecognizer until touch ends.
+        UITouch *t1 = [UITouch new]; t1.pt = CGPointMake(100, 100);
+        spy.captureNext = YES;
+        [p touchesBegan:[NSSet setWithObject:t1] withEvent:nil];
+        assert(spy.began == 1 && !p.panGestureRecognizer.enabled);
+        [p touchesEnded:[NSSet setWithObject:t1] withEvent:nil];
+        assert(spy.ended == 1 && p.panGestureRecognizer.enabled);
+
+        // Touch during deceleration suppresses tap forwarding.
+        p.decelerating = YES;
+        assert([p hitTest:CGPointMake(200, 200) withEvent:nil] == p);
+        p.decelerating = NO;
+        UITouch *t2 = [UITouch new]; t2.pt = CGPointMake(200, 200);
+        [p touchesBegan:[NSSet setWithObject:t2] withEvent:nil];
+        [p touchesEnded:[NSSet setWithObject:t2] withEvent:nil];
+        assert(spy.began == 1 && spy.ended == 1);
+        return 0;
+    }
+}
+"#
+        std.sys.write_text(drv_m, drv_src)?
+        let inc: str = td.join(".")?
+        let cc = std.sys.command("xcrun")
+        for a in [
+            "clang", "-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Wshadow", "-Werror",
+            "-I", inc, "-Ipkg/ui", "-Ipkg/ui/ios",
+            drv_m, "pkg/ui/ios/BloodSeamFrame.m", "pkg/ui/ios/BloodScrollProxy.m",
+            "-framework", "Foundation", "-framework", "CoreGraphics", "-framework", "QuartzCore",
+            "-o", drv_bin.clone(),
+        ] { std.sys.arg(mut cc, a) }
+        let cc_out = std.sys.Process.run_status(cc)?
+        std.test.assert_msg(cc_out.status is .Code(0), cc_out.stderr)
+
+        let run_cmd = std.sys.command(drv_bin)
+        std.sys.arg(mut run_cmd, wire_path)
+        let run_out = std.sys.Process.run_status(run_cmd)?
+        std.test.assert_msg(run_out.status is .Code(0), run_out.stderr)
+    }
+}

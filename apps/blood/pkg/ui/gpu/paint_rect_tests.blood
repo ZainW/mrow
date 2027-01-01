@@ -1,9 +1,9 @@
 namespace ui.paint_rect_tests
 
-fn ink() -> ui.Color { ui.Color { r: 0.25, g: 0.5, b: 1.0, a: 0.75 } }
+priv fn ink() -> ui.Color { ui.Color { r: 0.25, g: 0.5, b: 1.0, a: 0.75 } }
 
 @derive(Copy)
-struct Track { widgets: bool = false, extra: bool = false }
+priv struct Track { widgets: bool = false, extra: bool = false }
 
 priv fn track_draw(t: Track, mut v: ui.View<u64>) {
     let root = v.open_row("root", ui.Box {})
@@ -40,7 +40,7 @@ priv fn track_on(mut t: Track, move msg: u64, move cmds: ui.Cmds<u64>) -> ui.Cmd
     cmds
 }
 
-fn sample(w: f32) -> ui.LiveBox {
+priv fn sample(w: f32) -> ui.LiveBox {
     ui.LiveBox { fill: ink(), rect: .Some(ui.Rect.new(0.0, 0.0, w, 18.0)) }
 }
 
@@ -73,7 +73,7 @@ test "local paint matches laid out children, even when a memo shifts between liv
     assert std.perf.heap_allocs() == counts
 }
 
-struct Badge {}
+priv struct Badge {}
 
 priv fn badge_draw(b: Badge, mut v: ui.View<u64>) {
     let mark = ui.PaintRect { at: ui.Rect.new(-3.0, 1.0, 8.0, 5.0), fill: ink(), pin_y: .End }
@@ -146,7 +146,7 @@ priv fn premul_matches(got: simd<f16, 4>, expected: ui.Color, alpha: f32, eps: f
         && near(g[3u64].to_f32(), a, eps)
 }
 
-struct BorderMarkApp {
+priv struct BorderMarkApp {
     mark: ui.PaintRect
     opacity: f32 = 1.0
     as_widget: bool = false
@@ -304,7 +304,7 @@ test "PaintRect border visibility skips invisible marks, normalizes bad widths, 
 }
 
 @derive(Copy)
-struct GradBorderApp {
+priv struct GradBorderApp {
     border_w: f32 = 1.5
     border: Option<ui.Color> = .None
     rim_alpha: f32 = 0.0
@@ -398,7 +398,7 @@ test "gradient honors explicit Style.border and clear fallback with zero warm al
 }
 
 @derive(Copy)
-struct MaterialCase { slot: u32, w: f32 = 16.0, h: f32 = 12.0, clear_fill: bool = true, ok: bool = true }
+priv struct MaterialCase { slot: u32, w: f32 = 16.0, h: f32 = 12.0, clear_fill: bool = true, ok: bool = true }
 
 priv fn material_case_draw(c: MaterialCase, mut v: ui.View<u64>) {
     let root = v.open_row("root", ui.Box.fill())

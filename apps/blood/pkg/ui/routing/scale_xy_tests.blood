@@ -30,6 +30,12 @@ priv fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 1e-3
 }
 
+priv fn assert_rect(got: Option<ui.Rect>, want: ui.Rect, label: str) needs { std.test.Asserts } {
+    let assert .Some(r) = got
+    let ok = near(r.x, want.x) && near(r.y, want.y) && near(r.w, want.w) && near(r.h, want.h)
+    std.test.assert_msg(ok, label)
+}
+
 test "scale_xy: keeps ui.Style at 456 bytes and scales X independently" {
     assert std.mem.size_of<ui.Style>() == 456u64
     let app = BoxApp {}
@@ -44,12 +50,9 @@ test "scale_xy: keeps ui.Style at 456 bytes and scales X independently" {
     w.invalidate()
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, box_draw)
 
-    let .Some(pr) = w.rect_of(panel) else { assert false; return }
-    assert near(pr.x, 20.0) && near(pr.y, 100.0) && near(pr.w, 150.0) && near(pr.h, 300.0)
-    let .Some(rr) = w.rect_of(row) else { assert false; return }
-    assert near(rr.x, 20.0) && near(rr.y, 100.0) && near(rr.w, 120.0) && near(rr.h, 40.0)
-    let .Some(lr) = w.rect_of(leaf) else { assert false; return }
-    assert near(lr.x, 20.0) && near(lr.y, 100.0) && near(lr.w, 60.0) && near(lr.h, 20.0)
+    assert_rect(w.rect_of(panel), ui.Rect.new(20.0, 100.0, 150.0, 300.0), "panel")
+    assert_rect(w.rect_of(row), ui.Rect.new(20.0, 100.0, 120.0, 40.0), "row")
+    assert_rect(w.rect_of(leaf), ui.Rect.new(20.0, 100.0, 60.0, 20.0), "leaf")
 
     // Setting identity clears the entry and restores unscaled rects.
     assert w.eph.set_scale_xy(panel, 1.0, 1.0, 0.0, 0.0)
@@ -78,17 +81,12 @@ test "scale_xy: unclamped pivot and child counter-scale match sheet predictive b
 
     let want_px = 20.0 + 200.0 * (1.0 - sx) * 0.5
     let want_py = 100.0 + 300.0 * (1.0 - sy) * pivot_y
-    let .Some(pr) = w.rect_of(panel) else { assert false; return }
-    assert near(pr.x, want_px) && near(pr.y, want_py)
-    assert near(pr.w, 200.0 * sx) && near(pr.h, 300.0 * sy)
+    assert_rect(w.rect_of(panel), ui.Rect.new(want_px, want_py, 200.0 * sx, 300.0 * sy), "panel")
 
     // Direct children and grandchildren are counter-scaled to uniform `sx` around panel top.
-    let .Some(rr) = w.rect_of(row) else { assert false; return }
-    assert near(rr.x, want_px) && near(rr.y, want_py + 10.0 * sx)
-    assert near(rr.w, 160.0 * sx) && near(rr.h, 40.0 * sx)
-    let .Some(lr) = w.rect_of(leaf) else { assert false; return }
-    assert near(lr.x, want_px) && near(lr.y, want_py + 10.0 * sx)
-    assert near(lr.w, 80.0 * sx) && near(lr.h, 20.0 * sx)
+    let child_y = want_py + 10.0 * sx
+    assert_rect(w.rect_of(row), ui.Rect.new(want_px, child_y, 160.0 * sx, 40.0 * sx), "row")
+    assert_rect(w.rect_of(leaf), ui.Rect.new(want_px, child_y, 80.0 * sx, 20.0 * sx), "leaf")
     let .Some(r2) = w.rect_of(row2) else { assert false; return }
     assert near(r2.y, want_py + 50.0 * sx) && near(r2.h, 40.0 * sx)
 }
@@ -147,17 +145,13 @@ test "scale_xy mutations bump scroll_clock and repaint without invalidate" {
     assert near(r1.w, 100.0)
     assert w.a11y.scroll_clock == w.eph.scroll_clock
 
-    assert w.eph.set_scale_xy(panel, 0.75, 1.0, 0.0, 0.0)
-    assert w.eph.scroll_clock == c0 + 2u64
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, box_draw)
-    let .Some(r2) = w.rect_of(panel) else { assert false; return }
-    assert near(r2.w, 150.0)
-
-    assert w.eph.set_scale_xy(panel, 1.0, 1.0, 0.0, 0.0)
-    assert w.eph.scroll_clock == c0 + 3u64
-    let _ = w.step_with(app, mut sh, ui.OutlineText {}, box_draw)
-    let .Some(r3) = w.rect_of(panel) else { assert false; return }
-    assert near(r3.w, 200.0)
+    for (sx, step, want_w) in [(0.75f32, 2u64, 150.0f32), (1.0f32, 3u64, 200.0f32)] {
+        std.test.assert_msg(w.eph.set_scale_xy(panel, sx, 1.0, 0.0, 0.0), "set sx=${sx}")
+        std.test.assert_msg(w.eph.scroll_clock == c0 + step, "clock sx=${sx}")
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, box_draw)
+        let assert .Some(r) = w.rect_of(panel)
+        std.test.assert_msg(near(r.w, want_w), "width sx=${sx}")
+    }
 
     assert w.eph.set_scale_xy(panel, 0.5, 1.0, 0.0, 0.0)
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, box_draw)
@@ -231,10 +225,7 @@ test "scale_xy: preserves rotation pivot and isolates unscaled_origin from compo
     encode_gpu(w.slab.v.decl, w.slab.shown, .Dark, mut fb)
     assert rot_marker_anchor(fb) == .Some((0.25f32, 0.75f32))
     // Uniform self-only set_scale_xy still inverts around its own unclamped anchor (-0.5, 1.5).
-    let .Some((ux, uy)) = unscaled_origin(w.slab.v.decl, w.slab.shown, p_ix) else {
-        assert false
-        return
-    }
+    let assert .Some((ux, uy)) = unscaled_origin(w.slab.v.decl, w.slab.shown, p_ix)
     assert (ux - 20.0).abs() < 1e-3
     assert (uy - 100.0).abs() < 1e-3
 
@@ -345,17 +336,14 @@ test "emit_canvas_rec checks is_no_clip before scaling and drops non-finite scal
     // Non-finite scale or scale_y drops unclipped strokes without pushing a parent clip slot.
     w.slab.shown.presented[ovf_node] = ui.Rect.new(0.0, 0.0, 40.0, 40.0)
     w.slab.shown.clip[ovf_node] = ui.Rect.new(0.0, 0.0, 100.0, 100.0)
-    for bad in [std.f32.INFINITY, std.f32.NAN] {
-        w.slab.shown.scales[ovf_node] = bad
-        w.slab.shown.scales_y[ovf_node] = 1.0
+    let (inf, nan) = (std.f32.INFINITY, std.f32.NAN)
+    for (sx, sy) in [(inf, 1.0f32), (1.0f32, inf), (nan, 1.0f32), (1.0f32, nan)] {
+        w.slab.shown.scales[ovf_node] = sx
+        w.slab.shown.scales_y[ovf_node] = sy
         w.slab.shown.clips.clear()
         emit_canvas_rec(w.slab.v.decl, ovf_rec, 0u64, false, false, mut w.slab.shown)
-        assert w.slab.shown.live.len() == 0u64 && w.slab.shown.clips.len() == 0u64
-
-        w.slab.shown.scales[ovf_node] = 1.0
-        w.slab.shown.scales_y[ovf_node] = bad
-        emit_canvas_rec(w.slab.v.decl, ovf_rec, 0u64, false, false, mut w.slab.shown)
-        assert w.slab.shown.live.len() == 0u64 && w.slab.shown.clips.len() == 0u64
+        let empty = w.slab.shown.live.len() == 0u64 && w.slab.shown.clips.len() == 0u64
+        std.test.assert_msg(empty, "scale=(${sx}, ${sy})")
     }
 }
 
