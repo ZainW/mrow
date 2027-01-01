@@ -36,6 +36,7 @@ pub const RELEASES: str = r##"[
       "Mrow uses far less of the processor while an agent works in Ask.",
       "The Linux download is about 31 MB, down from 111 MB.",
       "On Linux, Mrow gives memory back when you move on from big pictures.",
+      "V marks the file on screen after you jump to a change and scroll or page away from it.",
       "A comment you post on a line shows up right away on GitHub and GitLab."
     ]
   },
