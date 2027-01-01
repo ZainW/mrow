@@ -1678,21 +1678,6 @@ static void shell_restore_traffic_lights(MacShell *s, NSWindow *win);
     [super otherMouseDown:e];
 }
 
-// The Edit menu's items picked with the pointer: the field with the keyboard takes them as the keys
-// they stand for, which reach it without the menu (menu_bar_perform_key skips Edit).
-- (void)pressCommand:(int32_t)key shift:(bool)shift {
-    BORROW_SHELL(s, self.shellHandle);
-    if (!s) return;
-    inbox_push(s, (HostEvent){ .kind = 7u, .mods = 1u | (shift ? 2u : 0u), .a = key, .t_ns = shell_now_ns(s) });
-    if (!s->headless) post_wakeup_event();
-}
-- (void)undo:(id)sender { (void)sender; [self pressCommand:'z' shift:false]; }
-- (void)redo:(id)sender { (void)sender; [self pressCommand:'z' shift:true]; }
-- (void)cut:(id)sender { (void)sender; [self pressCommand:'x' shift:false]; }
-- (void)copy:(id)sender { (void)sender; [self pressCommand:'c' shift:false]; }
-- (void)paste:(id)sender { (void)sender; [self pressCommand:'v' shift:false]; }
-- (void)selectAll:(id)sender { (void)sender; [self pressCommand:'a' shift:false]; }
-
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
     if (_trackingArea) {
@@ -2345,6 +2330,8 @@ static void say_sight(MacShell *s) {
     s->in_sight = seen;
     inbox_push(s, (HostEvent){ .kind = UI_EV_SIGHT, .a = seen, .t_ns = shell_now_ns(s) });
     if (!tl_live_poll.in_appkit_send) post_wakeup_event();
+}
+
 static const NSWindowButton kTrafficLightKinds[3] = {
     NSWindowCloseButton,
     NSWindowMiniaturizeButton,
@@ -2728,6 +2715,7 @@ static void notify_fullscreen_transition_failed(uint64_t handle, NSWindow *windo
         if (s && s->window == target) {
             s->entering_fullscreen = false;
             wake = shell_sync_fullscreen_toolbar(s, target) && !s->headless;
+            say_stands(s);
         }
     }
     if (wake) post_wakeup_event();
@@ -2742,6 +2730,7 @@ static void notify_fullscreen_transition_failed(uint64_t handle, NSWindow *windo
             s->entering_fullscreen = false;
             wake = shell_sync_fullscreen_toolbar(s, target) && !s->headless;
             (void)shell_apply_traffic_lights(s);
+            say_stands(s);
         }
     }
     if (wake) post_wakeup_event();
@@ -2763,8 +2752,12 @@ static void notify_fullscreen_transition_failed(uint64_t handle, NSWindow *windo
 }
 - (void)windowDidResize:(NSNotification *)n {
     [self windowDidMove:n];
+    NSWindow *target = n ? (NSWindow *)n.object : nil;
     BORROW_SHELL(s, self.shellHandle);
-    if (s && !s->in_live_resize) say_stands(s);
+    if (s) {
+        if (!s->in_live_resize) say_stands(s);
+        if (!target || s->window == target) (void)shell_apply_traffic_lights(s);
+    }
 }
 - (void)windowDidMove:(NSNotification *)n {
     (void)n;
@@ -2772,16 +2765,6 @@ static void notify_fullscreen_transition_failed(uint64_t handle, NSWindow *windo
     if (s) say_place(s);
 }
 - (void)windowDidEndLiveResize:(NSNotification *)n {
-    (void)n;
-    BORROW_SHELL(s, self.shellHandle);
-    if (s) say_stands(s);
-}
-- (void)windowDidEnterFullScreen:(NSNotification *)n {
-    (void)n;
-    BORROW_SHELL(s, self.shellHandle);
-    if (s) say_stands(s);
-}
-- (void)windowDidExitFullScreen:(NSNotification *)n {
     (void)n;
     BORROW_SHELL(s, self.shellHandle);
     if (s) say_stands(s);
@@ -2818,13 +2801,6 @@ static void notify_fullscreen_transition_failed(uint64_t handle, NSWindow *windo
         }
     }
     if (have) sync_close_menu_item(tabbed);
-}
-- (void)windowDidResize:(NSNotification *)n {
-    NSWindow *target = n ? (NSWindow *)n.object : nil;
-    BORROW_SHELL(s, self.shellHandle);
-    if (s && (!target || s->window == target)) {
-        (void)shell_apply_traffic_lights(s);
-    }
 }
 - (void)windowDidDeminiaturize:(NSNotification *)n {
     NSWindow *target = n ? (NSWindow *)n.object : nil;
