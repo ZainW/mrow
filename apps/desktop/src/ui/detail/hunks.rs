@@ -484,6 +484,38 @@ mod tests {
         assert_eq!(viewed_after(3, keys([Key::Down, Key::Down]), true), ["e.rs"], "the arrows, with nothing to scroll");
     }
 
+    /// Opens a comment box on the cursor's line and closes it, which lays the rows out again.
+    fn comment_and_cancel(rt: &mut Runtime<App>) {
+        for key in [Key::Enter, Key::Escape] {
+            rt.key(KeyEvent::from(key));
+            settle(rt);
+        }
+        assert!(rt.state.line_comment.is_none());
+    }
+
+    #[test]
+    fn a_key_that_scrolls_nothing_keeps_the_hunk_jumped_to_when_the_rows_are_laid_out_again() {
+        let _serial = crate::test_support::serial();
+        let short = viewed_after(
+            3,
+            |rt| {
+                keys([Key::Down])(rt);
+                comment_and_cancel(rt);
+            },
+            true,
+        );
+        assert_eq!(short, ["e.rs"], "v");
+        let mut rt = window(long);
+        rt.update(|s, tx| go(s, tx, Jump::Hunk(1, 0)));
+        settle(&mut rt);
+        press(&mut rt, "l");
+        let second = current(&rt.state).unwrap();
+        assert!(second.0 == 1 && second.1 > 0, "the second hunk of b.rs");
+        keys([Key::Down, Key::Down])(&mut rt);
+        comment_and_cancel(&mut rt);
+        assert_eq!(current(&rt.state), Ok(second), "what Ask, Comment and l go by");
+    }
+
     #[test]
     fn hunks_stay_within_a_commit_even_when_its_section_started_folded() {
         let _serial = crate::test_support::serial();
