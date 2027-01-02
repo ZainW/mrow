@@ -101,6 +101,27 @@ test "a commit keeps its message's first line as its title" {
     assert c.title == "Add paging" && c.body == "Cursor columns." && c.short() == "0123456"
 }
 
+test "a commit set reads and lands waiting commits in order" {
+    let first = Commit.new("1111", "one", Person.new("a", "A"), data.samples.now(), [data.samples.file("a.rs")])
+    let second = Commit.new("2222", "two", Person.new("a", "A"), data.samples.now(), [])
+    second.files_read = .Waiting
+    let third = Commit.new("3333", "three", Person.new("a", "A"), data.samples.now(), [])
+    third.files_read = .Waiting
+    let set = CommitSet.new([first, second, third])
+    assert set.read() == 1 && set.loading() && set.stands() == 2
+    assert set.spans[1].len() == 0 && set.spans[2].len() == 0
+    let landed = Commit.new("2222", "two", Person.new("a", "A"), data.samples.now(), [data.samples.file("b.rs"), data.samples.file("c.rs")])
+    set.land([landed])
+    assert set.read() == 2 && set.loading() && set.stands() == 3
+    assert set.files.len() == 3 && set.spans[1] == Range { start: 1, end: 3 }
+    assert set.owner == [0, 1, 1] && set.commits[1].files.is_empty()
+    assert set.commits[1].added == 2 && set.commits[1].removed == 2
+    let empty = Commit.new("3333", "three", Person.new("a", "A"), data.samples.now(), [])
+    set.land([empty, Commit.new("4444", "extra", Person.new("a", "A"), data.samples.now(), [])])
+    assert !set.loading() && set.read() == 3 && set.stands() == 3
+    assert set.commits.len() == 3 && set.spans[2].len() == 0
+}
+
 test "a set of names is sorted without repeats and says when it holds another" {
     let names = Names.of(["sam", "ann", "sam"])
     let want3: Vec<str> = ["ann", "sam"]

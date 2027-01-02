@@ -67,6 +67,7 @@ pub struct Prefs {
     pub experimental_shortcuts: bool = false,
     pub shortcuts: Map<str, str> = Map.new<str, str>(),
     pub experimental_find: bool = false,
+    pub experimental_commits_while_loading: bool = false,
     pub experimental_file_filter: bool = false,
     pub commit_marks: Map<str, Map<str, CommitMark>> = Map.new<str, Map<str, CommitMark>>(),
     pub known_requests: Names = Names.new(),

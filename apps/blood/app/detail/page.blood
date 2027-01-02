@@ -244,8 +244,13 @@ priv fn inputs_of(app: mrow.App, item: data.MergeRequest) -> Inputs {
 
 priv fn commits_version(app: mrow.App, id: str) -> u64 {
     let .Some(set) = data.loaded(app.store.commits, id) else { return 0 }
-    let h = set.files.len()
-    for c in set.commits { h = std.hash.fnv1a_from(h, std.bytes.of_str(c.sha)) }
+    let h = std.hash.mix64(set.files.len() ^ set.read().wrapping_mul(0x9e37_79b9) ^ (if set.early { 1u64 } else { 0u64 }))
+    for c in 0..set.commits.len() {
+        let commit = set.commits[c]
+        h = std.hash.fnv1a_from(h, std.bytes.of_str(commit.sha))
+        let state: u64 = match commit.files_read { .Whole => 0, .Capped => 1, .Failed(_) => 2, .Waiting => 3 }
+        h = std.hash.mix64(h ^ state ^ commit.added.wrapping_mul(31) ^ commit.removed.wrapping_mul(17) ^ set.spans[c].len().wrapping_mul(7))
+    }
     h
 }
 

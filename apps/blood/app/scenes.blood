@@ -19,7 +19,7 @@ pub fn names() -> Vec<str> {
         toast-stack toast-over-sheet toast-over-panel tooltip tooltip-custom update changes-filtered
         changes-filtered-thread changes-filtered-narrow changes-filter-open changes-exports changes-filtered-empty
         settings-experimental settings-shortcuts find-changes find-empty find-discussion big-diff big-diff-viewed
-        changes-tree-cursor changes-file-filter huge-diff commits commits-fresh commits-partial diff-context ask
+        changes-tree-cursor changes-file-filter huge-diff commits commits-fresh commits-partial commits-reading diff-context ask
         ask-chat ask-review hunk-ask ask-edit ask-edit-new ask-steer ask-comment ask-long ask-bench bench pipeline
         pipeline-mine pipeline-log-search whats-new whats-new-latest whats-new-inline whats-new-split
         whats-new-commits whats-new-revisit whats-new-threads whats-new-finish whats-new-accounts lightbox
@@ -165,7 +165,7 @@ pub fn setup_in(name: str, now: data.Date, move zone: time.TimeZone) -> Setup fa
         "find-changes" | "find-empty" | "find-discussion" => find(mut s),
         "big-diff" | "big-diff-viewed" | "changes-tree-cursor"
         | "changes-file-filter" | "huge-diff" => big(mut s, item),
-        "commits" | "commits-fresh" | "commits-partial" => commits(mut s, item),
+        "commits" | "commits-fresh" | "commits-partial" | "commits-reading" => commits(mut s, item),
         "diff-context" => context(mut s, item),
         "load-failed" | "ask" | "ask-chat" | "ask-review" | "hunk-ask" | "ask-edit" | "ask-edit-new"
         | "ask-steer" | "ask-comment" | "ask-long" | "ask-bench" => conversation(mut s),

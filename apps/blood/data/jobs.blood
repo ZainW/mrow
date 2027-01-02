@@ -50,6 +50,8 @@ pub enum Job {
     Diffs { item: MergeRequest, request: u64 }
     Threads { item: MergeRequest, request: u64 }
     Commits { item: MergeRequest, request: u64, crawl: u64, held: Names }
+    CommitList { item: MergeRequest, request: u64 }
+    CommitFiles { item: MergeRequest, request: u64, crawl: u64, commits: Vec<Commit> }
     CiJobs { item: MergeRequest, request: u64 }
     JobLog { key: str, item: MergeRequest, job: CiJob, request: u64 }
     Retry { item: MergeRequest, job: CiJob }
@@ -77,6 +79,8 @@ pub enum Landed {
     Diffs { id: str, request: u64, result: Result<Diffs, Failed> }
     Threads { id: str, request: u64, result: Result<Threads, Failed> }
     Commits { id: str, request: u64, result: Result<data.commits.Read, Failed> }
+    CommitList { id: str, request: u64, result: Result<data.commits.Read, Failed> }
+    CommitFiles { id: str, request: u64, result: Vec<Commit> }
     CiJobs { id: str, request: u64, result: Result<Vec<CiJob>, Failed> }
     JobLog { key: str, request: u64, result: Result<JobLog, Failed> }
     Retried { id: str, job: i64, name: str, was: PipelineStatus, result: Result<(), Failed> }
@@ -127,6 +131,8 @@ pub fn run_job(move job: Job) -> Landed
         .Diffs { item, request } => .Diffs { id: item.id.clone(), request, result: try item.forge.diffs(item) },
         .Threads { item, request } => .Threads { id: item.id.clone(), request, result: try item.forge.discussions(item) },
         .Commits { item, request, crawl, held } => .Commits { id: item.id.clone(), request, result: try item.forge.commits(item, held, crawl) },
+        .CommitList { item, request } => .CommitList { id: item.id.clone(), request, result: try item.forge.commit_list(item) },
+        .CommitFiles { item, request, crawl, commits } => .CommitFiles { id: item.id.clone(), request, result: item.forge.commit_files(item, move commits, crawl) },
         .CiJobs { item, request } => .CiJobs { id: item.id.clone(), request, result: try item.forge.jobs(item) },
         .JobLog { key, item, job: ci, request } => .JobLog { key, request, result: try item.forge.job_log(item, ci) },
         .Retry { item, job: ci } => .Retried { id: item.id.clone(), job: ci.id, name: ci.name.clone(), was: ci.status, result: try item.forge.retry_job(item, ci) },

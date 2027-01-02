@@ -78,6 +78,42 @@ test "the cache lets the oldest commits go" {
     assert cache.get("bbb").get()?.files.len() == 3000
 }
 
+test "a waiting list starts every commit waiting and the cache fills only its cached prefix" {
+    let listed = data.CommitList { commits: list(["1a", "2b", "3c"]).commits }
+    let read = waiting_list(listed)
+    for c in read.commits { assert c.files_read == .Waiting && c.files.is_empty() }
+    let cache = Cache.new()
+    cache.put("2b", data.CommitFiles { files: [data.samples.file("2b.rs")], capped: false })
+    let later = waiting_list(list(["1a", "2b", "3c"]))
+    let filled = cache.fill_cached(later.commits)
+    assert filled[0].files_read == .Waiting && filled[1].files_read == .Waiting && filled[2].files_read == .Waiting
+    let prefix = Cache.new()
+    prefix.put("1a", data.CommitFiles { files: [data.samples.file("1a.rs")], capped: true })
+    let ahead = waiting_list(list(["1a", "2b", "3c"]))
+    let got = prefix.fill_cached(ahead.commits)
+    assert got[0].files_read == .Capped && got[0].files.len() == 1
+    assert got[1].files_read == .Waiting && got[2].files_read == .Waiting
+    let waiting = Cache.new()
+    let one = waiting_list(list(["1a"]))
+    let filled_waiting = waiting.fill(one)
+    assert filled_waiting is .Some(_) && !waiting.has("1a")
+}
+
+test "a chunk of waiting commits is read in order and keeps a failure in its place" {
+    let count = std.sync.Shared.new_mutex(Count {})
+    defer std.sync.Shared.release_mutex(move count)
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, data.Crawl.Only(1), Reader(count) } {
+        let waiting = waiting_list(list(["3a", "2b", "1c"]))
+        let read = read_chunk(data.samples.request("1"), waiting.commits, 1)
+        assert read[0].files_read == .Whole && read[0].files[0].new_path == "3a.rs"
+        assert read[1].files_read == .Failed("HTTP 502") && read[1].files.is_empty()
+        assert read[2].files_read == .Capped && read[2].files[0].new_path == "1c.rs"
+        let one = waiting_list(list(["3a"]))
+        let stopped = read_chunk(data.samples.request("1"), one.commits, 0)
+        assert stopped[0].files_read == .Failed("Stopped.")
+    }
+}
+
 test "commits are read in order a few at a time" {
     let count = std.sync.Shared.new_mutex(Count {})
     defer std.sync.Shared.release_mutex(move count)

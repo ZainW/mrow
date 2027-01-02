@@ -1,0 +1,89 @@
+namespace data
+
+priv fn full_commits() -> Vec<Commit> {
+    let out: Vec<Commit> = []
+    for i in 0..7u64 {
+        out.push(Commit.new("sha$i", "Commit $i", Person.new("maya", "Maya Lind"), data.samples.now(), [data.samples.file("src/f$i.rs")]))
+    }
+    out.push(Commit.new("sha7", "Empty last commit", Person.new("maya", "Maya Lind"), data.samples.now(), []))
+    out
+}
+
+priv fn store_with(move item: MergeRequest, early: bool) -> Store {
+    let store = Store.new(Prefs { experimental_commits_while_loading: early, commits_mode: true }, time.TimeZone.utc())
+    store.offline = false
+    store.accounts.push(Account { forge: item.forge, open: [item.clone()] })
+    store.selected_id = .Some(item.id.clone())
+    store
+}
+
+priv fn request_of(store: Store, id: str) -> u64 { store.requests.lookup(commits_key(id)) ?? 0 }
+
+test "commits while loading off waits for the whole list" {
+    let item = data.samples.request("1")
+    let full = full_commits()
+    let store = store_with(item.clone(), false)
+    store.load_commits_if_needed(item)
+    assert store.jobs.len() == 1 && store.jobs[0] is .Commits { .. }
+    assert store.commits.get_view(item.id) is .Some(.Loading)
+    let request = request_of(store, item.id)
+    store.jobs = []
+    store.land(.Commits { id: item.id.clone(), request, result: .Ok(data.commits.Read { commits: full.clone(), cut: .Some(.Oldest) }) }, data.samples.now())
+    let set = data.loaded(store.commits, item.id).get()?
+    assert set.commits.len() == full.len() && !set.loading() && !set.early && set.cut == .Some(.Oldest)
+    assert store.jobs.is_empty()
+    assert store.set_commit_mark(item, full[0].sha.clone(), .Some(.Viewed))
+    assert store.commit_mark(item, full[0].sha.clone()) == .Some(.Viewed)
+}
+
+test "commits while loading on lands the list first then files in runs" {
+    let item = data.samples.request("1")
+    let full = full_commits()
+    let store = store_with(item.clone(), true)
+    store.load_commits_if_needed(item)
+    assert store.jobs.len() == 1 && store.jobs[0] is .CommitList { .. }
+    let request = request_of(store, item.id)
+    store.jobs = []
+    let listed = data.commits.waiting_list(data.CommitList { commits: full.clone(), cut: .Some(.Oldest) })
+    store.land(.CommitList { id: item.id.clone(), request, result: .Ok(listed) }, data.samples.now())
+    let set = data.loaded(store.commits, item.id).get()?
+    assert set.commits.len() == 8 && set.read() == 0 && set.loading() && set.early && set.stands() == 1
+    assert !store.set_commit_mark(item, full[0].sha.clone(), .Some(.Viewed))
+    assert store.commit_mark(item, full[0].sha.clone()) is .None
+    assert store.jobs.len() == 1 && store.jobs[0] is .CommitFiles { .. }
+    let first = if store.jobs[0] is .CommitFiles { commits, .. } { commits } else { [] }
+    assert first.len() == 6
+    store.jobs = []
+    store.land(.CommitFiles { id: item.id.clone(), request, result: full[0..6].to_vec() }, data.samples.now())
+    let set = data.loaded(store.commits, item.id).get()?
+    assert set.read() == 6 && set.loading() && set.stands() == 7
+    assert !store.set_commit_mark(item, full[6].sha.clone(), .Some(.Viewed))
+    assert store.jobs.len() == 1 && store.jobs[0] is .CommitFiles { .. }
+    let last = if store.jobs[0] is .CommitFiles { commits, .. } { commits } else { [] }
+    assert last.len() == 2
+    store.jobs = []
+    store.land(.CommitFiles { id: item.id.clone(), request, result: full[6..8].to_vec() }, data.samples.now())
+    let set = data.loaded(store.commits, item.id).get()?
+    assert set.read() == 8 && !set.loading() && set.early && set.stands() == 8
+    assert store.jobs.is_empty()
+    assert store.set_commit_mark(item, full[7].sha.clone(), .Some(.Viewed))
+    assert store.commit_mark(item, full[7].sha.clone()) == .Some(.Viewed)
+}
+
+test "a stopped commits crawl ignores late landings and clears its partial set" {
+    let item = data.samples.request("1")
+    let full = full_commits()
+    let store = store_with(item.clone(), true)
+    store.load_commits_if_needed(item)
+    let request = request_of(store, item.id)
+    store.jobs = []
+    let listed = data.commits.waiting_list(data.CommitList { commits: full.clone() })
+    store.land(.CommitList { id: item.id.clone(), request, result: .Ok(listed) }, data.samples.now())
+    assert data.loaded(store.commits, item.id) is .Some(_)
+    store.jobs = []
+    store.reload_commits(item)
+    assert data.loaded(store.commits, item.id) is .None
+    store.land(.CommitFiles { id: item.id.clone(), request, result: full[0..6].to_vec() }, data.samples.now())
+    assert data.loaded(store.commits, item.id) is .None
+    assert store.jobs.len() == 1 && store.jobs[0] is .CommitList { .. }
+}

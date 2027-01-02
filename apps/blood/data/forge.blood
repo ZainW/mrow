@@ -313,3 +313,12 @@ pub fn Forge.commits(f: Forge, item: MergeRequest, held: Names, crawl: u64) -> d
     let list = if f == .Gitlab { data.gitlab.list_commits(item)? } else { data.github.list_commits(item)? }
     provide { CommitReader.Live } { data.commits.with_files(item, list, held, crawl) }
 }
+
+pub fn Forge.commit_list(f: Forge, item: MergeRequest) -> data.commits.Read needs { Cli, std.tasks.Tasks, std.sys.Clock } fails { Failed } {
+    let list = if f == .Gitlab { data.gitlab.list_commits(item)? } else { data.github.list_commits(item)? }
+    data.commits.waiting_list(list)
+}
+
+pub fn Forge.commit_files(f: Forge, item: MergeRequest, move commits: Vec<Commit>, crawl: u64) -> Vec<Commit> needs { Cli, Crawl, std.tasks.Tasks, std.sys.Clock } {
+    provide { CommitReader.Live } { data.commits.read_chunk(item, commits, crawl) }
+}

@@ -298,6 +298,8 @@ pub enum FilesRead {
     Whole
     Capped
     Failed(str)
+    /// Its files haven't been read yet, which isn't the same as having none.
+    Waiting
 }
 
 @derive(Copy, Eq, Show)
@@ -355,6 +357,7 @@ pub struct CommitSet {
     pub spans: Vec<Range> = [],
     pub owner: Vec<u64> = [],
     pub cut: Option<Cut> = .None,
+    pub early: bool = false,
 }
 
 pub fn CommitSet.new(move commits: Vec<Commit>) -> CommitSet {
@@ -368,6 +371,42 @@ pub fn CommitSet.new(move commits: Vec<Commit>) -> CommitSet {
     }
     set.commits = commits
     set
+}
+
+/// How many commits from the first on have been read.
+pub fn CommitSet.read(set: CommitSet) -> u64 {
+    for c in 0..set.commits.len() {
+        if set.commits[c].files_read is .Waiting { return c }
+    }
+    set.commits.len()
+}
+
+/// Whether some commits' files are still to come. Nothing may mark a commit until then.
+pub fn CommitSet.loading(set: CommitSet) -> bool { set.read() < set.commits.len() }
+
+/// How many commits have a section in the diff.
+pub fn CommitSet.stands(set: CommitSet) -> u64 { std.num.min(set.read() + 1, set.commits.len()) }
+
+/// Puts these at `read()..`, appending their files.
+pub fn CommitSet.land(mut set: CommitSet, move read: Vec<Commit>) {
+    let at = set.read()
+    let room = set.commits.len().saturating_sub(at)
+    read.truncate(room)
+    if read.is_empty() { return }
+    let count = read.len()
+    for i in 0..count {
+        let c = at + i
+        let own: Vec<FileDiff> = std.mem.take(mut read[i].files)
+        let start: u64 = set.files.len()
+        for file in move own { set.files.push(file) }
+        let len: u64 = set.files.len() - start
+        let span = Range { start, end: start + len }
+        if c < set.spans.len() { set.spans[c] = span } else { set.spans.push(span) }
+        for _ in 0..len { set.owner.push(c) }
+        set.commits[c] = read[i].clone()
+    }
+    let end: u64 = set.files.len()
+    for i in at + count..set.spans.len() { set.spans[i] = Range { start: end, end } }
 }
 
 pub fn project_id(path: str) -> str {

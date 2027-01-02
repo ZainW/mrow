@@ -1111,6 +1111,91 @@ test "continue reading by a key goes on to all changes and from there to the lis
     }
 }
 
+priv fn Reader.land_commits(mut d: Reader, n: u64) needs { ui.WindowHost } {
+    let id = d.selected()
+    let full = mrow.fixtures.commits(d.app.wall)
+    let .Some(at) = d.app.store.commits.index_of_opt(id) else { return }
+    let all = d.app.store.commits.values_view_mut()
+    match move std.mem.replace(mut all[at], .Idle) {
+        .Loaded(set) => {
+            let from = set.read()
+            let end = std.num.min(from + n, full.len())
+            let landed: Vec<data.Commit> = full[from..end].to_vec()
+            set.land(move landed)
+            all[at] = .Loaded(set)
+        },
+        other => all[at] = other,
+    }
+    d.settle()
+}
+
+test "commits reading shows loading placeholders and waits for marks" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let app = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+        let _ = mrow.scenes.prepare(mut app, "commits-reading")?
+        let d = reader_of(move app, 1240.0)?
+        let id = d.selected()
+        let set: data.CommitSet = data.loaded(d.app.store.commits, id).get()?.to_owned()
+        assert set.read() == 2 && set.loading() && !set.early && set.stands() == 3
+        let .Some(page) = d.app.pages.page(id) else { assert false; return }
+        assert page.entries.section(2).is_some() && page.entries.section(3).is_none()
+        assert d.says("Marks wait until all commits have loaded.")
+        assert d.says("0 of 5 commits reviewed")
+        assert d.says("Loading…")
+        let loading_entry = "c90e5aa, feat: stream rows in batches with a cursor instead of loading the ledger, loading"
+        assert d.tree().any({ e => e.role == "button" && e.label == loading_entry })
+        let skips = d.tree().count({ e => e.role == "button" && e.label == "Skip this commit" })
+        assert skips == 4
+
+        d.acts { mut s, mut fx => mrow.detail.commits.on(mut s, .Go(3), mut fx) }
+        let said = d.app.store.take_said()
+        assert said.len() == 1 && said[0].text == mrow.detail.commits.STILL_LOADING
+        d.settle()
+        d.acts { mut s, mut fx => mrow.detail.commits.on(mut s, .Go(2), mut fx) }
+        assert d.app.store.take_said().is_empty()
+        d.settle()
+
+        let item = d.item()?
+        let sha = set.commits[0].sha.clone()
+        assert !d.app.store.set_commit_mark(item, sha, .Some(.Viewed))
+        assert d.app.store.commit_mark(item, sha) is .None
+        let _ = d.app.store.take_said()
+        d.acts { mut s, mut fx => mrow.detail.commits.on(mut s, .Go(0), mut fx) }
+        d.settle()
+        d.acts { mut s, _ => mrow.detail.commits.toggle_viewed(mut s, id) }
+        let said = d.app.store.take_said()
+        assert said.len() == 1 && said[0].text == mrow.detail.commits.MARKS_WAIT
+        assert d.app.store.commit_mark(item, sha) is .None
+        d.settle()
+
+        d.land_commits(1)
+        let set: data.CommitSet = data.loaded(d.app.store.commits, id).get()?.to_owned()
+        assert set.read() == 3 && set.loading() && set.stands() == 4
+        assert d.says("Marks wait until all commits have loaded.")
+        d.acts { mut s, mut fx => mrow.detail.commits.on(mut s, .Go(4), mut fx) }
+        assert d.app.store.take_said().len() == 1
+        d.settle()
+        d.acts { mut s, mut fx => mrow.detail.commits.on(mut s, .Go(3), mut fx) }
+        d.settle()
+        d.acts { mut s, _ => mrow.detail.commits.toggle_viewed(mut s, id) }
+        let said = d.app.store.take_said()
+        assert said.len() == 1 && said[0].text == mrow.detail.commits.STILL_LOADING
+        d.settle()
+
+        d.land_commits(2)
+        let set: data.CommitSet = data.loaded(d.app.store.commits, id).get()?.to_owned()
+        assert set.read() == 5 && !set.loading() && set.stands() == 5
+        assert !d.says("Marks wait until all commits have loaded.")
+        let _ = d.app.store.take_said()
+        d.acts { mut s, mut fx => mrow.detail.commits.on(mut s, .Go(0), mut fx) }
+        d.settle()
+        d.acts { mut s, _ => mrow.detail.commits.toggle_viewed(mut s, id) }
+        assert d.app.store.take_said().is_empty()
+        assert d.app.store.commit_mark(item, set.commits[0].sha.clone()) == .Some(.Viewed)
+        d.close()
+    }
+}
+
 test "a commit's title and message can be selected and copied" {
     provide { ui.WindowHost, std.sys.SystemFs } {
         let app = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)

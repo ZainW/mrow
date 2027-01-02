@@ -34,7 +34,7 @@ pub fn Entries.of_files(order: [u64], files: u64) -> Entries {
 pub fn Entries.of_commits(set: data.CommitSet, folded: [bool]) -> Entries {
     let out = Entries { seats: Vec.filled(set.files.len(), NO_SEAT), ranks: Vec.filled(set.files.len(), NO_SEAT) }
     let rank: u32 = 0
-    for c in 0..set.commits.len() {
+    for c in 0..set.stands() {
         out.list.push(.Section(c))
         if c < folded.len() && folded[c] { continue }
         for f in set.spans[c].start..set.spans[c].end {

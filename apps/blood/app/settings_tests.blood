@@ -209,6 +209,17 @@ test "an experiments commands are in the menu bar as soon as it is switched on" 
     }
 }
 
+test "show commits while they load is an experiment in settings" {
+    let t = trial("settings-experimental", 1240.0, 820.0)?
+    assert t.has("checkbox", "Show commits while they load")
+    assert t.seen().any({ e => e.description.contains("Marks wait until everything has loaded.") })
+    assert !t.app.store.prefs.experimental_commits_while_loading
+    tick_box(mut t, "Show commits while they load")
+    assert t.app.store.prefs.experimental_commits_while_loading
+    tick_box(mut t, "Show commits while they load")
+    assert !t.app.store.prefs.experimental_commits_while_loading
+}
+
 test "the arrows choose among the theme swatches" {
     let t = trial("settings-appearance", 1240.0, 820.0)?
     let themes = kit.theme_options(true)

@@ -35,7 +35,7 @@ pub enum Set { Tabs, Light, Dark }
 @derive(Copy, Eq)
 pub enum Check {
     Gitlab, Github, Drafts, Banners, AskEdit, AutoUpdate
-    Guided, TabReorder, SnoozeDate, LogSearch, Shortcuts, Insights, Spellcheck, Find, HoverCards, FileFilter, Windows, LineRanges, Pictures
+    Guided, TabReorder, SnoozeDate, LogSearch, Shortcuts, Insights, Spellcheck, Find, CommitsWhileLoading, HoverCards, FileFilter, Windows, LineRanges, Pictures
 }
 
 @derive(Eq)
@@ -167,7 +167,7 @@ priv fn is_on(p: data.Prefs, c: Check) -> bool {
         .AskEdit => p.ask_can_edit, .AutoUpdate => p.auto_update, .Guided => p.experimental_guided_review
         .TabReorder => p.experimental_tab_reorder, .SnoozeDate => p.experimental_snooze_date, .LogSearch => p.experimental_log_search
         .Shortcuts => p.experimental_shortcuts, .Insights => p.experimental_insights, .Spellcheck => p.experimental_spellcheck
-        .Find => p.experimental_find, .HoverCards => p.experimental_hover_cards, .FileFilter => p.experimental_file_filter
+        .Find => p.experimental_find, .CommitsWhileLoading => p.experimental_commits_while_loading, .HoverCards => p.experimental_hover_cards, .FileFilter => p.experimental_file_filter
         .Windows => p.experimental_windows, .LineRanges => p.experimental_line_ranges, .Pictures => p.experimental_image_diff
     }
 }
@@ -179,7 +179,7 @@ priv fn toggle(mut p: data.Prefs, c: Check) {
         .AskEdit => p.ask_can_edit = on, .AutoUpdate => p.auto_update = on, .Guided => p.experimental_guided_review = on
         .TabReorder => p.experimental_tab_reorder = on, .SnoozeDate => p.experimental_snooze_date = on, .LogSearch => p.experimental_log_search = on
         .Shortcuts => p.experimental_shortcuts = on, .Insights => p.experimental_insights = on, .Spellcheck => p.experimental_spellcheck = on
-        .Find => p.experimental_find = on, .HoverCards => p.experimental_hover_cards = on, .FileFilter => p.experimental_file_filter = on
+        .Find => p.experimental_find = on, .CommitsWhileLoading => p.experimental_commits_while_loading = on, .HoverCards => p.experimental_hover_cards = on, .FileFilter => p.experimental_file_filter = on
         .Windows => p.experimental_windows = on, .LineRanges => p.experimental_line_ranges = on, .Pictures => p.experimental_image_diff = on
     }
 }
@@ -900,7 +900,7 @@ priv fn updates(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, w: u64, roo
     }
 }
 
-const EXPERIMENTS: [(Check, str, str); 13] = [
+const EXPERIMENTS: [(Check, str, str); 14] = [
     (.Guided, "Checkpoints and function analysis",
         "Save a review checkpoint, compare two revisions and analyse changed functions, all read from your local clone. Start Reading and Continue Reading, the reading order and the author’s walkthrough are on for everyone."),
     (.TabReorder, "Reorder tabs by dragging",
@@ -913,6 +913,8 @@ const EXPERIMENTS: [(Check, str, str); 13] = [
     (.Spellcheck, "Check spelling in comments",
         "Marks misspelled words in the comments, review summaries, titles and descriptions you write, and leaves code alone. Questions to an agent aren’t checked. On Linux it needs Hunspell dictionaries installed."),
     (.Find, "Find in a review", "With a review open, Find searches its changes, comments or description instead of filtering the list."),
+    (.CommitsWhileLoading, "Show commits while they load",
+        "Shows a request’s commits as soon as they are listed and lets you start on the first ones while the rest load. Marks wait until everything has loaded."),
     (.HoverCards, "Previews on hover", "Rest the pointer on a request’s reference or someone’s picture in a review for a card of what Mrow already knows."),
     (.FileFilter, "Filter changed files", "Adds a field to a review’s Changes tab that narrows its file list to the paths you type. The diffs stay whole."),
     (.Windows, "Review windows",
