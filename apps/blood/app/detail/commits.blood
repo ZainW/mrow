@@ -64,11 +64,15 @@ priv fn toggle_mark(mut app: mrow.App, id: str, c: u64, want: data.CommitMark) {
     let _ = app.commits_open.remove("$id|$sha")
 }
 
+pub fn waiting(app: mrow.App) -> bool {
+    let .Some(id) = app.store.selected_id.clone() else { return false }
+    if !app.store.prefs.commits_mode { return false }
+    let .Some(set) = data.loaded(app.store.commits, id) else { return false }
+    set.loading()
+}
+
 pub fn waiting_strip(app: mrow.App, mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
-    let .Some(id) = app.store.selected_id.clone() else { return }
-    if !app.store.prefs.commits_mode { return }
-    let .Some(set) = data.loaded(app.store.commits, id) else { return }
-    if !set.loading() { return }
+    if !waiting(app) { return }
     mrow.detail.moved.strip(mut v, at, "marks-wait", MARKS_WAIT) { mut v =>
         mrow.detail.moved.strip_words(app, mut v, at, MARKS_WAIT, 0.0)
     }

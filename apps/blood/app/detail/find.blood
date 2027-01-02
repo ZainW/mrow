@@ -496,6 +496,7 @@ priv fn placeholder(tab: mrow.detail.Tab) -> str {
 priv fn strips_height(app: mrow.App, page: mrow.detail.Page, at: mrow.detail.At) -> f32 {
     let h: f32 = 0.0
     if app.store.item(page.id) is .Some(item) && app.store.changes_moved(item) { h += 36.0 }
+    if at.tab == .Changes && mrow.detail.commits.waiting(app) { h += 36.0 }
     h += std.num.min<u64>(3, app.drafts_save.unplaced(page.id).len()).to_f32() * 36.0
     if at.tab == .Changes && mrow.detail.filter.has_status(page) { h += 36.0 }
     h
@@ -517,7 +518,7 @@ pub fn bar(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: 
     let window = at.window
     let width: f32 = if at.room == .Tight { 300.0 } else { 340.0 }
     let total = f.found.total()
-    let y: f32 = if at.tab == .Changes && page.shows_diff() {
+    let y: f32 = if at.tab == .Changes {
         48.0 + strips_height(app, page, at) + mrow.detail.CHANGES_TOP + head_height(app, page, at) + 4.0
     } else { TOP }
     kit.find_bar(mut v, at.p, "find-bar", kit.FindBar {
