@@ -36,6 +36,84 @@ test "github comments stay in the hunks" {
     assert placed(s, "src/export/job.rs:40").is_none()
 }
 
+test "every scene has a polite live region, even behind a modal" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("to-review")?
+        let tree = mrow.atspi.scene_tree(MAIN, d.w, true, "Mrow")
+        assert tree.nodes.any({ n => n.role == .Status && n.aria.live == .Polite })
+        d.close()
+        let m = stage("submit-review")?
+        let modal = mrow.atspi.scene_tree(MAIN, m.w, true, "Mrow")
+        assert modal.nodes.any({ n => n.role == .Status && n.aria.live == .Polite })
+        m.close()
+    }
+}
+
+test "the live region says what was announced" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("to-review")?
+        d.app.store.show("Copied link")
+        d.settle()
+        let t = d.w.a11y.curr
+        let bytes = t.name_bytes()
+        let count: u64 = 0
+        let named = false
+        for n in t.nodes_slice() {
+            if n.role != .Status || n.aria.live != .Polite { continue }
+            count += 1
+            let from = n.label_at.to_u64()
+            let name = std.text.from_utf8_lossy(bytes[from..from + n.label_len.to_u64()])
+            if name == "Copied link" { named = true }
+        }
+        assert count == 1 && named
+        d.close()
+    }
+}
+
+priv fn live_words(d: Stage) -> str {
+    let t = d.w.a11y.curr
+    let bytes = t.name_bytes()
+    let out = ""
+    for n in t.nodes_slice() {
+        if n.role != .Status || n.aria.live != .Polite { continue }
+        let from = n.label_at.to_u64()
+        out = std.text.from_utf8_lossy(bytes[from..from + n.label_len.to_u64()])
+    }
+    out
+}
+
+test "a filter change is announced in the live region" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("big-diff")?
+        let .Some(chip) = d.named("button", "Hide tests, 7 files") else { assert false; return }
+        d.click(chip.rect[0].to_f32() + chip.rect[2].to_f32() * 0.5, chip.rect[1].to_f32() + chip.rect[3].to_f32() * 0.5)
+        assert live_words(d) == "7 files hidden"
+        d.close()
+    }
+}
+
+test "the review button says when its panel is folded" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("to-review")?
+        let .Some(button) = d.named("button", "Review, 3 pending comments") else { assert false; return }
+        assert button.expandable && !button.expanded
+        d.close()
+    }
+}
+
+test "filter chips and mine chips expose their off state" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("mine")?
+        let nodes = d.w.a11y.curr.nodes_slice()
+        assert nodes.any({ n => n.role == .ToggleButton && (n.flags & ui.CHECKED) == 0 })
+        assert nodes.any({ n => n.role == .ToggleButton && (n.flags & ui.CHECKED) != 0 })
+        d.close()
+        let b = stage("big-diff")?
+        assert b.w.a11y.curr.nodes_slice().any({ n => n.role == .ToggleButton && (n.flags & ui.CHECKED) == 0 })
+        b.close()
+    }
+}
+
 test "words typed while a comment is being sent stay in its box" {
     let s = App {}
     let key = data.DraftKey.Comment("a")

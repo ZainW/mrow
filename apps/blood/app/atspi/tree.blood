@@ -201,8 +201,8 @@ pub fn snapshot(window: u64, access: ui.engine.Access, bounds: ui.Rect, active: 
         rects.push(rect)
         parents.push(parent)
         if !modal.is_none() && s.id != modal && parent == 0 {
-            if s.id != kit.toasts_id() || !t.by_id.contains(modal.bits) { continue }
-            parent = modal.bits
+            if s.id == kit.toasts_id() && t.by_id.contains(modal.bits) { parent = modal.bits }
+            else if !(s.role == .Status && s.aria.live != .Off) { continue }
         }
         let n = node(s, sem.name_bytes(), rect, if active { access.focus } else { ui.Id.none() })
         if n.role == .Presentation { continue }

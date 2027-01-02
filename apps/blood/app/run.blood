@@ -195,7 +195,7 @@ priv fn paste_primary(mut app: App, mut r: ui.app.Runner<u64, Msg>, id: u64) nee
     r.restore_slot(ix, move slot)
 }
 
-priv fn apply(mut app: App, mut r: ui.app.Runner<u64, Msg>, access: Option<mrow.atspi.Line>, listening: bool) needs { ui.WindowHost, std.sys.Env, Native, desktop.Desk, std.sys.Fs, std.sys.Process } {
+priv fn apply(mut app: App, mut r: ui.app.Runner<u64, Msg>) needs { ui.WindowHost, std.sys.Env, Native, desktop.Desk, std.sys.Fs, std.sys.Process } {
     for p in move std.mem.take(mut app.picks) {
         if p.folder.is_empty() { p.folder = std.sys.Env.var("HOME") ?? "" }
         desktop.Desk.pick_folder(p)
@@ -215,7 +215,7 @@ priv fn apply(mut app: App, mut r: ui.app.Runner<u64, Msg>, access: Option<mrow.
             }
             .Announce(id, text) => if std.os.macos() {
                 let _ = r.with_window(id) { sh => { let _ = sh.a11y_announce(text, true) } }
-            } else if listening && access is .Some(line) { line.say(id,text) }
+            }
             .CopyCode(id, text) => {
                 let ok = false
                 let _ = r.with_window(id) { sh => ok = sh.clipboard_write(text) }
@@ -430,6 +430,7 @@ priv fn drive(mut app: App, mut r: ui.app.Runner<u64, Msg>, jobs: std.sync.Chann
             app.images.in_window(MAIN)
             if mrow.ask.settle(mut app) { changed = true }
             if std.mem.take(mut app.chat_view.announcement) is .Some(text) {
+                mrow.note_announcement(mut app, text.clone())
                 app.pending.push(.Announce(MAIN, move text))
             }
             if !decoder_started && (!app.images.pending.is_empty() || !app.images.reads.is_empty() || !app.images.decoding.is_empty()) {
@@ -449,7 +450,7 @@ priv fn drive(mut app: App, mut r: ui.app.Runner<u64, Msg>, jobs: std.sync.Chann
                 ask_tasks.push_linear(move io)
             }
             if !chat.dispatch(mut app.ask) { code = 2; break }
-            apply(mut app, mut r, access, reader.listening)
+            apply(mut app, mut r)
             submit(mut app, jobs)
             if changed { r.invalidate_all() }
             if std.os.target() is .MacOs {

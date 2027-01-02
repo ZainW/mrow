@@ -180,6 +180,13 @@ pub fn view(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>)
             if app.pipeline.tips.get_view(layout.window) is .Some(tips) && tips.target != 0 { kit.tips(mut v, p, tips) }
             else { kit.tips(mut v, p, app.tips) }
         }
+        let live = v.style(ui.Style { overlay: true })
+        v.col("live", ui.Box { w: .Fixed(1.0), h: .Fixed(1.0), style: live }) { mut v =>
+            if !app.announcement.is_empty() { v.describe_label(app.announcement) }
+            v.aria(ui.Aria { role: .Some(.Status), live: .Polite })
+            v.rect("dot", ui.Box { w: .Fixed(1.0), h: .Fixed(1.0) })
+            v.decorative()
+        }
         v.key(.Char('q'), ui.Mods { cmd: true }, .Quit)
     }
 }

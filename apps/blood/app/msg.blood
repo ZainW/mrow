@@ -272,6 +272,9 @@ pub fn on(mut app: App, move msg: Msg, mut fx: Fx) {
         .Tick => {}
         .Quit => fx.push(.Quit)
     }
+    for effect in fx.effects {
+        if effect is .Announce(id, text) && id == window { mrow.note_announcement(mut app, text) }
+    }
     mrow.panes.fit(mut app)
     mrow.sidebar.follow(mut app)
 }

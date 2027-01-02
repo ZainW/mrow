@@ -52,8 +52,14 @@ test "messages stack and one said again rings instead" {
         talk(mut d, ["Copied link", "Approved"])
         assert told(d) == ["Copied link", "Approved"]
         assert spot(d, pill(2)).y > spot(d, pill(1)).y
+        let t = d.w.a11y.curr
+        let bytes = t.name_bytes()
         let said: u64 = 0
-        for e in d.elements() { if e.role == "status" && e.label == "Approved" { said += 1 } }
+        for n in t.nodes_slice() {
+            if n.role != .Status || n.aria.live != .Off { continue }
+            let from = n.label_at.to_u64()
+            if std.text.from_utf8_lossy(bytes[from..from + n.label_len.to_u64()]) == "Approved" { said += 1 }
+        }
         assert said == 1
 
         assert d.node(pill(2).child("ring")).is_none()
@@ -510,6 +516,7 @@ test "the undo command takes back the newest message that offers it" {
         assert !is_held(d, ids[1]) && is_held(d, ids[0])
         assert told(d) == ["Copied link", "Muted this merge request", "Approved"]
         assert heard_aloud(mut d) == ["Undone"]
+        assert live_words(d) == "Undone"
         assert undo_listed(d).0 == "Undo Mute"
         run_command(mut d, .Undo)
         assert !is_held(d, ids[0])

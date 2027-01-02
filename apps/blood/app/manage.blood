@@ -381,10 +381,9 @@ pub fn title_field(s: mrow.App, item: data.MergeRequest, e: mrow.RequestEdit, mu
     let empty = data.is_blank(e.title)
     let wrong = if empty { "A ${item.forge.noun()} needs a title." } else { "" }
     v.col("title", ui.Box { w: .Fixed(w), h: .Hug, gap: 6.0 }) { mut v =>
-        let f = kit.Field { label: "Title of the ${item.forge.noun()}", placeholder: "Title", height: 48.0, ty, lead: prefix.clone(), invalid: empty, says: wrong.clone() }
+        let f = kit.Field { label: "Title of the ${item.forge.noun()}", placeholder: "Title", height: 48.0, ty, lead: prefix.clone(), invalid: empty, required: true, says: wrong.clone() }
         kit.text_input_marked(mut v, p, "edit-title", kit.Field { lead: "", ..f.clone() }, e.title, { move text => mrow.Msg.Manage(window, .Title(move text)) }, { mut v =>
             v.shared(TITLE_FIELD)
-            v.describe(ui.REQUIRED, "")
             v.on_key(.Enter, ui.Mods {}, .Manage(window, .Save))
             v.on_key(.Enter, ui.Mods { cmd: true }, .Manage(window, .Save))
             v.on_key(.Escape, ui.Mods {}, .Manage(window, .Cancel))
@@ -431,8 +430,9 @@ priv fn tip(s: mrow.App, mut v: ui.View<mrow.Msg>, w: u64, words: str) {
 
 priv fn star(s: mrow.App, mut v: ui.View<mrow.Msg>, p: kit.Pal, w: u64, person: data.Person, on: bool, stop: bool) {
     let title = if on { "Remove ${person.name} from favourites" } else { "Add ${person.name} to favourites" }
-    kit.chrome_button(mut v, p, "star-${person.username}", kit.ChromeButton { title: title.clone(), icon_size: 13.0, pointer_only: !stop
+    kit.chrome_button(mut v, p, "star-${person.username}", kit.ChromeButton { title: title.clone(), icon_size: 13.0
         icon: .Some(if on { kit.icons.STAR_FILL } else { kit.icons.STAR }) }, mrow.Msg.Manage(w, .Star(person.username.clone())))
+    if !stop { v.past_tab() }
     tip(s, mut v, w, title)
 }
 

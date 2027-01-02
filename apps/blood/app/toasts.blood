@@ -15,6 +15,7 @@ pub fn State.is_empty(s: State) -> bool { s.stack.items.len() == 0 }
 
 pub fn say(mut app: mrow.App, window: u64, move said: data.Said) {
     if !mrow.windows.swap(mut app, window) { return }
+    mrow.note_announcement(mut app, said.text.clone())
     app.pending.push(.Announce(window, said.text.clone()))
     let key = if said.undo is .Some(u) { "${said.text}\u{1f}${u.id}" } else { said.text.clone() }
     let id = app.toasts.stack.show_as(key, said.text, said.undo.is_some(), app.now)
@@ -93,6 +94,7 @@ priv fn take_back(mut s: mrow.App, id: u64) {
     let u = s.toasts.undos[i].1.clone()
     s.toasts.undos.retain { u => u.0 != id }
     if s.store.undo(u, s.wall) {
+        mrow.note_announcement(mut s, "Undone")
         s.pending.push(.Announce(s.front, "Undone"))
         if s.store.selected_id.clone() is .Some(row) { mrow.sidebar.reveal(mut s, row) }
     } else { s.store.show(MOVED_ON.clone()) }

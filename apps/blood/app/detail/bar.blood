@@ -207,7 +207,9 @@ priv fn review_button(app: mrow.App, page: Page, mut v: ui.View<mrow.Msg>, at: A
             v.row("button", ui.Box { w: if wide { .Hug } else { .Fixed(kit.ACTION_HEIGHT) }, h: .Fixed(kit.ACTION_HEIGHT), style: st, gap: 6.0, align: .Center,
                 justify: if wide { .Start } else { .Center }, pad: if wide { ui.Insets.xy(12.0, 0.0) } else { ui.Insets.all(0.0) } }) { mut v =>
                 v.press_scale(kit.ACTION_PRESS)
-                kit.press(mut v, send(at, .Review), label, if open { ui.EXPANDED } else { 0u8 }, mrow.actions.keys_label(app, .FinishReview))
+                let keys = mrow.actions.keys_label(app, .FinishReview)
+                let more = if open { keys } else if keys.is_empty() { "collapsed" } else { "collapsed, $keys" }
+                kit.press(mut v, send(at, .Review), label, if open { ui.EXPANDED } else { 0u8 }, more)
                 v.shared("review-button")
                 kit.icon(mut v, "i", kit.icons.BUBBLE_TEXT, 13.0, skin.ink)
                 if wide {

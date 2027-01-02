@@ -31,6 +31,9 @@ brought" near the end are the rest of those merges.
 - `view.blood`: `on_input` passes an event down the handlers of the same node in
   declaration order. A menu opener can pass pointer motion to a tip. The first
   `Send` or `Take` ends delivery; a node still has one input mark.
+- `view.blood`, `a11y.blood`: `View.describe_waiting` marks an unavailable control in a `Mark`
+  field of its own, so `ui.WAITING` no longer shares bit 128 with `ui.REQUIRED` and a required
+  field is not read as disabled.
 - `linux/wgpu_linux.c`: `blood_ui_gpu_diagnostics` lends the host a nonblocking pipe for
   adapter, device and surface reports, including callbacks on driver threads. Without
   a listener the host still prints to stderr. `app/diagnostics.blood` handles repeats,

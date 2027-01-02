@@ -198,6 +198,8 @@ pub struct App {
     pub now: u64 = 0
     pub next_refresh: u64 = 0
     pub pending: Vec<Effect> = []
+    /// The last words this window announced to a screen reader, in its polite live region.
+    pub announcement: str = ""
     /// Words just selected and the window they are in, for the primary selection of a desktop that
     /// has one (a middle click pastes them). The last of a turn is the one offered, once.
     pub selected: Option<(u64, str)> = .None

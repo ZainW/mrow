@@ -10,6 +10,7 @@ pub struct Field {
     pub lead: str = ""
     pub plain: bool = false
     pub invalid: bool = false
+    pub required: bool = false
     pub clear: bool = false
     pub end: f32 = 8.0
     pub says: str = ""
@@ -64,6 +65,7 @@ pub fn text_input_marked<Msg: std.Storable>(mut v: ui.View<Msg>, p: kit.Pal, key
         color: .Some(if value.is_empty() { p.tertiary } else { p.text })
     })
     v.field("f", shown, value, ui.FieldSpec { w: .Fill, h: .Fixed(std.num.min<f32>(f.height, std.num.max<f32>(f.ty.line_height() + 4.0, 20.0))), style: ink }, send)
+    if f.required { v.describe(ui.REQUIRED, "") }
     v.describe_label(f.label)
     if f.invalid || !f.says.is_empty() { v.description(if f.invalid && f.says.is_empty() { "invalid" } else { f.says }) }
     keys(mut v)

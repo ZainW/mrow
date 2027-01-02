@@ -121,7 +121,7 @@ priv fn Stage.action_state(d: Stage, key: str) -> (bool, bool) fails { Invalid }
     let .Some(id) = d.review_node(key) else { fail Invalid { message: "missing $key" } }
     let decl: view ui.engine.Decl = d.w.slab.v.decl
     let .Some(i) = decl.find(id) else { fail Invalid { message: "missing button for $key" } }
-    let disabled = decl.marks.any({ m => m.node == i && (m.flags & (ui.DISABLED | ui.WAITING)) != 0 })
+    let disabled = decl.marks.any({ m => m.node == i && ((m.flags & ui.DISABLED) != 0 || m.waiting) })
     (disabled, d.w.routing.displayed.tabs.any({ t => t.owner.key == id.bits }))
 }
 

@@ -89,6 +89,7 @@ pub struct Stage {
     pub tips: kit.Tips = kit.Tips {}
     pub snooze_date: mrow.snooze_date.State = mrow.snooze_date.State {}
     pub toasts: mrow.toasts.State = mrow.toasts.State {}
+    pub announcement: str = ""
     pub copied: Option<(str, u64)> = .None
     pub settings_open: bool = false
     pub inbox_open: bool = false
@@ -124,6 +125,7 @@ pub fn swap(mut s: mrow.App, window: u64) -> bool {
     std.mem.swap(mut s.tips, mut stage.tips)
     std.mem.swap(mut s.snooze_date, mut stage.snooze_date)
     std.mem.swap(mut s.toasts, mut stage.toasts)
+    std.mem.swap(mut s.announcement, mut stage.announcement)
     std.mem.swap(mut s.copied, mut stage.copied)
     std.mem.swap(mut s.settings_open, mut stage.settings_open)
     std.mem.swap(mut s.inbox_open, mut stage.inbox_open)
