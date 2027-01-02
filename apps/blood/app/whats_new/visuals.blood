@@ -112,10 +112,7 @@ priv fn example_row(mut v: ui.View<mrow.Msg>, p: kit.Pal, kind: data.releases.Vi
                 tab(mut v,p,"Hide Files")
             } else {
                 if i == 1 { mrow.components.filled_mark(mut v,"viewed",kit.icons.DISC,kit.icons.SMALL_CHECK,p.green,p.well,11.0) }
-                else {
-                    let st = v.style(ui.Style { radius: 5.5,border_w: 1.0,border: .Some(p.tertiary) })
-                    v.rect("unviewed",ui.Box { w: .Fixed(11.0),h: .Fixed(11.0),style: st })
-                }
+                else { kit.icon(mut v,"unviewed",kit.icons.PLAIN_CIRCLE,12.0,p.tertiary) }
                 kit.line(mut v,"name",if i == 1 { "export.rs" } else { "job.rs" },code,p.text,.Fill)
                 kit.label(mut v,"plus",if i == 1 { "+8" } else { "+1" },code,p.green)
                 kit.label(mut v,"minus",if i == 1 { "−2" } else { "−1" },code,p.removed)
