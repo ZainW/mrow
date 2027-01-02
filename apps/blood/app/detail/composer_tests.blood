@@ -167,7 +167,7 @@ test "words typed in any box while it was sent are still there when it lands" {
     assert s.editing == .Some(pending.clone())
 }
 
-test "escape clears a comment and ctrl+enter posts it" {
+test "escape leaves a comment draft in place and ctrl+enter posts it" {
     provide { ui.WindowHost, std.sys.SystemFs } {
         let d = mrow.stage("changes")?
         defer d.close()
@@ -177,14 +177,15 @@ test "escape clears a comment and ctrl+enter posts it" {
         d.typed("Hello")
         let key = data.DraftKey.Comment(d.selected())
         assert d.app.draft_text(key) == "Hello"
+        let focused = d.w.focused()
+        assert !focused.is_none()
         d.hit(.Escape)
         d.settle()
-        assert d.app.draft_text(key) == ""
-        d.typed("Send me")
+        assert d.app.draft_text(key) == "Hello" && d.w.focused() == focused
         d.press(.Enter, ui.Mods { cmd: true })
         assert d.app.store.busy.is_some() && d.app.store.jobs.is_empty()
         let .Some(action) = d.app.store.answer_send(.Ok(()), .Nothing, d.app.wall) else { assert false; return }
         let body = match action { .Comment { body } | .DraftComment { body } => body, _ => "" }
-        assert body == "Send me"
+        assert body == "Hello"
     }
 }

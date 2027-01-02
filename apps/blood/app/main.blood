@@ -181,6 +181,7 @@ priv fn start(args: Vec<str>) -> u8 needs { std.os.Libc, std.sys.Poll, std.sys.N
         a
     }
     let scene = mrow.scenes.prepare(mut app, opt.scene)?
+    app.headless = headless
     if offline && std.sys.Env.var("MROW_SCENE_REDUCED_MOTION") == .Some("1") { app.reduced = true }
     if read_only { app.only_read() }
     if opt.scene == "whats-new" && std.sys.Env.var("MROW_WHATS_NEW") is .Some(version) {

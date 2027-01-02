@@ -166,7 +166,7 @@ pub fn on(mut app: mrow.App, move m: Msg, mut fx: mrow.Fx) {
     match m {
         .OpenDiagram(key, in_thread, home) | .OpenPicture(key, in_thread, home) => pick(mut app, key, in_thread, home, mut fx)
         .Close => close(mut app, mut fx)
-        .Escape => close(mut app, mut fx)
+        .Escape => if app.lightbox.zoom.goal().scale > 1.0 { ease(mut app, Pose {}) } else { close(mut app, mut fx) }
         .Step(by, home) => {
             let .Some(g) = std.mem.take(mut app.lightbox.shown) else { return }
             if g.step(by) {

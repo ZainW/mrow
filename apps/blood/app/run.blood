@@ -202,7 +202,7 @@ priv fn apply(mut app: App, mut r: ui.app.Runner<u64, Msg>) needs { ui.WindowHos
     }
     let effects = std.mem.take(mut app.pending)
     for effect in move effects {
-        if app.offline && !(effect is .ScrollTo(_, _, _) | .Announce(_,_) | .MoveWindow(_) | .Quit) { continue }
+        if app.offline && !(effect is .ScrollTo(_, _, _) | .Announce(_,_) | .MoveWindow(_) | .Quit | .Copy(_, _) | .CopyCode(_, _) | .CopyImage(_, _) | .ViewerImage(_, _)) { continue }
         match move effect {
             .PastePrimary(id) => paste_primary(mut app, mut r, id)
             .ScrollTo(id, key, y) => scroll_to(mut r, id, key, y)

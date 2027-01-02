@@ -173,6 +173,7 @@ pub struct App {
     pub pipeline: mrow.pipeline.State = mrow.pipeline.State.new()
     pub clipboard_ticket: u64 = 0
     pub clipboard_window: u64 = MAIN
+    pub headless_clipboard: Option<Vec<u8>> = .None
     pub focused_log: Option<(str,ui.Id,f32)> = .None
     pub insights: Option<mrow.insights.State> = .None
     pub rest: mrow.rest.State = mrow.rest.State {}
@@ -188,6 +189,7 @@ pub struct App {
     pub main_hidden: bool = false
     pub reveal_token: Option<str> = .None
     pub offline: bool = false
+    pub headless: bool = false
     pub placement: data.window_frame.Moving = data.window_frame.Moving {}
     pub dark: bool = false
     pub system_dark: bool = false

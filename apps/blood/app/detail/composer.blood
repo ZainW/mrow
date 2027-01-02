@@ -73,8 +73,7 @@ pub fn review_action(s: mrow.App, key: data.DraftKey) -> ReviewAction {
 
 pub fn cancel(mut s: mrow.App, key: data.DraftKey) {
     match key {
-        .Comment(_) => { let _ = s.drafts.remove(key.clone()); }
-        .Summary(_) => return
+        .Comment(_) | .Summary(_) => return
         .Edit(_, _) | .Revise(_, _, _) => {
             let _ = s.drafts.remove(key)
             if s.editing == .Some(key.clone()) { s.editing = .None }

@@ -264,9 +264,12 @@ pub fn copy(mut app: mrow.App, mut fx: mrow.Fx) {
         let pixels = image.Image { w: p.w, h: p.h, pixels: p.pixels.clone() }
         supersede(mut app)
         let ticket = app.clipboard_ticket
-        if app.offline {
+        if app.offline && app.headless {
             match encode(pixels) {
-                .Ok(_) => { let _ = written(mut app, ticket, true) }
+                .Ok(bytes) => {
+                    app.headless_clipboard = .Some(move bytes)
+                    let _ = written(mut app, ticket, true)
+                }
                 .Err(reply) => { let _ = complete(mut app, ticket, reply) }
             }
         } else {
