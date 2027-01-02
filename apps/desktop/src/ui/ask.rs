@@ -2198,6 +2198,9 @@ mod tests {
         settle(&mut rt);
         assert!(!rt.state.ask_visible, "Escape closes the panel");
         assert_eq!(rt.state.ask.chat(&id).unwrap().draft.text, "Half a question", "and keeps what was typed");
+        let tree = rt.accessibility_tree();
+        let toggle = tree.nodes.iter().map(|(_, n)| n).find(|n| n.author_id() == Some("ask-toggle")).expect("the header toggle");
+        assert_eq!(toggle.is_selected(), None, "closed Ask is not selected");
 
         let mut rt = window(crate::scene_ask);
         rt.update(|_, tx| tx.focus("ask-close", true));

@@ -239,6 +239,7 @@ fn header(s: &App, p: &Pal, tab_kit: &Kit, cx: &Cx<App>) -> El {
                 .icon(&I::SPARK, 14.0)
                 .keys(actions::keys_for("ask"))
                 .on(s.ask_visible)
+                .selected(s.ask_visible)
                 .enabled(selected.is_some())
                 .build(p)
                 .help_open(held("ask-toggle"))
