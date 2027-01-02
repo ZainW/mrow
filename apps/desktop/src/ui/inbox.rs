@@ -219,11 +219,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let ids: Vec<String> = groups.into_iter().map(|Group { lead, .. }| lead.request.clone()).collect();
     let at = tx.focused().and_then(|key| ids.iter().position(|id| id == key));
     let go = |tx: &mut Tx, step: NavStep| {
-        let to = match (at, step) {
-            (None, NavStep::Up | NavStep::Down | NavStep::PageUp(_) | NavStep::PageDown(_)) => Some(0),
-            _ => step.target(at, ids.len(), false),
-        };
-        if let Some(to) = to.filter(|to| Some(*to) != at) {
+        if let Some(to) = landing(at, step, ids.len()).filter(|to| Some(*to) != at) {
             stand_on(tx, &ids[to]);
         }
         true
@@ -249,7 +245,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             tx.read_layout(SCROLL, move |_: &mut App, rect: Option<[f32; 4]>, tx: &mut Tx| {
                 let page = list_nav::page_size(rect.map_or(0.0, |rect| rect[3]), ROW_HEIGHT);
                 let step = if down { NavStep::PageDown(page) } else { NavStep::PageUp(page) };
-                if let Some(to) = step.target(at, ids.len(), false).filter(|to| Some(*to) != at) {
+                if let Some(to) = landing(at, step, ids.len()).filter(|to| Some(*to) != at) {
                     stand_on(tx, &ids[to]);
                 }
             });
@@ -264,6 +260,16 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             None => false,
         },
         _ => false,
+    }
+}
+
+/// Mark All Done sits above the list: Down/PageDown enter its first row, while Up/PageUp
+/// have nothing above the head to move to.
+fn landing(at: Option<usize>, step: NavStep, len: usize) -> Option<usize> {
+    match (at, step) {
+        (None, NavStep::Up | NavStep::PageUp(_)) => None,
+        (None, NavStep::Down | NavStep::PageDown(_)) => Some(0),
+        _ => step.target(at, len, false),
     }
 }
 
@@ -476,6 +482,29 @@ mod tests {
         assert_eq!(at(&rt), Some(0), "ArrowDown leaves Mark All Done for the first row");
         press(&mut rt, Key::Down);
         assert_eq!(at(&rt), Some(1), "and carries on through the list");
+    }
+
+    #[test]
+    fn up_and_page_up_from_the_inbox_head_stay_on_it_while_down_and_page_down_enter_the_rows() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(0);
+        let focus = |rt: &Runtime<App>| rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+        let head = |rt: &mut Runtime<App>| {
+            rt.update(|_, tx| tx.focus("mark-all-done", false));
+            frames(rt);
+            assert_eq!(focus(rt).as_deref(), Some("mark-all-done"));
+        };
+        for key in [Key::Up, Key::PageUp, Key::Text("k".into())] {
+            head(&mut rt);
+            press(&mut rt, key);
+            assert_eq!(focus(&rt).as_deref(), Some("mark-all-done"), "Up/PageUp stay on Mark All Done");
+            assert_eq!(at(&rt), None);
+        }
+        for key in [Key::Down, Key::PageDown, Key::Text("j".into())] {
+            head(&mut rt);
+            press(&mut rt, key);
+            assert_eq!(at(&rt), Some(0), "Down/PageDown enter the list at its first row");
+        }
     }
 
     #[test]
