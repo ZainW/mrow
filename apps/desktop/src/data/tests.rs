@@ -182,6 +182,18 @@ mod held_replies {
     }
 
     #[test]
+    fn every_verdict_says_so_when_the_store_is_offline() {
+        let _serial = crate::test_support::serial();
+        let (mut app, item) = app();
+        for verdict in Verdict::ALL {
+            app.store.toast = None;
+            let ticket = app.store.submit_review(&item, verdict, "Looks good.".into());
+            assert_eq!(app.store.finished.get(&ticket), Some(&false), "{verdict:?}");
+            assert_eq!(app.store.toast.as_deref(), Some(crate::data::store::OFFLINE), "{verdict:?}");
+        }
+    }
+
+    #[test]
     fn a_refused_held_reply_stays_in_its_box() {
         let _serial = crate::test_support::serial();
         let (mut app, item) = app();

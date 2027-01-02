@@ -212,6 +212,7 @@ impl ChromeButton {
             Some(w) => b.w(w),
             None => b,
         };
+        let b = if self.on { b.a11y_selected(true) } else { b };
         reach(p, b.key(self.key).h(CHROME_HEIGHT).radius(7.0).hover_group())
     }
 }
