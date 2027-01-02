@@ -35,19 +35,22 @@ pub struct Spy {
 
 priv fn starts() -> [(u64, u64); 2] { [(0, 0), (0, 0)] }
 
-priv fn same_file(a: (str, i64), b: (str, i64)) -> bool { a.0 == b.0 && a.1 == b.1 }
-
 priv fn moved(was: [(str, i64)], now: [(str, i64)], f: Option<u64>) -> Option<u64> {
     let at = f?
     if at >= was.len() { return .None }
+    let path: str = was[at].0.clone()
     let nth: u64 = 0
-    for i in 0..at { if same_file(was[i], was[at]) { nth += 1 } }
+    for i in 0..at { if was[i].0 == path { nth += 1 } }
     let seen: u64 = 0
     for i in 0..now.len() {
-        if same_file(now[i], was[at]) {
+        if now[i].0 == path {
             if seen == nth { return .Some(i) }
             seen += 1
         }
+    }
+    let digest: i64 = was[at].1
+    for i in 0..now.len() {
+        if now[i].0 == path && now[i].1 == digest { return .Some(i) }
     }
     .None
 }
