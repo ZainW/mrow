@@ -263,10 +263,6 @@ fn keys(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         copy(s, tx);
         return true;
     }
-    if matches!(ev.key, Key::Escape) {
-        close(s, tx);
-        return true;
-    }
     let m = ev.mods;
     if m.cmd || m.ctrl || m.alt || m.logo || m.shift {
         return false;
@@ -691,14 +687,40 @@ mod tests {
     }
 
     #[test]
-    fn escape_closes_the_viewer_even_after_zooming_in() {
+    fn escape_fits_a_zoomed_picture_first_and_then_closes_and_returns_focus() {
         let _serial = crate::test_support::serial();
-        let mut rt = viewer(crate::scene_lightbox);
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::data::prefs::set_ephemeral(Some(Default::default()));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), Env::new(true, 1.0));
+        rt.update(|s, _| crate::scene_lightbox_thread(s));
+        let mut trigger = None;
+        for _ in 0..600 {
+            rt.frame(1.0 / 60.0);
+            if let Some(button) =
+                rt.elements().into_iter().find(|e| e.role == "button" && e.label.as_deref().is_some_and(|label| label.starts_with("Open Image:")))
+            {
+                trigger = button.key.clone();
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let trigger = trigger.expect("an inline picture to open");
+        click(&mut rt, &trigger);
+        assert!(rt.state.lightbox.shown.is_some(), "the picture opens in the viewer");
         click(&mut rt, "image-preview-zoom-in");
         assert!(rt.state.lightbox.zoom.owns_escape(), "Zoom In leaves the picture zoomed");
         rt.key(KeyEvent::from(Key::Escape));
         frames(&mut rt);
-        assert!(rt.state.lightbox.shown.is_none(), "Escape closes the viewer instead of only fitting the picture");
+        assert!(rt.state.lightbox.shown.is_some(), "the first Escape fits the picture instead of closing");
+        assert!(!rt.state.lightbox.zoom.owns_escape(), "and the picture is back at fit");
+        rt.key(KeyEvent::from(Key::Escape));
+        frames(&mut rt);
+        assert!(rt.state.lightbox.shown.is_none(), "the second Escape closes the viewer");
+        assert_eq!(
+            rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key).as_deref(),
+            Some(trigger.as_str()),
+            "and the keyboard returns to the picture that opened it"
+        );
     }
 
     #[test]
