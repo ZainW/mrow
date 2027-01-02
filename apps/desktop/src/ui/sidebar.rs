@@ -235,6 +235,7 @@ fn mode_bar(s: &App, p: &Pal) -> El {
     for (index, (mode, count)) in entries.into_iter().enumerate() {
         let title = if count > 0 && mode != QueueMode::Done { format!("{} {count}", mode.title()) } else { mode.title().to_string() };
         let b = ChromeButton::new(format!("mode-{index}"), title).shown(drawn[index].clone()).style(Chrome::Text).pad(pad).on(store.mode == mode).build(p);
+        let b = if store.mode == mode { b.a11y_selected(true) } else { b };
         let command = format!("mode-{index}");
         let b = match your_move(mode, count) {
             Some(counted) => Tip::new(mode.title()).command(&command).row(counted.clone()).on(b.description(counted)),
@@ -1671,6 +1672,42 @@ mod tests {
         let mine = |key: &str| key == LIST || key == HEAD || key.starts_with("h-") || all.iter().any(|id| id == key);
         let issues: Vec<_> = rt.a11y_audit().into_iter().filter(|issue| issue.key.as_deref().is_some_and(mine)).collect();
         assert!(issues.is_empty(), "{issues:?}");
+    }
+
+    #[test]
+    fn the_active_mode_button_says_it_is_selected() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_mine);
+        assert!(states(&told(&rt, "mode-2")).contains(&"selected".to_string()));
+        for key in ["mode-0", "mode-1", "mode-3"] {
+            let said = states(&told(&rt, key));
+            assert!(!said.contains(&"selected".to_string()) && !said.contains(&"unselected".to_string()), "{key}: {said:?}");
+        }
+        rt.update(|s, _| s.store.set_mode(QueueMode::ToReview));
+        frames(&mut rt);
+        assert!(states(&told(&rt, "mode-0")).contains(&"selected".to_string()));
+        assert!(!states(&told(&rt, "mode-2")).contains(&"selected".to_string()));
+    }
+
+    #[test]
+    fn folded_mine_rows_expose_one_named_button_each() {
+        let _serial = crate::test_support::serial();
+        fn nameless(v: &rune::rune_json::Value, out: &mut Vec<String>) {
+            if v["role"] == "button" && v["name"].as_str().unwrap_or("").trim().is_empty() {
+                out.push(v["key"].as_str().unwrap_or("").to_string());
+            }
+            if let Some(children) = v["children"].as_array() {
+                for child in children {
+                    nameless(child, out);
+                }
+            }
+        }
+        for scene in [crate::scene_mine as fn(&mut App), crate::scene_mine_stack] {
+            let rt = window(scene);
+            let mut out = Vec::new();
+            nameless(&rt.accessibility_json(), &mut out);
+            assert!(out.is_empty(), "buttons with no name: {out:?}");
+        }
     }
 
     #[test]

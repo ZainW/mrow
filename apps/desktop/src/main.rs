@@ -1362,6 +1362,7 @@ fn scene_edit_request(s: &mut App) {
     let Some(id) = id else { return };
     s.edit_request(&id);
     if let Some(edit) = &mut s.request_edit {
+        edit.title.focused = true;
         edit.description = rune::TextEdit::new(
             "The v1 export endpoint has had no callers since March.\n\nThis removes the route, its handler and the tests that covered it. Clients on v1 get a 410 with a link to the v2 docs.",
         );
