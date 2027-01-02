@@ -980,7 +980,11 @@ mod tests {
         crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
         crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
         let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
-        rt.update(|s, _| crate::scene_edit_request(s));
+        rt.update(|s, _| crate::scene_mine(s));
+        frames(&mut rt);
+        let (x, y) = rt.find("edit-request").expect("the Edit button");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
         frames(&mut rt);
         let title = |rt: &Runtime<App>| rt.find_by_role("textbox", "Title of the merge request").expect("the title field");
         assert!(title(&rt).focused, "the title is ready for typing when the editor opens");
@@ -994,20 +998,16 @@ mod tests {
     }
 
     #[test]
-    fn the_edit_button_puts_the_caret_in_the_title() {
+    fn the_edit_command_puts_the_caret_in_the_title() {
         let _serial = crate::test_support::serial();
         crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
         crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
         let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
-        rt.update(|s, _| crate::scene_edit_request(s));
+        rt.update(|s, _| crate::scene_mine(s));
         frames(&mut rt);
-        rt.key(KeyEvent::from(Key::Escape));
+        rt.update(|s, tx| crate::ui::actions::dispatch(s, tx, "edit-title", edit_title));
         frames(&mut rt);
-        let (x, y) = rt.find("edit-request").expect("the Edit button");
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-        frames(&mut rt);
-        assert!(rt.find_by_role("textbox", "Title of the merge request").is_ok_and(|field| field.focused), "clicking Edit puts the caret in the title");
+        assert!(rt.find_by_role("textbox", "Title of the merge request").is_ok_and(|field| field.focused), "the Edit command puts the caret in the title");
     }
 
     #[test]
@@ -1022,8 +1022,11 @@ mod tests {
         let anchor = rect(&rt, REVIEWERS_BUTTON);
         let before = rect(&rt, "reviewer-picker");
         assert!(before[1] + before[3] <= anchor[1], "the picker starts above its button: {before:?} vs {anchor:?}");
-        rt.key(KeyEvent::from(Key::Text("marta".into())));
+        assert_eq!(rt.state.people_filter.text, "ma");
+        rt.key(KeyEvent::from(Key::Text("r".into())));
         frames(&mut rt);
+        assert_eq!(rt.state.people_filter.text, "mar");
+        assert!(rt.elements().iter().any(|e| e.role == "option"), "the query leaves a partial list of people");
         let after = rect(&rt, "reviewer-picker");
         assert!(after[3] < before[3], "the filtered list is shorter: {after:?} vs {before:?}");
         assert!(after[1] + after[3] <= anchor[1], "and it stays above its button: {after:?} vs {anchor:?}");

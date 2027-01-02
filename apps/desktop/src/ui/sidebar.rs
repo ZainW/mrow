@@ -234,8 +234,7 @@ fn mode_bar(s: &App, p: &Pal) -> El {
     let mut r = row().key("modes").w_full().px(inset).gap(gap).center_y().flex_wrap();
     for (index, (mode, count)) in entries.into_iter().enumerate() {
         let title = if count > 0 && mode != QueueMode::Done { format!("{} {count}", mode.title()) } else { mode.title().to_string() };
-        let b = ChromeButton::new(format!("mode-{index}"), title).shown(drawn[index].clone()).style(Chrome::Text).pad(pad).on(store.mode == mode).build(p);
-        let b = if store.mode == mode { b.a11y_selected(true) } else { b };
+        let b = ChromeButton::new(format!("mode-{index}"), title).shown(drawn[index].clone()).style(Chrome::Text).pad(pad).on(store.mode == mode).selected(store.mode == mode).build(p);
         let command = format!("mode-{index}");
         let b = match your_move(mode, count) {
             Some(counted) => Tip::new(mode.title()).command(&command).row(counted.clone()).on(b.description(counted)),
