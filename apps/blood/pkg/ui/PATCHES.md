@@ -10,10 +10,10 @@ struct or the 62 host calls, and the Windows host is as vendored. The Mac's has 
 Mac's host", and sections written before it that say the Mac's is untouched mean by that patch.
 "The tests", at the end, says what the suite's verdict is.
 
-The base is Blood v0.0.29. The copy was taken at `987f515b`, five commits after v0.0.19, and
-brought to v0.0.21, v0.0.22, v0.0.23, v0.0.24, v0.0.25, v0.0.26, v0.0.27, v0.0.28 and v0.0.29 by a three-way merge of each file. What
+The base is Blood v0.0.30. The copy was taken at `987f515b`, five commits after v0.0.19, and
+brought to v0.0.21, v0.0.22, v0.0.23, v0.0.24, v0.0.25, v0.0.26, v0.0.27, v0.0.28, v0.0.29 and v0.0.30 by a three-way merge of each file. What
 was never vendored stays out (Android, the web, the terminal, the examples, `desktop`, and
-0.0.21's `linux/a11y_linux.c`). A patch that 0.0.21, 0.0.22, 0.0.23, 0.0.24, 0.0.25, 0.0.26, 0.0.27, 0.0.28 or 0.0.29 does for
+0.0.21's `linux/a11y_linux.c`). A patch that 0.0.21, 0.0.22, 0.0.23, 0.0.24, 0.0.25, 0.0.26, 0.0.27, 0.0.28, 0.0.29 or 0.0.30 does for
 itself is gone from here and from this file: the pointer leaving a window, modifiers on presses
 and the wheel, cursor shapes, Compose and dead keys, a hidden Wayland window's swapchain, the
 frame's ceiling on triangles and strokes, the Linux glyph shape cache and scratch growth,
@@ -25,7 +25,7 @@ scrolling with the notched/precise latch, page-granularity wheel scaling, iOS sc
 resize touch, Unicode punctuation/Prepend word boundaries, the Windows 100/3 pt wheel lines,
 Wayland fractional scale and v6 preferred scale, colour emoji BGRA8 fallback, field undo grouping
 by edit kind and pause, and cursor marks from `View.cursor`/`Scene.cursor`.
-"What 0.0.29 brought", "What 0.0.28 brought", "What 0.0.27 brought", "What 0.0.26 brought", "What 0.0.24 and 0.0.25 brought", "What 0.0.23 brought", "What 0.0.21 brought that was changed or left out" and "What 0.0.22
+"What 0.0.30 brought", "What 0.0.29 brought", "What 0.0.28 brought", "What 0.0.27 brought", "What 0.0.26 brought", "What 0.0.24 and 0.0.25 brought", "What 0.0.23 brought", "What 0.0.21 brought that was changed or left out" and "What 0.0.22
 brought" near the end are the rest of those merges.
 
 - `view.blood`: `on_input` passes an event down the handlers of the same node in
@@ -1083,6 +1083,16 @@ back (`Mark.passes`, with the others). 0.0.21 begins an unanswered pruned probe 
 nothing left out; a probe that was never drawn because its node passes is not begun again
 (`step.blood`, `.AfterInputProbe`), which was one more draw for every turn of the wheel.
 `passes_wheel_tests.blood`. In Blood.
+
+## What 0.0.30 brought
+
+Upstream 0.0.30 is a focused compiler/toolchain and standard-package point release with no
+`std/` or `pkg/` signature changes and no changes to `pkg/ui`, `pkg/bgpu`, or `pkg/webgpu`.
+It brings ownership/constant/staged-build fixes, stricter rejection of rebinding a lent local
+while an inline slot borrow is live, `pkg/grammar` cumulative limits, `pkg/tar` ordered lookup,
+`pkg/walk` linear brace scanning, `pkg/grpc` buffer compaction, and a Clang 18+ floor on
+non-Windows AArch64. The local toolkit patches are unchanged; `workspace.blood` and
+`package.lock` move to 0.0.30.
 
 ## What 0.0.29 brought
 
