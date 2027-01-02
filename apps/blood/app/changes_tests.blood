@@ -1129,6 +1129,68 @@ priv fn Reader.land_commits(mut d: Reader, n: u64) needs { ui.WindowHost } {
     d.settle()
 }
 
+priv fn Reader.top_place(d: Reader) -> Option<(u64, u64)> {
+    let id = d.selected()
+    let .Some(diff) = d.app.kit_diff.of(id) else { return .None }
+    let (top, _) = diff.on_screen()
+    let .Some(row) = diff.row(top) else { return .None }
+    let .Some(page) = d.app.pages.page(id) else { return .None }
+    let .Some(f) = page.entries.file(mrow.detail.Seat { e: row.file() }) else { return .None }
+    let .Some(set) = data.loaded(d.app.store.commits, id) else { return .None }
+    if f < set.owner.len() { .Some((set.owner[f], f)) } else { .None }
+}
+
+priv fn Reader.land_commit(mut d: Reader, move commit: data.Commit) needs { ui.WindowHost } {
+    let id = d.selected()
+    let .Some(at) = d.app.store.commits.index_of_opt(id) else { return }
+    let all = d.app.store.commits.values_view_mut()
+    match move std.mem.replace(mut all[at], .Idle) {
+        .Loaded(set) => {
+            set.land([commit])
+            all[at] = .Loaded(set)
+        },
+        other => all[at] = other,
+    }
+    d.settle()
+}
+
+priv fn test_diff(path: str, move diff: str) -> data.FileDiff {
+    data.FileDiff { old_path: path.clone(), new_path: path.clone(), diff }.prepared()
+}
+
+test "landing another commit batch keeps a duplicate path in its own commit" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let app = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+        let _ = mrow.scenes.prepare(mut app, "commits-reading")?
+        let id = app.store.selected_id.clone() ?? ""
+        let who = data.Person.new("maya", "Maya Lindqvist")
+        let first = data.Commit.new("aaaa000000000000000000000000000000000000", "first job edit", who.clone(), data.samples.now(),
+            [test_diff("src/export/job.rs", "@@ -1,2 +1,2 @@\n-let a = 1;\n+let a = 2;\n")])
+        let second = data.Commit.new("bbbb000000000000000000000000000000000000", "second job edit", who.clone(), data.samples.now(),
+            [test_diff("src/export/job.rs", "@@ -1,2 +1,2 @@\n-let a = 2;\n+let a = 3;\n")])
+        let third = data.Commit.new("cccc000000000000000000000000000000000000", "more files", who.clone(), data.samples.now(), mrow.fixtures.big_diff(12, 80))
+        let waiting = data.Commit.new("dddd000000000000000000000000000000000000", "later batch", who.clone(), data.samples.now(), [])
+        waiting.files_read = .Waiting
+        let set = data.CommitSet.new([first, second, third, waiting])
+        app.store.commits.insert(id.clone(), .Loaded(set))
+        let d = reader_of(move app, 1240.0)?
+        let set: data.CommitSet = data.loaded(d.app.store.commits, id).get()?.to_owned()
+        let f: u64 = 0
+        for i in 0..set.files.len() { if set.files[i].path() == "src/export/job.rs" && set.owner[i] == 1 { f = i; break } }
+        assert set.owner[f] == 1 && set.files[f].path() == "src/export/job.rs"
+        mrow.detail.kit_diff.go(mut d.app, id, .File(f))
+        d.settle()
+        assert d.top_place() == .Some((1, f))
+        let later = data.Commit.new("dddd000000000000000000000000000000000000", "later batch", who.clone(), data.samples.now(),
+            [test_diff("src/export/batch.rs", "@@ -1 +1,2 @@\n+fn batch() {}\n")])
+        d.land_commit(move later)
+        let set: data.CommitSet = data.loaded(d.app.store.commits, id).get()?.to_owned()
+        assert set.read() == 4 && !set.loading()
+        assert d.top_place() == .Some((1, f))
+        d.close()
+    }
+}
+
 test "commits reading shows loading placeholders and waits for marks" {
     provide { ui.WindowHost, std.sys.SystemFs } {
         let app = App.new(data.Prefs {}, time.TimeZone.utc(), "", true)

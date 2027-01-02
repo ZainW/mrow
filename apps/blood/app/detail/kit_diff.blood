@@ -257,11 +257,28 @@ priv fn kept_of(s: Shown) -> Kept {
     Kept { entries: s.entries.clone(), names: s.names.clone(), folded, place }
 }
 
+priv fn same_file(a: (str, i64), b: (str, i64)) -> bool { a.0 == b.0 && a.1 == b.1 }
+
+/// Finds the same file among `now`, keeping duplicate paths across commits in their order.
+priv fn moved_file(was: [(str, i64)], now: [(str, i64)], f: u64) -> Option<u64> {
+    if f >= was.len() { return .None }
+    let nth: u64 = 0
+    for i in 0..f { if same_file(was[i], was[f]) { nth += 1 } }
+    let seen: u64 = 0
+    for i in 0..now.len() {
+        if same_file(now[i], was[f]) {
+            if seen == nth { return .Some(i) }
+            seen += 1
+        }
+    }
+    .None
+}
+
 priv fn now_of(kept: Kept, shown: Shown, e: u64) -> Option<u64> {
     let fresh = kept.names != shown.names
     let to: Option<mrow.detail.Seat> = match kept.entries.at(mrow.detail.Seat { e }) {
         .Some(.File(f)) => {
-            let f_now: Option<u64> = if !fresh { .Some(f) } else if f < kept.names.len() { shown.names.find_index({ n => n.0 == kept.names[f].0 }) } else { .None }
+            let f_now: Option<u64> = if !fresh { .Some(f) } else { moved_file(kept.names, shown.names, f) }
             if f_now is .Some(n) { shown.entries.seat(n) } else { .None }
         }
         .Some(.Section(c)) => if fresh { .None } else { shown.entries.section(c) }
