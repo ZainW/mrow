@@ -309,13 +309,26 @@ priv fn threads_loading(mut v: ui.View<mrow.Msg>, at: At) {
     }
 }
 
-priv fn failed(app: mrow.App, page: Page, mut v: ui.View<mrow.Msg>, at: At) {
+priv fn failed_said(app: mrow.App, page: Page, at: At) -> str {
     let what = listed(app, at.tab)
     let commits = at.tab == .Changes && app.store.prefs.commits_mode
     let error = if commits { failure(app.store.commits.get_view(page.id)) }
         else if at.tab == .Changes { failure(app.store.review_files(page.id)) }
         else { failure(app.store.discussions.get_view(page.id)) }
-    callout(mut v, at.p, "failed-card", "Couldn’t load the $what: $error", measure_of(at)) { mut v => again(mut v, at, "Try loading the $what again", send(at, .LoadAgain(at.tab))) }
+    "Couldn’t load the $what: $error"
+}
+
+pub fn failed_height(mut v: ui.View<mrow.Msg>, app: mrow.App, page: Page, at: At) -> f32 {
+    let width = measure_of(at)
+    let words = std.num.max(width - 52.0, 1.0)
+    let laid = kit.lay(mut v, failed_said(app, page, at), [], kit.sans(13.0, kit.REGULAR), kit.Wrap { width: words })
+    laid.height() + 60.0
+}
+
+priv fn failed(app: mrow.App, page: Page, mut v: ui.View<mrow.Msg>, at: At) {
+    let says = failed_said(app, page, at)
+    let what = listed(app, at.tab)
+    callout(mut v, at.p, "failed-card", says, measure_of(at)) { mut v => again(mut v, at, "Try loading the $what again", send(at, .LoadAgain(at.tab))) }
 }
 
 priv fn again(mut v: ui.View<mrow.Msg>, at: At, said: str, move msg: mrow.Msg) {

@@ -502,12 +502,17 @@ priv fn strips_height(app: mrow.App, page: mrow.detail.Page, at: mrow.detail.At)
     h
 }
 
-priv fn head_height(app: mrow.App, page: mrow.detail.Page, at: mrow.detail.At) -> f32 {
+priv fn head_height(mut v: ui.View<mrow.Msg>, app: mrow.App, page: mrow.detail.Page, at: mrow.detail.At) -> f32 {
     let rows = page.rows[at.tab.index()].view_of()
-    let (from, _) = page.listed_rows()
+    let to = if page.shows_diff() {
+        let (from, _) = page.listed_rows()
+        std.num.min(from, rows.len())
+    } else { rows.len() }
     let h: f32 = 0.0
-    for i in 0..std.num.min(from, rows.len()) {
-        h += mrow.detail.apart_height(app, page, mrow.detail.At { i, ..at })
+    for i in 0..to {
+        let me = mrow.detail.At { i, ..at }
+        if rows[i] == .Failed { h += mrow.detail.failed_height(mut v, app, page, me) }
+        else { h += mrow.detail.apart_height(app, page, me) }
     }
     h
 }
@@ -519,7 +524,7 @@ pub fn bar(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: 
     let width: f32 = if at.room == .Tight { 300.0 } else { 340.0 }
     let total = f.found.total()
     let y: f32 = if at.tab == .Changes {
-        48.0 + strips_height(app, page, at) + mrow.detail.CHANGES_TOP + head_height(app, page, at) + 4.0
+        48.0 + strips_height(app, page, at) + mrow.detail.CHANGES_TOP + head_height(mut v, app, page, at) + 4.0
     } else { TOP }
     kit.find_bar(mut v, at.p, "find-bar", kit.FindBar {
         label: "Find in review", placeholder: placeholder(at.tab), width, right: RIGHT, y, query: f.query.clone()

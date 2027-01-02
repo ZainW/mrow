@@ -208,6 +208,16 @@ pub fn summary(app: mrow.App, page: mrow.detail.Page) -> str {
     std.text.join(said, " · ")
 }
 
+pub fn all_hidden_height(page: mrow.detail.Page) -> f32 {
+    let filter = page.filter
+    let kinds: u64 = 0
+    for c in data.file_category.CATEGORIES { if filter.count(c) > 0 { kinds += 1 } }
+    let h = 56.0 + 13.0 * 1.25 + 14.0 + kit.ACTION_HEIGHT
+    if kinds > 0 { h += 6.0 + 12.0 * 1.25 }
+    if page.placed.on_hidden > 0 { h += 6.0 + 12.0 * 1.25 }
+    h
+}
+
 pub fn all_hidden(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
     let p = at.p
     let filter = page.filter
