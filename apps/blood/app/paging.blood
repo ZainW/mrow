@@ -69,7 +69,9 @@ pub fn step(mut s: mrow.App, id: u64, mut scene: ui.Scene<mrow.Msg>) -> Option<(
     if !s.paging.any({ pair => pair.0 == id }) { return .None }
     defer { s.paging.retain { pair => pair.0 != id } }
     let all = scrollers(scene)
-    let k = round(all, scene, scene.focused()) ?? under(all, scene, scene.eph.pointer_x, scene.eph.pointer_y) ?? first(all, scene)?
+    let diff = mrow.detail.kit_diff.list_id()
+    let k = round(all, scene, scene.focused()) ?? under(all, scene, scene.eph.pointer_x, scene.eph.pointer_y)
+        ?? all.find_index({ one => one.id == diff }) ?? first(all, scene)?
     let one: view Scroller = all[k]
     let at = one.at
     for (window, key) in s.paging {

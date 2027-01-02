@@ -71,15 +71,23 @@ test "Escape in Insights, What’s New and the reviewer picker hands the keyboar
     }
 }
 
-test "Escape in Ask's box lets go of the keyboard and leaves what was typed" {
+test "Escape in Ask's box closes Ask and leaves what was typed" {
     provide { ui.WindowHost, std.sys.SystemFs } {
         let d = stage("ask")?
         d.focus(mrow.ask.composer_id())
         d.typed("why")
         d.hit(.Escape)
-        assert d.w.focused().is_none() && d.app.ask_visible
-        d.typed("j")
+        assert !d.app.ask_visible && d.w.focused().is_none()
         assert d.app.ask.chat(d.selected()) is .Some(c) && c.draft == "why"
+        d.close()
+    }
+}
+
+test "escape closes an open Ask panel even before its box has the keyboard" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("ask")?
+        d.hit(.Escape)
+        assert !d.app.ask_visible
         d.close()
     }
 }

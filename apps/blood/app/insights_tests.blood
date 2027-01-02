@@ -327,6 +327,7 @@ test "a queue that has not loaded says so and claims nothing of it" {
     defer w.close()
     let status = page().child("insights-unloaded")
     let why = status.child("why")
+    assert said(w,status) == "The GitLab queue hasn’t loaded yet, so there is nothing to count."
     assert said(w,status,true) == "status"
     assert "${said(w,why)}${said(w,why,true)}" == "The GitLab queue hasn’t loaded yet, so there is nothing to count."
     for key in ["waiting","who","mine-row","pace-row","colophon"] { assert w.rect_of(page().child("insights-$key")).is_none() }

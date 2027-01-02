@@ -90,6 +90,7 @@ priv fn order(app: mrow.App, c: Changes) -> Result<Vec<u64>, str> {
         if app.spies.get_view(c.id) is .Some(spy) {
             on = if spy.hunks.aimed() is .Some(h) && h.0 < set.owner.len() { set.owner[h.0] } else { spy.commit_aimed ?? spy.commit ?? 0 }
         }
+        if on < set.commits.len() && set.commits[on].files_read is .Waiting { return .Err(mrow.detail.commits.STILL_LOADING) }
         let out: Vec<u64> = []
         if on < set.spans.len() { for f in set.spans[on].start..set.spans[on].end { out.push(f) } }
         return .Ok(out)

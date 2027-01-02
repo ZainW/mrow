@@ -140,7 +140,11 @@ pub fn poll(mut s: mrow.App) -> bool {
     let (changed,wake) = t.tick(s.now.to_f64()/1.0e9)
     if t.said != t.chapter {
         t.said = t.chapter
-        if t.demo_kind() is .Some(d) { s.pending.push(.Announce(mrow.MAIN,d.chapters()[t.chapter].caption.clone())) }
+        if t.demo_kind() is .Some(d) {
+            let said = d.chapters()[t.chapter].caption.clone()
+            mrow.note_announcement(mut s, said.clone())
+            s.pending.push(.Announce(mrow.MAIN, said))
+        }
     }
     s.whats_new = .Some(move t)
     if wake is .Some(at) {

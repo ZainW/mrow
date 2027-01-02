@@ -64,7 +64,7 @@ test "fingers move a review directly, coast on lift, and stop after a hold or un
     }
 }
 
-test "the body of a sheet eases a notch and rebounds from a pull at the top" {
+test "the body of a sheet eases a notch and clamps a pull at the top" {
     provide { ui.WindowHost, std.sys.SystemFs } {
         let d = stage_on(stage_app("whats-new-long")?, 1024.0, 560.0)?
         defer d.close()
@@ -75,7 +75,7 @@ test "the body of a sheet eases a notch and rebounds from a pull at the top" {
         let x = r.x + 30.0
         let y = r.y + 30.0
         d.quick(.Wheel { x, y, dy: -48.0, phase: .Began, precise: true })
-        assert std.f32.abs(d.w.scroll_of(id) + 24.26) < 0.1
+        assert d.w.scroll_of(id) == 0.0
         d.quick(.Wheel { x: -1.0, y: -1.0, dy: 0.0, phase: .Ended, precise: true })
         d.tick(900)
         assert d.w.scroll_of(id) == 0.0
@@ -109,3 +109,25 @@ test "turns that arrive together before a picture all count, though the row unde
         }
     }
 }
+
+test "a wheel clamps at the ends of a review without leaving a gap" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("big-diff")?
+        defer d.close()
+        d.w.prefer(.Full)
+        d.wait(500)
+        d.quick(.Wheel { x: 800.0, y: 500.0, dy: -600.0, phase: .Changed, precise: true })
+        d.wait(300)
+        assert offset(d) == 0.0
+        d.hit(.End)
+        d.wait(500)
+        let id = d.app.store.selected_id.clone().get()?
+        let page = d.app.kit_diff.of(id).get()?
+        let end = page.total() - page.view
+        assert std.f32.abs(offset(d) - end) < 0.25
+        d.quick(.Wheel { x: 800.0, y: 500.0, dy: 600.0, phase: .Changed, precise: true })
+        d.wait(300)
+        assert std.f32.abs(offset(d) - end) < 0.25
+    }
+}
+

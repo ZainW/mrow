@@ -131,8 +131,9 @@ test "an event reads as an option with its place in the list" {
         let .Some(row) = event_row(d, "cli#42") else { assert false; return }
         assert row.label == "Ines replied to you. ${all[index].lead.subject}, cli#42 on GitHub. New commits, new"
         assert d.place_of(row) == (index + 1, all.len())
-        let inside = d.inside(row)
-        assert inside == ["Mark Done"]
+        assert d.inside(row).is_empty()
+        let .Some(active) = event_row(d, all[0].lead.reference) else { assert false; return }
+        assert d.inside(active) == ["Mark Done"]
         let earlier = d.app.store.news_count()
         let .Some(done) = event_row(d, all[earlier].lead.reference) else { assert false; return }
         assert d.place_of(done) == (earlier + 1, all.len())
@@ -140,6 +141,21 @@ test "an event reads as an option with its place in the list" {
         let caption = d.under(mrow.inbox.list_id()).filter({ e => e.label == "New" })
         assert caption.len() == 1 && caption[0].role == "group"
         assert d.place_of(caption[0]) == (0, 0)
+        d.close()
+    }
+}
+
+test "only a visible Mark Done button is in the tree" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("inbox")?
+        d.app.inbox.focused = false
+        d.app.inbox.at = .None
+        d.settle()
+        let count: u64 = 0
+        for n in d.w.a11y.curr.nodes_slice() {
+            if n.role == .Button && d.w.a11y.speak(n.id).starts_with("Mark Done, button") { count += 1 }
+        }
+        assert count == 0
         d.close()
     }
 }
@@ -258,5 +274,18 @@ test "opening the inbox over settings closes them as their own close does" {
         let news = d.app.store.news_count()
         assert declared(d.w, if news > 0 { "Inbox, $news new" } else { "Inbox" }) == ui.EXPANDED
         d.close()
+    }
+}
+
+test "arrow down moves from Mark All Done into the list" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = inbox_stage("to-review", 0)?
+        defer d.close()
+        d.focus(mrow.inbox.bell_id())
+        d.hit(.Enter)
+        assert d.app.inbox_open && d.w.focused() == mrow.inbox.all_done_id()
+        d.hit(.Down)
+        assert d.w.focused() == mrow.inbox.list_id()
+        assert event_at(d) == 0
     }
 }

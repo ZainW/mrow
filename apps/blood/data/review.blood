@@ -14,6 +14,8 @@ pub const AUTO_MERGE_MOVED: str = "New changes arrived, so auto-merge wasn’t t
 
 pub const NO_HEAD: str = "Mrow doesn’t know which commit it would merge. Refresh, then try again."
 
+pub const OFFLINE: str = "This is an offline scene, so nothing was sent."
+
 pub fn pending_elsewhere(forge: data.Forge) -> str {
     "Your pending comments were written on a different commit from the one you’ve read, so your approval wasn’t sent. Send them with Comment, then approve the ${forge.noun()}."
 }

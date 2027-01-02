@@ -95,6 +95,7 @@ pub fn filters(app: mrow.App, layout: mrow.layout.Layout, p: kit.Pal, lines: mro
                 let pad = if i == 0 { ui.Insets { left: 11.0, right: 11.0 } } else { ui.Insets { left: 7.0, right: 10.0 } }
                 v.row("standing-$i", ui.Box { w: .Hug, h: .Fixed(26.0), gap: 5.0, align: .Center, style: st, pad }) { mut v =>
                     kit.press(mut v, message(layout, .Filter(i)), if i == 0 { what.clone() } else { "$what: $count" }, if on { ui.CHECKED } else { ui.NO_TAB }, "")
+                    v.role(.ToggleButton)
                     if standing is .Some(s) {
                         standing_mark(mut v, p, "mark", s, 12.0, if on { p.elevated } else { p.chrome })
                         kit.face(mut v, "n", "$count", kit.sans(12.0, kit.MEDIUM).tabular(), ink, ink)

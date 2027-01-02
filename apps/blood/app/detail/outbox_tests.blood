@@ -107,3 +107,20 @@ test "a verdict needs what it needs" {
     assert !allowed(.RequestChanges, true, true, true)
     assert !allowed(.Approve, false, true, false)
 }
+
+test "an offline verdict that cannot be sent says so and keeps its summary" {
+    let s = mrow.App.new(data.Prefs {}, time.TimeZone.utc(), "", true)
+    let _ = mrow.scenes.prepare(mut s, "review-outbox")?
+    let id = s.store.selected_id.clone() ?? ""
+    let key = data.DraftKey.Summary(id.clone())
+    s.drafts.insert(key.clone(), "Not yet.")
+    for verdict in [data.Verdict.Comment, .RequestChanges] {
+        s.submit_review(id.clone(), verdict)
+        let said = s.store.take_said()
+        assert said.len() == 1 && said[0].text == data.review.OFFLINE
+        assert s.store.busy.is_none()
+        let _ = s.settle_posts()
+        assert s.draft_text(key.clone()) == "Not yet."
+        assert s.review_panel.is_some()
+    }
+}

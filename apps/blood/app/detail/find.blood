@@ -493,14 +493,41 @@ priv fn placeholder(tab: mrow.detail.Tab) -> str {
     }
 }
 
+priv fn strips_height(app: mrow.App, page: mrow.detail.Page, at: mrow.detail.At) -> f32 {
+    let h: f32 = 0.0
+    if app.store.item(page.id) is .Some(item) && app.store.changes_moved(item) { h += 36.0 }
+    if at.tab == .Changes && mrow.detail.commits.waiting(app) { h += 36.0 }
+    h += std.num.min<u64>(3, app.drafts_save.unplaced(page.id).len()).to_f32() * 36.0
+    if at.tab == .Changes && mrow.detail.filter.has_status(page) { h += 36.0 }
+    h
+}
+
+priv fn head_height(mut v: ui.View<mrow.Msg>, app: mrow.App, page: mrow.detail.Page, at: mrow.detail.At) -> f32 {
+    let rows = page.rows[at.tab.index()].view_of()
+    let to = if page.shows_diff() {
+        let (from, _) = page.listed_rows()
+        std.num.min(from, rows.len())
+    } else { rows.len() }
+    let h: f32 = 0.0
+    for i in 0..to {
+        let me = mrow.detail.At { i, ..at }
+        if rows[i] == .Failed { h += mrow.detail.failed_height(mut v, app, page, me) }
+        else { h += mrow.detail.apart_height(app, page, me) }
+    }
+    h
+}
+
 pub fn bar(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {
     let .Some(f) = app.find else { return }
     if f.item != page.id { return }
     let window = at.window
     let width: f32 = if at.room == .Tight { 300.0 } else { 340.0 }
     let total = f.found.total()
+    let y: f32 = if at.tab == .Changes {
+        48.0 + strips_height(app, page, at) + mrow.detail.CHANGES_TOP + head_height(mut v, app, page, at) + 4.0
+    } else { TOP }
     kit.find_bar(mut v, at.p, "find-bar", kit.FindBar {
-        label: "Find in review", placeholder: placeholder(at.tab), width, right: RIGHT, y: TOP, query: f.query.clone()
+        label: "Find in review", placeholder: placeholder(at.tab), width, right: RIGHT, y, query: f.query.clone()
         status: data.find.status(f.query, f.current, total, f.found.more()), none: total == 0
         previous_keys: mrow.sidebar.caps(app, .FindPrevious), next_keys: mrow.sidebar.caps(app, .FindNext)
         close_keys: mrow.actions.caps("escape", app.mac_keys)

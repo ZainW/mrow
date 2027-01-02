@@ -206,11 +206,17 @@ priv fn commits(mut s: Setup, item: data.MergeRequest) {
         list[1].files_read = .Failed("HTTP 502")
         list[2].files_read = .Capped
     }
+    if s.name == "commits-reading" {
+        for i in 2..list.len() {
+            list[i].set_files([])
+            list[i].files_read = .Waiting
+        }
+    }
     let set = data.CommitSet.new(list)
     if s.name == "commits-partial" { set.cut = .Some(.Oldest) }
     if s.name == "commits" {
-        s.store.set_commit_mark(item, set.commits[0].sha, .Some(.Viewed))
-        s.store.set_commit_mark(item, set.commits[1].sha, .Some(.Skipped))
+        let _ = s.store.set_commit_mark(item, set.commits[0].sha, .Some(.Viewed))
+        let _ = s.store.set_commit_mark(item, set.commits[1].sha, .Some(.Skipped))
     }
     s.store.commits.insert(item.id.clone(), .Loaded(set))
 }

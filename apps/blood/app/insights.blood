@@ -313,6 +313,7 @@ pub fn view(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>)
                 if !r.unloaded.is_empty() {
                     kit.rule(mut v,p,"rule")
                     v.col("insights-unloaded",ui.Box { pad: ui.Insets { top: 18.0,bottom: 28.0 } }) { mut v =>
+                        v.describe_label(r.unloaded)
                         v.describe(0u8,"status")
                         let room = std.num.min(560.0f32,kit.width_of(mut v,r.unloaded,finding_type()))
                         mrow.components.prose(mut v,"why",r.unloaded,finding_type(),p.text,room)

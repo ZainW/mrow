@@ -329,6 +329,7 @@ priv const PREFS_FULL: str = r##"{
     "refresh": ""
   },
   "experimentalFind": true,
+  "experimentalCommitsWhileLoading": true,
   "experimentalFileFilter": true,
   "commitMarks": {
     "a": {
@@ -441,6 +442,7 @@ priv const PREFS_DEFAULT: str = r##"{
   "experimentalShortcuts": false,
   "shortcuts": {},
   "experimentalFind": false,
+  "experimentalCommitsWhileLoading": false,
   "experimentalFileFilter": false,
   "commitMarks": {},
   "knownRequests": [],

@@ -287,7 +287,6 @@ priv fn capture(mut app: App, id: u64, size: ui.Size, opt: Options, fonts: Fonts
         app.images.in_window(current)
         if poll(mut app, now) { w.invalidate() }
         mrow.lightbox.prepare(mut app)
-        if mrow.images.capture(mut app, current, mut sh, scale) { w.invalidate() }
         if app.reduced { w.prefer(.Instant) }
         else if now >= end {
             // Rune's --at picks the nearest 60 Hz frame. Round its time up to

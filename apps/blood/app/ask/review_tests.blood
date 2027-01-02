@@ -71,7 +71,9 @@ test "Ask attaches the hunk under the pointer and Explain sends it only while id
         click_review_control(mut d, "Explain")
         ask_caret(d)
         assert d.app.ask.chat(id) is .Some(sent) && sent.sent_attachment is .Some(a) && a.excerpt == excerpt &&
-            sent.pending is .Some(p) && p.question == ask.review.EXPLAIN_HUNK
+            sent.pending.is_none() && sent.phase == .Idle &&
+            sent.entries.any({ e => e.kind == .Question && e.text == ask.review.EXPLAIN_HUNK }) &&
+            sent.entries.any({ e => e.kind == .Failure && e.text.contains("doesn’t run in headless runs.") })
         d.app.ask.chat_mut(id) { mut chat => chat.phase = .Working; chat.pending = .None }
         click_review_control(mut d, "Explain")
         ask_caret(d)
@@ -96,7 +98,9 @@ test "Check My Review opens Ask with an unsent removable attachment" {
         ask_caret(d)
         assert d.app.ask.chat(id) is .Some(c) && c.attachment.is_none() && c.pending.is_none() && c.draft == ask.review.CHECK_REVIEW
         d.hit(.Enter)
-        assert d.app.ask.chat(id) is .Some(c) && c.sent_attachment.is_none() && c.pending is .Some(q) && q.question == ask.review.CHECK_REVIEW
+        assert d.app.ask.chat(id) is .Some(c) && c.sent_attachment.is_none() && c.pending.is_none() && c.phase == .Idle &&
+            c.entries.any({ e => e.kind == .Question && e.text == ask.review.CHECK_REVIEW }) &&
+            c.entries.any({ e => e.kind == .Failure && e.text.contains("doesn’t run in headless runs.") })
     }
 }
 
@@ -113,7 +117,9 @@ test "Check My Review sends the four held comments only on Return" {
         assert excerpt.contains("4 comments pending") && c.pending.is_none() && c.sent_attachment.is_none()
         d.hit(.Enter)
         assert d.app.ask.chat(id) is .Some(sent) && sent.sent_attachment is .Some(t) && t.excerpt == excerpt &&
-            sent.attachment.is_none() && sent.pending is .Some(q) && q.question == ask.review.CHECK_REVIEW
+            sent.attachment.is_none() && sent.pending.is_none() && sent.phase == .Idle &&
+            sent.entries.any({ e => e.kind == .Question && e.text == ask.review.CHECK_REVIEW }) &&
+            sent.entries.any({ e => e.kind == .Failure && e.text.contains("doesn’t run in headless runs.") })
     }
 }
 
@@ -124,8 +130,9 @@ test "Ask offers editing on my own branch and shows the changes an agent made" {
         let id = fresh.selected()
         assert fresh.app.ask.chat(id) is .Some(c) && c.edits() && c.entries.is_empty()
         click_review_control(mut fresh, "Address threads")
-        assert fresh.app.ask.chat(id) is .Some(c) && c.reach == .Edit && c.pending is .Some(q) &&
-            q.question == "Address the open review threads: make the changes, then run the relevant tests"
+        assert fresh.app.ask.chat(id) is .Some(c) && c.reach == .Read && c.pending.is_none() && c.phase == .Idle &&
+            c.entries.any({ e => e.kind == .Question && e.text == "Address the open review threads: make the changes, then run the relevant tests" }) &&
+            c.entries.any({ e => e.kind == .Failure && e.text.contains("doesn’t run in headless runs.") })
         let d = stage("ask-edit")?
         defer d.close()
         assert d.app.ask.chat(d.selected()) is .Some(c) && c.edits() && c.workspace.is_some()
@@ -163,5 +170,22 @@ test "the failed conversation and Ask each show one alert" {
         let alerts: u64 = 0
         for e in nodes { if e.role == "alert" { alerts += 1 } }
         assert alerts == 2
+    }
+}
+
+test "offline Ask fails in approve-waits while the diff is still loading" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("approve-waits")?
+        defer d.close()
+        let id = d.selected()
+        d.app.set_ask_visible(true)
+        d.settle()
+        mrow.ask.send(mut d.app, id, "What changed?")
+        d.settle()
+        let .Some(c) = d.app.ask.chat(id) else { assert false; return }
+        assert c.phase == .Idle && c.pending.is_none()
+        assert c.entries.any({ e => e.kind == .Failure && e.text.contains("doesn’t run in headless runs.") })
+        assert d.named("button", "Try Again").is_some()
+        assert !d.elements().any({ e => e.text.contains("Starting") || e.label.contains("Starting") })
     }
 }

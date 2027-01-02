@@ -139,28 +139,23 @@ fn Wheel.turn_notch(mut g: Wheel, p: Viewport, dy: f32, now: u64, scale: f32) ->
 
 fn Wheel.turn(mut g: Wheel, p: Viewport, dy: f32, phase: ui.ScrollPhase, precise: bool, now: u64) -> f32 {
     if g.id != p.id { g.stop(); g.id = p.id }
+    let top = if p.most > 0.0 && std.f32.is_finite(p.most) { p.most } else { 0.0 }
+    let edge = clamp(p.offset + dy, top)
+    let by = edge - p.offset
+    g.pull = 0.0
     if !precise {
         g.stop()
-        return dy
+        return by
     }
     if g.mode is .Notches { g.stop() }
     g.last = now
-    if phase is .None { g.stop(); return dy }
+    if phase is .None { g.stop(); return by }
     if !(g.mode is .Fingers) || phase is .Began {
         g.samples.count = 0
         g.velocity = 0.0
         g.mode = .Fingers
     }
-    let by: f32 = 0.0
-    if dy != 0.0 {
-        g.samples.record(now, dy)
-        let raw = g.pull / (0.55 * (1.0 - std.num.min<f32>(0.99, std.f32.abs(g.pull) / 300.0)))
-        let to = p.offset + raw + dy
-        let edge = clamp(to, p.most)
-        let over = to - edge
-        g.pull = over * 0.55 / (1.0 + std.f32.abs(over) * 0.55 / 300.0)
-        by = edge - p.offset
-    } else if phase is .Began { g.samples.record(now, 0.0) }
+    if dy != 0.0 { g.samples.record(now, dy) } else if phase is .Began { g.samples.record(now, 0.0) }
     if phase is .Ended | .Cancelled { g.lift(phase, now) }
     by
 }
@@ -201,18 +196,12 @@ fn Wheel.advance(mut g: Wheel, p: Viewport, now: u64, scale: f32) -> f32 {
     let dt = (now - g.last).to_f32() * 1.0e-9
     g.last = now
     if !(g.mode is .Coast) { return 0.0 }
-    if g.pull != 0.0 {
-        g.pull = g.spring(g.pull, 14.0, dt)
-        if std.f32.abs(g.pull) < 0.1 && std.f32.abs(g.velocity) < 1.0 { g.stop() }
-        return 0.0
-    }
     let decay = std.f32.exp(-2.002 * dt)
     let distance = g.velocity * (1.0 - decay) / 2.002
-    let by = clamp(p.offset + distance, p.most) - p.offset
-    if p.offset + distance < 0.0 || p.offset + distance > p.most {
-        let fraction = std.num.clamp<f32>(1.0 - 2.002 * by / g.velocity, 0.000001, 1.0)
-        g.velocity *= fraction
-        g.pull = g.spring(0.0, 14.0, std.num.max<f32>(dt + std.f64.ln(fraction.to_f64()).to_f32() / 2.002, 0.0))
+    let raw = p.offset + distance
+    let by = clamp(raw, p.most) - p.offset
+    if raw < 0.0 || raw > p.most {
+        g.stop()
     } else {
         g.velocity *= decay
         if std.f32.abs(g.velocity) <= 1.0 { g.stop() }

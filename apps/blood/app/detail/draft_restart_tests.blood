@@ -65,3 +65,38 @@ test "a restart restores comments replies and summaries and finds a moved line b
         for job in after.store.jobs { assert job is .SaveText { .. } }
     }
 }
+
+test "a restored comment survives Escape and the saver keeps it" {
+    provide { ui.WindowHost, std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("mrow_draft")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = data.drafts.path_in(temp.path().clone())
+        let before = stage_app("discussion")?
+        let id = before.store.selected_id.clone() ?? ""
+        let key = data.DraftKey.Comment(id)
+        before.drafts.insert(key.clone(), "Keep this draft")
+        before.drafts_save = data.drafts.Saver.open(path.clone(), .None, mut before.drafts, before.wall)
+        let saved = before.drafts_save.save_now(mut before.drafts, changes(before.store), before.wall)
+        let .Some(.SaveText { path: dest, text }) = saved else { assert false; return }
+        assert dest == path
+        std.sys.write_text(dest, text)?
+
+        let d = stage("discussion")?
+        defer d.close()
+        d.app.drafts_save = data.drafts.Saver.open(path.clone(), data.drafts.read(path), mut d.app.drafts, d.app.wall)
+        assert d.app.draft_text(key.clone()) == "Keep this draft"
+        d.hit(.Char('c'))
+        d.settle()
+        assert !d.w.focused().is_none()
+        d.hit(.Escape)
+        d.settle()
+        assert d.app.draft_text(key.clone()) == "Keep this draft" && !d.w.focused().is_none()
+        let _ = drafts_turn(mut d.app)
+        for job in move std.mem.take(mut d.app.store.jobs) {
+            if job is .SaveText { path: p, text } { std.sys.write_text(p, text)? }
+        }
+        let kept = Map.new<data.DraftKey, str>()
+        let _ = data.drafts.Saver.open(path.clone(), data.drafts.read(path), mut kept, d.app.wall)
+        assert kept.lookup(key) == .Some("Keep this draft".clone())
+    }
+}

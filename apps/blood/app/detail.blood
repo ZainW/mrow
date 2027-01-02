@@ -209,6 +209,7 @@ priv fn review(app: mrow.App, page: Page, layout: mrow.layout.Layout, mut v: ui.
     v.col("review", ui.Box { h: .Fill }) { mut v =>
         bar(app, page, mut v, at)
         mrow.detail.moved.notice(app, page, mut v, at)
+        if tab == .Changes { mrow.detail.commits.waiting_strip(app, mut v, at) }
         mrow.detail.unplaced.notices(app, page, mut v, at)
         if tab == .Changes { mrow.detail.filter.status(app, page, mut v, at) }
         if tab == .Changes && page.shows_diff() && mrow.detail.kit_diff.holds(app, id) {

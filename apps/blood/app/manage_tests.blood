@@ -154,7 +154,7 @@ priv fn announced(mut s: App) -> Vec<str> {
     out
 }
 
-test "a reader can unstar a reviewer through the option while the star stays out of the tree" {
+test "a reader can unstar a reviewer through the option or its labelled star" {
     let s = App {}
     let w = ui.Scene.open<Msg>(256, 1240.0, 820.0)
     defer w.close()
@@ -163,11 +163,17 @@ test "a reader can unstar a reviewer through the option while the star stays out
     let first = offered(s)[0].clone()
     let list = ui.key("root").child("reviewer-picker").child("at").child("panel").child("picker-scroll")
     let row = list.child("pick-${first.username}")
-    assert w.a11y.node(row.child("star-${first.username}")).is_none()
+    let star = row.child("star-${first.username}")
+    let .Some(node) = w.a11y.node(star) else { assert false; return }
+    assert node.role == .Button && w.a11y.speak(star).starts_with("Remove ${first.name} from favourites, button")
+    let click = mrow.atspi.Request { window: MAIN, revision: w.a11y.revision, id: star.bits, op: .Click }
+    assert reader_action(mut s, mut w, move click)
+    manage_frame(mut s, mut w)
+    assert announced(mut s) == ["${first.name} is no longer a favourite"] && picker_focus(w)
     let req = mrow.atspi.Request { window: MAIN, revision: w.a11y.revision, id: row.child("person-${first.username}").bits, op: .Alternate }
     assert reader_action(mut s, mut w, move req)
     manage_frame(mut s, mut w)
-    assert announced(mut s) == ["${first.name} is no longer a favourite"] && picker_focus(w)
+    assert announced(mut s) == ["${first.name} is a favourite"] && picker_focus(w)
 }
 
 test "starring says so and leaves the keyboard where it was" {
@@ -187,7 +193,7 @@ test "starring says so and leaves the keyboard where it was" {
 
     let star = list.child("pick-${first.username}").child("star-${first.username}")
     let .Some(r) = w.rect_of(star) else { assert false; return }
-    assert w.a11y.node(star).is_none()
+    assert w.a11y.speak(star).starts_with("Remove ${first.name} from favourites, button")
     input(mut w, mut s, MAIN, .Down { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 })
     input(mut w, mut s, MAIN, .Up { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 })
     manage_frame(mut s, mut w)
@@ -220,6 +226,18 @@ test "the reviewers button says whether its picker is open" {
     manage_frame(mut s, mut w)
     assert declared(w, "Edit Reviewers") == 0u8
     assert tree(w, s, Options {}).elements.any({ e => e.label == "Edit Reviewers" && e.expandable && !e.expanded && e.description.is_empty() })
+}
+
+test "the title field says it is required and editable" {
+    let s = App {}
+    let _ = mrow.scenes.prepare(mut s, "edit-request")?
+    let w = ui.Scene.open<Msg>(256, 1240.0, 820.0)
+    defer w.close()
+    let _ = poll(mut s, 0)
+    manage_frame(mut s, mut w)
+    let .Some(field) = tagged(w, "edit-title") else { assert false; return }
+    let .Some(node) = w.a11y.node(field) else { assert false; return }
+    assert node.role == .TextField && (node.flags & ui.REQUIRED) != 0 && (node.flags & (ui.DISABLED | ui.READ_ONLY)) == 0
 }
 
 test "an edit is saved after its request has merged" {

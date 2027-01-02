@@ -3991,6 +3991,9 @@ pub struct Mark {
     past_tab: bool = false
     /// `View.focus_until_press`: the node gives up the keyboard when anything else is pressed.
     yields_focus: bool = false
+    /// `View.describe_waiting`: a control that is unavailable for now, so a screen reader hears
+    /// it as disabled while Tab still reaches it.
+    waiting: bool = false
     pub extra: u8 = 0u8
     flags: u8
     value_at: u32
@@ -4097,6 +4100,16 @@ pub fn View.describe_radio<Msg>(mut v: ui.View<Msg>, checked: bool) {
     ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark {
         node, extra: ui.engine.MARK_RADIO, flags: if checked { ui.CHECKED } else { 0u8 },
         value_at: 0u32, value_len: 0u32
+    })
+    v.memo_edit(node.to_u64())
+}
+
+/// Mark the target control as unavailable for now: said as disabled, but still under Tab so its
+/// reason can be heard.
+pub fn View.describe_waiting<Msg>(mut v: ui.View<Msg>) {
+    let .Some(node) = last_scoped_node(v) else { return }
+    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark {
+        node, waiting: true, flags: 0u8, value_at: 0u32, value_len: 0u32
     })
     v.memo_edit(node.to_u64())
 }

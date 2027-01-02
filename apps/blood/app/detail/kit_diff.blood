@@ -257,11 +257,33 @@ priv fn kept_of(s: Shown) -> Kept {
     Kept { entries: s.entries.clone(), names: s.names.clone(), folded, place }
 }
 
+/// Finds the same file among `now` by path and occurrence, so a modified patch keeps its place
+/// and duplicate paths across commits keep their order. The digest is checked separately where
+/// hunk state is kept.
+priv fn moved_file(was: [(str, i64)], now: [(str, i64)], f: u64) -> Option<u64> {
+    if f >= was.len() { return .None }
+    let path: str = was[f].0.clone()
+    let nth: u64 = 0
+    for i in 0..f { if was[i].0 == path { nth += 1 } }
+    let seen: u64 = 0
+    for i in 0..now.len() {
+        if now[i].0 == path {
+            if seen == nth { return .Some(i) }
+            seen += 1
+        }
+    }
+    let digest: i64 = was[f].1
+    for i in 0..now.len() {
+        if now[i].0 == path && now[i].1 == digest { return .Some(i) }
+    }
+    .None
+}
+
 priv fn now_of(kept: Kept, shown: Shown, e: u64) -> Option<u64> {
     let fresh = kept.names != shown.names
     let to: Option<mrow.detail.Seat> = match kept.entries.at(mrow.detail.Seat { e }) {
         .Some(.File(f)) => {
-            let f_now: Option<u64> = if !fresh { .Some(f) } else if f < kept.names.len() { shown.names.find_index({ n => n.0 == kept.names[f].0 }) } else { .None }
+            let f_now: Option<u64> = if !fresh { .Some(f) } else { moved_file(kept.names, shown.names, f) }
             if f_now is .Some(n) { shown.entries.seat(n) } else { .None }
         }
         .Some(.Section(c)) => if fresh { .None } else { shown.entries.section(c) }
@@ -667,7 +689,7 @@ pub fn to_found(mut app: mrow.App, id: str, f: u64, site: kit.DiffSite) -> bool 
     let .Some(to) = at else { return true }
     change(mut app, id) { mut s =>
         let (first, end) = s.diff.on_screen()
-        let seen = if s.diff.row_of(e, to) is .Some(r) { r > first + 2 && r + 2 < end } else { false }
+        let seen = s.diff.laid_out() && if s.diff.row_of(e, to) is .Some(r) { r > first + 2 && r + 2 < end } else { false }
         if !seen { s.diff.to_line(e, to) }
     }
     true
@@ -1471,8 +1493,31 @@ pub fn Still.new_line(s: Still, i: u64) -> Option<i64> { if s.diff.row(i) is .So
 
 pub fn still_row(code: mrow.code.State, s: Still, look: kit.DiffLook, mut v: ui.View<mrow.Msg>, i: u64, headed: bool) -> f32 {
     let .Some(r) = s.diff.row(i) else { return 0.0 }
-    if !r.is_line() { return 0.0 }
     let p = look.p
+    if r is .Gap { f, gap } {
+        if !headed { return 0.0 }
+        let n = s.diff.hidden(f, gap) ?? 0
+        if n <= 0 { return 0.0 }
+        let quiet = kit.mono(12.0, kit.REGULAR)
+        let count = "$n unchanged ${if n == 1 { "line" } else { "lines" }}"
+        let header = hunk_header(s.file, gap) ?? ""
+        let label = if header.is_empty() { count.clone() } else { "$count, then $header" }
+        let st = v.style(ui.Style { bg: .Some(p.well) })
+        v.row("gap-$i", ui.Box { w: .Fixed(look.width), h: .Fixed(GAP), align: .Center, style: st }) { mut v =>
+            v.role(.Group)
+            v.describe_label(label)
+            v.spacer("expand", .Fixed(s.diff.gutter(f)), .Fixed(1.0))
+            v.spacer("apart", .Fixed(12.0), .Fixed(1.0))
+            v.row("count", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                kit.label(mut v, "t", count, quiet, p.secondary)
+            }
+            v.spacer("between", .Fixed(12.0), .Fixed(1.0))
+            if !header.is_empty() { kit.line(mut v, "header", header, quiet, p.tertiary, .Fill) }
+            else { v.spacer("rest", .Fill, .Fixed(1.0)) }
+        }
+        return GAP
+    }
+    if !r.is_line() { return 0.0 }
     let over: f32 = 0.0
     if headed && s.diff.leads(r) is .Some(h) {
         let at = s.file.lines.find_index({ l => l.kind == .Hunk }) ?? 0

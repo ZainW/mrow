@@ -841,3 +841,33 @@ test "the copy button says copied and is reached by the keyboard" {
     assert !copied(mut d).is_empty()
     button(d, copy, "Copied")
 }
+
+priv fn display_wheel(s: mrow.App, mut v: ui.View<mrow.Msg>) {
+    v.wheel_motion = true
+    mrow.frame.view(s, mrow.layout.settled(s, mrow.MAIN, v.width()), mut v)
+}
+
+test "a large wheel moves ask by its delta and clamps at the end" {
+    let d = pane("ask-long")
+    defer d.w.close()
+    let key = row_id(d, 0)
+    let y0: f32 = 0.0
+    let found = false
+    for i in 0..d.app.chat_view.page.rows.len() {
+        let rid = row_id(d, i)
+        if d.w.rect_of(rid) is .Some(r) && r.y < -100.0 && r.y > -1100.0 {
+            key = rid
+            y0 = r.y
+            found = true
+            break
+        }
+    }
+    assert found
+    d.w.input_with(mut d.app, .Wheel { x: 1030.0, y: 400.0, dy: -2000.0, phase: .Changed, precise: true }, display_wheel, dispatch)
+    frame(mut d)
+    let y1 = rect(d, key).y
+    assert std.f32.abs((y1 - y0) - 2000.0) < 1.0
+    d.w.input_with(mut d.app, .Wheel { x: 1030.0, y: 400.0, dy: 100000.0, phase: .Changed, precise: true }, display_wheel, dispatch)
+    frame(mut d)
+    assert at_end(d) && std.f32.abs(scrolled(d) - most(d)) < 0.01
+}

@@ -263,6 +263,28 @@ test "the line being read stays at the top when a refresh or a push builds the d
     assert r.reading()? == was && r.offset() > at + 300.0 && std.f32.abs(now.offset() - now.top_of(now.first()) - within) < 0.5
 }
 
+test "reloading a modified unique file keeps the reader on it" {
+    let r = rig("big-diff")?
+    let id = r.id()
+    for _ in 0..7u64 { r.wheel(310.0) }
+    r.frames(4)
+    let was = r.reading()?
+    let .Some(all) = r.s.store.all_files(id) else { assert false; return }
+    let files: Vec<data.FileDiff> = []
+    let changed = false
+    for f in all {
+        if f.path() != was.0 { files.push(f.clone()); continue }
+        let old = f.clone()
+        old.diff = old.diff.replace("price * count", "price * amount")
+        files.push(old.clone().prepared())
+        changed = true
+    }
+    assert changed
+    r.s.store.put_diffs(id, move files)
+    r.frames(8)
+    assert r.reading()? == was
+}
+
 test "the layout of the settings is the view's" {
     let r = rig("changes")?
     assert r.view()?.layout() == .Unified

@@ -13,6 +13,8 @@ pub fn Store.land(mut store: Store, move landed: Landed, now: Date) {
         .Diffs { id, request, result } => landed_diffs(mut store, id, request, result),
         .Threads { id, request, result } => landed_threads(mut store, id, request, result),
         .Commits { id, request, result } => landed_commits(mut store, id, request, result),
+        .CommitList { id, request, result } => landed_commit_list(mut store, id, request, result),
+        .CommitFiles { id, request, result } => landed_commit_files(mut store, id, request, result),
         .CiJobs { id, request, result } => landed_jobs(mut store, id, request, result),
         .JobLog { key, request, result } => landed_log(mut store, key, request, result),
         .Retried { id, job, name, was, result } => landed_retry(mut store, id, job, name, was, result),

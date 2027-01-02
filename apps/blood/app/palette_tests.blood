@@ -344,3 +344,11 @@ test "the palette is worked from the keyboard, which goes back where it was" {
     assert !t.app.settings_open
     assert t.w.focused() == more
 }
+
+test "checking for updates from the palette says how it went" {
+    let t = opened()?
+    t.types("updates")
+    t.key(.Enter)
+    assert !t.app.palette.open
+    assert t.told() == "This copy of Mrow was built from source, so it updates from git."
+}

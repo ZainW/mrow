@@ -103,7 +103,7 @@ priv fn scroll(mut page: Page, move action: kit.RowsAct) {
     if first < list.len() {
         let last = list.index.rows.seek(ui.engine.units(list.offset() + list.view)).row
         let margin = std.num.max(list.height(first), list.height(last)) + 120.0
-        page.list.index.set_view(list.view, std.num.max(list.view, margin))
+        page.list.index.set_view(list.view, std.num.max(2.0 * list.view, margin))
     }
     if keep { bottom(mut page) }
     else { page.follow = page.list.offset() + page.list.view >= page.list.total() - 0.5 }
@@ -124,15 +124,20 @@ priv fn sync_rows(mut page: Page, chat: ask.Chat, width: f32) {
     if page.id != chat.id { page = Page { id: chat.id.clone(), entries: n } }
     if page.rows == rows && page.width == width { return }
     let heights: Vec<f32> = []
+    let known: Vec<bool> = []
     for i in 0..rows.len() {
         let pad = if i + 1 == rows.len() { 12.0 } else { 16.0 }
         let top = if i == 0 { 16.0 } else { 0.0 }
         if page.width == width && i + 1 < page.rows.len() && i + 1 < rows.len() && page.rows[i] == rows[i] {
             heights.push(page.list.height(i))
-        } else { heights.push(estimate(rows[i], chat, width) + top + pad) }
+            known.push(page.list.index.is_measured(i))
+        } else {
+            heights.push(estimate(rows[i], chat, width) + top + pad)
+            known.push(false)
+        }
     }
     let first = page.list.first()
-    page.list.reset(heights, [], first)
+    page.list.reset_measured(heights, [], first, known)
     page.rows = move rows
     page.width = width
     if page.follow { bottom(mut page) }
@@ -173,6 +178,7 @@ pub fn laid(mut s: mrow.App, w: ui.Scene<mrow.Msg>) -> bool {
     let view = w.slab.laid.target[ix].h
     if view > 0.0 && std.f32.abs(view - page.list.view) > 0.25 {
         s.chat_view.page.list.set_view(view)
+        s.chat_view.page.list.index.set_view(view, 2.0 * view)
         changed = true
     }
     if !s.chat_view.page.list.index.measured(w.slab.v.decl, w.slab.laid, ix.to_u32()) && !changed { return false }

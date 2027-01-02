@@ -548,3 +548,143 @@ test "a pending comments mark says who can see it" {
         assert d.tip_on(at.get()?).0 == "Only you can see this until you submit your review"
     }
 }
+
+priv fn Page.words_rect(d: Page, words: str) -> Option<ui.Rect> {
+    for e in d.drawn() {
+        if (e.text == words || e.label == words) && e.rect[1] > 60.0 && e.rect[1] + e.rect[3] < 820.0 {
+            return .Some(ui.Rect.new(e.rect[0].to_f32(), e.rect[1].to_f32(), e.rect[2].to_f32(), e.rect[3].to_f32()))
+        }
+    }
+    .None
+}
+
+test "the find bar stays below the commits waiting strip and head" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = page_on("commits-reading") { mut p => p.experimental_find = true }?
+        defer d.close()
+        d.run(.Find)
+        let bar = d.place_of("group", "Find in review").get()?
+        for words in ["Marks wait until all commits have loaded.", "0 of 5 commits reviewed"] {
+            let r = d.words_rect(words).get()?
+            assert r.y + r.h <= bar.y || r.y >= bar.y + bar.h
+        }
+        for pair in [("button", "Hide Commits"), ("radio", "Unified"), ("radio", "Inline"), ("radio", "Split")] {
+            let r = d.place_of(pair.0, pair.1).get()?
+            assert r.y + r.h <= bar.y || r.y >= bar.y + bar.h
+        }
+    }
+}
+
+test "the find bar stays below the filter status when every file is hidden" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = page_on("changes-filtered-empty") { mut p => p.experimental_find = true }?
+        defer d.close()
+        d.run(.Find)
+        let bar = d.place_of("group", "Find in review").get()?
+        let status = d.words_rect("6 hidden · 1 open thread").get()?
+        assert status.y + status.h <= bar.y || status.y >= bar.y + bar.h
+        let said = d.words_rect("All 6 files are hidden").get()?
+        assert said.y + said.h <= bar.y || said.y >= bar.y + bar.h
+    }
+}
+
+test "the find bar stays below the commits mode bar while commits load" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = page_on("commits") { mut p => p.experimental_find = true }?
+        defer d.close()
+        d.app.store.commits.insert(d.id(), .Loading)
+        d.settle()
+        d.run(.Find)
+        let bar = d.place_of("group", "Find in review").get()?
+        for pair in [("radio", "Files"), ("radio", "Commits")] {
+            let r = d.place_of(pair.0, pair.1).get()?
+            assert r.y + r.h <= bar.y || r.y >= bar.y + bar.h
+        }
+        let load = d.words_rect("Loading the commits…").get()?
+        assert load.y + load.h <= bar.y || load.y >= bar.y + bar.h
+    }
+}
+
+test "the find bar stays below a failed changes load" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = page_on("changes") { mut p => p.experimental_find = true }?
+        defer d.close()
+        d.app.store.diffs.insert(d.id(), .Failed("no network."))
+        d.settle()
+        d.run(.Find)
+        let bar = d.place_of("group", "Find in review").get()?
+        for words in ["Couldn’t load the changes: no network.", "Try Again"] {
+            let r = d.words_rect(words).get()?
+            assert r.y + r.h <= bar.y || r.y >= bar.y + bar.h
+        }
+    }
+}
+
+test "the find bar stays below an empty changes list" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = page_on("changes") { mut p => p.experimental_find = true }?
+        defer d.close()
+        let empty: Vec<data.FileDiff> = []
+        d.app.store.diffs.insert(d.id(), .Loaded(empty))
+        d.settle()
+        d.run(.Find)
+        let bar = d.place_of("group", "Find in review").get()?
+        let said = d.words_rect("No changes.").get()?
+        assert said.y + said.h <= bar.y || said.y >= bar.y + bar.h
+    }
+}
+
+test "the find bar stays below the loading changes row" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = page_on("changes") { mut p => p.experimental_find = true }?
+        defer d.close()
+        d.app.store.diffs.insert(d.id(), .Loading)
+        d.settle()
+        d.run(.Find)
+        let bar = d.place_of("group", "Find in review").get()?
+        let load = d.words_rect("Loading the changes…").get()?
+        assert load.y + load.h <= bar.y || load.y >= bar.y + bar.h
+    }
+}
+
+test "the find bar stays below the toolbar and commits cut row" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = page_on("commits-partial") { mut p => p.experimental_find = true }?
+        defer d.close()
+        d.run(.Find)
+        let bar = d.place_of("group", "Find in review").get()?
+        let cut = d.place_of("text", "Showing the latest 5 commits").get()?
+        assert cut.y + cut.h <= bar.y || cut.y >= bar.y + bar.h
+        for pair in [("button", "Hide Commits"), ("radio", "Unified"), ("radio", "Inline"), ("radio", "Split")] {
+            let r = d.place_of(pair.0, pair.1).get()?
+            assert r.y + r.h <= bar.y || r.y >= bar.y + bar.h
+        }
+    }
+}
+
+test "the find bar stays below the toolbar when a filter notice is pinned" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = page_on("changes-filtered") { mut p => p.experimental_find = true }?
+        defer d.close()
+        d.run(.Find)
+        let bar = d.place_of("group", "Find in review").get()?
+        for pair in [("button", "Hide Files"), ("radio", "Unified"), ("radio", "Inline"), ("radio", "Split")] {
+            let r = d.place_of(pair.0, pair.1).get()?
+            assert r.y + r.h <= bar.y || r.y >= bar.y + bar.h
+        }
+    }
+}
+
+test "a find that opens with a match scrolls it into view and stays off the toolbar" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = page_on("find-changes") { mut p => p.experimental_find = true }?
+        defer d.close()
+        let at = d.marked().get()?
+        assert at.0 > 100.0 && at.0 < 360.0
+        let bar = d.place_of("group", "Find in review").get()?
+        for pair in [("button", "Hide Files"), ("radio", "Unified"), ("radio", "Inline"), ("radio", "Split")] {
+            let r = d.place_of(pair.0, pair.1).get()?
+            assert r.y + r.h <= bar.y || r.y >= bar.y + bar.h
+        }
+    }
+}

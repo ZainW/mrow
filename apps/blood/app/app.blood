@@ -173,6 +173,7 @@ pub struct App {
     pub pipeline: mrow.pipeline.State = mrow.pipeline.State.new()
     pub clipboard_ticket: u64 = 0
     pub clipboard_window: u64 = MAIN
+    pub headless_clipboard: Option<Vec<u8>> = .None
     pub focused_log: Option<(str,ui.Id,f32)> = .None
     pub insights: Option<mrow.insights.State> = .None
     pub rest: mrow.rest.State = mrow.rest.State {}
@@ -188,6 +189,7 @@ pub struct App {
     pub main_hidden: bool = false
     pub reveal_token: Option<str> = .None
     pub offline: bool = false
+    pub headless: bool = false
     pub placement: data.window_frame.Moving = data.window_frame.Moving {}
     pub dark: bool = false
     pub system_dark: bool = false
@@ -198,6 +200,8 @@ pub struct App {
     pub now: u64 = 0
     pub next_refresh: u64 = 0
     pub pending: Vec<Effect> = []
+    /// The last words this window announced to a screen reader, in its polite live region.
+    pub announcement: str = ""
     /// Words just selected and the window they are in, for the primary selection of a desktop that
     /// has one (a middle click pastes them). The last of a turn is the one offered, once.
     pub selected: Option<(u64, str)> = .None
@@ -346,6 +350,10 @@ priv fn send(mut s: App, key: data.DraftKey, hold: bool) {
     let id = key.item()
     let .Some(found) = s.store.item(id) else { return }
     let item = found.to_owned()
+    if s.store.offline_refused() && !(key is .Revise(_, _, _)) {
+        s.store.show(data.review.OFFLINE.clone())
+        return
+    }
     let ticket: u64 = match key {
         .Summary(_) => return
         .Comment(_) => if hold { s.store.hold(item, body) } else { s.store.comment(item, body, s.wall) }
@@ -683,6 +691,8 @@ priv fn poll(mut app: App, now: u64) -> bool {
         if app.settle_posts() { changed = true }
         if mrow.spelling.poll(mut app) { changed = true }
         if mrow.windows.each(mut app, { mut one, window => follow_window(mut one, window) }) { changed = true }
+        ask_turn(mut app)
+        for notice in move std.mem.take(mut app.ask.notices) { app.store.show(move notice) }
     } else if tick(mut app) { changed = true }
     if mrow.pipeline.follow(mut app) { changed = true }
     if app.windows.turn.is_none() { mrow.rest.follow(mut app) }

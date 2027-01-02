@@ -378,3 +378,28 @@ test "a chapter's caption is read out when it changes" {
     for e in s.pending { if e is .Announce(_,text) { said.push(text.clone()) } }
     assert said == [chapters[1].caption.clone()]
 }
+
+test "a demo preview draws the folded lines and next hunk header" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        for scene in ["whats-new-inline","whats-new-split","whats-new-long"] {
+            let d = stage(scene)?
+            defer d.close()
+            assert d.elements().any({ e => e.text == "8 unchanged lines" })
+            assert d.elements().any({ e => e.text.starts_with("@@ -9,3 +9,4 @@") })
+        }
+        let d = stage("whats-new-revisit")?
+        defer d.close()
+        assert d.elements().any({ e => e.text == "27 unchanged lines" })
+        assert d.elements().any({ e => e.text.starts_with("@@ -28,3 +28,4 @@") })
+    }
+}
+
+test "the hide files preview marks the unviewed file with a hollow circle" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("whats-new-latest")?
+        defer d.close()
+        let .Some(name) = d.elements().find({ e => e.text == "job.rs" }) else { assert false; return }
+        let y = name.rect[1]
+        assert d.elements().any({ e => e.role == "icon" && e.rect[2] == 12.0 && e.rect[3] == 12.0 && (e.rect[1] - y).abs() < 2.0 })
+    }
+}

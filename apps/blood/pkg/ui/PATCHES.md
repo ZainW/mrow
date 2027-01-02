@@ -31,6 +31,9 @@ brought" near the end are the rest of those merges.
 - `view.blood`: `on_input` passes an event down the handlers of the same node in
   declaration order. A menu opener can pass pointer motion to a tip. The first
   `Send` or `Take` ends delivery; a node still has one input mark.
+- `view.blood`, `a11y.blood`: `View.describe_waiting` marks an unavailable control in a `Mark`
+  field of its own, so it does not share bit 128 with `ui.REQUIRED` and a required field is not
+  read as disabled.
 - `linux/wgpu_linux.c`: `blood_ui_gpu_diagnostics` lends the host a nonblocking pipe for
   adapter, device and surface reports, including callbacks on driver threads. Without
   a listener the host still prints to stderr. `app/diagnostics.blood` handles repeats,
@@ -83,8 +86,9 @@ brought" near the end are the rest of those merges.
   scroller's edge too. A page that builds only the rows in view carries Tab on past the last of
   them with these (`app/detail/walk.blood`). A node that hears presses and drags counts as a stop
   only when it's a control, so what merely listens isn't one.
-- `a11y.blood`: `ui.WAITING`, `aria-disabled`. The control is said as a disabled one is and keeps its
-  place under Tab, so a waiting Approve is one button that says why it waits.
+- `a11y.blood`, `view.blood`: `View.describe_waiting`, `aria-disabled`. The control is said as a
+  disabled one is and keeps its place under Tab, so a waiting Approve is one button that says why
+  it waits.
 - `app/runner.blood`, `linux/shell_linux.{c,h}`, `linux/wayland_linux.c`: `Runner.idle_ms`, and
   `blood_ui_sleep_begin` and `blood_ui_sleep_end`, the host's Wayland wait in two halves with the
   wait itself left to the caller. `app/nest.blood` waits there with Blood's own `Poll`, so that the
@@ -904,7 +908,12 @@ and uses the same admitted routes as `pick_input_below` in `routing/routes.blood
 
 `VList.set_view(view, over)` changes the viewport's height without rebuilding the index (the
 fields are the package's own), and `VList.head_of(row)` is the group header a row stands under,
-which scrolling a row into view under a pinned header needs.
+which scrolling a row into view under a pinned header needs. `VList` also remembers which rows
+layout has measured (`VList.is_measured`, `VList.set_measured`, set by `VList.resize`) and anchors
+a scroll offset to the first measured row in view, as Rune's virtual list does, so measuring new
+rows above it shifts the offset instead of moving the content. Resizes clamp the offset at both
+ends, and `VList.shown` / `VList.sticky` derive the visible row and pinned header from the
+viewport offset when that anchor sits below the top.
 
 ## Typing with real keys (`step.blood`, `slab/field.blood`)
 
@@ -941,9 +950,9 @@ scroll views and virtual lists. Mrow opts in on its root view. 0.0.28's `motion.
 `WheelCurve`, `WheelDeltaKind` and `on_grid_or_end` now supply the notched easing and 0.5 s
 notch/precise latch for both `View.scroll` (upstream `Ephemera.scroll_wheel_notch`) and virtual-list
 ports (local `Wheel.turn_notch`); the old local 0.2 s notch spring is gone. Local `ui.engine.Wheel`
-keeps the precise trackpad travel/coast and elastic pull, `View.wheel_port` supplies the list's
-bounds and returns the elastic displacement to draw, and the list receives per-frame distances
-through its ordinary wheel handler. `app/wheel_tests.blood` exercises both sorts of view, including
+keeps the precise trackpad travel and coast but clamps every wheel to the viewport's ends like
+Rune, with no elastic pull, `View.wheel_port` supplies the list's bounds, and the list receives
+per-frame distances through its ordinary wheel handler. `app/wheel_tests.blood` exercises both sorts of view, including
 keyboard interruption and Reduce Motion. `InputDriver.page` delivers keyboard scrolling to the same
 registered views, including editors and pipeline logs, without moving the pointer or starting a
 gesture.

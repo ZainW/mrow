@@ -223,6 +223,9 @@ pub struct VList {
     pub anchor: ui.Anchor
     pub view: i64
     pub over: i64
+    /// Rows whose height has been measured by layout, indexed by slot. Scroll anchoring picks
+    /// the first measured row in view so a newly measured row above it does not move it.
+    pub measured: Vec<bool>
 }
 
 /// A list of `heights` (in list units), `heads` marking its group headers, with `front` free
@@ -236,6 +239,7 @@ pub fn VList.from(cap: u64, front: u64, heights: Vec<i64>, heads: Vec<bool>, vie
         anchor: ui.Anchor { row: 0, within: 0 }
         view: ui.engine.height_units(view)
         over: ui.engine.height_units(over)
+        measured: Vec.filled(cap, false)
     }
 }
 
@@ -252,25 +256,65 @@ priv fn VList.max_offset(l: ui.VList) -> i64 {
     if most < 0 { 0 } else { most }
 }
 
+/// Whether row `row` has a measured height.
+pub fn VList.is_measured(l: ui.VList, row: u64) -> bool {
+    if row >= l.len() { return false }
+    l.measured[l.rows.lo + row]
+}
+
+/// Records row `row` as measured, or back to an estimate.
+pub fn VList.set_measured(mut l: ui.VList, row: u64, on: bool) {
+    if row >= l.len() { return }
+    l.measured[l.rows.lo + row] = on
+}
+
+priv fn VList.anchor_at(l: ui.VList, y: i64) -> ui.Anchor {
+    let s = l.rows.seek(y)
+    let limit = y.saturating_add(l.view)
+    let n = l.len()
+    let i = s.row
+    while i < n {
+        let top = l.rows.top(i)
+        if top >= limit { break () }
+        if l.measured[l.rows.lo + i] {
+            return ui.Anchor { row: i, within: y.saturating_sub(top) }
+        }
+        i += 1
+    }
+    ui.Anchor { row: s.row, within: y.saturating_sub(s.top) }
+}
+
+/// The viewport offset clamped to the list's resting range.
+priv fn VList.resting(l: ui.VList) -> i64 {
+    let most = l.max_offset()
+    let y = l.offset()
+    if y > most { most } else if y < 0 { 0 } else { y }
+}
+
+/// The first row intersecting the viewport at the resting offset.
+pub fn VList.first_visible(l: ui.VList) -> u64 {
+    if l.len() == 0 { 0 } else { l.rows.seek(l.resting()).row }
+}
+
 /// Scrolls to `y`, kept within the content; true when it moved.
 pub fn VList.scroll_to(mut l: ui.VList, y: i64) -> bool {
     let most = l.max_offset()
     let clamped = if y > most { most } else if y < 0 { 0 } else { y }
-    let s = l.rows.seek(clamped)
-    let next = ui.Anchor { row: s.row, within: clamped.saturating_sub(s.top) }
+    let next = l.anchor_at(clamped)
     let moved = next != l.anchor
     l.anchor = next
     moved
 }
 
 pub fn VList.scroll_by(mut l: ui.VList, dy: f32) -> bool {
-    if !std.f32.is_finite(dy) { false } else { l.scroll_to(l.offset().saturating_add(ui.engine.units(dy))) }
+    if !std.f32.is_finite(dy) { false } else { l.scroll_to(l.resting().saturating_add(ui.engine.units(dy))) }
 }
 
 pub fn VList.push(mut l: ui.VList, h: f32, head: bool) -> bool {
     if l.rows.hi >= l.rows.each.len() || l.heads.hi >= l.heads.each.len() { return false }
     let _ = l.rows.push(ui.engine.height_units(h))
     let _ = l.heads.push(if head { 1 } else { 0 })
+    l.measured[l.rows.hi - 1] = false
     true
 }
 
@@ -281,6 +325,7 @@ pub fn VList.prepend(mut l: ui.VList, h: f32, head: bool) -> bool {
     let had = l.rows.len()
     let _ = l.rows.prepend(ui.engine.height_units(h))
     let _ = l.heads.prepend(if head { 1 } else { 0 })
+    l.measured[l.rows.lo] = false
     if had > 0 {
         l.anchor.row = l.anchor.row + 1
         let limit = l.max_offset()
@@ -293,11 +338,13 @@ pub fn VList.prepend(mut l: ui.VList, h: f32, head: bool) -> bool {
 /// the anchor row re-seats when it shrinks past the viewport's top, and the scroll offset clamps
 /// to `max(total - view, 0)` whenever shrinking rows pull the total content past the bottom.
 pub fn VList.resize(mut l: ui.VList, row: u64, h: f32) -> bool {
+    if row < l.len() { l.measured[l.rows.lo + row] = true }
     let changed = l.rows.set(row, ui.engine.height_units(h))
     if changed {
         let shrunk_anchor = row == l.anchor.row && l.anchor.within >= l.rows.height(row)
-        if shrunk_anchor || l.offset() > l.max_offset() {
-            let _ = l.scroll_to(l.offset())
+        let offset = l.offset()
+        if shrunk_anchor || offset < 0 || offset > l.max_offset() {
+            let _ = l.scroll_to(offset)
         }
     }
     changed
@@ -305,11 +352,12 @@ pub fn VList.resize(mut l: ui.VList, row: u64, h: f32) -> bool {
 
 /// The header of the group at the viewport's top, pushed up by the next header as it arrives.
 pub fn VList.sticky(l: ui.VList) -> Option<ui.Sticky> {
-    let k = if l.len() == 0 { 0 } else { l.heads.top(l.anchor.row + 1) }
+    let top_row = l.first_visible()
+    let k = if l.len() == 0 { 0 } else { l.heads.top(top_row + 1) }
     if k == 0 { Option<ui.Sticky>.None } else {
         let head = ui.engine.seek_upper(l.heads, k - 1).row
         let pushed: i64 = if k < l.heads.total() {
-            l.rows.top(ui.engine.seek_upper(l.heads, k).row).saturating_sub(l.offset()).saturating_sub(l.rows.height(head))
+            l.rows.top(ui.engine.seek_upper(l.heads, k).row).saturating_sub(l.resting()).saturating_sub(l.rows.height(head))
         } else { 0 }
         Option<ui.Sticky>.Some { value: ui.Sticky { row: head, y: ui.engine.points(if pushed < 0 { pushed } else { 0 }) } }
     }
@@ -331,10 +379,11 @@ pub fn VList.head_of(l: ui.VList, row: u64) -> Option<u64> {
 
 /// The rows to realize this frame (the viewport and `over` beyond each edge) and the header to pin.
 pub fn VList.shown(l: ui.VList) -> ui.ListAt {
-    let off = l.offset()
+    let off = l.resting()
     let first = l.rows.seek(off.saturating_sub(l.over)).row
     let end = if l.len() == 0 { 0 } else { ui.engine.seek_upper(l.rows, off.saturating_add(l.view).saturating_add(l.over)).row + 1 }
-    ui.ListAt { first, end, anchor: l.anchor.row, top: ui.engine.points(0i64.saturating_sub(l.anchor.within)), sticky: l.sticky(), count: l.len() }
+    let visible = l.rows.seek(off)
+    ui.ListAt { first, end, anchor: visible.row, top: ui.engine.points(visible.top.saturating_sub(off)), sticky: l.sticky(), count: l.len() }
 }
 
 /// Takes the heights layout gave list node `node`'s rows as theirs; true when any changed, and

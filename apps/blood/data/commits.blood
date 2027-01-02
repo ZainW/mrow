@@ -72,10 +72,44 @@ pub fn Cache.fill(mut c: Cache, move read: Read) -> Option<Vec<data.Commit>> {
         give(mut commits[i], .Ok(kept))
     }
     for i in 0..commits.len() {
-        if commits[i].files_read is .Failed(_) || read.held.has(commits[i].sha) { continue }
+        if commits[i].files_read is .Failed(_) | .Waiting || read.held.has(commits[i].sha) { continue }
         c.put(commits[i].sha, data.CommitFiles { files: commits[i].files.clone(), capped: commits[i].files_read == .Capped })
     }
     .Some(commits)
+}
+
+/// The list first: every commit waits for its files to be read.
+pub fn waiting_list(move list: data.CommitList) -> Read {
+    let commits: Vec<data.Commit> = list.commits
+    for i in 0..commits.len() {
+        commits[i].set_files([])
+        commits[i].files_read = .Waiting
+    }
+    Read { commits, cut: list.cut }
+}
+
+/// Fills the commits from the first on that the cache already holds, stopping at the first miss.
+pub fn Cache.fill_cached(c: Cache, move commits: Vec<data.Commit>) -> Vec<data.Commit> {
+    for i in 0..commits.len() {
+        let .Some(kept) = c.get(commits[i].sha) else { break }
+        give(mut commits[i], .Ok(kept))
+    }
+    commits
+}
+
+/// Reads the files of these commits, keeping their order and a failure in its commit's place.
+pub fn read_chunk(item: data.MergeRequest, move commits: Vec<data.Commit>, crawl: u64) -> Vec<data.Commit> needs { data.CommitReader, data.Crawl, std.tasks.Tasks } {
+    let shas: Vec<str> = []
+    for i in 0..commits.len() { shas.push(commits[i].sha.clone()) }
+    let got = std.tasks.for_n_bounded<Result<data.CommitFiles, data.Failed>>(shas.len(), AT_ONCE, { i =>
+        if data.Crawl.wanted() != crawl { .Err(data.Failed.new("Stopped.")) } else { try data.CommitReader.read(item, shas[i]) }
+    })
+    let next: u64 = 0
+    got.drain_with { move files =>
+        give(mut commits[next], files)
+        next += 1
+    }
+    commits
 }
 
 pub fn with_files(item: data.MergeRequest, move list: data.CommitList, held: data.Names, crawl: u64) -> Read needs { data.CommitReader, data.Crawl, std.tasks.Tasks } {

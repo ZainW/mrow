@@ -87,6 +87,12 @@ pub fn apart_height(app: mrow.App, page: Page, at: At) -> f32 {
         .SinceHead | .SinceNote => mrow.detail.since.estimate(page, at, rows[at.i])
         .ListHead => list_head_height(app, page, at)
         .CommitHead => mrow.detail.commits.head_height(app, page)
+        .ModeBar => 6.0 + LIST_TOOLBAR + CARD_GAP
+        .Loading => 16.25
+        .Empty(_) => 13.0 * 1.25
+        .AllHidden => mrow.detail.filter.all_hidden_height(page)
+        .ListEnd => LIST_END_HEIGHT
+        .NoMatch => LIST_ROW
         _ => 0.0
     }
 }

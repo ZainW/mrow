@@ -19,7 +19,9 @@ priv layer Watched(log: std.sync.Shared<std.sync.Mutex<Vec<Sent>>>, held: bool):
     fn learn_lacking(tool: data.Tool, field: str) {}
 }
 
-priv const ANSWERS: [(str, str); 24] = [
+priv const ANSWERS: [(str, str); 26] = [
+    ("/repository/commits/abc", "[]"),
+    ("/commits/abc?", r#"{"files":[]}"#),
     ("reviews(states: PENDING", r#"{"data":{"node":{"reviews":{"nodes":[{"id":"PRR_1","commit":{"oid":"abc"}}]}}}}"#),
     ("addPullRequestReviewThreadReply", r#"{"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"C_9","fullDatabaseId":"9"}}}}"#),
     ("user(username:", r#"{"data":{"user":{"id":"gid://gitlab/User/9"}}}"#),
@@ -56,8 +58,8 @@ priv fn writes(sent: Sent) -> bool {
     sent.body || said.contains("-X ") || said.contains("--method") || said.contains("mutation")
 }
 
-priv const READS: [str; 12] = ["queue", "diffs", "stack_parts", "discussions", "jobs", "review_requests", "description", "find_people", "job_log",
-    "file_at", "file_bytes", "commits"]
+priv const READS: [str; 14] = ["queue", "diffs", "stack_parts", "discussions", "jobs", "review_requests", "description", "find_people", "job_log",
+    "file_at", "file_bytes", "commits", "commit_list", "commit_files"]
 priv const WRITES: [str; 23] = ["approve", "unapprove", "merge", "set_auto_merge", "mark_ready", "retarget", "comment", "comment_on_line",
     "reply", "set_resolved", "draft_on_line", "edit_draft", "delete_draft", "retry_job", "edit_note", "delete_note", "add_reviewer",
     "remove_reviewer", "ask_again", "update_branch", "set_open", "edit", "draft_comment"]
@@ -110,6 +112,8 @@ priv fn act(name: str, forge: data.Forge) needs { data.Asking, data.Crawl } fail
         "file_at" => for path in ["a.rs", "src/été/a b#c?d&e{owner}:id%.rs"] { let _ = forge.file_at(item, path, "abc")? }
         "file_bytes" => { let _ = forge.file_bytes(item.tool(), "acme/web", "src/a [1].png", "feature/x y", 1000)? }
         "commits" => { let _ = forge.commits(item, data.Names.new(), 1)? }
+        "commit_list" => { let _ = forge.commit_list(item)? }
+        "commit_files" => { let _ = forge.commit_files(item, [data.samples.commit("abc")], 1) }
         "approve" => forge.approve(item, "abc")?
         "unapprove" => forge.unapprove(item)?
         "merge" => forge.merge(item, "abc")?

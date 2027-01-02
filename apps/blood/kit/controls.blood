@@ -333,19 +333,21 @@ pub fn action_button<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, b: kit.Acti
     let live = b.enabled && !waiting
     let skin = action_skin_at(p, b.prominent, live)
     let st = v.style(skin.style(RADIUS_MD, live))
-    let flags = if live { 0u8 } else if waiting { ui.WAITING } else { ui.DISABLED }
+    let flags = if live || waiting { 0u8 } else { ui.DISABLED }
     let says = if waiting { "Unavailable. ${b.why}" } else { b.says }
     let name: view str = if b.name.is_empty() { b.title } else { b.name }
     if b.icon_only {
         v.row(key, ui.Box { w: .Fixed(ACTION_HEIGHT), h: .Fixed(ACTION_HEIGHT), style: st, align: .Center, justify: .Center }) { mut v =>
             if live { v.press_scale(ACTION_PRESS) }
             kit.press(mut v, move msg, name, flags, says)
+            if waiting { v.describe_waiting() }
             if b.glyph is .Some(i) { kit.icon(mut v, "i", i, 13.0, skin.ink) }
         }
     } else {
         v.row(key, ui.Box { w: .Hug, h: .Fixed(ACTION_HEIGHT), style: st, gap: 6.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
             if live { v.press_scale(ACTION_PRESS) }
             kit.press(mut v, move msg, name, flags, says)
+            if waiting { v.describe_waiting() }
             if b.glyph is .Some(i) { kit.icon(mut v, "i", i, 13.0, skin.ink) }
             kit.face(mut v, "t", b.title, kit.sans(13.0, kit.SEMIBOLD), skin.ink, skin.ink)
         }

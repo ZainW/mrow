@@ -190,9 +190,6 @@ namespace ui
 pub const REQUIRED: u8 = 128u8
 /// A control Tab goes past: the pointer's alone, or one the arrows reach from the control it's in.
 pub const NO_TAB: u8 = 64u8
-/// A control that can't be pressed now but keeps its place under Tab, so its reason can be heard:
-/// `aria-disabled`. It's said as `DISABLED` is. What it sends is the caller's to leave idle.
-pub const WAITING: u8 = 128u8
 
 namespace ui.engine
 
@@ -1189,6 +1186,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
         let mark_of: u64 = 0u64
         let alt_label = Option<(u32, u32)>.None
         let flags: u8 = 0u8
+        let waiting = false
         let vat: u32 = 0u32
         let vlen: u32 = 0u32
         m = loop (q: u64 = m) {
@@ -1207,6 +1205,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
                 }
                 is_heading = is_heading || mk.is_heading
                 is_dialog = is_dialog || mk.is_dialog
+                waiting = waiting || mk.waiting
                 is_draggable = is_draggable || mk.draggable
                 is_input_handler = is_input_handler || mk.input_handler || mk.input_mask != 0u16
                 is_right_click = is_right_click || mk.right_click is .Some(_)
@@ -1279,7 +1278,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
             }
             .Hidden => continue
         }
-        if (flags & ui.WAITING) != 0u8 { flags = (flags ^ ui.WAITING) | ui.DISABLED }
+        if waiting { flags = flags | ui.DISABLED }
         if decl.has_routes {
             pop_expired_owners(mut a.active_owners, i)
             pop_expired_stacks(mut a.active_stacks, i)

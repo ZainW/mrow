@@ -34,6 +34,15 @@ test "find in a review is off in settings that never heard of it" {
     assert !data.Prefs.decode(BARE)?.experimental_find
 }
 
+test "showing commits while they load is off in settings that never heard of it" {
+    assert !data.Prefs.decode(BARE)?.experimental_commits_while_loading
+    assert !(data.Prefs {}).experimental_commits_while_loading
+    let on = data.Prefs { experimental_commits_while_loading: true }
+    let json: str = std.json.encode(on)
+    assert json.contains("\"experimentalCommitsWhileLoading\":true")
+    assert data.Prefs.decode(json)?.experimental_commits_while_loading
+}
+
 test "what it hides is saved and an old experiment switch still loads" {
     let tests = data.file_category.Hide.none().toggled(.Tests)
     let p = data.Prefs { quick_filter_hidden: ["tests", "from-the-future"] }

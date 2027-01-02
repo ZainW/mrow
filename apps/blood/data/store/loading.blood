@@ -268,9 +268,14 @@ pub fn Store.load_commits_if_needed(mut store: Store, item: MergeRequest) {
     if store.commit_crawl.clone() is .Some(other) { drop_commits(mut store, other) }
     store.commits.insert(item.id.clone(), .Loading)
     let request: u64 = start_request(mut store, commits_key(item.id))
+    let early: bool = store.prefs.experimental_commits_while_loading
     store.crawl += 1
     store.commit_crawl = .Some(item.id.clone())
-    store.jobs.push(.Commits { item: item.clone(), request, crawl: store.crawl, held: store.commit_cache.shas() })
+    if early {
+        store.jobs.push(.CommitList { item: item.clone(), request })
+    } else {
+        store.jobs.push(.Commits { item: item.clone(), request, crawl: store.crawl, held: store.commit_cache.shas() })
+    }
 }
 
 pub fn Store.reload_commits(mut store: Store, item: MergeRequest) {
@@ -287,9 +292,33 @@ priv fn drop_commits(mut store: Store, id: str) {
     }
 }
 
+priv fn finish_commits(mut store: Store, id: str) {
+    if store.commit_crawl is .Some(crawl) && crawl == id { store.commit_crawl = .None }
+}
+
+priv const COMMIT_FILES_AT_ONCE: u64 = 6
+
+priv fn queue_commit_files(mut store: Store, id: str) {
+    if !(store.commit_crawl is .Some(crawl) && crawl == id) { return }
+    let .Some(request) = store.requests.lookup(commits_key(id)) else { return }
+    let .Some(found) = store.item(id) else { return }
+    let item: MergeRequest = found.to_owned()
+    let .Some(set) = data.loaded(store.commits, id) else { return }
+    let at: u64 = set.read()
+    if at >= set.commits.len() { return }
+    let chunk: Vec<Commit> = []
+    let c: u64 = at
+    while c < set.commits.len() && chunk.len() < COMMIT_FILES_AT_ONCE {
+        if !(set.commits[c].files_read is .Waiting) { break }
+        chunk.push(set.commits[c].clone())
+        c += 1
+    }
+    if chunk.is_empty() { return }
+    store.jobs.push(.CommitFiles { item, request, crawl: store.crawl, commits: chunk })
+}
+
 priv fn landed_commits(mut store: Store, id: str, request: u64, move result: Result<data.commits.Read, Failed>) {
     let wanted: bool = is_wanted(store, commits_key(id), request)
-    if wanted && store.commit_crawl is .Some(crawl) && crawl == id { store.commit_crawl = .None }
     match move result {
         .Ok(read) => {
             let cut: Option<Cut> = read.cut
@@ -299,7 +328,10 @@ priv fn landed_commits(mut store: Store, id: str, request: u64, move result: Res
                 .Some(commits) => {
                     let set = CommitSet.new(commits)
                     set.cut = cut
+                    set.early = set.loading() || store.prefs.experimental_commits_while_loading
+                    let done: bool = !set.loading()
                     store.commits.insert(id.clone(), .Loaded(set))
+                    if done { finish_commits(mut store, id) }
                 },
                 .None => {
                     let .Some(found) = store.item(id) else { return }
@@ -308,8 +340,52 @@ priv fn landed_commits(mut store: Store, id: str, request: u64, move result: Res
                 },
             }
         },
-        .Err(e) => if wanted { store.commits.insert(id.clone(), .Failed(e.message.clone())) },
+        .Err(e) => if wanted {
+            store.commits.insert(id.clone(), .Failed(e.message.clone()))
+            finish_commits(mut store, id)
+        },
     }
+}
+
+priv fn landed_commit_list(mut store: Store, id: str, request: u64, move result: Result<data.commits.Read, Failed>) {
+    if !is_wanted(store, commits_key(id), request) { return }
+    match move result {
+        .Ok(read) => {
+            let cut: Option<Cut> = read.cut
+            let commits: Vec<Commit> = store.commit_cache.fill_cached(read.commits)
+            let set = CommitSet.new(commits)
+            set.cut = cut
+            set.early = set.loading() || store.prefs.experimental_commits_while_loading
+            let loading: bool = set.loading()
+            store.commits.insert(id.clone(), .Loaded(set))
+            if loading { queue_commit_files(mut store, id) } else { finish_commits(mut store, id) }
+        },
+        .Err(e) => {
+            store.commits.insert(id.clone(), .Failed(e.message.clone()))
+            finish_commits(mut store, id)
+        },
+    }
+}
+
+priv fn landed_commit_files(mut store: Store, id: str, request: u64, move result: Vec<Commit>) {
+    if !is_wanted(store, commits_key(id), request) { return }
+    for i in 0..result.len() {
+        let commit: view Commit = result[i]
+        if commit.files_read is .Whole | .Capped {
+            store.commit_cache.put(commit.sha.clone(), data.CommitFiles { files: commit.files.clone(), capped: commit.files_read == .Capped })
+        }
+    }
+    let .Some(at) = store.commits.index_of_opt(id) else { return }
+    let all = store.commits.values_view_mut()
+    match move std.mem.replace(mut all[at], .Idle) {
+        .Loaded(set) => {
+            set.land(move result)
+            all[at] = .Loaded(set)
+        },
+        other => { all[at] = other; return },
+    }
+    let loading: bool = if data.loaded(store.commits, id) is .Some(set) { set.loading() } else { false }
+    if loading { queue_commit_files(mut store, id) } else { finish_commits(mut store, id) }
 }
 
 priv const AHEAD: u64 = 2

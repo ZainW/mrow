@@ -5,6 +5,8 @@ priv enum FixtureSend {
     Sending { ticket: u64, action: Action, message: str, refresh: bool, reload: Option<MergeRequest> }
 }
 
+pub fn Store.offline_refused(store: Store) -> bool { store.offline && store.fixture is .None }
+
 pub fn Store.stage_sends(mut store: Store) {
     if store.offline { store.fixture = .Some(.Ready) }
 }

@@ -3,7 +3,7 @@ namespace mrow.scenes
 test "every scene in Rust list order builds offline" {
     let registry = names()
     let lines = "${std.text.join(registry, "\n")}\n"
-    assert std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(lines))) == "064a2309d1d939856e8b4bedd7f6b22c5bfa8ae74785f0ccbc9adc02f86a88ab"
+    assert std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(lines))) == "f92ed36f8f61fa149f6b44416e68b1d061c104d4570857e4d089dfb6170e12d6"
     let now = data.Date.from_seconds(1772539200)
     for name in registry {
         let s = setup(name, now)?

@@ -30,6 +30,15 @@ pub struct Fx {
 
 pub fn Fx.push(mut fx: Fx, move effect: Effect) { fx.effects.push(move effect) }
 
+/// Records what this window's polite live region says now. Saying the same thing again gets a
+/// zero-width space so a screen reader hears it afresh.
+pub fn note_announcement(mut s: App, text: str) {
+    if text.is_empty() { return }
+    if s.announcement == text { s.announcement = "${text}\u{200B}" }
+    else if s.announcement == "${text}\u{200B}" { s.announcement = text.clone() }
+    else { s.announcement = text.clone() }
+}
+
 pub fn Fx.select(mut fx: Fx, window: u64, move text: str) {
     if !text.is_empty() { fx.selected = .Some((window, move text)) }
 }

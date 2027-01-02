@@ -243,7 +243,7 @@ pub fn view(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>)
             if new > 0 {
                 kit.chrome_button(mut v, p, "mark-all-done", kit.ChromeButton { title: "Mark All Done", style: kit.Chrome.Text }, .Inbox(window, .AllDone))
                 v.on_input { move e => match e.kind {
-                    .Key { key, .. } if key is .Tab && !e.mods.cmd && !e.mods.ctrl && !e.mods.opt => ui.Reply.Send(.Inbox(window, .Around { from_list: false }))
+                    .Key { key, .. } if (key is .Tab || key is .Down) && !e.mods.cmd && !e.mods.ctrl && !e.mods.opt => ui.Reply.Send(.Inbox(window, .Around { from_list: false }))
                     _ => ui.Reply.Pass
                 } }
             }
@@ -407,7 +407,8 @@ fn done_button(app: mrow.App, p: kit.Pal, window: u64, row: u64, wide: f32, here
     let keys = mrow.actions.caps("backspace", app.mac_keys)
     v.col("done-at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: wide - 29.0, top: 5.0 } }) { mut v =>
         v.stack("done", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0) }) { mut v =>
-            let wash = v.style(ui.Style { radius: 6.0, hover_bg: .Some(p.hover), pressed_bg: .Some(p.hover) })
+            let wash = v.style(ui.Style { radius: 6.0, opacity: if here { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0), inherit_hover: true,
+                hover_bg: .Some(p.hover), pressed_bg: .Some(p.hover) })
             v.rect("button", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), style: wash })
             kit.press(mut v, .Inbox(window, .Done(row)), "Mark Done", 0u8, "")
             v.on_input { move ev => mrow.sidebar.point(ev, app, window, row, .Some((1, ui.Rect.new(0.0, 0.0, 22.0, 22.0))), { _ => "Mark Done" }, keys) }

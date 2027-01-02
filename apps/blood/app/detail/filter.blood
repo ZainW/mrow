@@ -177,6 +177,7 @@ priv fn chip(app: mrow.App, mut v: ui.View<mrow.Msg>, at: mrow.detail.At, part: 
     let st = v.style(skin.style(7.0, true))
     v.row("quick-filter-$key", ui.Box { w: .Hug, h: .Fixed(26.0), gap: 6.0, align: .Center, style: st, pad: ui.Insets { left: 7.0, right: 9.0 } }) { mut v =>
         kit.press(mut v, .DetailFilter(at.window, .Chip(part.choice)), "$label, ${files_word(part.n)}", if on { ui.CHECKED } else { 0u8 }, "")
+        v.role(.ToggleButton)
         let mark = v.style(ui.Style { bg: if on { .Some(p.accent) } else { .None }, border_w: 1.0, border: .Some(if on { p.accent } else { p.secondary }), radius: kit.RADIUS_SM })
         v.row("mark", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), style: mark, align: .Center, justify: .Center }) { mut v =>
             if on { kit.icon(mut v, "check", kit.icons.CHECK, 10.0, if kit.contrast(p.paper, p.accent) >= kit.contrast(p.text, p.accent) { p.paper } else { p.text }) }
@@ -205,6 +206,16 @@ pub fn summary(app: mrow.App, page: mrow.detail.Page) -> str {
     if !looks.is_empty() { said.push(move looks) }
     if page.placed.on_hidden > 0 { said.push(open_threads(page.placed.on_hidden)) }
     std.text.join(said, " · ")
+}
+
+pub fn all_hidden_height(page: mrow.detail.Page) -> f32 {
+    let filter = page.filter
+    let kinds: u64 = 0
+    for c in data.file_category.CATEGORIES { if filter.count(c) > 0 { kinds += 1 } }
+    let h = 56.0 + 13.0 * 1.25 + 14.0 + kit.ACTION_HEIGHT
+    if kinds > 0 { h += 6.0 + 12.0 * 1.25 }
+    if page.placed.on_hidden > 0 { h += 6.0 + 12.0 * 1.25 }
+    h
 }
 
 pub fn all_hidden(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>, at: mrow.detail.At) {

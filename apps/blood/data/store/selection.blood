@@ -276,13 +276,15 @@ pub fn Store.commit_counts(store: Store, item: MergeRequest, set: CommitSet) -> 
     counts
 }
 
-pub fn Store.set_commit_mark(mut store: Store, item: MergeRequest, sha: str, mark: Option<CommitMark>) {
+pub fn Store.set_commit_mark(mut store: Store, item: MergeRequest, sha: str, mark: Option<CommitMark>) -> bool {
+    if data.loaded(store.commits, item.id) is .Some(set) && set.loading() { return false }
     let marks: Map<str, CommitMark> = store.commit_marks.remove(item.id) ?? Map.new<str, CommitMark>()
     if mark is .Some(m) { marks.insert(sha.clone(), m) } else { let _ = marks.remove(sha) }
     if !marks.is_empty() { store.commit_marks.insert(item.id.clone(), marks) }
     let live = live_ids(store)
     if !live.is_empty() { store.commit_marks.retain { id, _ => live.contains(id) } }
-    if store.offline { return }
+    if store.offline { return true }
     store.prefs.commit_marks = store.commit_marks.clone()
     store.unsaved = true
+    true
 }

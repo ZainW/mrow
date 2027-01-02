@@ -170,6 +170,10 @@ pub fn Store.submit_review(mut store: Store, item: MergeRequest, verdict: Verdic
         .RequestChanges => .RequestedChanges,
         .Comment => if item.my_state == .Approved { .Approved } else { .Reviewed },
     }
+    if store.offline_refused() {
+        store.show(data.review.OFFLINE.clone())
+        return finished_ticket(mut store, false)
+    }
     let shown = on_item(item, .Reviewed { me: store.me_of(item.forge), state })
     shown.threads = .Some(ThreadsChange { id: item.id.clone(), change: .Submitted })
     shown.review_submitted = true
