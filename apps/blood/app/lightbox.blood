@@ -195,22 +195,19 @@ pub fn follow(mut app: mrow.App, refreshed: bool) -> bool {
 }
 
 @derive(Copy, Eq)
-priv enum Copies { Image, NotYet, Offline, Source }
+priv enum Copies { Image, NotYet, Source }
 
 priv fn copy_label(c: Copies) -> str {
     if c == .Source { "Copy Diagram Source" } else { "Copy Image" }
 }
 
 priv fn copy_tip(c: Copies, mac: bool) -> (str, Vec<str>) {
-    if c == .Offline { return ("Copying images is unavailable in offline scenes", []) }
     if c == .NotYet { ("The image is still loading", []) } else { (copy_label(c), [if mac { "⌘" } else { "Ctrl" }, "C"]) }
 }
 
 priv fn copies(app: mrow.App, e: Entry) -> Copies {
     if e.shot is .Diagram(_) { return .Source }
-    if e.source() is .Some(src) && mrow.images.pixels(app, src) is .Some(_) {
-        return if app.offline { .Offline } else { .Image }
-    }
+    if e.source() is .Some(src) && mrow.images.pixels(app, src) is .Some(_) { return .Image }
     .NotYet
 }
 
@@ -263,11 +260,19 @@ pub fn copy(mut app: mrow.App, mut fx: mrow.Fx) {
         fx.push(.Copy(fx.window, data.trim(source)))
         supersede(mut app)
         app.store.show("Copied diagram source")
-    } else if !app.offline && e.source() is .Some(src) && mrow.images.pixels(app, src) is .Some(p) {
+    } else if e.source() is .Some(src) && mrow.images.pixels(app, src) is .Some(p) {
         let pixels = image.Image { w: p.w, h: p.h, pixels: p.pixels.clone() }
         supersede(mut app)
-        app.clipboard_window = fx.window
-        fx.push(.ViewerImage(app.clipboard_ticket, move pixels))
+        let ticket = app.clipboard_ticket
+        if app.offline {
+            match encode(pixels) {
+                .Ok(_) => { let _ = written(mut app, ticket, true) }
+                .Err(reply) => { let _ = complete(mut app, ticket, reply) }
+            }
+        } else {
+            app.clipboard_window = fx.window
+            fx.push(.ViewerImage(ticket, move pixels))
+        }
     }
 }
 

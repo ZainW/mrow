@@ -276,3 +276,16 @@ test "opening the inbox over settings closes them as their own close does" {
         d.close()
     }
 }
+
+test "arrow down moves from Mark All Done into the list" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = inbox_stage("to-review", 0)?
+        defer d.close()
+        d.focus(mrow.inbox.bell_id())
+        d.hit(.Enter)
+        assert d.app.inbox_open && d.w.focused() == mrow.inbox.all_done_id()
+        d.hit(.Down)
+        assert d.w.focused() == mrow.inbox.list_id()
+        assert event_at(d) == 0
+    }
+}

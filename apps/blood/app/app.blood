@@ -348,6 +348,10 @@ priv fn send(mut s: App, key: data.DraftKey, hold: bool) {
     let id = key.item()
     let .Some(found) = s.store.item(id) else { return }
     let item = found.to_owned()
+    if s.store.offline_refused() && !(key is .Revise(_, _, _)) {
+        s.store.show(data.review.OFFLINE.clone())
+        return
+    }
     let ticket: u64 = match key {
         .Summary(_) => return
         .Comment(_) => if hold { s.store.hold(item, body) } else { s.store.comment(item, body, s.wall) }

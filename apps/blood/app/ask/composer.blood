@@ -218,7 +218,7 @@ priv fn composer(s: mrow.App, p: kit.Pal, item: data.MergeRequest, chat: ask.Cha
                 v.on_key(.Enter, ui.Mods {}, message(.Send))
                 v.on_key(.Enter, ui.Mods { cmd: true }, message(.Send))
                 v.on_key(.Enter, ui.Mods { opt: true }, message(.Break))
-                if chat.stoppable() { v.on_key(.Escape, ui.Mods {}, message(.Stop)) }
+                v.on_key(.Escape, ui.Mods {}, message(if chat.stoppable() { .Stop } else { .Close }))
             }
         }
         v.on_input { move e =>

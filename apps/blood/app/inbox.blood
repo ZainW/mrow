@@ -243,7 +243,7 @@ pub fn view(app: mrow.App, layout: mrow.layout.Layout, mut v: ui.View<mrow.Msg>)
             if new > 0 {
                 kit.chrome_button(mut v, p, "mark-all-done", kit.ChromeButton { title: "Mark All Done", style: kit.Chrome.Text }, .Inbox(window, .AllDone))
                 v.on_input { move e => match e.kind {
-                    .Key { key, .. } if key is .Tab && !e.mods.cmd && !e.mods.ctrl && !e.mods.opt => ui.Reply.Send(.Inbox(window, .Around { from_list: false }))
+                    .Key { key, .. } if (key is .Tab || key is .Down) && !e.mods.cmd && !e.mods.ctrl && !e.mods.opt => ui.Reply.Send(.Inbox(window, .Around { from_list: false }))
                     _ => ui.Reply.Pass
                 } }
             }

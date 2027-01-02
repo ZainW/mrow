@@ -176,24 +176,22 @@ test "the copy button puts the picture on the clipboard and says so once its the
         defer w.close()
         let app = viewer("lightbox", mut w, mut sh)?
         let offline = mrow.atspi.scene_tree(mrow.MAIN, w, true)
-        assert offline.nodes.any({ n => n.name == "Copy Image" && n.action.is_empty() })
-        let r = w.rect_of(copy_button()).get()?
-        w.input_with(mut app, .Move { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }, page, dispatch)
-        assert app.lightbox.tips.text == "Copying images is unavailable in offline scenes"
+        assert offline.nodes.any({ n => n.name == "Copy Image" && n.action == "click" })
         click(mut app, mut w, mut sh, copy_button())
-        assert app.pending.is_empty()
-        assert app.lightbox.shown.is_some()
+        assert app.pending.is_empty() && app.lightbox.shown.is_some()
+        frames(mut app, mut w, mut sh)
+        assert app.store.said_messages().len() == 1 && app.store.said_messages()[0].text == "Copied image"
         enable_clipboard(mut app, mut w, mut sh)
         let online = mrow.atspi.scene_tree(mrow.MAIN, w, true)
         assert online.nodes.any({ n => n.name == "Copy Image" && n.action == "click" })
         click(mut app, mut w, mut sh, copy_button())
         let .ViewerImage(ticket, pixels) = app.pending.pop()? else { assert false; return }
         assert pixels.w == 1920 && pixels.h == 1120 && pixels.pixels.len() == 1920*1120*4
-        assert app.store.said_messages().is_empty()
+        assert app.store.said_messages().len() == 1
         assert complete(mut app, ticket, .Copied)
         assert !complete(mut app, ticket, .Failed)
         frames(mut app, mut w, mut sh)
-        assert app.store.said_messages().len() == 1 && app.store.said_messages()[0].text == "Copied image"
+        assert app.store.said_messages().len() == 2 && app.store.said_messages()[1].text == "Copied image"
         assert app.lightbox.shown.is_some()
     }
 }
@@ -274,7 +272,8 @@ test "the copy keys copy the picture in the viewer" {
         defer w.close()
         let app = viewer("lightbox", mut w, mut sh)?
         w.input_with(mut app, .Key { key: .Char('c'), mods: ui.Mods { cmd: true } }, page, dispatch)
-        assert app.pending.is_empty()
+        frames(mut app, mut w, mut sh)
+        assert app.pending.is_empty() && app.store.said_messages().len() == 1 && app.store.said_messages()[0].text == "Copied image"
         enable_clipboard(mut app, mut w, mut sh)
         w.input_with(mut app, .Key { key: .Char('c'), mods: ui.Mods { cmd: true } }, page, dispatch)
         frames(mut app, mut w, mut sh)
@@ -375,6 +374,10 @@ test "zoom, pan, reset and arrows act on the current picture and escape returns 
         frames(mut app, mut w, mut sh)
         assert (w.rect_of(first).get()?.x - zoomed.x - 40.0).abs() < 0.1
         w.input_with(mut app, .Key { key: .Escape }, page, dispatch)
+        frames(mut app, mut w, mut sh)
+        assert showing(app).is_none()
+        show(mut app, .Picture)
+        w.invalidate()
         frames(mut app, mut w, mut sh)
         assert w.rect_of(first).get()? == fit
         app.reduced = true
@@ -504,4 +507,21 @@ test "a file that fails to decode gives the page back its thumbnail" {
     assert fx.effects.len() == 1 && fx.effects[0] is .FocusQuietly(_)
     for job in move app.images.take_jobs(1.0) { assert app.images.land(mrow.images.decode(move job)) }
     assert follow(mut app, false) && showing(app).is_none()
+}
+
+test "a thread's inline picture opens the viewer with its neighbours" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = mrow.stage("lightbox-thread")?
+        defer d.close()
+        for id in d.app.images.documents.docs.keys() { mrow.markdown.want_pictures(mut d.app, id) }
+        for job in move d.app.images.take_jobs(2.0) { assert d.app.images.land(mrow.images.decode(move job)) }
+        let _ = mrow.images.upload(mut d.app, mrow.MAIN, mut d.sh)
+        d.w.invalidate()
+        d.settle()
+        let tree = mrow.atspi.scene_tree(mrow.MAIN, d.w, true)
+        let i = tree.nodes.find_index({ n => n.name.starts_with("Open Image: The ledger") }).get()?
+        let r = tree.nodes[i].rect
+        d.click(r.x + r.w*0.5, r.y + r.h*0.5)
+        assert d.app.lightbox.shown is .Some(g) && g.entries.len() == 3 && g.at == 0
+    }
 }

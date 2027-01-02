@@ -676,7 +676,7 @@ priv fn escape(mut s: mrow.App, mut fx: mrow.Fx) {
     else if s.confirm.is_some() { s.confirm = .None }
     else if mrow.detail.kit_diff.escape(mut s) {}
     else if s.find.is_some() { mrow.detail.find.close(mut s, mut fx) }
-    else if s.focused == mrow.ask.composer_id() { fx.push(.Focus(ui.Id.none())) }
+    else if s.ask_visible { s.set_ask_visible(false) }
 }
 
 pub fn on(mut s: mrow.App, move m: Msg, mut fx: mrow.Fx) {
