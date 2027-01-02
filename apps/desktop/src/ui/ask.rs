@@ -1648,6 +1648,30 @@ mod tests {
     }
 
     #[test]
+    fn a_long_code_line_scrolls_sideways_in_its_block() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_ask_chat);
+        let line = rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("let rows ="))).expect("the long code line");
+        let view = rt
+            .elements()
+            .into_iter()
+            .find(|e| {
+                e.key.as_deref() == Some("scroll")
+                    && e.rect[0] <= line.rect[0]
+                    && e.rect[1] <= line.rect[1]
+                    && e.rect[0] + e.rect[2] >= line.rect[0] + 1.0
+                    && e.rect[1] + e.rect[3] >= line.rect[1] + 1.0
+            })
+            .expect("the code block's sideways viewport");
+        assert!(line.rect[2] > view.rect[2], "the long line overflows its viewport");
+        let (x, y) = (view.rect[0] + view.rect[2] / 2.0, view.rect[1] + view.rect[3] / 2.0);
+        rt.wheel_event(rune::WheelEvent::new(-80.0, 0.0).at(x, y));
+        settle(&mut rt);
+        let after = rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("let rows ="))).expect("the long code line");
+        assert!(after.rect[0] < line.rect[0] - 1.0, "the long line moves left inside its viewport: {} to {}", line.rect[0], after.rect[0]);
+    }
+
+    #[test]
     fn a_turns_steps_open_and_close_from_the_keyboard_and_say_which() {
         let _serial = crate::test_support::serial();
         let mut rt = window(crate::scene_ask_chat);

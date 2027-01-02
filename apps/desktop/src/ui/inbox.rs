@@ -155,8 +155,7 @@ pub fn panel(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
                     Line::Request { lead, summary, newest } => request_row(&pal, lead, summary.as_deref(), *newest, show_forge),
                 },
             )
-            .virtual_row_set_pos(places)
-            .on_key(on_key);
+            .virtual_row_set_pos(places);
         col()
             .key(SCROLL)
             .w_full()
@@ -167,7 +166,7 @@ pub fn panel(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
             .scroll_margin(INBOX_FADE)
             .child(list)
     };
-    let content = col().w(width).max_h(560.0).min_h(0.0).child(head).child(rule(p)).child(body);
+    let content = col().w(width).max_h(560.0).min_h(0.0).child(head).child(rule(p)).child(body).on_key(on_key);
     Panel { key: "inbox", label: "Inbox", anchor: BELL, placement: Placement::BottomEnd, gap: 4.0, arrival: Arrival::Plain }.layers(
         k,
         content,
@@ -464,6 +463,19 @@ mod tests {
         press(&mut rt, Key::Home);
         assert_eq!(at(&rt), Some(0));
         assert!(in_view(&rt));
+    }
+
+    #[test]
+    fn arrows_move_from_the_inbox_head_into_the_rows() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(0);
+        rt.update(|_, tx| tx.focus("mark-all-done", false));
+        frames(&mut rt);
+        assert_eq!(rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key).as_deref(), Some("mark-all-done"));
+        press(&mut rt, Key::Down);
+        assert_eq!(at(&rt), Some(0), "ArrowDown leaves Mark All Done for the first row");
+        press(&mut rt, Key::Down);
+        assert_eq!(at(&rt), Some(1), "and carries on through the list");
     }
 
     #[test]

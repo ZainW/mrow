@@ -735,6 +735,22 @@ mod tests {
     }
 
     #[test]
+    fn the_find_bar_leaves_the_diff_toolbar_clear() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(true, crate::scene_changes);
+        run(&mut rt, "find");
+        type_in(&mut rt, "cursor");
+        let bar = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(BAR)).expect("the find bar is on screen").rect;
+        let overlaps = |a: [f32; 4], b: [f32; 4]| a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
+        let controls: Vec<_> =
+            rt.elements().into_iter().filter(|e| matches!(e.label.as_deref(), Some("Hide Files" | "Unified" | "Inline" | "Split"))).collect();
+        assert!(!controls.is_empty(), "the diff toolbar is on screen");
+        for control in controls {
+            assert!(!overlaps(bar, control.rect), "{} at {:?} sits under the find bar at {bar:?}", control.label.unwrap_or_default(), control.rect);
+        }
+    }
+
+    #[test]
     fn the_current_match_is_marked_apart_from_the_others() {
         let _serial = crate::test_support::serial();
         let mut rt = window(true, crate::scene_changes);

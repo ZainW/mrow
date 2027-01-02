@@ -263,6 +263,10 @@ fn keys(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         copy(s, tx);
         return true;
     }
+    if matches!(ev.key, Key::Escape) {
+        close(s, tx);
+        return true;
+    }
     let m = ev.mods;
     if m.cmd || m.ctrl || m.alt || m.logo || m.shift {
         return false;
@@ -684,6 +688,17 @@ mod tests {
         rt.key(KeyEvent::from(Key::Text("c".into())));
         frames(&mut rt);
         assert!(rt.take_copy_request().is_none());
+    }
+
+    #[test]
+    fn escape_closes_the_viewer_even_after_zooming_in() {
+        let _serial = crate::test_support::serial();
+        let mut rt = viewer(crate::scene_lightbox);
+        click(&mut rt, "image-preview-zoom-in");
+        assert!(rt.state.lightbox.zoom.owns_escape(), "Zoom In leaves the picture zoomed");
+        rt.key(KeyEvent::from(Key::Escape));
+        frames(&mut rt);
+        assert!(rt.state.lightbox.shown.is_none(), "Escape closes the viewer instead of only fitting the picture");
     }
 
     #[test]

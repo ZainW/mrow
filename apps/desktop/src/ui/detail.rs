@@ -70,6 +70,8 @@ const PAGE_WIDTH: f32 = 1100.0;
 const CHANGES_INSET: f32 = 18.0;
 const CHANGES_TOP: f32 = 16.0;
 const PAGE_TOP: f32 = 34.0;
+/// Room the floating find bar takes above the page, so it never covers the diff toolbar.
+const FIND_BAR_ROOM: f32 = 20.0;
 const LINE_ROOM: f32 = 96.0;
 const BAR_ROOM: f32 = 760.0;
 const TIGHT_ROOM: f32 = 520.0;
@@ -448,6 +450,9 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
             None => tab_page(s, &changes_page, Tab::Changes, (lists.keys, lists.rows, Some(lists.version)), open),
         })
         .child(tab_page(s, &page, Tab::Conversation, (lists.talk_keys, lists.talk_rows, Some(lists.version)), open));
+    if find::open_on(s, &item.id) {
+        pages = pages.pt(FIND_BAR_ROOM);
+    }
     if s.review_history.waits(&item.id, open) {
         let id = item.id.clone();
         pages = pages.on_any_press(move |s: &mut App, _: PointerButton, _: PointerEvent, tx: &mut Tx| {
@@ -4380,6 +4385,22 @@ mod tests {
         });
         assert!(rt.state.posting.is_empty(), "a second comment waits for busy");
         assert_eq!(rt.state.draft_text(&key), "A second comment");
+    }
+
+    #[test]
+    fn entering_commits_starts_reading_them_from_the_files_list() {
+        let _serial = crate::test_support::serial();
+        let mut rt = changes(crate::fixtures::filter_files(&["a.rs"]), |app, _item| {
+            app.store.bg.inert = true;
+            app.store.offline = false;
+            prefs::set_ephemeral(Some(prefs::Prefs { commits_mode: false, ..prefs::Prefs::default() }));
+        });
+        let id = rt.state.store.selected_id.clone().unwrap();
+        assert!(!rt.state.store.commits.contains_key(&id), "Files mode has not asked for commits");
+        press(&mut rt, "segment1");
+        assert!(prefs::read(|p| p.commits_mode), "clicking Commits turns commits mode on");
+        assert!(rt.state.store.commits_request(&id).is_some(), "and starts reading them");
+        assert!(matches!(rt.state.store.commits.get(&id), Some(Loadable::Loading)), "the list shows them loading");
     }
 
     #[test]
