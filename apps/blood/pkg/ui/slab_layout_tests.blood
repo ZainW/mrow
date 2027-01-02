@@ -224,6 +224,25 @@ test "a 1,000,000-row list holds the row at its top still through prepends and r
     assert l.anchor == ui.Anchor { row: 500003, within: 192 }
 }
 
+test "a measured anchor below the top clamps the offset and derives the visible row and sticky header" {
+    let hs: Vec<i64> = [ui.engine.units(100.0), ui.engine.units(50.0), ui.engine.units(50.0)]
+    let heads: Vec<bool> = [true, true, false]
+    let l = ui.VList.from(8, 0, hs, heads, 150.0, 0.0)
+    l.set_measured(1, true)
+    assert l.scroll_to(0)
+    assert l.anchor == ui.Anchor { row: 1, within: ui.engine.units(0.0) - ui.engine.units(100.0) }
+    assert l.offset() == 0
+    let at = l.shown()
+    assert at.anchor == 0 && at.top == 0.0 && at.first == 0
+    assert match l.sticky() { Option.Some { value } => value.row == 0 && value.y == 0.0, Option.None => false }
+    assert l.resize(0, 60.0)
+    assert l.offset() == 0
+    assert l.anchor == ui.Anchor { row: 0, within: 0 }
+    let at = l.shown()
+    assert at.anchor == 0 && at.top == 0.0 && at.first == 0
+    assert match l.sticky() { Option.Some { value } => value.row == 0 && value.y == 0.0, Option.None => false }
+}
+
 test "the sticky header is its group's, and the next header pushes it up as it arrives" {
     let l = million_list()
     let _ = l.scroll_to(top_of(500050))

@@ -369,7 +369,7 @@ priv fn AskStore.advance(mut s: AskStore, mut c: Chat, item: Option<view data.Me
         s.forget(mut c, false)
     }
     let .Some(p) = c.pending else { return .None }
-    if !c.shared_context && item.is_some() && !settled && now < p.deadline { return .Some(p.deadline) }
+    if !c.shared_context && item.is_some() && !settled && !s.offline && now < p.deadline { return .Some(p.deadline) }
     if c.reach == .Edit && !s.offline && !p.checked && item is .Some(mr) {
         if c.preparing.is_none() {
             c.prepares += 1

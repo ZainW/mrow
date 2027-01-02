@@ -911,7 +911,9 @@ fields are the package's own), and `VList.head_of(row)` is the group header a ro
 which scrolling a row into view under a pinned header needs. `VList` also remembers which rows
 layout has measured (`VList.is_measured`, `VList.set_measured`, set by `VList.resize`) and anchors
 a scroll offset to the first measured row in view, as Rune's virtual list does, so measuring new
-rows above it shifts the offset instead of moving the content.
+rows above it shifts the offset instead of moving the content. Resizes clamp the offset at both
+ends, and `VList.shown` / `VList.sticky` derive the visible row and pinned header from the
+viewport offset when that anchor sits below the top.
 
 ## Typing with real keys (`step.blood`, `slab/field.blood`)
 

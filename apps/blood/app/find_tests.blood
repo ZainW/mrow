@@ -549,6 +549,34 @@ test "a pending comments mark says who can see it" {
     }
 }
 
+test "the find bar stays below the toolbar and commits cut row" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = page_on("commits-partial") { mut p => p.experimental_find = true }?
+        defer d.close()
+        d.run(.Find)
+        let bar = d.place_of("group", "Find in review").get()?
+        let cut = d.place_of("text", "Showing the latest 5 commits").get()?
+        assert cut.y + cut.h <= bar.y || cut.y >= bar.y + bar.h
+        for pair in [("button", "Hide Commits"), ("radio", "Unified"), ("radio", "Inline"), ("radio", "Split")] {
+            let r = d.place_of(pair.0, pair.1).get()?
+            assert r.y + r.h <= bar.y || r.y >= bar.y + bar.h
+        }
+    }
+}
+
+test "the find bar stays below the toolbar when a filter notice is pinned" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = page_on("changes-filtered") { mut p => p.experimental_find = true }?
+        defer d.close()
+        d.run(.Find)
+        let bar = d.place_of("group", "Find in review").get()?
+        for pair in [("button", "Hide Files"), ("radio", "Unified"), ("radio", "Inline"), ("radio", "Split")] {
+            let r = d.place_of(pair.0, pair.1).get()?
+            assert r.y + r.h <= bar.y || r.y >= bar.y + bar.h
+        }
+    }
+}
+
 test "a find that opens with a match scrolls it into view and stays off the toolbar" {
     provide { ui.WindowHost, std.sys.SystemFs } {
         let d = page_on("find-changes") { mut p => p.experimental_find = true }?

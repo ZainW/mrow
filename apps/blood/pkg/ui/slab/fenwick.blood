@@ -284,6 +284,18 @@ priv fn VList.anchor_at(l: ui.VList, y: i64) -> ui.Anchor {
     ui.Anchor { row: s.row, within: y.saturating_sub(s.top) }
 }
 
+/// The viewport offset clamped to the list's resting range.
+priv fn VList.resting(l: ui.VList) -> i64 {
+    let most = l.max_offset()
+    let y = l.offset()
+    if y > most { most } else if y < 0 { 0 } else { y }
+}
+
+/// The first row intersecting the viewport at the resting offset.
+pub fn VList.first_visible(l: ui.VList) -> u64 {
+    if l.len() == 0 { 0 } else { l.rows.seek(l.resting()).row }
+}
+
 /// Scrolls to `y`, kept within the content; true when it moved.
 pub fn VList.scroll_to(mut l: ui.VList, y: i64) -> bool {
     let most = l.max_offset()
@@ -295,7 +307,7 @@ pub fn VList.scroll_to(mut l: ui.VList, y: i64) -> bool {
 }
 
 pub fn VList.scroll_by(mut l: ui.VList, dy: f32) -> bool {
-    if !std.f32.is_finite(dy) { false } else { l.scroll_to(l.offset().saturating_add(ui.engine.units(dy))) }
+    if !std.f32.is_finite(dy) { false } else { l.scroll_to(l.resting().saturating_add(ui.engine.units(dy))) }
 }
 
 pub fn VList.push(mut l: ui.VList, h: f32, head: bool) -> bool {
@@ -330,8 +342,9 @@ pub fn VList.resize(mut l: ui.VList, row: u64, h: f32) -> bool {
     let changed = l.rows.set(row, ui.engine.height_units(h))
     if changed {
         let shrunk_anchor = row == l.anchor.row && l.anchor.within >= l.rows.height(row)
-        if shrunk_anchor || l.offset() > l.max_offset() {
-            let _ = l.scroll_to(l.offset())
+        let offset = l.offset()
+        if shrunk_anchor || offset < 0 || offset > l.max_offset() {
+            let _ = l.scroll_to(offset)
         }
     }
     changed
@@ -339,11 +352,12 @@ pub fn VList.resize(mut l: ui.VList, row: u64, h: f32) -> bool {
 
 /// The header of the group at the viewport's top, pushed up by the next header as it arrives.
 pub fn VList.sticky(l: ui.VList) -> Option<ui.Sticky> {
-    let k = if l.len() == 0 { 0 } else { l.heads.top(l.anchor.row + 1) }
+    let top_row = l.first_visible()
+    let k = if l.len() == 0 { 0 } else { l.heads.top(top_row + 1) }
     if k == 0 { Option<ui.Sticky>.None } else {
         let head = ui.engine.seek_upper(l.heads, k - 1).row
         let pushed: i64 = if k < l.heads.total() {
-            l.rows.top(ui.engine.seek_upper(l.heads, k).row).saturating_sub(l.offset()).saturating_sub(l.rows.height(head))
+            l.rows.top(ui.engine.seek_upper(l.heads, k).row).saturating_sub(l.resting()).saturating_sub(l.rows.height(head))
         } else { 0 }
         Option<ui.Sticky>.Some { value: ui.Sticky { row: head, y: ui.engine.points(if pushed < 0 { pushed } else { 0 }) } }
     }
@@ -365,10 +379,11 @@ pub fn VList.head_of(l: ui.VList, row: u64) -> Option<u64> {
 
 /// The rows to realize this frame (the viewport and `over` beyond each edge) and the header to pin.
 pub fn VList.shown(l: ui.VList) -> ui.ListAt {
-    let off = l.offset()
+    let off = l.resting()
     let first = l.rows.seek(off.saturating_sub(l.over)).row
     let end = if l.len() == 0 { 0 } else { ui.engine.seek_upper(l.rows, off.saturating_add(l.view).saturating_add(l.over)).row + 1 }
-    ui.ListAt { first, end, anchor: l.anchor.row, top: ui.engine.points(0i64.saturating_sub(l.anchor.within)), sticky: l.sticky(), count: l.len() }
+    let visible = l.rows.seek(off)
+    ui.ListAt { first, end, anchor: visible.row, top: ui.engine.points(visible.top.saturating_sub(off)), sticky: l.sticky(), count: l.len() }
 }
 
 /// Takes the heights layout gave list node `node`'s rows as theirs; true when any changed, and

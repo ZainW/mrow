@@ -172,3 +172,20 @@ test "the failed conversation and Ask each show one alert" {
         assert alerts == 2
     }
 }
+
+test "offline Ask fails in approve-waits while the diff is still loading" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("approve-waits")?
+        defer d.close()
+        let id = d.selected()
+        d.app.set_ask_visible(true)
+        d.settle()
+        mrow.ask.send(mut d.app, id, "What changed?")
+        d.settle()
+        let .Some(c) = d.app.ask.chat(id) else { assert false; return }
+        assert c.phase == .Idle && c.pending.is_none()
+        assert c.entries.any({ e => e.kind == .Failure && e.text.contains("doesn’t run in headless runs.") })
+        assert d.named("button", "Try Again").is_some()
+        assert !d.elements().any({ e => e.text.contains("Starting") || e.label.contains("Starting") })
+    }
+}
