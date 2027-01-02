@@ -263,7 +263,7 @@ fn stage_block(s: &App, p: &Pal, k: &Kit, tour: &Tour, demo: Demo, title: &str, 
     let pose = demo::pose(demo, tour.chapter, if reduced { demo::still(demo, tour.chapter) } else { tour.beat });
     let caption = chapters.get(tour.chapter).map_or("", |c| c.caption);
     let stage = demo::stage(s, p, k, &pose).key("whats-new-stage").role("img").label(format!("{title}: {caption}"));
-    let mut pills = row().key("whats-new-chapters").role("tablist").label(title.to_string()).focus_group().gap(4.0);
+    let mut pills = row().key("whats-new-chapters").role("tablist").label(title.to_string()).gap(4.0);
     for (i, chapter) in chapters.iter().enumerate() {
         pills = pills.child(pill(s, p, tour, i, chapter, reduced));
     }
@@ -295,6 +295,8 @@ fn pill(s: &App, p: &Pal, tour: &Tour, i: usize, chapter: &Chapter, reduced: boo
         .key(format!("chapter-{i}"))
         .role("tab")
         .label(chapter.name)
+        .focusable(true)
+        .press_on_return()
         .focus_selected(current)
         .w(PILL_WIDTH)
         .h(28.0)
@@ -755,6 +757,33 @@ mod tests {
             t.step(1, 12.0);
             assert_eq!(t.chapter, 0);
         }
+    }
+
+    #[test]
+    fn the_chapter_tabs_are_in_the_tab_order_and_activate_on_return() {
+        let _serial = crate::test_support::serial();
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+        rt.update(|s, _| {
+            crate::scene_whats_new(s);
+            if let Some(tour) = &mut s.whats_new {
+                tour.hold_at(0);
+            }
+        });
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(rt.presented_focus_key().as_deref(), Some("whats-new-continue"));
+        for expected in ["chapter-0", "chapter-1"] {
+            rt.key(rune::KeyEvent::from(rune::Key::Tab));
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rt.presented_focus_key().as_deref(), Some(expected));
+        }
+        rt.key(rune::KeyEvent::from(rune::Key::Enter));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.whats_new.as_ref().map(|t| t.chapter), Some(1), "Return activates the focused chapter");
+        assert!(rt.state.whats_new.is_some(), "and keeps the dialog open");
     }
 
     #[test]

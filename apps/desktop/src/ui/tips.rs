@@ -88,7 +88,7 @@ pub fn keycaps(k: &Kit, keys: &Shortcut) -> El {
 }
 
 pub fn keycaps_of(k: &Kit, caps: &[&str]) -> El {
-    Keybind::new(caps).build(k).a11y_hidden()
+    Keybind::new(caps).build(k)
 }
 
 pub fn keycaps_width(k: &Kit, keys: &Shortcut) -> f32 {

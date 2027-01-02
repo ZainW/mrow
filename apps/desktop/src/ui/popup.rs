@@ -205,6 +205,24 @@ mod tests {
     }
 
     #[test]
+    fn a_settings_picker_menu_opens_below_its_control() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_settings_queue);
+        let rect = |rt: &Runtime<App>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}")).rect;
+        let control = rect(&rt, "refresh-every");
+        click(&mut rt, "refresh-every");
+        let menu = rect(&rt, "popup-menu-menu");
+        assert!(menu[1] >= control[1] + control[3] - 0.5, "the menu {menu:?} opens below its control {control:?}");
+        assert!(menu[1] - (control[1] + control[3]) <= 8.0, "with a small gap: {menu:?} {control:?}");
+        assert!((menu[0] - control[0]).abs() < 0.5, "aligned to the control's left edge: {menu:?} {control:?}");
+        let minute = rect(&rt, "popup-menu-item-1");
+        assert!(minute[1] <= 270.0 && 270.0 <= minute[1] + minute[3], "the probe's press lands on Minute: {minute:?}");
+        click_at(&mut rt, (700.0, 270.0));
+        assert!(closed(&rt));
+        assert_eq!(prefs::get().refresh_minutes, 1);
+    }
+
+    #[test]
     fn shortcuts_wait_while_a_menu_is_open() {
         let _serial = crate::test_support::serial();
         let mut rt = window(crate::scene_to_review);

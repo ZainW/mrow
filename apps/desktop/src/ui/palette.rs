@@ -414,6 +414,31 @@ mod tests {
     }
 
     #[test]
+    fn the_footer_keys_are_read_out_as_groups() {
+        let _serial = crate::test_support::serial();
+        let rt = opened();
+        let tree = rt.accessibility_json();
+        fn walk(v: &rune::rune_json::Value, names: &mut Vec<String>) {
+            if v["role"] == "group" {
+                if let Some(name) = v["name"].as_str() {
+                    names.push(name.to_string());
+                }
+            }
+            if let Some(children) = v["children"].as_array() {
+                for child in children {
+                    walk(child, names);
+                }
+            }
+        }
+        let mut names = Vec::new();
+        walk(&tree, &mut names);
+        for (caps, _) in footer(false) {
+            let expected = caps.join(" ");
+            assert!(names.iter().any(|name| *name == expected), "{expected:?} is in the a11y tree: {names:?}");
+        }
+    }
+
+    #[test]
     fn the_references_column_is_as_wide_as_the_longest_showing() {
         let request = |reference: &str| Entry::Request {
             id: reference.into(),
