@@ -63,13 +63,13 @@ priv fn toolbar_holds(app: mrow.App, page: Page) -> f32 {
 }
 
 priv fn whole_width(app: mrow.App, page: Page) -> f32 {
-    let toggle = if page.shows_diff() { status_width(list_toggle_name(app, page)) * 13.0 / 12.0 + 20.0 + 4.0 } else { 0.0 }
+    let toggle = status_width(list_toggle_name(app, page)) * 13.0 / 12.0 + 20.0 + 4.0
     toolbar_holds(app, page) + PROGRESS_GAP + PROGRESS_BAR + order_width(app, page, false) + toggle + DIFF_SWITCH
 }
 
 pub fn chips_on_toolbar(app: mrow.App, page: Page, at: At) -> Option<OnToolbar> {
     if at.room != .Wide || !mrow.detail.filter.shows_bar(page) { return .None }
-    let icon = if page.shows_diff() { 28.0 + 4.0 } else { 0.0 }
+    let icon = 28.0 + 4.0
     let layouts = std.num.max(menu_width("Unified"), std.num.max(menu_width("Inline"), menu_width("Split")))
     let short = toolbar_holds(app, page) + order_width(app, page, true) + icon
     if whole_width(app, page) <= at.width { .Some(.Whole) }

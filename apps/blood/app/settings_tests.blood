@@ -283,3 +283,22 @@ test "a light themes scrim is its own ink and a dark ones is black" {
         else { assert p.scrim() == kit.on(p.text, 0.3, p.chrome) }
     }
 }
+
+test "the review windows experiment names the linux caveat" {
+    let t = trial("settings-experimental", 1240.0, 820.0)?
+    let caveat = "On Linux a review window’s pop-up menus don’t open yet."
+    if std.os.linux() {
+        assert t.says(caveat)
+    } else {
+        assert !t.says(caveat)
+    }
+}
+
+test "the experimental pane scrolls its last description fully into view" {
+    let t = trial("settings-experimental-on", 1240.0, 820.0)?
+    let last = mrow.settings.EXPERIMENTS.len() - 1
+    go(mut t, mrow.settings.pane_id(.Experimental).child("experiments").child("experiment-$last").child("check"))
+    assert t.on() == "Compare changed pictures"
+    let found = t.seen().find({ e => e.text.starts_with("Shows a changed picture") })
+    assert found is .Some(e) && e.rect[1] >= 130.0 && e.rect[1] + e.rect[3] <= 690.0
+}

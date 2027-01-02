@@ -927,6 +927,7 @@ priv fn experimental(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, w: u64
         for i in 0..EXPERIMENTS.len() {
             let (what, label, help) = EXPERIMENTS[i]
             let said = if what is .TabReorder | .Windows { mrow.components.keys(help, app.mac_keys) } else { help.clone() }
+            if what is .Windows && std.os.linux() { said.push(" On Linux a review window’s pop-up menus don’t open yet.") }
             check(mut v, app, p, "experiment-$i", label, said, what, w, room)
         }
     }

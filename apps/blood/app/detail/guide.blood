@@ -291,7 +291,7 @@ pub fn overview(app: mrow.App, page: mrow.detail.Page, mut v: ui.View<mrow.Msg>,
         ends += 8.0 * (n - 1.0)
     }
     let inside = at.width - 28.0
-    let beside = inside - ends >= 160.0
+    let beside = inside - ends >= 0.0
     let words = if beside { inside - ends } else { inside }
     let ending = Ending { label, since, all_hidden, newer, local }
     v.spacer("over", .Fill, .Fixed(20.0))

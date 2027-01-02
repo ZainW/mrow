@@ -1471,8 +1471,31 @@ pub fn Still.new_line(s: Still, i: u64) -> Option<i64> { if s.diff.row(i) is .So
 
 pub fn still_row(code: mrow.code.State, s: Still, look: kit.DiffLook, mut v: ui.View<mrow.Msg>, i: u64, headed: bool) -> f32 {
     let .Some(r) = s.diff.row(i) else { return 0.0 }
-    if !r.is_line() { return 0.0 }
     let p = look.p
+    if r is .Gap { f, gap } {
+        if !headed { return 0.0 }
+        let n = s.diff.hidden(f, gap) ?? 0
+        if n <= 0 { return 0.0 }
+        let quiet = kit.mono(12.0, kit.REGULAR)
+        let count = "$n unchanged ${if n == 1 { "line" } else { "lines" }}"
+        let header = hunk_header(s.file, gap) ?? ""
+        let label = if header.is_empty() { count.clone() } else { "$count, then $header" }
+        let st = v.style(ui.Style { bg: .Some(p.well) })
+        v.row("gap-$i", ui.Box { w: .Fixed(look.width), h: .Fixed(GAP), align: .Center, style: st }) { mut v =>
+            v.role(.Group)
+            v.describe_label(label)
+            v.spacer("expand", .Fixed(s.diff.gutter(f)), .Fixed(1.0))
+            v.spacer("apart", .Fixed(12.0), .Fixed(1.0))
+            v.row("count", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                kit.label(mut v, "t", count, quiet, p.secondary)
+            }
+            v.spacer("between", .Fixed(12.0), .Fixed(1.0))
+            if !header.is_empty() { kit.line(mut v, "header", header, quiet, p.tertiary, .Fill) }
+            else { v.spacer("rest", .Fill, .Fixed(1.0)) }
+        }
+        return GAP
+    }
+    if !r.is_line() { return 0.0 }
     let over: f32 = 0.0
     if headed && s.diff.leads(r) is .Some(h) {
         let at = s.file.lines.find_index({ l => l.kind == .Hunk }) ?? 0

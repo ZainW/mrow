@@ -1147,3 +1147,24 @@ priv fn Reader.copied(d: Reader) -> str {
     for e in d.app.pending { if e is .Copy(_, text) { out = text.clone() } }
     out
 }
+
+test "an empty filtered list has no viewed bar between its count and chips" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("changes-filtered-empty")?
+        defer d.close()
+        let .Some(count) = d.elements().find({ e => e.text == "0 of 6 viewed" }) else { assert false; return }
+        let .Some(hide) = d.elements().find({ e => e.text == "Hide" }) else { assert false; return }
+        assert hide.rect[0] - (count.rect[0] + count.rect[2]) < 20.0
+        assert !d.elements().any({ e => e.rect[2] == 54.0 && e.rect[3] == 4.0 })
+    }
+}
+
+test "the start reading card keeps its button beside its words at 900 wide" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage_on(stage_app("ask")?, 900.0, 640.0)?
+        defer d.close()
+        let .Some(button) = d.named("button", "Start Reading") else { assert false; return }
+        let .Some(progress) = d.elements().find({ e => e.text == "Starts with src/export/job.rs" }) else { assert false; return }
+        assert button.rect[1] <= progress.rect[1] + progress.rect[3]
+    }
+}

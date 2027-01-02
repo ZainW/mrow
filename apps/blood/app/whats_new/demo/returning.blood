@@ -98,15 +98,9 @@ priv fn page(mut v: ui.View<mrow.Msg>, app: mrow.App, at: mrow.detail.At, s: mro
     v.col("page-$index",ui.Box { style }) { mut v =>
         bar(mut v,app,at,f,index,resolved)
         mrow.whats_new.demo.rule(mut v,p)
-        let drawn = 0u64
         for i in 0..still.len() {
-            if mrow.detail.kit_diff.still_row(s.code,still,look,mut v,i,false) == 0.0 { continue }
-            if discussion && still.new_line(i) == .Some(28i64) {
-                hung(mut v,app,p,resolved)
-                if !resolved { break }
-            }
-            drawn += 1
-            if !discussion && drawn == 3 { break }
+            if mrow.detail.kit_diff.still_row(s.code,still,look,mut v,i,true) == 0.0 { continue }
+            if discussion && still.new_line(i) == .Some(28i64) { hung(mut v,app,p,resolved) }
         }
     }
 }

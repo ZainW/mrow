@@ -552,3 +552,9 @@ test "no archive writes outside its folder" (seed: u64) {
         }
     }
 }
+
+test "a headless build says it is offline when asked to check" {
+    let u = Updater { enabled: true, offline: true, ..Updater.new() }
+    assert u.check_now() == Asked { start: false, say: .Some("Couldn’t check for updates: Mrow is offline.") }
+    assert u.phase == .Idle
+}
