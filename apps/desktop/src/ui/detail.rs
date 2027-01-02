@@ -616,7 +616,13 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
         } else {
             10.0
         };
-        let mut button = ChromeButton::new(format!("tab-{index}"), tab.title()).style(Chrome::Text).on(tab == open).strong(true).dot(fresh && !narrow).pad(pad);
+        let mut button = ChromeButton::new(format!("tab-{index}"), tab.title())
+            .style(Chrome::Text)
+            .on(tab == open)
+            .selected(tab == open)
+            .strong(true)
+            .dot(fresh && !narrow)
+            .pad(pad);
         if count > 0 {
             if room > Room::Tight {
                 button = button.count(count);
