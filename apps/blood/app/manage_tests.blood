@@ -166,10 +166,14 @@ test "a reader can unstar a reviewer through the option or its labelled star" {
     let star = row.child("star-${first.username}")
     let .Some(node) = w.a11y.node(star) else { assert false; return }
     assert node.role == .Button && w.a11y.speak(star).starts_with("Remove ${first.name} from favourites, button")
+    let click = mrow.atspi.Request { window: MAIN, revision: w.a11y.revision, id: star.bits, op: .Click }
+    assert reader_action(mut s, mut w, move click)
+    manage_frame(mut s, mut w)
+    assert announced(mut s) == ["${first.name} is no longer a favourite"] && picker_focus(w)
     let req = mrow.atspi.Request { window: MAIN, revision: w.a11y.revision, id: row.child("person-${first.username}").bits, op: .Alternate }
     assert reader_action(mut s, mut w, move req)
     manage_frame(mut s, mut w)
-    assert announced(mut s) == ["${first.name} is no longer a favourite"] && picker_focus(w)
+    assert announced(mut s) == ["${first.name} is a favourite"] && picker_focus(w)
 }
 
 test "starring says so and leaves the keyboard where it was" {

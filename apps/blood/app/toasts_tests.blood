@@ -575,6 +575,18 @@ test "undo is keyed over a sheet and leaves it open" {
     }
 }
 
+test "messages from one poll are all announced" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = quiet(1240.0, 820.0)?
+        talk(mut d, ["Copied link", "Approved"])
+        let said = live_words(d)
+        assert said.contains("Copied link") && said.contains("Approved")
+        talk(mut d, ["Snoozed until it changes"])
+        assert live_words(d) == "Snoozed until it changes"
+        d.close()
+    }
+}
+
 test "a message is announced once" {
     provide { ui.WindowHost, std.sys.SystemFs } {
         let d = quiet(1240.0, 820.0)?

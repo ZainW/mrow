@@ -272,9 +272,11 @@ pub fn on(mut app: App, move msg: Msg, mut fx: Fx) {
         .Tick => {}
         .Quit => fx.push(.Quit)
     }
+    let words: Vec<str> = []
     for effect in fx.effects {
-        if effect is .Announce(id, text) && id == window { mrow.note_announcement(mut app, text) }
+        if effect is .Announce(id, text) && id == window && !text.is_empty() && !words.contains(text) { words.push(text.clone()) }
     }
+    if !words.is_empty() { mrow.note_announcement(mut app, std.text.join(words, "; ")) }
     mrow.panes.fit(mut app)
     mrow.sidebar.follow(mut app)
 }

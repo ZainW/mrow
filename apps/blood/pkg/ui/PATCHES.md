@@ -32,8 +32,8 @@ brought" near the end are the rest of those merges.
   declaration order. A menu opener can pass pointer motion to a tip. The first
   `Send` or `Take` ends delivery; a node still has one input mark.
 - `view.blood`, `a11y.blood`: `View.describe_waiting` marks an unavailable control in a `Mark`
-  field of its own, so `ui.WAITING` no longer shares bit 128 with `ui.REQUIRED` and a required
-  field is not read as disabled.
+  field of its own, so it does not share bit 128 with `ui.REQUIRED` and a required field is not
+  read as disabled.
 - `linux/wgpu_linux.c`: `blood_ui_gpu_diagnostics` lends the host a nonblocking pipe for
   adapter, device and surface reports, including callbacks on driver threads. Without
   a listener the host still prints to stderr. `app/diagnostics.blood` handles repeats,
@@ -86,8 +86,9 @@ brought" near the end are the rest of those merges.
   scroller's edge too. A page that builds only the rows in view carries Tab on past the last of
   them with these (`app/detail/walk.blood`). A node that hears presses and drags counts as a stop
   only when it's a control, so what merely listens isn't one.
-- `a11y.blood`: `ui.WAITING`, `aria-disabled`. The control is said as a disabled one is and keeps its
-  place under Tab, so a waiting Approve is one button that says why it waits.
+- `a11y.blood`, `view.blood`: `View.describe_waiting`, `aria-disabled`. The control is said as a
+  disabled one is and keeps its place under Tab, so a waiting Approve is one button that says why
+  it waits.
 - `app/runner.blood`, `linux/shell_linux.{c,h}`, `linux/wayland_linux.c`: `Runner.idle_ms`, and
   `blood_ui_sleep_begin` and `blood_ui_sleep_end`, the host's Wayland wait in two halves with the
   wait itself left to the caller. `app/nest.blood` waits there with Blood's own `Poll`, so that the
