@@ -107,7 +107,7 @@ priv fn acted(mut s: mrow.App, act: kit.TabAct, mut fx: mrow.Fx) {
 }
 
 priv fn select(mut s: mrow.App, id: str) {
-    if !s.store.is_selected(id) { s.store.select_here(.Some(id.clone()), s.wall) }
+    s.store.select_here(.Some(id.clone()), s.wall)
 }
 
 priv fn tip(mut s: mrow.App, request: str, preview: bool, on_close: bool, over: bool, at: ui.Rect, at_ns: u64) {

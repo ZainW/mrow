@@ -689,6 +689,8 @@ priv fn poll(mut app: App, now: u64) -> bool {
         if app.settle_posts() { changed = true }
         if mrow.spelling.poll(mut app) { changed = true }
         if mrow.windows.each(mut app, { mut one, window => follow_window(mut one, window) }) { changed = true }
+        ask_turn(mut app)
+        for notice in move std.mem.take(mut app.ask.notices) { app.store.show(move notice) }
     } else if tick(mut app) { changed = true }
     if mrow.pipeline.follow(mut app) { changed = true }
     if app.windows.turn.is_none() { mrow.rest.follow(mut app) }

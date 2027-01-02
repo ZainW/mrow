@@ -667,7 +667,7 @@ pub fn to_found(mut app: mrow.App, id: str, f: u64, site: kit.DiffSite) -> bool 
     let .Some(to) = at else { return true }
     change(mut app, id) { mut s =>
         let (first, end) = s.diff.on_screen()
-        let seen = if s.diff.row_of(e, to) is .Some(r) { r > first + 2 && r + 2 < end } else { false }
+        let seen = s.diff.laid_out() && if s.diff.row_of(e, to) is .Some(r) { r > first + 2 && r + 2 < end } else { false }
         if !seen { s.diff.to_line(e, to) }
     }
     true

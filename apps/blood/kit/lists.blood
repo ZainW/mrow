@@ -46,8 +46,15 @@ pub fn Rows.page(r: kit.Rows) -> u64 {
 }
 
 pub fn Rows.reset(mut r: kit.Rows, estimates: [f32], heads: [bool], keep: u64) {
+    r.reset_measured(estimates, heads, keep, [])
+}
+
+pub fn Rows.reset_measured(mut r: kit.Rows, estimates: [f32], heads: [bool], keep: u64, measured: [bool]) {
     let within = ui.engine.points(r.index.anchor.within)
     r.index = index_of(estimates, heads, r.view)
+    for i in 0..std.num.min<u64>(measured.len(), r.len()) {
+        if measured[i] { r.index.set_measured(i, true) }
+    }
     r.aim = NO_ROW
     if keep != NO_ROW && keep < r.len() {
         let _ = r.index.scroll_to(r.index.rows.top(keep) + ui.engine.units(std.num.min<f32>(within, r.height(keep))))
@@ -59,10 +66,12 @@ pub fn Rows.push(mut r: kit.Rows, estimate: f32, head: bool) {
     let n = r.len()
     let hs: Vec<f32> = [r.height(i) for i in 0u64..n]
     let marks: Vec<bool> = [r.index.heads.height(i) != 0 for i in 0u64..n]
+    let known: Vec<bool> = [r.index.is_measured(i) for i in 0u64..n]
     hs.push(estimate)
     marks.push(head)
     let at = r.index.anchor
     r.index = index_of(hs, marks, r.view)
+    for i in 0..n { if known[i] { r.index.set_measured(i, true) } }
     r.index.anchor = at
 }
 

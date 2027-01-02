@@ -548,3 +548,17 @@ test "a pending comments mark says who can see it" {
         assert d.tip_on(at.get()?).0 == "Only you can see this until you submit your review"
     }
 }
+
+test "a find that opens with a match scrolls it into view and stays off the toolbar" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = page_on("find-changes") { mut p => p.experimental_find = true }?
+        defer d.close()
+        let at = d.marked().get()?
+        assert at.0 > 100.0 && at.0 < 360.0
+        let bar = d.place_of("group", "Find in review").get()?
+        for pair in [("button", "Hide Files"), ("radio", "Unified"), ("radio", "Inline"), ("radio", "Split")] {
+            let r = d.place_of(pair.0, pair.1).get()?
+            assert r.y + r.h <= bar.y || r.y >= bar.y + bar.h
+        }
+    }
+}

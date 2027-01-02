@@ -671,3 +671,27 @@ test "the arrow keys switch the parts of a request" {
         d.close()
     }
 }
+
+priv fn inbox_new(d: Stage) -> u64 {
+    let n: u64 = 0
+    for g in data.inbox.groups(d.app.store.inbox) { if !g.lead.done { n += 1 } }
+    n
+}
+
+test "return on a focused tab reopens it and marks it seen" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let d = stage("to-review")?
+        defer d.close()
+        let id = d.selected()
+        let before = inbox_new(d)
+        for _ in 0..3 { d.hit(.Tab) }
+        let focused = d.w.focused()
+        let .Some(e) = d.node(focused) else { assert false; return }
+        assert e.role == "tab"
+        d.hit(.Enter)
+        let after = inbox_new(d)
+        assert before > 0 && after < before
+        d.hit(.Enter)
+        assert inbox_new(d) == after
+    }
+}

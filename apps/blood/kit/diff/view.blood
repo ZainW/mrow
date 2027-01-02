@@ -454,6 +454,7 @@ pub fn DiffView.row_of(d: kit.DiffView, f: u64, at: kit.DiffAt) -> Option<u64> {
 
 pub fn DiffView.set_view(mut d: kit.DiffView, h: f32) { d.view = h }
 pub fn DiffView.offset(d: kit.DiffView) -> f32 { ui.engine.points(d.offset_units()) }
+pub fn DiffView.laid_out(d: kit.DiffView) -> bool { d.drawn }
 pub fn DiffView.total(d: kit.DiffView) -> f32 { ui.engine.points(d.lay.total()) }
 pub fn DiffView.height(d: kit.DiffView, row: u64) -> f32 { if row < d.lay.len() { ui.engine.points(d.lay.height(row)) } else { 0.0 } }
 pub fn DiffView.top_of(d: kit.DiffView, row: u64) -> f32 { ui.engine.points(d.lay.top(std.num.min(row, d.lay.len()))) }
