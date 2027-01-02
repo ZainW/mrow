@@ -2138,6 +2138,12 @@ impl Store {
     }
 
     pub fn submit_review(&mut self, item: &MergeRequest, verdict: Verdict, body: String) -> u64 {
+        if self.refuses_offline() {
+            let ticket = self.ticket();
+            self.finished.insert(ticket, false);
+            self.show(OFFLINE);
+            return ticket;
+        }
         let sha = if verdict == Verdict::Approve {
             let Some(sha) = self.head_to_approve(item) else {
                 let ticket = self.ticket();
@@ -2296,6 +2302,20 @@ impl Store {
         self.next_ticket
     }
 
+    fn refuses_offline(&self) -> bool {
+        if !self.offline {
+            return false;
+        }
+        #[cfg(test)]
+        {
+            self.answer.is_none()
+        }
+        #[cfg(not(test))]
+        {
+            true
+        }
+    }
+
     fn perform(
         &mut self,
         label: &str,
@@ -2312,6 +2332,7 @@ impl Store {
         let answer: Option<Result<(), String>> = None;
         if self.offline && answer.is_none() {
             self.finished.insert(ticket, false);
+            self.show(OFFLINE);
             return ticket;
         }
         self.busy = Some(label.into());
@@ -3093,6 +3114,8 @@ pub fn description_moved(forge: Forge) -> String {
 pub const NOT_LOADED: &str = "The changes haven’t loaded yet, so there’s nothing to approve.";
 
 pub const NOT_LOADED_FAILED: &str = "The changes didn’t load, so there’s nothing to approve.";
+
+pub const OFFLINE: &str = "You’re offline, so nothing was sent.";
 
 pub const NO_COMMIT: &str = "The changes moved while loading, so your approval wasn’t sent. They’re loading again.";
 

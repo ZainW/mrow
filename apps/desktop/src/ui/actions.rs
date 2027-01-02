@@ -1011,6 +1011,15 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         }
         rune::Key::Escape if crate::ui::detail::diff_view::lets_go(s) => true,
         rune::Key::Escape if crate::ui::detail::find::is_open(s) => crate::ui::detail::find::close(s, tx),
+        rune::Key::Escape if s.asking() => {
+            let id = s.store.selected_id.clone();
+            if let Some(id) = id.filter(|id| s.ask.chat(id).is_some_and(crate::data::ask::Chat::stoppable)) {
+                s.ask.stop(&id);
+            } else {
+                s.set_ask_visible(false);
+            }
+            true
+        }
         _ if letter.is_some() => letter.is_some_and(|run| run(s, tx)),
         _ if !covered && crate::ui::detail::diff_view::on_key(s, ev, tx) => true,
         _ if cfg!(not(target_os = "macos")) => match chorded(ev, tx) {

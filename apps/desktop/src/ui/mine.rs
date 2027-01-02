@@ -379,9 +379,9 @@ fn folded(p: &Pal, row_key: String, key: &str, summary: &str, rail: Rail) -> El 
         outer = outer.child(line);
     }
     outer
+        .role("presentation")
         .child(crate::ui::sidebar::head(card.on_press(toggle(key)), p, false, Tip::new("Show every part")).focus_ring_radius(7.0))
         .on_press(toggle(key))
-        .a11y_actions(&[])
 }
 
 fn whole(p: &Pal, key: &str, name: &str, summary: &str) -> El {
@@ -401,7 +401,7 @@ fn whole(p: &Pal, key: &str, name: &str, summary: &str) -> El {
         .child(head_line(p, name, false, count, p.tertiary))
         .child(text(standing.to_string()).font(ui(12.0, 400.0)).color(p.tertiary).group_color(p.secondary).single_line().truncate().pl(16.0));
     let button = crate::ui::sidebar::head(card.on_press(toggle(key)), p, false, Tip::new("Show its parts"));
-    el().key(format!("whole-{key}")).w_full().px(8.0).pt(4.0).pb(1.0).child(button).on_press(toggle(key)).a11y_actions(&[])
+    el().key(format!("whole-{key}")).role("presentation").w_full().px(8.0).pt(4.0).pb(1.0).child(button).on_press(toggle(key))
 }
 
 fn caption(p: &Pal, label: impl Into<String>) -> El {

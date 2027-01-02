@@ -111,20 +111,20 @@ pub fn sheet(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
         Tab::Updates => ("Updates", updates(s, p, k, &prefs)),
         Tab::Experimental => ("Experimental", experimental(p, k, &prefs)),
     };
-    let mut content = col()
+    let mut rows = col().w_full().gap(GROUP_GAP).pb(PANE_PADDING);
+    for g in groups {
+        rows = rows.child(g);
+    }
+    let content = col()
         .key(format!("settings-pane-{}", tab.name()))
         .w_full()
         .shrink()
         .min_h(0.0)
-        .gap(GROUP_GAP)
         .px(PANE_PADDING)
-        .pb(PANE_PADDING)
         .scroll(ScrollSpec { stick_bottom: false })
         .scroll_edge_fade(EDGE_FADE)
-        .scroll_margin(EDGE_FADE);
-    for g in groups {
-        content = content.child(g);
-    }
+        .scroll_margin(EDGE_FADE)
+        .child(rows);
     let pane = col()
         .grow(1.0)
         .min_w(0.0)
@@ -338,12 +338,24 @@ fn field(p: &Pal, k: &Kit, forge: Forge, host: bool, edit: &TextEdit, placeholde
     edged(p, input).grow(1.0)
 }
 
+fn checked_picker<I, T>(options: impl IntoIterator<Item = (I, T)>, selected: &str) -> PopupMenu
+where
+    I: Into<String>,
+    T: Into<String>,
+{
+    PopupMenu::new().items(options.into_iter().map(|(id, title)| {
+        let id = id.into();
+        let checked = id.as_str() == selected;
+        rune::PopupItem::new(id, title).checked(checked)
+    }))
+}
+
 fn picker(p: &Pal, key: &'static str, name: &str, options: &[(&'static str, &'static str)], current: &str, pick: fn(&mut Prefs, &str)) -> El {
     let title = options.iter().find(|(id, _)| *id == current).map_or(current, |(_, t)| t).to_string();
     let selected = current.to_string();
     let options = options.to_vec();
     popup_button(p, key, format!("{name}: {title}"), title).on_press(move |_: &mut App, tx: &mut Tx| {
-        let menu = PopupMenu::picker(options.iter().copied(), &selected);
+        let menu = checked_picker(options.iter().copied(), &selected);
         crate::ui::popup::menu(tx, menu, key, move |_: &mut App, picked, _| {
             if let Some(id) = picked {
                 prefs::update(|p| pick(p, id));
@@ -378,6 +390,7 @@ const SORT: &[(&str, &str)] = &[("newest", "Newest request first"), ("oldest", "
 const DONE_DAYS: std::ops::RangeInclusive<i64> = 1..=90;
 
 fn done_days(s: &App, p: &Pal, k: &Kit, prefs: &Prefs) -> El {
+    let unit = if prefs.done_days == 1 { "day" } else { "days" };
     let field = NumberField::new(&s.settings.done_days)
         .controlled_value(Some(prefs.done_days as f64))
         .label("Days Done looks back")
@@ -385,7 +398,8 @@ fn done_days(s: &App, p: &Pal, k: &Kit, prefs: &Prefs) -> El {
         .integer()
         .allow_empty(false)
         .select_all_on_focus(true)
-        .suffix(if prefs.done_days == 1 { "day" } else { "days" })
+        .suffix(unit)
+        .description(format!("{} {unit}, {} to {}", prefs.done_days, DONE_DAYS.start(), DONE_DAYS.end()))
         .stepper(true)
         .text_style(ui(13.0, 400.0).features("'tnum' 1"))
         // The kit sizes − and + from the field's height: at 30 each is 22 points square, the
@@ -455,7 +469,7 @@ const NOBODY: &str = "-none";
 fn default_menu(favourites: &Favourites) -> PopupMenu {
     let people = favourites.people.iter().map(|f| (f.username.as_str(), f.name.as_str()));
     let selected = favourites.default_person().map_or(NOBODY, |c| c.username.as_str());
-    PopupMenu::picker(std::iter::once((NOBODY, "None")).chain(people), selected)
+    checked_picker(std::iter::once((NOBODY, "None")).chain(people), selected)
 }
 
 fn picked_default(id: &str) -> Option<&str> {
@@ -1052,6 +1066,49 @@ mod tests {
             }
         }
         panic!("{label} never came into the pane");
+    }
+
+    #[test]
+    fn the_done_days_spinbutton_tells_assistive_tech_its_value_range_and_units() {
+        let _serial = crate::test_support::serial();
+        let rt = window(crate::scene_settings_queue);
+        fn find<'a>(v: &'a rune::rune_json::Value, name: &str) -> Option<&'a rune::rune_json::Value> {
+            if v["name"] == name {
+                return Some(v);
+            }
+            v["children"].as_array()?.iter().find_map(|c| find(c, name))
+        }
+        let tree = rt.accessibility_json();
+        let node = find(&tree, "Days Done looks back").expect("the spinbutton is in the accessibility tree");
+        assert_eq!(node["role"], "spin-button");
+        assert_eq!(node["value"], "14");
+        assert_eq!(node["range"], rune::rune_json::json!([14.0, 1.0, 90.0, 1.0]));
+        assert_eq!(node["description"], "14 days, 1 to 90");
+    }
+
+    #[test]
+    fn the_last_experimental_row_scrolls_clear_of_the_sheets_bottom_edge() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_settings_experimental_on);
+        let rect =
+            |rt: &rune::Runtime<App>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}")).rect;
+        let pane = rect(&rt, "settings-pane-Experimental");
+        let description = |rt: &rune::Runtime<App>| {
+            rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("Shows a changed picture"))).map(|e| e.rect)
+        };
+        for _ in 0..40 {
+            rt.wheel(760.0, 440.0, -600.0);
+            for _ in 0..12 {
+                rt.frame(1.0 / 60.0);
+            }
+            if let Some(at) = description(&rt)
+                && at[1] + at[3] <= pane[1] + pane[3] - PANE_PADDING + 0.5
+            {
+                assert!(at[1] >= pane[1], "the description is inside the pane: {at:?} in {pane:?}");
+                return;
+            }
+        }
+        panic!("the last description never scrolled clear of the sheet's bottom padding: {:?} in {pane:?}", description(&rt));
     }
 
     #[test]

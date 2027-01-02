@@ -125,9 +125,15 @@ fn note(p: &Pal, id: &str, said: Option<String>) -> El {
 /// under the field, which made the recorder taller and pushed every row below down while keys
 /// were still being tried. That line is still there for a screen reader, which hears it as the
 /// alert it is; the eye gets `note`, in the line the row keeps for it.
-fn kept(id: &str, recorder: El) -> El {
+fn kept(id: &'static str, recorder: El) -> El {
     let kept = el().w(RECORDER_WIDTH).h(ROW_HEIGHT + 2.0 * RING_ROOM).my(-RING_ROOM).py(RING_ROOM).clip_y().child(recorder);
-    el().key(format!("shortcut-cell-{id}")).w(RECORDER_WIDTH).h(ROW_HEIGHT).child(kept)
+    el().key(format!("shortcut-cell-{id}")).w(RECORDER_WIDTH).h(ROW_HEIGHT).child(kept).on_key(move |s: &mut App, ev: &rune::KeyEvent, _: &mut Tx| {
+        if ev.key != rune::Key::Escape || !s.shortcuts.recorder(id).is_recording() {
+            return false;
+        }
+        s.shortcuts.recorder(id).cancel();
+        true
+    })
 }
 
 fn fixed_row(p: &Pal, k: &Kit, b: &Binding) -> El {
@@ -365,6 +371,25 @@ mod tests {
         escape(&mut rt);
         assert!(!rt.state.shortcuts.shown("find", Some(&keys("ctrl+f"))).is_recording());
         assert!(rt.state.settings_open);
+        assert!(!shows(&rt, "Add Ctrl, Alt or Super."));
+    }
+
+    #[test]
+    fn escape_from_the_keyboard_cancels_recording_and_keeps_the_old_keys() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(on());
+        click(&mut rt, &recorder_key("settings"));
+        assert!(rt.state.shortcuts.shown("settings", None).is_recording());
+        key(&mut rt, Code::KeyX, 'x', Mods::default(), false);
+        release(&mut rt, Code::KeyX);
+        assert!(shows(&rt, "Add Ctrl, Alt or Super."));
+        rt.key(KeyEvent::from(Key::Escape));
+        frames(&mut rt);
+        assert!(!rt.state.shortcuts.shown("settings", Some(&keys("ctrl+comma"))).is_recording());
+        assert!(rt.state.settings_open, "the Settings sheet stays open");
+        assert_eq!(rt.state.settings_tab, Tab::Shortcuts);
+        assert_eq!(actions::keys_for("settings"), Some(keys("ctrl+comma")), "the old keys stay");
+        assert!(prefs::read(|p| p.shortcuts.is_empty()));
         assert!(!shows(&rt, "Add Ctrl, Alt or Super."));
     }
 

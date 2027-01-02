@@ -1114,6 +1114,10 @@ fn composer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: Option<&Chat>)
                 s.ask.stop(&key_id);
                 true
             }
+            rune::Key::Escape => {
+                s.set_ask_visible(false);
+                true
+            }
             _ => false,
         });
     let field = rune::auto_grow(field, 1, 10);
@@ -1199,6 +1203,7 @@ fn composer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: Option<&Chat>)
                 .pb(8.0)
                 .cursor(Cursor::Text)
                 .on_press(|_: &mut App, tx: &mut Tx| focus_composer(tx))
+                .role("group")
                 .a11y_actions(&[])
                 .child(field),
         )
@@ -1640,6 +1645,30 @@ mod tests {
         assert_eq!(seen[2], (ReviewAction::PostOnly(None), ReviewAction::PostOnly(None)), "no review on a closed request");
         assert!(!labels(&rt, "hold-").is_empty() && labels(&rt, "hold-").iter().all(|l| l == "Start a Review"));
         assert!(labels(&rt, "post-").iter().all(|l| l == "Post"));
+    }
+
+    #[test]
+    fn a_long_code_line_scrolls_sideways_in_its_block() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_ask_chat);
+        let line = rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("let rows ="))).expect("the long code line");
+        let view = rt
+            .elements()
+            .into_iter()
+            .find(|e| {
+                e.key.as_deref() == Some("scroll")
+                    && e.rect[0] <= line.rect[0]
+                    && e.rect[1] <= line.rect[1]
+                    && e.rect[0] + e.rect[2] >= line.rect[0] + 1.0
+                    && e.rect[1] + e.rect[3] >= line.rect[1] + 1.0
+            })
+            .expect("the code block's sideways viewport");
+        assert!(line.rect[2] > view.rect[2], "the long line overflows its viewport");
+        let (x, y) = (view.rect[0] + view.rect[2] / 2.0, view.rect[1] + view.rect[3] / 2.0);
+        rt.wheel_event(rune::WheelEvent::new(-80.0, 0.0).at(x, y));
+        settle(&mut rt);
+        let after = rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("let rows ="))).expect("the long code line");
+        assert!(after.rect[0] < line.rect[0] - 1.0, "the long line moves left inside its viewport: {} to {}", line.rect[0], after.rect[0]);
     }
 
     #[test]
@@ -2153,6 +2182,50 @@ mod tests {
 
     fn step(kind: &str, text: &str) -> Entry {
         Entry { id: 1, kind: EntryKind::Tool { kind: kind.into(), done: None }, text: text.into(), tool_id: None, started: 0.0, finished: 0.0 }
+    }
+
+    #[test]
+    fn escape_closes_the_ask_panel_and_keeps_the_draft() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_ask);
+        let id = rt.state.store.selected_id.clone().unwrap();
+        rt.update(|s, tx| {
+            s.ask.chat_mut(&id).draft = rune::TextEdit::new("Half a question");
+            focus_composer(tx);
+        });
+        settle(&mut rt);
+        rt.key(KeyEvent::from(Key::Escape));
+        settle(&mut rt);
+        assert!(!rt.state.ask_visible, "Escape closes the panel");
+        assert_eq!(rt.state.ask.chat(&id).unwrap().draft.text, "Half a question", "and keeps what was typed");
+        let tree = rt.accessibility_tree();
+        let toggle = tree.nodes.iter().map(|(_, n)| n).find(|n| n.author_id() == Some("ask-toggle")).expect("the header toggle");
+        assert_eq!(toggle.is_selected(), None, "closed Ask is not selected");
+
+        let mut rt = window(crate::scene_ask);
+        rt.update(|_, tx| tx.focus("ask-close", true));
+        settle(&mut rt);
+        rt.key(KeyEvent::from(Key::Escape));
+        settle(&mut rt);
+        assert!(!rt.state.ask_visible, "Escape closes it from a control inside too");
+
+        let mut rt = window(crate::scene_ask_chat);
+        rt.update(|_, tx| focus_composer(tx));
+        settle(&mut rt);
+        rt.key(KeyEvent::from(Key::Escape));
+        settle(&mut rt);
+        assert!(rt.state.ask_visible, "a working agent is stopped, not hidden");
+    }
+
+    #[test]
+    fn the_ask_panel_announces_its_toggle_and_does_not_wrap_its_box_in_a_button() {
+        let _serial = crate::test_support::serial();
+        let rt = window(crate::scene_ask);
+        let field = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("ask-field")).expect("the composer box");
+        assert_eq!(field.role, "group");
+        let tree = rt.accessibility_tree();
+        let toggle = tree.nodes.iter().map(|(_, n)| n).find(|n| n.author_id() == Some("ask-toggle")).expect("the header toggle");
+        assert_eq!(toggle.is_selected(), Some(true));
     }
 
     #[test]

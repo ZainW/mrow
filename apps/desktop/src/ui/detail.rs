@@ -70,6 +70,8 @@ const PAGE_WIDTH: f32 = 1100.0;
 const CHANGES_INSET: f32 = 18.0;
 const CHANGES_TOP: f32 = 16.0;
 const PAGE_TOP: f32 = 34.0;
+/// Room the floating find bar takes above the page, so it never covers the diff toolbar.
+const FIND_BAR_ROOM: f32 = 20.0;
 const LINE_ROOM: f32 = 96.0;
 const BAR_ROOM: f32 = 760.0;
 const TIGHT_ROOM: f32 = 520.0;
@@ -448,6 +450,9 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
             None => tab_page(s, &changes_page, Tab::Changes, (lists.keys, lists.rows, Some(lists.version)), open),
         })
         .child(tab_page(s, &page, Tab::Conversation, (lists.talk_keys, lists.talk_rows, Some(lists.version)), open));
+    if find::open_on(s, &item.id) {
+        pages = pages.pt(FIND_BAR_ROOM);
+    }
     if s.review_history.waits(&item.id, open) {
         let id = item.id.clone();
         pages = pages.on_any_press(move |s: &mut App, _: PointerButton, _: PointerEvent, tx: &mut Tx| {
@@ -611,7 +616,13 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
         } else {
             10.0
         };
-        let mut button = ChromeButton::new(format!("tab-{index}"), tab.title()).style(Chrome::Text).on(tab == open).strong(true).dot(fresh && !narrow).pad(pad);
+        let mut button = ChromeButton::new(format!("tab-{index}"), tab.title())
+            .style(Chrome::Text)
+            .on(tab == open)
+            .selected(tab == open)
+            .strong(true)
+            .dot(fresh && !narrow)
+            .pad(pad);
         if count > 0 {
             if room > Room::Tight {
                 button = button.count(count);
@@ -1195,7 +1206,7 @@ fn go_untracked(s: &mut App, tx: &mut Tx, jump: Jump) {
         }
         Jump::Thread(thread) => land(tx, Tab::Conversation, format!("thread:{thread}"), 0.0),
         Jump::Composer => {
-            tx.scroll_into_view_in(Tab::Conversation.list_key(), "composer");
+            tx.scroll_into_view_in(scroll_key(&id, Tab::Conversation), "composer");
             focus_draft(s, tx, &DraftKey::Comment(id));
         }
     }
@@ -2863,8 +2874,13 @@ pub fn composer(s: &App, p: &Pal, k: &Kit, key: DraftKey, placeholder: &str, sub
                 true
             }
             rune::Key::Escape => {
-                cancel(s, &key_key);
-                true
+                if matches!(key_key, DraftKey::Comment(_)) {
+                    // Keep the draft where it is and let the field give up the keyboard.
+                    false
+                } else {
+                    cancel(s, &key_key);
+                    true
+                }
             }
             _ => false,
         })
@@ -3192,6 +3208,92 @@ mod tests {
         press(&mut rt, "quick-filter-show-all");
         assert!(shows(&rt, "tests/export_paging.rs"));
         assert!(prefs::get().quick_filter_hidden.is_empty());
+    }
+
+    #[test]
+    fn c_scrolls_the_comment_box_fully_into_view_and_keeps_the_caret() {
+        let _serial = crate::test_support::serial();
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+        rt.update(|s, _| crate::scene_changes(s));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt.key(rune::KeyEvent::from(rune::Key::Text("c".into())));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let field = rt.elements().into_iter().find(|e| e.focused && !e.exiting).expect("the caret is in a field");
+        assert_eq!(field.role, "textbox");
+        assert!(field.path.contains("conversation-rows/composer"), "{}", field.path);
+        let composer = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("composer")).expect("the composer row");
+        let (top, bottom) = (composer.rect[1], composer.rect[1] + composer.rect[3]);
+        assert!(top >= 40.0 && bottom <= 820.0, "the composer is fully in the window: {:?}", composer.rect);
+        let post = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.path.contains("conversation-rows/composer") && matches!(e.key.as_deref(), Some("post" | "hold")))
+            .expect("its buttons");
+        assert!(post.rect[1] + post.rect[3] <= 820.0, "the buttons are on screen: {:?}", post.rect);
+    }
+
+    #[test]
+    fn escape_leaves_the_comment_box_and_ctrl_enter_sends_like_its_button() {
+        let _serial = crate::test_support::serial();
+        let mut rt = changes(crate::fixtures::exported_changes(), |app, item| {
+            app.detail_tabs.insert(item.id.clone(), Tab::Conversation);
+        });
+        let id = rt.state.store.selected_id.clone().unwrap();
+        let key = DraftKey::Comment(id.clone());
+        let to = key.clone();
+        rt.update(move |s, tx| focus_draft(s, tx, &to));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt.key(rune::KeyEvent::from(rune::Key::Text("hello".into())));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.draft_text(&key), "hello");
+        rt.key(rune::KeyEvent::from(rune::Key::Escape));
+        for _ in 0..5 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.elements().iter().all(|e| !(e.focused && e.role == "textbox")), "Escape drops the keyboard");
+        assert_eq!(rt.state.draft_text(&key), "hello", "and keeps the draft");
+        let to = key.clone();
+        rt.update(move |s, tx| focus_draft(s, tx, &to));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt.update(|s, _| s.store.answer = Some(Ok(())));
+        rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods { cmd: true, ..Default::default() } });
+        rt.frame(1.0 / 60.0);
+        let wait = |rt: &mut rune::Runtime<App>| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while rt.state.store.busy.is_some() && std::time::Instant::now() < until {
+                rt.state.store.poll(0.0);
+                std::thread::yield_now();
+            }
+            assert!(rt.state.settle_posts());
+        };
+        wait(&mut rt);
+        assert_eq!(rt.state.draft_text(&key), "", "Ctrl+Enter sent it, as the button does");
+        rt.update(|s, _| s.store.toast = None);
+        let to = key.clone();
+        rt.update(move |s, tx| focus_draft(s, tx, &to));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt.key(rune::KeyEvent::from(rune::Key::Text("offline".into())));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.draft_text(&key), "offline");
+        assert!(rt.elements().iter().any(|e| e.focused && e.role == "textbox"), "the caret is back in the box");
+        rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods { cmd: true, ..Default::default() } });
+        for _ in 0..5 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(rt.state.draft_text(&key), "offline", "a refused send keeps the draft");
+        assert_eq!(rt.state.store.toast.as_deref(), Some(crate::data::store::OFFLINE), "and says why");
     }
 
     #[test]
@@ -4289,6 +4391,22 @@ mod tests {
         });
         assert!(rt.state.posting.is_empty(), "a second comment waits for busy");
         assert_eq!(rt.state.draft_text(&key), "A second comment");
+    }
+
+    #[test]
+    fn entering_commits_starts_reading_them_from_the_files_list() {
+        let _serial = crate::test_support::serial();
+        let mut rt = changes(crate::fixtures::filter_files(&["a.rs"]), |app, _item| {
+            app.store.bg.inert = true;
+            app.store.offline = false;
+            prefs::set_ephemeral(Some(prefs::Prefs { commits_mode: false, ..prefs::Prefs::default() }));
+        });
+        let id = rt.state.store.selected_id.clone().unwrap();
+        assert!(!rt.state.store.commits.contains_key(&id), "Files mode has not asked for commits");
+        press(&mut rt, "segment1");
+        assert!(prefs::read(|p| p.commits_mode), "clicking Commits turns commits mode on");
+        assert!(rt.state.store.commits_request(&id).is_some(), "and starts reading them");
+        assert!(matches!(rt.state.store.commits.get(&id), Some(Loadable::Loading)), "the list shows them loading");
     }
 
     #[test]

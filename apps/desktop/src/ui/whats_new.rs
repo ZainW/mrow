@@ -174,13 +174,20 @@ pub fn tick(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
 
 pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     let Some(tour) = &mut s.whats_new else { return false };
-    let by = match ev.key {
+    let by: isize = match ev.key {
         rune::Key::Left => -1,
         rune::Key::Right => 1,
         _ => return false,
     };
     tx.instant();
-    tour.step(by, tx.clock());
+    let n = tour.chapters().len();
+    if let Some(at) = tx.focused().and_then(|key| key.strip_prefix("chapter-")).and_then(|i| i.parse::<usize>().ok()).filter(|&i| i < n) {
+        let next = (at as isize + by).rem_euclid(n as isize) as usize;
+        tour.jump(next, tx.clock());
+        tx.focus(format!("chapter-{next}"), true);
+    } else {
+        tour.step(by, tx.clock());
+    }
     true
 }
 
@@ -263,7 +270,7 @@ fn stage_block(s: &App, p: &Pal, k: &Kit, tour: &Tour, demo: Demo, title: &str, 
     let pose = demo::pose(demo, tour.chapter, if reduced { demo::still(demo, tour.chapter) } else { tour.beat });
     let caption = chapters.get(tour.chapter).map_or("", |c| c.caption);
     let stage = demo::stage(s, p, k, &pose).key("whats-new-stage").role("img").label(format!("{title}: {caption}"));
-    let mut pills = row().key("whats-new-chapters").role("tablist").label(title.to_string()).focus_group().gap(4.0);
+    let mut pills = row().key("whats-new-chapters").role("tablist").label(title.to_string()).gap(4.0);
     for (i, chapter) in chapters.iter().enumerate() {
         pills = pills.child(pill(s, p, tour, i, chapter, reduced));
     }
@@ -295,6 +302,8 @@ fn pill(s: &App, p: &Pal, tour: &Tour, i: usize, chapter: &Chapter, reduced: boo
         .key(format!("chapter-{i}"))
         .role("tab")
         .label(chapter.name)
+        .focusable(true)
+        .press_on_return()
         .focus_selected(current)
         .w(PILL_WIDTH)
         .h(28.0)
@@ -755,6 +764,77 @@ mod tests {
             t.step(1, 12.0);
             assert_eq!(t.chapter, 0);
         }
+    }
+
+    fn window(scene: fn(&mut App)) -> rune::Runtime<App> {
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+        rt.update(|s, _| scene(s));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt
+    }
+
+    fn key(rt: &mut rune::Runtime<App>, key: rune::Key) {
+        rt.key(rune::KeyEvent::from(key));
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn chapter(rt: &rune::Runtime<App>) -> Option<usize> {
+        rt.state.whats_new.as_ref().map(|t| t.chapter)
+    }
+
+    #[test]
+    fn the_chapter_tabs_are_in_the_tab_order_and_activate_on_return() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_whats_new);
+        rt.update(|s, _| {
+            if let Some(tour) = &mut s.whats_new {
+                tour.hold_at(0);
+            }
+        });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.presented_focus_key().as_deref(), Some("whats-new-continue"));
+        for expected in ["chapter-0", "chapter-1"] {
+            key(&mut rt, rune::Key::Tab);
+            assert_eq!(rt.presented_focus_key().as_deref(), Some(expected));
+        }
+        key(&mut rt, rune::Key::Enter);
+        assert_eq!(chapter(&rt), Some(1), "Return activates the focused chapter");
+        assert!(rt.state.whats_new.is_some(), "and keeps the dialog open");
+    }
+
+    #[test]
+    fn right_from_a_focused_chapter_moves_focus_and_selection_together() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_whats_new_inline);
+        assert_eq!(chapter(&rt), Some(1), "Inline opens selected");
+        key(&mut rt, rune::Key::Tab);
+        assert_eq!(rt.presented_focus_key().as_deref(), Some("chapter-0"));
+        key(&mut rt, rune::Key::Tab);
+        assert_eq!(rt.presented_focus_key().as_deref(), Some("chapter-1"));
+        key(&mut rt, rune::Key::Right);
+        assert_eq!(rt.presented_focus_key().as_deref(), Some("chapter-2"));
+        assert_eq!(chapter(&rt), Some(2), "Split is selected with the focus");
+        assert!(rt.find_by_role("tab", "Split").expect("the Split tab").focused);
+    }
+
+    #[test]
+    fn return_activates_the_focused_chapter_after_arrowing() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_whats_new_inline);
+        assert_eq!(chapter(&rt), Some(1), "Inline opens selected");
+        key(&mut rt, rune::Key::Tab);
+        assert_eq!(rt.presented_focus_key().as_deref(), Some("chapter-0"));
+        key(&mut rt, rune::Key::Right);
+        assert_eq!(rt.presented_focus_key().as_deref(), Some("chapter-1"));
+        assert_eq!(chapter(&rt), Some(1));
+        key(&mut rt, rune::Key::Enter);
+        assert_eq!(chapter(&rt), Some(1), "Return keeps the focused Inline tab selected");
+        assert_eq!(rt.presented_focus_key().as_deref(), Some("chapter-1"));
+        assert!(rt.state.whats_new.is_some(), "and activates the tab instead of closing the dialog");
     }
 
     #[test]

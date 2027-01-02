@@ -27,6 +27,7 @@ pub struct ChromeButton {
     style: Chrome,
     keys: Option<rune::Shortcut>,
     on: bool,
+    selected: bool,
     enabled: bool,
     spinning: bool,
     width: Option<f32>,
@@ -49,6 +50,7 @@ impl ChromeButton {
             style: Chrome::Icon,
             keys: None,
             on: false,
+            selected: false,
             enabled: true,
             spinning: false,
             width: None,
@@ -74,6 +76,12 @@ impl ChromeButton {
     }
     pub fn on(mut self, on: bool) -> Self {
         self.on = on;
+        self
+    }
+    /// Mark this as a selection control (a mode or a tab-like toggle) so assistive technology
+    /// hears its chosen state. Visual `on` alone is also used for disclosures and filters.
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
         self
     }
     pub fn enabled(mut self, enabled: bool) -> Self {
@@ -212,6 +220,7 @@ impl ChromeButton {
             Some(w) => b.w(w),
             None => b,
         };
+        let b = if self.selected { b.a11y_selected(true) } else { b };
         reach(p, b.key(self.key).h(CHROME_HEIGHT).radius(7.0).hover_group())
     }
 }
@@ -647,6 +656,38 @@ mod tests {
             assert!(e.disabled && !e.focused, "{name} reads as disabled and holds no focus");
         }
         assert_eq!(rt.state.off, 0);
+    }
+
+    #[test]
+    fn only_a_button_asked_to_be_selected_says_selected() {
+        #[derive(Default)]
+        struct State;
+        fn view(_: &State, _: &mut Cx<State>) -> El {
+            let p = &Pal::new(true);
+            row()
+                .child(ChromeButton::new("plain-on", "Inbox").on(true).build(p).expanded(true))
+                .child(ChromeButton::new("chosen", "Ask Cursor").on(true).selected(true).build(p))
+                .child(ChromeButton::new("closed", "To review").on(false).build(p))
+        }
+        let mut rt = Runtime::new(State, view, (320.0, 80.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let states = |key: &str| -> Vec<String> {
+            fn find<'a>(v: &'a rune::rune_json::Value, key: &str) -> Option<&'a rune::rune_json::Value> {
+                if v["key"] == key {
+                    return Some(v);
+                }
+                v["children"].as_array()?.iter().find_map(|c| find(c, key))
+            }
+            let tree = rt.accessibility_json();
+            find(&tree, key).expect("in the accessibility tree")["states"]
+                .as_array()
+                .map(|all| all.iter().filter_map(|s| s.as_str().map(str::to_string)).collect())
+                .unwrap_or_default()
+        };
+        assert!(states("plain-on").iter().any(|s| s == "expanded"), "{:?}", states("plain-on"));
+        assert!(states("plain-on").iter().all(|s| s != "selected" && s != "unselected"), "{:?}", states("plain-on"));
+        assert!(states("chosen").iter().any(|s| s == "selected"));
+        assert!(states("closed").iter().all(|s| s != "selected" && s != "unselected"));
     }
 
     #[test]

@@ -22,7 +22,8 @@ const STAR_WIDTH: f32 = 28.0;
 const PICKER_SCROLL: &str = "picker-scroll";
 const PERSON_ROW: f32 = 40.0;
 const PICKER_HEIGHT: f32 = 358.0;
-const TITLE_FIELD: &str = "edit-title/input";
+const PICKER_MOST: f32 = 480.0;
+const TITLE_FIELD: &str = "edit-title";
 
 pub fn waiting_on(item: &MergeRequest) -> Vec<Reviewer> {
     item.reviewers.iter().filter(|r| r.state.needs_review() && !r.approved).cloned().collect()
@@ -469,6 +470,16 @@ pub fn picker_request(s: &App) -> Option<&MergeRequest> {
     s.store.selected().filter(|m| &m.id == id && m.is_open())
 }
 
+fn picker_placement() -> Placement {
+    let Some(anchor) = rune::memo::layout_with(REVIEWERS_BUTTON, |rect| rect) else { return Placement::BottomStart };
+    let Some((_, height)) = rune::memo::window_size() else { return Placement::BottomStart };
+    let gap = 6.0;
+    let margin = 8.0;
+    let below = height - margin - (anchor[1] + anchor[3] + gap);
+    let above = anchor[1] - gap - margin;
+    if below < PICKER_MOST && above > below { Placement::TopStart } else { Placement::BottomStart }
+}
+
 pub fn picker(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
     let item = picker_request(s)?;
     let found = candidates(s, item);
@@ -580,16 +591,17 @@ pub fn picker(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
     }
     let scroller = col().key(PICKER_SCROLL).w_full().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).scroll_margin(8.0).child(body);
     let hint = text(keys("↑↓ choose   ↩ ask   ⌘D favourite   esc close")).font(ui(12.0, 400.0)).color(p.tertiary).single_line().truncate();
-    let content =
-        col().w(360.0).max_h(480.0).min_h(0.0).child(head).child(rule(p)).child(scroller).child(rule(p)).child(el().w_full().px(12.0).py(9.0).child(hint));
-    let panel = Panel {
-        key: "reviewer-picker",
-        label: "Reviewers",
-        anchor: REVIEWERS_BUTTON,
-        placement: Placement::BottomStart,
-        gap: 6.0,
-        arrival: Arrival::GrowsAlways,
-    };
+    let content = col()
+        .w(360.0)
+        .max_h(PICKER_MOST)
+        .min_h(0.0)
+        .child(head)
+        .child(rule(p))
+        .child(scroller)
+        .child(rule(p))
+        .child(el().w_full().px(12.0).py(9.0).child(hint));
+    let panel =
+        Panel { key: "reviewer-picker", label: "Reviewers", anchor: REVIEWERS_BUTTON, placement: picker_placement(), gap: 6.0, arrival: Arrival::GrowsAlways };
     Some(panel.layers(k, content, |s: &mut App, _: &mut Tx| {
         s.reviewer_picker = None;
         s.reviewer_removing = None;
@@ -960,6 +972,65 @@ mod tests {
         frames(&mut rt);
         assert_eq!(lines(&rt), before + 1);
         assert!(rt.state.request_edit.as_ref().is_some_and(|e| e.saving.is_none()), "and nothing is saved");
+    }
+
+    #[test]
+    fn the_title_editor_opens_with_the_caret_in_it_and_escape_cancels() {
+        let _serial = crate::test_support::serial();
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+        rt.update(|s, _| crate::scene_mine(s));
+        frames(&mut rt);
+        let (x, y) = rt.find("edit-request").expect("the Edit button");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        frames(&mut rt);
+        let title = |rt: &Runtime<App>| rt.find_by_role("textbox", "Title of the merge request").expect("the title field");
+        assert!(title(&rt).focused, "the title is ready for typing when the editor opens");
+        rt.key(KeyEvent::from(Key::Text("X".into())));
+        frames(&mut rt);
+        assert_eq!(rt.state.request_edit.as_ref().map(|e| e.title.text.as_str()), Some("Drop the legacy export endpointX"));
+        rt.key(KeyEvent::from(Key::Escape));
+        frames(&mut rt);
+        assert!(rt.state.request_edit.is_none(), "Escape cancels the edit");
+        assert!(rt.find_by_role("button", "Edit Title and Description").is_ok_and(|b| b.focused), "and hands focus back to Edit");
+    }
+
+    #[test]
+    fn the_edit_command_puts_the_caret_in_the_title() {
+        let _serial = crate::test_support::serial();
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+        rt.update(|s, _| crate::scene_mine(s));
+        frames(&mut rt);
+        rt.update(|s, tx| crate::ui::actions::dispatch(s, tx, "edit-title", edit_title));
+        frames(&mut rt);
+        assert!(rt.find_by_role("textbox", "Title of the merge request").is_ok_and(|field| field.focused), "the Edit command puts the caret in the title");
+    }
+
+    #[test]
+    fn the_picker_stays_above_its_button_as_the_list_shrinks() {
+        let _serial = crate::test_support::serial();
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+        rt.update(|s, _| crate::scene_reviewers(s));
+        frames(&mut rt);
+        let rect = |rt: &Runtime<App>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}")).rect;
+        let anchor = rect(&rt, REVIEWERS_BUTTON);
+        let before = rect(&rt, "reviewer-picker");
+        assert!(before[1] + before[3] <= anchor[1], "the picker starts above its button: {before:?} vs {anchor:?}");
+        assert_eq!(rt.state.people_filter.text, "ma");
+        rt.key(KeyEvent::from(Key::Text("r".into())));
+        frames(&mut rt);
+        assert_eq!(rt.state.people_filter.text, "mar");
+        assert!(rt.elements().iter().any(|e| e.role == "option"), "the query leaves a partial list of people");
+        let after = rect(&rt, "reviewer-picker");
+        assert!(after[3] < before[3], "the filtered list is shorter: {after:?} vs {before:?}");
+        assert!(after[1] + after[3] <= anchor[1], "and it stays above its button: {after:?} vs {anchor:?}");
+        assert!((after[1] + after[3] - (anchor[1] - 6.0)).abs() < 0.75, "anchored just above: {after:?} vs {anchor:?}");
     }
 
     #[test]
